@@ -21,6 +21,7 @@ import (
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/require"
 
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/xkey/pkg/attestation"
 	"github.com/jeremyhahn/go-xkms/xkey/pkg/attestation/attesttest"
 	xkeyconfig "github.com/jeremyhahn/go-xkms/xkey/pkg/config"
@@ -60,8 +61,8 @@ func sealPolicyFixtureNoCommand(t *testing.T, cfg *xkeyconfig.Config, soPIN stri
 func TestAllowUnattestablePairing_FailsClosedWithoutAPolicy(t *testing.T) {
 	userAllows := &DevicesConfig{AttestationPolicy: &AttestationPolicy{AllowUnattestableDevices: true}}
 
-	require.False(t, allowUnattestablePairing(userAllows, nil))
-	require.False(t, allowUnattestablePairing(nil, nil))
+	require.False(t, allowUnattestablePairing(userAllows, nil, nil))
+	require.False(t, allowUnattestablePairing(nil, nil, nil))
 }
 
 // TestAllowUnattestablePairing_UserSettingGovernsAnUnlockedPolicy covers the
@@ -71,9 +72,9 @@ func TestAllowUnattestablePairing_UserSettingGovernsAnUnlockedPolicy(t *testing.
 	policy := &xkeyconfig.VerifiedPolicy{}
 
 	require.True(t, allowUnattestablePairing(
-		&DevicesConfig{AttestationPolicy: &AttestationPolicy{AllowUnattestableDevices: true}}, policy))
-	require.False(t, allowUnattestablePairing(&DevicesConfig{}, policy))
-	require.False(t, allowUnattestablePairing(nil, policy))
+		&DevicesConfig{AttestationPolicy: &AttestationPolicy{AllowUnattestableDevices: true}}, policy, nil))
+	require.False(t, allowUnattestablePairing(&DevicesConfig{}, policy, nil))
+	require.False(t, allowUnattestablePairing(nil, policy, nil))
 }
 
 // TestAllowUnattestablePairing_LockedPolicyOverridesTheUser pins the SO's
@@ -83,10 +84,37 @@ func TestAllowUnattestablePairing_LockedPolicyOverridesTheUser(t *testing.T) {
 	locked := &xkeyconfig.VerifiedPolicy{}
 	locked.Policy.LockPairingAttestationPolicy = true
 
-	require.False(t, allowUnattestablePairing(userAllows, locked))
+	require.False(t, allowUnattestablePairing(userAllows, locked, nil))
 
 	locked.Policy.PairingAllowUnattestableDevices = true
-	require.True(t, allowUnattestablePairing(&DevicesConfig{}, locked))
+	require.True(t, allowUnattestablePairing(&DevicesConfig{}, locked, nil))
+}
+
+// The go-xkms backend's device-share policy caps both host planes: what the
+// backend refuses is refused even when devices.yaml, --allow-sync or a
+// locked-open sealed policy allows it, and a backend that allows never
+// widens what the host refuses (#2628).
+func TestDeviceShareDecisions_BackendPolicyTakesTheStricterAnswer(t *testing.T) {
+	userAllows := &DevicesConfig{AttestationPolicy: &AttestationPolicy{AllowUnattestableDevices: true}}
+	lockedOpen := &xkeyconfig.VerifiedPolicy{State: xkeyconfig.PolicySealedVerified}
+	lockedOpen.Policy.LockPairingAttestationPolicy = true
+	lockedOpen.Policy.PairingAllowUnattestableDevices = true
+	lockedOpen.Policy.LockPhoneSyncPolicy = true
+	lockedOpen.Policy.PhoneSyncAllowSecretExport = true
+	unlocked := &xkeyconfig.VerifiedPolicy{State: xkeyconfig.PolicySealedVerified}
+
+	backendRefuses := &xkeyconfig.DeviceSharePolicy{}
+	backendAllows := &xkeyconfig.DeviceSharePolicy{AllowUnattestableDevices: true, AllowSecretExport: true}
+
+	require.False(t, allowUnattestablePairing(userAllows, unlocked, backendRefuses), "user allows, backend refuses")
+	require.False(t, allowUnattestablePairing(&DevicesConfig{}, lockedOpen, backendRefuses), "SO allows, backend refuses")
+	require.False(t, allowPhoneSyncExport(true, unlocked, backendRefuses), "--allow-sync, backend refuses")
+	require.False(t, allowPhoneSyncExport(false, lockedOpen, backendRefuses), "SO allows, backend refuses")
+
+	require.True(t, allowUnattestablePairing(userAllows, unlocked, backendAllows))
+	require.True(t, allowPhoneSyncExport(false, lockedOpen, backendAllows))
+	require.False(t, allowUnattestablePairing(&DevicesConfig{}, unlocked, backendAllows), "backend never widens the user's refusal")
+	require.False(t, allowPhoneSyncExport(false, unlocked, backendAllows), "backend never widens a session without --allow-sync")
 }
 
 // TestLoadPairingAttestationTrust_SealedUnverifiedRefusesDespiteDevicesYAML
@@ -141,6 +169,47 @@ func TestLoadPairingAttestationTrust_EmptyStore(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, trust)
 	require.Equal(t, attesttest.Applications(), trust.Applications)
+}
+
+// TestLoadPairingAttestationTrust_UnreadableStatusListFailsClosed pins ruling
+// 180: a configured status list that cannot be read refuses the trust rather
+// than verifying chains without revocation.
+func TestLoadPairingAttestationTrust_UnreadableStatusListFailsClosed(t *testing.T) {
+	isolatePairingTrust(t)
+	require.NoError(t, saveDevicesConfig(&DevicesConfig{
+		AttestationPolicy: &AttestationPolicy{ApplicationPolicy: attesttest.Applications()},
+	}))
+	useAbsentStatusList(t)
+
+	trust, err := loadPairingAttestationTrust()
+
+	require.ErrorIs(t, err, xkms.ErrAndroidStatusListUnavailable)
+	require.Nil(t, trust)
+}
+
+// useAbsentStatusList points the loaded configuration at a status list file
+// that does not exist, restoring the previous configuration on cleanup.
+func useAbsentStatusList(t *testing.T) {
+	t.Helper()
+	cfg := xkeyconfig.DefaultConfig()
+	cfg.Phone.AttestationStatusFile = filepath.Join(t.TempDir(), "absent.json")
+	previous := loadedConfig
+	loadedConfig = cfg
+	t.Cleanup(func() { loadedConfig = previous })
+}
+
+// useEmptyStatusList points the phone attestation status list at a readable,
+// empty local file written at test time, so a verification that reaches the
+// revocation check never downloads the live Android status list.
+func useEmptyStatusList(t *testing.T) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "status.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{"entries":{}}`), 0o600))
+	cfg := xkeyconfig.DefaultConfig()
+	cfg.Phone.AttestationStatusFile = path
+	previous := loadedConfig
+	loadedConfig = cfg
+	t.Cleanup(func() { loadedConfig = previous })
 }
 
 // TestLoadPairingAttestationTrust_RefusesWithoutAnAllowList pins #1305's fail

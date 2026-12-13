@@ -833,6 +833,14 @@ func (m *MockXKMSService) UpdateKeyStatus(context.Context, *transport.UpdateKeyS
 	return nil, &mockUnsupportedError{capability: "key management"}
 }
 
+func (m *MockXKMSService) ScheduleKeyDeletion(context.Context, *transport.ScheduleKeyDeletionRequest) (*transport.KeyDeletionResponse, error) {
+	return nil, &mockUnsupportedError{capability: "key management"}
+}
+
+func (m *MockXKMSService) CancelKeyDeletion(context.Context, *transport.KeyManagementRequest) (*transport.KeyDeletionResponse, error) {
+	return nil, &mockUnsupportedError{capability: "key management"}
+}
+
 func (m *MockXKMSService) GetKeyMetadata(context.Context, *transport.KeyManagementRequest) (*transport.KeyMetadataResponse, error) {
 	return nil, &mockUnsupportedError{capability: "key management"}
 }
@@ -906,5 +914,9 @@ func (*MockXKMSService) DeleteSigningKeyBinding(context.Context, *transport.Dele
 	return nil
 }
 func (*MockXKMSService) ResolveSigningKey(context.Context, *transport.ResolveSigningKeyRequest) (*transport.SigningKeyResolution, error) {
+	return nil, nil
+}
+
+func (*MockXKMSService) SignReleaseCoRIM(context.Context, *transport.SignReleaseCoRIMRequest) (*transport.SignReleaseCoRIMResponse, error) {
 	return nil, nil
 }

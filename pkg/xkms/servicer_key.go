@@ -136,6 +136,9 @@ func generateKeyWithAttributes(ctx context.Context, b Backend, backendName strin
 			}
 		}
 		if _, err := symProvider.GenerateSymmetricKey(ctx, attrs); err != nil {
+			if errors.Is(err, ErrKeyAlreadyExists) {
+				return nil, &KeyExistsError{KeyID: attrs.CN}
+			}
 			return nil, &ErrOperationWrap{Sentinel: ErrOperationFailed, Err: err}
 		}
 		return nil, nil
@@ -154,6 +157,11 @@ func generateKeyWithAttributes(ctx context.Context, b Backend, backendName strin
 		privKey, err = b.GenerateEd25519(ctx, attrs)
 	default:
 		return nil, &ErrValidation{Sentinel: ErrUnsupportedKeyAlgorithm, Detail: attrs.KeyAlgorithm.String()}
+	}
+	// A taken name -- a live key or one pending deletion until purge -- is a
+	// conflict the caller can act on, not an operation failure.
+	if errors.Is(err, ErrKeyAlreadyExists) {
+		return nil, &KeyExistsError{KeyID: attrs.CN}
 	}
 	if err != nil {
 		return nil, &ErrOperationWrap{Sentinel: ErrOperationFailed, Err: err}
@@ -415,20 +423,9 @@ func (s *XKMSService) DeleteKey(ctx context.Context, backendName, keyID string) 
 		return ErrInvalidKeyID
 	}
 
-	k, err := s.resolveKeyIn(ctx, backendName, keyID)
-	if err != nil {
-		return err
-	}
-
-	if err := s.deleteAllVersions(ctx, k); err != nil {
-		return err
-	}
-	if err := s.deletePolicyRecord(ctx, k); err != nil {
-		return err
-	}
-
-	decrementKeysTotal(k.backendName)
-	return nil
+	// The key waits out the default deletion window; without a policy store it is refused.
+	_, err = s.scheduleKeyDeletionIn(ctx, backendName, keyID, 0)
+	return err
 }
 
 // ImportKey imports externally generated key material into a backend using
@@ -1135,7 +1132,15 @@ func (s *XKMSService) WrapKeyByID(ctx context.Context, req *transport.WrapKeyByI
 	if err != nil {
 		return nil, roleLookupError("wrapping key", req.WrappingKeyID, err)
 	}
-	if err := s.admitKey(ctx, wrappingKey, keypolicy.OpWrapKey, uint64(len(keyMaterial))); err != nil {
+	mech, err := resolveWrapMechanism(req.Algorithm, "wrap")
+	if err != nil {
+		return nil, err
+	}
+	// Only an AES-GCM wrap invokes the authenticated encryption function the
+	// key's safety limit bounds; AES key wrap, AES-CBC and RSA wraps are
+	// counted as uses but leave the AEAD allowance untouched.
+	metered := mech.kind == kindAESGCM && aeadKey(wrappingKey)
+	if err := s.admitKeyUse(ctx, wrappingKey, keypolicy.OpWrapKey, metered, uint64(len(keyMaterial))); err != nil {
 		return nil, err
 	}
 	wrappingVersion, err := wrappingKey.current()
