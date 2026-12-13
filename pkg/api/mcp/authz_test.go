@@ -880,7 +880,7 @@ func TestMethodPermissions_NoInventedVocabulary(t *testing.T) {
 		auth.ResourceTrustRoots:                 {},
 		auth.ResourcePeerAttestation:            {},
 		"pin":                                   {}, auth.ResourceTenants: {}, auth.ResourceTenantBarrier: {},
-		"users": {}, auth.ResourceBackup: {},
+		"users": {},
 	}
 
 	for method, perm := range registeredPermissions() {
