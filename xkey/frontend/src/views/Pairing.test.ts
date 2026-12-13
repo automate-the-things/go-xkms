@@ -6,6 +6,7 @@ import { get } from 'svelte/store';
 import Pairing from './Pairing.svelte';
 import { setupEventListeners } from '$lib/stores/events';
 import { pairedDevices, setDevices } from '$lib/stores/pairing';
+import type { PairedDevice } from '$lib/stores/pairing';
 
 /**
  * The pairing store keeps one record per browser-extension origin:
@@ -69,5 +70,53 @@ describe('Pairing view with a browser extension', () => {
     emit('extension:paired', 'moz-extension://other');
     emit('extension:unpaired', '');
     expect(get(pairedDevices)).toHaveLength(0);
+  });
+});
+
+function phone(address: string): PairedDevice {
+  return {
+    name: 'Pixel',
+    address,
+    paired: '2026-01-01T00:00:00Z',
+    securityLevel: 'TEE',
+    attestationStatus: 'verified',
+    lastAttestation: null,
+    isDefault: false,
+    isBackend: false,
+    attestation: null,
+    policy: { enabled: true, boot_hash: 'h', boot_key_hash: 'k', boot_state: 'Verified', device_locked: true, min_security_level: 'TEE', set_at: '' },
+    type: 'phone',
+  };
+}
+
+describe('Pairing view with a phone and an extension at one address', () => {
+  const shared = 'AA:BB:CC:DD:EE:FF';
+
+  it('keeps both records when an extension pairs from the phone address', () => {
+    setDevices([phone(shared)]);
+    emit('extension:paired', shared);
+
+    const devices = get(pairedDevices);
+    expect(devices.map((d) => d.type).sort()).toEqual(['extension', 'phone']);
+    expect(devices.find((d) => d.type === 'phone')?.policy?.enabled).toBe(true);
+  });
+
+  it('keeps the phone when that extension unpairs', () => {
+    setDevices([phone(shared)]);
+    emit('extension:paired', shared);
+    emit('extension:unpaired', shared);
+
+    const devices = get(pairedDevices);
+    expect(devices).toHaveLength(1);
+    expect(devices[0].type).toBe('phone');
+  });
+
+  it('lists both as separate rows', async () => {
+    setDevices([phone(shared)]);
+    emit('extension:paired', shared);
+    const view = render(Pairing);
+    await tick();
+    expect(view.getByText('Pixel')).toBeInTheDocument();
+    expect(view.getByText(`Extension (${shared})`)).toBeInTheDocument();
   });
 });
