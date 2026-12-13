@@ -604,6 +604,14 @@ func (s *XKMSService) gateKeyUses(ctx context.Context, k *versionedKey, op keypo
 
 // gateKeyMetered is gateKeyUses for a use metered as mode says.
 func (s *XKMSService) gateKeyMetered(ctx context.Context, k *versionedKey, op keypolicy.Operation, mode meterMode, selected func() string, known *keyUse, run keyUseRun, admitted func() []bool, sizes ...uint64) error {
+	return s.gateKeyItems(ctx, k, op, mode, selected, nil, known, run, admitted, sizes...)
+}
+
+// gateKeyItems is gateKeyMetered for a batch whose items are uses of their
+// own: a refusal the gate decides for the whole batch (a revoked key, an
+// exhausted allowance) is written as one denial per item, each naming the
+// version items reports for it. A nil items writes one event.
+func (s *XKMSService) gateKeyItems(ctx context.Context, k *versionedKey, op keypolicy.Operation, mode meterMode, selected func() string, items func() []string, known *keyUse, run keyUseRun, admitted func() []bool, sizes ...uint64) error {
 	// No backend operation, not even a trial one, runs while no audit sink
 	// is configured: its use could never be recorded.
 	if s.keyUseAudit.load() == nil {
@@ -629,6 +637,9 @@ func (s *XKMSService) gateKeyMetered(ctx context.Context, k *versionedKey, op ke
 		}
 		version := selected()
 		var opErr error
+		// ranDenied is set when the run refused the use itself, having
+		// recorded every other item's denial.
+		ranDenied := false
 		if decision == nil && run != nil {
 			if known != nil {
 				after = run
@@ -647,11 +658,19 @@ func (s *XKMSService) gateKeyMetered(ctx context.Context, k *versionedKey, op ke
 				// because its selected version is unavailable is a denial.
 				if o, r, d := keyUseDecision(opErr); d && opErr != nil {
 					outcome, reason, decision = o, r, opErr
+					ranDenied = true
 				}
 			}
 		}
-		if err := s.auditKeyUse(ctx, k, op, version, outcome, reason); err != nil {
-			return false, err
+		versions := []string{version}
+		if decision != nil && !ranDenied && items != nil {
+			// The gate refused the whole batch: every item is a denied use.
+			versions = items()
+		}
+		for _, v := range versions {
+			if err := s.auditKeyUse(ctx, k, op, v, outcome, reason); err != nil {
+				return false, err
+			}
 		}
 		if decision != nil {
 			after = nil
