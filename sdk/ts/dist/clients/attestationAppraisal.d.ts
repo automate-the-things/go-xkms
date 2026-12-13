@@ -12,15 +12,15 @@ export declare class AttestationAppraisalClient {
     putEndorsement(req: PutAttestationEndorsementRequest): Promise<AttestationEndorsement>;
     /** GET /api/v1/attestation/endorsements?kind= — the tenant's trust anchors, of one kind when given. */
     listEndorsements(kind?: EndorsementKind): Promise<ListAttestationEndorsementsResponse>;
-    /** DELETE /api/v1/attestation/endorsements/{name} (204). */
+    /** DELETE /api/v1/attestation/endorsements?name= (204). */
     deleteEndorsement(name: string): Promise<void>;
     /** PUT /api/v1/attestation/reference-values — verifies and stores a signed CoRIM. */
     putReferenceValues(req: PutAttestationReferenceValuesRequest): Promise<AttestationReferenceValues>;
-    /** GET /api/v1/attestation/reference-values/{name}. */
+    /** GET /api/v1/attestation/reference-values/entry?name=. */
     getReferenceValues(name: string): Promise<AttestationReferenceValues>;
     /** GET /api/v1/attestation/reference-values — the tenant's reference values. */
     listReferenceValues(): Promise<ListAttestationReferenceValuesResponse>;
-    /** DELETE /api/v1/attestation/reference-values/{name} (204). */
+    /** DELETE /api/v1/attestation/reference-values/entry?name= (204). */
     deleteReferenceValues(name: string): Promise<void>;
     /** POST /api/v1/attestation/appraise — appraises a TPM quote against stored reference values. */
     appraiseQuote(req: AppraiseAttestationQuoteRequest): Promise<AttestationResult>;

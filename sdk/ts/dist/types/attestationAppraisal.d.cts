@@ -1,0 +1,152 @@
+/**
+ * The attestation Verifier (go-xkms#1608): a tenant's trust anchors, its
+ * signed reference values, and the appraisal of a TPM quote against them.
+ * Mirrors pkg/attestation/appraisal/verifier.go.
+ */
+import type { Base64, RFC3339 } from './common.cjs';
+/**
+ * What an endorsement anchors: "ak-root" for attestation-key certificate
+ * chains, "reference-signer" for reference-value signers, "android-root"
+ * for Android key attestation chains, "ek-root" for TPM endorsement key
+ * certificates. Mirrors appraisal.EndorsementKind.
+ */
+export type EndorsementKind = 'ak-root' | 'reference-signer' | 'android-root' | 'ek-root';
+/** Mirrors transport.AttestationEndorsement: a stored trust anchor. */
+export interface AttestationEndorsement {
+    name: string;
+    kind: EndorsementKind;
+    certificate_pem?: Base64;
+    public_key_pem?: Base64;
+    created_at: RFC3339;
+}
+/** Mirrors transport.PutAttestationEndorsementRequest: a certificate or a public key. */
+export interface PutAttestationEndorsementRequest {
+    name: string;
+    kind: EndorsementKind;
+    certificate_pem?: Base64;
+    public_key_pem?: Base64;
+}
+/** Mirrors transport.ListAttestationEndorsementsResponse. */
+export interface ListAttestationEndorsementsResponse {
+    endorsements: AttestationEndorsement[];
+}
+/** Mirrors transport.AttestationReferenceValues: a stored, verified CoRIM. */
+export interface AttestationReferenceValues {
+    name: string;
+    manifest_id: string;
+    profile?: string;
+    signer?: string;
+    /** The repository whose signing key verified the CoRIM, when it has one. */
+    repository?: string;
+    not_before?: RFC3339;
+    not_after?: RFC3339;
+    /** The PCR indices the reference values cover, ascending. */
+    pcr_indices: number[];
+    stored_at: RFC3339;
+    /** The COSE_Sign1 signed CoRIM as stored. */
+    signed_corim?: Base64;
+}
+/** Mirrors transport.PutAttestationReferenceValuesRequest. */
+export interface PutAttestationReferenceValuesRequest {
+    name: string;
+    /** A COSE_Sign1 signed CoRIM. */
+    signed_corim: Base64;
+    /**
+     * The OCI repository the reference values belong to. They then verify
+     * under its signing key rather than the reference-signer endorsements.
+     */
+    repository?: string;
+}
+/** Mirrors transport.ListAttestationReferenceValuesResponse. */
+export interface ListAttestationReferenceValuesResponse {
+    reference_values: AttestationReferenceValues[];
+}
+/** Mirrors transport.AppraiseAttestationQuoteRequest: a TPM quote and its context. */
+export interface AppraiseAttestationQuoteRequest {
+    /** The attestation-key certificate, leaf first, then any intermediates. */
+    ak_certificate_pem: Base64;
+    /** The marshaled TPMS_ATTEST. */
+    quote: Base64;
+    /** The attestation key's signature over quote. */
+    signature: Base64;
+    /** The verifier-issued qualifying data the quote must carry. */
+    nonce: Base64;
+    /** The PCR values the attester read, keyed by PCR index. */
+    pcrs: Record<string, Base64>;
+    /** The TCG crypto-agile event log. */
+    event_log?: Base64;
+    /** The name of the stored reference values to compare against. */
+    reference_values: string;
+    /** The bank the PCRs were quoted in ("sha256", ...); read with launch_log. */
+    pcr_bank?: string;
+    /**
+     * The node measurement log of a measured launch. When present, the quoted
+     * registers it logs launches on are judged as launch registers: the log
+     * must replay to each of them and the reference values judge the launches
+     * it records.
+     */
+    launch_log?: MeasurementLogEntry[];
+}
+/** Mirrors appraisal.MeasurementLogEntry kinds. */
+export type MeasurementLogKind = 'launch' | 'anchor';
+/** Mirrors appraisal.MeasurementLogEntry: one entry of a node measurement log. */
+export interface MeasurementLogEntry {
+    /** The entry's 0-based position in the log. */
+    sequence: number;
+    kind: MeasurementLogKind;
+    /** The register's value at an anchor, before any logged extend (zero). */
+    base?: Base64;
+    /** The image reference the caller asked for. */
+    image: string;
+    /** The content digest that was launched. */
+    image_digest: string;
+    /** The deterministic digest of the launch configuration. */
+    config_digest: string;
+    /** The digest of the launch policy the launch ran under. */
+    policy_digest: string;
+    /** The operator-assigned workload identity. */
+    trust_label?: string;
+    /** The allow-unsigned grant that admitted an unsigned image. */
+    allow_unsigned?: string;
+    /** The register the measurement was extended into. */
+    pcr: number;
+    bank: string;
+    /** The exact data extended into the register. */
+    measurement: Base64;
+    recorded_at: RFC3339;
+    /** Hex SHA-256 over the previous entry's chain and this entry's content. */
+    chain: string;
+}
+/** Mirrors appraisal.AppraisalOutcome. */
+export type AppraisalOutcome = 'pass' | 'forged' | 'absent' | 'skipped';
+/** Mirrors transport.AppraisalCheck: one check's outcome. */
+export interface AppraisalCheck {
+    name: string;
+    outcome: AppraisalOutcome;
+    reason?: string;
+}
+/** Mirrors transport.AttestationResult: the outcome of an appraisal. */
+export interface AttestationResult {
+    /** True only when every check that ran passed and none was absent. */
+    verified: boolean;
+    /** True when a check found evidence that was present and wrong. */
+    cryptographic_failure: boolean;
+    /** Each check's outcome, in evaluation order. */
+    checks: AppraisalCheck[];
+    reference_values?: string;
+    manifest_id?: string;
+    signer?: string;
+    baseline_source?: string;
+    /** The stored endorsement a device chain anchored in. */
+    trust_anchor?: string;
+    /** The verified boot state an Android key attestation claims. */
+    boot_state?: string;
+    /** Where an Android attested key was created. */
+    key_origin?: string;
+    appraised_at: RFC3339;
+    /**
+     * The signed per-layer attestation results (one compact JWS per layer),
+     * when the Verifier has a result issuer.
+     */
+    results?: string[];
+}
