@@ -17,6 +17,7 @@
  * when served at /ui/ (daemon) or / (Wails desktop).
  */
 
+import { parseDetailPath } from "$lib/access.ts";
 import { parseKeyDetailPath } from "../lib/keyDetailTabs.ts";
 
 export type RouteName =
@@ -144,10 +145,8 @@ export const staticRoutes: Record<string, RouteName> = {
   "/keys/data-keys": "wrappedDataKey",
   "/keys/batch": "keyBatch",
   "/ssh/sign": "sshSign",
-  "/tenants/detail": "tenantDetail",
   "/keys/public-key": "keyPublicKey",
   "/keys/lifecycle": "keyLifecycle",
-  "/users/detail": "userDetail",
   "/tpm/policies/detail": "tpmPolicyDetail",
   "/signing-keys": "signingKeys",
   "/settings": "settings",
@@ -177,6 +176,14 @@ export function parseHash(hash: string): Route {
       return { name: "not-found", params: {}, hash };
     }
   }
+  const detail = parseDetailPath(path);
+  if (detail !== undefined) {
+    const params: Record<string, string> = { id: detail.id };
+    if (detail.tab !== undefined) {
+      params.tab = detail.tab;
+    }
+    return { name: detail.kind === "user" ? "userDetail" : "tenantDetail", params, hash };
+  }
   // Certificate detail: /#/certs/<id> or /#/certs/<id>/<tab>, with an optional
   // ?backend=<id> naming the backend that holds the certificate.
   const cert = /^\/certs\/([^/?]+)(?:\/(overview|chain|export))?(?:\?backend=([^&]+))?$/.exec(path);
@@ -198,6 +205,12 @@ export function parseHash(hash: string): Route {
     return { name: "keys", params, hash };
   }
   return { name: "not-found", params: {}, hash };
+}
+
+function apply(next: Route): void {
+  _name = next.name;
+  _params = next.params;
+  _hash = next.hash;
 }
 
 /**
@@ -237,9 +250,7 @@ if (typeof window !== "undefined") {
   window.addEventListener("hashchange", () => {
     const next = parseHash(window.location.hash);
     replaceRedirect(next);
-    _name = next.name;
-    _params = next.params;
-    _hash = next.hash;
+    apply(next);
   });
 }
 
