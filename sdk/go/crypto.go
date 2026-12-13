@@ -25,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/aesgcm"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/rand"
 	"github.com/jeremyhahn/go-xkms/pkg/signing"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
 
@@ -177,6 +178,9 @@ type XKMSSigner struct {
 	backend   string
 	keyID     string
 	publicKey crypto.PublicKey
+	// keyStore is the store type the server reports for the backend that
+	// holds the key (GetBackend), or StoreUnknown when it could not be read.
+	keyStore types.StoreType
 }
 
 // Compile-time assertion that XKMSSigner implements crypto.Signer.
@@ -195,12 +199,32 @@ func NewXKMSSigner(client Client, backend, keyID string) (*XKMSSigner, error) {
 		backend:   backend,
 		keyID:     keyID,
 		publicKey: pub,
+		keyStore:  fetchKeyStore(client, backend),
 	}, nil
+}
+
+// fetchKeyStore returns the store type the server reports for backend, or
+// StoreUnknown when the server does not report it: the signer still signs,
+// but KeyStore then names no KMS, so an ImageSigner refuses it.
+func fetchKeyStore(client Client, backend string) types.StoreType {
+	info, err := client.GetBackend(context.Background(), backend)
+	if err != nil || info == nil || info.Type == "" {
+		return types.StoreUnknown
+	}
+	return types.StoreType(info.Type)
 }
 
 // Public returns the public key associated with the XKMS-managed private key.
 func (s *XKMSSigner) Public() crypto.PublicKey {
 	return s.publicKey
+}
+
+// KeyStore returns the store type the server reports for the backend that
+// holds the key, so an ImageSigner (ImageKMSSigner) signs with an XKMS key
+// held by a TPM, PKCS#11 or cloud KMS backend and refuses one held by the
+// software backend.
+func (s *XKMSSigner) KeyStore() types.StoreType {
+	return s.keyStore
 }
 
 // Sign signs the digest with the XKMS-managed key. The rand parameter is

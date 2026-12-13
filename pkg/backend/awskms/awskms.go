@@ -72,6 +72,12 @@ type kmsSigner struct {
 	keyID     string
 }
 
+// KeyStore names the store that holds the key, AWS KMS, so pkg/image
+// (image.KMSSigner) accepts this signer as a KMS key.
+func (s *kmsSigner) KeyStore() types.StoreType {
+	return types.StoreAWSKMS
+}
+
 // kmsDecrypter implements the crypto.Decrypter interface using AWS KMS.
 type kmsDecrypter struct {
 	backend   *Backend
