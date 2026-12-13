@@ -14,8 +14,8 @@
   import { mdiPlus, mdiLanConnect, mdiCellphone, mdiPuzzleOutline, mdiDotsVertical } from '$lib/utils/icons';
   import { clickOutside } from '$lib/actions/clickOutside';
   import { navigateTo, appState } from '$lib/stores/app';
-  import { pairedDevices, deviceKey, mergeBackendDevices, updateDeviceConnection, updateDeviceAttestation, updateDeviceBackend, removeDevice } from '$lib/stores/pairing';
-  import type { PairedDevice, DeviceAttestation, PairedDeviceType } from '$lib/stores/pairing';
+  import { pairedDevices, deviceKey, mergeBackendDevices, reconcileExtensionDevices, updateDeviceConnection, updateDeviceAttestation, updateDeviceBackend, removeDevice } from '$lib/stores/pairing';
+  import type { PairedDevice, DeviceAttestation, PairedDeviceType, BackendExtensionPairing } from '$lib/stores/pairing';
   import { addNotification } from '$lib/stores/notifications';
   import { isWailsAvailable, callBackend, callBackendVoid } from '$lib/api/backend';
   import type { BackendPairedDevice } from '$lib/api/backend';
@@ -83,11 +83,22 @@
     });
 
   /**
-   * Loads the paired phones and agents from the phone service and merges
-   * them with the browser extensions recorded from extension:paired events,
-   * which the phone service does not list.
+   * Loads the paired phones and agents from the phone service and the
+   * paired browser extensions from the pairing service, which reads the
+   * pairing file the xkey CLI also writes. A failed read leaves its rows as
+   * they were.
    */
   async function refreshDevices(): Promise<void> {
+    await Promise.all([refreshPhones(), refreshExtensions()]);
+  }
+
+  async function refreshExtensions(): Promise<void> {
+    const status = await callBackend<{ paired_extensions: BackendExtensionPairing[] | null }>('PairingService', 'GetExtensionFullStatus');
+    if (!status) return;
+    reconcileExtensionDevices(status.paired_extensions || []);
+  }
+
+  async function refreshPhones(): Promise<void> {
     const devices = await callBackend<BackendPairedDevice[]>('PhoneService', 'ListDevices');
     if (!devices) return;
     mergeBackendDevices(devices.map((d) => ({

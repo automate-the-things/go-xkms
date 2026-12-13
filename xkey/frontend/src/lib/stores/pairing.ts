@@ -173,15 +173,53 @@ export function upsertDevice(device: PairedDevice): void {
 }
 
 /**
- * Replaces the phones and agents with the backend's list and keeps every
- * browser extension the backend list does not carry: extension records come
- * from extension:paired events, not from the phone service.
+ * Replaces the phones and agents with the phone service's list and keeps
+ * every browser extension it does not carry: the phone service does not
+ * list extensions (see reconcileExtensionDevices).
  */
 export function mergeBackendDevices(devices: PairedDevice[]): void {
   pairingState.update((s) => {
     const listed = new Set(devices.map(deviceKey));
     const extensions = s.devices.filter((d) => d.type === 'extension' && !listed.has(deviceKey(d)));
     return { ...s, devices: [...devices, ...extensions] };
+  });
+}
+
+/** One extension in PairingService.GetExtensionFullStatus's paired_extensions. */
+export interface BackendExtensionPairing {
+  paired: boolean;
+  origin: string;
+  paired_at: string;
+}
+
+/**
+ * Replaces every browser-extension row with the extensions the pairing
+ * service reports paired, keeping phones and agents. The pairing file is
+ * shared with the xkey CLI, which pairs and unpairs without a GUI event, so
+ * the service's list, not the events this process saw, is authoritative.
+ */
+export function reconcileExtensionDevices(pairings: BackendExtensionPairing[]): void {
+  pairingState.update((s) => {
+    const known = new Map(s.devices.filter((d) => d.type === 'extension').map((d) => [d.address, d]));
+    const extensions = pairings
+      .filter((p) => p.paired && p.origin)
+      .map((p): PairedDevice => {
+        const prev = known.get(p.origin);
+        return {
+          name: `Extension (${p.origin})`,
+          address: p.origin,
+          paired: p.paired_at || prev?.paired || '',
+          securityLevel: 'browser',
+          attestationStatus: 'connected',
+          lastAttestation: prev?.lastAttestation ?? null,
+          isDefault: false,
+          isBackend: false,
+          attestation: null,
+          policy: null,
+          type: 'extension',
+        };
+      });
+    return { ...s, devices: [...s.devices.filter((d) => d.type !== 'extension'), ...extensions] };
   });
 }
 
