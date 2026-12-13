@@ -49,11 +49,12 @@ type statusAdmin struct {
 
 func (statusAdmin) GetStatus(context.Context, *emptypb.Empty) (*adminv1.CAStatus, error) {
 	return &adminv1.CAStatus{
-		Identity:     "ca.example",
-		Initialized:  true,
-		KeyAlgorithm: "ECDSA-P256",
-		RootCa:       "root",
-		StartedAt:    timestamppb.New(adminTestStarted),
+		Identity:      "ca.example",
+		Initialized:   true,
+		KeyAlgorithm:  "ECDSA-P256",
+		SignatureAlgo: "ECDSAWithSHA256",
+		RootCa:        "root",
+		StartedAt:     timestamppb.New(adminTestStarted),
 	}, nil
 }
 
@@ -119,6 +120,7 @@ func TestAdminRequest_ServesAdminClientOverMCPSession(t *testing.T) {
 	assert.Equal(t, "ca.example", got.Identity)
 	assert.True(t, got.Initialized)
 	assert.Equal(t, "ECDSA-P256", got.KeyAlgorithm)
+	assert.Equal(t, "ECDSAWithSHA256", got.SignatureAlgo, "proto signature_algo reaches CAStatus.SignatureAlgo")
 	assert.Equal(t, "root", got.RootCA)
 	assert.True(t, adminTestStarted.Equal(got.StartedAt), "started_at = %v", got.StartedAt)
 }
