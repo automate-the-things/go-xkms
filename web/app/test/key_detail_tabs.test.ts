@@ -232,6 +232,58 @@ function withCurrentState(state: "enabled" | "disabled" | "retired"): void {
   });
 }
 
+// Keys as GET /api/v1/keys lists them: key_type is the key's purpose
+// (KeyType.String()) and the algorithm is a separate field.
+const listed: { keys: KeyInfo[] } = {
+  keys: [
+    { key_id: "list-aes", backend: "software", key_type: "SECRET", algorithm: "aes256-gcm" },
+    { key_id: "list-chacha", backend: "software", key_type: "ENCRYPTION", algorithm: "chacha20-poly1305" },
+    { key_id: "list-rsa", backend: "software", key_type: "SIGNING", algorithm: "RSA", key_size: 2048 },
+    { key_id: "list-ec", backend: "pkcs11", key_type: "SIGNING", algorithm: "ECDSA", curve: "P-256" },
+    { key_id: "list-ed", backend: "software", key_type: "SIGNING", algorithm: "Ed25519" },
+  ],
+};
+const listedKey = (id: string): KeyInfo => listed.keys.find((k) => k.key_id === id) as KeyInfo;
+
+describe("key operations on keys as the daemon lists them", () => {
+  const every = () => true;
+
+  it("classifies the listed key types by their algorithm", () => {
+    expect(enabledOperations(listedKey("list-aes"), "enabled", every)).toEqual([
+      "encrypt", "decrypt", "hmac", "wrap", "rewrap", "data-key", "batch", "transfer", "attestation",
+    ]);
+    expect(enabledOperations(listedKey("list-chacha"), "enabled", every)).toContain("batch");
+    expect(enabledOperations(listedKey("list-rsa"), "enabled", every)).toEqual([
+      "sign", "verify", "encrypt", "wrap", "data-key", "transfer", "attestation",
+    ]);
+    expect(enabledOperations(listedKey("list-ec"), "enabled", every)).toEqual([
+      "sign", "verify", "wrap", "derive", "transfer", "attestation",
+    ]);
+    expect(enabledOperations(listedKey("list-ed"), "enabled", every)).toEqual([
+      "sign", "verify", "wrap", "transfer", "attestation",
+    ]);
+    expect(visibleKeyTabs(listedKey("list-aes"), every)).not.toContain("public-key");
+    expect(visibleKeyTabs(listedKey("list-rsa"), every)).toContain("public-key");
+  });
+
+  it("opens HMAC, rewrap, data keys and batch for an administrator on a listed AES key", async () => {
+    vi.clearAllMocks();
+    clearSession();
+    await session(all);
+    render(KeyDetail, {
+      props: { keyInfo: listedKey("list-aes"), allKeys: listed.keys, onClose: () => {}, onChanged: () => {} },
+    });
+    await fireEvent.click(screen.getByRole("tab", { name: "Operations" }));
+    for (const name of ["HMAC", "Rewrap", "Data keys", "Batch"]) {
+      expect(screen.getByRole("tab", { name })).not.toHaveAttribute("aria-disabled", "true");
+    }
+    await fireEvent.click(screen.getByRole("tab", { name: "Rewrap" }));
+    const target = screen.getByLabelText("Target key") as HTMLSelectElement;
+    expect(target.options).toHaveLength(2);
+    expect(target.options[1]?.textContent).toContain("list-chacha");
+  });
+});
+
 describe("key operations per key type and state", () => {
   const every = () => true;
 
