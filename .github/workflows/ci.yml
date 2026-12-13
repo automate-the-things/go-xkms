@@ -580,9 +580,10 @@
 # `|` as everywhere else (devops.md §2a): Go falls through a `,` only on a
 # 404 or 410, and through a `|` on any error, so a cache that answers the
 # probe and then fails a fetch no longer fails the build. "$bp" stays one
-# quoted make argument; the repository's Makefile quotes the value on its
-# docker build line (`--build-arg "GO_BUILD_PROXY=$(GO_BUILD_PROXY)"`), where
-# an unquoted `|` is a shell pipe. v1.29.4's `,` and its Makefile exception
+# quoted make argument; the repository's Makefile writes the value to a
+# private temporary file and hands it to docker build only as the BuildKit
+# secret goproxy (`--secret id=goproxy,src=...`), never as a build argument,
+# so no proxy address lands in the image history (#2784). v1.29.4's `,` and its Makefile exception
 # go. Every job, gate, tier and in-toolchain-image.sh v4 is v1.29.4's. A
 # repository adopts v1.29.5 in the one CI-file PR that adopts v1.29.4, with
 # its Makefile's quoting line.
@@ -2092,6 +2093,7 @@ jobs:
             build-raft=Build & Test (raft tag matrix
             race=Race Detector (
             tpm2-simulator=TPM2 Simulator Tests
+            enclaveprovider-swtpm=Enclave Provider TPM Tests (swtpm)
         run: |
           set -uo pipefail
           tree=$(git rev-parse 'HEAD^{tree}' 2>/dev/null) || tree=
@@ -3635,7 +3637,8 @@ jobs:
       # builder. A docker-container builder cannot see the daemon's local
       # images, so only builds whose FROM images all come from a registry move
       # (DS-11374). Every integration-images service qualifies:
-      #   devcontainer compose: softhsm, swtpm (alpine), xkms-server (golang)
+      #   devcontainer compose: devcontainer (golang, since #2690), softhsm,
+      #     swtpm (alpine), xkms-server (golang)
       #   suite compose: suite, suite-softhsm (golang)
       #   challenges: acme-server, test (golang)
       #   bootstrap: xkms-server, zone-generator (golang)
@@ -3675,6 +3678,10 @@ jobs:
         timeout-minutes: 150
         # CUSTOMIZE (go-xkms, #2525): the group pulls the images the
         # integration-images job handed over; with no refs it builds them.
+        # #2690: the handover carries the devcontainer image (go-xkms-dev),
+        # which each shard's first `up -d devcontainer` used to build; with
+        # refs but no go-xkms-dev, integration-images-pull builds that image
+        # alone (integration-dev-image) and prints a ::notice.
         env:
           SUITES: ${{ matrix.suites }}
           IT_BUILDER: ${{ steps.buildx.outputs.name }}
@@ -4337,7 +4344,11 @@ jobs:
   # natively (needs the runner image's package set); hence `runner`, not
   # `runner_docker`.
   nested-module-test:
-    name: Nested Module Tests (sdk/go, xkey, web/desktop)
+    # #2837: one leg per module, and xkey in four package groups, run in
+    # parallel. The MQ_PROOF_JOBS prefix "Nested Module Tests (" matches
+    # every leg, and CI Gate's needs.nested-module-test.result is success
+    # only when every leg is, so every leg is required as the one job was.
+    name: Nested Module Tests (${{ matrix.leg }})
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'bigdisk' }}   # v1.48
     # v1.26: never on a draft PR, ci:full or not.
     # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
@@ -4347,6 +4358,55 @@ jobs:
       contents: read
       packages: read
     timeout-minutes: 110  # #1587: ~2x 55m, slowest green (forge API, last 60 CI runs, 2026-10-17)
+    # #2837: each leg's `run` is the shell both the toolchain-image step and
+    # the native step run, so the two paths cannot drift. Every go test and
+    # go vet command of the single job is in exactly one leg, with the same
+    # flags (internal/buildgates/nested_module_legs_test.go pins it).
+    # fail-fast off: a failing leg does not cancel the others, so one run
+    # reports every failing module.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - leg: sdk/go
+            run: |
+              cd sdk/go
+              go test -race -timeout 60m -v -tags codec_json ./...
+          - leg: web/desktop
+            run: |
+              cd web/desktop
+              go test -race -timeout 60m -v ./...
+          - leg: xkey core
+            run: |
+              cd xkey
+              go test -race -timeout 60m -v -tags "codec_json tpm_simulator" ./internal/lifecycle/... ./pkg/phone/... ./pkg/pairing/...
+              go test -race -timeout 60m -v -tags codec_json ./pkg/oath/...
+              go vet -tags ble ./...
+              go test -race -timeout 60m -tags ble ./pkg/phone/ -count=1
+              go test -timeout 60m ./pkg/attestation/... -count=1
+          - leg: xkey cmd
+            run: |
+              cd xkey
+              go test -race -timeout 60m -tags "codec_json tpm_simulator" -count=1 \
+                ./cmd/e2eprobe ./cmd/xkey ./cmd/xkey/cmd
+          # ./cmd/xkey/cmd is the slowest package under either tag set (about
+          # 6 and 5 minutes of a local run), so each tag set has its own leg.
+          - leg: xkey cmd ble
+            run: |
+              cd xkey
+              go test -race -timeout 60m -tags "ble codec_json tpm_simulator" -count=1 ./cmd/xkey/cmd ./pkg/gui/services
+          - leg: xkey pkg
+            run: |
+              cd xkey
+              go test -race -timeout 60m -tags "codec_json tpm_simulator" -count=1 \
+                ./pkg/agent ./pkg/audit ./pkg/backendregistry ./pkg/backup \
+                ./pkg/ccid ./pkg/cdp ./pkg/config ./pkg/gadget \
+                ./pkg/gui ./pkg/gui/events ./pkg/ipc ./pkg/keyboard ./pkg/luks \
+                ./pkg/nativemsg ./pkg/notify ./pkg/nssdb \
+                ./pkg/oidc/aws ./pkg/oidc/handlers \
+                ./pkg/pwimport ./pkg/qrgen ./pkg/qrscan ./pkg/secretservice \
+                ./pkg/serverregistry ./pkg/shellquote ./pkg/sshlocal ./pkg/sshstore ./pkg/sync \
+                ./pkg/tokenstore ./pkg/usb ./pkg/xhome
     env:
       GOFLAGS: -mod=readonly   # ruling 869: modules are never rewritten on the pool
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
@@ -4407,38 +4467,13 @@ jobs:
           fi
           scripts/ci-registry.sh use toolchain "$TOOLCHAIN_REF" >> "$GITHUB_ENV"
 
-      - name: sdk/go and web/desktop tests (toolchain image)
+      - name: ${{ matrix.leg }} tests (toolchain image)
         if: runner.environment == 'github-hosted'
+        env:
+          LEG_RUN: ${{ matrix.run }}
         run: |
-          scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" '
-            set -e
-            (cd sdk/go && go test -race -timeout 60m -v -tags codec_json ./...)
-            (cd web/desktop && go test -race -timeout 60m -v ./...)
-          '
-
-      - name: xkey tests (toolchain image)
-        if: runner.environment == 'github-hosted'
-        run: |
-          scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" '
-            set -e
-            cd xkey
-            go test -race -timeout 60m -v -tags "codec_json tpm_simulator" ./internal/lifecycle/... ./pkg/phone/... ./pkg/pairing/...
-            go test -race -timeout 60m -v -tags codec_json ./pkg/oath/...
-            go test -race -timeout 60m -tags "codec_json tpm_simulator" -count=1 \
-              ./cmd/e2eprobe ./cmd/xkey ./cmd/xkey/cmd \
-              ./pkg/agent ./pkg/audit ./pkg/backendregistry ./pkg/backup \
-              ./pkg/ccid ./pkg/cdp ./pkg/config ./pkg/gadget \
-              ./pkg/gui ./pkg/gui/events ./pkg/ipc ./pkg/keyboard ./pkg/luks \
-              ./pkg/nativemsg ./pkg/notify ./pkg/nssdb \
-              ./pkg/oidc/aws ./pkg/oidc/handlers \
-              ./pkg/pwimport ./pkg/qrgen ./pkg/qrscan ./pkg/secretservice \
-              ./pkg/serverregistry ./pkg/shellquote ./pkg/sshlocal ./pkg/sshstore ./pkg/sync \
-              ./pkg/tokenstore ./pkg/usb ./pkg/xhome
-            go test -race -timeout 60m -tags "ble codec_json tpm_simulator" -count=1 ./cmd/xkey/cmd ./pkg/gui/services
-            go vet -tags ble ./...
-            go test -race -timeout 60m -tags ble ./pkg/phone/ -count=1
-            go test -timeout 60m ./pkg/attestation/... -count=1
-          '
+          scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "set -e
+          $LEG_RUN"
 
       # The bigdisk pool (m2475): the same commands natively, as in lint-gates.
       # Go from setup-go at GO_VERSION; the runner image carries the toolchain
@@ -4451,42 +4486,15 @@ jobs:
           cache: ${{ runner.environment != 'self-hosted' }}
           go-version: ${{ env.GO_VERSION }}
 
-      - name: sdk/go and web/desktop tests (native)
+      - name: ${{ matrix.leg }} tests (native)
         if: ${{ runner.environment == 'self-hosted' }}
         env:
           GOTOOLCHAIN: local
           XKMS_NATIVE_BUILD: '1'
+          LEG_RUN: ${{ matrix.run }}
         run: |
           scripts/ci-go-integrity.sh
-          set -e
-          (cd sdk/go && go test -race -timeout 60m -v -tags codec_json ./...)
-          (cd web/desktop && go test -race -timeout 60m -v ./...)
-
-      - name: xkey tests (native)
-        if: ${{ runner.environment == 'self-hosted' }}
-        env:
-          GOTOOLCHAIN: local
-          XKMS_NATIVE_BUILD: '1'
-        run: |
-          scripts/ci-go-integrity.sh
-          set -e
-          cd xkey
-          go test -race -timeout 60m -v -tags "codec_json tpm_simulator" ./internal/lifecycle/... ./pkg/phone/... ./pkg/pairing/...
-          go test -race -timeout 60m -v -tags codec_json ./pkg/oath/...
-          go test -race -timeout 60m -tags "codec_json tpm_simulator" -count=1 \
-            ./cmd/e2eprobe ./cmd/xkey ./cmd/xkey/cmd \
-            ./pkg/agent ./pkg/audit ./pkg/backendregistry ./pkg/backup \
-            ./pkg/ccid ./pkg/cdp ./pkg/config ./pkg/gadget \
-            ./pkg/gui ./pkg/gui/events ./pkg/ipc ./pkg/keyboard ./pkg/luks \
-            ./pkg/nativemsg ./pkg/notify ./pkg/nssdb \
-            ./pkg/oidc/aws ./pkg/oidc/handlers \
-            ./pkg/pwimport ./pkg/qrgen ./pkg/qrscan ./pkg/secretservice \
-            ./pkg/serverregistry ./pkg/shellquote ./pkg/sshlocal ./pkg/sshstore ./pkg/sync \
-            ./pkg/tokenstore ./pkg/usb ./pkg/xhome
-          go test -race -timeout 60m -tags "ble codec_json tpm_simulator" -count=1 ./cmd/xkey/cmd ./pkg/gui/services
-          go vet -tags ble ./...
-          go test -race -timeout 60m -tags ble ./pkg/phone/ -count=1
-          go test -timeout 60m ./pkg/attestation/... -count=1
+          bash -ec "$LEG_RUN"
 
       - name: Tear down
         if: always() && runner.environment == 'github-hosted'
@@ -4886,6 +4894,95 @@ jobs:
         if: always() && runner.environment == 'github-hosted'
         run: scripts/ci-registry.sh release "${TOOLCHAIN_HOLD:-}" # CUSTOMIZE (go-xkms, ruling 169)
 
+  # CUSTOMIZE (go-xkms, #2775): the pkg/enclaveprovider/tpm conformance tests
+  # against swtpm (`make test-enclaveprovider-swtpm`), on the same runner and
+  # image as TPM2 Simulator Tests, on the same tier: CI Gate checks it as
+  # `full`, as it does TPM2 Simulator Tests.
+  enclaveprovider-swtpm:
+    name: Enclave Provider TPM Tests (swtpm)
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'bigdisk' }}   # v1.48
+    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && !contains(needs.preflight.outputs.mq_skip, ',enclaveprovider-swtpm,') }}
+    needs: [preflight, ci-images]
+    permissions:
+      contents: read
+      packages: read
+    timeout-minutes: 25
+    env:
+      GOFLAGS: -mod=readonly   # ruling 869: modules are never rewritten on the pool
+      CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
+      CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || 'pr' }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Mask the forge credentials
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+
+      # Ruling 887, as in TPM2 Simulator Tests.
+      - name: Mask the LAN addresses
+        run: scripts/ci-mask-lan.sh
+
+      - name: Reap stale CI stacks
+        if: runner.environment == 'github-hosted'
+        run: scripts/reap-stale-ci-stacks.sh "$CI_STACK_PREFIX"
+
+      - name: Route the image build through Athens
+        if: runner.environment == 'github-hosted'
+        run: |
+          if [ -n "${DEVCACHE_GOPROXY:-}" ] && curl -s -o /dev/null --max-time 5 "$DEVCACHE_GOPROXY/"; then
+            echo "GO_BUILD_PROXY=$DEVCACHE_GOPROXY|https://proxy.golang.org" >> "$GITHUB_ENV"
+          fi
+
+      # The toolchain image from ci-images carries swtpm, as for TPM2 Simulator Tests.
+      - name: Take the toolchain image
+        if: runner.environment == 'github-hosted'
+        timeout-minutes: 30
+        env:
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
+          TOOLCHAIN_REF: ${{ needs.ci-images.outputs.toolchain_ref }}
+          CI_REGISTRY_USER: ${{ github.actor }}
+          CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          reg=${CI_IMAGE_REGISTRY%/}
+          if [ -n "$reg" ]; then
+            host=${reg%%/*}
+            echo "::add-mask::$reg"
+            echo "::add-mask::$host"
+            echo "::add-mask::${host%%:*}"
+          fi
+          scripts/ci-registry.sh use toolchain "$TOOLCHAIN_REF" >> "$GITHUB_ENV"
+
+      - name: pkg/enclaveprovider/tpm on swtpm (toolchain image)
+        if: runner.environment == 'github-hosted'
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" make test-enclaveprovider-swtpm
+
+      # The bigdisk pool (m2475): the same command natively, as in TPM2 Simulator Tests.
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        if: ${{ runner.environment == 'self-hosted' }}
+        with:
+          cache: ${{ runner.environment != 'self-hosted' }}
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: pkg/enclaveprovider/tpm on swtpm (native)
+        if: ${{ runner.environment == 'self-hosted' }}
+        env:
+          GOTOOLCHAIN: local
+          XKMS_NATIVE_BUILD: '1'
+        run: |
+          scripts/ci-go-integrity.sh
+          make test-enclaveprovider-swtpm
+
+      - name: Tear down
+        if: always() && runner.environment == 'github-hosted'
+        run: scripts/ci-registry.sh release "${TOOLCHAIN_HOLD:-}"
+
   # Job 8 (FIPS 140-3 gate) IS NOT HERE ON PURPOSE. Do not re-add it without
   # reading go-xkms #23 first. The code half landed; the job is withheld until
   # pkg/pkcs11/module's arbitrary-IV CKM_AES_GCM surface and go-tpm's
@@ -5008,7 +5105,7 @@ jobs:
     timeout-minutes: 5        # v1.30
     # CUSTOMIZE: the repo's job list. Add every CUSTOMIZE job here AND as a
     # check line below; remove none of the template's jobs.
-    needs: [preflight, lint, image-build, coverage, coverage-total, lint-gates, integration, soak, static-analysis, build, nested-module-build, nested-module-test, build-raft, race, tpm2-simulator, ci-images, gitleaks, integration-images] # CUSTOMIZE (go-xkms, ruling 169): ci-images; v1.80 gitleaks; #2525: integration-images
+    needs: [preflight, lint, image-build, coverage, coverage-total, lint-gates, integration, soak, static-analysis, build, nested-module-build, nested-module-test, build-raft, race, tpm2-simulator, enclaveprovider-swtpm, ci-images, gitleaks, integration-images] # CUSTOMIZE (go-xkms, ruling 169): ci-images; v1.80 gitleaks; #2525: integration-images; #2775: enclaveprovider-swtpm
     steps:
       # v1.70 (the Codex review of go-xkms #2518): a held pull request run (a
       # draft, a conflict with the base, or a hold label; only a pull_request
@@ -5143,6 +5240,7 @@ jobs:
           check build-raft         "${{ needs.build-raft.result }}" full
           check race               "${{ needs.race.result }}" full
           check tpm2-simulator     "${{ needs.tpm2-simulator.result }}" full
+          check enclaveprovider-swtpm "${{ needs.enclaveprovider-swtpm.result }}" full   # #2775
           check ci-images          "${{ needs.ci-images.result }}" pr
           # <<< CUSTOMIZE
           exit $BAD
