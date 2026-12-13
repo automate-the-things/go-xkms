@@ -21,8 +21,12 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 // akRefusalCodes is the status a client acts on for each AK refusal:
@@ -67,4 +71,46 @@ func TestIssueAKCertificate_RefusalCodes(t *testing.T) {
 			}
 		})
 	}
+}
+
+// akNotLeaderError is a follower's refusal of the challenge store write as
+// the servicer returns it: the not-leader cause under the CA's storage
+// sentinel.
+func akNotLeaderError(op string) error {
+	return &xkms.ErrCAOperation{Operation: op, Err: &errs.Joined{
+		Lead:   ca.ErrStorageError,
+		Detail: "store attestation key challenge",
+		Cause:  &qrdbtransport.NotLeaderError{ShardID: 7, LeaderID: 3, LeaderAddress: "10.0.0.3:63001"},
+	}}
+}
+
+// assertNotLeaderStatus checks err is the typed not-leader redirect, not a
+// flattened AK refusal.
+func assertNotLeaderStatus(t *testing.T, err error) {
+	t.Helper()
+	st, ok := status.FromError(err)
+	if !ok {
+		t.Fatalf("error %v is not a gRPC status", err)
+	}
+	if st.Code() != codes.FailedPrecondition {
+		t.Fatalf("code = %v, want FailedPrecondition (err %v)", st.Code(), err)
+	}
+	info := notLeaderErrorInfo(t, st)
+	if info.Reason != notLeaderReason || info.Metadata["leader_address"] != "10.0.0.3:63001" {
+		t.Fatalf("ErrorInfo = %+v, want the not-leader redirect", info)
+	}
+}
+
+func TestChallengeAKCertificate_NotLeaderRedirects(t *testing.T) {
+	svc := NewService(nil, nil, nil)
+	svc.SetCA(&mockCAChallengeAK{err: akNotLeaderError("challenge ak certificate")})
+	_, err := svc.ChallengeAKCertificate(context.Background(), &pb.ChallengeAKCertificateRequest{CommonName: "test", AkPublicArea: []byte("area"), EkCertificate: []byte("ek")})
+	assertNotLeaderStatus(t, err)
+}
+
+func TestIssueAKCertificate_NotLeaderRedirects(t *testing.T) {
+	svc := NewService(nil, nil, nil)
+	svc.SetCA(&mockCAIssueAK{err: akNotLeaderError("issue ak certificate")})
+	_, err := svc.IssueAKCertificate(context.Background(), &pb.IssueAKCertificateRequest{ChallengeId: "id", ActivatedSecret: []byte("secret")})
+	assertNotLeaderStatus(t, err)
 }
