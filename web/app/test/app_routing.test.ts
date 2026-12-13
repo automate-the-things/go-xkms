@@ -214,6 +214,24 @@ describe("App session failure on a gated route", () => {
     expect(screen.queryByText(/Your session could not be loaded/)).toBeNull();
     expect(authMe).toHaveBeenCalledTimes(2);
   });
+
+  it("shows the session error with a retry on the dashboard instead of loading forever", async () => {
+    clearSession();
+    authMe.mockReset();
+    authMe.mockRejectedValueOnce(new Error("session service down"));
+    authMe.mockResolvedValue({ subject: "op-4", username: "viewer", roles: [], permissions: {}, capabilities: {} });
+    go("/dashboard");
+
+    render(App);
+
+    expect(await screen.findByText(/Your session could not be loaded: session service down/)).toBeInTheDocument();
+    expect(screen.queryByText("Loading your permissions…")).toBeNull();
+
+    screen.getByRole("button", { name: "Retry" }).click();
+
+    await waitFor(() => expect(screen.queryByText(/Your session could not be loaded/)).toBeNull());
+    expect(authMe).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe("App authentication guard", () => {
