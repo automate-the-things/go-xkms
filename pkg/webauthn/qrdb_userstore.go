@@ -280,6 +280,9 @@ func (s *qrdbUserStore) materialize(ctx context.Context, u *qrdbtransport.User) 
 	// active — only qrdbsdk.LifecycleActive authenticates.
 	user.SetLifecycle(qrdbsdk.Lifecycle(u.Lifecycle))
 	user.SetAuthMethods(u.AuthMethods)
+	// Roles are the record's go-qrdb role IDs, read on every path; Save
+	// never writes them back.
+	user.SetRoleIDs(u.RoleIDs)
 
 	// A read failure is returned, never skipped: a user handed back with
 	// silently FEWER credentials than they have would make the
