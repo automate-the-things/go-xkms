@@ -21,6 +21,8 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -238,6 +240,32 @@ func TestAdminRPCVocabulary_OptionsNameTheSDKConstant(t *testing.T) {
 		adminv1.AdminService_CreateEAB_FullMethodName,
 		adminv1.AdminService_GetStats_FullMethodName,
 	}, adminVocabularyMismatches(declared, renamed))
+}
+
+// The generated descriptor lags api/proto/admin.proto until it is
+// regenerated, so the source options are checked as well: against the SDK
+// vocabulary, and against the descriptor that gates the listeners.
+func TestAdminRPCVocabulary_SourceProtoMatches(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "api", "proto", "admin.proto"))
+	require.NoError(t, err)
+	src := string(raw)
+
+	fromSource, err := sourceProtoPermissions(src)
+	require.NoError(t, err)
+	assert.Empty(t, adminVocabularyMismatches(fromSource, adminRPCVocabulary),
+		"api/proto/admin.proto options must name the SDK constants in adminRPCVocabulary")
+	assert.Empty(t, adminVocabularyMismatches(fromSource, descriptorPermissions(adminv1.File_api_proto_admin_proto)),
+		"api/proto/admin.proto and the generated adminv1 descriptor differ: run make proto")
+
+	const option = `option (qrdb.v1.permission) = "acme_eab:create";`
+	require.Equal(t, 1, strings.Count(src, option))
+	edited, err := sourceProtoPermissions(strings.Replace(src, option, `option (qrdb.v1.permission) = "acme_eab:issue";`, 1))
+	require.NoError(t, err)
+	assert.Equal(t, []string{adminv1.AdminService_CreateEAB_FullMethodName}, adminVocabularyMismatches(edited, adminRPCVocabulary))
+
+	dropped, err := sourceProtoPermissions(strings.Replace(src, option, "", 1))
+	require.NoError(t, err)
+	assert.Equal(t, []string{adminv1.AdminService_CreateEAB_FullMethodName}, adminVocabularyMismatches(dropped, adminRPCVocabulary))
 }
 
 // TestDescriptorPermissions_SkipsMethodsWithoutTheOption verifies a method

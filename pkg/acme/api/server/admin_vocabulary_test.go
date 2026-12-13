@@ -16,6 +16,8 @@
 package server
 
 import (
+	"fmt"
+	"regexp"
 	"sort"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -84,4 +86,47 @@ func adminVocabularyMismatches(declared, vocabulary map[string]qrdbsdk.Permissio
 	}
 	sort.Strings(mismatched)
 	return mismatched
+}
+
+var (
+	protoPackageLine    = regexp.MustCompile(`^\s*package\s+([\w.]+)\s*;`)
+	protoServiceLine    = regexp.MustCompile(`^\s*service\s+(\w+)\s*\{`)
+	protoRPCLine        = regexp.MustCompile(`^\s*rpc\s+(\w+)\s*\(`)
+	protoPermissionLine = regexp.MustCompile(`^\s*option\s+\(qrdb\.v1\.permission\)\s*=\s*"([^"]*)"\s*;`)
+)
+
+// sourceProtoPermissions reads the (qrdb.v1.permission) option of every
+// rpc from .proto source text, keyed by gRPC full method name. An rpc
+// without the option maps to "", so a comparison reports it.
+func sourceProtoPermissions(src string) (map[string]qrdbsdk.Permission, error) {
+	var pkg, service, method string
+	perms := map[string]qrdbsdk.Permission{}
+	for _, line := range regexp.MustCompile(`\r?\n`).Split(src, -1) {
+		if m := protoPackageLine.FindStringSubmatch(line); m != nil {
+			pkg = m[1]
+			continue
+		}
+		if m := protoServiceLine.FindStringSubmatch(line); m != nil {
+			service = m[1]
+			continue
+		}
+		if m := protoRPCLine.FindStringSubmatch(line); m != nil {
+			if pkg == "" || service == "" {
+				return nil, fmt.Errorf("rpc %s outside a package and service", m[1])
+			}
+			method = "/" + pkg + "." + service + "/" + m[1]
+			perms[method] = ""
+			continue
+		}
+		if m := protoPermissionLine.FindStringSubmatch(line); m != nil && method != "" {
+			if perms[method] != "" {
+				return nil, fmt.Errorf("%s declares (qrdb.v1.permission) twice", method)
+			}
+			perms[method] = qrdbsdk.Permission(m[1])
+		}
+	}
+	if len(perms) == 0 {
+		return nil, fmt.Errorf("no rpc found")
+	}
+	return perms, nil
 }
