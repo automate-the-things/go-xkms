@@ -188,6 +188,34 @@ describe("App route gates on direct navigation", () => {
   });
 });
 
+describe("App session failure on a gated route", () => {
+  it("shows the session error with a retry, and mounts the view once the retry loads", async () => {
+    clearSession();
+    authMe.mockReset();
+    authMe.mockRejectedValueOnce(new Error("session service down"));
+    authMe.mockResolvedValue({
+      subject: "op-3",
+      username: "importer",
+      roles: ["importer"],
+      permissions: { "keys:import": true },
+      capabilities: {},
+    });
+    go("/import");
+
+    render(App);
+
+    expect(await screen.findByText(/Your session could not be loaded: session service down/)).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Import" })).toBeNull();
+    expect(authMe).toHaveBeenCalledOnce();
+
+    screen.getByRole("button", { name: "Retry" }).click();
+
+    expect(await screen.findByRole("heading", { name: "Import" })).toBeInTheDocument();
+    expect(screen.queryByText(/Your session could not be loaded/)).toBeNull();
+    expect(authMe).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("App authentication guard", () => {
   it("shows the login screen and no shell when unauthenticated", async () => {
     authState.status = "unauthenticated";

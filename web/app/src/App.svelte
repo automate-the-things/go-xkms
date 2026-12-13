@@ -37,7 +37,13 @@
   // Once authenticated, ensure the session (permissions + capabilities) is
   // loaded before the shell gates navigation. Runs whenever auth status flips.
   $effect(() => {
-    if (authStore.status === "authenticated" && sessionStore.me === null && !sessionStore.loading) {
+    // A failed load waits for Retry rather than looping against the server.
+    if (
+      authStore.status === "authenticated" &&
+      sessionStore.me === null &&
+      !sessionStore.loading &&
+      !sessionStore.error
+    ) {
       void loadSession();
     }
   });
@@ -65,7 +71,13 @@
   {/if}
 {:else}
   <AppShell>
-    {#if requirement && sessionStore.me === null}
+    {#if requirement && sessionStore.me === null && sessionStore.error && !sessionStore.loading}
+      <!-- The session failed to load: say so and offer a retry; the gated view stays unmounted. -->
+      <Alert kind="error">
+        <span>Your session could not be loaded: {sessionStore.error}</span>
+        <button type="button" class="btn btn-sm" onclick={() => void loadSession()}>Retry</button>
+      </Alert>
+    {:else if requirement && sessionStore.me === null}
       <!-- The session is still loading; the gate cannot judge yet. -->
     {:else if requirement && routeDenied}
       <PageHeader title="No access" />
