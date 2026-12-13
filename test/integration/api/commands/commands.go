@@ -247,9 +247,9 @@ func KeyCommands() []CommandDefinition {
 			RequiresServer:  true,
 		},
 		{
-			Name:            "key-info",
+			Name:            "key-get",
 			Category:        CategoryKey,
-			Command:         []string{"key", "info"},
+			Command:         []string{"key", "get"},
 			Description:     "Show key information",
 			RequiresBackend: true,
 			RequiresKeyDir:  true,
@@ -257,6 +257,7 @@ func KeyCommands() []CommandDefinition {
 			RequiredArgs: []ArgDefinition{
 				{Flag: "", Value: "test-key", Description: "Key ID", IsPositional: true},
 			},
+			ExpectedOutputContains: []string{"Key Information:", "CN:"},
 		},
 		{
 			Name:            "key-sign",
@@ -320,16 +321,20 @@ func CertCommands() []CommandDefinition {
 			RequiresServer:  true,
 		},
 		{
-			Name:            "cert-info",
+			Name:            "cert-get",
 			Category:        CategoryCert,
-			Command:         []string{"cert", "info"},
-			Description:     "Show certificate information",
+			Command:         []string{"cert", "get"},
+			Description:     "Retrieve a saved certificate",
 			RequiresBackend: true,
 			RequiresKeyDir:  true,
 			RequiresServer:  true,
 			RequiredArgs: []ArgDefinition{
 				{Flag: "", Value: "test-key", Description: "Key ID", IsPositional: true},
 			},
+			// A certificate must be saved under the key ID first: the
+			// protocol suites provision one and run this with its ID.
+			RequiresSetup:          true,
+			ExpectedOutputContains: []string{"-----BEGIN CERTIFICATE-----"},
 		},
 	}
 }
@@ -338,9 +343,9 @@ func CertCommands() []CommandDefinition {
 func TLSCommands() []CommandDefinition {
 	return []CommandDefinition{
 		{
-			Name:            "tls-cert",
+			Name:            "tls-get",
 			Category:        CategoryTLS,
-			Command:         []string{"tls", "cert"},
+			Command:         []string{"tls", "get"},
 			Description:     "Get TLS certificate bundle",
 			RequiresBackend: true,
 			RequiresKeyDir:  true,
@@ -348,6 +353,9 @@ func TLSCommands() []CommandDefinition {
 			RequiredArgs: []ArgDefinition{
 				{Flag: "", Value: "test-key", Description: "Key ID", IsPositional: true},
 			},
+			// As cert-get: needs a certificate saved under the key ID.
+			RequiresSetup:          true,
+			ExpectedOutputContains: []string{"TLS Certificate:", "-----BEGIN CERTIFICATE-----"},
 		},
 	}
 }
