@@ -2,9 +2,12 @@
 // package names its maintained replacement, and the console moves to it.
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
+// fileURLToPath, not URL.pathname: a Windows pathname keeps a leading slash
+// before the drive letter ("/C:/...").
 const read = (rel: string): string =>
-  readFileSync(decodeURIComponent(new URL(rel, import.meta.url).pathname), "utf8");
+  readFileSync(fileURLToPath(new URL(rel, import.meta.url)), "utf8");
 const lock = JSON.parse(read("../package-lock.json")) as {
   packages: Record<string, { deprecated?: string; link?: boolean }>;
 };
