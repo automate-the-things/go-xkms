@@ -1,0 +1,225 @@
+package e2e
+
+import (
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// acmeBoardMode selects what the stub client's cert request does.
+type acmeBoardMode int
+
+const (
+	// acmeIssues deploys a board-CA certificate with a tenant OU.
+	acmeIssues acmeBoardMode = iota
+	// acmeNoOU deploys a board-CA certificate without an OU.
+	acmeNoOU
+	// acmeRogueIssuer deploys a certificate from a CA the board does not serve.
+	acmeRogueIssuer
+	// acmeWrongKey deploys a certificate for a key other than the deployed one.
+	acmeWrongKey
+	// acmeAuthzFails fails the order at the http-01 authorization.
+	acmeAuthzFails
+)
+
+// stubClient is the headless acme-client stand-in: account show succeeds;
+// cert request checks the script wrote the e2e spec for STUB_IDENT with
+// http-01 on STUB_PORT, then deploys STUB_CERT/STUB_KEY beside the config or,
+// with STUB_FAIL, prints it as its last log line and exits 1.
+const stubClient = `#!/usr/bin/env bash
+cfg=""
+while [[ $# -gt 0 ]]; do
+	case "$1" in
+	-c) cfg=$2; shift 2 ;;
+	--log-format) shift 2 ;;
+	*) break ;;
+	esac
+done
+case "$1 $2" in
+"account show") echo "account e2e"; exit 0 ;;
+"cert request")
+	conf=$(<"$cfg")
+	for want in "cn: $STUB_IDENT" "challenge: http-01" "port: \"$STUB_PORT\"" "cert_path:"; do
+		if [[ "$conf" != *"$want"* ]]; then echo "config lacks $want" >&2; exit 2; fi
+	done
+	if [[ -n "${STUB_FAIL:-}" ]]; then echo "$STUB_FAIL" >&2; exit 1; fi
+	dir=$(dirname "$cfg")
+	cp "$STUB_CERT" "$dir/e2e.crt"
+	cp "$STUB_KEY" "$dir/e2e.key"
+	exit 0 ;;
+esac
+echo "unexpected: $*" >&2
+exit 2
+`
+
+// fakeACMEBoard serves a board whose TLS chain carries its CA, whose ACME
+// directory and new-nonce answer, and whose SignCSR refuses a caller without
+// credentials. It returns the board address and the environment that runs
+// the script with the stub client acting as mode says.
+func fakeACMEBoard(t *testing.T, mode acmeBoardMode) (string, []string) {
+	t.Helper()
+	boardCA := newTestCA(t, "xkms Root CA (fake imx95)")
+	leafKey := newKey(t)
+	leafDER := boardCA.issue(t, &x509.Certificate{
+		Subject:     pkix.Name{CommonName: "imx95"},
+		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")},
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}, &leafKey.PublicKey)
+
+	mux := http.NewServeMux()
+	var srv *httptest.Server
+	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	})
+	mux.HandleFunc("/acme/directory", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"newNonce":"` + srv.URL + `/acme/new-nonce","newAccount":"` +
+			srv.URL + `/acme/new-account","newOrder":"` + srv.URL + `/acme/new-order"}`))
+	})
+	mux.HandleFunc("/acme/new-nonce", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Replay-Nonce", "n1")
+		w.WriteHeader(http.StatusOK)
+	})
+	mux.HandleFunc("/api/v1/ca/sign-csr", func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, `{"error":"no client certificate provided"}`, http.StatusUnauthorized)
+	})
+	srv = httptest.NewUnstartedServer(mux)
+	srv.TLS = &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		Certificates: []tls.Certificate{{
+			Certificate: [][]byte{leafDER, boardCA.cert.Raw},
+			PrivateKey:  leafKey,
+		}},
+	}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	issuer, subject := boardCA, pkix.Name{CommonName: "e2e.example", OrganizationalUnit: []string{"tenant-a"}}
+	switch mode {
+	case acmeNoOU:
+		subject.OrganizationalUnit = nil
+	case acmeRogueIssuer:
+		issuer = newTestCA(t, "rogue CA")
+	}
+	key := newKey(t)
+	certKey := key
+	if mode == acmeWrongKey {
+		certKey = newKey(t)
+	}
+	der := issuer.issue(t, &x509.Certificate{
+		Subject:     subject,
+		DNSNames:    []string{"e2e.example"},
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}, &certKey.PublicKey)
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatalf("marshal key: %v", err)
+	}
+	dir := t.TempDir()
+	certFile, keyFile, client := filepath.Join(dir, "e2e.crt"), filepath.Join(dir, "e2e.key"), filepath.Join(dir, "acme-client")
+	for path, data := range map[string][]byte{
+		certFile: pemCert(der),
+		keyFile:  pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}),
+	} {
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(client, []byte(stubClient), 0o700); err != nil { //nolint:gosec // test stub must be executable
+		t.Fatal(err)
+	}
+	env := []string{
+		"ACME_CLIENT=" + client, "ACME_IDENTIFIER=e2e.example", "HTTP01_PORT=18080",
+		"STUB_IDENT=e2e.example", "STUB_PORT=18080", "STUB_CERT=" + certFile, "STUB_KEY=" + keyFile, "STUB_FAIL=",
+	}
+	if mode == acmeAuthzFails {
+		env = append(env, `STUB_FAIL=level=ERROR msg="certificate request failed" error="failed to wait for authorization: acme: authorization error for e2e.example: connection refused"`)
+	}
+	return strings.TrimPrefix(srv.URL, "https://"), env
+}
+
+// With ACME_CLIENT and ACME_IDENTIFIER the ACME path reaches the issued
+// certificate: steps 3 to 6 work and the run names the tenant OU.
+func TestEnrolmentScript_ACMEPathIssuesCertificate(t *testing.T) {
+	board, env := fakeACMEBoard(t, acmeIssues)
+	out, code := runScript(t, board, env...)
+	if code != 0 {
+		t.Fatalf("exit %d, want 0\n%s", code, out)
+	}
+	for _, want := range []string{"OK step 2", "OK step 3", "OK step 4", "OK step 5", "tenant OU: tenant-a", "OK step 6", "BOUNDARY ca:"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q\n%s", want, out)
+		}
+	}
+	for _, bad := range []string{"FAIL ", "STOP ", "NOT REACHED step 3", "config lacks"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("issuing run reports %q\n%s", bad, out)
+		}
+	}
+}
+
+// Without ACME_IDENTIFIER there is no name to validate: the order is not
+// reached and the run says why.
+func TestEnrolmentScript_ACMEPathWithoutIdentifierNotReached(t *testing.T) {
+	board, env := fakeACMEBoard(t, acmeIssues)
+	out, code := runScript(t, board, append(env, "ACME_IDENTIFIER=")...)
+	if code != 0 {
+		t.Fatalf("exit %d, want 0\n%s", code, out)
+	}
+	for _, want := range []string{"OK step 2", "NOT REACHED step 3: ACME_IDENTIFIER unset", "NOT REACHED step 6"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q\n%s", want, out)
+		}
+	}
+}
+
+// An order that fails at the http-01 authorization stops at step 4 with the
+// client's error, after step 3 worked.
+func TestEnrolmentScript_ACMEPathAuthorizationFailureStopsAtStep4(t *testing.T) {
+	board, env := fakeACMEBoard(t, acmeAuthzFails)
+	out, code := runScript(t, board, env...)
+	if code != 0 {
+		t.Fatalf("exit %d, want 0\n%s", code, out)
+	}
+	for _, want := range []string{"OK step 3", "STOP step 4: acme-client cert request e2e -> ", "failed to wait for authorization", "NOT REACHED step 5", "NOT REACHED step 6"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q\n%s", want, out)
+		}
+	}
+}
+
+// A certificate without a tenant OU stops step 6; one that does not chain to
+// the board CA or certifies another key is a defect and fails the run.
+func TestEnrolmentScript_ACMEPathBadCertificate(t *testing.T) {
+	for name, tc := range map[string]struct {
+		mode acmeBoardMode
+		code int
+		want string
+	}{
+		"no OU":        {acmeNoOU, 0, "STOP step 6: the ACME certificate chains to the board CA but its subject carries no OU"},
+		"rogue issuer": {acmeRogueIssuer, 1, "FAIL step 6: the ACME certificate does not chain to the board CA"},
+		"wrong key":    {acmeWrongKey, 1, "FAIL step 6: the ACME certificate does not certify the deployed key"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			board, env := fakeACMEBoard(t, tc.mode)
+			out, code := runScript(t, board, env...)
+			if code != tc.code {
+				t.Fatalf("exit %d, want %d\n%s", code, tc.code, out)
+			}
+			if !strings.Contains(out, tc.want) {
+				t.Errorf("output lacks %q\n%s", tc.want, out)
+			}
+			if strings.Contains(out, "OK step 6") {
+				t.Errorf("a bad certificate is reported OK\n%s", out)
+			}
+		})
+	}
+}
