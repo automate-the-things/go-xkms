@@ -188,9 +188,15 @@
     }));
   }
 
+  /**
+   * Unpairs a browser extension through the pairing service by its origin,
+   * and a phone or agent through the phone service by its name.
+   */
   async function handleUnpair(device: PairedDevice): Promise<void> {
     closeMenu();
-    const ok = await callBackendVoid('PhoneService', 'Unpair', device.name);
+    const ok = device.type === 'extension'
+      ? await callBackendVoid('PairingService', 'Unpair', device.address)
+      : await callBackendVoid('PhoneService', 'Unpair', device.name);
     if (ok) {
       removeDevice(device);
       addNotification('info', `${device.name} unpaired`);
@@ -289,12 +295,16 @@
           </button>
           {#if openMenuKey === row.id}
             <div class="context-menu" on:click|stopPropagation on:keydown|stopPropagation role="menu" tabindex="0">
-              {#if row.status !== 'connected'}
-                <button class="menu-item" on:click={() => handleConnect(row._device)}>Connect</button>
-              {:else}
-                <button class="menu-item" on:click={() => handleDisconnect(row._device)}>Disconnect</button>
+              <!-- Connect, Disconnect and Attest act through the phone
+                   service, which knows phones and agents only. -->
+              {#if row.type !== 'extension'}
+                {#if row.status !== 'connected'}
+                  <button class="menu-item" on:click={() => handleConnect(row._device)}>Connect</button>
+                {:else}
+                  <button class="menu-item" on:click={() => handleDisconnect(row._device)}>Disconnect</button>
+                {/if}
+                <button class="menu-item" on:click={() => handleAttest(row._device)}>Attest</button>
               {/if}
-              <button class="menu-item" on:click={() => handleAttest(row._device)}>Attest</button>
               <button class="menu-item" on:click={() => handleDetails(row._device)}>Details</button>
               <div class="menu-divider"></div>
               <button class="menu-item menu-danger" on:click={() => handleUnpair(row._device)}>Unpair</button>
