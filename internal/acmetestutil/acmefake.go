@@ -617,10 +617,16 @@ func orderedDNSNames(ids []FakeIdentifier) []string {
 // csrNamesMatch checks that the PKCS #10 request csr asks for exactly the
 // DNS names want (sorted), as a real server requires (RFC 8555 §7.4). Like
 // common servers it counts a subject common name as one of the CSR's names.
+// An IP address, email address or URI SAN is no DNS identifier: a CSR that
+// carries one does not match.
 func csrNamesMatch(csr []byte, want []string) error {
 	req, err := x509.ParseCertificateRequest(csr)
 	if err != nil {
 		return fmt.Errorf("parse CSR: %w", err)
+	}
+	if len(req.IPAddresses) > 0 || len(req.EmailAddresses) > 0 || len(req.URIs) > 0 {
+		return fmt.Errorf("CSR names IP addresses %v, email addresses %v, URIs %v on an order for DNS names %v",
+			req.IPAddresses, req.EmailAddresses, req.URIs, want)
 	}
 	set := map[string]bool{}
 	for _, n := range req.DNSNames {
