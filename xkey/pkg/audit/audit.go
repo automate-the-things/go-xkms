@@ -198,6 +198,15 @@ type Entry struct {
 	Error      string
 	DurationMs int64
 	Details    map[string]any
+
+	// Actor, TenantID, Resource and Outcome, when set, are the canonical
+	// fields of an event another component produced (a go-xkms key-use
+	// event): the go-qrdb store writes them as the record's own columns
+	// instead of xkey's defaults, so a tenant or actor query finds it.
+	Actor    string
+	TenantID string
+	Resource string
+	Outcome  string
 }
 
 // Logger is the audit logger interface. Every method returns an error per

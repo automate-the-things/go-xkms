@@ -41,6 +41,9 @@ const (
 	attrError      = "error"
 	attrDurationMs = "duration_ms"
 	attrDetails    = "details"
+	// attrSuccess carries Entry.Success when the event has its own
+	// canonical Outcome (not xkey's success/failure form).
+	attrSuccess = "success"
 )
 
 // qrdbQueryPageSize is the page size QRDBStore asks the sink for (the go-qrdb
@@ -508,9 +511,21 @@ func entryToQRDBEvent(e Entry) xkms.QRDBNodeAuditEvent {
 	case e.Backend != "":
 		resource = "backend:" + e.Backend
 	}
+	actor := qrdbActor
+	if e.Actor != "" {
+		actor = e.Actor
+	}
+	if e.Resource != "" {
+		resource = e.Resource
+	}
+	if e.Outcome != "" {
+		outcome = e.Outcome
+		attrs[attrSuccess] = e.Success
+	}
 	return xkms.QRDBNodeAuditEvent{
 		Timestamp:  e.Timestamp.UTC(),
-		Actor:      qrdbActor,
+		Actor:      actor,
+		TenantID:   e.TenantID,
 		Resource:   resource,
 		Action:     string(e.Operation),
 		Outcome:    outcome,
@@ -600,6 +615,14 @@ func qrdbEventToEntry(ev xkms.QRDBNodeAuditEvent) Entry {
 		DeviceName: str(attrDeviceName),
 		Error:      str(attrError),
 		Success:    ev.Outcome == "success" || strings.HasPrefix(ev.Outcome, "success:"),
+	}
+	if ok, set := ev.Attributes[attrSuccess].(bool); set {
+		// A canonical event: its own columns come back as they were written.
+		e.Success = ok
+		e.Actor = ev.Actor
+		e.TenantID = ev.TenantID
+		e.Resource = ev.Resource
+		e.Outcome = ev.Outcome
 	}
 	// A file-backed sink decodes numbers as float64.
 	switch d := ev.Attributes[attrDurationMs].(type) {
