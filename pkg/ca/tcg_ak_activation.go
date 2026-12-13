@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -79,6 +80,7 @@ type akChallengeRecord struct {
 	AKPublicArea []byte                   `json:"ak_public_area"`
 	SecretDigest []byte                   `json:"secret_digest"`
 	ExpiresAt    time.Time                `json:"expires_at"`
+	Slot         int                      `json:"slot"`
 }
 
 // certificateRequest rebuilds the certificate request the challenge was
@@ -101,6 +103,38 @@ func akChallengeKey(issuer, id string) string {
 // finds it, while every replica of the same issuer does.
 func akChallengePrefix(issuer string) string {
 	return akChallengeKeyPrefix + issuer + "/"
+}
+
+// akChallengeSlotKeyPrefix is where the capacity slots of pending challenges
+// live. Each pending challenge holds one numbered slot of its issuer, taken
+// with an insert-if-absent, so replicas racing for the last slot cannot both
+// win it.
+const akChallengeSlotKeyPrefix = "tcg-ak-challenge-slots/"
+
+// akChallengeSlotPrefix is the key prefix of one issuer's capacity slots.
+func akChallengeSlotPrefix(issuer string) string {
+	return akChallengeSlotKeyPrefix + issuer + "/"
+}
+
+// akChallengeSlotKey is the store key of one capacity slot.
+func akChallengeSlotKey(issuer string, slot int) string {
+	return akChallengeSlotPrefix(issuer) + strconv.Itoa(slot)
+}
+
+// akChallengeSlot is the value of a taken capacity slot: the challenge that
+// holds it and when that challenge lapses, so an expired holder's slot can
+// be reclaimed.
+type akChallengeSlot struct {
+	ChallengeID string    `json:"challenge_id"`
+	ExpiresAt   time.Time `json:"expires_at"`
+}
+
+// akChallengeCapacity is the number of pending challenges one issuer holds.
+func (ca *CA) akChallengeCapacity() int {
+	if ca.akChallengeLimit > 0 {
+		return ca.akChallengeLimit
+	}
+	return maxPendingAKChallenges
 }
 
 // akIssuerID names the CA's issuing key: the SHA-256 of its issuing
@@ -228,6 +262,11 @@ func (ca *CA) ChallengeAKCertificate(ctx context.Context, request *CertificateRe
 	}
 	id := hex.EncodeToString(idBytes)
 
+	expiresAt := ca.now().Add(AKChallengeTTL).UTC()
+	slot, slotValue, err := ca.reserveAKChallengeSlot(ctx, store, cad, issuer, id, expiresAt)
+	if err != nil {
+		return nil, err
+	}
 	record := akChallengeRecord{
 		IssuerID:     issuer,
 		TenantID:     request.TenantID,
@@ -235,23 +274,23 @@ func (ca *CA) ChallengeAKCertificate(ctx context.Context, request *CertificateRe
 		SANS:         request.SANS,
 		AKPublicArea: akPublicArea,
 		SecretDigest: digest[:],
-		ExpiresAt:    ca.now().Add(AKChallengeTTL).UTC(),
+		ExpiresAt:    expiresAt,
+		Slot:         slot,
 	}
 	// Marshalling snapshots the request: the stored bytes share nothing
 	// with the caller's slices.
 	buf, err := json.Marshal(&record)
 	if err != nil {
+		releaseAKChallengeSlot(ctx, cad, issuer, slot, slotValue)
 		return nil, &errs.Detail{Err: ErrTCGMakeCredentialFailed, Detail: fmt.Sprintf("encode challenge: %v", err)}
-	}
-
-	if err := ca.reserveAKChallengeCapacity(ctx, store, cad, issuer); err != nil {
-		return nil, err
 	}
 	stored, err := store.PutIfAbsent(ctx, akChallengeKey(issuer, id), buf)
 	if err != nil {
+		releaseAKChallengeSlot(ctx, cad, issuer, slot, slotValue)
 		return nil, &errs.Joined{Lead: ErrStorageError, Detail: "store attestation key challenge", Cause: err}
 	}
 	if !stored {
+		releaseAKChallengeSlot(ctx, cad, issuer, slot, slotValue)
 		return nil, &errs.Detail{Err: ErrTCGMakeCredentialFailed, Detail: "challenge id collision"}
 	}
 
@@ -263,50 +302,105 @@ func (ca *CA) ChallengeAKCertificate(ctx context.Context, request *CertificateRe
 	}, nil
 }
 
-// reserveAKChallengeCapacity refuses a new challenge while
-// maxPendingAKChallenges records are pending, after dropping the expired
-// ones.
-func (ca *CA) reserveAKChallengeCapacity(ctx context.Context, store storage.Backend, cad storage.CompareAndDeleter, issuer string) error {
-	keys, err := store.List(ctx, akChallengePrefix(issuer))
+// reserveAKChallengeSlot takes one of the issuer's capacity slots for the
+// challenge id and returns the slot with its stored bytes. When every slot
+// is held it reclaims the slots of lapsed challenges once; if none frees up
+// the challenge is refused with ErrTCGAKChallengeLimit.
+func (ca *CA) reserveAKChallengeSlot(ctx context.Context, store storage.Backend, cad storage.CompareAndDeleter, issuer, id string, expiresAt time.Time) (int, []byte, error) {
+	value, err := json.Marshal(&akChallengeSlot{ChallengeID: id, ExpiresAt: expiresAt})
 	if err != nil {
-		return &errs.Joined{Lead: ErrStorageError, Detail: "list attestation key challenges", Cause: err}
+		return 0, nil, &errs.Detail{Err: ErrTCGMakeCredentialFailed, Detail: fmt.Sprintf("encode challenge slot: %v", err)}
 	}
-	if len(keys) < maxPendingAKChallenges {
-		return nil
+	limit := ca.akChallengeCapacity()
+	for pass := range 2 {
+		if pass > 0 {
+			if err := ca.pruneExpiredAKChallenges(ctx, store, cad, issuer); err != nil {
+				return 0, nil, err
+			}
+		}
+		keys, err := store.List(ctx, akChallengeSlotPrefix(issuer))
+		if err != nil {
+			return 0, nil, &errs.Joined{Lead: ErrStorageError, Detail: "list attestation key challenge slots", Cause: err}
+		}
+		if len(keys) >= limit {
+			continue
+		}
+		taken := make(map[string]struct{}, len(keys))
+		for _, key := range keys {
+			taken[key] = struct{}{}
+		}
+		for slot := range limit {
+			key := akChallengeSlotKey(issuer, slot)
+			if _, ok := taken[key]; ok {
+				continue
+			}
+			// The insert-if-absent is the reservation: of the callers that
+			// saw this slot free, on any replica, exactly one takes it.
+			stored, err := store.PutIfAbsent(ctx, key, value)
+			if err != nil {
+				return 0, nil, &errs.Joined{Lead: ErrStorageError, Detail: "reserve attestation key challenge slot", Cause: err}
+			}
+			if stored {
+				return slot, value, nil
+			}
+		}
 	}
-	if err := ca.pruneExpiredAKChallenges(ctx, store, cad, issuer); err != nil {
-		return err
-	}
-	keys, err = store.List(ctx, akChallengePrefix(issuer))
-	if err != nil {
-		return &errs.Joined{Lead: ErrStorageError, Detail: "list attestation key challenges", Cause: err}
-	}
-	if len(keys) >= maxPendingAKChallenges {
-		return ErrTCGAKChallengeLimit
-	}
-	return nil
+	return 0, nil, ErrTCGAKChallengeLimit
 }
 
-// pruneExpiredAKChallenges deletes expired and unreadable challenge
-// records. Each delete is guarded on the bytes read, so a record another
-// replica consumed or replaced meanwhile is left alone.
+// releaseAKChallengeSlot frees a slot this caller holds. The delete is
+// guarded by the slot's exact bytes, so a slot another challenge has since
+// taken is left alone. A failed release is not reported: the slot lapses
+// with its challenge and is reclaimed by the next prune.
+func releaseAKChallengeSlot(ctx context.Context, cad storage.CompareAndDeleter, issuer string, slot int, value []byte) {
+	_, _ = cad.CompareAndDelete(ctx, akChallengeSlotKey(issuer, slot), value)
+}
+
+// pruneExpiredAKChallenges frees the issuer's expired and unreadable
+// capacity slots with the challenge records they count. Each delete is
+// guarded on the bytes read, so a slot or record another replica consumed or
+// replaced meanwhile is left alone.
 func (ca *CA) pruneExpiredAKChallenges(ctx context.Context, store storage.Backend, cad storage.CompareAndDeleter, issuer string) error {
 	now := ca.now()
 	stale := make(map[string][]byte)
-	err := store.Scan(ctx, akChallengePrefix(issuer), func(key string, value []byte) error {
-		var record akChallengeRecord
-		if json.Unmarshal(value, &record) != nil || !now.Before(record.ExpiresAt) {
+	err := store.Scan(ctx, akChallengeSlotPrefix(issuer), func(key string, value []byte) error {
+		var slot akChallengeSlot
+		if json.Unmarshal(value, &slot) != nil || !now.Before(slot.ExpiresAt) {
 			stale[key] = append([]byte(nil), value...)
 		}
 		return nil
 	})
 	if err != nil {
-		return &errs.Joined{Lead: ErrStorageError, Detail: "scan attestation key challenges", Cause: err}
+		return &errs.Joined{Lead: ErrStorageError, Detail: "scan attestation key challenge slots", Cause: err}
 	}
 	for key, value := range stale {
-		if _, err := cad.CompareAndDelete(ctx, key, value); err != nil {
-			return &errs.Joined{Lead: ErrStorageError, Detail: "prune attestation key challenge", Cause: err}
+		// The lapsed challenge goes first, so no pending record is ever
+		// left without the slot that counts it.
+		var slot akChallengeSlot
+		if json.Unmarshal(value, &slot) == nil && validAKChallengeID(slot.ChallengeID) {
+			if err := pruneAKChallengeRecord(ctx, store, cad, akChallengeKey(issuer, slot.ChallengeID)); err != nil {
+				return err
+			}
 		}
+		if _, err := cad.CompareAndDelete(ctx, key, value); err != nil {
+			return &errs.Joined{Lead: ErrStorageError, Detail: "prune attestation key challenge slot", Cause: err}
+		}
+	}
+	return nil
+}
+
+// pruneAKChallengeRecord removes a lapsed challenge record, guarded by the
+// bytes read, so a racing redemption decides who removes it.
+func pruneAKChallengeRecord(ctx context.Context, store storage.Backend, cad storage.CompareAndDeleter, key string) error {
+	buf, err := store.Get(ctx, key)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			return nil
+		}
+		return &errs.Joined{Lead: ErrStorageError, Detail: "get attestation key challenge", Cause: err}
+	}
+	if _, err := cad.CompareAndDelete(ctx, key, buf); err != nil {
+		return &errs.Joined{Lead: ErrStorageError, Detail: "prune attestation key challenge", Cause: err}
 	}
 	return nil
 }
@@ -372,6 +466,7 @@ func (ca *CA) ActivateAKCertificate(ctx context.Context, challengeID, tenantID s
 	if !consumed {
 		return nil, ErrTCGAKChallengeUnknown
 	}
+	ca.releaseConsumedAKChallengeSlot(ctx, store, cad, issuer, challengeID, record.Slot)
 
 	if !ca.now().Before(record.ExpiresAt) {
 		return nil, ErrTCGAKChallengeExpired
@@ -386,6 +481,21 @@ func (ca *CA) ActivateAKCertificate(ctx context.Context, challengeID, tenantID s
 		return nil, err
 	}
 	return ca.issueAKCertificate(ctx, record.certificateRequest(), akPublicKey)
+}
+
+// releaseConsumedAKChallengeSlot frees the slot a consumed challenge held,
+// if that challenge still holds it.
+func (ca *CA) releaseConsumedAKChallengeSlot(ctx context.Context, store storage.Backend, cad storage.CompareAndDeleter, issuer, challengeID string, slot int) {
+	key := akChallengeSlotKey(issuer, slot)
+	value, err := store.Get(ctx, key)
+	if err != nil {
+		return
+	}
+	var held akChallengeSlot
+	if json.Unmarshal(value, &held) != nil || held.ChallengeID != challengeID {
+		return
+	}
+	releaseAKChallengeSlot(ctx, cad, issuer, slot, value)
 }
 
 // parseAKPublicArea parses a marshalled TPMT_PUBLIC and returns its public

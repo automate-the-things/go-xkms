@@ -282,6 +282,10 @@ type CA struct {
 	// in-memory-only tracking.
 	revocationStore storage.Backend
 
+	// akChallengeLimit caps pending AK challenges per issuer; zero means
+	// maxPendingAKChallenges.
+	akChallengeLimit int
+
 	// Serial number generator
 	serialGen SerialGenerator
 
