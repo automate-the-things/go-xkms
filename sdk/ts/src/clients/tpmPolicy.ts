@@ -67,9 +67,12 @@ export class TpmPolicyClient {
   }
 
   /**
-   * POST /api/v1/tpm/policies/{name}/update — re-captures and re-approves.
-   * A policy with a pcr condition needs branchUpdate: the branch and its
-   * signed reference values (pkg/api/transport.TPMPolicyUpdateRequest).
+   * POST /api/v1/tpm/policies/{name}/update — updates one named branch from a
+   * signed CoRIM. A policy with a pcr condition needs branchUpdate: the
+   * branch and its signed reference values
+   * (pkg/api/transport.TPMPolicyUpdateRequest); the server never captures
+   * live PCR values. Without branchUpdate it re-approves a policy that has
+   * no pcr condition, and refuses one that has.
    */
   update(name: string, tenantId?: string, branchUpdate?: TPMPolicyBranchUpdate): Promise<TPMPolicy> {
     return this.http.request('POST', policyPath(name, 'update'), {

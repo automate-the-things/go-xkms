@@ -82,9 +82,7 @@ func TestEnsurePKCS11Backend_RefusesAWrongPIN(t *testing.T) {
 }
 
 // TestEnsurePKCS11Backend_RefusesAMissingLibrary proves a library path that
-// does not exist leaves no PKCS#11 backend to log in to, and says so: the
-// configured default backend fails closed (xkms.AutoInitialize never falls
-// back to another store) and the error names the missing library.
+// does not exist leaves no PKCS#11 backend to log in to, and says so.
 func TestEnsurePKCS11Backend_RefusesAMissingLibrary(t *testing.T) {
 	cfg := pkcs11PIVConfig(t, "xkey-piv-no-lib")
 	cfg.PKCS11Library = filepath.Join(t.TempDir(), "missing.so")

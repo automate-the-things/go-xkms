@@ -46,7 +46,6 @@ __export(index_exports, {
   SshClient: () => SshClient,
   TenantsClient: () => TenantsClient,
   TpmPolicyClient: () => TpmPolicyClient,
-  UnsupportedSignatureAlgorithmError: () => UnsupportedSignatureAlgorithmError,
   UsersClient: () => UsersClient,
   VAULT_PASSKEY_RP_NAME: () => VAULT_PASSKEY_RP_NAME,
   VaultPasskeyPrfUnsupportedError: () => VaultPasskeyPrfUnsupportedError,
@@ -147,16 +146,6 @@ var XkmsNetworkError = class extends Error {
     __publicField(this, "cause2");
     this.name = "XkmsNetworkError";
     this.cause2 = cause;
-  }
-};
-var UnsupportedSignatureAlgorithmError = class extends Error {
-  constructor(algorithm, format) {
-    super(`ssh: signature format ${JSON.stringify(format)} does not match the requested algorithm ${JSON.stringify(algorithm)}`);
-    __publicField(this, "algorithm");
-    __publicField(this, "format");
-    this.name = "UnsupportedSignatureAlgorithmError";
-    this.algorithm = algorithm;
-    this.format = format;
   }
 };
 function parseErrorEnvelope(status, statusText, bodyText, correlationId) {
@@ -1222,14 +1211,8 @@ var SshClient = class {
     return this.http.request("GET", keyPath2(scope, owner, name, "/public"));
   }
   /** POST /xkms/v1/ssh/keys/{scope}/{owner}/{name}/sign */
-  async sign(scope, owner, name, req) {
-    const res = await this.http.request("POST", keyPath2(scope, owner, name, "/sign"), {
-      body: req
-    });
-    if (req.algorithm && res.format !== req.algorithm) {
-      throw new UnsupportedSignatureAlgorithmError(req.algorithm, res.format);
-    }
-    return res;
+  sign(scope, owner, name, req) {
+    return this.http.request("POST", keyPath2(scope, owner, name, "/sign"), { body: req });
   }
   // ------------------------------------------------------------------
   // Known hosts
@@ -1384,14 +1367,10 @@ var TpmPolicyClient = class {
   get(name, tenantId) {
     return this.http.request("GET", policyPath(name), { query: { tenant_id: tenantId } });
   }
-  /**
-   * POST /api/v1/tpm/policies/{name}/update — re-captures and re-approves.
-   * A policy with a pcr condition needs branchUpdate: the branch and its
-   * signed reference values (pkg/api/transport.TPMPolicyUpdateRequest).
-   */
-  update(name, tenantId, branchUpdate) {
+  /** POST /api/v1/tpm/policies/{name}/update — re-captures and re-approves. */
+  update(name, tenantId) {
     return this.http.request("POST", policyPath(name, "update"), {
-      body: { tenant_id: tenantId, name, ...branchUpdate }
+      body: { tenant_id: tenantId, name }
     });
   }
   /** POST /api/v1/tpm/policies/{name}/revoke — withdraws the approval. */
@@ -1891,7 +1870,6 @@ async function unlockWithXkey(fingerprints, win = window, timeoutMs = XKEY_UNLOC
   SshClient,
   TenantsClient,
   TpmPolicyClient,
-  UnsupportedSignatureAlgorithmError,
   UsersClient,
   VAULT_PASSKEY_RP_NAME,
   VaultPasskeyPrfUnsupportedError,
