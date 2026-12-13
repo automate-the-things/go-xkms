@@ -73,7 +73,7 @@ beforeEach(() => {
 });
 
 describe("UsersView", () => {
-  it("renders username, display name, role and enabled state", async () => {
+  it("renders username, display name, every role and enabled state", async () => {
     await withPermissions({ "users:create": true, "users:update": true, "users:delete": true });
     list.mockResolvedValue({ users: [user()], page: 1, page_size: 50, total: 1, has_more: false });
 
