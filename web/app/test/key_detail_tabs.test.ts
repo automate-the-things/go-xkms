@@ -254,7 +254,7 @@ describe("key operations on keys as the daemon lists them", () => {
     ]);
     expect(enabledOperations(listedKey("list-chacha"), "enabled", every)).toContain("batch");
     expect(enabledOperations(listedKey("list-rsa"), "enabled", every)).toEqual([
-      "sign", "verify", "encrypt", "wrap", "data-key", "transfer", "attestation",
+      "sign", "verify", "encrypt", "wrap", "transfer", "attestation",
     ]);
     expect(enabledOperations(listedKey("list-ec"), "enabled", every)).toEqual([
       "sign", "verify", "wrap", "derive", "transfer", "attestation",
@@ -290,7 +290,7 @@ describe("key operations per key type and state", () => {
   it("offers the operations each key type supports", () => {
     expect(enabledOperations(ecKey, "enabled", every)).toEqual(["sign", "verify", "wrap", "derive", "transfer", "attestation"]);
     expect(enabledOperations(rsaKey, "enabled", every)).toEqual([
-      "sign", "verify", "encrypt", "wrap", "data-key", "transfer", "attestation",
+      "sign", "verify", "encrypt", "wrap", "transfer", "attestation",
     ]);
     expect(enabledOperations(edKey, "enabled", every)).toEqual(["sign", "verify", "wrap", "transfer", "attestation"]);
     expect(enabledOperations(aesKey, "enabled", every)).toEqual([
@@ -306,7 +306,11 @@ describe("key operations per key type and state", () => {
       "Rewrap needs a symmetric key; this key is rsa (rsa-2048).",
     );
     expect(operationDisabledReason("data-key", edKey, "enabled", every)).toBe(
-      "Data keys needs a symmetric or RSA key; this key is ed25519 (ed25519).",
+      "Data keys needs a symmetric key; this key is ed25519 (ed25519).",
+    );
+    // The default daemon refuses RSA (PKCS#1 v1.5) data-key wrapping.
+    expect(operationDisabledReason("data-key", listedKey("list-rsa"), "enabled", every)).toMatch(
+      /^Data keys needs a symmetric key: the server wraps a data key under RSA only when legacy PKCS#1 v1\.5 key wrapping is enabled/,
     );
     expect(operationDisabledReason("batch", ecKey, "enabled", every)).toBe(
       "Batch needs a symmetric key; this key is ecdsa (ecdsa-p256).",
