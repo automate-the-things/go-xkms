@@ -35,6 +35,7 @@ import (
 	deviceattest01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/device-attest-01"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/dice"
 	"github.com/stretchr/testify/require"
 )
@@ -210,7 +211,9 @@ func TestBindDeviceAttestationKey_DifferentKeyRefused(t *testing.T) {
 
 	problem := setup.bind(t, setup.rec, newDICEAliasDeviceKey(t))
 	requireProblem(t, problem, common.ErrTypeBadCSR)
-	require.Contains(t, problem.Detail, deviceattest01.ErrPossessionKeyMismatch.Error())
+	// The key is checked before the registry is read and before the
+	// possession request, so the refusal is the key binding's.
+	require.Contains(t, problem.Detail, attestation.ErrKeyNotBound.Error())
 }
 
 // TestBindDeviceAttestationKey_NoRecordRefused proves a permanent-identifier

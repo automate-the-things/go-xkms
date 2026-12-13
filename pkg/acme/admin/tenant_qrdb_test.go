@@ -34,6 +34,8 @@ import (
 type fakeTenantServicer struct {
 	qrdbsdk.ServiceTenantServicer
 	tenants map[string]*qrdbsdk.ServiceTenantInfo
+	// statusPatches counts UpdateTenant calls that carried a status.
+	statusPatches int
 }
 
 func newFakeTenantServicer() *fakeTenantServicer {
@@ -45,7 +47,7 @@ func (f *fakeTenantServicer) CreateTenant(ctx context.Context, id, name string, 
 		return nil, qrdbsdk.ErrTenantExists
 	}
 	now := time.Now()
-	t := &qrdbsdk.ServiceTenantInfo{ID: id, Name: name, CreatedAt: now, UpdatedAt: now}
+	t := &qrdbsdk.ServiceTenantInfo{ID: id, Name: name, Status: qrdbsdk.TenantStatusActive, CreatedAt: now, UpdatedAt: now}
 	f.tenants[id] = t
 	cp := *t
 	return &cp, nil
@@ -83,6 +85,10 @@ func (f *fakeTenantServicer) UpdateTenant(ctx context.Context, tenantID string, 
 	}
 	if patch.Name != "" {
 		t.Name = patch.Name
+	}
+	if patch.Status != nil {
+		f.statusPatches++
+		t.Status = *patch.Status
 	}
 	t.UpdatedAt = time.Now()
 	cp := *t
