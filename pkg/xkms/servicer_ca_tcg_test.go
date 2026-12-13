@@ -381,14 +381,16 @@ func TestIssueAKCertificate_EmptyChallengeID(t *testing.T) {
 	assert.Contains(t, err.Error(), "challenge id required")
 }
 
+// TestIssueAKCertificate_EmptySecret: an empty answer reaches the CA,
+// whose refusal is returned (see EmptySecretConsumesTheChallenge).
 func TestIssueAKCertificate_EmptySecret(t *testing.T) {
-	svc := setupServiceWithTCGCA(t, &mockTCGCA{})
+	caErr := errors.New("ca: attestation key activation failed")
+	svc := setupServiceWithTCGCA(t, &mockTCGCA{akCertErr: caErr})
 	resp, err := svc.IssueAKCertificate(context.Background(), &transport.IssueAKCertificateRequest{
 		ChallengeID: "challenge-1",
 	})
 	assert.Nil(t, resp)
-	assert.ErrorIs(t, err, ErrNilData)
-	assert.Contains(t, err.Error(), "activated secret required")
+	assert.ErrorIs(t, err, caErr)
 }
 
 func TestIssueAKCertificate_NoCA(t *testing.T) {

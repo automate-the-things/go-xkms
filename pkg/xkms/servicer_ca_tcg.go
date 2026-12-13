@@ -110,9 +110,9 @@ func (s *XKMSService) IssueAKCertificate(ctx context.Context, req *transport.Iss
 	if req.ChallengeID == "" {
 		return nil, &ErrValidation{Sentinel: ErrNilData, Detail: "challenge id required"}
 	}
-	if len(req.ActivatedSecret) == 0 {
-		return nil, &ErrValidation{Sentinel: ErrNilData, Detail: "activated secret required"}
-	}
+	// An empty secret is still an answer: the CA consumes the challenge
+	// and refuses it, so it is not refused here, where the challenge would
+	// stay open for another guess.
 
 	tcg, err := s.getTCGCA()
 	if err != nil {
