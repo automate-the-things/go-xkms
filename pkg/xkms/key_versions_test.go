@@ -409,7 +409,9 @@ func TestDeleteKey_DeletesEveryVersion(t *testing.T) {
 	rotate(t, svc, "", "k")
 	rotate(t, svc, "", "k")
 
+	withKeyPolicyStore(t, svc)
 	require.NoError(t, svc.DeleteKey(ctx, "software", "k"))
+	purgeDeletedKeys(t, svc)
 
 	b, err := svc.LookupBackend("software")
 	require.NoError(t, err)
