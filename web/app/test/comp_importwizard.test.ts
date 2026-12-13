@@ -85,6 +85,25 @@ describe("ImportWizard", () => {
     await waitFor(() => expect(select.value).toBe("software"));
   });
 
+  it("offers the RSA-AES hybrid wrap and starts an RSA import with it", async () => {
+    render(ImportWizard, { props: { onClose: () => {}, onImported: () => {} } });
+    await waitFor(() => expect(backendsList).toHaveBeenCalledOnce());
+
+    const algo = screen.getByLabelText("Wrapping algorithm") as HTMLSelectElement;
+    expect([...algo.options].map((o) => o.value)).toContain("RSA_AES_KEY_WRAP_SHA_256");
+
+    await fireEvent.change(screen.getByLabelText("Key type"), { target: { value: "rsa" } });
+    await waitFor(() => expect(algo.value).toBe("RSA_AES_KEY_WRAP_SHA_256"));
+
+    await fireEvent.input(screen.getByLabelText("Key ID"), { target: { value: "rsa-key" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Get wrapping parameters", hidden: true }));
+    await waitFor(() => expect(importParams).toHaveBeenCalledOnce());
+    expect(importParams.mock.calls[0]![0]).toMatchObject({
+      key_type: "rsa",
+      algorithm: "RSA_AES_KEY_WRAP_SHA_256",
+    });
+  });
+
   it("refuses to request wrapping parameters without a key ID", async () => {
     render(ImportWizard, { props: { onClose: () => {}, onImported: () => {} } });
     await waitFor(() => expect(backendsList).toHaveBeenCalledOnce());

@@ -20,12 +20,23 @@
   }
   let { onClose, onImported }: Props = $props();
 
+  // RSA_AES_KEY_WRAP_SHA_256 wraps an ephemeral AES key under RSA-OAEP and
+  // the material under that key (RFC 3394 with padding), so it carries
+  // material larger than one OAEP block: a PKCS#8 RSA private key exceeds
+  // what direct OAEP fits under a 2048-bit wrapping key.
   const algorithms = [
     "RSAES_OAEP_SHA_256",
     "RSAES_OAEP_SHA_1",
+    "RSA_AES_KEY_WRAP_SHA_256",
     "AES_KEY_WRAP",
     "AES_KEY_WRAP_PAD",
   ] as const;
+  const HYBRID = "RSA_AES_KEY_WRAP_SHA_256";
+
+  /** The wrapping algorithm a key type starts with: the hybrid one for RSA material. */
+  function defaultAlgorithm(type: string): string {
+    return type === "rsa" ? HYBRID : algorithms[0];
+  }
 
   type Step = 1 | 2 | 3;
   let step = $state<Step>(1);
@@ -228,7 +239,11 @@
         </label>
         <label class="form-control">
           <span class="label-text">Key type</span>
-          <select class="select select-bordered select-sm" bind:value={keyType}>
+          <select
+            class="select select-bordered select-sm"
+            bind:value={keyType}
+            onchange={(e) => (algorithm = defaultAlgorithm(e.currentTarget.value))}
+          >
             <option>symmetric</option><option>rsa</option><option>ecdsa</option><option>ed25519</option>
           </select>
         </label>
