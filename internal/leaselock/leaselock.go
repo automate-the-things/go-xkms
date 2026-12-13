@@ -93,7 +93,7 @@ func (l *Locker) Lock(ctx context.Context, name string) (*Held, error) {
 	if err != nil {
 		return nil, err
 	}
-	h := &Held{release: release, ttl: l.ttl, lost: make(chan struct{}), stop: make(chan struct{}), done: make(chan struct{})}
+	h := &Held{release: release, ttl: l.ttl, lost: make(chan struct{}), stop: make(chan struct{}), done: make(chan struct{}), renewSem: make(chan struct{}, 1)}
 	lease, err := l.acquire(ctx, l.Key(name))
 	if err != nil {
 		release()
@@ -270,9 +270,10 @@ type Held struct {
 	done     chan struct{}
 	// ttl is the lease's TTL; a renewal call gets ttl/3 to complete.
 	ttl time.Duration
-	// renewMu serialises renewals, the renewer's and Confirm's, with the
-	// loss check before each and the loss each failure records.
-	renewMu sync.Mutex
+	// renewSem serialises renewals, the renewer's and Confirm's, with the
+	// loss check before each and the loss each failure records. It is a
+	// semaphore, not a mutex, so a renewal waiting for it ends with its ctx.
+	renewSem chan struct{}
 }
 
 func (h *Held) markLost() { h.lostOnce.Do(func() { close(h.lost) }) }
@@ -321,24 +322,24 @@ func (h *Held) Confirm(ctx context.Context) error {
 	return h.renewOnce(ctx)
 }
 
-// renewOnce renews the lease once. Under renewMu it checks for a recorded
+// renewOnce renews the lease once. Holding renewSem it checks for a recorded
 // loss, renews, and records a failed renewal as a loss, so no renewal
 // succeeds after another recorded a loss. The call gets ttl/3, timed from
 // when it holds the lock: a renewal that waited for another keeps its whole
 // budget, and a lease service that never answers cannot hold the lock, or a
-// caller without a deadline, past it. A renewal ended by ctx itself returns
-// ctx's error and records no loss.
+// caller without a deadline, past it. A renewal ended by ctx itself, while
+// it waits for renewSem or during the call, returns ctx's error and records
+// no loss. A renewal the service accepted still returns ErrLost if a loss
+// was recorded or the lease ended meanwhile.
 func (h *Held) renewOnce(ctx context.Context) error {
-	h.renewMu.Lock()
-	defer h.renewMu.Unlock()
-	if err := h.Check(); err != nil {
-		return err
-	}
 	select {
-	case <-h.lease.Done():
-		h.markLost()
-		return ErrLost
-	default:
+	case h.renewSem <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-h.renewSem }()
+	if err := h.lostNow(); err != nil {
+		return err
 	}
 	callCtx, cancel := context.WithTimeout(ctx, h.ttl/3)
 	defer cancel()
@@ -349,7 +350,25 @@ func (h *Held) renewOnce(ctx context.Context) error {
 		h.markLost()
 		return errors.Join(ErrLost, err)
 	}
-	return nil
+	// The lease may have ended, and the renewer recorded it, while the
+	// accepted renewal was on its way back: a renewal never reports a lease
+	// held once a loss is seen.
+	return h.lostNow()
+}
+
+// lostNow returns ErrLost if a loss is recorded or the lease has ended,
+// recording the latter.
+func (h *Held) lostNow() error {
+	if err := h.Check(); err != nil {
+		return err
+	}
+	select {
+	case <-h.lease.Done():
+		h.markLost()
+		return ErrLost
+	default:
+		return nil
+	}
 }
 
 // Hold runs fn under a context that ends if the lease is lost, and returns
