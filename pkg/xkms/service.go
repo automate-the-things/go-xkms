@@ -701,7 +701,15 @@ func Initialize(config *ServiceConfig) error {
 	var initErr error
 
 	initOnce.Do(func() {
-		service, initErr = NewService(config)
+		// The service is built outside the lock and published under the
+		// same lock Get reads it under, so a concurrent first caller sees
+		// either no service or one fully built (its audit sink and policy
+		// store installed), never a torn pointer.
+		svc, err := NewService(config)
+		initErr = err
+		initMu.Lock()
+		service = svc
+		initMu.Unlock()
 	})
 
 	return initErr
@@ -1581,11 +1589,11 @@ func Seal(ctx context.Context, data []byte, opts *types.SealOptions) (*types.Sea
 	if err != nil {
 		return nil, err
 	}
-	service.mu.RLock()
-	name := service.defaultBackend
-	service.mu.RUnlock()
-
-	return service.sealWith(ctx, b, name, data, opts)
+	svc, err := Get()
+	if err != nil {
+		return nil, err
+	}
+	return svc.sealWith(ctx, b, svc.defaultBackendName(), data, opts)
 }
 
 // SealWithBackend seals data using a specific backend.
@@ -1600,8 +1608,11 @@ func SealWithBackend(ctx context.Context, backendName string, data []byte, opts 
 	if err != nil {
 		return nil, err
 	}
-
-	return service.sealWith(ctx, b, backendName, data, opts)
+	svc, err := Get()
+	if err != nil {
+		return nil, err
+	}
+	return svc.sealWith(ctx, b, backendName, data, opts)
 }
 
 // Unseal decrypts/recovers data that was previously sealed.
@@ -1621,9 +1632,13 @@ func Unseal(ctx context.Context, sealed *types.SealedData, opts *types.UnsealOpt
 
 	// Find the backend that matches the sealed data's backend type. The
 	// lookup lock is released before the key gate runs.
-	b, name := service.backendNamed(func(b Backend) bool { return b.KeyProvider().Type() == sealed.Backend })
+	svc, err := Get()
+	if err != nil {
+		return nil, err
+	}
+	b, name := svc.backendNamed(func(b Backend) bool { return b.KeyProvider().Type() == sealed.Backend })
 	if b != nil {
-		return service.unsealWith(ctx, b, name, sealed, opts)
+		return svc.unsealWith(ctx, b, name, sealed, opts)
 	}
 
 	return nil, &ErrUnsealBackendNotFound{BackendType: sealed.Backend}
@@ -1641,8 +1656,11 @@ func UnsealWithBackend(ctx context.Context, backendName string, sealed *types.Se
 	if err != nil {
 		return nil, err
 	}
-
-	return service.unsealWith(ctx, b, backendName, sealed, opts)
+	svc, err := Get()
+	if err != nil {
+		return nil, err
+	}
+	return svc.unsealWith(ctx, b, backendName, sealed, opts)
 }
 
 // CanSeal returns true if the specified backend supports sealing operations.
