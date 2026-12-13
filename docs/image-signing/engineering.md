@@ -72,7 +72,11 @@ to sign once a backend of another store is registered under that name, so
 `NewRepositorySigner` refuses a repository key the software backend holds.
 `sdk/go`'s `XKMSSigner` reports the store type the server gives for its
 backend (`GetBackend`), or `unknown`, which is refused, when the server
-does not give it.
+does not give it. It binds that store to every sign request
+(`SignRequest.KeyStore`, on every transport): `XKMSService.Sign` refuses
+with `ErrKeyStoreChanged` once the backend name resolves to another kind of
+store, so a retained signer admitted as a KMS key never signs in software
+after a software backend is registered under the name.
 
 `SignImage` resolves the image digest, signs the DSSE envelope, adds the RFC
 3161 timestamp when a `Timestamper` is set, and then, when

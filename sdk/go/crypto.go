@@ -239,11 +239,20 @@ func (s *XKMSSigner) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([
 		}
 	}
 
+	// The store KeyStore reported (and an ImageSigner admitted) is bound to
+	// every request: the service refuses to sign if the backend name now
+	// resolves to another kind of store, so a backend registered again under
+	// the name never signs in software for a signer admitted as a KMS.
+	keyStore := ""
+	if s.keyStore != types.StoreUnknown {
+		keyStore = string(s.keyStore)
+	}
 	resp, err := s.client.Sign(context.Background(), &transport.SignRequest{
-		Backend: s.backend,
-		KeyID:   s.keyID,
-		Data:    digest,
-		Hash:    hashStr,
+		Backend:  s.backend,
+		KeyID:    s.keyID,
+		Data:     digest,
+		Hash:     hashStr,
+		KeyStore: keyStore,
 	})
 	if err != nil {
 		return nil, &ErrSignerSign{KeyID: s.keyID, Err: err}
