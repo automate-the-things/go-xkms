@@ -177,6 +177,12 @@ Examples:
 
 // challengeAKCertificate runs the challenge step using the SDK client
 func challengeAKCertificate(cfg *Config, printer *Printer) {
+	// Both challenge components are needed to activate the credential:
+	// refuse two outputs that name one file before asking for a challenge.
+	if sameOutputFile(tcgAKCredBlobOut, tcgAKEncSecretOut) {
+		handleError(&WrappedError{Sentinel: ErrAKChallengeOutputsCollide, Err: fmt.Errorf("%s and %s", tcgAKCredBlobOut, tcgAKEncSecretOut)})
+		return
+	}
 	// #nosec G304 - AK public area path from CLI argument
 	area, err := os.ReadFile(tcgAKPublicArea)
 	if err != nil {
@@ -236,6 +242,35 @@ func challengeAKCertificate(cfg *Config, printer *Printer) {
 	fmt.Printf("  Challenge ID:     %s\n", resp.ChallengeID)
 	fmt.Printf("  Credential blob:  %s\n", tcgAKCredBlobOut)
 	fmt.Printf("  Encrypted secret: %s\n", tcgAKEncSecretOut)
+}
+
+// sameOutputFile reports whether two output paths would write one file:
+// equal after cleaning, aliased through symlinks, or hard links to one
+// existing file.
+func sameOutputFile(a, b string) bool {
+	ra, rb := resolveOutputPath(a), resolveOutputPath(b)
+	if ra == rb {
+		return true
+	}
+	sa, errA := os.Stat(ra)
+	sb, errB := os.Stat(rb)
+	return errA == nil && errB == nil && os.SameFile(sa, sb)
+}
+
+// resolveOutputPath returns the absolute path an output write reaches,
+// following symlinks in the path and in the file itself when it exists.
+func resolveOutputPath(p string) string {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return filepath.Clean(p)
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		return resolved
+	}
+	if dir, err := filepath.EvalSymlinks(filepath.Dir(abs)); err == nil {
+		return filepath.Join(dir, filepath.Base(abs))
+	}
+	return abs
 }
 
 // caTCGIssueAKCmd issues an Attestation Key certificate
