@@ -43,7 +43,7 @@ func runScript(t *testing.T, board string, env ...string) (string, int) {
 	}
 	cmd := exec.Command("bash", "enrolment-imx95.sh")
 	cmd.Env = append(os.Environ(), "BOARD="+board, "WORK="+t.TempDir(), "ACME_CLIENT=", "STRICT=",
-		"ADMIN_CERT=", "ADMIN_KEY=")
+		"ADMIN_CERT=", "ADMIN_KEY=", "BOARD_CA=", "BOARD_CA_SHA256=", "ACME_TENANT=")
 	cmd.Env = append(cmd.Env, env...)
 	done := make(chan struct{})
 	var out []byte

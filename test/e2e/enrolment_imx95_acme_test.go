@@ -28,11 +28,19 @@ const (
 	acmeWrongKey
 	// acmeAuthzFails fails the order at the http-01 authorization.
 	acmeAuthzFails
+	// acmeOrderRejected fails the order at new-order: the board rejects the
+	// identifier, so no authorization exists.
+	acmeOrderRejected
+	// acmeTenantNotFirst deploys a certificate whose first OU is another
+	// tenant and whose second is the expected one.
+	acmeTenantNotFirst
+	// acmeNoSAN deploys a certificate without ACME_IDENTIFIER as a DNS SAN.
+	acmeNoSAN
 )
 
 // stubClient is the headless acme-client stand-in: account show succeeds;
-// cert request checks the script wrote the e2e spec for STUB_IDENT with
-// http-01 on STUB_PORT, then deploys STUB_CERT/STUB_KEY beside the config or,
+// cert request checks the script wrote the e2e spec for STUB_IDENT, with it
+// as a DNS SAN, and http-01 on STUB_PORT, then deploys STUB_CERT/STUB_KEY beside the config or,
 // with STUB_FAIL, prints it as its last log line and exits 1.
 const stubClient = `#!/usr/bin/env bash
 cfg=""
@@ -50,6 +58,7 @@ case "$1 $2" in
 	for want in "cn: $STUB_IDENT" "challenge: http-01" "port: \"$STUB_PORT\"" "cert_path:"; do
 		if [[ "$conf" != *"$want"* ]]; then echo "config lacks $want" >&2; exit 2; fi
 	done
+	if [[ "$conf" != *$'sans:\n      dns:\n        - '"$STUB_IDENT"* ]]; then echo "config lacks the dns san" >&2; exit 2; fi
 	if [[ -n "${STUB_FAIL:-}" ]]; then echo "$STUB_FAIL" >&2; exit 1; fi
 	dir=$(dirname "$cfg")
 	cp "$STUB_CERT" "$dir/e2e.crt"
@@ -103,11 +112,21 @@ func fakeACMEBoard(t *testing.T, mode acmeBoardMode) (string, []string) {
 	t.Cleanup(srv.Close)
 
 	issuer, subject := boardCA, pkix.Name{CommonName: "e2e.example", OrganizationalUnit: []string{"tenant-a"}}
+	dnsNames := []string{"e2e.example"}
+	var extraEnv []string
 	switch mode {
 	case acmeNoOU:
 		subject.OrganizationalUnit = nil
 	case acmeRogueIssuer:
+		// The rogue CA is also OpenSSL's default trust: step 6 must trust
+		// the board CA alone.
 		issuer = newTestCA(t, "rogue CA")
+		extraEnv = defaultCAEnv(t, issuer)
+	case acmeTenantNotFirst:
+		// One multi-valued RDN, DER-sorted: tenant-0 is OU[0].
+		subject.OrganizationalUnit = []string{"tenant-0", "tenant-a"}
+	case acmeNoSAN:
+		dnsNames = []string{"other.example"}
 	}
 	key := newKey(t)
 	certKey := key
@@ -116,7 +135,7 @@ func fakeACMEBoard(t *testing.T, mode acmeBoardMode) (string, []string) {
 	}
 	der := issuer.issue(t, &x509.Certificate{
 		Subject:     subject,
-		DNSNames:    []string{"e2e.example"},
+		DNSNames:    dnsNames,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}, &certKey.PublicKey)
 	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
@@ -139,9 +158,16 @@ func fakeACMEBoard(t *testing.T, mode acmeBoardMode) (string, []string) {
 	env := []string{
 		"ACME_CLIENT=" + client, "ACME_IDENTIFIER=e2e.example", "HTTP01_PORT=18080",
 		"STUB_IDENT=e2e.example", "STUB_PORT=18080", "STUB_CERT=" + certFile, "STUB_KEY=" + keyFile, "STUB_FAIL=",
+		"BOARD_CA=" + writeCA(t, boardCA), "ACME_TENANT=tenant-a",
 	}
-	if mode == acmeAuthzFails {
+	env = append(env, extraEnv...)
+	switch mode {
+	case acmeAuthzFails:
 		env = append(env, `STUB_FAIL=level=ERROR msg="certificate request failed" error="failed to wait for authorization: acme: authorization error for e2e.example: connection refused"`)
+	case acmeOrderRejected:
+		// The underlying error names an authorization and a finalize: only
+		// the client's operation prefix tells the step.
+		env = append(env, `STUB_FAIL=level=ERROR msg="certificate request failed" error="failed to authorize order: acme: urn:ietf:params:acme:error:rejectedIdentifier: e2e.example is blocked: no authorization created, nothing to finalize"`)
 	}
 	return strings.TrimPrefix(srv.URL, "https://"), env
 }
@@ -196,21 +222,32 @@ func TestEnrolmentScript_ACMEPathAuthorizationFailureStopsAtStep4(t *testing.T) 
 	}
 }
 
-// A certificate without a tenant OU stops step 6; one that does not chain to
-// the board CA or certifies another key is a defect and fails the run.
+// Step 6 fails a certificate whose first OU is not ACME_TENANT (or that has
+// none), that does not name ACME_IDENTIFIER as a DNS SAN, that does not
+// chain to the board CA alone or that certifies another key; without an
+// authenticated board CA it reports no issuance.
 func TestEnrolmentScript_ACMEPathBadCertificate(t *testing.T) {
 	for name, tc := range map[string]struct {
-		mode acmeBoardMode
-		code int
-		want string
+		mode  acmeBoardMode
+		extra []string
+		code  int
+		want  string
 	}{
-		"no OU":        {acmeNoOU, 0, "STOP step 6: the ACME certificate chains to the board CA but its subject carries no OU"},
-		"rogue issuer": {acmeRogueIssuer, 1, "FAIL step 6: the ACME certificate does not chain to the board CA"},
-		"wrong key":    {acmeWrongKey, 1, "FAIL step 6: the ACME certificate does not certify the deployed key"},
+		"no OU": {acmeNoOU, nil, 1, "FAIL step 6: the ACME certificate's subject carries no OU: no tenant, want tenant-a"},
+		"other tenant than the system default": {acmeIssues, []string{"ACME_TENANT="}, 1,
+			"FAIL step 6: the ACME certificate's first OU is tenant-a, want tenant system"},
+		"expected tenant not the first OU": {acmeTenantNotFirst, nil, 1,
+			"FAIL step 6: the ACME certificate's first OU is tenant-0, want tenant tenant-a"},
+		"identifier not a DNS SAN": {acmeNoSAN, nil, 1,
+			"FAIL step 6: the ACME certificate does not name e2e.example among its DNS SANs (DNS:other.example)"},
+		"rogue issuer in the default CA store": {acmeRogueIssuer, nil, 1, "FAIL step 6: the ACME certificate does not chain to the board CA"},
+		"wrong key":                            {acmeWrongKey, nil, 1, "FAIL step 6: the ACME certificate does not certify the deployed key"},
+		"board CA not authenticated": {acmeIssues, []string{"BOARD_CA="}, 0,
+			"STOP step 6: the board CA is not authenticated (BOARD_CA or BOARD_CA_SHA256 unset)"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			board, env := fakeACMEBoard(t, tc.mode)
-			out, code := runScript(t, board, env...)
+			out, code := runScript(t, board, append(env, tc.extra...)...)
 			if code != tc.code {
 				t.Fatalf("exit %d, want %d\n%s", code, tc.code, out)
 			}
@@ -221,5 +258,24 @@ func TestEnrolmentScript_ACMEPathBadCertificate(t *testing.T) {
 				t.Errorf("a bad certificate is reported OK\n%s", out)
 			}
 		})
+	}
+}
+
+// An order the board rejects at new-order stops at step 3: the client's
+// "failed to authorize order" prefix names registration and new-order, even
+// when the underlying error mentions an authorization or a finalize.
+func TestEnrolmentScript_ACMEPathRejectedNewOrderStopsAtStep3(t *testing.T) {
+	board, env := fakeACMEBoard(t, acmeOrderRejected)
+	out, code := runScript(t, board, env...)
+	if code != 0 {
+		t.Fatalf("exit %d, want 0\n%s", code, out)
+	}
+	for _, want := range []string{"OK step 2", "STOP step 3: acme-client cert request e2e -> ", "rejectedIdentifier", "NOT REACHED step 4", "NOT REACHED step 6"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "OK step 3") {
+		t.Errorf("a rejected new-order is reported as step 3 OK\n%s", out)
 	}
 }

@@ -5,11 +5,13 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"math/big"
 	"net"
 	"net/http"
@@ -18,6 +20,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -97,14 +100,77 @@ func pemCert(der []byte) []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 }
 
+// caBoard is a fake board for the CA path.
+type caBoard struct {
+	// addr is the board's host:port.
+	addr string
+	// env runs the script with the admin certificate and key and with the
+	// board CA provisioned as BOARD_CA; for caRogueIssuer it also installs
+	// the rogue CA in OpenSSL's default CA file and directory.
+	env []string
+	// caFile is the board CA's PEM file and caPin its SHA-256 fingerprint.
+	caFile, caPin string
+	// adminSeen counts SignCSR requests that presented a client certificate.
+	adminSeen *atomic.Int32
+}
+
+// writeCA writes ca's certificate as PEM into a new temporary file.
+func writeCA(t *testing.T, ca *testCA) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(path, pemCert(ca.cert.Raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// defaultCAEnv installs ca as the test process's default OpenSSL trust (the
+// SSL_CERT_FILE and the hashed SSL_CERT_DIR the openssl CLI consults unless
+// told not to) and checks that a plain openssl verify then trusts a leaf it
+// issued, so a check that must ignore the default trust is really tested.
+func defaultCAEnv(t *testing.T, ca *testCA) []string {
+	t.Helper()
+	dir := t.TempDir()
+	file := filepath.Join(dir, "rogue.pem")
+	if err := os.WriteFile(file, pemCert(ca.cert.Raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("openssl", "rehash", dir).CombinedOutput(); err != nil {
+		t.Fatalf("openssl rehash: %v\n%s", err, out)
+	}
+	env := []string{"SSL_CERT_DIR=" + dir, "SSL_CERT_FILE=" + file}
+	leaf := filepath.Join(t.TempDir(), "leaf.pem")
+	der := ca.issue(t, &x509.Certificate{Subject: pkix.Name{CommonName: "probe"}}, &newKey(t).PublicKey)
+	if err := os.WriteFile(leaf, pemCert(der), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	probe := exec.Command("openssl", "verify", leaf)
+	probe.Env = append(os.Environ(), env...)
+	if out, err := probe.CombinedOutput(); err != nil {
+		t.Fatalf("openssl does not trust the CA installed as its default: %v\n%s", err, out)
+	}
+	return env
+}
+
+// caFingerprint is the SHA-256 fingerprint of ca's certificate in the
+// colon-separated form openssl x509 -fingerprint prints.
+func caFingerprint(ca *testCA) string {
+	sum := sha256.Sum256(ca.cert.Raw)
+	parts := make([]string, len(sum))
+	for i, b := range sum {
+		parts[i] = fmt.Sprintf("%02X", b)
+	}
+	return strings.Join(parts, ":")
+}
+
 // fakeCABoard serves a board whose TLS chain carries its CA and whose
 // SignCSR refuses a caller without a client certificate (401) and answers
-// the admin, whose client certificate the board CA issued, as mode says. It
-// returns the board address and the admin's certificate and key files.
-func fakeCABoard(t *testing.T, mode caBoardMode) (board, adminCert, adminKey string) {
+// the admin, whose client certificate the board CA issued, as mode says.
+func fakeCABoard(t *testing.T, mode caBoardMode) caBoard {
 	t.Helper()
 	boardCA := newTestCA(t, "xkms Root CA (fake imx95)")
 	rogueCA := newTestCA(t, "rogue CA")
+	adminSeen := new(atomic.Int32)
 
 	leafKey := newKey(t)
 	leafDER := boardCA.issue(t, &x509.Certificate{
@@ -124,8 +190,8 @@ func fakeCABoard(t *testing.T, mode caBoardMode) (board, adminCert, adminKey str
 		t.Fatalf("marshal admin key: %v", err)
 	}
 	dir := t.TempDir()
-	adminCert = filepath.Join(dir, "admin.pem")
-	adminKey = filepath.Join(dir, "admin.key")
+	adminCert := filepath.Join(dir, "admin.pem")
+	adminKey := filepath.Join(dir, "admin.key")
 	if err := os.WriteFile(adminCert, pemCert(adminDER), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -145,6 +211,7 @@ func fakeCABoard(t *testing.T, mode caBoardMode) (board, adminCert, adminKey str
 			http.Error(w, `{"error":"no client certificate provided"}`, http.StatusUnauthorized)
 			return
 		}
+		adminSeen.Add(1)
 		if mode == caRefusesAdmin {
 			http.Error(w, `{"error":"forbidden"}`, http.StatusForbidden)
 			return
@@ -197,7 +264,17 @@ func fakeCABoard(t *testing.T, mode caBoardMode) (board, adminCert, adminKey str
 	}
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
-	return strings.TrimPrefix(srv.URL, "https://"), adminCert, adminKey
+	b := caBoard{
+		addr:      strings.TrimPrefix(srv.URL, "https://"),
+		caFile:    writeCA(t, boardCA),
+		caPin:     caFingerprint(boardCA),
+		adminSeen: adminSeen,
+	}
+	b.env = []string{"ADMIN_CERT=" + adminCert, "ADMIN_KEY=" + adminKey, "BOARD_CA=" + b.caFile}
+	if mode == caRogueIssuer {
+		b.env = append(b.env, defaultCAEnv(t, rogueCA)...)
+	}
+	return b
 }
 
 func requireJQ(t *testing.T) {
@@ -209,30 +286,37 @@ func requireJQ(t *testing.T) {
 
 // With the admin client certificate the CA path reaches an issued
 // certificate: the board refuses SignCSR without credentials, issues the
-// CSR's key for the admin, and the certificate chains to the board CA the
-// script saved from the served chain.
+// CSR's key for the admin, and the certificate chains to the board CA,
+// provisioned as BOARD_CA or pinned by BOARD_CA_SHA256.
 func TestEnrolmentScript_CAPathIssuesCertificateWithAdminCert(t *testing.T) {
 	requireJQ(t)
-	board, cert, key := fakeCABoard(t, caIssues)
-	out, code := runScript(t, board, "ADMIN_CERT="+cert, "ADMIN_KEY="+key)
-	if code != 0 {
-		t.Fatalf("exit %d, want 0\n%s", code, out)
-	}
-	for _, want := range []string{"board CA saved", "BOUNDARY ca:", "OK step ca:", "last working step: ca"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("output lacks %q\n%s", want, out)
-		}
-	}
-	if strings.Contains(out, "FAIL ") {
-		t.Errorf("issuing run reports a FAIL\n%s", out)
+	board := fakeCABoard(t, caIssues)
+	for name, trust := range map[string]string{
+		"provisioned CA": "BOARD_CA=" + board.caFile,
+		"pinned CA":      "BOARD_CA_SHA256=" + board.caPin,
+	} {
+		t.Run(name, func(t *testing.T) {
+			out, code := runScript(t, board.addr, append(board.env, "BOARD_CA=", trust)...)
+			if code != 0 {
+				t.Fatalf("exit %d, want 0\n%s", code, out)
+			}
+			for _, want := range []string{"BOUNDARY ca:", "OK step ca:", "last working step: ca"} {
+				if !strings.Contains(out, want) {
+					t.Errorf("output lacks %q\n%s", want, out)
+				}
+			}
+			if strings.Contains(out, "FAIL ") {
+				t.Errorf("issuing run reports a FAIL\n%s", out)
+			}
+		})
 	}
 }
 
 // Without the admin credentials the CA path ends at the boundary and says
 // the issuance was not reached.
 func TestEnrolmentScript_CAPathWithoutAdminCertNotReached(t *testing.T) {
-	board, _, _ := fakeCABoard(t, caIssues)
-	out, code := runScript(t, board)
+	board := fakeCABoard(t, caIssues)
+	out, code := runScript(t, board.addr, "BOARD_CA="+board.caFile)
 	if code != 0 {
 		t.Fatalf("exit %d, want 0\n%s", code, out)
 	}
@@ -246,8 +330,8 @@ func TestEnrolmentScript_CAPathWithoutAdminCertNotReached(t *testing.T) {
 // A board that refuses the admin stops the CA path there, without a FAIL.
 func TestEnrolmentScript_CAPathAdminRefusedStops(t *testing.T) {
 	requireJQ(t)
-	board, cert, key := fakeCABoard(t, caRefusesAdmin)
-	out, code := runScript(t, board, "ADMIN_CERT="+cert, "ADMIN_KEY="+key)
+	board := fakeCABoard(t, caRefusesAdmin)
+	out, code := runScript(t, board.addr, board.env...)
 	if code != 0 {
 		t.Fatalf("exit %d, want 0\n%s", code, out)
 	}
@@ -266,12 +350,14 @@ func TestEnrolmentScript_CAPathBadIssuedCertificateFails(t *testing.T) {
 		mode caBoardMode
 		want string
 	}{
-		"rogue issuer": {caRogueIssuer, "FAIL step ca: the issued certificate does not chain to the board CA"},
-		"wrong key":    {caWrongKey, "FAIL step ca: the issued certificate does not certify the CSR's key"},
+		// The rogue CA is also OpenSSL's default trust here: the check must
+		// trust the board CA alone.
+		"rogue issuer in the default CA store": {caRogueIssuer, "FAIL step ca: the issued certificate does not chain to the board CA"},
+		"wrong key":                            {caWrongKey, "FAIL step ca: the issued certificate does not certify the CSR's key"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			board, cert, key := fakeCABoard(t, tc.mode)
-			out, code := runScript(t, board, "ADMIN_CERT="+cert, "ADMIN_KEY="+key)
+			board := fakeCABoard(t, tc.mode)
+			out, code := runScript(t, board.addr, board.env...)
 			if code != 1 {
 				t.Fatalf("exit %d, want 1\n%s", code, out)
 			}
@@ -280,6 +366,44 @@ func TestEnrolmentScript_CAPathBadIssuedCertificateFails(t *testing.T) {
 			}
 			if strings.Contains(out, "OK step ca") {
 				t.Errorf("a bad certificate is reported OK\n%s", out)
+			}
+		})
+	}
+}
+
+// The admin client certificate goes only to a board authenticated against
+// a provisioned CA or a pin: with neither the CA path stops before
+// presenting it; a board whose TLS does not verify against BOARD_CA, or
+// whose chain lacks the pinned CA, is not the board and fails step 0.
+func TestEnrolmentScript_CAPathAdminCertOnlyToAuthenticatedBoard(t *testing.T) {
+	requireJQ(t)
+	impostor := writeCA(t, newTestCA(t, "xkms Root CA (fake imx95)"))
+	for name, tc := range map[string]struct {
+		trust []string
+		code  int
+		want  string
+	}{
+		"unauthenticated": {[]string{"BOARD_CA="}, 0,
+			"STOP step ca: the board CA is not authenticated (BOARD_CA or BOARD_CA_SHA256 unset): the admin client certificate is not presented"},
+		"other provisioned CA": {[]string{"BOARD_CA=" + impostor}, 1,
+			"FAIL step 0: the board's TLS certificate does not verify against the board CA"},
+		"pin mismatch": {[]string{"BOARD_CA=", "BOARD_CA_SHA256=" + strings.Repeat("AB:", 31) + "AB"}, 1,
+			"FAIL step 0: no certificate the board serves matches BOARD_CA_SHA256"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			board := fakeCABoard(t, caIssues)
+			out, code := runScript(t, board.addr, append(board.env, tc.trust...)...)
+			if code != tc.code {
+				t.Fatalf("exit %d, want %d\n%s", code, tc.code, out)
+			}
+			if !strings.Contains(out, tc.want) {
+				t.Errorf("output lacks %q\n%s", tc.want, out)
+			}
+			if n := board.adminSeen.Load(); n != 0 {
+				t.Errorf("the admin client certificate was presented %d time(s) to an unauthenticated board\n%s", n, out)
+			}
+			if strings.Contains(out, "OK step ca") {
+				t.Errorf("an unauthenticated board's issuance is reported OK\n%s", out)
 			}
 		})
 	}

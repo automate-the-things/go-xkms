@@ -15,6 +15,14 @@
 #   ADMIN_CERT   PEM client certificate of the board's mTLS admin, and
 #   ADMIN_KEY    its PEM key (optional): with both, the CA path sends the
 #                CSR with them and checks the issued certificate
+#   BOARD_CA     PEM file of the board CA, provisioned out of band, or
+#   BOARD_CA_SHA256  the SHA-256 fingerprint (hex, colons optional) of the
+#                board CA certificate the board serves: either authenticates
+#                the board. Without both the CA is taken from the served
+#                chain unauthenticated: the run presents no ADMIN_CERT and
+#                reports no issuance (step 6 and step ca stop)
+#   ACME_TENANT  tenant the ACME certificate names in its first subject OU
+#                (default system: the scripted account has no tenant binding)
 #   WORK         scratch directory (default: a new mktemp -d)
 #   STRICT=1     treat the first step that does not work as a failure:
 #                print FAIL and exit 1 there
@@ -25,10 +33,11 @@
 # credentials). The ACME path stops at its first step that does not work and
 # the certificate-authority path (SignCSR) runs next. With ACME_CLIENT and
 # ACME_IDENTIFIER the ACME path ends at "OK step 6" once the certificate the
-# client deploys chains to the board CA, certifies the deployed key and names
-# a tenant OU; with ADMIN_CERT and
-# ADMIN_KEY it ends at "OK step ca" once the board issues a certificate that
-# chains to its CA and certifies the CSR's key. The script ends at the
+# client deploys chains to the authenticated board CA alone, certifies the
+# deployed key, names ACME_IDENTIFIER as a DNS SAN and ACME_TENANT as its
+# first OU; with ADMIN_CERT and ADMIN_KEY it ends at "OK step ca" once the
+# board issues a certificate that chains to its CA and certifies the CSR's
+# key. The script ends at the
 # last working step with exit 0; it exits 1 when the board is unreachable,
 # when a call that must be refused succeeds ("FAIL step N"), or, with
 # STRICT=1, at the first STOP. It never runs init, never changes the board's
@@ -41,6 +50,8 @@ WORK="${WORK:-$(mktemp -d)}"
 CA_PEM="$WORK/board-ca.pem"
 FAILS=0
 LAST_OK=none
+CA_TRUSTED=0
+ACME_TENANT="${ACME_TENANT:-system}"
 
 ok() {
 	echo "OK step $1"
@@ -62,7 +73,7 @@ fail() {
 	FAILS=$((FAILS + 1))
 }
 
-# curl_board trusts the board CA once step 1 has saved it.
+# curl_board trusts the board CA once step 0 has saved it.
 curl_board() {
 	if [[ -s "$CA_PEM" ]]; then
 		curl -s --max-time 15 --cacert "$CA_PEM" "$@"
@@ -82,21 +93,64 @@ json_keys() {
 	echo
 }
 
-# Step 0: the board answers TLS and /health; save the issuing CA it serves
-# (the last certificate of the chain) so later calls verify against it.
+# fingerprint prints the SHA-256 fingerprint of the PEM certificate $1 as
+# uppercase hex without colons.
+fingerprint() {
+	local fp
+	fp=$(openssl x509 -in "$1" -noout -fingerprint -sha256 2>/dev/null) || return 1
+	fp=${fp#*=}
+	fp=${fp//:/}
+	echo "${fp^^}"
+}
+
+# Step 0: the board answers TLS and /health. The board CA every later call
+# trusts comes from BOARD_CA (a provisioned PEM file) or is the certificate
+# of the served chain whose SHA-256 fingerprint is BOARD_CA_SHA256; either
+# authenticates the board (CA_TRUSTED=1). Without them the CA is the served
+# chain's, taken from an unauthenticated handshake: the run goes on for the
+# diagnosis, but presents no admin certificate and reports no issuance.
 step0_board() {
 	echo "== step 0: board reachable"
-	local code
+	local code pin want
 	openssl s_client -connect "$BOARD" -showcerts </dev/null >"$WORK/chain.txt" 2>/dev/null || true
 	if ! openssl x509 -in "$WORK/chain.txt" -noout -subject -issuer 2>/dev/null; then
 		echo "board unreachable over TLS"
 		exit 1
 	fi
-	# Split the served chain; keep the last certificate as the board CA when
-	# the server sends it (a leaf-only chain leaves CA_PEM empty: -k is kept).
 	awk_free_split "$WORK/chain.txt"
+	if [[ -n "${BOARD_CA:-}" ]]; then
+		if ! openssl x509 -in "$BOARD_CA" -noout 2>/dev/null; then
+			echo "FAIL step 0: BOARD_CA ${BOARD_CA} is not a PEM certificate"
+			exit 1
+		fi
+		cp "$BOARD_CA" "$CA_PEM"
+		CA_TRUSTED=1
+		echo "board CA provisioned from BOARD_CA"
+	elif [[ -n "${BOARD_CA_SHA256:-}" ]]; then
+		want=${BOARD_CA_SHA256//:/}
+		want=${want^^}
+		for pin in "$WORK"/chain-*.pem; do
+			if [[ -f "$pin" && "$(fingerprint "$pin")" == "$want" ]]; then
+				cp "$pin" "$CA_PEM"
+				CA_TRUSTED=1
+			fi
+		done
+		if ((CA_TRUSTED != 1)); then
+			echo "FAIL step 0: no certificate the board serves matches BOARD_CA_SHA256: not the board"
+			exit 1
+		fi
+		echo "board CA pinned by BOARD_CA_SHA256"
+	elif [[ -s "$CA_PEM" ]]; then
+		echo "board CA saved from the served chain, NOT authenticated: set BOARD_CA or BOARD_CA_SHA256"
+	else
+		echo "the board serves its leaf only: no CA in the chain: curl keeps -k, step 2 fails"
+	fi
 	code=$(curl_board -o "$WORK/health.json" -w '%{http_code}' "https://${BOARD}/health" || true)
 	echo "GET /health: HTTP ${code}"
+	if [[ "$code" == "000" ]] && ((CA_TRUSTED == 1)); then
+		echo "FAIL step 0: the board's TLS certificate does not verify against the board CA"
+		exit 1
+	fi
 	[[ "$code" == "200" ]] || {
 		echo "board /health not 200"
 		exit 1
@@ -104,24 +158,33 @@ step0_board() {
 	ok 0
 }
 
-# awk_free_split writes every PEM certificate of $1 after the first to
-# CA_PEM (bash only).
+# awk_free_split writes every PEM certificate of $1 to $WORK/chain-N.pem and
+# every one after the first (the served CA, unauthenticated) to CA_PEM (bash
+# only).
 awk_free_split() {
 	local line n=0 in=0
 	: >"$CA_PEM"
+	rm -f "$WORK"/chain-*.pem
 	while IFS= read -r line; do
 		if [[ "$line" == "-----BEGIN CERTIFICATE-----" ]]; then
 			n=$((n + 1))
 			in=1
 		fi
+		if ((in == 1)); then echo "$line" >>"$WORK/chain-${n}.pem"; fi
 		if ((in == 1 && n > 1)); then echo "$line" >>"$CA_PEM"; fi
 		if [[ "$line" == "-----END CERTIFICATE-----" ]]; then in=0; fi
 	done <"$1"
-	if [[ -s "$CA_PEM" ]]; then
-		echo "board CA saved from the served chain"
-	else
-		echo "the board serves its leaf only: no CA in the chain: curl keeps -k, step 2 fails"
-	fi
+}
+
+# verify_board_ca checks the certificate $1 against the board CA alone:
+# -trusted makes CA_PEM the only trust anchor and the -no-CA* options keep
+# OpenSSL's default CA file, directory and store out; $2, when nonempty, is a
+# file of untrusted intermediates. The output goes to $3.
+verify_board_ca() {
+	local untrusted=()
+	if [[ -n "$2" && -s "$2" ]]; then untrusted=(-untrusted "$2"); fi
+	openssl verify -no-CAfile -no-CApath -no-CAstore -partial_chain -trusted "$CA_PEM" \
+		"${untrusted[@]}" "$1" >"$3" 2>&1
 }
 
 # Step 1: the ACME directory (RFC 8555 7.1.1).
@@ -189,6 +252,36 @@ not_reached_from() {
 	done
 }
 
+# order_step prints the ACME step at which the client's error $1 stopped:
+# the operation prefix pkg/acme/client.RequestCertificate puts on its error
+# that comes first in the line names it (the underlying error, quoted after
+# it, may mention any operation): "failed to authorize order:" (registration
+# and new-order) is step 3, an authorization or challenge prefix step 4,
+# "failed to finalize order:" step 5. A line without one is step 3.
+order_step() {
+	local line=$1 best=3 bestpos=${#1} entry prefix before
+	for entry in \
+		"3|failed to authorize order:" \
+		"4|failed to get authorization:" \
+		"4|challenge type " \
+		"4|failed to generate key authorization:" \
+		"4|challenge setup failed:" \
+		"4|failed to accept challenge:" \
+		"4|failed to wait for authorization:" \
+		"4|authorization status is not valid:" \
+		"5|failed to finalize order:" \
+		"5|failed to parse certificate:"; do
+		prefix=${entry#*|}
+		[[ "$line" == *"$prefix"* ]] || continue
+		before=${line%%"$prefix"*}
+		if ((${#before} < bestpos)); then
+			bestpos=${#before}
+			best=${entry%%|*}
+		fi
+	done
+	echo "$best"
+}
+
 # Steps 3 to 5: one order through the headless client. cert request registers
 # the account with the order (new-account + new-order), serves the http-01
 # key authorization on HTTP01_HOST:HTTP01_PORT while the board validates, and
@@ -202,6 +295,7 @@ step3_order() {
 	{
 		printf 'challenge:\n  http01:\n    host: "%s"\n    port: "%s"\n' "${HTTP01_HOST:-}" "${HTTP01_PORT:-80}"
 		printf 'certificates:\n  e2e:\n    account: e2e\n    subject:\n      cn: %s\n' "$ACME_IDENTIFIER"
+		printf '    sans:\n      dns:\n        - %s\n' "$ACME_IDENTIFIER"
 		printf '    key:\n      algorithm: ECDSA\n      store: software\n      ecc:\n        curve: P-256\n'
 		printf '    challenge: http-01\n    deploy:\n      cert_path: %s\n      key_path: %s\n' \
 			"$WORK/client/e2e.crt" "$WORK/client/e2e.key"
@@ -211,11 +305,7 @@ step3_order() {
 		cert request e2e >"$WORK/client/request.log" 2>&1; then
 		local last step s
 		last=$(tail -n 1 "$WORK/client/request.log")
-		case "$last" in
-		*authoriz* | *challenge*) step=4 ;;
-		*finaliz*) step=5 ;;
-		*) step=3 ;;
-		esac
+		step=$(order_step "$last")
 		for ((s = 3; s < step; s++)); do ok "$s"; done
 		stop "$step" "acme-client cert request e2e -> ${last}"
 		not_reached_from $((step + 1))
@@ -227,16 +317,22 @@ step3_order() {
 	step6_certificate
 }
 
-# Step 6: the deployed certificate chains to the board CA saved in step 0,
-# certifies the deployed key and names the tenant in its subject OU.
+# Step 6: the deployed certificate chains to the board CA authenticated in
+# step 0, certifies the deployed key, names ACME_IDENTIFIER among its DNS
+# SANs and carries ACME_TENANT (default system: the scripted account has no
+# tenant binding) as its first subject OU (docs/SPEC.md: tenant in OU[0]).
 step6_certificate() {
 	echo "== step 6: certificate chain + tenant OU"
-	local crt="$WORK/client/e2e.crt" key="$WORK/client/e2e.key" line ou=""
+	local crt="$WORK/client/e2e.crt" key="$WORK/client/e2e.key" line ou="" ou_seen=0 san found=0
 	if ! openssl x509 -in "$crt" -noout 2>/dev/null; then
 		fail 6 "cert request e2e succeeded without a certificate at ${crt}"
 		return 0
 	fi
-	if ! openssl verify -partial_chain -CAfile "$CA_PEM" -untrusted "$crt" "$crt" >"$WORK/acme-verify.log" 2>&1; then
+	if ((CA_TRUSTED != 1)); then
+		stop 6 "the board CA is not authenticated (BOARD_CA or BOARD_CA_SHA256 unset): the issued certificate is not checked"
+		return 0
+	fi
+	if ! verify_board_ca "$crt" "$crt" "$WORK/acme-verify.log"; then
 		fail 6 "the ACME certificate does not chain to the board CA: $(tail -n 1 "$WORK/acme-verify.log")"
 		return 0
 	fi
@@ -244,12 +340,32 @@ step6_certificate() {
 		fail 6 "the ACME certificate does not certify the deployed key"
 		return 0
 	fi
-	while IFS= read -r line; do
-		if [[ "$line" == *organizationalUnitName*=* ]]; then ou="${line#*= }"; fi
-	done < <(openssl x509 -in "$crt" -noout -subject -nameopt multiline)
 	echo "issued: $(openssl x509 -in "$crt" -noout -subject -serial | tr '\n' ' ')"
+	local -a sans=()
+	san=$(openssl x509 -in "$crt" -noout -ext subjectAltName 2>/dev/null | tail -n +2 | tr -d ' ')
+	IFS=',' read -r -a sans <<<"$san"
+	for line in "${sans[@]}"; do
+		if [[ "$line" == "DNS:${ACME_IDENTIFIER}" ]]; then found=1; fi
+	done
+	if ((found != 1)); then
+		fail 6 "the ACME certificate does not name ${ACME_IDENTIFIER} among its DNS SANs (${san:-none})"
+		return 0
+	fi
+	while IFS= read -r line; do
+		if ((ou_seen == 0)) && [[ "$line" == *organizationalUnitName*=* ]]; then
+			# A multi-valued RDN prints its values on one line, joined
+			# by " + ", in encoded order: the first is OU[0].
+			ou="${line#*= }"
+			ou="${ou%% + *}"
+			ou_seen=1
+		fi
+	done < <(openssl x509 -in "$crt" -noout -subject -nameopt multiline)
 	if [[ -z "$ou" ]]; then
-		stop 6 "the ACME certificate chains to the board CA but its subject carries no OU: no tenant"
+		fail 6 "the ACME certificate's subject carries no OU: no tenant, want ${ACME_TENANT}"
+		return 0
+	fi
+	if [[ "$ou" != "$ACME_TENANT" ]]; then
+		fail 6 "the ACME certificate's first OU is ${ou}, want tenant ${ACME_TENANT}"
 		return 0
 	fi
 	echo "tenant OU: ${ou}"
@@ -268,7 +384,7 @@ signcsr_body() {
 # Certificate-authority path, first without credentials: SignCSR must be
 # refused. With ADMIN_CERT and ADMIN_KEY (the board's mTLS admin client
 # certificate and key) the same CSR is then sent with them and the issued
-# certificate is checked: it chains to the board CA saved in step 0 and
+# certificate is checked: it chains to the board CA authenticated in step 0 and
 # certifies the CSR's key.
 step_ca_signcsr() {
 	echo "== CA path: POST /api/v1/ca/sign-csr"
@@ -301,8 +417,8 @@ step_ca_signcsr() {
 # the certificate the board issues.
 step_ca_issue() {
 	local code
-	if [[ ! -s "$CA_PEM" ]]; then
-		stop ca "no board CA from step 0: an issued certificate cannot be checked"
+	if ((CA_TRUSTED != 1)); then
+		stop ca "the board CA is not authenticated (BOARD_CA or BOARD_CA_SHA256 unset): the admin client certificate is not presented"
 		return 0
 	fi
 	if ! command -v jq >/dev/null 2>&1; then
@@ -323,9 +439,7 @@ step_ca_issue() {
 		fail ca "SignCSR -> HTTP 200 without a certificate in certificate_pem"
 		return 0
 	fi
-	local untrusted=()
-	if [[ -s "$WORK/issued-chain.pem" ]]; then untrusted=(-untrusted "$WORK/issued-chain.pem"); fi
-	if ! openssl verify -partial_chain -CAfile "$CA_PEM" "${untrusted[@]}" "$WORK/issued.pem" >"$WORK/verify.log" 2>&1; then
+	if ! verify_board_ca "$WORK/issued.pem" "$WORK/issued-chain.pem" "$WORK/verify.log"; then
 		fail ca "the issued certificate does not chain to the board CA: $(tail -n 1 "$WORK/verify.log")"
 		return 0
 	fi

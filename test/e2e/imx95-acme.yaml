@@ -1,7 +1,7 @@
 # ACME section for the i.MX 95 board (row enrolment-imx95-e2e, #2258).
 #
 # The shipped configs/xkmsd.yaml keeps ACME off. Append this section to the
-# board's configuration, edit the three marked values, restart xkmsd, then run
+# board's configuration, edit the four marked values, restart xkmsd, then run
 # test/e2e/enrolment-imx95.sh from the lab node with
 #   ACME_DIR=https://<board>:8555/acme/directory
 #   ACME_IDENTIFIER=<a DNS name the board resolves to the lab node; not
@@ -22,6 +22,11 @@ acme:
   # EDIT: the CAA issuer domain names of this CA.
   caa_identities:
     - "imx95.lab"
+  # EDIT: the lab resolver (host:port) that serves the private zone of
+  # ACME_IDENTIFIER. Unset, the server asks 8.8.8.8:53 for CAA records: a
+  # public resolver cannot see the lab zone's records (a restrictive one is
+  # missed), and a board without public DNS egress stops at finalize.
+  caa_dns_server: "192.168.1.1:53"
   challenges:
     # The client answers on ACME_IDENTIFIER:80 (HTTP01_PORT on the lab node).
     http01: true

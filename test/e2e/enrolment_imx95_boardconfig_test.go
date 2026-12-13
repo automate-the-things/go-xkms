@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
@@ -88,6 +89,26 @@ func TestBoardACMESection_LoadsOnShippedConfig(t *testing.T) {
 	}
 	if !a.Audit.IsEnabled() || !a.RateLimit.IsEnabled() {
 		t.Fatal("the board section turns the audit trail or the rate limit off")
+	}
+	checkLabResolver(t, a.CAADNSServer)
+}
+
+// checkLabResolver fails unless addr, the board's caa_dns_server, is a
+// host:port on a private or loopback address: the lab resolver that sees the
+// private zone's CAA records. Unset, the server asks a public resolver
+// (8.8.8.8:53), which cannot see them.
+func checkLabResolver(t *testing.T, addr string) {
+	t.Helper()
+	if addr == "" {
+		t.Fatal("caa_dns_server unset: CAA queries for the lab zone go to a public resolver")
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || port == "" {
+		t.Fatalf("caa_dns_server %q is not host:port: %v", addr, err)
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || !(ip.IsPrivate() || ip.IsLoopback()) {
+		t.Fatalf("caa_dns_server %q is not a lab (private) resolver address", addr)
 	}
 }
 

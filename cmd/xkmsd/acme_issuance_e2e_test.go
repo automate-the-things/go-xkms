@@ -25,9 +25,10 @@ package main
 // (pkg/acme/server/handlers/challenge.go), so the test binds :80 and skips
 // when the host refuses it. The identifier is a lab name under the board's
 // policy (default blocklist, public-suffix rule on): an in-test DNS server
-// answers its A query with 127.0.0.1 and every CAA query with no records,
-// as net.DefaultResolver (the verifier's) and as caa_dns_server, so the run
-// never leaves the host.
+// answers its A query with 127.0.0.1 and its CAA query with no records or,
+// for the restrictive case, an issue record for another CA, as
+// net.DefaultResolver (the verifier's) and as caa_dns_server (the lab
+// resolver the board's section names), so the run never leaves the host.
 
 import (
 	"context"
@@ -79,7 +80,12 @@ func boardACMESection(t *testing.T) *config.ACMEConfig {
 // labDNS serves DNS on a loopback UDP port: an A query for name answers
 // 127.0.0.1, every other question NOERROR with no records (no CAA record
 // anywhere in the tree). It returns the server's host:port.
-func labDNS(t *testing.T, name string) string {
+// labDNS serves the lab's private zone on a loopback UDP port: an A query
+// for name answers 127.0.0.1; a CAA query for name answers one issue record
+// for caaIssuer when it is set (a restrictive record only this resolver
+// knows); every other question NOERROR with no records. It returns the
+// server's host:port.
+func labDNS(t *testing.T, name, caaIssuer string) string {
 	t.Helper()
 	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
@@ -90,11 +96,15 @@ func labDNS(t *testing.T, name string) string {
 		m.SetReply(r)
 		m.Authoritative = true
 		for _, q := range r.Question {
-			if q.Qtype == dns.TypeA && q.Name == dns.Fqdn(name) {
-				m.Answer = append(m.Answer, &dns.A{
-					Hdr: dns.RR_Header{Name: q.Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60},
-					A:   net.IPv4(127, 0, 0, 1),
-				})
+			if q.Name != dns.Fqdn(name) {
+				continue
+			}
+			hdr := dns.RR_Header{Name: q.Name, Rrtype: q.Qtype, Class: dns.ClassINET, Ttl: 60}
+			switch {
+			case q.Qtype == dns.TypeA:
+				m.Answer = append(m.Answer, &dns.A{Hdr: hdr, A: net.IPv4(127, 0, 0, 1)})
+			case q.Qtype == dns.TypeCAA && caaIssuer != "":
+				m.Answer = append(m.Answer, &dns.CAA{Hdr: hdr, Tag: "issue", Value: caaIssuer})
 			}
 		}
 		_ = w.WriteMsg(m)
@@ -122,6 +132,60 @@ func http01Responder(t *testing.T, path, body string) {
 
 func TestStartACMEServer_IssuesCertificateOverHTTP01(t *testing.T) {
 	const name = "node.lab.internal"
+	der, leafKey, err := boardOrderOverHTTP01(t, name, "")
+	if err != nil {
+		var ae *acme.Error
+		if errors.As(err, &ae) {
+			t.Fatalf("finalize: %s %s", ae.ProblemType, ae.Detail)
+		}
+		t.Fatalf("finalize: %v", err)
+	}
+	if len(der) < 2 {
+		t.Fatalf("certificate chain has %d certificates, want the leaf and its issuer", len(der))
+	}
+	leaf, err := x509.ParseCertificate(der[0])
+	if err != nil {
+		t.Fatalf("parse leaf: %v", err)
+	}
+	issuer, err := x509.ParseCertificate(der[1])
+	if err != nil {
+		t.Fatalf("parse issuer: %v", err)
+	}
+	if err := leaf.CheckSignatureFrom(issuer); err != nil {
+		t.Fatalf("leaf not signed by the chain's issuer: %v", err)
+	}
+	if err := leaf.VerifyHostname(name); err != nil {
+		t.Fatalf("leaf does not cover %s: %v", name, err)
+	}
+	pub, ok := leaf.PublicKey.(*ecdsa.PublicKey)
+	if !ok || !pub.Equal(&leafKey.PublicKey) {
+		t.Fatal("leaf does not carry the CSR's public key")
+	}
+}
+
+// A restrictive CAA record in the lab's private zone, which only the lab
+// resolver (the board's caa_dns_server) serves, refuses the order at
+// finalize: the board's CAA check reads the private zone.
+func TestStartACMEServer_PrivateZoneRestrictiveCAARefusesIssuance(t *testing.T) {
+	const name = "node.lab.internal"
+	der, _, err := boardOrderOverHTTP01(t, name, "other-ca.example")
+	if err == nil {
+		t.Fatalf("finalize issued %d certificate(s) despite the private zone's CAA record naming another CA", len(der))
+	}
+	var ae *acme.Error
+	if !errors.As(err, &ae) || ae.ProblemType != "urn:ietf:params:acme:error:caa" {
+		t.Fatalf("finalize error = %v, want an RFC 8555 caa problem", err)
+	}
+}
+
+// boardOrderOverHTTP01 starts the board's ACME server (startACMEServer with
+// the board's acme: section) with the lab resolver as caa_dns_server: the
+// section names one (test/e2e/imx95-acme.yaml), and the test puts its
+// in-test lab DNS (labDNS, with caaIssuer) in its place. An independent RFC
+// 8555 client registers, orders name, answers http-01 and finalizes a CSR
+// for name; it returns the finalize result and the CSR's key.
+func boardOrderOverHTTP01(t *testing.T, name, caaIssuer string) ([][]byte, *ecdsa.PrivateKey, error) {
+	t.Helper()
 
 	srv, _ := newEmbeddedQRDBServerWithCA(t)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -137,7 +201,10 @@ func TestStartACMEServer_IssuesCertificateOverHTTP01(t *testing.T) {
 	port := strconv.Itoa(freeLoopbackPort(t))
 	acmeCfg.HTTPSAddr = "127.0.0.1:" + port
 	acmeCfg.ExternalURL = "https://acme.example.com:" + port
-	dnsAddr := labDNS(t, name)
+	if board.CAADNSServer == "" {
+		t.Fatal("the board section sets no caa_dns_server: CAA queries would go to a public resolver")
+	}
+	dnsAddr := labDNS(t, name, caaIssuer)
 	acmeCfg.CAADNSServer = dnsAddr
 	// The http-01 verifier resolves through net.DefaultResolver.
 	savedPreferGo, savedDial := net.DefaultResolver.PreferGo, net.DefaultResolver.Dial
@@ -243,32 +310,5 @@ func TestStartACMEServer_IssuesCertificateOverHTTP01(t *testing.T) {
 		t.Fatalf("CSR: %v", err)
 	}
 	der, _, err := client.CreateOrderCert(ctx, order.FinalizeURL, csr, true)
-	if err != nil {
-		var ae *acme.Error
-		if errors.As(err, &ae) {
-			t.Fatalf("finalize: %s %s", ae.ProblemType, ae.Detail)
-		}
-		t.Fatalf("finalize: %v", err)
-	}
-	if len(der) < 2 {
-		t.Fatalf("certificate chain has %d certificates, want the leaf and its issuer", len(der))
-	}
-	leaf, err := x509.ParseCertificate(der[0])
-	if err != nil {
-		t.Fatalf("parse leaf: %v", err)
-	}
-	issuer, err := x509.ParseCertificate(der[1])
-	if err != nil {
-		t.Fatalf("parse issuer: %v", err)
-	}
-	if err := leaf.CheckSignatureFrom(issuer); err != nil {
-		t.Fatalf("leaf not signed by the chain's issuer: %v", err)
-	}
-	if err := leaf.VerifyHostname(name); err != nil {
-		t.Fatalf("leaf does not cover %s: %v", name, err)
-	}
-	pub, ok := leaf.PublicKey.(*ecdsa.PublicKey)
-	if !ok || !pub.Equal(&leafKey.PublicKey) {
-		t.Fatal("leaf does not carry the CSR's public key")
-	}
+	return der, leafKey, err
 }

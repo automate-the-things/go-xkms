@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-xkms/pkg/testutil"
+	"github.com/jeremyhahn/go-xkms/internal/acmetestutil"
 )
 
 // buildACMEClient builds the headless trusted-acme-client the way the
@@ -43,9 +43,10 @@ func buildACMEClient(t *testing.T) string {
 // one board CA. Finalize issues the CSR's key from the board CA with
 // OU=tenant-a, and an accepted http-01 challenge is valid only when this
 // host answers GET http://127.0.0.1:<port>/.well-known/acme-challenge/<token>
-// with the key authorization. It returns the board address, the directory
-// URL, the http-01 port and the count of successful validation fetches.
-func realClientBoard(t *testing.T) (board, directory, port string, fetched *atomic.Int32) {
+// with the complete key authorization of the account the client registered.
+// It returns the board address, the board CA's PEM file, the directory URL,
+// the http-01 port and the count of successful validation fetches.
+func realClientBoard(t *testing.T) (board, caFile, directory, port string, fetched *atomic.Int32) {
 	t.Helper()
 	boardCA := newTestCA(t, "xkms Root CA (fake imx95)")
 	tlsFor := func(cn string) *tls.Config {
@@ -88,13 +89,14 @@ func realClientBoard(t *testing.T) (board, directory, port string, fetched *atom
 			return nil, err
 		}
 		leaf := boardCA.issue(t, &x509.Certificate{
-			Subject:     pkix.Name{CommonName: csr.Subject.CommonName, OrganizationalUnit: []string{"tenant-a"}},
+			Subject: pkix.Name{CommonName: csr.Subject.CommonName, OrganizationalUnit: []string{"tenant-a"}},
+			// Like the board CA, the leaf carries the CSR's SANs only.
 			DNSNames:    csr.DNSNames,
 			ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		}, csr.PublicKey)
 		return [][]byte{leaf, boardCA.cert.Raw}, nil
 	})
-	acme.SetHTTP01Validator(func(token string) error {
+	acme.SetHTTP01Validator(func(token, keyAuth string) error {
 		url := "http://" + net.JoinHostPort("127.0.0.1", port) + "/.well-known/acme-challenge/" + token
 		c := &http.Client{Timeout: 5 * time.Second}
 		resp, err := c.Get(url) //nolint:noctx // loopback test fetch
@@ -103,25 +105,26 @@ func realClientBoard(t *testing.T) (board, directory, port string, fetched *atom
 		}
 		defer resp.Body.Close()
 		body, _ := io.ReadAll(resp.Body)
-		if resp.StatusCode != http.StatusOK || !strings.HasPrefix(strings.TrimSpace(string(body)), token+".") {
+		if resp.StatusCode != http.StatusOK || strings.TrimSpace(string(body)) != keyAuth {
 			return fmt.Errorf("GET %s: HTTP %d %q", url, resp.StatusCode, body)
 		}
 		fetched.Add(1)
 		return nil
 	})
-	return strings.TrimPrefix(srv.URL, "https://"), acme.DirectoryURL(), port, fetched
+	return strings.TrimPrefix(srv.URL, "https://"), writeCA(t, boardCA), acme.DirectoryURL(), port, fetched
 }
 
 // The script, run with the real headless client, reaches an issued
 // certificate through the ACME path: the client accepts the configuration
 // the script writes, registers with the first order, answers the http-01
 // fetch on HTTP01_PORT, finalizes, and deploys a certificate that step 6
-// checks against the board CA.
+// checks against the board CA: the fake issues the CSR's DNS SANs, so the
+// certificate names ACME_IDENTIFIER only when the script's CSR carries it.
 func TestEnrolmentScript_ACMEPathWithRealClientIssuesCertificate(t *testing.T) {
 	client := buildACMEClient(t)
-	board, directory, port, fetched := realClientBoard(t)
-	out, code := runScript(t, board, "ACME_CLIENT="+client, "ACME_DIR="+directory,
-		"ACME_IDENTIFIER=e2e.example", "HTTP01_HOST=127.0.0.1", "HTTP01_PORT="+port)
+	board, caFile, directory, port, fetched := realClientBoard(t)
+	out, code := runScript(t, board, "ACME_CLIENT="+client, "ACME_DIR="+directory, "BOARD_CA="+caFile,
+		"ACME_TENANT=tenant-a", "ACME_IDENTIFIER=e2e.example", "HTTP01_HOST=127.0.0.1", "HTTP01_PORT="+port)
 	if code != 0 {
 		t.Fatalf("exit %d, want 0\n%s", code, out)
 	}
