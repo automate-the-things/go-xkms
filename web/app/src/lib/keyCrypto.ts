@@ -247,6 +247,18 @@ export function encryptBatch(
   return post(keyPath(key.key_id, "/encrypt-batch"), { backend: key.backend, key_id: key.key_id, items });
 }
 
+/**
+ * keyStatus reads the key's status from its metadata (enabled, disabled,
+ * compromised, pending_deletion, ...).
+ */
+export async function keyStatus(key: KeyInfo): Promise<string> {
+  const resp = await getSDKClient().http.request<{ metadata?: { status?: string } }>(
+    "GET",
+    `${keyPath(key.key_id, "/metadata")}?backend=${encodeURIComponent(key.backend)}`,
+  );
+  return resp.metadata?.status ?? "";
+}
+
 /** The server's ceiling on one random request (transport.MaxRandomBytes). */
 export const MAX_RANDOM_BYTES = 1024;
 

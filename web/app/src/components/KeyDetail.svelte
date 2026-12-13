@@ -26,6 +26,7 @@
     type KeyOperation,
     type KeyTab,
   } from "$lib/keyDetailTabs.ts";
+  import { keyStatus } from "$lib/keyCrypto.ts";
   import type { KeyInfo, KeyVersionInfo, KeyVersionState } from "@go-xkms/sdk";
 
   interface Props {
@@ -101,11 +102,31 @@
   // The current version's state gates the operations; unknown while loading
   // or when the role cannot list versions (the server then has the last word).
   const keyState = $derived<KeyVersionState | undefined>(currentVersion?.state);
-  const ops = $derived(enabledOperations(keyInfo, keyState, can));
+
+  // The key's own status: disabling or revoking a key keeps its current
+  // version enabled, so the operations read it from the key's metadata when
+  // the role may (keys get). Unknown otherwise: the server has the last word.
+  let status = $state<string | undefined>(undefined);
+  let statusFor = "";
+  $effect(() => {
+    const k = JSON.stringify([keyInfo.backend, keyInfo.key_id]);
+    if (k === statusFor) return;
+    statusFor = k;
+    status = undefined;
+    if (!can("keys", "get")) return;
+    const info = keyInfo;
+    keyStatus(info)
+      .then((st) => {
+        if (statusFor === k) status = st;
+      })
+      .catch(() => {});
+  });
+
+  const ops = $derived(enabledOperations(keyInfo, keyState, can, status));
   const op = $derived<KeyOperation | undefined>(chosenOp !== null && ops.includes(chosenOp) ? chosenOp : ops[0]);
 
   function disabledReason(o: KeyOperation): string | null {
-    return operationDisabledReason(o, keyInfo, keyState, can);
+    return operationDisabledReason(o, keyInfo, keyState, can, status);
   }
 
   // Activity: the key's version history, newest first.
