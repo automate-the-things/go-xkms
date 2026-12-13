@@ -1,7 +1,8 @@
 # Acceptance: ota-image-keys (SPEC row, issue #2623)
 
 Row: docs/SPEC.md:118. Audited against main at 641922fa2, after slice
-#2684. Each item is one clause of the row text. Issue #2623 itself could
+#2684, and re-checked after merging main at 0c46cb2b1: the merge moved
+none of the cited lines. Each item is one clause of the row text. Issue #2623 itself could
 not be read from the lane (no forge credentials), so the clauses come from
 the SPEC row and docs/plans/2623.md. Paths are relative to the repository
 root, and line numbers are 1-based.
@@ -45,4 +46,5 @@ or until the row text moves those clauses to a seam.
 
 docs/key-management/engineering.md ("Permissions") cites the go-qrdb pin
 as `v0.58.5-alpha` at `go.mod:40`. Main pins `v0.58.7-alpha` at
-`go.mod:41`. The grant test passes on the newer pin.
+`go.mod:41`. The grant test passes on the newer pin. Fixed: the section
+now cites `v0.58.7-alpha` at `go.mod:41`.
