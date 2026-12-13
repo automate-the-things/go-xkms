@@ -14,10 +14,12 @@
 package auth
 
 import (
+	"fmt"
 	"go/ast"
+	"go/constant"
 	"go/parser"
 	"go/token"
-	"strconv"
+	"go/types"
 	"strings"
 	"testing"
 
@@ -125,8 +127,8 @@ func TestVocabulary_NoGoQRDBFamilyNames(t *testing.T) {
 // keeps, for the xkms-owned admin:capabilities.
 const keptAdminResource = "ResourceAdmin"
 
-// declaredVocabulary parses permissions.go and returns its Resource* and
-// Action* string constants by name.
+// declaredVocabulary type-checks permissions.go and returns its Resource*
+// and Action* string constants by name, failing t on any it cannot evaluate.
 func declaredVocabulary(t *testing.T) (resources, actions map[string]string) {
 	t.Helper()
 	resources, actions, err := vocabularyFromSource("permissions.go", nil)
@@ -167,38 +169,36 @@ const (
 // vocabularyFromSource parses filename (or src, when non-nil) and returns its
 // Resource* and Action* string constants by name.
 func vocabularyFromSource(filename string, src any) (resources, actions map[string]string, err error) {
-	resources, actions = map[string]string{}, map[string]string{}
-	file, err := parser.ParseFile(token.NewFileSet(), filename, src, parser.SkipObjectResolution)
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, filename, src, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	// permissions.go imports nothing, so the file type-checks on its own and
+	// every constant, aliased or computed, is evaluated by the compiler's
+	// own rules. An unresolvable declaration is a type error.
+	pkg, err := (&types.Config{}).Check(file.Name.Name, fset, []*ast.File{file}, nil)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	ast.Inspect(file, func(n ast.Node) bool {
-		spec, ok := n.(*ast.ValueSpec)
-		if !ok {
-			return true
+	resources, actions = map[string]string{}, map[string]string{}
+	scope := pkg.Scope()
+	for _, name := range scope.Names() {
+		var into map[string]string
+		switch {
+		case strings.HasPrefix(name, "Resource"):
+			into = resources
+		case strings.HasPrefix(name, "Action"):
+			into = actions
+		default:
+			continue
 		}
-		for i, name := range spec.Names {
-			if i >= len(spec.Values) {
-				continue
-			}
-			lit, ok := spec.Values[i].(*ast.BasicLit)
-			if !ok || lit.Kind != token.STRING {
-				continue
-			}
-			value, uerr := strconv.Unquote(lit.Value)
-			if uerr != nil {
-				err = uerr
-				return false
-			}
-			switch {
-			case strings.HasPrefix(name.Name, "Resource"):
-				resources[name.Name] = value
-			case strings.HasPrefix(name.Name, "Action"):
-				actions[name.Name] = value
-			}
+		c, ok := scope.Lookup(name).(*types.Const)
+		if !ok || c.Val().Kind() != constant.String {
+			return nil, nil, fmt.Errorf("%s: %s is not a string constant the vocabulary check can evaluate", filename, name)
 		}
-		return false
-	})
-	return resources, actions, err
+		into[name] = constant.StringVal(c.Val())
+	}
+	return resources, actions, nil
 }
