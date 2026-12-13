@@ -122,6 +122,9 @@ func NewBackendWithClient(config *Config, client KMSClient) (*Backend, error) {
 		client:  client,
 		tracker: tracker,
 	}
+	if config.Leases != nil {
+		b.locks = leaselock.New(config.Leases, lifecycleLockPrefix, 0)
+	}
 
 	return b, nil
 }
