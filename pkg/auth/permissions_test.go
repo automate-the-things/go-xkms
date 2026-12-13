@@ -151,6 +151,64 @@ func TestVocabulary_GuideNamesTheRetainedExports(t *testing.T) {
 		"docs/rbac/engineering.md must not say the retained ACME and CA exports are absent")
 }
 
+// The RBAC guide splits the resource constants permissions.go keeps into
+// names go-qrdb's registry already knows and names it does not, because
+// only the latter can carry a scope xkms registers.
+func TestVocabulary_GuideSplitsRetainedResourcesByRegistry(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "docs", "rbac", "engineering.md"))
+	require.NoError(t, err)
+	mirrored, local := guideResourceLists(t, string(raw))
+
+	registry := map[string]bool{}
+	for _, p := range qrdbsdk.AllPermissions() {
+		registry[qrdbsdk.PermissionResource(p)] = true
+	}
+	resources, _ := declaredVocabulary(t)
+	var wantMirrored, wantLocal []string
+	for _, value := range resources {
+		if registry[value] {
+			wantMirrored = append(wantMirrored, value)
+		} else {
+			wantLocal = append(wantLocal, value)
+		}
+	}
+	sort.Strings(wantMirrored)
+	sort.Strings(wantLocal)
+	assert.Equal(t, wantMirrored, mirrored, "docs/rbac/engineering.md: %s", guideMirroredLabel)
+	assert.Equal(t, wantLocal, local, "docs/rbac/engineering.md: %s", guideLocalLabel)
+}
+
+const (
+	guideMirroredLabel = "**Retained resource constants go-qrdb's registry also names:**"
+	guideLocalLabel    = "**Resource constants go-qrdb's registry does not name:**"
+)
+
+// guideResourceLists returns the backticked names of the two labelled
+// resource paragraphs of the RBAC guide, sorted.
+func guideResourceLists(t *testing.T, guide string) (mirrored, local []string) {
+	t.Helper()
+	paragraph := func(label string) []string {
+		i := strings.Index(guide, label)
+		require.GreaterOrEqual(t, i, 0, "docs/rbac/engineering.md lacks %q", label)
+		text := guide[i+len(label):]
+		if end := strings.Index(text, "\n\n"); end >= 0 {
+			text = text[:end]
+		}
+		if end := strings.Index(text, "."); end >= 0 {
+			text = text[:end]
+		}
+		var names []string
+		for _, part := range strings.Split(text, "`")[1:] {
+			if part = strings.TrimSpace(part); part != "" && !strings.ContainsAny(part, ", ") {
+				names = append(names, part)
+			}
+		}
+		sort.Strings(names)
+		return names
+	}
+	return paragraph(guideMirroredLabel), paragraph(guideLocalLabel)
+}
+
 // rowFamilies are the go-qrdb permission families row #2610 moves to the
 // SDK's constants (docs/SPEC.md).
 var rowFamilies = map[string]bool{
