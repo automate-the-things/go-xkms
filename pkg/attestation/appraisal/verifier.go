@@ -236,7 +236,7 @@ type AppraiseQuoteRequest struct {
 	// exactly as AppraiseHost judges a measured launch. Optional. A present
 	// but empty log is evidence too, so JSON keeps it: an absent log is
 	// null and an empty one is [], never both dropped.
-	LaunchLog []MeasurementLogEntry `json:"launch_log"`
+	LaunchLog []MeasurementLogEntry `json:"launch_log,omitzero"`
 }
 
 // launchEvidence returns the host evidence of a request carrying a launch
