@@ -81,7 +81,7 @@ func (f *enrollFixture) attest(t *testing.T, options *protocol.CredentialCreatio
 // with options/sessionID using credential, returning FinishInviteRegistration's
 // result. Unlike attest, it does not mint a token: invite redemption does not
 // authenticate a session, it enrolls a credential.
-func (f *enrollFixture) attestInvite(t *testing.T, options *protocol.CredentialCreation, sessionID string, credential virtualwebauthn.Credential) (User, error) {
+func (f *enrollFixture) attestInvite(t *testing.T, options *protocol.CredentialCreation, sessionID string, subject []byte, credential virtualwebauthn.Credential) (User, error) {
 	t.Helper()
 	optionsJSON, err := json.Marshal(options.Response)
 	require.NoError(t, err)
@@ -90,7 +90,7 @@ func (f *enrollFixture) attestInvite(t *testing.T, options *protocol.CredentialC
 	attestation := virtualwebauthn.CreateAttestationResponse(f.rp, virtualwebauthn.NewAuthenticator(), credential, *parsedOptions)
 	parsed, err := parseAttestationResponse(attestation)
 	require.NoError(t, err)
-	return f.svc.FinishInviteRegistration(context.Background(), sessionID, parsed)
+	return f.svc.FinishInviteRegistration(context.Background(), sessionID, subject, parsed)
 }
 
 // enroll registers a first passkey for email through the public ceremony.
@@ -242,7 +242,7 @@ func TestBeginInviteRegistration_EnrollsPendingAccount(t *testing.T) {
 
 	options, sessionID, err := f.svc.BeginInviteRegistration(ctx, "new@example.com")
 	require.NoError(t, err)
-	enrolled, err := f.attestInvite(t, options, sessionID, newEC2Credential(t))
+	enrolled, err := f.attestInvite(t, options, sessionID, provisioned.WebAuthnID(), newEC2Credential(t))
 	require.NoError(t, err)
 	assert.Equal(t, provisioned.WebAuthnID(), enrolled.WebAuthnID())
 }
