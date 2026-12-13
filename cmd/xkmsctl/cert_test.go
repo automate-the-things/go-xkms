@@ -368,6 +368,10 @@ func (m *mockCertClient) EnrollDevice(ctx context.Context, req *transport.Enroll
 	return nil, nil
 }
 
+func (m *mockCertClient) CompleteDeviceEnrollment(ctx context.Context, req *transport.CompleteDeviceEnrollmentRequest) (*transport.CompleteDeviceEnrollmentResponse, error) {
+	return nil, nil
+}
+
 func (m *mockCertClient) IssueLAKCertificate(ctx context.Context, req *transport.IssueLAKCertificateRequest) (*transport.IssueLAKCertificateResponse, error) {
 	return nil, nil
 }
