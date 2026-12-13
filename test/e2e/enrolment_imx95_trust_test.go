@@ -128,3 +128,43 @@ func TestEnrolmentScript_BoardCAIsTheOnlyTrustForCurl(t *testing.T) {
 		})
 	}
 }
+
+// A caller-supplied WORK holds the operator's files: the run writes into a
+// fresh private subdirectory, so the board CA provisioned there is read as
+// provisioned (an impostor's served chain cannot replace it) and no file of
+// the operator's is truncated or removed.
+func TestEnrolmentScript_WorkDirKeepsOperatorFiles(t *testing.T) {
+	boardCA := newTestCA(t, "xkms Root CA (fake imx95)")
+	board, seen := impostorBoard(t, newTestCA(t, "rogue CA"))
+	work := t.TempDir()
+	files := map[string][]byte{
+		"chain-2.pem":    pemCert(boardCA.cert.Raw),
+		"chain-9.pem":    []byte("operator notes\n"),
+		"board-ca.pem":   []byte("operator copy\n"),
+		"client/e2e.crt": []byte("operator certificate\n"),
+	}
+	for name, data := range files {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(work, name)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(work, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, code := runScript(t, board, append(adminFiles(t, boardCA), "WORK="+work, "BOARD_CA="+filepath.Join(work, "chain-2.pem"))...)
+	if code != 1 {
+		t.Fatalf("exit %d, want 1\n%s", code, out)
+	}
+	if want := "FAIL step 0: the board's TLS certificate does not verify against the board CA"; !strings.Contains(out, want) {
+		t.Errorf("output lacks %q\n%s", want, out)
+	}
+	for name, data := range files {
+		got, err := os.ReadFile(filepath.Join(work, name))
+		if err != nil || string(got) != string(data) {
+			t.Errorf("operator file %s changed or removed (err %v)\n%s", name, err, out)
+		}
+	}
+	if n := seen.Load(); n != 0 {
+		t.Errorf("the admin client certificate went to an impostor %d time(s)\n%s", n, out)
+	}
+}
