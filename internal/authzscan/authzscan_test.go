@@ -15,8 +15,13 @@ package authzscan
 
 import (
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -477,7 +482,7 @@ func RegisterRoutes() {
 	for _, p := range qrdbsdk.AllPermissions() {
 		registered[p] = true
 	}
-	for name, p := range XKMSPermissions() {
+	for name, p := range xkmsPermissions() {
 		assert.False(t, registered[p], "%s (%s) is a go-qrdb grant: name qrdbsdk's constant", name, p)
 	}
 }
@@ -820,4 +825,30 @@ var somethingElse = 1
 func TestMapSite_Pair(t *testing.T) {
 	assert.Equal(t, "keys:get", MapSite{Resource: "keys", Action: "get"}.Pair())
 	assert.Equal(t, ":", MapSite{}.Pair(), "a zero MapSite must not pretend to be a valid pair")
+}
+
+// The scanner's exported functions are its callers' API: Scan and ScanMap
+// find the gates, Permissions and Constants are the vocabulary they resolve
+// against. Lookup tables behind them, such as xkmsPermissions, stay
+// unexported.
+func TestExportedFunctions_AreTheScannerAPI(t *testing.T) {
+	entries, err := os.ReadDir(".")
+	require.NoError(t, err)
+	fset := token.NewFileSet()
+	var exported []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(fset, name, nil, 0)
+		require.NoError(t, err)
+		for _, decl := range file.Decls {
+			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil && fn.Name.IsExported() {
+				exported = append(exported, fn.Name.Name)
+			}
+		}
+	}
+	sort.Strings(exported)
+	assert.Equal(t, []string{"Constants", "Permissions", "Scan", "ScanMap"}, exported)
 }
