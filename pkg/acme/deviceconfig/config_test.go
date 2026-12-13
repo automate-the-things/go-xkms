@@ -165,3 +165,16 @@ func TestDeviceConfiguration_EntityID(t *testing.T) {
 	cfg.SetEntityID(42)
 	assert.Equal(t, uint64(42), cfg.EntityID())
 }
+
+
+func TestParseMAC(t *testing.T) {
+	for _, in := range []string{"aa:bb:cc:dd:ee:ff", "AA-BB-CC-DD-EE-FF", "AABBCCDDEEFF", "aabb.ccdd.eeff"} {
+		mac, err := ParseMAC(in)
+		require.NoError(t, err, in)
+		assert.Equal(t, "aa:bb:cc:dd:ee:ff", mac.String(), in)
+	}
+	for _, in := range []string{"", "aa:bb:cc:dd:ee", "aa:bb:cc:dd:ee:ff:00:11", "zzbbccddeeff", "not-a-mac"} {
+		_, err := ParseMAC(in)
+		assert.ErrorIs(t, err, ErrInvalidMAC, in)
+	}
+}

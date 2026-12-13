@@ -53,7 +53,8 @@ func (s *Store) Put(ctx context.Context, cfg *DeviceConfiguration) error {
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
-	cfg.SetEntityID(entities.StringToEntityID(naturalKey(cfg.TenantID, cfg.MAC, cfg.ekDigest())))
+	id, _ := cfg.naturalID()
+	cfg.SetEntityID(id)
 	stored, err := s.dao.SaveIfAbsent(ctx, cfg)
 	if err != nil {
 		return fmt.Errorf("deviceconfig: store configuration: %w", err)

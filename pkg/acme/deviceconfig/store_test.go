@@ -72,6 +72,30 @@ func TestStore_PutGetDelete(t *testing.T) {
 	assert.ErrorIs(t, s.Delete(ctx, "tenant-a", id), ErrNoConfiguration)
 }
 
+
+func TestStore_EntityIDReadBeforePutGetsTheRecord(t *testing.T) {
+	ctx := context.Background()
+	for _, mac := range []string{"AA:BB:CC:DD:EE:FF", "aa-bb-cc-dd-ee-ff", "AABBCCDDEEFF", "aabb.ccdd.eeff"} {
+		t.Run(mac, func(t *testing.T) {
+			s := newTestStore(t)
+			cfg := &DeviceConfiguration{
+				TenantID:    "tenant-a",
+				MAC:         mac,
+				EKPublicKey: pkixDER(t, newECDSAKey(t)),
+				Template:    []byte("hostname: device-1\n"),
+			}
+			before := cfg.EntityID()
+			require.NotZero(t, before)
+			require.NoError(t, s.Put(ctx, cfg))
+			assert.Equal(t, before, cfg.EntityID(), "Put keeps the ID read before it")
+
+			got, err := s.Get(ctx, "tenant-a", before)
+			require.NoError(t, err)
+			assert.Equal(t, cfg.Template, got.Template)
+		})
+	}
+}
+
 func TestStore_PutRefusesInvalid(t *testing.T) {
 	s := newTestStore(t)
 	err := s.Put(context.Background(), &DeviceConfiguration{TenantID: "tenant-a", MAC: "nope", EKDigest: pkixDigest(t, newECDSAKey(t))})
