@@ -237,6 +237,11 @@ func (i *Issuer) Refresh(ctx context.Context, refreshToken string) (*Pair, error
 	if rec == nil {
 		return nil, &RefreshRevokedError{}
 	}
+	// The record must belong to the identity the token names: a token whose
+	// subject or tenant differs from the record it presents is refused.
+	if rec.Subject != claimed.Subject || (rec.TenantID != "" && rec.TenantID != claimed.TenantID) {
+		return nil, &InvalidTokenError{Reason: "refresh token does not match its record"}
+	}
 	// A legacy record carries no tenant. Only a system-tenant user may still
 	// refresh one; any other user's tenantless family is revoked, so the
 	// session must log in again and be minted into its tenant.
