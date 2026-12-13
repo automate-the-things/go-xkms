@@ -404,6 +404,11 @@ type WebAuthnServiceParams struct {
 	// through. Required.
 	DAOFactory *qrdbsdk.DAOFactory
 
+	// LegacyDAOFactory, when set, is the deployment-wide credential table
+	// a tenant relying party keeps reading credentials stored there before
+	// its tenant had its own store. Nil reads DAOFactory only.
+	LegacyDAOFactory *qrdbsdk.DAOFactory
+
 	// TenantID scopes qrdb-backed WebAuthn user creation and lookup.
 	// Defaults to DefaultWebAuthnTenant.
 	TenantID string
@@ -480,9 +485,10 @@ func BuildWebAuthnService(p WebAuthnServiceParams) (*webauthn.Service, error) {
 	}
 	userStore, credStore, err := webauthn.NewQRDBUserStoreAdapter(webauthn.QRDBUserStoreOptions{
 		Users:       users,
-		DAOFactory:  p.DAOFactory,
-		TenantID:    tenantID,
-		CallContext: p.CallContext,
+		DAOFactory:       p.DAOFactory,
+		LegacyDAOFactory: p.LegacyDAOFactory,
+		TenantID:         tenantID,
+		CallContext:      p.CallContext,
 	})
 	if err != nil {
 		return nil, &WebAuthnServiceBuildError{Err: err}
@@ -532,6 +538,11 @@ type WebAuthnTenantRouterParams struct {
 	// TenantUsers returns the user client a tenant's relying party uses; nil,
 	// or a nil result, keeps Service's.
 	TenantUsers func(tenantID string) qrdbtransport.UserClient
+	// TenantCredentials returns the DAO factory over a tenant's own store,
+	// which its relying party stores credentials in; Service's DAOFactory
+	// stays readable for credentials stored there before. Nil keeps
+	// Service's DAOFactory; an error refuses to build the tenant.
+	TenantCredentials func(tenantID string) (*qrdbsdk.DAOFactory, error)
 }
 
 // BuildWebAuthnTenantRouter builds the tenant router of go-xkms#2319: each
@@ -560,6 +571,14 @@ func BuildWebAuthnTenantRouter(p WebAuthnTenantRouterParams) (*webauthn.TenantRo
 				if users := p.TenantUsers(tenantID); users != nil {
 					params.Users = users
 				}
+			}
+			if p.TenantCredentials != nil {
+				factory, err := p.TenantCredentials(tenantID)
+				if err != nil {
+					return nil, &WebAuthnServiceBuildError{Err: err}
+				}
+				params.LegacyDAOFactory = p.Service.DAOFactory
+				params.DAOFactory = factory
 			}
 			return BuildWebAuthnService(params)
 		},

@@ -1797,7 +1797,8 @@ func (s *Server) initializeWebAuthnService() error {
 			}
 			return x.WebAuthnTenantExists(ctx, tenantID)
 		},
-		TenantUsers: s.ceremonyUsers,
+		TenantUsers:       s.ceremonyUsers,
+		TenantCredentials: s.tenantCredentialFactory,
 	})
 	if err != nil {
 		return &ErrServiceInit{Service: "webauthn tenant router", Err: err}
@@ -1813,6 +1814,22 @@ func (s *Server) serviceCallContext() webauthn.CallContext {
 		return nil
 	}
 	return s.qrdbNode.ServiceContext
+}
+
+// tenantCredentialFactory returns the DAO factory over a tenant's own store
+// behind its tenant barrier, which the tenant's relying party stores its
+// credentials in (go-xkms#2319). Without a tenant store resolver no tenant
+// relying party is built.
+func (s *Server) tenantCredentialFactory(tenantID string) (*qrdbsdk.DAOFactory, error) {
+	stores := s.tenantStores
+	if stores == nil {
+		return nil, ErrWebAuthnNoTenantStores
+	}
+	kv, err := stores.Resolve(context.Background(), tenantID)
+	if err != nil {
+		return nil, err
+	}
+	return qrdbsdk.NewDAOFactory(func(uint64) qrdbsdk.KVStore { return kv }), nil
 }
 
 // initializeAuthorization sets up the authorization subsystem. All transports
