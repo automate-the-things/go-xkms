@@ -92,6 +92,17 @@ declare class XkmsNetworkError extends Error {
     constructor(message: string, cause?: unknown);
 }
 /**
+ * An SSH sign response whose signature format differs from the requested
+ * algorithm (for example a server that ignores `algorithm` and answers in
+ * the key's default). Mirrors the Go SDK's UnsupportedSignatureAlgorithmError:
+ * the mismatch is refused, never accepted as a fallback.
+ */
+declare class UnsupportedSignatureAlgorithmError extends Error {
+    readonly algorithm: string;
+    readonly format: string;
+    constructor(algorithm: string, format: string);
+}
+/**
  * parseErrorEnvelope maps a failed HTTP response body to an XkmsApiError.
  * Tolerates non-JSON bodies (proxies, HTML error pages).
  */
@@ -184,6 +195,167 @@ declare class HttpCore {
  * between the REST client and native Wails bindings.
  */
 declare function isWailsRuntime(): boolean;
+
+/**
+ * Shared wire primitives. Go `[]byte` members marshal as standard base64
+ * strings; Go `time.Time` members marshal as RFC 3339 strings.
+ */
+/** A Go []byte on the wire: standard base64 (encoding/json default). */
+type Base64 = string;
+/** A Go time.Time on the wire: RFC 3339 timestamp string. */
+type RFC3339 = string;
+/**
+ * Pagination query parameters accepted by list endpoints
+ * (pkg/api/transport/pagination.go PageRequestFromQuery): page, page_size,
+ * sort_field, sort_order ('desc'/'1' = descending). page and page_size must
+ * be integers on the wire -- a non-numeric value is rejected with 400
+ * rather than silently defaulting to an unpaginated request.
+ */
+interface PageQuery {
+    page?: number;
+    page_size?: number;
+    sort_field?: string;
+    sort_order?: 'asc' | 'desc';
+}
+/** Mirrors pkg/api/transport/pagination.go PageResponse. */
+interface PageResponse {
+    page: number;
+    page_size: number;
+    total: number;
+    has_more: boolean;
+}
+/** Mirrors pkg/api/rest/types.go SuccessResponse. */
+interface SuccessResponse {
+    success: boolean;
+    message?: string;
+}
+
+/**
+ * The attestation Verifier (go-xkms#1608): a tenant's trust anchors, its
+ * signed reference values, and the appraisal of a TPM quote against them.
+ * Mirrors pkg/attestation/appraisal/verifier.go.
+ */
+
+/**
+ * What an endorsement anchors: "ak-root" for attestation-key certificate
+ * chains, "reference-signer" for reference-value signers.
+ */
+type EndorsementKind = 'ak-root' | 'reference-signer';
+/** Mirrors transport.AttestationEndorsement: a stored trust anchor. */
+interface AttestationEndorsement {
+    name: string;
+    kind: EndorsementKind;
+    certificate_pem?: Base64;
+    public_key_pem?: Base64;
+    created_at: RFC3339;
+}
+/** Mirrors transport.PutAttestationEndorsementRequest: a certificate or a public key. */
+interface PutAttestationEndorsementRequest {
+    name: string;
+    kind: EndorsementKind;
+    certificate_pem?: Base64;
+    public_key_pem?: Base64;
+}
+/** Mirrors transport.ListAttestationEndorsementsResponse. */
+interface ListAttestationEndorsementsResponse {
+    endorsements: AttestationEndorsement[];
+}
+/** Mirrors transport.AttestationReferenceValues: a stored, verified CoRIM. */
+interface AttestationReferenceValues {
+    name: string;
+    manifest_id: string;
+    profile?: string;
+    signer?: string;
+    /** The repository whose signing key verified the CoRIM, when it has one. */
+    repository?: string;
+    not_before?: RFC3339;
+    not_after?: RFC3339;
+    /** The PCR indices the reference values cover, ascending. */
+    pcr_indices: number[];
+    stored_at: RFC3339;
+    /** The COSE_Sign1 signed CoRIM as stored. */
+    signed_corim?: Base64;
+}
+/** Mirrors transport.PutAttestationReferenceValuesRequest. */
+interface PutAttestationReferenceValuesRequest {
+    name: string;
+    /** A COSE_Sign1 signed CoRIM. */
+    signed_corim: Base64;
+    /**
+     * The OCI repository the reference values belong to. They then verify
+     * under its signing key rather than the reference-signer endorsements.
+     */
+    repository?: string;
+}
+/** Mirrors transport.ListAttestationReferenceValuesResponse. */
+interface ListAttestationReferenceValuesResponse {
+    reference_values: AttestationReferenceValues[];
+}
+/** Mirrors transport.AppraiseAttestationQuoteRequest: a TPM quote and its context. */
+interface AppraiseAttestationQuoteRequest {
+    /** The attestation-key certificate, leaf first, then any intermediates. */
+    ak_certificate_pem: Base64;
+    /** The marshaled TPMS_ATTEST. */
+    quote: Base64;
+    /** The attestation key's signature over quote. */
+    signature: Base64;
+    /** The verifier-issued qualifying data the quote must carry. */
+    nonce: Base64;
+    /** The PCR values the attester read, keyed by PCR index. */
+    pcrs: Record<string, Base64>;
+    /** The TCG crypto-agile event log. */
+    event_log?: Base64;
+    /** The name of the stored reference values to compare against. */
+    reference_values: string;
+}
+/** Mirrors appraisal.AppraisalOutcome. */
+type AppraisalOutcome = 'pass' | 'forged' | 'absent' | 'skipped';
+/** Mirrors transport.AppraisalCheck: one check's outcome. */
+interface AppraisalCheck {
+    name: string;
+    outcome: AppraisalOutcome;
+    reason?: string;
+}
+/** Mirrors transport.AttestationResult: the outcome of an appraisal. */
+interface AttestationResult {
+    /** True only when every check that ran passed and none was absent. */
+    verified: boolean;
+    /** True when a check found evidence that was present and wrong. */
+    cryptographic_failure: boolean;
+    /** Each check's outcome, in evaluation order. */
+    checks: AppraisalCheck[];
+    reference_values?: string;
+    manifest_id?: string;
+    signer?: string;
+    baseline_source?: string;
+    appraised_at: RFC3339;
+}
+
+/**
+ * The attestation Verifier of the caller's tenant (go-xkms#1608): trust
+ * anchors, signed reference values and quote appraisal. Mirrors
+ * pkg/api/rest/handlers_attestation_appraisal.go.
+ */
+declare class AttestationAppraisalClient {
+    private readonly http;
+    constructor(http: HttpCore);
+    /** PUT /api/v1/attestation/endorsements — stores a trust anchor. */
+    putEndorsement(req: PutAttestationEndorsementRequest): Promise<AttestationEndorsement>;
+    /** GET /api/v1/attestation/endorsements?kind= — the tenant's trust anchors, of one kind when given. */
+    listEndorsements(kind?: EndorsementKind): Promise<ListAttestationEndorsementsResponse>;
+    /** DELETE /api/v1/attestation/endorsements/{name} (204). */
+    deleteEndorsement(name: string): Promise<void>;
+    /** PUT /api/v1/attestation/reference-values — verifies and stores a signed CoRIM. */
+    putReferenceValues(req: PutAttestationReferenceValuesRequest): Promise<AttestationReferenceValues>;
+    /** GET /api/v1/attestation/reference-values/{name}. */
+    getReferenceValues(name: string): Promise<AttestationReferenceValues>;
+    /** GET /api/v1/attestation/reference-values — the tenant's reference values. */
+    listReferenceValues(): Promise<ListAttestationReferenceValuesResponse>;
+    /** DELETE /api/v1/attestation/reference-values/{name} (204). */
+    deleteReferenceValues(name: string): Promise<void>;
+    /** POST /api/v1/attestation/appraise — appraises a TPM quote against stored reference values. */
+    appraiseQuote(req: AppraiseAttestationQuoteRequest): Promise<AttestationResult>;
+}
 
 /**
  * Session / WebAuthn DTOs. Mirrors pkg/api/rest/handlers_auth.go and
@@ -431,40 +603,6 @@ declare class AuthClient {
 }
 
 /**
- * Shared wire primitives. Go `[]byte` members marshal as standard base64
- * strings; Go `time.Time` members marshal as RFC 3339 strings.
- */
-/** A Go []byte on the wire: standard base64 (encoding/json default). */
-type Base64 = string;
-/** A Go time.Time on the wire: RFC 3339 timestamp string. */
-type RFC3339 = string;
-/**
- * Pagination query parameters accepted by list endpoints
- * (pkg/api/transport/pagination.go PageRequestFromQuery): page, page_size,
- * sort_field, sort_order ('desc'/'1' = descending). page and page_size must
- * be integers on the wire -- a non-numeric value is rejected with 400
- * rather than silently defaulting to an unpaginated request.
- */
-interface PageQuery {
-    page?: number;
-    page_size?: number;
-    sort_field?: string;
-    sort_order?: 'asc' | 'desc';
-}
-/** Mirrors pkg/api/transport/pagination.go PageResponse. */
-interface PageResponse {
-    page: number;
-    page_size: number;
-    total: number;
-    has_more: boolean;
-}
-/** Mirrors pkg/api/rest/types.go SuccessResponse. */
-interface SuccessResponse {
-    success: boolean;
-    message?: string;
-}
-
-/**
  * Mirrors pkg/types/types.go Capabilities. The Go struct has no json tags,
  * so members marshal under their exported (PascalCase) field names.
  */
@@ -594,10 +732,33 @@ interface IssueEKCertificateResponse {
     certificate_pem: Base64;
     serial_number: string;
 }
-interface IssueAKCertificateRequest {
+/**
+ * Starts Attestation Key certification: the CA verifies the EK certificate
+ * chain and the AK public area (a restricted signing key with fixedTPM and
+ * fixedParent), then returns a TPM2_MakeCredential challenge.
+ */
+interface ChallengeAKCertificateRequest {
     common_name: string;
     organization?: string;
-    public_key: Base64;
+    /** The AK's marshalled TPMT_PUBLIC. */
+    ak_public_area: Base64;
+    /** The EK certificate in DER, or PEM with any intermediates after the leaf. */
+    ek_certificate: Base64;
+    tenant_id?: string;
+}
+/** The challenge the device answers with TPM2_ActivateCredential. */
+interface ChallengeAKCertificateResponse {
+    challenge_id: string;
+    credential_blob: Base64;
+    encrypted_secret: Base64;
+}
+/**
+ * Completes AK certification with the secret the device's TPM recovered
+ * from the challenge. The challenge is consumed on every call.
+ */
+interface IssueAKCertificateRequest {
+    challenge_id: string;
+    activated_secret: Base64;
     tenant_id?: string;
 }
 interface IssueAKCertificateResponse {
@@ -649,7 +810,13 @@ declare class CaClient {
     isRevoked(serial: string): Promise<IsRevokedResponse>;
     /** POST /api/v1/ca/tcg/ek */
     issueEK(req: IssueEKCertificateRequest): Promise<IssueEKCertificateResponse>;
-    /** POST /api/v1/ca/tcg/ak */
+    /**
+     * POST /api/v1/ca/tcg/ak/challenge — the credential-activation challenge
+     * for an AK; answer it with TPM2_ActivateCredential and pass the
+     * recovered secret to {@link issueAK}.
+     */
+    challengeAK(req: ChallengeAKCertificateRequest): Promise<ChallengeAKCertificateResponse>;
+    /** POST /api/v1/ca/tcg/ak — activate a challenge and issue the AK certificate. */
     issueAK(req: IssueAKCertificateRequest): Promise<IssueAKCertificateResponse>;
     /** POST /api/v1/ca/tcg/sign-csr */
     signTCGCSR(req: SignTCGCSRRequest): Promise<SignTCGCSRResponse>;
@@ -2822,6 +2989,7 @@ declare class XkmsClient {
     readonly passwords: PasswordsClient;
     readonly oidcCredentials: OidcCredentialClient;
     readonly signingKeys: SigningKeyClient;
+    readonly attestation: AttestationAppraisalClient;
     readonly platform: PlatformClient;
     readonly tpmPolicies: TpmPolicyClient;
     readonly credentials: CredentialsClient;
@@ -2934,4 +3102,4 @@ declare function detectXkeyExtension(win?: BridgeWindow, timeoutMs?: number): Pr
  */
 declare function unlockWithXkey(fingerprints: string[], win?: BridgeWindow, timeoutMs?: number): Promise<void>;
 
-export { type AlgorithmInfo, type AlgorithmsResponse, type AllKeyVersionsResponse, type AssertionCredentialJSON, type AttestKeyRequest, type AttestKeyResponse, type AttestationCredentialJSON, AuthClient, type AuthMeResponse, type AuthPaths, type AuthValidateResponse, type BackendCapabilities, type BackendInfo, BackendsClient, type Base64, type BindUserCertRequest, type BridgeWindow, CaClient, type CanSealResponse, CapabilitiesClient, type CertificateInfo, CertsClient, type ChangeSOPINRequest, type ChangeUserPINRequest, type CopyKeyRequest, type CopyKeyResponse, type CreateTenantRequest, type CreateUserRequest, type CredentialStrategyResponse, type CredentialSubmitRequest, type CredentialSubmitResponse, CredentialsClient, DEFAULT_AUTH_PATHS, type DecryptRequest, type DecryptResponse, type DeleteKeyResponse, type DeriveKeyECDHRequest, type DeriveKeyECDHResponse, type EncryptAsymRequest, type EncryptAsymResponse, type EncryptRequest, type EncryptResponse, type EnrollDeviceRequest, type EnrollDeviceResponse, type EnrollVaultPasskeyOptions, type ErrorEnvelope, type ExportKeyMaterialResponse, type ExportKeyRequest, type ExportKeyResponse, type FrostAggregateRequest, type FrostAggregateResponse, FrostClient, type FrostCommitment, type FrostDeleteKeyResponse, type FrostGenerateKeyRequest, type FrostGenerateKeyResponse, type FrostGenerateNoncesResponse, type FrostImportKeyRequest, type FrostImportKeyResponse, type FrostKeyInfo, type FrostKeyPackage, type FrostListKeysResponse, type FrostSignRoundRequest, type FrostSignRoundResponse, type FrostSignatureShare, type FrostVerifyRequest, type FrostVerifyResponse, type GenerateCRLRequest, type GenerateCRLResponse, type GenerateKeyRequest, type GenerateKeyResponse, type GeneratePIVCSRRequest, type GeneratePIVCSRResponse, type GeneratePIVKeyRequest, type GeneratePIVKeyResponse, type GetCABundleResponse, type GetCACertificateResponse, type GetCertChainResponse, type GetCertResponse, type GetImportParametersRequest, type GetImportParametersResponse, type GetKeyResponse, type GetPIVCertificateResponse, type GetTLSCertificateResponse, HEADER_SESSION_ID, type HealthCheckResponse, type HealthCheckResult, HealthClient, type HealthResponse, type HostKeyMode, HttpCore, type HttpMethod, type HttpResult, type ImportKeyRequest, type ImportKeyResponse, type IsRevokedResponse, type IssueAKCertificateRequest, type IssueAKCertificateResponse, type IssueCertificateRequest, type IssueCertificateResponse, type IssueEKCertificateRequest, type IssueEKCertificateResponse, type KeyInfo, type KeyRotationResult, type KeyRotationState, type KeyVersionInfo, type KeyVersionState, type KeyVersionStateResponse, KeyVersionsClient, KeysClient, type ListBackendsResponse, type ListCertsResponse, type ListKeyVersionsResponse, type ListKeysResponse, type ListPIVSlotsResponse, type ListSigningKeyBindingsResponse, type ListTenantsResponse, type ListUserCredentialsResponse, type ListUsersResponse, type LockoutStatusResponse, type OIDCAccessToken, type OIDCCredential, type OIDCCredentialConfig, type OIDCCredentialCreateRequest, type OIDCCredentialListResponse, type OIDCCredentialRef, type OIDCCredentialScope, type OIDCCredentialStatus, type OIDCCredentialTokens, type OIDCDeviceLogin, OIDCDeviceLoginError, type OIDCDeviceLoginFailure, OidcCredentialClient, type PIVSlotStatus, type PageQuery, type PageResponse, type PasswordAddRequest, type PasswordAddResponse, type PasswordDeleteResponse, type PasswordDetailResponse, type PasswordGenerateRequest, type PasswordGenerateResponse, type PasswordInfo, type PasswordListResponse, type PasswordStoreAccessModeRequest, type PasswordStoreAccessModeResponse, type PasswordStoreStatusResponse, type PasswordStoreUnlockRequest, type PasswordUpdateRequest, type PasswordUpdateResponse, type PasswordVaultCredential, type PasswordVaultEnrollRequest, type PasswordVaultEnrollResponse, type PasswordVaultFactor, type PasswordVaultFactorInfoType, type PasswordVaultFactorType, type PasswordVaultKeyFactorType, type PasswordVaultKeyRef, type PasswordVaultRecoverRequest, type PasswordVaultRotateRequest, type PasswordVaultStatusResponse, PasswordsClient, PinClient, PivClient, PlatformClient, type QueryParams, type RFC3339, type RefreshRequest, type RequestOptions, type ResetLockoutRequest, type RevokeCertificateRequest, type RevokeCertificateResponse, type RotateKeyResponse, type RotateScopeKeysResponse, type SSHAddAuthorizedKeyRequest, type SSHAddKnownHostRequest, type SSHAuthorizedEntry, type SSHAuthorizedListResponse, type SSHEmitRequest, type SSHEmitResponse, type SSHGenerateKeyRequest, type SSHImportKeyRequest, type SSHKey, type SSHKeyListResponse, type SSHPin, type SSHPinListResponse, type SSHPublicKey, type SSHSignRequest, type SSHSignResponse, type SSHVerifyAuthorizedRequest, type SSHVerifyKnownHostRequest, type SaveCertChainRequest, type SaveCertRequest, SealClient, type SealRequest, type SealResponse, type SealStoreDeleteResponse, type SealStoreGetResponse, type SealStoreListResponse, type SealStorePutRequest, type SealStorePutResponse, type SealStoreResealResponse, type SealStoreStatusResponse, type ServerControl, type SetSOPINRequest, type SetSigningKeyBindingRequest, type SetTenantTPMModeRequest, type SetUserPINRequest, type SignCSRRequest, type SignCSRResponse, type SignRequest, type SignResponse, type SignTCGCSRRequest, type SignTCGCSRResponse, type SigningKeyBinding, SigningKeyClient, type SigningKeyResolution, SshClient, type StorePIVCertificateRequest, type SuccessResponse, type TPMAuthorityRotateResponse, type TPMObjectKind, type TPMObjectPolicyResponse, type TPMPolicy, type TPMPolicyBranch, type TPMPolicyBranchVerification, type TPMPolicyCondition, type TPMPolicyConditionType, type TPMPolicyCreateRequest, type TPMPolicyDeleteRequest, type TPMPolicyListResponse, type TPMPolicyObjectsResponse, type TPMPolicyVerifyResponse, type TenantEntitlements, type TenantInfo, type TenantInfoResponse, type TenantQuotas, type TenantTPMModeResponse, type TenantVTPMStatusResponse, TenantsClient, type TokenProvider, type TokenResponse, TpmPolicyClient, type UnsealRequest, type UnsealResponse, type UnwrapKeyByIDRequest, type UnwrapKeyByIDResponse, type UnwrapKeyRequest, type UnwrapKeyResponse, type UpdateTenantEntitlementsRequest, type UpdateTenantEntitlementsResponse, type UpdateTenantQuotasRequest, type UpdateTenantQuotasResponse, type UserCredentialItem, type UserInfo, type UserStatusResponse, UsersClient, VAULT_PASSKEY_RP_NAME, type VaultPasskeyPlatform, VaultPasskeyPrfUnsupportedError, VaultPasskeyUnavailableError, type VerifyPINRequest, type VerifyRequest, type VerifyResponse, type WaitForDeviceLoginOptions, type WebAuthnAuthResponse, type WebAuthnBeginLoginRequest, type WebAuthnBeginRegistrationRequest, type WebAuthnCeremonyStart, WebAuthnEnvelopeError, type WrapKeyByIDRequest, type WrapKeyByIDResponse, type WrapKeyRequest, type WrapKeyResponse, type WrappedTenantResponse, XKEY_PING_TIMEOUT_MS, XKEY_UNLOCK_TIMEOUT_MS, XkeyBridgeError, XkeyExtensionUnavailableError, XkmsApiError, XkmsClient, type XkmsClientConfig, XkmsNetworkError, base64urlToBuffer, bufferToBase64, bufferToBase64url, buildURL, createClient, detectXkeyExtension, encodeAssertionResponse, encodeAttestationResponse, encodeHostKeyResponse, encodePathSegment, encodeResize, enrollVaultPasskey, isWailsRuntime, keyFactorFingerprints, parseControl, parseCreationOptions, parseErrorEnvelope, parseRequestOptions, pcrBranch, relyingPartyServes, resolveAuthPaths, unlockVaultPasskey, unlockWithXkey };
+export { type AlgorithmInfo, type AlgorithmsResponse, type AllKeyVersionsResponse, type AppraisalCheck, type AppraisalOutcome, type AppraiseAttestationQuoteRequest, type AssertionCredentialJSON, type AttestKeyRequest, type AttestKeyResponse, AttestationAppraisalClient, type AttestationCredentialJSON, type AttestationEndorsement, type AttestationReferenceValues, type AttestationResult, AuthClient, type AuthMeResponse, type AuthPaths, type AuthValidateResponse, type BackendCapabilities, type BackendInfo, BackendsClient, type Base64, type BindUserCertRequest, type BridgeWindow, CaClient, type CanSealResponse, CapabilitiesClient, type CertificateInfo, CertsClient, type ChallengeAKCertificateRequest, type ChallengeAKCertificateResponse, type ChangeSOPINRequest, type ChangeUserPINRequest, type CopyKeyRequest, type CopyKeyResponse, type CreateTenantRequest, type CreateUserRequest, type CredentialStrategyResponse, type CredentialSubmitRequest, type CredentialSubmitResponse, CredentialsClient, DEFAULT_AUTH_PATHS, type DecryptRequest, type DecryptResponse, type DeleteKeyResponse, type DeriveKeyECDHRequest, type DeriveKeyECDHResponse, type EncryptAsymRequest, type EncryptAsymResponse, type EncryptRequest, type EncryptResponse, type EndorsementKind, type EnrollDeviceRequest, type EnrollDeviceResponse, type EnrollVaultPasskeyOptions, type ErrorEnvelope, type ExportKeyMaterialResponse, type ExportKeyRequest, type ExportKeyResponse, type FrostAggregateRequest, type FrostAggregateResponse, FrostClient, type FrostCommitment, type FrostDeleteKeyResponse, type FrostGenerateKeyRequest, type FrostGenerateKeyResponse, type FrostGenerateNoncesResponse, type FrostImportKeyRequest, type FrostImportKeyResponse, type FrostKeyInfo, type FrostKeyPackage, type FrostListKeysResponse, type FrostSignRoundRequest, type FrostSignRoundResponse, type FrostSignatureShare, type FrostVerifyRequest, type FrostVerifyResponse, type GenerateCRLRequest, type GenerateCRLResponse, type GenerateKeyRequest, type GenerateKeyResponse, type GeneratePIVCSRRequest, type GeneratePIVCSRResponse, type GeneratePIVKeyRequest, type GeneratePIVKeyResponse, type GetCABundleResponse, type GetCACertificateResponse, type GetCertChainResponse, type GetCertResponse, type GetImportParametersRequest, type GetImportParametersResponse, type GetKeyResponse, type GetPIVCertificateResponse, type GetTLSCertificateResponse, HEADER_SESSION_ID, type HealthCheckResponse, type HealthCheckResult, HealthClient, type HealthResponse, type HostKeyMode, HttpCore, type HttpMethod, type HttpResult, type ImportKeyRequest, type ImportKeyResponse, type IsRevokedResponse, type IssueAKCertificateRequest, type IssueAKCertificateResponse, type IssueCertificateRequest, type IssueCertificateResponse, type IssueEKCertificateRequest, type IssueEKCertificateResponse, type KeyInfo, type KeyRotationResult, type KeyRotationState, type KeyVersionInfo, type KeyVersionState, type KeyVersionStateResponse, KeyVersionsClient, KeysClient, type ListAttestationEndorsementsResponse, type ListAttestationReferenceValuesResponse, type ListBackendsResponse, type ListCertsResponse, type ListKeyVersionsResponse, type ListKeysResponse, type ListPIVSlotsResponse, type ListSigningKeyBindingsResponse, type ListTenantsResponse, type ListUserCredentialsResponse, type ListUsersResponse, type LockoutStatusResponse, type OIDCAccessToken, type OIDCCredential, type OIDCCredentialConfig, type OIDCCredentialCreateRequest, type OIDCCredentialListResponse, type OIDCCredentialRef, type OIDCCredentialScope, type OIDCCredentialStatus, type OIDCCredentialTokens, type OIDCDeviceLogin, OIDCDeviceLoginError, type OIDCDeviceLoginFailure, OidcCredentialClient, type PIVSlotStatus, type PageQuery, type PageResponse, type PasswordAddRequest, type PasswordAddResponse, type PasswordDeleteResponse, type PasswordDetailResponse, type PasswordGenerateRequest, type PasswordGenerateResponse, type PasswordInfo, type PasswordListResponse, type PasswordStoreAccessModeRequest, type PasswordStoreAccessModeResponse, type PasswordStoreStatusResponse, type PasswordStoreUnlockRequest, type PasswordUpdateRequest, type PasswordUpdateResponse, type PasswordVaultCredential, type PasswordVaultEnrollRequest, type PasswordVaultEnrollResponse, type PasswordVaultFactor, type PasswordVaultFactorInfoType, type PasswordVaultFactorType, type PasswordVaultKeyFactorType, type PasswordVaultKeyRef, type PasswordVaultRecoverRequest, type PasswordVaultRotateRequest, type PasswordVaultStatusResponse, PasswordsClient, PinClient, PivClient, PlatformClient, type PutAttestationEndorsementRequest, type PutAttestationReferenceValuesRequest, type QueryParams, type RFC3339, type RefreshRequest, type RequestOptions, type ResetLockoutRequest, type RevokeCertificateRequest, type RevokeCertificateResponse, type RotateKeyResponse, type RotateScopeKeysResponse, type SSHAddAuthorizedKeyRequest, type SSHAddKnownHostRequest, type SSHAuthorizedEntry, type SSHAuthorizedListResponse, type SSHEmitRequest, type SSHEmitResponse, type SSHGenerateKeyRequest, type SSHImportKeyRequest, type SSHKey, type SSHKeyListResponse, type SSHPin, type SSHPinListResponse, type SSHPublicKey, type SSHSignRequest, type SSHSignResponse, type SSHVerifyAuthorizedRequest, type SSHVerifyKnownHostRequest, type SaveCertChainRequest, type SaveCertRequest, SealClient, type SealRequest, type SealResponse, type SealStoreDeleteResponse, type SealStoreGetResponse, type SealStoreListResponse, type SealStorePutRequest, type SealStorePutResponse, type SealStoreResealResponse, type SealStoreStatusResponse, type ServerControl, type SetSOPINRequest, type SetSigningKeyBindingRequest, type SetTenantTPMModeRequest, type SetUserPINRequest, type SignCSRRequest, type SignCSRResponse, type SignRequest, type SignResponse, type SignTCGCSRRequest, type SignTCGCSRResponse, type SigningKeyBinding, SigningKeyClient, type SigningKeyResolution, SshClient, type StorePIVCertificateRequest, type SuccessResponse, type TPMAuthorityRotateResponse, type TPMObjectKind, type TPMObjectPolicyResponse, type TPMPolicy, type TPMPolicyBranch, type TPMPolicyBranchVerification, type TPMPolicyCondition, type TPMPolicyConditionType, type TPMPolicyCreateRequest, type TPMPolicyDeleteRequest, type TPMPolicyListResponse, type TPMPolicyObjectsResponse, type TPMPolicyVerifyResponse, type TenantEntitlements, type TenantInfo, type TenantInfoResponse, type TenantQuotas, type TenantTPMModeResponse, type TenantVTPMStatusResponse, TenantsClient, type TokenProvider, type TokenResponse, TpmPolicyClient, type UnsealRequest, type UnsealResponse, UnsupportedSignatureAlgorithmError, type UnwrapKeyByIDRequest, type UnwrapKeyByIDResponse, type UnwrapKeyRequest, type UnwrapKeyResponse, type UpdateTenantEntitlementsRequest, type UpdateTenantEntitlementsResponse, type UpdateTenantQuotasRequest, type UpdateTenantQuotasResponse, type UserCredentialItem, type UserInfo, type UserStatusResponse, UsersClient, VAULT_PASSKEY_RP_NAME, type VaultPasskeyPlatform, VaultPasskeyPrfUnsupportedError, VaultPasskeyUnavailableError, type VerifyPINRequest, type VerifyRequest, type VerifyResponse, type WaitForDeviceLoginOptions, type WebAuthnAuthResponse, type WebAuthnBeginLoginRequest, type WebAuthnBeginRegistrationRequest, type WebAuthnCeremonyStart, WebAuthnEnvelopeError, type WrapKeyByIDRequest, type WrapKeyByIDResponse, type WrapKeyRequest, type WrapKeyResponse, type WrappedTenantResponse, XKEY_PING_TIMEOUT_MS, XKEY_UNLOCK_TIMEOUT_MS, XkeyBridgeError, XkeyExtensionUnavailableError, XkmsApiError, XkmsClient, type XkmsClientConfig, XkmsNetworkError, base64urlToBuffer, bufferToBase64, bufferToBase64url, buildURL, createClient, detectXkeyExtension, encodeAssertionResponse, encodeAttestationResponse, encodeHostKeyResponse, encodePathSegment, encodeResize, enrollVaultPasskey, isWailsRuntime, keyFactorFingerprints, parseControl, parseCreationOptions, parseErrorEnvelope, parseRequestOptions, pcrBranch, relyingPartyServes, resolveAuthPaths, unlockVaultPasskey, unlockWithXkey };

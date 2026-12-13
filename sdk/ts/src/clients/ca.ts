@@ -13,6 +13,8 @@
 
 import type { HttpCore } from '../http.js';
 import type {
+  ChallengeAKCertificateRequest,
+  ChallengeAKCertificateResponse,
   EnrollDeviceRequest,
   EnrollDeviceResponse,
   GenerateCRLRequest,
@@ -82,7 +84,16 @@ export class CaClient {
     return this.http.request('POST', `${BASE}/tcg/ek`, { body: req });
   }
 
-  /** POST /api/v1/ca/tcg/ak */
+  /**
+   * POST /api/v1/ca/tcg/ak/challenge — the credential-activation challenge
+   * for an AK; answer it with TPM2_ActivateCredential and pass the
+   * recovered secret to {@link issueAK}.
+   */
+  challengeAK(req: ChallengeAKCertificateRequest): Promise<ChallengeAKCertificateResponse> {
+    return this.http.request('POST', `${BASE}/tcg/ak/challenge`, { body: req });
+  }
+
+  /** POST /api/v1/ca/tcg/ak — activate a challenge and issue the AK certificate. */
   issueAK(req: IssueAKCertificateRequest): Promise<IssueAKCertificateResponse> {
     return this.http.request('POST', `${BASE}/tcg/ak`, { body: req });
   }
