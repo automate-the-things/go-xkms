@@ -221,7 +221,6 @@ func TestAKChallenge_NeverUsesTheCATPM(t *testing.T) {
 	}
 }
 
-
 // TestAKActivation_RedeemedOnAnotherReplica proves a challenge one CA
 // replica creates is redeemed on another replica that shares the CA's
 // replicated store -- or on the same CA after a restart -- and is consumed
@@ -230,7 +229,10 @@ func TestAKActivation_RedeemedOnAnotherReplica(t *testing.T) {
 	nodeA := setupTestCA(t)
 	device := newSoftwareEKDevice(t)
 	device.trust(t, nodeA)
+	// nodeB shares A's keys, certificates and replicated store, as a
+	// second replica of one CA does; it holds no state A created.
 	nodeB := newClusterPeer(t, nodeA)
+	nodeB.serialGen = NewSerialGenerator(NewMemoryStorage())
 	nodeB.initialized.Store(true)
 	ctx := context.Background()
 

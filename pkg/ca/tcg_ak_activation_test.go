@@ -17,29 +17,17 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	gotpm "github.com/google/go-tpm/tpm2"
+
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
 )
-
-// fakeAKCredentialMaker stands in for TPM2_MakeCredential: it records the
-// secret the CA bound so a test can play the device that activated it.
-type fakeAKCredentialMaker struct {
-	secret []byte
-	area   []byte
-	err    error
-}
-
-func (f *fakeAKCredentialMaker) MakeCredentialWithExternalEK(_ *x509.Certificate, area, secret []byte) ([]byte, []byte, []byte, error) {
-	if f.err != nil {
-		return nil, nil, nil, f.err
-	}
-	f.secret = append([]byte(nil), secret...)
-	f.area = append([]byte(nil), area...)
-	return []byte("credential-blob"), []byte("encrypted-secret"), f.secret, nil
-}
 
 type akAttrs struct {
 	unrestricted  bool
@@ -84,42 +72,57 @@ func akPublicArea(t *testing.T, key *ecdsa.PrivateKey, a akAttrs) []byte {
 
 type akActivationFixture struct {
 	ca      *CA
-	maker   *fakeAKCredentialMaker
+	device  *softwareEKDevice
 	request *CertificateRequest
 	akKey   *ecdsa.PrivateKey
 	area    []byte
 	ekDER   []byte
 }
 
+// newAKActivationFixture composes a CA the way the daemon does -- no TPM,
+// its replicated store present -- and a software device whose EK chains to
+// a trusted manufacturer root.
 func newAKActivationFixture(t *testing.T) *akActivationFixture {
 	t.Helper()
-	ca := createTestCAForTCG(t)
-	root, rootKey := newTestEKRoot(t, "Test TPM Manufacturer Root")
-	ek := newTestEKLeaf(t, "Test EK", root, rootKey, ekLeafOptions{extKeyUsageAny: true})
-	ca.config = &MultiIdentityCAConfig{TCGConfig: trustAnchorsFile(t, root)}
-	maker := &fakeAKCredentialMaker{}
-	ca.akCredMaker = maker
-
-	signerKey := generateTestECDSAKey(t)
-	issuerCert := createSelfSignedCACert(t, signerKey)
-	request := createTestCertRequest(t, signerKey, issuerCert)
-	request.Subject.CommonName = "Device AK"
-	akKey := generateTestECDSAKey(t)
-
+	ca := setupTestCA(t)
+	device := newSoftwareEKDevice(t)
+	device.trust(t, ca)
 	return &akActivationFixture{
 		ca:      ca,
-		maker:   maker,
-		request: request,
-		akKey:   akKey,
-		area:    akPublicArea(t, akKey, akAttrs{}),
-		ekDER:   ek.Raw,
+		device:  device,
+		request: akRequest(testTenant),
+		akKey:   device.akKey.(*ecdsa.PrivateKey),
+		area:    device.area,
+		ekDER:   device.ekCert.Raw,
 	}
+}
+
+// answer is the secret the device's TPM recovers from ch.
+func (f *akActivationFixture) answer(t *testing.T, ch *AKChallenge) []byte {
+	t.Helper()
+	secret, err := f.device.activate(t, ch)
+	if err != nil {
+		t.Fatalf("device activation error = %v", err)
+	}
+	return secret
 }
 
 func (f *akActivationFixture) assertNothingStored(t *testing.T) {
 	t.Helper()
 	if _, err := f.ca.certStore.GetCertificate("Device AK"); err == nil {
 		t.Fatal("an AK certificate was stored without a verified activation")
+	}
+}
+
+// assertNoPendingChallenge fails if a refused challenge left a record.
+func (f *akActivationFixture) assertNoPendingChallenge(t *testing.T) {
+	t.Helper()
+	keys, err := f.ca.revocationStore.List(context.Background(), akChallengeKeyPrefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(keys) != 0 {
+		t.Fatalf("a refused challenge left %d pending record(s)", len(keys))
 	}
 }
 
@@ -134,12 +137,11 @@ func TestAKActivation_CorrectSecretIssuesWithResidencyOIDs(t *testing.T) {
 	if ch.ID == "" || len(ch.CredentialBlob) == 0 || len(ch.EncryptedSecret) == 0 {
 		t.Fatalf("ChallengeAKCertificate() returned an incomplete challenge: %+v", ch)
 	}
-	if string(f.maker.area) != string(f.area) {
-		t.Fatal("MakeCredential was not bound to the AK public area")
-	}
 	f.assertNothingStored(t)
 
-	cert, err := f.ca.ActivateAKCertificate(ctx, ch.ID, f.request.TenantID, f.maker.secret)
+	// The device's integrity check over the AK Name passes only for a
+	// challenge bound to this AK.
+	cert, err := f.ca.ActivateAKCertificate(ctx, ch.ID, f.request.TenantID, f.answer(t, ch))
 	if err != nil {
 		t.Fatalf("ActivateAKCertificate() error = %v", err)
 	}
@@ -170,13 +172,14 @@ func TestAKActivation_WrongSecretRefusedAndConsumed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ChallengeAKCertificate() error = %v", err)
 	}
-	wrong := append([]byte(nil), f.maker.secret...)
+	secret := f.answer(t, ch)
+	wrong := append([]byte(nil), secret...)
 	wrong[0] ^= 0xff
 	if _, err := f.ca.ActivateAKCertificate(ctx, ch.ID, f.request.TenantID, wrong); !errors.Is(err, ErrTCGAKActivationFailed) {
 		t.Fatalf("wrong secret: error = %v, want ErrTCGAKActivationFailed", err)
 	}
 	// The record is gone: even the right secret no longer works.
-	if _, err := f.ca.ActivateAKCertificate(ctx, ch.ID, f.request.TenantID, f.maker.secret); !errors.Is(err, ErrTCGAKChallengeUnknown) {
+	if _, err := f.ca.ActivateAKCertificate(ctx, ch.ID, f.request.TenantID, secret); !errors.Is(err, ErrTCGAKChallengeUnknown) {
 		t.Fatalf("after wrong secret: error = %v, want ErrTCGAKChallengeUnknown", err)
 	}
 	if _, err := f.ca.ActivateAKCertificate(ctx, ch.ID, f.request.TenantID, nil); !errors.Is(err, ErrTCGAKChallengeUnknown) {
@@ -205,10 +208,11 @@ func TestAKActivation_ReplayRefused(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ChallengeAKCertificate() error = %v", err)
 	}
-	if _, err := f.ca.ActivateAKCertificate(ctx, ch.ID, f.request.TenantID, f.maker.secret); err != nil {
+	secret := f.answer(t, ch)
+	if _, err := f.ca.ActivateAKCertificate(ctx, ch.ID, f.request.TenantID, secret); err != nil {
 		t.Fatalf("first activation error = %v", err)
 	}
-	if _, err := f.ca.ActivateAKCertificate(ctx, ch.ID, f.request.TenantID, f.maker.secret); !errors.Is(err, ErrTCGAKChallengeUnknown) {
+	if _, err := f.ca.ActivateAKCertificate(ctx, ch.ID, f.request.TenantID, secret); !errors.Is(err, ErrTCGAKChallengeUnknown) {
 		t.Fatalf("replay: error = %v, want ErrTCGAKChallengeUnknown", err)
 	}
 }
@@ -229,8 +233,9 @@ func TestAKActivation_ExpiredRefused(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ChallengeAKCertificate() error = %v", err)
 	}
+	secret := f.answer(t, ch)
 	now = now.Add(AKChallengeTTL)
-	if _, err := f.ca.ActivateAKCertificate(ctx, ch.ID, f.request.TenantID, f.maker.secret); !errors.Is(err, ErrTCGAKChallengeExpired) {
+	if _, err := f.ca.ActivateAKCertificate(ctx, ch.ID, f.request.TenantID, secret); !errors.Is(err, ErrTCGAKChallengeExpired) {
 		t.Fatalf("expired: error = %v, want ErrTCGAKChallengeExpired", err)
 	}
 	f.assertNothingStored(t)
@@ -244,16 +249,16 @@ func TestAKActivation_OtherTenantRefused(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ChallengeAKCertificate() error = %v", err)
 	}
-	if _, err := f.ca.ActivateAKCertificate(ctx, ch.ID, "tenant-b", f.maker.secret); !errors.Is(err, ErrTCGAKChallengeUnknown) {
+	secret := f.answer(t, ch)
+	if _, err := f.ca.ActivateAKCertificate(ctx, ch.ID, "tenant-b", secret); !errors.Is(err, ErrTCGAKChallengeUnknown) {
 		t.Fatalf("other tenant: error = %v, want ErrTCGAKChallengeUnknown", err)
 	}
 	// A foreign tenant that knows the ID cannot consume the owner's
 	// challenge: the owner still activates with the right secret.
-	if _, err := f.ca.ActivateAKCertificate(ctx, ch.ID, "tenant-a", f.maker.secret); err != nil {
+	if _, err := f.ca.ActivateAKCertificate(ctx, ch.ID, "tenant-a", secret); err != nil {
 		t.Fatalf("owner after other tenant: error = %v, want the certificate", err)
 	}
 }
-
 
 // TestAKActivation_RequestMutationAfterChallengeIgnored proves the pending
 // challenge holds its own copy of the certificate inputs: changing the
@@ -275,7 +280,7 @@ func TestAKActivation_RequestMutationAfterChallengeIgnored(t *testing.T) {
 	f.request.SANS.Email = append(f.request.SANS.Email, "attacker@example.com")
 	f.request.Subject.CommonName = "Attacker AK"
 
-	cert, err := f.ca.ActivateAKCertificate(ctx, ch.ID, f.request.TenantID, f.maker.secret)
+	cert, err := f.ca.ActivateAKCertificate(ctx, ch.ID, f.request.TenantID, f.answer(t, ch))
 	if err != nil {
 		t.Fatalf("ActivateAKCertificate() error = %v", err)
 	}
@@ -306,9 +311,7 @@ func TestAKChallenge_BadPublicAreaRefused(t *testing.T) {
 			if !errors.Is(err, ErrTCGAKInvalidPublicArea) {
 				t.Fatalf("error = %v, want ErrTCGAKInvalidPublicArea", err)
 			}
-			if f.maker.secret != nil {
-				t.Fatal("MakeCredential ran for a refused area")
-			}
+			f.assertNoPendingChallenge(t)
 		})
 	}
 	t.Run("software key bytes", func(t *testing.T) {
@@ -331,9 +334,7 @@ func TestAKChallenge_UntrustedEKRefused(t *testing.T) {
 	if !errors.Is(err, ErrTCGEKCertUntrusted) {
 		t.Fatalf("error = %v, want ErrTCGEKCertUntrusted", err)
 	}
-	if f.maker.secret != nil {
-		t.Fatal("MakeCredential ran for an untrusted EK")
-	}
+	f.assertNoPendingChallenge(t)
 }
 
 func TestAKChallenge_MissingEKRefused(t *testing.T) {
@@ -343,22 +344,61 @@ func TestAKChallenge_MissingEKRefused(t *testing.T) {
 	}
 }
 
-func TestAKChallenge_NoTPMRefused(t *testing.T) {
+// TestAKChallenge_ExternalSignerRefused: a challenge is redeemed on any
+// replica, so it must be signed by the CA's own key; a request naming
+// another signer is refused before any record is written.
+func TestAKChallenge_ExternalSignerRefused(t *testing.T) {
 	f := newAKActivationFixture(t)
-	f.ca.akCredMaker = nil
-	if f.ca.getTPM() != nil {
-		t.Skip("a package TPM is configured")
+	signerKey := generateTestECDSAKey(t)
+	f.request.Signer = signerKey
+	f.request.IssuerCert = createSelfSignedCACert(t, signerKey)
+	if _, err := f.ca.ChallengeAKCertificate(context.Background(), f.request, f.area, f.ekDER); !errors.Is(err, ErrTCGInvalidIssuer) {
+		t.Fatalf("error = %v, want ErrTCGInvalidIssuer", err)
 	}
-	if _, err := f.ca.ChallengeAKCertificate(context.Background(), f.request, f.area, f.ekDER); !errors.Is(err, ErrTPMNotConfigured) {
-		t.Fatalf("error = %v, want ErrTPMNotConfigured", err)
+	f.assertNoPendingChallenge(t)
+}
+
+// storeWithoutGuardedDelete hides the guarded delete of the store it wraps.
+type storeWithoutGuardedDelete struct {
+	storage.Backend
+}
+
+// TestAKChallenge_StoreWithoutGuardedDeleteRefused: without a guarded
+// delete two replicas could both redeem one challenge, so the CA refuses
+// rather than fall back to read-then-delete.
+func TestAKChallenge_StoreWithoutGuardedDeleteRefused(t *testing.T) {
+	f := newAKActivationFixture(t)
+	f.ca.revocationStore = storeWithoutGuardedDelete{f.ca.revocationStore}
+	if _, err := f.ca.ChallengeAKCertificate(context.Background(), f.request, f.area, f.ekDER); !errors.Is(err, ErrStorageError) {
+		t.Fatalf("challenge: error = %v, want ErrStorageError", err)
+	}
+	if _, err := f.ca.ActivateAKCertificate(context.Background(), strings.Repeat("ab", akChallengeIDBytes), f.request.TenantID, []byte("x")); !errors.Is(err, ErrStorageError) {
+		t.Fatalf("activate: error = %v, want ErrStorageError", err)
 	}
 }
 
-func TestAKChallenge_MakeCredentialFailureRefused(t *testing.T) {
+// TestAKChallenge_LimitRefused: at maxPendingAKChallenges live records a
+// new challenge is refused; once they have expired it is accepted again.
+func TestAKChallenge_LimitRefused(t *testing.T) {
 	f := newAKActivationFixture(t)
-	f.maker.err = errors.New("tpm failure")
-	if _, err := f.ca.ChallengeAKCertificate(context.Background(), f.request, f.area, f.ekDER); !errors.Is(err, ErrTCGMakeCredentialFailed) {
-		t.Fatalf("error = %v, want ErrTCGMakeCredentialFailed", err)
+	ctx := context.Background()
+	now := time.Now()
+	f.ca.clock = func() time.Time { return now }
+	live, err := json.Marshal(&akChallengeRecord{ExpiresAt: now.Add(AKChallengeTTL)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range maxPendingAKChallenges {
+		if err := f.ca.revocationStore.Put(ctx, akChallengeKey(fmt.Sprintf("%032x", i)), live); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := f.ca.ChallengeAKCertificate(ctx, f.request, f.area, f.ekDER); !errors.Is(err, ErrTCGAKChallengeLimit) {
+		t.Fatalf("at the limit: error = %v, want ErrTCGAKChallengeLimit", err)
+	}
+	now = now.Add(AKChallengeTTL)
+	if _, err := f.ca.ChallengeAKCertificate(ctx, f.request, f.area, f.ekDER); err != nil {
+		t.Fatalf("after expiry: error = %v, want a challenge", err)
 	}
 }
 
@@ -370,28 +410,25 @@ func TestIssueAKCertificate_ReturnsResidencySentinel(t *testing.T) {
 	}
 }
 
-// issueAKRawViaActivation runs both Raw steps against ca with a fake TPM and
-// a fresh trusted EK, returning the certificate DER.
+// issueAKRawViaActivation runs both Raw steps against ca with a software
+// device whose EK chains to a root ca trusts, returning the certificate DER.
 func issueAKRawViaActivation(t *testing.T, ca *CA, commonName, tenantID string) []byte {
 	t.Helper()
-	root, rootKey := newTestEKRoot(t, "Test TPM Manufacturer Root")
-	ek := newTestEKLeaf(t, "Test EK", root, rootKey, ekLeafOptions{extKeyUsageAny: true})
-	if ca.config == nil {
-		ca.config = &MultiIdentityCAConfig{}
-	}
-	ca.config.TCGConfig = trustAnchorsFile(t, root)
-	maker := &fakeAKCredentialMaker{}
-	ca.akCredMaker = maker
-	area := akPublicArea(t, generateTestECDSAKey(t), akAttrs{})
+	device := newSoftwareEKDevice(t)
+	device.trust(t, ca)
 
-	id, blob, encSecret, err := ca.ChallengeAKCertificateRaw(context.Background(), commonName, "Test Org", area, ek.Raw, tenantID)
+	id, blob, encSecret, err := ca.ChallengeAKCertificateRaw(context.Background(), commonName, "Test Org", device.area, device.ekCert.Raw, tenantID)
 	if err != nil {
 		t.Fatalf("ChallengeAKCertificateRaw() error = %v", err)
 	}
 	if id == "" || len(blob) == 0 || len(encSecret) == 0 {
 		t.Fatal("ChallengeAKCertificateRaw() returned an incomplete challenge")
 	}
-	der, err := ca.ActivateAKCertificateRaw(context.Background(), id, maker.secret, tenantID)
+	secret, err := device.activate(t, &AKChallenge{ID: id, CredentialBlob: blob, EncryptedSecret: encSecret})
+	if err != nil {
+		t.Fatalf("device activation error = %v", err)
+	}
+	der, err := ca.ActivateAKCertificateRaw(context.Background(), id, secret, tenantID)
 	if err != nil {
 		t.Fatalf("ActivateAKCertificateRaw() error = %v", err)
 	}

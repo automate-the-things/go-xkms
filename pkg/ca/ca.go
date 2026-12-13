@@ -303,15 +303,6 @@ type CA struct {
 	// real validity window.
 	clock Clock
 
-	// akChallenges holds pending attestation key credential challenges by
-	// ID; akChallengesMu guards it. See ChallengeAKCertificate.
-	akChallenges   map[string]*pendingAKChallenge
-	akChallengesMu sync.Mutex
-
-	// akCredMaker overrides the TPM used for TPM2_MakeCredential in the AK
-	// challenge step. Nil in production.
-	akCredMaker akCredentialMaker
-
 	// crlMu serializes CRL generation so each CRL number is read and persisted as one step.
 	crlMu sync.Mutex
 
