@@ -669,7 +669,6 @@ func (s *XKMSService) gateKeyMetered(ctx context.Context, k *versionedKey, op ke
 	return err
 }
 
-
 // supersedeKeyUse returns the recorder of a refusal that settles a use
 // already decided and audited as allowed (a lost policy swap re-decided, a
 // late AEAD charge refused): the refusal is written as the use's final
