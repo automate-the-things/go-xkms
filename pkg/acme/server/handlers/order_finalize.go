@@ -581,6 +581,13 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 					writeError(w, problem)
 					return
 				}
+				// With device configurations held, an enroll-01 order is
+				// signed only for the device its ready-order check matched,
+				// and only while that configuration still exists.
+				if problem := s.requireDeviceConfigurationMatch(ctx, account, order); problem != nil {
+					writeError(w, problem)
+					return
+				}
 
 				var tcgHookCtx *OrderFinalizeHookContext
 				serialNumber, pem, tcgHookCtx, err = s.finalizeTCGCSR(

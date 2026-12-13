@@ -101,21 +101,19 @@ func (s *RestService) OrderDeviceConfigurationHandler(w http.ResponseWriter, r *
 		return
 	}
 
-	cfg, err := s.orderDeviceConfiguration(ctx, account, order, mac)
+	cfg, match, err := s.orderDeviceConfiguration(ctx, account, order, mac)
 	if err != nil {
-		var problem interface{ Problem() *entities.Error }
-		var acmeErr *entities.Error
-		switch {
-		case errors.As(err, &problem):
-			s.logger.Info("Order has no device configuration to serve", "order_id", order.ID, "reason", err)
-			s.writeProblemWithNonce(w, problem.Problem())
-		case errors.As(err, &acmeErr):
-			s.writeProblemWithNonce(w, acmeErr)
-		default:
-			s.logger.Error("Device configuration lookup failed", "order_id", order.ID, "error", err)
-			s.writeProblemWithNonce(w, common.ServerInternal("Device configuration lookup failed"))
-		}
+		s.writeProblemWithNonce(w, s.deviceConfigurationProblem(order, err))
 		return
+	}
+	// A ready order records the device it matched: finalize signs an
+	// enroll-01 order only for that device, and only while its
+	// configuration still exists (requireDeviceConfigurationMatch).
+	if order.Status == common.StatusReady {
+		if problem := s.recordDeviceConfigurationMatch(ctx, account, order, match); problem != nil {
+			s.writeProblemWithNonce(w, problem)
+			return
+		}
 	}
 
 	nonce, err := s.generateNonce()
@@ -184,25 +182,98 @@ func (s *RestService) orderDeviceConfiguration(
 	account *entities.ACMEAccount,
 	order *entities.ACMEOrder,
 	mac net.HardwareAddr,
-) (*deviceconfig.DeviceConfiguration, error) {
+) (*deviceconfig.DeviceConfiguration, *entities.DeviceConfigurationMatch, error) {
 
 	authzDAO, err := s.storageFactory.AuthorizationDAO(account.ID)
 	if err != nil {
-		return nil, common.ServerInternal("Failed to create authorization DAO")
+		return nil, nil, common.ServerInternal("Failed to create authorization DAO")
 	}
 	validated, problem := s.validatedAttestations(ctx, authzDAO, order)
 	if problem != nil {
-		return nil, problem
+		return nil, nil, problem
 	}
 	if types := validated.types(); len(types) != 1 || types[0] != common.ChallengeTypeEnroll01 {
-		return nil, &ErrDeviceConfigurationNotPermitted{OrderID: order.ID, Validated: types}
+		return nil, nil, &ErrDeviceConfigurationNotPermitted{OrderID: order.ID, Validated: types}
 	}
 
-	cfg, err := s.resolveDeviceConfiguration(ctx, account, order, validated.records(common.ChallengeTypeEnroll01), mac)
+	cfg, match, err := s.resolveDeviceConfiguration(ctx, account, order, validated.records(common.ChallengeTypeEnroll01), mac)
 	if errors.Is(err, deviceconfig.ErrNoConfiguration) {
-		return nil, &ErrNoDeviceConfiguration{OrderID: order.ID}
+		return nil, nil, &ErrNoDeviceConfiguration{OrderID: order.ID}
 	}
-	return cfg, err
+	return cfg, match, err
+}
+
+
+// deviceConfigurationProblem maps an orderDeviceConfiguration error to the
+// problem document the client receives.
+func (s *RestService) deviceConfigurationProblem(order *entities.ACMEOrder, err error) *entities.Error {
+	var problem interface{ Problem() *entities.Error }
+	var acmeErr *entities.Error
+	switch {
+	case errors.As(err, &problem):
+		s.logger.Info("Order has no device configuration to serve", "order_id", order.ID, "reason", err)
+		return problem.Problem()
+	case errors.As(err, &acmeErr):
+		return acmeErr
+	default:
+		s.logger.Error("Device configuration lookup failed", "order_id", order.ID, "error", err)
+		return common.ServerInternal("Device configuration lookup failed")
+	}
+}
+
+// recordDeviceConfigurationMatch stores on the ready order the device its
+// configuration matched.
+func (s *RestService) recordDeviceConfigurationMatch(
+	ctx context.Context,
+	account *entities.ACMEAccount,
+	order *entities.ACMEOrder,
+	match *entities.DeviceConfigurationMatch,
+) *entities.Error {
+
+	orderDAO, err := s.storageFactory.OrderDAO(account.ID)
+	if err != nil {
+		return common.ServerInternal("Failed to create order DAO")
+	}
+	order.DeviceConfiguration = match
+	if err := orderDAO.Save(ctx, order); err != nil {
+		s.logger.Error("Failed to record the device configuration match", "order_id", order.ID, "error", err)
+		return common.ServerInternal("Failed to record the device configuration match")
+	}
+	return nil
+}
+
+// requireDeviceConfigurationMatch is enroll-01 finalize's check, before
+// anything is signed, when the server holds device configurations: the
+// order must carry the device its ready-order check matched, that device's
+// configuration must still exist, and the order's activated EK must be the
+// one recorded. Without a store it checks nothing.
+func (s *RestService) requireDeviceConfigurationMatch(
+	ctx context.Context,
+	account *entities.ACMEAccount,
+	order *entities.ACMEOrder,
+) *entities.Error {
+
+	if s.deviceConfigurations == nil {
+		return nil
+	}
+	recorded := order.DeviceConfiguration
+	if recorded == nil {
+		return common.Unauthorized("No device configuration was matched for this order: " +
+			"ask the order's device-configuration resource before finalizing")
+	}
+	mac, err := deviceconfig.ParseMAC(recorded.MAC)
+	if err != nil {
+		s.logger.Error("Recorded device configuration MAC does not parse", "order_id", order.ID, "error", err)
+		return common.ServerInternal("The order's device configuration match is unreadable")
+	}
+	_, match, err := s.orderDeviceConfiguration(ctx, account, order, mac)
+	if err != nil {
+		return s.deviceConfigurationProblem(order, err)
+	}
+	if !bytes.Equal(match.EKDigest, recorded.EKDigest) {
+		return common.Unauthorized("The order's activated EK is not the device its configuration matched")
+	}
+	return nil
 }
 
 // resolveDeviceConfiguration returns the configuration account's tenant
@@ -217,13 +288,13 @@ func (s *RestService) resolveDeviceConfiguration(
 	order *entities.ACMEOrder,
 	records []*entities.DeviceAttestation,
 	mac net.HardwareAddr,
-) (*deviceconfig.DeviceConfiguration, error) {
+) (*deviceconfig.DeviceConfiguration, *entities.DeviceConfigurationMatch, error) {
 
 	if s.deviceConfigurations == nil {
-		return nil, deviceconfig.ErrNoConfiguration
+		return nil, nil, deviceconfig.ErrNoConfiguration
 	}
 	if len(records) == 0 {
-		return nil, &ErrDeviceConfigurationEvidence{OrderID: order.ID, Reason: "enroll-01 persisted no activation record"}
+		return nil, nil, &ErrDeviceConfigurationEvidence{OrderID: order.ID, Reason: "enroll-01 persisted no activation record"}
 	}
 	// Finalization binds the TCG-CSR to the order's enroll-01 activation,
 	// so the device it issued for is the one EK every record names. Evidence
@@ -233,15 +304,23 @@ func (s *RestService) resolveDeviceConfiguration(
 	ekDER := records[0].LeafDER
 	for _, rec := range records[1:] {
 		if !bytes.Equal(rec.LeafDER, ekDER) {
-			return nil, &ErrDeviceConfigurationEvidence{OrderID: order.ID, Reason: "the enroll-01 records name more than one EK"}
+			return nil, nil, &ErrDeviceConfigurationEvidence{OrderID: order.ID, Reason: "the enroll-01 records name more than one EK"}
 		}
 	}
 	ek, err := x509.ParseCertificate(ekDER)
 	if err != nil {
-		return nil, &ErrDeviceConfigurationEvidence{OrderID: order.ID, Reason: "the activated EK certificate does not parse", Err: err}
+		return nil, nil, &ErrDeviceConfigurationEvidence{OrderID: order.ID, Reason: "the activated EK certificate does not parse", Err: err}
+	}
+	digest, err := deviceconfig.DigestEK(ek.PublicKey)
+	if err != nil {
+		return nil, nil, &ErrDeviceConfigurationEvidence{OrderID: order.ID, Reason: "the activated EK public key cannot be digested", Err: err}
 	}
 	subject := pkix.Name{OrganizationalUnit: []string{issuanceTenant(account)}}
-	return s.deviceConfigurations.ResolveEnrollment(ctx, subject, ek, mac)
+	cfg, err := s.deviceConfigurations.ResolveEnrollment(ctx, subject, ek, mac)
+	if err != nil {
+		return nil, nil, err
+	}
+	return cfg, &entities.DeviceConfigurationMatch{MAC: mac.String(), EKDigest: digest}, nil
 }
 
 // orderExpired reports whether the order's RFC 3339 expiry is at or before
