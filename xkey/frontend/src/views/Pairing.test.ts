@@ -7,6 +7,7 @@ import Pairing from './Pairing.svelte';
 import { setupEventListeners } from '$lib/stores/events';
 import { pairedDevices, setDevices } from '$lib/stores/pairing';
 import type { PairedDevice } from '$lib/stores/pairing';
+import type { BackendPairedDevice } from '$lib/api/backend';
 
 /**
  * The pairing store keeps one record per browser-extension origin:
@@ -118,5 +119,40 @@ describe('Pairing view with a phone and an extension at one address', () => {
     await tick();
     expect(view.getByText('Pixel')).toBeInTheDocument();
     expect(view.getByText(`Extension (${shared})`)).toBeInTheDocument();
+  });
+});
+
+describe('Pairing view opened in the desktop app', () => {
+  const origin = 'chrome-extension://abcdefghijklmnop';
+  const listed: BackendPairedDevice = {
+    name: 'Pixel',
+    address: 'AA:BB:CC:DD:EE:FF',
+    security_level: 'TEE',
+    paired_at: '2026-01-01T00:00:00Z',
+    last_seen: '2026-01-02T00:00:00Z',
+    connected: true,
+    is_backend: false,
+    type: 'phone',
+  };
+
+  beforeEach(() => {
+    (window as any).go = {
+      services: { PhoneService: { ListDevices: vi.fn(async () => [listed]) } },
+    };
+  });
+
+  afterEach(() => {
+    delete (window as any).go;
+  });
+
+  it('keeps an extension paired before the view opened', async () => {
+    emit('extension:paired', origin);
+
+    const view = render(Pairing);
+    await vi.waitFor(() => expect(view.getByText('Pixel')).toBeInTheDocument());
+
+    const devices = get(pairedDevices);
+    expect(devices.map((d) => d.type).sort()).toEqual(['extension', 'phone']);
+    expect(view.getByText(`Extension (${origin})`)).toBeInTheDocument();
   });
 });
