@@ -20,6 +20,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -298,14 +299,27 @@ func appraisalCitations(t *testing.T) []string {
 	return want
 }
 
+// lineCitation matches a line citation in Markdown code formatting: a path,
+// a file name or nothing (shorthand), then a colon and a line number or
+// range, as in `verifier.go:767`, `:742` or `errors.go:117-125`.
+var lineCitation = regexp.MustCompile("`[^`\\s]*:[0-9][^`]*`")
+
 // citationProblems returns one problem for each citation in want that the
-// folded section does not carry.
+// folded section does not carry, and one for each line citation the section
+// carries that no citation in want accounts for, so a second, stale
+// reference to a symbol fails beside its correct one.
 func citationProblems(section string, want []string) []string {
 	var problems []string
+	rest := section
 	for _, w := range want {
-		if !strings.Contains(section, w) {
+		if !strings.Contains(rest, w) {
 			problems = append(problems, "does not cite "+w)
+			continue
 		}
+		rest = strings.Replace(rest, w, "", 1)
+	}
+	for _, c := range lineCitation.FindAllString(rest, -1) {
+		problems = append(problems, "carries the unchecked citation "+c)
 	}
 	return problems
 }
