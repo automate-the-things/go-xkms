@@ -70,6 +70,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
+	adminv1 "github.com/jeremyhahn/go-xkms/api/proto/admin/v1"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/admin"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
@@ -107,7 +108,11 @@ type adminAuthzFixture struct {
 func newAdminAuthzFixture(t *testing.T) *adminAuthzFixture {
 	t.Helper()
 	original := adminRouterState.Load()
-	t.Cleanup(func() { adminRouterState.Store(original) })
+	originalGRPC := adminGRPCState.Load()
+	t.Cleanup(func() {
+		adminRouterState.Store(original)
+		adminGRPCState.Store(originalGRPC)
+	})
 
 	// The node runs qrdb's auth chain, so first boot must bind the bootstrap
 	// admin's certificate; the serve fixture's TLS + mTLS configuration is
@@ -338,6 +343,27 @@ func TestAdminPlane_FirstBootAdminAuthorizedOnEveryRoute(t *testing.T) {
 		}
 		assert.NotEqual(t, http.StatusForbidden, status, "%s", route)
 	}
+}
+
+// TestAdminPlane_GRPCServicePublished proves finalizeAdminModule publishes
+// the ACME AdminService the admin module serves on the unified listener's
+// gRPC transport, built from the same admin service as the REST router, and
+// that it answers the first-boot administrator. The fixture composes no
+// certificate authority (finalizeAdminModule gets a nil ACME server), so the
+// call is ListTenants, which the qrdb-backed tenant service answers; it
+// reaches the same admin service GetStatus does.
+func TestAdminPlane_GRPCServicePublished(t *testing.T) {
+	f := newAdminAuthzFixture(t)
+
+	published := adminGRPCState.Load()
+	require.NotNil(t, published, "finalizeAdminModule must publish the AdminService")
+	require.NotNil(t, *published)
+
+	administrator := userIdentity(firstBootAdmin(t, f.client))
+	ctx := auth.WithIdentity(context.Background(), administrator)
+	resp, err := (*published).ListTenants(ctx, &adminv1.ListTenantsRequest{})
+	require.NoError(t, err)
+	assert.NotNil(t, resp)
 }
 
 // TestAdminPlane_IdentityWithoutRoleRefusedOnEveryRoute proves the admin
