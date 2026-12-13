@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/pkg/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -427,8 +428,18 @@ func (s *XKMSService) meterKeyUse(ctx context.Context, k *versionedKey, op keypo
 		if store == nil {
 			return nil
 		}
-		charge := func(decision error) (bool, error) { return decision == nil, decision }
-		return s.admitKeyDecision(ctx, store, k, op, mode, charge, nil, sizes...)
+		// The use's allow event was written under meterCheck. A late
+		// charge that is refused withholds the use's output, so the
+		// refusal is recorded as the use's final event: the trail never
+		// ends on an allow for a use whose result was not returned.
+		refuse := s.supersedeKeyUse(ctx, k, op, func() string { return keyUseVersions(k, []keyUse{{}}) }, nil)
+		charge := func(decision error) (bool, error) {
+			if decision != nil {
+				return false, refuse(decision)
+			}
+			return true, nil
+		}
+		return s.admitKeyDecision(ctx, store, k, op, mode, charge, refuse, nil, sizes...)
 	}
 	use := keyUse{}
 	return s.gateKeyMetered(ctx, k, op, mode, func() string { return keyUseVersions(k, []keyUse{use}) }, &use, nil, nil, sizes...)
@@ -649,7 +660,7 @@ func (s *XKMSService) gateKeyMetered(ctx context.Context, k *versionedKey, op ke
 	if store := s.keyPolicies.load(); store == nil {
 		_, err = finish(nil)
 	} else {
-		err = s.admitKeyDecision(ctx, store, k, op, mode, finish, admitted, sizes...)
+		err = s.admitKeyDecision(ctx, store, k, op, mode, finish, s.supersedeKeyUse(ctx, k, op, selected, func() { after = nil }), admitted, sizes...)
 	}
 	if err != nil || after == nil {
 		return err
@@ -658,10 +669,33 @@ func (s *XKMSService) gateKeyMetered(ctx context.Context, k *versionedKey, op ke
 	return err
 }
 
+
+// supersedeKeyUse returns the recorder of a refusal that settles a use
+// already decided and audited as allowed (a lost policy swap re-decided, a
+// late AEAD charge refused): the refusal is written as the use's final
+// event and returned, and drop, when set, cancels the use's deferred
+// backend operation. A refusal whose event cannot be written fails with
+// the write's error.
+func (s *XKMSService) supersedeKeyUse(ctx context.Context, k *versionedKey, op keypolicy.Operation, selected func() string, drop func()) func(decision error) error {
+	return func(decision error) error {
+		if drop != nil {
+			drop()
+		}
+		outcome, reason, decided := keyUseDecision(decision)
+		if !decided || outcome == audit.OutcomeAllow {
+			return decision
+		}
+		if err := s.auditKeyUse(ctx, k, op, selected(), outcome, reason); err != nil {
+			return err
+		}
+		return decision
+	}
+}
+
 // admitKeyDecision is the per-key policy gate's decision for one use of k;
 // finish audits the decision (running the use when allowed) and reports
 // whether the use may be charged.
-func (s *XKMSService) admitKeyDecision(ctx context.Context, store *keypolicy.Store, k *versionedKey, op keypolicy.Operation, mode meterMode, finish func(decision error) (bool, error), admitted func() []bool, sizes ...uint64) error {
+func (s *XKMSService) admitKeyDecision(ctx context.Context, store *keypolicy.Store, k *versionedKey, op keypolicy.Operation, mode meterMode, finish func(decision error) (bool, error), superseded func(decision error) error, admitted func() []bool, sizes ...uint64) error {
 	if len(sizes) == 0 {
 		sizes = []uint64{0}
 	}
@@ -687,8 +721,13 @@ func (s *XKMSService) admitKeyDecision(ctx context.Context, store *keypolicy.Sto
 	// caller may retry it.
 	//
 	// The use is decided, audited (and, for a run, run) once, on the first
-	// read that reaches the decision; a retry after a lost swap only charges
-	// the use again to the record it read.
+	// read that reaches the decision; a retry after a lost swap decides the
+	// use again on the record it read. A retry that now refuses it (another
+	// instance revoked the key or exhausted its allowance) or that finds the
+	// key rotated to another version records that refusal as the use's
+	// final event, through superseded, and returns it: the trail ends on
+	// the decision the conditional write settled, a deferred backend use
+	// never runs, and no other version is charged.
 	charge := func(rec *keypolicy.Record, n uint64, now time.Time) {
 		if mode == meterLate {
 			rec.ChargeSafety(n)
@@ -697,6 +736,7 @@ func (s *XKMSService) admitKeyDecision(ctx context.Context, store *keypolicy.Sto
 		rec.UseMetered(op, mode == meterFull, n, now)
 	}
 	decided := false
+	var decidedCurrent uint32
 	var mask []bool
 	var opErr error
 	for attempt := range maxPolicyUseAttempts {
@@ -711,8 +751,14 @@ func (s *XKMSService) admitKeyDecision(ctx context.Context, store *keypolicy.Sto
 		// went, is not used: the deletion is unresolved until it settles or
 		// an operator update recovers the key. A retirement claims one
 		// version only and leaves the key in use.
+		// The claim is a key-unavailable denial, audited and never
+		// charged.
 		if rec.Deleting && rec.DeletingVersion == 0 {
-			return ErrKeyDeletionInProgress
+			if decided {
+				return superseded(ErrKeyDeletionInProgress)
+			}
+			_, err := finish(ErrKeyDeletionInProgress)
+			return err
 		}
 		var expected *keypolicy.Record
 		if found {
@@ -772,18 +818,24 @@ func (s *XKMSService) admitKeyDecision(ctx context.Context, store *keypolicy.Sto
 			}
 			charge(probe, n, now)
 		}
+		if decided && decision == nil && k.record.Current != decidedCurrent {
+			// A rotation by another instance landed after the use was
+			// decided for decidedCurrent: the use is not moved to, nor
+			// charged to, the new version.
+			decision = &KeyVersionMissingError{KeyID: k.keyID, Version: decidedCurrent}
+		}
 		if decided && decision != nil {
 			// A write by another instance (a revocation, a policy change)
 			// landed after the use was decided and before its charge: the
 			// charge is refused, and the use's output with it.
-			return decision
+			return superseded(decision)
 		}
 		if !decided {
 			ok, err := finish(decision)
 			if !ok {
 				return err
 			}
-			decided, opErr = true, err
+			decided, opErr, decidedCurrent = true, err, k.record.Current
 			if admitted != nil {
 				// Some uses may have been refused inside the run: each is a
 				// denial of its own and is not charged.

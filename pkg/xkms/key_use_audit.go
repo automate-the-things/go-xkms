@@ -80,7 +80,7 @@ func keyUseDecision(err error) (outcome, reason string, decided bool) {
 		return audit.OutcomeDeny, KeyUseReasonPolicyDenied, true
 	case errors.As(err, &limit):
 		return audit.OutcomeDeny, KeyUseReasonSafetyLimit, true
-	case errors.As(err, &unavailable):
+	case errors.As(err, &unavailable), errors.Is(err, ErrKeyDeletionInProgress):
 		return audit.OutcomeDeny, KeyUseReasonKeyUnavailable, true
 	}
 	return "", "", false
