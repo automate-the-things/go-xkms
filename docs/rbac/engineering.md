@@ -180,15 +180,27 @@ compare-and-swap and platform secret reseal gates),
 (`passwords:administer_shared`, `pkg/xkms/servicer_password.go`) and
 `sshtenancy.PermissionService` (`ssh:service`, `pkg/ssh/tenancy`).
 
-`pkg/auth/permissions.go` keeps `Resource*`/`Action*` constants for the
-other xkms-owned resources, verbatim from the constants:
+`pkg/auth/permissions.go` keeps local `Resource*`/`Action*` constants for
+the resources below, verbatim from the constants.
 
-**Resources:** `backends`, `tenants`, `admin`, `seal`, `barrier`,
-`tpm_policy`, `oidc_credentials`, `tenant_barrier`, `ceremony`,
-`credentials`, `bootstrap`, `peer_attestation`, `trust_roots`,
+**Retained resource constants go-qrdb's registry also names:**
+`acme_accounts`, `acme_eab`, `acme_orders`, `admin`, `audit`, `backends`,
+`backup`, `ca`, `ceremony`, `credentials`, `device`, `seal`,
+`tenant_barrier`, `tenants`, `trust`.
+
+**Resource constants go-qrdb's registry does not name:**
 `attestation_endorsements`, `attestation_reference_values`,
-`attestation_verifier`, `attestation_signing_keys`, `trust`, `device`,
-`backup`. The ACME and CA administration permissions are go-qrdb's:
+`attestation_signing_keys`, `attestation_verifier`, `barrier`, `bootstrap`,
+`oidc_credentials`, `peer_attestation`, `tpm_policy`, `trust_roots`.
+
+A local constant is not a claim to the permission's scope. go-qrdb declares
+the scopes of the permissions it registers, and a module registration that
+declares one again overwrites go-qrdb's decision. xkms declares only the
+scopes it owns: `selfScopedPermissions` and `crossScopedPermissions` in
+`pkg/apimodule/module_scopes.go`, which `TestModuleDeclaresOnlyItsOwnScopes`
+keeps to names go-qrdb does not declare.
+
+The ACME and CA administration permissions are go-qrdb's:
 `qrdbsdk.PermissionACMEAccounts*` (`acme_accounts:list`, `:read`,
 `:disable`), `qrdbsdk.PermissionACMEOrders*` (`acme_orders:list`, `:read`),
 `qrdbsdk.PermissionACMEEAB*` (`acme_eab:list`, `:read`, `:create`,
