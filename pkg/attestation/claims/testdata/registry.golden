@@ -14,6 +14,7 @@ layer os
 layer node
   nonce type=bytes classes=[measured] default=customer floor=member mandatory=true
   verified type=bool classes=[verified] default=public floor=public mandatory=true
+  cryptographic_failure type=bool classes=[verified] default=member floor=public mandatory=true
   appraised_at type=time classes=[verified] default=member floor=public mandatory=true
   trust_anchor type=string classes=[endorsed verified] default=member floor=public mandatory=false
   reference_values type=string classes=[declared] default=customer floor=member mandatory=false
