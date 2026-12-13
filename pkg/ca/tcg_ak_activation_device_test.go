@@ -257,3 +257,37 @@ func TestAKActivation_RedeemedOnAnotherReplica(t *testing.T) {
 		t.Fatalf("replay on A: error = %v, want ErrTCGAKChallengeUnknown", err)
 	}
 }
+
+// TestAKActivation_OtherIssuerSharingTheStoreRefused proves a challenge is
+// bound to the issuer that created it. NewCA hands its root and intermediate
+// one replicated store; a challenge created on one issuer must not be
+// consumed or signed by another issuer sharing that store, and the refusal
+// leaves the challenge for its own issuer to redeem.
+func TestAKActivation_OtherIssuerSharingTheStoreRefused(t *testing.T) {
+	intermediate := setupTestCA(t)
+	root := setupTestCA(t)
+	root.revocationStore = intermediate.revocationStore
+	device := newSoftwareEKDevice(t)
+	device.trust(t, intermediate)
+	device.trust(t, root)
+	ctx := context.Background()
+
+	ch, err := intermediate.ChallengeAKCertificate(ctx, akRequest(testTenant), device.area, device.ekCert.Raw)
+	if err != nil {
+		t.Fatalf("ChallengeAKCertificate() on the intermediate error = %v", err)
+	}
+	secret, err := device.activate(t, ch)
+	if err != nil {
+		t.Fatalf("device activation error = %v", err)
+	}
+	if cert, err := root.ActivateAKCertificate(ctx, ch.ID, testTenant, secret); !errors.Is(err, ErrTCGAKChallengeUnknown) {
+		t.Fatalf("redeem on the root: issued = %t, error = %v, want ErrTCGAKChallengeUnknown", cert != nil, err)
+	}
+	cert, err := intermediate.ActivateAKCertificate(ctx, ch.ID, testTenant, secret)
+	if err != nil {
+		t.Fatalf("redeem on the intermediate after the root's refusal: error = %v", err)
+	}
+	if err := cert.CheckSignatureFrom(intermediate.getIssuingCertificate()); err != nil {
+		t.Fatalf("AK certificate is not signed by the issuer that created the challenge: %v", err)
+	}
+}
