@@ -460,7 +460,6 @@ func RegisterRoutes() {
 	}
 }
 
-
 // TestScan_PermissionSeamResolvesSelectorThroughImports proves a permission
 // seam resolves a selector's package through the file's imports (the import
 // path, not the local name): a local variable named xkms or qrdbsdk, a name
