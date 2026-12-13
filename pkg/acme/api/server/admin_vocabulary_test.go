@@ -17,8 +17,10 @@ package server
 
 import (
 	"fmt"
-	"regexp"
 	"sort"
+	"strconv"
+	"strings"
+	"unicode"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
@@ -88,45 +90,119 @@ func adminVocabularyMismatches(declared, vocabulary map[string]qrdbsdk.Permissio
 	return mismatched
 }
 
-var (
-	protoPackageLine    = regexp.MustCompile(`^\s*package\s+([\w.]+)\s*;`)
-	protoServiceLine    = regexp.MustCompile(`^\s*service\s+(\w+)\s*\{`)
-	protoRPCLine        = regexp.MustCompile(`^\s*rpc\s+(\w+)\s*\(`)
-	protoPermissionLine = regexp.MustCompile(`^\s*option\s+\(qrdb\.v1\.permission\)\s*=\s*"([^"]*)"\s*;`)
-)
-
 // sourceProtoPermissions reads the (qrdb.v1.permission) option of every
 // rpc from .proto source text, keyed by gRPC full method name. An rpc
 // without the option maps to "", so a comparison reports it.
 func sourceProtoPermissions(src string) (map[string]qrdbsdk.Permission, error) {
+	toks, err := protoTokens(src)
+	if err != nil {
+		return nil, err
+	}
+	at := func(i int) string {
+		if i < len(toks) {
+			return toks[i]
+		}
+		return ""
+	}
 	var pkg, service, method string
+	depth := 0
 	perms := map[string]qrdbsdk.Permission{}
-	for _, line := range regexp.MustCompile(`\r?\n`).Split(src, -1) {
-		if m := protoPackageLine.FindStringSubmatch(line); m != nil {
-			pkg = m[1]
-			continue
-		}
-		if m := protoServiceLine.FindStringSubmatch(line); m != nil {
-			service = m[1]
-			continue
-		}
-		if m := protoRPCLine.FindStringSubmatch(line); m != nil {
-			if pkg == "" || service == "" {
-				return nil, fmt.Errorf("rpc %s outside a package and service", m[1])
+	for i := 0; i < len(toks); i++ {
+		switch tok := toks[i]; {
+		case tok == "{":
+			depth++
+		case tok == "}":
+			depth--
+			if depth < 1 {
+				service = ""
 			}
-			method = "/" + pkg + "." + service + "/" + m[1]
+			if depth < 2 {
+				method = ""
+			}
+		case depth == 0 && tok == "package" && at(i+2) == ";":
+			pkg = at(i + 1)
+		case depth == 0 && tok == "service" && at(i+2) == "{":
+			service = at(i + 1)
+		case depth == 1 && service != "" && tok == "rpc" && at(i+2) == "(":
+			if pkg == "" {
+				return nil, fmt.Errorf("rpc %s before the package statement", at(i+1))
+			}
+			method = "/" + pkg + "." + service + "/" + at(i+1)
 			perms[method] = ""
-			continue
-		}
-		if m := protoPermissionLine.FindStringSubmatch(line); m != nil && method != "" {
+		case depth == 2 && method != "" && tok == "option" &&
+			at(i+1) == "(" && at(i+2) == "qrdb.v1.permission" && at(i+3) == ")" && at(i+4) == "=" && at(i+6) == ";":
+			value, err := strconv.Unquote(at(i + 5))
+			if err != nil {
+				return nil, fmt.Errorf("%s: (qrdb.v1.permission) value %s: %w", method, at(i+5), err)
+			}
 			if perms[method] != "" {
 				return nil, fmt.Errorf("%s declares (qrdb.v1.permission) twice", method)
 			}
-			perms[method] = qrdbsdk.Permission(m[1])
+			perms[method] = qrdbsdk.Permission(value)
 		}
+	}
+	if depth != 0 {
+		return nil, fmt.Errorf("unbalanced braces")
 	}
 	if len(perms) == 0 {
 		return nil, fmt.Errorf("no rpc found")
 	}
 	return perms, nil
+}
+
+// protoTokens splits .proto source into the tokens of the protobuf
+// language: identifiers (full, dotted names stay one token), quoted string
+// literals (quotes kept) and single punctuation characters. Line and block
+// comments are dropped, so an option inside a comment declares nothing.
+func protoTokens(src string) ([]string, error) {
+	var toks []string
+	for i := 0; i < len(src); {
+		c := src[i]
+		switch {
+		case c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v':
+			i++
+		case strings.HasPrefix(src[i:], "//"):
+			end := strings.IndexByte(src[i:], '\n')
+			if end < 0 {
+				return toks, nil
+			}
+			i += end + 1
+		case strings.HasPrefix(src[i:], "/*"):
+			end := strings.Index(src[i+2:], "*/")
+			if end < 0 {
+				return nil, fmt.Errorf("unterminated block comment at offset %d", i)
+			}
+			i += 2 + end + 2
+		case c == '"' || c == '\'':
+			j := i + 1
+			for ; j < len(src) && src[j] != c; j++ {
+				if src[j] == '\\' {
+					j++
+				}
+				if j < len(src) && src[j] == '\n' {
+					return nil, fmt.Errorf("newline in string literal at offset %d", i)
+				}
+			}
+			if j >= len(src) {
+				return nil, fmt.Errorf("unterminated string literal at offset %d", i)
+			}
+			lit := src[i : j+1]
+			if c == '\'' {
+				lit = strconv.Quote(lit[1 : len(lit)-1])
+			}
+			toks = append(toks, lit)
+			i = j + 1
+		case c == '_' || c == '.' || unicode.IsLetter(rune(c)) || unicode.IsDigit(rune(c)):
+			j := i
+			for j < len(src) && (src[j] == '_' || src[j] == '.' || unicode.IsLetter(rune(src[j])) || unicode.IsDigit(rune(src[j]))) {
+				j++
+			}
+			toks = append(toks, src[i:j])
+			i = j
+		default:
+			toks = append(toks, string(c))
+			i++
+		}
+	}
+	return toks, nil
 }
