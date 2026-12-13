@@ -20,6 +20,17 @@ function packageOf(file: string): string | null {
   return null;
 }
 
+/**
+ * Returns the native filesystem path of the module id when it names a file
+ * inside node_modules, or null. Vite reports ids with forward slashes on
+ * every platform, so the id is normalised to the platform's separator before
+ * it is matched; packageOf then walks the same native path.
+ */
+export function dependencyFile(id: string, p: path.PlatformPath = path): string | null {
+  const file = p.normalize(id.split('?')[0]);
+  return file.includes(`${p.sep}node_modules${p.sep}`) ? file : null;
+}
+
 /** Returns the text of every block comment in source that credits a copyright holder or names a license. */
 function copyrightHeaders(source: string): string[] {
   return (source.match(/\/\*[\s\S]*?\*\//g) ?? [])
@@ -51,8 +62,8 @@ function sourceCopyrightHeaders(): Plugin {
         for (const output of Object.values(bundle)) {
           if (output.type !== 'chunk') continue;
           for (const id of output.moduleIds) {
-            const file = id.split('?')[0];
-            if (!file.includes(`${path.sep}node_modules${path.sep}`) || !existsSync(file)) continue;
+            const file = dependencyFile(id);
+            if (!file || !existsSync(file)) continue;
             const pkg = packageOf(file);
             const headers = copyrightHeaders(readFileSync(file, 'utf8'));
             if (!pkg || headers.length === 0) continue;
