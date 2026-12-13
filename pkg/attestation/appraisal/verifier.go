@@ -252,13 +252,23 @@ func (req *AppraiseQuoteRequest) launchEvidence() *HostEvidence {
 		PCRBank:         req.PCRBank,
 		LaunchLog:       req.LaunchLog,
 	}
+	// An out-of-bounds PCR set is refused by appraiseQuote; it derives no
+	// launch registers, so its size never drives the work done here.
+	if invalidPCRSet(req.PCRs) != "" {
+		return ev
+	}
+	launch := make(map[uint32]struct{}, len(req.PCRs))
 	for i := range req.LaunchLog {
 		e := &req.LaunchLog[i]
 		if e.PCR < 0 || uint64(e.PCR) > math.MaxUint32 {
 			continue
 		}
 		index := uint32(e.PCR)
-		if _, quoted := req.PCRs[index]; quoted && !slices.Contains(ev.LaunchPCRs, index) {
+		if _, quoted := req.PCRs[index]; !quoted {
+			continue
+		}
+		if _, seen := launch[index]; !seen {
+			launch[index] = struct{}{}
 			ev.LaunchPCRs = append(ev.LaunchPCRs, index)
 		}
 	}
@@ -791,11 +801,12 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 	now := a.now()
 	result := &AttestationResult{AppraisedAt: now.UTC(), ReferenceValues: req.ReferenceValues}
 
-	akKey, akCheck, err := a.appraiseAKCertificate(ctx, tenant, req.AKCertificatePEM, now)
+	akKey, akCheck, anchor, err := a.appraiseAKCertificate(ctx, tenant, req.AKCertificatePEM, now)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	result.Checks = append(result.Checks, akCheck)
+	result.TrustAnchor = anchor
 
 	// Bound the caller's PCR set before it is copied or rendered into any
 	// diagnostic: a TPM bank holds at most maxQuotedPCRs registers.
@@ -840,13 +851,15 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 	// a forged log must never leave a verified result behind it.
 	var launchDivergences []PCRDivergence
 	if host != nil && host.LaunchLog != nil {
+		// Registers no verified quote vouches for prove nothing either way:
+		// a replay that differs from them is not evidence of forgery.
 		launchCheck := AppraisalCheck{Name: AppraisalCheckLaunchLog, Outcome: AppraisalPass}
-		if failure := appraiseLaunchLog(host); failure != nil {
+		if outcome, reason := launchLogUnproven(quote, launchPCRs); outcome != "" {
+			launchCheck.Outcome, launchCheck.Reason = outcome, reason
+		} else if failure := appraiseLaunchLog(host); failure != nil {
 			launchCheck.Outcome = AppraisalForged
 			launchCheck.Reason = failure.Reason
 			launchDivergences = failure.PCRs
-		} else if launchCheck.Outcome, launchCheck.Reason = launchLogUnproven(quote, launchPCRs); launchCheck.Outcome == "" {
-			launchCheck.Outcome = AppraisalPass
 		}
 		result.Checks = append(result.Checks, launchCheck)
 	}
@@ -898,22 +911,23 @@ func finishVerdict(result *AttestationResult) {
 
 // appraiseAKCertificate chains the AK certificate to the tenant's ak-root
 // endorsements. It returns the certified key when the check passes.
-func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, chainPEM []byte, now time.Time) (crypto.PublicKey, AppraisalCheck, error) {
+func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, chainPEM []byte, now time.Time) (crypto.PublicKey, AppraisalCheck, string, error) {
 	if len(chainPEM) == 0 {
-		return nil, absentCheck(AppraisalCheckAKCertificate, "no attestation key certificate in evidence"), nil
+		return nil, absentCheck(AppraisalCheckAKCertificate, "no attestation key certificate in evidence"), "", nil
 	}
 	roots, err := a.loadEndorsements(ctx, tenant, EndorsementAKRoot)
 	if err != nil {
-		return nil, AppraisalCheck{}, err
+		return nil, AppraisalCheck{}, "", err
 	}
 	if len(roots) == 0 {
-		return nil, absentCheck(AppraisalCheckAKCertificate, "no ak-root endorsement is stored; the attestation key certificate cannot be chained"), nil
+		return nil, absentCheck(AppraisalCheckAKCertificate, "no ak-root endorsement is stored; the attestation key certificate cannot be chained"), "", nil
 	}
 	withdrawn, err := a.withdrawnPlatformRoots()
 	if err != nil {
-		return nil, AppraisalCheck{}, err
+		return nil, AppraisalCheck{}, "", err
 	}
 	pool := x509.NewCertPool()
+	anchors := make(map[string]string, len(roots))
 	anchored, skipped := 0, 0
 	for _, root := range roots {
 		// PutEndorsement only stores a parseable CA certificate; a record
@@ -922,25 +936,48 @@ func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, ch
 		if err != nil {
 			continue
 		}
-		if _, isWithdrawn := withdrawn[truststore.Fingerprint(cert)]; isWithdrawn {
+		fingerprint := truststore.Fingerprint(cert)
+		if _, isWithdrawn := withdrawn[fingerprint]; isWithdrawn {
 			skipped++
 			continue
 		}
 		pool.AddCert(cert)
+		if _, named := anchors[fingerprint]; !named {
+			anchors[fingerprint] = root.Name
+		}
 		anchored++
 	}
 	if anchored == 0 && skipped > 0 {
-		return nil, absentCheck(AppraisalCheckAKCertificate, "every ak-root endorsement is withdrawn: the platform trust-root store holds it in quarantine or has removed it"), nil
+		return nil, absentCheck(AppraisalCheckAKCertificate, "every ak-root endorsement is withdrawn: the platform trust-root store holds it in quarantine or has removed it"), "", nil
 	}
 	leaf, extra, err := evidence.ParseCertificatesPEM(chainPEM)
 	if err != nil {
-		return nil, AppraisalCheck{Name: AppraisalCheckAKCertificate, Outcome: AppraisalForged, Reason: "attestation key certificate does not parse: " + err.Error()}, nil
+		return nil, AppraisalCheck{Name: AppraisalCheckAKCertificate, Outcome: AppraisalForged, Reason: "attestation key certificate does not parse: " + err.Error()}, "", nil
 	}
 	key, err := evidence.VerifyAKCertificate(leaf, extra, evidence.AKCertificateOptions{Roots: pool, Now: now})
 	if err != nil {
-		return nil, evidenceCheck(AppraisalCheckAKCertificate, err), nil
+		return nil, evidenceCheck(AppraisalCheckAKCertificate, err), "", nil
 	}
-	return key, AppraisalCheck{Name: AppraisalCheckAKCertificate, Outcome: AppraisalPass}, nil
+	return key, AppraisalCheck{Name: AppraisalCheckAKCertificate, Outcome: AppraisalPass}, akTrustAnchor(leaf, extra, pool, now, anchors), nil
+}
+
+// akTrustAnchor names the stored ak-root endorsement a verified attestation
+// key certificate chains to: the first verified chain's root.
+func akTrustAnchor(leaf *x509.Certificate, extra []*x509.Certificate, roots *x509.CertPool, now time.Time, anchors map[string]string) string {
+	intermediates := x509.NewCertPool()
+	for _, cert := range extra {
+		intermediates.AddCert(cert)
+	}
+	chains, err := leaf.Verify(x509.VerifyOptions{
+		Roots:         roots,
+		Intermediates: intermediates,
+		CurrentTime:   now,
+		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
+	})
+	if err != nil || len(chains) == 0 || len(chains[0]) == 0 {
+		return ""
+	}
+	return anchors[truststore.Fingerprint(chains[0][len(chains[0])-1])]
 }
 
 // withdrawnPlatformRoots returns the fingerprints the platform trust-root
@@ -1234,6 +1271,13 @@ func appraiseLaunchLog(ev *HostEvidence) *HostAppraisalFailure {
 		if !ok {
 			failure.Reason = fmt.Sprintf("launch PCR %d is not quoted", index)
 			return failure
+		}
+		// A register no entry records replays to its reset value, which
+		// proves no launch: the log must record the register it vouches for.
+		if !slices.ContainsFunc(ev.LaunchLog, func(e MeasurementLogEntry) bool { return e.PCR == int(index) && e.Bank == ev.PCRBank }) {
+			failure.Reason = fmt.Sprintf("measurement log records nothing for launch PCR %d", index)
+			failure.PCRs = append(failure.PCRs, PCRDivergence{Index: index, Quoted: quoted})
+			continue
 		}
 		replayed, err := ReplayMeasurementLog(ev.LaunchLog, int(index), ev.PCRBank)
 		if err != nil {
