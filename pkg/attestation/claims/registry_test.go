@@ -138,6 +138,17 @@ func TestRequestedBaselineNameIsDeclared(t *testing.T) {
 	}
 }
 
+// TestEmbeddedRegistryNotReplaceable: nothing the package hands out may
+// replace the registry the package-level Check uses.
+func TestEmbeddedRegistryNotReplaceable(t *testing.T) {
+	saved := *embedded
+	t.Cleanup(func() { *embedded = saved })
+	*Default() = Registry{}
+	if err := Check("pcrs", ClassDeclared); !errors.Is(err, ErrClassNotAllowed) {
+		t.Fatalf("after replacing Default(): Check(pcrs, declared) = %v, want ErrClassNotAllowed", err)
+	}
+}
+
 func TestByLayerAndLookupAgree(t *testing.T) {
 	n := 0
 	for _, layer := range Layers() {
