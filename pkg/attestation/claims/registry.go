@@ -134,9 +134,9 @@ type Registry struct {
 }
 
 type registryFile struct {
-	Version int     `json:"version"`
-	Layers  []Layer `json:"layers"`
-	Claims  []Claim `json:"claims"`
+	Version int      `json:"version"`
+	Layers  []Layer  `json:"layers"`
+	Claims  *[]Claim `json:"claims"`
 }
 
 // Load parses and validates a registry file. It refuses a missing version,
@@ -158,13 +158,17 @@ func Load(data []byte) (*Registry, error) {
 	if !slices.Equal(f.Layers, layers) {
 		return nil, fmt.Errorf("%w: layers %v, want %v", ErrUnknownLayer, f.Layers, layers)
 	}
+	if f.Claims == nil {
+		return nil, fmt.Errorf("%w: no claims array", ErrInvalidRegistry)
+	}
+	list := *f.Claims
 	r := &Registry{
 		version: f.Version,
-		claims:  make([]Claim, 0, len(f.Claims)),
-		byName:  make(map[string]int, len(f.Claims)),
+		claims:  make([]Claim, 0, len(list)),
+		byName:  make(map[string]int, len(list)),
 		byLayer: make(map[Layer][]int),
 	}
-	for _, c := range f.Claims {
+	for _, c := range list {
 		if err := validate(c); err != nil {
 			return nil, &ClaimError{Name: c.Name, Err: err}
 		}
