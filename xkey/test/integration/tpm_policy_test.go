@@ -30,7 +30,7 @@ func tpmPolicyArgs(device string, args ...string) []string {
 }
 
 // TestCLI_TPMPolicy_Lifecycle creates a named policy over the swtpm's live
-// PCRs and walks it through verify, revoke, update and delete.
+// PCRs and walks it through verify, revoke, a refused live update and delete.
 func TestCLI_TPMPolicy_Lifecycle(t *testing.T) {
 	binary := getOrBuildBinary(t)
 	dataDir := SetupCleanEnvironment(t)
@@ -63,8 +63,12 @@ func TestCLI_TPMPolicy_Lifecycle(t *testing.T) {
 		t.Errorf("a revoked policy must fail verify, got: %s", verifyOut)
 	}
 
-	RunXKeyExpectSuccess(t, binary, "", tpmPolicyArgs(device, "policy", "update", "boot")...)
-	RunXKeyExpectSuccess(t, binary, "", tpmPolicyArgs(device, "policy", "verify", "boot")...)
+	// A PCR policy changes only through a signed named branch: a plain
+	// update, which would re-capture the live PCRs, is refused.
+	updateOut := RunXKeyExpectFailure(t, binary, "", tpmPolicyArgs(device, "policy", "update", "boot")...)
+	if !strings.Contains(updateOut, "needs both the branch and its signed reference values") {
+		t.Errorf("an update without a signed branch must be refused, got: %s", updateOut)
+	}
 
 	rotateOut := RunXKeyExpectSuccess(t, binary, "", tpmPolicyArgs(device, "authority", "rotate")...)
 	if !strings.Contains(rotateOut, "Generation: 2") {

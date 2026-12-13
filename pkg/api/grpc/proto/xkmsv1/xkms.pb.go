@@ -2149,7 +2149,12 @@ type SignRequest struct {
 	// for RSASSA-PSS over a caller-supplied digest (PKCS#11 v3.2 section
 	// 6.1.15), where the hash identity is needed for MGF1 but the data is not
 	// to be hashed a second time.
-	DataIsDigest  bool `protobuf:"varint,7,opt,name=data_is_digest,json=dataIsDigest,proto3" json:"data_is_digest,omitempty"`
+	DataIsDigest bool `protobuf:"varint,7,opt,name=data_is_digest,json=dataIsDigest,proto3" json:"data_is_digest,omitempty"`
+	// key_store, when set, names the store type the caller checked holds the
+	// key (for example a KMS store it admitted for image signing). The service
+	// refuses to sign unless the backend the request resolves to reports that
+	// store type. Empty skips the check.
+	KeyStore      string `protobuf:"bytes,8,opt,name=key_store,json=keyStore,proto3" json:"key_store,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2231,6 +2236,13 @@ func (x *SignRequest) GetDataIsDigest() bool {
 		return x.DataIsDigest
 	}
 	return false
+}
+
+func (x *SignRequest) GetKeyStore() string {
+	if x != nil {
+		return x.KeyStore
+	}
+	return ""
 }
 
 // SignResponse contains the signature
@@ -28933,7 +28945,7 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\abackend\x18\x02 \x01(\tR\abackend\"Z\n" +
 	"\x0eGetKeyResponse\x12\"\n" +
 	"\x03key\x18\x01 \x01(\v2\x10.xkms.v1.KeyInfoR\x03key\x12$\n" +
-	"\x0epublic_key_pem\x18\x02 \x01(\tR\fpublicKeyPem\"\xc7\x01\n" +
+	"\x0epublic_key_pem\x18\x02 \x01(\tR\fpublicKeyPem\"\xe4\x01\n" +
 	"\vSignRequest\x12\x15\n" +
 	"\x06key_id\x18\x01 \x01(\tR\x05keyId\x12\x18\n" +
 	"\abackend\x18\x02 \x01(\tR\abackend\x12\x12\n" +
@@ -28942,7 +28954,8 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\apadding\x18\x05 \x01(\tR\apadding\x12\x1f\n" +
 	"\vsalt_length\x18\x06 \x01(\x05R\n" +
 	"saltLength\x12$\n" +
-	"\x0edata_is_digest\x18\a \x01(\bR\fdataIsDigest\"M\n" +
+	"\x0edata_is_digest\x18\a \x01(\bR\fdataIsDigest\x12\x1b\n" +
+	"\tkey_store\x18\b \x01(\tR\bkeyStore\"M\n" +
 	"\fSignResponse\x12\x1c\n" +
 	"\tsignature\x18\x01 \x01(\fR\tsignature\x12\x1f\n" +
 	"\vkey_version\x18\x02 \x01(\rR\n" +
