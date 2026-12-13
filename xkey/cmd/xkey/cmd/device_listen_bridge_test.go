@@ -208,7 +208,7 @@ func TestListenBridge_SecretBackupFollowsSyncExportDecision(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := &pairing.BridgeConfig{
 				Logger:       newTestLogger(),
-				SyncApproval: newSessionSyncApproval("Pixel", allowPhoneSyncExport(tt.sessionAllowed, tt.policy), discardLogger()),
+				SyncApproval: newSessionSyncApproval("Pixel", allowPhoneSyncExport(tt.sessionAllowed, tt.policy, nil), discardLogger()),
 			}
 			setBridgeBackupStores(cfg, &backupSources{oath: &oathStoreAdapter{}, passwords: &passwordStoreAdapter{}})
 			bridge, err := pairing.NewBridge(&listBackendsClient{}, cfg)
