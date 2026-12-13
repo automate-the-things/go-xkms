@@ -17,12 +17,14 @@ import (
 	"context"
 	"crypto"
 	"crypto/aes"
+	"crypto/ecdsa"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/binary"
 	"errors"
 	"math/big"
@@ -40,11 +42,12 @@ import (
 // can answer a credential challenge the way the device's
 // TPM2_ActivateCredential would (TCG TPM 2.0 Part 1, section 24).
 type softwareEKDevice struct {
-	ekKey  *rsa.PrivateKey
-	ekCert *x509.Certificate
-	root   *x509.Certificate
-	akKey  crypto.Signer
-	area   []byte
+	ekKey   *rsa.PrivateKey
+	ekCert  *x509.Certificate
+	root    *x509.Certificate
+	rootKey *ecdsa.PrivateKey
+	akKey   crypto.Signer
+	area    []byte
 }
 
 func newSoftwareEKDevice(t *testing.T) *softwareEKDevice {
@@ -60,7 +63,9 @@ func newSoftwareEKDevice(t *testing.T) *softwareEKDevice {
 		NotBefore:    time.Now().Add(-time.Hour),
 		NotAfter:     time.Now().Add(time.Hour),
 		KeyUsage:     x509.KeyUsageKeyEncipherment,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
+		// The TCG EK credential profile's purpose, not a general-purpose
+		// usage: only this marks the key as an endorsement key.
+		UnknownExtKeyUsage: []asn1.ObjectIdentifier{OIDTCGKpEKCertificate},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, template, root, &ekKey.PublicKey, rootKey)
 	if err != nil {
@@ -72,11 +77,12 @@ func newSoftwareEKDevice(t *testing.T) *softwareEKDevice {
 	}
 	akKey := generateTestECDSAKey(t)
 	return &softwareEKDevice{
-		ekKey:  ekKey,
-		ekCert: ekCert,
-		root:   root,
-		akKey:  akKey,
-		area:   akPublicArea(t, akKey, akAttrs{}),
+		ekKey:   ekKey,
+		ekCert:  ekCert,
+		root:    root,
+		rootKey: rootKey,
+		akKey:   akKey,
+		area:    akPublicArea(t, akKey, akAttrs{}),
 	}
 }
 
