@@ -369,6 +369,28 @@ func RegisterRoutes() {
 	}, got)
 }
 
+// TestScan_PermissionSeamResolvesUnaliasedSDKImport proves an unaliased
+// import of go-qrdb's SDK resolves through the package's declared name, sdk,
+// not the import path's last element, go, which is no Go identifier.
+func TestScan_PermissionSeamResolvesUnaliasedSDKImport(t *testing.T) {
+	dir := writePkg(t, map[string]string{
+		"routes.go": `package admin
+
+import "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+func RegisterRoutes() {
+	r.Handle("", gate.WrapPermission(sdk.PermissionACMEEABCreate, h.CreateEAB))
+}
+`,
+	})
+
+	sites, err := Scan(dir, permissionSeams)
+	require.NoError(t, err)
+	require.Len(t, sites, 1)
+	assert.Equal(t, "CreateEAB", sites[0].Key)
+	assert.Equal(t, qrdbsdk.PermissionACMEEABCreate.String(), sites[0].Pair())
+}
+
 func TestScan_PermissionSeamRejectsUnvouchedArgument(t *testing.T) {
 	for name, tc := range map[string]struct {
 		arg     string
