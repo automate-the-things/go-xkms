@@ -347,6 +347,8 @@ func TestScan_PermissionSeamSplitsQRDBConstant(t *testing.T) {
 	dir := writePkg(t, map[string]string{
 		"routes.go": `package admin
 
+import qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 func RegisterRoutes() {
 	r.Handle("", gate.WrapPermission(qrdbsdk.PermissionTenantsListCross, h.ListTenants))
 	r.Handle("/{id}", gate.Wrap(auth.ResourceCA, auth.ActionRead, h.GetCA))
@@ -380,6 +382,8 @@ func TestScan_PermissionSeamRejectsUnvouchedArgument(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := writePkg(t, map[string]string{"routes.go": `package admin
+
+import qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 func RegisterRoutes() {
 	r.Handle("", gate.WrapPermission(` + tc.arg + `, h.ListTenants))
@@ -420,6 +424,8 @@ func TestScan_PermissionSeamResolvesXKMSOwnedPermission(t *testing.T) {
 	dir := writePkg(t, map[string]string{
 		"routes.go": `package admin
 
+import "github.com/jeremyhahn/go-xkms/pkg/xkms"
+
 func RegisterRoutes() {
 	r.Handle("/reseal", gate.WrapPermission(xkms.PermissionKeysUpdate, h.Reseal))
 	r.Handle("/other", gate.WrapPermission(other.PermissionKeysUpdate, h.Other))
@@ -432,6 +438,8 @@ func RegisterRoutes() {
 
 	dir = writePkg(t, map[string]string{
 		"routes.go": `package admin
+
+import "github.com/jeremyhahn/go-xkms/pkg/xkms"
 
 func RegisterRoutes() {
 	r.Handle("/reseal", gate.WrapPermission(xkms.PermissionKeysUpdate, h.Reseal))
@@ -450,6 +458,88 @@ func RegisterRoutes() {
 	for name, p := range XKMSPermissions() {
 		assert.False(t, registered[p], "%s (%s) is a go-qrdb grant: name qrdbsdk's constant", name, p)
 	}
+}
+
+
+// TestScan_PermissionSeamResolvesSelectorThroughImports proves a permission
+// seam resolves a selector's package through the file's imports (the import
+// path, not the local name): a local variable named xkms or qrdbsdk, a name
+// the file never imports, or a vouched-for name bound to another import path
+// supplies no permission, and an aliased import of go-qrdb's SDK does.
+func TestScan_PermissionSeamResolvesSelectorThroughImports(t *testing.T) {
+	const (
+		qrdbImport = `import qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"` + "\n\n"
+		xkmsImport = `import "github.com/jeremyhahn/go-xkms/pkg/xkms"` + "\n\n"
+	)
+	for name, src := range map[string]string{
+		"local xkms variable, no import": `func RegisterRoutes() {
+	xkms := struct{ PermissionKeysUpdate string }{PermissionKeysUpdate: "keys:update"}
+	r.Handle("/reseal", gate.WrapPermission(xkms.PermissionKeysUpdate, h.Reseal))
+}
+`,
+		"local xkms variable shadows the import": xkmsImport + `func RegisterRoutes() {
+	xkms := struct{ PermissionKeysUpdate string }{PermissionKeysUpdate: "keys:update"}
+	r.Handle("/reseal", gate.WrapPermission(xkms.PermissionKeysUpdate, h.Reseal))
+}
+`,
+		"local qrdbsdk variable shadows the import": qrdbImport + `func RegisterRoutes() {
+	var qrdbsdk struct{ PermissionUsersCreate string }
+	r.Handle("/users", gate.WrapPermission(qrdbsdk.PermissionUsersCreate, h.CreateUser))
+}
+`,
+		"qrdbsdk parameter shadows the import": qrdbImport + `func RegisterRoutes(qrdbsdk perms) {
+	r.Handle("/users", gate.WrapPermission(qrdbsdk.PermissionUsersCreate, h.CreateUser))
+}
+`,
+		"qrdbsdk not imported": `func RegisterRoutes() {
+	r.Handle("/users", gate.WrapPermission(qrdbsdk.PermissionUsersCreate, h.CreateUser))
+}
+`,
+		"qrdbsdk bound to another path": `import qrdbsdk "example.com/fake/sdk"
+
+func RegisterRoutes() {
+	r.Handle("/users", gate.WrapPermission(qrdbsdk.PermissionUsersCreate, h.CreateUser))
+}
+`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := writePkg(t, map[string]string{"routes.go": "package admin\n\n" + src})
+			sites, err := Scan(dir, permissionSeams)
+			var unknown *UnknownPermissionError
+			require.ErrorAs(t, err, &unknown, "only an imported go-qrdb SDK or pkg/xkms selector is vouched for")
+			assert.Nil(t, sites)
+		})
+	}
+
+	dir := writePkg(t, map[string]string{"routes.go": `package admin
+
+import q "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+func RegisterRoutes() {
+	r.Handle("/users", gate.WrapPermission(q.PermissionUsersCreate, h.CreateUser))
+}
+`})
+	sites, err := Scan(dir, permissionSeams)
+	require.NoError(t, err, "an aliased import of go-qrdb's SDK resolves by its path")
+	require.Len(t, sites, 1)
+	assert.Equal(t, string(qrdbsdk.PermissionUsersCreate), sites[0].Pair())
+}
+
+// TestScanMap_PermissionRegistrationNeedsTheSDKImport proves ScanMap resolves
+// a permission registration's selector through the file's imports too.
+func TestScanMap_PermissionRegistrationNeedsTheSDKImport(t *testing.T) {
+	dir := writePkg(t, map[string]string{
+		"server.go": `package mcp
+
+var rpcMethods = map[string]rpcMethod{
+	"user.create": handlePermission(qrdbsdk.PermissionUsersCreate, (*Server).handleCreateUser),
+}
+`,
+	})
+	sites, err := ScanMap(dir, "rpcMethods", "handle", "handlePermission")
+	var unknown *UnknownPermissionError
+	require.ErrorAs(t, err, &unknown, "an unimported qrdbsdk name supplies no permission")
+	assert.Nil(t, sites)
 }
 
 func TestScan_NonBareSeamIgnoresIdentifierCall(t *testing.T) {
@@ -541,6 +631,8 @@ func TestScanMap_ResolvesPermissionRegistrationCalls(t *testing.T) {
 	dir := writePkg(t, map[string]string{
 		"server.go": `package mcp
 
+import qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 var rpcMethods = map[string]rpcMethod{
 	"health":      handlePublic((*Server).handleHealth),
 	"xkms.sign":   handle(auth.ResourceBackends, auth.ActionSign, (*Server).handleSign),
@@ -571,6 +663,8 @@ func TestScanMap_RejectsUnknownOrLiteralPermission(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dir := writePkg(t, map[string]string{
 				"server.go": `package mcp
+
+import qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 var rpcMethods = map[string]rpcMethod{
 	"user.create": handlePermission(` + arg + `, (*Server).handleCreateUser),
