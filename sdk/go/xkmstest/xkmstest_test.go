@@ -55,7 +55,7 @@ func TestVaultFixtures(t *testing.T) {
 	require.NotEmpty(t, xkmstest.VaultTenant)
 	require.NotEmpty(t, xkmstest.VaultRelyingParty)
 
-	var key *xkmstest.VaultSimulatedKey = xkmstest.NewVaultSimulatedKey("1234")
+	key := xkmstest.NewVaultSimulatedKey("1234")
 	require.NotNil(t, key.PIN, "a key built with a PIN has one configured")
 	require.Empty(t, key.Received)
 }
