@@ -1160,6 +1160,7 @@ test-scripts:
 	@bash test/scripts/no-credential-echo.test.sh
 	@bash test/scripts/ci-registry.test.sh
 	@bash test/scripts/trim-ci-caches.test.sh
+	@bash test/scripts/nested-module-scope.test.sh
 	@bash test/scripts/reap-stale-ci-stacks.test.sh
 	@bash test/scripts/build-web-deps.test.sh
 	@bash test/scripts/in-toolchain-image.test.sh
