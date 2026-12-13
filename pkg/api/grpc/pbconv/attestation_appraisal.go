@@ -16,10 +16,12 @@ package pbconv
 import (
 	"context"
 	"errors"
+	"math"
 
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
@@ -227,7 +229,80 @@ func AppraiseAttestationQuoteRequestToProto(r *transport.AppraiseAttestationQuot
 		Pcrs:             r.PCRs,
 		EventLog:         r.EventLog,
 		ReferenceValues:  r.ReferenceValues,
+		PcrBank:          r.PCRBank,
+		LaunchLog:        measurementLogToProto(r.LaunchLog),
 	}
+}
+
+// measurementLogToProto converts a node measurement log; nil stays nil.
+func measurementLogToProto(log []appraisal.MeasurementLogEntry) []*pb.AttestationMeasurementLogEntry {
+	if log == nil {
+		return nil
+	}
+	out := make([]*pb.AttestationMeasurementLogEntry, 0, len(log))
+	for i := range log {
+		e := &log[i]
+		entry := &pb.AttestationMeasurementLogEntry{
+			Sequence:      e.Sequence,
+			Kind:          e.Kind,
+			Base:          e.Base,
+			Image:         e.Image,
+			ImageDigest:   e.ImageDigest,
+			ConfigDigest:  e.ConfigDigest,
+			PolicyDigest:  e.PolicyDigest,
+			TrustLabel:    e.TrustLabel,
+			AllowUnsigned: e.AllowUnsigned,
+			Pcr:           int64(e.PCR),
+			Bank:          e.Bank,
+			Measurement:   e.Measurement,
+			Chain:         e.Chain,
+		}
+		if !e.RecordedAt.IsZero() {
+			entry.RecordedAt = timestamppb.New(e.RecordedAt)
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
+// measurementLogFromProto converts a proto node measurement log; an empty
+// log is nil, as proto3 cannot tell the two apart.
+func measurementLogFromProto(log []*pb.AttestationMeasurementLogEntry) []appraisal.MeasurementLogEntry {
+	if len(log) == 0 {
+		return nil
+	}
+	out := make([]appraisal.MeasurementLogEntry, 0, len(log))
+	for _, e := range log {
+		entry := appraisal.MeasurementLogEntry{
+			Sequence:      e.GetSequence(),
+			Kind:          e.GetKind(),
+			Base:          e.GetBase(),
+			Image:         e.GetImage(),
+			ImageDigest:   e.GetImageDigest(),
+			ConfigDigest:  e.GetConfigDigest(),
+			PolicyDigest:  e.GetPolicyDigest(),
+			TrustLabel:    e.GetTrustLabel(),
+			AllowUnsigned: e.GetAllowUnsigned(),
+			PCR:           protoPCRIndex(e.GetPcr()),
+			Bank:          e.GetBank(),
+			Measurement:   e.GetMeasurement(),
+			Chain:         e.GetChain(),
+		}
+		if e.GetRecordedAt() != nil {
+			entry.RecordedAt = e.GetRecordedAt().AsTime()
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
+// protoPCRIndex narrows a wire PCR index to int; an index int cannot hold
+// becomes -1, which the appraiser never matches to a quoted register.
+func protoPCRIndex(v int64) int {
+	if v < math.MinInt || v > math.MaxInt {
+		return -1
+	}
+	return int(v)
 }
 
 // AppraiseAttestationQuoteRequestFromProto converts a proto appraisal request.
@@ -243,6 +318,8 @@ func AppraiseAttestationQuoteRequestFromProto(r *pb.AppraiseAttestationQuoteRequ
 		PCRs:             r.GetPcrs(),
 		EventLog:         r.GetEventLog(),
 		ReferenceValues:  r.GetReferenceValues(),
+		PCRBank:          r.GetPcrBank(),
+		LaunchLog:        measurementLogFromProto(r.GetLaunchLog()),
 	}
 }
 

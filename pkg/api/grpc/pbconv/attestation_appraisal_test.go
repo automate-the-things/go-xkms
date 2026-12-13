@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
@@ -85,6 +86,34 @@ func TestAttestationAppraisalConversions_RoundTrip(t *testing.T) {
 		ReferenceValues: "golden", ManifestID: "m-1", Signer: "signer", BaselineSource: "signed", AppraisedAt: at,
 	}
 	assert.Equal(t, result, AttestationResultFromProto(AttestationResultToProto(result)))
+}
+
+// TestAppraiseQuoteRequest_RoundTripKeepsLaunchLog proves the gRPC and Unix
+// transports deliver the launch log and PCR bank the appraiser replays, so
+// a quote appraised over the wire is judged as the embedded call judges it.
+func TestAppraiseQuoteRequest_RoundTripKeepsLaunchLog(t *testing.T) {
+	recorded := time.Date(2026, 12, 13, 1, 2, 3, 0, time.UTC)
+	in := &transport.AppraiseAttestationQuoteRequest{
+		Quote:           []byte("quote"),
+		PCRs:            map[uint32][]byte{16: []byte("pcr16")},
+		ReferenceValues: "launch-pair",
+		PCRBank:         "sha256",
+		LaunchLog: []appraisal.MeasurementLogEntry{{
+			Sequence: 1, Kind: "launch", Base: []byte("base"), Image: "acme/app",
+			ImageDigest: "sha256:aa", ConfigDigest: "sha256:bb", PolicyDigest: "sha256:cc",
+			TrustLabel: "label", AllowUnsigned: "no", PCR: 16, Bank: "sha256",
+			Measurement: []byte("measurement"), RecordedAt: recorded, Chain: "chain",
+		}, {Sequence: 2, PCR: 16}},
+	}
+	wire, err := proto.Marshal(AppraiseAttestationQuoteRequestToProto(in))
+	require.NoError(t, err)
+	var decoded pb.AppraiseAttestationQuoteRequest
+	require.NoError(t, proto.Unmarshal(wire, &decoded))
+	assert.Equal(t, in, AppraiseAttestationQuoteRequestFromProto(&decoded))
+
+	bare := AppraiseAttestationQuoteRequestFromProto(AppraiseAttestationQuoteRequestToProto(&transport.AppraiseAttestationQuoteRequest{}))
+	assert.Nil(t, bare.LaunchLog)
+	assert.Empty(t, bare.PCRBank)
 }
 
 // TestAttestationAppraisalConversions_NilMessages proves an absent message
