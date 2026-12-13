@@ -48,6 +48,14 @@ const (
 	// acmeURISAN deploys a certificate whose only DNS SAN is another name
 	// and whose URI SAN carries ",DNS:<ACME_IDENTIFIER>" as text.
 	acmeURISAN
+	// acmeControlOU deploys a certificate whose only OU is the expected
+	// tenant, a newline, then text shaped like an openssl asn1parse line
+	// whose value is a shell command substitution inside an array index:
+	// the command touches the file PWN_MARKER names.
+	acmeControlOU
+	// acmeControlSAN deploys a certificate whose only DNS SAN is another
+	// name, a newline, then ACME_IDENTIFIER.
+	acmeControlSAN
 	// acmeDeployFails fails cert request after issuance: the client cannot
 	// write the deployed key.
 	acmeDeployFails
@@ -170,6 +178,12 @@ func fakeACMEBoard(t *testing.T, mode acmeBoardMode) (string, []string) {
 			t.Fatal(err)
 		}
 		uris = []*url.URL{u}
+	case acmeControlOU:
+		marker := filepath.Join(t.TempDir(), "pwn")
+		subject.OrganizationalUnit = []string{"tenant-a\n    0:d=0  hl=2 l=   1 prim: INTEGER           :a[$(touch " + marker + ")]"}
+		extraEnv = append(extraEnv, "PWN_MARKER="+marker)
+	case acmeControlSAN:
+		dnsNames = []string{"other.example\ne2e.example"}
 	}
 	key := newKey(t)
 	certKey := key
@@ -293,6 +307,10 @@ func TestEnrolmentScript_ACMEPathBadCertificate(t *testing.T) {
 			"FAIL step 6: the ACME certificate does not name e2e.example among its DNS SANs (DNS:other.example)"},
 		"common name before another tenant's OU in one RDN": {acmeMixedRDNOtherTenant, nil, 1,
 			"FAIL step 6: the ACME certificate's first OU is tenant-bb, want tenant tenant-a"},
+		"newline and an arithmetic payload in the OU": {acmeControlOU, nil, 1,
+			"FAIL step 6: the ACME certificate's subject does not decode to an OU of printable ASCII, want tenant tenant-a"},
+		"newline before the identifier in a DNS SAN": {acmeControlSAN, nil, 1,
+			"FAIL step 6: the ACME certificate's subjectAltName does not decode to DNS names of printable ASCII"},
 		"rogue issuer in the default CA store": {acmeRogueIssuer, nil, 1, "FAIL step 6: the ACME certificate does not chain to the board CA"},
 		"wrong key":                            {acmeWrongKey, nil, 1, "FAIL step 6: the ACME certificate does not certify the deployed key"},
 		"board CA not authenticated": {acmeIssues, []string{"BOARD_CA="}, 0,
@@ -309,6 +327,13 @@ func TestEnrolmentScript_ACMEPathBadCertificate(t *testing.T) {
 			}
 			if strings.Contains(out, "OK step 6") {
 				t.Errorf("a bad certificate is reported OK\n%s", out)
+			}
+			for _, kv := range env {
+				if marker, ok := strings.CutPrefix(kv, "PWN_MARKER="); ok {
+					if _, err := os.Stat(marker); err == nil {
+						t.Errorf("certificate text ran as a command: %s exists", marker)
+					}
+				}
 			}
 		})
 	}
