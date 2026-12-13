@@ -367,7 +367,6 @@ func TestFinishInviteRegistration_RefusesAnotherInvitesToken(t *testing.T) {
 	require.NoError(t, err, "the presented invite is not consumed")
 }
 
-
 // TestInviteRoutes_RefuseAccountOfAnotherTenant: an invitation record whose
 // user ID names an account of another tenant (a corrupt or crafted entity)
 // is refused by every invite route before the account is read out, enrolled,
@@ -659,7 +658,6 @@ func TestActivateInvitePIV_Success(t *testing.T) {
 	_, err = f.getInvite(inviteFixtureTenant, token)
 	require.ErrorIs(t, err, ErrInviteUnusable)
 }
-
 
 // TestActivateInvitePIV_LostResponseReconciles: an ActivateWithCertBinding
 // that committed but lost its response is read back by the account's ID
