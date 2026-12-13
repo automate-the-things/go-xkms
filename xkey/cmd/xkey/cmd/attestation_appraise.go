@@ -192,11 +192,11 @@ func (s *localAppraisalServicer) AppraiseAttestationQuote(ctx context.Context, r
 
 var attestationCmd = &cobra.Command{
 	Use:   "attestation",
-	Short: "Appraise attestation evidence with the attestation Verifier",
-	Long: `Appraise attestation evidence with the go-xkms attestation Verifier,
-through the sdk/go client: the xkmsd server's Verifier when an xkmsd endpoint
-is configured, else the local appraisal store through the embedded
-transport.`,
+	Short: "Manage and appraise with the attestation Verifier",
+	Long: `Manage the go-xkms attestation Verifier's endorsements and reference values
+and appraise attestation evidence against them, through the sdk/go client:
+the xkmsd server's Verifier when an xkmsd endpoint is configured, else the
+local appraisal store through the embedded transport.`,
 }
 
 var attestationAppraiseCmd = &cobra.Command{
