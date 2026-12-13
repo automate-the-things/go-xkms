@@ -113,10 +113,35 @@ export interface IssueEKCertificateResponse {
   serial_number: string;
 }
 
-export interface IssueAKCertificateRequest {
+/**
+ * Starts Attestation Key certification: the CA verifies the EK certificate
+ * chain and the AK public area (a restricted signing key with fixedTPM and
+ * fixedParent), then returns a TPM2_MakeCredential challenge.
+ */
+export interface ChallengeAKCertificateRequest {
   common_name: string;
   organization?: string;
-  public_key: Base64;
+  /** The AK's marshalled TPMT_PUBLIC. */
+  ak_public_area: Base64;
+  /** The EK certificate in DER, or PEM with any intermediates after the leaf. */
+  ek_certificate: Base64;
+  tenant_id?: string;
+}
+
+/** The challenge the device answers with TPM2_ActivateCredential. */
+export interface ChallengeAKCertificateResponse {
+  challenge_id: string;
+  credential_blob: Base64;
+  encrypted_secret: Base64;
+}
+
+/**
+ * Completes AK certification with the secret the device's TPM recovered
+ * from the challenge. The challenge is consumed on every call.
+ */
+export interface IssueAKCertificateRequest {
+  challenge_id: string;
+  activated_secret: Base64;
   tenant_id?: string;
 }
 
