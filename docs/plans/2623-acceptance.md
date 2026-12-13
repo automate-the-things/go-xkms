@@ -1,7 +1,8 @@
 # Acceptance: ota-image-keys (SPEC row, issue #2623)
 
-Row: docs/SPEC.md:122, audited against main at d4d4ea932b (after slice
-#2684) and re-checked at c11a0fa558, 46c1c559a2, e24fd91118, 7122f3408d and 07fdb46d77, merged into row/2623-ota-image-keys. One item per clause of the row text. Every checklist item of issue
+Row: docs/SPEC.md:135, audited against main at d4d4ea932b (after slice
+#2684) and re-checked at c11a0fa558, 46c1c559a2, e24fd91118, 7122f3408d, 07fdb46d77, 1233f12bc4 and 27a8e66401. At 27a8e66401 the row text
+only drops "ruling 136"; no clause was added or changed. One item per clause of the row text. Every checklist item of issue
 #2623 is checked, so the row text is the whole acceptance.
 
 Line numbers are 1-based.
