@@ -451,8 +451,11 @@ func (t *Transport) releaseConnection(conn *grpc.ClientConn) {
 func (t *Transport) handleAdminRequest(ctx context.Context, tr *Transport, service, method string, req interface{}) (interface{}, error) {
 	// Build the full method path for gRPC invocation using service context.
 	fullMethod := buildFullMethod(service, method)
-	rpc := fullMethod[strings.LastIndex(fullMethod, "/")+1:]
-	if !adminRPCServed(rpc) {
+	// Only a call that targets AdminService is checked against its
+	// descriptor and has its fields renamed (rpc is empty otherwise): an
+	// explicit path to another service is sent as is.
+	rpc := adminServiceRPC(fullMethod)
+	if rpc != "" && !adminRPCServed(rpc) {
 		return nil, errors.NewUnimplemented("grpc.Transport",
 			"AdminService has no "+rpc+" method; use the REST transport for this operation")
 	}
@@ -527,9 +530,6 @@ func isRBACRPC(rpc string) bool {
 		strings.HasSuffix(rpc, "TenantUser") || strings.HasSuffix(rpc, "TenantUsers")
 }
 
-// adminRPCRequest returns req with its fields renamed to the RPC message's
-// names (adminRequestNames); a request of an RPC without renames is
-// returned unchanged.
 // adminRPCs is the set of methods AdminService defines. Some admin operations
 // map to RPC names it lacks (the tenant CA operations and the tenant status
 // update are served by the REST API alone); those are refused before dialing.
@@ -546,6 +546,19 @@ func adminRPCServed(rpc string) bool {
 	return adminRPCs[rpc]
 }
 
+// adminServiceRPC returns the method name of a full method path that targets
+// AdminService, and "" for a path to any other service.
+func adminServiceRPC(fullMethod string) string {
+	rpc, ok := strings.CutPrefix(fullMethod, "/"+transport.AdminServiceName+"/")
+	if !ok || strings.Contains(rpc, "/") {
+		return ""
+	}
+	return rpc
+}
+
+// adminRPCRequest returns req with its fields renamed to the RPC message's
+// names (adminRequestNames); a request of an RPC without renames is
+// returned unchanged.
 func adminRPCRequest(rpc string, req interface{}) (interface{}, error) {
 	names, ok := adminRequestNames[rpc]
 	if !ok {
