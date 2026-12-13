@@ -18,6 +18,7 @@ package server
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
@@ -36,7 +37,8 @@ func (s *Server) refusePKCS11NotCompiledIn() error {
 	if s.pkcs11Enabled() {
 		return &ErrBackendInit{Backend: "PKCS#11", Err: ErrPKCS11NotCompiledIn}
 	}
-	if s.config.RNG.Mode == "pkcs11" {
+	// Config.Validate accepts the mode in any case and keeps its spelling.
+	if strings.EqualFold(s.config.RNG.Mode, "pkcs11") {
 		return &ErrBackendInit{Backend: "RNG PKCS#11", Err: ErrPKCS11NotCompiledIn}
 	}
 	return nil
