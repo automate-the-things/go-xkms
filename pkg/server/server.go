@@ -340,6 +340,12 @@ type Server struct {
 	// the TrustedCA (ACME or local-CA mode) provisioned the cluster mTLS.
 	clusterCAKeyStrategy clustercapkg.ClusterCAKeyStrategy
 
+	// raftNodeKey names the backend key behind this node's Raft certificate
+	// when cluster ACME provisioned it. The key delivery decrypter runs its
+	// key agreement there (go-xkms#2083). nil for operator PEM files and for
+	// the signing-only IDevID key.
+	raftNodeKey *clustercapkg.NodeKey
+
 	// clusterCAKeyProvider is the TrustedCA as go-qrdb's cluster CA (Key A),
 	// handed to the node through WithClusterCAKeyProvider and bound in
 	// initializeCA once the TrustedCA exists (go-xkms#1381). nil when the
@@ -495,6 +501,11 @@ type Server struct {
 	// Roles, factors, barrier). For embedded hosting it is node.Client(); for
 	// remote deployments it is the dialed cluster client.
 	qrdbClient *qrdbsdk.Client
+
+	// keyWrap is the KEK go-xkms registers on the embedded qrdb node
+	// (keyWrapServerOption); nil without one. New binds it to the key
+	// service.
+	keyWrap *xkms.KeyWrapProvider
 
 	// qrdbAuditSink is the compliance-grade audit sink supplied to the
 	// embedded qrdb node at construction (sdk.WithAuditLogger). It is the
@@ -1126,6 +1137,8 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 			svc.SetEscrowRegistry(s.escrowRegistry)
 		}
 		s.wirePeerEvidenceCollector(svc)
+		s.wireDEKStatus(svc)
+		s.bindKeyWrap(svc)
 		// Wire leader-endpoint resolution for not-leader redirects. Only
 		// attach the live qrdb cluster client when clustering is enabled; a
 		// standalone node leaves it nil and has no redirect target. The shard
