@@ -121,14 +121,6 @@ echo "SWTPM started with PID: ${SWTPM_PID}"\n\
 \n\
 trap "kill ${SWTPM_PID} 2>/dev/null || true" EXIT\n\
 \n\
-# Provision the e2e-piv-test SoftHSM token (PIV slots 9A/9C/9D/9E) required by\n\
-# the pkcs11-tagged pivcert tests in the race gate. Source is mounted at\n\
-# /workspace at runtime, so this must run here rather than at image build.\n\
-if [ -f /workspace/xkey/test/e2e/setup-softhsm-piv.sh ]; then\n\
-  echo "Provisioning e2e-piv-test SoftHSM token..."\n\
-  bash /workspace/xkey/test/e2e/setup-softhsm-piv.sh || { echo "ERROR: PIV token provisioning failed"; exit 1; }\n\
-fi\n\
-\n\
 # Run the command passed as arguments\n\
 exec "$@"\n' > /usr/local/bin/ci-entrypoint.sh && chmod +x /usr/local/bin/ci-entrypoint.sh
 

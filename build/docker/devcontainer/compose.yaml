@@ -60,7 +60,7 @@ services:
     <<: *posture
     profiles: [toolchain]
     # Offline unless the caller opts in: make docker-run gives its default
-    # `make build` a bridge, for build-xkey-local's `npm ci`.
+    # `make build` a bridge, for test-web's `npm ci`.
     network_mode: ${GO_XKMS_TOOLCHAIN_NETWORK:-none}
     image: go-xkms-toolchain:${GO_XKMS_TOOLCHAIN_TAG:-latest}
     pull_policy: never
