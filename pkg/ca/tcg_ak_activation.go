@@ -244,3 +244,17 @@ func parseAKPublicArea(area []byte) (crypto.PublicKey, error) {
 	}
 	return key, nil
 }
+
+
+// refuseVerifiedOnlyProfile refuses a profile the generic issuance and
+// CSR-signing paths must never apply. The tcg-ak profile stamps the
+// verifiedTPMResidency and verifiedTPMRestricted policies, which are true
+// only for a key ActivateAKCertificate proved resident in a genuine TPM, so a
+// caller with ordinary issuance permission cannot select it for a key of
+// its choosing.
+func refuseVerifiedOnlyProfile(name string) error {
+	if name == ProfileNameTCGAttestationKey {
+		return &errs.Detail{Err: ErrProfileRequiresVerifiedIssuance, Detail: name}
+	}
+	return nil
+}
