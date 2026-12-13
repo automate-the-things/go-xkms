@@ -2,10 +2,14 @@ package buildgates
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 // Issue #2309 (DS-9612): without -trimpath cmd/go hashes the package
@@ -183,6 +187,78 @@ func TestDevcontainerHelpersForwardGOFLAGS(t *testing.T) {
 		}
 		if execs == 0 {
 			t.Errorf("%s has no $(DOCKER_COMPOSE) exec", name)
+		}
+	}
+}
+
+
+// TestDevcontainerGOFLAGSKeepsTheCdChain runs $(devcontainer_goflags) as the
+// compose exec helpers expand it: a failed `cd <repo>` must stop the command
+// (Codex P1 on #2322: a trailing `;` ran it in another directory), and a
+// successful one runs it with the caller's flags appended.
+func TestDevcontainerGOFLAGSKeepsTheCdChain(t *testing.T) {
+	dir := t.TempDir()
+	mk := filepath.Join(dir, "probe.mk")
+	probe := "devcontainer-goflags-probe:\n\t@bash -c \"cd $(PROBE_DIR) && $(devcontainer_goflags) echo ran \\$$GOFLAGS\"\n"
+	if err := os.WriteFile(mk, []byte(probe), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run := func(cdTo string) (string, error) {
+		cmd := exec.Command("make", "-s", "--no-print-directory", "-f", "Makefile", "-f", mk,
+			"devcontainer-goflags-probe", "PROBE_DIR="+cdTo) // #nosec G204 -- a fixed probe target and test paths
+		cmd.Dir = repoRoot
+		cmd.Env = append(os.Environ(), "GOFLAGS=-mod=readonly", "XKMS_CALLER_GOFLAGS=-trimpath")
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	out, err := run(filepath.Join(dir, "missing-repo"))
+	if err == nil || strings.Contains(out, "ran") {
+		t.Errorf("a failed cd still ran the command (err %v): %q", err, out)
+	}
+	out, err = run(dir)
+	if err != nil || !strings.Contains(out, "ran -mod=readonly -trimpath") {
+		t.Errorf("the command did not run with the caller's GOFLAGS appended (err %v): %q", err, out)
+	}
+}
+
+
+// TestAPIComposeForwardsGOFLAGS: every service the Makefile runs through
+// $(API_COMPOSE) run (the API integration suites, integration-test-api-ssh
+// among them) builds and tests with the caller's GOFLAGS, -trimpath
+// included, on top of the image's -buildvcs=false (Codex P1 on #2322).
+func TestAPIComposeForwardsGOFLAGS(t *testing.T) {
+	services := map[string]bool{}
+	for _, m := range regexp.MustCompile(`\$\(API_COMPOSE\) run (?:--rm )?([a-z0-9-]+)`).FindAllStringSubmatch(readMakefile(t), -1) {
+		services[m[1]] = true
+	}
+	if !services["integration-tests"] {
+		t.Fatalf("no $(API_COMPOSE) run of integration-tests in the Makefile: %v", services)
+	}
+	data, err := os.ReadFile(filepath.Join(repoRoot, "test", "integration", "api", "docker-compose.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var compose struct {
+		Services map[string]struct {
+			Environment []string `yaml:"environment"`
+		} `yaml:"services"`
+	}
+	if err := yaml.Unmarshal(data, &compose); err != nil {
+		t.Fatalf("parse api compose: %v", err)
+	}
+	for svc := range services {
+		goflags := ""
+		for _, e := range compose.Services[svc].Environment {
+			if v, ok := strings.CutPrefix(e, "GOFLAGS="); ok {
+				goflags = v
+			}
+		}
+		// Compose interpolates ${GOFLAGS:-} from the Makefile's exported GOFLAGS.
+		got := strings.Fields(strings.ReplaceAll(goflags, "${GOFLAGS:-}", "-mod=readonly -trimpath"))
+		for _, want := range []string{"-buildvcs=false", "-trimpath", "-mod=readonly"} {
+			if !slices.Contains(got, want) {
+				t.Errorf("service %s: GOFLAGS %q does not carry %s with the caller's flags forwarded", svc, goflags, want)
+			}
 		}
 	}
 }
