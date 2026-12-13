@@ -146,9 +146,9 @@ verified section.
 | `device_share_policy_tenant` | string | "" | The tenant this host belongs to on that backend |
 
 Together these name the backend whose signed device-share policy caps the
-host's answers above (`policy.go:135-136`). Set both or neither: one without
+host's answers above (`policy.go:136-137`). Set both or neither: one without
 the other, or a key that does not decode to 32 bytes, fails the config
-(`DeviceSharePolicyAnchor`, `device_share_policy_source.go:27`). Both are
+(`DeviceSharePolicyAnchor`, `device_share_policy_source.go:29`). Both are
 omitted from the sealed JSON when empty, so a policy sealed before they
 existed still verifies.
 
@@ -157,12 +157,24 @@ own answer (the user's setting, or the sealed policy while the `lock_*` field
 is set) and the backend's. A permission holds only when both allow it, and the
 application list keeps only the builds and signing digests both list
 (`CapUnattestablePairing`, `CapSecretExport`, `CapApplicationPolicy`,
-`device_share_policy.go:82-96`). `xkey device pair`, `listen` and `relay` and
+`device_share_policy.go:83-97`). `xkey device pair`, `listen` and `relay` and
 the GUI's pairing all apply the cap. The backend's policy is the signed
 statement cached in `device-share-policy.json` in the config directory. It is
 used only when it verifies under the key for the tenant; while it is missing
 or does not verify, the host refuses rather than drop the cap
-(`ResolveBackendDeviceSharePolicy`, `device_share_policy_source.go:58`).
+(`ResolveBackendDeviceSharePolicy`, `device_share_policy_source.go:60`).
+
+The GUI refreshes the cache whenever it connects to a server that serves the
+statement (`DeviceSharePolicySource`, `device_share_policy_source.go:77`). It
+fetches the statement in the background on the connect event
+(`refreshDeviceSharePolicyOnConnect`, `xkey/pkg/gui/device_share_policy.go:34`)
+and saves it through `RefreshDeviceSharePolicyCache`
+(`device_share_policy_source.go:90`). A statement replaces the cache only if it
+verifies under the key for the tenant and is no older than the cached one.
+Without the two fields nothing is fetched. If the server is unreachable or
+serves nothing usable, the cached statement stays in force for offline use.
+The go-xkms server does not serve the statement yet, so until it does the
+cache stays empty and a host with both fields set refuses pairing.
 
 The key is read whether or not the section is sealed: the backend's policy can
 only tighten the host's answers, never widen them.
