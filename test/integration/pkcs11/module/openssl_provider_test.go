@@ -47,11 +47,9 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -827,14 +825,13 @@ func TestOpenSSL_TLSHandshake_ServerKeyInModule(t *testing.T) {
 	_, err = x509.ParseCertificate(block.Bytes)
 	require.NoError(t, err, "the issued certificate must parse as X.509")
 
-	// Start s_server with the module-resident key on a port no other test
-	// holds: a fixed port already bound elsewhere made s_server exit at once,
-	// and the client then failed against whatever owned the port.
-	port := strconv.Itoa(freeTCPPort(t))
-	addr := net.JoinHostPort("127.0.0.1", port)
+	// Start s_server with the module-resident key on a loopback port the
+	// kernel assigns as it binds, read back from its ACCEPT line: a port
+	// picked beforehand and freed could be taken by a parallel test while
+	// s_server loads the provider and key.
 	server := exec.Command(opensslBinary(), "s_server",
 		"-key", keyURI, "-cert", certFile,
-		"-accept", port, "-naccept", "1", "-www",
+		"-accept", "127.0.0.1:0", "-naccept", "1", "-www",
 	)
 	server.Env = append(os.Environ(), "OPENSSL_CONF="+cfgPath)
 	stdout, err := server.StdoutPipe()
@@ -842,16 +839,17 @@ func TestOpenSSL_TLSHandshake_ServerKeyInModule(t *testing.T) {
 	var serverErr bytes.Buffer
 	server.Stderr = &serverErr
 	require.NoError(t, server.Start(), "starting s_server failed")
-	listening := make(chan struct{})
+	listening := make(chan string, 1)
 	go func() {
-		// Drain stdout so s_server never blocks on a full pipe, and say
-		// when it reports that it listens.
+		// Drain stdout so s_server never blocks on a full pipe, and pass
+		// on the address it reports once it listens ("ACCEPT host:port").
 		scanner := bufio.NewScanner(stdout)
 		said := false
 		for scanner.Scan() {
-			if !said && strings.TrimSpace(scanner.Text()) == "ACCEPT" {
+			fields := strings.Fields(scanner.Text())
+			if !said && len(fields) == 2 && fields[0] == "ACCEPT" {
 				said = true
-				close(listening)
+				listening <- fields[1]
 			}
 		}
 	}()
@@ -875,8 +873,9 @@ func TestOpenSSL_TLSHandshake_ServerKeyInModule(t *testing.T) {
 	// -naccept 1 the server serves exactly one connection, so an attempt
 	// made earlier could take that connection and fail, and no later
 	// attempt would find a server.
+	var addr string
 	select {
-	case <-listening:
+	case addr = <-listening:
 	case err := <-waited:
 		waited <- err
 		t.Fatalf("s_server exited before it listened (%v): %s", err, stopServer())

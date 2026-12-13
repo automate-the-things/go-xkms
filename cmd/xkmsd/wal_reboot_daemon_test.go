@@ -297,6 +297,9 @@ func walDaemonUnseal(t *testing.T, storage, base string, done <-chan int) {
 		// a written unseal is never retried; the status verb is safe to ask
 		// again, so it is the readiness the helper waits on.
 		if ready, why := walDaemonSealedWindowReady(client, base); !ready {
+			// The next attempt makes a fresh client: drop this one's idle
+			// connection, or each non-ready answer leaves one behind.
+			client.CloseIdleConnections()
 			if time.Now().After(deadline) {
 				t.Fatalf("sealed window never reported a sealed barrier: %s", why)
 			}
@@ -328,6 +331,7 @@ func walDaemonUnseal(t *testing.T, storage, base string, done <-chan int) {
 			}
 			return
 		}
+		client.CloseIdleConnections()
 		if wrote {
 			t.Fatalf("sealed-window unseal sent but not answered: %v", err)
 		}
