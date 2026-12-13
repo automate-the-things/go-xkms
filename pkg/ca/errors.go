@@ -470,6 +470,12 @@ var (
 	// the secret bound to the AK challenge.
 	ErrTCGAKActivationFailed = errors.New("ca: attestation key credential activation failed")
 
+	// ErrProfileRequiresVerifiedIssuance indicates a caller named a profile
+	// whose claims only a verifying issuance path may stamp -- the tcg-ak
+	// profile asserts TPM residency, which only ActivateAKCertificate checks --
+	// on the generic certificate issuance or CSR-signing path.
+	ErrProfileRequiresVerifiedIssuance = errors.New("ca: profile is reserved for verified issuance")
+
 	// ErrTCGAKChallengeLimit indicates too many AK challenges are pending.
 	ErrTCGAKChallengeLimit = errors.New("ca: too many pending attestation key challenges")
 
