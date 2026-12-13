@@ -137,12 +137,32 @@ export function addDevice(device: PairedDevice): void {
 }
 
 /**
- * Adds the device, or replaces the device already recorded at its address
- * in place: re-pairing must never list one address twice.
+ * Identifies one paired device. A browser-extension origin is supplied by
+ * the caller and may equal a phone or agent address, so the address alone
+ * does not identify a device: the type is part of its identity.
+ */
+export interface DeviceRef {
+  type: PairedDeviceType;
+  address: string;
+}
+
+/** Returns the store and table key of a device: its type and address. */
+export function deviceKey(ref: DeviceRef): string {
+  return `${ref.type}:${ref.address}`;
+}
+
+function sameDevice(d: DeviceRef, ref: DeviceRef): boolean {
+  return d.type === ref.type && d.address === ref.address;
+}
+
+/**
+ * Adds the device, or replaces the device of the same type already recorded
+ * at its address in place: re-pairing must never list one device twice, and
+ * never replaces a device of another type.
  */
 export function upsertDevice(device: PairedDevice): void {
   pairingState.update((s) => {
-    const at = s.devices.findIndex((d) => d.address === device.address);
+    const at = s.devices.findIndex((d) => sameDevice(d, device));
     if (at < 0) {
       return { ...s, devices: [...s.devices, device] };
     }
@@ -163,10 +183,10 @@ export function removeExtensionDevices(origin: string): void {
   }));
 }
 
-export function removeDevice(address: string): void {
+export function removeDevice(ref: DeviceRef): void {
   pairingState.update((s) => ({
     ...s,
-    devices: s.devices.filter((d) => d.address !== address),
+    devices: s.devices.filter((d) => !sameDevice(d, ref)),
   }));
 }
 
@@ -181,22 +201,22 @@ export function updateDeviceConnection(name: string, connected: boolean): void {
   }));
 }
 
-export function updateDeviceAttestation(address: string, attestation: DeviceAttestation): void {
+export function updateDeviceAttestation(ref: DeviceRef, attestation: DeviceAttestation): void {
   pairingState.update((s) => ({
     ...s,
     devices: s.devices.map((d) =>
-      d.address === address
+      sameDevice(d, ref)
         ? { ...d, attestation, lastAttestation: attestation.attest_time, attestationStatus: attestation.verified ? 'verified' : 'unverified' }
         : d
     ),
   }));
 }
 
-export function updateDevicePolicy(address: string, policy: AttestationPolicy | null): void {
+export function updateDevicePolicy(ref: DeviceRef, policy: AttestationPolicy | null): void {
   pairingState.update((s) => ({
     ...s,
     devices: s.devices.map((d) =>
-      d.address === address ? { ...d, policy } : d
+      sameDevice(d, ref) ? { ...d, policy } : d
     ),
   }));
 }

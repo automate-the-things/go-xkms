@@ -12,7 +12,7 @@
     mdiLanConnect, mdiPuzzleOutline
   } from '$lib/utils/icons';
   import { navigateTo, appState } from '$lib/stores/app';
-  import { pairedDevices, updateDeviceAttestation, updateDevicePolicy, removeDevice } from '$lib/stores/pairing';
+  import { pairedDevices, deviceKey, updateDeviceAttestation, updateDevicePolicy, removeDevice } from '$lib/stores/pairing';
   import { formatRelativeTime, formatDateTime, formatFingerprint } from '$lib/utils/format';
   import type { PairedDevice, DeviceAttestation, AttestationPolicy, PairedDeviceType } from '$lib/stores/pairing';
   import { addNotification } from '$lib/stores/notifications';
@@ -38,8 +38,8 @@
   let device: PairedDevice | null = null;
 
   $: {
-    const addr = $appState.modalProps?.deviceAddress as string | undefined;
-    device = $pairedDevices.find((d) => d.address === addr) || $pairedDevices[0] || null;
+    const key = $appState.modalProps?.deviceKey as string | undefined;
+    device = $pairedDevices.find((d) => deviceKey(d) === key) || $pairedDevices[0] || null;
   }
 
   $: isConnected = device?.attestationStatus === 'connected';
@@ -63,7 +63,7 @@
     try {
       const result = await callBackend<DeviceAttestation>('PhoneService', 'AttestDevice', device.name);
       if (result) {
-        updateDeviceAttestation(device.address, result);
+        updateDeviceAttestation(device, result);
         if (result.verified) {
           addNotification('success', `Attestation verified for ${device.name}`);
         } else {
@@ -84,7 +84,7 @@
       // Refetch policy
       const pol = await callBackend<AttestationPolicy>('PhoneService', 'GetAttestationPolicy', device.name);
       if (pol) {
-        updateDevicePolicy(device.address, pol);
+        updateDevicePolicy(device, pol);
       }
       addNotification('success', 'Attestation connection policy set');
     } catch (err) {
@@ -96,7 +96,7 @@
     if (!device) return;
     try {
       await callBackend('PhoneService', 'ClearAttestationPolicy', device.name);
-      updateDevicePolicy(device.address, null);
+      updateDevicePolicy(device, null);
       addNotification('info', 'Attestation connection policy cleared');
     } catch (err) {
       addNotification('error', `Failed to clear policy: ${err}`);
@@ -108,7 +108,7 @@
     showUnpairConfirm = false;
     const ok = await callBackendVoid('PhoneService', 'Unpair', device.name);
     if (ok) {
-      removeDevice(device.address);
+      removeDevice(device);
       addNotification('info', `Device ${device.name} unpaired`);
       navigateTo('pairing');
     } else {

@@ -152,7 +152,7 @@ export async function setupEventListeners(): Promise<void> {
 
     // Update the phone store with attestation data if provided
     if (payload.attestation && payload.address) {
-      updateDeviceAttestation(payload.address, payload.attestation);
+      updateDeviceAttestation({ type: 'phone', address: payload.address }, payload.attestation);
     }
   });
 

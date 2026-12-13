@@ -14,7 +14,7 @@
   import { mdiPlus, mdiLanConnect, mdiCellphone, mdiPuzzleOutline, mdiDotsVertical } from '$lib/utils/icons';
   import { clickOutside } from '$lib/actions/clickOutside';
   import { navigateTo, appState } from '$lib/stores/app';
-  import { pairedDevices, setDevices, updateDeviceConnection, updateDeviceAttestation, updateDeviceBackend, removeDevice } from '$lib/stores/pairing';
+  import { pairedDevices, deviceKey, setDevices, updateDeviceConnection, updateDeviceAttestation, updateDeviceBackend, removeDevice } from '$lib/stores/pairing';
   import type { PairedDevice, DeviceAttestation, PairedDeviceType } from '$lib/stores/pairing';
   import { addNotification } from '$lib/stores/notifications';
   import { isWailsAvailable, callBackend, callBackendVoid } from '$lib/api/backend';
@@ -30,7 +30,7 @@
   let sortDirection: 'asc' | 'desc' = 'asc';
 
   // Context menu state
-  let openMenuAddress: string | null = null;
+  let openMenuKey: string | null = null;
 
   const columns: Column[] = [
     { key: 'name', label: 'Name', sortable: true },
@@ -67,7 +67,7 @@
       return d.name.toLowerCase().includes(q) || d.address.toLowerCase().includes(q) || typeLabels[d.type].toLowerCase().includes(q);
     })
     .map((d) => ({
-      id: d.address,
+      id: deviceKey(d),
       name: d.name,
       type: d.type,
       status: d.attestationStatus,
@@ -115,17 +115,17 @@
     appState.update((s) => ({
       ...s,
       currentView: 'pairing-detail',
-      modalProps: { deviceAddress: row.id },
+      modalProps: { deviceKey: row.id },
     }));
   }
 
-  function toggleMenu(address: string, event: MouseEvent): void {
+  function toggleMenu(key: string, event: MouseEvent): void {
     event.stopPropagation();
-    openMenuAddress = openMenuAddress === address ? null : address;
+    openMenuKey = openMenuKey === key ? null : key;
   }
 
   function closeMenu(): void {
-    openMenuAddress = null;
+    openMenuKey = null;
   }
 
   async function handleConnect(device: PairedDevice): Promise<void> {
@@ -157,7 +157,7 @@
     try {
       const result = await callBackend<DeviceAttestation>('PhoneService', 'AttestDevice', device.name);
       if (result) {
-        updateDeviceAttestation(device.address, result);
+        updateDeviceAttestation(device, result);
         if (result.verified) {
           addNotification('success', `Attestation verified for ${device.name}`);
         } else {
@@ -176,7 +176,7 @@
     appState.update((s) => ({
       ...s,
       currentView: 'pairing-detail',
-      modalProps: { deviceAddress: device.address },
+      modalProps: { deviceKey: deviceKey(device) },
     }));
   }
 
@@ -184,7 +184,7 @@
     closeMenu();
     const ok = await callBackendVoid('PhoneService', 'Unpair', device.name);
     if (ok) {
-      removeDevice(device.address);
+      removeDevice(device);
       addNotification('info', `${device.name} unpaired`);
     } else {
       addNotification('error', `Failed to unpair ${device.name}`);
@@ -305,11 +305,11 @@
       </svelte:fragment>
 
       <svelte:fragment slot="actions" let:row>
-        <div class="row-actions" use:clickOutside on:clickoutside={() => { if (openMenuAddress === row.id) openMenuAddress = null; }}>
+        <div class="row-actions" use:clickOutside on:clickoutside={() => { if (openMenuKey === row.id) openMenuKey = null; }}>
           <button class="kebab-btn" on:click|stopPropagation={(e) => toggleMenu(row.id, e)} aria-label="Actions">
             <Icon path={mdiDotsVertical} size={18} />
           </button>
-          {#if openMenuAddress === row.id}
+          {#if openMenuKey === row.id}
             <div class="context-menu" on:click|stopPropagation on:keydown|stopPropagation role="menu" tabindex="0">
               {#if row.status !== 'connected'}
                 <button class="menu-item" on:click={() => handleConnect(row._device)}>Connect</button>
