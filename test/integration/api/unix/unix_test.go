@@ -61,9 +61,12 @@ func TestUnix_AllCommands(t *testing.T) {
 			passed++
 		} else {
 			failed++
-			t.Logf("FAILED: %s - %s", r.Command.Name, r.Message)
+			t.Errorf("FAILED: %s - %s", r.Command.Name, r.Message)
 		}
 	}
 
 	t.Logf("Unix Socket Protocol: %d passed, %d failed", passed, failed)
+	if len(results) == 0 {
+		t.Error("no command ran over the Unix socket protocol")
+	}
 }
