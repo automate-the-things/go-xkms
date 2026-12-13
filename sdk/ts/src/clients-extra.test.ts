@@ -297,11 +297,42 @@ describe('CaClient (issue/revoke/tcg endpoints)', () => {
     await c.ca.issueEK({ common_name: 'tpm-1', ek_public_key: 'RUs=' });
     expect(fake.calls[0]?.url).toBe(`${BASE}/api/v1/ca/tcg/ek`);
 
-    await c.ca.issueAK({ common_name: 'tpm-1', public_key: 'QUs=' });
-    expect(fake.calls[1]?.url).toBe(`${BASE}/api/v1/ca/tcg/ak`);
+    await c.ca.challengeAK({ common_name: 'tpm-1', ak_public_area: 'QUs=', ek_certificate: 'RUs=' });
+    expect(fake.calls[1]?.url).toBe(`${BASE}/api/v1/ca/tcg/ak/challenge`);
+
+    await c.ca.issueAK({ challenge_id: 'c-1', activated_secret: 'U0VD' });
+    expect(fake.calls[2]?.url).toBe(`${BASE}/api/v1/ca/tcg/ak`);
 
     await c.ca.enrollDevice({ common_name: 'tpm-1', packed_csr: 'Q1NS' });
-    expect(fake.calls[2]?.url).toBe(`${BASE}/api/v1/ca/tcg/enroll`);
+    expect(fake.calls[3]?.url).toBe(`${BASE}/api/v1/ca/tcg/enroll`);
+  });
+
+  it('completes AK enrollment through challenge and activation', async () => {
+    const fake = newFakeFetch({
+      body: { challenge_id: 'c-1', credential_blob: 'QkxPQg==', encrypted_secret: 'RU5D' },
+    });
+    const c = make(fake);
+    const challenge = await c.ca.challengeAK({
+      common_name: 'tpm-1',
+      organization: 'Acme',
+      ak_public_area: 'QUs=',
+      ek_certificate: 'RUs=',
+    });
+    expect(fake.calls[0]?.method).toBe('POST');
+    expect(fake.calls[0]?.body).toEqual({
+      common_name: 'tpm-1',
+      organization: 'Acme',
+      ak_public_area: 'QUs=',
+      ek_certificate: 'RUs=',
+    });
+    expect(challenge.challenge_id).toBe('c-1');
+    expect(challenge.credential_blob).toBe('QkxPQg==');
+    expect(challenge.encrypted_secret).toBe('RU5D');
+
+    await c.ca.issueAK({ challenge_id: challenge.challenge_id, activated_secret: 'U0VD' });
+    expect(fake.calls[1]?.method).toBe('POST');
+    expect(fake.calls[1]?.url).toBe(`${BASE}/api/v1/ca/tcg/ak`);
+    expect(fake.calls[1]?.body).toEqual({ challenge_id: 'c-1', activated_secret: 'U0VD' });
   });
 });
 
