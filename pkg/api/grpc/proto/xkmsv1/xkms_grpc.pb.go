@@ -59,6 +59,8 @@ const (
 	KeystoreService_GetPublicKey_FullMethodName                     = "/xkms.v1.KeystoreService/GetPublicKey"
 	KeystoreService_RevokeKey_FullMethodName                        = "/xkms.v1.KeystoreService/RevokeKey"
 	KeystoreService_UpdateKeyStatus_FullMethodName                  = "/xkms.v1.KeystoreService/UpdateKeyStatus"
+	KeystoreService_ScheduleKeyDeletion_FullMethodName              = "/xkms.v1.KeystoreService/ScheduleKeyDeletion"
+	KeystoreService_CancelKeyDeletion_FullMethodName                = "/xkms.v1.KeystoreService/CancelKeyDeletion"
 	KeystoreService_GetKeyMetadata_FullMethodName                   = "/xkms.v1.KeystoreService/GetKeyMetadata"
 	KeystoreService_UpdateKeyMetadata_FullMethodName                = "/xkms.v1.KeystoreService/UpdateKeyMetadata"
 	KeystoreService_SetKeyPolicy_FullMethodName                     = "/xkms.v1.KeystoreService/SetKeyPolicy"
@@ -199,6 +201,7 @@ const (
 	KeystoreService_ListSigningKeyBindings_FullMethodName           = "/xkms.v1.KeystoreService/ListSigningKeyBindings"
 	KeystoreService_DeleteSigningKeyBinding_FullMethodName          = "/xkms.v1.KeystoreService/DeleteSigningKeyBinding"
 	KeystoreService_ResolveSigningKey_FullMethodName                = "/xkms.v1.KeystoreService/ResolveSigningKey"
+	KeystoreService_SignReleaseCoRIM_FullMethodName                 = "/xkms.v1.KeystoreService/SignReleaseCoRIM"
 	KeystoreService_PutAttestationEndorsement_FullMethodName        = "/xkms.v1.KeystoreService/PutAttestationEndorsement"
 	KeystoreService_ListAttestationEndorsements_FullMethodName      = "/xkms.v1.KeystoreService/ListAttestationEndorsements"
 	KeystoreService_DeleteAttestationEndorsement_FullMethodName     = "/xkms.v1.KeystoreService/DeleteAttestationEndorsement"
@@ -228,6 +231,7 @@ const (
 	KeystoreService_DisableUser_FullMethodName                      = "/xkms.v1.KeystoreService/DisableUser"
 	KeystoreService_BindUserCert_FullMethodName                     = "/xkms.v1.KeystoreService/BindUserCert"
 	KeystoreService_ListUserCredentials_FullMethodName              = "/xkms.v1.KeystoreService/ListUserCredentials"
+	KeystoreService_GetCredentialStrategy_FullMethodName            = "/xkms.v1.KeystoreService/GetCredentialStrategy"
 	KeystoreService_BeginRegistration_FullMethodName                = "/xkms.v1.KeystoreService/BeginRegistration"
 	KeystoreService_FinishRegistration_FullMethodName               = "/xkms.v1.KeystoreService/FinishRegistration"
 	KeystoreService_BeginAuthentication_FullMethodName              = "/xkms.v1.KeystoreService/BeginAuthentication"
@@ -348,6 +352,12 @@ type KeystoreServiceClient interface {
 	RevokeKey(ctx context.Context, in *RevokeKeyRequest, opts ...grpc.CallOption) (*RevokeKeyResponse, error)
 	// UpdateKeyStatus enables or disables a key or key version.
 	UpdateKeyStatus(ctx context.Context, in *UpdateKeyStatusRequest, opts ...grpc.CallOption) (*UpdateKeyStatusResponse, error)
+	// ScheduleKeyDeletion puts a key in pending deletion until its deletion
+	// date.
+	ScheduleKeyDeletion(ctx context.Context, in *ScheduleKeyDeletionRequest, opts ...grpc.CallOption) (*KeyDeletionResponse, error)
+	// CancelKeyDeletion takes a key out of pending deletion and restores its
+	// earlier state.
+	CancelKeyDeletion(ctx context.Context, in *CancelKeyDeletionRequest, opts ...grpc.CallOption) (*KeyDeletionResponse, error)
 	// GetKeyMetadata retrieves metadata for a key without exposing key material.
 	GetKeyMetadata(ctx context.Context, in *GetKeyMetadataRequest, opts ...grpc.CallOption) (*GetKeyMetadataResponse, error)
 	// UpdateKeyMetadata updates mutable metadata fields for a key.
@@ -693,6 +703,9 @@ type KeystoreServiceClient interface {
 	DeleteSigningKeyBinding(ctx context.Context, in *DeleteSigningKeyBindingRequest, opts ...grpc.CallOption) (*DeleteSigningKeyBindingResponse, error)
 	// ResolveSigningKey returns the key that signs a repository.
 	ResolveSigningKey(ctx context.Context, in *ResolveSigningKeyRequest, opts ...grpc.CallOption) (*SigningKeyResolution, error)
+	// SignReleaseCoRIM signs a CoRIM with the key of a repository: the
+	// caller tenant's release key unless a binding names another.
+	SignReleaseCoRIM(ctx context.Context, in *SignReleaseCoRIMRequest, opts ...grpc.CallOption) (*SignReleaseCoRIMResponse, error)
 	// PutAttestationEndorsement stores a trust anchor.
 	PutAttestationEndorsement(ctx context.Context, in *PutAttestationEndorsementRequest, opts ...grpc.CallOption) (*AttestationEndorsement, error)
 	// ListAttestationEndorsements lists the trust anchors, optionally by kind.
@@ -734,6 +747,10 @@ type KeystoreServiceClient interface {
 	DisableUser(ctx context.Context, in *DisableUserRequest, opts ...grpc.CallOption) (*UserResponse, error)
 	BindUserCert(ctx context.Context, in *BindUserCertRequest, opts ...grpc.CallOption) (*UserResponse, error)
 	ListUserCredentials(ctx context.Context, in *ListUserCredentialsRequest, opts ...grpc.CallOption) (*ListUserCredentialsResponse, error)
+	// GetCredentialStrategy reports the server's credential strategy and the
+	// resolved PKCS#11 backend PIN strategy (#2262); REST GET
+	// /api/v1/credentials/strategy.
+	GetCredentialStrategy(ctx context.Context, in *GetCredentialStrategyRequest, opts ...grpc.CallOption) (*CredentialStrategyResponse, error)
 	// FIDO2/WebAuthn registration ceremony. BeginRegistration returns the
 	// JSON-marshaled WebAuthn options plus an opaque session ID; the client
 	// drives an authenticator and echoes the session ID back to
@@ -1147,6 +1164,26 @@ func (c *keystoreServiceClient) UpdateKeyStatus(ctx context.Context, in *UpdateK
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(UpdateKeyStatusResponse)
 	err := c.cc.Invoke(ctx, KeystoreService_UpdateKeyStatus_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) ScheduleKeyDeletion(ctx context.Context, in *ScheduleKeyDeletionRequest, opts ...grpc.CallOption) (*KeyDeletionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(KeyDeletionResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_ScheduleKeyDeletion_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) CancelKeyDeletion(ctx context.Context, in *CancelKeyDeletionRequest, opts ...grpc.CallOption) (*KeyDeletionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(KeyDeletionResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_CancelKeyDeletion_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -2553,6 +2590,16 @@ func (c *keystoreServiceClient) ResolveSigningKey(ctx context.Context, in *Resol
 	return out, nil
 }
 
+func (c *keystoreServiceClient) SignReleaseCoRIM(ctx context.Context, in *SignReleaseCoRIMRequest, opts ...grpc.CallOption) (*SignReleaseCoRIMResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SignReleaseCoRIMResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_SignReleaseCoRIM_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *keystoreServiceClient) PutAttestationEndorsement(ctx context.Context, in *PutAttestationEndorsementRequest, opts ...grpc.CallOption) (*AttestationEndorsement, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(AttestationEndorsement)
@@ -2837,6 +2884,16 @@ func (c *keystoreServiceClient) ListUserCredentials(ctx context.Context, in *Lis
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ListUserCredentialsResponse)
 	err := c.cc.Invoke(ctx, KeystoreService_ListUserCredentials_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) GetCredentialStrategy(ctx context.Context, in *GetCredentialStrategyRequest, opts ...grpc.CallOption) (*CredentialStrategyResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CredentialStrategyResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_GetCredentialStrategy_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -3150,6 +3207,12 @@ type KeystoreServiceServer interface {
 	RevokeKey(context.Context, *RevokeKeyRequest) (*RevokeKeyResponse, error)
 	// UpdateKeyStatus enables or disables a key or key version.
 	UpdateKeyStatus(context.Context, *UpdateKeyStatusRequest) (*UpdateKeyStatusResponse, error)
+	// ScheduleKeyDeletion puts a key in pending deletion until its deletion
+	// date.
+	ScheduleKeyDeletion(context.Context, *ScheduleKeyDeletionRequest) (*KeyDeletionResponse, error)
+	// CancelKeyDeletion takes a key out of pending deletion and restores its
+	// earlier state.
+	CancelKeyDeletion(context.Context, *CancelKeyDeletionRequest) (*KeyDeletionResponse, error)
 	// GetKeyMetadata retrieves metadata for a key without exposing key material.
 	GetKeyMetadata(context.Context, *GetKeyMetadataRequest) (*GetKeyMetadataResponse, error)
 	// UpdateKeyMetadata updates mutable metadata fields for a key.
@@ -3495,6 +3558,9 @@ type KeystoreServiceServer interface {
 	DeleteSigningKeyBinding(context.Context, *DeleteSigningKeyBindingRequest) (*DeleteSigningKeyBindingResponse, error)
 	// ResolveSigningKey returns the key that signs a repository.
 	ResolveSigningKey(context.Context, *ResolveSigningKeyRequest) (*SigningKeyResolution, error)
+	// SignReleaseCoRIM signs a CoRIM with the key of a repository: the
+	// caller tenant's release key unless a binding names another.
+	SignReleaseCoRIM(context.Context, *SignReleaseCoRIMRequest) (*SignReleaseCoRIMResponse, error)
 	// PutAttestationEndorsement stores a trust anchor.
 	PutAttestationEndorsement(context.Context, *PutAttestationEndorsementRequest) (*AttestationEndorsement, error)
 	// ListAttestationEndorsements lists the trust anchors, optionally by kind.
@@ -3536,6 +3602,10 @@ type KeystoreServiceServer interface {
 	DisableUser(context.Context, *DisableUserRequest) (*UserResponse, error)
 	BindUserCert(context.Context, *BindUserCertRequest) (*UserResponse, error)
 	ListUserCredentials(context.Context, *ListUserCredentialsRequest) (*ListUserCredentialsResponse, error)
+	// GetCredentialStrategy reports the server's credential strategy and the
+	// resolved PKCS#11 backend PIN strategy (#2262); REST GET
+	// /api/v1/credentials/strategy.
+	GetCredentialStrategy(context.Context, *GetCredentialStrategyRequest) (*CredentialStrategyResponse, error)
 	// FIDO2/WebAuthn registration ceremony. BeginRegistration returns the
 	// JSON-marshaled WebAuthn options plus an opaque session ID; the client
 	// drives an authenticator and echoes the session ID back to
@@ -3702,6 +3772,12 @@ func (UnimplementedKeystoreServiceServer) RevokeKey(context.Context, *RevokeKeyR
 }
 func (UnimplementedKeystoreServiceServer) UpdateKeyStatus(context.Context, *UpdateKeyStatusRequest) (*UpdateKeyStatusResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method UpdateKeyStatus not implemented")
+}
+func (UnimplementedKeystoreServiceServer) ScheduleKeyDeletion(context.Context, *ScheduleKeyDeletionRequest) (*KeyDeletionResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ScheduleKeyDeletion not implemented")
+}
+func (UnimplementedKeystoreServiceServer) CancelKeyDeletion(context.Context, *CancelKeyDeletionRequest) (*KeyDeletionResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CancelKeyDeletion not implemented")
 }
 func (UnimplementedKeystoreServiceServer) GetKeyMetadata(context.Context, *GetKeyMetadataRequest) (*GetKeyMetadataResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetKeyMetadata not implemented")
@@ -4123,6 +4199,9 @@ func (UnimplementedKeystoreServiceServer) DeleteSigningKeyBinding(context.Contex
 func (UnimplementedKeystoreServiceServer) ResolveSigningKey(context.Context, *ResolveSigningKeyRequest) (*SigningKeyResolution, error) {
 	return nil, status.Error(codes.Unimplemented, "method ResolveSigningKey not implemented")
 }
+func (UnimplementedKeystoreServiceServer) SignReleaseCoRIM(context.Context, *SignReleaseCoRIMRequest) (*SignReleaseCoRIMResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SignReleaseCoRIM not implemented")
+}
 func (UnimplementedKeystoreServiceServer) PutAttestationEndorsement(context.Context, *PutAttestationEndorsementRequest) (*AttestationEndorsement, error) {
 	return nil, status.Error(codes.Unimplemented, "method PutAttestationEndorsement not implemented")
 }
@@ -4209,6 +4288,9 @@ func (UnimplementedKeystoreServiceServer) BindUserCert(context.Context, *BindUse
 }
 func (UnimplementedKeystoreServiceServer) ListUserCredentials(context.Context, *ListUserCredentialsRequest) (*ListUserCredentialsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListUserCredentials not implemented")
+}
+func (UnimplementedKeystoreServiceServer) GetCredentialStrategy(context.Context, *GetCredentialStrategyRequest) (*CredentialStrategyResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetCredentialStrategy not implemented")
 }
 func (UnimplementedKeystoreServiceServer) BeginRegistration(context.Context, *BeginRegistrationRequest) (*BeginRegistrationResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method BeginRegistration not implemented")
@@ -4938,6 +5020,42 @@ func _KeystoreService_UpdateKeyStatus_Handler(srv interface{}, ctx context.Conte
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(KeystoreServiceServer).UpdateKeyStatus(ctx, req.(*UpdateKeyStatusRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_ScheduleKeyDeletion_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ScheduleKeyDeletionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).ScheduleKeyDeletion(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_ScheduleKeyDeletion_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).ScheduleKeyDeletion(ctx, req.(*ScheduleKeyDeletionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_CancelKeyDeletion_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CancelKeyDeletionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).CancelKeyDeletion(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_CancelKeyDeletion_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).CancelKeyDeletion(ctx, req.(*CancelKeyDeletionRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -7462,6 +7580,24 @@ func _KeystoreService_ResolveSigningKey_Handler(srv interface{}, ctx context.Con
 	return interceptor(ctx, in, info, handler)
 }
 
+func _KeystoreService_SignReleaseCoRIM_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SignReleaseCoRIMRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).SignReleaseCoRIM(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_SignReleaseCoRIM_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).SignReleaseCoRIM(ctx, req.(*SignReleaseCoRIMRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _KeystoreService_PutAttestationEndorsement_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(PutAttestationEndorsementRequest)
 	if err := dec(in); err != nil {
@@ -7980,6 +8116,24 @@ func _KeystoreService_ListUserCredentials_Handler(srv interface{}, ctx context.C
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(KeystoreServiceServer).ListUserCredentials(ctx, req.(*ListUserCredentialsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_GetCredentialStrategy_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetCredentialStrategyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).GetCredentialStrategy(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_GetCredentialStrategy_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).GetCredentialStrategy(ctx, req.(*GetCredentialStrategyRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -8512,6 +8666,14 @@ var KeystoreService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "UpdateKeyStatus",
 			Handler:    _KeystoreService_UpdateKeyStatus_Handler,
+		},
+		{
+			MethodName: "ScheduleKeyDeletion",
+			Handler:    _KeystoreService_ScheduleKeyDeletion_Handler,
+		},
+		{
+			MethodName: "CancelKeyDeletion",
+			Handler:    _KeystoreService_CancelKeyDeletion_Handler,
 		},
 		{
 			MethodName: "GetKeyMetadata",
@@ -9074,6 +9236,10 @@ var KeystoreService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _KeystoreService_ResolveSigningKey_Handler,
 		},
 		{
+			MethodName: "SignReleaseCoRIM",
+			Handler:    _KeystoreService_SignReleaseCoRIM_Handler,
+		},
+		{
 			MethodName: "PutAttestationEndorsement",
 			Handler:    _KeystoreService_PutAttestationEndorsement_Handler,
 		},
@@ -9188,6 +9354,10 @@ var KeystoreService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListUserCredentials",
 			Handler:    _KeystoreService_ListUserCredentials_Handler,
+		},
+		{
+			MethodName: "GetCredentialStrategy",
+			Handler:    _KeystoreService_GetCredentialStrategy_Handler,
 		},
 		{
 			MethodName: "BeginRegistration",

@@ -33,6 +33,7 @@ code, and change the folder in the same commit that changes the behavior.
 | [fido2-ctap2](fido2-ctap2/) | The canonical FIDO2 CTAP2 implementation |
 | [frost-threshold-signing](frost-threshold-signing/) | RFC 9591 FROST threshold signing (`-tags frost`) — trusted-dealer keygen, the explicit round API, and why the CLI's local path and the REST/gRPC/MCP network surface are independent |
 | [host-embedding](host-embedding/) | Mounting the `xkms` ServiceModule in a qrdb-embedding host: the host supplies dependencies (qrdb client, barrier registry, PIN backend, sealer, CA config, PCR reader), `pkg/compose` builds the Password Manager, SSH, CA, platform store, credential and policy stores through the same path as `xkmsd`, and the barrier routes stay the host's unless it opts in |
+| [hsm-device-protocol](hsm-device-protocol/) | An HSM device as an ordinary xkmsd node: the existing service API over mTLS on a direct-attached or network link, the required client certificate mode, the linux/arm64 headless build, and the seams to trusted-imx95 and go-trusted-platform |
 | [init-ceremony](init-ceremony/) | `xkmsd init` — the single-administrator bootstrap: CA artifacts, the node's first boot and the administrator's login factors |
 | [key-management](key-management/) | Key lifecycle, key providers, symmetric and asymmetric operations |
 | [luks](luks/) | The single LUKS implementation in the stack: FIPS-aware volume lifecycle (`Manager`/`Executor`, `LibExecutor` on `go-luks2`) and TPM 2.0 passphrase sealing (`TPMSealer`, configurable Platform-SRK/Shared-SRK parent). `xkey` consumes it through `sdk/go/luks`; its desktop-specific glue is documented separately in `xkey/docs/luks/` |
@@ -73,6 +74,18 @@ cross-reference them instead of repeating them:
   as-shipped port-conflict table.
 - [`key-management/cli.md`](key-management/cli.md) §"Global flags" — the
   `xkmsctl` flags every command group inherits.
+
+## Upgrading
+
+Steps for a release with a **BREAKING** changelog entry. Each links the
+feature folder that holds the full migration note.
+
+- **tpm-policies: live PCR re-capture removed** (#2184). A policy with a pcr
+  condition is updated one branch at a time from a signed CoRIM, and
+  `Service.UpdatePolicy` is gone: configure the reference signer, then replace
+  `tpm policy update <name>` with `--branch` and `--reference-values`, and
+  `UpdatePolicy` with `UpdateBranch` or `ReapprovePolicy`. See
+  [tpm-policies/user.md](tpm-policies/user.md#migrating-from-live-re-capture).
 
 Everything below this section predates the feature-folder convention. It is
 **unconverted debt, not a precedent**.

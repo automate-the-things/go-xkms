@@ -15,7 +15,8 @@ import (
 
 // TestBackendStubs_EnabledButNotCompiledWarns checks each warn-and-continue
 // stub names the missing build tag when its backend is enabled, without
-// failing startup.
+// failing startup. The PKCS#11 stub refuses instead
+// (TestInitPKCS11BackendStub_RefusesEnabled).
 func TestBackendStubs_EnabledButNotCompiledWarns(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -26,7 +27,6 @@ func TestBackendStubs_EnabledButNotCompiledWarns(t *testing.T) {
 		{"awskms", config.BackendsConfig{AWSKMS: &config.AWSKMSConfig{Enabled: true}}, (*Server).initAWSKMSBackend, "-tags awskms"},
 		{"azurekv", config.BackendsConfig{AzureKV: &config.AzureKVConfig{Enabled: true}}, (*Server).initAzureKVBackend, "-tags azurekv"},
 		{"gcpkms", config.BackendsConfig{GCPKMS: &config.GCPKMSConfig{Enabled: true}}, (*Server).initGCPKMSBackend, "-tags gcpkms"},
-		{"pkcs11", config.BackendsConfig{PKCS11: &config.PKCS11Config{Enabled: true}}, (*Server).initPKCS11Backend, "-tags pkcs11"},
 		{"vault", config.BackendsConfig{Vault: &config.VaultConfig{Enabled: true}}, (*Server).initVaultBackend, "-tags vault"},
 	}
 	for _, tc := range cases {

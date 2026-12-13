@@ -1,384 +1,211 @@
 package buildgates
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
-	"slices"
 	"strings"
 	"testing"
 )
 
-// #2690: the Integration images are keyed on a content hash of their inputs
-// (scripts/integration-images-key.sh) and reused across runs, merge queue
-// groups included, through scripts/ci-registry.sh handoff find/save. These
-// gates pin the key's inputs, the find/save contract and the images job's
-// wiring, and the Integration matrix split.
+// #2690, Ruling 888 on the integration-images layer cache and handoff: no
+// image and no cache layer leaves the host before check-run-images passed on
+// the images, the cache holds the final images' layers alone, and only a push
+// to main writes it, from a build that read no cache.
 
-const imagesKeyScript = "scripts/integration-images-key.sh"
-
-var imagesKeyRe = regexp.MustCompile(`^[0-9a-f]{32}$`)
-
-// repoPath is name under the repository root as an absolute path: the
-// scripts run in a temporary directory.
-func repoPath(t *testing.T, name string) string {
-	t.Helper()
-	return absPath(t, filepath.Join(repoRoot, name))
-}
-
-func absPath(t *testing.T, p string) string {
-	t.Helper()
-	abs, err := filepath.Abs(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return abs
-}
-
-// imagesKey runs the key script in dir with the extra environment env.
-func imagesKey(t *testing.T, dir string, env ...string) string {
-	t.Helper()
-	cmd := exec.Command("bash", repoPath(t, imagesKeyScript)) // #nosec G204 -- the repository's own script
-	cmd.Dir = dir
-	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"}, env...)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("%s: %v\n%s", imagesKeyScript, err, out)
-	}
-	key := strings.TrimSpace(string(out))
-	if !imagesKeyRe.MatchString(key) {
-		t.Fatalf("%s printed %q, want 32 hex digits", imagesKeyScript, key)
-	}
-	return key
-}
-
-func keyGit(t *testing.T, dir string, args ...string) {
-	t.Helper()
-	cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"}, args...)...) // #nosec G204 -- fixed test arguments
-	cmd.Dir = dir
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"}
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("git %v: %v\n%s", args, err, out)
-	}
-}
-
-func keyWrite(t *testing.T, dir, name, body string) {
-	t.Helper()
-	p := filepath.Join(dir, name)
-	if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestIntegrationImagesKeyFollowsInputs(t *testing.T) {
-	dir := t.TempDir()
-	keyGit(t, dir, "init", "-q")
-	files := map[string]string{
-		"Dockerfile":                    "FROM golang\n",
-		"go.mod":                        "module x\n",
-		"go.sum":                        "",
-		"main.go":                       "package main\n",
-		"test/docker/swtpm/Dockerfile":  "FROM alpine\n",
-		"test/integration/compose.yml":  "services: {}\n",
-		"docs/guide.md":                 "guide\n",
-		".changelog/unreleased/x.md":    "x\n",
-		".github/workflows/ci.yml":      "on: push\n",
-		"build/docker/devcontainer/a.y": "a\n",
-	}
-	for name, body := range files {
-		keyWrite(t, dir, name, body)
-	}
-	keyGit(t, dir, "add", "-A")
-	keyGit(t, dir, "commit", "-q", "-m", "base")
-	base := imagesKey(t, dir)
-	if again := imagesKey(t, dir); again != base {
-		t.Fatalf("same inputs gave keys %s and %s", base, again)
-	}
-
-	// Trees no image build reads: a commit there keeps the key.
-	for _, name := range []string{"docs/guide.md", ".changelog/unreleased/x.md", ".github/workflows/ci.yml"} {
-		keyWrite(t, dir, name, "changed "+name+"\n")
-		keyGit(t, dir, "commit", "-qam", "outside "+name)
-		if got := imagesKey(t, dir); got != base {
-			t.Errorf("a change to %s changed the key (%s -> %s); no image reads it", name, base, got)
-		}
-	}
-
-	// Every image input: committed, uncommitted or untracked, each changes it.
-	for _, name := range []string{"Dockerfile", "go.mod", "go.sum", "main.go", "test/docker/swtpm/Dockerfile", "test/integration/compose.yml", "build/docker/devcontainer/a.y"} {
-		keyWrite(t, dir, name, "changed "+name+"\n")
-		if got := imagesKey(t, dir); got == base {
-			t.Errorf("an uncommitted change to %s kept the key %s", name, base)
-		}
-		keyGit(t, dir, "commit", "-qam", "input "+name)
-		got := imagesKey(t, dir)
-		if got == base {
-			t.Errorf("a committed change to %s kept the key %s", name, base)
-		}
-		base = got
-	}
-	keyWrite(t, dir, "new/file.go", "package new\n")
-	if got := imagesKey(t, dir); got == base {
-		t.Error("an untracked file in a build context kept the key")
-	}
-	keyGit(t, dir, "add", "-A")
-	keyGit(t, dir, "commit", "-qm", "new file")
-	base = imagesKey(t, dir)
-
-	// The build settings the workflow passes in.
-	for _, env := range []string{"GO_BUILD_TAGS=pkcs11", "APK_INDEX_SUM=abc", "IT_IMAGE=go-xkms-ci-it:1"} {
-		if got := imagesKey(t, dir, env); got == base {
-			t.Errorf("%s kept the key %s", env, base)
-		}
-	}
-}
-
-const cacheTestRef = "ghcr.io/acme/go-xkms-ci-handoff@sha256:" + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-
-const cacheTestKey = "0123456789abcdef0123456789abcdef"
-
-// handoffCache runs scripts/ci-registry.sh handoff <args> against a stub
-// docker. The stub logs each call; pull fails when PULL_FAIL is set, manifest
-// when MANIFEST_FAIL is, and cp writes the index content refs.
-func handoffCache(t *testing.T, refs string, env []string, args ...string) (calls []string, stdout string, err error) {
-	t.Helper()
-	dir := t.TempDir()
-	log := filepath.Join(dir, "calls.log")
-	fixture := filepath.Join(dir, "refs.fixture")
-	if werr := os.WriteFile(fixture, []byte(refs), 0o600); werr != nil {
-		t.Fatal(werr)
-	}
-	stub := fmt.Sprintf(`#!/bin/sh
-echo "$*" >>%q
-case "$1" in
-  login) cat >/dev/null ;;
-  pull) [ -z "$PULL_FAIL" ] || exit 1 ;;
-  create) echo cid ;;
-  cp) cp %q "$3" ;;
-  manifest) [ -z "$MANIFEST_FAIL" ] || exit 1 ;;
-esac
-exit 0
-`, log, fixture)
-	if werr := os.WriteFile(filepath.Join(dir, "docker"), []byte(stub), 0o755); werr != nil { // #nosec G306 -- the test's own stub must run
-		t.Fatal(werr)
-	}
-	cmd := exec.Command("bash", append([]string{absPath(t, registryScript), "handoff"}, args...)...) // #nosec G204 -- the repository's own script
-	cmd.Env = append([]string{
-		"PATH=" + dir + string(os.PathListSeparator) + os.Getenv("PATH"),
-		"HOME=" + dir,
-		"GITHUB_SERVER_URL=https://github.com",
-		"GITHUB_REPOSITORY_OWNER=acme",
-		"CI_REGISTRY_USER=bot",
-		"CI_REGISTRY_TOKEN=token",
-	}, env...)
-	var out strings.Builder
-	cmd.Stdout = &out
-	err = cmd.Run()
-	data, rerr := os.ReadFile(log)
-	if rerr != nil && !os.IsNotExist(rerr) {
-		t.Fatal(rerr)
-	}
-	return strings.Split(strings.TrimSpace(string(data)), "\n"), out.String(), err
-}
-
-func TestIntegrationImagesHandoffFindSave(t *testing.T) {
-	index := "ghcr.io/acme/go-xkms-ci-handoff:images-" + cacheTestKey
-	pair := "go-xkms-server=" + cacheTestRef
-
-	calls, out, err := handoffCache(t, "", nil, "save", cacheTestKey, pair)
-	if err != nil {
-		t.Fatalf("save: %v", err)
-	}
-	if out != "" {
-		t.Errorf("save printed %q on stdout, want nothing", out)
-	}
-	if !slices.Contains(calls, "push "+index) {
-		t.Errorf("save pushed no %s: %q", index, calls)
-	}
-
-	if _, _, err := handoffCache(t, "", nil, "save", cacheTestKey, "go-xkms-server=elsewhere.example/acme/x@sha256:"+strings.Repeat("b", 64)); err == nil {
-		t.Error("save took a ref outside the handoff repository")
-	}
-	if _, _, err := handoffCache(t, "", nil, "save", "not-a-key", pair); err == nil {
-		t.Error("save took a key that is not 32 hex digits")
-	}
-
-	cases := []struct {
-		name, refs string
-		env        []string
-		want       string
-	}{
-		{"hit", pair + "\n", nil, pair + "\n"},
-		{"no index", pair + "\n", []string{"PULL_FAIL=1"}, ""},
-		{"image gone", pair + "\n", []string{"MANIFEST_FAIL=1"}, ""},
-		{"empty index", "", nil, ""},
-		{"malformed index", "no-pair-here\n", nil, ""},
-		{"foreign ref", "x=ghcr.io/other/repo@sha256:" + strings.Repeat("c", 64) + "\n", nil, ""},
-	}
-	for _, c := range cases {
-		calls, out, err := handoffCache(t, c.refs, c.env, "find", cacheTestKey)
-		if err != nil {
-			t.Errorf("find (%s): %v; a miss must exit 0", c.name, err)
-		}
-		if out != c.want {
-			t.Errorf("find (%s) printed %q, want %q", c.name, out, c.want)
-		}
-		if !slices.Contains(calls, "pull --quiet "+index) {
-			t.Errorf("find (%s) never pulled %s: %q", c.name, index, calls)
-		}
-	}
-}
-
-// imagesCacheProblems checks the integration-images job's wiring: the key,
-// the find before the build, the build and its check skipped on a hit, and
-// the handoff step that hands the found refs over or publishes and saves.
-func imagesCacheProblems(wf shardWorkflow) []string {
-	img, ok := wf.Jobs[imagesJob]
-	if !ok {
-		return []string{"ci.yml: no " + imagesJob + " job"}
-	}
-	var problems []string
-	keyed, findID := false, ""
-	for _, s := range img.Steps {
-		if strings.Contains(s.Run, imagesKeyScript) {
-			keyed = true
-		}
-		if strings.Contains(s.Run, "scripts/ci-registry.sh handoff find ") {
-			findID = s.ID
-		}
-	}
-	if !keyed {
-		problems = append(problems, "ci.yml: "+imagesJob+" never runs "+imagesKeyScript)
-	}
-	if findID == "" {
-		return append(problems, "ci.yml: "+imagesJob+" has no step with an id that runs scripts/ci-registry.sh handoff find")
-	}
-	miss := "steps." + findID + ".outputs.refs == ''"
-	found := "${{ steps." + findID + ".outputs.refs }}"
-	built, checked, handed := false, false, false
-	for _, s := range img.Steps {
+// pushRecipeLines returns the recipe lines of target in the Makefile text mk.
+func pushRecipeLines(mk, target string) []string {
+	var lines []string
+	in := false
+	for _, l := range strings.Split(mk, "\n") {
 		switch {
-		case strings.Contains(s.Run, "make integration-images "):
-			built = true
-			if !strings.Contains(s.If, miss) {
-				problems = append(problems, fmt.Sprintf("ci.yml: the make integration-images step if %q does not skip on a key hit (%s)", s.If, miss))
-			}
-		case strings.Contains(s.Run, "make check-run-images"):
-			checked = true
-			if !strings.Contains(s.If, miss) {
-				problems = append(problems, fmt.Sprintf("ci.yml: the %s image check if %q runs on a key hit, when no image was built", imagesJob, s.If))
-			}
-		case strings.Contains(s.Run, "handoff publish"):
-			handed = true
-			if !strings.Contains(s.Run, "handoff save ") {
-				problems = append(problems, "ci.yml: the handoff step publishes without saving the refs under the key")
-			}
-			bound := false
-			for _, v := range s.Env {
-				if strings.TrimSpace(v) == found {
-					bound = true
-				}
-			}
-			if !bound {
-				problems = append(problems, "ci.yml: the handoff step env does not bind "+found+", the refs a key hit hands over")
-			}
+		case strings.HasPrefix(l, target+":") && !strings.HasPrefix(l, target+": "):
+			in = true
+		case in && strings.HasPrefix(l, "\t"):
+			lines = append(lines, l)
+		case in:
+			return lines
 		}
 	}
-	if !built || !checked || !handed {
-		problems = append(problems, fmt.Sprintf("ci.yml: %s lacks a step: build %v, check %v, handoff %v", imagesJob, built, checked, handed))
-	}
-	return problems
+	return lines
 }
 
-func TestIntegrationImagesReuseByKey(t *testing.T) {
-	for _, p := range imagesCacheProblems(readShardWorkflow(t)) {
-		t.Error(p)
+// imagesPushOrderProblems checks the integration-images-push recipe: it
+// builds, then checks, then publishes, then saves the cache, and it never
+// pushes from the builder (no bake to a registry output).
+func imagesPushOrderProblems(mk string) []string {
+	recipe := strings.Join(pushRecipeLines(mk, "integration-images-push"), "\n")
+	if recipe == "" {
+		return []string{"Makefile: no integration-images-push recipe"}
 	}
-}
-
-// integrationMinGroups is the Integration matrix size of #2690: more groups
-// than the nine of v1.80.
-const integrationMinGroups = 10
-
-// groupSuiteProblems checks that every suite of the matrix runs in one group
-// alone. integration-test-api-kill is not a suite: it clears the api stack,
-// and each api group starts with it, as integration-test-api-all does.
-// A suite named twice within one group runs once: one make runs a target once.
-func groupSuiteProblems(mk string, wf shardWorkflow) []string {
 	var problems []string
-	job := wf.Jobs["integration"]
-	if n := len(job.Strategy.Matrix.Include); n < integrationMinGroups {
-		problems = append(problems, fmt.Sprintf("ci.yml: integration has %d groups, want at least %d (#2690)", n, integrationMinGroups))
+	steps := []string{"integration-images >&2", "check-run-images", "handoff publish", "cache-save"}
+	last, lastStep := -1, ""
+	for _, s := range steps {
+		i := strings.Index(recipe, s)
+		if i < 0 {
+			problems = append(problems, fmt.Sprintf("Makefile: integration-images-push runs no %q", s))
+			continue
+		}
+		if i < last {
+			problems = append(problems, fmt.Sprintf("Makefile: integration-images-push runs %q before %q (Ruling 888: check before any push)", s, lastStep))
+		}
+		last, lastStep = i, s
 	}
-	owner := map[string]string{}
-	var leaves func(s string, depth int) []string
-	leaves = func(s string, depth int) []string {
-		sub, _ := integrationSuites(mk, s)
-		if len(sub) == 0 || depth > 8 {
-			return []string{s}
+	for _, bad := range []string{"handoff bake", "buildx bake", "type=registry", "BUILDX_BAKE_ENTITLEMENTS_FS"} {
+		if strings.Contains(recipe, bad) {
+			problems = append(problems, fmt.Sprintf("Makefile: integration-images-push pushes from the builder (%q) before the check", bad))
 		}
-		var out []string
-		for _, x := range sub {
-			out = append(out, leaves(x, depth+1)...)
-		}
-		return out
 	}
-	for _, g := range job.Strategy.Matrix.Include {
-		group := fmt.Sprint(g.Shard)
-		for _, s := range strings.Fields(g.Suites) {
-			for _, leaf := range leaves(s, 0) {
-				if leaf == "integration-test-api-kill" {
-					continue
-				}
-				if prev, dup := owner[leaf]; dup && prev != group {
-					problems = append(problems, fmt.Sprintf("ci.yml: %s runs in integration groups %s and %s", leaf, prev, group))
-					continue
-				}
-				owner[leaf] = group
-			}
-		}
+	if !strings.Contains(recipe, `"$(IT_CACHE_WRITE)"`) {
+		problems = append(problems, "Makefile: integration-images-push saves the cache without IT_CACHE_WRITE")
 	}
 	return problems
 }
 
-func TestIntegrationGroupsRunEachSuiteOnce(t *testing.T) {
-	for _, p := range groupSuiteProblems(readMakefile(t), readShardWorkflow(t)) {
-		t.Error(p)
+func TestIntegrationImagesPushChecksBeforeAnyPush(t *testing.T) {
+	mk, err := os.ReadFile(filepath.Join(repoRoot, "Makefile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := imagesPushOrderProblems(string(mk)); len(p) != 0 {
+		t.Fatalf("%q", p)
+	}
+	sh, err := os.ReadFile(filepath.Join(repoRoot, "scripts", "ci-registry.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"handoff_bake", "BUILDX_BAKE_ENTITLEMENTS_FS", "output=type=registry"} {
+		if bytes.Contains(sh, []byte(bad)) {
+			t.Errorf("scripts/ci-registry.sh: %q pushes images from the builder before check-run-images", bad)
+		}
 	}
 }
 
-func TestIntegrationImagesCacheGates_CanFail(t *testing.T) {
-	wf := readShardWorkflow(t)
-	img := wf.Jobs[imagesJob]
-	for i := range img.Steps {
-		if strings.Contains(img.Steps[i].Run, "make integration-images ") {
-			img.Steps[i].If = ""
+func TestIntegrationImagesPushOrder_CatchEachMismatch(t *testing.T) {
+	good := "integration-images-push:\n" +
+		"\t@$(MAKE) integration-images >&2\n" +
+		"\t@$(MAKE) check-run-images >&2\n" +
+		"\t@scripts/ci-registry.sh handoff publish $$images && if [ -n \"$(IT_CACHE_WRITE)\" ]; then scripts/ci-registry.sh cache-save $$images; fi\n" +
+		"\nnext:\n"
+	if p := imagesPushOrderProblems(good); len(p) != 0 {
+		t.Fatalf("good recipe: %q", p)
+	}
+	for name, mk := range map[string]string{
+		"publish before check": "integration-images-push:\n" +
+			"\t@$(MAKE) integration-images >&2\n" +
+			"\t@scripts/ci-registry.sh handoff publish $$images\n" +
+			"\t@$(MAKE) check-run-images >&2\n" +
+			"\t@if [ -n \"$(IT_CACHE_WRITE)\" ]; then scripts/ci-registry.sh cache-save $$images; fi\n",
+		"no check":           strings.Replace(good, "check-run-images", "true", 1),
+		"bake to a registry": strings.Replace(good, "integration-images >&2", "integration-images >&2 && scripts/ci-registry.sh handoff bake", 1),
+		"cache on every run": strings.Replace(good, `if [ -n "$(IT_CACHE_WRITE)" ]; then `, "if true; then ", 1),
+		"no recipe":          "other:\n\ttrue\n",
+	} {
+		if p := imagesPushOrderProblems(mk); len(p) == 0 {
+			t.Errorf("%s: not caught", name)
 		}
 	}
-	wf.Jobs[imagesJob] = img
-	if len(imagesCacheProblems(wf)) == 0 {
-		t.Error("an images build that runs on a key hit passed the gate")
-	}
+}
 
-	wf = readShardWorkflow(t)
-	job := wf.Jobs["integration"]
-	inc := job.Strategy.Matrix.Include
-	dup := inc[0]
-	dup.Shard = "dup"
-	inc = append(inc[:len(inc):len(inc)], dup)
-	job.Strategy.Matrix.Include = inc
-	wf.Jobs["integration"] = job
-	if len(groupSuiteProblems(readMakefile(t), wf)) == 0 {
-		t.Error("a suite in two integration groups passed the gate")
+// TestIntegrationImageCacheFiles: the write side embeds the cache inline (the
+// final image's layers, pushed with the checked images) and reads no cache;
+// no cache file exports to a registry or exports every stage (mode=max).
+func TestIntegrationImageCacheFiles(t *testing.T) {
+	dir := filepath.Join(repoRoot, "test", "integration", "cache")
+	files, err := filepath.Glob(filepath.Join(dir, "*.yml"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no cache files in %s: %v", dir, err)
 	}
-	job.Strategy.Matrix.Include = inc[:integrationMinGroups-1]
-	wf.Jobs["integration"] = job
-	if len(groupSuiteProblems(readMakefile(t), wf)) == 0 {
-		t.Errorf("an integration matrix of %d groups passed the gate", integrationMinGroups-1)
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := uncommented(string(b))
+		name := filepath.Base(f)
+		if strings.Contains(body, "mode=max") {
+			t.Errorf("%s: mode=max exports builder stages no check reads (Ruling 888)", name)
+		}
+		if strings.HasSuffix(name, ".cache-to.yml") {
+			if strings.Contains(body, "cache_from") {
+				t.Errorf("%s: the main build reads a cache a branch's run could have written", name)
+			}
+			if strings.Contains(body, "type=registry") || !strings.Contains(body, "type=inline") {
+				t.Errorf("%s: the cache must be inline, pushed with the checked images, never exported by the build", name)
+			}
+		}
+	}
+}
+
+func uncommented(s string) string {
+	var out []string
+	for _, l := range strings.Split(s, "\n") {
+		if !strings.HasPrefix(strings.TrimSpace(l), "#") {
+			out = append(out, l)
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+// TestIntegrationImagesCacheFlags: make integration-images reads the cache on
+// every CI run but a push to main, which reads none and embeds it inline;
+// with no cache repository or no builder it adds no cache file.
+func TestIntegrationImagesCacheFlags(t *testing.T) {
+	dry := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("make", append([]string{"-n", "--no-print-directory", "-C", repoRoot, "integration-images", "IT_PROJECT=it-cache-test", "IT_IMAGE=it-cache-test"}, args...)...) // #nosec G204 -- a fixed target and fixed values
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("make -n integration-images %q: %v\n%s", args, err, out)
+		}
+		return string(out)
+	}
+	read := dry("IMAGES_BUILDER=b", "IT_CACHE_REPO=r")
+	for _, f := range []string{"devcontainer", "suite", "challenges", "bootstrap", "api"} {
+		if !strings.Contains(read, f+".cache-from.yml") {
+			t.Errorf("a non-main run does not read the %s cache", f)
+		}
+	}
+	if strings.Contains(read, ".cache-to.yml") {
+		t.Error("a non-main run loads a cache-to file")
+	}
+	write := dry("IMAGES_BUILDER=b", "IT_CACHE_REPO=r", "IT_CACHE_WRITE=1")
+	if strings.Contains(write, ".cache-from.yml") {
+		t.Error("a push to main builds from the cache (a branch's run can write it)")
+	}
+	for _, f := range []string{"devcontainer", "suite"} {
+		if !strings.Contains(write, f+".cache-to.yml") {
+			t.Errorf("a push to main does not embed the %s cache", f)
+		}
+	}
+	for _, args := range [][]string{{"IT_CACHE_REPO=r"}, {"IMAGES_BUILDER=b"}} {
+		if out := dry(args...); strings.Contains(out, "test/integration/cache/") {
+			t.Errorf("%q adds a cache file", args)
+		}
+	}
+}
+
+// TestCacheSaveRefusesAnyRunButAPushToMain: the script refuses the cache
+// write itself, before any login or push, unless the run is a push to main.
+func TestCacheSaveRefusesAnyRunButAPushToMain(t *testing.T) {
+	for _, ev := range [][2]string{
+		{"pull_request", "refs/pull/1/merge"},
+		{"merge_group", "refs/heads/gh-readonly-queue/main/pr-1"},
+		{"push", "refs/heads/feature"},
+		{"", ""},
+	} {
+		cmd := exec.Command("bash", filepath.Join(repoRoot, "scripts", "ci-registry.sh"), "cache-save", "go-xkms-server:x") // #nosec G204 -- a fixed script and fixed arguments
+		cmd.Env = append(os.Environ(), "GITHUB_EVENT_NAME="+ev[0], "GITHUB_REF="+ev[1], "DOCKER_CONFIG="+t.TempDir(), "PATH=/nonexistent-docker:"+os.Getenv("PATH"))
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			t.Errorf("%s %s: cache-save succeeded", ev[0], ev[1])
+			continue
+		}
+		if !strings.Contains(string(out), "only a push to main writes the layer cache") {
+			t.Errorf("%s %s: cache-save failed for another reason: %s", ev[0], ev[1], out)
+		}
 	}
 }

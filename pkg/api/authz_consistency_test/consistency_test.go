@@ -54,6 +54,7 @@ const (
 // package's own TestRPCPermissions_MatchWireContract fails first.
 var grpcSeams = []authzscan.Seam{
 	{Method: "authorize", Args: 4, ResourceArg: 1, ActionArg: 2},
+	{Method: "authorizePermission", Args: 3, ResourceArg: 1, Permission: true},
 }
 
 // restSeams mirrors pkg/api/rest/authz_golden_test.go's authzSeams exactly.
@@ -62,7 +63,7 @@ var restSeams = []authzscan.Seam{
 	{Method: "permBulk", Args: 5, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
 	{Method: "permIf", Args: 6, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
 	{Method: "permBulkIf", Args: 6, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
-	{Method: "user", Args: 5, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1/users"},
+	{Method: "user", Args: 4, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1/users"},
 	{Method: "ssh", Args: 4, ResourceArg: -1, ActionArg: 2, FixedResource: "ResourceSSH", Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/xkms/v1/ssh"},
 	{Method: "tenant", Args: 6, ResourceArg: -1, ActionArg: 2, FixedResource: "ResourceTenants", Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
 }
@@ -304,6 +305,7 @@ var canonicalCapabilities = map[string]capability{
 	"attestation.signingKey.list":    {GRPC: "ListSigningKeyBindings", MCP: "attestation.signing_key.list", REST: "GET /api/v1/attestation/signing-keys"},
 	"attestation.signingKey.delete":  {GRPC: "DeleteSigningKeyBinding", MCP: "attestation.signing_key.delete", REST: "DELETE /api/v1/attestation/signing-keys/binding"},
 	"attestation.signingKey.resolve": {GRPC: "ResolveSigningKey", MCP: "attestation.signing_key.resolve", REST: "GET /api/v1/attestation/signing-keys/resolve"},
+	"attestation.signingKey.sign":    {GRPC: "SignReleaseCoRIM", MCP: "attestation.signing_key.sign", REST: "POST /api/v1/attestation/signing-keys/sign"},
 	"peer.attestation.challenge":     {GRPC: "PeerAttestationChallenge", MCP: "peer.attestation.challenge", REST: "POST /api/v1/peer-attestation/challenge"},
 	"peer.attestation.submit":        {GRPC: "SubmitPeerAttestation", MCP: "peer.attestation.submit", REST: "POST /api/v1/peer-attestation/evidence"},
 }
@@ -327,7 +329,7 @@ func scan(t *testing.T) (grpcPerm, restPerm, mcpPerm map[string]string) {
 		restPerm[s.Key] = s.Pair()
 	}
 
-	mcpSites, err := authzscan.ScanMap(mcpDir, "rpcMethods", "handle")
+	mcpSites, err := authzscan.ScanMap(mcpDir, "rpcMethods", "handle", "handlePermission")
 	require.NoError(t, err, "scanning pkg/api/mcp's rpcMethods table must succeed")
 	mcpPerm = make(map[string]string, len(mcpSites))
 	for _, s := range mcpSites {
