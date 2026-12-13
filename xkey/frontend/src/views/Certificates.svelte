@@ -106,7 +106,8 @@
         </Card>
       {:else}
         <div class="cert-list">
-          {#each filteredCertificates as cert (cert.fingerprint)}
+          <!-- Two backends may hold the same certificate: key by backend too. -->
+          {#each filteredCertificates as cert (`${cert.backend}\u0000${cert.key_id}\u0000${cert.fingerprint}`)}
             <div class="cert-row" class:cert-expired={cert.is_expired}>
               <div class="cert-icon">
                 <Icon path={cert.is_expired ? mdiAlert : mdiCertificate} size={20} />
