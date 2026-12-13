@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Sun, Moon, LogOut, Menu, Search } from "lucide-svelte";
+  import { Sun, Moon, LogOut, Menu, Search } from "@lucide/svelte";
   import { untrack } from "svelte";
   import Sidebar from "./Sidebar.svelte";
   import CommandSearch from "./CommandSearch.svelte";

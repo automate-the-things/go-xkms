@@ -17,7 +17,7 @@
     "@fontsource/schibsted-grotesk": "^5.3.1",
     "@go-xkms/sdk": "file:../../sdk/ts",
     "@go-xkms/svelte-auth": "file:../../sdk/ts/svelte-auth",
-    "lucide-svelte": "^1.0.1"
+    "@lucide/svelte": "^1.91.0"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.2",
