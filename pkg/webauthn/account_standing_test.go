@@ -364,7 +364,6 @@ func TestFinishInviteRegistration_RefusesAccountDeactivatedMidCeremony(t *testin
 	assert.Empty(t, creds, "no credential may be stored for the refused account")
 }
 
-
 // TestFinishRegistration_RefusesInvitationSessionAfterActivation: a session
 // begun through an invitation is bound to invitation redemption. Once the
 // account has activated, the ordinary registration finish must not accept

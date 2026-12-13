@@ -103,7 +103,6 @@ func TestCrossTenant_RefreshResolverNeverResolvesThroughAnotherTenant(t *testing
 	assert.Equal(t, []string{ceremonyTenant}, asked, "only the token's own tenant is asked")
 }
 
-
 // foreignRefreshResolver resolves every subject to an account of tenant.
 type foreignRefreshResolver struct{ tenant string }
 

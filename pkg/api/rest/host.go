@@ -484,7 +484,7 @@ func BuildWebAuthnService(p WebAuthnServiceParams) (*webauthn.Service, error) {
 		users = p.QRDBClient.Users()
 	}
 	userStore, credStore, err := webauthn.NewQRDBUserStoreAdapter(webauthn.QRDBUserStoreOptions{
-		Users:       users,
+		Users:            users,
 		DAOFactory:       p.DAOFactory,
 		LegacyDAOFactory: p.LegacyDAOFactory,
 		TenantID:         tenantID,

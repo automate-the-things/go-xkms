@@ -523,7 +523,6 @@ func (s *Service) runFinishRegistration(ctx context.Context, sessionID string, r
 	return user, nil
 }
 
-
 // enrolPurpose is the enrolment a registration ceremony was begun for. Its
 // session is saved under the purpose's key scope, so a finish claims only
 // sessions of the purposes it serves: an invitation session cannot be
