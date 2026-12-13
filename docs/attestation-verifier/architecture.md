@@ -332,24 +332,29 @@ manifest that verification returned.
 
 `pkg/attestation/appraisal` is the Verifier role of RFC 9334 §3. It appraises
 TPM evidence against a tenant's endorsements and signed reference values, and
-returns an attestation result. It moved here from go-quicbaas (#1608), and
-go-quicbaas is to re-export it; no tagged go-quicbaas does yet (v0.16.1-alpha
-requires go-xkms v0.49.0-alpha, which predates the move).
+returns an attestation result. It moved here from go-quicbaas (#1608) with
+its history: the go-quicbaas lineage enters at merge `9a146f6d7`. The
+Appraiser (`verifier.go`) is carried over from `3a7666548`, the container
+appraisal (`container.go`) from `ff9f87846` and the host appraisal
+(`host.go`) from `39847dfeb`; the tenant-scoped store (`store.go`) was
+written here for the move (`e0953c105`). go-quicbaas is to re-export the
+package; no tagged go-quicbaas does yet (v0.16.1-alpha requires go-xkms
+v0.49.0-alpha, which predates the move).
 
-- **Store.** `NewStore` (`pkg/attestation/appraisal/store.go:82`) keeps
+- **Store.** `NewStore` (`pkg/attestation/appraisal/store.go:87`) keeps
   endorsements and reference values in the qrdb DAO database `attestation`,
   keyed by tenant. A tenant that names no record scope is `ErrInvalidTenant`.
 - **Endorsements.** An endorsement is an `ak-root` (a CA the AK certificate
   must chain to) or a `reference-signer` (a CA or pinned key a signed CoRIM
   must verify under). They are managed with `PutEndorsement`,
   `ListEndorsements` and `DeleteEndorsement`
-  (`pkg/attestation/appraisal/verifier.go:274`, `:327`, `:358`).
-- **Reference values.** `PutReferenceValues` (`verifier.go:369`) stores a
+  (`pkg/attestation/appraisal/verifier.go:325`, `:420`, `:499`).
+- **Reference values.** `PutReferenceValues` (`verifier.go:510`) stores a
   signed CoRIM only if a stored reference-signer verifies it; otherwise it
   returns `ErrReferenceValuesRejected`. `GetReferenceValues`,
-  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:494`,
-  `:503`, `:516`) read and remove them.
-- **Quote appraisal.** `AppraiseQuote` (`verifier.go:528`) runs four checks:
+  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:654`,
+  `:663`, `:676`) read and remove them.
+- **Quote appraisal.** `AppraiseQuote` (`verifier.go:688`) runs four checks:
   the AK certificate, the quote, the event log and the baseline. Each check
   reports `pass`, `forged`, `absent` or `skipped`. The result is verified only
   if every check that ran passed and none was absent.
@@ -362,13 +367,14 @@ requires go-xkms v0.49.0-alpha, which predates the move).
   container launch's evidence. go-xkms has no container runtime; the embedder
   that launches the container calls these with the tenant directly.
 - **Service layer.** `XKMSService` holds the Appraiser in a subsystem
-  (`SetAttestationAppraiser`, `pkg/xkms/servicer_attestation.go:32`). Its
-  verbs (`:51`–`:136`) take the tenant from the caller's identity
+  (`SetAttestationAppraiser`, `pkg/xkms/servicer_attestation.go:33`). Its
+  verbs (`:52`–`:158`) take the tenant from the caller's identity
   (`callerTenant`), so one tenant cannot read or appraise against another's
   records. Each verb names its permission: `attestation_endorsements`,
   `attestation_reference_values` and `attestation_verifier`
-  (`pkg/auth/permissions.go:137`, `:142`, `:147`). The SDK re-exports the
-  package as `sdk/go/attestation_appraisal.go`.
+  (`pkg/auth/permissions.go:144`, `:149`, `:154`). The SDK re-exports the
+  package in `sdk/go/attestation_appraisal.go` (`NewAttestationAppraiser`,
+  `NewAttestationAppraisalStore`, `:47`, `:71`).
 - **Transports.** The eight endorsement, reference-value and quote verbs are
   `transport.AttestationAppraisalService`
   (`pkg/api/transport/types_attestation_appraisal.go:26`), part of the
