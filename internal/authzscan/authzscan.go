@@ -343,6 +343,7 @@ func Scan(dir string, seams []Seam) ([]Site, error) {
 		if err != nil {
 			return nil, &ParseError{File: path, Err: err}
 		}
+		imports := fileImports(file)
 		for _, decl := range file.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
 			if !ok || fn.Body == nil {
@@ -351,7 +352,7 @@ func Scan(dir string, seams []Seam) ([]Site, error) {
 			if _, isHelper := helpers[fn.Name.Name]; isHelper {
 				continue
 			}
-			found, err := scanFunc(fset, fn, seams, constants)
+			found, err := scanFunc(fset, fn, seams, constants, imports)
 			if err != nil {
 				return nil, err
 			}
@@ -376,11 +377,12 @@ func Scan(dir string, seams []Seam) ([]Site, error) {
 }
 
 // scanFunc collects the gates inside a single function declaration.
-func scanFunc(fset *token.FileSet, fn *ast.FuncDecl, seams []Seam, constants map[string]string) ([]Site, error) {
+func scanFunc(fset *token.FileSet, fn *ast.FuncDecl, seams []Seam, constants map[string]string, imports map[string]string) ([]Site, error) {
 	var (
 		sites []Site
 		fail  error
 	)
+	locals := localNames(fn)
 	ast.Inspect(fn.Body, func(node ast.Node) bool {
 		if fail != nil {
 			return false
@@ -412,7 +414,7 @@ func scanFunc(fset *token.FileSet, fn *ast.FuncDecl, seams []Seam, constants map
 
 		var resource, action string
 		if seam.Permission {
-			resource, action, fail = resolvePermission(fset, call.Args[seam.ResourceArg])
+			resource, action, fail = resolvePermission(fset, call.Args[seam.ResourceArg], imports, locals)
 		} else {
 			resource, action, fail = resolvePair(fset, pos, call.Args, seam, constants)
 		}
@@ -463,31 +465,124 @@ func resolvePair(fset *token.FileSet, pos string, args []ast.Expr, seam Seam, co
 	return resource, action, nil
 }
 
-// resolvePermission resolves a permission seam's argument, which must be a
-// qrdbsdk permission constant listed in Permissions, into the resource and
-// action qrdb splits it into.
-func resolvePermission(fset *token.FileSet, arg ast.Expr) (string, string, error) {
+// resolvePermission resolves a permission seam's argument into the resource
+// and action qrdb splits it into. The argument must be a selector whose
+// package the file imports by path: a go-qrdb SDK constant listed in
+// Permissions, or a pkg/xkms whole permission listed in XKMSPermissions. The
+// package is found through imports (local name to import path), never by the
+// identifier's text, so a name the enclosing function declares (locals) or a
+// name the file does not import supplies no permission.
+func resolvePermission(fset *token.FileSet, arg ast.Expr, imports map[string]string, locals map[string]struct{}) (string, string, error) {
 	pos := position(fset, arg.Pos())
 	switch expr := arg.(type) {
 	case *ast.BasicLit:
 		return "", "", &RawLiteralError{Pos: pos, Literal: expr.Value}
 	case *ast.SelectorExpr:
 		if ident, ok := expr.X.(*ast.Ident); ok {
-			table := map[string]qrdbsdk.Permission(nil)
-			switch ident.Name {
-			case "qrdbsdk":
-				table = Permissions()
-			case "xkms":
-				table = XKMSPermissions()
-			}
-			if p, known := table[expr.Sel.Name]; known {
-				return qrdbsdk.PermissionResource(p), qrdbsdk.PermissionAction(p), nil
+			_, shadowed := locals[ident.Name]
+			if path, imported := imports[ident.Name]; imported && !shadowed {
+				if p, known := permissionTable(path)[expr.Sel.Name]; known {
+					return qrdbsdk.PermissionResource(p), qrdbsdk.PermissionAction(p), nil
+				}
 			}
 		}
 		return "", "", &UnknownPermissionError{Pos: pos, Name: expr.Sel.Name}
 	default:
 		return "", "", &UnknownPermissionError{Pos: pos, Name: fmt.Sprintf("%T", arg)}
 	}
+}
+
+// The import paths whose permission constants a permission seam may name.
+const (
+	qrdbSDKImportPath = "github.com/jeremyhahn/go-qrdb/sdk/go"
+	xkmsImportPath    = "github.com/jeremyhahn/go-xkms/pkg/xkms"
+)
+
+// permissionTable returns the vouched-for permissions of the package at an
+// import path, or nil for any other package.
+func permissionTable(path string) map[string]qrdbsdk.Permission {
+	switch path {
+	case qrdbSDKImportPath:
+		return Permissions()
+	case xkmsImportPath:
+		return XKMSPermissions()
+	default:
+		return nil
+	}
+}
+
+// fileImports maps each name a file's imports bind to the import path. An
+// unaliased import binds the path's last element (pkg/xkms binds xkms); blank
+// and dot imports bind no name.
+func fileImports(file *ast.File) map[string]string {
+	imports := make(map[string]string, len(file.Imports))
+	for _, spec := range file.Imports {
+		path, err := strconv.Unquote(spec.Path.Value)
+		if err != nil {
+			continue
+		}
+		name := path[strings.LastIndex(path, "/")+1:]
+		if spec.Name != nil {
+			name = spec.Name.Name
+		}
+		if name == "_" || name == "." {
+			continue
+		}
+		imports[name] = path
+	}
+	return imports
+}
+
+// localNames is every name fn declares anywhere in its receiver, signature
+// or body (parameters, results, :=, var and const, range variables, function
+// literal parameters, local types). It is deliberately coarse: a name
+// declared in any scope of fn is treated as shadowing an import of the same
+// name throughout fn, so a local variable can never pass for a package.
+func localNames(fn *ast.FuncDecl) map[string]struct{} {
+	names := make(map[string]struct{})
+	addIdent := func(expr ast.Expr) {
+		if ident, ok := expr.(*ast.Ident); ok && ident.Name != "_" {
+			names[ident.Name] = struct{}{}
+		}
+	}
+	addFields := func(list *ast.FieldList) {
+		if list == nil {
+			return
+		}
+		for _, field := range list.List {
+			for _, name := range field.Names {
+				addIdent(name)
+			}
+		}
+	}
+	addFields(fn.Recv)
+	ast.Inspect(fn, func(node ast.Node) bool {
+		switch n := node.(type) {
+		case *ast.FuncType:
+			addFields(n.TypeParams)
+			addFields(n.Params)
+			addFields(n.Results)
+		case *ast.AssignStmt:
+			if n.Tok == token.DEFINE {
+				for _, lhs := range n.Lhs {
+					addIdent(lhs)
+				}
+			}
+		case *ast.RangeStmt:
+			if n.Tok == token.DEFINE {
+				addIdent(n.Key)
+				addIdent(n.Value)
+			}
+		case *ast.ValueSpec:
+			for _, name := range n.Names {
+				addIdent(name)
+			}
+		case *ast.TypeSpec:
+			addIdent(n.Name)
+		}
+		return true
+	})
+	return names
 }
 
 func matchSeam(seams []Seam, method string, args int) (Seam, bool) {
@@ -660,7 +755,10 @@ func ScanMap(dir, varName, register, permRegister string) ([]MapSite, error) {
 	constants := Constants()
 	fset := token.NewFileSet()
 
-	var lit *ast.CompositeLit
+	var (
+		lit        *ast.CompositeLit
+		litImports map[string]string
+	)
 	for _, name := range names {
 		path := filepath.Join(dir, name)
 		file, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
@@ -686,6 +784,7 @@ func ScanMap(dir, varName, register, permRegister string) ([]MapSite, error) {
 						return nil, &MapEntryError{Pos: position(fset, value.Values[i].Pos()), Msg: fmt.Sprintf("variable %q is not a composite literal", varName)}
 					}
 					lit = found
+					litImports = fileImports(file)
 				}
 			}
 		}
@@ -720,7 +819,7 @@ func ScanMap(dir, varName, register, permRegister string) ([]MapSite, error) {
 			if len(call.Args) < 1 {
 				return nil, &MapEntryError{Pos: position(fset, kv.Value.Pos()), Msg: fmt.Sprintf("value for key %q does not pass %s a permission", key, permRegister)}
 			}
-			resource, action, err := resolvePermission(fset, call.Args[0])
+			resource, action, err := resolvePermission(fset, call.Args[0], litImports, nil)
 			if err != nil {
 				return nil, err
 			}
