@@ -221,7 +221,15 @@ func TestKeyUse_AdmittedThroughTheKeyPolicy(t *testing.T) {
 // key counts toward its usage limits, so the limit trips.
 func TestWrapKeyByID_ConsumesTheSafetyLimit(t *testing.T) {
 	svc := admissionService(t)
-	call := prepareWrap(t, svc)
+	prepareWrap(t, svc)
+	// An AES-GCM wrap is an authenticated encryption, which the limit bounds
+	// (an AES key wrap is not, see key_policy_wrap_meter_test.go).
+	call := func() error {
+		_, err := svc.WrapKeyByID(context.Background(), &transport.WrapKeyByIDRequest{
+			WrappingKeyID: "kek", WrappingKeyBackend: "software", TargetKeyID: "target", TargetKeyBackend: "software", Algorithm: string(types.WrapAESGCM),
+		})
+		return err
+	}
 	_, err := svc.SetKeySafety(context.Background(), &transport.SetKeySafetyRequest{Backend: "software", KeyID: "kek", MaxOperations: 1})
 	require.NoError(t, err)
 
