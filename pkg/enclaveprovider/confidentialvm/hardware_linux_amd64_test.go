@@ -26,7 +26,8 @@ import (
 )
 
 // The hardware tests run only inside an SEV-SNP guest, with
-// -tags confidentialvm_hardware; no Makefile target or CI job sets the tag.
+// -tags confidentialvm_hardware and GOEXPERIMENT=runtimesecret (NewKeyProtector
+// refuses a build without runtime/secret erasure); no Makefile target or CI job sets the tag.
 // They never print key bytes, blobs, nonces or reports.
 
 func TestHardware_KeyProtectorRoundTripsAndRefusesATamperedBlob(t *testing.T) {
