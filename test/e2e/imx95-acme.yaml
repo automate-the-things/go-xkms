@@ -6,7 +6,8 @@
 #   ACME_DIR=https://<board>:8555/acme/directory
 #   ACME_IDENTIFIER=<a DNS name the board resolves to the lab node; not
 #     localhost, *.local (mDNS), *.test or example.*: the default
-#     blocklist refuses them at new-order>
+#     blocklist refuses them at new-order; a private TLD such as .lan
+#     needs the lint exclusion below>
 #   ACME_CLIENT=<trusted-acme-client built with codec_cbor codec_json codec_msgpack>
 # test/e2e/enrolment_imx95_boardconfig_test.go loads the shipped
 # configuration with this section and checks that xkmsd accepts it.
@@ -32,5 +33,12 @@ acme:
     # host; the client trusts only the board CA saved at step 0.
     cert_file: "xkms-data/acme/server.crt"
     key_file: "xkms-data/acme/server.key"
+  # A lab name under a private TLD (.lan, .internal) passes new-order, but
+  # zlint refuses its certificate at finalize (e_dnsname_not_valid_tld)
+  # unless that lint is skipped. cmd/xkmsd/acme_issuance_e2e_test.go issues
+  # a certificate with this section.
+  lint:
+    exclude_lints:
+      - "e_dnsname_not_valid_tld"
   # audit and rate_limit stay at their defaults (on); xkmsd refuses to
   # start with the audit trail off.
