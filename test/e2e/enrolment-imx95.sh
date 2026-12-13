@@ -23,7 +23,8 @@
 #                reports no issuance (step 6 and step ca stop)
 #   ACME_TENANT  tenant the ACME certificate names in its first subject OU
 #                (default system: the scripted account has no tenant binding)
-#   WORK         scratch directory (default: a new mktemp -d)
+#   WORK         scratch directory (default: a new mktemp -d): each run
+#                writes into a new private subdirectory of it
 #   STRICT=1     treat the first step that does not work as a failure:
 #                print FAIL and exit 1 there
 #
@@ -47,9 +48,13 @@ set -euo pipefail
 : "${BOARD:?export BOARD=host:port of the board}"
 ACME_DIR="${ACME_DIR:-https://${BOARD}/acme/directory}"
 WORK="${WORK:-$(mktemp -d)}"
-CA_PEM="$WORK/board-ca.pem"
+# RUN is a fresh private subdirectory of WORK that holds every file this run
+# writes, so a run never replaces its own trust input (BOARD_CA may live in
+# WORK) nor truncates or removes a file of the operator's.
+RUN=$(mktemp -d "${WORK%/}/enrolment-imx95.XXXXXX")
+CA_PEM="$RUN/board-ca.pem"
 # CAPATH stays an empty directory: curl's only CA is CA_PEM.
-CAPATH="$WORK/capath"
+CAPATH="$RUN/capath"
 mkdir -p -m 700 "$CAPATH"
 FAILS=0
 LAST_OK=none
@@ -124,12 +129,12 @@ fingerprint() {
 step0_board() {
 	echo "== step 0: board reachable"
 	local code pin want
-	openssl s_client -connect "$BOARD" -showcerts </dev/null >"$WORK/chain.txt" 2>/dev/null || true
-	if ! openssl x509 -in "$WORK/chain.txt" -noout -subject -issuer 2>/dev/null; then
+	openssl s_client -connect "$BOARD" -showcerts </dev/null >"$RUN/chain.txt" 2>/dev/null || true
+	if ! openssl x509 -in "$RUN/chain.txt" -noout -subject -issuer 2>/dev/null; then
 		echo "board unreachable over TLS"
 		exit 1
 	fi
-	awk_free_split "$WORK/chain.txt"
+	awk_free_split "$RUN/chain.txt"
 	if [[ -n "${BOARD_CA:-}" ]]; then
 		if ! openssl x509 -in "$BOARD_CA" -noout 2>/dev/null; then
 			echo "FAIL step 0: BOARD_CA ${BOARD_CA} is not a PEM certificate"
@@ -141,7 +146,7 @@ step0_board() {
 	elif [[ -n "${BOARD_CA_SHA256:-}" ]]; then
 		want=${BOARD_CA_SHA256//:/}
 		want=${want^^}
-		for pin in "$WORK"/chain-*.pem; do
+		for pin in "$RUN"/chain-*.pem; do
 			if [[ -f "$pin" && "$(fingerprint "$pin")" == "$want" ]]; then
 				cp "$pin" "$CA_PEM"
 				CA_TRUSTED=1
@@ -157,7 +162,7 @@ step0_board() {
 	else
 		echo "the board serves its leaf only: no CA in the chain: curl keeps -k, step 2 fails"
 	fi
-	code=$(curl_board -o "$WORK/health.json" -w '%{http_code}' "https://${BOARD}/health" || true)
+	code=$(curl_board -o "$RUN/health.json" -w '%{http_code}' "https://${BOARD}/health" || true)
 	echo "GET /health: HTTP ${code}"
 	if [[ "$code" == "000" ]] && ((CA_TRUSTED == 1)); then
 		echo "FAIL step 0: the board's TLS certificate does not verify against the board CA"
@@ -170,19 +175,19 @@ step0_board() {
 	ok 0
 }
 
-# awk_free_split writes every PEM certificate of $1 to $WORK/chain-N.pem and
+# awk_free_split writes every PEM certificate of $1 to $RUN/chain-N.pem and
 # every one after the first (the served CA, unauthenticated) to CA_PEM (bash
 # only).
 awk_free_split() {
 	local line n=0 in=0
 	: >"$CA_PEM"
-	rm -f "$WORK"/chain-*.pem
+	rm -f "$RUN"/chain-*.pem
 	while IFS= read -r line; do
 		if [[ "$line" == "-----BEGIN CERTIFICATE-----" ]]; then
 			n=$((n + 1))
 			in=1
 		fi
-		if ((in == 1)); then echo "$line" >>"$WORK/chain-${n}.pem"; fi
+		if ((in == 1)); then echo "$line" >>"$RUN/chain-${n}.pem"; fi
 		if ((in == 1 && n > 1)); then echo "$line" >>"$CA_PEM"; fi
 		if [[ "$line" == "-----END CERTIFICATE-----" ]]; then in=0; fi
 	done <"$1"
@@ -203,11 +208,11 @@ verify_board_ca() {
 step1_directory() {
 	echo "== step 1: ACME directory"
 	local code
-	code=$(curl_board -o "$WORK/directory.json" -w '%{http_code}' "$ACME_DIR" || true)
+	code=$(curl_board -o "$RUN/directory.json" -w '%{http_code}' "$ACME_DIR" || true)
 	echo "GET ${ACME_DIR#https://"$BOARD"}: HTTP ${code}"
-	json_keys "$WORK/directory.json"
+	json_keys "$RUN/directory.json"
 	if [[ "$code" != "200" ]]; then
-		stop 1 "GET directory -> HTTP ${code} $(body "$WORK/directory.json")"
+		stop 1 "GET directory -> HTTP ${code} $(body "$RUN/directory.json")"
 		return 1
 	fi
 	ok 1
@@ -221,8 +226,8 @@ step2_account() {
 	echo "== step 2: account"
 	local code nonce_url line
 	nonce_url="${ACME_DIR%/directory}/new-nonce"
-	if command -v jq >/dev/null 2>&1 && [[ -s "$WORK/directory.json" ]]; then
-		nonce_url=$(jq -r '.newNonce // empty' "$WORK/directory.json" 2>/dev/null || echo "$nonce_url")
+	if command -v jq >/dev/null 2>&1 && [[ -s "$RUN/directory.json" ]]; then
+		nonce_url=$(jq -r '.newNonce // empty' "$RUN/directory.json" 2>/dev/null || echo "$nonce_url")
 	fi
 	code=$(curl_board -o /dev/null -w '%{http_code}' -I "$nonce_url" || true)
 	echo "HEAD new-nonce: HTTP ${code}"
@@ -238,18 +243,18 @@ step2_account() {
 		stop 2 "ACME_CLIENT unset: the account is not configured"
 		return 1
 	fi
-	mkdir -p "$WORK/client"
+	mkdir -p "$RUN/client"
 	{
-		printf 'storage:\n  backend: filesystem\n  options:\n    path: %s/storage\n' "$WORK/client"
-		printf 'xkms:\n  backend: software\n  options:\n    path: %s/keys\n' "$WORK/client"
+		printf 'storage:\n  backend: filesystem\n  options:\n    path: %s/storage\n' "$RUN/client"
+		printf 'xkms:\n  backend: software\n  options:\n    path: %s/keys\n' "$RUN/client"
 		printf 'accounts:\n  e2e:\n    directory: %s\n    email: e2e@example.invalid\n' "$ACME_DIR"
 		printf '    key:\n      algorithm: ECDSA\n      store: software\n      ecc:\n        curve: P-256\n'
 		printf '    trusted_roots:\n      - |\n'
 		while IFS= read -r line; do printf '        %s\n' "$line"; done <"$CA_PEM"
-	} >"$WORK/client/config.yaml"
-	if ! HOME="$WORK/client" "$ACME_CLIENT" -c "$WORK/client/config.yaml" --log-format text \
-		account show e2e >"$WORK/client/show.log" 2>&1; then
-		stop 2 "acme-client account show -> $(tail -n 1 "$WORK/client/show.log")"
+	} >"$RUN/client/config.yaml"
+	if ! HOME="$RUN/client" "$ACME_CLIENT" -c "$RUN/client/config.yaml" --log-format text \
+		account show e2e >"$RUN/client/show.log" 2>&1; then
+		stop 2 "acme-client account show -> $(tail -n 1 "$RUN/client/show.log")"
 		return 1
 	fi
 	echo "account e2e configured with the board CA; newAccount is sent with the first order"
@@ -310,13 +315,13 @@ step3_order() {
 		printf '    sans:\n      dns:\n        - %s\n' "$ACME_IDENTIFIER"
 		printf '    key:\n      algorithm: ECDSA\n      store: software\n      ecc:\n        curve: P-256\n'
 		printf '    challenge: http-01\n    deploy:\n      cert_path: %s\n      key_path: %s\n' \
-			"$WORK/client/e2e.crt" "$WORK/client/e2e.key"
-	} >>"$WORK/client/config.yaml"
+			"$RUN/client/e2e.crt" "$RUN/client/e2e.key"
+	} >>"$RUN/client/config.yaml"
 	echo "== steps 3-5: order ${ACME_IDENTIFIER}, http-01 on ${HTTP01_HOST:-*}:${HTTP01_PORT:-80}, finalize"
-	if ! HOME="$WORK/client" "$ACME_CLIENT" -c "$WORK/client/config.yaml" --log-format text \
-		cert request e2e >"$WORK/client/request.log" 2>&1; then
+	if ! HOME="$RUN/client" "$ACME_CLIENT" -c "$RUN/client/config.yaml" --log-format text \
+		cert request e2e >"$RUN/client/request.log" 2>&1; then
 		local last step s
-		last=$(tail -n 1 "$WORK/client/request.log")
+		last=$(tail -n 1 "$RUN/client/request.log")
 		step=$(order_step "$last")
 		for ((s = 3; s < step; s++)); do ok "$s"; done
 		stop "$step" "acme-client cert request e2e -> ${last}"
@@ -335,7 +340,7 @@ step3_order() {
 # tenant binding) as its first subject OU (docs/SPEC.md: tenant in OU[0]).
 step6_certificate() {
 	echo "== step 6: certificate chain + tenant OU"
-	local crt="$WORK/client/e2e.crt" key="$WORK/client/e2e.key" line ou="" ou_seen=0 san found=0
+	local crt="$RUN/client/e2e.crt" key="$RUN/client/e2e.key" line ou="" ou_seen=0 san found=0
 	if ! openssl x509 -in "$crt" -noout 2>/dev/null; then
 		fail 6 "cert request e2e succeeded without a certificate at ${crt}"
 		return 0
@@ -344,8 +349,8 @@ step6_certificate() {
 		stop 6 "the board CA is not authenticated (BOARD_CA or BOARD_CA_SHA256 unset): the issued certificate is not checked"
 		return 0
 	fi
-	if ! verify_board_ca "$crt" "$crt" "$WORK/acme-verify.log"; then
-		fail 6 "the ACME certificate does not chain to the board CA: $(tail -n 1 "$WORK/acme-verify.log")"
+	if ! verify_board_ca "$crt" "$crt" "$RUN/acme-verify.log"; then
+		fail 6 "the ACME certificate does not chain to the board CA: $(tail -n 1 "$RUN/acme-verify.log")"
 		return 0
 	fi
 	if [[ "$(openssl x509 -in "$crt" -noout -pubkey)" != "$(openssl pkey -in "$key" -pubout 2>/dev/null)" ]]; then
@@ -388,9 +393,9 @@ step6_certificate() {
 # carries the PEM CSR as bytes, so JSON sends it base64-encoded in csr_pem.
 signcsr_body() {
 	openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
-		-keyout "$WORK/csr.key" -subj "/O=go-xkms/OU=system/CN=e2e-enrolment" \
-		-out "$WORK/e2e.csr" 2>/dev/null
-	printf '{"csr_pem":"%s"}' "$(base64 <"$WORK/e2e.csr" | tr -d '\n')" >"$WORK/signcsr.json"
+		-keyout "$RUN/csr.key" -subj "/O=go-xkms/OU=system/CN=e2e-enrolment" \
+		-out "$RUN/e2e.csr" 2>/dev/null
+	printf '{"csr_pem":"%s"}' "$(base64 <"$RUN/e2e.csr" | tr -d '\n')" >"$RUN/signcsr.json"
 }
 
 # Certificate-authority path, first without credentials: SignCSR must be
@@ -402,8 +407,8 @@ step_ca_signcsr() {
 	echo "== CA path: POST /api/v1/ca/sign-csr"
 	local code
 	signcsr_body
-	code=$(curl_board -o "$WORK/signcsr.out" -w '%{http_code}' -H 'Content-Type: application/json' \
-		--data @"$WORK/signcsr.json" "https://${BOARD}/api/v1/ca/sign-csr" || true)
+	code=$(curl_board -o "$RUN/signcsr.out" -w '%{http_code}' -H 'Content-Type: application/json' \
+		--data @"$RUN/signcsr.json" "https://${BOARD}/api/v1/ca/sign-csr" || true)
 	echo "POST /api/v1/ca/sign-csr without credentials: HTTP ${code}"
 	case "$code" in
 	401 | 403)
@@ -414,7 +419,7 @@ step_ca_signcsr() {
 		return 0
 		;;
 	*)
-		stop ca "POST /api/v1/ca/sign-csr without credentials -> HTTP ${code} $(body "$WORK/signcsr.out")"
+		stop ca "POST /api/v1/ca/sign-csr without credentials -> HTTP ${code} $(body "$RUN/signcsr.out")"
 		return 0
 		;;
 	esac
@@ -437,29 +442,29 @@ step_ca_issue() {
 		stop ca "jq not installed: the SignCSR answer cannot be read"
 		return 0
 	fi
-	code=$(curl_board --cert "$ADMIN_CERT" --key "$ADMIN_KEY" -o "$WORK/issued.json" -w '%{http_code}' \
-		-H 'Content-Type: application/json' --data @"$WORK/signcsr.json" \
+	code=$(curl_board --cert "$ADMIN_CERT" --key "$ADMIN_KEY" -o "$RUN/issued.json" -w '%{http_code}' \
+		-H 'Content-Type: application/json' --data @"$RUN/signcsr.json" \
 		"https://${BOARD}/api/v1/ca/sign-csr" || true)
 	echo "POST /api/v1/ca/sign-csr with the admin client certificate: HTTP ${code}"
 	if [[ "$code" != "200" ]]; then
-		stop ca "POST /api/v1/ca/sign-csr with ADMIN_CERT -> HTTP ${code} $(body "$WORK/issued.json")"
+		stop ca "POST /api/v1/ca/sign-csr with ADMIN_CERT -> HTTP ${code} $(body "$RUN/issued.json")"
 		return 0
 	fi
-	jq -r '.certificate_pem // empty' "$WORK/issued.json" | base64 -d >"$WORK/issued.pem" 2>/dev/null || true
-	jq -r '.chain_pem // empty' "$WORK/issued.json" | base64 -d >"$WORK/issued-chain.pem" 2>/dev/null || true
-	if ! openssl x509 -in "$WORK/issued.pem" -noout 2>/dev/null; then
+	jq -r '.certificate_pem // empty' "$RUN/issued.json" | base64 -d >"$RUN/issued.pem" 2>/dev/null || true
+	jq -r '.chain_pem // empty' "$RUN/issued.json" | base64 -d >"$RUN/issued-chain.pem" 2>/dev/null || true
+	if ! openssl x509 -in "$RUN/issued.pem" -noout 2>/dev/null; then
 		fail ca "SignCSR -> HTTP 200 without a certificate in certificate_pem"
 		return 0
 	fi
-	if ! verify_board_ca "$WORK/issued.pem" "$WORK/issued-chain.pem" "$WORK/verify.log"; then
-		fail ca "the issued certificate does not chain to the board CA: $(tail -n 1 "$WORK/verify.log")"
+	if ! verify_board_ca "$RUN/issued.pem" "$RUN/issued-chain.pem" "$RUN/verify.log"; then
+		fail ca "the issued certificate does not chain to the board CA: $(tail -n 1 "$RUN/verify.log")"
 		return 0
 	fi
-	if [[ "$(openssl x509 -in "$WORK/issued.pem" -noout -pubkey)" != "$(openssl pkey -in "$WORK/csr.key" -pubout)" ]]; then
+	if [[ "$(openssl x509 -in "$RUN/issued.pem" -noout -pubkey)" != "$(openssl pkey -in "$RUN/csr.key" -pubout)" ]]; then
 		fail ca "the issued certificate does not certify the CSR's key"
 		return 0
 	fi
-	echo "issued: $(openssl x509 -in "$WORK/issued.pem" -noout -subject -serial | tr '\n' ' ')"
+	echo "issued: $(openssl x509 -in "$RUN/issued.pem" -noout -subject -serial | tr '\n' ' ')"
 	echo "OK step ca: the board issued a certificate for the CSR that chains to the board CA"
 	LAST_OK=ca
 }
@@ -475,6 +480,6 @@ else
 	not_reached_from 2
 fi
 step_ca_signcsr
-echo "== done: last working step: ${LAST_OK}; ${FAILS} failed step(s); work dir ${WORK}"
+echo "== done: last working step: ${LAST_OK}; ${FAILS} failed step(s); work dir ${RUN}"
 if ((FAILS > 0)); then exit 1; fi
 exit 0
