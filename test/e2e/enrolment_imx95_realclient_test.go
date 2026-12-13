@@ -1,11 +1,13 @@
 package e2e
 
 import (
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -16,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-xkms/internal/acmetestutil"
+	testutil "github.com/jeremyhahn/go-xkms/internal/acmetestutil"
 )
 
 // buildACMEClient builds the headless trusted-acme-client the way the
@@ -48,7 +50,19 @@ func buildACMEClient(t *testing.T) string {
 // the http-01 port and the count of successful validation fetches.
 func realClientBoard(t *testing.T) (board, caFile, directory, port string, fetched *atomic.Int32) {
 	t.Helper()
+	return realClientBoardIssuing(t, false)
+}
+
+// realClientBoardIssuing is realClientBoard; with viaIntermediate the board
+// CA is a root and finalize issues from an intermediate under it, returning
+// the leaf and the intermediate as RFC 8555 §7.4.2 lets a server do.
+func realClientBoardIssuing(t *testing.T, viaIntermediate bool) (board, caFile, directory, port string, fetched *atomic.Int32) {
+	t.Helper()
 	boardCA := newTestCA(t, "xkms Root CA (fake imx95)")
+	issuer := boardCA
+	if viaIntermediate {
+		issuer = intermediateCA(t, boardCA, "xkms Issuing CA (fake imx95)")
+	}
 	tlsFor := func(cn string) *tls.Config {
 		key := newKey(t)
 		der := boardCA.issue(t, &x509.Certificate{
@@ -88,13 +102,13 @@ func realClientBoard(t *testing.T) (board, caFile, directory, port string, fetch
 		if err != nil {
 			return nil, err
 		}
-		leaf := boardCA.issue(t, &x509.Certificate{
+		leaf := issuer.issue(t, &x509.Certificate{
 			Subject: pkix.Name{CommonName: csr.Subject.CommonName, OrganizationalUnit: []string{"tenant-a"}},
 			// Like the board CA, the leaf carries the CSR's SANs only.
 			DNSNames:    csr.DNSNames,
 			ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		}, csr.PublicKey)
-		return [][]byte{leaf, boardCA.cert.Raw}, nil
+		return [][]byte{leaf, issuer.cert.Raw}, nil
 	})
 	acme.SetHTTP01Validator(func(identifier, token, keyAuth string) error {
 		// Resolve only the name the client was told to enrol, as DNS would.
@@ -144,5 +158,47 @@ func TestEnrolmentScript_ACMEPathWithRealClientIssuesCertificate(t *testing.T) {
 	}
 	if fetched.Load() == 0 {
 		t.Errorf("the http-01 key authorization was never fetched from the client\n%s", out)
+	}
+}
+
+// intermediateCA issues a CA certificate for a new key from root.
+func intermediateCA(t *testing.T, root *testCA, cn string) *testCA {
+	t.Helper()
+	key := newKey(t)
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(2),
+		Subject:               pkix.Name{CommonName: cn},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, root.cert, &key.PublicKey, root.key)
+	if err != nil {
+		t.Fatalf("create intermediate CA: %v", err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatalf("parse intermediate CA: %v", err)
+	}
+	return &testCA{cert: cert, key: key}
+}
+
+// A board that issues from an intermediate returns the leaf and the
+// intermediate; the client deploys both, and step 6 verifies the leaf
+// against the board's root CA through the deployed intermediate.
+func TestEnrolmentScript_ACMEPathWithRealClientAcceptsIntermediateChain(t *testing.T) {
+	client := buildACMEClient(t)
+	board, caFile, directory, port, _ := realClientBoardIssuing(t, true)
+	out, code := runScript(t, board, "ACME_CLIENT="+client, "ACME_DIR="+directory, "BOARD_CA="+caFile,
+		"ACME_TENANT=tenant-a", "ACME_IDENTIFIER=e2e.example", "HTTP01_HOST=127.0.0.1", "HTTP01_PORT="+port)
+	if code != 0 {
+		t.Fatalf("exit %d, want 0\n%s", code, out)
+	}
+	for _, want := range []string{"tenant OU: tenant-a", "OK step 6"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q\n%s", want, out)
+		}
 	}
 }
