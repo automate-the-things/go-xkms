@@ -2115,8 +2115,9 @@ coverage-xkmsctl:
 # run takes only integration-test-api-ssh from integration-test-api-all: its
 # xkey binary (built with the three codec tags) and its backend set
 # (XKMS_SSH_TEST_BACKENDS) differ from the cli run's. integration-test-api-all
-# stays a target of its own.
-integration-test: clean-test-containers integration-images integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-pkcs11-module-all integration-test-tpm2 integration-test-challenges integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage integration-test-utils integration-test-quantum integration-test-frost integration-test-webauthn integration-test-fido2 integration-test-cli integration-test-api-ssh integration-test-sdk-go integration-test-sshagent integration-test-initceremony
+# stays a target of its own. The two run as integration-test-cli-api-ssh, on
+# one api stack (#2961).
+integration-test: clean-test-containers integration-images integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-pkcs11-module-all integration-test-tpm2 integration-test-challenges integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage integration-test-utils integration-test-quantum integration-test-frost integration-test-webauthn integration-test-fido2 integration-test-cli-api-ssh integration-test-sdk-go integration-test-sshagent integration-test-initceremony
 	@echo "$(GREEN)$(BOLD)✓ All integration tests complete!$(RESET)"
 
 # The suites of one integration-test run start the images integration-images
@@ -2127,17 +2128,18 @@ integration-test: SUITE_BUILD :=
 # CI runs integration-test as these shards, one matrix job each; together they run its suites.
 # The integration-images job builds the images once per run and hands them
 # over; each shard pulls them (integration-images-pull) instead of building
-# them (#2525). The eight shards are balanced by measured suite time, with
-# challenges alone and bootstrap first in its shard (ruling 981).
-INTEGRATION_SHARDS := 1 2 3 4 5 6 7 8
-integration-test-shard-1: clean-test-containers integration-images-pull integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier
-integration-test-shard-2: clean-test-containers integration-images-pull integration-test-challenges
-integration-test-shard-3: clean-test-containers integration-images-pull integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage integration-test-utils
-integration-test-shard-4: clean-test-containers integration-images-pull integration-test-api-ssh
-integration-test-shard-5: clean-test-containers integration-images-pull integration-test-sdk-go
-integration-test-shard-6: clean-test-containers integration-images-pull integration-test-pkcs11-module-all integration-test-tpm2
-integration-test-shard-7: clean-test-containers integration-images-pull integration-test-quantum integration-test-frost integration-test-webauthn integration-test-fido2 integration-test-cli
-integration-test-shard-8: clean-test-containers integration-images-pull integration-test-sshagent integration-test-initceremony
+# them (#2525). The five shards (#2961) are the five groups of ci.yml's
+# integration matrix and nightly.yml's, suite for suite, so a shard name means
+# the same suites everywhere; a group may name the sub-suites of an
+# integration-test suite (integration-test-pkcs11-module-all's), each once.
+# They are balanced by measured suite time, with challenges alone and
+# bootstrap first in its shard (ruling 981).
+INTEGRATION_SHARDS := 1 2 3 4 5
+integration-test-shard-1: clean-test-containers integration-images-pull integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-tpm2 integration-test-pkcs11-module integration-test-pkcs11-cabi integration-test-pkcs11-provider-keygen integration-test-sdk-go integration-test-sshagent
+integration-test-shard-2: clean-test-containers integration-images-pull integration-test-pkcs11-compat-all integration-test-pkcs11-openssl-all integration-test-pkcs11-module-external integration-test-pkcs11-conformance integration-test-initceremony
+integration-test-shard-3: clean-test-containers integration-images-pull integration-test-challenges
+integration-test-shard-4: clean-test-containers integration-images-pull integration-test-frost integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage integration-test-utils integration-test-quantum integration-test-webauthn integration-test-fido2
+integration-test-shard-5: clean-test-containers integration-images-pull integration-test-cli-api-ssh
 integration-test-shard-1: XKMS_SERVER_UP_BUILD :=
 integration-test-shard-1: SUITE_BUILD :=
 integration-test-shard-2: XKMS_SERVER_UP_BUILD :=
@@ -2148,12 +2150,6 @@ integration-test-shard-4: XKMS_SERVER_UP_BUILD :=
 integration-test-shard-4: SUITE_BUILD :=
 integration-test-shard-5: XKMS_SERVER_UP_BUILD :=
 integration-test-shard-5: SUITE_BUILD :=
-integration-test-shard-6: XKMS_SERVER_UP_BUILD :=
-integration-test-shard-6: SUITE_BUILD :=
-integration-test-shard-7: XKMS_SERVER_UP_BUILD :=
-integration-test-shard-7: SUITE_BUILD :=
-integration-test-shard-8: XKMS_SERVER_UP_BUILD :=
-integration-test-shard-8: SUITE_BUILD :=
 .PHONY: $(addprefix integration-test-shard-,$(INTEGRATION_SHARDS))
 $(addprefix integration-test-shard-,$(INTEGRATION_SHARDS)):
 	@echo "$(GREEN)$(BOLD)✓ Integration shard $(@:integration-test-shard-%=%) complete!$(RESET)"
@@ -3379,6 +3375,7 @@ IT_IMAGES.integration-test-api-rest := $(IT_IMAGES_API)
 IT_IMAGES.integration-test-api-grpc := $(IT_IMAGES_API)
 IT_IMAGES.integration-test-api-quic := $(IT_IMAGES_API)
 IT_IMAGES.integration-test-api-ssh := $(IT_IMAGES_API)
+IT_IMAGES.integration-test-cli-api-ssh := $(IT_IMAGES_DEVCONTAINER) $(IT_IMAGES_API)
 IT_IMAGES.integration-test-sdk-go := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-sshagent := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-initceremony := $(IT_IMAGES_DEVCONTAINER)
@@ -5567,7 +5564,33 @@ integration-test-api-ssh:
 	$(if $(SUITE_BUILD),@$(API_COMPOSE) build)
 	@trap '$(API_STACK_TEARDOWN)' EXIT INT TERM ; \
 		$(API_COMPOSE) run --rm integration-tests \
-		sh -c "mkdir -p /app/build/bin && CGO_ENABLED=0 go build -buildvcs=false -tags='$(call go_tags,frost gms_pure_go codec_cbor codec_json codec_msgpack)' -o /app/build/bin/xkmsctl ./cmd/xkmsctl && (cd xkey && go build -tags='$(call go_tags,codec_cbor codec_json codec_msgpack)' -o /app/build/bin/xkey ./cmd/xkey) && XKMS_SSH_TEST_BACKENDS=software,tpm2,pkcs11 XKEY_CLI_BIN=/app/build/bin/xkey go test -v -tags='$(call go_tags,integration frost codec_cbor codec_json codec_msgpack)' ./test/integration/api/... -run 'XkeySSH' -timeout 10m"
+		$(API_SSH_TEST_RUN)
+	@echo "$(GREEN)✓ SSH multi-protocol integration tests complete$(RESET)"
+
+# The command integration-test-api-ssh runs in the api stack's
+# integration-tests service; integration-test-cli-api-ssh runs the same one.
+API_SSH_TEST_RUN = sh -c "mkdir -p /app/build/bin && CGO_ENABLED=0 go build -buildvcs=false -tags='$(call go_tags,frost gms_pure_go codec_cbor codec_json codec_msgpack)' -o /app/build/bin/xkmsctl ./cmd/xkmsctl && (cd xkey && go build -tags='$(call go_tags,codec_cbor codec_json codec_msgpack)' -o /app/build/bin/xkey ./cmd/xkey) && XKMS_SSH_TEST_BACKENDS=software,tpm2,pkcs11 XKEY_CLI_BIN=/app/build/bin/xkey go test -v -tags='$(call go_tags,integration frost codec_cbor codec_json codec_msgpack)' ./test/integration/api/... -run 'XkeySSH' -timeout 10m"
+
+.PHONY: integration-test-cli-api-ssh
+## integration-test-cli-api-ssh: Run integration-test-cli, then integration-test-api-ssh, on one api stack (started once)
+# integration-test-cli and integration-test-api-ssh run in the same compose
+# project (COMPOSE_NS-api), and each tore the stack down and started it again
+# (#2961). This runs cli's command, then api-ssh's, unchanged, against one
+# stack: the second `compose run` finds xkms-server and its dependencies up.
+# The SSH suite names its keys per run (sshRunSuffix), so the cli run's keys
+# on the shared server do not collide with them.
+integration-test-cli-api-ssh:
+	@echo "$(CYAN)$(BOLD)→ Running CLI and SSH multi-protocol integration tests on one api stack...$(RESET)"
+	@echo "$(CYAN)  Stopping devcontainer to free port 8443...$(RESET)"
+	@$(DOCKER_COMPOSE) down >/dev/null 2>&1 || true
+	@test -d $(API_TEST_DIR) || (echo "$(RED)ERROR: API test directory not found: $(API_TEST_DIR)$(RESET)" && exit 1)
+	$(call kill_integration_containers)
+	$(if $(SUITE_BUILD),@$(API_COMPOSE) build)
+	@trap '$(API_STACK_TEARDOWN)' EXIT INT TERM ; \
+		$(API_COMPOSE) run --rm integration-tests && \
+		echo "$(GREEN)✓ CLI integration tests complete$(RESET)" && \
+		$(API_COMPOSE) run --rm integration-tests \
+		$(API_SSH_TEST_RUN)
 	@echo "$(GREEN)✓ SSH multi-protocol integration tests complete$(RESET)"
 
 .PHONY: integration-test-ssh-backends

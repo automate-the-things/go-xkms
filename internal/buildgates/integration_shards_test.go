@@ -39,8 +39,9 @@ func isShardStep(run string) bool {
 	return strings.Contains(run, "make "+strings.Join(shardTestSetup, " ")+" $SUITES ")
 }
 
-// wantShards is the integration matrix, balanced by measured suite time (#2525).
-var wantShards = []string{"1", "2", "3", "4", "5", "6", "7", "8"}
+// wantShards is the integration matrix, balanced by measured suite time
+// (#2525); five groups since #2961.
+var wantShards = []string{"1", "2", "3", "4", "5"}
 
 // integrationSuites returns the integration-test-* prerequisites of target.
 func integrationSuites(mk, target string) ([]string, bool) {
@@ -110,9 +111,36 @@ func integrationShardProblems(mk string, ci []byte) []string {
 	if !ok || len(full) == 0 {
 		return []string{"Makefile: no integration-test rule with integration-test-* suites"}
 	}
+	// #2961: a shard may name an integration-test suite or one of its
+	// sub-suites (integration-test-pkcs11-module-all's), as a ci.yml group
+	// may, so the Makefile shards and the groups are the same lists.
 	inFull := map[string]bool{}
-	for _, s := range full {
+	var addTree func(s string, depth int)
+	addTree = func(s string, depth int) {
 		inFull[s] = true
+		if depth > 8 {
+			return
+		}
+		sub, _ := integrationSuites(mk, s)
+		for _, x := range sub {
+			addTree(x, depth+1)
+		}
+	}
+	for _, s := range full {
+		addTree(s, 0)
+	}
+	// leaves returns the suites s runs that name no integration-test-* suite.
+	var leaves func(s string, depth int) []string
+	leaves = func(s string, depth int) []string {
+		sub, _ := integrationSuites(mk, s)
+		if len(sub) == 0 || depth > 8 {
+			return []string{s}
+		}
+		var out []string
+		for _, x := range sub {
+			out = append(out, leaves(x, depth+1)...)
+		}
+		return out
 	}
 	fullVars := targetSpecificVars(mk, "integration-test")
 
@@ -126,6 +154,8 @@ func integrationShardProblems(mk string, ci []byte) []string {
 		problems = append(problems, "Makefile: no integration-test-shard-<n> target")
 	}
 	owner := map[string]string{}
+	leafOwner := map[string]string{}
+	shardSuites := map[string][]string{}
 	for _, n := range shards {
 		target := "integration-test-shard-" + n
 		prereqs, _ := makePrerequisites(mk, target)
@@ -138,6 +168,7 @@ func integrationShardProblems(mk string, ci []byte) []string {
 			problems = append(problems, fmt.Sprintf("%s: builds integration-images itself; the %s job builds them once per run", target, imagesJob))
 		}
 		suites, _ := integrationSuites(mk, target)
+		shardSuites[n] = suites
 		if len(suites) == 0 {
 			problems = append(problems, fmt.Sprintf("%s: runs no suite", target))
 		}
@@ -150,6 +181,15 @@ func integrationShardProblems(mk string, ci []byte) []string {
 				continue
 			}
 			owner[s] = target
+			// One make runs a shared sub-suite once, so a leaf may repeat
+			// within a shard (pkcs11-compat-all and -openssl-all both name
+			// pkcs11-openssl), never across two.
+			for _, l := range leaves(s, 0) {
+				if prev, dup := leafOwner[l]; dup && prev != target {
+					problems = append(problems, fmt.Sprintf("%s: in both %s and %s", l, prev, target))
+				}
+				leafOwner[l] = target
+			}
 		}
 		if slices.Contains(suites, "integration-test-challenges") && len(suites) != 1 {
 			problems = append(problems, fmt.Sprintf("%s: integration-test-challenges must be alone in its shard, it has %q", target, suites))
@@ -158,8 +198,24 @@ func integrationShardProblems(mk string, ci []byte) []string {
 			problems = append(problems, fmt.Sprintf("%s: target-specific variables %q, integration-test has %q", target, got, fullVars))
 		}
 	}
+	var inShard func(s string, depth int) bool
+	inShard = func(s string, depth int) bool {
+		if _, ok := owner[s]; ok {
+			return true
+		}
+		sub, _ := integrationSuites(mk, s)
+		if len(sub) == 0 || depth > 8 {
+			return false
+		}
+		for _, x := range sub {
+			if !inShard(x, depth+1) {
+				return false
+			}
+		}
+		return true
+	}
 	for _, s := range full {
-		if _, ok := owner[s]; !ok && len(shards) > 0 {
+		if !inShard(s, 0) && len(shards) > 0 {
 			problems = append(problems, fmt.Sprintf("%s: in integration-test but in no shard", s))
 		}
 	}
@@ -198,6 +254,26 @@ func integrationShardProblems(mk string, ci []byte) []string {
 	}
 	if len(groups) == 0 {
 		problems = append(problems, "ci.yml: integration matrix has no include groups")
+	}
+	// #2961: each ci.yml group is the Makefile shard of its number, suite
+	// for suite and in order, so integration-test-shard-<n> reproduces it.
+	for _, g := range job.Strategy.Matrix.Include {
+		n := fmt.Sprint(g.Shard)
+		want, ok := shardSuites[n]
+		if !ok {
+			if len(shards) > 0 {
+				problems = append(problems, fmt.Sprintf("ci.yml: integration group %s has no Makefile integration-test-shard-%s", n, n))
+			}
+			continue
+		}
+		if got := strings.Fields(g.Suites); !slices.Equal(got, want) {
+			problems = append(problems, fmt.Sprintf("ci.yml: integration group %s runs %q, Makefile integration-test-shard-%s runs %q", n, got, n, want))
+		}
+	}
+	for _, n := range shards {
+		if !slices.Contains(groups, n) {
+			problems = append(problems, fmt.Sprintf("ci.yml: no integration group %s for Makefile integration-test-shard-%s", n, n))
+		}
 	}
 	var covered func(s string, depth int) bool
 	covered = func(s string, depth int) bool {
@@ -391,9 +467,10 @@ func TestIntegrationShardProblems_CanFail(t *testing.T) {
 	if p := integrationShardProblems(good, []byte(ci)); len(p) != 0 {
 		t.Fatalf("good layout: %q", p)
 	}
-	// A suite split over groups is covered when each of its suites is.
+	// A suite split over groups is covered when each of its suites is; the
+	// Makefile shards name the same sub-suites as the groups (#2961).
 	split := splitB + full +
-		shard("1", "integration-test-a integration-test-b") + shard("2", "integration-test-challenges")
+		shard("1", "integration-test-a integration-test-b1") + shard("2", "integration-test-challenges") + shard("3", "integration-test-b2")
 	splitCI := strings.Replace(ci, "suites: integration-test-a integration-test-b\n", "suites: integration-test-a integration-test-b1\n          - shard: 3\n            suites: integration-test-b2\n", 1)
 	if p := integrationShardProblems(split, []byte(splitCI)); len(p) != 0 {
 		t.Fatalf("split layout: %q", p)
@@ -421,6 +498,10 @@ func TestIntegrationShardProblems_CanFail(t *testing.T) {
 		"full suite in ci":           {good, strings.Replace(ci, "make clean-test-containers integration-images-pull $SUITES ", "make integration-test ", 1), "runs the full make integration-test"},
 		"step not on the group":      {good, strings.Replace(ci, "${{ matrix.suites }}", "integration-test-a", 1), "no make clean-test-containers integration-images-pull $SUITES step"},
 		"shared project":             {good, strings.Replace(ci, "p-${{ matrix.shard }}", "p", 1), "IT_PROJECT"},
+		"group differs from shard":   {good, strings.Replace(ci, "suites: integration-test-a integration-test-b\n", "suites: integration-test-b integration-test-a\n", 1), "Makefile integration-test-shard-1 runs"},
+		"group with no shard":        {good, strings.Replace(ci, "          - shard: 2\n", "          - shard: 3\n", 1), "has no Makefile integration-test-shard-3"},
+		"sub-suite in two shards":    {splitB + full + shard("1", "integration-test-a integration-test-b") + shard("2", "integration-test-challenges") + shard("3", "integration-test-b1"), ci, "integration-test-b1: in both"},
+		"sub-suite of no suite":      {splitB + full + shard("1", "integration-test-a integration-test-b integration-test-b3") + shard("2", "integration-test-challenges"), ci, "does not run"},
 		"shard lacks vars":           {full + "integration-test-shard-1: clean-test-containers integration-images-pull integration-test-a integration-test-b\n" + shard("2", "integration-test-challenges"), ci, "target-specific"},
 		"shard builds images": {full + strings.Replace(shard("1", "integration-test-a integration-test-b"), "integration-images-pull", "integration-images", 1) +
 			shard("2", "integration-test-challenges"), ci, "builds integration-images itself"},
