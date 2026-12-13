@@ -20,6 +20,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -34,7 +35,9 @@ import (
 
 	adminv1 "github.com/jeremyhahn/go-xkms/api/proto/admin/v1"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/admin"
+	"github.com/jeremyhahn/go-xkms/pkg/apimodule"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	"github.com/jeremyhahn/go-xkms/pkg/mcptool"
 )
 
 // unprivilegedRole names a role that is not a canonical go-qrdb role and so
@@ -190,35 +193,51 @@ func TestAdminRPCPermissions_MatchesServiceDescriptorExactly(t *testing.T) {
 	}
 }
 
-// TestAdminRPCPermissions_GateNamesTheSDKConstant proves the ACME admin
-// gRPC interceptor and MCP dispatcher authorize with go-qrdb's own
-// qrdbsdk.Permission* constant, not with the string the proto option
-// spells: every AdminService method has an entry in adminRPCVocabulary, its
-// descriptor option must equal that entry, and a method whose option no
-// longer matches (for example after go-qrdb renames the constant) is left
-// out of adminRPCPermissions, so the interceptor denies it rather than
-// gating on the stale name.
-func TestAdminRPCPermissions_GateNamesTheSDKConstant(t *testing.T) {
+// TestAdminRPCPermissions_DescriptorGatesEveryListener proves the standalone
+// ACME admin gRPC interceptor and MCP dispatcher authorize each AdminService
+// method with exactly the permission the unified xkmsd listener does: the
+// qrdb.v1.permission option of api/proto/admin.proto, which qrdb's chain
+// reads for the unified gRPC service and apimodule.AdminModule reports for
+// the unified MCP tools. A method gated differently on one listener than on
+// the other would let a grant reach it on one and not the other.
+func TestAdminRPCPermissions_DescriptorGatesEveryListener(t *testing.T) {
 	declared := descriptorPermissions(adminv1.File_api_proto_admin_proto)
-	require.Len(t, adminRPCVocabulary, len(declared), "adminRPCVocabulary must name every AdminService method")
-	for full, option := range declared {
-		want, ok := adminRPCVocabulary[full]
-		if assert.True(t, ok, "AdminService method %s has no adminRPCVocabulary entry", full) {
-			assert.Equal(t, want, option, "api/proto/admin.proto option of %s differs from go-qrdb's constant", full)
-		}
-		assert.Equal(t, want, adminRPCPermissions[full], "the gate of %s must be the go-qrdb constant", full)
+	require.Len(t, declared, len(adminv1.AdminService_ServiceDesc.Methods))
+	assert.Equal(t, declared, adminRPCPermissions, "the standalone gate must be the descriptor option, as on the unified listener")
+
+	unified, err := apimodule.NewAdminModule(
+		func() http.Handler { return nil },
+		[]apimodule.AdminRoute{{Method: http.MethodGet, Path: "/api/v1/status", Permission: qrdbsdk.PermissionAdminStatus}},
+		apimodule.WithAdminGRPCService(func() adminv1.AdminServiceServer { return nil }))
+	require.NoError(t, err)
+	unifiedMCP := unified.MCPToolPermissions()
+	require.Len(t, unifiedMCP, len(declared))
+	for _, md := range adminv1.AdminService_ServiceDesc.Methods {
+		full := "/" + adminv1.AdminService_ServiceDesc.ServiceName + "/" + md.MethodName
+		tool := mcptool.ToolName("admin." + strings.ToLower(md.MethodName[:1]) + md.MethodName[1:])
+		assert.Equal(t, adminRPCPermissions[full], unifiedMCP[tool], "%s is gated differently on the unified MCP surface", md.MethodName)
 	}
+}
+
+// TestAdminRPCVocabulary_OptionsNameTheSDKConstant validates
+// api/proto/admin.proto against go-qrdb's vocabulary: the qrdb.v1.permission
+// option of every AdminService method must equal the qrdbsdk.Permission*
+// constant adminRPCVocabulary names for it, so the descriptor that gates
+// every listener carries go-qrdb's names. A renamed option is reported.
+func TestAdminRPCVocabulary_OptionsNameTheSDKConstant(t *testing.T) {
+	declared := descriptorPermissions(adminv1.File_api_proto_admin_proto)
+	assert.Empty(t, adminVocabularyMismatches(declared, adminRPCVocabulary))
 
 	renamed := map[string]qrdbsdk.Permission{}
 	for full, perm := range adminRPCVocabulary {
 		renamed[full] = perm
 	}
 	renamed[adminv1.AdminService_CreateEAB_FullMethodName] = "acme_eab:issue"
-	got := vocabularyPermissions(declared, renamed)
-	_, kept := got[adminv1.AdminService_CreateEAB_FullMethodName]
-	assert.False(t, kept, "a descriptor option that differs from the go-qrdb constant must not gate the method")
-	assert.Len(t, got, len(declared)-1)
-	assert.Equal(t, qrdbsdk.PermissionACMEEABDelete, got[adminv1.AdminService_DeleteEAB_FullMethodName])
+	delete(renamed, adminv1.AdminService_GetStats_FullMethodName)
+	assert.Equal(t, []string{
+		adminv1.AdminService_CreateEAB_FullMethodName,
+		adminv1.AdminService_GetStats_FullMethodName,
+	}, adminVocabularyMismatches(declared, renamed))
 }
 
 // TestDescriptorPermissions_SkipsMethodsWithoutTheOption verifies a method
