@@ -979,13 +979,23 @@ func testJWTAuthConfig(t *testing.T) config.AuthConfig {
 // Admin role as a login-minted administrator session does.
 func mintTestSessionJWT(t *testing.T) string {
 	t.Helper()
+	return mintTestSessionJWTWithRoles(t, "e2e-operator", qrdbsdk.SystemRoleID(qrdbsdk.SystemTenantID, qrdbsdk.RoleNameAdmin))
+}
+
+// mintTestSessionJWTWithRoles mints a session JWT for subject carrying
+// exactly roles, signed by the key testJWTAuthConfig verifies against.
+func mintTestSessionJWTWithRoles(t *testing.T, subject string, roles ...string) string {
+	t.Helper()
 	key, err := testJWTSigningKey()
 	require.NoError(t, err)
 
+	if roles == nil {
+		roles = []string{}
+	}
 	now := time.Now()
 	token := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
-		"sub":   "e2e-operator",
-		"roles": []string{qrdbsdk.SystemRoleID(qrdbsdk.SystemTenantID, qrdbsdk.RoleNameAdmin)},
+		"sub":   subject,
+		"roles": roles,
 		"iss":   "test-issuer",
 		"aud":   []string{"test-audience"},
 		"iat":   now.Unix(),
