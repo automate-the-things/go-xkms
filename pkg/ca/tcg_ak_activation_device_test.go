@@ -220,3 +220,32 @@ func TestAKChallenge_NeverUsesTheCATPM(t *testing.T) {
 		t.Fatalf("ActivateAKCertificate() error = %v", err)
 	}
 }
+
+
+// TestAKActivation_RedeemedOnAnotherReplica proves a challenge one CA
+// replica creates is redeemed on another replica that shares the CA's
+// replicated store -- or on the same CA after a restart -- and is consumed
+// there for every replica.
+func TestAKActivation_RedeemedOnAnotherReplica(t *testing.T) {
+	nodeA := setupTestCA(t)
+	device := newSoftwareEKDevice(t)
+	device.trust(t, nodeA)
+	nodeB := newClusterPeer(t, nodeA)
+	nodeB.initialized.Store(true)
+	ctx := context.Background()
+
+	ch, err := nodeA.ChallengeAKCertificate(ctx, akRequest(testTenant), device.area, device.ekCert.Raw)
+	if err != nil {
+		t.Fatalf("ChallengeAKCertificate() on A error = %v", err)
+	}
+	secret, err := device.activate(t, ch)
+	if err != nil {
+		t.Fatalf("device activation error = %v", err)
+	}
+	if _, err := nodeB.ActivateAKCertificate(ctx, ch.ID, testTenant, secret); err != nil {
+		t.Fatalf("ActivateAKCertificate() on B error = %v", err)
+	}
+	if _, err := nodeA.ActivateAKCertificate(ctx, ch.ID, testTenant, secret); !errors.Is(err, ErrTCGAKChallengeUnknown) {
+		t.Fatalf("replay on A: error = %v, want ErrTCGAKChallengeUnknown", err)
+	}
+}
