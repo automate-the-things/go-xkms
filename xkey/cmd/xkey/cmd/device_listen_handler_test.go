@@ -98,7 +98,7 @@ func TestAllowPhoneSyncExport_ProjectsTheTwoPlanes(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := allowPhoneSyncExport(tt.sessionAllowed, tt.policy)
+			got := allowPhoneSyncExport(tt.sessionAllowed, tt.policy, nil)
 			assert.Equal(t, tt.want, got, tt.why)
 		})
 	}

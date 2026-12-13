@@ -129,7 +129,11 @@ func loadPairingAttestationTrust() (_ *xkms.AndroidDeviceTrust, err error) {
 	if err != nil {
 		return nil, err
 	}
-	apps := attestation.ResolveApplicationPolicy(devices.applicationPolicy(), enterprise)
+	backend, err := backendDeviceSharePolicy(GetConfig())
+	if err != nil {
+		return nil, err
+	}
+	apps := backend.CapApplicationPolicy(attestation.ResolveApplicationPolicy(devices.applicationPolicy(), enterprise))
 
 	store, err := openTrustStore()
 	if err != nil {
@@ -200,10 +204,14 @@ func resolvePairingPolicy(cmd *cobra.Command, unified *xkeyconfig.Config, logger
 // is sealed and no SO PIN was supplied. What is not this command's is how they
 // combine -- the GUI pairs phones too, and a resolution that lived here alone
 // was the #95 defect one level up (#115).
-func allowUnattestablePairing(devices *DevicesConfig, policy *xkeyconfig.VerifiedPolicy) bool {
+//
+// backend is the go-xkms backend's device-share policy
+// (backendDeviceSharePolicy): the host answer holds only when it allows it
+// too, the stricter of the two (#2628); nil is no backend policy.
+func allowUnattestablePairing(devices *DevicesConfig, policy *xkeyconfig.VerifiedPolicy, backend *xkeyconfig.DeviceSharePolicy) bool {
 	userAllows := devices != nil && devices.AttestationPolicy != nil &&
 		devices.AttestationPolicy.AllowUnattestableDevices
-	return attestation.AllowUnattestablePairing(userAllows, policy)
+	return backend.CapUnattestablePairing(attestation.AllowUnattestablePairing(userAllows, policy))
 }
 
 // allowPhoneSyncExport decides whether THIS "xkey device listen"/"relay"
@@ -227,9 +235,28 @@ func allowUnattestablePairing(devices *DevicesConfig, policy *xkeyconfig.Verifie
 // operator's own --allow-sync flag governs, matching the CLI contract
 // go-xkms#1306 asks for: "refuse unless an explicit --allow-sync style flag
 // was given for that session."
-func allowPhoneSyncExport(sessionAllowed bool, policy *xkeyconfig.VerifiedPolicy) bool {
+//
+// backend caps the answer as in allowUnattestablePairing: an export the
+// go-xkms backend's device-share policy refuses is refused (#2628).
+func allowPhoneSyncExport(sessionAllowed bool, policy *xkeyconfig.VerifiedPolicy, backend *xkeyconfig.DeviceSharePolicy) bool {
+	host := sessionAllowed
 	if policy != nil && policy.State == xkeyconfig.PolicySealedVerified && policy.Policy.LockPhoneSyncPolicy {
-		return policy.Policy.PhoneSyncAllowSecretExport
+		host = policy.Policy.PhoneSyncAllowSecretExport
 	}
-	return sessionAllowed
+	return backend.CapSecretExport(host)
+}
+
+// backendDeviceSharePolicy returns the go-xkms backend's device-share policy
+// for this host, which pairing and phone sync apply on top of the host's own
+// answer (allowUnattestablePairing, allowPhoneSyncExport,
+// loadPairingAttestationTrust). nil is no backend policy, and the host's
+// answer stands; an error refuses the operation it was asked for.
+//
+// No backend source is wired yet: the remote-mode source, which fetches the
+// backend's signed statement and keeps it in the offline cache
+// (xkeyconfig.LoadDeviceSharePolicyCache), waits on the backend's
+// device-share policy (row device-share-policy, #2617). Until then every host
+// has no backend policy.
+func backendDeviceSharePolicy(_ *xkeyconfig.Config) (*xkeyconfig.DeviceSharePolicy, error) {
+	return nil, nil
 }
