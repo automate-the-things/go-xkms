@@ -304,6 +304,10 @@ func appraisalCitations(t *testing.T) []string {
 // range, as in `verifier.go:767`, `:742` or `errors.go:117-125`.
 var lineCitation = regexp.MustCompile("`[^`\\s]*:[0-9][^`]*`")
 
+// bareGoCitation matches a Go file-and-line reference written without
+// backticks, such as (verifier.go:12).
+var bareGoCitation = regexp.MustCompile(`[\w./-]*\.go:[0-9]+`)
+
 // citationProblems returns one problem for each citation in want that the
 // folded section does not carry, and one for each line citation the section
 // carries that no citation in want accounts for, so a second, stale
@@ -319,6 +323,9 @@ func citationProblems(section string, want []string) []string {
 		rest = strings.Replace(rest, w, "", 1)
 	}
 	for _, c := range lineCitation.FindAllString(rest, -1) {
+		problems = append(problems, "carries the unchecked citation "+c)
+	}
+	for _, c := range bareGoCitation.FindAllString(lineCitation.ReplaceAllString(rest, ""), -1) {
 		problems = append(problems, "carries the unchecked citation "+c)
 	}
 	return problems
