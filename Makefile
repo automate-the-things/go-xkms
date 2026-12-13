@@ -4546,8 +4546,9 @@ lint-gates: fmt-check check-insecure-tls check-public-literals check-test-helper
 GO_LINT_PKGS ?= $(GO_TEST_PKGS)
 lint_pkgs = $(strip $(GO_LINT_PKGS))
 
-# LINT_PART splits lint's six golangci-lint passes in two, which CI runs as
-# parallel jobs (the six in series took 15 to 21 min): 1 is actionlint and the
+# LINT_PART splits lint's five golangci-lint passes in two, which CI runs as
+# parallel jobs (in series, the six passes there were then took 15 to 21 min,
+# xkey's included): 1 is actionlint and the
 # root module under its own and its backend tags, 2 is sdk/go,
 # web/desktop and the root module under its raft tags. Empty, the default,
 # runs all of them; the two parts together run each pass once.
