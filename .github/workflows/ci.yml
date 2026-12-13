@@ -451,7 +451,7 @@
 # same-repository PRs to the bigdisk pools, is gone: every job is hosted unless
 # the hosted pool is full. go-xkms deviations for v1.48, one per line:
 #   - static-analysis, build, nested-module-build, nested-module-test,
-#     build-raft, race and tpm2-simulator (CUSTOMIZE) run natively on a pool
+#     build-raft and race (CUSTOMIZE) run natively on a pool
 #     runner, which has no Docker for them, so they read `runner` (bigdisk),
 #     not runner_docker, and need preflight beside ci-images;
 #   - ci-images publishes images to the registry and stays on ubuntu-latest on
@@ -486,7 +486,7 @@
 #   - so the v1.29.4/v1.29.5 Athens probe is a "Route the image build through Athens" step that exports GO_BUILD_PROXY to the job's environment ahead of ci-registry.sh, whose make docker-build-* reads it, in place of the template's ${bp:+"$bp"} argument;
 #   - the integration and soak jobs run no make docker-build (they take IT_IMAGE by name), so they have no Athens step;
 #   - ci-images takes the schedule guard as the Devcontainer jobs (lint, image-build, coverage) do; the CUSTOMIZE jobs that need ci-images skip with it on a busy schedule run;
-#   - CUSTOMIZE jobs static-analysis, build, nested-module-build, nested-module-test, xkey-coverage, build-raft, race and tpm2-simulator, each in CI Gate's needs and results;
+#   - CUSTOMIZE jobs static-analysis, build, nested-module-build, nested-module-test, xkey-coverage, build-raft and race, each in CI Gate's needs and results (#2961: tpm2-simulator is gone, coverage's lanes part runs its suite);
 #   - the template's image job is three jobs (#2261, rulings 833-835): lint (timeout 90, hosted), image-build (90, hosted) and coverage (150, runner_docker, needs image-build); the integration (180) and soak (210) jobs keep longer bounds;
 #   - scripts/in-toolchain-image.sh v4 already held the /var/tmp scratch volume (#1733) and keeps its CUSTOMIZE blocks; it takes v5's bridge GOPROXY (no `direct` entry, v1.34.1).
 #   - v1.30 fix 1 is ci-images (above): no publish-images job, no scripts/ci-image-cache.sh, and (until #2261) no separate lint job. The lint job keeps Lint and the releasability test (and deps-check until the v1.42 hermetic gate moved it to scans.yml), so it runs on a docs-only PR and CI Gate checks it as `pr`; image-build and coverage skip on a docs-only PR and are `code`; gosec is in lint on the PR tier (`make gosec`, v1.30 fix 5).
@@ -732,8 +732,8 @@
 # template v1.35.3 (go-xkms DS-10362) ready_for_review is a trigger again: the
 # draft run it follows has already failed at the gate, so it cancels nothing.
 # >>> CUSTOMIZE (go-xkms)
-# go-xkms: build, nested-module-build, nested-module-test, build-raft, race and
-# tpm2-simulator need no skipped job, so each carries the draft guard itself,
+# go-xkms: build, nested-module-build, nested-module-test, build-raft and race
+# need no skipped job, so each carries the draft guard itself,
 # as integration does; static-analysis needs `changes` and skips with it.
 # <<< CUSTOMIZE
 # v1.25 (Company Agent m857, 2026-10-20): main has one concurrency group per
@@ -1039,7 +1039,7 @@
 # >>> CUSTOMIZE (go-xkms)
 # go-xkms runs the v1.24 tiers. The pr tier (changes, image, arch-gates,
 # static-analysis, build, nested-module-build) runs on every event. The full
-# tier (integration, nested-module-test, build-raft, race, tpm2-simulator)
+# tier (integration, nested-module-test, build-raft, race)
 # runs on push to main, nightly, on workflow_dispatch and on a PR labelled
 # ci:full; its jobs carry CI_FULL_TIER's expression as `if:`. Soak is
 # nightly: the schedule and workflow_dispatch only (m751 (e)). Every job runs
@@ -2130,7 +2130,6 @@ jobs:
             nested-module-build=Nested Module Build (
             build-raft=Build & Test (raft tag matrix
             race=Race Detector (
-            tpm2-simulator=TPM2 Simulator Tests
             enclaveprovider-swtpm=Enclave Provider TPM Tests (swtpm)
             hsm-device=HSM device node (
         run: |
@@ -5264,117 +5263,16 @@ jobs:
         if: always() && runner.environment == 'github-hosted'
         run: scripts/ci-registry.sh release "${TOOLCHAIN_HOLD:-}" # CUSTOMIZE (go-xkms, ruling 169)
 
-  # tpm2-simulator: pkg/tpm2 against the in-process TPM simulator
-  # (go-tpm-tools, cgo against libcrypto); pkg/tpm2/vtpm supervises swtpm.
-  # Routing (v1.48, ruling 1024; replaces m2475): ubuntu-latest, or the
-  # bigdisk pool [self-hosted, linux, x64, bigdisk] when the preflight's
-  # `runner` reports the hosted pool full. The pool has no Docker, so the
-  # toolchain-image steps are hosted-only and the pool runs the same commands
-  # natively (needs the runner image's package set); hence `runner`, not
-  # `runner_docker`.
-  tpm2-simulator:
-    name: TPM2 Simulator Tests
-    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'bigdisk' }}   # v1.48
-    # v1.26: never on a draft PR, ci:full or not.
-    # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
-    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && !contains(needs.preflight.outputs.mq_skip, ',tpm2-simulator,') }}
-    needs: [preflight, ci-images]   # CUSTOMIZE (go-xkms, ruling 169); v1.48: preflight's runner output for runs-on
-    permissions:          # CUSTOMIZE (go-xkms, ruling 169): pull main's toolchain image
-      contents: read
-      packages: read
-    timeout-minutes: 25   # #1587: ~2x 10.5m, slowest green (forge API, last 60 CI runs, 2026-10-17)
-    env:
-      GOFLAGS: -mod=readonly   # ruling 869: modules are never rewritten on the pool
-      CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
-      CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || 'pr' }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Mask the forge credentials
-        run: |
-          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
-            val=${!v:-}
-            [ -n "$val" ] || continue
-            echo "::add-mask::$val"
-            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
-          done
-
-      # Ruling 887: the LAN addresses this runner's environment names, masked
-      # before any step that builds can print one.
-      # go-xkms deviation from v1.53 (on purpose): no repository variable in
-      # this step's env, since Actions prints a step's env unredacted before
-      # the step runs; an internal registry is a secret, never a variable.
-      - name: Mask the LAN addresses
-        run: scripts/ci-mask-lan.sh
-
-      - name: Reap stale CI stacks
-        if: runner.environment == 'github-hosted'
-        run: scripts/reap-stale-ci-stacks.sh "$CI_STACK_PREFIX"
-
-      # v1.29.4, v1.29.5: Athens first, as in the Devcontainer jobs.
-      - name: Route the image build through Athens
-        if: runner.environment == 'github-hosted'
-        run: |
-          if [ -n "${DEVCACHE_GOPROXY:-}" ] && curl -s -o /dev/null --max-time 5 "$DEVCACHE_GOPROXY/"; then
-            echo "GO_BUILD_PROXY=$DEVCACHE_GOPROXY|https://proxy.golang.org" >> "$GITHUB_ENV"
-          fi
-
-      # CUSTOMIZE (go-xkms, ruling 169): the toolchain image from ci-images
-      # (as in the Devcontainer jobs).
-      - name: Take the toolchain image
-        if: runner.environment == 'github-hosted'
-        timeout-minutes: 30
-        env:
-          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
-          TOOLCHAIN_REF: ${{ needs.ci-images.outputs.toolchain_ref }}
-          CI_REGISTRY_USER: ${{ github.actor }}
-          CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        # Codex on #2302: ci-images' masks do not reach this job, so mask the
-        # registry, host:port and bare host before the first pull.
-        run: |
-          reg=${CI_IMAGE_REGISTRY%/}
-          if [ -n "$reg" ]; then
-            host=${reg%%/*}
-            echo "::add-mask::$reg"
-            echo "::add-mask::$host"
-            echo "::add-mask::${host%%:*}"
-          fi
-          scripts/ci-registry.sh use toolchain "$TOOLCHAIN_REF" >> "$GITHUB_ENV"
-
-      - name: pkg/tpm2 on the simulator (toolchain image)
-        if: runner.environment == 'github-hosted'
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" make test-tpm2-simulator
-
-      # The bigdisk pool (m2475): the same commands natively, as in lint-gates.
-      # Go from setup-go at GO_VERSION; the runner image carries the toolchain
-      # image's packages; GOTOOLCHAIN=local and XKMS_NATIVE_BUILD=1 as the image
-      # sets them; modules from the pool's GOPROXY, the LAN proxy first (ruling
-      # 862: a step's own public GOPROXY sent them over the WAN).
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        if: ${{ runner.environment == 'self-hosted' }}
-        with:
-          cache: ${{ runner.environment != 'self-hosted' }}
-          go-version: ${{ env.GO_VERSION }}
-
-      - name: pkg/tpm2 on the simulator (native)
-        if: ${{ runner.environment == 'self-hosted' }}
-        env:
-          GOTOOLCHAIN: local
-          XKMS_NATIVE_BUILD: '1'
-        run: |
-          scripts/ci-go-integrity.sh
-          make test-tpm2-simulator
-
-      - name: Tear down
-        if: always() && runner.environment == 'github-hosted'
-        run: scripts/ci-registry.sh release "${TOOLCHAIN_HOLD:-}" # CUSTOMIZE (go-xkms, ruling 169)
+  # CUSTOMIZE (go-xkms #2961): the TPM2 Simulator Tests job is gone. Its one
+  # command, go test -tags "codec_cbor codec_json codec_msgpack tpm_simulator"
+  # ./pkg/tpm2/... (make test-tpm2-simulator), runs with coverage in the
+  # coverage job's lanes part (make coverage-lanes: coverage-tpm2-simulator),
+  # same packages and tags, on both tiers, and CI Gate needs coverage.
 
   # CUSTOMIZE (go-xkms, #2775): the pkg/enclaveprovider/tpm conformance tests
-  # against swtpm (`make test-enclaveprovider-swtpm`), on the same runner and
-  # image as TPM2 Simulator Tests, on the same tier: CI Gate checks it as
-  # `full`, as it does TPM2 Simulator Tests.
+  # against swtpm (`make test-enclaveprovider-swtpm`), on the runner and image
+  # the TPM2 Simulator Tests job took (#2961 removed that job), on the full
+  # tier: CI Gate checks it as `full`.
   enclaveprovider-swtpm:
     name: Enclave Provider TPM Tests (swtpm)
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'bigdisk' }}   # v1.48
@@ -5402,7 +5300,7 @@ jobs:
             case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
           done
 
-      # Ruling 887, as in TPM2 Simulator Tests.
+      # Ruling 887, as in the other pool jobs.
       - name: Mask the LAN addresses
         run: scripts/ci-mask-lan.sh
 
@@ -5417,7 +5315,7 @@ jobs:
             echo "GO_BUILD_PROXY=$DEVCACHE_GOPROXY|https://proxy.golang.org" >> "$GITHUB_ENV"
           fi
 
-      # The toolchain image from ci-images carries swtpm, as for TPM2 Simulator Tests.
+      # The toolchain image from ci-images carries swtpm.
       - name: Take the toolchain image
         if: runner.environment == 'github-hosted'
         timeout-minutes: 30
@@ -5440,7 +5338,7 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" make test-enclaveprovider-swtpm
 
-      # The bigdisk pool (m2475): the same command natively, as in TPM2 Simulator Tests.
+      # The bigdisk pool (m2475): the same command natively, as in the other pool jobs.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: ${{ runner.environment == 'self-hosted' }}
         with:
@@ -5582,7 +5480,7 @@ jobs:
     timeout-minutes: 5        # v1.30
     # CUSTOMIZE: the repo's job list. Add every CUSTOMIZE job here AND as a
     # check line below; remove none of the template's jobs.
-    needs: [preflight, lint, image-build, coverage, coverage-total, lint-gates, integration, soak, static-analysis, build, nested-module-build, nested-module-test, xkey-coverage, build-raft, race, tpm2-simulator, enclaveprovider-swtpm, hsm-device, ci-images, gitleaks, integration-images] # CUSTOMIZE (go-xkms, ruling 169): ci-images; v1.80 gitleaks; #2525: integration-images; #2775: enclaveprovider-swtpm
+    needs: [preflight, lint, image-build, coverage, coverage-total, lint-gates, integration, soak, static-analysis, build, nested-module-build, nested-module-test, xkey-coverage, build-raft, race, enclaveprovider-swtpm, hsm-device, ci-images, gitleaks, integration-images] # CUSTOMIZE (go-xkms, ruling 169): ci-images; v1.80 gitleaks; #2525: integration-images; #2775: enclaveprovider-swtpm
     steps:
       # v1.70 (the Codex review of go-xkms #2518): a held pull request run (a
       # draft, a conflict with the base, or a hold label; only a pull_request
@@ -5717,7 +5615,6 @@ jobs:
           check xkey-coverage "${{ needs.xkey-coverage.result }}" full
           check build-raft         "${{ needs.build-raft.result }}" full
           check race               "${{ needs.race.result }}" full
-          check tpm2-simulator     "${{ needs.tpm2-simulator.result }}" full
           check enclaveprovider-swtpm "${{ needs.enclaveprovider-swtpm.result }}" full   # #2775
           check hsm-device         "${{ needs.hsm-device.result }}" full
           check ci-images          "${{ needs.ci-images.result }}" pr
@@ -5734,7 +5631,7 @@ jobs:
   # dispatch run. CUSTOMIZE: needs lists every job above.
   failure-issue:
     name: Failure issue (schedule, v1.81)
-    needs: [preflight, ci-images, lint, image-build, coverage, coverage-total, lint-gates, integration, soak, static-analysis, build, nested-module-build, nested-module-test, xkey-coverage, build-raft, race, tpm2-simulator, hsm-device, gitleaks, ci-gate]
+    needs: [preflight, ci-images, lint, image-build, coverage, coverage-total, lint-gates, integration, soak, static-analysis, build, nested-module-build, nested-module-test, xkey-coverage, build-raft, race, hsm-device, gitleaks, ci-gate]
     if: ${{ always() && github.server_url == 'https://github.com' && github.event_name == 'schedule' }}
     permissions:
       issues: write
