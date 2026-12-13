@@ -21,6 +21,18 @@ import (
 // defaultKeyUseAuditLog is the daemon's auth.audit path on the volume shared with the test runner.
 const defaultKeyUseAuditLog = "/var/run/xkms/key-use-audit.ndjson"
 
+// The suite's every transport authenticates with the init ceremony's admin
+// credential (KEYSTORE_TLS_CERT, issued by `xkmsd init --admin-factor mtls`),
+// which go-qrdb binds to the user "administrator" in the system tenant
+// (cmd/xkmsd/init_ceremony.go). Each test key is freshly generated, so every
+// use selects its first version.
+const (
+	keyUseAuditCaller           = "administrator"
+	keyUseAuditTenant           = "system"
+	keyUseAuditGeneratedVersion = "1"
+	keyUseAuditSettle           = 500 * time.Millisecond
+)
+
 func keyUseAuditLogPath() string {
 	if p := os.Getenv("KEYSTORE_AUDIT_LOG"); p != "" {
 		return p
@@ -28,14 +40,22 @@ func keyUseAuditLogPath() string {
 	return defaultKeyUseAuditLog
 }
 
-// readKeyUseEvent polls the daemon's audit file for the key_use event of keyID and op.
+// readKeyUseEvent polls the daemon's audit file for the one key_use event of
+// keyID and op, failing on none and on more than one.
 func readKeyUseEvent(t *testing.T, keyID string, op keypolicy.Operation) qrdbsdk.NodeAuditEvent {
 	t.Helper()
 	path := keyUseAuditLogPath()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		if ev, ok := findKeyUseEvent(t, path, keyID, op); ok {
-			return ev
+		if evs := findKeyUseEvents(t, path, keyID, op); len(evs) > 0 {
+			// The use is one request: let a duplicate write land, then
+			// require exactly one event for this unique key and operation.
+			time.Sleep(keyUseAuditSettle)
+			evs = findKeyUseEvents(t, path, keyID, op)
+			if len(evs) != 1 {
+				t.Fatalf("%d %s events for key %q operation %q in %s, want exactly 1", len(evs), xkms.KeyUseAuditAction, keyID, op, path)
+			}
+			return evs[0]
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("no %s event for key %q operation %q in %s", xkms.KeyUseAuditAction, keyID, op, path)
@@ -44,16 +64,18 @@ func readKeyUseEvent(t *testing.T, keyID string, op keypolicy.Operation) qrdbsdk
 	}
 }
 
-func findKeyUseEvent(t *testing.T, path, keyID string, op keypolicy.Operation) (qrdbsdk.NodeAuditEvent, bool) {
+// findKeyUseEvents returns every key_use event in path for keyID and op.
+func findKeyUseEvents(t *testing.T, path, keyID string, op keypolicy.Operation) []qrdbsdk.NodeAuditEvent {
 	t.Helper()
 	f, err := os.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return qrdbsdk.NodeAuditEvent{}, false
+			return nil
 		}
 		t.Fatalf("open audit log %s: %v", path, err)
 	}
 	defer f.Close()
+	var found []qrdbsdk.NodeAuditEvent
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	for sc.Scan() {
@@ -65,13 +87,13 @@ func findKeyUseEvent(t *testing.T, path, keyID string, op keypolicy.Operation) (
 			continue
 		}
 		if attrString(ev, "key_id") == keyID && attrString(ev, "operation") == string(op) {
-			return ev, true
+			found = append(found, ev)
 		}
 	}
 	if err := sc.Err(); err != nil {
 		t.Fatalf("read audit log %s: %v", path, err)
 	}
-	return qrdbsdk.NodeAuditEvent{}, false
+	return found
 }
 
 func attrString(ev qrdbsdk.NodeAuditEvent, key string) string {
@@ -85,14 +107,14 @@ func attrString(ev qrdbsdk.NodeAuditEvent, key string) string {
 
 func assertKeyUseEvent(t *testing.T, ev qrdbsdk.NodeAuditEvent, keyID string, op keypolicy.Operation, outcome, reason string) {
 	t.Helper()
-	if ev.Actor == "" || ev.Actor == xkms.KeyUseUnauthenticatedSubject {
-		t.Errorf("principal = %q, want the authenticated caller", ev.Actor)
+	if ev.Actor != keyUseAuditCaller {
+		t.Errorf("principal = %q, want the authenticated caller %q", ev.Actor, keyUseAuditCaller)
 	}
-	if ev.TenantID == "" {
-		t.Errorf("tenant_id is empty")
+	if ev.TenantID != keyUseAuditTenant {
+		t.Errorf("tenant_id = %q, want the caller's tenant %q", ev.TenantID, keyUseAuditTenant)
 	}
-	if got := attrString(ev, "tenant"); got != ev.TenantID {
-		t.Errorf("tenant attribute = %q, want %q", got, ev.TenantID)
+	if got := attrString(ev, "tenant"); got != keyUseAuditTenant {
+		t.Errorf("tenant attribute = %q, want %q", got, keyUseAuditTenant)
 	}
 	if ev.Resource != "keys" {
 		t.Errorf("resource = %q, want keys", ev.Resource)
@@ -100,8 +122,8 @@ func assertKeyUseEvent(t *testing.T, ev qrdbsdk.NodeAuditEvent, keyID string, op
 	if got := attrString(ev, "key_id"); got != keyID {
 		t.Errorf("key_id = %q, want %q", got, keyID)
 	}
-	if attrString(ev, "version") == "" {
-		t.Errorf("version attribute is empty")
+	if got := attrString(ev, "version"); got != keyUseAuditGeneratedVersion {
+		t.Errorf("version = %q, want the generated key's version %q", got, keyUseAuditGeneratedVersion)
 	}
 	if got := attrString(ev, "operation"); got != string(op) {
 		t.Errorf("operation = %q, want %q", got, op)
