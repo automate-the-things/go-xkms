@@ -119,7 +119,8 @@
   }
 
   function rowClick(row: Record<string, unknown>): void {
-    const k = keys.find((x) => x.key_id === row.key_id);
+    // A key id is unique only within its backend: the row names both.
+    const k = keys.find((x) => x.key_id === row.key_id && x.backend === row.backend);
     if (k) {
       detailTab = undefined;
       detailOp = undefined;
@@ -145,9 +146,22 @@
     const h = routerStore.hash;
     if (h === openedFor) return;
     openedFor = h;
-    const k = keys.find((x) => x.key_id === want);
+    const wantBackend = p.backend;
+    const matches = keys.filter((x) => x.key_id === want && (wantBackend === undefined || x.backend === wantBackend));
+    const k = matches[0];
     if (k === undefined) {
-      showToast("error", `Key "${want}" was not found.`);
+      showToast(
+        "error",
+        wantBackend === undefined ? `Key "${want}" was not found.` : `Key "${want}" was not found on backend "${wantBackend}".`,
+      );
+      return;
+    }
+    if (matches.length > 1) {
+      // Opening either one could run an operation on the wrong key.
+      showToast(
+        "error",
+        `Key "${want}" exists on backends ${matches.map((x) => `"${x.backend}"`).join(", ")}: open it from the list.`,
+      );
       return;
     }
     detailTab = p.tab !== undefined && isKeyTab(p.tab) ? p.tab : undefined;

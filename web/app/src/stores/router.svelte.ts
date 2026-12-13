@@ -106,6 +106,7 @@ export function parseHash(hash: string): Route {
   if (kd !== null) {
     const params: Record<string, string> = { key: kd.key, tab: kd.tab };
     if (kd.op !== undefined) params.op = kd.op;
+    if (kd.backend !== undefined) params.backend = kd.backend;
     if (kd.redirect !== undefined) return { name: "keys", params, hash: `#${kd.redirect}`, redirect: kd.redirect };
     return { name: "keys", params, hash };
   }
