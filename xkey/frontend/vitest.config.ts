@@ -24,6 +24,9 @@ export default defineConfig({
     // shadows jsdom's (#2167). Workers run without it.
     execArgv: webstorageOff,
     setupFiles: ['./vitest.setup.ts'],
+    // Inject the components' scoped styles into jsdom so a test can assert
+    // the computed style a rule yields (Input's focused-error ring).
+    css: { include: [/\.svelte$/, /\.svelte\?svelte&type=style/] },
     include: ['src/**/*.test.ts'],
     coverage: {
       provider: 'v8',
