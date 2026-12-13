@@ -35,7 +35,7 @@ func (f *fakeRepositorySigners) RepositorySigner(_ context.Context, repository s
 
 func TestNewRepositorySigner_DefaultsToTheRepositoryKey(t *testing.T) {
 	f := newSignerFixture(t, registryConfig{})
-	release := newECDSAKey(t)
+	release := kms(newECDSAKey(t))
 	source := &fakeRepositorySigners{signers: map[string]crypto.Signer{"acme/app": release}}
 
 	signer, err := NewRepositorySigner(t.Context(), source, "acme/app", &SignerConfig{
@@ -44,14 +44,14 @@ func TestNewRepositorySigner_DefaultsToTheRepositoryKey(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"acme/app"}, source.asked)
-	assert.Same(t, release, signer.signer, "the repository's resolved key signs")
+	assert.Equal(t, release, signer.signer, "the repository's resolved key signs")
 }
 
 // A repository signer signs and pushes only images of its own repository.
 func TestNewRepositorySigner_RefusesAnotherRepository(t *testing.T) {
 	f := newSignerFixture(t, registryConfig{referrers: true})
 	other, _ := f.registry.seedImage(t, "acme/other", "v1")
-	release := newECDSAKey(t)
+	release := kms(newECDSAKey(t))
 	source := &fakeRepositorySigners{signers: map[string]crypto.Signer{"acme/app": release}}
 
 	signer, err := NewRepositorySigner(t.Context(), source, "acme/app", &SignerConfig{
@@ -66,14 +66,14 @@ func TestNewRepositorySigner_RefusesAnotherRepository(t *testing.T) {
 
 func TestNewRepositorySigner_CallerSignerWins(t *testing.T) {
 	f := newSignerFixture(t, registryConfig{})
-	own := newECDSAKey(t)
-	source := &fakeRepositorySigners{signers: map[string]crypto.Signer{"acme/app": newECDSAKey(t)}}
+	own := kms(newECDSAKey(t))
+	source := &fakeRepositorySigners{signers: map[string]crypto.Signer{"acme/app": kms(newECDSAKey(t))}}
 	cfg := &SignerConfig{Signer: own, Certificate: f.pki.codeSigning(t, own.Public()), Registry: f.client}
 
 	signer, err := NewRepositorySigner(t.Context(), source, "acme/app", cfg)
 	require.NoError(t, err)
 	assert.Empty(t, source.asked, "a signer the caller set is never replaced")
-	assert.Same(t, own, signer.signer)
+	assert.Equal(t, own, signer.signer)
 }
 
 func TestNewRepositorySigner_Refusals(t *testing.T) {
@@ -97,10 +97,18 @@ func TestNewRepositorySigner_Refusals(t *testing.T) {
 	_, err = NewRepositorySigner(t.Context(), &fakeRepositorySigners{}, "acme/app", cfg)
 	require.ErrorIs(t, err, ErrSignerRequired, "a source that names no signer")
 
-	other := &fakeRepositorySigners{signers: map[string]crypto.Signer{"acme/app": newECDSAKey(t)}}
+	other := &fakeRepositorySigners{signers: map[string]crypto.Signer{"acme/app": kms(newECDSAKey(t))}}
 	_, err = NewRepositorySigner(t.Context(), other, "acme/app", cfg)
 	require.ErrorIs(t, err, ErrKeyMismatch, "the certificate must certify the resolved key")
 	assert.Nil(t, cfg.Signer, "the caller's config is not modified")
+
+	software := &fakeRepositorySigners{signers: map[string]crypto.Signer{"acme/app": key}}
+	_, err = NewRepositorySigner(t.Context(), software, "acme/app", cfg)
+	require.ErrorIs(t, err, ErrSoftwareKey, "a repository key resolved to a software key is refused")
+
+	own := &SignerConfig{Signer: key, Certificate: cfg.Certificate, Registry: f.client}
+	_, err = NewRepositorySigner(t.Context(), &fakeRepositorySigners{}, "acme/app", own)
+	require.ErrorIs(t, err, ErrSoftwareKey, "a caller's software key is refused")
 }
 
 // strictCurveSigner mirrors Azure Key Vault, which signs a P-384 key only
@@ -167,7 +175,7 @@ func TestNewSigner_SignsImagesWithAP224Key(t *testing.T) {
 	require.NoError(t, err)
 
 	signer, err := NewSigner(&SignerConfig{
-		Signer:      key,
+		Signer:      kms(key),
 		Certificate: f.pki.codeSigning(t, key.Public()),
 		Chain:       []*x509.Certificate{f.pki.certificate},
 		Registry:    f.client,
