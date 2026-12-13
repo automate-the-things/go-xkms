@@ -25,6 +25,11 @@
   let nonce = $state("");
   let tag = $state("");
   let aad = $state("");
+  // How the source was sealed: a CBC ciphertext opens only with its mode and
+  // IV, and a GCM one sealed with a short tag only with its tag size.
+  let mode = $state("");
+  let iv = $state("");
+  let tagSize = $state<number | undefined>(undefined);
   // Echoed unchanged from the seal: "random" for FIPS-only AES-GCM output.
   let gcmNonceMode = $state("");
   let keyVersion = $state("");
@@ -56,7 +61,10 @@
     if (!isB64(ciphertext)) return "Ciphertext is not valid base64.";
     if (nonce !== "" && !isB64(nonce)) return "Nonce is not valid base64.";
     if (tag !== "" && !isB64(tag)) return "Tag is not valid base64.";
+    if (iv !== "" && !isB64(iv)) return "IV is not valid base64.";
     if (aad !== "" && !isB64(aad)) return "Additional authenticated data is not valid base64.";
+    if (tagSize !== undefined && tagSize !== null && (!Number.isInteger(Number(tagSize)) || Number(tagSize) < 1))
+      return "Tag size is not a positive integer.";
     if (keyVersion.trim() !== "" && !/^[1-9][0-9]*$/.test(keyVersion.trim())) return "Key version is not a positive integer.";
     return null;
   }
@@ -77,6 +85,9 @@
           ciphertext: ciphertext.trim(),
           ...(nonce !== "" ? { nonce: nonce.trim() } : {}),
           ...(tag !== "" ? { tag: tag.trim() } : {}),
+          ...(mode !== "" ? { mode } : {}),
+          ...(iv.trim() !== "" ? { iv: iv.trim() } : {}),
+          ...(tagSize !== undefined && tagSize !== null ? { tag_size: Number(tagSize) } : {}),
           ...(sentAad !== "" ? { additional_data: sentAad } : {}),
           ...(gcmNonceMode.trim() !== "" ? { gcm_nonce_mode: gcmNonceMode.trim() } : {}),
           ...(keyVersion.trim() !== "" ? { key_version: Number(keyVersion.trim()) } : {}),
@@ -109,6 +120,25 @@
     <label class="form-control">
       <span class="label-text">Tag (base64)</span>
       <input class="input input-bordered input-sm font-mono text-xs" bind:value={tag} />
+    </label>
+  </div>
+  <label class="form-control">
+    <span class="label-text">IV (base64, AES-CBC only)</span>
+    <input class="input input-bordered input-sm font-mono text-xs" bind:value={iv} />
+  </label>
+  <div class="grid grid-cols-2 gap-3">
+    <label class="form-control">
+      <span class="label-text">Mode</span>
+      <select class="select select-bordered select-sm" bind:value={mode}>
+        <option value="">Backend default</option>
+        <option value="gcm">gcm</option>
+        <option value="cbc">cbc</option>
+        <option value="ctr">ctr</option>
+      </select>
+    </label>
+    <label class="form-control">
+      <span class="label-text">Tag size (bits)</span>
+      <input type="number" class="input input-bordered input-sm" placeholder="default" bind:value={tagSize} />
     </label>
   </div>
   <label class="form-control">
