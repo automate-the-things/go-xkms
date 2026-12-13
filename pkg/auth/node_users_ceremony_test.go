@@ -416,6 +416,32 @@ func TestCeremonyUsers_ActivateWithCertBinding(t *testing.T) {
 	assert.Empty(t, authorized.calls)
 }
 
+// nodeWithoutActivation is a node user service that serves the ceremony
+// reads but lacks both activation verbs.
+type nodeWithoutActivation struct {
+	CeremonyUserService
+}
+
+// TestCeremonyUsers_ActivationFailsClosedOnANodeThatCannotActivate proves
+// both activation verbs refuse with ErrNodeCannotActivate when the node
+// user service lacks them, and never fall back to the authorized client.
+func TestCeremonyUsers_ActivationFailsClosedOnANodeThatCannotActivate(t *testing.T) {
+	ctx := context.Background()
+	_, node, authorized := newCeremonyFixture()
+	users := NewCeremonyUsers(ceremonyTenant, func() CeremonyUserService {
+		return nodeWithoutActivation{CeremonyUserService: node}
+	}, authorized)
+
+	_, err := users.ActivatePending(ctx, 2)
+	assert.ErrorIs(t, err, ErrNodeCannotActivate)
+	_, err = users.ActivateWithCertBinding(ctx, 2, "tp-invite", 0)
+	assert.ErrorIs(t, err, ErrNodeCannotActivate)
+
+	assert.Empty(t, node.activations)
+	assert.Empty(t, authorized.calls, "activation never falls back to the authorized client")
+	assert.Equal(t, qrdbsdk.LifecyclePending, node.users[2].Lifecycle)
+}
+
 // TestCeremonyUsers_OtherVerbsKeepTheAuthorizedClient verifies every verb
 // outside the ceremonies is served by the authorized client.
 func TestCeremonyUsers_OtherVerbsKeepTheAuthorizedClient(t *testing.T) {
@@ -432,17 +458,13 @@ func TestCeremonyUsers_OtherVerbsKeepTheAuthorizedClient(t *testing.T) {
 	_, err = users.ListUsers(ctx, &qrdbtransport.ListUsersRequest{})
 	require.NoError(t, err)
 	require.NoError(t, users.EnableUser(ctx, 1))
-	_, err = users.ActivatePending(ctx, 2)
-	require.NoError(t, err)
-	_, err = users.ActivateWithCertBinding(ctx, 2, "tp", 0)
-	require.NoError(t, err)
 	require.NoError(t, users.DisableUser(ctx, 1))
 	require.NoError(t, users.SuspendUser(ctx, 1))
 	require.NoError(t, users.UnsuspendUser(ctx, 1))
 
 	assert.Equal(t, []string{
 		"CreateUser", "GetUserByCertThumbprint", "RemoveCertBinding", "DeleteUser", "ListUsers",
-		"EnableUser", "ActivatePending", "ActivateWithCertBinding", "DisableUser", "SuspendUser", "UnsuspendUser",
+		"EnableUser", "DisableUser", "SuspendUser", "UnsuspendUser",
 	}, authorized.calls)
 	assert.Empty(t, node.tenants, "no verb outside the ceremonies reaches the node")
 }
