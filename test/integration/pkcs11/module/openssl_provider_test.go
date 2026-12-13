@@ -41,14 +41,19 @@
 package module
 
 import (
+	"bufio"
+	"bytes"
 	"crypto/ed25519"
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -822,36 +827,72 @@ func TestOpenSSL_TLSHandshake_ServerKeyInModule(t *testing.T) {
 	_, err = x509.ParseCertificate(block.Bytes)
 	require.NoError(t, err, "the issued certificate must parse as X.509")
 
-	// Start s_server with the module-resident key.
-	const addr = "127.0.0.1:44330"
+	// Start s_server with the module-resident key on a port no other test
+	// holds: a fixed port already bound elsewhere made s_server exit at once,
+	// and the client then failed against whatever owned the port.
+	port := strconv.Itoa(freeTCPPort(t))
+	addr := net.JoinHostPort("127.0.0.1", port)
 	server := exec.Command(opensslBinary(), "s_server",
 		"-key", keyURI, "-cert", certFile,
-		"-accept", "44330", "-naccept", "1", "-www",
+		"-accept", port, "-naccept", "1", "-www",
 	)
 	server.Env = append(os.Environ(), "OPENSSL_CONF="+cfgPath)
+	stdout, err := server.StdoutPipe()
+	require.NoError(t, err)
+	var serverErr bytes.Buffer
+	server.Stderr = &serverErr
 	require.NoError(t, server.Start(), "starting s_server failed")
-	defer func() {
-		_ = server.Process.Kill()
-		_ = server.Wait()
-	}()
-
-	// Retry the handshake itself rather than probing the port first: with
-	// -naccept 1 the server serves exactly one connection, and a probe would
-	// consume it, leaving the real client with a refused connection.
-	var out []byte
-	deadline := time.Now().Add(15 * time.Second)
-	for time.Now().Before(deadline) {
-		client := exec.Command(opensslBinary(), "s_client",
-			"-connect", addr, "-servername", "xkms-pkcs11-tls-test", "-brief",
-		)
-		client.Stdin = strings.NewReader("")
-		out, err = client.CombinedOutput()
-		if err == nil {
-			break
+	listening := make(chan struct{})
+	go func() {
+		// Drain stdout so s_server never blocks on a full pipe, and say
+		// when it reports that it listens.
+		scanner := bufio.NewScanner(stdout)
+		said := false
+		for scanner.Scan() {
+			if !said && strings.TrimSpace(scanner.Text()) == "ACCEPT" {
+				said = true
+				close(listening)
+			}
 		}
-		time.Sleep(500 * time.Millisecond)
+	}()
+	waited := make(chan error, 1)
+	go func() { waited <- server.Wait() }()
+	// stopServer ends s_server and returns what it wrote to stderr; the
+	// buffer is read only after Wait, once nothing writes to it.
+	var stopOnce sync.Once
+	var waitErr error
+	stopServer := func() string {
+		stopOnce.Do(func() {
+			_ = server.Process.Kill()
+			waitErr = <-waited
+		})
+		return serverErr.String()
 	}
-	require.NoErrorf(t, err, "the TLS handshake failed: %s", string(out))
+	defer stopServer()
+
+	// s_server prints ACCEPT once its socket listens, after it has loaded
+	// the key through the provider. The client connects only then: with
+	// -naccept 1 the server serves exactly one connection, so an attempt
+	// made earlier could take that connection and fail, and no later
+	// attempt would find a server.
+	select {
+	case <-listening:
+	case err := <-waited:
+		waited <- err
+		t.Fatalf("s_server exited before it listened (%v): %s", err, stopServer())
+	case <-time.After(60 * time.Second):
+		t.Fatalf("s_server did not report ACCEPT within 60s: %s", stopServer())
+	}
+
+	client := exec.Command(opensslBinary(), "s_client",
+		"-connect", addr, "-servername", "xkms-pkcs11-tls-test", "-brief",
+	)
+	client.Stdin = strings.NewReader("")
+	out, err := client.CombinedOutput()
+	if err != nil {
+		serverLog := stopServer()
+		t.Fatalf("the TLS handshake failed: %v: %s; s_server (%v): %s", err, out, waitErr, serverLog)
+	}
 
 	// s_client -brief prints the negotiated protocol and cipher on success.
 	assert.Contains(t, string(out), "Protocol version",
