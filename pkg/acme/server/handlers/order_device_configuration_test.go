@@ -444,7 +444,6 @@ func TestOrderDeviceConfiguration_ReplayedNonceIsBadNonce(t *testing.T) {
 	assert.NotEmpty(t, replayed.Header().Get("Replay-Nonce"), "a badNonce carries the nonce to retry with")
 }
 
-
 // tcgCSR is the activated TPM's finalize request.
 func (e *enrollFinalizeSetup) tcgCSR(t *testing.T) []byte {
 	t.Helper()

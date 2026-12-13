@@ -203,7 +203,6 @@ func (s *RestService) orderDeviceConfiguration(
 	return cfg, match, err
 }
 
-
 // deviceConfigurationProblem maps an orderDeviceConfiguration error to the
 // problem document the client receives.
 func (s *RestService) deviceConfigurationProblem(order *entities.ACMEOrder, err error) *entities.Error {
