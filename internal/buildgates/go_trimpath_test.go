@@ -1,6 +1,7 @@
 package buildgates
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -198,25 +199,44 @@ func TestDevcontainerHelpersForwardGOFLAGS(t *testing.T) {
 func TestDevcontainerGOFLAGSKeepsTheCdChain(t *testing.T) {
 	dir := t.TempDir()
 	mk := filepath.Join(dir, "probe.mk")
-	probe := "devcontainer-goflags-probe:\n\t@bash -c \"cd $(PROBE_DIR) && $(devcontainer_goflags) echo ran \\$$GOFLAGS\"\n"
+	// env -i: the command sees only the devcontainer's own GOFLAGS and the
+	// forwarded XKMS_CALLER_GOFLAGS, as in a compose exec, never the
+	// GOFLAGS the Makefile exports on the host side.
+	probe := "devcontainer-goflags-probe:\n\t@env -i PATH=\"$$PATH\" $(PROBE_ENV) bash -c \"cd $(PROBE_DIR) && $(devcontainer_goflags) echo ran \\$$GOFLAGS\"\n"
 	if err := os.WriteFile(mk, []byte(probe), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	run := func(cdTo string) (string, error) {
+	const caller = "XKMS_CALLER_GOFLAGS='-trimpath -tags=probecaller'"
+	run := func(cdTo, env string) (string, error) {
 		cmd := exec.Command("make", "-s", "--no-print-directory", "-f", "Makefile", "-f", mk,
-			"devcontainer-goflags-probe", "PROBE_DIR="+cdTo) // #nosec G204 -- a fixed probe target and test paths
+			"devcontainer-goflags-probe", "PROBE_DIR="+cdTo, "PROBE_ENV="+env) // #nosec G204 -- a fixed probe target and test paths
 		cmd.Dir = repoRoot
-		cmd.Env = append(os.Environ(), "GOFLAGS=-mod=readonly", "XKMS_CALLER_GOFLAGS=-trimpath")
-		out, err := cmd.CombinedOutput()
-		return string(out), err
+		var stderr strings.Builder
+		cmd.Stderr = &stderr // Makefile parse-time noise stays out of the compared value
+		out, err := cmd.Output()
+		if err != nil {
+			err = fmt.Errorf("%w: %s", err, stderr.String())
+		}
+		return strings.TrimSpace(string(out)), err
 	}
-	out, err := run(filepath.Join(dir, "missing-repo"))
+	out, err := run(filepath.Join(dir, "missing-repo"), "GOFLAGS=-mod=readonly "+caller)
 	if err == nil || strings.Contains(out, "ran") {
 		t.Errorf("a failed cd still ran the command (err %v): %q", err, out)
 	}
-	out, err = run(dir)
-	if err != nil || !strings.Contains(out, "ran -mod=readonly -trimpath") {
-		t.Errorf("the command did not run with the caller's GOFLAGS appended (err %v): %q", err, out)
+	for _, tc := range []struct{ env, want string }{
+		{"GOFLAGS=-mod=readonly " + caller, "ran -mod=readonly -trimpath -tags=probecaller"},
+		{caller, "ran -trimpath -tags=probecaller"},
+	} {
+		out, err := run(dir, tc.env)
+		if err != nil || out != tc.want {
+			t.Errorf("env %s: got %q (err %v), want the devcontainer's GOFLAGS with the caller's appended: %q", tc.env, out, err, tc.want)
+			continue
+		}
+		for _, flag := range strings.Fields(tc.want)[1:] {
+			if n := strings.Count(" "+out+" ", " "+flag+" "); n != 1 {
+				t.Errorf("env %s: flag %s appears %d times in %q, want once", tc.env, flag, n, out)
+			}
+		}
 	}
 }
 
