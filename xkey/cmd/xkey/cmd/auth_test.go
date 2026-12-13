@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"errors"
 	"log/slog"
 	"os"
@@ -195,6 +196,10 @@ func TestAuthLoginCmd_Flags(t *testing.T) {
 	flag := authLoginCmd.Flags().Lookup("server")
 	assert.NotNil(t, flag, "login command should have --server flag")
 	assert.Equal(t, "", flag.DefValue)
+
+	tenant := authLoginCmd.Flags().Lookup("tenant")
+	require.NotNil(t, tenant, "login command should have --tenant flag")
+	assert.Equal(t, "", tenant.DefValue, "the default login tenant is the server's system tenant")
 }
 
 func TestAuthLoginCmd_PIVFlags(t *testing.T) {
@@ -1246,6 +1251,7 @@ func newAuthLoginCmd(t *testing.T, out *bytes.Buffer) *cobra.Command {
 	cmd.Flags().String("server", "", "")
 	cmd.Flags().String("email", "alice@example.com", "")
 	cmd.Flags().String("tls-ca", "", "")
+	cmd.Flags().String("tenant", "", "")
 	addPINFlags(cmd)
 	cmd.SetOut(out)
 	cmd.SetContext(t.Context())
@@ -1583,6 +1589,69 @@ func TestRunAuthLogin_ObtainsAndStoresToken(t *testing.T) {
 
 	assert.Contains(t, out.String(), "Token stored")
 	assert.True(t, ceremony.closed)
+}
+
+// tenantLoginJWT returns an HS256-shaped test JWT (iss xkms.example.com,
+// sub alice) whose signature is the word "signature". It is encoded at test
+// time, so the source holds no token literal.
+func tenantLoginJWT() string {
+	seg := func(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }
+	return seg(`{"alg":"HS256","typ":"JWT"}`) + "." +
+		seg(`{"iss":"xkms.example.com","sub":"alice","exp":4871512000}`) + "." +
+		seg("signature")
+}
+
+// runTenantLogin runs a WebAuthn login with the given --tenant value
+// (empty: flag unset) and returns the fake client with the recorded requests.
+func runTenantLogin(t *testing.T, tenant string) *fakeAuthClient {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+
+	const serverURL = "https://xkms.example.com:8443"
+	registerLoginServer(t, serverURL)
+
+	client := &fakeAuthClient{
+		beginAuthenticationResp: &transport.BeginAuthenticationResponse{
+			SessionID:   "login-session",
+			OptionsJSON: `{"publicKey":{"challenge":"Y2hhbGxlbmdl","rpId":"xkms.example.com"}}`,
+		},
+		finishAuthenticationResp: &transport.FinishAuthenticationResponse{
+			Success:  true,
+			Token:    tenantLoginJWT(),
+			Username: "alice",
+		},
+	}
+	ceremony := &fakeCeremony{assertJSON: []byte(`{"id":"cred-123"}`)}
+	installAuthDoubles(t, client, ceremony, nil)
+
+	var out bytes.Buffer
+	cmd := newAuthLoginCmd(t, &out)
+	require.NoError(t, setFlagForTest(t, cmd.Flags(), "server", serverURL))
+	require.NoError(t, setFlagForTest(t, cmd.Flags(), "email", "alice@example.com"))
+	if tenant != "" {
+		require.NoError(t, setFlagForTest(t, cmd.Flags(), "tenant", tenant))
+	}
+
+	require.NoError(t, runAuthLogin(cmd, nil))
+	require.NotNil(t, client.beginAuthenticationReq)
+	require.NotNil(t, client.finishAuthenticationReq)
+	return client
+}
+
+func TestRunAuthLogin_TenantNamesLoginTenantOnBeginAndFinish(t *testing.T) {
+	client := runTenantLogin(t, "tenant-b")
+
+	assert.Equal(t, "tenant-b", client.beginAuthenticationReq.TenantID,
+		"--tenant must name the login tenant on BeginAuthentication")
+	assert.Equal(t, "tenant-b", client.finishAuthenticationReq.TenantID,
+		"--tenant must name the login tenant on FinishAuthentication")
+}
+
+func TestRunAuthLogin_NoTenantLeavesServerDefault(t *testing.T) {
+	client := runTenantLogin(t, "")
+
+	assert.Empty(t, client.beginAuthenticationReq.TenantID, "without --tenant the server picks the tenant")
+	assert.Empty(t, client.finishAuthenticationReq.TenantID, "without --tenant the server picks the tenant")
 }
 
 // TestRunAuthLogin_ServerRejectsAssertion verifies a rejected assertion is a

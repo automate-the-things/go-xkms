@@ -121,6 +121,14 @@ func NewMemorySessionStoreWithTTL(ttl time.Duration, opts ...MemorySessionStoreO
 // *SessionLimitError when the store holds its maximum number of live
 // sessions.
 func (s *MemorySessionStore) Save(ctx context.Context, data *webauthn.SessionData) (string, error) {
+	return s.saveScoped("", data)
+}
+
+// saveScoped stores data under scope+ID, where ID is a fresh random session
+// ID, and returns the ID. Get, Take and Delete with scope+ID find it; the
+// bare ID does not. Scoped entries share the store's limit, expiry and
+// cleanup.
+func (s *MemorySessionStore) saveScoped(scope string, data *webauthn.SessionData) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -138,7 +146,7 @@ func (s *MemorySessionStore) Save(ctx context.Context, data *webauthn.SessionDat
 	}
 	sessionID := hex.EncodeToString(idBytes)
 
-	s.sessions[sessionID] = &sessionEntry{
+	s.sessions[scope+sessionID] = &sessionEntry{
 		data:      data,
 		createdAt: s.clock(),
 	}

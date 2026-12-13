@@ -27,11 +27,13 @@ import (
 	"crypto/elliptic"
 	"crypto/x509"
 	"encoding/base64"
+	"fmt"
 	"log/slog"
 	"reflect"
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/auth/token"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
@@ -104,6 +106,19 @@ type TokenIssuerParams struct {
 
 	// Retry customizes transient-failure retry. Nil tries once.
 	Retry RetryFunc
+
+	// SystemTenant is the tenant whose refresh subjects resolve through
+	// QRDBClient.Users() under CallContext. Empty selects
+	// DefaultWebAuthnTenant.
+	SystemTenant string
+
+	// TenantUsers returns the tenant-confined user client (auth.CeremonyUsers)
+	// a refresh of another tenant's token re-resolves its subject through
+	// (go-xkms#2319); nil, or a nil result, keeps the system resolver.
+	TenantUsers func(tenantID string) qrdbtransport.UserClient
+	// TenantExists admits a refresh of another tenant's token: a tenant
+	// it reports absent (deleted) ends that tenant's sessions.
+	TenantExists func(ctx context.Context, tenantID string) (bool, error)
 }
 
 // TokenIssuerBackendError reports a signing-key backend failure (key
@@ -205,6 +220,14 @@ func BuildTokenIssuer(ctx context.Context, p TokenIssuerParams) (*token.Issuer, 
 		}
 		refreshStore = bindRefreshStore(qs, p.CallContext)
 		userResolver = bindUserResolver(auth.NewQRDBUserResolver(p.QRDBClient.Users()), p.CallContext)
+		if p.TenantUsers != nil || p.TenantExists != nil {
+			systemTenant := p.SystemTenant
+			if systemTenant == "" {
+				systemTenant = DefaultWebAuthnTenant
+			}
+			userResolver = auth.NewTenantUserResolver(systemTenant, userResolver, p.TenantUsers).
+				WithTenantAdmission(p.TenantExists)
+		}
 	} else {
 		refreshStore = token.NewMemoryRefreshStore()
 	}
@@ -385,6 +408,10 @@ type WebAuthnServiceParams struct {
 	// Defaults to DefaultWebAuthnTenant.
 	TenantID string
 
+	// Users is the user client the relying party reads and updates its
+	// accounts through. Nil selects QRDBClient.Users().
+	Users qrdbtransport.UserClient
+
 	// CallContext binds the relying party's qrdb user calls; nil uses the request context.
 	CallContext webauthn.CallContext
 
@@ -447,8 +474,12 @@ func BuildWebAuthnService(p WebAuthnServiceParams) (*webauthn.Service, error) {
 		tenantID = DefaultWebAuthnTenant
 	}
 
+	users := p.Users
+	if users == nil {
+		users = p.QRDBClient.Users()
+	}
 	userStore, credStore, err := webauthn.NewQRDBUserStoreAdapter(webauthn.QRDBUserStoreOptions{
-		Users:       p.QRDBClient.Users(),
+		Users:       users,
 		DAOFactory:  p.DAOFactory,
 		TenantID:    tenantID,
 		CallContext: p.CallContext,
@@ -468,6 +499,7 @@ func BuildWebAuthnService(p WebAuthnServiceParams) (*webauthn.Service, error) {
 	}
 
 	params := webauthn.ServiceParams{
+		TenantID:        tenantID,
 		Config:          p.Config,
 		UserStore:       userStore,
 		SessionStore:    webauthn.NewMemorySessionStore(),
@@ -486,6 +518,74 @@ func BuildWebAuthnService(p WebAuthnServiceParams) (*webauthn.Service, error) {
 		return nil, &WebAuthnServiceBuildError{Err: err}
 	}
 	return svc, nil
+}
+
+// WebAuthnTenantRouterParams configures BuildWebAuthnTenantRouter.
+type WebAuthnTenantRouterParams struct {
+	// Service builds every tenant's relying party; its TenantID is the
+	// system tenant (DefaultWebAuthnTenant when empty).
+	Service WebAuthnServiceParams
+	// System is the already-built system relying party; nil builds it.
+	System *webauthn.Service
+	// TenantExists reports whether a tenant exists (the qrdb tenant lookup).
+	TenantExists func(ctx context.Context, tenantID string) (bool, error)
+	// TenantUsers returns the user client a tenant's relying party uses; nil,
+	// or a nil result, keeps Service's.
+	TenantUsers func(tenantID string) qrdbtransport.UserClient
+}
+
+// BuildWebAuthnTenantRouter builds the tenant router of go-xkms#2319: each
+// confirmed tenant gets BuildWebAuthnService with its TenantID and the same
+// issuer, decorator and logger, so its tokens carry that tenant.
+func BuildWebAuthnTenantRouter(p WebAuthnTenantRouterParams) (*webauthn.TenantRouter, error) {
+	systemTenant := p.Service.TenantID
+	if systemTenant == "" {
+		systemTenant = DefaultWebAuthnTenant
+	}
+	system := p.System
+	if system == nil {
+		var err error
+		if system, err = BuildWebAuthnService(p.Service); err != nil {
+			return nil, err
+		}
+	}
+	return webauthn.NewTenantRouter(webauthn.TenantRouterParams{
+		SystemTenant: systemTenant,
+		System:       system,
+		TenantExists: p.TenantExists,
+		Build: func(tenantID string) (*webauthn.Service, error) {
+			params := p.Service
+			params.TenantID = tenantID
+			if p.TenantUsers != nil {
+				if users := p.TenantUsers(tenantID); users != nil {
+					params.Users = users
+				}
+			}
+			return BuildWebAuthnService(params)
+		},
+	})
+}
+
+// hostCeremonyUsers returns the tenant-confined user clients of a host's
+// tenant relying parties, or nil when the host supplies no node user
+// service.
+func hostCeremonyUsers(hc *HostConfig) func(tenantID string) qrdbtransport.UserClient {
+	if hc.CeremonyUserService == nil || hc.QRDBClient == nil {
+		return nil
+	}
+	return func(tenantID string) qrdbtransport.UserClient {
+		return auth.NewCeremonyUsers(tenantID, hc.CeremonyUserService, hc.QRDBClient.Users())
+	}
+}
+
+// hostTenantCallContext binds a host's tenant relying parties' user calls:
+// the confined ceremony users carry their own tenant context, otherwise the
+// calls run on the host's service call context, as the system one does.
+func hostTenantCallContext(hc *HostConfig) webauthn.CallContext {
+	if hostCeremonyUsers(hc) != nil {
+		return nil
+	}
+	return hc.ServiceCallContext
 }
 
 // isNilCredentialStore reports whether cs carries no usable store. It
@@ -528,6 +628,7 @@ func WebAuthnConfigFromXKMS(cfg *config.WebAuthnConfig) *webauthn.Config {
 		ResidentKeyRequirement:  cfg.ResidentKey,
 		UserVerification:        cfg.UserVerification,
 		AllowPublicRegistration: cfg.AllowPublicRegistration,
+		TenantHosts:             cfg.TenantHosts,
 	}
 	if wc.RPDisplayName == "" {
 		wc.RPDisplayName = wc.RPID
@@ -679,6 +780,14 @@ type HostConfig struct {
 	// ServiceCallContext binds the WebAuthn and token-store qrdb calls; nil uses the request context.
 	ServiceCallContext webauthn.CallContext
 
+	// CeremonyUserService returns the embedded qrdb node's user service.
+	// Each tenant relying party (go-xkms#2319) reads and updates its
+	// accounts through auth.CeremonyUsers over it, confined to that tenant,
+	// as pkg/server does: the service principal is a system-tenant identity
+	// and may not read another tenant's users. Nil leaves tenant relying
+	// parties on QRDBClient.Users() under ServiceCallContext.
+	CeremonyUserService func() auth.CeremonyUserService
+
 	// WebAuthnCredentialStoreDecorator wraps the qrdb-backed credential
 	// store the WebAuthn relying party persists passkeys through, letting
 	// the composing host add its own side effects (an identity-plane auth
@@ -791,6 +900,9 @@ func NewHostServer(ctx context.Context, hc *HostConfig) (*Server, error) {
 			QRDBClient:   hc.QRDBClient,
 			CallContext:  CallContextFunc(hc.ServiceCallContext),
 			Logger:       logger,
+			SystemTenant: hc.WebAuthnTenantID,
+			TenantUsers:  hostCeremonyUsers(hc),
+			TenantExists: hc.XKMSService.WebAuthnTenantExists,
 		})
 		if tiErr != nil {
 			logger.Error("host REST surface: token issuer construction failed; "+
@@ -830,6 +942,11 @@ func NewHostServer(ctx context.Context, hc *HostConfig) (*Server, error) {
 
 	if hc.QRDBClient != nil {
 		cfg.AuthUserStore = auth.NewQRDBUserStore(hc.QRDBClient.Users())
+		// Invitation lookup and activation of a tenant account run on the
+		// tenant-confined ceremony users, as xkmsd wires them (pkg/server).
+		if ceremony := hostCeremonyUsers(hc); ceremony != nil {
+			hc.XKMSService.SetCeremonyUsers(ceremony)
+		}
 
 		if hc.WebAuthn != nil {
 			tenantID := hc.WebAuthnTenantID
@@ -860,6 +977,29 @@ func NewHostServer(ctx context.Context, hc *HostConfig) (*Server, error) {
 				// Without this the SDK lane fails ErrNotConfigured on a
 				// host while the browser lane works.
 				hc.XKMSService.SetWebAuthn(svc)
+				router, rErr := BuildWebAuthnTenantRouter(WebAuthnTenantRouterParams{
+					Service: WebAuthnServiceParams{
+						Config:                   hc.WebAuthn,
+						QRDBClient:               hc.QRDBClient,
+						DAOFactory:               hc.DAOFactory,
+						TenantID:                 tenantID,
+						TokenIssuer:              cfg.TokenIssuer,
+						CredentialStoreDecorator: hc.WebAuthnCredentialStoreDecorator,
+						Logger:                   logger,
+						AuditLogger:              hc.AuditLogger,
+						CallContext:              hostTenantCallContext(hc),
+					},
+					System:       svc,
+					TenantExists: hc.XKMSService.WebAuthnTenantExists,
+					TenantUsers:  hostCeremonyUsers(hc),
+				})
+				if rErr != nil {
+					// Fatal, as in xkmsd: a host without its tenant router
+					// would answer every tenant's login with the system RP.
+					return nil, fmt.Errorf("host REST surface: WebAuthn tenant router: %w", rErr)
+				}
+				cfg.WebAuthnTenants = router
+				hc.XKMSService.SetWebAuthnTenants(router)
 			}
 		}
 	}

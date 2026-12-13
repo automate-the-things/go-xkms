@@ -53,6 +53,7 @@ import (
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/rest"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/peergate"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/compose"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
@@ -142,6 +143,19 @@ func WithQRDBClient(resolve QRDBClientResolver) Option {
 func WithServiceContext(bind qrdbstorage.CallContext) Option {
 	return func(m *Module) {
 		m.serviceContext = bind
+	}
+}
+
+// WithCeremonyUserService wires the embedded node's user service (an
+// embedded node's Node.UserService) into the self-built REST surface
+// (rest.HostConfig.CeremonyUserService): each tenant relying party, the
+// refresh of a tenant's tokens and invitation redemption then read that
+// tenant's accounts through auth.CeremonyUsers, confined to the tenant
+// (go-xkms#2319). Without it, a node that enforces authentication refuses
+// tenant login, since the service principal is a system-tenant identity.
+func WithCeremonyUserService(users func() auth.CeremonyUserService) Option {
+	return func(m *Module) {
+		m.ceremonyUserService = users
 	}
 }
 
@@ -355,6 +369,9 @@ type Module struct {
 	// datastore the module opens (openDatastore).
 	serviceContext qrdbstorage.CallContext
 
+	// ceremonyUserService is WithCeremonyUserService's node user service.
+	ceremonyUserService func() auth.CeremonyUserService
+
 	// Host composition inputs (module_host.go): the dependencies the module
 	// builds its store-backed features from when it self-builds.
 	resolveBarrierRegistry BarrierRegistryResolver
@@ -397,9 +414,12 @@ type Module struct {
 
 	// selfREST memoizes the module's self-built REST surface
 	// (rest.NewHostServer), built the first time restServer() is called
-	// with no WithRESTServer resolver configured. Lock-free: concurrent
-	// first calls may both construct, and CompareAndSwap keeps exactly one.
-	selfREST atomic.Pointer[rest.Server]
+	// with no WithRESTServer resolver configured. Construction runs under
+	// selfBuildMu: rest.NewHostServer publishes the WebAuthn relying party
+	// and tenant router into the shared XKMSService, so concurrent first
+	// calls must not each build (and publish) their own.
+	selfREST    atomic.Pointer[rest.Server]
+	selfBuildMu sync.Mutex
 
 	// stores memoizes the host composition (hostStores). Unlike the
 	// service and REST memos it must be built exactly once -- building the
@@ -487,10 +507,18 @@ func (m *Module) RegisterGRPC(reg grpc.ServiceRegistrar) {
 // doc comment in go-qrdb/sdk/go/proto/qrdb/v1/permission.proto) — the
 // Unix-socket transport never hit this because it grants local callers
 // WithLocalTrust() instead of going through the reflection interceptor.
+//
+// BeginAuthentication and FinishAuthentication are the passkey login
+// ceremony, mirroring the public POST /api/v1/webauthn/login/{begin,finish}
+// routes: they are how a caller without a token obtains one, so they are
+// unannotated too and must be admitted here or login is unreachable on the
+// unified listener.
 func (m *Module) PublicGRPCMethods() []string {
 	return []string{
 		"/xkms.v1.KeystoreService/Health",
 		"/xkms.v1.KeystoreService/Algorithms",
+		"/xkms.v1.KeystoreService/BeginAuthentication",
+		"/xkms.v1.KeystoreService/FinishAuthentication",
 	}
 }
 
