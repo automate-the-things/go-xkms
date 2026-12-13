@@ -244,6 +244,14 @@ func (s *TestXKMSService) DeleteKey(ctx context.Context, backend, keyID string) 
 	return nil
 }
 
+func (s *TestXKMSService) ScheduleKeyDeletion(context.Context, *xkms.ScheduleKeyDeletionRequest) (*xkms.KeyDeletionResponse, error) {
+	return nil, ErrNotImplemented
+}
+
+func (s *TestXKMSService) CancelKeyDeletion(context.Context, *xkms.KeyManagementRequest) (*xkms.KeyDeletionResponse, error) {
+	return nil, ErrNotImplemented
+}
+
 func (s *TestXKMSService) Sign(ctx context.Context, req *xkms.SignRequest) (*xkms.SignResponse, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

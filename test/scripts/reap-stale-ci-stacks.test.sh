@@ -62,6 +62,8 @@ case "$1 $2" in
     ;;
   "image inspect")
     ref=${*: -1}
+    # FAKE_HUNG_IMAGE: the image whose tag-time inspect does not answer.
+    [ "$3" != -f ] || [ -z "${FAKE_HUNG_IMAGE:-}" ] || [ "$ref" != "$FAKE_HUNG_IMAGE" ] || exec sleep 600
     removed "$ref" && exit 1
     while read -r repo tag _ created tagged; do
       [ "$repo:$tag" = "$ref" ] || continue
@@ -178,6 +180,15 @@ else
   fail "no keep line for the hung container"
 fi
 if grep -qxF "docker rm -v deadbeef0001" "$CALL_LOG"; then fail "removed the hung container"; else pass "kept the hung container"; fi
+removed "go-xkms-toolchain:0123456789abcdef"
+
+# #2735: an image whose tag-time inspect times out has no age to judge, so it
+# is kept and the loop goes on to the next image.
+start_case "reap: an image whose tag-time inspect does not answer is kept, and the reap finishes"
+SECONDS=0
+run_reaper go-xkms-ci- FAKE_HUNG_IMAGE="$LAN/go-xkms-toolchain:0123456789abcdef" FAKE_USED="$HELD" REAP_CMD_TIMEOUT=1
+if [ "$SECONDS" -lt 30 ]; then pass "finished in ${SECONDS}s"; else fail "took ${SECONDS}s"; fi
+kept "$LAN/go-xkms-toolchain:0123456789abcdef"
 removed "go-xkms-toolchain:0123456789abcdef"
 
 start_case "reap: a spent REAP_BUDGET stops the reap with a warning and exit 0"
