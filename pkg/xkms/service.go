@@ -397,6 +397,13 @@ func (s *XKMSService) WebAuthnTenantExists(ctx context.Context, tenantID string)
 		}
 		return false, err
 	}
+	// go-qrdb's operational status is the one an administrator changes
+	// (UpdateTenantStatus): only a matching directory entry that is active
+	// admits login and refresh. An empty status (a record older than the
+	// field) fails closed, as go-qrdb reads it.
+	if info == nil || info.ID != tenantID || !info.Status.IsActive() {
+		return false, nil
+	}
 	// A tenant can outlive its deletion in go-qrdb while its local record
 	// is marked deleted; GetTenantDetail refuses it, so login must too.
 	detail, err := tenantDetail(ctx, s.tenantRecords.load(), tenantInfoToTransport(info))
@@ -407,8 +414,8 @@ func (s *XKMSService) WebAuthnTenantExists(ctx context.Context, tenantID string)
 		}
 		return false, err
 	}
-	// Only an active tenant admits login and refresh; a suspended (or any
-	// other non-active) record is refused like a deleted one.
+	// The local CA record must also be active (absent reads as active):
+	// a record marked suspended is refused like a deleted one.
 	return detail.Status() == transport.TenantStatusActive, nil
 }
 
