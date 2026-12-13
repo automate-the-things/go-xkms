@@ -11,10 +11,10 @@
 # 2. Commercial License
 #    Contact licensing@automatethethings.com for commercial licensing options.
 
-FROM golang:1.27.4-bookworm AS libfido2-builder
+FROM golang:1.27.5-bookworm AS libfido2-builder
 
 # Build libfido2 v1.17.0 from source for HID_NAME fallback support
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN timeout 300 apt-get update && timeout 300 apt-get install -y --no-install-recommends \
     git build-essential cmake pkg-config \
     libssl-dev libcbor-dev libudev-dev libpcsclite-dev \
     && rm -rf /var/lib/apt/lists/*
@@ -27,13 +27,13 @@ RUN git clone --depth 1 --branch main https://github.com/Yubico/libfido2.git && 
     make -j$(nproc) && \
     make install DESTDIR=/build/libfido2-install
 
-FROM golang:1.27.4-bookworm
+FROM golang:1.27.5-bookworm
 
 # Allow Go to automatically download the required toolchain version
 ENV GOTOOLCHAIN=auto
 
 # Install FIDO2 runtime dependencies and development headers
-RUN apt-get update && apt-get install -y \
+RUN timeout 300 apt-get update && timeout 300 apt-get install -y \
     libcbor-dev \
     libhidapi-dev \
     libudev-dev \

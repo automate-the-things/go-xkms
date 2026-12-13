@@ -2978,6 +2978,286 @@ func (x *DisableAccountRequest) GetAccountId() uint64 {
 	return 0
 }
 
+type OrderInfo struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            uint64                 `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
+	AccountId     uint64                 `protobuf:"varint,2,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	Status        string                 `protobuf:"bytes,3,opt,name=status,proto3" json:"status,omitempty"`
+	Identifiers   []string               `protobuf:"bytes,4,rep,name=identifiers,proto3" json:"identifiers,omitempty"`
+	NotBefore     string                 `protobuf:"bytes,5,opt,name=not_before,json=notBefore,proto3" json:"not_before,omitempty"`
+	NotAfter      string                 `protobuf:"bytes,6,opt,name=not_after,json=notAfter,proto3" json:"not_after,omitempty"`
+	Expires       string                 `protobuf:"bytes,7,opt,name=expires,proto3" json:"expires,omitempty"`
+	Certificate   string                 `protobuf:"bytes,8,opt,name=certificate,proto3" json:"certificate,omitempty"`
+	CreatedAt     *timestamppb.Timestamp `protobuf:"bytes,9,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *OrderInfo) Reset() {
+	*x = OrderInfo{}
+	mi := &file_api_proto_admin_proto_msgTypes[43]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OrderInfo) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OrderInfo) ProtoMessage() {}
+
+func (x *OrderInfo) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_admin_proto_msgTypes[43]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use OrderInfo.ProtoReflect.Descriptor instead.
+func (*OrderInfo) Descriptor() ([]byte, []int) {
+	return file_api_proto_admin_proto_rawDescGZIP(), []int{43}
+}
+
+func (x *OrderInfo) GetId() uint64 {
+	if x != nil {
+		return x.Id
+	}
+	return 0
+}
+
+func (x *OrderInfo) GetAccountId() uint64 {
+	if x != nil {
+		return x.AccountId
+	}
+	return 0
+}
+
+func (x *OrderInfo) GetStatus() string {
+	if x != nil {
+		return x.Status
+	}
+	return ""
+}
+
+func (x *OrderInfo) GetIdentifiers() []string {
+	if x != nil {
+		return x.Identifiers
+	}
+	return nil
+}
+
+func (x *OrderInfo) GetNotBefore() string {
+	if x != nil {
+		return x.NotBefore
+	}
+	return ""
+}
+
+func (x *OrderInfo) GetNotAfter() string {
+	if x != nil {
+		return x.NotAfter
+	}
+	return ""
+}
+
+func (x *OrderInfo) GetExpires() string {
+	if x != nil {
+		return x.Expires
+	}
+	return ""
+}
+
+func (x *OrderInfo) GetCertificate() string {
+	if x != nil {
+		return x.Certificate
+	}
+	return ""
+}
+
+func (x *OrderInfo) GetCreatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.CreatedAt
+	}
+	return nil
+}
+
+type ListOrdersRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Page          int32                  `protobuf:"varint,1,opt,name=page,proto3" json:"page,omitempty"`
+	PerPage       int32                  `protobuf:"varint,2,opt,name=per_page,json=perPage,proto3" json:"per_page,omitempty"`
+	AccountId     uint64                 `protobuf:"varint,3,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	Status        string                 `protobuf:"bytes,4,opt,name=status,proto3" json:"status,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListOrdersRequest) Reset() {
+	*x = ListOrdersRequest{}
+	mi := &file_api_proto_admin_proto_msgTypes[44]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListOrdersRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListOrdersRequest) ProtoMessage() {}
+
+func (x *ListOrdersRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_admin_proto_msgTypes[44]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListOrdersRequest.ProtoReflect.Descriptor instead.
+func (*ListOrdersRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_admin_proto_rawDescGZIP(), []int{44}
+}
+
+func (x *ListOrdersRequest) GetPage() int32 {
+	if x != nil {
+		return x.Page
+	}
+	return 0
+}
+
+func (x *ListOrdersRequest) GetPerPage() int32 {
+	if x != nil {
+		return x.PerPage
+	}
+	return 0
+}
+
+func (x *ListOrdersRequest) GetAccountId() uint64 {
+	if x != nil {
+		return x.AccountId
+	}
+	return 0
+}
+
+func (x *ListOrdersRequest) GetStatus() string {
+	if x != nil {
+		return x.Status
+	}
+	return ""
+}
+
+type ListOrdersResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Orders        []*OrderInfo           `protobuf:"bytes,1,rep,name=orders,proto3" json:"orders,omitempty"`
+	Pagination    *Pagination            `protobuf:"bytes,2,opt,name=pagination,proto3" json:"pagination,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListOrdersResponse) Reset() {
+	*x = ListOrdersResponse{}
+	mi := &file_api_proto_admin_proto_msgTypes[45]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListOrdersResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListOrdersResponse) ProtoMessage() {}
+
+func (x *ListOrdersResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_admin_proto_msgTypes[45]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListOrdersResponse.ProtoReflect.Descriptor instead.
+func (*ListOrdersResponse) Descriptor() ([]byte, []int) {
+	return file_api_proto_admin_proto_rawDescGZIP(), []int{45}
+}
+
+func (x *ListOrdersResponse) GetOrders() []*OrderInfo {
+	if x != nil {
+		return x.Orders
+	}
+	return nil
+}
+
+func (x *ListOrdersResponse) GetPagination() *Pagination {
+	if x != nil {
+		return x.Pagination
+	}
+	return nil
+}
+
+type GetOrderRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	OrderId       uint64                 `protobuf:"varint,1,opt,name=order_id,json=orderId,proto3" json:"order_id,omitempty"`
+	AccountId     uint64                 `protobuf:"varint,2,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetOrderRequest) Reset() {
+	*x = GetOrderRequest{}
+	mi := &file_api_proto_admin_proto_msgTypes[46]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetOrderRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetOrderRequest) ProtoMessage() {}
+
+func (x *GetOrderRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_admin_proto_msgTypes[46]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetOrderRequest.ProtoReflect.Descriptor instead.
+func (*GetOrderRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_admin_proto_rawDescGZIP(), []int{46}
+}
+
+func (x *GetOrderRequest) GetOrderId() uint64 {
+	if x != nil {
+		return x.OrderId
+	}
+	return 0
+}
+
+func (x *GetOrderRequest) GetAccountId() uint64 {
+	if x != nil {
+		return x.AccountId
+	}
+	return 0
+}
+
 type CAStatus struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	Identity       string                 `protobuf:"bytes,1,opt,name=identity,proto3" json:"identity,omitempty"`
@@ -2994,7 +3274,7 @@ type CAStatus struct {
 
 func (x *CAStatus) Reset() {
 	*x = CAStatus{}
-	mi := &file_api_proto_admin_proto_msgTypes[43]
+	mi := &file_api_proto_admin_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3006,7 +3286,7 @@ func (x *CAStatus) String() string {
 func (*CAStatus) ProtoMessage() {}
 
 func (x *CAStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_admin_proto_msgTypes[43]
+	mi := &file_api_proto_admin_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3019,7 +3299,7 @@ func (x *CAStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CAStatus.ProtoReflect.Descriptor instead.
 func (*CAStatus) Descriptor() ([]byte, []int) {
-	return file_api_proto_admin_proto_rawDescGZIP(), []int{43}
+	return file_api_proto_admin_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *CAStatus) GetIdentity() string {
@@ -3095,7 +3375,7 @@ type CAStats struct {
 
 func (x *CAStats) Reset() {
 	*x = CAStats{}
-	mi := &file_api_proto_admin_proto_msgTypes[44]
+	mi := &file_api_proto_admin_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3107,7 +3387,7 @@ func (x *CAStats) String() string {
 func (*CAStats) ProtoMessage() {}
 
 func (x *CAStats) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_admin_proto_msgTypes[44]
+	mi := &file_api_proto_admin_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3120,7 +3400,7 @@ func (x *CAStats) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CAStats.ProtoReflect.Descriptor instead.
 func (*CAStats) Descriptor() ([]byte, []int) {
-	return file_api_proto_admin_proto_rawDescGZIP(), []int{44}
+	return file_api_proto_admin_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *CAStats) GetTotalCertificates() int32 {
@@ -3455,7 +3735,35 @@ const file_api_proto_admin_proto_rawDesc = "" +
 	"account_id\x18\x01 \x01(\x04R\taccountId\"6\n" +
 	"\x15DisableAccountRequest\x12\x1d\n" +
 	"\n" +
-	"account_id\x18\x01 \x01(\x04R\taccountId\"\xab\x02\n" +
+	"account_id\x18\x01 \x01(\x04R\taccountId\"\xa7\x02\n" +
+	"\tOrderInfo\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x02 \x01(\x04R\taccountId\x12\x16\n" +
+	"\x06status\x18\x03 \x01(\tR\x06status\x12 \n" +
+	"\videntifiers\x18\x04 \x03(\tR\videntifiers\x12\x1d\n" +
+	"\n" +
+	"not_before\x18\x05 \x01(\tR\tnotBefore\x12\x1b\n" +
+	"\tnot_after\x18\x06 \x01(\tR\bnotAfter\x12\x18\n" +
+	"\aexpires\x18\a \x01(\tR\aexpires\x12 \n" +
+	"\vcertificate\x18\b \x01(\tR\vcertificate\x129\n" +
+	"\n" +
+	"created_at\x18\t \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\"y\n" +
+	"\x11ListOrdersRequest\x12\x12\n" +
+	"\x04page\x18\x01 \x01(\x05R\x04page\x12\x19\n" +
+	"\bper_page\x18\x02 \x01(\x05R\aperPage\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x03 \x01(\x04R\taccountId\x12\x16\n" +
+	"\x06status\x18\x04 \x01(\tR\x06status\"\x8b\x01\n" +
+	"\x12ListOrdersResponse\x125\n" +
+	"\x06orders\x18\x01 \x03(\v2\x1d.trustedca.admin.v1.OrderInfoR\x06orders\x12>\n" +
+	"\n" +
+	"pagination\x18\x02 \x01(\v2\x1e.trustedca.admin.v1.PaginationR\n" +
+	"pagination\"K\n" +
+	"\x0fGetOrderRequest\x12\x19\n" +
+	"\border_id\x18\x01 \x01(\x04R\aorderId\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x02 \x01(\x04R\taccountId\"\xab\x02\n" +
 	"\bCAStatus\x12\x1a\n" +
 	"\bidentity\x18\x01 \x01(\tR\bidentity\x12 \n" +
 	"\vinitialized\x18\x02 \x01(\bR\vinitialized\x12\x18\n" +
@@ -3475,7 +3783,7 @@ const file_api_proto_admin_proto_rawDesc = "" +
 	"\x0factive_accounts\x18\x06 \x01(\x05R\x0eactiveAccounts\x12!\n" +
 	"\ftotal_orders\x18\a \x01(\x05R\vtotalOrders\x12%\n" +
 	"\x0epending_orders\x18\b \x01(\x05R\rpendingOrders\x12)\n" +
-	"\x10completed_orders\x18\t \x01(\x05R\x0fcompletedOrders2\xe5\x16\n" +
+	"\x10completed_orders\x18\t \x01(\x05R\x0fcompletedOrders2\xbe\x18\n" +
 	"\fAdminService\x12k\n" +
 	"\fCreateTenant\x12'.trustedca.admin.v1.CreateTenantRequest\x1a\x1e.trustedca.admin.v1.TenantInfo\"\x12\xc2\xf3\x18\x0etenants:create\x12c\n" +
 	"\tGetTenant\x12$.trustedca.admin.v1.GetTenantRequest\x1a\x1e.trustedca.admin.v1.TenantInfo\"\x10\xc2\xf3\x18\ftenants:read\x12k\n" +
@@ -3508,7 +3816,10 @@ const file_api_proto_admin_proto_rawDesc = "" +
 	"\fListAccounts\x12'.trustedca.admin.v1.ListAccountsRequest\x1a(.trustedca.admin.v1.ListAccountsResponse\"\x16\xc2\xf3\x18\x12acme_accounts:list\x12l\n" +
 	"\n" +
 	"GetAccount\x12%.trustedca.admin.v1.GetAccountRequest\x1a\x1f.trustedca.admin.v1.AccountInfo\"\x16\xc2\xf3\x18\x12acme_accounts:read\x12n\n" +
-	"\x0eDisableAccount\x12).trustedca.admin.v1.DisableAccountRequest\x1a\x16.google.protobuf.Empty\"\x19\xc2\xf3\x18\x15acme_accounts:disable\x12S\n" +
+	"\x0eDisableAccount\x12).trustedca.admin.v1.DisableAccountRequest\x1a\x16.google.protobuf.Empty\"\x19\xc2\xf3\x18\x15acme_accounts:disable\x12q\n" +
+	"\n" +
+	"ListOrders\x12%.trustedca.admin.v1.ListOrdersRequest\x1a&.trustedca.admin.v1.ListOrdersResponse\"\x14\xc2\xf3\x18\x10acme_orders:list\x12d\n" +
+	"\bGetOrder\x12#.trustedca.admin.v1.GetOrderRequest\x1a\x1d.trustedca.admin.v1.OrderInfo\"\x14\xc2\xf3\x18\x10acme_orders:read\x12S\n" +
 	"\tGetStatus\x12\x16.google.protobuf.Empty\x1a\x1c.trustedca.admin.v1.CAStatus\"\x10\xc2\xf3\x18\fadmin:status\x12Q\n" +
 	"\bGetStats\x12\x16.google.protobuf.Empty\x1a\x1b.trustedca.admin.v1.CAStats\"\x10\xc2\xf3\x18\fadmin:statusB:Z8github.com/jeremyhahn/go-xkms/api/proto/admin/v1;adminv1b\x06proto3"
 
@@ -3524,7 +3835,7 @@ func file_api_proto_admin_proto_rawDescGZIP() []byte {
 	return file_api_proto_admin_proto_rawDescData
 }
 
-var file_api_proto_admin_proto_msgTypes = make([]protoimpl.MessageInfo, 47)
+var file_api_proto_admin_proto_msgTypes = make([]protoimpl.MessageInfo, 51)
 var file_api_proto_admin_proto_goTypes = []any{
 	(*Pagination)(nil),               // 0: trustedca.admin.v1.Pagination
 	(*TenantInfo)(nil),               // 1: trustedca.admin.v1.TenantInfo
@@ -3569,110 +3880,121 @@ var file_api_proto_admin_proto_goTypes = []any{
 	(*ListAccountsResponse)(nil),     // 40: trustedca.admin.v1.ListAccountsResponse
 	(*GetAccountRequest)(nil),        // 41: trustedca.admin.v1.GetAccountRequest
 	(*DisableAccountRequest)(nil),    // 42: trustedca.admin.v1.DisableAccountRequest
-	(*CAStatus)(nil),                 // 43: trustedca.admin.v1.CAStatus
-	(*CAStats)(nil),                  // 44: trustedca.admin.v1.CAStats
-	nil,                              // 45: trustedca.admin.v1.EABDeviceInfo.MetadataEntry
-	nil,                              // 46: trustedca.admin.v1.CreateEABRequest.MetadataEntry
-	(*timestamppb.Timestamp)(nil),    // 47: google.protobuf.Timestamp
-	(*emptypb.Empty)(nil),            // 48: google.protobuf.Empty
+	(*OrderInfo)(nil),                // 43: trustedca.admin.v1.OrderInfo
+	(*ListOrdersRequest)(nil),        // 44: trustedca.admin.v1.ListOrdersRequest
+	(*ListOrdersResponse)(nil),       // 45: trustedca.admin.v1.ListOrdersResponse
+	(*GetOrderRequest)(nil),          // 46: trustedca.admin.v1.GetOrderRequest
+	(*CAStatus)(nil),                 // 47: trustedca.admin.v1.CAStatus
+	(*CAStats)(nil),                  // 48: trustedca.admin.v1.CAStats
+	nil,                              // 49: trustedca.admin.v1.EABDeviceInfo.MetadataEntry
+	nil,                              // 50: trustedca.admin.v1.CreateEABRequest.MetadataEntry
+	(*timestamppb.Timestamp)(nil),    // 51: google.protobuf.Timestamp
+	(*emptypb.Empty)(nil),            // 52: google.protobuf.Empty
 }
 var file_api_proto_admin_proto_depIdxs = []int32{
 	3,  // 0: trustedca.admin.v1.TenantInfo.root_ca:type_name -> trustedca.admin.v1.TenantRootCAInfo
 	4,  // 1: trustedca.admin.v1.TenantInfo.intermediate_cas:type_name -> trustedca.admin.v1.TenantIntermediateCAInfo
 	2,  // 2: trustedca.admin.v1.TenantInfo.settings:type_name -> trustedca.admin.v1.TenantSettings
-	47, // 3: trustedca.admin.v1.TenantInfo.created_at:type_name -> google.protobuf.Timestamp
-	47, // 4: trustedca.admin.v1.TenantInfo.updated_at:type_name -> google.protobuf.Timestamp
-	47, // 5: trustedca.admin.v1.TenantRootCAInfo.not_before:type_name -> google.protobuf.Timestamp
-	47, // 6: trustedca.admin.v1.TenantRootCAInfo.not_after:type_name -> google.protobuf.Timestamp
-	47, // 7: trustedca.admin.v1.TenantRootCAInfo.created_at:type_name -> google.protobuf.Timestamp
-	47, // 8: trustedca.admin.v1.TenantIntermediateCAInfo.not_before:type_name -> google.protobuf.Timestamp
-	47, // 9: trustedca.admin.v1.TenantIntermediateCAInfo.not_after:type_name -> google.protobuf.Timestamp
-	47, // 10: trustedca.admin.v1.TenantIntermediateCAInfo.created_at:type_name -> google.protobuf.Timestamp
-	47, // 11: trustedca.admin.v1.TenantIntermediateCAInfo.updated_at:type_name -> google.protobuf.Timestamp
+	51, // 3: trustedca.admin.v1.TenantInfo.created_at:type_name -> google.protobuf.Timestamp
+	51, // 4: trustedca.admin.v1.TenantInfo.updated_at:type_name -> google.protobuf.Timestamp
+	51, // 5: trustedca.admin.v1.TenantRootCAInfo.not_before:type_name -> google.protobuf.Timestamp
+	51, // 6: trustedca.admin.v1.TenantRootCAInfo.not_after:type_name -> google.protobuf.Timestamp
+	51, // 7: trustedca.admin.v1.TenantRootCAInfo.created_at:type_name -> google.protobuf.Timestamp
+	51, // 8: trustedca.admin.v1.TenantIntermediateCAInfo.not_before:type_name -> google.protobuf.Timestamp
+	51, // 9: trustedca.admin.v1.TenantIntermediateCAInfo.not_after:type_name -> google.protobuf.Timestamp
+	51, // 10: trustedca.admin.v1.TenantIntermediateCAInfo.created_at:type_name -> google.protobuf.Timestamp
+	51, // 11: trustedca.admin.v1.TenantIntermediateCAInfo.updated_at:type_name -> google.protobuf.Timestamp
 	2,  // 12: trustedca.admin.v1.CreateTenantRequest.settings:type_name -> trustedca.admin.v1.TenantSettings
 	2,  // 13: trustedca.admin.v1.UpdateTenantRequest.settings:type_name -> trustedca.admin.v1.TenantSettings
 	1,  // 14: trustedca.admin.v1.ListTenantsResponse.tenants:type_name -> trustedca.admin.v1.TenantInfo
 	0,  // 15: trustedca.admin.v1.ListTenantsResponse.pagination:type_name -> trustedca.admin.v1.Pagination
-	45, // 16: trustedca.admin.v1.EABDeviceInfo.metadata:type_name -> trustedca.admin.v1.EABDeviceInfo.MetadataEntry
+	49, // 16: trustedca.admin.v1.EABDeviceInfo.metadata:type_name -> trustedca.admin.v1.EABDeviceInfo.MetadataEntry
 	11, // 17: trustedca.admin.v1.EABInfo.device_info:type_name -> trustedca.admin.v1.EABDeviceInfo
-	47, // 18: trustedca.admin.v1.EABInfo.created_at:type_name -> google.protobuf.Timestamp
-	47, // 19: trustedca.admin.v1.EABInfo.used_at:type_name -> google.protobuf.Timestamp
-	47, // 20: trustedca.admin.v1.EABInfo.expires_at:type_name -> google.protobuf.Timestamp
+	51, // 18: trustedca.admin.v1.EABInfo.created_at:type_name -> google.protobuf.Timestamp
+	51, // 19: trustedca.admin.v1.EABInfo.used_at:type_name -> google.protobuf.Timestamp
+	51, // 20: trustedca.admin.v1.EABInfo.expires_at:type_name -> google.protobuf.Timestamp
 	11, // 21: trustedca.admin.v1.CreateEABRequest.device_info:type_name -> trustedca.admin.v1.EABDeviceInfo
-	46, // 22: trustedca.admin.v1.CreateEABRequest.metadata:type_name -> trustedca.admin.v1.CreateEABRequest.MetadataEntry
-	47, // 23: trustedca.admin.v1.CreateEABResponse.expires_at:type_name -> google.protobuf.Timestamp
+	50, // 22: trustedca.admin.v1.CreateEABRequest.metadata:type_name -> trustedca.admin.v1.CreateEABRequest.MetadataEntry
+	51, // 23: trustedca.admin.v1.CreateEABResponse.expires_at:type_name -> google.protobuf.Timestamp
 	12, // 24: trustedca.admin.v1.ListEABsResponse.eabs:type_name -> trustedca.admin.v1.EABInfo
 	0,  // 25: trustedca.admin.v1.ListEABsResponse.pagination:type_name -> trustedca.admin.v1.Pagination
 	19, // 26: trustedca.admin.v1.ListTenantRolesResponse.roles:type_name -> trustedca.admin.v1.Role
 	26, // 27: trustedca.admin.v1.ListTenantUsersResponse.users:type_name -> trustedca.admin.v1.User
-	47, // 28: trustedca.admin.v1.CertificateInfo.not_before:type_name -> google.protobuf.Timestamp
-	47, // 29: trustedca.admin.v1.CertificateInfo.not_after:type_name -> google.protobuf.Timestamp
-	47, // 30: trustedca.admin.v1.CertificateInfo.issued_at:type_name -> google.protobuf.Timestamp
+	51, // 28: trustedca.admin.v1.CertificateInfo.not_before:type_name -> google.protobuf.Timestamp
+	51, // 29: trustedca.admin.v1.CertificateInfo.not_after:type_name -> google.protobuf.Timestamp
+	51, // 30: trustedca.admin.v1.CertificateInfo.issued_at:type_name -> google.protobuf.Timestamp
 	33, // 31: trustedca.admin.v1.ListCertificatesResponse.certificates:type_name -> trustedca.admin.v1.CertificateInfo
 	0,  // 32: trustedca.admin.v1.ListCertificatesResponse.pagination:type_name -> trustedca.admin.v1.Pagination
-	47, // 33: trustedca.admin.v1.AccountInfo.created_at:type_name -> google.protobuf.Timestamp
+	51, // 33: trustedca.admin.v1.AccountInfo.created_at:type_name -> google.protobuf.Timestamp
 	38, // 34: trustedca.admin.v1.ListAccountsResponse.accounts:type_name -> trustedca.admin.v1.AccountInfo
 	0,  // 35: trustedca.admin.v1.ListAccountsResponse.pagination:type_name -> trustedca.admin.v1.Pagination
-	47, // 36: trustedca.admin.v1.CAStatus.started_at:type_name -> google.protobuf.Timestamp
-	5,  // 37: trustedca.admin.v1.AdminService.CreateTenant:input_type -> trustedca.admin.v1.CreateTenantRequest
-	6,  // 38: trustedca.admin.v1.AdminService.GetTenant:input_type -> trustedca.admin.v1.GetTenantRequest
-	7,  // 39: trustedca.admin.v1.AdminService.UpdateTenant:input_type -> trustedca.admin.v1.UpdateTenantRequest
-	8,  // 40: trustedca.admin.v1.AdminService.DeleteTenant:input_type -> trustedca.admin.v1.DeleteTenantRequest
-	9,  // 41: trustedca.admin.v1.AdminService.ListTenants:input_type -> trustedca.admin.v1.ListTenantsRequest
-	13, // 42: trustedca.admin.v1.AdminService.CreateEAB:input_type -> trustedca.admin.v1.CreateEABRequest
-	15, // 43: trustedca.admin.v1.AdminService.GetEAB:input_type -> trustedca.admin.v1.GetEABRequest
-	16, // 44: trustedca.admin.v1.AdminService.DeleteEAB:input_type -> trustedca.admin.v1.DeleteEABRequest
-	17, // 45: trustedca.admin.v1.AdminService.ListEABs:input_type -> trustedca.admin.v1.ListEABsRequest
-	20, // 46: trustedca.admin.v1.AdminService.CreateTenantRole:input_type -> trustedca.admin.v1.CreateTenantRoleRequest
-	21, // 47: trustedca.admin.v1.AdminService.GetTenantRole:input_type -> trustedca.admin.v1.GetTenantRoleRequest
-	22, // 48: trustedca.admin.v1.AdminService.UpdateTenantRole:input_type -> trustedca.admin.v1.UpdateTenantRoleRequest
-	23, // 49: trustedca.admin.v1.AdminService.DeleteTenantRole:input_type -> trustedca.admin.v1.DeleteTenantRoleRequest
-	24, // 50: trustedca.admin.v1.AdminService.ListTenantRoles:input_type -> trustedca.admin.v1.ListTenantRolesRequest
-	27, // 51: trustedca.admin.v1.AdminService.CreateTenantUser:input_type -> trustedca.admin.v1.CreateTenantUserRequest
-	28, // 52: trustedca.admin.v1.AdminService.GetTenantUser:input_type -> trustedca.admin.v1.GetTenantUserRequest
-	29, // 53: trustedca.admin.v1.AdminService.UpdateTenantUser:input_type -> trustedca.admin.v1.UpdateTenantUserRequest
-	30, // 54: trustedca.admin.v1.AdminService.DeleteTenantUser:input_type -> trustedca.admin.v1.DeleteTenantUserRequest
-	31, // 55: trustedca.admin.v1.AdminService.ListTenantUsers:input_type -> trustedca.admin.v1.ListTenantUsersRequest
-	34, // 56: trustedca.admin.v1.AdminService.ListCertificates:input_type -> trustedca.admin.v1.ListCertificatesRequest
-	36, // 57: trustedca.admin.v1.AdminService.GetCertificate:input_type -> trustedca.admin.v1.GetCertificateRequest
-	37, // 58: trustedca.admin.v1.AdminService.RevokeCertificate:input_type -> trustedca.admin.v1.RevokeCertificateRequest
-	39, // 59: trustedca.admin.v1.AdminService.ListAccounts:input_type -> trustedca.admin.v1.ListAccountsRequest
-	41, // 60: trustedca.admin.v1.AdminService.GetAccount:input_type -> trustedca.admin.v1.GetAccountRequest
-	42, // 61: trustedca.admin.v1.AdminService.DisableAccount:input_type -> trustedca.admin.v1.DisableAccountRequest
-	48, // 62: trustedca.admin.v1.AdminService.GetStatus:input_type -> google.protobuf.Empty
-	48, // 63: trustedca.admin.v1.AdminService.GetStats:input_type -> google.protobuf.Empty
-	1,  // 64: trustedca.admin.v1.AdminService.CreateTenant:output_type -> trustedca.admin.v1.TenantInfo
-	1,  // 65: trustedca.admin.v1.AdminService.GetTenant:output_type -> trustedca.admin.v1.TenantInfo
-	1,  // 66: trustedca.admin.v1.AdminService.UpdateTenant:output_type -> trustedca.admin.v1.TenantInfo
-	48, // 67: trustedca.admin.v1.AdminService.DeleteTenant:output_type -> google.protobuf.Empty
-	10, // 68: trustedca.admin.v1.AdminService.ListTenants:output_type -> trustedca.admin.v1.ListTenantsResponse
-	14, // 69: trustedca.admin.v1.AdminService.CreateEAB:output_type -> trustedca.admin.v1.CreateEABResponse
-	12, // 70: trustedca.admin.v1.AdminService.GetEAB:output_type -> trustedca.admin.v1.EABInfo
-	48, // 71: trustedca.admin.v1.AdminService.DeleteEAB:output_type -> google.protobuf.Empty
-	18, // 72: trustedca.admin.v1.AdminService.ListEABs:output_type -> trustedca.admin.v1.ListEABsResponse
-	19, // 73: trustedca.admin.v1.AdminService.CreateTenantRole:output_type -> trustedca.admin.v1.Role
-	19, // 74: trustedca.admin.v1.AdminService.GetTenantRole:output_type -> trustedca.admin.v1.Role
-	19, // 75: trustedca.admin.v1.AdminService.UpdateTenantRole:output_type -> trustedca.admin.v1.Role
-	48, // 76: trustedca.admin.v1.AdminService.DeleteTenantRole:output_type -> google.protobuf.Empty
-	25, // 77: trustedca.admin.v1.AdminService.ListTenantRoles:output_type -> trustedca.admin.v1.ListTenantRolesResponse
-	26, // 78: trustedca.admin.v1.AdminService.CreateTenantUser:output_type -> trustedca.admin.v1.User
-	26, // 79: trustedca.admin.v1.AdminService.GetTenantUser:output_type -> trustedca.admin.v1.User
-	26, // 80: trustedca.admin.v1.AdminService.UpdateTenantUser:output_type -> trustedca.admin.v1.User
-	48, // 81: trustedca.admin.v1.AdminService.DeleteTenantUser:output_type -> google.protobuf.Empty
-	32, // 82: trustedca.admin.v1.AdminService.ListTenantUsers:output_type -> trustedca.admin.v1.ListTenantUsersResponse
-	35, // 83: trustedca.admin.v1.AdminService.ListCertificates:output_type -> trustedca.admin.v1.ListCertificatesResponse
-	33, // 84: trustedca.admin.v1.AdminService.GetCertificate:output_type -> trustedca.admin.v1.CertificateInfo
-	48, // 85: trustedca.admin.v1.AdminService.RevokeCertificate:output_type -> google.protobuf.Empty
-	40, // 86: trustedca.admin.v1.AdminService.ListAccounts:output_type -> trustedca.admin.v1.ListAccountsResponse
-	38, // 87: trustedca.admin.v1.AdminService.GetAccount:output_type -> trustedca.admin.v1.AccountInfo
-	48, // 88: trustedca.admin.v1.AdminService.DisableAccount:output_type -> google.protobuf.Empty
-	43, // 89: trustedca.admin.v1.AdminService.GetStatus:output_type -> trustedca.admin.v1.CAStatus
-	44, // 90: trustedca.admin.v1.AdminService.GetStats:output_type -> trustedca.admin.v1.CAStats
-	64, // [64:91] is the sub-list for method output_type
-	37, // [37:64] is the sub-list for method input_type
-	37, // [37:37] is the sub-list for extension type_name
-	37, // [37:37] is the sub-list for extension extendee
-	0,  // [0:37] is the sub-list for field type_name
+	51, // 36: trustedca.admin.v1.OrderInfo.created_at:type_name -> google.protobuf.Timestamp
+	43, // 37: trustedca.admin.v1.ListOrdersResponse.orders:type_name -> trustedca.admin.v1.OrderInfo
+	0,  // 38: trustedca.admin.v1.ListOrdersResponse.pagination:type_name -> trustedca.admin.v1.Pagination
+	51, // 39: trustedca.admin.v1.CAStatus.started_at:type_name -> google.protobuf.Timestamp
+	5,  // 40: trustedca.admin.v1.AdminService.CreateTenant:input_type -> trustedca.admin.v1.CreateTenantRequest
+	6,  // 41: trustedca.admin.v1.AdminService.GetTenant:input_type -> trustedca.admin.v1.GetTenantRequest
+	7,  // 42: trustedca.admin.v1.AdminService.UpdateTenant:input_type -> trustedca.admin.v1.UpdateTenantRequest
+	8,  // 43: trustedca.admin.v1.AdminService.DeleteTenant:input_type -> trustedca.admin.v1.DeleteTenantRequest
+	9,  // 44: trustedca.admin.v1.AdminService.ListTenants:input_type -> trustedca.admin.v1.ListTenantsRequest
+	13, // 45: trustedca.admin.v1.AdminService.CreateEAB:input_type -> trustedca.admin.v1.CreateEABRequest
+	15, // 46: trustedca.admin.v1.AdminService.GetEAB:input_type -> trustedca.admin.v1.GetEABRequest
+	16, // 47: trustedca.admin.v1.AdminService.DeleteEAB:input_type -> trustedca.admin.v1.DeleteEABRequest
+	17, // 48: trustedca.admin.v1.AdminService.ListEABs:input_type -> trustedca.admin.v1.ListEABsRequest
+	20, // 49: trustedca.admin.v1.AdminService.CreateTenantRole:input_type -> trustedca.admin.v1.CreateTenantRoleRequest
+	21, // 50: trustedca.admin.v1.AdminService.GetTenantRole:input_type -> trustedca.admin.v1.GetTenantRoleRequest
+	22, // 51: trustedca.admin.v1.AdminService.UpdateTenantRole:input_type -> trustedca.admin.v1.UpdateTenantRoleRequest
+	23, // 52: trustedca.admin.v1.AdminService.DeleteTenantRole:input_type -> trustedca.admin.v1.DeleteTenantRoleRequest
+	24, // 53: trustedca.admin.v1.AdminService.ListTenantRoles:input_type -> trustedca.admin.v1.ListTenantRolesRequest
+	27, // 54: trustedca.admin.v1.AdminService.CreateTenantUser:input_type -> trustedca.admin.v1.CreateTenantUserRequest
+	28, // 55: trustedca.admin.v1.AdminService.GetTenantUser:input_type -> trustedca.admin.v1.GetTenantUserRequest
+	29, // 56: trustedca.admin.v1.AdminService.UpdateTenantUser:input_type -> trustedca.admin.v1.UpdateTenantUserRequest
+	30, // 57: trustedca.admin.v1.AdminService.DeleteTenantUser:input_type -> trustedca.admin.v1.DeleteTenantUserRequest
+	31, // 58: trustedca.admin.v1.AdminService.ListTenantUsers:input_type -> trustedca.admin.v1.ListTenantUsersRequest
+	34, // 59: trustedca.admin.v1.AdminService.ListCertificates:input_type -> trustedca.admin.v1.ListCertificatesRequest
+	36, // 60: trustedca.admin.v1.AdminService.GetCertificate:input_type -> trustedca.admin.v1.GetCertificateRequest
+	37, // 61: trustedca.admin.v1.AdminService.RevokeCertificate:input_type -> trustedca.admin.v1.RevokeCertificateRequest
+	39, // 62: trustedca.admin.v1.AdminService.ListAccounts:input_type -> trustedca.admin.v1.ListAccountsRequest
+	41, // 63: trustedca.admin.v1.AdminService.GetAccount:input_type -> trustedca.admin.v1.GetAccountRequest
+	42, // 64: trustedca.admin.v1.AdminService.DisableAccount:input_type -> trustedca.admin.v1.DisableAccountRequest
+	44, // 65: trustedca.admin.v1.AdminService.ListOrders:input_type -> trustedca.admin.v1.ListOrdersRequest
+	46, // 66: trustedca.admin.v1.AdminService.GetOrder:input_type -> trustedca.admin.v1.GetOrderRequest
+	52, // 67: trustedca.admin.v1.AdminService.GetStatus:input_type -> google.protobuf.Empty
+	52, // 68: trustedca.admin.v1.AdminService.GetStats:input_type -> google.protobuf.Empty
+	1,  // 69: trustedca.admin.v1.AdminService.CreateTenant:output_type -> trustedca.admin.v1.TenantInfo
+	1,  // 70: trustedca.admin.v1.AdminService.GetTenant:output_type -> trustedca.admin.v1.TenantInfo
+	1,  // 71: trustedca.admin.v1.AdminService.UpdateTenant:output_type -> trustedca.admin.v1.TenantInfo
+	52, // 72: trustedca.admin.v1.AdminService.DeleteTenant:output_type -> google.protobuf.Empty
+	10, // 73: trustedca.admin.v1.AdminService.ListTenants:output_type -> trustedca.admin.v1.ListTenantsResponse
+	14, // 74: trustedca.admin.v1.AdminService.CreateEAB:output_type -> trustedca.admin.v1.CreateEABResponse
+	12, // 75: trustedca.admin.v1.AdminService.GetEAB:output_type -> trustedca.admin.v1.EABInfo
+	52, // 76: trustedca.admin.v1.AdminService.DeleteEAB:output_type -> google.protobuf.Empty
+	18, // 77: trustedca.admin.v1.AdminService.ListEABs:output_type -> trustedca.admin.v1.ListEABsResponse
+	19, // 78: trustedca.admin.v1.AdminService.CreateTenantRole:output_type -> trustedca.admin.v1.Role
+	19, // 79: trustedca.admin.v1.AdminService.GetTenantRole:output_type -> trustedca.admin.v1.Role
+	19, // 80: trustedca.admin.v1.AdminService.UpdateTenantRole:output_type -> trustedca.admin.v1.Role
+	52, // 81: trustedca.admin.v1.AdminService.DeleteTenantRole:output_type -> google.protobuf.Empty
+	25, // 82: trustedca.admin.v1.AdminService.ListTenantRoles:output_type -> trustedca.admin.v1.ListTenantRolesResponse
+	26, // 83: trustedca.admin.v1.AdminService.CreateTenantUser:output_type -> trustedca.admin.v1.User
+	26, // 84: trustedca.admin.v1.AdminService.GetTenantUser:output_type -> trustedca.admin.v1.User
+	26, // 85: trustedca.admin.v1.AdminService.UpdateTenantUser:output_type -> trustedca.admin.v1.User
+	52, // 86: trustedca.admin.v1.AdminService.DeleteTenantUser:output_type -> google.protobuf.Empty
+	32, // 87: trustedca.admin.v1.AdminService.ListTenantUsers:output_type -> trustedca.admin.v1.ListTenantUsersResponse
+	35, // 88: trustedca.admin.v1.AdminService.ListCertificates:output_type -> trustedca.admin.v1.ListCertificatesResponse
+	33, // 89: trustedca.admin.v1.AdminService.GetCertificate:output_type -> trustedca.admin.v1.CertificateInfo
+	52, // 90: trustedca.admin.v1.AdminService.RevokeCertificate:output_type -> google.protobuf.Empty
+	40, // 91: trustedca.admin.v1.AdminService.ListAccounts:output_type -> trustedca.admin.v1.ListAccountsResponse
+	38, // 92: trustedca.admin.v1.AdminService.GetAccount:output_type -> trustedca.admin.v1.AccountInfo
+	52, // 93: trustedca.admin.v1.AdminService.DisableAccount:output_type -> google.protobuf.Empty
+	45, // 94: trustedca.admin.v1.AdminService.ListOrders:output_type -> trustedca.admin.v1.ListOrdersResponse
+	43, // 95: trustedca.admin.v1.AdminService.GetOrder:output_type -> trustedca.admin.v1.OrderInfo
+	47, // 96: trustedca.admin.v1.AdminService.GetStatus:output_type -> trustedca.admin.v1.CAStatus
+	48, // 97: trustedca.admin.v1.AdminService.GetStats:output_type -> trustedca.admin.v1.CAStats
+	69, // [69:98] is the sub-list for method output_type
+	40, // [40:69] is the sub-list for method input_type
+	40, // [40:40] is the sub-list for extension type_name
+	40, // [40:40] is the sub-list for extension extendee
+	0,  // [0:40] is the sub-list for field type_name
 }
 
 func init() { file_api_proto_admin_proto_init() }
@@ -3686,7 +4008,7 @@ func file_api_proto_admin_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_proto_admin_proto_rawDesc), len(file_api_proto_admin_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   47,
+			NumMessages:   51,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

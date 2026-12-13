@@ -181,9 +181,10 @@ func TestE2ECompleteWorkflow(t *testing.T) {
 			t.Logf("  ✓ Key deleted via REST")
 		}
 
-		// Step 7: Verify key is gone via gRPC
+		// Step 7: Verify the key is pending deletion via gRPC: delete
+		// schedules deletion, and the key stays readable until purge.
 		if hasGRPC {
-			t.Log("Step 7: Verifying key is deleted via gRPC...")
+			t.Log("Step 7: Verifying key is pending deletion via gRPC...")
 			grpcClient, err := NewGRPCClient(cfg.GRPCAddr)
 			assertNoError(t, err, "Failed to create gRPC client")
 			defer grpcClient.Close()
@@ -195,11 +196,20 @@ func TestE2ECompleteWorkflow(t *testing.T) {
 				KeyId:   keyID,
 				Backend: "software",
 			})
+			assertNoError(t, err, "A key pending deletion stays readable until purge")
 
-			if err == nil {
-				t.Fatal("Key still exists after deletion")
+			metaResp, err := grpcClient.client.GetKeyMetadata(ctx, &pb.GetKeyMetadataRequest{
+				KeyId:   keyID,
+				Backend: "software",
+			})
+			assertNoError(t, err, "GetKeyMetadata after delete failed")
+			if got := metaResp.GetMetadata().GetStatus(); got != pb.KeyStatus_KEY_STATUS_PENDING_DELETION {
+				t.Fatalf("Expected status pending deletion, got: %v", got)
 			}
-			t.Logf("  ✓ Key deletion confirmed via gRPC")
+			if metaResp.GetMetadata().GetDeletionDate() <= time.Now().Unix() {
+				t.Fatal("A key pending deletion must carry a future deletion date")
+			}
+			t.Logf("  ✓ Key pending deletion confirmed via gRPC")
 		}
 
 		t.Log("✓ Complete workflow test passed!")

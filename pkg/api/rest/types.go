@@ -150,6 +150,9 @@ type ErrorResponse struct {
 	Error   string `json:"error"`
 	Message string `json:"message,omitempty"`
 	Code    int    `json:"code,omitempty"`
+	// Reason is a machine-readable cause, such as
+	// appraisal.EvidenceRefusedCode for a refused device evidence.
+	Reason string `json:"reason,omitempty"`
 }
 
 // SuccessResponse represents a generic success response.

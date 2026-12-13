@@ -1,6 +1,6 @@
 # go-xkms
 
-[![Go Version](https://img.shields.io/badge/Go-1.27.4-blue.svg)](https://golang.org)
+[![Go Version](https://img.shields.io/badge/Go-1.27.5-blue.svg)](https://golang.org)
 [![AGPL-3.0 License](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
 [![Commercial License](https://img.shields.io/badge/license-Commercial-green.svg)](LICENSE-COMMERCIAL.md)
 
@@ -366,7 +366,7 @@ The canonical `XKMS_*` environment variables (`XKMS_SO_PIN`, `XKMS_USER_PIN`,
 xkmsd --config xkmsd.yaml
 
 # Or via systemd (after installing service files)
-sudo systemctl start xkms
+sudo systemctl start xkmsd
 ```
 
 `--config` defaults to `/etc/xkms/xkmsd.yaml` when not given. If the daemon

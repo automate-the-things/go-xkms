@@ -44,7 +44,7 @@ const (
 	// RootTypeHardware is a UDS held in a secure element.
 	RootTypeHardware
 
-	// RootTypeSoftware is a UDS held in device storage, as on an AVR device
+	// RootTypeSoftware is a UDS held in device storage, as on a constrained device
 	// without a secure element.
 	RootTypeSoftware
 )

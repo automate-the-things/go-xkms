@@ -43,6 +43,10 @@ vi.mock("../src/stores/toast.svelte.ts", () => ({
   },
 }));
 
+vi.mock("../src/stores/session.svelte.ts", () => ({
+  can: () => true,
+}));
+
 import CaView from "../src/views/CaView.svelte";
 
 const caCert: GetCACertificateResponse = {
@@ -94,7 +98,7 @@ describe("CaView", () => {
     certificate.mockRejectedValue(new Error("CA not initialized"));
     render(CaView);
 
-    expect(await screen.findByText("CA not initialized")).toBeInTheDocument();
+    expect(await screen.findByText(/CA not initialized/)).toBeInTheDocument();
     // The tabs are not gated on caCert being present.
     expect(screen.getByRole("tab", { name: "Issue" })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Sign CSR" })).toBeInTheDocument();
@@ -151,7 +155,7 @@ describe("CaView", () => {
     await fireEvent.input(cnInput!, { target: { value: "host.example.com" } });
     await fireEvent.click(screen.getByRole("button", { name: "Issue certificate" }));
 
-    expect(await screen.findByText("profile not permitted")).toBeInTheDocument();
+    expect(await screen.findByText(/profile not permitted/)).toBeInTheDocument();
   });
 
   it("refuses to sign text that is not a PEM CSR", async () => {
@@ -200,8 +204,10 @@ describe("CaView", () => {
     await screen.findByText("CN=xKMS Root CA");
 
     await fireEvent.click(screen.getByRole("tab", { name: /Revoke/ }));
-    const serialInput = screen.getByRole("textbox");
+    const serialInput = screen.getByLabelText("Serial number");
     await fireEvent.input(serialInput, { target: { value: " 0a " } });
+    // Revoke is destructive: the serial is typed again to confirm.
+    await fireEvent.input(screen.getByLabelText(/Type the serial number to confirm/), { target: { value: "0a" } });
 
     // Reason select defaults to keyCompromise (value 1).
     await fireEvent.click(screen.getByRole("button", { name: "Revoke" }));
@@ -250,12 +256,12 @@ describe("CaView", () => {
     render(CaView);
     await screen.findByText("CN=xKMS Root CA");
 
-    await fireEvent.click(screen.getByRole("button", { name: "Download trust bundle" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Download chain" }));
 
     await waitFor(() => expect(bundle).toHaveBeenCalledOnce());
     expect(toasts).toContainEqual({
       kind: "success",
-      message: "Trust bundle downloaded (2 certificates).",
+      message: "CA chain downloaded (2 certificates).",
     });
   });
 
@@ -265,10 +271,13 @@ describe("CaView", () => {
     render(CaView);
     await screen.findByText("CN=xKMS Root CA");
 
-    await fireEvent.click(screen.getByRole("button", { name: "Download trust bundle" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Download chain" }));
 
     await waitFor(() =>
-      expect(toasts).toContainEqual({ kind: "error", message: "bundle unavailable" }),
+      expect(toasts).toContainEqual({
+        kind: "error",
+        message: "Could not download the CA chain: bundle unavailable. Try again in a moment.",
+      }),
     );
   });
 
@@ -278,7 +287,7 @@ describe("CaView", () => {
     await screen.findByText("CN=xKMS Root CA");
 
     // HTMLAnchorElement.click is stubbed to a vi.fn() in beforeEach.
-    await fireEvent.click(screen.getByRole("button", { name: "Download" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Download CA certificate" }));
 
     await waitFor(() => expect(HTMLAnchorElement.prototype.click).toHaveBeenCalled());
   });

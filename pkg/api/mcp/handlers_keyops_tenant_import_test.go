@@ -15,6 +15,7 @@ package mcp
 
 import (
 	"context"
+	"reflect"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -159,9 +160,9 @@ func TestHandler_ImportCeremony_RejectsSuppliedTenant(t *testing.T) {
 		{
 			name:   "getImportParameters",
 			method: "xkms.getImportParameters",
-			params: &GetImportParametersParams{
-				KeyID: "k", Backend: "software",
-				Algorithm: "RSAES_OAEP_SHA_256", TenantID: "tenant-b",
+			params: map[string]interface{}{
+				"key_id": "k", "backend": "software",
+				"algorithm": "RSAES_OAEP_SHA_256", "tenant_id": "tenant-b",
 			},
 			invoke: func(s *Server, ctx context.Context, r *JSONRPCRequest) (interface{}, error) {
 				return s.handleGetImportParameters(ctx, r)
@@ -170,10 +171,10 @@ func TestHandler_ImportCeremony_RejectsSuppliedTenant(t *testing.T) {
 		{
 			name:   "importKey",
 			method: "xkms.importKey",
-			params: &ImportKeyParams{
-				KeyID: "k", Backend: "software", KeyType: "symmetric",
-				KeySize: 256, WrappedKey: []byte("blob"),
-				Algorithm: "RSAES_OAEP_SHA_256", TenantID: "tenant-b",
+			params: map[string]interface{}{
+				"key_id": "k", "backend": "software", "key_type": "symmetric",
+				"key_size": 256, "wrapped_key": []byte("blob"),
+				"algorithm": "RSAES_OAEP_SHA_256", "tenant_id": "tenant-b",
 			},
 			invoke: func(s *Server, ctx context.Context, r *JSONRPCRequest) (interface{}, error) {
 				return s.handleImportKeyMaterial(ctx, r)
@@ -182,10 +183,10 @@ func TestHandler_ImportCeremony_RejectsSuppliedTenant(t *testing.T) {
 		{
 			name:   "copyKey",
 			method: "xkms.copyKey",
-			params: &CopyKeyParams{
-				SourceBackend: "software", SourceKeyID: "src",
-				DestBackend: "software", DestKeyID: "dst",
-				Algorithm: "RSAES_OAEP_SHA_256", TenantID: "tenant-b",
+			params: map[string]interface{}{
+				"source_backend": "software", "source_key_id": "src",
+				"dest_backend": "software", "dest_key_id": "dst",
+				"algorithm": "RSAES_OAEP_SHA_256", "tenant_id": "tenant-b",
 			},
 			invoke: func(s *Server, ctx context.Context, r *JSONRPCRequest) (interface{}, error) {
 				return s.handleCopyKey(ctx, r)
@@ -202,5 +203,15 @@ func TestHandler_ImportCeremony_RejectsSuppliedTenant(t *testing.T) {
 			require.Error(t, err, "a caller-named tenant must be refused, not acted on")
 			assert.ErrorIs(t, err, ErrTenantIDNotAccepted)
 		})
+	}
+}
+
+// TestCaller_ScopedParams_CarryNoTenant: the exported KeyService params take
+// the tenant from the caller's identity only, so none of them carries a
+// TenantID field (docs/SPEC.md kms-caller-identity).
+func TestCaller_ScopedParams_CarryNoTenant(t *testing.T) {
+	for _, v := range []interface{}{CopyKeyParams{}, GetImportParametersParams{}, ImportKeyParams{}} {
+		_, has := reflect.TypeOf(v).FieldByName("TenantID")
+		assert.False(t, has, "%T must not carry TenantID", v)
 	}
 }

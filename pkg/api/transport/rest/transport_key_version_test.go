@@ -45,7 +45,7 @@ func TestKeyVersions_ReachTheServer(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, transport.KeyVersionRetired, retired.State)
 
-	rotated, err := tr.RotateScopeKeys(ctx, &transport.RotateScopeKeysRequest{TenantID: "acme"})
+	rotated, err := tr.RotateScopeKeys(ctx, &transport.RotateScopeKeysRequest{})
 	require.NoError(t, err)
 	assert.Equal(t, "acme", rotated.TenantID)
 	require.Len(t, rotated.Results, 1)
