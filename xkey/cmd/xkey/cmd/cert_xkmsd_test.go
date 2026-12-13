@@ -60,6 +60,10 @@ func isolateCertPIV(t *testing.T) {
 func newPIVGenerateCmd(t *testing.T) *cobra.Command {
 	t.Helper()
 	cmd := &cobra.Command{RunE: runPivGenerate}
+	// cobra's Execute gives a command context.Background(); the tests call
+	// runPivGenerate directly, so set it here or GeneratePIVKey's tenant
+	// stamp (callerTenant, #2112) reads a nil context and panics.
+	cmd.SetContext(context.Background())
 	cmd.Flags().StringP("algorithm", "a", "ECCP256", "")
 	cmd.Flags().String("pin-policy", "once", "")
 	cmd.Flags().String("touch-policy", "never", "")
@@ -71,6 +75,9 @@ func newPIVGenerateCmd(t *testing.T) *cobra.Command {
 	cmd.Flags().Int("validity-days", 0, "")
 	cmd.Flags().StringP("output", "o", "", "")
 	addBarrierPasswordFlags(cmd) // the software PIV backend's key store
+	// cobra's Execute sets a context; a direct runPivGenerate call needs one,
+	// since xkms.GeneratePIVKey reads the caller's tenant from it.
+	cmd.SetContext(t.Context())
 	return cmd
 }
 
