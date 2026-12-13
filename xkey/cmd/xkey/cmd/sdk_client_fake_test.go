@@ -71,6 +71,10 @@ type baseSDKClient struct {
 	// SigningKeyService and AttestationAppraisalService complete
 	// transport.Client; these tests never call them.
 	transport.SigningKeyService
+
+	// ReleaseSigningService completes transport.Client; these tests never
+	// call it.
+	transport.ReleaseSigningService
 	transport.AttestationAppraisalService
 }
 

@@ -726,6 +726,7 @@ type Client interface {
 	SealStoreService
 	TPMPolicyService
 	SigningKeyService
+	ReleaseSigningService
 	AttestationAppraisalService
 	TrustRootService
 	OIDCCredentialService

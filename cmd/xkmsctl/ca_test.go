@@ -1873,3 +1873,7 @@ func (*mockCAClient) DeleteAttestationReferenceValues(context.Context, *transpor
 func (*mockCAClient) AppraiseAttestationQuote(context.Context, *transport.AppraiseAttestationQuoteRequest) (*transport.AttestationResult, error) {
 	return nil, nil
 }
+
+func (*mockCAClient) SignReleaseCoRIM(context.Context, *transport.SignReleaseCoRIMRequest) (*transport.SignReleaseCoRIMResponse, error) {
+	return nil, nil
+}

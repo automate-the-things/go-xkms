@@ -224,6 +224,20 @@ kept "$HO@sha256:$HB"
 kept "go-xkms-ci-handoff:$HC"
 kept "$HO@sha256:$HC"
 
+# The content tags of the images that read no source tree
+# (scripts/ci-registry.sh handoff): reaped once no job tagged them for
+# REAP_IMAGE_MIN_AGE, kept while fresh or in use.
+cat >"$STATE" <<EOF
+go-xkms-ci-softhsm 0123456789abcdef <none> $OLD 1577836800
+go-xkms-ci-swtpm 0123456789abcdef <none> $NOW $NOW_UNIX
+go-xkms-ci-dev 0123456789abcdef <none> $OLD 1577836800
+EOF
+start_case "reap: a stale softhsm or dev content tag goes; a fresh swtpm one stays"
+run_reaper go-xkms-ci-
+removed "go-xkms-ci-softhsm:0123456789abcdef"
+kept "go-xkms-ci-swtpm:0123456789abcdef"
+removed "go-xkms-ci-dev:0123456789abcdef"
+
 if [ "$FAILURES" -ne 0 ]; then
   echo "FAILED: $FAILURES assertion(s)"
   exit 1
