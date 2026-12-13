@@ -120,15 +120,17 @@
   }
 
   // Unpairs the device the confirmation was opened for: a browser extension
-  // through the pairing service by its origin, a phone or agent through the
-  // phone service by its name.
+  // through the pairing service by its origin, an agent through the agent
+  // service by its ID, a phone through the phone service by its name.
   async function handleUnpair(): Promise<void> {
     const target = device;
     if (!showUnpairConfirm || !target || deviceKey(target) !== confirmKey) return;
     showUnpairConfirm = false;
     const ok = target.type === 'extension'
       ? await callBackendVoid('PairingService', 'Unpair', target.address)
-      : await callBackendVoid('PhoneService', 'Unpair', target.name);
+      : target.type === 'agent'
+        ? await callBackendVoid('AgentService', 'RemoveAgent', target.agentId ?? '')
+        : await callBackendVoid('PhoneService', 'Unpair', target.name);
     if (ok) {
       removeDevice(target);
       addNotification('info', `Device ${target.name} unpaired`);
@@ -370,6 +372,7 @@
               </div>
             {/if}
 
+            {#if device.type === 'phone'}
             <div class="section-actions">
               <Button variant="tertiary" size="sm" on:click={handleAttestNow} disabled={attesting}>
                 {attesting ? 'Attesting...' : 'Attest Now'}
@@ -382,6 +385,7 @@
                 {/if}
               {/if}
             </div>
+            {/if}
           </div>
         </Card>
       {/if}

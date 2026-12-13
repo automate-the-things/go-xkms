@@ -14,7 +14,7 @@
   import { mdiPlus, mdiLanConnect, mdiCellphone, mdiPuzzleOutline, mdiDotsVertical } from '$lib/utils/icons';
   import { clickOutside } from '$lib/actions/clickOutside';
   import { navigateTo, appState } from '$lib/stores/app';
-  import { pairedDevices, deviceKey, mergeBackendDevices, reconcileExtensionDevices, extensionChangeCount, updateDeviceConnection, updateDeviceAttestation, updateDeviceBackend, removeDevice } from '$lib/stores/pairing';
+  import { pairedDevices, deviceKey, replaceDevicesOfType, reconcileExtensionDevices, extensionChangeCount, updateDeviceConnection, updateDeviceAttestation, updateDeviceBackend, removeDevice } from '$lib/stores/pairing';
   import type { PairedDevice, DeviceAttestation, PairedDeviceType, BackendExtensionPairing } from '$lib/stores/pairing';
   import { addNotification } from '$lib/stores/notifications';
   import { isWailsAvailable, callBackend, callBackendVoid, callBackendWithError } from '$lib/api/backend';
@@ -83,13 +83,14 @@
     });
 
   /**
-   * Loads the paired phones and agents from the phone service and the
-   * paired browser extensions from the pairing service, which reads the
-   * pairing file the xkey CLI also writes. A failed read leaves its rows as
+   * Loads the paired phones from the phone service, the enrolled agents
+   * from the agent service and the paired browser extensions from the
+   * pairing service, which reads the pairing file the xkey CLI also writes.
+   * Each list replaces only its own rows, and a failed read leaves them as
    * they were.
    */
   async function refreshDevices(): Promise<void> {
-    await Promise.all([refreshPhones(), refreshExtensions()]);
+    await Promise.all([refreshPhones(), refreshAgents(), refreshExtensions()]);
   }
 
   /**
@@ -125,7 +126,7 @@
       return;
     }
     const devices = result ?? [];
-    mergeBackendDevices(devices.map((d) => ({
+    replaceDevicesOfType('phone', devices.map((d) => ({
       name: d.name,
       address: d.address,
       paired: d.paired_at,
@@ -136,8 +137,45 @@
       isBackend: d.is_backend || false,
       attestation: null,
       policy: null,
-      type: d.type || 'phone',
+      type: 'phone',
     })));
+  }
+
+  /** One enrolled agent in AgentService.ListAgents. */
+  interface BackendAgent {
+    id: string;
+    name: string;
+    address: string;
+    enrolled_at: string;
+    last_seen: string;
+    status: string;
+    connected: boolean;
+  }
+
+  /**
+   * Lists the enrolled agents, revoked ones excepted. A failed read keeps the
+   * listed agents; the agent service is unavailable until the desktop has
+   * an enrollment store, so the failure is logged, not reported.
+   */
+  async function refreshAgents(): Promise<void> {
+    const { result, error } = await callBackendWithError<BackendAgent[] | null>('AgentService', 'ListAgents');
+    if (error !== undefined) return;
+    replaceDevicesOfType('agent', (result ?? [])
+      .filter((a) => a.status !== 'revoked')
+      .map((a) => ({
+        name: a.name || a.id,
+        address: a.address || a.id,
+        agentId: a.id,
+        paired: a.enrolled_at,
+        securityLevel: 'mTLS',
+        attestationStatus: a.connected ? 'connected' : 'disconnected',
+        lastAttestation: a.last_seen || null,
+        isDefault: false,
+        isBackend: false,
+        attestation: null,
+        policy: null,
+        type: 'agent',
+      })));
   }
 
   onMount(async () => {
@@ -225,13 +263,16 @@
 
   /**
    * Unpairs a browser extension through the pairing service by its origin,
-   * and a phone or agent through the phone service by its name.
+   * an enrolled agent through the agent service by its id (which revokes
+   * its certificate), and a phone through the phone service by its name.
    */
   async function handleUnpair(device: PairedDevice): Promise<void> {
     closeMenu();
     const ok = device.type === 'extension'
       ? await callBackendVoid('PairingService', 'Unpair', device.address)
-      : await callBackendVoid('PhoneService', 'Unpair', device.name);
+      : device.type === 'agent'
+        ? await callBackendVoid('AgentService', 'RemoveAgent', device.agentId ?? '')
+        : await callBackendVoid('PhoneService', 'Unpair', device.name);
     if (ok) {
       removeDevice(device);
       addNotification('info', `${device.name} unpaired`);
@@ -330,9 +371,9 @@
           </button>
           {#if openMenuKey === row.id}
             <div class="context-menu" on:click|stopPropagation on:keydown|stopPropagation role="menu" tabindex="0">
-              <!-- Connect, Disconnect and Attest act through the phone
-                   service, which knows phones and agents only. -->
-              {#if row.type !== 'extension'}
+              <!-- Connect, Disconnect, Attest and the phone Unpair act
+                   through the phone service, which knows phones only. -->
+              {#if row.type === 'phone'}
                 {#if row.status !== 'connected'}
                   <button class="menu-item" on:click={() => handleConnect(row._device)}>Connect</button>
                 {:else}

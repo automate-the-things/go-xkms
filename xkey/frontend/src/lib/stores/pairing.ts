@@ -60,6 +60,8 @@ export interface PairedDevice {
   attestation: DeviceAttestation | null;
   policy: AttestationPolicy | null;
   type: PairedDeviceType;
+  /** The enrollment id of an agent, which AgentService.RemoveAgent takes. */
+  agentId?: string;
 }
 
 export interface PairingState {
@@ -186,16 +188,16 @@ export function upsertDevice(device: PairedDevice): void {
 }
 
 /**
- * Replaces the phones and agents with the phone service's list and keeps
- * every browser extension it does not carry: the phone service does not
- * list extensions (see reconcileExtensionDevices).
+ * Replaces the rows of one type with a backend's list of that type and
+ * keeps every other row: the phone service lists phones only, the agent
+ * service enrolled agents only and the pairing service extensions only, so
+ * no list says anything about another type's rows.
  */
-export function mergeBackendDevices(devices: PairedDevice[]): void {
-  pairingState.update((s) => {
-    const listed = new Set(devices.map(deviceKey));
-    const extensions = s.devices.filter((d) => d.type === 'extension' && !listed.has(deviceKey(d)));
-    return { ...s, devices: [...devices, ...extensions] };
-  });
+export function replaceDevicesOfType(type: PairedDeviceType, devices: PairedDevice[]): void {
+  pairingState.update((s) => ({
+    ...s,
+    devices: [...s.devices.filter((d) => d.type !== type), ...devices.map((d) => ({ ...d, type }))],
+  }));
 }
 
 /** One extension in PairingService.GetExtensionFullStatus's paired_extensions. */

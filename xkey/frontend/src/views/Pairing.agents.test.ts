@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom/vitest';
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
-import { render, cleanup } from '@testing-library/svelte';
+import { render, cleanup, fireEvent, within } from '@testing-library/svelte';
 import { get } from 'svelte/store';
 import Pairing from './Pairing.svelte';
 import { pairedDevices, setDevices } from '$lib/stores/pairing';
@@ -78,6 +78,23 @@ describe('Pairing view on a desktop with an enrolled agent', () => {
 
     await vi.waitFor(() => expect(view.getByText('Pixel')).toBeInTheDocument());
     expect(get(pairedDevices).find((d) => d.name === 'Pixel')?.type).toBe('phone');
+  });
+
+  it('removes an agent through the agent service and offers it no phone action', async () => {
+    svc.AgentService.ListAgents = vi.fn(async () => [enrolled]);
+    svc.AgentService.RemoveAgent = vi.fn(async () => null);
+    const view = render(Pairing);
+    await vi.waitFor(() => expect(view.getByText('build-01')).toBeInTheDocument());
+    const row = view.getByText('build-01').closest('tr') as HTMLElement;
+    await fireEvent.click(within(row).getByLabelText('Actions'));
+
+    expect(within(row).queryByText('Connect')).not.toBeInTheDocument();
+    expect(within(row).queryByText('Attest')).not.toBeInTheDocument();
+    await fireEvent.click(within(row).getByText('Unpair'));
+
+    await vi.waitFor(() => expect(svc.AgentService.RemoveAgent).toHaveBeenCalledWith('agent-1'));
+    expect(svc.PhoneService.Unpair).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(agents()).toHaveLength(0));
   });
 
   it('drops an agent the agent service no longer lists, and a revoked one', async () => {
