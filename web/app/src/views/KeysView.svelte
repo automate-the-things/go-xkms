@@ -50,6 +50,8 @@
   // to either without one, so the view lists every backend's keys and the
   // generate dialog names the backend that holds the new key.
   let backendIds = $state<string[]>([]);
+  // Each backend's type: the drawer gates HMAC and the cipher modes on it.
+  let backendTypes = $state<Record<string, string>>({});
   let gBackend = $state("");
 
   async function load(): Promise<void> {
@@ -59,6 +61,7 @@
       const client = getSDKClient();
       const { backends } = await client.backends.list();
       backendIds = backends.map((b) => b.id);
+      backendTypes = Object.fromEntries(backends.map((b) => [b.id, b.type]));
       if (!backendIds.includes(gBackend)) gBackend = backendIds[0] ?? "";
       const lists = await Promise.all(backendIds.map((id) => client.keys.list(id)));
       keys = lists.flatMap((resp) => resp.keys);
@@ -302,6 +305,7 @@
     <KeyDetail
       keyInfo={selected}
       allKeys={keys}
+      backendType={backendTypes[selected.backend]}
       initialTab={detailTab}
       initialOp={detailOp}
       onClose={closeDetail}

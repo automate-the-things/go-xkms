@@ -23,6 +23,7 @@
     enabledOperations,
     operationDisabledReason,
     visibleKeyTabs,
+    STATUS_UNREAD,
     type KeyOperation,
     type KeyTab,
   } from "$lib/keyDetailTabs.ts";
@@ -39,8 +40,13 @@
     initialTab?: KeyTab;
     /** The operation to open first on the Operations section. */
     initialOp?: KeyOperation;
+    /**
+     * The type of the backend that holds the key, from the backend list:
+     * HMAC and the cipher modes follow it. Undefined when not known.
+     */
+    backendType?: string;
   }
-  let { keyInfo, allKeys, onClose, onChanged, initialTab, initialOp }: Props = $props();
+  let { keyInfo, allKeys, onClose, onChanged, initialTab, initialOp, backendType }: Props = $props();
 
   const tabs = $derived(visibleKeyTabs(keyInfo, can));
   // The props seed the first section only: KeysView remounts this drawer
@@ -105,28 +111,39 @@
 
   // The key's own status: disabling or revoking a key keeps its current
   // version enabled, so the operations read it from the key's metadata when
-  // the role may (keys get). Unknown otherwise: the server has the last word.
-  let status = $state<string | undefined>(undefined);
+  // the role may (keys get). Unknown when the role cannot read metadata (the
+  // server then has the last word); STATUS_UNREAD when the lookup failed,
+  // which closes the gate until a retry reads it. The lookup re-runs when
+  // the grant arrives: a link opened before the session loaded asks then.
+  let status = $state<string | null | undefined>(undefined);
+  let statusErr = $state<string | null>(null);
+  let statusSeq = $state(0);
   let statusFor = "";
   $effect(() => {
-    const k = JSON.stringify([keyInfo.backend, keyInfo.key_id]);
+    const mayGet = can("keys", "get");
+    const k = JSON.stringify([keyInfo.backend, keyInfo.key_id, mayGet, statusSeq]);
     if (k === statusFor) return;
     statusFor = k;
     status = undefined;
-    if (!can("keys", "get")) return;
+    statusErr = null;
+    if (!mayGet) return;
     const info = keyInfo;
     keyStatus(info)
       .then((st) => {
         if (statusFor === k) status = st;
       })
-      .catch(() => {});
+      .catch((e: unknown) => {
+        if (statusFor !== k) return;
+        status = STATUS_UNREAD;
+        statusErr = e instanceof Error ? e.message : String(e);
+      });
   });
 
-  const ops = $derived(enabledOperations(keyInfo, keyState, can, status));
+  const ops = $derived(enabledOperations(keyInfo, keyState, can, status, backendType));
   const op = $derived<KeyOperation | undefined>(chosenOp !== null && ops.includes(chosenOp) ? chosenOp : ops[0]);
 
   function disabledReason(o: KeyOperation): string | null {
-    return operationDisabledReason(o, keyInfo, keyState, can, status);
+    return operationDisabledReason(o, keyInfo, keyState, can, status, backendType);
   }
 
   // Activity: the key's version history, newest first.
@@ -451,6 +468,12 @@
           {/if}
         </div>
       {:else if tab === "operations"}
+        {#if statusErr !== null}
+          <Alert kind="error" class="mb-3">
+            <span>The key's status could not be read, so no operation runs until it is: {statusErr}</span>
+            <button class="btn btn-sm" onclick={() => statusSeq++}>Retry</button>
+          </Alert>
+        {/if}
         <div role="tablist" aria-label="Operations" class="tabs tabs-bordered tabs-sm mb-4 flex-wrap">
           {#each allOps as o (o)}
             {@const reason = disabledReason(o)}
@@ -531,15 +554,15 @@
           {/if}
         </div>
       {:else if op === "encrypt"}
-        <EncryptPanel {keyInfo} />
+        <EncryptPanel {keyInfo} {backendType} />
       {:else if op === "decrypt"}
-        <DecryptPanel {keyInfo} />
+        <DecryptPanel {keyInfo} {backendType} />
       {:else if op === "hmac"}
         <HmacPanel {keyInfo} />
       {:else if op === "wrap"}
         <WrapPanel {keyInfo} {allKeys} {onChanged} />
       {:else if op === "rewrap"}
-        <RewrapPanel {keyInfo} {allKeys} />
+        <RewrapPanel {keyInfo} {allKeys} {backendType} />
       {:else if op === "derive"}
         <DerivePanel {keyInfo} />
       {:else if op === "data-key"}
