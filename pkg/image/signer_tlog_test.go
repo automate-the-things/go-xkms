@@ -33,7 +33,7 @@ func tlogSigner(t *testing.T, f *signerFixture, rec tlog.Appender) (*Signer, *x5
 	key := newECDSAKey(t)
 	cert := f.pki.codeSigning(t, key.Public())
 	signer, err := NewSigner(&SignerConfig{
-		Signer:      key,
+		Signer:      kms(key),
 		Certificate: cert,
 		Chain:       []*x509.Certificate{f.pki.certificate},
 		Registry:    f.client,
