@@ -267,7 +267,6 @@ func TestHandleIssueAKCertificate_BadRequests(t *testing.T) {
 		// The old one-shot body: a software key with no evidence.
 		"software key only": `{"common_name":"device1","public_key":"ZGF0YQ=="}`,
 		"no challenge id":   `{"activated_secret":"c2VjcmV0"}`,
-		"no secret":         `{"challenge_id":"c-1"}`,
 	}
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {

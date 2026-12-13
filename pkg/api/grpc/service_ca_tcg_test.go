@@ -263,8 +263,6 @@ func TestIssueAKCertificate(t *testing.T) {
 		svc.SetCA(&mockCAIssueAK{})
 		_, err := svc.IssueAKCertificate(context.Background(), &pb.IssueAKCertificateRequest{ActivatedSecret: []byte("s")})
 		assert.Equal(t, codes.InvalidArgument, code(t, err))
-		_, err = svc.IssueAKCertificate(context.Background(), &pb.IssueAKCertificateRequest{ChallengeId: "id"})
-		assert.Equal(t, codes.InvalidArgument, code(t, err))
 	})
 
 	t.Run("returns error when CA does not support TCG", func(t *testing.T) {

@@ -55,7 +55,6 @@ var (
 	ErrMissingAKPublicArea    = &tcgCAError{"missing ak public area"}
 	ErrMissingEKCertificate   = &tcgCAError{"missing ek certificate"}
 	ErrMissingChallengeID     = &tcgCAError{"missing challenge id"}
-	ErrMissingActivatedSecret = &tcgCAError{"missing activated secret"}
 	ErrMissingTCGCSR          = &tcgCAError{"missing TCG CSR data"}
 	ErrMissingPackedCSR       = &tcgCAError{"missing packed CSR data"}
 	ErrTCGCANotSupported      = &tcgCAError{"CA does not support TCG operations"}
@@ -138,10 +137,8 @@ func (h *CAHandlers) HandleIssueAKCertificate(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	if len(req.ActivatedSecret) == 0 {
-		writeError(w, ErrMissingActivatedSecret, http.StatusBadRequest)
-		return
-	}
+	// An empty secret goes to the CA, which consumes the challenge and
+	// refuses it.
 
 	resp, err := tcg.IssueAKCertificate(r.Context(), &req)
 	if err != nil {

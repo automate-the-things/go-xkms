@@ -155,9 +155,8 @@ func (s *Service) IssueAKCertificate(ctx context.Context, req *pb.IssueAKCertifi
 		return nil, status.Error(codes.InvalidArgument, "challenge id is required")
 	}
 
-	if len(req.GetActivatedSecret()) == 0 {
-		return nil, status.Error(codes.InvalidArgument, "activated secret is required")
-	}
+	// An empty secret goes to the CA, which consumes the challenge and
+	// refuses it.
 
 	issuer, ok := ca.(grpcCAMethodIssueAK)
 	if !ok {
