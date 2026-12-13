@@ -3364,9 +3364,9 @@ integration-test-fido2-multiprotocol:
 
 .PHONY: integration-test-oidc-credentials
 ## integration-test-oidc-credentials: Server-side OIDC credentials end to end (devcontainer):
-## a real xkmsd on every transport driven by xkey and xkmsctl, and the
+## a real xkmsd on every transport driven by xkmsctl, and the
 ## refresh lock and scheduler election over a real raft qrdb node
-# The suite builds xkmsd, xkmsctl and xkey inside the devcontainer, so it
+# The suite builds xkmsd and xkmsctl inside the devcontainer, so it
 # resolves the private first-party modules through the staged gomodauth env.
 integration-test-oidc-credentials: stage-gomodauth
 	$(call run_in_devcontainer,if [ -s build/docker/devcontainer/gomodauth.env ]; then . build/docker/devcontainer/gomodauth.env; fi; $(GO) test -v -count=1 -tags='$(call go_tags,integration codec_cbor codec_json codec_msgpack)' ./test/integration/oidccredentials/... -timeout 20m,integration-test-oidc-credentials)
@@ -4348,7 +4348,7 @@ check-test-helpers:
 
 # Modules that `vet` and `lint` cover. Go tooling does not cross module
 # boundaries, so `./...` from the root reaches the root module ONLY -- this
-# repository has four go.mod files and CI was linting one of them (#81).
+# repository has three go.mod files and CI was linting one of them (#81).
 #
 # gofmt is not listed here because it is path-based rather than module-based:
 # `gofmt -l .` from the root already reaches every file in every module.
