@@ -219,6 +219,24 @@ func TestCapabilities_FlagsAgreeWithRouteGuards(t *testing.T) {
 	}
 }
 
+// TestCapabilityFlags_KeysAreTheDocumentedSet pins /auth/me's capability
+// keys to the list docs/web-console/engineering.md documents for
+// capabilityFlags(): a key added or dropped here must be added to or dropped
+// from that list too. There is no "factors" key.
+func TestCapabilityFlags_KeysAreTheDocumentedSet(t *testing.T) {
+	documented := []string{
+		"webauthn", "piv_login", "rbac", "ca", "tenants", "passwords", "platform",
+		"tpm_policies", "oidc_credentials", "cluster", "ssh", "frost", "trust_roots",
+	}
+	server := newCapabilitiesTestServer(t, nil)
+	wireGatedSubsystems(server)
+	keys := make([]string, 0, len(documented))
+	for key := range server.capabilityFlags() {
+		keys = append(keys, key)
+	}
+	assert.ElementsMatch(t, documented, keys)
+}
+
 func TestCapabilities_PIVLoginEnabled(t *testing.T) {
 	server := newCapabilitiesTestServer(t, func(c *Config) {
 		c.PIVLogin = &PIVLoginOptions{Enabled: true}
