@@ -131,6 +131,17 @@ func (e *enrollFinalizeSetup) setOrderStatus(t *testing.T, status string) {
 	require.NoError(t, orderDAO.Save(ctx, stored))
 }
 
+func (e *enrollFinalizeSetup) updateOrder(t *testing.T, mutate func(*entities.ACMEOrder)) {
+	t.Helper()
+	ctx := context.Background()
+	orderDAO, err := e.service.storageFactory.OrderDAO(e.account.ID)
+	require.NoError(t, err)
+	stored, err := orderDAO.Get(ctx, e.order.ID)
+	require.NoError(t, err)
+	mutate(stored)
+	require.NoError(t, orderDAO.Save(ctx, stored))
+}
+
 // A ready order has not been issued anything yet: it learns that a
 // configuration exists (204, so the device finalizes enroll-01) and never
 // receives the template.
@@ -216,9 +227,11 @@ func TestOrderDeviceConfiguration_NoMatchGetsNoTemplate(t *testing.T) {
 			}
 			setup.withDeviceConfiguration(t, cfg)
 
-			resp := setup.downloadConfiguration(t, tt.mac)
-
-			assertNoDeviceConfiguration(t, resp)
+			// A ready order is probed, a finalized one downloads: neither
+			// reports a match for another device.
+			assertNoDeviceMatch(t, setup.downloadConfiguration(t, tt.mac))
+			setup.setOrderStatus(t, common.StatusValid)
+			assertNoDeviceMatch(t, setup.downloadConfiguration(t, tt.mac))
 		})
 	}
 }
@@ -230,6 +243,15 @@ func assertNoDeviceConfiguration(t *testing.T, resp *httptest.ResponseRecorder) 
 	assert.NotEqual(t, http.StatusOK, resp.Code)
 	assert.NotContains(t, resp.Body.String(), string(deviceConfigTemplate))
 	assert.NotContains(t, resp.Body.String(), "edge-01")
+}
+
+// assertNoDeviceMatch requires the typed no-configuration answer: a device
+// that does not match is told so, never answered 204 (a ready order's match)
+// or given a template.
+func assertNoDeviceMatch(t *testing.T, resp *httptest.ResponseRecorder) {
+	t.Helper()
+	assertNoConfigurationProblem(t, resp)
+	assertNoDeviceConfiguration(t, resp)
 }
 
 func TestOrderDeviceConfiguration_NoConfigurationRoutesToEndorse01(t *testing.T) {
@@ -298,9 +320,65 @@ func TestOrderDeviceConfiguration_AnotherAccountIsRefused(t *testing.T) {
 	otherKey := generateTestKey(t)
 	other := createTestAccount(t, setup.service, otherKey)
 
-	resp := setup.downloadConfigurationAs(t, otherKey, other.ID, deviceConfigMAC)
+	for _, status := range []string{common.StatusReady, common.StatusValid} {
+		setup.setOrderStatus(t, status)
+		resp := setup.downloadConfigurationAs(t, otherKey, other.ID, deviceConfigMAC)
 
-	assertNoDeviceConfiguration(t, resp)
+		// The order is not among the other account's orders.
+		require.Equal(t, http.StatusBadRequest, resp.Code, "%s order: %s", status, resp.Body.String())
+		assert.Contains(t, resp.Body.String(), "urn:ietf:params:acme:error:malformed")
+		assert.NotContains(t, resp.Body.String(), string(deviceConfigTemplate))
+	}
+}
+
+// An order past its expiry is neither probed nor served, whatever its
+// stored status.
+func TestOrderDeviceConfiguration_ExpiredOrderIsRefused(t *testing.T) {
+	for _, status := range []string{common.StatusReady, common.StatusValid} {
+		t.Run(status, func(t *testing.T) {
+			setup := newEnrollFinalizeSetup(t, common.ChallengeTypeEnroll01, true)
+			setup.withDeviceConfiguration(t, setup.deviceConfiguration(t))
+			setup.setOrderStatus(t, status)
+			setup.updateOrder(t, func(o *entities.ACMEOrder) {
+				o.Expires = time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
+			})
+
+			resp := setup.downloadConfiguration(t, deviceConfigMAC)
+
+			require.Equal(t, http.StatusForbidden, resp.Code, resp.Body.String())
+			assert.Contains(t, resp.Body.String(), "urn:ietf:params:acme:error:orderNotReady")
+			assert.NotContains(t, resp.Body.String(), string(deviceConfigTemplate))
+		})
+	}
+}
+
+// An order whose enroll-01 evidence names more than one EK cannot say which
+// device finalization bound, so it gets no configuration: a template is
+// never released for another device that completed a challenge on it.
+func TestOrderDeviceConfiguration_AmbiguousEvidenceIsRefused(t *testing.T) {
+	otherEK := selfSignedDER(t, "ek-other", big.NewInt(42), 365*24*time.Hour)
+	setup := newEnrollFinalizeSetup(t, common.ChallengeTypeEnroll01, true)
+	other := setup.deviceConfiguration(t)
+	other.EKPublicKey = ekPublicKeyDER(t, otherEK)
+	setup.withDeviceConfiguration(t, other)
+
+	authz := authorizeOrder(t, setup.service, setup.account, setup.order,
+		entities.ACMEIdentifier{Type: common.AuthzTypePermanentIdentifier, Value: "device-b.example.com"},
+		common.ChallengeTypeEnroll01)
+	authz.Challenges[0].DeviceAttestation = &entities.DeviceAttestation{
+		Format:             "enroll-01",
+		DeviceIdentityType: common.AuthzTypePermanentIdentifier,
+		LeafDER:            otherEK,
+	}
+	authzDAO, err := setup.service.storageFactory.AuthorizationDAO(setup.account.ID)
+	require.NoError(t, err)
+	require.NoError(t, authzDAO.Save(context.Background(), authz))
+	setup.setOrderStatus(t, common.StatusValid)
+
+	resp := setup.downloadConfiguration(t, deviceConfigMAC)
+
+	require.Equal(t, http.StatusInternalServerError, resp.Code, resp.Body.String())
+	assert.NotContains(t, resp.Body.String(), string(deviceConfigTemplate))
 }
 
 func TestOrderDeviceConfiguration_MalformedMACIsMalformed(t *testing.T) {
