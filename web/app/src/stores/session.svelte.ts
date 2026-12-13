@@ -90,6 +90,14 @@ export function lacks(resource: string, action: string): boolean {
   return _me !== null && !can(resource, action);
 }
 
+/**
+ * sessionTenant is the current identity's tenant (/auth/me tenant_id), or
+ * undefined without a session or a tenant.
+ */
+export function sessionTenant(): string | undefined {
+  return _me?.tenant_id;
+}
+
 /** hasCapability reports whether an optional server subsystem is wired. */
 export function hasCapability(name: string): boolean {
   return _me?.capabilities?.[name] === true;

@@ -154,7 +154,7 @@ screens are all hidden for the signed-in identity is not shown.
 | Devices | TPM Policies, TPM Policy Detail, TPM Key Policy | `#/tpm/policies`, `#/tpm/policies/detail`, `#/tpm/key-policy` |
 | Secrets | Passwords, Password Access Mode, Platform Secrets, Secret Names, OIDC Credentials | `#/passwords`, `#/passwords/access-mode`, `#/platform`, `#/platform/secrets`, `#/oidc/credentials` |
 | SSH | SSH, SSH Trust, SSH Sign, SSH Key Import | `#/ssh`, `#/ssh/trust`, `#/ssh/sign`, `#/ssh/import` |
-| Access | Tenant Quotas, Users, Add Passkey, User Detail, Tenants, Tenant TPM, Tenant Detail | `#/tenants/quotas`, `#/users`, `#/account/passkeys`, `#/users/detail`, `#/tenants`, `#/tenants/tpm`, `#/tenants/detail` |
+| Access | Tenant Quotas, Users, Add Passkey, User Detail, Tenants, Tenant TPM, Tenant Detail | `#/tenants/quotas`, `#/users`, `#/account/passkeys`, `#/users/<id>[/<tab>]`, `#/tenants`, `#/tenants/tpm`, `#/tenants/<id>[/<tab>]` |
 | System | Backends, Backend Diagnostics, PIN, PIN Setup, PIV, PIV Slots, Boot Credentials, Bootstrap Keys, Settings, Tenant Entitlements | `#/backends`, `#/backends/diagnostics`, `#/pin`, `#/pin/setup`, `#/piv`, `#/piv/slots`, `#/credentials/boot`, `#/bootstrap/keys`, `#/settings`, `#/tenants/entitlements` |
 
 Every nav entry is gated twice: an RBAC gate hides an entry the identity

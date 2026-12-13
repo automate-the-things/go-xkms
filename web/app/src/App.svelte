@@ -33,10 +33,8 @@
   import WrappedDataKeyView from "$views/WrappedDataKeyView.svelte";
   import KeyBatchView from "$views/KeyBatchView.svelte";
   import SshSignView from "$views/SshSignView.svelte";
-  import TenantDetailView from "$views/TenantDetailView.svelte";
   import KeyPublicKeyView from "$views/KeyPublicKeyView.svelte";
   import KeyLifecycleView from "$views/KeyLifecycleView.svelte";
-  import UserDetailView from "$views/UserDetailView.svelte";
   import TpmPolicyDetailView from "$views/TpmPolicyDetailView.svelte";
   import CertificatesView from "$views/CertificatesView.svelte";
   import CertImportView from "$views/CertImportView.svelte";
@@ -46,7 +44,7 @@
   import TpmPoliciesView from "$views/TpmPoliciesView.svelte";
   import SealView from "$views/SealView.svelte";
   import TpmKeyPolicyView from "$views/TpmKeyPolicyView.svelte";
-  import UsersView from "$views/UsersView.svelte";
+  import UserDetailView from "$views/UserDetailView.svelte";\n  import TenantDetailView from "$views/TenantDetailView.svelte";\n  import UsersView from "$views/UsersView.svelte";
   import AddPasskeyView from "$views/AddPasskeyView.svelte";
   import TenantsView from "$views/TenantsView.svelte";
   import RouteGate from "$components/RouteGate.svelte";
@@ -148,14 +146,16 @@
     {:else if routerStore.name === "wrappedDataKey"}<WrappedDataKeyView />
     {:else if routerStore.name === "keyBatch"}<KeyBatchView />
     {:else if routerStore.name === "sshSign"}<SshSignView />
-    {:else if routerStore.name === "tenantDetail"}<TenantDetailView />
     {:else if routerStore.name === "keyPublicKey"}<KeyPublicKeyView />
     {:else if routerStore.name === "keyLifecycle"}<KeyLifecycleView />
-    {:else if routerStore.name === "userDetail"}<UserDetailView />
     {:else if routerStore.name === "tpmPolicyDetail"}<TpmPolicyDetailView />
     {:else if routerStore.name === "tenants"}
       <TenantsView />
     {:else if routerStore.name === "tenantTpm"}<TenantTpmView />
+    {:else if routerStore.name === "userDetail"}
+      <UserDetailView id={routerStore.params.id ?? ""} tab={routerStore.params.tab} />
+    {:else if routerStore.name === "tenantDetail"}
+      <TenantDetailView id={routerStore.params.id ?? ""} tab={routerStore.params.tab} />
     {:else if routerStore.name === "passwords"}
       <PasswordsView />
     {:else if routerStore.name === "passwordAccessMode"}<PasswordAccessModeView />
