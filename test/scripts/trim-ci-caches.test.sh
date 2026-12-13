@@ -90,13 +90,29 @@ case $ep in
     script=$2 name=$3
     shift 4
     # A volume always has its directory on the daemon host.
-    [ "$name" != ci-cache-lock ] || mkdir -p "$FAKE_ROOT/$vol"
+    mkdir -p "$FAKE_ROOT/$vol"
     [ -d "$FAKE_ROOT/$vol" ] || { echo 0; exit 0; }
     exec sh -c "$script" "$name" "$FAKE_ROOT/$vol" "$@" ;;
 esac
 exit 0
 FAKE
 chmod +x "$FAKE_BIN/docker"
+
+# Fake go for the trim's in-volume `go clean -cache` (run on the stand-in by the
+# fake docker): logs the call and whether a stage could take its shared lock
+# on the volume while the clean runs. FAKE_GO_KILL_LOCKER=1 first kills the
+# shell that took the trim's exclusive lock (the holder lost mid-deletion).
+cat > "$FAKE_BIN/go" <<'FAKE'
+#!/bin/bash
+if [ -n "${FAKE_GO_KILL_LOCKER:-}" ]; then
+  kill -9 "$PPID" 2>/dev/null
+  sleep 0.3
+fi
+state=free
+flock -s -n "$GOCACHE/.ci-cache.lock" true 2>/dev/null || state=held
+printf 'fake-go %s lock=%s\n' "$*" "$state" >> "$FAKE_DOCKER_LOG"
+FAKE
+chmod +x "$FAKE_BIN/go"
 
 FAILURES=0
 
@@ -243,11 +259,43 @@ fi
 start_case "a gobuild volume over the bound on its own gets go clean -cache"
 setup "p-ci-cache-locked-pr-gobuild 2000000"
 run_script 0 "p-ci-cache-locked-pr-gobuild"
-if grep -q -- "-e GOCACHE=/c .*--entrypoint go toolchain:test clean -cache" "$CALL_LOG" &&
+if grep -q -- "-e GOCACHE=/c .*--entrypoint sh toolchain:test -c .*flock -nx 3.* trim-ci-cache /c GOCACHE=\$1 go clean -cache" "$CALL_LOG" &&
    rw_mounted p-ci-cache-locked-pr-gobuild; then
-    pass "go clean -cache on the mounted volume"
+    pass "go clean -cache on the mounted volume, under the lock its container takes"
 else
     fail "no go clean -cache for a gobuild volume over the bound alone"
+fi
+if grep -q "^fake-go clean -cache lock=held$" "$CALL_LOG" && ! grep -q "^fake-go .*lock=free" "$CALL_LOG"; then
+    pass "no stage can take its shared lock while go clean -cache runs"
+else
+    fail "go clean -cache ran without the exclusive lock: $(grep '^fake-go' "$CALL_LOG")"
+fi
+if grep -q " ci-cache-lock " "$CALL_LOG"; then
+    fail "the trim still takes its lock in a separate holder container"
+else
+    pass "no separate lock holder container"
+fi
+
+# --------------------------------------------------------------------------
+start_case "the trim's lock outlives the shell that took it while the deletion runs"
+# The shell in the trim container that took the exclusive lock is killed while
+# go clean -cache runs: the clean still holds the lock, so no stage takes its
+# shared lock on the volume before the deletion exits.
+setup "p-ci-cache-locked-pr-gobuild 2000000"
+run_script 0 "p-ci-cache-locked-pr-gobuild" FAKE_GO_KILL_LOCKER=1
+for _ in $(seq 50); do
+    grep -q "^fake-go " "$CALL_LOG" && break
+    sleep 0.1
+done
+if grep -q "^fake-go clean -cache lock=held$" "$CALL_LOG"; then
+    pass "the lock stays held after its shell is gone"
+else
+    fail "a stage could take its shared lock during the deletion: $(grep '^fake-go' "$CALL_LOG")"
+fi
+if grep -q "^trim  go clean -cache in p-ci-cache-locked-pr-gobuild" "$WORK_DIR/stdout"; then
+    fail "reported a clean whose container lost its shell"
+else
+    pass "a clean whose container lost its shell is not counted"
 fi
 
 # --------------------------------------------------------------------------
@@ -361,7 +409,7 @@ echo "p-ci-cache-locked-pr-golangci 0" > "$WORK_DIR/after"
 exec 9>>"$VOLROOT/p-ci-cache-locked-pr-gobuild/.ci-cache.lock"
 flock -s 9
 run_script 0 "p-ci-cache-locked-pr-gobuild p-ci-cache-locked-pr-golangci" FAKE_AFTER="$WORK_DIR/after"
-if rw_mounted p-ci-cache-locked-pr-gobuild || grep -q -- "clean -cache" "$CALL_LOG" ||
+if grep -q "^fake-go " "$CALL_LOG" || grep -q "^trim  .*p-ci-cache-locked-pr-gobuild" "$WORK_DIR/stdout" ||
    ! has_files p-ci-cache-locked-pr-gobuild; then
     fail "trimmed a volume a running build holds"
 else
@@ -390,7 +438,7 @@ setup "p-ci-cache-locked-pr-gobuild 1100000" "p-ci-cache-locked-pr-golangci 3000
 entry p-ci-cache-locked-pr-gobuild aa "2026-01-01"
 entry p-ci-cache-locked-pr-golangci ab "2026-05-01"
 run_script 0 "p-ci-cache-locked-pr-gobuild p-ci-cache-locked-pr-golangci"
-if rw_mounted p-ci-cache-locked-pr-gobuild && grep -q -- "clean -cache" "$CALL_LOG"; then
+if rw_mounted p-ci-cache-locked-pr-gobuild && grep -q "^fake-go clean -cache lock=held$" "$CALL_LOG"; then
     pass "go clean -cache in the released volume"
 else
     fail "the released volume was not trimmed"
@@ -438,8 +486,8 @@ run_script 0 "p-ci-cache-locked-pr-gobuild p-ci-cache-locked-pr-golangci" \
     CI_CACHE_LOCK_DIR="$WORK_DIR/job-b/locks"
 : > "$gate"
 wait "$stage"
-if grep -q -- "clean -cache" "$CALL_LOG" || ! has_files p-ci-cache-locked-pr-gobuild ||
-   ! has_files p-ci-cache-locked-pr-golangci; then
+if grep -q "^fake-go " "$CALL_LOG" || grep -q "^trim  " "$WORK_DIR/stdout" ||
+   ! has_files p-ci-cache-locked-pr-gobuild || ! has_files p-ci-cache-locked-pr-golangci; then
     fail "trimmed a volume a build in another job container holds"
 else
     pass "nothing cleaned or unlinked in the volumes job A holds"

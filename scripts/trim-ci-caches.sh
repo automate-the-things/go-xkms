@@ -157,61 +157,53 @@ in_volume() {
 # <volume>/.ci-cache.lock: the jobs are separate containers that reach the
 # volumes only through the daemon, so a lock file in a job's own filesystem
 # would exclude nothing across jobs, while every container mounting the
-# volume sees the same inode. A one-shot holder container of <image> mounting
-# the volume takes the lock and keeps it until its stdin closes:
-# scripts/in-toolchain-image.sh holds each mounted volume's lock shared for its
-# whole stage; this takes it exclusively, without waiting, before it cleans or
-# unlinks anything in the volume, and holds it until the volume is remeasured.
-# A held volume is skipped and keeps its size in the total. A lock that cannot
-# be taken (no flock in the image, an unwritable volume) means nothing in use
-# is trimmed inside. A dry run only reports and takes no lock. Only the
-# locked generation, <prefix>cache-locked-<class>-*, is trimmed inside: the
-# pre-lock volumes, <prefix>cache-<class>-*, are mounted by older revisions'
-# stages without the lock, so in use they are only reported, and they go
-# whole once no container uses them.
-# hold <mount> <flock mode>: prints locked (then holds until stdin closes),
-# held, or nothing when no lock can be taken. Same script in
-# scripts/in-toolchain-image.sh.
+# volume sees the same inode. scripts/in-toolchain-image.sh holds each
+# mounted volume's lock shared for its whole stage. The container that cleans
+# or unlinks takes the lock itself, exclusively and without waiting, before it
+# deletes anything, and holds it until its deletion exits: no separate holder
+# can exit while the deletion still runs. A held volume is skipped and keeps
+# its size in the total. A lock that cannot be taken (no flock in the image,
+# an unwritable volume) means nothing in use is trimmed inside. A dry run only
+# reports and takes no lock. Only the locked generation,
+# <prefix>cache-locked-<class>-*, is trimmed inside: the pre-lock volumes,
+# <prefix>cache-<class>-*, are mounted by older revisions' stages without the
+# lock, so in use they are only reported, and they go whole once no container
+# uses them.
 # Any job in the same trust class can replace .ci-cache.lock: the lock only orders cooperating jobs.
+# under_lock, run as sh -c "$under_lock" trim-ci-cache /c <script> [args...]:
+# takes /c's lock exclusively without waiting on fd 3, then execs <script>
+# with /c [args...]: the deletion and every process it starts hold fd 3, so the
+# lock is released only when the last of them exits. Prints held when a build holds the lock, nolock
+# when no lock can be taken; otherwise <script>'s output.
 # shellcheck disable=SC2016
-hold='command -v flock >/dev/null || exit 0
-{ exec 3>>"$1/.ci-cache.lock"; } 2>/dev/null || exit 0
-flock "$2" 3 || { echo held; exit 0; }
-echo locked
-read -r _ || :'
-lockfifo=$(mktemp -d 2>/dev/null) || lockfifo=
-lockin='' lockpid='' lockstate=''
-unlock() {
-  if [ -n "$lockin" ]; then
-    exec {lockin}>&-
-    lockin=
-  fi
-  if [ -n "$lockpid" ]; then
-    wait "$lockpid" 2>/dev/null || true
-    lockpid=
-  fi
+under_lock='command -v flock >/dev/null || { echo nolock; exit 0; }
+{ exec 3>>"$1/.ci-cache.lock"; } 2>/dev/null || { echo nolock; exit 0; }
+flock -nx 3 || { echo held; exit 0; }
+dir=$1 script=$2
+shift 2
+exec sh -c "$script" trim-ci-cache "$dir" "$@"'
+# go clean -cache of the gobuild volume on /c.
+# shellcheck disable=SC2016
+gobuild_clean='GOCACHE=$1 go clean -cache >/dev/null && echo cleaned'
+# locked_in_volume <volume> <script> [args...]: <script> under the volume's
+# lock, in one container (see under_lock).
+locked_in_volume() {
+  local vol=$1
+  shift
+  in_volume "$vol" -e GOCACHE=/c --entrypoint sh "$image" -c "$under_lock" trim-ci-cache /c "$@"
 }
-trap 'unlock; rm -rf "$list" "$inuse" "$lockfifo"' EXIT
-# lock_volume <volume>: take <volume>'s lock exclusively, without waiting;
-# sets lockstate to locked, held or none. unlock releases it.
-lock_volume() {
-  lockstate=none
-  [ -n "$lockfifo" ] || return 0
-  rm -f "$lockfifo/in" "$lockfifo/out"
-  mkfifo "$lockfifo/in" "$lockfifo/out" 2>/dev/null || return 0
-  docker run -i --rm --network none --cap-drop ALL --security-opt no-new-privileges:true \
-    --user "$uid:$uid" -v "$1:/c" --entrypoint sh "$image" -c "$hold" ci-cache-lock /c -nx \
-    <"$lockfifo/in" >"$lockfifo/out" 2>/dev/null &
-  lockpid=$!
-  exec {lockin}>"$lockfifo/in"
-  local state=
-  read -r state <"$lockfifo/out" || state=
-  case $state in locked | held) lockstate=$state ;; esac
+# lock_refused <volume> <output>: report and succeed when <output> says the
+# lock was not taken (held or none), so the caller skips the volume.
+lock_refused() {
+  case $2 in
+    held) echo "skip  $1: a build holds it" ;;
+    nolock) echo "warn  $1: no cache lock; not trimmed inside" ;;
+    *) return 1 ;;
+  esac
 }
 
 trimmed=0
 while read -r kib vol; do
-  unlock
   [ "$total" -gt "$max_kib" ] || break
   need=$((total - max_kib))
   # Only the locked generation is trimmed inside: older revisions mount
@@ -228,43 +220,28 @@ while read -r kib vol; do
       continue
       ;;
   esac
-  case $dry:$vol in
-    1:* | *:*-gomod) ;;
-    *)
-      lock_volume "$vol"
-      case $lockstate in
-        locked) ;;
-        held)
-          unlock
-          echo "skip  $vol: a build holds it"
-          continue
-          ;;
-        *)
-          unlock
-          echo "warn  $vol: no cache lock; not trimmed inside"
-          continue
-          ;;
-      esac
-      ;;
-  esac
   case $vol in
     *-gobuild)
       if [ "$kib" -gt "$max_kib" ]; then
         if [ "$dry" = 1 ]; then
           echo "dry   go clean -cache in $vol ($((kib / 1024)) MiB, in use)"
           freed=$kib
-        elif in_volume "$vol" -e GOCACHE=/c --entrypoint go "$image" clean -cache >/dev/null; then
+        else
+          out=$(locked_in_volume "$vol" "$gobuild_clean")
+          ! lock_refused "$vol" "$out" || continue
+          if [ "$out" != cleaned ]; then
+            echo "warn  go clean -cache in $vol failed"
+            continue
+          fi
           echo "trim  go clean -cache in $vol ($((kib / 1024)) MiB, in use)"
           freed=$kib
-        else
-          echo "warn  go clean -cache in $vol failed"
-          continue
         fi
       elif [ "$dry" = 1 ]; then
         echo "dry   trim oldest entries in $vol ($((need / 1024)) MiB of $((kib / 1024)) MiB, in use)"
         freed=$need
       else
-        freed=$(in_volume "$vol" --entrypoint sh "$image" -c "$gobuild_trim" trim-ci-cache /c "$need")
+        freed=$(locked_in_volume "$vol" "$gobuild_trim" "$need")
+        ! lock_refused "$vol" "$freed" || continue
         case $freed in
           '' | *[!0-9]*) echo "warn  $vol: trim inside failed"; continue ;;
         esac
@@ -274,11 +251,14 @@ while read -r kib vol; do
     *-golangci)
       if [ "$dry" = 1 ]; then
         echo "dry   golangci-lint cache clean in $vol ($((kib / 1024)) MiB, in use)"
-      elif [ "$(in_volume "$vol" --entrypoint sh "$image" -c "$golangci_clean" trim-ci-cache /c)" = cleaned ]; then
-        echo "trim  golangci-lint cache clean in $vol ($((kib / 1024)) MiB, in use)"
       else
-        echo "warn  $vol: cache clean failed"
-        continue
+        out=$(locked_in_volume "$vol" "$golangci_clean")
+        ! lock_refused "$vol" "$out" || continue
+        if [ "$out" != cleaned ]; then
+          echo "warn  $vol: cache clean failed"
+          continue
+        fi
+        echo "trim  golangci-lint cache clean in $vol ($((kib / 1024)) MiB, in use)"
       fi
       freed=$kib
       ;;
@@ -303,7 +283,6 @@ while read -r kib vol; do
   fi
   trimmed=$((trimmed + 1))
 done < <(sort -rn "$inuse")
-unlock
 
 echo "trim: $removed volume(s) removed, $trimmed trimmed inside, $((total / 1024 / 1024)) GiB left for prefix '$prefix'"
 exit 0
