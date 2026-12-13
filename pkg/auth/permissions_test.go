@@ -129,9 +129,49 @@ const keptAdminResource = "ResourceAdmin"
 // Action* string constants by name.
 func declaredVocabulary(t *testing.T) (resources, actions map[string]string) {
 	t.Helper()
-	resources, actions = map[string]string{}, map[string]string{}
-	file, err := parser.ParseFile(token.NewFileSet(), "permissions.go", nil, parser.SkipObjectResolution)
+	resources, actions, err := vocabularyFromSource("permissions.go", nil)
 	require.NoError(t, err)
+	return resources, actions
+}
+
+// TestDeclaredVocabulary_ResolvesAliasedConstants proves the vocabulary
+// check sees a Resource* or Action* name however its value is spelled: a
+// constant aliasing another constant is resolved to its string, and a
+// declaration the check cannot evaluate fails it rather than being skipped.
+func TestDeclaredVocabulary_ResolvesAliasedConstants(t *testing.T) {
+	resources, actions, err := vocabularyFromSource("alias.go", `package auth
+
+const keysResource = "keys"
+
+const (
+	ResourceKeys = keysResource
+	ActionWrap   = "w" + "rap"
+)
+`)
+	require.NoError(t, err)
+	assert.Equal(t, "keys", resources["ResourceKeys"], "an aliased resource must be resolved to its value")
+	assert.Equal(t, "wrap", actions["ActionWrap"], "a constant expression must be evaluated")
+
+	for name, src := range map[string]string{
+		"undeclared alias":    "package auth\n\nconst ResourceKeys = elsewhere\n",
+		"non-string value":    "package auth\n\nconst ActionWrap = 7\n",
+		"variable, not const": "package auth\n\nvar ResourceKeys = \"keys\"\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, _, err := vocabularyFromSource("bad.go", src)
+			assert.Error(t, err, "a Resource*/Action* declaration the check cannot resolve must fail it")
+		})
+	}
+}
+
+// vocabularyFromSource parses filename (or src, when non-nil) and returns its
+// Resource* and Action* string constants by name.
+func vocabularyFromSource(filename string, src any) (resources, actions map[string]string, err error) {
+	resources, actions = map[string]string{}, map[string]string{}
+	file, err := parser.ParseFile(token.NewFileSet(), filename, src, parser.SkipObjectResolution)
+	if err != nil {
+		return nil, nil, err
+	}
 
 	ast.Inspect(file, func(n ast.Node) bool {
 		spec, ok := n.(*ast.ValueSpec)
@@ -146,8 +186,11 @@ func declaredVocabulary(t *testing.T) (resources, actions map[string]string) {
 			if !ok || lit.Kind != token.STRING {
 				continue
 			}
-			value, err := strconv.Unquote(lit.Value)
-			require.NoError(t, err)
+			value, uerr := strconv.Unquote(lit.Value)
+			if uerr != nil {
+				err = uerr
+				return false
+			}
 			switch {
 			case strings.HasPrefix(name.Name, "Resource"):
 				resources[name.Name] = value
@@ -157,5 +200,5 @@ func declaredVocabulary(t *testing.T) (resources, actions map[string]string) {
 		}
 		return false
 	})
-	return resources, actions
+	return resources, actions, err
 }
