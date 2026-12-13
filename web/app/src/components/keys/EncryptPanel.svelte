@@ -9,6 +9,7 @@
   import { showToast } from "$stores/toast.svelte.ts";
   import { textToB64, bytesToB64, randomB64, isB64, b64Bytes } from "$lib/b64.ts";
   import { isSymmetric } from "$lib/keyDetailTabs.ts";
+  import { sealedRecord, tagSizeBytes, TAG_SIZE_ERROR, CIPHER_MODES, type Sealed } from "$lib/keyCrypto.ts";
   import Alert from "$components/Alert.svelte";
   import type { KeyInfo } from "@go-xkms/sdk";
 
@@ -39,22 +40,23 @@
 
   let busy = $state(false);
   let err = $state<string | null>(null);
-  let result = $state<{
-    ciphertext: string;
-    nonce?: string;
-    tag?: string;
-    iv?: string;
-  } | null>(null);
+  // A symmetric result is the whole seal: the response (gcm_nonce_mode is
+  // "random" under FIPS-only AES-GCM; key_version opens CBC once a key has
+  // several versions) and what was submitted to make it.
+  let result = $state<Sealed | null>(null);
 
   // Only the fields the operation actually returned, so the template never has
   // to reason about an optional inside an {#each}.
   const outputs = $derived.by((): Array<{ label: string; value: string }> => {
     if (result === null) return [];
     const fields: Array<[string, string | undefined]> = [
+      ["Sealed record", symmetric ? sealedRecord(result) : undefined],
       ["Ciphertext", result.ciphertext],
       ["Nonce", result.nonce],
       ["Tag", result.tag],
       ["IV", result.iv],
+      ["GCM nonce mode", result.gcm_nonce_mode],
+      ["Key version", result.key_version?.toString()],
     ];
     return fields
       .filter((f): f is [string, string] => f[1] !== undefined && f[1] !== "")
@@ -92,6 +94,12 @@
       err = "Additional authenticated data is not valid base64.";
       return;
     }
+    const sentTagSize = tagSizeBytes(tagSize);
+    if (symmetric && sentTagSize === null) {
+      err = TAG_SIZE_ERROR;
+      return;
+    }
+    const sentAad = aad.trim();
 
     busy = true;
     err = null;
@@ -103,15 +111,15 @@
           backend: keyInfo.backend,
           plaintext: pt,
           ...(mode !== "" ? { mode } : {}),
-          ...(aad !== "" ? { additional_data: aad.trim() } : {}),
+          ...(sentAad !== "" ? { additional_data: sentAad } : {}),
           ...(nonce !== "" ? { nonce: nonce.trim() } : {}),
-          ...(tagSize !== undefined ? { tag_size: tagSize } : {}),
+          ...(sentTagSize !== undefined && sentTagSize !== null ? { tag_size: sentTagSize } : {}),
         });
         result = {
-          ciphertext: resp.ciphertext,
-          nonce: resp.nonce,
-          tag: resp.tag,
-          iv: resp.iv,
+          ...resp,
+          ...(mode !== "" ? { mode } : {}),
+          ...(sentTagSize !== undefined && sentTagSize !== null ? { tag_size: sentTagSize } : {}),
+          ...(sentAad !== "" ? { additional_data: sentAad } : {}),
         };
       } else {
         const resp = await client.keys.encryptAsym(keyInfo.key_id, {
@@ -185,14 +193,13 @@
       <label class="form-control">
         <span class="label-text">Mode</span>
         <select class="select select-bordered select-sm" bind:value={mode}>
-          <option value="">Backend default</option>
-          <option value="gcm">gcm</option>
-          <option value="cbc">cbc</option>
-          <option value="ctr">ctr</option>
+          {#each CIPHER_MODES as m (m.value)}
+            <option value={m.value}>{m.label}</option>
+          {/each}
         </select>
       </label>
       <label class="form-control">
-        <span class="label-text">Tag size (bits)</span>
+        <span class="label-text">Tag size (bytes, AES-GCM 12-16)</span>
         <input type="number" class="input input-bordered input-sm" placeholder="default" bind:value={tagSize} />
       </label>
     </div>

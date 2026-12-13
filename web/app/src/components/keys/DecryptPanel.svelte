@@ -4,8 +4,14 @@
   // the private half is used through unwrap, which is attested and audited).
   import { getSDKClient } from "$stores/sdkClient.ts";
   import { showToast } from "$stores/toast.svelte.ts";
-  import { b64ToText, isB64, b64Bytes } from "$lib/b64.ts";
-  import { parseSealedRecord } from "$lib/keyCrypto.ts";
+  import { b64ToUtf8, isB64, b64Bytes } from "$lib/b64.ts";
+  import {
+    parseSealedRecord,
+    hasCiphertext,
+    tagSizeBytes,
+    TAG_SIZE_ERROR,
+    CIPHER_MODES,
+  } from "$lib/keyCrypto.ts";
   import Alert from "$components/Alert.svelte";
   import type { KeyInfo } from "@go-xkms/sdk";
 
@@ -42,8 +48,10 @@
     aad = rec.additional_data ?? "";
     gcmNonceMode = rec.gcm_nonce_mode ?? "";
     keyVersion = rec.key_version !== undefined ? String(rec.key_version) : "";
-    // Only AES-CBC returns an IV; the AEAD modes return a nonce.
-    mode = iv !== "" ? "cbc" : "";
+    // The record names its mode: an IV alone cannot tell padded CBC from
+    // unpadded. A record from before it did and with an IV is CBC.
+    mode = rec.mode ?? (iv !== "" ? "cbc" : "");
+    tagSize = rec.tag_size;
   }
 
   let busy = $state(false);
@@ -51,16 +59,10 @@
   let plaintextB64 = $state<string | null>(null);
   let showAsText = $state(true);
 
-  // decoded renders the plaintext as UTF-8 when it is valid; binary output
-  // stays on the base64 view so it is never silently mangled.
-  const decoded = $derived.by(() => {
-    if (plaintextB64 === null) return null;
-    try {
-      return b64ToText(plaintextB64);
-    } catch {
-      return null;
-    }
-  });
+  // decoded renders the plaintext as text only when UTF-8 decoding keeps
+  // every byte; binary output (a data key) stays base64, for the view and
+  // for Copy, so it is never silently changed.
+  const decoded = $derived(plaintextB64 === null ? null : b64ToUtf8(plaintextB64));
 
   async function run(): Promise<void> {
     for (const [label, value] of [
@@ -79,8 +81,14 @@
       err = "Key version is not a positive integer.";
       return;
     }
-    if (ciphertext.trim() === "") {
+    // An empty ciphertext with its nonce or tag is a sealed empty plaintext.
+    if (!hasCiphertext({ ciphertext, nonce, tag })) {
       err = "Ciphertext is required.";
+      return;
+    }
+    const sentTagSize = tagSizeBytes(tagSize);
+    if (sentTagSize === null) {
+      err = TAG_SIZE_ERROR;
       return;
     }
 
@@ -95,7 +103,7 @@
         ...(tag !== "" ? { tag: tag.trim() } : {}),
         ...(aad !== "" ? { additional_data: aad.trim() } : {}),
         ...(mode !== "" ? { mode } : {}),
-        ...(tagSize !== undefined ? { tag_size: tagSize } : {}),
+        ...(sentTagSize !== undefined ? { tag_size: sentTagSize } : {}),
         ...(iv !== "" ? { iv: iv.trim() } : {}),
         ...(gcmNonceMode.trim() !== "" ? { gcm_nonce_mode: gcmNonceMode.trim() } : {}),
         ...(keyVersion.trim() !== "" ? { key_version: Number(keyVersion.trim()) } : {}),
@@ -160,14 +168,13 @@
     <label class="form-control">
       <span class="label-text">Mode</span>
       <select class="select select-bordered select-sm" bind:value={mode}>
-        <option value="">Backend default</option>
-        <option value="gcm">gcm</option>
-        <option value="cbc">cbc</option>
-        <option value="ctr">ctr</option>
+        {#each CIPHER_MODES as m (m.value)}
+          <option value={m.value}>{m.label}</option>
+        {/each}
       </select>
     </label>
     <label class="form-control">
-      <span class="label-text">Tag size (bits)</span>
+      <span class="label-text">Tag size (bytes, AES-GCM 12-16)</span>
       <input type="number" class="input input-bordered input-sm" placeholder="default" bind:value={tagSize} />
     </label>
   </div>
