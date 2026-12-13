@@ -175,6 +175,56 @@ func TestChallengeAKCertificate_RefusesCollidingOutputs(t *testing.T) {
 	}
 }
 
+// TestChallengeAKCertificate_RefusesDanglingSymlinkOutputs: an output that
+// is a symlink to the other output before either file exists still names
+// one file, directly, through a relative link or through a chain of links,
+// so it is refused and nothing is written.
+func TestChallengeAKCertificate_RefusesDanglingSymlinkOutputs(t *testing.T) {
+	cases := map[string]func(t *testing.T, blobOut string) string{
+		"absolute link": func(t *testing.T, blobOut string) string {
+			link := filepath.Join(filepath.Dir(blobOut), "link.bin")
+			require.NoError(t, os.Symlink(blobOut, link))
+			return link
+		},
+		"relative link": func(t *testing.T, blobOut string) string {
+			link := filepath.Join(filepath.Dir(blobOut), "link.bin")
+			require.NoError(t, os.Symlink(filepath.Base(blobOut), link))
+			return link
+		},
+		"chained links": func(t *testing.T, blobOut string) string {
+			dir := filepath.Dir(blobOut)
+			first := filepath.Join(dir, "first.bin")
+			require.NoError(t, os.Symlink(blobOut, first))
+			second := filepath.Join(dir, "second.bin")
+			require.NoError(t, os.Symlink("first.bin", second))
+			return second
+		},
+	}
+	for name, alias := range cases {
+		t.Run(name, func(t *testing.T) {
+			mc := newMockCAClient()
+			mc.challengeAKResp = &transport.ChallengeAKCertificateResponse{
+				ChallengeID:     "c-1",
+				CredentialBlob:  []byte("blob"),
+				EncryptedSecret: []byte("enc"),
+			}
+			cfg, _ := setupCATest(t, mc, "text")
+			blobOut, _ := setAKChallengeFlags(t)
+			_, err := os.Lstat(blobOut)
+			require.True(t, os.IsNotExist(err), "test fixture assumption: the link target does not exist yet")
+			tcgAKEncSecretOut = alias(t, blobOut)
+
+			var buf bytes.Buffer
+			exitCode := captureExit(t, func() {
+				challengeAKCertificate(cfg, NewPrinter("text", &buf))
+			})
+			assert.Equal(t, 1, exitCode)
+			_, err = os.Lstat(blobOut)
+			assert.True(t, os.IsNotExist(err), "an output was written through the dangling link")
+		})
+	}
+}
+
 func TestCATCGSignCSRCmd_RequiredFlags(t *testing.T) {
 	assert.NotNil(t, caTCGSignCSRCmd.Flags().Lookup("cn"))
 	assert.NotNil(t, caTCGSignCSRCmd.Flags().Lookup("csr"))
