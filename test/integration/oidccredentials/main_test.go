@@ -114,4 +114,3 @@ func xkmsctl(transport string, args ...string) (string, error) {
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }
-
