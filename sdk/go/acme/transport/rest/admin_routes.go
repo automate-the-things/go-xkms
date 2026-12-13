@@ -93,6 +93,24 @@ func adminPathWithField(pathTemplate, fieldName string) PathBuilder {
 	}
 }
 
+// adminPathWithFieldQuery creates a PathBuilder that substitutes a single
+// request field into a path template and appends the request's params as a
+// query string.
+func adminPathWithFieldQuery(pathTemplate, fieldName string, params []transport.QueryParam) PathBuilder {
+	withField := adminPathWithField(pathTemplate, fieldName)
+	return func(baseURL string, req interface{}) string {
+		path := withField(baseURL, req)
+		if path == "" {
+			return ""
+		}
+		query, err := transport.EncodeQuery(req, params)
+		if err != nil {
+			return ""
+		}
+		return path + query
+	}
+}
+
 // adminPathWithFields creates a PathBuilder that substitutes multiple request fields
 // into a path template. Placeholders use the format {fieldName}.
 func adminPathWithFields(pathTemplate string, fieldNames ...string) PathBuilder {
@@ -267,7 +285,7 @@ func buildAdminRouteMap() map[string]RouteInfo {
 		},
 		"admin.order/get": {
 			Method:      MethodGET,
-			PathBuilder: adminPathWithField("/admin/orders/{orderId}", "orderId"),
+			PathBuilder: adminPathWithFieldQuery("/admin/orders/{orderId}", "orderId", transport.OrderGetQuery),
 			ExtractID:   true,
 		},
 

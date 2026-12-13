@@ -36,6 +36,12 @@ var TenantListQuery = []QueryParam{
 	{Field: "status", Key: "status"},
 }
 
+// OrderGetQuery carries the account an order belongs to: the server looks
+// an order up only under its account.
+var OrderGetQuery = []QueryParam{
+	{Field: "accountId", Key: "account_id"},
+}
+
 // EncodeQuery returns the query string, with its leading "?", for the
 // params req sets. It returns "" when there are no params, req is nil, or
 // req sets none of them.
