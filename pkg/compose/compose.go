@@ -87,6 +87,11 @@ type Deps struct {
 	// with TPMBackend, the TPM policy service.
 	DAOs *qrdbsdk.DAOFactory
 
+	// ResultIssuer signs the per-layer attestation results the attestation
+	// appraiser issues after each appraisal. Optional: without it the
+	// appraiser issues none.
+	ResultIssuer appraisal.ResultIssuer
+
 	// TPMBackend is the TPM2 key backend. With DAOs it enables
 	// the TPM policy service, which Build installs as the backend's scope
 	// provider.
@@ -301,7 +306,7 @@ func Build(ctx context.Context, d Deps) (*Stores, error) {
 	}
 	if b.need(FeatureAttestationAppraisal, d.DAOs != nil, "DAO factory") {
 		st.AttestationAppraiser = built(b, FeatureAttestationAppraisal, func() (*appraisal.Appraiser, error) {
-			return BuildAttestationAppraiser(d.DAOs, d.Service)
+			return BuildAttestationAppraiser(d.DAOs, d.Service, d.ResultIssuer)
 		})
 	}
 
@@ -360,7 +365,9 @@ func (st *Stores) Wire(svc *xkms.XKMSService) {
 	if st.Devices != nil {
 		svc.SetDeviceRegistry(st.Devices)
 	}
-	if st.AttestationAppraiser != nil {
+	// An appraiser the host installed itself (SetAttestationAppraiser)
+	// holds bindings the composed one has never seen: keep it.
+	if st.AttestationAppraiser != nil && svc.AttestationAppraiser() == nil {
 		svc.SetAttestationAppraiser(st.AttestationAppraiser)
 	}
 	if st.OIDCCredentials != nil {

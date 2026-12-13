@@ -20,6 +20,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // The PIV methods operate the server's own PIV card, platform-global
@@ -112,7 +113,11 @@ func (s *XKMSService) InitPIVBackendResolver() error {
 		// under a name that is not a store-type keyword (e.g. "token-a")
 		// must still report its real kind, not the "unknown"
 		// ParseStoreType(backendName) would give it (go-xkms#312).
-		return newBackendPIVKeyGenerator(b, b.Type()), nil
+		gen := newBackendPIVKeyGenerator(b, b.Type())
+		gen.guard = func(ctx context.Context, attrs *types.KeyAttributes, del func() error) error {
+			return s.guardedDelete(ctx, backendName, attrs.TenantID, attrs.CN, del)
+		}
+		return gen, nil
 	}
 	return SetPIVBackendResolver(resolver)
 }
