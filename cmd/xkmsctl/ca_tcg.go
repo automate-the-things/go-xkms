@@ -257,18 +257,39 @@ func sameOutputFile(a, b string) bool {
 	return errA == nil && errB == nil && os.SameFile(sa, sb)
 }
 
+// maxOutputSymlinkHops bounds resolveOutputPath's walk of dangling symlink
+// chains; it matches Linux's MAXSYMLINKS, past which a write fails anyway.
+const maxOutputSymlinkHops = 40
+
 // resolveOutputPath returns the absolute path an output write reaches,
-// following symlinks in the path and in the file itself when it exists.
+// following symlinks in the path and in the file itself, including a
+// symlink whose target does not exist yet.
 func resolveOutputPath(p string) string {
 	abs, err := filepath.Abs(p)
 	if err != nil {
 		return filepath.Clean(p)
 	}
-	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
-		return resolved
-	}
-	if dir, err := filepath.EvalSymlinks(filepath.Dir(abs)); err == nil {
-		return filepath.Join(dir, filepath.Base(abs))
+	// A write follows a dangling symlink and creates its target, which
+	// EvalSymlinks refuses to resolve: follow such links by hand, up to
+	// the kernel's own hop limit, so two outputs that reach one file
+	// through a not-yet-created target still compare equal.
+	for range maxOutputSymlinkHops {
+		if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+			return resolved
+		}
+		dir := filepath.Dir(abs)
+		if resolvedDir, err := filepath.EvalSymlinks(dir); err == nil {
+			dir = resolvedDir
+		}
+		abs = filepath.Join(dir, filepath.Base(abs))
+		target, err := os.Readlink(abs)
+		if err != nil {
+			return abs
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(dir, target)
+		}
+		abs = filepath.Clean(target)
 	}
 	return abs
 }
