@@ -980,12 +980,20 @@ func testJWTAuthConfig(t *testing.T) config.AuthConfig {
 func mintTestSessionJWT(t *testing.T, s *Server) string {
 	t.Helper()
 	ensureTestSessionUser(t, s)
+	return mintTestSessionJWTForSubject(t, testSessionSubject)
+}
+
+// mintTestSessionJWTForSubject mints a session JWT for subject, signed by
+// the key testJWTAuthConfig verifies against. go-qrdb takes the caller's
+// roles from subject's user record, so a subject without one holds none.
+func mintTestSessionJWTForSubject(t *testing.T, subject string) string {
+	t.Helper()
 	key, err := testJWTSigningKey()
 	require.NoError(t, err)
 
 	now := time.Now()
 	token := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
-		"sub": testSessionSubject,
+		"sub": subject,
 		"iss": "test-issuer",
 		"aud": []string{"test-audience"},
 		"iat": now.Unix(),
