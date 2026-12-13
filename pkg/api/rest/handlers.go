@@ -419,6 +419,7 @@ func (h *HandlerContext) SignHandler(w http.ResponseWriter, r *http.Request) {
 		Padding:      req.Padding,
 		SaltLength:   req.SaltLength,
 		DataIsDigest: req.DataIsDigest,
+		KeyStore:     req.KeyStore,
 	})
 	if err != nil {
 		mapKeyOpError(w, err)
