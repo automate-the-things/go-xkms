@@ -148,7 +148,7 @@ func (s *XKMSService) checkSharedPasswordOwnership(ctx context.Context, pw *stat
 // ownerOnlySharedOverride reports whether identity holds its tenant's Owner
 // system role id and neither its Admin nor SO system role id: the override
 // the authorizer allowed can then only come from Owner. The tenant defaults
-// to the system tenant as in auth.HoldsSystemRole.
+// to the system tenant as in qrdbsdk.HoldsSystemRole.
 func ownerOnlySharedOverride(identity *auth.Identity) bool {
 	tenant := identity.TenantID
 	if tenant == "" {

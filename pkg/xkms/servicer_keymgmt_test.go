@@ -105,6 +105,9 @@ func TestDeleteKey_RemovesThePolicyRecord(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NoError(t, svc.DeleteKey(ctx, "software", "aead"))
+	purged, err := svc.PurgeDueKeys(ctx, "", time.Now().Add(keypolicy.DefaultDeletionWindow+time.Minute))
+	require.NoError(t, err)
+	require.Equal(t, []string{"aead"}, purged)
 	genKey(t, svc, "", "aead", "aes-256-gcm", 0)
 
 	meta, err := svc.GetKeyMetadata(ctx, keyRequest("aead"))
@@ -627,8 +630,13 @@ func TestBackendTest_AdmitsTheSealingKey(t *testing.T) {
 func TestBackendTest_CountsTowardTheUsageLimit(t *testing.T) {
 	svc := backendTestService(t)
 	keyID := softwareSealingKeyID(t)
+	// A usage limit counts the key's earlier uses too: leave room for two.
+	var used uint64
+	if md, err := svc.GetKeyMetadata(ctxFor(""), &transport.KeyManagementRequest{Backend: "software", KeyID: keyID}); err == nil && md.Metadata.UsageStats != nil {
+		used = md.Metadata.UsageStats.Uses
+	}
 	_, err := svc.SetKeyPolicy(ctxFor(""), &transport.SetKeyPolicyRequest{
-		Backend: "software", KeyID: keyID, Policy: &transport.KeyPolicy{MaxUsageCount: 2},
+		Backend: "software", KeyID: keyID, Policy: &transport.KeyPolicy{MaxUsageCount: used + 2},
 	})
 	require.NoError(t, err)
 
