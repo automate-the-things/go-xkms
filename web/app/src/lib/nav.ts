@@ -154,6 +154,12 @@ export function visiblePlaces(
     .filter((p) => p.items.length > 0);
 }
 
+// routeRequirement returns the permission a route's nav item requires, or
+// undefined for a route with no gate.
+export function routeRequirement(route: RouteName): { resource: string; action: string } | undefined {
+  return navItems.find((i) => i.route === route)?.requires;
+}
+
 // activePlace returns the place that owns route, or undefined for a route
 // with no place (sign-in, not found).
 export function activePlace(route: RouteName): NavPlace | undefined {
