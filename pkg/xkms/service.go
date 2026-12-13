@@ -1983,8 +1983,24 @@ func Encrypt(ctx context.Context, kid string, data []byte, opts *types.EncryptOp
 		return nil, &ErrBackendUnsupported{Sentinel: ErrSymmetricNotSupported}
 	}
 
-	var sealed *types.EncryptedData
-	err = gateHelperKeyUse(ctx, kid, keypolicy.OpEncrypt, helperCurrent, func(b Backend, attrs *types.KeyAttributes) error {
+	// The helper meters its encryption by the mode it requests, as
+	// XKMSService.Encrypt does: a CBC or ECB encryption is not charged to
+	// the AEAD allowance, and one a backend ran as its AEAD anyway is
+	// charged late, its ciphertext withheld when that charge is refused.
+	var (
+		sealed *types.EncryptedData
+		key    *versionedKey
+		mode   meterMode
+	)
+	var cipherMode string
+	if opts != nil {
+		cipherMode = string(opts.Mode)
+	}
+	meter := func(k *versionedKey) meterMode {
+		key, mode = k, encryptMeter(k, cipherMode)
+		return mode
+	}
+	err = gateHelperKeyUseMetered(ctx, kid, keypolicy.OpEncrypt, helperCurrent, meter, func(b Backend, attrs *types.KeyAttributes) error {
 		symBackend, ok := b.KeyProvider().(types.SymmetricKeyProvider)
 		if !ok {
 			return &ErrBackendUnsupported{Sentinel: ErrSymmetricNotSupported}
@@ -1998,6 +2014,15 @@ func Encrypt(ctx context.Context, kid string, data []byte, opts *types.EncryptOp
 	}, uint64(len(data)))
 	if err != nil {
 		return nil, err
+	}
+	if mode == meterCheck && (len(sealed.Nonce) > 0 || len(sealed.Tag) > 0) {
+		svc, err := Get()
+		if err != nil {
+			return nil, err
+		}
+		if err := svc.meterKeyUse(auth.WithLocalCaller(ctx), key, keypolicy.OpEncrypt, meterLate, uint64(len(data))); err != nil {
+			return nil, err
+		}
 	}
 	return sealed, nil
 }

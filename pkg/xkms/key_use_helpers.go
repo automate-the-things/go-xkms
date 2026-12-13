@@ -71,6 +71,14 @@ func (p helperVersions) versions(k *versionedKey, requested uint32) ([]keyVersio
 }
 
 func gateHelperKeyUse(ctx context.Context, kid string, op keypolicy.Operation, pick helperVersions, run func(b Backend, attrs *types.KeyAttributes) error, sizes ...uint64) error {
+	return gateHelperKeyUseMetered(ctx, kid, op, pick, nil, run, sizes...)
+}
+
+// gateHelperKeyUseMetered is gateHelperKeyUse for a use whose metering
+// depends on the resolved key (an encryption naming its cipher mode):
+// meter, when set, picks it as the service's own operation does; nil
+// meters the use by its operation alone.
+func gateHelperKeyUseMetered(ctx context.Context, kid string, op keypolicy.Operation, pick helperVersions, meter func(k *versionedKey) meterMode, run func(b Backend, attrs *types.KeyAttributes) error, sizes ...uint64) error {
 	b, attrs, err := getBackendForKID(kid)
 	if err != nil {
 		return err
@@ -131,7 +139,7 @@ func gateHelperKeyUse(ctx context.Context, kid string, op keypolicy.Operation, p
 			return nil
 		}
 	}
-	return svc.admitKeyRun(ctx, k, op, use, func() (string, error) {
+	runUse := func() (string, error) {
 		versions, err := pick.versions(k, requested)
 		if err != nil {
 			return "", err
@@ -146,7 +154,15 @@ func gateHelperKeyUse(ctx context.Context, kid string, op keypolicy.Operation, p
 			return keyVersionList(versions[0].number), last
 		}
 		return "", last
-	}, sizes...)
+	}
+	if meter == nil {
+		return svc.admitKeyRun(ctx, k, op, use, runUse, sizes...)
+	}
+	var known *keyUse
+	if !use.trial && !use.inDecision {
+		known = &use
+	}
+	return svc.gateKeyMetered(ctx, k, op, meter(k), func() string { return keyUseVersions(k, []keyUse{use}) }, known, runUse, nil, sizes...)
 }
 
 // kidSelector returns the type and algorithm selectors a parsed Key ID
