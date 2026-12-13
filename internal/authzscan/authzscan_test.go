@@ -373,7 +373,7 @@ func TestScan_PermissionSeamRejectsUnvouchedArgument(t *testing.T) {
 		wantRaw bool
 	}{
 		"raw literal":         {arg: `"tenants:list:cross"`, wantRaw: true},
-		"unlisted constant":   {arg: "qrdbsdk.PermissionAuditRead"},
+		"unlisted constant":   {arg: "qrdbsdk.PermissionBackupCreate"},
 		"other package":       {arg: "auth.ResourceTenants"},
 		"non-selector":        {arg: "perm"},
 		"computed permission": {arg: "qrdbsdk.Permission(name)"},
