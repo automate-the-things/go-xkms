@@ -89,7 +89,7 @@ func (p *Provisioner) resultFromCache(ctx context.Context, leafChainPEM, anchorP
 		return nil, err
 	}
 
-	signer, err := p.cachedNodeSigner(ctx)
+	signer, nodeKey, err := p.cachedNodeSigner(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -101,7 +101,7 @@ func (p *Provisioner) resultFromCache(ctx context.Context, leafChainPEM, anchorP
 	if err != nil {
 		return nil, err
 	}
-	return p.finishACME(tlsCert, anchorPEM)
+	return p.finishACME(tlsCert, anchorPEM, nodeKey)
 }
 
 // cachedNodeSigner restores the signer for the transport key a cached leaf was
@@ -109,20 +109,22 @@ func (p *Provisioner) resultFromCache(ctx context.Context, leafChainPEM, anchorP
 // node that joined through ACME enroll-01 (enrollJoiner), otherwise the named
 // node key on the configured backend (provisionFirstNode). It only loads the
 // key; a missing key fails rather than generating a new one.
-func (p *Provisioner) cachedNodeSigner(ctx context.Context) (crypto.Signer, error) {
+func (p *Provisioner) cachedNodeSigner(ctx context.Context) (crypto.Signer, *NodeKey, error) {
 	backend, err := p.nodeKeyBackend()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if p.opts.Bootstrap.HasFlags() {
-		return idevidSigner(backend, p.keyBackendName())
+		signer, err := idevidSigner(backend, p.keyBackendName())
+		return signer, nil, err
 	}
 	kp := backend.KeyProvider()
-	signer, err := kp.Signer(ctx, p.nodeKeyAttributes(kp))
+	attrs := p.nodeKeyAttributes(kp)
+	signer, err := kp.Signer(ctx, attrs)
 	if err != nil {
-		return nil, &errs.Wrapped{Msg: "clusterca: node signer", Err: err}
+		return nil, nil, &errs.Wrapped{Msg: "clusterca: node signer", Err: err}
 	}
-	return signer, nil
+	return signer, &NodeKey{Provider: kp, Attributes: attrs}, nil
 }
 
 // keyBackendName returns the configured key backend, defaulting to software.
@@ -165,12 +167,13 @@ func (p *Provisioner) firstNodeMode() string {
 // finishACME assembles the Result and, on the founding node of a multi-node
 // cluster, starts the anchor-only Noise advertiser, on first issuance and on a
 // cached restart alike.
-func (p *Provisioner) finishACME(tlsCert *tls.Certificate, anchorPEM []byte) (*Result, error) {
+func (p *Provisioner) finishACME(tlsCert *tls.Certificate, anchorPEM []byte, nodeKey *NodeKey) (*Result, error) {
 	res := &Result{
 		MTLS: &qrdbnode.RaftMTLSConfig{
 			CACert:      anchorPEM,
 			Certificate: tlsCert,
 		},
+		NodeKey: nodeKey,
 	}
 	if p.advertisesAnchor() {
 		adv, err := clusterenroll.StartAnchorAdvertiser(anchorPEM, p.opts.Advertise, p.opts.DataDir, p.logger)
@@ -220,10 +223,12 @@ func (p *Provisioner) provisionFirstNode(ctx context.Context) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	signer, err := p.nodeSigner(ctx, backend.KeyProvider())
+	kp := backend.KeyProvider()
+	signer, err := p.nodeSigner(ctx, kp)
 	if err != nil {
 		return nil, err
 	}
+	nodeKey := &NodeKey{Provider: kp, Attributes: p.nodeKeyAttributes(kp)}
 
 	leaf, issuerCert, err := p.issueNodeLeaf(ctx, issuer, signer)
 	if err != nil {
@@ -261,7 +266,7 @@ func (p *Provisioner) provisionFirstNode(ctx context.Context) (*Result, error) {
 		"cluster_ca_cn", p.opts.ClusterCACN,
 		"key_backend", p.keyBackendName(),
 		"spiffe", p.expectedNodeURI())
-	return p.finishACME(tlsCert, anchorPEM)
+	return p.finishACME(tlsCert, anchorPEM, nodeKey)
 }
 
 // issueNodeLeaf builds a CSR over the node key and signs it — from the named
@@ -503,7 +508,8 @@ func (p *Provisioner) enrollJoiner(ctx context.Context) (*Result, error) {
 	p.logger.Info("cluster identity enrolled via ACME enroll-01 TPM attestation",
 		"directory_url", p.opts.ACME.DirectoryURL,
 		"spiffe", p.expectedNodeURI())
-	return p.finishACME(tlsCert, anchorPEM)
+	// The IDevID key is a signing-only TPM key: no NodeKey for key agreement.
+	return p.finishACME(tlsCert, anchorPEM, nil)
 }
 
 // newACMEClient builds an ACME client that trusts exactly the fetched
