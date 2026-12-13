@@ -31,40 +31,73 @@ import (
 	"strings"
 
 	jose "github.com/go-jose/go-jose/v4"
+
+	"github.com/jeremyhahn/go-xkms/pkg/acme/deviceconfig"
 )
 
 // maxDeviceConfigurationSize bounds a downloaded device configuration.
 const maxDeviceConfigurationSize = 4 << 20
 
 // DeviceConfiguration downloads the configuration the server holds for the
-// device of an enroll-01 order. orderURL is the order's URL and mac the
-// device's MAC address. A server that holds no configuration for the device
-// answers 404 and the error wraps ErrNoDeviceConfiguration; the device then
-// endorses with endorse-01.
+// device of a finalized enroll-01 order. orderURL is the order's URL and mac
+// the device's MAC address. A server that holds no configuration for the
+// device answers the no-configuration problem and the error wraps
+// ErrNoDeviceConfiguration; any other refusal is returned as is.
 func (c *Client) DeviceConfiguration(ctx context.Context, orderURL string, mac net.HardwareAddr) ([]byte, error) {
+	status, body, err := c.postDeviceConfiguration(ctx, orderURL, mac)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("acme-client: device configuration: the server answered %d with no template", status)
+	}
+	return body, nil
+}
+
+// DeviceConfigurationDefined asks the server, for an order enroll-01 has
+// validated but not yet finalized, whether the device's tenant defined a
+// configuration for it. It returns nil when one exists (the device finalizes
+// enroll-01), an error wrapping ErrNoDeviceConfiguration when none does (the
+// device goes to endorse-01, and nothing has been issued), and any other
+// answer as an error. The server releases no template before finalize.
+func (c *Client) DeviceConfigurationDefined(ctx context.Context, orderURL string, mac net.HardwareAddr) error {
+	status, _, err := c.postDeviceConfiguration(ctx, orderURL, mac)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusNoContent && status != http.StatusOK {
+		return fmt.Errorf("acme-client: device configuration: unexpected status %d", status)
+	}
+	return nil
+}
+
+// postDeviceConfiguration POSTs mac to the order's device-configuration
+// resource and returns a 2xx status and its body. Only the
+// no-configuration problem type (deviceconfig.ProblemTypeNoConfiguration)
+// wraps ErrNoDeviceConfiguration: any other refusal, a 404 from a server
+// or proxy without the route included, is returned as an error.
+func (c *Client) postDeviceConfiguration(ctx context.Context, orderURL string, mac net.HardwareAddr) (int, []byte, error) {
 	if len(mac) == 0 {
-		return nil, fmt.Errorf("acme-client: device configuration: empty MAC address")
+		return 0, nil, fmt.Errorf("acme-client: device configuration: empty MAC address")
 	}
 	payload, err := json.Marshal(map[string]string{"mac": mac.String()})
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	url := strings.TrimSuffix(orderURL, "/") + "/device-configuration"
 
 	status, body, err := c.postJWS(ctx, url, payload)
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
-	switch status {
-	case http.StatusOK:
-		return body, nil
-	case http.StatusNotFound:
-		problem, _ := ParseACMEErrorFromBytes(body, status)
-		return nil, fmt.Errorf("%w: %w", ErrNoDeviceConfiguration, problem)
-	default:
-		problem, _ := ParseACMEErrorFromBytes(body, status)
-		return nil, problem
+	if status >= 200 && status < 300 {
+		return status, body, nil
 	}
+	problem, _ := ParseACMEErrorFromBytes(body, status)
+	if status == http.StatusNotFound && problem.Type == deviceconfig.ProblemTypeNoConfiguration {
+		return 0, nil, fmt.Errorf("%w: %w", ErrNoDeviceConfiguration, problem)
+	}
+	return 0, nil, fmt.Errorf("acme-client: device configuration: %w", problem)
 }
 
 // postJWS POSTs payload to url as a JWS signed by the account key with the
@@ -180,8 +213,15 @@ func (c *Client) directoryNonce(ctx context.Context) (string, error) {
 
 // signJWS signs payload with the account key in the flattened JWS JSON
 // serialization RFC 8555 §6.2 requires.
+//
+// The account key is read under the client's mutex, the lock
+// AccountKeyRollover swaps it under, so a request signs with one consistent
+// key: the old one or the new one, never a torn read.
 func (c *Client) signJWS(url, kid, nonce string, payload []byte) (string, error) {
-	signer := &accountOpaqueSigner{signer: c.accountSigner}
+	c.mutex.RLock()
+	accountSigner := c.accountSigner
+	c.mutex.RUnlock()
+	signer := &accountOpaqueSigner{signer: accountSigner}
 	alg, err := signer.alg()
 	if err != nil {
 		return "", err

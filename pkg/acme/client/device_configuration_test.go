@@ -14,6 +14,8 @@
 package client
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -28,6 +30,8 @@ import (
 	jose "github.com/go-jose/go-jose/v4"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/pkg/acme/deviceconfig"
 )
 
 // deviceConfigRequest is what the mock saw in one device-configuration POST.
@@ -181,13 +185,119 @@ func TestClient_DeviceConfiguration_DownloadsTheTemplate(t *testing.T) {
 func TestClient_DeviceConfiguration_NoConfiguration(t *testing.T) {
 	const detail = "no device configuration for this order; endorse the device with endorse-01"
 	e := newDeviceConfigEndpoint(t)
-	e.answers = []http.HandlerFunc{e.problemAnswer(http.StatusNotFound, ErrTypeMalformed, detail)}
+	e.answers = []http.HandlerFunc{e.problemAnswer(http.StatusNotFound, deviceconfig.ProblemTypeNoConfiguration, detail)}
 
 	got, err := e.client.DeviceConfiguration(t.Context(), e.orderURL(), testMAC(t))
 	require.Error(t, err)
 	assert.Nil(t, got)
 	assert.True(t, errors.Is(err, ErrNoDeviceConfiguration), "err = %v", err)
 	assert.Contains(t, err.Error(), "endorse-01")
+}
+
+// TestClient_DeviceConfiguration_OtherNotFoundIsAnError pins that only the
+// no-configuration problem type means "no configuration": a 404 with any
+// other problem type, or a plain 404 page from a server or proxy without
+// the route, is an error the caller sees as one.
+func TestClient_DeviceConfiguration_OtherNotFoundIsAnError(t *testing.T) {
+	htmlNotFound := func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte("<html><body>404 page not found</body></html>"))
+	}
+	for name, answer := range map[string]func(e *deviceConfigEndpoint) http.HandlerFunc{
+		"other problem type": func(e *deviceConfigEndpoint) http.HandlerFunc {
+			return e.problemAnswer(http.StatusNotFound, ErrTypeMalformed, "no such order")
+		},
+		"html page": func(*deviceConfigEndpoint) http.HandlerFunc { return htmlNotFound },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newDeviceConfigEndpoint(t)
+			e.answers = []http.HandlerFunc{answer(e)}
+
+			got, err := e.client.DeviceConfiguration(t.Context(), e.orderURL(), testMAC(t))
+			require.Error(t, err)
+			assert.Nil(t, got)
+			assert.False(t, errors.Is(err, ErrNoDeviceConfiguration), "err = %v", err)
+
+			e.answers = append(e.answers, answer(e))
+			err = e.client.DeviceConfigurationDefined(t.Context(), e.orderURL(), testMAC(t))
+			require.Error(t, err)
+			assert.False(t, errors.Is(err, ErrNoDeviceConfiguration), "err = %v", err)
+		})
+	}
+}
+
+// TestClient_DeviceConfigurationDefined pins the probe enroll-01 makes
+// before finalize: a ready order's 204 (or a 200) means the device has a
+// configuration, the no-configuration problem means endorse-01.
+func TestClient_DeviceConfigurationDefined(t *testing.T) {
+	noContent := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
+	t.Run("204 is defined", func(t *testing.T) {
+		e := newDeviceConfigEndpoint(t, noContent)
+		require.NoError(t, e.client.DeviceConfigurationDefined(t.Context(), e.orderURL(), testMAC(t)))
+		require.Len(t, e.seen(), 1)
+		assert.True(t, e.seen()[0].verified)
+	})
+	t.Run("200 is defined", func(t *testing.T) {
+		e := newDeviceConfigEndpoint(t, templateAnswer([]byte("x")))
+		require.NoError(t, e.client.DeviceConfigurationDefined(t.Context(), e.orderURL(), testMAC(t)))
+	})
+	t.Run("no configuration", func(t *testing.T) {
+		e := newDeviceConfigEndpoint(t)
+		e.answers = []http.HandlerFunc{e.problemAnswer(http.StatusNotFound, deviceconfig.ProblemTypeNoConfiguration, "none")}
+		err := e.client.DeviceConfigurationDefined(t.Context(), e.orderURL(), testMAC(t))
+		assert.True(t, errors.Is(err, ErrNoDeviceConfiguration), "err = %v", err)
+	})
+	t.Run("204 is no template", func(t *testing.T) {
+		e := newDeviceConfigEndpoint(t, noContent)
+		got, err := e.client.DeviceConfiguration(t.Context(), e.orderURL(), testMAC(t))
+		require.Error(t, err)
+		assert.Nil(t, got)
+	})
+}
+
+// TestClient_SignJWS_ConcurrentKeyRollover signs while another goroutine
+// swaps the account key the way AccountKeyRollover does (under the client's
+// mutex). Under -race an unsynchronized read of the signer fails the test;
+// every signature must verify under one of the two keys.
+func TestClient_SignJWS_ConcurrentKeyRollover(t *testing.T) {
+	e := newDeviceConfigEndpoint(t)
+	c := e.client
+	oldKey := c.AccountSigner()
+	newKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; ; i++ {
+			select {
+			case <-done:
+				return
+			default:
+			}
+			c.mutex.Lock()
+			if i%2 == 0 {
+				c.accountSigner = newKey
+			} else {
+				c.accountSigner = oldKey
+			}
+			c.mutex.Unlock()
+		}
+	}()
+	for i := 0; i < 50; i++ {
+		signed, err := c.signJWS(e.orderURL(), "kid", "nonce-"+strconv.Itoa(i), []byte(`{}`))
+		require.NoError(t, err)
+		jws, err := jose.ParseSignedJSON(signed, []jose.SignatureAlgorithm{jose.ES256})
+		require.NoError(t, err)
+		_, errOld := jws.Verify(oldKey.Public())
+		_, errNew := jws.Verify(newKey.Public())
+		assert.True(t, errOld == nil || errNew == nil, "signature %d verifies under neither key", i)
+	}
+	close(done)
+	wg.Wait()
 }
 
 func TestClient_DeviceConfiguration_OtherProblemIsAnError(t *testing.T) {

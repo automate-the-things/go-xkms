@@ -37,6 +37,7 @@ import (
 	"golang.org/x/crypto/acme"
 
 	deviceattest01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/device-attest-01"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/deviceconfig"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/endorsement"
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
 	acmeserver "github.com/jeremyhahn/go-xkms/pkg/acme/server"
@@ -176,20 +177,13 @@ func (ec *EnrollmentConfig) Validate() error {
 	return nil
 }
 
-// deviceMACLength is the length of an EUI-48 hardware address, the only
-// form a device configuration names its device by.
-const deviceMACLength = 6
-
-// parseDeviceMAC parses the device's MAC address and refuses any address
-// that is not EUI-48 (net.ParseMAC also accepts EUI-64 and 20-byte
-// InfiniBand addresses) with a malformed ErrInvalidMACAddress.
+// parseDeviceMAC parses the device's MAC address with the rule the server
+// applies (deviceconfig.ParseMAC: EUI-48 in any separator spelling, or
+// none) and refuses any other address with a malformed ErrInvalidMACAddress.
 func parseDeviceMAC(s string) (net.HardwareAddr, error) {
-	mac, err := net.ParseMAC(s)
+	mac, err := deviceconfig.ParseMAC(s)
 	if err != nil {
 		return nil, caerrors.Wrap(caerrors.Malformed, ErrInvalidMACAddress, "invalid MAC address %q: %v", s, err)
-	}
-	if len(mac) != deviceMACLength {
-		return nil, caerrors.Wrap(caerrors.Malformed, ErrInvalidMACAddress, "invalid MAC address %q: %d bytes, want an EUI-48 address", s, len(mac))
 	}
 	return mac, nil
 }
@@ -363,6 +357,12 @@ func (c *Client) EnrollDevice(ctx context.Context, config *EnrollmentConfig) (*E
 		return nil, caerrors.InternalServerError("order not ready: order status is %s, expected ready", order.Status)
 	}
 
+	// A device whose tenant defined no configuration for it goes to
+	// endorse-01: ask before finalize, so nothing is issued to it here.
+	if err := c.enrollmentConfigurationDefined(ctx, config, order.URI); err != nil {
+		return nil, err
+	}
+
 	// For enroll-01, send the TCG-CSR-IDEVID for finalization
 	// The server expects the packed TCG-CSR-IDEVID, not a standard x509 CSR
 	if tcgCSRDER == nil {
@@ -441,11 +441,10 @@ func (c *Client) EnrollDevice(ctx context.Context, config *EnrollmentConfig) (*E
 	}, nil
 }
 
-// enrollmentDeviceConfiguration downloads the device configuration of an
-// enrolled order when config names the device's MAC. A server that holds no
-// configuration for the device (ErrNoDeviceConfiguration) is not an error:
-// the device is endorsed with endorse-01 instead, and the result is nil. Any
-// other download error fails the enrollment.
+// enrollmentDeviceConfiguration downloads the device configuration of a
+// finalized order when config names the device's MAC. Every download error,
+// ErrNoDeviceConfiguration included, is returned: EnrollDevice hands it back
+// with the issued certificates.
 func (c *Client) enrollmentDeviceConfiguration(ctx context.Context, config *EnrollmentConfig, orderURL string) ([]byte, error) {
 	if config.MAC == "" {
 		return nil, nil
@@ -456,15 +455,33 @@ func (c *Client) enrollmentDeviceConfiguration(ctx context.Context, config *Enro
 		return nil, err
 	}
 	deviceConfig, err := c.DeviceConfiguration(ctx, orderURL, mac)
-	if errors.Is(err, ErrNoDeviceConfiguration) {
-		c.logger.Info("the server holds no configuration for this device; endorse it with endorse-01",
-			"order_uri", orderURL)
-		return nil, nil
-	}
 	if err != nil {
-		return nil, caerrors.Wrap(caerrors.InternalServer, err, "enrollment failed: device configuration download failed")
+		return nil, caerrors.Wrap(caerrors.InternalServer, err, "enrollment: the certificates are issued but the device configuration download failed")
 	}
 	return deviceConfig, nil
+}
+
+// enrollmentConfigurationDefined asks the server, before enroll-01 finalize,
+// whether the device named by config.MAC has a configuration. With none, it
+// returns an error wrapping ErrNoDeviceConfiguration that names endorse-01:
+// the device must be endorsed there, and enroll-01 issues nothing. Without
+// a MAC there is nothing to ask.
+func (c *Client) enrollmentConfigurationDefined(ctx context.Context, config *EnrollmentConfig, orderURL string) error {
+	if config.MAC == "" {
+		return nil
+	}
+	mac, err := parseDeviceMAC(config.MAC)
+	if err != nil {
+		return err
+	}
+	err = c.DeviceConfigurationDefined(ctx, orderURL, mac)
+	if errors.Is(err, ErrNoDeviceConfiguration) {
+		return caerrors.Wrap(caerrors.NotFound, err, "enrollment: the server holds no configuration for device %s; endorse it with endorse-01", mac)
+	}
+	if err != nil {
+		return caerrors.Wrap(caerrors.InternalServer, err, "enrollment: the device configuration check failed")
+	}
+	return nil
 }
 
 // challengeServer is a challenge-response HTTP server for the enroll-01 and
