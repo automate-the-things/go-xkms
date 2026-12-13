@@ -1,7 +1,7 @@
 # ACME section for the i.MX 95 board (row enrolment-imx95-e2e, #2258).
 #
 # The shipped configs/xkmsd.yaml keeps ACME off. Append this section to the
-# board's configuration, edit the four marked values, restart xkmsd, then run
+# board's configuration, edit the five marked values, restart xkmsd, then run
 # test/e2e/enrolment-imx95.sh from the lab node with
 #   ACME_DIR=https://<board>:8555/acme/directory
 #   ACME_IDENTIFIER=<a DNS name the board resolves to the lab node; not
@@ -13,8 +13,9 @@
 # configuration with this section and checks that xkmsd accepts it.
 acme:
   enabled: true
-  # Own listener; the lab node must reach it.
-  https_addr: ":8555"
+  # EDIT: own listener on the board's lab LAN address only, so the
+  # enrolment endpoint is not offered on the board's other interfaces.
+  https_addr: "192.168.1.10:8555"
   # EDIT: the URL the lab node uses for the listener above.
   external_url: "https://imx95.lab:8555"
   keystore_backend: "software"
