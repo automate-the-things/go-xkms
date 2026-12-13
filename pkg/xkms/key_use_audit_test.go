@@ -413,7 +413,6 @@ func TestKeyUseAudit_SensitiveExportWritesOneDenyEvent(t *testing.T) {
 	assert.Equal(t, "1", events[0].Details["version"])
 }
 
-
 // TestKeyUseAudit_AsymmetricMaterialExportWritesOneDenyEvent pins that the
 // backend's refusal to release an asymmetric key's plaintext is audited as a
 // policy denial, as a non-exportable key's export is, never as an allow
