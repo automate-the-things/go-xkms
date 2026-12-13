@@ -1,0 +1,96 @@
+// attestation-types.ts — compile-only consumer of the attestation wire types,
+// type-checked by src/consumer-types.test.ts. Each literal carries a field
+// the Go structs (pkg/attestation/appraisal/verifier.go) put on the wire, so
+// a type that drops one fails the check.
+
+import type {
+  AppraiseAttestationQuoteRequest,
+  AttestationResult,
+  EndorsementKind,
+  PutAttestationEndorsementRequest,
+} from '../../src/types/attestationAppraisal.js';
+
+export const kinds: EndorsementKind[] = ['ak-root', 'reference-signer', 'android-root', 'ek-root'];
+
+export const ekRoot: PutAttestationEndorsementRequest = {
+  name: 'tpm-vendor',
+  kind: 'ek-root',
+  certificate_pem: 'LS0t',
+};
+
+export const androidRoot: PutAttestationEndorsementRequest = {
+  name: 'google-root',
+  kind: 'android-root',
+  certificate_pem: 'LS0t',
+};
+
+/** An exhaustive switch: a kind the union lacks leaves `never` unassigned. */
+export function describeKind(kind: EndorsementKind): string {
+  switch (kind) {
+    case 'ak-root':
+      return 'attestation key';
+    case 'reference-signer':
+      return 'reference values';
+    case 'android-root':
+      return 'android key attestation';
+    case 'ek-root':
+      return 'endorsement key';
+    default: {
+      const unreachable: never = kind;
+      return unreachable;
+    }
+  }
+}
+
+export const measuredLaunch: AppraiseAttestationQuoteRequest = {
+  ak_certificate_pem: 'LS0t',
+  quote: '/1RDRw==',
+  signature: 'AAE=',
+  nonce: 'bm9uY2U=',
+  pcrs: { '16': 'AA==' },
+  reference_values: 'golden',
+  pcr_bank: 'sha256',
+  launch_log: [
+    {
+      sequence: 0,
+      kind: 'anchor',
+      base: 'AA==',
+      image: '',
+      image_digest: '',
+      config_digest: '',
+      policy_digest: '',
+      pcr: 16,
+      bank: 'sha256',
+      measurement: '',
+      recorded_at: '2026-01-01T00:00:00Z',
+      chain: '00',
+    },
+    {
+      sequence: 1,
+      kind: 'launch',
+      image: 'registry.example.com/app:1',
+      image_digest: 'sha256:00',
+      config_digest: 'sha256:01',
+      policy_digest: 'sha256:02',
+      trust_label: 'app',
+      pcr: 16,
+      bank: 'sha256',
+      measurement: 'AQ==',
+      recorded_at: '2026-01-01T00:00:01Z',
+      chain: '01',
+    },
+  ],
+};
+
+export const signedResult: AttestationResult = {
+  verified: true,
+  cryptographic_failure: false,
+  checks: [{ name: 'quote-signature', outcome: 'pass' }],
+  trust_anchor: 'tpm-vendor',
+  boot_state: 'verified',
+  key_origin: 'generated',
+  appraised_at: '2026-01-01T00:00:00Z',
+  results: ['eyJhbGciOiJFUzI1NiJ9.e30.sig'],
+};
+
+export const firstResult: string | undefined = signedResult.results?.[0];
