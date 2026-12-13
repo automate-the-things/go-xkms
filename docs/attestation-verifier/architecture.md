@@ -505,7 +505,7 @@ covered:
 | Layer | Checks it rests on | Trust-vector claims |
 |-------|--------------------|---------------------|
 | `hardware` | `ek-certificate`, `ak-certificate`, `android-key-attestation` | `hardware`, `instance-identity` |
-| `boot` | `quote`, `event-log`, `baseline` | `instance-identity` (quote), `executables` (event log, baseline), `configuration` (baseline) |
+| `boot` | `quote`, `event-log`, `baseline`, `launch-log` | `instance-identity` (quote), `executables` (event log, baseline, launch log), `configuration` (baseline) |
 
 Each result carries:
 
