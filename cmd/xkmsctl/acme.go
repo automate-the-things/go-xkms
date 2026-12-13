@@ -233,17 +233,26 @@ func acmeAdminClient(ctx context.Context) (acmeadmin.Client, func() error, error
 // --acme-server/--acme-transport (plus the CLI's usual --tls-cert/--tls-key/
 // --tls-ca material) and connects.
 func defaultACMEAdminClientFactory(ctx context.Context) (acmeadmin.Client, func() error, error) {
-	cl, err := newACMEClient(getConfig())
+	address, opts, err := acmeClientOptions(getConfig())
 	if err != nil {
 		return nil, nil, err
 	}
 
-	return cl.Admin(), cl.Close, nil
+	// NewAdminClient, not NewClient: the admin plane is also served as
+	// xkmsd's gRPC AdminService, which NewClient refuses because the ACME
+	// protocol has no gRPC binding.
+	cl, closeFn, err := trustedca.NewAdminClient(address, opts...)
+	if err != nil {
+		return nil, nil, &ACMEAdminConnectError{Cause: err}
+	}
+
+	return cl, closeFn, nil
 }
 
-// newACMEClient connects the SDK client for the ACME admin API from
-// --acme-server, --acme-transport and the global mTLS identity flags. Every
-// acme subcommand, the desktop GUI included, connects through it.
+// newACMEClient connects the full SDK client (ACME protocol and admin API)
+// from --acme-server, --acme-transport and the global mTLS identity flags.
+// The desktop GUI connects through it; the acme subcommands, which need the
+// admin API only, connect through defaultACMEAdminClientFactory.
 func newACMEClient(cfg *Config) (trustedca.Client, error) {
 	address, opts, err := acmeClientOptions(cfg)
 	if err != nil {
