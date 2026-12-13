@@ -112,7 +112,9 @@ export const KEY_OPERATIONS: readonly OperationDef[] = [
   // Rewrap decrypts under this key first, so this key must decrypt.
   { id: "rewrap", label: "Rewrap", anyOf: ["decrypt"], keyTypes: ["symmetric"], needs: "a symmetric key" },
   { id: "derive", label: "Derive", anyOf: ["derive"], keyTypes: ["ecdsa"], needs: "an ECDSA key" },
-  { id: "data-key", label: "Data keys", anyOf: ["encrypt"], keyTypes: ["symmetric", "rsa"], needs: "a symmetric or RSA key" },
+  // The server seals a data key through Encrypt, whose RSA path is PKCS#1
+  // v1.5 and refused unless legacy key wrapping is on: symmetric keys only.
+  { id: "data-key", label: "Data keys", anyOf: ["encrypt"], keyTypes: ["symmetric"], needs: "a symmetric key" },
   { id: "batch", label: "Batch", anyOf: ["encrypt", "decrypt"], keyTypes: ["symmetric"], needs: "a symmetric key" },
   { id: "transfer", label: "Transfer", anyOf: [], keyTypes: [] },
   { id: "attestation", label: "Attestation", anyOf: [], keyTypes: [] },
@@ -145,6 +147,9 @@ export function operationDisabledReason(
   if (def === undefined) return "Unknown operation.";
   if (!roleMay(op, can)) {
     return `Your role does not hold the keys ${def.anyOf.join(" or ")} permission.`;
+  }
+  if (op === "data-key" && keyFamily(key) === "rsa") {
+    return "Data keys needs a symmetric key: the server wraps a data key under RSA only when legacy PKCS#1 v1.5 key wrapping is enabled, which it is not by default.";
   }
   if (def.keyTypes.length > 0 && !def.keyTypes.includes(keyFamily(key))) {
     return `${def.label} needs ${def.needs ?? def.keyTypes.join(" or ")}; this key is ${key.key_type} (${key.algorithm}).`;
