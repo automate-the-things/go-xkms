@@ -20,6 +20,8 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
@@ -132,6 +134,21 @@ func TestVocabulary_KeepsTheExportsOutsideTheRow(t *testing.T) {
 	} {
 		assert.Equal(t, value, actions[name], "permissions.go must keep exporting %s", name)
 	}
+}
+
+// The RBAC guide tells callers which retained exports no gate names, so a
+// reader can tell them from the SDK permissions the routes use.
+func TestVocabulary_GuideNamesTheRetainedExports(t *testing.T) {
+	guide, err := os.ReadFile(filepath.Join("..", "..", "docs", "rbac", "engineering.md"))
+	require.NoError(t, err)
+	for _, name := range []string{
+		"ResourceACMEAccounts", "ResourceACMEOrders", "ResourceACMEEAB", "ResourceCA",
+		"ResourceAudit", "ActionDisable", "ActionStatus",
+	} {
+		assert.Contains(t, string(guide), "`"+name+"`", "docs/rbac/engineering.md must name the retained export %s", name)
+	}
+	assert.NotContains(t, string(guide), "`pkg/auth` declares no constant for them",
+		"docs/rbac/engineering.md must not say the retained ACME and CA exports are absent")
 }
 
 // rowFamilies are the go-qrdb permission families row #2610 moves to the
