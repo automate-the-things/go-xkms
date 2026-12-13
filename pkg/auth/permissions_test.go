@@ -80,6 +80,34 @@ const (
 	}, rowFamilyDuplicates(resources, actions, families))
 }
 
+
+// The xkms-only actions of the row's families are not in go-qrdb's
+// registry, so the registry-derived check alone would let a removed
+// Action* constant for them return. Each is declared once, as a whole
+// permission, by the package that checks it.
+func TestVocabulary_NoXKMSOwnedRowActions(t *testing.T) {
+	for _, p := range rowFamilyPermissions(t) {
+		_, owned := wholePermissionActions[qrdbsdk.PermissionAction(p)]
+		assert.False(t, owned, "%s: go-qrdb now registers this action; drop it from wholePermissionActions", p)
+	}
+
+	resources, actions, err := vocabularyFromSource("restored.go", `package auth
+
+const (
+	ResourceTPMPolicy      = "tpm_policy"
+	ActionService          = "service"
+	ActionIssueService     = "issue_service"
+	ActionAdministerShared = "administer_shared"
+)
+`)
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		`ActionAdministerShared = "administer_shared" is declared as the whole permission xkms.PermissionPasswordsAdministerShared: gate on it instead`,
+		`ActionIssueService = "issue_service" is declared as the whole permission xkms.PermissionCertsIssueService: gate on it instead`,
+		`ActionService = "service" is declared as the whole permission sshtenancy.PermissionService: gate on it instead`,
+	}, rowFamilyDuplicates(resources, actions, rowFamilyPermissions(t)))
+}
+
 // TestVocabulary_KeepsTheExportsOutsideTheRow proves permissions.go still
 // exports the names of the go-qrdb families row #2610 does not move (audit,
 // the ACME administration objects, the CA hierarchy, backup, admin:status
@@ -146,6 +174,16 @@ var sharedVerbs = map[string]string{
 	"disable": "acme_accounts",
 }
 
+
+// wholePermissionActions are the xkms-only actions of the row's families,
+// each mapped to the whole permission that declares it. pkg/auth declares
+// no Action* constant for them.
+var wholePermissionActions = map[string]string{
+	"service":           "sshtenancy.PermissionService",
+	"issue_service":     "xkms.PermissionCertsIssueService",
+	"administer_shared": "xkms.PermissionPasswordsAdministerShared",
+}
+
 // rowFamilyDuplicates returns one message, sorted by name, for each
 // Resource* or Action* in resources and actions that duplicates a name of
 // the families' permissions.
@@ -165,6 +203,10 @@ func rowFamilyDuplicates(resources, actions map[string]string, families []qrdbsd
 		}
 	}
 	for name, value := range actions {
+		if whole, ok := wholePermissionActions[value]; ok {
+			found = append(found, fmt.Sprintf("%s = %q is declared as the whole permission %s: gate on it instead", name, value, whole))
+			continue
+		}
 		if !familyActions[value] {
 			continue
 		}
