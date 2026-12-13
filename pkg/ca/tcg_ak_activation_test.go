@@ -21,6 +21,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -417,6 +419,103 @@ func TestAKChallenge_LimitRefused(t *testing.T) {
 	now = now.Add(AKChallengeTTL)
 	if _, err := f.ca.ChallengeAKCertificate(ctx, f.request, f.area, f.ekDER); err != nil {
 		t.Fatalf("after expiry: error = %v, want a challenge", err)
+	}
+}
+
+// listBarrierStore holds every caller that lists the store, once armed,
+// until n callers have listed (or a short timeout passes), so concurrent
+// challenge requests all observe the store before any of them writes: the
+// interleaving a count-then-insert capacity check loses.
+type listBarrierStore struct {
+	storage.Backend
+	cad     storage.CompareAndDeleter
+	n       int
+	armed   atomic.Bool
+	mu      sync.Mutex
+	arrived int
+	all     chan struct{}
+}
+
+func newListBarrierStore(backend storage.Backend, n int) *listBarrierStore {
+	return &listBarrierStore{
+		Backend: backend,
+		cad:     backend.(storage.CompareAndDeleter),
+		n:       n,
+		all:     make(chan struct{}),
+	}
+}
+
+func (s *listBarrierStore) List(ctx context.Context, prefix string) ([]string, error) {
+	keys, err := s.Backend.List(ctx, prefix)
+	if s.armed.Load() {
+		s.mu.Lock()
+		s.arrived++
+		if s.arrived == s.n {
+			close(s.all)
+		}
+		s.mu.Unlock()
+		select {
+		case <-s.all:
+		case <-time.After(2 * time.Second):
+		}
+	}
+	return keys, err
+}
+
+func (s *listBarrierStore) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	return s.cad.CompareAndDelete(ctx, key, expected)
+}
+
+// TestAKChallenge_LimitHoldsUnderConcurrentRequests proves the pending
+// challenge limit is reserved atomically: with one slot left, simultaneous
+// requests that all see the free slot before any writes still produce
+// exactly one challenge, and the store never holds more than the limit.
+func TestAKChallenge_LimitHoldsUnderConcurrentRequests(t *testing.T) {
+	f := newAKActivationFixture(t)
+	ctx := context.Background()
+	const racers = 8
+	barrier := newListBarrierStore(f.ca.revocationStore, racers)
+	f.ca.revocationStore = barrier
+
+	for i := range maxPendingAKChallenges - 1 {
+		if _, err := f.ca.ChallengeAKCertificate(ctx, f.request, f.area, f.ekDER); err != nil {
+			t.Fatalf("fill challenge %d: %v", i, err)
+		}
+	}
+
+	barrier.armed.Store(true)
+	var wg sync.WaitGroup
+	errs := make([]error, racers)
+	for i := range racers {
+		wg.Go(func() {
+			_, errs[i] = f.ca.ChallengeAKCertificate(ctx, f.request, f.area, f.ekDER)
+		})
+	}
+	wg.Wait()
+	barrier.armed.Store(false)
+
+	won := 0
+	for _, err := range errs {
+		switch {
+		case err == nil:
+			won++
+		case !errors.Is(err, ErrTCGAKChallengeLimit):
+			t.Fatalf("racer error = %v, want nil or ErrTCGAKChallengeLimit", err)
+		}
+	}
+	if won != 1 {
+		t.Fatalf("%d racers got the last slot, want exactly 1", won)
+	}
+	issuer, err := f.ca.akIssuerID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := f.ca.revocationStore.List(ctx, akChallengePrefix(issuer))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(keys) != maxPendingAKChallenges {
+		t.Fatalf("store holds %d pending challenges, want the limit %d", len(keys), maxPendingAKChallenges)
 	}
 }
 
