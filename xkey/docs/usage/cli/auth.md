@@ -68,8 +68,8 @@ The server is verified against, in combination:
 
 Each of those is an **addition** to verification, never a bypass. The
 attestation purposes (`tpm-manufacturer`, `android-hardware`,
-`idevid-issuer`) are deliberately not TLS anchors: they anchor device
-attestation chains, and a session to a server is not one. `synced`
+`idevid-issuer`, `vm-vendor`) are deliberately not TLS anchors: they anchor
+device and confidential-VM attestation chains, and a session to a server is not one. `synced`
 certificates, received from a paired device, anchor nothing.
 
 `--spki-pin` is different in kind. It pins the server's public key directly

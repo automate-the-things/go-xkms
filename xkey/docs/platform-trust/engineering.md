@@ -25,7 +25,7 @@ The closed set, from `trustAddCmd`'s `--purpose` help
 (`xkey/cmd/xkey/cmd/trust.go:323`):
 
 ```
-general | tpm-manufacturer | android-hardware | user-ca | bootstrap-ca | idevid-issuer | synced
+general | tpm-manufacturer | android-hardware | user-ca | bootstrap-ca | idevid-issuer | vm-vendor | synced
 ```
 
 `synced` is the quarantine every certificate arriving through sync is stored

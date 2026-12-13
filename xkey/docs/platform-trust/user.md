@@ -83,6 +83,7 @@ xkey trust classify <fingerprint> --purpose bootstrap-ca
 | `user-ca` | user and client certificates |
 | `bootstrap-ca` | the trust-bootstrap path |
 | `idevid-issuer` | IDevID issuance |
+| `vm-vendor` | anchoring confidential-VM evidence: AMD's ARK (SEV-SNP) and Intel's SGX Root CA (TDX) |
 | `synced` | nothing — received from a paired device by sync, quarantined until reclassified |
 
 A certificate a paired phone sent during sync shows up as `synced`. It is

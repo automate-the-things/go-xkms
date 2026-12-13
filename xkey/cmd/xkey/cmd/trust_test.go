@@ -1751,6 +1751,14 @@ func TestTrustClassifyCmd_Flags(t *testing.T) {
 	assert.NotNil(t, purposeFlag, "classify command should have --purpose flag")
 }
 
+// The changelog tells operators to file AMD's ARK and Intel's SGX root under
+// vm-vendor, so `trust add --help` must offer it among the purposes.
+func TestTrustAddCmd_PurposeHelpNamesVMVendor(t *testing.T) {
+	purposeFlag := trustAddCmd.Flags().Lookup("purpose")
+	require.NotNil(t, purposeFlag)
+	assert.Contains(t, purposeFlag.Usage, string(truststore.PurposeVMVendor))
+}
+
 // --- curveNames map tests ---
 
 func TestCurveNames_Completeness(t *testing.T) {
