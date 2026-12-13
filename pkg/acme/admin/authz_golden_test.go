@@ -200,3 +200,42 @@ func TestAdminPermissions_CertificateRoutesNameQRDBPermissions(t *testing.T) {
 	require.NotEmpty(t, want)
 	assert.Equal(t, want, got, "the admin certificate routes must name a qrdbsdk.PermissionCerts* constant")
 }
+
+// TestAdminPermissions_ACMEAndCARoutesNameQRDBPermissions requires the ACME
+// account, order and External Account Binding routes and the tenant CA
+// hierarchy routes to name go-qrdb's own qrdbsdk.PermissionACME*/PermissionCA*
+// constants through the adminPermissionRoute and tenantPermissionRoute
+// seams, with their wire pairs unchanged (row #2610). A route left on
+// adminRoute or tenantRoute with an acme_* or ca resource/action pair drops
+// out of got and fails here.
+func TestAdminPermissions_ACMEAndCARoutesNameQRDBPermissions(t *testing.T) {
+	seams := []authzscan.Seam{
+		{Method: "adminPermissionRoute", Args: 4, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{3}},
+		{Method: "tenantPermissionRoute", Args: 4, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{3}},
+	}
+	sites, err := authzscan.Scan(".", seams)
+	require.NoError(t, err, "scanning the admin and tenant routes for go-qrdb permission constants must succeed")
+
+	isACMEOrCA := func(pair string) bool {
+		for _, prefix := range []string{"acme_accounts:", "acme_orders:", "acme_eab:", "ca:"} {
+			if strings.HasPrefix(pair, prefix) {
+				return true
+			}
+		}
+		return false
+	}
+	got := make(map[string]string)
+	for _, site := range sites {
+		if pair := site.Pair(); isACMEOrCA(pair) {
+			got[site.Key] = pair
+		}
+	}
+	want := make(map[string]string)
+	for handler, pair := range goldenAdminPermissions {
+		if isACMEOrCA(pair) {
+			want[handler] = pair
+		}
+	}
+	require.NotEmpty(t, want)
+	assert.Equal(t, want, got, "the ACME and CA administration routes must name a qrdbsdk.PermissionACME*/PermissionCA* constant")
+}
