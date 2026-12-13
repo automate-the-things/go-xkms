@@ -238,7 +238,7 @@ func fakeCABoard(t *testing.T, mode caBoardMode) caBoard {
 		}
 		issuer, pub, subject := boardCA, csr.PublicKey, csr.Subject
 		if mode != caCopiesCSRSubject {
-			subject.OrganizationalUnit = append([]string{r.TLS.PeerCertificates[0].Subject.OrganizationalUnit[0]}, subject.OrganizationalUnit...)
+			subject.OrganizationalUnit = []string{r.TLS.PeerCertificates[0].Subject.OrganizationalUnit[0]}
 		}
 		switch mode {
 		case caRogueIssuer:
