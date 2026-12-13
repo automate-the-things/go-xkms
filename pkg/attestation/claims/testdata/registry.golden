@@ -16,7 +16,7 @@ layer node
   verified type=bool classes=[verified] default=public floor=public mandatory=true
   appraised_at type=time classes=[verified] default=member floor=public mandatory=true
   trust_anchor type=string classes=[endorsed verified] default=member floor=public mandatory=false
-  reference_values type=string classes=[endorsed] default=customer floor=member mandatory=false
+  reference_values type=string classes=[declared] default=customer floor=member mandatory=false
   manifest_id type=string classes=[endorsed] default=customer floor=member mandatory=false
   signer type=string classes=[endorsed] default=member floor=public mandatory=false
   baseline_source type=string classes=[verified] default=member floor=public mandatory=false
