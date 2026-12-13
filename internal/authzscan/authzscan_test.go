@@ -546,6 +546,84 @@ func RegisterRoutes() {
 	assert.Equal(t, string(qrdbsdk.PermissionUsersCreate), sites[0].Pair())
 }
 
+// TestScan_PermissionSeamShadowingIsLexical proves a local name shadows an
+// import only where it is in scope: a callback parameter or a sibling
+// block's variable named like the import leaves a selector outside that
+// scope resolving through the import, a selector inside the scope is still
+// refused, and a := whose right-hand side names the import still reads the
+// import.
+func TestScan_PermissionSeamShadowingIsLexical(t *testing.T) {
+	const header = "package admin\n\nimport \"github.com/jeremyhahn/go-qrdb/sdk/go\"\n\n"
+	for name, src := range map[string]string{
+		"callback parameter": `func RegisterRoutes() {
+	each(func(sdk string) { _ = sdk })
+	r.Handle("/users", gate.WrapPermission(sdk.PermissionUsersCreate, h.CreateUser))
+}
+`,
+		"sibling block variable": `func RegisterRoutes() {
+	{
+		sdk := 1
+		_ = sdk
+	}
+	if sdk := lookup(); sdk != nil {
+		_ = sdk
+	}
+	r.Handle("/users", gate.WrapPermission(sdk.PermissionUsersCreate, h.CreateUser))
+}
+`,
+		"declared after the call": `func RegisterRoutes() {
+	r.Handle("/users", gate.WrapPermission(sdk.PermissionUsersCreate, h.CreateUser))
+	sdk := 1
+	_ = sdk
+}
+`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := writePkg(t, map[string]string{"routes.go": header + src})
+			sites, err := Scan(dir, permissionSeams)
+			require.NoError(t, err, "a local sdk out of scope at the selector leaves the import usable")
+			require.Len(t, sites, 1)
+			assert.Equal(t, string(qrdbsdk.PermissionUsersCreate), sites[0].Pair())
+		})
+	}
+
+	for name, src := range map[string]string{
+		"inside the callback": `func RegisterRoutes() {
+	each(func(sdk perms) {
+		r.Handle("/users", gate.WrapPermission(sdk.PermissionUsersCreate, h.CreateUser))
+	})
+}
+`,
+		"inside the block": `func RegisterRoutes() {
+	{
+		var sdk perms
+		r.Handle("/users", gate.WrapPermission(sdk.PermissionUsersCreate, h.CreateUser))
+	}
+}
+`,
+		"if init variable": `func RegisterRoutes() {
+	if sdk := lookup(); sdk != nil {
+		r.Handle("/users", gate.WrapPermission(sdk.PermissionUsersCreate, h.CreateUser))
+	}
+}
+`,
+		"range variable": `func RegisterRoutes() {
+	for _, sdk := range all {
+		r.Handle("/users", gate.WrapPermission(sdk.PermissionUsersCreate, h.CreateUser))
+	}
+}
+`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := writePkg(t, map[string]string{"routes.go": header + src})
+			sites, err := Scan(dir, permissionSeams)
+			var unknown *UnknownPermissionError
+			require.ErrorAs(t, err, &unknown, "a local sdk in scope at the selector shadows the import")
+			assert.Nil(t, sites)
+		})
+	}
+}
+
 // TestScanMap_PermissionRegistrationNeedsTheSDKImport proves ScanMap resolves
 // a permission registration's selector through the file's imports too.
 func TestScanMap_PermissionRegistrationNeedsTheSDKImport(t *testing.T) {
