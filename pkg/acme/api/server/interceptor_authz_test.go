@@ -263,9 +263,54 @@ func TestAdminRPCVocabulary_SourceProtoMatches(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{adminv1.AdminService_CreateEAB_FullMethodName}, adminVocabularyMismatches(edited, adminRPCVocabulary))
 
-	dropped, err := sourceProtoPermissions(strings.Replace(src, option, "", 1))
+	for name, replacement := range map[string]string{
+		"dropped":                 "",
+		"line comment":            "// " + option,
+		"block comment":           "/* " + option + " */",
+		"multiline block comment": "/*\n    " + option + "\n    */",
+	} {
+		t.Run(name, func(t *testing.T) {
+			edited, err := sourceProtoPermissions(strings.Replace(src, option, replacement, 1))
+			require.NoError(t, err)
+			assert.Equal(t, qrdbsdk.Permission(""), edited[adminv1.AdminService_CreateEAB_FullMethodName])
+			assert.Equal(t, []string{adminv1.AdminService_CreateEAB_FullMethodName}, adminVocabularyMismatches(edited, adminRPCVocabulary))
+			assert.Equal(t, []string{adminv1.AdminService_CreateEAB_FullMethodName},
+				adminVocabularyMismatches(edited, descriptorPermissions(adminv1.File_api_proto_admin_proto)),
+				"a stale descriptor must not hide a commented-out option")
+		})
+	}
+}
+
+func TestSourceProtoPermissions_ParsesTheProtobufLanguage(t *testing.T) {
+	perms, err := sourceProtoPermissions(`syntax = "proto3";
+package a.b; // trailing comment with option (qrdb.v1.permission) = "x:y";
+/* service Hidden { rpc Gone(R) returns (R) { option (qrdb.v1.permission) = "x:y"; } } */
+service S {
+  option (qrdb.v1.permission) = "service:level";
+  rpc One(stream R) returns (R) { option (qrdb.v1.permission) = 'one:read'; }
+  rpc Two(R) returns (R);
+  rpc Three(R) returns (R) { option deprecated = true; }
+}
+message R { string s = 1 [(qrdb.v1.permission) = "field:level"]; }
+`)
 	require.NoError(t, err)
-	assert.Equal(t, []string{adminv1.AdminService_CreateEAB_FullMethodName}, adminVocabularyMismatches(dropped, adminRPCVocabulary))
+	assert.Equal(t, map[string]qrdbsdk.Permission{
+		"/a.b.S/One":   "one:read",
+		"/a.b.S/Two":   "",
+		"/a.b.S/Three": "",
+	}, perms)
+
+	for name, src := range map[string]string{
+		"unterminated block comment": "package a; /* service S {}",
+		"unterminated string":        `package a; service S { rpc A(R) returns (R) { option (qrdb.v1.permission) = "a:b; } }`,
+		"unbalanced braces":          "package a; service S { rpc A(R) returns (R) {",
+		"no rpc":                     "package a; service S {}",
+		"twice": `package a; service S { rpc A(R) returns (R) {
+			option (qrdb.v1.permission) = "a:b"; option (qrdb.v1.permission) = "a:c"; } }`,
+	} {
+		_, err := sourceProtoPermissions(src)
+		assert.Error(t, err, name)
+	}
 }
 
 // TestDescriptorPermissions_SkipsMethodsWithoutTheOption verifies a method
