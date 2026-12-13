@@ -442,11 +442,9 @@ var (
 	// the TenantService.
 	ErrTenantServiceNotConfigured = errors.New("keystore: tenant service not configured")
 
-	// ErrTenantStatusUnsupported is matched by a TenantUnsupportedFieldError
-	// naming the status field: a tenant status is a go-qrdb tenant field that
-	// go-qrdb does not carry yet, so a caller-set status, or one used as a
-	// list filter, is refused rather than applied.
-	ErrTenantStatusUnsupported = errors.New("keystore: tenant status is not supported")
+	// ErrTenantStatusInvalid is matched by a TenantInvalidStatusError: a
+	// tenant list filter names a status go-qrdb does not know.
+	ErrTenantStatusInvalid = errors.New("keystore: invalid tenant status")
 
 	// ErrTenantRecordsNotConfigured is returned when a tenant is created with
 	// CA issuance settings but no keeper of tenant records is wired to hold
@@ -1182,24 +1180,21 @@ func (e *TenantDeletedError) Error() string { return qrdbsdk.ErrTenantMissing.Er
 // Unwrap returns qrdbsdk.ErrTenantMissing.
 func (e *TenantDeletedError) Unwrap() error { return qrdbsdk.ErrTenantMissing }
 
-// TenantUnsupportedFieldError is returned when a caller sets, or filters on,
-// a tenant field go-qrdb does not carry yet. Field names the refused field.
-type TenantUnsupportedFieldError struct {
-	Field string
+// TenantInvalidStatusError is returned when a tenant list filter names a
+// status go-qrdb does not know. Value is the refused status.
+type TenantInvalidStatusError struct {
+	Value string
 }
 
-// Error implements the error interface.
-func (e *TenantUnsupportedFieldError) Error() string {
-	return "keystore: tenant " + e.Field + " is not supported"
+// Error names the refused status and the statuses go-qrdb carries.
+func (e *TenantInvalidStatusError) Error() string {
+	return fmt.Sprintf("keystore: invalid tenant status %q; allowed: %s, %s, %s",
+		e.Value, qrdbsdk.TenantStatusActive, qrdbsdk.TenantStatusSuspended, qrdbsdk.TenantStatusDisabled)
 }
 
-// Unwrap returns ErrTenantStatusUnsupported for the status field, nil for
-// any other.
-func (e *TenantUnsupportedFieldError) Unwrap() error {
-	if e.Field == "status" {
-		return ErrTenantStatusUnsupported
-	}
-	return nil
+// Unwrap returns ErrTenantStatusInvalid.
+func (e *TenantInvalidStatusError) Unwrap() error {
+	return ErrTenantStatusInvalid
 }
 
 // PIVRekeyError is returned when a slot's previous key cannot be listed or

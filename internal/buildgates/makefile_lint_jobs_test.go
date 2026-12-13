@@ -41,9 +41,13 @@ func expectedLintPasses(t *testing.T) []lintJobsPass {
 	cmd := exec.Command("make", "-s", "--no-print-directory", "--eval", probe, "lint-jobs-probe")
 	cmd.Dir = repoRoot
 	cmd.Env = lintJobsMakeEnv()
-	out, err := cmd.CombinedOutput()
+	// stdout only: whatever make writes to stderr while it parses the
+	// Makefile is no line of the probe.
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("make lint-jobs-probe: %v\n%s", err, out)
+		t.Fatalf("make lint-jobs-probe: %v\n%s%s", err, out, stderr.String())
 	}
 	lines := strings.Split(strings.TrimRight(string(out), "\n"), "\n")
 	if len(lines) != 6 {

@@ -14,9 +14,12 @@
 package handlers
 
 import (
+	"bytes"
 	"context"
 	"crypto"
+	"crypto/sha256"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
@@ -32,6 +35,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/acme/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/ct"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/endorsement"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/issuance"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/kms"
@@ -46,6 +50,11 @@ import (
 
 type OrderFinalizeRequest struct {
 	CSR string `json:"csr"`
+	// EndorsementRequest is, for an endorse-01 order, the QR request the
+	// device showed its admin (endorsement.Request.Encode): finalize issues
+	// the EK certificate only when an admin approved this request, its EK,
+	// MAC and nonce. Other orders ignore it.
+	EndorsementRequest string `json:"endorsementRequest,omitempty"`
 }
 
 // Tenant CA resolution errors. These are returned by resolveTenantSigningCA,
@@ -348,6 +357,71 @@ func issuanceTenant(account *entities.ACMEAccount) string {
 	return account.TenantID
 }
 
+// endorse01Endorser takes the admin approval of the endorse-01 EK (the
+// base64url PKIX DER of the order's identifier) for the account's tenant
+// out of the store and returns its endorser extension for the EK
+// certificate, with the taken approval: an approval endorses one EK
+// certificate. The caller returns the approval when issuance fails. An EK
+// the tenant has not approved is refused: the approval is the admin's
+// endorsement of the device.
+func (s *RestService) endorse01Endorser(ctx context.Context, account *entities.ACMEAccount, identifier, encodedRequest string) (*pkix.Extension, *endorsement.Approval, *entities.Error) {
+	ekDER, err := base64.RawURLEncoding.DecodeString(identifier)
+	if err != nil {
+		return nil, nil, common.BadCSR("endorse-01 identifier is not a base64url EK")
+	}
+	// The request is checked before the approval is taken, so a device
+	// that sends a bad one can correct it without touching the store.
+	if encodedRequest == "" {
+		return nil, nil, common.MalformedError("endorse-01 finalize must carry the endorsement request the device showed", nil)
+	}
+	shown, err := endorsement.ParseRequest(encodedRequest)
+	if err != nil {
+		return nil, nil, common.MalformedError("Invalid endorsement request", nil)
+	}
+	if !bytes.Equal(shown.EKPublic, ekDER) {
+		return nil, nil, common.MalformedError("The endorsement request is not for the order's EK", nil)
+	}
+	tenant := issuanceTenant(account)
+	ekSHA256 := sha256.Sum256(ekDER)
+	approval, err := s.endorsementApprovals.TakeApproval(ctx, tenant, ekSHA256)
+	if errors.Is(err, endorsement.ErrNoApproval) {
+		return nil, nil, common.Unauthorized("No admin of the account's tenant has approved this EK")
+	}
+	if err != nil {
+		s.logger.Error("Failed to take endorse-01 approval", "error", fmt.Errorf("endorse-01 approval take: %w", err))
+		return nil, nil, common.ServerInternal("Failed to look up the EK approval")
+	}
+	if approval == nil {
+		return nil, nil, common.Unauthorized("No admin of the account's tenant has approved this EK")
+	}
+	if approval.Tenant != tenant || approval.EKSHA256 != ekSHA256 {
+		s.returnEndorse01Approval(ctx, approval)
+		return nil, nil, common.Unauthorized("No admin of the account's tenant has approved this EK")
+	}
+	// The approval endorses the one request the admin scanned: the same
+	// EK, MAC and nonce.
+	if !approval.Matches(ekDER, shown.MAC, shown.Nonce) {
+		s.returnEndorse01Approval(ctx, approval)
+		return nil, nil, common.Unauthorized("No admin of the account's tenant has approved this endorsement request")
+	}
+	ext, err := approval.Extension()
+	if err != nil {
+		s.returnEndorse01Approval(ctx, approval)
+		s.logger.Error("Failed to build endorser extension", "error", fmt.Errorf("endorse-01 endorser extension: %w", err))
+		return nil, nil, common.ServerInternal("Failed to record the approving admin")
+	}
+	return &ext, approval, nil
+}
+
+// returnEndorse01Approval puts a taken approval back in the store, so an
+// order that did not get its EK certificate can be retried. A failure is
+// logged and never answered to the client.
+func (s *RestService) returnEndorse01Approval(ctx context.Context, approval *endorsement.Approval) {
+	if err := s.endorsementApprovals.Put(context.WithoutCancel(ctx), *approval); err != nil {
+		s.logger.Error("Failed to return endorse-01 approval", "error", fmt.Errorf("endorse-01 approval put: %w", err))
+	}
+}
+
 // resolveTenantComplianceConfig retrieves the effective compliance configuration
 // for certificate issuance based on tenant settings and global configuration.
 //
@@ -612,6 +686,23 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 			return
 		}
 	}
+	var endorse01Endorser *pkix.Extension
+	var endorse01Approval *endorsement.Approval
+	if isEndorse01 && s.endorsementApprovals != nil {
+		var problem *entities.Error
+		endorse01Endorser, endorse01Approval, problem = s.endorse01Endorser(ctx, account, order.Identifiers[0].Value, finalizeRequest.EndorsementRequest)
+		if problem != nil {
+			writeError(w, problem)
+			return
+		}
+		// The taken approval goes back to the store unless the CA issues
+		// the EK certificate, so a finalize that fails can be retried.
+		defer func() {
+			if endorse01Approval != nil {
+				s.returnEndorse01Approval(ctx, endorse01Approval)
+			}
+		}()
+	}
 
 	// A permanent-identifier order that is not endorse-01 is a
 	// device-attest-01 order: enroll-01 never reaches this point (its CSR is
@@ -810,6 +901,10 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 
 		// Validated with the CSR, before the order moved to processing.
 		ekRequest.TPMManufacturer = endorse01Manufacturer
+		// The approving admin, looked up before the order moved to processing.
+		if endorse01Endorser != nil {
+			ekRequest.ExtraExtensions = append(ekRequest.ExtraExtensions, *endorse01Endorser)
+		}
 
 		// Copy organization info from CSR if available. The organizational
 		// unit is the account's tenant, never the CSR's.
@@ -857,6 +952,8 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 			s.failOrder(ctx, orderDAO, order, account, start, w, common.ServerInternal("Failed to issue EK certificate"))
 			return
 		}
+		// The CA issued the EK certificate: the approval is consumed.
+		endorse01Approval = nil
 	}
 
 	if !isEndorse01Order {

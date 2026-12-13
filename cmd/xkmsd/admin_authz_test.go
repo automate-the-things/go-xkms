@@ -64,15 +64,19 @@ import (
 	"time"
 
 	"github.com/gorilla/mux"
+	mcpgo "github.com/mark3labs/mcp-go/mcp"
+	mcpserver "github.com/mark3labs/mcp-go/server"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
+	adminv1 "github.com/jeremyhahn/go-xkms/api/proto/admin/v1"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/admin"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
+	"github.com/jeremyhahn/go-xkms/pkg/mcptool"
 	"github.com/jeremyhahn/go-xkms/pkg/server"
 )
 
@@ -107,7 +111,11 @@ type adminAuthzFixture struct {
 func newAdminAuthzFixture(t *testing.T) *adminAuthzFixture {
 	t.Helper()
 	original := adminRouterState.Load()
-	t.Cleanup(func() { adminRouterState.Store(original) })
+	originalGRPC := adminGRPCState.Load()
+	t.Cleanup(func() {
+		adminRouterState.Store(original)
+		adminGRPCState.Store(originalGRPC)
+	})
 
 	// The node runs qrdb's auth chain, so first boot must bind the bootstrap
 	// admin's certificate; the serve fixture's TLS + mTLS configuration is
@@ -337,6 +345,60 @@ func TestAdminPlane_FirstBootAdminAuthorizedOnEveryRoute(t *testing.T) {
 			continue
 		}
 		assert.NotEqual(t, http.StatusForbidden, status, "%s", route)
+	}
+}
+
+// TestAdminPlane_GRPCServicePublished proves finalizeAdminModule publishes
+// the ACME AdminService the admin module serves on the unified listener's
+// gRPC transport, built from the same admin service as the REST router, and
+// that it answers the first-boot administrator. The fixture composes no
+// certificate authority (finalizeAdminModule gets a nil ACME server), so the
+// call is ListTenants, which the qrdb-backed tenant service answers; it
+// reaches the same admin service GetStatus does.
+func TestAdminPlane_GRPCServicePublished(t *testing.T) {
+	f := newAdminAuthzFixture(t)
+
+	published := adminGRPCState.Load()
+	require.NotNil(t, published, "finalizeAdminModule must publish the AdminService")
+	require.NotNil(t, *published)
+
+	administrator := userIdentity(firstBootAdmin(t, f.client))
+	ctx := auth.WithIdentity(context.Background(), administrator)
+	resp, err := (*published).ListTenants(ctx, &adminv1.ListTenantsRequest{})
+	require.NoError(t, err)
+	assert.NotNil(t, resp)
+}
+
+// TestAdminPlane_MCPToolsPublished proves xkmsd's admin module serves the
+// AdminService as MCP tools on the unified server's mcp-go server, backed
+// by the published service, and that the first-boot administrator holds
+// every tool's permission.
+func TestAdminPlane_MCPToolsPublished(t *testing.T) {
+	f := newAdminAuthzFixture(t)
+
+	m, err := newAdminModule()
+	require.NoError(t, err)
+	srv := mcpserver.NewMCPServer("test", "0.0.0", mcpserver.WithToolCapabilities(true))
+	m.RegisterMCP(srv)
+
+	tool := srv.GetTool(mcptool.ToolName("admin.listTenants"))
+	require.NotNil(t, tool, "the ListTenants tool is not registered")
+
+	administrator := userIdentity(firstBootAdmin(t, f.client))
+	ctx := auth.WithIdentity(context.Background(), administrator)
+	res, err := tool.Handler(ctx, mcpgo.CallToolRequest{})
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	assert.False(t, res.IsError, "ListTenants tool answered a tool error: %+v", res.Content)
+
+	perms := m.MCPToolPermissions()
+	require.Len(t, perms, len(adminv1.AdminService_ServiceDesc.Methods))
+	for name, perm := range perms {
+		assert.True(t, qrdbsdk.IsPermissionRegistered(perm),
+			"admin tool %s permission %s is not registered with qrdb", name, perm)
+		assert.NoError(t, f.authorizer.Authorize(context.Background(), administrator,
+			qrdbsdk.PermissionResource(perm), qrdbsdk.PermissionAction(perm)),
+			"the first-boot administrator lacks admin tool %s permission %s", name, perm)
 	}
 }
 

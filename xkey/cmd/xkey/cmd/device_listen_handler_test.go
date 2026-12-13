@@ -22,8 +22,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkms/pkg/pairingproto"
-	"github.com/jeremyhahn/go-xkms/pkg/trust/bootstrap"
+	"github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
+	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	xkeyconfig "github.com/jeremyhahn/go-xkms/xkey/pkg/config"
 	"github.com/jeremyhahn/go-xkms/xkey/pkg/pairing"
 )
@@ -98,7 +98,7 @@ func TestAllowPhoneSyncExport_ProjectsTheTwoPlanes(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := allowPhoneSyncExport(tt.sessionAllowed, tt.policy)
+			got := allowPhoneSyncExport(tt.sessionAllowed, tt.policy, nil)
 			assert.Equal(t, tt.want, got, tt.why)
 		})
 	}

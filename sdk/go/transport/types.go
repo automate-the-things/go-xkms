@@ -263,7 +263,10 @@ type RevokeKeyRequest = pkgtransport.RevokeKeyRequest
 type RevokeKeyResponse = pkgtransport.RevokeKeyResponse
 type UpdateKeyStatusRequest = pkgtransport.UpdateKeyStatusRequest
 type UpdateKeyStatusResponse = pkgtransport.UpdateKeyStatusResponse
+type ScheduleKeyDeletionRequest = pkgtransport.ScheduleKeyDeletionRequest
+type KeyDeletionResponse = pkgtransport.KeyDeletionResponse
 type KeyMetadata = pkgtransport.KeyMetadata
+type KeyUsageStats = pkgtransport.KeyUsageStats
 type KeyMetadataResponse = pkgtransport.KeyMetadataResponse
 type UpdateKeyMetadataRequest = pkgtransport.UpdateKeyMetadataRequest
 type KeyPolicy = pkgtransport.KeyPolicy
@@ -368,6 +371,8 @@ type ListSigningKeyBindingsResponse = pkgtransport.ListSigningKeyBindingsRespons
 type DeleteSigningKeyBindingRequest = pkgtransport.DeleteSigningKeyBindingRequest
 type ResolveSigningKeyRequest = pkgtransport.ResolveSigningKeyRequest
 type SigningKeyResolution = pkgtransport.SigningKeyResolution
+type SignReleaseCoRIMRequest = pkgtransport.SignReleaseCoRIMRequest
+type SignReleaseCoRIMResponse = pkgtransport.SignReleaseCoRIMResponse
 
 // Attestation appraisal types (the verifier's endorsements, reference
 // values and quote appraisal).
