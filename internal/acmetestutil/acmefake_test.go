@@ -21,6 +21,8 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"math/big"
+	"net"
+	"net/url"
 	"testing"
 	"time"
 
@@ -105,5 +107,55 @@ func TestFakeACMEDirectory_BindsOrderToTheOrderedIdentifier(t *testing.T) {
 	}
 	if _, _, err := c.CreateOrderCert(ctx, order.FinalizeURL, csrFor(t, "a.example"), true); err != nil {
 		t.Errorf("finalize with the ordered name: %v", err)
+	}
+}
+
+// A DNS order names DNS identifiers only: finalize refuses a CSR for the
+// ordered name that also carries an IP address, email address or URI SAN.
+func TestFakeACMEDirectory_RejectsNonDNSNamesOnADNSOrder(t *testing.T) {
+	d := NewFakeACMEDirectory(t, []string{"http-01"}, [][]byte{selfSignedDER(t, "a.example")})
+	ctx := context.Background()
+	c := &acme.Client{Key: fakeTestKey(t), DirectoryURL: d.DirectoryURL()}
+	if _, err := c.Register(ctx, &acme.Account{}, acme.AcceptTOS); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	order, err := c.AuthorizeOrder(ctx, []acme.AuthzID{{Type: "dns", Value: "a.example"}})
+	if err != nil {
+		t.Fatalf("new order: %v", err)
+	}
+	authz, err := c.GetAuthorization(ctx, order.AuthzURLs[0])
+	if err != nil {
+		t.Fatalf("authorization: %v", err)
+	}
+	if _, err := c.Accept(ctx, authz.Challenges[0]); err != nil {
+		t.Fatalf("accept: %v", err)
+	}
+	if _, err := c.WaitOrder(ctx, order.URI); err != nil {
+		t.Fatalf("wait order: %v", err)
+	}
+	uri, err := url.Parse("spiffe://example/a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, extra := range map[string]x509.CertificateRequest{
+		"IP address":    {IPAddresses: []net.IP{net.ParseIP("192.0.2.1")}},
+		"email address": {EmailAddresses: []string{"a@a.example"}},
+		"URI":           {URIs: []*url.URL{uri}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tmpl := extra
+			tmpl.Subject = pkix.Name{CommonName: "a.example"}
+			tmpl.DNSNames = []string{"a.example"}
+			csr, err := x509.CreateCertificateRequest(rand.Reader, &tmpl, fakeTestKey(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := c.CreateOrderCert(ctx, order.FinalizeURL, csr, true); err == nil {
+				t.Errorf("finalize issued a CSR with an extra %s SAN on a DNS order", name)
+			}
+		})
+	}
+	if _, _, err := c.CreateOrderCert(ctx, order.FinalizeURL, csrFor(t, "a.example"), true); err != nil {
+		t.Errorf("finalize with the ordered name alone: %v", err)
 	}
 }
