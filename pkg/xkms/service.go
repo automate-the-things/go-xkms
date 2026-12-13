@@ -143,6 +143,8 @@ type XKMSService struct {
 	tokenIssuer *token.Issuer
 
 	credentialService subsystem[*credentialspkg.Service]
+	// backendPINStrategy reports the resolved backend PIN strategy (#2262).
+	backendPINStrategy subsystem[func() string]
 
 	// authorizer is the process's single qrdb-backed Authorizer, the same one
 	// every transport gates on. The service consults it only where a decision
@@ -1147,7 +1149,7 @@ func DeleteKey(ctx context.Context, attrs *types.KeyAttributes) error {
 		return err
 	}
 
-	return b.DeleteKey(ctx, attrs)
+	return guardPackageDelete(ctx, attrs, func() error { return b.DeleteKey(ctx, attrs) })
 }
 
 // Certificate retrieves a certificate by key attributes.
@@ -1320,7 +1322,7 @@ func DeleteKeyByID(ctx context.Context, kid string) error {
 		return err
 	}
 
-	return b.DeleteKey(ctx, attrs)
+	return guardPackageDelete(ctx, attrs, func() error { return b.DeleteKey(ctx, attrs) })
 }
 
 // ListKeys lists all keys across all backends or from a specific backend

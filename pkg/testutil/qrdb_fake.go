@@ -278,6 +278,10 @@ func (f *QRDBFakeTransport) CreateUser(ctx context.Context, req *qrdbtransport.C
 			return nil, &qrdbtransport.UserExistsError{Username: req.Username}
 		}
 	}
+	lifecycle, err := createLifecycle(req)
+	if err != nil {
+		return nil, err
+	}
 	f.nextUserID++
 	u := &qrdbtransport.User{
 		ID:       f.nextUserID,
@@ -287,7 +291,7 @@ func (f *QRDBFakeTransport) CreateUser(ctx context.Context, req *qrdbtransport.C
 		TenantID: req.TenantID,
 		RoleIDs:  append([]string{}, req.RoleIDs...),
 		// qrdb v0.20: Lifecycle is the only account state.
-		Lifecycle: string(qrdbsdk.LifecycleActive),
+		Lifecycle: string(lifecycle),
 	}
 	f.users[u.ID] = u
 	f.usersByName[nameKey] = u.ID
@@ -295,6 +299,27 @@ func (f *QRDBFakeTransport) CreateUser(ctx context.Context, req *qrdbtransport.C
 		f.usersByEmail[emailKey] = u.ID
 	}
 	return u, nil
+}
+
+// createLifecycle is the state a create lands in, as the real store decides
+// it: empty is active, or pending when Pending is set; only pending, active
+// and disabled may be requested, and Pending must agree with Lifecycle.
+func createLifecycle(req *qrdbtransport.CreateUserRequest) (qrdbsdk.Lifecycle, error) {
+	l := qrdbsdk.Lifecycle(req.Lifecycle)
+	switch {
+	case l == "" && req.Pending:
+		return qrdbsdk.LifecyclePending, nil
+	case l == "":
+		return qrdbsdk.LifecycleActive, nil
+	case req.Pending && l != qrdbsdk.LifecyclePending:
+		return "", qrdbsdk.NewValidationError("lifecycle", qrdbsdk.ValidationConstraintInvalidFormat,
+			"pending is set but lifecycle is "+req.Lifecycle)
+	case l == qrdbsdk.LifecyclePending, l == qrdbsdk.LifecycleActive, l == qrdbsdk.LifecycleDisabled:
+		return l, nil
+	default:
+		return "", qrdbsdk.NewValidationError("lifecycle", qrdbsdk.ValidationConstraintInvalidFormat,
+			"a user is created pending, active or disabled, not "+req.Lifecycle)
+	}
 }
 
 // GetUserByEmail resolves the canonical tenant-scoped login key.
