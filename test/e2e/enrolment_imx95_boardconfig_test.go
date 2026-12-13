@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"testing"
@@ -81,6 +82,7 @@ func TestBoardACMESection_LoadsOnShippedConfig(t *testing.T) {
 	if a.HTTPSAddr == "" || a.ExternalURL == "" {
 		t.Fatalf("ACME listener unset: https_addr=%q external_url=%q", a.HTTPSAddr, a.ExternalURL)
 	}
+	checkLabListener(t, a.HTTPSAddr)
 	if !a.Challenges.HTTP01 {
 		t.Fatal("http-01 is off: steps 3-5 order with http-01")
 	}
@@ -97,6 +99,21 @@ func TestBoardACMESection_LoadsOnShippedConfig(t *testing.T) {
 // host:port on a private or loopback address: the lab resolver that sees the
 // private zone's CAA records. Unset, the server asks a public resolver
 // (8.8.8.8:53), which cannot see them.
+// checkLabListener fails unless addr, the board's https_addr, binds one
+// private address: the board's address on the lab LAN, so the enrolment
+// listener is not offered on every interface the board has.
+func checkLabListener(t *testing.T, addr string) {
+	t.Helper()
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		t.Fatalf("https_addr %q is no host:port: %v", addr, err)
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil || ip.IsUnspecified() || !ip.IsPrivate() {
+		t.Fatalf("https_addr %q does not bind one private lab address: the listener is reachable on every interface", addr)
+	}
+}
+
 func checkLabResolver(t *testing.T, addr string) {
 	t.Helper()
 	if addr == "" {
