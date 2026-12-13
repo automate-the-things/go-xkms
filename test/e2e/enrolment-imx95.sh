@@ -193,86 +193,162 @@ awk_free_split() {
 	done <"$1"
 }
 
-# verify_board_ca checks the certificate $1 against the board CA alone:
-# -trusted makes CA_PEM the only trust anchor and the -no-CA* options keep
-# OpenSSL's default CA file, directory and store out; $2, when nonempty, is a
-# file of untrusted intermediates. The output goes to $3.
-# asn1_fields splits one line of openssl asn1parse output into A_OFF,
-# A_DEPTH, A_HL, A_LEN, A_TYPE and A_VAL. The type is read from the fixed
-# header in front of the value, so no string value can pose as a type.
-asn1_fields() {
-	local rest
-	A_OFF=${1%%:*}
-	A_OFF=${A_OFF// /}
-	rest=${1#*:d=}
-	A_DEPTH=${rest%% *}
-	rest=${rest#*hl=}
-	A_HL=${rest%% *}
-	rest=${rest#*l=}
-	rest=${rest#"${rest%%[! ]*}"}
-	A_LEN=${rest%% *}
-	rest=${rest#* }
-	rest=${rest#*: }
-	A_TYPE=${rest%%:*}
-	A_TYPE=${A_TYPE%"${A_TYPE##*[! ]}"}
-	A_VAL=""
-	if [[ "$rest" == *:* ]]; then A_VAL=${rest#*:}; fi
+# The certificate checks below decide on the certificate's DER bytes alone,
+# walked as typed ASN.1 (tag, length, content), never on text OpenSSL prints
+# for a value: a signed string cannot pose as structure, reach shell
+# arithmetic or split into two values. A string that holds a byte outside
+# printable ASCII (a control character), which no tenant name or DNS name
+# carries, makes the certificate undecodable rather than being cut.
+
+# der_load reads the first certificate of the PEM file $1 into DER, one
+# decimal byte per element.
+der_load() {
+	local -a row
+	DER=()
+	while read -r -a row; do
+		DER+=("${row[@]}")
+	done < <(openssl x509 -in "$1" -outform DER 2>/dev/null | od -An -v -tu1)
+	((${#DER[@]} > 0))
 }
 
-# cert_first_ou prints the value of the first attribute of type
-# organizationalUnitName (OID 2.5.4.11) in the subject of the certificate
-# $1, in DER order: across RDNs and within a multi-valued one. The subject
-# is the fifth field of the TBSCertificate after the optional version.
+# tlv reads the DER element at offset $1 into T_TAG, T_HL (header length),
+# T_LEN (content length) and T_END (offset after it), or returns 1 when it
+# does not fit in DER.
+tlv() {
+	local p=$1 n=${#DER[@]} b k i
+	((p >= 0 && p + 2 <= n)) || return 1
+	T_TAG=${DER[p]}
+	b=${DER[p + 1]}
+	T_HL=2
+	T_LEN=$b
+	if ((b >= 128)); then
+		k=$((b - 128))
+		((k >= 1 && k <= 3 && p + 2 + k <= n)) || return 1
+		T_LEN=0
+		for ((i = 0; i < k; i++)); do T_LEN=$((T_LEN * 256 + DER[p + 2 + i])); done
+		T_HL=$((2 + k))
+	fi
+	T_END=$((p + T_HL + T_LEN))
+	((T_END <= n)) || return 1
+}
+
+# der_text prints DER bytes $1 up to $2 as text, or returns 1 when one is
+# outside printable ASCII.
+der_text() {
+	local i b out=""
+	for ((i = $1; i < $2; i++)); do
+		b=${DER[i]}
+		((b >= 32 && b <= 126)) || return 1
+		out+=$(printf '%b' "\\0$(printf '%03o' "$b")")
+	done
+	printf '%s' "$out"
+}
+
+# cert_tbs sets SUBJ to the offset of the subject Name of the certificate in
+# DER and EXTS to that of its [3] extensions (empty without them).
+cert_tbs() {
+	local p end n
+	tlv 0 && ((T_TAG == 48)) || return 1
+	p=$T_HL
+	tlv "$p" && ((T_TAG == 48)) || return 1
+	end=$T_END
+	p=$((p + T_HL))
+	tlv "$p" || return 1
+	if ((T_TAG == 160)); then p=$T_END; fi
+	# serialNumber, signature, issuer, validity
+	for ((n = 0; n < 4; n++)); do
+		tlv "$p" && ((T_END <= end)) || return 1
+		p=$T_END
+	done
+	tlv "$p" && ((T_TAG == 48 && T_END <= end)) || return 1
+	SUBJ=$p
+	p=$T_END
+	tlv "$p" && ((T_END <= end)) || return 1
+	p=$T_END
+	EXTS=""
+	while ((p < end)); do
+		tlv "$p" && ((T_END <= end)) || return 1
+		if ((T_TAG == 163)); then EXTS=$p; fi
+		p=$T_END
+	done
+}
+
+# cert_first_ou prints the first organizationalUnitName (OID 2.5.4.11) in
+# the subject of the certificate $1, in DER order: across RDNs and within a
+# multi-valued one. It returns 1 when the subject has none and 2 when the
+# certificate does not decode.
 cert_first_ou() {
-	local line field=0 take=0
-	while IFS= read -r line; do
-		asn1_fields "$line"
-		if ((A_DEPTH == 2)) && [[ "$A_TYPE" != "cont [ 0 ]" ]]; then
-			field=$((field + 1))
-			if ((field > 5)); then return 1; fi
-			continue
-		fi
-		((field == 5 && A_DEPTH == 5)) || continue
-		if ((take == 1)); then
-			printf '%s\n' "$A_VAL"
-			return 0
-		fi
-		if [[ "$A_TYPE" == "OBJECT" && "$A_VAL" == "organizationalUnitName" ]]; then take=1; fi
-	done < <(openssl asn1parse -in "$1" 2>/dev/null)
+	local p end setend ava next vp oid
+	der_load "$1" && cert_tbs || return 2
+	tlv "$SUBJ" || return 2
+	end=$T_END
+	p=$((SUBJ + T_HL))
+	while ((p < end)); do
+		tlv "$p" && ((T_TAG == 49 && T_END <= end)) || return 2
+		setend=$T_END
+		ava=$((p + T_HL))
+		p=$setend
+		while ((ava < setend)); do
+			tlv "$ava" && ((T_TAG == 48 && T_END <= setend)) || return 2
+			next=$T_END
+			vp=$((ava + T_HL))
+			tlv "$vp" && ((T_TAG == 6 && T_END <= next)) || return 2
+			oid="${DER[*]:vp:T_END-vp}"
+			if [[ "$oid" == "6 3 85 4 11" ]]; then
+				tlv "$T_END" && ((T_END <= next)) || return 2
+				der_text $((T_END - T_LEN)) "$T_END" || return 2
+				return 0
+			fi
+			ava=$next
+		done
+	done
 	return 1
 }
 
-# cert_dns_names prints the dNSName entries of the subjectAltName extension
-# of the certificate $1, one per line, decoded from the GeneralNames DER
-# ([2] entries only), so text inside another SAN type never counts. A name
-# holding a byte bash cannot keep (NUL, a trailing newline) is skipped.
+# cert_dns_names prints the dNSName entries ([2] in GeneralNames) of the
+# subjectAltName extension (OID 2.5.29.17) of the certificate $1, one per
+# line, or returns 2 when the certificate does not decode.
 cert_dns_names() {
-	local line field=0 inext=0 want=0 off="" name der="$RUN/san.der"
-	while IFS= read -r line; do
-		asn1_fields "$line"
-		if ((A_DEPTH == 2)); then
-			field=$((field + 1))
-			inext=0
-			if [[ "$A_TYPE" == "cont [ 3 ]" ]]; then inext=1; fi
-			continue
+	local p end extend q gend oid name
+	local -a names=()
+	der_load "$1" && cert_tbs || return 2
+	[[ -n "$EXTS" ]] || return 0
+	tlv "$EXTS" || return 2
+	end=$T_END
+	p=$((EXTS + T_HL))
+	tlv "$p" && ((T_TAG == 48 && T_END <= end)) || return 2
+	end=$T_END
+	p=$((p + T_HL))
+	while ((p < end)); do
+		tlv "$p" && ((T_TAG == 48 && T_END <= end)) || return 2
+		extend=$T_END
+		q=$((p + T_HL))
+		p=$extend
+		tlv "$q" && ((T_TAG == 6 && T_END <= extend)) || return 2
+		oid="${DER[*]:q:T_END-q}"
+		q=$T_END
+		[[ "$oid" == "6 3 85 29 17" ]] || continue
+		tlv "$q" || return 2
+		if ((T_TAG == 1)); then
+			q=$T_END
+			tlv "$q" || return 2
 		fi
-		((inext == 1 && A_DEPTH == 5)) || continue
-		if [[ "$A_TYPE" == "OBJECT" ]]; then
-			want=0
-			if [[ "$A_VAL" == "X509v3 Subject Alternative Name" ]]; then want=1; fi
-		elif ((want == 1)) && [[ "$A_TYPE" == "OCTET STRING"* ]]; then
-			off=$A_OFF
-			break
-		fi
-	done < <(openssl asn1parse -in "$1" 2>/dev/null)
-	[[ -n "$off" ]] || return 0
-	openssl asn1parse -in "$1" -strparse "$off" -noout -out "$der" >/dev/null 2>&1 || return 0
-	while IFS= read -r line; do
-		asn1_fields "$line"
-		((A_DEPTH == 1)) && [[ "$A_TYPE" == "cont [ 2 ]" ]] || continue
-		name=$(dd if="$der" bs=1 skip=$((A_OFF + A_HL)) count="$A_LEN" 2>/dev/null | LC_ALL=C tr -d '\000')
-		if [[ "$(LC_ALL=C printf '%s' "$name" | wc -c)" -eq "$A_LEN" ]]; then printf '%s\n' "$name"; fi
-	done < <(openssl asn1parse -inform DER -in "$der" 2>/dev/null)
+		((T_TAG == 4 && T_END <= extend)) || return 2
+		q=$((q + T_HL))
+		tlv "$q" && ((T_TAG == 48 && T_END <= extend)) || return 2
+		gend=$T_END
+		q=$((q + T_HL))
+		while ((q < gend)); do
+			tlv "$q" && ((T_END <= gend)) || return 2
+			if ((T_TAG == 130)); then
+				name=$(der_text $((q + T_HL)) "$T_END") || return 2
+				names+=("$name")
+			fi
+			q=$T_END
+		done
+	done
+	if ((${#names[@]} > 0)); then printf '%s\n' "${names[@]}"; fi
+	return 0
 }
 
 # split_chain writes the first certificate of the PEM file $1 to $2 and
@@ -287,6 +363,10 @@ split_chain() {
 	done <"$1"
 }
 
+# verify_board_ca checks the certificate $1 against the board CA alone:
+# -trusted makes CA_PEM the only trust anchor and the -no-CA* options keep
+# OpenSSL's default CA file, directory and store out; $2, when nonempty, is a
+# file of untrusted intermediates. The output goes to $3.
 verify_board_ca() {
 	local untrusted=()
 	if [[ -n "$2" && -s "$2" ]]; then untrusted=(-untrusted "$2"); fi
@@ -438,7 +518,7 @@ step3_order() {
 step6_certificate() {
 	echo "== step 6: certificate chain + tenant OU"
 	local deployed="$RUN/client/e2e.crt" crt="$RUN/acme-leaf.pem" chain="$RUN/acme-chain.pem"
-	local key="$RUN/client/e2e.key" line ou="" san="" found=0
+	local key="$RUN/client/e2e.key" line names ou="" san="" found=0 rc=0
 	if [[ -s "$deployed" ]]; then split_chain "$deployed" "$crt" "$chain"; fi
 	if ! openssl x509 -in "$crt" -noout 2>/dev/null; then
 		fail 6 "cert request e2e succeeded without a certificate at ${deployed}"
@@ -457,16 +537,25 @@ step6_certificate() {
 		return 0
 	fi
 	echo "issued: $(openssl x509 -in "$crt" -noout -subject -serial | tr '\n' ' ')"
+	if ! names=$(cert_dns_names "$crt"); then
+		fail 6 "the ACME certificate's subjectAltName does not decode to DNS names of printable ASCII"
+		return 0
+	fi
 	while IFS= read -r line; do
+		[[ -n "$line" ]] || continue
 		if [[ "$line" == "$ACME_IDENTIFIER" ]]; then found=1; fi
 		san="${san:+${san},}DNS:${line}"
-	done < <(cert_dns_names "$crt")
+	done <<<"$names"
 	if ((found != 1)); then
 		fail 6 "the ACME certificate does not name ${ACME_IDENTIFIER} among its DNS SANs (${san:-none})"
 		return 0
 	fi
-	ou=$(cert_first_ou "$crt" || true)
-	if [[ -z "$ou" ]]; then
+	ou=$(cert_first_ou "$crt") || rc=$?
+	if ((rc == 2)); then
+		fail 6 "the ACME certificate's subject does not decode to an OU of printable ASCII, want tenant ${ACME_TENANT}"
+		return 0
+	fi
+	if ((rc != 0)); then
 		fail 6 "the ACME certificate's subject carries no OU: no tenant, want ${ACME_TENANT}"
 		return 0
 	fi
