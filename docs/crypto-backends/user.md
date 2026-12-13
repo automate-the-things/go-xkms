@@ -14,7 +14,7 @@
 | post-quantum signatures or encapsulation | `quantum` | ML-DSA, ML-KEM |
 | a signing key split across several holders | `frost` | threshold signatures; see the FROST guide |
 | your phone as the secure element | `phone` | TEE/StrongBox via the xkey pairing protocol |
-| an AVR device whose identity lives in a secure element | `avr` | read-only: the device's public identity, DICE attestation, and what it says about its own root of trust |
+| a device backend from another module | its own name | registered through the hook in [`engineering.md`](engineering.md#registering-a-backend-from-another-module); the AVR device backend is trusted-firmware's `xkms/avr` |
 
 ## Before you commit to one
 
@@ -58,8 +58,6 @@ The capabilities you will care about most:
   [`engineering.md`](engineering.md#per-backend-configuration). Read its
   **defect** note before enabling a cloud backend.
 - **phone** — a paired xkey-android device.
-- **avr** — a device running trusted-firmware firmware, on a serial link the
-  caller opens. There is no credential: the link is the access.
 
 ## "That backend is not compiled in"
 
@@ -67,8 +65,7 @@ Every backend is compiled in by default. A build can leave one out with its
 `WITH_*` toggle set to `0`: `WITH_PKCS11`, `WITH_AWS_KMS`, `WITH_GCP_KMS`,
 `WITH_AZURE_KV`, `WITH_VAULT`, `WITH_FROST`. The `software`, `pkcs8`, `tpm2` and
 `quantum` backends are always compiled; `WITH_TPM2` only affects the TPM slot
-of the PKCS#11 provider module. `avr` is never loaded from configuration: an
-application opens it directly over the device's serial link.
+of the PKCS#11 provider module.
 
 If you configure a backend the binary does not have:
 

@@ -1,7 +1,8 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import PageHeader from "$components/PageHeader.svelte";
   import DataTable from "$components/DataTable.svelte";
+  import FingerprintGlyph from "$components/FingerprintGlyph.svelte";
   import KeyDetail from "$components/KeyDetail.svelte";
   import ImportWizard from "$components/keys/ImportWizard.svelte";
   import Modal from "$components/Modal.svelte";
@@ -9,6 +10,8 @@
   import { can } from "$stores/session.svelte.ts";
   import { showToast } from "$stores/toast.svelte.ts";
   import Alert from "$components/Alert.svelte";
+  import { routerStore, navigateTo } from "$stores/router.svelte.ts";
+  import { isKeyOperation, isKeyTab, type KeyOperation, type KeyTab } from "$lib/keyDetailTabs.ts";
   import type { KeyInfo } from "@go-xkms/sdk";
 
   let keys = $state<KeyInfo[]>([]);
@@ -43,12 +46,22 @@
     { key: "backend", label: "Backend" },
   ];
 
+  // Key lists and generation are per backend: the REST handlers answer 400
+  // to either without one, so the view lists every backend's keys and the
+  // generate dialog names the backend that holds the new key.
+  let backendIds = $state<string[]>([]);
+  let gBackend = $state("");
+
   async function load(): Promise<void> {
     loading = true;
     error = null;
     try {
-      const resp = await getSDKClient().keys.list();
-      keys = resp.keys;
+      const client = getSDKClient();
+      const { backends } = await client.backends.list();
+      backendIds = backends.map((b) => b.id);
+      if (!backendIds.includes(gBackend)) gBackend = backendIds[0] ?? "";
+      const lists = await Promise.all(backendIds.map((id) => client.keys.list(id)));
+      keys = lists.flatMap((resp) => resp.keys);
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
     } finally {
@@ -62,11 +75,14 @@
     try {
       const req = {
         key_id: gKeyId,
+        backend: gBackend,
         key_type: gKeyType,
+        // The server requires an algorithm: the AES mode for a symmetric
+        // key, the key type itself for an asymmetric one.
+        algorithm: gKeyType === "symmetric" ? gAlgorithm : gKeyType,
         exportable: gExportable,
         ...(gKeyType === "rsa" ? { key_size: gKeySize } : {}),
         ...(gKeyType === "ecdsa" ? { curve: gCurve } : {}),
-        ...(gKeyType === "symmetric" ? { algorithm: gAlgorithm } : {}),
         // "platform" is the built-in default the server assumes for an
         // absent tpm_policy, so it is only sent when the operator picked
         // something else.
@@ -104,7 +120,46 @@
 
   function rowClick(row: Record<string, unknown>): void {
     const k = keys.find((x) => x.key_id === row.key_id);
-    if (k) selected = k;
+    if (k) {
+      detailTab = undefined;
+      detailOp = undefined;
+      selected = k;
+      detailSeq++;
+    }
+  }
+
+  // A #/keys/<id>[/<tab>[/<op>]] link opens that key on that section once
+  // the list has loaded; the old per-key operation routes arrive here
+  // already redirected by the router.
+  let detailTab = $state<KeyTab | undefined>(undefined);
+  let detailOp = $state<KeyOperation | undefined>(undefined);
+  let openedFor = "";
+  // Each open (a row click or a key link) remounts the drawer, so it starts
+  // on the section that open names even while another drawer is showing.
+  let detailSeq = $state(0);
+
+  $effect(() => {
+    const p = routerStore.params;
+    const want = p.key;
+    if (loading || error !== null || want === undefined) return;
+    const h = routerStore.hash;
+    if (h === openedFor) return;
+    openedFor = h;
+    const k = keys.find((x) => x.key_id === want);
+    if (k === undefined) {
+      showToast("error", `Key "${want}" was not found.`);
+      return;
+    }
+    detailTab = p.tab !== undefined && isKeyTab(p.tab) ? p.tab : undefined;
+    detailOp = p.op !== undefined && isKeyOperation(p.op) ? p.op : undefined;
+    selected = k;
+    untrack(() => detailSeq++);
+  });
+
+  /** closeDetail closes the drawer and leaves a key link for the list. */
+  function closeDetail(): void {
+    selected = null;
+    if (routerStore.params.key !== undefined) navigateTo("/keys");
   }
 
   // Mount-time load: the view has no reactive inputs, so onMount is both
@@ -139,7 +194,12 @@
       emptyMessage="No keys yet. Generate one to get started."
       onRowClick={rowClick}
       caption="Cryptographic keys"
-    />
+      leadColumn="key_id"
+    >
+      {#snippet lead(row: Record<string, unknown>)}
+        <FingerprintGlyph fingerprint={String(row.key_id ?? "")} size={16} decorative />{" "}
+      {/snippet}
+    </DataTable>
   </div>
 {/if}
 
@@ -151,6 +211,12 @@
         <label class="form-control">
           <span class="label-text">Key ID</span>
           <input class="input input-bordered" bind:value={gKeyId} placeholder="my-key" />
+        </label>
+        <label class="form-control">
+          <span class="label-text">Backend</span>
+          <select class="select select-bordered" bind:value={gBackend}>
+            {#each backendIds as id (id)}<option value={id}>{id}</option>{/each}
+          </select>
         </label>
         <label class="form-control">
           <span class="label-text">Key type</span>
@@ -199,7 +265,7 @@
       </div>
       <div class="modal-action">
         <button class="btn btn-ghost" onclick={() => (showGenerate = false)} disabled={gBusy}>Cancel</button>
-        <button class="btn btn-primary" onclick={generate} disabled={gBusy || gKeyId === ""}>
+        <button class="btn btn-primary" onclick={generate} disabled={gBusy || gKeyId === "" || gBackend === ""}>
           {#if gBusy}<span class="loading loading-spinner loading-xs"></span>{/if}
           Generate
         </button>
@@ -215,13 +281,17 @@
 {/if}
 
 {#if selected}
-  <KeyDetail
-    keyInfo={selected}
-    allKeys={keys}
-    onClose={() => (selected = null)}
-    onChanged={() => {
-      selected = null;
-      void load();
-    }}
-  />
+  {#key detailSeq}
+    <KeyDetail
+      keyInfo={selected}
+      allKeys={keys}
+      initialTab={detailTab}
+      initialOp={detailOp}
+      onClose={closeDetail}
+      onChanged={() => {
+        closeDetail();
+        void load();
+      }}
+    />
+  {/key}
 {/if}

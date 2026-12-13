@@ -77,7 +77,18 @@ most 3 redirects, a 30-second timeout, and a body cap of 64 KiB for a
 certificate or 32 MiB for a CRL (`pki_fetch.go:31-49`). `ImportIssuingCAs`
 also requires each fetched issuer to verify the child's signature and stops
 a walk that repeats a certificate or climbs more than 5 issuers
-(`trust_chain_extensions.go:278-328`). None of the limits is configurable.
+(`trust_chain_extensions.go:314-353`). None of the limits is configurable.
+
+`ImportIssuingCAsInto(ctx, cert, store)` runs the same walk, under the same
+limits and refusals, but looks for and stores each issuer only in `store`, a
+`certstore.CertStore` the caller owns (`trust_chain_extensions.go:298`). It
+never reads or writes the CA's shared certificate or key stores, which every
+tenant shares and which are keyed by common name: importing a tenant's
+issuers there would let one tenant claim a common name and block another
+tenant's issuer of that name (go-quicbaas#1993). A nil `store` returns
+`ErrTargetCertStoreRequired`; there is no fallback to the shared stores.
+`ImportIssuingCAs` stays for system-scope callers. Both share one walk,
+`importIssuingCAs`, parameterised by an `issuerSink` (lookup and store).
 
 **`CACrossSigner`** — `ImportXSignedCertificate(issuerCN, cert)`,
 `XSignedCertificate(issuerCN, attrs)`, `XSignedRootCertificate(issuerCN, cert)`,
@@ -465,7 +476,8 @@ e-mail addresses are valid tenant names and are not SPIFFE path segments.
 
 - **Every issued certificate carries its tenant as `Subject.OrganizationalUnit[0]`**
   (go-xkms#1557, SPEC `tenant-subject-ou`). `StampTenant`
-  (`pkg/ca/tenant_subject.go:42`) is the one place a certificate gets its
+  (`pkg/certsubject/subject.go:64`, aliased as `ca.StampTenant` in
+  `pkg/ca/tenant_subject.go`, a leaf package so pkg/xkms can call it) is the one place a certificate gets its
   tenant: a `pkix.Name` subject has every OU replaced by `[tenant]` (OUs in
   `ExtraNames` are dropped), never appended to; a caller-chosen `RawSubject`
   (go-qrdb's `CN, OU=<tenant>, OU=<profile>` ceremony) has its first OU set to
@@ -488,12 +500,25 @@ e-mail addresses are valid tenant names and are not SPIFFE path segments.
     (`pkg/init/firstboot_adapter.go:96`), and the node's own transport and
     server certificates the system tenant (`pkg/server/server.go:2251`,
     `pkg/trust/clusterca/acme.go:250`);
+  - the PIV slot self-signed certificate (`GeneratePIVKey` and
+    `SelfSignExistingPIVKey`) the caller's tenant, or the system tenant without
+    an identity (`buildAndStoreSelfSigned`, `pkg/xkms/piv_manager.go:901`);
+  - the xkmsd bootstrap listener certificate the system tenant, and a persisted
+    one without it is regenerated (`ensureBootstrapCert`,
+    `pkg/server/unified_tls.go:267`);
+  - a hybrid (classical + ML-DSA) leaf certificate the caller's `tenantID`,
+    stamped on the working copy before the first signature, and an empty
+    tenant is refused with `ErrTenantRequired` (`CreateHybridCertificate`,
+    `pkg/ca/hybrid.go:146-153`); a hybrid CA template keeps its subject;
   - ACME issuance is in [acme-issuance](../acme-issuance/engineering.md#invariants).
 
   Not stamped: CA hierarchy certificates (roots, intermediates, subordinate
   CAs, per-tenant ACME roots), whose subject names the CA; the TCG LAK, whose
   subject must be empty; and the FIDO2 attestation profile, which rewrites the
-  subject to WebAuthn §8.2.1's fixed OU after the tenant is required.
+  subject to WebAuthn §8.2.1's fixed OU after the tenant is required; and the
+  virtual-authenticator attestation CSR
+  (`pkg/fido2/authenticator/attestation.go:183-186`), whose Subject-OU WebAuthn
+  Level 2 §8.2.1 fixes to `AttestationCertificateOU`, as for the FIDO2 profile.
 - **Certificate storage is confined to the caller's tenant** (go-xkms#1228).
   The `XKMSService` certificate methods resolve the backend with
   `resolveTenantBackend` (`pkg/xkms/servicer_cert.go:29-284`), so a tenant's
@@ -521,11 +546,15 @@ e-mail addresses are valid tenant names and are not SPIFFE path segments.
   tenant's certificates — a system-tenant caller only the system/platform
   scope's own (`""`), never a tenant's (go-xkms#1406). `IssueCertificate` binds `req.TenantID`
   the same way before forwarding it, so a tenant-scoped caller cannot mint
-  a certificate attributed to a different tenant either. A certificate
-  issued through a path that never calls `signCSR` — the TCG device-identity
-  family (EK/AK/IDevID) and the CA's own root/intermediate certificates —
-  carries no record and so resolves to the system/platform scope, reachable
-  only by a system-tenant caller. `certs:revoke` (and `certs:generate`) is
+  a certificate attributed to a different tenant either. A TCG
+  device-identity certificate (EK/AK/IDevID) the CA signs records the
+  request's tenant the same way (`issueTCGCertificate`, `pkg/ca/tcg.go`;
+  empty for the system scope), so it is revocable only by that tenant, and a
+  system-tenant caller is refused for a tenant's EK/AK/IDevID certificate. A
+  certificate with no record — a TCG certificate signed by a caller-supplied
+  Signer, the CA's own root/intermediate certificates, and a certificate
+  issued before the record existed — resolves to the system/platform scope,
+  reachable only by a system-tenant caller. `certs:revoke` (and `certs:generate`) is
   the same permission on every transport (REST, gRPC, MCP); go-qrdb's
   built-in Admin role grants it by default in every tenant it is seeded
   into, including the system tenant, so both a system admin and a tenant

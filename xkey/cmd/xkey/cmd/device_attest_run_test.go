@@ -16,15 +16,23 @@
 package cmd
 
 import (
+	"context"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkms/pkg/pairingproto"
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+	"github.com/jeremyhahn/go-xkms/sdk/go/attestation/android"
+	"github.com/jeremyhahn/go-xkms/sdk/go/attestation/appraisal/appraisaltest"
+	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
+	"github.com/jeremyhahn/go-xkms/sdk/go/truststore"
+	xkeyconfig "github.com/jeremyhahn/go-xkms/xkey/pkg/config"
+	"github.com/jeremyhahn/go-xkms/xkey/pkg/phone"
 )
 
 // runAttestWithPhone pairs a device, answers local.attestKey through the
@@ -139,12 +147,87 @@ func TestRunDeviceAttest_NoVerifyPrintsTheChain(t *testing.T) {
 // root in the local trust store, is reported as FAILED and returns
 // ErrDeviceAttestVerifyFailed.
 func TestRunDeviceAttest_UntrustedChainFailsVerification(t *testing.T) {
+	useEmptyStatusList(t)
 	transport := attestResultTransport(&pairingproto.LocalAttestKeyResult{
 		CertificateChain: [][]byte{generateTestCertDER(t, x509.ECDSA)},
 	})
 
 	out, err := runAttestWithPhone(t, transport, false)
 	require.ErrorIs(t, err, ErrDeviceAttestVerifyFailed)
+	assert.Contains(t, out, "Chain Status:        FAILED")
+	assert.NotContains(t, out, "VERIFIED")
+}
+
+// TestRunDeviceAttest_UnreadableStatusListFailsClosed pins ruling 180: a
+// configured status list that cannot be read refuses verification before any
+// chain verdict is printed.
+func TestRunDeviceAttest_UnreadableStatusListFailsClosed(t *testing.T) {
+	cfg := xkeyconfig.DefaultConfig()
+	cfg.Phone.AttestationStatusFile = filepath.Join(t.TempDir(), "absent.json")
+	previous := loadedConfig
+	loadedConfig = cfg
+	t.Cleanup(func() { loadedConfig = previous })
+	transport := attestResultTransport(&pairingproto.LocalAttestKeyResult{
+		CertificateChain: [][]byte{generateTestCertDER(t, x509.ECDSA)},
+	})
+
+	out, err := runAttestWithPhone(t, transport, false)
+
+	require.ErrorIs(t, err, ErrDeviceAttestVerifyFailed)
+	require.ErrorIs(t, err, xkms.ErrAndroidStatusListUnavailable)
+	assert.NotContains(t, out, "Chain Status:")
+}
+
+// echoNonceTransport answers local.attestKey with chain and echoes the
+// request's fresh nonce in the result, as a peer replaying an old chain can.
+type echoNonceTransport struct {
+	*fakeDeviceTransport
+	chain [][]byte
+}
+
+func (e *echoNonceTransport) SendRequest(ctx context.Context, req *pairingproto.Request) (*pairingproto.Response, error) {
+	if params, ok := req.Params.(*pairingproto.LocalAttestKeyParams); ok {
+		e.results = map[string]any{pairingproto.MethodLocalAttestKey: &pairingproto.LocalAttestKeyResult{
+			Format:           "android-keystore",
+			CertificateChain: e.chain,
+			Nonce:            append([]byte(nil), params.Nonce...),
+		}}
+	}
+	return e.fakeDeviceTransport.SendRequest(ctx, req)
+}
+
+// A chain under a trusted root whose signed certificate challenge is not this
+// request's fresh nonce is a replay: the peer echoing the nonce does not make
+// it live.
+func TestRunDeviceAttest_ReplayedChainWithEchoedNonceIsRefused(t *testing.T) {
+	isolatedBackupHome(t)
+	useEmptyStatusList(t)
+	configureTrustStorePath(t)
+	pairTestDevice(t, "Test Phone")
+
+	root, err := appraisaltest.NewAuthority("android root")
+	require.NoError(t, err)
+	store, err := openTrustStore()
+	require.NoError(t, err)
+	require.NoError(t, store.AddCertificateWithOptions(root.Certificate,
+		&truststore.AddCertificateOptions{Purpose: truststore.PurposeAndroidHardware}))
+	require.NoError(t, store.Close())
+
+	// The fixture signs a fixed challenge, never the nonce this run sends.
+	chain, err := appraisaltest.AndroidKeyAttestation(root, appraisaltest.LockedVerifiedBoot())
+	require.NoError(t, err)
+	transport := &echoNonceTransport{fakeDeviceTransport: &fakeDeviceTransport{}, chain: chain}
+	previous := dialPairedDevice
+	dialPairedDevice = func(*phone.PhoneKeyBackendConfig) (pairedDeviceTransport, error) { return transport, nil }
+	t.Cleanup(func() { dialPairedDevice = previous })
+
+	var runErr error
+	out := captureDeviceInfoStdout(t, func() {
+		runErr = runDeviceAttest(deviceAttestTestCmd(), []string{"signing-key"})
+	})
+	require.ErrorIs(t, runErr, ErrDeviceAttestVerifyFailed)
+	require.ErrorIs(t, runErr, android.ErrNonceMismatch)
+	assert.Contains(t, out, "Nonce Match:     true")
 	assert.Contains(t, out, "Chain Status:        FAILED")
 	assert.NotContains(t, out, "VERIFIED")
 }
