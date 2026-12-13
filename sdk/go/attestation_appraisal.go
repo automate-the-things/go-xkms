@@ -70,6 +70,13 @@ type AttestationAppraisalStoreConfig = appraisal.StoreConfig
 // NewAttestationAppraisalStore constructs an AttestationAppraisalStore.
 var NewAttestationAppraisalStore = appraisal.NewStore
 
+// ValidateAttestationName applies the store's record-name rule.
+var ValidateAttestationName = appraisal.ValidateName
+
+// ValidateAttestationRepository applies the signing-key binding's repository
+// rule.
+var ValidateAttestationRepository = appraisal.ValidateRepository
+
 // AttestationAppraisalDatabase is the qrdb database the store keeps its
 // records in.
 const AttestationAppraisalDatabase = appraisal.DatabaseName
@@ -179,6 +186,25 @@ const (
 	AttestationAppraisalSkipped = appraisal.AppraisalSkipped
 )
 
+// Check names an AttestationAppraisalCheck carries.
+const (
+	// AttestationAppraisalCheckAKCertificate names the AK certificate check.
+	AttestationAppraisalCheckAKCertificate = appraisal.AppraisalCheckAKCertificate
+	// AttestationAppraisalCheckQuote names the quote check.
+	AttestationAppraisalCheckQuote = appraisal.AppraisalCheckQuote
+	// AttestationAppraisalCheckEventLog names the event log check.
+	AttestationAppraisalCheckEventLog = appraisal.AppraisalCheckEventLog
+	// AttestationAppraisalCheckBaseline names the baseline check.
+	AttestationAppraisalCheckBaseline = appraisal.AppraisalCheckBaseline
+	// AttestationAppraisalCheckAndroidKey names the Android key attestation check.
+	AttestationAppraisalCheckAndroidKey = appraisal.AppraisalCheckAndroidKey
+	// AttestationAppraisalCheckEKCertificate names the EK certificate check.
+	AttestationAppraisalCheckEKCertificate = appraisal.AppraisalCheckEKCertificate
+	// AttestationBaselineSourceSigned is the baseline source of a result
+	// appraised against signed reference values.
+	AttestationBaselineSourceSigned = appraisal.BaselineSourceSigned
+)
+
 // Typed errors of the Verifier. Match the sentinels with errors.Is and the
 // types with errors.As.
 type (
@@ -199,6 +225,8 @@ type (
 	AttestationSigningKeyError              = appraisal.SigningKeyError
 	AttestationSignerRefusedError           = appraisal.SignerRefusedError
 	AttestationAKIntermediateError          = appraisal.AKIntermediateError
+	AttestationEvidenceRefusedError         = appraisal.EvidenceRefusedError
+	AttestationRemoteEvidenceRefusedError   = appraisal.RemoteEvidenceRefusedError
 )
 
 var (
@@ -220,4 +248,10 @@ var (
 	ErrAttestationInvalidSigningKey         = appraisal.ErrInvalidSigningKey
 	ErrAttestationSigningKeyRefused         = appraisal.ErrSigningKeyRefused
 	ErrAttestationInvalidAKIntermediate     = appraisal.ErrInvalidAKIntermediate
+	ErrAttestationEvidenceRefused           = appraisal.ErrEvidenceRefused
 )
+
+// AttestationEvidenceRefusedCode is the reason code a server sends with an
+// evidence refusal, from which a remote client restores
+// ErrAttestationEvidenceRefused.
+const AttestationEvidenceRefusedCode = appraisal.EvidenceRefusedCode
