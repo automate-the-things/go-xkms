@@ -15,6 +15,7 @@ package ca
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -43,4 +44,63 @@ func TestIssueCertificateWithProfile_RefusesTCGAKProfile(t *testing.T) {
 	}, ProfileNameTCGAttestationKey)
 	require.ErrorIs(t, err, ErrProfileRequiresVerifiedIssuance)
 	require.Nil(t, issued)
+}
+
+// reservedProfileSpellings names every attestation key profile under the
+// spellings the profile registry resolves to it: the registry trims
+// whitespace and ignores case, so a literal comparison misses them.
+var reservedProfileSpellings = []string{
+	ProfileNameTCGAttestationKey,
+	"TCG-AK",
+	" tcg-ak ",
+	"\tTcg-Ak\n",
+	ProfileNameTCGInitialAK,
+	"TCG-IAK",
+	" tcg-iak\t",
+	"alias-of-ak",
+	"alias-of-iak",
+}
+
+// registerReservedAliases registers the attestation key profiles under
+// other names, the way an operator's custom registration could.
+func registerReservedAliases(t *testing.T, testCA *CA) {
+	t.Helper()
+	require.NoError(t, testCA.Profiles().Register("alias-of-ak", NewTCGAttestationKeyProfile()))
+	require.NoError(t, testCA.Profiles().Register("alias-of-iak", NewTCGInitialAttestationKeyProfile()))
+}
+
+// TestSignCSR_RefusesAttestationProfileSpellings proves the CSR-signing path
+// refuses both attestation key profiles under any spelling that resolves to
+// them, so a software key never carries their TPM-residency policies.
+func TestSignCSR_RefusesAttestationProfileSpellings(t *testing.T) {
+	testCA := setupTestCA(t)
+	registerReservedAliases(t, testCA)
+
+	for _, name := range reservedProfileSpellings {
+		t.Run(name, func(t *testing.T) {
+			cert, err := testCA.SignCSR(context.Background(), presignCSR(t, "software-ak.example.com"),
+				&SignOptions{TenantID: testTenant, Profile: name})
+			require.ErrorIs(t, err, ErrProfileRequiresVerifiedIssuance)
+			require.Nil(t, cert)
+		})
+	}
+}
+
+// TestIssueCertificateWithProfile_RefusesAttestationProfileSpellings proves
+// the keypair issuance path refuses both attestation key profiles under any
+// spelling that resolves to them.
+func TestIssueCertificateWithProfile_RefusesAttestationProfileSpellings(t *testing.T) {
+	testCA := setupTestCA(t)
+	registerReservedAliases(t, testCA)
+
+	for i, name := range reservedProfileSpellings {
+		t.Run(name, func(t *testing.T) {
+			issued, err := testCA.IssueCertificateWithProfile(context.Background(), &CertificateRequest{
+				Subject:  Subject{CommonName: fmt.Sprintf("software-ak-keypair-%d", i)},
+				TenantID: testTenant,
+			}, name)
+			require.ErrorIs(t, err, ErrProfileRequiresVerifiedIssuance)
+			require.Nil(t, issued)
+		})
+	}
 }
