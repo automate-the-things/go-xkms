@@ -25,7 +25,42 @@
  * (it does not).
  */
 
-import { expect, type Page } from '@playwright/test';
+import { expect, type Browser, type BrowserContext, type Page } from '@playwright/test';
+import path from 'node:path';
+
+// run-server.sh's default runtime directory (config.yaml datastore.path),
+// where `xkmsd init --admin-factor mtls` writes the init administrator's
+// client certificate (pkg/server/firstboot.go adminCertFilename).
+const ADMIN_DIR = path.resolve(__dirname, '..', '..', '.runtime', 'storage');
+
+/**
+ * adminContext returns a browser context that presents the init mTLS
+ * administrator's client certificate to the live server. A self-registered
+ * passkey account holds no administrative or key rights; this one does.
+ */
+export async function adminContext(browser: Browser, baseURL: string): Promise<BrowserContext> {
+  return browser.newContext({
+    clientCertificates: [
+      {
+        origin: new URL(baseURL).origin,
+        certPath: path.join(ADMIN_DIR, 'admin-cert.pem'),
+        keyPath: path.join(ADMIN_DIR, 'admin-key.pem'),
+      },
+    ],
+  });
+}
+
+/**
+ * signInAdministrator signs `page` in through the console's certificate
+ * sign-in. `page` must belong to a context from adminContext.
+ */
+export async function signInAdministrator(page: Page): Promise<void> {
+  await page.goto('/ui/#/login');
+  await page.getByRole('button', { name: 'Sign in with certificate', exact: true }).click();
+
+  await expect(page.getByRole('heading', { level: 1, name: 'Dashboard' })).toBeVisible({ timeout: 20_000 });
+  await expect(page.locator('aside')).toBeVisible();
+}
 
 export interface Operator {
   email: string;
