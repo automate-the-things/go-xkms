@@ -2823,7 +2823,7 @@ jobs:
   # profiles and applies COVERAGE_THRESHOLD, unchanged. CI Gate reads the
   # matrix's one result as before, and coverage-total's.
   coverage:
-    name: Devcontainer coverage [${{ matrix.part == 'extras' && 'shell, !frost, noui, runtimesecret, pkcs11, web, wailsjs' || format('unit tests, race, shard {0}/4', matrix.part) }}]
+    name: Devcontainer coverage [${{ matrix.part == 'extras' && 'shell, !frost, noui, runtimesecret, pkcs11, web, wailsjs' || matrix.part == 'lanes' && 'tpm2 simulator, pkcs11-tagged profiles' || format('unit tests, race, shard {0}/4', matrix.part) }}]
     # v1.48 (ruling 1024; replaces the #2240/#2241 routing, Codex #2323 P1):
     # ubuntu-latest, or the bigdisk-docker pool when the preflight's
     # `runner_docker` reports the hosted pool full; a fork pull request
@@ -2839,7 +2839,7 @@ jobs:
     strategy:                 # CUSTOMIZE (go-xkms coverage split)
       fail-fast: false
       matrix:
-        part: ['1', '2', '3', '4', extras]   # the shards: COVERAGE_SHARDS (4) in the Makefile
+        part: ['1', '2', '3', '4', extras, lanes]   # the shards: COVERAGE_SHARDS (4) in the Makefile
     permissions:              # CUSTOMIZE (go-xkms, ruling 169): pull main's CI images
       contents: read
       packages: read
@@ -2951,14 +2951,21 @@ jobs:
           IN_IMAGE_NETWORK: bridge
           PART: ${{ matrix.part }}   # go-xkms coverage split
           # The container works on a copy of the checkout: copy the shard's
-          # profile and package lists back for the upload step.
-          IN_IMAGE_COPY_OUT: ${{ matrix.part != 'extras' && 'build/coverage/shards' || '' }}
+          # profile and package lists (the lanes part: its two profiles) back
+          # for the upload step.
+          IN_IMAGE_COPY_OUT: ${{ matrix.part == 'lanes' && 'build/coverage' || matrix.part != 'extras' && 'build/coverage/shards' || '' }}
         # <<< CUSTOMIZE
         # CUSTOMIZE (go-xkms coverage split): a shard of make coverage's unit
-        # suite, or its other lanes; the threshold is coverage-total's.
+        # suite, or its other lanes; the threshold is coverage-total's. The
+        # lanes part runs the tpm2 simulator and pkcs11-tagged suites with
+        # coverage (make coverage-lanes) for coverage-total's per-package
+        # report, which coverage-total ran itself, on the coverage chain,
+        # after the shards.
         run: |
           if [ "$PART" = extras ]; then
             scripts/in-toolchain-image.sh "$NODE_CI_IMAGE" "make coverage-extras GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+          elif [ "$PART" = lanes ]; then
+            scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make coverage-lanes GO_BUILD_TAGS='$GO_BUILD_TAGS'"
           else
             scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make coverage-unit-shard GO_BUILD_TAGS='$GO_BUILD_TAGS' COVERAGE_SHARD=$PART COVERAGE_SHARDS=4"
           fi
@@ -2966,7 +2973,7 @@ jobs:
       # CUSTOMIZE (go-xkms coverage split): the shard's profile and package
       # lists, for coverage-total.
       - name: Upload the shard's coverprofile
-        if: ${{ !cancelled() && matrix.part != 'extras' && env.TOOLCHAIN_IMAGE != '' }}
+        if: ${{ !cancelled() && matrix.part != 'extras' && matrix.part != 'lanes' && env.TOOLCHAIN_IMAGE != '' }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: coverage-shard-${{ matrix.part }}
@@ -2974,6 +2981,19 @@ jobs:
             build/coverage/shards/shard-${{ matrix.part }}.out
             build/coverage/shards/shard-${{ matrix.part }}.pkgs
             build/coverage/shards/all-${{ matrix.part }}.pkgs
+          if-no-files-found: error
+          retention-days: 3
+
+      # CUSTOMIZE (go-xkms): the lanes part's two profiles (COVERAGE_LANE_OUTS
+      # in the Makefile), for coverage-total's per-package report.
+      - name: Upload the coverage lanes' profiles
+        if: ${{ !cancelled() && matrix.part == 'lanes' && env.TOOLCHAIN_IMAGE != '' }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: coverage-lanes
+          path: |
+            build/coverage/tpm2-simulator.out
+            build/coverage/pkcs11-tagged.out
           if-no-files-found: error
           retention-days: 3
 
@@ -3002,6 +3022,10 @@ jobs:
   # GitHub-hosted, as image-build does: the shard profiles come back through
   # actions/download-artifact, which a pool job may not run (ruling 862, the
   # LAN-proxy build gate). On Gitea its artifacts are served on the LAN.
+  # The per-package report's tpm2 simulator and pkcs11-tagged profiles come
+  # from coverage's lanes part (make coverage-lanes), downloaded by name so a
+  # missing one fails the step, and checked by coverage-lanes-given
+  # (COVERAGE_LANE_PROFILES=given): coverage-total runs no test.
   coverage-total:
     name: Devcontainer coverage total [merge, threshold]
     runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk' }}
@@ -3076,9 +3100,23 @@ jobs:
           merge-multiple: true
           path: build/coverage/shards
 
+      - name: Download the coverage lanes' profiles (GitHub-hosted)
+        if: runner.environment == 'github-hosted'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: coverage-lanes
+          path: build/coverage
+
+      - name: Download the coverage lanes' profiles (Gitea, LAN)
+        if: github.server_url != 'https://github.com'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: coverage-lanes
+          path: build/coverage
+
       - name: make coverage-total (merge and the threshold)
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make coverage-total GO_BUILD_TAGS='$GO_BUILD_TAGS' COVERAGE_THRESHOLD=$COVERAGE_THRESHOLD COVERAGE_SHARDS=4"
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make coverage-total GO_BUILD_TAGS='$GO_BUILD_TAGS' COVERAGE_THRESHOLD=$COVERAGE_THRESHOLD COVERAGE_SHARDS=4 COVERAGE_LANE_PROFILES=given"
 
       - name: Tear down
         if: always()
