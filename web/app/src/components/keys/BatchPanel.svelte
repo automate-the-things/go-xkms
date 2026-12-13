@@ -125,10 +125,12 @@
         );
       } else {
         const resp = await decryptBatch(keyInfo, decryptItems);
+        // Success is the absence of an error: Go omits an empty plaintext
+        // (DecryptBatchResult tags it omitempty), as a blank line decrypts.
         results = resp.results.map((r) =>
-          r.plaintext !== undefined
-            ? { ok: true, text: shown(r.plaintext) }
-            : { ok: false, text: `error: ${r.error ?? "no result"}` },
+          r.error !== undefined && r.error !== ""
+            ? { ok: false, text: `error: ${r.error}` }
+            : { ok: true, text: shown(r.plaintext ?? "") },
         );
       }
     } catch (e) {
@@ -163,7 +165,9 @@
   {#if results.length > 0}
     <ol class="list-decimal pl-6 space-y-1 text-xs font-mono break-all">
       {#each results as r, i (i)}
-        <li class:text-wax-text={!r.ok}>{r.text}</li>
+        <li class:text-wax-text={!r.ok}>
+          {#if r.ok && r.text === ""}<span class="text-base-content/60">(empty)</span>{:else}{r.text}{/if}
+        </li>
       {/each}
     </ol>
   {/if}
