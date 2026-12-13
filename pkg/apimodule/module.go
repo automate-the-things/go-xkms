@@ -439,6 +439,15 @@ func (m *Module) SetTenantTargetAuthorizer(a qrdbserver.TenantTargetAuthorizer) 
 	m.authDisabled = a == nil
 }
 
+// TenantTargetAuthorizer returns the target-aware authorizer the host
+// handed over (SetTenantTargetAuthorizer), nil when it handed none. A host
+// that composes the XKMSService itself (xkmsd, WithRESTServer) wires it
+// onto that service, so a request naming another tenant is the host's
+// decision on that tenant there as it is on the self-built service.
+func (m *Module) TenantTargetAuthorizer() qrdbserver.TenantTargetAuthorizer {
+	return m.tenantTarget
+}
+
 // Compile-time interface check.
 var _ qrdbserver.ServiceModule = (*Module)(nil)
 

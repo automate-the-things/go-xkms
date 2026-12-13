@@ -50,6 +50,7 @@ import (
 	grpcinternal "github.com/jeremyhahn/go-xkms/pkg/api/grpc"
 	"github.com/jeremyhahn/go-xkms/pkg/api/mcp"
 	"github.com/jeremyhahn/go-xkms/pkg/api/rest"
+	"github.com/jeremyhahn/go-xkms/pkg/apimodule"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/peergate"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
@@ -290,6 +291,11 @@ type Server struct {
 	// Authorization. rbacAuthorizer is the single qrdb-backed authorizer that
 	// gates every transport (REST, gRPC, QUIC).
 	rbacAuthorizer *auth.Authorizer
+
+	// xkmsModule is the unified server's xkms module. The host hands its
+	// target-aware authorizer to the module, and the service composed here
+	// decides a request naming another tenant on it (wireServiceAuthorization).
+	xkmsModule *apimodule.Module
 
 	// Audit logging
 	auditLogger qrdbsdk.NodeAuditLogger
@@ -1106,10 +1112,7 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		s.mu.Lock()
 		s.xkmsService = svc
 		s.mu.Unlock()
-		// The service shares the transports' Authorizer for the decisions
-		// made below the route gate (XKMSService.AuthorizeCaller).
-		// A nil Authorizer means RBAC is disabled, as it does there.
-		svc.SetAuthorizer(s.rbacAuthorizer)
+		s.wireServiceAuthorization(svc)
 		// Those decisions are audited on the transports' sink.
 		svc.SetAuditLogger(s.auditLogger)
 		// Tenant-scoped client certificates the CA signs carry their
