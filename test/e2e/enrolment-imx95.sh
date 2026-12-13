@@ -7,6 +7,9 @@
 #   ACME_DIR     ACME directory URL (default https://$BOARD/acme/directory)
 #   ACME_CLIENT  path of a headless acme-client built with
 #                -tags "codec_cbor codec_json codec_msgpack" (optional)
+#   ADMIN_CERT   PEM client certificate of the board's mTLS admin, and
+#   ADMIN_KEY    its PEM key (optional): with both, the CA path sends the
+#                CSR with them and checks the issued certificate
 #   WORK         scratch directory (default: a new mktemp -d)
 #   STRICT=1     treat the first step that does not work as a failure:
 #                print FAIL and exit 1 there
@@ -15,7 +18,9 @@
 # does not work yet: the run ends its path there), "NOT REACHED step N" or
 # "BOUNDARY ca: ..." (the expected rejection of a call made without
 # credentials). The ACME path stops at its first step that does not work and
-# the certificate-authority path (SignCSR) runs next. The script ends at the
+# the certificate-authority path (SignCSR) runs next; with ADMIN_CERT and
+# ADMIN_KEY it ends at "OK step ca" once the board issues a certificate that
+# chains to its CA and certifies the CSR's key. The script ends at the
 # last working step with exit 0; it exits 1 when the board is unreachable,
 # when a call that must be refused succeeds ("FAIL step N"), or, with
 # STRICT=1, at the first STOP. It never runs init, never changes the board's
@@ -178,30 +183,86 @@ not_reached_from() {
 	done
 }
 
-# Certificate-authority path: SignCSR over the REST API with the
-# credentials this node has (none: no admin client certificate, no token).
-step_ca_signcsr() {
-	echo "== CA path: POST /api/v1/ca/sign-csr"
-	local code
+# CSR request body of POST /api/v1/ca/sign-csr: transport.SignCSRRequest
+# carries the PEM CSR as bytes, so JSON sends it base64-encoded in csr_pem.
+signcsr_body() {
 	openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
 		-keyout "$WORK/csr.key" -subj "/O=go-xkms/OU=system/CN=e2e-enrolment" \
 		-out "$WORK/e2e.csr" 2>/dev/null
-	jq -n --rawfile csr "$WORK/e2e.csr" '{csr: $csr}' >"$WORK/signcsr.json" 2>/dev/null ||
-		printf '{"csr":"%s"}' "$(tr '\n' '|' <"$WORK/e2e.csr" | tr -d '|')" >"$WORK/signcsr.json"
+	printf '{"csr_pem":"%s"}' "$(base64 <"$WORK/e2e.csr" | tr -d '\n')" >"$WORK/signcsr.json"
+}
+
+# Certificate-authority path, first without credentials: SignCSR must be
+# refused. With ADMIN_CERT and ADMIN_KEY (the board's mTLS admin client
+# certificate and key) the same CSR is then sent with them and the issued
+# certificate is checked: it chains to the board CA saved in step 0 and
+# certifies the CSR's key.
+step_ca_signcsr() {
+	echo "== CA path: POST /api/v1/ca/sign-csr"
+	local code
+	signcsr_body
 	code=$(curl_board -o "$WORK/signcsr.out" -w '%{http_code}' -H 'Content-Type: application/json' \
 		--data @"$WORK/signcsr.json" "https://${BOARD}/api/v1/ca/sign-csr" || true)
-	echo "POST /api/v1/ca/sign-csr: HTTP ${code}"
+	echo "POST /api/v1/ca/sign-csr without credentials: HTTP ${code}"
 	case "$code" in
 	401 | 403)
-		echo "BOUNDARY ca: SignCSR without credentials is refused (HTTP ${code}), as it must be; enrolment through the CA path needs a client certificate or token (#2253, #2254)"
+		echo "BOUNDARY ca: SignCSR without credentials is refused (HTTP ${code}), as it must be"
 		;;
 	200 | 201)
 		fail ca "POST /api/v1/ca/sign-csr without credentials -> HTTP ${code}: the board signed a CSR for an unauthenticated caller"
+		return 0
 		;;
 	*)
 		stop ca "POST /api/v1/ca/sign-csr without credentials -> HTTP ${code} $(body "$WORK/signcsr.out")"
+		return 0
 		;;
 	esac
+	if [[ -z "${ADMIN_CERT:-}" || -z "${ADMIN_KEY:-}" ]]; then
+		echo "NOT REACHED step ca: ADMIN_CERT and ADMIN_KEY unset: no admin client certificate for SignCSR"
+		return 0
+	fi
+	step_ca_issue
+}
+
+# step_ca_issue sends the CSR with the admin client certificate and checks
+# the certificate the board issues.
+step_ca_issue() {
+	local code
+	if [[ ! -s "$CA_PEM" ]]; then
+		stop ca "no board CA from step 0: an issued certificate cannot be checked"
+		return 0
+	fi
+	if ! command -v jq >/dev/null 2>&1; then
+		stop ca "jq not installed: the SignCSR answer cannot be read"
+		return 0
+	fi
+	code=$(curl_board --cert "$ADMIN_CERT" --key "$ADMIN_KEY" -o "$WORK/issued.json" -w '%{http_code}' \
+		-H 'Content-Type: application/json' --data @"$WORK/signcsr.json" \
+		"https://${BOARD}/api/v1/ca/sign-csr" || true)
+	echo "POST /api/v1/ca/sign-csr with the admin client certificate: HTTP ${code}"
+	if [[ "$code" != "200" ]]; then
+		stop ca "POST /api/v1/ca/sign-csr with ADMIN_CERT -> HTTP ${code} $(body "$WORK/issued.json")"
+		return 0
+	fi
+	jq -r '.certificate_pem // empty' "$WORK/issued.json" | base64 -d >"$WORK/issued.pem" 2>/dev/null || true
+	jq -r '.chain_pem // empty' "$WORK/issued.json" | base64 -d >"$WORK/issued-chain.pem" 2>/dev/null || true
+	if ! openssl x509 -in "$WORK/issued.pem" -noout 2>/dev/null; then
+		fail ca "SignCSR -> HTTP 200 without a certificate in certificate_pem"
+		return 0
+	fi
+	local untrusted=()
+	if [[ -s "$WORK/issued-chain.pem" ]]; then untrusted=(-untrusted "$WORK/issued-chain.pem"); fi
+	if ! openssl verify -partial_chain -CAfile "$CA_PEM" "${untrusted[@]}" "$WORK/issued.pem" >"$WORK/verify.log" 2>&1; then
+		fail ca "the issued certificate does not chain to the board CA: $(tail -n 1 "$WORK/verify.log")"
+		return 0
+	fi
+	if [[ "$(openssl x509 -in "$WORK/issued.pem" -noout -pubkey)" != "$(openssl pkey -in "$WORK/csr.key" -pubout)" ]]; then
+		fail ca "the issued certificate does not certify the CSR's key"
+		return 0
+	fi
+	echo "issued: $(openssl x509 -in "$WORK/issued.pem" -noout -subject -serial | tr '\n' ' ')"
+	echo "OK step ca: the board issued a certificate for the CSR that chains to the board CA"
+	LAST_OK=ca
 }
 
 step0_board
