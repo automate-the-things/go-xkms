@@ -238,10 +238,10 @@ func Permissions() map[string]qrdbsdk.Permission {
 	}
 }
 
-// XKMSPermissions maps the whole permissions pkg/xkms declares (pairs
+// xkmsPermissions maps the whole permissions pkg/xkms declares (pairs
 // go-qrdb's registry lacks) by name, so a gate may name them as
 // `xkms.<Name>`. A fresh map is returned on every call.
-func XKMSPermissions() map[string]qrdbsdk.Permission {
+func xkmsPermissions() map[string]qrdbsdk.Permission {
 	return map[string]qrdbsdk.Permission{
 		"PermissionKeysUpdate": xkms.PermissionKeysUpdate,
 	}
@@ -474,7 +474,7 @@ func resolvePair(fset *token.FileSet, pos string, args []ast.Expr, seam Seam, co
 // resolvePermission resolves a permission seam's argument into the resource
 // and action qrdb splits it into. The argument must be a selector whose
 // package the file imports by path: a go-qrdb SDK constant listed in
-// Permissions, or a pkg/xkms whole permission listed in XKMSPermissions. The
+// Permissions, or a pkg/xkms whole permission listed in xkmsPermissions. The
 // package is found through imports (local name to import path), never by the
 // identifier's text, so a name the enclosing function declares in a scope
 // that holds the selector (locals) or a name the file does not import
@@ -512,7 +512,7 @@ func permissionTable(path string) map[string]qrdbsdk.Permission {
 	case qrdbSDKImportPath:
 		return Permissions()
 	case xkmsImportPath:
-		return XKMSPermissions()
+		return xkmsPermissions()
 	default:
 		return nil
 	}
