@@ -191,7 +191,6 @@ func TestDevcontainerHelpersForwardGOFLAGS(t *testing.T) {
 	}
 }
 
-
 // TestDevcontainerGOFLAGSKeepsTheCdChain runs $(devcontainer_goflags) as the
 // compose exec helpers expand it: a failed `cd <repo>` must stop the command
 // (Codex P1 on #2322: a trailing `;` ran it in another directory), and a
@@ -220,7 +219,6 @@ func TestDevcontainerGOFLAGSKeepsTheCdChain(t *testing.T) {
 		t.Errorf("the command did not run with the caller's GOFLAGS appended (err %v): %q", err, out)
 	}
 }
-
 
 // TestAPIComposeForwardsGOFLAGS: every service the Makefile runs through
 // $(API_COMPOSE) run (the API integration suites, integration-test-api-ssh
