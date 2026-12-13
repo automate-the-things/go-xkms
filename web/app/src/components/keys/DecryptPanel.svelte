@@ -10,15 +10,21 @@
     hasCiphertext,
     tagSizeBytes,
     TAG_SIZE_ERROR,
-    CIPHER_MODES,
+    cipherModes,
+    isAuthenticatedMode,
+    CBC_UNAUTHENTICATED,
   } from "$lib/keyCrypto.ts";
   import Alert from "$components/Alert.svelte";
   import type { KeyInfo } from "@go-xkms/sdk";
 
   interface Props {
     keyInfo: KeyInfo;
+    /** The type of the backend that holds the key; the modes it runs follow it. */
+    backendType?: string;
   }
-  let { keyInfo }: Props = $props();
+  let { keyInfo, backendType }: Props = $props();
+
+  const modes = $derived(cipherModes(keyInfo, backendType));
 
   let ciphertext = $state("");
   let nonce = $state("");
@@ -129,10 +135,17 @@
 
 <div class="space-y-3">
   <p class="text-xs text-base-content/60">
-    AEAD decryption on the server. Authentication is part of the operation: a
-    wrong tag, nonce, or additional data fails the request rather than
-    returning garbage plaintext.
+    {#if isAuthenticatedMode(mode)}
+      AEAD decryption on the server. Authentication is part of the operation: a
+      wrong tag, nonce, or additional data fails the request rather than
+      returning garbage plaintext.
+    {:else}
+      AES-CBC decryption on the server, which authenticates nothing.
+    {/if}
   </p>
+  {#if !isAuthenticatedMode(mode)}
+    <Alert kind="warning"><span>{CBC_UNAUTHENTICATED}</span></Alert>
+  {/if}
 
   <label class="form-control">
     <span class="label-text">Ciphertext (base64)</span>
@@ -168,7 +181,7 @@
     <label class="form-control">
       <span class="label-text">Mode</span>
       <select class="select select-bordered select-sm" bind:value={mode}>
-        {#each CIPHER_MODES as m (m.value)}
+        {#each modes as m (m.value)}
           <option value={m.value}>{m.label}</option>
         {/each}
       </select>

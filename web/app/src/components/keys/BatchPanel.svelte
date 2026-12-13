@@ -10,6 +10,7 @@
     decryptBatch,
     parseSealedRecord,
     sealedRecord,
+    batchDecryptRefusal,
     type DecryptItem,
   } from "$lib/keyCrypto.ts";
   import Alert from "$components/Alert.svelte";
@@ -62,7 +63,8 @@
       if (l.startsWith("{")) {
         const rec = parseSealedRecord(l);
         if (rec === null) return `Line ${i + 1}: not a sealed record.`;
-        if (rec.iv !== undefined && rec.iv !== "") return `Line ${i + 1}: a batch cannot open an AES-CBC record.`;
+        const refused = batchDecryptRefusal(rec);
+        if (refused !== null) return `Line ${i + 1}: ${refused}`;
         items.push({
           ciphertext: rec.ciphertext,
           ...(rec.nonce ? { nonce: rec.nonce } : {}),

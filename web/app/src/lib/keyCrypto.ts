@@ -69,9 +69,9 @@ const SEALED_FIELDS = new Set([
 ]);
 
 /**
- * The cipher modes the software and PKCS#11 backends take (pkg/api/rest
- * EncryptRequest.Mode): the empty mode is the AEAD default (AES-GCM), and
- * CBC comes unpadded or with PKCS#7 padding.
+ * Every cipher mode the daemon names (pkg/api/rest EncryptRequest.Mode): the
+ * empty mode is the key's AEAD default, and AES-CBC comes unpadded or with
+ * PKCS#7 padding.
  */
 export const CIPHER_MODES: ReadonlyArray<{ value: string; label: string }> = [
   { value: "", label: "AES-GCM (default)" },
@@ -81,10 +81,45 @@ export const CIPHER_MODES: ReadonlyArray<{ value: string; label: string }> = [
 
 const MODE_VALUES = new Set(CIPHER_MODES.map((m) => m.value));
 
-/** isCipherMode reports whether mode is one the backends take. */
+/** isCipherMode reports whether mode is one the daemon names. */
 export function isCipherMode(mode: string): boolean {
   return MODE_VALUES.has(mode);
 }
+
+/**
+ * The backend types whose encrypter runs the requested AES-CBC mode: the
+ * software backends and PKCS#11. A cloud KMS (AWS KMS, for one) ignores the
+ * mode and returns its own opaque ciphertext, and the backend list
+ * advertises no cipher modes, so every other backend gets the default only.
+ */
+const CBC_BACKEND_TYPES = new Set(["software", "symmetric", "pkcs11"]);
+
+/** isChaCha reports whether the key's algorithm is ChaCha20-Poly1305. */
+function isChaCha(key: KeyInfo): boolean {
+  return (key.algorithm ?? "").toLowerCase().includes("chacha20");
+}
+
+/**
+ * cipherModes lists the modes the key and its backend run, labelled with the
+ * cipher that runs: the default is the key's own AEAD (AES-GCM, or
+ * ChaCha20-Poly1305 for a ChaCha20 key), and AES-CBC only on an AES key held
+ * by a backend that implements it. backendType is the backend's type from
+ * the backend list; unknown, it offers the default only.
+ */
+export function cipherModes(key: KeyInfo, backendType?: string): ReadonlyArray<{ value: string; label: string }> {
+  if (isChaCha(key)) return [{ value: "", label: "ChaCha20-Poly1305 (default)" }];
+  if (backendType === undefined || !CBC_BACKEND_TYPES.has(backendType)) return CIPHER_MODES.slice(0, 1);
+  return CIPHER_MODES;
+}
+
+/** isAuthenticatedMode reports whether the mode is an AEAD one: AES-CBC carries no integrity check. */
+export function isAuthenticatedMode(mode: string | undefined | null): boolean {
+  return mode === undefined || mode === null || mode === "";
+}
+
+/** The help text for an AES-CBC record or choice. */
+export const CBC_UNAUTHENTICATED =
+  "AES-CBC is unauthenticated: it carries no tag, so a changed ciphertext decrypts to wrong plaintext instead of failing. Use the AEAD default unless a peer needs CBC.";
 
 /** AES-GCM tag lengths the backends admit, in bytes (SP 800-38D 5.2.1.2). */
 export const GCM_TAG_BYTES_MIN = 12;
@@ -122,14 +157,17 @@ export function hasCiphertext(s: { ciphertext: string; nonce?: string; tag?: str
  * FIPS-only AES-GCM, and key_version picks the version that opens it).
  */
 export function sealedRecord(s: Sealed): string {
-  const out: Record<string, string | number> = { ciphertext: s.ciphertext };
+  // The daemon serializes an absent nonce or tag (AES-CBC) as JSON null; a
+  // record leaves it out, as it leaves out an empty one.
+  const out: Record<string, string | number> = { ciphertext: s.ciphertext ?? "" };
   for (const f of ["nonce", "tag", "iv", "gcm_nonce_mode", "mode"] as const) {
     const v = s[f];
-    if (v !== undefined && v !== "") out[f] = v;
+    if (v !== undefined && v !== null && v !== "") out[f] = v;
   }
-  if (s.key_version !== undefined && s.key_version !== 0) out.key_version = s.key_version;
-  if (s.tag_size !== undefined && s.tag_size !== 0) out.tag_size = s.tag_size;
-  if (s.additional_data !== undefined && s.additional_data !== "") out.additional_data = s.additional_data;
+  if (s.key_version !== undefined && s.key_version !== null && s.key_version !== 0) out.key_version = s.key_version;
+  if (s.tag_size !== undefined && s.tag_size !== null && s.tag_size !== 0) out.tag_size = s.tag_size;
+  if (s.additional_data !== undefined && s.additional_data !== null && s.additional_data !== "")
+    out.additional_data = s.additional_data;
   return JSON.stringify(out);
 }
 
@@ -142,7 +180,8 @@ export function parseSealedRecord(text: string): Sealed | null {
     return null;
   }
   if (typeof v !== "object" || v === null || Array.isArray(v)) return null;
-  const r = v as Record<string, unknown>;
+  // A null field is an absent one: the daemon writes nil byte fields as null.
+  const r = Object.fromEntries(Object.entries(v).filter(([, x]) => x !== null)) as Record<string, unknown>;
   if (Object.keys(r).some((f) => !SEALED_FIELDS.has(f))) return null;
   if (typeof r.ciphertext !== "string" || (r.ciphertext !== "" && !isB64(r.ciphertext))) return null;
   for (const f of ["nonce", "tag", "iv", "additional_data"]) {
@@ -156,6 +195,21 @@ export function parseSealedRecord(text: string): Sealed | null {
   const kv = r.key_version;
   if (kv !== undefined && (typeof kv !== "number" || !Number.isInteger(kv) || kv < 0)) return null;
   return r as unknown as Sealed;
+}
+
+/**
+ * batchDecryptRefusal says why a batch cannot open the record, or null when
+ * it can: a batch item (transport DecryptBatchItem) carries no mode, IV or
+ * tag size, so the server opens it as AES-GCM with the full 16-byte tag.
+ */
+export function batchDecryptRefusal(rec: Sealed): string | null {
+  if ((rec.iv !== undefined && rec.iv !== "") || !isAuthenticatedMode(rec.mode)) {
+    return "a batch cannot open an AES-CBC record: open it with Decrypt.";
+  }
+  if (rec.tag_size !== undefined && rec.tag_size !== GCM_TAG_BYTES_MAX) {
+    return `a batch opens only ${GCM_TAG_BYTES_MAX}-byte tags, and this record's tag is ${rec.tag_size} bytes: open it with Decrypt, which takes its tag size.`;
+  }
+  return null;
 }
 
 export interface HmacResult {

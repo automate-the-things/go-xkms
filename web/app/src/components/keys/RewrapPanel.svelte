@@ -12,7 +12,7 @@
     hasCiphertext,
     tagSizeBytes,
     TAG_SIZE_ERROR,
-    CIPHER_MODES,
+    cipherModes,
     type Sealed,
   } from "$lib/keyCrypto.ts";
   import Alert from "$components/Alert.svelte";
@@ -21,8 +21,12 @@
   interface Props {
     keyInfo: KeyInfo;
     allKeys: KeyInfo[];
+    /** The type of the backend that holds the key; the source modes follow it. */
+    backendType?: string;
   }
-  let { keyInfo, allKeys }: Props = $props();
+  let { keyInfo, allKeys, backendType }: Props = $props();
+
+  const modes = $derived(cipherModes(keyInfo, backendType));
 
   // A symmetric target only: rewrapped output must be something the console
   // can open again with Decrypt.
@@ -162,7 +166,7 @@
     <label class="form-control">
       <span class="label-text">Mode</span>
       <select class="select select-bordered select-sm" bind:value={mode}>
-        {#each CIPHER_MODES as m (m.value)}
+        {#each modes as m (m.value)}
           <option value={m.value}>{m.label}</option>
         {/each}
       </select>
