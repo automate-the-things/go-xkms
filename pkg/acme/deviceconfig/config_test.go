@@ -175,13 +175,12 @@ func TestDigestEK_TypedNilKeys(t *testing.T) {
 	}
 }
 
-// A template the client could not download is refused when it is defined.
+// The record sets no bound on its template: a transport limit is the
+// downloading client's, not the store's.
 func TestDeviceConfiguration_Validate_TemplateSize(t *testing.T) {
 	der := pkixDER(t, newECDSAKey(t))
-	atLimit := &DeviceConfiguration{TenantID: "t", MAC: "aa:bb:cc:dd:ee:ff", EKPublicKey: der, Template: make([]byte, MaxTemplateSize)}
-	require.NoError(t, atLimit.Validate())
-	over := &DeviceConfiguration{TenantID: "t", MAC: "aa:bb:cc:dd:ee:ff", EKPublicKey: der, Template: make([]byte, MaxTemplateSize+1)}
-	assert.ErrorIs(t, over.Validate(), ErrTemplateTooLarge)
+	large := &DeviceConfiguration{TenantID: "t", MAC: "aa:bb:cc:dd:ee:ff", EKPublicKey: der, Template: make([]byte, 4<<20+1)}
+	assert.NoError(t, large.Validate())
 }
 
 func TestDeviceConfiguration_EntityID(t *testing.T) {
