@@ -494,7 +494,21 @@ func (tca *TrustedCA) Serve(ctx context.Context) error {
 	}
 
 	// Register ACME endpoints
-	mountTrustedCAACMERoutes(acmeRouter, restService)
+	acmeRouter.HandleFunc("/directory", restService.DirectoryHandler).Methods("GET", "HEAD")
+	acmeRouter.HandleFunc("/new-nonce", restService.NewNonceHandler).Methods("HEAD", "GET")
+	acmeRouter.HandleFunc("/new-account", restService.NewAccountHandler).Methods("POST")
+	acmeRouter.HandleFunc("/account/{id}", restService.AccountHandler).Methods("POST")
+	acmeRouter.HandleFunc("/new-order", restService.NewOrderHandler).Methods("POST")
+	acmeRouter.HandleFunc("/order/{id}", restService.OrderHandler).Methods("POST", "GET")
+	acmeRouter.HandleFunc("/order/{id}/finalize", restService.OrderFinalizeHandler).Methods("POST")
+	acmeRouter.HandleFunc("/authz/{id}", restService.AuthorizationHandler).Methods("POST", "GET")
+	acmeRouter.HandleFunc("/challenge/{id}", restService.ChallengeHandler).Methods("POST", "GET")
+	acmeRouter.HandleFunc("/cert/{id}", restService.CertificateHandler).Methods("POST", "GET")
+	acmeRouter.HandleFunc("/renewal-info/{id}", restService.RenewalInfoHandler).Methods("GET")
+	acmeRouter.HandleFunc("/revoke-cert", restService.RevokeCertHandler).Methods("POST")
+	acmeRouter.HandleFunc("/key-change", restService.KeyChangeHandler).Methods("POST")
+	acmeRouter.HandleFunc("/orders/{id}", restService.OrdersListHandler).Methods("POST", "GET")
+	acmeRouter.HandleFunc("/ca-bundle", restService.CABundleHandler).Methods("GET")
 
 	// Health and metrics endpoints. HealthHandler reports every breaker on
 	// the breakers Manager built above (Params.Breakers), and whether the
@@ -619,30 +633,6 @@ func (tca *TrustedCA) Serve(ctx context.Context) error {
 	}
 
 	return nil
-}
-
-// mountTrustedCAACMERoutes registers the standalone TrustedCA's ACME
-// endpoints on acmeRouter. The order's device-configuration resource is not
-// among them: the TrustedCA composition holds no device configuration store
-// (its storage.Factory exposes none), and a route that could only answer
-// "no configuration" would send every configured device to endorse-01.
-// xkmsd serves the resource from its datastore.
-func mountTrustedCAACMERoutes(acmeRouter *mux.Router, restService handlers.RestServicer) {
-	acmeRouter.HandleFunc("/directory", restService.DirectoryHandler).Methods("GET", "HEAD")
-	acmeRouter.HandleFunc("/new-nonce", restService.NewNonceHandler).Methods("HEAD", "GET")
-	acmeRouter.HandleFunc("/new-account", restService.NewAccountHandler).Methods("POST")
-	acmeRouter.HandleFunc("/account/{id}", restService.AccountHandler).Methods("POST")
-	acmeRouter.HandleFunc("/new-order", restService.NewOrderHandler).Methods("POST")
-	acmeRouter.HandleFunc("/order/{id}", restService.OrderHandler).Methods("POST", "GET")
-	acmeRouter.HandleFunc("/order/{id}/finalize", restService.OrderFinalizeHandler).Methods("POST")
-	acmeRouter.HandleFunc("/authz/{id}", restService.AuthorizationHandler).Methods("POST", "GET")
-	acmeRouter.HandleFunc("/challenge/{id}", restService.ChallengeHandler).Methods("POST", "GET")
-	acmeRouter.HandleFunc("/cert/{id}", restService.CertificateHandler).Methods("POST", "GET")
-	acmeRouter.HandleFunc("/renewal-info/{id}", restService.RenewalInfoHandler).Methods("GET")
-	acmeRouter.HandleFunc("/revoke-cert", restService.RevokeCertHandler).Methods("POST")
-	acmeRouter.HandleFunc("/key-change", restService.KeyChangeHandler).Methods("POST")
-	acmeRouter.HandleFunc("/orders/{id}", restService.OrdersListHandler).Methods("POST", "GET")
-	acmeRouter.HandleFunc("/ca-bundle", restService.CABundleHandler).Methods("GET")
 }
 
 // Shutdown gracefully shuts down the servers.

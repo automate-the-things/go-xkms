@@ -14,14 +14,7 @@
 package main
 
 import (
-	"errors"
-	"fmt"
-	"os"
-	"path/filepath"
-
 	"github.com/spf13/cobra"
-
-	"github.com/jeremyhahn/go-xkms/pkg/acme/client"
 )
 
 // deviceEnrollCmd enrolls a TPM device for a named device spec via the
@@ -36,15 +29,8 @@ for the named device spec defined in the configuration, opening the TPM the
 spec configures (a real device, or the in-process simulator when the spec
 leaves TPM unset) and issuing the device's IAK and IDevID certificates.
 
-When the spec names the device's MAC, the enrollment first asks the server
-whether it holds a configuration for the device. With none, nothing is
-issued and the command fails: endorse the device with endorse-01. With one,
-the enrollment finalizes and downloads it; --config-out writes it to a file
-(mode 0600). A failed download prints the issued certificates and fails.
-
 Examples:
-  trusted-acme-client device enroll edge-gateway-01
-  trusted-acme-client device enroll edge-gateway-01 --config-out /etc/device/config.yaml`,
+  trusted-acme-client device enroll edge-gateway-01`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		svc, err := createService()
@@ -53,43 +39,18 @@ Examples:
 		}
 
 		name := args[0]
-		result, enrollErr := svc.Devices().Enroll(cmd.Context(), name)
-		if result == nil {
-			if errors.Is(enrollErr, client.ErrNoDeviceConfiguration) {
-				return fmt.Errorf("device %q was not enrolled: the server holds no configuration for it, so enroll-01 issued nothing; endorse it with endorse-01: %w", name, enrollErr)
-			}
-			return enrollErr
+		result, err := svc.Devices().Enroll(cmd.Context(), name)
+		if err != nil {
+			return err
 		}
 
-		if enrollErr != nil {
-			cmd.Printf("Device %q enrolled; its configuration download failed\n", name)
-		} else {
-			cmd.Printf("Device %q enrolled successfully\n", name)
-		}
+		cmd.Printf("Device %q enrolled successfully\n", name)
 		cmd.Printf("  IAK Subject: %s\n", result.IAKCertificate.Subject.CommonName)
 		cmd.Printf("  IAK Expires: %s\n", result.IAKCertificate.NotAfter.Format("2006-01-02"))
 		cmd.Printf("  IDevID Subject: %s\n", result.IDevIDCertificate.Subject.CommonName)
 		cmd.Printf("  IDevID Expires: %s\n", result.IDevIDCertificate.NotAfter.Format("2006-01-02"))
 		if len(result.Chain) > 0 {
 			cmd.Printf("  Issuing chain: %d certificate(s)\n", len(result.Chain))
-		}
-
-		if enrollErr != nil {
-			return fmt.Errorf("device %q: the certificates above are issued, but the device configuration download failed: %w", name, enrollErr)
-		}
-
-		configOut, err := cmd.Flags().GetString("config-out")
-		if err != nil {
-			return err
-		}
-		switch {
-		case result.DeviceConfiguration != nil && configOut != "":
-			if err := writeDeviceConfiguration(configOut, result.DeviceConfiguration); err != nil {
-				return fmt.Errorf("write the device configuration to %s: %w", configOut, err)
-			}
-			cmd.Printf("  Device configuration: written to %s (%d bytes)\n", configOut, len(result.DeviceConfiguration))
-		case result.DeviceConfiguration != nil:
-			cmd.Printf("  Device configuration: %d bytes (use --config-out to save it)\n", len(result.DeviceConfiguration))
 		}
 		return nil
 	},
@@ -129,40 +90,6 @@ Examples:
 }
 
 func init() {
-	deviceEnrollCmd.Flags().String("config-out", "", "write the device configuration the server holds for the device to this file (mode 0600)")
 	deviceCmd.AddCommand(deviceEnrollCmd)
 	deviceCmd.AddCommand(deviceAttestCmd)
-}
-
-// writeDeviceConfiguration writes the downloaded template to path at 0600,
-// whether or not path exists: the template may carry secrets, and
-// os.WriteFile applies its mode only when it creates the file. It writes a
-// 0600 temp file in path's directory and renames it over path, so a reader
-// never sees a partial template and the temp file never outlives an error.
-func writeDeviceConfiguration(path string, data []byte) (err error) {
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	defer func() {
-		if err != nil {
-			_ = tmp.Close()
-			_ = os.Remove(tmpName)
-		}
-	}()
-	// Each return sets the named err before the deferred cleanup runs.
-	if chmodErr := tmp.Chmod(0o600); chmodErr != nil {
-		return chmodErr
-	}
-	if _, writeErr := tmp.Write(data); writeErr != nil {
-		return writeErr
-	}
-	if syncErr := tmp.Sync(); syncErr != nil {
-		return syncErr
-	}
-	if closeErr := tmp.Close(); closeErr != nil {
-		return closeErr
-	}
-	return os.Rename(tmpName, path)
 }
