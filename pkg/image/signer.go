@@ -294,10 +294,12 @@ func RequestCodeSigningCertificate(ctx context.Context, issuer CertificateIssuer
 
 // KMSSigner is a crypto.Signer that names the key store holding its private
 // key. It is the boundary through which a backend vouches for where its key
-// lives: XKMSService.RepositorySigner's signers report the store type of the
-// registered backend that holds the key, and a caller's own TPM, PKCS#11 or
-// cloud KMS signer implements KeyStore to name its store. pkg/image signs only with a KMSSigner whose store is a KMS
-// (IsKMSStore): a signer that names no store, which is what an in-memory
+// lives: the signers of the TPM, PKCS#11, AWS KMS, GCP KMS and Azure Key
+// Vault backends name their own store, sdk/go's XKMSSigner and
+// XKMSService.RepositorySigner's signers report the store type of the
+// registered backend that holds the key, and a caller's own KMS signer
+// implements KeyStore to name its store. pkg/image signs only with a
+// KMSSigner whose store is a KMS (IsKMSStore): a signer that names no store, which is what an in-memory
 // private key or a wrapper of one is, is refused like a software key.
 type KMSSigner interface {
 	crypto.Signer

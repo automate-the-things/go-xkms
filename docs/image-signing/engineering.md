@@ -63,11 +63,16 @@ and the store must be a TPM, PKCS#11 or cloud KMS store (`IsKMSStore`:
 parsing a key file yields) or a wrapper of one, such as `pkg/signing`'s,
 names no store, and a key of the software backend names `software`;
 `RequestCodeSigningCertificate` sends no CSR to the issuer
-(`checkKMSSigner`). `XKMSService.RepositorySigner`'s signer reports the
-store type of the registered backend holding the repository key
-(`Backend.Type`), and refuses to sign once a backend of another store is
-registered under that name, so `NewRepositorySigner` refuses a repository
-key the software backend holds.
+(`checkKMSSigner`). The signers the TPM, PKCS#11, AWS KMS, GCP KMS and
+Azure Key Vault backends return (`Backend.Signer`) are `KMSSigner`s naming
+their own store, so they sign as they are, with no wrapper.
+`XKMSService.RepositorySigner`'s signer reports the store type of the
+registered backend holding the repository key (`Backend.Type`), and refuses
+to sign once a backend of another store is registered under that name, so
+`NewRepositorySigner` refuses a repository key the software backend holds.
+`sdk/go`'s `XKMSSigner` reports the store type the server gives for its
+backend (`GetBackend`), or `unknown`, which is refused, when the server
+does not give it.
 
 `SignImage` resolves the image digest, signs the DSSE envelope, adds the RFC
 3161 timestamp when a `Timestamper` is set, and then, when
