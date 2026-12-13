@@ -105,13 +105,14 @@ func TestServer_InitPKCS11Backend_Stub(t *testing.T) {
 		// unconfigured is the correct shape for this test's purpose.
 	}
 
+	// A binary without -tags pkcs11 refuses to build a server whose
+	// configuration enables PKCS#11, naming the tag that compiles it in.
 	server, err := newServerWithCleanup(t, cfg)
-	require.NoError(t, err)
-	require.NotNil(t, server)
-	defer func() { _ = server.Shutdown() }()
-
-	// PKCS11 stub should be called but not add a backend (since it's a stub)
-	assert.NotNil(t, server.backends)
+	require.ErrorIs(t, err, errPKCS11NotCompiledIn)
+	assert.Contains(t, err.Error(), "-tags pkcs11")
+	if server != nil {
+		_ = server.Shutdown()
+	}
 }
 
 func TestServer_InitVaultBackend_Stub(t *testing.T) {
