@@ -337,6 +337,20 @@ func TestAKChallenge_UntrustedEKRefused(t *testing.T) {
 	f.assertNoPendingChallenge(t)
 }
 
+// TestAKChallenge_GeneralPurposeLeafUnderTrustedRootRefused proves a chain to
+// a trusted manufacturer root is not on its own proof that the key is an
+// endorsement key: a leaf carrying only anyExtendedKeyUsage, the usage a
+// general-purpose credential carries, gets no challenge.
+func TestAKChallenge_GeneralPurposeLeafUnderTrustedRootRefused(t *testing.T) {
+	f := newAKActivationFixture(t)
+	general := newTestEKLeaf(t, "General Purpose Key", f.device.root, f.device.rootKey, ekLeafOptions{extKeyUsageAny: true})
+	_, err := f.ca.ChallengeAKCertificate(context.Background(), f.request, f.area, general.Raw)
+	if !errors.Is(err, ErrTCGEKCertUntrusted) {
+		t.Fatalf("error = %v, want ErrTCGEKCertUntrusted", err)
+	}
+	f.assertNoPendingChallenge(t)
+}
+
 func TestAKChallenge_MissingEKRefused(t *testing.T) {
 	f := newAKActivationFixture(t)
 	if _, err := f.ca.ChallengeAKCertificate(context.Background(), f.request, f.area, nil); !errors.Is(err, ErrTCGMissingEKCert) {
