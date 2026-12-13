@@ -19,6 +19,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"net/http"
 	"os"
 	"sync"
 	"testing"
@@ -155,9 +156,32 @@ func newSDKTransport(t *testing.T) *rest.Transport {
 	if err := tr.Connect(ctx); err != nil {
 		t.Fatalf("connect to server: %v", err)
 	}
+	t.Cleanup(func() { _ = tr.Close() })
 
-	t.Cleanup(func() { tr.Close() })
+	waitForServerReady(t, tr, 60*time.Second)
 	return tr
+}
+
+// waitForServerReady polls the readiness the server reports on
+// /health/ready until it answers 200 or the wait ends. A server that
+// accepts connections can still be finishing its start-up, and a test whose
+// own deadline starts before the server is ready spends that budget waiting
+// on it instead of on the calls it checks.
+func waitForServerReady(t *testing.T, tr *rest.Transport, wait time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(wait)
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_, err := tr.DoRawRequest(ctx, http.MethodGet, "/health/ready", nil)
+		cancel()
+		if err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("server did not report ready on /health/ready within %s: %v", wait, err)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 }
 
 // waitForFiles waits until every path exists: xkmsd writes the admin
