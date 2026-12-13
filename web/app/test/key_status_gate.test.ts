@@ -63,12 +63,20 @@ beforeEach(() => {
 });
 
 describe("operations gated on the key's status", () => {
-  it("disables every operation but verify on a revoked or disabled key whose version is enabled", () => {
-    for (const status of ["compromised", "disabled", "pending_deletion"]) {
+  it("disables every operation but verify on a disabled key whose version is enabled", () => {
+    expect(enabledOperations(aesKey, "enabled", every, "disabled")).toEqual([]);
+    expect(enabledOperations(ecKey, "enabled", every, "disabled")).toEqual(["verify"]);
+  });
+
+  it("disables verify too on a revoked key or one pending deletion: the server refuses every operation", () => {
+    for (const status of ["compromised", "pending_deletion"]) {
       expect(enabledOperations(aesKey, "enabled", every, status)).toEqual([]);
-      expect(enabledOperations(ecKey, "enabled", every, status)).toEqual(["verify"]);
+      expect(enabledOperations(ecKey, "enabled", every, status)).toEqual([]);
     }
-    expect(operationDisabledReason("hmac", aesKey, "enabled", every, "compromised")).toBe(
+    expect(operationDisabledReason("verify", ecKey, "enabled", every, "compromised")).toBe(
+      "The key is compromised: it runs no Verify until it is enabled.",
+    );
+    expect(operationDisabledReason("hmac", aesKey, "enabled", every, "compromised", "software")).toBe(
       "The key is compromised: it runs no HMAC until it is enabled.",
     );
   });
@@ -90,6 +98,43 @@ describe("operations gated on the key's status", () => {
     for (const name of ["HMAC", "Rewrap", "Data keys", "Batch"]) {
       await waitFor(() => expect(screen.getByRole("tab", { name })).toHaveAttribute("aria-disabled", "true"));
     }
+  });
+
+  it("asks for the status once the keys get grant arrives after the drawer opened", async () => {
+    request.mockResolvedValue({ metadata: { key_id: "vault-aes", status: "compromised" } });
+    render(KeyDetail, {
+      props: { keyInfo: aesKey, allKeys: [aesKey], onClose: () => {}, onChanged: () => {}, backendType: "software" },
+    });
+    await screen.findByRole("tablist", { name: "Key sections" });
+    expect(request).not.toHaveBeenCalled();
+    await session(all);
+    await waitFor(() =>
+      expect(request).toHaveBeenCalledWith("GET", "/api/v1/keys/vault-aes/metadata?backend=software"),
+    );
+    await fireEvent.click(screen.getByRole("tab", { name: "Operations" }));
+    await waitFor(() => expect(screen.getByRole("tab", { name: "Encrypt" })).toHaveAttribute("aria-disabled", "true"));
+  });
+
+  it("closes the gate when the lookup fails, and a retry reads the status", async () => {
+    await session(all);
+    request.mockRejectedValueOnce(new Error("metadata unavailable"));
+    request.mockResolvedValue({ metadata: { key_id: "vault-aes", status: "enabled" } });
+    render(KeyDetail, {
+      props: { keyInfo: aesKey, allKeys: [aesKey], onClose: () => {}, onChanged: () => {}, backendType: "software" },
+    });
+    await fireEvent.click(screen.getByRole("tab", { name: "Operations" }));
+    expect(await screen.findByText(/status could not be read.*metadata unavailable/)).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Encrypt" })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("tab", { name: "Encrypt" })).toHaveAttribute(
+      "title",
+      "The key's status could not be read: retry before running operations.",
+    );
+    await fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(screen.getByRole("tab", { name: "Encrypt" })).not.toHaveAttribute("aria-disabled", "true"),
+    );
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText(/status could not be read/)).toBeNull();
   });
 
   it("does not ask for the status without the keys get permission", async () => {

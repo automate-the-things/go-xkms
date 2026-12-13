@@ -22,6 +22,8 @@ const meMock = vi.fn<() => Promise<AuthMeResponse>>();
 vi.mock("../src/stores/sdkClient.ts", () => ({
   getSDKClient: () => ({
     keys: { list: keysList, versions: { list: versionsList } },
+    // The key's metadata: an enabled key, so the version state gates alone.
+    http: { request: async () => ({ metadata: { status: "enabled" } }) },
     auth: { me: meMock },
   }),
   resetSDKClient: () => {},
@@ -58,7 +60,7 @@ async function session(perms: Record<string, boolean>): Promise<void> {
 }
 
 function open(keyInfo: KeyInfo): void {
-  render(KeyDetail, { props: { keyInfo, allKeys: [keyInfo], onClose: () => {}, onChanged: () => {} } });
+  render(KeyDetail, { props: { keyInfo, allKeys: [keyInfo], onClose: () => {}, onChanged: () => {}, backendType: "software" } });
 }
 
 function tabNames(): string[] {
@@ -249,7 +251,7 @@ describe("key operations on keys as the daemon lists them", () => {
   const every = () => true;
 
   it("classifies the listed key types by their algorithm", () => {
-    expect(enabledOperations(listedKey("list-aes"), "enabled", every)).toEqual([
+    expect(enabledOperations(listedKey("list-aes"), "enabled", every, undefined, "software")).toEqual([
       "encrypt", "decrypt", "hmac", "wrap", "rewrap", "data-key", "batch", "transfer", "attestation",
     ]);
     expect(enabledOperations(listedKey("list-chacha"), "enabled", every)).toContain("batch");
@@ -271,7 +273,13 @@ describe("key operations on keys as the daemon lists them", () => {
     clearSession();
     await session(all);
     render(KeyDetail, {
-      props: { keyInfo: listedKey("list-aes"), allKeys: listed.keys, onClose: () => {}, onChanged: () => {} },
+      props: {
+        keyInfo: listedKey("list-aes"),
+        allKeys: listed.keys,
+        onClose: () => {},
+        onChanged: () => {},
+        backendType: "software",
+      },
     });
     await fireEvent.click(screen.getByRole("tab", { name: "Operations" }));
     for (const name of ["HMAC", "Rewrap", "Data keys", "Batch"]) {
@@ -293,7 +301,7 @@ describe("key operations per key type and state", () => {
       "sign", "verify", "encrypt", "wrap", "transfer", "attestation",
     ]);
     expect(enabledOperations(edKey, "enabled", every)).toEqual(["sign", "verify", "wrap", "transfer", "attestation"]);
-    expect(enabledOperations(aesKey, "enabled", every)).toEqual([
+    expect(enabledOperations(aesKey, "enabled", every, undefined, "software")).toEqual([
       "encrypt", "decrypt", "hmac", "wrap", "rewrap", "data-key", "batch", "transfer", "attestation",
     ]);
   });
@@ -317,7 +325,7 @@ describe("key operations per key type and state", () => {
     );
     // HMAC runs with either half of the pair; batch with either direction.
     const only = (a: string) => (_r: string, b: string) => a === b;
-    expect(operationDisabledReason("hmac", aesKey, "enabled", only("verify"))).toBeNull();
+    expect(operationDisabledReason("hmac", aesKey, "enabled", only("verify"), undefined, "software")).toBeNull();
     expect(operationDisabledReason("batch", aesKey, "enabled", only("decrypt"))).toBeNull();
     expect(operationDisabledReason("rewrap", aesKey, "enabled", only("encrypt"))).toBe(
       "Your role does not hold the keys decrypt permission.",

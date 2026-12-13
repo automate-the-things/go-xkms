@@ -26,6 +26,8 @@ vi.mock("../src/stores/sdkClient.ts", () => ({
     keys: { list, generate, rotate },
     tpmPolicies: { list: tpmPolicyList },
     backends: { list: backendsList },
+    // The key's metadata: an enabled key, so the version state gates alone.
+    http: { request: async () => ({ metadata: { status: "enabled" } }) },
   }),
   resetSDKClient: () => {},
 }));

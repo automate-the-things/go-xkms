@@ -46,7 +46,7 @@ beforeEach(() => {
 });
 
 async function encryptAndReadRecord(fill: () => Promise<void>): Promise<string> {
-  render(EncryptPanel, { props: { keyInfo: aesKey } });
+  render(EncryptPanel, { props: { keyInfo: aesKey, backendType: "software" } });
   await fireEvent.input(screen.getAllByRole("textbox")[0]!, { target: { value: "hi" } });
   await fill();
   await fireEvent.click(screen.getByRole("button", { name: "Encrypt" }));
@@ -55,7 +55,7 @@ async function encryptAndReadRecord(fill: () => Promise<void>): Promise<string> 
 }
 
 async function decryptRecord(record: string): Promise<Record<string, unknown>> {
-  render(DecryptPanel, { props: { keyInfo: aesKey } });
+  render(DecryptPanel, { props: { keyInfo: aesKey, backendType: "software" } });
   await fireEvent.input(screen.getByLabelText("Sealed record (optional)"), { target: { value: record } });
   await fireEvent.click(screen.getByRole("button", { name: "Load record" }));
   await fireEvent.click(screen.getByRole("button", { name: "Decrypt" }));
@@ -115,13 +115,13 @@ describe("Encrypt's sealed record", () => {
   });
 
   it("offers only the modes the backends take", () => {
-    render(EncryptPanel, { props: { keyInfo: aesKey } });
+    render(EncryptPanel, { props: { keyInfo: aesKey, backendType: "software" } });
     const values = Array.from((screen.getByLabelText("Mode") as HTMLSelectElement).options).map((o) => o.value);
     expect(values).toEqual(["", "cbc", "cbc-pad"]);
   });
 
   it("refuses a tag size in bits without calling the server", async () => {
-    render(EncryptPanel, { props: { keyInfo: aesKey } });
+    render(EncryptPanel, { props: { keyInfo: aesKey, backendType: "software" } });
     await fireEvent.input(screen.getByLabelText("Tag size (bytes, AES-GCM 12-16)"), { target: { value: "96" } });
     await fireEvent.click(screen.getByRole("button", { name: "Encrypt" }));
     expect(await screen.findByText("Tag size is not 12 to 16 bytes.")).toBeInTheDocument();
@@ -158,7 +158,7 @@ describe("Decrypt of an empty AES-GCM ciphertext", () => {
   });
 
   it("refuses a request with no ciphertext, nonce or tag", async () => {
-    render(DecryptPanel, { props: { keyInfo: aesKey } });
+    render(DecryptPanel, { props: { keyInfo: aesKey, backendType: "software" } });
     await fireEvent.click(screen.getByRole("button", { name: "Decrypt" }));
     expect(await screen.findByText("Ciphertext is required.")).toBeInTheDocument();
     expect(decrypt).not.toHaveBeenCalled();

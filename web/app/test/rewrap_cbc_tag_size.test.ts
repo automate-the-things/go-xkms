@@ -39,7 +39,7 @@ beforeEach(() => {
 });
 
 async function rewrapWith(fill: () => Promise<void>): Promise<Record<string, unknown>> {
-  render(RewrapPanel, { props: { keyInfo: aesKey, allKeys: [aesKey] } });
+  render(RewrapPanel, { props: { keyInfo: aesKey, allKeys: [aesKey], backendType: "software" } });
   await fireEvent.input(screen.getByLabelText("Ciphertext (base64)"), { target: { value: "QzE=" } });
   await fill();
   await fireEvent.click(screen.getByRole("button", { name: "Rewrap" }));
@@ -67,7 +67,7 @@ describe("Rewrap of a CBC or short-tag GCM ciphertext", () => {
   });
 
   it("refuses a tag size in bits without calling the server", async () => {
-    render(RewrapPanel, { props: { keyInfo: aesKey, allKeys: [aesKey] } });
+    render(RewrapPanel, { props: { keyInfo: aesKey, allKeys: [aesKey], backendType: "software" } });
     await fireEvent.input(screen.getByLabelText("Ciphertext (base64)"), { target: { value: "QzE=" } });
     await fireEvent.input(screen.getByLabelText("Tag size (bytes, AES-GCM 12-16)"), { target: { value: "96" } });
     await fireEvent.click(screen.getByRole("button", { name: "Rewrap" }));
@@ -76,7 +76,7 @@ describe("Rewrap of a CBC or short-tag GCM ciphertext", () => {
   });
 
   it("offers only the modes the backends take: GCM by default, CBC unpadded and padded", () => {
-    render(RewrapPanel, { props: { keyInfo: aesKey, allKeys: [aesKey] } });
+    render(RewrapPanel, { props: { keyInfo: aesKey, allKeys: [aesKey], backendType: "software" } });
     const values = Array.from((screen.getByLabelText("Mode") as HTMLSelectElement).options).map((o) => o.value);
     expect(values).toEqual(["", "cbc", "cbc-pad"]);
   });
@@ -92,7 +92,7 @@ describe("Rewrap of a CBC or short-tag GCM ciphertext", () => {
   });
 
   it("rewraps an authenticated empty ciphertext from a blank batch line", async () => {
-    render(RewrapPanel, { props: { keyInfo: aesKey, allKeys: [aesKey] } });
+    render(RewrapPanel, { props: { keyInfo: aesKey, allKeys: [aesKey], backendType: "software" } });
     await fireEvent.input(screen.getByLabelText("Nonce (base64)"), { target: { value: "TjE=" } });
     await fireEvent.input(screen.getByLabelText("Tag (base64)"), { target: { value: "VDE=" } });
     await fireEvent.click(screen.getByRole("button", { name: "Rewrap" }));
@@ -101,14 +101,14 @@ describe("Rewrap of a CBC or short-tag GCM ciphertext", () => {
   });
 
   it("refuses a rewrap with no ciphertext, nonce or tag", async () => {
-    render(RewrapPanel, { props: { keyInfo: aesKey, allKeys: [aesKey] } });
+    render(RewrapPanel, { props: { keyInfo: aesKey, allKeys: [aesKey], backendType: "software" } });
     await fireEvent.click(screen.getByRole("button", { name: "Rewrap" }));
     expect(await screen.findByText("Ciphertext is not valid base64.")).toBeInTheDocument();
     expect(request).not.toHaveBeenCalled();
   });
 
   it("refuses an IV that is not base64 without calling the server", async () => {
-    render(RewrapPanel, { props: { keyInfo: aesKey, allKeys: [aesKey] } });
+    render(RewrapPanel, { props: { keyInfo: aesKey, allKeys: [aesKey], backendType: "software" } });
     await fireEvent.input(screen.getByLabelText("Ciphertext (base64)"), { target: { value: "QzE=" } });
     await fireEvent.input(screen.getByLabelText("IV (base64, AES-CBC only)"), { target: { value: "%%" } });
     await fireEvent.click(screen.getByRole("button", { name: "Rewrap" }));
