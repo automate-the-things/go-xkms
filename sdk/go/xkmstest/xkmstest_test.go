@@ -43,7 +43,7 @@ func TestOIDCCredentialServiceOverABarrierRegistry(t *testing.T) {
 	registry := xkmstest.NewBarrierRegistry(t)
 	require.NotNil(t, registry)
 
-	svc, err := xkmstest.NewOIDCCredentialService(xkmstest.OIDCCredentialRegistryBarriers(registry))
+	svc, err := xkms.NewOIDCCredentialService(xkms.OIDCCredentialRegistryBarriers(registry))
 	require.NoError(t, err)
 	require.NotNil(t, svc)
 	require.NoError(t, svc.Close())

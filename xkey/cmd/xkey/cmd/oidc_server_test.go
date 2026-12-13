@@ -33,6 +33,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/xkmstest"
 )
 
@@ -42,7 +43,7 @@ func startOIDCXKMSd(t *testing.T) {
 	t.Helper()
 	isolateXKMSdEndpoint(t)
 	svc := newTestXKMSService(t)
-	creds, err := xkmstest.NewOIDCCredentialService(xkmstest.OIDCCredentialRegistryBarriers(xkmstest.NewBarrierRegistry(t)))
+	creds, err := xkms.NewOIDCCredentialService(xkms.OIDCCredentialRegistryBarriers(xkmstest.NewBarrierRegistry(t)))
 	require.NoError(t, err)
 	svc.SetOIDCCredentialService(creds)
 	address, _ := startTestXKMSdService(t, svc)

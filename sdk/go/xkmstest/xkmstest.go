@@ -28,11 +28,10 @@
 //   - NewBarrierRegistry returns a tenant barrier registry over an in-memory
 //     store, initialised with a test passphrase.
 //
-// OIDC credentials
-//   - OIDCCredentialRegistryBarriers adapts a barrier registry to the
-//     barriers an OIDC credential service seals under.
-//   - NewOIDCCredentialService builds an OIDC credential service over those
-//     barriers, with no refresh scheduler running.
+// A test that needs an OIDC credential service builds it with package xkms's
+// own NewOIDCCredentialService over OIDCCredentialRegistryBarriers of
+// NewBarrierRegistry: both are production names, so they are not repeated
+// here.
 //
 // Password vault
 //   - NewVaultService builds an in-process vault service over in-memory
@@ -76,7 +75,6 @@ package xkmstest
 
 import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
-	"github.com/jeremyhahn/go-xkms/pkg/oidc/credential"
 	"github.com/jeremyhahn/go-xkms/pkg/testing/enclavetest"
 	"github.com/jeremyhahn/go-xkms/pkg/testing/fipstest"
 	"github.com/jeremyhahn/go-xkms/pkg/testing/pkcs11test"
@@ -96,14 +94,6 @@ var SecretLiteral = secrettest.Literal
 // NewBarrierRegistry returns a tenant barrier registry over an in-memory
 // store, initialised with a test passphrase.
 var NewBarrierRegistry = barriertest.NewRegistry
-
-// OIDCCredentialRegistryBarriers adapts a tenant barrier registry to the
-// barriers NewOIDCCredentialService seals credentials under.
-var OIDCCredentialRegistryBarriers = credential.RegistryBarriers
-
-// NewOIDCCredentialService builds an OIDC credential service over the given
-// barriers without starting a refresh scheduler.
-var NewOIDCCredentialService = credential.New
 
 // NewVaultService builds an in-process vault service whose password store
 // manager serves tenants over in-memory tenant stores.

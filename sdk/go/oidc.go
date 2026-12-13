@@ -61,6 +61,19 @@ var (
 	ErrOIDCCredentialNoLogin         = credential.ErrNoLogin
 )
 
+// OIDCCredentialBarriers gives the OIDC credential service the barrier of
+// each tenant it seals credentials under.
+type OIDCCredentialBarriers = credential.Barriers
+
+// OIDCCredentialRegistryBarriers adapts a tenant barrier registry to the
+// OIDCCredentialBarriers NewOIDCCredentialService seals credentials under.
+var OIDCCredentialRegistryBarriers = credential.RegistryBarriers
+
+// NewOIDCCredentialService builds an OIDC credential service over the given
+// barriers without starting its refresh scheduler: the caller starts it, or
+// uses BuildOIDCCredentialService, which does.
+var NewOIDCCredentialService = credential.New
+
 // BuildOIDCCredentialService builds the OIDC credential service over a
 // tenant barrier registry and the host qrdb node's lease primitive, and
 // starts its refresh scheduler.
