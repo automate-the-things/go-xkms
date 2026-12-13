@@ -23,8 +23,11 @@ import (
 	"strings"
 	"testing"
 
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	transport "github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -304,6 +307,44 @@ func TestHandleIssueAKCertificate_Error(t *testing.T) {
 	w := httptest.NewRecorder()
 	h.HandleIssueAKCertificate(w, req)
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
+}
+
+// akNotLeaderErr is a follower's refusal of the challenge store write as the
+// servicer returns it: the not-leader cause under the CA's storage sentinel.
+func akNotLeaderErr(op string) error {
+	return &xkms.ErrCAOperation{Operation: op, Err: &errs.Joined{
+		Lead:   ca.ErrStorageError,
+		Detail: "store attestation key challenge",
+		Cause:  &qrdbtransport.NotLeaderError{ShardID: 7, LeaderID: 3, LeaderAddress: "10.0.0.3:63001"},
+	}}
+}
+
+// A follower redirects AK challenge creation and redemption to the leader
+// with the 421 not-leader response, not a flattened CA refusal.
+func TestHandleAKCertificate_NotLeaderRedirects(t *testing.T) {
+	cases := []struct {
+		name   string
+		mock   *mockTCGCAServicer
+		path   string
+		body   string
+		handle func(h *CAHandlers) http.HandlerFunc
+	}{
+		{"challenge", &mockTCGCAServicer{challengeAKErr: akNotLeaderErr("challenge ak certificate")}, "/api/v1/ca/tcg/ak/challenge", akChallengeBody,
+			func(h *CAHandlers) http.HandlerFunc { return h.HandleChallengeAKCertificate }},
+		{"issue", &mockTCGCAServicer{issueAKErr: akNotLeaderErr("issue ak certificate")}, "/api/v1/ca/tcg/ak", akIssueBody,
+			func(h *CAHandlers) http.HandlerFunc { return h.HandleIssueAKCertificate }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newTestTCGCAHandlers(tc.mock)
+			req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
+			w := httptest.NewRecorder()
+			tc.handle(h)(w, req)
+			assert.Equal(t, http.StatusMisdirectedRequest, w.Code)
+			assert.Equal(t, "7", w.Header().Get("X-XKMS-Shard-ID"))
+			assert.Equal(t, "10.0.0.3:63001", w.Header().Get("X-XKMS-Leader-Address"))
+		})
+	}
 }
 
 // --- HandleSignTCGCSR ---
