@@ -3,6 +3,7 @@ package leaselock
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -80,15 +81,26 @@ func TestHold_LostLeaseCancelsAndReports(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	leases.FailRenewals(errors.New("partitioned"))
+	t.Cleanup(func() { _ = held.Unlock(context.Background()) })
+	ran := false
 	err = held.Hold(context.Background(), func(ctx context.Context) error {
-		<-ctx.Done()
-		return ctx.Err()
+		ran = true
+		// The lease is lost only once fn runs, so the cancellation under
+		// test is the one of an in-flight callback.
+		leases.FailRenewals(errors.New("partitioned"))
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(10 * time.Second):
+			return errors.New("the callback context was not canceled on a lost lease")
+		}
 	})
-	if !errors.Is(err, ErrLost) {
-		t.Fatalf("Hold = %v, want ErrLost", err)
+	if !ran {
+		t.Fatal("Hold did not run fn on a held lease")
 	}
-	_ = held.Unlock(context.Background())
+	if !errors.Is(err, ErrLost) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("Hold = %v, want ErrLost joined with the canceled callback", err)
+	}
 }
 
 func TestLock_StandaloneIsProcessMutex(t *testing.T) {
@@ -314,6 +326,143 @@ func TestHold_ConfirmsBeforeRunning(t *testing.T) {
 	}
 	if ran {
 		t.Fatal("Hold ran fn on a lost lease")
+	}
+}
+
+
+// hookLeases runs renew before each renewal of a lease it grants; a non-nil
+// result is returned instead of renewing.
+type hookLeases struct {
+	*leaselocktest.Leases
+	renew func(ctx context.Context) error
+}
+
+func (h hookLeases) AcquireLease(ctx context.Context, key string, ttl time.Duration) (qrdbsdk.Lease, error) {
+	lease, err := h.Leases.AcquireLease(ctx, key, ttl)
+	if err != nil {
+		return nil, err
+	}
+	return hookLease{Lease: lease, renew: h.renew}, nil
+}
+
+type hookLease struct {
+	qrdbsdk.Lease
+	renew func(ctx context.Context) error
+}
+
+func (l hookLease) Renew(ctx context.Context) error {
+	if err := l.renew(ctx); err != nil {
+		return err
+	}
+	return l.Lease.Renew(ctx)
+}
+
+type confirmMarker struct{}
+
+// A periodic renewal fails while Confirm waits for it: Confirm reports the
+// loss the renewer recorded, even though its own renewal would succeed.
+func TestConfirm_ReportsALossRecordedWhileItWaited(t *testing.T) {
+	entered, gate := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	leases := hookLeases{Leases: leaselocktest.New(), renew: func(context.Context) error {
+		if calls.Add(1) == 1 {
+			close(entered)
+			<-gate
+			return errors.New("transient")
+		}
+		return nil
+	}}
+	held, err := New(leases, "p/", 300*time.Millisecond).Lock(context.Background(), "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = held.Unlock(context.Background()) })
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the renewer never renewed")
+	}
+	result := make(chan error, 1)
+	go func() { result <- held.Confirm(context.Background()) }()
+	time.Sleep(50 * time.Millisecond) // Confirm now waits for the renewer
+	close(gate)
+	select {
+	case err := <-result:
+		if !errors.Is(err, ErrLost) {
+			t.Fatalf("Confirm = %v after the renewer recorded a loss, want ErrLost", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Confirm did not return")
+	}
+}
+
+// A lease service that answers only on cancellation cannot hold Confirm past
+// a lease-relative bound, even when the caller sets no deadline.
+func TestConfirm_IsBoundedWithoutACallerDeadline(t *testing.T) {
+	release := make(chan struct{})
+	var stall atomic.Bool
+	leases := hookLeases{Leases: leaselocktest.New(), renew: func(ctx context.Context) error {
+		if !stall.Load() {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-release:
+			return errors.New("released")
+		}
+	}}
+	held, err := New(leases, "p/", 300*time.Millisecond).Lock(context.Background(), "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = held.Unlock(context.Background()) })
+	// Registered after Unlock, so it runs first: a stalled renewal must end
+	// before Unlock waits for the renewer.
+	t.Cleanup(func() { close(release) })
+	stall.Store(true)
+	result := make(chan error, 1)
+	go func() { result <- held.Confirm(context.Background()) }()
+	select {
+	case err := <-result:
+		if !errors.Is(err, ErrLost) {
+			t.Fatalf("Confirm = %v on an unanswered renewal, want ErrLost", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Confirm blocked on a renewal the lease service never answered")
+	}
+}
+
+// Slow but successful confirmations hold the renewal lock across the
+// renewer's ticks; each periodic renewal still gets its whole time budget, so
+// none reports a false loss.
+func TestRenewer_GetsItsBudgetAfterASlowConfirm(t *testing.T) {
+	const ttl = 600 * time.Millisecond
+	leases := hookLeases{Leases: leaselocktest.New(), renew: func(ctx context.Context) error {
+		if ctx.Value(confirmMarker{}) != nil {
+			time.Sleep(ttl / 3 * 4 / 5)
+			return nil
+		}
+		// A periodic renewal: the service refuses one whose budget was
+		// spent waiting for the lock.
+		if dl, ok := ctx.Deadline(); ok && time.Until(dl) < ttl/3*9/10 {
+			return errors.New("renewal arrived with its budget spent")
+		}
+		return nil
+	}}
+	held, err := New(leases, "p/", ttl).Lock(context.Background(), "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = held.Unlock(context.Background()) })
+	ctx := context.WithValue(context.Background(), confirmMarker{}, true)
+	for end := time.Now().Add(6 * ttl / 3); time.Now().Before(end); {
+		if err := held.Confirm(ctx); err != nil {
+			t.Fatalf("Confirm = %v", err)
+		}
+	}
+	if err := held.Check(); err != nil {
+		t.Fatalf("a renewal after a slow confirmation reported a loss: %v", err)
 	}
 }
 
