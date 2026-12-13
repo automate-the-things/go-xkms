@@ -64,6 +64,13 @@ var (
 	initMu   sync.RWMutex
 )
 
+// DEKStatusSource reports the versions of the caller's data-encryption key
+// keyring, kept per tenant by go-qrdb. A go-qrdb transport.DEKClient is one.
+// It never returns key material.
+type DEKStatusSource interface {
+	TenantDEKStatus(ctx context.Context, req *qrdbtransport.TenantDEKRequest) (*qrdbtransport.TenantDEKStatusResponse, error)
+}
+
 // XKMSService provides a simplified API for xkms operations
 // across multiple backends. Applications and services use this instead of managing
 // Backend instances directly, preventing leaky abstractions.
@@ -107,16 +114,21 @@ type XKMSService struct {
 	// users and roles are the embedded qrdb node's identity clients. xkms
 	// presents its own user-management API on top of them, so callers only
 	// ever see xkms users; qrdb is an internal implementation detail.
-	users           qrdbtransport.UserClient
-	roles           qrdbtransport.RoleClient
-	platformStore   subsystem[seal.PlatformStore]
-	tpmPolicies     subsystem[*tpmpolicy.Service]
-	keyVersions     subsystem[*keyversion.Store]
-	keyPolicies     subsystem[*keypolicy.Store]
+	users         qrdbtransport.UserClient
+	roles         qrdbtransport.RoleClient
+	platformStore subsystem[seal.PlatformStore]
+	tpmPolicies   subsystem[*tpmpolicy.Service]
+	keyVersions   subsystem[*keyversion.Store]
+	keyPolicies   subsystem[*keypolicy.Store]
+	// purgeListedHook, when set by a test, runs after PurgeDueKeys lists a due record.
+	purgeListedHook func(keyID string)
+	// purgeDueHook, when set by a test, runs once the purge has found a record due.
+	purgeDueHook    func(keyID string)
 	oidcCredentials subsystem[*credential.Service]
 	trustRoots      subsystem[*truststore.DAOStore]
 	peerEvidence    subsystem[*peergate.Collector]
 	appraiser       subsystem[*appraisal.Appraiser]
+	dekStatus       subsystem[DEKStatusSource] // tenant DEK keyring status; nil reports no DEKs
 	webauthnService *webauthn.Service
 
 	// tokenIssuer mints and revokes the browser/desktop session token
@@ -255,6 +267,11 @@ type ServiceConfig struct {
 	// DefaultBackend is the name of the default backend to use
 	// when no backend is specified in the key ID
 	DefaultBackend string
+
+	// Authorizer is the qrdb-backed authorizer the service decides with,
+	// the same one the transports gate on. NewService wires it as
+	// SetAuthorizer does; nil leaves RBAC off, as SetAuthorizer(nil) does.
+	Authorizer *auth.Authorizer
 }
 
 // Get returns the initialized XKMSService singleton.
@@ -308,6 +325,10 @@ func (s *XKMSService) SetTokenIssuer(issuer *token.Issuer) { s.tokenIssuer = iss
 // SetPlatformStore sets the sealed platform credential store subsystem.
 func (s *XKMSService) SetPlatformStore(p seal.PlatformStore) { s.platformStore.store(p) }
 
+// SetDEKStatusSource wires the tenant DEK keyring status source SafetyReport
+// counts; nil wires none.
+func (s *XKMSService) SetDEKStatusSource(src DEKStatusSource) { s.dekStatus.store(src) }
+
 // SetEscrowRegistry wires the external key-escrow agent registry
 // (pkg/escrow) into the service.
 func (s *XKMSService) SetEscrowRegistry(r *escrow.Registry) { s.escrow = r }
@@ -331,6 +352,17 @@ func (s *XKMSService) SetInviteConfig(cfg InviteConfig) { s.inviteConfig = cfg }
 // Pass the same Authorizer the transports use; nil means RBAC is disabled.
 func (s *XKMSService) SetAuthorizer(a *auth.Authorizer) {
 	s.authorizer = a
+}
+
+// EnabledAuthorizer returns the service's qrdb-backed Authorizer for
+// embedders, or the nil interface when none is wired or RBAC is disabled. A
+// disabled *auth.Authorizer allows every request, so it is never returned: a
+// caller that refuses when the result is nil keeps refusing.
+func (s *XKMSService) EnabledAuthorizer() qrdbsdk.Authorizer {
+	if s == nil || !s.authorizer.Enabled() {
+		return nil
+	}
+	return s.authorizer
 }
 
 // Authorizer returns the authorizer SetAuthorizer set, nil when none was.
@@ -697,11 +729,13 @@ func NewService(config *ServiceConfig) (*XKMSService, error) {
 		}
 	}
 
-	return &XKMSService{
+	svc := &XKMSService{
 		backends:       config.Backends,
 		keyProviders:   config.KeyProviders,
 		defaultBackend: defaultBackend,
-	}, nil
+	}
+	svc.SetAuthorizer(config.Authorizer)
+	return svc, nil
 }
 
 // Release clears the process-wide service when it is svc, so the next

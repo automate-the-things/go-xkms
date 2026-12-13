@@ -58,6 +58,19 @@ func wrapInputCause(field string, cause error) error {
 	return caerrors.Wrap(caerrors.Malformed, cause, "admin: invalid input - %s: %s", field, cause.Error())
 }
 
+// refuseNonTrustDomainTenant refuses, as a malformed input named field, a
+// tenant ID that can never be its SVIDs' trust domain (pkg/spiffe BuildURI)
+// or that is the cluster trust domain.
+func (s *TenantAwareAdminService) refuseNonTrustDomainTenant(field, id string) error {
+	if err := spiffe.ValidateTrustDomain(id); err != nil {
+		return wrapInputCause(field, err)
+	}
+	if s.clusterTrustDomain != "" && id == s.clusterTrustDomain {
+		return wrapInputCause(field, spiffe.ErrTenantIsClusterTrustDomain)
+	}
+	return nil
+}
+
 // tenantCAEntry represents a cached tenant CA.
 type tenantCAEntry struct {
 	rootCA          *x509.Certificate
@@ -111,7 +124,7 @@ type TenantAwareAdminService struct {
 	tenantSvc qrdbsdk.ServiceTenantServicer
 
 	// clusterTrustDomain is the cluster's SPIFFE trust domain; CreateTenant
-	// refuses it as a tenant ID. Empty skips the check.
+	// and tenant CA creation refuse it as a tenant ID. Empty skips the check.
 	clusterTrustDomain string
 }
 
@@ -126,8 +139,9 @@ func (s *TenantAwareAdminService) SetTenantService(svc qrdbsdk.ServiceTenantServ
 }
 
 // SetClusterTrustDomain sets the cluster's SPIFFE trust domain, which
-// CreateTenant refuses as a tenant ID (pkg/spiffe BuildURI would refuse
-// every SVID of such a tenant). Empty skips the check.
+// CreateTenant, CreateTenantRootCA and CreateTenantIntermediateCA refuse as
+// a tenant ID (pkg/spiffe BuildURI would refuse every SVID of such a
+// tenant). Empty skips the check.
 func (s *TenantAwareAdminService) SetClusterTrustDomain(trustDomain string) {
 	s.clusterTrustDomain = trustDomain
 }
@@ -219,11 +233,8 @@ func (s *TenantAwareAdminService) CreateTenant(ctx context.Context, req CreateTe
 	}
 	// A tenant's ID is its SVIDs' trust domain (pkg/spiffe BuildURI); refuse
 	// one that can never be, before go-qrdb records the tenant.
-	if err := spiffe.ValidateTrustDomain(req.ID); err != nil {
-		return nil, wrapInputCause("id", err)
-	}
-	if s.clusterTrustDomain != "" && req.ID == s.clusterTrustDomain {
-		return nil, wrapInputCause("id", spiffe.ErrTenantIsClusterTrustDomain)
+	if err := s.refuseNonTrustDomainTenant("id", req.ID); err != nil {
+		return nil, err
 	}
 	if req.Name == "" {
 		return nil, wrapInputError("name", "tenant name is required")
@@ -719,6 +730,9 @@ func (s *TenantAwareAdminService) CreateTenantRootCA(ctx context.Context, tenant
 	if err := admitTenant(ctx, "create tenant root CA", tenantID); err != nil {
 		return nil, err
 	}
+	if err := s.refuseNonTrustDomainTenant("tenant_id", tenantID); err != nil {
+		return nil, err
+	}
 	if req.CommonName == "" {
 		return nil, wrapInputError("common_name", "common name is required")
 	}
@@ -768,18 +782,28 @@ func (s *TenantAwareAdminService) CreateTenantRootCA(ctx context.Context, tenant
 	cert, err := (&ca.Issuer{Signer: signer}).Issue(rand.Reader, &ca.CertificateSpec{
 		Serial: serialNumber,
 		Subject: pkix.Name{
-			CommonName:   req.CommonName,
-			Organization: []string{tenantID},
+			CommonName:         req.CommonName,
+			Organization:       []string{tenantID},
+			OrganizationalUnit: []string{tenantID},
 		},
 		NotBefore: now,
 		NotAfter:  now.AddDate(req.ValidityYears, 0, 0),
 		PublicKey: publicKey,
 		Profile:   s.caProfile(),
 		Request: &ca.CertificateRequest{
-			Subject:    ca.Subject{CommonName: req.CommonName, Organization: tenantID},
+			Subject:    ca.Subject{CommonName: req.CommonName, Organization: tenantID, OrganizationalUnit: tenantID},
 			TenantID:   tenantID,
 			IsCA:       true,
 			MaxPathLen: 1, // Allow one level of intermediate CAs
+		},
+		// A tenant is its SVIDs' trust domain, so the tenant's CA may name a
+		// URI only in that trust domain; DNS, IP and email names stay
+		// unconstrained. A permitted domain also admits its subdomains, so
+		// they are excluded: the URI host must be exactly the tenant ID.
+		NameConstraints: &ca.NameConstraints{
+			Critical:            true,
+			PermittedURIDomains: []string{tenantID},
+			ExcludedURIDomains:  []string{"." + tenantID},
 		},
 	})
 	if err != nil {
@@ -847,6 +871,9 @@ func (s *TenantAwareAdminService) CreateTenantIntermediateCA(ctx context.Context
 		return nil, wrapInputError("tenant_id", "tenant ID is required")
 	}
 	if err := admitTenant(ctx, "create tenant intermediate CA", tenantID); err != nil {
+		return nil, err
+	}
+	if err := s.refuseNonTrustDomainTenant("tenant_id", tenantID); err != nil {
 		return nil, err
 	}
 	if req.CommonName == "" {
@@ -927,19 +954,30 @@ func (s *TenantAwareAdminService) CreateTenantIntermediateCA(ctx context.Context
 	}).Issue(rand.Reader, &ca.CertificateSpec{
 		Serial: serialNumber,
 		Subject: pkix.Name{
-			CommonName:   req.CommonName,
-			Organization: []string{tenantID},
+			CommonName:         req.CommonName,
+			Organization:       []string{tenantID},
+			OrganizationalUnit: []string{tenantID},
 		},
 		NotBefore: now,
 		NotAfter:  now.AddDate(req.ValidityYears, 0, 0),
 		PublicKey: publicKey,
 		Profile:   s.caProfile(),
 		Request: &ca.CertificateRequest{
-			Subject:        ca.Subject{CommonName: req.CommonName, Organization: tenantID},
+			Subject:        ca.Subject{CommonName: req.CommonName, Organization: tenantID, OrganizationalUnit: tenantID},
 			TenantID:       tenantID,
 			IsCA:           true,
 			MaxPathLen:     0, // Cannot issue CA certificates
 			MaxPathLenZero: true,
+		},
+		// A tenant is its SVIDs' trust domain, so the tenant's CA may name a
+		// URI only in that trust domain, whichever root it chains to; DNS,
+		// IP and email names stay unconstrained. A permitted domain also
+		// admits its subdomains, so they are excluded: the URI host must be
+		// exactly the tenant ID.
+		NameConstraints: &ca.NameConstraints{
+			Critical:            true,
+			PermittedURIDomains: []string{tenantID},
+			ExcludedURIDomains:  []string{"." + tenantID},
 		},
 	})
 	if err != nil {
@@ -1583,10 +1621,7 @@ func (s *TenantAwareAdminService) CreateTenantRole(ctx context.Context, tenantID
 	if tenantID == "" {
 		return nil, ErrInvalidTenantID
 	}
-	ctx, err := bindTenantIAM(ctx, "create tenant role", tenantID)
-	if err != nil {
-		return nil, err
-	}
+	ctx = bindTenantIAM(ctx, tenantID)
 	if s.qrdbService == nil || s.qrdbService.Roles() == nil {
 		return nil, ErrRBACNotAvailable
 	}
@@ -1600,10 +1635,7 @@ func (s *TenantAwareAdminService) GetTenantRole(ctx context.Context, tenantID st
 	if tenantID == "" {
 		return nil, ErrInvalidTenantID
 	}
-	ctx, err := bindTenantIAM(ctx, "get tenant role", tenantID)
-	if err != nil {
-		return nil, err
-	}
+	ctx = bindTenantIAM(ctx, tenantID)
 	if s.qrdbService == nil || s.qrdbService.Roles() == nil {
 		return nil, ErrRBACNotAvailable
 	}
@@ -1616,10 +1648,7 @@ func (s *TenantAwareAdminService) UpdateTenantRole(ctx context.Context, tenantID
 	if tenantID == "" {
 		return nil, ErrInvalidTenantID
 	}
-	ctx, err := bindTenantIAM(ctx, "update tenant role", tenantID)
-	if err != nil {
-		return nil, err
-	}
+	ctx = bindTenantIAM(ctx, tenantID)
 	if s.qrdbService == nil || s.qrdbService.Roles() == nil {
 		return nil, ErrRBACNotAvailable
 	}
@@ -1635,10 +1664,7 @@ func (s *TenantAwareAdminService) DeleteTenantRole(ctx context.Context, tenantID
 	if tenantID == "" {
 		return ErrInvalidTenantID
 	}
-	ctx, err := bindTenantIAM(ctx, "delete tenant role", tenantID)
-	if err != nil {
-		return err
-	}
+	ctx = bindTenantIAM(ctx, tenantID)
 	if s.qrdbService == nil || s.qrdbService.Roles() == nil {
 		return ErrRBACNotAvailable
 	}
@@ -1653,10 +1679,7 @@ func (s *TenantAwareAdminService) ListTenantRoles(ctx context.Context, tenantID 
 	if tenantID == "" {
 		return nil, ErrInvalidTenantID
 	}
-	ctx, err := bindTenantIAM(ctx, "list tenant roles", tenantID)
-	if err != nil {
-		return nil, err
-	}
+	ctx = bindTenantIAM(ctx, tenantID)
 	if s.qrdbService == nil || s.qrdbService.Roles() == nil {
 		return nil, ErrRBACNotAvailable
 	}
@@ -1689,10 +1712,7 @@ func (s *TenantAwareAdminService) CreateTenantUser(ctx context.Context, tenantID
 	if tenantID == "" {
 		return nil, ErrInvalidTenantID
 	}
-	ctx, err := bindTenantIAM(ctx, "create tenant user", tenantID)
-	if err != nil {
-		return nil, err
-	}
+	ctx = bindTenantIAM(ctx, tenantID)
 	if s.qrdbService == nil || s.qrdbService.Users() == nil {
 		return nil, ErrRBACNotAvailable
 	}
@@ -1706,10 +1726,7 @@ func (s *TenantAwareAdminService) GetTenantUser(ctx context.Context, tenantID st
 	if tenantID == "" {
 		return nil, ErrInvalidTenantID
 	}
-	ctx, err := bindTenantIAM(ctx, "get tenant user", tenantID)
-	if err != nil {
-		return nil, err
-	}
+	ctx = bindTenantIAM(ctx, tenantID)
 	if s.qrdbService == nil || s.qrdbService.Users() == nil {
 		return nil, ErrRBACNotAvailable
 	}
@@ -1726,10 +1743,7 @@ func (s *TenantAwareAdminService) UpdateTenantUser(ctx context.Context, tenantID
 	if tenantID == "" {
 		return nil, ErrInvalidTenantID
 	}
-	ctx, err := bindTenantIAM(ctx, "update tenant user", tenantID)
-	if err != nil {
-		return nil, err
-	}
+	ctx = bindTenantIAM(ctx, tenantID)
 	if s.qrdbService == nil || s.qrdbService.Users() == nil {
 		return nil, ErrRBACNotAvailable
 	}
@@ -1745,10 +1759,7 @@ func (s *TenantAwareAdminService) DeleteTenantUser(ctx context.Context, tenantID
 	if tenantID == "" {
 		return ErrInvalidTenantID
 	}
-	ctx, err := bindTenantIAM(ctx, "delete tenant user", tenantID)
-	if err != nil {
-		return err
-	}
+	ctx = bindTenantIAM(ctx, tenantID)
 	if s.qrdbService == nil || s.qrdbService.Users() == nil {
 		return ErrRBACNotAvailable
 	}
@@ -1767,10 +1778,7 @@ func (s *TenantAwareAdminService) ListTenantUsers(ctx context.Context, tenantID 
 	if tenantID == "" {
 		return nil, ErrInvalidTenantID
 	}
-	ctx, err := bindTenantIAM(ctx, "list tenant users", tenantID)
-	if err != nil {
-		return nil, err
-	}
+	ctx = bindTenantIAM(ctx, tenantID)
 	if s.qrdbService == nil || s.qrdbService.Users() == nil {
 		return nil, ErrRBACNotAvailable
 	}
