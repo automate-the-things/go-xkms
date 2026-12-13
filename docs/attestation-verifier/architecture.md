@@ -332,9 +332,14 @@ manifest that verification returned.
 
 `pkg/attestation/appraisal` is the Verifier role of RFC 9334 §3. It appraises
 TPM evidence against a tenant's endorsements and signed reference values, and
-returns an attestation result. It moved here from go-quicbaas (#1608), and
-go-quicbaas is to re-export it; no tagged go-quicbaas does yet (v0.16.1-alpha
-requires go-xkms v0.49.0-alpha, which predates the move).
+returns an attestation result. It moved here from go-quicbaas (#1608) with
+its history: the go-quicbaas lineage enters at merge `9a146f6d7`. The
+Appraiser (`verifier.go`) is carried over from `3a7666548`, the container
+appraisal (`container.go`) from `ff9f87846` and the host appraisal
+(`host.go`) from `39847dfeb`; the tenant-scoped store (`store.go`) was
+written here for the move (`e0953c105`). go-quicbaas is to re-export the
+package; no tagged go-quicbaas does yet (v0.16.1-alpha requires go-xkms
+v0.49.0-alpha, which predates the move).
 
 - **Store.** `NewStore` (`pkg/attestation/appraisal/store.go:87`) keeps
   endorsements and reference values in the qrdb DAO database `attestation`,
@@ -368,16 +373,17 @@ requires go-xkms v0.49.0-alpha, which predates the move).
   records. Each verb names its permission: `attestation_endorsements`,
   `attestation_reference_values` and `attestation_verifier`
   (`pkg/auth/permissions.go:144`, `:149`, `:154`). The SDK re-exports the
-  package as `sdk/go/attestation_appraisal.go`.
+  package in `sdk/go/attestation_appraisal.go` (`NewAttestationAppraiser`,
+  `NewAttestationAppraisalStore`, `:48`, `:80`).
 - **Transports.** The eight endorsement, reference-value and quote verbs are
   `transport.AttestationAppraisalService`
   (`pkg/api/transport/types_attestation_appraisal.go:27`), part of the
-  transport `Client` (`pkg/api/transport/client.go:726`). The server routes
-  are REST (`pkg/api/rest/routes.go:493`), gRPC
+  transport `Client` (`pkg/api/transport/client.go:727`). The server routes
+  are REST (`pkg/api/rest/routes.go:496`), gRPC
   (`pkg/api/grpc/service_attestation_appraisal.go:84`) and MCP
-  (`pkg/api/mcp/server.go:550`). Each gates on the verb's permission and maps
+  (`pkg/api/mcp/server.go:551`). Each gates on the verb's permission and maps
   the Verifier's errors through `apierrors.AttestationAppraisalClassOf`
-  (`pkg/api/apierrors/tables.go:384`). A server with no
+  (`pkg/api/apierrors/tables.go:408`). A server with no
   Appraiser answers unavailable. The client transports carry the verbs over
   unix, REST, QUIC, gRPC, MCP and embedded; USB answers `ErrNotSupported`. The
   eight permissions are self-scoped (`pkg/apimodule/module_scopes.go`), like
