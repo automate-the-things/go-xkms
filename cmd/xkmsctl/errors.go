@@ -626,6 +626,9 @@ var (
 	// ErrWriteAKChallengeFailed is the sentinel error "failed to write AK challenge".
 	ErrWriteAKChallengeFailed = errors.New("failed to write AK challenge")
 
+	// ErrAKChallengeOutputsCollide is the sentinel error "credential blob and encrypted secret outputs name the same file".
+	ErrAKChallengeOutputsCollide = errors.New("credential blob and encrypted secret outputs name the same file")
+
 	// ErrIssueLAKCertificateFailed is the sentinel error "failed to issue LAK certificate".
 	ErrIssueLAKCertificateFailed = errors.New("failed to issue LAK certificate")
 
