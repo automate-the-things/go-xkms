@@ -845,6 +845,8 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 			launchCheck.Outcome = AppraisalForged
 			launchCheck.Reason = failure.Reason
 			launchDivergences = failure.PCRs
+		} else if launchCheck.Outcome, launchCheck.Reason = launchLogUnproven(quote, launchPCRs); launchCheck.Outcome == "" {
+			launchCheck.Outcome = AppraisalPass
 		}
 		result.Checks = append(result.Checks, launchCheck)
 	}
@@ -1247,6 +1249,21 @@ func appraiseLaunchLog(ev *HostEvidence) *HostAppraisalFailure {
 		return failure
 	}
 	return nil
+}
+
+// launchLogUnproven returns AppraisalAbsent and why when a launch log that
+// replayed without a mismatch still proves nothing: the quote did not
+// verify, or it covers no register the log records, so no replay ran.
+// It returns an empty outcome when the replay is proof.
+func launchLogUnproven(quote *evidence.Quote, launchPCRs []uint32) (AppraisalOutcome, string) {
+	switch {
+	case quote == nil:
+		return AppraisalAbsent, "not evaluated: no verified quote"
+	case len(launchPCRs) == 0:
+		return AppraisalAbsent, "the quote covers no register the launch log records"
+	default:
+		return "", ""
+	}
 }
 
 // comparePCRBaseline compares proven PCR values with reference values that
