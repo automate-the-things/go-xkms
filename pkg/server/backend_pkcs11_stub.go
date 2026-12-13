@@ -16,18 +16,11 @@
 package server
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
-
-// ErrPKCS11NotCompiledIn is the one refusal of a configuration that enables
-// a PKCS#11 backend (backends.pkcs11, or rng.mode pkcs11) in a binary built
-// without it, naming the tag that compiles it in. Every refusal site wraps it
-// with %w, so callers match it with errors.Is.
-var ErrPKCS11NotCompiledIn = errors.New("PKCS#11 backend enabled in config but not compiled in (use -tags pkcs11)")
 
 // refusePKCS11NotCompiledIn refuses, during start-up validation and before
 // the backend-PIN step, a configuration that enables a PKCS#11 backend this
