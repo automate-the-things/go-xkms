@@ -72,7 +72,6 @@ func TestStore_PutGetDelete(t *testing.T) {
 	assert.ErrorIs(t, s.Delete(ctx, "tenant-a", id), ErrNoConfiguration)
 }
 
-
 func TestStore_EntityIDReadBeforePutGetsTheRecord(t *testing.T) {
 	ctx := context.Background()
 	for _, mac := range []string{"AA:BB:CC:DD:EE:FF", "aa-bb-cc-dd-ee-ff", "AABBCCDDEEFF", "aabb.ccdd.eeff"} {

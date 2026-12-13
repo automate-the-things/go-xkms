@@ -166,7 +166,6 @@ func TestDeviceConfiguration_EntityID(t *testing.T) {
 	assert.Equal(t, uint64(42), cfg.EntityID())
 }
 
-
 func TestParseMAC(t *testing.T) {
 	for _, in := range []string{"aa:bb:cc:dd:ee:ff", "AA-BB-CC-DD-EE-FF", "AABBCCDDEEFF", "aabb.ccdd.eeff"} {
 		mac, err := ParseMAC(in)

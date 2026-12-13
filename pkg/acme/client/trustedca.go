@@ -621,7 +621,6 @@ func (tca *TrustedCA) Serve(ctx context.Context) error {
 	return nil
 }
 
-
 // mountTrustedCAACMERoutes registers the standalone TrustedCA's ACME
 // endpoints on acmeRouter. The order's device-configuration resource is not
 // among them: the TrustedCA composition holds no device configuration store
