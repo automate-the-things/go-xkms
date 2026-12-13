@@ -3682,7 +3682,7 @@ integration-test-xkey-ssh:
 		echo "$(CYAN)$(BOLD)→ Waiting for xkms-server...$(RESET)"; \
 		sleep 5; \
 		echo "$(CYAN)$(BOLD)→ Running in devcontainer: integration-test-xkey-ssh$(RESET)"; \
-		$(DOCKER_COMPOSE) exec -T devcontainer bash -c "cd $(DEVCONTAINER_REPO) && for i in 1 2 3 4 5 6 7 8 9 10; do [ -S $(XKMS_UNIX_SOCKET) ] && break; echo 'Waiting for socket... ('$$i'/10)'; sleep 2; done && cd xkey && $(GO) test -v -tags='$(call go_tags,integration)' ./test/integration/ssh/... -timeout 5m"; \
+		$(DOCKER_COMPOSE) exec -T -e XKMS_CALLER_GOFLAGS="$$GOFLAGS" devcontainer bash -c "cd $(DEVCONTAINER_REPO) && $(devcontainer_goflags) for i in 1 2 3 4 5 6 7 8 9 10; do [ -S $(XKMS_UNIX_SOCKET) ] && break; echo 'Waiting for socket... ('$$i'/10)'; sleep 2; done && cd xkey && $(GO) test -v -tags='$(call go_tags,integration)' ./test/integration/ssh/... -timeout 5m"; \
 	fi
 
 .PHONY: integration-test-oidc-credentials
