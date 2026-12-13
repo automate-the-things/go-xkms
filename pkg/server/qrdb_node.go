@@ -171,6 +171,9 @@ func (s *Server) initEmbeddedQRDBNode() error {
 		// qrdb serves GET /v1/ca/bootstrap, first-contact trust, from xkmsd's
 		// CA bundle; the xkms module leaves the route to it.
 		qrdbserver.WithBootstrapCABundle(s.bootstrapCABundle),
+		// go-xkms supplies a KEK to the node's backup and tenant DEK
+		// keyring; see keyWrapServerOption.
+		s.keyWrapServerOption(),
 	}
 
 	// Unified API server: qrdb's transports are TLS-only and take their
@@ -267,6 +270,9 @@ func (s *Server) initEmbeddedQRDBNode() error {
 
 	// The TrustedCA as the cluster CA (Key A), bound once initializeCA runs.
 	nodeOpts = append(nodeOpts, s.clusterCAKeyProviderOptions()...)
+	// Each tenant's login CA (Key B) from its tenant-scoped xkms key, under
+	// the same condition as the cluster CA.
+	nodeOpts = append(nodeOpts, s.tenantCAKeyProviderOptions()...)
 
 	// newQRDBNode is build-tag specific: the default (!raft) build hosts a
 	// standalone node; the -tags raft build hosts a clustered node when
@@ -308,7 +314,7 @@ func (s *Server) initEmbeddedQRDBNode() error {
 			s.barrier = registry.SystemBarrier()
 		}
 		if svcNode := node.Services(); svcNode != nil {
-			s.tenantService = svcNode.Tenant
+			s.adoptTenantService(svcNode.Tenant)
 			s.tenantStores = svcNode.StoreResolver
 		}
 		s.logger.Info("adopted the qrdb node barrier (single barrier; data plane encrypted at rest)")

@@ -723,13 +723,14 @@ func TestCIImageDigest_RegistryScriptCanFail(t *testing.T) {
 }
 
 // handoffUse runs `ci-registry.sh handoff use <image>=<ref>` against a stub
-// docker that logs each call to calls.log and fails `docker rmi` when rmiRC
-// is not 0. It returns the logged calls, the script's output and its error.
-func handoffUse(t *testing.T, image, ref string, rmiRC int) ([]string, string, error) {
+// docker that logs each call to calls.log and answers `docker image inspect`
+// (the look-up by digest) with inspectRC: 0 when the host holds the digest.
+// It returns the logged calls, the script's output and its error.
+func handoffUse(t *testing.T, image, ref string, inspectRC int) ([]string, string, error) {
 	t.Helper()
 	dir := t.TempDir()
 	calls := filepath.Join(dir, "calls.log")
-	stub := fmt.Sprintf("#!/bin/sh\necho \"$*\" >>%q\n[ \"$1\" = rmi ] && exit %d\nexit 0\n", calls, rmiRC)
+	stub := fmt.Sprintf("#!/bin/sh\necho \"$*\" >>%q\n[ \"$1\" = image ] && exit %d\nexit 0\n", calls, inspectRC)
 	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(stub), 0o755); err != nil { // #nosec G306 -- the test's own stub must run
 		t.Fatal(err)
 	}
@@ -748,30 +749,46 @@ func handoffUse(t *testing.T, image, ref string, rmiRC int) ([]string, string, e
 	return strings.Split(strings.TrimSpace(string(data)), "\n"), string(out), err
 }
 
-// TestCIImageDigest_HandoffUseUntagsTheDigestRef: `handoff use` pulls each
-// image by its digest reference and tags it for the job's suites; the pulled
-// reference must then be untagged (no -f), or a persistent runner keeps every
-// handoff image, since pruning cannot reclaim a referenced image. A refused
-// untag is a warning, never a failed job.
-func TestCIImageDigest_HandoffUseUntagsTheDigestRef(t *testing.T) {
-	ref := "ghcr.io/owner/go-xkms-ci-handoff@sha256:" + strings.Repeat("ab", 32)
-	calls, out, err := handoffUse(t, "go-xkms-it", ref, 0)
-	if err != nil {
-		t.Fatalf("handoff use: %v\n%s", err, out)
-	}
+// TestCIImageDigest_HandoffUseKeepsTheImageOnTheHost: `handoff use` looks
+// each image up by its digest reference, pulls it only when the host does not
+// hold that digest, tags it for the job's suites and with the host tag
+// go-xkms-ci-handoff:<digest hex>, and never untags the digest reference: the
+// next shard on the host that is handed the same digest pulls nothing, and
+// scripts/reap-stale-ci-stacks.sh reclaims the image by age.
+func TestCIImageDigest_HandoffUseKeepsTheImageOnTheHost(t *testing.T) {
+	hex := strings.Repeat("ab", 32)
+	ref := "ghcr.io/owner/go-xkms-ci-handoff@sha256:" + hex
+	lookup := "image inspect --format {{.Id}} " + ref
+	pull := "pull --quiet " + ref
 	tag := "tag " + ref + " go-xkms-it:go-xkms-77"
-	rmi := "rmi " + ref
-	ti, ri := slices.Index(calls, tag), slices.Index(calls, rmi)
-	if ti < 0 || ri < 0 || ri < ti {
-		t.Fatalf("want %q then %q among the docker calls, got %q", tag, rmi, calls)
-	}
-	for _, c := range calls {
-		if strings.HasPrefix(c, "rmi ") && strings.Contains(c, " -f") {
-			t.Errorf("the untag forces removal: %q", c)
-		}
-	}
-
-	if _, out, err := handoffUse(t, "go-xkms-it", ref, 1); err != nil {
-		t.Fatalf("a refused untag must not fail handoff use: %v\n%s", err, out)
+	keep := "tag " + ref + " go-xkms-ci-handoff:" + hex
+	for _, tc := range []struct {
+		name      string
+		inspectRC int
+		wantPull  bool
+	}{
+		{"missing digest", 1, true},
+		{"present digest", 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls, out, err := handoffUse(t, "go-xkms-it", ref, tc.inspectRC)
+			if err != nil {
+				t.Fatalf("handoff use: %v\n%s", err, out)
+			}
+			if !slices.Contains(calls, lookup) {
+				t.Errorf("no look-up by digest %q among %q", lookup, calls)
+			}
+			if got := slices.Contains(calls, pull); got != tc.wantPull {
+				t.Errorf("pulled = %v, want %v: %q", got, tc.wantPull, calls)
+			}
+			if !slices.Contains(calls, tag) || !slices.Contains(calls, keep) {
+				t.Errorf("want %q and %q among %q", tag, keep, calls)
+			}
+			for _, c := range calls {
+				if strings.HasPrefix(c, "rmi ") {
+					t.Errorf("handoff use removes a reference: %q", c)
+				}
+			}
+		})
 	}
 }
