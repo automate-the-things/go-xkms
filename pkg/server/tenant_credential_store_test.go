@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/webauthn"
 )
 
@@ -39,6 +40,24 @@ func credentialsIn(t *testing.T, server *Server, factory *qrdbsdk.DAOFactory, ha
 	got, err := creds.GetByUserID(context.Background(), handle)
 	require.NoError(t, err)
 	return got
+}
+
+// TestTenantLogin_TenantAdminRevocationEndsTheSessions proves a lifecycle
+// revocation run from a tenant administrator's request context, which
+// targets that tenant, reaches the refresh records the system storage
+// holds, so the revoked family cannot refresh again.
+func TestTenantLogin_TenantAdminRevocationEndsTheSessions(t *testing.T) {
+	node := newTenantLoginNode(t)
+	issuer := node.server.tokenIssuer
+	require.NotNil(t, issuer)
+	ctx := context.Background()
+	pair, err := issuer.Mint(ctx, &auth.Identity{Subject: "bea", TenantID: "tenant-b"})
+	require.NoError(t, err)
+
+	adminCtx := qrdbsdk.ContextWithTenant(ctx, "tenant-b")
+	require.NoError(t, issuer.RevokeBySubject(adminCtx, "tenant-b", "bea"))
+	_, err = issuer.Refresh(ctx, pair.RefreshToken)
+	require.Error(t, err, "a revoked family must not refresh")
 }
 
 // TestTenantLogin_CredentialsLiveInTheTenantStore proves a tenant account's
