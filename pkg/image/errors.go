@@ -37,6 +37,13 @@ var (
 	// ErrSoftwareKey indicates an in-memory software private key, which is
 	// what a parsed key file is, where a KMS crypto.Signer is required.
 	ErrSoftwareKey = errors.New("image: software private key refused, sign with a KMS crypto.Signer")
+	// ErrRepositoryRequired indicates a repository signer asked for no
+	// repository.
+	ErrRepositoryRequired = errors.New("image: repository is required")
+
+	// ErrRepositoryMismatch indicates a repository signer asked to sign an
+	// image of another repository.
+	ErrRepositoryMismatch = errors.New("image: image is not in the signer's repository")
 
 	// ErrCertificateRequired indicates a missing code-signing certificate.
 	ErrCertificateRequired = errors.New("image: code-signing certificate is required")
