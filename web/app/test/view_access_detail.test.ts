@@ -48,8 +48,10 @@ vi.mock("../src/stores/sdkClient.ts", () => ({
   resetSDKClient: () => {},
 }));
 
+const toast = vi.fn();
+
 vi.mock("../src/stores/toast.svelte.ts", () => ({
-  showToast: () => {},
+  showToast: (...args: unknown[]) => toast(...args),
 }));
 
 import { clearSession, loadSession } from "../src/stores/session.svelte.ts";
@@ -104,6 +106,34 @@ beforeEach(() => {
   tenantsGet.mockResolvedValue({ tenant: { id: "t-1", name: "Acme", sealed: false, isolation_type: "shared" } });
   tenantsGetTPMMode.mockResolvedValue({ tenant_id: "t-1", mode: "shared" });
 });
+
+const bob: UserInfo = {
+  id: "2",
+  username: "bob",
+  display_name: "Bob",
+  roles: ["auditor"],
+  enabled: true,
+  created_at: "2026-01-02T00:00:00Z",
+};
+
+// deferred returns a promise the test settles by hand, so a response can
+// land after the view has moved on to another record.
+function deferred<T>(): { promise: Promise<T>; resolve: (v: T) => void; reject: (e: Error) => void } {
+  let resolve!: (v: T) => void;
+  let reject!: (e: Error) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function settle(): Promise<void> {
+  for (let i = 0; i < 5; i++) {
+    await Promise.resolve();
+  }
+  await new Promise((r) => setTimeout(r, 0));
+}
 
 function tab(name: string): HTMLButtonElement {
   return screen.getByRole("tab", { name }) as HTMLButtonElement;
@@ -179,6 +209,97 @@ describe("UserDetailView", () => {
     await waitFor(() =>
       expect(usersBindCert).toHaveBeenCalledWith("alice", { thumbprint: "ab12", not_after_unix: 1798761600 }),
     );
+  });
+
+  it("drops a disable reply for the previous user after navigating to another", async () => {
+    await withSession({ "users:read": true, "users:disable": true });
+    usersGet.mockImplementation(async (u: string) => (u === "bob" ? bob : alice));
+    const pending = deferred<UserInfo>();
+    usersDisable.mockReturnValue(pending.promise);
+    const view = render(UserDetailView, { props: { id: "alice", tab: "profile" } });
+    await fireEvent.click(await screen.findByRole("button", { name: "Disable" }));
+    expect(usersDisable).toHaveBeenCalledWith("alice");
+    await view.rerender({ id: "bob", tab: "profile" });
+    expect((await screen.findAllByText("Bob")).length).toBeGreaterThan(0);
+    pending.resolve({ ...alice, enabled: false });
+    await settle();
+    expect(screen.getAllByText("Bob").length).toBeGreaterThan(0);
+    expect(screen.queryAllByText("Alice")).toHaveLength(0);
+    expect(screen.queryByText("alice")).toBeNull();
+    expect(toast).not.toHaveBeenCalled();
+    expect(screen.getByText("Enabled")).toBeInTheDocument();
+    expect((screen.getByRole("button", { name: "Disable" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("drops an enable error for the previous user after navigating to another", async () => {
+    await withSession({ "users:read": true, "users:enable": true });
+    usersGet.mockImplementation(async (u: string) => (u === "bob" ? bob : { ...alice, enabled: false }));
+    const pending = deferred<UserInfo>();
+    usersEnable.mockReturnValue(pending.promise);
+    const view = render(UserDetailView, { props: { id: "alice", tab: "profile" } });
+    await fireEvent.click(await screen.findByRole("button", { name: "Enable" }));
+    await view.rerender({ id: "bob", tab: "profile" });
+    expect((await screen.findAllByText("Bob")).length).toBeGreaterThan(0);
+    pending.reject(new Error("alice enable failed"));
+    await settle();
+    expect(screen.getAllByText("Bob").length).toBeGreaterThan(0);
+    expect(toast).not.toHaveBeenCalled();
+  });
+
+  it("drops the previous user's passkeys and passkey error after navigating to another", async () => {
+    await withSession({ "users:read": true });
+    usersGet.mockImplementation(async (u: string) => (u === "bob" ? bob : alice));
+    const aliceKeys = deferred<{ credentials: { id: string; name: string }[] }>();
+    usersCredentials.mockImplementation((u: string) =>
+      u === "bob" ? Promise.resolve({ credentials: [{ id: "b1", name: "BobKey" }] }) : aliceKeys.promise,
+    );
+    const view = render(UserDetailView, { props: { id: "alice", tab: "passkeys" } });
+    await waitFor(() => expect(usersCredentials).toHaveBeenCalledWith("alice"));
+    await view.rerender({ id: "bob", tab: "passkeys" });
+    await waitFor(() => expect(screen.getByText("BobKey")).toBeInTheDocument());
+    aliceKeys.resolve({ credentials: [{ id: "a1", name: "AliceKey" }] });
+    await settle();
+    expect(screen.getByText("BobKey")).toBeInTheDocument();
+    expect(screen.queryByText("AliceKey")).toBeNull();
+
+    const aliceErr = deferred<{ credentials: { id: string; name: string }[] }>();
+    usersCredentials.mockImplementation((u: string) =>
+      u === "bob" ? Promise.resolve({ credentials: [{ id: "b1", name: "BobKey" }] }) : aliceErr.promise,
+    );
+    await view.rerender({ id: "alice", tab: "passkeys" });
+    await waitFor(() => expect(usersCredentials.mock.calls.at(-1)?.[0]).toBe("alice"));
+    await view.rerender({ id: "bob", tab: "passkeys" });
+    await waitFor(() => expect(screen.getByText("BobKey")).toBeInTheDocument());
+    aliceErr.reject(new Error("alice passkeys failed"));
+    await settle();
+    expect(screen.queryByText("alice passkeys failed")).toBeNull();
+    expect(screen.getByText("BobKey")).toBeInTheDocument();
+  });
+
+  it("clears the certificate-binding draft when the user changes", async () => {
+    await withSession({ "users:read": true, "users:update": true });
+    usersGet.mockImplementation(async (u: string) => (u === "bob" ? bob : alice));
+    const view = render(UserDetailView, { props: { id: "alice", tab: "bindings" } });
+    await fireEvent.input(await screen.findByLabelText("Thumbprint"), { target: { value: "alice-spki" } });
+    await fireEvent.input(screen.getByLabelText("Not after"), { target: { value: "2027-01-01" } });
+    await view.rerender({ id: "bob", tab: "bindings" });
+    await waitFor(() => expect(usersGet).toHaveBeenCalledWith("bob"));
+    const thumb = (await screen.findByLabelText("Thumbprint")) as HTMLInputElement;
+    expect(thumb.value).toBe("");
+    expect((screen.getByLabelText("Not after") as HTMLInputElement).value).toBe("");
+    await fireEvent.click(screen.getByRole("button", { name: "Bind" }));
+    await settle();
+    expect(usersBindCert).not.toHaveBeenCalled();
+  });
+
+  it("asks for the unpadded base64url SHA-256 of the SubjectPublicKeyInfo, with a command", async () => {
+    await withSession({ "users:read": true, "users:update": true });
+    render(UserDetailView, { props: { id: "alice", tab: "bindings" } });
+    const help = await screen.findByTestId("bind-thumb-help");
+    expect(help.textContent).toContain("SubjectPublicKeyInfo");
+    expect(help.textContent).toContain("unpadded base64url");
+    expect(help.textContent).toContain("not the certificate fingerprint");
+    expect(screen.getByText(/openssl pkey -pubin -outform DER/)).toBeInTheDocument();
   });
 });
 
@@ -372,6 +493,41 @@ describe("TenantDetailView", () => {
     await fireEvent.click(screen.getByRole("button", { name: "Change mode" }));
     await waitFor(() => expect(tenantsSetTPMMode).toHaveBeenCalledWith("t-1", { tenant_id: "t-1", mode: "vtpm" }));
     await waitFor(() => expect(screen.getByTestId("tpm-mode").textContent).toBe("vtpm"));
+  });
+
+  it("drops a TPM mode reply for the previous tenant after navigating to another", async () => {
+    await withSession({ "tenants:read": true, "tenants:set_tpm_mode": true }, { tenants: true, tpm_policies: true });
+    const pending = deferred<{ tenant_id: string; mode: string }>();
+    tenantsSetTPMMode.mockReturnValue(pending.promise);
+    const view = render(TenantDetailView, { props: { id: "t-1", tab: "tpm" } });
+    await waitFor(() => expect(screen.getByTestId("tpm-mode").textContent).toBe("shared"));
+    await fireEvent.change(screen.getByLabelText("New mode"), { target: { value: "vtpm" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Change mode" }));
+    expect(tenantsSetTPMMode).toHaveBeenCalledWith("t-1", { tenant_id: "t-1", mode: "vtpm" });
+    await view.rerender({ id: "t-2", tab: "tpm" });
+    await waitFor(() => expect(tenantsGetTPMMode).toHaveBeenCalledWith("t-2"));
+    await waitFor(() => expect(screen.getByTestId("tpm-mode").textContent).toBe("shared"));
+    pending.resolve({ tenant_id: "t-1", mode: "vtpm" });
+    await settle();
+    expect(toast).not.toHaveBeenCalled();
+    expect(screen.getByTestId("tpm-mode").textContent).toBe("shared");
+    expect((screen.getByLabelText("New mode") as HTMLSelectElement).value).toBe("shared");
+  });
+
+  it("drops a TPM mode error for the previous tenant after navigating to another", async () => {
+    await withSession({ "tenants:read": true, "tenants:set_tpm_mode": true }, { tenants: true, tpm_policies: true });
+    const pending = deferred<{ tenant_id: string; mode: string }>();
+    tenantsSetTPMMode.mockReturnValue(pending.promise);
+    const view = render(TenantDetailView, { props: { id: "t-1", tab: "tpm" } });
+    await waitFor(() => expect(screen.getByTestId("tpm-mode").textContent).toBe("shared"));
+    await fireEvent.change(screen.getByLabelText("New mode"), { target: { value: "vtpm" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Change mode" }));
+    await view.rerender({ id: "t-2", tab: "tpm" });
+    await waitFor(() => expect(tenantsGetTPMMode).toHaveBeenCalledWith("t-2"));
+    pending.reject(new Error("t-1 mode failed"));
+    await settle();
+    expect(toast).not.toHaveBeenCalled();
+    expect(screen.getByTestId("tpm-mode").textContent).toBe("shared");
   });
 
   it("loads the tenant once across tab switches", async () => {

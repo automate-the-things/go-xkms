@@ -104,6 +104,8 @@
     loadError = null;
     tpmMode = null;
     tpmError = null;
+    tpmNext = "none";
+    busy = false;
     quotaForm = emptyQuotaForm();
     quotaSaved = null;
     quotaError = null;
@@ -154,7 +156,9 @@
         quotaError = (e as Error).message;
       }
     } finally {
-      busy = false;
+      if (target === id) {
+        busy = false;
+      }
     }
   }
 
@@ -180,7 +184,9 @@
         entError = (e as Error).message;
       }
     } finally {
-      busy = false;
+      if (target === id) {
+        busy = false;
+      }
     }
   }
 
@@ -188,14 +194,25 @@
     if (!tpmAct.allowed) {
       return;
     }
+    // The result belongs to the tenant it was sent for: a reply that lands
+    // after the route moved to another tenant is dropped.
+    const target = id;
     busy = true;
     try {
-      tpmMode = (await getSDKClient().tenants.setTPMMode(id, { tenant_id: id, mode: tpmNext })).mode;
+      const mode = (await getSDKClient().tenants.setTPMMode(target, { tenant_id: target, mode: tpmNext })).mode;
+      if (target !== id) {
+        return;
+      }
+      tpmMode = mode;
       showToast("success", "TPM mode changed");
     } catch (e) {
-      showToast("error", (e as Error).message);
+      if (target === id) {
+        showToast("error", (e as Error).message);
+      }
     } finally {
-      busy = false;
+      if (target === id) {
+        busy = false;
+      }
     }
   }
 </script>
