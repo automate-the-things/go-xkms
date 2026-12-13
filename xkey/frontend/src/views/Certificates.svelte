@@ -75,7 +75,7 @@
     {#if certificates.length > 0}
       <span class="cert-count-badge">{certificates.length}</span>
     {/if}
-    <div class="toolbar-spacer" />
+    <div class="toolbar-spacer"></div>
     <Button variant="outline" size="sm" icon={mdiRefresh} on:click={loadData}>Refresh</Button>
   </ViewToolbar>
 
