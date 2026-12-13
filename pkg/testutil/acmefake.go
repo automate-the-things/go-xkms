@@ -71,6 +71,12 @@ type FakeACMEDirectory struct {
 	// real IAK public key -- which a certs slice fixed before the client
 	// even runs cannot do.
 	certsFromCSR func(csr []byte) ([][]byte, error)
+
+	// http01Validate, when set with SetHTTP01Validator, runs when the client
+	// accepts an http-01 challenge, with the challenge token, the way a real
+	// server fetches the key authorization (RFC 8555 §8.3): an error makes
+	// the challenge, its authorization and the order invalid.
+	http01Validate func(token string) error
 }
 
 // SetCertsFromCSR installs f as the source of finalize/cert response bodies,
@@ -120,6 +126,15 @@ func NewFakeACMEDirectory(t *testing.T, challengeTypes []string, certs [][]byte)
 // DirectoryURL returns the URL client.Config.DirectoryURL expects.
 func (d *FakeACMEDirectory) DirectoryURL() string {
 	return d.URL + "/directory"
+}
+
+// SetHTTP01Validator makes an accepted http-01 challenge valid only when fn
+// returns nil for its token, so a test can require the client to serve the
+// key authorization the way a real server checks it (RFC 8555 §8.3).
+func (d *FakeACMEDirectory) SetHTTP01Validator(fn func(token string) error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.http01Validate = fn
 }
 
 func (d *FakeACMEDirectory) nextNonce() string {
@@ -375,6 +390,7 @@ func (d *FakeACMEDirectory) handleChallenge(w http.ResponseWriter, r *http.Reque
 	d.setHeaders(w)
 
 	idx := strings.TrimPrefix(r.URL.Path, "/challenge/")
+	token := "fake-token-" + idx
 	var challengeType string
 	d.mu.Lock()
 	for i, ct := range d.challengeTypes {
@@ -383,18 +399,34 @@ func (d *FakeACMEDirectory) handleChallenge(w http.ResponseWriter, r *http.Reque
 			break
 		}
 	}
+	validate := d.http01Validate
+	d.mu.Unlock()
+
 	if r.Method == http.MethodPost {
-		d.challengeStatus = "valid"
-		d.authzStatus = "valid"
-		d.orderStatus = "ready"
+		// The validator runs outside the lock: it calls back into the
+		// client, which may poll this directory while it answers.
+		result := "valid"
+		if challengeType == "http-01" && validate != nil && validate(token) != nil {
+			result = "invalid"
+		}
+		d.mu.Lock()
+		d.challengeStatus = result
+		d.authzStatus = result
+		if result == "valid" {
+			d.orderStatus = "ready"
+		} else {
+			d.orderStatus = "invalid"
+		}
+		d.mu.Unlock()
 	}
+	d.mu.Lock()
 	status := d.challengeStatus
 	d.mu.Unlock()
 
 	d.encodeJSON(w, map[string]interface{}{
 		"type":   challengeType,
 		"url":    d.URL + "/challenge/" + idx,
-		"token":  "fake-token-" + idx,
+		"token":  token,
 		"status": status,
 	})
 }
