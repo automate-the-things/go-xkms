@@ -60,6 +60,14 @@ var WithAttestationSigningKeySource = appraisal.WithSigningKeySource
 // anchors no attestation key. Pass the service's TrustRootStore.
 var WithAttestationPlatformRoots = appraisal.WithPlatformRoots
 
+// AttestationResultIssuer signs the per-layer attestation results of an
+// appraisal.
+type AttestationResultIssuer = appraisal.ResultIssuer
+
+// WithAttestationResultIssuer makes the Appraiser issue signed per-layer
+// attestation results after each quote appraisal.
+var WithAttestationResultIssuer = appraisal.WithResultIssuer
+
 // AttestationAppraisalStore persists endorsements and reference values per
 // tenant through a qrdb DAO.
 type AttestationAppraisalStore = appraisal.Store
@@ -288,3 +296,68 @@ var (
 // evidence refusal, from which a remote client restores
 // ErrAttestationEvidenceRefused.
 const AttestationEvidenceRefusedCode = appraisal.EvidenceRefusedCode
+
+// AttestationAppraisalCheckLaunchLog names the launch-log appraisal check.
+const AttestationAppraisalCheckLaunchLog = appraisal.AppraisalCheckLaunchLog
+
+// Container launch: the trust level a launch runs under, its launch policy
+// and the launch-approval refusal. AttestationContainerTrustLevel is the
+// container launch tier, distinct from AttestationTrustLevel (key trust).
+type (
+	AttestationContainerTrustLevel    = appraisal.TrustLevel
+	AttestationLaunchPolicy           = appraisal.LaunchPolicy
+	AttestationLaunchNotApprovedError = appraisal.LaunchNotApprovedError
+)
+
+// Container launch trust levels.
+const (
+	AttestationContainerTrustLevelDefault  = appraisal.TrustLevelDefault
+	AttestationContainerTrustLevelNone     = appraisal.TrustLevelNone
+	AttestationContainerTrustLevelPinned   = appraisal.TrustLevelPinned
+	AttestationContainerTrustLevelMeasured = appraisal.TrustLevelMeasured
+	AttestationContainerTrustLevelAttested = appraisal.TrustLevelAttested
+)
+
+// The measurement log of measured container launches.
+type (
+	AttestationMeasurementLog      = appraisal.MeasurementLog
+	AttestationMeasurementLogEntry = appraisal.MeasurementLogEntry
+	AttestationMeasurementLogError = appraisal.MeasurementLogError
+)
+
+// Measurement log entry kinds.
+const (
+	AttestationMeasurementLogLaunch = appraisal.MeasurementLogLaunch
+	AttestationMeasurementLogAnchor = appraisal.MeasurementLogAnchor
+)
+
+// Measurement log constructors and checks.
+var (
+	NewAttestationMeasurementLog       = appraisal.NewMeasurementLog
+	ReplayAttestationMeasurementLog    = appraisal.ReplayMeasurementLog
+	VerifyAttestationMeasurementLog    = appraisal.VerifyMeasurementLog
+	AttestationLaunchMeasurementRecord = appraisal.LaunchMeasurementRecord
+)
+
+// Attestation results recording.
+type (
+	AttestationResults           = appraisal.Results
+	AttestationResultRecord      = appraisal.ResultRecord
+	AttestationQuoteClock        = appraisal.QuoteClock
+	AttestationResultStore       = appraisal.ResultStore
+	AttestationAtomicResultStore = appraisal.AtomicResultStore
+)
+
+// Attestation results constructors and the appraiser option recording them.
+var (
+	NewAttestationResults  = appraisal.NewResults
+	WithAttestationResults = appraisal.WithResults
+	AttestationSubject     = appraisal.AttestationSubject
+)
+
+// Measurement log and results sentinel errors.
+var (
+	ErrAttestationResultsConfig               = appraisal.ErrResultsConfig
+	ErrAttestationResultContended             = appraisal.ErrResultContended
+	ErrAttestationMeasurementRegisterNotReset = appraisal.ErrMeasurementRegisterNotReset
+)
