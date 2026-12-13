@@ -352,7 +352,9 @@ not_reached_from() {
 # that comes first in the line names it (the underlying error, quoted after
 # it, may mention any operation): "failed to authorize order:" (registration
 # and new-order) is step 3, an authorization or challenge prefix step 4,
-# "failed to finalize order:" step 5. A line without one is step 3.
+# "failed to finalize order:" step 5, and the certificate manager's
+# deployment error, which comes after the board issued the certificate, step
+# 6. A line without one is step 3.
 order_step() {
 	local line=$1 best=3 bestpos=${#1} entry prefix before
 	for entry in \
@@ -365,7 +367,8 @@ order_step() {
 		"4|failed to wait for authorization:" \
 		"4|authorization status is not valid:" \
 		"5|failed to finalize order:" \
-		"5|failed to parse certificate:"; do
+		"5|failed to parse certificate:" \
+		"6|certificate deployment failed for "; do
 		prefix=${entry#*|}
 		[[ "$line" == *"$prefix"* ]] || continue
 		before=${line%%"$prefix"*}
@@ -402,6 +405,10 @@ step3_order() {
 		last=$(tail -n 1 "$RUN/client/request.log")
 		step=$(order_step "$last")
 		for ((s = 3; s < step; s++)); do ok "$s"; done
+		if ((step == 6)); then
+			stop 6 "the board issued the certificate but the client could not deploy it: ${last}"
+			return 0
+		fi
 		stop "$step" "acme-client cert request e2e -> ${last}"
 		not_reached_from $((step + 1))
 		return 0
