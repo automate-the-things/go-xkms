@@ -118,21 +118,6 @@ const (
 	// declares its tenancy scope (pkg/apimodule/module_scopes.go).
 	ResourcePeerAttestation = "peer_attestation"
 
-	// ACME administration resources. RFC 8555 registration objects are
-	// neither certificates (certs:*) nor platform users (users:*); qrdb
-	// models each object family as its own resource so a deployment can mint
-	// a narrow role that holds, for example, only acme_eab:create.
-	ResourceACMEAccounts = "acme_accounts"
-	ResourceACMEOrders   = "acme_orders"
-	ResourceACMEEAB      = "acme_eab"
-
-	// ResourceCA is certificate-authority hierarchy lifecycle: creating a
-	// root or intermediate CA, reading and listing the hierarchy, changing a
-	// CA's status, and selecting the default issuing CA. It is deliberately
-	// distinct from go-qrdb's certs:*, which is *leaf* certificate lifecycle —
-	// holding certs:issue must not imply authority to mint a signing CA.
-	ResourceCA = "ca"
-
 	// ResourceTrustRoots is the platform's purpose-classified trust-root
 	// store (pkg/attestation/truststore): listing and reading the roots,
 	// importing them, quarantining one and removing one. The store is
@@ -251,9 +236,6 @@ const (
 	// apart from reading the bindings. qrdb does not know the name; xkms owns
 	// it and declares its scope (pkg/apimodule/module_scopes.go).
 	ActionBind = "bind"
-
-	// ActionDisable deactivates a registration (acme_accounts:disable).
-	ActionDisable = "disable"
 
 	// ActionCapabilities is the xkms-owned admin:capabilities: algorithm and
 	// API discovery on the ACME admin surface. go-qrdb's admin family has no

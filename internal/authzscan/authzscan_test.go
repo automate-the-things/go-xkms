@@ -98,7 +98,7 @@ func TestScan_DisambiguatesRepeatedGatesAndRecordsIndirection(t *testing.T) {
 
 func (s *Server) setupRoutes() {
 	s.authorize(w, r, auth.ResourceBackends, operationForMethod(r.Method))
-	s.authorize(w, r, auth.ResourceBackends, auth.ActionDisable)
+	s.authorize(w, r, auth.ResourceBackends, auth.ActionRotate)
 	s.authorize(w, r, auth.ResourceBackends, dynamicAction)
 }
 `,
@@ -111,7 +111,7 @@ func (s *Server) setupRoutes() {
 	assert.Equal(t, "setupRoutes#0", sites[0].Key)
 	assert.Equal(t, auth.ResourceBackends+":<operationForMethod>", sites[0].Pair())
 	assert.Equal(t, "setupRoutes#1", sites[1].Key)
-	assert.Equal(t, auth.ResourceBackends+":"+auth.ActionDisable, sites[1].Pair())
+	assert.Equal(t, auth.ResourceBackends+":"+auth.ActionRotate, sites[1].Pair())
 	assert.Equal(t, "setupRoutes#2", sites[2].Key)
 	assert.Equal(t, auth.ResourceBackends+":<dynamicAction>", sites[2].Pair())
 }
@@ -274,7 +274,7 @@ func TestConstants_CoverTheCanonicalVocabulary(t *testing.T) {
 	// Spot-check that values come from pkg/auth rather than being retyped.
 	assert.Equal(t, auth.ResourceBackends, constants["ResourceBackends"])
 	assert.Equal(t, auth.ActionUnsealShare, constants["ActionUnsealShare"])
-	assert.Equal(t, auth.ResourceCA, constants["ResourceCA"])
+	assert.Equal(t, auth.ResourceTrustRoots, constants["ResourceTrustRoots"])
 
 	// No name may map to an empty string: an empty resource or action would
 	// authorize against a permission qrdb can never match.
@@ -351,7 +351,7 @@ import qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 func RegisterRoutes() {
 	r.Handle("", gate.WrapPermission(qrdbsdk.PermissionTenantsListCross, h.ListTenants))
-	r.Handle("/{id}", gate.Wrap(auth.ResourceCA, auth.ActionRead, h.GetCA))
+	r.Handle("/{id}", gate.Wrap(auth.ResourceTrustRoots, auth.ActionRead, h.GetTrustRoot))
 }
 `,
 	})
@@ -364,8 +364,8 @@ func RegisterRoutes() {
 		got[s.Key] = s.Pair()
 	}
 	assert.Equal(t, map[string]string{
-		"ListTenants": qrdbsdk.PermissionTenantsListCross.String(),
-		"GetCA":       auth.ResourceCA + ":" + auth.ActionRead,
+		"ListTenants":  qrdbsdk.PermissionTenantsListCross.String(),
+		"GetTrustRoot": auth.ResourceTrustRoots + ":" + auth.ActionRead,
 	}, got)
 }
 
