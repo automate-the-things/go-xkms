@@ -119,7 +119,9 @@ func aptTimeout300Problems(name, src string) []string {
 			if ins[start] != 'a' {
 				start++
 			}
-			if !strings.HasSuffix(ins[:start], aptTimeoutGuard) && !(strings.HasSuffix(ins[:start], aptUnpackAfterDownload) && strings.HasPrefix(ins[start:], `apt-get $p "$@";`)) {
+			guarded := strings.HasSuffix(ins[:start], aptTimeoutGuard) ||
+				(strings.HasSuffix(ins[:start], aptUnpackAfterDownload) && strings.HasPrefix(ins[start:], `apt-get $p "$@";`))
+			if !guarded {
 				end := min(len(ins), start+60)
 				problems = append(problems, name+": apt-get without `timeout 300`: "+ins[max(0, start-20):end])
 			}
