@@ -142,6 +142,7 @@ export function operationDisabledReason(
   key: KeyInfo,
   state: KeyVersionState | undefined,
   can: Can,
+  status?: string,
 ): string | null {
   const def = KEY_OPERATIONS.find((o) => o.id === op);
   if (def === undefined) return "Unknown operation.";
@@ -154,6 +155,12 @@ export function operationDisabledReason(
   if (def.keyTypes.length > 0 && !def.keyTypes.includes(keyFamily(key))) {
     return `${def.label} needs ${def.needs ?? def.keyTypes.join(" or ")}; this key is ${key.key_type} (${key.algorithm}).`;
   }
+  // The key's own status (GET /keys/{id}/metadata): disabling or revoking a
+  // key leaves its current version enabled, so the version state alone does
+  // not show it. Verify still checks old signatures.
+  if (status !== undefined && status !== "" && !OPERABLE_KEY_STATUSES.has(status) && op !== "verify") {
+    return `The key is ${status.replace(/_/g, " ")}: it runs no ${def.label} until it is enabled.`;
+  }
   if (state === "retired") {
     return "The key's current version is retired: rotate the key to run operations.";
   }
@@ -163,9 +170,17 @@ export function operationDisabledReason(
   return null;
 }
 
-/** enabledOperations lists the operations the key, its state and the role allow. */
-export function enabledOperations(key: KeyInfo, state: KeyVersionState | undefined, can: Can): KeyOperation[] {
-  return KEY_OPERATIONS.filter((o) => operationDisabledReason(o.id, key, state, can) === null).map((o) => o.id);
+/** Key statuses (pkg/api/transport KeyStatus) under which a key runs operations. */
+const OPERABLE_KEY_STATUSES = new Set(["enabled", "rotating"]);
+
+/** enabledOperations lists the operations the key, its state and status, and the role allow. */
+export function enabledOperations(
+  key: KeyInfo,
+  state: KeyVersionState | undefined,
+  can: Can,
+  status?: string,
+): KeyOperation[] {
+  return KEY_OPERATIONS.filter((o) => operationDisabledReason(o.id, key, state, can, status) === null).map((o) => o.id);
 }
 
 /**
