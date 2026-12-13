@@ -163,7 +163,7 @@ func TestRenewalInfoHandler(t *testing.T) {
 			},
 		},
 		{name: "identifier without a dot", method: http.MethodGet, id: "aYhba4dGQEHhs3uEe6CuLN4ByNQ", wantStatus: http.StatusBadRequest, check: wantMalformed},
-		{name: "identifier with bad base64url", method: http.MethodGet, id: "a+b/c.AIdlQyE", wantStatus: http.StatusBadRequest, check: wantMalformed},
+		{name: "identifier with bad base64url", method: http.MethodGet, id: "a+b=c.AIdlQyE", wantStatus: http.StatusBadRequest, check: wantMalformed},
 		{name: "identifier with an empty part", method: http.MethodGet, id: ".AIdlQyE", wantStatus: http.StatusBadRequest, check: wantMalformed},
 		{name: "unknown serial", method: http.MethodGet, id: unknownSerial, wantStatus: http.StatusNotFound},
 		{name: "known serial with a foreign AKI", method: http.MethodGet, id: foreignAKI, wantStatus: http.StatusNotFound},
