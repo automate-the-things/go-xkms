@@ -247,10 +247,20 @@ func TestJWTAuthenticator_NoUserLookupKeepsSignedRolesClaim(t *testing.T) {
 	require.Empty(t, id.Roles, "a bound record holding no role grants none, whatever the token claims")
 }
 
+// bindingResolver resolves a static-token identity to its binding unchanged,
+// so the roles under test come only from the record BindUserRecords reads.
+type bindingResolver struct{}
+
+// ResolveUser returns a copy of id.
+func (bindingResolver) ResolveUser(_ context.Context, id *Identity) (*Identity, error) {
+	cp := *id
+	return &cp, nil
+}
+
 func TestBindUserRecords_StaticTokenRolesComeOnlyFromRecord(t *testing.T) {
 	adminRole := qrdbsdk.SystemRoleID(qrdbsdk.SystemTenantID, qrdbsdk.RoleNameAdmin)
 	owner := Identity{Subject: "desktop-owner", TenantID: qrdbsdk.SystemTenantID, Roles: []string{adminRole}}
-	static := NewStaticTokenAuthenticator("per-launch", owner)
+	static := NewStaticTokenAuthenticator("per-launch", owner, bindingResolver{})
 
 	t.Run("no record holds no role and is denied", func(t *testing.T) {
 		other := newFixedQRDBAuthenticator(&qrdbsdk.Identity{Subject: "someone-else", TenantID: qrdbsdk.SystemTenantID})
