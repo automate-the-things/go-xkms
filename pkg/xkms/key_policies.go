@@ -420,8 +420,9 @@ const (
 
 // meterKeyUse is admitKeyMetered with an explicit metering mode. A
 // meterLate charge belongs to a use already decided and audited under
-// meterCheck: it writes no event of its own, and its refusal withholds that
-// use's output.
+// meterCheck: an accepted charge writes no event of its own; a refused one
+// withholds that use's output and is written as the use's final event, a
+// denial.
 func (s *XKMSService) meterKeyUse(ctx context.Context, k *versionedKey, op keypolicy.Operation, mode meterMode, sizes ...uint64) error {
 	if mode == meterLate {
 		store := s.keyPolicies.load()

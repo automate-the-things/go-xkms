@@ -719,13 +719,7 @@ func (s *XKMSService) Encrypt(ctx context.Context, req *transport.EncryptRequest
 	// a nonce or tag it is charged as the AEAD invocation it was (meterLate);
 	// should that charge be refused, the ciphertext is withheld, so no AEAD
 	// ciphertext leaves unmetered.
-	mode := meterNone
-	if aeadKey(k) {
-		mode = meterFull
-		if nonAEADMode(req.Mode) {
-			mode = meterCheck
-		}
-	}
+	mode := encryptMeter(k, req.Mode)
 	if err := s.meterKeyUse(ctx, k, keypolicy.OpEncrypt, mode, uint64(len(req.Plaintext))); err != nil {
 		return nil, err
 	}
@@ -747,6 +741,20 @@ func (s *XKMSService) Encrypt(ctx context.Context, req *transport.EncryptRequest
 
 // nonAEADMode reports whether mode names one of the unauthenticated cipher
 // modes. Every other mode, the empty default included, is metered as AEAD.
+// encryptMeter is the metering of an encryption under k in cipherMode: an
+// AEAD key's encryption is a full AEAD invocation, unless it requests an
+// unauthenticated mode, which is checked up front and charged late when
+// its output shows the backend ran its AEAD anyway.
+func encryptMeter(k *versionedKey, cipherMode string) meterMode {
+	if !aeadKey(k) {
+		return meterNone
+	}
+	if nonAEADMode(cipherMode) {
+		return meterCheck
+	}
+	return meterFull
+}
+
 func nonAEADMode(mode string) bool {
 	switch types.CipherMode(strings.ToLower(mode)) {
 	case types.CipherModeECB, types.CipherModeCBC, types.CipherModeCBCPad:
