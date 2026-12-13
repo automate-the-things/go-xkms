@@ -1,6 +1,6 @@
 # Acceptance: kms-dek-lifecycle (#2622)
 
-Row: `docs/SPEC.md:114` on main. Issue #2622 has no checklist; its acceptance is the row text. One item per clause, judged on main plus `row/2622-kms-dek-lifecycle-c1`. go-qrdb is pinned at v0.58.7-alpha (`go.mod:40-41`), the latest go-qrdb release. Its `DEKClient` is the same as v0.58.5-alpha: one unnamed keyring per tenant, with Status, Rotate, Retire, Encrypt, Decrypt and Rewrap. Line numbers are 1-based.
+Row: `docs/SPEC.md:123` on main. Issue #2622 has no checklist; its acceptance is the row text. One item per clause, judged on main plus `row/2622-kms-dek-lifecycle-c1`. go-qrdb is pinned at v0.58.7-alpha (`go.mod:40-41`), the latest go-qrdb release. Its `DEKClient` is the same as v0.58.5-alpha: one unnamed keyring per tenant, with Status, Rotate, Retire, Encrypt, Decrypt and Rewrap. Line numbers are 1-based.
 
 | # | Item (row clause) | State | Evidence |
 |---|---|---|---|
@@ -16,8 +16,10 @@ Row: `docs/SPEC.md:114` on main. Issue #2622 has no checklist; its acceptance is
 | 10 | `GenerateDataKey` stays the unnamed one-shot call | MET | Unchanged by the row: `XKMSService.GenerateDataKey` (`pkg/xkms/servicer_cryptoutil.go:181`; the row cites `:184`, which is stale). |
 | 11 | The named DEK lifecycle stays in go-qrdb `DEKClient`; go-xkms re-exports it in sdk/go | MET (re-export) | `sdk/go/dek.go:20-52`; test `TestDEKReexportsAreGoQRDBTypes` (`sdk/go/dek_test.go:25`). go-xkms adds no lifecycle of its own. |
 | 12 | Seam: tenant scope | MET | DEK requests name no tenant, so go-qrdb answers for the caller's tenant (`TestDEKRequestsAreTenantScoped`, `sdk/go/dek_test.go:62`). The KEK applies the key service's tenant scope (`TestKeyWrapProvider_TenantScope`, `pkg/xkms/keywrap_test.go:100`). |
-| 13 | Seam: go-qrdb DEKClient KEK hook | PARTIAL | The node-level hook exists and is used (item 9). The DEK keyring's own provider-ID option is not forwarded by go-qrdb's node builder. Needs go-qrdb. |
+| 13 | Seam: go-qrdb DEKClient KEK hook | PARTIAL | The node-level hook exists and is used (item 9). The DEK keyring's own provider-ID option is not forwarded by go-qrdb's node builder. v0.58.7-alpha has a way around it: `server.WithDEKProvider` takes a `dek.Provider`, and a `dek.NewKeyring(resolver, dek.WithProviderID("xkms"), dek.WithKeyWrapProvider(...), dek.WithKeyRef(...))` built by xkmsd is one. Not done: see Open. |
 
 ## Open
 
 Items 1, 2, 6 and 7 (by name) and 13 need go-qrdb: a named DEK keyring with create, get, disable and destroy, and the node builder forwarding a DEK provider ID and key ref. v0.58.7-alpha, the latest go-qrdb release, has neither, so this branch cannot meet them with existing SDK and go-qrdb calls. The row stays `in progress`.
+
+Item 13 could be met on v0.58.7-alpha through `server.WithDEKProvider` (see item 13), but that needs a decision first. The go-xkms KEK provider wraps under the go-xkms key whose ID is the key reference, and the keyring defaults the key reference to the tenant ID. Once new versions go to `xkms`, a tenant's `TenantDEKRotate` fails unless that tenant already has such a key. Something has to provision it: the tenant onboarding path, an operator step, or an opt-in setting. An xkmsd-built keyring also replaces the node's own. It needs the node's tenant store resolver, which is known only after the node starts (`Server.tenantStores`), so it would have to bind late. It also needs the node's DEK key directory, so versions already wrapped by `software` keep opening.
