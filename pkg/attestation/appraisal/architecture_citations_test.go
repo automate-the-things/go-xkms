@@ -378,6 +378,8 @@ func TestCitationProblems_UnmatchedCitation(t *testing.T) {
 		"path":      " See `pkg/attestation/appraisal/verifier.go:1`.",
 		"shorthand": " Also `:1`.",
 		"range":     " See `verifier.go:1-2`.",
+		"bare path": " An extra `AppraiseQuote` (pkg/attestation/appraisal/verifier.go:1).",
+		"bare file": " Also (verifier.go:1).",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if problems := citationProblems(section+extra, want); len(problems) == 0 {
