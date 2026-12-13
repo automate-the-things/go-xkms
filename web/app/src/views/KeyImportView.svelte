@@ -11,9 +11,10 @@
   let showWizard = $state(false);
   let imported = $state(false);
 
-  // The key list needs keys:list; a role with keys:import alone stays here.
+  // The key list first lists backends (backends:list), then each backend's
+  // keys (keys:list); a role without both stays here with the confirmation.
   function onImported(): void {
-    if (can("keys", "list")) {
+    if (can("backends", "list") && can("keys", "list")) {
       navigateTo("/keys");
       return;
     }
@@ -38,7 +39,7 @@
         }}>Import key material</button
       >
       {#if imported}
-        <Alert kind="success"><span>Key imported. Your role cannot list keys, so it is not shown here.</span></Alert>
+        <Alert kind="success"><span>Key imported. Your role cannot open the key list, so it is not shown here.</span></Alert>
       {/if}
     </div>
   </section>
