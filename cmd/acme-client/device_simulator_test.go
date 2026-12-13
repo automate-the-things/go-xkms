@@ -22,8 +22,11 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/pem"
+	"io/fs"
 	"math/big"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -224,6 +227,164 @@ func TestDeviceEnrollCmd_WritesTheDeviceConfiguration(t *testing.T) {
 	}
 	if out := buf.String(); !strings.Contains(out, outPath) {
 		t.Errorf("expected the output to name %s: %q", outPath, out)
+	}
+}
+
+// setDeviceCLIMAC gives the "edge01" device spec setDeviceCLIConfig wrote a
+// random locally administered MAC, so the enrollment asks the server for the
+// device's configuration.
+func setDeviceCLIMAC(t *testing.T, port string) {
+	t.Helper()
+	mac := make(net.HardwareAddr, 6)
+	if _, err := rand.Read(mac); err != nil {
+		t.Fatal(err)
+	}
+	mac[0] = (mac[0] | 0x02) &^ 0x01
+	viper.Set("devices", map[string]interface{}{
+		"edge01": map[string]interface{}{
+			"account":     "trusted-ca",
+			"common-name": "edge01.example.com",
+			"identifier":  "edge01.example.com",
+			"mac":         mac.String(),
+			"challenge":   map[string]interface{}{"port": port, "timeout": "30s"},
+		},
+	})
+}
+
+// runDeviceEnrollWithConfigOut runs `device enroll edge01 --config-out
+// outPath` and returns its output and error.
+func runDeviceEnrollWithConfigOut(t *testing.T, outPath string) (string, error) {
+	t.Helper()
+	cmd := deviceEnrollCmd
+	if err := cmd.Flags().Set("config-out", outPath); err != nil {
+		t.Fatalf("set --config-out: %v", err)
+	}
+	t.Cleanup(func() { _ = cmd.Flags().Set("config-out", "") })
+	cmd.SetContext(context.Background())
+	buf := &bytes.Buffer{}
+	cmd.SetOut(buf)
+	cmd.SetErr(buf)
+	err := deviceEnrollCmd.RunE(cmd, []string{"edge01"})
+	return buf.String(), err
+}
+
+// certificateFilesUnder lists the files under root that hold an X.509
+// certificate (PEM or DER).
+func certificateFilesUnder(t *testing.T, root string) []string {
+	t.Helper()
+	var found []string
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if _, derErr := x509.ParseCertificate(data); derErr == nil {
+			found = append(found, path)
+			return nil
+		}
+		for rest := data; ; {
+			var block *pem.Block
+			block, rest = pem.Decode(rest)
+			if block == nil {
+				return nil
+			}
+			if block.Type == "CERTIFICATE" {
+				found = append(found, path)
+				return nil
+			}
+		}
+	})
+	if err != nil {
+		t.Fatalf("walk %s: %v", root, err)
+	}
+	return found
+}
+
+// TestDeviceEnrollCmd_NoConfigurationNamesEndorse01: the server holds no
+// configuration for the device, so the CLI fails naming endorse-01, the
+// order is never finalized, and nothing is written.
+func TestDeviceEnrollCmd_NoConfigurationNamesEndorse01(t *testing.T) {
+	idevid := selfSignedDeviceCLICert(t, "cli-test-idevid")
+	server := testutil.NewFakeACMEDirectory(t,
+		[]string{"http-01", "enroll-01", "device-attest-01"}, nil)
+	server.SetCertsFromCSR(func(csr []byte) ([][]byte, error) {
+		iakDER, err := iakCertDERFromCSR(csr)
+		if err != nil {
+			return nil, err
+		}
+		return [][]byte{iakDER, idevid}, nil
+	})
+	// No SetDeviceConfiguration: the server answers the no-configuration
+	// problem.
+
+	setDeviceCLIConfig(t, server.DirectoryURL(), "19824")
+	setDeviceCLIMAC(t, "19824")
+	storageDir := viper.GetString("storage.options.path")
+	outDir := t.TempDir()
+	outPath := filepath.Join(outDir, "device-config.yaml")
+
+	out, err := runDeviceEnrollWithConfigOut(t, outPath)
+	if err == nil {
+		t.Fatalf("expected the enrollment to fail; output: %q", out)
+	}
+	if !strings.Contains(err.Error(), "endorse-01") {
+		t.Errorf("expected the error to name endorse-01, got: %v", err)
+	}
+	if strings.Contains(out, "enrolled") || strings.Contains(out, "IDevID Subject") {
+		t.Errorf("expected no enrollment output, got: %q", out)
+	}
+	if server.OrderFinalized() {
+		t.Error("the order was finalized: a certificate was issued")
+	}
+	if _, statErr := os.Stat(outPath); !os.IsNotExist(statErr) {
+		t.Errorf("expected no configuration file, stat: %v", statErr)
+	}
+	for _, root := range []string{storageDir, outDir} {
+		if files := certificateFilesUnder(t, root); len(files) != 0 {
+			t.Errorf("expected no certificate file under %s, found %v", root, files)
+		}
+	}
+}
+
+// TestDeviceEnrollCmd_DownloadFailureReturnsTheCertificates: the
+// configuration download fails after finalize, so the CLI prints the issued
+// certificates and returns the download error, writing no configuration.
+func TestDeviceEnrollCmd_DownloadFailureReturnsTheCertificates(t *testing.T) {
+	idevid := selfSignedDeviceCLICert(t, "cli-test-idevid")
+	server := testutil.NewFakeACMEDirectory(t,
+		[]string{"http-01", "enroll-01", "device-attest-01"}, nil)
+	server.SetCertsFromCSR(func(csr []byte) ([][]byte, error) {
+		iakDER, err := iakCertDERFromCSR(csr)
+		if err != nil {
+			return nil, err
+		}
+		return [][]byte{iakDER, idevid}, nil
+	})
+	server.SetDeviceConfiguration([]byte("hostname: edge01\n"))
+	server.FailDeviceConfigurationDownload(http.StatusInternalServerError)
+
+	setDeviceCLIConfig(t, server.DirectoryURL(), "19825")
+	setDeviceCLIMAC(t, "19825")
+	outPath := filepath.Join(t.TempDir(), "device-config.yaml")
+
+	out, err := runDeviceEnrollWithConfigOut(t, outPath)
+	if err == nil {
+		t.Fatalf("expected the download failure to be returned; output: %q", out)
+	}
+	if !strings.Contains(err.Error(), "configuration download failed") {
+		t.Errorf("expected the error to name the failed download, got: %v", err)
+	}
+	if !server.OrderFinalized() {
+		t.Error("expected the order to be finalized before the download")
+	}
+	if !strings.Contains(out, "cli-test-idevid") || !strings.Contains(out, "IAK Subject") {
+		t.Errorf("expected the issued certificates in the output: %q", out)
+	}
+	if _, statErr := os.Stat(outPath); !os.IsNotExist(statErr) {
+		t.Errorf("expected no configuration file, stat: %v", statErr)
 	}
 }
 
