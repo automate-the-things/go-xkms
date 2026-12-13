@@ -54,7 +54,20 @@ const Name = "xkms"
 //     before serving (Server.waitForClusterLeader); the leader query is a
 //     shard-state read.
 //   - users:create, users:read, users:update -- the WebAuthn relying party's ceremonies read, create and update accounts.
-//   - users:add_cert_binding -- invite redemption binds the invitee's enrolled certificate.
+//   - users:add_cert_binding, users:enable -- invite redemption: PIV
+//     activation binds the invitee's certificate and activates the account in
+//     one ActivateWithCertBinding commit (users:add_cert_binding), and passkey
+//     activation moves the account from pending to active through
+//     ActivatePending (users:enable). go-qrdb names one service principal per
+//     node (node.WithServicePrincipal), so these cannot be held by a separate
+//     invite-only principal; they are node-wide. That is acceptable because
+//     no network transport accepts the principal on its own authority, and
+//     the only anonymous routes that run as it are the WebAuthn ceremonies
+//     and the invite routes: the invite routes bind it only after
+//     inviteStore.Lookup validated a live token, and touch only the account
+//     that invitation names, in the invitation's own tenant
+//     (xkms.XKMSService.inviteSubject); the WebAuthn ceremony routes never
+//     call these two verbs.
 var grant = []qrdbsdk.Permission{
 	"kv:get",
 	"kv:put",
@@ -74,6 +87,7 @@ var grant = []qrdbsdk.Permission{
 	"users:read",
 	"users:update",
 	"users:add_cert_binding",
+	"users:enable",
 }
 
 var registerOnce sync.Once
