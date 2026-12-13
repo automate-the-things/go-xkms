@@ -492,17 +492,24 @@ type CAStatus struct {
 // send, and falls back to signature_algo, the proto field name the gRPC and
 // MCP transports carry (api/proto/admin/v1's CAStatus).
 func (s *CAStatus) UnmarshalJSON(data []byte) error {
+	// Decoding through a pointer to the receiver leaves the fields the
+	// document does not carry, and all of them on null, as they were.
 	type plain CAStatus
-	var wire struct {
-		plain
-		ProtoSignatureAlgo string `json:"signature_algo"`
-	}
+	wire := struct {
+		*plain
+		SignatureAlgo      *string `json:"signature_algorithm"`
+		ProtoSignatureAlgo *string `json:"signature_algo"`
+	}{plain: (*plain)(s)}
 	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
 	}
-	*s = CAStatus(wire.plain)
-	if s.SignatureAlgo == "" {
-		s.SignatureAlgo = wire.ProtoSignatureAlgo
+	switch {
+	case wire.SignatureAlgo != nil && *wire.SignatureAlgo != "":
+		s.SignatureAlgo = *wire.SignatureAlgo
+	case wire.ProtoSignatureAlgo != nil:
+		s.SignatureAlgo = *wire.ProtoSignatureAlgo
+	case wire.SignatureAlgo != nil:
+		s.SignatureAlgo = *wire.SignatureAlgo
 	}
 	return nil
 }
