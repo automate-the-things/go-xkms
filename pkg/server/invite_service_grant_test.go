@@ -14,6 +14,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/embeddednode/serviceprincipal"
@@ -62,13 +63,28 @@ func TestInviteCallContext_ServiceGrantCoversRedemption(t *testing.T) {
 	_, err = users.GetUser(ctx, created.ID)
 	require.NoError(t, err, "GetInvite/BeginInviteRegistration read the invited user")
 
+	// ActivateInvitePIV's exact call: bind the certificate and activate the
+	// pending account in one conditional commit.
 	cert := inviteGrantTestCert(t)
 	thumbprint := qrdbsdk.ComputeSPKIThumbprint(cert)
-	_, err = users.AddCertBinding(ctx, created.ID, thumbprint, cert.NotAfter.Unix())
-	require.NoError(t, err, "certificate redemption binds the enrolled certificate")
+	_, err = users.ActivateWithCertBinding(ctx, created.ID, thumbprint, cert.NotAfter.Unix())
+	require.NoError(t, err, "PIV redemption binds the certificate and activates the invited user")
+	bound, err := users.GetUser(ctx, created.ID)
+	require.NoError(t, err, "activatedWithBinding re-reads the account")
+	assert.Equal(t, string(qrdbsdk.LifecycleActive), bound.Lifecycle)
+	require.Len(t, bound.CertBindings, 1)
+	assert.Equal(t, thumbprint, bound.CertBindings[0].Thumbprint, "the re-read sees the binding")
 
-	_, err = users.UpdateUser(ctx, &qrdbtransport.UpdateUserRequest{ID: created.ID, Lifecycle: string(qrdbsdk.LifecycleActive)})
-	require.NoError(t, err, "redemption activates the invited user")
+	// FinishInviteRegistration's activation of a second pending invitee.
+	second, err := users.CreateUser(ctx, &qrdbtransport.CreateUserRequest{
+		Username: "second@example.com",
+		Email:    "second@example.com",
+		TenantID: qrdbsdk.SystemTenantID,
+		Pending:  true,
+	})
+	require.NoError(t, err)
+	_, err = users.ActivatePending(ctx, second.ID)
+	require.NoError(t, err, "passkey redemption activates the invited user")
 }
 
 func inviteGrantTestCert(t *testing.T) *x509.Certificate {

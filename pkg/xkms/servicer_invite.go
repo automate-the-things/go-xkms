@@ -480,17 +480,24 @@ func (s *XKMSService) activateInviteUser(ctx context.Context, userID uint64) err
 	return nil
 }
 
-// activatedWithBinding reports whether userID is active and thumbprint
-// resolves to it: the state a committed ActivateWithCertBinding by this
-// caller leaves. It is the re-read after an activation error whose response
-// may have been lost; a loser reads a binding of another thumbprint (or
-// none) and is refused.
+// activatedWithBinding reports whether userID is active and carries
+// thumbprint among its certificate bindings: the state a committed
+// ActivateWithCertBinding by this caller leaves. It is the re-read after an
+// activation error whose response may have been lost; a loser reads a
+// binding of another thumbprint (or none) and is refused. It reads the
+// account by ID, the users:read the invite service context holds, rather
+// than resolving the thumbprint, which would need another grant.
 func (s *XKMSService) activatedWithBinding(ctx context.Context, userID uint64, thumbprint string) bool {
-	u, err := s.users.GetUserByCertThumbprint(ctx, thumbprint)
-	if err != nil || u == nil {
+	u, err := s.users.GetUser(ctx, userID)
+	if err != nil || u == nil || u.ID != userID || u.Lifecycle != string(qrdbsdk.LifecycleActive) {
 		return false
 	}
-	return u.ID == userID && u.Lifecycle == string(qrdbsdk.LifecycleActive)
+	for _, b := range u.CertBindings {
+		if b.Thumbprint == thumbprint {
+			return true
+		}
+	}
+	return false
 }
 
 // caRootPool builds the trust-root pool PIV invite activation verifies

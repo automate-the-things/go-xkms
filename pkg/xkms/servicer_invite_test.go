@@ -660,6 +660,48 @@ func TestActivateInvitePIV_Success(t *testing.T) {
 	require.ErrorIs(t, err, ErrInviteUnusable)
 }
 
+
+// TestActivateInvitePIV_LostResponseReconciles: an ActivateWithCertBinding
+// that committed but lost its response is read back by the account's ID
+// (the grant the invite service context holds): this caller's own binding
+// on the now-active account completes the redemption, and a binding of any
+// other certificate is refused with the invite left unredeemed.
+func TestActivateInvitePIV_LostResponseReconciles(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		ownBind bool
+	}{{"own binding committed", true}, {"another certificate committed", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newInviteFixture(t)
+			token := f.mintInvite(t)
+			caCert, leafCert, err := generateInvitePIVChain(t)
+			require.NoError(t, err)
+			f.svc.SetCA(&mockCA{bundlePEM: pemEncodeCert(caCert)})
+			invitee, err := f.users.GetUser(context.Background(), inviteFixtureQRDBUserID)
+			require.NoError(t, err)
+			f.users.activateWithCertBinding = func(_ context.Context, _ uint64, thumbprint string, _ int64) (*qrdbtransport.User, error) {
+				if !tc.ownBind {
+					thumbprint = "another-certificate"
+				}
+				invitee.Lifecycle = string(qrdbsdk.LifecycleActive)
+				invitee.CertBindings = append(invitee.CertBindings, qrdbtransport.CertBinding{Thumbprint: thumbprint})
+				return nil, errors.New("response lost")
+			}
+
+			result, err := f.activatePIV(inviteFixtureTenant, token, pemEncodeCert(leafCert))
+			_, lookupErr := f.svc.inviteStore.Lookup(context.Background(), inviteFixtureTenant, token)
+			if tc.ownBind {
+				require.NoError(t, err)
+				assert.Equal(t, inviteFixtureQRDBUserID, result.UserID)
+				require.Error(t, lookupErr, "the invite is redeemed")
+				return
+			}
+			require.Error(t, err)
+			require.NoError(t, lookupErr, "the invite stays unredeemed")
+		})
+	}
+}
+
 func TestActivateInvitePIV_RejectsUntrustedCert(t *testing.T) {
 	f := newInviteFixture(t)
 	token := f.mintInvite(t)
