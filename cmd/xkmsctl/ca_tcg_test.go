@@ -132,6 +132,49 @@ func TestChallengeAKCertificate_MissingAreaFile(t *testing.T) {
 	assert.Equal(t, 1, exitCode)
 }
 
+// TestChallengeAKCertificate_RefusesCollidingOutputs: the credential blob
+// and the encrypted secret are both needed to activate the credential, so
+// two output flags naming one file (literally, through "..", or through a
+// symlink) are refused before anything is written.
+func TestChallengeAKCertificate_RefusesCollidingOutputs(t *testing.T) {
+	cases := map[string]func(t *testing.T, blobOut string) string{
+		"same path": func(_ *testing.T, blobOut string) string { return blobOut },
+		"dot-dot alias": func(t *testing.T, blobOut string) string {
+			sub := filepath.Join(filepath.Dir(blobOut), "sub")
+			require.NoError(t, os.Mkdir(sub, 0700))
+			return filepath.Join(sub, "..", filepath.Base(blobOut))
+		},
+		"symlink alias": func(t *testing.T, blobOut string) string {
+			link := filepath.Join(filepath.Dir(blobOut), "link.bin")
+			require.NoError(t, os.Symlink(blobOut, link))
+			return link
+		},
+	}
+	for name, alias := range cases {
+		t.Run(name, func(t *testing.T) {
+			mc := newMockCAClient()
+			mc.challengeAKResp = &transport.ChallengeAKCertificateResponse{
+				ChallengeID:     "c-1",
+				CredentialBlob:  []byte("blob"),
+				EncryptedSecret: []byte("enc"),
+			}
+			cfg, _ := setupCATest(t, mc, "text")
+			blobOut, _ := setAKChallengeFlags(t)
+			require.NoError(t, os.WriteFile(blobOut, []byte("keep"), 0600))
+			tcgAKEncSecretOut = alias(t, blobOut)
+
+			var buf bytes.Buffer
+			exitCode := captureExit(t, func() {
+				challengeAKCertificate(cfg, NewPrinter("text", &buf))
+			})
+			assert.Equal(t, 1, exitCode)
+			got, err := os.ReadFile(blobOut)
+			require.NoError(t, err)
+			assert.Equal(t, []byte("keep"), got, "an output was overwritten")
+		})
+	}
+}
+
 func TestCATCGSignCSRCmd_RequiredFlags(t *testing.T) {
 	assert.NotNil(t, caTCGSignCSRCmd.Flags().Lookup("cn"))
 	assert.NotNil(t, caTCGSignCSRCmd.Flags().Lookup("csr"))
