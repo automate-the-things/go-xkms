@@ -55,6 +55,52 @@ func NewCTAPHIDDevice(device HIDDevice, config *Config) (*CTAPHIDDevice, error)
 `hid_linux.go` supplies the real enumerator; `hid_stub.go` is the non-Linux
 build. Tests inject their own — `mock_test.go`.
 
+## Linux hidraw writes
+
+A FIDO authenticator has no numbered reports, and Linux hidraw
+(`Documentation/hid/hidraw.rst`, "write()") reads the first byte of every
+write as the report number. `LinuxHIDDevice.Write` (`hid_linux.go:154`)
+therefore writes each 64-byte CTAPHID packet as one 65-byte report:
+`hidrawUnnumberedReportID` (`0x00`, `hid_linux.go:148`) followed by the
+unchanged packet, in a single `os.File` write. Without the prefix the kernel
+takes the first channel ID byte as the report number, and a channel ID that
+starts with `0x00` loses a byte.
+
+- **Count.** `Write` returns the caller's byte count (`HIDPacketSize`), never
+  the 65 bytes written to the node; a short or failed write returns `0` and an
+  error.
+- **The caller's slice is not modified**; the report is a fresh buffer.
+- **Every packet carries the prefix**, the continuation packets of a
+  multi-packet message as well as the init packet.
+- **Reads are unchanged**: hidraw delivers the 64-byte input report with no
+  prefix.
+- **The prefix is a hidraw rule, not a CTAPHID one**: `CTAPHIDDevice` and the
+  `HIDDevice` interface pass plain 64-byte packets, and no caller adds the
+  byte itself.
+
+Tests (`pkg/fido2/hid_linux_test.go`):
+
+- `TestLinuxHIDDevice_WriteWithFile`: a channel ID with a leading `0x00`, the
+  broadcast channel ID and a continuation packet each reach the file as
+  `0x00` plus the packet.
+- `TestLinuxHIDDevice_WriteCountExcludesReportID`: the returned count, the
+  65-byte report, the unchanged caller slice, and a failed write's count.
+- `TestLinuxHIDDevice_SendCommandPrefixesEveryPacket`: each report of a
+  two-packet `sendCommand` carries the prefix.
+- `TestLinuxHIDDevice_WriteReadOnlyFile`, `TestLinuxHIDDevice_Write_NilFile`:
+  write errors.
+
+The virtual device's side, `uhid.ParseOutputEvent`
+(`pkg/fido2/uhid/serialize.go:140`), strips the report number again;
+`TestParseOutputEventWithReportID` and `TestParseOutputEventWithReportIDNonZero`
+(`pkg/fido2/uhid/serialize_test.go`) cover it.
+
+The unit tests write to a regular file, which takes any buffer. A kernel-level
+test through a `/dev/uhid` virtual device is slice 2 of the row and is not
+part of this change.
+
+Run: `go test ./pkg/fido2 -run 'TestLinuxHIDDevice_Write|TestLinuxHIDDevice_SendCommandPrefixesEveryPacket' -v`.
+
 ## `Config` (`config.go`)
 
 | Field | YAML key | Default / meaning |

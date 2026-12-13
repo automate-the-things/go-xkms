@@ -1,0 +1,1 @@
+- The listener xkmsd keeps up after a boot failure following unseal reports only that the boot failed, its stage and whether the barrier is sealed; the cause, which can name storage paths, goes only to the daemon's log, since that listener authenticates no caller.

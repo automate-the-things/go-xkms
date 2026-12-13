@@ -14,6 +14,7 @@
 package rest
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -30,12 +31,15 @@ import (
 // as its first two arguments, so those two are also this seam's label
 // arguments: the golden table below is keyed by the full route
 // ("METHOD /mounted/path"), not by the enclosing Routes function, because
-// every route in the table is registered from that single function.
+// every route in the table is registered from that single function. The
+// user closure takes one go-qrdb permission constant (qrdbsdk.PermissionUsers*)
+// in place of a resource and an action, so its seam is a permission seam.
 var authzSeams = []authzscan.Seam{
 	{Method: "perm", Args: 5, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
 	{Method: "permBulk", Args: 5, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
 	{Method: "permIf", Args: 6, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
-	{Method: "user", Args: 5, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1/users"},
+	{Method: "permBulkIf", Args: 6, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
+	{Method: "user", Args: 4, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1/users"},
 	{Method: "ssh", Args: 4, ResourceArg: -1, ActionArg: 2, FixedResource: "ResourceSSH", Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/xkms/v1/ssh"},
 	{Method: "tenant", Args: 6, ResourceArg: -1, ActionArg: 2, FixedResource: "ResourceTenants", Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
 }
@@ -160,6 +164,8 @@ var goldenRESTPermissions = map[string]string{
 	"GET /api/v1/keys/{id}/public-key":                           "keys:get",
 	"POST /api/v1/keys/{id}/revoke":                              "keys:delete",
 	"POST /api/v1/keys/{id}/status":                              "keys:rotate",
+	"POST /api/v1/keys/{id}/deletion":                            "keys:delete",
+	"DELETE /api/v1/keys/{id}/deletion":                          "keys:delete",
 	"GET /api/v1/keys/{id}/metadata":                             "keys:get",
 	"PUT /api/v1/keys/{id}/metadata":                             "keys:rotate",
 	"PUT /api/v1/keys/{id}/policy":                               "keys:rotate",
@@ -220,6 +226,9 @@ var goldenRESTPermissions = map[string]string{
 	"POST /xkms/v1/ssh/keys":                                     "ssh:write",
 	"POST /xkms/v1/ssh/keys/import":                              "ssh:write",
 	"POST /xkms/v1/ssh/keys/{scope}/{owner}/{name}/sign":         "ssh:write",
+	"POST /xkms/v1/ssh/caller/keys/{scope}/{name}/sign":          "ssh:write",
+	"GET /xkms/v1/ssh/caller/keys/{scope}/{name}":                "ssh:read",
+	"GET /xkms/v1/ssh/caller/keys/{scope}/{name}/public":         "ssh:read",
 	"POST /xkms/v1/ssh/known-hosts":                              "ssh:write",
 	"POST /xkms/v1/ssh/known-hosts/{host}/verify":                "ssh:read",
 	"PUT /api/v1/passwords/{id}":                                 "passwords:write",
@@ -261,13 +270,21 @@ var goldenRESTPermissions = map[string]string{
 
 	// Repository signing keys (go-xkms#1697); a repository travels in the
 	// repository query parameter.
-	"PUT /api/v1/attestation/signing-keys":            "attestation_signing_keys:bind",
-	"GET /api/v1/attestation/signing-keys":            "attestation_signing_keys:list",
-	"GET /api/v1/attestation/signing-keys/binding":    "attestation_signing_keys:get",
-	"DELETE /api/v1/attestation/signing-keys/binding": "attestation_signing_keys:bind",
-	"GET /api/v1/attestation/signing-keys/resolve":    "attestation_signing_keys:get",
-	"POST /api/v1/peer-attestation/challenge":         "peer_attestation:challenge",
-	"POST /api/v1/peer-attestation/evidence":          "peer_attestation:submit",
+	"PUT /api/v1/attestation/signing-keys":              "attestation_signing_keys:bind",
+	"GET /api/v1/attestation/signing-keys":              "attestation_signing_keys:list",
+	"GET /api/v1/attestation/signing-keys/binding":      "attestation_signing_keys:get",
+	"DELETE /api/v1/attestation/signing-keys/binding":   "attestation_signing_keys:bind",
+	"GET /api/v1/attestation/signing-keys/resolve":      "attestation_signing_keys:get",
+	"PUT /api/v1/attestation/endorsements":              "attestation_endorsements:create",
+	"GET /api/v1/attestation/endorsements":              "attestation_endorsements:list",
+	"DELETE /api/v1/attestation/endorsements":           "attestation_endorsements:delete",
+	"PUT /api/v1/attestation/reference-values":          "attestation_reference_values:create",
+	"GET /api/v1/attestation/reference-values":          "attestation_reference_values:list",
+	"GET /api/v1/attestation/reference-values/entry":    "attestation_reference_values:get",
+	"DELETE /api/v1/attestation/reference-values/entry": "attestation_reference_values:delete",
+	"POST /api/v1/attestation/appraise":                 "attestation_verifier:verify",
+	"POST /api/v1/peer-attestation/challenge":           "peer_attestation:challenge",
+	"POST /api/v1/peer-attestation/evidence":            "peer_attestation:submit",
 }
 
 // TestRESTPermissions_MatchWireContract pins the resource:action pair of
@@ -314,4 +331,30 @@ func TestRESTPermissions_NoRawLiterals(t *testing.T) {
 	sites, err := authzscan.Scan(".", authzSeams)
 	require.NoError(t, err, "every permission-gated route must name a pkg/auth constant, never a string literal")
 	require.NotEmpty(t, sites)
+}
+
+// TestRESTPermissions_UserRoutesNameQRDBPermissions pins that every
+// /api/v1/users route gates on a go-qrdb permission constant
+// (qrdbsdk.PermissionUsers*), not a local pkg/auth resource:action pair:
+// only a permission seam over the user closure may find these routes, and
+// it must find exactly the users entries of the wire contract.
+func TestRESTPermissions_UserRoutesNameQRDBPermissions(t *testing.T) {
+	seams := []authzscan.Seam{
+		{Method: "user", Args: 4, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1/users"},
+	}
+	sites, err := authzscan.Scan(".", seams)
+	require.NoError(t, err, "scanning the user routes for go-qrdb permission constants must succeed")
+
+	got := make(map[string]string, len(sites))
+	for _, site := range sites {
+		got[site.Key] = site.Pair()
+	}
+	want := make(map[string]string)
+	for route, pair := range goldenRESTPermissions {
+		if strings.Contains(route, " /api/v1/users/") {
+			want[route] = pair
+		}
+	}
+	require.NotEmpty(t, want)
+	assert.Equal(t, want, got, "the users routes must name a qrdbsdk.PermissionUsers* constant")
 }

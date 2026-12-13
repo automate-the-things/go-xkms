@@ -52,6 +52,13 @@ Per-factor constructors and configs:
 Enrollment and verification helpers used by the API layer are `pkg/auth_factors`
 (`piv.go`, `pkcs11.go`, `webauthn.go`).
 
+The `fido2` factor `Credential` is the raw credential ID bytes (the
+credential's raw ID from WebAuthn), never a base64url or other text form:
+`WebAuthnFactorVerifier.Verify` compares the verified credential ID with it
+byte for byte, with no decoding fallback (`pkg/auth_factors/webauthn.go:137`,
+pinned by `pkg/auth_factors/webauthn_encoding_test.go`). An embedder that
+stores its factors elsewhere converts to raw bytes when it enrols the factor.
+
 The interfaces implemented — `qrdbsdk.AuthFactorPlugin`,
 `qrdbsdk.AuthFactorRegistry`, `qrdbsdk.NewFactorRegistry` — belong to go-qrdb
 and are reached through `go-qrdb/sdk/go` only. Never `go-qrdb/pkg/*`.

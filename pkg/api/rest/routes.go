@@ -130,7 +130,7 @@ type RouteSpec struct {
 // hostRoutePatterns are the routes a qrdb host's REST server serves itself,
 // so a module never registers them: /health, its node health, and
 // /v1/ca/bootstrap, first-contact trust, which it serves from the bundle the
-// host supplies (qrdbsdk.WithBootstrapCABundle -- xkmsd passes its CA
+// host supplies (qrdbserver.WithBootstrapCABundle -- xkmsd passes its CA
 // bundle).
 var hostRoutePatterns = map[string]bool{
 	"/health":          true,
@@ -178,6 +178,11 @@ func Routes() []RouteSpec {
 	permIf := func(method, pattern, resource, action string, enabled func(*Server) bool, h func(s *Server) http.HandlerFunc) {
 		specs = append(specs, RouteSpec{Method: method, Pattern: "/api/v1" + pattern, Group: GroupAPIv1, Auth: RouteAuthPermission, Resource: resource, Action: action, Enabled: enabled, Handler: h})
 	}
+	// permBulkIf is permIf for an optional route whose body carries caller
+	// data, so it gets BulkMaxBodyBytes.
+	permBulkIf := func(method, pattern, resource, action string, enabled func(*Server) bool, h func(s *Server) http.HandlerFunc) {
+		specs = append(specs, RouteSpec{Method: method, Pattern: "/api/v1" + pattern, Group: GroupAPIv1, Auth: RouteAuthPermission, Resource: resource, Action: action, Enabled: enabled, MaxBodyBytes: BulkMaxBodyBytes, Handler: h})
+	}
 
 	// --- Backends ---
 	perm("GET", "/backends", auth.ResourceBackends, auth.ActionList, func(s *Server) http.HandlerFunc { return s.handlers.ListBackendsHandler })
@@ -223,6 +228,8 @@ func Routes() []RouteSpec {
 	perm("GET", "/keys/{id}/public-key", auth.ResourceKeys, auth.ActionGet, func(s *Server) http.HandlerFunc { return s.handlers.GetPublicKeyHandler })
 	perm("POST", "/keys/{id}/revoke", auth.ResourceKeys, auth.ActionDelete, func(s *Server) http.HandlerFunc { return s.handlers.RevokeKeyHandler })
 	perm("POST", "/keys/{id}/status", auth.ResourceKeys, auth.ActionRotate, func(s *Server) http.HandlerFunc { return s.handlers.UpdateKeyStatusHandler })
+	perm("POST", "/keys/{id}/deletion", auth.ResourceKeys, auth.ActionDelete, func(s *Server) http.HandlerFunc { return s.handlers.ScheduleKeyDeletionHandler })
+	perm("DELETE", "/keys/{id}/deletion", auth.ResourceKeys, auth.ActionDelete, func(s *Server) http.HandlerFunc { return s.handlers.CancelKeyDeletionHandler })
 	perm("GET", "/keys/{id}/metadata", auth.ResourceKeys, auth.ActionGet, func(s *Server) http.HandlerFunc { return s.handlers.GetKeyMetadataHandler })
 	perm("PUT", "/keys/{id}/metadata", auth.ResourceKeys, auth.ActionRotate, func(s *Server) http.HandlerFunc { return s.handlers.UpdateKeyMetadataHandler })
 	perm("PUT", "/keys/{id}/policy", auth.ResourceKeys, auth.ActionRotate, func(s *Server) http.HandlerFunc { return s.handlers.SetKeyPolicyHandler })
@@ -479,6 +486,19 @@ func Routes() []RouteSpec {
 	permIf("GET", "/attestation/signing-keys/binding", auth.ResourceAttestationSigningKeys, auth.ActionGet, hasSigningKeys, func(s *Server) http.HandlerFunc { return s.signingKeyHandlers.GetHandler })
 	permIf("DELETE", "/attestation/signing-keys/binding", auth.ResourceAttestationSigningKeys, auth.ActionBind, hasSigningKeys, func(s *Server) http.HandlerFunc { return s.signingKeyHandlers.DeleteHandler })
 	permIf("GET", "/attestation/signing-keys/resolve", auth.ResourceAttestationSigningKeys, auth.ActionGet, hasSigningKeys, func(s *Server) http.HandlerFunc { return s.signingKeyHandlers.ResolveHandler })
+	// The attestation Verifier (go-xkms#1660): a tenant's endorsements and
+	// reference values, and quote appraisal. Served only when the server
+	// wires the appraisal handlers.
+	hasAppraiser := func(s *Server) bool { return s.attestationAppraisalHandlers != nil }
+	permIf("PUT", "/attestation/endorsements", auth.ResourceAttestationEndorsements, auth.ActionCreate, hasAppraiser, func(s *Server) http.HandlerFunc { return s.attestationAppraisalHandlers.PutEndorsementHandler })
+	permIf("GET", "/attestation/endorsements", auth.ResourceAttestationEndorsements, auth.ActionList, hasAppraiser, func(s *Server) http.HandlerFunc { return s.attestationAppraisalHandlers.ListEndorsementsHandler })
+	permIf("DELETE", "/attestation/endorsements", auth.ResourceAttestationEndorsements, auth.ActionDelete, hasAppraiser, func(s *Server) http.HandlerFunc { return s.attestationAppraisalHandlers.DeleteEndorsementHandler })
+	permIf("PUT", "/attestation/reference-values", auth.ResourceAttestationReferenceValues, auth.ActionCreate, hasAppraiser, func(s *Server) http.HandlerFunc { return s.attestationAppraisalHandlers.PutReferenceValuesHandler })
+	permIf("GET", "/attestation/reference-values", auth.ResourceAttestationReferenceValues, auth.ActionList, hasAppraiser, func(s *Server) http.HandlerFunc { return s.attestationAppraisalHandlers.ListReferenceValuesHandler })
+	permIf("GET", "/attestation/reference-values/entry", auth.ResourceAttestationReferenceValues, auth.ActionGet, hasAppraiser, func(s *Server) http.HandlerFunc { return s.attestationAppraisalHandlers.GetReferenceValuesHandler })
+	permIf("DELETE", "/attestation/reference-values/entry", auth.ResourceAttestationReferenceValues, auth.ActionDelete, hasAppraiser, func(s *Server) http.HandlerFunc { return s.attestationAppraisalHandlers.DeleteReferenceValuesHandler })
+	// Appraisal evidence carries a whole event log, so it takes the bulk bound.
+	permBulkIf("POST", "/attestation/appraise", auth.ResourceAttestationVerifier, auth.ActionVerify, hasAppraiser, func(s *Server) http.HandlerFunc { return s.attestationAppraisalHandlers.AppraiseHandler })
 
 	// --- Server-side OIDC credentials (pkg/oidc/credential).
 	// oidc_credentials:* is an xkms-owned permission family
@@ -566,18 +586,20 @@ func Routes() []RouteSpec {
 	invite("POST", "/{tenant_id}/{token}/piv/activate", func(s *Server) http.HandlerFunc { return s.handleInviteActivatePIV })
 
 	// --- Users. xkms presents its own user API backed by the embedded
-	// qrdb node; authentication only, no tenant middleware. ---
-	user := func(method, pattern, resource, action string, h func(s *Server) http.HandlerFunc) {
-		specs = append(specs, RouteSpec{Method: method, Pattern: "/api/v1/users" + pattern, Group: GroupUsers, Auth: RouteAuthPermission, Resource: resource, Action: action, Handler: h})
+	// qrdb node; authentication only, no tenant middleware. The user
+	// gates name go-qrdb's users permissions (qrdbsdk.PermissionUsers*),
+	// so the name is go-qrdb's and no local pair can drift from it. ---
+	user := func(method, pattern string, perm qrdbsdk.Permission, h func(s *Server) http.HandlerFunc) {
+		specs = append(specs, RouteSpec{Method: method, Pattern: "/api/v1/users" + pattern, Group: GroupUsers, Auth: RouteAuthPermission, Resource: qrdbsdk.PermissionResource(perm), Action: qrdbsdk.PermissionAction(perm), Handler: h})
 	}
-	user("POST", "/", auth.ResourceUsers, auth.ActionCreate, func(s *Server) http.HandlerFunc { return s.handleCreateUser })
-	user("GET", "/", auth.ResourceUsers, auth.ActionList, func(s *Server) http.HandlerFunc { return s.handleListUsers })
-	user("GET", "/{username}", auth.ResourceUsers, auth.ActionRead, func(s *Server) http.HandlerFunc { return s.handleGetUser })
-	user("GET", "/{username}/credentials", auth.ResourceUsers, auth.ActionRead, func(s *Server) http.HandlerFunc { return s.handleListUserCredentials })
-	user("POST", "/{username}/enable", auth.ResourceUsers, auth.ActionEnable, func(s *Server) http.HandlerFunc { return s.handleEnableUser })
-	user("POST", "/{username}/disable", auth.ResourceUsers, auth.ActionDisable, func(s *Server) http.HandlerFunc { return s.handleDisableUser })
-	user("POST", "/{username}/cert-bindings", auth.ResourceUsers, auth.ActionUpdate, func(s *Server) http.HandlerFunc { return s.handleBindUserCert })
-	user("DELETE", "/{username}", auth.ResourceUsers, auth.ActionDelete, func(s *Server) http.HandlerFunc { return s.handleDeleteUser })
+	user("POST", "/", qrdbsdk.PermissionUsersCreate, func(s *Server) http.HandlerFunc { return s.handleCreateUser })
+	user("GET", "/", qrdbsdk.PermissionUsersList, func(s *Server) http.HandlerFunc { return s.handleListUsers })
+	user("GET", "/{username}", qrdbsdk.PermissionUsersRead, func(s *Server) http.HandlerFunc { return s.handleGetUser })
+	user("GET", "/{username}/credentials", qrdbsdk.PermissionUsersRead, func(s *Server) http.HandlerFunc { return s.handleListUserCredentials })
+	user("POST", "/{username}/enable", qrdbsdk.PermissionUsersEnable, func(s *Server) http.HandlerFunc { return s.handleEnableUser })
+	user("POST", "/{username}/disable", qrdbsdk.PermissionUsersDisable, func(s *Server) http.HandlerFunc { return s.handleDisableUser })
+	user("POST", "/{username}/cert-bindings", qrdbsdk.PermissionUsersUpdate, func(s *Server) http.HandlerFunc { return s.handleBindUserCert })
+	user("DELETE", "/{username}", qrdbsdk.PermissionUsersDelete, func(s *Server) http.HandlerFunc { return s.handleDeleteUser })
 
 	// --- SSH. Each route gates on the permission its MCP method and gRPC
 	// RPC carry (pkg/api/mcp/authz.go, the qrdb.v1.permission options):
@@ -599,6 +621,9 @@ func Routes() []RouteSpec {
 	ssh("DELETE", "/keys/{scope}/{owner}/{name}", auth.ActionDelete, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleDeleteKey })
 	ssh("GET", "/keys/{scope}/{owner}/{name}/public", auth.ActionRead, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleExportPublic })
 	ssh("POST", "/keys/{scope}/{owner}/{name}/sign", auth.ActionWrite, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleSign })
+	ssh("GET", "/caller/keys/{scope}/{name}", auth.ActionRead, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleGetKey })
+	ssh("GET", "/caller/keys/{scope}/{name}/public", auth.ActionRead, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleExportPublic })
+	ssh("POST", "/caller/keys/{scope}/{name}/sign", auth.ActionWrite, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleSign })
 	ssh("POST", "/known-hosts", auth.ActionWrite, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleAddKnownHost })
 	ssh("GET", "/known-hosts", auth.ActionRead, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleListKnownHosts })
 	ssh("DELETE", "/known-hosts/{host}", auth.ActionDelete, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleRemoveKnownHost })
