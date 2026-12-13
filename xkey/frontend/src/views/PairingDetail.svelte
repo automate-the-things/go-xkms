@@ -34,12 +34,28 @@
   let attesting = false;
   let showCertChain = false;
 
-  // Get device from store based on modal props
+  // The device the modal props name, or null ("Device not found") when no
+  // device carries that key: the view never substitutes another device.
   let device: PairedDevice | null = null;
+  // The key of the device an open Unpair confirmation acts on.
+  let confirmKey: string | null = null;
 
   $: {
     const key = $appState.modalProps?.deviceKey as string | undefined;
-    device = $pairedDevices.find((d) => deviceKey(d) === key) || $pairedDevices[0] || null;
+    device = key === undefined
+      ? $pairedDevices[0] || null
+      : $pairedDevices.find((d) => deviceKey(d) === key) || null;
+  }
+
+  // An open confirmation closes when the device it was opened for is gone.
+  $: if (showUnpairConfirm && (!device || deviceKey(device) !== confirmKey)) {
+    showUnpairConfirm = false;
+  }
+
+  function openUnpairConfirm(): void {
+    if (!device) return;
+    confirmKey = deviceKey(device);
+    showUnpairConfirm = true;
   }
 
   $: isConnected = device?.attestationStatus === 'connected';
@@ -103,16 +119,22 @@
     }
   }
 
+  // Unpairs the device the confirmation was opened for: a browser extension
+  // through the pairing service by its origin, a phone or agent through the
+  // phone service by its name.
   async function handleUnpair(): Promise<void> {
-    if (!device) return;
+    const target = device;
+    if (!showUnpairConfirm || !target || deviceKey(target) !== confirmKey) return;
     showUnpairConfirm = false;
-    const ok = await callBackendVoid('PhoneService', 'Unpair', device.name);
+    const ok = target.type === 'extension'
+      ? await callBackendVoid('PairingService', 'Unpair', target.address)
+      : await callBackendVoid('PhoneService', 'Unpair', target.name);
     if (ok) {
-      removeDevice(device);
-      addNotification('info', `Device ${device.name} unpaired`);
+      removeDevice(target);
+      addNotification('info', `Device ${target.name} unpaired`);
       navigateTo('pairing');
     } else {
-      addNotification('error', `Failed to unpair ${device.name}`);
+      addNotification('error', `Failed to unpair ${target.name}`);
     }
   }
 </script>
@@ -434,7 +456,7 @@
           <p class="text-body-medium danger-description">
             Unpair this device. All keys stored on this device will become inaccessible from this desktop.
           </p>
-          <Button variant="danger" size="sm" on:click={() => (showUnpairConfirm = true)}>
+          <Button variant="danger" size="sm" on:click={openUnpairConfirm}>
             Unpair Device
           </Button>
         </div>
