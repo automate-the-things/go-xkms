@@ -196,6 +196,30 @@ eq "a lock that cannot be taken never blocks the build" "0" "$RC"
 eq "it warns and falls back to private caches" "yes" \
 	"$(case $OUT in *"in-toolchain-image: warn: cache lock in volume src-ci-cache-locked-pr-gobuild not taken; using private caches"*) echo yes ;; *) echo no ;; esac)"
 
+# --- a trim holding a volume's lock at startup -------------------------------
+# A trim holds the exclusive lock while it cleans: the holder must not wait
+# for it (through the eviction and remeasure), but fall back to private caches
+# at once (Codex P2 on #2322). The trim here holds it for 15 s.
+section "trim holds the lock at startup"
+mkdir -p "$WORK/vols/src-ci-cache-locked-pr-gobuild"
+flock -x "$WORK/vols/src-ci-cache-locked-pr-gobuild/.ci-cache.lock" sleep 15 &
+trim=$!
+for _ in $(seq 50); do
+	flock -n -s "$WORK/vols/src-ci-cache-locked-pr-gobuild/.ci-cache.lock" true || break
+	sleep 0.1
+done
+started=$SECONDS
+run
+took=$((SECONDS - started))
+pkill -P "$trim" sleep 2>/dev/null # the lock is the sleep's fd: end it first
+wait "$trim" 2>/dev/null
+eq "the stage exits 0 while a trim holds the lock" "0" "$RC"
+eq "the stage starts without waiting for the trim" "yes" "$([ "$took" -lt 10 ] && echo yes || echo "no (${took}s)")"
+eq "it warns and falls back to private caches" "yes" \
+	"$(case $OUT in *"in-toolchain-image: warn: cache lock in volume src-ci-cache-locked-pr-gobuild not taken; using private caches"*) echo yes ;; *) echo no ;; esac)"
+eq "the command never runs on the shared gobuild volume" "no" \
+	"$(grep -q '^GOCACHE=/cache/' "$FAKE_STATE/trivy.out" && echo yes || echo no)"
+
 # --- the stage itself holds its locks for the command's lifetime -------------
 # A holder container that dies after it acknowledged its lock must not leave
 # the build running on a shared volume a trim can then clean (Codex P1 on
