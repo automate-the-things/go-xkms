@@ -43,15 +43,18 @@ func (s *keyUseAuditSink) Emit(_ context.Context, ev qrdbsdk.NodeAuditEvent) err
 	if ev.Timestamp.IsZero() {
 		ev.Timestamp = time.Now().UTC()
 	}
-	details := make(map[string]any, len(ev.Attributes)+4)
+	details := make(map[string]any, len(ev.Attributes))
 	for k, v := range ev.Attributes {
 		details[k] = v
 	}
-	details["actor"] = ev.Actor
-	details["tenant_id"] = ev.TenantID
-	details["resource"] = ev.Resource
-	details["outcome"] = ev.Outcome
+	// The canonical columns go to the store as the record's own actor,
+	// tenant, resource and outcome, so the go-qrdb log keeps the event as
+	// go-xkms wrote it.
 	entry := audit.Entry{
+		Actor:     ev.Actor,
+		TenantID:  ev.TenantID,
+		Resource:  ev.Resource,
+		Outcome:   ev.Outcome,
 		Timestamp: ev.Timestamp,
 		Operation: audit.OperationType(ev.Action),
 		Backend:   attributeString(ev.Attributes, "backend"),
@@ -82,18 +85,14 @@ func (s *keyUseAuditSink) Query(_ context.Context, f qrdbsdk.NodeAuditFilter) (*
 		ev := qrdbsdk.NodeAuditEvent{
 			Timestamp:  e.Timestamp,
 			Action:     string(e.Operation),
-			Actor:      attributeString(e.Details, "actor"),
-			TenantID:   attributeString(e.Details, "tenant_id"),
-			Resource:   attributeString(e.Details, "resource"),
-			Outcome:    attributeString(e.Details, "outcome"),
+			Actor:      e.Actor,
+			TenantID:   e.TenantID,
+			Resource:   e.Resource,
+			Outcome:    e.Outcome,
 			Attributes: make(map[string]any, len(e.Details)),
 		}
 		for k, v := range e.Details {
-			switch k {
-			case "actor", "tenant_id", "resource", "outcome":
-			default:
-				ev.Attributes[k] = v
-			}
+			ev.Attributes[k] = v
 		}
 		if (f.Actor != "" && ev.Actor != f.Actor) || (f.Resource != "" && ev.Resource != f.Resource) ||
 			(f.TenantID != "" && ev.TenantID != f.TenantID) || !strings.HasPrefix(ev.Outcome, f.Outcome) {
