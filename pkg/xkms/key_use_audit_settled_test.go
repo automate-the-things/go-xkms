@@ -115,3 +115,94 @@ func TestKeyUseAudit_DeletionClaimIsAnAuditedDenial(t *testing.T) {
 	svc.SetKeyUseAuditLogger(&audittest.Failing{Err: assert.AnError})
 	require.ErrorIs(t, call(), assert.AnError)
 }
+
+// TestKeyUseAudit_LostSwapToARotationIsRefused pins that a use decided for
+// one version, whose charge then loses its conditional write to another
+// instance's rotation, is refused as a use of a version no longer current:
+// the trail ends on that denial and the new version is charged nothing.
+func TestKeyUseAudit_LostSwapToARotationIsRefused(t *testing.T) {
+	ctx := context.Background()
+	shared := qrdbsdk.NewMemoryKVStore()
+	kv := &beforeWriteKV{MemoryKVStore: shared}
+	storeA, err := keypolicy.NewStore(dao.NewStoreFactory(kv))
+	require.NoError(t, err)
+	storeB, err := keypolicy.NewStore(dao.NewStoreFactory(shared))
+	require.NoError(t, err)
+
+	svc := setupDeriveService(t)
+	rec := &audittest.Recorder{}
+	svc.SetKeyUseAuditLogger(rec)
+	svc.SetKeyPolicyStore(storeA)
+	storeSymmetricKey(t, svc, "kdf-rotated")
+	call := func() error {
+		_, err := svc.DeriveKey(ctx, &transport.DeriveKeyRequest{
+			Backend: "software", KeyID: "kdf-rotated", Algorithm: "hkdf", Hash: "SHA-256", KeyLength: 32, Info: []byte("ctx"),
+		})
+		return err
+	}
+	require.NoError(t, call())
+
+	var rotated keypolicy.Usage
+	kv.hook = func() {
+		// Another instance (its own policy store, so its own lock) rotates
+		// the key after this use was decided and before its charge lands.
+		svc.SetKeyPolicyStore(storeB)
+		defer svc.SetKeyPolicyStore(storeA)
+		require.Equal(t, uint32(2), rotate(t, svc, "", "kdf-rotated"))
+		r, found, err := storeB.Load(ctx, "", "software", "kdf-rotated")
+		require.NoError(t, err)
+		require.True(t, found)
+		rotated = r.Usage
+	}
+	kv.armed.Store(true)
+	before := len(keyUseEvents(rec, "kdf-rotated"))
+
+	var missing *KeyVersionMissingError
+	require.ErrorAs(t, call(), &missing)
+	events := keyUseEvents(rec, "kdf-rotated")[before:]
+	require.Len(t, events, 2, "the decided allow, then the settled refusal")
+	assert.Equal(t, audit.OutcomeAllow, events[0].Outcome)
+	assert.Equal(t, "1", events[0].Details["version"], "the use was decided for version 1")
+	assert.Equal(t, audit.OutcomeDeny, events[1].Outcome, "the trail ends on the settled refusal")
+	assert.Equal(t, KeyUseReasonVersionUnavailable, events[1].Details["reason"])
+
+	after, _, err := storeB.Load(ctx, "", "software", "kdf-rotated")
+	require.NoError(t, err)
+	assert.Equal(t, uint32(2), after.Usage.Version)
+	assert.Equal(t, rotated, after.Usage, "the refused use charged nothing to the new version")
+}
+
+// TestKeyUseAudit_RefusedLateAEADChargeEndsOnADenial pins that when two
+// encryptions requesting an unauthenticated mode both pass the up-front
+// check for the last AEAD operation, and both backends ran their AEAD, the
+// late charge that loses is written as that use's final event, a
+// safety-limit denial, while the accepted late charge writes no event.
+func TestKeyUseAudit_RefusedLateAEADChargeEndsOnADenial(t *testing.T) {
+	ctx := context.Background()
+	svc := keyManagementService(t)
+	rec := &audittest.Recorder{}
+	svc.SetKeyUseAuditLogger(rec)
+	_, err := svc.SetKeySafety(ctx, &transport.SetKeySafetyRequest{Backend: "software", KeyID: "aead", MaxOperations: 1})
+	require.NoError(t, err)
+	k, err := svc.resolveKeyIn(ctx, "software", "aead")
+	require.NoError(t, err)
+
+	require.NoError(t, svc.meterKeyUse(ctx, k, keypolicy.OpEncrypt, meterCheck, 1))
+	require.NoError(t, svc.meterKeyUse(ctx, k, keypolicy.OpEncrypt, meterCheck, 1))
+	checked := len(keyUseEvents(rec, "aead"))
+	require.Equal(t, 2, checked, "each use was decided and written once")
+	require.NoError(t, svc.meterKeyUse(ctx, k, keypolicy.OpEncrypt, meterLate, 1))
+	require.Len(t, keyUseEvents(rec, "aead"), checked, "an accepted late charge writes no event")
+
+	var limit *keypolicy.SafetyLimitError
+	require.ErrorAs(t, svc.meterKeyUse(ctx, k, keypolicy.OpEncrypt, meterLate, 1), &limit)
+	events := keyUseEvents(rec, "aead")[checked:]
+	require.Len(t, events, 1, "the refused late charge is the use's final event")
+	assert.Equal(t, audit.OutcomeDeny, events[0].Outcome)
+	assert.Equal(t, KeyUseReasonSafetyLimit, events[0].Details["reason"])
+	assert.Equal(t, "1", events[0].Details["version"])
+
+	// A refusal whose event cannot be written fails with the write.
+	svc.SetKeyUseAuditLogger(&audittest.Failing{Err: assert.AnError})
+	require.ErrorIs(t, svc.meterKeyUse(ctx, k, keypolicy.OpEncrypt, meterLate, 1), assert.AnError)
+}
