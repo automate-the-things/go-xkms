@@ -567,6 +567,11 @@ type keyUseRun func() (version string, err error)
 // it runs, such as a trial verification: run runs inside the gate, and the
 // audit event names the version it used.
 func (s *XKMSService) admitKeyRun(ctx context.Context, k *versionedKey, op keypolicy.Operation, use keyUse, run keyUseRun, sizes ...uint64) error {
+	// A use naming its version is known before it runs, trial or not: its
+	// backend operation runs only after its event is written.
+	if use.requested != 0 {
+		use.trial = false
+	}
 	var known *keyUse
 	if !use.trial && !use.inDecision {
 		known = &use
