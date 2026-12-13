@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 )
 
 // Class says how a claim's value is known.
@@ -143,6 +144,9 @@ type registryFile struct {
 // a layer list that is not the known layers in order, a duplicate claim name,
 // an unknown layer, class, level or type, and a floor above the default.
 func Load(data []byte) (*Registry, error) {
+	if err := rejectDuplicateKeys(json.NewDecoder(bytes.NewReader(data))); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidRegistry, err)
+	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	var f registryFile
@@ -181,6 +185,48 @@ func Load(data []byte) (*Registry, error) {
 		r.claims = append(r.claims, c)
 	}
 	return r, nil
+}
+
+// rejectDuplicateKeys walks one JSON value and refuses an object that names
+// a member twice. encoding/json keeps the last of repeated members and
+// matches member names case-insensitively, so a repeated key, in any letter
+// case, would silently replace what came before it.
+func rejectDuplicateKeys(dec *json.Decoder) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok {
+		return nil
+	}
+	switch delim {
+	case '{':
+		seen := make(map[string]bool)
+		for dec.More() {
+			tok, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			key, _ := tok.(string)
+			folded := strings.ToLower(strings.ToUpper(key))
+			if seen[folded] {
+				return fmt.Errorf("member %q given twice", key)
+			}
+			seen[folded] = true
+			if err := rejectDuplicateKeys(dec); err != nil {
+				return err
+			}
+		}
+	case '[':
+		for dec.More() {
+			if err := rejectDuplicateKeys(dec); err != nil {
+				return err
+			}
+		}
+	}
+	_, err = dec.Token()
+	return err
 }
 
 func validate(c Claim) error {
