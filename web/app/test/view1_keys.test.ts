@@ -449,5 +449,26 @@ describe("KeysView", () => {
       expect(screen.queryByText(/SECRET · aes256-gcm/)).toBeNull();
       await at("#/keys");
     });
+
+    it("closes an open drawer when the next key link is ambiguous", async () => {
+      await at("#/keys/release/operations?backend=hsm");
+      render(KeysView);
+      expect(await screen.findByText("SECRET · aes256-gcm · hsm")).toBeInTheDocument();
+      // The address now names a key two backends hold: the hsm key must not
+      // stay actionable under it.
+      await at("#/keys/release");
+      await waitFor(() => expect(screen.queryByText(/SECRET · aes256-gcm/)).toBeNull());
+      expect(toasts.some((t) => t.kind === "error" && t.message.includes("soft") && t.message.includes("hsm"))).toBe(true);
+      await at("#/keys");
+    });
+
+    it("closes an open drawer when the next key link names no listed key", async () => {
+      await at("#/keys/release/operations?backend=hsm");
+      render(KeysView);
+      expect(await screen.findByText("SECRET · aes256-gcm · hsm")).toBeInTheDocument();
+      await at("#/keys/gone-1");
+      await waitFor(() => expect(screen.queryByText(/SECRET · aes256-gcm/)).toBeNull());
+      await at("#/keys");
+    });
   });
 });

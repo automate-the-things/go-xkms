@@ -10,7 +10,7 @@
   import { getSDKClient } from "$stores/sdkClient.ts";
   import { can } from "$stores/session.svelte.ts";
   import { showToast } from "$stores/toast.svelte.ts";
-  import { keyDetailPath } from "$lib/keyDetailTabs.ts";
+  import { keyDetailPath, isSymmetric } from "$lib/keyDetailTabs.ts";
   import type { KeyInfo, SigningKeyBinding, SigningKeyResolution } from "@go-xkms/sdk";
 
   const RESOURCE = "attestation_signing_keys";
@@ -25,6 +25,9 @@
   let showBind = $state(false);
   let bRepository = $state("");
   let bKeyId = $state("");
+  // A listed signer is its backend and ID: an ID is unique only within a backend.
+  let bSigner = $state("");
+  const signerRef = (k: KeyInfo): string => JSON.stringify([k.backend, k.key_id]);
   let bBusy = $state(false);
   let bError = $state<string | null>(null);
 
@@ -48,8 +51,12 @@
   async function loadSigners(): Promise<void> {
     if (!can("keys", "list")) return;
     try {
-      const resp = await getSDKClient().keys.list();
-      signers = resp.keys.filter((k) => k.key_type !== "symmetric");
+      // GET /keys names one backend: list each the daemon has, as the Keys
+      // page does, and keep the keys the shared classifier says can sign.
+      const client = getSDKClient();
+      const { backends } = await client.backends.list();
+      const lists = await Promise.all(backends.map((b) => client.keys.list(b.id)));
+      signers = lists.flatMap((resp) => resp.keys).filter((k) => !isSymmetric(k));
     } catch {
       // Without the key list the dialog takes a typed key ID instead.
       signers = [];
@@ -59,6 +66,7 @@
   function openBind(): void {
     bRepository = "";
     bKeyId = "";
+    bSigner = "";
     bError = null;
     showBind = true;
     void loadSigners();
@@ -68,14 +76,16 @@
     bBusy = true;
     bError = null;
     try {
-      const backend = signers.find((k) => k.key_id === bKeyId)?.backend;
+      const signer = signers.length > 0 ? signers.find((k) => signerRef(k) === bSigner) : undefined;
+      const keyId = signer?.key_id ?? bKeyId.trim();
+      const backend = signer?.backend;
       const repository = bRepository.trim();
       await getSDKClient().signingKeys.set({
         repository,
-        key_id: bKeyId,
+        key_id: keyId,
         ...(backend ? { backend } : {}),
       });
-      showToast("success", `${repository} is now signed by "${bKeyId}".`);
+      showToast("success", `${repository} is now signed by "${keyId}".`);
       showBind = false;
       await load();
     } catch (e) {
@@ -162,7 +172,7 @@
         {#each bindings as b (b.repository)}
           <tr>
             <td class="font-mono text-sm">{b.repository}</td>
-            <td><a class="link" href={`#${keyDetailPath(b.key_id)}`}>{b.key_id}</a></td>
+            <td><a class="link" href={`#${keyDetailPath(b.key_id, undefined, undefined, b.backend || undefined)}`}>{b.key_id}</a></td>
             <td>{b.backend || "default"}</td>
             <td class="text-sm">{b.updated_at}</td>
             <td class="text-right">
@@ -224,10 +234,10 @@
       <label class="form-control">
         <span class="label-text">Signing key</span>
         {#if signers.length > 0}
-          <select class="select select-bordered" bind:value={bKeyId}>
+          <select class="select select-bordered" bind:value={bSigner}>
             <option value="" disabled>Choose a key</option>
-            {#each signers as k (k.key_id)}
-              <option value={k.key_id}>{k.key_id} ({k.algorithm}, {k.backend})</option>
+            {#each signers as k (signerRef(k))}
+              <option value={signerRef(k)}>{k.key_id} ({k.algorithm}, {k.backend})</option>
             {/each}
           </select>
         {:else}
@@ -240,7 +250,7 @@
       <button
         class="btn btn-primary"
         onclick={bind}
-        disabled={bBusy || bRepository.trim() === "" || bKeyId === ""}
+        disabled={bBusy || bRepository.trim() === "" || (signers.length > 0 ? bSigner === "" : bKeyId.trim() === "")}
       >
         {#if bBusy}<span class="loading loading-spinner loading-xs"></span>{/if}
         Bind

@@ -72,11 +72,19 @@ describe("certificate key link", () => {
     expect(parseHash("#/keys/cert-1")).toMatchObject({ name: "keys", params: { key: "cert-1", tab: "overview" } });
   });
 
-  it("links the certificate to its key detail", async () => {
+  it("links the certificate to its key detail on the backend that holds it", async () => {
     render(CertDetailView, { props: { id: "cert-1", tab: "overview" } });
 
     const link = await screen.findByRole("link", { name: "Open key cert-1" });
-    expect(link).toHaveAttribute("href", "#/keys/cert-1");
+    // Another backend may hold a key with the same ID: the link names this one.
+    await waitFor(() => expect(link).toHaveAttribute("href", "#/keys/cert-1?backend=pkcs8"));
+  });
+
+  it("names the backend the route gave the certificate", async () => {
+    render(CertDetailView, { props: { id: "cert-1", tab: "overview", backendId: "pkcs8" } });
+
+    const link = await screen.findByRole("link", { name: "Open key cert-1" });
+    expect(link).toHaveAttribute("href", "#/keys/cert-1?backend=pkcs8");
   });
 });
 

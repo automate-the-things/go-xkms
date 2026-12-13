@@ -10,6 +10,7 @@
   import { certExpiry } from "$lib/certExpiry.ts";
   import { certTabs, certTabPath, chainEntries, formatCertDate, type CertTab } from "$lib/certDetail.ts";
   import { findCertBackend } from "$lib/certList.ts";
+  import { keyDetailPath } from "$lib/keyDetailTabs.ts";
   import type { CertificateInfo } from "@go-xkms/sdk";
 
   interface Props {
@@ -229,7 +230,7 @@
         <dt class="text-base-content/70">Key</dt>
         <dd class="flex items-center gap-2">
           <FingerprintGlyph fingerprint={id} />
-          <a href={`#/keys/${encodeURIComponent(id)}`} aria-label={`Open key ${id}`} class="font-id break-all underline"
+          <a href={`#${keyDetailPath(id, undefined, undefined, backendId || backend || undefined)}`} aria-label={`Open key ${id}`} class="font-id break-all underline"
             >{id}</a
           >
         </dd>
