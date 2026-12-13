@@ -31,7 +31,8 @@ case $1 in
   run)
     # A cache-lock holder (`sh -c <hold> ci-cache-lock /c <mode>`) runs here
     # on FAKE_ROOT/<volume>, the volume on the daemon host; any other run
-    # does nothing.
+    # does nothing. Every run is recorded in run.log.
+    printf '%s\n' "$*" >>"$FAKE_STATE/run.log"
     shift
     vol=
     while [ "$#" -gt 0 ]; do
@@ -77,7 +78,21 @@ case $1 in
       elif grep -q ':/cache/gobuild$' "$FAKE_STATE/create.args"; then echo evicted
       else echo private; fi >"$FAKE_STATE/trim"
     fi
+    # FAKE_KILL_HOLDERS: every lock holder container dies after it
+    # acknowledged, before the stage's command runs.
+    if [ -n "${FAKE_KILL_HOLDERS:-}" ]; then
+      pkill -f "ci-cache-lock $FAKE_ROOT/" 2>/dev/null
+      while pgrep -f "ci-cache-lock $FAKE_ROOT/" >/dev/null; do sleep 0.1; done
+    fi
+    [ -z "${FAKE_LOCK:-}" ] || printf '%s\n' "$FAKE_LOCK" >"$FAKE_STATE/lockpath"
     mapfile -t envs <"$FAKE_STATE/env"
+    # The stage's /cache/<v> mounts are FAKE_ROOT/<volume> on this host
+    # (FAKE_STAGE_ROOT overrides, to make the stage's own locks fail).
+    for i in "${!envs[@]}"; do
+      case ${envs[$i]} in
+        CI_CACHE_LOCK_DIRS=*) envs[$i]=${envs[$i]//\/cache\//${FAKE_STAGE_ROOT:-$FAKE_ROOT}/src-ci-cache-locked-pr-} ;;
+      esac
+    done
     # The caller's Go caches, each only when set, before the container's -e
     # values (#2295).
     go_env=()
@@ -91,7 +106,12 @@ exit 99
 EOF
 cat >"$WORK/bin/trivy" <<'EOF'
 #!/usr/bin/env bash
-printf 'TMPDIR=%s\nTRIVY_CACHE_DIR=%s\nargs=%s\n' "$TMPDIR" "$TRIVY_CACHE_DIR" "$*" >"$FAKE_STATE/trivy.out"
+printf 'TMPDIR=%s\nTRIVY_CACHE_DIR=%s\nGOCACHE=%s\nargs=%s\n' "$TMPDIR" "$TRIVY_CACHE_DIR" "${GOCACHE:-}" "$*" >"$FAKE_STATE/trivy.out"
+# The stage's command records whether the lock FAKE_LOCK names keeps a trim's
+# exclusive flock out while it runs.
+if [ -f "$FAKE_STATE/lockpath" ]; then
+  if flock -n -x "$(cat "$FAKE_STATE/lockpath")" true; then echo free; else echo held; fi >"$FAKE_STATE/stage-lock"
+fi
 EOF
 chmod +x "$WORK/bin/docker" "$WORK/bin/trivy"
 
@@ -175,6 +195,38 @@ run FAKE_ROOT=/proc/no-such-volume-root
 eq "a lock that cannot be taken never blocks the build" "0" "$RC"
 eq "it warns and falls back to private caches" "yes" \
 	"$(case $OUT in *"in-toolchain-image: warn: cache lock in volume src-ci-cache-locked-pr-gobuild not taken; using private caches"*) echo yes ;; *) echo no ;; esac)"
+
+# --- the stage itself holds its locks for the command's lifetime -------------
+# A holder container that dies after it acknowledged its lock must not leave
+# the build running on a shared volume a trim can then clean (Codex P1 on
+# #2322): the stage container holds the same shared locks itself.
+section "holder loss after startup"
+for v in gobuild golangci gomod; do
+	run FAKE_KILL_HOLDERS=1 FAKE_LOCK="$WORK/vols/src-ci-cache-locked-pr-$v/.ci-cache.lock"
+	eq "the stage exits 0 with its holders gone ($v)" "0" "$RC"
+	eq "the $v lock is still held by the stage's command" "held" "$(cat "$FAKE_STATE/stage-lock" 2>/dev/null)"
+done
+has "the command runs on the shared gobuild volume" "$FAKE_STATE/trivy.out" "GOCACHE=/cache/gobuild"
+run FAKE_STAGE_ROOT=/proc/no-such-volume-root
+eq "a stage lock that cannot be taken never blocks the build" "0" "$RC"
+has "the command then runs on a private build cache" "$FAKE_STATE/trivy.out" "GOCACHE=/var/tmp/gocache"
+eq "it warns" "yes" \
+	"$(case $OUT in *"in-toolchain-image: warn: stage cache locks not taken; using private caches"*) echo yes ;; *) echo no ;; esac)"
+
+# --- an offline stage never touches the shared module cache ------------------
+# A no-network stage uses the image's baked module cache, so it creates,
+# mounts and locks no gomod volume, which the trim could then never reclaim.
+section "offline stage and the module cache"
+rm -rf "$WORK/vols"
+run IN_IMAGE_NETWORK=none
+eq "the offline stage exits 0" "0" "$RC"
+eq "no container mounts the gomod volume" "no" \
+	"$(cat "$FAKE_STATE/run.log" "$FAKE_STATE/create.args" | grep -q 'cache-locked-pr-gomod' && echo yes || echo no)"
+eq "no gomod lock is taken" "no" "$([ -e "$WORK/vols/src-ci-cache-locked-pr-gomod" ] && echo yes || echo no)"
+has "the build cache is still shared" "$FAKE_STATE/create.args" "src-ci-cache-locked-pr-gobuild:/cache/gobuild"
+run
+eq "a bridge stage mounts the gomod volume" "yes" \
+	"$(grep -q 'src-ci-cache-locked-pr-gomod:/cache/gomod' "$FAKE_STATE/create.args" && echo yes || echo no)"
 
 # --- a stage without its cache lock never mounts the shared caches ------------
 # A job-local mktemp or mkfifo failure leaves no shared lock: a trim in another
