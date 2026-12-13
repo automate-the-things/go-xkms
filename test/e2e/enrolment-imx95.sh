@@ -23,6 +23,8 @@
 #                the board. Without both the CA is taken from the served
 #                chain unauthenticated: the run presents no ADMIN_CERT and
 #                reports no issuance (step 6 and step ca stop)
+#   ORDER_TIMEOUT  seconds the whole ACME order may take (default 300):
+#                past it the ACME path stops at step 3
 #   ACME_TENANT  tenant the ACME certificate names in its first subject OU
 #                (default system: the scripted account has no tenant binding)
 #   WORK         scratch directory (default: a new mktemp -d): each run
@@ -478,6 +480,8 @@ order_step() {
 # the account with the order (new-account + new-order), serves the http-01
 # key authorization on HTTP01_HOST:HTTP01_PORT while the board validates, and
 # finalizes; the step where it stops is read from the client's last log line.
+# The whole order is bounded by ORDER_TIMEOUT seconds: past it the run stops
+# at step 3 and goes on to the certificate-authority path.
 step3_order() {
 	if [[ -z "${ACME_IDENTIFIER:-}" ]]; then
 		echo "NOT REACHED step 3: ACME_IDENTIFIER unset: no DNS name the board resolves to this host for http-01"
@@ -493,8 +497,20 @@ step3_order() {
 			"$RUN/client/e2e.crt" "$RUN/client/e2e.key"
 	} >>"$RUN/client/config.yaml"
 	echo "== steps 3-5: order ${ACME_IDENTIFIER}, http-01 on ${HTTP01_HOST:-*}:${HTTP01_PORT:-80}, finalize"
-	if ! HOME="$RUN/client" "$ACME_CLIENT" -c "$RUN/client/config.yaml" --log-format text \
-		cert request e2e >"$RUN/client/request.log" 2>&1; then
+	if ! command -v timeout >/dev/null 2>&1; then
+		stop 3 "timeout not installed: the order cannot be bounded"
+		not_reached_from 4
+		return 0
+	fi
+	local rc=0 deadline=${ORDER_TIMEOUT:-300}
+	HOME="$RUN/client" timeout --kill-after=5 "$deadline" "$ACME_CLIENT" -c "$RUN/client/config.yaml" \
+		--log-format text cert request e2e >"$RUN/client/request.log" 2>&1 || rc=$?
+	if ((rc == 124 || rc == 137)); then
+		stop 3 "acme-client cert request e2e did not finish within ${deadline} s (ORDER_TIMEOUT)"
+		not_reached_from 4
+		return 0
+	fi
+	if ((rc != 0)); then
 		local last step s
 		last=$(tail -n 1 "$RUN/client/request.log")
 		step=$(order_step "$last")
