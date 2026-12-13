@@ -176,3 +176,40 @@ func TestLockKeyUseAudit_OpensInsideTheDataDirectory(t *testing.T) {
 		t.Fatal("second lock did not succeed after the first was released")
 	}
 }
+
+// TestKeyUseAuditDir_OneTrailPerKeystore pins that every spelling of one
+// keystore (".", its absolute path, a link to it) derives the same trail
+// directory, beside the keystore and never inside it.
+func TestKeyUseAuditDir_OneTrailPerKeystore(t *testing.T) {
+	parent := t.TempDir()
+	keyDir := filepath.Join(parent, "keys")
+	if err := os.MkdirAll(keyDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(parent, "keys-link")
+	if err := os.Symlink(keyDir, link); err != nil {
+		t.Fatal(err)
+	}
+	want := keyUseAuditDir(keyDir)
+	if filepath.Dir(want) == canonicalKeyDir(keyDir) || !filepath.IsAbs(want) {
+		t.Fatalf("trail %s is not an absolute sibling of the keystore", want)
+	}
+	if got := keyUseAuditDir(link); got != want {
+		t.Fatalf("a link to the keystore derives %s, want %s", got, want)
+	}
+	t.Chdir(keyDir)
+	if got := keyUseAuditDir("."); got != want {
+		t.Fatalf("--key-dir . derives %s, want %s", got, want)
+	}
+	t.Chdir(parent)
+	if got := keyUseAuditDir("keys"); got != want {
+		t.Fatalf("a relative keystore derives %s, want %s", got, want)
+	}
+	if got := keyUseAuditDir(filepath.Join("keys-link", ".")); got != want {
+		t.Fatalf("a relative link derives %s, want %s", got, want)
+	}
+	notYet := filepath.Join(link, "fresh")
+	if got, w := keyUseAuditDir(notYet), filepath.Join(canonicalKeyDir(keyDir), "fresh")+".key-use-audit"; got != w {
+		t.Fatalf("a keystore not created yet derives %s, want %s", got, w)
+	}
+}

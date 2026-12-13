@@ -193,7 +193,25 @@ const keyUseAuditFile = "key-use-audit.log"
 // the key directory is a storage engine that refuses to open a directory
 // holding anything it did not write, and the trail opens before it does.
 func keyUseAuditDir(keyDir string) string {
-	return filepath.Clean(keyDir) + ".key-use-audit"
+	return canonicalKeyDir(keyDir) + ".key-use-audit"
+}
+
+// canonicalKeyDir is the absolute path of keyDir with its symbolic links
+// resolved, so every spelling of one keystore (".", a relative path, an
+// absolute path, a link to it) selects the same trail. A keystore not
+// created yet resolves through its parent.
+func canonicalKeyDir(keyDir string) string {
+	abs, err := filepath.Abs(keyDir)
+	if err != nil {
+		return filepath.Clean(keyDir)
+	}
+	if real, err := filepath.EvalSymlinks(abs); err == nil {
+		return real
+	}
+	if parent, err := filepath.EvalSymlinks(filepath.Dir(abs)); err == nil {
+		return filepath.Join(parent, filepath.Base(abs))
+	}
+	return abs
 }
 
 // localKeyUseAudit is the open key-use trail of the process's embedded
