@@ -5,7 +5,11 @@
 // punctuation.
 package ca
 
-import "errors"
+import (
+	"errors"
+
+	"github.com/jeremyhahn/go-xkms/pkg/certsubject"
+)
 
 // Initialization errors indicate issues with CA lifecycle management.
 var (
@@ -137,6 +141,10 @@ var (
 	// or set RequireKeyPassword to false to permit plaintext key storage.
 	ErrKeyPasswordRequired = errors.New("ca: key password required (RequireKeyPassword=true)")
 
+	// ErrCAKeyChanged indicates a password-scoped CA signer's per-Sign key
+	// lookup resolved a key other than the one the signer was created for.
+	ErrCAKeyChanged = errors.New("ca: CA key changed since the signer was created")
+
 	// ErrKeyRetrievalFailed indicates the configured backend returned an
 	// error other than "key not found" (errors.Is(err, backend.ErrKeyNotFound))
 	// while getOrGenerateCAKey checked whether a CA key already exists.
@@ -210,6 +218,11 @@ var (
 	// AIA URL did not sign the certificate that named it, so it is not that
 	// certificate's issuer and is never imported.
 	ErrAIAIssuerSignatureInvalid = errors.New("ca: aia certificate did not sign the child certificate")
+
+	// ErrTargetCertStoreRequired indicates ImportIssuingCAsInto was given no
+	// certificate store. A tenant-scoped import never falls back to the CA's
+	// shared stores.
+	ErrTargetCertStoreRequired = errors.New("ca: aia import requires a target certificate store")
 )
 
 // Serial number errors indicate issues with certificate serial generation.
@@ -376,7 +389,7 @@ var (
 	// Every certificate the CA issues carries its tenant as the subject's
 	// first organizational unit; the system tenant's own certificates name
 	// qrdbsdk.SystemTenantID.
-	ErrTenantRequired = errors.New("ca: certificate request names no tenant")
+	ErrTenantRequired = certsubject.ErrTenantRequired
 
 	// ErrTCGNetworkZoneEmpty indicates an empty network zone was provided.
 	ErrTCGNetworkZoneEmpty = errors.New("ca: network zone must not be empty")
@@ -417,6 +430,11 @@ var (
 	// TPM holds the key; a relying party reading it would conclude only that
 	// the CA had verified less than it did. Issuance refuses instead.
 	ErrTCGMandatoryExtension = errors.New("ca: mandatory tcg certificate extension could not be built")
+
+	// ErrTCGDuplicateExtension indicates a request extension carries the OID
+	// of an extension the CA writes itself. Issuance refuses rather than put
+	// two values under one OID in the certificate.
+	ErrTCGDuplicateExtension = errors.New("ca: request extension duplicates a tcg certificate extension")
 
 	// ErrTCGEKCertUntrusted indicates the endorsement key certificate could
 	// not be chained to a configured TPM-manufacturer trust anchor, or does

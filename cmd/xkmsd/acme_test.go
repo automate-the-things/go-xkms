@@ -387,6 +387,10 @@ func (s *stubRestService) CertificateHandler(w http.ResponseWriter, _ *http.Requ
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (s *stubRestService) RenewalInfoHandler(w http.ResponseWriter, _ *http.Request) {
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (s *stubRestService) ChallengeHandler(w http.ResponseWriter, _ *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }

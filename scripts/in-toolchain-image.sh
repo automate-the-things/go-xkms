@@ -4,8 +4,7 @@
 #   usage: scripts/in-toolchain-image.sh <image> <command...>
 #   e.g.   scripts/in-toolchain-image.sh go-enclave-toolchain:abc make build
 #
-# in-toolchain-template: v4 (ci-template v1.29.4), with v5's bridge GOPROXY
-# (ci-template v1.34.1). Ships beside ci.yml; copy it to
+# in-toolchain-template: v6 (ci-template v1.36; v5 was v1.34.1). Ships beside ci.yml; copy it to
 # scripts/ with the workflow. From go-quicraft's scripts/in-toolchain-image.sh
 # (a141c3c), with the container prefix and uid taken from the environment.
 #
@@ -23,6 +22,12 @@
 # bound, a non-root user, no network. The root filesystem is writable only
 # because `docker cp` cannot write into a read-only one.
 #
+# IN_IMAGE_COPY_OUT (CUSTOMIZE, go-xkms coverage split) names a directory
+# under the checkout that the command writes, e.g. build/coverage/shards. The
+# container works on a copy, so after a successful run that directory is
+# copied back into the runner's checkout, where a later step can upload it.
+# It must be a relative path with no `..`. Unset, nothing is copied back.
+#
 # IN_IMAGE_NETWORK=bridge gives the container a network, for the stages that
 # must reach one: `make deps-check` asks the module proxy for the newest
 # releases, and `make security` fetches the vulnerability databases. Only then
@@ -31,7 +36,7 @@
 # this environment (the four variables dependency-resolution.md §6 has the
 # runner inject), so no token ever appears on a command line.
 #
-# v2 (ci-template v1.22, Company Agent m616 item 2): the caches live in named
+# v2 (ci-template v1.22, Tenant Agent m616 item 2): the caches live in named
 # volumes on the daemon's host (ci-standard.md §6), never in the container's
 # writable layer or its 3 GB /tmp: GOCACHE at /cache/gobuild and
 # GOLANGCI_LINT_CACHE at /cache/golangci for every stage, and, for a bridge
@@ -44,15 +49,15 @@
 # IN_IMAGE_UID by a helper container holding CHOWN and nothing else.
 # scripts/trim-ci-caches.sh bounds their size. CI_CACHE=off mounts none (v1).
 #
-# v3 (ci-template v1.22.2, Company Agent m641 item 2 and m646 item 3): the
+# v3 (ci-template v1.22.2, Tenant Agent m641 item 2 and m646 item 3): the
 # stage runs in this sibling container, so the sibling holds the job slot's
 # CPU bound. The job container's cgroup cpu.max gives it (rounded up; nproc
 # when the job has no quota; IN_IMAGE_CPUS overrides), and the sibling gets
 # --cpus N with GOMAXPROCS=N and GOFLAGS=-p=N. golangci-lint's default
 # concurrency follows the container CPU quota, so lint takes N with no flag.
-# A 4-CPU slot on the Dells gives 4; never a hardcoded number.
+# A 4-CPU runner slot gives 4; never a hardcoded number.
 #
-# v4 (ci-template v1.29.4, Company Agent ruling 261(c); claude-agents #379
+# v4 (ci-template v1.29.4, ruling 261(c); claude-agents #379
 # comment 157032):
 # - The sibling holds the job slot's memory bound the same way (go-qrdb, from
 #   dept-infra #1337; go-trusted-platform #1182). The job container's cgroup
@@ -75,6 +80,10 @@
 #   Unset, the chain is https://proxy.golang.org. There is no `direct` entry
 #   (v5, dependency-resolution.md, "No direct fetch, anywhere"); a private
 #   path is fetched by GOPRIVATE/GONOPROXY, never through GOPROXY.
+# - v6 (ci-template v1.36): a bridge stage also takes TRIVY_DB_REPOSITORY,
+#   TRIVY_JAVA_DB_REPOSITORY and TRIVY_INSECURE when the runner sets them (the
+#   self-hosted pools name the dev-cache ghcr mirror first, the public
+#   repositories after), so trivy's databases come from the LAN.
 #
 # The container is named <CI_STACK_PREFIX>tc-<pid>-<random>, under the prefix
 # scripts/reap-stale-ci-stacks.sh reaps (default <checkout dir>-ci-, which in CI
@@ -168,7 +177,7 @@ args=(
   # Go's build and link scratch ($WORK, go-link-*) on disk, not the 3 GB
   # /tmp tmpfs: `make coverage` links cgo test binaries there and filled it
   # (ENOSPC "final link failed") in 8 Devcontainer jobs on 2026-10-26, on
-  # every Dell runner and omega-b (Company Agent m1417, ruling 219(9);
+  # every self-hosted runner (Company Agent m1417, ruling 219(9);
   # ruling 108). An anonymous volume on the image's /var/tmp (mode 1777) is
   # on the daemon's data disk, and cleanup's `docker rm -v` removes it.
   # trivy's cache (vulnerability and Java DBs) lives there too, not in
@@ -209,11 +218,18 @@ if [ "$network" = bridge ]; then
   # dev-cache ghcr mirror on the LAN first, the public ones after) travel
   # with the stage, so `make security` and `trivy image` fetch the vulnerability
   # and Java databases from the LAN instead of the internet.
+  # TRIVY_INSECURE travels too: a mirror on HTTP or a private CA needs it.
   for v in GOPRIVATE GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 \
     TRIVY_DB_REPOSITORY TRIVY_JAVA_DB_REPOSITORY TRIVY_INSECURE; do
     if [ -n "${!v:-}" ]; then args+=(--env "$v"); fi
   done
 fi
+# make check-public-literals (alone or under make lint-gates) refuses without
+# its pattern input, on every network: the private pattern list and the fork
+# opt-out travel by name only, so the value never reaches the command line.
+for v in RELEASABILITY_PATTERNS PUBLIC_LITERALS_SKIP; do
+  if [ -n "${!v:-}" ]; then args+=(--env "$v"); fi
+done
 
 cleanup() { docker rm -f -v "$name" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
@@ -226,3 +242,12 @@ docker create "${args[@]}" "$image" sh -c "$guard; $*" >/dev/null
 tar -C "$PWD" --owner="$uid" --group="$uid" --numeric-owner -cf - . |
   docker cp -a - "$name:/src"
 docker start -a "$name"
+# CUSTOMIZE (go-xkms coverage split): IN_IMAGE_COPY_OUT, above. set -e has
+# already exited on a failed command, so only a successful run copies back.
+if [ -n "${IN_IMAGE_COPY_OUT:-}" ]; then
+  case $IN_IMAGE_COPY_OUT in
+    /* | *..*) echo "in-toolchain-image: IN_IMAGE_COPY_OUT must be a relative path inside the checkout, not $IN_IMAGE_COPY_OUT" >&2; exit 2 ;;
+  esac
+  mkdir -p "$PWD/$IN_IMAGE_COPY_OUT"
+  docker cp "$name:/src/$IN_IMAGE_COPY_OUT/." "$PWD/$IN_IMAGE_COPY_OUT/"
+fi
