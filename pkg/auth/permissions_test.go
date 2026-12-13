@@ -80,7 +80,6 @@ const (
 	}, rowFamilyDuplicates(resources, actions, families))
 }
 
-
 // The xkms-only actions of the row's families are not in go-qrdb's
 // registry, so the registry-derived check alone would let a removed
 // Action* constant for them return. Each is declared once, as a whole
@@ -173,7 +172,6 @@ var sharedVerbs = map[string]string{
 	"update":  "tpm_policy",
 	"disable": "acme_accounts",
 }
-
 
 // wholePermissionActions are the xkms-only actions of the row's families,
 // each mapped to the whole permission that declares it. pkg/auth declares
