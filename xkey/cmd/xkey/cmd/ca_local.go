@@ -15,9 +15,22 @@ package cmd
 
 import (
 	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
+	"fmt"
 	"log/slog"
+	"net"
+	"net/url"
 	"path/filepath"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -35,6 +48,17 @@ var ErrCALocalNoBarrier = errors.New("ca: local mode needs an initialised barrie
 // ErrCALocalBarrierSealed is returned when the barrier that holds the
 // local CA root key will not unseal.
 var ErrCALocalBarrierSealed = errors.New("ca: the barrier holding the local CA is sealed")
+
+// ErrCALocalIssueRequest is returned when local issuance gets no request.
+var ErrCALocalIssueRequest = errors.New("ca: local issuance needs a request")
+
+// ErrCALocalAlgorithm is returned for a leaf key algorithm local issuance
+// cannot generate.
+var ErrCALocalAlgorithm = errors.New("ca: unsupported leaf key algorithm")
+
+// ErrCALocalSAN is returned for a subject alternative name local issuance
+// cannot encode.
+var ErrCALocalSAN = errors.New("ca: invalid subject alternative name")
 
 // localCACommonName is the subject common name of the local root CA.
 const localCACommonName = "xKey Local CA"
@@ -133,4 +157,104 @@ func connectLocalCA(cmd *cobra.Command) (transport.Client, error) {
 		return nil, err
 	}
 	return &localCAClient{Client: client, closeStore: closeStore}, nil
+}
+
+// IssueCertificate generates the leaf key here, in the caller, and has the
+// local CA sign its CSR, so the caller receives the private key and the CA
+// keeps no copy of it.
+func (c *localCAClient) IssueCertificate(ctx context.Context, req *transport.IssueCertificateRequest) (*transport.IssueCertificateResponse, error) {
+	if req == nil {
+		return nil, ErrCALocalIssueRequest
+	}
+	key, err := generateLocalLeafKey(req.Algorithm)
+	if err != nil {
+		return nil, err
+	}
+	csrPEM, err := localLeafCSR(key, req)
+	if err != nil {
+		return nil, err
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		return nil, err
+	}
+	signed, err := c.SignCSR(ctx, &transport.SignCSRRequest{
+		CSRPEM:       csrPEM,
+		Profile:      req.Profile,
+		ValidityDays: req.ValidityDays,
+		TenantID:     req.TenantID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &transport.IssueCertificateResponse{
+		CertificatePEM: signed.CertificatePEM,
+		ChainPEM:       signed.ChainPEM,
+		PrivateKeyPEM:  pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}),
+		SerialNumber:   signed.SerialNumber,
+	}, nil
+}
+
+// generateLocalLeafKey generates a leaf key for algorithm; empty means
+// ECDSA P-256.
+func generateLocalLeafKey(algorithm string) (crypto.Signer, error) {
+	switch strings.ToLower(algorithm) {
+	case "", "ecdsa-p256":
+		return ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	case "ecdsa-p384":
+		return ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	case "ecdsa-p521":
+		return ecdsa.GenerateKey(elliptic.P521(), rand.Reader)
+	case "rsa2048":
+		return rsa.GenerateKey(rand.Reader, 2048)
+	case "rsa3072":
+		return rsa.GenerateKey(rand.Reader, 3072)
+	case "rsa4096":
+		return rsa.GenerateKey(rand.Reader, 4096)
+	case "ed25519":
+		_, key, err := ed25519.GenerateKey(rand.Reader)
+		return key, err
+	default:
+		return nil, fmt.Errorf("%w: %q", ErrCALocalAlgorithm, algorithm)
+	}
+}
+
+// localLeafCSR builds the PEM CSR for req's subject and SANs, signed by key.
+func localLeafCSR(key crypto.Signer, req *transport.IssueCertificateRequest) ([]byte, error) {
+	tmpl := &x509.CertificateRequest{Subject: pkix.Name{CommonName: req.CommonName}}
+	if req.Organization != "" {
+		tmpl.Subject.Organization = []string{req.Organization}
+	}
+	for _, san := range req.SANs {
+		kind, value, _ := strings.Cut(san, ":")
+		switch strings.ToUpper(kind) {
+		case "DNS":
+			tmpl.DNSNames = append(tmpl.DNSNames, value)
+		case "IP":
+			ip := net.ParseIP(value)
+			if ip == nil {
+				return nil, fmt.Errorf("%w: %q", ErrCALocalSAN, san)
+			}
+			tmpl.IPAddresses = append(tmpl.IPAddresses, ip)
+		case "EMAIL":
+			tmpl.EmailAddresses = append(tmpl.EmailAddresses, value)
+		case "URI":
+			u, err := url.Parse(value)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %q", ErrCALocalSAN, san)
+			}
+			tmpl.URIs = append(tmpl.URIs, u)
+		default:
+			if ip := net.ParseIP(san); ip != nil {
+				tmpl.IPAddresses = append(tmpl.IPAddresses, ip)
+			} else {
+				tmpl.DNSNames = append(tmpl.DNSNames, san)
+			}
+		}
+	}
+	der, err := x509.CreateCertificateRequest(rand.Reader, tmpl, key)
+	if err != nil {
+		return nil, err
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}), nil
 }

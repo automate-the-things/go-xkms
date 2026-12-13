@@ -227,6 +227,46 @@ func assertLeafKeyMatches(t *testing.T, issued *transport.IssueCertificateRespon
 	assert.True(t, pub.Equal(cert.PublicKey), "the private key matches the certificate's public key")
 }
 
+func TestCALocal_LeafKeyAlgorithms(t *testing.T) {
+	for _, alg := range []string{"", "ecdsa-p256", "ECDSA-P384", "ecdsa-p521", "rsa2048", "ed25519"} {
+		key, err := generateLocalLeafKey(alg)
+		require.NoError(t, err, alg)
+		require.NotNil(t, key, alg)
+	}
+	_, err := generateLocalLeafKey("dsa1024")
+	require.ErrorIs(t, err, ErrCALocalAlgorithm)
+}
+
+func TestCALocal_LeafCSRCarriesSubjectAndSANs(t *testing.T) {
+	key, err := generateLocalLeafKey("")
+	require.NoError(t, err)
+	csrPEM, err := localLeafCSR(key, &transport.IssueCertificateRequest{
+		CommonName:   "leaf.example.test",
+		Organization: "Example",
+		SANs:         []string{"DNS:a.example.test", "IP:192.0.2.1", "Email:ops@example.test", "URI:spiffe://example.test/svc", "b.example.test", "192.0.2.2"},
+	})
+	require.NoError(t, err)
+	block, _ := pem.Decode(csrPEM)
+	require.NotNil(t, block)
+	csr, err := x509.ParseCertificateRequest(block.Bytes)
+	require.NoError(t, err)
+	require.NoError(t, csr.CheckSignature())
+	assert.Equal(t, "leaf.example.test", csr.Subject.CommonName)
+	assert.Equal(t, []string{"Example"}, csr.Subject.Organization)
+	assert.Equal(t, []string{"a.example.test", "b.example.test"}, csr.DNSNames)
+	require.Len(t, csr.IPAddresses, 2)
+	assert.Equal(t, []string{"ops@example.test"}, csr.EmailAddresses)
+	require.Len(t, csr.URIs, 1)
+
+	_, err = localLeafCSR(key, &transport.IssueCertificateRequest{CommonName: "x", SANs: []string{"IP:not-an-ip"}})
+	require.ErrorIs(t, err, ErrCALocalSAN)
+}
+
+func TestCALocal_IssueNilRequest(t *testing.T) {
+	_, err := (&localCAClient{}).IssueCertificate(context.Background(), nil)
+	require.ErrorIs(t, err, ErrCALocalIssueRequest)
+}
+
 // assertNoPlainCAKeys fails when a record under ca/keys/ in engine parses as
 // a private key, closes engine, and returns how many records it read.
 func assertNoPlainCAKeys(t *testing.T, engine xkms.StorageBackend) int {
