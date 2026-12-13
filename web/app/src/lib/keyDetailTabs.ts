@@ -132,17 +132,35 @@ export function roleMay(op: KeyOperation, can: Can): boolean {
 }
 
 /**
+/**
+ * The backend types that compute an HMAC. The server computes it from the raw
+ * symmetric key bytes (rawSymmetricWrappingKey), which only the software
+ * backends release: PKCS#11 and the cloud KMS backends refuse Raw(). The
+ * backend list advertises no HMAC algorithms, so every other backend type,
+ * and a backend whose type is not known, gets HMAC disabled.
+ */
+const HMAC_BACKEND_TYPES = new Set(["software", "symmetric"]);
+
+/** STATUS_UNREAD is the status argument for a metadata lookup that failed. */
+export const STATUS_UNREAD = null;
+
+/**
  * operationDisabledReason says why the operation cannot run on the key, or
  * returns null when it can. state is the current version's state, undefined
  * while unknown (the role cannot list versions, or they are still loading).
- * A disabled key still verifies; a retired key runs nothing.
+ * status is the key's status from its metadata: undefined while unknown (the
+ * role cannot read metadata, or it is loading), null when the lookup failed.
+ * backendType is the type of the backend that holds the key, undefined when
+ * not known. A disabled key still verifies; a retired, compromised or
+ * pending-deletion key runs nothing.
  */
 export function operationDisabledReason(
   op: KeyOperation,
   key: KeyInfo,
   state: KeyVersionState | undefined,
   can: Can,
-  status?: string,
+  status?: string | null,
+  backendType?: string,
 ): string | null {
   const def = KEY_OPERATIONS.find((o) => o.id === op);
   if (def === undefined) return "Unknown operation.";
@@ -155,10 +173,20 @@ export function operationDisabledReason(
   if (def.keyTypes.length > 0 && !def.keyTypes.includes(keyFamily(key))) {
     return `${def.label} needs ${def.needs ?? def.keyTypes.join(" or ")}; this key is ${key.key_type} (${key.algorithm}).`;
   }
+  if (op === "hmac" && (backendType === undefined || !HMAC_BACKEND_TYPES.has(backendType))) {
+    return backendType === undefined
+      ? "HMAC needs a backend that computes it, and this key's backend type is not known."
+      : `HMAC needs a software backend: the ${backendType} backend does not release the raw key bytes an HMAC is computed from.`;
+  }
   // The key's own status (GET /keys/{id}/metadata): disabling or revoking a
   // key leaves its current version enabled, so the version state alone does
-  // not show it. Verify still checks old signatures.
-  if (status !== undefined && status !== "" && !OPERABLE_KEY_STATUSES.has(status) && op !== "verify") {
+  // not show it. Verify still checks old signatures on a disabled key only:
+  // the server refuses every operation on a revoked (compromised) key and
+  // on one pending deletion.
+  if (status === STATUS_UNREAD) {
+    return "The key's status could not be read: retry before running operations.";
+  }
+  if (status !== undefined && status !== "" && !OPERABLE_KEY_STATUSES.has(status) && !(op === "verify" && status === "disabled")) {
     return `The key is ${status.replace(/_/g, " ")}: it runs no ${def.label} until it is enabled.`;
   }
   if (state === "retired") {
@@ -178,9 +206,12 @@ export function enabledOperations(
   key: KeyInfo,
   state: KeyVersionState | undefined,
   can: Can,
-  status?: string,
+  status?: string | null,
+  backendType?: string,
 ): KeyOperation[] {
-  return KEY_OPERATIONS.filter((o) => operationDisabledReason(o.id, key, state, can, status) === null).map((o) => o.id);
+  return KEY_OPERATIONS.filter((o) => operationDisabledReason(o.id, key, state, can, status, backendType) === null).map(
+    (o) => o.id,
+  );
 }
 
 /**
