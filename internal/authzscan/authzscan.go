@@ -390,7 +390,7 @@ func scanFunc(fset *token.FileSet, fn *ast.FuncDecl, seams []Seam, constants map
 		sites []Site
 		fail  error
 	)
-	locals := localNames(fn)
+	locals := localScopes(fn)
 	ast.Inspect(fn.Body, func(node ast.Node) bool {
 		if fail != nil {
 			return false
@@ -478,16 +478,17 @@ func resolvePair(fset *token.FileSet, pos string, args []ast.Expr, seam Seam, co
 // package the file imports by path: a go-qrdb SDK constant listed in
 // Permissions, or a pkg/xkms whole permission listed in XKMSPermissions. The
 // package is found through imports (local name to import path), never by the
-// identifier's text, so a name the enclosing function declares (locals) or a
-// name the file does not import supplies no permission.
-func resolvePermission(fset *token.FileSet, arg ast.Expr, imports map[string]string, locals map[string]struct{}) (string, string, error) {
+// identifier's text, so a name the enclosing function declares in a scope
+// that holds the selector (locals) or a name the file does not import
+// supplies no permission.
+func resolvePermission(fset *token.FileSet, arg ast.Expr, imports map[string]string, locals localDecls) (string, string, error) {
 	pos := position(fset, arg.Pos())
 	switch expr := arg.(type) {
 	case *ast.BasicLit:
 		return "", "", &RawLiteralError{Pos: pos, Literal: expr.Value}
 	case *ast.SelectorExpr:
 		if ident, ok := expr.X.(*ast.Ident); ok {
-			_, shadowed := locals[ident.Name]
+			shadowed := locals.shadows(ident.Name, ident.Pos())
 			if path, imported := imports[ident.Name]; imported && !shadowed {
 				if p, known := permissionTable(path)[expr.Sel.Name]; known {
 					return qrdbsdk.PermissionResource(p), qrdbsdk.PermissionAction(p), nil
@@ -553,56 +554,104 @@ func fileImports(file *ast.File) map[string]string {
 	return imports
 }
 
-// localNames is every name fn declares anywhere in its receiver, signature
-// or body (parameters, results, :=, var and const, range variables, function
-// literal parameters, local types). It is deliberately coarse: a name
-// declared in any scope of fn is treated as shadowing an import of the same
-// name throughout fn, so a local variable can never pass for a package.
-func localNames(fn *ast.FuncDecl) map[string]struct{} {
-	names := make(map[string]struct{})
-	addIdent := func(expr ast.Expr) {
-		if ident, ok := expr.(*ast.Ident); ok && ident.Name != "_" {
-			names[ident.Name] = struct{}{}
+// localDecls maps each name a function declares to the source spans in which
+// that declaration is in scope.
+type localDecls map[string][]declSpan
+
+// declSpan is the half-open source range [from, to) a local declaration
+// covers.
+type declSpan struct{ from, to token.Pos }
+
+// shadows reports whether a local declaration of name is in scope at pos.
+func (d localDecls) shadows(name string, pos token.Pos) bool {
+	for _, span := range d[name] {
+		if span.from <= pos && pos < span.to {
+			return true
 		}
 	}
-	addFields := func(list *ast.FieldList) {
+	return false
+}
+
+// localScopes records every name fn declares (receiver, parameters,
+// results, :=, var and const, range variables, function literal parameters,
+// local types) with the span Go's scoping rules give it: a parameter covers
+// its function's body, and a local declaration covers the rest of its
+// innermost enclosing block or statement from the end of its declaring
+// statement (a type from its name). A selector is shadowed only where such a
+// declaration is in scope, so a callback parameter or a sibling block's
+// variable leaves an import of the same name usable elsewhere in fn.
+func localScopes(fn *ast.FuncDecl) localDecls {
+	decls := make(localDecls)
+	if fn.Body == nil {
+		return decls
+	}
+	add := func(expr ast.Expr, from, to token.Pos) {
+		if ident, ok := expr.(*ast.Ident); ok && ident.Name != "_" {
+			decls[ident.Name] = append(decls[ident.Name], declSpan{from: from, to: to})
+		}
+	}
+	addFields := func(list *ast.FieldList, body *ast.BlockStmt) {
 		if list == nil {
 			return
 		}
 		for _, field := range list.List {
 			for _, name := range field.Names {
-				addIdent(name)
+				add(name, body.Pos(), body.End())
 			}
 		}
 	}
-	addFields(fn.Recv)
-	ast.Inspect(fn, func(node ast.Node) bool {
+	addFields(fn.Recv, fn.Body)
+	addFields(fn.Type.TypeParams, fn.Body)
+	addFields(fn.Type.Params, fn.Body)
+	addFields(fn.Type.Results, fn.Body)
+
+	// stack holds the node being visited and its ancestors from fn.Body down;
+	// the innermost block or statement among the ancestors bounds a
+	// declaration made directly inside it.
+	var stack []ast.Node
+	enclosingEnd := func() token.Pos {
+		for i := len(stack) - 1; i >= 0; i-- {
+			switch stack[i].(type) {
+			case *ast.BlockStmt, *ast.IfStmt, *ast.ForStmt, *ast.RangeStmt,
+				*ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt,
+				*ast.CaseClause, *ast.CommClause:
+				return stack[i].End()
+			}
+		}
+		return fn.Body.End()
+	}
+	ast.Inspect(fn.Body, func(node ast.Node) bool {
+		if node == nil {
+			stack = stack[:len(stack)-1]
+			return true
+		}
 		switch n := node.(type) {
-		case *ast.FuncType:
-			addFields(n.TypeParams)
-			addFields(n.Params)
-			addFields(n.Results)
+		case *ast.FuncLit:
+			addFields(n.Type.TypeParams, n.Body)
+			addFields(n.Type.Params, n.Body)
+			addFields(n.Type.Results, n.Body)
 		case *ast.AssignStmt:
 			if n.Tok == token.DEFINE {
 				for _, lhs := range n.Lhs {
-					addIdent(lhs)
+					add(lhs, n.End(), enclosingEnd())
 				}
 			}
 		case *ast.RangeStmt:
 			if n.Tok == token.DEFINE {
-				addIdent(n.Key)
-				addIdent(n.Value)
+				add(n.Key, n.Body.Pos(), n.Body.End())
+				add(n.Value, n.Body.Pos(), n.Body.End())
 			}
 		case *ast.ValueSpec:
 			for _, name := range n.Names {
-				addIdent(name)
+				add(name, n.End(), enclosingEnd())
 			}
 		case *ast.TypeSpec:
-			addIdent(n.Name)
+			add(n.Name, n.Name.Pos(), enclosingEnd())
 		}
+		stack = append(stack, node)
 		return true
 	})
-	return names
+	return decls
 }
 
 func matchSeam(seams []Seam, method string, args int) (Seam, bool) {
