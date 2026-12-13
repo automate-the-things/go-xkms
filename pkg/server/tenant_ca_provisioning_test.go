@@ -185,6 +185,31 @@ func TestProvisionTenantCAKeys_EnsureErrorIsTyped(t *testing.T) {
 	assert.ErrorIs(t, err, ensureErr)
 }
 
+// reclaimFailingKeys provisions like fakeTenantCAKeys but cannot reclaim a
+// deleted tenant's login CA material (an AWS client that cannot release the
+// alias answers Delete with ErrUnsupported).
+type reclaimFailingKeys struct {
+	*fakeTenantCAKeys
+	reclaims int
+}
+
+func (k *reclaimFailingKeys) ReclaimWithdrawnTenants(context.Context) error {
+	k.reclaims++
+	return errors.ErrUnsupported
+}
+
+// The boot pass reclaims deleted tenants' material best-effort: a cleanup
+// failure for a tenant already gone is reported, never a reason to refuse
+// to start serving the live ones.
+func TestProvisionTenantCAKeys_ReclaimFailureDoesNotBlockBoot(t *testing.T) {
+	svc := &fakeTenantService{tenants: []string{"tenant-a"}}
+	keys := &reclaimFailingKeys{fakeTenantCAKeys: newFakeTenantCAKeys()}
+
+	require.NoError(t, provisionTenantCAKeysWith(context.Background(), svc, keys))
+	assert.Equal(t, 1, keys.reclaims, "the boot pass still attempts the reclaim")
+	assert.Equal(t, 1, keys.provisioned["tenant-a"], "live tenants are provisioned")
+}
+
 func TestProvisionTenantCAKeys_ListErrorIsTyped(t *testing.T) {
 	listErr := errors.New("list failed")
 	svc := &fakeTenantService{listErr: listErr}
@@ -220,6 +245,21 @@ func TestServer_AdoptTenantService_Nil(t *testing.T) {
 	s := &Server{tenantCAKeys: newTenantCAKeyFactory()}
 	s.adoptTenantService(nil)
 	assert.Nil(t, s.tenantService)
+}
+
+// A clustered node with no lease service fails closed: a process-local lock
+// would let a peer provision the same tenant's login CA key at once. A
+// standalone node keeps the process-local lock.
+func TestServer_TenantCAClusterLeases_ClusteredWithoutLeasesFailsClosed(t *testing.T) {
+	clustered := newMinimalServer(t, &config.Config{Cluster: config.ClusterConfig{Enabled: true}})
+	leases, err := clustered.clusterLeases()
+	require.Error(t, err, "a clustered node without a lease service must not lock process-locally")
+	assert.Nil(t, leases)
+
+	standalone := newMinimalServer(t, &config.Config{})
+	leases, err = standalone.clusterLeases()
+	require.NoError(t, err)
+	assert.Nil(t, leases, "a standalone node locks process-locally")
 }
 
 // The factory reads the server's backends only after the boot pass binds it:
