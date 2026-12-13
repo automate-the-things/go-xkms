@@ -28,6 +28,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	adminv1 "github.com/jeremyhahn/go-xkms/api/proto/admin/v1"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 )
@@ -198,13 +199,48 @@ func TestUnaryAuthorizationInterceptor_RealPeerCredentials_MapsConfiguredUID(t *
 			ran = true
 			id := auth.GetIdentity(ctx)
 			require.NotNil(t, id)
-			assert.Equal(t, []string{RoleAdmin}, id.Roles)
+			assert.Equal(t, []string{qrdbsdk.SystemRoleID("", qrdbsdk.RoleNameAdmin)}, id.Roles)
 			return "ok", nil
 		})
 
 	require.NoError(t, err)
 	assert.True(t, ran)
 	assert.Equal(t, []string{"certs:revoke"}, rbac.requested)
+}
+
+// TestUnaryAuthorizationInterceptor_RealPeerCredentials_RoleNameConfersNothing
+// resolves held roles by ID only, as go-qrdb's RBAC does: the identity the
+// mapper builds for the real peer UID is allowed, while an identity carrying
+// only the role name is denied.
+func TestUnaryAuthorizationInterceptor_RealPeerCredentials_RoleNameConfersNothing(t *testing.T) {
+	client, server := realUnixConnPair(t)
+	defer client.Close()
+	defer server.Close()
+
+	realCreds, err := peerCredentialsFromConn(server)
+	require.NoError(t, err)
+
+	roleMapping := &RoleMapping{AdminUIDs: []uint32{realCreds.UID}}
+	gate, rbac := newTestGate()
+	rbac.idsOnly = true
+	interceptor := UnaryAuthorizationInterceptor(roleMapping, gate, testLogger())
+	info := &grpc.UnaryServerInfo{FullMethod: adminv1.AdminService_RevokeCertificate_FullMethodName}
+
+	mapped := false
+	ctx := context.WithValue(context.Background(), peerCredentialsKey{}, realCreds)
+	_, err = interceptor(ctx, nil, info, okHandler(&mapped))
+	require.NoError(t, err)
+	assert.True(t, mapped, "the mapped peer's role ID is resolved by an ID-only RBAC")
+
+	named := false
+	nameCtx := auth.WithIdentity(context.Background(), &auth.Identity{
+		Subject: "uid:x", Roles: []string{qrdbsdk.RoleNameAdmin},
+	})
+	_, err = interceptor(nameCtx, nil, info, okHandler(&named))
+	require.Error(t, err)
+	assert.Equal(t, codes.PermissionDenied, status.Code(err))
+	assert.False(t, named, "a role name on an identity confers nothing")
+	assert.Equal(t, []string{"certs:revoke", "certs:revoke"}, rbac.requested)
 }
 
 // TestUnaryAuthorizationInterceptor_RealPeerCredentials_UnmappedUIDDenied
