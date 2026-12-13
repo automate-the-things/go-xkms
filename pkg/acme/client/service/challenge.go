@@ -230,7 +230,7 @@ func WriteHTTP01TokenFile(webroot, token, keyAuth string, logger *slog.Logger) e
 	if err != nil {
 		return caerrors.StorageFailureError("failed to create token file: %v", err)
 	}
-	if _, err := f.Write([]byte(keyAuth)); err != nil {
+	if _, err := f.WriteString(keyAuth); err != nil {
 		_ = f.Close()
 		_ = os.Remove(tokenPath)
 		return caerrors.StorageFailureError("failed to write token file: %v", err)

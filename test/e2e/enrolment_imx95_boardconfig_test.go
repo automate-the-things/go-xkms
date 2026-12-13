@@ -107,7 +107,7 @@ func checkLabResolver(t *testing.T, addr string) {
 		t.Fatalf("caa_dns_server %q is not host:port: %v", addr, err)
 	}
 	ip := net.ParseIP(host)
-	if ip == nil || !(ip.IsPrivate() || ip.IsLoopback()) {
+	if ip == nil || (!ip.IsPrivate() && !ip.IsLoopback()) {
 		t.Fatalf("caa_dns_server %q is not a lab (private) resolver address", addr)
 	}
 }
