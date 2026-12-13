@@ -4,10 +4,21 @@
   // is imported on the FROST page, so this page links there when FROST is on.
   import PageHeader from "$components/PageHeader.svelte";
   import ImportWizard from "$components/keys/ImportWizard.svelte";
-  import { hasCapability } from "$stores/session.svelte.ts";
+  import Alert from "$components/Alert.svelte";
+  import { can, hasCapability } from "$stores/session.svelte.ts";
   import { navigateTo } from "$stores/router.svelte.ts";
 
   let showWizard = $state(false);
+  let imported = $state(false);
+
+  // The key list needs keys:list; a role with keys:import alone stays here.
+  function onImported(): void {
+    if (can("keys", "list")) {
+      navigateTo("/keys");
+      return;
+    }
+    imported = true;
+  }
 </script>
 
 <PageHeader title="Import" subtitle="Bring existing key material into a backend" />
@@ -19,7 +30,16 @@
       <p class="text-sm">
         Wrap key material under a backend's import wrapping key and import it as a new key.
       </p>
-      <button class="btn btn-primary btn-sm w-fit" onclick={() => (showWizard = true)}>Import key material</button>
+      <button
+        class="btn btn-primary btn-sm w-fit"
+        onclick={() => {
+          imported = false;
+          showWizard = true;
+        }}>Import key material</button
+      >
+      {#if imported}
+        <Alert kind="success"><span>Key imported. Your role cannot list keys, so it is not shown here.</span></Alert>
+      {/if}
     </div>
   </section>
 
@@ -37,5 +57,5 @@
 </div>
 
 {#if showWizard}
-  <ImportWizard onClose={() => (showWizard = false)} onImported={() => navigateTo("/keys")} />
+  <ImportWizard onClose={() => (showWizard = false)} {onImported} />
 {/if}

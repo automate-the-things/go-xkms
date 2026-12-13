@@ -8,6 +8,7 @@
   import { onMount } from "svelte";
   import { getSDKClient } from "$stores/sdkClient.ts";
   import { showToast } from "$stores/toast.svelte.ts";
+  import { can } from "$stores/session.svelte.ts";
   import { isB64, b64Bytes, bytesToB64 } from "$lib/b64.ts";
   import Modal from "$components/Modal.svelte";
   import Alert from "$components/Alert.svelte";
@@ -54,18 +55,28 @@
   // A one-shot load on mount, not an $effect: the backend list does not depend
   // on any reactive state here, and an $effect would re-run on unrelated
   // changes.
+  // Listing backends needs backends:list, which an import-only role lacks:
+  // then the operator types a backend ID they know instead.
+  let typedBackend = $state(false);
   onMount(async () => {
+    if (!can("backends", "list")) {
+      typedBackend = true;
+      return;
+    }
     try {
       const resp = await getSDKClient().backends.list();
       backends = resp.backends;
       const first = resp.backends[0];
       if (first !== undefined) backend = first.id;
+      else typedBackend = true;
     } catch (e) {
+      typedBackend = true;
       err = e instanceof Error ? e.message : String(e);
     }
   });
 
   async function fetchParams(): Promise<void> {
+    backend = backend.trim();
     if (backend === "" || keyId.trim() === "") {
       err = "Backend and key ID are required.";
       return;
@@ -188,11 +199,24 @@
       <div class="grid grid-cols-2 gap-3">
         <label class="form-control">
           <span class="label-text">Backend</span>
-          <select class="select select-bordered select-sm" bind:value={backend}>
-            {#each backends as b (b.id)}
-              <option value={b.id}>{b.id} · {b.type}</option>
-            {/each}
-          </select>
+          {#if typedBackend}
+            <input
+              class="input input-bordered input-sm"
+              bind:value={backend}
+              placeholder="backend ID"
+              aria-label="Backend"
+              aria-describedby="import-backend-typed"
+            />
+            <span id="import-backend-typed" class="label-text-alt text-base-content/60">
+              The backend list is unavailable to your role: give a backend ID you know.
+            </span>
+          {:else}
+            <select class="select select-bordered select-sm" bind:value={backend}>
+              {#each backends as b (b.id)}
+                <option value={b.id}>{b.id} · {b.type}</option>
+              {/each}
+            </select>
+          {/if}
         </label>
         <label class="form-control">
           <span class="label-text">Key ID</span>
