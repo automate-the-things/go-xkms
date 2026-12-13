@@ -29,7 +29,8 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 
 	adminv1 "github.com/jeremyhahn/go-xkms/api/proto/admin/v1"
-	apiserver "github.com/jeremyhahn/go-xkms/pkg/acme/api/server"
+	// xkmsd's gRPC "json" codec registers itself, as in the daemon.
+	_ "github.com/jeremyhahn/go-xkms/pkg/acme/api/server"
 	"github.com/jeremyhahn/go-xkms/pkg/apimodule"
 	"github.com/jeremyhahn/go-xkms/sdk/go/acme/errors"
 )
@@ -44,7 +45,8 @@ func (grpcStatusAdmin) GetStatus(context.Context, *emptypb.Empty) (*adminv1.CASt
 }
 
 // serveXKMSDAdminGRPC serves xkmsd's own AdminService registration
-// (pkg/apimodule, decoded by xkmsd's json codec) over TLS on a TCP port and
+// (pkg/apimodule; the server selects xkmsd's registered json codec, as
+// the daemon does) over TLS on a TCP port and
 // returns its bare host:port, as xkmsctl passes grpcs://host:port to the
 // SDK, with a client TLS configuration that trusts it.
 func serveXKMSDAdminGRPC(t *testing.T) (string, *tls.Config) {
@@ -60,8 +62,7 @@ func serveXKMSDAdminGRPC(t *testing.T) (string, *tls.Config) {
 		apimodule.WithAdminGRPCService(func() adminv1.AdminServiceServer { return grpcStatusAdmin{} }))
 	require.NoError(t, err)
 	srv := grpc.NewServer(
-		grpc.Creds(credentials.NewTLS(&tls.Config{Certificates: []tls.Certificate{serverCert}, MinVersion: tls.VersionTLS12})),
-		grpc.ForceServerCodec(apiserver.JSONCodec()))
+		grpc.Creds(credentials.NewTLS(&tls.Config{Certificates: []tls.Certificate{serverCert}, MinVersion: tls.VersionTLS12})))
 	module.RegisterGRPC(srv)
 
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
