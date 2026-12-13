@@ -149,7 +149,12 @@ func newEmbedded(store qrdbstorage.Storage, engine string) (*Backend, error) {
 	kvSvc := qrdbsdk.NewKVService(host, 1)
 	adminSvc := qrdbsdk.NewAdminService(host)
 
-	t, err := embedded.New(kvSvc, adminSvc)
+	// The transaction service gives the embedded client transport.TransactionClient,
+	// which PutAllIfAllUnchanged needs: a guarded multi-key batch has no
+	// GuardedKVClient verb, so it runs as one compare-guarded transaction.
+	txSvc := qrdbsdk.NewTransactionService(host, 1)
+
+	t, err := embedded.New(kvSvc, adminSvc, embedded.WithTransactionService(txSvc))
 	if err != nil {
 		return nil, &FactoryError{Engine: engine, Err: err}
 	}

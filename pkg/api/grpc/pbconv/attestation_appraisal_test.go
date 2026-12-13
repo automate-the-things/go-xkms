@@ -178,6 +178,18 @@ func TestDeviceAttestationResult_RoundTripKeepsDeviceMetadata(t *testing.T) {
 	assert.Equal(t, r, AttestationResultFromProto(AttestationResultToProto(r)))
 }
 
+// The Verifier's signed per-layer results cross gRPC in both directions: a
+// gRPC client gets the same compact JWS tokens the appraiser issued.
+func TestAttestationResult_RoundTripKeepsSignedResults(t *testing.T) {
+	r := &transport.AttestationResult{
+		Checks:  []appraisal.AppraisalCheck{{Name: "ak-certificate", Outcome: appraisal.AppraisalPass}},
+		Results: []string{"eyJhbGciOiJFUzI1NiJ9.layer0.sig", "eyJhbGciOiJFUzI1NiJ9.layer1.sig"},
+	}
+	pbr := AttestationResultToProto(r)
+	assert.Equal(t, r.Results, pbr.GetResults())
+	assert.Equal(t, r, AttestationResultFromProto(pbr))
+}
+
 // TestAttestationAppraisalClient_OverTheWire proves the client sends each
 // request and returns the server's answer, and the server's status error
 // unchanged.

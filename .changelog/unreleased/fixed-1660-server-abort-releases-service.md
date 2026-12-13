@@ -1,1 +1,0 @@
-- A server start that fails after the key service was initialized (for example while building the attestation appraiser) releases that service, so it no longer points at the backends the failed start closed.
