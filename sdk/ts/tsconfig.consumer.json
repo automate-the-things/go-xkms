@@ -1,8 +1,8 @@
 {
   "compilerOptions": {
     "target": "ESNext",
-    "module": "nodenext",
-    "moduleResolution": "nodenext",
+    "module": "node16",
+    "moduleResolution": "node16",
     "strict": true,
     "exactOptionalPropertyTypes": true,
     "noEmit": true,
@@ -10,5 +10,5 @@
     "lib": ["ESNext", "DOM"],
     "types": []
   },
-  "files": ["test/consumer/attestation-types.ts"]
+  "files": ["test/consumer/attestation-types.ts", "test/consumer/require.cts"]
 }
