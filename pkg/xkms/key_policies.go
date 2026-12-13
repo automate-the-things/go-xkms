@@ -409,6 +409,26 @@ const (
 
 // meterKeyUse is admitKeyUse with an explicit metering mode.
 func (s *XKMSService) meterKeyUse(ctx context.Context, k *versionedKey, op keypolicy.Operation, mode meterMode, sizes ...uint64) error {
+	return s.meterKeyUseAt(ctx, k, op, mode, 0, sizes...)
+}
+
+// admitKeyAt is admitKey for a caller bound to one version of the key. A
+// non-zero expect is checked under the record's lock, after any re-resolve
+// and before anything is charged: when the key's current version is no
+// longer expect, the operation is refused with a *KeyVersionMissingError
+// and no version's counters move. Zero follows the key to its current
+// version, as admitKey does.
+func (s *XKMSService) admitKeyAt(ctx context.Context, k *versionedKey, op keypolicy.Operation, expect uint32, sizes ...uint64) error {
+	mode := meterNone
+	if keypolicy.CountsTowardSafety(op) && aeadKey(k) {
+		mode = meterFull
+	}
+	return s.meterKeyUseAt(ctx, k, op, mode, expect, sizes...)
+}
+
+// meterKeyUseAt is meterKeyUse bound to version expect of the key when
+// expect is non-zero (see admitKeyAt).
+func (s *XKMSService) meterKeyUseAt(ctx context.Context, k *versionedKey, op keypolicy.Operation, mode meterMode, expect uint32, sizes ...uint64) error {
 	store := s.keyPolicies.load()
 	if store == nil {
 		return nil
@@ -483,6 +503,9 @@ func (s *XKMSService) meterKeyUse(ctx context.Context, k *versionedKey, op keypo
 			if !rec.Material(k.record.Current) {
 				return &KeyVersionMissingError{KeyID: k.keyID, Version: rec.Usage.Version}
 			}
+		}
+		if expect != 0 && k.record.Current != expect {
+			return &KeyVersionMissingError{KeyID: k.keyID, Version: expect}
 		}
 		// Each attempt checks the policy at its own time, after its read: a
 		// retry that waited past a deadline is refused.
