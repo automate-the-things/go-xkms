@@ -45,6 +45,7 @@
       ["IV", result.iv],
       ["GCM nonce mode", result.gcm_nonce_mode],
       ["Key version", result.key_version?.toString()],
+      ["Additional authenticated data", result.additional_data],
     ];
     return fields
       .filter((f): f is [string, string] => f[1] !== undefined && f[1] !== "")
@@ -64,6 +65,9 @@
     err = invalid();
     if (err !== null) return;
     const target = targets.find((k) => ref(k) === targetRef) ?? keyInfo;
+    // The server seals for the target with the source's additional data, so
+    // the saved record needs it to open the output.
+    const sentAad = aad.trim();
     busy = true;
     result = null;
     try {
@@ -73,13 +77,13 @@
           ciphertext: ciphertext.trim(),
           ...(nonce !== "" ? { nonce: nonce.trim() } : {}),
           ...(tag !== "" ? { tag: tag.trim() } : {}),
-          ...(aad !== "" ? { additional_data: aad.trim() } : {}),
+          ...(sentAad !== "" ? { additional_data: sentAad } : {}),
           ...(gcmNonceMode.trim() !== "" ? { gcm_nonce_mode: gcmNonceMode.trim() } : {}),
           ...(keyVersion.trim() !== "" ? { key_version: Number(keyVersion.trim()) } : {}),
         },
         target,
       );
-      result = resp.wrapped;
+      result = { ...resp.wrapped, ...(sentAad !== "" ? { additional_data: sentAad } : {}) };
     } catch (e) {
       err = e instanceof Error ? e.message : String(e);
     } finally {

@@ -69,6 +69,7 @@
           ...(rec.tag ? { tag: rec.tag } : {}),
           ...(rec.gcm_nonce_mode ? { gcm_nonce_mode: rec.gcm_nonce_mode } : {}),
           ...(rec.key_version ? { key_version: rec.key_version } : {}),
+          ...(rec.additional_data ? { additional_data: rec.additional_data } : {}),
         });
         continue;
       }
