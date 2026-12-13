@@ -17,36 +17,53 @@
 
   let busy = $state(false);
   let err = $state<string | null>(null);
-  let result = $state<{ mac: string; hash: string; key_version?: number } | null>(null);
-  let valid = $state<boolean | null>(null);
+  // Each answer carries the inputs the server judged; it shows only while
+  // the form still holds them, so an edit hides it.
+  let result = $state<{ message: string; hash: string; mac: string; key_version?: number } | null>(null);
+  let verdict = $state<{ message: string; hash: string; mac: string; valid: boolean } | null>(null);
+  // A response for an older request is dropped: only the latest one counts.
+  let seq = 0;
+
+  const shownResult = $derived(result !== null && result.message === message && result.hash === hash ? result : null);
+  const shownVerdict = $derived(
+    verdict !== null && verdict.message === message && verdict.hash === hash && verdict.mac === mac.trim()
+      ? verdict
+      : null,
+  );
 
   async function generate(): Promise<void> {
+    const mine = ++seq;
+    const sent = { message, hash };
     busy = true;
     err = null;
     result = null;
     try {
-      result = await hmac(keyInfo, textToB64(message), hash);
+      const r = await hmac(keyInfo, textToB64(sent.message), sent.hash);
+      if (mine === seq) result = { ...sent, mac: r.mac, key_version: r.key_version };
     } catch (e) {
-      err = e instanceof Error ? e.message : String(e);
+      if (mine === seq) err = e instanceof Error ? e.message : String(e);
     } finally {
-      busy = false;
+      if (mine === seq) busy = false;
     }
   }
 
   async function verify(): Promise<void> {
-    valid = null;
+    verdict = null;
     if (!isB64(mac)) {
       err = "MAC is not valid base64.";
       return;
     }
+    const mine = ++seq;
+    const sent = { message, hash, mac: mac.trim() };
     busy = true;
     err = null;
     try {
-      valid = (await hmacVerify(keyInfo, textToB64(message), mac.trim(), hash)).valid;
+      const r = await hmacVerify(keyInfo, textToB64(sent.message), sent.mac, sent.hash);
+      if (mine === seq) verdict = { ...sent, valid: r.valid };
     } catch (e) {
-      err = e instanceof Error ? e.message : String(e);
+      if (mine === seq) err = e instanceof Error ? e.message : String(e);
     } finally {
-      busy = false;
+      if (mine === seq) busy = false;
     }
   }
 </script>
@@ -66,12 +83,12 @@
     </select>
   </label>
   <button class="btn btn-primary btn-sm" onclick={generate} disabled={busy}>Generate MAC</button>
-  {#if result}
+  {#if shownResult}
     <div>
       <div class="text-xs uppercase text-base-content/60 mb-1">
-        MAC (base64, {result.hash}{result.key_version !== undefined ? `, key version ${result.key_version}` : ""})
+        MAC (base64, {shownResult.hash}{shownResult.key_version !== undefined ? `, key version ${shownResult.key_version}` : ""})
       </div>
-      <pre class="bg-base-200 rounded p-2 text-xs overflow-x-auto break-all whitespace-pre-wrap">{result.mac}</pre>
+      <pre class="bg-base-200 rounded p-2 text-xs overflow-x-auto break-all whitespace-pre-wrap">{shownResult.mac}</pre>
     </div>
   {/if}
 
@@ -80,8 +97,10 @@
     <input class="input input-bordered input-sm font-mono text-xs" bind:value={mac} />
   </label>
   <button class="btn btn-sm" onclick={verify} disabled={busy}>Verify MAC</button>
-  {#if valid !== null}
-    <Alert kind={valid ? "success" : "error"}><span>{valid ? "MAC is valid." : "MAC is NOT valid."}</span></Alert>
+  {#if shownVerdict}
+    <Alert kind={shownVerdict.valid ? "success" : "error"}>
+      <span>{shownVerdict.valid ? "MAC is valid." : "MAC is NOT valid."}</span>
+    </Alert>
   {/if}
 
   {#if err}<Alert kind="error"><span>{err}</span></Alert>{/if}

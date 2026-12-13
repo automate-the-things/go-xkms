@@ -68,6 +68,35 @@ describe("HMAC panel", () => {
     expect(await screen.findByText("MAC is NOT valid.")).toBeInTheDocument();
   });
 
+  it("drops a verdict whose inputs changed while the check was pending", async () => {
+    let answer: (v: { valid: boolean }) => void = () => {};
+    request.mockReturnValueOnce(new Promise((r) => (answer = r)));
+    render(HmacPanel, { props: { keyInfo: aesKey } });
+    await fireEvent.input(screen.getByLabelText("Message"), { target: { value: "hello" } });
+    await fireEvent.input(screen.getByLabelText("MAC to check (base64)"), { target: { value: "TUFD" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Verify MAC" }));
+    await fireEvent.input(screen.getByLabelText("Message"), { target: { value: "hello, edited" } });
+    answer({ valid: true });
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.queryByText("MAC is valid.")).not.toBeInTheDocument();
+  });
+
+  it("clears a verdict and a MAC when an input they judged is edited", async () => {
+    request.mockResolvedValueOnce({ valid: true }).mockResolvedValueOnce({ mac: "TUFD", hash: "sha256" });
+    render(HmacPanel, { props: { keyInfo: aesKey } });
+    await fireEvent.input(screen.getByLabelText("Message"), { target: { value: "hello" } });
+    await fireEvent.input(screen.getByLabelText("MAC to check (base64)"), { target: { value: "TUFD" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Verify MAC" }));
+    expect(await screen.findByText("MAC is valid.")).toBeInTheDocument();
+    await fireEvent.input(screen.getByLabelText("MAC to check (base64)"), { target: { value: "QUJD" } });
+    expect(screen.queryByText("MAC is valid.")).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: "Generate MAC" }));
+    expect(await screen.findByText("TUFD")).toBeInTheDocument();
+    await fireEvent.change(screen.getByLabelText("Hash"), { target: { value: "sha512" } });
+    expect(screen.queryByText("TUFD")).not.toBeInTheDocument();
+  });
+
   it("refuses a MAC that is not base64 without calling the server", async () => {
     render(HmacPanel, { props: { keyInfo: aesKey } });
     await fireEvent.input(screen.getByLabelText("MAC to check (base64)"), { target: { value: "not base64!" } });
