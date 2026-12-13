@@ -22,6 +22,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -195,14 +196,13 @@ func acmeClientBinary(t *testing.T) string {
 // server must listen on it.
 const enroll01DevicePort = "8080"
 
-// requireEnroll01PortFree skips the test when another process holds the
-// enroll-01 port on loopback, since the server would dial that process.
+// requireEnroll01PortFree fails the test with the bind error when another
+// process holds the enroll-01 port on loopback: the server would dial that
+// process, and a skipped test would hide that nothing ran.
 func requireEnroll01PortFree(t *testing.T) {
 	t.Helper()
 	l, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", enroll01DevicePort))
-	if err != nil {
-		t.Skipf("enroll-01 device port %s is in use: %v", enroll01DevicePort, err)
-	}
+	require.NoError(t, err, "bind the enroll-01 device port %s on loopback: the device must answer there, so a held port fails the test", enroll01DevicePort)
 	require.NoError(t, l.Close())
 }
 
@@ -293,17 +293,68 @@ func writeDeviceCLIConfig(t *testing.T, server *deviceConfigSuiteServer, ekCert 
 // --config-out <out>` and returns its combined output.
 func runDeviceEnroll(t *testing.T, configPath, configOut string) string {
 	t.Helper()
+	out, err := runDeviceEnrollCLI(t, configPath, configOut, t.TempDir())
+	require.NoError(t, err, "device enroll failed:\n%s", out)
+	return out
+}
+
+// runDeviceEnrollCLI runs `device enroll edge01 --config-out configOut` with
+// HOME at home and returns its combined output and exit error.
+func runDeviceEnrollCLI(t *testing.T, configPath, configOut, home string) (string, error) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, acmeClientBinary(t),
 		"--config", configPath, "device", "enroll", "edge01", "--config-out", configOut)
-	cmd.Env = append(os.Environ(), "HOME="+t.TempDir())
+	cmd.Env = append(os.Environ(), "HOME="+home)
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
 	err := cmd.Run()
-	require.NoError(t, err, "device enroll failed:\n%s", out.String())
-	return out.String()
+	return out.String(), err
+}
+
+// certificateFiles lists the files under each root that hold a certificate
+// other than the device's own EK certificate (which the CLI's TPM store may
+// keep): any such file is a certificate the enrollment issued.
+func certificateFiles(t *testing.T, ekCert *x509.Certificate, roots ...string) []string {
+	t.Helper()
+	var found []string
+	for _, root := range roots {
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			if holdsCertificateOtherThan(data, ekCert) {
+				found = append(found, path)
+			}
+			return nil
+		})
+		require.NoError(t, err, "walk %s", root)
+	}
+	return found
+}
+
+// holdsCertificateOtherThan reports whether data (PEM, or a single DER
+// certificate) holds a certificate other than ekCert.
+func holdsCertificateOtherThan(data []byte, ekCert *x509.Certificate) bool {
+	if cert, err := x509.ParseCertificate(data); err == nil {
+		return !bytes.Equal(cert.Raw, ekCert.Raw)
+	}
+	for rest := data; ; {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			return false
+		}
+		if block.Type == "CERTIFICATE" && !bytes.Equal(block.Bytes, ekCert.Raw) {
+			return true
+		}
+	}
 }
 
 // TestCLIDeviceEnroll_WritesTheDeviceConfiguration: a device whose tenant
@@ -345,8 +396,8 @@ func TestCLIDeviceEnroll_WritesTheDeviceConfiguration(t *testing.T) {
 }
 
 // TestCLIDeviceEnroll_NoConfigurationNamesEndorse01: a device its tenant
-// defined no configuration for still enrolls; the CLI writes no file and
-// its output names endorse-01.
+// defined no configuration for is not enrolled: the CLI fails naming
+// endorse-01, and nothing is issued or written.
 func TestCLIDeviceEnroll_NoConfigurationNamesEndorse01(t *testing.T) {
 	RequireSwtpm(t)
 	requireEnroll01PortFree(t)
@@ -357,10 +408,15 @@ func TestCLIDeviceEnroll_NoConfigurationNamesEndorse01(t *testing.T) {
 
 	configPath := writeDeviceCLIConfig(t, server, ekCert, deviceID, randomMAC(t))
 	configOut := filepath.Join(t.TempDir(), "device-config.yaml")
-	out := runDeviceEnroll(t, configPath, configOut)
+	home := t.TempDir()
+	out, err := runDeviceEnrollCLI(t, configPath, configOut, home)
 
-	require.Contains(t, out, "enrolled successfully", "the device enrolls")
-	_, err := os.Stat(configOut)
-	require.True(t, os.IsNotExist(err), "no configuration file is written; stat: %v", err)
-	require.Contains(t, out, "endorse-01", "the output names endorse-01")
+	require.Error(t, err, "device enroll fails for a device the server holds no configuration for; output:\n%s", out)
+	require.Contains(t, out, "endorse-01", "the error names endorse-01")
+	require.NotContains(t, out, "enrolled successfully", "the device is not enrolled")
+	require.NotContains(t, out, "IDevID Subject", "no certificate is issued")
+	_, statErr := os.Stat(configOut)
+	require.True(t, os.IsNotExist(statErr), "no configuration file is written; stat: %v", statErr)
+	require.Empty(t, certificateFiles(t, ekCert, filepath.Dir(configPath), filepath.Dir(configOut), home),
+		"no certificate file is written")
 }
