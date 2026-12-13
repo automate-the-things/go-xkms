@@ -72,6 +72,7 @@ type AKChallenge struct {
 // request after ChallengeAKCertificate returns cannot change what
 // ActivateAKCertificate signs.
 type akChallengeRecord struct {
+	IssuerID     string                   `json:"issuer_id"`
 	TenantID     string                   `json:"tenant_id"`
 	Subject      Subject                  `json:"subject"`
 	SANS         *SubjectAlternativeNames `json:"sans,omitempty"`
@@ -90,8 +91,31 @@ func (r *akChallengeRecord) certificateRequest() *CertificateRequest {
 	}
 }
 
-func akChallengeKey(id string) string {
-	return akChallengeKeyPrefix + id
+func akChallengeKey(issuer, id string) string {
+	return akChallengePrefix(issuer) + id
+}
+
+// akChallengePrefix is the namespace of one issuer's pending challenges. A
+// challenge lives under the issuer that created it, so another issuer that
+// shares the store (NewCA hands its root and intermediate one store) never
+// finds it, while every replica of the same issuer does.
+func akChallengePrefix(issuer string) string {
+	return akChallengeKeyPrefix + issuer + "/"
+}
+
+// akIssuerID names the CA's issuing key: the SHA-256 of its issuing
+// certificate's SubjectPublicKeyInfo, in hex. Replicas of one issuer share
+// its key and so its ID; a different issuer, even one with the same subject,
+// has another.
+func (ca *CA) akIssuerID() (string, error) {
+	ca.mu.RLock()
+	cert := ca.getIssuingCertificate()
+	ca.mu.RUnlock()
+	if cert == nil {
+		return "", ErrCertificateNotFound
+	}
+	sum := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
+	return hex.EncodeToString(sum[:]), nil
 }
 
 // validAKChallengeID reports whether id has the form ChallengeAKCertificate
@@ -174,6 +198,10 @@ func (ca *CA) ChallengeAKCertificate(ctx context.Context, request *CertificateRe
 	if err != nil {
 		return nil, err
 	}
+	issuer, err := ca.akIssuerID()
+	if err != nil {
+		return nil, err
+	}
 
 	akName, err := tpm2.ActivationKeyName(akPublicArea)
 	if err != nil {
@@ -193,6 +221,7 @@ func (ca *CA) ChallengeAKCertificate(ctx context.Context, request *CertificateRe
 	id := hex.EncodeToString(idBytes)
 
 	record := akChallengeRecord{
+		IssuerID:     issuer,
 		TenantID:     request.TenantID,
 		Subject:      request.Subject,
 		SANS:         request.SANS,
@@ -207,10 +236,10 @@ func (ca *CA) ChallengeAKCertificate(ctx context.Context, request *CertificateRe
 		return nil, &errs.Detail{Err: ErrTCGMakeCredentialFailed, Detail: fmt.Sprintf("encode challenge: %v", err)}
 	}
 
-	if err := ca.reserveAKChallengeCapacity(ctx, store, cad); err != nil {
+	if err := ca.reserveAKChallengeCapacity(ctx, store, cad, issuer); err != nil {
 		return nil, err
 	}
-	stored, err := store.PutIfAbsent(ctx, akChallengeKey(id), buf)
+	stored, err := store.PutIfAbsent(ctx, akChallengeKey(issuer, id), buf)
 	if err != nil {
 		return nil, &errs.Joined{Lead: ErrStorageError, Detail: "store attestation key challenge", Cause: err}
 	}
@@ -229,18 +258,18 @@ func (ca *CA) ChallengeAKCertificate(ctx context.Context, request *CertificateRe
 // reserveAKChallengeCapacity refuses a new challenge while
 // maxPendingAKChallenges records are pending, after dropping the expired
 // ones.
-func (ca *CA) reserveAKChallengeCapacity(ctx context.Context, store storage.Backend, cad storage.CompareAndDeleter) error {
-	keys, err := store.List(ctx, akChallengeKeyPrefix)
+func (ca *CA) reserveAKChallengeCapacity(ctx context.Context, store storage.Backend, cad storage.CompareAndDeleter, issuer string) error {
+	keys, err := store.List(ctx, akChallengePrefix(issuer))
 	if err != nil {
 		return &errs.Joined{Lead: ErrStorageError, Detail: "list attestation key challenges", Cause: err}
 	}
 	if len(keys) < maxPendingAKChallenges {
 		return nil
 	}
-	if err := ca.pruneExpiredAKChallenges(ctx, store, cad); err != nil {
+	if err := ca.pruneExpiredAKChallenges(ctx, store, cad, issuer); err != nil {
 		return err
 	}
-	keys, err = store.List(ctx, akChallengeKeyPrefix)
+	keys, err = store.List(ctx, akChallengePrefix(issuer))
 	if err != nil {
 		return &errs.Joined{Lead: ErrStorageError, Detail: "list attestation key challenges", Cause: err}
 	}
@@ -253,10 +282,10 @@ func (ca *CA) reserveAKChallengeCapacity(ctx context.Context, store storage.Back
 // pruneExpiredAKChallenges deletes expired and unreadable challenge
 // records. Each delete is guarded on the bytes read, so a record another
 // replica consumed or replaced meanwhile is left alone.
-func (ca *CA) pruneExpiredAKChallenges(ctx context.Context, store storage.Backend, cad storage.CompareAndDeleter) error {
+func (ca *CA) pruneExpiredAKChallenges(ctx context.Context, store storage.Backend, cad storage.CompareAndDeleter, issuer string) error {
 	now := ca.now()
 	stale := make(map[string][]byte)
-	err := store.Scan(ctx, akChallengeKeyPrefix, func(key string, value []byte) error {
+	err := store.Scan(ctx, akChallengePrefix(issuer), func(key string, value []byte) error {
 		var record akChallengeRecord
 		if json.Unmarshal(value, &record) != nil || !now.Before(record.ExpiresAt) {
 			stale[key] = append([]byte(nil), value...)
@@ -283,7 +312,9 @@ func (ca *CA) pruneExpiredAKChallenges(ctx context.Context, store storage.Backen
 //
 // tenantID must name the tenant the challenge was issued to; another
 // tenant's call is refused as an unknown challenge and leaves the record in
-// place, so a foreign caller that learned the ID cannot cancel it. Every
+// place, so a foreign caller that learned the ID cannot cancel it. Only the
+// issuer that created the challenge redeems it: another issuer sharing the
+// store (the root of an intermediate, say) refuses it the same way. Every
 // call by the owning tenant consumes the challenge, atomically across
 // replicas: an expired challenge and a wrong or empty secret are refused,
 // and a replay finds no challenge.
@@ -301,7 +332,11 @@ func (ca *CA) ActivateAKCertificate(ctx context.Context, challengeID, tenantID s
 		return nil, err
 	}
 
-	key := akChallengeKey(challengeID)
+	issuer, err := ca.akIssuerID()
+	if err != nil {
+		return nil, err
+	}
+	key := akChallengeKey(issuer, challengeID)
 	buf, err := store.Get(ctx, key)
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
@@ -313,7 +348,10 @@ func (ca *CA) ActivateAKCertificate(ctx context.Context, challengeID, tenantID s
 	if err := json.Unmarshal(buf, &record); err != nil {
 		return nil, &errs.Joined{Lead: ErrStorageError, Detail: "decode attestation key challenge", Cause: err}
 	}
-	if record.TenantID != tenantID {
+	// The record names its issuer too, so a record that reached this
+	// issuer's namespace by any other route is still not this issuer's to
+	// sign.
+	if record.TenantID != tenantID || record.IssuerID != issuer {
 		return nil, ErrTCGAKChallengeUnknown
 	}
 
