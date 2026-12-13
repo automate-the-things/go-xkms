@@ -114,6 +114,47 @@ func TestAppraiseQuoteRequest_RoundTripKeepsLaunchLog(t *testing.T) {
 	bare := AppraiseAttestationQuoteRequestFromProto(AppraiseAttestationQuoteRequestToProto(&transport.AppraiseAttestationQuoteRequest{}))
 	assert.Nil(t, bare.LaunchLog)
 	assert.Empty(t, bare.PCRBank)
+
+	// A present but empty log is evidence the server must judge: it
+	// survives serialization as an empty, non-nil log.
+	wire, err = proto.Marshal(AppraiseAttestationQuoteRequestToProto(&transport.AppraiseAttestationQuoteRequest{LaunchLog: []appraisal.MeasurementLogEntry{}}))
+	require.NoError(t, err)
+	var empty pb.AppraiseAttestationQuoteRequest
+	require.NoError(t, proto.Unmarshal(wire, &empty))
+	got := AppraiseAttestationQuoteRequestFromProto(&empty).LaunchLog
+	require.NotNil(t, got)
+	assert.Empty(t, got)
+}
+
+// launchLogServer answers every appraisal verified, with the checks it holds.
+type launchLogServer struct {
+	pb.UnimplementedKeystoreServiceServer
+	checks []*pb.AttestationAppraisalCheck
+}
+
+func (s *launchLogServer) AppraiseAttestationQuote(context.Context, *pb.AppraiseAttestationQuoteRequest) (*pb.AttestationResult, error) {
+	return &pb.AttestationResult{Verified: true, Checks: s.checks}, nil
+}
+
+// A server that predates the launch log ignores it and verifies the quote
+// alone; the client refuses that verdict for a request carrying a log.
+func TestAttestationAppraisalClient_RefusesVerdictThatIgnoredTheLaunchLog(t *testing.T) {
+	ctx := context.Background()
+	old := AttestationAppraisalClient{Client: serveOIDC(t, &launchLogServer{}).Client}
+
+	_, err := old.AppraiseAttestationQuote(ctx, &transport.AppraiseAttestationQuoteRequest{LaunchLog: []appraisal.MeasurementLogEntry{}})
+	require.ErrorIs(t, err, ErrLaunchLogNotAppraised)
+
+	result, err := old.AppraiseAttestationQuote(ctx, &transport.AppraiseAttestationQuoteRequest{})
+	require.NoError(t, err)
+	assert.True(t, result.Verified)
+
+	current := AttestationAppraisalClient{Client: serveOIDC(t, &launchLogServer{checks: []*pb.AttestationAppraisalCheck{
+		{Name: string(appraisal.AppraisalCheckLaunchLog), Outcome: string(appraisal.AppraisalPass)},
+	}}).Client}
+	result, err = current.AppraiseAttestationQuote(ctx, &transport.AppraiseAttestationQuoteRequest{LaunchLog: []appraisal.MeasurementLogEntry{{PCR: 16}}})
+	require.NoError(t, err)
+	assert.True(t, result.Verified)
 }
 
 // TestAttestationAppraisalConversions_NilMessages proves an absent message

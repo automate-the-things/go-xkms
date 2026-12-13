@@ -234,11 +234,16 @@ func AppraiseAttestationQuoteRequestToProto(r *transport.AppraiseAttestationQuot
 	}
 }
 
-// measurementLogToProto converts a node measurement log; nil stays nil.
-func measurementLogToProto(log []appraisal.MeasurementLogEntry) []*pb.AttestationMeasurementLogEntry {
+// measurementLogToProto converts a node measurement log; nil stays nil and
+// an empty log stays present.
+func measurementLogToProto(log []appraisal.MeasurementLogEntry) *pb.AttestationMeasurementLog {
 	if log == nil {
 		return nil
 	}
+	return &pb.AttestationMeasurementLog{Entries: measurementLogEntriesToProto(log)}
+}
+
+func measurementLogEntriesToProto(log []appraisal.MeasurementLogEntry) []*pb.AttestationMeasurementLogEntry {
 	out := make([]*pb.AttestationMeasurementLogEntry, 0, len(log))
 	for i := range log {
 		e := &log[i]
@@ -265,14 +270,14 @@ func measurementLogToProto(log []appraisal.MeasurementLogEntry) []*pb.Attestatio
 	return out
 }
 
-// measurementLogFromProto converts a proto node measurement log; an empty
-// log is nil, as proto3 cannot tell the two apart.
-func measurementLogFromProto(log []*pb.AttestationMeasurementLogEntry) []appraisal.MeasurementLogEntry {
-	if len(log) == 0 {
+// measurementLogFromProto converts a proto node measurement log; an absent
+// log is nil and a present empty log is empty but non-nil.
+func measurementLogFromProto(log *pb.AttestationMeasurementLog) []appraisal.MeasurementLogEntry {
+	if log == nil {
 		return nil
 	}
-	out := make([]appraisal.MeasurementLogEntry, 0, len(log))
-	for _, e := range log {
+	out := make([]appraisal.MeasurementLogEntry, 0, len(log.GetEntries()))
+	for _, e := range log.GetEntries() {
 		entry := appraisal.MeasurementLogEntry{
 			Sequence:      e.GetSequence(),
 			Kind:          e.GetKind(),
@@ -473,7 +478,28 @@ func (c AttestationAppraisalClient) AppraiseAttestationQuote(ctx context.Context
 	if err != nil {
 		return nil, EvidenceRefusalFromStatus(err)
 	}
-	return AttestationResultFromProto(resp), nil
+	result := AttestationResultFromProto(resp)
+	if err := requireLaunchLogAppraised(req, result); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// ErrLaunchLogNotAppraised reports a verified result for a request carrying
+// a launch log whose appraisal holds no passing launch-log check: a server
+// that predates the launch log ignores it and judges the quote alone.
+var ErrLaunchLogNotAppraised = errors.New("pbconv: the server returned a verified result without appraising the launch log")
+
+func requireLaunchLogAppraised(req *transport.AppraiseAttestationQuoteRequest, result *transport.AttestationResult) error {
+	if req.LaunchLog == nil || result == nil || !result.Verified {
+		return nil
+	}
+	for _, check := range result.Checks {
+		if check.Name == appraisal.AppraisalCheckLaunchLog && check.Outcome == appraisal.AppraisalPass {
+			return nil
+		}
+	}
+	return ErrLaunchLogNotAppraised
 }
 
 // EvidenceRefusalStatus returns the gRPC status of a classified appraisal
