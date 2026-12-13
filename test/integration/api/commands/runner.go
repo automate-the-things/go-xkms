@@ -345,14 +345,15 @@ func (r *TestRunner) RunCommandTest(t *testing.T, protocol ProtocolType, cmd Com
 		Message:  "",
 	}
 
-	if err != nil {
+	switch {
+	case err != nil:
 		result.Message = fmt.Sprintf("Command failed: %v", err)
-	} else if cmd.RequiresServer && printedHelp(stdout+stderr) {
+	case cmd.RequiresServer && printedHelp(stdout+stderr):
 		// The CLI prints its help and exits 0 for a verb it does not
 		// register: the command never reached the server.
 		result.Passed = false
 		result.Message = fmt.Sprintf("the CLI printed its help for %q: no such command, nothing was sent to the server", strings.Join(cmd.Command, " "))
-	} else {
+	default:
 		// Check expected output
 		for _, expected := range cmd.ExpectedOutputContains {
 			if !strings.Contains(stdout+stderr, expected) {
