@@ -519,9 +519,18 @@ func permissionTable(path string) map[string]qrdbsdk.Permission {
 	}
 }
 
+// declaredPackageNames is the package name each supported import path
+// declares where it differs from the path's last element: Go binds an
+// unaliased import to the package's declared name, and go-qrdb's SDK at
+// .../sdk/go declares package sdk.
+var declaredPackageNames = map[string]string{
+	qrdbSDKImportPath: "sdk",
+}
+
 // fileImports maps each name a file's imports bind to the import path. An
-// unaliased import binds the path's last element (pkg/xkms binds xkms); blank
-// and dot imports bind no name.
+// unaliased import binds the package's declared name: the path's last
+// element (pkg/xkms binds xkms) unless declaredPackageNames names it (the
+// go-qrdb SDK binds sdk); blank and dot imports bind no name.
 func fileImports(file *ast.File) map[string]string {
 	imports := make(map[string]string, len(file.Imports))
 	for _, spec := range file.Imports {
@@ -529,7 +538,10 @@ func fileImports(file *ast.File) map[string]string {
 		if err != nil {
 			continue
 		}
-		name := path[strings.LastIndex(path, "/")+1:]
+		name, ok := declaredPackageNames[path]
+		if !ok {
+			name = path[strings.LastIndex(path, "/")+1:]
+		}
 		if spec.Name != nil {
 			name = spec.Name.Name
 		}

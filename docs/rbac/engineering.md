@@ -185,17 +185,20 @@ other xkms-owned resources, verbatim from the constants:
 
 **Resources:** `backends`, `tenants`, `admin`, `seal`, `barrier`,
 `tpm_policy`, `oidc_credentials`, `tenant_barrier`, `ceremony`,
-`credentials`, `bootstrap`, `peer_attestation`, `acme_accounts`,
-`acme_orders`, `acme_eab`, `ca`, `trust_roots`,
+`credentials`, `bootstrap`, `peer_attestation`, `trust_roots`,
 `attestation_endorsements`, `attestation_reference_values`,
 `attestation_verifier`, `attestation_signing_keys`, `trust`, `device`,
-`backup`. (The ACME and CA resources remain only for tests that pin the wire
-pairs; no gate names them.)
+`backup`. The ACME and CA administration permissions are go-qrdb's:
+`qrdbsdk.PermissionACMEAccounts*` (`acme_accounts:list`, `:read`,
+`:disable`), `qrdbsdk.PermissionACMEOrders*` (`acme_orders:list`, `:read`),
+`qrdbsdk.PermissionACMEEAB*` (`acme_eab:list`, `:read`, `:create`,
+`:delete`) and `qrdbsdk.PermissionCA*` (`ca:create`, `:list`, `:read`,
+`:update`); `pkg/auth` declares no constant for them.
 
 **Actions:** `sign`, `verify`, `create`, `rotate`, `delete`, `list`, `get`,
 `import`, `revoke`, `read`, `update`, `set_entitlements`, `set_quotas`,
 `set_tpm_mode`, `publish_dane`, `auto_import_aia`, `pair`, `share`, `sync`,
-`token`, `bind`, `disable`, `capabilities`, `bootstrap`, `seal`, `unseal`,
+`token`, `bind`, `capabilities`, `bootstrap`, `seal`, `unseal`,
 `rekey`, `rotate_root_key`, `generate_recovery`, `recover_with_keys`,
 `initialize_shamir`, `unseal-share`, `enable_encryption`, `init`,
 `claim_cert`, `claim_share_begin`, `claim_share_complete`, `sign_csr`,

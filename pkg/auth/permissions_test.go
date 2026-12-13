@@ -40,7 +40,8 @@ func TestAudit_NoCrossTenantRead(t *testing.T) {
 // TestVocabulary_NoGoQRDBFamilyNames proves permissions.go declares no
 // Resource* or Action* name that belongs to a permission family go-qrdb's
 // SDK re-exports (row #2610). Every keys:*, certs:*, users:*, roles:*,
-// passwords:*, ssh:*, pin:*, piv:*, audit:* and admin:status gate names a
+// passwords:*, ssh:*, pin:*, piv:*, audit:*, acme_accounts:*, acme_orders:*,
+// acme_eab:*, ca:* and admin:status gate names a
 // qrdbsdk.Permission* constant, so a local name for one of them could only
 // drift from go-qrdb's own vocabulary. The check reads the source, so a
 // re-added constant fails here even before any gate uses it.
@@ -67,6 +68,11 @@ func TestVocabulary_NoGoQRDBFamilyNames(t *testing.T) {
 		qrdbsdk.PermissionSSHRead, qrdbsdk.PermissionSSHWrite, qrdbsdk.PermissionSSHDelete,
 		qrdbsdk.PermissionAuditRead, qrdbsdk.PermissionAuditQuery, qrdbsdk.PermissionAuditStream,
 		qrdbsdk.PermissionAdminStatus,
+		qrdbsdk.PermissionACMEAccountsList, qrdbsdk.PermissionACMEAccountsRead, qrdbsdk.PermissionACMEAccountsDisable,
+		qrdbsdk.PermissionACMEOrdersList, qrdbsdk.PermissionACMEOrdersRead,
+		qrdbsdk.PermissionACMEEABList, qrdbsdk.PermissionACMEEABRead, qrdbsdk.PermissionACMEEABCreate,
+		qrdbsdk.PermissionACMEEABDelete,
+		qrdbsdk.PermissionCACreate, qrdbsdk.PermissionCAList, qrdbsdk.PermissionCARead, qrdbsdk.PermissionCAUpdate,
 	}
 	familyResources := map[string]bool{}
 	familyActions := map[string]bool{}
