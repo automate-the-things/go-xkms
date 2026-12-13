@@ -35,8 +35,10 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/acme/deviceconfig"
 )
 
-// maxDeviceConfigurationSize bounds a downloaded device configuration.
-const maxDeviceConfigurationSize = 4 << 20
+// maxDeviceConfigurationSize bounds a downloaded device configuration: the
+// size the store accepts (deviceconfig.MaxTemplateSize), so every template
+// it holds can be downloaded.
+const maxDeviceConfigurationSize = deviceconfig.MaxTemplateSize
 
 // DeviceConfiguration downloads the configuration the server holds for the
 // device of a finalized enroll-01 order. orderURL is the order's URL and mac
