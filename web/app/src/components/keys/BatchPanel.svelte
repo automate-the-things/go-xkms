@@ -27,7 +27,18 @@
   let err = $state<string | null>(null);
   let results = $state<Array<{ ok: boolean; text: string }>>([]);
 
-  function lines(): string[] {
+  // plaintextLines keeps every byte of each line, blank ones too, so result
+  // i is line i; only one trailing line separator ends the input.
+  function plaintextLines(): string[] {
+    if (input === "") return [];
+    const ls = input.split("\n");
+    if (ls.at(-1) === "") ls.pop();
+    return ls;
+  }
+
+  // ciphertextLines trims each line and drops blank ones: base64 and JSON
+  // ignore surrounding whitespace, so normalizing them loses nothing.
+  function ciphertextLines(): string[] {
     return input
       .split("\n")
       .map((l) => l.trim())
@@ -79,7 +90,7 @@
   async function run(): Promise<void> {
     err = null;
     results = [];
-    const ls = lines();
+    const ls = direction === "encrypt" ? plaintextLines() : ciphertextLines();
     if (ls.length === 0) {
       err = "Give at least one item.";
       return;

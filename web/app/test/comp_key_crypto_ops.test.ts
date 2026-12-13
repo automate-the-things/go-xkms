@@ -185,6 +185,23 @@ describe("Batch panel", () => {
     });
   });
 
+  it("encrypts each line's exact bytes, blank lines included, up to one trailing separator", async () => {
+    request.mockResolvedValue({ results: [] });
+    render(BatchPanel, { props: { keyInfo: aesKey } });
+    await fireEvent.input(screen.getByLabelText("Items, one per line"), {
+      target: { value: "  account  \n\n \ttab\n" },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Run batch" }));
+    await waitFor(() => expect(request).toHaveBeenCalled());
+    expect(request).toHaveBeenCalledWith("POST", "/api/v1/keys/vault%2Faes/encrypt-batch", {
+      body: {
+        backend: "software",
+        key_id: "vault/aes",
+        items: [{ plaintext: b64("  account  ") }, { plaintext: "" }, { plaintext: b64(" \ttab") }],
+      },
+    });
+  });
+
   it("decrypts one ciphertext.nonce.tag item per line", async () => {
     request.mockResolvedValue({ results: [{ plaintext: b64("alpha"), key_version: 1 }] });
     render(BatchPanel, { props: { keyInfo: aesKey } });
