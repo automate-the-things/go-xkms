@@ -150,10 +150,13 @@ func (ca *CA) akChallengeStore() (storage.Backend, storage.CompareAndDeleter, er
 // secret to the AK Name and the EK.
 //
 // The challenge is built in software from public material
-// (tpm2.ActivationKeyName and tpm2.NewCredentialChallenge, as
-// VerifyTCG_CSR_IDevIDBytes does), so the CA needs no TPM and the secret
-// never crosses a TPM bus. The pending record is stored in the CA's
-// replicated store, so any replica can redeem it.
+// (tpm2.ActivationKeyName and newEKCredentialChallenge), so the CA needs no
+// TPM and the secret never crosses a TPM bus. It is wrapped with the name
+// algorithm and AES key size of the EK's TCG template, so a high-range EK
+// (a P-384 EK with SHA-384 and AES-256, say) can activate it; an EK no
+// template describes is refused before a challenge exists. The pending
+// record is stored in the CA's replicated store under the issuer's
+// namespace, so any replica of the same issuer can redeem it.
 //
 // Nothing is signed here. The certificate is issued by ActivateAKCertificate
 // once the device returns the secret its TPM recovered with
@@ -193,6 +196,11 @@ func (ca *CA) ChallengeAKCertificate(ctx context.Context, request *CertificateRe
 	if err := requireEKCredentialPurpose(ekCert); err != nil {
 		return nil, err
 	}
+	// The challenge is wrapped with the EK's template parameters; an EK no
+	// TCG template describes is refused here, before anything is stored.
+	if _, err := ekTemplateFor(ekCert.PublicKey); err != nil {
+		return nil, err
+	}
 
 	store, cad, err := ca.akChallengeStore()
 	if err != nil {
@@ -207,9 +215,9 @@ func (ca *CA) ChallengeAKCertificate(ctx context.Context, request *CertificateRe
 	if err != nil {
 		return nil, &errs.Detail{Err: ErrTCGMakeCredentialFailed, Detail: fmt.Sprintf("%v", err)}
 	}
-	challenge, secret, err := tpm2.NewCredentialChallenge(ekCert.PublicKey, akName)
+	credentialBlob, encryptedSecret, secret, err := newEKCredentialChallenge(ekCert.PublicKey, akName)
 	if err != nil {
-		return nil, &errs.Detail{Err: ErrTCGMakeCredentialFailed, Detail: fmt.Sprintf("%v", err)}
+		return nil, err
 	}
 	digest := sha256.Sum256(secret)
 	clear(secret)
@@ -249,8 +257,8 @@ func (ca *CA) ChallengeAKCertificate(ctx context.Context, request *CertificateRe
 
 	return &AKChallenge{
 		ID:              id,
-		CredentialBlob:  challenge.CredentialBlob,
-		EncryptedSecret: challenge.EncryptedSecret,
+		CredentialBlob:  credentialBlob,
+		EncryptedSecret: encryptedSecret,
 		ExpiresAt:       record.ExpiresAt,
 	}, nil
 }
