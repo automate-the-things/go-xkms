@@ -399,4 +399,55 @@ describe("KeysView", () => {
       await at("#/keys");
     });
   });
+
+  describe("a key id on two backends", () => {
+    const onSoft = { key_id: "release", key_type: "SECRET", algorithm: "aes256-gcm", backend: "soft" };
+    const onHsm = { key_id: "release", key_type: "SECRET", algorithm: "aes256-gcm", backend: "hsm" };
+
+    async function at(hash: string): Promise<void> {
+      const changed = new Promise<void>((r) => window.addEventListener("hashchange", () => r(), { once: true }));
+      window.location.hash = hash;
+      await changed;
+    }
+
+    beforeEach(() => {
+      backendsList.mockResolvedValue({
+        backends: [{ id: "soft" }, { id: "hsm" }],
+        pagination: { page: 1, page_size: 50, total: 2, has_more: false },
+      } as ListBackendsResponse);
+      list.mockImplementation(((backend: string) =>
+        Promise.resolve({
+          keys: [backend === "hsm" ? onHsm : onSoft],
+          pagination: { page: 1, page_size: 50, total: 1, has_more: false },
+        })) as unknown as () => Promise<ListKeysResponse>);
+    });
+
+    it("opens the clicked row's key, not its namesake on another backend", async () => {
+      render(KeysView);
+      await waitFor(() => expect(screen.getAllByText("release")).toHaveLength(2));
+      await fireEvent.click(screen.getAllByText("release")[1]!);
+      expect(await screen.findByText("SECRET · aes256-gcm · hsm")).toBeInTheDocument();
+      expect(screen.queryByText("SECRET · aes256-gcm · soft")).toBeNull();
+    });
+
+    it("opens a key link that names the backend on that backend's key", async () => {
+      await at("#/keys/release/operations?backend=hsm");
+      render(KeysView);
+      expect(await screen.findByText("SECRET · aes256-gcm · hsm")).toBeInTheDocument();
+      expect(screen.getByRole("tab", { name: "Operations" })).toHaveAttribute("aria-selected", "true");
+      await at("#/keys");
+    });
+
+    it("opens no key for an ambiguous link and names the backends that hold it", async () => {
+      await at("#/keys/release");
+      render(KeysView);
+      await waitFor(() =>
+        expect(
+          toasts.some((t) => t.kind === "error" && t.message.includes("soft") && t.message.includes("hsm")),
+        ).toBe(true),
+      );
+      expect(screen.queryByText(/SECRET · aes256-gcm/)).toBeNull();
+      await at("#/keys");
+    });
+  });
 });
