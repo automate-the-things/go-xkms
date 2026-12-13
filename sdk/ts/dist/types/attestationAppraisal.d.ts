@@ -125,14 +125,18 @@ export interface MeasurementLogLaunchEntry extends MeasurementLogEntryFields {
 }
 /**
  * An anchor entry: the register's starting value. It extends nothing, so Go
- * marshals its nil measurement as null.
+ * marshals its nil measurement as null. Replay (appraisal.ReplayMeasurementLog)
+ * refuses an anchor without a base or with a measurement.
  */
 export interface MeasurementLogAnchorEntry extends MeasurementLogEntryFields {
     kind: 'anchor';
-    /** The register's value at the anchor, before any logged extend (zero). */
-    base?: Base64;
-    /** null: an anchor extends nothing. */
-    measurement: Base64 | null;
+    /**
+     * The register's value at the anchor, before any logged extend: the
+     * bank's reset value, a zero digest of the bank's length.
+     */
+    base: Base64;
+    /** null (or empty): an anchor extends nothing. */
+    measurement: null | '';
 }
 /** Mirrors appraisal.MeasurementLogEntry: one entry of a node measurement log. */
 export type MeasurementLogEntry = MeasurementLogLaunchEntry | MeasurementLogAnchorEntry;

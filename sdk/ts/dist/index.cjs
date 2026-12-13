@@ -1273,12 +1273,13 @@ var SshClient = class {
   }
   /** POST /xkms/v1/ssh/keys/{scope}/{owner}/{name}/sign */
   async sign(scope, owner, name, req) {
-    const sent = { ...req };
+    const { digest, algorithm } = req;
+    const sent = algorithm === void 0 ? { digest } : { digest, algorithm };
     const res = await this.http.request("POST", keyReadPath(scope, owner, name, "/sign"), {
       body: sent
     });
-    if (sent.algorithm && res.format !== sent.algorithm) {
-      throw new UnsupportedSignatureAlgorithmError(sent.algorithm, res.format);
+    if (algorithm && res.format !== algorithm) {
+      throw new UnsupportedSignatureAlgorithmError(algorithm, res.format);
     }
     return res;
   }
