@@ -10,6 +10,7 @@
   import { showToast } from "$stores/toast.svelte.ts";
   import { can } from "$stores/session.svelte.ts";
   import { isB64, b64Bytes, bytesToB64 } from "$lib/b64.ts";
+  import { importAlgorithms, defaultImportAlgorithm } from "$lib/importWrap.ts";
   import Modal from "$components/Modal.svelte";
   import Alert from "$components/Alert.svelte";
   import type { BackendInfo, GetImportParametersResponse } from "@go-xkms/sdk";
@@ -20,24 +21,6 @@
   }
   let { onClose, onImported }: Props = $props();
 
-  // RSA_AES_KEY_WRAP_SHA_256 wraps an ephemeral AES key under RSA-OAEP and
-  // the material under that key (RFC 3394 with padding), so it carries
-  // material larger than one OAEP block: a PKCS#8 RSA private key exceeds
-  // what direct OAEP fits under a 2048-bit wrapping key.
-  const algorithms = [
-    "RSAES_OAEP_SHA_256",
-    "RSAES_OAEP_SHA_1",
-    "RSA_AES_KEY_WRAP_SHA_256",
-    "AES_KEY_WRAP",
-    "AES_KEY_WRAP_PAD",
-  ] as const;
-  const HYBRID = "RSA_AES_KEY_WRAP_SHA_256";
-
-  /** The wrapping algorithm a key type starts with: the hybrid one for RSA material. */
-  function defaultAlgorithm(type: string): string {
-    return type === "rsa" ? HYBRID : algorithms[0];
-  }
-
   type Step = 1 | 2 | 3;
   let step = $state<Step>(1);
 
@@ -47,7 +30,7 @@
   let backend = $state("");
   let keyId = $state("");
   let keyType = $state("symmetric");
-  let algorithm = $state<string>(algorithms[0]);
+  let algorithm = $state<string>(defaultImportAlgorithm("symmetric"));
   let keySize = $state<number | undefined>(undefined);
   let curve = $state("");
   let aesKeySize = $state<number | undefined>(256);
@@ -73,6 +56,10 @@
   // Listing backends needs backends:list, which an import-only role lacks:
   // then the operator types a backend ID they know instead.
   let typedBackend = $state(false);
+  // The wrapping algorithms follow the destination backend's type: GCP KMS
+  // names its own hybrid methods, which every other backend lacks.
+  const backendType = $derived(typedBackend ? undefined : backends.find((b) => b.id === backend)?.type);
+  const algorithms = $derived(importAlgorithms(backendType));
   onMount(async () => {
     if (!can("backends", "list")) {
       typedBackend = true;
@@ -82,8 +69,10 @@
       const resp = await getSDKClient().backends.list();
       backends = resp.backends;
       const first = resp.backends[0];
-      if (first !== undefined) backend = first.id;
-      else typedBackend = true;
+      if (first !== undefined) {
+        backend = first.id;
+        algorithm = defaultImportAlgorithm(keyType, first.type);
+      } else typedBackend = true;
     } catch (e) {
       typedBackend = true;
       err = e instanceof Error ? e.message : String(e);
@@ -226,7 +215,12 @@
               The backend list is unavailable to your role: give a backend ID you know.
             </span>
           {:else}
-            <select class="select select-bordered select-sm" bind:value={backend}>
+            <select
+              class="select select-bordered select-sm"
+              bind:value={backend}
+              onchange={(e) =>
+                (algorithm = defaultImportAlgorithm(keyType, backends.find((b) => b.id === e.currentTarget.value)?.type))}
+            >
               {#each backends as b (b.id)}
                 <option value={b.id}>{b.id} · {b.type}</option>
               {/each}
@@ -242,7 +236,7 @@
           <select
             class="select select-bordered select-sm"
             bind:value={keyType}
-            onchange={(e) => (algorithm = defaultAlgorithm(e.currentTarget.value))}
+            onchange={(e) => (algorithm = defaultImportAlgorithm(e.currentTarget.value, backendType))}
           >
             <option>symmetric</option><option>rsa</option><option>ecdsa</option><option>ed25519</option>
           </select>
