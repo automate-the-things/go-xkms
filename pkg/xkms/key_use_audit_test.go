@@ -26,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
@@ -410,6 +411,29 @@ func TestKeyUseAudit_SensitiveExportWritesOneDenyEvent(t *testing.T) {
 	assert.Equal(t, KeyUseReasonPolicyDenied, events[0].Details["reason"])
 	assert.Equal(t, string(keypolicy.OpExportKey), events[0].Details["operation"])
 	assert.Equal(t, "1", events[0].Details["version"])
+}
+
+
+// TestKeyUseAudit_AsymmetricMaterialExportWritesOneDenyEvent pins that the
+// backend's refusal to release an asymmetric key's plaintext is audited as a
+// policy denial, as a non-exportable key's export is, never as an allow
+// followed by the error.
+func TestKeyUseAudit_AsymmetricMaterialExportWritesOneDenyEvent(t *testing.T) {
+	rec := &audittest.Recorder{}
+	svc := setupDeriveService(t)
+	svc.SetKeyUseAuditLogger(rec)
+	const keyID = "asymmetric-audited"
+	genKey(t, svc, "", keyID, "rsa", 2048)
+	before := len(keyUseEvents(rec, keyID))
+
+	resp, err := svc.ExportKeyMaterial(context.Background(), &transport.ExportKeyMaterialRequest{Backend: "software", KeyID: keyID})
+	require.ErrorIs(t, err, backend.ErrAsymmetricKeyExportNotAllowed)
+	require.Nil(t, resp)
+	events := keyUseEvents(rec, keyID)[before:]
+	require.Len(t, events, 1)
+	assert.Equal(t, audit.OutcomeDeny, events[0].Outcome)
+	assert.Equal(t, KeyUseReasonPolicyDenied, events[0].Details["reason"])
+	assert.Equal(t, string(keypolicy.OpExportKey), events[0].Details["operation"])
 }
 
 // TestKeyUseAudit_EventTenantIsTheKeyTenant pins that the canonical event
