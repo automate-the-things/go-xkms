@@ -29,6 +29,10 @@
   import CaView from "$views/CaView.svelte";
   import SshView from "$views/SshView.svelte";
   import FrostView from "$views/FrostView.svelte";
+  import PageHeader from "$components/PageHeader.svelte";
+  import Alert from "$components/Alert.svelte";
+  import { can } from "$stores/session.svelte.ts";
+  import { routeRequirement } from "$lib/nav.ts";
 
   // Once authenticated, ensure the session (permissions + capabilities) is
   // loaded before the shell gates navigation. Runs whenever auth status flips.
@@ -39,6 +43,17 @@
   });
 
   const authenticated = $derived(authStore.status === "authenticated");
+
+  // Routes reached by typing the address are gated here as well as in the
+  // sidebar, so a role without the permission sees why instead of a view
+  // whose every call the server refuses.
+  const gatedRoutes = new Set(["keyImport", "keyTools", "keySafety", "signServer"]);
+  const requirement = $derived(
+    gatedRoutes.has(routerStore.name) ? routeRequirement(routerStore.name) : undefined,
+  );
+  const routeDenied = $derived(
+    requirement !== undefined && !can(requirement.resource, requirement.action),
+  );
 </script>
 
 {#if !authenticated}
@@ -50,7 +65,14 @@
   {/if}
 {:else}
   <AppShell>
-    {#if routerStore.name === "dashboard"}
+    {#if requirement && sessionStore.me === null}
+      <!-- The session is still loading; the gate cannot judge yet. -->
+    {:else if requirement && routeDenied}
+      <PageHeader title="No access" />
+      <Alert kind="info">
+        <span>Your role does not hold the {requirement.resource} {requirement.action} permission this page needs.</span>
+      </Alert>
+    {:else if routerStore.name === "dashboard"}
       <DashboardView />
     {:else if routerStore.name === "backends"}
       <BackendsView />

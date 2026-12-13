@@ -135,6 +135,59 @@ describe("App route dispatch", () => {
   });
 });
 
+// The routes the sidebar gates, each with its view heading and the one
+// permission that opens it.
+const GATED: [string, string, string][] = [
+  ["/import", "Import", "keys:import"],
+  ["/key-tools", "Random and hash", "keys:verify"],
+  ["/key-safety", "Key safety", "keys:get"],
+  ["/sign-server", "Sign server", "keys:list"],
+];
+
+async function loadGrants(grants: string[]): Promise<void> {
+  clearSession();
+  authMe.mockResolvedValue({
+    subject: "op-2",
+    username: "viewer",
+    roles: ["viewer"],
+    permissions: Object.fromEntries(grants.map((g) => [g, true])),
+    capabilities: {},
+  });
+  await loadSession();
+}
+
+// go navigates and applies the route now, rather than on the queued
+// hashchange that a previous test's hash reset may still be racing.
+function go(path: string): void {
+  navigateTo(path);
+  window.dispatchEvent(new HashChangeEvent("hashchange"));
+}
+
+describe("App route gates on direct navigation", () => {
+  it.each(GATED)("refuses %s to a role without its permission", async (path, heading, grant) => {
+    await loadGrants([]);
+    go(path);
+
+    render(App);
+
+    expect(await screen.findByRole("heading", { name: "No access" })).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent(
+      `Your role does not hold the ${grant.replace(":", " ")} permission this page needs.`,
+    );
+    expect(screen.queryByRole("heading", { name: heading })).toBeNull();
+  });
+
+  it.each(GATED)("renders %s for a role holding its permission", async (path, heading, grant) => {
+    await loadGrants([grant]);
+    go(path);
+
+    render(App);
+
+    expect(await screen.findByRole("heading", { name: heading })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "No access" })).toBeNull();
+  });
+});
+
 describe("App authentication guard", () => {
   it("shows the login screen and no shell when unauthenticated", async () => {
     authState.status = "unauthenticated";
