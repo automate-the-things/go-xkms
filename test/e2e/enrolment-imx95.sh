@@ -275,6 +275,18 @@ cert_dns_names() {
 	done < <(openssl asn1parse -inform DER -in "$der" 2>/dev/null)
 }
 
+# split_chain writes the first certificate of the PEM file $1 to $2 and
+# every certificate after it to $3 (empty when $1 holds the leaf alone).
+split_chain() {
+	local line n=0
+	: >"$2"
+	: >"$3"
+	while IFS= read -r line; do
+		if [[ "$line" == "-----BEGIN CERTIFICATE-----" ]]; then n=$((n + 1)); fi
+		if ((n == 1)); then printf '%s\n' "$line" >>"$2"; elif ((n > 1)); then printf '%s\n' "$line" >>"$3"; fi
+	done <"$1"
+}
+
 verify_board_ca() {
 	local untrusted=()
 	if [[ -n "$2" && -s "$2" ]]; then untrusted=(-untrusted "$2"); fi
@@ -419,22 +431,24 @@ step3_order() {
 	step6_certificate
 }
 
-# Step 6: the deployed certificate chains to the board CA authenticated in
-# step 0, certifies the deployed key, names ACME_IDENTIFIER among its DNS
+# Step 6: the deployed certificate (the leaf, then any intermediates the
+# board issued it with) chains to the board CA authenticated in step 0, certifies the deployed key, names ACME_IDENTIFIER among its DNS
 # SANs and carries ACME_TENANT (default system: the scripted account has no
 # tenant binding) as its first subject OU (docs/SPEC.md: tenant in OU[0]).
 step6_certificate() {
 	echo "== step 6: certificate chain + tenant OU"
-	local crt="$RUN/client/e2e.crt" key="$RUN/client/e2e.key" line ou="" san="" found=0
+	local deployed="$RUN/client/e2e.crt" crt="$RUN/acme-leaf.pem" chain="$RUN/acme-chain.pem"
+	local key="$RUN/client/e2e.key" line ou="" san="" found=0
+	if [[ -s "$deployed" ]]; then split_chain "$deployed" "$crt" "$chain"; fi
 	if ! openssl x509 -in "$crt" -noout 2>/dev/null; then
-		fail 6 "cert request e2e succeeded without a certificate at ${crt}"
+		fail 6 "cert request e2e succeeded without a certificate at ${deployed}"
 		return 0
 	fi
 	if ((CA_TRUSTED != 1)); then
 		stop 6 "the board CA is not authenticated (BOARD_CA or BOARD_CA_SHA256 unset): the issued certificate is not checked"
 		return 0
 	fi
-	if ! verify_board_ca "$crt" "$crt" "$RUN/acme-verify.log"; then
+	if ! verify_board_ca "$crt" "$chain" "$RUN/acme-verify.log"; then
 		fail 6 "the ACME certificate does not chain to the board CA: $(tail -n 1 "$RUN/acme-verify.log")"
 		return 0
 	fi

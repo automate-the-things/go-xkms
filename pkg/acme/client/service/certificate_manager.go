@@ -141,12 +141,18 @@ func (cm *certificateManager) Request(ctx context.Context, name string) (*CertRe
 		cm.serveHTTP01(certReq)
 	}
 
-	cert, err := acmeClient.RequestCertificate(ctx, certReq)
+	chain, err := acmeClient.RequestCertificateChain(ctx, certReq)
 	if err != nil {
 		return nil, err
 	}
+	cert := chain[0]
 
-	certPEM := encodeCertPEM(cert)
+	// The deployed PEM carries the intermediates after the leaf, so a
+	// relying party that trusts only the root can still build the path.
+	var certPEM []byte
+	for _, c := range chain {
+		certPEM = append(certPEM, encodeCertPEM(c)...)
+	}
 
 	keyPEM, err := encodeKeyPEM(certKey)
 	if err != nil {
