@@ -149,6 +149,9 @@
     const wantBackend = p.backend;
     const matches = keys.filter((x) => x.key_id === want && (wantBackend === undefined || x.backend === wantBackend));
     const k = matches[0];
+    // A link that names no single key closes any open drawer: its actions
+    // would otherwise run on a key the address no longer names.
+    if (k === undefined || matches.length > 1) selected = null;
     if (k === undefined) {
       showToast(
         "error",

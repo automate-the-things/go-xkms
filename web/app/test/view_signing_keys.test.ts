@@ -29,11 +29,13 @@ const set = vi.fn<(req: SetSigningKeyBindingRequest) => Promise<SigningKeyBindin
 const del = vi.fn<(repository: string) => Promise<void>>();
 const resolve = vi.fn<(repository: string) => Promise<SigningKeyResolution>>();
 const keysList = vi.fn();
+const backendsList = vi.fn();
 const meMock = vi.fn<() => Promise<AuthMeResponse>>();
 
 vi.mock("../src/stores/sdkClient.ts", () => ({
   getSDKClient: () => ({
     signingKeys: { list, set, delete: del, resolve },
+    backends: { list: backendsList },
     keys: { list: keysList },
     auth: { me: meMock },
   }),
@@ -76,13 +78,21 @@ beforeEach(() => {
   clearSession();
   toasts.length = 0;
   list.mockResolvedValue({ bindings: [binding] });
-  keysList.mockResolvedValue({
-    keys: [
-      { key_id: "release-ec", key_type: "ecdsa", algorithm: "ecdsa-p256", backend: "pkcs11" },
-      { key_id: "ota-ed", key_type: "ed25519", algorithm: "ed25519", backend: "software" },
-      { key_id: "vault-aes", key_type: "symmetric", algorithm: "aes-256-gcm", backend: "software" },
-    ],
-    pagination: {},
+  backendsList.mockResolvedValue({ backends: [{ id: "pkcs11" }, { id: "software" }] });
+  // GET /keys answers one backend at a time; without one it is a 400.
+  keysList.mockImplementation(async (backend?: string) => {
+    if (backend === "pkcs11")
+      return { keys: [{ key_id: "release-ec", key_type: "SIGNING", algorithm: "ecdsa-p256", backend: "pkcs11" }], pagination: {} };
+    if (backend === "software")
+      return {
+        keys: [
+          { key_id: "ota-ed", key_type: "SIGNING", algorithm: "ed25519", backend: "software" },
+          // The daemon lists an AES key as SECRET with an aes algorithm.
+          { key_id: "vault-aes", key_type: "SECRET", algorithm: "aes256-gcm", backend: "software" },
+        ],
+        pagination: {},
+      };
+    throw new Error("backend is required");
   });
 });
 
@@ -102,7 +112,7 @@ describe("SigningKeysView", () => {
     render(SigningKeysView);
     const row = (await screen.findByText("acme/app")).closest("tr")!;
     const link = within(row).getByRole("link", { name: "release-ec" });
-    expect(link).toHaveAttribute("href", "#/keys/release-ec");
+    expect(link).toHaveAttribute("href", "#/keys/release-ec?backend=pkcs11");
     expect(within(row).getByText("pkcs11")).toBeInTheDocument();
     expect(within(row).getByText("2026-12-01T00:00:00Z")).toBeInTheDocument();
   });
@@ -133,7 +143,7 @@ describe("SigningKeysView", () => {
     await waitFor(() => expect(within(keySelect).getAllByRole("option", { hidden: true }).length).toBeGreaterThan(1));
     // A symmetric key cannot sign, so it is not offered.
     expect(within(keySelect).queryByRole("option", { name: /vault-aes/, hidden: true })).toBeNull();
-    await fireEvent.change(keySelect, { target: { value: "ota-ed" } });
+    await fireEvent.change(keySelect, { target: { value: JSON.stringify(["software", "ota-ed"]) } });
     await fireEvent.click(within(dialog).getByRole("button", { name: "Bind", hidden: true }));
     await waitFor(() => expect(set).toHaveBeenCalledOnce());
     expect(set.mock.calls[0]![0]).toEqual({ repository: "acme/ota", key_id: "ota-ed", backend: "software" });
@@ -151,9 +161,38 @@ describe("SigningKeysView", () => {
     await fireEvent.input(within(dialog).getByLabelText("Repository"), { target: { value: "acme/ota" } });
     const keySelect = within(dialog).getByLabelText("Signing key");
     await waitFor(() => expect(within(keySelect).getAllByRole("option", { hidden: true }).length).toBeGreaterThan(1));
-    await fireEvent.change(keySelect, { target: { value: "ota-ed" } });
+    await fireEvent.change(keySelect, { target: { value: JSON.stringify(["software", "ota-ed"]) } });
     await fireEvent.click(within(dialog).getByRole("button", { name: "Bind", hidden: true }));
     expect(await within(dialog).findByText("key ota-ed not found")).toBeInTheDocument();
+  });
+
+  it("lists signers per backend and binds the one chosen when two backends hold the same ID", async () => {
+    await session(manage);
+    keysList.mockImplementation(async (backend?: string) => {
+      if (backend === undefined) throw new Error("backend is required");
+      return { keys: [{ key_id: "release-ec", key_type: "SIGNING", algorithm: "ecdsa-p256", backend }], pagination: {} };
+    });
+    set.mockResolvedValue({ ...binding, backend: "software" });
+    render(SigningKeysView);
+    await screen.findByText("acme/app");
+    await fireEvent.click(screen.getByRole("button", { name: "+ Bind" }));
+    const dialog = await screen.findByRole("dialog", { hidden: true });
+    await fireEvent.input(within(dialog).getByLabelText("Repository"), { target: { value: "acme/app" } });
+    const keySelect = within(dialog).getByLabelText("Signing key") as HTMLSelectElement;
+    await waitFor(() => expect(within(keySelect).getAllByRole("option", { hidden: true })).toHaveLength(3));
+    expect(keysList.mock.calls.map((c) => c[0]).sort()).toEqual(["pkcs11", "software"]);
+    await fireEvent.change(keySelect, { target: { value: JSON.stringify(["software", "release-ec"]) } });
+    await fireEvent.click(within(dialog).getByRole("button", { name: "Bind", hidden: true }));
+    await waitFor(() => expect(set).toHaveBeenCalledOnce());
+    expect(set.mock.calls[0]![0]).toEqual({ repository: "acme/app", key_id: "release-ec", backend: "software" });
+  });
+
+  it("links a binding to its key on the binding's backend when another backend has the same ID", async () => {
+    await session(manage);
+    list.mockResolvedValue({ bindings: [binding, { ...binding, repository: "acme/other", backend: "software" }] });
+    render(SigningKeysView);
+    const row = (await screen.findByText("acme/other")).closest("tr")!;
+    expect(within(row).getByRole("link", { name: "release-ec" })).toHaveAttribute("href", "#/keys/release-ec?backend=software");
   });
 
   it("unbinds a repository only after its name is typed to confirm", async () => {
