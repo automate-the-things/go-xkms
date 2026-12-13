@@ -79,8 +79,10 @@ const (
 
 	// ErrCodeResourceExhausted reports a request refused because a bounded
 	// server resource is full and a later retry may succeed — the REST 429
-	// and the gRPC ResourceExhausted status.
-	ErrCodeResourceExhausted = -32005
+	// and the gRPC ResourceExhausted status. -32005 and -32006 are taken by
+	// the SSH sub-system's duplicate and mismatch codes
+	// (sdk/go/client/ssh/mcp_status.go), so this code skips them.
+	ErrCodeResourceExhausted = -32007
 )
 
 // JSONRPCNotification represents a JSON-RPC 2.0 notification (no ID)
