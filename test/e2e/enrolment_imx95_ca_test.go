@@ -31,7 +31,9 @@ import (
 type caBoardMode int
 
 const (
-	// caIssues issues the CSR's key from the board CA.
+	// caIssues issues the CSR's key from the board CA, with the admin's
+	// tenant (its client certificate's first OU) as the first subject OU,
+	// as xkmsd stamps the authenticated caller's tenant.
 	caIssues caBoardMode = iota
 	// caRogueIssuer issues from a CA the board does not serve.
 	caRogueIssuer
@@ -39,6 +41,9 @@ const (
 	caWrongKey
 	// caRefusesAdmin answers 403 to the admin client certificate.
 	caRefusesAdmin
+	// caCopiesCSRSubject issues with the CSR's subject as is: its first OU
+	// is the tenant the CSR asks for, not the admin's.
+	caCopiesCSRSubject
 )
 
 type testCA struct {
@@ -182,7 +187,7 @@ func fakeCABoard(t *testing.T, mode caBoardMode) caBoard {
 
 	adminPriv := newKey(t)
 	adminDER := boardCA.issue(t, &x509.Certificate{
-		Subject:     pkix.Name{CommonName: "admin"},
+		Subject:     pkix.Name{CommonName: "admin", OrganizationalUnit: []string{"tenant-a"}},
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 	}, &adminPriv.PublicKey)
 	adminKeyDER, err := x509.MarshalPKCS8PrivateKey(adminPriv)
@@ -231,7 +236,10 @@ func fakeCABoard(t *testing.T, mode caBoardMode) caBoard {
 			http.Error(w, `{"error":"invalid csr"}`, http.StatusBadRequest)
 			return
 		}
-		issuer, pub := boardCA, csr.PublicKey
+		issuer, pub, subject := boardCA, csr.PublicKey, csr.Subject
+		if mode != caCopiesCSRSubject {
+			subject.OrganizationalUnit = append([]string{r.TLS.PeerCertificates[0].Subject.OrganizationalUnit[0]}, subject.OrganizationalUnit...)
+		}
 		switch mode {
 		case caRogueIssuer:
 			issuer = rogueCA
@@ -239,7 +247,7 @@ func fakeCABoard(t *testing.T, mode caBoardMode) caBoard {
 			pub = &newKey(t).PublicKey
 		}
 		der := issuer.issue(t, &x509.Certificate{
-			Subject:     csr.Subject,
+			Subject:     subject,
 			ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 		}, pub)
 		w.Header().Set("Content-Type", "application/json")
@@ -300,7 +308,7 @@ func TestEnrolmentScript_CAPathIssuesCertificateWithAdminCert(t *testing.T) {
 			if code != 0 {
 				t.Fatalf("exit %d, want 0\n%s", code, out)
 			}
-			for _, want := range []string{"BOUNDARY ca:", "OK step ca:", "last working step: ca"} {
+			for _, want := range []string{"BOUNDARY ca:", "issued tenant OU: tenant-a", "OK step ca:", "last working step: ca"} {
 				if !strings.Contains(out, want) {
 					t.Errorf("output lacks %q\n%s", want, out)
 				}
@@ -354,6 +362,9 @@ func TestEnrolmentScript_CAPathBadIssuedCertificateFails(t *testing.T) {
 		// trust the board CA alone.
 		"rogue issuer in the default CA store": {caRogueIssuer, "FAIL step ca: the issued certificate does not chain to the board CA"},
 		"wrong key":                            {caWrongKey, "FAIL step ca: the issued certificate does not certify the CSR's key"},
+		// The CSR asks for OU=system: a board that copies it issues for a
+		// tenant other than the admin's.
+		"CSR subject copied": {caCopiesCSRSubject, "FAIL step ca: the issued certificate's first OU is system, want the admin's tenant tenant-a"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			board := fakeCABoard(t, tc.mode)
