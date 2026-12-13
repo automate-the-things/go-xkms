@@ -11,6 +11,7 @@
 //  2. Commercial License
 //     Contact licensing@automatethethings.com for commercial licensing options.
 
+import { UnsupportedSignatureAlgorithmError } from '../errors.js';
 import { encodePathSegment, type HttpCore } from '../http.js';
 import type {
   SSHAddAuthorizedKeyRequest,
@@ -35,6 +36,19 @@ const BASE = '/xkms/v1/ssh';
 
 function keyPath(scope: string, owner: string, name: string, suffix = ''): string {
   return `${BASE}/keys/${encodePathSegment(scope)}/${encodePathSegment(owner)}/${encodePathSegment(name)}${suffix}`;
+}
+
+/**
+ * Route of a key read, public-key export or sign. An empty owner takes the
+ * caller route, which the server resolves to the authenticated caller; an
+ * empty path segment would not survive a proxy that merges slashes. Key
+ * deletion keeps the explicit-owner route.
+ */
+function keyReadPath(scope: string, owner: string, name: string, suffix = ''): string {
+  if (owner === '') {
+    return `${BASE}/caller/keys/${encodePathSegment(scope)}/${encodePathSegment(name)}${suffix}`;
+  }
+  return keyPath(scope, owner, name, suffix);
 }
 
 function authorizedPath(scope: string, owner: string, name: string): string {
@@ -66,7 +80,7 @@ export class SshClient {
 
   /** GET /xkms/v1/ssh/keys/{scope}/{owner}/{name} */
   getKey(scope: string, owner: string, name: string): Promise<SSHKey> {
-    return this.http.request('GET', keyPath(scope, owner, name));
+    return this.http.request('GET', keyReadPath(scope, owner, name));
   }
 
   /** DELETE /xkms/v1/ssh/keys/{scope}/{owner}/{name} (204). */
@@ -76,12 +90,18 @@ export class SshClient {
 
   /** GET /xkms/v1/ssh/keys/{scope}/{owner}/{name}/public */
   exportPublic(scope: string, owner: string, name: string): Promise<SSHPublicKey> {
-    return this.http.request('GET', keyPath(scope, owner, name, '/public'));
+    return this.http.request('GET', keyReadPath(scope, owner, name, '/public'));
   }
 
   /** POST /xkms/v1/ssh/keys/{scope}/{owner}/{name}/sign */
-  sign(scope: string, owner: string, name: string, req: SSHSignRequest): Promise<SSHSignResponse> {
-    return this.http.request('POST', keyPath(scope, owner, name, '/sign'), { body: req });
+  async sign(scope: string, owner: string, name: string, req: SSHSignRequest): Promise<SSHSignResponse> {
+    const res = await this.http.request<SSHSignResponse>('POST', keyReadPath(scope, owner, name, '/sign'), {
+      body: req,
+    });
+    if (req.algorithm && res.format !== req.algorithm) {
+      throw new UnsupportedSignatureAlgorithmError(req.algorithm, res.format);
+    }
+    return res;
   }
 
   // ------------------------------------------------------------------

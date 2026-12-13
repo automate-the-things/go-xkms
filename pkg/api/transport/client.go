@@ -74,6 +74,10 @@ type KeyService interface {
 	// image-signing key and makes it current.
 	RotateOTAImageKey(ctx context.Context, req *OTAImageKeyRequest) (*RotateKeyResponse, error)
 
+	// ExportOTAImagePublicKey returns the public half of a board's current
+	// OTA image-signing key as raw X||Y and as a COSE_Key.
+	ExportOTAImagePublicKey(ctx context.Context, req *OTAImageKeyRequest) (*OTAImagePublicKeyResponse, error)
+
 	// SignOTAImage signs an OTA image with the current version of its
 	// board's key.
 	SignOTAImage(ctx context.Context, req *OTAImageSignRequest) (*SignResponse, error)
@@ -187,6 +191,14 @@ type KeyManagementService interface {
 
 	// UpdateKeyStatus enables or disables a key or one of its versions.
 	UpdateKeyStatus(ctx context.Context, req *UpdateKeyStatusRequest) (*UpdateKeyStatusResponse, error)
+
+	// ScheduleKeyDeletion puts a key in pending deletion until its
+	// deletion date.
+	ScheduleKeyDeletion(ctx context.Context, req *ScheduleKeyDeletionRequest) (*KeyDeletionResponse, error)
+
+	// CancelKeyDeletion takes a key out of pending deletion and restores
+	// the state it had when its deletion was scheduled.
+	CancelKeyDeletion(ctx context.Context, req *KeyManagementRequest) (*KeyDeletionResponse, error)
 
 	// GetKeyMetadata returns a key's metadata.
 	GetKeyMetadata(ctx context.Context, req *KeyManagementRequest) (*KeyMetadataResponse, error)
@@ -711,6 +723,8 @@ type Client interface {
 	SealStoreService
 	TPMPolicyService
 	SigningKeyService
+	ReleaseSigningService
+	AttestationAppraisalService
 	TrustRootService
 	OIDCCredentialService
 	TenantService

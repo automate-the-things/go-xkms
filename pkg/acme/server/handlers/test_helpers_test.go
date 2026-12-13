@@ -346,6 +346,9 @@ func (m *MockCA) ImportBlob(_ []byte, _ []byte) error { return nil }
 
 func (m *MockCA) ImportDistributionCRLs(_ *x509.Certificate) error              { return nil }
 func (m *MockCA) ImportIssuingCAs(_ context.Context, _ *x509.Certificate) error { return nil }
+func (m *MockCA) ImportIssuingCAsInto(_ context.Context, _ *x509.Certificate, _ certstore.CertStore) error {
+	return nil
+}
 func (m *MockCA) ParseBundle(_ []byte) ([]*x509.Certificate, error) {
 	return []*x509.Certificate{}, nil
 }
@@ -689,6 +692,13 @@ func createTestOrderSimple(t *testing.T, service *RestService, accountID uint64)
 // attested key (go-xkms#1441).
 func attachDeviceAttestation(t *testing.T, service *RestService, order *entities.ACMEOrder, accountID uint64, identifierValue string, csrKey *ecdsa.PrivateKey) {
 	t.Helper()
+	attachDeviceAttestationMeasured(t, service, order, accountID, identifierValue, csrKey, deviceTestMeasurements(t))
+}
+
+// attachDeviceAttestationMeasured is attachDeviceAttestation with the alias
+// certificate's measurements claim set to measurements (nil leaves it out).
+func attachDeviceAttestationMeasured(t *testing.T, service *RestService, order *entities.ACMEOrder, accountID uint64, identifierValue string, csrKey *ecdsa.PrivateKey, measurements []byte) {
+	t.Helper()
 
 	const keyAuth = deviceAttestTestKeyAuth
 	ueid := newTestUeid(t)
@@ -714,7 +724,7 @@ func attachDeviceAttestation(t *testing.T, service *RestService, order *entities
 				DeviceIdentityType:  common.AuthzTypePermanentIdentifier,
 				DeviceIdentityValue: identifierValue,
 				KeyAuthorization:    keyAuth,
-				LeafDER:             newDICEAliasCert(t, csrKey, keyAuth, ueid),
+				LeafDER:             newDICEAliasCertMeasured(t, csrKey, keyAuth, ueid, measurements),
 				AttestedSPKI:        marshalSPKI(t, csrKey),
 			},
 		}},
@@ -736,19 +746,25 @@ func devicePossessionCSR(t *testing.T, key *ecdsa.PrivateKey, identity, keyAuth 
 	require.NoError(t, err)
 	ueid, err := cbor.Marshal(deviceID)
 	require.NoError(t, err)
-	// The measurements claim in the possession set's one shape
-	// (device-attest-01's pinned vector).
-	measurements, err := hex.DecodeString("81821901025854a50050bcc710071a6653c1967ef0d3d5ede421016374667702a2181f6374667718210103a111a20782015820ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad1818636170700c00")
-	require.NoError(t, err)
 	claims := &dice.ClaimsSet{Other: map[int64][]byte{
 		dice.ClaimUeid:         ueid,
-		dice.ClaimMeasurements: measurements,
+		dice.ClaimMeasurements: deviceTestMeasurements(t),
 	}}
 	der, err := deviceattest01.SignPossessionCSR(key, claims, deviceattest01.DICENonce(keyAuth))
 	require.NoError(t, err)
 	csr, err := x509.ParseCertificateRequest(der)
 	require.NoError(t, err)
 	return csr
+}
+
+// deviceTestMeasurements is the measurements claim in the possession set's
+// one shape (device-attest-01's pinned vector); the test alias certificates
+// attest the same claim.
+func deviceTestMeasurements(t *testing.T) []byte {
+	t.Helper()
+	measurements, err := hex.DecodeString("81821901025854a50050bcc710071a6653c1967ef0d3d5ede421016374667702a2181f6374667718210103a111a20782015820ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad1818636170700c00")
+	require.NoError(t, err)
+	return measurements
 }
 
 // parseErrorResponse parses an ACME error from an HTTP response
