@@ -14,6 +14,9 @@
 package main
 
 import (
+	"fmt"
+	"os"
+
 	"github.com/spf13/cobra"
 )
 
@@ -29,8 +32,13 @@ for the named device spec defined in the configuration, opening the TPM the
 spec configures (a real device, or the in-process simulator when the spec
 leaves TPM unset) and issuing the device's IAK and IDevID certificates.
 
+When the spec names the device's MAC, the enrollment then downloads the
+configuration the server holds for the device; --config-out writes it to a
+file (mode 0600).
+
 Examples:
-  trusted-acme-client device enroll edge-gateway-01`,
+  trusted-acme-client device enroll edge-gateway-01
+  trusted-acme-client device enroll edge-gateway-01 --config-out /etc/device/config.yaml`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		svc, err := createService()
@@ -51,6 +59,24 @@ Examples:
 		cmd.Printf("  IDevID Expires: %s\n", result.IDevIDCertificate.NotAfter.Format("2006-01-02"))
 		if len(result.Chain) > 0 {
 			cmd.Printf("  Issuing chain: %d certificate(s)\n", len(result.Chain))
+		}
+
+		configOut, err := cmd.Flags().GetString("config-out")
+		if err != nil {
+			return err
+		}
+		switch {
+		case result.DeviceConfiguration != nil && configOut != "":
+			if err := os.WriteFile(configOut, result.DeviceConfiguration, 0o600); err != nil {
+				return fmt.Errorf("write the device configuration to %s: %w", configOut, err)
+			}
+			cmd.Printf("  Device configuration: written to %s (%d bytes)\n", configOut, len(result.DeviceConfiguration))
+		case result.DeviceConfiguration != nil:
+			cmd.Printf("  Device configuration: %d bytes (use --config-out to save it)\n", len(result.DeviceConfiguration))
+		default:
+			if info, err := svc.Devices().Show(name); err == nil && info.Spec != nil && info.Spec.MAC != "" {
+				cmd.Printf("  Device configuration: none (endorse with endorse-01)\n")
+			}
 		}
 		return nil
 	},
@@ -90,6 +116,7 @@ Examples:
 }
 
 func init() {
+	deviceEnrollCmd.Flags().String("config-out", "", "write the device configuration the server holds for the device to this file (mode 0600)")
 	deviceCmd.AddCommand(deviceEnrollCmd)
 	deviceCmd.AddCommand(deviceAttestCmd)
 }
