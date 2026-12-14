@@ -16,8 +16,10 @@ package handlers
 import (
 	"context"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -30,6 +32,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/deviceconfig"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/storage/kvadapter"
 )
@@ -148,4 +151,73 @@ func assertNoDeviceConfiguration(t *testing.T, resp *httptest.ResponseRecorder) 
 	assert.NotEqual(t, http.StatusOK, resp.Code)
 	assert.NotContains(t, resp.Body.String(), string(deviceConfigTemplate))
 	assert.NotContains(t, resp.Body.String(), "edge-01")
+}
+
+func TestOrderDeviceConfiguration_NoConfigurationRoutesToEndorse01(t *testing.T) {
+	setup := newEnrollFinalizeSetup(t, common.ChallengeTypeEnroll01, true)
+	setup.withDeviceConfiguration(t, setup.deviceConfiguration(t))
+
+	resp := setup.downloadConfiguration(t, "02:00:5e:10:00:02")
+
+	assertNoDeviceConfiguration(t, resp)
+	assertErrorType(t, resp, common.ErrTypeMalformedError, http.StatusNotFound)
+	assert.Contains(t, resp.Body.String(), common.ChallengeTypeEndorse01)
+
+	mac, err := net.ParseMAC("02:00:5e:10:00:02")
+	require.NoError(t, err)
+	_, err = setup.service.orderDeviceConfiguration(context.Background(), setup.account, setup.order, mac)
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, deviceconfig.ErrNoConfiguration), "got %v", err)
+	var problem interface{ Problem() *entities.Error }
+	require.True(t, errors.As(err, &problem), "got %T", err)
+	assert.Equal(t, http.StatusNotFound, problem.Problem().Status)
+}
+
+func TestOrderDeviceConfiguration_NoStoreRoutesToEndorse01(t *testing.T) {
+	setup := newEnrollFinalizeSetup(t, common.ChallengeTypeEnroll01, true)
+
+	resp := setup.downloadConfiguration(t, deviceConfigMAC)
+
+	assertErrorType(t, resp, common.ErrTypeMalformedError, http.StatusNotFound)
+}
+
+func TestOrderDeviceConfiguration_OnlyForEnroll01Orders(t *testing.T) {
+	tests := []struct {
+		name        string
+		validatedBy string
+	}{
+		{name: "endorse-01 order", validatedBy: common.ChallengeTypeEndorse01},
+		{name: "no validated attestation", validatedBy: common.ChallengeTypeHTTP01},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setup := newEnrollFinalizeSetup(t, tt.validatedBy, false)
+			setup.withDeviceConfiguration(t, setup.deviceConfiguration(t))
+
+			resp := setup.downloadConfiguration(t, deviceConfigMAC)
+
+			assertNoDeviceConfiguration(t, resp)
+			assertErrorType(t, resp, common.ErrTypeUnauthorized, http.StatusUnauthorized)
+		})
+	}
+}
+
+func TestOrderDeviceConfiguration_AnotherAccountIsRefused(t *testing.T) {
+	setup := newEnrollFinalizeSetup(t, common.ChallengeTypeEnroll01, true)
+	setup.withDeviceConfiguration(t, setup.deviceConfiguration(t))
+	otherKey := generateTestKey(t)
+	other := createTestAccount(t, setup.service, otherKey)
+
+	resp := setup.downloadConfigurationAs(t, otherKey, other.ID, deviceConfigMAC)
+
+	assertNoDeviceConfiguration(t, resp)
+}
+
+func TestOrderDeviceConfiguration_MalformedMACIsMalformed(t *testing.T) {
+	setup := newEnrollFinalizeSetup(t, common.ChallengeTypeEnroll01, true)
+	setup.withDeviceConfiguration(t, setup.deviceConfiguration(t))
+
+	resp := setup.downloadConfiguration(t, "not-a-mac")
+
+	assertErrorType(t, resp, common.ErrTypeMalformedError, http.StatusBadRequest)
 }
