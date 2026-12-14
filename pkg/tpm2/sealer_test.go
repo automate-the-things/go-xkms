@@ -459,7 +459,7 @@ func TestResolveSealAuth_UnreadablePlatformPasswordFails(t *testing.T) {
 	t.Run("key password unreadable", func(t *testing.T) {
 		pw := unreadable()
 		keyAttrs := &types.KeyAttributes{CN: "key", Password: pw}
-		restore, err := resolveSealAuth(keyAttrs)
+		_, restore, err := resolveSealAuth(keyAttrs)
 		require.ErrorIs(t, err, ErrPlatformPasswordUnavailable)
 		assert.Same(t, pw, keyAttrs.Password, "the original password must stay in place")
 		if restore != nil {
@@ -473,7 +473,7 @@ func TestResolveSealAuth_UnreadablePlatformPasswordFails(t *testing.T) {
 		parent := &types.KeyAttributes{CN: "parent", Password: pw}
 		keyPw := platformPassword([]byte("key-secret"), nil)
 		keyAttrs := &types.KeyAttributes{CN: "key", Password: keyPw, Parent: parent}
-		restore, err := resolveSealAuth(keyAttrs)
+		_, restore, err := resolveSealAuth(keyAttrs)
 		require.ErrorIs(t, err, ErrPlatformPasswordUnavailable)
 		assert.Same(t, keyPw, keyAttrs.Password, "the key password must stay in place")
 		assert.Same(t, parent, keyAttrs.Parent, "the parent must stay in place")
@@ -490,19 +490,22 @@ func TestResolveSealAuth_UnreadablePlatformPasswordFails(t *testing.T) {
 		parentPw := platformPassword([]byte("parent-secret"), nil)
 		parent := &types.KeyAttributes{CN: "parent", Password: parentPw}
 		keyAttrs := &types.KeyAttributes{CN: "key", Password: pw, Parent: parent}
-		restore, err := resolveSealAuth(keyAttrs)
+		resolved, restore, err := resolveSealAuth(keyAttrs)
 		require.NoError(t, err)
 		require.NotNil(t, restore)
+		require.NotSame(t, keyAttrs, resolved, "the operation must run on a copy")
+		assert.Same(t, pw, keyAttrs.Password, "the caller's struct must never hold the stand-in")
+		assert.Same(t, parent, keyAttrs.Parent)
 
-		_, stillPlatform := keyAttrs.Password.(*PlatformPassword)
+		_, stillPlatform := resolved.Password.(*PlatformPassword)
 		assert.False(t, stillPlatform, "the resolved password must replace the TPM-backed one")
 		var got []byte
-		require.NoError(t, keyAttrs.Password.WithBytes(func(b []byte) error {
+		require.NoError(t, resolved.Password.WithBytes(func(b []byte) error {
 			got = append([]byte(nil), b...)
 			return nil
 		}))
 		assert.Equal(t, []byte("platform-secret"), got)
-		require.NoError(t, keyAttrs.Parent.Password.WithBytes(func(b []byte) error {
+		require.NoError(t, resolved.Parent.Password.WithBytes(func(b []byte) error {
 			got = append([]byte(nil), b...)
 			return nil
 		}))
@@ -511,5 +514,38 @@ func TestResolveSealAuth_UnreadablePlatformPasswordFails(t *testing.T) {
 		restore()
 		assert.Same(t, pw, keyAttrs.Password)
 		assert.Same(t, parent, keyAttrs.Parent)
+	})
+
+	t.Run("shared attributes: one operation's restore never wipes another's credential", func(t *testing.T) {
+		pw := platformPassword([]byte("platform-secret"), nil)
+		shared := &types.KeyAttributes{CN: "key", Password: pw}
+
+		resolvedA, restoreA, err := resolveSealAuth(shared)
+		require.NoError(t, err)
+		resolvedB, restoreB, err := resolveSealAuth(shared)
+		require.NoError(t, err)
+		defer restoreB()
+
+		restoreA()
+		_ = resolvedA
+		var got []byte
+		require.NoError(t, resolvedB.Password.WithBytes(func(b []byte) error {
+			got = append([]byte(nil), b...)
+			return nil
+		}))
+		assert.Equal(t, []byte("platform-secret"), got, "B must still hold its own credential after A ends")
+		assert.Same(t, pw, shared.Password)
+	})
+
+	t.Run("restore hands back attributes the operation filled in", func(t *testing.T) {
+		keyAttrs := &types.KeyAttributes{CN: "key", Password: platformPassword([]byte("platform-secret"), nil)}
+		resolved, restore, err := resolveSealAuth(keyAttrs)
+		require.NoError(t, err)
+		resolved.TPMAttributes = &types.TPMAttributes{Handle: 0x81000001}
+		resolved.SealData = types.NewSealData([]byte("generated"))
+		restore()
+		require.NotNil(t, keyAttrs.TPMAttributes)
+		assert.Equal(t, resolved.TPMAttributes, keyAttrs.TPMAttributes)
+		assert.NotNil(t, keyAttrs.SealData)
 	})
 }

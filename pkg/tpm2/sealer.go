@@ -383,12 +383,12 @@ func (tpm *TPM2) Unseal(ctx context.Context, sealed *types.SealedData, opts *typ
 			return nil, types.SealedDataAuthenticationError("", err)
 		}
 		tpm.logger.Debug("unseal: using provided TPMPublic/TPMPrivate blobs directly")
-		restore, err := resolveSealAuth(keyAttrs)
+		resolved, restore, err := resolveSealAuth(keyAttrs)
 		if err != nil {
 			return nil, err
 		}
 		tpm.sealMu.Lock()
-		secret, err := tpm.unsealFromBlobs(ctx, keyAttrs, backend, sealed.TPMPublic, sealed.TPMPrivate)
+		secret, err := tpm.unsealFromBlobs(ctx, resolved, backend, sealed.TPMPublic, sealed.TPMPrivate)
 		tpm.sealMu.Unlock()
 		restore()
 		if err != nil {
@@ -443,17 +443,17 @@ func (tpm *TPM2) sealKey(
 
 	// Resolve first: an unreadable TPM-backed password reports
 	// ErrPlatformPasswordUnavailable, not a seal without protection.
-	restore, err := resolveSealAuth(keyAttrs)
+	resolved, restore, err := resolveSealAuth(keyAttrs)
 	if err != nil {
 		return nil, err
 	}
 	defer restore()
-	if err := requireSealProtection(keyAttrs); err != nil {
+	if err := requireSealProtection(resolved); err != nil {
 		return nil, err
 	}
 	tpm.sealMu.Lock()
 	defer tpm.sealMu.Unlock()
-	return tpm.sealKeyInternal(ctx, keyAttrs, backend, overwrite)
+	return tpm.sealKeyInternal(ctx, resolved, backend, overwrite)
 }
 
 // UnsealKey is the internal method that returns sealed data for a keyed hash.
@@ -463,30 +463,31 @@ func (tpm *TPM2) UnsealKey(
 	keyAttrs *types.KeyAttributes,
 	backend KeyBackend) ([]byte, error) {
 
-	restore, err := resolveSealAuth(keyAttrs)
+	resolved, restore, err := resolveSealAuth(keyAttrs)
 	if err != nil {
 		return nil, err
 	}
 	defer restore()
 	tpm.sealMu.Lock()
 	defer tpm.sealMu.Unlock()
-	return tpm.unsealKeyInternal(keyAttrs, backend)
+	return tpm.unsealKeyInternal(resolved, backend)
 }
 
 // resolveSealAuth resolves a TPM-backed password on keyAttrs and on its
 // parent before a seal operation takes sealMu. A PlatformPassword resolves
 // its bytes by unsealing through this TPM, which takes sealMu again: read
 // inside the serialized operation it would wait on itself forever. The
-// resolved bytes stand in for the password while the operation runs; the
-// returned restore puts the caller's passwords back and releases them.
-func resolveSealAuth(keyAttrs *types.KeyAttributes) (func(), error) {
+// operation runs on the returned attributes, a copy that carries the
+// resolved bytes; the caller's struct never holds them. The returned
+// restore releases them and hands back attributes the operation filled in.
+func resolveSealAuth(keyAttrs *types.KeyAttributes) (*types.KeyAttributes, func(), error) {
 	noop := func() {}
 	if keyAttrs == nil {
-		return noop, nil
+		return keyAttrs, noop, nil
 	}
 	keyPw, err := resolvedPassword(keyAttrs.Password)
 	if err != nil {
-		return noop, err
+		return nil, noop, err
 	}
 	var parentPw types.Password
 	if keyAttrs.Parent != nil {
@@ -495,24 +496,33 @@ func resolveSealAuth(keyAttrs *types.KeyAttributes) (func(), error) {
 			if keyPw != nil {
 				keyPw.Clear()
 			}
-			return noop, err
+			return nil, noop, err
 		}
 	}
 	if keyPw == nil && parentPw == nil {
-		return noop, nil
+		return keyAttrs, noop, nil
 	}
-	password, parent := keyAttrs.Password, keyAttrs.Parent
+	// A copy: the caller's attributes, and its parent's, may be shared
+	// with other goroutines, which must never see the stand-in bytes this
+	// operation clears when it ends.
+	resolved := *keyAttrs
 	if keyPw != nil {
-		keyAttrs.Password = keyPw
+		resolved.Password = keyPw
 	}
 	if parentPw != nil {
-		// A copy: the parent's attributes are shared with other keys.
 		resolvedParent := *keyAttrs.Parent
 		resolvedParent.Password = parentPw
-		keyAttrs.Parent = &resolvedParent
+		resolved.Parent = &resolvedParent
 	}
-	return func() {
-		keyAttrs.Password, keyAttrs.Parent = password, parent
+	return &resolved, func() {
+		// The operation fills in attributes the caller left empty; hand
+		// them back as it would have set them on the caller's struct.
+		if keyAttrs.TPMAttributes == nil {
+			keyAttrs.TPMAttributes = resolved.TPMAttributes
+		}
+		if keyAttrs.SealData == nil {
+			keyAttrs.SealData = resolved.SealData
+		}
 		if keyPw != nil {
 			keyPw.Clear()
 		}
