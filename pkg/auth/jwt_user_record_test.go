@@ -212,6 +212,77 @@ func TestJWTAuthenticator_UserHandleTokenNotBoundToReusedUsername(t *testing.T) 
 	require.Equal(t, []string{adminRole}, id.Roles)
 }
 
+
+// TestJWTAuthenticator_UsernameClaimNotTheSubjectRefused checks that a token
+// whose username claim names another account than its subject is refused,
+// with or without a subject kind, and never gets that account's roles.
+func TestJWTAuthenticator_UsernameClaimNotTheSubjectRefused(t *testing.T) {
+	adminRole := qrdbsdk.SystemRoleID(qrdbsdk.SystemTenantID, qrdbsdk.RoleNameAdmin)
+	users := UserServiceRecords(tenantCheckedUsers{user: &qrdbsdk.User{
+		ID: 1, Username: "admin", TenantID: qrdbsdk.SystemTenantID,
+		RoleIDs: []string{adminRole}, Lifecycle: qrdbsdk.LifecycleActive,
+	}})
+	a := newUserRecordJWTAuthenticator(t, users)
+
+	for _, kind := range []string{"", SubjectKindUsername} {
+		claims := jwt.MapClaims{
+			"sub":       "eve",
+			"username":  "admin",
+			"tenant_id": qrdbsdk.SystemTenantID,
+			"exp":       time.Now().Add(5 * time.Minute).Unix(),
+		}
+		if kind != "" {
+			claims[SubjectKindMetadataKey] = kind
+		}
+		signed, err := jwt.NewWithClaims(jwt.SigningMethodES256, claims).SignedString(userRecordTestKey)
+		require.NoError(t, err)
+		r := httptest.NewRequest("GET", "/", nil)
+		r.Header.Set("Authorization", "Bearer "+signed)
+		id, err := a.AuthenticateHTTP(r)
+		require.Error(t, err, "kind %q", kind)
+		require.Nil(t, id, "kind %q", kind)
+	}
+}
+
+// TestJWTAuthenticator_ExternalIssuerNeverBoundToLocalAccount checks that an
+// external issuer's token gets no roles, neither from its claims nor from
+// the local account its subject or username claim names.
+func TestJWTAuthenticator_ExternalIssuerNeverBoundToLocalAccount(t *testing.T) {
+	adminRole := qrdbsdk.SystemRoleID(qrdbsdk.SystemTenantID, qrdbsdk.RoleNameAdmin)
+	users := UserServiceRecords(tenantCheckedUsers{user: &qrdbsdk.User{
+		ID: 1, Username: "admin", TenantID: qrdbsdk.SystemTenantID,
+		RoleIDs: []string{adminRole}, Lifecycle: qrdbsdk.LifecycleActive,
+	}})
+	a, err := NewJWTAuthenticator(&JWTConfig{PublicKey: &userRecordTestKey.PublicKey, Users: users, ExternalIssuer: true})
+	require.NoError(t, err)
+
+	for _, tok := range []string{
+		signSubjectKindTestJWT(t, "eve", "admin", SubjectKindUsername),
+		signSubjectKindTestJWT(t, "admin", "admin", SubjectKindUsername),
+		signUserRecordTestJWT(t, "admin", []string{adminRole}),
+	} {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.Header.Set("Authorization", "Bearer "+tok)
+		id, err := a.AuthenticateHTTP(r)
+		require.NoError(t, err)
+		require.Empty(t, id.Roles)
+	}
+}
+
+// TestJWTAuthenticator_UserLookupRunsOnTheRequestContext checks that the
+// user-record lookup runs on the request's context: a request whose context
+// has ended is not authenticated.
+func TestJWTAuthenticator_UserLookupRunsOnTheRequestContext(t *testing.T) {
+	a := newUserRecordJWTAuthenticator(t, stalledRecords{hadDeadline: make(chan bool, 1)})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	r := httptest.NewRequest("GET", "/", nil).WithContext(ctx)
+	r.Header.Set("Authorization", "Bearer "+signUserRecordTestJWT(t, "bob", nil))
+	id, err := a.AuthenticateHTTP(r)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Nil(t, id)
+}
+
 func TestJWTAuthenticator_UnknownSubjectKindRefused(t *testing.T) {
 	users := UserServiceRecords(tenantCheckedUsers{user: &qrdbsdk.User{
 		ID: 2, Username: "alice", TenantID: qrdbsdk.SystemTenantID, Lifecycle: qrdbsdk.LifecycleActive,

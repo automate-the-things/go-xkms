@@ -174,7 +174,11 @@ func TestIssuer_AccessTTL(t *testing.T) {
 func TestMint_AccessTokenVerifiesThroughJWTAuthenticator(t *testing.T) {
 	issuer := newTestIssuer(t)
 
-	pair, err := issuer.Mint(context.Background(), testIdentity())
+	// The JWT authenticator binds a username subject to its user record,
+	// so the subject is the username here.
+	minted := testIdentity()
+	minted.Subject = minted.Metadata["username"]
+	pair, err := issuer.Mint(context.Background(), minted)
 	require.NoError(t, err)
 	require.NotEmpty(t, pair.AccessToken)
 	require.NotEmpty(t, pair.RefreshToken)
@@ -197,7 +201,7 @@ func TestMint_AccessTokenVerifiesThroughJWTAuthenticator(t *testing.T) {
 
 	id, err := authn.AuthenticateHTTP(req)
 	require.NoError(t, err)
-	assert.Equal(t, "user-123", id.Subject)
+	assert.Equal(t, "alice", id.Subject)
 	assert.Equal(t, "tenant-a", id.TenantID)
 	assert.ElementsMatch(t, []string{"admin", "operator"}, id.Roles)
 	assert.Equal(t, "alice", id.Metadata["username"])

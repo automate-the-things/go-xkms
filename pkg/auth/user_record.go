@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"time"
 
 	qrdbuser "github.com/jeremyhahn/go-qrdb/pkg/user"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -12,6 +13,9 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
+
+// errSubjectRecordMismatch refuses a token whose user record is not its subject's.
+var errSubjectRecordMismatch = &errs.Message{Msg: "user record does not belong to the token subject"}
 
 // UserRecord is the part of a go-qrdb user record an authenticated
 // principal is bound to: its account and the roles the record holds.
@@ -30,9 +34,16 @@ type UserRecordLookup interface {
 	LookupUserRecord(ctx context.Context, tenantID, username string) (*UserRecord, error)
 }
 
+// userRecordLookupTimeout bounds one user-record lookup, so a stalled
+// go-qrdb call fails authentication instead of blocking it.
+const userRecordLookupTimeout = 10 * time.Second
+
 // bindToUserRecord replaces identity's roles with those of the go-qrdb user
-// record its username (or, without one, its subject) names in its tenant.
-// No lookup or no record leaves it with no role; an inactive record fails.
+// record of its subject in its tenant. A user-handle subject is looked up
+// by its username claim and must decode to that record's ID; any other
+// subject is the username itself, and a username claim that names another
+// account, or a record whose username is not the subject, fails. No lookup
+// or no record leaves it with no role; an inactive record fails.
 func bindToUserRecord(ctx context.Context, users UserRecordLookup, identity *Identity) error {
 	identity.Roles = nil
 	if users == nil {
@@ -42,10 +53,21 @@ func bindToUserRecord(ctx context.Context, users UserRecordLookup, identity *Ide
 	if tenantID == "" {
 		tenantID = qrdbsdk.SystemTenantID
 	}
-	username := identity.Metadata["username"]
-	if username == "" {
-		username = identity.Subject
+	handle := identity.Metadata[SubjectKindMetadataKey] == SubjectKindUserHandle
+	username := identity.Subject
+	if handle {
+		username = identity.Metadata["username"]
+		if username == "" {
+			return nil
+		}
+	} else if claimed := identity.Metadata["username"]; claimed != "" && claimed != identity.Subject {
+		return errSubjectRecordMismatch
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(ctx, userRecordLookupTimeout)
+	defer cancel()
 	rec, err := users.LookupUserRecord(qrdbsdk.ContextWithTenant(ctx, tenantID), tenantID, username)
 	if err != nil {
 		return &errs.Wrapped{Msg: "resolve user record", Err: err}
@@ -53,11 +75,13 @@ func bindToUserRecord(ctx context.Context, users UserRecordLookup, identity *Ide
 	if rec == nil {
 		return nil
 	}
-	if identity.Metadata[SubjectKindMetadataKey] == SubjectKindUserHandle {
+	if handle {
 		uid, ok := decodeWebAuthnHandle(identity.Subject)
 		if !ok || uid != rec.ID {
-			return &errs.Message{Msg: "user record does not belong to the token subject"}
+			return errSubjectRecordMismatch
 		}
+	} else if rec.Username != identity.Subject {
+		return errSubjectRecordMismatch
 	}
 	if !rec.Active {
 		return &errs.Message{Msg: "user account is not active"}
