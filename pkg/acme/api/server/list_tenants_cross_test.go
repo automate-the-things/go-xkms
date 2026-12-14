@@ -125,3 +125,35 @@ func TestListTenants_SystemTenantNeedsCrossGrant_MCP(t *testing.T) {
 	require.NoError(t, newServer("tenants:list").
 		authorizeMCPMethod(listTenantsIdentity("tenant-a"), "admin.listTenants"))
 }
+
+// eabRecordingTenantService records the request the gRPC CreateEAB handler
+// hands the tenant service, the request whose fields the service stores as
+// the EAB's binding.
+type eabRecordingTenantService struct {
+	*mockTenantService
+	got *admin.CreateEABRequest
+}
+
+func (m *eabRecordingTenantService) CreateTenantEAB(ctx context.Context, tenantID string, req admin.CreateEABRequest) (*admin.CreateEABResponse, error) {
+	m.got = &req
+	return m.mockTenantService.CreateTenantEAB(ctx, tenantID, req)
+}
+
+// TestGRPC_CreateEAB_ForwardsMetadata verifies the gRPC CreateEAB handler
+// passes the request's metadata to the tenant service, so the stored binding
+// carries the value a device's endorse_device_id_meta_key lookup needs.
+func TestGRPC_CreateEAB_ForwardsMetadata(t *testing.T) {
+	svc := &eabRecordingTenantService{mockTenantService: &mockTenantService{
+		createEABResp: &admin.CreateEABResponse{ID: "eab-1", MACKey: "mac", Algorithm: "HS256"},
+	}}
+	server := NewAdminServiceServer(&mockAdminService{}, svc, newTestLogger()).(*adminServiceServer)
+
+	_, err := server.CreateEAB(context.Background(), &adminv1.CreateEABRequest{
+		TenantId: "tenant-a",
+		Purpose:  "endorse-01",
+		Metadata: map[string]string{"device_id": "dev-42"},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, svc.got)
+	assert.Equal(t, map[string]string{"device_id": "dev-42"}, svc.got.Metadata)
+}
