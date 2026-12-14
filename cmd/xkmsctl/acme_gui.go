@@ -22,6 +22,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	trustedca "github.com/jeremyhahn/go-xkms/sdk/go/acme"
 	acmegui "github.com/jeremyhahn/go-xkms/sdk/go/acme/gui"
 )
 
@@ -113,6 +114,26 @@ func acmeGUI(cfg *Config) error {
 	defer closeAdminClientQuiet(client.Close)
 
 	return acmegui.NewAdminApp(guiCfg, client, slog.Default()).Run(assets)
+}
+
+// newACMEClient connects the full SDK client (ACME protocol and admin API)
+// from --acme-server, --acme-transport and the global mTLS identity flags.
+// The desktop GUI connects through it; the acme subcommands, which need the
+// admin API only, connect through defaultACMEAdminClientFactory. It lives
+// beside its one caller so a build without the gui tag carries no unused
+// function.
+func newACMEClient(cfg *Config) (trustedca.Client, error) {
+	address, opts, err := acmeClientOptions(cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	cl, err := trustedca.NewClient(address, opts...)
+	if err != nil {
+		return nil, &ACMEAdminConnectError{Cause: err}
+	}
+
+	return cl, nil
 }
 
 // acmeGUIConfig resolves the acme connection flags and the global mTLS
