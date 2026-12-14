@@ -72,11 +72,11 @@ func (c *Client) DeviceConfiguration(ctx context.Context, orderURL string, mac n
 // the nonce it carried. It returns the final status and the response body,
 // read up to maxDeviceConfigurationSize.
 func (c *Client) postJWS(ctx context.Context, url string, payload []byte) (int, []byte, error) {
-	kid, err := c.accountKID(ctx)
+	kid, err := c.registeredAccountKID(ctx)
 	if err != nil {
 		return 0, nil, err
 	}
-	nonce, err := c.fetchNonce(ctx)
+	nonce, err := c.directoryNonce(ctx)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -93,7 +93,7 @@ func (c *Client) postJWS(ctx context.Context, url string, payload []byte) (int, 
 			return status, body, nil
 		}
 		if next == "" {
-			if next, err = c.fetchNonce(ctx); err != nil {
+			if next, err = c.directoryNonce(ctx); err != nil {
 				return 0, nil, err
 			}
 		}
@@ -128,9 +128,9 @@ func (c *Client) postSigned(ctx context.Context, url, kid, nonce string, payload
 	return resp.StatusCode, body, resp.Header.Get("Replay-Nonce"), nil
 }
 
-// accountKID returns the account URL, registering the account first when
+// registeredAccountKID returns the account URL, registering the account first when
 // the client has not yet done so.
-func (c *Client) accountKID(ctx context.Context) (string, error) {
+func (c *Client) registeredAccountKID(ctx context.Context) (string, error) {
 	if err := c.ensureAccountRegistered(ctx); err != nil {
 		return "", err
 	}
@@ -153,8 +153,8 @@ func (c *Client) accountKID(ctx context.Context) (string, error) {
 	return account.URI, nil
 }
 
-// fetchNonce asks the directory's newNonce resource for a fresh nonce.
-func (c *Client) fetchNonce(ctx context.Context) (string, error) {
+// directoryNonce asks the directory's newNonce resource for a fresh nonce.
+func (c *Client) directoryNonce(ctx context.Context) (string, error) {
 	dir, err := c.client.Discover(ctx)
 	if err != nil {
 		return "", fmt.Errorf("acme-client: directory: %w", err)
