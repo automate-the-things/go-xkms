@@ -92,7 +92,8 @@ func TestEnrollDevice_DeviceConfigurationErrorFailsEnrollment(t *testing.T) {
 
 	result, _, err := enrollWithDeviceConfigEndpoint(t, e, testMAC(t).String())
 	require.Error(t, err)
-	assert.Nil(t, result)
+	require.NotNil(t, result)
+	assert.Nil(t, result.DeviceConfiguration)
 	assert.False(t, errors.Is(err, ErrNoDeviceConfiguration), "err = %v", err)
 	assert.True(t, IsUnauthorized(err), "the chain reaches the problem: err = %v", err)
 }

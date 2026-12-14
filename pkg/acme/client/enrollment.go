@@ -386,7 +386,12 @@ func (c *Client) EnrollDevice(ctx context.Context, config *EnrollmentConfig) (*E
 
 	deviceConfig, err := c.enrollmentDeviceConfiguration(ctx, config, order.URI)
 	if err != nil {
-		return nil, err
+		// The certificates are issued and the IAK installed, so they are returned with the error.
+		return &EnrollmentResult{
+			IAKCertificate:    iakCert,
+			IDevIDCertificate: idevidCert,
+			Chain:             chain,
+		}, err
 	}
 
 	c.logger.Info("device enrollment completed successfully",
