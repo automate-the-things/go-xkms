@@ -55,7 +55,6 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/credentials"
-	"google.golang.org/grpc/encoding"
 	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
@@ -65,6 +64,11 @@ import (
 
 // jsonCodec implements grpc encoding.Codec using JSON serialization.
 // It uses protojson for proto.Message types and standard json for plain Go structs.
+//
+// The client forces it on every call (grpc.ForceCodec in buildDialOptions)
+// and never registers it: the codec registry is process-wide, and xkmsd,
+// which links this package through the SDK, registers its own "json" codec
+// for its gRPC server (pkg/acme/api/server).
 type jsonCodec struct{}
 
 func (jsonCodec) Marshal(v interface{}) ([]byte, error) {
@@ -83,10 +87,6 @@ func (jsonCodec) Unmarshal(data []byte, v interface{}) error {
 
 func (jsonCodec) Name() string {
 	return "json"
-}
-
-func init() {
-	encoding.RegisterCodec(jsonCodec{})
 }
 
 // Service names for routing.
