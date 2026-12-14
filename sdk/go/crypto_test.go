@@ -752,6 +752,10 @@ func (n *noopClient) SignTCGCSR(context.Context, *transport.SignTCGCSRRequest) (
 func (n *noopClient) EnrollDevice(context.Context, *transport.EnrollDeviceRequest) (*transport.EnrollDeviceResponse, error) {
 	return nil, nil
 }
+
+func (n *noopClient) CompleteDeviceEnrollment(context.Context, *transport.CompleteDeviceEnrollmentRequest) (*transport.CompleteDeviceEnrollmentResponse, error) {
+	return nil, nil
+}
 func (n *noopClient) IssueLAKCertificate(context.Context, *transport.IssueLAKCertificateRequest) (*transport.IssueLAKCertificateResponse, error) {
 	return nil, nil
 }
