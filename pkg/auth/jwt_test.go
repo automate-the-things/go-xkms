@@ -20,7 +20,6 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -624,14 +623,11 @@ func TestJWTAuthenticator_IdentityFields(t *testing.T) {
 
 	auth, err := NewJWTAuthenticator(&JWTConfig{
 		PublicKey: publicKey,
-		Users: UserServiceRecords(newFixedQRDBAuthenticator(&qrdbsdk.Identity{
-			Subject: "johndoe", TenantID: qrdbsdk.SystemTenantID, Roles: []string{"admin"},
-		}).Users()),
 	})
 	require.NoError(t, err)
 
 	token := createTestToken(t, privateKey, jwt.MapClaims{
-		"sub":      "johndoe",
+		"sub":      "user123",
 		"role":     "admin",
 		"username": "johndoe",
 		"name":     "John Doe",
@@ -646,9 +642,9 @@ func TestJWTAuthenticator_IdentityFields(t *testing.T) {
 	require.NoError(t, err)
 
 	// Check subject
-	assert.Equal(t, "johndoe", identity.Subject)
+	assert.Equal(t, "user123", identity.Subject)
 
-	// Check the user record's role is mapped onto Identity.Roles
+	// Check role is mapped onto Identity.Roles
 	assert.Equal(t, []string{"admin"}, identity.Roles)
 
 	// Check username metadata

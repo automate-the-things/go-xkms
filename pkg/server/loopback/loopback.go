@@ -176,13 +176,6 @@ func Launch(ctx context.Context, o Options) (*Instance, error) {
 		}
 		return nil, &LaunchError{Reason: "start engine", Err: err}
 	}
-	owner := desktopOwnerIdentity()
-	if err := srv.EnsureUserRecord(ctx, owner.TenantID, owner.Subject, owner.Roles); err != nil {
-		if shutdownErr := shutdownServer(srv); shutdownErr != nil {
-			logger.Error("loopback engine shutdown after failed owner record", "error", shutdownErr)
-		}
-		return nil, &LaunchError{Reason: "bind desktop owner record", Err: err}
-	}
 
 	logger.Info("loopback engine launched", "base_url", inst.BaseURL, "port", port)
 	return inst, nil
