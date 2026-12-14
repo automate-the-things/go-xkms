@@ -634,6 +634,8 @@ func TestOpenAPIResponses_Endorsements(t *testing.T) {
 		want  int
 	}{
 		{"approve_success", &recordingApprovals{}, approveBody(t, encoded), http.StatusCreated},
+		{"approve_tofu", &recordingApprovals{}, approveBodyBasis(t, encoded, "tofu"), http.StatusCreated},
+		{"approve_unknown_basis", &recordingApprovals{}, approveBodyBasis(t, encoded, "trusted"), http.StatusBadRequest},
 		{"approve_malformed", &recordingApprovals{}, approveBody(t, "xkms-endorse:1:@"), http.StatusBadRequest},
 		{"approve_conflict", &recordingApprovals{err: endorsement.ErrApprovalExists}, approveBody(t, encoded), http.StatusConflict},
 		{"approve_not_configured", nil, approveBody(t, encoded), http.StatusNotImplemented},
