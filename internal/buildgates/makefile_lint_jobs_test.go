@@ -31,13 +31,12 @@ func lintJobsMakeEnv(extra ...string) []string {
 }
 
 // expectedLintPasses reads the pass list from the Makefile's own variables:
-// every LINT_MODULES module (web/desktop under no tags, any other under
-// LINT_TAGS_root), then the root module under LINT_TAGS_root_backends and
-// LINT_TAGS_root_raft, the five passes `make lint` ran one after another
+// every LINT_MODULES module under LINT_TAGS_root, then the root module
+// under LINT_TAGS_root_backends and LINT_TAGS_root_raft, the four passes `make lint` ran one after another
 // before LINT_JOBS.
 func expectedLintPasses(t *testing.T) []lintJobsPass {
 	t.Helper()
-	probe := `lint-jobs-probe: ; @printf '%s\n' "$(LINT_MODULES)" "$(call go_tags,$(LINT_TAGS_root))" "$(call go_tags,)" "$(call go_tags,$(LINT_TAGS_root_backends))" "$(call go_tags,$(LINT_TAGS_root_raft))"`
+	probe := `lint-jobs-probe: ; @printf '%s\n' "$(LINT_MODULES)" "$(call go_tags,$(LINT_TAGS_root))" "$(call go_tags,$(LINT_TAGS_root_backends))" "$(call go_tags,$(LINT_TAGS_root_raft))"`
 	cmd := exec.Command("make", "-s", "--no-print-directory", "--eval", probe, "lint-jobs-probe")
 	cmd.Dir = repoRoot
 	cmd.Env = lintJobsMakeEnv()
@@ -50,30 +49,25 @@ func expectedLintPasses(t *testing.T) []lintJobsPass {
 		t.Fatalf("make lint-jobs-probe: %v\n%s%s", err, out, stderr.String())
 	}
 	lines := strings.Split(strings.TrimRight(string(out), "\n"), "\n")
-	if len(lines) != 5 {
-		t.Fatalf("make lint-jobs-probe printed %d lines, want 5:\n%s", len(lines), out)
+	if len(lines) != 4 {
+		t.Fatalf("make lint-jobs-probe printed %d lines, want 4:\n%s", len(lines), out)
 	}
-	root, none, backends, raft := lines[1], lines[2], lines[3], lines[4]
+	root, backends, raft := lines[1], lines[2], lines[3]
 	if root == "" || backends == "" || raft == "" {
 		t.Fatalf("a lint tag set is empty: %q", lines)
 	}
 	var passes []lintJobsPass
 	for _, m := range strings.Fields(lines[0]) {
-		switch m {
-		case "web/desktop":
-			passes = append(passes, lintJobsPass{m, none})
-		default:
-			passes = append(passes, lintJobsPass{m, root})
-		}
+		passes = append(passes, lintJobsPass{m, root})
 	}
 	passes = append(passes, lintJobsPass{".", backends}, lintJobsPass{".", raft})
-	if len(passes) != 5 {
-		t.Fatalf("the Makefile variables give %d golangci-lint passes, want 5: %v", len(passes), passes)
+	if len(passes) != 4 {
+		t.Fatalf("the Makefile variables give %d golangci-lint passes, want 4: %v", len(passes), passes)
 	}
 	return passes
 }
 
-// TestLintDryRunNamesEveryPassAtEveryJobs: `make -n lint` prints the same five
+// TestLintDryRunNamesEveryPassAtEveryJobs: `make -n lint` prints the same four
 // golangci-lint commands, with the same --build-tags values, at LINT_JOBS=1
 // and LINT_JOBS=3.
 func TestLintDryRunNamesEveryPassAtEveryJobs(t *testing.T) {
@@ -156,7 +150,7 @@ func runLint(t *testing.T, jobs, failOn string) (string, []lintJobsPass, []strin
 
 func lintJobsPassKey(p lintJobsPass) string { return p.dir + "|" + p.tags }
 
-// TestLintJobsRunsEveryPass: make lint runs the five passes main runs at
+// TestLintJobsRunsEveryPass: make lint runs the four passes main runs at
 // LINT_JOBS=1 (in main's order) and at LINT_JOBS=3, and passes when every
 // pass passes.
 func TestLintJobsRunsEveryPass(t *testing.T) {
