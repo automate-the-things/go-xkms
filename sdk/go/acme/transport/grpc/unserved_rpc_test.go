@@ -59,7 +59,6 @@ func TestAdminRequest_UnservedRPCIsRefusedLocally(t *testing.T) {
 	}
 }
 
-
 // TestAdminRequest_TenantStatusUpdateIsSent checks that the tenant status
 // update, which AdminService serves as UpdateTenantStatus, is not refused
 // locally: the transport dials the server, so the call to an address nothing
