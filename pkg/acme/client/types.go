@@ -201,6 +201,12 @@ type EnrollmentResult struct {
 	// Empty when the server sent only end-entity certificates, so a caller
 	// must treat it as best-effort and not assume a path can be built.
 	Chain []*x509.Certificate
+
+	// DeviceConfiguration is the configuration template the server matched
+	// to the device by its EK and the MAC the enrollment named. Nil when the
+	// enrollment named no MAC or the server holds no configuration for the
+	// device.
+	DeviceConfiguration []byte
 }
 
 // AccountStatus represents the status of an ACME account
