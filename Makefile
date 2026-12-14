@@ -4387,8 +4387,8 @@ lint_parallel_flag = $(if $(filter-out 1,$(LINT_JOBS)), --allow-parallel-runners
 # Each pass is three words for scripts/run-passes.sh: its label, its tag set
 # and its command. lint_module_tags/vet_module_tags give a LINT_MODULES
 # module's tag set, exactly as the per-module case of the targets always did.
-lint_module_tags = $(call go_tags,$(if $(filter web/desktop,$(1)),,$(LINT_TAGS_root)))
-vet_module_tags = $(call go_tags,$(if $(filter web/desktop,$(1)),$(VET_BUILD_TAGS),$(LINT_TAGS_root)$(comma)$(VET_BUILD_TAGS)))
+lint_module_tags = $(call go_tags,$(LINT_TAGS_root))
+vet_module_tags = $(call go_tags,$(LINT_TAGS_root)$(comma)$(VET_BUILD_TAGS))
 # A lint pass reads the recipe's LINT_BASE scope from its environment:
 # LINT_SCOPED is 1 when a scope applies, LINT_SCOPE_PKGS holds its root
 # packages and LINT_SCOPE_MODS its nested modules (each space-delimited).
@@ -4404,7 +4404,7 @@ lint_root_pass = 'golangci-lint (.) [tags: $(1)]' '$(1)' '$(call lint_root_cmd,$
 vet_module_pass = 'go vet ($(1))$(if $(2), [tags: $(2)])' '$(2)' 'cd $(1) && $(GO) vet$(if $(2), -tags $(2)) ./...'
 vet_root_pass = 'go vet (.) [tags: $(1)]' '$(1)' 'CGO_ENABLED=1 $(GO) vet -tags $(1) ./...'
 
-# The five passes of each target, in order: every LINT_MODULES module, then
+# The four passes of each target, in order: every LINT_MODULES module, then
 # the root module under its backend and its raft tag set. lint takes only
 # LINT_PART's half of them (LINT_PART_MODULES, LINT_PART_ROOT_SETS), and
 # GO_LINT_PKGS, or a LINT_BASE scope, narrows its passes.
