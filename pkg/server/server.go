@@ -2268,7 +2268,6 @@ func (s *Server) createJWTAuthenticator() (*auth.JWTAuthenticator, error) {
 	})
 }
 
-
 // parsePublicKey parses a PEM-encoded public key.
 func parsePublicKey(data []byte) (interface{}, error) {
 	// Try parsing as PEM first
