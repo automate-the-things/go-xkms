@@ -17,6 +17,7 @@
     quotaFields,
     quotaFormFrom,
     type EntitlementForm,
+    type FlagChoice,
     type QuotaForm,
   } from "$lib/tenantLimits.ts";
   import type { TenantInfoResponse } from "@go-xkms/sdk";
@@ -46,13 +47,14 @@
   let tpmNext = $state("none");
 
   // No SDK call reads a tenant's quotas or entitlements: the forms start
-  // empty and hold the server's answer after a save (lib/tenantLimits.ts).
+  // with nothing stated and hold the server's answer after a save
+  // (lib/tenantLimits.ts).
   let quotaForm = $state<QuotaForm>(emptyQuotaForm());
   let quotaSaved = $state<QuotaForm | null>(null);
   let quotaError = $state<string | null>(null);
   let quotaDone = $state(false);
   let entForm = $state<EntitlementForm>(entitlementFormFrom());
-  let entSaved = $state<EntitlementForm>(entitlementFormFrom());
+  let entSaved = $state<EntitlementForm | null>(null);
   let entError = $state<string | null>(null);
   let entDone = $state(false);
 
@@ -107,7 +109,7 @@
     quotaError = null;
     quotaDone = false;
     entForm = entitlementFormFrom();
-    entSaved = entitlementFormFrom();
+    entSaved = null;
     entError = null;
     entDone = false;
     if (target !== "" && canView) {
@@ -126,8 +128,8 @@
     quotaDone = false;
   }
 
-  function editEntitlement(edit: Partial<EntitlementForm>): void {
-    entForm = { ...entForm, ...edit };
+  function editEntitlement(edit: (form: EntitlementForm) => void): void {
+    edit(entForm);
     entDone = false;
   }
 
@@ -170,7 +172,7 @@
         .tenant;
       if (target === id) {
         entSaved = entitlementFormFrom(got?.entitlements ?? entitlements);
-        entForm = { ...entSaved };
+        entForm = entitlementFormFrom(got?.entitlements ?? entitlements);
         entDone = true;
       }
     } catch (e) {
@@ -260,30 +262,60 @@
     {#if !entitlementsAct.allowed}<Alert kind="info">{entitlementsAct.reason}</Alert>{/if}
     {#if entError !== null}<Alert kind="error">{entError}</Alert>{/if}
     {#if entDone}<Alert kind="success">Entitlements saved.</Alert>{/if}
+    <p class="text-sm opacity-70" data-testid="entitlements-replace-warning">
+      The server has no read of a tenant's entitlements, so this form does not show the tenant's current ones.
+      State every entitlement: Save replaces them all.
+    </p>
     {#each entitlementFlags as f (f.key)}
-      <label class="label cursor-pointer justify-start gap-2">
-        <input
-          class="checkbox checkbox-sm"
-          type="checkbox"
-          checked={entForm[f.key]}
-          disabled={busy || !entitlementsAct.allowed}
-          onchange={(e) => editEntitlement({ [f.key]: e.currentTarget.checked })}
-        />
+      <label class="form-control">
         <span class="label-text">{f.label}</span>
+        <select
+          class="select select-bordered select-sm"
+          value={entForm.flags[f.key]}
+          disabled={busy || !entitlementsAct.allowed}
+          onchange={(e) => {
+            const v = e.currentTarget.value as FlagChoice;
+            editEntitlement((form) => (form.flags[f.key] = v));
+          }}
+        >
+          <option value="">Not stated</option>
+          <option value="yes">Allowed</option>
+          <option value="no">Not allowed</option>
+        </select>
       </label>
     {/each}
     {#each entitlementLists as l (l.key)}
-      <label class="form-control">
-        <span class="label-text">{l.label}</span>
-        <input
-          class="input input-bordered input-sm"
-          type="text"
-          placeholder="comma-separated"
-          value={entForm[l.key]}
-          disabled={busy || !entitlementsAct.allowed}
-          oninput={(e) => editEntitlement({ [l.key]: e.currentTarget.value })}
-        />
-      </label>
+      <div class="form-control">
+        <label class="label-text" for={`ent-${l.key}`}>{l.label}</label>
+        <div class="flex items-center gap-2">
+          <input
+            id={`ent-${l.key}`}
+            class="input input-bordered input-sm grow"
+            type="text"
+            placeholder="comma-separated"
+            value={entForm.lists[l.key]}
+            disabled={busy || !entitlementsAct.allowed || entForm.none[l.key]}
+            oninput={(e) => {
+              const v = e.currentTarget.value;
+              editEntitlement((form) => (form.lists[l.key] = v));
+            }}
+          />
+          <label class="label cursor-pointer gap-1">
+            <input
+              class="checkbox checkbox-sm"
+              type="checkbox"
+              aria-label={`${l.label}: none`}
+              checked={entForm.none[l.key]}
+              disabled={busy || !entitlementsAct.allowed}
+              onchange={(e) => {
+                const v = e.currentTarget.checked;
+                editEntitlement((form) => (form.none[l.key] = v));
+              }}
+            />
+            <span class="label-text">None</span>
+          </label>
+        </div>
+      </div>
     {/each}
     <button
       class="btn btn-primary btn-sm"
