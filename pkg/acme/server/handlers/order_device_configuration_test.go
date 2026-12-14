@@ -18,7 +18,11 @@ package handlers
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"errors"
 	"fmt"
 	"io"
@@ -26,6 +30,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -37,6 +42,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/deviceconfig"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
+	acmestorage "github.com/jeremyhahn/go-xkms/pkg/acme/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/storage/kvadapter"
 )
@@ -511,5 +517,179 @@ func TestOrderFinalize_DeviceConfiguration_DeletedConfigurationIsRefused(t *test
 
 	require.Equal(t, http.StatusNotFound, resp.Code, resp.Body.String())
 	assert.Equal(t, deviceconfig.ProblemTypeNoConfiguration, parseErrorResponse(t, resp).Type)
+	setup.assertStillReady(t)
+}
+
+
+// orderGetHookFactory runs hook once, right after the first order read: the
+// probe's snapshot of the order, before it records its match.
+type orderGetHookFactory struct {
+	acmestorage.Factory
+	mu   sync.Mutex
+	hook func()
+}
+
+func (f *orderGetHookFactory) OrderDAO(accountID uint64) (qrdbsdk.GenericDAO[*entities.ACMEOrder], error) {
+	d, err := f.Factory.OrderDAO(accountID)
+	if err != nil {
+		return nil, err
+	}
+	return &orderGetHookDAO{GenericDAO: d, factory: f}, nil
+}
+
+func (f *orderGetHookFactory) takeHook() func() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	hook := f.hook
+	f.hook = nil
+	return hook
+}
+
+type orderGetHookDAO struct {
+	qrdbsdk.GenericDAO[*entities.ACMEOrder]
+	factory *orderGetHookFactory
+}
+
+func (d *orderGetHookDAO) Get(ctx context.Context, id uint64) (*entities.ACMEOrder, error) {
+	order, err := d.GenericDAO.Get(ctx, id)
+	if hook := d.factory.takeHook(); hook != nil {
+		hook()
+	}
+	return order, err
+}
+
+// A finalize that lands while a repeated probe is in flight is never undone:
+// the probe does not write its ready snapshot over the valid order.
+func TestOrderDeviceConfiguration_ProbeDoesNotReopenAFinalizedOrder(t *testing.T) {
+	setup := newEnrollFinalizeSetup(t, common.ChallengeTypeEnroll01, true)
+	setup.withDeviceConfiguration(t, setup.deviceConfiguration(t))
+	const certURL = "https://acme.example.com/acme/cert/1"
+
+	inner := setup.service.storageFactory
+	setup.service.storageFactory = &orderGetHookFactory{Factory: inner, hook: func() {
+		orderDAO, err := inner.OrderDAO(setup.account.ID)
+		require.NoError(t, err)
+		stored, err := orderDAO.Get(context.Background(), setup.order.ID)
+		require.NoError(t, err)
+		stored.Status = common.StatusValid
+		stored.Certificate = certURL
+		require.NoError(t, orderDAO.Save(context.Background(), stored))
+	}}
+
+	resp := setup.downloadConfiguration(t, deviceConfigMAC)
+
+	require.Equal(t, http.StatusForbidden, resp.Code, resp.Body.String())
+	assert.Contains(t, resp.Body.String(), "urn:ietf:params:acme:error:orderNotReady")
+	stored := setup.storedOrder(t)
+	assert.Equal(t, common.StatusValid, stored.Status, "the probe reopened the finalized order")
+	assert.Equal(t, certURL, stored.Certificate, "the probe dropped the issued certificate")
+}
+
+// A finalized order downloads only the configuration of the device its
+// ready-order check matched, never another configuration of the same EK.
+func TestOrderDeviceConfiguration_DownloadOnlyForTheRecordedDevice(t *testing.T) {
+	const otherMAC = "02:00:5e:10:00:02"
+	setup := newEnrollFinalizeSetup(t, common.ChallengeTypeEnroll01, true)
+	setup.withDeviceConfiguration(t, setup.deviceConfiguration(t))
+	other := setup.deviceConfiguration(t)
+	other.MAC = otherMAC
+	other.Template = []byte(`{"hostname":"edge-02"}`)
+	require.NoError(t, setup.service.deviceConfigurations.Put(context.Background(), other))
+
+	probe := setup.downloadConfiguration(t, deviceConfigMAC)
+	require.Equal(t, http.StatusNoContent, probe.Code, probe.Body.String())
+	finalized := setup.finalize(t, setup.tcgCSR(t))
+	require.Equal(t, http.StatusOK, finalized.Code, finalized.Body.String())
+
+	resp := setup.downloadConfiguration(t, otherMAC)
+	require.Equal(t, http.StatusForbidden, resp.Code, resp.Body.String())
+	assert.NotContains(t, resp.Body.String(), string(other.Template))
+
+	resp = setup.downloadConfiguration(t, deviceConfigMAC)
+	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+	assert.Equal(t, deviceConfigTemplate, resp.Body.Bytes())
+}
+
+// A valid order that recorded no match (finalized before any probe, or
+// before the match was recorded at all) downloads no template.
+func TestOrderDeviceConfiguration_ValidOrderWithoutRecordedMatchGetsNoTemplate(t *testing.T) {
+	setup := newEnrollFinalizeSetup(t, common.ChallengeTypeEnroll01, true)
+	setup.withDeviceConfiguration(t, setup.deviceConfiguration(t))
+	setup.setOrderStatus(t, common.StatusValid)
+
+	resp := setup.downloadConfiguration(t, deviceConfigMAC)
+
+	require.Equal(t, http.StatusForbidden, resp.Code, resp.Body.String())
+	assert.NotContains(t, resp.Body.String(), string(deviceConfigTemplate))
+}
+
+// certificateOverKey returns a certificate for pub, signed by a fresh key:
+// another certificate for an endorsement key, as a reissue with a new serial.
+func certificateOverKey(t *testing.T, pub any, serial *big.Int) []byte {
+	t.Helper()
+	issuerKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	notBefore := time.Now().Add(-time.Minute)
+	template := &x509.Certificate{
+		SerialNumber: serial,
+		Subject:      pkix.Name{CommonName: "ek-reissued"},
+		NotBefore:    notBefore,
+		NotAfter:     notBefore.Add(365 * 24 * time.Hour),
+	}
+	issuer := &x509.Certificate{Subject: pkix.Name{CommonName: "ek-issuer"}}
+	der, err := x509.CreateCertificate(rand.Reader, template, issuer, pub, issuerKey)
+	require.NoError(t, err)
+	return der
+}
+
+// Two enroll-01 records whose certificates differ but certify one key name
+// one EK: the device is matched, not refused as ambiguous.
+func TestOrderDeviceConfiguration_TwoCertificatesOverOneKeyAreOneEK(t *testing.T) {
+	setup := newEnrollFinalizeSetup(t, common.ChallengeTypeEnroll01, true)
+	setup.withDeviceConfiguration(t, setup.deviceConfiguration(t))
+	activated, err := x509.ParseCertificate(setup.activatedEK)
+	require.NoError(t, err)
+	reissued := certificateOverKey(t, activated.PublicKey, big.NewInt(43))
+	require.False(t, bytes.Equal(reissued, setup.activatedEK))
+
+	first := append([]string(nil), setup.order.Authorizations...)
+	authz := authorizeOrder(t, setup.service, setup.account, setup.order,
+		entities.ACMEIdentifier{Type: common.AuthzTypePermanentIdentifier, Value: "device-b.example.com"},
+		common.ChallengeTypeEnroll01)
+	authz.Challenges[0].DeviceAttestation = &entities.DeviceAttestation{
+		Format:             "enroll-01",
+		DeviceIdentityType: common.AuthzTypePermanentIdentifier,
+		LeafDER:            reissued,
+	}
+	authzDAO, err := setup.service.storageFactory.AuthorizationDAO(setup.account.ID)
+	require.NoError(t, err)
+	require.NoError(t, authzDAO.Save(context.Background(), authz))
+	second := setup.order.Authorizations
+	require.Len(t, first, 1)
+	setup.updateOrder(t, func(o *entities.ACMEOrder) {
+		o.Authorizations = append(first, second...)
+		o.Status = common.StatusReady
+	})
+
+	resp := setup.downloadConfiguration(t, deviceConfigMAC)
+
+	require.Equal(t, http.StatusNoContent, resp.Code, resp.Body.String())
+}
+
+// A device that passed the probe and let the order expire is issued nothing:
+// finalize refuses an expired order as the probe and the download do.
+func TestOrderFinalize_DeviceConfiguration_OrderExpiredAfterProbeIsRefused(t *testing.T) {
+	setup := newEnrollFinalizeSetup(t, common.ChallengeTypeEnroll01, true)
+	setup.withDeviceConfiguration(t, setup.deviceConfiguration(t))
+	probe := setup.downloadConfiguration(t, deviceConfigMAC)
+	require.Equal(t, http.StatusNoContent, probe.Code, probe.Body.String())
+	setup.updateOrder(t, func(o *entities.ACMEOrder) {
+		o.Expires = time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
+	})
+
+	resp := setup.finalize(t, setup.tcgCSR(t))
+
+	require.Equal(t, http.StatusForbidden, resp.Code, resp.Body.String())
+	assert.Contains(t, resp.Body.String(), "urn:ietf:params:acme:error:orderNotReady")
 	setup.assertStillReady(t)
 }
