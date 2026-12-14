@@ -95,6 +95,14 @@ var caErrorStatusMap = map[error]int{
 	xkms.ErrSPIFFEKindForbidden:          http.StatusForbidden,
 	// A CSR may not request the issuer's fleet agent claim (go-xkms#1686).
 	ca.ErrFleetAgentClaimRequested: http.StatusBadRequest,
+	// TCG device enrollment issues certificates only after the activated
+	// secret matches; the direct TCG CSR route is refused.
+	ca.ErrTCGActivationSecretMismatch: http.StatusForbidden,
+	ca.ErrTCGEnrollmentNotFound:       http.StatusNotFound,
+	ca.ErrTCGEnrollmentExpired:        http.StatusNotFound,
+	ca.ErrTCGActivationSecretRequired: http.StatusBadRequest,
+	ca.ErrTCGEnrollmentLimit:          http.StatusServiceUnavailable,
+	ca.ErrTCGActivationRequired:       http.StatusForbidden,
 }
 
 // CAHandlers provides HTTP handlers for the CA operations API.

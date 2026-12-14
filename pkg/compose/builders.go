@@ -26,6 +26,7 @@ import (
 	tpm2backend "github.com/jeremyhahn/go-xkms/pkg/backend/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
+	"github.com/jeremyhahn/go-xkms/pkg/devicereg"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/oidc/credential"
@@ -129,6 +130,20 @@ func BuildTrustRootStore(daos *qrdbsdk.DAOFactory) (*truststore.DAOStore, error)
 		return nil, &FeatureBuildError{Feature: FeatureTrustRoots, Err: err}
 	}
 	return store, nil
+}
+
+// BuildDeviceRegistry builds the paired-device registry over the
+// devicereg.DatabaseName database daos serves. The XKMSService it is wired
+// into (SetDeviceRegistry) serves it as the device:* verbs.
+func BuildDeviceRegistry(daos *qrdbsdk.DAOFactory) (*devicereg.Registry, error) {
+	if daos == nil {
+		return nil, &NilDependencyError{Feature: FeatureDevices, Dependency: "DAO factory"}
+	}
+	reg, err := devicereg.NewRegistry(daos)
+	if err != nil {
+		return nil, &FeatureBuildError{Feature: FeatureDevices, Err: err}
+	}
+	return reg, nil
 }
 
 // BuildAttestationAppraiser builds the attestation Verifier's appraiser over

@@ -821,6 +821,7 @@ func (s *MultiProtocolServer) startGRPC(_ context.Context) error {
 		s.adminService,
 		s.tenantService,
 		s.logger,
+		WithPermissionGate(s.gate),
 	)
 
 	// Error channel for listener failures
