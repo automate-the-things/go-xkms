@@ -184,8 +184,8 @@ func TestNewModule_AdminAndOwnerHoldEveryRESTPermission(t *testing.T) {
 
 // TestNewModule_UserRoleStoresPasswords proves the built-in User role can
 // store entries in the password vault -- the store is for users -- while
-// changing another user's shared entry stays with its owner or an
-// administrator (XKMSService.checkSharedPasswordOwnership).
+// changing another user's shared entry stays with its owner or a holder of
+// passwords:administer_shared (XKMSService.checkSharedPasswordOwnership).
 func TestNewModule_UserRoleStoresPasswords(t *testing.T) {
 	_, err := NewModule(func() *xkms.XKMSService { return nil })
 	require.NoError(t, err)

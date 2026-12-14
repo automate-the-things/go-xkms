@@ -599,13 +599,55 @@ func (a *Adapter) GetStats(ctx context.Context) (*admin.CAStats, error) {
 // Order Operations
 
 // ListOrders lists orders with optional filtering.
-func (a *Adapter) ListOrders(_ context.Context, _ *admin.ListOrdersRequest) ([]*admin.OrderInfo, *admin.Pagination, error) {
-	return nil, nil, admin.ErrRESTOnly
+func (a *Adapter) ListOrders(ctx context.Context, req *admin.ListOrdersRequest) ([]*admin.OrderInfo, *admin.Pagination, error) {
+	resp, err := a.client.ListOrders(a.withAuth(ctx), &pb.ListOrdersRequest{
+		Page:      int32(req.Page),
+		PerPage:   int32(req.PerPage),
+		AccountId: req.AccountID,
+		Status:    req.Status,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+
+	orders := make([]*admin.OrderInfo, len(resp.Orders))
+	for i, o := range resp.Orders {
+		orders[i] = pbToOrderInfo(o)
+	}
+
+	return orders, pbToPagination(resp.Pagination), nil
 }
 
-// GetOrder retrieves an order by ID.
-func (a *Adapter) GetOrder(_ context.Context, _ uint64, _ uint64) (*admin.OrderInfo, error) {
-	return nil, admin.ErrRESTOnly
+// GetOrder returns one ACME order over gRPC.
+func (a *Adapter) GetOrder(ctx context.Context, orderID uint64, accountID uint64) (*admin.OrderInfo, error) {
+	resp, err := a.client.GetOrder(a.withAuth(ctx), &pb.GetOrderRequest{
+		OrderId:   orderID,
+		AccountId: accountID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return pbToOrderInfo(resp), nil
+}
+
+func pbToOrderInfo(o *pb.OrderInfo) *admin.OrderInfo {
+	if o == nil {
+		return nil
+	}
+	info := &admin.OrderInfo{
+		ID:          o.Id,
+		AccountID:   o.AccountId,
+		Status:      o.Status,
+		Identifiers: o.Identifiers,
+		NotBefore:   o.NotBefore,
+		NotAfter:    o.NotAfter,
+		Expires:     o.Expires,
+		Certificate: o.Certificate,
+	}
+	if o.CreatedAt != nil {
+		info.CreatedAt = o.CreatedAt.AsTime()
+	}
+	return info
 }
 
 // Tenant CA Operations
