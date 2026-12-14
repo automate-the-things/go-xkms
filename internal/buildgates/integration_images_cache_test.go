@@ -116,12 +116,12 @@ func TestIntegrationImagesPushOrder_CatchEachMismatch(t *testing.T) {
 			"\t@scripts/ci-registry.sh handoff publish $$images\n" +
 			"\t@$(MAKE) check-run-images >&2\n" +
 			"\t@if [ -n \"$(IT_CACHE_WRITE)\" ]; then scripts/ci-registry.sh cache-save $$images; fi\n",
-		"no check":           strings.Replace(good, "check-run-images", "true", 1),
-		"bake to a registry": strings.Replace(good, "integration-images >&2", "integration-images >&2 && scripts/ci-registry.sh handoff bake", 1),
-		"cache on every run": strings.Replace(good, `if [ -n "$(IT_CACHE_WRITE)" ]; then `, "if true; then ", 1),
-		"no cache on a hosted runner": strings.Replace(good, `if [ -n "$(IT_CACHE_WRITE)" ]; then `, `if [ -n "$(IT_CACHE_WRITE)" ] && [ "$${RUNNER_ENVIRONMENT:-}" != github-hosted ]; then `, 1),
+		"no check":                     strings.Replace(good, "check-run-images", "true", 1),
+		"bake to a registry":           strings.Replace(good, "integration-images >&2", "integration-images >&2 && scripts/ci-registry.sh handoff bake", 1),
+		"cache on every run":           strings.Replace(good, `if [ -n "$(IT_CACHE_WRITE)" ]; then `, "if true; then ", 1),
+		"no cache on a hosted runner":  strings.Replace(good, `if [ -n "$(IT_CACHE_WRITE)" ]; then `, `if [ -n "$(IT_CACHE_WRITE)" ] && [ "$${RUNNER_ENVIRONMENT:-}" != github-hosted ]; then `, 1),
 		"hosted cache write unchecked": strings.Replace(good, "\t@$(MAKE) check-run-images >&2\n", "\t@if [ \"$${RUNNER_ENVIRONMENT:-}\" != github-hosted ]; then $(MAKE) check-run-images >&2; fi\n", 1),
-		"no recipe":          "other:\n\ttrue\n",
+		"no recipe":                    "other:\n\ttrue\n",
 	} {
 		if p := imagesPushOrderProblems(mk); len(p) == 0 {
 			t.Errorf("%s: not caught", name)

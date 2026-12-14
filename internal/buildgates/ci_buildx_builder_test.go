@@ -313,7 +313,6 @@ func TestCIBuildxProblemsCatchEachBreak(t *testing.T) {
 	}
 }
 
-
 // buildxEveryRunnerFixture is buildxFixture as the integration-images job
 // has it (#3011): no runner guard, cgroup-parent on a self-hosted runner
 // alone, and the Go build cache restore and save on the job's builder.
