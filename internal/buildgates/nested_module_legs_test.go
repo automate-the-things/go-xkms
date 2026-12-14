@@ -162,7 +162,7 @@ func nestedModuleLegProblems(legs []map[string]string) []string {
 	if err != nil {
 		return []string{"baseline: " + err.Error()}
 	}
-	if len(legs) < 2 {
+	if len(legs) < len(nestedModuleModules) {
 		problems = append(problems, fmt.Sprintf("%s has %d matrix legs, want one per module", nestedModuleJob, len(legs)))
 	}
 	ran := map[string][]string{}

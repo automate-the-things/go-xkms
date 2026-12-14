@@ -169,10 +169,10 @@ expect_lint_calls() {
 rm -f "$work/golangci-lint.calls"
 expect 0 "make lint LINT_CI=1 passes" LINT_CI=1 lint
 expect_lint_calls "make lint LINT_CI=1 cleans the lint cache only when the tags change, and measures every pass" \
-	"run run cache run cache run cache run " 5
+	"run run cache run cache run " 4
 rm -f "$work/golangci-lint.calls"
 expect 0 "make lint passes without LINT_CI" lint
-expect_lint_calls "make lint without LINT_CI neither cleans nor measures" "run run run run run " 0
+expect_lint_calls "make lint without LINT_CI neither cleans nor measures" "run run run run " 0
 # LINT_PART=1|2: the two halves CI runs in parallel, each pass once.
 rm -f "$work/golangci-lint.calls"
 expect 0 "make lint LINT_PART=1 passes" LINT_PART=1 lint
