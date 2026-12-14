@@ -72,6 +72,24 @@ func NormalizeMAC(s string) (string, error) {
 	return mac.String(), nil
 }
 
+// ParseMAC parses a device's hardware address with the same rules as
+// NormalizeMAC (EUI-48 only; colons, hyphens, dots or no separators, either
+// case), so every entry point names a device by the address the store keys
+// it by.
+func ParseMAC(s string) (net.HardwareAddr, error) {
+	normalized, err := NormalizeMAC(s)
+	if err != nil {
+		return nil, err
+	}
+	return net.ParseMAC(normalized)
+}
+
+// ProblemTypeNoConfiguration is the ACME problem type a server answers a
+// device-configuration request with when the tenant defined no
+// configuration for the device: it is the only answer that sends a device
+// to endorse-01. Any other answer, a 404 included, is an error.
+const ProblemTypeNoConfiguration = "urn:go-xkms:acme:error:noDeviceConfiguration"
+
 // Validate checks the configuration and normalizes its MAC.
 func (c *DeviceConfiguration) Validate() error {
 	if c.TenantID == "" {
@@ -151,12 +169,28 @@ func naturalKey(tenantID, mac string, ekDigest []byte) string {
 	return tenantID + "|" + mac + "|" + hex.EncodeToString(ekDigest)
 }
 
-// EntityID returns the entity ID, deriving it from the tenant, the MAC
-// and the EK digest when it is not set.
+// naturalID returns the entity ID of the tenant, the canonical form of the
+// MAC and the EK digest, and false when one of them is missing or the MAC
+// is malformed. EntityID and Store.Put both derive the ID here, so an ID
+// read before Put names the record Put stores.
+func (c *DeviceConfiguration) naturalID() (uint64, bool) {
+	digest := c.ekDigest()
+	if digest == nil || c.TenantID == "" {
+		return 0, false
+	}
+	mac, err := NormalizeMAC(c.MAC)
+	if err != nil {
+		return 0, false
+	}
+	return entities.StringToEntityID(naturalKey(c.TenantID, mac, digest)), true
+}
+
+// EntityID returns the entity ID, deriving it from the tenant, the
+// canonical MAC and the EK digest when it is not set.
 func (c *DeviceConfiguration) EntityID() uint64 {
 	if c.NumericID == 0 {
-		if digest := c.ekDigest(); digest != nil && c.TenantID != "" && c.MAC != "" {
-			c.NumericID = entities.StringToEntityID(naturalKey(c.TenantID, c.MAC, digest))
+		if id, ok := c.naturalID(); ok {
+			c.NumericID = id
 		}
 	}
 	return c.NumericID
