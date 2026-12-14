@@ -61,7 +61,7 @@ require (
 	github.com/weppos/publicsuffix-go v0.50.4
 	github.com/youmark/pkcs8 v0.0.0-20240726163527-a2c0da244d78
 	github.com/zmap/zcrypto v0.0.0-20261121201429-2f4b44a7a06d
-	github.com/zmap/zlint/v3 v3.7.3
+	github.com/zmap/zlint/v3 v3.7.4
 	golang.org/x/crypto v0.60.0
 	golang.org/x/mod v0.43.0
 	golang.org/x/net v0.64.0
