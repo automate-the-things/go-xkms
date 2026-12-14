@@ -1,3 +1,5 @@
+//go:build codec_json
+
 // Copyright (c) 2026 Jeremy Hahn
 // Copyright (c) 2026 Automate The Things, LLC
 //
@@ -159,9 +161,10 @@ func TestOrderDeviceConfiguration_NoConfigurationRoutesToEndorse01(t *testing.T)
 
 	resp := setup.downloadConfiguration(t, "02:00:5e:10:00:02")
 
+	body := resp.Body.String()
 	assertNoDeviceConfiguration(t, resp)
 	assertErrorType(t, resp, common.ErrTypeMalformedError, http.StatusNotFound)
-	assert.Contains(t, resp.Body.String(), common.ChallengeTypeEndorse01)
+	assert.Contains(t, body, common.ChallengeTypeEndorse01)
 
 	mac, err := net.ParseMAC("02:00:5e:10:00:02")
 	require.NoError(t, err)
