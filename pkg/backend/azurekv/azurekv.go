@@ -1029,6 +1029,12 @@ type azurekvSigner struct {
 	version   string
 }
 
+// KeyStore names the store that holds the key, Azure Key Vault, so pkg/image
+// (image.KMSSigner) accepts this signer as a KMS key.
+func (s *azurekvSigner) KeyStore() types.StoreType {
+	return types.StoreAzureKV
+}
+
 // azurekvDecrypter implements crypto.Decrypter using Azure Key Vault. It
 // pins the key version resolved when the Decrypter was constructed, so
 // Public() always matches the exact version Decrypt() uses even if the key
