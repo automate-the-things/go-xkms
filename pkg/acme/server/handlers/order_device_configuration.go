@@ -76,25 +76,20 @@ func (s *RestService) OrderDeviceConfigurationHandler(w http.ResponseWriter, r *
 		return
 	}
 
-	authzDAO, err := s.storageFactory.AuthorizationDAO(account.ID)
+	cfg, err := s.orderDeviceConfiguration(ctx, account, order, mac)
 	if err != nil {
-		writeError(w, common.ServerInternal("Failed to create authorization DAO"))
-		return
-	}
-	validated, problem := s.validatedAttestations(ctx, authzDAO, order)
-	if problem != nil {
-		writeError(w, problem)
-		return
-	}
-
-	cfg, err := s.resolveDeviceConfiguration(ctx, account, validated.records(common.ChallengeTypeEnroll01), mac)
-	if err != nil {
-		if errors.Is(err, deviceconfig.ErrNoConfiguration) {
-			writeError(w, entities.NewError(common.ErrTypeMalformedError, "No device configuration", http.StatusNotFound, nil))
-			return
+		var problem interface{ Problem() *entities.Error }
+		var acmeErr *entities.Error
+		switch {
+		case errors.As(err, &problem):
+			s.logger.Info("No device configuration for the order", "order_id", order.ID, "reason", err)
+			writeError(w, problem.Problem())
+		case errors.As(err, &acmeErr):
+			writeError(w, acmeErr)
+		default:
+			s.logger.Error("Device configuration lookup failed", "order_id", order.ID, "error", err)
+			writeError(w, common.ServerInternal("Device configuration lookup failed"))
 		}
-		s.logger.Error("Device configuration lookup failed", "order_id", order.ID, "error", err)
-		writeError(w, common.ServerInternal("Device configuration lookup failed"))
 		return
 	}
 
@@ -128,6 +123,39 @@ func (s *RestService) accountOrder(ctx context.Context, account *entities.ACMEAc
 		return nil, common.Unauthorized("Unauthorized")
 	}
 	return order, nil
+}
+
+// orderDeviceConfiguration returns the configuration account's tenant
+// defined for the device of order with hardware address mac. Only an order
+// enroll-01 alone validated has one (ErrDeviceConfigurationNotPermitted,
+// before any lookup); when the tenant defined none the error is
+// ErrNoDeviceConfiguration, which wraps deviceconfig.ErrNoConfiguration and
+// sends the device to endorse-01. A problem reading the order's
+// authorizations is returned as its *entities.Error.
+func (s *RestService) orderDeviceConfiguration(
+	ctx context.Context,
+	account *entities.ACMEAccount,
+	order *entities.ACMEOrder,
+	mac net.HardwareAddr,
+) (*deviceconfig.DeviceConfiguration, error) {
+
+	authzDAO, err := s.storageFactory.AuthorizationDAO(account.ID)
+	if err != nil {
+		return nil, common.ServerInternal("Failed to create authorization DAO")
+	}
+	validated, problem := s.validatedAttestations(ctx, authzDAO, order)
+	if problem != nil {
+		return nil, problem
+	}
+	if types := validated.types(); len(types) != 1 || types[0] != common.ChallengeTypeEnroll01 {
+		return nil, &ErrDeviceConfigurationNotPermitted{OrderID: order.ID, Validated: types}
+	}
+
+	cfg, err := s.resolveDeviceConfiguration(ctx, account, validated.records(common.ChallengeTypeEnroll01), mac)
+	if errors.Is(err, deviceconfig.ErrNoConfiguration) {
+		return nil, &ErrNoDeviceConfiguration{OrderID: order.ID}
+	}
+	return cfg, err
 }
 
 // resolveDeviceConfiguration returns the configuration account's tenant
