@@ -349,3 +349,26 @@ func TestCitationProblems_InterfaceNamedWithItsLine(t *testing.T) {
 		t.Error("citationProblems found no problem when the interface citation names transport.Client")
 	}
 }
+
+// TestCitationProblems_UnmatchedCitation checks that a citation the section
+// carries beyond the expected ones fails, whether a full path, a file name or
+// a shorthand line reference, even when the expected citation is also there.
+func TestCitationProblems_UnmatchedCitation(t *testing.T) {
+	section := appraisalSection(t)
+	want := appraisalCitations(t)
+	if problems := citationProblems(section, want); len(problems) != 0 {
+		t.Fatalf("citationProblems on the document = %q, want none", problems)
+	}
+	for name, extra := range map[string]string{
+		"file":      " A second `AppraiseQuote` (`verifier.go:1`).",
+		"path":      " See `pkg/attestation/appraisal/verifier.go:1`.",
+		"shorthand": " Also `:1`.",
+		"range":     " See `verifier.go:1-2`.",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if problems := citationProblems(section+extra, want); len(problems) == 0 {
+				t.Errorf("citationProblems found no problem with the extra citation %q", extra)
+			}
+		})
+	}
+}
