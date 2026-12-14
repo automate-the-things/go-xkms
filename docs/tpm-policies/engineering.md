@@ -336,7 +336,7 @@ documented `ErrConnectionLost` retry-once contract (`transport.go`).
   mapping and wire mapping over a TPM-less service
   (`pkg/testutil/tpmpolicytest.NewOffline`).
 - Integration: the row has no `integration-test-tpm-policies` target. The
-  xkey CLI tests in `xkey/test/integration/tpm_policy_test.go`
+  xkey CLI tests in `go-xkey/test/integration/tpm_policy_test.go`
   (`TestCLI_TPMPolicy_Lifecycle`, `TestCLI_TPMPolicy_CreateRequiresPCRs`,
   `TestCLI_TPMPolicy_BarrierAutoUnseal`) run under `make integration-test-cli`
-  in `xkey/` (`./test/integration/`, tags `integration linux tpm_simulator`).
+  in `go-xkey/` (`./test/integration/`, tags `integration linux tpm_simulator`).
