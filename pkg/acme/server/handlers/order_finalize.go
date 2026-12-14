@@ -748,10 +748,10 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 	// The CSR and its identifiers are now validated: only from this point can
 	// the order meaningfully move to "processing". Any failure past this line
 	// must drive the order to a terminal "invalid" state via failOrder rather
-	// than leave it stranded.
-	order.Status = common.StatusProcessing
-	if err := orderDAO.Save(ctx, order); err != nil {
-		writeError(w, common.ServerInternal("Failed to update order status"))
+	// than leave it stranded. An order replacing a certificate another order
+	// already replaces stays "ready" (RFC 9773 Section 5).
+	if problem := s.moveToProcessing(ctx, orderDAO, order); problem != nil {
+		writeError(w, problem)
 		return
 	}
 
