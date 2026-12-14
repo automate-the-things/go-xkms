@@ -16,7 +16,7 @@
 # `GOFLAGS=-tags=a,b` checks a tagged build.
 #
 # Usage: scripts/check-test-helpers.sh [MODULE_DIR...]
-#   MODULE_DIR defaults to the repository's three modules: ., sdk/go, xkey.
+#   MODULE_DIR defaults to the repository's two Go modules here: ., sdk/go.
 #   test/scripts/check-test-helpers.test.sh runs it against scratch modules.
 set -uo pipefail
 
@@ -24,7 +24,7 @@ HELPER='^github\.com/jeremyhahn/go-xkms/(.*/)?([a-z0-9]*test|mocks|testutil|test
 
 if [ "$#" -eq 0 ]; then
 	root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-	set -- "$root" "$root/sdk/go" "$root/xkey"
+	set -- "$root" "$root/sdk/go"
 fi
 
 status=0
