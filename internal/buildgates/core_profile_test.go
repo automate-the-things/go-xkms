@@ -466,7 +466,7 @@ func TestCoreProfile_StartsAndRefusesOptional(t *testing.T) {
 		// The refusal names pkcs11 as not compiled in together with the build
 		// tag that would compile it in, and the daemon fails to start.
 		for _, want := range []string{
-			"PKCS#11 backend enabled in config but not compiled in",
+			"backend not compiled in: PKCS#11",
 			"-tags pkcs11",
 			"Failed to create server",
 		} {
