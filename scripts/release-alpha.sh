@@ -72,10 +72,7 @@ GO=${GO:-go}
 CURL=${CURL:-curl}
 
 # The lockstep tag namespaces. Every release publishes exactly one tag in each,
-# all pointing at the same commit (release-versioning.md P2). web/desktop is a
-# module but not a published one -- it carries no tag namespace because it
-# replaces all three siblings with local paths and is never resolved by a
-# consumer. Tags themselves are no longer created here — scripts/release-tag.sh
+# all pointing at the same commit (release-versioning.md P2). Tags themselves are no longer created here — scripts/release-tag.sh
 # owns TAG_NAMESPACES too, kept in step with this list deliberately — but the
 # namespaces are still the closed set this script checks the requested version
 # against before it prepares anything.
@@ -83,8 +80,8 @@ TAG_NAMESPACES=("" "sdk/go/" "xkey/")
 
 # The modules whose exported Go API the growth gate below compares. Same three
 # as TAG_NAMESPACES, named without the trailing slash a directory path does not
-# carry, and without web/desktop for the same reason it carries no tag
-# namespace: nothing ever resolves it as a versioned dependency.
+# carry. xkey/ has no module in this repository any more, so it has no API
+# here to compare.
 API_MODULES=("." "sdk/go")
 
 # The DECLARED reciprocal pin edges: every "<file> requires <module> at the
@@ -102,8 +99,6 @@ API_MODULES=("." "sdk/go")
 PIN_EDGES=(
 	"go.mod:github.com/jeremyhahn/go-xkms/sdk/go"
 	"sdk/go/go.mod:github.com/jeremyhahn/go-xkms"
-	"web/desktop/go.mod:github.com/jeremyhahn/go-xkms"
-	"web/desktop/go.mod:github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
 # Files the release commit is allowed to contain, and nothing else. DERIVED
