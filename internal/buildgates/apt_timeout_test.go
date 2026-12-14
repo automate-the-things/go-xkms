@@ -96,8 +96,9 @@ func TestDockerfileAptRunsUnderTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if runs < 66 {
-		t.Fatalf("found %d apt RUN instructions, want at least 66 (the tracked Dockerfiles' apt RUN count): the walk is broken", runs)
+	// 48 after xkey's removal: its Dockerfiles moved to go-xkey.
+	if runs < 48 {
+		t.Fatalf("found %d apt RUN instructions, want at least 48 (the tracked Dockerfiles' apt RUN count): the walk is broken", runs)
 	}
 }
 
