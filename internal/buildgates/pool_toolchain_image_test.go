@@ -467,13 +467,6 @@ func TestCIImagesBuildsOnceOnThePoolForSameRepoPRs(t *testing.T) {
 	}
 }
 
-// poolSelected is the test a ci-images step makes that preflight's scheduler
-// put a consumer of the given runner output on the self-hosted pool; a hosted
-// pick is the JSON string "ubuntu-latest" and names no self-hosted label.
-func poolSelected(output string) string {
-	return "contains(needs.preflight.outputs." + output + ", 'self-hosted')"
-}
-
 // TestPoolToolchainHandoffReachesOnlyPoolConsumers: the pool registry is on
 // the LAN, so a pool reference handed to a GitHub-hosted consumer fails its
 // pull (#2302 Codex round 3 P1). The pool step runs only when preflight put
