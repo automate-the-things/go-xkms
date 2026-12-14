@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
-	qrdbuser "github.com/jeremyhahn/go-qrdb/pkg/user"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -115,9 +114,9 @@ func TestServer_EnsureUserRecord_CreatesAndReconciles(t *testing.T) {
 	rec, err := users.GetUserByUsername(ctx, tenant, "ensure-owner")
 	require.NoError(t, err)
 	assert.Equal(t, []string{adminRole}, rec.RoleIDs)
-	assert.Equal(t, qrdbuser.LifecycleActive, rec.Lifecycle)
+	assert.Equal(t, qrdbsdk.LifecycleActive, rec.Lifecycle)
 
-	_, err = users.UpdateUser(ctx, &qrdbuser.UpdateUserRequest{ID: rec.ID, RoleIDs: []string{}})
+	_, err = users.UpdateUser(ctx, &qrdbsdk.UpdateUserRequest{ID: rec.ID, RoleIDs: []string{}})
 	require.NoError(t, err)
 	require.NoError(t, users.DisableUser(ctx, rec.ID))
 
@@ -126,7 +125,7 @@ func TestServer_EnsureUserRecord_CreatesAndReconciles(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, rec.ID, again.ID)
 	assert.Equal(t, []string{adminRole}, again.RoleIDs)
-	assert.Equal(t, qrdbuser.LifecycleActive, again.Lifecycle)
+	assert.Equal(t, qrdbsdk.LifecycleActive, again.Lifecycle)
 }
 
 // TestServer_CreateJWTAuthenticator_OwnIssuerRolesComeFromUserRecord checks
