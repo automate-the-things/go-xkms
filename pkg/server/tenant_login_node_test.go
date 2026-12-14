@@ -138,7 +138,7 @@ func TestTenantLogin_EmbeddedNodeCeremonyLookups(t *testing.T) {
 // TestTenantLogin_EmbeddedNodeInvitation is the go-xkms#2319 acceptance test
 // over a real embedded qrdb node with RBAC on: a tenant-b invitation enrols
 // through tenant-b's relying party, an email login naming tenant-b (as
-// xkmsctl and xkey send it) mints a tenant-b token, and the same login
+// xkmsctl sends it) mints a tenant-b token, and the same login
 // naming another tenant gets decoy options whose finish fails.
 func TestTenantLogin_EmbeddedNodeInvitation(t *testing.T) {
 	node := newTenantLoginNode(t)
