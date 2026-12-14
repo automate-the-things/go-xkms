@@ -116,7 +116,7 @@ func (a *JWTAuthenticator) AuthenticateHTTP(r *http.Request) (*Identity, error) 
 	}
 
 	// Parse and validate token
-	identity, err := a.validateToken(tokenString)
+	identity, err := a.validateToken(r.Context(), tokenString)
 	if err != nil {
 		return nil, err
 	}
@@ -149,7 +149,7 @@ func (a *JWTAuthenticator) AuthenticateGRPC(ctx context.Context, md metadata.MD)
 	}
 
 	// Parse and validate token
-	identity, err := a.validateToken(tokenString)
+	identity, err := a.validateToken(ctx, tokenString)
 	if err != nil {
 		return nil, err
 	}
@@ -178,7 +178,7 @@ func (a *JWTAuthenticator) AuthenticateGRPC(ctx context.Context, md metadata.MD)
 // route.
 const RefreshTokenType = "refresh"
 
-func (a *JWTAuthenticator) validateToken(tokenString string) (*Identity, error) {
+func (a *JWTAuthenticator) validateToken(ctx context.Context, tokenString string) (*Identity, error) {
 	// Parse token with verification. WithValidMethods pins the accepted
 	// alg header values to publicKey's actual type (RS*/PS* for RSA,
 	// ES* for ECDSA, EdDSA for Ed25519) so a token cannot select HS* and
@@ -277,25 +277,29 @@ func (a *JWTAuthenticator) validateToken(tokenString string) (*Identity, error) 
 		identity.Metadata[SubjectKindMetadataKey] = k
 	}
 
-	if err := a.bindUserRecord(identity, claims); err != nil {
+	if err := a.bindUserRecord(ctx, identity, claims); err != nil {
 		return nil, err
 	}
 	return identity, nil
 }
 
 // bindUserRecord sets identity's roles from the go-qrdb user record its
-// username (or, without one, its subject) names; no record means no role.
+// subject owns; no record means no role. A token from an external issuer
+// grants no role at all: its username and subject claims are the external
+// IdP's, not proof of a local account, so they never select a user record.
 // An authenticator with no user-record lookup has no user plane to bind
-// to: the roles the issuer signed into the token are kept as they are.
-func (a *JWTAuthenticator) bindUserRecord(identity *Identity, claims jwt.MapClaims) error {
-	if a.users == nil {
-		// An external issuer's role claims grant nothing.
-		if !a.externalIssuer {
-			identity.Roles = extractRolesClaim(claims)
-		}
+// to: the roles its own issuer signed into the token are kept as they are.
+// The lookup runs under ctx, the request's context.
+func (a *JWTAuthenticator) bindUserRecord(ctx context.Context, identity *Identity, claims jwt.MapClaims) error {
+	if a.externalIssuer {
+		identity.Roles = nil
 		return nil
 	}
-	return bindToUserRecord(context.Background(), a.users, identity)
+	if a.users == nil {
+		identity.Roles = extractRolesClaim(claims)
+		return nil
+	}
+	return bindToUserRecord(ctx, a.users, identity)
 }
 
 // extractRolesClaim extracts the role list from a JWT claims map. It supports

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"time"
 
 	qrdbuser "github.com/jeremyhahn/go-qrdb/pkg/user"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -30,9 +31,16 @@ type UserRecordLookup interface {
 	LookupUserRecord(ctx context.Context, tenantID, username string) (*UserRecord, error)
 }
 
+// UserRecordLookupTimeout bounds one user-record lookup, so a stalled
+// go-qrdb call fails authentication instead of blocking it.
+const UserRecordLookupTimeout = 10 * time.Second
+
 // bindToUserRecord replaces identity's roles with those of the go-qrdb user
 // record its username (or, without one, its subject) names in its tenant.
-// No lookup or no record leaves it with no role; an inactive record fails.
+// The record must belong to the subject: a user-handle subject must decode
+// to the record's ID, and any other subject must equal the record's
+// username, so a username claim naming another account is refused. No
+// lookup or no record leaves it with no role; an inactive record fails.
 func bindToUserRecord(ctx context.Context, users UserRecordLookup, identity *Identity) error {
 	identity.Roles = nil
 	if users == nil {
@@ -46,18 +54,17 @@ func bindToUserRecord(ctx context.Context, users UserRecordLookup, identity *Ide
 	if username == "" {
 		username = identity.Subject
 	}
-	rec, err := users.LookupUserRecord(qrdbsdk.ContextWithTenant(ctx, tenantID), tenantID, username)
+	lookupCtx, cancel := context.WithTimeout(qrdbsdk.ContextWithTenant(ctx, tenantID), UserRecordLookupTimeout)
+	defer cancel()
+	rec, err := users.LookupUserRecord(lookupCtx, tenantID, username)
 	if err != nil {
 		return &errs.Wrapped{Msg: "resolve user record", Err: err}
 	}
 	if rec == nil {
 		return nil
 	}
-	if identity.Metadata[SubjectKindMetadataKey] == SubjectKindUserHandle {
-		uid, ok := decodeWebAuthnHandle(identity.Subject)
-		if !ok || uid != rec.ID {
-			return &errs.Message{Msg: "user record does not belong to the token subject"}
-		}
+	if !recordBelongsToSubject(rec, identity) {
+		return &errs.Message{Msg: "user record does not belong to the token subject"}
 	}
 	if !rec.Active {
 		return &errs.Message{Msg: "user account is not active"}
@@ -65,6 +72,16 @@ func bindToUserRecord(ctx context.Context, users UserRecordLookup, identity *Ide
 	identity.TenantID = rec.TenantID
 	identity.Roles = append([]string(nil), rec.RoleIDs...)
 	return nil
+}
+
+// recordBelongsToSubject reports whether rec is the account identity's
+// subject names, under the subject encoding its metadata declares.
+func recordBelongsToSubject(rec *UserRecord, identity *Identity) bool {
+	if identity.Metadata[SubjectKindMetadataKey] == SubjectKindUserHandle {
+		uid, ok := decodeWebAuthnHandle(identity.Subject)
+		return ok && uid == rec.ID
+	}
+	return identity.Subject != "" && rec.Username == identity.Subject
 }
 
 // BindUserRecords wraps base so each identity it authenticates holds only

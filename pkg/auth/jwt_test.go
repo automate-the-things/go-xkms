@@ -631,7 +631,7 @@ func TestJWTAuthenticator_IdentityFields(t *testing.T) {
 	require.NoError(t, err)
 
 	token := createTestToken(t, privateKey, jwt.MapClaims{
-		"sub":      "user123",
+		"sub":      "johndoe",
 		"role":     "admin",
 		"username": "johndoe",
 		"name":     "John Doe",
@@ -646,7 +646,7 @@ func TestJWTAuthenticator_IdentityFields(t *testing.T) {
 	require.NoError(t, err)
 
 	// Check subject
-	assert.Equal(t, "user123", identity.Subject)
+	assert.Equal(t, "johndoe", identity.Subject)
 
 	// Check role is mapped onto Identity.Roles
 	assert.Equal(t, []string{"admin"}, identity.Roles)
