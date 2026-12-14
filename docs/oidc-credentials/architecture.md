@@ -18,7 +18,7 @@ records, locking, and scheduler below are unchanged. What did change is
 process, not this feature's tenant-shared credentials): its persistence
 moved off a raw `storage.Backend` `Put`/`Get` pair onto go-qrdb's DAO/entity
 pattern (`pkg/oidc.DAOStore`, on the injected `qrdbsdk.DAOFactory`) — see
-[xkey/docs/oidc](../../xkey/docs/oidc/) and
+[go-xkey/docs/oidc](https://github.com/automate-the-things/go-xkey/tree/main/docs/oidc) and
 [`../datastore/architecture.md`](../datastore/architecture.md)'s
 "Feature-owned databases". `pkg/oidc/credential` (this feature) was not
 touched: it stays on the tenant-barrier `Backend` it already uses for

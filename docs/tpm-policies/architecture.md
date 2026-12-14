@@ -438,7 +438,7 @@ xKey uses the same package, `pkg/tpm2/policy`, re-exported through `sdk/go`:
 
 - **Local mode:** the `system` scope over xKey's own TPM. The registry's
   database is served from xKey's store under `<dataDir>/tpm-policies`. This replaces
-  `xkey/pkg/pcr_policy`, `PlatformPolicyService` and the `platform.policy` file.
+  `go-xkey/pkg/pcr_policy`, `PlatformPolicyService` and the `platform.policy` file.
 - **Connected mode:** the same service calls go through `transport.Client`
   against the server.
 - **Barrier auto-unseal:** becomes the named policy's `auto_unseal` attribute.
@@ -582,10 +582,10 @@ value provider signed. Nobody supplies raw PCR values: `ErrPCRValuesSupplied`
   (`xkms.proto:3455`, `3599`). There is no branch index form. The permission
   is `tpm_policy:update`, unchanged. xkmsctl and xkey take
   `tpm policy update <name> --branch <name> --reference-values <corim>`
-  (`cmd/xkmsctl/tpm_policy.go:738`, `xkey/cmd/xkey/cmd/tpm_policy.go:342`);
+  (`cmd/xkmsctl/tpm_policy.go:738`, `go-xkey/cmd/xkey/cmd/tpm_policy.go:342`);
   the xKey GUI updates a branch from a CoRIM file in the policy details
   (`TPMPolicyService.UpdateBranch`,
-  `xkey/pkg/gui/services/tpm_policy_service.go:363`).
+  `go-xkey/pkg/gui/services/tpm_policy_service.go:363`).
 - **Consumer.** go-quicbaas consumes this surface by SDK re-export
   (`Security().TPMPolicy()` and the initrd static-resolver re-exports).
   go-trusted-platform reaches it only through go-quicbaas.
