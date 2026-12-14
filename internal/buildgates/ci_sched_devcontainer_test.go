@@ -573,13 +573,7 @@ func TestCIRunnerSelectionV164Pool(t *testing.T) {
 	}
 	const (
 		hosted   = "runner=\"ubuntu-latest\"\nrunner_docker=\"ubuntu-latest\"\nrunner_integration=\"ubuntu-latest\"\n"
-		integSH  = "runner=\"ubuntu-latest\"\nrunner_docker=\"ubuntu-latest\"\nrunner_integration=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\"]\n"
 		mainOnly = "runner=[\"self-hosted\",\"linux\",\"x64\",\"m1\"]\nrunner_docker=[\"self-hosted\",\"linux\",\"x64\",\"m1-docker\"]\nrunner_integration=[\"self-hosted\",\"linux\",\"x64\",\"m1-docker\"]\n"
-		// v1.82: on a merge_group run CI_QUEUE_RUNNER_LABEL is appended to
-		// each self-hosted list beside its pool label (v1.68 replaced the
-		// pool label, with QL-docker for a host-Docker list); a push to
-		// main never takes it.
-		integQ = "runner=\"ubuntu-latest\"\nrunner_docker=\"ubuntu-latest\"\nrunner_integration=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\",\"merge-queue\"]\n"
 	)
 	hostedJob := `{"status":"in_progress","labels":["ubuntu-latest"],"run_id":7}`
 	twelve := make([]string, 12)
@@ -614,13 +608,13 @@ func TestCIRunnerSelectionV164Pool(t *testing.T) {
 		// main, a same-repository pull request and (v1.66, DS-11028) a queue
 		// run, since a hosted disk is too small for the integration image.
 		{"hosted, same-repository pull request", "false", "pull_request", "refs/pull/1/merge", twelve,
-			[]string{"POOL=hosted"}, integSH, hostNote, false},
+			[]string{"POOL=hosted"}, hosted, hostNote, false},
 		{"hosted, fork pull request", "true", "pull_request", "refs/pull/1/merge", twelve,
 			[]string{"POOL=hosted"}, hosted, "a fork", false},
 		{"hosted, merge_group", "false", "merge_group", queue, twelve,
-			[]string{"POOL=hosted"}, integSH, hostNote, false},
+			[]string{"POOL=hosted"}, hosted, hostNote, false},
 		{"hosted, the caps and share unset", "false", "push", "refs/heads/main", twelve,
-			[]string{"POOL=hosted", "HS=", "C1=", "C2="}, integSH, hostNote, false},
+			[]string{"POOL=hosted", "HS=", "C1=", "C2="}, hosted, hostNote, false},
 		// v1.86.1: self-hosted puts every job on the pools, with no count.
 		{"self-hosted, push to main", "false", "push", "refs/heads/main", nil,
 			[]string{"POOL=self-hosted", "HS=", "C1=", "C2="}, overflow, selfNote, false},
@@ -635,15 +629,15 @@ func TestCIRunnerSelectionV164Pool(t *testing.T) {
 		{"balanced, push to main never takes the queue label", "false", "push", "refs/heads/main", twelve,
 			[]string{"ML=m1", "MLD=m1-docker", "QL=merge-queue"}, mainOnly, "ci-template v1.63", false},
 		{"hosted, merge_group, queue label", "false", "merge_group", queue, twelve,
-			[]string{"POOL=hosted", "QL=merge-queue"}, integQ, "::notice::runner selection: a merge_group run; every self-hosted job of this run runs only on a runner with its pool label and the queue runner label merge-queue from CI_QUEUE_RUNNER_LABEL (ci-template v1.82)", false},
+			[]string{"POOL=hosted", "QL=merge-queue"}, hosted, hostNote, false},
 		{"hosted, pull request never takes the queue label", "false", "pull_request", "refs/pull/1/merge", twelve,
-			[]string{"POOL=hosted", "QL=merge-queue"}, integSH, hostNote, false},
+			[]string{"POOL=hosted", "QL=merge-queue"}, hosted, hostNote, false},
 		{"hosted, merge_group, invalid queue label", "false", "merge_group", queue, twelve,
-			[]string{"POOL=hosted", "QL=Bad_Label"}, integSH, "is not a runner label", false},
+			[]string{"POOL=hosted", "QL=Bad_Label"}, hosted, "is not a runner label", false},
 		// v1.79: a self-hosted job queued past OW (90 s) with no hosted
 		// backlog goes hosted on the two-way overflow, ahead of v1.62.
 		{"balanced, public, bigdisk-docker queued 900 s", "false", "push", "refs/heads/main", waiting,
-			[]string{"PRIVATE=false"}, integSH, "::notice::runner selection: two-way overflow (v1.79), self-hosted backlogged: the oldest queued self-hosted job waited past 90s", true},
+			[]string{"PRIVATE=false"}, hosted, "::notice::runner selection: two-way overflow (v1.79), self-hosted backlogged: the oldest queued self-hosted job waited past 90s", true},
 		// v1.86.1 (owner order 12-11): a hosted backlog at the share, with the
 		// pools under their caps, goes self-hosted; both backlogged, both
 		// pools are full and the shorter queue (a tie: self-hosted) wins.
@@ -652,7 +646,7 @@ func TestCIRunnerSelectionV164Pool(t *testing.T) {
 		{"balanced, public, both pools queued 900 s", "false", "push", "refs/heads/main", bothWaiting,
 			[]string{"PRIVATE=false"}, overflow, "::notice::runner selection: both pools full: hosted 1 queued, self-hosted 1 queued", true},
 		{"balanced, below its share: hosted first", "false", "push", "refs/heads/main", []string{hostedJob},
-			nil, integSH, "::notice::runner selection: hosted first (ruling 1914): hosted 1/12, bigdisk 0/10, bigdisk-docker 0/10", true},
+			nil, hosted, "::notice::runner selection: hosted first (ruling 1914): hosted 1/12, bigdisk 0/10, bigdisk-docker 0/10", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out, calls, log := runRunnerSelectJobs(t, script, tc.fork, tc.event, tc.ref, tc.jobs, len(tc.jobs), tc.env...)
@@ -744,7 +738,7 @@ func TestCIRunnerSelectionShortListIsALowerBound(t *testing.T) {
 		}
 	}
 	const overflow = "runner=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk\"]\nrunner_docker=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\"]\nrunner_integration=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\"]\n"
-	const integSH = "runner=\"ubuntu-latest\"\nrunner_docker=\"ubuntu-latest\"\nrunner_integration=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\"]\n"
+	const hosted = "runner=\"ubuntu-latest\"\nrunner_docker=\"ubuntu-latest\"\nrunner_integration=\"ubuntu-latest\"\n"
 	for _, tc := range []struct {
 		name   string
 		listed int
@@ -756,8 +750,8 @@ func TestCIRunnerSelectionShortListIsALowerBound(t *testing.T) {
 		{"short list that fills the hosted pool", 12, overflow, "::notice::runner selection: the hosted pool is full (12 of 12)"},
 		// 5 of 20 listed: hosted 5 of 12, below its share, so the run goes
 		// hosted first (v1.85.2, ruling 1914; the v1.54 use ratio picked
-		// self-hosted), Integration on bigdisk-docker.
-		{"short list below every limit", 5, integSH, "::notice::runner selection: hosted first (ruling 1914): hosted 5/12, bigdisk 0/10, bigdisk-docker 0/10"},
+		// self-hosted), Integration hosted too (the hosted move, #2690).
+		{"short list below every limit", 5, hosted, "::notice::runner selection: hosted first (ruling 1914): hosted 5/12, bigdisk 0/10, bigdisk-docker 0/10"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out, calls, log := runRunnerSelectListing(t, script, "false", tc.listed, 20)
