@@ -19,6 +19,12 @@ import (
 	"slices"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	adminv1 "github.com/jeremyhahn/go-xkms/api/proto/admin/v1"
 )
 
 // AdminModuleName is the unique ServiceModule name go-xkms's ACME admin
@@ -101,6 +107,25 @@ func WithAdminWebUI(uiPrefix string, fsys fs.FS, redirectRoot bool) AdminModuleO
 	}
 }
 
+// AdminGRPCResolver returns the ACME AdminService implementation the
+// composing binary built, or nil while it is still composing. Like
+// AdminRouterResolver it keeps this package free of pkg/acme/admin and
+// pkg/acme/api/server: only the generated api/proto/admin/v1 contract is
+// imported here.
+type AdminGRPCResolver func() adminv1.AdminServiceServer
+
+// WithAdminGRPCService serves trustedca.admin.v1.AdminService on the
+// unified server's gRPC transport, resolving the implementation through
+// resolve on every call. Each RPC is authorized by qrdb's chain from the
+// qrdb.v1.permission option api/proto/admin.proto declares on it, the same
+// permissions the admin REST routes are registered under. Without this
+// option RegisterGRPC registers nothing.
+func WithAdminGRPCService(resolve AdminGRPCResolver) AdminModuleOption {
+	return func(m *AdminModule) {
+		m.resolveGRPC = resolve
+	}
+}
+
 // AdminModule mounts go-xkms's ACME admin API and admin SPA as a qrdb
 // ServiceModule, alongside — never instead of — the wholesale crypto-plane
 // Module in module.go. A composing binary (cmd/xkmsd) registers it via
@@ -109,10 +134,12 @@ func WithAdminWebUI(uiPrefix string, fsys fs.FS, redirectRoot bool) AdminModuleO
 // be registered on xkmsd's separate public ACME protocol listener
 // (cmd/xkmsd/acme.go), which serves only RFC 8555 traffic.
 type AdminModule struct {
-	qrdbsdk.BaseModule
+	qrdbserver.BaseModule
 
 	resolveRouter AdminRouterResolver
 	routes        []AdminRoute
+
+	resolveGRPC AdminGRPCResolver
 
 	uiPrefix       string
 	uiAssets       fs.FS
@@ -158,7 +185,7 @@ func (m *AdminModule) Name() string { return AdminModuleName }
 // unified server authorizes every request before the resolved router serves
 // it, and, when WithAdminWebUI configured one, the public admin SPA under its
 // own prefix.
-func (m *AdminModule) RegisterHTTP(r *qrdbsdk.ModuleHTTPRegistrar) {
+func (m *AdminModule) RegisterHTTP(r *qrdbserver.ModuleHTTPRegistrar) {
 	h := m.lazyAPIHandler()
 	for _, rt := range m.routes {
 		r.Handle(rt.Method, rt.Path, rt.mountPermission(), h)
@@ -194,4 +221,33 @@ func (m *AdminModule) lazyAPIHandler() http.HandlerFunc {
 		}
 		h.ServeHTTP(w, r)
 	}
+}
+
+// RegisterGRPC registers trustedca.admin.v1.AdminService on qrdb's gRPC
+// server when WithAdminGRPCService was supplied, and nothing otherwise.
+// The service is late-bound: every call re-resolves the implementation (no
+// memo, for the same reason as lazyAPIHandler) and answers Unavailable while
+// the resolver yields nil, mirroring the REST surface's 503.
+func (m *AdminModule) RegisterGRPC(reg grpc.ServiceRegistrar) {
+	if m.resolveGRPC == nil {
+		return
+	}
+	reg.RegisterService(lazyServiceDesc(&adminv1.AdminService_ServiceDesc, m.adminService), nil)
+}
+
+// adminService resolves the AdminService implementation for one call.
+func (m *AdminModule) adminService() (adminv1.AdminServiceServer, error) {
+	svc := m.resolveGRPC()
+	if svc == nil {
+		return nil, status.Error(codes.Unavailable,
+			"xkms admin service is not yet available (server still composing)")
+	}
+	return svc, nil
+}
+
+// PublicGRPCMethods declares the AdminService RPCs reachable without
+// authentication: none. Every admin RPC is authorized by its
+// qrdb.v1.permission option.
+func (m *AdminModule) PublicGRPCMethods() []string {
+	return nil
 }

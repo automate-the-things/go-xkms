@@ -40,6 +40,13 @@ func (s *Server) initAWSKMSBackend() error {
 		return &ErrBackendCreate{Backend: "AWS KMS", Err: err}
 	}
 
+	// Alias and metadata changes are serialized across nodes by go-qrdb's
+	// lease; without a cluster, by a process mutex.
+	leases, err := s.clusterLeases()
+	if err != nil {
+		return &ErrBackendCreate{Backend: "AWS KMS", Err: err}
+	}
+
 	awsBackend, err := awskms.NewBackend(&awskms.Config{
 		Region:          s.config.Backends.AWSKMS.Region,
 		AccessKeyID:     s.config.Backends.AWSKMS.AccessKey,
@@ -47,6 +54,7 @@ func (s *Server) initAWSKMSBackend() error {
 		Endpoint:        s.config.Backends.AWSKMS.Endpoint,
 		KeyID:           s.config.Backends.AWSKMS.KeyID,
 		KeyStorage:      storage,
+		Leases:          leases,
 	})
 	if err != nil {
 		return &ErrBackendCreate{Backend: "AWS KMS", Err: err}
