@@ -212,7 +212,6 @@ func TestJWTAuthenticator_UserHandleTokenNotBoundToReusedUsername(t *testing.T) 
 	require.Equal(t, []string{adminRole}, id.Roles)
 }
 
-
 // TestJWTAuthenticator_UsernameClaimDisagreeingWithSubjectRefused checks
 // that a token with sub eve and username admin never becomes the admin
 // account, with or without a sub_kind claim.
