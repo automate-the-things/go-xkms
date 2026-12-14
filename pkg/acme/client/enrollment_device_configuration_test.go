@@ -23,6 +23,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/pkg/acme/deviceconfig"
 )
 
 // enrollWithDeviceConfigEndpoint drives enroll-01 against the endpoint's mock
@@ -52,42 +54,48 @@ func enrollWithDeviceConfigEndpoint(t *testing.T, e *deviceConfigEndpoint, mac s
 
 func TestEnrollDevice_DownloadsTheDeviceConfiguration(t *testing.T) {
 	template := []byte("hostname: enrolled-device\n")
-	e := newDeviceConfigEndpoint(t, templateAnswer(template))
+	e := newDeviceConfigEndpoint(t, noContentAnswer, templateAnswer(template))
 	mac := testMAC(t).String()
 
 	result, _, err := enrollWithDeviceConfigEndpoint(t, e, mac)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	assert.Equal(t, template, result.DeviceConfiguration)
+	assert.Equal(t, 1, e.server.finalizeCount)
 
 	seen := e.seen()
-	require.Len(t, seen, 1, "exactly one device-configuration request")
-	req := seen[0]
-	assert.Equal(t, e.server.URL+"/acme/order/1/device-configuration", req.url)
-	assert.True(t, req.verified, "the JWS is signed by the account key")
-	var payload map[string]string
-	require.NoError(t, json.Unmarshal(req.payload, &payload))
-	assert.Equal(t, map[string]string{"mac": mac}, payload)
+	require.Len(t, seen, 2, "the probe before finalize, then the download")
+	for _, req := range seen {
+		assert.Equal(t, e.server.URL+"/acme/order/1/device-configuration", req.url)
+		assert.True(t, req.verified, "the JWS is signed by the account key")
+		var payload map[string]string
+		require.NoError(t, json.Unmarshal(req.payload, &payload))
+		assert.Equal(t, map[string]string{"mac": mac}, payload)
+	}
 }
 
-func TestEnrollDevice_NoDeviceConfigurationStillEnrolls(t *testing.T) {
+// noContentAnswer is a ready order's answer to a device with a
+// configuration: it exists, and the template waits for finalize.
+func noContentAnswer(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
+
+func TestEnrollDevice_NoDeviceConfigurationRoutesToEndorse01(t *testing.T) {
 	e := newDeviceConfigEndpoint(t)
-	e.answers = []http.HandlerFunc{e.problemAnswer(http.StatusNotFound, ErrTypeMalformed,
+	e.answers = []http.HandlerFunc{e.problemAnswer(http.StatusNotFound, deviceconfig.ProblemTypeNoConfiguration,
 		"no device configuration for this order; endorse the device with endorse-01")}
 
 	result, tpm, err := enrollWithDeviceConfigEndpoint(t, e, testMAC(t).String())
-	require.NoError(t, err)
-	require.NotNil(t, result)
-	assert.NotNil(t, result.IDevIDCertificate, "the IDevID certificate is issued")
-	assert.NotNil(t, result.IAKCertificate, "the IAK certificate is issued")
-	require.NotNil(t, tpm.provisionedIAKCert, "the IAK certificate is installed")
-	assert.Nil(t, result.DeviceConfiguration)
-	assert.Len(t, e.seen(), 1)
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, ErrNoDeviceConfiguration), "err = %v", err)
+	assert.Contains(t, err.Error(), "endorse-01")
+	assert.Nil(t, result, "enroll-01 issues nothing to a device without a configuration")
+	assert.Zero(t, e.server.finalizeCount, "the order is not finalized")
+	assert.Nil(t, tpm.provisionedIAKCert, "no IAK certificate is installed")
+	assert.Len(t, e.seen(), 1, "only the probe")
 }
 
 func TestEnrollDevice_DeviceConfigurationErrorFailsEnrollment(t *testing.T) {
 	e := newDeviceConfigEndpoint(t)
-	e.answers = []http.HandlerFunc{e.problemAnswer(http.StatusForbidden, ErrTypeUnauthorized,
+	e.answers = []http.HandlerFunc{noContentAnswer, e.problemAnswer(http.StatusForbidden, ErrTypeUnauthorized,
 		"enroll-01 did not validate this order")}
 
 	result, _, err := enrollWithDeviceConfigEndpoint(t, e, testMAC(t).String())
@@ -98,10 +106,25 @@ func TestEnrollDevice_DeviceConfigurationErrorFailsEnrollment(t *testing.T) {
 	assert.True(t, IsUnauthorized(err), "the chain reaches the problem: err = %v", err)
 }
 
+// TestEnrollDevice_ProbeErrorFailsBeforeFinalize pins that a probe answer
+// other than "defined" or "none" (here a 404 page without the problem type)
+// stops the enrollment before anything is issued.
+func TestEnrollDevice_ProbeErrorFailsBeforeFinalize(t *testing.T) {
+	e := newDeviceConfigEndpoint(t, func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "404 page not found", http.StatusNotFound)
+	})
+
+	result, _, err := enrollWithDeviceConfigEndpoint(t, e, testMAC(t).String())
+	require.Error(t, err)
+	assert.False(t, errors.Is(err, ErrNoDeviceConfiguration), "err = %v", err)
+	assert.Nil(t, result)
+	assert.Zero(t, e.server.finalizeCount)
+}
+
 func TestEnrollDevice_DeviceConfigurationErrorKeepsTheCertificates(t *testing.T) {
 	e := newDeviceConfigEndpoint(t)
-	e.answers = []http.HandlerFunc{e.problemAnswer(http.StatusForbidden, ErrTypeUnauthorized,
-		"enroll-01 did not validate this order")}
+	e.answers = []http.HandlerFunc{noContentAnswer, e.problemAnswer(http.StatusInternalServerError, ErrTypeServerInternal,
+		"the download failed")}
 
 	result, tpm, err := enrollWithDeviceConfigEndpoint(t, e, testMAC(t).String())
 	require.Error(t, err)
@@ -151,6 +174,11 @@ func TestEnrollmentConfig_Validate_MAC(t *testing.T) {
 		assert.True(t, errors.Is(err, ErrInvalidMACAddress), "%s: err = %v", mac, err)
 	}
 
+	// The server's rule (deviceconfig.ParseMAC): any separator spelling of
+	// an EUI-48 address, or none, is the same device.
+	for _, mac := range []string{"02005e100001", "02-00-5E-10-00-01", "0200.5e10.0001"} {
+		assert.NoError(t, valid(mac).Validate(), mac)
+	}
 	assert.NoError(t, valid(testMAC(t).String()).Validate())
 	assert.NoError(t, valid("").Validate())
 }

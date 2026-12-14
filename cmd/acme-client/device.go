@@ -14,11 +14,14 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 
 	"github.com/spf13/cobra"
+
+	"github.com/jeremyhahn/go-xkms/pkg/acme/client"
 )
 
 // deviceEnrollCmd enrolls a TPM device for a named device spec via the
@@ -33,9 +36,11 @@ for the named device spec defined in the configuration, opening the TPM the
 spec configures (a real device, or the in-process simulator when the spec
 leaves TPM unset) and issuing the device's IAK and IDevID certificates.
 
-When the spec names the device's MAC, the enrollment then downloads the
-configuration the server holds for the device; --config-out writes it to a
-file (mode 0600).
+When the spec names the device's MAC, the enrollment first asks the server
+whether it holds a configuration for the device. With none, nothing is
+issued and the command fails: endorse the device with endorse-01. With one,
+the enrollment finalizes and downloads it; --config-out writes it to a file
+(mode 0600). A failed download prints the issued certificates and fails.
 
 Examples:
   trusted-acme-client device enroll edge-gateway-01
@@ -48,18 +53,29 @@ Examples:
 		}
 
 		name := args[0]
-		result, err := svc.Devices().Enroll(cmd.Context(), name)
-		if err != nil {
-			return err
+		result, enrollErr := svc.Devices().Enroll(cmd.Context(), name)
+		if result == nil {
+			if errors.Is(enrollErr, client.ErrNoDeviceConfiguration) {
+				return fmt.Errorf("device %q was not enrolled: the server holds no configuration for it, so enroll-01 issued nothing; endorse it with endorse-01: %w", name, enrollErr)
+			}
+			return enrollErr
 		}
 
-		cmd.Printf("Device %q enrolled successfully\n", name)
+		if enrollErr != nil {
+			cmd.Printf("Device %q enrolled; its configuration download failed\n", name)
+		} else {
+			cmd.Printf("Device %q enrolled successfully\n", name)
+		}
 		cmd.Printf("  IAK Subject: %s\n", result.IAKCertificate.Subject.CommonName)
 		cmd.Printf("  IAK Expires: %s\n", result.IAKCertificate.NotAfter.Format("2006-01-02"))
 		cmd.Printf("  IDevID Subject: %s\n", result.IDevIDCertificate.Subject.CommonName)
 		cmd.Printf("  IDevID Expires: %s\n", result.IDevIDCertificate.NotAfter.Format("2006-01-02"))
 		if len(result.Chain) > 0 {
 			cmd.Printf("  Issuing chain: %d certificate(s)\n", len(result.Chain))
+		}
+
+		if enrollErr != nil {
+			return fmt.Errorf("device %q: the certificates above are issued, but the device configuration download failed: %w", name, enrollErr)
 		}
 
 		configOut, err := cmd.Flags().GetString("config-out")
@@ -74,10 +90,6 @@ Examples:
 			cmd.Printf("  Device configuration: written to %s (%d bytes)\n", configOut, len(result.DeviceConfiguration))
 		case result.DeviceConfiguration != nil:
 			cmd.Printf("  Device configuration: %d bytes (use --config-out to save it)\n", len(result.DeviceConfiguration))
-		default:
-			if info, err := svc.Devices().Show(name); err == nil && info.Spec != nil && info.Spec.MAC != "" {
-				cmd.Printf("  Device configuration: none (endorse with endorse-01)\n")
-			}
 		}
 		return nil
 	},

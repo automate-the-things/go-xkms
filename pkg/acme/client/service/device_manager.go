@@ -16,6 +16,7 @@ package service
 import (
 	"context"
 	"crypto/x509"
+	"fmt"
 	"log/slog"
 	"sync"
 	"time"
@@ -57,7 +58,9 @@ type DeviceEnrollResult struct {
 
 	// DeviceConfiguration is the configuration template the server matched
 	// to the device by its EK and the spec's MAC. Nil when the spec names no
-	// MAC or the server holds no configuration for the device.
+	// MAC, or when its download failed (Enroll then returns the result with
+	// the error). A device with no configuration is not enrolled at all:
+	// Enroll fails with client.ErrNoDeviceConfiguration (endorse-01).
 	DeviceConfiguration []byte
 }
 
@@ -116,9 +119,16 @@ func (dm *deviceManager) Enroll(ctx context.Context, name string) (*DeviceEnroll
 	enrollCfg := buildEnrollmentConfig(spec, tpmModule, client.ChallengeTypeEnroll01)
 
 	result, err := acmeClient.EnrollDevice(ctx, enrollCfg)
-	if err != nil {
+	if result == nil || result.IAKCertificate == nil || result.IDevIDCertificate == nil {
+		if err == nil {
+			err = fmt.Errorf("device %s: enrollment returned no certificates", name)
+		}
 		return nil, err
 	}
+	// From here the certificates are issued (and the IAK installed): they
+	// are recorded and returned even when a later step, the configuration
+	// download, failed, together with that error.
+	downloadErr := err
 
 	enrollResult := &DeviceEnrollResult{
 		IAKCertificate:      result.IAKCertificate,
@@ -139,6 +149,11 @@ func (dm *deviceManager) Enroll(ctx context.Context, name string) (*DeviceEnroll
 		slog.Time("idevid_expires", result.IDevIDCertificate.NotAfter),
 	)
 
+	if downloadErr != nil {
+		dm.logger.WarnContext(ctx, "device enrolled; its configuration download failed",
+			slog.String("name", name), slog.String("error", downloadErr.Error()))
+		return enrollResult, downloadErr
+	}
 	return enrollResult, nil
 }
 
