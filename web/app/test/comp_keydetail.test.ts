@@ -86,26 +86,29 @@ describe("KeyDetail", () => {
     expect(screen.getByText(/BEGIN PUBLIC KEY/)).toBeInTheDocument();
   });
 
-  it("gates the sign/verify/encrypt/wrap/derive tabs on their individual permissions", async () => {
+  it("disables the sign/verify/encrypt/wrap/derive tabs the role lacks, saying why", async () => {
     await withPermissions({ "keys:sign": true });
     render(KeyDetail, { props: { keyInfo: ecKey, allKeys: [ecKey], onClose: () => {}, onChanged: () => {} } });
 
     await fireEvent.click(screen.getByRole("tab", { name: "Operations" }));
-    expect(screen.getByRole("tab", { name: "Sign" })).toBeInTheDocument();
-    expect(screen.queryByRole("tab", { name: "Verify" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("tab", { name: "Encrypt" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("tab", { name: "Wrap" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("tab", { name: "Derive" })).not.toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Sign" })).not.toHaveAttribute("aria-disabled");
+    for (const [name, action] of [["Verify", "verify"], ["Encrypt", "encrypt"], ["Wrap", "wrap"], ["Derive", "derive"]]) {
+      const t = screen.getByRole("tab", { name });
+      expect(t).toHaveAttribute("aria-disabled", "true");
+      expect(t).toHaveAccessibleDescription(`Your role does not hold the keys ${action} permission.`);
+    }
     // Transfer and Attestation are never permission-gated.
-    expect(screen.getByRole("tab", { name: "Transfer" })).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: "Attestation" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Transfer" })).not.toHaveAttribute("aria-disabled");
+    expect(screen.getByRole("tab", { name: "Attestation" })).not.toHaveAttribute("aria-disabled");
   });
 
-  it("hides Decrypt for an asymmetric key even with keys:decrypt granted", async () => {
+  it("disables Decrypt for an asymmetric key even with keys:decrypt granted", async () => {
     await withPermissions({ "keys:decrypt": true });
     render(KeyDetail, { props: { keyInfo: ecKey, allKeys: [ecKey], onClose: () => {}, onChanged: () => {} } });
     await fireEvent.click(screen.getByRole("tab", { name: "Operations" }));
-    expect(screen.queryByRole("tab", { name: "Decrypt" })).not.toBeInTheDocument();
+    const t = screen.getByRole("tab", { name: "Decrypt" });
+    expect(t).toHaveAttribute("aria-disabled", "true");
+    expect(t.getAttribute("title")).toMatch(/^Decrypt needs a symmetric key; this key is ecdsa/);
   });
 
   it("shows Decrypt for a symmetric key when keys:decrypt is granted", async () => {
@@ -211,7 +214,7 @@ describe("KeyDetail", () => {
     const onChanged = vi.fn();
     render(KeyDetail, { props: { keyInfo: ecKey, allKeys: [ecKey], onClose: () => {}, onChanged } });
 
-    await fireEvent.click(screen.getByRole("tab", { name: "Lifecycle" }));
+    await fireEvent.click(screen.getByRole("tab", { name: "Policy" }));
     await fireEvent.click(screen.getByRole("button", { name: "Rotate" }));
 
     await waitFor(() => expect(rotate).toHaveBeenCalledWith("vault-ec", "pkcs11"));
@@ -225,7 +228,7 @@ describe("KeyDetail", () => {
     rotate.mockResolvedValue({ success: true, key_id: "vault-ec", key_type: "SIGNING", certificate_reissue_required: true });
     render(KeyDetail, { props: { keyInfo: ecKey, allKeys: [ecKey], onClose: () => {}, onChanged: vi.fn() } });
 
-    await fireEvent.click(screen.getByRole("tab", { name: "Lifecycle" }));
+    await fireEvent.click(screen.getByRole("tab", { name: "Policy" }));
     await fireEvent.click(screen.getByRole("button", { name: "Rotate" }));
 
     await waitFor(() =>
