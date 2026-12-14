@@ -422,18 +422,25 @@ func (s *XKMSService) SetTenantTargetAuthorizer(a qrdbserver.TenantTargetAuthori
 // identity's own tenant). A foreign tenant is decided by the tenant-target
 // authorizer on the supplied identity, and refused when none is wired.
 func (s *XKMSService) authorizeTenant(ctx context.Context, identity *auth.Identity, tenantID, resource, action string) error {
-	if !s.authorizer.Enabled() {
-		return nil
-	}
-	if identity == nil {
-		return auth.ErrUnauthenticated
-	}
-	own := identity.TenantID
-	if own == "" {
-		own = qrdbsdk.SystemTenantID
+	own := qrdbsdk.SystemTenantID
+	if identity != nil && identity.TenantID != "" {
+		own = identity.TenantID
 	}
 	if tenantID == "" || tenantID == own {
+		if !s.authorizer.Enabled() {
+			return nil
+		}
+		if identity == nil {
+			return auth.ErrUnauthenticated
+		}
 		return s.authorizer.Authorize(ctx, identity, resource, action)
+	}
+	// A tenant other than the caller's is go-qrdb's decision on that tenant
+	// whether or not RBAC is enabled for the caller's own tenant: with no
+	// identity or no target authorizer there is no decision to obtain, so
+	// the request is refused.
+	if identity == nil {
+		return auth.ErrUnauthenticated
 	}
 	if s.tenantTarget == nil {
 		return &qrdbsdk.PermissionDeniedError{
