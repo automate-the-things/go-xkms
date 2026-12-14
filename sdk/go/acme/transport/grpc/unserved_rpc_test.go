@@ -21,6 +21,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	adminv1 "github.com/jeremyhahn/go-xkms/api/proto/admin/v1"
 	"github.com/jeremyhahn/go-xkms/sdk/go/acme/errors"
 	"github.com/jeremyhahn/go-xkms/sdk/go/acme/transport"
 )
@@ -57,4 +58,13 @@ func TestAdminRequest_UnservedRPCIsRefusedLocally(t *testing.T) {
 			require.Truef(t, errors.IsUnimplemented(err), "want an unimplemented error, got %v", err)
 		})
 	}
+}
+
+// TestAdminRequest_ServedRPCsAreAdminServiceMethods checks the other side: an
+// admin operation AdminService does define is still sent.
+func TestAdminRequest_ServedRPCsAreAdminServiceMethods(t *testing.T) {
+	for _, m := range adminv1.AdminService_ServiceDesc.Methods {
+		require.Truef(t, adminRPCServed(m.MethodName), "%s is an AdminService method", m.MethodName)
+	}
+	require.False(t, adminRPCServed("CreateTenantRootCA"))
 }
