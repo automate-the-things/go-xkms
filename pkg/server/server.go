@@ -2527,8 +2527,15 @@ func (s *Server) transparencyLog() tlog.Appender {
 		Keys:   s.headSignerProvider,
 		// The CA's log writes are xkms's own, as its storage is: they run
 		// as the node's service principal.
-		Context: s.qrdbNode.ServiceContext,
+		Context:             s.qrdbNode.ServiceContext,
+		AllowUnsupportedKey: s.transparencyLogOptional(),
 	})
+}
+
+// transparencyLogOptional reports the operator's explicit opt-out from the
+// transparency log for a CA key that cannot sign a log checkpoint.
+func (s *Server) transparencyLogOptional() bool {
+	return s.config != nil && s.config.CA != nil && s.config.CA.TransparencyLogOptional
 }
 
 func (s *Server) initializeCA() error {

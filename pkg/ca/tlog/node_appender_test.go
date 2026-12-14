@@ -120,7 +120,7 @@ func TestNodeAppender_ContextErrorFails(t *testing.T) {
 // A CA key no log checkpoint can be signed with turns the CA's log off: the
 // append returns nil and neither creates nor appends, so issuance goes on
 // (go-qrdb's verifiable log signs heads with Ed25519 and ECDSA P-256 only).
-func TestNodeAppender_UnsupportedKeyAppendsNothing(t *testing.T) {
+func TestNodeAppender_UnsupportedKeyFailsClosedUnlessOptedOut(t *testing.T) {
 	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
 	p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
@@ -132,12 +132,20 @@ func TestNodeAppender_UnsupportedKeyAppendsNothing(t *testing.T) {
 			_, kerr := p.KeyType(context.Background())
 			require.True(t, IsUnsupportedKey(kerr), "the provider reports the key unsupported: %v", kerr)
 
+			// The operator's explicit opt-out: the log is off for the key.
 			fv := &fakeVlog{exists: map[string]bool{}}
-			a := NewNodeAppender(fakeClient{v: fv}, NodeAppenderConfig{Tenant: "system", Keys: p})
+			a := NewNodeAppender(fakeClient{v: fv}, NodeAppenderConfig{Tenant: "system", Keys: p, AllowUnsupportedKey: true})
 			require.NoError(t, a.Append(context.Background(), LogIssuance, []byte("e")))
 			require.Empty(t, fv.created)
 			require.Empty(t, fv.appended)
 			require.Empty(t, fv.ctxVals, "the node is not called")
+
+			// Without it the append fails closed.
+			closed := NewNodeAppender(fakeClient{v: fv}, NodeAppenderConfig{Tenant: "system", Keys: p})
+			err := closed.Append(context.Background(), LogIssuance, []byte("e"))
+			require.True(t, IsUnsupportedKey(err), "an unsupported key fails the append: %v", err)
+			require.Empty(t, fv.created)
+			require.Empty(t, fv.appended)
 		})
 	}
 }

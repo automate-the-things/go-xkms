@@ -266,6 +266,15 @@ type MultiIdentityCAConfig struct {
 	// per-identity. Optional for a CA that never issues TCG credentials;
 	// required (and enforced with no fallback) for one that does.
 	TCGConfig *TCGConfig `yaml:"tcg-config,omitempty" json:"tcg_config,omitempty" mapstructure:"tcg-config"`
+
+	// TransparencyLogOptional is the explicit opt-out from the transparency
+	// log for a CA whose key cannot sign a log checkpoint (go-qrdb's
+	// verifiable log signs with Ed25519 and ECDSA P-256 only: not RSA, P-384
+	// or P-521). The default, false, fails closed: with such a key every
+	// issuance, revocation and image signature fails rather than going
+	// unlogged. True lets the CA work without log entries, and the server
+	// reports the log off at startup.
+	TransparencyLogOptional bool `yaml:"transparency-log-optional,omitempty" json:"transparency_log_optional,omitempty" mapstructure:"transparency-log-optional"`
 }
 
 // Validate checks that the configuration is valid.

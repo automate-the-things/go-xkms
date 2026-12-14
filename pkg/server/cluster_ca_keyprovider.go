@@ -85,10 +85,15 @@ func (s *Server) bindCAProviders(trustedCA clustercapkg.SigningCA) error {
 	if err := s.headSignerProvider.Bind(identity); err != nil {
 		return &ErrCAInit{Operation: "bind transparency-log head signer", Err: err}
 	}
-	// A CA key no log checkpoint can be signed with turns the CA's log off
-	// (tlog.NodeAppender appends nothing); say so once, at startup.
+	// A CA key no log checkpoint can be signed with fails every log append
+	// (tlog.NodeAppender) unless the operator opted out; say which, once, at
+	// startup.
 	if _, err := s.headSignerProvider.KeyType(context.Background()); tlog.IsUnsupportedKey(err) && s.logger != nil {
-		s.logger.Warn("Transparency log off: the CA key cannot sign a log checkpoint; the CA issues without log entries", "error", err)
+		if s.transparencyLogOptional() {
+			s.logger.Warn("Transparency log off (ca.transparency-log-optional): the CA key cannot sign a log checkpoint; the CA works without log entries", "error", err)
+		} else {
+			s.logger.Error("Transparency log: the CA key cannot sign a log checkpoint; issuance, revocation and image signing fail until the CA uses an Ed25519 or ECDSA P-256 key or ca.transparency-log-optional is set", "error", err)
+		}
 	}
 	return nil
 }

@@ -32,6 +32,12 @@ type NodeAppenderConfig struct {
 	// Context, when set, derives the context every node call runs in
 	// (tenant and caller identity the node's log service authorizes).
 	Context func(context.Context) (context.Context, error)
+	// AllowUnsupportedKey is the operator's explicit opt-out
+	// (ca.transparency-log-optional): with it, a CA key no log checkpoint
+	// can be signed with turns the log off and Append appends nothing.
+	// Without it such a key fails every Append, so nothing is issued,
+	// revoked or signed unlogged.
+	AllowUnsupportedKey bool
 }
 
 // NodeAppender appends entries to the node's verifiable logs, creating a
@@ -61,12 +67,16 @@ func NewNodeAppender(client VlogSource, cfg NodeAppenderConfig) *NodeAppender {
 //
 // When Keys reports a key that cannot sign a log checkpoint
 // (*UnsupportedKeyError: go-qrdb's verifiable log signs heads with Ed25519
-// and ECDSA P-256 only), Append appends nothing and returns nil: the CA's
-// log is off for that key and the CA goes on issuing. Every other key error
-// takes the normal path, so an unbound CA still fails the append.
+// and ECDSA P-256 only), Append fails closed with that error, unless the
+// operator opted out (AllowUnsupportedKey): then it appends nothing and
+// returns nil. Every other key error takes the normal path, so an unbound
+// CA still fails the append.
 func (a *NodeAppender) Append(ctx context.Context, log string, entry []byte) error {
-	if a.keyUnsupported(ctx) {
-		return nil
+	if err := a.unsupportedKey(ctx); err != nil {
+		if a.cfg.AllowUnsupportedKey {
+			return nil
+		}
+		return err
 	}
 	if a.cfg.Context != nil {
 		c, err := a.cfg.Context(ctx)
@@ -109,14 +119,16 @@ func (a *NodeAppender) create(ctx context.Context, vl transport.VlogClient, log 
 	return err
 }
 
-// keyUnsupported reports whether Keys names a key no log checkpoint can be
-// signed with.
-func (a *NodeAppender) keyUnsupported(ctx context.Context) bool {
+// unsupportedKey returns the *UnsupportedKeyError Keys reports for a key no
+// log checkpoint can be signed with, and nil for any other answer.
+func (a *NodeAppender) unsupportedKey(ctx context.Context) error {
 	if a.cfg.Keys == nil {
-		return false
+		return nil
 	}
-	_, err := a.cfg.Keys.KeyType(ctx)
-	return IsUnsupportedKey(err)
+	if _, err := a.cfg.Keys.KeyType(ctx); IsUnsupportedKey(err) {
+		return err
+	}
+	return nil
 }
 
 // IsUnsupportedKey reports whether err says the CA key cannot sign a log

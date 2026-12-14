@@ -74,12 +74,12 @@ func newKeyedTlogHierarchyCA(t *testing.T, keys []*types.KeyConfig, appender tlo
 	return iface.(*CA)
 }
 
-// TestTlogHook_UnsupportedCAKeyKeepsIssuing checks that a CA whose key no log
-// checkpoint can be signed with (RSA, ECDSA P-384) keeps issuing on the node
-// appender: the CA-certificate entries deferred while the head signer was
+// TestTlogHook_UnsupportedCAKeyKeepsIssuingWhenOptedOut checks that, with the
+// operator's explicit opt-out, a CA whose key no log checkpoint can be signed
+// with (RSA, ECDSA P-384) keeps issuing on the node appender: the CA-certificate entries deferred while the head signer was
 // unbound drain, and end-entity and subordinate issuance succeed without a
 // log write.
-func TestTlogHook_UnsupportedCAKeyKeepsIssuing(t *testing.T) {
+func TestTlogHook_UnsupportedCAKeyKeepsIssuingWhenOptedOut(t *testing.T) {
 	for name, keys := range map[string]func() []*types.KeyConfig{
 		"RSA": func() []*types.KeyConfig {
 			return []*types.KeyConfig{{
@@ -104,7 +104,7 @@ func TestTlogHook_UnsupportedCAKeyKeepsIssuing(t *testing.T) {
 			ctx := context.Background()
 			vl := &countingVlog{}
 			provider := tlog.NewHeadSignerProvider()
-			appender := tlog.NewNodeAppender(countingVlogClient{v: vl}, tlog.NodeAppenderConfig{Tenant: "system", Keys: provider})
+			appender := tlog.NewNodeAppender(countingVlogClient{v: vl}, tlog.NodeAppenderConfig{Tenant: "system", Keys: provider, AllowUnsupportedKey: true})
 			c := newKeyedTlogHierarchyCA(t, keys(), appender)
 
 			// The head signer is bound only once the CA is built, as the
@@ -135,6 +135,32 @@ func TestTlogHook_UnsupportedCAKeyKeepsIssuing(t *testing.T) {
 			require.Equal(t, appends, vl.appends, "nothing is appended for the key")
 		})
 	}
+}
+
+// TestTlogHook_UnsupportedCAKeyFailsClosed checks that, without the opt-out,
+// a CA whose key no log checkpoint can be signed with issues nothing: the
+// issuance fails with the unsupported-key error and the node is not written.
+func TestTlogHook_UnsupportedCAKeyFailsClosed(t *testing.T) {
+	ctx := context.Background()
+	vl := &countingVlog{}
+	provider := tlog.NewHeadSignerProvider()
+	appender := tlog.NewNodeAppender(countingVlogClient{v: vl}, tlog.NodeAppenderConfig{Tenant: "system", Keys: provider})
+	c := newKeyedTlogHierarchyCA(t, []*types.KeyConfig{{
+		KeyAlgorithm:       types.AlgorithmECDSA,
+		Hash:               types.HashSHA384,
+		SignatureAlgorithm: types.SigECDSAWithSHA384,
+		StoreType:          types.StoreSoftware,
+		ECCConfig:          &types.ECCConfig{Curve: types.CurveP384},
+	}}, appender)
+	require.NoError(t, c.Init(ctx))
+	require.NoError(t, provider.Bind(c))
+	creates, appends := vl.creates, vl.appends
+
+	_, err := c.SignCSR(ctx, tlogCSR(t, "leaf.example.com"), &SignOptions{TenantID: "acme"})
+	require.Error(t, err, "issuance must not go on unlogged")
+	require.True(t, tlog.IsUnsupportedKey(err), "the unsupported key fails the issuance: %v", err)
+	require.Equal(t, creates, vl.creates, "no log is created for the key")
+	require.Equal(t, appends, vl.appends, "nothing is appended for the key")
 }
 
 func deferredIssuanceCount(t *testing.T, c *CA) int {
