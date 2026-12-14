@@ -297,8 +297,10 @@ type CA struct {
 	revocationLogAppended map[string]struct{}
 	// deferredIssuanceMu serialises writing and flushing deferred issuance entries.
 	deferredIssuanceMu sync.Mutex
-	// deferredIssuanceFlushed is set once this process found the deferred issuance backlog empty.
-	deferredIssuanceFlushed atomic.Bool
+	// deferredIssuanceAppended holds the deferred issuance keys this CA
+	// appended to the log but could not delete yet: a later flush deletes
+	// them without appending them again.
+	deferredIssuanceAppended map[string]struct{}
 
 	// Serial number generator
 	serialGen SerialGenerator
@@ -2350,16 +2352,21 @@ const deferredIssuanceKeyPrefix = "tlog-deferred/issuance/"
 
 // recordCAIssued appends the issuance of a CA certificate made while the CA
 // initializes; when the log cannot append yet, the entry is stored and appended
-// before the next issuance.
+// by the next flush (FlushDeferredIssuance, or the next issuance). A CA with
+// no revocation store to keep the entry in fails with the append's error.
 func (ca *CA) recordCAIssued(ctx context.Context, cert *x509.Certificate) error {
 	if ca.transparencyLog == nil {
 		return nil
 	}
 	entry := issuedEntry(cert, ProfileNameCA, "")
-	if err := ca.flushDeferredIssuance(ctx); err == nil {
-		if err = tlog.AppendEntry(ctx, ca.transparencyLog, entry); err == nil {
+	appendErr := ca.flushDeferredIssuance(ctx)
+	if appendErr == nil {
+		if appendErr = tlog.AppendEntry(ctx, ca.transparencyLog, entry); appendErr == nil {
 			return nil
 		}
+	}
+	if ca.revocationStore == nil {
+		return &errs.Wrapped{Msg: "ca: append CA issuance entry (no store to defer it to)", Err: appendErr}
 	}
 	buf, err := json.Marshal(entry)
 	if err != nil {
@@ -2371,22 +2378,27 @@ func (ca *CA) recordCAIssued(ctx context.Context, cert *x509.Certificate) error 
 	if err := ca.revocationStore.Put(ctx, deferredIssuanceKeyPrefix+seq+"-"+entry.Serial, buf); err != nil {
 		return &errs.Wrapped{Msg: "ca: persist deferred issuance entry", Err: err}
 	}
-	ca.deferredIssuanceFlushed.Store(false)
 	return nil
 }
 
+// FlushDeferredIssuance appends the CA-certificate issuance entries stored
+// while the log could not take them, so the root and intermediate are logged
+// as soon as the log is up rather than at the next issuance.
+func (ca *CA) FlushDeferredIssuance(ctx context.Context) error {
+	return ca.flushDeferredIssuance(ctx)
+}
+
 // flushDeferredIssuance appends the stored deferred issuance entries in order,
-// deleting each once appended; it scans the store once per process after the
-// backlog is empty.
+// deleting each once appended. It scans the shared store on every call, so
+// entries another node defers later are flushed too. An entry appended but
+// not deleted is remembered and only deleted by the next flush, never
+// appended again.
 func (ca *CA) flushDeferredIssuance(ctx context.Context) error {
-	if ca.transparencyLog == nil || ca.revocationStore == nil || ca.deferredIssuanceFlushed.Load() {
+	if ca.transparencyLog == nil || ca.revocationStore == nil {
 		return nil
 	}
 	ca.deferredIssuanceMu.Lock()
 	defer ca.deferredIssuanceMu.Unlock()
-	if ca.deferredIssuanceFlushed.Load() {
-		return nil
-	}
 	type pending struct {
 		key   string
 		entry tlog.CertIssued
@@ -2404,14 +2416,20 @@ func (ca *CA) flushDeferredIssuance(ctx context.Context) error {
 	}
 	sort.Slice(backlog, func(i, j int) bool { return backlog[i].key < backlog[j].key })
 	for _, p := range backlog {
-		if err := tlog.AppendEntry(ctx, ca.transparencyLog, p.entry); err != nil {
-			return err
+		if _, appended := ca.deferredIssuanceAppended[p.key]; !appended {
+			if err := tlog.AppendEntry(ctx, ca.transparencyLog, p.entry); err != nil {
+				return err
+			}
+			if ca.deferredIssuanceAppended == nil {
+				ca.deferredIssuanceAppended = make(map[string]struct{})
+			}
+			ca.deferredIssuanceAppended[p.key] = struct{}{}
 		}
 		if err := ca.revocationStore.Delete(ctx, p.key); err != nil && !errors.Is(err, storage.ErrNotFound) {
 			return &errs.Wrapped{Msg: "ca: delete deferred issuance entry", Err: err}
 		}
+		delete(ca.deferredIssuanceAppended, p.key)
 	}
-	ca.deferredIssuanceFlushed.Store(true)
 	return nil
 }
 

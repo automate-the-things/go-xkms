@@ -16,6 +16,7 @@ package server
 import (
 	"context"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
 
 	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
@@ -86,9 +87,32 @@ func (s *Server) bindCAProviders(trustedCA clustercapkg.SigningCA) error {
 		return &ErrCAInit{Operation: "bind transparency-log head signer", Err: err}
 	}
 	// A CA key no log checkpoint can be signed with turns the CA's log off
-	// (tlog.NodeAppender appends nothing); say so once, at startup.
-	if _, err := s.headSignerProvider.KeyType(context.Background()); tlog.IsUnsupportedKey(err) && s.logger != nil {
-		s.logger.Warn("Transparency log off: the CA key cannot sign a log checkpoint; the CA issues without log entries", "error", err)
+	// (tlog.NodeAppender appends nothing): say so once at startup, and for
+	// as long as the node runs in its health output, as a degraded check.
+	if _, err := s.headSignerProvider.KeyType(context.Background()); tlog.IsUnsupportedKey(err) {
+		if s.logger != nil {
+			s.logger.Warn("Transparency log off: the CA key cannot sign a log checkpoint; the CA issues without log entries", "error", err)
+		}
+		if s.healthChecker != nil {
+			s.healthChecker.RegisterCheck(transparencyLogHealthCheck, transparencyLogOffCheck(err))
+		}
 	}
 	return nil
+}
+
+// transparencyLogHealthCheck names the health check that reports a
+// transparency log the CA key cannot sign.
+const transparencyLogHealthCheck = "transparency-log"
+
+// transparencyLogOffCheck reports the CA's transparency log as off, degraded:
+// every issuance, revocation and image signature goes unlogged.
+func transparencyLogOffCheck(cause error) func(context.Context) qrdbsdk.HealthCheckResult {
+	return func(context.Context) qrdbsdk.HealthCheckResult {
+		return qrdbsdk.HealthCheckResult{
+			Name:    transparencyLogHealthCheck,
+			Status:  qrdbsdk.HealthCheckStatusDegraded,
+			Message: "Transparency log off: the CA key cannot sign a log checkpoint; issuance, revocation and image signing are not logged",
+			Error:   cause.Error(),
+		}
+	}
 }
