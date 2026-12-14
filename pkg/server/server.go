@@ -62,6 +62,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
 	"github.com/jeremyhahn/go-xkms/pkg/compose"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/aead"
 	"github.com/jeremyhahn/go-xkms/pkg/datastore"
 	"github.com/jeremyhahn/go-xkms/pkg/devicereg"
@@ -2260,18 +2261,29 @@ func (s *Server) createJWTAuthenticator() (*auth.JWTAuthenticator, error) {
 		return nil, ErrJWTConfigRequired
 	}
 
+	// Only the server's own issuer names go-qrdb accounts: an external
+	// IdP's subject and username claims are never bound to a local record.
+	var users auth.UserRecordLookup
+	if !external {
+		users = s.UserRecords()
+	}
 	return auth.NewJWTAuthenticator(&auth.JWTConfig{
 		PublicKey:      pubKey,
 		Issuer:         issuer,
 		Audience:       audience,
 		HeaderName:     "Authorization",
 		ExternalIssuer: external,
-		Users:          s.UserRecords(),
+		Users:          users,
 	})
 }
 
 // EnsureUserRecord creates an active go-qrdb user record for username in
 // tenantID holding roleIDs unless one exists; without a node it does nothing.
+// EnsureUserRecord makes username in tenantID an active go-qrdb user record
+// holding exactly roleIDs: it creates the record when the lookup reports the
+// user does not exist, and reconciles an existing record whose roles differ
+// or which is not active. Any other lookup error is returned; without a node
+// it does nothing.
 func (s *Server) EnsureUserRecord(ctx context.Context, tenantID, username string, roleIDs []string) error {
 	if s.qrdbNode == nil {
 		return nil
@@ -2280,17 +2292,56 @@ func (s *Server) EnsureUserRecord(ctx context.Context, tenantID, username string
 	if users == nil {
 		return nil
 	}
-	if _, err := users.GetUserByUsername(ctx, tenantID, username); err == nil {
+	return ensureUserRecord(ctx, users, tenantID, username, roleIDs)
+}
+
+// ensureUserRecord is EnsureUserRecord over one user service.
+func ensureUserRecord(ctx context.Context, users qrdbuser.UserServicer, tenantID, username string, roleIDs []string) error {
+	rec, err := users.GetUserByUsername(ctx, tenantID, username)
+	if err != nil {
+		var notFound *qrdbuser.UserNotFoundError
+		if !errors.As(err, &notFound) {
+			return &errs.Wrapped{Msg: "look up user record", Err: err}
+		}
+		_, err = users.CreateUser(ctx, &qrdbuser.CreateUserRequest{
+			Username:             username,
+			TenantID:             tenantID,
+			RoleIDs:              roleIDs,
+			Lifecycle:            qrdbuser.LifecycleActive,
+			WithoutEmailLoginKey: true,
+		})
+		return err
+	}
+	if rec.Lifecycle == qrdbuser.LifecycleActive && sameRoleSet(rec.RoleIDs, roleIDs) {
 		return nil
 	}
-	_, err := users.CreateUser(ctx, &qrdbuser.CreateUserRequest{
-		Username:             username,
-		TenantID:             tenantID,
-		RoleIDs:              roleIDs,
-		Lifecycle:            qrdbuser.LifecycleActive,
-		WithoutEmailLoginKey: true,
+	_, err = users.UpdateUser(ctx, &qrdbuser.UpdateUserRequest{
+		ID:        rec.ID,
+		RoleIDs:   append([]string{}, roleIDs...),
+		Lifecycle: qrdbuser.LifecycleActive,
 	})
-	return err
+	if err != nil {
+		return &errs.Wrapped{Msg: "reconcile user record", Err: err}
+	}
+	return nil
+}
+
+// sameRoleSet reports whether a and b hold the same role IDs, in any order.
+func sameRoleSet(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	seen := make(map[string]int, len(a))
+	for _, r := range a {
+		seen[r]++
+	}
+	for _, r := range b {
+		if seen[r] == 0 {
+			return false
+		}
+		seen[r]--
+	}
+	return true
 }
 
 // UserRecords is the go-qrdb user store an authenticated principal's roles are read from.

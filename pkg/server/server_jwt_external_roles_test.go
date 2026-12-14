@@ -72,6 +72,21 @@ func TestServer_CreateJWTAuthenticator_ExternalKeyDropsClaimRoles(t *testing.T) 
 	identity := bearerIdentity(t, jwtAuth, tok)
 	assert.Equal(t, "idp-user", identity.Subject)
 	assert.Empty(t, identity.Roles)
+
+	// An IdP token naming the local admin account, by subject or by its
+	// username claim, does not become that account.
+	for _, sub := range []string{"idp-user", "admin"} {
+		named, err := jwt.NewWithClaims(jwt.SigningMethodES256, jwt.MapClaims{
+			"sub":       sub,
+			"username":  "admin",
+			"tenant_id": qrdbsdk.SystemTenantID,
+			"iss":       "https://idp.example.com",
+			"aud":       "xkms",
+			"exp":       time.Now().Add(time.Hour).Unix(),
+		}).SignedString(key)
+		require.NoError(t, err)
+		assert.Empty(t, bearerIdentity(t, jwtAuth, named).Roles, "sub %q", sub)
+	}
 }
 
 // TestServer_CreateJWTAuthenticator_OwnIssuerRolesComeFromUserRecord checks
