@@ -36,6 +36,32 @@ var TenantListQuery = []QueryParam{
 	{Field: "status", Key: "status"},
 }
 
+// CertificateListQuery is how a certificate list request's page and
+// filters reach the admin certificate collection.
+var CertificateListQuery = []QueryParam{
+	{Field: "page", Key: "page"},
+	{Field: "per_page", Key: "per_page"},
+	{Field: "status", Key: "status"},
+	{Field: "subject", Key: "subject"},
+}
+
+// AccountListQuery is how an account list request's page and status
+// filter reach the admin account collection.
+var AccountListQuery = []QueryParam{
+	{Field: "page", Key: "page"},
+	{Field: "per_page", Key: "per_page"},
+	{Field: "status", Key: "status"},
+}
+
+// OrderListQuery is how an order list request's page and account and
+// status filters reach the admin order collection.
+var OrderListQuery = []QueryParam{
+	{Field: "page", Key: "page"},
+	{Field: "per_page", Key: "per_page"},
+	{Field: "account_id", Key: "account_id"},
+	{Field: "status", Key: "status"},
+}
+
 // OrderGetQuery carries the account an order belongs to: the server looks
 // an order up only under its account.
 var OrderGetQuery = []QueryParam{
