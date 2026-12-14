@@ -109,8 +109,6 @@ cmd_expected() {
 				echo "${binary}-${version}-linux-${arch}${variant}.sha256"
 			done
 		done
-		echo "xkey-${version}-linux-${arch}"
-		echo "xkey-${version}-linux-${arch}.sha256"
 	done
 }
 

@@ -152,7 +152,7 @@ above. A JSON-RPC error from the phone reaches the caller as
 `ErrRequestFailed`, carrying the phone's code and message
 (`pkg/api/transport/usb/transport.go:588`-`592`), as it does for every other
 USB password method. The phone side is xkey-android #55. The method names and
-params must stay wire-compatible with `xkey/pkg/pairing`.
+params must stay wire-compatible with `go-xkey/pkg/pairing`.
 
 ## `PasswordGet` returns entries exactly as stored
 
