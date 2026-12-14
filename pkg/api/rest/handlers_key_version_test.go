@@ -266,6 +266,14 @@ func TestKeyVersionREST_MapsErrors(t *testing.T) {
 	f.tenant = "acme"
 	w := f.serve(http.MethodPost, "/api/v1/keys/rotate-all", `{"tenant_id":"globex"}`)
 	assert.Equal(t, http.StatusNotFound, w.Code, "a tenant cannot rotate another tenant: %s", w.Body.String())
+	// The body is the not-found answer an unknown tenant gets (docs/multi-tenancy/engineering.md).
+	unknown := httptest.NewRecorder()
+	mapKeyOpError(unknown, &xkms.TenantBindingError{Op: "rotate scope keys", CallerTenantID: "acme", TargetTenantID: "globex"})
+	assert.Equal(t, unknown.Body.String(), w.Body.String(), "a foreign tenant is answered as an unknown tenant")
+	w = f.serve(http.MethodPost, "/api/v1/keys/rotate-all", `{"tenant_id":"acme"}`)
+	assert.Equal(t, http.StatusOK, w.Code, "a body tenant equal to the caller's proceeds: %s", w.Body.String())
+	w = f.serve(http.MethodPost, "/api/v1/keys/rotate-all", `{"tenant_id":""}`)
+	assert.Equal(t, http.StatusOK, w.Code, "an empty body tenant proceeds: %s", w.Body.String())
 
 	f.tenant = ""
 	f.svc.SetKeyVersionStore(nil)

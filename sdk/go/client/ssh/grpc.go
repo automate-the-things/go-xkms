@@ -243,15 +243,39 @@ type grpcSigner struct {
 
 func (s *grpcSigner) PublicKey() gossh.PublicKey { return s.pub }
 
-func (s *grpcSigner) Sign(_ io.Reader, data []byte) (*gossh.Signature, error) {
-	resp, err := s.svc.SSHSign(context.Background(), &pb.SSHSignRequest{
-		Key:    &pb.SSHKeyRef{Scope: s.scope, Owner: s.owner, Name: s.name},
-		Digest: data,
+// Sign forwards the digest to the server.
+func (s *grpcSigner) Sign(rand io.Reader, data []byte) (*gossh.Signature, error) {
+	return s.SignContextWithAlgorithm(context.Background(), rand, data, "")
+}
+
+// SignContext is Sign under ctx.
+func (s *grpcSigner) SignContext(ctx context.Context, rand io.Reader, data []byte) (*gossh.Signature, error) {
+	return s.SignContextWithAlgorithm(ctx, rand, data, "")
+}
+
+// SignWithAlgorithm implements ssh.AlgorithmSigner: the server signs data
+// with algorithm, or the key's default when algorithm is empty.
+func (s *grpcSigner) SignWithAlgorithm(rand io.Reader, data []byte, algorithm string) (*gossh.Signature, error) {
+	return s.SignContextWithAlgorithm(context.Background(), rand, data, algorithm)
+}
+
+// SignContextWithAlgorithm is SignWithAlgorithm under ctx.
+func (s *grpcSigner) SignContextWithAlgorithm(ctx context.Context, _ io.Reader, data []byte, algorithm string) (*gossh.Signature, error) {
+	if err := CheckSignatureAlgorithm(s.pub, algorithm); err != nil {
+		return nil, err
+	}
+	resp, err := s.svc.SSHSign(ctx, &pb.SSHSignRequest{
+		Key:       &pb.SSHKeyRef{Scope: s.scope, Owner: s.owner, Name: s.name},
+		Digest:    data,
+		Algorithm: algorithm,
 	})
 	if err != nil {
+		if refusal, ok := grpcSignRefusal(err, algorithm); ok {
+			return nil, refusal
+		}
 		return nil, mapGRPCError(err)
 	}
-	return &gossh.Signature{Format: resp.GetFormat(), Blob: resp.GetBlob()}, nil
+	return checkRemoteSignature(s.pub, data, algorithm, &gossh.Signature{Format: resp.GetFormat(), Blob: resp.GetBlob()})
 }
 
 // ----------------------------------------------------------------------------
@@ -351,6 +375,11 @@ func (a *grpcAuthorizedKeysClient) Add(ctx context.Context, req AddAuthorizedKey
 }
 
 func (a *grpcAuthorizedKeysClient) Get(ctx context.Context, scope, owner, name string) (*AuthorizedEntry, error) {
+	// A lookup by name needs an explicit owner: an owner-less List spans
+	// every visible owner, so its first name match could be anyone's entry.
+	if owner == "" {
+		return nil, &InvalidRequestError{Message: "owner is required to look up an authorized key by name"}
+	}
 	entries, err := a.List(ctx, ListAuthorizedKeysRequest{Scope: scope, Owner: owner})
 	if err != nil {
 		return nil, err

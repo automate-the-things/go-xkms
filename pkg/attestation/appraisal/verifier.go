@@ -14,12 +14,16 @@
 package appraisal
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/subtle"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"fmt"
+	"math"
+	"slices"
 	"sort"
 	"time"
 
@@ -27,6 +31,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 )
 
 // This file is the attestation Verifier of RFC 9334 (handbook doc 00 §R:
@@ -53,12 +58,31 @@ const (
 	// EndorsementAKRoot anchors attestation-key certificates: a CA
 	// certificate the AK certificate must chain to.
 	EndorsementAKRoot EndorsementKind = "ak-root"
+
+	// EndorsementAndroidRoot anchors Android key attestation chains: a CA
+	// certificate, such as a Google hardware attestation root, the chain
+	// must end in.
+	EndorsementAndroidRoot EndorsementKind = "android-root"
+
+	// EndorsementEKRoot anchors TPM endorsement key certificates: a TPM
+	// manufacturer's CA certificate the EK certificate must chain to.
+	EndorsementEKRoot EndorsementKind = "ek-root"
 )
 
 // endorsementKinds is the closed set of kinds.
 var endorsementKinds = map[EndorsementKind]bool{
 	EndorsementReferenceSigner: true,
 	EndorsementAKRoot:          true,
+	EndorsementAndroidRoot:     true,
+	EndorsementEKRoot:          true,
+}
+
+// certificateOnlyKinds are the endorsement kinds that anchor a certificate
+// chain, so a pinned public key cannot stand in for them.
+var certificateOnlyKinds = map[EndorsementKind]bool{
+	EndorsementAKRoot:      true,
+	EndorsementAndroidRoot: true,
+	EndorsementEKRoot:      true,
 }
 
 // Appraisal check names.
@@ -67,6 +91,9 @@ const (
 	AppraisalCheckQuote         = "quote"
 	AppraisalCheckEventLog      = "event-log"
 	AppraisalCheckBaseline      = "baseline"
+	AppraisalCheckAndroidKey    = "android-key-attestation"
+	AppraisalCheckEKCertificate = "ek-certificate"
+	AppraisalCheckLaunchLog     = "launch-log"
 )
 
 // AppraisalOutcome is one check's result.
@@ -195,6 +222,48 @@ type AppraiseQuoteRequest struct {
 
 	// ReferenceValues names the stored reference values to compare against.
 	ReferenceValues string `json:"reference_values"`
+
+	// PCRBank names the bank PCRs were quoted in ("sha256", ...). It is
+	// read with LaunchLog.
+	PCRBank string `json:"pcr_bank,omitempty"`
+
+	// LaunchLog is the node measurement log of a measured launch. When it
+	// is non-nil the quoted registers it logs launches on are launch
+	// registers: the boot event log leaves them out, the log must replay to
+	// each of them, and the reference values judge the launches it records,
+	// exactly as AppraiseHost judges a measured launch. Optional.
+	LaunchLog []MeasurementLogEntry `json:"launch_log,omitempty"`
+}
+
+// launchEvidence returns the host evidence of a request carrying a launch
+// log, its launch registers the quoted registers the log has an entry on;
+// nil without a launch log.
+func (req *AppraiseQuoteRequest) launchEvidence() *HostEvidence {
+	if req == nil || req.LaunchLog == nil {
+		return nil
+	}
+	ev := &HostEvidence{
+		ReferenceValues: req.ReferenceValues,
+		Nonce:           req.Nonce,
+		Quoted:          req.Quote,
+		Signature:       req.Signature,
+		PCRs:            req.PCRs,
+		EventLog:        req.EventLog,
+		PCRBank:         req.PCRBank,
+		LaunchLog:       req.LaunchLog,
+	}
+	for i := range req.LaunchLog {
+		e := &req.LaunchLog[i]
+		if e.PCR < 0 || uint64(e.PCR) > math.MaxUint32 {
+			continue
+		}
+		index := uint32(e.PCR)
+		if _, quoted := req.PCRs[index]; quoted && !slices.Contains(ev.LaunchPCRs, index) {
+			ev.LaunchPCRs = append(ev.LaunchPCRs, index)
+		}
+	}
+	slices.Sort(ev.LaunchPCRs)
+	return ev
 }
 
 // AppraisalCheck is one check of an appraisal.
@@ -227,8 +296,31 @@ type AttestationResult struct {
 	// evaluated.
 	BaselineSource string `json:"baseline_source,omitempty"`
 
+	// TrustAnchor names the stored endorsement a device chain anchored in
+	// (Android key attestation and EK certificate appraisals).
+	TrustAnchor string `json:"trust_anchor,omitempty"`
+
+	// BootState is the verified boot state an Android key attestation
+	// claims in its hardware-enforced root of trust.
+	BootState string `json:"boot_state,omitempty"`
+
+	// KeyOrigin is where an Android attested key was created; always
+	// KeyOriginGenerated for a key that affirms.
+	KeyOrigin string `json:"key_origin,omitempty"`
+
 	// AppraisedAt is when the appraisal ran.
 	AppraisedAt time.Time `json:"appraised_at"`
+
+	// Results are the signed per-layer attestation results the Verifier
+	// issued for this appraisal (one compact JWS per layer), when the
+	// Appraiser has a ResultIssuer.
+	Results []string `json:"results,omitempty"`
+}
+
+// ResultIssuer signs the per-layer attestation results of an appraisal
+// (pkg/attestation/results.Issuer).
+type ResultIssuer interface {
+	IssueResults(tenant string, result *AttestationResult) ([]string, error)
 }
 
 // =============================================================================
@@ -243,10 +335,39 @@ type Appraiser struct {
 	store       *Store
 	now         func() time.Time
 	signingKeys SigningKeySource
+	// platformRoots is the platform trust-root store; an ak-root it holds
+	// in quarantine or has removed anchors no attestation key. Nil
+	// consults no store.
+	platformRoots truststore.PlatformRootLister
+	// results records the result of every quote that verified as its
+	// attestation key's latest. Nil records nothing.
+	results *Results
+	// issuer signs the per-layer results of each appraisal; nil issues
+	// none.
+	issuer ResultIssuer
+}
+
+// WithResultIssuer makes the Appraiser issue signed per-layer attestation
+// results after each quote appraisal.
+func WithResultIssuer(issuer ResultIssuer) Option {
+	return func(a *Appraiser) {
+		a.issuer = issuer
+	}
 }
 
 // Option configures an Appraiser.
 type Option func(*Appraiser)
+
+// WithPlatformRoots makes the platform trust-root store authoritative over
+// the tenant's ak-root endorsements: an endorsed root the store holds in
+// quarantine (the synced purpose) or has removed (a tombstone that keeps its
+// fingerprint) anchors no attestation key, and a store error fails the
+// appraisal.
+func WithPlatformRoots(roots truststore.PlatformRootLister) Option {
+	return func(a *Appraiser) {
+		a.platformRoots = roots
+	}
+}
 
 // WithClock sets the clock that appraisal times and certificate and CoRIM
 // validity are judged against. The default is time.Now; nil keeps it.
@@ -255,6 +376,15 @@ func WithClock(now func() time.Time) Option {
 		if now != nil {
 			a.now = now
 		}
+	}
+}
+
+// WithResults records the result of every appraised quote that verified as
+// the latest of its attestation key in results. A result that cannot be
+// recorded fails the appraisal.
+func WithResults(results *Results) Option {
+	return func(a *Appraiser) {
+		a.results = results
 	}
 }
 
@@ -278,14 +408,15 @@ func (a *Appraiser) PutEndorsement(ctx context.Context, tenant string, req *PutE
 	if err := ValidateName(req.Name); err != nil {
 		return nil, err
 	}
-	if err := validateEndorsement(req); err != nil {
+	certPEM, keyPEM, err := canonicalEndorsement(req)
+	if err != nil {
 		return nil, err
 	}
 	endorsement := &Endorsement{
 		Name:           req.Name,
 		Kind:           req.Kind,
-		CertificatePEM: req.CertificatePEM,
-		PublicKeyPEM:   req.PublicKeyPEM,
+		CertificatePEM: certPEM,
+		PublicKeyPEM:   keyPEM,
 		CreatedAt:      a.now().UTC(),
 	}
 	if err := a.store.PutEndorsement(ctx, tenant, endorsement); err != nil {
@@ -296,30 +427,71 @@ func (a *Appraiser) PutEndorsement(ctx context.Context, tenant string, req *PutE
 
 // validateEndorsement checks the kind and that the anchor material parses.
 func validateEndorsement(req *PutEndorsementRequest) error {
+	_, _, err := canonicalEndorsement(req)
+	return err
+}
+
+// canonicalEndorsement validates an endorsement upload and returns the PEM
+// to persist: the validated certificate's or public key's DER, re-encoded,
+// never the caller's bytes. Input with any PEM block beyond the one
+// certificate or key is refused, so no other material is ever stored.
+func canonicalEndorsement(req *PutEndorsementRequest) (certPEM, keyPEM []byte, err error) {
 	if !endorsementKinds[req.Kind] {
-		return &EndorsementInvalidError{Reason: "kind must be reference-signer or ak-root"}
+		return nil, nil, &EndorsementInvalidError{Reason: "kind must be reference-signer, ak-root, android-root or ek-root"}
 	}
 	hasCert, hasKey := len(req.CertificatePEM) > 0, len(req.PublicKeyPEM) > 0
 	if hasCert == hasKey {
-		return &EndorsementInvalidError{Reason: "exactly one of certificate_pem and public_key_pem is required"}
+		return nil, nil, &EndorsementInvalidError{Reason: "exactly one of certificate_pem and public_key_pem is required"}
 	}
-	if req.Kind == EndorsementAKRoot && !hasCert {
-		return &EndorsementInvalidError{Reason: "an ak-root endorsement is a CA certificate"}
+	if certificateOnlyKinds[req.Kind] && !hasCert {
+		return nil, nil, &EndorsementInvalidError{Reason: "an " + string(req.Kind) + " endorsement is a CA certificate"}
 	}
 	if hasCert {
-		cert, err := parseCertificatePEM(req.CertificatePEM)
+		der, err := singlePEMBlock(req.CertificatePEM)
 		if err != nil {
-			return &EndorsementInvalidError{Reason: "certificate: " + err.Error()}
+			return nil, nil, &EndorsementInvalidError{Reason: "certificate: " + err.Error()}
+		}
+		cert, err := x509.ParseCertificate(der)
+		if err != nil {
+			return nil, nil, &EndorsementInvalidError{Reason: "certificate: " + err.Error()}
 		}
 		if !cert.IsCA {
-			return &EndorsementInvalidError{Reason: "certificate is not a CA certificate"}
+			return nil, nil, &EndorsementInvalidError{Reason: "certificate is not a CA certificate"}
 		}
-		return nil
+		return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}), nil, nil
 	}
-	if _, err := parsePublicKeyPEM(req.PublicKeyPEM); err != nil {
-		return &EndorsementInvalidError{Reason: "public key: " + err.Error()}
+	der, err := singlePEMBlock(req.PublicKeyPEM)
+	if err != nil {
+		return nil, nil, &EndorsementInvalidError{Reason: "public key: " + err.Error()}
 	}
-	return nil
+	key, err := x509.ParsePKIXPublicKey(der)
+	if err != nil {
+		return nil, nil, &EndorsementInvalidError{Reason: "public key: " + err.Error()}
+	}
+	canonical, err := x509.MarshalPKIXPublicKey(key)
+	if err != nil {
+		return nil, nil, &EndorsementInvalidError{Reason: "public key: " + err.Error()}
+	}
+	return nil, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: canonical}), nil
+}
+
+// maxQuotedPCRs is the number of registers in a TPM 2.0 PC Client PCR bank;
+// a quote appraisal refuses any PCR set larger than it or naming an index
+// outside it.
+const maxQuotedPCRs = 24
+
+// singlePEMBlock returns the DER of the one PEM block in data, or data
+// itself when it is not PEM. Any further PEM block or other trailing data
+// after the block is refused.
+func singlePEMBlock(data []byte) ([]byte, error) {
+	block, rest := pem.Decode(data)
+	if block == nil {
+		return data, nil
+	}
+	if len(bytes.TrimSpace(rest)) != 0 {
+		return nil, errors.New("exactly one PEM block is allowed")
+	}
+	return block.Bytes, nil
 }
 
 // ListEndorsements lists the tenant's endorsements, ordered by name. A nil
@@ -332,7 +504,55 @@ func (a *Appraiser) ListEndorsements(ctx context.Context, tenant string, req *Li
 	if err != nil {
 		return nil, err
 	}
-	return &ListEndorsementsResponse{Endorsements: endorsements}, nil
+	listed := make([]*Endorsement, 0, len(endorsements))
+	for _, e := range endorsements {
+		listed = append(listed, publicEndorsement(e))
+	}
+	return &ListEndorsementsResponse{Endorsements: listed}, nil
+}
+
+// publicEndorsement returns a copy of e carrying only re-encoded public
+// material: the one certificate and the one public key appraisal reads. A
+// record written before uploads were canonicalised may hold raw DER or other
+// blocks (a private key or trailing certificates); only the effective object
+// is listed.
+func publicEndorsement(e *Endorsement) *Endorsement {
+	out := *e
+	out.CertificatePEM = effectiveCertificatePEM(e.CertificatePEM)
+	out.PublicKeyPEM = effectivePublicKeyPEM(e.PublicKeyPEM)
+	return &out
+}
+
+// effectiveCertificatePEM re-encodes the one certificate appraisal reads from
+// data under the legacy PEM-or-DER rules (parseCertificatePEM), or returns nil
+// when there is none.
+func effectiveCertificatePEM(data []byte) []byte {
+	if len(data) == 0 {
+		return nil
+	}
+	cert, err := parseCertificatePEM(data)
+	if err != nil {
+		return nil
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})
+}
+
+// effectivePublicKeyPEM re-encodes the one PKIX public key appraisal reads
+// from data under the legacy PEM-or-DER rules (parsePublicKeyPEM), or returns
+// nil when there is none.
+func effectivePublicKeyPEM(data []byte) []byte {
+	if len(data) == 0 {
+		return nil
+	}
+	pub, err := parsePublicKeyPEM(data)
+	if err != nil {
+		return nil
+	}
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		return nil
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})
 }
 
 // loadEndorsements reads the tenant's endorsements, optionally of one kind.
@@ -458,6 +678,9 @@ var referenceBanks = []crypto.Hash{crypto.SHA256, crypto.SHA384, crypto.SHA512}
 
 // referenceValuesRecord builds the stored record of a verified CoRIM.
 func referenceValuesRecord(name string, signed []byte, manifest *refvalue.Manifest, storedAt time.Time) (*ReferenceValues, error) {
+	if carriesComponents(manifest) {
+		return nil, &ReferenceValuesRejectedError{Reason: reasonComponentsUnsupported}
+	}
 	indices := map[uint32]bool{}
 	for _, hash := range referenceBanks {
 		digests, err := manifest.PCRDigests(hash)
@@ -487,6 +710,22 @@ func referenceValuesRecord(name string, signed []byte, manifest *refvalue.Manife
 		StoredAt:    storedAt,
 		SignedCoRIM: signed,
 	}, nil
+}
+
+// reasonComponentsUnsupported is the reason a CoRIM carrying component
+// measurements is refused: quote appraisal compares final PCR values and
+// does not replay component events, so the components would go unchecked.
+const reasonComponentsUnsupported = "the CoRIM carries component measurements, which quote appraisal does not replay"
+
+// carriesComponents reports whether the manifest holds any component
+// measurement (a reference value whose environment carries an index).
+func carriesComponents(manifest *refvalue.Manifest) bool {
+	for _, rv := range manifest.ReferenceValues {
+		if rv.Environment.Index != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // GetReferenceValues returns the tenant's stored reference values, with the
@@ -526,27 +765,47 @@ func (a *Appraiser) DeleteReferenceValues(ctx context.Context, tenant string, re
 // evidence that fails appraisal is a successful call whose result says
 // Verified=false.
 func (a *Appraiser) AppraiseQuote(ctx context.Context, tenant string, req *AppraiseQuoteRequest) (*AttestationResult, error) {
-	result, _, err := a.appraiseQuote(ctx, tenant, req, nil)
-	return result, err
+	result, _, _, err := a.appraiseQuote(ctx, tenant, req, req.launchEvidence())
+	if err != nil || a.issuer == nil {
+		return result, err
+	}
+	// A result the Verifier cannot sign is not handed out unsigned.
+	if result.Results, err = a.issuer.IssueResults(tenant, result); err != nil {
+		return nil, fmt.Errorf("attestation result: %w", err)
+	}
+	return result, nil
 }
 
 // appraiseQuote is AppraiseQuote, also returning the PCRs the baseline found
 // divergent, which a host appraiser reports in detail. launchPCRs are quoted
 // registers extended at container launch: the event-log replay leaves them
 // to the baseline.
-func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *AppraiseQuoteRequest, launchPCRs []uint32) (*AttestationResult, []pcrDivergence, error) {
+func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *AppraiseQuoteRequest, host *HostEvidence) (*AttestationResult, []pcrDivergence, []PCRDivergence, error) {
 	if req == nil {
-		return nil, nil, ErrNilRequest
+		return nil, nil, nil, ErrNilRequest
+	}
+	var launchPCRs []uint32
+	if host != nil {
+		launchPCRs = host.LaunchPCRs
 	}
 	now := a.now()
 	result := &AttestationResult{AppraisedAt: now.UTC(), ReferenceValues: req.ReferenceValues}
 
 	akKey, akCheck, err := a.appraiseAKCertificate(ctx, tenant, req.AKCertificatePEM, now)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	result.Checks = append(result.Checks, akCheck)
 
+	// Bound the caller's PCR set before it is copied or rendered into any
+	// diagnostic: a TPM bank holds at most maxQuotedPCRs registers.
+	// An invalid set is a forged quote: the checks already run keep their
+	// verdicts in the result.
+	if reason := invalidPCRSet(req.PCRs); reason != "" {
+		result.Checks = append(result.Checks, AppraisalCheck{Name: AppraisalCheckQuote, Outcome: AppraisalForged, Reason: reason})
+		finishVerdict(result)
+		return result, nil, nil, nil
+	}
 	proven := make(map[int][]byte, len(req.PCRs))
 	for idx, value := range req.PCRs {
 		proven[int(idx)] = value
@@ -571,12 +830,58 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 
 	result.Checks = append(result.Checks, appraiseEventLog(req.EventLog, quote, proven, launchPCRs))
 
-	baseline, divergences, err := a.appraiseBaseline(ctx, tenant, req.ReferenceValues, quote, proven, result)
+	baseline, divergences, err := a.appraiseBaseline(ctx, tenant, req.ReferenceValues, quote, proven, host, launchPCRsFromReset(host), result)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	result.Checks = append(result.Checks, baseline)
 
+	// The launch-log verdict is part of the result before it is recorded:
+	// a forged log must never leave a verified result behind it.
+	var launchDivergences []PCRDivergence
+	if host != nil && host.LaunchLog != nil {
+		launchCheck := AppraisalCheck{Name: AppraisalCheckLaunchLog, Outcome: AppraisalPass}
+		if failure := appraiseLaunchLog(host); failure != nil {
+			launchCheck.Outcome = AppraisalForged
+			launchCheck.Reason = failure.Reason
+			launchDivergences = failure.PCRs
+		}
+		result.Checks = append(result.Checks, launchCheck)
+	}
+
+	finishVerdict(result)
+	// Only a quote that verified carries a clock the results store can
+	// order by; a result that cannot be recorded fails the appraisal.
+	if a.results != nil && quote != nil {
+		if err := a.results.Record(ctx, tenant, req.AKCertificatePEM, result, QuoteClock{
+			ResetCount:   quote.Clock.ResetCount,
+			RestartCount: quote.Clock.RestartCount,
+			Clock:        quote.Clock.Clock,
+		}); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	return result, divergences, launchDivergences, nil
+}
+
+// invalidPCRSet returns why a caller's PCR set cannot be a quoted bank (more
+// registers than a bank holds, or an index outside it), or "" when it can.
+// The reason is bounded: it names at most one index.
+func invalidPCRSet(pcrs map[uint32][]byte) string {
+	if len(pcrs) > maxQuotedPCRs {
+		return fmt.Sprintf("%d PCR values exceed the %d a TPM bank holds", len(pcrs), maxQuotedPCRs)
+	}
+	for idx := range pcrs {
+		if idx >= maxQuotedPCRs {
+			return fmt.Sprintf("PCR index %d is outside the bank [0,%d]", idx, maxQuotedPCRs-1)
+		}
+	}
+	return ""
+}
+
+// finishVerdict sets Verified and CryptographicFailure from the checks: the
+// result is verified only when no check is forged or absent.
+func finishVerdict(result *AttestationResult) {
 	result.Verified = true
 	for _, check := range result.Checks {
 		switch check.Outcome {
@@ -587,7 +892,6 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 			result.Verified = false
 		}
 	}
-	return result, divergences, nil
 }
 
 // appraiseAKCertificate chains the AK certificate to the tenant's ak-root
@@ -603,7 +907,12 @@ func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, ch
 	if len(roots) == 0 {
 		return nil, absentCheck(AppraisalCheckAKCertificate, "no ak-root endorsement is stored; the attestation key certificate cannot be chained"), nil
 	}
+	withdrawn, err := a.withdrawnPlatformRoots()
+	if err != nil {
+		return nil, AppraisalCheck{}, err
+	}
 	pool := x509.NewCertPool()
+	anchored, skipped := 0, 0
 	for _, root := range roots {
 		// PutEndorsement only stores a parseable CA certificate; a record
 		// that no longer parses anchors nothing and is passed over.
@@ -611,7 +920,15 @@ func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, ch
 		if err != nil {
 			continue
 		}
+		if _, isWithdrawn := withdrawn[truststore.Fingerprint(cert)]; isWithdrawn {
+			skipped++
+			continue
+		}
 		pool.AddCert(cert)
+		anchored++
+	}
+	if anchored == 0 && skipped > 0 {
+		return nil, absentCheck(AppraisalCheckAKCertificate, "every ak-root endorsement is withdrawn: the platform trust-root store holds it in quarantine or has removed it"), nil
 	}
 	leaf, extra, err := evidence.ParseCertificatesPEM(chainPEM)
 	if err != nil {
@@ -622,6 +939,32 @@ func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, ch
 		return nil, evidenceCheck(AppraisalCheckAKCertificate, err), nil
 	}
 	return key, AppraisalCheck{Name: AppraisalCheckAKCertificate, Outcome: AppraisalPass}, nil
+}
+
+// withdrawnPlatformRoots returns the fingerprints the platform trust-root
+// store holds in quarantine or has removed, read afresh on each appraisal
+// so a withdrawal takes effect at once. With no store configured it
+// returns none.
+func (a *Appraiser) withdrawnPlatformRoots() (map[string]struct{}, error) {
+	if a.platformRoots == nil {
+		return nil, nil
+	}
+	certs, err := a.platformRoots.CertificatesByPurpose(truststore.PurposeSynced)
+	if err != nil {
+		return nil, &StoreError{Op: "list", Key: "platform trust roots", Err: err}
+	}
+	removed, err := a.platformRoots.RemovedFingerprints()
+	if err != nil {
+		return nil, &StoreError{Op: "list", Key: "removed platform trust roots", Err: err}
+	}
+	withdrawn := make(map[string]struct{}, len(certs)+len(removed))
+	for _, cert := range certs {
+		withdrawn[truststore.Fingerprint(cert)] = struct{}{}
+	}
+	for _, fingerprint := range removed {
+		withdrawn[fingerprint] = struct{}{}
+	}
+	return withdrawn, nil
 }
 
 // appraiseEventLog replays the optional event log against the quoted boot
@@ -662,7 +1005,7 @@ func bootPCRs(proven map[int][]byte, launchPCRs []uint32) map[int][]byte {
 
 // appraiseBaseline compares the proven PCRs with the named reference values,
 // re-verifying their signature against the current endorsements first.
-func (a *Appraiser) appraiseBaseline(ctx context.Context, tenant, name string, quote *evidence.Quote, proven map[int][]byte, result *AttestationResult) (AppraisalCheck, []pcrDivergence, error) {
+func (a *Appraiser) appraiseBaseline(ctx context.Context, tenant, name string, quote *evidence.Quote, proven map[int][]byte, host *HostEvidence, exclude map[int]bool, result *AttestationResult) (AppraisalCheck, []pcrDivergence, error) {
 	if name == "" {
 		return absentCheck(AppraisalCheckBaseline, "no reference values named"), nil, nil
 	}
@@ -681,7 +1024,7 @@ func (a *Appraiser) appraiseBaseline(ctx context.Context, tenant, name string, q
 	if err != nil {
 		var rejected *ReferenceValuesRejectedError
 		if errors.As(err, &rejected) {
-			return absentCheck(AppraisalCheckBaseline, "reference values are no longer endorsed: "+rejected.Reason), nil, nil
+			return absentCheck(AppraisalCheckBaseline, "reference values are no longer endorsed: "+rejectionReason(rejected)), nil, nil
 		}
 		return AppraisalCheck{}, nil, err
 	}
@@ -696,12 +1039,214 @@ func (a *Appraiser) appraiseBaseline(ctx context.Context, tenant, name string, q
 	if err != nil {
 		return absentCheck(AppraisalCheckBaseline, "quoted PCR bank names no supported hash: "+err.Error()), nil, nil
 	}
+	// Quote appraisal compares final PCR values only. A record stored before
+	// component measurements were refused at upload is never a passing
+	// baseline: its components would go unchecked.
+	if carriesComponents(manifest) {
+		return absentCheck(AppraisalCheckBaseline, reasonComponentsUnsupported), nil, nil
+	}
 	reference, err := manifest.PCRDigests(bankHash)
 	if err != nil {
 		return absentCheck(AppraisalCheckBaseline, err.Error()), nil, nil
 	}
+	// A launch register the measurement log replays from reset is judged by
+	// the launch-log check, not by a fixed cumulative digest. It must be
+	// quoted, and the reference must list every one of its logged launches
+	// (its from-reset value, or the register after the launches logged up
+	// to it): log consistency alone does not authorize a launch, and a
+	// multi-workload host lists every co-resident launch.
+	for idx := range exclude {
+		if host == nil {
+			continue
+		}
+		if _, quoted := proven[idx]; !quoted {
+			return absentCheck(AppraisalCheckBaseline, fmt.Sprintf("launch PCR %d is not in the quote", idx)), nil, nil
+		}
+		unlisted := fmt.Sprintf("PCR %d launch measurement is not in the signed reference values", idx)
+		listed, named := reference[idx]
+		register := make([]byte, bankHash.Size())
+		for i := range host.LaunchLog {
+			e := &host.LaunchLog[i]
+			if e.PCR != idx || e.Bank != host.PCRBank || e.Kind != MeasurementLogLaunch {
+				continue
+			}
+			if !named {
+				return AppraisalCheck{Name: AppraisalCheckBaseline, Outcome: AppraisalForged, Reason: unlisted}, nil, nil
+			}
+			value := launchFromReset(bankHash, e.Measurement)
+			register = extendRegister(bankHash, register, e.Measurement)
+			if !admits(listed, value) && !admits(listed, register) {
+				return AppraisalCheck{Name: AppraisalCheckBaseline, Outcome: AppraisalForged, Reason: unlisted},
+					[]pcrDivergence{{Index: idx, Expected: listed, Quoted: value}}, nil
+			}
+		}
+	}
+	if len(exclude) > 0 {
+		boot := make(map[int][][]byte, len(reference))
+		for idx, value := range reference {
+			if !exclude[idx] {
+				boot[idx] = value
+			}
+		}
+		quoted := make(map[int][]byte, len(proven))
+		for idx, value := range proven {
+			if !exclude[idx] {
+				quoted[idx] = value
+			}
+		}
+		if len(boot) == 0 && len(quoted) == 0 {
+			return AppraisalCheck{Name: AppraisalCheckBaseline, Outcome: AppraisalPass}, nil, nil
+		}
+		proven, reference = quoted, boot
+	}
 	check, divergences := comparePCRBaseline(proven, reference)
 	return check, divergences, nil
+}
+
+// LaunchNotApprovedError refuses a launch measurement the named signed
+// reference values do not list on its register.
+type LaunchNotApprovedError struct {
+	ReferenceValues string
+	PCR             int
+}
+
+func (e *LaunchNotApprovedError) Error() string {
+	return fmt.Sprintf("launch measurement on PCR %d is not approved by the signed reference values %q", e.PCR, e.ReferenceValues)
+}
+
+// ApproveLaunch admits a launch measurement before its extend: the tenant's
+// endorsed reference values name must list its from-reset value on pcr in
+// bank. A refusal is a *LaunchNotApprovedError; a store failure is returned.
+func (a *Appraiser) ApproveLaunch(ctx context.Context, tenant, name string, pcr int, bank crypto.Hash, measurement []byte) error {
+	refused := &LaunchNotApprovedError{ReferenceValues: name, PCR: pcr}
+	if name == "" || ValidateName(name) != nil {
+		return refused
+	}
+	record, err := a.store.GetReferenceValues(ctx, tenant, name)
+	if err != nil {
+		var missing *RecordNotFoundError
+		if errors.As(err, &missing) {
+			return refused
+		}
+		return err
+	}
+	manifest, err := a.verifyReferenceValues(ctx, tenant, record.Repository, record.SignedCoRIM)
+	if err != nil {
+		var rejected *ReferenceValuesRejectedError
+		if errors.As(err, &rejected) {
+			return refused
+		}
+		return err
+	}
+	if !slices.Contains(referenceBanks, bank) {
+		return refused
+	}
+	reference, err := manifest.PCRDigests(bank)
+	if err != nil {
+		return refused
+	}
+	listed, named := reference[pcr]
+	if !named || !admits(listed, launchFromReset(bank, measurement)) {
+		return refused
+	}
+	return nil
+}
+
+// launchFromReset is the value one launch of measurement leaves in a
+// register at its reset value: H(zero || H(measurement)).
+func launchFromReset(bankHash crypto.Hash, measurement []byte) []byte {
+	return extendRegister(bankHash, make([]byte, bankHash.Size()), measurement)
+}
+
+// extendRegister is register extended with one launch of measurement:
+// H(register || H(measurement)) in the bank's hash.
+func extendRegister(bankHash crypto.Hash, register, measurement []byte) []byte {
+	h := bankHash.New()
+	h.Write(measurement)
+	digest := h.Sum(nil)
+	h = bankHash.New()
+	h.Write(register)
+	h.Write(digest)
+	return h.Sum(nil)
+}
+
+// launchPCRsFromReset returns the launch registers the measurement log
+// covers from reset: those with a launch entry in the quoted bank whose
+// first entry is a launch or an anchor at the all-zero value. Without a
+// launch log it returns nil.
+func launchPCRsFromReset(host *HostEvidence) map[int]bool {
+	if host == nil || host.LaunchLog == nil {
+		return nil
+	}
+	var fromReset map[int]bool
+	for _, pcr := range host.LaunchPCRs {
+		idx := int(pcr)
+		var first *MeasurementLogEntry
+		launched := false
+		for i := range host.LaunchLog {
+			e := &host.LaunchLog[i]
+			if e.PCR != idx || e.Bank != host.PCRBank {
+				continue
+			}
+			if first == nil {
+				first = e
+			}
+			if e.Kind == MeasurementLogLaunch {
+				launched = true
+				break
+			}
+		}
+		if !launched {
+			continue
+		}
+		if first.Kind != MeasurementLogLaunch && (first.Kind != MeasurementLogAnchor || !bytes.Equal(first.Base, make([]byte, len(first.Base)))) {
+			continue
+		}
+		if fromReset == nil {
+			fromReset = make(map[int]bool)
+		}
+		fromReset[idx] = true
+	}
+	return fromReset
+}
+
+// appraiseLaunchLog replays the measurement log for each launch register
+// and compares it with the quoted value. It returns nil without a log or
+// when every register replays.
+func appraiseLaunchLog(ev *HostEvidence) *HostAppraisalFailure {
+	if ev.LaunchLog == nil {
+		return nil
+	}
+	failure := &HostAppraisalFailure{Check: AppraisalCheckLaunchLog, Outcome: string(AppraisalForged)}
+	// The replay reads only the quoted bank, so a launch register extended
+	// in another bank would pass unseen.
+	for _, entry := range ev.LaunchLog {
+		if entry.Bank == ev.PCRBank || !slices.ContainsFunc(ev.LaunchPCRs, func(index uint32) bool { return int(index) == entry.PCR }) {
+			continue
+		}
+		failure.Reason = fmt.Sprintf("launch PCR %d is logged in bank %s but quoted in bank %s", entry.PCR, entry.Bank, ev.PCRBank)
+		return failure
+	}
+	for _, index := range ev.LaunchPCRs {
+		quoted, ok := ev.PCRs[index]
+		if !ok {
+			failure.Reason = fmt.Sprintf("launch PCR %d is not quoted", index)
+			return failure
+		}
+		replayed, err := ReplayMeasurementLog(ev.LaunchLog, int(index), ev.PCRBank)
+		if err != nil {
+			failure.Reason = err.Error()
+			return failure
+		}
+		if !bytes.Equal(replayed, quoted) {
+			failure.Reason = fmt.Sprintf("measurement log does not reproduce quoted PCR %d", index)
+			failure.PCRs = append(failure.PCRs, PCRDivergence{Index: index, Expected: [][]byte{replayed}, Quoted: quoted})
+		}
+	}
+	if len(failure.PCRs) > 0 {
+		return failure
+	}
+	return nil
 }
 
 // comparePCRBaseline compares proven PCR values with reference values that

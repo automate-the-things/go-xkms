@@ -17,6 +17,9 @@
  * when served at /ui/ (daemon) or / (Wails desktop).
  */
 
+import { parseDetailPath } from "$lib/access.ts";
+import { parseKeyDetailPath } from "../lib/keyDetailTabs.ts";
+
 export type RouteName =
   | "dashboard"
   | "login"
@@ -35,18 +38,23 @@ export type RouteName =
   | "tpmPolicies"
   | "users"
   | "frost"
+  | "signingKeys"
   | "settings"
+  | "userDetail"
+  | "tenantDetail"
   | "not-found";
 
 export interface Route {
   name: RouteName;
   params: Record<string, string>;
   hash: string;
+  /** The canonical path an old route moved to; the router replaces the hash with it. */
+  redirect?: string;
 }
 
-// staticRoutes maps an exact hash path to a route name. Parameterised routes
-// (none yet in this phase) would be matched separately below.
-const staticRoutes: Record<string, RouteName> = {
+// staticRoutes maps an exact hash path to a route name. The key detail
+// routes, /keys/<id>[/<tab>[/<op>]], are matched by parseKeyDetailPath.
+export const staticRoutes: Record<string, RouteName> = {
   "/": "dashboard",
   "/dashboard": "dashboard",
   "/login": "login",
@@ -66,6 +74,7 @@ const staticRoutes: Record<string, RouteName> = {
   "/tpm/policies": "tpmPolicies",
   "/users": "users",
   "/frost": "frost",
+  "/signing-keys": "signingKeys",
   "/settings": "settings",
 };
 
@@ -75,7 +84,50 @@ export function parseHash(hash: string): Route {
   if (name !== undefined) {
     return { name, params: {}, hash };
   }
+  const detail = parseDetailPath(path);
+  if (detail !== undefined) {
+    const params: Record<string, string> = { id: detail.id };
+    if (detail.tab !== undefined) {
+      params.tab = detail.tab;
+    }
+    return { name: detail.kind === "user" ? "userDetail" : "tenantDetail", params, hash };
+  }
+  // Certificate detail: /#/certs/<id> or /#/certs/<id>/<tab>, with an optional
+  // ?backend=<id> naming the backend that holds the certificate.
+  const cert = /^\/certs\/([^/?]+)(?:\/(overview|chain|export))?(?:\?backend=([^&]+))?$/.exec(path);
+  if (cert) {
+    try {
+      const params: Record<string, string> = { id: decodeURIComponent(cert[1] ?? "") };
+      if (cert[2]) params.tab = cert[2];
+      if (cert[3]) params.backend = decodeURIComponent(cert[3]);
+      return { name: "certificates", params, hash };
+    } catch {
+      return { name: "not-found", params: {}, hash };
+    }
+  }
+  const kd = parseKeyDetailPath(path);
+  if (kd !== null) {
+    const params: Record<string, string> = { key: kd.key, tab: kd.tab };
+    if (kd.op !== undefined) params.op = kd.op;
+    if (kd.redirect !== undefined) return { name: "keys", params, hash: `#${kd.redirect}`, redirect: kd.redirect };
+    return { name: "keys", params, hash };
+  }
   return { name: "not-found", params: {}, hash };
+}
+
+function apply(next: Route): void {
+  _name = next.name;
+  _params = next.params;
+  _hash = next.hash;
+}
+
+/**
+ * replaceRedirect swaps an old route's hash for its canonical one in place,
+ * so the history keeps one entry and old links keep working.
+ */
+function replaceRedirect(route: Route): void {
+  if (route.redirect === undefined || typeof window === "undefined") return;
+  window.history.replaceState(window.history.state, "", route.hash);
 }
 
 // Reactive routerStore uses the module-scope `let x = $state(...)` + getter
@@ -85,6 +137,7 @@ export function parseHash(hash: string): Route {
 const initial = parseHash(
   typeof window !== "undefined" ? window.location.hash : "#/dashboard",
 );
+replaceRedirect(initial);
 let _name = $state<RouteName>(initial.name);
 let _params = $state<Record<string, string>>(initial.params);
 let _hash = $state<string>(initial.hash);
@@ -104,9 +157,8 @@ export const routerStore = {
 if (typeof window !== "undefined") {
   window.addEventListener("hashchange", () => {
     const next = parseHash(window.location.hash);
-    _name = next.name;
-    _params = next.params;
-    _hash = next.hash;
+    replaceRedirect(next);
+    apply(next);
   });
 }
 

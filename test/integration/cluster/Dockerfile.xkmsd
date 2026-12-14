@@ -6,12 +6,12 @@
 # with only environment-variable differences. Build context is the repo root;
 # in-house modules resolve from Gitea tags via the gomodauth build secret.
 
-FROM golang:1.27.4-bookworm AS builder
+FROM golang:1.27.5-bookworm AS builder
 
 ENV GOTOOLCHAIN=auto
 
 # Build dependencies for CGO (PKCS#11 support pulled in transitively).
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN timeout 300 apt-get update && timeout 300 apt-get install -y --no-install-recommends \
     build-essential \
     pkg-config \
     libusb-1.0-0-dev \
@@ -24,7 +24,6 @@ WORKDIR /build
 # Copy module manifests for cache-efficient dependency download.
 COPY go.mod go.sum ./
 COPY sdk/go/go.mod sdk/go/go.sum ./sdk/go/
-COPY xkey/go.mod xkey/go.sum ./xkey/
 
 # In-house modules resolve from Gitea tags (dependency-resolution.md §6) — no
 # build-time workspace and no sibling contexts. The fetch token arrives as a
@@ -55,7 +54,7 @@ RUN CGO_ENABLED=1 go build -buildvcs=false \
 # ──────────────────────────────────────────────────────────────────────────────
 FROM debian:bookworm-slim
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN timeout 300 apt-get update && timeout 300 apt-get install -y --no-install-recommends \
     ca-certificates \
     wget \
     libusb-1.0-0 \

@@ -13,15 +13,20 @@
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/svelte";
-import type { ListKeysResponse, TPMPolicyListResponse } from "@go-xkms/sdk";
+import type { ListBackendsResponse, ListKeysResponse, TPMPolicyListResponse } from "@go-xkms/sdk";
 
 const list = vi.fn<() => Promise<ListKeysResponse>>();
 const generate = vi.fn();
 const rotate = vi.fn();
 const tpmPolicyList = vi.fn<() => Promise<TPMPolicyListResponse>>();
+const backendsList = vi.fn<() => Promise<ListBackendsResponse>>();
 
 vi.mock("../src/stores/sdkClient.ts", () => ({
-  getSDKClient: () => ({ keys: { list, generate, rotate }, tpmPolicies: { list: tpmPolicyList } }),
+  getSDKClient: () => ({
+    keys: { list, generate, rotate },
+    tpmPolicies: { list: tpmPolicyList },
+    backends: { list: backendsList },
+  }),
   resetSDKClient: () => {},
 }));
 
@@ -49,6 +54,10 @@ beforeEach(() => {
   // Default: every action permitted, matching the "signed-in admin" case.
   canMock.mockReturnValue(true);
   tpmPolicyList.mockResolvedValue({ policies: [] });
+  backendsList.mockResolvedValue({
+    backends: [{ id: "soft" }],
+    pagination: { page: 1, page_size: 50, total: 1, has_more: false },
+  } as ListBackendsResponse);
 });
 
 describe("KeysView", () => {
@@ -103,11 +112,13 @@ describe("KeysView", () => {
     await fireEvent.click(screen.getByRole("button", { name: "Generate", hidden: true }));
 
     await waitFor(() => expect(generate).toHaveBeenCalledOnce());
-    // GenerateKeyRequest.key_type IS the algorithm; key_size/algorithm must
-    // be absent for an ecdsa request, and curve must be present.
+    // An asymmetric key's algorithm is its key type; key_size must be absent
+    // for an ecdsa request, and curve must be present.
     expect(generate.mock.calls[0]![0]).toEqual({
       key_id: "my-ec-key",
+      backend: "soft",
       key_type: "ecdsa",
+      algorithm: "ecdsa",
       exportable: false,
       curve: "P-256",
     });
@@ -131,11 +142,50 @@ describe("KeysView", () => {
     const req = generate.mock.calls[0]![0];
     expect(req).toEqual({
       key_id: "my-rsa-key",
+      backend: "soft",
       key_type: "rsa",
+      algorithm: "rsa",
       exportable: false,
       key_size: 2048,
     });
     expect(req).not.toHaveProperty("curve");
+  });
+
+  it("follows the overview's first-key action to a generation the server accepts", async () => {
+    // The REST handlers answer 400 to a key list without a backend, and to a
+    // generation without a backend or an algorithm.
+    backendsList.mockResolvedValue({
+      backends: [{ id: "soft" }, { id: "pkcs11" }],
+      pagination: { page: 1, page_size: 50, total: 2, has_more: false },
+    } as ListBackendsResponse);
+    const empty = { keys: [], pagination: { page: 1, page_size: 50, total: 0, has_more: false } };
+    list.mockImplementation(((backend?: string) =>
+      backend ? Promise.resolve(empty) : Promise.reject(new Error("backend is required"))) as typeof list);
+    generate.mockImplementation((req: Record<string, unknown>) =>
+      req.backend && req.algorithm
+        ? Promise.resolve({ key_id: req.key_id, key_type: req.key_type })
+        : Promise.reject(new Error("missing backend or algorithm")),
+    );
+
+    render(KeysView);
+    await screen.findByText("No keys yet. Generate one to get started.");
+    expect(list.mock.calls.map((c) => (c as unknown[])[0]).sort()).toEqual(["pkcs11", "soft"]);
+
+    await fireEvent.click(screen.getByRole("button", { name: "+ Generate" }));
+    await fireEvent.input(screen.getByPlaceholderText("my-key"), { target: { value: "first-key" } });
+    await fireEvent.change(await screen.findByLabelText("Backend"), { target: { value: "pkcs11" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Generate", hidden: true }));
+
+    await waitFor(() => expect(generate).toHaveBeenCalledOnce());
+    expect(generate.mock.calls[0]![0]).toEqual({
+      key_id: "first-key",
+      backend: "pkcs11",
+      key_type: "ecdsa",
+      algorithm: "ecdsa",
+      exportable: false,
+      curve: "P-256",
+    });
+    await waitFor(() => expect(toasts.some((t) => t.kind === "success" && t.message.includes("first-key"))).toBe(true));
   });
 
   it("generates a symmetric key with algorithm instead of curve/key_size", async () => {
@@ -155,6 +205,7 @@ describe("KeysView", () => {
     const req = generate.mock.calls[0]![0];
     expect(req).toEqual({
       key_id: "my-sym-key",
+      backend: "soft",
       key_type: "symmetric",
       exportable: false,
       algorithm: "aes-256-gcm",
@@ -271,11 +322,81 @@ describe("KeysView", () => {
     await fireEvent.click(screen.getByText("ec-1"));
     await screen.findByText("ecdsa · ecdsa-p256 · tpm2");
 
+    await fireEvent.click(screen.getByRole("tab", { name: "Policy" }));
     await fireEvent.click(screen.getByRole("button", { name: "Rotate" }));
 
     await waitFor(() => expect(rotate).toHaveBeenCalledWith("ec-1", "tpm2"));
     // onChanged clears `selected` (drawer closes) and reloads the key list.
     await waitFor(() => expect(screen.queryByText("ecdsa · ecdsa-p256 · tpm2")).toBeNull());
     await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+  });
+
+  describe("key links", () => {
+    async function at(hash: string): Promise<void> {
+      const changed = new Promise<void>((r) => window.addEventListener("hashchange", () => r(), { once: true }));
+      window.location.hash = hash;
+      await changed;
+    }
+
+    beforeEach(async () => {
+      list.mockResolvedValue({ keys: [ecKey, rsaKey], pagination: { page: 1, page_size: 50, total: 2, has_more: false } });
+    });
+
+    it("opens #/keys/<id>/<tab> on that key's section", async () => {
+      await at("#/keys/rsa-1/policy");
+      render(KeysView);
+      await screen.findByText("rsa · rsa-2048 · software");
+      expect(screen.getByRole("tab", { name: "Policy" })).toHaveAttribute("aria-selected", "true");
+      await at("#/keys");
+    });
+
+    it("moves an open drawer to the section a new key link names", async () => {
+      await at("#/keys/rsa-1/policy");
+      render(KeysView);
+      await screen.findByText("rsa · rsa-2048 · software");
+      expect(screen.getByRole("tab", { name: "Policy" })).toHaveAttribute("aria-selected", "true");
+
+      // Same key, another section, while the drawer is open.
+      await at("#/keys/rsa-1/operations");
+      await waitFor(() =>
+        expect(screen.getByRole("tab", { name: "Operations" })).toHaveAttribute("aria-selected", "true"),
+      );
+      expect(screen.getByRole("tab", { name: "Policy" })).toHaveAttribute("aria-selected", "false");
+
+      // Another key and operation, still without closing the drawer.
+      await at("#/keys/ec-1/operations/sign");
+      await screen.findByText("ecdsa · ecdsa-p256 · tpm2");
+      await waitFor(() => expect(screen.getByRole("tab", { name: "Sign" })).toHaveAttribute("aria-selected", "true"));
+      expect(screen.queryByText("rsa · rsa-2048 · software")).toBeNull();
+      await at("#/keys");
+    });
+
+    it("starts a row click on the overview even after a link opened another section", async () => {
+      await at("#/keys/rsa-1/policy");
+      render(KeysView);
+      await screen.findByText("rsa · rsa-2048 · software");
+      await fireEvent.click(screen.getByText("ec-1"));
+      await screen.findByText("ecdsa · ecdsa-p256 · tpm2");
+      expect(screen.getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true");
+      await at("#/keys");
+    });
+
+    it("redirects an old per-key operation route to its Operations tab", async () => {
+      await at("#/keys/ec-1/sign");
+      expect(window.location.hash).toBe("#/keys/ec-1/operations/sign");
+      render(KeysView);
+      await screen.findByText("ecdsa · ecdsa-p256 · tpm2");
+      expect(screen.getByRole("tab", { name: "Operations" })).toHaveAttribute("aria-selected", "true");
+      expect(screen.getByRole("tab", { name: "Sign" })).toHaveAttribute("aria-selected", "true");
+      await fireEvent.click(screen.getAllByRole("button", { name: "Close" })[0]!);
+      await waitFor(() => expect(window.location.hash).toBe("#/keys"));
+    });
+
+    it("says so when a key link names no listed key", async () => {
+      await at("#/keys/gone-1");
+      render(KeysView);
+      await waitFor(() => expect(toasts.some((t) => t.kind === "error" && t.message.includes("gone-1"))).toBe(true));
+      await at("#/keys");
+    });
   });
 });

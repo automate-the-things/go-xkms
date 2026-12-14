@@ -11,11 +11,11 @@ Facts are from go-xkms c9a1cdb25, go-qrdb b65df70 and #722, go-quicbaas 0f45b54 
 | Row | Status | Blocked on |
 |---|---|---|
 | `attested-caller-gate` | planned | nothing |
-| `trust-roots` | planned | nothing |
+| `trust-roots` | in progress | nothing |
 | `image-signing` | planned | nothing |
 | `workload-identity` | planned | go-qrdb accepting `spiffe://<tenant>/...` (ordered 00:32Z) |
 | `transparency-log` | planned | go-qrdb's verifiable-log type (#721/#722) |
-| `hsm-self-defence` | future | `hsm-device-protocol` (#1521), the HSM node |
+| `hsm-self-defence` | future | `hsm-device-protocol` (#1573), the HSM node |
 
 ## 1. Attested-caller gate (`attested-caller-gate`)
 
@@ -117,11 +117,11 @@ Each move is made with history and tests, wired at the destination, and the copy
 
 | Source | Destination | Kept | Already at the destination |
 |---|---|---|---|
-| xkey/pkg/attestation `verifier.go` | pkg/attestation `purpose.go` (moved, #1548) | purpose-pooled checks on the one `Verifier` (`WithTrustStore`), `VerifyPurposeChain`, `BuildTrustPool` | EK `evidence/ekcert.go:87`, Android `android/extension.go:648`, IDevID `peer/devid.go:150` |
-| xkey/pkg/attestation `device.go` | pkg/attestation `android_device.go`, pkg/attestation/android `device.go` (moved, #1548) | `VerifyAndroidDeviceKey`, `AndroidDeviceTrust`, `ParseDERChain`, `VerifiedTrustAnchor`, `FormatTrustAnchor`; boot-state, key-origin and application checks | `android.VerifyKeyAttestation` (`android/extension.go:648`) |
-| xkey/pkg/truststore | pkg/attestation/truststore (`trust-roots`) | `TrustStore`, `CertPurpose` taxonomy and quarantine, `ClassifyCertificate`, import, `DAOStore` | embedded Google root (`config.go:30`) |
-| xkey/pkg/pairing `noise.go` | pkg/trust/bootstrap: interactive Noise XX session over go-truststrap | session and key helpers | static-key helpers (`noise_server.go:57-91`) |
-| xkey/pkg/pairing wire protocol | root (ruling below) | the protocol `pkg/backend/phone` and `pkg/api/transport/usb` use | nothing |
+| go-xkey/pkg/attestation `verifier.go` | pkg/attestation `purpose.go` (moved, #1548) | purpose-pooled checks on the one `Verifier` (`WithTrustStore`), `VerifyPurposeChain`, `BuildTrustPool` | EK `evidence/ekcert.go:87`, Android `android/extension.go:648`, IDevID `peer/devid.go:150` |
+| go-xkey/pkg/attestation `device.go` | pkg/attestation `android_device.go`, pkg/attestation/android `device.go` (moved, #1548) | `VerifyAndroidDeviceKey`, `AndroidDeviceTrust`, `ParseDERChain`, `VerifiedTrustAnchor`, `FormatTrustAnchor`; boot-state, key-origin and application checks | `android.VerifyKeyAttestation` (`android/extension.go:648`) |
+| go-xkey/pkg/truststore | pkg/attestation/truststore (`trust-roots`) | `TrustStore`, `CertPurpose` taxonomy and quarantine, `ClassifyCertificate`, import, `DAOStore` | embedded Google root (`config.go:30`) |
+| go-xkey/pkg/pairing `noise.go` | pkg/trust/bootstrap: interactive Noise XX session over go-truststrap | session and key helpers | static-key helpers (`noise_server.go:57-91`) |
+| go-xkey/pkg/pairing wire protocol | root (ruling below) | the protocol `pkg/backend/phone` and `pkg/api/transport/usb` use | nothing |
 | xkey virtual FIDO2 authenticator | pkg/fido2 (ruling below) | the authenticator and virtual device that `pkg/webauthn/client` and `cmd/xkmsctl` use | CTAP2 types in pkg/fido2 |
 | gtp pkg/image | pkg/image | reference parsing, registry referrer push, RFC 3161 client, tests | nothing |
 | gtp pkg/attestation/vm, **the whole package with its tests** | pkg/attestation/vm | all 9 files; the test table below | quote and AK cert in `pkg/attestation/evidence` |
@@ -200,7 +200,7 @@ The other test files:
 
 ## 6. HSM self-defence (`hsm-self-defence`, future)
 
-- Consumes `hsm-device-protocol` (#1521).
+- Consumes `hsm-device-protocol` (#1573).
 - Two predetermined responses:
   - **lockdown**, the default: key operations and unseal are refused until a tenant quorum-signed unlock;
   - **key wipe**: the backend's tenant keys are zeroized. It is refused without a corroborating deterministic signal.
