@@ -28,3 +28,11 @@ another tenant's users and roles at its users client
 docs/plans/2612.md needs no further go-qrdb release for these clauses.
 
 ROW OPEN: item 7 unmet.
+
+The SPEC row text (docs/SPEC.md:72) still names "`bindTenantIAM`'s local
+admission becomes a go-qrdb target-tenant decision" as the next slice and
+cites `tenant_binding.go:118`; items 1-6 above are what ships, with
+`bindTenantIAM` at pkg/acme/admin/tenant_binding.go:122 and
+`authorizeAudited` at pkg/xkms/service.go:441. docs/SPEC.md is a protected
+path for a row lane: the row text is brought to this audit by a lane whose
+brief allows docs/SPEC.md (LANE_POLICY_ALLOW), in this row's PR.
