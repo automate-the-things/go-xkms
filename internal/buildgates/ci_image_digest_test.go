@@ -3,6 +3,8 @@ package buildgates
 import (
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -69,6 +71,7 @@ var (
 	releaseLabel  = regexp.MustCompile(`(^|')release('|$)`)
 	imageRebuild  = regexp.MustCompile(`docker image inspect "?\$\{?(TOOLCHAIN|IT)_|make (-s )?docker-build(-toolchain|-it)?\b|devcontainer/Dockerfile`)
 	registryWrite = regexp.MustCompile(`ci-registry\.sh publish|docker (login|push)\b`)
+	handoffWrite  = regexp.MustCompile(`ci-registry\.sh handoff publish\b`)
 	// runnerCredential is the release runner's credential contract (ruling
 	// 173): the runner exports it, and no workflow env may set it.
 	runnerCredential = []string{"RELEASE_REGISTRY", "RELEASE_REGISTRY_USER", "RELEASE_REGISTRY_TOKEN"}
@@ -136,6 +139,47 @@ type digestJob struct {
 	Outputs     map[string]string `yaml:"outputs"`
 	Env         map[string]string `yaml:"env"`
 	Steps       []digestStep      `yaml:"steps"`
+}
+
+// imageHandoff is the one job besides imageProducer that holds packages:
+// write (#2525): it builds the integration images once per run and hands them
+// to the integration shards on other pool hosts, through
+// `scripts/ci-registry.sh handoff publish` alone (run-scoped tags, never a
+// main image).
+const imageHandoff = "integration-images"
+
+// handsOverRunImages reports whether job is imageHandoff and its only
+// registry write is the handoff publish.
+func handsOverRunImages(name string, steps []digestStep) bool {
+	if name != imageHandoff {
+		return false
+	}
+	handoff := false
+	for _, s := range steps {
+		if registryWrite.MatchString(s.Run) {
+			return false
+		}
+		if handoffWrite.MatchString(s.Run) {
+			handoff = true
+		}
+	}
+	return handoff
+}
+
+func TestHandsOverRunImages_OnlyTheHandoffJob(t *testing.T) {
+	handoff := []digestStep{{Run: "scripts/ci-registry.sh handoff publish $images"}}
+	if !handsOverRunImages(imageHandoff, handoff) {
+		t.Error("the integration-images handoff must be allowed packages: write")
+	}
+	if handsOverRunImages("integration", handoff) {
+		t.Error("only " + imageHandoff + " may hand images over")
+	}
+	if handsOverRunImages(imageHandoff, append(handoff, digestStep{Run: "scripts/ci-registry.sh publish it"})) {
+		t.Error(imageHandoff + " must not publish a main image")
+	}
+	if handsOverRunImages(imageHandoff, []digestStep{{Run: "make integration-images"}}) {
+		t.Error(imageHandoff + " without a handoff step has no reason for packages: write")
+	}
 }
 
 type digestStep struct {
@@ -408,7 +452,7 @@ func digestProblems(wf digestWorkflow, floor int) []string {
 			problems = append(problems, credentialProblems(name, step.Env)...)
 		}
 		if name != imageProducer {
-			if job.Permissions["packages"] == "write" {
+			if job.Permissions["packages"] == "write" && !handsOverRunImages(name, job.Steps) {
 				problems = append(problems, fmt.Sprintf("%s: has packages: write; only %s publishes", name, imageProducer))
 			}
 			for _, step := range job.Steps {
@@ -673,6 +717,77 @@ func TestCIImageDigest_RegistryScriptCanFail(t *testing.T) {
 			problems := registryScriptProblems(strings.Replace(string(data), tc.old, tc.new, 1))
 			if !slices.ContainsFunc(problems, func(p string) bool { return strings.Contains(p, tc.want) }) {
 				t.Fatalf("want a problem containing %q, got %q", tc.want, problems)
+			}
+		})
+	}
+}
+
+// handoffUse runs `ci-registry.sh handoff use <image>=<ref>` against a stub
+// docker that logs each call to calls.log and answers `docker image inspect`
+// (the look-up by digest) with inspectRC: 0 when the host holds the digest.
+// It returns the logged calls, the script's output and its error.
+func handoffUse(t *testing.T, image, ref string, inspectRC int) ([]string, string, error) {
+	t.Helper()
+	dir := t.TempDir()
+	calls := filepath.Join(dir, "calls.log")
+	stub := fmt.Sprintf("#!/bin/sh\necho \"$*\" >>%q\n[ \"$1\" = image ] && exit %d\nexit 0\n", calls, inspectRC)
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(stub), 0o755); err != nil { // #nosec G306 -- the test's own stub must run
+		t.Fatal(err)
+	}
+	cmd := exec.Command("bash", registryScript, "handoff", "use", image+"="+ref) // #nosec G204 -- the repository's own script
+	cmd.Env = []string{
+		"PATH=" + dir + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"HOME=" + dir,
+		"GITHUB_SERVER_URL=https://github.com",
+		"XKMS_IMAGE_TAG=go-xkms-77",
+	}
+	out, err := cmd.CombinedOutput()
+	data, rerr := os.ReadFile(calls)
+	if rerr != nil && !os.IsNotExist(rerr) {
+		t.Fatal(rerr)
+	}
+	return strings.Split(strings.TrimSpace(string(data)), "\n"), string(out), err
+}
+
+// TestCIImageDigest_HandoffUseKeepsTheImageOnTheHost: `handoff use` looks
+// each image up by its digest reference, pulls it only when the host does not
+// hold that digest, tags it for the job's suites and with the host tag
+// go-xkms-ci-handoff:<digest hex>, and never untags the digest reference: the
+// next shard on the host that is handed the same digest pulls nothing, and
+// scripts/reap-stale-ci-stacks.sh reclaims the image by age.
+func TestCIImageDigest_HandoffUseKeepsTheImageOnTheHost(t *testing.T) {
+	hex := strings.Repeat("ab", 32)
+	ref := "ghcr.io/owner/go-xkms-ci-handoff@sha256:" + hex
+	lookup := "image inspect --format {{.Id}} " + ref
+	pull := "pull --quiet " + ref
+	tag := "tag " + ref + " go-xkms-it:go-xkms-77"
+	keep := "tag " + ref + " go-xkms-ci-handoff:" + hex
+	for _, tc := range []struct {
+		name      string
+		inspectRC int
+		wantPull  bool
+	}{
+		{"missing digest", 1, true},
+		{"present digest", 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls, out, err := handoffUse(t, "go-xkms-it", ref, tc.inspectRC)
+			if err != nil {
+				t.Fatalf("handoff use: %v\n%s", err, out)
+			}
+			if !slices.Contains(calls, lookup) {
+				t.Errorf("no look-up by digest %q among %q", lookup, calls)
+			}
+			if got := slices.Contains(calls, pull); got != tc.wantPull {
+				t.Errorf("pulled = %v, want %v: %q", got, tc.wantPull, calls)
+			}
+			if !slices.Contains(calls, tag) || !slices.Contains(calls, keep) {
+				t.Errorf("want %q and %q among %q", tag, keep, calls)
+			}
+			for _, c := range calls {
+				if strings.HasPrefix(c, "rmi ") {
+					t.Errorf("handoff use removes a reference: %q", c)
+				}
 			}
 		})
 	}

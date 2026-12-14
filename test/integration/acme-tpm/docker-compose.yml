@@ -112,11 +112,11 @@ services:
       # Sharing the same named volume (rather than copying the files) means
       # there is nothing to keep in sync if they are regenerated.
       - acme-data:/data:ro
-    # Bound go test to 8 CPUs so a large host's threads are not all taken.
-    cpus: 8
+    # Bound go test to 4 CPUs: the hosted runner has 4 (issue #2559).
+    cpus: 4
     environment:
       - CGO_ENABLED=1
-      - GOMAXPROCS=${GOMAXPROCS:-8}
+      - GOMAXPROCS=${GOMAXPROCS:-4}
       - ACME_SERVER_URL=https://acme-server:8443
       - ACME_TPM_HOST=tpm-simulator
       - TPM_SOCKET_HOST=tpm-simulator
@@ -129,6 +129,12 @@ services:
       # verification succeeds against it because Issuer == Subject and the
       # presented chain is exactly that one certificate.
       - ACME_CA_CERT=/data/acme-tls/acme.crt
+      # endorse-01 needs an admin approval (go-xkms#2616): the tests approve
+      # on xkmsd's unified mTLS listener (config rest_port) as the qrdb
+      # first-boot administrator, whose credential xkmsd writes under
+      # datastore.path on the shared volume.
+      - XKMS_ADMIN_URL=https://acme-server:9000
+      - XKMS_ADMIN_CRED_DIR=/data/storage
       # The test runner serves its own enroll-01/endorse-01/device-attest-01
       # challenge-response HTTP endpoint (test/integration/acme-tpm's
       # startChallengeServer et al.), which the acme-server container must be

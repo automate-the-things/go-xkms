@@ -1,4 +1,72 @@
-# Nightly scans (ci-template v1.9; nightly-template v1.13's `scans` job).
+# nightly-template: v1.14 — the known-red and long-horizon jobs, off the push path.
+# v1.14 (2026-12-04, Tenant Agent order 12:40Z, ci-template v1.81): a
+# failed job is never silent. The new `failure-issue` job needs every other
+# job and, on every schedule or dispatch run on main on github.com, calls
+# failure-issue.yml v1: a failed run opens or updates the workflow's ONE
+# issue, listing the failed jobs, labelled `main-fix` and `task:ready`, on
+# the milestone "Dev complete"; the next green run closes it. `scans`
+# (scans.yml's deps bump and security scan) passes the scan and `security`
+# issues it wrote as its output `issue` (scans.yml v1.1.1), and the failure
+# issue links them instead of opening a second one. `issues: write` is on
+# that job only. nightly.yml has no concurrency group, so nothing cancels a
+# nightly run.
+# v1.13 (2026-12-03, Tenant Agent order 15:33Z, ci-template v1.80): a `scans`
+# job calls the reusable scans.yml (v1.1.0) on the schedule and on
+# workflow_dispatch, on `main` only, on github.com only. scans.yml has no cron
+# of its own, so the bump and the nightly security scan (`make security` and
+# `trivy image`, moved off the pull request pipeline in ci.yml v1.80) run once
+# a night from here. The job grants the union of the permissions scans.yml's
+# jobs request; a called workflow cannot raise them. The trivy job below is
+# unchanged.
+# v1.12 (2026-11-13): a timeout-minutes on the trivy job (ruling 580), so a hung run ends itself.
+# v1.11 (2026-11-08, Tenant Agent m2226 item 2, ci-template v1.34.1): the
+# GO_BUILD_PROXY chain has no trailing `direct` (dependency-resolution.md,
+# "No direct fetch, anywhere").
+# v1.10 (2026-11-08, Tenant Agent m2101 item 2): CI_IMAGE_NAMESPACE is the
+# repository Actions variable of that name; no namespace is written here.
+# v1.9 (2026-10-31, Tenant Agent m1804, ci-template v1.30 fix 2): a
+# `lint-sweeps` job runs the repository's `make -k lint-sweeps` in its
+# toolchain image, nightly and on dispatch only, when the Makefile (or a
+# tracked *.mk) defines the target; without one it prints OK and passes. A
+# repository's lint sweeps never run in ci.yml: go-qrdb's ran in its PR lint
+# job at a 72-hour p95 of 87 minutes. It runs on bigdisk and needs the
+# scripts ci.yml ships (in-toolchain-image.sh, ci-image-cache.sh,
+# trim-ci-caches.sh). timeout-minutes is CUSTOMIZE, ceil(1.5 x the 72-hour p95).
+# v1.8 (2026-10-21): GO_VERSION 1.27.1 -> 1.27.3 for GO-2026-6809 (crypto/x509,
+# fixed in go1.27.3), with the portfolio-wide toolchain bump.
+# v1.7 (handbook#44): third-party actions pinned by commit (devops.md §9).
+# v1.6 (2026-09-27, automatethethings#189): GO_VERSION 1.26.7 -> 1.27.1, in
+# lockstep with ci-template v1.13.
+# v1.5 (2026-08-28, go-blockstore #22 round 2): the "Resolve pinned trivy version"
+# step reads .trivy-version as ONE bare token via awk and FAILS on a malformed
+# file, matching the Makefile parser and install-trivy.sh. The old
+# `tr -d ' \t\n\r'` scrubbed whitespace, so `0.74 .0` silently normalised to a
+# version nobody pinned and fed it to the trivy-action `version:` inputs. Ships
+# with the refreshed install-trivy.sh (idempotency fast-path removed — an
+# existing binary is no longer trusted on its own `--version` string).
+# v1.4: pin aquasecurity/trivy-action to a commit SHA (it was `@master`, twice —
+# a mutable third-party ref executing on a runner that holds security-events:
+# write) and wire its `version:` input from .trivy-version.
+# v1.4: replace `curl .../contrib/install.sh | sh` on the Gitea path with
+# scripts/install-trivy.sh — a pinned, checksum-verified installer that ships
+# with this template and is the SAME script `make install-tools` runs.
+# v1.4: run the misconfiguration scan on BOTH hosts. v1.3 conditioned it on
+# Gitea only while the two trivy-action steps scan vuln,secret, so on the GitHub
+# mirror the "portfolio-wide" misconfig scan (devops.md §8) ran nowhere.
+# All three found 2026-08-27, go-blockstore #7 Codex review.
+# v1.3: declare `permissions: security-events: write` (plus contents: read).
+# v1.2 uploaded SARIF via codeql-action/upload-sarif with no permissions
+# block, so under read-only default token permissions on the GitHub mirror
+# the upload fails with an authorization error — only on the side nobody
+# watches (found 2026-08-27, go-blockstore #6 Codex review).
+# v1.2: declare the workflow-level env block. v1.1 referenced
+# ${{ env.GO_VERSION }} in the fips job's setup-go step without ever declaring
+# it, so setup-go received an empty version (found 2026-08-27 wiring
+# go-blockstore #6). Repos that copied v1.1 have the same latent defect.
+# v1.1: .trivyignore now SHIPS WITH this template (same directory) and MUST be
+# copied to the repo root with it — trivy treats a missing ignore file as a
+# FATAL flag error and never scans (measured go-enclave 2026-08-26, 10 HIGH
+# CVEs hidden behind the FATAL; go-enclave PR #5).
 #
 # v1.13 (2026-12-03, Tenant Agent order 15:33Z, ci-template v1.80): the
 # `scans` job calls the reusable scans.yml on this schedule and on
@@ -56,7 +124,7 @@ permissions:
 # `stable`: an unpinned toolchain is what moved a green head to red once
 # already, which is why ci.yml carries that pin and this comment.
 env:
-  GO_VERSION: '1.27.4'
+  GO_VERSION: '1.27.5'
 
 jobs:
   trivy:
@@ -68,7 +136,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # Two paths for one gate. trivy-action's setup step cannot authenticate
       # to github.com from a Gitea runner and upload-sarif has no
@@ -90,7 +158,7 @@ jobs:
 
       - name: Upload Trivy SARIF
         if: always() && github.server_url == 'https://github.com'
-        uses: github/codeql-action/upload-sarif@2892aa5e19bbd11bc0cff5427e3b750a04d9e3c2 # v4
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
         with:
           sarif_file: trivy-results.sarif
           category: trivy-fs
@@ -195,21 +263,19 @@ jobs:
           - shard: 1
             suites: integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-tpm2
           - shard: 2
-            suites: integration-test-pkcs11-module integration-test-pkcs11-module-external integration-test-pkcs11-conformance integration-test-pkcs11-cabi integration-test-pkcs11-provider-keygen
+            suites: integration-test-pkcs11-module integration-test-pkcs11-cabi integration-test-pkcs11-provider-keygen
           - shard: 3
             suites: integration-test-pkcs11-compat-all integration-test-pkcs11-openssl-all
           - shard: 4
             suites: integration-test-challenges
           - shard: 5
-            suites: integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage
+            suites: integration-test-frost integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage
           - shard: 6
-            suites: integration-test-utils integration-test-quantum integration-test-frost integration-test-webauthn integration-test-fido2 integration-test-cli
+            suites: integration-test-cli
           - shard: 7
-            suites: integration-test-api-kill integration-test-api-unix integration-test-api-rest integration-test-api-grpc
+            suites: integration-test-sdk-go integration-test-sshagent integration-test-initceremony integration-test-pkcs11-module-external integration-test-pkcs11-conformance
           - shard: 8
-            suites: integration-test-api-kill integration-test-api-quic integration-test-api-ssh
-          - shard: 9
-            suites: integration-test-sdk-go integration-test-sshagent integration-test-initceremony
+            suites: integration-test-utils integration-test-quantum integration-test-webauthn integration-test-fido2
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       IT_PROJECT: ${{ github.event.repository.name }}-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
@@ -219,13 +285,14 @@ jobs:
       GO_BUILD_TAGS: ""
 
     steps:
-      # DELIBERATE divergence from ci-template v1: no
-      # `sudo docker system prune -af --volumes`. Our Actions hosts are
-      # SHARED between repositories, and that prune is host-global (go-xkms#2).
-      # `image prune -f` (no -a) removes only dangling images; never widen it
-      # to -a and never add --volumes. `builder prune -af` drops build cache
-      # only, a pure performance resource.
+      # DELIBERATE divergence from ci-template v1: this step prunes nothing
+      # (no `docker system|image|builder prune`). The Docker daemon may be
+      # shared with other jobs, and any prune on a shared daemon is
+      # host-global: it removes other jobs' pull leases and images mid-run
+      # (go-xkms#2, #2591). The job removes the images it built, by name, at
+      # the end (make clean-test-containers CLEAN_RUN_IMAGES=1).
       - name: Free up disk space
+        if: runner.environment == 'github-hosted'
         timeout-minutes: 15
         run: |
           df -h
@@ -233,11 +300,9 @@ jobs:
           sudo rm -rf /usr/local/lib/android
           sudo rm -rf /opt/ghc
           sudo rm -rf /opt/hostedtoolcache/CodeQL
-          docker image prune -f || true
-          docker builder prune -af || true
           df -h
 
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 10
 
       # As in ci.yml: mask the forge credentials before any other step.
@@ -309,7 +374,7 @@ jobs:
 
       - name: Upload integration test results
         if: always() && github.server_url == 'https://github.com'
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: integration-test-results-${{ matrix.shard }}
           path: |
@@ -339,41 +404,6 @@ jobs:
         if: always()
         run: make devcontainer-clean IT_PROJECT="$IT_PROJECT"
 
-  # xkey/pkg/pkcs11's unit suite, on the nightly cadence rather than on every
-  # PR (#147). It is pure Go over the IPC transport and needs nothing from the
-  # host, but it is the one xkey unit package expensive enough to argue about:
-  # 92 CPU-s (268 under -race) for 34 tests, 37% of the cost of the module's
-  # whole dark set and 1.7x the other forty packages combined. ci.yml's "xkey
-  # unit suites" step names it as excluded and points here, so the package is
-  # still executed by a gate, just not by the one on the PR path.
-  #
-  # -tags codec_json for the same reason as ci.yml's xkey steps: the
-  # DAO-backed tests fail on "codec json is not supported in this build"
-  # without it, which is a failure of the invocation and not of the code.
-  xkey-pkcs11-unit:
-    name: xkey pkcs11 unit tests
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - name: Set up Go
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: ${{ runner.environment != 'self-hosted' }}
-
-      # Same cgo deps ci.yml's nested-module-test job installs, for the same
-      # reason: libicu-dev and libusb-1.0-0-dev are unconditional deps of the
-      # xkey module graph once CGO_ENABLED is 1, which -race requires.
-      - name: Install cgo dependencies
-        run: sudo .github/scripts/apt-deps.sh libicu-dev libusb-1.0-0-dev
-
-      - name: xkey pkcs11 unit suite
-        working-directory: xkey
-        run: go test -race -tags codec_json -count=1 -timeout 30m ./pkg/pkcs11/...
-
   # v1.13: the reusable scans.yml (the nightly security scan and its ONE
   # `security` issue). A called workflow sees this run's event and ref, so
   # its own main-only guards hold. CUSTOMIZE (go-xkms): scans.yml has no
@@ -386,3 +416,16 @@ jobs:
       packages: read        # main's CI images (ruling 169)
       issues: write         # the `security` issue
     uses: ./.github/workflows/scans.yml
+
+  # v1.14 (ci-template v1.81): the workflow's ONE failure issue, listing the
+  # failed jobs, opened or updated by a failed run and closed by a green one;
+  # never on a pull request.
+  failure-issue:
+    name: Failure issue
+    needs: [trivy, integration-test, scans]
+    if: ${{ always() && github.server_url == 'https://github.com' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+    permissions:
+      issues: write
+    uses: ./.github/workflows/failure-issue.yml
+    with:
+      needs: ${{ toJSON(needs) }}

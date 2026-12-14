@@ -43,6 +43,8 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/acme/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/ct"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/deviceconfig"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/endorsement"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/goodkey"
@@ -162,6 +164,9 @@ type RestServicer interface {
 
 	// CertificateHandler downloads a certificate
 	CertificateHandler(w http.ResponseWriter, r *http.Request)
+
+	// RenewalInfoHandler answers a certificate's RFC 9773 suggested renewal window
+	RenewalInfoHandler(w http.ResponseWriter, r *http.Request)
 
 	// ChallengeHandler initiates or retrieves challenge status
 	ChallengeHandler(w http.ResponseWriter, r *http.Request)
@@ -345,6 +350,20 @@ type Params struct {
 	// registration order. A hook error aborts finalization fail-closed.
 	OrderPreSignHooks *OrderPreSignHookRegistry
 
+	// DeviceConfigurations holds the configurations tenants defined for
+	// their devices. An enroll-01 device downloads its own from its order
+	// (OrderDeviceConfigurationHandler). When nil no device has a
+	// configuration.
+	DeviceConfigurations *deviceconfig.Store
+
+	// EndorsementApprovals is the source of the admin approvals that endorse
+	// an EK for endorse-01. When set, endorse-01 finalize looks the approval
+	// up by the account's tenant and the EK, puts its endorser extension on
+	// the EK certificate and refuses an EK with no approval. When nil,
+	// endorse-01 finalize is unchanged: the account's EAB binding is the
+	// only control.
+	EndorsementApprovals EndorsementApprovals
+
 	// AuditLogger records the security-relevant decisions this service makes:
 	// account creation, order creation, certificate issuance and revocation,
 	// account key rollover, TPM enrollment, and rejected authentication. When
@@ -478,6 +497,20 @@ type CAAValidatorInterface interface {
 // nonce store used.
 const DefaultNonceLifetime = 10 * time.Minute
 
+// EndorsementApprovals holds the admin approvals that endorse EKs. An
+// approval endorses one EK certificate: endorse-01 finalize takes it, and
+// puts it back when the CA fails to issue the certificate.
+type EndorsementApprovals interface {
+	// TakeApproval removes and returns the approval of the EK whose PKIX
+	// DER has the given SHA-256, made by an admin of tenant, or an error
+	// wrapping endorsement.ErrNoApproval when it holds none. Of concurrent
+	// callers at most one gets a given approval.
+	TakeApproval(ctx context.Context, tenant string, ekSHA256 [sha256.Size]byte) (*endorsement.Approval, error)
+	// Put stores an approval; finalize uses it to return an approval it
+	// took when the EK certificate was not issued.
+	Put(ctx context.Context, a endorsement.Approval) error
+}
+
 // RestService implements the ACME REST service handlers.
 type RestService struct {
 	allowLoopbackIdentifier bool
@@ -526,15 +559,21 @@ type RestService struct {
 	nonceLifetime time.Duration
 	nonceMaxUsed  int
 
-	orderFinalizeHooks  *OrderFinalizeHookRegistry
-	orderCommitHooks    *OrderFinalizeCommitHookRegistry
-	params              *Params
-	preIssuanceHooks    *PreIssuanceHookRegistry
-	preSignHooks        *OrderPreSignHookRegistry
-	rejectReservedIPs   bool
-	requirePublicSuffix bool
-	storageFactory      storage.Factory
-	termsOfService      string
+	orderFinalizeHooks   *OrderFinalizeHookRegistry
+	orderCommitHooks     *OrderFinalizeCommitHookRegistry
+	params               *Params
+	preIssuanceHooks     *PreIssuanceHookRegistry
+	preSignHooks         *OrderPreSignHookRegistry
+	deviceConfigurations *deviceconfig.Store
+	// orderWrites serializes an order's state changes against the device
+	// configuration probe's conditional record (orderWriteLocks).
+	orderWrites orderWriteLocks
+	// endorsementApprovals is the endorse-01 approvals source (nil: none).
+	endorsementApprovals EndorsementApprovals
+	rejectReservedIPs    bool
+	requirePublicSuffix  bool
+	storageFactory       storage.Factory
+	termsOfService       string
 
 	// Resilience: nil breakers and caches when Params.Breakers is nil, which
 	// is the default. See serveOrDegrade and serveCachedWhenOpen in
@@ -887,6 +926,8 @@ func NewRestService(params *Params) (RestServicer, error) {
 		params:                  params,
 		preIssuanceHooks:        params.PreIssuanceHooks,
 		preSignHooks:            params.OrderPreSignHooks,
+		deviceConfigurations:    params.DeviceConfigurations,
+		endorsementApprovals:    params.EndorsementApprovals,
 		rejectReservedIPs:       rejectReservedIPs,
 		requirePublicSuffix:     requirePublicSuffix,
 		storageFactory:          params.StorageFactory,
@@ -1265,13 +1306,46 @@ func parseSignedRequest(r *http.Request) (*jose.JSONWebSignature, error) {
 		return nil, caerrors.MalformedError("failed to read request body: %v", err)
 	}
 
-	jws, err := jose.ParseSigned(strings.TrimSpace(string(body)), server.AllowedJOSEAlgorithms)
+	jws, err := parseFlattenedJWS(body)
 	if err != nil {
 		return nil, caerrors.MalformedError("failed to parse JWS: %v", err)
 	}
+	return jws, nil
+}
 
-	if len(jws.Signatures) == 0 {
-		return nil, caerrors.MalformedError("no signatures found in JWS")
+// errNotFlattenedJWS is returned for a JWS that is not the flattened JSON
+// serialization RFC 8555 section 6.2 requires: compact, general JSON (a
+// "signatures" array, even with one entry), or no "signature" member.
+var errNotFlattenedJWS = errors.New("JWS must use the flattened JSON serialization (RFC 8555 section 6.2)")
+
+// errUnprotectedJWSHeader is returned for a JWS with an unprotected
+// "header" member: RFC 8555 section 6.2 requires every JOSE header
+// parameter to sit in the integrity-protected header.
+var errUnprotectedJWSHeader = errors.New("JWS must not carry an unprotected header (RFC 8555 section 6.2)")
+
+// parseFlattenedJWS parses data as a flattened JSON JWS with exactly one
+// signature, without verifying it. go-jose's ParseSignedJSON also accepts
+// the general serialization, so the envelope's members are checked first.
+func parseFlattenedJWS(data []byte) (*jose.JSONWebSignature, error) {
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal(data, &envelope); err != nil {
+		return nil, errNotFlattenedJWS
+	}
+	if _, general := envelope["signatures"]; general {
+		return nil, errNotFlattenedJWS
+	}
+	if _, ok := envelope["signature"]; !ok {
+		return nil, errNotFlattenedJWS
+	}
+	if _, unprotected := envelope["header"]; unprotected {
+		return nil, errUnprotectedJWSHeader
+	}
+	jws, err := jose.ParseSignedJSON(strings.TrimSpace(string(data)), server.AllowedJOSEAlgorithms)
+	if err != nil {
+		return nil, err
+	}
+	if len(jws.Signatures) != 1 {
+		return nil, errNotFlattenedJWS
 	}
 	return jws, nil
 }

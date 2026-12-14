@@ -23,12 +23,18 @@ type toolchainImageWorkflow struct {
 	Permissions map[string]string    `yaml:"permissions"`
 	Jobs        map[string]struct {
 		Permissions map[string]string `yaml:"permissions"`
+		Needs       needsList         `yaml:"needs"`
+		Uses        string            `yaml:"uses"`
 	} `yaml:"jobs"`
 }
 
 // toolchainImageProblems lists what breaks the v1.77 shape: the workflow runs
 // on a push to main and a dispatch only, and `packages: write` sits on its
-// one job alone.
+// one publishing job alone. toolchain-image.yml v2 (ci-template v1.81) adds
+// the failure-issue job, a caller of failure-issue.yml that needs the publish
+// job and only files the workflow's issue: it is not a second publishing job,
+// and it must not hold packages: write (the template grants it issues: write
+// alone).
 func toolchainImageProblems(data []byte) []string {
 	var wf toolchainImageWorkflow
 	if err := yaml.Unmarshal(data, &wf); err != nil {
@@ -54,13 +60,23 @@ func toolchainImageProblems(data []byte) []string {
 	if v, ok := wf.Permissions["packages"]; ok && v != "read" && v != "none" {
 		problems = append(problems, "workflow-level permissions grant packages: "+v)
 	}
-	if len(wf.Jobs) != 1 {
-		problems = append(problems, "toolchain-image.yml must have exactly one job")
-	}
+	publishing := 0
 	for name, j := range wf.Jobs {
+		// v1.81: the failure-issue caller needs every other job and calls
+		// failure-issue.yml; nothing else is exempt.
+		if name == failureIssueJob && j.Uses == failureIssueWorkflow && len(j.Needs) == len(wf.Jobs)-1 && !slices.Contains(j.Needs, name) {
+			if v, ok := j.Permissions["packages"]; ok && v != "read" && v != "none" {
+				problems = append(problems, "job "+name+" grants packages: "+v)
+			}
+			continue
+		}
+		publishing++
 		if j.Permissions["packages"] != "write" {
 			problems = append(problems, "job "+name+" lacks packages: write")
 		}
+	}
+	if publishing != 1 {
+		problems = append(problems, "toolchain-image.yml must have exactly one job besides failure-issue")
 	}
 	return problems
 }
@@ -88,9 +104,19 @@ jobs:
     permissions:
       contents: read
       packages: write
+  failure-issue:
+    needs: [publish]
+    permissions:
+      issues: write
+    uses: ./.github/workflows/failure-issue.yml
 `
 	cases := []struct{ name, old, new, want string }{
 		{"good", "", "", ""},
+		{"v1.77 shape without failure-issue", "  failure-issue:\n    needs: [publish]\n    permissions:\n      issues: write\n    uses: ./.github/workflows/failure-issue.yml\n", "", ""},
+		{"a second caller job", "  failure-issue:\n", "  failure-issue-2:\n", "exactly one job"},
+		{"failure-issue with packages: write", "      issues: write\n", "      issues: write\n      packages: write\n", "job failure-issue grants packages: write"},
+		{"failure-issue that runs steps", "    uses: ./.github/workflows/failure-issue.yml\n", "", "job failure-issue lacks packages: write"},
+		{"failure-issue that does not need publish", "    needs: [publish]\n", "", "job failure-issue lacks packages: write"},
 		{"pull_request trigger", "  workflow_dispatch:\n", "  workflow_dispatch:\n  pull_request:\n", "triggers are"},
 		{"push on any branch", "    branches: [main]\n", "    branches: [main, dev]\n", "push is not limited"},
 		{"workflow-level write", "permissions:\n  contents: read\njobs", "permissions:\n  contents: read\n  packages: write\njobs", "workflow-level permissions"},
@@ -539,31 +565,41 @@ func pushEventProblems(ci, ti, script []byte, dir string) []string {
 			continue
 		}
 		found = true
-		ctx := with("steps.guard.outputs.verdict", "run")
-		holds("ci.yml preflight step diff if:", s.If, ctx)
-		out := filepath.Join(dir, "github_output")
-		env := []string{"PATH=" + os.Getenv("PATH"), "GITHUB_OUTPUT=" + out}
-		for k, v := range envCtx {
-			if name, ok := strings.CutPrefix(k, "env."); ok {
-				env = append(env, name+"="+v.(string))
+		// v1.84.0: the step reads CI_MERGE_QUEUE, and a push to main runs
+		// every scope with the queue on or off, so both give the same outputs.
+		for _, mq := range []string{"", "true"} {
+			ctx := with("steps.guard.outputs.verdict", "run", "vars.CI_MERGE_QUEUE", mq)
+			holds("ci.yml preflight step diff if: (CI_MERGE_QUEUE='"+mq+"')", s.If, ctx)
+			out := filepath.Join(dir, "github_output_mq"+mq)
+			env := []string{"PATH=" + os.Getenv("PATH"), "GITHUB_OUTPUT=" + out}
+			for k, v := range envCtx {
+				if name, ok := strings.CutPrefix(k, "env."); ok {
+					env = append(env, name+"="+v.(string))
+				}
 			}
-		}
-		for k, v := range s.Env {
-			r, err := pushEval(v, ctx)
-			if err != nil {
-				problems = append(problems, "ci.yml preflight step diff env "+k+": "+err.Error())
+			for k, v := range s.Env {
+				r, err := pushEval(v, ctx)
+				if err != nil {
+					problems = append(problems, "ci.yml preflight step diff env "+k+": "+err.Error())
+				}
+				env = append(env, k+"="+pushString(r))
 			}
-			env = append(env, k+"="+pushString(r))
-		}
-		cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", s.Run)
-		cmd.Dir, cmd.Env = dir, env
-		if b, err := cmd.CombinedOutput(); err != nil {
-			problems = append(problems, "ci.yml preflight step diff fails on a push: "+err.Error()+": "+string(b))
-		}
-		data, _ := os.ReadFile(out)
-		for _, line := range strings.Split(string(data), "\n") {
-			if k, v, ok := strings.Cut(line, "="); ok {
-				outputs[k] = v
+			cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", s.Run)
+			cmd.Dir, cmd.Env = dir, env
+			if b, err := cmd.CombinedOutput(); err != nil {
+				problems = append(problems, "ci.yml preflight step diff fails on a push (CI_MERGE_QUEUE='"+mq+"'): "+err.Error()+": "+string(b))
+			}
+			data, _ := os.ReadFile(out)
+			got := map[string]string{}
+			for _, line := range strings.Split(string(data), "\n") {
+				if k, v, ok := strings.Cut(line, "="); ok {
+					got[k] = v
+				}
+			}
+			if mq == "" {
+				outputs = got
+			} else if !maps.Equal(got, outputs) {
+				problems = append(problems, fmt.Sprintf("ci.yml preflight step diff outputs on a push to main differ with CI_MERGE_QUEUE='%s': %v, want %v", mq, got, outputs))
 			}
 		}
 	}
@@ -617,7 +653,10 @@ func pushEventProblems(ci, ti, script []byte, dir string) []string {
 	var integ, gate int
 	for name, j := range cw.Jobs {
 		if strings.Contains(j.If, "needs.preflight.outputs.integration_paths") {
-			integ++
+			// The images job mirrors Integration's if; integration_shards_test pins the copy.
+			if name != imagesJob {
+				integ++
+			}
 			holds("ci.yml integration job "+name+" if:", j.If, needs)
 		}
 		if strings.Contains(j.If, "startsWith(needs.preflight.outputs.hold, 'draft')") {

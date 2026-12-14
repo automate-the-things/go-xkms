@@ -43,6 +43,33 @@ import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 WORKFLOW = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else HERE.parent / "code-review.yml"
+# v5.20.0: the version history ships beside the workflow (CHANGELOG-code-review.md);
+# the header checks read the header and it, in that order.
+_CL = WORKFLOW.parent / "CHANGELOG-code-review.md"
+CHANGELOG = _CL.read_text().split("```text\n", 1)[-1].rsplit("```", 1)[0] if _CL.is_file() else ""
+
+
+# v5.19.0 (Tenant review B1): the head approval's env, HEAD_APPROVAL_JQ and
+# its inputs, read from the workflow; every approval_of reads it.
+def head_env(src):
+    out = {}
+    m = re.search(r"\n  HEAD_APPROVAL_JQ: \|\n((?:    [^\n]*\n|\n)+?)(?=  \S|\S)", src)
+    out["HEAD_APPROVAL_JQ"] = "".join(l[4:] + "\n" for l in m.group(1).split("\n")) if m else ""
+    for k in ("TENANT_APPROVER_ID", "SENSITIVE_PATHS", "SENSITIVE_WORDS", "SENSITIVE_PARTS"):
+        m = re.search(r"\n  " + k + r": '([^']*)'\n", src)
+        out[k] = m.group(1) if m else ""
+    # v5.19.0: no repository list here (code-review-v5190-tests.py tests the reader).
+    out["SENSITIVE_REPO_PATHS"] = ""
+    # v5.20.1: skip_cause, which both gates eval (CR_SKIP_SH in the workflow env).
+    m = re.search(r"\n  CR_SKIP_SH: \|\n((?:    [^\n]*\n|\n)+?)(?=  \S|\S)", src)
+    out["CR_SKIP_SH"] = "".join(l[4:] + "\n" for l in m.group(1).split("\n")) if m else ""
+    out["SENSITIVE_REPO_SH"] = "cr_repo_paths() { SENSITIVE_REPO_PATHS=; export SENSITIVE_REPO_PATHS; }"
+    return out
+
+
+HEAD_ENV = head_env(WORKFLOW.read_text())
+# The Tenant as GitHub's review API names it: its App's bot account, by id.
+TENANT_USER = {"login": "automatethethings-agent[bot]", "id": int(HEAD_ENV["TENANT_APPROVER_ID"] or 0), "type": "Bot"}
 FAILS = []
 HEAD = "a" * 40
 BASE = "b" * 40
@@ -186,7 +213,7 @@ def marker(head, p, x, rnd):
 def section_v(src):
     m = re.match(r"# code-review-template: v5\.(14\.(\d+)|(1[5-9]|[2-9]\d)\.\d+) ", src)
     check(m is not None and (m.group(2) is None or int(m.group(2)) >= 5), "V1 line 1 is v5.14.5 or later")
-    head = src.split("\njobs:\n", 1)[0]
+    head = src.split("\njobs:\n", 1)[0] + "\n" + CHANGELOG
     check("\n# v5.14.5 (" in head and "code-review-v5145-tests.py" in head, "V2 the header has the v5.14.5 changelog entry")
 
 
@@ -311,14 +338,14 @@ def section_g(src):
                                           "DEPENDENCY_BOT", "DEPENDENCY_PATHS", "DEPENDENCY_UPDATE",
                                           "DEPENDENCY_BOT_ID", "DEPENDENCY_COMMITTER", "DEPENDENCY_COMMITTER_ID")}
     genv = dict(env, REVIEWER=REVIEWER, EVENT_SHA=HEAD, BASE_SHA=BASE, BASE_REF="main", GITHUB_RUN_ID="77",
-                SCOPE_RESULT="success", REVIEW_RESULT="skipped", HEAD_REF="row/12-thing", GUARD_SKIP="")
+                SCOPE_RESULT="success", REVIEW_RESULT="skipped", HEAD_REF="row/12-thing", GUARD_SKIP="", **HEAD_ENV)
     P, X = review_key(DIFF)
     Po, Xo = review_key(DIFF_OTHER)
 
     def live_pr(labels):
         return {"state": "open", "draft": False, "head": {"sha": HEAD, "repo": {"full_name": REPO}},
                 "base": {"ref": "main", "repo": {"full_name": REPO}}, "user": {"login": "o-agent[bot]", "id": 4242},
-                "labels": [{"name": l} for l in labels], "commits": 1}
+                "labels": [{"name": l} for l in labels], "commits": 1, "changed_files": 1}
 
     def rv(rid, head, state, body="ok", dismissed=False):
         r = {"id": rid, "state": state, "commit_id": head, "user": {"login": REVIEWER},
@@ -329,7 +356,7 @@ def section_g(src):
 
     def gate(script, labels, reviews=(), diff=(200, DIFF), **over):
         files = [{"filename": "pkg/x.go", "status": "modified"}]
-        routes = [["DIFF /compare/*", diff[0], diff[1]], ["/pulls/7/files?*page=1*", 200, json.dumps(files)],
+        routes = [["DIFF /compare/*", diff[0], diff[1]], ["/pulls/7/files?*&page=1", 200, json.dumps(files)],
                   ["/pulls/7/files?*", 200, "[]"],
                   [f"/compare/{BASE}...{HEAD}", 200, json.dumps({"files": [{"filename": "pkg/x.go", "status": "modified"}]})],
                   ["/actions/runs/77", 200, json.dumps({"workflow_id": 5})],
@@ -353,26 +380,37 @@ def section_g(src):
         check(rc == 3 and "label the PR code-review and task:ready (ruling 589)" in out,
               f"G3 {name}: both request labels missing: names both (rc={rc})")
         same = [rv(1, OLD, "CHANGES_REQUESTED", marker(OLD, P, X, 1))]
+        # v5.16.0 (ruling 590): a change request stands across heads, so a
+        # standing rejection on an older head fails the gate before the
+        # same-patch reason is read (G4, G5, G8, G9). The same-patch reason
+        # is reached only when the same login's later verdict on another
+        # patch released it and the head is back on the rejected patch (G4b).
+        STANDS = f"requested changes on {OLD}, standing on {HEAD}: no approval releases it (ruling 590)"
         rc, out, reqs = gate(script, ready, same)
-        check(rc == 3 and f"requested changes on {OLD}" in out and "skip=same-patch" in out
-              and "push a change that addresses those findings" in out and "label the PR" not in out
+        check(rc == 3 and STANDS in out and "skip=same-patch" not in out and "label the PR" not in out
+              and not any(r.startswith("DIFF ") for r in reqs),
+              f"G4 {name}: a standing rejection of the same patch on an older head: the change request stands, no diff read (rc={rc}, {out[-400:]})")
+        OTHER = "d" * 40
+        rc, out, reqs = gate(script, ready, same + [rv(2, OTHER, "APPROVED", marker(OTHER, Po, Xo, 2))])
+        check(rc == 3 and "no approval releases it" not in out and f"requested changes on {OLD}" in out
+              and "skip=same-patch" in out and "push a change that addresses those findings" in out
               and f"DIFF /compare/{BASE}...{HEAD}" in reqs,
-              f"G4 {name}: a standing rejection of the same patch on an older head: names skip=same-patch (rc={rc}, {out[-400:]})")
+              f"G4b {name}: released by a later approval of another patch, the head back on the rejected patch: names skip=same-patch (rc={rc}, {out[-400:]})")
         rc, out, _ = gate(script, ready, [rv(1, OLD, "CHANGES_REQUESTED", marker(OLD, Po, Xo, 1))])
-        check(rc == 3 and "skip=same-patch" not in out and "no Codex review of this head has reported" in out,
-              f"G5 {name}: a rejection of another patch: not same-patch, no review reported (rc={rc})")
+        check(rc == 3 and "skip=same-patch" not in out and STANDS in out,
+              f"G5 {name}: a rejection of another patch: not same-patch, the change request stands (rc={rc})")
         rc, out, _ = gate(script, ready, same + [rv(2, OLD, "APPROVED", marker(OLD, P, X, 2))])
         check(rc == 3 and "skip=same-patch" not in out,
               f"G6 {name}: the latest verdict of the same patch is an approval (carried, not refused): not same-patch (rc={rc})")
         rc, out, _ = gate(script, ready, [rv(1, OLD, "CHANGES_REQUESTED", marker(OLD, P, X, 1), dismissed=True)])
         check(rc == 3 and "skip=same-patch" not in out, f"G7 {name}: a dismissed rejection of the same patch: not same-patch (rc={rc})")
         rc, out, _ = gate(script, ready, same, diff=(422, '{"message":"too large"}'))
-        check(rc == 3 and "skip=same-patch" not in out and "no Codex review of this head has reported" in out,
-              f"G8 {name}: no diff from the forge: no same-patch claim, the default cause (rc={rc})")
+        check(rc == 3 and "skip=same-patch" not in out and STANDS in out,
+              f"G8 {name}: no diff from the forge: no same-patch claim, the change request stands (rc={rc})")
         rc, out, reqs = gate(script, ready, same, FORGE="gitea")
-        check(rc == 3 and "skip=same-patch" not in out and "no Codex review of this head has reported" in out
+        check(rc == 3 and "skip=same-patch" not in out and STANDS in out
               and not any(r.startswith("DIFF ") for r in reqs),
-              f"G9 {name}: Gitea computes no review key: no diff read, no same-patch claim (rc={rc}, {out[-300:]})")
+              f"G9 {name}: Gitea computes no review key: no diff read, no same-patch claim, the change request stands (rc={rc}, {out[-300:]})")
         rc, out, _ = gate(script, ready, GUARD_SKIP="claimed")
         check(rc == 3 and "skip=claimed" in out and "re-apply task:ready" in out,
               f"G10 {name}: this run's guard ended skip=claimed (the label gone since): names the claim (rc={rc})")

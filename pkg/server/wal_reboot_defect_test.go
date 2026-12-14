@@ -17,14 +17,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
 	"github.com/stretchr/testify/require"
 
@@ -37,6 +35,8 @@ import (
 // the same scenarios in the default tag set and require that they still
 // fail, so a required check exercises the defects. Once the pinned go-qrdb
 // fixes encfs a guard fails: drop the guard and the wal_repro tag together.
+// The pinned go-qrdb replays an extended WAL tail, so those damaged-tail
+// cases run in the default tag set; only the truncated-tail cases are guarded.
 
 // walRebootDefectObserver runs a scenario on the guard's T but records a
 // failure instead of failing the guard. FailNow ends only the scenario's
@@ -79,15 +79,26 @@ func walRebootExpectDefect(t *testing.T, repro string, scenario func(testing.TB)
 	t.Logf("encfs defect still reproduces: %s", strings.Join(obs.msgs, "; "))
 }
 
-func TestWALRebootDefect_UnsyncedAcknowledgedWritesSurviveUncleanStop(t *testing.T) {
-	walRebootExpectDefect(t, "TestWALReboot_UnsyncedAcknowledgedWritesSurviveUncleanStop",
-		walRebootUnsyncedScenario)
+// (1b) Acknowledged but unsynced writes survive an unclean stop. go-qrdb
+// v0.58.5-alpha fixed this defect, so it runs in the default tag set.
+func TestWALReboot_UnsyncedAcknowledgedWritesSurviveUncleanStop(t *testing.T) {
+	walRebootUnsyncedScenario(t)
 }
 
-func TestWALRebootDefect_DamagedTailReplays(t *testing.T) {
+// (2c) An extended WAL tail replays. go-qrdb fixed this case, so it runs in
+// the default tag set.
+func TestWALReboot_DamagedTailReplays(t *testing.T) {
 	for _, delta := range walRebootDamageDeltas {
 		t.Run(fmt.Sprintf("delta=%d", delta), func(t *testing.T) {
-			walRebootExpectDefect(t, "TestWALReboot_DamagedTailReplays", func(tb testing.TB) {
+			walRebootDamagedTailScenario(t, delta)
+		})
+	}
+}
+
+func TestWALRebootDefect_TruncatedTailReplays(t *testing.T) {
+	for _, delta := range walRebootTruncatedDeltas {
+		t.Run(fmt.Sprintf("delta=%d", delta), func(t *testing.T) {
+			walRebootExpectDefect(t, "TestWALReboot_TruncatedTailReplays", func(tb testing.TB) {
 				walRebootDamagedTailScenario(tb, delta)
 			})
 		})
@@ -133,8 +144,15 @@ func walRebootDamageWAL(t testing.TB, dataDir string, delta int64) {
 }
 
 // walRebootDamageDeltas are the WAL length changes the damaged-tail scenario
-// applies.
-var walRebootDamageDeltas = []int64{-1, -100, 1, 4096}
+// applies and the pinned go-qrdb replays: a tail extended by a stray byte or
+// a zero-filled page.
+var walRebootDamageDeltas = []int64{1, 4096}
+
+// walRebootTruncatedDeltas are the WAL tail truncations the pinned go-qrdb
+// still refuses to open (encfs: block authentication failed on the last
+// synced frame). TestWALRebootDefect_DamagedTailReplays guards them until
+// the fix lands; then move them into walRebootDamageDeltas.
+var walRebootTruncatedDeltas = []int64{-1, -100}
 
 // (2c) A torn or zero-extended WAL tail must not make the store
 // unopenable: a durable prefix (run 0, synced by a clean Close and a
@@ -201,38 +219,14 @@ func walRebootSurvivingPrefix(t testing.TB, node *qrdbnode.Node, run, n int) int
 }
 
 // newWALRebootTestKEK returns an unsealed in-memory barrier whose root key wraps encfs file keys.
-func newWALRebootTestKEK(t testing.TB) *qrdbsdk.StorageBarrier {
+func walRebootReadWAL(t testing.TB, dataDir string) (string, []byte) {
 	t.Helper()
-	ctx := context.Background()
-	strategy, err := qrdbsdk.NewSoftwareStrategy(ctx, []byte("wal-reboot-repro-passphrase"))
+	logs, err := filepath.Glob(filepath.Join(dataDir, "pebble", "*.log"))
 	require.NoError(t, err)
-	barrier, err := qrdbsdk.NewStorageBarrier(slog.New(slog.DiscardHandler), qrdbsdk.NewMemoryBackend(),
-		qrdbsdk.BarrierConfig{PreferenceOrder: []qrdbsdk.StrategyID{strategy.ID()}, RootKeyPath: "wal-reboot-repro/root"},
-		strategy)
+	require.NotEmpty(t, logs)
+	b, err := os.ReadFile(logs[len(logs)-1])
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = barrier.Close() })
-	creds, err := qrdbsdk.NewCredentials(ctx, []byte("wal-reboot-repro-passphrase"))
-	require.NoError(t, err)
-	require.NoError(t, barrier.Initialize(ctx, creds))
-	return barrier
-}
-
-func walRebootOpenEncryptedStore(t testing.TB, dir string, kek *qrdbsdk.StorageBarrier) (*qrdbsdk.PebbleStorage, error) {
-	t.Helper()
-	cfg := qrdbsdk.TestPebbleConfig(dir)
-	cfg.SyncWrites = true
-	cfg.FS = qrdbsdk.EncryptedPebbleConfig(dir, kek).FS
-	return qrdbsdk.NewPebbleStorage(cfg)
-}
-
-func walRebootReadWAL(t testing.TB, dir string) (string, []byte) {
-	t.Helper()
-	logs, err := filepath.Glob(filepath.Join(dir, "*.log"))
-	require.NoError(t, err)
-	require.Len(t, logs, 1)
-	b, err := os.ReadFile(logs[0])
-	require.NoError(t, err)
-	return logs[0], b
+	return logs[len(logs)-1], b
 }
 
 // (2d) A synced write leaves a partial encfs block on disk; the next synced
@@ -241,39 +235,27 @@ func walRebootReadWAL(t testing.TB, dir string) (string, []byte) {
 // Sync made durable.
 func walRebootTornPartialBlockScenario(t testing.TB) {
 	dir := t.TempDir()
-	kek := newWALRebootTestKEK(t)
-	store, err := walRebootOpenEncryptedStore(t, dir, kek)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = store.Close() })
+	node := walRebootFirstBoot(t, dir)
+	t.Cleanup(func() { _ = node.Close() })
 
 	const synced, more = 4, 4
-	for i := 0; i < synced; i++ {
-		k, v := walRebootRecord(0, i)
-		require.NoError(t, store.Set([]byte(k), v))
-	}
-	_, first := walRebootReadWAL(t, dir)
-	for i := synced; i < synced+more; i++ {
-		k, v := walRebootRecord(0, i)
-		require.NoError(t, store.Set([]byte(k), v))
-	}
-	walPath, second := walRebootReadWAL(t, dir)
-	require.Greater(t, len(second), len(first), "the second Sync must extend the WAL")
-	require.Less(t, len(second)-len(first), 4096, "both Syncs must land in the same partial block")
+	walRebootPut(t, node, 0, synced)
+	walPath, first := walRebootReadWAL(t, dir)
+	walRebootPut(t, node, 1, more)
+	secondPath, second := walRebootReadWAL(t, dir)
+	require.Equal(t, walPath, secondPath, "both writes must land in the same WAL")
+	require.Greater(t, len(second), len(first), "the second write must extend the WAL")
+	require.Less(t, len(second)-len(first), 4096, "both writes must land in the same partial block")
 
 	crashed := walRebootCrashCopy(t, dir)
-	require.NoError(t, store.Close())
-	// The rewrite reached disk up to split; the rest of the block is still the first Sync's.
+	require.NoError(t, node.Close())
+	// The rewrite reached disk up to split; the rest of the block is still the first write's.
 	split := len(first) - 100
 	torn := append(append([]byte(nil), second[:split]...), first[split:]...)
-	require.NoError(t, os.WriteFile(filepath.Join(crashed, filepath.Base(walPath)), torn, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(crashed, "pebble", filepath.Base(walPath)), torn, 0o600))
 
-	reopened, err := walRebootOpenEncryptedStore(t, crashed, kek)
-	require.NoError(t, err, "replay after a torn overwrite of the synced partial block")
+	reopened, err := walRebootUnsealBoot(t, crashed)
 	t.Cleanup(func() { _ = reopened.Close() })
-	for i := 0; i < synced; i++ {
-		k, want := walRebootRecord(0, i)
-		got, err := reopened.Get([]byte(k))
-		require.NoError(t, err, "synced record %s", k)
-		require.Equal(t, want, got, "synced record %s", k)
-	}
+	require.NoError(t, err, "replay after a torn overwrite of the written partial block")
+	walRebootCheck(t, reopened, 1, synced)
 }
