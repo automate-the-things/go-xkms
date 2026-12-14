@@ -503,9 +503,10 @@ type Server struct {
 	peerGate         *peergate.Gate
 	peerEvidenceDAOs atomic.Pointer[qrdbsdk.DAOFactory]
 
-	// deviceRegistry is the backend-mode device registry RegisterPhoneBackend
-	// verifies a phone against; opened on the datastore at first use.
-	// Guarded by mu.
+	// deviceRegistry is the paired-device registry: the service's device:*
+	// verbs act on it and RegisterPhoneBackend verifies a phone against it.
+	// Built at startup (initializeDeviceRegistry); a server assembled without
+	// New opens it on the datastore at first use. Guarded by mu.
 	deviceRegistry *devicereg.Registry
 
 	// restListener, when non-nil, is handed to the REST transport so it
@@ -937,6 +938,13 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		return nil, &ErrServiceInit{Service: "trust root store", Err: err}
 	}
 
+	// Initialize the paired-device registry behind the device:* verbs
+	if err := s.initializeDeviceRegistry(); err != nil {
+		cancel()
+		s.closeBackends()
+		return nil, &ErrServiceInit{Service: "device registry", Err: err}
+	}
+
 	// Initialize the key-policy record store
 	if err := s.initializeKeyPolicyStore(); err != nil {
 		cancel()
@@ -1152,6 +1160,9 @@ func (s *Server) composedStores() *compose.Stores {
 		}
 	}
 	s.buildOIDCCredentials()
+	s.mu.RLock()
+	devices := s.deviceRegistry
+	s.mu.RUnlock()
 	stores := &compose.Stores{
 		PasswordStore:   s.passwordStore,
 		PasswordManager: s.passwordManager,
@@ -1162,6 +1173,7 @@ func (s *Server) composedStores() *compose.Stores {
 		TPMPolicies:     s.tpmPolicies,
 		KeyVersions:     s.keyVersions,
 		TrustRoots:      s.trustRoots,
+		Devices:         devices,
 		KeyPolicies:     s.keyPolicies,
 		OIDCCredentials: s.oidcCredentials,
 	}
@@ -1850,6 +1862,26 @@ func (s *Server) initializeTrustRootStore() error {
 	s.trustRoots = store
 	s.peerTrustRoots.Store(store)
 	s.logger.Info("xkms feature on", "feature", compose.FeatureTrustRoots)
+	return nil
+}
+
+// initializeDeviceRegistry builds the paired-device registry
+// (compose.BuildDeviceRegistry, the path an embedding host's module takes)
+// over the devicereg.DatabaseName database. The service's device:* verbs and
+// the phone backend's per-request device check share this one registry.
+func (s *Server) initializeDeviceRegistry() error {
+	daos, err := s.daoFactory(devicereg.DatabaseName)
+	if err != nil {
+		return err
+	}
+	reg, err := compose.BuildDeviceRegistry(daos)
+	if err != nil {
+		return &ErrStorageCreate{Resource: "device registry storage", Err: err}
+	}
+	s.mu.Lock()
+	s.deviceRegistry = reg
+	s.mu.Unlock()
+	s.logger.Info("xkms feature on", "feature", compose.FeatureDevices)
 	return nil
 }
 
