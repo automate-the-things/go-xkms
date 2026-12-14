@@ -48,11 +48,15 @@ const (
 )
 
 var (
-	aliceA   = &auth.Identity{Subject: "alice", TenantID: tenantA}
-	bobA     = &auth.Identity{Subject: "bob", TenantID: tenantA}
-	adminB   = &auth.Identity{Subject: "b-admin", TenantID: tenantB}
-	aliceB   = &auth.Identity{Subject: "alice", TenantID: tenantB}
-	platform = &auth.Identity{Subject: "root", TenantID: qrdbsdk.SystemTenantID}
+	// Each identity is a bound account (Subject = UserSubject(UserID)):
+	// User-scope ownership is decided on the bound account. aliceB is the
+	// same account number in another tenant, so equal subjects in two
+	// tenants stay covered.
+	aliceA   = boundAccount(tenantA, 7, "alice")
+	bobA     = boundAccount(tenantA, 8, "bob")
+	adminB   = boundAccount(tenantB, 9, "b-admin")
+	aliceB   = boundAccount(tenantB, 7, "alice")
+	platform = boundAccount(qrdbsdk.SystemTenantID, 1, "root")
 )
 
 func as(id *auth.Identity) context.Context {
@@ -76,7 +80,14 @@ func (g grants) AuthorizeCaller(ctx context.Context, resource, action string) er
 }
 
 // serviceGrants holds ssh:service for alice of tenant A and tenant B's admin.
-var serviceGrants = grants{tenantA + "/alice": true, tenantB + "/b-admin": true}
+var serviceGrants = grants{tenantA + "/7": true, tenantB + "/9": true}
+
+// boundAccount returns an identity bound to account userID in tenantID.
+func boundAccount(tenantID string, userID uint64, username string) *auth.Identity {
+	id := &auth.Identity{TenantID: tenantID}
+	id.BindUser(userID, username)
+	return id
+}
 
 // newTestClient returns the tenancy client over an empty in-memory datastore
 // and, when withBackend is set, a software crypto backend named "software".
@@ -148,13 +159,13 @@ func TestKeys_OwnerBinding(t *testing.T) {
 	c, _ := newTestClient(t, false)
 	empty, _ := newTestClient(t, false)
 	generate(t, c, adminB, "tenant", tenantB, "b-key")
-	generate(t, c, bobA, "user", "bob", "bob-key")
-	generate(t, c, aliceB, "user", "alice", "alice-b-key")
+	generate(t, c, bobA, "user", "8", "bob-key")
+	generate(t, c, aliceB, "user", "7", "alice-b-key")
 	generate(t, c, adminB, "service", "b-admin", "svc-key")
 
 	refs := map[string]sdkssh.GetKeyRequest{
 		"tenant": {Scope: "tenant", Owner: tenantB, Name: "b-key"},
-		"user":   {Scope: "user", Owner: "bob", Name: "bob-key"},
+		"user":   {Scope: "user", Owner: "8", Name: "bob-key"},
 	}
 	for name, ref := range refs {
 		t.Run(name, func(t *testing.T) {
@@ -189,7 +200,7 @@ func TestKeys_OwnerBinding(t *testing.T) {
 	// alice-b-key is genuinely absent, and a key she creates there under the
 	// same name is hers, not a replacement of tenant B's.
 	t.Run("same subject other tenant", func(t *testing.T) {
-		ref := sdkssh.GetKeyRequest{Scope: "user", Owner: "alice", Name: "alice-b-key"}
+		ref := sdkssh.GetKeyRequest{Scope: "user", Owner: "7", Name: "alice-b-key"}
 		_, err := c.Keys().Get(as(aliceA), ref)
 		_, miss := empty.Keys().Get(as(aliceA), ref)
 		require.Error(t, err)
@@ -197,7 +208,7 @@ func TestKeys_OwnerBinding(t *testing.T) {
 		_, err = c.Keys().Signer(as(aliceA), ref)
 		require.Error(t, err)
 
-		mine := generate(t, c, aliceA, "user", "alice", "alice-b-key")
+		mine := generate(t, c, aliceA, "user", "7", "alice-b-key")
 		theirs, err := c.Keys().Get(as(aliceB), ref)
 		require.NoError(t, err)
 		assert.NotEqual(t, theirs.Fingerprint, mine.Fingerprint, "tenant B's key was replaced")
@@ -205,7 +216,7 @@ func TestKeys_OwnerBinding(t *testing.T) {
 	})
 
 	// Nothing was deleted or planted.
-	for id, owner := range map[*auth.Identity][2]string{adminB: {"tenant", tenantB}, bobA: {"user", "bob"}, aliceB: {"user", "alice"}} {
+	for id, owner := range map[*auth.Identity][2]string{adminB: {"tenant", tenantB}, bobA: {"user", "8"}, aliceB: {"user", "7"}} {
 		keys, err := c.Keys().List(as(id), sdkssh.ListKeysRequest{Scope: owner[0], Owner: owner[1]})
 		require.NoError(t, err)
 		require.Len(t, keys, 1, "%s's keys changed", id.Subject)
@@ -266,8 +277,8 @@ func TestKeys_ServiceScope(t *testing.T) {
 func TestKeys_PlatformCannotReachPersonalKeys(t *testing.T) {
 	c, _ := newTestClient(t, false)
 	empty, _ := newTestClient(t, false)
-	generate(t, c, bobA, "user", "bob", "bob-key")
-	ref := sdkssh.GetKeyRequest{Scope: "user", Owner: "bob", Name: "bob-key"}
+	generate(t, c, bobA, "user", "8", "bob-key")
+	ref := sdkssh.GetKeyRequest{Scope: "user", Owner: "8", Name: "bob-key"}
 
 	_, err := c.Keys().Get(as(platform), ref)
 	_, miss := empty.Keys().Get(as(platform), ref)
@@ -283,8 +294,8 @@ func TestKeys_PlatformCannotReachPersonalKeys(t *testing.T) {
 	require.NoError(t, err, "bob's key must survive the platform's refused delete")
 
 	// The platform's own personal keys are its own.
-	generate(t, c, platform, "user", "root", "root-key")
-	_, err = c.Keys().Get(as(platform), sdkssh.GetKeyRequest{Scope: "user", Owner: "root", Name: "root-key"})
+	generate(t, c, platform, "user", "1", "root-key")
+	_, err = c.Keys().Get(as(platform), sdkssh.GetKeyRequest{Scope: "user", Owner: "1", Name: "root-key"})
 	require.NoError(t, err)
 }
 
@@ -292,9 +303,9 @@ func TestKeys_PlatformCannotReachPersonalKeys(t *testing.T) {
 func TestKeys_Owners(t *testing.T) {
 	c, _ := newTestClient(t, false)
 	generate(t, c, aliceA, "tenant", tenantA, "a-key")
-	generate(t, c, aliceA, "user", "alice", "alice-key")
+	generate(t, c, aliceA, "user", "7", "alice-key")
 	generate(t, c, aliceA, "service", "alice", "alice-svc")
-	generate(t, c, aliceB, "user", "alice", "alice-b-key")
+	generate(t, c, aliceB, "user", "7", "alice-b-key")
 
 	// Alice sees exactly her three; the alice of tenant B exactly hers.
 	keys, err := c.Keys().List(as(aliceA), sdkssh.ListKeysRequest{})
@@ -305,24 +316,24 @@ func TestKeys_Owners(t *testing.T) {
 	}
 	assert.ElementsMatch(t, []string{"a-key", "alice-key", "alice-svc"}, names)
 
-	keys, err = c.Keys().List(as(aliceB), sdkssh.ListKeysRequest{Scope: "user", Owner: "alice"})
+	keys, err = c.Keys().List(as(aliceB), sdkssh.ListKeysRequest{Scope: "user", Owner: "7"})
 	require.NoError(t, err)
 	require.Len(t, keys, 1)
 	assert.Equal(t, "alice-b-key", keys[0].Name)
 
-	signer, err := c.Keys().Signer(as(aliceA), sdkssh.GetKeyRequest{Scope: "user", Owner: "alice", Name: "alice-key"})
+	signer, err := c.Keys().Signer(as(aliceA), sdkssh.GetKeyRequest{Scope: "user", Owner: "7", Name: "alice-key"})
 	require.NoError(t, err)
 	_, err = signer.Sign(rand.Reader, []byte("payload"))
 	require.NoError(t, err)
-	_, err = c.Keys().ExportPublic(as(aliceA), sdkssh.ExportRequest{Scope: "user", Owner: "alice", Name: "alice-key"})
+	_, err = c.Keys().ExportPublic(as(aliceA), sdkssh.ExportRequest{Scope: "user", Owner: "7", Name: "alice-key"})
 	require.NoError(t, err)
-	require.NoError(t, c.Keys().Delete(as(aliceA), sdkssh.DeleteKeyRequest{Scope: "user", Owner: "alice", Name: "alice-key"}))
+	require.NoError(t, c.Keys().Delete(as(aliceA), sdkssh.DeleteKeyRequest{Scope: "user", Owner: "7", Name: "alice-key"}))
 
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
 	block, err := gossh.MarshalPrivateKey(priv, "")
 	require.NoError(t, err)
-	imported, err := c.Keys().Import(as(aliceA), sdkssh.ImportRequest{Scope: "user", Owner: "alice", Name: "imported", PEM: pem.EncodeToMemory(block)}, nil)
+	imported, err := c.Keys().Import(as(aliceA), sdkssh.ImportRequest{Scope: "user", Owner: "7", Name: "imported", PEM: pem.EncodeToMemory(block)}, nil)
 	require.NoError(t, err)
 	assert.Equal(t, "imported", imported.Name)
 }
@@ -485,24 +496,24 @@ func TestAuthorizedKeys_OwnerBinding(t *testing.T) {
 	c, _ := newTestClient(t, false)
 	empty, _ := newTestClient(t, false)
 	line, pub := publicLine(t)
-	require.NoError(t, c.AuthorizedKeys().Add(as(bobA), sdkssh.AddAuthorizedKeyRequest{Scope: "user", Owner: "bob", Name: "bob-entry", Line: line}))
+	require.NoError(t, c.AuthorizedKeys().Add(as(bobA), sdkssh.AddAuthorizedKeyRequest{Scope: "user", Owner: "8", Name: "bob-entry", Line: line}))
 
 	ctx := as(aliceA)
-	_, err := c.AuthorizedKeys().Get(ctx, "user", "bob", "bob-entry")
-	_, miss := empty.AuthorizedKeys().Get(ctx, "user", "bob", "bob-entry")
+	_, err := c.AuthorizedKeys().Get(ctx, "user", "8", "bob-entry")
+	_, miss := empty.AuthorizedKeys().Get(ctx, "user", "8", "bob-entry")
 	requireRefusedAsMissing(t, err, miss)
-	_, err = c.AuthorizedKeys().Verify(ctx, "user", "bob", pub)
-	_, miss = empty.AuthorizedKeys().Verify(ctx, "user", "bob", pub)
+	_, err = c.AuthorizedKeys().Verify(ctx, "user", "8", pub)
+	_, miss = empty.AuthorizedKeys().Verify(ctx, "user", "8", pub)
 	requireRefusedAsMissing(t, err, miss)
 	requireRefusedAsMissing(t,
-		c.AuthorizedKeys().Remove(ctx, "user", "bob", "bob-entry"),
-		empty.AuthorizedKeys().Remove(ctx, "user", "bob", "bob-entry"))
+		c.AuthorizedKeys().Remove(ctx, "user", "8", "bob-entry"),
+		empty.AuthorizedKeys().Remove(ctx, "user", "8", "bob-entry"))
 
-	err = c.AuthorizedKeys().Add(ctx, sdkssh.AddAuthorizedKeyRequest{Scope: "user", Owner: "bob", Name: "planted", Line: line})
+	err = c.AuthorizedKeys().Add(ctx, sdkssh.AddAuthorizedKeyRequest{Scope: "user", Owner: "8", Name: "planted", Line: line})
 	var notFound *pkgauthorized.NotFoundError
 	require.True(t, errors.As(err, &notFound), "a refused add is the entry's not-found, got %v", err)
 
-	entries, err := c.AuthorizedKeys().List(ctx, sdkssh.ListAuthorizedKeysRequest{Scope: "user", Owner: "bob"})
+	entries, err := c.AuthorizedKeys().List(ctx, sdkssh.ListAuthorizedKeysRequest{Scope: "user", Owner: "8"})
 	require.NoError(t, err)
 	assert.Empty(t, entries)
 	entries, err = c.AuthorizedKeys().List(as(bobA), sdkssh.ListAuthorizedKeysRequest{})
@@ -517,11 +528,11 @@ func TestAuthorizedKeys_OwnerBinding(t *testing.T) {
 	require.Error(t, err)
 
 	// The owner reaches its entry.
-	_, err = c.AuthorizedKeys().Get(as(bobA), "user", "bob", "bob-entry")
+	_, err = c.AuthorizedKeys().Get(as(bobA), "user", "8", "bob-entry")
 	require.NoError(t, err)
-	_, err = c.AuthorizedKeys().Verify(as(bobA), "user", "bob", pub)
+	_, err = c.AuthorizedKeys().Verify(as(bobA), "user", "8", pub)
 	require.NoError(t, err)
-	require.NoError(t, c.AuthorizedKeys().Remove(as(bobA), "user", "bob", "bob-entry"))
+	require.NoError(t, c.AuthorizedKeys().Remove(as(bobA), "user", "8", "bob-entry"))
 }
 
 // TestSession_Refusals proves a session never authenticates with a foreign
@@ -529,18 +540,18 @@ func TestAuthorizedKeys_OwnerBinding(t *testing.T) {
 // network dial.
 func TestSession_Refusals(t *testing.T) {
 	c, _ := newTestClient(t, false)
-	generate(t, c, bobA, "user", "bob", "bob-key")
+	generate(t, c, bobA, "user", "8", "bob-key")
 	generate(t, c, adminB, "tenant", tenantB, "b-key")
 
 	cases := map[string]struct {
 		id  *auth.Identity
 		req sdkssh.SessionDialRequest
 	}{
-		"foreign key": {aliceA, sdkssh.SessionDialRequest{KeyScope: "user", KeyOwner: "bob", KeyName: "bob-key", Host: "h.example.com", User: "u"}},
-		"foreign pins": {bobA, sdkssh.SessionDialRequest{KeyScope: "user", KeyOwner: "bob", KeyName: "bob-key",
+		"foreign key": {aliceA, sdkssh.SessionDialRequest{KeyScope: "user", KeyOwner: "8", KeyName: "bob-key", Host: "h.example.com", User: "u"}},
+		"foreign pins": {bobA, sdkssh.SessionDialRequest{KeyScope: "user", KeyOwner: "8", KeyName: "bob-key",
 			HostKeyScope: "tenant", HostKeyOwner: tenantB, Host: "h.example.com", User: "u"}},
 		"platform across partitions": {platform, sdkssh.SessionDialRequest{KeyScope: "tenant", KeyOwner: tenantB, KeyName: "b-key",
-			HostKeyScope: "user", HostKeyOwner: "root", Host: "h.example.com", User: "u"}},
+			HostKeyScope: "user", HostKeyOwner: "1", Host: "h.example.com", User: "u"}},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -555,21 +566,21 @@ func TestSession_Refusals(t *testing.T) {
 	var scopeErr *sdkssh.InvalidScopeError
 	_, err := c.Session().Dial(as(aliceA), sdkssh.SessionDialRequest{KeyScope: "galaxy"})
 	require.True(t, errors.As(err, &scopeErr))
-	_, err = c.Session().Dial(as(bobA), sdkssh.SessionDialRequest{KeyScope: "user", KeyOwner: "bob", HostKeyScope: "galaxy"})
+	_, err = c.Session().Dial(as(bobA), sdkssh.SessionDialRequest{KeyScope: "user", KeyOwner: "8", HostKeyScope: "galaxy"})
 	require.True(t, errors.As(err, &scopeErr))
 }
 
 // TestConsole_Refusals proves a console never opens with a foreign key.
 func TestConsole_Refusals(t *testing.T) {
 	c, _ := newTestClient(t, false)
-	generate(t, c, bobA, "user", "bob", "bob-key")
+	generate(t, c, bobA, "user", "8", "bob-key")
 
-	_, err := c.Console(as(aliceA), sdkssh.ConsoleConnectRequest{KeyScope: "user", KeyOwner: "bob", KeyName: "bob-key", Host: "h.example.com", User: "u"}, sdkssh.ConsoleConfig{})
+	_, err := c.Console(as(aliceA), sdkssh.ConsoleConnectRequest{KeyScope: "user", KeyOwner: "8", KeyName: "bob-key", Host: "h.example.com", User: "u"}, sdkssh.ConsoleConfig{})
 	var refusal *OwnerBindingError
 	require.True(t, errors.As(err, &refusal), "expected a refusal, got %v", err)
 	assert.Equal(t, "console", refusal.Op)
 	assert.Equal(t, tenantA, refusal.CallerTenantID)
-	assert.Equal(t, "alice", refusal.CallerSubject)
+	assert.Equal(t, "7", refusal.CallerSubject)
 
 	var scopeErr *sdkssh.InvalidScopeError
 	_, err = c.Console(as(aliceA), sdkssh.ConsoleConnectRequest{KeyScope: "galaxy"}, sdkssh.ConsoleConfig{})
@@ -581,7 +592,7 @@ func TestConsole_Refusals(t *testing.T) {
 // backend keys, each signing with its own material.
 func TestBackendKeys_NamespacedPerTenant(t *testing.T) {
 	c, kp := newTestClient(t, true)
-	req := sdkssh.GenerateRequest{Scope: "user", Owner: "alice", Name: "hw", Algorithm: "ecdsa-p256", Backend: "software"}
+	req := sdkssh.GenerateRequest{Scope: "user", Owner: "7", Name: "hw", Algorithm: "ecdsa-p256", Backend: "software"}
 	keyA, err := c.Keys().Generate(as(aliceA), req)
 	require.NoError(t, err)
 	keyB, err := c.Keys().Generate(as(aliceB), req)
@@ -590,7 +601,7 @@ func TestBackendKeys_NamespacedPerTenant(t *testing.T) {
 	assert.Equal(t, keyA.BackendKeyID, keyB.BackendKeyID, "the addresses collide; only the tenant namespace separates them")
 
 	for id, key := range map[*auth.Identity]*sdkssh.Key{aliceA: keyA, aliceB: keyB} {
-		signer, err := c.Keys().Signer(as(id), sdkssh.GetKeyRequest{Scope: "user", Owner: "alice", Name: "hw"})
+		signer, err := c.Keys().Signer(as(id), sdkssh.GetKeyRequest{Scope: "user", Owner: "7", Name: "hw"})
 		require.NoError(t, err)
 		sig, err := signer.Sign(rand.Reader, []byte("payload"))
 		require.NoError(t, err)
@@ -608,17 +619,17 @@ func TestBackendKeys_NamespacedPerTenant(t *testing.T) {
 	assert.True(t, tenants[tenantA] && tenants[tenantB], "backend keys must carry their tenant, got %v", tenants)
 
 	// A platform backend key carries no tenant.
-	_, err = c.Keys().Generate(as(platform), sdkssh.GenerateRequest{Scope: "user", Owner: "root", Name: "hw", Algorithm: "ed25519", Backend: "software"})
+	_, err = c.Keys().Generate(as(platform), sdkssh.GenerateRequest{Scope: "user", Owner: "1", Name: "hw", Algorithm: "ed25519", Backend: "software"})
 	require.NoError(t, err)
 
 	// Deleting tenant A's key leaves tenant B's signer working.
-	require.NoError(t, c.Keys().Delete(as(aliceA), sdkssh.DeleteKeyRequest{Scope: "user", Owner: "alice", Name: "hw"}))
-	_, err = c.Keys().Signer(as(aliceB), sdkssh.GetKeyRequest{Scope: "user", Owner: "alice", Name: "hw"})
+	require.NoError(t, c.Keys().Delete(as(aliceA), sdkssh.DeleteKeyRequest{Scope: "user", Owner: "7", Name: "hw"}))
+	_, err = c.Keys().Signer(as(aliceB), sdkssh.GetKeyRequest{Scope: "user", Owner: "7", Name: "hw"})
 	require.NoError(t, err)
 }
 
 // TestBackendKeys_DistinctAddressesDoNotCollide is the end-to-end regression
-// for go-xkms#1238: "user/a-b/c" and "user/a/b-c" are two distinct SSH key
+// for go-xkms#1238: "user/12/3" and "user/1/23" are two distinct SSH key
 // addresses (owner="a-b" name="c" vs. owner="a" name="b-c"), and each must
 // generate, sign and round-trip through Get as its own key on the real
 // software backend -- not silently alias the other's backend CN. Both
@@ -628,21 +639,23 @@ func TestBackendKeys_NamespacedPerTenant(t *testing.T) {
 // addresses through one backend namespace.
 func TestBackendKeys_DistinctAddressesDoNotCollide(t *testing.T) {
 	c, kp := newTestClient(t, true)
-	platformAB := &auth.Identity{Subject: "a-b", TenantID: qrdbsdk.SystemTenantID}
-	platformA := &auth.Identity{Subject: "a", TenantID: qrdbsdk.SystemTenantID}
+	// Bound accounts 12 and 1: user/12/3 and user/1/23 collide if the
+	// address parts are joined without a separator.
+	platformAB := boundAccount(qrdbsdk.SystemTenantID, 12, "a-b")
+	platformA := boundAccount(qrdbsdk.SystemTenantID, 1, "a")
 	ctx := context.Background()
 
 	key1, err := c.Keys().Generate(as(platformAB), sdkssh.GenerateRequest{
-		Scope: "user", Owner: "a-b", Name: "c", Algorithm: "ed25519", Backend: "software",
+		Scope: "user", Owner: "12", Name: "3", Algorithm: "ed25519", Backend: "software",
 	})
 	require.NoError(t, err)
 	key2, err := c.Keys().Generate(as(platformA), sdkssh.GenerateRequest{
-		Scope: "user", Owner: "a", Name: "b-c", Algorithm: "ed25519", Backend: "software",
+		Scope: "user", Owner: "1", Name: "23", Algorithm: "ed25519", Backend: "software",
 	})
 	require.NoError(t, err)
 
 	require.NotEqual(t, key1.BackendKeyID, key2.BackendKeyID,
-		"user/a-b/c and user/a/b-c must not share a backend key")
+		"user/12/3 and user/1/23 must not share a backend key")
 	require.NotEqual(t, key1.Fingerprint, key2.Fingerprint)
 
 	all, err := kp.ListKeys(ctx)
@@ -652,9 +665,9 @@ func TestBackendKeys_DistinctAddressesDoNotCollide(t *testing.T) {
 	// Each address's Signer produces a signature that verifies only under
 	// its own address's public key -- proving the two are genuinely
 	// distinct keys, not one key answering for both addresses.
-	signer1, err := c.Keys().Signer(as(platformAB), sdkssh.GetKeyRequest{Scope: "user", Owner: "a-b", Name: "c"})
+	signer1, err := c.Keys().Signer(as(platformAB), sdkssh.GetKeyRequest{Scope: "user", Owner: "12", Name: "3"})
 	require.NoError(t, err)
-	signer2, err := c.Keys().Signer(as(platformA), sdkssh.GetKeyRequest{Scope: "user", Owner: "a", Name: "b-c"})
+	signer2, err := c.Keys().Signer(as(platformA), sdkssh.GetKeyRequest{Scope: "user", Owner: "1", Name: "23"})
 	require.NoError(t, err)
 
 	msg := []byte("go-xkms#1238")
@@ -670,16 +683,16 @@ func TestBackendKeys_DistinctAddressesDoNotCollide(t *testing.T) {
 
 	require.NoError(t, pub1.Verify(msg, sig1))
 	require.NoError(t, pub2.Verify(msg, sig2))
-	require.Error(t, pub1.Verify(msg, sig2), "user/a-b/c's key must not accept user/a/b-c's signature")
-	require.Error(t, pub2.Verify(msg, sig1), "user/a/b-c's key must not accept user/a-b/c's signature")
+	require.Error(t, pub1.Verify(msg, sig2), "user/12/3's key must not accept user/1/23's signature")
+	require.Error(t, pub2.Verify(msg, sig1), "user/1/23's key must not accept user/12/3's signature")
 
 	// Get round-trips each address back to its own metadata and public key.
-	got1, err := c.Keys().Get(as(platformAB), sdkssh.GetKeyRequest{Scope: "user", Owner: "a-b", Name: "c"})
+	got1, err := c.Keys().Get(as(platformAB), sdkssh.GetKeyRequest{Scope: "user", Owner: "12", Name: "3"})
 	require.NoError(t, err)
 	assert.Equal(t, key1.PublicKey, got1.PublicKey)
 	assert.Equal(t, key1.BackendKeyID, got1.BackendKeyID)
 
-	got2, err := c.Keys().Get(as(platformA), sdkssh.GetKeyRequest{Scope: "user", Owner: "a", Name: "b-c"})
+	got2, err := c.Keys().Get(as(platformA), sdkssh.GetKeyRequest{Scope: "user", Owner: "1", Name: "23"})
 	require.NoError(t, err)
 	assert.Equal(t, key2.PublicKey, got2.PublicKey)
 	assert.Equal(t, key2.BackendKeyID, got2.BackendKeyID)
@@ -689,7 +702,7 @@ func TestBackendKeys_DistinctAddressesDoNotCollide(t *testing.T) {
 // unknown backend as the resolver does.
 func TestBackendKeys_UnknownBackend(t *testing.T) {
 	c, _ := newTestClient(t, true)
-	_, err := c.Keys().Generate(as(aliceA), sdkssh.GenerateRequest{Scope: "user", Owner: "alice", Name: "hw", Algorithm: "ed25519", Backend: "nope"})
+	_, err := c.Keys().Generate(as(aliceA), sdkssh.GenerateRequest{Scope: "user", Owner: "7", Name: "hw", Algorithm: "ed25519", Backend: "nope"})
 	var notFound *sshbackend.BackendNotFoundError
 	require.True(t, errors.As(err, &notFound), "got %v", err)
 }
@@ -708,7 +721,7 @@ func TestTenantResolver_NilProvider(t *testing.T) {
 
 func TestErrors(t *testing.T) {
 	miss := &pkgkeys.KeyNotFoundError{ID: "user/bob/k"}
-	refusal := &OwnerBindingError{Op: "keys.get", Scope: "user", Owner: "bob", Err: miss}
+	refusal := &OwnerBindingError{Op: "keys.get", Scope: "user", Owner: "8", Err: miss}
 	assert.Equal(t, miss.Error(), refusal.Error())
 	assert.Same(t, miss, errors.Unwrap(refusal))
 
@@ -717,7 +730,7 @@ func TestErrors(t *testing.T) {
 
 	// A nil genuine miss -- the empty partition answering -- is still a
 	// refusal, carrying the invariant failure.
-	err := newOwnerBindingError(context.Background(), "keys.generate", "user", "bob", nil, nil)
+	err := newOwnerBindingError(context.Background(), "keys.generate", "user", "8", nil, nil)
 	var partitionErr *EmptyPartitionError
 	require.True(t, errors.As(err, &partitionErr))
 	var binding *OwnerBindingError
