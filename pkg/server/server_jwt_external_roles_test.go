@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	qrdbuser "github.com/jeremyhahn/go-qrdb/pkg/user"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -72,6 +73,60 @@ func TestServer_CreateJWTAuthenticator_ExternalKeyDropsClaimRoles(t *testing.T) 
 	identity := bearerIdentity(t, jwtAuth, tok)
 	assert.Equal(t, "idp-user", identity.Subject)
 	assert.Empty(t, identity.Roles)
+
+	// The node's system Admin account exists; an external token naming it,
+	// by its subject or by a username claim, never takes on its roles.
+	rec, err := server.UserRecords().LookupUserRecord(qrdbsdk.ContextWithTenant(context.Background(), qrdbsdk.SystemTenantID), qrdbsdk.SystemTenantID, "admin")
+	require.NoError(t, err)
+	require.NotNil(t, rec)
+	require.NotEmpty(t, rec.RoleIDs)
+	for _, claims := range []jwt.MapClaims{
+		{"sub": "eve", "username": "admin", "tenant_id": qrdbsdk.SystemTenantID},
+		{"sub": "admin", "username": "admin", "tenant_id": qrdbsdk.SystemTenantID, "sub_kind": "username"},
+	} {
+		claims["iss"] = "https://idp.example.com"
+		claims["aud"] = "xkms"
+		claims["exp"] = time.Now().Add(time.Hour).Unix()
+		tok, err := jwt.NewWithClaims(jwt.SigningMethodES256, claims).SignedString(key)
+		require.NoError(t, err)
+		identity := bearerIdentity(t, jwtAuth, tok)
+		assert.Empty(t, identity.Roles, "claims %v", claims)
+	}
+}
+
+// TestServer_EnsureUserRecord_CreatesAndReconciles checks that EnsureUserRecord
+// creates a missing record, and puts an existing record's roles and
+// lifecycle back to the ones asked for.
+func TestServer_EnsureUserRecord_CreatesAndReconciles(t *testing.T) {
+	xkms.Reset()
+	defer xkms.Reset()
+
+	server, err := newServerWithCleanup(t, createMinimalConfig(t))
+	require.NoError(t, err)
+	defer func() { _ = server.Shutdown() }()
+	require.NotNil(t, server.qrdbNode)
+	users := server.qrdbNode.UserService()
+	require.NotNil(t, users)
+
+	tenant := qrdbsdk.SystemTenantID
+	ctx := qrdbsdk.ContextWithTenant(context.Background(), tenant)
+	adminRole := qrdbsdk.SystemRoleID(tenant, qrdbsdk.RoleNameAdmin)
+	require.NoError(t, server.EnsureUserRecord(ctx, tenant, "ensure-owner", []string{adminRole}))
+	rec, err := users.GetUserByUsername(ctx, tenant, "ensure-owner")
+	require.NoError(t, err)
+	assert.Equal(t, []string{adminRole}, rec.RoleIDs)
+	assert.Equal(t, qrdbuser.LifecycleActive, rec.Lifecycle)
+
+	_, err = users.UpdateUser(ctx, &qrdbuser.UpdateUserRequest{ID: rec.ID, RoleIDs: []string{}})
+	require.NoError(t, err)
+	require.NoError(t, users.DisableUser(ctx, rec.ID))
+
+	require.NoError(t, server.EnsureUserRecord(ctx, tenant, "ensure-owner", []string{adminRole}))
+	again, err := users.GetUserByUsername(ctx, tenant, "ensure-owner")
+	require.NoError(t, err)
+	assert.Equal(t, rec.ID, again.ID)
+	assert.Equal(t, []string{adminRole}, again.RoleIDs)
+	assert.Equal(t, qrdbuser.LifecycleActive, again.Lifecycle)
 }
 
 // TestServer_CreateJWTAuthenticator_OwnIssuerRolesComeFromUserRecord checks
