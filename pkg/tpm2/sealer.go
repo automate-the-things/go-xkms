@@ -486,7 +486,7 @@ func (tpm *TPM2) UnsealKey(
 func resolveSealAuth(keyAttrs *types.KeyAttributes) (*types.KeyAttributes, func(), error) {
 	noop := func() {}
 	if keyAttrs == nil {
-		return keyAttrs, noop, nil
+		return nil, noop, nil
 	}
 	keyPw, err := resolvedPassword(keyAttrs.Password)
 	if err != nil {
