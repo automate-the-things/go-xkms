@@ -190,6 +190,13 @@ type SignRequest struct {
 	// Selects Ed25519ctx/Ed25519ph when non-empty or when PreHash is set;
 	// ignored for every non-EdDSA key algorithm.
 	Context []byte `json:"context,omitempty"`
+	// KeyStore, when set, names the store type (types.StoreType) the caller
+	// checked holds the key, for example when it admitted the key as a KMS
+	// key. The service refuses to sign (ErrKeyStoreChanged) unless the backend
+	// the request resolves to reports that store type, so a backend registered
+	// again under the same name as a different kind of store never signs for
+	// a caller that checked the old one. Empty skips the check.
+	KeyStore string `json:"key_store,omitempty"`
 }
 
 // SignResponse contains the signature.

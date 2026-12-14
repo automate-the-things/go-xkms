@@ -162,7 +162,8 @@ func TestDockerfileAptGetRunsUnderTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if seen < 30 {
+	// 21 after xkey's removal: its Dockerfiles moved to go-xkey.
+	if seen < 21 {
 		t.Fatalf("found %d Dockerfiles calling apt-get; the walk missed the repository's", seen)
 	}
 	for _, p := range problems {
