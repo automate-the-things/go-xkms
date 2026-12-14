@@ -25,7 +25,7 @@ import { defineConfig, devices } from '@playwright/test';
  * separately under `make integration-test-web` (devcontainer only).
  *
  * Override the target with BASE_URL (e.g. to point at an already-running
- * dev server) the same way xkey/frontend/playwright.config.ts does.
+ * dev server) the same way go-xkey/frontend/playwright.config.ts does.
  */
 const baseURL = process.env.BASE_URL || 'http://localhost:5180';
 
