@@ -145,6 +145,8 @@ type SignTCGCSRRequest = pkgtransport.SignTCGCSRRequest
 type SignTCGCSRResponse = pkgtransport.SignTCGCSRResponse
 type EnrollDeviceRequest = pkgtransport.EnrollDeviceRequest
 type EnrollDeviceResponse = pkgtransport.EnrollDeviceResponse
+type CompleteDeviceEnrollmentRequest = pkgtransport.CompleteDeviceEnrollmentRequest
+type CompleteDeviceEnrollmentResponse = pkgtransport.CompleteDeviceEnrollmentResponse
 type IssueLAKCertificateRequest = pkgtransport.IssueLAKCertificateRequest
 type IssueLAKCertificateResponse = pkgtransport.IssueLAKCertificateResponse
 

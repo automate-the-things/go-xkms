@@ -37,6 +37,10 @@ var (
 	// holds no datastore: users and credentials have nowhere to live.
 	ErrWebAuthnNoDatastore = errors.New("server: webauthn requires an initialized datastore")
 
+	// ErrWebAuthnNoTenantStores indicates a tenant relying party was asked
+	// for without the node's tenant store resolver its credentials live in.
+	ErrWebAuthnNoTenantStores = errors.New("server: tenant webauthn requires the tenant store resolver")
+
 	// ErrNoDatastore indicates a feature asked for its database before the
 	// server opened its datastore or after Shutdown closed it.
 	ErrNoDatastore = errors.New("server: the datastore is not open")
