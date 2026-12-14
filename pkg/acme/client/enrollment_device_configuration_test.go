@@ -97,6 +97,20 @@ func TestEnrollDevice_DeviceConfigurationErrorFailsEnrollment(t *testing.T) {
 	assert.True(t, IsUnauthorized(err), "the chain reaches the problem: err = %v", err)
 }
 
+func TestEnrollDevice_DeviceConfigurationErrorKeepsTheCertificates(t *testing.T) {
+	e := newDeviceConfigEndpoint(t)
+	e.answers = []http.HandlerFunc{e.problemAnswer(http.StatusForbidden, ErrTypeUnauthorized,
+		"enroll-01 did not validate this order")}
+
+	result, tpm, err := enrollWithDeviceConfigEndpoint(t, e, testMAC(t).String())
+	require.Error(t, err)
+	require.NotNil(t, result, "the issued certificates are returned with the error")
+	assert.NotNil(t, result.IAKCertificate)
+	assert.NotNil(t, result.IDevIDCertificate)
+	assert.NotNil(t, tpm.provisionedIAKCert, "the IAK certificate is installed")
+	assert.Nil(t, result.DeviceConfiguration)
+}
+
 func TestEnrollDevice_WithoutMACDownloadsNothing(t *testing.T) {
 	e := newDeviceConfigEndpoint(t)
 
