@@ -21,6 +21,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math/big"
 	"sync"
@@ -44,10 +45,6 @@ var (
 
 	// ErrPIVInvalidAlgorithm is returned when an invalid algorithm is specified.
 	ErrPIVInvalidAlgorithm = errors.New("piv: invalid algorithm")
-
-	// ErrPIVNoSigner is returned when a key generator reports success but
-	// returns no signer.
-	ErrPIVNoSigner = errors.New("piv: key generator returned no signer")
 
 	// ErrPIVInvalidSlot is returned when an invalid PIV slot is specified.
 	ErrPIVInvalidSlot = errors.New("piv: invalid slot")
@@ -769,10 +766,11 @@ func GeneratePIVKey(ctx context.Context, req *transport.GeneratePIVKeyRequest) (
 		return nil, err
 	}
 	if signer == nil {
+		err := fmt.Errorf("%w: key generator returned no signer", ErrPIVSignerNotAvailable)
 		slog.Error("PIV generate key failed",
 			"slot", req.Slot, "algorithm", req.Algorithm, "backend", req.Backend,
-			"output_format", format, "error", ErrPIVNoSigner)
-		return nil, ErrPIVNoSigner
+			"output_format", format, "error", err)
+		return nil, err
 	}
 
 	// Encode public key.

@@ -972,7 +972,8 @@ func TestGeneratePIVKey_NilSignerIsAnError(t *testing.T) {
 				Algorithm:    "ecdsap256",
 				OutputFormat: format,
 			})
-			require.ErrorIs(t, err, ErrPIVNoSigner)
+			require.ErrorIs(t, err, ErrPIVSignerNotAvailable)
+			assert.Contains(t, err.Error(), "key generator returned no signer")
 			assert.Nil(t, resp)
 		})
 	}
