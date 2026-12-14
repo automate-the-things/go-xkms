@@ -704,8 +704,7 @@ func TestWriteTCGCSROutput_InvalidDirectory(t *testing.T) {
 func TestEnrollDevice_TextOutput_Success(t *testing.T) {
 	mc := newMockCAClient()
 	mc.enrollResp = &transport.EnrollDeviceResponse{
-		IAKCertDER:      []byte("iak"),
-		IDevIDCertDER:   []byte("idevid"),
+		EnrollmentID:    "enrollment-1",
 		CredentialBlob:  []byte("blob"),
 		EncryptedSecret: []byte("secret"),
 	}
@@ -735,16 +734,17 @@ func TestEnrollDevice_TextOutput_Success(t *testing.T) {
 	stdoutBuf.ReadFrom(r)
 
 	output := stdoutBuf.String()
-	assert.Contains(t, output, "Device Enrollment Complete")
+	assert.Contains(t, output, "Device Enrollment Challenge")
+	assert.Contains(t, output, "enrollment-1")
 	assert.Contains(t, output, "Credential Blob")
 	assert.Contains(t, output, "Encrypted Secret")
+	assert.NotContains(t, output, "IAK Certificate")
 }
 
 func TestEnrollDevice_JSONOutput_Success(t *testing.T) {
 	mc := newMockCAClient()
 	mc.enrollResp = &transport.EnrollDeviceResponse{
-		IAKCertDER:      []byte("iak"),
-		IDevIDCertDER:   []byte("idevid"),
+		EnrollmentID:    "enrollment-1",
 		CredentialBlob:  []byte("blob"),
 		EncryptedSecret: []byte("secret"),
 	}
@@ -765,15 +765,15 @@ func TestEnrollDevice_JSONOutput_Success(t *testing.T) {
 	enrollDevice(cfg, printer)
 
 	output := buf.String()
-	assert.Contains(t, output, "iak_cert_size")
-	assert.Contains(t, output, "has_challenge")
+	assert.Contains(t, output, "enrollment-1")
+	assert.Contains(t, output, "credential_blob_size")
+	assert.NotContains(t, output, "iak_cert_size")
 }
 
 func TestEnrollDevice_WriteToDirectory(t *testing.T) {
 	mc := newMockCAClient()
 	mc.enrollResp = &transport.EnrollDeviceResponse{
-		IAKCertDER:      []byte("iak-data"),
-		IDevIDCertDER:   []byte("idevid-data"),
+		EnrollmentID:    "enrollment-1",
 		CredentialBlob:  []byte("blob-data"),
 		EncryptedSecret: []byte("secret-data"),
 	}
@@ -803,9 +803,8 @@ func TestEnrollDevice_WriteToDirectory(t *testing.T) {
 	var stdoutBuf bytes.Buffer
 	stdoutBuf.ReadFrom(r)
 
-	iak, err := os.ReadFile(filepath.Join(outDir, "iak_cert.der"))
-	require.NoError(t, err)
-	assert.Equal(t, "iak-data", string(iak))
+	_, err := os.Stat(filepath.Join(outDir, "iak_cert.der"))
+	assert.True(t, os.IsNotExist(err), "enroll must write no certificate")
 
 	blob, err := os.ReadFile(filepath.Join(outDir, "credential_blob.bin"))
 	require.NoError(t, err)
@@ -816,11 +815,70 @@ func TestEnrollDevice_WriteToDirectory(t *testing.T) {
 	assert.Equal(t, "secret-data", string(secret))
 }
 
+func TestCompleteEnrollment_WritesCertificates(t *testing.T) {
+	mc := newMockCAClient()
+	mc.completeResp = &transport.CompleteDeviceEnrollmentResponse{
+		IAKCertDER:    []byte("iak-data"),
+		IDevIDCertDER: []byte("idevid-data"),
+	}
+	cfg, _ := setupCATest(t, mc, "json")
+
+	tmpDir := t.TempDir()
+	secretFile := filepath.Join(tmpDir, "activated.bin")
+	require.NoError(t, os.WriteFile(secretFile, []byte("activated"), 0600))
+	outDir := filepath.Join(tmpDir, "certs")
+
+	oldID, oldSecret, oldOutput := tcgEnrollmentID, tcgActivatedSecret, tcgOutputFile
+	tcgEnrollmentID, tcgActivatedSecret, tcgOutputFile = "enrollment-1", secretFile, outDir
+	defer func() { tcgEnrollmentID, tcgActivatedSecret, tcgOutputFile = oldID, oldSecret, oldOutput }()
+
+	var buf bytes.Buffer
+	completeEnrollment(cfg, NewPrinter("json", &buf))
+
+	require.NotNil(t, mc.completeReq)
+	assert.Equal(t, "enrollment-1", mc.completeReq.EnrollmentID)
+	assert.Equal(t, []byte("activated"), mc.completeReq.ActivatedSecret)
+	assert.Contains(t, buf.String(), "iak_cert_size")
+
+	iak, err := os.ReadFile(filepath.Join(outDir, "iak_cert.der"))
+	require.NoError(t, err)
+	assert.Equal(t, "iak-data", string(iak))
+	idevid, err := os.ReadFile(filepath.Join(outDir, "idevid_cert.der"))
+	require.NoError(t, err)
+	assert.Equal(t, "idevid-data", string(idevid))
+}
+
+func TestCompleteEnrollment_Errors(t *testing.T) {
+	tmpDir := t.TempDir()
+	secretFile := filepath.Join(tmpDir, "activated.bin")
+	require.NoError(t, os.WriteFile(secretFile, []byte("activated"), 0600))
+
+	oldID, oldSecret, oldOutput := tcgEnrollmentID, tcgActivatedSecret, tcgOutputFile
+	defer func() { tcgEnrollmentID, tcgActivatedSecret, tcgOutputFile = oldID, oldSecret, oldOutput }()
+	tcgEnrollmentID, tcgOutputFile = "enrollment-1", ""
+
+	t.Run("missing secret file", func(t *testing.T) {
+		cfg, _ := setupCATest(t, newMockCAClient(), "text")
+		tcgActivatedSecret = filepath.Join(tmpDir, "missing.bin")
+		var buf bytes.Buffer
+		assert.Equal(t, 1, captureExit(t, func() { completeEnrollment(cfg, NewPrinter("text", &buf)) }))
+	})
+
+	t.Run("api error", func(t *testing.T) {
+		mc := newMockCAClient()
+		mc.completeErr = errors.New("secret mismatch")
+		cfg, _ := setupCATest(t, mc, "text")
+		tcgActivatedSecret = secretFile
+		var buf bytes.Buffer
+		assert.Equal(t, 1, captureExit(t, func() { completeEnrollment(cfg, NewPrinter("text", &buf)) }))
+	})
+}
+
 func TestEnrollDevice_JSONOutput_WithOutputDir(t *testing.T) {
 	mc := newMockCAClient()
 	mc.enrollResp = &transport.EnrollDeviceResponse{
-		IAKCertDER:    []byte("iak"),
-		IDevIDCertDER: []byte("idevid"),
+		EnrollmentID:   "enrollment-1",
+		CredentialBlob: []byte("blob"),
 	}
 	cfg, _ := setupCATest(t, mc, "json")
 
@@ -932,18 +990,13 @@ func TestWriteEnrollmentOutput_Success(t *testing.T) {
 	outDir := filepath.Join(tmpDir, "enrollment")
 
 	resp := &transport.EnrollDeviceResponse{
-		IAKCertDER:      []byte("iak"),
-		IDevIDCertDER:   []byte("idevid"),
+		EnrollmentID:    "enrollment-1",
 		CredentialBlob:  []byte("blob"),
 		EncryptedSecret: []byte("secret"),
 	}
 
 	err := writeEnrollmentOutput(outDir, resp)
 	require.NoError(t, err)
-
-	iak, err := os.ReadFile(filepath.Join(outDir, "iak_cert.der"))
-	require.NoError(t, err)
-	assert.Equal(t, "iak", string(iak))
 
 	blob, err := os.ReadFile(filepath.Join(outDir, "credential_blob.bin"))
 	require.NoError(t, err)
@@ -958,10 +1011,7 @@ func TestWriteEnrollmentOutput_NoBlob(t *testing.T) {
 	tmpDir := t.TempDir()
 	outDir := filepath.Join(tmpDir, "enrollment")
 
-	resp := &transport.EnrollDeviceResponse{
-		IAKCertDER:    []byte("iak"),
-		IDevIDCertDER: []byte("idevid"),
-	}
+	resp := &transport.EnrollDeviceResponse{EnrollmentID: "enrollment-1"}
 
 	err := writeEnrollmentOutput(outDir, resp)
 	require.NoError(t, err)
@@ -972,10 +1022,7 @@ func TestWriteEnrollmentOutput_NoBlob(t *testing.T) {
 }
 
 func TestWriteEnrollmentOutput_InvalidDirectory(t *testing.T) {
-	resp := &transport.EnrollDeviceResponse{
-		IAKCertDER:    []byte("iak"),
-		IDevIDCertDER: []byte("idevid"),
-	}
+	resp := &transport.EnrollDeviceResponse{EnrollmentID: "enrollment-1"}
 	err := writeEnrollmentOutput("/proc/nonexistent/impossible", resp)
 	assert.Error(t, err)
 }
