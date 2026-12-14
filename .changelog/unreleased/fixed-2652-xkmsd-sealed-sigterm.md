@@ -1,0 +1,1 @@
+- xkmsd: SIGTERM or SIGINT while the barrier is sealed (waiting for an unseal) now ends the wait and removes the PID file instead of killing the process. It exits 0 only on a clean shutdown; a storage close or flush that fails after the signal exits non-zero (#2652).
