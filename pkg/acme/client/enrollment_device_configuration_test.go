@@ -139,6 +139,18 @@ func TestEnrollmentConfig_Validate_MAC(t *testing.T) {
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrInvalidMACAddress), "err = %v", err)
 
+	// A device configuration names its device by an EUI-48 MAC, so the
+	// other lengths net.ParseMAC accepts (EUI-64, 20-byte InfiniBand) are
+	// refused before the enrollment starts.
+	for _, mac := range []string{
+		"02:00:5e:10:00:00:00:01",
+		"00:00:00:00:fe:80:00:00:00:00:00:00:02:00:5e:10:00:00:00:01",
+	} {
+		err = valid(mac).Validate()
+		require.Error(t, err, mac)
+		assert.True(t, errors.Is(err, ErrInvalidMACAddress), "%s: err = %v", mac, err)
+	}
+
 	assert.NoError(t, valid(testMAC(t).String()).Validate())
 	assert.NoError(t, valid("").Validate())
 }
