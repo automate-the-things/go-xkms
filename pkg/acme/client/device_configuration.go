@@ -131,7 +131,7 @@ func (c *Client) postSigned(ctx context.Context, url, kid, nonce string, payload
 // accountKID returns the account URL, registering the account first when
 // the client has not yet done so.
 func (c *Client) accountKID(ctx context.Context) (string, error) {
-	if err := c.ensureAccountRegistered(); err != nil {
+	if err := c.ensureAccountRegistered(ctx); err != nil {
 		return "", err
 	}
 	c.mutex.RLock()
