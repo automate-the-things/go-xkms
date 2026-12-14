@@ -89,6 +89,11 @@ var (
 	// the credential record changed between the owner check and the write
 	// (a concurrent update or delete); the stale update is not applied.
 	ErrCredentialUpdateConflict = errors.New("credential changed concurrently; update not applied")
+
+	// ErrTenantNotRouted is returned when a ceremony names a tenant other
+	// than the installed relying party's and no tenant router is
+	// configured: the request is refused, never answered by the system RP.
+	ErrTenantNotRouted = errors.New("webauthn: tenant not served by this relying party")
 )
 
 // AccountNotActiveError reports an account whose lifecycle state does not

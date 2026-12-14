@@ -369,6 +369,12 @@ var (
 	// subsystem has not been wired into the XKMSService via its setter.
 	ErrNotConfigured = errors.New("keystore: subsystem not configured")
 
+	// ErrWebAuthnTenantNotRouted is returned when a WebAuthn ceremony names
+	// a tenant but no tenant router is installed and the installed relying
+	// party serves another tenant: the request fails closed rather than
+	// authenticating against the default tenant (go-xkms#2319).
+	ErrWebAuthnTenantNotRouted = errors.New("keystore: webauthn tenant not routed")
+
 	// ErrNotSupported is returned when a requested operation is not supported
 	// by the current configuration (e.g., TCG operations on a non-TCG CA).
 	ErrNotSupported = errors.New("keystore: operation not supported")
