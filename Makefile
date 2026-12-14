@@ -5664,6 +5664,38 @@ test-%:
 	@$(GO) test -v $(TAG_FLAGS) $(call test_dir,$*)/...
 	@echo "[32m✓ Tests passed for $(call test_dir,$*)[0m"
 
+# One feature's integration tests, the way a lane runs them before a push:
+#   scripts/touched-features <base> <tip>   (the features the diff touches)
+#   make integration-test-feature FEATURE=<feature>   (for each line)
+# FEATURE is a test/integration/<feature> directory with _test.go files (what
+# scripts/touched-features prints) or the name of an explicit
+# integration-test-<feature> rule (software, storage-memory). The target runs
+# integration-test-$(FEATURE): the explicit rule when one exists, else the
+# integration-test-% pattern. The worker it runs on has Docker but no
+# devices (no /dev/tpm*, no USB tokens, no --privileged), so a feature in
+# INTEGRATION_FEATURES_NEED_DEVICE prints "SKIP <feature>: needs <device>"
+# and exits 0; swtpm, SoftHSM and plain containers count as runnable.
+INTEGRATION_FEATURES_NEED_DEVICE :=
+# api: its compose file runs xkmsd and the test client with privileged: true (QUIC UDP buffer sizes).
+INTEGRATION_FEATURES_NEED_DEVICE += api
+integration_feature_device.api := --privileged
+# luks: the tests format and mount a LUKS volume as root through a loop device and dm-crypt.
+INTEGRATION_FEATURES_NEED_DEVICE += luks
+integration_feature_device.luks := root with /dev/loop* and dm-crypt
+
+# integration_feature_known: non-empty when $(1) names a feature directory
+# with tests or an explicit integration-test-$(1) rule.
+integration_feature_known = $(if $(filter-out feature,$(1)),$(if $(shell printf '%s\n' '$(1)' | grep -xE '[a-z0-9][a-z0-9-]*'),$(or \
+	$(shell find ./test/integration/$(1) -name '*_test.go' -print -quit 2>/dev/null),\
+	$(shell grep -qE '^integration-test-$(1):' $(firstword $(MAKEFILE_LIST)) && echo rule))))
+
+.PHONY: integration-test-feature
+## integration-test-feature: Run one feature's integration tests (FEATURE=<feature>, as scripts/touched-features prints)
+integration-test-feature:
+	$(if $(FEATURE),,$(error integration-test-feature: FEATURE is required: make integration-test-feature FEATURE=<feature>; scripts/touched-features <base> <tip> prints the features a diff touches))
+	$(if $(call integration_feature_known,$(FEATURE)),,$(error integration-test-feature: unknown feature '$(FEATURE)': it is neither a feature directory with _test.go files under the integration tests nor an explicit integration-test-$(FEATURE) rule))
+	$(if $(filter $(FEATURE),$(INTEGRATION_FEATURES_NEED_DEVICE)),@echo "SKIP $(FEATURE): needs $(integration_feature_device.$(FEATURE))",@$(MAKE) --no-print-directory integration-test-$(FEATURE))
+
 # Dynamic integration test target for individual packages
 # Usage: make integration-test-backend, make integration-test-pkcs11, etc.
 .PHONY: integration-test-%

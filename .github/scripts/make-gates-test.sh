@@ -51,6 +51,13 @@ export PATH GOPATH GOMODCACHE GOCACHE GOPROXY GOTOOLCHAIN GOFLAGS
 # these tests copying the Makefile's value.
 pin="v9.9.9"
 fails=0
+# CI's lint job writes `<HEAD> <base>` to the git directory's
+# ci-lint-base on a pull_request event (Makefile LINT_BASE_FILE), and
+# `make lint` then lints only that diff's scope: none at all on a
+# docs-only pull request, so the golangci-lint fakes below are never
+# called. These cases test the lint of every module, so make reads a
+# base file name that never exists.
+no_lint_base="make-gates-test-no-lint-base"
 
 # fake <name> <rc> [version]: a tool that prints <version> for -version or
 # --version and otherwise records its arguments, one per line, in
@@ -78,7 +85,7 @@ expect() {
 	want="$1"
 	desc="$2"
 	shift 2
-	if make -s -C "$root" ACTIONLINT_VERSION="$pin" "$@" > "$work/out" 2>&1; then
+	if make -s -C "$root" ACTIONLINT_VERSION="$pin" LINT_BASE_FILE="$no_lint_base" "$@" > "$work/out" 2>&1; then
 		got=0
 	else
 		got=nonzero
