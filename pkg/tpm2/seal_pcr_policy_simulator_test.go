@@ -379,7 +379,7 @@ func TestUnseal_PlatformPolicy_ExtraPCR_RecoversSealedSelection(t *testing.T) {
 
 			backend := h.Backend
 			if tc.inline {
-				factory, ferr := store.NewStorageFactory(h.Logger, t.TempDir())
+				factory, ferr := store.NewMemoryStorageFactory(h.Logger)
 				require.NoError(t, ferr)
 				t.Cleanup(func() { _ = factory.Close() })
 				backend = factory.KeyBackend()
@@ -434,7 +434,7 @@ func TestUnseal_PlatformPolicy_InlinePasswordExpandedSelection(t *testing.T) {
 		&types.SealOptions{KeyAttributes: sealAttrs, Backend: h.Backend})
 	require.NoError(t, err)
 
-	factory, err := store.NewStorageFactory(h.Logger, t.TempDir())
+	factory, err := store.NewMemoryStorageFactory(h.Logger)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = factory.Close() })
 
@@ -507,7 +507,7 @@ func TestUnseal_PlatformPolicy_PasswordLegacyInlineNoPin(t *testing.T) {
 		&types.SealOptions{KeyAttributes: legacyAttrs, Backend: h.Backend})
 	require.NoError(t, err)
 
-	factory, err := store.NewStorageFactory(h.Logger, t.TempDir())
+	factory, err := store.NewMemoryStorageFactory(h.Logger)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = factory.Close() })
 

@@ -188,7 +188,13 @@ images=0
 for ref in $(dk images --filter "reference=${prefix}it" --format '{{.Repository}}:{{.Tag}}'); do
   case $ref in "${prefix}it:"*) ;; *) continue ;; esac
   in_budget || break
-  read -r created tagged < <(dk image inspect -f '{{.Created}} {{.Metadata.LastTagTime.Unix}}' "$ref" 2>/dev/null) || continue
+  # The inspect's own exit status decides: an image whose inspect fails or
+  # does not answer in time is kept, like a container whose inspect fails.
+  if ! info=$(dk image inspect -f '{{.Created}} {{.Metadata.LastTagTime.Unix}}' "$ref" 2>/dev/null); then
+    echo "warn  image $ref kept (inspect failed or did not answer within ${cmd_timeout}s)"
+    continue
+  fi
+  read -r created tagged <<<"$info" || continue
   t=$(date -d "$created" +%s 2>/dev/null) || continue
   # A never-tagged image reports the zero time, a large negative number.
   case $tagged in ''|*[!0-9]*) ;; *) [ "$tagged" -le "$t" ] || t=$tagged ;; esac
@@ -241,7 +247,11 @@ while read -r repo tag digest; do
   [ "$digest" = '<none>' ] || refs+=("$repo@$digest")
   [ "${#refs[@]}" -gt 0 ] || continue
   in_budget || break
-  read -r created tagged < <(dk image inspect -f '{{.Created}} {{.Metadata.LastTagTime.Unix}}' "${refs[0]}" 2>/dev/null) || continue
+  if ! info=$(dk image inspect -f '{{.Created}} {{.Metadata.LastTagTime.Unix}}' "${refs[0]}" 2>/dev/null); then
+    echo "warn  image ${refs[0]} kept (inspect failed or did not answer within ${cmd_timeout}s)"
+    continue
+  fi
+  read -r created tagged <<<"$info" || continue
   t=$(date -d "$created" +%s 2>/dev/null) || continue
   case $tagged in ''|*[!0-9]*) ;; *) [ "$tagged" -le "$t" ] || t=$tagged ;; esac
   if [ $((now - t)) -lt "$image_min_age" ]; then
