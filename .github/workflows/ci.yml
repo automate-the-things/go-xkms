@@ -4550,9 +4550,9 @@ jobs:
         if: always() && runner.environment == 'github-hosted'
         run: scripts/ci-registry.sh release "${TOOLCHAIN_HOLD:-}" # CUSTOMIZE (go-xkms, ruling 169)
 
-  # nested-module-build: sdk/go and web/desktop are separate modules that
-  # `./...` from the root never enters, so they must still COMPILE on every
-  # PR. `go vet` for both runs in Lint (Makefile LINT_MODULES); the
+  # nested-module-build: sdk/go is a separate module that `./...` from the
+  # root never enters, so it must still COMPILE on every PR. `go vet` for it
+  # runs in Lint (Makefile LINT_MODULES); the
   # race suites are nested-module-test, on the full tier.
   # Routing (v1.48, ruling 1024; replaces m2475): ubuntu-latest, or the
   # bigdisk pool [self-hosted, linux, x64, bigdisk] when the preflight's
@@ -4561,7 +4561,7 @@ jobs:
   # natively (needs the runner image's package set); hence `runner`, not
   # `runner_docker`.
   nested-module-build:
-    name: Nested Module Build (sdk/go, web/desktop)
+    name: Nested Module Build (sdk/go)
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'bigdisk' }}   # v1.48
     # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
     if: ${{ !github.event.pull_request.draft && !contains(needs.preflight.outputs.mq_skip, ',nested-module-build,') }}   # v1.26
@@ -4630,13 +4630,12 @@ jobs:
           fi
           scripts/ci-registry.sh use toolchain "$TOOLCHAIN_REF" >> "$GITHUB_ENV"
 
-      - name: Build sdk/go and web/desktop (toolchain image)
+      - name: Build sdk/go (toolchain image)
         if: runner.environment == 'github-hosted'
         run: |
           scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" '
             set -e
             (cd sdk/go && go build ./...)
-            (cd web/desktop && go build ./...)
           '
 
       # The bigdisk pool (m2475): the same commands natively, as in lint-gates.
@@ -4650,7 +4649,7 @@ jobs:
           cache: ${{ runner.environment != 'self-hosted' }}
           go-version: ${{ env.GO_VERSION }}
 
-      - name: Build sdk/go and web/desktop (native)
+      - name: Build sdk/go (native)
         if: ${{ runner.environment == 'self-hosted' }}
         env:
           GOTOOLCHAIN: local
@@ -4659,7 +4658,6 @@ jobs:
           scripts/ci-go-integrity.sh
           set -e
           (cd sdk/go && go build ./...)
-          (cd web/desktop && go build ./...)
 
       - name: Tear down
         if: always() && runner.environment == 'github-hosted'
@@ -4704,11 +4702,6 @@ jobs:
             run: |
               cd sdk/go
               go test -race -timeout 60m -v -tags codec_json ./...
-          - leg: web/desktop
-            scope: 'scripts/nested-module-scope.sh web/desktop build/ci/nested-scope-changed.txt'
-            run: |
-              cd web/desktop
-              go test -race -timeout 60m -v ./...
     env:
       GOFLAGS: -mod=readonly   # ruling 869: modules are never rewritten on the pool
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
