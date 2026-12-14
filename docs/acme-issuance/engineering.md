@@ -121,15 +121,22 @@ Device and cross-sign flows: `EnrollDevice` (`enrollment.go:178`),
 `CrossSignerFromClient`, `CrossSign`, `CrossSignWithChallenge`
 (`cross_sign.go:135,197,424`).
 
-**Renewal information (ARI, RFC 9773) — client only.** `ari.go`:
-`SupportsARI` (`:350`, true when the directory lists `renewalInfo`), `GetRenewalInfo` (`:97`), `GetCertificateID` /
+**Renewal information (ARI, RFC 9773) — client and server.** `ari.go`:
+`SupportsARI` (`:335`, true when the directory lists `renewalInfo`), `GetRenewalInfo` (`:98`), `GetCertificateID` /
 `GetCertificateIDFromHash` / `ParseCertificateID` / `ValidateCertificateID` /
-`BuildRenewalInfoURL` (`:300,330,472,497,504`), and on `RenewalInfo`
+`BuildRenewalInfoURL` (`:302,315,457,472,479`), and on `RenewalInfo`
 `ShouldRenewNow`, `ShouldRenewSoon`, `RandomRenewalTime`, `HasExplanation`
-(`:412,423,440,465`). The go-xkms server publishes no `renewalInfo` endpoint,
-so against it `SupportsARI` is false. `CreateOrderWithReplaces` (`:194`)
+(`:397,408,425,450`). The go-xkms server lists `renewalInfo` in its
+directory (`pkg/acme/server/handlers/directory.go:48`) and serves
+`GET /acme/renewal-info/{certID}` (`renewal_info.go:57`), so against it
+`SupportsARI` is true. The handler parses the identifier with
+`common.ParseCertID`, looks the certificate up by serial, and answers one
+identical 404 when the serial is unknown or the stored certificate's AKI
+differs. An issued certificate's window spans two thirds to five sixths of
+its validity; a revoked certificate's window is already open; every answer
+carries `Retry-After: 21600`. `CreateOrderWithReplaces` (`:195`)
 does **not** send the `replaces` field: it logs a warning and opens an
-ordinary order (`:259-286`).
+ordinary order (`:260-287`).
 
 Without ARI, the local helpers decide renewal: `ShouldRenewAt(cert, threshold)`
 (`:543`) returns `NotAfter − validity × threshold`, where `threshold` is the

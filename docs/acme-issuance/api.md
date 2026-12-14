@@ -29,6 +29,7 @@ clients only ever hard-code the directory URL.
 | Authorization | `POST /acme/authz/{id}` | JWS, account key |
 | Challenge | `POST /acme/challenge/{id}` | JWS, account key |
 | Certificate | `POST /acme/cert/{id}` | JWS, account key |
+| Renewal information (RFC 9773) | `GET /acme/renewal-info/{certID}` | public |
 | Revoke certificate | `POST /acme/revoke-cert` | JWS, account or certificate key |
 | CA bundle | `GET /acme/ca-bundle` | public |
 | Health | `GET /acme/health` | public |
