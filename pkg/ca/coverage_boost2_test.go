@@ -236,7 +236,8 @@ func TestIssueEKCertificateRaw_InvalidDER_B2(t *testing.T) {
 }
 
 // =============================================================================
-// service_adapter.go — IssueAKCertificateRaw (87% → exercise the happy path)
+// service_adapter.go — IssueAKCertificateRaw: disabled by owner ruling 2026
+// (#3013); every call answers ErrAKProfileRefused and issues nothing.
 // =============================================================================
 
 func TestIssueAKCertificateRaw_Success_B2(t *testing.T) {
@@ -247,18 +248,17 @@ func TestIssueAKCertificateRaw_Success_B2(t *testing.T) {
 	require.NoError(t, err)
 
 	certDER, err := ca.IssueAKCertificateRaw(context.Background(), "test-ak-raw", "Test Org", akPubDER, testTenant)
-	require.NoError(t, err)
-	assert.NotEmpty(t, certDER)
+	require.ErrorIs(t, err, ErrAKProfileRefused)
+	assert.Empty(t, certDER)
 
-	cert, err := x509.ParseCertificate(certDER)
-	require.NoError(t, err)
-	assert.Equal(t, "test-ak-raw", cert.Subject.CommonName)
+	_, getErr := ca.certStore.GetCertificate("test-ak-raw")
+	assert.Error(t, getErr, "a refused AK request must store no certificate")
 }
 
 func TestIssueAKCertificateRaw_InvalidDER_B2(t *testing.T) {
 	ca := createTestCAForTCG(t)
 	_, err := ca.IssueAKCertificateRaw(context.Background(), "test-ak", "Test Org", []byte("bad"), testTenant)
-	assert.Error(t, err)
+	assert.ErrorIs(t, err, ErrAKProfileRefused)
 }
 
 // =============================================================================

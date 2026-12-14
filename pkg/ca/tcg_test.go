@@ -1715,9 +1715,17 @@ func TestIssueEKAndAKCertificate_RecordTheIssuingTenant(t *testing.T) {
 	require.NoError(t, err)
 	requireRecordedTenant(t, ca, ekDER, "tenant-a")
 
-	akDER, err := ca.IssueAKCertificateRaw(context.Background(), "ak-tenant", "Test Org", pubDER, "tenant-b")
+	// IssueAKCertificateRaw is disabled by owner ruling 2026 (#3013); the AK
+	// certificate's tenant record is checked through the CA-internal issuer.
+	_, err = ca.IssueAKCertificateRaw(context.Background(), "ak-tenant", "Test Org", pubDER, "tenant-b")
+	require.ErrorIs(t, err, ErrAKProfileRefused)
+
+	akCert, err := ca.IssueAKCertificate(context.Background(), &CertificateRequest{
+		Subject:  Subject{CommonName: "ak-tenant", Organization: "Test Org"},
+		TenantID: "tenant-b",
+	}, generateTestECDSAKey(t).Public())
 	require.NoError(t, err)
-	requireRecordedTenant(t, ca, akDER, "tenant-b")
+	requireRecordedTenant(t, ca, akCert.Raw, "tenant-b")
 }
 
 // TestSignTCGCSRIDevID_RecordsTheIssuingTenant proves that the IAK and IDevID
