@@ -15,7 +15,6 @@ import { describe, it, expect } from "vitest";
 import {
   action,
   detailPath,
-  legacyRedirect,
   parseDetailPath,
   pickTab,
   tenantAction,
@@ -149,28 +148,6 @@ describe("parseDetailPath", () => {
   });
 });
 
-describe("legacyRedirect", () => {
-  it("sends the separate tenant pages to the matching tab", () => {
-    expect(legacyRedirect("/tenant-quotas/t-1")).toBe("/tenants/t-1/quotas");
-    expect(legacyRedirect("/tenant-entitlements/t-1")).toBe("/tenants/t-1/entitlements");
-    expect(legacyRedirect("/tenant-tpm/t-1")).toBe("/tenants/t-1/tpm");
-    expect(legacyRedirect("/tenant-status/t-1")).toBe("/tenants/t-1/overview");
-    expect(legacyRedirect("/tenants/t-1/vtpm")).toBe("/tenants/t-1/tpm");
-  });
-
-  it("sends the old user pages to the matching tab", () => {
-    expect(legacyRedirect("/users/alice/credentials")).toBe("/users/alice/passkeys");
-    expect(legacyRedirect("/users/alice/cert-bindings")).toBe("/users/alice/bindings");
-  });
-
-  it("leaves current routes and unknown paths alone", () => {
-    expect(legacyRedirect("/tenants/t-1/quotas")).toBeUndefined();
-    expect(legacyRedirect("/users/alice")).toBeUndefined();
-    expect(legacyRedirect("/tenant-quotas")).toBeUndefined();
-    expect(legacyRedirect("/constructor/x")).toBeUndefined();
-  });
-});
-
 describe("parseHash detail routes", () => {
   it("routes deep links to the detail views with id and tab params", () => {
     expect(parseHash("#/users/alice/roles")).toMatchObject({
@@ -181,11 +158,18 @@ describe("parseHash detail routes", () => {
     expect(parseHash("#/users")).toMatchObject({ name: "users" });
   });
 
-  it("marks an old route with the path it moved to", () => {
-    expect(parseHash("#/tenant-quotas/t-1")).toMatchObject({
-      name: "tenantDetail",
-      params: { id: "t-1", tab: "quotas" },
-      redirect: "/tenants/t-1/quotas",
-    });
+  it("redirects no path that was never a console route", () => {
+    // The console never had separate tenant or user pages: these paths are
+    // not routes, so nothing maps them to a detail tab.
+    for (const path of [
+      "/tenant-quotas/t-1",
+      "/tenant-entitlements/t-1",
+      "/tenant-tpm/t-1",
+      "/tenant-status/t-1",
+    ]) {
+      const route = parseHash(`#${path}`);
+      expect(route.name).toBe("not-found");
+      expect(route).not.toHaveProperty("redirect");
+    }
   });
 });
