@@ -16,6 +16,7 @@ package handlers
 import (
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
@@ -23,6 +24,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/gorilla/mux"
@@ -105,6 +107,14 @@ func (s *RestService) OrderDeviceConfigurationHandler(w http.ResponseWriter, r *
 	if err != nil {
 		s.writeProblemWithNonce(w, s.deviceConfigurationProblem(order, err))
 		return
+	}
+	// A finalized order releases its template only to the device its
+	// ready-order check recorded.
+	if order.Status == common.StatusValid {
+		if problem := requireRecordedDevice(order, match); problem != nil {
+			s.writeProblemWithNonce(w, problem)
+			return
+		}
 	}
 	// A ready order records the device it matched: finalize signs an
 	// enroll-01 order only for that device, and only while its
@@ -221,11 +231,14 @@ func (s *RestService) deviceConfigurationProblem(order *entities.ACMEOrder, err 
 }
 
 // recordDeviceConfigurationMatch stores on the ready order the device its
-// configuration matched.
+// configuration matched, as a conditional update of the snapshot the probe
+// read: under the order's write lock it re-reads the order and saves the
+// match only while the order is still that snapshot's ready order. A status
+// finalize saved meanwhile is answered orderNotReady and kept.
 func (s *RestService) recordDeviceConfigurationMatch(
 	ctx context.Context,
 	account *entities.ACMEAccount,
-	order *entities.ACMEOrder,
+	snapshot *entities.ACMEOrder,
 	match *entities.DeviceConfigurationMatch,
 ) *entities.Error {
 
@@ -233,12 +246,72 @@ func (s *RestService) recordDeviceConfigurationMatch(
 	if err != nil {
 		return common.ServerInternal("Failed to create order DAO")
 	}
-	order.DeviceConfiguration = match
-	if err := orderDAO.Save(ctx, order); err != nil {
-		s.logger.Error("Failed to record the device configuration match", "order_id", order.ID, "error", err)
+	unlock := s.orderWrites.lock(snapshot.AccountID, snapshot.ID)
+	defer unlock()
+	current, err := orderDAO.Get(ctx, snapshot.ID)
+	if err != nil {
+		s.logger.Error("Failed to re-read the order to record its device configuration match", "order_id", snapshot.ID, "error", err)
 		return common.ServerInternal("Failed to record the device configuration match")
 	}
+	// The match is recorded only on the order the probe checked: an order
+	// finalize moved on since (processing, valid or invalid, or given a
+	// certificate) is left as it is, never written back to ready.
+	if current.Status != snapshot.Status || current.Certificate != snapshot.Certificate || current.Expires != snapshot.Expires {
+		return common.OrderNotReady("The order is " + current.Status +
+			": it changed while its device configuration was checked")
+	}
+	current.DeviceConfiguration = match
+	if err := orderDAO.Save(ctx, current); err != nil {
+		s.logger.Error("Failed to record the device configuration match", "order_id", snapshot.ID, "error", err)
+		return common.ServerInternal("Failed to record the device configuration match")
+	}
+	snapshot.DeviceConfiguration = match
 	return nil
+}
+
+// requireRecordedDevice releases a finalized order's template only to the
+// device its ready-order check recorded: the MAC and the activated EK of
+// match must be the recorded ones. An order that recorded no match (one
+// finalized before the match was recorded) releases nothing.
+func requireRecordedDevice(order *entities.ACMEOrder, match *entities.DeviceConfigurationMatch) *entities.Error {
+	recorded := order.DeviceConfiguration
+	if recorded == nil {
+		return common.Unauthorized("The order recorded no device configuration match: no template is released")
+	}
+	if recorded.MAC != match.MAC || subtle.ConstantTimeCompare(recorded.EKDigest, match.EKDigest) != 1 {
+		return common.Unauthorized("The device is not the one the order's configuration matched at finalize")
+	}
+	return nil
+}
+
+// orderWriteStripes is the number of locks orderWriteLocks spreads orders
+// over.
+const orderWriteStripes = 64
+
+// orderWriteLocks serializes, within this server, an order's state changes
+// against the device configuration probe's conditional record: the probe
+// re-reads the order and saves its match under the order's lock, and
+// finalize saves each status change under the same lock, so the probe never
+// writes its ready snapshot over a status finalize saved.
+type orderWriteLocks [orderWriteStripes]sync.Mutex
+
+// lock takes the lock of account's order orderID and returns its unlock.
+func (l *orderWriteLocks) lock(accountID, orderID uint64) (unlock func()) {
+	m := &l[(accountID*31+orderID)%orderWriteStripes]
+	m.Lock()
+	return m.Unlock
+}
+
+// saveOrderState saves a change of order's state under the order's write
+// lock (orderWriteLocks).
+func (s *RestService) saveOrderState(
+	ctx context.Context,
+	orderDAO qrdbsdk.GenericDAO[*entities.ACMEOrder],
+	order *entities.ACMEOrder,
+) error {
+	unlock := s.orderWrites.lock(order.AccountID, order.ID)
+	defer unlock()
+	return orderDAO.Save(ctx, order)
 }
 
 // requireDeviceConfigurationMatch is enroll-01 finalize's check, before
@@ -300,19 +373,27 @@ func (s *RestService) resolveDeviceConfiguration(
 	// naming several EKs cannot say which device that was: no template is
 	// released for it, so a device that also completed a challenge on the
 	// order never receives the finalized device's template, or the reverse.
-	ekDER := records[0].LeafDER
-	for _, rec := range records[1:] {
-		if !bytes.Equal(rec.LeafDER, ekDER) {
+	// One EK is one public key: two certificates over the same key (a
+	// reissue with a new serial) name the same EK, so records are compared
+	// by the SHA-256 of their public keys, not by certificate.
+	var ek *x509.Certificate
+	var digest []byte
+	for i, rec := range records {
+		cert, err := x509.ParseCertificate(rec.LeafDER)
+		if err != nil {
+			return nil, nil, &ErrDeviceConfigurationEvidence{OrderID: order.ID, Reason: "the activated EK certificate does not parse", Err: err}
+		}
+		recDigest, err := deviceconfig.DigestEK(cert.PublicKey)
+		if err != nil {
+			return nil, nil, &ErrDeviceConfigurationEvidence{OrderID: order.ID, Reason: "the activated EK public key cannot be digested", Err: err}
+		}
+		if i == 0 {
+			ek, digest = cert, recDigest
+			continue
+		}
+		if !bytes.Equal(recDigest, digest) {
 			return nil, nil, &ErrDeviceConfigurationEvidence{OrderID: order.ID, Reason: "the enroll-01 records name more than one EK"}
 		}
-	}
-	ek, err := x509.ParseCertificate(ekDER)
-	if err != nil {
-		return nil, nil, &ErrDeviceConfigurationEvidence{OrderID: order.ID, Reason: "the activated EK certificate does not parse", Err: err}
-	}
-	digest, err := deviceconfig.DigestEK(ek.PublicKey)
-	if err != nil {
-		return nil, nil, &ErrDeviceConfigurationEvidence{OrderID: order.ID, Reason: "the activated EK public key cannot be digested", Err: err}
 	}
 	subject := pkix.Name{OrganizationalUnit: []string{issuanceTenant(account)}}
 	cfg, err := s.deviceConfigurations.ResolveEnrollment(ctx, subject, ek, mac)
