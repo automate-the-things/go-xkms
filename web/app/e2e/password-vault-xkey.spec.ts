@@ -14,7 +14,7 @@
 /**
  * Unlocking with a PIV / certificate / TPM key factor through the xKey
  * browser extension. The extension's content script is emulated in the page
- * with the same window.postMessage protocol (xkey/extension/src/content.ts);
+ * with the same window.postMessage protocol (go-xkey/extension/src/content.ts);
  * the extension-to-xKey half is covered by the Go bridge test that drives
  * the real native host. What runs here is the console's real code path.
  */
