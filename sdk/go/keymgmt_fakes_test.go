@@ -33,6 +33,14 @@ func (m *noopClient) UpdateKeyStatus(context.Context, *transport.UpdateKeyStatus
 	return nil, nil
 }
 
+func (m *noopClient) ScheduleKeyDeletion(context.Context, *transport.ScheduleKeyDeletionRequest) (*transport.KeyDeletionResponse, error) {
+	return nil, nil
+}
+
+func (m *noopClient) CancelKeyDeletion(context.Context, *transport.KeyManagementRequest) (*transport.KeyDeletionResponse, error) {
+	return nil, nil
+}
+
 func (m *noopClient) GetKeyMetadata(context.Context, *transport.KeyManagementRequest) (*transport.KeyMetadataResponse, error) {
 	return nil, nil
 }
@@ -105,6 +113,14 @@ func (m *mockXKMSService) UpdateKeyStatus(context.Context, *transport.UpdateKeyS
 	return nil, nil
 }
 
+func (m *mockXKMSService) ScheduleKeyDeletion(context.Context, *transport.ScheduleKeyDeletionRequest) (*transport.KeyDeletionResponse, error) {
+	return nil, nil
+}
+
+func (m *mockXKMSService) CancelKeyDeletion(context.Context, *transport.KeyManagementRequest) (*transport.KeyDeletionResponse, error) {
+	return nil, nil
+}
+
 func (m *mockXKMSService) GetKeyMetadata(context.Context, *transport.KeyManagementRequest) (*transport.KeyMetadataResponse, error) {
 	return nil, nil
 }
@@ -174,6 +190,14 @@ func (m *mockService) RevokeKey(context.Context, *RevokeKeyRequest) (*RevokeKeyR
 }
 
 func (m *mockService) UpdateKeyStatus(context.Context, *UpdateKeyStatusRequest) (*UpdateKeyStatusResponse, error) {
+	return nil, nil
+}
+
+func (m *mockService) ScheduleKeyDeletion(context.Context, *ScheduleKeyDeletionRequest) (*KeyDeletionResponse, error) {
+	return nil, nil
+}
+
+func (m *mockService) CancelKeyDeletion(context.Context, *KeyManagementRequest) (*KeyDeletionResponse, error) {
 	return nil, nil
 }
 
