@@ -13,7 +13,10 @@
 
 package deviceconfig
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+)
 
 var (
 	// ErrTenantRequired is returned when a configuration names no tenant.
@@ -33,4 +36,29 @@ var (
 
 	// ErrInvalidEKPublicKey is returned when the EK public key is not PKIX DER.
 	ErrInvalidEKPublicKey = errors.New("deviceconfig: EK public key is not a PKIX public key")
+
+	// ErrNoConfiguration is returned when the tenant defined no
+	// configuration for the device asked for.
+	ErrNoConfiguration = errors.New("deviceconfig: no configuration for this device")
+
+	// ErrDuplicateConfiguration is the sentinel a *DuplicateConfigurationError
+	// unwraps to.
+	ErrDuplicateConfiguration = errors.New("deviceconfig: configuration already defined")
 )
+
+// DuplicateConfigurationError is returned when a tenant already defined a
+// configuration for the same MAC and EK.
+type DuplicateConfigurationError struct {
+	TenantID string
+	MAC      string
+}
+
+// Error returns the tenant and MAC of the existing configuration.
+func (e *DuplicateConfigurationError) Error() string {
+	return fmt.Sprintf("%s: tenant %q, MAC %s", ErrDuplicateConfiguration, e.TenantID, e.MAC)
+}
+
+// Unwrap returns ErrDuplicateConfiguration.
+func (e *DuplicateConfigurationError) Unwrap() error {
+	return ErrDuplicateConfiguration
+}
