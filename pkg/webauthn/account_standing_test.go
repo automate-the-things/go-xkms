@@ -364,6 +364,39 @@ func TestFinishInviteRegistration_RefusesAccountDeactivatedMidCeremony(t *testin
 	assert.Empty(t, creds, "no credential may be stored for the refused account")
 }
 
+// TestFinishRegistration_RefusesInvitationSessionAfterActivation: a session
+// begun through an invitation is bound to invitation redemption. Once the
+// account has activated, the ordinary registration finish must not accept
+// that outstanding session: it would enrol another passkey and mint tokens
+// without redeeming the invitation or an authenticated add-passkey begin.
+// The reverse holds too: a public or add-passkey session never finishes as
+// an invitation.
+func TestFinishRegistration_RefusesInvitationSessionAfterActivation(t *testing.T) {
+	f := newEnrollFixture(t, true)
+	ctx := context.Background()
+	const email = "provisioned@example.com"
+	user, err := f.users.Create(ctx, email, "Provisioned")
+	require.NoError(t, err)
+	f.setStanding(t, email, qrdbsdk.LifecyclePending, nil)
+
+	options, sessionID, err := f.svc.BeginInviteRegistration(ctx, email)
+	require.NoError(t, err)
+	f.setStanding(t, email, qrdbsdk.LifecycleActive, nil)
+
+	_, err = f.attest(t, options, sessionID, newEC2Credential(t))
+	require.ErrorIs(t, err, ErrSessionNotFound, "an invitation session is not an ordinary registration session")
+	creds, err := f.creds.GetByUserID(ctx, user.WebAuthnID())
+	require.NoError(t, err)
+	assert.Empty(t, creds, "no credential may be stored through the wrong finish")
+
+	// An add-passkey session never finishes as an invitation either.
+	options, sessionID, err = f.svc.BeginAddCredential(ctx, sessionFor(user))
+	require.NoError(t, err)
+	f.setStanding(t, email, qrdbsdk.LifecyclePending, nil)
+	_, err = f.attestInvite(t, options, sessionID, newEC2Credential(t))
+	require.ErrorIs(t, err, ErrSessionNotFound, "an add-passkey session is not an invitation session")
+}
+
 // TestBeginAddCredential_RefusesInactiveAccount: a session minted before the
 // account was deactivated cannot add a passkey to it either.
 func TestBeginAddCredential_RefusesInactiveAccount(t *testing.T) {
