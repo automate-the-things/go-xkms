@@ -3973,16 +3973,21 @@ IT_CI_IMAGE = go-xkms-ci-it:$(shell { git rev-parse 'HEAD^{tree}'; git diff HEAD
 # the checkout; locally it is the file stage-gomodauth writes.
 MODULE_ENV_FILE ?= $(GOMODAUTH_FILE)
 # GO_BUILD_PROXY is the GOPROXY of the image's go install / go mod download
-# stages. CI sets it to <DEVCACHE_GOPROXY>|https://proxy.golang.org, with no
+# RUNs. CI sets it to <DEVCACHE_GOPROXY>|https://proxy.golang.org, with no
 # `direct` entry, when the runner's Athens answers (ci-template v1.29.4,
-# v1.29.5, v1.34.1); empty, the
-# Dockerfile default applies. The build line quotes it, where an unquoted `|`
-# is a shell pipe (handbook devcontainer.md §4).
+# v1.29.5, v1.34.1); empty, the Dockerfile's https://proxy.golang.org applies.
+# It reaches the build only as the BuildKit secret goproxy, never as a build
+# argument, which BuildKit records in the history of every RUN in its scope
+# (handbook devcontainer.md §4): GOPROXY_SECRET writes it to a private
+# temporary file for each build, which the recipe's EXIT trap deletes.
 GO_BUILD_PROXY ?=
-GO_BUILD_PROXY_ARG = $(if $(GO_BUILD_PROXY),--build-arg "GO_BUILD_PROXY=$(GO_BUILD_PROXY)")
+export GO_BUILD_PROXY
+GOPROXY_SECRET = goproxy_secret=$$(mktemp) || exit 1; \
+	trap 'rm -f -- "$$goproxy_secret"' EXIT; \
+	printf '%s' "$${GO_BUILD_PROXY:-}" > "$$goproxy_secret";
 DEVCONTAINER_BUILD = DOCKER_BUILDKIT=1 docker buildx build --load \
 	--build-arg GO_IMAGE=$(GO_IMAGE) \
-	$(GO_BUILD_PROXY_ARG) \
+	--secret id=goproxy,src="$$goproxy_secret" \
 	--secret id=apt_proxy,env=DEVCACHE_APT_PROXY \
 	--secret id=gomodauth,src=$(MODULE_ENV_FILE) \
 	-f $(DEVCONTAINER_DIR)/Dockerfile
@@ -3999,6 +4004,7 @@ docker-build: docker-build-toolchain docker-build-it
 # the loser with "already exists", which is success once the image is there.
 docker-build-toolchain: stage-gomodauth
 	$(REQUIRE_BUILDX)
+	$(GOPROXY_SECRET) \
 	if docker image inspect $(TOOLCHAIN_IMAGE) >/dev/null 2>&1; then \
 		echo "$(TOOLCHAIN_IMAGE) is present"; \
 	else \
@@ -4033,6 +4039,7 @@ docker-build-node-ci:
 # other tag, go-xkms-it:local included, is rebuilt every time.
 docker-build-it: stage-gomodauth
 	$(REQUIRE_BUILDX)
+	$(GOPROXY_SECRET) \
 	if [ "$(IT_IMAGE)" = "$(IT_CI_IMAGE)" ] && docker image inspect $(IT_IMAGE) >/dev/null 2>&1; then \
 		echo "$(IT_IMAGE) is present"; \
 	else \
