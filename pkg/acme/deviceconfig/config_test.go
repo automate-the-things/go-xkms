@@ -155,6 +155,36 @@ func TestDeviceConfiguration_Matches(t *testing.T) {
 	assert.False(t, byKey.Matches(ecKey, nil), "nil MAC")
 }
 
+
+// A typed nil key held in crypto.PublicKey passes an interface nil check;
+// DigestEK and Matches must fail it, never dereference it.
+func TestDigestEK_TypedNilKeys(t *testing.T) {
+	mac := mustMAC(t, "aa:bb:cc:dd:ee:ff")
+	cfg := &DeviceConfiguration{TenantID: "t", MAC: "aa:bb:cc:dd:ee:ff", EKPublicKey: pkixDER(t, newECDSAKey(t))}
+	require.NoError(t, cfg.Validate())
+	for name, key := range map[string]crypto.PublicKey{
+		"rsa":   (*rsa.PublicKey)(nil),
+		"ecdsa": (*ecdsa.PublicKey)(nil),
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.NotPanics(t, func() {
+				_, err := DigestEK(key)
+				assert.ErrorIs(t, err, ErrInvalidEKPublicKey)
+				assert.False(t, cfg.Matches(key, mac))
+			})
+		})
+	}
+}
+
+// A template the client could not download is refused when it is defined.
+func TestDeviceConfiguration_Validate_TemplateSize(t *testing.T) {
+	der := pkixDER(t, newECDSAKey(t))
+	atLimit := &DeviceConfiguration{TenantID: "t", MAC: "aa:bb:cc:dd:ee:ff", EKPublicKey: der, Template: make([]byte, MaxTemplateSize)}
+	require.NoError(t, atLimit.Validate())
+	over := &DeviceConfiguration{TenantID: "t", MAC: "aa:bb:cc:dd:ee:ff", EKPublicKey: der, Template: make([]byte, MaxTemplateSize+1)}
+	assert.ErrorIs(t, over.Validate(), ErrTemplateTooLarge)
+}
+
 func TestDeviceConfiguration_EntityID(t *testing.T) {
 	cfg := &DeviceConfiguration{TenantID: "t", MAC: "aa:bb:cc:dd:ee:ff", EKPublicKey: pkixDER(t, newECDSAKey(t))}
 	require.NoError(t, cfg.Validate())
