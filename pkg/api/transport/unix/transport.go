@@ -777,6 +777,7 @@ func (t *Transport) Sign(ctx context.Context, req *transport.SignRequest) (*tran
 		Padding:      req.Padding,
 		SaltLength:   int32(req.SaltLength),
 		DataIsDigest: req.DataIsDigest,
+		KeyStore:     req.KeyStore,
 	}
 
 	resp, err := t.client.Sign(ctx, pbReq)

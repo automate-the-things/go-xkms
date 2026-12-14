@@ -1526,6 +1526,11 @@ message SignRequest {
   // 6.1.15), where the hash identity is needed for MGF1 but the data is not
   // to be hashed a second time.
   bool data_is_digest = 7;
+  // key_store, when set, names the store type the caller checked holds the
+  // key (for example a KMS store it admitted for image signing). The service
+  // refuses to sign unless the backend the request resolves to reports that
+  // store type. Empty skips the check.
+  string key_store = 8;
 }
 
 // SignResponse contains the signature

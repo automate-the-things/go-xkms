@@ -684,6 +684,9 @@ func (t *Transport) Sign(ctx context.Context, req *transport.SignRequest) (*tran
 	if req.DataIsDigest {
 		body["data_is_digest"] = true
 	}
+	if req.KeyStore != "" {
+		body["key_store"] = req.KeyStore
+	}
 
 	data, err := t.doRawRequest(ctx, http.MethodPost, path, body)
 	if err != nil {

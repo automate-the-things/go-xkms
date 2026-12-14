@@ -235,22 +235,28 @@
     }
   }
 
-  async function update(name: string): Promise<void> {
-    if (!allowed("update")) return;
+  async function revoke(name: string): Promise<void> {
+    if (!allowed("revoke")) return;
     try {
-      await getSDKClient().tpmPolicies.update(name);
-      showToast("success", `TPM policy "${name}" re-captured and re-approved.`);
+      await getSDKClient().tpmPolicies.revoke(name);
+      showToast("success", `TPM policy "${name}" revoked.`);
       await load();
     } catch (e) {
       showToast("error", e instanceof Error ? e.message : String(e));
     }
   }
 
-  async function revoke(name: string): Promise<void> {
-    if (!allowed("revoke")) return;
+  /** hasPCRCondition reports whether any branch of p has a pcr condition. */
+  function hasPCRCondition(p: TPMPolicy): boolean {
+    return (p.branches ?? []).some((b) => (b.conditions ?? []).some((c) => c.type === "pcr"));
+  }
+
+  /** reapprove approves a policy with no PCR condition again (no branch, no CoRIM). */
+  async function reapprove(name: string): Promise<void> {
+    if (!allowed("update")) return;
     try {
-      await getSDKClient().tpmPolicies.revoke(name);
-      showToast("success", `TPM policy "${name}" revoked.`);
+      await getSDKClient().tpmPolicies.update(name);
+      showToast("success", `TPM policy "${name}" re-approved.`);
       await load();
     } catch (e) {
       showToast("error", e instanceof Error ? e.message : String(e));
@@ -486,9 +492,11 @@
             </td>
             <td class="text-right whitespace-nowrap">
               <button class="btn btn-ghost btn-xs" aria-label={`Verify ${p.name}`} {...gate("verify")} onclick={() => verify(p.name)}>Verify</button>
-              <button class="btn btn-ghost btn-xs" aria-label={`Update ${p.name}`} {...gate("update")} onclick={() => update(p.name)}>Update</button>
               <button class="btn btn-ghost btn-xs" aria-label={`Bind a key to ${p.name}`} {...bindGate()} onclick={() => openBind(p.name)}>Bind key</button>
               <button class="btn btn-ghost btn-xs" aria-label={`Revoke ${p.name}`} {...gate("revoke")} onclick={() => revoke(p.name)}>Revoke</button>
+              {#if !hasPCRCondition(p)}
+                <button class="btn btn-ghost btn-xs" aria-label={`Re-approve ${p.name}`} {...gate("update")} onclick={() => reapprove(p.name)}>Re-approve</button>
+              {/if}
               <button class="btn btn-ghost btn-xs text-wax-text" aria-label={`Delete ${p.name}`} {...gate("delete")} onclick={() => openDelete(p.name)}>Delete</button>
             </td>
           </tr>
@@ -804,7 +812,8 @@
       <h3 id="rotate-authority-title" class="text-lg font-semibold mb-4">Rotate policy authority?</h3>
       <p class="text-sm text-base-content/70">
         Every existing policy approval is invalidated. Approved policies must be re-approved
-        (update) before their objects can be used again.
+        (updated from a signed CoRIM with xkmsctl tpm policy update) before their objects can be
+        used again.
       </p>
       <div class="modal-action">
         <button class="btn btn-ghost" onclick={() => (showRotateConfirm = false)} disabled={rotateBusy}>
