@@ -72,7 +72,7 @@
       <tbody>
         {#each tenants as t (t.id)}
           <tr>
-            <td>{t.id}</td>
+            <td><a class="link" href={`#/tenants/${encodeURIComponent(t.id)}`}>{t.id}</a></td>
             <td>{t.name ?? "—"}</td>
             <td>{t.isolation_type ?? "—"}</td>
             <td>{t.sealed ? "sealed" : "unsealed"}</td>
