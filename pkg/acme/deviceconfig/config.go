@@ -32,11 +32,6 @@ const macLength = 6
 // device of one tenant. The device is named by its MAC and its TPM
 // endorsement key, given either as the PKIX DER public key or as the
 // SHA-256 of that DER.
-// MaxTemplateSize bounds a configuration template. Validate refuses a
-// larger one, and the client downloads up to this size, so every template
-// the store accepts can be downloaded.
-const MaxTemplateSize = 4 << 20
-
 type DeviceConfiguration struct {
 	// NumericID is the entity ID; when zero it is derived from the tenant,
 	// the MAC and the EK digest.
@@ -100,9 +95,6 @@ const ProblemTypeNoConfiguration = "urn:go-xkms:acme:error:noDeviceConfiguration
 func (c *DeviceConfiguration) Validate() error {
 	if c.TenantID == "" {
 		return ErrTenantRequired
-	}
-	if len(c.Template) > MaxTemplateSize {
-		return ErrTemplateTooLarge
 	}
 	mac, err := NormalizeMAC(c.MAC)
 	if err != nil {
