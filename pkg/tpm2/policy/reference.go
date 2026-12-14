@@ -30,7 +30,7 @@ import (
 // service clock's time. The values of the branch's pcr condition become those
 // attestation.PredictPCRs predicts the platform will hold once the images
 // the CoRIM describes are booted, and the branch records the CoRIM as its
-// Reference. Like UpdatePolicy, it then moves the scope's counter to its next
+// Reference. Like ReapprovePolicy, it then moves the scope's counter to its next
 // epoch and re-signs every approved policy of the scope at it; the policy's
 // other branches keep their values.
 func (s *Service) UpdateBranch(ctx context.Context, tenant, name, branch string, corim []byte) (*Policy, error) {
@@ -68,6 +68,31 @@ func (s *Service) UpdateBranch(ctx context.Context, tenant, name, branch string,
 		Profile: manifest.Profile,
 		Signer:  manifest.Signer,
 		Digest:  digest[:],
+	}
+	epoch, err := s.incrementCounter(st, scope)
+	if err != nil {
+		return nil, err
+	}
+	return s.resignAll(ctx, st, scope, epoch, p)
+}
+
+// ReapprovePolicy re-approves a policy none of whose branches holds a pcr
+// condition (only auth_value or locality conditions), for instance after a
+// revoke: the scope's counter moves to its next epoch and every policy of
+// the scope is re-signed at it, as UpdateBranch does after its CoRIM step.
+// A policy with a pcr condition is refused with ErrPCRConditionNeedsReference
+// in an InvalidBranchError: its values change only through UpdateBranch, so
+// live PCR capture stays unreachable.
+func (s *Service) ReapprovePolicy(ctx context.Context, tenant, name string) (*Policy, error) {
+	st, scope, p, unlock, err := s.lockPolicy(ctx, tenant, name)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	for i := range p.Branches {
+		if branchPCRCondition(&p.Branches[i]) != nil {
+			return nil, &InvalidBranchError{Branch: p.Branches[i].Name, Err: ErrPCRConditionNeedsReference}
+		}
 	}
 	epoch, err := s.incrementCounter(st, scope)
 	if err != nil {

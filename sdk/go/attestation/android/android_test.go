@@ -36,4 +36,7 @@ func TestAliasesAreTheSourceSymbols(t *testing.T) {
 	if reflect.TypeFor[SecurityLevel]() != reflect.TypeFor[android.SecurityLevel]() {
 		t.Error("SecurityLevel is not pkg/attestation/android.SecurityLevel")
 	}
+	if reflect.TypeFor[StatusList]() != reflect.TypeFor[android.StatusList]() {
+		t.Error("StatusList is not pkg/attestation/android.StatusList")
+	}
 }
