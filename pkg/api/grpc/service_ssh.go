@@ -317,6 +317,12 @@ func (s *Service) SSHRemoveAuthorizedKey(ctx context.Context, req *pb.SSHAuthori
 	if s.sshClient == nil {
 		return nil, s.sshUnavailable()
 	}
+	// A by-name authorized-key request needs an explicit owner, as on the
+	// REST route, where the owner is a path segment. (An owner-less List
+	// stays valid: it lists every entry the caller may see.)
+	if req.GetOwner() == "" {
+		return nil, status.Error(codes.InvalidArgument, "owner is required to address an authorized key by name")
+	}
 	if err := s.sshClient.AuthorizedKeys().Remove(ctx, req.GetScope(), req.GetOwner(), req.GetName()); err != nil {
 		return nil, sshStatus(err)
 	}
