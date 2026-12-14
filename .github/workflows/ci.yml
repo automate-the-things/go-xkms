@@ -2509,6 +2509,17 @@ jobs:
             TOOLCHAIN_REF=$HOSTED_TOOLCHAIN_REF
           fi
           scripts/ci-registry.sh use toolchain "$TOOLCHAIN_REF" >> "$GITHUB_ENV"
+
+      # The published toolchain image carries no Node.js or npm (trivy finds
+      # fixed CVEs in npm's bundled packages). build-xkey-local needs them, so
+      # this job builds a CI-only Node image from its toolchain image: local,
+      # never pushed or published, removed at Tear down.
+      - name: Build the CI-only Node image (no push)
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' }}
+        run: |
+          img="go-xkms-ci-node:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}"
+          make --no-print-directory docker-build-node-ci NODE_CI_BASE="$TOOLCHAIN_IMAGE" NODE_CI_IMAGE="$img"
+          echo "NODE_CI_IMAGE=$img" >> "$GITHUB_ENV"
       # <<< CUSTOMIZE
 
       # v1.22: bound this repo's cache volumes on the host before the stages
@@ -2529,13 +2540,14 @@ jobs:
       # by `make build` itself, never by an extra step here.
       - name: make build
         id: build
-        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' }}
         # >>> CUSTOMIZE (go-xkms)
-        # build-xkey-local runs `npm ci` against the npm registry.
+        # build-xkey-local runs `npm ci` against the npm registry. It needs
+        # Node, which only the CI-only Node image carries (the step above).
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && env.NODE_CI_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' }}
         env:
           IN_IMAGE_NETWORK: bridge
+        run: scripts/in-toolchain-image.sh "$NODE_CI_IMAGE" "make build GO_BUILD_TAGS='$GO_BUILD_TAGS'"
         # <<< CUSTOMIZE
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make build GO_BUILD_TAGS='$GO_BUILD_TAGS'"
 
       # v1.30 (fix 5) ran `make gosec` here on the PR tier; v1.42 brought it
       # back after make security left the image job, and v1.74 added
@@ -2575,6 +2587,7 @@ jobs:
         if: always()
         run: |
           scripts/ci-registry.sh release "${TOOLCHAIN_HOLD:-}" # CUSTOMIZE (go-xkms, ruling 169)
+          [ -z "${NODE_CI_IMAGE:-}" ] || docker image rm -f "$NODE_CI_IMAGE" >/dev/null 2>&1 || true # CUSTOMIZE (go-xkms)
 
   # CUSTOMIZE (go-xkms coverage split, Tenant Agent order 2026-12-03): the
   # single make coverage job took 52.6 min (job 144614779015), 34.4 of them
@@ -2678,6 +2691,19 @@ jobs:
             echo "::add-mask::${host%%:*}"
           fi
           scripts/ci-registry.sh use toolchain "$TOOLCHAIN_REF" >> "$GITHUB_ENV"
+
+      # The published toolchain image carries no Node.js or npm (trivy finds
+      # fixed CVEs in npm's bundled packages). The extras part's test-web
+      # needs them, so it builds a CI-only Node image from its toolchain
+      # image: local, never pushed or published, removed at Tear down.
+      - name: Build the CI-only Node image (no push)
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' && matrix.part == 'extras' }}
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          img="go-xkms-ci-node:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}-${PART}"
+          make --no-print-directory docker-build-node-ci NODE_CI_BASE="$TOOLCHAIN_IMAGE" NODE_CI_IMAGE="$img"
+          echo "NODE_CI_IMAGE=$img" >> "$GITHUB_ENV"
       # <<< CUSTOMIZE
 
       # v1.22: bound this repo's cache volumes on the host before the stages
@@ -2695,7 +2721,7 @@ jobs:
       - name: make coverage (a unit shard, or the other lanes)
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' }}
         # >>> CUSTOMIZE (go-xkms)
-        # test-web runs `npm ci` against the npm registry.
+        # test-web runs `npm ci` against the npm registry, in the Node CI image.
         env:
           IN_IMAGE_NETWORK: bridge
           PART: ${{ matrix.part }}   # go-xkms coverage split
@@ -2707,7 +2733,7 @@ jobs:
         # suite, or its other lanes; the threshold is coverage-total's.
         run: |
           if [ "$PART" = extras ]; then
-            scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make coverage-extras GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+            scripts/in-toolchain-image.sh "$NODE_CI_IMAGE" "make coverage-extras GO_BUILD_TAGS='$GO_BUILD_TAGS'"
           else
             scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make coverage-unit-shard GO_BUILD_TAGS='$GO_BUILD_TAGS' COVERAGE_SHARD=$PART COVERAGE_SHARDS=4"
           fi
@@ -2738,6 +2764,7 @@ jobs:
         if: always()
         run: |
           scripts/ci-registry.sh release "${TOOLCHAIN_HOLD:-}" # CUSTOMIZE (go-xkms, ruling 169)
+          [ -z "${NODE_CI_IMAGE:-}" ] || docker image rm -f "$NODE_CI_IMAGE" >/dev/null 2>&1 || true # CUSTOMIZE (go-xkms)
 
   # CUSTOMIZE (go-xkms coverage split): make coverage-total merges the four
   # shard profiles into one and applies COVERAGE_THRESHOLD to the total. It
@@ -2979,7 +3006,7 @@ jobs:
       # pool's GOPROXY, the LAN proxy first (ruling 862); GOTOOLCHAIN=local
       # and XKMS_NATIVE_BUILD=1 as the image sets them, so make runs in place
       # and never shells out to Docker.
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         if: ${{ !cancelled() && runner.environment == 'self-hosted' && steps.probe.outputs.has_target == 'true' }}
         with:
           cache: ${{ runner.environment != 'self-hosted' }}
@@ -3797,7 +3824,7 @@ jobs:
       # image's packages; GOTOOLCHAIN=local and XKMS_NATIVE_BUILD=1 as the image
       # sets them; modules from the pool's GOPROXY, the LAN proxy first (ruling
       # 862: a step's own public GOPROXY sent them over the WAN).
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         if: ${{ runner.environment == 'self-hosted' && needs.preflight.outputs.docs_only != 'true' }}
         with:
           cache: ${{ runner.environment != 'self-hosted' }}
@@ -3960,7 +3987,7 @@ jobs:
       # image's packages; GOTOOLCHAIN=local and XKMS_NATIVE_BUILD=1 as the image
       # sets them; modules from the pool's GOPROXY, the LAN proxy first (ruling
       # 862: a step's own public GOPROXY sent them over the WAN).
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         if: ${{ runner.environment == 'self-hosted' }}
         with:
           cache: ${{ runner.environment != 'self-hosted' }}
@@ -4095,7 +4122,7 @@ jobs:
       # image's packages; GOTOOLCHAIN=local and XKMS_NATIVE_BUILD=1 as the image
       # sets them; modules from the pool's GOPROXY, the LAN proxy first (ruling
       # 862: a step's own public GOPROXY sent them over the WAN).
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         if: ${{ runner.environment == 'self-hosted' }}
         with:
           cache: ${{ runner.environment != 'self-hosted' }}
@@ -4246,7 +4273,7 @@ jobs:
       # image's packages; GOTOOLCHAIN=local and XKMS_NATIVE_BUILD=1 as the image
       # sets them; modules from the pool's GOPROXY, the LAN proxy first (ruling
       # 862: a step's own public GOPROXY sent them over the WAN).
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         if: ${{ runner.environment == 'self-hosted' }}
         with:
           cache: ${{ runner.environment != 'self-hosted' }}
@@ -4396,7 +4423,7 @@ jobs:
       # image's packages; GOTOOLCHAIN=local and XKMS_NATIVE_BUILD=1 as the image
       # sets them; modules from the pool's GOPROXY, the LAN proxy first (ruling
       # 862: a step's own public GOPROXY sent them over the WAN).
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         if: ${{ runner.environment == 'self-hosted' }}
         with:
           cache: ${{ runner.environment != 'self-hosted' }}
@@ -4547,7 +4574,7 @@ jobs:
       # image's packages; GOTOOLCHAIN=local and XKMS_NATIVE_BUILD=1 as the image
       # sets them; modules from the pool's GOPROXY, the LAN proxy first (ruling
       # 862: a step's own public GOPROXY sent them over the WAN).
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         if: ${{ runner.environment == 'self-hosted' }}
         with:
           cache: ${{ runner.environment != 'self-hosted' }}
@@ -4668,7 +4695,7 @@ jobs:
       # image's packages; GOTOOLCHAIN=local and XKMS_NATIVE_BUILD=1 as the image
       # sets them; modules from the pool's GOPROXY, the LAN proxy first (ruling
       # 862: a step's own public GOPROXY sent them over the WAN).
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         if: ${{ runner.environment == 'self-hosted' }}
         with:
           cache: ${{ runner.environment != 'self-hosted' }}
