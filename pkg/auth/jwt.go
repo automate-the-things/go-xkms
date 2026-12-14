@@ -42,8 +42,6 @@ type JWTAuthenticator struct {
 	audience []string
 	// headerName is the HTTP header containing the token (default: "Authorization")
 	headerName string
-	// users resolves a subject's go-qrdb user record, the source of its roles
-	users UserRecordLookup
 	// externalIssuer drops the token's role claims.
 	externalIssuer bool
 }
@@ -58,9 +56,6 @@ type JWTConfig struct {
 	Audience []string
 	// HeaderName is the HTTP header name (default: "Authorization")
 	HeaderName string
-	// Users binds each token subject to its go-qrdb user record, the only
-	// source of the identity's roles.
-	Users UserRecordLookup
 	// ExternalIssuer marks tokens from an external issuer: they grant no roles; roles come from the go-qrdb role store.
 	ExternalIssuer bool
 }
@@ -91,7 +86,6 @@ func NewJWTAuthenticator(config *JWTConfig) (*JWTAuthenticator, error) {
 		audience:       config.Audience,
 		headerName:     headerName,
 		externalIssuer: config.ExternalIssuer,
-		users:          config.Users,
 	}, nil
 }
 
@@ -116,7 +110,7 @@ func (a *JWTAuthenticator) AuthenticateHTTP(r *http.Request) (*Identity, error) 
 	}
 
 	// Parse and validate token
-	identity, err := a.validateToken(r.Context(), tokenString)
+	identity, err := a.validateToken(tokenString)
 	if err != nil {
 		return nil, err
 	}
@@ -149,7 +143,7 @@ func (a *JWTAuthenticator) AuthenticateGRPC(ctx context.Context, md metadata.MD)
 	}
 
 	// Parse and validate token
-	identity, err := a.validateToken(ctx, tokenString)
+	identity, err := a.validateToken(tokenString)
 	if err != nil {
 		return nil, err
 	}
@@ -178,7 +172,7 @@ func (a *JWTAuthenticator) AuthenticateGRPC(ctx context.Context, md metadata.MD)
 // route.
 const RefreshTokenType = "refresh"
 
-func (a *JWTAuthenticator) validateToken(ctx context.Context, tokenString string) (*Identity, error) {
+func (a *JWTAuthenticator) validateToken(tokenString string) (*Identity, error) {
 	// Parse token with verification. WithValidMethods pins the accepted
 	// alg header values to publicKey's actual type (RS*/PS* for RSA,
 	// ES* for ECDSA, EdDSA for Ed25519) so a token cannot select HS* and
@@ -239,6 +233,12 @@ func (a *JWTAuthenticator) validateToken(ctx context.Context, tokenString string
 		Metadata: make(map[string]string),
 	}
 
+	// Extract roles. Prefer the multi-role "roles" claim; fall back to a
+	// single-role "role" claim. An external issuer's role claims grant nothing.
+	if !a.externalIssuer {
+		identity.Roles = extractRolesClaim(claims)
+	}
+
 	// Extract username if present
 	if username, ok := claims["username"].(string); ok {
 		identity.Metadata["username"] = username
@@ -268,37 +268,7 @@ func (a *JWTAuthenticator) validateToken(ctx context.Context, tokenString string
 		identity.Metadata["attest_level"] = level
 	}
 
-	// The subject kind decides how bindUserRecord checks the user record's identity.
-	if kind, present := claims[SubjectKindMetadataKey]; present {
-		k, _ := kind.(string)
-		if k != SubjectKindUsername && k != SubjectKindUserHandle {
-			return nil, &errs.Message{Msg: "invalid sub_kind claim"}
-		}
-		identity.Metadata[SubjectKindMetadataKey] = k
-	}
-
-	if err := a.bindUserRecord(ctx, identity, claims); err != nil {
-		return nil, err
-	}
 	return identity, nil
-}
-
-// bindUserRecord sets identity's roles from the go-qrdb user record its
-// subject names; no record means no role. An external issuer's tokens are
-// never bound to a local account (the issuer, not xkms, decides their
-// subject and username claims) and their role claims grant nothing. An
-// authenticator with no user-record lookup has no user plane to bind to:
-// the roles its own issuer signed into the token are kept as they are.
-func (a *JWTAuthenticator) bindUserRecord(ctx context.Context, identity *Identity, claims jwt.MapClaims) error {
-	if a.externalIssuer {
-		identity.Roles = nil
-		return nil
-	}
-	if a.users == nil {
-		identity.Roles = extractRolesClaim(claims)
-		return nil
-	}
-	return bindToUserRecord(ctx, a.users, identity)
 }
 
 // extractRolesClaim extracts the role list from a JWT claims map. It supports

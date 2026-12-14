@@ -21,7 +21,6 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"errors"
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -42,46 +41,6 @@ func testKeyAttrs() *types.KeyAttributes {
 		SignatureAlgorithm: x509.ECDSAWithSHA256,
 		Hash:               stdcrypto.SHA256,
 	}
-}
-
-// fixedQRDBAuthenticator authenticates every request as one identity.
-type fixedQRDBAuthenticator struct {
-	id *qrdbsdk.Identity
-}
-
-func newFixedQRDBAuthenticator(id *qrdbsdk.Identity) *fixedQRDBAuthenticator {
-	return &fixedQRDBAuthenticator{id: id}
-}
-
-func (a *fixedQRDBAuthenticator) Authenticate(context.Context) (*qrdbsdk.Identity, error) {
-	cp := *a.id
-	return &cp, nil
-}
-
-func (a *fixedQRDBAuthenticator) Name() string { return "fixed" }
-
-// Users returns a read-only store holding only the identity's own active account.
-func (a *fixedQRDBAuthenticator) Users() qrdbsdk.UserServicer {
-	return fixedQRDBUsers{id: a.id}
-}
-
-type fixedQRDBUsers struct {
-	qrdbsdk.UserServicer
-	id *qrdbsdk.Identity
-}
-
-func (u fixedQRDBUsers) GetUserByUsername(_ context.Context, tenantID, username string) (*qrdbsdk.User, error) {
-	if tenantID != u.id.TenantID || username != u.id.Subject {
-		return nil, &qrdbsdk.UserNotFoundError{}
-	}
-	return &qrdbsdk.User{
-		ID:         1,
-		Username:   u.id.Subject,
-		TenantID:   u.id.TenantID,
-		RoleIDs:    append([]string(nil), u.id.Roles...),
-		Attributes: u.id.Attributes,
-		Lifecycle:  qrdbsdk.LifecycleActive,
-	}, nil
 }
 
 // newTestIssuer builds an issuer over a fresh software ECDSA P-256 key and an
@@ -174,11 +133,7 @@ func TestIssuer_AccessTTL(t *testing.T) {
 func TestMint_AccessTokenVerifiesThroughJWTAuthenticator(t *testing.T) {
 	issuer := newTestIssuer(t)
 
-	// The JWT authenticator binds a username subject to its user record,
-	// so the subject is the username here.
-	minted := testIdentity()
-	minted.Subject = minted.Metadata["username"]
-	pair, err := issuer.Mint(context.Background(), minted)
+	pair, err := issuer.Mint(context.Background(), testIdentity())
 	require.NoError(t, err)
 	require.NotEmpty(t, pair.AccessToken)
 	require.NotEmpty(t, pair.RefreshToken)
@@ -190,9 +145,6 @@ func TestMint_AccessTokenVerifiesThroughJWTAuthenticator(t *testing.T) {
 		Issuer:     issuer.IssuerName(),
 		Audience:   issuer.Audience(),
 		HeaderName: "Authorization",
-		Users: auth.UserServiceRecords(newFixedQRDBAuthenticator(&qrdbsdk.Identity{
-			Subject: "alice", TenantID: "tenant-a", Roles: []string{"admin", "operator"},
-		}).Users()),
 	})
 	require.NoError(t, err)
 
@@ -201,7 +153,7 @@ func TestMint_AccessTokenVerifiesThroughJWTAuthenticator(t *testing.T) {
 
 	id, err := authn.AuthenticateHTTP(req)
 	require.NoError(t, err)
-	assert.Equal(t, "alice", id.Subject)
+	assert.Equal(t, "user-123", id.Subject)
 	assert.Equal(t, "tenant-a", id.TenantID)
 	assert.ElementsMatch(t, []string{"admin", "operator"}, id.Roles)
 	assert.Equal(t, "alice", id.Metadata["username"])
