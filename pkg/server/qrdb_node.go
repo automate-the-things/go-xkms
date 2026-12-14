@@ -239,6 +239,7 @@ func (s *Server) initEmbeddedQRDBNode() error {
 	if err != nil {
 		return &QRDBNodeError{Stage: "new xkms module", Err: err}
 	}
+	s.xkmsModule = xkmsModule
 	serverOpts = append(serverOpts, qrdbserver.WithModule(xkmsModule))
 
 	// Additional ServiceModules supplied by the composing binary via
