@@ -53,7 +53,7 @@ const tenantTabRules: TabRule<TenantTabId>[] = [
   { id: "overview", label: "Overview", resource: "tenants", action: "read", capability: "tenants" },
   { id: "quotas", label: "Quotas", resource: "tenants", action: "read", capability: "tenants" },
   { id: "entitlements", label: "Entitlements", resource: "tenants", action: "read", capability: "tenants" },
-  { id: "tpm", label: "TPM", resource: "tenants", action: "read", capability: "tpm" },
+  { id: "tpm", label: "TPM", resource: "tenants", action: "read", capability: "tpm_policies" },
 ];
 
 export const USER_TAB_IDS: UserTabId[] = userTabRules.map((r) => r.id);
@@ -109,6 +109,40 @@ export function action(can: CanFn, resource: string, act: string): AccessAction 
     return { allowed: true };
   }
   return { allowed: false, reason: `Your role lacks ${resource}:${act}.` };
+}
+
+/** A write on the tenant detail page. */
+export type TenantActionId = "quotas" | "entitlements" | "tpm";
+
+/**
+ * The permission each tenant write needs on the server: PUT
+ * /tenants/{id}/quotas, /entitlements and /tpm are gated on these
+ * (pkg/api/rest/routes.go), never on tenants:update.
+ */
+export const tenantActionPermissions: Record<TenantActionId, string> = {
+  quotas: "set_quotas",
+  entitlements: "set_entitlements",
+  tpm: "set_tpm_mode",
+};
+
+/**
+ * Writes the console cannot offer safely: each PUT replaces every value,
+ * and no SDK call reads the tenant's current values to start the edit from.
+ */
+const tenantActionUnreadable: Partial<Record<TenantActionId, string>> = {
+  quotas: "The server offers no read of the tenant's current quotas; saving would replace every quota blind.",
+  entitlements:
+    "The server offers no read of the tenant's current entitlements; saving would replace every entitlement blind.",
+};
+
+/** Whether the role may run a tenant write, and why not. */
+export function tenantAction(can: CanFn, which: TenantActionId): AccessAction {
+  const byRole = action(can, "tenants", tenantActionPermissions[which]);
+  if (!byRole.allowed) {
+    return byRole;
+  }
+  const blind = tenantActionUnreadable[which];
+  return blind === undefined ? byRole : { allowed: false, reason: blind };
 }
 
 export interface DetailRoute {

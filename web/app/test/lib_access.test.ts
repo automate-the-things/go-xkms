@@ -18,6 +18,7 @@ import {
   legacyRedirect,
   parseDetailPath,
   pickTab,
+  tenantAction,
   tenantTabs,
   userTabs,
   type CanFn,
@@ -45,7 +46,7 @@ describe("userTabs", () => {
 
 describe("tenantTabs", () => {
   it("opens all four tabs to tenants:read when the server has tenants and tpm", () => {
-    const tabs = tenantTabs(canFrom(["tenants:read"]), caps(["tenants", "tpm"]));
+    const tabs = tenantTabs(canFrom(["tenants:read"]), caps(["tenants", "tpm_policies"]));
     expect(tabs.map((t) => [t.id, t.enabled])).toEqual([
       ["overview", true],
       ["quotas", true],
@@ -54,16 +55,17 @@ describe("tenantTabs", () => {
     ]);
   });
 
-  it("disables the TPM tab, with the reason, on a server without tpm", () => {
-    const tabs = tenantTabs(canFrom(["tenants:read"]), caps(["tenants"]));
+  it("disables the TPM tab, with the reason, on a server without tpm_policies", () => {
+    // /auth/me reports tpm_policies (capabilityFlags), never a bare tpm flag.
+    const tabs = tenantTabs(canFrom(["tenants:read"]), caps(["tenants", "tpm"]));
     const tpm = tabs.find((t) => t.id === "tpm");
     expect(tpm?.enabled).toBe(false);
-    expect(tpm?.reason).toBe("This server does not offer tpm.");
+    expect(tpm?.reason).toBe("This server does not offer tpm_policies.");
     expect(tabs.filter((t) => t.enabled).map((t) => t.id)).toEqual(["overview", "quotas", "entitlements"]);
   });
 
   it("disables every tab for a role without tenants:read", () => {
-    const tabs = tenantTabs(canFrom([]), caps(["tenants", "tpm"]));
+    const tabs = tenantTabs(canFrom([]), caps(["tenants", "tpm_policies"]));
     expect(tabs.every((t) => !t.enabled && t.reason === "Your role lacks tenants:read.")).toBe(true);
   });
 
@@ -88,6 +90,28 @@ describe("pickTab", () => {
 
   it("returns undefined when no tab is open", () => {
     expect(pickTab(tenantTabs(canFrom([]), caps(["tenants"])), "overview")).toBeUndefined();
+  });
+});
+
+describe("tenantAction", () => {
+  it("gates each tenant write on its own permission, never tenants:update", () => {
+    const updateOnly = canFrom(["tenants:update"]);
+    expect(tenantAction(updateOnly, "quotas")).toEqual({ allowed: false, reason: "Your role lacks tenants:set_quotas." });
+    expect(tenantAction(updateOnly, "entitlements")).toEqual({
+      allowed: false,
+      reason: "Your role lacks tenants:set_entitlements.",
+    });
+    expect(tenantAction(updateOnly, "tpm")).toEqual({ allowed: false, reason: "Your role lacks tenants:set_tpm_mode." });
+    expect(tenantAction(canFrom(["tenants:set_tpm_mode"]), "tpm")).toEqual({ allowed: true });
+  });
+
+  it("refuses quota and entitlement saves even with the permission: no read gives the current values", () => {
+    const q = tenantAction(canFrom(["tenants:set_quotas"]), "quotas");
+    expect(q.allowed).toBe(false);
+    expect(q.reason).toMatch(/no read of the tenant's current quotas/);
+    const e = tenantAction(canFrom(["tenants:set_entitlements"]), "entitlements");
+    expect(e.allowed).toBe(false);
+    expect(e.reason).toMatch(/no read of the tenant's current entitlements/);
   });
 });
 
