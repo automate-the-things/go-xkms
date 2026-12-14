@@ -1415,10 +1415,12 @@ func TestIssueEKCertificateRaw_Success(t *testing.T) {
 	assert.Equal(t, "ek-raw-ok", cert.Subject.CommonName)
 }
 
+// IssueAKCertificateRaw is disabled by owner ruling 2026 (#3013): it answers
+// ErrAKProfileRefused whatever the key.
 func TestIssueAKCertificateRaw_InvalidDER(t *testing.T) {
 	ca := setupTestCA(t)
 	_, err := ca.IssueAKCertificateRaw(context.Background(), "ak-raw", "Test Org", []byte("garbage"), testTenant)
-	assert.Error(t, err)
+	assert.ErrorIs(t, err, ErrAKProfileRefused)
 }
 
 func TestIssueAKCertificateRaw_Success(t *testing.T) {
@@ -1429,10 +1431,8 @@ func TestIssueAKCertificateRaw_Success(t *testing.T) {
 	require.NoError(t, err)
 
 	certDER, err := ca.IssueAKCertificateRaw(context.Background(), "ak-raw-ok", "Test Org", pubDER, testTenant)
-	require.NoError(t, err)
-	cert, err := x509.ParseCertificate(certDER)
-	require.NoError(t, err)
-	assert.Equal(t, "ak-raw-ok", cert.Subject.CommonName)
+	require.ErrorIs(t, err, ErrAKProfileRefused)
+	assert.Empty(t, certDER)
 }
 
 // =============================================================================
