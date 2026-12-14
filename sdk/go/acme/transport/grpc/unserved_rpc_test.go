@@ -27,8 +27,8 @@ import (
 )
 
 // TestAdminRequest_UnservedRPCIsRefusedLocally sends the admin operations
-// AdminService does not define -- the tenant CA operations and the tenant
-// status update, which the REST API alone serves -- to an address nothing
+// AdminService does not define -- the tenant CA operations, which the REST
+// API alone serves -- to an address nothing
 // listens on. The transport must refuse them as unimplemented before it
 // dials, rather than send a call no xkmsd can answer.
 func TestAdminRequest_UnservedRPCIsRefusedLocally(t *testing.T) {
@@ -49,7 +49,6 @@ func TestAdminRequest_UnservedRPCIsRefusedLocally(t *testing.T) {
 		{"admin.tenant.ca", "listIntermediateCAs"},
 		{"admin.tenant.ca", "caStatus"},
 		{"admin.tenant.ca", "updateIntermediateCAStatus"},
-		{"admin.tenant", "updateStatus"},
 	}
 	for _, c := range calls {
 		t.Run(c.service+"/"+c.method, func(t *testing.T) {
@@ -58,6 +57,33 @@ func TestAdminRequest_UnservedRPCIsRefusedLocally(t *testing.T) {
 			require.Truef(t, errors.IsUnimplemented(err), "want an unimplemented error, got %v", err)
 		})
 	}
+}
+
+
+// TestAdminRequest_TenantStatusUpdateIsSent checks that the tenant status
+// update, which AdminService serves as UpdateTenantStatus, is not refused
+// locally: the transport dials the server, so the call to an address nothing
+// listens on fails as unavailable, not as unimplemented.
+func TestAdminRequest_TenantStatusUpdateIsSent(t *testing.T) {
+	rpc := transport.AdminRPC("admin.tenant", "updateStatus")
+	require.Equal(t, "UpdateTenantStatus", rpc)
+	require.True(t, adminRPCServed(rpc), "AdminService serves UpdateTenantStatus")
+	require.False(t, restOnlyAdminRPCs[rpc], "UpdateTenantStatus must not be refused locally")
+
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	addr := lis.Addr().String()
+	require.NoError(t, lis.Close())
+
+	_, clientTLS := adminTestTLS(t)
+	tr, err := NewTransport(&transport.Config{Address: addr, TLSConfig: clientTLS, Timeout: 5 * time.Second})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tr.Close() })
+
+	_, err = tr.Request(context.Background(), "admin.tenant", "updateStatus",
+		map[string]string{"tenantId": "t1", "status": "suspended"})
+	require.Error(t, err)
+	require.Falsef(t, errors.IsUnimplemented(err), "the call must reach the dial, got %v", err)
 }
 
 // TestAdminRequest_ServedRPCsAreAdminServiceMethods checks the other side: an
