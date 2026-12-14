@@ -25,7 +25,7 @@
     LogIn,
     Cpu,
     ChevronDown,
-  } from "@lucide/svelte";
+  } from "lucide-svelte";
   import { visiblePlaces, expandedPlace, type PlaceId } from "$lib/nav.ts";
   import { routerStore, navigateTo, type RouteName } from "$stores/router.svelte.ts";
   import { can, hasCapability } from "$stores/session.svelte.ts";
