@@ -14,6 +14,7 @@
 package client
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -180,6 +181,19 @@ func TestClient_DeviceConfiguration_DownloadsTheTemplate(t *testing.T) {
 	var payload map[string]string
 	require.NoError(t, json.Unmarshal(req.payload, &payload))
 	assert.Equal(t, map[string]string{"mac": mac.String()}, payload)
+}
+
+// Every template the store accepts downloads: the client's bound is the
+// store's deviceconfig.MaxTemplateSize.
+func TestClient_DeviceConfiguration_DownloadsTheLargestStoredTemplate(t *testing.T) {
+	template := bytes.Repeat([]byte("a"), deviceconfig.MaxTemplateSize)
+	stored := &deviceconfig.DeviceConfiguration{TenantID: "t", MAC: "aa:bb:cc:dd:ee:ff", EKDigest: make([]byte, 32), Template: template}
+	require.NoError(t, stored.Validate())
+
+	e := newDeviceConfigEndpoint(t, templateAnswer(template))
+	got, err := e.client.DeviceConfiguration(t.Context(), e.orderURL(), testMAC(t))
+	require.NoError(t, err)
+	assert.Equal(t, template, got)
 }
 
 func TestClient_DeviceConfiguration_NoConfiguration(t *testing.T) {

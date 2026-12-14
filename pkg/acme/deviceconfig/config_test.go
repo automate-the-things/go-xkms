@@ -155,7 +155,6 @@ func TestDeviceConfiguration_Matches(t *testing.T) {
 	assert.False(t, byKey.Matches(ecKey, nil), "nil MAC")
 }
 
-
 // A typed nil key held in crypto.PublicKey passes an interface nil check;
 // DigestEK and Matches must fail it, never dereference it.
 func TestDigestEK_TypedNilKeys(t *testing.T) {

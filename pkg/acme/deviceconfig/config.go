@@ -20,6 +20,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"net"
+	"reflect"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 )
@@ -31,6 +32,11 @@ const macLength = 6
 // device of one tenant. The device is named by its MAC and its TPM
 // endorsement key, given either as the PKIX DER public key or as the
 // SHA-256 of that DER.
+// MaxTemplateSize bounds a configuration template. Validate refuses a
+// larger one, and the client downloads up to this size, so every template
+// the store accepts can be downloaded.
+const MaxTemplateSize = 4 << 20
+
 type DeviceConfiguration struct {
 	// NumericID is the entity ID; when zero it is derived from the tenant,
 	// the MAC and the EK digest.
@@ -95,6 +101,9 @@ func (c *DeviceConfiguration) Validate() error {
 	if c.TenantID == "" {
 		return ErrTenantRequired
 	}
+	if len(c.Template) > MaxTemplateSize {
+		return ErrTemplateTooLarge
+	}
 	mac, err := NormalizeMAC(c.MAC)
 	if err != nil {
 		return err
@@ -153,7 +162,7 @@ func (c *DeviceConfiguration) Matches(ekPub crypto.PublicKey, mac net.HardwareAd
 
 // DigestEK returns the SHA-256 of ekPub's PKIX DER.
 func DigestEK(ekPub crypto.PublicKey) ([]byte, error) {
-	if ekPub == nil {
+	if isNilKey(ekPub) {
 		return nil, ErrInvalidEKPublicKey
 	}
 	der, err := x509.MarshalPKIXPublicKey(ekPub)
@@ -162,6 +171,16 @@ func DigestEK(ekPub crypto.PublicKey) ([]byte, error) {
 	}
 	sum := sha256.Sum256(der)
 	return sum[:], nil
+}
+
+// isNilKey reports whether ekPub is nil or a typed nil pointer held in the
+// interface, which x509.MarshalPKIXPublicKey would dereference.
+func isNilKey(ekPub crypto.PublicKey) bool {
+	if ekPub == nil {
+		return true
+	}
+	v := reflect.ValueOf(ekPub)
+	return v.Kind() == reflect.Pointer && v.IsNil()
 }
 
 // naturalKey names the device within the store: tenant, MAC and EK digest.

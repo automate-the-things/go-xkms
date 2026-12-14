@@ -48,6 +48,10 @@ var (
 	// ErrDuplicateConfiguration is the sentinel a *DuplicateConfigurationError
 	// unwraps to.
 	ErrDuplicateConfiguration = errors.New("deviceconfig: configuration already defined")
+
+	// ErrTemplateTooLarge is returned by Validate for a template larger
+	// than MaxTemplateSize.
+	ErrTemplateTooLarge = errors.New("deviceconfig: configuration template exceeds the maximum size")
 )
 
 // DuplicateConfigurationError is returned when a tenant already defined a
