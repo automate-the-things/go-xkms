@@ -2566,6 +2566,13 @@ func (s *Server) initializeCA() error {
 	if err := s.bindCAProviders(trustedCA); err != nil {
 		return err
 	}
+	// The log can sign now: append the CA-certificate entries deferred
+	// while the CA initialized, without waiting for the first issuance.
+	if f, ok := trustedCA.(interface{ FlushTransparencyLog(context.Context) error }); ok {
+		if err := f.FlushTransparencyLog(s.ctx); err != nil {
+			s.logger.Warn("Transparency log: deferred CA issuance entries not appended yet; the next issuance retries", "error", err)
+		}
+	}
 
 	cn := s.config.CA.Identity[0].Subject.CommonName
 	s.logger.Info("CA initialized", "identity", cn)
