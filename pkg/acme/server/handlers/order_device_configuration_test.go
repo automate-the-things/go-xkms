@@ -109,6 +109,8 @@ func (e *enrollFinalizeSetup) deviceConfiguration(t *testing.T) *deviceconfig.De
 func TestOrderDeviceConfiguration_EnrolledDeviceDownloadsItsConfiguration(t *testing.T) {
 	setup := newEnrollFinalizeSetup(t, common.ChallengeTypeEnroll01, true)
 	setup.withDeviceConfiguration(t, setup.deviceConfiguration(t))
+	probe := setup.downloadConfiguration(t, deviceConfigMAC)
+	require.Equal(t, http.StatusNoContent, probe.Code, probe.Body.String())
 	finalized := setup.finalize(t, packTCGCSRWithAttestKey(t, enrollProdModel, enrollProdSerial, setup.activatedEK, setup.activatedIAK))
 	require.Equal(t, http.StatusOK, finalized.Code, finalized.Body.String())
 
@@ -192,7 +194,7 @@ func TestOrderDeviceConfiguration_UnreadableEvidenceIsAnError(t *testing.T) {
 		mac, err := deviceconfig.ParseMAC(deviceConfigMAC)
 		require.NoError(t, err)
 
-		_, err = setup.service.resolveDeviceConfiguration(context.Background(), setup.account, setup.order,
+		_, _, err = setup.service.resolveDeviceConfiguration(context.Background(), setup.account, setup.order,
 			[]*entities.DeviceAttestation{{Format: "enroll-01", LeafDER: []byte("not a certificate")}}, mac)
 
 		var evidence *ErrDeviceConfigurationEvidence
@@ -267,7 +269,7 @@ func TestOrderDeviceConfiguration_NoConfigurationRoutesToEndorse01(t *testing.T)
 
 	mac, err := net.ParseMAC("02:00:5e:10:00:02")
 	require.NoError(t, err)
-	_, err = setup.service.orderDeviceConfiguration(context.Background(), setup.account, setup.order, mac)
+	_, _, err = setup.service.orderDeviceConfiguration(context.Background(), setup.account, setup.order, mac)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, deviceconfig.ErrNoConfiguration), "got %v", err)
 	var problem interface{ Problem() *entities.Error }
@@ -440,4 +442,75 @@ func TestOrderDeviceConfiguration_ReplayedNonceIsBadNonce(t *testing.T) {
 	assertNoDeviceConfiguration(t, replayed)
 	assertErrorType(t, replayed, common.ErrTypeBadNonce, http.StatusBadRequest)
 	assert.NotEmpty(t, replayed.Header().Get("Replay-Nonce"), "a badNonce carries the nonce to retry with")
+}
+
+
+// tcgCSR is the activated TPM's finalize request.
+func (e *enrollFinalizeSetup) tcgCSR(t *testing.T) []byte {
+	t.Helper()
+	return packTCGCSRWithAttestKey(t, enrollProdModel, enrollProdSerial, e.activatedEK, e.activatedIAK)
+}
+
+// storedOrder reads the order back from the order DAO.
+func (e *enrollFinalizeSetup) storedOrder(t *testing.T) *entities.ACMEOrder {
+	t.Helper()
+	orderDAO, err := e.service.storageFactory.OrderDAO(e.account.ID)
+	require.NoError(t, err)
+	stored, err := orderDAO.Get(context.Background(), e.order.ID)
+	require.NoError(t, err)
+	return stored
+}
+
+// With a configuration store set, the ready-order check records the device
+// it matched on the order, and finalize issues to that device.
+func TestOrderFinalize_DeviceConfiguration_MatchedDeviceIsIssued(t *testing.T) {
+	setup := newEnrollFinalizeSetup(t, common.ChallengeTypeEnroll01, true)
+	setup.withDeviceConfiguration(t, setup.deviceConfiguration(t))
+
+	probe := setup.downloadConfiguration(t, deviceConfigMAC)
+	require.Equal(t, http.StatusNoContent, probe.Code, probe.Body.String())
+
+	mac, err := deviceconfig.ParseMAC(deviceConfigMAC)
+	require.NoError(t, err)
+	ek, err := x509.ParseCertificate(setup.activatedEK)
+	require.NoError(t, err)
+	digest, err := deviceconfig.DigestEK(ek.PublicKey)
+	require.NoError(t, err)
+	match := setup.storedOrder(t).DeviceConfiguration
+	require.NotNil(t, match, "the ready-order check records the matched device on the order")
+	assert.Equal(t, mac.String(), match.MAC)
+	assert.Equal(t, digest, match.EKDigest)
+
+	resp := setup.finalize(t, setup.tcgCSR(t))
+	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+}
+
+// A client that goes to finalize without the ready-order check has no
+// matched device on its order: nothing is signed.
+func TestOrderFinalize_DeviceConfiguration_UncheckedOrderIsRefused(t *testing.T) {
+	setup := newEnrollFinalizeSetup(t, common.ChallengeTypeEnroll01, true)
+	setup.withDeviceConfiguration(t, setup.deviceConfiguration(t))
+
+	resp := setup.finalize(t, setup.tcgCSR(t))
+
+	require.Equal(t, http.StatusUnauthorized, resp.Code, resp.Body.String())
+	assert.Equal(t, "urn:ietf:params:acme:error:unauthorized", parseErrorResponse(t, resp).Type)
+	setup.assertStillReady(t)
+}
+
+// A device whose configuration was deleted after the ready-order check is
+// not signed for: finalize looks the recorded match up again.
+func TestOrderFinalize_DeviceConfiguration_DeletedConfigurationIsRefused(t *testing.T) {
+	setup := newEnrollFinalizeSetup(t, common.ChallengeTypeEnroll01, true)
+	cfg := setup.deviceConfiguration(t)
+	setup.withDeviceConfiguration(t, cfg)
+	probe := setup.downloadConfiguration(t, deviceConfigMAC)
+	require.Equal(t, http.StatusNoContent, probe.Code, probe.Body.String())
+
+	require.NoError(t, setup.service.deviceConfigurations.Delete(context.Background(), cfg.TenantID, cfg.EntityID()))
+	resp := setup.finalize(t, setup.tcgCSR(t))
+
+	require.Equal(t, http.StatusNotFound, resp.Code, resp.Body.String())
+	assert.Equal(t, deviceconfig.ProblemTypeNoConfiguration, parseErrorResponse(t, resp).Type)
+	setup.assertStillReady(t)
 }
