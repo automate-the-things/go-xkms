@@ -3,12 +3,17 @@
 package handlers
 
 import (
+	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
 	"errors"
+	"net"
 	"net/http"
 	"testing"
 	"time"
@@ -82,22 +87,124 @@ func nextEndorse01Order(t *testing.T, f *endorse01Fixture) {
 	f.mockCA.lastEKRequest = nil
 }
 
-// endorse01EKDigest returns the SHA-256 of the fixture order's EK PKIX DER.
-func endorse01EKDigest(t *testing.T, f *endorse01Fixture) [sha256.Size]byte {
-	t.Helper()
-	der, err := base64.RawURLEncoding.DecodeString(f.order.Identifiers[0].Value)
-	require.NoError(t, err)
-	return sha256.Sum256(der)
-}
-
 // approvalFor builds an approval of the fixture's EK by "admin-1" of tenant.
 func approvalFor(t *testing.T, f *endorse01Fixture, tenant string) *endorsement.Approval {
 	t.Helper()
-	return &endorsement.Approval{
-		EKSHA256:   endorse01EKDigest(t, f),
-		Principal:  "admin-1",
-		Tenant:     tenant,
-		ApprovedAt: time.Now(),
+	req := showEndorsementRequest(t, f)
+	approval, err := endorsement.Approve(req, endorsement.Endorser{Tenant: tenant, Principal: "admin-1"}, time.Now())
+	require.NoError(t, err)
+	return &approval
+}
+
+// endorse01MAC is the hardware address the fixture's device shows.
+var endorse01MAC = net.HardwareAddr{0x02, 0x00, 0x5e, 0x10, 0x00, 0x01}
+
+// showEndorsementRequest builds the QR request of the fixture's EK and
+// endorse01MAC with a fresh nonce, and has finalize present it.
+func showEndorsementRequest(t *testing.T, f *endorse01Fixture) endorsement.Request {
+	t.Helper()
+	der, err := base64.RawURLEncoding.DecodeString(f.order.Identifiers[0].Value)
+	require.NoError(t, err)
+	ek, err := x509.ParsePKIXPublicKey(der)
+	require.NoError(t, err)
+	req, err := endorsement.NewRequest(ek, endorse01MAC, rand.Reader)
+	require.NoError(t, err)
+	encoded, err := req.Encode()
+	require.NoError(t, err)
+	f.endorsementRequest = encoded
+	return req
+}
+
+// encodedRequest encodes req, which must be valid.
+func encodedRequest(t *testing.T, req endorsement.Request) string {
+	t.Helper()
+	encoded, err := req.Encode()
+	require.NoError(t, err)
+	return encoded
+}
+
+// TestOrderFinalizeHandler_Endorse01RequiresTheApprovedRequest proves that
+// an approval endorses one QR request: finalize must present the request
+// the admin approved (its EK, MAC and nonce). Any other request is refused
+// before the CA, the order stays ready and the approval stays in the store.
+func TestOrderFinalizeHandler_Endorse01RequiresTheApprovedRequest(t *testing.T) {
+	template := &x509.CertificateRequest{Subject: pkix.Name{CommonName: "node-01-ek"}}
+
+	cases := []struct {
+		name    string
+		present func(t *testing.T, f *endorse01Fixture, approved endorsement.Request) string
+		errType string
+		status  int
+	}{
+		{
+			name:    "no request",
+			present: func(*testing.T, *endorse01Fixture, endorsement.Request) string { return "" },
+			errType: common.ErrTypeMalformedError,
+			status:  http.StatusBadRequest,
+		},
+		{
+			name: "malformed request",
+			present: func(*testing.T, *endorse01Fixture, endorsement.Request) string {
+				return endorsement.RequestPrefix + "not-cbor"
+			},
+			errType: common.ErrTypeMalformedError,
+			status:  http.StatusBadRequest,
+		},
+		{
+			name: "request of another EK",
+			present: func(t *testing.T, _ *endorse01Fixture, approved endorsement.Request) string {
+				other, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+				require.NoError(t, err)
+				der, err := x509.MarshalPKIXPublicKey(&other.PublicKey)
+				require.NoError(t, err)
+				approved.EKPublic = der
+				return encodedRequest(t, approved)
+			},
+			errType: common.ErrTypeMalformedError,
+			status:  http.StatusBadRequest,
+		},
+		{
+			name: "another MAC",
+			present: func(t *testing.T, _ *endorse01Fixture, approved endorsement.Request) string {
+				approved.MAC = net.HardwareAddr{0x02, 0x00, 0x5e, 0x10, 0x00, 0x02}
+				return encodedRequest(t, approved)
+			},
+			errType: common.ErrTypeUnauthorized,
+			status:  http.StatusUnauthorized,
+		},
+		{
+			name: "another nonce",
+			present: func(t *testing.T, _ *endorse01Fixture, approved endorsement.Request) string {
+				approved.Nonce = bytes.Repeat([]byte{0x5a}, len(approved.Nonce))
+				return encodedRequest(t, approved)
+			},
+			errType: common.ErrTypeUnauthorized,
+			status:  http.StatusUnauthorized,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			f := newEndorse01Fixture(t)
+			store := newMemoryApprovalStore(t)
+			approved := showEndorsementRequest(t, f)
+			approval, err := endorsement.Approve(approved,
+				endorsement.Endorser{Tenant: issuanceTenant(f.account), Principal: "admin-1"}, time.Now())
+			require.NoError(t, err)
+			require.NoError(t, store.Put(ctx, approval))
+			f.service.endorsementApprovals = store
+			f.endorsementRequest = tc.present(t, f, approved)
+
+			resp := f.finalize(t, createEndorse01CSR(t, template, endorse01CSRKey(t)))
+
+			assertErrorType(t, resp, tc.errType, tc.status)
+			assert.Nil(t, f.mockCA.lastEKRequest, "the CA was not called")
+			updated, err := f.orderDAO.Get(ctx, f.order.ID)
+			require.NoError(t, err)
+			assert.Equal(t, common.StatusReady, updated.Status)
+			_, err = store.ApprovalFor(ctx, approval.Tenant, approval.EKSHA256)
+			require.NoError(t, err, "the approval is still in the store")
+		})
 	}
 }
 
@@ -140,7 +247,8 @@ func TestOrderFinalizeHandler_Endorse01WithoutApprovalIsRefused(t *testing.T) {
 	}{
 		{
 			name: "no approval",
-			approvals: func(*endorse01Fixture) *fakeApprovals {
+			approvals: func(f *endorse01Fixture) *fakeApprovals {
+				showEndorsementRequest(t, f)
 				return &fakeApprovals{approvals: map[approvalKey]*endorsement.Approval{}}
 			},
 			errType: common.ErrTypeUnauthorized,
@@ -159,7 +267,8 @@ func TestOrderFinalizeHandler_Endorse01WithoutApprovalIsRefused(t *testing.T) {
 		},
 		{
 			name: "lookup error",
-			approvals: func(*endorse01Fixture) *fakeApprovals {
+			approvals: func(f *endorse01Fixture) *fakeApprovals {
+				showEndorsementRequest(t, f)
 				return &fakeApprovals{err: errors.New("approval store unavailable")}
 			},
 			errType: common.ErrTypeServerInternal,
