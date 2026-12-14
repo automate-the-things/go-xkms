@@ -246,6 +246,14 @@ paths:
         - Returns authorizations that must be completed
         - Order expires if not finalized within the validity period
 
+        Per RFC 9773 Section 5, the payload may carry `replaces`: the
+        certificate identifier (as in /renewal-info/{certID}) of a
+        certificate this account was issued that the new order renews. The
+        order must share at least one identifier with it. An unknown
+        certificate and another account's certificate both answer 400
+        `malformed`. A certificate another order already replaces (that
+        order is processing or valid) answers 409 `alreadyReplaced`.
+
       operationId: newOrder
       requestBody:
         required: true
@@ -272,6 +280,15 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '403':
           description: Authorization failed (e.g., CAA check failed)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: |
+            The certificate named by `replaces` is already replaced by
+            another order (`urn:ietf:params:acme:error:alreadyReplaced`,
+            RFC 9773 Section 7.4)
           content:
             application/problem+json:
               schema:
@@ -345,6 +362,15 @@ paths:
                 $ref: '#/components/schemas/Order'
         '403':
           description: Order not ready for finalization
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: |
+            Another order replacing the same certificate reached processing
+            first (`urn:ietf:params:acme:error:alreadyReplaced`); this order
+            stays ready
           content:
             application/problem+json:
               schema:
@@ -880,6 +906,11 @@ components:
           type: string
           format: uri
           description: URL to download certificate (when valid)
+        replaces:
+          type: string
+          description: |
+            RFC 9773 certificate identifier of the certificate this order
+            replaces, in canonical form (present only when newOrder sent it)
         error:
           $ref: '#/components/schemas/ProblemDetails'
 

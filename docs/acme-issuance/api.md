@@ -78,6 +78,13 @@ cluster enrollment config uses (`pkg/config/config.go:711`). Setting
 when that is empty (`acmeclient.AdvertisedURL`): a wildcard bind advertises
 `https://localhost:<port>`, a named bind advertises its name.
 
+A new-order payload may carry the RFC 9773 `replaces` member. Its value is the
+certificate identifier `GET /acme/renewal-info/{certID}` takes, for a
+certificate this account was issued that the new order renews. The order
+object then carries `replaces` in canonical form. Once one order replacing a
+certificate is processing or valid, another new-order or finalize naming the
+same certificate answers 409 `alreadyReplaced`.
+
 ### JWS algorithms
 
 Every signed request must use one of `AllowedJOSEAlgorithms`
@@ -568,6 +575,8 @@ Errors are RFC 7807 problem documents with `urn:ietf:params:acme:error:*` types
 | rate limited (xkmsd whenever `acme.rate_limit` is enabled, via `acmeserver.NewClientRateLimiterMiddleware` at `cmd/xkmsd/acme.go:281`; the standalone `TrustedCA` too; see [engineering.md](engineering.md) §Invariants) | 429 with `Retry-After` |
 | request body larger than 256 KiB (`server.MaxRequestBodySize`, `pkg/acme/server/request_body.go:38`) | 413, `malformed` problem |
 | new-order with more than 100 identifiers (`pkg/acme/server/handlers/new_order.go:36`) | 400, `malformed` problem |
+| new-order `replaces` (RFC 9773) malformed, not this account's certificate, or sharing no identifier with it | 400, `malformed` problem |
+| new-order or finalize whose `replaces` certificate another order already replaces | 409, `alreadyReplaced` problem |
 
 Every response carries a fresh `Replay-Nonce` header — a client that does not
 read it will fail its next POST with `badNonce`.
