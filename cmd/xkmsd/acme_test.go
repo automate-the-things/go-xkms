@@ -369,6 +369,7 @@ type stubRestService struct {
 	newNonceCalled  atomic.Bool
 	newOrderCalled  atomic.Bool
 	healthCalled    atomic.Bool
+	deviceCfgCalled atomic.Bool
 }
 
 func (s *stubRestService) AccountHandler(w http.ResponseWriter, _ *http.Request) {
@@ -429,6 +430,11 @@ func (s *stubRestService) NewOrderHandler(w http.ResponseWriter, _ *http.Request
 }
 
 func (s *stubRestService) OrderFinalizeHandler(w http.ResponseWriter, _ *http.Request) {
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *stubRestService) OrderDeviceConfigurationHandler(w http.ResponseWriter, _ *http.Request) {
+	s.deviceCfgCalled.Store(true)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -604,6 +610,39 @@ func TestBuildACMERouter_RouteMethods(t *testing.T) {
 	}
 	if !svc.newOrderCalled.Load() {
 		t.Fatalf("NewOrderHandler was not invoked on POST")
+	}
+}
+
+// TestBuildACMERouter_DeviceConfigurationRoute verifies buildACMERouter
+// mounts the order's device-configuration resource: a POST reaches
+// OrderDeviceConfigurationHandler and a GET is refused with 405.
+func TestBuildACMERouter_DeviceConfigurationRoute(t *testing.T) {
+	svc := &stubRestService{}
+	ts := httptest.NewServer(buildACMERouter(svc, "/acme", nil, nil))
+	t.Cleanup(ts.Close)
+
+	resp, err := http.Get(ts.URL + "/acme/order/7/device-configuration")
+	if err != nil {
+		t.Fatalf("GET device-configuration: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405 on GET device-configuration, got %d", resp.StatusCode)
+	}
+	if svc.deviceCfgCalled.Load() {
+		t.Fatal("OrderDeviceConfigurationHandler must not be invoked on GET")
+	}
+
+	resp, err = http.Post(ts.URL+"/acme/order/7/device-configuration", "application/jose+json", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatalf("POST device-configuration: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("expected 204 on POST device-configuration, got %d", resp.StatusCode)
+	}
+	if !svc.deviceCfgCalled.Load() {
+		t.Fatal("OrderDeviceConfigurationHandler was not invoked on POST")
 	}
 }
 
