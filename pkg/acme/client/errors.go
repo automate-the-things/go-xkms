@@ -460,4 +460,9 @@ var (
 
 	// ErrResponseReadFailed indicates the response body could not be read
 	ErrResponseReadFailed = errors.New("acme-client: failed to read response body")
+
+	// ErrNoDeviceConfiguration indicates the server holds no device
+	// configuration for the order's device; the device endorses with
+	// endorse-01 instead.
+	ErrNoDeviceConfiguration = errors.New("acme-client: no device configuration for the order")
 )
