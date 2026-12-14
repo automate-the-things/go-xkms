@@ -297,8 +297,13 @@ type CA struct {
 	revocationLogAppended map[string]struct{}
 	// deferredIssuanceMu serialises writing and flushing deferred issuance entries.
 	deferredIssuanceMu sync.Mutex
-	// deferredIssuanceFlushed is set once this process found the deferred issuance backlog empty.
-	deferredIssuanceFlushed atomic.Bool
+	// deferredIssuanceScannedAt is when this process last found the deferred issuance backlog
+	// empty (unix nanoseconds, 0 = scan before the next issuance); entries another node defers
+	// are picked up once deferredIssuanceRescan has passed.
+	deferredIssuanceScannedAt atomic.Int64
+	// deferredIssuanceAppended holds the deferred keys this CA appended but could not delete
+	// yet, so a retry only deletes them; guarded by deferredIssuanceMu.
+	deferredIssuanceAppended map[string]struct{}
 
 	// Serial number generator
 	serialGen SerialGenerator
@@ -2356,10 +2361,15 @@ func (ca *CA) recordCAIssued(ctx context.Context, cert *x509.Certificate) error 
 		return nil
 	}
 	entry := issuedEntry(cert, ProfileNameCA, "")
-	if err := ca.flushDeferredIssuance(ctx); err == nil {
-		if err = tlog.AppendEntry(ctx, ca.transparencyLog, entry); err == nil {
+	logErr := ca.flushDeferredIssuance(ctx)
+	if logErr == nil {
+		if logErr = tlog.AppendEntry(ctx, ca.transparencyLog, entry); logErr == nil {
 			return nil
 		}
+	}
+	if ca.revocationStore == nil {
+		// Nowhere to defer the entry to: the issuance must not go unlogged.
+		return &errs.Wrapped{Msg: "ca: append CA issuance entry (no store to defer it to)", Err: logErr}
 	}
 	buf, err := json.Marshal(entry)
 	if err != nil {
@@ -2371,20 +2381,21 @@ func (ca *CA) recordCAIssued(ctx context.Context, cert *x509.Certificate) error 
 	if err := ca.revocationStore.Put(ctx, deferredIssuanceKeyPrefix+seq+"-"+entry.Serial, buf); err != nil {
 		return &errs.Wrapped{Msg: "ca: persist deferred issuance entry", Err: err}
 	}
-	ca.deferredIssuanceFlushed.Store(false)
+	ca.deferredIssuanceScannedAt.Store(0)
 	return nil
 }
 
 // flushDeferredIssuance appends the stored deferred issuance entries in order,
-// deleting each once appended; it scans the store once per process after the
-// backlog is empty.
+// deleting each once appended. An entry appended but not deleted is only
+// deleted on the retry, and an empty backlog is rescanned after
+// deferredIssuanceRescan so entries other nodes deferred are appended too.
 func (ca *CA) flushDeferredIssuance(ctx context.Context) error {
-	if ca.transparencyLog == nil || ca.revocationStore == nil || ca.deferredIssuanceFlushed.Load() {
+	if ca.transparencyLog == nil || ca.revocationStore == nil || ca.deferredIssuanceScanFresh() {
 		return nil
 	}
 	ca.deferredIssuanceMu.Lock()
 	defer ca.deferredIssuanceMu.Unlock()
-	if ca.deferredIssuanceFlushed.Load() {
+	if ca.deferredIssuanceScanFresh() {
 		return nil
 	}
 	type pending struct {
@@ -2404,15 +2415,34 @@ func (ca *CA) flushDeferredIssuance(ctx context.Context) error {
 	}
 	sort.Slice(backlog, func(i, j int) bool { return backlog[i].key < backlog[j].key })
 	for _, p := range backlog {
-		if err := tlog.AppendEntry(ctx, ca.transparencyLog, p.entry); err != nil {
-			return err
+		if _, appended := ca.deferredIssuanceAppended[p.key]; !appended {
+			if err := tlog.AppendEntry(ctx, ca.transparencyLog, p.entry); err != nil {
+				return err
+			}
+			if ca.deferredIssuanceAppended == nil {
+				ca.deferredIssuanceAppended = make(map[string]struct{})
+			}
+			ca.deferredIssuanceAppended[p.key] = struct{}{}
 		}
 		if err := ca.revocationStore.Delete(ctx, p.key); err != nil && !errors.Is(err, storage.ErrNotFound) {
+			// The entry is in the log: a retry only deletes it.
 			return &errs.Wrapped{Msg: "ca: delete deferred issuance entry", Err: err}
 		}
+		delete(ca.deferredIssuanceAppended, p.key)
 	}
-	ca.deferredIssuanceFlushed.Store(true)
+	ca.deferredIssuanceScannedAt.Store(ca.now().UnixNano())
 	return nil
+}
+
+// deferredIssuanceRescan bounds how long an empty deferred issuance backlog is
+// trusted before the store is scanned again for entries other nodes deferred.
+var deferredIssuanceRescan = time.Minute
+
+// deferredIssuanceScanFresh reports whether this process found the deferred
+// issuance backlog empty within deferredIssuanceRescan.
+func (ca *CA) deferredIssuanceScanFresh() bool {
+	at := ca.deferredIssuanceScannedAt.Load()
+	return at != 0 && ca.now().Sub(time.Unix(0, at)) < deferredIssuanceRescan
 }
 
 // =============================================================================

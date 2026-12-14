@@ -771,13 +771,15 @@ func (ca *CA) recordRevocation(ctx context.Context, serial *big.Int, reason int,
 		return err
 	}
 	if existing != nil {
-		// A revocation whose log append failed earlier is appended now.
+		// A revocation whose log append failed earlier is appended now. Only a
+		// retry with the recorded reason completes as success: another reason is
+		// a different revocation, refused with the recorded one.
 		if ca.transparencyLog != nil {
 			completed, err := ca.completeRevocationLog(ctx, serial)
 			if err != nil {
 				return err
 			}
-			if completed {
+			if completed && existing.Reason == reason {
 				return nil
 			}
 		}
@@ -900,10 +902,15 @@ func (ca *CA) completeRevocationLog(ctx context.Context, serial *big.Int) (compl
 		return ca.revocationLogSettled(ctx, serial)
 	}
 
-	if err := tlog.AppendEntry(ctx, ca.transparencyLog, tlog.Revoked{
+	// The append must end well inside the lease: once it lapses another
+	// completer takes the claim over and appends the entry again.
+	appendCtx, cancel := context.WithTimeout(ctx, revocationLogAppendTimeout)
+	err = tlog.AppendEntry(appendCtx, ca.transparencyLog, tlog.Revoked{
 		Serial: serial.Text(16),
 		Reason: RevocationReasonName(rec.Reason),
-	}); err != nil {
+	})
+	cancel()
+	if err != nil {
 		// Release the claim so a retry appends at once; an unreleased claim lapses at LogClaimUntil.
 		released := rec
 		released.LogClaim, released.LogClaimUntil = "", time.Time{}
@@ -946,6 +953,9 @@ func (ca *CA) revocationLogSettled(ctx context.Context, serial *big.Int) (bool, 
 
 // revocationLogClaimLease bounds how long a claimed revocation-log append blocks other completers.
 const revocationLogClaimLease = 5 * time.Minute
+
+// revocationLogAppendTimeout bounds one claimed revocation-log append to half its lease.
+var revocationLogAppendTimeout = revocationLogClaimLease / 2
 
 // newRevocationLogClaimID returns a random identifier for one revocation-log claim.
 func newRevocationLogClaimID() (string, error) {
