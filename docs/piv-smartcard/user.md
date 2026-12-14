@@ -116,4 +116,4 @@ material on every login once the level is on record.
 - PINs and lockouts: [`../pin-management/user.md`](../pin-management/user.md)
 - Getting the CSR signed: [`../certificate-authority/user.md`](../certificate-authority/user.md)
 - Using the card to log in: [`../auth-factors/user.md`](../auth-factors/user.md)
-- The desktop companion's PIV surface: [`../../xkey/docs/`](../../xkey/docs/README.md)
+- The desktop companion's PIV surface: [`go-xkey/docs/`](https://github.com/automate-the-things/go-xkey/blob/main/docs/README.md)

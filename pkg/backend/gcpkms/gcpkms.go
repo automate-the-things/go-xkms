@@ -1552,6 +1552,12 @@ type kmsSigner struct {
 	algorithm kmspb.CryptoKeyVersion_CryptoKeyVersionAlgorithm
 }
 
+// KeyStore names the store that holds the key, Google Cloud KMS, so pkg/image
+// (image.KMSSigner) accepts this signer as a KMS key.
+func (s *kmsSigner) KeyStore() types.StoreType {
+	return types.StoreGCPKMS
+}
+
 // checkHash refuses a digest whose hash differs from the one fixed by the
 // key version's algorithm. Algorithms that name no hash accept any digest.
 func (s *kmsSigner) checkHash(opts crypto.SignerOpts) error {

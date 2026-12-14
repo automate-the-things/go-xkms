@@ -268,5 +268,12 @@ func createUserErrorCode(err error) codes.Code {
 	if errors.As(err, &denied) {
 		return codes.PermissionDenied
 	}
+	// go-qrdb refuses a user in a tenant not the caller's, the system
+	// tenant included, with a CrossTenantDeniedError (SPEC row
+	// authz-tenant-iam): the caller's refusal, as REST answers it 403.
+	var crossTenant *qrdbsdk.CrossTenantDeniedError
+	if errors.As(err, &crossTenant) {
+		return codes.PermissionDenied
+	}
 	return codes.Internal
 }
