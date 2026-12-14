@@ -104,7 +104,7 @@ today calls `Verify()` with a chain-based `Evidence`.
 
 xkey verifies a phone's Android hardware chain, a TPM EK certificate and an
 IDevID against the trust store's anchors for a certificate purpose. Until
-go-xkms#1548 that was a second `Verifier` in `xkey/pkg/attestation`. It now
+go-xkms#1548 that was a second `Verifier` in `go-xkey/pkg/attestation`. It now
 lives in `pkg/attestation/purpose.go` as methods on the one `Verifier`:
 
 - `WithTrustStore(store, embeddedLoader)` (`purpose.go:84`) is a
@@ -136,11 +136,11 @@ xkey reaches these only through the SDK aliases in
 (`sdk/go/attestation_revocation.go`), `AttestationVerificationResult` and the
 `AttestationTrustLevel*` constants. The callers are:
 
-- `xkey/pkg/attestation/device.go:266` (`LoadTrust`, the pairing attestation
+- `go-xkey/pkg/attestation/device.go:266` (`LoadTrust`, the pairing attestation
   pool);
-- `xkey/cmd/xkey/cmd/device_attest.go:262`;
-- `xkey/cmd/xkey/cmd/device_enroll_phone_ca.go:74`;
-- `xkey/cmd/xkey/cmd/tpm_ek.go:402`.
+- `go-xkey/cmd/xkey/cmd/device_attest.go:262`;
+- `go-xkey/cmd/xkey/cmd/device_enroll_phone_ca.go:74`;
+- `go-xkey/cmd/xkey/cmd/tpm_ek.go:402`.
 
 ## Android device keys: the hardware bar
 

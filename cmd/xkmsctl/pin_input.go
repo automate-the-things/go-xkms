@@ -27,7 +27,7 @@ import (
 
 // This file holds the ONE way a CTAP2 authenticator PIN enters the xkmsctl
 // WebAuthn verbs — "user register", "user login", "admin create". It is the
-// xkmsctl twin of xkey/cmd/xkey/cmd/pin_input.go (go-xkms#299): the two
+// xkmsctl twin of go-xkey/cmd/xkey/cmd/pin_input.go (go-xkms#299): the two
 // binaries cannot share the package (the resolver lives inside the xkey
 // binary's command package, and moving it would change xkey, which go-xkms#309
 // scopes out), so the flag names and the precedence order are re-stated here
