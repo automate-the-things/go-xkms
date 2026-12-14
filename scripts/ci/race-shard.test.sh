@@ -34,7 +34,7 @@ done
 # Union equals the input; no package in two parts.
 cat "$work"/part* | LC_ALL=C sort >"$work/union"
 LC_ALL=C sort "$work/in" >"$work/in.sorted"
-cmp -s "$work/union" "$work/in.sorted" || fail "union of the parts differs from the input"
+[ "$(cat "$work/union")" = "$(cat "$work/in.sorted")" ] || fail "union of the parts differs from the input"
 dups=$(uniq -d "$work/union")
 [ -z "$dups" ] || fail "packages in more than one part: $dups"
 echo "ok: $(wc -l <"$work/in") packages, each in exactly one of $parts parts"
@@ -78,7 +78,7 @@ echo "ok: heaviest part ${max}s of ${total}s total (<= 40%)"
 # Deterministic: a second run, from shuffled input, gives identical output.
 for p in $(seq 1 "$parts"); do
 	LC_ALL=C sort -r "$work/in" | "$shard" "$p" "$parts" >"$work/again$p"
-	cmp -s "$work/part$p" "$work/again$p" || fail "part $p differs between runs"
+	[ "$(cat "$work/part$p")" = "$(cat "$work/again$p")" ] || fail "part $p differs between runs"
 done
 echo "ok: two runs give identical output"
 
