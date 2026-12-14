@@ -443,38 +443,66 @@ func TestCoreProfile_StartsAndRefusesOptional(t *testing.T) {
 		port := freePort(t)
 		pkcs11 := "  pkcs11:\n    enabled: true\n    library: \"/nonexistent/libpkcs11.so\"\n    token: \"core\"\n"
 		cfg := writeCoreConfig(t, dir, port, "pkcs11", pkcs11)
-		initCoreNode(t, bin, cfg, dir)
-		d := startCoreDaemon(t, bin, cfg, dir)
-
-		// No unseal is sent: the refusal needs only the configuration and
-		// the build tags, so an unattended restart reports it at once
-		// instead of waiting on the sealed window.
-		select {
-		case d.exitErr = <-d.exited:
-			d.stopped = true
-		case <-time.After(coreHealthWait):
-			t.Fatalf("core xkmsd naming pkcs11 did not exit within %s without an unseal\n%s", coreHealthWait, d.logText())
-		}
-
-		out := d.logText()
-		if d.exitErr == nil {
-			t.Fatalf("core xkmsd accepted a configuration naming pkcs11\n%s", out)
-		}
-		if strings.Contains(out, "panic:") || strings.Contains(out, "goroutine ") {
-			t.Fatalf("core xkmsd panicked on a configuration naming pkcs11\n%s", out)
-		}
-		// The refusal names pkcs11 as not compiled in together with the build
-		// tag that would compile it in, and the daemon fails to start.
-		for _, want := range []string{
-			"backend not compiled in: PKCS#11",
-			"-tags pkcs11",
-			"Failed to create server",
-		} {
-			if !strings.Contains(out, want) {
-				t.Fatalf("core xkmsd refusal lacks %q\n%s", want, out)
-			}
-		}
+		requireCorePKCS11Refusal(t, bin, cfg, dir, "pkcs11")
 	})
+
+	t.Run("refuses an rng pkcs11 fallback as not compiled in before any unseal", func(t *testing.T) {
+		dir := t.TempDir()
+		port := freePort(t)
+		cfg := writeCoreConfig(t, dir, port, "", "")
+		// Config.Validate accepts the fallback in any case; the PIN is a
+		// credential reference the backend-PIN step would wait to resolve.
+		rng := "\nrng:\n  mode: \"software\"\n  fallback_mode: \"PKCS11\"\n  pkcs11:\n    module: \"/nonexistent/libpkcs11.so\"\n    pin_required: true\n    pin: \"credential://rng-pin\"\n"
+		f, err := os.OpenFile(cfg, os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.WriteString(rng); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+		requireCorePKCS11Refusal(t, bin, cfg, dir, "an rng pkcs11 fallback")
+	})
+}
+
+// requireCorePKCS11Refusal initializes a node from cfg, starts the core
+// daemon and, sending no unseal, requires it to exit at once with the
+// not-compiled-in refusal for PKCS#11.
+func requireCorePKCS11Refusal(t *testing.T, bin, cfg, dir, what string) {
+	t.Helper()
+	initCoreNode(t, bin, cfg, dir)
+	d := startCoreDaemon(t, bin, cfg, dir)
+
+	// No unseal is sent: the refusal needs only the configuration and
+	// the build tags, so an unattended restart reports it at once
+	// instead of waiting on the sealed window.
+	select {
+	case d.exitErr = <-d.exited:
+		d.stopped = true
+	case <-time.After(coreHealthWait):
+		t.Fatalf("core xkmsd naming %s did not exit within %s without an unseal\n%s", what, coreHealthWait, d.logText())
+	}
+
+	out := d.logText()
+	if d.exitErr == nil {
+		t.Fatalf("core xkmsd accepted a configuration naming %s\n%s", what, out)
+	}
+	if strings.Contains(out, "panic:") || strings.Contains(out, "goroutine ") {
+		t.Fatalf("core xkmsd panicked on a configuration naming %s\n%s", what, out)
+	}
+	// The refusal names pkcs11 as not compiled in together with the build
+	// tag that would compile it in, and the daemon fails to start.
+	for _, want := range []string{
+		"backend not compiled in: PKCS#11",
+		"-tags pkcs11",
+		"Failed to create server",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("core xkmsd refusal lacks %q\n%s", want, out)
+		}
+	}
 }
 
 // TestCoreProfile_ChildEnvDropsXKMS proves the init and daemon child

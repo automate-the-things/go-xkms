@@ -96,6 +96,11 @@ func TestRefusePKCS11NotCompiledIn_Stub(t *testing.T) {
 		rng := newStubServerForPKCS11(nil)
 		rng.config.RNG.Mode = mode
 		requirePKCS11NotCompiledIn(t, "rng.mode "+mode+": refusePKCS11NotCompiledIn()", rng.refusePKCS11NotCompiledIn())
+
+		fallback := newStubServerForPKCS11(nil)
+		fallback.config.RNG.Mode = "software"
+		fallback.config.RNG.FallbackMode = mode
+		requirePKCS11NotCompiledIn(t, "rng.fallback_mode "+mode+": refusePKCS11NotCompiledIn()", fallback.refusePKCS11NotCompiledIn())
 	}
 
 	for _, s := range []*Server{

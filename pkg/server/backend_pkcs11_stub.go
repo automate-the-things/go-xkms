@@ -38,8 +38,11 @@ func (s *Server) refusePKCS11NotCompiledIn() error {
 	if s.pkcs11Enabled() {
 		return &ErrBackendInit{Backend: "PKCS#11", Err: errPKCS11NotCompiledIn()}
 	}
-	// Config.Validate accepts the mode in any case and keeps its spelling.
-	if strings.EqualFold(s.config.RNG.Mode, "pkcs11") {
+	// Config.Validate accepts the mode and the fallback mode in any case and
+	// keeps their spelling. An explicit pkcs11 fallback counts as well:
+	// rngPKCS11PINActive treats its PIN as active, so the PIN step would
+	// otherwise wait for it.
+	if strings.EqualFold(s.config.RNG.Mode, "pkcs11") || strings.EqualFold(s.config.RNG.FallbackMode, "pkcs11") {
 		return &ErrBackendInit{Backend: "RNG PKCS#11", Err: errPKCS11NotCompiledIn()}
 	}
 	return nil
