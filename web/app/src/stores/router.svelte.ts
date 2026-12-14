@@ -18,6 +18,7 @@
  */
 
 import { parseDetailPath } from "$lib/access.ts";
+import { parseKeyDetailPath } from "../lib/keyDetailTabs.ts";
 
 export type RouteName =
   | "dashboard"
@@ -37,6 +38,7 @@ export type RouteName =
   | "tpmPolicies"
   | "users"
   | "frost"
+  | "signingKeys"
   | "settings"
   | "userDetail"
   | "tenantDetail"
@@ -46,10 +48,12 @@ export interface Route {
   name: RouteName;
   params: Record<string, string>;
   hash: string;
+  /** The canonical path an old route moved to; the router replaces the hash with it. */
+  redirect?: string;
 }
 
-// staticRoutes maps an exact hash path to a route name. Parameterised routes
-// (none yet in this phase) would be matched separately below.
+// staticRoutes maps an exact hash path to a route name. The key detail
+// routes, /keys/<id>[/<tab>[/<op>]], are matched by parseKeyDetailPath.
 export const staticRoutes: Record<string, RouteName> = {
   "/": "dashboard",
   "/dashboard": "dashboard",
@@ -70,6 +74,7 @@ export const staticRoutes: Record<string, RouteName> = {
   "/tpm/policies": "tpmPolicies",
   "/users": "users",
   "/frost": "frost",
+  "/signing-keys": "signingKeys",
   "/settings": "settings",
 };
 
@@ -87,6 +92,13 @@ export function parseHash(hash: string): Route {
     }
     return { name: detail.kind === "user" ? "userDetail" : "tenantDetail", params, hash };
   }
+  const kd = parseKeyDetailPath(path);
+  if (kd !== null) {
+    const params: Record<string, string> = { key: kd.key, tab: kd.tab };
+    if (kd.op !== undefined) params.op = kd.op;
+    if (kd.redirect !== undefined) return { name: "keys", params, hash: `#${kd.redirect}`, redirect: kd.redirect };
+    return { name: "keys", params, hash };
+  }
   return { name: "not-found", params: {}, hash };
 }
 
@@ -96,6 +108,15 @@ function apply(next: Route): void {
   _hash = next.hash;
 }
 
+/**
+ * replaceRedirect swaps an old route's hash for its canonical one in place,
+ * so the history keeps one entry and old links keep working.
+ */
+function replaceRedirect(route: Route): void {
+  if (route.redirect === undefined || typeof window === "undefined") return;
+  window.history.replaceState(window.history.state, "", route.hash);
+}
+
 // Reactive routerStore uses the module-scope `let x = $state(...)` + getter
 // pattern. This is the cross-module reactivity shape that reliably propagates
 // template updates in Svelte 5.55 — exporting a `$state` proxy directly does
@@ -103,6 +124,7 @@ function apply(next: Route): void {
 const initial = parseHash(
   typeof window !== "undefined" ? window.location.hash : "#/dashboard",
 );
+replaceRedirect(initial);
 let _name = $state<RouteName>(initial.name);
 let _params = $state<Record<string, string>>(initial.params);
 let _hash = $state<string>(initial.hash);
@@ -121,7 +143,9 @@ export const routerStore = {
 
 if (typeof window !== "undefined") {
   window.addEventListener("hashchange", () => {
-    apply(parseHash(window.location.hash));
+    const next = parseHash(window.location.hash);
+    replaceRedirect(next);
+    apply(next);
   });
 }
 
