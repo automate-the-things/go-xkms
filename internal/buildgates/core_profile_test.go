@@ -249,6 +249,20 @@ func coreDaemonClient(storage string) (*http.Client, error) {
 // with a panic (#2795).
 // initCoreNode initialises a node with the core binary's own init ceremony,
 // so the daemon can be unsealed with coreSOPin.
+// coreChildEnv is the caller's environment without any XKMS_* variable: the
+// config loader lets XKMS_DATASTORE_PATH, XKMS_CONFIG and the rest override
+// the fixture YAML, so an inherited one could point init or the daemon at a
+// directory outside the test's temporary directory.
+func coreChildEnv() []string {
+	var env []string
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "XKMS_") {
+			env = append(env, kv)
+		}
+	}
+	return env
+}
+
 func initCoreNode(t *testing.T, bin, cfg, dir string) {
 	t.Helper()
 	initCtx, initCancel := context.WithTimeout(context.Background(), coreHealthWait)
@@ -256,6 +270,7 @@ func initCoreNode(t *testing.T, bin, cfg, dir string) {
 	initCmd := exec.CommandContext(initCtx, bin, "init", "-config", cfg,
 		"-so-pin", coreSOPin, "-data-dir", filepath.Join(dir, "data"), "-hostname", "localhost")
 	initCmd.Dir = dir
+	initCmd.Env = coreChildEnv()
 	if out, err := initCmd.CombinedOutput(); err != nil {
 		t.Fatalf("core xkmsd init: %v\n%s", err, out)
 	}
@@ -286,6 +301,7 @@ func startCoreDaemon(t *testing.T, bin, cfg, dir string) *coreDaemon {
 	t.Cleanup(func() { _ = logFile.Close() })
 	d.cmd = exec.Command(bin, "-config", cfg)
 	d.cmd.Dir = dir
+	d.cmd.Env = coreChildEnv()
 	d.cmd.Stdout, d.cmd.Stderr = logFile, logFile
 	if err := d.cmd.Start(); err != nil {
 		t.Fatalf("start xkmsd: %v", err)
@@ -443,4 +459,26 @@ func TestCoreProfile_StartsAndRefusesOptional(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestCoreProfile_ChildEnvDropsXKMS proves the init and daemon child
+// processes inherit no XKMS_* variable that could redirect the datastore or
+// the config away from the test's temporary directory.
+func TestCoreProfile_ChildEnvDropsXKMS(t *testing.T) {
+	outside := t.TempDir()
+	t.Setenv("XKMS_DATASTORE_PATH", outside)
+	t.Setenv("XKMS_CONFIG", filepath.Join(outside, "xkms.yaml"))
+	t.Setenv("CORE_PROFILE_KEEP", "1")
+	var kept bool
+	for _, kv := range coreChildEnv() {
+		if strings.HasPrefix(kv, "XKMS_") {
+			t.Fatalf("child environment carries %q", kv)
+		}
+		if kv == "CORE_PROFILE_KEEP=1" {
+			kept = true
+		}
+	}
+	if !kept {
+		t.Fatal("child environment dropped a variable outside XKMS_*")
+	}
 }
