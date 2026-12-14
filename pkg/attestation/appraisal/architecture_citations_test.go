@@ -279,7 +279,7 @@ func appraisalCitations(t *testing.T) []string {
 		format string
 		line   int
 	}{
-		{"(`pkg/api/transport/types_attestation_appraisal.go:%d`)",
+		{"`transport.AttestationAppraisalService` (`pkg/api/transport/types_attestation_appraisal.go:%d`)",
 			declLine(t, citedDecl{"pkg/api/transport/types_attestation_appraisal.go", "AttestationAppraisalService"})},
 		{"transport `Client` (`pkg/api/transport/client.go:%d`)",
 			embedLine(t, "pkg/api/transport/client.go", "Client", "AttestationAppraisalService")},
