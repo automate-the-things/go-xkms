@@ -349,6 +349,11 @@ func TestAuthzDeny_CATCGMethods(t *testing.T) {
 			_, err := svc.EnrollDevice(ctx, &pb.EnrollDeviceRequest{CommonName: "test", PackedCsr: []byte("csr")})
 			return err
 		}},
+		{"CompleteDeviceEnrollment", func() error {
+			svc.SetCA(&mockCACompleteEnrollment{})
+			_, err := svc.CompleteDeviceEnrollment(ctx, &pb.CompleteDeviceEnrollmentRequest{EnrollmentId: "id", ActivatedSecret: []byte("s")})
+			return err
+		}},
 	}
 
 	for _, tt := range tests {

@@ -468,6 +468,34 @@ var (
 	// Level 2 §8.3.1 requirement 3 requires in the LAK certificate's critical
 	// subjectAltName directoryName.
 	ErrTCGLAKDeviceAttributesRequired = errors.New("ca: LAK certificate request requires the TPM manufacturer, model and firmware version")
+
+	// ErrTCGEnrollmentNotFound is returned when an enrollment completion
+	// names no pending enrollment: the id is unknown, belongs to another
+	// tenant, or was already used (each enrollment completes at most once).
+	ErrTCGEnrollmentNotFound = errors.New("ca: tcg enrollment not found or already completed")
+
+	// ErrTCGEnrollmentExpired is returned when an enrollment completion
+	// arrives after the pending enrollment's deadline.
+	ErrTCGEnrollmentExpired = errors.New("ca: tcg enrollment expired")
+
+	// ErrTCGActivationSecretMismatch is returned when the secret a device
+	// presents is not the one TPM2_MakeCredential bound to its EK: the
+	// device did not prove possession of the EK.
+	ErrTCGActivationSecretMismatch = errors.New("ca: tcg activation secret does not match the credential challenge")
+
+	// ErrTCGActivationSecretRequired is returned when an enrollment
+	// completion carries no enrollment id or no activation secret.
+	ErrTCGActivationSecretRequired = errors.New("ca: tcg enrollment completion requires the enrollment id and the activated secret")
+
+	// ErrTCGEnrollmentLimit is returned when too many enrollments await
+	// their activation secret.
+	ErrTCGEnrollmentLimit = errors.New("ca: too many pending tcg enrollments")
+
+	// ErrTCGActivationRequired is returned by the direct TCG-CSR-IDEVID
+	// signing route: IAK and IDevID certificates are issued only after the
+	// device activates the credential challenge (TCG DevID v1.00 r12
+	// §6.1.2 step 9), so callers enroll and complete instead.
+	ErrTCGActivationRequired = errors.New("ca: tcg-csr-idevid signing requires credential activation; use device enrollment")
 )
 
 // FIDO2 attestation errors indicate that a certificate signing request cannot
