@@ -104,7 +104,6 @@ import (
 	"github.com/jeremyhahn/go-xkms/sdk/go/acme/errors"
 	"github.com/jeremyhahn/go-xkms/sdk/go/acme/transport"
 	"github.com/jeremyhahn/go-xkms/sdk/go/acme/transport/embedded"
-	grpctransport "github.com/jeremyhahn/go-xkms/sdk/go/acme/transport/grpc"
 	"github.com/jeremyhahn/go-xkms/sdk/go/acme/transport/mcp"
 	"github.com/jeremyhahn/go-xkms/sdk/go/acme/transport/quic"
 	"github.com/jeremyhahn/go-xkms/sdk/go/acme/transport/rest"
@@ -754,51 +753,6 @@ func NewClient(address string, opts ...Option) (Client, error) {
 	}
 
 	return &client{transport: t, opts: options}, nil
-}
-
-// NewAdminClient connects a client for the ACME admin API alone and returns
-// it with the function that closes its transport.
-//
-// It takes NewClient's address and options, and it also accepts the gRPC
-// transport (the default when the address has no scheme), which NewClient
-// refuses: the ACME protocol (RFC 8555) is HTTP+JWS and has no gRPC binding,
-// but xkmsd serves the admin plane as the gRPC AdminService. Every other
-// transport is built exactly as NewClient builds it.
-func NewAdminClient(address string, opts ...Option) (AdminClient, func() error, error) {
-	options := defaultOptions()
-
-	for _, opt := range opts {
-		if err := opt(options); err != nil {
-			return nil, nil, err
-		}
-	}
-
-	if options.transportType != TransportEmbedded && address == "" {
-		return nil, nil, errors.NewInvalidInput("NewAdminClient", "address cannot be empty for non-embedded transport")
-	}
-
-	if strings.HasPrefix(address, "http://") || strings.HasPrefix(address, "https://") {
-		if options.transportType == TransportGRPC {
-			options.transportType = TransportREST
-		}
-	}
-
-	var (
-		t   Transport
-		err error
-	)
-	if options.transportType == TransportGRPC {
-		cfg := buildTransportConfig(address, options)
-		cfg.AddressType = transport.ParseAddress(address).Type
-		t, err = grpctransport.NewTransport(cfg)
-	} else {
-		t, err = createTransport(address, options)
-	}
-	if err != nil {
-		return nil, nil, err
-	}
-
-	return admin.NewClient(t), t.Close, nil
 }
 
 func createTransport(address string, opts *clientOptions) (Transport, error) {
