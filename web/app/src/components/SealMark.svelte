@@ -1,7 +1,7 @@
 <script lang="ts">
   // The top bar's seal mark: the selected tenant's barrier state, wax when
   // sealed, verdigris when unsealed, muted when unknown (row 2483).
-  import { Lock, LockOpen, CircleDashed } from "@lucide/svelte";
+  import { Lock, LockOpen, CircleDashed } from "lucide-svelte";
   import { sealMark, type SealState } from "$lib/tenant.ts";
 
   interface Props {

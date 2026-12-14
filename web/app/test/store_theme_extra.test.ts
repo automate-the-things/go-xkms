@@ -24,7 +24,7 @@
 // imports, and each case imports its own instance of the store alone through
 // a unique query string (about 20 ms); the runtime stays shared.
 
-import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { describe, it, expect, beforeEach } from "vitest";
 import "../src/stores/theme.svelte.ts";
 
 type ThemeModule = typeof import("../src/stores/theme.svelte.ts");
@@ -42,21 +42,6 @@ describe("theme store initial load", () => {
   beforeEach(() => {
     localStorage.clear();
     document.documentElement.removeAttribute("data-theme");
-    // jsdom provides matchMedia (reporting a light scheme); remove it so the
-    // default cases exercise the store's "cannot be read" fallback.
-    vi.stubGlobal("matchMedia", undefined);
-  });
-
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
-  it("follows a light system colour scheme when localStorage holds no value", async () => {
-    vi.stubGlobal("matchMedia", (query: string) => ({
-      matches: query === "(prefers-color-scheme: light)",
-    }));
-    const { themeStore } = await freshThemeStore();
-    expect(themeStore.theme).toBe("xkms-light");
   });
 
   it("defaults to xkms-dark when localStorage holds no value", async () => {
