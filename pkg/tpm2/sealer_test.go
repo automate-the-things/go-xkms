@@ -10,8 +10,10 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync"
 	"testing"
 
+	"github.com/jeremyhahn/go-xkms/pkg/tpm2/store"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -446,70 +448,156 @@ func TestSeal_Unseal_OptsPassword_RoundTrip(t *testing.T) {
 // ErrPlatformPasswordUnavailable and leaves the caller's password in place,
 // instead of standing in an empty credential for it.
 func TestResolveSealAuth_UnreadablePlatformPasswordFails(t *testing.T) {
-	platformPassword := func(data []byte, unsealErr error) *PlatformPassword {
-		return NewPlatformPassword(slog.Default(),
-			&mockTPMForPassword{unsealData: data, unsealErr: unsealErr},
-			&types.KeyAttributes{CN: "platform-password", KeyType: types.KeyTypeHMAC},
-			&mockKeyBackendForPassword{}).(*PlatformPassword)
-	}
 	unreadable := func() *PlatformPassword {
-		return platformPassword(nil, errors.New("unseal failed"))
+		return testPlatformPassword(nil, errors.New("unseal failed"))
 	}
 
 	t.Run("key password unreadable", func(t *testing.T) {
 		pw := unreadable()
 		keyAttrs := &types.KeyAttributes{CN: "key", Password: pw}
-		restore, err := resolveSealAuth(keyAttrs)
+		_, restore, err := resolveSealAuth(keyAttrs)
 		require.ErrorIs(t, err, ErrPlatformPasswordUnavailable)
 		assert.Same(t, pw, keyAttrs.Password, "the original password must stay in place")
-		if restore != nil {
-			restore()
-		}
+		restore()
 		assert.Same(t, pw, keyAttrs.Password)
 	})
 
 	t.Run("parent password unreadable", func(t *testing.T) {
 		pw := unreadable()
 		parent := &types.KeyAttributes{CN: "parent", Password: pw}
-		keyPw := platformPassword([]byte("key-secret"), nil)
+		keyPw := testPlatformPassword([]byte("key-secret"), nil)
 		keyAttrs := &types.KeyAttributes{CN: "key", Password: keyPw, Parent: parent}
-		restore, err := resolveSealAuth(keyAttrs)
+		_, restore, err := resolveSealAuth(keyAttrs)
 		require.ErrorIs(t, err, ErrPlatformPasswordUnavailable)
 		assert.Same(t, keyPw, keyAttrs.Password, "the key password must stay in place")
 		assert.Same(t, parent, keyAttrs.Parent, "the parent must stay in place")
 		assert.Same(t, pw, keyAttrs.Parent.Password, "the parent password must stay in place")
-		if restore != nil {
-			restore()
-		}
+		restore()
 		assert.Same(t, keyPw, keyAttrs.Password)
 		assert.Same(t, parent, keyAttrs.Parent)
 	})
 
 	t.Run("readable password resolves to the same bytes", func(t *testing.T) {
-		pw := platformPassword([]byte("platform-secret"), nil)
-		parentPw := platformPassword([]byte("parent-secret"), nil)
+		pw := testPlatformPassword([]byte("platform-secret"), nil)
+		parentPw := testPlatformPassword([]byte("parent-secret"), nil)
 		parent := &types.KeyAttributes{CN: "parent", Password: parentPw}
 		keyAttrs := &types.KeyAttributes{CN: "key", Password: pw, Parent: parent}
-		restore, err := resolveSealAuth(keyAttrs)
+		op, restore, err := resolveSealAuth(keyAttrs)
 		require.NoError(t, err)
-		require.NotNil(t, restore)
+		require.NotSame(t, keyAttrs, op, "the operation runs on its own copy")
 
-		_, stillPlatform := keyAttrs.Password.(*PlatformPassword)
+		_, stillPlatform := op.Password.(*PlatformPassword)
 		assert.False(t, stillPlatform, "the resolved password must replace the TPM-backed one")
-		var got []byte
-		require.NoError(t, keyAttrs.Password.WithBytes(func(b []byte) error {
-			got = append([]byte(nil), b...)
-			return nil
-		}))
-		assert.Equal(t, []byte("platform-secret"), got)
-		require.NoError(t, keyAttrs.Parent.Password.WithBytes(func(b []byte) error {
-			got = append([]byte(nil), b...)
-			return nil
-		}))
-		assert.Equal(t, []byte("parent-secret"), got)
+		assert.Equal(t, []byte("platform-secret"), passwordBytes(t, op.Password))
+		assert.Equal(t, []byte("parent-secret"), passwordBytes(t, op.Parent.Password))
+		assert.Same(t, pw, keyAttrs.Password, "the caller's attributes are never changed")
+		assert.Same(t, parent, keyAttrs.Parent)
+		assert.Same(t, parentPw, parent.Password)
 
 		restore()
 		assert.Same(t, pw, keyAttrs.Password)
 		assert.Same(t, parent, keyAttrs.Parent)
 	})
+
+	t.Run("nothing to resolve runs on the caller's attributes", func(t *testing.T) {
+		keyAttrs := &types.KeyAttributes{CN: "key"}
+		op, restore, err := resolveSealAuth(keyAttrs)
+		require.NoError(t, err)
+		assert.Same(t, keyAttrs, op)
+		restore()
+	})
+}
+
+func testPlatformPassword(data []byte, unsealErr error) *PlatformPassword {
+	return NewPlatformPassword(slog.Default(),
+		freshUnsealTPM{&mockTPMForPassword{unsealData: data, unsealErr: unsealErr}},
+		&types.KeyAttributes{CN: "platform-password", KeyType: types.KeyTypeHMAC},
+		&mockKeyBackendForPassword{}).(*PlatformPassword)
+}
+
+// freshUnsealTPM returns a new copy of the sealed secret on every unseal, as
+// a TPM does, so one resolution's wipe never reaches another's bytes.
+type freshUnsealTPM struct{ *mockTPMForPassword }
+
+func (f freshUnsealTPM) UnsealKey(keyAttrs *types.KeyAttributes, backend store.KeyBackend) ([]byte, error) {
+	b, err := f.mockTPMForPassword.UnsealKey(keyAttrs, backend)
+	return append([]byte(nil), b...), err
+}
+
+func (f freshUnsealTPM) Unseal(ctx context.Context, sealed *types.SealedData, opts *types.UnsealOptions) ([]byte, error) {
+	b, err := f.mockTPMForPassword.Unseal(ctx, sealed, opts)
+	return append([]byte(nil), b...), err
+}
+
+func passwordBytes(t *testing.T, pw types.Password) []byte {
+	t.Helper()
+	var got []byte
+	require.NoError(t, pw.WithBytes(func(b []byte) error {
+		got = append([]byte(nil), b...)
+		return nil
+	}))
+	return got
+}
+
+// TestResolveSealAuth_SharedAttributesKeepEachOperationsPassword checks the
+// review's interleaving: two operations share one KeyAttributes; the first
+// one's release must not wipe the password the second is still using, and
+// the second must resolve its own instead of reading the first's stand-in.
+func TestResolveSealAuth_SharedAttributesKeepEachOperationsPassword(t *testing.T) {
+	shared := &types.KeyAttributes{CN: "key", Password: testPlatformPassword([]byte("platform-secret"), nil)}
+
+	opA, doneA, err := resolveSealAuth(shared)
+	require.NoError(t, err)
+	opB, doneB, err := resolveSealAuth(shared)
+	require.NoError(t, err)
+	require.NotSame(t, opA.Password, opB.Password, "each operation resolves its own password")
+
+	doneA()
+	assert.Equal(t, []byte("platform-secret"), passwordBytes(t, opB.Password),
+		"the first operation's release must not wipe the second's password")
+	doneB()
+}
+
+// TestResolveSealAuth_ConcurrentOperationsOnSharedAttributes runs resolve
+// and release on shared attributes from several goroutines under -race.
+func TestResolveSealAuth_ConcurrentOperationsOnSharedAttributes(t *testing.T) {
+	tpmAttrs := &types.TPMAttributes{}
+	shared := &types.KeyAttributes{
+		CN:            "key",
+		Password:      testPlatformPassword([]byte("platform-secret"), nil),
+		TPMAttributes: tpmAttrs,
+		SealData:      types.NewSealData([]byte("data")),
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				op, done, err := resolveSealAuth(shared)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				if got := passwordBytes(t, op.Password); string(got) != "platform-secret" {
+					t.Errorf("operation sealed with %q", got)
+				}
+				done()
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+// TestResolveSealAuth_CopiesBackWhatTheOperationCreates checks that the
+// TPMAttributes and SealData a seal creates on its copy reach the caller.
+func TestResolveSealAuth_CopiesBackWhatTheOperationCreates(t *testing.T) {
+	keyAttrs := &types.KeyAttributes{CN: "key", Password: testPlatformPassword([]byte("platform-secret"), nil)}
+	op, done, err := resolveSealAuth(keyAttrs)
+	require.NoError(t, err)
+	op.TPMAttributes = &types.TPMAttributes{}
+	op.SealData = types.NewSealData([]byte("generated"))
+	done()
+	assert.Same(t, op.TPMAttributes, keyAttrs.TPMAttributes)
+	assert.Same(t, op.SealData, keyAttrs.SealData)
 }
