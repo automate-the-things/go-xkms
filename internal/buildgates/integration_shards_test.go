@@ -275,8 +275,11 @@ func imagesJobProblems(wf shardWorkflow, itIf string, itRunsOn any, itNeeds []st
 	if !slices.Contains([]string(img.Needs), "preflight") {
 		problems = append(problems, "ci.yml: "+imagesJob+" does not need preflight")
 	}
-	// v1.80: the images job's merge queue skip key is its own name.
-	if strings.Replace(img.If, mqSkip(imagesJob), mqSkip("integration"), 1) != itIf {
+	// v1.80: the images job's merge queue skip key is its own name. v1.85:
+	// integration's !cancelled() hand-over prefix carries one more result
+	// term, for its integration-images need; the rest of the two match.
+	itOwn := strings.Replace(itIf, "needs."+imagesJob+".result == 'success' && ", "", 1)
+	if strings.Replace(img.If, mqSkip(imagesJob), mqSkip("integration"), 1) != itOwn {
 		problems = append(problems, fmt.Sprintf("ci.yml: %s if %q, integration has %q", imagesJob, img.If, itIf))
 	}
 	if fmt.Sprint(img.RunsOn) != fmt.Sprint(itRunsOn) {
@@ -452,6 +455,11 @@ var pushContext = map[string]any{
 	"github.repository":               "owner/repo",
 	"github.ref":                      "refs/heads/main",
 	"needs.preflight.outputs.verdict": "run",
+	// v1.85/v1.86: jobs gate on the !cancelled() hand-over prefix with a
+	// result term per need; a push run that reaches a job had its needs
+	// succeed.
+	"needs.preflight.result":          "success",
+	"needs.integration-images.result": "success",
 }
 
 // withContext returns ctx plus the extra entries.
@@ -751,6 +759,7 @@ func TestIntegrationImagesHandoffOnPush_CatchEachMismatch(t *testing.T) {
 		"github.event.pull_request.draft":         true,
 		"github.event.pull_request.labels.*.name": []string{"ci:full"},
 		"needs.preflight.outputs.verdict":         "run",
+		"needs.preflight.result":                  "success", // v1.85 hand-over prefix
 	}
 	if ok, err := evalCondition(img.If, draft); err != nil || ok {
 		t.Errorf("%s if on a draft ci:full PR = %v, %v; want false", imagesJob, ok, err)
