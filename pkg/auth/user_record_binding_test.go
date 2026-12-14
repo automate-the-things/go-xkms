@@ -74,7 +74,6 @@ func TestBindToUserRecord_LooksUpInTheTokensTenant(t *testing.T) {
 	require.Equal(t, tenantID, id.TenantID)
 }
 
-
 // TestBindToUserRecord_UsernameClaimMustBeTheSubject checks that a token
 // whose username claim names another account than its subject never takes
 // on that account's roles, whatever its subject kind says.

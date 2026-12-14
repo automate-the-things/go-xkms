@@ -88,7 +88,6 @@ func TestTlogHook_PendingRevocationLogHasOneCompleter(t *testing.T) {
 	require.Len(t, g.logs(), 1)
 }
 
-
 // TestTlogHook_SlowRevocationLogAppendKeepsItsClaim checks that a claim whose
 // append runs past the lease is renewed: another completer finds it live
 // after the first lease would have lapsed, and the entry is appended once.
