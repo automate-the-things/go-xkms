@@ -114,11 +114,11 @@ xkey's verbs reach the same `Verifier` through the SDK aliases in
 `WithAttestationTrustStore`). See [`architecture.md`](architecture.md)
 §"Purpose-pooled checks". The calls are:
 
-- `xkey device attest` (`xkey/cmd/xkey/cmd/device_attest.go:260`) builds
+- `xkey device attest` (`go-xkey/cmd/xkey/cmd/device_attest.go:260`) builds
   the Android hardware pool;
 - `xkey device enroll-phone`
-  (`xkey/cmd/xkey/cmd/device_enroll_phone_ca.go:73`) does the same;
-- `xkey tpm ek show` (`xkey/cmd/xkey/cmd/tpm_ek.go:401`) verifies the EK
+  (`go-xkey/cmd/xkey/cmd/device_enroll_phone_ca.go:73`) does the same;
+- `xkey tpm ek show` (`go-xkey/cmd/xkey/cmd/tpm_ek.go:401`) verifies the EK
   certificate.
 
 Two related but distinct CLI surfaces exist, neither of which is this

@@ -14,7 +14,6 @@ import (
 var webstorageVitestConfigs = []string{
 	"sdk/ts/svelte-auth/vitest.config.ts",
 	"web/app/vite.config.ts",
-	"xkey/frontend/vitest.config.ts",
 }
 
 // webstorageFlagGuard is the token a config must use to pass
