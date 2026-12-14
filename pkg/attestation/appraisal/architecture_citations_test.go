@@ -231,11 +231,12 @@ func TestFoldedSection_LineEndings(t *testing.T) {
 	}
 }
 
-// TestArchitectureAppraisalCitationsResolve checks that every file:line the
-// architecture document's appraisal section cites (the citations row
-// verifier-appraisal-seam, #2625, relies on) is the line that declares the
-// symbol it names, and that the section names the commits the move carried.
-func TestArchitectureAppraisalCitationsResolve(t *testing.T) {
+// appraisalCitations returns every citation the architecture document's
+// appraisal section must carry (the citations row verifier-appraisal-seam,
+// #2625, relies on), each rendered with the line that declares the symbol it
+// names at this commit.
+func appraisalCitations(t *testing.T) []string {
+	t.Helper()
 	const (
 		pkg       = "pkg/attestation/appraisal/"
 		servicer  = "pkg/xkms/servicer_attestation.go"
@@ -263,15 +264,13 @@ func TestArchitectureAppraisalCitationsResolve(t *testing.T) {
 		{"`sdk/go/attestation_appraisal.go` (`NewAttestationAppraiser`, `NewAttestationAppraisalStore`, `:%d`, `:%d`)",
 			[]citedDecl{{sdkExport, "NewAttestationAppraiser"}, {sdkExport, "NewAttestationAppraisalStore"}}},
 	}
-	section := appraisalSection(t)
+	var want []string
 	for _, tc := range cases {
 		args := make([]any, len(tc.decls))
 		for i, d := range tc.decls {
 			args[i] = declLine(t, d)
 		}
-		if want := fmt.Sprintf(tc.format, args...); !strings.Contains(section, want) {
-			t.Errorf("architecture.md appraisal section does not cite %s", want)
-		}
+		want = append(want, fmt.Sprintf(tc.format, args...))
 	}
 	// The Transports paragraph: the service interface, its embedding in the
 	// transport Client, the first REST route, the gRPC handler, the first MCP
@@ -294,9 +293,31 @@ func TestArchitectureAppraisalCitationsResolve(t *testing.T) {
 			declLine(t, citedDecl{"pkg/api/apierrors/tables.go", "AttestationAppraisalClassOf"})},
 	}
 	for _, tc := range transports {
-		if want := fmt.Sprintf(tc.format, tc.line); !strings.Contains(section, want) {
-			t.Errorf("architecture.md appraisal section does not cite %s", want)
+		want = append(want, fmt.Sprintf(tc.format, tc.line))
+	}
+	return want
+}
+
+// citationProblems returns one problem for each citation in want that the
+// folded section does not carry.
+func citationProblems(section string, want []string) []string {
+	var problems []string
+	for _, w := range want {
+		if !strings.Contains(section, w) {
+			problems = append(problems, "does not cite "+w)
 		}
+	}
+	return problems
+}
+
+// TestArchitectureAppraisalCitationsResolve checks that every file:line the
+// architecture document's appraisal section cites (the citations row
+// verifier-appraisal-seam, #2625, relies on) is the line that declares the
+// symbol it names, and that the section names the commits the move carried.
+func TestArchitectureAppraisalCitationsResolve(t *testing.T) {
+	section := appraisalSection(t)
+	for _, p := range citationProblems(section, appraisalCitations(t)) {
+		t.Errorf("architecture.md appraisal section %s", p)
 	}
 	// The move carried go-quicbaas history: each commit is named in its role,
 	// the merge the lineage entered at and the commit each file's history
