@@ -56,6 +56,26 @@ import { clearSession, loadSession } from "../src/stores/session.svelte.ts";
 import UserDetailView from "../src/views/UserDetailView.svelte";
 import TenantDetailView from "../src/views/TenantDetailView.svelte";
 
+// Every field of the SDK's TenantQuotas: Save replaces them all at once.
+const quotaKeys = [
+  "max_databases",
+  "max_raft_groups",
+  "max_replicas_per_group",
+  "max_total_replicas",
+  "max_collections",
+  "max_keys",
+  "max_storage_bytes",
+  "max_database_size_bytes",
+  "max_users",
+  "max_roles",
+  "max_certificates",
+  "max_backups",
+  "max_vector_dims",
+  "max_ts_metrics",
+  "system_barrier_quota",
+  "max_dedicated_wal_groups",
+];
+
 async function withSession(perms: Record<string, boolean>, capabilities: Record<string, boolean> = {}): Promise<void> {
   authMe.mockResolvedValue({
     subject: "op-1",
@@ -187,43 +207,126 @@ describe("TenantDetailView", () => {
     expect(tenantsGet).not.toHaveBeenCalled();
   });
 
-  it("gates Save quotas on tenants:set_quotas, never tenants:update, and never saves blind", async () => {
+  it("gates Save quotas on tenants:set_quotas, never tenants:update", async () => {
     await withSession({ "tenants:read": true, "tenants:update": true }, { tenants: true });
-    const first = render(TenantDetailView, { props: { id: "t-1", tab: "quotas" } });
-    let save = (await screen.findByRole("button", { name: "Save quotas" })) as HTMLButtonElement;
+    render(TenantDetailView, { props: { id: "t-1", tab: "quotas" } });
+    const save = (await screen.findByRole("button", { name: "Save quotas" })) as HTMLButtonElement;
     expect(save.disabled).toBe(true);
     expect(save.title).toBe("Your role lacks tenants:set_quotas.");
-    await fireEvent.click(save);
-    first.unmount();
-
-    // The role may set quotas, but no SDK call reads the current ones, and
-    // the PUT replaces every quota: the console offers no blind save.
-    await withSession({ "tenants:read": true, "tenants:set_quotas": true }, { tenants: true });
-    render(TenantDetailView, { props: { id: "t-1", tab: "quotas" } });
-    save = (await screen.findByRole("button", { name: "Save quotas" })) as HTMLButtonElement;
-    expect(save.disabled).toBe(true);
-    expect(save.title).toMatch(/no read of the tenant's current quotas/);
-    expect(screen.queryByRole("spinbutton")).toBeNull();
+    expect(screen.getByText("Your role lacks tenants:set_quotas.")).toBeInTheDocument();
+    for (const input of screen.getAllByRole("spinbutton") as HTMLInputElement[]) {
+      expect(input.disabled).toBe(true);
+    }
     await fireEvent.click(save);
     expect(tenantsUpdateQuotas).not.toHaveBeenCalled();
   });
 
-  it("gates Save entitlements on tenants:set_entitlements, never tenants:update, and never saves blind", async () => {
+  it("enables Save quotas after a valid change, calls the update and shows the saved quotas", async () => {
+    const quotas = Object.fromEntries(quotaKeys.map((k) => [k, 7]));
+    tenantsUpdateQuotas.mockResolvedValue({
+      tenant: { id: "t-1", name: "Acme", quotas: { ...quotas, max_keys: 500 }, created_at: "", updated_at: "" },
+    });
+    await withSession({ "tenants:read": true, "tenants:set_quotas": true }, { tenants: true });
+    render(TenantDetailView, { props: { id: "t-1", tab: "quotas" } });
+    const save = (await screen.findByRole("button", { name: "Save quotas" })) as HTMLButtonElement;
+    // Nothing entered yet: no change to save, and the reason says so.
+    expect(save.disabled).toBe(true);
+    expect(save.title).toMatch(/Enter every quota/);
+
+    const inputs = screen.getAllByRole("spinbutton") as HTMLInputElement[];
+    expect(inputs).toHaveLength(quotaKeys.length);
+    for (const input of inputs) {
+      await fireEvent.input(input, { target: { value: "7" } });
+    }
+    await fireEvent.input(screen.getByLabelText("Max keys"), { target: { value: "-1" } });
+    expect(save.disabled).toBe(true);
+    expect(save.title).toMatch(/Max keys must be a whole number of 0 or more/);
+    await fireEvent.click(save);
+    expect(tenantsUpdateQuotas).not.toHaveBeenCalled();
+
+    await fireEvent.input(screen.getByLabelText("Max keys"), { target: { value: "7" } });
+    expect(save.disabled).toBe(false);
+    expect(save.title).toBe("");
+    await fireEvent.click(save);
+    expect(tenantsUpdateQuotas).toHaveBeenCalledWith("t-1", { tenant_id: "t-1", quotas });
+
+    // The result is the server's answer: the form now shows what it holds.
+    expect(await screen.findByText("Quotas saved.")).toBeInTheDocument();
+    await waitFor(() => expect((screen.getByLabelText("Max keys") as HTMLInputElement).value).toBe("500"));
+    expect(save.disabled).toBe(true);
+    expect(save.title).toMatch(/Change a quota/);
+  });
+
+  it("shows the update error and keeps the entered quotas", async () => {
+    tenantsUpdateQuotas.mockRejectedValue(new Error("quota below current usage"));
+    await withSession({ "tenants:read": true, "tenants:set_quotas": true }, { tenants: true });
+    render(TenantDetailView, { props: { id: "t-1", tab: "quotas" } });
+    const save = (await screen.findByRole("button", { name: "Save quotas" })) as HTMLButtonElement;
+    for (const input of screen.getAllByRole("spinbutton") as HTMLInputElement[]) {
+      await fireEvent.input(input, { target: { value: "3" } });
+    }
+    await fireEvent.click(save);
+    expect(await screen.findByText("quota below current usage")).toBeInTheDocument();
+    expect((screen.getByLabelText("Max users") as HTMLInputElement).value).toBe("3");
+    expect(save.disabled).toBe(false);
+  });
+
+  it("gates Save entitlements on tenants:set_entitlements, never tenants:update", async () => {
     await withSession({ "tenants:read": true, "tenants:update": true }, { tenants: true });
-    const first = render(TenantDetailView, { props: { id: "t-1", tab: "entitlements" } });
-    let save = (await screen.findByRole("button", { name: "Save entitlements" })) as HTMLButtonElement;
+    render(TenantDetailView, { props: { id: "t-1", tab: "entitlements" } });
+    const save = (await screen.findByRole("button", { name: "Save entitlements" })) as HTMLButtonElement;
     expect(save.disabled).toBe(true);
     expect(save.title).toBe("Your role lacks tenants:set_entitlements.");
-    first.unmount();
-
-    await withSession({ "tenants:read": true, "tenants:set_entitlements": true }, { tenants: true });
-    render(TenantDetailView, { props: { id: "t-1", tab: "entitlements" } });
-    save = (await screen.findByRole("button", { name: "Save entitlements" })) as HTMLButtonElement;
-    expect(save.disabled).toBe(true);
-    expect(save.title).toMatch(/no read of the tenant's current entitlements/);
-    expect(screen.queryByRole("checkbox")).toBeNull();
+    for (const box of screen.getAllByRole("checkbox") as HTMLInputElement[]) {
+      expect(box.disabled).toBe(true);
+    }
     await fireEvent.click(save);
     expect(tenantsUpdateEntitlements).not.toHaveBeenCalled();
+  });
+
+  it("enables Save entitlements after a valid change and calls the update", async () => {
+    tenantsUpdateEntitlements.mockResolvedValue({
+      tenant: {
+        id: "t-1",
+        name: "Acme",
+        entitlements: { allowed_isolation_modes: ["shared", "dedicated"], allow_dedicated_raft: true },
+        created_at: "",
+        updated_at: "",
+      },
+    });
+    await withSession({ "tenants:read": true, "tenants:set_entitlements": true }, { tenants: true });
+    render(TenantDetailView, { props: { id: "t-1", tab: "entitlements" } });
+    const save = (await screen.findByRole("button", { name: "Save entitlements" })) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    expect(save.title).toMatch(/Change an entitlement/);
+
+    await fireEvent.click(screen.getByLabelText("Allow dedicated Raft groups"));
+    await fireEvent.input(screen.getByLabelText("Allowed isolation modes"), {
+      target: { value: "shared, shared" },
+    });
+    expect(save.disabled).toBe(true);
+    expect(save.title).toMatch(/Allowed isolation modes lists shared twice/);
+
+    await fireEvent.input(screen.getByLabelText("Allowed isolation modes"), {
+      target: { value: "shared, dedicated" },
+    });
+    expect(save.disabled).toBe(false);
+    expect(save.title).toBe("");
+    await fireEvent.click(save);
+    expect(tenantsUpdateEntitlements).toHaveBeenCalledWith("t-1", {
+      tenant_id: "t-1",
+      entitlements: {
+        allowed_isolation_modes: ["shared", "dedicated"],
+        allow_dedicated_raft: true,
+        allow_volume_storage: false,
+        allow_system_managed_barrier: false,
+        allowed_barrier_modes: [],
+        allow_dedicated_wal: false,
+      },
+    });
+    expect(await screen.findByText("Entitlements saved.")).toBeInTheDocument();
+    expect(save.disabled).toBe(true);
+    expect(save.title).toMatch(/Change an entitlement/);
   });
 
   it("changes the TPM mode with tenants:set_tpm_mode", async () => {
