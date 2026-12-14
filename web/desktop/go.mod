@@ -8,7 +8,6 @@ go 1.27.4
 replace (
 	github.com/jeremyhahn/go-xkms => ../../
 	github.com/jeremyhahn/go-xkms/sdk/go => ../../sdk/go
-	github.com/jeremyhahn/go-xkms/xkey => ../../xkey
 )
 
 require (
