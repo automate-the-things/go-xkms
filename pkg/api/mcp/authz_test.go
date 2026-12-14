@@ -659,11 +659,12 @@ var goldenMethodPermissions = map[string]string{
 	"xkms.ca.sign-csr":    "certs:issue",
 
 	// TCG certificate authority — pkg/api/quic/handlers_ca_tcg.go.
-	"xkms.ca.tcg.enroll":    "certs:issue",
-	"xkms.ca.tcg.issue-ak":  "certs:issue",
-	"xkms.ca.tcg.issue-ek":  "certs:issue",
-	"xkms.ca.tcg.issue-lak": "certs:issue",
-	"xkms.ca.tcg.sign-csr":  "certs:issue",
+	"xkms.ca.tcg.enroll":          "certs:issue",
+	"xkms.ca.tcg.enroll-complete": "certs:issue",
+	"xkms.ca.tcg.issue-ak":        "certs:issue",
+	"xkms.ca.tcg.issue-ek":        "certs:issue",
+	"xkms.ca.tcg.issue-lak":       "certs:issue",
+	"xkms.ca.tcg.sign-csr":        "certs:issue",
 
 	// Trust bootstrap listener (go-xkms#632).
 	"bootstrap.showKeys": "bootstrap:read",

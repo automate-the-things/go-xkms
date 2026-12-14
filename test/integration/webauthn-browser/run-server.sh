@@ -32,7 +32,7 @@ rm -rf ./.runtime/data ./.runtime/storage ./.runtime/ca
 mkdir -p ./.runtime/data/software ./.runtime/ca
 
 # xkmsd refuses an insecure configuration (cmd/xkmsd: cfg.ComplianceGaps), so
-# the RP runs the way test/integration/web does: initialize the barrier as an
+# the RP runs the way the console's integration tier did: initialize the barrier as an
 # operator does before a first boot (the SO PIN becomes its passphrase and
 # travels in the environment, never in the config); init also writes the
 # daemon's TLS certificate for localhost, which serves the RP over HTTPS.

@@ -131,6 +131,8 @@ var methodMapping = map[string]string{
 	"/api/v1/ca/tcg/sign-csr": "xkms.ca.tcg.sign-csr",
 	"/api/v1/ca/tcg/enroll":   "xkms.ca.tcg.enroll",
 
+	"/api/v1/ca/tcg/enroll/complete": "xkms.ca.tcg.enroll-complete",
+
 	// Attestation
 	"/api/v1/attest": "xkms.attestKey",
 
@@ -1164,6 +1166,16 @@ func (t *Transport) SignTCGCSR(ctx context.Context, req *transport.SignTCGCSRReq
 func (t *Transport) EnrollDevice(ctx context.Context, req *transport.EnrollDeviceRequest) (*transport.EnrollDeviceResponse, error) {
 	var result transport.EnrollDeviceResponse
 	if err := t.rpcCall(ctx, "xkms.ca.tcg.enroll", req, &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+// CompleteDeviceEnrollment presents the activated secret for a pending
+// enrollment and returns the IAK and IDevID certificates.
+func (t *Transport) CompleteDeviceEnrollment(ctx context.Context, req *transport.CompleteDeviceEnrollmentRequest) (*transport.CompleteDeviceEnrollmentResponse, error) {
+	var result transport.CompleteDeviceEnrollmentResponse
+	if err := t.rpcCall(ctx, "xkms.ca.tcg.enroll-complete", req, &result); err != nil {
 		return nil, err
 	}
 	return &result, nil
