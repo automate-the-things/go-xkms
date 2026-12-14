@@ -618,18 +618,14 @@ build-servers: build-server
 	@echo "$(GREEN)$(BOLD)✓ Server binary built successfully!$(RESET)"
 
 # ==============================================================================
-# Web UI Targets (server console SPA + TypeScript SDK)
+# Web UI Targets (TypeScript SDK)
 # ==============================================================================
 #
-# The SPA (web/app) consumes two workspace packages through npm `file:` deps:
-#   @go-xkms/sdk         → sdk/ts        (built: needs dist/)
-#   @go-xkms/svelte-auth → sdk/ts/svelte-auth (source-only)
-# The built dist/ is copied to two embed roots: web/dist (daemon `ui` build
-# tag) and web/desktop/frontend/dist (the future Wails shell). npm targets
-# no-op with a warning when npm is unavailable so a Go-only checkout still
-# builds.
+# The server and desktop console (its SPA, desktop shell and Playwright
+# suites) is built in https://github.com/automate-the-things/xkms-console;
+# web/dist holds the bundle xkmsd embeds. npm targets no-op with a warning
+# when npm is unavailable so a Go-only checkout still builds.
 
-WEB_APP_DIR := web/app
 SDK_TS_DIR := sdk/ts
 SVELTE_AUTH_DIR := sdk/ts/svelte-auth
 NPM := $(shell command -v npm 2>/dev/null)
@@ -645,58 +641,8 @@ else
 	@echo "$(GREEN)✓ @go-xkms/sdk built$(RESET)"
 endif
 
-.PHONY: build-web
-## build-web: Build the server console SPA and stage it for embedding
-build-web: build-sdk-ts
-ifeq ($(NPM),)
-	@echo "$(YELLOW)⚠ npm not found; skipping build-web$(RESET)"
-else
-	@# svelte-auth resolves its @go-xkms/sdk devDependency (file:..) only through
-	@# its own node_modules, so install it before the web/app build (#2286).
-	@echo "$(CYAN)$(BOLD)→ Installing @go-xkms/svelte-auth dependencies...$(RESET)"
-	@cd $(SVELTE_AUTH_DIR) && npm ci --silent
-	@echo "$(CYAN)$(BOLD)→ Installing web/app dependencies...$(RESET)"
-	@cd $(WEB_APP_DIR) && npm ci --silent
-	@# npm rewrites file: deps to relative symlinks; force absolute symlinks so
-	@# resolution survives regardless of the working directory, then assert the
-	@# entrypoints resolve before building.
-	@mkdir -p $(WEB_APP_DIR)/node_modules/@go-xkms
-	@rm -rf $(WEB_APP_DIR)/node_modules/@go-xkms/sdk $(WEB_APP_DIR)/node_modules/@go-xkms/svelte-auth
-	@ln -sfn $(CURDIR)/$(SDK_TS_DIR) $(WEB_APP_DIR)/node_modules/@go-xkms/sdk
-	@ln -sfn $(CURDIR)/$(SVELTE_AUTH_DIR) $(WEB_APP_DIR)/node_modules/@go-xkms/svelte-auth
-	@test -f $(CURDIR)/$(SDK_TS_DIR)/dist/index.js || { echo "$(RED)✗ @go-xkms/sdk dist missing; run build-sdk-ts$(RESET)"; exit 1; }
-	@test -f $(CURDIR)/$(SVELTE_AUTH_DIR)/src/index.ts || { echo "$(RED)✗ @go-xkms/svelte-auth src missing$(RESET)"; exit 1; }
-	@echo "$(CYAN)$(BOLD)→ Building web/app SPA...$(RESET)"
-	@cd $(WEB_APP_DIR) && npm run build
-	@test -f $(WEB_APP_DIR)/dist/index.html || { echo "$(RED)✗ web/app build produced no dist/index.html$(RESET)"; exit 1; }
-	@echo "$(CYAN)$(BOLD)→ Staging dist for daemon and desktop embeds...$(RESET)"
-	@rm -rf web/dist && mkdir -p web/dist && cp -r $(WEB_APP_DIR)/dist/. web/dist/
-	@mkdir -p web/desktop/frontend/dist && rm -rf web/desktop/frontend/dist && mkdir -p web/desktop/frontend/dist && cp -r $(WEB_APP_DIR)/dist/. web/desktop/frontend/dist/
-	@echo "$(GREEN)✓ web UI built and staged (web/dist, web/desktop/frontend/dist)$(RESET)"
-endif
-
-.PHONY: dev-web
-## dev-web: Run the SPA dev server (proxies to XKMS_DEV_API, default :8443)
-dev-web:
-ifeq ($(NPM),)
-	@echo "$(YELLOW)⚠ npm not found; cannot run dev-web$(RESET)"
-else
-	@cd $(WEB_APP_DIR) && XKMS_DEV_API=$${XKMS_DEV_API:-https://localhost:8443} npm run dev
-endif
-
-.PHONY: build-desktop
-## build-desktop: Build the Wails desktop console (embeds the SPA)
-## The GUI needs cgo + WebKit; build under the "desktop" tag. Depends on
-## build-web to stage the SPA into web/desktop/frontend/dist first.
-build-desktop: build-web
-	@echo "$(CYAN)$(BOLD)→ Building xKMS desktop console...$(RESET)"
-	@mkdir -p $(BIN_DIR)
-	@cd web/desktop && CGO_ENABLED=1 $(GO) build -tags "$(call go_tags,desktop production webkit2_41)" \
-		-o $(CURDIR)/$(BIN_DIR)/xkms-console . && \
-		echo "$(GREEN)✓ xKMS desktop console built: $(BIN_DIR)/xkms-console$(RESET)"
-
 .PHONY: test-web
-## test-web: Type-check and unit-test the SDK, svelte-auth and SPA
+## test-web: Type-check and unit-test the SDK and svelte-auth
 ## Runs under coverage so the 90% thresholds in each vitest config gate the
 ## build — a plain `vitest run` reports no coverage and enforces nothing.
 test-web:
@@ -707,35 +653,7 @@ else
 	@cd $(SDK_TS_DIR) && npm ci --silent && npm run test:coverage
 	@echo "$(CYAN)$(BOLD)→ Testing @go-xkms/svelte-auth...$(RESET)"
 	@cd $(SVELTE_AUTH_DIR) && npm ci --silent && npm run test:coverage
-	@echo "$(CYAN)$(BOLD)→ Type-checking and testing web/app...$(RESET)"
-	@cd $(WEB_APP_DIR) && npm ci --silent && npm run check && npm run test:coverage
 	@echo "$(GREEN)✓ web UI tests passed$(RESET)"
-endif
-
-.PHONY: test-web-e2e
-## test-web-e2e: Playwright mock-API tier (hermetic; no server required)
-## Drives the real SPA against page.route() interception, so it needs only a
-## browser — the live-server tier is integration-test-web.
-test-web-e2e:
-ifeq ($(NPM),)
-	@echo "$(YELLOW)⚠ npm not found; skipping test-web-e2e$(RESET)"
-else
-	@echo "$(CYAN)$(BOLD)→ Running web console e2e (mock API tier)...$(RESET)"
-	@cd $(WEB_APP_DIR) && npm ci --silent && npx playwright install --with-deps chromium && npm run e2e
-	@echo "$(GREEN)✓ web e2e (mock tier) passed$(RESET)"
-endif
-
-.PHONY: integration-test-web
-## integration-test-web: Playwright live-server tier against a real xkmsd
-## Boots a real daemon (run-server.sh) and drives passkey login through
-## Chrome's CDP virtual WebAuthn authenticator.
-integration-test-web:
-ifeq ($(NPM),)
-	@echo "$(YELLOW)⚠ npm not found; skipping integration-test-web$(RESET)"
-else
-	@echo "$(CYAN)$(BOLD)→ Running web console e2e (live server tier)...$(RESET)"
-	@cd test/integration/web && npm ci --silent && npx playwright install --with-deps chromium && npx playwright test
-	@echo "$(GREEN)✓ web e2e (live tier) passed$(RESET)"
 endif
 
 .PHONY: coverage-sdk-ts
@@ -758,19 +676,9 @@ else
 	@cd $(SVELTE_AUTH_DIR) && npm ci --silent && npm run test:coverage
 endif
 
-.PHONY: coverage-web-app
-## coverage-web-app: Coverage report for the web/app SPA
-coverage-web-app:
-ifeq ($(NPM),)
-	@echo "$(YELLOW)⚠ npm not found; skipping coverage-web-app$(RESET)"
-else
-	@echo "$(CYAN)$(BOLD)→ Coverage: web/app SPA...$(RESET)"
-	@cd $(WEB_APP_DIR) && npm ci --silent && npm run test:coverage
-endif
-
 .PHONY: coverage-web
-## coverage-web: Coverage for all three web packages (SDK, svelte-auth, SPA)
-coverage-web: coverage-sdk-ts coverage-svelte-auth coverage-web-app
+## coverage-web: Coverage for the TypeScript SDK packages (SDK, svelte-auth)
+coverage-web: coverage-sdk-ts coverage-svelte-auth
 	@echo "$(GREEN)✓ web coverage reports written (lcov + text per package)$(RESET)"
 
 # ==============================================================================
@@ -998,7 +906,6 @@ test-scripts:
 	@bash test/scripts/no-credential-echo.test.sh
 	@bash test/scripts/ci-registry.test.sh
 	@bash test/scripts/reap-stale-ci-stacks.test.sh
-	@bash test/scripts/build-web-deps.test.sh
 	@bash test/scripts/in-toolchain-image.test.sh
 	@bash test/scripts/touched-features.test.sh
 	@bash test/scripts/touched-packages.test.sh
@@ -3926,8 +3833,7 @@ DEVCONTAINER_DIR := build/docker/devcontainer
 DEVCONTAINER_COMPOSE := $(DEVCONTAINER_DIR)/compose.yaml
 TOOLCHAIN_INPUTS := $(DEVCONTAINER_DIR)/Dockerfile $(DEVCONTAINER_DIR)/openssl-pkcs11.cnf \
 	$(TOOL_PINS) scripts/build-softhsm.sh \
-	go.mod go.sum sdk/go/go.mod sdk/go/go.sum \
-	web/desktop/go.mod web/desktop/go.sum
+	go.mod go.sum sdk/go/go.mod sdk/go/go.sum
 TOOLCHAIN_TAG = $(shell cat $(TOOLCHAIN_INPUTS) | sha256sum | cut -c1-16)
 TOOLCHAIN_IMAGE = go-xkms-toolchain:$(TOOLCHAIN_TAG)
 IT_IMAGE ?= go-xkms-it:local
@@ -4371,7 +4277,7 @@ check-test-helpers:
 #
 # gofmt is not listed here because it is path-based rather than module-based:
 # `gofmt -l .` from the root already reaches every file in every module.
-LINT_MODULES := . sdk/go web/desktop
+LINT_MODULES := . sdk/go
 
 # Build tags per module. A linter only analyses packages the tags select, so a
 # module linted without its tags reports a confident total having skipped the
@@ -4391,8 +4297,6 @@ LINT_MODULES := . sdk/go web/desktop
 #     `go test $(TEST_FLAGS) ./...`, and TEST_FLAGS carries TEST_TAGS), so
 #     both lint under LINT_TAGS_root, TEST_TAGS comma-joined for
 #     golangci-lint/go vet's -tags flag.
-#   - web/desktop has no test target (it needs cgo + WebKit headers `make
-#     vet`/`make lint` do not carry), so it stays untagged.
 empty :=
 space := $(empty) $(empty)
 LINT_TAGS_root := $(subst $(space),$(comma),$(strip $(TEST_TAGS)))
@@ -4461,7 +4365,6 @@ vet:
 	@echo "$(CYAN)$(BOLD)→ Running go vet...$(RESET)"
 	@for m in $(LINT_MODULES); do \
 		case "$$m" in \
-			web/desktop) tags="$(call go_tags,$(VET_BUILD_TAGS))" ;; \
 			*) tags="$(call go_tags,$(LINT_TAGS_root)$(comma)$(VET_BUILD_TAGS))" ;; \
 		esac; \
 		echo "$(CYAN)  → go vet ($$m)$${tags:+ [tags: $$tags]}$(RESET)"; \
@@ -4585,8 +4488,8 @@ lint_pkgs = $(strip $(GO_LINT_PKGS))
 # LINT_PART splits lint's five golangci-lint passes in two, which CI runs as
 # parallel jobs (in series, the six passes there were then took 15 to 21 min,
 # xkey's included): 1 is actionlint and the
-# root module under its own and its backend tags, 2 is sdk/go,
-# web/desktop and the root module under its raft tags. Empty, the default,
+# root module under its own and its backend tags, 2 is sdk/go
+# and the root module under its raft tags. Empty, the default,
 # runs all of them; the two parts together run each pass once.
 LINT_PART ?=
 ifeq ($(LINT_PART),)
@@ -4673,7 +4576,6 @@ lint: $(if $(filter 2,$(LINT_PART)),,actionlint)
 	}; \
 	for m in $(LINT_PART_MODULES); do \
 		case "$$m" in \
-			web/desktop) tags="$(call go_tags,)" ;; \
 			*) tags="$(call go_tags,$(LINT_TAGS_root))" ;; \
 		esac; \
 		if [ "$$m" = . ]; then \
@@ -4731,9 +4633,7 @@ lint: $(if $(filter 2,$(LINT_PART)),,actionlint)
 # vet`) and under TEST_TAGS (matching what `make test` actually compiles):
 # a single tag combination only answers for the files it compiles, and
 # go-qrdb#429 measured a finding visible under the full tag set and invisible
-# under the narrower one. sdk/go and web/desktop build untagged, matching
-# `make vet`/`make lint` (`desktop` is deliberately not a second web/desktop
-# rung here: it needs cgo + WebKit headers `make vet`/`make lint` do not carry).
+# under the narrower one. sdk/go builds untagged, matching `make vet`/`make lint`.
 #
 # scripts/secure-analyzer-allowlist.txt is the exemption list -- not a
 # baseline. Its own header documents the one named, reasoned exemption
@@ -4743,7 +4643,7 @@ lint: $(if $(filter 2,$(LINT_PART)),,actionlint)
 # LINT_TAGS_root (declared with LINT_MODULES above) is the same TEST_TAGS,
 # comma-joined; reused here rather than recomputed so the two sweeps cannot
 # drift apart on what "the root module's tags" means.
-export SECURE_ANALYZER_RUNGS := . - . $(LINT_TAGS_root) sdk/go - web/desktop -
+export SECURE_ANALYZER_RUNGS := . - . $(LINT_TAGS_root) sdk/go -
 export SECURE_ANALYZER_ALLOWLIST := $(CURDIR)/scripts/secure-analyzer-allowlist.txt
 
 .PHONY: secure-analyzer
@@ -5410,7 +5310,7 @@ integration-test-bootstrap: stage-gomodauth integration-gocache
 	@echo "$(GREEN)✓ Bootstrap integration tests complete$(RESET)"
 
 .PHONY: integration-test-acmeadmin
-## integration-test-acmeadmin: Run ACME admin plane CLI integration tests (xkmsctl acme/xkmsctl tenant against a real xkmsd, REST only)
+## integration-test-acmeadmin: Run ACME admin plane CLI integration tests (xkmsctl acme/xkmsctl tenant against a real xkmsd over REST, gRPC, QUIC and MCP)
 integration-test-acmeadmin: stage-gomodauth
 	@echo "$(CYAN)$(BOLD)→ Running ACME admin plane integration tests...$(RESET)"
 	@cd test/integration/acmeadmin && $(call compose,acmeadmin) down -v >/dev/null 2>&1 || true

@@ -576,7 +576,7 @@ func (t *Transport) parseResponse(resp *http.Response, route RouteInfo) (interfa
 
 	if len(bodyBytes) > 0 && strings.Contains(contentType, "json") {
 		var data map[string]interface{}
-		if err := json.Unmarshal(bodyBytes, &data); err != nil {
+		if err := transport.DecodeJSON(bodyBytes, &data); err != nil {
 			return nil, errors.Wrap(err, errors.CodeTransport, "rest.Transport.parseResponse",
 				"failed to parse JSON response")
 		}
