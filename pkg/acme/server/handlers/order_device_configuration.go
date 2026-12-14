@@ -14,6 +14,7 @@
 package handlers
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -22,6 +23,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/gorilla/mux"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -85,6 +87,14 @@ func (s *RestService) OrderDeviceConfigurationHandler(w http.ResponseWriter, r *
 	// certificates (a valid order). A ready order learns only whether a
 	// configuration exists, so the device decides between finalizing
 	// enroll-01 and endorse-01 before anything is issued.
+	// The enrollment session ends at the order's expiry: an old order
+	// neither learns whether a configuration exists nor downloads the
+	// current template, whatever status it was left in.
+	if orderExpired(order, time.Now()) {
+		s.writeProblemWithNonce(w, common.OrderNotReady(
+			"The order expired: its device configuration is no longer released"))
+		return
+	}
 	if order.Status != common.StatusValid && order.Status != common.StatusReady {
 		s.writeProblemWithNonce(w, common.OrderNotReady(
 			"The order is "+order.Status+": its device configuration is released once enroll-01 finalizes"))
@@ -215,17 +225,35 @@ func (s *RestService) resolveDeviceConfiguration(
 	if len(records) == 0 {
 		return nil, &ErrDeviceConfigurationEvidence{OrderID: order.ID, Reason: "enroll-01 persisted no activation record"}
 	}
-	subject := pkix.Name{OrganizationalUnit: []string{issuanceTenant(account)}}
-	for _, rec := range records {
-		ek, err := x509.ParseCertificate(rec.LeafDER)
-		if err != nil {
-			return nil, &ErrDeviceConfigurationEvidence{OrderID: order.ID, Reason: "the activated EK certificate does not parse", Err: err}
+	// Finalization binds the TCG-CSR to the order's enroll-01 activation,
+	// so the device it issued for is the one EK every record names. Evidence
+	// naming several EKs cannot say which device that was: no template is
+	// released for it, so a device that also completed a challenge on the
+	// order never receives the finalized device's template, or the reverse.
+	ekDER := records[0].LeafDER
+	for _, rec := range records[1:] {
+		if !bytes.Equal(rec.LeafDER, ekDER) {
+			return nil, &ErrDeviceConfigurationEvidence{OrderID: order.ID, Reason: "the enroll-01 records name more than one EK"}
 		}
-		cfg, err := s.deviceConfigurations.ResolveEnrollment(ctx, subject, ek, mac)
-		if errors.Is(err, deviceconfig.ErrNoConfiguration) {
-			continue
-		}
-		return cfg, err
 	}
-	return nil, deviceconfig.ErrNoConfiguration
+	ek, err := x509.ParseCertificate(ekDER)
+	if err != nil {
+		return nil, &ErrDeviceConfigurationEvidence{OrderID: order.ID, Reason: "the activated EK certificate does not parse", Err: err}
+	}
+	subject := pkix.Name{OrganizationalUnit: []string{issuanceTenant(account)}}
+	return s.deviceConfigurations.ResolveEnrollment(ctx, subject, ek, mac)
+}
+
+// orderExpired reports whether the order's RFC 3339 expiry is at or before
+// now. An expiry that does not parse counts as expired: the order's
+// lifetime cannot be shown to cover now.
+func orderExpired(order *entities.ACMEOrder, now time.Time) bool {
+	if order.Expires == "" {
+		return false
+	}
+	expires, err := time.Parse(time.RFC3339, order.Expires)
+	if err != nil {
+		return true
+	}
+	return !now.Before(expires)
 }

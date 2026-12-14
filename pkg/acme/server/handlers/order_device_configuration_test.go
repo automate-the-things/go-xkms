@@ -362,6 +362,7 @@ func TestOrderDeviceConfiguration_AmbiguousEvidenceIsRefused(t *testing.T) {
 	other.EKPublicKey = ekPublicKeyDER(t, otherEK)
 	setup.withDeviceConfiguration(t, other)
 
+	first := append([]string(nil), setup.order.Authorizations...)
 	authz := authorizeOrder(t, setup.service, setup.account, setup.order,
 		entities.ACMEIdentifier{Type: common.AuthzTypePermanentIdentifier, Value: "device-b.example.com"},
 		common.ChallengeTypeEnroll01)
@@ -373,6 +374,9 @@ func TestOrderDeviceConfiguration_AmbiguousEvidenceIsRefused(t *testing.T) {
 	authzDAO, err := setup.service.storageFactory.AuthorizationDAO(setup.account.ID)
 	require.NoError(t, err)
 	require.NoError(t, authzDAO.Save(context.Background(), authz))
+	second := setup.order.Authorizations
+	require.Len(t, first, 1)
+	setup.updateOrder(t, func(o *entities.ACMEOrder) { o.Authorizations = append(first, second...) })
 	setup.setOrderStatus(t, common.StatusValid)
 
 	resp := setup.downloadConfiguration(t, deviceConfigMAC)
