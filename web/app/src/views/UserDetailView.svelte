@@ -49,12 +49,20 @@
     }
   }
 
-  async function loadPasskeys(): Promise<void> {
+  // Every request captures the user it targets: App.svelte reuses this
+  // view across user IDs, so a result or error that lands after the route
+  // moved to another user is dropped, never shown against the new user.
+  async function loadPasskeys(target: string): Promise<void> {
     passkeysError = null;
     try {
-      passkeys = (await getSDKClient().users.credentials(id)).credentials ?? [];
+      const got = (await getSDKClient().users.credentials(target)).credentials ?? [];
+      if (target === id) {
+        passkeys = got;
+      }
     } catch (e) {
-      passkeysError = (e as Error).message;
+      if (target === id) {
+        passkeysError = (e as Error).message;
+      }
     }
   }
 
@@ -71,6 +79,10 @@
     loadError = null;
     passkeys = null;
     passkeysError = null;
+    // A certificate-binding draft belongs to the user it was typed for.
+    bindThumb = "";
+    bindNotAfter = "";
+    busy = false;
     if (target !== "" && canView) {
       void loadUser(target);
     }
@@ -78,7 +90,7 @@
 
   $effect(() => {
     if (active === "passkeys" && passkeys === null && passkeysError === null) {
-      void loadPasskeys();
+      void loadPasskeys(userId);
     }
   });
 
@@ -87,15 +99,24 @@
     if (!act.allowed || user === null) {
       return;
     }
+    const target = id;
     busy = true;
     try {
       const c = getSDKClient().users;
-      user = on ? await c.enable(id) : await c.disable(id);
+      const got = on ? await c.enable(target) : await c.disable(target);
+      if (target !== id) {
+        return;
+      }
+      user = got;
       showToast("success", `User ${on ? "enabled" : "disabled"}`);
     } catch (e) {
-      showToast("error", (e as Error).message);
+      if (target === id) {
+        showToast("error", (e as Error).message);
+      }
     } finally {
-      busy = false;
+      if (target === id) {
+        busy = false;
+      }
     }
   }
 
@@ -108,16 +129,24 @@
       showToast("error", "Enter a thumbprint and an expiry date");
       return;
     }
+    const target = id;
     busy = true;
     try {
-      await getSDKClient().users.bindCert(id, { thumbprint: bindThumb.trim(), not_after_unix: notAfter });
+      await getSDKClient().users.bindCert(target, { thumbprint: bindThumb.trim(), not_after_unix: notAfter });
+      if (target !== id) {
+        return;
+      }
       showToast("success", "Certificate bound");
       bindThumb = "";
       bindNotAfter = "";
     } catch (e) {
-      showToast("error", (e as Error).message);
+      if (target === id) {
+        showToast("error", (e as Error).message);
+      }
     } finally {
-      busy = false;
+      if (target === id) {
+        busy = false;
+      }
     }
   }
 </script>
@@ -185,7 +214,14 @@
   </section>
 {:else if active === "bindings"}
   <section data-testid="user-bindings" class="space-y-2 max-w-md">
-    <p class="text-sm">Bind a client certificate to this user by its SHA-256 thumbprint.</p>
+    <p class="text-sm" data-testid="bind-thumb-help">
+      Bind a client certificate to this user by its SPKI thumbprint: the SHA-256 digest of the certificate's
+      SubjectPublicKeyInfo (DER), encoded as unpadded base64url. This is not the certificate fingerprint, which
+      hashes the whole certificate and will not match at login. To compute it:
+    </p>
+    <pre class="text-xs whitespace-pre-wrap break-all"><code
+        >openssl x509 -in cert.pem -noout -pubkey | openssl pkey -pubin -outform DER | openssl dgst -sha256 -binary | openssl base64 -A | tr '+/' '-_' | tr -d '='</code
+      ></pre>
     {#if !bindAct.allowed}
       <Alert kind="info">{bindAct.reason}</Alert>
     {/if}
