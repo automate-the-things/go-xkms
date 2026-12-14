@@ -139,17 +139,18 @@ func writeDeviceConfiguration(path string, data []byte) (err error) {
 			_ = os.Remove(tmpName)
 		}
 	}()
-	if err = tmp.Chmod(0o600); err != nil {
-		return err
+	// Each return sets the named err before the deferred cleanup runs.
+	if chmodErr := tmp.Chmod(0o600); chmodErr != nil {
+		return chmodErr
 	}
-	if _, err = tmp.Write(data); err != nil {
-		return err
+	if _, writeErr := tmp.Write(data); writeErr != nil {
+		return writeErr
 	}
-	if err = tmp.Sync(); err != nil {
-		return err
+	if syncErr := tmp.Sync(); syncErr != nil {
+		return syncErr
 	}
-	if err = tmp.Close(); err != nil {
-		return err
+	if closeErr := tmp.Close(); closeErr != nil {
+		return closeErr
 	}
 	return os.Rename(tmpName, path)
 }
