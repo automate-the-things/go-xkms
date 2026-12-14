@@ -116,8 +116,9 @@ func TestBindCAProviders_HeadSignerUsesClusterCAIdentity(t *testing.T) {
 }
 
 // TestBindCAProviders_UnsupportedCAKeyWarnsLogOff checks that binding a CA
-// whose key no log checkpoint can be signed with succeeds and logs, once,
-// that the transparency log is off; a P-256 CA logs no such warning.
+// whose key no log checkpoint can be signed with succeeds, logs once that
+// the transparency log is off and reports it as a degraded health check; a
+// P-256 CA does neither.
 func TestBindCAProviders_UnsupportedCAKeyWarnsLogOff(t *testing.T) {
 	for name, curve := range map[string]elliptic.Curve{"P-384": elliptic.P384(), "P-256": elliptic.P256()} {
 		t.Run(name, func(t *testing.T) {
@@ -135,8 +136,9 @@ func TestBindCAProviders_UnsupportedCAKeyWarnsLogOff(t *testing.T) {
 
 			var buf bytes.Buffer
 			s := &Server{
-				config: &config.Config{CA: ca.DefaultMultiIdentityCAConfigWithIntermediate()},
-				logger: slog.New(slog.NewTextHandler(&buf, nil)),
+				config:        &config.Config{CA: ca.DefaultMultiIdentityCAConfigWithIntermediate()},
+				logger:        slog.New(slog.NewTextHandler(&buf, nil)),
+				healthChecker: qrdbsdk.NewHealthChecker(),
 			}
 			require.Len(t, s.headSignerProviderOptions(), 1)
 			require.NoError(t, s.bindCAProviders(&twoIdentityCA{selectedKey: key, selectedCert: cert}))
@@ -145,10 +147,18 @@ func TestBindCAProviders_UnsupportedCAKeyWarnsLogOff(t *testing.T) {
 			if curve == elliptic.P256() {
 				require.NoError(t, kerr)
 				require.NotContains(t, buf.String(), "Transparency log off")
+				require.NotContains(t, s.healthChecker.GetAllChecks(), transparencyLogHealthCheck)
 				return
 			}
 			require.True(t, tlog.IsUnsupportedKey(kerr))
 			require.Equal(t, 1, strings.Count(buf.String(), "Transparency log off"))
+			// The log being off shows in the node's readiness output as a
+			// degraded check, for as long as the node runs.
+			results := s.healthChecker.Ready(context.Background())
+			require.Len(t, results, 1)
+			require.Equal(t, transparencyLogHealthCheck, results[0].Name)
+			require.Equal(t, qrdbsdk.HealthCheckStatusDegraded, results[0].Status)
+			require.Contains(t, results[0].Message, "Transparency log off")
 		})
 	}
 }
