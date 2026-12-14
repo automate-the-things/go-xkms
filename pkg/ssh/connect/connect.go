@@ -629,7 +629,7 @@ var removeAll = os.RemoveAll
 // produce. AF_UNIX's sun_path buffer is 108 bytes on Linux and 104 on macOS,
 // each including the trailing NUL; staying under 104 is safe on both, so a
 // long TMPDIR fails over to a short base instead of failing bind(2) with
-// EINVAL (the same limit xkey/pkg/ipc applies to its own sockets).
+// EINVAL (the same limit go-xkey/pkg/ipc applies to its own sockets).
 const maxSocketPathLen = 103
 
 // workDirPattern is the os.MkdirTemp pattern of a default work dir.

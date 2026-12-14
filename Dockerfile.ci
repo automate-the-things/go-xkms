@@ -44,8 +44,8 @@ COPY scripts/build-softhsm.sh /tmp/build-softhsm.sh
 RUN sh /tmp/build-softhsm.sh && rm /tmp/build-softhsm.sh
 
 # Install Node.js for the web UI suites. `make test` runs test-web, which
-# no-ops when npm is missing — without Node here the SPA, SDK, and svelte-auth
-# tests would silently skip in CI instead of gating it.
+# no-ops when npm is missing — without Node here the SDK, svelte-auth and xKey
+# frontend tests would silently skip in CI instead of gating it.
 RUN curl -fsSL https://deb.nodesource.com/setup_22.x | timeout 300 bash - && \
     timeout 300 apt-get install -y --no-install-recommends nodejs && \
     rm -rf /var/lib/apt/lists/*
@@ -124,9 +124,9 @@ trap "kill ${SWTPM_PID} 2>/dev/null || true" EXIT\n\
 # Provision the e2e-piv-test SoftHSM token (PIV slots 9A/9C/9D/9E) required by\n\
 # the pkcs11-tagged pivcert tests in the race gate. Source is mounted at\n\
 # /workspace at runtime, so this must run here rather than at image build.\n\
-if [ -f /workspace/xkey/test/e2e/setup-softhsm-piv.sh ]; then\n\
+if [ -f /workspace/scripts/ci/setup-softhsm-piv.sh ]; then\n\
   echo "Provisioning e2e-piv-test SoftHSM token..."\n\
-  bash /workspace/xkey/test/e2e/setup-softhsm-piv.sh || { echo "ERROR: PIV token provisioning failed"; exit 1; }\n\
+  bash /workspace/scripts/ci/setup-softhsm-piv.sh || { echo "ERROR: PIV token provisioning failed"; exit 1; }\n\
 fi\n\
 \n\
 # Run the command passed as arguments\n\

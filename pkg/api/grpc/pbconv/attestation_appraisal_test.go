@@ -15,6 +15,7 @@ package pbconv
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -85,6 +86,36 @@ func TestAttestationAppraisalConversions_RoundTrip(t *testing.T) {
 		ReferenceValues: "golden", ManifestID: "m-1", Signer: "signer", BaselineSource: "signed", AppraisedAt: at,
 	}
 	assert.Equal(t, result, AttestationResultFromProto(AttestationResultToProto(result)))
+}
+
+// verifyingServer answers every appraisal verified and counts the calls.
+type verifyingServer struct {
+	pb.UnimplementedKeystoreServiceServer
+	calls atomic.Int32
+}
+
+func (s *verifyingServer) AppraiseAttestationQuote(context.Context, *pb.AppraiseAttestationQuoteRequest) (*pb.AttestationResult, error) {
+	s.calls.Add(1)
+	return &pb.AttestationResult{Verified: true}, nil
+}
+
+// The gRPC request carries no launch log, so the client refuses a request
+// holding one, empty or not, before the server can judge the quote alone.
+func TestAttestationAppraisalClient_RefusesLaunchLog(t *testing.T) {
+	ctx := context.Background()
+	server := &verifyingServer{}
+	client := AttestationAppraisalClient{Client: serveOIDC(t, server).Client}
+
+	for _, log := range [][]appraisal.MeasurementLogEntry{{}, {{PCR: 16, Bank: "sha256"}}} {
+		_, err := client.AppraiseAttestationQuote(ctx, &transport.AppraiseAttestationQuoteRequest{LaunchLog: log})
+		require.ErrorIs(t, err, ErrLaunchLogNotCarried)
+	}
+	assert.Zero(t, server.calls.Load(), "a refused request must not reach the server")
+
+	result, err := client.AppraiseAttestationQuote(ctx, &transport.AppraiseAttestationQuoteRequest{})
+	require.NoError(t, err)
+	assert.True(t, result.Verified)
+	assert.Equal(t, int32(1), server.calls.Load())
 }
 
 // TestAttestationAppraisalConversions_NilMessages proves an absent message
