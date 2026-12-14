@@ -51,6 +51,7 @@ vi.mock("../src/stores/sdkClient.ts", () => ({
 const authState = { status: "authenticated" as string };
 
 vi.mock("@go-xkms/svelte-auth", () => ({
+  BrowserCredentialProvider: class BrowserCredentialProvider {},
   authStore: {
     get status() {
       return authState.status;
@@ -81,8 +82,8 @@ const ROUTES: [string, string][] = [
   ["/frost", "FROST"],
   ["/tenants", "Tenants"],
   ["/passwords", "Passwords"],
-  ["/oidc/credentials", "OIDC Credentials"],
-  ["/platform", "Platform Secrets"],
+  ["/oidc/credentials", "OIDC credentials"],
+  ["/platform", "Platform secrets"],
   ["/settings", "Settings"],
 ];
 

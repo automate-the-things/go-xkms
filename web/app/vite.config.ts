@@ -22,6 +22,10 @@ import tailwindcss from "@tailwindcss/vite";
 const devAPI = process.env.XKMS_DEV_API ?? "https://localhost:8443";
 const proxyTarget = { target: devAPI, secure: false, ws: true, changeOrigin: true };
 
+// Node 22.4+ knows the flag and Node 26 needs it (#2167); the CI image's
+// Node 20 rejects it and every worker exits.
+const webstorageOff = process.allowedNodeEnvironmentFlags.has("--experimental-webstorage") ? ["--no-experimental-webstorage"] : [];
+
 export default defineConfig({
   // base is "./" so Vite emits RELATIVE asset paths (./assets/index.js) in
   // index.html, which resolve correctly in every deployment context:
@@ -44,6 +48,11 @@ export default defineConfig({
     // Vite's default condition list instead of extending it, which silently
     // changes how every dependency resolves.
     ...(process.env.VITEST !== undefined ? { conditions: ["browser"] } : {}),
+    // @go-xkms/svelte-auth is a file: link whose source imports its peer
+    // @go-xkms/sdk; Vite 8 resolves that import from the link's real path
+    // (sdk/ts/svelte-auth), where no copy exists. Dedupe resolves it from
+    // this app, which provides the peer.
+    dedupe: ["@go-xkms/sdk"],
     alias: {
       $lib: "/src/lib",
       $stores: "/src/stores",
@@ -64,6 +73,10 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     globals: true,
+    // Node 26 enables Web Storage by default; its global localStorage
+    // shadows jsdom's (#2167). Workers run without it. Vitest 4 removed
+    // test.poolOptions; execArgv is a top-level test option for every pool.
+    execArgv: webstorageOff,
     setupFiles: ["./test/setup.ts"],
     include: ["test/**/*.test.ts"],
     coverage: {

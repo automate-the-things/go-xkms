@@ -116,9 +116,15 @@
       <tbody>
         {#each users as u (u.username)}
           <tr>
-            <td>{u.username}</td>
+            <td>
+              {#if can("users", "read")}
+                <a class="link" href={`#/users/${encodeURIComponent(u.username)}`}>{u.username}</a>
+              {:else}
+                {u.username}
+              {/if}
+            </td>
             <td>{u.display_name ?? "—"}</td>
-            <td>{u.role ?? "—"}</td>
+            <td>{u.roles?.length ? u.roles.join(", ") : "—"}</td>
             <td>{u.enabled ? "yes" : "no"}</td>
             <td class="text-right">
               {#if u.enabled}
@@ -129,7 +135,7 @@
                 <button class="btn btn-ghost btn-xs" onclick={() => enable(u)}>Enable</button>
               {/if}
               {#if can("users", "delete")}
-                <button class="btn btn-ghost btn-xs text-error" onclick={() => del(u)}>Delete</button>
+                <button class="btn btn-ghost btn-xs text-wax-text" onclick={() => del(u)}>Delete</button>
               {/if}
             </td>
           </tr>
