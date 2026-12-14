@@ -1,0 +1,1 @@
+- **leaselock renews on a context the lock owns**: the lease renewer ran each renewal on `context.Background` (gosec G118). It now runs on a context derived from the `Lock` ctx without its cancellation, so a lease still outlives the request that took it, and `Unlock` cancels that context, ending a renewal in flight. `github.com/zmap/zlint/v3` moves from v3.7.3 to v3.7.4.
