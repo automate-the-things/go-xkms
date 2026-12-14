@@ -4962,11 +4962,11 @@ jobs:
   # together they test exactly the packages one job did, each once, with the
   # same flags. CI Gate reads the matrix's one result, unchanged.
   race:
-    name: Race Detector (${{ matrix.part }} of 2)
+    name: Race Detector (${{ matrix.part }} of 3)
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2]
+        part: [1, 2, 3]
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'bigdisk' }}   # v1.48
     # v1.26: never on a draft PR, ci:full or not.
     # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
@@ -5045,6 +5045,11 @@ jobs:
       # headroom over the healthy cost.
       #
       # bridge network, as make coverage has.
+      #
+      # #2837: three parts, packages assigned by measured race seconds
+      # (scripts/ci/race-weights.txt, greedy longest-processing-time in
+      # scripts/ci/race-shard.sh), not by list position: every package runs
+      # in exactly one part. The shard script's own test runs first.
       - name: Race detector, all backends including FROST (toolchain image)
         if: runner.environment == 'github-hosted'
         env:
@@ -5061,7 +5066,8 @@ jobs:
             export SOFTHSM2_CONF=/tmp/softhsm2.conf
             softhsm2-util --init-token --slot 0 --label test-token --so-pin 1234 --pin 1234
             tags=pkcs8,awskms,gcpkms,azurekv,pkcs11,vault,codec_cbor,codec_json,codec_msgpack,frost
-            pkgs=$(go list -tags="$tags" ./... | awk -v p="$RACE_PART" "NR % 2 == p % 2")
+            bash scripts/ci/race-shard.test.sh
+            pkgs=$(go list -tags="$tags" ./... | scripts/ci/race-shard.sh "$RACE_PART" 3)
             [ -n "$pkgs" ] || { echo "race part $RACE_PART: no packages listed"; exit 1; }
             GOMEMLIMIT=10GiB GOMAXPROCS=8 go test -race -p 2 -timeout 75m -tags="$tags" $pkgs
           '
@@ -5078,7 +5084,7 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
 
       # v1.80: the SoftHSM token store is under RUNNER_TEMP, not /tmp, so
-      # the two parts never share one token when a host runs both.
+      # the parts never share one token when a host runs several.
       - name: Race detector, all backends including FROST (native)
         if: ${{ runner.environment == 'self-hosted' }}
         env:
@@ -5095,7 +5101,8 @@ jobs:
           export SOFTHSM2_CONF="$hsm/softhsm2.conf"
           softhsm2-util --init-token --slot 0 --label test-token --so-pin 1234 --pin 1234
           tags=pkcs8,awskms,gcpkms,azurekv,pkcs11,vault,codec_cbor,codec_json,codec_msgpack,frost
-          pkgs=$(go list -tags="$tags" ./... | awk -v p="$RACE_PART" 'NR % 2 == p % 2')
+          bash scripts/ci/race-shard.test.sh
+          pkgs=$(go list -tags="$tags" ./... | scripts/ci/race-shard.sh "$RACE_PART" 3)
           [ -n "$pkgs" ] || { echo "race part $RACE_PART: no packages listed"; exit 1; }
           # shellcheck disable=SC2086
           GOMEMLIMIT=10GiB GOMAXPROCS=8 go test -race -p 2 -timeout 75m -tags="$tags" $pkgs
