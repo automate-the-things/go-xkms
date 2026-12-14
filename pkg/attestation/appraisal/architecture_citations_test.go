@@ -172,26 +172,63 @@ func keyLine(t *testing.T, file, key string) int {
 	return onlyLine(t, fmt.Sprintf("%s: entry %q", file, key), lines)
 }
 
-// appraisalSection returns the "Appraisal: the RFC 9334 Verifier" section of
-// docs/attestation-verifier/architecture.md with every run of white space
-// folded to one space, so a citation may wrap across lines.
+// appraisalSectionHeading opens the section of architecture.md the
+// appraisal citations live in.
+const appraisalSectionHeading = "## Appraisal: the RFC 9334 Verifier"
+
+// foldedSection returns the section of the Markdown doc that opens with the
+// heading line, up to the next level-2 heading, with every run of white space
+// folded to one space, so a citation may wrap across lines. CRLF line endings
+// (a Windows checkout) are read as LF. ok is false when doc has no such
+// heading line.
+func foldedSection(doc, heading string) (section string, ok bool) {
+	doc = strings.ReplaceAll(doc, "\r\n", "\n")
+	start := strings.Index(doc, heading+"\n")
+	if start < 0 {
+		return "", false
+	}
+	section = doc[start+len(heading)+1:]
+	if end := strings.Index(section, "\n## "); end >= 0 {
+		section = section[:end]
+	}
+	return strings.Join(strings.Fields(section), " "), true
+}
+
+// appraisalSection returns the folded appraisal section of
+// docs/attestation-verifier/architecture.md.
 func appraisalSection(t *testing.T) string {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(repoRoot, "docs/attestation-verifier/architecture.md"))
 	if err != nil {
 		t.Fatalf("read architecture.md: %v", err)
 	}
-	doc := string(raw)
-	const heading = "## Appraisal: the RFC 9334 Verifier\n"
-	start := strings.Index(doc, heading)
-	if start < 0 {
-		t.Fatalf("architecture.md has no %q section", strings.TrimSpace(heading))
+	section, ok := foldedSection(string(raw), appraisalSectionHeading)
+	if !ok {
+		t.Fatalf("architecture.md has no %q section", appraisalSectionHeading)
 	}
-	section := doc[start+len(heading):]
-	if end := strings.Index(section, "\n## "); end >= 0 {
-		section = section[:end]
+	return section
+}
+
+// TestFoldedSection_LineEndings checks that the section lookup reads an LF
+// and a CRLF checkout of the same Markdown alike, and stops at the next
+// level-2 heading.
+func TestFoldedSection_LineEndings(t *testing.T) {
+	const lf = "# Doc\n\n## Appraisal: the RFC 9334 Verifier\n\nCites `a.go:1`\nand `:2`.\n\n## Next\n\nnot in it\n"
+	want := "Cites `a.go:1` and `:2`."
+	for name, doc := range map[string]string{"lf": lf, "crlf": strings.ReplaceAll(lf, "\n", "\r\n")} {
+		t.Run(name, func(t *testing.T) {
+			got, ok := foldedSection(doc, appraisalSectionHeading)
+			if !ok {
+				t.Fatalf("foldedSection found no %q section", appraisalSectionHeading)
+			}
+			if got != want {
+				t.Errorf("foldedSection = %q, want %q", got, want)
+			}
+		})
 	}
-	return strings.Join(strings.Fields(section), " ")
+	if _, ok := foldedSection("## Appraisal: the RFC 9334 Verifier and more\n", appraisalSectionHeading); ok {
+		t.Error("foldedSection matched a heading line that only starts with the heading")
+	}
 }
 
 // TestArchitectureAppraisalCitationsResolve checks that every file:line the
@@ -211,17 +248,17 @@ func TestArchitectureAppraisalCitationsResolve(t *testing.T) {
 		decls  []citedDecl
 	}{
 		{"`NewStore` (`pkg/attestation/appraisal/store.go:%d`)", []citedDecl{{pkg + "store.go", "NewStore"}}},
-		{"`DeleteEndorsement` (`pkg/attestation/appraisal/verifier.go:%d`, `:%d`, `:%d`)",
+		{"`PutEndorsement`, `ListEndorsements` and `DeleteEndorsement` (`pkg/attestation/appraisal/verifier.go:%d`, `:%d`, `:%d`)",
 			[]citedDecl{verifier("PutEndorsement"), verifier("ListEndorsements"), verifier("DeleteEndorsement")}},
 		{"`PutReferenceValues` (`verifier.go:%d`)", []citedDecl{verifier("PutReferenceValues")}},
-		{"`DeleteReferenceValues` (`verifier.go:%d`, `:%d`, `:%d`)",
+		{"`GetReferenceValues`, `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:%d`, `:%d`, `:%d`)",
 			[]citedDecl{verifier("GetReferenceValues"), verifier("ListReferenceValues"), verifier("DeleteReferenceValues")}},
 		{"`AppraiseQuote` (`verifier.go:%d`)", []citedDecl{verifier("AppraiseQuote")}},
 		{"`AppraiseHost` (`pkg/attestation/appraisal/host.go:%d`)", []citedDecl{{pkg + "host.go", "AppraiseHost"}}},
 		{"`AppraiseContainer` (`pkg/attestation/appraisal/container.go:%d`)", []citedDecl{{pkg + "container.go", "AppraiseContainer"}}},
 		{"(`SetAttestationAppraiser`, `pkg/xkms/servicer_attestation.go:%d`)", []citedDecl{{servicer, "SetAttestationAppraiser"}}},
 		{"verbs (`:%d`–`:%d`)", []citedDecl{{servicer, "PutAttestationEndorsement"}, {servicer, "AppraiseAttestationQuote"}}},
-		{"(`pkg/auth/permissions.go:%d`, `:%d`, `:%d`)", []citedDecl{
+		{"`attestation_endorsements`, `attestation_reference_values` and `attestation_verifier` (`pkg/auth/permissions.go:%d`, `:%d`, `:%d`)", []citedDecl{
 			{perms, "ResourceAttestationEndorsements"}, {perms, "ResourceAttestationReferenceValues"}, {perms, "ResourceAttestationVerifier"}}},
 		{"`sdk/go/attestation_appraisal.go` (`NewAttestationAppraiser`, `NewAttestationAppraisalStore`, `:%d`, `:%d`)",
 			[]citedDecl{{sdkExport, "NewAttestationAppraiser"}, {sdkExport, "NewAttestationAppraisalStore"}}},
