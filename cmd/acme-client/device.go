@@ -16,6 +16,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"github.com/spf13/cobra"
 )
@@ -67,7 +68,7 @@ Examples:
 		}
 		switch {
 		case result.DeviceConfiguration != nil && configOut != "":
-			if err := os.WriteFile(configOut, result.DeviceConfiguration, 0o600); err != nil {
+			if err := writeDeviceConfiguration(configOut, result.DeviceConfiguration); err != nil {
 				return fmt.Errorf("write the device configuration to %s: %w", configOut, err)
 			}
 			cmd.Printf("  Device configuration: written to %s (%d bytes)\n", configOut, len(result.DeviceConfiguration))
@@ -119,4 +120,36 @@ func init() {
 	deviceEnrollCmd.Flags().String("config-out", "", "write the device configuration the server holds for the device to this file (mode 0600)")
 	deviceCmd.AddCommand(deviceEnrollCmd)
 	deviceCmd.AddCommand(deviceAttestCmd)
+}
+
+// writeDeviceConfiguration writes the downloaded template to path at 0600,
+// whether or not path exists: the template may carry secrets, and
+// os.WriteFile applies its mode only when it creates the file. It writes a
+// 0600 temp file in path's directory and renames it over path, so a reader
+// never sees a partial template and the temp file never outlives an error.
+func writeDeviceConfiguration(path string, data []byte) (err error) {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer func() {
+		if err != nil {
+			_ = tmp.Close()
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err = tmp.Chmod(0o600); err != nil {
+		return err
+	}
+	if _, err = tmp.Write(data); err != nil {
+		return err
+	}
+	if err = tmp.Sync(); err != nil {
+		return err
+	}
+	if err = tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, path)
 }
