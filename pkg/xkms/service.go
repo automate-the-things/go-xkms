@@ -143,6 +143,8 @@ type XKMSService struct {
 	tokenIssuer *token.Issuer
 
 	credentialService subsystem[*credentialspkg.Service]
+	// backendPINStrategy reports the resolved backend PIN strategy (#2262).
+	backendPINStrategy subsystem[func() string]
 
 	// authorizer is the process's single qrdb-backed Authorizer, the same one
 	// every transport gates on. The service consults it only where a decision
@@ -329,6 +331,9 @@ func (s *XKMSService) SetPlatformStore(p seal.PlatformStore) { s.platformStore.s
 // counts; nil wires none.
 func (s *XKMSService) SetDEKStatusSource(src DEKStatusSource) { s.dekStatus.store(src) }
 
+// DEKStatusSource returns the source SetDEKStatusSource wired, nil when none was.
+func (s *XKMSService) DEKStatusSource() DEKStatusSource { return s.dekStatus.load() }
+
 // SetEscrowRegistry wires the external key-escrow agent registry
 // (pkg/escrow) into the service.
 func (s *XKMSService) SetEscrowRegistry(r *escrow.Registry) { s.escrow = r }
@@ -404,18 +409,25 @@ func (s *XKMSService) SetTenantTargetAuthorizer(a qrdbserver.TenantTargetAuthori
 // identity's own tenant). A foreign tenant is decided by the tenant-target
 // authorizer on the supplied identity, and refused when none is wired.
 func (s *XKMSService) authorizeTenant(ctx context.Context, identity *auth.Identity, tenantID, resource, action string) error {
-	if !s.authorizer.Enabled() {
-		return nil
-	}
-	if identity == nil {
-		return auth.ErrUnauthenticated
-	}
-	own := identity.TenantID
-	if own == "" {
-		own = qrdbsdk.SystemTenantID
+	own := qrdbsdk.SystemTenantID
+	if identity != nil && identity.TenantID != "" {
+		own = identity.TenantID
 	}
 	if tenantID == "" || tenantID == own {
+		if !s.authorizer.Enabled() {
+			return nil
+		}
+		if identity == nil {
+			return auth.ErrUnauthenticated
+		}
 		return s.authorizer.Authorize(ctx, identity, resource, action)
+	}
+	// A tenant other than the caller's is go-qrdb's decision on that tenant
+	// whether or not RBAC is enabled for the caller's own tenant: with no
+	// identity or no target authorizer there is no decision to obtain, so
+	// the request is refused.
+	if identity == nil {
+		return auth.ErrUnauthenticated
 	}
 	if s.tenantTarget == nil {
 		return &qrdbsdk.PermissionDeniedError{

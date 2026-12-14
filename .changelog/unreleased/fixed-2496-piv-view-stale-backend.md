@@ -1,1 +1,0 @@
-- **Console PIV screen no longer deletes on the wrong backend.** A slot list that arrives after the backend picker has changed is dropped, and "Delete certificate" removes the certificate from the backend whose slots were shown when the dialog opened (go-xkms#2496).

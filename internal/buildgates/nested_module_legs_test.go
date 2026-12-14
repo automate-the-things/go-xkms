@@ -12,8 +12,8 @@ import (
 )
 
 // nestedModuleJob runs the nested modules' suites. #2837 split it from one
-// 33-minute job into a matrix: one leg per module, and xkey in package
-// groups, so each leg finishes in about ten minutes.
+// 33-minute job into a matrix: one leg per module, so each leg finishes
+// in about ten minutes.
 const nestedModuleJob = "nested-module-test"
 
 // nestedModuleProofPrefix is the prefix every leg's name carries, so the
@@ -22,7 +22,7 @@ const nestedModuleJob = "nested-module-test"
 const nestedModuleProofPrefix = "Nested Module Tests ("
 
 // nestedModuleModules are the modules the job tests, each by at least one leg.
-var nestedModuleModules = []string{"sdk/go", "web/desktop", "xkey"}
+var nestedModuleModules = []string{"sdk/go", "web/desktop"}
 
 // nestedModuleBaseline is every go test and go vet command the single
 // nested-module-test job ran before #2837, in the shell a leg uses. The legs
@@ -34,23 +34,6 @@ cd sdk/go
 go test -race -timeout 60m -v -tags codec_json ./...
 cd web/desktop
 go test -race -timeout 60m -v ./...
-cd xkey
-go test -race -timeout 60m -v -tags "codec_json tpm_simulator" ./internal/lifecycle/... ./pkg/phone/... ./pkg/pairing/...
-go test -race -timeout 60m -v -tags codec_json ./pkg/oath/...
-go test -race -timeout 60m -tags "codec_json tpm_simulator" -count=1 \
-  ./cmd/e2eprobe ./cmd/xkey ./cmd/xkey/cmd \
-  ./pkg/agent ./pkg/audit ./pkg/backendregistry ./pkg/backup \
-  ./pkg/ccid ./pkg/cdp ./pkg/config ./pkg/gadget \
-  ./pkg/gui ./pkg/gui/events ./pkg/ipc ./pkg/keyboard ./pkg/luks \
-  ./pkg/nativemsg ./pkg/notify ./pkg/nssdb \
-  ./pkg/oidc/aws ./pkg/oidc/handlers \
-  ./pkg/pwimport ./pkg/qrgen ./pkg/qrscan ./pkg/secretservice \
-  ./pkg/serverregistry ./pkg/shellquote ./pkg/sshlocal ./pkg/sshstore ./pkg/sync \
-  ./pkg/tokenstore ./pkg/usb ./pkg/xhome
-go test -race -timeout 60m -tags "ble codec_json tpm_simulator" -count=1 ./cmd/xkey/cmd ./pkg/gui/services
-go vet -tags ble ./...
-go test -race -timeout 60m -tags ble ./pkg/phone/ -count=1
-go test -timeout 60m ./pkg/attestation/... -count=1
 `
 
 // nestedModuleJobSpec is the part of a ci.yml job this test reads.
@@ -149,6 +132,10 @@ func nestedModuleInvocations(run string) (keys, modules []string, err error) {
 				}
 				flags = append(flags, f+"="+v)
 				i++
+			case strings.HasPrefix(f, "-coverprofile="):
+				// Each leg names its own profile, so the file is not part of the key:
+				// a package moved between legs still reads as one command.
+				flags = append(flags, "-coverprofile")
 			case strings.HasPrefix(f, "-"):
 				flags = append(flags, f)
 			case strings.HasPrefix(f, "./"):
@@ -254,8 +241,8 @@ func readNestedModuleJob(t *testing.T) (nestedModuleJobSpec, workflow) {
 }
 
 // TestNestedModuleLegsRunTheSingleJobsSuites (#2837): the nested-module-test
-// legs together run every suite the single job ran, each once, over sdk/go,
-// web/desktop and xkey, and both the toolchain-image and the native step run
+// legs together run every suite the single job ran, each once, over sdk/go
+// and web/desktop, and both the toolchain-image and the native step run
 // the leg's own shell.
 func TestNestedModuleLegsRunTheSingleJobsSuites(t *testing.T) {
 	spec, _ := readNestedModuleJob(t)
@@ -370,13 +357,13 @@ func TestNestedModuleLegProblemsCatchEachGap(t *testing.T) {
 		legs []map[string]string
 		want string
 	}{
-		{"package dropped", edit("xkey pkg", " ./pkg/xhome", ""), `no leg runs "xkey: go test -count=1 -race -tags=codec_json,tpm_simulator -timeout=60m ./pkg/xhome"`},
-		{"package in two legs", edit("xkey cmd", "./cmd/e2eprobe ./cmd/xkey ./cmd/xkey/cmd", "./cmd/e2eprobe ./cmd/xkey ./cmd/xkey/cmd ./pkg/xhome"), "./pkg/xhome\" runs in"},
-		{"tag dropped", edit("xkey core", `-tags "codec_json tpm_simulator" ./internal`, `-tags codec_json ./internal`), "no leg runs \"xkey: go test -race -tags=codec_json,tpm_simulator -timeout=60m -v ./internal/lifecycle/...\""},
+		{"package dropped", edit("web/desktop", " ./...", " ./internal/..."), `no leg runs "web/desktop: go test -race -timeout=60m -v ./..."`},
+		{"package in two legs", edit("web/desktop", "./...", "./...\ncd sdk/go\ngo test -race -timeout 60m -v -tags codec_json ./..."), `"sdk/go: go test -race -tags=codec_json -timeout=60m -v ./..." runs in 2 legs`},
+		{"tag dropped", edit("sdk/go", "-tags codec_json ./...", "./..."), `no leg runs "sdk/go: go test -race -tags=codec_json -timeout=60m -v ./..."`},
 		{"test skipped", edit("sdk/go", "-tags codec_json ./...", "-tags codec_json -skip TestX ./..."), "unexpected argument"},
 		{"failure ignored", edit("web/desktop", "./...", "./... || true"), "unexpected argument"},
 		{"module dropped", slices.DeleteFunc(slices.Clone(legs), func(l map[string]string) bool { return l["leg"] == "web/desktop" }), "no leg tests module web/desktop"},
-		{"other shell", edit("xkey core", "go vet -tags ble ./...", "for p in a b; do go vet $p; done"), "neither `cd <module>` nor"},
+		{"other shell", edit("sdk/go", "go test -race -timeout 60m -v -tags codec_json ./...", "for p in a b; do go vet $p; done"), "neither `cd <module>` nor"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

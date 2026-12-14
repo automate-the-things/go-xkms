@@ -1128,9 +1128,9 @@ env:
   IN_IMAGE_MEMORY: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && '24g' || '' }}
   # The bigdisk path only (lint-gates and the other native pool steps): setup-go installs this Go
   # where the hosted path takes it from the toolchain image. Keep it equal to
-  # GO_IMAGE in scripts/tool-pins.sh line 13 (golang:1.27.4-bookworm@sha256:...),
+  # GO_IMAGE in scripts/tool-pins.sh line 13 (golang:1.27.5-bookworm@sha256:...),
   # the FROM ${GO_IMAGE} of build/docker/devcontainer/Dockerfile.
-  GO_VERSION: '1.27.4'
+  GO_VERSION: '1.27.5'
   COVERAGE_THRESHOLD: 90      # CUSTOMIZE: per testing-guidelines.md
   # CUSTOMIZE (v1.9.2): the repo's full build-tag set, SPACE separated — the go
   # tool's own form. Leave EMPTY if no package is tag-gated. Every analysis step
@@ -1171,12 +1171,12 @@ env:
   # level path but .changelog/ (release-note fragments, folded into
   # CHANGELOG.md only at release), .serena/ (an editor tool's project file),
   # CHANGELOG.md, ROADMAP.md and LICENSE-COMMERCIAL.md; README.md and docs/
-  # stay in (internal/buildgates reads them), as do the web, SDK and xkey
+  # stay in (internal/buildgates reads them), as do the web and SDK
   # trees (image-build's make build builds the frontends from their lock
   # files). Any Go, proto, C or make file and any Makefile or Dockerfile
   # matches wherever it is. A new top-level path is added here, or no PR
   # touching only it runs the code jobs.
-  CODE_PATTERN: '^(\.(dockerignore|github/|gitignore|golangci\.yml|gosec\.json)|Dockerfile|LICENSE$|Makefile$|NOTICE$|README\.md$|VERSION$|api/|assets/|build/|cmd/|configs/|deploy/|docker-compose|docs/|examples/|go\.(mod|sum)$|internal/|pkg/|scripts/|sdk/|test/|web/|xkey/)|\.(go|mod|sum|proto|c|h|mk)$|(^|/)(Makefile|Dockerfile[^/]*)$'
+  CODE_PATTERN: '^(\.(dockerignore|github/|gitignore|golangci\.yml|gosec\.json)|Dockerfile|LICENSE$|Makefile$|NOTICE$|README\.md$|VERSION$|api/|assets/|build/|cmd/|configs/|deploy/|docker-compose|docs/|examples/|go\.(mod|sum)$|internal/|pkg/|scripts/|sdk/|test/|web/)|\.(go|mod|sum|proto|c|h|mk)$|(^|/)(Makefile|Dockerfile[^/]*)$'
   # v1.26.1 (Company Agent m1128 (9)): the repository's releasability test, which
   # a docs-only PR still runs because make coverage skips on it. CUSTOMIZE: the
   # `go test` arguments, package and -run pattern (for example
@@ -1256,7 +1256,7 @@ jobs:
   # go-objstore itself passes. CUSTOMIZE: OBJSTORE_SEAMS, an extended regex of
   # the paths that may import go-objstore (go-xkms: 'pkg/ca/|pkg/storage/');
   # empty means none may. CUSTOMIZE: the repo's own layering rules (go-xkms:
-  # xkmsctl and xkey depend only on sdk/go) are further steps in this job.
+  # xkmsctl depends only on sdk/go) are further steps in this job.
   # A source check with grep, not a stage: it runs on the runner's shell.
   # v1.23: a lint-class check, so it stays on the PR tier.
   # Routing (m2475): a push to main and a pull_request from this repository
@@ -1914,7 +1914,7 @@ jobs:
       # commit otherwise. A ci:full PR needs it too: its integration_paths
       # filter reads the same BASE...HEAD diff. No credential is left in the
       # checkout.
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         with:
           fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
@@ -1979,6 +1979,10 @@ jobs:
       - name: Code review workflow tests (v5.19.0)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5190-tests.py
+      # The blocking priorities come from the repository variable REVIEW_BLOCKING (code-review v5.20.6).
+      - name: Code review workflow tests (v5.20.6)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/code-review-v5206-tests.py .github/workflows/code-review.yml
       - name: Code review Claude workflow tests (v1.1.1)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-claude-v111-tests.py .github/workflows/code-review-claude.yml
@@ -2112,12 +2116,13 @@ jobs:
           # CUSTOMIZE (go-xkms): the gate's keys; image is image-build here,
           # and every job below coverage is this repository's own. ci-images
           # is not a key: the other jobs read its outputs, so it always runs.
+          # lint is not a key either (#2801): a pull_request lint covers only
+          # the touched packages, so it cannot prove the whole-module lint.
           # nested-module-test is not a key: a pull request run scopes it to
           # the modules its diff reaches (scripts/nested-module-scope.sh), so
           # its green result proves nothing for the queue, which runs it in
           # full (internal/buildgates/mq_proof_jobs_test.go).
           MQ_PROOF_JOBS: |
-            lint=Devcontainer lint [
             image-build=Devcontainer build [
             coverage=Devcontainer coverage [
             coverage-total=Devcontainer coverage total [
@@ -2225,16 +2230,6 @@ jobs:
             echo "xkmsctl production code must depend only on sdk/go, found pkg/* imports:"; echo "$hits"; exit 1
           fi
           echo "OK: xkmsctl is sdk/go-only"
-
-      - name: xkey is sdk/go-only (production)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: |
-          hits=$(grep -rln '"github.com/jeremyhahn/go-xkms/pkg/' --include='*.go' xkey/ \
-                 | grep -vE '/xkey/pkg/|_test\.go' || true)
-          if [ -n "$hits" ]; then
-            echo "xkey production code must depend only on sdk/go, found go-xkms/pkg/* imports:"; echo "$hits"; exit 1
-          fi
-          echo "OK: xkey is sdk/go-only"
       # <<< CUSTOMIZE
 
   # v1.21: every stage runs in the project's own devcontainer image and no
@@ -2319,7 +2314,7 @@ jobs:
       # whatever preflight picks; their take step reads it on a hosted runner.
       hosted_toolchain_ref: ${{ steps.publish.outputs.toolchain_ref || steps.resolve.outputs.toolchain_ref }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Mask the forge credentials
         run: |
@@ -2470,7 +2465,7 @@ jobs:
   # the v1.48 runner_docker routing and needs image-build, so a failed build
   # skips it (#2240). Pinned by internal/buildgates/ci_sched_devcontainer_test.go.
   lint:
-    name: Devcontainer lint [${{ matrix.part }}]   # CUSTOMIZE (go-xkms): the MQ proof key matches the "Devcontainer lint [" prefix
+    name: Devcontainer lint [${{ matrix.part }}]   # CUSTOMIZE (go-xkms): not an MQ proof key (#2801): a pull_request lint is scoped
     # >>> CUSTOMIZE (go-xkms): three parts in parallel, where one job ran them
     # in series for 23 to 32 min, the pull request run's longest path
     # (make lint 15 to 21, the checks 7 to 10): make lint's six golangci-lint
@@ -2488,8 +2483,9 @@ jobs:
     # v1.29.3: on a schedule run, only on the schedule guard's `run`.
     # v1.30: only on the guard's `run` (not `refused`, not `proven`). It is
     # Lint, so unlike the template's image job it runs on a docs-only PR (header).
-    # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
-    if: ${{ needs.preflight.outputs.verdict == 'run' && !contains(needs.preflight.outputs.mq_skip, ',lint,') }}
+    # CUSTOMIZE (go-xkms, #2801): no v1.80 merge_group skip: a pull_request run
+    # lints only the touched packages, so it never proves the whole-module lint.
+    if: ${{ needs.preflight.outputs.verdict == 'run' }}
     timeout-minutes: 90       # CUSTOMIZE (go-xkms): the old Lint job's bound
     permissions:              # CUSTOMIZE (go-xkms, ruling 169): pull main's CI images
       contents: read
@@ -2502,7 +2498,7 @@ jobs:
       # on main, so it writes main's set too.
       CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || 'pr' }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # v1.21.1 (Company Agent m605 item 8): mask the forge credentials before
       # any other step. The runner injects them as plain environment
@@ -2587,6 +2583,41 @@ jobs:
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
         run: scripts/trim-ci-caches.sh "$CI_STACK_PREFIX" "$TOOLCHAIN_IMAGE"
 
+      # >>> CUSTOMIZE (go-xkms#2801, owner ruling 1931: build speed)
+      # A pull request lints its diff's scope: `make lint` reads LINT_BASE
+      # from the git directory's ci-lint-base (Makefile LINT_BASE_FILE) and
+      # lints what scripts/lint-scope.sh prints for that base..HEAD, the
+      # packages scripts/touched-packages.sh selects for unit tests (each
+      # changed package and its direct importers) plus the nested modules the
+      # diff reaches, or every module when the selector cannot scope it
+      # (go.mod, .golangci.yml, a top-level file, a package that does not
+      # load). The base is the first parent of the pull request's merge
+      # commit, so the scope is exactly what the merge adds to the base
+      # branch. Every other event, merge_group and push included, removes
+      # the file and lints every module; so does a pull request whose merge
+      # commit is not read. The file carries HEAD, and make lint ignores a
+      # file naming another HEAD (a reused runner's leftover).
+      - name: Lint scope (pull request only)
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          f=$(git rev-parse --git-path ci-lint-base)
+          rm -f "$f"
+          if [ "$EVENT" != pull_request ]; then
+            echo "$EVENT: every module is linted"
+            exit 0
+          fi
+          head=$(git rev-parse HEAD)
+          if git fetch --no-tags --quiet --depth=2 origin "$head" &&
+            [ "$(git rev-list --parents -n 1 HEAD | wc -w)" -eq 3 ]; then
+            printf '%s %s\n' "$head" "$(git rev-parse HEAD^1)" >"$f"
+            echo "pull request: lint scope from the base $(git rev-parse --short HEAD^1)"
+          else
+            echo "pull request: the merge commit's base is not read; every module is linted"
+          fi
+      # <<< CUSTOMIZE
+
       # make lint: gofmt, vet, golangci-lint, actionlint with shellcheck
       # (devops.md §4). .golangci.yml enables staticcheck, errcheck, unused,
       # ineffassign, misspell and gocritic (devops.md §8). v1.27: a repo's
@@ -2599,16 +2630,14 @@ jobs:
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make lint LINT_PART=${PART#lint-} GO_BUILD_TAGS='$GO_BUILD_TAGS'"
       # >>> CUSTOMIZE (go-xkms)
       # The checks go-xkms's Lint job ran beside make lint.
-      # make-gates-test.sh proves the Makefile gates fail closed (go-xkms#1434);
-      # check-skill-reference fails when xkey's SKILL.md cites a command or
-      # flag xkey does not have.
+      # make-gates-test.sh proves the Makefile gates fail closed (go-xkms#1434).
       # v1.80 (Tenant Agent order 2026-12-03 15:33Z): make fmt-check, make
       # test-buildgates and make check-public-literals left this step. Each
       # is a prerequisite of `make lint-gates`, which the Lint Gates job runs
       # on the same events (and its releasability handling with it), so they
       # ran twice per change. make vet stays: `make lint` runs golangci-lint,
       # not make vet's per-module tag rungs.
-      - name: go-xkms checks (vet, script tests, skill reference)
+      - name: go-xkms checks (vet, script tests)
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && matrix.part == 'checks' }}
         run: |
           scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" '
@@ -2619,7 +2648,6 @@ jobs:
             .github/scripts/make-gates-test.sh
             .github/scripts/apt-deps-test.sh
             .github/scripts/devcontainer-build-test.sh
-            make -C xkey check-skill-reference
           '
       # <<< CUSTOMIZE
 
@@ -2658,7 +2686,7 @@ jobs:
       # v1.22: the cache volumes' trust class (see lint).
       CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || 'pr' }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # v1.21.1 (Company Agent m605 item 8): mask the forge credentials before
       # any other step. The runner injects them as plain environment
@@ -2736,8 +2764,8 @@ jobs:
           scripts/ci-registry.sh use toolchain "$TOOLCHAIN_REF" >> "$GITHUB_ENV"
 
       # The published toolchain image carries no Node.js or npm (trivy finds
-      # fixed CVEs in npm's bundled packages). build-xkey-local needs them, so
-      # this job builds a CI-only Node image from its toolchain image: local,
+      # fixed CVEs in npm's bundled packages). The make build step runs in a
+      # Node image, so this job builds a CI-only Node image from its toolchain image: local,
       # never pushed or published, removed at Tear down.
       - name: Build the CI-only Node image (no push)
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' }}
@@ -2761,13 +2789,12 @@ jobs:
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && env.GO_BUILD_TAGS != '' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' }}   # v1.84.0
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "GO_BUILD_TAGS='$GO_BUILD_TAGS' sh scripts/assert-build-tags.sh"
 
-      # CUSTOMIZE: nested modules (sdk/go, xkey) and variants (FIPS) are built
+      # CUSTOMIZE: nested modules (sdk/go) and variants (FIPS) are built
       # by `make build` itself, never by an extra step here.
       - name: make build
         id: build
         # >>> CUSTOMIZE (go-xkms)
-        # build-xkey-local runs `npm ci` against the npm registry. It needs
-        # Node, which only the CI-only Node image carries (the step above).
+        # It runs in the CI-only Node image (the step above).
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && env.NODE_CI_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' }}
         env:
           IN_IMAGE_NETWORK: bridge
@@ -2848,7 +2875,7 @@ jobs:
       # v1.22: the cache volumes' trust class (see lint).
       CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || 'pr' }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # v1.21.1 (Company Agent m605 item 8): mask the forge credentials before
       # any other step. The runner injects them as plain environment
@@ -2974,7 +3001,7 @@ jobs:
       # lists, for coverage-total.
       - name: Upload the shard's coverprofile
         if: ${{ !cancelled() && matrix.part != 'extras' && matrix.part != 'lanes' && env.TOOLCHAIN_IMAGE != '' }}
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-shard-${{ matrix.part }}
           path: |
@@ -2988,7 +3015,7 @@ jobs:
       # in the Makefile), for coverage-total's per-package report.
       - name: Upload the coverage lanes' profiles
         if: ${{ !cancelled() && matrix.part == 'lanes' && env.TOOLCHAIN_IMAGE != '' }}
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-lanes
           path: |
@@ -3039,7 +3066,7 @@ jobs:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || 'pr' }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Mask the forge credentials
         run: |
@@ -3086,7 +3113,7 @@ jobs:
       # Two steps, one per forge, so neither can download on the pool.
       - name: Download the shard coverprofiles (GitHub-hosted)
         if: runner.environment == 'github-hosted'
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: coverage-shard-*
           merge-multiple: true
@@ -3094,7 +3121,7 @@ jobs:
 
       - name: Download the shard coverprofiles (Gitea, LAN)
         if: github.server_url != 'https://github.com'
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: coverage-shard-*
           merge-multiple: true
@@ -3102,14 +3129,14 @@ jobs:
 
       - name: Download the coverage lanes' profiles (GitHub-hosted)
         if: runner.environment == 'github-hosted'
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: coverage-lanes
           path: build/coverage
 
       - name: Download the coverage lanes' profiles (Gitea, LAN)
         if: github.server_url != 'https://github.com'
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: coverage-lanes
           path: build/coverage
@@ -3163,10 +3190,10 @@ jobs:
       # v1.22: the cache volumes' trust class (as in the Devcontainer jobs).
       CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || 'pr' }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: runner.environment == 'github-hosted'
 
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: runner.environment == 'self-hosted'
         with:
           persist-credentials: false
@@ -3269,7 +3296,7 @@ jobs:
       # pool's GOPROXY, the LAN proxy first (ruling 862); GOTOOLCHAIN=local
       # and XKMS_NATIVE_BUILD=1 as the image sets them, so make runs in place
       # and never shells out to Docker.
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: ${{ !cancelled() && runner.environment == 'self-hosted' && steps.probe.outputs.has_target == 'true' }}
         with:
           cache: ${{ runner.environment != 'self-hosted' }}
@@ -3433,15 +3460,20 @@ jobs:
       packages: write
     outputs:
       refs: ${{ steps.handoff.outputs.refs }}
+      # CUSTOMIZE (go-xkms): the content tags of the images that read no
+      # source tree, so every shard tags them as this job named them.
+      content_tags: ${{ steps.content.outputs.tags }}
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       IT_PROJECT: ${{ github.event.repository.name }}-ci-${{ github.run_id }}-${{ github.run_attempt }}-images
+      # CUSTOMIZE (go-xkms): #2690, the runs that hand the images to the shards.
+      IT_HANDOFF: ${{ github.server_url == 'https://github.com' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && '1' || '' }}
     steps:
       # CUSTOMIZE (go-xkms): the depth-1 fetch is the whole tree, and docs/
       # (dockerignored, read by no step here) is a third of its bytes: a
       # sparse checkout without it, whose blob:none fetch takes only the
       # checked-out files' blobs.
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 10
         with:
           sparse-checkout-cone-mode: false
@@ -3489,15 +3521,57 @@ jobs:
             if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
           done
 
-      # >>> CUSTOMIZE (go-xkms): the devcontainer image (go-xkms-dev) is built
-      # from the toolchain inputs and its compose service alone, so its
-      # content tag (`make -s integration-dev-ci-image`) names it across runs.
-      # A run of inputs a push to main already built pulls main's copy,
-      # dev-<hash>-main (make integration-images with INTEGRATION_DEV_REF),
-      # instead of building it; a miss prints nothing and the run builds it
-      # (scripts/ci-registry.sh handoff find).
-      - name: Look up the devcontainer image by its content
+      # >>> CUSTOMIZE (go-xkms): #2690, the registry layer cache of the
+      # integration-images builds (Makefile IT_CACHE_*, test/integration/
+      # cache/). A job-scoped Docker config holds the login, so no runner-wide
+      # config keeps the run's token; it is set before the builder step, which
+      # records the builder there. Every run reads the cache; only a push to
+      # main writes it (Tenant 02:32Z 12-10): merge_group, pull_request and
+      # fork runs write nothing. A failed login builds without the cache.
+      - name: Log in to the image layer cache
+        if: ${{ github.server_url == 'https://github.com' }}
         timeout-minutes: 5
+        env:
+          CI_REGISTRY_USER: ${{ github.actor }}
+          CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CACHE_WRITE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '1' || '' }}
+        shell: bash
+        run: |
+          set -uo pipefail
+          home_cfg=${DOCKER_CONFIG:-$HOME/.docker}
+          cfg=$RUNNER_TEMP/docker-config
+          if ! { mkdir -p "$cfg" && chmod 700 "$cfg"; }; then
+            echo "::warning::cannot create the job's Docker config; building without the layer cache"
+            exit 0
+          fi
+          [ ! -d "$home_cfg/cli-plugins" ] || ln -sfn "$home_cfg/cli-plugins" "$cfg/cli-plugins"
+          [ ! -f "$home_cfg/config.json" ] || cp "$home_cfg/config.json" "$cfg/config.json"
+          echo "DOCKER_CONFIG=$cfg" >> "$GITHUB_ENV"
+          export DOCKER_CONFIG=$cfg
+          if ! repo=$(scripts/ci-registry.sh cache-login); then
+            echo "::warning::the layer cache login failed; building without the cache"
+            exit 0
+          fi
+          {
+            echo "IT_CACHE_REPO=$repo"
+            echo "IT_CACHE_WRITE=$CACHE_WRITE"
+            echo "IT_CACHE_EPOCH=$(date -u +%F)"
+          } >> "$GITHUB_ENV"
+      # <<< CUSTOMIZE
+
+      # >>> CUSTOMIZE (go-xkms): the images that read no source tree, the
+      # devcontainer image (go-xkms-dev), go-xkms-softhsm and go-xkms-swtpm,
+      # are named by the content of their inputs (`make -s
+      # integration-content-images`; the softhsm and swtpm tags hash their
+      # Alpine package index as well, scripts/apk-index-sum.sh). A run of
+      # inputs a push to main already built pulls main's copy,
+      # <family>-<hash>-main (make integration-images with
+      # INTEGRATION_CONTENT_REFS), instead of building it; a miss prints
+      # nothing and the run builds that image (scripts/ci-registry.sh
+      # handoff find).
+      - name: Look up the images that read no source tree by their content
+        id: content
+        timeout-minutes: 10
         if: ${{ github.server_url == 'https://github.com' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
         env:
           CI_REGISTRY_USER: ${{ github.actor }}
@@ -3505,10 +3579,18 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          dev=$(make -s integration-dev-ci-image)
-          echo "INTEGRATION_DEV_CONTENT_TAG=$dev" >> "$GITHUB_ENV"
-          ref=$(scripts/ci-registry.sh handoff find "$dev")
-          echo "INTEGRATION_DEV_REF=$ref" >> "$GITHUB_ENV"
+          softhsm_sum=$(scripts/apk-index-sum.sh test/docker/softhsm/Dockerfile)
+          swtpm_sum=$(scripts/apk-index-sum.sh test/docker/swtpm/Dockerfile)
+          tags=$(make -s integration-content-images INTEGRATION_SOFTHSM_APK_SUM="$softhsm_sum" INTEGRATION_SWTPM_APK_SUM="$swtpm_sum")
+          refs=
+          for t in $tags; do
+            ref=$(scripts/ci-registry.sh handoff find "$t")
+            family=${t%%:*}
+            [ -z "$ref" ] || refs="${refs:+$refs }go-xkms-${family#go-xkms-ci-}=$ref"
+          done
+          echo "INTEGRATION_CONTENT_TAGS=$tags" >> "$GITHUB_ENV"
+          echo "INTEGRATION_CONTENT_REFS=$refs" >> "$GITHUB_ENV"
+          echo "tags=$tags" >> "$GITHUB_OUTPUT"
       # <<< CUSTOMIZE
 
       # >>> CUSTOMIZE (go-xkms)
@@ -3521,7 +3603,7 @@ jobs:
         id: buildx
         if: ${{ runner.environment == 'self-hosted' }}
         timeout-minutes: 10
-        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           driver: docker-container
           driver-opts: |
@@ -3550,15 +3632,23 @@ jobs:
         run: scripts/ci-registry.sh buildcache restore "$IT_BUILDER"
       # <<< CUSTOMIZE
 
+      # >>> CUSTOMIZE (go-xkms): #2690, Tenant 02:32Z 12-10. A run that hands
+      # the images over on the job's builder builds them in the handoff step
+      # below, which pushes them from the builder straight to the run's
+      # handoff repository (no image export into the daemon); the step after
+      # it pulls exactly those digests, as a shard does, and runs the Ruling
+      # 888 check on them. Any other run (a hosted runner, a fork's pull
+      # request, off github.com) builds and checks here, as before.
       - name: make integration-images
+        if: ${{ steps.buildx.outputs.name == '' || env.IT_HANDOFF != '1' }}
         timeout-minutes: 90
         # CUSTOMIZE (go-xkms): DS-11365, the job's builder for these builds alone.
-        # The run token reads a devcontainer image found by its content.
+        # The run token reads the images found by their content.
         env:
           IT_BUILDER: ${{ steps.buildx.outputs.name }}
           CI_REGISTRY_USER: ${{ github.actor }}
           CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: make integration-images IMAGES_BUILDER="$IT_BUILDER" MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS" INTEGRATION_DEV_REF="${INTEGRATION_DEV_REF:-}"
+        run: make integration-images IMAGES_BUILDER="$IT_BUILDER" MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS" ${INTEGRATION_CONTENT_TAGS:+INTEGRATION_CONTENT_TAGS="$INTEGRATION_CONTENT_TAGS"} INTEGRATION_CONTENT_REFS="${INTEGRATION_CONTENT_REFS:-}"
 
       # CUSTOMIZE (go-xkms): the size of each image the shards pull, in the
       # job summary (the measure for the runner pool's disk).
@@ -3577,19 +3667,34 @@ jobs:
       # Ruling 888: no image leaves this host carrying a private address.
       - name: Check the images carry no private address
         timeout-minutes: 20
-        if: ${{ runner.environment != 'github-hosted' }}
+        if: ${{ (steps.buildx.outputs.name == '' || env.IT_HANDOFF != '1') && runner.environment != 'github-hosted' }}
         run: make check-run-images IT_IMAGE="$IT_IMAGE"
+      # <<< CUSTOMIZE
 
       - name: Hand the images to the shards
         id: handoff
-        timeout-minutes: 30
+        timeout-minutes: 90
         if: ${{ github.server_url == 'https://github.com' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
         env:
           CI_REGISTRY_USER: ${{ github.actor }}
           CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # CUSTOMIZE (go-xkms): #2690, the job's builder, which builds and
+          # pushes the images here (Makefile integration-images-push, which
+          # runs scripts/ci-registry.sh handoff bake).
+          IT_BUILDER: ${{ steps.buildx.outputs.name }}
         shell: bash
         run: |
           set -euo pipefail
+          if [ -n "$IT_BUILDER" ]; then
+            # A failed or partial build or push fails the step: the shards
+            # never get empty or partial refs.
+            published=$(make -s integration-images-push IMAGES_BUILDER="$IT_BUILDER" MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS" ${INTEGRATION_CONTENT_TAGS:+INTEGRATION_CONTENT_TAGS="$INTEGRATION_CONTENT_TAGS"} INTEGRATION_CONTENT_REFS="${INTEGRATION_CONTENT_REFS:-}")
+            refs=$(printf '%s\n' "$published" | tr '\n' ' ')
+            [ -n "${refs// /}" ] || { echo "::error::integration-images-push handed over no image"; exit 1; }
+            echo "pushed=1" >> "$GITHUB_OUTPUT"
+            echo "refs=$refs" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           images=$(make -s integration-images-list IT_PROJECT="$IT_PROJECT")
           [ -n "$images" ] || { echo "::error::integration-images built no image of this run's tag"; exit 1; }
           # A failed or partial publish fails the step: the shards never get
@@ -3607,6 +3712,22 @@ jobs:
             exit 1
           fi
           echo "refs=$refs" >> "$GITHUB_OUTPUT"
+
+      # >>> CUSTOMIZE (go-xkms): #2690, Ruling 888 on the pushed images: the
+      # digests the shards pull, pulled and tagged here as a shard does
+      # (integration-images-pull), then the same check-run-images. A finding
+      # fails the job, so no shard (needs: integration-images) starts.
+      - name: Check the handed-over images carry no private address
+        if: ${{ steps.handoff.outputs.pushed == '1' }}
+        timeout-minutes: 30
+        env:
+          CI_REGISTRY_USER: ${{ github.actor }}
+          CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INTEGRATION_IMAGE_REFS: ${{ steps.handoff.outputs.refs }}
+        run: |
+          make integration-images-pull IT_PROJECT="$IT_PROJECT" INTEGRATION_IMAGE_REFS="$INTEGRATION_IMAGE_REFS"
+          make check-run-images IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE"
+      # <<< CUSTOMIZE
 
       # CUSTOMIZE (go-xkms): see Restore the Go build cache.
       - name: Save the Go build cache
@@ -3648,12 +3769,15 @@ jobs:
     # runs them as integration-test-shard-<n> does: clean-test-containers and
     # integration-images-pull first, then the suites in one make, with
     # XKMS_SERVER_UP_BUILD and SUITE_BUILD empty so every suite starts the
-    # images integration-images built (#2266). Together the ten groups run
+    # images integration-images built (#2266). Together the eight groups run
     # every suite of `make integration-test`, each once: bootstrap stays first
     # in its group (ruling 981); pkcs11-compat-all and pkcs11-openssl-all stay
     # together, since both name integration-test-pkcs11-openssl and one make
-    # runs it once; challenges runs alone; each api group starts with
-    # integration-test-api-kill, as api-all does.
+    # runs it once; challenges runs alone. integration-test-cli runs
+    # ./test/integration/api/... with the tags and compose stack of
+    # integration-test-api-unix, -rest, -grpc and -quic, so those four do not
+    # run again (they did in two more groups, the same 11 tests with the same
+    # subtests).
     # Groups by measured suite time (merge_group run 48770753644, minutes from
     # each suite's start line to the next, images already on the host):
     # bootstrap 2.3, software 1.5, pkcs8 1.3, pkcs11 1.0, pkcs11-barrier 1.8,
@@ -3682,12 +3806,8 @@ jobs:
           - shard: 6
             suites: integration-test-cli
           - shard: 7
-            suites: integration-test-api-kill integration-test-api-unix integration-test-api-rest integration-test-api-grpc
-          - shard: 8
-            suites: integration-test-api-kill integration-test-api-quic integration-test-api-ssh
-          - shard: 9
             suites: integration-test-sdk-go integration-test-sshagent integration-test-initceremony integration-test-pkcs11-module-external integration-test-pkcs11-conformance
-          - shard: 10
+          - shard: 8
             suites: integration-test-utils integration-test-quantum integration-test-webauthn integration-test-fido2
     # <<< CUSTOMIZE
     # v1.26: never on a draft PR, ci:full or not. v1.29.3: on a schedule run,
@@ -3721,7 +3841,7 @@ jobs:
     # the job's 180. The values are conservative, about 2x a typical run or
     # more, pending measured step durations.
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 10
 
       # v1.21.1 (Company Agent m605 item 8): mask the forge credentials before
@@ -3819,7 +3939,7 @@ jobs:
         id: buildx
         if: ${{ runner.environment == 'self-hosted' }}
         timeout-minutes: 10
-        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           driver: docker-container
           driver-opts: |
@@ -3852,11 +3972,13 @@ jobs:
           SUITES: ${{ matrix.suites }}
           IT_BUILDER: ${{ steps.buildx.outputs.name }}
           INTEGRATION_IMAGE_REFS: ${{ needs.integration-images.outputs.refs }}
+          # CUSTOMIZE (go-xkms): the content tags the images job named.
+          INTEGRATION_CONTENT_TAGS: ${{ needs.integration-images.outputs.content_tags }}
           CI_REGISTRY_USER: ${{ github.actor }}
           CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           # shellcheck disable=SC2086
-          make clean-test-containers integration-images-pull $SUITES IMAGES_BUILDER="$IT_BUILDER" XKMS_SERVER_UP_BUILD= SUITE_BUILD= MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS" INTEGRATION_IMAGE_REFS="$INTEGRATION_IMAGE_REFS"
+          make clean-test-containers integration-images-pull $SUITES IMAGES_BUILDER="$IT_BUILDER" XKMS_SERVER_UP_BUILD= SUITE_BUILD= MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS" INTEGRATION_IMAGE_REFS="$INTEGRATION_IMAGE_REFS" ${INTEGRATION_CONTENT_TAGS:+INTEGRATION_CONTENT_TAGS="$INTEGRATION_CONTENT_TAGS"}
 
       # Ruling 888: no image this run built carries a private address in its
       # history or config, whatever the suite's result.
@@ -3922,7 +4044,7 @@ jobs:
       XKMS_COMPOSE_SERVER: "1"
       # <<< CUSTOMIZE
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # v1.21.1: mask the forge credentials before any other step (as above).
       - name: Mask the forge credentials
@@ -4109,7 +4231,7 @@ jobs:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || 'pr' }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -4182,7 +4304,7 @@ jobs:
       # image's packages; GOTOOLCHAIN=local and XKMS_NATIVE_BUILD=1 as the image
       # sets them; modules from the pool's GOPROXY, the LAN proxy first (ruling
       # 862: a step's own public GOPROXY sent them over the WAN).
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: ${{ runner.environment == 'self-hosted' && needs.preflight.outputs.docs_only != 'true' }}
         with:
           cache: ${{ runner.environment != 'self-hosted' }}
@@ -4214,9 +4336,7 @@ jobs:
   # build: what `make build` does not compile.
   #
   # The backend-tagged binaries: every backend tag at once, so a tag that only
-  # breaks in combination fails here. xkey is its own module with its own
-  # ./cmd/xkey; without the production/dev/bindings tags it selects
-  # gui_disabled.go (CLI-only).
+  # breaks in combination fails here.
   #
   # The acme-client GUI (Wails desktop, conventions/frontend.md) sits behind
   # `//go:build gui`, and a tag no job passes is a directory the toolchain
@@ -4249,7 +4369,7 @@ jobs:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || 'pr' }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -4341,7 +4461,6 @@ jobs:
             TAGS=pkcs8,tpm2,awskms,gcpkms,azurekv,pkcs11,vault,frost
             go build -tags="$TAGS" -o build/xkmsctl ./cmd/xkmsctl
             go build -tags="$TAGS" -o build/xkmsd ./cmd/xkmsd
-            (cd xkey && go build -tags="$TAGS" -o ../build/xkey ./cmd/xkey)
             go build -tags "gui production webkit2_41" -o /dev/null ./cmd/acme-client
             go test -timeout 20m -run "^\$" -tags "gui production webkit2_41" ./cmd/acme-client
             go test -timeout 20m -tags "gui codec_json" ./cmd/acme-client/... ./pkg/acme/gui/...
@@ -4352,7 +4471,7 @@ jobs:
       # image's packages; GOTOOLCHAIN=local and XKMS_NATIVE_BUILD=1 as the image
       # sets them; modules from the pool's GOPROXY, the LAN proxy first (ruling
       # 862: a step's own public GOPROXY sent them over the WAN).
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: ${{ runner.environment == 'self-hosted' }}
         with:
           cache: ${{ runner.environment != 'self-hosted' }}
@@ -4383,7 +4502,6 @@ jobs:
           TAGS=pkcs8,tpm2,awskms,gcpkms,azurekv,pkcs11,vault,frost
           go build -tags="$TAGS" -o build/xkmsctl ./cmd/xkmsctl
           go build -tags="$TAGS" -o build/xkmsd ./cmd/xkmsd
-          (cd xkey && go build -tags="$TAGS" -o ../build/xkey ./cmd/xkey)
           go build -tags "gui production webkit2_41" -o /dev/null ./cmd/acme-client
           go test -timeout 20m -run "^\$" -tags "gui production webkit2_41" ./cmd/acme-client
           go test -timeout 20m -tags "gui codec_json" ./cmd/acme-client/... ./pkg/acme/gui/...
@@ -4392,9 +4510,9 @@ jobs:
         if: always() && runner.environment == 'github-hosted'
         run: scripts/ci-registry.sh release "${TOOLCHAIN_HOLD:-}" # CUSTOMIZE (go-xkms, ruling 169)
 
-  # nested-module-build: sdk/go, xkey and web/desktop are separate modules
-  # that `./...` from the root never enters, so they must still COMPILE on
-  # every PR. `go vet` for all three runs in Lint (Makefile LINT_MODULES); the
+  # nested-module-build: sdk/go and web/desktop are separate modules that
+  # `./...` from the root never enters, so they must still COMPILE on every
+  # PR. `go vet` for both runs in Lint (Makefile LINT_MODULES); the
   # race suites are nested-module-test, on the full tier.
   # Routing (v1.48, ruling 1024; replaces m2475): ubuntu-latest, or the
   # bigdisk pool [self-hosted, linux, x64, bigdisk] when the preflight's
@@ -4403,7 +4521,7 @@ jobs:
   # natively (needs the runner image's package set); hence `runner`, not
   # `runner_docker`.
   nested-module-build:
-    name: Nested Module Build (sdk/go, xkey, web/desktop)
+    name: Nested Module Build (sdk/go, web/desktop)
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'bigdisk' }}   # v1.48
     # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
     if: ${{ !github.event.pull_request.draft && !contains(needs.preflight.outputs.mq_skip, ',nested-module-build,') }}   # v1.26
@@ -4417,7 +4535,7 @@ jobs:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || 'pr' }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -4472,14 +4590,13 @@ jobs:
           fi
           scripts/ci-registry.sh use toolchain "$TOOLCHAIN_REF" >> "$GITHUB_ENV"
 
-      - name: Build sdk/go, web/desktop and xkey (toolchain image)
+      - name: Build sdk/go and web/desktop (toolchain image)
         if: runner.environment == 'github-hosted'
         run: |
           scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" '
             set -e
             (cd sdk/go && go build ./...)
             (cd web/desktop && go build ./...)
-            (cd xkey && go build ./...)
           '
 
       # The bigdisk pool (m2475): the same commands natively, as in lint-gates.
@@ -4487,13 +4604,13 @@ jobs:
       # image's packages; GOTOOLCHAIN=local and XKMS_NATIVE_BUILD=1 as the image
       # sets them; modules from the pool's GOPROXY, the LAN proxy first (ruling
       # 862: a step's own public GOPROXY sent them over the WAN).
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: ${{ runner.environment == 'self-hosted' }}
         with:
           cache: ${{ runner.environment != 'self-hosted' }}
           go-version: ${{ env.GO_VERSION }}
 
-      - name: Build sdk/go, web/desktop and xkey (native)
+      - name: Build sdk/go and web/desktop (native)
         if: ${{ runner.environment == 'self-hosted' }}
         env:
           GOTOOLCHAIN: local
@@ -4503,26 +4620,12 @@ jobs:
           set -e
           (cd sdk/go && go build ./...)
           (cd web/desktop && go build ./...)
-          (cd xkey && go build ./...)
 
       - name: Tear down
         if: always() && runner.environment == 'github-hosted'
         run: scripts/ci-registry.sh release "${TOOLCHAIN_HOLD:-}" # CUSTOMIZE (go-xkms, ruling 169)
 
   # nested-module-test: the nested modules' race suites.
-  #
-  # The image's user is unprivileged, which the xkey suites need (#332): the
-  # CLI resolves the invoking user's home, and as root under sudo 44
-  # cmd/xkey/cmd tests failed (run 14873).
-  #
-  # ./cmd/xkey/cmd runs under both tag sets: the !ble build compiles a
-  # different set of files for every command with a BLE stub, and the stub's
-  # flags drifted from the real command undetected (go-xkms#1318). -tags
-  # tpm_simulator drives barrier auto-unseal against the in-process simulator
-  # (#985). `go vet -tags ble ./...` compile-checks every ble-tagged package,
-  # tests included (#31); ./pkg/phone/ runs whole under -race, never a named
-  # list (#79, #27). pkg/attestation is the device attestation decision
-  # (#130), named because a silent deletion there is the most expensive.
   # Routing (v1.48, ruling 1024; replaces m2475): ubuntu-latest, or the
   # bigdisk pool [self-hosted, linux, x64, bigdisk] when the preflight's
   # `runner` reports the hosted pool full. The pool has no Docker, so the
@@ -4530,9 +4633,8 @@ jobs:
   # natively (needs the runner image's package set); hence `runner`, not
   # `runner_docker`.
   nested-module-test:
-    # #2837: one leg per module, and xkey in four package groups, run in
-    # parallel. CI Gate's needs.nested-module-test.result is success only
-    # when every leg is, so every leg is required as the one job was.
+    # #2837: one leg per module, run in parallel. CI Gate's
+    # needs.nested-module-test.result is success only when every leg is, so every leg is required as the one job was.
     # CUSTOMIZE (go-xkms): not an MQ_PROOF_JOBS key, since a pull request run
     # scopes its legs (below): the merge_group run always runs every leg.
     name: Nested Module Tests (${{ matrix.leg }})
@@ -4567,47 +4669,12 @@ jobs:
             run: |
               cd web/desktop
               go test -race -timeout 60m -v ./...
-          - leg: xkey core
-            scope: 'scripts/nested-module-scope.sh xkey build/ci/nested-scope-changed.txt "codec_json tpm_simulator" codec_json "ble codec_json tpm_simulator" ble ""'
-            run: |
-              cd xkey
-              go test -race -timeout 60m -v -tags "codec_json tpm_simulator" ./internal/lifecycle/... ./pkg/phone/... ./pkg/pairing/...
-              go test -race -timeout 60m -v -tags codec_json ./pkg/oath/...
-              go vet -tags ble ./...
-              go test -race -timeout 60m -tags ble ./pkg/phone/ -count=1
-              go test -timeout 60m ./pkg/attestation/... -count=1
-          - leg: xkey cmd
-            scope: 'scripts/nested-module-scope.sh xkey build/ci/nested-scope-changed.txt "codec_json tpm_simulator" codec_json "ble codec_json tpm_simulator" ble ""'
-            run: |
-              cd xkey
-              go test -race -timeout 60m -tags "codec_json tpm_simulator" -count=1 \
-                ./cmd/e2eprobe ./cmd/xkey ./cmd/xkey/cmd
-          # ./cmd/xkey/cmd is the slowest package under either tag set (about
-          # 6 and 5 minutes of a local run), so each tag set has its own leg.
-          - leg: xkey cmd ble
-            scope: 'scripts/nested-module-scope.sh xkey build/ci/nested-scope-changed.txt "codec_json tpm_simulator" codec_json "ble codec_json tpm_simulator" ble ""'
-            run: |
-              cd xkey
-              go test -race -timeout 60m -tags "ble codec_json tpm_simulator" -count=1 ./cmd/xkey/cmd ./pkg/gui/services
-          - leg: xkey pkg
-            scope: 'scripts/nested-module-scope.sh xkey build/ci/nested-scope-changed.txt "codec_json tpm_simulator" codec_json "ble codec_json tpm_simulator" ble ""'
-            run: |
-              cd xkey
-              go test -race -timeout 60m -tags "codec_json tpm_simulator" -count=1 \
-                ./pkg/agent ./pkg/audit ./pkg/backendregistry ./pkg/backup \
-                ./pkg/ccid ./pkg/cdp ./pkg/config ./pkg/gadget \
-                ./pkg/gui ./pkg/gui/events ./pkg/ipc ./pkg/keyboard ./pkg/luks \
-                ./pkg/nativemsg ./pkg/notify ./pkg/nssdb \
-                ./pkg/oidc/aws ./pkg/oidc/handlers \
-                ./pkg/pwimport ./pkg/qrgen ./pkg/qrscan ./pkg/secretservice \
-                ./pkg/serverregistry ./pkg/shellquote ./pkg/sshlocal ./pkg/sshstore ./pkg/sync \
-                ./pkg/tokenstore ./pkg/usb ./pkg/xhome
     env:
       GOFLAGS: -mod=readonly   # ruling 869: modules are never rewritten on the pool
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || 'pr' }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 2   # CUSTOMIZE (go-xkms): HEAD^1, the pull request's base, for the module scope below
@@ -4690,7 +4757,7 @@ jobs:
       # image's packages; GOTOOLCHAIN=local and XKMS_NATIVE_BUILD=1 as the image
       # sets them; modules from the pool's GOPROXY, the LAN proxy first (ruling
       # 862: a step's own public GOPROXY sent them over the WAN).
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: ${{ runner.environment == 'self-hosted' }}
         with:
           cache: ${{ runner.environment != 'self-hosted' }}
@@ -4743,7 +4810,7 @@ jobs:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || 'pr' }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -4815,7 +4882,7 @@ jobs:
       # image's packages; GOTOOLCHAIN=local and XKMS_NATIVE_BUILD=1 as the image
       # sets them; modules from the pool's GOPROXY, the LAN proxy first (ruling
       # 862: a step's own public GOPROXY sent them over the WAN).
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: ${{ runner.environment == 'self-hosted' }}
         with:
           cache: ${{ runner.environment != 'self-hosted' }}
@@ -4857,14 +4924,14 @@ jobs:
     env:
       GOFLAGS: -mod=readonly   # ruling 869: modules are never rewritten on the pool
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Mask the LAN addresses
         run: scripts/ci-mask-lan.sh
 
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
 
@@ -4924,7 +4991,7 @@ jobs:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || 'pr' }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -5014,7 +5081,7 @@ jobs:
       # image's packages; GOTOOLCHAIN=local and XKMS_NATIVE_BUILD=1 as the image
       # sets them; modules from the pool's GOPROXY, the LAN proxy first (ruling
       # 862: a step's own public GOPROXY sent them over the WAN).
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: ${{ runner.environment == 'self-hosted' }}
         with:
           cache: ${{ runner.environment != 'self-hosted' }}
@@ -5071,7 +5138,7 @@ jobs:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || 'pr' }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -5135,7 +5202,7 @@ jobs:
       # image's packages; GOTOOLCHAIN=local and XKMS_NATIVE_BUILD=1 as the image
       # sets them; modules from the pool's GOPROXY, the LAN proxy first (ruling
       # 862: a step's own public GOPROXY sent them over the WAN).
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: ${{ runner.environment == 'self-hosted' }}
         with:
           cache: ${{ runner.environment != 'self-hosted' }}
@@ -5172,7 +5239,7 @@ jobs:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || 'pr' }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -5224,7 +5291,7 @@ jobs:
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" make test-enclaveprovider-swtpm
 
       # The bigdisk pool (m2475): the same command natively, as in TPM2 Simulator Tests.
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: ${{ runner.environment == 'self-hosted' }}
         with:
           cache: ${{ runner.environment != 'self-hosted' }}
@@ -5280,7 +5347,7 @@ jobs:
       # checksums file and the release asset digest, which agree.
       GITLEAKS_SHA256: '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb'
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
