@@ -176,9 +176,44 @@ func (e *ErrNoDeviceConfiguration) Unwrap() error {
 // Problem returns the problem document sent to the client: not found, naming
 // endorse-01 as the way this device enrols.
 func (e *ErrNoDeviceConfiguration) Problem() *entities.Error {
-	return entities.NewError(common.ErrTypeMalformedError,
-		"No device configuration is defined for this device; enrol it with "+common.ChallengeTypeEndorse01,
-		http.StatusNotFound, nil)
+	return &entities.Error{
+		Type:   deviceconfig.ProblemTypeNoConfiguration,
+		Detail: "No device configuration is defined for this device; enrol it with " + common.ChallengeTypeEndorse01,
+		Status: http.StatusNotFound,
+	}
+}
+
+// ErrDeviceConfigurationEvidence is returned when the enroll-01 evidence of
+// an order cannot be read to look its device up: no activation record, or
+// an EK certificate that does not parse. It is a server error, not a
+// configuration miss, so the device is not sent to endorse-01.
+type ErrDeviceConfigurationEvidence struct {
+	// OrderID is the order the device asked.
+	OrderID uint64
+
+	// Reason says what could not be read.
+	Reason string
+
+	// Err is the underlying error, if any.
+	Err error
+}
+
+// Error implements the error interface.
+func (e *ErrDeviceConfigurationEvidence) Error() string {
+	if e.Err != nil {
+		return fmt.Sprintf("handlers: order %d: enroll-01 evidence: %s: %v", e.OrderID, e.Reason, e.Err)
+	}
+	return fmt.Sprintf("handlers: order %d: enroll-01 evidence: %s", e.OrderID, e.Reason)
+}
+
+// Unwrap returns the underlying error.
+func (e *ErrDeviceConfigurationEvidence) Unwrap() error {
+	return e.Err
+}
+
+// Problem returns the problem document sent to the client.
+func (e *ErrDeviceConfigurationEvidence) Problem() *entities.Error {
+	return common.ServerInternal("The order's enroll-01 evidence cannot be read")
 }
 
 // ErrDeviceConfigurationNotPermitted is returned when an order that
