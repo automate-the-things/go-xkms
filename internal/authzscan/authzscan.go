@@ -603,7 +603,13 @@ func (e *MapEntryError) Error() string {
 // *RawLiteralError. This is the table counterpart of Scan's call-site
 // scanning, for the one transport (MCP) that declares its whole permission
 // table as data rather than a sequence of gate calls.
-func ScanMap(dir, varName, register string) ([]MapSite, error) {
+//
+// permRegister names a second registration function whose first argument
+// is a go-qrdb permission (pkg/api/mcp's handlePermission): it resolves as
+// Scan resolves a Seam with Permission set, so the argument must be a
+// qrdbsdk.Permission* constant Permissions lists, and anything else is
+// rejected. An empty register or permRegister scans no entry of that kind.
+func ScanMap(dir, varName, register, permRegister string) ([]MapSite, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, &ParseError{File: dir, Err: err}
@@ -673,7 +679,22 @@ func ScanMap(dir, varName, register string) ([]MapSite, error) {
 		if !ok {
 			return nil, &MapEntryError{Pos: position(fset, kv.Value.Pos()), Msg: fmt.Sprintf("value for key %q is not a registration call", key)}
 		}
-		if fun, ok := call.Fun.(*ast.Ident); !ok || fun.Name != register {
+		fun, ok := call.Fun.(*ast.Ident)
+		if !ok {
+			continue
+		}
+		if permRegister != "" && fun.Name == permRegister {
+			if len(call.Args) < 1 {
+				return nil, &MapEntryError{Pos: position(fset, kv.Value.Pos()), Msg: fmt.Sprintf("value for key %q does not pass %s a permission", key, permRegister)}
+			}
+			resource, action, err := resolvePermission(fset, call.Args[0])
+			if err != nil {
+				return nil, err
+			}
+			sites = append(sites, MapSite{Key: key, Resource: resource, Action: action, Pos: position(fset, kv.Value.Pos())})
+			continue
+		}
+		if register == "" || fun.Name != register {
 			continue
 		}
 		if len(call.Args) < 2 {
