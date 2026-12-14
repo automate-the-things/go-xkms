@@ -98,9 +98,8 @@ flag to force past the gate. Each gap maps to a config section:
 
 ## Desktop app
 
-```sh
-cd web/desktop && go build -tags desktop -o xkms-console .
-```
+The desktop app is built in [automate-the-things/xkms-console](https://github.com/automate-the-things/xkms-console); build
+[`web/desktop`](https://github.com/automate-the-things/xkms-console/tree/main/web/desktop) there.
 
 **Remote mode** — manage an existing `xkmsd`:
 
