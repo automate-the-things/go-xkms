@@ -88,6 +88,61 @@ func TestTlogHook_PendingRevocationLogHasOneCompleter(t *testing.T) {
 	require.Len(t, g.logs(), 1)
 }
 
+
+// TestTlogHook_SlowRevocationLogAppendKeepsItsClaim checks that a claim whose
+// append runs past the lease is renewed: another completer finds it live
+// after the first lease would have lapsed, and the entry is appended once.
+func TestTlogHook_SlowRevocationLogAppendKeepsItsClaim(t *testing.T) {
+	lease := revocationLogClaimLease
+	revocationLogClaimLease = 150 * time.Millisecond
+	t.Cleanup(func() { revocationLogClaimLease = lease })
+
+	ctx := context.Background()
+	store := storage.NewMemory()
+	fl := &flakyTlog{}
+	c1 := newTlogHookCAStore(t, fl, store)
+	c2 := newTlogHookCAStore(t, fl, store)
+	serial := pendingRevocation(t, c1, fl, "slow.example.com")
+
+	g := newGatedTlog()
+	c1.transparencyLog = g
+	c2.transparencyLog = g
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := c1.completeRevocationLog(ctx, serial)
+		done <- err
+	}()
+	<-g.entered
+	time.Sleep(3 * revocationLogClaimLease)
+	_, err := c2.completeRevocationLog(ctx, serial)
+	require.ErrorIs(t, err, ErrRevocationLogPending, "the renewed claim is still live")
+	close(g.release)
+	require.NoError(t, <-done)
+
+	require.Equal(t, []string{tlog.LogRevocation}, g.logs(), "the slow append is the only one")
+	completed, err := c2.completeRevocationLog(ctx, serial)
+	require.NoError(t, err)
+	require.False(t, completed, "nothing is pending any more")
+	require.Len(t, g.logs(), 1)
+}
+
+// TestTlogHook_RevokeRetryWithAnotherReasonIsAlreadyRevoked checks that a
+// Revoke that completes an earlier revocation's pending log entry succeeds
+// only for the reason that revocation stored; another reason reports
+// ErrAlreadyRevoked.
+func TestTlogHook_RevokeRetryWithAnotherReasonIsAlreadyRevoked(t *testing.T) {
+	ctx := context.Background()
+	fl := &flakyTlog{}
+	c := newTlogHookCAStore(t, fl, storage.NewMemory())
+	serial := pendingRevocation(t, c, fl, "reason.example.com")
+
+	require.ErrorIs(t, c.Revoke(ctx, serial, 4), ErrAlreadyRevoked)
+
+	other := pendingRevocation(t, c, fl, "same-reason.example.com")
+	require.NoError(t, c.Revoke(ctx, other, 1), "a retry with the stored reason completes it")
+}
+
 var errStoreDown = errors.New("store down")
 
 // writeFailStore fails every write while fail is set.

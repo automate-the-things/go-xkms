@@ -777,7 +777,9 @@ func (ca *CA) recordRevocation(ctx context.Context, serial *big.Int, reason int,
 			if err != nil {
 				return err
 			}
-			if completed {
+			// Completing the earlier revocation's log entry answers a retry of
+			// that revocation only: a different reason is not what was stored.
+			if completed && existing.Reason == reason {
 				return nil
 			}
 		}
@@ -900,10 +902,19 @@ func (ca *CA) completeRevocationLog(ctx context.Context, serial *big.Int) (compl
 		return ca.revocationLogSettled(ctx, serial)
 	}
 
-	if err := tlog.AppendEntry(ctx, ca.transparencyLog, tlog.Revoked{
+	// The claim is renewed while the append runs, so a slow append keeps it
+	// and no other completer takes it over and appends the entry again.
+	renewal := ca.renewRevocationLogClaim(ctx, serial, claimed, claimedData)
+	appendErr := tlog.AppendEntry(renewal.ctx, ca.transparencyLog, tlog.Revoked{
 		Serial: serial.Text(16),
 		Reason: RevocationReasonName(rec.Reason),
-	}); err != nil {
+	})
+	claimed, claimedData, lost := renewal.stop()
+	if lost && appendErr != nil {
+		// Another completer holds the record now; it appends the entry.
+		return false, errors.Join(appendErr, &errs.Detail{Err: ErrRevocationLogPending, Detail: "serial " + serial.Text(10) + " claim lost while appending"})
+	}
+	if err := appendErr; err != nil {
 		// Release the claim so a retry appends at once; an unreleased claim lapses at LogClaimUntil.
 		released := rec
 		released.LogClaim, released.LogClaimUntil = "", time.Time{}
@@ -944,8 +955,74 @@ func (ca *CA) revocationLogSettled(ctx context.Context, serial *big.Int) (bool, 
 	return true, nil
 }
 
-// revocationLogClaimLease bounds how long a claimed revocation-log append blocks other completers.
-const revocationLogClaimLease = 5 * time.Minute
+// revocationLogClaimLease bounds how long a claimed revocation-log append
+// blocks other completers once its claimer stops renewing it; a var so tests
+// can shorten it.
+var revocationLogClaimLease = 5 * time.Minute
+
+// revocationLogClaimRenewal renews a revocation-log claim while its append
+// runs. ctx ends when the claim is lost, so the append stops.
+type revocationLogClaimRenewal struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+	done   chan struct{}
+	mu     sync.Mutex
+	rec    persistedRevocation
+	data   []byte
+	lost   bool
+}
+
+// renewRevocationLogClaim extends the claim in rec (stored as data) by a
+// lease every third of a lease until stop is called. A renewal that finds
+// the record changed by someone else marks the claim lost and ends ctx; a
+// renewal that cannot reach the store is retried at the next tick.
+func (ca *CA) renewRevocationLogClaim(ctx context.Context, serial *big.Int, rec persistedRevocation, data []byte) *revocationLogClaimRenewal {
+	r := &revocationLogClaimRenewal{rec: rec, data: data, done: make(chan struct{})}
+	r.ctx, r.cancel = context.WithCancel(ctx)
+	go func() {
+		defer close(r.done)
+		ticker := time.NewTicker(revocationLogClaimLease / 3)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-r.ctx.Done():
+				return
+			case <-ticker.C:
+			}
+			r.mu.Lock()
+			next := r.rec
+			next.LogClaimUntil = ca.now().Add(revocationLogClaimLease)
+			nextData, err := json.Marshal(next)
+			if err == nil {
+				var swapped bool
+				swapped, err = ca.swapRevocation(r.ctx, serial, r.data, nextData)
+				switch {
+				case err == nil && swapped:
+					r.rec, r.data = next, nextData
+				case err == nil:
+					r.lost = true
+				}
+			}
+			lost := r.lost
+			r.mu.Unlock()
+			if lost {
+				r.cancel()
+				return
+			}
+		}
+	}()
+	return r
+}
+
+// stop ends the renewals and returns the claimed record as last stored and
+// whether the claim was lost.
+func (r *revocationLogClaimRenewal) stop() (persistedRevocation, []byte, bool) {
+	r.cancel()
+	<-r.done
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.rec, r.data, r.lost
+}
 
 // newRevocationLogClaimID returns a random identifier for one revocation-log claim.
 func newRevocationLogClaimID() (string, error) {
