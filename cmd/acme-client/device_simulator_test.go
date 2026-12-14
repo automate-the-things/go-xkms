@@ -23,6 +23,9 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"math/big"
+	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -158,6 +161,69 @@ func TestDeviceEnrollCmd_Success(t *testing.T) {
 	}
 	if !strings.Contains(out, "cli-test-idevid") {
 		t.Errorf("expected IDevID subject in output: %q", out)
+	}
+}
+
+func TestDeviceEnrollCmd_WritesTheDeviceConfiguration(t *testing.T) {
+	template := []byte("hostname: edge01\n")
+	idevid := selfSignedDeviceCLICert(t, "cli-test-idevid")
+	server := testutil.NewFakeACMEDirectory(t,
+		[]string{"http-01", "enroll-01", "device-attest-01"}, nil)
+	server.SetCertsFromCSR(func(csr []byte) ([][]byte, error) {
+		iakDER, err := iakCertDERFromCSR(csr)
+		if err != nil {
+			return nil, err
+		}
+		return [][]byte{iakDER, idevid}, nil
+	})
+	server.SetDeviceConfiguration(template)
+
+	setDeviceCLIConfig(t, server.DirectoryURL(), "19823")
+	mac := make(net.HardwareAddr, 6)
+	if _, err := rand.Read(mac); err != nil {
+		t.Fatal(err)
+	}
+	mac[0] = (mac[0] | 0x02) &^ 0x01
+	viper.Set("devices", map[string]interface{}{
+		"edge01": map[string]interface{}{
+			"account":     "trusted-ca",
+			"common-name": "edge01.example.com",
+			"identifier":  "edge01.example.com",
+			"mac":         mac.String(),
+			"challenge":   map[string]interface{}{"port": "19823", "timeout": "30s"},
+		},
+	})
+
+	outPath := filepath.Join(t.TempDir(), "device-config.yaml")
+	cmd := deviceEnrollCmd
+	if err := cmd.Flags().Set("config-out", outPath); err != nil {
+		t.Fatalf("set --config-out: %v", err)
+	}
+	t.Cleanup(func() { _ = cmd.Flags().Set("config-out", "") })
+	cmd.SetContext(context.Background())
+	buf := &bytes.Buffer{}
+	cmd.SetOut(buf)
+	cmd.SetErr(buf)
+
+	if err := deviceEnrollCmd.RunE(cmd, []string{"edge01"}); err != nil {
+		t.Fatalf("expected successful enrollment, got: %v", err)
+	}
+	got, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("read the written configuration: %v", err)
+	}
+	if !bytes.Equal(got, template) {
+		t.Errorf("written configuration = %q, want %q", got, template)
+	}
+	st, err := os.Stat(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode().Perm() != 0o600 {
+		t.Errorf("configuration file mode = %o, want 600", st.Mode().Perm())
+	}
+	if out := buf.String(); !strings.Contains(out, outPath) {
+		t.Errorf("expected the output to name %s: %q", outPath, out)
 	}
 }
 
