@@ -3,9 +3,10 @@
 > **Status: REFERENCE** · Last verified: 2026-10-12
 > Legacy, unabsorbed notes on building the ACME SPAs (`pkg/acme/web`) and the `trusted-acme-client` desktop GUI.
 
-No Makefile target builds `pkg/acme/web` or `cmd/acme-client`. The Makefile's
-`build-web`, `dev-web`, `test-web` and `build-desktop` targets build the
-separate `web/app` frontend, not these SPAs.
+No Makefile target builds `pkg/acme/web` or `cmd/acme-client`. The `xkmsd`
+web console is a separate frontend built in
+[automate-the-things/xkms-console](https://github.com/automate-the-things/xkms-console),
+not these SPAs.
 
 ## Frontend
 
