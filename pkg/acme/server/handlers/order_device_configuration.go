@@ -55,6 +55,11 @@ func (s *RestService) OrderDeviceConfigurationHandler(w http.ResponseWriter, r *
 
 	account, payload, err := s.parseKID(ctx, r)
 	if err != nil {
+		var kidProblem *entities.Error
+		if errors.As(err, &kidProblem) {
+			writeError(w, kidProblem)
+			return
+		}
 		writeError(w, common.MalformedError("Failed to parse account key", nil))
 		return
 	}
