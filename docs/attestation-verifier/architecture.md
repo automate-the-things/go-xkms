@@ -348,13 +348,13 @@ v0.49.0-alpha, which predates the move).
   must chain to) or a `reference-signer` (a CA or pinned key a signed CoRIM
   must verify under). They are managed with `PutEndorsement`,
   `ListEndorsements` and `DeleteEndorsement`
-  (`pkg/attestation/appraisal/verifier.go:404`, `:499`, `:578`).
-- **Reference values.** `PutReferenceValues` (`verifier.go:589`) stores a
+  (`pkg/attestation/appraisal/verifier.go:418`, `:513`, `:592`).
+- **Reference values.** `PutReferenceValues` (`verifier.go:603`) stores a
   signed CoRIM only if a stored reference-signer verifies it; otherwise it
   returns `ErrReferenceValuesRejected`. `GetReferenceValues`,
-  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:733`,
-  `:742`, `:755`) read and remove them.
-- **Quote appraisal.** `AppraiseQuote` (`verifier.go:767`) runs four checks:
+  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:747`,
+  `:756`, `:769`) read and remove them.
+- **Quote appraisal.** `AppraiseQuote` (`verifier.go:781`) runs four checks:
   the AK certificate, the quote, the event log and the baseline. Each check
   reports `pass`, `forged`, `absent` or `skipped`. The result is verified only
   if every check that ran passed and none was absent.
@@ -467,7 +467,7 @@ is a library call.
 - **On demand.** `Engine.Reattest` (pkg/attestation/continuous/engine.go:184)
   draws a fresh 32-byte nonce, asks the `EvidenceSource` for a quote over it,
   sets the request's nonce to the one it issued, and appraises the evidence
-  with `Appraiser.AppraiseQuote` (pkg/attestation/appraisal/verifier.go:767).
+  with `Appraiser.AppraiseQuote` (pkg/attestation/appraisal/verifier.go:781).
 - **Bound to the enrolled key.** Before appraisal, `bindDevice`
   (pkg/attestation/continuous/engine.go:274) compares the public key of the
   evidence's AK certificate with the key `EnrolledKeys`
