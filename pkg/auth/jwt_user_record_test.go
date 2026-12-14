@@ -212,7 +212,6 @@ func TestJWTAuthenticator_UserHandleTokenNotBoundToReusedUsername(t *testing.T) 
 	require.Equal(t, []string{adminRole}, id.Roles)
 }
 
-
 // TestJWTAuthenticator_UsernameClaimNotTheSubjectRefused checks that a token
 // whose username claim names another account than its subject is refused,
 // with or without a subject kind, and never gets that account's roles.
