@@ -92,7 +92,7 @@ func (e *deviceConfigEndpoint) serve(t *testing.T, w http.ResponseWriter, r *htt
 		return
 	}
 	req := deviceConfigRequest{}
-	jws, err := jose.ParseSigned(string(body), []jose.SignatureAlgorithm{jose.ES256})
+	jws, err := jose.ParseSignedJSON(string(body), []jose.SignatureAlgorithm{jose.ES256})
 	if err == nil && len(jws.Signatures) == 1 {
 		header := jws.Signatures[0].Protected
 		req.kid = header.KeyID
