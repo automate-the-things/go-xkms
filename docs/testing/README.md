@@ -59,9 +59,9 @@ feature list.
   binary it builds and runs, or to one of the binary's deps: a quoted
   `.../cmd/<name>` path in the suite's Go files (a relative `./cmd/<name>`
   resolves against the root and every nested module, as
-  `test/integration/oidccredentials` builds `xkey/cmd/xkey`; one that resolves
+  `test/integration/oidccredentials` builds `go-xkey/cmd/xkey`; one that resolves
   nowhere leaves the suite unresolved, see below), or a recipe line that builds
-  `./cmd/<name>` (after any `cd`, so `xkey/cmd/xkey` counts) and tests
+  `./cmd/<name>` (after any `cd`, so `go-xkey/cmd/xkey` counts) and tests
   `./test/integration/<feature>`. A suite whose explicit recipe runs no
   `go test` of it the script can read (it hands the suite to Compose, whose
   Dockerfile builds what it runs) is selected by every change that selects

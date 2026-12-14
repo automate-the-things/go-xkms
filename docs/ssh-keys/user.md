@@ -53,7 +53,7 @@ connection (rather than just producing signatures on demand) is the job of
 `git commit -S`-style hostless signing walkthrough — or the `xkey` desktop
 app's connection manager, documented in
 [`../ssh-sessions/`](../ssh-sessions/) and
-[`../../xkey/docs/ssh/`](../../xkey/docs/ssh/).
+[`go-xkey/docs/ssh/`](https://github.com/automate-the-things/go-xkey/tree/main/docs/ssh).
 
 ## Pin a host key before you trust it
 

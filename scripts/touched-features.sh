@@ -33,7 +33,7 @@
 #     ./cmd/<name> (after any cd, so a nested module's binary counts) and
 #     tests ./test/integration/<feature>. A relative quoted path resolves
 #     against the root and every nested module (a suite that builds
-#     ./cmd/xkey with its working directory in xkey); one that resolves
+#     ./cmd/x with its working directory in a nested module); one that resolves
 #     nowhere makes the suite unresolved (below). A binary that does not
 #     load prints ALL. A suite whose go test line calls a Makefile define
 #     (run_with_server, which starts xkmsd) is unresolved too: the helper's
@@ -177,7 +177,7 @@ recipe_tags() {
 }
 
 # bin_dir <path>: the package directory of a binary named by a quoted path
-# (./cmd/x, ../../../cmd/x, <module>/xkey/cmd/x/...): its longest suffix that
+# (./cmd/x, ../../../cmd/x, <module>/<nested>/cmd/x/...): its longest suffix that
 # is an existing directory with Go files under a cmd/ directory.
 bin_dir() {
 	local p=${1%/...}
@@ -574,7 +574,7 @@ if [ "${#pending[@]}" -gt 0 ] || [ "${#nested[@]}" -gt 0 ]; then
 	# The binaries each feature's suite builds and runs: "<feature> TAB
 	# <binary dir> TAB <tags>", from the suite's own files and the recipes.
 	# A relative path (./cmd/x) the suite may build from inside a nested
-	# module (cmd.Dir = "xkey"): it resolves against the root and against
+	# module (cmd.Dir = "sdk/go"): it resolves against the root and against
 	# every nested module; one that resolves nowhere leaves the suite's
 	# binaries unknown, so the suite is unresolved.
 	modules=$(git ls-files -- 'go.mod' '*/go.mod' 2>/dev/null | awk '$0 != "go.mod" && $0 !~ /(^|\/)testdata\// { sub(/\/go\.mod$/, ""); print }')
