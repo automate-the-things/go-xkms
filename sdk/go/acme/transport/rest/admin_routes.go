@@ -15,7 +15,6 @@ package rest
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"strings"
 
@@ -46,18 +45,10 @@ func extractField(req interface{}, field string) string {
 		return ""
 	}
 	var m map[string]interface{}
-	if err := json.Unmarshal(data, &m); err != nil {
+	if err := transport.DecodeJSON(data, &m); err != nil {
 		return ""
 	}
-	if v, ok := m[field]; ok {
-		switch val := v.(type) {
-		case string:
-			return val
-		case float64:
-			return fmt.Sprintf("%d", int64(val))
-		}
-	}
-	return ""
+	return transport.ScalarString(m[field])
 }
 
 // adminPath creates a PathBuilder that constructs a static admin API path.
