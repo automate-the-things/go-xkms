@@ -192,10 +192,6 @@ type RestServicer interface {
 	// OrderFinalizeHandler finalizes an order with a CSR
 	OrderFinalizeHandler(w http.ResponseWriter, r *http.Request)
 
-	// OrderDeviceConfigurationHandler returns the device configuration of
-	// an enroll-01 order's device to the account that owns the order
-	OrderDeviceConfigurationHandler(w http.ResponseWriter, r *http.Request)
-
 	// RevokeCertHandler revokes a certificate
 	RevokeCertHandler(w http.ResponseWriter, r *http.Request)
 

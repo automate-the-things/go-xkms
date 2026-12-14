@@ -27,8 +27,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/jeremyhahn/go-xkms/pkg/acme/deviceconfig"
 )
 
 // FakeACMEDirectory is a minimal, in-process ACME v2 directory server used
@@ -73,15 +71,6 @@ type FakeACMEDirectory struct {
 	// real IAK public key -- which a certs slice fixed before the client
 	// even runs cannot do.
 	certsFromCSR func(csr []byte) ([][]byte, error)
-
-	// deviceConfiguration, when set with SetDeviceConfiguration, is the
-	// template the order's device-configuration resource answers with.
-	deviceConfiguration []byte
-
-	// deviceConfigurationDownloadStatus, when set with
-	// FailDeviceConfigurationDownload, is the status the resource answers a
-	// finalized order with instead of the template.
-	deviceConfigurationDownloadStatus int
 }
 
 // SetCertsFromCSR installs f as the source of finalize/cert response bodies,
@@ -94,75 +83,6 @@ func (d *FakeACMEDirectory) SetCertsFromCSR(f func(csr []byte) ([][]byte, error)
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.certsFromCSR = f
-}
-
-// SetDeviceConfiguration sets the template the order's device-configuration
-// resource (POST /order/1/device-configuration) answers a finalized order
-// with; a ready order is answered 204. Without one, the resource answers the
-// no-configuration problem, as a server that holds no configuration for the
-// device does.
-func (d *FakeACMEDirectory) SetDeviceConfiguration(template []byte) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.deviceConfiguration = append([]byte(nil), template...)
-}
-
-// FailDeviceConfigurationDownload makes the device-configuration resource
-// answer a finalized order with status (a problem document) instead of the
-// template; a ready order still learns that the configuration exists.
-func (d *FakeACMEDirectory) FailDeviceConfigurationDownload(status int) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.deviceConfigurationDownloadStatus = status
-}
-
-// OrderFinalized reports whether the order has been finalized, so a test
-// can tell that nothing was issued.
-func (d *FakeACMEDirectory) OrderFinalized() bool {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return d.orderStatus == "valid"
-}
-
-func (d *FakeACMEDirectory) handleDeviceConfiguration(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	d.mu.Lock()
-	template := d.deviceConfiguration
-	finalized := d.orderStatus == "valid"
-	failStatus := d.deviceConfigurationDownloadStatus
-	d.mu.Unlock()
-
-	d.setHeaders(w)
-	switch {
-	case template == nil:
-		w.Header().Set("Content-Type", "application/problem+json")
-		w.WriteHeader(http.StatusNotFound)
-		d.encodeJSON(w, map[string]interface{}{
-			"type":   deviceconfig.ProblemTypeNoConfiguration,
-			"detail": "no device configuration for this order; endorse the device with endorse-01",
-			"status": http.StatusNotFound,
-		})
-	case !finalized:
-		// A ready order learns only that a configuration exists.
-		w.WriteHeader(http.StatusNoContent)
-	case failStatus != 0:
-		w.Header().Set("Content-Type", "application/problem+json")
-		w.WriteHeader(failStatus)
-		d.encodeJSON(w, map[string]interface{}{
-			"type":   "urn:ietf:params:acme:error:serverInternal",
-			"detail": "device configuration download failed",
-			"status": failStatus,
-		})
-	default:
-		w.Header().Set("Content-Type", "application/octet-stream")
-		w.WriteHeader(http.StatusOK)
-		if _, err := w.Write(template); err != nil {
-			log.Printf("testutil: FakeACMEDirectory failed to write the device configuration: %v", err)
-		}
-	}
 }
 
 // NewFakeACMEDirectory starts a FakeACMEDirectory offering challengeTypes on
@@ -186,7 +106,6 @@ func NewFakeACMEDirectory(t *testing.T, challengeTypes []string, certs [][]byte)
 	mux.HandleFunc("/new-account", d.handleNewAccount)
 	mux.HandleFunc("/new-order", d.handleNewOrder)
 	mux.HandleFunc("/order/1", d.handleOrder)
-	mux.HandleFunc("/order/1/device-configuration", d.handleDeviceConfiguration)
 	mux.HandleFunc("/authz/1", d.handleAuthz)
 	mux.HandleFunc("/challenge/", d.handleChallenge)
 	mux.HandleFunc("/finalize/1", d.handleFinalize)

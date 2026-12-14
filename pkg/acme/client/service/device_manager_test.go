@@ -23,14 +23,11 @@ import (
 	"crypto/x509/pkix"
 	"errors"
 	"math/big"
-	"net"
-	"net/http"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkms/pkg/acme/client"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/tpm2"
 )
@@ -169,127 +166,6 @@ func TestDeviceManager_Enroll_Success(t *testing.T) {
 	require.NotNil(t, info.Enrollment)
 	require.NotNil(t, info.EnrolledAt)
 	require.Equal(t, result.IDevIDCertificate.SerialNumber, info.Enrollment.IDevIDCertificate.SerialNumber)
-}
-
-// testDeviceMAC returns a random locally administered unicast MAC.
-func testDeviceMAC(t *testing.T) string {
-	t.Helper()
-	mac := make(net.HardwareAddr, 6)
-	_, err := rand.Read(mac)
-	require.NoError(t, err)
-	mac[0] = (mac[0] | 0x02) &^ 0x01
-	return mac.String()
-}
-
-// newEnrollFakeDirectory starts a fake ACME directory that answers enroll-01
-// with an IAK certificate for the simulator's IAK and a fixed IDevID.
-func newEnrollFakeDirectory(t *testing.T) *testutil.FakeACMEDirectory {
-	t.Helper()
-	idevid := selfSignedTestCert(t, "test-idevid")
-	server := testutil.NewFakeACMEDirectory(t,
-		[]string{"http-01", "enroll-01", "device-attest-01"}, nil)
-	server.SetCertsFromCSR(func(csr []byte) ([][]byte, error) {
-		iakDER, err := iakCertDERFromCSR(csr)
-		if err != nil {
-			return nil, err
-		}
-		return [][]byte{iakDER, idevid}, nil
-	})
-	return server
-}
-
-func TestDeviceManager_Enroll_ReturnsTheDeviceConfiguration(t *testing.T) {
-	template := []byte("hostname: device-under-test\n")
-	server := newEnrollFakeDirectory(t)
-	server.SetDeviceConfiguration(template)
-
-	spec := &DeviceSpec{
-		Account:    "acct",
-		CommonName: "device-under-test",
-		Identifier: "device-under-test",
-		MAC:        testDeviceMAC(t),
-		Challenge:  DeviceChallengeConfig{Port: "19803", Timeout: 30 * time.Second},
-	}
-	dm := newDeviceTestManager(t, server.DirectoryURL(), spec)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	result, err := dm.Enroll(ctx, "dev1")
-	require.NoError(t, err)
-	require.NotNil(t, result)
-	require.Equal(t, template, result.DeviceConfiguration)
-
-	info, err := dm.Show("dev1")
-	require.NoError(t, err)
-	require.NotNil(t, info.Enrollment)
-	require.Equal(t, template, info.Enrollment.DeviceConfiguration)
-}
-
-func TestDeviceManager_Enroll_NoDeviceConfiguration(t *testing.T) {
-	server := newEnrollFakeDirectory(t)
-
-	spec := &DeviceSpec{
-		Account:    "acct",
-		CommonName: "device-under-test",
-		Identifier: "device-under-test",
-		MAC:        testDeviceMAC(t),
-		Challenge:  DeviceChallengeConfig{Port: "19804", Timeout: 30 * time.Second},
-	}
-	dm := newDeviceTestManager(t, server.DirectoryURL(), spec)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	// No configuration: the device goes to endorse-01 and enroll-01 issues
-	// nothing, so Enroll fails before finalize and records no enrollment.
-	result, err := dm.Enroll(ctx, "dev1")
-	require.Error(t, err)
-	require.ErrorIs(t, err, client.ErrNoDeviceConfiguration)
-	require.Contains(t, err.Error(), "endorse-01")
-	require.Nil(t, result)
-	require.False(t, server.OrderFinalized(), "the order is not finalized")
-
-	_, err = dm.Show("dev1")
-	var notEnrolled ErrDeviceNotEnrolled
-	require.True(t, errors.As(err, &notEnrolled), "err = %v", err)
-}
-
-// TestDeviceManager_Enroll_DownloadFailureKeepsTheCertificates pins the
-// service boundary of a failed download after finalize: the certificates
-// are issued, so Enroll returns them with the error and records the
-// enrollment, and Show reads it back.
-func TestDeviceManager_Enroll_DownloadFailureKeepsTheCertificates(t *testing.T) {
-	server := newEnrollFakeDirectory(t)
-	server.SetDeviceConfiguration([]byte("hostname: device-under-test\n"))
-	server.FailDeviceConfigurationDownload(http.StatusInternalServerError)
-
-	spec := &DeviceSpec{
-		Account:    "acct",
-		CommonName: "device-under-test",
-		Identifier: "device-under-test",
-		MAC:        testDeviceMAC(t),
-		Challenge:  DeviceChallengeConfig{Port: "19806", Timeout: 30 * time.Second},
-	}
-	dm := newDeviceTestManager(t, server.DirectoryURL(), spec)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	result, err := dm.Enroll(ctx, "dev1")
-	require.Error(t, err)
-	require.False(t, errors.Is(err, client.ErrNoDeviceConfiguration), "err = %v", err)
-	require.NotNil(t, result, "the issued certificates come back with the error")
-	require.NotNil(t, result.IAKCertificate)
-	require.NotNil(t, result.IDevIDCertificate)
-	require.Nil(t, result.DeviceConfiguration)
-	require.True(t, server.OrderFinalized())
-
-	info, err := dm.Show("dev1")
-	require.NoError(t, err)
-	require.NotNil(t, info.Enrollment)
-	require.Equal(t, result.IDevIDCertificate, info.Enrollment.IDevIDCertificate)
-	require.NotNil(t, info.EnrolledAt)
 }
 
 // TestDeviceManager_Enroll_InvalidEKCertificatePEM drives Enroll through
