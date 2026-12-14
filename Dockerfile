@@ -179,9 +179,6 @@ COPY --chown=testuser:testuser go.mod go.sum ./
 # Copy the SDK module files before go mod download (required for replace directive)
 COPY --chown=testuser:testuser sdk/go/go.mod sdk/go/go.sum ./sdk/go/
 
-# Copy the xkey module files before go mod download (required for replace directive)
-COPY --chown=testuser:testuser xkey/go.mod xkey/go.sum ./xkey/
-
 # In-house modules resolve from Gitea tags (dependency-resolution.md §6) — no
 # build-time workspace and no sibling contexts. The fetch token arrives as a
 # BuildKit secret, NOT a build arg or an ENV: a build arg is recorded in image
