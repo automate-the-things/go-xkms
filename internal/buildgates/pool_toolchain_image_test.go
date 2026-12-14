@@ -678,7 +678,7 @@ func TestPoolToolchainBuildRunsOnTheSelfHostedForge(t *testing.T) {
 	}
 	const hosted = `"ubuntu-latest"`
 	const selfHosted = `["self-hosted","linux","x64","bigdisk"]`
-	const allSkipped = ",lint,image,lint-gates,coverage,coverage-total,static-analysis,build,nested-module-build,nested-module-test,build-raft,tpm2-simulator,"
+	const allSkipped = ",lint,image,lint-gates,coverage,coverage-total,static-analysis,build,nested-module-build,nested-module-test,build-raft,hsm-device,"
 	cases := []struct {
 		name, server, verdict, hit, docker, skip string
 		want                                     bool
