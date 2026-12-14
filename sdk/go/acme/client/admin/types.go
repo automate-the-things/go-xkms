@@ -188,6 +188,21 @@ type EABInfo struct {
 	Metadata          map[string]string `json:"metadata,omitempty"`
 }
 
+// UnmarshalJSON decodes AccountID from a JSON number or, as protojson writes
+// a uint64 over gRPC, a quoted string.
+func (e *EABInfo) UnmarshalJSON(data []byte) error {
+	type plain EABInfo
+	wire := struct {
+		*plain
+		AccountID FlexUint64 `json:"account_id"`
+	}{plain: (*plain)(e), AccountID: FlexUint64(e.AccountID)}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	e.AccountID = uint64(wire.AccountID)
+	return nil
+}
+
 // EABDeviceInfo represents device information in EAB responses.
 type EABDeviceInfo struct {
 	DeviceID           string            `json:"device_id,omitempty"`
@@ -424,6 +439,23 @@ type OrderInfo struct {
 	Expires     string    `json:"expires,omitempty"`
 	Certificate string    `json:"certificate,omitempty"`
 	CreatedAt   time.Time `json:"created_at"`
+}
+
+// UnmarshalJSON decodes ID and AccountID from JSON numbers or, as protojson
+// writes a uint64 over gRPC, quoted strings.
+func (o *OrderInfo) UnmarshalJSON(data []byte) error {
+	type plain OrderInfo
+	wire := struct {
+		*plain
+		ID        FlexUint64 `json:"id"`
+		AccountID FlexUint64 `json:"account_id"`
+	}{plain: (*plain)(o), ID: FlexUint64(o.ID), AccountID: FlexUint64(o.AccountID)}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	o.ID = uint64(wire.ID)
+	o.AccountID = uint64(wire.AccountID)
+	return nil
 }
 
 // ListOrdersRequest contains parameters for listing orders.
