@@ -70,7 +70,7 @@ by whoever treats the answer as an authenticated identity.
 
 On the desktop side, `xkey auth register` / `xkey auth login` drive headless
 WebAuthn against a server whose FIDO2 factor is one of these — see
-[`../../xkey/docs/headless-webauthn/cli.md`](../../xkey/docs/headless-webauthn/cli.md).
+[`go-xkey/docs/headless-webauthn/cli.md`](https://github.com/automate-the-things/go-xkey/blob/main/docs/headless-webauthn/cli.md).
 
 ## Parity coverage
 
