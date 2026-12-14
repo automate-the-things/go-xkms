@@ -377,14 +377,11 @@ func TestCoreProfile_StartsAndRefusesOptional(t *testing.T) {
 		// The unsealed node finishes Server.New (software backend included),
 		// starts its servers and serves /health 200 from the running daemon.
 		// /health can answer before Server.New returns, so the daemon's own
-		// started line is required too.
-		url := fmt.Sprintf("https://127.0.0.1:%d/health", port)
+		// started line comes first, and only a request sent after it counts.
 		deadline := time.Now().Add(coreHealthWait)
-		var status int
-		var body string
-		for status != http.StatusOK || !strings.Contains(d.logText(), coreStartedLine) {
+		for !strings.Contains(d.logText(), coreStartedLine) {
 			if time.Now().After(deadline) {
-				t.Fatalf("core xkmsd did not answer %s 200 within %s of the unseal (last %d %s)\n%s", url, coreHealthWait, status, body, d.logText())
+				t.Fatalf("core xkmsd did not log %q within %s of the unseal\n%s", coreStartedLine, coreHealthWait, d.logText())
 			}
 			select {
 			case d.exitErr = <-d.exited:
@@ -392,17 +389,36 @@ func TestCoreProfile_StartsAndRefusesOptional(t *testing.T) {
 				t.Fatalf("core xkmsd exited after the unseal: %v\n%s", d.exitErr, d.logText())
 			case <-time.After(500 * time.Millisecond):
 			}
+		}
+		url := fmt.Sprintf("https://127.0.0.1:%d/health", port)
+		var status int
+		var last string
+		for status != http.StatusOK {
+			if time.Now().After(deadline) {
+				t.Fatalf("running core xkmsd did not answer %s 200 within %s of the unseal (last: %s)\n%s", url, coreHealthWait, last, d.logText())
+			}
+			select {
+			case d.exitErr = <-d.exited:
+				d.stopped = true
+				t.Fatalf("core xkmsd exited after the unseal: %v\n%s", d.exitErr, d.logText())
+			case <-time.After(500 * time.Millisecond):
+			}
+			// Every attempt starts from no status: a failed handshake or GET
+			// never leaves an earlier 200 standing.
+			status = 0
 			client, err := coreDaemonClient(storage)
 			if err != nil {
+				last = err.Error()
 				continue
 			}
 			resp, err := client.Get(url)
 			if err != nil {
+				last = err.Error()
 				continue
 			}
 			raw, _ := io.ReadAll(resp.Body)
 			_ = resp.Body.Close()
-			status, body = resp.StatusCode, string(raw)
+			status, last = resp.StatusCode, fmt.Sprintf("%d %s", resp.StatusCode, raw)
 		}
 
 		if err := d.cmd.Process.Signal(syscall.SIGTERM); err != nil {
