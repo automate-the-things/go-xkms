@@ -3788,41 +3788,52 @@ jobs:
     # runs them as integration-test-shard-<n> does: clean-test-containers and
     # integration-images-pull first, then the suites in one make, with
     # XKMS_SERVER_UP_BUILD and SUITE_BUILD empty so every suite starts the
-    # images integration-images built (#2266). Together the five groups run
+    # images integration-images built (#2266). Together the nine groups run
     # every suite of `make integration-test`, each once, and are the
-    # Makefile's integration-test-shard-1 to -5 and nightly.yml's groups,
-    # suite for suite (#2961): bootstrap stays first in its group (ruling
-    # 981); pkcs11-compat-all and pkcs11-openssl-all stay together, since both
-    # name integration-test-pkcs11-openssl and one make runs it once;
+    # Makefile's integration-test-shard-1 to -9 and nightly.yml's groups,
+    # suite for suite (#2961, #3012): bootstrap stays first in its group
+    # (ruling 981); pkcs11-compat-all and pkcs11-openssl-all are split into
+    # their suites, which both name integration-test-pkcs11-openssl: group 4
+    # names it with openssl-all's other suites and group 5 compat-all's
+    # others, so one make runs each once;
     # challenges runs alone. integration-test-cli runs
     # ./test/integration/api/... with the tags and compose stack of
     # integration-test-api-unix, -rest, -grpc and -quic, so those four do not
     # run again.
-    # Groups by measured suite time (merge_group run 48770753644, minutes from
-    # each suite's start line to the next, images already on the host):
-    # bootstrap 2.3, software 1.5, pkcs8 1.3, pkcs11 1.0, pkcs11-barrier 1.8,
-    # tpm2 1.7; pkcs11-module 6.1, -module-external 3.8, -conformance 2.6,
-    # -cabi 0.6, -provider-keygen 0.3; compat-all + openssl-all 10; challenges
-    # 4.2; awskms 2.0, gcpkms 0.8, azurekv 0.4, vault 0.4, storage 2.7; utils
-    # 1.5, quantum 1.5, frost 3.8, webauthn 2.9, fido2 3.4, cli 11.2 (one
-    # target, its CLI build included); api unix 4.1, rest 2.4, grpc 2.4, quic
-    # 2.4, ssh 5.8; sdk-go 1.8, sshagent 0.7, initceremony 2.0. The five
-    # groups (#2961, from eight): 1 about 19 min of suites, 2 about 18, 3
-    # (challenges alone) 4, 4 about 19, 5 (cli and ssh on one stack) about 17;
-    # each shard also pays its image pull and stack start once, not eight times.
+    # Groups by measured suite time (#3012: merge_group run of 0626fa31be,
+    # seconds from the previous suite's ok line to this one's, stack start and
+    # teardown included): bootstrap 133, software 114, pkcs8 87, pkcs11 31,
+    # pkcs11-barrier 80, tpm2 66, sdk-go 68, sshagent 55; pkcs11-module 90,
+    # -tool 175, -openssl 29, -ssh 14, -ssh-login 10, the rest of
+    # -openssl-all 67, -module-external 79, -conformance 45, -cabi 12,
+    # -provider-keygen 11; challenges 167; awskms 79, gcpkms 21, azurekv 13,
+    # vault 18, storage 46, utils 226, quantum 4, frost 188, webauthn and
+    # fido2 289, cli 402, initceremony 117. Each shard pays about 150 s of
+    # setup (checkout, runner prep, image pull), and each group with a
+    # PKCS#11 module suite (4, 5 and 6) builds libxkms_pkcs11.so once, about
+    # 190 s. Estimated minutes with both: 1 8.8, 2 9.1, 3 9.2, 4 9.1, 5 9.1,
+    # 6 9.0, 7 (challenges alone) 5.3, 8 8.9, 9 (cli alone) 9.2; none over 10.
     strategy:
       fail-fast: false
       matrix:
         include:
           - shard: 1
-            suites: integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-tpm2 integration-test-pkcs11-module integration-test-pkcs11-cabi integration-test-pkcs11-provider-keygen integration-test-sdk-go integration-test-sshagent
+            suites: integration-test-bootstrap integration-test-gcpkms integration-test-utils
           - shard: 2
-            suites: integration-test-pkcs11-compat-all integration-test-pkcs11-openssl-all integration-test-pkcs11-module-external integration-test-pkcs11-conformance integration-test-initceremony
+            suites: integration-test-software integration-test-pkcs8 integration-test-tpm2 integration-test-azurekv integration-test-storage integration-test-sdk-go
           - shard: 3
-            suites: integration-test-challenges
+            suites: integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-webauthn integration-test-fido2
           - shard: 4
-            suites: integration-test-frost integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage integration-test-utils integration-test-quantum integration-test-webauthn integration-test-fido2
+            suites: integration-test-pkcs11-module integration-test-pkcs11-openssl integration-test-pkcs11-openssl-provider integration-test-pkcs11-openssl-schemes integration-test-pkcs11-openssl-backends integration-test-pkcs11-openssl-engine integration-test-pkcs11-openssl-x509 integration-test-pkcs11-openssl3-provider integration-test-vault
           - shard: 5
+            suites: integration-test-pkcs11-tool integration-test-pkcs11-ssh integration-test-pkcs11-ssh-login integration-test-quantum
+          - shard: 6
+            suites: integration-test-pkcs11-module-external integration-test-pkcs11-conformance integration-test-pkcs11-cabi integration-test-pkcs11-provider-keygen integration-test-sshagent
+          - shard: 7
+            suites: integration-test-challenges
+          - shard: 8
+            suites: integration-test-awskms integration-test-frost integration-test-initceremony
+          - shard: 9
             suites: integration-test-cli
     # <<< CUSTOMIZE
     # v1.26: never on a draft PR, ci:full or not. v1.29.3: on a schedule run,
