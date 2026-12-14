@@ -82,15 +82,6 @@ export function can(resource: string, action: string): boolean {
 }
 
 /**
- * lacks reports whether a loaded session is known to miss resource:action.
- * A view uses it to disable one control of a multi-operation page; with no
- * session loaded the server stays the authority and nothing is disabled.
- */
-export function lacks(resource: string, action: string): boolean {
-  return _me !== null && !can(resource, action);
-}
-
-/**
  * sessionTenant is the current identity's tenant (/auth/me tenant_id), or
  * undefined without a session or a tenant.
  */
