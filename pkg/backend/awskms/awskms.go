@@ -128,6 +128,9 @@ func NewBackendWithClient(config *Config, client KMSClient) (*Backend, error) {
 		client:  client,
 		tracker: tracker,
 	}
+	if config.Leases != nil {
+		b.locks = leaselock.New(config.Leases, lifecycleLockPrefix, 0)
+	}
 
 	return b, nil
 }
@@ -353,7 +356,9 @@ func (b *Backend) Delete(attrs *types.KeyAttributes) error {
 	if observed == nil {
 		return nil
 	}
-	if err := lease.Check(); err != nil {
+	// Ask the lease service, not only the renewer: a lease that expired
+	// since its last renewal must not remove metadata.
+	if err := lease.Confirm(ctx); err != nil {
 		return err
 	}
 	if err := b.removeMetadata(ctx, attrs.CN, observed); err != nil {

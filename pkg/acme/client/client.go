@@ -78,6 +78,7 @@ type Client struct {
 	accountEmail       string
 	accountSigner      crypto.Signer
 	accountRegistered  bool
+	accountURL         string
 	client             *acme.Client
 	config             *Config
 	httpClient         *http.Client
@@ -467,11 +468,15 @@ func (c *Client) ensureAccountRegistered(ctx context.Context) error {
 		return nil
 	}
 
-	if _, err := c.registerAccount(ctx); err != nil {
+	account, err := c.registerAccount(ctx)
+	if err != nil {
 		return err
 	}
 
 	c.mutex.Lock()
+	if account != nil && account.URI != "" {
+		c.accountURL = account.URI
+	}
 	c.accountRegistered = true
 	c.wipeEABLocked()
 	c.mutex.Unlock()
