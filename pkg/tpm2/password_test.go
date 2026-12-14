@@ -30,7 +30,16 @@ type mockTPMForPassword struct {
 // UnsealKey implements the legacy unseal method
 func (m *mockTPMForPassword) UnsealKey(keyAttrs *types.KeyAttributes, backend store.KeyBackend) ([]byte, error) {
 	m.unsealCount.Add(1)
-	return m.unsealData, m.unsealErr
+	// A fresh buffer per call, as a TPM unseal returns.
+	return m.freshUnsealData(), m.unsealErr
+}
+
+// freshUnsealData copies unsealData, keeping nil apart from empty.
+func (m *mockTPMForPassword) freshUnsealData() []byte {
+	if m.unsealData == nil {
+		return nil
+	}
+	return append(make([]byte, 0, len(m.unsealData)), m.unsealData...)
 }
 
 // SealKey implements the legacy seal method
@@ -55,7 +64,8 @@ func (m *mockTPMForPassword) Seal(ctx context.Context, data []byte, opts *types.
 // Unseal implements types.Sealer interface
 func (m *mockTPMForPassword) Unseal(ctx context.Context, sealed *types.SealedData, opts *types.UnsealOptions) ([]byte, error) {
 	m.unsealCount.Add(1)
-	return m.unsealData, m.unsealErr
+	// A fresh buffer per call, as a TPM unseal returns.
+	return m.freshUnsealData(), m.unsealErr
 }
 
 // CanSeal implements types.Sealer interface
