@@ -396,8 +396,6 @@ func TestDevicePermissionsAreSelfScopedAndAdminOnly(t *testing.T) {
 	}
 }
 
-// TestUnknownDeviceActionIsNotRegistered pins that only the declared device
-// actions are registered: an undeclared one has no scope and no grant.
 // TestDeviceFamilyFeedsScopeAndDuty holds the device family to one list:
 // devicePermissions() names exactly the four device permissions, and the
 // self-scoped and governance lists each carry every one of them once.
@@ -429,6 +427,8 @@ func TestDeviceFamilyFeedsScopeAndDuty(t *testing.T) {
 	}
 }
 
+// TestUnknownDeviceActionIsNotRegistered pins that only the declared device
+// actions are registered: an undeclared one has no scope and no grant.
 func TestUnknownDeviceActionIsNotRegistered(t *testing.T) {
 	RegisterRoleGrants()
 	resolver, err := testutil.NewPermissionScopeResolver()
