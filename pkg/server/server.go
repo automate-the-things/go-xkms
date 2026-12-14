@@ -2451,6 +2451,8 @@ func (s *Server) initializeHealth() error {
 		})
 	}
 
+	s.registerTransparencyLogHealth()
+
 	s.logger.Info("Health checker initialized", "checks", len(s.healthChecker.GetAllChecks()))
 	return nil
 }

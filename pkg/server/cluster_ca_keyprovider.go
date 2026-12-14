@@ -86,7 +86,8 @@ func (s *Server) bindCAProviders(trustedCA clustercapkg.SigningCA) error {
 		return &ErrCAInit{Operation: "bind transparency-log head signer", Err: err}
 	}
 	// A CA key no log checkpoint can be signed with turns the CA's log off
-	// (tlog.NodeAppender appends nothing); say so once, at startup.
+	// (tlog.NodeAppender appends nothing); say so once, at startup. The
+	// transparency-log health check reports the node degraded meanwhile.
 	if _, err := s.headSignerProvider.KeyType(context.Background()); tlog.IsUnsupportedKey(err) && s.logger != nil {
 		s.logger.Warn("Transparency log off: the CA key cannot sign a log checkpoint; the CA issues without log entries", "error", err)
 	}
