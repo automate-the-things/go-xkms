@@ -1883,18 +1883,26 @@ integration-test: SUITE_BUILD :=
 # CI runs integration-test as these shards, one matrix job each; together they run its suites.
 # The integration-images job builds the images once per run and hands them
 # over; each shard pulls them (integration-images-pull) instead of building
-# them (#2525). The five shards (#2961) are the five groups of ci.yml's
+# them (#2525). The nine shards (#3012) are the nine groups of ci.yml's
 # integration matrix and nightly.yml's, suite for suite, so a shard name means
 # the same suites everywhere; a group may name the sub-suites of an
-# integration-test suite (integration-test-pkcs11-module-all's), each once.
-# They are balanced by measured suite time, with challenges alone and
-# bootstrap first in its shard (ruling 981).
-INTEGRATION_SHARDS := 1 2 3 4 5
-integration-test-shard-1: clean-test-containers integration-images-pull integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-tpm2 integration-test-pkcs11-module integration-test-pkcs11-cabi integration-test-pkcs11-provider-keygen integration-test-sdk-go integration-test-sshagent
-integration-test-shard-2: clean-test-containers integration-images-pull integration-test-pkcs11-compat-all integration-test-pkcs11-openssl-all integration-test-pkcs11-module-external integration-test-pkcs11-conformance integration-test-initceremony
-integration-test-shard-3: clean-test-containers integration-images-pull integration-test-challenges
-integration-test-shard-4: clean-test-containers integration-images-pull integration-test-frost integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage integration-test-utils integration-test-quantum integration-test-webauthn integration-test-fido2
-integration-test-shard-5: clean-test-containers integration-images-pull integration-test-cli
+# integration-test suite (integration-test-pkcs11-module-all's, and the
+# suites of its -compat-all and -openssl-all), each in one shard only.
+# They are balanced by measured suite time so that no shard runs over 10 min
+# with its setup, with challenges and cli alone and bootstrap first in its
+# shard (ruling 981). Every shard that runs a PKCS#11 module suite builds
+# build/lib/libxkms_pkcs11.so once (about 3 min), so the module suites hold
+# three shards (4, 5 and 6), the fewest the 10 min cap allows.
+INTEGRATION_SHARDS := 1 2 3 4 5 6 7 8 9
+integration-test-shard-1: clean-test-containers integration-images-pull integration-test-bootstrap integration-test-gcpkms integration-test-utils
+integration-test-shard-2: clean-test-containers integration-images-pull integration-test-software integration-test-pkcs8 integration-test-tpm2 integration-test-azurekv integration-test-storage integration-test-sdk-go
+integration-test-shard-3: clean-test-containers integration-images-pull integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-webauthn integration-test-fido2
+integration-test-shard-4: clean-test-containers integration-images-pull integration-test-pkcs11-module integration-test-pkcs11-openssl integration-test-pkcs11-openssl-provider integration-test-pkcs11-openssl-schemes integration-test-pkcs11-openssl-backends integration-test-pkcs11-openssl-engine integration-test-pkcs11-openssl-x509 integration-test-pkcs11-openssl3-provider integration-test-vault
+integration-test-shard-5: clean-test-containers integration-images-pull integration-test-pkcs11-tool integration-test-pkcs11-ssh integration-test-pkcs11-ssh-login integration-test-quantum
+integration-test-shard-6: clean-test-containers integration-images-pull integration-test-pkcs11-module-external integration-test-pkcs11-conformance integration-test-pkcs11-cabi integration-test-pkcs11-provider-keygen integration-test-sshagent
+integration-test-shard-7: clean-test-containers integration-images-pull integration-test-challenges
+integration-test-shard-8: clean-test-containers integration-images-pull integration-test-awskms integration-test-frost integration-test-initceremony
+integration-test-shard-9: clean-test-containers integration-images-pull integration-test-cli
 integration-test-shard-1: XKMS_SERVER_UP_BUILD :=
 integration-test-shard-1: SUITE_BUILD :=
 integration-test-shard-2: XKMS_SERVER_UP_BUILD :=
@@ -1905,6 +1913,14 @@ integration-test-shard-4: XKMS_SERVER_UP_BUILD :=
 integration-test-shard-4: SUITE_BUILD :=
 integration-test-shard-5: XKMS_SERVER_UP_BUILD :=
 integration-test-shard-5: SUITE_BUILD :=
+integration-test-shard-6: XKMS_SERVER_UP_BUILD :=
+integration-test-shard-6: SUITE_BUILD :=
+integration-test-shard-7: XKMS_SERVER_UP_BUILD :=
+integration-test-shard-7: SUITE_BUILD :=
+integration-test-shard-8: XKMS_SERVER_UP_BUILD :=
+integration-test-shard-8: SUITE_BUILD :=
+integration-test-shard-9: XKMS_SERVER_UP_BUILD :=
+integration-test-shard-9: SUITE_BUILD :=
 .PHONY: $(addprefix integration-test-shard-,$(INTEGRATION_SHARDS))
 $(addprefix integration-test-shard-,$(INTEGRATION_SHARDS)):
 	@echo "$(GREEN)$(BOLD)✓ Integration shard $(@:integration-test-shard-%=%) complete!$(RESET)"
@@ -3106,6 +3122,16 @@ IT_IMAGES.integration-test-pkcs11-cabi := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-pkcs11-provider-keygen := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-pkcs11-compat-all := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-pkcs11-openssl-all := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-tool := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-openssl := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-ssh := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-ssh-login := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-openssl-provider := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-openssl-schemes := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-openssl-backends := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-openssl-engine := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-openssl-x509 := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-openssl3-provider := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-pkcs11-module-external := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-pkcs11-conformance := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-challenges := go-xkms-integration-acme-server go-xkms-integration-test
