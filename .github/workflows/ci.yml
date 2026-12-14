@@ -2445,8 +2445,8 @@ jobs:
           # everything. CUSTOMIZE: a repository job that reads the selection
           # (an integration shard matrix reads integration-image's) is added
           # with the job that selected for it.
+          # CUSTOMIZE (go-xkms): image alone; lint selects nothing (its scope is the ci-lint-base file) and is no proof key (#2801).
           MQ_SCOPE_JOBS: |
-            lint=Devcontainer lint [
             image=Devcontainer build [
         run: |
           set -uo pipefail
@@ -2959,48 +2959,16 @@ jobs:
       # `make lint-gates` runs in the lint-gates job beside this one, never
       # here and never as a prerequisite of lint. v1.30: in this job, moved
       # from the image job.
-      # v1.86.0 (ruling 1926): the affected-package selection,
-      # scripts/ci-affected.py (template v1, ships beside ci.yml). On a pull
-      # request under the merge queue it lists the module with `go list` in
-      # the toolchain image (one call; the tag sets it needs), places every
-      # changed file, and selects the changed packages, their reverse
-      # dependencies and the packages whose tests import them; anything it
-      # cannot place, and any error, selects everything (scope `full`). It
-      # annotates `ci-scope` (the merge queue proof reads it: a scoped job is
-      # never proven) and never runs on another event, so the merge queue,
-      # main and the nightly test every package with the full tag set.
-      - name: Affected packages (v1.86.0)
-        id: affected
-        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.event_name == 'pull_request' }}
-        env:
-          EVENT: ${{ github.event_name }}
-          CI_MERGE_QUEUE: ${{ vars.CI_MERGE_QUEUE }}
-          CI_AFFECTED_SELECTION: ${{ vars.CI_AFFECTED_SELECTION }}   # `off` turns selection off
-        run: python3 -I scripts/ci-affected.py select --event "$EVENT" --image "$TOOLCHAIN_IMAGE" --makefile-var "${{ github.event_name == 'pull_request' && 'GO_LINT_PKGS' || '' }}"
-
+      # CUSTOMIZE (go-xkms): no v1.86.0 affected-package selection here. A
+      # pull request lints the packages the ci-lint-base file (the Lint scope
+      # step above) names and nothing else names a scope
+      # (lint_scope_test.go), so lint takes no GO_LINT_PKGS and annotates no
+      # ci-scope.
       - name: make lint
-        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && steps.affected.outputs.scope != 'scoped' && matrix.part != 'checks' }}   # CUSTOMIZE (go-xkms): one half per part
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && matrix.part != 'checks' }}   # CUSTOMIZE (go-xkms): one half per part
         env:
           PART: ${{ matrix.part }}
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make lint LINT_PART=${PART#lint-} GO_BUILD_TAGS='$GO_BUILD_TAGS'"
-
-      # v1.86.0: lint by package selection, not golangci-lint
-      # --new-from-rev. A diff filter hides a finding on an unchanged line
-      # that the change causes (a function a change leaves unused, a
-      # caller in another package that no longer type-checks); linting
-      # every selected package whole, its importers included, reports
-      # them. The Makefile's lint target takes GO_LINT_PKGS (default
-      # ./...) for golangci-lint and go vet; without the variable the
-      # selector answers `full`. An empty selection (only docs or
-      # component files beside the Go ones) lints nothing here.
-      # CUSTOMIZE (go-xkms): one half per part, as make lint above.
-      - name: make lint (affected packages, v1.86.0)
-        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && steps.affected.outputs.scope == 'scoped' && steps.affected.outputs.pkgs != '' && matrix.part != 'checks' }}
-        env:
-          PART: ${{ matrix.part }}
-          PKGS: ${{ steps.affected.outputs.pkgs }}
-          TAGS: ${{ steps.affected.outputs.tags }}
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make lint LINT_PART=${PART#lint-} GO_BUILD_TAGS='$TAGS' ${{ github.event_name == 'pull_request' && 'GO_LINT_PKGS=''$PKGS''' || '' }}"
 
       # v1.86.0: the component contract, on every event: a Go package that
       # embeds a file of a CI_COMPONENTS component would let a component-only
@@ -4645,29 +4613,6 @@ jobs:
             exit 1
           fi
           echo "refs=$refs" >> "$GITHUB_OUTPUT"
-
-      # Ruling 888 (#2690): no handed image carries a private address. The
-      # check pulls the very digests the shards then pull, after the push and
-      # before any shard starts (every shard needs this job), on hosted and
-      # self-hosted runners alike. A finding fails this job, so no shard runs.
-      - name: Check the handed images carry no private address
-        timeout-minutes: 30
-        if: ${{ steps.handoff.outputs.refs != '' }}
-        env:
-          REFS: ${{ steps.handoff.outputs.refs }}
-          CI_REGISTRY_USER: ${{ github.actor }}
-          CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          make integration-images-pull INTEGRATION_IMAGE_REFS="$REFS" IT_PROJECT="$IT_PROJECT"
-          images=()
-          # shellcheck disable=SC2086 # one <image>=<digest ref> per word
-          for pair in $REFS; do images+=("${pair#*=}"); done
-          # As make check-run-images: the integration image too, when the
-          # daemon holds it.
-          if docker image inspect "$IT_IMAGE" >/dev/null 2>&1; then images=("$IT_IMAGE" "${images[@]}"); fi
-          scripts/ci-image-history.sh "${images[@]}"
 
       # >>> CUSTOMIZE (go-xkms): #2690, Ruling 888 on the pushed images: the
       # digests the shards pull, pulled and tagged here as a shard does

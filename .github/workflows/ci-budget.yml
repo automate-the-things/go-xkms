@@ -128,7 +128,7 @@ jobs:
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.event.workflow_run.id }}
           BUDGET_MINUTES: ${{ vars.CI_BUDGET_MINUTES || '30' }}
-          CI_BUDGET_SCOPE_JOBS: ${{ vars.CI_BUDGET_SCOPE_JOBS || 'Devcontainer lint [,Devcontainer build [' }}   # v1.3: name prefixes of the jobs that annotate ci-scope; CUSTOMIZE (go-xkms): the lint and image jobs
+          CI_BUDGET_SCOPE_JOBS: ${{ vars.CI_BUDGET_SCOPE_JOBS || 'Devcontainer build [' }}   # v1.3: name prefixes of the jobs that annotate ci-scope; CUSTOMIZE (go-xkms): the image job alone
           BUDGET_MODE: ${{ vars.CI_BUDGET_MODE || 'report' }}
         run: |
           set -uo pipefail
