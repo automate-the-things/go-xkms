@@ -7491,7 +7491,7 @@ jobs:
 
   # v1.86.0 (ruling 1926): the proof that affected-package selection is
   # sound. On every schedule run under the merge queue, after the nightly
-  # full suite, ci-affected.py audit reads (1) every merge_group run of the
+  # full suite, ci-affected.py audit reads (1) every merge_group run of the --unit-job "$UNIT_JOB"
   # last 24 hours whose Devcontainer image job failed: the packages `go test`
   # failed there, the pull requests of the group (the group's commits) and
   # the `ci-scope` selection each one's green pull request run recorded; and
@@ -7529,6 +7529,7 @@ jobs:
       - name: Audit the day's selections against the full suite
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          UNIT_JOB: 'Devcontainer coverage ['   # CUSTOMIZE (go-xkms): the name prefix of the job that runs make coverage (its shards)
         run: |
           module=$(sed -nE 's/^module[[:space:]]+([^[:space:]]+).*/\1/p' go.mod | head -n 1)
           [ -n "$module" ] || { echo "::error::go.mod names no module"; exit 1; }
