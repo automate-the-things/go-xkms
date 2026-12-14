@@ -43,7 +43,7 @@ once that seam existed.
 ## Distinct from xkey
 
 The web console is **not** the xkey GUI, despite sharing the Wails+Svelte
-toolchain. xkey (`xkey/`) is a personal security-key application — FIDO2/
+toolchain. xkey (`go-xkey/`) is a personal security-key application — FIDO2/
 WebAuthn, OATH TOTP/HOTP, PIV, an SSH agent, OIDC login, and the password
 vault, all driven from hardware the operator's own machine can reach (USB
 CTAP2, local PKCS#11 modules, PIV smart cards) — consuming any go-xkms

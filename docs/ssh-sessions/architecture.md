@@ -109,7 +109,7 @@ client and the WebSocket bridge below ever construct a working
 `http.Handler` that bridges a WebSocket connection to an interactive SSH
 session. It exists to give a **local** process that renders a terminal in
 a browser or webview something to mount. Its only current caller is
-`xkey`'s desktop GUI, `xkey/pkg/gui/services/ssh_console_service.go:369`,
+`xkey`'s desktop GUI, `go-xkey/pkg/gui/services/ssh_console_service.go:369`,
 which serves it on xkey's own loopback HTTP server and consumes it from
 `sdk/ts`'s `ssh-console.ts` WebSocket client, entirely inside the
 operator's own machine.

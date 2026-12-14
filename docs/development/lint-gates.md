@@ -22,7 +22,7 @@ the same image locally.
 | 2 | go vet | `make vet` | `go vet` passes for every module in `LINT_MODULES` (`.`, `sdk/go`, `xkey`; `Makefile:4612`), each under its own build tags: `LINT_TAGS_xkey` for `xkey`, and `LINT_TAGS_root` (`TEST_TAGS`, comma-joined) plus `VET_BUILD_TAGS` for `.` and `sdk/go`. Two more passes vet the root module under `LINT_TAGS_root_backends` and `LINT_TAGS_root_raft` (`Makefile:3873`). Go tooling does not cross a module boundary, so this loops rather than running `go vet ./...` once from the root. |
 | 3 | actionlint | `make lint` (`make actionlint`) | Every workflow in `.github/workflows/` passes actionlint at `ACTIONLINT_VERSION` (Makefile): syntax, expressions, runner labels, and every `run:` script through shellcheck when it is installed. A missing or different actionlint is replaced by the pin (`make install-actionlint`); a pin that cannot be installed fails the target. The installed version must match the pin exactly. The target fails at once when `.github/actionlint.yaml` is missing: it lists the self-hosted runner labels the workflows request (`qwen`), and must name exactly those. `make install-trivy` builds Trivy at `TRIVY_VERSION` with `go install`, stamping the version as Trivy's release build does; no install script is piped into a shell. A missing Trivy, or one that does not report the pin, is replaced by the pin, and an install that does not report the pin fails the target. `.github/scripts/make-gates-test.sh` proves this gate, and `make trivy`/`make trivy-image`, fail closed with the tool absent (go-xkms#1434). |
 | 4 | golangci-lint | `make lint` | The pinned `golangci-lint` version (`GOLANGCI_VERSION` in `scripts/tool-pins.sh`, installed in the toolchain image) against `.golangci.yml`, over the same `LINT_MODULES` × tags matrix as `go vet`. |
-| 5 | xkey skill reference | `make -C xkey check-skill-reference` | Fails when the xkey skill's generated CLI reference is stale, or `SKILL.md` cites a command or flag that does not exist (`xkey/Makefile:1048`). |
+| 5 | xkey skill reference | `make -C xkey check-skill-reference` | Fails when the xkey skill's generated CLI reference is stale, or `SKILL.md` cites a command or flag that does not exist (`go-xkey/Makefile:1048`). |
 | 6 | internal literals | `make check-public-literals` | No lab-network address, fleet host name or owner workstation path in any tracked file, reported as `path:line` without the line's text (go-xkms#1030). |
 
 Between gates 2 and 3 the job also runs the CI scripts' own self-tests
@@ -242,7 +242,7 @@ manual audit:
   Hand-rolling HMAC to keep the key wipeable is exactly what "never
   hand-roll crypto" forbids, so this copy is accepted the same way; xkey's
   `oath` package documents the identical residue at its own call site
-  (`xkey/pkg/oath/generator.go`). go-xkms#134, go-xkms#41.
+  (`go-xkey/pkg/oath/generator.go`). go-xkms#134, go-xkms#41.
 - Every stdlib parse path this policy covers materializes a **second**
   representation of the bytes it decoded, independent of the source the
   caller can zeroize — `x509.ParsePKCS8PrivateKey` (`zeroizeParsedPrivateKey`'s

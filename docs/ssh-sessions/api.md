@@ -55,7 +55,7 @@ can mount to bridge a browser/webview terminal to an SSH session. It is
 not part of `xkmsd`'s REST API — `pkg/api/rest` never registers it — and
 its doc comment says explicitly not to mount it there (quoted in full in
 [`architecture.md`](architecture.md)). Its one caller today is xkey's
-desktop GUI (`xkey/pkg/gui/services/ssh_console_service.go:369`), which
+desktop GUI (`go-xkey/pkg/gui/services/ssh_console_service.go:369`), which
 serves it on xkey's own loopback HTTP listener, consumed by
 `sdk/ts`'s `ssh-console.ts` from xkey's own webview — never from `xkmsd`'s
 served SPA. See
