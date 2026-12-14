@@ -604,9 +604,10 @@ func TestWriteHTTP01TokenFile_WriteFailure(t *testing.T) {
 	challengeDir := webroot + "/.well-known/acme-challenge"
 	require.NoError(t, os.MkdirAll(challengeDir+"/tok", 0750))
 
+	// The exclusive create refuses the existing directory at the token's name.
 	err := WriteHTTP01TokenFile(webroot, "tok", "keyauth", testLogger())
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "failed to write token file")
+	assert.Contains(t, err.Error(), "failed to create token file")
 }
 
 // ==========================================================================

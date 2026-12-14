@@ -23,9 +23,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/internal/acmetestutil"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/endorsement"
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
-	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
 // endorseFakeServer is a fake ACME directory offering endorse-01 that

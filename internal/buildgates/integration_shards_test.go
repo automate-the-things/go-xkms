@@ -40,7 +40,7 @@ func isShardStep(run string) bool {
 }
 
 // wantShards is the integration matrix, balanced by measured suite time (#2525).
-var wantShards = []string{"1", "2", "3", "4", "5", "6", "7", "8"}
+var wantShards = []string{"1", "2", "3", "4", "5", "6", "7"}
 
 // integrationSuites returns the integration-test-* prerequisites of target.
 func integrationSuites(mk, target string) ([]string, bool) {
