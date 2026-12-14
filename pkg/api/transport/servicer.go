@@ -228,6 +228,9 @@ type TCGCAServicer interface {
 	IssueAKCertificate(ctx context.Context, req *IssueAKCertificateRequest) (*IssueAKCertificateResponse, error)
 	SignTCGCSR(ctx context.Context, req *SignTCGCSRRequest) (*SignTCGCSRResponse, error)
 	EnrollDevice(ctx context.Context, req *EnrollDeviceRequest) (*EnrollDeviceResponse, error)
+	// CompleteDeviceEnrollment issues the IAK and IDevID certificates of an
+	// enrollment once the device presents its activated secret.
+	CompleteDeviceEnrollment(ctx context.Context, req *CompleteDeviceEnrollmentRequest) (*CompleteDeviceEnrollmentResponse, error)
 	// IssueLAKCertificate issues a Local Attestation Key certificate in the
 	// WebAuthn Level 2 §8.3.1 profile (go-xkms#715).
 	IssueLAKCertificate(ctx context.Context, req *IssueLAKCertificateRequest) (*IssueLAKCertificateResponse, error)

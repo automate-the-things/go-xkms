@@ -22,7 +22,7 @@ const nestedModuleJob = "nested-module-test"
 const nestedModuleProofPrefix = "Nested Module Tests ("
 
 // nestedModuleModules are the modules the job tests, each by at least one leg.
-var nestedModuleModules = []string{"sdk/go", "web/desktop"}
+var nestedModuleModules = []string{"sdk/go"}
 
 // nestedModuleBaseline is every go test and go vet command the single
 // nested-module-test job ran before #2837, in the shell a leg uses. The legs
@@ -32,8 +32,6 @@ var nestedModuleModules = []string{"sdk/go", "web/desktop"}
 const nestedModuleBaseline = `
 cd sdk/go
 go test -race -timeout 60m -v -tags codec_json ./...
-cd web/desktop
-go test -race -timeout 60m -v ./...
 `
 
 // nestedModuleJobSpec is the part of a ci.yml job this test reads.
@@ -164,7 +162,7 @@ func nestedModuleLegProblems(legs []map[string]string) []string {
 	if err != nil {
 		return []string{"baseline: " + err.Error()}
 	}
-	if len(legs) < 2 {
+	if len(legs) < len(nestedModuleModules) {
 		problems = append(problems, fmt.Sprintf("%s has %d matrix legs, want one per module", nestedModuleJob, len(legs)))
 	}
 	ran := map[string][]string{}
@@ -241,8 +239,8 @@ func readNestedModuleJob(t *testing.T) (nestedModuleJobSpec, workflow) {
 }
 
 // TestNestedModuleLegsRunTheSingleJobsSuites (#2837): the nested-module-test
-// legs together run every suite the single job ran, each once, over sdk/go
-// and web/desktop, and both the toolchain-image and the native step run
+// legs together run every suite the single job ran, each once, over sdk/go,
+// and both the toolchain-image and the native step run
 // the leg's own shell.
 func TestNestedModuleLegsRunTheSingleJobsSuites(t *testing.T) {
 	spec, _ := readNestedModuleJob(t)
@@ -357,12 +355,12 @@ func TestNestedModuleLegProblemsCatchEachGap(t *testing.T) {
 		legs []map[string]string
 		want string
 	}{
-		{"package dropped", edit("web/desktop", " ./...", " ./internal/..."), `no leg runs "web/desktop: go test -race -timeout=60m -v ./..."`},
-		{"package in two legs", edit("web/desktop", "./...", "./...\ncd sdk/go\ngo test -race -timeout 60m -v -tags codec_json ./..."), `"sdk/go: go test -race -tags=codec_json -timeout=60m -v ./..." runs in 2 legs`},
+		{"package dropped", edit("sdk/go", " ./...", " ./internal/..."), `no leg runs "sdk/go: go test -race -tags=codec_json -timeout=60m -v ./..."`},
+		{"package in two legs", append(slices.Clone(legs), map[string]string{"leg": "sdk/go again", "run": "cd sdk/go\ngo test -race -timeout 60m -v -tags codec_json ./...\n"}), `"sdk/go: go test -race -tags=codec_json -timeout=60m -v ./..." runs in 2 legs`},
 		{"tag dropped", edit("sdk/go", "-tags codec_json ./...", "./..."), `no leg runs "sdk/go: go test -race -tags=codec_json -timeout=60m -v ./..."`},
 		{"test skipped", edit("sdk/go", "-tags codec_json ./...", "-tags codec_json -skip TestX ./..."), "unexpected argument"},
-		{"failure ignored", edit("web/desktop", "./...", "./... || true"), "unexpected argument"},
-		{"module dropped", slices.DeleteFunc(slices.Clone(legs), func(l map[string]string) bool { return l["leg"] == "web/desktop" }), "no leg tests module web/desktop"},
+		{"failure ignored", edit("sdk/go", "./...", "./... || true"), "unexpected argument"},
+		{"module dropped", slices.DeleteFunc(slices.Clone(legs), func(l map[string]string) bool { return l["leg"] == "sdk/go" }), "no leg tests module sdk/go"},
 		{"other shell", edit("sdk/go", "go test -race -timeout 60m -v -tags codec_json ./...", "for p in a b; do go vet $p; done"), "neither `cd <module>` nor"},
 	}
 	for _, tc := range cases {

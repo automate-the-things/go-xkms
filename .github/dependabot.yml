@@ -147,25 +147,3 @@ updates:
       npm-svelte-auth:
         patterns:
           - "*"
-
-  # npm: web console SPA
-  - package-ecosystem: "npm"
-    directory: "/web/app"
-    schedule:
-      interval: "weekly"
-      day: "monday"
-      time: "09:00"
-      timezone: "America/New_York"
-    open-pull-requests-limit: 5
-    reviewers:
-      - "jeremyhahn"
-    labels:
-      - "dependencies"
-      - "javascript"
-    commit-message:
-      prefix: "deps"
-      include: "scope"
-    groups:
-      npm-web-app:
-        patterns:
-          - "*"

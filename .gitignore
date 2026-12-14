@@ -29,7 +29,6 @@ coverage.out
 # `npm run test:coverage`, never source (#454).
 /sdk/ts/coverage/
 /sdk/ts/svelte-auth/coverage/
-/web/app/coverage/
 
 # npm dependency trees are installed from the lockfiles, never committed.
 node_modules/
