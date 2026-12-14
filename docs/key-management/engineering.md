@@ -294,7 +294,7 @@ feeds two-family literals through both methods and asserts they name the same
 family, so a change to `ID`'s order that is not mirrored fails there.
 
 The same method answers the `KeyType` field of an `ExportKeyMaterial` response
-in the xkey PKCS#11 embedded transport (`xkey/pkg/pkcs11/service.go`), which
+in the xkey PKCS#11 embedded transport (`go-xkey/pkg/pkcs11/service.go`), which
 held the last surviving copy of the formatter — one with an `unknown` default
 and a `KeyTypeSecret` gate that the daemon-side producer of the same field
 (`pkg/xkms/servicer_key.go`) never had (#402). It is deleted rather than kept
@@ -723,7 +723,7 @@ wrapped in `ErrValidation`, so `errors.Is` reaches the sentinel:
 **Permissions.** OTA activate and confirm are go-qrdb's permissions
 `ota:activate` and `ota:confirm`, not go-xkms's. go-qrdb v0.51.0-alpha
 first registered both; the pin today is
-`github.com/jeremyhahn/go-qrdb/sdk/go v0.58.5-alpha` (`go.mod:40`), which
+`github.com/jeremyhahn/go-qrdb/sdk/go v0.58.7-alpha` (`go.mod:41`), which
 grants them to the built-in Admin role only, in go-qrdb's
 `pkg/permission/builtin_role_grants.go` (`registerAdminGrants`). Neither is
 a role of its own, and `pkg/auth/permissions.go` declares no OTA resource,
@@ -748,7 +748,7 @@ declaring an OTA name.
 | gRPC | `pkg/api/grpc/service_ota_image_test.go:58-215`: `InvalidArgument`, `NotFound`, `PermissionDenied`, `Unavailable`, export |
 | MCP | `pkg/api/mcp/handlers_ota_image_test.go:80-184`; export `TestOTAImageKeyMethods_ExportPublicKey` (`:186-215`) |
 | xkmsctl | `cmd/xkmsctl/key_ota_image_test.go:136-233`: a refused board id or algorithm exits 1 with the typed sentinel; export `cmd/xkmsctl/key_ota_image_export_test.go:27-54` |
-| xkey | `xkey/cmd/xkey/cmd/key_ota_image_test.go:150-355`: create, rotate, export and sign send the board id and backend; an empty board id is refused before connecting; a server error is wrapped in the verb's sentinel |
+| xkey | `go-xkey/cmd/xkey/cmd/key_ota_image_test.go:150-355`: create, rotate, export and sign send the board id and backend; an empty board id is refused before connecting; a server error is wrapped in the verb's sentinel |
 
 ## Error semantics
 

@@ -809,6 +809,12 @@ type tpm2Signer struct {
 	publicKey crypto.PublicKey
 }
 
+// KeyStore names the store that holds the key, the TPM, so pkg/image
+// (image.KMSSigner) accepts this signer as a KMS key.
+func (s *tpm2Signer) KeyStore() types.StoreType {
+	return types.StoreTPM2
+}
+
 // Public returns the public key corresponding to the opaque private key.
 func (s *tpm2Signer) Public() crypto.PublicKey {
 	return s.publicKey

@@ -74,7 +74,7 @@ var adminEndpointRegistry = map[string]EndpointInfo{
 	endpointKey("admin.tenant.ca", "createIntermediateCA"):       {Path: "/api/v1/tenants/{tenantId}/intermediate-cas", Method: http.MethodPost, RequiresBody: true},
 	endpointKey("admin.tenant.ca", "listIntermediateCAs"):        {Path: "/api/v1/tenants/{tenantId}/intermediate-cas", Method: http.MethodGet, RequiresBody: false},
 	endpointKey("admin.tenant.ca", "getIntermediateCA"):          {Path: "/api/v1/tenants/{tenantId}/intermediate-cas/{caId}", Method: http.MethodGet, RequiresBody: false},
-	endpointKey("admin.tenant.ca", "updateIntermediateCAStatus"): {Path: "/api/v1/tenants/{tenantId}/intermediate-cas/{caId}", Method: http.MethodPut, RequiresBody: true},
+	endpointKey("admin.tenant.ca", "updateIntermediateCAStatus"): {Path: "/api/v1/tenants/{tenantId}/intermediate-cas/{caId}/status", Method: http.MethodPut, RequiresBody: true},
 }
 
 func init() {
