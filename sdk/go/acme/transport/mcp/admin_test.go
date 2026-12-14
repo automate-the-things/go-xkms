@@ -15,8 +15,11 @@ package mcp
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -75,6 +78,34 @@ func newAdminMCPTransport(t *testing.T) transport.Transport {
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, tr.Close()) })
 	return tr
+}
+
+// TestAdminRequest_BareAddressWithTLSConnectsOverTLS proves the address
+// xkmsctl hands the SDK for mcps://host:port (the bare host:port, TLS
+// material in Config.TLSConfig) opens the admin MCP session over TLS. xkmsd
+// serves MCP only over TLS; a plain HTTP request there is answered 400.
+func TestAdminRequest_BareAddressWithTLSConnectsOverTLS(t *testing.T) {
+	module, err := apimodule.NewAdminModule(func() http.Handler { return nil },
+		[]apimodule.AdminRoute{{Method: http.MethodGet, Path: "/admin/status", Permission: "admin:status"}},
+		apimodule.WithAdminGRPCService(func() adminv1.AdminServiceServer { return statusAdmin{} }))
+	require.NoError(t, err)
+	srv := mcpserver.NewMCPServer("test", "0.0.0", mcpserver.WithToolCapabilities(true))
+	module.RegisterMCP(srv)
+	ts := httptest.NewTLSServer(mcpserver.NewStreamableHTTPServer(srv))
+	t.Cleanup(ts.Close)
+
+	roots := x509.NewCertPool()
+	roots.AddCert(ts.Certificate())
+	tr, err := NewTransport(&transport.Config{
+		Address:   strings.TrimPrefix(ts.URL, "https://"),
+		TLSConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, tr.Close()) })
+
+	got, err := admin.NewClient(tr).Status().Status(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, "ca.example", got.Identity)
 }
 
 // TestAdminRequest_ServesAdminClientOverMCPSession proves the SDK admin
