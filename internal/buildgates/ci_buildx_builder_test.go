@@ -39,6 +39,16 @@ var buildxDriverOpts = []string{
 // the teardown falls back to the same name when the setup step left no output.
 var buildxNameParts = []string{"github.run_id", "github.run_attempt", "strategy.job-index"}
 
+// buildxCgroupSelfHosted is the integration-images job's cgroup-parent line
+// (#3011): that job sets its builder up on every runner, and ci.slice exists
+// only on the self-hosted hosts, so a hosted runner gets an empty line.
+const buildxCgroupSelfHosted = "${{ runner.environment == 'self-hosted' && 'cgroup-parent=ci.slice' || '' }}"
+
+// buildxEveryRunnerJobs set the builder up on a GitHub-hosted runner as well
+// (#3011): without it the integration-images job built every layer cold and
+// neither read nor wrote the registry layer cache or the Go build cache.
+var buildxEveryRunnerJobs = map[string]bool{buildxImgJob: true}
+
 // buildxRemove is the teardown command that removes the job's builder.
 const buildxRemove = `docker buildx rm --force "$IT_BUILDER"`
 
@@ -86,14 +96,34 @@ func buildxProblems(body []byte, jobName string) []string {
 	if output == "" {
 		problems = append(problems, "the builder step has no id, so no later step can name its builder")
 	}
-	if !strings.Contains(s.If, buildxGuard) {
+	everyRunner := buildxEveryRunnerJobs[jobName]
+	switch {
+	case everyRunner && strings.Contains(s.If, "runner.environment"):
+		problems = append(problems, "the builder step is guarded on the runner, so a hosted runner builds cold and reads and writes no cache (#3011)")
+	case !everyRunner && !strings.Contains(s.If, buildxGuard):
 		problems = append(problems, "the builder step is not guarded on "+buildxGuard+", so a hosted runner would leave the default builder")
 	}
 	if s.With["driver"] != "docker-container" {
 		problems = append(problems, "the builder driver is "+s.With["driver"]+", want docker-container")
 	}
 	opts := strings.Fields(s.With["driver-opts"])
+	if everyRunner {
+		cgroup := false
+		for _, l := range strings.Split(s.With["driver-opts"], "\n") {
+			l = strings.TrimSpace(l)
+			cgroup = cgroup || l == buildxCgroupSelfHosted
+			if l == buildxDriverOpts[0] {
+				problems = append(problems, "the builder sets "+l+" on every runner; a hosted runner has no ci.slice, want "+buildxCgroupSelfHosted)
+			}
+		}
+		if !cgroup {
+			problems = append(problems, "the builder has no driver-opt "+buildxCgroupSelfHosted+", so a self-hosted runner's build escapes ci.slice")
+		}
+	}
 	for _, want := range buildxDriverOpts {
+		if everyRunner && want == buildxDriverOpts[0] {
+			continue
+		}
 		found := false
 		for _, o := range opts {
 			found = found || o == want
@@ -118,6 +148,26 @@ func buildxProblems(body []byte, jobName string) []string {
 	}
 	if s.With["use"] != "false" {
 		problems = append(problems, "the builder step sets use: "+s.With["use"]+"; the host's current builder is shared by every job on it, want use: false")
+	}
+	if everyRunner {
+		for _, verb := range []string{"buildcache restore", "buildcache save"} {
+			found := false
+			for _, st := range job.Steps {
+				if !strings.Contains(st.Run, verb) {
+					continue
+				}
+				found = true
+				if strings.Contains(st.If, "runner.environment") {
+					problems = append(problems, "the "+verb+" step is guarded on the runner, so a hosted run skips the Go build cache (#3011)")
+				}
+				if verb == "buildcache save" && !strings.Contains(st.If, "github.event_name == 'push'") {
+					problems = append(problems, "the buildcache save step runs on more than a push; merge_group and pull_request runs must write nothing")
+				}
+			}
+			if !found {
+				problems = append(problems, jobName+" has no "+verb+" step")
+			}
+		}
 	}
 	if images < 0 {
 		return append(problems, jobName+" never builds integration-images")
@@ -247,6 +297,73 @@ func TestCIBuildxProblemsCatchEachBreak(t *testing.T) {
 				src = strings.Replace(src, tc.old, tc.new, 1)
 			}
 			problems := buildxProblems([]byte(src), buildxJob)
+			if tc.want == "" {
+				if len(problems) != 0 {
+					t.Fatalf("valid fixture reported %q", problems)
+				}
+				return
+			}
+			for _, p := range problems {
+				if strings.Contains(p, tc.want) {
+					return
+				}
+			}
+			t.Fatalf("want a problem containing %q, got %q", tc.want, problems)
+		})
+	}
+}
+
+
+// buildxEveryRunnerFixture is buildxFixture as the integration-images job
+// has it (#3011): no runner guard, cgroup-parent on a self-hosted runner
+// alone, and the Go build cache restore and save on the job's builder.
+func buildxEveryRunnerFixture(t *testing.T) string {
+	t.Helper()
+	src := buildxFixture
+	for _, r := range [][2]string{
+		{"  integration:\n", "  " + buildxImgJob + ":\n"},
+		{"        if: ${{ runner.environment == 'self-hosted' }}\n", ""},
+		{"            cgroup-parent=ci.slice\n", "            " + buildxCgroupSelfHosted + "\n"},
+		{"      - name: make integration-test\n", "      - name: Restore the Go build cache\n" +
+			"        if: ${{ steps.buildx.outputs.name != '' }}\n" +
+			"        run: scripts/ci-registry.sh buildcache restore \"$IT_BUILDER\"\n" +
+			"      - name: Save the Go build cache\n" +
+			"        if: ${{ steps.buildx.outputs.name != '' && github.event_name == 'push' }}\n" +
+			"        run: scripts/ci-registry.sh buildcache save \"$IT_BUILDER\"\n" +
+			"      - name: make integration-test\n"},
+	} {
+		if !strings.Contains(src, r[0]) {
+			t.Fatalf("fixture has no %q to replace", r[0])
+		}
+		src = strings.Replace(src, r[0], r[1], 1)
+	}
+	return src
+}
+
+func TestCIBuildxEveryRunnerProblemsCatchEachBreak(t *testing.T) {
+	cases := []struct{ name, old, new, want string }{
+		{"none", "", "", ""},
+		{"hosted runner left cold", "      - name: Set up the image builder (self-hosted)\n", "      - name: Set up the image builder (self-hosted)\n        if: ${{ " + buildxGuard + " }}\n", "builds cold"},
+		{"ci.slice on a hosted runner", "            " + buildxCgroupSelfHosted + "\n", "            cgroup-parent=ci.slice\n", "a hosted runner has no ci.slice"},
+		{"no cgroup parent on self-hosted", "            " + buildxCgroupSelfHosted + "\n", "", "escapes ci.slice"},
+		{"no host network", "            network=host\n", "", "network=host"},
+		{"restore on self-hosted alone", "        if: ${{ steps.buildx.outputs.name != '' }}\n", "        if: ${{ runner.environment == 'self-hosted' }}\n", "buildcache restore step is guarded"},
+		{"save on self-hosted alone", "        if: ${{ steps.buildx.outputs.name != '' && github.event_name == 'push' }}\n", "        if: ${{ runner.environment == 'self-hosted' && github.event_name == 'push' }}\n", "buildcache save step is guarded"},
+		{"save on every event", " && github.event_name == 'push' }}", " }}", "more than a push"},
+		{"no restore", "buildcache restore", "true", "no buildcache restore step"},
+		{"no save", "buildcache save", "true", "no buildcache save step"},
+		{"builder never removed", `docker buildx rm --force "$IT_BUILDER"`, "true", "never removes the builder"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			src := buildxEveryRunnerFixture(t)
+			if tc.old != "" {
+				if !strings.Contains(src, tc.old) {
+					t.Fatalf("fixture has no %q to replace", tc.old)
+				}
+				src = strings.Replace(src, tc.old, tc.new, 1)
+			}
+			problems := buildxProblems([]byte(src), buildxImgJob)
 			if tc.want == "" {
 				if len(problems) != 0 {
 					t.Fatalf("valid fixture reported %q", problems)

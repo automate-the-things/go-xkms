@@ -62,6 +62,17 @@ func imagesPushOrderProblems(mk string) []string {
 	if !strings.Contains(recipe, `"$(IT_CACHE_WRITE)"`) {
 		problems = append(problems, "Makefile: integration-images-push saves the cache without IT_CACHE_WRITE")
 	}
+	// #3011: the integration-images job runs this target on a GitHub-hosted
+	// runner too, so a push to main there writes the layer cache, and a run
+	// that writes it checks its images here first on any runner.
+	for _, l := range strings.Split(recipe, "\n") {
+		if strings.Contains(l, "cache-save") && strings.Contains(l, "github-hosted") {
+			problems = append(problems, "Makefile: integration-images-push never saves the layer cache on a GitHub-hosted runner (#3011)")
+		}
+		if strings.Contains(l, "check-run-images") && strings.Contains(l, "github-hosted") && !strings.Contains(l, `-n "$(IT_CACHE_WRITE)"`) {
+			problems = append(problems, "Makefile: integration-images-push skips check-run-images on a GitHub-hosted run that writes the layer cache (Ruling 888)")
+		}
+	}
 	return problems
 }
 
@@ -93,6 +104,12 @@ func TestIntegrationImagesPushOrder_CatchEachMismatch(t *testing.T) {
 	if p := imagesPushOrderProblems(good); len(p) != 0 {
 		t.Fatalf("good recipe: %q", p)
 	}
+	// #3011: a hosted run that writes no cache may leave the check to the
+	// job's digest-pulled check step; one that writes it checks here.
+	narrowed := strings.Replace(good, "\t@$(MAKE) check-run-images >&2\n", "\t@if [ \"$${RUNNER_ENVIRONMENT:-}\" != github-hosted ] || [ -n \"$(IT_CACHE_WRITE)\" ]; then $(MAKE) check-run-images >&2; fi\n", 1)
+	if p := imagesPushOrderProblems(narrowed); len(p) != 0 {
+		t.Fatalf("narrowed hosted check: %q", p)
+	}
 	for name, mk := range map[string]string{
 		"publish before check": "integration-images-push:\n" +
 			"\t@$(MAKE) integration-images >&2\n" +
@@ -102,6 +119,8 @@ func TestIntegrationImagesPushOrder_CatchEachMismatch(t *testing.T) {
 		"no check":           strings.Replace(good, "check-run-images", "true", 1),
 		"bake to a registry": strings.Replace(good, "integration-images >&2", "integration-images >&2 && scripts/ci-registry.sh handoff bake", 1),
 		"cache on every run": strings.Replace(good, `if [ -n "$(IT_CACHE_WRITE)" ]; then `, "if true; then ", 1),
+		"no cache on a hosted runner": strings.Replace(good, `if [ -n "$(IT_CACHE_WRITE)" ]; then `, `if [ -n "$(IT_CACHE_WRITE)" ] && [ "$${RUNNER_ENVIRONMENT:-}" != github-hosted ]; then `, 1),
+		"hosted cache write unchecked": strings.Replace(good, "\t@$(MAKE) check-run-images >&2\n", "\t@if [ \"$${RUNNER_ENVIRONMENT:-}\" != github-hosted ]; then $(MAKE) check-run-images >&2; fi\n", 1),
 		"no recipe":          "other:\n\ttrue\n",
 	} {
 		if p := imagesPushOrderProblems(mk); len(p) == 0 {
