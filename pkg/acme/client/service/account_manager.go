@@ -170,7 +170,12 @@ func (am *accountManager) Client(ctx context.Context, name string) (*client.Clie
 		return nil, ErrClientCreation{Account: name, Err: err}
 	}
 	// OrderStorage is populated lazily after account registration provides an ID.
+	// An account that pins trusted roots authenticates its server, so its
+	// client refuses plain HTTP for the directory, the nonce probe, every
+	// later request and every redirect: an http:// URL would bypass the
+	// roots and send the enrolment unauthenticated.
 	clientCfg := &client.Config{
+		RequireHTTPS:        len(cfg.TrustedRoots) > 0,
 		DirectoryURL:        cfg.DirectoryURL,
 		Timeout:             30 * time.Second,
 		SystemCertPool:      false,

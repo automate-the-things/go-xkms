@@ -85,6 +85,18 @@ service KeystoreService {
     option (qrdb.v1.permission) = "keys:sign";
   }
 
+  // PairDevice pairs a device into the caller's tenant device registry. The
+  // service stamps when and by whom it was paired.
+  rpc PairDevice(PairDeviceRequest) returns (PairDeviceResponse) {
+    option (qrdb.v1.permission) = "device:pair";
+  }
+
+  // RevokeDevice revokes the caller's tenant's device. A device already
+  // revoked keeps its first revocation time and the call succeeds.
+  rpc RevokeDevice(RevokeDeviceRequest) returns (RevokeDeviceResponse) {
+    option (qrdb.v1.permission) = "device:revoke";
+  }
+
   // ListKeyVersions lists every version of a key and marks the current one.
   // A key that was never rotated lists version 1 alone.
   rpc ListKeyVersions(ListKeyVersionsRequest) returns (ListKeyVersionsResponse) {
@@ -1631,6 +1643,34 @@ message SignOTAImageRequest {
   bytes data = 3;
   // data_is_digest states that data is already the image's SHA-256 digest.
   bool data_is_digest = 4;
+}
+
+// PairDeviceRequest pairs a device into the caller's tenant registry.
+message PairDeviceRequest {
+  // id is the device's name in the tenant: one path-safe name.
+  string id = 1;
+  // name is the human-readable device name.
+  string name = 2;
+  // identity_key is the device identity public key, SPKI DER.
+  bytes identity_key = 3;
+  // attestation_protocol_version is the attestation model the device pairs
+  // under.
+  int32 attestation_protocol_version = 4;
+}
+
+// PairDeviceResponse names the device a pair recorded.
+message PairDeviceResponse {
+  string id = 1;
+}
+
+// RevokeDeviceRequest names the caller's tenant's device to revoke.
+message RevokeDeviceRequest {
+  string id = 1;
+}
+
+// RevokeDeviceResponse names the device a revoke revoked.
+message RevokeDeviceResponse {
+  string id = 1;
 }
 
 // KeyVersionInfo contains information about a key version
