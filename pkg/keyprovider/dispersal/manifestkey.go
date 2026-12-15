@@ -377,7 +377,16 @@ func NewBackendManifestKey(ctx context.Context, ka types.KeyAgreementProvider, a
 // algorithm), so the answer is about the key the manifest key computes
 // with and destroys. Only an explicit non-exportable answer is accepted: a
 // backend that reports no custody, or cannot tell (an attribute the token
-// does not disclose), gives no evidence and the key is refused.
+// does not disclose), gives no evidence and the key is refused. Today only
+// the PKCS#11 backend reports custody, so a key of any other backend (a TPM
+// key among them) is refused until that backend implements
+// types.KeyCustodyReporter.
+//
+// Custody is checked once, when the manifest key is built. The manifest key
+// keeps the public half it proved against the backend key then, so a token
+// object later put under the same CKA_ID in place of that key is a
+// different private key: it cannot open what was wrapped to the proven
+// public half, and it is never the key anything is wrapped to.
 func checkCustody(ctx context.Context, ka types.KeyAgreementProvider, attrs *types.KeyAttributes) error {
 	cn := attrs.CN
 	cr, ok := ka.(types.KeyCustodyReporter)
