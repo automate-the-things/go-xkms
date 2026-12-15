@@ -351,3 +351,26 @@ func TestVerifyRefusesUnusableVMReport(t *testing.T) {
 		})
 	}
 }
+
+// rawSNPReport hand-builds an unsigned 0x4A0-byte version-2 SNP report whose
+// report data carries the nonce: bytes anyone can make without a confidential VM.
+func rawSNPReport(nonce [NonceSize]byte) VMReport {
+	data := make([]byte, snpReportSize)
+	binary.LittleEndian.PutUint32(data, 2)
+	copy(data[snpReportDataOffset:], nonce[:])
+	return VMReport{Format: VMFormatSEVSNPReport, Data: data}
+}
+
+func TestVerify_RawVMReportYieldsNoConfidentialProfile(t *testing.T) {
+	ev, nonce, c := fixture(t)
+	claims, err := Verify(ev, rawSNPReport(nonce), Options{Roots: c.roots})
+	if err != nil {
+		t.Fatalf("Verify: %v", err)
+	}
+	if claims.Profile == "gpu-confidential" {
+		t.Fatalf("Profile = %q from a raw, unverified VM report", claims.Profile)
+	}
+	if claims.VMReportVerified {
+		t.Fatal("VMReportVerified = true for a raw VM report")
+	}
+}
