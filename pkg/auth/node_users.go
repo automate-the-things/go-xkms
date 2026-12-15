@@ -245,7 +245,22 @@ func (c *CeremonyUsers) EnableUser(ctx context.Context, id uint64) error {
 // ActivatePending keeps the authorized client's authorization, as
 // EnableUser does: it is the same lifecycle transition to active.
 func (c *CeremonyUsers) ActivatePending(ctx context.Context, userID uint64) (*qrdbtransport.User, error) {
-	return c.authorized.ActivatePending(ctx, userID)
+	if _, err := c.pendingMember(ctx, userID, false); err != nil {
+		return nil, err
+	}
+	ctx, svc, err := c.service(ctx)
+	if err != nil {
+		return nil, err
+	}
+	activator, ok := svc.(pendingActivator)
+	if !ok {
+		return nil, ErrNodeCannotActivate
+	}
+	u, err := activator.ActivatePending(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	return wireUser(u), nil
 }
 
 // ActivateWithCertBinding keeps the authorized client's authorization, as
