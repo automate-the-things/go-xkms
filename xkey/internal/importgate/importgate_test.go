@@ -23,17 +23,12 @@ const (
 	// rootPkgPrefix is the import path prefix of the root module's pkg/
 	// tree. sdk/go and xkey import paths do not carry it.
 	rootPkgPrefix = "github.com/jeremyhahn/go-xkms/pkg/"
-
-	// harnessException is the one file still allowed to import root pkg/:
-	// the xkmsd test harness, which moves onto sdk/go in plan slice 2.
-	harnessException = "cmd/xkey/cmd/xkmsd_harness_test.go"
 )
 
 // TestNoRootPkgImports parses the imports of every .go file in the xkey
 // module (imports only, so every build tag is covered) and fails on any
-// import of the root module's pkg/ tree outside the listed exception. It
-// also fails when the exception no longer imports root pkg/, so the
-// exception cannot outlive the slice that removes it.
+// import of the root module's pkg/ tree, test files included: the xkmsd
+// test harness reaches the server through the sdk/go packages too.
 func TestNoRootPkgImports(t *testing.T) {
 	root := moduleRoot(t)
 
@@ -44,9 +39,6 @@ func TestNoRootPkgImports(t *testing.T) {
 
 	var violations []string
 	for file, imports := range rootImports {
-		if file == harnessException {
-			continue
-		}
 		for _, imp := range imports {
 			violations = append(violations, file+": imports "+imp)
 		}
@@ -54,10 +46,6 @@ func TestNoRootPkgImports(t *testing.T) {
 	sort.Strings(violations)
 	for _, v := range violations {
 		t.Errorf("root pkg/ import in xkey (use the sdk/go alias): %s", v)
-	}
-
-	if len(rootImports[harnessException]) == 0 {
-		t.Errorf("%s no longer imports root pkg/: remove it from the import gate exception", harnessException)
 	}
 }
 
@@ -78,6 +66,7 @@ func TestScanRootPkgImportsFindsImport(t *testing.T) {
 	}
 	write("go.mod", "module "+xkeyModule+"\n")
 	write("a/bad.go", "//go:build never\n\npackage a\n\nimport _ \"github.com/jeremyhahn/go-xkms/pkg/ca\"\n")
+	write("a/harness_test.go", "package a\n\nimport restapi \"github.com/jeremyhahn/go-xkms/pkg/api/rest\"\n\nvar _ = restapi.NewServer\n")
 	write("a/good.go", "package a\n\nimport (\n\t_ \"github.com/jeremyhahn/go-xkms/sdk/go\"\n\t_ \"github.com/jeremyhahn/go-xkms/xkey/internal/x\"\n)\n")
 	write("a/testdata/skip.go", "package skip\n\nimport _ \"github.com/jeremyhahn/go-xkms/pkg/ca\"\n")
 	write("vendor/v/skip.go", "package v\n\nimport _ \"github.com/jeremyhahn/go-xkms/pkg/ca\"\n")
@@ -86,12 +75,18 @@ func TestScanRootPkgImportsFindsImport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 1 {
-		t.Fatalf("want one file with root pkg/ imports, got %v", got)
+	if len(got) != 2 {
+		t.Fatalf("want two files with root pkg/ imports, got %v", got)
 	}
 	imports := got["a/bad.go"]
 	if len(imports) != 1 || imports[0] != "github.com/jeremyhahn/go-xkms/pkg/ca" {
 		t.Fatalf("want a/bad.go importing pkg/ca, got %v", got)
+	}
+	// A test file, such as an in-process server harness, is held to the
+	// same rule: no file is exempt.
+	imports = got["a/harness_test.go"]
+	if len(imports) != 1 || imports[0] != "github.com/jeremyhahn/go-xkms/pkg/api/rest" {
+		t.Fatalf("want a/harness_test.go importing pkg/api/rest, got %v", got)
 	}
 }
 
