@@ -1670,7 +1670,6 @@ func TestTrustedCA_Shutdown_ACMEOnlyError(t *testing.T) {
 	<-done
 }
 
-
 // TestTrustedCA_Shutdown_DuringServeStartup calls Shutdown while Serve is
 // still running its start-up (opening the audit trail, building the REST
 // service), with no wait between the two. Under -race this failed while Serve
