@@ -77,6 +77,9 @@ func NewBackend(config *Config) (types.KeyProvider, error) {
 	if err := config.Validate(); err != nil {
 		return nil, &errs.Wrapped{Msg: "invalid config", Err: err}
 	}
+	if err := requireGuardedDelete(config.KeyStorage); err != nil {
+		return nil, err
+	}
 
 	return &PKCS8Backend{
 		storage:        config.KeyStorage,
