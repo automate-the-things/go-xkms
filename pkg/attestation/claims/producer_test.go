@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 )
 
@@ -75,6 +76,45 @@ func TestPCRsTypeHoldsMultiRegisterQuote(t *testing.T) {
 	}
 	if !maps.EqualFunc(*got, req.PCRs, bytes.Equal) {
 		t.Fatalf("pcrs = %x, want %x", *got, req.PCRs)
+	}
+}
+
+
+// TestAKCertificateUnderProducerName: quote evidence carries the AK
+// certificate chain as ak_certificate_pem, both in the appraisal request and
+// in the peer evidence transport. The registry must know the claim under
+// that name, with a type that holds the serialized chain, so a consumer can
+// keep the endorsed or verified provenance of an appraised chain.
+func TestAKCertificateUnderProducerName(t *testing.T) {
+	chain := []byte("-----BEGIN CERTIFICATE-----\nAK\n-----END CERTIFICATE-----\n")
+	producers := map[string]any{
+		"appraisal request": appraisal.AppraiseQuoteRequest{AKCertificatePEM: chain},
+		"peer evidence":     transport.SubmitPeerAttestationRequest{AKCertificatePEM: chain},
+	}
+	for producer, v := range producers {
+		raw, ok := producerFields(t, v)["ak_certificate_pem"]
+		if !ok {
+			t.Fatalf("%s carries no ak_certificate_pem", producer)
+		}
+		c, ok := Lookup("ak_certificate_pem")
+		if !ok {
+			t.Fatal("ak_certificate_pem is not registered")
+		}
+		got, err := decodeAs(c.Type, raw)
+		if err != nil {
+			t.Fatalf("%s ak_certificate_pem as registered type %q: %v", producer, c.Type, err)
+		}
+		if b, ok := got.(*[]byte); !ok || !bytes.Equal(*b, chain) {
+			t.Fatalf("%s ak_certificate_pem = %v, want the chain", producer, got)
+		}
+	}
+	for _, class := range []Class{ClassEndorsed, ClassVerified} {
+		if err := Check("ak_certificate_pem", class); err != nil {
+			t.Fatalf("Check(ak_certificate_pem, %s) = %v, want nil", class, err)
+		}
+	}
+	if _, ok := Lookup("ak_certificate"); ok {
+		t.Fatal("ak_certificate is registered under a name no producer carries")
 	}
 }
 
