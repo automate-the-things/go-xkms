@@ -40,14 +40,15 @@ func TestCITemplateV161MainPushGroup(t *testing.T) {
 		t.Fatalf("read %s: %v", ciWorkflow, err)
 	}
 	for _, want := range []*regexp.Regexp{
-		regexp.MustCompile(`\A# ci-template: v1\.61 runner selection on v1\.34\.1 \+ v1\.42 hermetic gate \(customized\)\n`),
+		regexp.MustCompile(`\A# ci-template: v1\.65 runner selection on v1\.34\.1 \+ v1\.42 hermetic gate \(customized\)\n`),
+		regexp.MustCompile(`(?m)^  merge_group:\n    types: \[checks_requested\]\n`),
 		regexp.MustCompile(`(?m)^# v1\.60 \(handbook 1bea157, #123\): `),
 		regexp.MustCompile(`(?m)^# v1\.59 \(handbook b18e6499, #113\): `),
 		regexp.MustCompile(`(?m)^# v1\.54 \(handbook 1ad68ab8, #104; Tenant Agent ruling 1137\): `),
 		regexp.MustCompile(`(?m)^# v1\.52 `),
 		regexp.MustCompile(`(?m)^# v1\.53 \(handbook 17803e85\): `),
 		regexp.MustCompile(`(?m)^concurrency:\n  group: \$\{\{ github\.workflow \}\}-\$\{\{ github\.event_name == 'schedule' && format\('schedule-\{0\}', github\.repository\) \|\| \(github\.event_name == 'push' && github\.ref == 'refs/heads/main'\) && format\('main-push-\{0\}', github\.sha\) \|\| github\.ref == 'refs/heads/main' && format\('main-\{0\}', github\.event_name\) \|\| github\.ref \}\}\n  cancel-in-progress: true\n`),
-		regexp.MustCompile(`(?m)^    if: \$\{\{ \(startsWith\(github\.event_name, 'pull_request'\) && always\(\) \|\| !cancelled\(\)\) && \(github\.event_name != 'schedule' \|\| needs\.preflight\.outputs\.verdict != 'busy'\) \}\}\n`),
+		regexp.MustCompile(`(?m)^    if: \$\{\{ \(\(startsWith\(github\.event_name, 'pull_request'\) \|\| github\.event_name == 'merge_group'\) && always\(\) \|\| !cancelled\(\)\) && \(github\.event_name != 'schedule' \|\| needs\.preflight\.outputs\.verdict != 'busy'\) \}\}\n`),
 	} {
 		if !want.Match(ci) {
 			t.Errorf("%s does not match %s", ciWorkflow, want)
