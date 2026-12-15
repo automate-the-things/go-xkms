@@ -163,7 +163,7 @@ func (s *RestService) moveToProcessing(ctx context.Context, orderDAO qrdbsdk.Gen
 		}
 	}
 	order.Status = common.StatusProcessing
-	if err := orderDAO.Save(ctx, order); err != nil {
+	if err := s.saveOrderState(ctx, orderDAO, order); err != nil {
 		s.logger.Error("moveToProcessing: save order", "order_id", order.ID, "error", err.Error())
 		return common.ServerInternal("Failed to update order status")
 	}
