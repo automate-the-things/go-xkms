@@ -155,3 +155,30 @@ func TestRefresh_TenantlessRecordOfSystemUserRefreshes(t *testing.T) {
 		})
 	}
 }
+
+func TestRefresh_RecordOwnerMismatchRefused(t *testing.T) {
+	cases := map[string]func(*Record){
+		"subject": func(r *Record) { r.Subject = "mallory" },
+		"tenant":  func(r *Record) { r.TenantID = "tenant-b" },
+	}
+	for name, rewrite := range cases {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			inner := NewMemoryRefreshStore()
+			issuer := newIssuerWithStore(t, &rewritingStore{RefreshStore: inner, rewrite: rewrite})
+
+			pair, err := issuer.Mint(ctx, testIdentity())
+			require.NoError(t, err)
+
+			_, err = issuer.Refresh(ctx, pair.RefreshToken)
+			var invalid *InvalidTokenError
+			require.ErrorAs(t, err, &invalid)
+
+			family, jti := refreshClaimsOf(t, pair.RefreshToken)
+			rec, err := inner.Get(ctx, family, jti)
+			require.NoError(t, err)
+			require.NotNil(t, rec)
+			assert.False(t, rec.Rotated, "a refused refresh rotates nothing")
+		})
+	}
+}
