@@ -31,6 +31,11 @@ var ErrNodeUsersNotServing = errors.New("auth: node user service not serving")
 // invitation won, and this one changes nothing.
 var ErrInvitationNotPending = errors.New("auth: invitation is no longer pending")
 
+// ErrNodeCannotActivate is returned when the node user service lacks the
+// activation verb a ceremony needs. Activation then fails closed: it never
+// falls back to the authorized client.
+var ErrNodeCannotActivate = errors.New("auth: node user service cannot activate pending accounts")
+
 // CeremonyUserService is the slice of the embedded node's user service the
 // login and invitation ceremonies read and update accounts through.
 type CeremonyUserService interface {
@@ -242,8 +247,39 @@ func (c *CeremonyUsers) EnableUser(ctx context.Context, id uint64) error {
 	return c.authorized.EnableUser(ctx, id)
 }
 
-// ActivatePending keeps the authorized client's authorization, as
-// EnableUser does: it is the same lifecycle transition to active.
+// pendingActivator is the node user service verb that activates a pending
+// account whose credential was established elsewhere (go-qrdb's store and
+// its tenant-routed service implement it).
+type pendingActivator interface {
+	ActivatePending(ctx context.Context, userID uint64) (*qrdbsdk.User, error)
+}
+
+// certActivator is the node user service verb that gives a pending account
+// its first certificate binding and activates it in one commit.
+type certActivator interface {
+	ActivateWithCertBinding(ctx context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*qrdbsdk.User, error)
+}
+
+// pendingMember reads a user of the tenant that is still pending; when
+// needNoBinding is set, it must also hold no certificate binding. Any other
+// account is refused with *AccountNotPendingError.
+func (c *CeremonyUsers) pendingMember(ctx context.Context, id uint64, needNoBinding bool) (*qrdbsdk.User, error) {
+	u, err := c.member(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	hasCredential := len(u.CertBindings) > 0
+	if u.Lifecycle != qrdbsdk.LifecyclePending || (needNoBinding && hasCredential) {
+		return nil, &qrdbtransport.AccountNotPendingError{ID: id, Lifecycle: string(u.Lifecycle), HasCredential: hasCredential}
+	}
+	return u, nil
+}
+
+// ActivatePending activates a pending user of the tenant through the node
+// user service, never the authorized client: an invitee holds no
+// credential the authorized client would accept. A user of another tenant
+// reads as not found; a node service without the verb fails closed with
+// ErrNodeCannotActivate.
 func (c *CeremonyUsers) ActivatePending(ctx context.Context, userID uint64) (*qrdbtransport.User, error) {
 	if _, err := c.pendingMember(ctx, userID, false); err != nil {
 		return nil, err
@@ -263,10 +299,28 @@ func (c *CeremonyUsers) ActivatePending(ctx context.Context, userID uint64) (*qr
 	return wireUser(u), nil
 }
 
-// ActivateWithCertBinding keeps the authorized client's authorization, as
-// AddCertBinding does for an account outside the ceremony.
+// ActivateWithCertBinding binds an invitation's certificate to a pending
+// user of the tenant holding no binding and activates it, through the node
+// user service, never the authorized client. A user of another tenant reads
+// as not found; a node service without the verb fails closed with
+// ErrNodeCannotActivate.
 func (c *CeremonyUsers) ActivateWithCertBinding(ctx context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*qrdbtransport.User, error) {
-	return c.authorized.ActivateWithCertBinding(ctx, userID, thumbprint, notAfterUnix)
+	if _, err := c.pendingMember(ctx, userID, true); err != nil {
+		return nil, err
+	}
+	ctx, svc, err := c.service(ctx)
+	if err != nil {
+		return nil, err
+	}
+	activator, ok := svc.(certActivator)
+	if !ok {
+		return nil, ErrNodeCannotActivate
+	}
+	u, err := activator.ActivateWithCertBinding(ctx, userID, thumbprint, notAfterUnix)
+	if err != nil {
+		return nil, err
+	}
+	return wireUser(u), nil
 }
 
 // DisableUser keeps the authorized client's authorization.
