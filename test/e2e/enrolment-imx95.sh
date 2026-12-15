@@ -96,7 +96,7 @@ fail() {
 # back to -k.
 curl_board() {
 	if [[ -s "$CA_PEM" && -d "$CAPATH" ]]; then
-		curl -q -s --max-time 15 --cacert "$CA_PEM" --capath "$CAPATH" "$@"
+		curl -q -s --max-time 15 --proto =https --proto-redir =https --cacert "$CA_PEM" --capath "$CAPATH" "$@"
 	elif ((CA_TRUSTED == 1)); then
 		echo "the board CA ${CA_PEM} is gone: no call goes out without it" >&2
 		return 1
@@ -384,6 +384,13 @@ verify_board_ca() {
 step1_directory() {
 	echo "== step 1: ACME directory"
 	local code
+	# The client sends the enrolment wherever the directory points; only
+	# https authenticates the board, so a plain-HTTP directory is refused
+	# here, and the client itself refuses any non-https request or redirect.
+	if [[ "$ACME_DIR" != https://* ]]; then
+		stop 1 "ACME_DIR ${ACME_DIR} is not an https URL: the enrolment would go unauthenticated"
+		return 1
+	fi
 	code=$(curl_board -o "$RUN/directory.json" -w '%{http_code}' "$ACME_DIR" || true)
 	echo "GET ${ACME_DIR#https://"$BOARD"}: HTTP ${code}"
 	json_keys "$RUN/directory.json"

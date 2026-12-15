@@ -264,6 +264,24 @@ func TestEnrolmentScript_ACMEPathIssuesCertificate(t *testing.T) {
 	}
 }
 
+// A plain-HTTP ACME_DIR is refused at step 1: no ACME request goes out
+// without the board's TLS.
+func TestEnrolmentScript_ACMEPathRefusesPlainHTTPDirectory(t *testing.T) {
+	board, env := fakeACMEBoard(t, acmeIssues)
+	out, code := runScript(t, board, append(env, "ACME_DIR=http://"+board+"/acme/directory")...)
+	if code != 0 {
+		t.Fatalf("exit %d, want 0\n%s", code, out)
+	}
+	if want := "STOP step 1: ACME_DIR http://" + board + "/acme/directory is not an https URL"; !strings.Contains(out, want) {
+		t.Errorf("output lacks %q\n%s", want, out)
+	}
+	for _, bad := range []string{"OK step 1", "OK step 3"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("a plain-HTTP directory run reports %q\n%s", bad, out)
+		}
+	}
+}
+
 // Without ACME_IDENTIFIER there is no name to validate: the order is not
 // reached and the run says why.
 func TestEnrolmentScript_ACMEPathWithoutIdentifierNotReached(t *testing.T) {
