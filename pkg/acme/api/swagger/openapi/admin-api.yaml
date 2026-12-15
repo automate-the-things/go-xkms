@@ -581,6 +581,57 @@ paths:
         '500':
           $ref: '#/components/responses/ProblemInternalError'
 
+  /api/v1/tenants/{tenantId}/endorsements:
+    post:
+      tags:
+        - EAB
+      summary: Approve a device endorsement request
+      description: |
+        Records the caller's approval of the endorsement request a device
+        shows in its QR code (EK, MAC and nonce). The approval is the
+        caller's endorsement of the device: the device's endorse-01 order,
+        finalized with the same request, takes it once, and its EK
+        certificate names the approving admin. Gated on acme_eab:create (the
+        endorser authority) until go-qrdb ships the endorse permission.
+      operationId: approveTenantEndorsement
+      parameters:
+        - $ref: '#/components/parameters/TenantIdParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApproveEndorsementRequest'
+      responses:
+        '201':
+          description: Approval recorded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndorsementApproval'
+        '400':
+          $ref: '#/components/responses/ProblemBadRequest'
+        '401':
+          $ref: '#/components/responses/ProblemUnauthorized'
+        '403':
+          $ref: '#/components/responses/ProblemForbidden'
+        '404':
+          $ref: '#/components/responses/ProblemNotFound'
+        '409':
+          description: The EK already has an approval waiting for its endorse-01 order
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '500':
+          $ref: '#/components/responses/ProblemInternalError'
+        '501':
+          description: The host keeps no endorsement approvals
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+
   # ============================================================================
   # Tenant Role Management Endpoints (roles:*)
   #
@@ -1963,6 +2014,37 @@ components:
           additionalProperties:
             type: string
           description: Additional metadata key-value pairs
+
+    ApproveEndorsementRequest:
+      type: object
+      required: [request]
+      properties:
+        request:
+          type: string
+          description: |
+            The endorsement request the device shows in its QR code: the
+            versioned prefix followed by unpadded base64url of its CBOR
+            encoding (EK, MAC, nonce).
+
+    EndorsementApproval:
+      type: object
+      required: [tenant, principal, ek_sha256, mac, approved_at]
+      properties:
+        tenant:
+          type: string
+          description: Tenant whose endorse-01 orders take the approval
+        principal:
+          type: string
+          description: The approving admin, recorded as the endorser
+        ek_sha256:
+          type: string
+          description: Hex SHA-256 of the approved EK's PKIX DER
+        mac:
+          type: string
+          description: The approved device's hardware address
+        approved_at:
+          type: string
+          format: date-time
 
     CreateEABResponse:
       type: object
