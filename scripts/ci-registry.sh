@@ -936,6 +936,46 @@ tag_content() {
   echo "==> $2 was tagged by a concurrent job; it names the same image" >&2
 }
 
+# The integration images built from their own inputs alone, never the source
+# tree, each named by a hash of those inputs (the Makefile's
+# INTEGRATION_CONTENT_TAGS): image go-xkms-<family> has the content tag
+# go-xkms-ci-<family>:<16 hex>, and main's copy in the handoff repository is
+# <family>-<16 hex>-main.
+content_re='^go-xkms-ci-(dev|softhsm|swtpm):[0-9a-f]{16}$'
+
+# content_tag_of prints the content tag INTEGRATION_CONTENT_TAGS gives image
+# $1 (a repository name, no tag), or nothing when it has none.
+content_tag_of() {
+  local t family
+  for t in ${INTEGRATION_CONTENT_TAGS:-}; do
+    family=${t%%:*}
+    family=${family#go-xkms-ci-}
+    if [ "$1" = "go-xkms-$family" ]; then
+      printf '%s\n' "$t"
+      return 0
+    fi
+  done
+}
+
+# content_ref_of prints the digest reference INTEGRATION_CONTENT_REFS (the
+# <image>=<ref> pairs `handoff find` looked up) gives image $1, or nothing.
+content_ref_of() {
+  local pair
+  for pair in ${INTEGRATION_CONTENT_REFS:-}; do
+    if [ "${pair%%=*}" = "$1" ]; then
+      printf '%s\n' "${pair#*=}"
+      return 0
+    fi
+  done
+}
+
+# content_main_tag prints main's tag in the handoff repository for content
+# tag $1: go-xkms-ci-<family>:<hash> -> <family>-<hash>-main.
+content_main_tag() {
+  local family=${1%%:*}
+  printf '%s-%s-main\n' "${family#go-xkms-ci-}" "${1##*:}"
+}
+
 # handoff publish <image:tag>... | handoff use <image=ref>...
 #
 # #2525: the integration-images job builds the integration images once per
@@ -944,28 +984,34 @@ tag_content() {
 # go-xkms-ci-handoff:run-<run id>-<attempt>-<n> and prints <image>=<digest
 # ref>, one per line (the image without its tag). use pulls each ref by digest,
 # unless this host holds that digest already, and tags it
-# <image>:$XKMS_IMAGE_TAG, the per-shard tag the suites start.
+# <image>:$XKMS_IMAGE_TAG, the per-shard tag the suites start; with
+# INTEGRATION_PULL_IMAGES set (make integration-images-pull sets it to the
+# images of the shard's suites), only the images it names.
 #
-# The devcontainer image (go-xkms-dev) is built from the toolchain inputs
-# and its compose service alone, never the source tree, so it is also named
-# by its content: INTEGRATION_DEV_CONTENT_TAG, go-xkms-ci-dev:<hash> (`make -s
-# integration-dev-ci-image`). find looks that content up in the handoff
-# repository as dev-<hash>-main and prints its digest reference, or nothing
-# when it is not there (the integration-images job then builds it). publish,
-# on a push to main alone, also pushes go-xkms-dev as dev-<hash>-main, so the
-# next run of the same inputs pulls it instead of building it; any other run
-# (a pull request, a merge_group run) only reads what main published, as
-# with the toolchain's <hash>-main. publish and use tag go-xkms-dev locally
-# as the content tag as well, so the runner host keeps its layers across
-# runs and the next pull of the same digest downloads nothing;
-# scripts/reap-stale-ci-stacks.sh removes a content tag no job has tagged for
-# REAP_IMAGE_MIN_AGE.
+# The images built from their own inputs alone, never the source tree (the
+# devcontainer image go-xkms-dev, from the toolchain inputs; go-xkms-softhsm
+# and go-xkms-swtpm, from their Dockerfiles, the scripts they read and the
+# Alpine package index), are also named by their content:
+# INTEGRATION_CONTENT_TAGS, go-xkms-ci-<family>:<hash> each (`make -s
+# integration-content-images`). find looks one up in the handoff repository
+# as <family>-<hash>-main and prints its digest reference, or nothing when it
+# is not there (the integration-images job then builds that image). publish,
+# on a push to main alone, also pushes each such image it built as
+# <family>-<hash>-main, so the next run of the same inputs pulls it instead
+# of building it; any other run (a pull request, a merge_group run) only
+# reads what main published, as with the toolchain's <hash>-main. An image
+# the run pulled by its content (INTEGRATION_CONTENT_REFS, find's results) is
+# handed over by that same reference, never pushed again. publish and use tag
+# each image locally as its content tag as well, so the runner host keeps
+# its layers across runs and the next pull of the same digest downloads
+# nothing; scripts/reap-stale-ci-stacks.sh removes a content tag no job has
+# tagged for REAP_IMAGE_MIN_AGE.
 # handoff_push pushes image $1 to the handoff repository as $2 and prints
-# <image>=<repo>@<digest>, with handoff publish's variables (repo, dev_tag,
-# attempts, backoff) in scope. handoff publish runs one per image in the
+# <image>=<repo>@<digest>, with handoff publish's variables (repo, attempts,
+# backoff) in scope. handoff publish runs one per image in the
 # background; a failure exits that subshell alone, naming the image.
 handoff_push() {
-  local image=$1 target=$2 try d digest="" content
+  local image=$1 target=$2 try d digest="" content ct
   docker tag "$image" "$target" || die "cannot tag $image as $target"
   # #2773: GHCR refused the seventh of a run's pushes once, after six
   # had gone through with the same login: a transient refusal is
@@ -985,16 +1031,17 @@ handoff_push() {
   check_ref "$repo@$digest"
   echo "==> handed over $image as $repo@$digest" >&2
   printf '%s=%s@%s\n' "${image%:*}" "$repo" "$digest"
-  # A devcontainer image this run built is saved under its content for
+  # A content-named image this run built is saved under its content for
   # the next run of the same inputs, from a push to main alone. A
   # failed save costs the next run a build, never this run its images.
-  if [ "${image%:*}" = go-xkms-dev ] && [ -n "$dev_tag" ]; then
+  ct=$(content_tag_of "${image%:*}")
+  if [ -n "$ct" ]; then
     if [ "${GITHUB_EVENT_NAME:-}" = push ] && [ "${GITHUB_REF:-}" = refs/heads/main ]; then
-      content=$repo:dev-${dev_tag##*:}-main
+      content=$repo:$(content_main_tag "$ct")
       if docker tag "$image" "$content" && docker push "$content" >&2; then
         echo "==> saved $image as $content" >&2
       else
-        warn "handoff publish: cannot push $content; the next run of these inputs builds the devcontainer image"
+        warn "handoff publish: cannot push $content; the next run of these inputs builds ${image%:*}"
       fi
       docker rmi "$content" >/dev/null 2>&1 || true
     else
@@ -1003,23 +1050,74 @@ handoff_push() {
   fi
 }
 
+# handoff_take makes this host hold image $1 as $2, its digest reference, and
+# tags it <image>:$tag, the per-shard tag the suites start, with handoff
+# use's variables (tag, attempts, backoff) in scope. handoff use runs
+# one per image in the background; a failure exits that subshell alone,
+# naming the image.
+#
+# A digest this host already holds is not pulled again: the image is looked
+# up by its digest reference, never by a tag, so only the exact content
+# counts. A miss pulls. The image keeps a host tag, <prefix>handoff:<digest
+# hex>, so it outlives this job's tag (which the shard's teardown removes)
+# and the next shard of any run on this host that is handed the same digest
+# finds it; scripts/reap-stale-ci-stacks.sh removes it once no job has
+# tagged it for REAP_IMAGE_MIN_AGE. Look-up, pull and tags are one step: the
+# reaper can remove the image between them, so a failed tag tries again.
+# Every job tags its own <image>:<job tag>, so concurrent runs never share a
+# name the suites start.
+handoff_take() {
+  local image=$1 ref=$2 keep try how start ct
+  keep=${CI_STACK_PREFIX:-go-xkms-ci-}handoff:${ref##*@sha256:}
+  for ((try = 1; ; try++)); do
+    start=$SECONDS
+    if docker image inspect --format '{{.Id}}' "$ref" >/dev/null 2>&1; then
+      how="on this host"
+    elif docker pull --quiet "$ref" >/dev/null; then
+      how="pulled"
+    else
+      how=""
+    fi
+    [ -n "$how" ] && docker tag "$ref" "$image:$tag" && docker tag "$ref" "$keep" && break
+    [ "$try" -lt "$attempts" ] || die "cannot pull and tag $ref as $image:$tag after $attempts attempts"
+    echo "==> pull and tag of $ref failed (attempt $try of $attempts); retrying" >&2
+    sleep $((try * backoff))
+  done
+  echo "==> $image: $how in $((SECONDS - start)) s" >&2
+  echo "==> $image:$tag is $ref" >&2
+  # A content-named image keeps its content tag on this host, so the next
+  # run's pull of the same digest downloads nothing.
+  ct=$(content_tag_of "$image")
+  if [ -n "$ct" ]; then
+    tag_content "$image:$tag" "$ct" || die "cannot tag $image:$tag as $ct"
+  fi
+}
+
 handoff() {
-  [ $# -ge 1 ] || die "usage: handoff publish <image:tag>... | handoff use <image=ref>... | handoff find <go-xkms-ci-dev:hash>"
+  [ $# -ge 1 ] || die "usage: handoff publish <image:tag>... | handoff use <image=ref>... | handoff find <go-xkms-ci-<family>:hash>"
   local cmd=$1 host repo run attempt n=0 image target d digest ref pair tag try backoff=${CI_REGISTRY_BACKOFF:-10}
-  local keep how start
-  local dev_tag=${INTEGRATION_DEV_CONTENT_TAG:-} dev_re='^go-xkms-ci-dev:[0-9a-f]{16}$' scheme reply rc user token
-  local jobs=${CI_REGISTRY_PUSH_JOBS:-4} results i=0 k
-  local -a pids=()
+  local keep how start ct
+  local scheme reply rc user token
+  local jobs=${CI_REGISTRY_PUSH_JOBS:-4} results i=0 k rc
+  local pull_jobs=${CI_REGISTRY_PULL_JOBS:-8} names=${INTEGRATION_IMAGE_NAMES:-} wanted=${INTEGRATION_PULL_IMAGES:-}
+  local -a pids=() handed=()
   shift
   [[ $backoff =~ ^[0-9]+$ ]] || die "CI_REGISTRY_BACKOFF is not a number of seconds"
-  [ -z "$dev_tag" ] || [[ $dev_tag =~ $dev_re ]] || die "INTEGRATION_DEV_CONTENT_TAG '$dev_tag' is not go-xkms-ci-dev:<16 hex>"
+  for ct in ${INTEGRATION_CONTENT_TAGS:-}; do
+    [[ $ct =~ $content_re ]] || die "INTEGRATION_CONTENT_TAGS names '$ct', which is not go-xkms-ci-<dev|softhsm|swtpm>:<16 hex>"
+  done
+  for pair in ${INTEGRATION_CONTENT_REFS:-}; do
+    [ -n "$(content_tag_of "${pair%%=*}")" ] || die "INTEGRATION_CONTENT_REFS names '${pair%%=*}', which INTEGRATION_CONTENT_TAGS gives no content tag"
+  done
   case $cmd in
     find)
-      [ $# -eq 1 ] && [[ $1 =~ $dev_re ]] || die "usage: handoff find go-xkms-ci-dev:<16 hex>"
+      [ $# -eq 1 ] && [[ $1 =~ $content_re ]] || die "usage: handoff find go-xkms-ci-<dev|softhsm|swtpm>:<16 hex>"
+      image=${1%%:*}
+      image=go-xkms-${image#go-xkms-ci-}
       host=$(registry_host)
       scheme=$(registry_scheme "$host")
       repo=$(main_repo handoff "$host")
-      target=$repo:dev-${1##*:}-main
+      target=$repo:$(content_main_tag "$1")
       read_credential "$host"
       rc=0
       if [ -n "$user" ]; then
@@ -1028,11 +1126,11 @@ handoff() {
         remote_digest "$target" "$scheme" || rc=$?
       fi
       if [ "$rc" -eq "${lookup_rc[missing]}" ]; then
-        echo "==> no $target yet; this run builds the devcontainer image" >&2
+        echo "==> no $target yet; this run builds $image" >&2
         return 0
       fi
       if [ "$rc" -ne 0 ]; then
-        warn "handoff find: $(lookup_failure "$rc" "$target" "$host" "the run's token" "$reply"); this run builds the devcontainer image"
+        warn "handoff find: $(lookup_failure "$rc" "$target" "$host" "the run's token" "$reply"); this run builds $image"
         return 0
       fi
       check_ref "$repo@$digest"
@@ -1057,16 +1155,18 @@ handoff() {
       for image in "$@"; do
         [[ $image == *:* ]] || die "handoff publish: '$image' carries no tag"
         i=$((i + 1))
-        if [ "${image%:*}" = go-xkms-dev ] && [ -n "$dev_tag" ]; then
-          tag_content "$image" "$dev_tag" || die "cannot tag $image as $dev_tag"
-          # The run pulled go-xkms-dev by its content (find): the shards
+        ct=$(content_tag_of "${image%:*}")
+        if [ -n "$ct" ]; then
+          tag_content "$image" "$ct" || die "cannot tag $image as $ct"
+          # The run pulled this image by its content (find): the shards
           # take that same digest, which a runner host that ran an earlier
           # run of these inputs already holds.
-          if [ -n "${INTEGRATION_DEV_REF:-}" ]; then
-            check_ref "$INTEGRATION_DEV_REF"
-            [ "${INTEGRATION_DEV_REF%%@*}" = "$repo" ] || die "INTEGRATION_DEV_REF '$INTEGRATION_DEV_REF' is not in $repo"
-            echo "==> handed over $image as $INTEGRATION_DEV_REF (its content, $dev_tag)" >&2
-            printf '%s=%s\n' "${image%:*}" "$INTEGRATION_DEV_REF" >"$results/$i"
+          ref=$(content_ref_of "${image%:*}")
+          if [ -n "$ref" ]; then
+            check_ref "$ref"
+            [ "${ref%%@*}" = "$repo" ] || die "INTEGRATION_CONTENT_REFS gives ${image%:*} '$ref', which is not in $repo"
+            echo "==> handed over $image as $ref (its content, $ct)" >&2
+            printf '%s=%s\n' "${image%:*}" "$ref" >"$results/$i"
             pids[i]=""
             continue
           fi
@@ -1089,50 +1189,60 @@ handoff() {
     use)
       tag=${XKMS_IMAGE_TAG:-}
       [ -n "$tag" ] || die "handoff use needs XKMS_IMAGE_TAG, the tag this job's suites start"
+      [[ $pull_jobs =~ ^[1-9][0-9]*$ ]] || die "CI_REGISTRY_PULL_JOBS is not a positive number"
       host=$(registry_host)
       private_config
       read_login "$host"
+      results=$(mktemp -d)
+      cleanup+=("$results")
+      start=$SECONDS
+      # Every pair is checked before any pull: a handed-over image that
+      # INTEGRATION_IMAGE_NAMES (the Makefile's list of what
+      # integration-images builds) does not name fails the shard, so no
+      # image reaches the shards without a suite declaration that can name
+      # it. An image of the list that INTEGRATION_PULL_IMAGES (the images of
+      # this shard's suites) does not name is not pulled; an image it names
+      # that was not handed over fails the shard.
       for pair in "$@"; do
         image=${pair%%=*} ref=${pair#*=}
         [ -n "$image" ] && [ "$image" != "$pair" ] || die "'$pair' is not <image>=<ref>"
         check_ref "$ref"
         [ "${ref%%/*}" = "$host" ] || die "'$ref' is not in this run's registry, $host"
-        # A digest this host already holds is not pulled again: the image
-        # is looked up by its digest reference, never by a tag, so only the
-        # exact content counts. A miss pulls. The image keeps a host tag,
-        # <prefix>handoff:<digest hex>, so it outlives this job's tag (which
-        # the shard's teardown removes) and the next shard of any run on this
-        # host that is handed the same digest finds it;
-        # scripts/reap-stale-ci-stacks.sh removes it once no job has tagged
-        # it for REAP_IMAGE_MIN_AGE. Look-up, pull and tags are one step:
-        # the reaper can remove the image between them, so a failed tag tries
-        # again. Every job tags its own <image>:<job tag>, so concurrent runs
-        # never share a name the suites start.
-        keep=${CI_STACK_PREFIX:-go-xkms-ci-}handoff:${ref##*@sha256:}
-        for ((try = 1; ; try++)); do
-          start=$SECONDS
-          if docker image inspect --format '{{.Id}}' "$ref" >/dev/null 2>&1; then
-            how="on this host"
-          elif docker pull --quiet "$ref" >/dev/null; then
-            how="pulled"
-          else
-            how=""
-          fi
-          [ -n "$how" ] && docker tag "$ref" "$image:$tag" && docker tag "$ref" "$keep" && break
-          [ "$try" -lt "$attempts" ] || die "cannot pull and tag $ref as $image:$tag after $attempts attempts"
-          echo "==> pull and tag of $ref failed (attempt $try of $attempts); retrying" >&2
-          sleep $((try * backoff))
-        done
-        echo "==> $image: $how in $((SECONDS - start)) s" >&2
-        echo "==> $image:$tag is $ref" >&2
-        # The devcontainer image keeps its content tag on this host, so the
-        # next run's pull of the same digest downloads nothing.
-        if [ "$image" = go-xkms-dev ] && [ -n "$dev_tag" ]; then
-          tag_content "$image:$tag" "$dev_tag" || die "cannot tag $image:$tag as $dev_tag"
+        if [ -n "$names" ] && [[ " $names " != *" $image "* ]]; then
+          die "handed over $image, which INTEGRATION_IMAGE_NAMES does not name: add it there and to the IT_IMAGES.<suite> of each suite that starts it"
         fi
+        handed+=("$image")
       done
+      # go-xkms-dev excepted: a handoff without it (a run before #2690)
+      # leaves it to make integration-images-pull, which builds it.
+      for image in $wanted; do
+        [ "$image" != go-xkms-dev ] || continue
+        [[ " ${handed[*]} " == *" $image "* ]] || die "this shard's suites start $image, which the integration-images job did not hand over"
+      done
+      # The pulls run in parallel, CI_REGISTRY_PULL_JOBS at a time: the
+      # daemon fetches the layers the images share once.
+      for pair in "$@"; do
+        image=${pair%%=*} ref=${pair#*=}
+        if [ -n "$wanted" ] && [[ " $wanted " != *" $image "* ]]; then
+          echo "==> $image: not started by this shard's suites; not pulled" >&2
+          continue
+        fi
+        i=$((i + 1))
+        while [ "$(jobs -rp | wc -l)" -ge "$pull_jobs" ]; do
+          wait -n || true
+        done
+        handoff_take "$image" "$ref" >"$results/$i" 2>&1 &
+        pids[i]=$!
+      done
+      rc=0
+      for ((k = 1; k <= i; k++)); do
+        wait "${pids[k]}" || rc=1
+        cat "$results/$k" >&2
+      done
+      [ "$rc" -eq 0 ] || exit 1
+      echo "==> handoff use: $i of $# handed-over images in $((SECONDS - start)) s" >&2
       ;;
-    *) die "usage: handoff publish <image:tag>... | handoff use <image=ref>... | handoff find <go-xkms-ci-dev:hash>" ;;
+    *) die "usage: handoff publish <image:tag>... | handoff use <image=ref>... | handoff find <go-xkms-ci-<family>:hash>" ;;
   esac
 }
 
