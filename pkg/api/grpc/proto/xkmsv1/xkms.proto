@@ -1042,6 +1042,12 @@ service KeystoreService {
     option (qrdb.v1.permission) = "attestation_signing_keys:get";
   }
 
+  // SignReleaseCoRIM signs a CoRIM with the key of a repository: the
+  // caller tenant's release key unless a binding names another.
+  rpc SignReleaseCoRIM(SignReleaseCoRIMRequest) returns (SignReleaseCoRIMResponse) {
+    option (qrdb.v1.permission) = "attestation_signing_keys:sign";
+  }
+
   // ==================== Attestation Verifier ====================
   // The Verifier's trust anchors, reference values and the appraisal verb
   // (pkg/attestation/appraisal). Every call acts on the caller's tenant.
@@ -2061,6 +2067,9 @@ message UpdateKeyMetadataRequest {
   map<string, string> tags = 4;
   repeated string remove_tags = 5;
   string backend = 6;
+  // Sets (true) or clears (false) the key's deletion protection; absent
+  // leaves it unchanged.
+  optional bool deletion_protection = 7;
 }
 
 message UpdateKeyMetadataResponse {
@@ -2312,6 +2321,17 @@ message KeyMetadata {
   map<string, string> tags = 14;
   string owner = 15;
   int64 deletion_date = 16; // Unix timestamp, 0 when none is set
+  KeyUsageStats usage_stats = 17;
+}
+
+// KeyUsageStats reports a key's usage counters and its safety level.
+message KeyUsageStats {
+  uint64 uses = 1;
+  map<string, uint64> operations = 2;
+  uint64 safety_operations = 3;
+  uint64 bytes = 4;
+  string safety_level = 5;
+  double usage_percent = 6;
 }
 
 // KeyPolicy defines access control and usage policies.
@@ -4705,6 +4725,22 @@ message SigningKeyResolution {
   bool default = 4;
 }
 
+// SignReleaseCoRIMRequest is an unsigned CoRIM (CBOR) of a repository.
+message SignReleaseCoRIMRequest {
+  string repository = 1;
+  bytes corim = 2;
+  // The signer entity of the COSE envelope is the repository.
+  reserved 3;
+  reserved "signer_name";
+}
+
+// SignReleaseCoRIMResponse is the COSE_Sign1 signed CoRIM and its key.
+message SignReleaseCoRIMResponse {
+  bytes signed_corim = 1;
+  string key_id = 2;
+  string backend = 3;
+}
+
 // AttestationEndorsement is a Verifier trust anchor: an attestation-key root
 // or a reference-value signer, as a PEM certificate or a pinned PEM public key.
 message AttestationEndorsement {
@@ -4827,6 +4863,10 @@ message AttestationResult {
   string boot_state = 10;
   // key_origin is where an Android attested key was created.
   string key_origin = 11;
+  // results are the Verifier's signed per-layer attestation results for
+  // this appraisal, one compact JWS (typ "ar+jwt") per layer, when the
+  // Verifier is configured to issue them (attestation.results).
+  repeated string results = 12;
 }
 
 // ==================== FIDO2/WebAuthn Registration ====================

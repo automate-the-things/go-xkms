@@ -87,9 +87,9 @@ Paths are relative to `web/app/` unless stated otherwise. Line numbers are
       SSH holds no secret value to reveal (item 3).
 
 13. **Only web/app paths and one changelog entry change.** MET.
-    - Product changes are confined to `web/app/`. The single entry is
-      `.changelog/unreleased/changed-2497-console-secrets-screens.md`, which was extended rather than
-      duplicated. This file is the row's plan record under `docs/plans/`; docs/SPEC.md is untouched.
+    - Product changes are confined to `web/app/`. The earlier slices' entry shipped in
+      v0.67.0-alpha; this branch adds one new entry,
+      `.changelog/unreleased/fixed-oidc-empty-contrast-2497.md`, for the item 7 contrast fix only. This file is the row's plan record under `docs/plans/`; docs/SPEC.md is untouched.
 
 ## Result
 
