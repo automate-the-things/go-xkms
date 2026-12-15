@@ -27,9 +27,11 @@
 // block of class [ClassMeasured]; an unbound report is refused with
 // [ErrUnbound].
 //
-// The VM side is unverified: no SNP or TDX report verifier exists yet, so the
-// VM report is unverified bytes that anyone can build around the nonce. The
-// claims therefore carry VMReportVerified false and never the
-// [ClaimsProfile] (gpu-confidential) profile until a VM report verifier
-// checks the VM report.
+// This package verifies no VM report itself. The caller's VM report verifier,
+// [Options.VerifyVMReport], checks the SNP report or TD quote; a bound report
+// whose VM report it verifies yields [ClaimsProfile] (gpu-confidential)
+// claims with VMReportVerified true, and one it refuses is refused with
+// [ErrVMReport]. Without a VM report verifier the VM report is unverified
+// bytes that anyone can build around the nonce, so the claims carry
+// VMReportVerified false and the [ProfileGPUMeasured] profile.
 package gpu
