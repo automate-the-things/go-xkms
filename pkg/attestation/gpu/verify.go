@@ -35,6 +35,10 @@ const (
 	// requestSize is SPDMVersion, RequestResponseCode, Param1, Param2,
 	// Nonce and SlotIDParam.
 	requestSize = 4 + NonceSize + 1
+	// allMeasurements is GET_MEASUREMENTS Param2 asking for every block.
+	allMeasurements = 0xFF
+	// slotIDMask selects the slot ID in the MEASUREMENTS response Param2.
+	slotIDMask = 0x0F
 	// responseHeaderSize is SPDMVersion, RequestResponseCode, Param1,
 	// Param2, NumberOfBlocks and the 3-byte MeasurementRecordLength.
 	responseHeaderSize = 8
@@ -92,6 +96,10 @@ func parseExchange(req, resp []byte) (*exchange, error) {
 	if req[2]&attrSignatureRequested == 0 {
 		return nil, malformed("request asks for no signature")
 	}
+	if req[3] != allMeasurements {
+		return nil, malformed("request Param2 %#x, want all measurements %#x", req[3], allMeasurements)
+	}
+	slot := req[requestSize-1]
 	if len(resp) < responseHeaderSize {
 		return nil, malformed("response of %d bytes", len(resp))
 	}
@@ -100,6 +108,9 @@ func parseExchange(req, resp []byte) (*exchange, error) {
 	}
 	if resp[1] != codeMeasurements {
 		return nil, malformed("response code %#x, want MEASUREMENTS %#x", resp[1], codeMeasurements)
+	}
+	if got := resp[3] & slotIDMask; got != slot {
+		return nil, malformed("response slot %d, request SlotIDParam %d", got, slot)
 	}
 	count := int(resp[4])
 	recordLen := int(resp[5]) | int(resp[6])<<8 | int(resp[7])<<16
@@ -131,11 +142,16 @@ func parseExchange(req, resp []byte) (*exchange, error) {
 // parseRecord parses a measurement record of exactly count DMTF blocks.
 func parseRecord(record []byte, count int) ([]Measurement, error) {
 	var out []Measurement
+	var seen [256]bool
 	for len(record) > 0 {
 		if len(record) < blockHeaderSize {
 			return nil, malformed("measurement block header truncated")
 		}
 		index, spec := record[0], record[1]
+		if seen[index] {
+			return nil, malformed("measurement block index %d repeated", index)
+		}
+		seen[index] = true
 		size := int(binary.LittleEndian.Uint16(record[2:4]))
 		if len(record) < blockHeaderSize+size {
 			return nil, malformed("measurement block %d truncated", index)
