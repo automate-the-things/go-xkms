@@ -53,12 +53,22 @@ func callerCtx(tenantID string) context.Context {
 		UserID:   "admin@" + tenantID,
 		Username: "admin@" + tenantID,
 		TenantID: tenantID,
-		Roles:    []string{qrdbsdk.RoleNameAdmin},
+		Roles:    []string{qrdbsdk.SystemRoleID(tenantID, qrdbsdk.RoleNameAdmin)},
 	})
 }
 
 // platformCtx returns a context carrying an administrator of the reserved
 // system tenant: the platform scope that may address every tenant.
+// officerCtx is the tenant's security officer, the role that may create roles in it.
+func officerCtx(tenantID string) context.Context {
+	return withUser(context.Background(), &AuthenticatedUser{
+		UserID:   "so@" + tenantID,
+		Username: "so@" + tenantID,
+		TenantID: tenantID,
+		Roles:    []string{qrdbsdk.SystemRoleID(tenantID, qrdbsdk.RoleNameSO)},
+	})
+}
+
 func platformCtx() context.Context {
 	return callerCtx(qrdbsdk.SystemTenantID)
 }
@@ -87,23 +97,24 @@ type bindingFixture struct {
 
 func newBindingFixture(t *testing.T) *bindingFixture {
 	t.Helper()
-	svc := newTenantAwareTestService(t)
+	svc, node := newFirstBootTenantAwareTestService(t)
 	ctx := platformCtx()
 	f := &bindingFixture{svc: svc}
 
 	for _, id := range []string{boundTenantA, boundTenantB} {
 		_, err := svc.CreateTenant(ctx, CreateTenantRequest{ID: id, Name: id})
 		require.NoError(t, err)
+		require.NoError(t, node.ProvisionTenant(id))
 	}
 
 	var err error
-	f.roleA, err = svc.CreateTenantRole(ctx, boundTenantA, &db.CreateRoleRequest{Name: "role-a", Permissions: []string{"kv:get"}})
+	f.roleA, err = svc.CreateTenantRole(officerCtx(boundTenantA), boundTenantA, &db.CreateRoleRequest{Name: "role-a", Permissions: []string{"keys:get"}})
 	require.NoError(t, err)
-	f.roleB, err = svc.CreateTenantRole(ctx, boundTenantB, &db.CreateRoleRequest{Name: "role-b", Permissions: []string{"kv:get"}})
+	f.roleB, err = svc.CreateTenantRole(officerCtx(boundTenantB), boundTenantB, &db.CreateRoleRequest{Name: "role-b", Permissions: []string{"keys:get"}})
 	require.NoError(t, err)
-	f.userA, err = svc.CreateTenantUser(ctx, boundTenantA, &db.CreateUserRequest{Username: "user-a", Name: "User A", Email: "user-a@example.com"})
+	f.userA, err = svc.CreateTenantUser(callerCtx(boundTenantA), boundTenantA, &db.CreateUserRequest{Username: "user-a", Name: "User A", Email: "user-a@example.com"})
 	require.NoError(t, err)
-	f.userB, err = svc.CreateTenantUser(ctx, boundTenantB, &db.CreateUserRequest{Username: "user-b", Name: "User B", Email: "user-b@example.com"})
+	f.userB, err = svc.CreateTenantUser(callerCtx(boundTenantB), boundTenantB, &db.CreateUserRequest{Username: "user-b", Name: "User B", Email: "user-b@example.com"})
 	require.NoError(t, err)
 
 	eab, err := svc.CreateTenantEAB(ctx, boundTenantB, CreateEABRequest{Purpose: "account-binding"})
@@ -114,7 +125,9 @@ func newBindingFixture(t *testing.T) *bindingFixture {
 
 // TestTenantBinding_ForeignTenantRefusedAsNotFound is the go-xkms#1225
 // regression for every {id}-scoped tenant operation: a tenant-a Admin naming
-// tenant-b is refused exactly like a missing tenant, and tenant-b is intact.
+// tenant-b is refused exactly like a missing tenant, except tenant users and
+// roles, which go-qrdb refuses itself (SPEC row authz-tenant-iam), and
+// tenant-b is intact.
 func TestTenantBinding_ForeignTenantRefusedAsNotFound(t *testing.T) {
 	f := newBindingFixture(t)
 	svc := f.svc
@@ -157,13 +170,24 @@ func TestTenantBinding_ForeignTenantRefusedAsNotFound(t *testing.T) {
 			_, _, err := svc.ListTenantEABs(ctx, boundTenantB, ListEABRequest{})
 			return err
 		},
+	}
+	for op, call := range ops {
+		t.Run(op, func(t *testing.T) {
+			requireTenantRefusal(t, call(), op)
+		})
+	}
+
+	// Tenant users and roles are go-qrdb's decision on the tenant the call
+	// names: go-xkms admits nothing of its own, and go-qrdb's self-scope
+	// rule refuses tenant-a's caller in tenant-b (SPEC row authz-tenant-iam).
+	iamOps := map[string]func() error{
 		"create role": func() error {
-			_, err := svc.CreateTenantRole(ctx, boundTenantB, &db.CreateRoleRequest{Name: "planted", Permissions: []string{"kv:get"}})
+			_, err := svc.CreateTenantRole(ctx, boundTenantB, &db.CreateRoleRequest{Name: "planted", Permissions: []string{"keys:get"}})
 			return err
 		},
 		"get role": func() error { _, err := svc.GetTenantRole(ctx, boundTenantB, f.roleB.ID); return err },
 		"update role": func() error {
-			_, err := svc.UpdateTenantRole(ctx, boundTenantB, &db.UpdateRoleRequest{ID: f.roleB.ID, Permissions: []string{"kv:put"}})
+			_, err := svc.UpdateTenantRole(ctx, boundTenantB, &db.UpdateRoleRequest{ID: f.roleB.ID, Permissions: []string{"keys:create"}})
 			return err
 		},
 		"delete role": func() error { return svc.DeleteTenantRole(ctx, boundTenantB, f.roleB.ID) },
@@ -186,32 +210,47 @@ func TestTenantBinding_ForeignTenantRefusedAsNotFound(t *testing.T) {
 			return err
 		},
 	}
-	for op, call := range ops {
+	for op, call := range iamOps {
 		t.Run(op, func(t *testing.T) {
-			requireTenantRefusal(t, call(), op)
+			requireSelfScopeDenied(t, call(), op)
 		})
 	}
 
-	// Tenant-b is intact.
+	// Tenant-b is intact. Tenants and EABs are read by the platform; roles
+	// and users by tenant-b's own caller, since go-qrdb's roles:read and
+	// users:read are self-scope.
 	pctx := platformCtx()
 	info, err := svc.GetTenant(pctx, boundTenantB)
 	require.NoError(t, err)
 	assert.Equal(t, boundTenantB, info.Name)
 	assert.Equal(t, entities.TenantStatusActive, info.Status)
-	role, err := svc.GetTenantRole(pctx, boundTenantB, f.roleB.ID)
-	require.NoError(t, err)
-	assert.Equal(t, []string{"kv:get"}, role.Permissions)
-	user, err := svc.GetTenantUser(pctx, boundTenantB, userBID)
-	require.NoError(t, err)
-	assert.Equal(t, "User B", user.Name)
 	_, err = svc.GetTenantEAB(pctx, boundTenantB, f.eabB)
 	require.NoError(t, err)
-	roles, err := svc.ListTenantRoles(pctx, boundTenantB, &db.ListRolesRequest{})
+	bctx := callerCtx(boundTenantB)
+	role, err := svc.GetTenantRole(bctx, boundTenantB, f.roleB.ID)
 	require.NoError(t, err)
-	assert.Len(t, roles.Roles, 1, "no role may be planted in tenant-b")
-	users, err := svc.ListTenantUsers(pctx, boundTenantB, &db.ListUsersRequest{})
+	assert.Equal(t, []string{"keys:get"}, role.Permissions)
+	user, err := svc.GetTenantUser(bctx, boundTenantB, userBID)
 	require.NoError(t, err)
-	assert.Len(t, users.Users, 1, "no user may be planted in tenant-b")
+	assert.Equal(t, "User B", user.Name)
+	roles, err := svc.ListTenantRoles(bctx, boundTenantB, &db.ListRolesRequest{})
+	require.NoError(t, err)
+	for _, r := range roles.Roles {
+		assert.NotEqual(t, "planted", r.Name, "no role may be planted in tenant-b")
+	}
+	users, err := svc.ListTenantUsers(bctx, boundTenantB, &db.ListUsersRequest{})
+	require.NoError(t, err)
+	for _, u := range users.Users {
+		assert.NotEqual(t, "planted", u.Username, "no user may be planted in tenant-b")
+	}
+}
+
+// requireSelfScopeDenied asserts go-qrdb refused a platform caller's
+// cross-tenant role or user operation: roles:* and users:* are self-scope.
+func requireSelfScopeDenied(t *testing.T, err error, op string) {
+	t.Helper()
+	var denied *qrdbsdk.PermissionDeniedError
+	require.ErrorAs(t, err, &denied, op)
 }
 
 // TestTenantBinding_MissingTenantMatchesForeignTenant proves the refusal adds
@@ -237,27 +276,38 @@ func TestTenantBinding_ForeignRoleAndUserUnderOwnTenant(t *testing.T) {
 	svc := f.svc
 	userBID := strconv.FormatUint(f.userB.ID, 10)
 
-	for name, ctx := range map[string]context.Context{"tenant caller": callerCtx(boundTenantA), "platform": platformCtx()} {
-		t.Run(name, func(t *testing.T) {
-			_, err := svc.GetTenantRole(ctx, boundTenantA, f.roleB.ID)
-			assert.ErrorIs(t, err, ErrRoleNotFound)
-			_, err = svc.UpdateTenantRole(ctx, boundTenantA, &db.UpdateRoleRequest{ID: f.roleB.ID, Permissions: []string{"kv:put"}})
-			assert.ErrorIs(t, err, ErrRoleNotFound)
-			assert.ErrorIs(t, svc.DeleteTenantRole(ctx, boundTenantA, f.roleB.ID), ErrRoleNotFound)
+	ctx := callerCtx(boundTenantA)
+	_, err := svc.GetTenantRole(ctx, boundTenantA, f.roleB.ID)
+	assert.ErrorIs(t, err, ErrRoleNotFound)
+	_, err = svc.UpdateTenantRole(ctx, boundTenantA, &db.UpdateRoleRequest{ID: f.roleB.ID, Permissions: []string{"keys:create"}})
+	assert.ErrorIs(t, err, ErrRoleNotFound)
+	assert.ErrorIs(t, svc.DeleteTenantRole(ctx, boundTenantA, f.roleB.ID), ErrRoleNotFound)
 
-			_, err = svc.GetTenantUser(ctx, boundTenantA, userBID)
-			assert.ErrorIs(t, err, ErrUserNotFound)
-			_, err = svc.UpdateTenantUser(ctx, boundTenantA, &db.UpdateUserRequest{ID: f.userB.ID, Name: "pwned"})
-			assert.ErrorIs(t, err, ErrUserNotFound)
-			assert.ErrorIs(t, svc.DeleteTenantUser(ctx, boundTenantA, userBID), ErrUserNotFound)
-		})
-	}
+	_, err = svc.GetTenantUser(ctx, boundTenantA, userBID)
+	assert.ErrorIs(t, err, ErrUserNotFound)
+	_, err = svc.UpdateTenantUser(ctx, boundTenantA, &db.UpdateUserRequest{ID: f.userB.ID, Name: "pwned"})
+	assert.ErrorIs(t, err, ErrUserNotFound)
+	assert.ErrorIs(t, svc.DeleteTenantUser(ctx, boundTenantA, userBID), ErrUserNotFound)
 
+	// The platform caller is refused by go-qrdb before any lookup: roles:*
+	// and users:* are self-scope, so tenant-a's IAM is not the platform's.
 	pctx := platformCtx()
-	role, err := svc.GetTenantRole(pctx, boundTenantB, f.roleB.ID)
+	_, err = svc.GetTenantRole(pctx, boundTenantA, f.roleB.ID)
+	requireSelfScopeDenied(t, err, "platform get role")
+	_, err = svc.UpdateTenantRole(pctx, boundTenantA, &db.UpdateRoleRequest{ID: f.roleB.ID, Permissions: []string{"keys:create"}})
+	requireSelfScopeDenied(t, err, "platform update role")
+	requireSelfScopeDenied(t, svc.DeleteTenantRole(pctx, boundTenantA, f.roleB.ID), "platform delete role")
+	_, err = svc.GetTenantUser(pctx, boundTenantA, userBID)
+	requireSelfScopeDenied(t, err, "platform get user")
+	_, err = svc.UpdateTenantUser(pctx, boundTenantA, &db.UpdateUserRequest{ID: f.userB.ID, Name: "pwned"})
+	requireSelfScopeDenied(t, err, "platform update user")
+	requireSelfScopeDenied(t, svc.DeleteTenantUser(pctx, boundTenantA, userBID), "platform delete user")
+
+	bctx := callerCtx(boundTenantB)
+	role, err := svc.GetTenantRole(bctx, boundTenantB, f.roleB.ID)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"kv:get"}, role.Permissions)
-	user, err := svc.GetTenantUser(pctx, boundTenantB, userBID)
+	assert.Equal(t, []string{"keys:get"}, role.Permissions)
+	user, err := svc.GetTenantUser(bctx, boundTenantB, userBID)
 	require.NoError(t, err)
 	assert.Equal(t, "User B", user.Name)
 }
@@ -291,11 +341,16 @@ func TestTenantBinding_TenantCallerManagesOwnTenant(t *testing.T) {
 
 	_, err := svc.GetTenant(ctx, boundTenantA)
 	require.NoError(t, err)
-	assertTenantStatusUnsupported(t, svc.UpdateTenantStatus(ctx, boundTenantA, entities.TenantStatusActive))
+	// Its own status is the platform's to move: a suspended tenant must not
+	// reactivate itself.
+	err = svc.UpdateTenantStatus(ctx, boundTenantA, entities.TenantStatusActive)
+	var scopeErr *PlatformScopeError
+	require.ErrorAs(t, err, &scopeErr)
+	assert.ErrorIs(t, err, ErrForbidden)
 
-	role, err := svc.UpdateTenantRole(ctx, boundTenantA, &db.UpdateRoleRequest{ID: f.roleA.ID, Permissions: []string{"kv:put"}})
+	role, err := svc.UpdateTenantRole(ctx, boundTenantA, &db.UpdateRoleRequest{ID: f.roleA.ID, Permissions: []string{"keys:create"}})
 	require.NoError(t, err)
-	assert.Equal(t, []string{"kv:put"}, role.Permissions)
+	assert.Equal(t, []string{"keys:create"}, role.Permissions)
 	user, err := svc.UpdateTenantUser(ctx, boundTenantA, &db.UpdateUserRequest{ID: f.userA.ID, Name: "Renamed A"})
 	require.NoError(t, err)
 	assert.Equal(t, "Renamed A", user.Name)
@@ -304,7 +359,9 @@ func TestTenantBinding_TenantCallerManagesOwnTenant(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, boundTenantA, created.TenantID)
 
-	require.NoError(t, svc.DeleteTenantRole(ctx, boundTenantA, f.roleA.ID))
+	// go-qrdb's built-in Admin role lacks roles:delete; the tenant SO holds it.
+	require.Error(t, svc.DeleteTenantRole(ctx, boundTenantA, f.roleA.ID), "Admin must not delete roles")
+	require.NoError(t, svc.DeleteTenantRole(officerCtx(boundTenantA), boundTenantA, f.roleA.ID))
 	require.NoError(t, svc.DeleteTenantUser(ctx, boundTenantA, userAID))
 }
 
@@ -350,14 +407,91 @@ func TestTenantBinding_PlatformReachesEveryTenant(t *testing.T) {
 	svc := f.svc
 	ctx := platformCtx()
 
-	assertTenantStatusUnsupported(t, svc.UpdateTenantStatus(ctx, boundTenantB, entities.TenantStatusSuspended))
-	user, err := svc.UpdateTenantUser(ctx, boundTenantB, &db.UpdateUserRequest{ID: f.userB.ID, Name: "Renamed B"})
+	require.NoError(t, svc.UpdateTenantStatus(ctx, boundTenantB, entities.TenantStatusSuspended))
+	tenants, _, err := svc.ListTenants(ctx, ListTenantsRequest{Status: entities.TenantStatusSuspended})
+	require.NoError(t, err)
+	require.Len(t, tenants, 1)
+	assert.Equal(t, boundTenantB, tenants[0].ID)
+	require.NoError(t, svc.UpdateTenantStatus(ctx, boundTenantB, entities.TenantStatusActive))
+
+	// Tenant IAM stays the tenant's own: go-qrdb's roles:* and users:* are
+	// self-scope, so the platform is refused and tenant-b's caller is not.
+	_, err = svc.UpdateTenantUser(ctx, boundTenantB, &db.UpdateUserRequest{ID: f.userB.ID, Name: "Renamed B"})
+	requireSelfScopeDenied(t, err, "platform update user")
+	requireSelfScopeDenied(t, svc.DeleteTenantRole(ctx, boundTenantB, f.roleB.ID), "platform delete role")
+	user, err := svc.UpdateTenantUser(callerCtx(boundTenantB), boundTenantB, &db.UpdateUserRequest{ID: f.userB.ID, Name: "Renamed B"})
 	require.NoError(t, err)
 	assert.Equal(t, "Renamed B", user.Name)
-	require.NoError(t, svc.DeleteTenantRole(ctx, boundTenantB, f.roleB.ID))
+
 	require.NoError(t, svc.DeleteTenant(ctx, boundTenantB))
 	_, err = svc.GetTenant(ctx, boundTenantB)
 	assert.ErrorIs(t, err, ErrTenantNotFound)
+}
+
+// TestTenantBinding_SystemTenantAdminRefusedTenantIAM: SPEC row
+// authz-tenant-iam. A system-tenant admin administers none of another
+// tenant's users and roles: every tenant IAM method is go-qrdb's decision
+// on the tenant it names (bindTenantIAM binds, admits nothing), go-qrdb
+// refuses the platform caller on each, and tenant-b is intact.
+func TestTenantBinding_SystemTenantAdminRefusedTenantIAM(t *testing.T) {
+	f := newBindingFixture(t)
+	svc := f.svc
+	ctx := platformCtx()
+	userBID := strconv.FormatUint(f.userB.ID, 10)
+
+	iamOps := map[string]func() error{
+		"create role": func() error {
+			_, err := svc.CreateTenantRole(ctx, boundTenantB, &db.CreateRoleRequest{Name: "planted", Permissions: []string{"keys:get"}})
+			return err
+		},
+		"get role": func() error { _, err := svc.GetTenantRole(ctx, boundTenantB, f.roleB.ID); return err },
+		"update role": func() error {
+			_, err := svc.UpdateTenantRole(ctx, boundTenantB, &db.UpdateRoleRequest{ID: f.roleB.ID, Permissions: []string{"keys:create"}})
+			return err
+		},
+		"delete role": func() error { return svc.DeleteTenantRole(ctx, boundTenantB, f.roleB.ID) },
+		"list roles": func() error {
+			_, err := svc.ListTenantRoles(ctx, boundTenantB, &db.ListRolesRequest{})
+			return err
+		},
+		"create user": func() error {
+			_, err := svc.CreateTenantUser(ctx, boundTenantB, &db.CreateUserRequest{Username: "planted", Email: "planted@example.com"})
+			return err
+		},
+		"get user": func() error { _, err := svc.GetTenantUser(ctx, boundTenantB, userBID); return err },
+		"update user": func() error {
+			_, err := svc.UpdateTenantUser(ctx, boundTenantB, &db.UpdateUserRequest{ID: f.userB.ID, Name: "pwned"})
+			return err
+		},
+		"delete user": func() error { return svc.DeleteTenantUser(ctx, boundTenantB, userBID) },
+		"list users": func() error {
+			_, err := svc.ListTenantUsers(ctx, boundTenantB, &db.ListUsersRequest{})
+			return err
+		},
+	}
+	for op, call := range iamOps {
+		t.Run(op, func(t *testing.T) {
+			requireSelfScopeDenied(t, call(), "platform "+op)
+		})
+	}
+
+	bctx := callerCtx(boundTenantB)
+	role, err := svc.GetTenantRole(bctx, boundTenantB, f.roleB.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"keys:get"}, role.Permissions)
+	user, err := svc.GetTenantUser(bctx, boundTenantB, userBID)
+	require.NoError(t, err)
+	assert.Equal(t, "User B", user.Name)
+	roles, err := svc.ListTenantRoles(bctx, boundTenantB, &db.ListRolesRequest{})
+	require.NoError(t, err)
+	for _, r := range roles.Roles {
+		assert.NotEqual(t, "planted", r.Name, "the platform may plant no role in tenant-b")
+	}
+	users, err := svc.ListTenantUsers(bctx, boundTenantB, &db.ListUsersRequest{})
+	require.NoError(t, err)
+	for _, u := range users.Users {
+		assert.NotEqual(t, "planted", u.Username, "the platform may plant no user in tenant-b")
+	}
 }
 
 // acmeScopeFixture is an admin service over real ACME storage holding one
@@ -585,7 +719,8 @@ func TestTenantScope_AuditTrailIsPlatformOnly(t *testing.T) {
 }
 
 // TestTenantHandlers_ForeignTenantAnswersNotFound proves the HTTP surface
-// renders every refusal as the missing-tenant answer, ahead of body parsing.
+// renders every refusal of its own as the missing-tenant answer, ahead of body
+// parsing, and go-qrdb's refusal of tenant users and roles as 403.
 func TestTenantHandlers_ForeignTenantAnswersNotFound(t *testing.T) {
 	f := newBindingFixture(t)
 	router := mux.NewRouter()
@@ -605,14 +740,31 @@ func TestTenantHandlers_ForeignTenantAnswersNotFound(t *testing.T) {
 	for _, tc := range []struct{ method, path string }{
 		{http.MethodPut, "/api/v1/tenants/" + boundTenantB},
 		{http.MethodPut, "/api/v1/tenants/" + boundTenantB + "/status"},
-		{http.MethodPut, "/api/v1/tenants/" + boundTenantB + "/users/" + userBID},
-		{http.MethodDelete, "/api/v1/tenants/" + boundTenantB + "/roles/" + f.roleB.ID},
 		{http.MethodPost, "/api/v1/tenants/" + boundTenantB + "/eab"},
 	} {
 		rec := serve(tc.method, tc.path)
 		assert.Equal(t, http.StatusNotFound, rec.Code, "%s %s", tc.method, tc.path)
 		assert.Equal(t, missing.Body.String(), rec.Body.String(), "%s %s", tc.method, tc.path)
 	}
+
+	// Tenant users and roles are go-qrdb's decision: go-xkms admits no tenant
+	// for them (SPEC row authz-tenant-iam), go-qrdb's self-scope rule refuses
+	// tenant-a's caller in tenant-b, and that denial reads exactly like a
+	// missing tenant.
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodGet, "/api/v1/tenants/" + boundTenantB + "/users"},
+		{http.MethodDelete, "/api/v1/tenants/" + boundTenantB + "/users/" + userBID},
+		{http.MethodGet, "/api/v1/tenants/" + boundTenantB + "/roles"},
+		{http.MethodDelete, "/api/v1/tenants/" + boundTenantB + "/roles/" + f.roleB.ID},
+	} {
+		rec := serve(tc.method, tc.path)
+		assert.Equal(t, http.StatusNotFound, rec.Code, "%s %s", tc.method, tc.path)
+		assert.Equal(t, missing.Body.String(), rec.Body.String(), "%s %s", tc.method, tc.path)
+	}
+	_, err := f.svc.GetTenantUser(callerCtx(boundTenantB), boundTenantB, userBID)
+	require.NoError(t, err, "tenant-b's user survives")
+	_, err = f.svc.GetTenantRole(callerCtx(boundTenantB), boundTenantB, f.roleB.ID)
+	require.NoError(t, err, "tenant-b's role survives")
 
 	rec := serve(http.MethodDelete, "/api/v1/tenants/"+boundTenantA+"/users/"+userBID)
 	assert.Equal(t, http.StatusNotFound, rec.Code)
@@ -664,19 +816,20 @@ func TestBindTenantTarget(t *testing.T) {
 // request addressed, so a platform caller's user or role lookup resolves in
 // that tenant rather than its own.
 func TestBindTenantIAM(t *testing.T) {
-	scoped, err := bindTenantIAM(platformCtx(), "get tenant user", boundTenantB)
-	require.NoError(t, err)
+	scoped := bindTenantIAM(platformCtx(), boundTenantB)
 	bound, ok := qrdbsdk.TenantFromContext(scoped)
 	require.True(t, ok)
 	assert.Equal(t, boundTenantB, bound)
 }
 
-// TestBindTenantIAM_ForeignTenantRefused proves a tenant-scoped caller is
-// refused another tenant's IAM and is handed no scoped context.
-func TestBindTenantIAM_ForeignTenantRefused(t *testing.T) {
-	scoped, err := bindTenantIAM(callerCtx(boundTenantA), "update tenant user", boundTenantB)
-	requireTenantRefusal(t, err, "foreign")
-	assert.Nil(t, scoped)
+// TestBindTenantIAM_ForeignTenantLeftToQRDB proves go-xkms admits no tenant of
+// its own for IAM: a tenant-scoped caller naming another tenant is scoped to
+// it, and go-qrdb decides the call (TestTenantBinding_ForeignTenantRefusedAsNotFound).
+func TestBindTenantIAM_ForeignTenantLeftToQRDB(t *testing.T) {
+	scoped := bindTenantIAM(callerCtx(boundTenantA), boundTenantB)
+	bound, ok := qrdbsdk.TenantFromContext(scoped)
+	require.True(t, ok)
+	assert.Equal(t, boundTenantB, bound, "the binding scopes the call; go-qrdb decides it")
 }
 
 // TestPlatformScopeError covers the platform-only refusal's shape: it reads
