@@ -34,6 +34,7 @@ import (
 	dns01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/dns-01"
 	http01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/http-01"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/endorsement"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/linter"
 	acmenonce "github.com/jeremyhahn/go-xkms/pkg/acme/nonce"
 	acmesdk "github.com/jeremyhahn/go-xkms/sdk/go/acme"
@@ -137,6 +138,11 @@ type acmeServer struct {
 	// identical CA and storage state instead of standing up a second copy.
 	tcgCA          nativeca.TCGCA
 	storageFactory storage.Factory
+
+	// endorsements is the store of admin approvals of device endorsement
+	// requests: the admin tenant handlers put them and endorse-01 finalize
+	// takes them, so both sides share this one store (go-xkms#2616).
+	endorsements *endorsement.ApprovalStore
 
 	// routerLimiters holds the tenant-aware and per-category rate limiters
 	// mounted on the router. Several of these own a background cleanup
@@ -268,6 +274,17 @@ func startACMEServer(srv *server.Server, cfg *config.Config, logger *slog.Logger
 	if err != nil {
 		return nil, &acmeInitError{Stage: "create storage factory", Err: err}
 	}
+	// Admin approvals of device endorsement requests live in the same
+	// datastore, in their own go-qrdb database, which is opened (created on
+	// first start) before the DAO factory can serve it; endorse-01 finalize
+	// takes the approval an admin recorded.
+	if _, err := ds.DatabaseKVStore(context.Background(), endorsement.DatabaseName); err != nil {
+		return nil, &acmeInitError{Stage: "open endorsement approval database", Err: err}
+	}
+	endorsements, err := endorsement.NewApprovalStore(ds.DAOFactory())
+	if err != nil {
+		return nil, &acmeInitError{Stage: "create endorsement approval store", Err: err}
+	}
 
 	// The shared circuit breaker manager backs every wrapped ACME outbound
 	// dependency: the challenge verifiers wrapped below, and the storage
@@ -374,6 +391,7 @@ func startACMEServer(srv *server.Server, cfg *config.Config, logger *slog.Logger
 		CTBreaker:                   acmeCfg.Resilience.CTSubmitter.CircuitBreakerConfig("ct_submitter"),
 		EndorseEABOptional:          !acmeCfg.EndorseEABIsRequired(),
 		EndorseDeviceIDMetaKey:      acmeCfg.EndorseDeviceIDMetaKey,
+		EndorsementApprovals:        endorsements,
 		ExternalAccountRequired:     acmeCfg.ExternalAccountRequired,
 		FailedValidationRateLimiter: routerLimiters.failedValidation,
 		Lint:                        acmeLintConfig(&acmeCfg.Lint),
@@ -442,6 +460,7 @@ func startACMEServer(srv *server.Server, cfg *config.Config, logger *slog.Logger
 		auditLog:       auditLogger,
 		tcgCA:          tcgCA,
 		storageFactory: storageFactory,
+		endorsements:   endorsements,
 		routerLimiters: routerLimiters,
 		doneCh:         make(chan struct{}),
 	}
@@ -480,6 +499,16 @@ func (a *acmeServer) StorageFactory() storage.Factory {
 		return nil
 	}
 	return a.storageFactory
+}
+
+// EndorsementApprovals returns the store of admin approvals the ACME
+// endorse-01 finalize takes from, or nil on a nil *acmeServer (ACME
+// disabled). The admin tenant handlers put approvals into the same store.
+func (a *acmeServer) EndorsementApprovals() *endorsement.ApprovalStore {
+	if a == nil {
+		return nil
+	}
+	return a.endorsements
 }
 
 // Shutdown gracefully terminates the ACME HTTPS server and releases
