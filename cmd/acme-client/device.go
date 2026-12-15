@@ -14,8 +14,21 @@
 package main
 
 import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+
 	"github.com/spf13/cobra"
 )
+
+// deviceEnrollConfigOut is the path `device enroll --config-out` writes the
+// device configuration the server matched to the device.
+var deviceEnrollConfigOut string
+
+// errConfigOutWithoutMAC refuses --config-out for a device spec that names
+// no MAC: such a device asks for no configuration, so none would be written.
+var errConfigOutWithoutMAC = errors.New("acme-client: --config-out needs a device spec that names the device's mac")
 
 // deviceEnrollCmd enrolls a TPM device for a named device spec via the
 // enroll-01 ACME challenge.
@@ -29,8 +42,15 @@ for the named device spec defined in the configuration, opening the TPM the
 spec configures (a real device, or the in-process simulator when the spec
 leaves TPM unset) and issuing the device's IAK and IDevID certificates.
 
+When the spec names the device's MAC (mac:), the server is asked before
+finalize for the configuration the device's tenant pre-defined for it,
+matched by the device's EK and that MAC. A device with none is issued
+nothing and goes to endorse-01; a device with one is enrolled and
+downloads it, and --config-out writes it to a file (mode 0600).
+
 Examples:
-  trusted-acme-client device enroll edge-gateway-01`,
+  trusted-acme-client device enroll edge-gateway-01
+  trusted-acme-client device enroll edge-gateway-01 --config-out /etc/device/config`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		svc, err := createService()
@@ -39,9 +59,24 @@ Examples:
 		}
 
 		name := args[0]
+		if deviceEnrollConfigOut != "" {
+			spec, ok := svc.Devices().List("")[name]
+			if ok && spec.MAC == "" {
+				return errConfigOutWithoutMAC
+			}
+		}
 		result, err := svc.Devices().Enroll(cmd.Context(), name)
 		if err != nil {
+			if result != nil {
+				// Issued, but its configuration was not downloaded.
+				cmd.Printf("Device %q enrolled without its device configuration\n", name)
+			}
 			return err
+		}
+		if deviceEnrollConfigOut != "" {
+			if err := writeDeviceConfiguration(deviceEnrollConfigOut, result.DeviceConfiguration); err != nil {
+				return err
+			}
 		}
 
 		cmd.Printf("Device %q enrolled successfully\n", name)
@@ -51,6 +86,9 @@ Examples:
 		cmd.Printf("  IDevID Expires: %s\n", result.IDevIDCertificate.NotAfter.Format("2006-01-02"))
 		if len(result.Chain) > 0 {
 			cmd.Printf("  Issuing chain: %d certificate(s)\n", len(result.Chain))
+		}
+		if deviceEnrollConfigOut != "" {
+			cmd.Printf("  Device configuration: %s\n", deviceEnrollConfigOut)
 		}
 		return nil
 	},
@@ -89,7 +127,41 @@ Examples:
 	},
 }
 
+// writeDeviceConfiguration writes template to path with mode 0600: to a
+// temporary file in path's directory first, renamed over path once
+// complete, so a failed write leaves no partial configuration behind.
+func writeDeviceConfiguration(path string, template []byte) (err error) {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return fmt.Errorf("acme-client: write device configuration %s: %w", path, err)
+	}
+	defer func() {
+		if err != nil {
+			_ = tmp.Close()
+			_ = os.Remove(tmp.Name())
+		}
+	}()
+	if err = tmp.Chmod(0o600); err != nil {
+		return fmt.Errorf("acme-client: write device configuration %s: %w", path, err)
+	}
+	if _, err = tmp.Write(template); err != nil {
+		return fmt.Errorf("acme-client: write device configuration %s: %w", path, err)
+	}
+	if err = tmp.Sync(); err != nil {
+		return fmt.Errorf("acme-client: write device configuration %s: %w", path, err)
+	}
+	if err = tmp.Close(); err != nil {
+		return fmt.Errorf("acme-client: write device configuration %s: %w", path, err)
+	}
+	if err = os.Rename(tmp.Name(), path); err != nil {
+		return fmt.Errorf("acme-client: write device configuration %s: %w", path, err)
+	}
+	return nil
+}
+
 func init() {
+	deviceEnrollCmd.Flags().StringVar(&deviceEnrollConfigOut, "config-out", "",
+		"write the device configuration the server matched to the device to this file (mode 0600); the spec must name the device's mac")
 	deviceCmd.AddCommand(deviceEnrollCmd)
 	deviceCmd.AddCommand(deviceAttestCmd)
 }
