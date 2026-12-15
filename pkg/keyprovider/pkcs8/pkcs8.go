@@ -14,6 +14,7 @@
 package pkcs8
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdh"
@@ -253,17 +254,29 @@ func (b *PKCS8Backend) loadKeyMetadata(ctx context.Context, keyID string) *keyMe
 	return metadata
 }
 
-// deleteKeyMetadata removes keyID's metadata record.
-//
-// storage.ErrNotFound is swallowed rather than propagated: a key written
-// before this package persisted metadata never had a record, and deleting it
-// must still succeed.
-func (b *PKCS8Backend) deleteKeyMetadata(ctx context.Context, keyID string) error {
-	if err := b.storage.Delete(ctx, metadataPath(keyID)); err != nil {
-		if errors.Is(err, storage.ErrNotFound) {
-			return nil
+// rollbackGeneration removes only the record and blob this generation wrote, so a replacement stored under keyID meanwhile survives.
+func (b *PKCS8Backend) rollbackGeneration(ctx context.Context, keyID string, keyData, metadataBytes []byte) error {
+	if err := requireGuardedDelete(b.storage); err != nil {
+		return err
+	}
+	guarded := b.storage.(storage.CompareAndDeleter)
+	metaKey := metadataPath(keyID)
+	data, err := b.storage.Get(ctx, metaKey)
+	switch {
+	case errors.Is(err, storage.ErrNotFound):
+	case err != nil:
+		return &errs.Wrapped{Msg: "failed to read key metadata", Err: err}
+	case bytes.Equal(data, metadataBytes):
+		if _, err := guarded.CompareAndDelete(ctx, metaKey, data); err != nil && !errors.Is(err, storage.ErrNotFound) {
+			return &errs.Wrapped{Msg: "failed to delete key metadata", Err: err}
 		}
-		return &errs.Wrapped{Msg: "failed to delete key metadata", Err: err}
+	default:
+		if _, err := b.releaseStaleMetadata(ctx, keyID); err != nil {
+			return err
+		}
+	}
+	if _, err := guarded.CompareAndDelete(ctx, storage.KeyPath(keyID), keyData); err != nil && !errors.Is(err, storage.ErrNotFound) {
+		return &errs.Wrapped{Msg: "failed to delete key", Err: err}
 	}
 	return nil
 }
@@ -348,12 +361,8 @@ func (b *PKCS8Backend) GenerateKey(ctx context.Context, attrs *types.KeyAttribut
 	}
 	metaKey := metadataPath(keyID)
 	if err := b.storage.Put(ctx, metaKey, metadataBytes); err != nil {
-		// Drop stale metadata, then the blob; a kept blob never matches a stale record's digest.
-		if metaErr := b.deleteKeyMetadata(ctx, keyID); metaErr != nil {
-			return nil, errors.Join(&errs.Wrapped{Msg: "failed to store metadata", Err: err}, fmt.Errorf("rollback of key %s stopped: %w", keyID, metaErr))
-		}
-		if delErr := storage.DeleteKey(ctx, b.storage, keyID); delErr != nil {
-			return nil, &errs.Affix{Prefix: "failed to store metadata: ", Err: err, Suffix: fmt.Sprintf(" (rollback of key %s also failed: %v)", keyID, delErr)}
+		if rbErr := b.rollbackGeneration(ctx, keyID, keyData, metadataBytes); rbErr != nil {
+			return nil, errors.Join(&errs.Wrapped{Msg: "failed to store metadata", Err: err}, fmt.Errorf("rollback of key %s stopped: %w", keyID, rbErr))
 		}
 		return nil, &errs.Wrapped{Msg: "failed to store metadata", Err: err}
 	}

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 )
 
@@ -43,8 +44,11 @@ func (s *hookedStorage) CompareAndDelete(ctx context.Context, key string, expect
 	return s.Backend.(storage.CompareAndDeleter).CompareAndDelete(ctx, key, expected)
 }
 
-// CompareAndDelete passes the guarded delete through to the wrapped storage.
+// CompareAndDelete applies failDelete to the guarded delete too.
 func (s *selectiveFailStorage) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	if s.failDelete {
+		return false, &errs.Message{Msg: "injected delete failure"}
+	}
 	return s.Backend.(storage.CompareAndDeleter).CompareAndDelete(ctx, key, expected)
 }
 
