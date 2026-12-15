@@ -91,10 +91,14 @@ func (b *PKCS8Backend) Capabilities() types.Capabilities {
 
 // keyMetadataSchemaVersion is the schema version of keyMetadata: it carries
 // SchemaVersion, CN, KeyType, StoreType, KeyAlgorithm, TenantID, Partition,
-// Exportable, Hash and KeyOrigin. There is a single supported shape; every
-// field is read directly from whatever record exists, with no
-// version-gated inference.
-const keyMetadataSchemaVersion = 2
+// Exportable, Hash, KeyOrigin and BlobDigest. Every field is read directly
+// from whatever record exists, with no version-gated inference.
+const keyMetadataSchemaVersion = 3
+
+// unboundKeyMetadataSchemaVersion is the previous schema: the same fields
+// without BlobDigest. Such a record describes whatever blob is stored under
+// its identifier, and the next metadata write rebinds it at the current schema.
+const unboundKeyMetadataSchemaVersion = 2
 
 // keyMetadata is the record persisted alongside a key's PKCS#8 bytes to carry
 // the attributes the key identifier cannot express.
@@ -180,6 +184,9 @@ func blobDigest(blob []byte) string {
 
 // boundTo reports whether the record was written for exactly this key blob.
 func (m *keyMetadata) boundTo(blob []byte) bool {
+	if m != nil && m.SchemaVersion == unboundKeyMetadataSchemaVersion && m.BlobDigest == "" {
+		return len(blob) > 0
+	}
 	if m == nil || m.BlobDigest == "" || len(blob) == 0 {
 		return false
 	}
@@ -192,7 +199,7 @@ func decodeKeyMetadata(data []byte) (*keyMetadata, error) {
 	if err := json.Unmarshal(data, &metadata); err != nil {
 		return nil, err
 	}
-	if metadata.SchemaVersion != keyMetadataSchemaVersion {
+	if metadata.SchemaVersion != keyMetadataSchemaVersion && metadata.SchemaVersion != unboundKeyMetadataSchemaVersion {
 		return nil, fmt.Errorf("unsupported key metadata schema version %d, want %d", metadata.SchemaVersion, keyMetadataSchemaVersion)
 	}
 	return &metadata, nil
