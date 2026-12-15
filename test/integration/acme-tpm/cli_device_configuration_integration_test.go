@@ -66,7 +66,7 @@ const cliEnroll01Port = "8080"
 // has provisioned it (docs/plans/2615.md slice 3e).
 type cliDeviceConfigSuite struct {
 	URL       string
-	CAFile    string
+	RootPEM   string
 	Store     *deviceconfig.Store
 	finalizes atomic.Int64
 }
@@ -118,10 +118,9 @@ func newCLIDeviceConfigSuite(t *testing.T, withStore bool) *cliDeviceConfigSuite
 	t.Cleanup(srv.Close)
 	suite.URL = baseURL
 
-	suite.CAFile = filepath.Join(t.TempDir(), "suite-server.pem")
-	require.NoError(t, os.WriteFile(suite.CAFile, pem.EncodeToMemory(&pem.Block{
+	suite.RootPEM = string(pem.EncodeToMemory(&pem.Block{
 		Type: "CERTIFICATE", Bytes: srv.Certificate().Raw,
-	}), 0o600))
+	}))
 	return suite
 }
 
@@ -193,16 +192,16 @@ func buildAcmeClientCLI(t *testing.T) string {
 // writeCLIDeviceConfig writes the CLI configuration: one account on the
 // suite server and device edge01, which names cliDeviceConfigMAC and opens
 // the swtpm through its command address with the given EK certificate.
-func writeCLIDeviceConfig(t *testing.T, directoryURL, ekCertPEM string) string {
+func writeCLIDeviceConfig(t *testing.T, suite *cliDeviceConfigSuite, ekCertPEM string) string {
 	t.Helper()
 	dir := t.TempDir()
 
 	tpmCfg := xkmssdk.DefaultTPMConfig
 	tpmCfg.CommandAddress = swtpmCommandAddress()
-	// The simulator provisioning path (pkg/acme/client/service openDeviceTPM)
-	// mints the device's throwaway IAK certificate; the TPM itself is the
-	// swtpm at CommandAddress.
-	tpmCfg.UseSimulator = true
+	// The swtpm is the device's TPM, already provisioned by
+	// provisionSwtpmForCLI: the CLI opens it as hardware (no simulator
+	// provisioning) and installs the configured EK certificate.
+	tpmCfg.UseSimulator = false
 	raw, err := yaml.Marshal(&tpmCfg)
 	require.NoError(t, err)
 	var tpmMap map[string]any
@@ -213,9 +212,10 @@ func writeCLIDeviceConfig(t *testing.T, directoryURL, ekCertPEM string) string {
 		"storage": map[string]any{"options": map[string]any{"path": filepath.Join(dir, "storage")}},
 		"accounts": map[string]any{
 			"suite": map[string]any{
-				"directory": directoryURL,
-				"email":     "device-config-cli@example.com",
-				"key":       map[string]any{"algorithm": "ECDSA", "store": "software"},
+				"directory":     suite.URL + "/acme/directory",
+				"email":         "device-config-cli@example.com",
+				"key":           map[string]any{"algorithm": "ECDSA", "store": "software"},
+				"trusted_roots": []string{suite.RootPEM},
 			},
 		},
 		"devices": map[string]any{
@@ -246,12 +246,11 @@ func writeCLIDeviceConfig(t *testing.T, directoryURL, ekCertPEM string) string {
 
 // runCLIDeviceEnroll runs `device enroll edge01 --config-out out` and
 // returns its combined output and exit error.
-func runCLIDeviceEnroll(t *testing.T, bin, cfgPath, caFile, out string) (string, error) {
+func runCLIDeviceEnroll(t *testing.T, bin, cfgPath, out string) (string, error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, "--config", cfgPath, "device", "enroll", "edge01", "--config-out", out)
-	cmd.Env = append(os.Environ(), "SSL_CERT_FILE="+caFile)
 	var buf bytes.Buffer
 	cmd.Stdout = &buf
 	cmd.Stderr = &buf
@@ -276,9 +275,9 @@ func TestCLIDeviceEnroll_WritesTheDeviceConfiguration(t *testing.T) {
 		Template:    template,
 	}))
 
-	cfgPath := writeCLIDeviceConfig(t, suite.URL+"/acme/directory", ekCertPEM)
+	cfgPath := writeCLIDeviceConfig(t, suite, ekCertPEM)
 	out := filepath.Join(t.TempDir(), "device.conf")
-	stdout, err := runCLIDeviceEnroll(t, bin, cfgPath, suite.CAFile, out)
+	stdout, err := runCLIDeviceEnroll(t, bin, cfgPath, out)
 	require.NoError(t, err, "device enroll: %s", stdout)
 	require.Positive(t, suite.finalizes.Load(), "the order must be finalized")
 
@@ -306,9 +305,9 @@ func TestCLIDeviceEnroll_NoConfigurationNamesEndorse01(t *testing.T) {
 		Template:    []byte("hostname: other\n"),
 	}))
 
-	cfgPath := writeCLIDeviceConfig(t, suite.URL+"/acme/directory", ekCertPEM)
+	cfgPath := writeCLIDeviceConfig(t, suite, ekCertPEM)
 	out := filepath.Join(t.TempDir(), "device.conf")
-	stdout, err := runCLIDeviceEnroll(t, bin, cfgPath, suite.CAFile, out)
+	stdout, err := runCLIDeviceEnroll(t, bin, cfgPath, out)
 	require.Error(t, err, "device enroll must fail: %s", stdout)
 	require.Contains(t, stdout, "endorse-01", "the failure must name endorse-01")
 	require.Zero(t, suite.finalizes.Load(), "nothing may be finalized")
