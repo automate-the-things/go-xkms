@@ -40,6 +40,10 @@ func (s *c704cOSStore) IsInstalled(label string) (bool, error) {
 	return ok, nil
 }
 
+func (s *c704cOSStore) InstalledCertificate(label string) (*x509.Certificate, error) {
+	return s.installed[label], nil
+}
+
 func (s *c704cOSStore) RefreshSystemStore() error { return nil }
 
 // c704cOS installs a fake OS store; a non-nil openErr makes opening it fail
@@ -135,9 +139,12 @@ func TestC704cTrustUninstall_OSStoreFailures(t *testing.T) {
 		"remove": {removeErr: truststore.ErrRemoveFailed},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, fp, _ := c704cTrustedCA(t)
+			cert, fp, _ := c704cTrustedCA(t)
 			osStore := c704cOS(t, tt.openErr)
 			osStore.removeErr = tt.removeErr
+			// Remove is reached only for an installed entry that holds
+			// the named certificate.
+			osStore.installed[osTrustLabel(fp)] = cert
 
 			cmd, out := trustTestCmd(t)
 			err := runTrustUninstall(cmd, []string{fp})

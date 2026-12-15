@@ -83,7 +83,6 @@ func (h *HandlerContext) CreateOTAImageKeyHandler(w http.ResponseWriter, r *http
 		Backend:   backendID,
 		BoardID:   chi.URLParam(r, "board"),
 		Algorithm: req.Algorithm,
-		TenantID:  callerTenantID(r.Context()),
 	})
 	if err != nil {
 		mapKeyOpError(w, err)
@@ -111,7 +110,6 @@ func (h *HandlerContext) RotateOTAImageKeyHandler(w http.ResponseWriter, r *http
 		Backend:   backendID,
 		BoardID:   chi.URLParam(r, "board"),
 		Algorithm: req.Algorithm,
-		TenantID:  callerTenantID(r.Context()),
 	})
 	if err != nil {
 		mapKeyOpError(w, err)
@@ -144,9 +142,8 @@ func (h *HandlerContext) ExportOTAImagePublicKeyHandler(w http.ResponseWriter, r
 	}
 
 	resp, err := h.xkmsService.ExportOTAImagePublicKey(r.Context(), &transport.OTAImageKeyRequest{
-		Backend:  backendID,
-		BoardID:  chi.URLParam(r, "board"),
-		TenantID: callerTenantID(r.Context()),
+		Backend: backendID,
+		BoardID: chi.URLParam(r, "board"),
 	})
 	if err != nil {
 		mapKeyOpError(w, err)
@@ -170,7 +167,6 @@ func (h *HandlerContext) SignOTAImageHandler(w http.ResponseWriter, r *http.Requ
 		BoardID:      chi.URLParam(r, "board"),
 		Data:         req.Data,
 		DataIsDigest: req.DataIsDigest,
-		TenantID:     callerTenantID(r.Context()),
 	})
 	if err != nil {
 		mapKeyOpError(w, err)

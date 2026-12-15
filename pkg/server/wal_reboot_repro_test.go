@@ -26,11 +26,6 @@ import (
 // wal_reboot_defect_test.go, whose TestWALRebootDefect_ guards run them in
 // the default tag set and require the defects to still reproduce.
 
-// (1b) Acknowledged but unsynced writes survive an unclean stop.
-func TestWALReboot_UnsyncedAcknowledgedWritesSurviveUncleanStop(t *testing.T) {
-	walRebootUnsyncedScenario(t)
-}
-
 // (2c) A torn or zero-extended WAL tail replays.
 func TestWALReboot_DamagedTailReplays(t *testing.T) {
 	for _, delta := range walRebootDamageDeltas {

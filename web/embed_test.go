@@ -59,6 +59,25 @@ func TestEmbeddedBundleCarriesCAView(t *testing.T) {
 	}
 }
 
+// TestEmbeddedBundleCarriesOverview pins that the shipped console carries the
+// dashboard overview: xkmsd embeds web/dist as committed, so a stale bundle
+// ships the old dashboard.
+func TestEmbeddedBundleCarriesOverview(t *testing.T) {
+	assets, ok := Assets()
+	if !ok {
+		t.Fatal("Assets reported no embedded UI")
+	}
+	js := embeddedScript(t, assets)
+	for _, want := range []string{
+		"Service health and what your role can manage",
+		"overview-health-title",
+	} {
+		if !strings.Contains(js, want) {
+			t.Errorf("embedded bundle lacks %q: rebuild with make build-web", want)
+		}
+	}
+}
+
 func TestDesktopBundleMatchesDaemonBundle(t *testing.T) {
 	daemon, err := os.ReadFile("dist/index.html")
 	if err != nil {

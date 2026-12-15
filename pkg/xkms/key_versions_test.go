@@ -52,7 +52,7 @@ import (
 func genKey(t *testing.T, svc *XKMSService, tenant, keyID, algorithm string, size int) {
 	t.Helper()
 	_, err := svc.GenerateKey(ctxFor(tenant), &transport.GenerateKeyRequest{
-		Backend: "software", KeyID: keyID, KeyType: "signing", Algorithm: algorithm, KeySize: size, TenantID: tenant,
+		Backend: "software", KeyID: keyID, KeyType: "signing", Algorithm: algorithm, KeySize: size,
 	})
 	require.NoError(t, err)
 }
@@ -69,7 +69,7 @@ func ctxFor(tenant string) context.Context {
 // rotate rotates keyID in tenant and returns the new version.
 func rotate(t *testing.T, svc *XKMSService, tenant, keyID string) uint32 {
 	t.Helper()
-	resp, err := svc.RotateKey(ctxFor(tenant), &transport.RotateKeyRequest{Backend: "software", KeyID: keyID, TenantID: tenant})
+	resp, err := svc.RotateKey(ctxFor(tenant), &transport.RotateKeyRequest{Backend: "software", KeyID: keyID})
 	require.NoError(t, err)
 	return resp.KeyVersion
 }
@@ -498,13 +498,6 @@ func TestRotateScopeKeys_RotatesOnlyTheTargetTenant(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, uint32(1), globex.KeyVersion, "another tenant's key is untouched")
 
-	_, err = svc.RotateScopeKeys(identityCtx("acme"), &transport.RotateScopeKeysRequest{TenantID: "globex"})
-	var binding *TenantBindingError
-	assert.ErrorAs(t, err, &binding, "a tenant cannot rotate another tenant")
-
-	_, err = svc.RotateScopeKeys(systemCtx(), &transport.RotateScopeKeysRequest{TenantID: "globex"})
-	assert.ErrorAs(t, err, &binding, "the system tenant cannot rotate another tenant")
-
 	resp, err = svc.RotateScopeKeys(identityCtx("globex"), &transport.RotateScopeKeysRequest{})
 	require.NoError(t, err)
 	require.Len(t, resp.Results, 1)
@@ -846,10 +839,10 @@ func TestRotateKey_TenantScoped(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, found)
 
-	_, err = svc.RotateKey(identityCtx("globex"), &transport.RotateKeyRequest{Backend: "software", KeyID: "k", TenantID: "globex"})
+	_, err = svc.RotateKey(identityCtx("globex"), &transport.RotateKeyRequest{Backend: "software", KeyID: "k"})
 	assert.ErrorIs(t, err, ErrKeyNotFound, "another tenant's key is not found")
 
-	sig, err := svc.Sign(identityCtx("acme"), &transport.SignRequest{Backend: "software", KeyID: "k", Data: []byte("d"), TenantID: "acme"})
+	sig, err := svc.Sign(identityCtx("acme"), &transport.SignRequest{Backend: "software", KeyID: "k", Data: []byte("d")})
 	require.NoError(t, err)
 	assert.Equal(t, uint32(2), sig.KeyVersion)
 }
@@ -882,11 +875,11 @@ func TestOmittedTenant_CreateThenUseInCallerTenant(t *testing.T) {
 
 	exportable := true
 	_, err = svc.GenerateKey(acme, &transport.GenerateKeyRequest{
-		Backend: "software", KeyID: "src", TenantID: "acme", KeyType: "Symmetric", Algorithm: "Symmetric", KeySize: 256, Exportable: true,
+		Backend: "software", KeyID: "src", KeyType: "Symmetric", Algorithm: "Symmetric", KeySize: 256, Exportable: true,
 	})
 	require.NoError(t, err)
 	exp, err := svc.ExportKey(acme, &transport.ExportKeyRequest{
-		Backend: "software", KeyID: "src", TenantID: "acme", Algorithm: string(backend.WrappingAlgorithmRSA_AES_KEY_WRAP_SHA_256),
+		Backend: "software", KeyID: "src", Algorithm: string(backend.WrappingAlgorithmRSA_AES_KEY_WRAP_SHA_256),
 	})
 	require.NoError(t, err)
 	_, err = svc.ImportKey(acme, &transport.ImportKeyRequest{
@@ -898,43 +891,6 @@ func TestOmittedTenant_CreateThenUseInCallerTenant(t *testing.T) {
 	require.NoError(t, err, "a key imported with no TenantID is used with no TenantID")
 	_, err = svc.ExportKeyMaterial(sys, &transport.ExportKeyMaterialRequest{Backend: "software", KeyID: "imp"})
 	assert.ErrorIs(t, err, ErrKeyNotFound, "the imported key is not in the system tenant")
-}
-
-// TestIdentityLessCreate_ForeignTenantRefused proves a caller with no
-// identity (the system tenant) cannot create or import a key in another tenant.
-func TestIdentityLessCreate_ForeignTenantRefused(t *testing.T) {
-	svc := setupDeriveService(t)
-	sys := context.Background()
-	var refused *TenantBindingError
-
-	_, err := svc.GenerateKey(sys, &transport.GenerateKeyRequest{
-		Backend: "software", KeyID: "gen", TenantID: "acme", KeyType: "signing", Algorithm: "ecdsa",
-	})
-	require.ErrorAs(t, err, &refused, "GenerateKey with no identity naming another tenant")
-
-	req := otaKey("software", "cm4")
-	req.TenantID = "acme"
-	_, err = svc.CreateOTAImageKey(sys, req)
-	require.ErrorAs(t, err, &refused, "CreateOTAImageKey with no identity naming another tenant")
-
-	exportable := true
-	_, err = svc.GenerateKey(sys, &transport.GenerateKeyRequest{
-		Backend: "software", KeyID: "src", KeyType: "Symmetric", Algorithm: "Symmetric", KeySize: 256, Exportable: true,
-	})
-	require.NoError(t, err)
-	exp, err := svc.ExportKey(sys, &transport.ExportKeyRequest{
-		Backend: "software", KeyID: "src", Algorithm: string(backend.WrappingAlgorithmRSA_AES_KEY_WRAP_SHA_256),
-	})
-	require.NoError(t, err)
-	_, err = svc.ImportKey(sys, &transport.ImportKeyRequest{
-		Backend: "software", KeyID: "imp", TenantID: "acme", KeyType: "symmetric", KeySize: 256, Exportable: &exportable,
-		WrappedKeyMaterial: exp.WrappedKeyMaterial, Algorithm: exp.Algorithm, ImportToken: exp.ImportToken, Metadata: exp.Metadata,
-	})
-	require.ErrorAs(t, err, &refused, "ImportKey with no identity naming another tenant")
-
-	acme, err := svc.ListKeys(identityCtx("acme"), "software")
-	require.NoError(t, err)
-	assert.Empty(t, acme.Keys, "no key reached the foreign tenant")
 }
 
 // TestGenerateKey_TenantSymmetricKeyStaysInTenant proves a tenant's
@@ -953,7 +909,7 @@ func TestGenerateKey_TenantSymmetricKeyStaysInTenant(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, globex.Keys)
 
-	_, err = svc.Encrypt(identityCtx("globex"), &transport.EncryptRequest{Backend: "software", KeyID: "aes", Plaintext: []byte("x"), TenantID: "globex"})
+	_, err = svc.Encrypt(identityCtx("globex"), &transport.EncryptRequest{Backend: "software", KeyID: "aes", Plaintext: []byte("x")})
 	assert.ErrorIs(t, err, ErrKeyNotFound)
 }
 

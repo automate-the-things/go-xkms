@@ -11,6 +11,7 @@
 //  2. Commercial License
 //     Contact licensing@automatethethings.com for commercial licensing options.
 
+import { UnsupportedSignatureAlgorithmError } from '../errors.js';
 import { encodePathSegment, type HttpCore } from '../http.js';
 import type {
   SSHAddAuthorizedKeyRequest,
@@ -80,8 +81,14 @@ export class SshClient {
   }
 
   /** POST /xkms/v1/ssh/keys/{scope}/{owner}/{name}/sign */
-  sign(scope: string, owner: string, name: string, req: SSHSignRequest): Promise<SSHSignResponse> {
-    return this.http.request('POST', keyPath(scope, owner, name, '/sign'), { body: req });
+  async sign(scope: string, owner: string, name: string, req: SSHSignRequest): Promise<SSHSignResponse> {
+    const res = await this.http.request<SSHSignResponse>('POST', keyPath(scope, owner, name, '/sign'), {
+      body: req,
+    });
+    if (req.algorithm && res.format !== req.algorithm) {
+      throw new UnsupportedSignatureAlgorithmError(req.algorithm, res.format);
+    }
+    return res;
   }
 
   // ------------------------------------------------------------------

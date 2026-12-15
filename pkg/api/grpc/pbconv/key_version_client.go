@@ -27,8 +27,7 @@ var _ transport.KeyVersionService = KeyVersionClient{}
 // xkms.v1 client. The gRPC and Unix-socket transports, which both speak the
 // generated protocol, delegate to it once they hold a connection. Errors are
 // the server's gRPC status errors, unchanged. The tenant of every call is the
-// caller's, which the server takes from the authenticated identity; only
-// RotateScopeKeys carries a tenant on the wire.
+// caller's, which the server takes from the authenticated identity.
 type KeyVersionClient struct {
 	// Client is the connected generated client.
 	Client pb.KeystoreServiceClient
@@ -111,7 +110,7 @@ func (c KeyVersionClient) RotateScopeKeys(ctx context.Context, req *transport.Ro
 	if req == nil {
 		return nil, ErrNilRequest
 	}
-	resp, err := c.Client.RotateScopeKeys(ctx, &pb.RotateScopeKeysRequest{TenantId: req.TenantID})
+	resp, err := c.Client.RotateScopeKeys(ctx, &pb.RotateScopeKeysRequest{})
 	if err != nil {
 		return nil, err
 	}

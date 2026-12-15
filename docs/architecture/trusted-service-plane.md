@@ -11,7 +11,7 @@ Facts are from go-xkms c9a1cdb25, go-qrdb b65df70 and #722, go-quicbaas 0f45b54 
 | Row | Status | Blocked on |
 |---|---|---|
 | `attested-caller-gate` | planned | nothing |
-| `trust-roots` | planned | nothing |
+| `trust-roots` | in progress | nothing |
 | `image-signing` | planned | nothing |
 | `workload-identity` | planned | go-qrdb accepting `spiffe://<tenant>/...` (ordered 00:32Z) |
 | `transparency-log` | planned | go-qrdb's verifiable-log type (#721/#722) |
