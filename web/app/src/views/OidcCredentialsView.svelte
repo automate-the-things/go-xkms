@@ -379,7 +379,7 @@
           </tr>
         {/each}
         {#if list.length === 0}
-          <tr><td colspan="6" class="text-center text-base-content/60 py-6">{empty}</td></tr>
+          <tr><td colspan="6" class="text-center text-base-content/70 py-6">{empty}</td></tr>
         {/if}
       </tbody>
     </table>
