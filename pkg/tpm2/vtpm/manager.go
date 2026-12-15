@@ -87,22 +87,30 @@ type Config struct {
 
 	// Logger receives lifecycle events. Nil uses slog.Default().
 	Logger *slog.Logger
+
+	// Generations keeps each vTPM's generation and state digest. Nil keeps
+	// them in files under <StateDir>/_generations.
+	Generations GenerationStore
 }
 
 // Status describes one tenant's vTPM.
 type Status struct {
 	Tenant   string
+	Instance string // the name of a named instance; empty for a tenant
+	Mode     Mode
 	Running  bool
 	PID      int
-	Socket   string
+	Socket   string // the command socket (ModeServer)
+	Control  string // the control socket QEMU connects to (ModeQEMU)
 	Restarts int64
 }
 
 // Manager starts, stops and supervises per-tenant vTPMs.
 type Manager struct {
-	cfg    Config
-	keys   StateKeyProvider
-	logger *slog.Logger
+	cfg         Config
+	keys        StateKeyProvider
+	logger      *slog.Logger
+	generations GenerationStore
 
 	mu        sync.Mutex
 	instances map[string]*instance
@@ -111,9 +119,18 @@ type Manager struct {
 
 // instance is one tenant's supervised swtpm process.
 type instance struct {
-	tenant   string
+	tenant   string // the vTPM's ID: a tenant, or InstanceID(name)
+	name     string // a named instance's name; empty for a tenant
+	mode     Mode
+	runAs    *Credential
 	stateDir string
+	sockDir  string // a named instance's private socket directory
 	socket   string
+	ctrl     string
+
+	// stopErr is the failure to record the generation at the final exit,
+	// set by supervise before it closes stopped.
+	stopErr error
 
 	stop     chan struct{} // closed to end supervision
 	stopped  chan struct{} // closed when the supervisor has returned
@@ -149,11 +166,16 @@ func NewManager(cfg Config, keys StateKeyProvider) (*Manager, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	generations := cfg.Generations
+	if generations == nil {
+		generations = &fileGenerations{dir: filepath.Join(cfg.StateDir, generationsDir)}
+	}
 	return &Manager{
-		cfg:       cfg,
-		keys:      keys,
-		logger:    logger,
-		instances: make(map[string]*instance),
+		cfg:         cfg,
+		keys:        keys,
+		logger:      logger,
+		generations: generations,
+		instances:   make(map[string]*instance),
 	}, nil
 }
 
@@ -185,33 +207,51 @@ func resolveBinary(binary string) (string, error) {
 
 // Start starts the tenant's vTPM and returns once it answers a command, which
 // it does only after its state has decrypted and loaded. Starting a running
-// vTPM is a no-op.
+// vTPM is a no-op. A vTPM whose state is not the state recorded at its last
+// stop is refused with a *StateMismatchError.
 func (m *Manager) Start(ctx context.Context, tenant string) error {
-	if m.closed.Load() {
-		return ErrManagerClosed
-	}
 	if err := validateTenant(tenant); err != nil {
 		return err
+	}
+	inst := m.newInstance(tenant, ModeServer)
+	inst.socket = filepath.Join(m.cfg.RunDir, "vtpm-"+tenant+".sock")
+	return m.start(ctx, inst)
+}
+
+// newInstance returns the instance of the vTPM id, in mode.
+func (m *Manager) newInstance(id string, mode Mode) *instance {
+	return &instance{
+		tenant:   id,
+		mode:     mode,
+		stateDir: filepath.Join(m.cfg.StateDir, id),
+		stop:     make(chan struct{}),
+		stopped:  make(chan struct{}),
+	}
+}
+
+// start starts inst unless a vTPM with its ID is running.
+func (m *Manager) start(ctx context.Context, inst *instance) error {
+	if m.closed.Load() {
+		return ErrManagerClosed
 	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if _, ok := m.instances[tenant]; ok {
+	if running, ok := m.instances[inst.tenant]; ok {
+		if running.mode != inst.mode {
+			return &StartError{Tenant: inst.tenant, Err: ErrModeConflict}
+		}
 		return nil
 	}
 
-	inst := &instance{
-		tenant:   tenant,
-		stateDir: filepath.Join(m.cfg.StateDir, tenant),
-		socket:   filepath.Join(m.cfg.RunDir, "vtpm-"+tenant+".sock"),
-		stop:     make(chan struct{}),
-		stopped:  make(chan struct{}),
-	}
 	if err := os.MkdirAll(inst.stateDir, 0o700); err != nil {
-		return &StartError{Tenant: tenant, Err: err}
+		return &StartError{Tenant: inst.tenant, Err: err}
 	}
 	if err := os.MkdirAll(m.cfg.RunDir, 0o700); err != nil {
-		return &StartError{Tenant: tenant, Err: err}
+		return &StartError{Tenant: inst.tenant, Err: err}
+	}
+	if err := prepareRunAs(inst); err != nil {
+		return &StartError{Tenant: inst.tenant, Err: err}
 	}
 
 	proc, err := m.spawn(inst)
@@ -219,27 +259,34 @@ func (m *Manager) Start(ctx context.Context, tenant string) error {
 		return err
 	}
 	if err := m.awaitReady(ctx, inst, proc); err != nil {
-		return errors.Join(err, m.kill(inst, proc))
+		return errors.Join(err, m.kill(inst, proc), proc.recordErr)
 	}
 	inst.running.Store(true)
 
-	m.instances[tenant] = inst
+	m.instances[inst.tenant] = inst
 	go m.supervise(inst, proc)
-	m.logger.Info("vTPM started", slog.String("tenant", tenant), slog.Int64("pid", inst.pid.Load()))
+	m.logger.Info("vTPM started", slog.String("tenant", inst.tenant), slog.String("mode", string(inst.mode)),
+		slog.Int64("pid", inst.pid.Load()))
 	return nil
 }
 
 // Stop stops the tenant's vTPM and ends its supervision. swtpm saves its
 // state on SIGTERM; a process that has not exited after stopTimeout is
-// killed.
+// killed. The generation and digest of the state it left are recorded; a
+// failure to record them is a *StopError.
 func (m *Manager) Stop(tenant string) error {
 	if err := validateTenant(tenant); err != nil {
 		return err
 	}
+	return m.stop(tenant)
+}
+
+// stop stops the vTPM id.
+func (m *Manager) stop(id string) error {
 	m.mu.Lock()
-	inst, ok := m.instances[tenant]
+	inst, ok := m.instances[id]
 	if ok {
-		delete(m.instances, tenant)
+		delete(m.instances, id)
 	}
 	m.mu.Unlock()
 	if !ok {
@@ -248,7 +295,7 @@ func (m *Manager) Stop(tenant string) error {
 
 	close(inst.stop)
 	if err := inst.signal(syscall.SIGTERM); err != nil {
-		return &StopError{Tenant: tenant, Err: err}
+		return &StopError{Tenant: id, Err: err}
 	}
 
 	timer := time.NewTimer(stopTimeout)
@@ -257,30 +304,44 @@ func (m *Manager) Stop(tenant string) error {
 	case <-inst.stopped:
 	case <-timer.C:
 		if err := inst.signal(syscall.SIGKILL); err != nil {
-			return &StopError{Tenant: tenant, Err: err}
+			return &StopError{Tenant: id, Err: err}
 		}
 		<-inst.stopped
 	}
-	m.logger.Info("vTPM stopped", slog.String("tenant", tenant))
+	if inst.stopErr != nil {
+		return &StopError{Tenant: id, Err: inst.stopErr}
+	}
+	m.logger.Info("vTPM stopped", slog.String("tenant", id))
 	return nil
 }
 
 // Status reports the tenant's vTPM. A tenant with no vTPM reports
 // Running false.
 func (m *Manager) Status(tenant string) Status {
+	return m.status(tenant)
+}
+
+// status reports the vTPM id.
+func (m *Manager) status(id string) Status {
 	m.mu.Lock()
-	inst, ok := m.instances[tenant]
+	inst, ok := m.instances[id]
 	m.mu.Unlock()
 	if !ok {
-		return Status{Tenant: tenant}
+		return Status{Tenant: id}
 	}
-	return Status{
-		Tenant:   tenant,
+	st := Status{
+		Tenant:   id,
+		Mode:     inst.mode,
 		Running:  inst.running.Load(),
 		PID:      int(inst.pid.Load()),
-		Socket:   inst.socket,
 		Restarts: inst.restarts.Load(),
 	}
+	if inst.mode == ModeQEMU {
+		st.Control = inst.ctrl
+	} else {
+		st.Socket = inst.socket
+	}
+	return st
 }
 
 // Transport returns a connection to the tenant's vTPM command channel. It
@@ -295,6 +356,9 @@ func (m *Manager) Transport(tenant string) (transport.TPMCloser, error) {
 	m.mu.Unlock()
 	if !ok {
 		return nil, ErrNotRunning
+	}
+	if inst.mode == ModeQEMU {
+		return nil, ErrControlMode
 	}
 	socket := inst.socket
 	return &socketTransport{dial: func() (net.Conn, error) {
@@ -326,8 +390,9 @@ func (m *Manager) Close() error {
 // process is one run of a swtpm process. done is closed when it exits, after
 // err holds its exit status, so any number of waiters can observe the exit.
 type process struct {
-	done chan struct{}
-	err  error
+	done      chan struct{}
+	err       error
+	recordErr error // the failure to record the generation after the exit
 }
 
 // spawn starts one swtpm process for inst. It does not wait for the
@@ -338,6 +403,9 @@ type process struct {
 // process exists", must call awaitReady on the result and set inst.running
 // itself once that succeeds -- as Start and supervise's restart both do.
 func (m *Manager) spawn(inst *instance) (*process, error) {
+	if err := m.checkGeneration(inst); err != nil {
+		return nil, err
+	}
 	key, err := m.keys.StateKey(inst.tenant)
 	if err != nil {
 		return nil, &StateKeyError{Tenant: inst.tenant, Err: err}
@@ -348,7 +416,7 @@ func (m *Manager) spawn(inst *instance) (*process, error) {
 
 	// A stale socket from a process that died without cleaning up would make
 	// swtpm fail to bind.
-	if err := os.Remove(inst.socket); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := os.Remove(inst.listenSocket()); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, &StartError{Tenant: inst.tenant, Err: err}
 	}
 
@@ -360,13 +428,9 @@ func (m *Manager) spawn(inst *instance) (*process, error) {
 	// #nosec G204 -- m.cfg.Binary is resolved and verified once, by
 	// resolveBinary in NewManager, to a regular, executable file; this is
 	// not a re-search of a tainted PATH value at every Start.
-	cmd := exec.Command(m.cfg.Binary, "socket", "--tpm2",
-		"--tpmstate", "dir="+inst.stateDir+",mode=0600",
-		"--server", "type=unixio,path="+inst.socket+",mode=0600",
-		"--key", "fd=3,mode=aes-256-cbc,format=binary",
-		"--flags", "not-need-init,startup-clear",
-		"--log", "level=0")
+	cmd := exec.Command(m.cfg.Binary, inst.args()...)
 	cmd.ExtraFiles = []*os.File{keyRead}
+	cmd.SysProcAttr = runAsAttr(inst.runAs)
 
 	if err := cmd.Start(); err != nil {
 		return nil, &StartError{Tenant: inst.tenant, Err: errors.Join(err, keyRead.Close(), keyWrite.Close())}
@@ -387,6 +451,13 @@ func (m *Manager) spawn(inst *instance) (*process, error) {
 	go func() {
 		proc.err = cmd.Wait()
 		inst.running.Store(false)
+		// Every exit, a stop or a crash, records the generation and the
+		// digest of the state the process left, before anyone can start
+		// the next process over it.
+		if err := m.recordGeneration(inst); err != nil {
+			proc.recordErr = err
+			m.logger.Error("vTPM generation not recorded", slog.String("tenant", inst.tenant), slog.Any("error", err))
+		}
 		close(proc.done)
 	}()
 	return proc, nil
@@ -409,7 +480,7 @@ func (m *Manager) awaitReady(ctx context.Context, inst *instance, proc *process)
 		case <-deadline.C:
 			return &StartError{Tenant: inst.tenant, Err: context.DeadlineExceeded}
 		case <-poll.C:
-			if probeReady(inst.socket) == nil {
+			if inst.probe() == nil {
 				return nil
 			}
 		}
@@ -469,6 +540,7 @@ func (m *Manager) supervise(inst *instance, proc *process) {
 		case <-inst.stop:
 			if proc != nil {
 				<-proc.done
+				inst.stopErr = proc.recordErr
 			}
 			return
 		case <-exitOf(proc):
@@ -596,8 +668,41 @@ func waitIgnoringKill(cmd *exec.Cmd) error {
 // validateTenant refuses a tenant ID that cannot safely name a directory
 // and socket.
 func validateTenant(tenant string) error {
-	if tenant == "" || tenant == "." || tenant == ".." || strings.ContainsAny(tenant, `/\`) {
+	if tenant == "" || tenant == "." || tenant == ".." || strings.ContainsAny(tenant, `/\`) || reservedID(tenant) {
 		return ErrInvalidTenant
 	}
 	return nil
+}
+
+
+// args returns the swtpm arguments of inst. A ModeServer vTPM serves
+// commands on its socket and is initialized by swtpm itself; a ModeQEMU vTPM
+// has only the control channel, over which QEMU passes the data channel and
+// initializes the TPM.
+func (i *instance) args() []string {
+	args := []string{"socket", "--tpm2", "--tpmstate", "dir=" + i.stateDir + ",mode=0600"}
+	if i.mode == ModeQEMU {
+		args = append(args, "--ctrl", "type=unixio,path="+i.ctrl+",mode=0600")
+	} else {
+		args = append(args, "--server", "type=unixio,path="+i.socket+",mode=0600",
+			"--flags", "not-need-init,startup-clear")
+	}
+	return append(args, "--key", "fd=3,mode=aes-256-cbc,format=binary", "--log", "level=0")
+}
+
+// listenSocket is the socket inst's swtpm binds and readiness probes.
+func (i *instance) listenSocket() string {
+	if i.mode == ModeQEMU {
+		return i.ctrl
+	}
+	return i.socket
+}
+
+// probe reports whether inst's swtpm is ready: a ModeServer vTPM once it
+// answers a TPM command, a ModeQEMU vTPM once its control channel answers.
+func (i *instance) probe() error {
+	if i.mode == ModeQEMU {
+		return probeCtrl(i.ctrl)
+	}
+	return probeReady(i.socket)
 }
