@@ -678,7 +678,7 @@ func TestIssueAKCertificate_ExternalSigner_ECDSA(t *testing.T) {
 	request := createTestCertRequest(t, signerKey, issuerCert)
 	request.Subject.CommonName = "Test AK Certificate"
 
-	cert, err := ca.IssueAKCertificate(context.Background(), request, akKey.Public())
+	cert, err := ca.issueAKCertificate(context.Background(), request, akKey.Public())
 	if err != nil {
 		t.Fatalf("IssueAKCertificate() returned unexpected error: %v", err)
 	}
@@ -764,7 +764,7 @@ func TestIssueAKCertificate_ExternalSigner_Ed25519(t *testing.T) {
 		IssuerCert: issuerCert,
 	}
 
-	cert, err := ca.IssueAKCertificate(context.Background(), request, akEd25519Key.Public())
+	cert, err := ca.issueAKCertificate(context.Background(), request, akEd25519Key.Public())
 	if err != nil {
 		t.Fatalf("IssueAKCertificate() with Ed25519 returned unexpected error: %v", err)
 	}
@@ -795,7 +795,7 @@ func TestIssueAKCertificate_ExternalSigner_RSA(t *testing.T) {
 	request := createTestCertRequest(t, signerKey, issuerCert)
 	request.Subject.CommonName = "RSA AK Certificate"
 
-	cert, err := ca.IssueAKCertificate(context.Background(), request, akKey.Public())
+	cert, err := ca.issueAKCertificate(context.Background(), request, akKey.Public())
 	if err != nil {
 		t.Fatalf("IssueAKCertificate() with RSA returned unexpected error: %v", err)
 	}
@@ -814,7 +814,7 @@ func TestIssueAKCertificate_NotInitialized(t *testing.T) {
 
 	request := createTestCertRequest(t, signerKey, issuerCert)
 
-	_, err := ca.IssueAKCertificate(context.Background(), request, akKey.Public())
+	_, err := ca.issueAKCertificate(context.Background(), request, akKey.Public())
 	if !errors.Is(err, ErrNotInitialized) {
 		t.Errorf("IssueAKCertificate() error = %v, want %v", err, ErrNotInitialized)
 	}
@@ -827,7 +827,7 @@ func TestIssueAKCertificate_NilPublicKey(t *testing.T) {
 
 	request := createTestCertRequest(t, signerKey, issuerCert)
 
-	_, err := ca.IssueAKCertificate(context.Background(), request, nil)
+	_, err := ca.issueAKCertificate(context.Background(), request, nil)
 	if !errors.Is(err, ErrTCGInvalidPublicKey) {
 		t.Errorf("IssueAKCertificate(nil pubkey) error = %v, want %v", err, ErrTCGInvalidPublicKey)
 	}
@@ -844,7 +844,7 @@ func TestIssueAKCertificate_UnsupportedKeyType(t *testing.T) {
 	type unsupportedKey struct{}
 	var badKey unsupportedKey
 
-	_, err := ca.IssueAKCertificate(context.Background(), request, badKey)
+	_, err := ca.issueAKCertificate(context.Background(), request, badKey)
 	if !errors.Is(err, ErrTCGInvalidPublicKey) {
 		t.Errorf("IssueAKCertificate(unsupported key type) error = %v, want %v", err, ErrTCGInvalidPublicKey)
 	}
@@ -863,7 +863,7 @@ func TestIssueAKCertificate_SignerWithoutIssuerCert(t *testing.T) {
 		// IssuerCert intentionally omitted
 	}
 
-	_, err := ca.IssueAKCertificate(context.Background(), request, akKey.Public())
+	_, err := ca.issueAKCertificate(context.Background(), request, akKey.Public())
 	if !errors.Is(err, ErrTCGInvalidIssuer) {
 		t.Errorf("IssueAKCertificate(signer without issuerCert) error = %v, want %v", err, ErrTCGInvalidIssuer)
 	}
@@ -883,7 +883,7 @@ func TestIssueAKCertificate_WithSANs(t *testing.T) {
 		IPs: []string{"10.0.0.42"},
 	}
 
-	cert, err := ca.IssueAKCertificate(context.Background(), request, akKey.Public())
+	cert, err := ca.issueAKCertificate(context.Background(), request, akKey.Public())
 	if err != nil {
 		t.Fatalf("IssueAKCertificate() with SANs returned unexpected error: %v", err)
 	}
@@ -908,7 +908,7 @@ func TestIssueAKCertificate_CertStoreError(t *testing.T) {
 	request := createTestCertRequest(t, signerKey, issuerCert)
 	request.Subject.CommonName = "AK Store Fail"
 
-	_, err := ca.IssueAKCertificate(context.Background(), request, akKey.Public())
+	_, err := ca.issueAKCertificate(context.Background(), request, akKey.Public())
 	if !errors.Is(err, ErrStorageError) {
 		t.Errorf("IssueAKCertificate() with storage error = %v, want wrapping %v", err, ErrStorageError)
 	}
@@ -1417,7 +1417,7 @@ func TestIssueAKCertificate_ConcurrentAccess(t *testing.T) {
 				Signer:     signerKey,
 				IssuerCert: issuerCert,
 			}
-			_, err = ca.IssueAKCertificate(context.Background(), request, akKey.Public())
+			_, err = ca.issueAKCertificate(context.Background(), request, akKey.Public())
 			errCh <- err
 		}(i)
 	}
@@ -1475,7 +1475,7 @@ func TestIssueEKAndAKCertificates_UniqueSerials(t *testing.T) {
 			IssuerCert: issuerCert,
 		}
 
-		cert, err := ca.IssueAKCertificate(context.Background(), request, akKey.Public())
+		cert, err := ca.issueAKCertificate(context.Background(), request, akKey.Public())
 		if err != nil {
 			t.Fatalf("IssueAKCertificate() iteration %d returned error: %v", i, err)
 		}
@@ -1527,7 +1527,7 @@ func TestIssueAKCertificate_NotBeforeBackdated(t *testing.T) {
 	request := createTestCertRequest(t, signerKey, issuerCert)
 	request.Subject.CommonName = "Backdated AK"
 
-	cert, err := ca.IssueAKCertificate(context.Background(), request, akKey.Public())
+	cert, err := ca.issueAKCertificate(context.Background(), request, akKey.Public())
 	if err != nil {
 		t.Fatalf("IssueAKCertificate() returned unexpected error: %v", err)
 	}
@@ -1715,9 +1715,14 @@ func TestIssueEKAndAKCertificate_RecordTheIssuingTenant(t *testing.T) {
 	require.NoError(t, err)
 	requireRecordedTenant(t, ca, ekDER, "tenant-a")
 
-	akDER, err := ca.IssueAKCertificateRaw(context.Background(), "ak-tenant", "Test Org", pubDER, "tenant-b")
+	// The AK is signed by the issuance step CompleteAKActivation runs once
+	// residency is proven (the direct AK route is refused, go-xkms#2859).
+	akCert, err := ca.issueAKCertificate(context.Background(), &CertificateRequest{
+		TenantID: "tenant-b",
+		Subject:  Subject{CommonName: "ak-tenant", Organization: "Test Org"},
+	}, generateTestECDSAKey(t).Public())
 	require.NoError(t, err)
-	requireRecordedTenant(t, ca, akDER, "tenant-b")
+	requireRecordedTenant(t, ca, akCert.Raw, "tenant-b")
 }
 
 // TestSignTCGCSRIDevID_RecordsTheIssuingTenant proves that the IAK and IDevID

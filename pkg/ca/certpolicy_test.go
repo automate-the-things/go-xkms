@@ -148,7 +148,7 @@ func issueAllCAPaths(t *testing.T) []caPolicyCase {
 
 	akKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	akCert, err := testCA.IssueAKCertificate(ctx, &CertificateRequest{
+	akCert, err := testCA.issueAKCertificate(ctx, &CertificateRequest{
 		TenantID: testTenant,
 		Subject:  Subject{CommonName: "tpm-ak", Organization: "Test Organization"},
 	}, &akKey.PublicKey)
@@ -270,7 +270,7 @@ func TestCertificatePolicy_EndpointsReachEveryPath(t *testing.T) {
 
 	akKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	akCert, err := testCA.IssueAKCertificate(ctx, &CertificateRequest{
+	akCert, err := testCA.issueAKCertificate(ctx, &CertificateRequest{
 		TenantID: testTenant,
 		Subject:  Subject{CommonName: "reach-ak"},
 	}, &akKey.PublicKey)
