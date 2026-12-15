@@ -314,6 +314,11 @@ type AttestationResult struct {
 	// (Android key attestation and EK certificate appraisals).
 	TrustAnchor string `json:"trust_anchor,omitempty"`
 
+	// TrustRootLists are the positions of the signed trust-root lists the
+	// platform trust-root store held when the appraisal read it to judge
+	// withdrawn roots (docs/SPEC.md trust-root-list-sync).
+	TrustRootLists []truststore.RootListPosition `json:"trust_root_lists,omitempty"`
+
 	// BootState is the verified boot state an Android key attestation
 	// claims in its hardware-enforced root of trust.
 	BootState string `json:"boot_state,omitempty"`
@@ -805,7 +810,7 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 	now := a.now()
 	result := &AttestationResult{AppraisedAt: now.UTC(), ReferenceValues: req.ReferenceValues}
 
-	akKey, akCheck, anchor, err := a.appraiseAKCertificate(ctx, tenant, req.AKCertificatePEM, now)
+	akKey, akCheck, anchor, err := a.appraiseAKCertificate(ctx, tenant, req.AKCertificatePEM, now, result)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -917,7 +922,7 @@ func finishVerdict(result *AttestationResult) {
 
 // appraiseAKCertificate chains the AK certificate to the tenant's ak-root
 // endorsements. It returns the certified key when the check passes.
-func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, chainPEM []byte, now time.Time) (crypto.PublicKey, AppraisalCheck, string, error) {
+func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, chainPEM []byte, now time.Time, result *AttestationResult) (crypto.PublicKey, AppraisalCheck, string, error) {
 	if len(chainPEM) == 0 {
 		return nil, absentCheck(AppraisalCheckAKCertificate, "no attestation key certificate in evidence"), "", nil
 	}
@@ -928,10 +933,11 @@ func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, ch
 	if len(roots) == 0 {
 		return nil, absentCheck(AppraisalCheckAKCertificate, "no ak-root endorsement is stored; the attestation key certificate cannot be chained"), "", nil
 	}
-	withdrawn, err := a.withdrawnPlatformRoots()
+	withdrawn, positions, err := a.withdrawnPlatformRoots()
 	if err != nil {
 		return nil, AppraisalCheck{}, "", err
 	}
+	result.TrustRootLists = positions
 	pool := x509.NewCertPool()
 	anchors := make(map[string]string, len(roots))
 	anchored, skipped := 0, 0
@@ -969,23 +975,32 @@ func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, ch
 	return key, AppraisalCheck{Name: AppraisalCheckAKCertificate, Outcome: AppraisalPass}, anchors[truststore.Fingerprint(root)], nil
 }
 
-// akTrustAnchor names the stored ak-root endorsement a verified attestation
-// key certificate chains to: the first verified chain's root.
 // withdrawnPlatformRoots returns the fingerprints the platform trust-root
 // store holds in quarantine or has removed, read afresh on each appraisal
 // so a withdrawal takes effect at once. With no store configured it
 // returns none.
-func (a *Appraiser) withdrawnPlatformRoots() (map[string]struct{}, error) {
+func (a *Appraiser) withdrawnPlatformRoots() (map[string]struct{}, []truststore.RootListPosition, error) {
 	if a.platformRoots == nil {
-		return nil, nil
+		return nil, nil, nil
+	}
+	// The list positions are read first: a list applied after this read
+	// only withdraws more, so the appraisal never reports a position newer
+	// than the withdrawals it judged by.
+	var positions []truststore.RootListPosition
+	if positioner, ok := a.platformRoots.(truststore.RootListPositioner); ok {
+		held, err := positioner.RootListPositions()
+		if err != nil {
+			return nil, nil, &StoreError{Op: "list", Key: "platform trust-root list positions", Err: err}
+		}
+		positions = held
 	}
 	certs, err := a.platformRoots.CertificatesByPurpose(truststore.PurposeSynced)
 	if err != nil {
-		return nil, &StoreError{Op: "list", Key: "platform trust roots", Err: err}
+		return nil, nil, &StoreError{Op: "list", Key: "platform trust roots", Err: err}
 	}
 	removed, err := a.platformRoots.RemovedFingerprints()
 	if err != nil {
-		return nil, &StoreError{Op: "list", Key: "removed platform trust roots", Err: err}
+		return nil, nil, &StoreError{Op: "list", Key: "removed platform trust roots", Err: err}
 	}
 	withdrawn := make(map[string]struct{}, len(certs)+len(removed))
 	for _, cert := range certs {
@@ -994,7 +1009,7 @@ func (a *Appraiser) withdrawnPlatformRoots() (map[string]struct{}, error) {
 	for _, fingerprint := range removed {
 		withdrawn[fingerprint] = struct{}{}
 	}
-	return withdrawn, nil
+	return withdrawn, positions, nil
 }
 
 // appraiseEventLog replays the optional event log against the quoted boot
