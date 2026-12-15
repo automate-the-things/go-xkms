@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+	"github.com/jeremyhahn/go-xkms/sdk/go/attestation/android"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	"github.com/jeremyhahn/go-xkms/sdk/go/truststore"
 	"github.com/jeremyhahn/go-xkms/sdk/go/xkmstest"
@@ -225,7 +226,7 @@ func TestRunDeviceAttest_ReplayedChainWithEchoedNonceIsRefused(t *testing.T) {
 		runErr = runDeviceAttest(deviceAttestTestCmd(), []string{"signing-key"})
 	})
 	require.ErrorIs(t, runErr, ErrDeviceAttestVerifyFailed)
-	require.ErrorIs(t, runErr, xkms.ErrAndroidNonceMismatch)
+	require.ErrorIs(t, runErr, android.ErrNonceMismatch)
 	assert.Contains(t, out, "Nonce Match:     true")
 	assert.Contains(t, out, "Chain Status:        FAILED")
 	assert.NotContains(t, out, "VERIFIED")

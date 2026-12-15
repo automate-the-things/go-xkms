@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+	"github.com/jeremyhahn/go-xkms/sdk/go/autofill"
 	"github.com/jeremyhahn/go-xkms/xkey/pkg/gui/services"
 )
 
@@ -74,8 +75,8 @@ func setDistinctFieldValue(t *testing.T, fv reflect.Value, name string, seed int
 	case reflect.Pointer:
 		if fv.Type() == reflect.TypeOf((*xkms.AutoFillPolicy)(nil)) {
 			fv.Set(reflect.ValueOf(&xkms.AutoFillPolicy{
-				FillMode:              xkms.FillModeAutoFill,
-				TOTPPolicy:            xkms.TOTPPolicyAuto,
+				FillMode:              autofill.FillModeAutoFill,
+				TOTPPolicy:            autofill.TOTPPolicyAuto,
 				SessionTimeoutSec:     seed,
 				RequireAuthentication: seed%2 == 0,
 				AllowedDomains:        []string{fmt.Sprintf("allowed-%d.example", seed)},

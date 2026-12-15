@@ -33,6 +33,7 @@ import (
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
+	"github.com/jeremyhahn/go-xkms/sdk/go/xkmstest"
 )
 
 // This file is the end-to-end proof that BridgeConfig.TPM is wired to
@@ -69,7 +70,7 @@ func enrollmentTPM(t *testing.T) xkms.TrustedPlatformModule {
 	// certificate store stands in for the manufacturer. A CSR without an EK
 	// certificate is not a CSR a CA can act on, so this is required, not
 	// convenience.
-	certStore := xkms.NewTPMMemoryCertStore(logger)
+	certStore := xkmstest.NewTPMMemoryCertStore(logger)
 
 	config := xkms.DefaultTPMConfig
 	config.UseSimulator = false // the transport is supplied explicitly
