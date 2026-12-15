@@ -23,9 +23,9 @@
 // restarted process.
 //
 // Named instances run beside the tenant vTPMs, each as its own user, in
-// server or QEMU control mode. Every exit of a vTPM records its generation
-// and state digest, and a start over state that does not match the record
-// is refused. See docs/tpm-policies/architecture.md.
+// server or QEMU control mode. Every exit of a named instance records its
+// generation and state digest, and a start over state that does not match
+// the record is refused. See docs/tpm-policies/architecture.md.
 package vtpm
 
 import (
@@ -233,8 +233,8 @@ func resolveBinary(binary string) (string, error) {
 
 // Start starts the tenant's vTPM and returns once it answers a command, which
 // it does only after its state has decrypted and loaded. Starting a running
-// vTPM is a no-op. A vTPM whose state is not the state recorded at its last
-// stop is refused with a *StateMismatchError.
+// vTPM is a no-op. Tenant vTPMs keep no generation record; named instances
+// do (see StartInstance).
 func (m *Manager) Start(ctx context.Context, tenant string) error {
 	if err := validateTenant(tenant); err != nil {
 		return err
@@ -330,8 +330,8 @@ func (m *Manager) start(ctx context.Context, inst *instance) error {
 
 // Stop stops the tenant's vTPM and ends its supervision. swtpm saves its
 // state on SIGTERM; a process that has not exited after stopTimeout is
-// killed. The generation and digest of the state it left are recorded; a
-// failure to record them is a *StopError.
+// killed. For a named instance the generation and digest of the state it
+// left are recorded; a failure to record them is a *StopError.
 func (m *Manager) Stop(tenant string) error {
 	if err := validateTenant(tenant); err != nil {
 		return err
