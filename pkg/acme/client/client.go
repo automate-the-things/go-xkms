@@ -335,8 +335,13 @@ func (c *Client) fetchCABundle(directoryURL string) ([]*x509.Certificate, error)
 			MinVersion: tls.VersionTLS13,
 		},
 	}
+	var rt http.RoundTripper = transport
+	if c.config.RequireHTTPS {
+		// The bundle fetch and its redirects stay on https as well.
+		rt = httpsOnlyTransport{next: transport}
+	}
 	httpClient := &http.Client{
-		Transport: transport,
+		Transport: rt,
 		Timeout:   30 * time.Second,
 	}
 
