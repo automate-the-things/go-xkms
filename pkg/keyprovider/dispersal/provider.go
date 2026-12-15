@@ -91,6 +91,11 @@ func New(ctx context.Context, cfg Config) (*Provider, error) {
 			return nil, ErrNoManifestKey
 		}
 		st = &k.st
+	case *PostQuantumManifestKey:
+		if k == nil || k.entry == nil {
+			return nil, ErrNoManifestKey
+		}
+		st = &k.entry.st
 	default:
 		return nil, fmt.Errorf("%w: %T", ErrUnsupportedManifestKey, cfg.ManifestKey)
 	}
@@ -109,7 +114,7 @@ func New(ctx context.Context, cfg Config) (*Provider, error) {
 		return nil, err
 	}
 	defer st.end()
-	priv, err := cfg.ManifestKey.PrivateKey(ctx)
+	priv, err := cfg.ManifestKey.privateKey(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("dispersal: open manifest key: %w", err)
 	}
@@ -215,7 +220,7 @@ func (p *Provider) unwrap(ctx context.Context, info []byte, objectID string, wra
 		return nil, err
 	}
 	defer p.st.end()
-	priv, err := p.key.PrivateKey(ctx)
+	priv, err := p.key.privateKey(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("dispersal: open manifest key for unwrap: %w", err)
 	}
