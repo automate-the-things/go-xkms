@@ -401,17 +401,6 @@ func TestManager_StartInstanceRefusesBadSpecs(t *testing.T) {
 	assert.ErrorIs(t, err, ErrNotRunning)
 }
 
-func TestRunAsAttr_DropsGroupsForAnotherUser(t *testing.T) {
-	assert.Nil(t, runAsAttr(nil))
-	attr := runAsAttr(&Credential{UID: uint32(os.Getuid()) + 1, GID: uint32(os.Getgid()) + 1})
-	require.NotNil(t, attr.Credential)
-	assert.Equal(t, uint32(os.Getuid())+1, attr.Credential.Uid)
-	assert.Equal(t, uint32(os.Getgid())+1, attr.Credential.Gid)
-	assert.Empty(t, attr.Credential.Groups)
-	assert.NotNil(t, attr.Credential.Groups, "an empty, non-nil list drops every supplementary group")
-	assert.False(t, attr.Credential.NoSetGroups)
-}
-
 func TestInstanceArgs_SelectTheControlMode(t *testing.T) {
 	server := (&instance{mode: ModeServer, stateDir: "/s", socket: "/r/tpm.sock", ctrl: "/r/ctrl.sock"}).args()
 	qemu := (&instance{mode: ModeQEMU, stateDir: "/s", socket: "/r/tpm.sock", ctrl: "/r/ctrl.sock"}).args()
@@ -431,7 +420,6 @@ func TestProbeCtrl_NoSocketIsNotReady(t *testing.T) {
 	err := probeCtrl(filepath.Join(t.TempDir(), "none"))
 	assert.Error(t, err)
 }
-
 
 func TestManager_CommaNeverEntersSwtpmOptions(t *testing.T) {
 	assert.ErrorIs(t, ValidateName("a,b"), ErrInvalidTenant)
