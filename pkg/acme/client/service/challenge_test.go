@@ -229,7 +229,6 @@ func TestCleanupHTTP01TokenFile_InvalidToken(t *testing.T) {
 	require.NoError(t, err, "a traversal token must not delete files outside webroot")
 }
 
-
 // TestWriteHTTP01TokenFile_SymlinkedChallengeDirOutsideWebroot verifies that
 // a .well-known directory that is a symlink leaving the webroot is refused:
 // the token file is never written outside the configured root.
