@@ -1883,18 +1883,26 @@ integration-test: SUITE_BUILD :=
 # CI runs integration-test as these shards, one matrix job each; together they run its suites.
 # The integration-images job builds the images once per run and hands them
 # over; each shard pulls them (integration-images-pull) instead of building
-# them (#2525). The five shards (#2961) are the five groups of ci.yml's
+# them (#2525). The nine shards (#3012) are the nine groups of ci.yml's
 # integration matrix and nightly.yml's, suite for suite, so a shard name means
 # the same suites everywhere; a group may name the sub-suites of an
-# integration-test suite (integration-test-pkcs11-module-all's), each once.
-# They are balanced by measured suite time, with challenges alone and
-# bootstrap first in its shard (ruling 981).
-INTEGRATION_SHARDS := 1 2 3 4 5
-integration-test-shard-1: clean-test-containers integration-images-pull integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-tpm2 integration-test-pkcs11-module integration-test-pkcs11-cabi integration-test-pkcs11-provider-keygen integration-test-sdk-go integration-test-sshagent
-integration-test-shard-2: clean-test-containers integration-images-pull integration-test-pkcs11-compat-all integration-test-pkcs11-openssl-all integration-test-pkcs11-module-external integration-test-pkcs11-conformance integration-test-initceremony
-integration-test-shard-3: clean-test-containers integration-images-pull integration-test-challenges
-integration-test-shard-4: clean-test-containers integration-images-pull integration-test-frost integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage integration-test-utils integration-test-quantum integration-test-webauthn integration-test-fido2
-integration-test-shard-5: clean-test-containers integration-images-pull integration-test-cli
+# integration-test suite (integration-test-pkcs11-module-all's, and the
+# suites of its -compat-all and -openssl-all), each in one shard only.
+# They are balanced by measured suite time so that no shard runs over 10 min
+# with its setup, with challenges and cli alone and bootstrap first in its
+# shard (ruling 981). Every shard that runs a PKCS#11 module suite builds
+# build/lib/libxkms_pkcs11.so once (about 3 min), so the module suites hold
+# three shards (4, 5 and 6), the fewest the 10 min cap allows.
+INTEGRATION_SHARDS := 1 2 3 4 5 6 7 8 9
+integration-test-shard-1: clean-test-containers integration-images-pull integration-test-bootstrap integration-test-gcpkms integration-test-utils
+integration-test-shard-2: clean-test-containers integration-images-pull integration-test-software integration-test-pkcs8 integration-test-tpm2 integration-test-azurekv integration-test-storage integration-test-sdk-go
+integration-test-shard-3: clean-test-containers integration-images-pull integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-webauthn integration-test-fido2
+integration-test-shard-4: clean-test-containers integration-images-pull integration-test-pkcs11-module integration-test-pkcs11-openssl integration-test-pkcs11-openssl-provider integration-test-pkcs11-openssl-schemes integration-test-pkcs11-openssl-backends integration-test-pkcs11-openssl-engine integration-test-pkcs11-openssl-x509 integration-test-pkcs11-openssl3-provider integration-test-vault
+integration-test-shard-5: clean-test-containers integration-images-pull integration-test-pkcs11-tool integration-test-pkcs11-ssh integration-test-pkcs11-ssh-login integration-test-quantum
+integration-test-shard-6: clean-test-containers integration-images-pull integration-test-pkcs11-module-external integration-test-pkcs11-conformance integration-test-pkcs11-cabi integration-test-pkcs11-provider-keygen integration-test-sshagent
+integration-test-shard-7: clean-test-containers integration-images-pull integration-test-challenges
+integration-test-shard-8: clean-test-containers integration-images-pull integration-test-awskms integration-test-frost integration-test-initceremony
+integration-test-shard-9: clean-test-containers integration-images-pull integration-test-cli
 integration-test-shard-1: XKMS_SERVER_UP_BUILD :=
 integration-test-shard-1: SUITE_BUILD :=
 integration-test-shard-2: XKMS_SERVER_UP_BUILD :=
@@ -1905,6 +1913,14 @@ integration-test-shard-4: XKMS_SERVER_UP_BUILD :=
 integration-test-shard-4: SUITE_BUILD :=
 integration-test-shard-5: XKMS_SERVER_UP_BUILD :=
 integration-test-shard-5: SUITE_BUILD :=
+integration-test-shard-6: XKMS_SERVER_UP_BUILD :=
+integration-test-shard-6: SUITE_BUILD :=
+integration-test-shard-7: XKMS_SERVER_UP_BUILD :=
+integration-test-shard-7: SUITE_BUILD :=
+integration-test-shard-8: XKMS_SERVER_UP_BUILD :=
+integration-test-shard-8: SUITE_BUILD :=
+integration-test-shard-9: XKMS_SERVER_UP_BUILD :=
+integration-test-shard-9: SUITE_BUILD :=
 .PHONY: $(addprefix integration-test-shard-,$(INTEGRATION_SHARDS))
 $(addprefix integration-test-shard-,$(INTEGRATION_SHARDS)):
 	@echo "$(GREEN)$(BOLD)✓ Integration shard $(@:integration-test-shard-%=%) complete!$(RESET)"
@@ -2939,7 +2955,8 @@ devcontainer-server-build:
 # rebuilt softhsm, swtpm and xkms-server each time. The images carry the
 # per-run XKMS_IMAGE_TAG, so clean-run-images removes them after the run.
 # DS-11365 / DS-11374: IMAGES_BUILDER names a buildx builder for these builds
-# alone (CI's Integration job sets it to a docker-container builder on a
+# alone (CI's integration-images job sets it to a docker-container builder on
+# every runner, #3011; the Integration shards' fallback build on a
 # self-hosted runner). Every FROM here is a registry image, so a builder that
 # cannot see the daemon's local images builds them all. Empty keeps the
 # default builder, and no other target reads it.
@@ -2962,8 +2979,9 @@ endif
 #   cache main writes is the images themselves, pushed by `scripts/ci-registry.sh
 #   cache-save` only after check-run-images passed on them (Ruling 888).
 # IT_CACHE_EPOCH re-runs the softhsm and swtpm runtime stages' apk upgrade.
-# IT_CACHE_REPO or IMAGES_BUILDER empty (a local run, a hosted runner, a
-# shard's fallback build) adds no file.
+# IT_CACHE_REPO or IMAGES_BUILDER empty (a local run, a run whose cache login
+# failed, a shard's fallback build) adds no file. #3011: the integration-images
+# job has its builder on a GitHub-hosted runner too, so it reads the cache there.
 # $(call it-cache,<project>[,<base compose file>]): the base file is named for
 # a project whose compose finds its file by the working directory.
 IT_CACHE_REPO ?=
@@ -3054,12 +3072,16 @@ integration-images:
 # #2690: CI's integration-images job hands the images over with this target on
 # its docker-container builder. Ruling 888 holds before anything leaves the
 # host: it builds the integration-images set into the daemon (with the layer
-# cache above), runs check-run-images on it (as the job's own check step does;
-# skipped on a GitHub-hosted runner, as that step is), and only then pushes
-# the images to the run's handoff repository (scripts/ci-registry.sh handoff
-# publish, one push per image). On a push to main (IT_CACHE_WRITE) it then
-# saves the checked images as the layer cache (cache-save). A finding, a
-# failed build or a failed publish fails the target before any later push.
+# cache above), runs check-run-images on it (as the job's own check step does),
+# and only then pushes the images to the run's handoff repository
+# (scripts/ci-registry.sh handoff publish, one push per image). On a push to
+# main (IT_CACHE_WRITE) it then saves the checked images as the layer cache
+# (cache-save), on a self-hosted or a GitHub-hosted runner alike (#3011).
+# The check runs on every run, on any runner, with or without a cache write:
+# it needs only docker and bash, which a hosted runner has, so no image reaches
+# the handoff repository or the cache unchecked (the job's step checks the
+# pulled digests again before any shard starts). A finding, a failed build or
+# a failed publish fails the target before any later push.
 # stdout is the <image>=<digest ref> lines handoff publish prints, and nothing
 # else; the build and check logs go to stderr.
 integration-images-push: export INTEGRATION_CONTENT_TAGS := $(INTEGRATION_CONTENT_TAGS)
@@ -3068,10 +3090,10 @@ integration-images-push: export INTEGRATION_CONTENT_TAGS := $(INTEGRATION_CONTEN
 integration-images-push:
 	@[ -n "$(IMAGES_BUILDER)" ] || { echo "integration-images-push: IMAGES_BUILDER names no docker-container builder" >&2; exit 1; }
 	@$(MAKE) --no-print-directory integration-images >&2
-	@if [ "$${RUNNER_ENVIRONMENT:-}" != github-hosted ]; then $(MAKE) --no-print-directory check-run-images IT_IMAGE="$(IT_IMAGE)" >&2; fi
+	@$(MAKE) --no-print-directory check-run-images IT_IMAGE="$(IT_IMAGE)" >&2
 	@images=$$($(MAKE) -s --no-print-directory integration-images-list IT_PROJECT="$(IT_PROJECT)") && [ -n "$$images" ] || { echo "integration-images-push: integration-images built no image of this run's tag" >&2; exit 1; }; \
 	scripts/ci-registry.sh handoff publish $$images && \
-	if [ -n "$(IT_CACHE_WRITE)" ] && [ -n "$(IT_CACHE_REPO)" ] && [ "$${RUNNER_ENVIRONMENT:-}" != github-hosted ]; then scripts/ci-registry.sh cache-save $$images >&2 || echo "::warning::the layer cache was not saved; the next run builds with less cache" >&2; fi
+	if [ -n "$(IT_CACHE_WRITE)" ] && [ -n "$(IT_CACHE_REPO)" ]; then scripts/ci-registry.sh cache-save $$images >&2 || echo "::warning::the layer cache was not saved; the next run builds with less cache" >&2; fi
 
 # The images integration-images built for this run, one <repository>:<tag> per
 # line: the integration-images CI job hands these to the shards (#2525).
@@ -3106,6 +3128,16 @@ IT_IMAGES.integration-test-pkcs11-cabi := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-pkcs11-provider-keygen := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-pkcs11-compat-all := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-pkcs11-openssl-all := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-tool := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-openssl := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-ssh := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-ssh-login := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-openssl-provider := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-openssl-schemes := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-openssl-backends := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-openssl-engine := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-openssl-x509 := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-openssl3-provider := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-pkcs11-module-external := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-pkcs11-conformance := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-challenges := go-xkms-integration-acme-server go-xkms-integration-test
@@ -4447,6 +4479,17 @@ build-cross-check:
 	if [ -n "$$failed" ]; then echo "$(RED)✗ sdk/go does not build for:$$failed$(RESET)"; exit 1; fi
 	@echo "$(GREEN)✓ sdk/go builds for $(CROSS_CHECK_OSES)$(RESET)"
 
+# check-doc-citations runs the focused tests that hold a document's line
+# citations to the code they cite (go-xkms#2976): the appraisal section of
+# docs/attestation-verifier/architecture.md. It is a lint-gates prerequisite
+# because lint-gates runs on every pull request, a documentation-only one
+# included, where make coverage (the unit tests) is skipped: a PR that leaves
+# a stale citation in the document fails on that PR, not on a later one.
+.PHONY: check-doc-citations
+## check-doc-citations: Check the architecture document's line citations against the code
+check-doc-citations:
+	@$(GO) test -count=1 -run '^(TestArchitectureAppraisalCitationsResolve|TestCitationProblems_|TestFoldedSection_)' ./pkg/attestation/appraisal/
+
 # The repository's own gates beside `make lint`: format, script, module and
 # generated-code checks, cheapest first. CI runs this target in the lint-gates
 # job, in parallel with `make lint`: in the toolchain image with no network on
@@ -4458,8 +4501,8 @@ build-cross-check:
 # .github/scripts/make-gates-test.sh proves it fails closed, and its recipe
 # installs the pin when absent; listed here too it would run twice.
 .PHONY: lint-gates
-## lint-gates: Run the repository's own gates beside lint (fmt-check, check-insecure-tls, check-public-literals, check-test-helpers, proto-check, test-buildgates)
-lint-gates: fmt-check check-insecure-tls check-public-literals check-test-helpers proto-check test-buildgates
+## lint-gates: Run the repository's own gates beside lint (fmt-check, check-insecure-tls, check-public-literals, check-test-helpers, proto-check, check-doc-citations, test-buildgates)
+lint-gates: fmt-check check-insecure-tls check-public-literals check-test-helpers proto-check check-doc-citations test-buildgates
 	@echo "$(GREEN)$(BOLD)✓ Lint gates passed$(RESET)"
 
 # LINT_BASE (go-xkms#2801, owner ruling 1931) scopes golangci-lint to a pull

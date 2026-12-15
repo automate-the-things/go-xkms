@@ -16,11 +16,19 @@
 package server
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
+
+// errPKCS11NotCompiledIn is the refusal of a configuration that enables a
+// PKCS#11 backend in a binary built without it: the server's typed
+// missing-backend error, so callers match it with errors.Is against
+// ErrBackendNotCompiled or errors.As with *ErrNotCompiledIn, as they do for
+// FROST.
+func errPKCS11NotCompiledIn() error {
+	return &ErrNotCompiledIn{Backend: "PKCS#11", Tag: "pkcs11"}
+}
 
 // refusePKCS11NotCompiledIn refuses, during start-up validation and before
 // the backend-PIN step, a configuration that enables a PKCS#11 backend this
@@ -28,11 +36,14 @@ import (
 // that can never open.
 func (s *Server) refusePKCS11NotCompiledIn() error {
 	if s.pkcs11Enabled() {
-		return &ErrBackendInit{Backend: "PKCS#11", Err: ErrPKCS11NotCompiledIn}
+		return &ErrBackendInit{Backend: "PKCS#11", Err: errPKCS11NotCompiledIn()}
 	}
-	// Config.Validate accepts the mode in any case and keeps its spelling.
-	if strings.EqualFold(s.config.RNG.Mode, "pkcs11") {
-		return &ErrBackendInit{Backend: "RNG PKCS#11", Err: ErrPKCS11NotCompiledIn}
+	// Config.Validate accepts the mode and the fallback mode in any case and
+	// keeps their spelling. An explicit pkcs11 fallback counts as well:
+	// rngPKCS11PINActive treats its PIN as active, so the PIN step would
+	// otherwise wait for it.
+	if strings.EqualFold(s.config.RNG.Mode, "pkcs11") || strings.EqualFold(s.config.RNG.FallbackMode, "pkcs11") {
+		return &ErrBackendInit{Backend: "RNG PKCS#11", Err: errPKCS11NotCompiledIn()}
 	}
 	return nil
 }
@@ -42,14 +53,14 @@ func (s *Server) refusePKCS11NotCompiledIn() error {
 // start without it.
 func (s *Server) initPKCS11Backend() error {
 	if s.pkcs11Enabled() {
-		return fmt.Errorf("%w", ErrPKCS11NotCompiledIn)
+		return errPKCS11NotCompiledIn()
 	}
 	return nil
 }
 
 // defaultPKCS11PINOpener refuses: PKCS#11 is not compiled in.
 func (s *Server) defaultPKCS11PINOpener(_ []byte) (types.KeyProvider, error) {
-	return nil, fmt.Errorf("server: %w", ErrPKCS11NotCompiledIn)
+	return nil, errPKCS11NotCompiledIn()
 }
 
 // openPreNodePKCS11Backend opens nothing without PKCS#11 support: a node key
