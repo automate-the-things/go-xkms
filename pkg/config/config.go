@@ -307,6 +307,12 @@ func (c *Config) CredentialsBarrierStrategySupported() bool {
 // xkmsd --host flag, in that ascending precedence.
 const DefaultServerHost = ""
 
+// DefaultMCPPort is the port the MCP server listens on when server.mcp_port is
+// not set. It matches the SDK's DefaultMCPAddress (localhost:9444), so a stock
+// node serves MCP where a client with no MCP address dials. It differs from the
+// trust-bootstrap Noise default (8445).
+const DefaultMCPPort = 9444
+
 // ServerConfig contains server-level settings
 type ServerConfig struct {
 	// Host is the bind host shared by every network listener xkmsd opens
@@ -613,7 +619,8 @@ type CORSConfig struct {
 	Enabled bool `yaml:"enabled"`
 
 	// AllowedOrigins lists the exact origins (scheme://host[:port]) allowed
-	// to make cross-origin requests.
+	// to make cross-origin requests. The wildcard "*" and malformed entries
+	// are refused at start by rest.CORSOptions.Validate.
 	AllowedOrigins []string `yaml:"allowed_origins"`
 
 	// AllowCredentials sets Access-Control-Allow-Credentials for allowed

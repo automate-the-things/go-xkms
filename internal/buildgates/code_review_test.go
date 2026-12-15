@@ -3,6 +3,7 @@ package buildgates
 import (
 	"os"
 	"regexp"
+	"strings"
 	"testing"
 )
 
@@ -40,7 +41,10 @@ func TestCITemplateV161MainPushGroup(t *testing.T) {
 		t.Fatalf("read %s: %v", ciWorkflow, err)
 	}
 	for _, want := range []*regexp.Regexp{
-		regexp.MustCompile(`\A# ci-template: v1\.66 runner selection on v1\.34\.1 \+ v1\.42 hermetic gate \(customized\)\n`),
+		regexp.MustCompile(`\A# ci-template: v1\.77 runner selection on v1\.34\.1 \+ v1\.42 hermetic gate \(customized\)\n`),
+		regexp.MustCompile(`(?m)^# v1\.77 \(`),
+		regexp.MustCompile(`(?m)^# v1\.76 \(`),
+		regexp.MustCompile(`(?m)^# v1\.73 \(`),
 		regexp.MustCompile(`(?m)^  merge_group:\n    types: \[checks_requested\]\n`),
 		regexp.MustCompile(`(?m)^# v1\.60 \(handbook 1bea157, #123\): `),
 		regexp.MustCompile(`(?m)^# v1\.59 \(handbook b18e6499, #113\): `),
@@ -48,10 +52,31 @@ func TestCITemplateV161MainPushGroup(t *testing.T) {
 		regexp.MustCompile(`(?m)^# v1\.52 `),
 		regexp.MustCompile(`(?m)^# v1\.53 \(handbook 17803e85\): `),
 		regexp.MustCompile(`(?m)^concurrency:\n  group: \$\{\{ github\.workflow \}\}-\$\{\{ github\.event_name == 'schedule' && format\('schedule-\{0\}', github\.repository\) \|\| \(github\.event_name == 'push' && github\.ref == 'refs/heads/main'\) && format\('main-push-\{0\}', github\.sha\) \|\| github\.ref == 'refs/heads/main' && format\('main-\{0\}', github\.event_name\) \|\| github\.ref \}\}\n  cancel-in-progress: true\n`),
-		regexp.MustCompile(`(?m)^    if: \$\{\{ \(\(startsWith\(github\.event_name, 'pull_request'\) \|\| github\.event_name == 'merge_group'\) && always\(\) \|\| !cancelled\(\)\) && \(github\.event_name != 'schedule' \|\| needs\.preflight\.outputs\.verdict != 'busy'\) \}\}\n`),
+		// v1.67 (DS-11073): with CI_MERGE_QUEUE `true` a pull request takes
+		// !cancelled(); the merge_group run keeps always().
+		regexp.MustCompile(`(?m)^    if: \$\{\{ \(\(github\.event_name == 'merge_group' \|\| \(startsWith\(github\.event_name, 'pull_request'\) && vars\.CI_MERGE_QUEUE != 'true'\)\) && always\(\) \|\| !cancelled\(\)\) && \(github\.event_name != 'schedule' \|\| needs\.preflight\.outputs\.verdict != 'busy'\) && !\(github\.event_name == 'pull_request' && vars\.CI_MERGE_QUEUE == 'true' && needs\.preflight\.result == 'success' && needs\.preflight\.outputs\.verdict == 'held' && startsWith\(needs\.preflight\.outputs\.hold, 'draft'\)\) \}\}\n`),
 	} {
 		if !want.Match(ci) {
 			t.Errorf("%s does not match %s", ciWorkflow, want)
+		}
+	}
+	// v1.67 held runs: preflight's hold step and the guard's `held` verdict;
+	// v1.69: needs-owner is the only hold label; v1.70: CI Gate's held run
+	// is its own step, which passes only under CI_MERGE_QUEUE `true`, and
+	// the fail-closed step skips on it.
+	for _, want := range []string{
+		"      - name: Hold a pull request run (v1.67)\n        id: hold\n        if: ${{ github.event_name == 'pull_request' }}\n",
+		"HOLD_LABELS: 'needs-owner'   # v1.69: needs-owner only\n",
+		"          HOLD: ${{ steps.hold.outputs.reason }}   # v1.67\n",
+		"          elif [ \"$EVENT\" = pull_request ] && [ -n \"$HOLD\" ]; then\n",
+		"      hold: ${{ steps.hold.outputs.reason }}",
+		"      pull-requests: read     # v1.67",
+		"      - name: Report a held run (v1.70)\n        id: held\n        if: ${{ github.event_name == 'pull_request' && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'held' }}\n",
+		"          MERGE_QUEUE: ${{ vars.CI_MERGE_QUEUE }}\n",
+		"      - name: Fail closed on any non-success\n        if: ${{ steps.held.outcome == 'skipped' }}   # v1.70\n",
+	} {
+		if !strings.Contains(string(ci), want) {
+			t.Errorf("%s lacks the held-run text %q", ciWorkflow, want)
 		}
 	}
 	if n := len(regexp.MustCompile(`github\.sha`).FindAll(regexp.MustCompile(`(?m)^  group: [^\n]*`).Find(ci), -1)); n != 1 {

@@ -1,0 +1,1 @@
+- GenerateKey, ImportKey and CreateOTAImageKey called with no identity are confined to the system tenant, as every lookup already is; naming another tenant is refused with the tenant-binding error.
