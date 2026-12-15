@@ -1883,16 +1883,18 @@ integration-test: SUITE_BUILD :=
 # CI runs integration-test as these shards, one matrix job each; together they run its suites.
 # The integration-images job builds the images once per run and hands them
 # over; each shard pulls them (integration-images-pull) instead of building
-# them (#2525). The seven shards are balanced by measured suite time, with
-# challenges alone and bootstrap first in its shard (ruling 981).
-INTEGRATION_SHARDS := 1 2 3 4 5 6 7
-integration-test-shard-1: clean-test-containers integration-images-pull integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier
-integration-test-shard-2: clean-test-containers integration-images-pull integration-test-challenges
-integration-test-shard-3: clean-test-containers integration-images-pull integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage integration-test-utils
-integration-test-shard-4: clean-test-containers integration-images-pull integration-test-sdk-go
-integration-test-shard-5: clean-test-containers integration-images-pull integration-test-pkcs11-module-all integration-test-tpm2
-integration-test-shard-6: clean-test-containers integration-images-pull integration-test-quantum integration-test-frost integration-test-webauthn integration-test-fido2 integration-test-cli
-integration-test-shard-7: clean-test-containers integration-images-pull integration-test-sshagent integration-test-initceremony
+# them (#2525). The five shards (#2961) are the five groups of ci.yml's
+# integration matrix and nightly.yml's, suite for suite, so a shard name means
+# the same suites everywhere; a group may name the sub-suites of an
+# integration-test suite (integration-test-pkcs11-module-all's), each once.
+# They are balanced by measured suite time, with challenges alone and
+# bootstrap first in its shard (ruling 981).
+INTEGRATION_SHARDS := 1 2 3 4 5
+integration-test-shard-1: clean-test-containers integration-images-pull integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-tpm2 integration-test-pkcs11-module integration-test-pkcs11-cabi integration-test-pkcs11-provider-keygen integration-test-sdk-go integration-test-sshagent
+integration-test-shard-2: clean-test-containers integration-images-pull integration-test-pkcs11-compat-all integration-test-pkcs11-openssl-all integration-test-pkcs11-module-external integration-test-pkcs11-conformance integration-test-initceremony
+integration-test-shard-3: clean-test-containers integration-images-pull integration-test-challenges
+integration-test-shard-4: clean-test-containers integration-images-pull integration-test-frost integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage integration-test-utils integration-test-quantum integration-test-webauthn integration-test-fido2
+integration-test-shard-5: clean-test-containers integration-images-pull integration-test-cli
 integration-test-shard-1: XKMS_SERVER_UP_BUILD :=
 integration-test-shard-1: SUITE_BUILD :=
 integration-test-shard-2: XKMS_SERVER_UP_BUILD :=
@@ -1903,10 +1905,6 @@ integration-test-shard-4: XKMS_SERVER_UP_BUILD :=
 integration-test-shard-4: SUITE_BUILD :=
 integration-test-shard-5: XKMS_SERVER_UP_BUILD :=
 integration-test-shard-5: SUITE_BUILD :=
-integration-test-shard-6: XKMS_SERVER_UP_BUILD :=
-integration-test-shard-6: SUITE_BUILD :=
-integration-test-shard-7: XKMS_SERVER_UP_BUILD :=
-integration-test-shard-7: SUITE_BUILD :=
 .PHONY: $(addprefix integration-test-shard-,$(INTEGRATION_SHARDS))
 $(addprefix integration-test-shard-,$(INTEGRATION_SHARDS)):
 	@echo "$(GREEN)$(BOLD)✓ Integration shard $(@:integration-test-shard-%=%) complete!$(RESET)"
@@ -4360,17 +4358,21 @@ vet_comma := ,
 VET_BUILD_TAGS := $(subst $(vet_space),$(vet_comma),$(strip $(BUILD_TAGS)))
 
 .PHONY: vet
-## vet: Run go vet across every module (LINT_MODULES), plus the root module's backend and raft tag sets
+## vet: Run go vet across every module (LINT_MODULES), plus the root module's backend and raft tag sets (LINT_PART=1|2: the same half of the passes as lint's; empty runs every pass)
+# CI runs `make vet LINT_PART=N` after `make lint LINT_PART=N` in the same
+# lint leg, on the build cache golangci-lint warmed (#2961): part 1 vets the
+# root module and its backends pass, part 2 the other modules and the root
+# module's raft pass. Each pass's command and tags are those of the full run.
 vet:
 	@echo "$(CYAN)$(BOLD)→ Running go vet...$(RESET)"
-	@for m in $(LINT_MODULES); do \
+	@for m in $(LINT_PART_MODULES); do \
 		case "$$m" in \
 			*) tags="$(call go_tags,$(LINT_TAGS_root)$(comma)$(VET_BUILD_TAGS))" ;; \
 		esac; \
 		echo "$(CYAN)  → go vet ($$m)$${tags:+ [tags: $$tags]}$(RESET)"; \
 		( cd "$$m" && $(GO) vet $${tags:+-tags "$$tags"} ./... ) || exit 1; \
 	done
-	@for tags in "$(call go_tags,$(LINT_TAGS_root_backends)$(comma)$(VET_BUILD_TAGS))" "$(call go_tags,$(LINT_TAGS_root_raft)$(comma)$(VET_BUILD_TAGS))"; do \
+	@for tags in $(if $(filter backends,$(LINT_PART_ROOT_SETS)),"$(call go_tags,$(LINT_TAGS_root_backends)$(comma)$(VET_BUILD_TAGS))") $(if $(filter raft,$(LINT_PART_ROOT_SETS)),"$(call go_tags,$(LINT_TAGS_root_raft)$(comma)$(VET_BUILD_TAGS))"); do \
 		echo "$(CYAN)  → go vet (.) [tags: $$tags]$(RESET)"; \
 		CGO_ENABLED=1 $(GO) vet -tags "$$tags" ./... || exit 1; \
 	done
@@ -5661,6 +5663,38 @@ test-%:
 	@echo "[36m→ Running tests for $(call test_dir,$*)...[0m"
 	@$(GO) test -v $(TAG_FLAGS) $(call test_dir,$*)/...
 	@echo "[32m✓ Tests passed for $(call test_dir,$*)[0m"
+
+# One feature's integration tests, the way a lane runs them before a push:
+#   scripts/touched-features <base> <tip>   (the features the diff touches)
+#   make integration-test-feature FEATURE=<feature>   (for each line)
+# FEATURE is a test/integration/<feature> directory with _test.go files (what
+# scripts/touched-features prints) or the name of an explicit
+# integration-test-<feature> rule (software, storage-memory). The target runs
+# integration-test-$(FEATURE): the explicit rule when one exists, else the
+# integration-test-% pattern. The worker it runs on has Docker but no
+# devices (no /dev/tpm*, no USB tokens, no --privileged), so a feature in
+# INTEGRATION_FEATURES_NEED_DEVICE prints "SKIP <feature>: needs <device>"
+# and exits 0; swtpm, SoftHSM and plain containers count as runnable.
+INTEGRATION_FEATURES_NEED_DEVICE :=
+# api: its compose file runs xkmsd and the test client with privileged: true (QUIC UDP buffer sizes).
+INTEGRATION_FEATURES_NEED_DEVICE += api
+integration_feature_device.api := --privileged
+# luks: the tests format and mount a LUKS volume as root through a loop device and dm-crypt.
+INTEGRATION_FEATURES_NEED_DEVICE += luks
+integration_feature_device.luks := root with /dev/loop* and dm-crypt
+
+# integration_feature_known: non-empty when $(1) names a feature directory
+# with tests or an explicit integration-test-$(1) rule.
+integration_feature_known = $(if $(filter-out feature,$(1)),$(if $(shell printf '%s\n' '$(1)' | grep -xE '[a-z0-9][a-z0-9-]*'),$(or \
+	$(shell find ./test/integration/$(1) -name '*_test.go' -print -quit 2>/dev/null),\
+	$(shell grep -qE '^integration-test-$(1):' $(firstword $(MAKEFILE_LIST)) && echo rule))))
+
+.PHONY: integration-test-feature
+## integration-test-feature: Run one feature's integration tests (FEATURE=<feature>, as scripts/touched-features prints)
+integration-test-feature:
+	$(if $(FEATURE),,$(error integration-test-feature: FEATURE is required: make integration-test-feature FEATURE=<feature>; scripts/touched-features <base> <tip> prints the features a diff touches))
+	$(if $(call integration_feature_known,$(FEATURE)),,$(error integration-test-feature: unknown feature '$(FEATURE)': it is neither a feature directory with _test.go files under the integration tests nor an explicit integration-test-$(FEATURE) rule))
+	$(if $(filter $(FEATURE),$(INTEGRATION_FEATURES_NEED_DEVICE)),@echo "SKIP $(FEATURE): needs $(integration_feature_device.$(FEATURE))",@$(MAKE) --no-print-directory integration-test-$(FEATURE))
 
 # Dynamic integration test target for individual packages
 # Usage: make integration-test-backend, make integration-test-pkcs11, etc.
