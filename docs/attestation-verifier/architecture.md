@@ -375,7 +375,7 @@ requires go-xkms v0.49.0-alpha, which predates the move).
   transport `Client` (`pkg/api/transport/client.go:718`). The server routes
   are REST (`pkg/api/rest/routes.go:490`), gRPC
   (`pkg/api/grpc/service_attestation_appraisal.go:84`) and MCP
-  (`pkg/api/mcp/server.go:544`). Each gates on the verb's permission and maps
+  (`pkg/api/mcp/server.go:548`). Each gates on the verb's permission and maps
   the Verifier's errors through `apierrors.AttestationAppraisalClassOf`
   (`pkg/api/apierrors/tables.go:384`). A server with no
   Appraiser answers unavailable. The client transports carry the verbs over
