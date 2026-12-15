@@ -259,7 +259,6 @@ func TestMapListResponse(t *testing.T) {
 	})
 }
 
-
 // xkmsd's HTTP list routes answer {items, total, page, per_page} with no
 // nested pagination object; the SDK must still report the page.
 func TestOrderList_FlatHTTPPagination(t *testing.T) {
