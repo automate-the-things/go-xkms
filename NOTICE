@@ -60,6 +60,15 @@ https://github.com/swagger-api/swagger-ui
 Vendored at pkg/acme/api/swagger/assets/swagger-ui/ (version 5.33.0); see
 VERSION in that directory for provenance and update instructions.
 
+## xterm.js
+Copyright (c) 2017-2019, The xterm.js authors
+Copyright (c) 2014-2016, SourceLair Private Company
+Copyright (c) 2012-2013, Christopher Jeffrey
+License: MIT License
+https://github.com/xtermjs/xterm.js
+Bundled (@xterm/xterm, @xterm/addon-fit) in the xKey frontend; the full
+license texts ship in go-xkey/frontend/dist/THIRD-PARTY-NOTICES.md.
+
 ---
 
 TRADEMARKS

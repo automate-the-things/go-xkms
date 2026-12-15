@@ -119,6 +119,7 @@ var goldenRESTPermissions = map[string]string{
 	"POST /api/v1/ca/tcg/ak":                                     "certs:issue",
 	"POST /api/v1/ca/tcg/ek":                                     "certs:issue",
 	"POST /api/v1/ca/tcg/enroll":                                 "certs:issue",
+	"POST /api/v1/ca/tcg/enroll/complete":                        "certs:issue",
 	"POST /api/v1/ca/tcg/lak":                                    "certs:issue",
 	"POST /api/v1/ca/tcg/sign-csr":                               "certs:issue",
 	"POST /api/v1/certs":                                         "certs:enroll",
