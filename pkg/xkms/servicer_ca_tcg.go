@@ -143,7 +143,7 @@ func (s *XKMSService) EnrollDevice(ctx context.Context, req *transport.EnrollDev
 		return nil, err
 	}
 
-	iakDER, idevidDER, credBlob, encSecret, plainSecret, err := tcg.EnrollDeviceRaw(
+	enrollmentID, credBlob, encSecret, err := tcg.EnrollDeviceRaw(
 		ctx,
 		req.CommonName, req.Organization, req.PackedCSR,
 		callerTenant(ctx),
@@ -153,11 +153,39 @@ func (s *XKMSService) EnrollDevice(ctx context.Context, req *transport.EnrollDev
 	}
 
 	return &transport.EnrollDeviceResponse{
-		IAKCertDER:      iakDER,
-		IDevIDCertDER:   idevidDER,
+		EnrollmentID:    enrollmentID,
 		CredentialBlob:  credBlob,
 		EncryptedSecret: encSecret,
-		PlainSecret:     plainSecret,
+	}, nil
+}
+
+// CompleteDeviceEnrollment completes a TCG device enrollment: it issues the
+// IAK and IDevID certificates once the secret the device recovered with
+// TPM2_ActivateCredential matches the enrollment's challenge.
+func (s *XKMSService) CompleteDeviceEnrollment(ctx context.Context, req *transport.CompleteDeviceEnrollmentRequest) (*transport.CompleteDeviceEnrollmentResponse, error) {
+	if req == nil {
+		return nil, ErrNilRequest
+	}
+	if req.EnrollmentID == "" {
+		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "enrollment id required"}
+	}
+	if len(req.ActivatedSecret) == 0 {
+		return nil, &ErrValidation{Sentinel: ErrNilData, Detail: "activated secret required"}
+	}
+
+	tcg, err := s.getTCGCA()
+	if err != nil {
+		return nil, err
+	}
+
+	iakDER, idevidDER, err := tcg.CompleteDeviceEnrollmentRaw(ctx, req.EnrollmentID, req.ActivatedSecret, callerTenant(ctx))
+	if err != nil {
+		return nil, &ErrCAOperation{Operation: "complete device enrollment", Err: err}
+	}
+
+	return &transport.CompleteDeviceEnrollmentResponse{
+		IAKCertDER:    iakDER,
+		IDevIDCertDER: idevidDER,
 	}, nil
 }
 

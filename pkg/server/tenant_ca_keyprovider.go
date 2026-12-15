@@ -868,10 +868,17 @@ func (f *tenantCAKeyFactory) ensureTenant(ctx context.Context, tenantID string) 
 		return fmt.Errorf("tenant login CA key factory: tenant %q: provisioning lock: %w", tenantID, err)
 	}
 	err = f.generateTenantLoginCAKey(ctx, base, scoped, tenantID, attrs)
+	if err != nil && !errors.Is(err, backend.ErrKeyAlreadyExists) {
+		return fmt.Errorf("tenant login CA key factory: generate key for tenant %q: %w", tenantID, err)
+	}
+	if confirmErr := held.Confirm(ctx); confirmErr != nil {
+		// The lease expired while the generate ran: another pass may hold
+		// the lock now, and it adopts the key this pass made, or made the
+		// key this pass collided with. Confirm asks the lease service: the
+		// renewer may not have seen the expiry yet.
+		return fmt.Errorf("tenant login CA key factory: tenant %q: provisioning lock: %w", tenantID, confirmErr)
+	}
 	if err != nil {
-		if !errors.Is(err, backend.ErrKeyAlreadyExists) {
-			return fmt.Errorf("tenant login CA key factory: generate key for tenant %q: %w", tenantID, err)
-		}
 		// A pass that lost the lock while its generate ran made the key:
 		// converge on the persisted key.
 		existing, lookupErr := liveTenantLoginCAKeyAttrs(ctx, f.boundClaims(), base, tenantID)
@@ -879,11 +886,6 @@ func (f *tenantCAKeyFactory) ensureTenant(ctx context.Context, tenantID string) 
 			return fmt.Errorf("tenant login CA key factory: generate key for tenant %q: %w", tenantID, errors.Join(err, lookupErr))
 		}
 		return adoptTenantLoginCAKey(ctx, scoped, tenantID, existing)
-	}
-	if err := held.Check(); err != nil {
-		// The lease expired while the generate ran: another pass may hold
-		// the lock now, and it adopts the key this pass made.
-		return fmt.Errorf("tenant login CA key factory: tenant %q: provisioning lock: %w", tenantID, err)
 	}
 	signer, err := scoped.Signer(ctx, attrs)
 	if err != nil {

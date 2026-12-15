@@ -212,8 +212,8 @@ def run(resp, server="https://github.com", hs="10", c1="10", c2="10", event="pus
 def case(label, resp, runner, docker, want=(), not_want=(), calls=None, rc_want=0, integ=None, **kw):
     """runner and docker None with rc_want 1: the step fails and outputs nothing (v1.86.1).
     integ, when given, is the runner_integration output wanted (go-xkms,
-    Tenant order 2026-11-27 17:18Z: Integration keeps bigdisk-docker); a
-    failing step outputs no runner_integration either."""
+    Tenant order 2026-11-27 17:18Z, withdrawn by the hosted move: Integration
+    follows the balance); a failing step outputs no runner_integration either."""
     global FAILS
     rc, out, outs, log = run(resp, **kw)
     if rc_want != 0 and integ is None:
@@ -592,9 +592,9 @@ case("T8 self-hosted, push to main with the main-only labels: the main-only list
      ["main-only runners"], [SELF_NOTE], calls=0, pool="self-hosted", ml="m1", mld="m1-docker")
 case("T9 hosted, push to main with the main-only labels: hosted, the main labels unread",
      pool(h=1), HOSTED, HOSTED, [HOSTED_NOTE], ["main-only"], calls=0, pool="hosted", ml="m1", mld="m1-docker")
-case("T10 hosted, merge_group with the queue label: hosted, no queue label but Integration's (go-xkms: Integration stays on bigdisk-docker)",
-     pool(h=1), HOSTED, HOSTED, [HOSTED_NOTE], ['"ubuntu-latest","merge-queue"'], calls=0, pool="hosted", event="merge_group", ref=QR,
-     ql="merge-queue", integ='["self-hosted","linux","x64","bigdisk-docker","merge-queue"]')
+case("T10 hosted, merge_group with the queue label: hosted, no queue label, Integration hosted too (hosted move)",
+     pool(h=1), HOSTED, HOSTED, [HOSTED_NOTE], ['"ubuntu-latest","merge-queue"', '"bigdisk-docker","merge-queue"'], calls=0, pool="hosted", event="merge_group", ref=QR,
+     ql="merge-queue", integ=HOSTED)
 case("T11 self-hosted off github.com: no selection",
      [], HOSTED, HOSTED, ["not github.com"], [SELF_NOTE], calls=0, pool="self-hosted", server="https://forge.example")
 case("T12 balanced reads the API (the count is made)",
@@ -669,22 +669,22 @@ MQ = dict(event="merge_group", ref=QREF)
 for who, ekw in (("a push to main", {}), ("a same-repository pull request", PR), ("a merge_group run", MQ)):
     case(f"H {who}, balanced, self-hosted picked: Integration on bigdisk-docker",
          pool(h=10), SELF, SELF_D, ["run on the Dells"], integ=SELF_D, **ekw)
-    case(f"H {who}, balanced, hosted picked: Integration still on bigdisk-docker",
-         pool(h=2, s1=5), HOSTED, HOSTED, ["but Integration keeps bigdisk-docker"], ["run on the Dells"], integ=SELF_D, **ekw)
-    case(f"H {who}, balanced, self-hosted full: Integration still on bigdisk-docker",
-         pool(h=9, s1=10, s2=10), HOSTED, HOSTED, ["the self-hosted pool is full"], integ=SELF_D, **ekw)
-    case(f"H {who}, balanced, a count cannot be read (403): Integration still on bigdisk-docker",
-         [["runs?status=queued", 403, '{"message":"no"}']], HOSTED, HOSTED, ["::warning::"], integ=SELF_D, **ekw)
-    case(f"H {who}, hosted: every other job hosted, Integration on bigdisk-docker, no call",
-         pool(h=10), HOSTED, HOSTED, [HOSTED_NOTE, "Integration keeps bigdisk-docker"], calls=0, integ=SELF_D, pool="hosted", **ekw)
+    case(f"H {who}, balanced, hosted picked: Integration hosted too (hosted move)",
+         pool(h=2, s1=5), HOSTED, HOSTED, [], ["run on the Dells"], integ=HOSTED, **ekw)
+    case(f"H {who}, balanced, self-hosted full: Integration hosted too (hosted move)",
+         pool(h=9, s1=10, s2=10), HOSTED, HOSTED, ["the self-hosted pool is full"], integ=HOSTED, **ekw)
+    case(f"H {who}, balanced, a count cannot be read (403): Integration hosted too (hosted move)",
+         [["runs?status=queued", 403, '{"message":"no"}']], HOSTED, HOSTED, ["::warning::"], integ=HOSTED, **ekw)
+    case(f"H {who}, hosted: every job hosted, Integration too (hosted move), no call",
+         pool(h=10), HOSTED, HOSTED, [HOSTED_NOTE], calls=0, integ=HOSTED, pool="hosted", **ekw)
     case(f"H {who}, self-hosted: Integration on bigdisk-docker with the others, no call",
          pool(h=0), SELF, SELF_D, [SELF_NOTE], calls=0, integ=SELF_D, pool="self-hosted", **ekw)
     case(f"H {who}, balanced with a cap unset: preflight fails, no runner_integration",
          pool(h=10), None, None, ["::error::", "CI_SELF_HOSTED_BIGDISK"], calls=0, rc_want=1, c1="", **ekw)
     case(f"H {who}, CI_RUNNER_POOL unset: preflight fails, no runner_integration",
          pool(h=10), None, None, ["::error::", "is not hosted, self-hosted or balanced"], calls=0, rc_want=1, pool=None, **ekw)
-case("H the merge_group queue label is appended to runner_integration too",
-     pool(h=2, s1=5), HOSTED, HOSTED, [], [], integ='["self-hosted","linux","x64","bigdisk-docker","merge-queue"]',
+case("H a merge_group run hosted by the balance: Integration hosted too, no queue label (hosted move)",
+     pool(h=2, s1=5), HOSTED, HOSTED, [], ['"merge-queue"'], integ=HOSTED,
      ql="merge-queue", **MQ)
 case("H a push to main with the main-only labels: Integration on the docker main-only list",
      pool(h=1), '["self-hosted","linux","x64","m1"]', '["self-hosted","linux","x64","m1-docker"]', ["ci-template v1.63"], calls=0,

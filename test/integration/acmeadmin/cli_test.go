@@ -47,15 +47,17 @@ func TestXkmsctlAdminCLI(t *testing.T) {
 		t.Fatalf("xkmsctl binary not found: %v", err)
 	}
 
-	t.Run("Version", func(t *testing.T) { testCLIVersion(t, cfg) })
-	t.Run("Help", func(t *testing.T) { testCLIHelp(t, cfg) })
-	t.Run("Status", func(t *testing.T) { testCLIStatus(t, cfg) })
-	t.Run("Stats", func(t *testing.T) { testCLIStats(t, cfg) })
-	t.Run("CertificateList", func(t *testing.T) { testCLICertList(t, cfg) })
-	t.Run("TenantLifecycle", func(t *testing.T) { testCLITenantLifecycle(t, cfg) })
-	t.Run("EABLifecycle", func(t *testing.T) { testCLIEABLifecycle(t, cfg) })
-	t.Run("InvalidCommands", func(t *testing.T) { testCLIInvalidCommands(t, cfg) })
-	t.Run("OutputFormats", func(t *testing.T) { testCLIOutputFormats(t, cfg) })
+	forEachACMETransport(t, cfg, func(t *testing.T, cfg *xkmsctlConfig) {
+		t.Run("Version", func(t *testing.T) { testCLIVersion(t, cfg) })
+		t.Run("Help", func(t *testing.T) { testCLIHelp(t, cfg) })
+		t.Run("Status", func(t *testing.T) { testCLIStatus(t, cfg) })
+		t.Run("Stats", func(t *testing.T) { testCLIStats(t, cfg) })
+		t.Run("CertificateList", func(t *testing.T) { testCLICertList(t, cfg) })
+		t.Run("TenantLifecycle", func(t *testing.T) { testCLITenantLifecycle(t, cfg) })
+		t.Run("EABLifecycle", func(t *testing.T) { testCLIEABLifecycle(t, cfg) })
+		t.Run("InvalidCommands", func(t *testing.T) { testCLIInvalidCommands(t, cfg) })
+		t.Run("OutputFormats", func(t *testing.T) { testCLIOutputFormats(t, cfg) })
+	})
 }
 
 // testCLIVersion tests "xkmsctl version".

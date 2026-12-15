@@ -40,12 +40,6 @@ WORKDIR /build
 COPY go.mod go.sum ./
 COPY sdk/go/go.mod sdk/go/go.sum ./sdk/go/
 
-# Copy the xkey module files before go mod download (required for the replace
-# directive: go.mod replaces github.com/jeremyhahn/go-xkms/xkey with ./xkey,
-# and go mod download reads that go.mod even though this image never builds
-# xkey itself).
-COPY xkey/go.mod xkey/go.sum ./xkey/
-
 # Download dependencies. In-house modules resolve from Gitea tags
 # (dependency-resolution.md §6). The fetch token arrives as a BuildKit secret,
 # never a build arg or ENV, so it never becomes a layer. The mount is optional

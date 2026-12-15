@@ -208,6 +208,38 @@ func TestBackend_LiveLeaseOnAnotherNodeBlocksDelete(t *testing.T) {
 	}
 }
 
+// TestBackend_WithClientLocksThroughLeases builds the Backend through
+// NewBackendWithClient alone: its lifecycle lock must be the lease in
+// Config.Leases, so a lease another process holds blocks DeleteKey.
+func TestBackend_WithClientLocksThroughLeases(t *testing.T) {
+	ctx := context.Background()
+	fake := newAliasKMS(t)
+	keys, leases := storage.New(), leaselocktest.New()
+	b, err := NewBackendWithClient(&Config{Region: "us-east-1", KeyStorage: keys, CertStorage: storage.New(), Leases: leases}, fake)
+	if err != nil {
+		t.Fatalf("NewBackendWithClient: %v", err)
+	}
+	b.leaseWait = 50 * time.Millisecond
+	attrs := leaseAttrs("qrdb-login-ca-tenant-with-client")
+	keyID, err := b.CreateKey(attrs)
+	if err != nil {
+		t.Fatalf("CreateKey: %v", err)
+	}
+	key := leaselock.New(leases, lifecycleLockPrefix, 0).Key(attrs.CN)
+	if _, err := leases.AcquireLease(ctx, key, time.Hour); err != nil {
+		t.Fatalf("other process's AcquireLease: %v", err)
+	}
+	if err := b.DeleteKey(ctx, attrs); !errors.Is(err, errLifecycleBusy) {
+		t.Fatalf("DeleteKey = %v, want errLifecycleBusy while another process holds the lease", err)
+	}
+	fake.mu.Lock()
+	pending := fake.pending[keyID]
+	fake.mu.Unlock()
+	if pending {
+		t.Fatal("DeleteKey scheduled the key while another process held its lease")
+	}
+}
+
 // TestBackend_DeadHolderLeaseIsTakenOver leaves the lease of a node that
 // stopped mid-change; the next change takes it over once it has expired.
 func TestBackend_DeadHolderLeaseIsTakenOver(t *testing.T) {
