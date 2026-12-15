@@ -153,7 +153,6 @@ func (m *Manager) InstanceTransport(name string) (transport.TPMCloser, error) {
 	return m.transport(InstanceID(name))
 }
 
-
 // probeCtrl reports whether swtpm's control channel at socket answers
 // CMD_GET_CAPABILITY.
 func probeCtrl(socket string) error {
