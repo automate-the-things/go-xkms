@@ -10,6 +10,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jeremyhahn/go-enclave"
 
@@ -143,6 +144,15 @@ func (b SNPBinding) ReportData() ([reportDataSize]byte, error) {
 	return out, nil
 }
 
+// SNPCollateral is a tenant's cache of SEV-SNP appraisal collateral, filled
+// ahead of appraisal: AppraiseSNP reads it and makes no network call.
+type SNPCollateral interface {
+	// AMDCRL returns the DER certificate revocation list AMD's KDS
+	// publishes for product ("Milan", "Genoa"), signed by that product's
+	// ARK, as the tenant's cache holds it: nil when none is cached.
+	AMDCRL(ctx context.Context, product string) ([]byte, error)
+}
+
 type SNPAppraisal struct {
 	// Result is the verified evidence.
 	Result *Result
@@ -165,9 +175,19 @@ type SNPAppraisal struct {
 // the recipient key presented with the report, so the same report never
 // passes for another key. Every refusal wraps one of the package's
 // sentinels.
-func (v *Verifier) AppraiseSNP(ctx context.Context, report []byte, chain [][]byte, binding SNPBinding, ref SNPReference) (*SNPAppraisal, error) {
+//
+// coll is the tenant's cached collateral; the appraisal makes no network
+// call. The AMD CRL coll holds for the report's product must be signed by
+// the product's ARK that anchors the chain, current at the time of the
+// appraisal, and must list no certificate of the chain: missing, stale or
+// unauthenticated collateral is refused with ErrCollateral, a revoked chain
+// member with ErrRevoked.
+func (v *Verifier) AppraiseSNP(ctx context.Context, coll SNPCollateral, report []byte, chain [][]byte, binding SNPBinding, ref SNPReference) (*SNPAppraisal, error) {
 	if err := checkSNPReference(ref); err != nil {
 		return nil, err
+	}
+	if coll == nil {
+		return nil, fmt.Errorf("%w: no collateral", ErrCollateral)
 	}
 	reportData, err := binding.ReportData()
 	if err != nil {
@@ -188,6 +208,9 @@ func (v *Verifier) AppraiseSNP(ctx context.Context, report []byte, chain [][]byt
 	}
 	product, err := snpProduct(res.Chain)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkSNPRevocation(ctx, coll, product, res.Chain, v.now()); err != nil {
 		return nil, err
 	}
 	floor, ok := ref.TCBFloors[product]
@@ -249,6 +272,47 @@ func snpProduct(chain []*x509.Certificate) (string, error) {
 		return "", fmt.Errorf("%w: root %q names no AMD product", ErrChain, cn)
 	}
 	return product, nil
+}
+
+// checkSNPRevocation refuses a verified SEV-SNP chain unless coll holds a
+// CRL for product that the chain's ARK signed, that is current at now, and
+// that lists no member of the chain the ARK issued (the ASK or ASVK).
+func checkSNPRevocation(ctx context.Context, coll SNPCollateral, product string, chain []*x509.Certificate, now time.Time) error {
+	der, err := coll.AMDCRL(ctx, product)
+	if err != nil {
+		return fmt.Errorf("%w: read the %s CRL: %w", ErrCollateral, product, err)
+	}
+	if len(der) == 0 {
+		return fmt.Errorf("%w: no %s CRL is cached", ErrCollateral, product)
+	}
+	crl, err := x509.ParseRevocationList(der)
+	if err != nil {
+		return fmt.Errorf("%w: %s CRL: %w", ErrCollateral, product, err)
+	}
+	ark := chain[len(chain)-1]
+	if !bytes.Equal(crl.RawIssuer, ark.RawSubject) {
+		return fmt.Errorf("%w: %s CRL issued by %q, not the chain's %q", ErrCollateral, product, crl.Issuer, ark.Subject)
+	}
+	if err := crl.CheckSignatureFrom(ark); err != nil {
+		return fmt.Errorf("%w: %s CRL signature: %w", ErrCollateral, product, err)
+	}
+	if now.Before(crl.ThisUpdate) {
+		return fmt.Errorf("%w: %s CRL not valid before %s", ErrCollateral, product, crl.ThisUpdate.UTC().Format(time.RFC3339))
+	}
+	if crl.NextUpdate.IsZero() || !now.Before(crl.NextUpdate) {
+		return fmt.Errorf("%w: %s CRL stale since %s", ErrCollateral, product, crl.NextUpdate.UTC().Format(time.RFC3339))
+	}
+	for _, cert := range chain[:len(chain)-1] {
+		if !bytes.Equal(cert.RawIssuer, crl.RawIssuer) {
+			continue
+		}
+		for _, entry := range crl.RevokedCertificateEntries {
+			if entry.SerialNumber != nil && entry.SerialNumber.Cmp(cert.SerialNumber) == 0 {
+				return fmt.Errorf("%w: %q serial %s is on the %s CRL", ErrRevoked, cert.Subject.CommonName, cert.SerialNumber, product)
+			}
+		}
+	}
+	return nil
 }
 
 func oneOf(got []byte, want [][]byte) bool {

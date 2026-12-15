@@ -3,13 +3,18 @@ package vmevidence_test
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/binary"
 	"errors"
+	"math/big"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/vmevidence"
@@ -64,6 +69,109 @@ func boundData(t *testing.T) []byte {
 	return rd[:]
 }
 
+// crlSpec shapes a test CRL.
+type crlSpec struct {
+	revoked                []*big.Int
+	thisUpdate, nextUpdate time.Time
+}
+
+// currentCRL lists nothing and is current for the next day.
+func currentCRL() crlSpec {
+	now := time.Now()
+	return crlSpec{thisUpdate: now.Add(-time.Hour), nextUpdate: now.Add(24 * time.Hour)}
+}
+
+// signCRL issues a CRL as issuer, signed by key.
+func signCRL(t *testing.T, spec crlSpec, issuer *x509.Certificate, key crypto.Signer) []byte {
+	t.Helper()
+	tmpl := &x509.RevocationList{
+		Number:             big.NewInt(1),
+		ThisUpdate:         spec.thisUpdate,
+		NextUpdate:         spec.nextUpdate,
+		SignatureAlgorithm: x509.SHA384WithRSAPSS,
+	}
+	for _, serial := range spec.revoked {
+		tmpl.RevokedCertificateEntries = append(tmpl.RevokedCertificateEntries, x509.RevocationListEntry{SerialNumber: serial, RevocationTime: spec.thisUpdate})
+	}
+	der, err := x509.CreateRevocationList(rand.Reader, tmpl, issuer, key)
+	if err != nil {
+		t.Fatalf("create CRL: %v", err)
+	}
+	return der
+}
+
+// arkCRL is spec issued by f's ARK.
+func arkCRL(t *testing.T, f *snpFixture, spec crlSpec) []byte {
+	t.Helper()
+	ark, _ := amdKeys(t)
+	return signCRL(t, spec, f.ark, ark)
+}
+
+// fakeCollateral is a tenant's collateral cache: a CRL per product.
+type fakeCollateral struct {
+	crls map[string][]byte
+	err  error
+}
+
+func (c fakeCollateral) AMDCRL(_ context.Context, product string) ([]byte, error) {
+	return c.crls[product], c.err
+}
+
+// collateralFor caches a current, empty CRL from each fixture's ARK under
+// the product its ARK names.
+func collateralFor(t *testing.T, fs ...*snpFixture) fakeCollateral {
+	t.Helper()
+	c := fakeCollateral{crls: map[string][]byte{}}
+	for _, f := range fs {
+		c.crls[strings.TrimPrefix(f.ark.Subject.CommonName, "ARK-")] = arkCRL(t, f, currentCRL())
+	}
+	return c
+}
+
+func TestAppraiseSNP_RefusesWithoutCurrentRevocationCollateral(t *testing.T) {
+	f := newSNPFixture(t, defaultLeaf())
+	genoa := newSNPFixture(t, genoaLeaf())
+	v := newVerifier(t, newRoots(truststore.PurposeVMVendor, f.ark))
+	report := snpReportWith(t, f, boundData(t), withHostData)
+	_, askKey := amdKeys(t)
+	now := time.Now()
+	milan := func(der []byte) fakeCollateral { return fakeCollateral{crls: map[string][]byte{"Milan": der}} }
+
+	cases := []struct {
+		name string
+		coll vmevidence.SNPCollateral
+		want error
+	}{
+		{name: "no collateral", coll: nil, want: vmevidence.ErrCollateral},
+		{name: "no CRL cached", coll: fakeCollateral{}, want: vmevidence.ErrCollateral},
+		{name: "only another product's CRL", coll: fakeCollateral{crls: map[string][]byte{"Genoa": arkCRL(t, genoa, currentCRL())}}, want: vmevidence.ErrCollateral},
+		{name: "cache error", coll: fakeCollateral{err: errors.New("cache down")}, want: vmevidence.ErrCollateral},
+		{name: "malformed CRL", coll: milan([]byte{0x30, 0x03, 0x02, 0x01, 0x01}), want: vmevidence.ErrCollateral},
+		{name: "stale CRL", coll: milan(arkCRL(t, f, crlSpec{thisUpdate: now.Add(-48 * time.Hour), nextUpdate: now.Add(-time.Minute)})), want: vmevidence.ErrCollateral},
+		{name: "CRL not yet valid", coll: milan(arkCRL(t, f, crlSpec{thisUpdate: now.Add(time.Hour), nextUpdate: now.Add(48 * time.Hour)})), want: vmevidence.ErrCollateral},
+		{name: "CRL from another issuer", coll: milan(signCRL(t, currentCRL(), f.ask, askKey)), want: vmevidence.ErrCollateral},
+		{name: "CRL forged under the ARK's name", coll: milan(signCRL(t, currentCRL(), f.ark, askKey)), want: vmevidence.ErrCollateral},
+		{name: "ASK revoked", coll: milan(arkCRL(t, f, crlSpec{revoked: []*big.Int{big.NewInt(7), f.ask.SerialNumber}, thisUpdate: now.Add(-time.Hour), nextUpdate: now.Add(time.Hour)})), want: vmevidence.ErrRevoked},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := v.AppraiseSNP(context.Background(), tc.coll, report, f.chain(), testBinding(), snpReference())
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("AppraiseSNP error = %v, want %v", err, tc.want)
+			}
+			if got != nil {
+				t.Errorf("AppraiseSNP returned %+v with a refusal", got)
+			}
+		})
+	}
+
+	// A CRL revoking only serials of no chain member affirms.
+	coll := milan(arkCRL(t, f, crlSpec{revoked: []*big.Int{big.NewInt(7)}, thisUpdate: now.Add(-time.Hour), nextUpdate: now.Add(time.Hour)}))
+	if _, err := v.AppraiseSNP(context.Background(), coll, report, f.chain(), testBinding(), snpReference()); err != nil {
+		t.Fatalf("AppraiseSNP with an unrelated revocation: %v", err)
+	}
+}
+
 func hostData() []byte {
 	return bytes.Repeat([]byte{0xA5}, 32)
 }
@@ -104,30 +212,31 @@ func TestAppraiseSNP_HoldsAReportToItsOwnProductsFloor(t *testing.T) {
 	// Both ARKs installed: a Genoa chain verifies, and must be held to the
 	// Genoa floor, not to the lower Milan one its SPLs clear.
 	v := newVerifier(t, newRoots(truststore.PurposeVMVendor, milan.ark, genoa.ark))
+	coll := collateralFor(t, milan, genoa)
 	report := snpReportWith(t, genoa, boundData(t), withHostData)
 
 	ref := snpReference()
 	high := testFloor()
 	high.SNP = tcbSnp + 1
 	ref.TCBFloors = map[string]vmevidence.SNPTCB{"Milan": testFloor(), "Genoa": high}
-	if _, err := v.AppraiseSNP(context.Background(), report, genoa.chain(), testBinding(), ref); !errors.Is(err, vmevidence.ErrTCBBelowFloor) {
+	if _, err := v.AppraiseSNP(context.Background(), coll, report, genoa.chain(), testBinding(), ref); !errors.Is(err, vmevidence.ErrTCBBelowFloor) {
 		t.Fatalf("Genoa report under a Genoa floor above it: error = %v, want ErrTCBBelowFloor", err)
 	}
 
 	ref.TCBFloors = map[string]vmevidence.SNPTCB{"Milan": testFloor()}
-	if _, err := v.AppraiseSNP(context.Background(), report, genoa.chain(), testBinding(), ref); !errors.Is(err, vmevidence.ErrReference) {
+	if _, err := v.AppraiseSNP(context.Background(), coll, report, genoa.chain(), testBinding(), ref); !errors.Is(err, vmevidence.ErrReference) {
 		t.Fatalf("Genoa report with only a Milan floor: error = %v, want ErrReference", err)
 	}
 
 	ref.TCBFloors = map[string]vmevidence.SNPTCB{"Milan": high, "Genoa": testFloor()}
-	got, err := v.AppraiseSNP(context.Background(), report, genoa.chain(), testBinding(), ref)
+	got, err := v.AppraiseSNP(context.Background(), coll, report, genoa.chain(), testBinding(), ref)
 	if err != nil {
 		t.Fatalf("Genoa report at the Genoa floor: %v", err)
 	}
 	if got.Product != "Genoa" {
 		t.Errorf("Product = %q, want Genoa", got.Product)
 	}
-	got, err = v.AppraiseSNP(context.Background(), snpReportWith(t, milan, boundData(t), withHostData), milan.chain(), testBinding(), ref)
+	got, err = v.AppraiseSNP(context.Background(), coll, snpReportWith(t, milan, boundData(t), withHostData), milan.chain(), testBinding(), ref)
 	if !errors.Is(err, vmevidence.ErrTCBBelowFloor) || got != nil {
 		t.Fatalf("Milan report under the Milan floor above it: %+v, %v, want ErrTCBBelowFloor", got, err)
 	}
@@ -138,9 +247,10 @@ func withHostData(r []byte) { copy(r[offHostData:], hostData()) }
 func TestAppraiseSNP_AffirmsAReportMeetingItsReference(t *testing.T) {
 	f := newSNPFixture(t, defaultLeaf())
 	v := newVerifier(t, newRoots(truststore.PurposeVMVendor, f.ark))
+	coll := collateralFor(t, f)
 	report := snpReportWith(t, f, boundData(t), withHostData)
 
-	got, err := v.AppraiseSNP(context.Background(), report, f.chain(), testBinding(), snpReference())
+	got, err := v.AppraiseSNP(context.Background(), coll, report, f.chain(), testBinding(), snpReference())
 	if err != nil {
 		t.Fatalf("AppraiseSNP: %v", err)
 	}
@@ -159,13 +269,14 @@ func TestAppraiseSNP_AffirmsAReportMeetingItsReference(t *testing.T) {
 func TestAppraiseSNP_AffirmsWithoutHostDataWhenTheReferenceNamesNone(t *testing.T) {
 	f := newSNPFixture(t, defaultLeaf())
 	v := newVerifier(t, newRoots(truststore.PurposeVMVendor, f.ark))
+	coll := collateralFor(t, f)
 	ref := snpReference()
 	ref.HostData = nil
 	ref.VMPL = 2
 	report := snpReportWith(t, f, boundData(t), func(r []byte) {
 		binary.LittleEndian.PutUint32(r[offVMPL:], 2)
 	})
-	got, err := v.AppraiseSNP(context.Background(), report, f.chain(), testBinding(), ref)
+	got, err := v.AppraiseSNP(context.Background(), coll, report, f.chain(), testBinding(), ref)
 	if err != nil {
 		t.Fatalf("AppraiseSNP: %v", err)
 	}
@@ -177,12 +288,13 @@ func TestAppraiseSNP_AffirmsWithoutHostDataWhenTheReferenceNamesNone(t *testing.
 func TestAppraiseSNP_AffirmsATCBAboveTheFloor(t *testing.T) {
 	f := newSNPFixture(t, defaultLeaf())
 	v := newVerifier(t, newRoots(truststore.PurposeVMVendor, f.ark))
+	coll := collateralFor(t, f)
 	ref := snpReference()
 	// Every SPL at or above its floor, the bootloader and microcode
 	// strictly above.
 	ref.TCBFloors = map[string]vmevidence.SNPTCB{"Milan": {Bootloader: tcbBoot - 1, TEE: tcbTee, SNP: tcbSnp, Microcode: tcbUcode - 9}}
 	report := snpReportWith(t, f, boundData(t), withHostData)
-	got, err := v.AppraiseSNP(context.Background(), report, f.chain(), testBinding(), ref)
+	got, err := v.AppraiseSNP(context.Background(), coll, report, f.chain(), testBinding(), ref)
 	if err != nil {
 		t.Fatalf("AppraiseSNP: %v", err)
 	}
@@ -195,6 +307,7 @@ func TestAppraiseSNP_AffirmsATCBAboveTheFloor(t *testing.T) {
 func TestAppraiseSNP_Refuses(t *testing.T) {
 	f := newSNPFixture(t, defaultLeaf())
 	v := newVerifier(t, newRoots(truststore.PurposeVMVendor, f.ark))
+	coll := collateralFor(t, f)
 	otherNonce := bytes.Repeat([]byte{0xEE}, 32)
 
 	cases := []struct {
@@ -298,7 +411,7 @@ func TestAppraiseSNP_Refuses(t *testing.T) {
 			if tc.binding != nil {
 				tc.binding(&binding)
 			}
-			got, err := v.AppraiseSNP(context.Background(), report, f.chain(), binding, ref)
+			got, err := v.AppraiseSNP(context.Background(), coll, report, f.chain(), binding, ref)
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("AppraiseSNP error = %v, want %v", err, tc.want)
 			}
@@ -312,13 +425,14 @@ func TestAppraiseSNP_Refuses(t *testing.T) {
 func TestAppraiseSNP_RefusesWhatVerifyRefuses(t *testing.T) {
 	f := newSNPFixture(t, defaultLeaf())
 	v := newVerifier(t, newRoots(truststore.PurposeVMVendor, otherRoot(t)))
+	coll := collateralFor(t, f)
 	report := snpReportWith(t, f, boundData(t), withHostData)
-	if _, err := v.AppraiseSNP(context.Background(), report, f.chain(), testBinding(), snpReference()); !errors.Is(err, vmevidence.ErrChain) {
+	if _, err := v.AppraiseSNP(context.Background(), coll, report, f.chain(), testBinding(), snpReference()); !errors.Is(err, vmevidence.ErrChain) {
 		t.Fatalf("AppraiseSNP error = %v, want ErrChain", err)
 	}
 	report[0x90] ^= 1 // a signed byte: the measurement
 	v = newVerifier(t, newRoots(truststore.PurposeVMVendor, f.ark))
-	if _, err := v.AppraiseSNP(context.Background(), report, f.chain(), testBinding(), snpReference()); !errors.Is(err, vmevidence.ErrEvidenceSignature) {
+	if _, err := v.AppraiseSNP(context.Background(), coll, report, f.chain(), testBinding(), snpReference()); !errors.Is(err, vmevidence.ErrEvidenceSignature) {
 		t.Fatalf("AppraiseSNP error = %v, want ErrEvidenceSignature", err)
 	}
 }
