@@ -77,7 +77,7 @@ func (v *Verifier) verifySNP(report []byte, chain [][]byte, nonce []byte) (*Resu
 		return nil, fmt.Errorf("%w: SNP signing key %d", ErrEvidenceSignature, signingKey)
 	}
 
-	leaf, err := v.verifyChain(chain)
+	leaf, err := v.verifyChain(chain, confidentialvm.FormatSEVSNPReport)
 	if err != nil {
 		return nil, err
 	}

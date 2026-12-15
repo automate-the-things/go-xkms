@@ -42,7 +42,34 @@ const (
 	qeReportOffRepData  = 320
 	qeAuthDataLenSize   = 2
 	tdxFixedSigDataSize = p256SigLen + p256KeyLen + certDataHeaderLen
+
+	// The QE report is an SGX REPORT body; these are the offsets of the
+	// identity fields checkQEIdentity reads.
+	qeReportOffMiscSelect = 16  // u32
+	qeReportOffAttributes = 48  // FLAGS u64, then XFRM u64
+	qeReportOffMRSigner   = 128 // 32 bytes
+	qeReportOffISVProdID  = 256 // u16
+
+	// Intel's TD Quoting Enclave identity (Intel PCS, enclave identity
+	// "TD_QE"): its ISVPRODID, its MISCSELECT, and its ATTRIBUTES FLAGS
+	// under their mask. The mask ignores only MODE64BIT; the expected
+	// value is INIT and PROVISIONKEY set and DEBUG clear.
+	intelTDQEISVProdID    = 2
+	intelTDQEMiscSelect   = 0
+	intelTDQEFlagsMask    = 0xFFFFFFFFFFFFFFFB
+	intelTDQEFlags        = 0x11
+	sgxAttributeDebugFlag = 0x02
 )
+
+// intelTDQEMRSigner is the MRSIGNER of Intel's TD Quoting Enclave: the
+// SHA-256 of the key Intel signs the QE with (Intel PCS, enclave identity
+// "TD_QE"). A PCK key signs the report of any enclave with the PROVISIONKEY
+// attribute, which a platform owner can launch, so only a report from this
+// signer's QE binds an attestation key Intel's QE holds.
+var intelTDQEMRSigner = [32]byte{
+	0xdc, 0x9e, 0x2a, 0x7c, 0x6f, 0x94, 0x8f, 0x17, 0x47, 0x4e, 0x34, 0xa7, 0xfc, 0x43, 0xed, 0x03,
+	0x0f, 0x7c, 0x15, 0x63, 0xf1, 0xba, 0xbd, 0xdf, 0x63, 0x40, 0xc8, 0x2e, 0x0e, 0x54, 0xa8, 0xc5,
+}
 
 // tdxQuote holds the parts of a version 4 TDX quote that the verifier
 // checks. Every slice aliases the quote.
@@ -58,8 +85,8 @@ type tdxQuote struct {
 }
 
 // verifyTDX runs the V2 checks of docs/plans/2380.md in order: the quote's
-// form, the PCK chain, the QE report and quote signatures, the QE report's
-// binding of the attestation key, and the nonce.
+// form, the PCK chain, the QE report signature, the QE's identity, the quote
+// signature, the QE report's binding of the attestation key, and the nonce.
 func (v *Verifier) verifyTDX(quote []byte, chain [][]byte, nonce []byte) (*Result, error) {
 	q, err := parseTDXQuote(quote)
 	if err != nil {
@@ -68,7 +95,7 @@ func (v *Verifier) verifyTDX(quote []byte, chain [][]byte, nonce []byte) (*Resul
 	if len(chain) != 0 && !equalChains(chain, q.pckChain) {
 		return nil, fmt.Errorf("%w: the caller's chain is not the quote's PCK chain", ErrChain)
 	}
-	leaf, err := v.verifyChain(q.pckChain)
+	leaf, err := v.verifyChain(q.pckChain, confidentialvm.FormatTDXQuote)
 	if err != nil {
 		return nil, err
 	}
@@ -78,6 +105,9 @@ func (v *Verifier) verifyTDX(quote []byte, chain [][]byte, nonce []byte) (*Resul
 	}
 	if !verifyP256(pck, q.qeReport, q.qeReportSig) {
 		return nil, fmt.Errorf("%w: the QE report signature", ErrEvidenceSignature)
+	}
+	if err := checkQEIdentity(q.qeReport); err != nil {
+		return nil, err
 	}
 	attKey, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), append([]byte{0x04}, q.attKey...))
 	if err != nil {
@@ -179,28 +209,41 @@ func readCertData(b []byte) (uint16, []byte, error) {
 	return typ, data, nil
 }
 
+// pemPadding is what may surround and separate the PCK chain's blocks.
+const pemPadding = " \t\r\n\x00"
+
 // pemCertificates returns the DER of each CERTIFICATE block. Any other
-// block type is refused; whitespace and NUL padding after the last block
-// are allowed.
+// block type, a block with headers, and any byte outside a block but
+// whitespace and NUL padding (before, between or after the blocks) are
+// refused.
 func pemCertificates(b []byte) ([][]byte, error) {
 	var ders [][]byte
 	rest := b
 	for {
-		var block *pem.Block
-		block, rest = pem.Decode(rest)
-		if block == nil {
+		// pem.Decode skips any text before a block: refuse all but
+		// whitespace, so every byte of the chain is a block or padding.
+		trimmed := bytes.TrimLeft(rest, pemPadding)
+		if len(trimmed) == 0 {
 			break
+		}
+		if !bytes.HasPrefix(trimmed, []byte("-----BEGIN ")) {
+			return nil, fmt.Errorf("%d bytes that are not a PEM block at offset %d", len(trimmed), len(b)-len(trimmed))
+		}
+		var block *pem.Block
+		block, rest = pem.Decode(trimmed)
+		if block == nil {
+			return nil, fmt.Errorf("a PEM block that does not decode at offset %d", len(b)-len(trimmed))
 		}
 		if block.Type != "CERTIFICATE" {
 			return nil, fmt.Errorf("a %q block", block.Type)
+		}
+		if len(block.Headers) != 0 {
+			return nil, fmt.Errorf("a CERTIFICATE block with headers")
 		}
 		ders = append(ders, block.Bytes)
 	}
 	if len(ders) == 0 {
 		return nil, fmt.Errorf("no CERTIFICATE block")
-	}
-	if len(bytes.Trim(rest, " \t\r\n\x00")) != 0 {
-		return nil, fmt.Errorf("%d bytes after the last block", len(rest))
 	}
 	return ders, nil
 }
@@ -235,6 +278,31 @@ func checkTDXBinding(q *tdxQuote) error {
 	var zero [reportDataSize - sha256.Size]byte
 	if !bytes.Equal(rd[:sha256.Size], want[:]) || !bytes.Equal(rd[sha256.Size:], zero[:]) {
 		return fmt.Errorf("%w: the QE report does not bind the attestation key", ErrBinding)
+	}
+	return nil
+}
+
+// checkQEIdentity checks that the PCK-signed QE report is from Intel's TD
+// Quoting Enclave, not a debug build of it: its MRSIGNER and ISVPRODID, its
+// MISCSELECT, and its ATTRIBUTES FLAGS under Intel's mask. These constants
+// need no collateral; the QE's ISVSVN against Intel's TCB levels is
+// appraisal (#2892).
+func checkQEIdentity(report []byte) error {
+	if !bytes.Equal(report[qeReportOffMRSigner:qeReportOffMRSigner+len(intelTDQEMRSigner)], intelTDQEMRSigner[:]) {
+		return fmt.Errorf("%w: MRSIGNER %x is not Intel's TD QE", ErrQEIdentity, report[qeReportOffMRSigner:qeReportOffMRSigner+len(intelTDQEMRSigner)])
+	}
+	if id := binary.LittleEndian.Uint16(report[qeReportOffISVProdID:]); id != intelTDQEISVProdID {
+		return fmt.Errorf("%w: ISVPRODID %d, want %d", ErrQEIdentity, id, intelTDQEISVProdID)
+	}
+	if ms := binary.LittleEndian.Uint32(report[qeReportOffMiscSelect:]); ms != intelTDQEMiscSelect {
+		return fmt.Errorf("%w: MISCSELECT %#x, want %#x", ErrQEIdentity, ms, intelTDQEMiscSelect)
+	}
+	flags := binary.LittleEndian.Uint64(report[qeReportOffAttributes:])
+	if flags&sgxAttributeDebugFlag != 0 {
+		return fmt.Errorf("%w: a debug QE (ATTRIBUTES FLAGS %#x)", ErrQEIdentity, flags)
+	}
+	if flags&intelTDQEFlagsMask != intelTDQEFlags {
+		return fmt.Errorf("%w: ATTRIBUTES FLAGS %#x, want %#x under mask %#x", ErrQEIdentity, flags, intelTDQEFlags, uint64(intelTDQEFlagsMask))
 	}
 	return nil
 }

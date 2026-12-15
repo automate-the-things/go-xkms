@@ -26,6 +26,11 @@ var (
 	// evidence: another chip, another TCB, or another signing key kind.
 	ErrBinding = errors.New("vmevidence: leaf certificate does not match the evidence")
 
+	// ErrQEIdentity reports a TDX quote whose PCK-signed QE report is not
+	// from Intel's TD Quoting Enclave: another MRSIGNER or ISVPRODID, or a
+	// debug QE.
+	ErrQEIdentity = errors.New("vmevidence: QE report is not from Intel's TD Quoting Enclave")
+
 	// ErrNonceMismatch reports evidence over another nonce.
 	ErrNonceMismatch = errors.New("vmevidence: evidence is not over the nonce")
 )

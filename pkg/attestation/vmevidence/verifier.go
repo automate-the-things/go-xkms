@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jeremyhahn/go-enclave"
@@ -79,8 +80,10 @@ func (v *Verifier) Verify(ctx context.Context, ev enclave.Evidence, chain [][]by
 }
 
 // verifyChain parses chain and verifies its leaf through the intermediates
-// to a vm-vendor root read from the store now.
-func (v *Verifier) verifyChain(chain [][]byte) (*x509.Certificate, error) {
+// to a vm-vendor root read from the store now that is named as format's
+// vendor root (rootFitsFormat): one purpose holds both vendors' roots, so an
+// SNP chain never anchors on Intel's root nor a TDX chain on an AMD ARK.
+func (v *Verifier) verifyChain(chain [][]byte, format string) (*x509.Certificate, error) {
 	if len(chain) < 2 {
 		return nil, fmt.Errorf("%w: want the leaf and its intermediates, got %d certificates", ErrChain, len(chain))
 	}
@@ -96,12 +99,16 @@ func (v *Verifier) verifyChain(chain [][]byte) (*x509.Certificate, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: read vm-vendor roots: %w", ErrChain, err)
 	}
-	if len(roots) == 0 {
-		return nil, fmt.Errorf("%w: the store holds no vm-vendor root", ErrChain)
-	}
 	rootPool := x509.NewCertPool()
+	fitting := 0
 	for _, r := range roots {
-		rootPool.AddCert(r)
+		if rootFitsFormat(r, format) {
+			rootPool.AddCert(r)
+			fitting++
+		}
+	}
+	if fitting == 0 {
+		return nil, fmt.Errorf("%w: the store holds no vm-vendor root for %s (of %d vm-vendor roots)", ErrChain, format, len(roots))
 	}
 	// A root among the supplied certificates is only an intermediate here:
 	// x509 never anchors a chain on one, so only the store's roots anchor.
@@ -133,4 +140,21 @@ func checkNonce(reportData []byte, nonce []byte) error {
 		return ErrNonceMismatch
 	}
 	return nil
+}
+
+// rootFitsFormat reports whether root is named as the vendor root of the
+// evidence format: AMD's ARK (O "Advanced Micro Devices", CN "ARK-<product>")
+// for an SEV-SNP report, Intel's SGX Root CA (O "Intel Corporation", CN
+// "Intel SGX Root CA") for a TDX quote. These are the names the trust-root
+// store files under the vm-vendor purpose.
+func rootFitsFormat(root *x509.Certificate, format string) bool {
+	org := strings.Join(root.Subject.Organization, " ")
+	cn := root.Subject.CommonName
+	switch format {
+	case confidentialvm.FormatSEVSNPReport:
+		return org == "Advanced Micro Devices" && strings.HasPrefix(cn, "ARK-")
+	case confidentialvm.FormatTDXQuote:
+		return org == "Intel Corporation" && cn == "Intel SGX Root CA"
+	}
+	return false
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/x509/pkix"
 	"encoding/binary"
 	"encoding/pem"
 	"errors"
@@ -171,6 +172,17 @@ func TestVerifyTDX_RefusesMalformedQuotes(t *testing.T) {
 		{"PCK chain with a block that is not a certificate", part(func(p *quoteParts) {
 			p.pckChain = append(f.pckChain(), crlBlock...)
 		})},
+		{"PCK chain with text before the first block", part(func(p *quoteParts) {
+			p.pckChain = append([]byte("junk\n"), f.pckChain()...)
+		})},
+		{"PCK chain with text between blocks", part(func(p *quoteParts) {
+			leaf := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: f.pck.Raw})
+			p.pckChain = append(append(leaf, []byte("junk\n")...), f.pckChain()[len(leaf):]...)
+		})},
+		{"PCK chain with a block with headers", part(func(p *quoteParts) {
+			leaf := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Headers: map[string]string{"Note": "x"}, Bytes: f.pck.Raw})
+			p.pckChain = append(leaf, f.pckChain()[len(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: f.pck.Raw})):]...)
+		})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := v.Verify(context.Background(), tdxEvidence(tc.q), nil, testNonce)
@@ -178,5 +190,72 @@ func TestVerifyTDX_RefusesMalformedQuotes(t *testing.T) {
 				t.Fatalf("err = %v, want ErrMalformedEvidence", err)
 			}
 		})
+	}
+}
+
+func TestVerifyTDX_AcceptsPaddingAroundAndBetweenPCKBlocks(t *testing.T) {
+	f := newTDXFixture(t)
+	v := newVerifier(t, newRoots(truststore.PurposeVMVendor, f.root))
+	leaf := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: f.pck.Raw})
+	q := f.quote(t, testNonce, func(p *quoteParts) {
+		chain := append([]byte(" \r\n"), leaf...)
+		chain = append(chain, []byte("\n\t")...)
+		chain = append(chain, f.pckChain()[len(leaf):]...)
+		p.pckChain = append(chain, 0, 0)
+	})
+	if _, err := v.Verify(context.Background(), tdxEvidence(q), nil, testNonce); err != nil {
+		t.Fatalf("Verify: %v", err)
+	}
+}
+
+func TestVerifyTDX_RefusesAQEReportNotFromIntelsTDQE(t *testing.T) {
+	f := newTDXFixture(t)
+	v := newVerifier(t, newRoots(truststore.PurposeVMVendor, f.root))
+	for _, tc := range []struct {
+		name string
+		edit func(r []byte)
+	}{
+		{"another MRSIGNER", func(r []byte) { r[tdxQEOffMRSigner] ^= 1 }},
+		{"the SGX QE's ISVPRODID 1", func(r []byte) { binary.LittleEndian.PutUint16(r[tdxQEOffISVProdID:], 1) }},
+		{"MISCSELECT not zero", func(r []byte) { binary.LittleEndian.PutUint32(r[tdxQEOffMiscSelect:], 1) }},
+		{"a debug QE", func(r []byte) { r[tdxQEOffAttributes] |= 0x02 }},
+		{"no PROVISIONKEY", func(r []byte) { r[tdxQEOffAttributes] &^= 0x10 }},
+		{"not INIT", func(r []byte) { r[tdxQEOffAttributes] &^= 0x01 }},
+		{"KSS set", func(r []byte) { r[tdxQEOffAttributes] |= 0x80 }},
+		{"a high FLAGS bit set", func(r []byte) { r[tdxQEOffAttributes+7] |= 0x80 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := f.quote(t, testNonce, func(p *quoteParts) { p.qeReportEdit = tc.edit })
+			_, err := v.Verify(context.Background(), tdxEvidence(q), nil, testNonce)
+			if !errors.Is(err, vmevidence.ErrQEIdentity) {
+				t.Fatalf("err = %v, want ErrQEIdentity", err)
+			}
+		})
+	}
+}
+
+func TestVerifyTDX_AcceptsAnyXFRMAndMode64(t *testing.T) {
+	f := newTDXFixture(t)
+	v := newVerifier(t, newRoots(truststore.PurposeVMVendor, f.root))
+	q := f.quote(t, testNonce, func(p *quoteParts) {
+		p.qeReportEdit = func(r []byte) {
+			r[tdxQEOffAttributes] &^= 0x04 // MODE64BIT is masked out
+			for i := tdxQEOffAttributes + 8; i < tdxQEOffAttributes+16; i++ {
+				r[i] = 0xFF // XFRM is not part of the identity
+			}
+		}
+	})
+	if _, err := v.Verify(context.Background(), tdxEvidence(q), nil, testNonce); err != nil {
+		t.Fatalf("Verify: %v", err)
+	}
+}
+
+func TestVerifyTDX_RefusesAChainAnchoredOnAnAMDNamedRoot(t *testing.T) {
+	ark := pkix.Name{CommonName: "ARK-Milan", Organization: []string{"Advanced Micro Devices"}}
+	f := newTDXFixtureUnder(t, ark)
+	v := newVerifier(t, newRoots(truststore.PurposeVMVendor, f.root))
+	_, err := v.Verify(context.Background(), tdxEvidence(f.quote(t, testNonce)), nil, testNonce)
+	if !errors.Is(err, vmevidence.ErrChain) {
+		t.Fatalf("err = %v, want ErrChain for a TDX chain under an AMD ARK", err)
 	}
 }

@@ -97,6 +97,8 @@ type leafSpec struct {
 	snp    int
 	ucode  int
 	curve  elliptic.Curve
+	// rootName, when set, names the ARK instead of AMD's "ARK-Milan".
+	rootName *pkix.Name
 }
 
 func defaultLeaf() leafSpec {
@@ -131,6 +133,9 @@ func newSNPFixture(t *testing.T, spec leafSpec) *snpFixture {
 		BasicConstraintsValid: true,
 		IsCA:                  true,
 		SignatureAlgorithm:    x509.SHA384WithRSAPSS,
+	}
+	if spec.rootName != nil {
+		arkTmpl.Subject = *spec.rootName
 	}
 	arkCert := mustCert(t, arkTmpl, arkTmpl, &ark.PublicKey, ark)
 	askTmpl := &x509.Certificate{
