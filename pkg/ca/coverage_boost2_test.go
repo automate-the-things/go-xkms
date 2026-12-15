@@ -277,7 +277,7 @@ func TestSignTCGCSRIDevIDRaw_InvalidCSR(t *testing.T) {
 
 func TestEnrollDeviceRaw_InvalidCSR(t *testing.T) {
 	ca := createTestCAForTCG(t)
-	_, _, _, _, _, err := ca.EnrollDeviceRaw(context.Background(), "device", "Org", []byte("garbage"), testTenant)
+	_, _, _, err := ca.EnrollDeviceRaw(context.Background(), "device", "Org", []byte("garbage"), testTenant)
 	assert.Error(t, err)
 }
 

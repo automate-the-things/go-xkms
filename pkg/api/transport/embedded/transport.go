@@ -331,6 +331,15 @@ func (t *Transport) RotateOTAImageKey(ctx context.Context, req *transport.OTAIma
 	return t.service.RotateOTAImageKey(ctx, req)
 }
 
+// ExportOTAImagePublicKey returns the public half of a board's current OTA
+// image-signing key.
+func (t *Transport) ExportOTAImagePublicKey(ctx context.Context, req *transport.OTAImageKeyRequest) (*transport.OTAImagePublicKeyResponse, error) {
+	if !t.connected {
+		return nil, ErrNotConnected
+	}
+	return t.service.ExportOTAImagePublicKey(ctx, req)
+}
+
 // SignOTAImage signs an OTA image with the current version of its board's
 // key, which the response's KeyVersion names.
 func (t *Transport) SignOTAImage(ctx context.Context, req *transport.OTAImageSignRequest) (*transport.SignResponse, error) {
@@ -626,6 +635,15 @@ func (t *Transport) EnrollDevice(ctx context.Context, req *transport.EnrollDevic
 		return nil, ErrNotConnected
 	}
 	return t.service.EnrollDevice(ctx, req)
+}
+
+// CompleteDeviceEnrollment presents the activated secret for a pending
+// enrollment and returns the IAK and IDevID certificates.
+func (t *Transport) CompleteDeviceEnrollment(ctx context.Context, req *transport.CompleteDeviceEnrollmentRequest) (*transport.CompleteDeviceEnrollmentResponse, error) {
+	if !t.connected {
+		return nil, ErrNotConnected
+	}
+	return t.service.CompleteDeviceEnrollment(ctx, req)
 }
 
 // IssueLAKCertificate issues a Local Attestation Key certificate in the

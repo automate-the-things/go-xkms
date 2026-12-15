@@ -22,11 +22,11 @@
 # TWO TRAPS THIS SCRIPT EXISTS TO AVOID, both measured while sizing #549:
 #
 #   - `go vet ./...` DOES NOT CROSS A MODULE BOUNDARY. This repository has
-#     four go.mod files (., sdk/go, xkey, web/desktop); a single invocation
+#     two go.mod files (., sdk/go); a single invocation
 #     from the root reaches the root module only.
 #   - A single build-tag combination answers about the files THAT
 #     combination compiles and says nothing about the others -- the same
-#     blindness LINT_TAGS_xkey exists to remove from `make vet`/`make lint`.
+#     blindness the per-module LINT_TAGS_* exist to remove from `make vet`/`make lint`.
 #     The root module is therefore swept both untagged (matching `make vet`)
 #     and under TEST_TAGS (matching what `make test` actually compiles).
 #
@@ -74,7 +74,7 @@ ALLOWLIST="${SECURE_ANALYZER_ALLOWLIST:-$ROOT/scripts/secure-analyzer-allowlist.
 # -tags flag, otherwise a value `go vet -tags` accepts as-is (space or
 # comma separated -- both work, see cmd/go/internal/work). This is DATA the
 # Makefile authors, not this script: SECURE_ANALYZER_RUNGS, so a module's
-# declared build tags are named exactly once (LINT_TAGS_xkey, TEST_TAGS) and
+# declared build tags are named exactly once (LINT_TAGS_*, TEST_TAGS) and
 # do not drift into a second copy here.
 RUNGS="${SECURE_ANALYZER_RUNGS:-}"
 

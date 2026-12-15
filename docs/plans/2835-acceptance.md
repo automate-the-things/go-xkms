@@ -1,0 +1,46 @@
+# Row gpu-evidence (#2835): acceptance
+
+Row text (docs/SPEC.md:162): An evidence format for confidential GPU
+attestation reports, verified against the GPU vendor root and bound to the
+confidential VM's report. Acceptance: a recorded GPU report bound to a VM
+report verifies and yields `gpu-confidential` claims; an unbound report is
+refused.
+
+A bound report whose VM report the caller's VM report verifier
+(`Options.VerifyVMReport`) verifies yields `gpu-confidential` claims
+(`ClaimsProfile`, `VMReportVerified` true); without one it yields
+`gpu-measured` claims (`ProfileGPUMeasured`, `VMReportVerified` false). Open:
+a report recorded from GPU hardware (item 4).
+
+Main at d4d4ea932 carried no GPU evidence code (no `gpu-confidential`, no
+SPDM measurement parser, no GPU vendor root handling) and no verifier of SNP
+reports or TD quotes; every item below was UNMET on main and is met, where
+MET, by `pkg/attestation/gpu` on this branch.
+
+The format (`pkg/attestation/gpu/doc.go`): an SPDM 1.1 (DMTF DSP0274)
+GET_MEASUREMENTS request with a signature requested, the GPU's signed
+MEASUREMENTS response and the GPU's certificate chain, leaf first. The
+binding: the VM report's 64-byte report data begins with the 32-byte SPDM
+requester nonce, which is what `pkg/enclaveprovider/confidentialvm`
+`Attest` produces for a 32-byte nonce (zero-padded to 64).
+
+| # | Item | Status | Evidence |
+|---|------|--------|----------|
+| 1 | An evidence format for confidential GPU attestation reports | MET | `FormatSPDMMeasurements` `pkg/attestation/gpu/gpu.go:26`, `Evidence` `gpu.go:45`; parser `parseExchange` `pkg/attestation/gpu/verify.go:82`, `parseRecord` `verify.go:132`; tests `TestVerifyRefusesMalformedReport` `pkg/attestation/gpu/gpu_test.go:297` (wrong length, version, code, no signature asked, block count, record length, non-DMTF block, truncated signature, bad certificate) |
+| 2 | The report is verified against the GPU vendor root | MET | `verifyChain` `verify.go:169` (chain to `Options.Roots`, at `CurrentTime`), `verifySignature` `verify.go:201` (leaf ECDSA over request and unsigned response); tests `TestVerifyRefusesBrokenChain` `gpu_test.go:232` (another root, no roots, missing intermediate, no chain, expired), `TestVerifyRefusesForgedReport` `gpu_test.go:260` (changed measurement, changed request nonce, another key) |
+| 3 | The report is bound to the confidential VM's report | MET | `vmReportData` `verify.go` (SNP report REPORT_DATA at 0x50, version-4 TD quote REPORTDATA at 568), nonce compare in `Verify` `gpu.go`; the VM report's signature and platform are checked by the caller's `Options.VerifyVMReport` (a refusal is `ErrVMReport` wrapping its cause); tests `TestVerifyRefusesUnusableVMReport` (unknown format, short SNP report, short TD quote, quote v5, non-TDX TEE type), `TestVerify_RefusesVMReportVerifierFailure`, `TestVerify_RefusesUnboundReportWithVerifiedVMReport` (the VM verifier is never asked about an unbound report) |
+| 4 | A recorded GPU report bound to a VM report verifies and yields `gpu-confidential` claims | PARTLY MET | `Verify` `gpu.go` returns `Claims` with `Profile` `gpu-confidential`, `VMReportVerified` true and each block `Class` `measured` when `Options.VerifyVMReport` verifies the VM report; test `TestVerify_VerifiedVMReportYieldsConfidentialClaims` over an SNP report and a TD quote; without a VM verifier `gpu-measured` (`TestVerifyBoundReportYieldsGPUMeasuredClaims`, `TestVerify_RawVMReportYieldsNoConfidentialProfile`). UNMET: the report is made at test time (vendor root, intermediate and GPU leaf on P-384); no report recorded from GPU hardware, under the real vendor root, is committed, so conformance to a vendor's actual report layout and certificate profile is unproven |
+| 5 | An unbound report is refused | MET | `ErrUnbound` `gpu.go:134`; test `TestVerifyRefusesUnboundReport` `gpu_test.go:218` (SNP report and TD quote with another nonce) |
+
+## Open
+
+- Item 4: a hardware-recorded GPU report with its VM report and the GPU
+  vendor's root certificate, committed as a test vector (or fetched at test
+  time), and `Verify` passing on it. Needs a confidential VM with a
+  confidential GPU to record from.
+- Out of the row's text, noted only: no SNP report or TD quote verifier
+  exists on main to pass as `Options.VerifyVMReport`; the caller supplies
+  one. The vendor's opaque data is returned signed but uninterpreted.
+- The measurement hash is inferred from the GPU leaf key's curve
+  (`verifySignature` `verify.go`), not yet taken from the BaseHashAlgo the
+  requester and GPU negotiated in SPDM NEGOTIATE_ALGORITHMS.
