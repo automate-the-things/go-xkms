@@ -10,8 +10,8 @@ import (
 )
 
 // raceShardCall is how both variants of ci.yml's race job pick their
-// packages (#2837): by measured weight, three parts, never by list position.
-const raceShardCall = `| scripts/ci/race-shard.sh "$RACE_PART" 3)`
+// packages (#2837): by measured weight, four parts, never by list position.
+const raceShardCall = `| scripts/ci/race-shard.sh "$RACE_PART" 4)`
 
 // raceJob is the part of ci.yml's race job this file pins.
 type raceJob struct {
@@ -53,16 +53,16 @@ func readRaceJob(t *testing.T) raceJob {
 	return j
 }
 
-// TestRaceJobRunsThreeWeightedShards pins the race job to three parts whose
+// TestRaceJobRunsFourWeightedShards pins the race job to four parts whose
 // packages come from scripts/ci/race-shard.sh in both the toolchain-image
 // and the native variant, with the shard script's test run first and the
 // race flags unchanged.
-func TestRaceJobRunsThreeWeightedShards(t *testing.T) {
+func TestRaceJobRunsFourWeightedShards(t *testing.T) {
 	j := readRaceJob(t)
-	if want := []int{1, 2, 3}; !slices.Equal(j.Strategy.Matrix.Part, want) {
+	if want := []int{1, 2, 3, 4}; !slices.Equal(j.Strategy.Matrix.Part, want) {
 		t.Errorf("race matrix.part = %v, want %v", j.Strategy.Matrix.Part, want)
 	}
-	if want := "Race Detector (${{ matrix.part }} of 3)"; j.Name != want {
+	if want := "Race Detector (${{ matrix.part }} of 4)"; j.Name != want {
 		t.Errorf("race name = %q, want %q", j.Name, want)
 	}
 

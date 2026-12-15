@@ -7,7 +7,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 shard="$here/race-shard.sh"
 weights="$here/race-weights.txt"
 module=$(awk '$1 == "module" { print $2; exit }' "$here/../../go.mod")
-parts=3
+parts=4
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -57,7 +57,7 @@ c=$(part_of pkg/pkcs11/module)
 	fail "internal/buildgates ($a), pkg/ca ($b), pkg/pkcs11/module ($c) share a part"
 echo "ok: internal/buildgates, pkg/ca, pkg/pkcs11/module in parts $a, $b, $c"
 
-# The heaviest part weighs at most 40% of the total.
+# The heaviest part weighs at most 30% of the total.
 weigh() {
 	awk -v mod="$module" '
 		NR == FNR { if ($0 !~ /^[ \t]*(#|$)/) w[mod "/" $1] = $2; next }
@@ -72,8 +72,8 @@ for p in $(seq 1 "$parts"); do
 	echo "part $p: ${t}s"
 	[ "$t" -gt "$max" ] && max=$t
 done
-[ $((max * 100)) -le $((total * 40)) ] || fail "heaviest part ${max}s is above 40% of ${total}s"
-echo "ok: heaviest part ${max}s of ${total}s total (<= 40%)"
+[ $((max * 100)) -le $((total * 30)) ] || fail "heaviest part ${max}s is above 30% of ${total}s"
+echo "ok: heaviest part ${max}s of ${total}s total (<= 30%)"
 
 # Deterministic: a second run, from shuffled input, gives identical output.
 for p in $(seq 1 "$parts"); do
@@ -83,17 +83,17 @@ done
 echo "ok: two runs give identical output"
 
 # Bad arguments and empty input fail.
-for args in "0 3" "4 3" "x 3" "1"; do
+for args in "0 4" "5 4" "x 4" "1"; do
 	# shellcheck disable=SC2086 # split the argument pairs on purpose
 	if "$shard" $args <"$work/in" >/dev/null 2>&1; then
 		fail "race-shard.sh $args succeeded"
 	fi
 done
-if "$shard" 1 3 </dev/null >/dev/null 2>&1; then
+if "$shard" 1 4 </dev/null >/dev/null 2>&1; then
 	fail "race-shard.sh succeeded on empty input"
 fi
 # A part left with no package fails.
-if echo "$module/pkg/ca" | "$shard" 2 3 >/dev/null 2>&1; then
+if echo "$module/pkg/ca" | "$shard" 2 4 >/dev/null 2>&1; then
 	fail "race-shard.sh succeeded on an empty part"
 fi
 echo "ok: bad part number, empty input and empty part fail"
