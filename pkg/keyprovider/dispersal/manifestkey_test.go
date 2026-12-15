@@ -216,7 +216,6 @@ func TestSecondShredHonoursContext(t *testing.T) {
 	require.NoError(t, p.Shred(t.Context()), "a later Shred sees the key destroyed")
 }
 
-
 // TestCanceledShredNeverDestroys is the fourth finding of #3103: a shred
 // whose context has ended never starts the backend deletion, even when the
 // destroy semaphore is free (the two cases of one select are both ready).
