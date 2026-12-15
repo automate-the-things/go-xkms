@@ -3,11 +3,13 @@ package claims
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 )
 
@@ -78,6 +80,44 @@ func TestPCRsTypeHoldsMultiRegisterQuote(t *testing.T) {
 	}
 }
 
+// TestAKCertificateUnderProducerName: quote evidence carries the AK
+// certificate chain as ak_certificate_pem, both in the appraisal request and
+// in the peer evidence transport. The registry must know the claim under
+// that name, with a type that holds the serialized chain, so a consumer can
+// keep the endorsed or verified provenance of an appraised chain.
+func TestAKCertificateUnderProducerName(t *testing.T) {
+	chain := []byte("-----BEGIN CERTIFICATE-----\nAK\n-----END CERTIFICATE-----\n")
+	producers := map[string]any{
+		"appraisal request": appraisal.AppraiseQuoteRequest{AKCertificatePEM: chain},
+		"peer evidence":     transport.SubmitPeerAttestationRequest{AKCertificatePEM: chain},
+	}
+	for producer, v := range producers {
+		raw, ok := producerFields(t, v)["ak_certificate_pem"]
+		if !ok {
+			t.Fatalf("%s carries no ak_certificate_pem", producer)
+		}
+		c, ok := Lookup("ak_certificate_pem")
+		if !ok {
+			t.Fatal("ak_certificate_pem is not registered")
+		}
+		got, err := decodeAs(c.Type, raw)
+		if err != nil {
+			t.Fatalf("%s ak_certificate_pem as registered type %q: %v", producer, c.Type, err)
+		}
+		if b, ok := got.(*[]byte); !ok || !bytes.Equal(*b, chain) {
+			t.Fatalf("%s ak_certificate_pem = %v, want the chain", producer, got)
+		}
+	}
+	for _, class := range []Class{ClassEndorsed, ClassVerified} {
+		if err := Check("ak_certificate_pem", class); err != nil {
+			t.Fatalf("Check(ak_certificate_pem, %s) = %v, want nil", class, err)
+		}
+	}
+	if _, ok := Lookup("ak_certificate"); ok {
+		t.Fatal("ak_certificate is registered under a name no producer carries")
+	}
+}
+
 // TestAttestationResultClaimsRegistered: every claim the appraiser emits in
 // an attestation result is registered as appraiser-verified with a type that
 // holds the emitted value. The per-check detail list is not a claim.
@@ -119,6 +159,50 @@ func TestAttestationResultClaimsRegistered(t *testing.T) {
 		v, err := decodeAs(c.Type, fields["cryptographic_failure"])
 		if err != nil || !*v.(*bool) {
 			t.Errorf("cryptographic_failure = %v, %v; want true", v, err)
+		}
+	}
+}
+
+// TestSignedManifestClaimsEndorsed: the stored record of a verified signed
+// CoRIM copies the manifest identity, profile, signer and validity interval
+// from the manifest. Each is registered as endorsed, with a type that holds
+// what the record emits, so a consumer keeps the provenance of the expiry
+// instead of falling through to the declared-only rule.
+func TestSignedManifestClaimsEndorsed(t *testing.T) {
+	notBefore := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	notAfter := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	record := appraisal.ReferenceValues{
+		Name:       "baseline",
+		ManifestID: "manifest",
+		Profile:    "tag:example.com,2026:tpm",
+		Signer:     "signer",
+		NotBefore:  notBefore,
+		NotAfter:   notAfter,
+	}
+	fields := producerFields(t, record)
+	for _, name := range []string{"manifest_id", "profile", "signer", "not_before", "not_after"} {
+		raw, ok := fields[name]
+		if !ok {
+			t.Fatalf("the signed manifest record carries no %s", name)
+		}
+		c, ok := Lookup(name)
+		if !ok {
+			t.Fatalf("signed manifest claim %s is not registered", name)
+		}
+		v, err := decodeAs(c.Type, raw)
+		if err != nil {
+			t.Fatalf("%s as registered type %q: %v", name, c.Type, err)
+		}
+		if err := Check(name, ClassEndorsed); err != nil {
+			t.Fatalf("Check(%s, endorsed) = %v, want nil", name, err)
+		}
+		if err := Check(name, ClassDeclared); !errors.Is(err, ErrClassNotAllowed) {
+			t.Fatalf("Check(%s, declared) = %v, want ErrClassNotAllowed", name, err)
+		}
+		if name == "not_after" {
+			if got, ok := v.(*time.Time); !ok || !got.Equal(notAfter) {
+				t.Fatalf("not_after = %v, want %v", v, notAfter)
+			}
 		}
 	}
 }

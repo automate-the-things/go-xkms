@@ -599,13 +599,17 @@ var goldenMethodPermissions = map[string]string{
 	"xkms.rotateOTAImageKey":       "keys:rotate",
 	"xkms.exportOTAImagePublicKey": "keys:get",
 	"xkms.signOTAImage":            "keys:sign",
-	"xkms.listKeyVersions":         "keys:list",
-	"xkms.enableKeyVersion":        "keys:rotate",
-	"xkms.disableKeyVersion":       "keys:rotate",
-	"xkms.retireKeyVersion":        "keys:delete",
-	"xkms.enableAllKeyVersions":    "keys:rotate",
-	"xkms.disableAllKeyVersions":   "keys:rotate",
-	"xkms.rotateScopeKeys":         "keys:rotate",
+	// Paired devices: pkg/api/rest/routes.go /devices, pkg/api/grpc PairDevice
+	// and RevokeDevice.
+	"device.pair":                "device:pair",
+	"device.revoke":              "device:revoke",
+	"xkms.listKeyVersions":       "keys:list",
+	"xkms.enableKeyVersion":      "keys:rotate",
+	"xkms.disableKeyVersion":     "keys:rotate",
+	"xkms.retireKeyVersion":      "keys:delete",
+	"xkms.enableAllKeyVersions":  "keys:rotate",
+	"xkms.disableAllKeyVersions": "keys:rotate",
+	"xkms.rotateScopeKeys":       "keys:rotate",
 
 	// Crypto utility operations
 	"xkms.rewrap":                  "keys:decrypt",
@@ -882,6 +886,7 @@ func TestMethodPermissions_NoInventedVocabulary(t *testing.T) {
 		auth.ResourcePeerAttestation:            {},
 		auth.ResourcePIN:                        {}, auth.ResourceTenants: {}, auth.ResourceTenantBarrier: {},
 		auth.ResourceUsers: {}, auth.ResourceBackup: {},
+		auth.ResourceDevice: {},
 	}
 
 	for method, perm := range registeredPermissions() {
