@@ -19,6 +19,8 @@ package cca
 
 import (
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/subtle"
 	"crypto/x509"
 	"fmt"
@@ -31,10 +33,15 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
 
-// Profiles of the CCA token the package accepts.
+// Profiles of the CCA token the package accepts. A platform token in
+// ProfilePlatform comes with a realm token in ProfileRealm, whose RAK is a
+// COSE_Key. A platform token in ProfilePlatformSSD, the profile TF-RMM's
+// tokens carry before the 2023 profiles, comes with a realm token that
+// names no profile and whose RAK is a raw uncompressed P-384 point.
 const (
-	ProfilePlatform = "tag:arm.com,2023:cca_platform#1.0.0"
-	ProfileRealm    = "tag:arm.com,2023:realm#1.0.0"
+	ProfilePlatform    = "tag:arm.com,2023:cca_platform#1.0.0"
+	ProfileRealm       = "tag:arm.com,2023:realm#1.0.0"
+	ProfilePlatformSSD = "http://arm.com/CCA-SSD/1.0.0"
 )
 
 // CBOR tag and map keys of the CCA token.
@@ -250,13 +257,13 @@ func Verify(token []byte, opts VerifyOptions) (*Evidence, error) {
 	if err := decodeClaims(realmMsg.Payload, &realm, "realm claims"); err != nil {
 		return nil, err
 	}
-	if err := realm.check(); err != nil {
+	if err := realm.check(platform.Profile); err != nil {
 		return nil, err
 	}
 	if err := bindRealmKey(&realm, platform.Challenge); err != nil {
 		return nil, err
 	}
-	rak, err := parseRealmKey(realm.PublicKey)
+	rak, err := parseRealmKey(realm.PublicKey, realm.Profile == "")
 	if err != nil {
 		return nil, err
 	}
@@ -353,9 +360,15 @@ func malformed(format string, args ...any) error {
 	return &errs.Detail{Err: ErrMalformed, Detail: fmt.Sprintf(format, args...)}
 }
 
-func (r *realmClaims) check() error {
-	if r.Profile != ProfileRealm {
-		return malformed("realm profile %q", r.Profile)
+// check checks the realm claims against the profile the platform token
+// names: a realm token in another profile than its platform's is refused.
+func (r *realmClaims) check(platformProfile string) error {
+	want := ProfileRealm
+	if platformProfile == ProfilePlatformSSD {
+		want = ""
+	}
+	if r.Profile != want {
+		return malformed("realm profile %q with platform profile %q", r.Profile, platformProfile)
 	}
 	if len(r.Challenge) != 64 {
 		return malformed("realm challenge is %d bytes, want 64", len(r.Challenge))
@@ -388,7 +401,7 @@ func (r *realmClaims) check() error {
 }
 
 func (p *platformClaims) check() error {
-	if p.Profile != ProfilePlatform {
+	if p.Profile != ProfilePlatform && p.Profile != ProfilePlatformSSD {
 		return malformed("platform profile %q", p.Profile)
 	}
 	switch len(p.Challenge) {
@@ -433,7 +446,14 @@ func bindRealmKey(r *realmClaims, platformChallenge []byte) error {
 	return nil
 }
 
-func parseRealmKey(raw []byte) (crypto.PublicKey, error) {
+func parseRealmKey(raw []byte, rawPoint bool) (crypto.PublicKey, error) {
+	if rawPoint {
+		pub, err := ecdsa.ParseUncompressedPublicKey(elliptic.P384(), raw)
+		if err != nil {
+			return nil, &errs.Joined{Lead: ErrMalformed, Detail: "RAK is not an uncompressed P-384 point", Cause: err}
+		}
+		return pub, nil
+	}
 	var key cose.Key
 	if err := key.UnmarshalCBOR(raw); err != nil {
 		return nil, &errs.Joined{Lead: ErrMalformed, Detail: "RAK", Cause: err}
