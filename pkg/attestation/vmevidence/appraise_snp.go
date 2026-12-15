@@ -8,12 +8,14 @@ import (
 	"crypto/subtle"
 	"crypto/x509"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/jeremyhahn/go-enclave"
 
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/enclaveprovider/confidentialvm"
 )
 
@@ -68,10 +70,16 @@ func (t SNPTCB) belowFloor(floor SNPTCB) string {
 
 // SNPReference is what an SEV-SNP report is appraised against.
 type SNPReference struct {
-	// Measurements are the accepted launch MEASUREMENTs, 48 bytes each.
-	// The report's must equal one of them; an empty list refuses every
-	// report.
-	Measurements [][]byte
+	// ReferenceValues names the tenant's stored, signed CoRIM that holds
+	// the accepted launch MEASUREMENTs. AppraiseSNP reads it from the
+	// tenant's collateral and verifies its signature against the tenant's
+	// current reference signers at appraisal time, so an image the tenant
+	// never approved, or whose signer it has withdrawn, is refused. Of the
+	// CoRIM, only SHA-384 digests (the algorithm the report states) of
+	// register SNPLaunchMeasurementRegister in a reference value whose
+	// environment is vendor SNPReferenceVendor, model SNPReferenceModel are
+	// launch measurements; a CoRIM naming none refuses every report.
+	ReferenceValues string
 	// VMPL is the Virtual Machine Privilege Level the report must have
 	// been requested from: 0 for an SVSM, which runs below the guest OS.
 	VMPL uint32
@@ -151,7 +159,22 @@ type SNPCollateral interface {
 	// publishes for product ("Milan", "Genoa"), signed by that product's
 	// ARK, as the tenant's cache holds it: nil when none is cached.
 	AMDCRL(ctx context.Context, product string) ([]byte, error)
+	// ReferenceValues returns the signed CoRIM (COSE_Sign1) the tenant
+	// stores under name: nil when none is stored.
+	ReferenceValues(ctx context.Context, name string) ([]byte, error)
+	// ReferenceSigners returns the tenant's current reference-signer
+	// endorsements: CA certificates that anchor a signer's x5chain, and
+	// pinned public keys. A withdrawn signer is in neither.
+	ReferenceSigners(ctx context.Context) (roots []*x509.Certificate, keys []crypto.PublicKey, err error)
 }
+
+// The environment and register under which a signed CoRIM names SEV-SNP
+// launch measurements.
+const (
+	SNPReferenceVendor           = "AMD"
+	SNPReferenceModel            = "SEV-SNP"
+	SNPLaunchMeasurementRegister = 0
+)
 
 type SNPAppraisal struct {
 	// Result is the verified evidence.
@@ -221,7 +244,11 @@ func (v *Verifier) AppraiseSNP(ctx context.Context, coll SNPCollateral, report [
 	if below := tcb.belowFloor(floor); below != "" {
 		return nil, fmt.Errorf("%w: %s %s", ErrTCBBelowFloor, product, below)
 	}
-	if !oneOf(res.Measurement, ref.Measurements) {
+	measurements, err := v.snpMeasurements(ctx, coll, ref.ReferenceValues)
+	if err != nil {
+		return nil, err
+	}
+	if !oneOf(res.Measurement, measurements) {
 		return nil, fmt.Errorf("%w: launch measurement %x", ErrMeasurement, res.Measurement)
 	}
 	if ref.HostData != nil {
@@ -234,16 +261,10 @@ func (v *Verifier) AppraiseSNP(ctx context.Context, coll SNPCollateral, report [
 }
 
 // checkSNPReference refuses a reference that would accept every report: no
-// measurement, a measurement of the wrong size, no TCB floor, or HOST_DATA
-// of the wrong size.
+// reference values named, no TCB floor, or HOST_DATA of the wrong size.
 func checkSNPReference(ref SNPReference) error {
-	if len(ref.Measurements) == 0 {
-		return fmt.Errorf("%w: no launch measurement", ErrReference)
-	}
-	for i, m := range ref.Measurements {
-		if len(m) != snpMeasurementLen {
-			return fmt.Errorf("%w: measurement %d of %d bytes, want %d", ErrReference, i, len(m), snpMeasurementLen)
-		}
+	if ref.ReferenceValues == "" {
+		return fmt.Errorf("%w: no reference values named", ErrReference)
 	}
 	if len(ref.TCBFloors) == 0 {
 		return fmt.Errorf("%w: no TCB floor", ErrReference)
@@ -313,6 +334,72 @@ func checkSNPRevocation(ctx context.Context, coll SNPCollateral, product string,
 		}
 	}
 	return nil
+}
+
+// snpMeasurements reads the signed CoRIM coll stores under name, verifies it
+// now against the tenant's current reference signers (the CA certificates
+// as x5chain anchors, then each pinned key), and returns its SHA-384 SEV-SNP
+// launch measurements.
+func (v *Verifier) snpMeasurements(ctx context.Context, coll SNPCollateral, name string) ([][]byte, error) {
+	signed, err := coll.ReferenceValues(ctx, name)
+	if err != nil {
+		return nil, fmt.Errorf("%w: read reference values %q: %w", ErrReference, name, err)
+	}
+	if len(signed) == 0 {
+		return nil, fmt.Errorf("%w: no reference values %q are stored", ErrReference, name)
+	}
+	roots, keys, err := coll.ReferenceSigners(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("%w: read reference signers: %w", ErrReferenceSigner, err)
+	}
+	if len(roots) == 0 && len(keys) == 0 {
+		return nil, fmt.Errorf("%w: the tenant has no reference signer", ErrReferenceSigner)
+	}
+	now := v.now()
+	var manifest *refvalue.Manifest
+	var failures []error
+	if len(roots) > 0 {
+		pool := x509.NewCertPool()
+		for _, r := range roots {
+			pool.AddCert(r)
+		}
+		manifest, err = refvalue.VerifySigned(signed, refvalue.VerifyOptions{Roots: pool, Now: now})
+		if err != nil {
+			failures = append(failures, err)
+		}
+	}
+	for _, key := range keys {
+		if manifest != nil {
+			break
+		}
+		manifest, err = refvalue.VerifySigned(signed, refvalue.VerifyOptions{PublicKey: key, Now: now})
+		if err != nil {
+			failures = append(failures, err)
+		}
+	}
+	if manifest == nil {
+		return nil, fmt.Errorf("%w: reference values %q: %w", ErrReferenceSigner, name, errors.Join(failures...))
+	}
+	var out [][]byte
+	for _, rv := range manifest.ReferenceValues {
+		if rv.Environment.Vendor != SNPReferenceVendor || rv.Environment.Model != SNPReferenceModel {
+			continue
+		}
+		for _, m := range rv.Measurements {
+			if m.Key.Kind != refvalue.KeyKindUint || m.Key.Uint != SNPLaunchMeasurementRegister {
+				continue
+			}
+			for _, d := range m.Digests {
+				if h, ok := d.Hash(); ok && h == crypto.SHA384 && len(d.Value) == snpMeasurementLen {
+					out = append(out, d.Value)
+				}
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("%w: reference values %q name no SHA-384 SEV-SNP launch measurement", ErrReference, name)
+	}
+	return out, nil
 }
 
 func oneOf(got []byte, want [][]byte) bool {
