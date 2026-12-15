@@ -39,14 +39,29 @@ func newStubServerForPKCS11(pkcs11Cfg *config.PKCS11Config) *Server {
 // TestInitPKCS11BackendStub_RefusesEnabled proves a binary built without
 // -tags pkcs11 refuses a configuration that enables the PKCS#11 backend,
 // naming the tag, and registers no pkcs11 backend.
+// requirePKCS11NotCompiledIn fails t unless err is the server's typed
+// missing-backend error for PKCS#11: errors.Is matches ErrBackendNotCompiled
+// and errors.As finds *ErrNotCompiledIn naming the backend and the tag.
+func requirePKCS11NotCompiledIn(t *testing.T, what string, err error) {
+	t.Helper()
+	if !errors.Is(err, ErrBackendNotCompiled) {
+		t.Fatalf("%s = %v, want errors.Is ErrBackendNotCompiled", what, err)
+	}
+	var nc *ErrNotCompiledIn
+	if !errors.As(err, &nc) {
+		t.Fatalf("%s = %v, want a *ErrNotCompiledIn", what, err)
+	}
+	if nc.Backend != "PKCS#11" || nc.Tag != "pkcs11" {
+		t.Fatalf("%s names backend %q tag %q, want PKCS#11 and pkcs11", what, nc.Backend, nc.Tag)
+	}
+}
+
 func TestInitPKCS11BackendStub_RefusesEnabled(t *testing.T) {
 	s := newStubServerForPKCS11(&config.PKCS11Config{Enabled: true, Library: "/nonexistent/lib.so"})
 	err := s.initPKCS11Backend()
-	if !errors.Is(err, ErrPKCS11NotCompiledIn) {
-		t.Fatalf("initPKCS11Backend() = %v, want %v", err, ErrPKCS11NotCompiledIn)
-	}
+	requirePKCS11NotCompiledIn(t, "initPKCS11Backend()", err)
 	wrapped := &ErrBackendInit{Backend: "PKCS#11", Err: err}
-	if got, want := wrapped.Error(), "failed to initialize PKCS#11 backend: PKCS#11 backend enabled in config but not compiled in (use -tags pkcs11)"; got != want {
+	if got, want := wrapped.Error(), "failed to initialize PKCS#11 backend: server: backend not compiled in: PKCS#11 (use -tags pkcs11)"; got != want {
 		t.Fatalf("refusal = %q, want %q", got, want)
 	}
 	if _, ok := s.backends["pkcs11"]; ok {
@@ -71,20 +86,21 @@ func TestInitPKCS11BackendStub_DisabledOrAbsent(t *testing.T) {
 
 // TestRefusePKCS11NotCompiledIn_Stub proves a binary built without -tags
 // pkcs11 refuses an enabled backends.pkcs11 or rng.mode pkcs11 with the one
-// shared sentinel, before any backend-PIN step, and passes a configuration
+// server's typed missing-backend error, before any backend-PIN step, and passes a configuration
 // that enables neither.
 func TestRefusePKCS11NotCompiledIn_Stub(t *testing.T) {
 	enabled := newStubServerForPKCS11(&config.PKCS11Config{Enabled: true})
-	if err := enabled.refusePKCS11NotCompiledIn(); !errors.Is(err, ErrPKCS11NotCompiledIn) {
-		t.Fatalf("backends.pkcs11 enabled: refusePKCS11NotCompiledIn() = %v, want %v", err, ErrPKCS11NotCompiledIn)
-	}
+	requirePKCS11NotCompiledIn(t, "backends.pkcs11 enabled: refusePKCS11NotCompiledIn()", enabled.refusePKCS11NotCompiledIn())
 
 	for _, mode := range []string{"pkcs11", "PKCS11", "Pkcs11"} {
 		rng := newStubServerForPKCS11(nil)
 		rng.config.RNG.Mode = mode
-		if err := rng.refusePKCS11NotCompiledIn(); !errors.Is(err, ErrPKCS11NotCompiledIn) {
-			t.Fatalf("rng.mode %s: refusePKCS11NotCompiledIn() = %v, want %v", mode, err, ErrPKCS11NotCompiledIn)
-		}
+		requirePKCS11NotCompiledIn(t, "rng.mode "+mode+": refusePKCS11NotCompiledIn()", rng.refusePKCS11NotCompiledIn())
+
+		fallback := newStubServerForPKCS11(nil)
+		fallback.config.RNG.Mode = "software"
+		fallback.config.RNG.FallbackMode = mode
+		requirePKCS11NotCompiledIn(t, "rng.fallback_mode "+mode+": refusePKCS11NotCompiledIn()", fallback.refusePKCS11NotCompiledIn())
 	}
 
 	for _, s := range []*Server{
@@ -96,9 +112,8 @@ func TestRefusePKCS11NotCompiledIn_Stub(t *testing.T) {
 		}
 	}
 
-	if _, err := enabled.defaultPKCS11PINOpener(nil); !errors.Is(err, ErrPKCS11NotCompiledIn) {
-		t.Fatalf("defaultPKCS11PINOpener() = %v, want %v", err, ErrPKCS11NotCompiledIn)
-	}
+	_, err := enabled.defaultPKCS11PINOpener(nil)
+	requirePKCS11NotCompiledIn(t, "defaultPKCS11PINOpener()", err)
 }
 
 // configurePINPolicyPKCS11 gives cfg a PKCS#11 PIN the backend-PIN policy

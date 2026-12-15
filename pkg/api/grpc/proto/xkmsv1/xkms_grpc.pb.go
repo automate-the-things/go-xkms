@@ -37,6 +37,8 @@ const (
 	KeystoreService_RotateOTAImageKey_FullMethodName                = "/xkms.v1.KeystoreService/RotateOTAImageKey"
 	KeystoreService_ExportOTAImagePublicKey_FullMethodName          = "/xkms.v1.KeystoreService/ExportOTAImagePublicKey"
 	KeystoreService_SignOTAImage_FullMethodName                     = "/xkms.v1.KeystoreService/SignOTAImage"
+	KeystoreService_PairDevice_FullMethodName                       = "/xkms.v1.KeystoreService/PairDevice"
+	KeystoreService_RevokeDevice_FullMethodName                     = "/xkms.v1.KeystoreService/RevokeDevice"
 	KeystoreService_ListKeyVersions_FullMethodName                  = "/xkms.v1.KeystoreService/ListKeyVersions"
 	KeystoreService_EnableKeyVersion_FullMethodName                 = "/xkms.v1.KeystoreService/EnableKeyVersion"
 	KeystoreService_DisableKeyVersion_FullMethodName                = "/xkms.v1.KeystoreService/DisableKeyVersion"
@@ -294,6 +296,12 @@ type KeystoreServiceClient interface {
 	// SignOTAImage signs an OTA image with the current version of its board's
 	// key.
 	SignOTAImage(ctx context.Context, in *SignOTAImageRequest, opts ...grpc.CallOption) (*SignResponse, error)
+	// PairDevice pairs a device into the caller's tenant device registry. The
+	// service stamps when and by whom it was paired.
+	PairDevice(ctx context.Context, in *PairDeviceRequest, opts ...grpc.CallOption) (*PairDeviceResponse, error)
+	// RevokeDevice revokes the caller's tenant's device. A device already
+	// revoked keeps its first revocation time and the call succeeds.
+	RevokeDevice(ctx context.Context, in *RevokeDeviceRequest, opts ...grpc.CallOption) (*RevokeDeviceResponse, error)
 	// ListKeyVersions lists every version of a key and marks the current one.
 	// A key that was never rotated lists version 1 alone.
 	ListKeyVersions(ctx context.Context, in *ListKeyVersionsRequest, opts ...grpc.CallOption) (*ListKeyVersionsResponse, error)
@@ -952,6 +960,26 @@ func (c *keystoreServiceClient) SignOTAImage(ctx context.Context, in *SignOTAIma
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(SignResponse)
 	err := c.cc.Invoke(ctx, KeystoreService_SignOTAImage_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) PairDevice(ctx context.Context, in *PairDeviceRequest, opts ...grpc.CallOption) (*PairDeviceResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PairDeviceResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_PairDevice_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) RevokeDevice(ctx context.Context, in *RevokeDeviceRequest, opts ...grpc.CallOption) (*RevokeDeviceResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RevokeDeviceResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_RevokeDevice_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -3166,6 +3194,12 @@ type KeystoreServiceServer interface {
 	// SignOTAImage signs an OTA image with the current version of its board's
 	// key.
 	SignOTAImage(context.Context, *SignOTAImageRequest) (*SignResponse, error)
+	// PairDevice pairs a device into the caller's tenant device registry. The
+	// service stamps when and by whom it was paired.
+	PairDevice(context.Context, *PairDeviceRequest) (*PairDeviceResponse, error)
+	// RevokeDevice revokes the caller's tenant's device. A device already
+	// revoked keeps its first revocation time and the call succeeds.
+	RevokeDevice(context.Context, *RevokeDeviceRequest) (*RevokeDeviceResponse, error)
 	// ListKeyVersions lists every version of a key and marks the current one.
 	// A key that was never rotated lists version 1 alone.
 	ListKeyVersions(context.Context, *ListKeyVersionsRequest) (*ListKeyVersionsResponse, error)
@@ -3731,6 +3765,12 @@ func (UnimplementedKeystoreServiceServer) ExportOTAImagePublicKey(context.Contex
 }
 func (UnimplementedKeystoreServiceServer) SignOTAImage(context.Context, *SignOTAImageRequest) (*SignResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method SignOTAImage not implemented")
+}
+func (UnimplementedKeystoreServiceServer) PairDevice(context.Context, *PairDeviceRequest) (*PairDeviceResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method PairDevice not implemented")
+}
+func (UnimplementedKeystoreServiceServer) RevokeDevice(context.Context, *RevokeDeviceRequest) (*RevokeDeviceResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RevokeDevice not implemented")
 }
 func (UnimplementedKeystoreServiceServer) ListKeyVersions(context.Context, *ListKeyVersionsRequest) (*ListKeyVersionsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListKeyVersions not implemented")
@@ -4652,6 +4692,42 @@ func _KeystoreService_SignOTAImage_Handler(srv interface{}, ctx context.Context,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(KeystoreServiceServer).SignOTAImage(ctx, req.(*SignOTAImageRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_PairDevice_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PairDeviceRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).PairDevice(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_PairDevice_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).PairDevice(ctx, req.(*PairDeviceRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_RevokeDevice_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RevokeDeviceRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).RevokeDevice(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_RevokeDevice_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).RevokeDevice(ctx, req.(*RevokeDeviceRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -8624,6 +8700,14 @@ var KeystoreService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SignOTAImage",
 			Handler:    _KeystoreService_SignOTAImage_Handler,
+		},
+		{
+			MethodName: "PairDevice",
+			Handler:    _KeystoreService_PairDevice_Handler,
+		},
+		{
+			MethodName: "RevokeDevice",
+			Handler:    _KeystoreService_RevokeDevice_Handler,
 		},
 		{
 			MethodName: "ListKeyVersions",
