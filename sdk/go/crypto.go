@@ -16,6 +16,8 @@ package xkms
 import (
 	"context"
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
 	"io"
@@ -232,33 +234,42 @@ func (s *XKMSSigner) KeyStore() types.StoreType {
 // The opts parameter is used to determine the hash algorithm to communicate
 // to the server.
 func (s *XKMSSigner) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	req := newSignRequest(s.backend, s.keyID, s.publicKey, digest, opts)
+	if s.keyStore != types.StoreUnknown {
+		req.KeyStore = string(s.keyStore)
+	}
+	resp, err := s.client.Sign(context.Background(), req)
+	if err != nil {
+		return nil, &ErrSignerSign{KeyID: s.keyID, Err: err}
+	}
+
+	return resp.Signature, nil
+}
+
+// newSignRequest is the sign request for a crypto.Signer call. An RSA or
+// ECDSA caller passes the digest opts.HashFunc() produced (crypto.Signer's
+// contract), so the request sets DataIsDigest and the service signs it as
+// is instead of hashing it a second time. A pure Ed25519 caller passes the
+// message with a zero hash, which the service signs unchanged.
+func newSignRequest(backend, keyID string, pub crypto.PublicKey, digest []byte, opts crypto.SignerOpts) *transport.SignRequest {
 	hashStr := ""
 	if opts != nil {
 		if h, ok := hashToString[opts.HashFunc()]; ok {
 			hashStr = h
 		}
 	}
-
-	// The store KeyStore reported (and an ImageSigner admitted) is bound to
-	// every request: the service refuses to sign if the backend name now
-	// resolves to another kind of store, so a backend registered again under
-	// the name never signs in software for a signer admitted as a KMS.
-	keyStore := ""
-	if s.keyStore != types.StoreUnknown {
-		keyStore = string(s.keyStore)
+	dataIsDigest := false
+	switch pub.(type) {
+	case *rsa.PublicKey, *ecdsa.PublicKey:
+		dataIsDigest = hashStr != ""
 	}
-	resp, err := s.client.Sign(context.Background(), &transport.SignRequest{
-		Backend:  s.backend,
-		KeyID:    s.keyID,
-		Data:     digest,
-		Hash:     hashStr,
-		KeyStore: keyStore,
-	})
-	if err != nil {
-		return nil, &ErrSignerSign{KeyID: s.keyID, Err: err}
+	return &transport.SignRequest{
+		Backend:      backend,
+		KeyID:        keyID,
+		Data:         digest,
+		Hash:         hashStr,
+		DataIsDigest: dataIsDigest,
 	}
-
-	return resp.Signature, nil
 }
 
 // XKMSDecrypter wraps an XKMS SDK client key into the crypto.Decrypter interface.
