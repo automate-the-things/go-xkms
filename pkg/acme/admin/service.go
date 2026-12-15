@@ -53,7 +53,6 @@ func NewAdminService(
 	}
 }
 
-
 // pageBounds returns the slice bounds [start, end) of page (1-based) of
 // perPage items out of total. A page past the last one is the empty
 // [total, total). It never computes (page-1)*perPage when that could
