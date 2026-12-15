@@ -25,7 +25,12 @@ now also called by the device verbs (an authorization decision), and
 `auditDeletionProtectionCleared` records only the clearing of a key's
 deletion protection. The `make test-sdk-go` tests cited below pass on
 d2345444f1. Lines below are cited on df38eefdbd; item 6 is still
-blocked.
+blocked. Rechecked on the row branch after main 2ee369e35f merged in
+(b765e2fbc1, 2026-12-15): main's diff since df38eefdbd touches only
+sdk/go/truststore/truststore.go among docs/SPEC.md, pkg/xkms, pkg/compose
+and sdk/go, so the lines cited below are unchanged; docs/SPEC.md still has
+no `kms-key-use-audit` row, pkg/ and sdk/go still have no key-use audit
+sink, and `make test-sdk-go` passes on the merge. Item 6 is still blocked.
 
 | # | Item (row clause) | Status | Code | Test |
 |---|---|---|---|---|

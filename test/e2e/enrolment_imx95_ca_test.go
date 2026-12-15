@@ -9,6 +9,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -44,6 +45,16 @@ const (
 	// caCopiesCSRSubject issues with the CSR's subject as is: its first OU
 	// is the tenant the CSR asks for, not the admin's.
 	caCopiesCSRSubject
+	// caCertTrailingGarbage answers a certificate_pem whose base64 holds
+	// the complete PEM followed by characters outside the alphabet.
+	caCertTrailingGarbage
+	// caChainBadBase64 answers a good certificate_pem and a chain_pem that
+	// is not base64.
+	caChainBadBase64
+	// caTrailingJSON answers a good SignCSRResponse followed by more JSON.
+	caTrailingJSON
+	// caNoChain answers a good certificate_pem and no chain_pem.
+	caNoChain
 )
 
 type testCA struct {
@@ -170,8 +181,16 @@ func caFingerprint(ca *testCA) string {
 
 // fakeCABoard serves a board whose TLS chain carries its CA and whose
 // SignCSR refuses a caller without a client certificate (401) and answers
-// the admin, whose client certificate the board CA issued, as mode says.
+// the admin, whose client certificate the board CA issued for tenant-a, as
+// mode says.
 func fakeCABoard(t *testing.T, mode caBoardMode) caBoard {
+	t.Helper()
+	return fakeCABoardForTenant(t, mode, "tenant-a")
+}
+
+// fakeCABoardForTenant is fakeCABoard with the admin's client certificate
+// issued for adminTenant (system: the default first-boot admin).
+func fakeCABoardForTenant(t *testing.T, mode caBoardMode, adminTenant string) caBoard {
 	t.Helper()
 	boardCA := newTestCA(t, "xkms Root CA (fake imx95)")
 	rogueCA := newTestCA(t, "rogue CA")
@@ -187,7 +206,7 @@ func fakeCABoard(t *testing.T, mode caBoardMode) caBoard {
 
 	adminPriv := newKey(t)
 	adminDER := boardCA.issue(t, &x509.Certificate{
-		Subject:     pkix.Name{CommonName: "admin", OrganizationalUnit: []string{"tenant-a"}},
+		Subject:     pkix.Name{CommonName: "admin", OrganizationalUnit: []string{adminTenant}},
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 	}, &adminPriv.PublicKey)
 	adminKeyDER, err := x509.MarshalPKCS8PrivateKey(adminPriv)
@@ -251,6 +270,22 @@ func fakeCABoard(t *testing.T, mode caBoardMode) caBoard {
 			ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 		}, pub)
 		w.Header().Set("Content-Type", "application/json")
+		certB64 := base64.StdEncoding.EncodeToString(pemCert(der))
+		chainB64 := base64.StdEncoding.EncodeToString(pemCert(issuer.cert.Raw))
+		switch mode {
+		case caCertTrailingGarbage:
+			_, _ = fmt.Fprintf(w, `{"certificate_pem":%q,"chain_pem":%q,"serial_number":"1"}`, certB64+"!!!!", chainB64)
+			return
+		case caChainBadBase64:
+			_, _ = fmt.Fprintf(w, `{"certificate_pem":%q,"chain_pem":%q,"serial_number":"1"}`, certB64, "not*base64")
+			return
+		case caTrailingJSON:
+			_, _ = fmt.Fprintf(w, `{"certificate_pem":%q,"serial_number":"1"}{"x":1}`, certB64)
+			return
+		case caNoChain:
+			_, _ = fmt.Fprintf(w, `{"certificate_pem":%q,"serial_number":"1"}`, certB64)
+			return
+		}
 		_ = json.NewEncoder(w).Encode(transport.SignCSRResponse{
 			CertificatePEM: pemCert(der),
 			ChainPEM:       pemCert(issuer.cert.Raw),
@@ -320,6 +355,37 @@ func TestEnrolmentScript_CAPathIssuesCertificateWithAdminCert(t *testing.T) {
 	}
 }
 
+// The default first-boot admin belongs to the system tenant: the board
+// stamps system, not the CSR's OU, and the CA path reaches an issued
+// certificate for it.
+func TestEnrolmentScript_CAPathIssuesCertificateForSystemAdmin(t *testing.T) {
+	requireJQ(t)
+	board := fakeCABoardForTenant(t, caIssues, "system")
+	out, code := runScript(t, board.addr, board.env...)
+	if code != 0 {
+		t.Fatalf("exit %d, want 0\n%s", code, out)
+	}
+	for _, want := range []string{"issued tenant OU: system", "OK step ca:"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q\n%s", want, out)
+		}
+	}
+}
+
+// chain_pem is optional: an answer without it still reaches an issued
+// certificate when the board CA issued the leaf directly.
+func TestEnrolmentScript_CAPathAnswerWithoutChain(t *testing.T) {
+	requireJQ(t)
+	board := fakeCABoard(t, caNoChain)
+	out, code := runScript(t, board.addr, board.env...)
+	if code != 0 {
+		t.Fatalf("exit %d, want 0\n%s", code, out)
+	}
+	if !strings.Contains(out, "OK step ca:") {
+		t.Errorf("output lacks OK step ca\n%s", out)
+	}
+}
+
 // Without the admin credentials the CA path ends at the boundary and says
 // the issuance was not reached.
 func TestEnrolmentScript_CAPathWithoutAdminCertNotReached(t *testing.T) {
@@ -355,19 +421,35 @@ func TestEnrolmentScript_CAPathAdminRefusedStops(t *testing.T) {
 func TestEnrolmentScript_CAPathBadIssuedCertificateFails(t *testing.T) {
 	requireJQ(t)
 	for name, tc := range map[string]struct {
-		mode caBoardMode
-		want string
+		mode   caBoardMode
+		want   string
+		tenant string
 	}{
 		// The rogue CA is also OpenSSL's default trust here: the check must
 		// trust the board CA alone.
-		"rogue issuer in the default CA store": {caRogueIssuer, "FAIL step ca: the issued certificate does not chain to the board CA"},
-		"wrong key":                            {caWrongKey, "FAIL step ca: the issued certificate does not certify the CSR's key"},
-		// The CSR asks for OU=system: a board that copies it issues for a
-		// tenant other than the admin's.
-		"CSR subject copied": {caCopiesCSRSubject, "FAIL step ca: the issued certificate's first OU is system, want the admin's tenant tenant-a"},
+		"rogue issuer in the default CA store": {caRogueIssuer, "FAIL step ca: the issued certificate does not chain to the board CA", ""},
+		"wrong key":                            {caWrongKey, "FAIL step ca: the issued certificate does not certify the CSR's key", ""},
+		// The CSR asks for an OU that is no tenant: a board that copies it
+		// issues for a tenant other than the admin's, whichever tenant the
+		// admin belongs to.
+		"CSR subject copied": {caCopiesCSRSubject, "FAIL step ca: the issued certificate's first OU is e2e-csr-not-a-tenant, want the admin's tenant tenant-a", ""},
+		"CSR subject copied for the system admin": {caCopiesCSRSubject,
+			"FAIL step ca: the issued certificate's first OU is e2e-csr-not-a-tenant, want the admin's tenant system", "system"},
+		// A Go client decoding transport.SignCSRResponse refuses each of
+		// these answers: the script must not report them OK.
+		"valid PEM then invalid base64 in certificate_pem": {caCertTrailingGarbage,
+			"FAIL step ca: SignCSR -> HTTP 200 with certificate_pem that is not valid base64", ""},
+		"chain_pem not base64": {caChainBadBase64,
+			"FAIL step ca: SignCSR -> HTTP 200 with chain_pem that is not valid base64", ""},
+		"trailing JSON after the answer": {caTrailingJSON,
+			"FAIL step ca: SignCSR -> HTTP 200 with an answer that is not one JSON object", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
-			board := fakeCABoard(t, tc.mode)
+			tenant := tc.tenant
+			if tenant == "" {
+				tenant = "tenant-a"
+			}
+			board := fakeCABoardForTenant(t, tc.mode, tenant)
 			out, code := runScript(t, board.addr, board.env...)
 			if code != 1 {
 				t.Fatalf("exit %d, want 1\n%s", code, out)
