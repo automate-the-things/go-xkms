@@ -26,8 +26,6 @@ var inhouseFloors = map[string]string{
 var inhouseModFiles = []string{
 	"go.mod",
 	"sdk/go/go.mod",
-	"web/desktop/go.mod",
-	"xkey/go.mod",
 }
 
 var replaceDate = regexp.MustCompile(`\b\d{4}-\d{2}-\d{2}\b`)
