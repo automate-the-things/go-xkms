@@ -130,7 +130,8 @@ var (
 // curve, does not verify ([ErrSignature]); a request nonce that is not
 // opts.Nonce, or an empty opts.Nonce ([ErrNonce]); a VM report that is not an SNP
 // report or a version-4 TD quote ([ErrVMReport]); and a VM report whose
-// report data does not begin with the requester nonce ([ErrUnbound]).
+// report data is not the requester nonce followed by 32 zero bytes
+// ([ErrUnbound]).
 //
 // The VM side is unverified: nothing here checks the VM report's signature
 // or platform, and no VM report verifier exists yet, so anyone can build VM
@@ -160,6 +161,10 @@ func Verify(ev Evidence, vm VMReport, opts Options) (*Claims, error) {
 		return nil, err
 	}
 	if subtle.ConstantTimeCompare(reportData[:NonceSize], ex.nonce[:]) != 1 {
+		return nil, ErrUnbound
+	}
+	var zero [NonceSize]byte
+	if subtle.ConstantTimeCompare(reportData[NonceSize:], zero[:]) != 1 {
 		return nil, ErrUnbound
 	}
 	// The VM report is unverified bytes: never the confidential profile.
