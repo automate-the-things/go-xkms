@@ -235,7 +235,8 @@ func BuildTokenIssuer(ctx context.Context, p TokenIssuerParams) (*token.Issuer, 
 				systemTenant = DefaultWebAuthnTenant
 			}
 			userResolver = auth.NewTenantUserResolver(systemTenant, userResolver, p.TenantUsers).
-				WithTenantAdmission(p.TenantExists)
+				WithTenantAdmission(p.TenantExists).
+				WithSystemAdmission(p.TenantExists != nil && systemTenant != DefaultWebAuthnTenant)
 		}
 	} else {
 		refreshStore = token.NewMemoryRefreshStore()
@@ -573,6 +574,9 @@ func BuildWebAuthnTenantRouter(p WebAuthnTenantRouterParams) (*webauthn.TenantRo
 		SystemTenant: systemTenant,
 		System:       system,
 		TenantExists: p.TenantExists,
+		// A default login tenant other than the deployment's system
+		// tenant is an ordinary tenant: its suspension refuses login.
+		AdmitSystem: systemTenant != DefaultWebAuthnTenant,
 		Build: func(tenantID string) (*webauthn.Service, error) {
 			params := p.Service
 			params.TenantID = tenantID
