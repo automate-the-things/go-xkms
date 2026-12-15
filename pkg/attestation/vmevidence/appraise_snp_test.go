@@ -3,6 +3,7 @@ package vmevidence_test
 import (
 	"bytes"
 	"context"
+	"crypto/x509/pkix"
 	"encoding/binary"
 	"errors"
 	"testing"
@@ -44,8 +45,62 @@ func snpReference() vmevidence.SNPReference {
 	return vmevidence.SNPReference{
 		Measurements: [][]byte{bytes.Repeat([]byte{0x01}, 48), measurement()},
 		VMPL:         0,
-		TCBFloor:     vmevidence.SNPTCB{Bootloader: tcbBoot, TEE: tcbTee, SNP: tcbSnp, Microcode: tcbUcode},
+		TCBFloors:    map[string]vmevidence.SNPTCB{"Milan": testFloor()},
 		HostData:     hostData(),
+	}
+}
+
+// testFloor is a floor equal to the fixture's reported TCB.
+func testFloor() vmevidence.SNPTCB {
+	return vmevidence.SNPTCB{Bootloader: tcbBoot, TEE: tcbTee, SNP: tcbSnp, Microcode: tcbUcode}
+}
+
+// editFloor edits ref's Milan floor, the fixture chain's product.
+func editFloor(ref *vmevidence.SNPReference, edit func(f *vmevidence.SNPTCB)) {
+	floor := ref.TCBFloors["Milan"]
+	edit(&floor)
+	ref.TCBFloors = map[string]vmevidence.SNPTCB{"Milan": floor}
+}
+
+// genoaLeaf is the default leaf under an ARK-Genoa root.
+func genoaLeaf() leafSpec {
+	spec := defaultLeaf()
+	spec.rootName = &pkix.Name{CommonName: "ARK-Genoa", Organization: []string{"Advanced Micro Devices"}}
+	return spec
+}
+
+func TestAppraiseSNP_HoldsAReportToItsOwnProductsFloor(t *testing.T) {
+	milan := newSNPFixture(t, defaultLeaf())
+	genoa := newSNPFixture(t, genoaLeaf())
+	// Both ARKs installed: a Genoa chain verifies, and must be held to the
+	// Genoa floor, not to the lower Milan one its SPLs clear.
+	v := newVerifier(t, newRoots(truststore.PurposeVMVendor, milan.ark, genoa.ark))
+	report := snpReportWith(t, genoa, testNonce, withHostData)
+
+	ref := snpReference()
+	high := testFloor()
+	high.SNP = tcbSnp + 1
+	ref.TCBFloors = map[string]vmevidence.SNPTCB{"Milan": testFloor(), "Genoa": high}
+	if _, err := v.AppraiseSNP(context.Background(), report, genoa.chain(), testNonce, ref); !errors.Is(err, vmevidence.ErrTCBBelowFloor) {
+		t.Fatalf("Genoa report under a Genoa floor above it: error = %v, want ErrTCBBelowFloor", err)
+	}
+
+	ref.TCBFloors = map[string]vmevidence.SNPTCB{"Milan": testFloor()}
+	if _, err := v.AppraiseSNP(context.Background(), report, genoa.chain(), testNonce, ref); !errors.Is(err, vmevidence.ErrReference) {
+		t.Fatalf("Genoa report with only a Milan floor: error = %v, want ErrReference", err)
+	}
+
+	ref.TCBFloors = map[string]vmevidence.SNPTCB{"Milan": high, "Genoa": testFloor()}
+	got, err := v.AppraiseSNP(context.Background(), report, genoa.chain(), testNonce, ref)
+	if err != nil {
+		t.Fatalf("Genoa report at the Genoa floor: %v", err)
+	}
+	if got.Product != "Genoa" {
+		t.Errorf("Product = %q, want Genoa", got.Product)
+	}
+	got, err = v.AppraiseSNP(context.Background(), snpReportWith(t, milan, testNonce, withHostData), milan.chain(), testNonce, ref)
+	if !errors.Is(err, vmevidence.ErrTCBBelowFloor) || got != nil {
+		t.Fatalf("Milan report under the Milan floor above it: %+v, %v, want ErrTCBBelowFloor", got, err)
 	}
 }
 
@@ -96,7 +151,7 @@ func TestAppraiseSNP_AffirmsATCBAboveTheFloor(t *testing.T) {
 	ref := snpReference()
 	// Every SPL at or above its floor, the bootloader and microcode
 	// strictly above.
-	ref.TCBFloor = vmevidence.SNPTCB{Bootloader: tcbBoot - 1, TEE: tcbTee, SNP: tcbSnp, Microcode: tcbUcode - 9}
+	ref.TCBFloors = map[string]vmevidence.SNPTCB{"Milan": {Bootloader: tcbBoot - 1, TEE: tcbTee, SNP: tcbSnp, Microcode: tcbUcode - 9}}
 	report := snpReportWith(t, f, testNonce, withHostData)
 	got, err := v.AppraiseSNP(context.Background(), report, f.chain(), testNonce, ref)
 	if err != nil {
@@ -127,24 +182,23 @@ func TestAppraiseSNP_Refuses(t *testing.T) {
 			binary.LittleEndian.PutUint32(r[offVMPL:], 1)
 		}, want: vmevidence.ErrVMPL},
 		{name: "bootloader below floor", ref: func(ref *vmevidence.SNPReference) {
-			ref.TCBFloor.Bootloader = tcbBoot + 1
+			editFloor(ref, func(f *vmevidence.SNPTCB) { f.Bootloader = tcbBoot + 1 })
 		}, want: vmevidence.ErrTCBBelowFloor},
 		{name: "TEE below floor", ref: func(ref *vmevidence.SNPReference) {
-			ref.TCBFloor.TEE = tcbTee + 1
+			editFloor(ref, func(f *vmevidence.SNPTCB) { f.TEE = tcbTee + 1 })
 		}, want: vmevidence.ErrTCBBelowFloor},
 		{name: "SNP below floor", ref: func(ref *vmevidence.SNPReference) {
-			ref.TCBFloor.SNP = tcbSnp + 1
+			editFloor(ref, func(f *vmevidence.SNPTCB) { f.SNP = tcbSnp + 1 })
 		}, want: vmevidence.ErrTCBBelowFloor},
 		{name: "microcode below floor", ref: func(ref *vmevidence.SNPReference) {
-			ref.TCBFloor.Microcode = tcbUcode + 1
+			editFloor(ref, func(f *vmevidence.SNPTCB) { f.Microcode = tcbUcode + 1 })
 		}, want: vmevidence.ErrTCBBelowFloor},
 		// Microcode, the highest-order byte of the packed TCB_VERSION, is
 		// above its floor and the bootloader, the lowest, below it: the
 		// packed reported TCB exceeds the packed floor, so a single integer
 		// comparison would accept this rollback.
 		{name: "bootloader below floor, microcode above", ref: func(ref *vmevidence.SNPReference) {
-			ref.TCBFloor.Bootloader = tcbBoot + 1
-			ref.TCBFloor.Microcode = tcbUcode - 1
+			editFloor(ref, func(f *vmevidence.SNPTCB) { f.Bootloader, f.Microcode = tcbBoot+1, tcbUcode-1 })
 		}, want: vmevidence.ErrTCBBelowFloor},
 		{name: "REPORT_DATA mismatch", nonce: otherNonce, want: vmevidence.ErrNonceMismatch},
 		{name: "unknown measurement", ref: func(ref *vmevidence.SNPReference) {
@@ -160,7 +214,13 @@ func TestAppraiseSNP_Refuses(t *testing.T) {
 			ref.Measurements = [][]byte{measurement()[:32]}
 		}, want: vmevidence.ErrReference},
 		{name: "no TCB floor", ref: func(ref *vmevidence.SNPReference) {
-			ref.TCBFloor = vmevidence.SNPTCB{}
+			ref.TCBFloors = nil
+		}, want: vmevidence.ErrReference},
+		{name: "zero TCB floor", ref: func(ref *vmevidence.SNPReference) {
+			ref.TCBFloors = map[string]vmevidence.SNPTCB{"Milan": {}}
+		}, want: vmevidence.ErrReference},
+		{name: "no TCB floor for the chain's product", ref: func(ref *vmevidence.SNPReference) {
+			ref.TCBFloors = map[string]vmevidence.SNPTCB{"Genoa": testFloor()}
 		}, want: vmevidence.ErrReference},
 		{name: "short host data", ref: func(ref *vmevidence.SNPReference) {
 			ref.HostData = hostData()[:16]
