@@ -36,11 +36,15 @@
 // aggregate signature is verified against the group key before it is
 // returned.
 //
-// Refresh gives every current holder a new share of the same key; Reshare
-// does the same for the holders a membership change keeps, and the shares
-// of removed holders sign nothing afterwards: they lie on the old sharing
-// polynomial, which the refresh's zero polynomial moved every kept share
-// off. Both bump the epoch and wipe the old shares of the holders present.
+// Refresh gives every current holder a new share of the same key on a
+// zero-polynomial refresh. Reshare takes a quorum of current shares and
+// deals the same group key to the holders of a new custody rule, which may
+// remove and add holders and raise or lower the threshold: each presented
+// share, weighted by its Lagrange coefficient, is dealt again on a fresh
+// polynomial, and the new shares are checked to interpolate the group key.
+// The shares of removed holders, and every share of the old polynomial,
+// sign nothing afterwards. Both bump the epoch and wipe the presented
+// shares; an added holder gets an identifier never dealt before.
 //
 // # Suites
 //
