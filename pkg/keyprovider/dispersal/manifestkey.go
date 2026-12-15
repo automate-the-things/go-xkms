@@ -314,10 +314,12 @@ func (*BackendManifestKey) sealed() {}
 // NewBackendManifestKey returns the manifest key attrs names in ka, whose
 // public half is pub. It refuses a key attrs marks exportable, a backend
 // that is not hardware-backed, and a key the backend itself does not record
-// as non-exportable: the backend's own listing of its keys (for PKCS#11 the
-// token's CKA_EXTRACTABLE) must name the key and mark no entry under its
-// name exportable, and when the backend cannot list its keys the key is
-// refused, so the private key has no copy outside the backend. It proves
+// as non-exportable: the backend must implement [types.KeyCustodyReporter]
+// and report the key object attrs resolves to (the one its ECDH and
+// deletion use; for PKCS#11 CKA_EXTRACTABLE false, CKA_SENSITIVE true and
+// CKA_NEVER_EXTRACTABLE true) explicitly non-exportable, and any other
+// answer, missing evidence included, refuses the key, so the private key
+// has no copy outside the backend. It proves
 // pub is the public half of the backend key: the backend's shared secret
 // with a fresh ephemeral key must equal the one computed locally from pub,
 // so a stale or substituted public key is refused here and nothing is ever
@@ -344,7 +346,7 @@ func NewBackendManifestKey(ctx context.Context, ka types.KeyAgreementProvider, a
 	if _, err := sharedSecretLen(pub.Curve()); err != nil {
 		return nil, err
 	}
-	if err := checkCustody(ctx, ka, cn); err != nil {
+	if err := checkCustody(ctx, ka, k.callAttrs()); err != nil {
 		return nil, err
 	}
 	eph, err := pub.Curve().GenerateKey(rand.Reader)
@@ -368,29 +370,31 @@ func NewBackendManifestKey(ctx context.Context, ka types.KeyAgreementProvider, a
 	return k, nil
 }
 
-// checkCustody asks the backend, not the caller, whether the key named cn
-// can leave it: the backend must list the key, and no listed key of that
-// name may be exportable. A backend that cannot list its keys gives no
-// evidence, and the key is refused.
-func checkCustody(ctx context.Context, ka types.KeyAgreementProvider, cn string) error {
-	listed, err := ka.ListKeys(ctx)
+// checkCustody asks the backend, not the caller, whether the key attrs
+// names can leave it. The backend reports the custody of the one key object
+// attrs resolves to, by the same identity its ECDH and deletion use (for
+// PKCS#11 the CKA_ID of the PIV slot, the configured slot or the name and
+// algorithm), so the answer is about the key the manifest key computes
+// with and destroys. Only an explicit non-exportable answer is accepted: a
+// backend that reports no custody, or cannot tell (an attribute the token
+// does not disclose), gives no evidence and the key is refused.
+func checkCustody(ctx context.Context, ka types.KeyAgreementProvider, attrs *types.KeyAttributes) error {
+	cn := attrs.CN
+	cr, ok := ka.(types.KeyCustodyReporter)
+	if !ok {
+		return fmt.Errorf("%w: key %q: backend %q reports no key custody", ErrCustodyUnknown, cn, ka.Type())
+	}
+	custody, err := cr.KeyCustody(ctx, attrs)
 	if err != nil {
 		return fmt.Errorf("%w: key %q: %w", ErrCustodyUnknown, cn, err)
 	}
-	found := false
-	for _, l := range listed {
-		if l == nil || l.CN != cn {
-			continue
-		}
-		if l.Exportable {
-			return fmt.Errorf("%w: backend reports key %q exportable", ErrManifestKeyExportable, cn)
-		}
-		found = true
+	switch custody {
+	case types.KeyCustodyNonExportable:
+		return nil
+	case types.KeyCustodyExportable:
+		return fmt.Errorf("%w: backend reports key %q exportable", ErrManifestKeyExportable, cn)
 	}
-	if !found {
-		return fmt.Errorf("%w: backend does not list key %q", ErrCustodyUnknown, cn)
-	}
-	return nil
+	return fmt.Errorf("%w: backend reports key %q custody %v", ErrCustodyUnknown, cn, custody)
 }
 
 // cloneAttrs copies a and the attribute structs it points to, so no
