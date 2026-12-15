@@ -15,6 +15,7 @@ package xkms
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -28,5 +29,6 @@ import (
 func TestReexport_ErrAndroidNonceMismatch(t *testing.T) {
 	require.Same(t, android.ErrNonceMismatch, ErrAndroidNonceMismatch)
 	require.True(t, errors.Is(ErrAndroidNonceMismatch, android.ErrNonceMismatch))
-	require.True(t, errors.Is(android.ErrNonceMismatch, ErrAndroidNonceMismatch))
+	wrapped := fmt.Errorf("verify android attestation: %w", android.ErrNonceMismatch)
+	require.True(t, errors.Is(wrapped, ErrAndroidNonceMismatch))
 }
