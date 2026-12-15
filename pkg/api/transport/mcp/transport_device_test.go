@@ -65,7 +65,7 @@ func deviceMCPServer(t *testing.T, got *deviceCalls, deniedID string) *Transport
 			if p.ID == deniedID {
 				return jsonrpcResponse{ErrorText: "device:revoke required", Envelope: qrdbsdk.MCPCodePermissionDenied}
 			}
-			d, _ := json.Marshal(xkmsmcp.DeviceResult{ID: p.ID})
+			d, _ := json.Marshal(xkmsmcp.DeviceResult(p))
 			return jsonrpcResponse{Result: d}
 		}
 		return jsonrpcResponse{ErrorText: "unexpected method " + req.Method, Envelope: qrdbsdk.MCPCodeUnimplemented}
