@@ -25,8 +25,6 @@
 #                reports no issuance (step 6 and step ca stop)
 #   ORDER_TIMEOUT  seconds the whole ACME order may take (default 300):
 #                past it the ACME path stops at step 3
-#   ACME_TENANT  tenant the ACME certificate names in its first subject OU
-#                (default system: the scripted account has no tenant binding)
 #   WORK         scratch directory (default: a new mktemp -d): each run
 #                writes into a new private subdirectory of it
 #   STRICT=1     treat the first step that does not work as a failure:
@@ -39,7 +37,7 @@
 # the certificate-authority path (SignCSR) runs next. With ACME_CLIENT and
 # ACME_IDENTIFIER the ACME path ends at "OK step 6" once the certificate the
 # client deploys chains to the authenticated board CA alone, certifies the
-# deployed key, names ACME_IDENTIFIER as a DNS SAN and ACME_TENANT as its
+# deployed key, names ACME_IDENTIFIER as a DNS SAN and system as its
 # first OU; with ADMIN_CERT and ADMIN_KEY it ends at "OK step ca" once the
 # board issues a certificate that chains to its CA, certifies the CSR's key
 # and names the admin's tenant as its first OU. The script ends at the
@@ -63,7 +61,11 @@ mkdir -m 700 "$CAPATH"
 FAILS=0
 LAST_OK=none
 CA_TRUSTED=0
-ACME_TENANT="${ACME_TENANT:-system}"
+# The scripted ACME account is new and has no external account binding, so
+# the board issues for the system tenant (docs/SPEC.md: tenant in OU[0]).
+# Fixed, not taken from the environment: an override would let step 6 accept
+# a certificate scoped to another tenant.
+ACME_TENANT=system
 
 ok() {
 	echo "OK step $1"
@@ -531,8 +533,8 @@ step3_order() {
 
 # Step 6: the deployed certificate (the leaf, then any intermediates the
 # board issued it with) chains to the board CA authenticated in step 0, certifies the deployed key, names ACME_IDENTIFIER among its DNS
-# SANs and carries ACME_TENANT (default system: the scripted account has no
-# tenant binding) as its first subject OU (docs/SPEC.md: tenant in OU[0]).
+# SANs and carries system (the scripted account has no external account
+# binding) as its first subject OU (docs/SPEC.md: tenant in OU[0]).
 step6_certificate() {
 	echo "== step 6: certificate chain + tenant OU"
 	local deployed="$RUN/client/e2e.crt" crt="$RUN/acme-leaf.pem" chain="$RUN/acme-chain.pem"
