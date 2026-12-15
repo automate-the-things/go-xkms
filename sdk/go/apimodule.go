@@ -16,6 +16,7 @@ package xkms
 import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/rest"
 	"github.com/jeremyhahn/go-xkms/pkg/apimodule"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/compose"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 )
@@ -101,6 +102,20 @@ type ServiceModuleWebAuthnConfig = config.WebAuthnConfig
 // relying-party surface. Requires WithServiceModuleQRDBClient; without one
 // the WebAuthn routes stay unmounted.
 var WithServiceModuleWebAuthn = apimodule.WithWebAuthnConfig
+
+// ServiceModuleCeremonyUserService is an embedded qrdb node's user service
+// (GetUser, GetUserByEmail, GetUserByUsername, UpdateUser, AddCertBinding).
+// Each tenant relying party of the module's self-built WebAuthn surface
+// reads and updates its accounts through it, confined to that tenant.
+type ServiceModuleCeremonyUserService = auth.CeremonyUserService
+
+// WithServiceModuleCeremonyUserService supplies the host node's user
+// service to the module's tenant relying parties. A host needs it for
+// tenant login on an embedded node that enforces authentication: without
+// it the tenant relying parties keep the system service-principal client,
+// which such a node confines to the system tenant. Requires
+// WithServiceModuleWebAuthn and WithServiceModuleQRDBClient.
+var WithServiceModuleCeremonyUserService = apimodule.WithCeremonyUserService
 
 // ServiceModuleWebAuthnCredentialStoreDecorator wraps the qrdb-backed
 // WebAuthn credential store the module's self-built relying party persists
