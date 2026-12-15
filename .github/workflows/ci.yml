@@ -3664,7 +3664,9 @@ jobs:
       # it pulls exactly those digests, as a shard does, and runs the Ruling
       # 888 check on them. Any other run (a fork's pull request, off
       # github.com) builds and checks here, as before. #3011: a GitHub-hosted
-      # runner has the builder too, so it hands over from it.
+      # runner has the builder too, so it hands over from it, and
+      # integration-images-push checks its images before the publish on
+      # every runner, with or without a cache write.
       - name: make integration-images
         if: ${{ steps.buildx.outputs.name == '' || env.IT_HANDOFF != '1' }}
         timeout-minutes: 90

@@ -27,10 +27,14 @@ const (
 	buildxExport   = "integration-images: export BUILDX_BUILDER := $(IMAGES_BUILDER)"
 )
 
+// buildxCgroupParent is the driver option that keeps a self-hosted runner's
+// builds inside ci.slice (DS-11365); ci.slice exists on those hosts alone.
+const buildxCgroupParent = "cgroup-parent=ci.slice"
+
 // buildxDriverOpts are the driver options DS-11365 and DS-11374 require;
 // DS-11378 pins the BuildKit image by tag and digest.
 var buildxDriverOpts = []string{
-	"cgroup-parent=ci.slice", "default-load=true", "network=host",
+	buildxCgroupParent, "default-load=true", "network=host",
 	"image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c",
 }
 
@@ -53,17 +57,62 @@ var buildxEveryRunnerJobs = map[string]bool{buildxImgJob: true}
 const buildxRemove = `docker buildx rm --force "$IT_BUILDER"`
 
 // buildxProblems lists each way the Integration job departs from the rule.
+// buildxStep is the part of a workflow step the builder rules read.
+type buildxStep struct {
+	ID              string            `yaml:"id"`
+	If              string            `yaml:"if"`
+	Uses            string            `yaml:"uses"`
+	With            map[string]string `yaml:"with"`
+	Env             map[string]string `yaml:"env"`
+	Run             string            `yaml:"run"`
+	ContinueOnError string            `yaml:"continue-on-error"`
+}
+
+// buildcacheAfterCheckProblems lists each way a job's Go build cache save can
+// write after an image check that did not pass (#3011 review): the save step
+// must come after every step that runs check-run-images, must not run when an
+// earlier step failed (no always(), failure() or cancelled() in its if), and
+// no check step may let a finding pass (continue-on-error). A step with no
+// status function in its if runs only when every earlier step succeeded.
+func buildcacheAfterCheckProblems(steps []buildxStep) []string {
+	var problems []string
+	save := -1
+	var checks []int
+	for i, s := range steps {
+		if strings.Contains(s.Run, "check-run-images") {
+			checks = append(checks, i)
+			if c := strings.TrimSpace(s.ContinueOnError); c != "" && c != "false" {
+				problems = append(problems, "a check-run-images step sets continue-on-error: "+c+", so a finding would not stop the buildcache save step")
+			}
+		}
+		if save < 0 && strings.Contains(s.Run, "buildcache save") {
+			save = i
+		}
+	}
+	if save < 0 {
+		return problems
+	}
+	if len(checks) == 0 {
+		problems = append(problems, "no step runs check-run-images, so the buildcache save step writes after no image check")
+	}
+	for _, c := range checks {
+		if c > save {
+			problems = append(problems, "the buildcache save step comes before a check-run-images step, so a push to main writes the cache before the check passes")
+			break
+		}
+	}
+	for _, status := range []string{"always()", "failure()", "cancelled()"} {
+		if strings.Contains(steps[save].If, status) {
+			problems = append(problems, "the buildcache save step's if carries "+status+", so it writes the cache after a failed check")
+		}
+	}
+	return problems
+}
+
 func buildxProblems(body []byte, jobName string) []string {
 	var wf struct {
 		Jobs map[string]struct {
-			Steps []struct {
-				ID   string            `yaml:"id"`
-				If   string            `yaml:"if"`
-				Uses string            `yaml:"uses"`
-				With map[string]string `yaml:"with"`
-				Env  map[string]string `yaml:"env"`
-				Run  string            `yaml:"run"`
-			} `yaml:"steps"`
+			Steps []buildxStep `yaml:"steps"`
 		} `yaml:"jobs"`
 	}
 	if err := yaml.Unmarshal(body, &wf); err != nil {
@@ -112,7 +161,7 @@ func buildxProblems(body []byte, jobName string) []string {
 		for _, l := range strings.Split(s.With["driver-opts"], "\n") {
 			l = strings.TrimSpace(l)
 			cgroup = cgroup || l == buildxCgroupSelfHosted
-			if l == buildxDriverOpts[0] {
+			if l == buildxCgroupParent {
 				problems = append(problems, "the builder sets "+l+" on every runner; a hosted runner has no ci.slice, want "+buildxCgroupSelfHosted)
 			}
 		}
@@ -121,7 +170,7 @@ func buildxProblems(body []byte, jobName string) []string {
 		}
 	}
 	for _, want := range buildxDriverOpts {
-		if everyRunner && want == buildxDriverOpts[0] {
+		if everyRunner && want == buildxCgroupParent {
 			continue
 		}
 		found := false
@@ -168,6 +217,7 @@ func buildxProblems(body []byte, jobName string) []string {
 				problems = append(problems, jobName+" has no "+verb+" step")
 			}
 		}
+		problems = append(problems, buildcacheAfterCheckProblems(job.Steps)...)
 	}
 	if images < 0 {
 		return append(problems, jobName+" never builds integration-images")
@@ -234,7 +284,7 @@ const buildxFixture = `
 jobs:
   integration:
     steps:
-      - name: Set up the image builder (self-hosted)
+      - name: Set up the image builder
         id: buildx
         if: ${{ runner.environment == 'self-hosted' }}
         uses: docker/setup-buildx-action@0000000000000000000000000000000000000000 # v3
@@ -326,6 +376,8 @@ func buildxEveryRunnerFixture(t *testing.T) string {
 		{"      - name: make integration-test\n", "      - name: Restore the Go build cache\n" +
 			"        if: ${{ steps.buildx.outputs.name != '' }}\n" +
 			"        run: scripts/ci-registry.sh buildcache restore \"$IT_BUILDER\"\n" +
+			"      - name: Check the images carry no private address\n" +
+			"        run: make check-run-images IT_IMAGE=\"$IT_IMAGE\"\n" +
 			"      - name: Save the Go build cache\n" +
 			"        if: ${{ steps.buildx.outputs.name != '' && github.event_name == 'push' }}\n" +
 			"        run: scripts/ci-registry.sh buildcache save \"$IT_BUILDER\"\n" +
@@ -342,7 +394,7 @@ func buildxEveryRunnerFixture(t *testing.T) string {
 func TestCIBuildxEveryRunnerProblemsCatchEachBreak(t *testing.T) {
 	cases := []struct{ name, old, new, want string }{
 		{"none", "", "", ""},
-		{"hosted runner left cold", "      - name: Set up the image builder (self-hosted)\n", "      - name: Set up the image builder (self-hosted)\n        if: ${{ " + buildxGuard + " }}\n", "builds cold"},
+		{"hosted runner left cold", "      - name: Set up the image builder\n", "      - name: Set up the image builder\n        if: ${{ " + buildxGuard + " }}\n", "builds cold"},
 		{"ci.slice on a hosted runner", "            " + buildxCgroupSelfHosted + "\n", "            cgroup-parent=ci.slice\n", "a hosted runner has no ci.slice"},
 		{"no cgroup parent on self-hosted", "            " + buildxCgroupSelfHosted + "\n", "", "escapes ci.slice"},
 		{"no host network", "            network=host\n", "", "network=host"},
@@ -351,6 +403,10 @@ func TestCIBuildxEveryRunnerProblemsCatchEachBreak(t *testing.T) {
 		{"save on every event", " && github.event_name == 'push' }}", " }}", "more than a push"},
 		{"no restore", "buildcache restore", "true", "no buildcache restore step"},
 		{"no save", "buildcache save", "true", "no buildcache save step"},
+		{"save with no check", "make check-run-images", "true", "writes after no image check"},
+		{"save before a later check", "        run: scripts/ci-registry.sh buildcache save \"$IT_BUILDER\"\n", "        run: scripts/ci-registry.sh buildcache save \"$IT_BUILDER\"\n      - name: Check the handed-over images carry no private address\n        run: make check-run-images IT_IMAGE=\"$IT_IMAGE\"\n", "comes before a check-run-images step"},
+		{"save after a failed check", "        if: ${{ steps.buildx.outputs.name != '' && github.event_name == 'push' }}\n", "        if: ${{ always() && steps.buildx.outputs.name != '' && github.event_name == 'push' }}\n", "carries always()"},
+		{"check finding ignored", "        run: make check-run-images", "        continue-on-error: true\n        run: make check-run-images", "continue-on-error: true"},
 		{"builder never removed", `docker buildx rm --force "$IT_BUILDER"`, "true", "never removes the builder"},
 	}
 	for _, tc := range cases {

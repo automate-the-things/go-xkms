@@ -3060,11 +3060,12 @@ integration-images:
 # and only then pushes the images to the run's handoff repository
 # (scripts/ci-registry.sh handoff publish, one push per image). On a push to
 # main (IT_CACHE_WRITE) it then saves the checked images as the layer cache
-# (cache-save), on a self-hosted or a GitHub-hosted runner alike (#3011). A
-# GitHub-hosted run that writes no cache leaves the check to the job's step
-# on the pulled digests, before any shard starts; a run that writes the cache
-# always checks here first, so no unchecked layer reaches the cache. A finding, a
-# failed build or a failed publish fails the target before any later push.
+# (cache-save), on a self-hosted or a GitHub-hosted runner alike (#3011).
+# The check runs on every run, on any runner, with or without a cache write:
+# it needs only docker and bash, which a hosted runner has, so no image reaches
+# the handoff repository or the cache unchecked (the job's step checks the
+# pulled digests again before any shard starts). A finding, a failed build or
+# a failed publish fails the target before any later push.
 # stdout is the <image>=<digest ref> lines handoff publish prints, and nothing
 # else; the build and check logs go to stderr.
 integration-images-push: export INTEGRATION_CONTENT_TAGS := $(INTEGRATION_CONTENT_TAGS)
@@ -3073,7 +3074,7 @@ integration-images-push: export INTEGRATION_CONTENT_TAGS := $(INTEGRATION_CONTEN
 integration-images-push:
 	@[ -n "$(IMAGES_BUILDER)" ] || { echo "integration-images-push: IMAGES_BUILDER names no docker-container builder" >&2; exit 1; }
 	@$(MAKE) --no-print-directory integration-images >&2
-	@if [ "$${RUNNER_ENVIRONMENT:-}" != github-hosted ] || [ -n "$(IT_CACHE_WRITE)" ]; then $(MAKE) --no-print-directory check-run-images IT_IMAGE="$(IT_IMAGE)" >&2; fi
+	@$(MAKE) --no-print-directory check-run-images IT_IMAGE="$(IT_IMAGE)" >&2
 	@images=$$($(MAKE) -s --no-print-directory integration-images-list IT_PROJECT="$(IT_PROJECT)") && [ -n "$$images" ] || { echo "integration-images-push: integration-images built no image of this run's tag" >&2; exit 1; }; \
 	scripts/ci-registry.sh handoff publish $$images && \
 	if [ -n "$(IT_CACHE_WRITE)" ] && [ -n "$(IT_CACHE_REPO)" ]; then scripts/ci-registry.sh cache-save $$images >&2 || echo "::warning::the layer cache was not saved; the next run builds with less cache" >&2; fi
