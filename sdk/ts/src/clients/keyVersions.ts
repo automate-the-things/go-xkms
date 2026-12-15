@@ -28,8 +28,8 @@ function versionsPath(id: string, suffix = ''): string {
 /**
  * Key versions. A version is its own backend key: rotating a key
  * (`keys.rotate`) creates its next version and makes it current. Every call
- * acts in the caller's tenant; `rotateAll` alone may name another tenant,
- * which only a system caller may do.
+ * acts in the caller's tenant, taken from the caller's identity; no call
+ * names a tenant.
  */
 export class KeyVersionsClient {
   constructor(private readonly http: HttpCore) {}
@@ -64,10 +64,10 @@ export class KeyVersionsClient {
     return this.http.request('POST', versionsPath(id, '/disable-all'), { query: { backend } });
   }
 
-  /** POST /api/v1/keys/rotate-all — rotates every key of the caller's tenant, or of tenantId (system callers only). */
-  rotateAll(tenantId?: string): Promise<RotateScopeKeysResponse> {
+  /** POST /api/v1/keys/rotate-all — rotates every key of the caller's tenant, taken from the caller's identity. */
+  rotateAll(): Promise<RotateScopeKeysResponse> {
     return this.http.request('POST', `${BASE}/rotate-all`, {
-      body: tenantId ? { tenant_id: tenantId } : {},
+      body: {},
     });
   }
 }

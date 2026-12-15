@@ -15,7 +15,7 @@
 // for the xkms stack. It wraps go-truststrap with a single
 // Fetch(ctx, cfg) entry point + a typed Mode enum, replacing the
 // per-consumer inline dispatch logic that previously lived in
-// cmd/xkmsctl, xkey/pkg/gui/services, and go-trusted-platform's
+// cmd/xkmsctl, go-xkey/pkg/gui/services, and go-trusted-platform's
 // pkg/bootstrap/client.go.
 //
 // Every consumer of trust bootstrap (the xkmsctl CLI, the xkey desktop

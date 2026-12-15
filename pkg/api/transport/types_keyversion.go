@@ -55,8 +55,6 @@ type KeyVersionInfo struct {
 type ListKeyVersionsRequest struct {
 	Backend string `json:"backend"`
 	KeyID   string `json:"key_id"`
-	// TenantID optionally scopes this operation to a specific tenant.
-	TenantID string `json:"tenant_id,omitempty"`
 }
 
 // ListKeyVersionsResponse lists a key's versions, oldest first.
@@ -75,8 +73,6 @@ type KeyVersionRequest struct {
 	KeyID   string `json:"key_id"`
 	// Version is the version number, counted from 1.
 	Version uint32 `json:"version"`
-	// TenantID optionally scopes this operation to a specific tenant.
-	TenantID string `json:"tenant_id,omitempty"`
 }
 
 // KeyVersionStateResponse reports one version's state after a change.
@@ -95,8 +91,6 @@ type KeyVersionStateResponse struct {
 type AllKeyVersionsRequest struct {
 	Backend string `json:"backend"`
 	KeyID   string `json:"key_id"`
-	// TenantID optionally scopes this operation to a specific tenant.
-	TenantID string `json:"tenant_id,omitempty"`
 }
 
 // AllKeyVersionsResponse reports the versions a bulk state change reached.
@@ -112,12 +106,12 @@ type AllKeyVersionsResponse struct {
 	Count int `json:"count"`
 }
 
-// RotateScopeKeysRequest names the tenant whose keys RotateScopeKeys rotates.
-// A tenant-scoped caller rotates its own tenant and may leave TenantID empty;
-// only a system caller may name another tenant, and an empty TenantID from a
-// system caller is the system tenant's own keys.
+// RotateScopeKeysRequest asks RotateScopeKeys to rotate the caller's tenant keys.
+// It carries no tenant: the tenant comes from the caller's identity. An older
+// client may still send tenant_id; every wire boundary (REST, QUIC, MCP, gRPC
+// field 1) passes it to xkms.RefuseLegacyTenant, so a foreign tenant is
+// refused as not found before any rotation starts.
 type RotateScopeKeysRequest struct {
-	TenantID string `json:"tenant_id,omitempty"`
 }
 
 // Key rotation result states.

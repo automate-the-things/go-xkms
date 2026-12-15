@@ -9,7 +9,7 @@ The desktop equivalent is `xkey password …`. It reaches the store differently:
 `xkmsctl` always talks to a server, while `xkey` asks the running desktop
 daemon over its IPC socket and falls back to the on-disk store, naming which
 answered. See
-[`xkey/docs/usage/live-state.md`](../../xkey/docs/usage/live-state.md).
+[`go-xkey/docs/usage/live-state.md`](https://github.com/automate-the-things/go-xkey/blob/main/docs/usage/live-state.md).
 
 ## Unlocking
 
