@@ -26,6 +26,11 @@ import (
 // published its user service (a sealed node publishes it once unsealed).
 var ErrNodeUsersNotServing = errors.New("auth: node user service not serving")
 
+// ErrInvitationNotPending is returned when an invitation activation commits
+// over a user that is no longer pending: another activation of the same
+// invitation won, and this one changes nothing.
+var ErrInvitationNotPending = errors.New("auth: invitation is no longer pending")
+
 // CeremonyUserService is the slice of the embedded node's user service the
 // login and invitation ceremonies read and update accounts through.
 type CeremonyUserService interface {
@@ -150,11 +155,23 @@ func (c *CeremonyUsers) UpdateUser(ctx context.Context, req *qrdbtransport.Updat
 	if err != nil {
 		return nil, err
 	}
-	updated, err := svc.UpdateUser(ctx, &qrdbsdk.UpdateUserRequest{
+	update := &qrdbsdk.UpdateUserRequest{
 		ID:        req.ID,
 		Name:      req.Name,
 		Lifecycle: qrdbsdk.Lifecycle(req.Lifecycle),
-	})
+	}
+	if req.Lifecycle != "" {
+		// The pending state was read above; the store commits only over a
+		// record that is still pending, so a concurrent or replayed
+		// activation of the same invitation fails instead of overwriting.
+		update.Guard = func(prior, _ *qrdbsdk.User) error {
+			if prior.Lifecycle != qrdbsdk.LifecyclePending {
+				return ErrInvitationNotPending
+			}
+			return nil
+		}
+	}
+	updated, err := svc.UpdateUser(ctx, update)
 	if err != nil {
 		return nil, err
 	}
