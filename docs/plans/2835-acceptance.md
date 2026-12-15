@@ -35,3 +35,6 @@ requester nonce, which is what `pkg/enclaveprovider/confidentialvm`
 - Out of the row's text, noted only: the VM report's own signature is not
   verified here (no SNP report or TD quote verifier exists on main); the
   vendor's opaque data is returned signed but uninterpreted.
+- The measurement hash is inferred from the GPU leaf key's curve
+  (`verifySignature` `verify.go`), not yet taken from the BaseHashAlgo the
+  requester and GPU negotiated in SPDM NEGOTIATE_ALGORITHMS.
