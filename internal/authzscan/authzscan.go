@@ -215,6 +215,7 @@ func Constants() map[string]string {
 		"ResourceOIDCCredentials": auth.ResourceOIDCCredentials,
 		"ResourceBackup":          auth.ResourceBackup,
 		"ResourceTrustRoots":      auth.ResourceTrustRoots,
+		"ResourceDevice":          auth.ResourceDevice,
 
 		"ResourceAttestationEndorsements":    auth.ResourceAttestationEndorsements,
 		"ResourceAttestationReferenceValues": auth.ResourceAttestationReferenceValues,
@@ -239,6 +240,7 @@ func Constants() map[string]string {
 		"ActionIssue":              auth.ActionIssue,
 		"ActionEnroll":             auth.ActionEnroll,
 		"ActionRevoke":             auth.ActionRevoke,
+		"ActionPair":               auth.ActionPair,
 		"ActionRead":               auth.ActionRead,
 		"ActionUpdate":             auth.ActionUpdate,
 		"ActionSetEntitlements":    auth.ActionSetEntitlements,
