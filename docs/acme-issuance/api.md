@@ -25,6 +25,7 @@ clients only ever hard-code the directory URL.
 | New order | `POST /acme/new-order` | JWS, account key |
 | Order | `POST /acme/order/{id}` | JWS, account key |
 | Finalize | `POST /acme/order/{id}/finalize` | JWS, account key |
+| Device configuration (non-RFC 8555) | `POST /acme/order/{id}/device-configuration` | JWS, account key; payload `{"mac": "..."}`: 204 to a ready enroll-01 order whose device has a configuration, the template (`application/octet-stream`) once the order is valid, the `urn:go-xkms:acme:error:noDeviceConfiguration` problem (endorse-01) when it has none. xkmsd holds no configuration store yet, so it answers every device with that problem |
 | New authorization | `POST /acme/new-authz` | JWS, account key |
 | Authorization | `POST /acme/authz/{id}` | JWS, account key |
 | Challenge | `POST /acme/challenge/{id}` | JWS, account key |
