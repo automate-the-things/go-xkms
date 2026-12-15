@@ -41,3 +41,7 @@ var ErrPKCS11BackendNotInitialized = pkcs11backend.ErrNotInitialized
 // ErrPKCS11SessionPoolLogin is returned when the session pool cannot log in
 // to the token.
 var ErrPKCS11SessionPoolLogin = pkcs11backend.ErrSessionPoolLogin
+
+// ErrPKCS11LibraryNotFound is returned when the configured PKCS#11 library
+// path does not exist.
+var ErrPKCS11LibraryNotFound = pkcs11backend.ErrLibraryNotFound

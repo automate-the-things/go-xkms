@@ -494,6 +494,11 @@ var ServiceErrKeyNotFound = pkgxkms.ErrKeyNotFound
 // registered.
 var ServiceErrBackendNotFound = pkgxkms.ErrBackendNotFound
 
+// ServiceErrDefaultBackendNotFound is returned when the configured default
+// backend is missing or fails to start; startup fails closed and the error
+// wraps the backend's own cause.
+var ServiceErrDefaultBackendNotFound = pkgxkms.ErrDefaultBackendNotFound
+
 // SPIFFE kind refusals for CSR signing, re-exported from pkg/xkms
 // (go-xkms#1659). The validation sentinels arrive wrapped in a validation
 // error; ServiceErrSPIFFEKindForbidden arrives in a

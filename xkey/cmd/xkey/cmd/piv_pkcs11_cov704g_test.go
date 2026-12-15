@@ -80,12 +80,15 @@ func TestEnsurePKCS11Backend_RefusesAWrongPIN(t *testing.T) {
 }
 
 // TestEnsurePKCS11Backend_RefusesAMissingLibrary proves a library path that
-// does not exist leaves no PKCS#11 backend to log in to, and says so.
+// does not exist leaves no PKCS#11 backend to log in to, and says so: the
+// default backend fails closed and the error carries the missing library.
 func TestEnsurePKCS11Backend_RefusesAMissingLibrary(t *testing.T) {
 	cfg := pkcs11PIVConfig(t, "xkey-piv-no-lib")
 	cfg.PKCS11Library = filepath.Join(t.TempDir(), "missing.so")
 
-	require.ErrorIs(t, ensurePKCS11Backend(cfg, discardLogger()), xkms.ServiceErrBackendNotFound)
+	err := ensurePKCS11Backend(cfg, discardLogger())
+	require.ErrorIs(t, err, xkms.ServiceErrDefaultBackendNotFound)
+	require.ErrorIs(t, err, xkms.ErrPKCS11LibraryNotFound)
 }
 
 // TestEnsurePKCS11Backend_RequiresThePIVManager proves that a token login
