@@ -1,0 +1,1 @@
+- **The devcontainer checks npm's tarball and pins golang.org/x/net once (#2566)**. npm is installed from the registry tarball checked against `NPM_SHA256`, and the gosec and grpcurl builds take `golang.org/x/net` from `XNET_VERSION` in `scripts/tool-pins.sh`; `internal/buildgates` enforces both.

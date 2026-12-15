@@ -3535,39 +3535,37 @@ func TestInitializeKeyStore_DefaultBackendIsDeterministic(t *testing.T) {
 	}
 }
 
-// TestInitializeKeyStore_UnloadedConfiguredDefaultResolvesDeterministically
-// covers a default_backend naming a backend this build does not carry: the
-// daemon still starts, but on the same substitute every time rather than an
-// arbitrary one.
-func TestInitializeKeyStore_UnloadedConfiguredDefaultResolvesDeterministically(t *testing.T) {
+// TestInitializeKeyStore_UnloadedConfiguredDefaultFailsClosed covers a
+// default_backend that did not load (its hardware is absent): startup stops
+// with an error matching xkms.ErrDefaultBackendNotFound instead of putting
+// every key created without an explicit backend in software.
+func TestInitializeKeyStore_UnloadedConfiguredDefaultFailsClosed(t *testing.T) {
 	t.Cleanup(func() { xkms.Reset() })
+	xkms.Reset()
 
-	const restarts = 100
-	names := []string{"aws-kms", "azure-keyvault", "pkcs11", "tpm2"}
-
-	for i := 0; i < restarts; i++ {
-		xkms.Reset()
-
-		s := newMinimalServer(t, &config.Config{
-			Datastore: config.DatastoreConfig{Engine: "memory"},
-			Default:   "not-compiled-in",
-		})
-		// newMinimalServer bypasses New(), so s.qrdbStorage is never
-		// built; give this test a real one (initializeKeyStore also
-		// builds certificate storage).
-		qrdbStorage, qerr := storage.NewMemoryBackend()
-		require.NoError(t, qerr)
-		s.setSharedStorage(qrdbStorage)
-		s.keyProviders = make(map[string]types.KeyProvider, len(names))
-		for _, name := range names {
-			s.keyProviders[name] = &nonSealerProvider{}
-		}
-		s.backends = map[string]xkms.Backend{}
-
-		require.NoError(t, s.initializeKeyStore())
-		require.Equal(t, "aws-kms", s.defaultBackendName,
-			"restart %d resolved a different default backend", i)
+	s := newMinimalServer(t, &config.Config{
+		Datastore: config.DatastoreConfig{Engine: "memory"},
+		Default:   "tpm2",
+	})
+	// newMinimalServer bypasses New(), so s.qrdbStorage is never
+	// built; give this test a real one (initializeKeyStore also
+	// builds certificate storage).
+	qrdbStorage, qerr := storage.NewMemoryBackend()
+	require.NoError(t, qerr)
+	s.setSharedStorage(qrdbStorage)
+	// The configured tpm2 default did not load (its device is absent);
+	// software and others did.
+	s.keyProviders = map[string]types.KeyProvider{
+		"software": &nonSealerProvider{},
+		"pkcs11":   &nonSealerProvider{},
 	}
+	s.backends = map[string]xkms.Backend{}
+
+	err := s.initializeKeyStore()
+	require.ErrorIs(t, err, xkms.ErrDefaultBackendNotFound)
+	assert.Contains(t, err.Error(), "tpm2")
+	assert.Empty(t, s.defaultBackendName, "no default may resolve to software")
+	assert.False(t, xkms.IsInitialized())
 }
 
 // TestInitializeKeyStore_ConfiguredDefaultBackendIsHonoured ensures the

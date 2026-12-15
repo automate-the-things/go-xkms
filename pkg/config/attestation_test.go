@@ -152,3 +152,6 @@ func TestAttestationConfigVerifiers_RejectsUnanchorableFormats(t *testing.T) {
 		})
 	}
 }
+
+// Android package names are case-sensitive: config loading keeps the
+// allow-list's package keys as the operator wrote them.
