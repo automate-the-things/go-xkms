@@ -229,31 +229,45 @@ func TestListTenantsHandler_InvalidPageParam(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 }
 
-// TestListTenantsHandler_StatusFilterRefused proves a status filter on the
-// tenant list answers 400 with the typed refusal, while the unfiltered list
-// still answers 200.
-func TestListTenantsHandler_StatusFilterRefused(t *testing.T) {
-	_, router := setupTenantTestHandlers(t)
+// TestListTenantsHandler_StatusFilter proves the tenant list filters on
+// go-qrdb's tenant status and answers 400 for a status go-qrdb does not know.
+func TestListTenantsHandler_StatusFilter(t *testing.T) {
+	handlers, router := setupTenantTestHandlers(t)
 	require.Equal(t, http.StatusCreated, createTenantViaAPI(t, router, "alpha-org", "Alpha Organization").Code)
+	require.Equal(t, http.StatusCreated, createTenantViaAPI(t, router, "beta-org", "Beta Organization").Code)
 
-	req := httptest.NewRequest(http.MethodGet, "/tenants/?status=active", nil)
+	listIDs := func(t *testing.T, status string) []string {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/tenants/?status="+status, nil)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var resp listTenantsResponse
+		require.NoError(t, json.NewDecoder(rec.Body).Decode(&resp))
+		ids := make([]string, 0, len(resp.Tenants))
+		for i := range resp.Tenants {
+			ids = append(ids, resp.Tenants[i].ID)
+		}
+		return ids
+	}
+
+	// New tenants start active.
+	assert.Equal(t, []string{"alpha-org", "beta-org"}, listIDs(t, "active"))
+	assert.Empty(t, listIDs(t, "suspended"))
+
+	req := httptest.NewRequest(http.MethodGet, "/tenants/?status=deleted", nil)
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
-
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 	var errResp ErrorResponse
 	require.NoError(t, json.NewDecoder(rec.Body).Decode(&errResp))
-	assert.Contains(t, errResp.Error, "tenant status is not supported")
+	assert.Contains(t, errResp.Error, "invalid tenant status")
 
-	req = httptest.NewRequest(http.MethodGet, "/tenants/", nil)
-	rec = httptest.NewRecorder()
-	router.ServeHTTP(rec, req)
-
-	assert.Equal(t, http.StatusOK, rec.Code)
-	var resp listTenantsResponse
-	require.NoError(t, json.NewDecoder(rec.Body).Decode(&resp))
-	require.Len(t, resp.Tenants, 1)
-	assert.Equal(t, "alpha-org", resp.Tenants[0].ID)
+	suspended := qrdbsdk.TenantStatusSuspended
+	_, err := handlers.xkmsService.TenantService().UpdateTenant(context.Background(), "beta-org", qrdbsdk.TenantPatch{Status: &suspended})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"beta-org"}, listIDs(t, "suspended"))
+	assert.Equal(t, []string{"alpha-org"}, listIDs(t, "active"))
 }
 
 func TestListTenantsHandler_WithTenants(t *testing.T) {

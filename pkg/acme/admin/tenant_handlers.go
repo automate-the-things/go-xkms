@@ -24,6 +24,8 @@ import (
 	"github.com/gorilla/mux"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	db "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 )
 
 // TenantHandlers provides HTTP handlers for tenant management API endpoints
@@ -93,6 +95,18 @@ func (h *TenantHandlers) checkTenantAccess(w http.ResponseWriter, r *http.Reques
 	return true
 }
 
+// requireUser answers 401 when the request carries no authenticated user. The
+// tenant user and role routes check nothing more: the tenant they name is
+// go-qrdb's decision on the IAM call itself (bindTenantIAM), answered 403 by
+// writeIdentityError when go-qrdb refuses it.
+func (h *TenantHandlers) requireUser(w http.ResponseWriter, r *http.Request) bool {
+	if GetUserFromContext(r.Context()) == nil {
+		writeProblem(w, http.StatusUnauthorized, problemUnauthorized, "Authentication required")
+		return false
+	}
+	return true
+}
+
 // writeTenantNotFound writes the single response for a tenant the caller
 // cannot reach, whether it does not exist or belongs to someone else.
 func writeTenantNotFound(w http.ResponseWriter) {
@@ -118,6 +132,23 @@ func writeIdentityError(w http.ResponseWriter, err error, failure string) {
 	default:
 		writeProblem(w, http.StatusInternalServerError, "urn:trusted-ca:error:internal", failure)
 	}
+}
+
+// writeTenantIAMError writes the response for a failed tenant user or role
+// operation on target. go-qrdb stays the decider; only the answer to its
+// denial changes: when a tenant-scoped caller named another tenant, the
+// refusal reads exactly like a missing tenant (writeTenantNotFound), so the
+// routes disclose no other tenant's existence. Every other error, a
+// cross-tenant (platform) caller's denial included, is writeIdentityError's.
+func writeTenantIAMError(w http.ResponseWriter, r *http.Request, target string, err error, failure string) {
+	var denied *qrdbsdk.PermissionDeniedError
+	if errors.As(err, &denied) && auth.GetIdentity(r.Context()) != nil {
+		if own, scoped := callerTenant(r.Context()); scoped && !sameTenant(own, target) {
+			writeTenantNotFound(w)
+			return
+		}
+	}
+	writeIdentityError(w, err, failure)
 }
 
 // UpdateTenant handles PUT /api/v1/tenants/{id}
@@ -615,7 +646,7 @@ func (h *TenantHandlers) CreateTenantRole(w http.ResponseWriter, r *http.Request
 		writeProblem(w, http.StatusBadRequest, "urn:trusted-ca:error:bad-request", "Tenant ID is required")
 		return
 	}
-	if !h.checkTenantAccess(w, r, "create tenant role", tenantID) {
+	if !h.requireUser(w, r) {
 		return
 	}
 
@@ -629,7 +660,7 @@ func (h *TenantHandlers) CreateTenantRole(w http.ResponseWriter, r *http.Request
 	role, err := h.service.CreateTenantRole(r.Context(), tenantID, &req)
 	if err != nil {
 		h.logger.Error("failed to create role", slog.String("tenant_id", tenantID), slog.String("error", err.Error()))
-		writeIdentityError(w, err, "Failed to create role")
+		writeTenantIAMError(w, r, tenantID, err, "Failed to create role")
 		return
 	}
 
@@ -645,14 +676,14 @@ func (h *TenantHandlers) GetTenantRole(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusBadRequest, "urn:trusted-ca:error:bad-request", "Tenant ID and role ID are required")
 		return
 	}
-	if !h.checkTenantAccess(w, r, "get tenant role", tenantID) {
+	if !h.requireUser(w, r) {
 		return
 	}
 
 	role, err := h.service.GetTenantRole(r.Context(), tenantID, roleID)
 	if err != nil {
 		h.logger.Error("failed to get role", slog.String("tenant_id", tenantID), slog.String("role_id", roleID), slog.String("error", err.Error()))
-		writeIdentityError(w, err, "Failed to get role")
+		writeTenantIAMError(w, r, tenantID, err, "Failed to get role")
 		return
 	}
 
@@ -668,7 +699,7 @@ func (h *TenantHandlers) UpdateTenantRole(w http.ResponseWriter, r *http.Request
 		writeProblem(w, http.StatusBadRequest, "urn:trusted-ca:error:bad-request", "Tenant ID and role ID are required")
 		return
 	}
-	if !h.checkTenantAccess(w, r, "update tenant role", tenantID) {
+	if !h.requireUser(w, r) {
 		return
 	}
 
@@ -682,7 +713,7 @@ func (h *TenantHandlers) UpdateTenantRole(w http.ResponseWriter, r *http.Request
 	role, err := h.service.UpdateTenantRole(r.Context(), tenantID, &req)
 	if err != nil {
 		h.logger.Error("failed to update role", slog.String("tenant_id", tenantID), slog.String("role_id", roleID), slog.String("error", err.Error()))
-		writeIdentityError(w, err, "Failed to update role")
+		writeTenantIAMError(w, r, tenantID, err, "Failed to update role")
 		return
 	}
 
@@ -698,13 +729,13 @@ func (h *TenantHandlers) DeleteTenantRole(w http.ResponseWriter, r *http.Request
 		writeProblem(w, http.StatusBadRequest, "urn:trusted-ca:error:bad-request", "Tenant ID and role ID are required")
 		return
 	}
-	if !h.checkTenantAccess(w, r, "delete tenant role", tenantID) {
+	if !h.requireUser(w, r) {
 		return
 	}
 
 	if err := h.service.DeleteTenantRole(r.Context(), tenantID, roleID); err != nil {
 		h.logger.Error("failed to delete role", slog.String("tenant_id", tenantID), slog.String("role_id", roleID), slog.String("error", err.Error()))
-		writeIdentityError(w, err, "Failed to delete role")
+		writeTenantIAMError(w, r, tenantID, err, "Failed to delete role")
 		return
 	}
 
@@ -719,7 +750,7 @@ func (h *TenantHandlers) ListTenantRoles(w http.ResponseWriter, r *http.Request)
 		writeProblem(w, http.StatusBadRequest, "urn:trusted-ca:error:bad-request", "Tenant ID is required")
 		return
 	}
-	if !h.checkTenantAccess(w, r, "list tenant roles", tenantID) {
+	if !h.requireUser(w, r) {
 		return
 	}
 
@@ -733,7 +764,7 @@ func (h *TenantHandlers) ListTenantRoles(w http.ResponseWriter, r *http.Request)
 	resp, err := h.service.ListTenantRoles(r.Context(), tenantID, req)
 	if err != nil {
 		h.logger.Error("failed to list roles", slog.String("tenant_id", tenantID), slog.String("error", err.Error()))
-		writeIdentityError(w, err, "Failed to list roles")
+		writeTenantIAMError(w, r, tenantID, err, "Failed to list roles")
 		return
 	}
 	if resp.Roles == nil {
@@ -751,7 +782,7 @@ func (h *TenantHandlers) CreateTenantUser(w http.ResponseWriter, r *http.Request
 		writeProblem(w, http.StatusBadRequest, "urn:trusted-ca:error:bad-request", "Tenant ID is required")
 		return
 	}
-	if !h.checkTenantAccess(w, r, "create tenant user", tenantID) {
+	if !h.requireUser(w, r) {
 		return
 	}
 
@@ -765,7 +796,7 @@ func (h *TenantHandlers) CreateTenantUser(w http.ResponseWriter, r *http.Request
 	user, err := h.service.CreateTenantUser(r.Context(), tenantID, &req)
 	if err != nil {
 		h.logger.Error("failed to create user", slog.String("tenant_id", tenantID), slog.String("error", err.Error()))
-		writeIdentityError(w, err, "Failed to create user")
+		writeTenantIAMError(w, r, tenantID, err, "Failed to create user")
 		return
 	}
 
@@ -781,7 +812,7 @@ func (h *TenantHandlers) GetTenantUser(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusBadRequest, "urn:trusted-ca:error:bad-request", "Tenant ID and user ID are required")
 		return
 	}
-	if !h.checkTenantAccess(w, r, "get tenant user", tenantID) {
+	if !h.requireUser(w, r) {
 		return
 	}
 	if _, err := strconv.ParseUint(userID, 10, 64); err != nil {
@@ -792,7 +823,7 @@ func (h *TenantHandlers) GetTenantUser(w http.ResponseWriter, r *http.Request) {
 	user, err := h.service.GetTenantUser(r.Context(), tenantID, userID)
 	if err != nil {
 		h.logger.Error("failed to get user", slog.String("tenant_id", tenantID), slog.String("user_id", userID), slog.String("error", err.Error()))
-		writeIdentityError(w, err, "Failed to get user")
+		writeTenantIAMError(w, r, tenantID, err, "Failed to get user")
 		return
 	}
 
@@ -808,7 +839,7 @@ func (h *TenantHandlers) UpdateTenantUser(w http.ResponseWriter, r *http.Request
 		writeProblem(w, http.StatusBadRequest, "urn:trusted-ca:error:bad-request", "Tenant ID and user ID are required")
 		return
 	}
-	if !h.checkTenantAccess(w, r, "update tenant user", tenantID) {
+	if !h.requireUser(w, r) {
 		return
 	}
 
@@ -827,7 +858,7 @@ func (h *TenantHandlers) UpdateTenantUser(w http.ResponseWriter, r *http.Request
 	user, err := h.service.UpdateTenantUser(r.Context(), tenantID, &req)
 	if err != nil {
 		h.logger.Error("failed to update user", slog.String("tenant_id", tenantID), slog.String("user_id", userID), slog.String("error", err.Error()))
-		writeIdentityError(w, err, "Failed to update user")
+		writeTenantIAMError(w, r, tenantID, err, "Failed to update user")
 		return
 	}
 
@@ -843,7 +874,7 @@ func (h *TenantHandlers) DeleteTenantUser(w http.ResponseWriter, r *http.Request
 		writeProblem(w, http.StatusBadRequest, "urn:trusted-ca:error:bad-request", "Tenant ID and user ID are required")
 		return
 	}
-	if !h.checkTenantAccess(w, r, "delete tenant user", tenantID) {
+	if !h.requireUser(w, r) {
 		return
 	}
 	if _, err := strconv.ParseUint(userID, 10, 64); err != nil {
@@ -853,7 +884,7 @@ func (h *TenantHandlers) DeleteTenantUser(w http.ResponseWriter, r *http.Request
 
 	if err := h.service.DeleteTenantUser(r.Context(), tenantID, userID); err != nil {
 		h.logger.Error("failed to delete user", slog.String("tenant_id", tenantID), slog.String("user_id", userID), slog.String("error", err.Error()))
-		writeIdentityError(w, err, "Failed to delete user")
+		writeTenantIAMError(w, r, tenantID, err, "Failed to delete user")
 		return
 	}
 
@@ -868,7 +899,7 @@ func (h *TenantHandlers) ListTenantUsers(w http.ResponseWriter, r *http.Request)
 		writeProblem(w, http.StatusBadRequest, "urn:trusted-ca:error:bad-request", "Tenant ID is required")
 		return
 	}
-	if !h.checkTenantAccess(w, r, "list tenant users", tenantID) {
+	if !h.requireUser(w, r) {
 		return
 	}
 
@@ -882,7 +913,7 @@ func (h *TenantHandlers) ListTenantUsers(w http.ResponseWriter, r *http.Request)
 	resp, err := h.service.ListTenantUsers(r.Context(), tenantID, req)
 	if err != nil {
 		h.logger.Error("failed to list users", slog.String("tenant_id", tenantID), slog.String("error", err.Error()))
-		writeIdentityError(w, err, "Failed to list users")
+		writeTenantIAMError(w, r, tenantID, err, "Failed to list users")
 		return
 	}
 	if resp.Users == nil {

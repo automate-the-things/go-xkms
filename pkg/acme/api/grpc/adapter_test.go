@@ -28,6 +28,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/emptypb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -72,6 +74,10 @@ type mockAdminServiceClient struct {
 	listAccountsFunc   func(ctx context.Context, in *pb.ListAccountsRequest, opts ...grpc.CallOption) (*pb.ListAccountsResponse, error)
 	getAccountFunc     func(ctx context.Context, in *pb.GetAccountRequest, opts ...grpc.CallOption) (*pb.AccountInfo, error)
 	disableAccountFunc func(ctx context.Context, in *pb.DisableAccountRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
+
+	// Order operation mocks
+	listOrdersFunc func(ctx context.Context, in *pb.ListOrdersRequest, opts ...grpc.CallOption) (*pb.ListOrdersResponse, error)
+	getOrderFunc   func(ctx context.Context, in *pb.GetOrderRequest, opts ...grpc.CallOption) (*pb.OrderInfo, error)
 
 	// Status operation mocks
 	getStatusFunc func(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*pb.CAStatus, error)
@@ -278,6 +284,20 @@ func (m *mockAdminServiceClient) GetStats(ctx context.Context, in *emptypb.Empty
 var _ pb.AdminServiceClient = (*mockAdminServiceClient)(nil)
 
 // Helper to create adapter with mock client
+func (m *mockAdminServiceClient) ListOrders(ctx context.Context, in *pb.ListOrdersRequest, opts ...grpc.CallOption) (*pb.ListOrdersResponse, error) {
+	if m.listOrdersFunc != nil {
+		return m.listOrdersFunc(ctx, in, opts...)
+	}
+	return &pb.ListOrdersResponse{}, nil
+}
+
+func (m *mockAdminServiceClient) GetOrder(ctx context.Context, in *pb.GetOrderRequest, opts ...grpc.CallOption) (*pb.OrderInfo, error) {
+	if m.getOrderFunc != nil {
+		return m.getOrderFunc(ctx, in, opts...)
+	}
+	return &pb.OrderInfo{}, nil
+}
+
 func newTestAdapter(client pb.AdminServiceClient, authToken string) *Adapter {
 	return &Adapter{
 		conn:      nil, // No real connection in tests
@@ -1368,6 +1388,95 @@ func TestRevokeCertificate_Error(t *testing.T) {
 	err := adapter.RevokeCertificate(context.Background(), "1234567890ABCDEF", "keyCompromise")
 
 	require.Error(t, err)
+}
+
+func TestListOrders_Success(t *testing.T) {
+	now := time.Now()
+	mockClient := &mockAdminServiceClient{
+		listOrdersFunc: func(ctx context.Context, in *pb.ListOrdersRequest, opts ...grpc.CallOption) (*pb.ListOrdersResponse, error) {
+			assert.Equal(t, int32(1), in.Page)
+			assert.Equal(t, int32(20), in.PerPage)
+			assert.Equal(t, uint64(7), in.AccountId)
+			assert.Equal(t, "valid", in.Status)
+			return &pb.ListOrdersResponse{
+				Orders: []*pb.OrderInfo{{
+					Id:          42,
+					AccountId:   7,
+					Status:      "valid",
+					Identifiers: []string{"dns:test.example.com"},
+					Certificate: "https://ca.example.com/certs/42",
+					CreatedAt:   timestamppb.New(now),
+				}},
+				Pagination: &pb.Pagination{Page: 1, PerPage: 20, Total: 1},
+			}, nil
+		},
+	}
+
+	adapter := newTestAdapter(mockClient, "")
+	orders, pagination, err := adapter.ListOrders(context.Background(), &admin.ListOrdersRequest{
+		Page: 1, PerPage: 20, AccountID: 7, Status: "valid",
+	})
+
+	require.NoError(t, err)
+	require.Len(t, orders, 1)
+	assert.Equal(t, uint64(42), orders[0].ID)
+	assert.Equal(t, uint64(7), orders[0].AccountID)
+	assert.Equal(t, "valid", orders[0].Status)
+	assert.Equal(t, []string{"dns:test.example.com"}, orders[0].Identifiers)
+	assert.Equal(t, "https://ca.example.com/certs/42", orders[0].Certificate)
+	assert.WithinDuration(t, now, orders[0].CreatedAt, time.Second)
+	require.NotNil(t, pagination)
+	assert.Equal(t, 1, pagination.Total)
+}
+
+func TestListOrders_PermissionDenied(t *testing.T) {
+	mockClient := &mockAdminServiceClient{
+		listOrdersFunc: func(ctx context.Context, in *pb.ListOrdersRequest, opts ...grpc.CallOption) (*pb.ListOrdersResponse, error) {
+			return nil, status.Error(codes.PermissionDenied, "acme_orders:list denied")
+		},
+	}
+
+	adapter := newTestAdapter(mockClient, "")
+	orders, _, err := adapter.ListOrders(context.Background(), &admin.ListOrdersRequest{})
+
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, admin.ErrRESTOnly)
+	assert.Contains(t, err.Error(), "denied")
+	assert.Nil(t, orders)
+}
+
+func TestGetOrder_Success(t *testing.T) {
+	mockClient := &mockAdminServiceClient{
+		getOrderFunc: func(ctx context.Context, in *pb.GetOrderRequest, opts ...grpc.CallOption) (*pb.OrderInfo, error) {
+			assert.Equal(t, uint64(42), in.OrderId)
+			assert.Equal(t, uint64(7), in.AccountId)
+			return &pb.OrderInfo{Id: 42, AccountId: 7, Status: "pending"}, nil
+		},
+	}
+
+	adapter := newTestAdapter(mockClient, "")
+	order, err := adapter.GetOrder(context.Background(), 42, 7)
+
+	require.NoError(t, err)
+	require.NotNil(t, order)
+	assert.Equal(t, uint64(42), order.ID)
+	assert.Equal(t, "pending", order.Status)
+}
+
+func TestGetOrder_PermissionDenied(t *testing.T) {
+	mockClient := &mockAdminServiceClient{
+		getOrderFunc: func(ctx context.Context, in *pb.GetOrderRequest, opts ...grpc.CallOption) (*pb.OrderInfo, error) {
+			return nil, status.Error(codes.PermissionDenied, "acme_orders:read denied")
+		},
+	}
+
+	adapter := newTestAdapter(mockClient, "")
+	order, err := adapter.GetOrder(context.Background(), 42, 7)
+
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, admin.ErrRESTOnly)
+	assert.Contains(t, err.Error(), "denied")
+	assert.Nil(t, order)
 }
 
 // =============================================================================
