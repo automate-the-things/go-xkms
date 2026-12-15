@@ -74,9 +74,11 @@ Examples:
 			var noConfig *client.NoDeviceConfigurationError
 			if errors.As(err, &noConfig) && noConfig.EndorsementRequest != "" {
 				// Handed to endorse-01: the request is what the device shows
-				// an admin to approve.
-				cmd.Printf("Device %q has no device configuration and goes to endorse-01\n", name)
-				cmd.Printf("  Endorsement request: %s\n", noConfig.EndorsementRequest)
+				// an admin to approve. It goes to stdout (cmd.Printf writes
+				// stderr), so an operator capturing stdout captures it.
+				stdout := cmd.OutOrStdout()
+				fmt.Fprintf(stdout, "Device %q has no device configuration and goes to endorse-01\n", name)
+				fmt.Fprintf(stdout, "  Endorsement request: %s\n", noConfig.EndorsementRequest)
 			}
 			if result != nil {
 				// Issued, but its configuration was not downloaded.
