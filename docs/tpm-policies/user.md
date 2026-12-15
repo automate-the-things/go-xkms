@@ -95,7 +95,8 @@ it. To move a deployment:
 3. Keep `update <name>` with no flags only for policies with no pcr
    condition (password or locality only). In Go, call
    `TPMPolicyService.ReapprovePolicy` for those and `UpdateBranch` for a
-   pcr branch; `UpdatePolicy` no longer exists.
+   pcr branch. `UpdatePolicy` remains in its signed form only (branch and
+   signed CoRIM, exactly as `UpdateBranch`); the name-only call was removed.
 4. In the TypeScript SDK, pass `{ branch, reference_values }` as the third
    argument of `tpmPolicies.update`.
 - Every policy can carry a description:
