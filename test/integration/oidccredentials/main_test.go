@@ -17,8 +17,8 @@
 // credentials. TestMain starts a real xkmsd through the shared xkmsdtest
 // harness, serving every network transport (Unix gRPC, REST, gRPC, QUIC,
 // MCP) over TLS with a passphrase barrier initialized through the pre-boot
-// sealed-window listener, and the tests drive the real xkey and xkmsctl
-// binaries against it. The lease-contention test runs credential services
+// sealed-window listener, and the tests drive the real xkmsctl
+// binary against it. The lease-contention test runs credential services
 // over a real raft qrdb node. Run it in the devcontainer:
 // make integration-test-oidc-credentials.
 package oidccredentials
@@ -29,7 +29,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/test/integration/xkmsdtest"
@@ -37,7 +36,6 @@ import (
 
 // env is the running xkmsd and the binaries driven against it.
 var env struct {
-	xkey      string
 	xkmsctl   string
 	caFile    string
 	urls      map[string]string
@@ -76,13 +74,10 @@ func run(m *testing.M) (code int, err error) {
 	bin := filepath.Join(work, "bin")
 	xkmsd := filepath.Join(bin, "xkmsd")
 	env.xkmsctl = filepath.Join(bin, "xkmsctl")
-	env.xkey = filepath.Join(bin, "xkey")
 	const tags = "codec_cbor codec_json codec_msgpack"
 	for _, b := range []struct{ dir, tags, out, pkg string }{
 		{root, tags, xkmsd, "./cmd/xkmsd"},
 		{root, tags, env.xkmsctl, "./cmd/xkmsctl"},
-		// pkcs11: the login test holds its PIV key on a SoftHSM token.
-		{filepath.Join(root, "xkey"), tags + " pkcs11", env.xkey, "./cmd/xkey"},
 	} {
 		if err := xkmsdtest.Build(b.dir, b.tags, b.out, b.pkg); err != nil {
 			return 0, err
@@ -116,39 +111,6 @@ func xkmsctl(transport string, args ...string) (string, error) {
 	full := append([]string{"--server", env.urls[transport], "--tls-ca", env.caFile,
 		"--tls-cert", env.adminCert, "--tls-key", env.adminKey}, args...)
 	cmd := exec.Command(env.xkmsctl, full...)
-	out, err := cmd.CombinedOutput()
-	return string(out), err
-}
-
-// xkey runs xkey with XKMSD_URL set to transport's URL (empty transport: no
-// xkmsd, xkey's local backend) and an isolated home.
-func xkey(t *testing.T, transport, stdin string, args ...string) (string, error) {
-	t.Helper()
-	home := t.TempDir()
-	vars := append(xkeyHome(home),
-		"XKMSD_TLS_CA="+env.caFile,
-		"XKMSD_TOKEN="+env.token,
-		"XKMSD_TLS_CERT="+env.adminCert,
-		"XKMSD_TLS_KEY="+env.adminKey,
-	)
-	if transport != "" {
-		vars = append(vars, "XKMSD_URL="+env.urls[transport])
-	} else {
-		vars = append(vars, "XKMSD_URL=")
-	}
-	return runXKey(vars, stdin, args...)
-}
-
-// xkeyHome is the environment that makes home xkey's whole home.
-func xkeyHome(home string) []string {
-	return []string{"HOME=" + home, "XKEY_HOME=" + home, "XKEY_DATA_DIR=" + filepath.Join(home, "data")}
-}
-
-// runXKey runs xkey with vars added to the environment.
-func runXKey(vars []string, stdin string, args ...string) (string, error) {
-	cmd := exec.Command(env.xkey, args...)
-	cmd.Env = append(os.Environ(), vars...)
-	cmd.Stdin = strings.NewReader(stdin)
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }

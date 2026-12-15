@@ -179,6 +179,9 @@ type SignParams struct {
 	PreHash bool `json:"pre_hash,omitempty"`
 	// Context is the optional EdDSA context string (Ed25519ctx).
 	Context []byte `json:"context,omitempty"`
+	// KeyStore, when set, is the store type the caller requires of the
+	// backend holding the key; the service refuses to sign otherwise.
+	KeyStore string `json:"key_store,omitempty"`
 }
 
 // SignResult represents the result of signing
@@ -454,11 +457,6 @@ type GetImportParametersParams struct {
 	KeySize int `json:"key_size,omitempty"`
 	// Curve names the EC curve for an "ecdsa" key, as on ImportKeyParams.
 	Curve string `json:"curve,omitempty"`
-	// TenantID is refused when set. The tenant an operation runs under is the
-	// authenticated caller's own, never one the request names; see
-	// ErrTenantIDNotAccepted. The field exists so a caller that sends one is
-	// told so rather than having it silently discarded by the decoder.
-	TenantID string `json:"tenant_id,omitempty"`
 }
 
 // GetImportParametersResult represents the import parameters response
@@ -575,11 +573,6 @@ type ImportKeyParams struct {
 	Exportable *bool `json:"exportable,omitempty"`
 	// Sensitive carries PKCS#11 CKA_SENSITIVE, as GenerateKeyParams does.
 	Sensitive bool `json:"sensitive,omitempty"`
-	// TenantID is refused when set. The tenant an import runs under is the
-	// authenticated caller's own, never one the request names; see
-	// ErrTenantIDNotAccepted. The field exists so a caller that sends one is
-	// told so rather than having it silently discarded by the decoder.
-	TenantID string `json:"tenant_id,omitempty"`
 }
 
 // ExportKeyParams represents parameters for exporting a key
@@ -658,11 +651,9 @@ type CopyKeyParams struct {
 	Algorithm     string `json:"algorithm"` // Wrapping algorithm
 	Hash          string `json:"hash,omitempty"`
 	AESKeySize    int    `json:"aes_key_size,omitempty"`
-	// TenantID is refused when set. Both ends of a copy are the authenticated
-	// caller's own tenant; there are no cross-tenant copies on this transport.
-	// See ErrTenantIDNotAccepted. The field exists so a caller that names a
-	// tenant is told so rather than having it silently discarded.
-	TenantID string `json:"tenant_id,omitempty"`
+	// There is no tenant field: both ends of a copy are the authenticated
+	// caller's own tenant. A tenant_id an older client still sends is refused
+	// (ErrTenantIDNotAccepted) from the raw params, not silently discarded.
 }
 
 // CopyKeyResult represents the result of copying a key

@@ -49,7 +49,7 @@ func newUnprovisionedSimHarness(t *testing.T, mutate func(*Config)) *simHarness 
 	require.NoError(t, err, "TPM simulator must be available; build with -tags tpm_simulator")
 	t.Cleanup(func() { _ = sim.Close() })
 
-	storageFactory, err := store.NewStorageFactory(logger, t.TempDir())
+	storageFactory, err := store.NewMemoryStorageFactory(logger)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = storageFactory.Close() })
 
