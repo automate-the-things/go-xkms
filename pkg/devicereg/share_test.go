@@ -76,9 +76,6 @@ func TestShareAndUnshare(t *testing.T) {
 	if bob := got.Shares[1]; !bob.SharedAt.Equal(at) || bob.SharedBy != "alice" {
 		t.Fatalf("bob's share = %+v; want the first share, at %v by alice", bob, at)
 	}
-	if !got.SharedWith("bob") || got.SharedWith("dave") {
-		t.Fatalf("SharedWith(bob), SharedWith(dave) = %v, %v; want true, false", got.SharedWith("bob"), got.SharedWith("dave"))
-	}
 
 	if err := r.Unshare(ctx, "acme", "d1", "bob"); err != nil {
 		t.Fatalf("Unshare bob: %v", err)
@@ -190,7 +187,7 @@ func TestShareTenantIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !mine.SharedWith("bob") {
+	if fmt.Sprint(subjects(mine.Shares)) != "[bob]" {
 		t.Fatal("initech's unshare removed acme's share")
 	}
 }
@@ -299,17 +296,17 @@ func TestShareGivesUpOnConflict(t *testing.T) {
 	}
 }
 
-// TestValidateSubject holds the subject rule: 1 to 256 bytes of valid UTF-8
+// TestSubjectRule holds the subject rule: 1 to 256 bytes of valid UTF-8
 // with no control character.
-func TestValidateSubject(t *testing.T) {
+func TestSubjectRule(t *testing.T) {
 	for _, ok := range []string{"bob", "CN=bob,O=acme", "bob@acme.example", "Zoë", strings.Repeat("b", maxSubjectLen)} {
-		if err := ValidateSubject(ok); err != nil {
-			t.Errorf("ValidateSubject(%q) = %v; want nil", ok, err)
+		if err := validateSubject(ok); err != nil {
+			t.Errorf("validateSubject(%q) = %v; want nil", ok, err)
 		}
 	}
 	for _, bad := range []string{"", "bob\x00", "bob\t", "\x7f", "bob\xff", strings.Repeat("b", maxSubjectLen+1)} {
-		if err := ValidateSubject(bad); !errors.Is(err, ErrInvalidShare) {
-			t.Errorf("ValidateSubject(%q) = %v; want ErrInvalidShare", bad, err)
+		if err := validateSubject(bad); !errors.Is(err, ErrInvalidShare) {
+			t.Errorf("validateSubject(%q) = %v; want ErrInvalidShare", bad, err)
 		}
 	}
 }

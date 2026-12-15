@@ -37,8 +37,8 @@ go-xkms); the two records are separate types whose overlapping field names
 - `Shares` - the identities the tenant granted use of the device, one
   `Share` (`pkg/devicereg/share.go:30`) per `Subject`, ordered by subject,
   each with `SharedAt` and `SharedBy`. A subject is 1 to 256 bytes of valid
-  UTF-8 with no control character (`ValidateSubject`,
-  `pkg/devicereg/share.go:50`).
+  UTF-8 with no control character (`validateSubject`,
+  `pkg/devicereg/share.go:44`).
 
 ## The registry
 
