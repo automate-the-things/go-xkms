@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/descope/virtualwebauthn"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -78,4 +79,49 @@ func TestFinishLogin_SignedOriginMappedToOtherTenantRefused(t *testing.T) {
 
 	require.NoError(t, login("https://beta.example.com"), "beta's own origin")
 	require.NoError(t, login("https://example.com"), "a shared origin")
+}
+
+// An invitation enrols the first passkey of a pending account on its
+// tenant's relying party. The signed origin must not be a host mapped to
+// another tenant, exactly as at login: an attestation made for acme's
+// origin does not enrol a beta account.
+func TestFinishInviteRegistration_SignedOriginMappedToOtherTenantRefused(t *testing.T) {
+	ctx := context.Background()
+	cfg := &Config{
+		RPID:          "example.com",
+		RPDisplayName: "Example Corp",
+		RPOrigins:     []string{"https://example.com", "https://acme.example.com", "https://beta.example.com"},
+		TenantHosts:   map[string]string{"acme.example.com": "acme", "beta.example.com": "beta"},
+	}
+	users, creds, accounts := newTestAdapter(t)
+	svc, err := NewService(ServiceParams{
+		TenantID: "beta", Config: cfg, UserStore: users,
+		SessionStore: NewMemorySessionStore(), CredentialStore: creds,
+	})
+	require.NoError(t, err)
+	const email = "invitee@example.com"
+	_, err = users.Create(ctx, email, "Invitee")
+	require.NoError(t, err)
+	accounts.setStanding(t, "system", email, qrdbsdk.LifecyclePending, nil)
+
+	enrol := func(origin string) error {
+		options, sessionID, err := svc.BeginInviteRegistration(ctx, email)
+		require.NoError(t, err)
+		optionsJSON, err := json.Marshal(options.Response)
+		require.NoError(t, err)
+		parsed, err := virtualwebauthn.ParseAttestationOptions(string(optionsJSON))
+		require.NoError(t, err)
+		rp := virtualwebauthn.RelyingParty{Name: cfg.RPDisplayName, ID: cfg.RPID, Origin: origin}
+		attestation, err := parseAttestationResponse(virtualwebauthn.CreateAttestationResponse(
+			rp, virtualwebauthn.NewAuthenticator(), newEC2Credential(t), *parsed))
+		require.NoError(t, err)
+		_, err = svc.FinishInviteRegistration(ctx, sessionID, attestation)
+		return err
+	}
+
+	err = enrol("https://acme.example.com")
+	require.Error(t, err, "an origin mapped to acme must not enrol a beta account")
+	assert.ErrorIs(t, err, ErrVerificationFailed, "refusal reads as a failed attestation")
+
+	require.NoError(t, enrol("https://beta.example.com"), "beta's own origin")
 }
