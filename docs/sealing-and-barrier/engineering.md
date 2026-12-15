@@ -87,7 +87,7 @@ fixed `SealKeyCN` identifies the key's *purpose* (`"xkms-barrier-seal"`) to
 every backend, but is never itself passed to a cloud KMS as a key ID — and
 wraps the provider's `types.Sealer` in a `CloudKMSStrategy`.
 `pkg/embeddednode` calls this for its four cloud node seals; see
-`xkey/docs/seal/architecture.md` for xkey's side of the composition
+`go-xkey/docs/seal/architecture.md` for xkey's side of the composition
 (per-provider backend construction gated by that provider's build tag, then
 this same call).
 
@@ -400,7 +400,7 @@ Every binary calls it first thing in `main`, before any protected memory
 exists, and treats any error as fatal (print, exit 1): `xkmsd`
 (`cmd/xkmsd/main.go:56`), `xkmsctl` (`cmd/xkmsctl/main.go:26`),
 `trusted-acme-client` (`cmd/acme-client/main.go:137`), `xkey`
-(`xkey/cmd/xkey/main.go:42`) and `e2eprobe` (`xkey/cmd/e2eprobe/main.go:93`).
+(`go-xkey/cmd/xkey/main.go:42`) and `e2eprobe` (`go-xkey/cmd/e2eprobe/main.go:93`).
 
 The PKCS#11 module has no `main`. It hardens the host application once, on
 its first `C_Initialize` (`cmd/pkcs11-module/exports.go:216`,

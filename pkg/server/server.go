@@ -50,6 +50,7 @@ import (
 	grpcinternal "github.com/jeremyhahn/go-xkms/pkg/api/grpc"
 	"github.com/jeremyhahn/go-xkms/pkg/api/mcp"
 	"github.com/jeremyhahn/go-xkms/pkg/api/rest"
+	"github.com/jeremyhahn/go-xkms/pkg/apimodule"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/peergate"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
@@ -287,9 +288,18 @@ type Server struct {
 	// XKMSService.SetWebAuthn). It is non-nil only when WebAuthn is enabled.
 	webauthnService *webauthn.Service
 
+	// webauthnTenants routes passkey login to the relying party of the
+	// tenant a request names (go-xkms#2319); its System is webauthnService.
+	webauthnTenants *webauthn.TenantRouter
+
 	// Authorization. rbacAuthorizer is the single qrdb-backed authorizer that
 	// gates every transport (REST, gRPC, QUIC).
 	rbacAuthorizer *auth.Authorizer
+
+	// xkmsModule is the unified server's xkms module. The host hands its
+	// target-aware authorizer to the module, and the service composed here
+	// decides a request naming another tenant on it (wireServiceAuthorization).
+	xkmsModule *apimodule.Module
 
 	// Audit logging
 	auditLogger qrdbsdk.NodeAuditLogger
@@ -1124,10 +1134,7 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		s.mu.Lock()
 		s.xkmsService = svc
 		s.mu.Unlock()
-		// The service shares the transports' Authorizer for the decisions
-		// made below the route gate (XKMSService.AuthorizeCaller).
-		// A nil Authorizer means RBAC is disabled, as it does there.
-		svc.SetAuthorizer(s.rbacAuthorizer)
+		s.wireServiceAuthorization(svc)
 		// Those decisions are audited on the transports' sink.
 		svc.SetAuditLogger(s.auditLogger)
 		// Tenant-scoped client certificates the CA signs carry their
@@ -1145,8 +1152,12 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		if s.webauthnService != nil {
 			svc.SetWebAuthn(s.webauthnService)
 		}
+		if s.webauthnTenants != nil {
+			svc.SetWebAuthnTenants(s.webauthnTenants)
+		}
 		if s.passwordStore != nil && s.qrdbClient != nil {
 			svc.SetUserClients(s.qrdbClient.Users(), s.qrdbClient.Roles())
+			svc.SetCeremonyUsers(s.ceremonyUsers)
 		}
 		if s.pkcs11StateStore != nil {
 			svc.SetPKCS11StateStore(s.pkcs11StateStore)
@@ -1789,6 +1800,35 @@ func (s *Server) initializeWebAuthnService() error {
 		return &ErrServiceInit{Service: "webauthn service", Err: err}
 	}
 	s.webauthnService = svc
+	// Tenant-aware login (go-xkms#2319): every known tenant gets its own
+	// relying party, built on first use; the tenant lookup reads the
+	// composed XKMSService, so a login before composition (or with no
+	// tenant directory, as in remote datastore mode) fails closed.
+	router, err := rest.BuildWebAuthnTenantRouter(rest.WebAuthnTenantRouterParams{
+		Service: rest.WebAuthnServiceParams{
+			Config:      s.webauthnConfig,
+			QRDBClient:  ds.Client(),
+			DAOFactory:  ds.DAOFactory(),
+			TenantID:    webAuthnSystemTenant,
+			TokenIssuer: s.tokenIssuer,
+			Logger:      s.logger,
+			AuditLogger: s.auditLogger,
+		},
+		System: svc,
+		TenantExists: func(ctx context.Context, tenantID string) (bool, error) {
+			x := s.XKMSService()
+			if x == nil {
+				return false, xkms.ErrTenantServiceNotConfigured
+			}
+			return x.WebAuthnTenantExists(ctx, tenantID)
+		},
+		TenantUsers:       s.ceremonyUsers,
+		TenantCredentials: s.tenantCredentialFactory,
+	})
+	if err != nil {
+		return &ErrServiceInit{Service: "webauthn tenant router", Err: err}
+	}
+	s.webauthnTenants = router
 	s.logger.Info("WebAuthn service initialized", "rp_id", s.webauthnConfig.RPID)
 	return nil
 }
@@ -1799,6 +1839,31 @@ func (s *Server) serviceCallContext() webauthn.CallContext {
 		return nil
 	}
 	return s.qrdbNode.ServiceContext
+}
+
+// refreshStoreCallContext binds refresh-record calls to the system storage
+// context, whatever tenant the request targets; nil without an embedded node.
+func (s *Server) refreshStoreCallContext() rest.CallContextFunc {
+	if s.qrdbNode == nil {
+		return nil
+	}
+	return rest.CallContextFunc(s.systemServiceContext())
+}
+
+// tenantCredentialFactory returns the DAO factory over a tenant's own store
+// behind its tenant barrier, which the tenant's relying party stores its
+// credentials in (go-xkms#2319). Without a tenant store resolver no tenant
+// relying party is built.
+func (s *Server) tenantCredentialFactory(tenantID string) (*qrdbsdk.DAOFactory, error) {
+	stores := s.tenantStores
+	if stores == nil {
+		return nil, ErrWebAuthnNoTenantStores
+	}
+	kv, err := stores.Resolve(context.Background(), tenantID)
+	if err != nil {
+		return nil, err
+	}
+	return qrdbsdk.NewDAOFactory(func(uint64) qrdbsdk.KVStore { return kv }), nil
 }
 
 // initializeAuthorization sets up the authorization subsystem. All transports
@@ -1928,6 +1993,22 @@ func (n nodeCertUsers) UserByCertThumbprint(ctx context.Context, thumbprint stri
 		return nil, ErrQRDBNodeNotServing
 	}
 	return users.UserByCertThumbprint(ctx, thumbprint)
+}
+
+// ceremonyUsers returns the tenant-confined user client the login and
+// invitation ceremonies of tenantID use; nil without an embedded node.
+func (s *Server) ceremonyUsers(tenantID string) qrdbtransport.UserClient {
+	if s.qrdbNode == nil || s.qrdbClient == nil {
+		return nil
+	}
+	node := s.qrdbNode
+	return auth.NewCeremonyUsers(tenantID, func() auth.CeremonyUserService {
+		users := node.UserService()
+		if users == nil {
+			return nil
+		}
+		return users
+	}, s.qrdbClient.Users())
 }
 
 // initializeKeyVersionStore builds the key-version record store through
@@ -2920,6 +3001,11 @@ func (s *Server) startWebAuthnSessionSweeper() {
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
+		if s.webauthnTenants != nil {
+			// Sweeps the system, decoy and every cached tenant service.
+			s.webauthnTenants.SweepSessions(s.ctx, webauthn.DefaultSessionSweepInterval)
+			return
+		}
 		s.webauthnService.SweepSessions(s.ctx, webauthn.DefaultSessionSweepInterval)
 	}()
 }
@@ -3121,6 +3207,7 @@ func (s *Server) buildRESTConfig() (*rest.Config, error) {
 	if s.webauthnConfig != nil {
 		restConfig.WebAuthnConfig = s.webauthnConfig
 		restConfig.WebAuthnService = s.webauthnService
+		restConfig.WebAuthnTenants = s.webauthnTenants
 		s.logger.Info("WebAuthn enabled for REST server",
 			"rp_id", s.webauthnConfig.RPID)
 	}

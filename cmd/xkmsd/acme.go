@@ -724,6 +724,13 @@ func buildACMERouter(svc handlers.RestServicer, directoryPath string, rateLimitM
 	r.Handle(directoryPath+"/new-order", routerLimiters.wrapNewOrder(http.HandlerFunc(svc.NewOrderHandler))).Methods(http.MethodPost)
 	r.HandleFunc(directoryPath+"/order/{id:[0-9]+}", svc.OrderHandler).Methods(http.MethodPost)
 	r.Handle(directoryPath+"/order/{id:[0-9]+}/finalize", routerLimiters.wrapCertificate(http.HandlerFunc(svc.OrderFinalizeHandler))).Methods(http.MethodPost)
+	// An enroll-01 device's configuration, a resource of its order (docs/SPEC.md
+	// device-configuration); not RFC 8555. xkmsd sets no configuration store
+	// yet (handlers.Params.DeviceConfigurations): with one, enroll-01 finalize
+	// refuses every order whose device no configuration matched, cluster ACME
+	// joins included, so until that is decided the resource answers every
+	// device noDeviceConfiguration (endorse-01).
+	r.HandleFunc(directoryPath+"/order/{id:[0-9]+}/device-configuration", svc.OrderDeviceConfigurationHandler).Methods(http.MethodPost)
 	r.HandleFunc(directoryPath+"/orders/{id:[0-9]+}", svc.OrdersListHandler).Methods(http.MethodPost)
 	r.HandleFunc(directoryPath+"/authz/{id:[0-9]+}", svc.AuthorizationHandler).Methods(http.MethodPost)
 	r.HandleFunc(directoryPath+"/challenge/{id:[0-9]+}", svc.ChallengeHandler).Methods(http.MethodPost)

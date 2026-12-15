@@ -53,7 +53,6 @@ RUN ln -s /app /workspace && mkdir -p /root/.cache/go-build
 # in the job container that holds the checkout.
 COPY go.mod go.sum ./
 COPY sdk/go/go.mod sdk/go/go.sum ./sdk/go/
-COPY xkey/go.mod xkey/go.sum ./xkey/
 
 # In-house modules resolve from Gitea tags (dependency-resolution.md §6). The
 # fetch token arrives as a BuildKit secret, never a build arg or ENV, mounted
