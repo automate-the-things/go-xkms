@@ -40,6 +40,9 @@ type DICEEvidence = dice.Evidence
 // flags live in TcbInfo, so on such a certificate there are NONE: "no flags"
 // and "flags say notSecure is clear" are different facts, and a policy that
 // turns on notSecure must require the structure that states it.
+//
+// ApplicationReference holds the leaf's measurements claim (273) to the
+// device's registered 32 bytes; nil checks nothing.
 type DICEVerifyOptions = dice.VerifyOptions
 
 // DICETcbInfo is the decoded tcg-dice-TcbInfo extension: what the device says
@@ -148,6 +151,21 @@ var DICECreateTcbInfoExtension = dice.CreateTcbInfoExtension
 
 // DICECreateUeidExtension builds a Ueid extension.
 var DICECreateUeidExtension = dice.CreateUeidExtension
+
+// DICEClaimMeasurements is the CWT claim key (273) of the measurements in a
+// claims set, kept verbatim in DICEClaimsSet.Other.
+const DICEClaimMeasurements = dice.ClaimMeasurements
+
+// DICEApplicationEvidence reads the 32-byte application evidence out of a
+// measurements claim: one [258, CoSWID] entry whose one file "app" carries a
+// sha-256 digest. Any other shape is refused with ErrDICEMeasurementsShape.
+var DICEApplicationEvidence = dice.ApplicationEvidence
+
+// DICEVerifyApplicationReference holds a leaf's claims set to a registered
+// 32-byte reference without re-verifying the chain, as a registry re-query at
+// finalization does. A nil reference checks nothing; the comparison is in
+// constant time.
+var DICEVerifyApplicationReference = dice.VerifyApplicationReference
 
 // DICE refusals, re-exported so a consumer can tell them apart with errors.Is.
 //
@@ -281,4 +299,17 @@ var (
 	// ErrDICEUnknownRootType reports a root type with no vendorInfo value:
 	// DICERootTypeUnreported or an undefined one.
 	ErrDICEUnknownRootType = dice.ErrUnknownRootType
+
+	// ErrDICEApplicationEvidenceMismatch reports a leaf whose measurements
+	// claim does not carry the registered application reference, or that
+	// carries no measurements claim at all.
+	ErrDICEApplicationEvidenceMismatch = dice.ErrApplicationEvidenceMismatch
+
+	// ErrDICEInvalidApplicationReference reports an application reference that
+	// is set but is not 32 bytes: a configuration error, not the device's.
+	ErrDICEInvalidApplicationReference = dice.ErrInvalidApplicationReference
+
+	// ErrDICEMeasurementsShape reports a measurements claim (273) that is not
+	// the application evidence shape DICEApplicationEvidence reads.
+	ErrDICEMeasurementsShape = dice.ErrMeasurementsShape
 )

@@ -21,10 +21,12 @@ import (
 	"crypto/subtle"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"math"
 	"strconv"
 	"time"
 
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
@@ -53,6 +55,8 @@ var keyStatusOf = map[keypolicy.Status]transport.KeyStatus{
 	keypolicy.StatusEnabled:  transport.KeyStatusEnabled,
 	keypolicy.StatusDisabled: transport.KeyStatusDisabled,
 	keypolicy.StatusRevoked:  transport.KeyStatusCompromised,
+
+	keypolicy.StatusPendingDeletion: transport.KeyStatusPendingDeletion,
 }
 
 // settableKeyStatus maps the statuses UpdateKeyStatus sets on a key to the
@@ -172,7 +176,9 @@ func versionPublicKey(ctx context.Context, b Backend, attrs *types.KeyAttributes
 
 // RevokeKey takes a key out of service for good: every later use of it is
 // refused. Revocation is terminal; the key stays in its backend so data it
-// protected can be recovered by an operator, never by the service.
+// protected can be recovered by an operator, never by the service. A key
+// pending deletion stays pending deletion and is still purged; cancelling
+// its deletion leaves it revoked.
 func (s *XKMSService) RevokeKey(ctx context.Context, req *transport.RevokeKeyRequest) (*transport.RevokeKeyResponse, error) {
 	if req == nil {
 		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "nil revoke key request"}
@@ -181,14 +187,23 @@ func (s *XKMSService) RevokeKey(ctx context.Context, req *transport.RevokeKeyReq
 	if err != nil {
 		return nil, err
 	}
+	status := transport.KeyStatusCompromised
 	if _, err := s.updatePolicyRecord(ctx, k, func(rec *keypolicy.Record, _ time.Time) error {
-		rec.Status = keypolicy.StatusRevoked
 		rec.RevokeReason = req.Reason
+		// A key pending deletion stays pending deletion so the purge still
+		// destroys it; the revocation becomes the state a cancel restores.
+		if rec.EffectiveStatus() == keypolicy.StatusPendingDeletion {
+			rec.PriorStatus = keypolicy.StatusRevoked
+			status = transport.KeyStatusPendingDeletion
+			return nil
+		}
+		rec.Status = keypolicy.StatusRevoked
+		status = transport.KeyStatusCompromised
 		return nil
 	}); err != nil {
 		return nil, err
 	}
-	return &transport.RevokeKeyResponse{KeyID: k.keyID, Status: transport.KeyStatusCompromised, Timestamp: time.Now().Unix()}, nil
+	return &transport.RevokeKeyResponse{KeyID: k.keyID, Status: status, Timestamp: time.Now().Unix()}, nil
 }
 
 // UpdateKeyStatus enables or disables a key: one version when req.Version is
@@ -214,8 +229,8 @@ func (s *XKMSService) UpdateKeyStatus(ctx context.Context, req *transport.Update
 		return nil, err
 	}
 	if _, err := s.updatePolicyRecord(ctx, k, func(rec *keypolicy.Record, _ time.Time) error {
-		if rec.Status == keypolicy.StatusRevoked {
-			return &KeyStatusTransitionError{KeyID: k.keyID, From: string(keypolicy.StatusRevoked), To: string(req.Status)}
+		if rec.Status == keypolicy.StatusRevoked || rec.Status == keypolicy.StatusPendingDeletion {
+			return &KeyStatusTransitionError{KeyID: k.keyID, From: string(rec.Status), To: string(req.Status)}
 		}
 		rec.Status = status
 		return nil
@@ -546,8 +561,10 @@ func (s *XKMSService) SafetyCheck(ctx context.Context, req *transport.SafetyChec
 
 // SafetyReport returns the usage of every key of the caller's tenant with
 // usage limits, and how many are at warning and critical. It only reads.
-// Data encryption keys belong to go-qrdb's DEKClient, so their counts are
-// zero here.
+// With a DEK status source wired, TotalDEKs counts the caller's live (not
+// retired) data-encryption keyring versions, kept by go-qrdb; a source error
+// fails the report. DEKsAtWarning and DEKsAtCritical stay zero: the keyring
+// has no usage limits.
 func (s *XKMSService) SafetyReport(ctx context.Context, req *transport.SafetyReportRequest) (*transport.SafetyReportResponse, error) {
 	if req == nil {
 		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "nil safety report request"}
@@ -566,6 +583,17 @@ func (s *XKMSService) SafetyReport(ctx context.Context, req *transport.SafetyRep
 			resp.KeysAtWarning++
 		case keypolicy.LevelCritical, keypolicy.LevelExceeded:
 			resp.KeysAtCritical++
+		}
+	}
+	if src := s.dekStatus.load(); src != nil {
+		status, err := src.TenantDEKStatus(ctx, &qrdbtransport.TenantDEKRequest{})
+		if err != nil {
+			return nil, fmt.Errorf("safety report: dek status: %w", err)
+		}
+		for _, v := range status.Versions {
+			if v.RetiredAt == nil {
+				resp.TotalDEKs++
+			}
 		}
 	}
 	return resp, nil
@@ -831,6 +859,7 @@ func keyMetadataOf(k *versionedKey, rec *keypolicy.Record) *transport.KeyMetadat
 		CreatedAt:      rec.CreatedAt,
 		UpdatedAt:      rec.UpdatedAt,
 		LastUsedAt:     rec.LastUsedAt,
+		DeletionDate:   rec.DeletionDate,
 		RotationPolicy: rotationPolicyOf(rec.Rotation),
 		Tags:           rec.Tags,
 		Owner:          rec.Owner,

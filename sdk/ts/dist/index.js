@@ -29,16 +29,6 @@ var XkmsNetworkError = class extends Error {
     this.cause2 = cause;
   }
 };
-var UnsupportedSignatureAlgorithmError = class extends Error {
-  constructor(algorithm, format) {
-    super(`ssh: signature format ${JSON.stringify(format)} does not match the requested algorithm ${JSON.stringify(algorithm)}`);
-    __publicField(this, "algorithm");
-    __publicField(this, "format");
-    this.name = "UnsupportedSignatureAlgorithmError";
-    this.algorithm = algorithm;
-    this.format = format;
-  }
-};
 function parseErrorEnvelope(status, statusText, bodyText, correlationId) {
   let envelope;
   if (bodyText) {
@@ -166,7 +156,6 @@ function isWailsRuntime() {
 
 // src/clients/auth.ts
 var HEADER_SESSION_ID = "X-Session-Id";
-var HEADER_TENANT_ID = "X-Tenant-Id";
 var WEBAUTHN_BASE = "/api/v1/webauthn";
 var AuthClient = class {
   constructor(http, paths) {
@@ -235,8 +224,7 @@ var AuthClient = class {
    * POST /api/v1/webauthn/credentials/begin — start adding a passkey to the
    * signed-in account. Rides the configured TokenProvider: the account is the
    * session's own, never one named in the request. Complete the ceremony with
-   * webAuthnRegisterFinish under the returned session ID and, when the server
-   * returned one, the tenant ID.
+   * webAuthnRegisterFinish under the returned session ID.
    */
   async webAuthnAddCredentialBegin() {
     const { data, response } = await this.http.requestRaw(
@@ -244,31 +232,21 @@ var AuthClient = class {
       `${WEBAUTHN_BASE}/credentials/begin`,
       {}
     );
-    const start = {
+    return {
       options: data,
       sessionId: response.headers.get(HEADER_SESSION_ID) ?? ""
     };
-    const tenantId = response.headers.get(HEADER_TENANT_ID);
-    if (tenantId) {
-      start.tenantId = tenantId;
-    }
-    return start;
   }
   /**
    * POST /api/v1/webauthn/registration/finish — submit the encoded
    * attestation (encodeAttestationResponse) under the session's
-   * X-Session-Id header. Pass the add-passkey begin's tenantId so the
-   * server finishes on that tenant's relying party (X-Tenant-Id).
+   * X-Session-Id header.
    */
-  webAuthnRegisterFinish(sessionId, credential, tenantId) {
-    const headers = { [HEADER_SESSION_ID]: sessionId };
-    if (tenantId) {
-      headers[HEADER_TENANT_ID] = tenantId;
-    }
+  webAuthnRegisterFinish(sessionId, credential) {
     return this.http.request("POST", `${WEBAUTHN_BASE}/registration/finish`, {
       auth: false,
       body: credential,
-      headers
+      headers: { [HEADER_SESSION_ID]: sessionId }
     });
   }
   /**
@@ -292,21 +270,12 @@ var AuthClient = class {
   /**
    * POST /api/v1/webauthn/login/finish — submit the encoded assertion
    * (encodeAssertionResponse) under the session's X-Session-Id header.
-   *
-   * tenantId is the tenant the login named at begin (`tenant_id`); when it
-   * is non-empty it is sent as X-Tenant-Id so finish selects the same
-   * tenant's relying party that holds the ceremony session (go-xkms#2319).
-   * Omit it when begin named no tenant.
    */
-  webAuthnFinishLogin(sessionId, credential, tenantId) {
-    const headers = { [HEADER_SESSION_ID]: sessionId };
-    if (tenantId) {
-      headers[HEADER_TENANT_ID] = tenantId;
-    }
+  webAuthnFinishLogin(sessionId, credential) {
     return this.http.request("POST", `${WEBAUTHN_BASE}/login/finish`, {
       auth: false,
       body: credential,
-      headers
+      headers: { [HEADER_SESSION_ID]: sessionId }
     });
   }
 };
@@ -1088,6 +1057,12 @@ var BASE13 = "/xkms/v1/ssh";
 function keyPath2(scope, owner, name, suffix = "") {
   return `${BASE13}/keys/${encodePathSegment(scope)}/${encodePathSegment(owner)}/${encodePathSegment(name)}${suffix}`;
 }
+function keyReadPath(scope, owner, name, suffix = "") {
+  if (owner === "") {
+    return `${BASE13}/caller/keys/${encodePathSegment(scope)}/${encodePathSegment(name)}${suffix}`;
+  }
+  return keyPath2(scope, owner, name, suffix);
+}
 function authorizedPath(scope, owner, name) {
   return `${BASE13}/authorized-keys/${encodePathSegment(scope)}/${encodePathSegment(owner)}/${encodePathSegment(name)}`;
 }
@@ -1112,7 +1087,7 @@ var SshClient = class {
   }
   /** GET /xkms/v1/ssh/keys/{scope}/{owner}/{name} */
   getKey(scope, owner, name) {
-    return this.http.request("GET", keyPath2(scope, owner, name));
+    return this.http.request("GET", keyReadPath(scope, owner, name));
   }
   /** DELETE /xkms/v1/ssh/keys/{scope}/{owner}/{name} (204). */
   async deleteKey(scope, owner, name) {
@@ -1120,17 +1095,11 @@ var SshClient = class {
   }
   /** GET /xkms/v1/ssh/keys/{scope}/{owner}/{name}/public */
   exportPublic(scope, owner, name) {
-    return this.http.request("GET", keyPath2(scope, owner, name, "/public"));
+    return this.http.request("GET", keyReadPath(scope, owner, name, "/public"));
   }
   /** POST /xkms/v1/ssh/keys/{scope}/{owner}/{name}/sign */
-  async sign(scope, owner, name, req) {
-    const res = await this.http.request("POST", keyPath2(scope, owner, name, "/sign"), {
-      body: req
-    });
-    if (req.algorithm && res.format !== req.algorithm) {
-      throw new UnsupportedSignatureAlgorithmError(req.algorithm, res.format);
-    }
-    return res;
+  sign(scope, owner, name, req) {
+    return this.http.request("POST", keyReadPath(scope, owner, name, "/sign"), { body: req });
   }
   // ------------------------------------------------------------------
   // Known hosts
@@ -1787,7 +1756,6 @@ export {
   SshClient,
   TenantsClient,
   TpmPolicyClient,
-  UnsupportedSignatureAlgorithmError,
   UsersClient,
   VAULT_PASSKEY_RP_NAME,
   VaultPasskeyPrfUnsupportedError,

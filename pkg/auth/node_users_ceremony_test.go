@@ -152,6 +152,16 @@ func (r *recordingUserClient) EnableUser(context.Context, uint64) error {
 	return nil
 }
 
+func (r *recordingUserClient) ActivatePending(context.Context, uint64) (*qrdbtransport.User, error) {
+	r.served("ActivatePending")
+	return &qrdbtransport.User{}, nil
+}
+
+func (r *recordingUserClient) ActivateWithCertBinding(context.Context, uint64, string, int64) (*qrdbtransport.User, error) {
+	r.served("ActivateWithCertBinding")
+	return &qrdbtransport.User{}, nil
+}
+
 func (r *recordingUserClient) DisableUser(context.Context, uint64) error {
 	r.served("DisableUser")
 	return nil
@@ -331,13 +341,17 @@ func TestCeremonyUsers_OtherVerbsKeepTheAuthorizedClient(t *testing.T) {
 	_, err = users.ListUsers(ctx, &qrdbtransport.ListUsersRequest{})
 	require.NoError(t, err)
 	require.NoError(t, users.EnableUser(ctx, 1))
+	_, err = users.ActivatePending(ctx, 2)
+	require.NoError(t, err)
+	_, err = users.ActivateWithCertBinding(ctx, 2, "tp", 0)
+	require.NoError(t, err)
 	require.NoError(t, users.DisableUser(ctx, 1))
 	require.NoError(t, users.SuspendUser(ctx, 1))
 	require.NoError(t, users.UnsuspendUser(ctx, 1))
 
 	assert.Equal(t, []string{
 		"CreateUser", "GetUserByCertThumbprint", "RemoveCertBinding", "DeleteUser", "ListUsers",
-		"EnableUser", "DisableUser", "SuspendUser", "UnsuspendUser",
+		"EnableUser", "ActivatePending", "ActivateWithCertBinding", "DisableUser", "SuspendUser", "UnsuspendUser",
 	}, authorized.calls)
 	assert.Empty(t, node.tenants, "no verb outside the ceremonies reaches the node")
 }

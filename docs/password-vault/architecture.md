@@ -80,9 +80,12 @@ The vault follows the xkms scope model
   holds the shared ones only.
 - **Sealing ends every session.** A tenant barrier that is sealed and later
   unsealed does not resume the sessions it ended.
-- **Modifying a shared entry** is restricted to its owner or a member of the
-  tenant's Admin/SO built-in role (`checkSharedPasswordOwnership`); any tenant
-  user may read it.
+- **Modifying a shared entry** is restricted to its owner or a holder of
+  `passwords:administer_shared` in the caller's tenant (Admin and SO by
+  default), decided by the authorizer (`checkSharedPasswordOwnership`); any
+  tenant user may read it. Owner is refused: go-qrdb gives Owner every
+  registered permission, so the service refuses the override to a caller
+  holding Owner without Admin or SO (`ErrOwnerSharedOverride`).
 - **The system tenant is a tenant.** A system-tenant identity is served from
   `system/staticpw/...` under the system barrier, with its own shared and
   personal entries, and never sees a tenant's entries (nor a tenant the

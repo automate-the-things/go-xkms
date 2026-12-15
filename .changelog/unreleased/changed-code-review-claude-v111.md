@@ -1,0 +1,1 @@
+- **code-review-claude.yml v1.1.1.** The Claude fallback review workflow takes the handbook template v1.1.1 unchanged: its run blocks are shellcheck clean (no `A && B || C` lines), so the shellcheck gates pass on it.

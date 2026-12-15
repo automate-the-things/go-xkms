@@ -91,6 +91,7 @@ services:
       # §6), as xkms-server does; the Makefile stages it before every `up`.
       secrets:
         - gomodauth
+        - goproxy
         - apt_proxy
     image: go-xkms-dev:${XKMS_IMAGE_TAG:-latest}
     # Privileged mode required for QEMU with KVM acceleration
@@ -107,6 +108,10 @@ services:
       - /dev/kvm:/dev/kvm
     # Shared memory for QEMU
     shm_size: '2gb'
+    # The PKCS#11 suites' token store (Makefile PKCS11_STORAGE_PATH): in
+    # memory, so the suites do not wait on the CI host's disk.
+    tmpfs:
+      - /var/lib/xkms-pkcs11:rw,nosuid,nodev,size=512m,mode=1777
     # Memory limits for TPM operations
     ulimits:
       memlock:
@@ -199,7 +204,7 @@ services:
       - XKMS_PKCS11_USER_PIN=87654321
       - XKMS_PKCS11_TOKEN_LABEL=test-token
       - XKMS_PKCS11_STORAGE_TYPE=file
-      - XKMS_PKCS11_STORAGE_PATH=/tmp/pkcs11-storage
+      - XKMS_PKCS11_STORAGE_PATH=/var/lib/xkms-pkcs11/store
       # FIDO2 configuration (auto-detect device or use FIDO2_DEVICE_PATH).
       # FIDO2_USE_VIRTUAL only has any effect on an xkmsctl built with the
       # "integration,fido2" tags (see Makefile integration-test-fido2* targets
@@ -459,3 +464,9 @@ secrets:
     environment: DEVCACHE_APK_MIRROR
   apt_proxy:
     environment: DEVCACHE_APT_PROXY
+  # The module cache for the tools and modules stages' fetches, as a BuildKit
+  # secret: no layer or history entry keeps it, where a build argument would
+  # be recorded in history (handbook devcontainer.md §4). Unset, the file is
+  # /dev/null and the Dockerfile fetches from https://proxy.golang.org.
+  goproxy:
+    file: ${DEVCONTAINER_GOPROXY_FILE:-/dev/null}
