@@ -43,20 +43,22 @@ func buildACMEClient(t *testing.T) string {
 // realClientBoard serves a board (health, SignCSR refused without
 // credentials) and, apart from it, an ACME directory, both under leaves of
 // one board CA. Finalize issues the CSR's key from the board CA with
-// OU=tenant-a, and an accepted http-01 challenge is valid only when this
+// OU=system (the tenant of an account without an external account binding),
+// and an accepted http-01 challenge is valid only when this
 // host answers GET http://127.0.0.1:<port>/.well-known/acme-challenge/<token>
 // with the complete key authorization of the account the client registered.
 // It returns the board address, the board CA's PEM file, the directory URL,
 // the http-01 port and the count of successful validation fetches.
 func realClientBoard(t *testing.T) (board, caFile, directory, port string, fetched *atomic.Int32) {
 	t.Helper()
-	return realClientBoardIssuing(t, false)
+	return realClientBoardIssuing(t, false, "system")
 }
 
 // realClientBoardIssuing is realClientBoard; with viaIntermediate the board
 // CA is a root and finalize issues from an intermediate under it, returning
-// the leaf and the intermediate as RFC 8555 §7.4.2 lets a server do.
-func realClientBoardIssuing(t *testing.T, viaIntermediate bool) (board, caFile, directory, port string, fetched *atomic.Int32) {
+// the leaf and the intermediate as RFC 8555 §7.4.2 lets a server do. The
+// leaf names tenant as its OU.
+func realClientBoardIssuing(t *testing.T, viaIntermediate bool, tenant string) (board, caFile, directory, port string, fetched *atomic.Int32) {
 	t.Helper()
 	boardCA := newTestCA(t, "xkms Root CA (fake imx95)")
 	issuer := boardCA
@@ -103,7 +105,7 @@ func realClientBoardIssuing(t *testing.T, viaIntermediate bool) (board, caFile, 
 			return nil, err
 		}
 		leaf := issuer.issue(t, &x509.Certificate{
-			Subject: pkix.Name{CommonName: csr.Subject.CommonName, OrganizationalUnit: []string{"tenant-a"}},
+			Subject: pkix.Name{CommonName: csr.Subject.CommonName, OrganizationalUnit: []string{tenant}},
 			// Like the board CA, the leaf carries the CSR's SANs only.
 			DNSNames:    csr.DNSNames,
 			ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
@@ -142,11 +144,11 @@ func TestEnrolmentScript_ACMEPathWithRealClientIssuesCertificate(t *testing.T) {
 	client := buildACMEClient(t)
 	board, caFile, directory, port, fetched := realClientBoard(t)
 	out, code := runScript(t, board, "ACME_CLIENT="+client, "ACME_DIR="+directory, "BOARD_CA="+caFile,
-		"ACME_TENANT=tenant-a", "ACME_IDENTIFIER=e2e.example", "HTTP01_HOST=127.0.0.1", "HTTP01_PORT="+port)
+		"ACME_IDENTIFIER=e2e.example", "HTTP01_HOST=127.0.0.1", "HTTP01_PORT="+port)
 	if code != 0 {
 		t.Fatalf("exit %d, want 0\n%s", code, out)
 	}
-	for _, want := range []string{"OK step 1", "OK step 2", "OK step 3", "OK step 4", "OK step 5", "tenant OU: tenant-a", "OK step 6"} {
+	for _, want := range []string{"OK step 1", "OK step 2", "OK step 3", "OK step 4", "OK step 5", "tenant OU: system", "OK step 6"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q\n%s", want, out)
 		}
@@ -190,15 +192,34 @@ func intermediateCA(t *testing.T, root *testCA, cn string) *testCA {
 // against the board's root CA through the deployed intermediate.
 func TestEnrolmentScript_ACMEPathWithRealClientAcceptsIntermediateChain(t *testing.T) {
 	client := buildACMEClient(t)
-	board, caFile, directory, port, _ := realClientBoardIssuing(t, true)
+	board, caFile, directory, port, _ := realClientBoardIssuing(t, true, "system")
 	out, code := runScript(t, board, "ACME_CLIENT="+client, "ACME_DIR="+directory, "BOARD_CA="+caFile,
-		"ACME_TENANT=tenant-a", "ACME_IDENTIFIER=e2e.example", "HTTP01_HOST=127.0.0.1", "HTTP01_PORT="+port)
+		"ACME_IDENTIFIER=e2e.example", "HTTP01_HOST=127.0.0.1", "HTTP01_PORT="+port)
 	if code != 0 {
 		t.Fatalf("exit %d, want 0\n%s", code, out)
 	}
-	for _, want := range []string{"tenant OU: tenant-a", "OK step 6"} {
+	for _, want := range []string{"tenant OU: system", "OK step 6"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q\n%s", want, out)
 		}
+	}
+}
+
+// The scripted account has no external account binding, so the board must
+// issue for the system tenant: a certificate naming another tenant fails
+// step 6, and ACME_TENANT in the environment cannot make it pass.
+func TestEnrolmentScript_ACMEPathWithRealClientRefusesOtherTenant(t *testing.T) {
+	client := buildACMEClient(t)
+	board, caFile, directory, port, _ := realClientBoardIssuing(t, false, "tenant-a")
+	out, code := runScript(t, board, "ACME_CLIENT="+client, "ACME_DIR="+directory, "BOARD_CA="+caFile,
+		"ACME_TENANT=tenant-a", "ACME_IDENTIFIER=e2e.example", "HTTP01_HOST=127.0.0.1", "HTTP01_PORT="+port)
+	if code != 1 {
+		t.Fatalf("exit %d, want 1\n%s", code, out)
+	}
+	if want := "FAIL step 6: the ACME certificate's first OU is tenant-a, want tenant system"; !strings.Contains(out, want) {
+		t.Errorf("output lacks %q\n%s", want, out)
+	}
+	if strings.Contains(out, "OK step 6") {
+		t.Errorf("a certificate for another tenant is reported OK\n%s", out)
 	}
 }
