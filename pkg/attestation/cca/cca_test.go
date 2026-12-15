@@ -111,6 +111,10 @@ type tokenParts struct {
 	rems        [4][]byte
 	rpv         []byte
 	swMeasure   []byte
+	// platformProfile replaces ProfilePlatform when set; noRealmProfile
+	// leaves the realm token's profile claim out.
+	platformProfile string
+	noRealmProfile  bool
 }
 
 func newParts(v *vendor, t *testing.T) *tokenParts {
@@ -208,6 +212,12 @@ func (p *tokenParts) build(t *testing.T) []byte {
 		}},
 		claimPlatformVerificationService: "https://verifier.example/",
 		claimPlatformHashAlgorithm:       "sha-256",
+	}
+	if p.platformProfile != "" {
+		platform[claimProfile] = p.platformProfile
+	}
+	if p.noRealmProfile {
+		delete(realm, claimProfile)
 	}
 	token, err := cbor.Marshal(cbor.Tag{
 		Number: tagCCAToken,
@@ -404,4 +414,32 @@ func TestVerifyRefusesMalformed(t *testing.T) {
 			t.Fatalf("Verify error = %v, want ErrTrustSource", err)
 		}
 	})
+}
+
+// TestVerifyRefusesMismatchedProfiles refuses a realm token in another
+// profile than its platform token's, even when every signature verifies.
+func TestVerifyRefusesMismatchedProfiles(t *testing.T) {
+	v := newVendor(t)
+	cases := map[string]func(p *tokenParts){
+		"SSD platform with a 2023 realm token":               func(p *tokenParts) { p.platformProfile = ProfilePlatformSSD },
+		"2023 platform with a realm token naming no profile": func(p *tokenParts) { p.noRealmProfile = true },
+		"unknown platform profile":                           func(p *tokenParts) { p.platformProfile = "tag:arm.com,2099:cca_platform#9.0.0" },
+		"SSD realm token whose RAK is a COSE_Key, not a raw point": func(p *tokenParts) {
+			p.platformProfile = ProfilePlatformSSD
+			p.noRealmProfile = true
+		},
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			p := newParts(v, t)
+			mutate(p)
+			ev, err := Verify(p.build(t), v.options(nil))
+			if !errors.Is(err, ErrMalformed) {
+				t.Fatalf("Verify error = %v, want ErrMalformed", err)
+			}
+			if ev != nil {
+				t.Fatalf("refused token yielded evidence %+v", ev)
+			}
+		})
+	}
 }
