@@ -279,6 +279,46 @@ func TestVerifyRefusesBrokenChain(t *testing.T) {
 	}
 }
 
+func TestVerify_RefusesUnfitLeaf(t *testing.T) {
+	cases := map[string]struct {
+		ca    bool
+		usage x509.KeyUsage
+	}{
+		"CA leaf":                       {ca: true, usage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign},
+		"leaf without digitalSignature": {ca: false, usage: x509.KeyUsageKeyAgreement},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			rootKey, leafKey := newKey(t), newKey(t)
+			root, _ := newCert(t, "GPU vendor root", true, rootKey, nil, nil)
+			tmpl := &x509.Certificate{
+				SerialNumber:          big.NewInt(time.Now().UnixNano()),
+				Subject:               pkix.Name{CommonName: "GPU device"},
+				NotBefore:             time.Now().Add(-time.Hour),
+				NotAfter:              time.Now().Add(time.Hour),
+				BasicConstraintsValid: true,
+				IsCA:                  tc.ca,
+				KeyUsage:              tc.usage,
+			}
+			leafDER, err := x509.CreateCertificate(rand.Reader, tmpl, root, &leafKey.PublicKey, rootKey)
+			if err != nil {
+				t.Fatalf("create leaf: %v", err)
+			}
+			roots := x509.NewCertPool()
+			roots.AddCert(root)
+			nonce := testNonce()
+			req := request(nonce)
+			resp := response(t, leafKey, req, testBlocks(), []byte{0x03, 0x00, 0x02, 0x00, 'v', '1'})
+			ev := Evidence{Request: req, Response: resp, CertChain: [][]byte{leafDER}}
+			vm := vmReports(nonce)[VMFormatSEVSNPReport]
+			claims, err := Verify(ev, vm, Options{Roots: roots, Nonce: nonce})
+			if !errors.Is(err, ErrChain) || claims != nil {
+				t.Fatalf("Verify = %v, %v; want nil, ErrChain", claims, err)
+			}
+		})
+	}
+}
+
 func TestVerifyRefusesForgedReport(t *testing.T) {
 	ev, nonce, c := fixture(t)
 	vm := vmReports(nonce)[VMFormatSEVSNPReport]
