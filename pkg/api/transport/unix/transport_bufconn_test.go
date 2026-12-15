@@ -333,6 +333,14 @@ func (s *mockKeystoreServer) SignTCGCSR(_ context.Context, _ *pb.SignTCGCSRReque
 
 func (s *mockKeystoreServer) EnrollDevice(_ context.Context, _ *pb.EnrollDeviceRequest) (*pb.EnrollDeviceResponse, error) {
 	return &pb.EnrollDeviceResponse{
+		EnrollmentId:    "enrollment-1",
+		CredentialBlob:  []byte("cred-blob"),
+		EncryptedSecret: []byte("enc-secret"),
+	}, nil
+}
+
+func (s *mockKeystoreServer) CompleteDeviceEnrollment(_ context.Context, _ *pb.CompleteDeviceEnrollmentRequest) (*pb.CompleteDeviceEnrollmentResponse, error) {
+	return &pb.CompleteDeviceEnrollmentResponse{
 		IakCertDer:    []byte("iak-cert-der"),
 		IdevidCertDer: []byte("idevid-cert-der"),
 	}, nil

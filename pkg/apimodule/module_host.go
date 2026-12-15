@@ -82,6 +82,11 @@ func (m *Module) restServer() (*rest.Server, error) {
 	if srv := m.selfREST.Load(); srv != nil {
 		return srv, nil
 	}
+	m.selfBuildMu.Lock()
+	defer m.selfBuildMu.Unlock()
+	if srv := m.selfREST.Load(); srv != nil {
+		return srv, nil
+	}
 
 	x := m.resolve()
 	if x == nil {
@@ -111,6 +116,7 @@ func (m *Module) restServer() (*rest.Server, error) {
 	if m.serviceContext != nil {
 		hc.ServiceCallContext = webauthn.CallContext(m.serviceContext)
 	}
+	hc.CeremonyUserService = m.ceremonyUserService
 	if m.webauthnConfig != nil {
 		hc.WebAuthn = rest.WebAuthnConfigFromXKMS(m.webauthnConfig)
 		hc.WebAuthnCredentialStoreDecorator = m.webauthnCredentialStoreDecorator
@@ -120,9 +126,7 @@ func (m *Module) restServer() (*rest.Server, error) {
 	if err != nil {
 		return nil, &HostBuildError{Err: err}
 	}
-	if !m.selfREST.CompareAndSwap(nil, srv) {
-		srv = m.selfREST.Load()
-	}
+	m.selfREST.Store(srv)
 	return srv, nil
 }
 
@@ -183,10 +187,15 @@ func (m *Module) hostStores(x *xkms.XKMSService) *compose.Stores {
 				rbac = client.RBAC()
 			}
 			x.SetAuthorizer(auth.NewAuthorizer(hostRBAC{RBACClient: rbac, target: m.tenantTarget}))
-			x.SetTenantTargetAuthorizer(m.tenantTarget)
 		case client != nil:
 			x.SetAuthorizer(auth.NewAuthorizer(client.RBAC()))
 		}
+	}
+	// A request naming another tenant is the host's decision on that
+	// tenant whatever decides the caller's own, an authorizer the host
+	// set on the service included.
+	if m.tenantTarget != nil {
+		x.SetTenantTargetAuthorizer(m.tenantTarget)
 	}
 	if client != nil {
 		// The decisions the service enforces are audited on the host

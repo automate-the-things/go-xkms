@@ -73,7 +73,7 @@ Rejected alternatives:
 | TLSA record building and the publisher hook | `pkg/trust/dane`, re-exported as `sdk/go/dane` | go-xkms |
 | Publishing TLSA records into DNS | the application's `DANEPublisher` | the application |
 | The bundle being served | `GET /v1/ca/bootstrap` — [`../certificate-authority/`](../certificate-authority/architecture.md) | go-xkms |
-| Client-side platform CA import | `xkey trust import-platform` — [`../../xkey/docs/platform-trust/`](../../xkey/docs/platform-trust/architecture.md) | go-xkms (xkey surface) |
+| Client-side platform CA import | `xkey trust import-platform` — [`go-xkey/docs/platform-trust/`](https://github.com/automate-the-things/go-xkey/blob/main/docs/platform-trust/architecture.md) | go-xkms (xkey surface) |
 | Admin read of the listener's own public keys (go-xkms#632) | `pkg/xkms/servicer_bootstrap.go`, every transport's `BootstrapListenerKeys` | go-xkms |
 
 This is capability row **"Trust bootstrap dispatch" (tier 1)**.
