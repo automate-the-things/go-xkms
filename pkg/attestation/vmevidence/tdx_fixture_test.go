@@ -58,6 +58,7 @@ var intelQEVendorID = []byte{
 type tdxFixture struct {
 	root, platformCA, pck *x509.Certificate
 	pckKey, attKey        *ecdsa.PrivateKey
+	rootKey, caKey        *ecdsa.PrivateKey // they sign the CRLs of the root and the platform CA
 }
 
 func newTDXFixture(t *testing.T) *tdxFixture {
@@ -98,7 +99,7 @@ func newTDXFixtureUnder(t *testing.T, rootName pkix.Name) *tdxFixture {
 	root := mustCert(t, rootTmpl, rootTmpl, &rootKey.PublicKey, rootKey)
 	platformCA := mustCert(t, intel(2, "Intel SGX PCK Platform CA", true), root, &caKey.PublicKey, rootKey)
 	pck := mustCert(t, intel(3, "Intel SGX PCK Certificate", false), platformCA, &pckKey.PublicKey, caKey)
-	return &tdxFixture{root: root, platformCA: platformCA, pck: pck, pckKey: pckKey, attKey: gen()}
+	return &tdxFixture{root: root, platformCA: platformCA, pck: pck, pckKey: pckKey, attKey: gen(), rootKey: rootKey, caKey: caKey}
 }
 
 // pckChain is the type 5 certification data as a quote carries it: PEM,
@@ -132,6 +133,9 @@ type quoteParts struct {
 	// qeReportEdit, when set, changes the QE report after its identity
 	// fields are written and before the PCK key signs it.
 	qeReportEdit func(report []byte)
+	// bodyEdit, when set, changes the TD report body after the MRTD and
+	// REPORTDATA are written and before the quote is signed.
+	bodyEdit func(body []byte)
 }
 
 // Offsets of the QE report's identity fields (an SGX REPORT body) and the
@@ -220,6 +224,9 @@ func (f *tdxFixture) quote(t *testing.T, nonce []byte, mods ...func(*quoteParts)
 	rd := body[tdxOffReportData-tdxOffBody:]
 	clear(rd)
 	copy(rd, p.nonce)
+	if p.bodyEdit != nil {
+		p.bodyEdit(body)
+	}
 
 	signed := append(append([]byte{}, header...), body...)
 	attPub := attKeyRaw(f.attKey)

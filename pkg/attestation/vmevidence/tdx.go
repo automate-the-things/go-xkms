@@ -287,8 +287,7 @@ func checkTDXBinding(q *tdxQuote) error {
 // checkQEIdentity checks that the PCK-signed QE report is from Intel's TD
 // Quoting Enclave, not a debug build of it: its MRSIGNER and ISVPRODID, its
 // MISCSELECT, and its ATTRIBUTES FLAGS under Intel's mask. These constants
-// need no collateral; the QE's ISVSVN against Intel's TCB levels is
-// appraisal (#2892).
+// need no collateral; the QE's ISVSVN against a floor is AppraiseTDX's.
 func checkQEIdentity(report []byte) error {
 	if !bytes.Equal(report[qeReportOffMRSigner:qeReportOffMRSigner+len(intelTDQEMRSigner)], intelTDQEMRSigner[:]) {
 		return fmt.Errorf("%w: MRSIGNER %x is not Intel's TD QE", ErrQEIdentity, report[qeReportOffMRSigner:qeReportOffMRSigner+len(intelTDQEMRSigner)])

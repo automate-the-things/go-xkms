@@ -28,7 +28,18 @@
 // product whose ARK anchors the chain; its launch measurement must be one
 // the tenant's stored CoRIM names, verified at appraisal time against the
 // tenant's current reference signers; and its HOST_DATA must be the
-// reference's when that is named. Appraising TDX quotes (RTMR and CCEL
-// replay) and SVSM vTPM service attestation is the rest of the
-// confidential-vm-appraisal row's work (#2892).
+// reference's when that is named.
+//
+// AppraiseTDX appraises a TDX quote after verifying it, the same way: for
+// each certificate of the PCK chain below Intel's root, its issuer's CRL
+// must be cached, signed by that issuer, current and not list it; the
+// REPORTDATA must bind the challenge, protocol and recipient key under the
+// TDX domain label (TDXBinding); the TD must not be in debug mode; its
+// TEE_TCB_SVN must be at or above the floor in every component and the
+// Quoting Enclave's ISVSVN at or above its floor; its MRTD must be one the
+// tenant's stored CoRIM names (register 0 of the Intel TDX environment);
+// and each RTMR the CoRIM names (register n+1 for RTMR[n]) must match one
+// of its values. Intel's signed TCB info and QE identity collateral, CCEL
+// replay of the RTMRs and SVSM vTPM service attestation are the rest of
+// the confidential-vm-appraisal row's work (#2892).
 package vmevidence
