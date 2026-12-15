@@ -589,9 +589,13 @@ step6_certificate() {
 
 # CSR request body of POST /api/v1/ca/sign-csr: transport.SignCSRRequest
 # carries the PEM CSR as bytes, so JSON sends it base64-encoded in csr_pem.
+# The CSR asks for CSR_OU, an OU that names no tenant: the board must stamp
+# the authenticated admin's tenant instead, so a signer that copies the CSR
+# subject fails step ca for every admin, the system admin included.
+CSR_OU=e2e-csr-not-a-tenant
 signcsr_body() {
 	openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
-		-keyout "$RUN/csr.key" -subj "/O=go-xkms/OU=system/CN=e2e-enrolment" \
+		-keyout "$RUN/csr.key" -subj "/O=go-xkms/OU=${CSR_OU}/CN=e2e-enrolment" \
 		-out "$RUN/e2e.csr" 2>/dev/null
 	printf '{"csr_pem":"%s"}' "$(base64 <"$RUN/e2e.csr" | tr -d '\n')" >"$RUN/signcsr.json"
 }
@@ -628,6 +632,41 @@ step_ca_signcsr() {
 	step_ca_issue
 }
 
+# decode_signcsr reads the SignCSR answer $1 the way a Go client decoding
+# transport.SignCSRResponse does: one JSON object whose certificate_pem is
+# base64 and whose optional chain_pem, when present and not null, is base64
+# too. It writes the decoded certificate to $2 and the chain to $3 (empty
+# when absent). Any JSON or base64 decoding error fails step ca and returns
+# 1, so a valid PEM followed by bytes the decoder refuses is never checked
+# as if the answer were good.
+decode_signcsr() {
+	local json=$1 crt=$2 chain=$3 field
+	: >"$crt"
+	: >"$chain"
+	if ! jq -se 'length == 1 and (.[0] | type) == "object"' "$json" >/dev/null 2>&1; then
+		fail ca "SignCSR -> HTTP 200 with an answer that is not one JSON object: $(body "$json")"
+		return 1
+	fi
+	if ! field=$(jq -er '.certificate_pem | strings' "$json" 2>/dev/null); then
+		fail ca "SignCSR -> HTTP 200 without a certificate in certificate_pem"
+		return 1
+	fi
+	if ! printf '%s' "$field" | base64 -d >"$crt" 2>/dev/null; then
+		fail ca "SignCSR -> HTTP 200 with certificate_pem that is not valid base64"
+		return 1
+	fi
+	if ! jq -e '.chain_pem == null or (.chain_pem | type) == "string"' "$json" >/dev/null 2>&1; then
+		fail ca "SignCSR -> HTTP 200 with a chain_pem that is not a base64 string"
+		return 1
+	fi
+	field=$(jq -r '.chain_pem // empty' "$json")
+	if [[ -n "$field" ]] && ! printf '%s' "$field" | base64 -d >"$chain" 2>/dev/null; then
+		fail ca "SignCSR -> HTTP 200 with chain_pem that is not valid base64"
+		return 1
+	fi
+	return 0
+}
+
 # step_ca_issue sends the CSR with the admin client certificate and checks
 # the certificate the board issues: xkmsd stamps the authenticated caller's
 # tenant as its first OU, so that OU must be the admin's tenant (ADMIN_TENANT,
@@ -642,6 +681,10 @@ step_ca_issue() {
 		stop ca "ADMIN_CERT names no tenant in a first OU of printable ASCII and ADMIN_TENANT is unset: the issued certificate's tenant cannot be checked"
 		return 0
 	fi
+	if [[ "$tenant" == "$CSR_OU" ]]; then
+		stop ca "the admin's tenant is the CSR's OU ${CSR_OU}: a signer that copies the CSR subject cannot be told apart"
+		return 0
+	fi
 	if ! command -v jq >/dev/null 2>&1; then
 		stop ca "jq not installed: the SignCSR answer cannot be read"
 		return 0
@@ -654,8 +697,9 @@ step_ca_issue() {
 		stop ca "POST /api/v1/ca/sign-csr with ADMIN_CERT -> HTTP ${code} $(body "$RUN/issued.json")"
 		return 0
 	fi
-	jq -r '.certificate_pem // empty' "$RUN/issued.json" | base64 -d >"$RUN/issued.pem" 2>/dev/null || true
-	jq -r '.chain_pem // empty' "$RUN/issued.json" | base64 -d >"$RUN/issued-chain.pem" 2>/dev/null || true
+	if ! decode_signcsr "$RUN/issued.json" "$RUN/issued.pem" "$RUN/issued-chain.pem"; then
+		return 0
+	fi
 	if ! openssl x509 -in "$RUN/issued.pem" -noout 2>/dev/null; then
 		fail ca "SignCSR -> HTTP 200 without a certificate in certificate_pem"
 		return 0
