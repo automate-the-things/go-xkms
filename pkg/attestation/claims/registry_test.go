@@ -225,6 +225,25 @@ func TestByLayerAndLookupAgree(t *testing.T) {
 	}
 }
 
+
+// TestSecurityEventsDeviceFirmwareLayer: the security-event record is
+// written by the HSM's tamper-response firmware and read from the device, so
+// it is device firmware evidence. A consumer collecting the firmware layer
+// must get it, and the OS layer must not present it as host evidence.
+func TestSecurityEventsDeviceFirmwareLayer(t *testing.T) {
+	has := func(layer Layer) bool {
+		return slices.ContainsFunc(ByLayer(layer), func(c Claim) bool { return c.Name == "security_events" })
+	}
+	if !has(LayerFirmware) {
+		t.Fatalf("ByLayer(firmware) = %v, want security_events among them", ByLayer(LayerFirmware))
+	}
+	for _, layer := range layers {
+		if layer != LayerFirmware && has(layer) {
+			t.Fatalf("ByLayer(%s) serves security_events", layer)
+		}
+	}
+}
+
 const layersJSON = `["hardware","firmware","boot","os","node","vm","unit","application","properties","declarations"]`
 
 func registryWith(claims ...string) []byte {
