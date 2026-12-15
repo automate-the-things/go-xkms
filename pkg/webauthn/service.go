@@ -482,6 +482,9 @@ func (s *Service) runFinishRegistration(ctx context.Context, sessionID string, r
 	if err != nil {
 		return nil, sessionClaimError("take registration session", err)
 	}
+	if err := s.checkRegistrationOrigin(response); err != nil {
+		return nil, err
+	}
 
 	// Get user
 	user, err := s.users.GetByID(ctx, session.UserID)
@@ -842,12 +845,28 @@ func (s *Service) checkTenantOrigin(response *protocol.ParsedCredentialAssertion
 	if response == nil {
 		return nil // validation refuses it
 	}
-	origin, err := url.Parse(response.Response.CollectedClientData.Origin)
+	return s.checkSignedOrigin("validate login origin", response.Response.CollectedClientData.Origin)
+}
+
+// checkRegistrationOrigin is checkTenantOrigin for a registration ceremony:
+// an attestation whose signed origin is a host mapped to another tenant
+// does not enrol a credential on this tenant's relying party.
+func (s *Service) checkRegistrationOrigin(response *protocol.ParsedCredentialCreationData) error {
+	if response == nil {
+		return nil // validation refuses it
+	}
+	return s.checkSignedOrigin("validate registration origin", response.Response.CollectedClientData.Origin)
+}
+
+// checkSignedOrigin refuses signed, a client-data origin, when TenantHosts
+// maps its host to a tenant other than this service's.
+func (s *Service) checkSignedOrigin(op, signed string) error {
+	origin, err := url.Parse(signed)
 	if err != nil {
-		return NewVerificationError("validate login origin", nil)
+		return NewVerificationError(op, nil)
 	}
 	if tenant, ok := s.config.TenantForHost(origin.Hostname()); ok && tenant != s.tenantID {
-		return NewVerificationError("validate login origin", nil)
+		return NewVerificationError(op, nil)
 	}
 	return nil
 }
