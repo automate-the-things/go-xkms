@@ -2817,6 +2817,34 @@ func (t *Transport) DeleteTenant(ctx context.Context, tenantID string) error {
 	return err
 }
 
+// PairDevice pairs req's device into the caller's tenant device registry
+// (POST /api/v1/devices), gated on device:pair.
+func (t *Transport) PairDevice(ctx context.Context, req *transport.PairDeviceRequest) (*transport.PairDeviceResponse, error) {
+	if req == nil {
+		return nil, transport.ErrInvalidRequest
+	}
+	data, err := t.DoRawRequest(ctx, http.MethodPost, "/api/v1/devices", req)
+	if err != nil {
+		return nil, err
+	}
+	var resp transport.PairDeviceResponse
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return nil, &errs.Wrapped{Msg: "failed to parse pair device response", Err: err}
+	}
+	return &resp, nil
+}
+
+// RevokeDevice revokes the caller's tenant's device deviceID
+// (POST /api/v1/devices/{id}/revoke), gated on device:revoke. An empty
+// deviceID is refused here: it names no route.
+func (t *Transport) RevokeDevice(ctx context.Context, deviceID string) error {
+	if deviceID == "" {
+		return fmt.Errorf("%w: device id is required", transport.ErrInvalidRequest)
+	}
+	_, err := t.DoRawRequest(ctx, http.MethodPost, fmt.Sprintf("/api/v1/devices/%s/revoke", url.PathEscape(deviceID)), nil)
+	return err
+}
+
 // UpdateTenantEntitlements updates a tenant's feature entitlements.
 func (t *Transport) UpdateTenantEntitlements(ctx context.Context, req *transport.UpdateTenantEntitlementsRequest) (*transport.UpdateTenantEntitlementsResponse, error) {
 	path := fmt.Sprintf("/api/v1/tenants/%s/entitlements", url.PathEscape(req.TenantID))
