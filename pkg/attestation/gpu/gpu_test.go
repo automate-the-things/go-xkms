@@ -374,3 +374,23 @@ func TestVerify_RawVMReportYieldsNoConfidentialProfile(t *testing.T) {
 		t.Fatal("VMReportVerified = true for a raw VM report")
 	}
 }
+
+func TestVerify_RefusesAnotherChallengeNonce(t *testing.T) {
+	ev, nonce, c := fixture(t)
+	other := nonce
+	other[0] ^= 0xFF
+	// A recorded, validly signed and bound pair, replayed to a verifier
+	// whose own challenge differs.
+	_, err := Verify(ev, rawSNPReport(nonce), Options{Roots: c.roots, Nonce: other})
+	if !errors.Is(err, ErrNonce) {
+		t.Fatalf("Verify with another challenge: %v, want ErrNonce", err)
+	}
+}
+
+func TestVerify_RefusesEmptyExpectedNonce(t *testing.T) {
+	ev, nonce, c := fixture(t)
+	_, err := Verify(ev, rawSNPReport(nonce), Options{Roots: c.roots})
+	if !errors.Is(err, ErrNonce) {
+		t.Fatalf("Verify without an expected nonce: %v, want ErrNonce", err)
+	}
+}
