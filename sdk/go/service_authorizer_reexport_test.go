@@ -26,5 +26,5 @@ import (
 // so xkey wires XKMSService.SetAuthorizer through sdk/go.
 func TestReexport_NewServiceAuthorizer(t *testing.T) {
 	require.Equal(t, reflect.ValueOf(auth.NewAuthorizer).Pointer(), reflect.ValueOf(NewServiceAuthorizer).Pointer())
-	var _ *auth.Authorizer = NewServiceAuthorizer(nil)
+	require.IsType(t, (*auth.Authorizer)(nil), NewServiceAuthorizer(nil))
 }
