@@ -23,6 +23,25 @@ var (
 	// half can be serialised: it is not held by a hardware backend.
 	ErrManifestKeyExportable = errors.New("dispersal: manifest key is exportable, not held by a hardware backend")
 
+	// ErrNotHardwareBacked is returned when the manifest key's backend does
+	// not report that it holds its keys in hardware.
+	ErrNotHardwareBacked = errors.New("dispersal: manifest key backend is not hardware-backed")
+
+	// ErrManifestKeyMismatch is returned when the manifest key's public half
+	// is not the public half of the key its backend holds, so a wrap to it
+	// would not open through the backend.
+	ErrManifestKeyMismatch = errors.New("dispersal: manifest key public half does not match its backend key")
+
+	// ErrManifestKeyShared is returned when a classical backend key is
+	// claimed both as a manifest key and as the classical half of a hybrid
+	// manifest key, or as the half of two hybrid keys.
+	ErrManifestKeyShared = errors.New("dispersal: classical manifest key is already claimed by another manifest key")
+
+	// ErrShredInterrupted is returned when Shred's context ends while it
+	// waits for unwraps in flight; the provider stays shredded and a later
+	// Shred destroys the key.
+	ErrShredInterrupted = errors.New("dispersal: shred interrupted before the manifest key was destroyed")
+
 	// ErrUnsupportedSuite is returned for a suite HPKE cannot run.
 	ErrUnsupportedSuite = errors.New("dispersal: unsupported suite")
 

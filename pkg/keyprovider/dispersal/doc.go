@@ -21,9 +21,18 @@
 //
 //   - The manifest key is an HPKE private key whose decapsulation runs in a
 //     hardware backend ([NewBackendManifestKey] for a backend's ECDH key,
-//     [NewHybridManifestKey] for a backend ML-KEM key paired with one). The
-//     provider refuses a manifest key whose private half can be exported, so
-//     the key never leaves its backend.
+//     [NewHybridManifestKey] for a backend ML-KEM key paired with one). A
+//     backend key is refused when its attributes mark it exportable or its
+//     backend does not report itself hardware-backed, and an ML-KEM key when
+//     it does not report itself hardware-backed; the provider refuses a key
+//     whose private half is in process memory. Those reports are the
+//     backend's: a backend that misreports its keys is outside this check.
+//   - The manifest key's public half is proven to be the backend key's: the
+//     backend key's shared secret with an ephemeral key must match the one
+//     computed from the public half, and [New] wraps a random secret and
+//     opens it through the backend. A classical backend key serves one
+//     role, a manifest key or the half of one hybrid key, so destroying
+//     either half of a hybrid key shreds everything wrapped under it.
 //   - Wrapping is HPKE (RFC 9180) in the configured crypto-agility suite
 //     (KEM/HKDF-hash/AEAD, see [cryptoagility.ParseSuite]); a policy may
 //     require a hybrid (classical and ML-KEM) suite. The HPKE info binds the

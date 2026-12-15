@@ -18,9 +18,12 @@ import (
 	"crypto"
 	"crypto/ecdh"
 	"crypto/hpke"
+	"crypto/rand"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
@@ -40,7 +43,22 @@ type ManifestKey interface {
 type PostQuantumKey interface {
 	crypto.Decapsulator
 	Destroy(ctx context.Context) error
+
+	// HardwareBacked reports that the private key is held by a hardware
+	// backend and cannot be exported from it. [NewHybridManifestKey]
+	// refuses a key that reports false.
+	HardwareBacked() bool
 }
+
+// keyRole records what a BackendManifestKey serves, so one backend key is
+// never both a classical manifest key and the classical half of a hybrid
+// one: destroying only the ML-KEM half of a hybrid key shreds the hybrid
+// wraps but would leave the classical wraps under the same key readable.
+const (
+	roleUnclaimed int32 = iota
+	roleClassical
+	roleHybrid
+)
 
 // BackendManifestKey is a manifest key that is an ECDH key of a key
 // agreement backend (TPM 2.0, PKCS#11 and the like): the backend computes
@@ -49,21 +67,63 @@ type BackendManifestKey struct {
 	ka    types.KeyAgreementProvider
 	attrs *types.KeyAttributes
 	pub   *ecdh.PublicKey
+
+	// role is the keyRole the key was claimed for.
+	role atomic.Int32
+}
+
+// claim claims k for role; it refuses a key already claimed for another.
+func (k *BackendManifestKey) claim(role int32) error {
+	if k.role.CompareAndSwap(roleUnclaimed, role) {
+		return nil
+	}
+	got := k.role.Load()
+	if got == role && role == roleClassical {
+		return nil
+	}
+	return ErrManifestKeyShared
 }
 
 // NewBackendManifestKey returns the manifest key attrs names in ka, whose
 // public half is pub. The key agreement is probed once, so a key the
 // backend will not run ECDH on is refused here.
+// NewBackendManifestKey returns the manifest key attrs names in ka, whose
+// public half is pub. It refuses a key attrs marks exportable and a backend
+// that is not hardware-backed, so the private key has no copy outside the
+// backend. It proves pub is the public half of the backend key: the backend's
+// shared secret with a fresh ephemeral key must equal the one computed
+// locally from pub, so a stale or substituted public key is refused here and
+// nothing is ever wrapped to a key the backend does not hold.
 func NewBackendManifestKey(ctx context.Context, ka types.KeyAgreementProvider, attrs *types.KeyAttributes, pub *ecdh.PublicKey) (*BackendManifestKey, error) {
 	if ka == nil || attrs == nil || pub == nil {
 		return nil, ErrNoManifestKey
+	}
+	if attrs.Exportable {
+		return nil, fmt.Errorf("%w: key %q is marked exportable", ErrManifestKeyExportable, attrs.CN)
+	}
+	if !ka.Capabilities().HardwareBacked {
+		return nil, fmt.Errorf("%w: backend %q", ErrNotHardwareBacked, ka.Type())
 	}
 	if _, err := sharedSecretLen(pub.Curve()); err != nil {
 		return nil, err
 	}
 	k := &BackendManifestKey{ka: ka, attrs: attrs, pub: pub}
-	if _, err := (&backendKeyExchanger{ctx: ctx, key: k}).ECDH(pub); err != nil {
+	eph, err := pub.Curve().GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, fmt.Errorf("dispersal: probe manifest key %q: ephemeral key: %w", attrs.CN, err)
+	}
+	local, err := eph.ECDH(pub)
+	if err != nil {
+		return nil, fmt.Errorf("dispersal: probe manifest key %q: local ECDH: %w", attrs.CN, err)
+	}
+	defer clear(local)
+	remote, err := (&backendKeyExchanger{ctx: ctx, key: k}).ECDH(eph.PublicKey())
+	if err != nil {
 		return nil, fmt.Errorf("dispersal: probe manifest key %q: %w", attrs.CN, err)
+	}
+	defer clear(remote)
+	if subtle.ConstantTimeCompare(local, remote) != 1 {
+		return nil, fmt.Errorf("%w: key %q", ErrManifestKeyMismatch, attrs.CN)
 	}
 	return k, nil
 }
@@ -136,9 +196,20 @@ type HybridManifestKey struct {
 }
 
 // NewHybridManifestKey returns the hybrid manifest key of pq and classical.
+// NewHybridManifestKey returns the hybrid manifest key of pq and classical.
+// It takes ownership of classical: a classical key already claimed, by a
+// Provider or another hybrid key, is refused, and classical is refused as a
+// Provider's manifest key from then on. It refuses a pq that is not
+// hardware-backed.
 func NewHybridManifestKey(pq PostQuantumKey, classical *BackendManifestKey) (*HybridManifestKey, error) {
 	if pq == nil || classical == nil {
 		return nil, ErrNoManifestKey
+	}
+	if !pq.HardwareBacked() {
+		return nil, fmt.Errorf("%w: ML-KEM manifest key", ErrNotHardwareBacked)
+	}
+	if err := classical.claim(roleHybrid); err != nil {
+		return nil, err
 	}
 	return &HybridManifestKey{pq: pq, classical: classical}, nil
 }
@@ -148,8 +219,9 @@ func (k *HybridManifestKey) PrivateKey(ctx context.Context) (hpke.PrivateKey, er
 	return hpke.NewHybridPrivateKey(k.pq, &backendKeyExchanger{ctx: ctx, key: k.classical})
 }
 
-// Destroy destroys both halves; either one destroyed is enough to shred,
-// and both are always attempted. A retry after a failure destroys only the
+// Destroy destroys both halves; either one destroyed is enough to shred
+// the hybrid wraps (the classical half serves no other key, see
+// [NewHybridManifestKey]), and both are always attempted. A retry after a failure destroys only the
 // half still in its backend.
 func (k *HybridManifestKey) Destroy(ctx context.Context) error {
 	k.mu.Lock()
