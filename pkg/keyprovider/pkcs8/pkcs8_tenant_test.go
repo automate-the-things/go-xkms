@@ -18,6 +18,7 @@ import (
 	"crypto"
 	"crypto/rsa"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -409,14 +410,20 @@ func TestDeleteKey_MetadataDeleteFailurePropagates(t *testing.T) {
 		t.Fatalf("GenerateKey failed: %v", err)
 	}
 
-	// Fail only the metadata delete: it runs before the blob delete, so the
-	// failure must surface and leave the key in place for a retry.
+	// Fail only the guarded metadata delete; the failure must surface.
 	be.storage = &metaDeleteFailStorage{Backend: keyStorage}
 
-	if err := be.DeleteKey(ctx, attrs); err == nil {
+	err = be.DeleteKey(ctx, attrs)
+	if err == nil {
 		t.Fatal("DeleteKey must report a failure to remove the metadata record")
 	}
+	if !errors.Is(err, errInjectedMetaDelete) {
+		t.Fatalf("DeleteKey must report the injected metadata delete failure, got: %v", err)
+	}
 }
+
+// errInjectedMetaDelete is the fault metaDeleteFailStorage injects.
+var errInjectedMetaDelete = &errs.Message{Msg: "injected metadata delete failure"}
 
 // metaDeleteFailStorage fails deletes of metadata records only.
 type metaDeleteFailStorage struct {
@@ -426,9 +433,17 @@ type metaDeleteFailStorage struct {
 // Delete rejects metadata paths and delegates everything else.
 func (s *metaDeleteFailStorage) Delete(ctx context.Context, key string) error {
 	if strings.HasPrefix(key, "meta/") {
-		return &errs.Message{Msg: "injected metadata delete failure"}
+		return errInjectedMetaDelete
 	}
 	return s.Backend.Delete(ctx, key)
+}
+
+// CompareAndDelete rejects metadata paths and delegates everything else.
+func (s *metaDeleteFailStorage) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	if strings.HasPrefix(key, "meta/") {
+		return false, errInjectedMetaDelete
+	}
+	return s.Backend.(storage.CompareAndDeleter).CompareAndDelete(ctx, key, expected)
 }
 
 // TestParseStorageKeyID covers every segment count the stored identifier
