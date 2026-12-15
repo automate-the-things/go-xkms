@@ -387,6 +387,8 @@ var mockToolMethods = []string{
 	"xkms.deleteKey",
 	"xkms.deletePIVCertificate",
 	"xkms.deleteTenant",
+	"device.pair",
+	"device.revoke",
 	"xkms.deriveKey",
 	"xkms.deriveKeyECDH",
 	"xkms.encrypt",
