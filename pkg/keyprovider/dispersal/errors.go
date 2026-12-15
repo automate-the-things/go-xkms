@@ -32,15 +32,20 @@ var (
 	// would not open through the backend.
 	ErrManifestKeyMismatch = errors.New("dispersal: manifest key public half does not match its backend key")
 
-	// ErrManifestKeyShared is returned when a classical backend key is
-	// claimed both as a manifest key and as the classical half of a hybrid
-	// manifest key, or as the half of two hybrid keys.
-	ErrManifestKeyShared = errors.New("dispersal: classical manifest key is already claimed by another manifest key")
+	// ErrManifestKeyShared is returned when a backend key is claimed both as
+	// a manifest key and as the half of a hybrid manifest key, or as the
+	// half of two hybrid keys, through any struct over it.
+	ErrManifestKeyShared = errors.New("dispersal: backend key is already claimed by another manifest key")
 
 	// ErrShredInterrupted is returned when Shred's context ends while it
-	// waits for unwraps in flight; the provider stays shredded and a later
+	// waits for wraps and unwraps in flight; the key stays shredded and a later
 	// Shred destroys the key.
 	ErrShredInterrupted = errors.New("dispersal: shred interrupted before the manifest key was destroyed")
+
+	// ErrUnsupportedManifestKey is returned when the manifest key is not one
+	// of this package's key types: only their constructors check that the
+	// key is hardware-backed and not exportable.
+	ErrUnsupportedManifestKey = errors.New("dispersal: manifest key is not a BackendManifestKey or HybridManifestKey")
 
 	// ErrUnsupportedSuite is returned for a suite HPKE cannot run.
 	ErrUnsupportedSuite = errors.New("dispersal: unsupported suite")
