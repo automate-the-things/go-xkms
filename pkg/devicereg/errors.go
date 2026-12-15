@@ -43,7 +43,7 @@ var (
 	ErrDeviceRevoked = errors.New("devicereg: device revoked")
 
 	// ErrInvalidShare reports a share or unshare whose subject is not one
-	// identity (ValidateSubject), or a share with no time.
+	// identity (validateSubject), or a share with no time.
 	ErrInvalidShare = errors.New("devicereg: invalid share")
 
 	// ErrShareConflict reports a share or unshare whose every
