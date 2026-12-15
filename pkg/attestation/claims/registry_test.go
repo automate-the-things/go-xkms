@@ -282,6 +282,9 @@ func TestLoadRefusals(t *testing.T) {
 		{"null claims", []byte(`{"version":1,"layers":` + layersJSON + `,"claims":null}`), ErrInvalidRegistry},
 		{"claim classes twice", registryWith(`{"name":"pcrs","type":"string","layer":"vm","classes":["measured"],"classes":["declared"],"default":"customer","floor":"member","mandatory":false}`), ErrInvalidRegistry},
 		{"claim classes twice by case", registryWith(`{"name":"pcrs","type":"string","layer":"vm","classes":["measured"],"Classes":["declared"],"default":"customer","floor":"member","mandatory":false}`), ErrInvalidRegistry},
+		{"mandatory omitted", registryWith(`{"name":"a","type":"string","layer":"vm","classes":["declared"],"default":"customer","floor":"member"}`), ErrInvalidRegistry},
+		{"mandatory null", registryWith(`{"name":"a","type":"string","layer":"vm","classes":["declared"],"default":"customer","floor":"member","mandatory":null}`), ErrInvalidRegistry},
+		{"mandatory a string", registryWith(`{"name":"a","type":"string","layer":"vm","classes":["declared"],"default":"customer","floor":"member","mandatory":"true"}`), ErrInvalidRegistry},
 		{"claims twice", []byte(`{"version":1,"layers":` + layersJSON + `,"claims":[` + good + `],"claims":[` + good + `]}`), ErrInvalidRegistry},
 	}
 	for _, tt := range tests {
@@ -294,5 +297,22 @@ func TestLoadRefusals(t *testing.T) {
 				t.Fatal("load returned a registry with its error")
 			}
 		})
+	}
+}
+
+
+// TestMandatoryExplicitValues: an explicit true or false is kept as given.
+func TestMandatoryExplicitValues(t *testing.T) {
+	r, err := load(registryWith(
+		`{"name":"req","type":"string","layer":"vm","classes":["declared"],"default":"customer","floor":"member","mandatory":true}`,
+		`{"name":"opt","type":"string","layer":"vm","classes":["declared"],"default":"customer","floor":"member","mandatory":false}`))
+	if err != nil {
+		t.Fatalf("load = %v", err)
+	}
+	if c, _ := r.Lookup("req"); !c.Mandatory {
+		t.Fatal("req: mandatory true read as optional")
+	}
+	if c, _ := r.Lookup("opt"); c.Mandatory {
+		t.Fatal("opt: mandatory false read as required")
 	}
 }
