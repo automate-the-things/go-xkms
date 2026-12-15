@@ -120,6 +120,23 @@ The contract (board-id format, ES256 only, rotation and errors) is in
 | Create a board key | `POST /api/v1/ota-image-keys/{board}` | `CreateOTAImageKey` | same as REST | `xkms.createOTAImageKey` | `CreateOTAImageKey` | `keys:create` |
 | Rotate a board key | `POST /api/v1/ota-image-keys/{board}/rotate` | `RotateOTAImageKey` | same as REST | `xkms.rotateOTAImageKey` | `RotateOTAImageKey` | `keys:rotate` |
 | Sign an OTA image | `POST /api/v1/ota-image-keys/{board}/sign` | `SignOTAImage` | same as REST | `xkms.signOTAImage` | `SignOTAImage` | `keys:sign` |
+| Export a board public key | `GET /api/v1/ota-image-keys/{board}/public-key` | `ExportOTAImagePublicKey` | same as REST | `xkms.exportOTAImagePublicKey` | `ExportOTAImagePublicKey` | `keys:get` |
+
+The public key export returns `key_id`, `board_id`, `version` (the current
+key version), `raw` (the 64-byte X || Y, base64 in JSON) and `cose_key` (a
+COSE_Key with `kid` = the key id, base64 in JSON). A board with no key
+returns 404 on REST and a key-not-found error on MCP. Reading a public key
+takes `keys:get`, the same as `xkms.getPublicKey`. The REST backend comes
+from the `backend` query parameter. The REST route is at
+`pkg/api/rest/routes.go:197` (handler `pkg/api/rest/handlers_ota_image.go:134`),
+the MCP method at `pkg/api/mcp/server.go:275` (handler
+`pkg/api/mcp/handlers_ota_image.go:97`), and the server-side method on
+`transport.Servicer` at `pkg/api/transport/servicer.go:124`. The gRPC RPC
+is at `pkg/api/grpc/proto/xkmsv1/xkms.proto:78` (service method
+`pkg/api/grpc/service_ota_image.go:120`), and the client method on
+`transport.Client` at `pkg/api/transport/client.go:79`, carried by every
+client transport (gRPC, Unix, embedded, REST, QUIC and MCP). `xkmsctl key
+ota-image export <board-id>` calls it (`cmd/xkmsctl/key_ota_image.go:73`).
 
 Where each call is defined:
 
@@ -954,19 +971,20 @@ Query parameters, all optional:
 
 ## Port conflicts — as-shipped reality
 
-Three independent disagreements exist in the tree. Documented as they ship;
-picking canonical values is a config-contract decision for the owner.
+MCP uses one port, 9444, in the shipped configs, the `pkg/config` default
+(`DefaultMCPPort`, used when `server.mcp_port` is omitted) and the SDK. One
+collision remains in the tree, documented as it ships.
 
 | Surface | Shipped config (`configs/xkmsd*.yaml`) | Library / SDK default |
 |---|---|---|
 | REST | `rest_port: 8443` | `sdk/go/options.go` `DefaultRESTAddress = "http://localhost:8443"` — agrees |
 | gRPC | `grpc_port: 9443` | `DefaultGRPCAddress = "localhost:9443"` — agrees |
 | QUIC | `quic_port: 8444` | `DefaultQUICAddress = "localhost:8444"` — agrees |
-| **MCP** | `mcp_port: 8445` | `DefaultMCPAddress = "localhost:9444"`, and `pkg/api/mcp/server.go:175` defaults to `localhost:9444` — **disagree** |
-| **Noise bootstrap** | `noise_port: 8447` in `configs/xkmsd-local.yaml` only | `pkg/trust/bootstrap/bootstrap.go:98` `DefaultNoisePort = "8445"` — **collides with the shipped MCP port**, which is why the local config moves it to 8447 |
+| MCP | `mcp_port: 9444` | `pkg/config` `DefaultMCPPort = 9444`; `DefaultMCPAddress = "localhost:9444"`, and `pkg/api/mcp/server.go:175` defaults to `localhost:9444` — agrees |
+| Noise bootstrap | `noise_port: 8447` in `configs/xkmsd-local.yaml` only | `pkg/trust/bootstrap/bootstrap.go:98` `DefaultNoisePort = "8445"` — no collision with MCP |
 | **ACME QUIC** | — | `pkg/acme/api/server/server.go:49` `DefaultQUICPort = 9444` — **collides with the SDK's MCP default** |
 
-Use explicit ports in configuration until this is settled.
+Do not enable ACME QUIC on its default port on a node that serves MCP on 9444.
 
 ## Versioning and deprecation
 

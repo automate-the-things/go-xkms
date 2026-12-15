@@ -661,8 +661,14 @@ type CAChainImporter interface {
 	ImportDistributionCRLs(cert *x509.Certificate) error
 
 	// ImportIssuingCAs recursively imports issuing CA certificates from the
-	// certificate's AuthorityInformationAccess (AIA) extension.
+	// certificate's AuthorityInformationAccess (AIA) extension into the CA's
+	// shared stores. It is for system-scope callers only.
 	ImportIssuingCAs(ctx context.Context, cert *x509.Certificate) error
+
+	// ImportIssuingCAsInto walks the AIA chain as ImportIssuingCAs does but
+	// imports into store only, the caller's (tenant's) certificate store,
+	// never the CA's shared stores (go-quicbaas#1993).
+	ImportIssuingCAsInto(ctx context.Context, cert *x509.Certificate, store certstore.CertStore) error
 }
 
 // CACrossSigner stores and retrieves cross-signed certificates, implementing
@@ -895,9 +901,11 @@ type IAKCertificateReader interface {
 //	tcgCA.SetTPM(tpmInstance)
 //
 //	// Enroll a device
-//	result, err := tcgCA.EnrollDevice(ctx, packedCSR, &ca.CertificateRequest{
+//	challenge, err := tcgCA.EnrollDevice(ctx, packedCSR, &ca.CertificateRequest{
 //	    Subject: ca.Subject{CommonName: "device-001"},
 //	})
+//	// The device runs TPM2_ActivateCredential on the challenge.
+//	result, err := tcgCA.CompleteDeviceEnrollment(ctx, challenge.EnrollmentID, activated, tenantID)
 type TCGCA interface {
 	TrustedCA
 
@@ -940,10 +948,12 @@ type TCGCA interface {
 	// Thread-safe: Yes
 	SignTCGCSRIDevID(ctx context.Context, tcgCSR *tpm2.TCG_CSR_IDEVID, request *CertificateRequest) (iakDER, idevidDER []byte, err error)
 
-	// EnrollDevice performs complete TCG enrollment: verifies the packed CSR,
-	// generates a MakeCredential challenge, and prepares certificates.
-	// The caller must complete the ActivateCredential challenge/response before
-	// delivering the certificates to the device.
+	// EnrollDevice is the challenge step of TCG enrollment: it verifies the
+	// packed CSR and its EK certificate chain, generates a MakeCredential
+	// challenge, and keeps the enrollment pending server-side. It returns the
+	// challenge and an enrollment id; no certificate and never the secret.
+	// The device activates the credential and completes the enrollment with
+	// CompleteDeviceEnrollment.
 	//
 	// Requires SetTPM() to have been called with a TrustedPlatformModule.
 	//
@@ -952,7 +962,19 @@ type TCGCA interface {
 	// Returns ErrTCGCSRUnmarshalFailed if the packed CSR is invalid.
 	//
 	// Thread-safe: Yes
-	EnrollDevice(ctx context.Context, packedCSR []byte, request *CertificateRequest) (*TCGEnrollmentResult, error)
+	EnrollDevice(ctx context.Context, packedCSR []byte, request *CertificateRequest) (*TCGEnrollmentChallenge, error)
+
+	// CompleteDeviceEnrollment issues the IAK and IDevID certificates of a
+	// pending enrollment once the device presents the secret
+	// TPM2_ActivateCredential recovered. The pending enrollment is single
+	// use: it is removed on every attempt.
+	//
+	// Returns ErrTCGActivationSecretRequired, ErrTCGEnrollmentNotFound,
+	// ErrTCGEnrollmentExpired or ErrTCGActivationSecretMismatch when the
+	// enrollment cannot complete.
+	//
+	// Thread-safe: Yes
+	CompleteDeviceEnrollment(ctx context.Context, enrollmentID string, activatedSecret []byte, tenantID string) (*TCGEnrollmentResult, error)
 
 	// SetTPM configures the TPM instance for enrollment operations requiring
 	// MakeCredentialWithExternalEK (server-side credential challenge).

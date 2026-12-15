@@ -166,6 +166,18 @@ func (ca *CA) IssueEKCertificate(ctx context.Context, request *CertificateReques
 		extraExtensions = append(extraExtensions, issuerKeyStoreExt)
 	}
 
+	// The caller's own extensions (an endorsement record, say) ride after the
+	// CA's. One that reuses an OID the CA wrote above is refused: the
+	// certificate would carry two values under one OID.
+	for _, ext := range request.ExtraExtensions {
+		for _, own := range extraExtensions {
+			if ext.Id.Equal(own.Id) {
+				return nil, &errs.Detail{Err: ErrTCGDuplicateExtension, Detail: ext.Id.String()}
+			}
+		}
+	}
+	extraExtensions = append(extraExtensions, request.ExtraExtensions...)
+
 	// Issue the EK certificate per the TCG EK Credential Profile. The profile
 	// owns the key usage (KeyEncipherment: an endorsement key is an encryption
 	// key) and the extended key usage; the TCG device attributes assembled
@@ -185,7 +197,7 @@ func (ca *CA) IssueEKCertificate(ctx context.Context, request *CertificateReques
 		return nil, err
 	}
 
-	cert, err := ca.issueTCGCertificate(signer, signingCert, &CertificateSpec{
+	cert, err := ca.issueTCGCertificate(ctx, signer, signingCert, &CertificateSpec{
 		Serial:             serial,
 		Subject:            ekSubject,
 		NotBefore:          time.Now().Add(-1 * time.Minute),
@@ -265,7 +277,7 @@ func (ca *CA) IssueAKCertificate(ctx context.Context, request *CertificateReques
 		return nil, err
 	}
 
-	cert, err := ca.issueTCGCertificate(signer, signingCert, &CertificateSpec{
+	cert, err := ca.issueTCGCertificate(ctx, signer, signingCert, &CertificateSpec{
 		Serial:             serial,
 		Subject:            akSubject,
 		NotBefore:          time.Now().Add(-1 * time.Minute),
@@ -333,6 +345,26 @@ func (ca *CA) IAKCertificate(ctx context.Context, model, serial string) (*x509.C
 	return cert, nil
 }
 
+// verifyTCGCSRIDevIDSignature verifies the TCG-CSR-IDEVID's signature by
+// the IDevID key, trying each signature algorithm a TCG CSR may carry, and
+// returns the IDevID public key and the unpacked CSR.
+func verifyTCGCSRIDevIDSignature(tcgCSR *tpm2.TCG_CSR_IDEVID) (crypto.PublicKey, *tpm2.UNPACKED_TCG_CSR_IDEVID, error) {
+	sigAlgos := []x509.SignatureAlgorithm{
+		x509.SHA256WithRSAPSS,
+		x509.ECDSAWithSHA256,
+	}
+
+	var err error
+	for _, sigAlgo := range sigAlgos {
+		pubKey, unpacked, verifyErr := tpm2.VerifyTCG_CSR_IDevID_Stateless(tcgCSR, sigAlgo)
+		if verifyErr == nil {
+			return pubKey, unpacked, nil
+		}
+		err = verifyErr
+	}
+	return nil, nil, &errs.Detail{Err: ErrTCGCSRVerificationFailed, Detail: fmt.Sprintf("%v", err)}
+}
+
 // SignTCGCSRIDevID verifies and signs a TCG-CSR-IDEVID for device identity enrollment.
 //
 // This method:
@@ -343,6 +375,12 @@ func (ca *CA) IAKCertificate(ctx context.Context, model, serial string) (*x509.C
 //     name replaced -- so that it is stored apart from the IDevID record
 //  4. Issues an IDevID certificate with permanent identifier extension
 //     under the request subject, unchanged
+//
+// It does not run credential activation. TCG DevID v1.00 r12 §6.1.2 step 9
+// issues only after the activation secret returns, so callers reach this
+// only once the device has activated the credential challenge: the ACME
+// enroll-01 finalizer after TPM2_ActivateCredential, and
+// CompleteDeviceEnrollment after the secret verifies.
 func (ca *CA) SignTCGCSRIDevID(
 	ctx context.Context,
 	tcgCSR *tpm2.TCG_CSR_IDEVID,
@@ -355,23 +393,9 @@ func (ca *CA) SignTCGCSRIDevID(
 		return nil, nil, ErrInvalidCSR
 	}
 
-	// Verify the TCG-CSR-IDEVID - try multiple signature algorithms
-	var pubKey crypto.PublicKey
-	var unpacked *tpm2.UNPACKED_TCG_CSR_IDEVID
-
-	sigAlgos := []x509.SignatureAlgorithm{
-		x509.SHA256WithRSAPSS,
-		x509.ECDSAWithSHA256,
-	}
-
-	for _, sigAlgo := range sigAlgos {
-		pubKey, unpacked, err = tpm2.VerifyTCG_CSR_IDevID_Stateless(tcgCSR, sigAlgo)
-		if err == nil {
-			break
-		}
-	}
+	pubKey, unpacked, err := verifyTCGCSRIDevIDSignature(tcgCSR)
 	if err != nil {
-		return nil, nil, &errs.Detail{Err: ErrTCGCSRVerificationFailed, Detail: fmt.Sprintf("%v", err)}
+		return nil, nil, err
 	}
 
 	// The same gate the generic CSR carrier answers to.
@@ -468,7 +492,7 @@ func (ca *CA) SignTCGCSRIDevID(
 		return nil, nil, err
 	}
 
-	iakCert, err := ca.issueTCGCertificate(signer, signingCert, &CertificateSpec{
+	iakCert, err := ca.issueTCGCertificate(ctx, signer, signingCert, &CertificateSpec{
 		Serial:             iakSerial,
 		Subject:            iakSubject,
 		NotBefore:          time.Now().Add(-1 * time.Minute),
@@ -515,7 +539,7 @@ func (ca *CA) SignTCGCSRIDevID(
 		return nil, nil, err
 	}
 
-	idevidCert, err := ca.issueTCGCertificate(signer, signingCert, &CertificateSpec{
+	idevidCert, err := ca.issueTCGCertificate(ctx, signer, signingCert, &CertificateSpec{
 		Serial:             idevidSerial,
 		Subject:            idevidSubject,
 		NotBefore:          time.Now().Add(-1 * time.Minute),
@@ -597,18 +621,35 @@ func (ca *CA) resolveTCGSigner(ctx context.Context, request *CertificateRequest)
 // Signer belongs to a different issuer whose CRL and OCSP services this CA
 // cannot speak for, so that path carries no identity; this is the same rule
 // SignCSR applies.
+//
+// For the same reason, a credential this CA signed records the request's
+// tenant (empty for the system scope) through recordCertTenant, so
+// CertificateTenant answers for it; a recording failure fails the issuance.
+// A caller-signed credential records nothing.
 func (ca *CA) issueTCGCertificate(
+	ctx context.Context,
 	signer crypto.Signer,
 	signingCert *x509.Certificate,
 	spec *CertificateSpec,
 ) (*x509.Certificate, error) {
 	issuer := &Issuer{Signer: signer, Certificate: signingCert}
-	if spec.Request == nil || spec.Request.Signer == nil {
+	ownSigner := spec.Request == nil || spec.Request.Signer == nil
+	if ownSigner {
 		issuer.Identity = ca.config.IssuingIdentity()
 	}
 	cert, err := issuer.Issue(rand.Reader, spec)
 	if err != nil {
 		return nil, &errs.Detail{Err: ErrTCGCertIssuanceFailed, Detail: fmt.Sprintf("%v", err)}
+	}
+	if !ownSigner {
+		return cert, nil
+	}
+	tenantID := ""
+	if spec.Request != nil {
+		tenantID = spec.Request.TenantID
+	}
+	if err := ca.recordCertTenant(ctx, cert.SerialNumber, tenantID); err != nil {
+		return nil, err
 	}
 	return cert, nil
 }

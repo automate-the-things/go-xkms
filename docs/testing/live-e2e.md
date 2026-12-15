@@ -1,7 +1,7 @@
 # Live-Backend E2E Testing
 
 > **Status: REFERENCE** · Last verified: 2026-10-13
-> Scope: the live-backend Playwright tier (`xkey/frontend/tests/e2e/live/`) and the `dev-server-*` / `test-e2e-live` Make targets.
+> Scope: the live-backend Playwright tier (`go-xkey/frontend/tests/e2e/live/`) and the `dev-server-*` / `test-e2e-live` Make targets.
 
 This document describes the end-to-end testing tier that exercises the
 **real** xkey Wails app against a **real** xkms-server. It exists to
@@ -21,11 +21,11 @@ format.
 
 | Tier | What it tests | Where |
 |---|---|---|
-| Go unit | Service methods as functions, in-memory | `xkey/pkg/gui/services/*_test.go` |
-| Go httptest integration | Wire format against synthetic server | `xkey/pkg/gui/services/*_integration_test.go` |
-| Devcontainer integration | Service methods against real xkms-server | `xkey/test/integration/*/` |
-| Mocked-UI Playwright | Svelte DOM with injected `window.go` stubs | `xkey/frontend/tests/e2e/*.spec.ts` |
-| **Live-backend Playwright** | Real Wails + real xkms-server | `xkey/frontend/tests/e2e/live/` |
+| Go unit | Service methods as functions, in-memory | `go-xkey/pkg/gui/services/*_test.go` |
+| Go httptest integration | Wire format against synthetic server | `go-xkey/pkg/gui/services/*_integration_test.go` |
+| Devcontainer integration | Service methods against real xkms-server | `go-xkey/test/integration/*/` |
+| Mocked-UI Playwright | Svelte DOM with injected `window.go` stubs | `go-xkey/frontend/tests/e2e/*.spec.ts` |
+| **Live-backend Playwright** | Real Wails + real xkms-server | `go-xkey/frontend/tests/e2e/live/` |
 
 Every tier above the live-backend tier stubs something important.
 The live tier is the only tier that proves the full chain actually works.
@@ -71,7 +71,7 @@ make dev-server-down
 
 ## Writing a new live test
 
-1. Create `xkey/frontend/tests/e2e/live/<operation>.spec.ts`.
+1. Create `go-xkey/frontend/tests/e2e/live/<operation>.spec.ts`.
 2. `import { requireLiveEnv, waitForBackendReady, assertLiveWailsMode } from './helpers';`
 3. In each test: call `requireLiveEnv()` to read the `LIVE_XKMS_*`
    variables and skip when they are not set (`live/helpers.ts:38`).
@@ -79,7 +79,7 @@ make dev-server-down
 5. **Never** set `window.go` — if you do, you're writing a mocked-UI
    test, not a live-backend test. `assertLiveWailsMode` will catch this (`live/helpers.ts:70`).
 6. Snapshot state before the operation (e.g., `TrustService.CertificateCount()`,
-   `xkey/pkg/gui/services/trust_service.go:328`)
+   `go-xkey/pkg/gui/services/trust_service.go:328`)
    and assert the delta, not the absolute value. The live backend may
    have state from prior runs.
 7. Cover at minimum: happy path, one failure path (bad pin / wrong URL),
@@ -106,7 +106,7 @@ Admin / Tenant rows of the parity matrix can be tested.
 
 - **DANE**: the CoreDNS fixture does not produce DNSSEC AD-validated
   responses. `TrustStrapImportRequest` does take a resolver override
-  (`DNSServer`, `xkey/pkg/gui/services/trust_service.go:447`), but without
+  (`DNSServer`, `go-xkey/pkg/gui/services/trust_service.go:447`), but without
   AD-validated answers the live tier cannot pass DANE. DANE coverage stays at the devcontainer integration
   tier via `test/integration/bootstrap/bootstrap_test.go`.
 - **mTLS admin flows**: see section above.
