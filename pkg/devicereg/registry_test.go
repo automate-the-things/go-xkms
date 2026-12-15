@@ -192,6 +192,15 @@ func TestPairRefusesInvalidInput(t *testing.T) {
 	if err := r.Pair(ctx, "acme", revoked); !errors.Is(err, ErrInvalidDevice) {
 		t.Fatalf("Pair of a revoked record = %v; want ErrInvalidDevice", err)
 	}
+	// A share is granted only through Share: a pair carrying one is refused.
+	shared := testDevice("d4")
+	shared.Shares = []Share{{Subject: "bob", SharedAt: pairedAt}}
+	if err := r.Pair(ctx, "acme", shared); !errors.Is(err, ErrInvalidDevice) {
+		t.Fatalf("Pair of a shared record = %v; want ErrInvalidDevice", err)
+	}
+	if _, err := r.Get(ctx, "acme", "d4"); !errors.Is(err, ErrDeviceNotFound) {
+		t.Fatalf("Get after a refused shared pair = %v; want ErrDeviceNotFound", err)
+	}
 	if err := r.Pair(ctx, "acme", testDevice("bad/id")); !errors.Is(err, ErrInvalidID) {
 		t.Fatalf("Pair with bad ID = %v; want ErrInvalidID", err)
 	}

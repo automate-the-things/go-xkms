@@ -567,6 +567,12 @@ func (a *acmeServer) Shutdown(ctx context.Context) error {
 //
 // deviceAttest is the device-attest-01 trust policy from
 // buildDeviceAttestVerifier; nil leaves the challenge unregistered.
+// http01DialPort, when set, replaces the port the http-01 verifier dials
+// (RFC 8555 §8.3 fixes it at 80). Only tests set it, so a real-server
+// issuance test points the verifier at an ephemeral loopback listener
+// instead of binding port 80; xkmsd leaves it empty.
+var http01DialPort string
+
 func buildChallengeMap(
 	cfg config.ACMEChallengesConfig,
 	resilience config.ACMEResilienceConfig,
@@ -586,6 +592,9 @@ func buildChallengeMap(
 			_ *net.Resolver,
 			_ common.CertificateAuthority,
 			authzValue, challengePort, challengeToken, expectedKeyAuth string) error {
+			if http01DialPort != "" {
+				challengePort = http01DialPort
+			}
 			return http01.Verify(client, authzValue, challengePort, challengeToken, expectedKeyAuth)
 		})
 	}
