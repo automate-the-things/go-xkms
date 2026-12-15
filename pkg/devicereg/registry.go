@@ -17,8 +17,12 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"slices"
 	"sort"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
@@ -38,6 +42,10 @@ const (
 
 	// maxIDLen is the longest device ID ValidateID accepts.
 	maxIDLen = 128
+
+	// maxSubjectLen is the longest share subject ValidateSubject accepts, in
+	// bytes.
+	maxSubjectLen = 256
 )
 
 // Device is one paired device of a tenant. Its field names follow the
@@ -58,7 +66,29 @@ type Device struct {
 	RevokedAt *time.Time `json:"revoked_at,omitempty"`
 	// PairedBy is the principal that paired the device.
 	PairedBy string `json:"paired_by,omitempty"`
+	// Shares are the identities the tenant granted use of the device
+	// (device:share), ordered by Subject, at most one per Subject.
+	Shares []Share `json:"shares,omitempty"`
 }
+
+// Share grants one identity of the device's tenant use of a paired device.
+type Share struct {
+	// Subject is the identity granted use of the device (ValidateSubject).
+	Subject string `json:"subject"`
+	// SharedAt is when the share was granted.
+	SharedAt time.Time `json:"shared_at"`
+	// SharedBy is the principal that granted the share.
+	SharedBy string `json:"shared_by,omitempty"`
+}
+
+// SharedWith reports whether the device holds a share for subject.
+func (d *Device) SharedWith(subject string) bool {
+	_, found := slices.BinarySearchFunc(d.Shares, subject, compareShareSubject)
+	return found
+}
+
+// compareShareSubject orders a share against a subject, by Subject.
+func compareShareSubject(s Share, subject string) int { return strings.Compare(s.Subject, subject) }
 
 // Active reports whether the device is not revoked.
 func (d *Device) Active() bool { return d.RevokedAt == nil }
@@ -73,6 +103,16 @@ func ValidateID(id string) error {
 		if !idChar(id[i]) {
 			return fmt.Errorf("%w: %q", ErrInvalidID, id)
 		}
+	}
+	return nil
+}
+
+// ValidateSubject reports whether subject names one identity a share can
+// grant: 1 to 256 bytes of valid UTF-8 with no control character.
+func ValidateSubject(subject string) error {
+	if subject == "" || len(subject) > maxSubjectLen || !utf8.ValidString(subject) ||
+		strings.ContainsFunc(subject, unicode.IsControl) {
+		return fmt.Errorf("%w: subject %q", ErrInvalidShare, subject)
 	}
 	return nil
 }
@@ -104,15 +144,15 @@ func (e *entity) EntityID() uint64 { return e.ID }
 // SetEntityID implements the qrdb entity interface.
 func (e *entity) SetEntityID(id uint64) { e.ID = id }
 
-// maxRevokeAttempts bounds Revoke's compare-and-swap retries; go-qrdb's own
-// compare-and-swap loop uses the same bound.
+// maxRevokeAttempts bounds the compare-and-swap retries of Revoke, Share and
+// Unshare; go-qrdb's own compare-and-swap loop uses the same bound.
 const maxRevokeAttempts = 8
 
 // Registry is the tenant-scoped paired-device registry. It is safe for
 // concurrent use, also across processes on one store: Pair creates a record
 // with the store's atomic conditional put, so of two concurrent pairs of one
-// ID exactly one wins. Revoke writes with the store's compare-and-swap, so of
-// two concurrent revokes of one device exactly one writes.
+// ID exactly one wins. Revoke, Share and Unshare write with the store's
+// compare-and-swap, so of two concurrent writes of one device none is lost.
 type Registry struct {
 	records qrdbsdk.GenericDAO[*entity]
 }
@@ -131,13 +171,14 @@ func NewRegistry(daos *qrdbsdk.DAOFactory) (*Registry, error) {
 }
 
 // Pair records device in tenant. It refuses a nil device, a device with no
-// identity key or already revoked, and an ID the tenant already holds
+// identity key, already revoked or carrying shares (a share is granted only
+// through Share), and an ID the tenant already holds
 // (ErrDeviceExists), active or revoked. The create is atomic in the store
 // (SaveIfAbsent); a store without atomic writes is refused with a
 // StoreError matching qrdbsdk.ErrKVAtomicWriteUnsupported.
 func (r *Registry) Pair(ctx context.Context, tenant string, device *Device) error {
-	if device == nil || len(device.IdentityKey) == 0 || device.RevokedAt != nil {
-		return fmt.Errorf("%w: a pair needs an unrevoked device with an identity key", ErrInvalidDevice)
+	if device == nil || len(device.IdentityKey) == 0 || device.RevokedAt != nil || len(device.Shares) != 0 {
+		return fmt.Errorf("%w: a pair needs an unrevoked, unshared device with an identity key", ErrInvalidDevice)
 	}
 	prefix, err := tenantPrefix(tenant)
 	if err != nil {
@@ -200,29 +241,87 @@ func (r *Registry) Revoke(ctx context.Context, tenant, id string, at time.Time) 
 	if at.IsZero() {
 		return fmt.Errorf("%w: a revoke needs a time", ErrInvalidDevice)
 	}
+	return r.update(ctx, "revoke", tenant, id, ErrRevokeConflict, func(device *Device) (bool, error) {
+		if !device.Active() {
+			return false, nil
+		}
+		device.RevokedAt = &at
+		return true, nil
+	})
+}
+
+// Share grants share.Subject use of tenant's device id. It refuses an
+// invalid subject or a share with no time (ErrInvalidShare) and a revoked
+// device (ErrDeviceRevoked). A subject the device is already shared with
+// keeps its first share; the call succeeds. The write is a compare-and-swap
+// as Revoke's, a StoreError matching ErrShareConflict when every swap lost.
+func (r *Registry) Share(ctx context.Context, tenant, id string, share Share) error {
+	if err := ValidateSubject(share.Subject); err != nil {
+		return err
+	}
+	if share.SharedAt.IsZero() {
+		return fmt.Errorf("%w: a share needs a time", ErrInvalidShare)
+	}
+	return r.update(ctx, "share", tenant, id, ErrShareConflict, func(device *Device) (bool, error) {
+		if !device.Active() {
+			return false, fmt.Errorf("%w: %q", ErrDeviceRevoked, id)
+		}
+		at, found := slices.BinarySearchFunc(device.Shares, share.Subject, compareShareSubject)
+		if found {
+			return false, nil
+		}
+		device.Shares = slices.Insert(slices.Clone(device.Shares), at, share)
+		return true, nil
+	})
+}
+
+// Unshare withdraws subject's use of tenant's device id, active or revoked.
+// A subject the device is not shared with is a success: the share is gone
+// either way. The write is a compare-and-swap as Share's.
+func (r *Registry) Unshare(ctx context.Context, tenant, id, subject string) error {
+	if err := ValidateSubject(subject); err != nil {
+		return err
+	}
+	return r.update(ctx, "unshare", tenant, id, ErrShareConflict, func(device *Device) (bool, error) {
+		at, found := slices.BinarySearchFunc(device.Shares, subject, compareShareSubject)
+		if !found {
+			return false, nil
+		}
+		device.Shares = slices.Delete(slices.Clone(device.Shares), at, at+1)
+		return true, nil
+	})
+}
+
+// update applies change to tenant's device id and writes the result with a
+// compare-and-swap against the record read, retried on a lost swap up to
+// maxRevokeAttempts times, then a StoreError for op matching conflict. change
+// edits the record it is given and reports whether it changed it; an
+// unchanged record is not written, and an error from change is returned
+// unwritten.
+func (r *Registry) update(ctx context.Context, op, tenant, id string, conflict error, change func(*Device) (bool, error)) error {
 	key, err := recordKey(tenant, id)
 	if err != nil {
 		return err
 	}
 	for range maxRevokeAttempts {
-		stored, err := r.load(ctx, "revoke", key, id)
+		stored, err := r.load(ctx, op, key, id)
 		if err != nil {
 			return err
 		}
-		if !stored.Device.Active() {
-			return nil
-		}
 		next := *stored
-		next.Device.RevokedAt = &at
+		changed, err := change(&next.Device)
+		if err != nil || !changed {
+			return err
+		}
 		swapped, err := r.records.CompareAndSwap(ctx, stored, &next)
 		if err != nil {
-			return &StoreError{Op: "revoke", ID: id, Err: err}
+			return &StoreError{Op: op, ID: id, Err: err}
 		}
 		if swapped {
 			return nil
 		}
 	}
-	return &StoreError{Op: "revoke", ID: id, Err: ErrRevokeConflict}
+	return &StoreError{Op: op, ID: id, Err: conflict}
 }
 
 // IsActive reports whether tenant's device id is paired and not revoked. An
