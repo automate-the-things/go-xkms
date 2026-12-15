@@ -141,6 +141,22 @@ func TestRequestedBaselineNameIsDeclared(t *testing.T) {
 	}
 }
 
+
+// TestNonceIsVerifiedChallenge: the nonce is qualifying data the verifier
+// issued, not a value a measuring root recorded. The appraiser checks that
+// the signed quote carries it, so a successful freshness check reports it as
+// verified; measured provenance would mislabel the challenge.
+func TestNonceIsVerifiedChallenge(t *testing.T) {
+	if err := Check("nonce", ClassVerified); err != nil {
+		t.Fatalf("Check(nonce, verified) = %v, want nil", err)
+	}
+	for _, class := range []Class{ClassMeasured, ClassEndorsed, ClassDeclared} {
+		if err := Check("nonce", class); !errors.Is(err, ErrClassNotAllowed) {
+			t.Fatalf("Check(nonce, %s) = %v, want ErrClassNotAllowed", class, err)
+		}
+	}
+}
+
 // TestEmbeddedRegistryNotReplaceable: nothing the package hands out may
 // replace the registry the package-level Check uses, so the exported
 // functions are exactly the read-only accessors, which return copies.

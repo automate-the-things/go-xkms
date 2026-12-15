@@ -12,7 +12,7 @@ layer boot
 layer os
   security_events type=bytes classes=[measured] default=party floor=party mandatory=false
 layer node
-  nonce type=bytes classes=[measured] default=customer floor=member mandatory=true
+  nonce type=bytes classes=[verified] default=customer floor=member mandatory=true
   verified type=bool classes=[verified] default=public floor=public mandatory=true
   cryptographic_failure type=bool classes=[verified] default=member floor=public mandatory=true
   appraised_at type=time classes=[verified] default=member floor=public mandatory=true
