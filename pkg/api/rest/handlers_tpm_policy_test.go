@@ -154,7 +154,7 @@ func TestTPMPolicyREST_MapsErrors(t *testing.T) {
 	// refusal that maps to the same status: the mode-none update is an empty
 	// re-approval, which needs no signer and so reaches the tenant's scope.
 	wantText := map[string]string{
-		"mode none refuses update":           tpmpolicy.ErrTPMModeNone.Error(),
+		"mode none refuses update":          tpmpolicy.ErrTPMModeNone.Error(),
 		"reference values without a signer": tpmpolicy.ErrNoReferenceSigner.Error(),
 	}
 	for _, tt := range tests {

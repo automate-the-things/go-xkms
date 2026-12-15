@@ -50,7 +50,6 @@ func TestCheckSignerFileOwner_RefusesAnotherOwner(t *testing.T) {
 	assert.ErrorIs(t, checkSignerFileOwner(signerFileInfo{mode: 0o660, sys: &syscall.Stat_t{Uid: uid}}), ErrReferenceSignerUnsafe)
 }
 
-
 // TestLoadReferenceSigner_RefusesAFIFOWithoutBlocking proves a FIFO in place
 // of the signer file is refused as not a regular file at once: a blocking
 // open would wait for a writer that never comes and hang xKey's startup.
