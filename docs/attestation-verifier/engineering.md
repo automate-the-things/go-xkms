@@ -207,7 +207,7 @@ REST (`pkg/api/rest/handlers_attestation_appraisal.go`), gRPC
 (`pkg/api/mcp/handlers_attestation_appraisal.go`). Each delegates to
 `XKMSService`, which takes the tenant from the caller's identity, and maps
 errors through `apierrors.AttestationAppraisalClassOf`
-(`pkg/api/apierrors/attestation_appraisal.go:44`).
+(`pkg/api/apierrors/tables.go:384`).
 
 Invariants:
 
