@@ -94,7 +94,7 @@ login verifies under, and no tenant may be that trust domain.
   With no trust domain set the equality check is skipped.
   go-qrdb's own plain create path is still open: go-qrdb v0.58.7-alpha (the
   version go-xkms pins) refuses such an ID on its onboarding path
-  (`OnboardTenant`, `pkg/service/tenant_onboarding.go:349`,
+  (`OnboardTenant`, `pkg/service/tenant_onboarding.go:350`,
   `tenant.ValidateTenantIDTrustDomain`) but not on
   `TenantService.CreateTenant` (`pkg/tenant/service.go:926`), which checks
   only the ID shape. go-xkms refuses such a tenant's CA and its SVID before
