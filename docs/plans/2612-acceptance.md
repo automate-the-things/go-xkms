@@ -38,7 +38,7 @@ ROW OPEN: item 7 unmet.
 `auth.AdmitTenant` (pkg/auth/auth.go:145) is called by `admitTenant`
 (pkg/acme/admin/tenant_binding.go:106: tenant get, update, status and
 delete, tenant CAs and EABs, `RequireTenantScope`) and by
-pkg/xkms/tenant_binding.go:136. It is one go-xkms rule: a caller for which
+pkg/xkms/tenant_binding.go:135 (`admitTenantRecord`). It is one go-xkms rule: a caller for which
 `auth.IsCrossTenant` holds (pkg/auth/auth.go:118, go-qrdb's
 `IdentityIsSystemTenant`: a nil identity or the system tenant) passes with
 no decision asked of go-qrdb; any other caller is held to its own tenant
@@ -93,11 +93,39 @@ the routes make today, per scope:
   caller holding `ca:create` / `acme_eab:create` is admitted to tenant-b's
   root CA and EAB, a system-tenant caller without it is refused, and a
   tenant-a caller holding it is refused tenant-b's.
-That change gives the ACME admin `TenantService` a new option to carry the
-authorizer (refusing a foreign tenant when none is wired) and changes the
-xkmsd and module composition; it is outside this row's file map and no
-SPEC row names it. It waits on an owner decision: a row for it, or a
-ruling that this row carries it.
+The follow-up covers both callers of `auth.AdmitTenant`, not the ACME
+admin service alone:
+
+- ACME admin: `TenantService` takes a new option carrying the target
+  authorizer; `admitTenant` (pkg/acme/admin/tenant_binding.go:106) asks it
+  and refuses a foreign tenant when none is wired.
+- Core tenant registry: `XKMSService.GetTenantDetail`, `ListTenantDetails`
+  and `DeleteTenant` (pkg/xkms/servicer_tenant.go:171, :230, :280) reach
+  `auth.AdmitTenant` through `admitTenantRecord`
+  (pkg/xkms/tenant_binding.go:134). Left alone they keep the local rule
+  item 7 and docs/SPEC.md:75 remove, so `admitTenantRecord` asks the
+  service's `tenantTarget` (the authorizer `authorizeTenant`,
+  pkg/xkms/service.go:511, already uses) with the grant selection above,
+  and refuses a foreign tenant when no target authorizer is wired.
+- Trusted in-process calls. `TestAdmitTenantRecord_SystemOwnsTheRegistry`
+  (pkg/xkms/tenant_binding_test.go:222) admits a context with no identity
+  to another tenant's record, while `authorizeTenant` refuses a named
+  foreign tenant to a context with no identity (`auth.ErrUnauthenticated`).
+  The registry keeps its rule, not `CreateUser`'s: a context with no
+  identity is the daemon's own in-process composition and is admitted
+  without asking go-qrdb, because there is no identity to ask about; the
+  test stays as it is. That is safe only if no transport reaches the
+  registry without an identity, so the follow-up adds one test per
+  transport (REST, gRPC, MCP) that an unauthenticated request for
+  tenant-b's record is refused before the servicer runs. A context with an
+  identity, the system tenant's included, is always go-qrdb's decision.
+  If the owner prefers `CreateUser`'s rule instead, in-process callers
+  carry an explicit system identity and the test's no-identity line
+  becomes a refusal.
+
+Both change the xkmsd and module composition; they are outside this row's
+file map and no SPEC row names them. They wait on an owner decision: a row
+for them, or a ruling that this row carries them.
 
 The SPEC row text (docs/SPEC.md:75) still names "`bindTenantIAM`'s local
 admission becomes a go-qrdb target-tenant decision" as the next slice and
