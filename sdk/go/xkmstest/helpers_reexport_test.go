@@ -19,6 +19,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
 	"github.com/jeremyhahn/go-xkms/pkg/testing/enclavetest"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/barriertest"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/secrettest"
@@ -48,4 +49,26 @@ func TestReexport_TestHelpers(t *testing.T) {
 	require.IsType(t, (*VaultSimulatedKey)(nil), vaulttest.NewSimulatedKey("1234"))
 	require.Equal(t, vaulttest.RelyingParty, VaultRelyingParty)
 	require.Equal(t, vaultservice.Tenant, VaultTenant)
+}
+
+// TestReexport_AttestationFixtures pins that the attestation fixtures xkey
+// tests use are the appraisaltest ones, not copies.
+func TestReexport_AttestationFixtures(t *testing.T) {
+	funcs := []struct {
+		name      string
+		got, want any
+	}{
+		{"NewAttestationAuthority", NewAttestationAuthority, appraisaltest.NewAuthority},
+		{"AndroidKeyAttestation", AndroidKeyAttestation, appraisaltest.AndroidKeyAttestation},
+		{"AndroidLockedVerifiedBoot", AndroidLockedVerifiedBoot, appraisaltest.LockedVerifiedBoot},
+	}
+	for _, tc := range funcs {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, reflect.ValueOf(tc.want).Pointer(), reflect.ValueOf(tc.got).Pointer())
+		})
+	}
+
+	authority, err := appraisaltest.NewAuthority("xkmstest reexport")
+	require.NoError(t, err)
+	require.IsType(t, (*AttestationAuthority)(nil), authority)
 }
