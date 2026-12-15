@@ -282,7 +282,6 @@ func TestService_UpdateBranchKernelEventLog(t *testing.T) {
 	require.ErrorAs(t, err, &refErr)
 }
 
-
 // driftPCR is a second resettable PCR the coverage test selects beside
 // testPCR and the CoRIM does not describe.
 const driftPCR = 16
