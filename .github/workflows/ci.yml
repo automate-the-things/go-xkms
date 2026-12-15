@@ -2565,6 +2565,7 @@ jobs:
             .github/scripts/require-tool-test.sh
             .github/scripts/make-gates-test.sh
             .github/scripts/apt-deps-test.sh
+            .github/scripts/devcontainer-build-test.sh
             make -C xkey check-skill-reference
           '
       # <<< CUSTOMIZE

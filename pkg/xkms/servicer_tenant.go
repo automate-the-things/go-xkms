@@ -201,16 +201,18 @@ func (s *XKMSService) ListTenants(ctx context.Context) (*transport.ListTenantsRe
 // their CA records: every tenant for a system-tenant caller, only its own
 // tenant for any other. Filtering here rather than in each transport keeps
 // tenant enumeration under the same single owner as the per-tenant binding.
-// A non-empty status is refused with *TenantUnsupportedFieldError
-// (ErrTenantStatusUnsupported) before any tenant is read, until go-qrdb
-// carries a tenant status; tenants whose record marks them deleted are never
-// listed.
+// status filters on go-qrdb's operational tenant status (active, suspended,
+// disabled): an empty status lists every tenant, and a tenant with no status
+// matches no filter. A status go-qrdb does not know is refused with
+// *TenantInvalidStatusError (ErrTenantStatusInvalid) before any tenant is
+// read. Tenants whose CA record marks them deleted are never listed.
 //
 // Requires the composed TenantService; returns ErrTenantServiceNotConfigured
 // otherwise.
 func (s *XKMSService) ListTenantDetails(ctx context.Context, status string) ([]transport.TenantDetail, error) {
-	if status != "" {
-		return nil, &TenantUnsupportedFieldError{Field: "status"}
+	want := qrdbsdk.TenantStatus(status)
+	if status != "" && !want.Valid() {
+		return nil, &TenantInvalidStatusError{Value: status}
 	}
 	if s.tenantService == nil {
 		return nil, ErrTenantServiceNotConfigured
@@ -223,6 +225,9 @@ func (s *XKMSService) ListTenantDetails(ctx context.Context, status string) ([]t
 	records := s.tenantRecords.load()
 	details := make([]transport.TenantDetail, 0, len(infos))
 	for i := range infos {
+		if status != "" && infos[i].Status != want {
+			continue
+		}
 		if admitTenantRecord(ctx, "list tenants", infos[i].ID) != nil {
 			continue
 		}
