@@ -69,6 +69,19 @@ var (
 	// root.
 	ErrRunAsRoot = errors.New("vtpm: a named instance never runs as root")
 
+	// ErrRunAsShared is returned for a named instance whose user is not its
+	// own: the Manager's user, the user of another named instance, or a user
+	// other than the one its state directory is bound to.
+	ErrRunAsShared = errors.New("vtpm: a named instance's user runs nothing else")
+
+	// ErrRunAsUnsupported is returned for a named instance on a platform
+	// that cannot run a process as another user.
+	ErrRunAsUnsupported = errors.New("vtpm: named instances are not supported on this platform")
+
+	// ErrInvalidDir is returned by NewManager for a Config.StateDir or
+	// Config.RunDir containing a comma, swtpm's option delimiter.
+	ErrInvalidDir = errors.New("vtpm: Config.StateDir and Config.RunDir must not contain a comma")
+
 	// ErrControlMode is returned for the command channel of a ModeQEMU
 	// instance: its data channel belongs to QEMU.
 	ErrControlMode = errors.New("vtpm: a qemu-mode instance has no command channel")
@@ -77,6 +90,10 @@ var (
 	// resolved path exists but is not a regular, executable file (a
 	// directory, a socket, a file with no execute bit).
 	errBinaryNotExecutable = errors.New("not a regular, executable file")
+
+	// errNotDirectory refuses a named instance's state directory that is not
+	// a directory (a link put in its place).
+	errNotDirectory = errors.New("not a directory")
 )
 
 // BinaryError reports that Config.Binary could not be resolved to a regular,

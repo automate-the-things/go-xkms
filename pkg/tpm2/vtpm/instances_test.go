@@ -23,8 +23,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/google/go-tpm/tpm2"
 	"github.com/google/go-tpm/tpm2/transport"
@@ -45,8 +47,15 @@ func newStateManager(t *testing.T, keys *fixedKeys) (*Manager, string) {
 	stateDir := t.TempDir()
 	m, err := NewManager(Config{StateDir: stateDir, RunDir: runDir}, keys)
 	require.NoError(t, err)
+	m.ownUserAllowed = true
 	t.Cleanup(func() { require.NoError(t, m.Close()) })
 	return m, stateDir
+}
+
+// startNamed starts the named server instance name as the test's own user.
+func startNamed(t *testing.T, m *Manager, name string) error {
+	t.Helper()
+	return m.StartInstance(context.Background(), InstanceSpec{Name: name, Mode: ModeServer, RunAs: self()})
 }
 
 // self is the test process's own user, the only user it can run swtpm as.
@@ -154,102 +163,136 @@ func writeStateFiles(t *testing.T, dir string, files map[string][]byte) {
 }
 
 func TestManager_SwappedOlderStateFileIsRefused(t *testing.T) {
-	m, stateDir := newStateManager(t, &fixedKeys{keys: map[string][]byte{"acme": key(1)}})
-	ctx := context.Background()
-	dir := filepath.Join(stateDir, "acme")
+	m, stateDir := newStateManager(t, &fixedKeys{keys: map[string][]byte{InstanceID("acme"): key(1)}})
+	dir := filepath.Join(stateDir, InstanceID("acme"))
 
-	require.NoError(t, m.Start(ctx, "acme"))
-	tpm, err := m.Transport("acme")
+	require.NoError(t, startNamed(t, m, "acme"))
+	tpm, err := m.InstanceTransport("acme")
 	require.NoError(t, err)
 	defineNV(t, tpm, []byte("generation-1"))
 	require.NoError(t, tpm.Close())
-	require.NoError(t, m.Stop("acme"))
+	require.NoError(t, m.StopInstance("acme"))
 	older := stateFiles(t, dir)
 
-	require.NoError(t, m.Start(ctx, "acme"))
-	tpm, err = m.Transport("acme")
+	require.NoError(t, startNamed(t, m, "acme"))
+	tpm, err = m.InstanceTransport("acme")
 	require.NoError(t, err)
 	changeOwnerAuth(t, tpm, "generation-2")
 	require.NoError(t, tpm.Close())
-	require.NoError(t, m.Stop("acme"))
+	require.NoError(t, m.StopInstance("acme"))
 	current := stateFiles(t, dir)
 	require.NotEqual(t, older, current, "the second run must change the state")
 
-	rec, ok, err := m.generations.Load("acme")
+	rec, ok, err := m.generations.Load(InstanceID("acme"))
 	require.NoError(t, err)
 	require.True(t, ok)
 	assert.Equal(t, uint64(2), rec.Generation, "every stop records a generation")
 
 	writeStateFiles(t, dir, older)
-	err = m.Start(ctx, "acme")
+	err = startNamed(t, m, "acme")
 	var mismatch *StateMismatchError
 	require.True(t, errors.As(err, &mismatch), "an older state file must be refused, got %v", err)
 	assert.ErrorIs(t, err, ErrStateMismatch)
 	assert.Equal(t, uint64(2), mismatch.Generation)
-	assert.False(t, m.Status("acme").Running)
+	assert.False(t, m.InstanceStatus("acme").Running)
 
 	writeStateFiles(t, dir, current)
-	require.NoError(t, m.Start(ctx, "acme"), "the recorded state starts")
-	require.NoError(t, m.Stop("acme"))
+	require.NoError(t, startNamed(t, m, "acme"), "the recorded state starts")
+	require.NoError(t, m.StopInstance("acme"))
 }
 
 func TestManager_StateWithoutItsRecordOrRecordWithoutStateIsRefused(t *testing.T) {
-	m, stateDir := newStateManager(t, &fixedKeys{keys: map[string][]byte{"acme": key(1), "globex": key(2)}})
-	ctx := context.Background()
-	for _, tenant := range []string{"acme", "globex"} {
-		require.NoError(t, m.Start(ctx, tenant))
-		require.NoError(t, m.Stop(tenant))
-	}
-
 	// acme's record is gone: its state is no longer vouched for.
-	require.NoError(t, os.Remove(filepath.Join(stateDir, generationsDir, "acme.json")))
-	err := m.Start(ctx, "acme")
+	m, stateDir := newStateManager(t, &fixedKeys{keys: map[string][]byte{InstanceID("acme"): key(1)}})
+	require.NoError(t, startNamed(t, m, "acme"))
+	require.NoError(t, m.StopInstance("acme"))
+	require.NoError(t, os.Remove(filepath.Join(stateDir, generationsDir, InstanceID("acme")+".json")))
+	err := startNamed(t, m, "acme")
 	var mismatch *StateMismatchError
 	require.True(t, errors.As(err, &mismatch), "state with no record must be refused, got %v", err)
 	assert.Empty(t, mismatch.Recorded)
 
 	// globex's state is gone: starting fresh would roll it back to nothing.
-	for name := range stateFiles(t, filepath.Join(stateDir, "globex")) {
-		require.NoError(t, os.Remove(filepath.Join(stateDir, "globex", name)))
+	m, stateDir = newStateManager(t, &fixedKeys{keys: map[string][]byte{InstanceID("globex"): key(2)}})
+	require.NoError(t, startNamed(t, m, "globex"))
+	require.NoError(t, m.StopInstance("globex"))
+	dir := filepath.Join(stateDir, InstanceID("globex"))
+	for name := range stateFiles(t, dir) {
+		require.NoError(t, os.Remove(filepath.Join(dir, name)))
 	}
-	assert.ErrorIs(t, m.Start(ctx, "globex"), ErrStateMismatch)
+	assert.ErrorIs(t, startNamed(t, m, "globex"), ErrStateMismatch)
 }
 
-func TestManager_UnreadableGenerationRecordRefusesTheStart(t *testing.T) {
+// TestManager_TenantStateWithoutARecordStarts proves the generation record
+// is scoped to named instances: a tenant vTPM's state, written by a version
+// that kept no record, still starts.
+func TestManager_TenantStateWithoutARecordStarts(t *testing.T) {
 	m, stateDir := newStateManager(t, &fixedKeys{keys: map[string][]byte{"acme": key(1)}})
 	ctx := context.Background()
 	require.NoError(t, m.Start(ctx, "acme"))
 	require.NoError(t, m.Stop("acme"))
+	stateFiles(t, filepath.Join(stateDir, "acme"))
+	_, ok, err := m.generations.Load("acme")
+	require.NoError(t, err)
+	require.False(t, ok, "a tenant vTPM keeps no record")
+	require.NoError(t, m.Start(ctx, "acme"), "a tenant's existing state starts")
+	require.NoError(t, m.Stop("acme"))
+}
 
-	require.NoError(t, os.WriteFile(filepath.Join(stateDir, generationsDir, "acme.json"), []byte("{"), 0o600))
-	err := m.Start(ctx, "acme")
+func TestManager_UnreadableGenerationRecordRefusesTheStart(t *testing.T) {
+	m, stateDir := newStateManager(t, &fixedKeys{keys: map[string][]byte{InstanceID("acme"): key(1)}})
+	require.NoError(t, startNamed(t, m, "acme"))
+	require.NoError(t, m.StopInstance("acme"))
+
+	require.NoError(t, os.WriteFile(filepath.Join(stateDir, generationsDir, InstanceID("acme")+".json"), []byte("{"), 0o600))
+	err := startNamed(t, m, "acme")
 	var genErr *GenerationError
 	require.True(t, errors.As(err, &genErr), "an unreadable record must refuse the start, got %v", err)
 	assert.Equal(t, "load", genErr.Op)
 }
 
-// failingGenerations is a GenerationStore whose Save fails.
-type failingGenerations struct{ fileGenerations }
+// failingGenerations is a generationStore whose Save fails.
+type failingGenerations struct {
+	fileGenerations
+	saves atomic.Int64
+}
 
-func (f *failingGenerations) Save(string, Generation) error { return errors.New("disk full") }
+func (f *failingGenerations) Save(string, generation) error {
+	f.saves.Add(1)
+	return errors.New("disk full")
+}
 
 func TestManager_StopReportsAGenerationItCannotRecord(t *testing.T) {
-	runDir, err := os.MkdirTemp("", "vtpm")
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, os.RemoveAll(runDir)) })
-	stateDir := t.TempDir()
-	gens := &failingGenerations{fileGenerations{dir: filepath.Join(stateDir, generationsDir)}}
-	m, err := NewManager(Config{StateDir: stateDir, RunDir: runDir, Generations: gens},
-		&fixedKeys{keys: map[string][]byte{"acme": key(1)}})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, m.Close()) })
+	m, stateDir := newStateManager(t, &fixedKeys{keys: map[string][]byte{InstanceID("acme"): key(1)}})
+	m.generations = &failingGenerations{fileGenerations: fileGenerations{dir: filepath.Join(stateDir, generationsDir)}}
 
-	require.NoError(t, m.Start(context.Background(), "acme"))
-	err = m.Stop("acme")
+	require.NoError(t, startNamed(t, m, "acme"))
+	err := m.StopInstance("acme")
 	var stopErr *StopError
 	require.True(t, errors.As(err, &stopErr), "got %v", err)
 	var genErr *GenerationError
 	require.True(t, errors.As(err, &genErr))
+	assert.Equal(t, "save", genErr.Op)
+}
+
+// TestManager_StopDuringBackoffReportsAGenerationItCannotRecord proves the
+// recording failure of a crash survives into the result of a Stop that
+// arrives while the supervisor waits to restart.
+func TestManager_StopDuringBackoffReportsAGenerationItCannotRecord(t *testing.T) {
+	m, stateDir := newStateManager(t, &fixedKeys{keys: map[string][]byte{InstanceID("acme"): key(1)}})
+	gens := &failingGenerations{fileGenerations: fileGenerations{dir: filepath.Join(stateDir, generationsDir)}}
+	m.generations = gens
+
+	require.NoError(t, startNamed(t, m, "acme"))
+	proc, err := os.FindProcess(m.InstanceStatus("acme").PID)
+	require.NoError(t, err)
+	require.NoError(t, proc.Signal(syscall.SIGKILL))
+	require.Eventually(t, func() bool { return gens.saves.Load() > 0 && !m.InstanceStatus("acme").Running },
+		readyTimeout, readyPoll)
+
+	err = m.StopInstance("acme")
+	var genErr *GenerationError
+	require.True(t, errors.As(err, &genErr), "a crash's lost record must be reported, got %v", err)
 	assert.Equal(t, "save", genErr.Op)
 }
 
@@ -343,6 +386,7 @@ func TestManager_StartInstanceRefusesBadSpecs(t *testing.T) {
 		"no user":      {InstanceSpec{Name: "a", Mode: ModeServer}, ErrRunAsRequired},
 		"root user":    {InstanceSpec{Name: "a", Mode: ModeServer, RunAs: &Credential{UID: 0, GID: 1000}}, ErrRunAsRoot},
 		"root group":   {InstanceSpec{Name: "a", Mode: ModeServer, RunAs: &Credential{UID: 1000, GID: 0}}, ErrRunAsRoot},
+		"comma name":   {InstanceSpec{Name: "a,dir=/x", Mode: ModeServer, RunAs: self()}, ErrInvalidTenant},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -386,4 +430,195 @@ func TestInstanceArgs_SelectTheControlMode(t *testing.T) {
 func TestProbeCtrl_NoSocketIsNotReady(t *testing.T) {
 	err := probeCtrl(filepath.Join(t.TempDir(), "none"))
 	assert.Error(t, err)
+}
+
+
+func TestManager_CommaNeverEntersSwtpmOptions(t *testing.T) {
+	assert.ErrorIs(t, ValidateName("a,b"), ErrInvalidTenant)
+	m, _ := newStateManager(t, &fixedKeys{keys: map[string][]byte{}})
+	assert.ErrorIs(t, m.Start(context.Background(), "a,mode=0666"), ErrInvalidTenant)
+	_, err := NewManager(Config{StateDir: t.TempDir() + ",x", RunDir: t.TempDir()}, &fixedKeys{})
+	assert.ErrorIs(t, err, ErrInvalidDir)
+	_, err = NewManager(Config{StateDir: t.TempDir(), RunDir: t.TempDir() + ",x"}, &fixedKeys{})
+	assert.ErrorIs(t, err, ErrInvalidDir)
+}
+
+func TestManager_NamedInstanceUserIsItsOwn(t *testing.T) {
+	m, _ := newStateManager(t, &fixedKeys{keys: map[string][]byte{InstanceID("a"): key(1), InstanceID("b"): key(2)}})
+	m.ownUserAllowed = false
+	assert.ErrorIs(t, startNamed(t, m, "a"), ErrRunAsShared, "the Manager's own user is refused")
+	m.ownUserAllowed = true
+
+	require.NoError(t, startNamed(t, m, "a"))
+	assert.ErrorIs(t, startNamed(t, m, "b"), ErrRunAsShared, "a user running one instance is refused for another")
+	require.NoError(t, m.StopInstance("a"))
+	assert.ErrorIs(t, startNamed(t, m, "b"), ErrRunAsShared, "the binding outlives the process")
+	require.NoError(t, startNamed(t, m, "a"), "the instance's own user starts it again")
+	require.NoError(t, m.StopInstance("a"))
+}
+
+func TestManager_NamedInstanceDirectoriesArePrivateBehindSearchableParents(t *testing.T) {
+	m, stateDir := newStateManager(t, &fixedKeys{keys: map[string][]byte{InstanceID("a"): key(1)}})
+	require.NoError(t, os.Chmod(stateDir, 0o700))
+	require.NoError(t, os.Chmod(m.cfg.RunDir, 0o700))
+	require.NoError(t, startNamed(t, m, "a"))
+	defer func() { require.NoError(t, m.StopInstance("a")) }()
+	for _, parent := range []string{stateDir, m.cfg.RunDir} {
+		info, err := os.Stat(parent)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o711), info.Mode().Perm(), "%s: search only for the instance's user", parent)
+	}
+	for _, dir := range []string{filepath.Join(stateDir, InstanceID("a")), filepath.Join(m.cfg.RunDir, InstanceID("a"))} {
+		info, err := os.Stat(dir)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o700), info.Mode().Perm(), "%s", dir)
+	}
+	info, err := os.Stat(filepath.Join(stateDir, generationsDir))
+	if err == nil {
+		assert.Equal(t, os.FileMode(0o700), info.Mode().Perm(), "the records stay the Manager's")
+	}
+}
+
+// TestManager_NamedInstanceRunsAsADistinctUser runs an instance as another
+// user from fresh default directories, which only root can do.
+func TestManager_NamedInstanceRunsAsADistinctUser(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("switching to another user needs root")
+	}
+	m, stateDir := newStateManager(t, &fixedKeys{keys: map[string][]byte{InstanceID("a"): key(1), InstanceID("b"): key(2)}})
+	m.ownUserAllowed = false
+	require.NoError(t, os.Remove(stateDir))
+	require.NoError(t, os.Remove(m.cfg.RunDir))
+	nobody := &Credential{UID: 65534, GID: 65534}
+	ctx := context.Background()
+	require.NoError(t, m.StartInstance(ctx, InstanceSpec{Name: "a", Mode: ModeServer, RunAs: nobody}))
+	procStatus, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", m.InstanceStatus("a").PID))
+	require.NoError(t, err)
+	assert.Contains(t, string(procStatus), "Uid:\t65534\t")
+	assert.ErrorIs(t, m.StartInstance(ctx, InstanceSpec{Name: "b", Mode: ModeServer, RunAs: nobody}), ErrRunAsShared)
+	require.NoError(t, m.StopInstance("a"))
+	other := &Credential{UID: 65533, GID: 65533}
+	assert.ErrorIs(t, m.StartInstance(ctx, InstanceSpec{Name: "a", Mode: ModeServer, RunAs: other}), ErrRunAsShared,
+		"the name stays bound to its user")
+}
+
+func TestManager_CloseStopsNamedInstances(t *testing.T) {
+	m, stateDir := newStateManager(t, &fixedKeys{keys: map[string][]byte{InstanceID("a"): key(1)}})
+	require.NoError(t, startNamed(t, m, "a"))
+	pid := m.InstanceStatus("a").PID
+	require.NoError(t, m.Close())
+	proc, err := os.FindProcess(pid)
+	require.NoError(t, err)
+	assert.Error(t, proc.Signal(syscall.Signal(0)), "Close leaves no named instance running")
+	g := &fileGenerations{dir: filepath.Join(stateDir, generationsDir)}
+	_, ok, err := g.Load(InstanceID("a"))
+	require.NoError(t, err)
+	assert.True(t, ok, "Close records the final generation")
+}
+
+// blockingGenerations is a generationStore whose Save waits for release.
+type blockingGenerations struct {
+	fileGenerations
+	saving  chan struct{}
+	release chan struct{}
+}
+
+func (b *blockingGenerations) Save(id string, g generation) error {
+	close(b.saving)
+	<-b.release
+	return b.fileGenerations.Save(id, g)
+}
+
+func TestManager_StopHoldsTheIDUntilTheGenerationIsRecorded(t *testing.T) {
+	m, stateDir := newStateManager(t, &fixedKeys{keys: map[string][]byte{InstanceID("a"): key(1)}})
+	gens := &blockingGenerations{fileGenerations: fileGenerations{dir: filepath.Join(stateDir, generationsDir)},
+		saving: make(chan struct{}), release: make(chan struct{})}
+	m.generations = gens
+	require.NoError(t, startNamed(t, m, "a"))
+
+	stopped := make(chan error, 1)
+	go func() { stopped <- m.StopInstance("a") }()
+	<-gens.saving
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	err := m.StartInstance(ctx, InstanceSpec{Name: "a", Mode: ModeServer, RunAs: self()})
+	assert.ErrorIs(t, err, context.DeadlineExceeded, "a start waits while the last exit is recorded")
+	assert.NotErrorIs(t, err, ErrStateMismatch)
+
+	close(gens.release)
+	require.NoError(t, <-stopped)
+	m.generations = &gens.fileGenerations
+	require.NoError(t, startNamed(t, m, "a"), "the recorded state starts once the ID is released")
+	require.NoError(t, m.StopInstance("a"))
+}
+
+func TestManager_StartRefusesAnInstanceWhoseRestartFailed(t *testing.T) {
+	keys := &fixedKeys{keys: map[string][]byte{"acme": key(1)}}
+	m, _ := newStateManager(t, keys)
+	ctx := context.Background()
+	require.NoError(t, m.Start(ctx, "acme"))
+	keys.mu.Lock()
+	keys.err = errors.New("unseal refused")
+	keys.mu.Unlock()
+	proc, err := os.FindProcess(m.Status("acme").PID)
+	require.NoError(t, err)
+	require.NoError(t, proc.Signal(syscall.SIGKILL))
+
+	var keyErr *StateKeyError
+	require.Eventually(t, func() bool {
+		return errors.As(m.Start(ctx, "acme"), &keyErr)
+	}, readyTimeout, readyPoll, "a start over a failed restart reports the failure")
+	assert.ErrorIs(t, m.Start(ctx, "acme"), ErrNotRunning)
+	require.NoError(t, m.Stop("acme"))
+}
+
+func TestManager_TenantMethodsRefuseNamedInstanceIDs(t *testing.T) {
+	m, _ := newStateManager(t, &fixedKeys{keys: map[string][]byte{InstanceID("a"): key(1)}})
+	require.NoError(t, startNamed(t, m, "a"))
+	defer func() { require.NoError(t, m.StopInstance("a")) }()
+	_, err := m.Transport(InstanceID("a"))
+	assert.ErrorIs(t, err, ErrInvalidTenant)
+	st := m.Status(InstanceID("a"))
+	assert.False(t, st.Running)
+	assert.Zero(t, st.PID)
+	assert.Empty(t, st.Socket)
+	assert.ErrorIs(t, m.Stop(InstanceID("a")), ErrInvalidTenant)
+	assert.False(t, m.InstanceStatus("a,b").Running)
+}
+
+func TestStateDigest_RefusesALinkAndAnOversizedFile(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "tpm2-00.permall"), []byte("state"), 0o600))
+	_, files, err := stateDigest(dir)
+	require.NoError(t, err)
+	assert.Equal(t, 1, files)
+
+	target := filepath.Join(t.TempDir(), "elsewhere")
+	require.NoError(t, os.WriteFile(target, []byte("other"), 0o600))
+	linked := t.TempDir()
+	require.NoError(t, os.Symlink(target, filepath.Join(linked, "tpm2-00.permall")))
+	_, _, err = stateDigest(linked)
+	assert.ErrorIs(t, err, errNotRegular, "a link at a state filename is refused")
+
+	big := t.TempDir()
+	f, err := os.Create(filepath.Join(big, "tpm2-00.permall"))
+	require.NoError(t, err)
+	require.NoError(t, f.Truncate(maxStateFileSize+1))
+	require.NoError(t, f.Close())
+	_, _, err = stateDigest(big)
+	assert.ErrorIs(t, err, errStateFileTooLarge)
+}
+
+func TestManager_LinkInStateDirectoryRefusesTheStart(t *testing.T) {
+	m, stateDir := newStateManager(t, &fixedKeys{keys: map[string][]byte{InstanceID("a"): key(1)}})
+	dir := filepath.Join(stateDir, InstanceID("a"))
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	target := filepath.Join(t.TempDir(), "elsewhere")
+	require.NoError(t, os.WriteFile(target, []byte("other"), 0o600))
+	require.NoError(t, os.Symlink(target, filepath.Join(dir, "tpm2-00.permall")))
+	err := startNamed(t, m, "a")
+	var genErr *GenerationError
+	require.True(t, errors.As(err, &genErr), "got %v", err)
+	assert.ErrorIs(t, err, errNotRegular)
+	assert.False(t, m.InstanceStatus("a").Running)
 }
