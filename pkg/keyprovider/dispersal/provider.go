@@ -20,7 +20,6 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"fmt"
-	"sync"
 
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 )
@@ -59,33 +58,41 @@ type Provider struct {
 	pub   hpke.PublicKey
 	key   ManifestKey
 
-	// mu guards shredded, inflight and idle. Every wrap and unwrap counts
-	// itself in flight while it runs; Shred marks the provider shredded
-	// first, so none starts after it, then waits for idle under its
-	// context before it destroys the key.
-	mu       sync.Mutex
-	shredded bool
-	inflight int
-	idle     chan struct{}
-
-	// destroyMu serialises the destroy and guards destroyed.
-	destroyMu sync.Mutex
-	destroyed bool
+	// st is the manifest key's shred state, shared with every Provider
+	// over the same key: a Shred through any of them refuses them all.
+	st *shredState
 }
 
 // New returns the provider cfg configures. It refuses a suite HPKE cannot
-// run, a non-hybrid suite when policy requires one, a manifest key of
-// another KEM and a manifest key whose private half can be exported.
-// New returns the provider cfg configures. It refuses a suite HPKE cannot
-// run, a non-hybrid suite when policy requires one, a manifest key of
-// another KEM, a manifest key whose private half is in process memory, a
-// classical key already serving as the half of a hybrid key, and a manifest
-// key whose public half does not open through its private half: New wraps a
-// random secret to the public key and opens it through the backend, so no
-// object is ever wrapped to a key the backend cannot open.
+// run, a non-hybrid suite when policy requires one, a manifest key that is
+// not one of this package's key types (whose constructors refuse a key that
+// is not hardware-backed or is exportable), a manifest key of another KEM, a
+// manifest key whose private half is in process memory, a shredded manifest
+// key, a classical key already serving as the half of a hybrid key, and a
+// manifest key whose public half does not open through its private half:
+// New wraps a random secret to the public key and opens it through the
+// backend, so no object is ever wrapped to a key the backend cannot open.
 func New(ctx context.Context, cfg Config) (*Provider, error) {
 	if cfg.ManifestKey == nil {
 		return nil, ErrNoManifestKey
+	}
+	var (
+		st      *shredState
+		classic *keyEntry
+	)
+	switch k := cfg.ManifestKey.(type) {
+	case *BackendManifestKey:
+		if k == nil || k.entry == nil {
+			return nil, ErrNoManifestKey
+		}
+		st, classic = &k.entry.st, k.entry
+	case *HybridManifestKey:
+		if k == nil || k.pq == nil {
+			return nil, ErrNoManifestKey
+		}
+		st = &k.st
+	default:
+		return nil, fmt.Errorf("%w: %T", ErrUnsupportedManifestKey, cfg.ManifestKey)
 	}
 	suite, err := cryptoagility.ParseSuite(cfg.Suite)
 	if err != nil {
@@ -98,6 +105,10 @@ func New(ctx context.Context, cfg Config) (*Provider, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := st.begin(); err != nil {
+		return nil, err
+	}
+	defer st.end()
 	priv, err := cfg.ManifestKey.PrivateKey(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("dispersal: open manifest key: %w", err)
@@ -113,12 +124,12 @@ func New(ctx context.Context, cfg Config) (*Provider, error) {
 	if err := selfTest(pub, priv, hs); err != nil {
 		return nil, err
 	}
-	if bk, ok := cfg.ManifestKey.(*BackendManifestKey); ok {
-		if err := bk.claim(roleClassical); err != nil {
+	if classic != nil {
+		if err := classic.claim(roleClassical); err != nil {
 			return nil, err
 		}
 	}
-	return &Provider{suite: suite, hpke: hs, pub: pub, key: cfg.ManifestKey}, nil
+	return &Provider{suite: suite, hpke: hs, pub: pub, key: cfg.ManifestKey, st: st}, nil
 }
 
 // selfTest wraps a random secret to pub and opens it through priv; it
@@ -170,78 +181,25 @@ func (p *Provider) UnwrapBlockSeed(ctx context.Context, objectID string, block u
 }
 
 // Shred crypto-shreds every object under the manifest key: it destroys the
-// key in its backend. The provider refuses every operation from the call
-// on, even when the backend fails to destroy the key; Shred then returns
-// that failure and a later Shred tries again.
-// Shred crypto-shreds every object under the manifest key: it destroys the
-// key in its backend. The provider refuses every operation from the call
-// on, even when the backend fails to destroy the key or ctx ends first.
-// Shred waits for the wraps and unwraps already in flight, under ctx: when
-// ctx ends first it returns ErrShredInterrupted without destroying the key.
-// On a failure a later Shred tries again.
+// key in its backend. Every Provider over the key refuses every operation
+// from the call on, even when the backend fails to destroy the key or ctx
+// ends first. Shred waits for the wraps and unwraps already in flight on
+// any of them, under ctx: when ctx ends first it returns
+// ErrShredInterrupted without destroying the key. On a failure a later
+// Shred, through any Provider over the key, tries again; once the key is
+// destroyed Shred returns nil.
 func (p *Provider) Shred(ctx context.Context) error {
-	p.mu.Lock()
-	p.shredded = true
-	var idle chan struct{}
-	if p.inflight > 0 {
-		if p.idle == nil {
-			p.idle = make(chan struct{})
-		}
-		idle = p.idle
-	}
-	p.mu.Unlock()
-	if idle != nil {
-		select {
-		case <-idle:
-		case <-ctx.Done():
-			return fmt.Errorf("%w: %w", ErrShredInterrupted, context.Cause(ctx))
-		}
-	}
-
-	p.destroyMu.Lock()
-	defer p.destroyMu.Unlock()
-	if p.destroyed {
-		return nil
-	}
-	if err := p.key.Destroy(ctx); err != nil {
-		return fmt.Errorf("dispersal: shred: %w", err)
-	}
-	p.destroyed = true
-	return nil
-}
-
-// begin counts an operation in flight; it refuses once the provider is
-// shredded. Every successful begin is paired with one end.
-func (p *Provider) begin() error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.shredded {
-		return ErrShredded
-	}
-	p.inflight++
-	return nil
-}
-
-// end ends an operation begin counted, and wakes a waiting Shred when it
-// was the last.
-func (p *Provider) end() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.inflight--
-	if p.inflight == 0 && p.idle != nil {
-		close(p.idle)
-		p.idle = nil
-	}
+	return p.key.Destroy(ctx)
 }
 
 func (p *Provider) wrap(info []byte, objectID string, secret []byte) ([]byte, error) {
 	if objectID == "" || len(secret) == 0 {
 		return nil, ErrInvalidInput
 	}
-	if err := p.begin(); err != nil {
+	if err := p.st.begin(); err != nil {
 		return nil, err
 	}
-	defer p.end()
+	defer p.st.end()
 	ct, err := hpke.Seal(p.pub, p.hpke.kdf, p.hpke.aead, info, secret)
 	if err != nil {
 		return nil, fmt.Errorf("dispersal: wrap: %w", err)
@@ -253,10 +211,10 @@ func (p *Provider) unwrap(ctx context.Context, info []byte, objectID string, wra
 	if objectID == "" || len(wrapped) == 0 {
 		return nil, ErrInvalidInput
 	}
-	if err := p.begin(); err != nil {
+	if err := p.st.begin(); err != nil {
 		return nil, err
 	}
-	defer p.end()
+	defer p.st.end()
 	priv, err := p.key.PrivateKey(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("dispersal: open manifest key for unwrap: %w", err)
