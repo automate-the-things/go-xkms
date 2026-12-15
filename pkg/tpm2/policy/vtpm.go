@@ -244,6 +244,18 @@ func (s *Service) ensureStateKey(ctx context.Context, tenant string, ownerAuth [
 	return nil
 }
 
+// EnsureInstanceStateKey makes sure the named vTPM instance has a state key:
+// a random AES-256 key sealed in the system scope under the vtpm-state
+// policy, which the Manager obtains through StateKey(vtpm.InstanceID(name))
+// at every start of the instance. A key the instance already has is kept.
+// ownerAuth authorizes the physical TPM's owner hierarchy.
+func (s *Service) EnsureInstanceStateKey(ctx context.Context, name string, ownerAuth []byte) error {
+	if err := vtpm.ValidateName(name); err != nil {
+		return err
+	}
+	return s.ensureStateKey(ctx, vtpm.InstanceID(name), ownerAuth)
+}
+
 // ensureStatePolicy creates the system scope's vtpm-state policy over the
 // physical TPM's platform PCR set when it does not exist. The caller holds the
 // system scope's lock.
