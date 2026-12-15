@@ -4,7 +4,7 @@
 
 Two CLIs reach server credentials: `xkmsctl oidc` (always the server) and
 `xkey oidc` (the server when an xkmsd is configured, its local backend
-otherwise — see [xkey/docs/oidc](../../xkey/docs/oidc/)). The global
+otherwise — see [go-xkey/docs/oidc](https://github.com/automate-the-things/go-xkey/tree/main/docs/oidc)). The global
 `xkmsctl` flags (`--server`, `--transport`, `--output json`, ...) are in
 [key-management/cli.md](../key-management/cli.md).
 
@@ -96,7 +96,7 @@ xkey authenticates to xkmsd with `XKMSD_TOKEN`, or, when it is unset, the
 login `xkey auth login` stored for that server, bound to the server's TLS
 identity so one login serves every transport (a session token, carried as a
 bearer token on every transport, the Unix socket included; see
-`xkey/docs/usage/quickstart.md`) and, for TLS transports, an mTLS
+`go-xkey/docs/usage/quickstart.md`) and, for TLS transports, an mTLS
 client credential in `XKMSD_TLS_CERT` / `XKMSD_TLS_KEY`; `XKMSD_TLS_CA` names
 the CA bundle. Every transport accepts the session token on its own: xkmsd
 verifies it in the unified server's authenticator chain as well as on its

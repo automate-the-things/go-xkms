@@ -37,8 +37,10 @@ func fullMockHandler() http.Handler {
 			respond(transport.IssueAKCertificateResponse{CertificatePEM: []byte("ak-cert"), SerialNumber: "AK1234"})
 		case strings.Contains(path, "/ca/tcg/sign-csr"):
 			respond(transport.SignTCGCSRResponse{IAKCertDER: []byte("iak"), IDevIDCertDER: []byte("idevid")})
+		case strings.Contains(path, "/ca/tcg/enroll/complete"):
+			respond(transport.CompleteDeviceEnrollmentResponse{IAKCertDER: []byte("iak"), IDevIDCertDER: []byte("idevid")})
 		case strings.Contains(path, "/ca/tcg/enroll"):
-			respond(transport.EnrollDeviceResponse{IAKCertDER: []byte("iak"), IDevIDCertDER: []byte("idevid")})
+			respond(transport.EnrollDeviceResponse{EnrollmentID: "enrollment-1", CredentialBlob: []byte("blob"), EncryptedSecret: []byte("secret")})
 
 		// PIV
 		case strings.Contains(path, "/piv/slots") && strings.HasSuffix(path, "/generate"):
@@ -278,7 +280,16 @@ func TestEnrollDevice_Connected(t *testing.T) {
 	defer cleanup()
 	resp, err := tr.EnrollDevice(context.Background(), &transport.EnrollDeviceRequest{CommonName: "test", Organization: "org", PackedCSR: []byte("csr")})
 	require.NoError(t, err)
-	assert.NotNil(t, resp.IAKCertDER)
+	assert.Equal(t, "enrollment-1", resp.EnrollmentID)
+}
+
+func TestCompleteDeviceEnrollment_Connected(t *testing.T) {
+	tr, cleanup := newFullMockTransport(t)
+	defer cleanup()
+	resp, err := tr.CompleteDeviceEnrollment(context.Background(), &transport.CompleteDeviceEnrollmentRequest{EnrollmentID: "enrollment-1", ActivatedSecret: []byte("secret"), TenantID: "t1"})
+	require.NoError(t, err)
+	assert.Equal(t, []byte("iak"), resp.IAKCertDER)
+	assert.Equal(t, []byte("idevid"), resp.IDevIDCertDER)
 }
 
 // --- PIV tests ---

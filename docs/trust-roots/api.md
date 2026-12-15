@@ -21,18 +21,18 @@ unknown-tenant not-found (`xkms.TenantBindingError`) before the store is read.
 | Quarantine a root (purpose `synced`) | `POST /api/v1/trust-roots/{fingerprint}/quarantine` | `TrustRootQuarantine` | `trust.root.quarantine` | `trust_roots:update` |
 | Remove a root | `DELETE /api/v1/trust-roots/{fingerprint}` | `TrustRootRemove` | `trust.root.remove` | `trust_roots:delete` |
 
-- Routes: `pkg/api/rest/routes.go:393-397`. RPCs:
-  `pkg/api/grpc/proto/xkmsv1/xkms.proto:717-738`. MCP methods:
-  `pkg/api/mcp/server.go:468-472`, each registered with its permission.
+- Routes: `pkg/api/rest/routes.go:464-468`. RPCs:
+  `pkg/api/grpc/proto/xkmsv1/xkms.proto:900-923`. MCP methods:
+  `pkg/api/mcp/server.go:509-513`, each registered with its permission.
 - QUIC serves the REST routes over HTTP/3; the embedded transport calls
   `XKMSService` directly. The USB transport (the xkey Android companion)
   answers `usb.ErrNotSupported` for the whole family.
 - The client side is `transport.TrustRootService`, part of `transport.Client`
-  (`pkg/api/transport/client.go:495`). The REST and QUIC clients share
+  (`pkg/api/transport/client.go:718`). The REST and QUIC clients share
   `wire.TrustRootClient`; the gRPC and Unix clients share
   `pbconv.TrustRootClient`.
 - `trust_roots:*` is owned by xkms and declared `ScopeCross`
-  (`pkg/apimodule/module_scopes.go:142-149`).
+  (`pkg/apimodule/module_scopes.go:185-189`).
 - The list is sorted by subject and unpaged: the store holds anchors, not
   issued certificates.
 

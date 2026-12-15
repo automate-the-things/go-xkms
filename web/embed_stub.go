@@ -11,15 +11,20 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-//go:build !ui
+//go:build noui
 
 package web
 
 import "io/fs"
 
 // Assets reports that no web UI is embedded in this build. Binaries built
-// without the "ui" tag serve the API only; cmd/xkmsd skips the UI mount
+// with the "noui" tag serve the API only; cmd/xkmsd skips the UI mount
 // when ok is false.
 func Assets() (fs.FS, bool) {
 	return nil, false
+}
+
+// MissingBundle returns "": a "noui" build omits the console on purpose.
+func MissingBundle() string {
+	return ""
 }
