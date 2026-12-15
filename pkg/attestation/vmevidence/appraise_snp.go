@@ -3,6 +3,8 @@ package vmevidence
 import (
 	"bytes"
 	"context"
+	"crypto"
+	"crypto/sha512"
 	"crypto/subtle"
 	"crypto/x509"
 	"encoding/binary"
@@ -87,6 +89,60 @@ type SNPReference struct {
 
 // SNPAppraisal is the outcome of an SEV-SNP report that AppraiseSNP
 // affirmed.
+// snpBindingDomain separates the REPORT_DATA digest from every other use
+// of SHA-512 over the same inputs.
+const snpBindingDomain = "go-xkms vmevidence SEV-SNP REPORT_DATA v1"
+
+// minChallengeLen is the shortest verifier challenge a binding accepts.
+const minChallengeLen = 16
+
+// SNPBinding is what an SEV-SNP report's REPORT_DATA binds: the verifier's
+// challenge, the protocol the report is requested for, and the public key
+// of the recipient the guest presents alongside the report. A guest
+// requests its report over ReportData(); the appraisal recomputes it from
+// the challenge the verifier issued and the key presented, so a report
+// passes only for the key it was requested for.
+type SNPBinding struct {
+	// Challenge is the verifier's fresh nonce, at least 16 bytes.
+	Challenge []byte
+	// Protocol names the protocol and its parameters, for example
+	// "ek-issuance/v1"; it must not be empty.
+	Protocol string
+	// RecipientKey is the public key the report vouches for.
+	RecipientKey crypto.PublicKey
+}
+
+// ReportData returns the 64-byte REPORT_DATA b binds: SHA-512 over the
+// domain label, then the challenge, the protocol and the recipient key's
+// PKIX DER, each preceded by its length as a big-endian uint32. A binding
+// with no challenge (or one under 16 bytes), no protocol or no recipient
+// key is refused with ErrUnbound.
+func (b SNPBinding) ReportData() ([reportDataSize]byte, error) {
+	var out [reportDataSize]byte
+	if len(b.Challenge) < minChallengeLen {
+		return out, fmt.Errorf("%w: challenge of %d bytes, want at least %d", ErrUnbound, len(b.Challenge), minChallengeLen)
+	}
+	if b.Protocol == "" {
+		return out, fmt.Errorf("%w: no protocol", ErrUnbound)
+	}
+	if b.RecipientKey == nil {
+		return out, fmt.Errorf("%w: no recipient key", ErrUnbound)
+	}
+	spki, err := x509.MarshalPKIXPublicKey(b.RecipientKey)
+	if err != nil {
+		return out, fmt.Errorf("%w: recipient key: %w", ErrUnbound, err)
+	}
+	h := sha512.New()
+	for _, field := range [][]byte{[]byte(snpBindingDomain), b.Challenge, []byte(b.Protocol), spki} {
+		var n [4]byte
+		binary.BigEndian.PutUint32(n[:], uint32(len(field)))
+		h.Write(n[:])
+		h.Write(field)
+	}
+	copy(out[:], h.Sum(nil))
+	return out, nil
+}
+
 type SNPAppraisal struct {
 	// Result is the verified evidence.
 	Result *Result
@@ -103,16 +159,21 @@ type SNPAppraisal struct {
 // against ref: the guest policy must not allow debugging, the report must
 // come from ref.VMPL, its REPORTED_TCB must be at or above, in every SPL,
 // the floor ref.TCBFloors names for the AMD product whose ARK anchors its
-// chain, its launch measurement must be one of ref.Measurements, and
-// its HOST_DATA must equal ref.HostData when that is set. The REPORT_DATA
-// must equal nonce, zero-padded: a caller binding a key passes the digest
-// of its nonce and the key's public bytes. Every refusal wraps one of the
-// package's sentinels.
-func (v *Verifier) AppraiseSNP(ctx context.Context, report []byte, chain [][]byte, nonce []byte, ref SNPReference) (*SNPAppraisal, error) {
+// chain, its launch measurement must be one of ref.Measurements, and its
+// HOST_DATA must equal ref.HostData when that is set. The REPORT_DATA must
+// equal binding.ReportData(): the verifier's challenge, the protocol and
+// the recipient key presented with the report, so the same report never
+// passes for another key. Every refusal wraps one of the package's
+// sentinels.
+func (v *Verifier) AppraiseSNP(ctx context.Context, report []byte, chain [][]byte, binding SNPBinding, ref SNPReference) (*SNPAppraisal, error) {
 	if err := checkSNPReference(ref); err != nil {
 		return nil, err
 	}
-	res, err := v.Verify(ctx, enclave.Evidence{Format: confidentialvm.FormatSEVSNPReport, Data: report}, chain, nonce)
+	reportData, err := binding.ReportData()
+	if err != nil {
+		return nil, err
+	}
+	res, err := v.Verify(ctx, enclave.Evidence{Format: confidentialvm.FormatSEVSNPReport, Data: report}, chain, reportData[:])
 	if err != nil {
 		return nil, err
 	}
