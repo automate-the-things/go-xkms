@@ -293,7 +293,7 @@ func TestVerifyQuote_CertStoreFallback_RSAPKCS1v15_B17(t *testing.T) {
 // sets hasEKOID = true.
 func TestEndorsementKeyCertificate_EKOIDFound_B17(t *testing.T) {
 	t.Parallel()
-	ca := setupTestCA(t)
+	ca := setupTestCAWithEndorsement(t)
 
 	ekKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)

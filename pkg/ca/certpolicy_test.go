@@ -104,7 +104,7 @@ type caPolicyCase struct {
 func issueAllCAPaths(t *testing.T) []caPolicyCase {
 	t.Helper()
 	ctx := context.Background()
-	testCA := setupTestCA(t)
+	testCA := setupTestCAWithEndorsement(t)
 
 	cases := []caPolicyCase{
 		{name: "root", cert: testCA.rootCert},
@@ -214,6 +214,7 @@ func setupTestCAWithEndpoints(t *testing.T) *CA {
 	config.Identity[0].OCSPServers = []string{reachOCSPServer}
 	config.Identity[0].CRLDistributionPoints = []string{reachCRLPoint}
 	config.Identity[0].IssuingCertificateURLs = []string{reachCAIssuer}
+	withTestEndorsementIdentity(config)
 
 	caIface, err := NewFromMultiIdentityConfig(&MultiIdentityParams{
 		Config:          config,

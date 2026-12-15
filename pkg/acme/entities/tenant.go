@@ -436,6 +436,17 @@ func (t *Tenant) GetSigningCA(purpose string) *SigningCAInfo {
 		}
 	}
 
+	// An EK certificate is issued only by a tpm-endorsement intermediate,
+	// never by the tenant's general (TLS) issuer: without a tenant one, it
+	// goes to the global TPM endorsement intermediate.
+	if purpose == CAPurposeTPMEndorsement {
+		return &SigningCAInfo{
+			Type:             SigningCATypeGlobal,
+			UseGlobalDefault: true,
+			TenantID:         t.ID,
+		}
+	}
+
 	// Priority 2: Tenant's default intermediate CA
 	if defaultCA := t.GetDefaultIntermediateCA(); defaultCA != nil {
 		return &SigningCAInfo{

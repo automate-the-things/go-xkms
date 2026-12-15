@@ -1009,7 +1009,7 @@ func TestResolveTCGSigner_ExternalSigner(t *testing.T) {
 		IssuerCert: issuerCert,
 	}
 
-	signer, cert, keystoreType, err := ca.resolveTCGSigner(context.Background(), request)
+	signer, cert, keystoreType, err := ca.resolveTCGSigner(context.Background(), request, tcgPurposeAttestation)
 	if err != nil {
 		t.Fatalf("resolveTCGSigner() returned unexpected error: %v", err)
 	}
@@ -1049,7 +1049,7 @@ func TestResolveTCGSigner_SignerWithoutCert(t *testing.T) {
 		// IssuerCert omitted
 	}
 
-	_, _, _, err := ca.resolveTCGSigner(context.Background(), request)
+	_, _, _, err := ca.resolveTCGSigner(context.Background(), request, tcgPurposeAttestation)
 	if !errors.Is(err, ErrTCGInvalidIssuer) {
 		t.Errorf("resolveTCGSigner(signer without cert) error = %v, want %v", err, ErrTCGInvalidIssuer)
 	}
@@ -1065,7 +1065,7 @@ func TestResolveTCGSigner_NoSignerNoConfig(t *testing.T) {
 		// No Signer, no IssuerCert
 	}
 
-	_, _, _, err := ca.resolveTCGSigner(context.Background(), request)
+	_, _, _, err := ca.resolveTCGSigner(context.Background(), request, tcgPurposeAttestation)
 	// No internal signer configured, should fail trying to get issuing certificate
 	if err == nil {
 		t.Error("resolveTCGSigner() should return error when no signer and no internal config")
@@ -1084,7 +1084,7 @@ func TestResolveTCGSigner_RSASigner(t *testing.T) {
 		IssuerCert: issuerCert,
 	}
 
-	signer, cert, keystoreType, err := ca.resolveTCGSigner(context.Background(), request)
+	signer, cert, keystoreType, err := ca.resolveTCGSigner(context.Background(), request, tcgPurposeAttestation)
 	if err != nil {
 		t.Fatalf("resolveTCGSigner() with RSA returned unexpected error: %v", err)
 	}
@@ -1707,7 +1707,7 @@ func requireRecordedTenant(t *testing.T, ca *CA, der []byte, want string) {
 // certificates signed by this CA record the request's tenant, so a tenant can
 // revoke and list its own device certificates (go-xkms#1764).
 func TestIssueEKAndAKCertificate_RecordTheIssuingTenant(t *testing.T) {
-	ca := setupTestCA(t)
+	ca := setupTestCAWithEndorsement(t)
 	pubDER, err := x509.MarshalPKIXPublicKey(generateTestECDSAKey(t).Public())
 	require.NoError(t, err)
 
@@ -1759,7 +1759,7 @@ func TestIssueEKCertificate_CallerSignedRecordsNoTenant(t *testing.T) {
 // failure persisting the tenant record fails the issuance, as in signCSR,
 // rather than handing out a certificate no tenant can address.
 func TestIssueEKCertificate_TenantRecordFailureFailsIssuance(t *testing.T) {
-	ca := setupTestCA(t)
+	ca := setupTestCAWithEndorsement(t)
 	injected := errors.New("injected tenant-record put failure")
 	ca.revocationStore = &revokeFailingRevocationStore{Backend: ca.revocationStore, failPut: injected}
 	pubDER, err := x509.MarshalPKIXPublicKey(generateTestECDSAKey(t).Public())

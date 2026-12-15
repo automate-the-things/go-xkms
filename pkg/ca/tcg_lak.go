@@ -124,7 +124,7 @@ func (ca *CA) IssueLAKCertificate(
 		return nil, err
 	}
 
-	signer, signingCert, _, err := ca.resolveTCGSigner(ctx, request)
+	signer, signingCert, _, err := ca.resolveTCGSigner(ctx, request, tcgPurposeAttestation)
 	if err != nil {
 		return nil, err
 	}

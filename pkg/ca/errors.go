@@ -400,6 +400,16 @@ var (
 	// ErrTCGInvalidIssuer indicates a signer was provided without an issuer cert.
 	ErrTCGInvalidIssuer = errors.New("ca: signer provided without issuer certificate")
 
+	// ErrEndorsementIssuerEKOnly indicates a certificate other than an EK
+	// certificate (TLS, AK, IAK, IDevID, code signing, a CA) was to be signed
+	// by the TPM endorsement intermediate, which issues EK certificates only.
+	ErrEndorsementIssuerEKOnly = errors.New("ca: the tpm endorsement intermediate issues EK certificates only")
+
+	// ErrEndorsementIssuerNotConfigured indicates an EK certificate was
+	// requested from a CA whose hierarchy has no TPM endorsement
+	// intermediate. EK issuance never falls back to the TLS issuer.
+	ErrEndorsementIssuerNotConfigured = errors.New("ca: no tpm endorsement intermediate is configured")
+
 	// ErrTCGCertIssuanceFailed indicates TCG certificate creation failed.
 	ErrTCGCertIssuanceFailed = errors.New("ca: tcg certificate issuance failed")
 
