@@ -149,9 +149,6 @@ func TestAllMethods_NotConnected(t *testing.T) {
 	_, err = tr.IsRevoked(ctx, &transport.IsRevokedRequest{})
 	assert.ErrorIs(t, err, ErrNotConnected)
 
-	_, err = tr.IssueEKCertificate(ctx, &transport.IssueEKCertificateRequest{})
-	assert.ErrorIs(t, err, ErrNotConnected)
-
 	_, err = tr.IssueAKCertificate(ctx, &transport.IssueAKCertificateRequest{})
 	assert.ErrorIs(t, err, ErrNotConnected)
 

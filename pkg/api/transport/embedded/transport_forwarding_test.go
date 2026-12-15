@@ -82,7 +82,6 @@ func forwardingCalls(ctx context.Context, tr *Transport) map[string]func() error
 		"RevokeCertificate":  func() error { return errOf(tr.RevokeCertificate(ctx, &transport.RevokeCertificateRequest{})) },
 		"GenerateCRL":        func() error { return errOf(tr.GenerateCRL(ctx, &transport.GenerateCRLRequest{})) },
 		"IsRevoked":          func() error { return errOf(tr.IsRevoked(ctx, &transport.IsRevokedRequest{})) },
-		"IssueEKCertificate": func() error { return errOf(tr.IssueEKCertificate(ctx, &transport.IssueEKCertificateRequest{})) },
 		"IssueAKCertificate": func() error { return errOf(tr.IssueAKCertificate(ctx, &transport.IssueAKCertificateRequest{})) },
 		"SignTCGCSR":         func() error { return errOf(tr.SignTCGCSR(ctx, &transport.SignTCGCSRRequest{})) },
 		"EnrollDevice":       func() error { return errOf(tr.EnrollDevice(ctx, &transport.EnrollDeviceRequest{})) },
