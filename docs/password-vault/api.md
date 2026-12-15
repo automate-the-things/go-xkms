@@ -17,8 +17,9 @@ the vault and session verbs sat under `/api/v1/passwords` and shadowed
 operation. Admin and Owner hold every one of them by default. The password
 manager is a store for users, so the built-in User role also holds
 `passwords:write` and `passwords:delete`: a user creates, changes and
-deletes personal entries and shares entries with the tenant. Updating or deleting a shared entry stays with its owner or an
-Admin/SO, which the service enforces whatever the permission
+deletes personal entries and shares entries with the tenant. Updating or deleting a shared entry stays with its owner or a
+holder of `passwords:administer_shared` (Admin and SO by default; Owner is
+refused), which the service enforces whatever the route permission
 (`staticpw.ErrNotOwner`).
 
 `POST /api/v1/passwords/access-mode` used to be the one route in this family
@@ -59,7 +60,7 @@ REST, gRPC, QUIC, MCP and embedded:
 |---|---|
 | personal operation while the caller's session is locked | `ErrStoreLocked` (REST 423) |
 | another user's personal entry, or another tenant's entry | not found (REST 404) — indistinguishable from a missing entry |
-| update/delete of a shared entry by neither its owner nor a tenant Admin/SO | `ErrNotOwner` (REST 403) |
+| update/delete of a shared entry by neither its owner nor a holder of `passwords:administer_shared` (Admin and SO by default; Owner is refused) | `ErrNotOwner` (REST 403) |
 | unlock/lock or a vault verb with no identity on the request | not supported (REST 501, gRPC Unimplemented) |
 | tenant barrier sealed | sealed (REST 503) |
 | malformed credential, or the recovery code offered to unlock | invalid (REST 400, gRPC InvalidArgument) |
@@ -151,7 +152,7 @@ above. A JSON-RPC error from the phone reaches the caller as
 `ErrRequestFailed`, carrying the phone's code and message
 (`pkg/api/transport/usb/transport.go:588`-`592`), as it does for every other
 USB password method. The phone side is xkey-android #55. The method names and
-params must stay wire-compatible with `xkey/pkg/pairing`.
+params must stay wire-compatible with `go-xkey/pkg/pairing`.
 
 ## `PasswordGet` returns entries exactly as stored
 

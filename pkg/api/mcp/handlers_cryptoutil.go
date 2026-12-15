@@ -26,12 +26,6 @@ import (
 // service's errors through the key-operation classification.
 
 // The per-request tenant and key ID accessors keyVersionCall needs.
-func setRewrapTenant(p *transport.RewrapRequest, tenant string) {
-	if p.Source != nil {
-		p.Source.TenantID = tenant
-	}
-}
-
 func rewrapKeyID(p *transport.RewrapRequest) string {
 	if p.Source == nil {
 		return ""
@@ -39,50 +33,45 @@ func rewrapKeyID(p *transport.RewrapRequest) string {
 	return p.Source.KeyID
 }
 
-func setEncryptBatchTenant(p *transport.EncryptBatchRequest, tenant string) { p.TenantID = tenant }
-func encryptBatchKeyID(p *transport.EncryptBatchRequest) string             { return p.KeyID }
-func setDecryptBatchTenant(p *transport.DecryptBatchRequest, tenant string) { p.TenantID = tenant }
-func decryptBatchKeyID(p *transport.DecryptBatchRequest) string             { return p.KeyID }
-func setDataKeyTenant(p *transport.GenerateDataKeyRequest, tenant string)   { p.TenantID = tenant }
-func dataKeyKeyID(p *transport.GenerateDataKeyRequest) string               { return p.KeyID }
-func setHMACTenant(p *transport.GenerateHMACRequest, tenant string)         { p.TenantID = tenant }
-func hmacKeyID(p *transport.GenerateHMACRequest) string                     { return p.KeyID }
-func setVerifyHMACTenant(p *transport.VerifyHMACRequest, tenant string)     { p.TenantID = tenant }
-func verifyHMACKeyID(p *transport.VerifyHMACRequest) string                 { return p.KeyID }
+func encryptBatchKeyID(p *transport.EncryptBatchRequest) string { return p.KeyID }
+func decryptBatchKeyID(p *transport.DecryptBatchRequest) string { return p.KeyID }
+func dataKeyKeyID(p *transport.GenerateDataKeyRequest) string   { return p.KeyID }
+func hmacKeyID(p *transport.GenerateHMACRequest) string         { return p.KeyID }
+func verifyHMACKeyID(p *transport.VerifyHMACRequest) string     { return p.KeyID }
 
 // handleRewrap handles xkms.rewrap.
 func (s *Server) handleRewrap(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
-	return keyVersionCall(s, ctx, req, setRewrapTenant, rewrapKeyID, s.xkmsService.Rewrap)
+	return keyVersionCall(s, ctx, req, rewrapKeyID, s.xkmsService.Rewrap)
 }
 
 // handleEncryptBatch handles xkms.encryptBatch.
 func (s *Server) handleEncryptBatch(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
-	return keyVersionCall(s, ctx, req, setEncryptBatchTenant, encryptBatchKeyID, s.xkmsService.EncryptBatch)
+	return keyVersionCall(s, ctx, req, encryptBatchKeyID, s.xkmsService.EncryptBatch)
 }
 
 // handleDecryptBatch handles xkms.decryptBatch.
 func (s *Server) handleDecryptBatch(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
-	return keyVersionCall(s, ctx, req, setDecryptBatchTenant, decryptBatchKeyID, s.xkmsService.DecryptBatch)
+	return keyVersionCall(s, ctx, req, decryptBatchKeyID, s.xkmsService.DecryptBatch)
 }
 
 // handleGenerateDataKey handles xkms.generateDataKey.
 func (s *Server) handleGenerateDataKey(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
-	return keyVersionCall(s, ctx, req, setDataKeyTenant, dataKeyKeyID, s.xkmsService.GenerateDataKey)
+	return keyVersionCall(s, ctx, req, dataKeyKeyID, s.xkmsService.GenerateDataKey)
 }
 
 // handleGenerateWrappedDataKey handles xkms.generateWrappedDataKey.
 func (s *Server) handleGenerateWrappedDataKey(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
-	return keyVersionCall(s, ctx, req, setDataKeyTenant, dataKeyKeyID, s.xkmsService.GenerateWrappedDataKey)
+	return keyVersionCall(s, ctx, req, dataKeyKeyID, s.xkmsService.GenerateWrappedDataKey)
 }
 
 // handleGenerateHMAC handles xkms.generateHMAC.
 func (s *Server) handleGenerateHMAC(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
-	return keyVersionCall(s, ctx, req, setHMACTenant, hmacKeyID, s.xkmsService.GenerateHMAC)
+	return keyVersionCall(s, ctx, req, hmacKeyID, s.xkmsService.GenerateHMAC)
 }
 
 // handleVerifyHMAC handles xkms.verifyHMAC.
 func (s *Server) handleVerifyHMAC(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
-	return keyVersionCall(s, ctx, req, setVerifyHMACTenant, verifyHMACKeyID, s.xkmsService.VerifyHMAC)
+	return keyVersionCall(s, ctx, req, verifyHMACKeyID, s.xkmsService.VerifyHMAC)
 }
 
 // keylessCall decodes the params of a request that names no key and runs

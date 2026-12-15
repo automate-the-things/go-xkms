@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/auth"
 	xkmsauth "github.com/jeremyhahn/go-xkms/pkg/auth"
@@ -34,7 +35,8 @@ import (
 func TestAuthMiddleware_ValidToken(t *testing.T) {
 	client := auth.NewMemoryClient()
 
-	// Add a valid token
+	// Add a valid token. Its roles claim names a role the bound go-qrdb
+	// user does not hold: it must never reach the identity (issue #2605).
 	client.AddToken("valid-token", &auth.TokenClaims{
 		Valid:     true,
 		UserID:    "user-123",
@@ -43,8 +45,13 @@ func TestAuthMiddleware_ValidToken(t *testing.T) {
 		Roles:     []string{"admin"},
 		ExpiresAt: time.Now().Add(time.Hour),
 	})
+	users, _ := qrdbUserResolver(&qrdbtransport.CreateUserRequest{
+		TenantID: "tenant-abc",
+		Username: "testuser",
+		RoleIDs:  []string{"role-id-operator"},
+	})
 
-	middleware := NewAuthMiddleware(client)
+	middleware := NewAuthMiddleware(client, users)
 
 	var capturedUser *AuthenticatedUser
 	var capturedCtx context.Context
@@ -64,15 +71,73 @@ func TestAuthMiddleware_ValidToken(t *testing.T) {
 	require.NotNil(t, capturedUser)
 	assert.Equal(t, "user-123", capturedUser.UserID)
 	assert.Equal(t, "tenant-abc", capturedUser.TenantID)
-	assert.Equal(t, []string{"admin"}, capturedUser.Roles)
+	assert.Equal(t, []string{"role-id-operator"}, capturedUser.Roles)
 
 	// The middleware must publish the canonical identity the qrdb-backed
-	// PermissionGate reads.
+	// PermissionGate reads, with the bound go-qrdb user's role IDs.
 	identity := xkmsauth.GetIdentity(capturedCtx)
 	require.NotNil(t, identity)
 	assert.Equal(t, "user-123", identity.Subject)
 	assert.Equal(t, "tenant-abc", identity.TenantID)
-	assert.Equal(t, []string{"admin"}, identity.Roles)
+	assert.Equal(t, []string{"role-id-operator"}, identity.Roles)
+}
+
+// TestAuthMiddleware_RefusesUnboundSubject proves a valid token whose
+// subject binds to no active go-qrdb user is refused rather than admitted
+// with its claimed roles (issue #2605).
+func TestAuthMiddleware_RefusesUnboundSubject(t *testing.T) {
+	claims := &auth.TokenClaims{
+		Valid:     true,
+		UserID:    "user-123",
+		Username:  "testuser",
+		TenantID:  "tenant-abc",
+		Roles:     []string{qrdbsdk.RoleNameAdmin},
+		ExpiresAt: time.Now().Add(time.Hour),
+	}
+
+	t.Run("no go-qrdb user binding configured", func(t *testing.T) {
+		client := auth.NewMemoryClient()
+		client.AddToken("token", claims)
+		assert.Equal(t, http.StatusUnauthorized, serveAdminToken(NewAuthMiddleware(client, nil), "token"))
+	})
+
+	t.Run("no go-qrdb user by that name in the tenant", func(t *testing.T) {
+		client := auth.NewMemoryClient()
+		client.AddToken("token", claims)
+		users, _ := qrdbUserResolver(&qrdbtransport.CreateUserRequest{
+			TenantID: "other-tenant",
+			Username: "testuser",
+			RoleIDs:  []string{"role-id-admin"},
+		})
+		assert.Equal(t, http.StatusUnauthorized, serveAdminToken(NewAuthMiddleware(client, users), "token"))
+	})
+
+	t.Run("go-qrdb user disabled", func(t *testing.T) {
+		client := auth.NewMemoryClient()
+		client.AddToken("token", claims)
+		users, store := qrdbUserResolver(&qrdbtransport.CreateUserRequest{
+			TenantID: "tenant-abc",
+			Username: "testuser",
+			RoleIDs:  []string{"role-id-admin"},
+		})
+		u, err := store.GetUserByUsername(context.Background(), "tenant-abc", "testuser")
+		require.NoError(t, err)
+		require.NoError(t, store.DisableUser(context.Background(), u.ID))
+		assert.Equal(t, http.StatusUnauthorized, serveAdminToken(NewAuthMiddleware(client, users), "token"))
+	})
+}
+
+// serveAdminToken runs one request bearing token through the middleware and
+// returns the status it answers with.
+func serveAdminToken(m *AuthMiddleware, token string) int {
+	handler := m.Authenticate(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	req := httptest.NewRequest(http.MethodGet, "/test", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	return rec.Code
 }
 
 // TestAuthMiddleware_RoleGrantsDecide proves the token's claims are never an
@@ -92,13 +157,18 @@ func TestAuthMiddleware_RoleGrantsDecide(t *testing.T) {
 			client.AddToken("token", &auth.TokenClaims{
 				Valid:     true,
 				UserID:    "user-123",
+				Username:  "testuser",
 				TenantID:  qrdbsdk.SystemTenantID,
-				Roles:     []string{tc.role},
 				ExpiresAt: time.Now().Add(time.Hour),
+			})
+			users, _ := qrdbUserResolver(&qrdbtransport.CreateUserRequest{
+				TenantID: qrdbsdk.SystemTenantID,
+				Username: "testuser",
+				RoleIDs:  []string{tc.role},
 			})
 
 			gate := newEnforcingGate()
-			handler := NewAuthMiddleware(client).Authenticate(
+			handler := NewAuthMiddleware(client, users).Authenticate(
 				gate.WrapPermission(qrdbsdk.PermissionTenantsListCross, func(w http.ResponseWriter, _ *http.Request) {
 					w.WriteHeader(http.StatusOK)
 				}))
@@ -121,7 +191,7 @@ func TestAuthMiddleware_InvalidToken(t *testing.T) {
 		Valid: false,
 	})
 
-	middleware := NewAuthMiddleware(client)
+	middleware := NewAuthMiddleware(client, nil)
 
 	handler := middleware.Authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Fatal("Handler should not be called")
@@ -138,7 +208,7 @@ func TestAuthMiddleware_InvalidToken(t *testing.T) {
 
 func TestAuthMiddleware_MissingAuthHeader(t *testing.T) {
 	client := auth.NewMemoryClient()
-	middleware := NewAuthMiddleware(client)
+	middleware := NewAuthMiddleware(client, nil)
 
 	handler := middleware.Authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Fatal("Handler should not be called")
@@ -154,7 +224,7 @@ func TestAuthMiddleware_MissingAuthHeader(t *testing.T) {
 
 func TestAuthMiddleware_InvalidAuthFormat(t *testing.T) {
 	client := auth.NewMemoryClient()
-	middleware := NewAuthMiddleware(client)
+	middleware := NewAuthMiddleware(client, nil)
 
 	handler := middleware.Authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Fatal("Handler should not be called")
@@ -179,7 +249,7 @@ func TestAuthMiddleware_ExpiredToken(t *testing.T) {
 		ExpiresAt: time.Now().Add(-time.Hour), // Expired
 	})
 
-	middleware := NewAuthMiddleware(client)
+	middleware := NewAuthMiddleware(client, nil)
 
 	handler := middleware.Authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Fatal("Handler should not be called for expired token")
@@ -317,7 +387,7 @@ func TestAuthMiddleware_NilClaims(t *testing.T) {
 	client := auth.NewMemoryClient()
 	// Don't add any token - ValidateToken will return error for unknown token
 
-	middleware := NewAuthMiddleware(client)
+	middleware := NewAuthMiddleware(client, nil)
 
 	handler := middleware.Authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Fatal("Handler should not be called for nil claims")

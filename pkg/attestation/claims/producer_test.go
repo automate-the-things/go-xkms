@@ -1,0 +1,124 @@
+package claims
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"testing"
+	"time"
+
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+)
+
+// decodeAs decodes a producer's JSON value into the Go shape a consumer
+// following the registered type would use, so a registered type that cannot
+// hold what a producer emits fails to decode or loses data.
+func decodeAs(typ Type, raw json.RawMessage) (any, error) {
+	var v any
+	switch typ {
+	case TypeString:
+		v = new(string)
+	case TypeInt:
+		v = new(int64)
+	case TypeBool:
+		v = new(bool)
+	case TypeDigest, TypeBytes:
+		v = new([]byte)
+	case TypeTime:
+		v = new(time.Time)
+	case TypeIndexedDigest:
+		v = new(map[uint32][]byte)
+	default:
+		return nil, fmt.Errorf("no consumer shape for type %q", typ)
+	}
+	if err := json.Unmarshal(raw, v); err != nil {
+		return nil, err
+	}
+	return v, nil
+}
+
+// producerFields marshals a producer value and returns its JSON members.
+func producerFields(t *testing.T, v any) map[string]json.RawMessage {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatal(err)
+	}
+	return fields
+}
+
+// TestPCRsTypeHoldsMultiRegisterQuote: the attester's PCRs are a map from
+// register index to digest. A consumer following the registered pcrs type
+// must keep every register of a multi-register quote under its index.
+func TestPCRsTypeHoldsMultiRegisterQuote(t *testing.T) {
+	req := appraisal.AppraiseQuoteRequest{PCRs: map[uint32][]byte{
+		0:  bytes.Repeat([]byte{0xa0}, 32),
+		7:  bytes.Repeat([]byte{0xa7}, 32),
+		14: bytes.Repeat([]byte{0xae}, 32),
+	}}
+	c, ok := Lookup("pcrs")
+	if !ok {
+		t.Fatal("pcrs is not registered")
+	}
+	v, err := decodeAs(c.Type, producerFields(t, req)["pcrs"])
+	if err != nil {
+		t.Fatalf("pcrs as registered type %q: %v", c.Type, err)
+	}
+	got, ok := v.(*map[uint32][]byte)
+	if !ok {
+		t.Fatalf("pcrs as registered type %q decodes to %T, want registers by index", c.Type, v)
+	}
+	if !maps.EqualFunc(*got, req.PCRs, bytes.Equal) {
+		t.Fatalf("pcrs = %x, want %x", *got, req.PCRs)
+	}
+}
+
+// TestAttestationResultClaimsRegistered: every claim the appraiser emits in
+// an attestation result is registered as appraiser-verified with a type that
+// holds the emitted value. The per-check detail list is not a claim.
+func TestAttestationResultClaimsRegistered(t *testing.T) {
+	// A forged-evidence verdict: not verified, and a cryptographic failure,
+	// which is the distinction between forged and merely missing evidence.
+	result := appraisal.AttestationResult{
+		Verified:             false,
+		CryptographicFailure: true,
+		ReferenceValues:      "baseline",
+		ManifestID:           "manifest",
+		Signer:               "signer",
+		BaselineSource:       appraisal.BaselineSourceSigned,
+		TrustAnchor:          "anchor",
+		BootState:            "verified",
+		KeyOrigin:            "generated",
+		AppraisedAt:          time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
+	}
+	fields := producerFields(t, result)
+	for name, raw := range fields {
+		if name == "checks" {
+			continue
+		}
+		c, ok := Lookup(name)
+		if !ok {
+			t.Errorf("result claim %s is not registered", name)
+			continue
+		}
+		if _, err := decodeAs(c.Type, raw); err != nil {
+			t.Errorf("result claim %s as registered type %q: %v", name, c.Type, err)
+		}
+	}
+	for _, name := range []string{"verified", "cryptographic_failure"} {
+		if err := Check(name, ClassVerified); err != nil {
+			t.Errorf("Check(%s, verified) = %v, want nil", name, err)
+		}
+	}
+	if c, ok := Lookup("cryptographic_failure"); ok {
+		v, err := decodeAs(c.Type, fields["cryptographic_failure"])
+		if err != nil || !*v.(*bool) {
+			t.Errorf("cryptographic_failure = %v, %v; want true", v, err)
+		}
+	}
+}
