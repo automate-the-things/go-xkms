@@ -74,7 +74,7 @@ Prefix: `routes.go:136`.
 |---|---|
 | GET | `/ca/bundle`, `/ca/certificate`, `/ca/crl`, `/ca/revoked/{serial}` |
 | POST | `/ca/sign-csr`, `/ca/issue`, `/ca/revoke`, `/ca/crl` |
-| POST | `/ca/tcg/ek`, `/ca/tcg/ak`, `/ca/tcg/sign-csr`, `/ca/tcg/enroll`, `/ca/tcg/enroll/complete`, `/ca/tcg/lak` |
+| POST | `/ca/tcg/ak`, `/ca/tcg/sign-csr`, `/ca/tcg/enroll`, `/ca/tcg/enroll/complete`, `/ca/tcg/lak` |
 
 Without a configured CA, `/ca/bundle` falls back to the generic bundle handler
 (`routes.go:272`, `:285`).
@@ -215,7 +215,7 @@ listener (`pkg/api/grpc/server.go:166`) and on the Unix socket
 | Sealing | `Seal`, `Unseal`, `CanSeal` |
 | FROST | `FrostGenerateKey`, `FrostImportKey`, `FrostListKeys`, `FrostGetKey`, `FrostDeleteKey`, `FrostGenerateNonces`, `FrostSignRound`, `FrostAggregate`, `FrostVerify` |
 | CA | `GetCABundle`, `GetCACertificate`, `SignCSR`, `IssueCertificate`, `RevokeCertificate`, `GenerateCRL`, `IsRevoked` |
-| TCG CA | `IssueEKCertificate`, `IssueAKCertificate`, `SignTCGCSR`, `EnrollDevice`, `IssueLAKCertificate` |
+| TCG CA | `IssueAKCertificate`, `SignTCGCSR`, `EnrollDevice`, `IssueLAKCertificate` |
 | Bootstrap | `BootstrapListenerKeys` |
 | PIN | `SetSOPIN`, `SetUserPIN`, `ChangeSOPIN`, `ChangeUserPIN`, `VerifySOPIN`, `VerifyUserPIN`, `GetLockoutStatus`, `ResetLockout` |
 | PIV | `ListPIVSlots`, `GetPIVCertificate`, `StorePIVCertificate`, `DeletePIVCertificate`, `GeneratePIVKey`, `ImportPIVCertificate`, `ExportPIVCertificate`, `GeneratePIVCSR` |
@@ -266,7 +266,7 @@ one optional `params_json` string argument (`pkg/mcptool/client.go:82-89`,
 | Certificates | `xkms.saveCert`, `xkms.getCert`, `xkms.deleteCert`, `xkms.listCerts`, `xkms.certExists`, `xkms.saveCertChain`, `xkms.getCertChain`, `xkms.getTLSCertificate` |
 | Sealing | `xkms.seal`, `xkms.unseal`, `xkms.canSeal` |
 | PIV | `xkms.listPIVSlots`, `xkms.getPIVCertificate`, `xkms.storePIVCertificate`, `xkms.deletePIVCertificate`, `xkms.generatePIVKey`, `xkms.importPIVCertificate`, `xkms.exportPIVCertificate`, `xkms.generatePIVCSR` |
-| CA | `xkms.ca.bundle`, `xkms.ca.certificate`, `xkms.ca.sign-csr`, `xkms.ca.issue`, `xkms.ca.revoke`, `xkms.ca.crl`, `xkms.ca.is-revoked`, `xkms.ca.tcg.issue-ek`, `xkms.ca.tcg.issue-ak`, `xkms.ca.tcg.sign-csr`, `xkms.ca.tcg.enroll`, `xkms.ca.tcg.issue-lak` |
+| CA | `xkms.ca.bundle`, `xkms.ca.certificate`, `xkms.ca.sign-csr`, `xkms.ca.issue`, `xkms.ca.revoke`, `xkms.ca.crl`, `xkms.ca.is-revoked`, `xkms.ca.tcg.issue-ak`, `xkms.ca.tcg.sign-csr`, `xkms.ca.tcg.enroll`, `xkms.ca.tcg.issue-lak` |
 | Bootstrap | `bootstrap.showKeys` |
 | PIN | `xkms.setSOPIN`, `xkms.setUserPIN`, `xkms.changeSOPIN`, `xkms.changeUserPIN`, `xkms.verifySOPIN`, `xkms.verifyUserPIN`, `xkms.getLockoutStatus`, `xkms.resetLockout` |
 | Tenants | `xkms.createTenant`, `xkms.getTenant`, `xkms.listTenants`, `xkms.deleteTenant`, `xkms.updateTenantEntitlements`, `xkms.updateTenantQuotas`, `xkms.getTenantTPMMode`, `xkms.setTenantTPMMode`, `xkms.tenantVTPMStatus`, `xkms.tenantVTPMStart`, `xkms.tenantVTPMStop` |

@@ -91,9 +91,21 @@ a tenant with `ca.ErrTenantRequired`. See
 
 ### TCG enrollment (`TCGCAService`)
 
+No API surface issues an EK certificate (go-xkms#2876, owner ruling 1965).
+The REST route `POST /api/v1/ca/tcg/ek`, the gRPC method
+`KeystoreService/IssueEKCertificate`, the MCP tool `xkms.ca.tcg.issue-ek`,
+the `xkmsctl ca tcg issue-ek` command and the SDK's `IssueEKCertificate`
+were removed with no backward compatibility: the route answers 404, the RPC
+`Unimplemented` and the tool `-32601` (method not found). They issued an EK
+certificate for a bare public key to any `certs:issue` caller, which cannot
+meet the TCG EK Credential Profile v2.6 §2.2 rule that the issuer satisfy
+itself the EK is resident in a genuine TPM. EK certificates come only from
+ACME `endorse-01` (see [`acme-issuance`](../acme-issuance/engineering.md))
+and the platform's own in-process `CA.IssueEKCertificate` path for its local
+TPM and vTPM.
+
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded | Auth / permission |
 |---|---|---|---|---|---|---|
-| Issue EK certificate | `POST /api/v1/ca/tcg/ek` | `IssueEKCertificate` | same as REST | **MISSING — docs/13** | `IssueEKCertificate` | `certs:generate` |
 | Issue AK certificate | `POST /api/v1/ca/tcg/ak` | `IssueAKCertificate` | same as REST | **MISSING — docs/13** | `IssueAKCertificate` | `certs:generate` |
 | Sign TCG CSR | `POST /api/v1/ca/tcg/sign-csr` | `SignTCGCSR` | same as REST | **MISSING — docs/13** | `SignTCGCSR` | `certs:generate` |
 | Enroll device (returns an activation challenge, no certificate) | `POST /api/v1/ca/tcg/enroll` | `EnrollDevice` | same as REST | `xkms.ca.tcg.enroll` | `EnrollDevice` | `certs:generate` |
