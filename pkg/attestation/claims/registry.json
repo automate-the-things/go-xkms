@@ -18,6 +18,9 @@
     {"name": "reference_values", "type": "string", "layer": "node", "classes": ["declared"], "default": "customer", "floor": "member", "mandatory": false},
     {"name": "manifest_id", "type": "string", "layer": "node", "classes": ["endorsed"], "default": "customer", "floor": "member", "mandatory": false},
     {"name": "signer", "type": "string", "layer": "node", "classes": ["endorsed"], "default": "member", "floor": "public", "mandatory": false},
+    {"name": "profile", "type": "string", "layer": "node", "classes": ["endorsed"], "default": "member", "floor": "public", "mandatory": false},
+    {"name": "not_before", "type": "time", "layer": "node", "classes": ["endorsed"], "default": "member", "floor": "public", "mandatory": false},
+    {"name": "not_after", "type": "time", "layer": "node", "classes": ["endorsed"], "default": "member", "floor": "public", "mandatory": false},
     {"name": "baseline_source", "type": "string", "layer": "node", "classes": ["verified"], "default": "member", "floor": "public", "mandatory": false}
   ]
 }

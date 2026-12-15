@@ -3,6 +3,7 @@ package claims
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"testing"
@@ -159,6 +160,51 @@ func TestAttestationResultClaimsRegistered(t *testing.T) {
 		v, err := decodeAs(c.Type, fields["cryptographic_failure"])
 		if err != nil || !*v.(*bool) {
 			t.Errorf("cryptographic_failure = %v, %v; want true", v, err)
+		}
+	}
+}
+
+
+// TestSignedManifestClaimsEndorsed: the stored record of a verified signed
+// CoRIM copies the manifest identity, profile, signer and validity interval
+// from the manifest. Each is registered as endorsed, with a type that holds
+// what the record emits, so a consumer keeps the provenance of the expiry
+// instead of falling through to the declared-only rule.
+func TestSignedManifestClaimsEndorsed(t *testing.T) {
+	notBefore := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	notAfter := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	record := appraisal.ReferenceValues{
+		Name:       "baseline",
+		ManifestID: "manifest",
+		Profile:    "tag:example.com,2026:tpm",
+		Signer:     "signer",
+		NotBefore:  notBefore,
+		NotAfter:   notAfter,
+	}
+	fields := producerFields(t, record)
+	for _, name := range []string{"manifest_id", "profile", "signer", "not_before", "not_after"} {
+		raw, ok := fields[name]
+		if !ok {
+			t.Fatalf("the signed manifest record carries no %s", name)
+		}
+		c, ok := Lookup(name)
+		if !ok {
+			t.Fatalf("signed manifest claim %s is not registered", name)
+		}
+		v, err := decodeAs(c.Type, raw)
+		if err != nil {
+			t.Fatalf("%s as registered type %q: %v", name, c.Type, err)
+		}
+		if err := Check(name, ClassEndorsed); err != nil {
+			t.Fatalf("Check(%s, endorsed) = %v, want nil", name, err)
+		}
+		if err := Check(name, ClassDeclared); !errors.Is(err, ErrClassNotAllowed) {
+			t.Fatalf("Check(%s, declared) = %v, want ErrClassNotAllowed", name, err)
+		}
+		if name == "not_after" {
+			if got, ok := v.(*time.Time); !ok || !got.Equal(notAfter) {
+				t.Fatalf("not_after = %v, want %v", v, notAfter)
+			}
 		}
 	}
 }

@@ -20,6 +20,9 @@ layer node
   reference_values type=string classes=[declared] default=customer floor=member mandatory=false
   manifest_id type=string classes=[endorsed] default=customer floor=member mandatory=false
   signer type=string classes=[endorsed] default=member floor=public mandatory=false
+  profile type=string classes=[endorsed] default=member floor=public mandatory=false
+  not_before type=time classes=[endorsed] default=member floor=public mandatory=false
+  not_after type=time classes=[endorsed] default=member floor=public mandatory=false
   baseline_source type=string classes=[verified] default=member floor=public mandatory=false
 layer vm
 layer unit
