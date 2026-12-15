@@ -168,7 +168,10 @@ account's tenant approves it through `POST /api/v1/tenants/{id}/endorsements`
 ([Admin API tenant routes](#admin-api-tenant-routes)), and the finalize payload
 carries the same request as `endorsementRequest`. Finalize takes the approval
 once and records the approving admin on the EK certificate
-(`endorsement.OIDEndorser`):
+(`endorsement.OIDEndorser`). `acmeclient.RequestEndorsementKeyCertificate`
+sends the request from `EnrollmentConfig.EndorsementRequest`, after refusing
+(`malformed`, no order opened) one that does not parse or names another EK
+than the TPM's; without one it sends only the CSR.
 
 | Condition | Problem |
 |---|---|
