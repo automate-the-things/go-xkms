@@ -39,6 +39,8 @@ type fakeNodeUsers struct {
 	bindings  []string
 	updateErr error
 	bindErr   error
+	// activations records the activation verbs the node served.
+	activations []string
 }
 
 func (f *fakeNodeUsers) record(ctx context.Context) {
@@ -102,6 +104,35 @@ func (f *fakeNodeUsers) AddCertBinding(ctx context.Context, userID uint64, thumb
 	}
 	f.bindings = append(f.bindings, thumbprint)
 	return f.users[userID], nil
+}
+
+// ActivatePending is the node store's PendingActivator: it refuses any
+// account that is not pending, as the store's conditional commit does.
+func (f *fakeNodeUsers) ActivatePending(ctx context.Context, userID uint64) (*qrdbsdk.User, error) {
+	f.record(ctx)
+	u := *f.users[userID]
+	if u.Lifecycle != qrdbsdk.LifecyclePending {
+		return nil, &qrdbtransport.AccountNotPendingError{ID: userID, Lifecycle: string(u.Lifecycle)}
+	}
+	f.activations = append(f.activations, "ActivatePending")
+	u.Lifecycle = qrdbsdk.LifecycleActive
+	return &u, nil
+}
+
+// ActivateWithCertBinding is the node store's CertActivator: it refuses any
+// account that is not pending or already holds a binding.
+func (f *fakeNodeUsers) ActivateWithCertBinding(ctx context.Context, userID uint64, thumbprint string, _ int64) (*qrdbsdk.User, error) {
+	f.record(ctx)
+	u := *f.users[userID]
+	if u.Lifecycle != qrdbsdk.LifecyclePending || len(u.CertBindings) > 0 {
+		return nil, &qrdbtransport.AccountNotPendingError{
+			ID: userID, Lifecycle: string(u.Lifecycle), HasCredential: len(u.CertBindings) > 0,
+		}
+	}
+	f.activations = append(f.activations, "ActivateWithCertBinding:"+thumbprint)
+	u.Lifecycle = qrdbsdk.LifecycleActive
+	u.CertBindings = []qrdbsdk.CertBinding{{Thumbprint: thumbprint}}
+	return &u, nil
 }
 
 // recordingUserClient is the authorized client: it names each verb it serves.
@@ -323,6 +354,66 @@ func TestCeremonyUsers_AddCertBinding(t *testing.T) {
 	node.bindErr = errors.New("bind refused")
 	_, err = users.AddCertBinding(ctx, 2, "tp-again", 0)
 	assert.ErrorIs(t, err, node.bindErr)
+}
+
+// TestCeremonyUsers_ActivatePending pins invitation activation on an
+// unauthenticated context: a pending member of the tenant is activated
+// through the node service's conditional commit, never the authorized
+// client, and a non-member or non-pending account is refused.
+func TestCeremonyUsers_ActivatePending(t *testing.T) {
+	ctx := context.Background()
+	users, node, authorized := newCeremonyFixture()
+
+	u, err := users.ActivatePending(ctx, 2)
+	require.NoError(t, err)
+	assert.Equal(t, uint64(2), u.ID)
+	assert.Equal(t, string(qrdbsdk.LifecycleActive), u.Lifecycle)
+	assert.Equal(t, []string{"ActivatePending"}, node.activations)
+	assert.Contains(t, node.tenants, ceremonyTenant)
+
+	_, err = users.ActivatePending(ctx, 1)
+	var notPending *qrdbtransport.AccountNotPendingError
+	assert.ErrorAs(t, err, &notPending, "an active account is not activated again")
+
+	_, err = users.ActivatePending(ctx, 3)
+	var notFound *qrdbtransport.UserNotFoundError
+	assert.ErrorAs(t, err, &notFound, "another tenant's account is not found")
+
+	assert.Equal(t, []string{"ActivatePending"}, node.activations)
+	assert.Empty(t, authorized.calls)
+}
+
+// TestCeremonyUsers_ActivateWithCertBinding pins the bind-and-activate
+// commit on an unauthenticated context: a pending member holding no binding
+// gets its first credential through the node service in one call; a
+// non-member, an active account or a pending one already bound is refused.
+func TestCeremonyUsers_ActivateWithCertBinding(t *testing.T) {
+	ctx := context.Background()
+	users, node, authorized := newCeremonyFixture()
+
+	u, err := users.ActivateWithCertBinding(ctx, 2, "tp-invite", 0)
+	require.NoError(t, err)
+	assert.Equal(t, uint64(2), u.ID)
+	assert.Equal(t, string(qrdbsdk.LifecycleActive), u.Lifecycle)
+	require.Len(t, u.CertBindings, 1)
+	assert.Equal(t, "tp-invite", u.CertBindings[0].Thumbprint)
+	assert.Equal(t, []string{"ActivateWithCertBinding:tp-invite"}, node.activations)
+	assert.Contains(t, node.tenants, ceremonyTenant)
+
+	var notPending *qrdbtransport.AccountNotPendingError
+	_, err = users.ActivateWithCertBinding(ctx, 1, "tp-active", 0)
+	assert.ErrorAs(t, err, &notPending, "an active account is not activated again")
+
+	node.users[2].CertBindings = []qrdbsdk.CertBinding{{Thumbprint: "tp-held"}}
+	_, err = users.ActivateWithCertBinding(ctx, 2, "tp-again", 0)
+	assert.ErrorAs(t, err, &notPending, "a pending account holding a binding is refused")
+
+	_, err = users.ActivateWithCertBinding(ctx, 3, "tp-other", 0)
+	var notFound *qrdbtransport.UserNotFoundError
+	assert.ErrorAs(t, err, &notFound, "another tenant's account is not found")
+
+	assert.Equal(t, []string{"ActivateWithCertBinding:tp-invite"}, node.activations)
+	assert.Empty(t, authorized.calls)
 }
 
 // TestCeremonyUsers_OtherVerbsKeepTheAuthorizedClient verifies every verb
