@@ -27,8 +27,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
-	"github.com/jeremyhahn/go-xkms/sdk/go/attestation/android"
-	"github.com/jeremyhahn/go-xkms/sdk/go/attestation/appraisal/appraisaltest"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	"github.com/jeremyhahn/go-xkms/sdk/go/truststore"
 	"github.com/jeremyhahn/go-xkms/sdk/go/xkmstest"
