@@ -120,7 +120,6 @@ var (
 	ErrNonce     = errors.New("gpu: report not for the verifier's challenge nonce")
 )
 
-// Verify verifies ev against the vendor roots in opts and its binding to vm.
 // Verify verifies ev and its binding to vm, and returns its claims. It
 // refuses, in this order: a report that does not parse as an SPDM 1.1
 // GET_MEASUREMENTS exchange with a signature requested ([ErrMalformed]); a
