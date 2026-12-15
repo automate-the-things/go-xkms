@@ -32,6 +32,7 @@ import (
 	"github.com/google/go-tpm/tpm2"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/internal/akchain"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 )
@@ -960,7 +961,7 @@ func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, ch
 	if err != nil {
 		return nil, AppraisalCheck{Name: AppraisalCheckAKCertificate, Outcome: AppraisalForged, Reason: "attestation key certificate does not parse: " + err.Error()}, "", nil
 	}
-	key, root, err := evidence.VerifyAKCertificateChain(leaf, extra, evidence.AKCertificateOptions{Roots: pool, Now: now})
+	key, root, err := akchain.Verify(leaf, extra, akchain.Options{Roots: pool, Now: now})
 	if err != nil {
 		return nil, evidenceCheck(AppraisalCheckAKCertificate, err), "", nil
 	}
