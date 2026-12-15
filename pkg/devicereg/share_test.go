@@ -233,6 +233,73 @@ func TestShareConcurrentAcrossRegistries(t *testing.T) {
 	}
 }
 
+// pauseKV is a memory store whose first compare-and-swap signals arrived
+// and waits on release before it runs.
+type pauseKV struct {
+	*qrdbsdk.MemoryKVStore
+	once    sync.Once
+	arrived chan struct{}
+	release chan struct{}
+}
+
+func (kv *pauseKV) CompareAndSwap(ctx context.Context, key string, old, next []byte) (bool, error) {
+	kv.once.Do(func() {
+		close(kv.arrived)
+		<-kv.release
+	})
+	return kv.MemoryKVStore.CompareAndSwap(ctx, key, old, next)
+}
+
+// TestShareRechecksRevocationAfterLostSwap holds that a Share paused before
+// its first swap, while a second registry revokes the device, loses that
+// swap, rereads the revoked record and refuses with ErrDeviceRevoked,
+// leaving the share list unchanged.
+func TestShareRechecksRevocationAfterLostSwap(t *testing.T) {
+	ctx := context.Background()
+	mem := qrdbsdk.NewMemoryKVStore()
+	other, err := NewRegistry(dao.NewStoreFactory(mem))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pairShared(t, other, "acme", "d1")
+	if err := other.Share(ctx, "acme", "d1", Share{Subject: "bob", SharedAt: pairedAt}); err != nil {
+		t.Fatal(err)
+	}
+	kv := &pauseKV{MemoryKVStore: mem, arrived: make(chan struct{}), release: make(chan struct{})}
+	paused, err := NewRegistry(dao.NewStoreFactory(kv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- paused.Share(ctx, "acme", "d1", Share{Subject: "carol", SharedAt: pairedAt})
+	}()
+	select {
+	case <-kv.arrived:
+	case err := <-done:
+		t.Fatalf("Share returned %v before its first swap", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("Share never reached its first swap")
+	}
+	if err := other.Revoke(ctx, "acme", "d1", pairedAt.Add(time.Hour)); err != nil {
+		t.Fatalf("Revoke while Share is paused: %v", err)
+	}
+	close(kv.release)
+	if err := <-done; !errors.Is(err, ErrDeviceRevoked) {
+		t.Fatalf("Share after a concurrent revoke = %v; want ErrDeviceRevoked", err)
+	}
+	got, err := other.Get(ctx, "acme", "d1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.RevokedAt == nil {
+		t.Fatal("device not revoked")
+	}
+	if want := []string{"bob"}; fmt.Sprint(subjects(got.Shares)) != fmt.Sprint(want) {
+		t.Fatalf("shares after the refused share = %v; want %v", subjects(got.Shares), want)
+	}
+}
+
 // TestShareRefusesNonAtomicStore holds that Share and Unshare on a store
 // without compare-and-swap are refused and write nothing.
 func TestShareRefusesNonAtomicStore(t *testing.T) {
