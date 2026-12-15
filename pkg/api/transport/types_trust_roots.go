@@ -21,7 +21,8 @@ type TrustRoot struct {
 
 	// Purpose is the root's classification: "general", "user-ca",
 	// "bootstrap-ca", "tpm-manufacturer", "android-hardware",
-	// "idevid-issuer", "image-signer", or "synced" for a quarantined root.
+	// "idevid-issuer", "image-signer", "vm-vendor", or "synced" for a
+	// quarantined root.
 	Purpose string `json:"purpose"`
 
 	Subject   string `json:"subject"`
