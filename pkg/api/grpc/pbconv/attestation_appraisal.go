@@ -16,6 +16,7 @@ package pbconv
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
@@ -24,6 +25,7 @@ import (
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 )
 
 // AttestationEndorsementToProto converts a trust anchor to its proto form.
@@ -269,6 +271,12 @@ func AttestationResultToProto(r *transport.AttestationResult) *pb.AttestationRes
 			Name: c.Name, Outcome: string(c.Outcome), Reason: c.Reason,
 		})
 	}
+	for _, p := range r.TrustRootLists {
+		out.TrustRootLists = append(out.TrustRootLists, &pb.TrustRootListPosition{
+			Purpose: string(p.Purpose), Authority: p.Authority, Sequence: p.Sequence,
+			Digest: p.Digest, IssuedAt: timeToProto(p.IssuedAt),
+		})
+	}
 	return out
 }
 
@@ -293,6 +301,12 @@ func AttestationResultFromProto(r *pb.AttestationResult) *transport.AttestationR
 	for _, c := range r.GetChecks() {
 		out.Checks = append(out.Checks, appraisal.AppraisalCheck{
 			Name: c.GetName(), Outcome: appraisal.AppraisalOutcome(c.GetOutcome()), Reason: c.GetReason(),
+		})
+	}
+	for _, p := range r.GetTrustRootLists() {
+		out.TrustRootLists = append(out.TrustRootLists, truststore.RootListPosition{
+			Purpose: truststore.CertPurpose(p.GetPurpose()), Authority: p.GetAuthority(), Sequence: p.GetSequence(),
+			Digest: p.GetDigest(), IssuedAt: timeFromProto(p.GetIssuedAt()),
 		})
 	}
 	return out
@@ -393,7 +407,7 @@ func (c AttestationAppraisalClient) AppraiseAttestationQuote(ctx context.Context
 		return nil, ErrNilRequest
 	}
 	if req.LaunchLog != nil {
-		return nil, ErrLaunchLogNotCarried
+		return nil, errLaunchLogNotCarried
 	}
 	resp, err := c.Client.AppraiseAttestationQuote(ctx, AppraiseAttestationQuoteRequestToProto(req))
 	if err != nil {
@@ -402,10 +416,11 @@ func (c AttestationAppraisalClient) AppraiseAttestationQuote(ctx context.Context
 	return AttestationResultFromProto(resp), nil
 }
 
-// ErrLaunchLogNotCarried refuses a request carrying a launch log: the gRPC
+// errLaunchLogNotCarried refuses a request carrying a launch log: the gRPC
 // request has no launch-log field, and a quote sent without the log it was
 // read with would be judged on different evidence than the caller holds.
-var ErrLaunchLogNotCarried = errors.New("pbconv: the gRPC transport does not carry a launch log; appraise it over REST or QUIC")
+// Callers match the standard errors.ErrUnsupported it wraps.
+var errLaunchLogNotCarried = fmt.Errorf("pbconv: the gRPC transport does not carry a launch log; appraise it over REST or QUIC: %w", errors.ErrUnsupported)
 
 // EvidenceRefusalStatus returns the gRPC status of a classified appraisal
 // error, with appraisal.EvidenceRefusedCode in its details when err is a

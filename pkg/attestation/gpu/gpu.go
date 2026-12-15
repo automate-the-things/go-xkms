@@ -17,6 +17,7 @@ import (
 	"crypto/subtle"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -26,8 +27,8 @@ import (
 const FormatSPDMMeasurements = "gpu-spdm-measurements"
 
 // ClaimsProfile names the claims a verified GPU report bound to a verified
-// confidential VM report yields. [Verify] does not emit it until a VM report
-// verifier exists: the VM report it binds to is unverified bytes.
+// confidential VM report yields. [Verify] emits it only when
+// [Options.VerifyVMReport] is set and verifies the VM report.
 const ClaimsProfile = "gpu-confidential"
 
 // ProfileGPUMeasured names the claims of a verified GPU report whose VM
@@ -77,6 +78,14 @@ type Options struct {
 	// Nonce is the verifier's own fresh challenge, the nonce the GPU request
 	// must carry. A zero (empty) nonce refuses every report.
 	Nonce [NonceSize]byte
+	// VerifyVMReport verifies the VM report's signature and platform: an
+	// SNP report to the AMD root, a TD quote to the Intel root, under the
+	// caller's policy. It returns nil only for a report it verified. When it
+	// is set and returns nil, a bound GPU report yields [ClaimsProfile]; when
+	// it returns an error, [Verify] refuses with [ErrVMReport]. When it is
+	// nil, the VM report stays unverified bytes and a bound GPU report yields
+	// [ProfileGPUMeasured].
+	VerifyVMReport func(VMReport) error
 }
 
 // Measurement is one signed SPDM measurement block.
@@ -96,9 +105,9 @@ type Claims struct {
 	// Profile is [ClaimsProfile] when VMReportVerified, else
 	// [ProfileGPUMeasured].
 	Profile string
-	// VMReportVerified reports whether the VM report's signature and
-	// platform were verified. It is false from [Verify]: no VM report
-	// verifier exists yet, so the VM report is unverified bytes.
+	// VMReportVerified reports whether [Options.VerifyVMReport] verified
+	// the VM report's signature and platform. It is false when no VM report
+	// verifier was given: the VM report is then unverified bytes.
 	VMReportVerified bool
 	// Nonce is the requester nonce, the value bound to the VM report.
 	Nonce [NonceSize]byte
@@ -131,12 +140,14 @@ var (
 // opts.Nonce, or an empty opts.Nonce ([ErrNonce]); a VM report that is not an SNP
 // report or a version-4 TD quote ([ErrVMReport]); and a VM report whose
 // report data is not the requester nonce followed by 32 zero bytes
-// ([ErrUnbound]).
+// ([ErrUnbound]); and, when opts.VerifyVMReport is set, a VM report it does
+// not verify ([ErrVMReport], wrapping its error).
 //
-// The VM side is unverified: nothing here checks the VM report's signature
-// or platform, and no VM report verifier exists yet, so anyone can build VM
-// report bytes that carry the nonce. Verify therefore returns
-// [ProfileGPUMeasured] with VMReportVerified false, never [ClaimsProfile].
+// Verify checks no VM report signature or platform itself. Without
+// opts.VerifyVMReport anyone can build VM report bytes that carry the
+// nonce, so Verify returns [ProfileGPUMeasured] with VMReportVerified
+// false; only a VM report opts.VerifyVMReport verified yields
+// [ClaimsProfile] with VMReportVerified true.
 func Verify(ev Evidence, vm VMReport, opts Options) (*Claims, error) {
 	ex, err := parseExchange(ev.Request, ev.Response)
 	if err != nil {
@@ -167,12 +178,19 @@ func Verify(ev Evidence, vm VMReport, opts Options) (*Claims, error) {
 	if subtle.ConstantTimeCompare(reportData[NonceSize:], zero[:]) != 1 {
 		return nil, ErrUnbound
 	}
-	// The VM report is unverified bytes: never the confidential profile.
+	profile, verified := ProfileGPUMeasured, false
+	if opts.VerifyVMReport != nil {
+		if err := opts.VerifyVMReport(vm); err != nil {
+			return nil, fmt.Errorf("%w: %s report not verified: %w", ErrVMReport, vm.Format, err)
+		}
+		profile, verified = ClaimsProfile, true
+	}
 	return &Claims{
-		Profile:      ProfileGPUMeasured,
-		Nonce:        ex.nonce,
-		Measurements: ex.measurements,
-		OpaqueData:   ex.opaque,
-		Device:       leaf,
+		Profile:          profile,
+		VMReportVerified: verified,
+		Nonce:            ex.nonce,
+		Measurements:     ex.measurements,
+		OpaqueData:       ex.opaque,
+		Device:           leaf,
 	}, nil
 }
