@@ -277,6 +277,11 @@ var rpcMethods = map[string]rpcMethod{
 	"xkms.signOTAImage":            handle(auth.ResourceKeys, auth.ActionSign, (*Server).handleSignOTAImage),
 	"xkms.exportOTAImagePublicKey": handle(auth.ResourceKeys, auth.ActionGet, (*Server).handleExportOTAImagePublicKey),
 
+	// Paired devices (device-registry) in the caller's tenant: the device:*
+	// family, which go-qrdb grants to the tenant Admin and Owner roles.
+	"device.pair":   handle(auth.ResourceDevice, auth.ActionPair, (*Server).handlePairDevice),
+	"device.revoke": handle(auth.ResourceDevice, auth.ActionRevoke, (*Server).handleRevokeDevice),
+
 	// Key versions: listing reads like listing keys; enabling and disabling
 	// versions is rotation lifecycle management; retiring destroys a
 	// version's key material, as deleting a key does.
