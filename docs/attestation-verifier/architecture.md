@@ -570,6 +570,36 @@ under `ECDSA-SHA256`), stops startup: `NewIssuer` signs and verifies one probe
 payload before it returns. Without the section the Verifier appraises as
 before and issues no results.
 
+## Claim registry
+
+SPEC row `attestation-results` (#2820) names the claim registry as one of
+the pieces that come first. `pkg/attestation/claims` (#2793) is that
+registry: the one list of claim names evidence, appraisal results and
+manifests may carry. `registry.json`, embedded and versioned, gives each
+claim its value type, its layer, the classes it may carry and its
+disclosure levels, and marks the claims a result must carry.
+
+- **Classes.** `measured` (recorded by a measuring root), `verified`
+  (checked by the appraiser), `endorsed` (vouched for by a signer) or
+  `declared` (asserted by whoever supplied it). `Check(name, class)` refuses
+  a class the claim does not allow, and accepts a name the registry does not
+  know only as `declared`.
+- **Disclosure.** Each claim has a default level and a floor, the widest
+  level policy may open it to, from the widest to the narrowest: `public`,
+  `member`, `customer`, `party`. The floor never sits above the default.
+- **Mandatory claims.** Every claim states `mandatory` as an explicit
+  boolean; an omitted or null member is refused at load.
+- **Names follow the producers.** A claim is registered under the name its
+  producer serializes: the AK chain is `ak_certificate_pem`, as the
+  appraisal request and the peer evidence transport carry it; the nonce is
+  `verified`, since the appraiser checks its binding to the signed quote;
+  the signed manifest's `manifest_id`, `profile`, `signer`, `not_before` and
+  `not_after` are `endorsed`; the HSM's security-event record is a
+  `firmware`-layer claim about the device.
+
+The loaded registry is not exported: `Lookup`, `ByLayer` and `Check` read
+it and hand out copies, so a caller cannot change what `Check` allows.
+
 ## What this feature deliberately does not do
 
 - **It does not generate attestations.** `AttestKey` and
