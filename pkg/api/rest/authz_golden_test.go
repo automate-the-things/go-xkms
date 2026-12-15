@@ -188,6 +188,8 @@ var goldenRESTPermissions = map[string]string{
 	"POST /api/v1/ota-image-keys/{board}/rotate":                 "keys:rotate",
 	"GET /api/v1/ota-image-keys/{board}/public-key":              "keys:get",
 	"POST /api/v1/ota-image-keys/{board}/sign":                   "keys:sign",
+	"POST /api/v1/devices":                                       "device:pair",
+	"POST /api/v1/devices/{id}/revoke":                           "device:revoke",
 	"POST /api/v1/passwords/":                                    "passwords:write",
 	"POST /api/v1/passwords/access-mode":                         "passwords:write",
 	"POST /api/v1/passwords/generate":                            "passwords:generate",
