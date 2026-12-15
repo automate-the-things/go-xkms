@@ -116,7 +116,6 @@ func TestLoadReferenceSigner_Invalid(t *testing.T) {
 	}
 }
 
-
 // TestLoadReferenceSigner_RefusesAMixedBundle proves a file naming both a
 // pinned PUBLIC KEY and CERTIFICATE roots is refused when it is loaded, in
 // either block order: refvalue.VerifySigned takes exactly one trust source,
