@@ -154,7 +154,7 @@ func (t *Token) Marshal() []byte {
 // input is the token_input the authenticator signs: the token without its
 // authenticator.
 func (t *Token) input() []byte {
-	b := make([]byte, 0, TokenSize)
+	b := make([]byte, 0, tokenInputSize)
 	b = binary.BigEndian.AppendUint16(b, t.TokenType)
 	b = append(b, t.Nonce[:]...)
 	b = append(b, t.ChallengeDigest[:]...)
