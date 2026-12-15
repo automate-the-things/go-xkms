@@ -141,7 +141,6 @@ func TestRequestedBaselineNameIsDeclared(t *testing.T) {
 	}
 }
 
-
 // TestNonceIsVerifiedChallenge: the nonce is qualifying data the verifier
 // issued, not a value a measuring root recorded. The appraiser checks that
 // the signed quote carries it, so a successful freshness check reports it as
@@ -223,8 +222,27 @@ func TestByLayerAndLookupAgree(t *testing.T) {
 	if again, _ := Lookup("pcrs"); again.Allows(ClassDeclared) {
 		t.Fatal("a caller's edit to a returned claim reached the registry")
 	}
+	// ByLayer must hand out deep copies too: an edit to the classes of a
+	// claim it returned must not change what Check allows.
+	mutated := false
+	for _, c := range ByLayer(LayerFirmware) {
+		if c.Name == "pcrs" {
+			for i := range c.Classes {
+				c.Classes[i] = ClassDeclared
+			}
+			mutated = true
+		}
+	}
+	if !mutated {
+		t.Fatal("ByLayer(firmware) does not return pcrs")
+	}
+	if err := Check("pcrs", ClassDeclared); !errors.Is(err, ErrClassNotAllowed) {
+		t.Fatalf("after editing a ByLayer copy, Check(pcrs, declared) = %v, want ErrClassNotAllowed", err)
+	}
+	if again, _ := Lookup("pcrs"); again.Allows(ClassDeclared) {
+		t.Fatal("a caller's edit to a claim from ByLayer reached the registry")
+	}
 }
-
 
 // TestSecurityEventsDeviceFirmwareLayer: the security-event record is
 // written by the HSM's tamper-response firmware and read from the device, so
@@ -299,7 +317,6 @@ func TestLoadRefusals(t *testing.T) {
 		})
 	}
 }
-
 
 // TestMandatoryExplicitValues: an explicit true or false is kept as given.
 func TestMandatoryExplicitValues(t *testing.T) {

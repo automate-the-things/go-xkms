@@ -80,7 +80,6 @@ func TestPCRsTypeHoldsMultiRegisterQuote(t *testing.T) {
 	}
 }
 
-
 // TestAKCertificateUnderProducerName: quote evidence carries the AK
 // certificate chain as ak_certificate_pem, both in the appraisal request and
 // in the peer evidence transport. The registry must know the claim under
@@ -163,7 +162,6 @@ func TestAttestationResultClaimsRegistered(t *testing.T) {
 		}
 	}
 }
-
 
 // TestSignedManifestClaimsEndorsed: the stored record of a verified signed
 // CoRIM copies the manifest identity, profile, signer and validity interval
