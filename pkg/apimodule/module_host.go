@@ -187,10 +187,15 @@ func (m *Module) hostStores(x *xkms.XKMSService) *compose.Stores {
 				rbac = client.RBAC()
 			}
 			x.SetAuthorizer(auth.NewAuthorizer(hostRBAC{RBACClient: rbac, target: m.tenantTarget}))
-			x.SetTenantTargetAuthorizer(m.tenantTarget)
 		case client != nil:
 			x.SetAuthorizer(auth.NewAuthorizer(client.RBAC()))
 		}
+	}
+	// A request naming another tenant is the host's decision on that
+	// tenant whatever decides the caller's own, an authorizer the host
+	// set on the service included.
+	if m.tenantTarget != nil {
+		x.SetTenantTargetAuthorizer(m.tenantTarget)
 	}
 	if client != nil {
 		// The decisions the service enforces are audited on the host

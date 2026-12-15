@@ -102,3 +102,37 @@ func TestCrossTenant_RefreshResolverNeverResolvesThroughAnotherTenant(t *testing
 	require.NoError(t, err)
 	assert.Equal(t, []string{ceremonyTenant}, asked, "only the token's own tenant is asked")
 }
+
+// foreignRefreshResolver resolves every subject to an account of tenant.
+type foreignRefreshResolver struct{ tenant string }
+
+func (f foreignRefreshResolver) ResolveUser(_ context.Context, id *Identity) (*Identity, error) {
+	out := *id
+	out.TenantID = f.tenant
+	return &out, nil
+}
+
+// TestCrossTenant_RefreshFallbackNeverRotatesIntoAnotherTenant: with no
+// tenant user client, the system resolver answers; an account it resolves
+// in another tenant than the verified claim must refuse the refresh rather
+// than rotate the family into that tenant.
+func TestCrossTenant_RefreshFallbackNeverRotatesIntoAnotherTenant(t *testing.T) {
+	ctx := context.Background()
+	for name, tc := range map[string]struct{ claim, resolved string }{
+		"tenant claim, foreign account": {claim: ceremonyTenant, resolved: "tenant-x"},
+		"tenant claim, system account":  {claim: ceremonyTenant, resolved: "system"},
+		"system claim, tenant account":  {claim: "system", resolved: ceremonyTenant},
+		"no claim, tenant account":      {claim: "", resolved: ceremonyTenant},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := NewTenantUserResolver("system", foreignRefreshResolver{tenant: tc.resolved}, nil)
+			_, err := r.ResolveUser(ctx, &Identity{Subject: "subject", TenantID: tc.claim})
+			require.ErrorIs(t, err, ErrRefreshSubjectNotFound)
+		})
+	}
+	for _, claim := range []string{"", "system"} {
+		r := NewTenantUserResolver("system", foreignRefreshResolver{tenant: "system"}, nil)
+		_, err := r.ResolveUser(ctx, &Identity{Subject: "subject", TenantID: claim})
+		require.NoError(t, err, "a system subject still refreshes (claim %q)", claim)
+	}
+}

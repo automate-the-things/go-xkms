@@ -36,9 +36,52 @@ func (f *lookupTenantServicer) GetTenant(context.Context, string) (*qrdbsdk.Serv
 	return f.info, f.err
 }
 
+// activeTenant is go-qrdb's directory entry of an active tenant acme.
+func activeTenant() *qrdbsdk.ServiceTenantInfo {
+	return &qrdbsdk.ServiceTenantInfo{ID: "acme", Status: qrdbsdk.TenantStatusActive}
+}
+
+// go-qrdb's operational status is what an administrator changes
+// (UpdateTenantStatus): a directory entry that is not active refuses login
+// and refresh even when the local CA record is absent or active, and an
+// empty status (a record older than the field) fails closed.
+func TestWebAuthnTenantExists_DirectoryStatusNotActiveIsNotFound(t *testing.T) {
+	for name, status := range map[string]qrdbsdk.TenantStatus{
+		"suspended": qrdbsdk.TenantStatusSuspended,
+		"disabled":  qrdbsdk.TenantStatusDisabled,
+		"empty":     "",
+	} {
+		for recName, records := range map[string]TenantRecords{
+			"no record":     nil,
+			"active record": &recordsFake{record: &transport.TenantRecord{Status: transport.TenantStatusActive}},
+		} {
+			t.Run(name+"/"+recName, func(t *testing.T) {
+				svc := &XKMSService{}
+				svc.SetTenantService(&lookupTenantServicer{info: &qrdbsdk.ServiceTenantInfo{ID: "acme", Status: status}})
+				if records != nil {
+					svc.SetTenantRecords(records)
+				}
+				ok, err := svc.WebAuthnTenantExists(context.Background(), "acme")
+				require.NoError(t, err)
+				assert.False(t, ok)
+			})
+		}
+	}
+}
+
+// A directory answer naming another tenant is not a match.
+func TestWebAuthnTenantExists_DirectoryEntryForAnotherTenantIsNotFound(t *testing.T) {
+	svc := &XKMSService{}
+	svc.SetTenantService(&lookupTenantServicer{info: &qrdbsdk.ServiceTenantInfo{ID: "other", Status: qrdbsdk.TenantStatusActive}})
+
+	ok, err := svc.WebAuthnTenantExists(context.Background(), "acme")
+	require.NoError(t, err)
+	assert.False(t, ok)
+}
+
 func TestWebAuthnTenantExists_FoundTenant(t *testing.T) {
 	svc := &XKMSService{}
-	svc.SetTenantService(&lookupTenantServicer{info: &qrdbsdk.ServiceTenantInfo{ID: "acme"}})
+	svc.SetTenantService(&lookupTenantServicer{info: activeTenant()})
 
 	ok, err := svc.WebAuthnTenantExists(context.Background(), "acme")
 	require.NoError(t, err)
@@ -94,7 +137,7 @@ func (f *recordsFake) TenantRecord(context.Context, string) (*transport.TenantRe
 // must read as unknown, as GetTenantDetail does, so login falls to a decoy.
 func TestWebAuthnTenantExists_DeletedRecordIsUnknown(t *testing.T) {
 	svc := &XKMSService{}
-	svc.SetTenantService(&lookupTenantServicer{info: &qrdbsdk.ServiceTenantInfo{ID: "acme"}})
+	svc.SetTenantService(&lookupTenantServicer{info: activeTenant()})
 	svc.SetTenantRecords(&recordsFake{record: &transport.TenantRecord{Status: transport.TenantStatusDeleted}})
 
 	ok, err := svc.WebAuthnTenantExists(context.Background(), "acme")
@@ -104,7 +147,7 @@ func TestWebAuthnTenantExists_DeletedRecordIsUnknown(t *testing.T) {
 
 func TestWebAuthnTenantExists_ActiveRecordIsFound(t *testing.T) {
 	svc := &XKMSService{}
-	svc.SetTenantService(&lookupTenantServicer{info: &qrdbsdk.ServiceTenantInfo{ID: "acme"}})
+	svc.SetTenantService(&lookupTenantServicer{info: activeTenant()})
 	svc.SetTenantRecords(&recordsFake{record: &transport.TenantRecord{Status: transport.TenantStatusActive}})
 
 	ok, err := svc.WebAuthnTenantExists(context.Background(), "acme")
@@ -114,7 +157,7 @@ func TestWebAuthnTenantExists_ActiveRecordIsFound(t *testing.T) {
 
 func TestWebAuthnTenantExists_SuspendedRecordIsNotFound(t *testing.T) {
 	svc := &XKMSService{}
-	svc.SetTenantService(&lookupTenantServicer{info: &qrdbsdk.ServiceTenantInfo{ID: "acme"}})
+	svc.SetTenantService(&lookupTenantServicer{info: activeTenant()})
 	svc.SetTenantRecords(&recordsFake{record: &transport.TenantRecord{Status: transport.TenantStatusSuspended}})
 
 	ok, err := svc.WebAuthnTenantExists(context.Background(), "acme")
@@ -125,7 +168,7 @@ func TestWebAuthnTenantExists_SuspendedRecordIsNotFound(t *testing.T) {
 func TestWebAuthnTenantExists_RecordReadFailurePropagates(t *testing.T) {
 	failure := errors.New("records unavailable")
 	svc := &XKMSService{}
-	svc.SetTenantService(&lookupTenantServicer{info: &qrdbsdk.ServiceTenantInfo{ID: "acme"}})
+	svc.SetTenantService(&lookupTenantServicer{info: activeTenant()})
 	svc.SetTenantRecords(&recordsFake{err: failure})
 
 	ok, err := svc.WebAuthnTenantExists(context.Background(), "acme")
