@@ -30,12 +30,13 @@ import (
 func TestOIDCCredentialExports_BuildServiceThroughSDK(t *testing.T) {
 	registry := xkmstest.NewBarrierRegistry(t)
 
-	var barriers xkms.OIDCCredentialBarriers = xkms.OIDCCredentialRegistryBarriers(registry)
+	barriers := xkms.OIDCCredentialRegistryBarriers(registry)
 	require.NotNil(t, barriers)
+	require.Implements(t, (*xkms.OIDCCredentialBarriers)(nil), barriers)
 
 	svc, err := xkms.NewOIDCCredentialService(barriers)
 	require.NoError(t, err)
-	var _ *xkms.OIDCCredentialService = svc
+	require.IsType(t, (*xkms.OIDCCredentialService)(nil), svc)
 	require.NoError(t, svc.Close())
 }
 
