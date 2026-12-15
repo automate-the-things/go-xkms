@@ -15,6 +15,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"strings"
@@ -142,7 +143,44 @@ func (s *Server) serveSealedWindow(node *qrdbnode.Node) error {
 	// completing the pending boot (BuildServices + server.New); empty
 	// credentials are correct here.
 	if err := node.Unseal(ctx, seal.Credentials{}); err != nil {
-		return &QRDBNodeError{Stage: "complete boot after sealed window", Err: err}
+		return &QRDBNodeError{Stage: StageBootAfterSealedWindow, Err: err, Resealed: node.IsSealed()}
+	}
+	return nil
+}
+
+// StageBootAfterSealedWindow is the QRDBNodeError stage of a boot-completion
+// failure after the barrier was unsealed through the sealed-window listener
+// (for example a pebble WAL that fails to replay).
+const StageBootAfterSealedWindow = "complete boot after sealed window"
+
+// BootCompletionFailure reports whether err (as returned by New) carries a
+// boot-completion failure after unseal, and returns that QRDBNodeError. It
+// walks the whole chain: the outer QRDBNodeError is the "sealed window"
+// stage wrapping the boot-completion one. Every other failure (a cancelled
+// or timed-out window, a bind refusal, a TLS build error) returns false. A
+// failure that re-sealed the node (Resealed) is returned too: exiting on it
+// would make a restart loop that needs an unseal per boot (#2290), so the
+// failed-boot listener reports it with sealed=true.
+func BootCompletionFailure(err error) (*QRDBNodeError, bool) {
+	nodeErr := bootStageError(err)
+	if nodeErr == nil {
+		return nil, false
+	}
+	return nodeErr, true
+}
+
+// bootStageError walks err's QRDBNodeError chain and returns the
+// StageBootAfterSealedWindow one, or nil.
+func bootStageError(err error) *QRDBNodeError {
+	for err != nil {
+		var nodeErr *QRDBNodeError
+		if !errors.As(err, &nodeErr) {
+			return nil
+		}
+		if nodeErr.Stage == StageBootAfterSealedWindow {
+			return nodeErr
+		}
+		err = nodeErr.Unwrap()
 	}
 	return nil
 }

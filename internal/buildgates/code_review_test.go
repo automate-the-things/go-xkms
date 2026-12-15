@@ -41,7 +41,8 @@ func TestCITemplateV161MainPushGroup(t *testing.T) {
 		t.Fatalf("read %s: %v", ciWorkflow, err)
 	}
 	for _, want := range []*regexp.Regexp{
-		regexp.MustCompile(`\A# ci-template: v1\.77 runner selection on v1\.34\.1 \+ v1\.42 hermetic gate \(customized\)\n`),
+		regexp.MustCompile(`\A# ci-template: v1\.80 \(go-xkms\) on v1\.77 runner selection, v1\.34\.1 \+ v1\.42 hermetic gate \(customized\)\n`),
+		regexp.MustCompile(`(?m)^# v1\.80 \(`),
 		regexp.MustCompile(`(?m)^# v1\.77 \(`),
 		regexp.MustCompile(`(?m)^# v1\.76 \(`),
 		regexp.MustCompile(`(?m)^# v1\.73 \(`),

@@ -35,6 +35,14 @@ type EmbeddedServiceConfig struct {
 	// storage.Backend here (e.g. from pkg/pkcs11/localseal), so the embedded
 	// service consumes go-qrdb's barrier rather than any bespoke sealer.
 	KeyStorage StorageBackend
+
+	// KeyVersions is the key-version store the service rotates and states
+	// keys through. Nil leaves key versions unconfigured.
+	KeyVersions *KeyVersionStore
+
+	// KeyPolicies is the key-policy store the service enforces policies,
+	// rotation policies and safety limits from. Nil leaves them unconfigured.
+	KeyPolicies *KeyPolicyStore
 }
 
 // NewEmbeddedService builds and initializes the in-process XKMS service with a
@@ -86,7 +94,17 @@ func NewEmbeddedService(cfg EmbeddedServiceConfig) (XKMSServicer, error) {
 		return nil, err
 	}
 
-	return pkgxkms.Get()
+	svc, err := pkgxkms.Get()
+	if err != nil {
+		return nil, err
+	}
+	if cfg.KeyVersions != nil {
+		svc.SetKeyVersionStore(cfg.KeyVersions)
+	}
+	if cfg.KeyPolicies != nil {
+		svc.SetKeyPolicyStore(cfg.KeyPolicies)
+	}
+	return svc, nil
 }
 
 // NewEmbeddedClient is a one-call convenience that builds the embedded service

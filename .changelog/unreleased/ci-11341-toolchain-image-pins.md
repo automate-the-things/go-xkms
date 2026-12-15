@@ -1,0 +1,1 @@
+- The toolchain image builds grpcurl v1.9.4 from source and carries Node.js v26.14.0 (LTS), so it passes the trivy publish gate; its Go tool installs and module downloads retry a transient proxy failure.
