@@ -227,7 +227,6 @@ func TestAppraiseQuote_PartialCoverageNamesTheVerifiedScope(t *testing.T) {
 	}
 }
 
-
 // A host quote covering PCRs 16 and 17 with only PCR 16 selected for
 // replay: the signed basis names PCR 17 as quoted but not replayed, never
 // as unquoted.
