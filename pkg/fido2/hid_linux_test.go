@@ -570,9 +570,7 @@ func TestLinuxHIDDevice_WriteWithFile(t *testing.T) {
 
 			written, err := os.ReadFile(path)
 			require.NoError(t, err)
-			require.Len(t, written, HIDPacketSize+1)
-			assert.Equal(t, byte(hidrawUnnumberedReportID), written[0])
-			assert.Equal(t, tt.packet, written[1:])
+			assert.Equal(t, append([]byte{0x00}, tt.packet...), written)
 		})
 	}
 }
@@ -591,6 +589,51 @@ func TestLinuxHIDDevice_WriteReadOnlyFile(t *testing.T) {
 	var wrapped *errs.Wrapped
 	require.ErrorAs(t, err, &wrapped)
 	assert.Error(t, wrapped.Err)
+}
+
+// TestLinuxHIDDevice_WriteCountExcludesReportID checks that Write reports the caller's bytes, not the report ID.
+func TestLinuxHIDDevice_WriteCountExcludesReportID(t *testing.T) {
+	packet := make([]byte, HIDPacketSize)
+	binary.BigEndian.PutUint32(packet[0:4], 0x00ABCDEF)
+	packet[4] = CTAPHID_CBOR
+	for i := 5; i < HIDPacketSize; i++ {
+		packet[i] = byte(i)
+	}
+	original := append([]byte(nil), packet...)
+
+	t.Run("successful write", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "hidraw")
+		file, err := os.Create(path)
+		require.NoError(t, err)
+
+		device := &LinuxHIDDevice{path: path, file: file}
+		n, err := device.Write(packet)
+		require.NoError(t, err)
+		assert.Equal(t, HIDPacketSize, n)
+		assert.NotEqual(t, HIDPacketSize+1, n)
+		assert.Equal(t, original, packet, "Write must not modify the caller's slice")
+		require.NoError(t, device.Close())
+
+		written, err := os.ReadFile(path)
+		require.NoError(t, err)
+		// hidraw write(): report number 0 for an unnumbered device, then the packet.
+		assert.Equal(t, append([]byte{0x00}, original...), written)
+	})
+
+	t.Run("failed write", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "hidraw")
+		require.NoError(t, os.WriteFile(path, nil, 0o600))
+		file, err := os.Open(path)
+		require.NoError(t, err)
+
+		device := &LinuxHIDDevice{path: path, file: file}
+		defer func() { require.NoError(t, device.Close()) }()
+
+		n, err := device.Write(packet)
+		require.Error(t, err)
+		assert.GreaterOrEqual(t, n, 0)
+		assert.Equal(t, original, packet, "Write must not modify the caller's slice")
+	})
 }
 
 func TestLinuxHIDDevice_SendCommandPrefixesEveryPacket(t *testing.T) {
@@ -620,8 +663,7 @@ func TestLinuxHIDDevice_SendCommandPrefixesEveryPacket(t *testing.T) {
 	require.Len(t, written, len(packets)*(HIDPacketSize+1))
 	for i, packet := range packets {
 		report := written[i*(HIDPacketSize+1) : (i+1)*(HIDPacketSize+1)]
-		assert.Equal(t, byte(hidrawUnnumberedReportID), report[0], "report %d", i)
-		assert.Equal(t, packet, report[1:], "report %d", i)
+		assert.Equal(t, append([]byte{0x00}, packet...), report, "report %d", i)
 	}
 }
 

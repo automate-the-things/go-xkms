@@ -95,8 +95,9 @@ func callerTenant(ctx context.Context) (string, bool) {
 // target, a tenant ID the caller supplied in the request. The permission gate
 // cannot do this: auth.Authorizer.Authorize binds the caller's OWN tenant as
 // the request's target tenant, so a self-scoped grant such as tenants:delete
-// or users:update admits a tenant-scoped caller no matter which tenant the
-// request names.
+// admits a tenant-scoped caller no matter which tenant the request names.
+// Tenant users and roles do not come here: go-qrdb decides those on the
+// target tenant itself (bindTenantIAM).
 //
 // The rule is auth.AdmitTenant's: a cross-tenant caller may address any
 // tenant, a tenant-scoped caller only its own (qrdbsdk.OwnTenant). Its
@@ -111,15 +112,15 @@ func admitTenant(ctx context.Context, op, target string) error {
 	return err
 }
 
-// bindTenantIAM enforces the tenant binding for a user or role operation on
-// target and returns ctx scoped to target. qrdb resolves a user or role
-// within the context's tenant, so a cross-tenant caller's IAM call is scoped
-// to the tenant the request addressed once the binding has admitted it.
-func bindTenantIAM(ctx context.Context, op, target string) (context.Context, error) {
-	if err := admitTenant(ctx, op, target); err != nil {
-		return nil, err
-	}
-	return qrdbsdk.ContextWithTenant(ctx, target), nil
+// bindTenantIAM returns ctx scoped to target for a user or role operation on
+// target. It decides nothing: go-qrdb resolves a user or role within the
+// context's tenant and decides the caller's users:* or roles:* permission on
+// that tenant itself (its self-scope rule refuses an identity outside the
+// target tenant), so go-xkms keeps no tenant admission of its own beside
+// go-qrdb's one IAM/RBAC model (SPEC row authz-tenant-iam). go-qrdb's
+// *qrdbsdk.PermissionDeniedError reaches the transports unchanged.
+func bindTenantIAM(ctx context.Context, target string) context.Context {
+	return qrdbsdk.ContextWithTenant(ctx, target)
 }
 
 // sameTenant reports whether two tenant IDs name the same tenant, folding the

@@ -80,9 +80,12 @@ The vault follows the xkms scope model
   holds the shared ones only.
 - **Sealing ends every session.** A tenant barrier that is sealed and later
   unsealed does not resume the sessions it ended.
-- **Modifying a shared entry** is restricted to its owner or a member of the
-  tenant's Admin/SO built-in role (`checkSharedPasswordOwnership`); any tenant
-  user may read it.
+- **Modifying a shared entry** is restricted to its owner or a holder of
+  `passwords:administer_shared` in the caller's tenant (Admin and SO by
+  default), decided by the authorizer (`checkSharedPasswordOwnership`); any
+  tenant user may read it. Owner is refused: go-qrdb gives Owner every
+  registered permission, so the service refuses the override to a caller
+  holding Owner without Admin or SO (`ErrOwnerSharedOverride`).
 - **The system tenant is a tenant.** A system-tenant identity is served from
   `system/staticpw/...` under the system barrier, with its own shared and
   personal entries, and never sees a tenant's entries (nor a tenant the
@@ -314,9 +317,9 @@ one.
    (`pkg/api/transport/usb/transport.go:87`-`95`).
 2. **USB vault traffic is in the product.** The desktop caller is the xkey
    CLI. Its vault commands already take a `PasswordStoreClientService`
-   (`xkey/cmd/xkey/cmd/password.go:105`-`117`), which the USB transport
+   (`go-xkey/cmd/xkey/cmd/password.go:105`-`117`), which the USB transport
    satisfies once it has the five methods. The scheme table has no `usb`
-   entry (`xkey/cmd/xkey/cmd/xkmsd_client.go:141`-`150`), so the row adds a
+   entry (`go-xkey/cmd/xkey/cmd/xkmsd_client.go:141`-`150`), so the row adds a
    `usb://` scheme that routes `xkey password` commands to
    `sdk/go/transport/usb`. Without that scheme the methods would have no
    caller, which is the gap #15 reported. USB vault traffic stays out of
@@ -378,7 +381,7 @@ one.
 | The vault | `pkg/staticpw` | go-xkms |
 | Wire surface | `pkg/api/rest/password_handlers.go`, `pkg/api/mcp/handlers_password.go`, `transport.PasswordService` | go-xkms |
 | CLI | `cmd/xkmsctl/password.go` | go-xkms |
-| Desktop client, autofill, browser extension | `xkey` (`xkey password …`, `xkey/pkg/autofill`, `xkey/extension`) | go-xkms (xkey surface) |
+| Desktop client, autofill, browser extension | `xkey` (`xkey password …`, `go-xkey/pkg/autofill`, `go-xkey/extension`) | go-xkms (xkey surface) |
 | Encryption at rest | the barrier — [`../sealing-and-barrier/`](../sealing-and-barrier/architecture.md) | **go-qrdb** owns the barrier |
 | Tenancy model | go-qrdb | **go-qrdb** |
 

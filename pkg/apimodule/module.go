@@ -12,12 +12,12 @@
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package apimodule registers go-xkms's hardware crypto + identity plane into
-// go-qrdb's unified multi-protocol server as a qrdbsdk.ServiceModule (the
+// go-qrdb's unified multi-protocol server as a qrdbserver.ServiceModule (the
 // Phase 3 seam of plans/unified-api-server-2026-08-14.md). The stack-wide
 // convention is one module per provider project, named after the project:
 // go-xkms exports this Module ("xkms"); go-quicbaas and go-trusted-platform
 // export their own, and any daemon hosting an embedded qrdb node composes the
-// modules it needs via qrdbsdk.WithModule.
+// modules it needs via qrdbserver.WithModule.
 //
 // Module carries the WHOLESALE KeystoreService gRPC surface — the same
 // pb.KeystoreServiceServer implementation every legacy transport drives — so
@@ -47,11 +47,13 @@ import (
 	"google.golang.org/grpc/status"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
 	grpcapi "github.com/jeremyhahn/go-xkms/pkg/api/grpc"
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/rest"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/peergate"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/compose"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
@@ -144,6 +146,19 @@ func WithServiceContext(bind qrdbstorage.CallContext) Option {
 	}
 }
 
+// WithCeremonyUserService wires the embedded node's user service (an
+// embedded node's Node.UserService) into the self-built REST surface
+// (rest.HostConfig.CeremonyUserService): each tenant relying party, the
+// refresh of a tenant's tokens and invitation redemption then read that
+// tenant's accounts through auth.CeremonyUsers, confined to the tenant
+// (go-xkms#2319). Without it, a node that enforces authentication refuses
+// tenant login, since the service principal is a system-tenant identity.
+func WithCeremonyUserService(users func() auth.CeremonyUserService) Option {
+	return func(m *Module) {
+		m.ceremonyUserService = users
+	}
+}
+
 // openDatastore opens a datastore on the host's qrdb client, bound to the
 // host's service context (WithServiceContext).
 func (m *Module) openDatastore(client *qrdbsdk.Client) (*datastore.Datastore, error) {
@@ -222,6 +237,20 @@ func WithSessionOptions(opts *rest.SessionOptions) Option {
 func WithPIVLogin(opts *rest.PIVLoginOptions) Option {
 	return func(m *Module) {
 		m.pivLogin = opts
+	}
+}
+
+// WithCORS applies the host's cross-origin policy (xkmsd's cors config
+// section) to the module's REST routes on the unified server. The go-qrdb
+// registrar mounts each route by itself, so the REST router's own CORS
+// middleware never runs there. RegisterHTTP wraps every route handler in the
+// policy and registers a public OPTIONS route for each pattern, so that a
+// preflight from an allowed origin is answered before the auth chain. Nil, or
+// an empty AllowedOrigins list, emits no CORS headers and registers no
+// OPTIONS routes.
+func WithCORS(opts *rest.CORSOptions) Option {
+	return func(m *Module) {
+		m.cors = opts
 	}
 }
 
@@ -328,7 +357,7 @@ func WithVTPM(cfg *vtpm.Config) Option {
 // pkg/server, which composes the service and tears it down — the module only
 // exposes it and must not double-manage those resources.
 type Module struct {
-	qrdbsdk.BaseModule
+	qrdbserver.BaseModule
 
 	resolve           ServiceResolver
 	resolveSSH        SSHClientResolver
@@ -339,6 +368,9 @@ type Module struct {
 	// serviceContext is WithServiceContext's binder, applied to every
 	// datastore the module opens (openDatastore).
 	serviceContext qrdbstorage.CallContext
+
+	// ceremonyUserService is WithCeremonyUserService's node user service.
+	ceremonyUserService func() auth.CeremonyUserService
 
 	// Host composition inputs (module_host.go): the dependencies the module
 	// builds its store-backed features from when it self-builds.
@@ -365,6 +397,10 @@ type Module struct {
 	vaultRelyingParty string
 	pivLogin          *rest.PIVLoginOptions
 
+	// cors is WithCORS's cross-origin policy for the module's REST routes
+	// (module_http.go). Nil emits no CORS headers.
+	cors *rest.CORSOptions
+
 	// webauthnCredentialStoreDecorator wraps the credential store the
 	// self-built WebAuthn relying party persists through
 	// (WithWebAuthnCredentialStoreDecorator). Nil leaves the qrdb-backed
@@ -378,9 +414,12 @@ type Module struct {
 
 	// selfREST memoizes the module's self-built REST surface
 	// (rest.NewHostServer), built the first time restServer() is called
-	// with no WithRESTServer resolver configured. Lock-free: concurrent
-	// first calls may both construct, and CompareAndSwap keeps exactly one.
-	selfREST atomic.Pointer[rest.Server]
+	// with no WithRESTServer resolver configured. Construction runs under
+	// selfBuildMu: rest.NewHostServer publishes the WebAuthn relying party
+	// and tenant router into the shared XKMSService, so concurrent first
+	// calls must not each build (and publish) their own.
+	selfREST    atomic.Pointer[rest.Server]
+	selfBuildMu sync.Mutex
 
 	// stores memoizes the host composition (hostStores). Unlike the
 	// service and REST memos it must be built exactly once -- building the
@@ -395,10 +434,42 @@ type Module struct {
 	attestedCallerPolicy *peergate.GatePolicy
 	peerGate             *peergate.Gate
 	peerGateWired        atomic.Bool
+
+	// tenantTarget is the host's target-aware authorizer
+	// (SetTenantTargetAuthorizer), the self-built service's default
+	// decider (hostStores). Nil when the host's auth is disabled or the
+	// host hands none over.
+	tenantTarget qrdbserver.TenantTargetAuthorizer
+
+	// authDisabled is set when the host hands over a nil tenant-target
+	// authorizer, which the contract defines as authentication disabled.
+	authDisabled bool
+}
+
+// Module receives the host's target-aware authorizer.
+var _ qrdbserver.ModuleTenantTargetAware = (*Module)(nil)
+
+// SetTenantTargetAuthorizer implements qrdbserver.ModuleTenantTargetAware: the
+// unified server hands over its AuthMiddleware once, before any Register*
+// hook runs. The self-built service decides on it (hostStores), so a
+// delegated caller's grants (ScopePermissions, RoleBindings) count below the
+// host's gate as they do at it.
+func (m *Module) SetTenantTargetAuthorizer(a qrdbserver.TenantTargetAuthorizer) {
+	m.tenantTarget = a
+	m.authDisabled = a == nil
+}
+
+// TenantTargetAuthorizer returns the target-aware authorizer the host
+// handed over (SetTenantTargetAuthorizer), nil when it handed none. A host
+// that composes the XKMSService itself (xkmsd, WithRESTServer) wires it
+// onto that service, so a request naming another tenant is the host's
+// decision on that tenant there as it is on the self-built service.
+func (m *Module) TenantTargetAuthorizer() qrdbserver.TenantTargetAuthorizer {
+	return m.tenantTarget
 }
 
 // Compile-time interface check.
-var _ qrdbsdk.ServiceModule = (*Module)(nil)
+var _ qrdbserver.ServiceModule = (*Module)(nil)
 
 // NewModule builds go-xkms's ServiceModule around the XKMSService resolver.
 // A nil resolver is a composition error and fails construction.
@@ -409,6 +480,9 @@ func NewModule(resolve ServiceResolver, opts ...Option) (*Module, error) {
 	m := &Module{resolve: resolve}
 	for _, opt := range opts {
 		opt(m)
+	}
+	if err := m.cors.Validate(); err != nil {
+		return nil, err
 	}
 	if err := m.buildAttestedCallerGate(); err != nil {
 		return nil, err
@@ -442,10 +516,18 @@ func (m *Module) RegisterGRPC(reg grpc.ServiceRegistrar) {
 // doc comment in go-qrdb/sdk/go/proto/qrdb/v1/permission.proto) — the
 // Unix-socket transport never hit this because it grants local callers
 // WithLocalTrust() instead of going through the reflection interceptor.
+//
+// BeginAuthentication and FinishAuthentication are the passkey login
+// ceremony, mirroring the public POST /api/v1/webauthn/login/{begin,finish}
+// routes: they are how a caller without a token obtains one, so they are
+// unannotated too and must be admitted here or login is unreachable on the
+// unified listener.
 func (m *Module) PublicGRPCMethods() []string {
 	return []string{
 		"/xkms.v1.KeystoreService/Health",
 		"/xkms.v1.KeystoreService/Algorithms",
+		"/xkms.v1.KeystoreService/BeginAuthentication",
+		"/xkms.v1.KeystoreService/FinishAuthentication",
 	}
 }
 
@@ -502,7 +584,10 @@ func (m *Module) keystore() (pb.KeystoreServiceServer, error) {
 // instead of at registration time. A resolution error is returned to the
 // caller as the RPC's status; the wire surface (service name, method set,
 // metadata, reflection descriptors) is byte-identical to the generated one.
-func lazyServiceDesc(src *grpc.ServiceDesc, impl func() (pb.KeystoreServiceServer, error)) *grpc.ServiceDesc {
+//
+// It is generic over the implementation type so the crypto-plane Module
+// (KeystoreService) and AdminModule (AdminService) share one copy.
+func lazyServiceDesc[T any](src *grpc.ServiceDesc, impl func() (T, error)) *grpc.ServiceDesc {
 	desc := &grpc.ServiceDesc{
 		ServiceName: src.ServiceName,
 		HandlerType: src.HandlerType,
@@ -523,8 +608,8 @@ func lazyServiceDesc(src *grpc.ServiceDesc, impl func() (pb.KeystoreServiceServe
 			},
 		})
 	}
-	// KeystoreService defines no streaming RPCs today; this keeps the copy
-	// correct-by-construction if a regeneration ever adds one.
+	// Streaming RPCs resolve impl the same way as unary ones, so the copy
+	// stays correct-by-construction for any service a regeneration changes.
 	for _, sd := range src.Streams {
 		handler := sd.Handler
 		desc.Streams = append(desc.Streams, grpc.StreamDesc{
