@@ -281,3 +281,93 @@ func TestService_UpdateBranchKernelEventLog(t *testing.T) {
 	var refErr *ReferenceValuesError
 	require.ErrorAs(t, err, &refErr)
 }
+
+
+// driftPCR is a second resettable PCR the coverage test selects beside
+// testPCR and the CoRIM does not describe.
+const driftPCR = 16
+
+// TestService_UpdateBranchKeepsUncoveredPCRs proves a signed update approves
+// only what its CoRIM covers: on a two-PCR branch whose second PCR has
+// drifted since approval, the covered PCR takes the predicted value and the
+// uncovered one keeps its approved value, not the drifted live one.
+func TestService_UpdateBranchKeepsUncoveredPCRs(t *testing.T) {
+	signer := newSigner(t)
+	f := referenceFixture(t, signer)
+	created := f.createComposite("acme", "boot", PCRBranch("sha256", driftPCR, testPCR))
+	approved := created.Branches[0].Conditions[0].PCRValues[driftPCR]
+	require.NotEmpty(t, approved)
+
+	_, err := tpm2.PCRExtend{
+		PCRHandle: tpm2.AuthHandle{Handle: tpm2.TPMHandle(driftPCR), Auth: tpm2.PasswordAuth(nil)},
+		Digests:   tpm2.TPMLDigestValues{Digests: []tpm2.TPMTHA{{HashAlg: tpm2.TPMAlgSHA256, Digest: unknownImage[:]}}},
+	}.Execute(f.tpm.Transport())
+	require.NoError(t, err)
+	live, err := readPCRs(f.tpm, "acme", "sha256", []uint{driftPCR})
+	require.NoError(t, err)
+	require.NotEqual(t, approved, live[driftPCR], "the uncovered PCR has drifted")
+
+	updated, err := f.svc.UpdateBranch(f.ctx, "acme", "boot", "branch-1", signedReference(t, signer, registeredImage[:]))
+	require.NoError(t, err)
+	values := updated.Branches[0].Conditions[0].PCRValues
+	predicted := sha256.Sum256(append(make([]byte, sha256.Size), registeredImage[:]...))
+	assert.Equal(t, predicted[:], values[testPCR], "the covered PCR takes the predicted value")
+	assert.Equal(t, approved, values[driftPCR], "the uncovered PCR keeps its approved value")
+}
+
+// TestService_UpdateBranchLegacyUnnamedRecord proves a policy stored before
+// branches were named keeps its update path: the registry reads its branch
+// as branch-1, and a signed update of branch-1 restores the key bound to it.
+func TestService_UpdateBranchLegacyUnnamedRecord(t *testing.T) {
+	signer := newSigner(t)
+	f := referenceFixture(t, signer)
+	f.createPolicy("acme", "boot")
+	key := f.createKey("acme", "signer", "boot", nil)
+
+	p, err := f.registry.Policy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	p.Branches[0].Name = ""
+	require.NoError(t, f.registry.UpdatePolicy(f.ctx, "acme", p), "write the record as a legacy one")
+	legacy, err := f.registry.Policy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	assert.Equal(t, "branch-1", legacy.Branches[0].Name, "a legacy branch is read with its default name")
+	listed, err := f.registry.ListPolicies(f.ctx, "acme")
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	assert.Equal(t, "branch-1", listed[0].Branches[0].Name)
+
+	_, err = f.svc.RevokePolicy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	require.ErrorIs(t, f.sign("acme", key), ErrPolicyRevoked)
+	_, err = f.svc.UpdateBranch(f.ctx, "acme", "boot", "branch-1", signedReference(t, signer, bootedImage[:]))
+	require.NoError(t, err)
+	require.NoError(t, f.sign("acme", key), "the bound key works again after the signed update")
+}
+
+// TestService_UpdateBranchSHA1Bank proves a revoked SHA-1 policy, which no
+// CoRIM digest can describe and ReapprovePolicy refuses, is restored by a
+// signed update once the live SHA-256 bank is in the state the CoRIM
+// predicts, and stays refused while it is not.
+func TestService_UpdateBranchSHA1Bank(t *testing.T) {
+	signer := newSigner(t)
+	f := referenceFixture(t, signer)
+	_, err := f.svc.CreatePolicy(f.ctx, "acme", CreatePolicyRequest{Name: "legacy", Branches: []Branch{PCRBranch("sha1", testPCR)}})
+	require.NoError(t, err)
+	key := f.createKey("acme", "signer", "legacy", nil)
+	_, err = f.svc.RevokePolicy(f.ctx, "acme", "legacy")
+	require.NoError(t, err)
+	require.ErrorIs(t, f.sign("acme", key), ErrPolicyRevoked)
+	_, err = f.svc.ReapprovePolicy(f.ctx, "acme", "legacy")
+	require.ErrorIs(t, err, ErrPCRConditionNeedsReference)
+
+	var refErr *ReferenceValuesError
+	_, err = f.svc.UpdateBranch(f.ctx, "acme", "legacy", "branch-1", signedReference(t, signer, registeredImage[:]))
+	require.ErrorAs(t, err, &refErr, "the platform does not run the image the CoRIM registers")
+	require.ErrorIs(t, f.sign("acme", key), ErrPolicyRevoked)
+
+	updated, err := f.svc.UpdateBranch(f.ctx, "acme", "legacy", "branch-1", signedReference(t, signer, bootedImage[:]))
+	require.NoError(t, err)
+	assert.Len(t, updated.Branches[0].Conditions[0].PCRValues[testPCR], 20)
+	require.NotNil(t, updated.Branches[0].Reference)
+	require.NoError(t, f.sign("acme", key), "the signed update restores the SHA-1 policy")
+}
