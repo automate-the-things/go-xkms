@@ -437,6 +437,74 @@ func TestVerify_RawVMReportYieldsNoConfidentialProfile(t *testing.T) {
 	}
 }
 
+// A GPU report bound to a VM report the caller's VM report verifier verified
+// yields gpu-confidential claims; the verifier sees the VM report as given.
+func TestVerify_VerifiedVMReportYieldsConfidentialClaims(t *testing.T) {
+	ev, nonce, c := fixture(t)
+	for name, vm := range vmReports(nonce) {
+		t.Run(name, func(t *testing.T) {
+			var seen []VMReport
+			verify := func(r VMReport) error {
+				seen = append(seen, r)
+				return nil
+			}
+			claims, err := Verify(ev, vm, Options{Roots: c.roots, Nonce: nonce, VerifyVMReport: verify})
+			if err != nil {
+				t.Fatalf("Verify: %v", err)
+			}
+			if claims.Profile != "gpu-confidential" || !claims.VMReportVerified {
+				t.Fatalf("Profile %q verified %v, want gpu-confidential verified", claims.Profile, claims.VMReportVerified)
+			}
+			if len(seen) != 1 || seen[0].Format != vm.Format || !bytes.Equal(seen[0].Data, vm.Data) {
+				t.Fatalf("VerifyVMReport saw %d reports, want the one VM report", len(seen))
+			}
+			if claims.Nonce != nonce || len(claims.Measurements) != len(testBlocks()) || claims.Device == nil {
+				t.Fatalf("claims %+v lack the GPU report's nonce, measurements or device", claims)
+			}
+		})
+	}
+}
+
+// A VM report the caller's verifier refuses refuses the GPU report: no
+// claims, ErrVMReport wrapping the verifier's error.
+func TestVerify_RefusesVMReportVerifierFailure(t *testing.T) {
+	ev, nonce, c := fixture(t)
+	cause := errors.New("vcek chain does not reach the AMD root")
+	for name, vm := range vmReports(nonce) {
+		t.Run(name, func(t *testing.T) {
+			verify := func(VMReport) error { return cause }
+			claims, err := Verify(ev, vm, Options{Roots: c.roots, Nonce: nonce, VerifyVMReport: verify})
+			if claims != nil || !errors.Is(err, ErrVMReport) || !errors.Is(err, cause) {
+				t.Fatalf("Verify = %v, %v; want nil, ErrVMReport wrapping the cause", claims, err)
+			}
+		})
+	}
+}
+
+// An unbound report is refused even when the VM report verifies: the VM
+// verifier never turns an unbound GPU report into gpu-confidential claims.
+func TestVerify_RefusesUnboundReportWithVerifiedVMReport(t *testing.T) {
+	ev, nonce, c := fixture(t)
+	other := nonce
+	other[0] ^= 0xFF
+	for name, vm := range vmReports(other) {
+		t.Run(name, func(t *testing.T) {
+			called := false
+			verify := func(VMReport) error {
+				called = true
+				return nil
+			}
+			claims, err := Verify(ev, vm, Options{Roots: c.roots, Nonce: nonce, VerifyVMReport: verify})
+			if claims != nil || !errors.Is(err, ErrUnbound) {
+				t.Fatalf("Verify = %v, %v; want nil, ErrUnbound", claims, err)
+			}
+			if called {
+				t.Fatal("VerifyVMReport called for an unbound report")
+			}
+		})
+	}
+}
+
 func TestVerify_RefusesAnotherChallengeNonce(t *testing.T) {
 	ev, nonce, c := fixture(t)
 	other := nonce

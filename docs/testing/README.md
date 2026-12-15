@@ -94,6 +94,45 @@ feature list.
   that runs it, or an explicit `integration-test-<name>` names a missing
   directory.
 
+### Before a Push
+A lane runs the integration tests of the features its diff touches before it
+pushes, with two commands:
+
+```sh
+scripts/touched-features <base> <tip>
+make integration-test-feature FEATURE=<feature>
+```
+
+`scripts/touched-features` is `scripts/touched-features.sh --expand-all`: it
+prints the features, sorted, one per line, and never `ALL`; where the `.sh`
+prints `ALL` it prints every feature instead. A docs-only change (`*.md`,
+`docs/`, `.changelog/`) or an empty diff prints nothing. The lane runs the
+second command once for each line, from the clone root:
+
+```sh
+for f in $(scripts/touched-features origin/main HEAD); do
+	make integration-test-feature FEATURE="$f" || exit 1
+done
+```
+
+`integration-test-feature` runs `integration-test-$(FEATURE)`, the explicit
+rule when there is one, else the pattern rule; it fails on a missing
+`FEATURE` or a name that is neither a feature nor an explicit
+`integration-test-<name>` rule. The worker has Docker but no devices (no
+`/dev/tpm*`, no USB tokens, no `--privileged`); swtpm, SoftHSM and plain
+containers run there. The features in `INTEGRATION_FEATURES_NEED_DEVICE`
+print `SKIP <feature>: needs <device>` and exit 0; CI runs them:
+
+- `api`: its compose file runs `xkmsd` and the test client with
+  `privileged: true` (QUIC UDP buffer sizes).
+- `luks`: the tests format and mount a LUKS volume as root through a loop
+  device and dm-crypt.
+
+`internal/buildgates/integration_targets_test.go` checks that a Makefile-only
+change prints every feature and no `ALL`, that a docs-only change prints
+nothing, that every feature resolves to an `integration-test-<feature>`
+target, and that every `INTEGRATION_FEATURES_NEED_DEVICE` name is a feature.
+
 ## Testing Guides
 
 - [Docker Testing](docker-testing.md) - Using Docker for isolated integration tests
