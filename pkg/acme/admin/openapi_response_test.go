@@ -397,20 +397,26 @@ func TestOpenAPIResponses_Tenants(t *testing.T) {
 		requireResponseMatchesSpec(t, router, http.MethodPut, "/api/v1/tenants/acme-corp", w)
 	})
 
-	t.Run("status_update_unsupported", func(t *testing.T) {
-		h := NewTenantHandlers(&mockTenantService{
-			updateTenantStatusFunc: func(context.Context, string, string) error {
-				return &UnsupportedFieldError{Field: "status", Reason: tenantStatusUnsupportedReason}
-			},
-		}, logger)
-		req := httptest.NewRequest(http.MethodPut, "/api/v1/tenants/acme-corp/status", bytes.NewBufferString(`{"status":"suspended"}`))
-		req = mux.SetURLVars(req, map[string]string{"id": "acme-corp"})
-		req = addUserToRequest(req, createAdminUser("acme-corp"))
-		w := httptest.NewRecorder()
-		h.UpdateTenantStatus(w, req)
-		require.Equal(t, http.StatusBadRequest, w.Code)
-		requireResponseMatchesSpec(t, router, http.MethodPut, "/api/v1/tenants/acme-corp/status", w)
-	})
+	for name, tc := range map[string]struct {
+		err  error
+		code int
+	}{
+		"status_update_invalid":    {err: &InvalidTenantStatusError{Value: "deleted"}, code: http.StatusBadRequest},
+		"status_update_transition": {err: &TenantStatusTransitionError{TenantID: "acme-corp", From: "disabled", To: "active"}, code: http.StatusConflict},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := NewTenantHandlers(&mockTenantService{
+				updateTenantStatusFunc: func(context.Context, string, string) error { return tc.err },
+			}, logger)
+			req := httptest.NewRequest(http.MethodPut, "/api/v1/tenants/acme-corp/status", bytes.NewBufferString(`{"status":"suspended"}`))
+			req = mux.SetURLVars(req, map[string]string{"id": "acme-corp"})
+			req = addUserToRequest(req, createAdminUser("acme-corp"))
+			w := httptest.NewRecorder()
+			h.UpdateTenantStatus(w, req)
+			require.Equal(t, tc.code, w.Code)
+			requireResponseMatchesSpec(t, router, http.MethodPut, "/api/v1/tenants/acme-corp/status", w)
+		})
+	}
 }
 
 func TestOpenAPIResponses_TenantCA(t *testing.T) {
