@@ -197,11 +197,18 @@ func verifyChain(chain [][]byte, opts Options) (*x509.Certificate, error) {
 		}
 		certs[i] = c
 	}
+	leaf := certs[0]
+	if leaf.IsCA {
+		return nil, fmt.Errorf("%w: device leaf is a CA certificate", ErrChain)
+	}
+	if leaf.KeyUsage&x509.KeyUsageDigitalSignature == 0 {
+		return nil, fmt.Errorf("%w: device leaf lacks the digitalSignature key usage", ErrChain)
+	}
 	intermediates := x509.NewCertPool()
 	for _, c := range certs[1:] {
 		intermediates.AddCert(c)
 	}
-	if _, err := certs[0].Verify(x509.VerifyOptions{
+	if _, err := leaf.Verify(x509.VerifyOptions{
 		Roots:         opts.Roots,
 		Intermediates: intermediates,
 		CurrentTime:   opts.CurrentTime,
@@ -209,7 +216,7 @@ func verifyChain(chain [][]byte, opts Options) (*x509.Certificate, error) {
 	}); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrChain, err)
 	}
-	return certs[0], nil
+	return leaf, nil
 }
 
 // verifySignature verifies the response signature, r || s, by the leaf's
