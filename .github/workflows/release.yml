@@ -105,10 +105,10 @@ env:
   #                                          GONOSUMDB=github.com/jeremyhahn/*
   #                                          GOSUMDB=sum.golang.org
   #
-  # That covers every first-party requirement across all four modules:
+  # That covers every first-party requirement across both modules:
   # go-codec, go-enclave, go-frost, go-luks2, go-objstore, go-qrdb (+sdk/go),
-  # go-quicraft, go-truststrap, and this repo's own sdk/go, xkey and
-  # web/desktop. Every other requirement is a public module in the sum db.
+  # go-quicraft, go-truststrap, and this repo's own sdk/go. Every other
+  # requirement is a public module in the sum db.
   #
   # This is not a change of resolution behavior for the compiled artifacts.
   # The binaries and images are built INSIDE containers that never received
@@ -146,7 +146,7 @@ jobs:
   # A module tag cannot be retracted -- the proxy caches it and deleting the
   # tag does not unpublish it -- so this runs before anything is created.
   # Only the ROOT tag reaches this workflow: the trigger is 'v*', which does
-  # not match refs/tags/sdk/go/v* or refs/tags/xkey/v*.
+  # not match refs/tags/sdk/go/v*.
   validate:
     name: Validate tag
     runs-on: ubuntu-latest
@@ -309,7 +309,6 @@ jobs:
           **Available Binaries**:
           - \`xkmsctl-${{ steps.get_version.outputs.version }}-linux-{amd64,arm64}\` - Standard CLI
           - \`xkmsd-${{ steps.get_version.outputs.version }}-linux-{amd64,arm64}\` - Standard Server
-          - \`xkey-${{ steps.get_version.outputs.version }}-linux-{amd64,arm64}\` - Virtual FIDO2 Device
           - \`xkmsctl-${{ steps.get_version.outputs.version }}-linux-{amd64,arm64}-fips\` - FIPS 140-3 compliant CLI
           - \`xkmsd-${{ steps.get_version.outputs.version }}-linux-{amd64,arm64}-fips\` - FIPS 140-3 compliant Server
 
@@ -529,22 +528,6 @@ jobs:
             -o /src/dist/xkmsd \
             ./cmd/xkmsd
 
-          # Build Virtual FIDO2 Device (Linux only, requires CGO for UHID)
-          # Note: xkey is Linux-only due to UHID dependency
-          if [ "$CGO_MODE" = "1" ]; then
-            echo "Building xkey..."
-            # xkey is a separate Go module (xkey/go.mod) with its own
-            # ./cmd/xkey package -- there is no ./cmd/xkey at the repo root
-            # (same pattern ci.yml's Build Binaries matrix step uses). Without
-            # the `cd xkey` this resolves to /src/cmd/xkey, which does not
-            # exist: "stat /src/cmd/xkey: directory not found" (task 3598).
-            (cd /src/xkey && CGO_ENABLED=1 go build -buildvcs=false -ldflags="${LDFLAGS}" ${BUILD_FLAGS} \
-              -o /src/dist/xkey \
-              ./cmd/xkey)
-          else
-            echo "Skipping xkey for FIPS build (requires CGO)"
-          fi
-
           # Verify binaries are statically linked
           echo ""
           echo "Verifying static builds..."
@@ -681,7 +664,7 @@ jobs:
           # Create renamed binaries with platform/variant info
           cd dist
 
-          for binary in xkmsctl xkmsd xkey; do
+          for binary in xkmsctl xkmsd; do
             if [ -f "$binary" ]; then
               # Create binary with full name including platform/arch/variant
               NEW_NAME="${binary}-${VERSION}-linux-${ARCH}${VARIANT_SUFFIX}"
@@ -697,7 +680,7 @@ jobs:
           cd ..
 
           echo "Created release assets:"
-          ls -lh xkmsctl-* xkmsd-* xkey-* 2>/dev/null || ls -lh xkmsctl-* xkmsd-*
+          ls -lh xkmsctl-* xkmsd-*
 
       # Idempotent on purpose (#447). The generic release action deleted an
       # existing asset and re-uploaded it, which Gitea answers with 404, so a
@@ -720,9 +703,6 @@ jobs:
             "xkmsctl-${V}-linux-${A}${SUFFIX}" "xkmsctl-${V}-linux-${A}${SUFFIX}.sha256"
             "xkmsd-${V}-linux-${A}${SUFFIX}"   "xkmsd-${V}-linux-${A}${SUFFIX}.sha256"
           )
-          if [ "${{ matrix.variant }}" = "standard" ]; then
-            files+=("xkey-${V}-linux-${A}" "xkey-${V}-linux-${A}.sha256")
-          fi
           .release-tools/scripts/release-assets.sh upload "${files[@]}"
 
   build-docker:
@@ -838,12 +818,6 @@ jobs:
           COPY go.mod go.sum ./
           COPY sdk/go/go.mod sdk/go/go.sum ./sdk/go/
 
-          # Copy the xkey module files before go mod download (required for
-          # the replace directive: go.mod replaces
-          # github.com/jeremyhahn/go-xkms/xkey with ./xkey, and go mod
-          # download reads that go.mod even though this image never builds
-          # xkey itself).
-          COPY xkey/go.mod xkey/go.sum ./xkey/
 
           # In-house modules resolve from Gitea tags (dependency-resolution.md
           # §6). The fetch token arrives as a BuildKit secret, never a build
@@ -1299,12 +1273,11 @@ jobs:
             echo ""
             echo "- **xkmsctl** - CLI tool"
             echo "- **xkmsd** - Multi-protocol server (REST, gRPC, QUIC, MCP)"
-            echo "- **xkey** - Virtual FIDO2 device (Linux only)"
             echo ""
             echo "### Artifacts Published"
             echo ""
             echo "#### Linux Binaries"
-            echo "- **Standard** (amd64, arm64) - xkmsctl, xkmsd, xkey"
+            echo "- **Standard** (amd64, arm64) - xkmsctl, xkmsd"
             echo "- **FIPS 140-3** (amd64, arm64) - xkmsctl, xkmsd (GOFIPS140=v1.0.0)"
             echo ""
             echo "#### Docker Images"
