@@ -76,9 +76,6 @@ func TestShareAndUnshare(t *testing.T) {
 	if bob := got.Shares[1]; !bob.SharedAt.Equal(at) || bob.SharedBy != "alice" {
 		t.Fatalf("bob's share = %+v; want the first share, at %v by alice", bob, at)
 	}
-	if !got.SharedWith("bob") || got.SharedWith("dave") {
-		t.Fatalf("SharedWith(bob), SharedWith(dave) = %v, %v; want true, false", got.SharedWith("bob"), got.SharedWith("dave"))
-	}
 
 	if err := r.Unshare(ctx, "acme", "d1", "bob"); err != nil {
 		t.Fatalf("Unshare bob: %v", err)
@@ -190,7 +187,7 @@ func TestShareTenantIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !mine.SharedWith("bob") {
+	if fmt.Sprint(subjects(mine.Shares)) != "[bob]" {
 		t.Fatal("initech's unshare removed acme's share")
 	}
 }
@@ -233,6 +230,73 @@ func TestShareConcurrentAcrossRegistries(t *testing.T) {
 	}
 	if len(got.Shares) != n {
 		t.Fatalf("shares = %v; want %d", subjects(got.Shares), n)
+	}
+}
+
+// pauseKV is a memory store whose first compare-and-swap signals arrived
+// and waits on release before it runs.
+type pauseKV struct {
+	*qrdbsdk.MemoryKVStore
+	once    sync.Once
+	arrived chan struct{}
+	release chan struct{}
+}
+
+func (kv *pauseKV) CompareAndSwap(ctx context.Context, key string, old, next []byte) (bool, error) {
+	kv.once.Do(func() {
+		close(kv.arrived)
+		<-kv.release
+	})
+	return kv.MemoryKVStore.CompareAndSwap(ctx, key, old, next)
+}
+
+// TestShareRechecksRevocationAfterLostSwap holds that a Share paused before
+// its first swap, while a second registry revokes the device, loses that
+// swap, rereads the revoked record and refuses with ErrDeviceRevoked,
+// leaving the share list unchanged.
+func TestShareRechecksRevocationAfterLostSwap(t *testing.T) {
+	ctx := context.Background()
+	mem := qrdbsdk.NewMemoryKVStore()
+	other, err := NewRegistry(dao.NewStoreFactory(mem))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pairShared(t, other, "acme", "d1")
+	if err := other.Share(ctx, "acme", "d1", Share{Subject: "bob", SharedAt: pairedAt}); err != nil {
+		t.Fatal(err)
+	}
+	kv := &pauseKV{MemoryKVStore: mem, arrived: make(chan struct{}), release: make(chan struct{})}
+	paused, err := NewRegistry(dao.NewStoreFactory(kv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- paused.Share(ctx, "acme", "d1", Share{Subject: "carol", SharedAt: pairedAt})
+	}()
+	select {
+	case <-kv.arrived:
+	case err := <-done:
+		t.Fatalf("Share returned %v before its first swap", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("Share never reached its first swap")
+	}
+	if err := other.Revoke(ctx, "acme", "d1", pairedAt.Add(time.Hour)); err != nil {
+		t.Fatalf("Revoke while Share is paused: %v", err)
+	}
+	close(kv.release)
+	if err := <-done; !errors.Is(err, ErrDeviceRevoked) {
+		t.Fatalf("Share after a concurrent revoke = %v; want ErrDeviceRevoked", err)
+	}
+	got, err := other.Get(ctx, "acme", "d1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.RevokedAt == nil {
+		t.Fatal("device not revoked")
+	}
+	if want := []string{"bob"}; fmt.Sprint(subjects(got.Shares)) != fmt.Sprint(want) {
+		t.Fatalf("shares after the refused share = %v; want %v", subjects(got.Shares), want)
 	}
 }
 
@@ -299,17 +363,17 @@ func TestShareGivesUpOnConflict(t *testing.T) {
 	}
 }
 
-// TestValidateSubject holds the subject rule: 1 to 256 bytes of valid UTF-8
+// TestSubjectRule holds the subject rule: 1 to 256 bytes of valid UTF-8
 // with no control character.
-func TestValidateSubject(t *testing.T) {
+func TestSubjectRule(t *testing.T) {
 	for _, ok := range []string{"bob", "CN=bob,O=acme", "bob@acme.example", "Zoë", strings.Repeat("b", maxSubjectLen)} {
-		if err := ValidateSubject(ok); err != nil {
-			t.Errorf("ValidateSubject(%q) = %v; want nil", ok, err)
+		if err := validateSubject(ok); err != nil {
+			t.Errorf("validateSubject(%q) = %v; want nil", ok, err)
 		}
 	}
 	for _, bad := range []string{"", "bob\x00", "bob\t", "\x7f", "bob\xff", strings.Repeat("b", maxSubjectLen+1)} {
-		if err := ValidateSubject(bad); !errors.Is(err, ErrInvalidShare) {
-			t.Errorf("ValidateSubject(%q) = %v; want ErrInvalidShare", bad, err)
+		if err := validateSubject(bad); !errors.Is(err, ErrInvalidShare) {
+			t.Errorf("validateSubject(%q) = %v; want ErrInvalidShare", bad, err)
 		}
 	}
 }

@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/devicereg"
 	"github.com/stretchr/testify/assert"
@@ -176,4 +177,52 @@ func TestDeviceShareSync_NoRegistry(t *testing.T) {
 	syncer.SetDeviceRegistry(nil)
 	_, err = syncer.DeviceSync(syncCtx)
 	assert.ErrorIs(t, err, ErrNotConfigured)
+}
+
+// TestDeviceShareSync_RefusedWithoutEnabledAuthorizer holds that share,
+// unshare and sync fail closed: with a registry wired but no Authorizer, or
+// one with RBAC disabled, each is denied, with or without an identity on the
+// context, and the registry is left as it was.
+func TestDeviceShareSync_RefusedWithoutEnabledAuthorizer(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		authorizer *auth.Authorizer
+	}{
+		{"missing", nil},
+		{"disabled", auth.NewAuthorizer(nil)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, reg, ctx := deviceAuthzService(t)
+			svc.SetAuthorizer(tc.authorizer)
+			seedDevice(t, reg, "tenant-1", "phone-1")
+			seedShare(t, reg, "tenant-1", "phone-1", "carol")
+			seedDevice(t, reg, qrdbsdk.SystemTenantID, "phone-1")
+
+			for _, c := range []context.Context{ctx, context.Background()} {
+				requireDenied(t, svc.DeviceShare(c, "phone-1", "bob"))
+				requireDenied(t, svc.DeviceUnshare(c, "phone-1", "carol"))
+				devices, err := svc.DeviceSync(c)
+				requireDenied(t, err)
+				assert.Nil(t, devices)
+			}
+
+			assert.Equal(t, []string{"carol"}, sharesOf(t, reg, "tenant-1", "phone-1"))
+			assert.Empty(t, sharesOf(t, reg, qrdbsdk.SystemTenantID, "phone-1"))
+		})
+	}
+}
+
+// TestDeviceShareSync_NoIdentityUnauthenticated holds that with an enabled
+// Authorizer a context without an identity is refused, never decided as
+// the system tenant.
+func TestDeviceShareSync_NoIdentityUnauthenticated(t *testing.T) {
+	svc, reg, _ := deviceAuthzService(t, permDevicePair, permDeviceRevoke, permDeviceShare, permDeviceSync)
+	seedDevice(t, reg, qrdbsdk.SystemTenantID, "phone-1")
+	ctx := context.Background()
+
+	assert.ErrorIs(t, svc.DeviceShare(ctx, "phone-1", "bob"), auth.ErrUnauthenticated)
+	assert.ErrorIs(t, svc.DeviceUnshare(ctx, "phone-1", "bob"), auth.ErrUnauthenticated)
+	_, err := svc.DeviceSync(ctx)
+	assert.ErrorIs(t, err, auth.ErrUnauthenticated)
+	assert.Empty(t, sharesOf(t, reg, qrdbsdk.SystemTenantID, "phone-1"))
 }
