@@ -1,0 +1,162 @@
+package vmevidence
+
+import (
+	"bytes"
+	"context"
+	"crypto/subtle"
+	"encoding/binary"
+	"fmt"
+
+	"github.com/jeremyhahn/go-enclave"
+
+	"github.com/jeremyhahn/go-xkms/pkg/enclaveprovider/confidentialvm"
+)
+
+// SEV-SNP ATTESTATION_REPORT fields the appraisal reads (AMD SEV-SNP
+// firmware ABI, table "ATTESTATION_REPORT Structure").
+const (
+	snpOffPolicy   = 0x08
+	snpOffVMPL     = 0x30
+	snpOffHostData = 0xC0
+	snpHostDataLen = 32
+
+	// snpPolicyDebug is GUEST_POLICY bit 19: the hypervisor may debug the
+	// guest, so its memory is not confidential.
+	snpPolicyDebug = 1 << 19
+)
+
+// SNPTCB is an SEV-SNP TCB version read as its security patch levels
+// (Milan and Genoa layout: bootloader, TEE, SNP and microcode).
+type SNPTCB struct {
+	Bootloader uint8
+	TEE        uint8
+	SNP        uint8
+	Microcode  uint8
+}
+
+// snpTCBFromReported splits a little-endian TCB_VERSION into its SPLs: bytes
+// 0, 1, 6 and 7, the layout checkSNPBinding requires of the report.
+func snpTCBFromReported(tcb uint64) SNPTCB {
+	return SNPTCB{
+		Bootloader: uint8(tcb),
+		TEE:        uint8(tcb >> 8),
+		SNP:        uint8(tcb >> 48),
+		Microcode:  uint8(tcb >> 56),
+	}
+}
+
+// belowFloor names the first SPL of t below floor's, or "" when every SPL is
+// at or above it.
+func (t SNPTCB) belowFloor(floor SNPTCB) string {
+	switch {
+	case t.Bootloader < floor.Bootloader:
+		return fmt.Sprintf("bootloader SPL %d below %d", t.Bootloader, floor.Bootloader)
+	case t.TEE < floor.TEE:
+		return fmt.Sprintf("TEE SPL %d below %d", t.TEE, floor.TEE)
+	case t.SNP < floor.SNP:
+		return fmt.Sprintf("SNP SPL %d below %d", t.SNP, floor.SNP)
+	case t.Microcode < floor.Microcode:
+		return fmt.Sprintf("microcode SPL %d below %d", t.Microcode, floor.Microcode)
+	}
+	return ""
+}
+
+// SNPReference is what an SEV-SNP report is appraised against.
+type SNPReference struct {
+	// Measurements are the accepted launch MEASUREMENTs, 48 bytes each.
+	// The report's must equal one of them; an empty list refuses every
+	// report.
+	Measurements [][]byte
+	// VMPL is the Virtual Machine Privilege Level the report must have
+	// been requested from: 0 for an SVSM, which runs below the guest OS.
+	VMPL uint32
+	// TCBFloor is the lowest REPORTED_TCB accepted, SPL by SPL, so a
+	// platform rolled back to older firmware is refused. A floor with every
+	// SPL zero names no floor and refuses every report.
+	TCBFloor SNPTCB
+	// HostData, when not nil, is the 32-byte HOST_DATA the report must
+	// carry.
+	HostData []byte
+}
+
+// SNPAppraisal is the outcome of an SEV-SNP report that AppraiseSNP
+// affirmed.
+type SNPAppraisal struct {
+	// Result is the verified evidence.
+	Result *Result
+	// TCB is the report's REPORTED_TCB, at or above the reference floor.
+	TCB SNPTCB
+	// VMPL is the privilege level the report was requested from.
+	VMPL uint32
+}
+
+// AppraiseSNP verifies an SEV-SNP report as Verify does, then appraises it
+// against ref: the guest policy must not allow debugging, the report must
+// come from ref.VMPL, its REPORTED_TCB must be at or above ref.TCBFloor in
+// every SPL, its launch measurement must be one of ref.Measurements, and
+// its HOST_DATA must equal ref.HostData when that is set. The REPORT_DATA
+// must equal nonce, zero-padded: a caller binding a key passes the digest
+// of its nonce and the key's public bytes. Every refusal wraps one of the
+// package's sentinels.
+func (v *Verifier) AppraiseSNP(ctx context.Context, report []byte, chain [][]byte, nonce []byte, ref SNPReference) (*SNPAppraisal, error) {
+	if err := checkSNPReference(ref); err != nil {
+		return nil, err
+	}
+	res, err := v.Verify(ctx, enclave.Evidence{Format: confidentialvm.FormatSEVSNPReport, Data: report}, chain, nonce)
+	if err != nil {
+		return nil, err
+	}
+	// Verify refused any report not of snpReportSize bytes.
+	policy := binary.LittleEndian.Uint64(report[snpOffPolicy:])
+	if policy&snpPolicyDebug != 0 {
+		return nil, fmt.Errorf("%w: guest policy %#x allows debugging", ErrDebugPolicy, policy)
+	}
+	vmpl := binary.LittleEndian.Uint32(report[snpOffVMPL:])
+	if vmpl != ref.VMPL {
+		return nil, fmt.Errorf("%w: report from VMPL %d, want %d", ErrVMPL, vmpl, ref.VMPL)
+	}
+	tcb := snpTCBFromReported(res.ReportedTCB)
+	if below := tcb.belowFloor(ref.TCBFloor); below != "" {
+		return nil, fmt.Errorf("%w: %s", ErrTCBBelowFloor, below)
+	}
+	if !oneOf(res.Measurement, ref.Measurements) {
+		return nil, fmt.Errorf("%w: launch measurement %x", ErrMeasurement, res.Measurement)
+	}
+	if ref.HostData != nil {
+		got := report[snpOffHostData : snpOffHostData+snpHostDataLen]
+		if subtle.ConstantTimeCompare(got, ref.HostData) != 1 {
+			return nil, fmt.Errorf("%w: HOST_DATA %x", ErrHostData, got)
+		}
+	}
+	return &SNPAppraisal{Result: res, TCB: tcb, VMPL: vmpl}, nil
+}
+
+// checkSNPReference refuses a reference that would accept every report: no
+// measurement, a measurement of the wrong size, no TCB floor, or HOST_DATA
+// of the wrong size.
+func checkSNPReference(ref SNPReference) error {
+	if len(ref.Measurements) == 0 {
+		return fmt.Errorf("%w: no launch measurement", ErrReference)
+	}
+	for i, m := range ref.Measurements {
+		if len(m) != snpMeasurementLen {
+			return fmt.Errorf("%w: measurement %d of %d bytes, want %d", ErrReference, i, len(m), snpMeasurementLen)
+		}
+	}
+	if ref.TCBFloor == (SNPTCB{}) {
+		return fmt.Errorf("%w: no TCB floor", ErrReference)
+	}
+	if ref.HostData != nil && len(ref.HostData) != snpHostDataLen {
+		return fmt.Errorf("%w: HOST_DATA of %d bytes, want %d", ErrReference, len(ref.HostData), snpHostDataLen)
+	}
+	return nil
+}
+
+func oneOf(got []byte, want [][]byte) bool {
+	for _, w := range want {
+		if bytes.Equal(got, w) {
+			return true
+		}
+	}
+	return false
+}
