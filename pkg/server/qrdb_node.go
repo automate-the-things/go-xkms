@@ -171,6 +171,9 @@ func (s *Server) initEmbeddedQRDBNode() error {
 		// qrdb serves GET /v1/ca/bootstrap, first-contact trust, from xkmsd's
 		// CA bundle; the xkms module leaves the route to it.
 		qrdbserver.WithBootstrapCABundle(s.bootstrapCABundle),
+		// go-xkms supplies a KEK to the node's backup and tenant DEK
+		// keyring; see keyWrapServerOption.
+		s.keyWrapServerOption(),
 	}
 
 	// Unified API server: qrdb's transports are TLS-only and take their
@@ -236,6 +239,7 @@ func (s *Server) initEmbeddedQRDBNode() error {
 	if err != nil {
 		return &QRDBNodeError{Stage: "new xkms module", Err: err}
 	}
+	s.xkmsModule = xkmsModule
 	serverOpts = append(serverOpts, qrdbserver.WithModule(xkmsModule))
 
 	// Additional ServiceModules supplied by the composing binary via

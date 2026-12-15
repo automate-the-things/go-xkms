@@ -102,6 +102,9 @@ type SignRequest struct {
 	// hashed again, while Hash still names which digest produced it. Required
 	// for RSASSA-PSS over a caller-supplied digest.
 	DataIsDigest bool `json:"data_is_digest,omitempty"`
+	// KeyStore, when set, is the store type the caller requires of the
+	// backend holding the key; the service refuses to sign otherwise.
+	KeyStore string `json:"key_store,omitempty"`
 }
 
 // SignResponse represents the response for a signing operation.

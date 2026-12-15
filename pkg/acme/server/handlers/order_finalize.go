@@ -14,6 +14,7 @@
 package handlers
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/sha256"
@@ -49,6 +50,11 @@ import (
 
 type OrderFinalizeRequest struct {
 	CSR string `json:"csr"`
+	// EndorsementRequest is, for an endorse-01 order, the QR request the
+	// device showed its admin (endorsement.Request.Encode): finalize issues
+	// the EK certificate only when an admin approved this request, its EK,
+	// MAC and nonce. Other orders ignore it.
+	EndorsementRequest string `json:"endorsementRequest,omitempty"`
 }
 
 // Tenant CA resolution errors. These are returned by resolveTenantSigningCA,
@@ -358,10 +364,22 @@ func issuanceTenant(account *entities.ACMEAccount) string {
 // certificate. The caller returns the approval when issuance fails. An EK
 // the tenant has not approved is refused: the approval is the admin's
 // endorsement of the device.
-func (s *RestService) endorse01Endorser(ctx context.Context, account *entities.ACMEAccount, identifier string) (*pkix.Extension, *endorsement.Approval, *entities.Error) {
+func (s *RestService) endorse01Endorser(ctx context.Context, account *entities.ACMEAccount, identifier, encodedRequest string) (*pkix.Extension, *endorsement.Approval, *entities.Error) {
 	ekDER, err := base64.RawURLEncoding.DecodeString(identifier)
 	if err != nil {
 		return nil, nil, common.BadCSR("endorse-01 identifier is not a base64url EK")
+	}
+	// The request is checked before the approval is taken, so a device
+	// that sends a bad one can correct it without touching the store.
+	if encodedRequest == "" {
+		return nil, nil, common.MalformedError("endorse-01 finalize must carry the endorsement request the device showed", nil)
+	}
+	shown, err := endorsement.ParseRequest(encodedRequest)
+	if err != nil {
+		return nil, nil, common.MalformedError("Invalid endorsement request", nil)
+	}
+	if !bytes.Equal(shown.EKPublic, ekDER) {
+		return nil, nil, common.MalformedError("The endorsement request is not for the order's EK", nil)
 	}
 	tenant := issuanceTenant(account)
 	ekSHA256 := sha256.Sum256(ekDER)
@@ -379,6 +397,12 @@ func (s *RestService) endorse01Endorser(ctx context.Context, account *entities.A
 	if approval.Tenant != tenant || approval.EKSHA256 != ekSHA256 {
 		s.returnEndorse01Approval(ctx, approval)
 		return nil, nil, common.Unauthorized("No admin of the account's tenant has approved this EK")
+	}
+	// The approval endorses the one request the admin scanned: the same
+	// EK, MAC and nonce.
+	if !approval.Matches(ekDER, shown.MAC, shown.Nonce) {
+		s.returnEndorse01Approval(ctx, approval)
+		return nil, nil, common.Unauthorized("No admin of the account's tenant has approved this endorsement request")
 	}
 	ext, err := approval.Extension()
 	if err != nil {
@@ -508,6 +532,12 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 		writeError(w, common.OrderNotReady("Order is not ready for finalization"))
 		return
 	}
+	// An order past its expiry is finalized no more: a check made while it
+	// was live (the device configuration probe) authorizes nothing after.
+	if orderExpired(order, time.Now()) {
+		writeError(w, common.OrderNotReady("The order expired: it can no longer be finalized"))
+		return
+	}
 
 	// The order is not moved to "processing" until the payload, the CSR and
 	// the identifiers it carries have all been validated: a malformed
@@ -554,6 +584,13 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 				// no attestation challenge validated.
 				validatedChallenges, problem := s.bindTCGCSRToActivation(ctx, authzDAO, order, csrDER)
 				if problem != nil {
+					writeError(w, problem)
+					return
+				}
+				// With device configurations held, an enroll-01 order is
+				// signed only for the device its ready-order check matched,
+				// and only while that configuration still exists.
+				if problem := s.requireDeviceConfigurationMatch(ctx, account, order); problem != nil {
 					writeError(w, problem)
 					return
 				}
@@ -666,7 +703,7 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 	var endorse01Approval *endorsement.Approval
 	if isEndorse01 && s.endorsementApprovals != nil {
 		var problem *entities.Error
-		endorse01Endorser, endorse01Approval, problem = s.endorse01Endorser(ctx, account, order.Identifiers[0].Value)
+		endorse01Endorser, endorse01Approval, problem = s.endorse01Endorser(ctx, account, order.Identifiers[0].Value, finalizeRequest.EndorsementRequest)
 		if problem != nil {
 			writeError(w, problem)
 			return
@@ -724,10 +761,10 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 	// The CSR and its identifiers are now validated: only from this point can
 	// the order meaningfully move to "processing". Any failure past this line
 	// must drive the order to a terminal "invalid" state via failOrder rather
-	// than leave it stranded.
-	order.Status = common.StatusProcessing
-	if err := orderDAO.Save(ctx, order); err != nil {
-		writeError(w, common.ServerInternal("Failed to update order status"))
+	// than leave it stranded. An order replacing a certificate another order
+	// already replaces stays "ready" (RFC 9773 Section 5).
+	if problem := s.moveToProcessing(ctx, orderDAO, order); problem != nil {
+		writeError(w, problem)
 		return
 	}
 
@@ -1175,7 +1212,7 @@ func (s *RestService) sendFinalizeResponse(
 
 	order.Status = common.StatusValid
 	order.Certificate = certURL
-	if err := orderDAO.Save(ctx, order); err != nil {
+	if err := s.saveOrderState(ctx, orderDAO, order); err != nil {
 		s.runOrderFinalizeCommitHooks(hookCtx, err)
 		writeError(w, common.ServerInternal("Failed to update order"))
 		return
@@ -1530,7 +1567,7 @@ func (s *RestService) failOrder(
 
 	order.Status = common.StatusInvalid
 	order.Error = acmeErr
-	if saveErr := orderDAO.Save(ctx, order); saveErr != nil {
+	if saveErr := s.saveOrderState(ctx, orderDAO, order); saveErr != nil {
 		s.logger.Error("Failed to persist invalid order status",
 			"error", saveErr, "order_id", order.ID)
 	}

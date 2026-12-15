@@ -245,6 +245,10 @@ func (s *stubClient) SignTCGCSR(context.Context, *SignTCGCSRRequest) (*SignTCGCS
 func (s *stubClient) EnrollDevice(context.Context, *EnrollDeviceRequest) (*EnrollDeviceResponse, error) {
 	panic("stub")
 }
+
+func (s *stubClient) CompleteDeviceEnrollment(context.Context, *CompleteDeviceEnrollmentRequest) (*CompleteDeviceEnrollmentResponse, error) {
+	panic("stub")
+}
 func (s *stubClient) IssueLAKCertificate(context.Context, *IssueLAKCertificateRequest) (*IssueLAKCertificateResponse, error) {
 	panic("stub")
 }
@@ -717,5 +721,9 @@ func (*stubClient) DeleteAttestationReferenceValues(context.Context, *DeleteAtte
 	return nil
 }
 func (*stubClient) AppraiseAttestationQuote(context.Context, *AppraiseAttestationQuoteRequest) (*AttestationResult, error) {
+	return nil, nil
+}
+
+func (*stubClient) SignReleaseCoRIM(context.Context, *SignReleaseCoRIMRequest) (*SignReleaseCoRIMResponse, error) {
 	return nil, nil
 }

@@ -22,6 +22,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
 // src/index.ts
 var index_exports = {};
 __export(index_exports, {
+  AttestationAppraisalClient: () => AttestationAppraisalClient,
   AuthClient: () => AuthClient,
   BackendsClient: () => BackendsClient,
   CaClient: () => CaClient,
@@ -46,6 +47,7 @@ __export(index_exports, {
   SshClient: () => SshClient,
   TenantsClient: () => TenantsClient,
   TpmPolicyClient: () => TpmPolicyClient,
+  UnsupportedSignatureAlgorithmError: () => UnsupportedSignatureAlgorithmError,
   UsersClient: () => UsersClient,
   VAULT_PASSKEY_RP_NAME: () => VAULT_PASSKEY_RP_NAME,
   VaultPasskeyPrfUnsupportedError: () => VaultPasskeyPrfUnsupportedError,
@@ -146,6 +148,16 @@ var XkmsNetworkError = class extends Error {
     __publicField(this, "cause2");
     this.name = "XkmsNetworkError";
     this.cause2 = cause;
+  }
+};
+var UnsupportedSignatureAlgorithmError = class extends Error {
+  constructor(algorithm, format) {
+    super(`ssh: signature format ${JSON.stringify(format)} does not match the requested algorithm ${JSON.stringify(algorithm)}`);
+    __publicField(this, "algorithm");
+    __publicField(this, "format");
+    this.name = "UnsupportedSignatureAlgorithmError";
+    this.algorithm = algorithm;
+    this.format = format;
   }
 };
 function parseErrorEnvelope(status, statusText, bodyText, correlationId) {
@@ -273,8 +285,51 @@ function isWailsRuntime() {
   return w["go"] !== void 0 || w["runtime"] !== void 0;
 }
 
+// src/clients/attestationAppraisal.ts
+var ENDORSEMENTS = "/api/v1/attestation/endorsements";
+var REFERENCE_VALUES = "/api/v1/attestation/reference-values";
+var APPRAISE = "/api/v1/attestation/appraise";
+var AttestationAppraisalClient = class {
+  constructor(http) {
+    __publicField(this, "http", http);
+  }
+  /** PUT /api/v1/attestation/endorsements — stores a trust anchor. */
+  putEndorsement(req) {
+    return this.http.request("PUT", ENDORSEMENTS, { body: req });
+  }
+  /** GET /api/v1/attestation/endorsements?kind= — the tenant's trust anchors, of one kind when given. */
+  listEndorsements(kind) {
+    return this.http.request("GET", ENDORSEMENTS, { query: { kind } });
+  }
+  /** DELETE /api/v1/attestation/endorsements/{name} (204). */
+  async deleteEndorsement(name) {
+    await this.http.request("DELETE", `${ENDORSEMENTS}/${encodePathSegment(name)}`);
+  }
+  /** PUT /api/v1/attestation/reference-values — verifies and stores a signed CoRIM. */
+  putReferenceValues(req) {
+    return this.http.request("PUT", REFERENCE_VALUES, { body: req });
+  }
+  /** GET /api/v1/attestation/reference-values/{name}. */
+  getReferenceValues(name) {
+    return this.http.request("GET", `${REFERENCE_VALUES}/${encodePathSegment(name)}`);
+  }
+  /** GET /api/v1/attestation/reference-values — the tenant's reference values. */
+  listReferenceValues() {
+    return this.http.request("GET", REFERENCE_VALUES);
+  }
+  /** DELETE /api/v1/attestation/reference-values/{name} (204). */
+  async deleteReferenceValues(name) {
+    await this.http.request("DELETE", `${REFERENCE_VALUES}/${encodePathSegment(name)}`);
+  }
+  /** POST /api/v1/attestation/appraise — appraises a TPM quote against stored reference values. */
+  appraiseQuote(req) {
+    return this.http.request("POST", APPRAISE, { body: req });
+  }
+};
+
 // src/clients/auth.ts
 var HEADER_SESSION_ID = "X-Session-Id";
+var HEADER_TENANT_ID = "X-Tenant-Id";
 var WEBAUTHN_BASE = "/api/v1/webauthn";
 var AuthClient = class {
   constructor(http, paths) {
@@ -343,7 +398,8 @@ var AuthClient = class {
    * POST /api/v1/webauthn/credentials/begin — start adding a passkey to the
    * signed-in account. Rides the configured TokenProvider: the account is the
    * session's own, never one named in the request. Complete the ceremony with
-   * webAuthnRegisterFinish under the returned session ID.
+   * webAuthnRegisterFinish under the returned session ID and, when the server
+   * returned one, the tenant ID.
    */
   async webAuthnAddCredentialBegin() {
     const { data, response } = await this.http.requestRaw(
@@ -351,21 +407,31 @@ var AuthClient = class {
       `${WEBAUTHN_BASE}/credentials/begin`,
       {}
     );
-    return {
+    const start = {
       options: data,
       sessionId: response.headers.get(HEADER_SESSION_ID) ?? ""
     };
+    const tenantId = response.headers.get(HEADER_TENANT_ID);
+    if (tenantId) {
+      start.tenantId = tenantId;
+    }
+    return start;
   }
   /**
    * POST /api/v1/webauthn/registration/finish — submit the encoded
    * attestation (encodeAttestationResponse) under the session's
-   * X-Session-Id header.
+   * X-Session-Id header. Pass the add-passkey begin's tenantId so the
+   * server finishes on that tenant's relying party (X-Tenant-Id).
    */
-  webAuthnRegisterFinish(sessionId, credential) {
+  webAuthnRegisterFinish(sessionId, credential, tenantId) {
+    const headers = { [HEADER_SESSION_ID]: sessionId };
+    if (tenantId) {
+      headers[HEADER_TENANT_ID] = tenantId;
+    }
     return this.http.request("POST", `${WEBAUTHN_BASE}/registration/finish`, {
       auth: false,
       body: credential,
-      headers: { [HEADER_SESSION_ID]: sessionId }
+      headers
     });
   }
   /**
@@ -389,12 +455,21 @@ var AuthClient = class {
   /**
    * POST /api/v1/webauthn/login/finish — submit the encoded assertion
    * (encodeAssertionResponse) under the session's X-Session-Id header.
+   *
+   * tenantId is the tenant the login named at begin (`tenant_id`); when it
+   * is non-empty it is sent as X-Tenant-Id so finish selects the same
+   * tenant's relying party that holds the ceremony session (go-xkms#2319).
+   * Omit it when begin named no tenant.
    */
-  webAuthnFinishLogin(sessionId, credential) {
+  webAuthnFinishLogin(sessionId, credential, tenantId) {
+    const headers = { [HEADER_SESSION_ID]: sessionId };
+    if (tenantId) {
+      headers[HEADER_TENANT_ID] = tenantId;
+    }
     return this.http.request("POST", `${WEBAUTHN_BASE}/login/finish`, {
       auth: false,
       body: credential,
-      headers: { [HEADER_SESSION_ID]: sessionId }
+      headers
     });
   }
 };
@@ -1217,8 +1292,14 @@ var SshClient = class {
     return this.http.request("GET", keyReadPath(scope, owner, name, "/public"));
   }
   /** POST /xkms/v1/ssh/keys/{scope}/{owner}/{name}/sign */
-  sign(scope, owner, name, req) {
-    return this.http.request("POST", keyReadPath(scope, owner, name, "/sign"), { body: req });
+  async sign(scope, owner, name, req) {
+    const res = await this.http.request("POST", keyReadPath(scope, owner, name, "/sign"), {
+      body: req
+    });
+    if (req.algorithm && res.format !== req.algorithm) {
+      throw new UnsupportedSignatureAlgorithmError(req.algorithm, res.format);
+    }
+    return res;
   }
   // ------------------------------------------------------------------
   // Known hosts
@@ -1373,10 +1454,17 @@ var TpmPolicyClient = class {
   get(name, tenantId) {
     return this.http.request("GET", policyPath(name), { query: { tenant_id: tenantId } });
   }
-  /** POST /api/v1/tpm/policies/{name}/update — re-captures and re-approves. */
-  update(name, tenantId) {
+  /**
+   * POST /api/v1/tpm/policies/{name}/update — updates one named branch from a
+   * signed CoRIM. A policy with a pcr condition needs branchUpdate: the
+   * branch and its signed reference values
+   * (pkg/api/transport.TPMPolicyUpdateRequest); the server never captures
+   * live PCR values. Without branchUpdate it re-approves a policy that has
+   * no pcr condition, and refuses one that has.
+   */
+  update(name, tenantId, branchUpdate) {
     return this.http.request("POST", policyPath(name, "update"), {
-      body: { tenant_id: tenantId, name }
+      body: { tenant_id: tenantId, name, ...branchUpdate }
     });
   }
   /** POST /api/v1/tpm/policies/{name}/revoke — withdraws the approval. */
@@ -1499,6 +1587,7 @@ var XkmsClient = class {
     __publicField(this, "passwords");
     __publicField(this, "oidcCredentials");
     __publicField(this, "signingKeys");
+    __publicField(this, "attestation");
     __publicField(this, "platform");
     __publicField(this, "tpmPolicies");
     __publicField(this, "credentials");
@@ -1521,6 +1610,7 @@ var XkmsClient = class {
     this.passwords = new PasswordsClient(this.http);
     this.oidcCredentials = new OidcCredentialClient(this.http);
     this.signingKeys = new SigningKeyClient(this.http);
+    this.attestation = new AttestationAppraisalClient(this.http);
     this.platform = new PlatformClient(this.http);
     this.tpmPolicies = new TpmPolicyClient(this.http);
     this.credentials = new CredentialsClient(this.http);
@@ -1852,6 +1942,7 @@ async function unlockWithXkey(fingerprints, win = window, timeoutMs = XKEY_UNLOC
 }
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
+  AttestationAppraisalClient,
   AuthClient,
   BackendsClient,
   CaClient,
@@ -1876,6 +1967,7 @@ async function unlockWithXkey(fingerprints, win = window, timeoutMs = XKEY_UNLOC
   SshClient,
   TenantsClient,
   TpmPolicyClient,
+  UnsupportedSignatureAlgorithmError,
   UsersClient,
   VAULT_PASSKEY_RP_NAME,
   VaultPasskeyPrfUnsupportedError,
