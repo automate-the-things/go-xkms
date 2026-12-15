@@ -26,11 +26,6 @@ import (
 	xkmsca "github.com/jeremyhahn/go-xkms/pkg/ca"
 )
 
-// grpcCAMethodIssueEK issues an Endorsement Key certificate.
-type grpcCAMethodIssueEK interface {
-	IssueEKCertificate(ctx context.Context, req *transport.IssueEKCertificateRequest) (*transport.IssueEKCertificateResponse, error)
-}
-
 // grpcCAMethodIssueAK issues an Attestation Key certificate.
 type grpcCAMethodIssueAK interface {
 	IssueAKCertificate(ctx context.Context, req *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error)
@@ -53,46 +48,6 @@ type grpcCAMethodCompleteDeviceEnrollment interface {
 // grpcCAMethodIssueLAK issues a Local Attestation Key certificate.
 type grpcCAMethodIssueLAK interface {
 	IssueLAKCertificate(ctx context.Context, req *transport.IssueLAKCertificateRequest) (*transport.IssueLAKCertificateResponse, error)
-}
-
-// IssueEKCertificate issues an Endorsement Key certificate for a TPM.
-func (s *Service) IssueEKCertificate(ctx context.Context, req *pb.IssueEKCertificateRequest) (*pb.IssueEKCertificateResponse, error) {
-	ca := s.ca
-	if ca == nil {
-		return nil, status.Error(codes.Unavailable, ErrCANotConfigured.Error())
-	}
-
-	if err := s.authorize(ctx, auth.ResourceCerts, auth.ActionIssue, ""); err != nil {
-		return nil, err
-	}
-
-	if req.GetCommonName() == "" {
-		return nil, status.Error(codes.InvalidArgument, "common name is required")
-	}
-
-	if len(req.GetEkPublicKey()) == 0 {
-		return nil, status.Error(codes.InvalidArgument, "EK public key is required")
-	}
-
-	issuer, ok := ca.(grpcCAMethodIssueEK)
-	if !ok {
-		return nil, status.Error(codes.Unavailable, "CA does not support TCG operations")
-	}
-
-	resp, err := issuer.IssueEKCertificate(ctx, &transport.IssueEKCertificateRequest{
-		CommonName:   req.GetCommonName(),
-		Organization: req.GetOrganization(),
-		EKPublicKey:  req.GetEkPublicKey(),
-	})
-	if err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to issue EK certificate: %v", err)
-	}
-
-	return &pb.IssueEKCertificateResponse{
-		CertificateDer: resp.CertificateDER,
-		CertificatePem: resp.CertificatePEM,
-		SerialNumber:   resp.SerialNumber,
-	}, nil
 }
 
 // IssueAKCertificate issues an Attestation Key certificate for a TPM.
