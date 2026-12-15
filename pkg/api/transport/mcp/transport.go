@@ -2082,6 +2082,26 @@ func (t *Transport) DeleteTenant(ctx context.Context, tenantID string) error {
 	return t.rpcCall(ctx, "xkms.deleteTenant", params, nil)
 }
 
+// PairDevice pairs req's device into the caller's tenant device registry
+// (device.pair), gated on device:pair.
+func (t *Transport) PairDevice(ctx context.Context, req *transport.PairDeviceRequest) (*transport.PairDeviceResponse, error) {
+	if req == nil {
+		return nil, transport.ErrInvalidRequest
+	}
+	var result transport.PairDeviceResponse
+	if err := t.rpcCall(ctx, "device.pair", req, &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+// RevokeDevice revokes the caller's tenant's device deviceID
+// (device.revoke), gated on device:revoke.
+func (t *Transport) RevokeDevice(ctx context.Context, deviceID string) error {
+	params := map[string]string{"id": deviceID}
+	return t.rpcCall(ctx, "device.revoke", params, nil)
+}
+
 // UpdateTenantEntitlements updates a tenant's feature entitlements.
 func (t *Transport) UpdateTenantEntitlements(ctx context.Context, req *transport.UpdateTenantEntitlementsRequest) (*transport.UpdateTenantEntitlementsResponse, error) {
 	var result transport.UpdateTenantEntitlementsResponse

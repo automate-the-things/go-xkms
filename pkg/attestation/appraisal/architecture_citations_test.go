@@ -304,9 +304,10 @@ func appraisalCitations(t *testing.T) []string {
 // range, as in `verifier.go:767`, `:742` or `errors.go:117-125`.
 var lineCitation = regexp.MustCompile("`[^`\\s]*:[0-9][^`]*`")
 
-// bareGoCitation matches a Go file-and-line reference written without
-// backticks, such as (verifier.go:12).
-var bareGoCitation = regexp.MustCompile(`[\w./-]*\.go:[0-9]+`)
+// bareFileCitation matches a file-and-line reference written without
+// backticks, for a file of any type, such as (verifier.go:12) or
+// (docs/SPEC.md:153), so a bare citation is caught as a backticked one is.
+var bareFileCitation = regexp.MustCompile(`[\w./-]*\.[A-Za-z0-9]+:[0-9]+`)
 
 // bareShorthandCitation matches a shorthand line number written without
 // backticks: a colon and a line number at the start of the text or after a
@@ -333,10 +334,10 @@ func citationProblems(section string, want []string) []string {
 		problems = append(problems, "carries the unchecked citation "+c)
 	}
 	unquoted := lineCitation.ReplaceAllString(rest, "")
-	for _, c := range bareGoCitation.FindAllString(unquoted, -1) {
+	for _, c := range bareFileCitation.FindAllString(unquoted, -1) {
 		problems = append(problems, "carries the unchecked citation "+c)
 	}
-	for _, c := range bareShorthandCitation.FindAllString(bareGoCitation.ReplaceAllString(unquoted, ""), -1) {
+	for _, c := range bareShorthandCitation.FindAllString(bareFileCitation.ReplaceAllString(unquoted, ""), -1) {
 		problems = append(problems, "carries the unchecked citation "+strings.TrimLeft(c, " \t\n([,;`"))
 	}
 	return problems
@@ -398,6 +399,8 @@ func TestCitationProblems_UnmatchedCitation(t *testing.T) {
 		"range":                     " See `verifier.go:1-2`.",
 		"bare path":                 " An extra `AppraiseQuote` (pkg/attestation/appraisal/verifier.go:1).",
 		"bare file":                 " Also (verifier.go:1).",
+		"bare non-Go file":          " Also (docs/SPEC.md:1).",
+		"bare non-Go file name":     " Also (architecture.md:1).",
 		"bare shorthand":            " See also `verifier.go` at :1.",
 		"bare shorthand after code": " See also `verifier.go`:1.",
 	} {

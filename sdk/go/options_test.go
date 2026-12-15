@@ -1491,6 +1491,14 @@ func (m *mockService) DeleteTenant(ctx context.Context, tenantID string) error {
 	return nil
 }
 
+func (m *mockService) PairDevice(_ context.Context, _ *PairDeviceRequest) (*PairDeviceResponse, error) {
+	return nil, nil
+}
+
+func (m *mockService) RevokeDevice(_ context.Context, _ string) error {
+	return nil
+}
+
 func (m *mockService) UpdateTenantEntitlements(_ context.Context, _ *UpdateTenantEntitlementsRequest) (*UpdateTenantEntitlementsResponse, error) {
 	return nil, nil
 }

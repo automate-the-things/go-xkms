@@ -78,9 +78,10 @@ func readRecordedToken(t *testing.T) []byte {
 func TestVerifyRecordedTokenYieldsRealmMeasurementAsMeasured(t *testing.T) {
 	roots, cpakCert := recordedVendor(t)
 	ev, err := Verify(readRecordedToken(t), VerifyOptions{
-		Roots:         roots,
-		PlatformChain: []*x509.Certificate{cpakCert},
-		Now:           testNow,
+		Roots:              roots,
+		PlatformChain:      []*x509.Certificate{cpakCert},
+		Now:                testNow,
+		AllowLegacyProfile: true,
 	})
 	if err != nil {
 		t.Fatalf("Verify recorded token: %v", err)
@@ -106,7 +107,7 @@ func TestVerifyRecordedTokenRefusesBrokenChain(t *testing.T) {
 
 	t.Run("CPAK certificate from another vendor root", func(t *testing.T) {
 		otherRoots, _ := recordedVendor(t)
-		_, err := Verify(token, VerifyOptions{Roots: otherRoots, PlatformChain: []*x509.Certificate{cpakCert}, Now: testNow})
+		_, err := Verify(token, VerifyOptions{Roots: otherRoots, PlatformChain: []*x509.Certificate{cpakCert}, Now: testNow, AllowLegacyProfile: true})
 		if !errors.Is(err, ErrPlatformChain) {
 			t.Fatalf("err = %v, want ErrPlatformChain", err)
 		}
@@ -114,7 +115,7 @@ func TestVerifyRecordedTokenRefusesBrokenChain(t *testing.T) {
 
 	t.Run("platform token not signed by the certified CPAK", func(t *testing.T) {
 		v := newVendor(t)
-		_, err := Verify(token, VerifyOptions{Roots: v.roots(), PlatformChain: []*x509.Certificate{v.cpakCert}, Now: testNow})
+		_, err := Verify(token, VerifyOptions{Roots: v.roots(), PlatformChain: []*x509.Certificate{v.cpakCert}, Now: testNow, AllowLegacyProfile: true})
 		if !errors.Is(err, ErrSignature) {
 			t.Fatalf("err = %v, want ErrSignature", err)
 		}
@@ -123,7 +124,7 @@ func TestVerifyRecordedTokenRefusesBrokenChain(t *testing.T) {
 	t.Run("recorded token with a flipped signature byte", func(t *testing.T) {
 		broken := append([]byte(nil), token...)
 		broken[len(broken)-1] ^= 0x01
-		_, err := Verify(broken, VerifyOptions{Roots: roots, PlatformChain: []*x509.Certificate{cpakCert}, Now: testNow})
+		_, err := Verify(broken, VerifyOptions{Roots: roots, PlatformChain: []*x509.Certificate{cpakCert}, Now: testNow, AllowLegacyProfile: true})
 		if !errors.Is(err, ErrSignature) {
 			t.Fatalf("err = %v, want ErrSignature", err)
 		}
@@ -133,8 +134,22 @@ func TestVerifyRecordedTokenRefusesBrokenChain(t *testing.T) {
 // TestVerifyRefusesMixedProfiles: the legacy platform profile goes only
 // with a realm token without a profile claim, and the current platform
 // profile only with the current realm profile.
+// TestVerifyRefusesLegacyProfileByDefault: without AllowLegacyProfile the
+// recorded RMM 1.0 beta token is refused as malformed.
+func TestVerifyRefusesLegacyProfileByDefault(t *testing.T) {
+	roots, cpakCert := recordedVendor(t)
+	_, err := Verify(readRecordedToken(t), VerifyOptions{Roots: roots, PlatformChain: []*x509.Certificate{cpakCert}, Now: testNow})
+	if !errors.Is(err, ErrMalformed) {
+		t.Fatalf("Verify error = %v, want ErrMalformed", err)
+	}
+}
+
 func TestVerifyRefusesMixedProfiles(t *testing.T) {
 	v := newVendor(t)
+	// AllowLegacyProfile is set so the legacy cases reach the pairing
+	// check rather than the legacy-profile opt-in refusal.
+	opts := v.options(nil)
+	opts.AllowLegacyProfile = true
 	for name, set := range map[string]func(*tokenParts){
 		"legacy platform, current realm profile": func(p *tokenParts) { p.legacyPlatform = true },
 		"current platform, no realm profile":     func(p *tokenParts) { p.noRealmProfile = true },
@@ -142,7 +157,7 @@ func TestVerifyRefusesMixedProfiles(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			p := newParts(v, t)
 			set(p)
-			if _, err := Verify(p.build(t), v.options(nil)); !errors.Is(err, ErrMalformed) {
+			if _, err := Verify(p.build(t), opts); !errors.Is(err, ErrMalformed) {
 				t.Fatalf("Verify error = %v, want ErrMalformed", err)
 			}
 		})
@@ -150,7 +165,7 @@ func TestVerifyRefusesMixedProfiles(t *testing.T) {
 	t.Run("legacy pair with a COSE_Key RAK", func(t *testing.T) {
 		p := newParts(v, t)
 		p.legacyPlatform, p.noRealmProfile = true, true
-		if _, err := Verify(p.build(t), v.options(nil)); !errors.Is(err, ErrMalformed) {
+		if _, err := Verify(p.build(t), opts); !errors.Is(err, ErrMalformed) {
 			t.Fatalf("Verify error = %v, want ErrMalformed (legacy RAK is a raw point)", err)
 		}
 	})
