@@ -29,6 +29,7 @@ import (
 	"golang.org/x/crypto/acme"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/client"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/client/internal/chainreq"
 )
 
 // Compile-time interface check.
@@ -141,7 +142,7 @@ func (cm *certificateManager) Request(ctx context.Context, name string) (*CertRe
 		cm.serveHTTP01(certReq)
 	}
 
-	chain, err := acmeClient.RequestCertificateChain(ctx, certReq)
+	chain, err := chainreq.Request(ctx, acmeClient, certReq)
 	if err != nil {
 		return nil, err
 	}
