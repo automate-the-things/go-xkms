@@ -48,4 +48,18 @@
 // IssueCertificate issues X.509 certificates in FROST-Ed25519-SHA512, whose
 // signatures are RFC 8032 Ed25519 signatures; the other suites have no X.509
 // signature algorithm and are refused with ErrNoX509Algorithm.
+//
+// # Whole keys
+//
+// For a CA key in a suite with no threshold scheme (RSA, ECDSA), a
+// WholeKeyAuthority keeps the CA key whole and signs only what a quorum of
+// the custody rule's holders approved, each with a whole key of their own
+// (Ed25519, ECDSA P-256/P-384/P-521 or RSA of at least 2048 bits, no key
+// shared by two holders). An approval is a holder's signature over a
+// Proposal: the ceremony, the authority's key and epoch, and the digest of
+// the certificate's to-be-signed bytes or of the new custody rule. The CA
+// key is handed only the approved bytes. Reshare changes the holders, their
+// keys or the threshold with a quorum of the current holders, and starts a
+// new epoch, so earlier approvals, removed holders and replaced keys
+// approve nothing. Its ceremonies are logged like a threshold key's.
 package threshold
