@@ -31,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/mcptool"
 	"github.com/jeremyhahn/go-xkms/sdk/go/acme/errors"
 	"github.com/jeremyhahn/go-xkms/sdk/go/acme/transport"
+	"github.com/jeremyhahn/go-xkms/sdk/go/acme/transport/internal/adminfields"
 )
 
 // The ACME admin plane over MCP is the unified listener's MCP session: xkmsd
@@ -100,8 +101,8 @@ func encodeAdminRequest(md protoreflect.MethodDescriptor, req interface{}) (json
 	msg := dynamicpb.NewMessage(md.Input())
 	if req != nil {
 		// The SDK's REST-shaped RBAC names map to the RPC's fields as
-		// they do over gRPC (transport.AdminRPCRequest).
-		req, err := transport.AdminRPCRequest(string(md.Name()), req)
+		// they do over gRPC (adminfields.Request).
+		req, err := adminfields.Request(string(md.Name()), req)
 		if err != nil {
 			return nil, errors.Wrap(err, errors.CodeInvalidInput, op, "failed to rename request fields")
 		}
@@ -139,7 +140,7 @@ func decodeAdminResponse(md protoreflect.MethodDescriptor, result json.RawMessag
 	if err := json.Unmarshal(out, &data); err != nil {
 		return nil, errors.Wrap(err, errors.CodeInternal, op, "failed to decode response")
 	}
-	transport.RenameAdminResponse(string(md.Name()), data)
+	adminfields.RenameResponse(string(md.Name()), data)
 	return data, nil
 }
 
