@@ -1,6 +1,9 @@
 # Acceptance: verifier-appraisal-seam (#2625)
 
-Row: `docs/SPEC.md:152` on main `46c1c559a`, merged into this branch. Main
+Row: `docs/SPEC.md:153` on main `e24fd9111`, merged into this branch; main
+`46c1c559a..e24fd9111` changes no cited code or test file and no cited
+`architecture.md` line (its additions to that file follow `:337`); a row it
+added at `docs/SPEC.md:79` moves this row from `:152` to `:153`. Main
 `5d811ab1c` (#2887, signed per-layer attestation results) moved
 `pkg/attestation/appraisal/verifier.go` and `sdk/go/attestation_appraisal.go`;
 their citations below are refreshed to it. Every other cited code and test
