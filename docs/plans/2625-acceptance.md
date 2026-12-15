@@ -28,7 +28,6 @@ numbers are 1-based.
 - `sdk/go/attestation_appraisal.go:47`, `:71` are now `:48`, `:80`.
 - `store.go:84` is now `store.go:87` (`NewStore`).
 - `architecture.md:319` / `:320` are now `docs/attestation-verifier/architecture.md:333-337`.
-- `docs/plans/2625.md:3` cites the row as `docs/SPEC.md:148`; it is `:152` on main.
 
 Merged slices: #2694 (`sdk/go` re-exports every appraisal symbol, item 8).
 
