@@ -99,6 +99,27 @@ func (s *Server) handleEnrollDevice(ctx context.Context, req *JSONRPCRequest) (i
 	return resp, nil
 }
 
+// handleCompleteDeviceEnrollment handles the xkms.ca.tcg.enroll-complete
+// method. It presents the activated secret for a pending enrollment; the
+// CA issues the IAK and IDevID certificates only when the secret matches.
+func (s *Server) handleCompleteDeviceEnrollment(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
+	svc := s.xkmsService
+	if svc == nil {
+		return nil, errXKMSServiceUnavailable()
+	}
+
+	var params transport.CompleteDeviceEnrollmentRequest
+	if err := decodeParams(req, &params); err != nil {
+		return nil, err
+	}
+
+	resp, err := svc.CompleteDeviceEnrollment(ctx, &params)
+	if err != nil {
+		return nil, mapCAError(err)
+	}
+	return resp, nil
+}
+
 // handleIssueLAKCertificate handles the xkms.ca.tcg.issue-lak method. It
 // issues a Local Attestation Key certificate in the WebAuthn Level 2
 // section 8.3.1 profile (go-xkms#715).

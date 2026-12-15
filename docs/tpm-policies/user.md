@@ -15,10 +15,14 @@ condition of its own).
 3. Bind keys to it: `xkmsctl --backend tpm2 key generate signer --key-type
    signing --key-algorithm ecdsa --tpm-policy boot`. A key created without
    `--tpm-policy` is bound to the built-in `platform` policy.
-4. After an expected change (a firmware or kernel update), re-approve the new
-   state: `xkmsctl tpm policy update boot`. No key is re-created.
+4. After an expected change (a firmware or kernel update), approve the new
+   state from the signed reference values its provider publishes:
+   `xkmsctl tpm policy update boot --branch branch-1 --reference-values
+   image-v2.corim` (see [Updating without a lockout](#updating-without-a-lockout)).
+   No key is re-created, and the server never reads live PCR values to do it.
 5. To stop every key bound to a policy from working without its password,
-   `xkmsctl tpm policy revoke boot`; `update` approves it again.
+   `xkmsctl tpm policy revoke boot`; a signed branch `update` approves it
+   again (`update boot` alone, for a policy with no pcr condition).
 6. A policy can be deleted only when nothing is bound to it;
    `xkmsctl tpm policy objects boot` lists what is.
 
@@ -45,8 +49,10 @@ xkmsctl tpm policy create strict --branch 'pcr=sha256:0,7;auth_value;locality=0'
 - Every branch has a name: give one with `name=` in the branch
   (`--branch 'name=current;pcr=0,7'`), or it is named `branch-1`,
   `branch-2`, ... in order.
-- The branches are fixed at creation. `update` re-captures the PCR values of
-  every branch; a different structure is a new policy.
+- The branches are fixed at creation; a different structure is a new policy.
+  `update --branch <name> --reference-values <corim>` sets one branch's PCR
+  values from a signed CoRIM. `update` with neither flag only re-approves a
+  policy that has no pcr condition, and is refused for one that has.
 - `verify` reports every branch by name: whether its PCRs still match,
   whether it is approved, and the signed reference values it was approved for.
 
@@ -68,6 +74,30 @@ out:
 3. `xkmsctl tpm policy verify unlock` shows `next` approved for `image-v2`.
 4. After the update, approve `current` the same way; the next update reuses
    `next`.
+
+### Migrating from live re-capture
+
+Before #2184, `xkmsctl tpm policy update <name>` (and `xkey tpm policy update
+<name>`, the Go SDK's `TPMPolicyService.UpdatePolicy`, and the update call on
+every transport) read the platform's live PCR values and re-approved them.
+That path is gone: whoever controls the platform at update time could approve
+it. To move a deployment:
+
+1. Configure the reference signer whose CoRIMs you trust: on xkmsd,
+   `backends.tpm2.reference_signer`; in xKey local mode, the PEM public key in
+   `tpm-reference-signer.pem` in the data directory, owned by the user xKey
+   runs as and not writable by group or others. Without it every signed
+   update is refused.
+2. Replace each `update <name>` of a policy with a pcr condition by
+   `update <name> --branch <branch> --reference-values <signed.corim>`, one
+   call per branch. Branches created without `name=` are `branch-1`,
+   `branch-2`, ...; `verify` lists them.
+3. Keep `update <name>` with no flags only for policies with no pcr
+   condition (password or locality only). In Go, call
+   `TPMPolicyService.ReapprovePolicy` for those and `UpdateBranch` for a
+   pcr branch; `UpdatePolicy` no longer exists.
+4. In the TypeScript SDK, pass `{ branch, reference_values }` as the third
+   argument of `tpmPolicies.update`.
 - Every policy can carry a description:
   `xkmsctl tpm policy create boot --pcrs 0,7 --description "..."`, and
   `xkmsctl tpm policy describe boot "..."` to change it.

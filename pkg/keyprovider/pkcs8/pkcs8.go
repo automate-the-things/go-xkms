@@ -57,6 +57,10 @@ type PKCS8Backend struct {
 	closed         bool
 	allowPlaintext bool
 	mu             sync.RWMutex
+
+	// afterGenerate, when set (tests only), runs after GenerateKey has
+	// generated and encoded a key and before it takes mu to store it.
+	afterGenerate func(*types.KeyAttributes)
 }
 
 // Type returns the backend type identifier.
@@ -236,15 +240,13 @@ func (b *PKCS8Backend) deleteKeyMetadata(ctx context.Context, keyID string) erro
 //
 // If attrs.Password is provided, the key will be encrypted using PKCS#8 encryption.
 func (b *PKCS8Backend) GenerateKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
-	// b.mu serializes the encode+store+metadata sequence within this process and
-	// guards b.closed. It is no longer the uniqueness mechanism: the
-	// authoritative key-ID uniqueness guard is the storage layer's atomic
-	// PutIfAbsent (storage.SaveKeyIfAbsent), which a replicated/clustered Backend
-	// makes linearizable across nodes — something an in-process lock cannot do.
-	b.mu.Lock()
-	defer b.mu.Unlock()
-
-	if b.closed {
+	// Refuse early on a closed backend, then generate and encode without
+	// holding b.mu: an RSA-4096 generation (and the PBKDF2 of a password
+	// encoding) can take seconds, and holding the exclusive lock across it
+	// stalled every other generate and every GetKey/Sign/Decrypt behind it
+	// (#2948). Neither step reads shared state: allowPlaintext is fixed at
+	// construction.
+	if b.isClosed() {
 		return nil, ErrStorageClosed
 	}
 
@@ -278,12 +280,31 @@ func (b *PKCS8Backend) GenerateKey(ctx context.Context, attrs *types.KeyAttribut
 		return nil, &errs.Wrapped{Msg: "key generation failed", Err: err}
 	}
 
-	// Encode the key, then store it atomically only if its ID is unused. The
-	// PutIfAbsent result is the authoritative uniqueness decision.
 	keyData, err := b.encodeKey(privateKey, attrs.Password)
 	if err != nil {
 		return nil, err
 	}
+
+	if b.afterGenerate != nil {
+		b.afterGenerate(attrs)
+	}
+
+	// b.mu serializes the store+metadata sequence within this process and
+	// guards b.closed. It is not the uniqueness mechanism: the authoritative
+	// key-ID uniqueness guard is the storage layer's atomic PutIfAbsent
+	// (storage.SaveKeyIfAbsent), which a replicated/clustered Backend makes
+	// linearizable across nodes — something an in-process lock cannot do.
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	// A Close that ran while the key was being generated wins: nothing is
+	// stored.
+	if b.closed {
+		return nil, ErrStorageClosed
+	}
+
+	// Store the key atomically only if its ID is unused. The PutIfAbsent
+	// result is the authoritative uniqueness decision.
 	stored, err := storage.SaveKeyIfAbsent(ctx, b.storage, keyID, keyData)
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to store key", Err: err}
@@ -312,9 +333,37 @@ func (b *PKCS8Backend) GenerateKey(ctx context.Context, attrs *types.KeyAttribut
 	return privateKey, nil
 }
 
+// isClosed reports b.closed under the read lock.
+func (b *PKCS8Backend) isClosed() bool {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.closed
+}
+
 // GetKey retrieves an existing private key by its attributes.
 // Returns an error if the key does not exist.
 func (b *PKCS8Backend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+	keyData, err := b.loadKeyData(ctx, attrs)
+	if err != nil {
+		return nil, err
+	}
+
+	// Decode the key outside b.mu: decoding a password-encrypted key runs
+	// PBKDF2, and decodeKey reads no shared state (allowPlaintext is fixed at
+	// construction). Holding the read lock across it made a waiting
+	// GenerateKey, and every reader queued behind that writer, wait out the
+	// KDF (#2948).
+	privateKey, err := b.decodeKey(keyData, attrs.Password)
+	if err != nil {
+		return nil, err
+	}
+
+	return privateKey, nil
+}
+
+// loadKeyData reads the stored key blob for attrs under the read lock, which
+// guards b.closed and keeps Close from closing the storage mid-read.
+func (b *PKCS8Backend) loadKeyData(ctx context.Context, attrs *types.KeyAttributes) ([]byte, error) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 
@@ -334,14 +383,7 @@ func (b *PKCS8Backend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (
 		}
 		return nil, &errs.Wrapped{Msg: "failed to retrieve key", Err: err}
 	}
-
-	// Decode the key
-	privateKey, err := b.decodeKey(keyData, attrs.Password)
-	if err != nil {
-		return nil, err
-	}
-
-	return privateKey, nil
+	return keyData, nil
 }
 
 // DeleteKey removes a key identified by its attributes.
@@ -836,10 +878,11 @@ func (b *PKCS8Backend) RotateKey(ctx context.Context, attrs *types.KeyAttributes
 // Both keys must be compatible (same curve).
 // The shared secret is the raw output of ECDH - use a KDF to derive encryption keys.
 func (b *PKCS8Backend) DeriveSharedSecret(ctx context.Context, attrs *types.KeyAttributes, publicKey crypto.PublicKey) ([]byte, error) {
-	b.mu.RLock()
-	defer b.mu.RUnlock()
-
-	if b.closed {
+	// No b.mu here: GetKey takes the read lock for the storage read itself.
+	// Holding it across GetKey nested a second RLock, which deadlocks once a
+	// GenerateKey is waiting for the write lock, and held it across the KDF
+	// and the ECDH.
+	if b.isClosed() {
 		return nil, ErrStorageClosed
 	}
 
