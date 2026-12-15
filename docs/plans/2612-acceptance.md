@@ -38,7 +38,7 @@ ROW OPEN: item 7 unmet.
 `auth.AdmitTenant` (pkg/auth/auth.go:145) is called by `admitTenant`
 (pkg/acme/admin/tenant_binding.go:106: tenant get, update, status and
 delete, tenant CAs and EABs, `RequireTenantScope`) and by
-pkg/xkms/tenant_binding.go:135 (`admitTenantRecord`). It is one go-xkms rule: a caller for which
+pkg/xkms/tenant_binding.go:136 (`admitTenantRecord`). It is one go-xkms rule: a caller for which
 `auth.IsCrossTenant` holds (pkg/auth/auth.go:118, go-qrdb's
 `IdentityIsSystemTenant`: a nil identity or the system tenant) passes with
 no decision asked of go-qrdb; any other caller is held to its own tenant
@@ -64,11 +64,11 @@ the routes make today, per scope:
   CRUD call reaching beyond the caller's own tenant, and the self-scoped
   `tenants:*` grant only for the caller's own tenant. The ACME admin routes
   select `qrdbsdk.PermissionTenantsUpdateCross` for a foreign update and
-  status change (`tenantReachRoute`, pkg/acme/admin/routes.go:126, :175,
-  :176), and core REST selects `qrdbsdk.PermissionTenantsReadCross` and
+  status change (`tenantReachRoute`, pkg/acme/admin/routes.go:127, :176,
+  :177), and core REST selects `qrdbsdk.PermissionTenantsReadCross` and
   `qrdbsdk.PermissionTenantsDeleteCross` for a foreign read and delete
-  (`TenantReachTarget`, pkg/api/rest/routes.go:376, :377;
-  pkg/api/rest/rbac_middleware.go:173). The record check asks the target
+  (`TenantReachTarget`, pkg/api/rest/routes.go:381, :382;
+  pkg/api/rest/rbac_middleware.go:174). The record check asks the target
   authorizer for the same permission: the `*Cross` grant when the named
   tenant is not the caller's, `tenants:<action>` when it is. Asking the
   bare verb would refuse a platform caller holding only the cross grant
@@ -78,13 +78,13 @@ the routes make today, per scope:
   update and status) and only `tenants:read:cross` / `tenants:delete:cross`
   / `tenants:list:cross` (core read, delete, and the list filter, which
   the list route gates on `qrdbsdk.PermissionTenantsListCross`,
-  pkg/api/rest/routes.go:375) is admitted to tenant-b; the same caller
+  pkg/api/rest/routes.go:380) is admitted to tenant-b; the same caller
   holding only `tenants:update` / `tenants:read` / `tenants:delete` /
   `tenants:list` is
   refused tenant-b; a tenant-a caller holding every grant is refused
   tenant-b.
 - Tenant CAs and EABs. These routes take no cross grant
-  (`tenantRoute`, pkg/acme/admin/routes.go:181-195: `ca:*`,
+  (`tenantRoute`, pkg/acme/admin/routes.go:182-196: `ca:*`,
   `acme_eab:*`), and no `qrdbsdk.Permission*Cross` exists for them in
   go-qrdb v0.58.7-alpha. The check asks the target authorizer for
   `ca:<action>` / `acme_eab:<action>` on the named tenant, and its ScopeSelf
@@ -93,6 +93,7 @@ the routes make today, per scope:
   caller holding `ca:create` / `acme_eab:create` is admitted to tenant-b's
   root CA and EAB, a system-tenant caller without it is refused, and a
   tenant-a caller holding it is refused tenant-b's.
+
 The follow-up covers both callers of `auth.AdmitTenant`, not the ACME
 admin service alone:
 
@@ -100,15 +101,15 @@ admin service alone:
   authorizer; `admitTenant` (pkg/acme/admin/tenant_binding.go:106) asks it
   and refuses a foreign tenant when none is wired.
 - Core tenant registry: `XKMSService.GetTenantDetail`, `ListTenantDetails`
-  and `DeleteTenant` (pkg/xkms/servicer_tenant.go:171, :230, :280) reach
+  and `DeleteTenant` (pkg/xkms/servicer_tenant.go:172, :231, :281) reach
   `auth.AdmitTenant` through `admitTenantRecord`
-  (pkg/xkms/tenant_binding.go:134). Left alone they keep the local rule
+  (pkg/xkms/tenant_binding.go:135). Left alone they keep the local rule
   item 7 and docs/SPEC.md:75 remove, so `admitTenantRecord` asks the
   service's `tenantTarget` (the authorizer `authorizeTenant`,
   pkg/xkms/service.go:511, already uses) with the grant selection above,
   and refuses a foreign tenant when no target authorizer is wired.
 - Trusted in-process calls. `TestAdmitTenantRecord_SystemOwnsTheRegistry`
-  (pkg/xkms/tenant_binding_test.go:222) admits a context with no identity
+  (pkg/xkms/tenant_binding_test.go:223) admits a context with no identity
   to another tenant's record, while `authorizeTenant` refuses a named
   foreign tenant to a context with no identity (`auth.ErrUnauthenticated`).
   The registry keeps its rule, not `CreateUser`'s: a context with no

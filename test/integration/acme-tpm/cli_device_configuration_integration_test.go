@@ -28,6 +28,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -36,6 +37,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/deviceconfig"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/endorsement"
 	acmeserver "github.com/jeremyhahn/go-xkms/pkg/acme/server"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/server/handlers"
 	acmeobjstore "github.com/jeremyhahn/go-xkms/pkg/acme/storage/objstore"
@@ -311,6 +313,16 @@ func TestCLIDeviceEnroll_NoConfigurationNamesEndorse01(t *testing.T) {
 	require.Error(t, err, "device enroll must fail: %s", stdout)
 	require.Contains(t, stdout, "endorse-01", "the failure must name endorse-01")
 	require.Zero(t, suite.finalizes.Load(), "nothing may be finalized")
+
+	// Handed to endorse-01: the CLI prints the swtpm's endorsement request.
+	const label = "  Endorsement request: "
+	_, rest, found := strings.Cut(stdout, label)
+	require.True(t, found, "the CLI must print the endorse-01 endorsement request: %s", stdout)
+	encoded, _, _ := strings.Cut(rest, "\n")
+	req, err := endorsement.ParseRequest(strings.TrimSpace(encoded))
+	require.NoError(t, err)
+	require.Equal(t, ekDER, req.EKPublic, "the request names the swtpm's EK")
+	require.Equal(t, cliDeviceConfigMAC, req.MAC.String(), "the request names the device's MAC")
 	_, statErr := os.Stat(out)
 	require.True(t, os.IsNotExist(statErr), fmt.Sprintf("no configuration file may be written, stat: %v", statErr))
 }

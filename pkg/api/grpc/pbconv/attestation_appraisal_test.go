@@ -15,6 +15,7 @@ package pbconv
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -109,7 +110,9 @@ func TestAttestationAppraisalClient_RefusesLaunchLog(t *testing.T) {
 
 	for _, log := range [][]appraisal.MeasurementLogEntry{{}, {{PCR: 16, Bank: "sha256"}}} {
 		_, err := client.AppraiseAttestationQuote(ctx, &transport.AppraiseAttestationQuoteRequest{LaunchLog: log})
-		require.ErrorIs(t, err, ErrLaunchLogNotCarried)
+		// The refusal is the standard unsupported-operation error, so a
+		// caller matches it without importing pbconv.
+		require.ErrorIs(t, err, errors.ErrUnsupported)
 	}
 	assert.Zero(t, server.calls.Load(), "a refused request must not reach the server")
 
