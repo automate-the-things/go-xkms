@@ -185,7 +185,7 @@ func TestVerifyBoundReportYieldsGPUMeasuredClaims(t *testing.T) {
 	ev, nonce, c := fixture(t)
 	for name, vm := range vmReports(nonce) {
 		t.Run(name, func(t *testing.T) {
-			claims, err := Verify(ev, vm, Options{Roots: c.roots})
+			claims, err := Verify(ev, vm, Options{Roots: c.roots, Nonce: nonce})
 			if err != nil {
 				t.Fatalf("Verify: %v", err)
 			}
@@ -221,7 +221,7 @@ func TestVerifyRefusesUnboundReport(t *testing.T) {
 	other[0] ^= 0xFF
 	for name, vm := range vmReports(other) {
 		t.Run(name, func(t *testing.T) {
-			claims, err := Verify(ev, vm, Options{Roots: c.roots})
+			claims, err := Verify(ev, vm, Options{Roots: c.roots, Nonce: nonce})
 			if !errors.Is(err, ErrUnbound) || claims != nil {
 				t.Fatalf("Verify = %v, %v; want nil, ErrUnbound", claims, err)
 			}
@@ -245,7 +245,7 @@ func TestVerifyRefusesBrokenChain(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			opts := Options{Roots: tc.roots}
+			opts := Options{Roots: tc.roots, Nonce: testNonce()}
 			if name == "expired" {
 				opts.CurrentTime = time.Now().Add(48 * time.Hour)
 			}
@@ -286,7 +286,7 @@ func TestVerifyRefusesForgedReport(t *testing.T) {
 			if name == "request nonce changed" {
 				v = vmReports([NonceSize]byte(e.Request[4:36]))[VMFormatSEVSNPReport]
 			}
-			claims, err := Verify(e, v, Options{Roots: c.roots})
+			claims, err := Verify(e, v, Options{Roots: c.roots, Nonce: nonce})
 			if !errors.Is(err, ErrSignature) || claims != nil {
 				t.Fatalf("Verify = %v, %v; want nil, ErrSignature", claims, err)
 			}
@@ -322,7 +322,7 @@ func TestVerifyRefusesMalformedReport(t *testing.T) {
 	}
 	for name, e := range cases {
 		t.Run(name, func(t *testing.T) {
-			claims, err := Verify(e, vm, Options{Roots: c.roots})
+			claims, err := Verify(e, vm, Options{Roots: c.roots, Nonce: nonce})
 			if err == nil || claims != nil {
 				t.Fatalf("Verify = %v, %v; want a refusal", claims, err)
 			}
@@ -344,7 +344,7 @@ func TestVerifyRefusesUnusableVMReport(t *testing.T) {
 	}
 	for name, vm := range cases {
 		t.Run(name, func(t *testing.T) {
-			claims, err := Verify(ev, vm, Options{Roots: c.roots})
+			claims, err := Verify(ev, vm, Options{Roots: c.roots, Nonce: nonce})
 			if !errors.Is(err, ErrVMReport) || claims != nil {
 				t.Fatalf("Verify = %v, %v; want nil, ErrVMReport", claims, err)
 			}
@@ -363,7 +363,7 @@ func rawSNPReport(nonce [NonceSize]byte) VMReport {
 
 func TestVerify_RawVMReportYieldsNoConfidentialProfile(t *testing.T) {
 	ev, nonce, c := fixture(t)
-	claims, err := Verify(ev, rawSNPReport(nonce), Options{Roots: c.roots})
+	claims, err := Verify(ev, rawSNPReport(nonce), Options{Roots: c.roots, Nonce: nonce})
 	if err != nil {
 		t.Fatalf("Verify: %v", err)
 	}
