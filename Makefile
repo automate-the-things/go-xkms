@@ -2955,7 +2955,8 @@ devcontainer-server-build:
 # rebuilt softhsm, swtpm and xkms-server each time. The images carry the
 # per-run XKMS_IMAGE_TAG, so clean-run-images removes them after the run.
 # DS-11365 / DS-11374: IMAGES_BUILDER names a buildx builder for these builds
-# alone (CI's Integration job sets it to a docker-container builder on a
+# alone (CI's integration-images job sets it to a docker-container builder on
+# every runner, #3011; the Integration shards' fallback build on a
 # self-hosted runner). Every FROM here is a registry image, so a builder that
 # cannot see the daemon's local images builds them all. Empty keeps the
 # default builder, and no other target reads it.
@@ -2978,8 +2979,9 @@ endif
 #   cache main writes is the images themselves, pushed by `scripts/ci-registry.sh
 #   cache-save` only after check-run-images passed on them (Ruling 888).
 # IT_CACHE_EPOCH re-runs the softhsm and swtpm runtime stages' apk upgrade.
-# IT_CACHE_REPO or IMAGES_BUILDER empty (a local run, a hosted runner, a
-# shard's fallback build) adds no file.
+# IT_CACHE_REPO or IMAGES_BUILDER empty (a local run, a run whose cache login
+# failed, a shard's fallback build) adds no file. #3011: the integration-images
+# job has its builder on a GitHub-hosted runner too, so it reads the cache there.
 # $(call it-cache,<project>[,<base compose file>]): the base file is named for
 # a project whose compose finds its file by the working directory.
 IT_CACHE_REPO ?=
@@ -3070,12 +3072,16 @@ integration-images:
 # #2690: CI's integration-images job hands the images over with this target on
 # its docker-container builder. Ruling 888 holds before anything leaves the
 # host: it builds the integration-images set into the daemon (with the layer
-# cache above), runs check-run-images on it (as the job's own check step does;
-# skipped on a GitHub-hosted runner, as that step is), and only then pushes
-# the images to the run's handoff repository (scripts/ci-registry.sh handoff
-# publish, one push per image). On a push to main (IT_CACHE_WRITE) it then
-# saves the checked images as the layer cache (cache-save). A finding, a
-# failed build or a failed publish fails the target before any later push.
+# cache above), runs check-run-images on it (as the job's own check step does),
+# and only then pushes the images to the run's handoff repository
+# (scripts/ci-registry.sh handoff publish, one push per image). On a push to
+# main (IT_CACHE_WRITE) it then saves the checked images as the layer cache
+# (cache-save), on a self-hosted or a GitHub-hosted runner alike (#3011).
+# The check runs on every run, on any runner, with or without a cache write:
+# it needs only docker and bash, which a hosted runner has, so no image reaches
+# the handoff repository or the cache unchecked (the job's step checks the
+# pulled digests again before any shard starts). A finding, a failed build or
+# a failed publish fails the target before any later push.
 # stdout is the <image>=<digest ref> lines handoff publish prints, and nothing
 # else; the build and check logs go to stderr.
 integration-images-push: export INTEGRATION_CONTENT_TAGS := $(INTEGRATION_CONTENT_TAGS)
@@ -3084,10 +3090,10 @@ integration-images-push: export INTEGRATION_CONTENT_TAGS := $(INTEGRATION_CONTEN
 integration-images-push:
 	@[ -n "$(IMAGES_BUILDER)" ] || { echo "integration-images-push: IMAGES_BUILDER names no docker-container builder" >&2; exit 1; }
 	@$(MAKE) --no-print-directory integration-images >&2
-	@if [ "$${RUNNER_ENVIRONMENT:-}" != github-hosted ]; then $(MAKE) --no-print-directory check-run-images IT_IMAGE="$(IT_IMAGE)" >&2; fi
+	@$(MAKE) --no-print-directory check-run-images IT_IMAGE="$(IT_IMAGE)" >&2
 	@images=$$($(MAKE) -s --no-print-directory integration-images-list IT_PROJECT="$(IT_PROJECT)") && [ -n "$$images" ] || { echo "integration-images-push: integration-images built no image of this run's tag" >&2; exit 1; }; \
 	scripts/ci-registry.sh handoff publish $$images && \
-	if [ -n "$(IT_CACHE_WRITE)" ] && [ -n "$(IT_CACHE_REPO)" ] && [ "$${RUNNER_ENVIRONMENT:-}" != github-hosted ]; then scripts/ci-registry.sh cache-save $$images >&2 || echo "::warning::the layer cache was not saved; the next run builds with less cache" >&2; fi
+	if [ -n "$(IT_CACHE_WRITE)" ] && [ -n "$(IT_CACHE_REPO)" ]; then scripts/ci-registry.sh cache-save $$images >&2 || echo "::warning::the layer cache was not saved; the next run builds with less cache" >&2; fi
 
 # The images integration-images built for this run, one <repository>:<tag> per
 # line: the integration-images CI job hands these to the shards (#2525).
