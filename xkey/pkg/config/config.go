@@ -583,6 +583,9 @@ func (c *Config) Validate() error {
 	if err := ValidateAPIExplorerSandboxPolicy(c.Policy.APIExplorerSandboxPolicy); err != nil {
 		return &DetailError{Err: ErrConfigInvalid, Detail: ": policy.api_explorer_sandbox_policy " + err.Error()}
 	}
+	if _, _, _, err := c.Policy.DeviceSharePolicyAnchor(); err != nil {
+		return &DetailError{Err: ErrConfigInvalid, Detail: ": policy " + err.Error()}
+	}
 	if c.PIV.Storage != "" {
 		if _, ok := validPIVStorageTypes[c.PIV.Storage]; !ok {
 			return &DetailError{Err: ErrConfigInvalid, Detail: fmt.Sprintf(": piv.storage %q is not one of file, tpm2, pkcs11", c.PIV.Storage)}
