@@ -216,6 +216,56 @@ func TestSecondShredHonoursContext(t *testing.T) {
 	require.NoError(t, p.Shred(t.Context()), "a later Shred sees the key destroyed")
 }
 
+
+// TestCanceledShredNeverDestroys is the fourth finding of #3103: a shred
+// whose context has ended never starts the backend deletion, even when the
+// destroy semaphore is free (the two cases of one select are both ready).
+func TestCanceledShredNeverDestroys(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for range 500 {
+		var st shredState
+		calls := 0
+		err := st.shred(ctx, func(context.Context) error { calls++; return nil })
+		require.ErrorIs(t, err, ErrShredInterrupted)
+		require.ErrorIs(t, err, context.Canceled)
+		require.Zero(t, calls, "no backend deletion under an ended context")
+		require.True(t, st.isShredded(), "the key is shredded all the same")
+	}
+}
+
+// TestCompletedShredSurvivesCanceledWait is the fourth finding of #3103: a
+// destruction that completed is reported as done whatever the waiting
+// shred's context does, and is never run again.
+func TestCompletedShredSurvivesCanceledWait(t *testing.T) {
+	var st shredState
+	calls := 0
+	destroy := func(context.Context) error { calls++; return nil }
+	require.NoError(t, st.shred(t.Context(), destroy))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for range 500 {
+		require.NoError(t, st.shred(ctx, destroy), "the key is destroyed: no ErrShredInterrupted")
+	}
+	require.Equal(t, 1, calls)
+
+	// A shred that waits on a destroy in progress and whose context ends
+	// after that destroy completed reports success.
+	var st2 shredState
+	st2.destroying = make(chan struct{}, 1)
+	st2.destroying <- struct{}{}
+	res := make(chan error, 1)
+	ctx2, cancel2 := context.WithCancel(t.Context())
+	defer cancel2()
+	go func() { res <- st2.shred(ctx2, destroy) }()
+	st2.mu.Lock()
+	close(st2.destroyedChan())
+	st2.mu.Unlock()
+	require.NoError(t, <-res, "a completed destruction is observed by the waiting shred")
+	cancel2()
+	require.Equal(t, 1, calls, "the waiting shred ran no destroy of its own")
+}
+
 // TestNoExportedDecapsulation is finding 7 of #3067: no manifest key type
 // hands callers a decapsulation handle outside a Provider's lifecycle.
 func TestNoExportedDecapsulation(t *testing.T) {

@@ -165,10 +165,34 @@ type shredState struct {
 
 	// destroying is a one-slot semaphore that serialises the destroy, so a
 	// shred waiting on another's backend deletion still observes its own
-	// context. Its holder guards destroyed (and the per-half state of a
-	// hybrid key).
+	// context. Its holder guards the per-half state of a hybrid key.
 	destroying chan struct{}
-	destroyed  bool
+
+	// destroyed is closed, under mu, once a destroy succeeded: a shred sees
+	// a completed destruction whatever its own wait did.
+	destroyed chan struct{}
+}
+
+// destroyedChan returns the channel closed once the key is destroyed; mu
+// is held.
+func (s *shredState) destroyedChan() chan struct{} {
+	if s.destroyed == nil {
+		s.destroyed = make(chan struct{})
+	}
+	return s.destroyed
+}
+
+// isDestroyed reports whether a destroy succeeded.
+func (s *shredState) isDestroyed() bool {
+	s.mu.Lock()
+	done := s.destroyedChan()
+	s.mu.Unlock()
+	select {
+	case <-done:
+		return true
+	default:
+		return false
+	}
 }
 
 // isShredded reports whether shred was called.
@@ -206,6 +230,11 @@ func (s *shredState) end() {
 // flight and for a destroy another shred is running, and runs destroy
 // once: a destroy that succeeded is not run again, and one that failed is
 // retried by the next shred.
+//
+// A completed destruction is reported as success even when ctx ends during
+// the wait, and destroy never starts under an ended ctx: cancellation is
+// checked again once the semaphore is held, since a backend (PKCS#11
+// deletion, for one) may ignore the context it is given.
 func (s *shredState) shred(ctx context.Context, destroy func(context.Context) error) error {
 	s.mu.Lock()
 	s.shredded = true
@@ -220,28 +249,46 @@ func (s *shredState) shred(ctx context.Context, destroy func(context.Context) er
 		s.destroying = make(chan struct{}, 1)
 	}
 	sem := s.destroying
+	done := s.destroyedChan()
 	s.mu.Unlock()
+	interrupted := func() error {
+		select {
+		case <-done:
+			return nil
+		default:
+		}
+		return fmt.Errorf("%w: %w", ErrShredInterrupted, context.Cause(ctx))
+	}
 	if idle != nil {
 		select {
 		case <-idle:
+		case <-done:
+			return nil
 		case <-ctx.Done():
-			return fmt.Errorf("%w: %w", ErrShredInterrupted, context.Cause(ctx))
+			return interrupted()
 		}
 	}
 
 	select {
 	case sem <- struct{}{}:
+	case <-done:
+		return nil
 	case <-ctx.Done():
-		return fmt.Errorf("%w: %w", ErrShredInterrupted, context.Cause(ctx))
+		return interrupted()
 	}
 	defer func() { <-sem }()
-	if s.destroyed {
+	if s.isDestroyed() {
 		return nil
+	}
+	if ctx.Err() != nil {
+		return interrupted()
 	}
 	if err := destroy(ctx); err != nil {
 		return fmt.Errorf("dispersal: shred: %w", err)
 	}
-	s.destroyed = true
+	s.mu.Lock()
+	close(done)
+	s.mu.Unlock()
 	return nil
 }
 
