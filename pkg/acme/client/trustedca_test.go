@@ -1605,7 +1605,11 @@ func TestTrustedCA_Shutdown_WithDeadlineContext(t *testing.T) {
 	}()
 
 	// Wait for servers to fully start
-	time.Sleep(200 * time.Millisecond)
+	require.Eventually(t, func() bool {
+		tca.mu.RLock()
+		defer tca.mu.RUnlock()
+		return tca.acmeServer != nil && tca.adminServer != nil
+	}, 10*time.Second, 20*time.Millisecond, "both servers must be set")
 
 	// Verify servers are running
 	tca.mu.RLock()
@@ -1695,7 +1699,11 @@ func TestTrustedCA_Shutdown_ErrorJoin(t *testing.T) {
 	}()
 
 	// Wait for both servers to fully start
-	time.Sleep(200 * time.Millisecond)
+	require.Eventually(t, func() bool {
+		tca.mu.RLock()
+		defer tca.mu.RUnlock()
+		return tca.acmeServer != nil && tca.adminServer != nil
+	}, 10*time.Second, 20*time.Millisecond, "both servers must be set")
 
 	// Verify both servers are set
 	tca.mu.RLock()
