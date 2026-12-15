@@ -54,11 +54,45 @@ every other tenant's record, CA and EAB.
 
 The go-qrdb way to decide it is the host's target-aware authorizer
 (`qrdbserver.TenantTargetAuthorizer`, handed to the module by
-`SetTenantTargetAuthorizer`, pkg/apimodule/module.go:457), asked for the
-operation's permission on the named tenant, as `CreateUser` does (item 4).
-Its ScopeSelf rule lifts a system-tenant identity across tenants
-(pkg/apimodule/module_scopes.go:63), so the outcome for a granted platform
-admin is unchanged, and a tenant-a caller naming tenant-b stays refused.
+`SetTenantTargetAuthorizer`, pkg/apimodule/module.go:457), asked on the
+named tenant, as `CreateUser` does (item 4). Which permission it is asked
+for is not the bare `resource:action` verb; it keeps the grant selection
+the routes make today, per scope:
+
+- Tenant records. docs/SPEC.md:68 (authz-platform-scope) and :74
+  (authz-tenant-cross) require the explicit cross grant for every tenant
+  CRUD call reaching beyond the caller's own tenant, and the self-scoped
+  `tenants:*` grant only for the caller's own tenant. The ACME admin routes
+  select `qrdbsdk.PermissionTenantsUpdateCross` for a foreign update and
+  status change (`tenantReachRoute`, pkg/acme/admin/routes.go:126, :175,
+  :176), and core REST selects `qrdbsdk.PermissionTenantsReadCross` and
+  `qrdbsdk.PermissionTenantsDeleteCross` for a foreign read and delete
+  (`TenantReachTarget`, pkg/api/rest/routes.go:376, :377;
+  pkg/api/rest/rbac_middleware.go:173). The record check asks the target
+  authorizer for the same permission: the `*Cross` grant when the named
+  tenant is not the caller's, `tenants:<action>` when it is. Asking the
+  bare verb would refuse a platform caller holding only the cross grant
+  and, as a replacement for today's check, admit a platform caller holding
+  only the self grant; both are refused by this plan. Tests: a
+  system-tenant caller holding only `tenants:update:cross` (ACME admin
+  update and status) and only `tenants:read:cross` / `tenants:delete:cross`
+  / `tenants:list:cross` (core read, delete, and the list filter, which
+  the list route gates on `qrdbsdk.PermissionTenantsListCross`,
+  pkg/api/rest/routes.go:375) is admitted to tenant-b; the same caller
+  holding only `tenants:update` / `tenants:read` / `tenants:delete` /
+  `tenants:list` is
+  refused tenant-b; a tenant-a caller holding every grant is refused
+  tenant-b.
+- Tenant CAs and EABs. These routes take no cross grant
+  (`tenantRoute`, pkg/acme/admin/routes.go:181-195: `ca:*`,
+  `acme_eab:*`), and no `qrdbsdk.Permission*Cross` exists for them in
+  go-qrdb v0.58.7-alpha. The check asks the target authorizer for
+  `ca:<action>` / `acme_eab:<action>` on the named tenant, and its ScopeSelf
+  rule (pkg/apimodule/module_scopes.go:63) lifts a system-tenant identity
+  across tenants. Verified separately from tenant records: a system-tenant
+  caller holding `ca:create` / `acme_eab:create` is admitted to tenant-b's
+  root CA and EAB, a system-tenant caller without it is refused, and a
+  tenant-a caller holding it is refused tenant-b's.
 That change gives the ACME admin `TenantService` a new option to carry the
 authorizer (refusing a foreign tenant when none is wired) and changes the
 xkmsd and module composition; it is outside this row's file map and no
