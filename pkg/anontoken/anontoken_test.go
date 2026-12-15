@@ -6,6 +6,8 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/x509"
+	"encoding/asn1"
 	"encoding/hex"
 	"errors"
 	"math/big"
@@ -370,5 +372,86 @@ func TestTokensFromTwoIssuancesIndistinguishable(t *testing.T) {
 				t.Fatalf("pairing inconsistent: the verifier could link a token to its issuance")
 			}
 		}
+	}
+}
+
+// RFC 9578 appendix A.2, the token type 0x0002 test vector with an empty
+// redemption context and origin info: the issuer public key, the
+// challenge and the token (no private key is needed to redeem).
+const (
+	rfc9578PKI = "30820152303d06092a864886f70d01010a3030a00d300b06096086480165" +
+		"03040202a11a301806092a864886f70d010108300b0609608648016503040202a" +
+		"2030201300382010f003082010a0282010100cb1aed6b6a95f5b1ce013a4cfcab" +
+		"25b94b2e64a23034e4250a7eab43c0df3a8c12993af12b111908d4b471bec31d4" +
+		"b6c9ad9cdda90612a2ee903523e6de5a224d6b02f09e5c374d0cfe01d8f529c50" +
+		"0a78a2f67908fa682b5a2b430c81eaf1af72d7b5e794fc98a3139276879757ce4" +
+		"53b526ef9bf6ceb99979b8423b90f4461a22af37aab0cf5733f7597abe44d31c7" +
+		"32db68a181c6cbbe607d8c0e52e0655fd9996dc584eca0be87afbcd78a337d17b" +
+		"1dba9e828bbd81e291317144e7ff89f55619709b096cbb9ea474cead264c2073f" +
+		"e49740c01f00e109106066983d21e5f83f086e2e823c879cd43cef700d2a352a9" +
+		"babd612d03cad02db134b7e225a5f0203010001"
+	rfc9578Challenge = "0002000e6973737565722e6578616d706c65000000"
+	rfc9578Token     = "0002494dae41fc7e300c2d09990afcd5d5e1fc95305337dc12f78942c4" +
+		"5340bfe8e6b741ec1b6fd05f1e95f8982906aec1612896d9ca97d53eef94ad3c9" +
+		"fe023f7a4ca572f8982a9ca248a3056186322d93ca147266121ddeb5632c07f1f" +
+		"71cd2708a55c83dc04292b5d92add1a87b37e54f22f61c58840586f390c50b231" +
+		"824423378ddcf50e69dc817d45bfad06c7f2a0ac35d2acd7f26b0bc9954c192b0" +
+		"a0ef28a2a5650e390098dd3cb1166a7cb1716d3dd2d19dc5ca3b1ea6206359de0" +
+		"002d82bc4fa7e69fb07214b06addcbd2203d1e17f57fc580bcc5a13e0ac15cf94" +
+		"2182cc2b5d6eaa737a712704114e357e2ec2f10047463ded02a1a0766dc346dd7" +
+		"212b9711e03ac95eb258ac1164104dc9a0d3e738ae742ab5ed8c5139fc07145a7" +
+		"88b9f891741ee68f0a66782b7b84a9bb4cb4b3d1b26b67106f397b35b641d882d" +
+		"7b0185168946de898ef72349a44a47dbdd6d46e9ba9ba543d5701b65c63d645c2"
+	// rfc9578TruncatedKeyID is byte 2 of the vector's token_request.
+	rfc9578TruncatedKeyID = 0x08
+)
+
+// TestRFC9578Vector redeems the RFC's token: the key re-encodes byte for
+// byte, the challenge encodes to the RFC's bytes, the truncated key ID
+// matches the RFC's token request, and the verifier accepts the token once.
+func TestRFC9578Vector(t *testing.T) {
+	pkI, _ := hex.DecodeString(rfc9578PKI)
+	var spki subjectPublicKeyInfo
+	if rest, err := asn1.Unmarshal(pkI, &spki); err != nil || len(rest) != 0 {
+		t.Fatalf("unmarshal pkI: %v", err)
+	}
+	pk, err := x509.ParsePKCS1PublicKey(spki.PublicKey.Bytes)
+	if err != nil {
+		t.Fatalf("parse RSA key: %v", err)
+	}
+	enc, err := MarshalPublicKey(pk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(enc, pkI) {
+		t.Fatalf("MarshalPublicKey does not reproduce the RFC's pkI")
+	}
+	id, err := TokenKeyID(pk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id[len(id)-1] != rfc9578TruncatedKeyID {
+		t.Fatalf("truncated key ID = %#x, want %#x", id[len(id)-1], rfc9578TruncatedKeyID)
+	}
+
+	ch := Challenge{TokenType: TokenTypeBlindRSA, IssuerName: "issuer.example"}
+	gotCh, err := ch.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hex.EncodeToString(gotCh) != rfc9578Challenge {
+		t.Fatalf("challenge = %x, want %s", gotCh, rfc9578Challenge)
+	}
+
+	tok, _ := hex.DecodeString(rfc9578Token)
+	v, err := NewVerifier(pk, NewMemorySpentStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Redeem(context.Background(), tok, ch); err != nil {
+		t.Fatalf("Redeem RFC token: %v", err)
+	}
+	if err := v.Redeem(context.Background(), tok, ch); !errors.Is(err, ErrTokenSpent) {
+		t.Fatalf("second Redeem err = %v, want ErrTokenSpent", err)
 	}
 }
