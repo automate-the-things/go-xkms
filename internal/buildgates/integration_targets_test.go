@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -636,4 +637,160 @@ func TestMakefileTestPkgUsesUnitTestTags(t *testing.T) {
 		return
 	}
 	t.Errorf("test-pkg has no $(GO) test line; recipe:\n%s", recipe)
+}
+
+// Before a push a lane runs `scripts/touched-features <base> <tip>` and then
+// `make integration-test-feature FEATURE=<feature>` for each line it prints.
+// The command never prints ALL: a change no feature maps to names every
+// feature, and a docs-only change names none.
+
+var needDeviceAssign = regexp.MustCompile(`(?m)^INTEGRATION_FEATURES_NEED_DEVICE[ \t]*[:+]?=[ \t]*(.*)$`)
+
+// touchedFeaturesOn runs script (relative to the repository root) on a
+// two-commit history whose second commit changes only path. The history
+// lives in a throwaway git directory and the work tree is the repository's
+// own, so the features the script derives are this tree's.
+func touchedFeaturesOn(t *testing.T, script, path string) []string {
+	t.Helper()
+	root, err := filepath.Abs(repoRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitDir := filepath.Join(t.TempDir(), "r", ".git")
+	env := append(os.Environ(),
+		"GIT_DIR="+gitDir, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.invalid",
+		"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.invalid")
+	git := func(stdin string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-c", "commit.gpgsign=false"}, args...)...)
+		cmd.Env = env
+		cmd.Dir = filepath.Dir(filepath.Dir(gitDir))
+		cmd.Stdin = strings.NewReader(stdin)
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("git %v: %v", args, err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	if err := os.MkdirAll(filepath.Dir(gitDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git("", "init", "-q", filepath.Dir(gitDir))
+	var commits []string
+	for i, content := range []string{"before\n", "after\n"} {
+		blob := git(content, "hash-object", "-w", "--stdin")
+		git("", "update-index", "--add", "--cacheinfo", "100644,"+blob+","+path)
+		tree := git("", "write-tree")
+		args := []string{"commit-tree", tree, "-m", fmt.Sprintf("c%d", i)}
+		if len(commits) > 0 {
+			args = append(args, "-p", commits[0])
+		}
+		commits = append(commits, git("", args...))
+	}
+	cmd := exec.Command(filepath.Join(root, script), commits[0], commits[1])
+	cmd.Env = append(env, "GIT_WORK_TREE="+root)
+	cmd.Dir = root
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("%s on a change to %s: %v", script, path, err)
+	}
+	var lines []string
+	for _, l := range strings.Split(string(out), "\n") {
+		if l != "" {
+			lines = append(lines, l)
+		}
+	}
+	return lines
+}
+
+// TestTouchedFeaturesExpandsAll: on a change no feature maps to (the
+// Makefile) scripts/touched-features prints every feature, sorted, and no
+// ALL line; scripts/touched-features.sh without --expand-all still prints
+// ALL for its existing callers.
+func TestTouchedFeaturesExpandsAll(t *testing.T) {
+	got := touchedFeaturesOn(t, "scripts/touched-features", "Makefile")
+	want := integrationFeatureDirs(t)
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("scripts/touched-features on a Makefile-only change printed %q, want every feature %q", got, want)
+	}
+	if legacy := touchedFeaturesOn(t, "scripts/touched-features.sh", "Makefile"); strings.Join(legacy, "\n") != "ALL" {
+		t.Errorf("scripts/touched-features.sh without --expand-all printed %q on a Makefile-only change, want ALL", legacy)
+	}
+}
+
+// TestTouchedFeaturesDocsOnlyPrintsNothing: a docs-only change is a mapped
+// change with no features.
+func TestTouchedFeaturesDocsOnlyPrintsNothing(t *testing.T) {
+	for _, p := range []string{"docs/testing/README.md", ".changelog/unreleased/x.md", "README.md"} {
+		if got := touchedFeaturesOn(t, "scripts/touched-features", p); len(got) != 0 {
+			t.Errorf("scripts/touched-features on a change to %s printed %q, want nothing", p, got)
+		}
+	}
+}
+
+// makeN runs make -n in the repository root and returns its output.
+func makeN(args ...string) (string, error) {
+	cmd := exec.Command("make", append([]string{"-n", "--no-print-directory", "-C", repoRoot}, args...)...)
+	cmd.Env = append(os.Environ(), "MAKEFLAGS=", "MFLAGS=", "MAKELEVEL=")
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// TestEveryTouchedFeatureHasATarget: every feature scripts/touched-features
+// can print resolves to integration-test-<feature>, through an explicit rule
+// or the integration-test-% pattern, so make -n succeeds for it.
+func TestEveryTouchedFeatureHasATarget(t *testing.T) {
+	for _, f := range touchedFeaturesOn(t, "scripts/touched-features", "Makefile") {
+		if out, err := makeN("integration-test-" + f); err != nil {
+			t.Errorf("make -n integration-test-%s: %v\n%s", f, err, out)
+		}
+	}
+}
+
+// TestNeedDeviceFeaturesAreFeatures: every name in
+// INTEGRATION_FEATURES_NEED_DEVICE is a feature, and integration-test-feature
+// prints "SKIP <feature>: needs <device>" for it instead of running it.
+func TestNeedDeviceFeaturesAreFeatures(t *testing.T) {
+	mk := readMakefile(t)
+	feats := map[string]bool{}
+	for _, d := range integrationFeatureDirs(t) {
+		feats[d] = true
+	}
+	var names []string
+	for _, m := range needDeviceAssign.FindAllStringSubmatch(mk, -1) {
+		names = append(names, strings.Fields(m[1])...)
+	}
+	if len(names) == 0 {
+		t.Fatal("Makefile has no INTEGRATION_FEATURES_NEED_DEVICE names")
+	}
+	for _, n := range names {
+		if !feats[n] {
+			t.Errorf("INTEGRATION_FEATURES_NEED_DEVICE names %q, which is no test/integration/<feature> directory with tests", n)
+			continue
+		}
+		out, err := makeN("integration-test-feature", "FEATURE="+n)
+		if err != nil || !strings.Contains(out, "SKIP "+n+": needs ") {
+			t.Errorf("make -n integration-test-feature FEATURE=%s: want a SKIP %s: needs <device> line, got err %v:\n%s", n, n, err, out)
+		}
+	}
+}
+
+// TestIntegrationTestFeatureTarget: integration-test-feature runs the named
+// feature's target and refuses a missing or unknown FEATURE.
+func TestIntegrationTestFeatureTarget(t *testing.T) {
+	out, err := makeN("integration-test-feature", "FEATURE=software")
+	if err != nil || !strings.Contains(out, "./pkg/backend/software/...") {
+		t.Errorf("make -n integration-test-feature FEATURE=software must run the software suite; err %v:\n%s", err, out)
+	}
+	out, err = makeN("integration-test-feature", "FEATURE=pkcs8")
+	if err != nil || !strings.Contains(out, "test/integration/pkcs8") {
+		t.Errorf("make -n integration-test-feature FEATURE=pkcs8 must run the pkcs8 suite; err %v:\n%s", err, out)
+	}
+	for _, bad := range []string{"FEATURE=nope", "FEATURE=", "FEATURE=feature"} {
+		out, err := makeN("integration-test-feature", bad)
+		if err == nil || !strings.Contains(out, "integration-test-feature") {
+			t.Errorf("make -n integration-test-feature %s must fail with a message naming integration-test-feature; err %v:\n%s", bad, err, out)
+		}
+	}
 }

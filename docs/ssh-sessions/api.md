@@ -55,12 +55,12 @@ can mount to bridge a browser/webview terminal to an SSH session. It is
 not part of `xkmsd`'s REST API — `pkg/api/rest` never registers it — and
 its doc comment says explicitly not to mount it there (quoted in full in
 [`architecture.md`](architecture.md)). Its one caller today is xkey's
-desktop GUI (`xkey/pkg/gui/services/ssh_console_service.go:369`), which
+desktop GUI (`go-xkey/pkg/gui/services/ssh_console_service.go:369`), which
 serves it on xkey's own loopback HTTP listener, consumed by
 `sdk/ts`'s `ssh-console.ts` from xkey's own webview — never from `xkmsd`'s
 served SPA. See
 [`../web-console/api.md`](../web-console/api.md) for the confirmation
-that `web/app` (the SPA `xkmsd` serves at `/ui/`) imports none of
+that [`web/app`](https://github.com/automate-the-things/xkms-console/tree/main/web/app) in xkms-console (the SPA `xkmsd` serves at `/ui/`) imports none of
 `ssh-console.ts`.
 
 ## `pkg/ssh/connect` is a process launcher, not a client transport

@@ -1040,6 +1040,11 @@ func (s *TestXKMSService) EnrollDevice(ctx context.Context, req *xkms.EnrollDevi
 	return nil, ErrNotImplemented
 }
 
+// CompleteDeviceEnrollment is not implemented by the test service.
+func (s *TestXKMSService) CompleteDeviceEnrollment(ctx context.Context, req *xkms.CompleteDeviceEnrollmentRequest) (*xkms.CompleteDeviceEnrollmentResponse, error) {
+	return nil, ErrNotImplemented
+}
+
 // IssueLAKCertificate issues a Local Attestation Key certificate in the
 // WebAuthn Level 2 section 8.3.1 profile (go-xkms#715).
 func (s *TestXKMSService) IssueLAKCertificate(ctx context.Context, req *xkms.IssueLAKCertificateRequest) (*xkms.IssueLAKCertificateResponse, error) {
@@ -1440,5 +1445,8 @@ func (*TestXKMSService) DeleteSigningKeyBinding(context.Context, *xkms.DeleteAtt
 	return nil
 }
 func (*TestXKMSService) ResolveSigningKey(context.Context, *xkms.ResolveAttestationSigningKeyRequest) (*xkms.AttestationSigningKeyResolution, error) {
+	return nil, nil
+}
+func (*TestXKMSService) SignReleaseCoRIM(context.Context, *xkms.SignReleaseCoRIMRequest) (*xkms.SignReleaseCoRIMResponse, error) {
 	return nil, nil
 }

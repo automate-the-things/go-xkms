@@ -262,6 +262,7 @@ func AttestationResultToProto(r *transport.AttestationResult) *pb.AttestationRes
 		BootState:            r.BootState,
 		KeyOrigin:            r.KeyOrigin,
 		AppraisedAt:          timeToProto(r.AppraisedAt),
+		Results:              r.Results,
 	}
 	for _, c := range r.Checks {
 		out.Checks = append(out.Checks, &pb.AttestationAppraisalCheck{
@@ -287,6 +288,7 @@ func AttestationResultFromProto(r *pb.AttestationResult) *transport.AttestationR
 		BootState:            r.GetBootState(),
 		KeyOrigin:            r.GetKeyOrigin(),
 		AppraisedAt:          timeFromProto(r.GetAppraisedAt()),
+		Results:              r.GetResults(),
 	}
 	for _, c := range r.GetChecks() {
 		out.Checks = append(out.Checks, appraisal.AppraisalCheck{
@@ -390,12 +392,20 @@ func (c AttestationAppraisalClient) AppraiseAttestationQuote(ctx context.Context
 	if req == nil {
 		return nil, ErrNilRequest
 	}
+	if req.LaunchLog != nil {
+		return nil, ErrLaunchLogNotCarried
+	}
 	resp, err := c.Client.AppraiseAttestationQuote(ctx, AppraiseAttestationQuoteRequestToProto(req))
 	if err != nil {
 		return nil, EvidenceRefusalFromStatus(err)
 	}
 	return AttestationResultFromProto(resp), nil
 }
+
+// ErrLaunchLogNotCarried refuses a request carrying a launch log: the gRPC
+// request has no launch-log field, and a quote sent without the log it was
+// read with would be judged on different evidence than the caller holds.
+var ErrLaunchLogNotCarried = errors.New("pbconv: the gRPC transport does not carry a launch log; appraise it over REST or QUIC")
 
 // EvidenceRefusalStatus returns the gRPC status of a classified appraisal
 // error, with appraisal.EvidenceRefusedCode in its details when err is a

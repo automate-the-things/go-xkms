@@ -353,6 +353,7 @@ func Routes() []RouteSpec {
 	permIf("POST", "/ca/tcg/ak", auth.ResourceCerts, auth.ActionIssue, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleIssueAKCertificate })
 	permIf("POST", "/ca/tcg/sign-csr", auth.ResourceCerts, auth.ActionIssue, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleSignTCGCSR })
 	permIf("POST", "/ca/tcg/enroll", auth.ResourceCerts, auth.ActionIssue, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleEnrollDevice })
+	permIf("POST", "/ca/tcg/enroll/complete", auth.ResourceCerts, auth.ActionIssue, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleCompleteDeviceEnrollment })
 	permIf("POST", "/ca/tcg/lak", auth.ResourceCerts, auth.ActionIssue, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleIssueLAKCertificate })
 	permIf("GET", "/ca/bundle", auth.ResourceCerts, auth.ActionRead, noCA, func(s *Server) http.HandlerFunc { return s.handlers.GetCABundleHandler })
 
@@ -486,6 +487,9 @@ func Routes() []RouteSpec {
 	permIf("GET", "/attestation/signing-keys/binding", auth.ResourceAttestationSigningKeys, auth.ActionGet, hasSigningKeys, func(s *Server) http.HandlerFunc { return s.signingKeyHandlers.GetHandler })
 	permIf("DELETE", "/attestation/signing-keys/binding", auth.ResourceAttestationSigningKeys, auth.ActionBind, hasSigningKeys, func(s *Server) http.HandlerFunc { return s.signingKeyHandlers.DeleteHandler })
 	permIf("GET", "/attestation/signing-keys/resolve", auth.ResourceAttestationSigningKeys, auth.ActionGet, hasSigningKeys, func(s *Server) http.HandlerFunc { return s.signingKeyHandlers.ResolveHandler })
+	// A release CoRIM is caller data, signed whole: the sign route takes the
+	// data-plane bound.
+	permBulkIf("POST", "/attestation/signing-keys/sign", auth.ResourceAttestationSigningKeys, auth.ActionSign, hasSigningKeys, func(s *Server) http.HandlerFunc { return s.signingKeyHandlers.SignHandler })
 	// The attestation Verifier (go-xkms#1660): a tenant's endorsements and
 	// reference values, and quote appraisal. Served only when the server
 	// wires the appraisal handlers.

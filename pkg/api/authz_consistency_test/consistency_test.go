@@ -121,6 +121,7 @@ var canonicalCapabilities = map[string]capability{
 	"ca.revoke":                 {GRPC: "RevokeCertificate", MCP: "xkms.ca.revoke", REST: "POST /api/v1/ca/revoke"},
 	"ca.signCSR":                {GRPC: "SignCSR", MCP: "xkms.ca.sign-csr", REST: "POST /api/v1/ca/sign-csr"},
 	"ca.tcg.enroll":             {GRPC: "EnrollDevice", MCP: "xkms.ca.tcg.enroll", REST: "POST /api/v1/ca/tcg/enroll"},
+	"ca.tcg.enrollComplete":     {GRPC: "CompleteDeviceEnrollment", MCP: "xkms.ca.tcg.enroll-complete", REST: "POST /api/v1/ca/tcg/enroll/complete"},
 	"ca.tcg.issueAK":            {GRPC: "IssueAKCertificate", MCP: "xkms.ca.tcg.issue-ak", REST: "POST /api/v1/ca/tcg/ak"},
 	"ca.tcg.issueEK":            {GRPC: "IssueEKCertificate", MCP: "xkms.ca.tcg.issue-ek", REST: "POST /api/v1/ca/tcg/ek"},
 	"ca.tcg.issueLAK":           {GRPC: "IssueLAKCertificate", MCP: "xkms.ca.tcg.issue-lak", REST: "POST /api/v1/ca/tcg/lak"},
@@ -305,6 +306,7 @@ var canonicalCapabilities = map[string]capability{
 	"attestation.signingKey.list":    {GRPC: "ListSigningKeyBindings", MCP: "attestation.signing_key.list", REST: "GET /api/v1/attestation/signing-keys"},
 	"attestation.signingKey.delete":  {GRPC: "DeleteSigningKeyBinding", MCP: "attestation.signing_key.delete", REST: "DELETE /api/v1/attestation/signing-keys/binding"},
 	"attestation.signingKey.resolve": {GRPC: "ResolveSigningKey", MCP: "attestation.signing_key.resolve", REST: "GET /api/v1/attestation/signing-keys/resolve"},
+	"attestation.signingKey.sign":    {GRPC: "SignReleaseCoRIM", MCP: "attestation.signing_key.sign", REST: "POST /api/v1/attestation/signing-keys/sign"},
 	"peer.attestation.challenge":     {GRPC: "PeerAttestationChallenge", MCP: "peer.attestation.challenge", REST: "POST /api/v1/peer-attestation/challenge"},
 	"peer.attestation.submit":        {GRPC: "SubmitPeerAttestation", MCP: "peer.attestation.submit", REST: "POST /api/v1/peer-attestation/evidence"},
 }

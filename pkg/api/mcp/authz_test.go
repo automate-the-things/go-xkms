@@ -659,11 +659,12 @@ var goldenMethodPermissions = map[string]string{
 	"xkms.ca.sign-csr":    "certs:issue",
 
 	// TCG certificate authority — pkg/api/quic/handlers_ca_tcg.go.
-	"xkms.ca.tcg.enroll":    "certs:issue",
-	"xkms.ca.tcg.issue-ak":  "certs:issue",
-	"xkms.ca.tcg.issue-ek":  "certs:issue",
-	"xkms.ca.tcg.issue-lak": "certs:issue",
-	"xkms.ca.tcg.sign-csr":  "certs:issue",
+	"xkms.ca.tcg.enroll":          "certs:issue",
+	"xkms.ca.tcg.enroll-complete": "certs:issue",
+	"xkms.ca.tcg.issue-ak":        "certs:issue",
+	"xkms.ca.tcg.issue-ek":        "certs:issue",
+	"xkms.ca.tcg.issue-lak":       "certs:issue",
+	"xkms.ca.tcg.sign-csr":        "certs:issue",
 
 	// Trust bootstrap listener (go-xkms#632).
 	"bootstrap.showKeys": "bootstrap:read",
@@ -757,6 +758,7 @@ var goldenMethodPermissions = map[string]string{
 	"attestation.signing_key.list":    "attestation_signing_keys:list",
 	"attestation.signing_key.delete":  "attestation_signing_keys:bind",
 	"attestation.signing_key.resolve": "attestation_signing_keys:get",
+	"attestation.signing_key.sign":    "attestation_signing_keys:sign",
 
 	"attestation.endorsement.put":         "attestation_endorsements:create",
 	"attestation.endorsement.list":        "attestation_endorsements:list",

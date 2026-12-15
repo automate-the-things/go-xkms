@@ -123,6 +123,7 @@ const (
 	KeystoreService_IssueAKCertificate_FullMethodName               = "/xkms.v1.KeystoreService/IssueAKCertificate"
 	KeystoreService_SignTCGCSR_FullMethodName                       = "/xkms.v1.KeystoreService/SignTCGCSR"
 	KeystoreService_EnrollDevice_FullMethodName                     = "/xkms.v1.KeystoreService/EnrollDevice"
+	KeystoreService_CompleteDeviceEnrollment_FullMethodName         = "/xkms.v1.KeystoreService/CompleteDeviceEnrollment"
 	KeystoreService_IssueLAKCertificate_FullMethodName              = "/xkms.v1.KeystoreService/IssueLAKCertificate"
 	KeystoreService_BootstrapListenerKeys_FullMethodName            = "/xkms.v1.KeystoreService/BootstrapListenerKeys"
 	KeystoreService_SetSOPIN_FullMethodName                         = "/xkms.v1.KeystoreService/SetSOPIN"
@@ -201,6 +202,7 @@ const (
 	KeystoreService_ListSigningKeyBindings_FullMethodName           = "/xkms.v1.KeystoreService/ListSigningKeyBindings"
 	KeystoreService_DeleteSigningKeyBinding_FullMethodName          = "/xkms.v1.KeystoreService/DeleteSigningKeyBinding"
 	KeystoreService_ResolveSigningKey_FullMethodName                = "/xkms.v1.KeystoreService/ResolveSigningKey"
+	KeystoreService_SignReleaseCoRIM_FullMethodName                 = "/xkms.v1.KeystoreService/SignReleaseCoRIM"
 	KeystoreService_PutAttestationEndorsement_FullMethodName        = "/xkms.v1.KeystoreService/PutAttestationEndorsement"
 	KeystoreService_ListAttestationEndorsements_FullMethodName      = "/xkms.v1.KeystoreService/ListAttestationEndorsements"
 	KeystoreService_DeleteAttestationEndorsement_FullMethodName     = "/xkms.v1.KeystoreService/DeleteAttestationEndorsement"
@@ -230,6 +232,7 @@ const (
 	KeystoreService_DisableUser_FullMethodName                      = "/xkms.v1.KeystoreService/DisableUser"
 	KeystoreService_BindUserCert_FullMethodName                     = "/xkms.v1.KeystoreService/BindUserCert"
 	KeystoreService_ListUserCredentials_FullMethodName              = "/xkms.v1.KeystoreService/ListUserCredentials"
+	KeystoreService_GetCredentialStrategy_FullMethodName            = "/xkms.v1.KeystoreService/GetCredentialStrategy"
 	KeystoreService_BeginRegistration_FullMethodName                = "/xkms.v1.KeystoreService/BeginRegistration"
 	KeystoreService_FinishRegistration_FullMethodName               = "/xkms.v1.KeystoreService/FinishRegistration"
 	KeystoreService_BeginAuthentication_FullMethodName              = "/xkms.v1.KeystoreService/BeginAuthentication"
@@ -505,10 +508,17 @@ type KeystoreServiceClient interface {
 	IssueEKCertificate(ctx context.Context, in *IssueEKCertificateRequest, opts ...grpc.CallOption) (*IssueEKCertificateResponse, error)
 	// IssueAKCertificate issues an Attestation Key certificate for a TPM.
 	IssueAKCertificate(ctx context.Context, in *IssueAKCertificateRequest, opts ...grpc.CallOption) (*IssueAKCertificateResponse, error)
-	// SignTCGCSR signs a TCG-CSR-IDEVID and returns IAK and IDevID certificates.
+	// SignTCGCSR is refused: IAK and IDevID certificates are issued only after
+	// credential activation (TCG DevID v1.00 r12 section 6.1.2 step 9), through
+	// EnrollDevice and CompleteDeviceEnrollment.
 	SignTCGCSR(ctx context.Context, in *SignTCGCSRRequest, opts ...grpc.CallOption) (*SignTCGCSRResponse, error)
-	// EnrollDevice performs full TCG device enrollment with credential activation challenge.
+	// EnrollDevice is the challenge step of TCG device enrollment: it verifies
+	// the TCG-CSR-IDEVID and its EK certificate and returns the
+	// TPM2_MakeCredential challenge and an enrollment id. No certificate.
 	EnrollDevice(ctx context.Context, in *EnrollDeviceRequest, opts ...grpc.CallOption) (*EnrollDeviceResponse, error)
+	// CompleteDeviceEnrollment issues the IAK and IDevID certificates once the
+	// device presents the secret TPM2_ActivateCredential recovered.
+	CompleteDeviceEnrollment(ctx context.Context, in *CompleteDeviceEnrollmentRequest, opts ...grpc.CallOption) (*CompleteDeviceEnrollmentResponse, error)
 	// IssueLAKCertificate issues a Local Attestation Key certificate in the
 	// WebAuthn Level 2 section 8.3.1 profile, after verifying the LAK's
 	// TPM2_Certify evidence against the device's IAK certificate (go-xkms#715).
@@ -701,6 +711,9 @@ type KeystoreServiceClient interface {
 	DeleteSigningKeyBinding(ctx context.Context, in *DeleteSigningKeyBindingRequest, opts ...grpc.CallOption) (*DeleteSigningKeyBindingResponse, error)
 	// ResolveSigningKey returns the key that signs a repository.
 	ResolveSigningKey(ctx context.Context, in *ResolveSigningKeyRequest, opts ...grpc.CallOption) (*SigningKeyResolution, error)
+	// SignReleaseCoRIM signs a CoRIM with the key of a repository: the
+	// caller tenant's release key unless a binding names another.
+	SignReleaseCoRIM(ctx context.Context, in *SignReleaseCoRIMRequest, opts ...grpc.CallOption) (*SignReleaseCoRIMResponse, error)
 	// PutAttestationEndorsement stores a trust anchor.
 	PutAttestationEndorsement(ctx context.Context, in *PutAttestationEndorsementRequest, opts ...grpc.CallOption) (*AttestationEndorsement, error)
 	// ListAttestationEndorsements lists the trust anchors, optionally by kind.
@@ -742,6 +755,10 @@ type KeystoreServiceClient interface {
 	DisableUser(ctx context.Context, in *DisableUserRequest, opts ...grpc.CallOption) (*UserResponse, error)
 	BindUserCert(ctx context.Context, in *BindUserCertRequest, opts ...grpc.CallOption) (*UserResponse, error)
 	ListUserCredentials(ctx context.Context, in *ListUserCredentialsRequest, opts ...grpc.CallOption) (*ListUserCredentialsResponse, error)
+	// GetCredentialStrategy reports the server's credential strategy and the
+	// resolved PKCS#11 backend PIN strategy (#2262); REST GET
+	// /api/v1/credentials/strategy.
+	GetCredentialStrategy(ctx context.Context, in *GetCredentialStrategyRequest, opts ...grpc.CallOption) (*CredentialStrategyResponse, error)
 	// FIDO2/WebAuthn registration ceremony. BeginRegistration returns the
 	// JSON-marshaled WebAuthn options plus an opaque session ID; the client
 	// drives an authenticator and echoes the session ID back to
@@ -1801,6 +1818,16 @@ func (c *keystoreServiceClient) EnrollDevice(ctx context.Context, in *EnrollDevi
 	return out, nil
 }
 
+func (c *keystoreServiceClient) CompleteDeviceEnrollment(ctx context.Context, in *CompleteDeviceEnrollmentRequest, opts ...grpc.CallOption) (*CompleteDeviceEnrollmentResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CompleteDeviceEnrollmentResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_CompleteDeviceEnrollment_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *keystoreServiceClient) IssueLAKCertificate(ctx context.Context, in *IssueLAKCertificateRequest, opts ...grpc.CallOption) (*IssueLAKCertificateResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(IssueLAKCertificateResponse)
@@ -2581,6 +2608,16 @@ func (c *keystoreServiceClient) ResolveSigningKey(ctx context.Context, in *Resol
 	return out, nil
 }
 
+func (c *keystoreServiceClient) SignReleaseCoRIM(ctx context.Context, in *SignReleaseCoRIMRequest, opts ...grpc.CallOption) (*SignReleaseCoRIMResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SignReleaseCoRIMResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_SignReleaseCoRIM_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *keystoreServiceClient) PutAttestationEndorsement(ctx context.Context, in *PutAttestationEndorsementRequest, opts ...grpc.CallOption) (*AttestationEndorsement, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(AttestationEndorsement)
@@ -2865,6 +2902,16 @@ func (c *keystoreServiceClient) ListUserCredentials(ctx context.Context, in *Lis
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ListUserCredentialsResponse)
 	err := c.cc.Invoke(ctx, KeystoreService_ListUserCredentials_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) GetCredentialStrategy(ctx context.Context, in *GetCredentialStrategyRequest, opts ...grpc.CallOption) (*CredentialStrategyResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CredentialStrategyResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_GetCredentialStrategy_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -3333,10 +3380,17 @@ type KeystoreServiceServer interface {
 	IssueEKCertificate(context.Context, *IssueEKCertificateRequest) (*IssueEKCertificateResponse, error)
 	// IssueAKCertificate issues an Attestation Key certificate for a TPM.
 	IssueAKCertificate(context.Context, *IssueAKCertificateRequest) (*IssueAKCertificateResponse, error)
-	// SignTCGCSR signs a TCG-CSR-IDEVID and returns IAK and IDevID certificates.
+	// SignTCGCSR is refused: IAK and IDevID certificates are issued only after
+	// credential activation (TCG DevID v1.00 r12 section 6.1.2 step 9), through
+	// EnrollDevice and CompleteDeviceEnrollment.
 	SignTCGCSR(context.Context, *SignTCGCSRRequest) (*SignTCGCSRResponse, error)
-	// EnrollDevice performs full TCG device enrollment with credential activation challenge.
+	// EnrollDevice is the challenge step of TCG device enrollment: it verifies
+	// the TCG-CSR-IDEVID and its EK certificate and returns the
+	// TPM2_MakeCredential challenge and an enrollment id. No certificate.
 	EnrollDevice(context.Context, *EnrollDeviceRequest) (*EnrollDeviceResponse, error)
+	// CompleteDeviceEnrollment issues the IAK and IDevID certificates once the
+	// device presents the secret TPM2_ActivateCredential recovered.
+	CompleteDeviceEnrollment(context.Context, *CompleteDeviceEnrollmentRequest) (*CompleteDeviceEnrollmentResponse, error)
 	// IssueLAKCertificate issues a Local Attestation Key certificate in the
 	// WebAuthn Level 2 section 8.3.1 profile, after verifying the LAK's
 	// TPM2_Certify evidence against the device's IAK certificate (go-xkms#715).
@@ -3529,6 +3583,9 @@ type KeystoreServiceServer interface {
 	DeleteSigningKeyBinding(context.Context, *DeleteSigningKeyBindingRequest) (*DeleteSigningKeyBindingResponse, error)
 	// ResolveSigningKey returns the key that signs a repository.
 	ResolveSigningKey(context.Context, *ResolveSigningKeyRequest) (*SigningKeyResolution, error)
+	// SignReleaseCoRIM signs a CoRIM with the key of a repository: the
+	// caller tenant's release key unless a binding names another.
+	SignReleaseCoRIM(context.Context, *SignReleaseCoRIMRequest) (*SignReleaseCoRIMResponse, error)
 	// PutAttestationEndorsement stores a trust anchor.
 	PutAttestationEndorsement(context.Context, *PutAttestationEndorsementRequest) (*AttestationEndorsement, error)
 	// ListAttestationEndorsements lists the trust anchors, optionally by kind.
@@ -3570,6 +3627,10 @@ type KeystoreServiceServer interface {
 	DisableUser(context.Context, *DisableUserRequest) (*UserResponse, error)
 	BindUserCert(context.Context, *BindUserCertRequest) (*UserResponse, error)
 	ListUserCredentials(context.Context, *ListUserCredentialsRequest) (*ListUserCredentialsResponse, error)
+	// GetCredentialStrategy reports the server's credential strategy and the
+	// resolved PKCS#11 backend PIN strategy (#2262); REST GET
+	// /api/v1/credentials/strategy.
+	GetCredentialStrategy(context.Context, *GetCredentialStrategyRequest) (*CredentialStrategyResponse, error)
 	// FIDO2/WebAuthn registration ceremony. BeginRegistration returns the
 	// JSON-marshaled WebAuthn options plus an opaque session ID; the client
 	// drives an authenticator and echoes the session ID back to
@@ -3929,6 +3990,9 @@ func (UnimplementedKeystoreServiceServer) SignTCGCSR(context.Context, *SignTCGCS
 func (UnimplementedKeystoreServiceServer) EnrollDevice(context.Context, *EnrollDeviceRequest) (*EnrollDeviceResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method EnrollDevice not implemented")
 }
+func (UnimplementedKeystoreServiceServer) CompleteDeviceEnrollment(context.Context, *CompleteDeviceEnrollmentRequest) (*CompleteDeviceEnrollmentResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CompleteDeviceEnrollment not implemented")
+}
 func (UnimplementedKeystoreServiceServer) IssueLAKCertificate(context.Context, *IssueLAKCertificateRequest) (*IssueLAKCertificateResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method IssueLAKCertificate not implemented")
 }
@@ -4163,6 +4227,9 @@ func (UnimplementedKeystoreServiceServer) DeleteSigningKeyBinding(context.Contex
 func (UnimplementedKeystoreServiceServer) ResolveSigningKey(context.Context, *ResolveSigningKeyRequest) (*SigningKeyResolution, error) {
 	return nil, status.Error(codes.Unimplemented, "method ResolveSigningKey not implemented")
 }
+func (UnimplementedKeystoreServiceServer) SignReleaseCoRIM(context.Context, *SignReleaseCoRIMRequest) (*SignReleaseCoRIMResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SignReleaseCoRIM not implemented")
+}
 func (UnimplementedKeystoreServiceServer) PutAttestationEndorsement(context.Context, *PutAttestationEndorsementRequest) (*AttestationEndorsement, error) {
 	return nil, status.Error(codes.Unimplemented, "method PutAttestationEndorsement not implemented")
 }
@@ -4249,6 +4316,9 @@ func (UnimplementedKeystoreServiceServer) BindUserCert(context.Context, *BindUse
 }
 func (UnimplementedKeystoreServiceServer) ListUserCredentials(context.Context, *ListUserCredentialsRequest) (*ListUserCredentialsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListUserCredentials not implemented")
+}
+func (UnimplementedKeystoreServiceServer) GetCredentialStrategy(context.Context, *GetCredentialStrategyRequest) (*CredentialStrategyResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetCredentialStrategy not implemented")
 }
 func (UnimplementedKeystoreServiceServer) BeginRegistration(context.Context, *BeginRegistrationRequest) (*BeginRegistrationResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method BeginRegistration not implemented")
@@ -6134,6 +6204,24 @@ func _KeystoreService_EnrollDevice_Handler(srv interface{}, ctx context.Context,
 	return interceptor(ctx, in, info, handler)
 }
 
+func _KeystoreService_CompleteDeviceEnrollment_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CompleteDeviceEnrollmentRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).CompleteDeviceEnrollment(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_CompleteDeviceEnrollment_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).CompleteDeviceEnrollment(ctx, req.(*CompleteDeviceEnrollmentRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _KeystoreService_IssueLAKCertificate_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(IssueLAKCertificateRequest)
 	if err := dec(in); err != nil {
@@ -7538,6 +7626,24 @@ func _KeystoreService_ResolveSigningKey_Handler(srv interface{}, ctx context.Con
 	return interceptor(ctx, in, info, handler)
 }
 
+func _KeystoreService_SignReleaseCoRIM_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SignReleaseCoRIMRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).SignReleaseCoRIM(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_SignReleaseCoRIM_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).SignReleaseCoRIM(ctx, req.(*SignReleaseCoRIMRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _KeystoreService_PutAttestationEndorsement_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(PutAttestationEndorsementRequest)
 	if err := dec(in); err != nil {
@@ -8056,6 +8162,24 @@ func _KeystoreService_ListUserCredentials_Handler(srv interface{}, ctx context.C
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(KeystoreServiceServer).ListUserCredentials(ctx, req.(*ListUserCredentialsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_GetCredentialStrategy_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetCredentialStrategyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).GetCredentialStrategy(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_GetCredentialStrategy_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).GetCredentialStrategy(ctx, req.(*GetCredentialStrategyRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -8846,6 +8970,10 @@ var KeystoreService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _KeystoreService_EnrollDevice_Handler,
 		},
 		{
+			MethodName: "CompleteDeviceEnrollment",
+			Handler:    _KeystoreService_CompleteDeviceEnrollment_Handler,
+		},
+		{
 			MethodName: "IssueLAKCertificate",
 			Handler:    _KeystoreService_IssueLAKCertificate_Handler,
 		},
@@ -9158,6 +9286,10 @@ var KeystoreService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _KeystoreService_ResolveSigningKey_Handler,
 		},
 		{
+			MethodName: "SignReleaseCoRIM",
+			Handler:    _KeystoreService_SignReleaseCoRIM_Handler,
+		},
+		{
 			MethodName: "PutAttestationEndorsement",
 			Handler:    _KeystoreService_PutAttestationEndorsement_Handler,
 		},
@@ -9272,6 +9404,10 @@ var KeystoreService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListUserCredentials",
 			Handler:    _KeystoreService_ListUserCredentials_Handler,
+		},
+		{
+			MethodName: "GetCredentialStrategy",
+			Handler:    _KeystoreService_GetCredentialStrategy_Handler,
 		},
 		{
 			MethodName: "BeginRegistration",

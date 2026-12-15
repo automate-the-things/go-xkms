@@ -386,11 +386,12 @@ var rpcMethods = map[string]rpcMethod{
 	"xkms.ca.is-revoked":  handle(auth.ResourceCerts, auth.ActionRead, (*Server).handleIsRevoked),
 
 	// TCG certificate authority -- pkg/api/grpc/service_ca_tcg.go.
-	"xkms.ca.tcg.issue-ek":  handle(auth.ResourceCerts, auth.ActionIssue, (*Server).handleIssueEKCertificate),
-	"xkms.ca.tcg.issue-ak":  handle(auth.ResourceCerts, auth.ActionIssue, (*Server).handleIssueAKCertificate),
-	"xkms.ca.tcg.sign-csr":  handle(auth.ResourceCerts, auth.ActionIssue, (*Server).handleSignTCGCSR),
-	"xkms.ca.tcg.enroll":    handle(auth.ResourceCerts, auth.ActionIssue, (*Server).handleEnrollDevice),
-	"xkms.ca.tcg.issue-lak": handle(auth.ResourceCerts, auth.ActionIssue, (*Server).handleIssueLAKCertificate),
+	"xkms.ca.tcg.issue-ek":        handle(auth.ResourceCerts, auth.ActionIssue, (*Server).handleIssueEKCertificate),
+	"xkms.ca.tcg.issue-ak":        handle(auth.ResourceCerts, auth.ActionIssue, (*Server).handleIssueAKCertificate),
+	"xkms.ca.tcg.sign-csr":        handle(auth.ResourceCerts, auth.ActionIssue, (*Server).handleSignTCGCSR),
+	"xkms.ca.tcg.enroll":          handle(auth.ResourceCerts, auth.ActionIssue, (*Server).handleEnrollDevice),
+	"xkms.ca.tcg.enroll-complete": handle(auth.ResourceCerts, auth.ActionIssue, (*Server).handleCompleteDeviceEnrollment),
+	"xkms.ca.tcg.issue-lak":       handle(auth.ResourceCerts, auth.ActionIssue, (*Server).handleIssueLAKCertificate),
 
 	// Trust bootstrap listener (go-xkms#632).
 	"bootstrap.showKeys": handle(auth.ResourceBootstrap, auth.ActionRead, (*Server).handleBootstrapShowKeys),
@@ -544,6 +545,7 @@ var rpcMethods = map[string]rpcMethod{
 	"attestation.signing_key.list":    handle(auth.ResourceAttestationSigningKeys, auth.ActionList, (*Server).handleSigningKeyList),
 	"attestation.signing_key.delete":  handle(auth.ResourceAttestationSigningKeys, auth.ActionBind, (*Server).handleSigningKeyDelete),
 	"attestation.signing_key.resolve": handle(auth.ResourceAttestationSigningKeys, auth.ActionGet, (*Server).handleSigningKeyResolve),
+	"attestation.signing_key.sign":    handle(auth.ResourceAttestationSigningKeys, auth.ActionSign, (*Server).handleSigningKeySign),
 
 	// Attestation Verifier appraisal (row 1660): the same resource:action
 	// pairs as the /api/v1/attestation/ REST routes.

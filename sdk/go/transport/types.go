@@ -145,6 +145,8 @@ type SignTCGCSRRequest = pkgtransport.SignTCGCSRRequest
 type SignTCGCSRResponse = pkgtransport.SignTCGCSRResponse
 type EnrollDeviceRequest = pkgtransport.EnrollDeviceRequest
 type EnrollDeviceResponse = pkgtransport.EnrollDeviceResponse
+type CompleteDeviceEnrollmentRequest = pkgtransport.CompleteDeviceEnrollmentRequest
+type CompleteDeviceEnrollmentResponse = pkgtransport.CompleteDeviceEnrollmentResponse
 type IssueLAKCertificateRequest = pkgtransport.IssueLAKCertificateRequest
 type IssueLAKCertificateResponse = pkgtransport.IssueLAKCertificateResponse
 
@@ -371,6 +373,8 @@ type ListSigningKeyBindingsResponse = pkgtransport.ListSigningKeyBindingsRespons
 type DeleteSigningKeyBindingRequest = pkgtransport.DeleteSigningKeyBindingRequest
 type ResolveSigningKeyRequest = pkgtransport.ResolveSigningKeyRequest
 type SigningKeyResolution = pkgtransport.SigningKeyResolution
+type SignReleaseCoRIMRequest = pkgtransport.SignReleaseCoRIMRequest
+type SignReleaseCoRIMResponse = pkgtransport.SignReleaseCoRIMResponse
 
 // Attestation appraisal types (the verifier's endorsements, reference
 // values and quote appraisal).

@@ -96,8 +96,18 @@ a tenant with `ca.ErrTenantRequired`. See
 | Issue EK certificate | `POST /api/v1/ca/tcg/ek` | `IssueEKCertificate` | same as REST | **MISSING — docs/13** | `IssueEKCertificate` | `certs:generate` |
 | Issue AK certificate | `POST /api/v1/ca/tcg/ak` | `IssueAKCertificate` | same as REST | **MISSING — docs/13** | `IssueAKCertificate` | `certs:generate` |
 | Sign TCG CSR | `POST /api/v1/ca/tcg/sign-csr` | `SignTCGCSR` | same as REST | **MISSING — docs/13** | `SignTCGCSR` | `certs:generate` |
-| Enroll device | `POST /api/v1/ca/tcg/enroll` | `EnrollDevice` | same as REST | `xkms.ca.tcg.enroll` | `EnrollDevice` | `certs:generate` |
+| Enroll device (returns an activation challenge, no certificate) | `POST /api/v1/ca/tcg/enroll` | `EnrollDevice` | same as REST | `xkms.ca.tcg.enroll` | `EnrollDevice` | `certs:generate` |
+| Complete device enrollment (verifies the activated secret, then issues IAK and IDevID) | `POST /api/v1/ca/tcg/enroll/complete` | `CompleteDeviceEnrollment` | same as REST | `xkms.ca.tcg.enroll-complete` | `CompleteDeviceEnrollment` | `certs:issue` |
 | Issue LAK certificate (go-xkms#715) | **MISSING** | **MISSING** | **MISSING** | **MISSING** | **MISSING** | `certs:generate` (planned) |
+
+Device enrollment takes two calls. `EnrollDevice` returns `enrollment_id`,
+`credential_blob` and `encrypted_secret` (TPM2_MakeCredential output) and
+issues no certificate. The device runs TPM2_ActivateCredential and sends the
+recovered secret with the `enrollment_id` to `CompleteDeviceEnrollment`, which
+returns `iak_cert_der` and `idevid_cert_der`. A pending enrollment is single
+use and expires after five minutes; a wrong secret is refused with 403, an
+unknown or expired id with 404. `SignTCGCSR` refuses raw IDevID CSRs with 403
+(`ca.ErrTCGActivationRequired`): IDevID issuance goes through enrollment.
 
 ### Certificate storage (`CertService`)
 
