@@ -1670,6 +1670,67 @@ func TestTrustedCA_Shutdown_ACMEOnlyError(t *testing.T) {
 	<-done
 }
 
+
+// TestTrustedCA_Shutdown_DuringServeStartup calls Shutdown while Serve is
+// still running its start-up (opening the audit trail, building the REST
+// service), with no wait between the two. Under -race this failed while Serve
+// wrote tca.auditLog without tca.mu and Shutdown read and cleared it under the
+// lock (go-xkms#3113). The audit trail Serve opens must still be closed by the
+// final Shutdown: none is left behind on the TrustedCA.
+func TestTrustedCA_Shutdown_DuringServeStartup(t *testing.T) {
+	for i := 0; i < 5; i++ {
+		cfg := validConfig()
+		cfg.ACME.HTTPSAddr = fmt.Sprintf("127.0.0.1:%d", getAvailablePort(t))
+		cfg.Audit.Enabled = true
+		cfg.Audit.LogPath = filepath.Join(t.TempDir(), "audit.log")
+
+		tca, err := New(
+			WithCA(newMockCA()),
+			WithStorageFactory(newMockStorageFactory()),
+			WithConfig(cfg),
+		)
+		require.NoError(t, err)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() {
+			done <- tca.Serve(ctx)
+		}()
+
+		// Shutdown runs over and over, with no wait, for the whole of Serve's
+		// start-up, so one call lands between Serve's own writes.
+		stop := make(chan struct{})
+		stopped := make(chan struct{})
+		go func() {
+			defer close(stopped)
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					_ = tca.Shutdown(context.Background())
+				}
+			}
+		}()
+
+		time.Sleep(200 * time.Millisecond)
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatal("Serve did not return after cancel")
+		}
+		close(stop)
+		<-stopped
+		require.NoError(t, tca.Shutdown(context.Background()))
+
+		tca.mu.Lock()
+		leftOpen := tca.auditLog
+		tca.mu.Unlock()
+		assert.Nil(t, leftOpen, "audit trail left open after Serve returned")
+	}
+}
+
 // TestTrustedCA_Shutdown_ErrorJoin tests that multiple shutdown errors are joined.
 // This covers line 485-487 of trustedca.go (errors.Join path).
 func TestTrustedCA_Shutdown_ErrorJoin(t *testing.T) {

@@ -345,16 +345,25 @@ func (tca *TrustedCA) Serve(ctx context.Context) error {
 	if err != nil {
 		return caerrors.InternalServerError("failed to open audit trail: %v", err)
 	}
+	// Published under tca.mu: Shutdown, which may run from another goroutine
+	// while Serve is still starting up, reads and clears the same field under
+	// the lock (go-xkms#3113).
+	tca.mu.Lock()
 	tca.auditLog = auditLog
+	tca.mu.Unlock()
 
 	// The admin API reads back the same trail. A disabled trail has no querier,
 	// so GET /admin/audit reports that none is configured.
+	var auditQuerier audit.Querier
 	if auditLog.Enabled() {
 		querier, err := audit.NewFileQuerier(&tca.config.Audit)
 		if err != nil {
 			return caerrors.InternalServerError("failed to open audit trail for querying: %v", err)
 		}
+		auditQuerier = querier
+		tca.mu.Lock()
 		tca.auditQuerier = querier
+		tca.mu.Unlock()
 		tca.logger.Info("audit trail enabled", slog.String("log_path", tca.config.Audit.LogPath))
 	} else {
 		tca.logger.Warn("audit trail disabled: certificate issuance and revocation will not be recorded")
@@ -573,8 +582,8 @@ func (tca *TrustedCA) Serve(ctx context.Context) error {
 			// Set up admin router
 			adminRouter := mux.NewRouter()
 			var adminOpts []admin.HandlerOption
-			if tca.auditQuerier != nil {
-				adminOpts = append(adminOpts, admin.WithAuditQuerier(tca.auditQuerier))
+			if auditQuerier != nil {
+				adminOpts = append(adminOpts, admin.WithAuditQuerier(auditQuerier))
 			}
 			adminHandlers := admin.NewHandlers(tca.adminService, tca.logger, adminOpts...)
 
