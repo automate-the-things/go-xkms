@@ -1,0 +1,36 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+// Package dispersal is the key provider of an object store's dispersal
+// engine (SPEC row dispersal-key-provider).
+//
+// A dispersed object is encrypted under an object key and its blocks under
+// keys drawn from block-key seeds. The engine keeps the object key and the
+// seeds in the object's manifest, wrapped under one manifest key by this
+// provider:
+//
+//   - The manifest key is an HPKE private key whose decapsulation runs in a
+//     hardware backend ([NewBackendManifestKey] for a backend's ECDH key,
+//     [NewHybridManifestKey] for a backend ML-KEM key paired with one). The
+//     provider refuses a manifest key whose private half can be exported, so
+//     the key never leaves its backend.
+//   - Wrapping is HPKE (RFC 9180) in the configured crypto-agility suite
+//     (KEM/HKDF-hash/AEAD, see [cryptoagility.ParseSuite]); a policy may
+//     require a hybrid (classical and ML-KEM) suite. The HPKE info binds the
+//     suite, the purpose (object key or block seed), the object and the
+//     block, so a wrapped key opens only for the object and block it was
+//     wrapped for.
+//   - [Provider.Shred] crypto-shreds every object under the manifest key by
+//     destroying the key in its backend: no wrapped object key or seed opens
+//     afterwards, so every dispersed object under it is unreadable.
+package dispersal
