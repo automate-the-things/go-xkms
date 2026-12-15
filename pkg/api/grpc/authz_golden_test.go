@@ -129,7 +129,6 @@ var goldenRPCPermissions = map[string]string{
 	"IsRevoked":                  "certs:read",
 	"IssueAKCertificate":         "certs:issue",
 	"IssueCertificate":           "certs:issue",
-	"IssueEKCertificate":         "certs:issue",
 	"IssueLAKCertificate":        "certs:issue",
 	"ListBackends":               "backends:list",
 	"ListCerts":                  "certs:list",

@@ -324,16 +324,12 @@ func TestAuthzDeny_CATCGMethods(t *testing.T) {
 	svc := newDeniedService()
 	ctx := deniedCtx()
 
-	svc.SetCA(&mockCAIssueEK{})
+	svc.SetCA(&mockCAIssueAK{})
 
 	tests := []struct {
 		name string
 		fn   func() error
 	}{
-		{"IssueEKCertificate", func() error {
-			_, err := svc.IssueEKCertificate(ctx, &pb.IssueEKCertificateRequest{CommonName: "test", EkPublicKey: []byte("k")})
-			return err
-		}},
 		{"IssueAKCertificate", func() error {
 			svc.SetCA(&mockCAIssueAK{})
 			_, err := svc.IssueAKCertificate(ctx, &pb.IssueAKCertificateRequest{CommonName: "test", PublicKey: []byte("k")})

@@ -31,8 +31,6 @@ import (
 // mockTCGCAServicer implements both caServicer and tcgCAServicer for testing.
 type mockTCGCAServicer struct {
 	mockCAServicer
-	issueEKResp  *transport.IssueEKCertificateResponse
-	issueEKErr   error
 	issueAKResp  *transport.IssueAKCertificateResponse
 	issueAKErr   error
 	signTCGResp  *transport.SignTCGCSRResponse
@@ -43,10 +41,6 @@ type mockTCGCAServicer struct {
 	completeErr  error
 	issueLAKResp *transport.IssueLAKCertificateResponse
 	issueLAKErr  error
-}
-
-func (m *mockTCGCAServicer) IssueEKCertificate(_ context.Context, _ *transport.IssueEKCertificateRequest) (*transport.IssueEKCertificateResponse, error) {
-	return m.issueEKResp, m.issueEKErr
 }
 
 func (m *mockTCGCAServicer) IssueAKCertificate(_ context.Context, _ *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error) {
@@ -78,91 +72,6 @@ func newTestTCGCAHandlers(mock *mockTCGCAServicer) *CAHandlers {
 func TestTCGCAError_Error(t *testing.T) {
 	err := &tcgCAError{msg: "test error"}
 	assert.Equal(t, "test error", err.Error())
-}
-
-// --- HandleIssueEKCertificate ---
-
-func TestHandleIssueEKCertificate_Success(t *testing.T) {
-	mock := &mockTCGCAServicer{
-		issueEKResp: &transport.IssueEKCertificateResponse{
-			CertificatePEM: []byte("ek-cert"),
-			SerialNumber:   "100",
-		},
-	}
-	h := newTestTCGCAHandlers(mock)
-
-	body := `{"common_name":"device1","ek_public_key":"ZGF0YQ=="}`
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/ca/tcg/ek",
-		strings.NewReader(body))
-	w := httptest.NewRecorder()
-
-	h.HandleIssueEKCertificate(w, req)
-
-	assert.Equal(t, http.StatusCreated, w.Code)
-}
-
-func TestHandleIssueEKCertificate_NotSupported(t *testing.T) {
-	h := NewCAHandlers(&mockCAServicer{}, slog.Default())
-
-	body := `{"common_name":"device1","ek_public_key":"ZGF0YQ=="}`
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/ca/tcg/ek",
-		strings.NewReader(body))
-	w := httptest.NewRecorder()
-
-	h.HandleIssueEKCertificate(w, req)
-
-	assert.Equal(t, http.StatusNotImplemented, w.Code)
-}
-
-func TestHandleIssueEKCertificate_InvalidJSON(t *testing.T) {
-	h := newTestTCGCAHandlers(&mockTCGCAServicer{})
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/ca/tcg/ek",
-		strings.NewReader(`{bad`))
-	w := httptest.NewRecorder()
-
-	h.HandleIssueEKCertificate(w, req)
-
-	assert.Equal(t, http.StatusBadRequest, w.Code)
-}
-
-func TestHandleIssueEKCertificate_MissingCommonName(t *testing.T) {
-	h := newTestTCGCAHandlers(&mockTCGCAServicer{})
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/ca/tcg/ek",
-		strings.NewReader(`{"common_name":"","ek_public_key":"ZGF0YQ=="}`))
-	w := httptest.NewRecorder()
-
-	h.HandleIssueEKCertificate(w, req)
-
-	assert.Equal(t, http.StatusBadRequest, w.Code)
-}
-
-func TestHandleIssueEKCertificate_MissingEKPublicKey(t *testing.T) {
-	h := newTestTCGCAHandlers(&mockTCGCAServicer{})
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/ca/tcg/ek",
-		strings.NewReader(`{"common_name":"device1"}`))
-	w := httptest.NewRecorder()
-
-	h.HandleIssueEKCertificate(w, req)
-
-	assert.Equal(t, http.StatusBadRequest, w.Code)
-}
-
-func TestHandleIssueEKCertificate_Error(t *testing.T) {
-	mock := &mockTCGCAServicer{
-		issueEKErr: errors.New("ek failed"),
-	}
-	h := newTestTCGCAHandlers(mock)
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/ca/tcg/ek",
-		strings.NewReader(`{"common_name":"device1","ek_public_key":"ZGF0YQ=="}`))
-	w := httptest.NewRecorder()
-
-	h.HandleIssueEKCertificate(w, req)
-
-	assert.Equal(t, http.StatusInternalServerError, w.Code)
 }
 
 // --- HandleIssueAKCertificate ---
