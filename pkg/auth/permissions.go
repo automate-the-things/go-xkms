@@ -123,6 +123,18 @@ const (
 	ResourceACMEOrders   = "acme_orders"
 	ResourceACMEEAB      = "acme_eab"
 
+	// ResourceACMEEndorsements is the endorse-01 admin approval
+	// (pkg/acme/admin ApproveTenantEndorsement, go-xkms#2616): approving the
+	// endorsement request a device shows in its QR code, or accepting a
+	// bootstrapped node's EK trust-on-first-use, so the tenant's CA issues
+	// that EK a certificate naming the approving admin. Who may endorse is
+	// acme_endorsements:approve (ActionApprove), apart from acme_eab:create:
+	// minting an account binding is not endorsing a device. go-qrdb's
+	// canonical registry has no endorse permission, so xkms owns the name,
+	// registers it in go-qrdb's registry and declares its tenancy scope
+	// (pkg/apimodule/module_scopes.go); qrdbsdk.Authorizer checks it.
+	ResourceACMEEndorsements = "acme_endorsements"
+
 	// ResourceCA is certificate-authority hierarchy lifecycle: creating a
 	// root or intermediate CA, reading and listing the hierarchy, changing a
 	// CA's status, and selecting the default issuing CA. It is deliberately
@@ -251,6 +263,11 @@ const (
 	ActionPair  = "pair"
 	ActionShare = "share"
 	ActionSync  = "sync"
+
+	// ActionApprove records the caller's approval of a request another party
+	// made: acme_endorsements:approve is an admin's endorsement of the device
+	// whose endorse-01 request it approves (ResourceACMEEndorsements).
+	ActionApprove = "approve"
 
 	// ActionToken reads a credential's current access token
 	// (oidc_credentials:token). It is the secret-bearing read, distinct
