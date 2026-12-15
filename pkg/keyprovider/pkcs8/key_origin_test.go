@@ -73,7 +73,7 @@ func TestResolveKeyOrigin(t *testing.T) {
 // resolveKeyOrigin as what it was written as.
 func TestNewKeyMetadata_CarriesOrigin(t *testing.T) {
 	for _, origin := range []types.KeyOrigin{types.KeyOriginGenerated, types.KeyOriginImported} {
-		record := newKeyMetadata(&types.KeyAttributes{CN: "roundtrip", KeyOrigin: origin})
+		record := newKeyMetadata(&types.KeyAttributes{CN: "roundtrip", KeyOrigin: origin}, nil)
 		assert.Equal(t, keyMetadataSchemaVersion, record.SchemaVersion)
 		assert.Equal(t, string(origin), record.KeyOrigin)
 		assert.Equal(t, origin, resolveKeyOrigin(record))

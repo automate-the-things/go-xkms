@@ -21,7 +21,10 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -142,11 +145,16 @@ type keyMetadata struct {
 	// service layer stamps it from the code path that ran, so that a relying
 	// party reading it is reading a fact rather than an assertion.
 	KeyOrigin string `json:"key_origin,omitempty"`
+
+	// BlobDigest is the hex SHA-256 of the stored key blob this record
+	// describes; a record whose digest does not match the current blob is
+	// stale and is never applied to it.
+	BlobDigest string `json:"blob_digest,omitempty"`
 }
 
 // newKeyMetadata builds the current-schema record for attrs.
-func newKeyMetadata(attrs *types.KeyAttributes) *keyMetadata {
-	return &keyMetadata{
+func newKeyMetadata(attrs *types.KeyAttributes, blob []byte) *keyMetadata {
+	md := &keyMetadata{
 		SchemaVersion: keyMetadataSchemaVersion,
 		CN:            attrs.CN,
 		KeyType:       attrs.KeyType.String(),
@@ -158,6 +166,36 @@ func newKeyMetadata(attrs *types.KeyAttributes) *keyMetadata {
 		Hash:          uint(attrs.Hash),
 		KeyOrigin:     string(attrs.KeyOrigin),
 	}
+	if len(blob) > 0 {
+		md.BlobDigest = blobDigest(blob)
+	}
+	return md
+}
+
+// blobDigest returns the hex SHA-256 of a stored key blob.
+func blobDigest(blob []byte) string {
+	sum := sha256.Sum256(blob)
+	return hex.EncodeToString(sum[:])
+}
+
+// boundTo reports whether the record was written for exactly this key blob.
+func (m *keyMetadata) boundTo(blob []byte) bool {
+	if m == nil || m.BlobDigest == "" || len(blob) == 0 {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(m.BlobDigest), []byte(blobDigest(blob))) == 1
+}
+
+// decodeKeyMetadata parses a record and rejects any schema other than the supported one.
+func decodeKeyMetadata(data []byte) (*keyMetadata, error) {
+	var metadata keyMetadata
+	if err := json.Unmarshal(data, &metadata); err != nil {
+		return nil, err
+	}
+	if metadata.SchemaVersion != keyMetadataSchemaVersion {
+		return nil, fmt.Errorf("unsupported key metadata schema version %d, want %d", metadata.SchemaVersion, keyMetadataSchemaVersion)
+	}
+	return &metadata, nil
 }
 
 // metadataPath returns the storage path of keyID's metadata record.
@@ -188,25 +226,24 @@ func (b *PKCS8Backend) loadKeyMetadata(ctx context.Context, keyID string) *keyMe
 			"keyID", keyID, "metaKey", metadataPath(keyID), "error", err)
 		return nil
 	}
-	var metadata keyMetadata
-	if err := json.Unmarshal(data, &metadata); err != nil {
+	// A record with an unsupported schema version -- including the pre-tenant
+	// shape, which decodes as 0 -- is discarded exactly like a corrupt one:
+	// the identifier's own parse stands and KeyOriginUnknown is resolved.
+	metadata, err := decodeKeyMetadata(data)
+	if err != nil {
 		slog.Debug("pkcs8: failed to parse key metadata",
 			"keyID", keyID, "metaKey", metadataPath(keyID), "error", err)
 		return nil
 	}
-	if metadata.SchemaVersion != keyMetadataSchemaVersion {
-		// There is a single supported schema, so a record stamped with any
-		// other version -- including the pre-tenant shape that predates
-		// SchemaVersion existing at all, which decodes as 0 -- is invalid
-		// data, not a shape to interpret. It is discarded exactly like a
-		// corrupt record: the identifier's own parse stands, and
-		// resolveKeyOrigin resolves KeyOriginUnknown for it.
-		slog.Debug("pkcs8: key metadata record uses an unsupported schema version",
-			"keyID", keyID, "metaKey", metadataPath(keyID),
-			"schemaVersion", metadata.SchemaVersion, "want", keyMetadataSchemaVersion)
+	// A record left behind by an earlier key under the same ID, or by an
+	// interrupted rollback, never describes the blob now stored there.
+	blob, err := storage.GetKey(ctx, b.storage, keyID)
+	if err != nil || !metadata.boundTo(blob) {
+		slog.Debug("pkcs8: key metadata record is not bound to the stored key",
+			"keyID", keyID, "metaKey", metadataPath(keyID))
 		return nil
 	}
-	return &metadata
+	return metadata
 }
 
 // deleteKeyMetadata removes keyID's metadata record.
@@ -295,13 +332,13 @@ func (b *PKCS8Backend) GenerateKey(ctx context.Context, attrs *types.KeyAttribut
 	// Store the metadata record. It carries the attributes the key identifier
 	// cannot unambiguously encode -- the tenant above all -- so it is written
 	// in the same operation as the key material and rolled back with it.
-	metadataBytes, err := json.Marshal(newKeyMetadata(attrs))
+	metadataBytes, err := json.Marshal(newKeyMetadata(attrs, keyData))
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to marshal metadata", Err: err}
 	}
 	metaKey := metadataPath(keyID)
 	if err := b.storage.Put(ctx, metaKey, metadataBytes); err != nil {
-		// Drop stale metadata, then the blob; keep the blob if the metadata cleanup fails.
+		// Drop stale metadata, then the blob; a kept blob never matches a stale record's digest.
 		if metaErr := b.deleteKeyMetadata(ctx, keyID); metaErr != nil {
 			return nil, errors.Join(&errs.Wrapped{Msg: "failed to store metadata", Err: err}, fmt.Errorf("rollback of key %s stopped: %w", keyID, metaErr))
 		}
@@ -369,16 +406,49 @@ func (b *PKCS8Backend) DeleteKey(ctx context.Context, attrs *types.KeyAttributes
 		return &errs.Wrapped{Msg: "failed to delete key", Err: blobErr}
 	}
 
-	metaErr := b.storage.Delete(ctx, metadataPath(keyID))
-	metaMissing := errors.Is(metaErr, storage.ErrNotFound)
-	if metaErr != nil && !metaMissing {
-		return &errs.Wrapped{Msg: "failed to delete key metadata", Err: metaErr}
+	metaDeleted, err := b.releaseStaleMetadata(ctx, keyID)
+	if err != nil {
+		return err
 	}
 
-	if blobMissing && metaMissing {
+	if blobMissing && !metaDeleted {
 		return &errs.Detail{Err: backend.ErrKeyNotFound, Detail: keyID}
 	}
 	return nil
+}
+
+// releaseStaleMetadata removes the metadata record of keyID only while it is
+// not bound to a stored blob, through a compare-and-delete on the bytes read,
+// so a key another instance creates under the same ID keeps its record.
+func (b *PKCS8Backend) releaseStaleMetadata(ctx context.Context, keyID string) (bool, error) {
+	metaKey := metadataPath(keyID)
+	data, err := b.storage.Get(ctx, metaKey)
+	if errors.Is(err, storage.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, &errs.Wrapped{Msg: "failed to read key metadata", Err: err}
+	}
+
+	blob, err := storage.GetKey(ctx, b.storage, keyID)
+	if err != nil && !errors.Is(err, storage.ErrNotFound) {
+		return false, &errs.Wrapped{Msg: "failed to read key", Err: err}
+	}
+	if err == nil {
+		if metadata, decErr := decodeKeyMetadata(data); decErr == nil && metadata.boundTo(blob) {
+			return false, nil
+		}
+	}
+
+	cad, ok := b.storage.(storage.CompareAndDeleter)
+	if !ok {
+		return false, &errs.Wrapped{Msg: "failed to delete key metadata", Err: errors.New("storage backend does not support compare-and-delete")}
+	}
+	deleted, err := cad.CompareAndDelete(ctx, metaKey, data)
+	if err != nil {
+		return false, &errs.Wrapped{Msg: "failed to delete key metadata", Err: err}
+	}
+	return deleted, nil
 }
 
 // storageKeyID holds the attribute segments recovered from a stored key
@@ -933,7 +1003,12 @@ func WriteKeyMetadata(ctx context.Context, store storage.Backend, keyID string, 
 	if attrs == nil {
 		return nil
 	}
-	data, err := json.Marshal(newKeyMetadata(attrs))
+	// The record is bound to the blob stored now; with no blob it binds to nothing.
+	blob, err := storage.GetKey(ctx, store, keyID)
+	if err != nil && !errors.Is(err, storage.ErrNotFound) {
+		return &errs.Wrapped{Msg: "failed to read key for metadata", Err: err}
+	}
+	data, err := json.Marshal(newKeyMetadata(attrs, blob))
 	if err != nil {
 		return &errs.Wrapped{Msg: "failed to marshal key metadata", Err: err}
 	}
