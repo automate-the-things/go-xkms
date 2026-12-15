@@ -14,6 +14,7 @@
 package gpu
 
 import (
+	"crypto/subtle"
 	"crypto/x509"
 	"errors"
 	"time"
@@ -104,6 +105,40 @@ var (
 )
 
 // Verify verifies ev against the vendor roots in opts and its binding to vm.
+// Verify verifies ev and its binding to vm, and returns its claims. It
+// refuses, in this order: a report that does not parse as an SPDM 1.1
+// GET_MEASUREMENTS exchange with a signature requested ([ErrMalformed]); a
+// certificate chain that does not reach a root in opts.Roots at
+// opts.CurrentTime ([ErrChain]); a response whose ECDSA signature by the
+// leaf key, over the request and the unsigned response hashed by the leaf's
+// curve, does not verify ([ErrSignature]); a VM report that is not an SNP
+// report or a version-4 TD quote ([ErrVMReport]); and a VM report whose
+// report data does not begin with the requester nonce ([ErrUnbound]). The
+// VM report's own signature is its verifier's to check.
 func Verify(ev Evidence, vm VMReport, opts Options) (*Claims, error) {
-	return nil, errors.New("gpu: not implemented")
+	ex, err := parseExchange(ev.Request, ev.Response)
+	if err != nil {
+		return nil, err
+	}
+	leaf, err := verifyChain(ev.CertChain, opts)
+	if err != nil {
+		return nil, err
+	}
+	if err := verifySignature(leaf, ex); err != nil {
+		return nil, err
+	}
+	reportData, err := vmReportData(vm)
+	if err != nil {
+		return nil, err
+	}
+	if subtle.ConstantTimeCompare(reportData[:NonceSize], ex.nonce[:]) != 1 {
+		return nil, ErrUnbound
+	}
+	return &Claims{
+		Profile:      ClaimsProfile,
+		Nonce:        ex.nonce,
+		Measurements: ex.measurements,
+		OpaqueData:   ex.opaque,
+		Device:       leaf,
+	}, nil
 }
