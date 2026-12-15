@@ -134,14 +134,11 @@ func branchPCRCondition(b *Branch) *Condition {
 // does not describe into the approval. A covered set that is empty is
 // refused (attestation.ErrNoReferencedPCR).
 //
-// A SHA-1 branch is predicted in the SHA-256 bank instead: the IANA
-// named-information registry CoRIM digests use has no SHA-1 identifier, so no
-// CoRIM can state SHA-1 values. The TPM extends every bank with the same
-// events, so when the live SHA-256 value of each covered PCR is the one the
-// signed CoRIM predicts, the platform is booted into exactly the state the
-// CoRIM describes, and the covered PCRs' live SHA-1 values are that state's
-// values. Otherwise the update is refused: a SHA-1 branch is updated from a
-// CoRIM once the platform runs the images it registers.
+// A SHA-1 branch is predicted in the SHA-256 bank, and is updated only when
+// the CoRIM also authenticates the SHA-1 bank itself (see sha1BankValues):
+// the banks extend independently, so the live SHA-1 values are re-signed only
+// when the CoRIM states SHA-1 values for every covered PCR and the live ones
+// equal them. Otherwise the update is refused.
 func (s *Service) predictPCRs(st *scopeState, c *Condition, m *refvalue.Manifest) (map[uint][]byte, error) {
 	bank, err := pkgtpm2.ParsePCRBankAlgID(c.Bank)
 	if err != nil {
@@ -165,7 +162,7 @@ func (s *Service) predictPCRs(st *scopeState, c *Condition, m *refvalue.Manifest
 		return nil, &ReferenceValuesError{Op: "read the CoRIM's PCR coverage", Err: err}
 	}
 	if legacy {
-		if predicted, err = sha1BankValues(st, c, predicted, covered); err != nil {
+		if predicted, err = sha1BankValues(st, c, m, bank, predicted, covered); err != nil {
 			return nil, err
 		}
 	}
@@ -217,14 +214,37 @@ func (s *Service) predictBank(st *scopeState, pcrs []uint, bank tpm2.TPMAlgID, n
 	return out, nil
 }
 
-// sha1BankValues returns the live SHA-1 values of c's covered PCRs once the
-// live SHA-256 values of the same PCRs equal predicted, the values the signed
-// CoRIM predicts in that bank.
-func sha1BankValues(st *scopeState, c *Condition, predicted map[uint][]byte, covered map[uint]bool) (map[uint][]byte, error) {
+// sha1BankValues returns the live values in bank (c's bank) of c's covered
+// PCRs once the signed CoRIM m authenticates that bank: m must state, in
+// bank's own hash, a final value for every covered PCR, the live SHA-256
+// values of those PCRs must equal predicted (the values m predicts in that
+// bank), and the live values in bank must be ones m states. Banks extend
+// independently, so a SHA-256 match alone never authenticates SHA-1 values;
+// a CoRIM that states no SHA-1 values (refvalue selects no SHA-1 digest) is
+// refused with a ReferenceValuesError.
+func sha1BankValues(st *scopeState, c *Condition, m *refvalue.Manifest, bank tpm2.TPMAlgID, predicted map[uint][]byte, covered map[uint]bool) (map[uint][]byte, error) {
 	var pcrs []uint
 	for _, pcr := range c.PCRs {
 		if covered[pcr] {
 			pcrs = append(pcrs, pcr)
+		}
+	}
+	op := "update a " + c.Bank + " branch"
+	unauthenticated := errors.New("the CoRIM does not authenticate the " + c.Bank + " bank")
+	hash, err := bank.Hash()
+	if err != nil {
+		return nil, &InvalidPCRBankError{Bank: c.Bank}
+	}
+	stated, err := m.PCRDigests(hash)
+	if err != nil {
+		return nil, &ReferenceValuesError{Op: op, Err: errors.Join(unauthenticated, err)}
+	}
+	for _, pcr := range pcrs {
+		if len(stated[int(pcr)]) == 0 {
+			return nil, &ReferenceValuesError{
+				Op:  op,
+				Err: errors.Join(unauthenticated, errors.New("it states no "+c.Bank+" value for PCR "+strconv.FormatUint(uint64(pcr), 10))),
+			}
 		}
 	}
 	anchor, err := readPCRs(st.tpm.TPM, st.name, "sha256", pcrs)
@@ -234,13 +254,36 @@ func sha1BankValues(st *scopeState, c *Condition, predicted map[uint][]byte, cov
 	for _, pcr := range pcrs {
 		if !bytes.Equal(anchor[pcr], predicted[pcr]) {
 			return nil, &ReferenceValuesError{
-				Op: "update a " + c.Bank + " branch",
+				Op: op,
 				Err: errors.New("the live sha256 value of PCR " + strconv.FormatUint(uint64(pcr), 10) +
 					" is not the one the CoRIM predicts: boot the images it registers first"),
 			}
 		}
 	}
-	return readPCRs(st.tpm.TPM, st.name, c.Bank, pcrs)
+	live, err := readPCRs(st.tpm.TPM, st.name, c.Bank, pcrs)
+	if err != nil {
+		return nil, err
+	}
+	for _, pcr := range pcrs {
+		if !containsDigest(stated[int(pcr)], live[pcr]) {
+			return nil, &ReferenceValuesError{
+				Op: op,
+				Err: errors.New("the live " + c.Bank + " value of PCR " + strconv.FormatUint(uint64(pcr), 10) +
+					" is not one the CoRIM states"),
+			}
+		}
+	}
+	return live, nil
+}
+
+// containsDigest reports whether want is one of values.
+func containsDigest(values [][]byte, want []byte) bool {
+	for _, v := range values {
+		if bytes.Equal(v, want) {
+			return true
+		}
+	}
+	return false
 }
 
 // coveredPCRs reports the PCRs m states a final value or a component for in
