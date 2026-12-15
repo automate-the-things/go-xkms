@@ -39,7 +39,9 @@ const (
 )
 
 // newHPKESuite maps s onto crypto/hpke, refusing any KEM, KDF or AEAD HPKE
-// does not define.
+// does not define. A pure ML-KEM suite is refused: no manifest key of this
+// package is a lone ML-KEM key, so an ML-KEM key serves only as the half of
+// a hybrid key.
 func newHPKESuite(s cryptoagility.Suite) (hpkeSuite, error) {
 	var out hpkeSuite
 	switch {
@@ -62,10 +64,6 @@ func newHPKESuite(s cryptoagility.Suite) (hpkeSuite, error) {
 			out.kem = hpke.DHKEM(ecdh.P521())
 		case dhkemX25519:
 			out.kem = hpke.DHKEM(ecdh.X25519())
-		case mlkem768:
-			out.kem = hpke.MLKEM768()
-		case mlkem1024:
-			out.kem = hpke.MLKEM1024()
 		}
 	}
 	if out.kem == nil {
