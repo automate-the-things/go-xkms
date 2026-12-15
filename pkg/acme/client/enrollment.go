@@ -184,6 +184,8 @@ func (ec *EnrollmentConfig) Validate() error {
 // endorsement.Request), which the device shows an admin to approve and then
 // presents to endorse-01 as EnrollmentConfig.EndorsementRequest
 // (RequestEndorsementKeyCertificate). It wraps ErrNoDeviceConfiguration.
+// Error() never carries the request: it reaches logs and HTTP answers, and
+// the request is shown only from the EndorsementRequest field.
 type NoDeviceConfigurationError struct {
 	// MAC is the device's MAC address, in canonical form.
 	MAC string
@@ -203,7 +205,10 @@ func (e *NoDeviceConfigurationError) Error() string {
 	if e.EndorsementRequest == "" {
 		return fmt.Sprintf("acme-client: enrollment ended: the server holds no configuration for device %s (order %s); nothing was issued, and no endorse-01 endorsement request was built: %v", e.MAC, e.OrderURL, e.Err)
 	}
-	return fmt.Sprintf("acme-client: enrollment ended: the server holds no configuration for device %s (order %s); nothing was issued; the device goes to endorse-01 with endorsement request %s: %v", e.MAC, e.OrderURL, e.EndorsementRequest, e.Err)
+	// The request (the EK, the MAC and the approval nonce) stays out of the
+	// text: Error() reaches logs and HTTP answers, and the request is only
+	// shown on purpose, from the EndorsementRequest field.
+	return fmt.Sprintf("acme-client: enrollment ended: the server holds no configuration for device %s (order %s); nothing was issued; the device goes to endorse-01 with the endorsement request in NoDeviceConfigurationError.EndorsementRequest: %v", e.MAC, e.OrderURL, e.Err)
 }
 
 // Unwrap returns the server's answer, so errors.Is matches

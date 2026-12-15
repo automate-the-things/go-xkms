@@ -123,7 +123,7 @@ func assertHandsToEndorse01(t *testing.T, noConfig *NoDeviceConfigurationError, 
 	assert.Equal(t, ekDER, req.EKPublic, "the request names the TPM's EK")
 	assert.Equal(t, mac, req.MAC, "the request names the device's MAC")
 	assert.Len(t, req.Nonce, endorsement.NonceSize)
-	assert.Contains(t, noConfig.Error(), noConfig.EndorsementRequest, "the error shows the request")
+	assert.NotContains(t, noConfig.Error(), noConfig.EndorsementRequest, "the error text never carries the request: it reaches logs and HTTP answers")
 	assert.Contains(t, noConfig.Error(), "endorse-01")
 }
 
