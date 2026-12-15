@@ -394,3 +394,31 @@ func TestVerify_RefusesEmptyExpectedNonce(t *testing.T) {
 		t.Fatalf("Verify without an expected nonce: %v, want ErrNonce", err)
 	}
 }
+
+func TestVerify_RefusesIncompleteMeasurementSet(t *testing.T) {
+	c := newChain(t)
+	nonce := testNonce()
+	opaque := []byte{0x03, 0x00, 0x02, 0x00, 'v', '1'}
+	dup := testBlocks()
+	dup[1].index = dup[0].index
+	cases := map[string]struct {
+		req    func() []byte
+		blocks []block
+	}{
+		// Param2 0x01 asks for measurement 1 only, not all (0xFF).
+		"one measurement requested": {func() []byte { r := request(nonce); r[3] = 0x01; return r }, testBlocks()},
+		"duplicate block index":     {func() []byte { return request(nonce) }, dup},
+		// The request names slot 1; the response is signed for slot 0.
+		"response slot differs": {func() []byte { r := request(nonce); r[len(r)-1] = 0x01; return r }, testBlocks()},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			req := tc.req()
+			ev := Evidence{Request: req, Response: response(t, c.leafKey, req, tc.blocks, opaque), CertChain: c.certs}
+			_, err := Verify(ev, rawSNPReport(nonce), Options{Roots: c.roots, Nonce: nonce})
+			if !errors.Is(err, ErrMalformed) {
+				t.Fatalf("Verify: %v, want ErrMalformed", err)
+			}
+		})
+	}
+}
