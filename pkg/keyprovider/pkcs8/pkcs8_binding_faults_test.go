@@ -13,6 +13,7 @@ import (
 var (
 	errInjectedMetaPut   = &errs.Message{Msg: "injected metadata put acknowledgement loss"}
 	errInjectedKeyDelete = &errs.Message{Msg: "injected key delete failure"}
+	errInjectedKeyGet    = &errs.Message{Msg: "injected key read failure"}
 )
 
 // bindingFaultStorage injects faults on metadata writes and key-blob deletes.
@@ -20,6 +21,14 @@ type bindingFaultStorage struct {
 	storage.Backend
 	commitThenFailMetaPut bool
 	failKeyDelete         bool
+	failKeyGet            bool
+}
+
+func (s *bindingFaultStorage) Get(ctx context.Context, key string) ([]byte, error) {
+	if s.failKeyGet && strings.HasPrefix(key, "keys/") {
+		return nil, errInjectedKeyGet
+	}
+	return s.Backend.Get(ctx, key)
 }
 
 func (s *bindingFaultStorage) Put(ctx context.Context, key string, value []byte) error {
@@ -83,5 +92,26 @@ func TestGenerateKey_RollbackKeepsMetadataWhileBlobRemains(t *testing.T) {
 	}
 	if len(listed) != 1 || listed[0].TenantID != "tenant-a" {
 		t.Fatalf("the remaining key must list under its tenant, got %+v", listed)
+	}
+}
+
+// TestListKeys_BlobReadFailurePropagates proves an unreadable key blob fails
+// ListKeys instead of listing the key without its metadata record.
+func TestListKeys_BlobReadFailurePropagates(t *testing.T) {
+	faulty := &bindingFaultStorage{Backend: storage.New()}
+	be, err := NewBackend(&Config{KeyStorage: faulty, AllowPlaintextKeys: true})
+	if err != nil {
+		t.Fatalf("NewBackend failed: %v", err)
+	}
+	defer func() { _ = be.Close() }()
+
+	ctx := context.Background()
+	if _, err := be.GenerateKey(ctx, tenantRSAAttrs("tenant-a", "unreadable-blob.com")); err != nil {
+		t.Fatalf("GenerateKey failed: %v", err)
+	}
+	faulty.failKeyGet = true
+	listed, err := be.ListKeys(ctx)
+	if !errors.Is(err, errInjectedKeyGet) {
+		t.Fatalf("ListKeys must return the blob read failure, got %+v, %v", listed, err)
 	}
 }
