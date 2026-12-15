@@ -27,6 +27,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/jeremyhahn/go-xkms/internal/kmsprovenance"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
 	"github.com/google/go-tpm/tpm2"
@@ -813,6 +814,12 @@ type tpm2Signer struct {
 // (image.KMSSigner) accepts this signer as a KMS key.
 func (s *tpm2Signer) KeyStore() types.StoreType {
 	return types.StoreTPM2
+}
+
+// KMSKey returns the backend's proof of the store that holds the key,
+// with this signer as the one that signs (image.KMSSigner).
+func (s *tpm2Signer) KMSKey() kmsprovenance.Key {
+	return kmsprovenance.New(s.KeyStore(), s)
 }
 
 // Public returns the public key corresponding to the opaque private key.

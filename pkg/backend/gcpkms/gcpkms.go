@@ -33,6 +33,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/internal/kmsprovenance"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
 	kms "cloud.google.com/go/kms/apiv1"
@@ -1556,6 +1557,12 @@ type kmsSigner struct {
 // (image.KMSSigner) accepts this signer as a KMS key.
 func (s *kmsSigner) KeyStore() types.StoreType {
 	return types.StoreGCPKMS
+}
+
+// KMSKey returns the backend's proof of the store that holds the key,
+// with this signer as the one that signs (image.KMSSigner).
+func (s *kmsSigner) KMSKey() kmsprovenance.Key {
+	return kmsprovenance.New(s.KeyStore(), s)
 }
 
 // checkHash refuses a digest whose hash differs from the one fixed by the

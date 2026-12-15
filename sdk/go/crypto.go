@@ -24,6 +24,7 @@ import (
 
 	"github.com/jeremyhahn/go-enclave"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-xkms/internal/kmsprovenance"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/aesgcm"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/rand"
 	"github.com/jeremyhahn/go-xkms/pkg/signing"
@@ -227,6 +228,12 @@ func (s *XKMSSigner) Public() crypto.PublicKey {
 // software backend.
 func (s *XKMSSigner) KeyStore() types.StoreType {
 	return s.keyStore
+}
+
+// KMSKey returns the backend's proof of the store that holds the key,
+// with this signer as the one that signs (image.KMSSigner).
+func (s *XKMSSigner) KMSKey() kmsprovenance.Key {
+	return kmsprovenance.New(s.KeyStore(), s)
 }
 
 // Sign signs the digest with the XKMS-managed key. The rand parameter is

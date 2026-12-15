@@ -334,7 +334,7 @@ func TestXKMSSigner_KeyStore(t *testing.T) {
 				t.Fatalf("NewXKMSSigner() error: %v", err)
 			}
 			var held ImageKMSSigner = signer
-			if got := held.KeyStore(); got != tc.want {
+			if got := held.KMSKey().Store(); got != tc.want {
 				t.Fatalf("KeyStore() = %q, want %q", got, tc.want)
 			}
 

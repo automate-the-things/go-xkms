@@ -87,9 +87,10 @@ type (
 	// appender ships yet: it waits for SPEC row transparency-log (#1601).
 	ImageTransparencyLog = image.TransparencyLog
 
-	// ImageKMSSigner is a crypto.Signer that names the key store holding
-	// its key; an ImageSigner signs only with one whose store is a TPM,
-	// PKCS#11 or cloud KMS (IsImageKMSStore).
+	// ImageKMSSigner is a crypto.Signer whose go-xkms backend vouches for
+	// the store holding its key (KMSKey); an ImageSigner signs only with
+	// one whose store is a TPM, PKCS#11 or cloud KMS (IsImageKMSStore), and
+	// signs through the backend's own signer.
 	ImageKMSSigner = image.KMSSigner
 
 	// ImageTimestampInfo is a verified RFC 3161 timestamp.
