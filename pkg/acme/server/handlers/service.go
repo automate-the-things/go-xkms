@@ -192,6 +192,12 @@ type RestServicer interface {
 	// OrderFinalizeHandler finalizes an order with a CSR
 	OrderFinalizeHandler(w http.ResponseWriter, r *http.Request)
 
+	// OrderDeviceConfigurationHandler answers an enroll-01 device's request
+	// for the configuration its tenant defined for it (non-RFC 8555): 204 to
+	// a ready order when one exists, the template to a finalized one, the
+	// noDeviceConfiguration problem (endorse-01) when there is none.
+	OrderDeviceConfigurationHandler(w http.ResponseWriter, r *http.Request)
+
 	// RevokeCertHandler revokes a certificate
 	RevokeCertHandler(w http.ResponseWriter, r *http.Request)
 
