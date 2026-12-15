@@ -246,7 +246,6 @@ func (b *PKCS8Backend) loadKeyMetadata(ctx context.Context, keyID string) (*keyM
 	// A record left behind by an earlier key under the same ID, or by an
 	// interrupted rollback, never describes the blob now stored there.
 	blob, err := storage.GetKey(ctx, b.storage, keyID)
-	defer clear(blob)
 	if err != nil && !errors.Is(err, storage.ErrNotFound) {
 		return nil, &errs.Wrapped{Msg: "failed to read key", Err: err}
 	}
@@ -475,7 +474,6 @@ func (b *PKCS8Backend) releaseStaleMetadata(ctx context.Context, keyID string) (
 	}
 
 	blob, err := storage.GetKey(ctx, b.storage, keyID)
-	defer clear(blob)
 	if err != nil && !errors.Is(err, storage.ErrNotFound) {
 		return false, &errs.Wrapped{Msg: "failed to read key", Err: err}
 	}
@@ -511,9 +509,7 @@ func (b *PKCS8Backend) releaseDigestlessMetadata(ctx context.Context, keyID stri
 	if err != nil || metadata.SchemaVersion != unboundKeyMetadataSchemaVersion || metadata.BlobDigest != "" {
 		return nil
 	}
-	blob, err := storage.GetKey(ctx, b.storage, keyID)
-	clear(blob)
-	if err == nil {
+	if _, err := storage.GetKey(ctx, b.storage, keyID); err == nil {
 		return nil
 	} else if !errors.Is(err, storage.ErrNotFound) {
 		return &errs.Wrapped{Msg: "failed to read key", Err: err}
@@ -1087,9 +1083,7 @@ func WriteKeyMetadata(ctx context.Context, store storage.Backend, keyID string, 
 	if err != nil && !errors.Is(err, storage.ErrNotFound) {
 		return &errs.Wrapped{Msg: "failed to read key for metadata", Err: err}
 	}
-	metadata := newKeyMetadata(attrs, blob)
-	clear(blob)
-	data, err := json.Marshal(metadata)
+	data, err := json.Marshal(newKeyMetadata(attrs, blob))
 	if err != nil {
 		return &errs.Wrapped{Msg: "failed to marshal key metadata", Err: err}
 	}
