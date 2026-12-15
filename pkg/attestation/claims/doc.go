@@ -1,6 +1,8 @@
 // Package claims is the attestation claim registry: the one list of claim
 // names that evidence, appraisal results and manifests may carry, with the
-// type, layer, allowed classes and disclosure levels of each.
+// type, layer, allowed classes and disclosure levels of each. It is the
+// claim registry SPEC row attestation-results (#2820) builds on; the
+// contract is described in docs/attestation-verifier/architecture.md.
 //
 // The registry is data. It lives in registry.json, embedded in the binary and
 // versioned by its top-level "version" field, and is loaded once into the
