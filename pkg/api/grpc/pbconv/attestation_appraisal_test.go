@@ -26,6 +26,7 @@ import (
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 )
 
 // TestAttestationAppraisalConversions_RoundTrip proves every appraisal
@@ -174,6 +175,10 @@ func TestDeviceAttestationResult_RoundTripKeepsDeviceMetadata(t *testing.T) {
 		BootState:   "verified",
 		KeyOrigin:   "generated",
 		AppraisedAt: time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC),
+		TrustRootLists: []truststore.RootListPosition{{
+			Purpose: truststore.PurposeTPMManufacturer, Authority: "ab12", Sequence: 9, Digest: "cd34",
+			IssuedAt: time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC),
+		}},
 	}
 	assert.Equal(t, r, AttestationResultFromProto(AttestationResultToProto(r)))
 }
