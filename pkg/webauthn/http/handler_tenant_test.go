@@ -232,3 +232,70 @@ func TestHandler_BeginLogin_NoRouterRefusesNamedTenant(t *testing.T) {
 	rec = beginLogin(h, "", "")
 	assert.Equal(t, http.StatusOK, rec.Code, "no tenant named: %s", rec.Body.String())
 }
+
+// Public registration creates an account in the relying party that answers
+// it. It is the system RP's, so a request a tenant's host maps, or that names
+// a non-system tenant, is refused rather than creating the account in the
+// system tenant.
+func TestHandler_BeginRegistration_RefusesTenantRequests(t *testing.T) {
+	stores := webauthntest.NewStores(t)
+	system, err := pkgwebauthn.NewService(pkgwebauthn.ServiceParams{
+		Config: &pkgwebauthn.Config{
+			RPID:                    "example.com",
+			RPDisplayName:           "Example",
+			RPOrigins:               []string{"https://example.com", "https://acme.example.com"},
+			TenantHosts:             map[string]string{"acme.example.com": handlerTestTenant},
+			AllowPublicRegistration: openRegistration(),
+		},
+		UserStore:       stores.Users,
+		SessionStore:    pkgwebauthn.NewMemorySessionStore(),
+		CredentialStore: stores.Credentials,
+		TenantID:        "system",
+	})
+	require.NoError(t, err)
+
+	begin := func(h *Handler, host, header, email string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/register/begin", strings.NewReader(`{"email":"`+email+`"}`))
+		req.Host = host
+		if header != "" {
+			req.Header.Set(HeaderTenantID, header)
+		}
+		rec := httptest.NewRecorder()
+		h.BeginRegistration(rec, req)
+		return rec
+	}
+
+	for _, name := range []string{"no router", "with router"} {
+		t.Run(name, func(t *testing.T) {
+			h := NewHandler(system)
+			if name == "with router" {
+				router, err := pkgwebauthn.NewTenantRouter(pkgwebauthn.TenantRouterParams{
+					SystemTenant: "system",
+					System:       system,
+					TenantExists: func(_ context.Context, tenantID string) (bool, error) {
+						return tenantID == handlerTestTenant, nil
+					},
+					Build: func(tenantID string) (*pkgwebauthn.Service, error) {
+						return newHandlerTestService(t, tenantID), nil
+					},
+				})
+				require.NoError(t, err)
+				h.WithTenants(router)
+			}
+
+			rec := begin(h, "acme.example.com", "", "host-"+name+"@example.com")
+			assert.Equal(t, http.StatusBadRequest, rec.Code, "tenant-mapped host: %s", rec.Body.String())
+			assert.Empty(t, rec.Header().Get(HeaderSessionID), "no ceremony starts on a tenant host")
+
+			rec = begin(h, "example.com", handlerTestTenant, "header-"+name+"@example.com")
+			assert.Equal(t, http.StatusBadRequest, rec.Code, "named tenant: %s", rec.Body.String())
+			assert.Empty(t, rec.Header().Get(HeaderSessionID), "no ceremony starts for a named tenant")
+
+			rec = begin(h, "example.com", "system", "system-"+name+"@example.com")
+			assert.Equal(t, http.StatusOK, rec.Code, "the system tenant: %s", rec.Body.String())
+
+			rec = begin(h, "example.com", "", "plain-"+name+"@example.com")
+			assert.Equal(t, http.StatusOK, rec.Code, "no tenant: %s", rec.Body.String())
+		})
+	}
+}
