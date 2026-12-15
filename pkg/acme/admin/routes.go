@@ -90,7 +90,7 @@ func (g *PermissionGate) guardRoute(gr grant, next http.HandlerFunc) http.Handle
 // guardReachRoute is the guardFunc of a host that authorizes every route
 // against its Permission before dispatch and mounts a tenant lifecycle
 // route identity-gated: only the tenant lifecycle routes are authorized
-// here.
+// here; every other route carries the host's go-qrdb answer alone.
 func (g *PermissionGate) guardReachRoute(gr grant, next http.HandlerFunc) http.Handler {
 	if gr.self == "" {
 		return next
@@ -194,6 +194,11 @@ func tenantRoutes() []route[*TenantHandlers] {
 		tenantRoute("POST", "/{id}/eab", auth.ResourceACMEEAB, auth.ActionCreate, (*TenantHandlers).CreateTenantEAB),
 		tenantRoute("GET", "/{id}/eab/{kid}", auth.ResourceACMEEAB, auth.ActionRead, (*TenantHandlers).GetTenantEAB),
 		tenantRoute("DELETE", "/{id}/eab/{kid}", auth.ResourceACMEEAB, auth.ActionDelete, (*TenantHandlers).DeleteTenantEAB),
+
+		// Device endorsement approval (endorse-01, #2616): an admin approves
+		// the request a device shows in its QR code. Gated on the endorser
+		// authority above until go-qrdb ships the endorse permission.
+		tenantRoute("POST", "/{id}/endorsements", auth.ResourceACMEEAB, auth.ActionCreate, (*TenantHandlers).ApproveTenantEndorsement),
 
 		// Tenant role management.
 		tenantRoute("GET", "/{id}/roles", auth.ResourceRoles, auth.ActionList, (*TenantHandlers).ListTenantRoles),

@@ -244,6 +244,14 @@ func (s *TestXKMSService) DeleteKey(ctx context.Context, backend, keyID string) 
 	return nil
 }
 
+func (s *TestXKMSService) ScheduleKeyDeletion(context.Context, *xkms.ScheduleKeyDeletionRequest) (*xkms.KeyDeletionResponse, error) {
+	return nil, ErrNotImplemented
+}
+
+func (s *TestXKMSService) CancelKeyDeletion(context.Context, *xkms.KeyManagementRequest) (*xkms.KeyDeletionResponse, error) {
+	return nil, ErrNotImplemented
+}
+
 func (s *TestXKMSService) Sign(ctx context.Context, req *xkms.SignRequest) (*xkms.SignResponse, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -427,6 +435,34 @@ func (s *TestXKMSService) RotateOTAImageKey(ctx context.Context, req *xkms.OTAIm
 		return nil, err
 	}
 	return s.RotateKey(ctx, &xkms.RotateKeyRequest{KeyID: keyID, Backend: req.Backend})
+}
+
+func (s *TestXKMSService) ExportOTAImagePublicKey(ctx context.Context, req *xkms.OTAImageKeyRequest) (*xkms.OTAImagePublicKeyResponse, error) {
+	keyID, err := otaImageKeyID(req.BoardID, req.Algorithm)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.RLock()
+	key, ok := s.keys[keyID]
+	s.mu.RUnlock()
+	if !ok {
+		return nil, errors.New("key not found")
+	}
+	var pub *ecdsa.PublicKey
+	switch k := key.privateKey.(type) {
+	case *ecdsa.PrivateKey:
+		pub = &k.PublicKey
+	default:
+		pub, _ = key.publicKey.(*ecdsa.PublicKey)
+	}
+	if pub == nil {
+		return nil, errors.New("OTA image key is not an ECDSA key")
+	}
+	point, err := pub.Bytes()
+	if err != nil {
+		return nil, err
+	}
+	return &xkms.OTAImagePublicKeyResponse{KeyID: keyID, BoardID: req.BoardID, Version: 1, Raw: point[1:]}, nil
 }
 
 func (s *TestXKMSService) SignOTAImage(ctx context.Context, req *xkms.OTAImageSignRequest) (*xkms.SignResponse, error) {
@@ -1004,6 +1040,11 @@ func (s *TestXKMSService) EnrollDevice(ctx context.Context, req *xkms.EnrollDevi
 	return nil, ErrNotImplemented
 }
 
+// CompleteDeviceEnrollment is not implemented by the test service.
+func (s *TestXKMSService) CompleteDeviceEnrollment(ctx context.Context, req *xkms.CompleteDeviceEnrollmentRequest) (*xkms.CompleteDeviceEnrollmentResponse, error) {
+	return nil, ErrNotImplemented
+}
+
 // IssueLAKCertificate issues a Local Attestation Key certificate in the
 // WebAuthn Level 2 section 8.3.1 profile (go-xkms#715).
 func (s *TestXKMSService) IssueLAKCertificate(ctx context.Context, req *xkms.IssueLAKCertificateRequest) (*xkms.IssueLAKCertificateResponse, error) {
@@ -1365,6 +1406,14 @@ func (s *TestXKMSService) DeleteTenant(ctx context.Context, tenantID string) err
 	return ErrNotImplemented
 }
 
+func (s *TestXKMSService) PairDevice(_ context.Context, _ *xkms.PairDeviceRequest) (*xkms.PairDeviceResponse, error) {
+	return nil, ErrNotImplemented
+}
+
+func (s *TestXKMSService) RevokeDevice(_ context.Context, _ string) error {
+	return ErrNotImplemented
+}
+
 // UpdateTenantEntitlements updates a tenant's feature entitlements. No-op in the
 // in-memory test service; satisfies the transport.XKMSServicer interface.
 func (s *TestXKMSService) UpdateTenantEntitlements(_ context.Context, _ *xkms.UpdateTenantEntitlementsRequest) (*xkms.UpdateTenantEntitlementsResponse, error) {
@@ -1404,5 +1453,8 @@ func (*TestXKMSService) DeleteSigningKeyBinding(context.Context, *xkms.DeleteAtt
 	return nil
 }
 func (*TestXKMSService) ResolveSigningKey(context.Context, *xkms.ResolveAttestationSigningKeyRequest) (*xkms.AttestationSigningKeyResolution, error) {
+	return nil, nil
+}
+func (*TestXKMSService) SignReleaseCoRIM(context.Context, *xkms.SignReleaseCoRIMRequest) (*xkms.SignReleaseCoRIMResponse, error) {
 	return nil, nil
 }

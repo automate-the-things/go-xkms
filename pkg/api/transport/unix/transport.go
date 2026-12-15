@@ -30,7 +30,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport/grpcauth"
-	"github.com/jeremyhahn/go-xkms/pkg/crypto/spki"
+	"github.com/jeremyhahn/go-xkms/pkg/trust/bootstrap"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/grpc/pbconv"
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
@@ -130,7 +130,7 @@ func (t *Transport) Connect(ctx context.Context) error {
 
 			// SPKI pin verification
 			if t.config.SPKIPin != "" {
-				tlsConfig = spki.PinTLSConfig(tlsConfig, t.config.SPKIPin)
+				tlsConfig = bootstrap.PinTLSConfig(tlsConfig, t.config.SPKIPin)
 			}
 		}
 
@@ -514,6 +514,31 @@ func (t *Transport) RotateOTAImageKey(ctx context.Context, req *transport.OTAIma
 	}, nil
 }
 
+// ExportOTAImagePublicKey returns the public half of a board's current OTA
+// image-signing key.
+func (t *Transport) ExportOTAImagePublicKey(ctx context.Context, req *transport.OTAImageKeyRequest) (*transport.OTAImagePublicKeyResponse, error) {
+	if t.client == nil {
+		return nil, ErrNotConnected
+	}
+
+	resp, err := t.client.ExportOTAImagePublicKey(ctx, &pb.OTAImageKeyRequest{
+		BoardId:   req.BoardID,
+		Backend:   req.Backend,
+		Algorithm: req.Algorithm,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return &transport.OTAImagePublicKeyResponse{
+		KeyID:   resp.KeyId,
+		BoardID: resp.BoardId,
+		Version: resp.Version,
+		Raw:     resp.Raw,
+		COSEKey: resp.CoseKey,
+	}, nil
+}
+
 // SignOTAImage signs an OTA image with the current version of its board's
 // key, which the response's KeyVersion names.
 func (t *Transport) SignOTAImage(ctx context.Context, req *transport.OTAImageSignRequest) (*transport.SignResponse, error) {
@@ -752,6 +777,7 @@ func (t *Transport) Sign(ctx context.Context, req *transport.SignRequest) (*tran
 		Padding:      req.Padding,
 		SaltLength:   int32(req.SaltLength),
 		DataIsDigest: req.DataIsDigest,
+		KeyStore:     req.KeyStore,
 	}
 
 	resp, err := t.client.Sign(ctx, pbReq)
@@ -1412,7 +1438,8 @@ func (t *Transport) BeginAuthentication(ctx context.Context, req *transport.Begi
 		return nil, ErrNotConnected
 	}
 	resp, err := t.client.BeginAuthentication(ctx, &pb.BeginAuthenticationRequest{
-		Email: req.Email,
+		Email:    req.Email,
+		TenantId: req.TenantID,
 	})
 	if err != nil {
 		return nil, err
@@ -1435,6 +1462,7 @@ func (t *Transport) FinishAuthentication(ctx context.Context, req *transport.Fin
 		SessionId:     req.SessionID,
 		Email:         req.Email,
 		AssertionJson: req.AssertionJSON,
+		TenantId:      req.TenantID,
 	})
 	if err != nil {
 		return nil, err
@@ -1750,11 +1778,30 @@ func (t *Transport) EnrollDevice(ctx context.Context, req *transport.EnrollDevic
 	}
 
 	return &transport.EnrollDeviceResponse{
-		IAKCertDER:      resp.GetIakCertDer(),
-		IDevIDCertDER:   resp.GetIdevidCertDer(),
+		EnrollmentID:    resp.GetEnrollmentId(),
 		CredentialBlob:  resp.GetCredentialBlob(),
 		EncryptedSecret: resp.GetEncryptedSecret(),
-		PlainSecret:     resp.GetPlainSecret(),
+	}, nil
+}
+
+// CompleteDeviceEnrollment presents the activated secret for a pending
+// enrollment and returns the IAK and IDevID certificates.
+func (t *Transport) CompleteDeviceEnrollment(ctx context.Context, req *transport.CompleteDeviceEnrollmentRequest) (*transport.CompleteDeviceEnrollmentResponse, error) {
+	if !t.connected {
+		return nil, ErrNotConnected
+	}
+
+	resp, err := t.client.CompleteDeviceEnrollment(ctx, &pb.CompleteDeviceEnrollmentRequest{
+		EnrollmentId:    req.EnrollmentID,
+		ActivatedSecret: req.ActivatedSecret,
+	})
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "complete device enrollment failed", Err: err}
+	}
+
+	return &transport.CompleteDeviceEnrollmentResponse{
+		IAKCertDER:    resp.GetIakCertDer(),
+		IDevIDCertDER: resp.GetIdevidCertDer(),
 	}, nil
 }
 
@@ -2612,6 +2659,43 @@ func (t *Transport) DeleteTenant(ctx context.Context, tenantID string) error {
 		TenantId: tenantID,
 	})
 	return err
+}
+
+// PairDevice pairs req's device into the caller's tenant device registry
+// (KeystoreService.PairDevice over the socket), gated on device:pair.
+func (t *Transport) PairDevice(ctx context.Context, req *transport.PairDeviceRequest) (*transport.PairDeviceResponse, error) {
+	if t.client == nil {
+		return nil, ErrNotConnected
+	}
+	if req == nil {
+		return nil, transport.ErrInvalidRequest
+	}
+	version, err := req.ProtocolVersionInt32()
+	if err != nil {
+		return nil, err
+	}
+	resp, err := t.client.PairDevice(ctx, &pb.PairDeviceRequest{
+		Id:                         req.ID,
+		Name:                       req.Name,
+		IdentityKey:                req.IdentityKey,
+		AttestationProtocolVersion: version,
+	})
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "pair device failed", Err: err}
+	}
+	return &transport.PairDeviceResponse{ID: resp.GetId()}, nil
+}
+
+// RevokeDevice revokes the caller's tenant's device deviceID
+// (KeystoreService.RevokeDevice over the socket), gated on device:revoke.
+func (t *Transport) RevokeDevice(ctx context.Context, deviceID string) error {
+	if t.client == nil {
+		return ErrNotConnected
+	}
+	if _, err := t.client.RevokeDevice(ctx, &pb.RevokeDeviceRequest{Id: deviceID}); err != nil {
+		return &errs.Wrapped{Msg: "revoke device failed", Err: err}
+	}
+	return nil
 }
 
 // UpdateTenantEntitlements updates a tenant's feature entitlements.
