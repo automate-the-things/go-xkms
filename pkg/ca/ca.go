@@ -641,6 +641,11 @@ type MultiIdentityParams struct {
 // delegates to New(). This is used internally by go-xkms and by consumers
 // that work with the multi-identity configuration model.
 //
+// A configuration with a TPM endorsement intermediate (Identity.Purpose
+// "tpm-endorsement") is built by NewHierarchicalCA instead, so the
+// intermediate that signs EK certificates exists beside the issuing CA; that
+// path requires mp.BackendForStore and mp.RevocationStore.
+//
 // Thread-safe: Yes
 func NewFromMultiIdentityConfig(mp *MultiIdentityParams) (TrustedCA, error) {
 	if mp == nil {
@@ -653,6 +658,13 @@ func NewFromMultiIdentityConfig(mp *MultiIdentityParams) (TrustedCA, error) {
 	// Validate the multi-identity config
 	if err := mp.Config.Validate(); err != nil {
 		return nil, err
+	}
+
+	// A TPM endorsement intermediate is a sibling of the issuing identity
+	// that flattening would drop, leaving EK issuance without its issuer;
+	// such a hierarchy is kept whole.
+	if mp.Config.EndorsementIdentity() != nil {
+		return NewHierarchicalCA(mp)
 	}
 
 	// Get the issuing identity
@@ -1201,7 +1213,11 @@ func (ca *CA) getIssuingCertificate() *x509.Certificate {
 // getSigner returns the crypto.Signer for the issuing CA.
 // This retrieves the signer from the keystore for the currently selected CA identity.
 func (ca *CA) getSigner(ctx context.Context) (crypto.Signer, error) {
-	issuingIdentity := ca.config.IssuingIdentity()
+	return ca.getSignerFor(ctx, ca.config.IssuingIdentity())
+}
+
+// getSignerFor returns the crypto.Signer of the given CA identity's key.
+func (ca *CA) getSignerFor(ctx context.Context, issuingIdentity *Identity) (crypto.Signer, error) {
 	if issuingIdentity == nil {
 		return nil, ErrInvalidConfig
 	}
@@ -1622,6 +1638,11 @@ func (ca *CA) createIntermediateCertificates(ctx context.Context) error {
 	// Create each intermediate CA in order
 	for i, identity := range intermediateIdentities {
 		issuer := caIssuer{cert: parentCert, signer: parentSigner}
+		if identity.IsEndorsementIssuer() && identity.ParentCA == "" {
+			// The TPM endorsement intermediate is always a sibling under
+			// the root, never chained below the previous identity.
+			issuer = issuersByCN[rootIdentity.Subject.CommonName]
+		}
 		if identity.ParentCA != "" {
 			named, ok := issuersByCN[identity.ParentCA]
 			if !ok {
@@ -1654,10 +1675,10 @@ func (ca *CA) createIntermediateCertificates(ctx context.Context) error {
 			ca.intermediateCert = cert
 		}
 
-		// Update parent for next intermediate in chain
-		parentCert = cert
-
-		attrs, err := identity.ToKeyAttributes(ctx)
+		// getCAKeyAttributes applies the KeyTypeCA default the key was
+		// generated under, so an identity whose keys leave key-type unset
+		// (the default TPM endorsement intermediate) resolves its signer.
+		attrs, err := ca.getCAKeyAttributes(ctx, &identity)
 		if err != nil {
 			return &errs.Wrapped{Msg: "failed to get intermediate key attributes", Err: err}
 		}
@@ -1666,17 +1687,37 @@ func (ca *CA) createIntermediateCertificates(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		parentSigner, err = intermediateBackend.Signer(ctx, attrs)
+		intermediateSigner, err := intermediateBackend.Signer(ctx, attrs)
 		if err != nil {
 			return &errs.Wrapped{Msg: "failed to get intermediate signer", Err: err}
 		}
 
-		issuersByCN[identity.Subject.CommonName] = caIssuer{cert: cert, signer: parentSigner}
+		issuersByCN[identity.Subject.CommonName] = caIssuer{cert: cert, signer: intermediateSigner}
+
+		// Update parent for next intermediate in chain. The TPM
+		// endorsement intermediate signs EK certificates only, so it is
+		// never the sequential parent of a later identity.
+		if !identity.IsEndorsementIssuer() {
+			parentCert = cert
+			parentSigner = intermediateSigner
+		}
 	}
 
-	// If no intermediate was selected, use the last one
+	// If no intermediate was selected, use the last one that is not the
+	// TPM endorsement intermediate.
 	if ca.intermediateCert == nil && len(intermediateIdentities) > 0 {
 		lastIdentity := &intermediateIdentities[len(intermediateIdentities)-1]
+		for i := len(intermediateIdentities) - 1; i >= 0; i-- {
+			if !intermediateIdentities[i].IsEndorsementIssuer() {
+				lastIdentity = &intermediateIdentities[i]
+				break
+			}
+		}
+		if lastIdentity.IsEndorsementIssuer() {
+			// Only the endorsement intermediate below the root: the root
+			// stays the issuing CA.
+			return nil
+		}
 		cert, err := ca.certStore.GetCertificate(lastIdentity.Subject.CommonName)
 		if err != nil {
 			return &errs.Wrapped{Msg: "failed to retrieve last intermediate certificate", Err: err}
@@ -1723,7 +1764,15 @@ func (ca *CA) createSingleIntermediateCertificate(
 
 	// An intermediate is a CA certificate signed by its parent. It is issued
 	// with the same CA profile as the root, so the two cannot drift apart.
-	caProfile, err := ca.Profiles().Get(ProfileNameCA)
+	// The TPM endorsement intermediate takes the CA profile plus the
+	// tcg-kp-EKCertificate extended key usage, at path length 0.
+	profileName := ProfileNameCA
+	maxPathLen, maxPathLenZero := identity.MaxPathLength, identity.MaxPathLengthZero
+	if identity.IsEndorsementIssuer() {
+		profileName = ProfileNameTPMEndorsementCA
+		maxPathLen, maxPathLenZero = 0, true
+	}
+	caProfile, err := ca.Profiles().Get(profileName)
 	if err != nil {
 		return nil, err
 	}
@@ -1745,8 +1794,8 @@ func (ca *CA) createSingleIntermediateCertificate(
 			SANS:           identity.SANS,
 			Valid:          validityDays,
 			IsCA:           true,
-			MaxPathLen:     identity.MaxPathLength,
-			MaxPathLenZero: identity.MaxPathLengthZero,
+			MaxPathLen:     maxPathLen,
+			MaxPathLenZero: maxPathLenZero,
 		},
 		SANS: identity.SANS,
 	})

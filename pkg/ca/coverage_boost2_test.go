@@ -213,8 +213,9 @@ func TestTLSConfigWithOptions_ServerMode_NoClientCert(t *testing.T) {
 // =============================================================================
 
 func TestIssueEKCertificateRaw_Success_B2(t *testing.T) {
-	// setupTestCA provides a fully initialized CA with real config+keystore.
-	ca := setupTestCA(t)
+	// setupTestCAWithEndorsement provides a fully initialized CA with real
+	// config+keystore and the TPM endorsement intermediate EKs require.
+	ca := setupTestCAWithEndorsement(t)
 
 	ekKey := generateTestECDSAKey(t)
 	ekPubDER, err := x509.MarshalPKIXPublicKey(&ekKey.PublicKey)
