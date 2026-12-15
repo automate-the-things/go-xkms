@@ -343,10 +343,9 @@ func TestService_UpdateBranchLegacyUnnamedRecord(t *testing.T) {
 	require.NoError(t, f.sign("acme", key), "the bound key works again after the signed update")
 }
 
-// TestService_UpdateBranchSHA1Bank proves a revoked SHA-1 policy, which no
-// CoRIM digest can describe and ReapprovePolicy refuses, is restored by a
-// signed update once the live SHA-256 bank is in the state the CoRIM
-// predicts, and stays refused while it is not.
+// TestService_UpdateBranchSHA1Bank proves a revoked SHA-1 policy, which
+// ReapprovePolicy refuses, stays refused by a signed update while the live
+// SHA-256 bank is not in the state the CoRIM predicts.
 func TestService_UpdateBranchSHA1Bank(t *testing.T) {
 	signer := newSigner(t)
 	f := referenceFixture(t, signer)
@@ -363,10 +362,29 @@ func TestService_UpdateBranchSHA1Bank(t *testing.T) {
 	_, err = f.svc.UpdateBranch(f.ctx, "acme", "legacy", "branch-1", signedReference(t, signer, registeredImage[:]))
 	require.ErrorAs(t, err, &refErr, "the platform does not run the image the CoRIM registers")
 	require.ErrorIs(t, f.sign("acme", key), ErrPolicyRevoked)
+}
 
-	updated, err := f.svc.UpdateBranch(f.ctx, "acme", "legacy", "branch-1", signedReference(t, signer, bootedImage[:]))
+// TestService_UpdateBranchSHA1BankNeedsSHA1Values proves a signed update
+// never re-signs live SHA-1 values the CoRIM does not authenticate: the
+// platform boots only the SHA-256 bank (as boot does) into the state a
+// CoRIM stating only SHA-256 values predicts, and the SHA-1 branch update is
+// still refused, so the revoked policy stays revoked.
+func TestService_UpdateBranchSHA1BankNeedsSHA1Values(t *testing.T) {
+	signer := newSigner(t)
+	f := referenceFixture(t, signer)
+	_, err := f.svc.CreatePolicy(f.ctx, "acme", CreatePolicyRequest{Name: "legacy", Branches: []Branch{PCRBranch("sha1", testPCR)}})
 	require.NoError(t, err)
-	assert.Len(t, updated.Branches[0].Conditions[0].PCRValues[testPCR], 20)
-	require.NotNil(t, updated.Branches[0].Reference)
-	require.NoError(t, f.sign("acme", key), "the signed update restores the SHA-1 policy")
+	key := f.createKey("acme", "signer", "legacy", nil)
+	_, err = f.svc.RevokePolicy(f.ctx, "acme", "legacy")
+	require.NoError(t, err)
+
+	var refErr *ReferenceValuesError
+	_, err = f.svc.UpdateBranch(f.ctx, "acme", "legacy", "branch-1", signedReference(t, signer, bootedImage[:]))
+	require.ErrorAs(t, err, &refErr, "the CoRIM states no SHA-1 values")
+	assert.Contains(t, err.Error(), "the CoRIM does not authenticate the sha1 bank")
+	require.ErrorIs(t, f.sign("acme", key), ErrPolicyRevoked)
+
+	p, err := f.svc.Policy(f.ctx, "acme", "legacy")
+	require.NoError(t, err)
+	assert.Nil(t, p.Branches[0].Reference, "a refused update records no reference")
 }
