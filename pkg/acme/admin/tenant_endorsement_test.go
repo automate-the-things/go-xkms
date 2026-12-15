@@ -110,8 +110,53 @@ func TestApproveTenantEndorsement_RecordsTheCallerAsEndorser(t *testing.T) {
 		Principal:  "admin-user-1",
 		EKSHA256:   hex.EncodeToString(digest[:]),
 		MAC:        shown.MAC.String(),
+		Basis:      "endorsed",
 		ApprovedAt: endorsementApprovedAt,
 	}, resp)
+	assert.Equal(t, endorsement.BasisEndorsed, approval.Basis)
+}
+
+// TestApproveTenantEndorsement_AcceptsTOFU proves that "basis": "tofu"
+// records the EK of a node the caller bootstraps as trust-on-first-use, with
+// the caller as the admin who accepted it, and that "endorsed" (or no basis)
+// is the endorsement.
+func TestApproveTenantEndorsement_AcceptsTOFU(t *testing.T) {
+	cases := []struct {
+		basis string
+		want  endorsement.Basis
+		reply string
+	}{
+		{"tofu", endorsement.BasisTOFU, "tofu"},
+		{"endorsed", endorsement.BasisEndorsed, "endorsed"},
+		{"", endorsement.BasisEndorsed, "endorsed"},
+	}
+	for _, tc := range cases {
+		t.Run("basis "+tc.reply+"/"+tc.basis, func(t *testing.T) {
+			store := &recordingApprovals{}
+			shown, encoded := shownEndorsementRequest(t)
+
+			w := approveEndorsement(endorsementHandlers(store), "tenant-1",
+				approveBodyBasis(t, encoded, tc.basis), createAdminUser("tenant-1"))
+
+			require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+			require.Len(t, store.puts, 1)
+			approval := store.puts[0]
+			assert.Equal(t, tc.want, approval.Basis)
+			assert.Equal(t, "admin-user-1", approval.Principal)
+			assert.True(t, approval.Matches(shown.EKPublic, shown.MAC, shown.Nonce))
+
+			var resp EndorsementApprovalResponse
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+			assert.Equal(t, tc.reply, resp.Basis)
+		})
+	}
+}
+
+func approveBodyBasis(t *testing.T, encoded, basis string) string {
+	t.Helper()
+	body, err := json.Marshal(ApproveEndorsementRequest{Request: encoded, Basis: basis})
+	require.NoError(t, err)
+	return string(body)
 }
 
 // TestApproveTenantEndorsement_RefusesWithoutStoring proves a request the
@@ -130,6 +175,7 @@ func TestApproveTenantEndorsement_RefusesWithoutStoring(t *testing.T) {
 		{"body not JSON", "tenant-1", "{", createAdminUser("tenant-1"), http.StatusBadRequest},
 		{"no request", "tenant-1", approveBody(t, ""), createAdminUser("tenant-1"), http.StatusBadRequest},
 		{"malformed request", "tenant-1", approveBody(t, encoded[:len(encoded)-4]), createAdminUser("tenant-1"), http.StatusBadRequest},
+		{"unknown basis", "tenant-1", approveBodyBasis(t, encoded, "trusted"), createAdminUser("tenant-1"), http.StatusBadRequest},
 		{"caller without principal", "tenant-1", approveBody(t, encoded), &AuthenticatedUser{TenantID: "tenant-1"}, http.StatusUnauthorized},
 	}
 	for _, tc := range cases {

@@ -38,7 +38,9 @@ func aptTimeoutProblems(name, df string) ([]string, int) {
 	for _, loc := range cacheRun.FindAllStringIndex(df, -1) {
 		run := df[loc[0]:loc[1]]
 		line := strings.Count(df[:loc[0]], "\n") + 1
-		apt := false
+		// An aptx RUN is an apt RUN: aptx bounds its own fetches (pinned by
+		// TestAptFallbackDef), and its calls name no literal subcommand.
+		apt := strings.Contains(run, aptFallbackDef)
 		for _, m := range aptTimeoutCall.FindAllStringIndex(run, -1) {
 			apt = true
 			if !aptTimeoutBefore.MatchString(run[:m[0]]) {
@@ -96,8 +98,9 @@ func TestDockerfileAptRunsUnderTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if runs < 66 {
-		t.Fatalf("found %d apt RUN instructions, want at least 66 (the tracked Dockerfiles' apt RUN count): the walk is broken", runs)
+	// 48 after xkey's removal: its Dockerfiles moved to go-xkey.
+	if runs < 48 {
+		t.Fatalf("found %d apt RUN instructions, want at least 48 (the tracked Dockerfiles' apt RUN count): the walk is broken", runs)
 	}
 }
 
@@ -160,6 +163,48 @@ func TestIntegrationStepsHaveTimeoutMinutes(t *testing.T) {
 	}
 	for _, p := range integrationTimeoutProblems(body) {
 		t.Error(p)
+	}
+}
+
+// TestFreeDiskStepsHaveTimeoutMinutes pins the v1.86.0 free-disk steps of
+// the integration-images and integration jobs: the background start is
+// bounded at 5 minutes and the wait at 10, so a hung disk cleanup fails
+// its step instead of holding the job to its own timeout.
+func TestFreeDiskStepsHaveTimeoutMinutes(t *testing.T) {
+	body, err := os.ReadFile(filepath.Join(cachesRoot, ".github", "workflows", "ci.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wf timeoutWorkflow
+	if err := yaml.Unmarshal(body, &wf); err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	want := map[string]int{
+		"Free the hosted runner's disk in the background (v1.86.0)": 5,
+		"Wait for the freed disk (v1.86.0)":                         10,
+	}
+	for _, jobName := range []string{"integration-images", "integration"} {
+		job, ok := wf.Jobs[jobName]
+		if !ok {
+			t.Errorf("%s: no such job", jobName)
+			continue
+		}
+		seen := map[string]bool{}
+		for _, s := range job.Steps {
+			limit, ok := want[s.Name]
+			if !ok {
+				continue
+			}
+			seen[s.Name] = true
+			if v, isInt := s.TimeoutMinutes.(int); !isInt || v != limit {
+				t.Errorf("%s: step %q timeout-minutes %v, want %d", jobName, s.Name, s.TimeoutMinutes, limit)
+			}
+		}
+		for name := range want {
+			if !seen[name] {
+				t.Errorf("%s: no step %q", jobName, name)
+			}
+		}
 	}
 }
 

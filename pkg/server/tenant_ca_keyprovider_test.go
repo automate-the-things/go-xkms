@@ -816,6 +816,35 @@ func TestTenantCAKeyFactory_LostLeaseDuringGenerateMakesOneKey(t *testing.T) {
 	assert.Zero(t, nodeB.generated.Load(), "the next holder made a second key beside the lost holder's")
 }
 
+// A pass whose lease is lost while its generate stalls, and whose generate
+// then collides with the key the next holder made, reports the loss: it
+// never adopts the collision as its own success.
+func TestTenantCAKeyFactory_LostLeaseGenerateCollisionReportsLoss(t *testing.T) {
+	ctx := context.Background()
+	shortTenantLoginCALockTTL(t)
+	baseA, baseB := sharedTenantCABackends(t)
+	claims := storage.New()
+	leases := leaselocktest.New()
+	nodeB := &stalledGenerateBackend{Backend: baseB}
+	b := newTenantCAKeyFactory()
+	require.NoError(t, b.Bind(nodeB, claims, leases))
+	a := newTenantCAKeyFactory()
+	nodeA := &stalledGenerateBackend{Backend: baseA}
+	var bErr error
+	nodeA.pause = func() {
+		// A stalls past its lease; B takes the lock and provisions the
+		// tenant before A's generate resumes.
+		leases.Kill(a.locks.Key("tenant-a"))
+		require.Eventually(t, func() bool { return !leases.Held(a.locks.Key("tenant-a")) }, 5*time.Second, 5*time.Millisecond)
+		bErr = b.EnsureTenant(ctx, "tenant-a")
+	}
+	require.NoError(t, a.Bind(nodeA, claims, leases))
+
+	require.ErrorIs(t, a.EnsureTenant(ctx, "tenant-a"), leaselock.ErrLost, "an expired holder adopted a generate collision")
+	require.NoError(t, bErr)
+	assert.EqualValues(t, 1, nodeB.generated.Load())
+}
+
 // Removing a tenant releases its claim, so the tenant can be provisioned
 // again.
 func TestTenantCAKeyFactory_RemoveTenantTombstonesClaim(t *testing.T) {

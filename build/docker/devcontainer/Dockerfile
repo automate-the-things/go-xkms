@@ -45,6 +45,9 @@ FROM ${GO_IMAGE} AS tools
 # Every apt RUN calls apt-get through aptx: when the proxied call fails (the
 # cache is down), aptx drops the proxy, refreshes the lists upstream and runs
 # the call again, so a cache outage slows the build instead of failing it.
+# timeout 300 bounds only what fetches: update and the -d download. The
+# install or upgrade then unpacks the downloaded archives unbounded, since a
+# kill mid-install leaves dpkg running and the retry fails on its lock (#2690).
 ARG TARGETARCH
 ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOBIN=/out
 # apt retries transient fetch errors: one "Network is unreachable" reaching
@@ -52,7 +55,7 @@ ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOBIN=/out
 RUN printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\n' > /etc/apt/apt.conf.d/80-retries
 RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
     p=${APT_PROXY:+-o Acquire::http::Proxy=$APT_PROXY -o Acquire::http::Timeout=30 -o Acquire::Retries=3 -o Dir::Log::History=/dev/null}; \
-    aptx() { timeout 300 apt-get $p "$@" && return 0; rc=$?; [ -n "$p" ] || return $rc; echo 'apt: the proxy failed, retrying upstream' >&2; p=; [ "$1" = update ] || timeout 300 apt-get update || return; timeout 300 apt-get "$@"; }; \
+    aptx() { aptx1() { if [ "$1" = update ]; then timeout 300 apt-get $p "$@"; else timeout 300 apt-get $p -d "$@" && apt-get $p "$@"; fi; }; aptx1 "$@" && return 0; rc=$?; [ -n "$p" ] || return $rc; echo 'apt: the proxy failed, retrying upstream' >&2; p=; [ "$1" = update ] || aptx1 update || return; aptx1 "$@"; }; \
     aptx update && aptx install -y --no-install-recommends xz-utils && \
     rm -rf /var/lib/apt/lists/*
 COPY scripts/tool-pins.sh /tmp/tool-pins.sh
@@ -139,7 +142,7 @@ ARG TARGETARCH
 RUN printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\n' > /etc/apt/apt.conf.d/80-retries
 RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
     p=${APT_PROXY:+-o Acquire::http::Proxy=$APT_PROXY -o Acquire::http::Timeout=30 -o Acquire::Retries=3 -o Dir::Log::History=/dev/null}; \
-    aptx() { timeout 300 apt-get $p "$@" && return 0; rc=$?; [ -n "$p" ] || return $rc; echo 'apt: the proxy failed, retrying upstream' >&2; p=; [ "$1" = update ] || timeout 300 apt-get update || return; timeout 300 apt-get "$@"; }; \
+    aptx() { aptx1() { if [ "$1" = update ]; then timeout 300 apt-get $p "$@"; else timeout 300 apt-get $p -d "$@" && apt-get $p "$@"; fi; }; aptx1 "$@" && return 0; rc=$?; [ -n "$p" ] || return $rc; echo 'apt: the proxy failed, retrying upstream' >&2; p=; [ "$1" = update ] || aptx1 update || return; aptx1 "$@"; }; \
     aptx update && aptx install -y --no-install-recommends xz-utils && \
     rm -rf /var/lib/apt/lists/*
 COPY scripts/tool-pins.sh /tmp/tool-pins.sh
@@ -173,7 +176,7 @@ ENV GOTOOLCHAIN=local DEBIAN_FRONTEND=noninteractive
 RUN printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\n' > /etc/apt/apt.conf.d/80-retries
 RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
     p=${APT_PROXY:+-o Acquire::http::Proxy=$APT_PROXY -o Acquire::http::Timeout=30 -o Acquire::Retries=3 -o Dir::Log::History=/dev/null}; \
-    aptx() { timeout 300 apt-get $p "$@" && return 0; rc=$?; [ -n "$p" ] || return $rc; echo 'apt: the proxy failed, retrying upstream' >&2; p=; [ "$1" = update ] || timeout 300 apt-get update || return; timeout 300 apt-get "$@"; }; \
+    aptx() { aptx1() { if [ "$1" = update ]; then timeout 300 apt-get $p "$@"; else timeout 300 apt-get $p -d "$@" && apt-get $p "$@"; fi; }; aptx1 "$@" && return 0; rc=$?; [ -n "$p" ] || return $rc; echo 'apt: the proxy failed, retrying upstream' >&2; p=; [ "$1" = update ] || aptx1 update || return; aptx1 "$@"; }; \
     aptx update && aptx install -y --no-install-recommends \
     # Core build tools
     build-essential \
@@ -378,16 +381,13 @@ RUN . /tmp/tool-pins.sh && \
 FROM ${GO_IMAGE} AS modules
 ENV GOTOOLCHAIN=local GOFLAGS=-mod=readonly GOMODCACHE=/opt/go/mod
 WORKDIR /src
-# The root module, sdk/go, xkey and web/desktop replace each other locally,
-# so all four go.mod/go.sum pairs are needed to resolve any one of them.
+# The root module and sdk/go replace each other locally, so both
+# go.mod/go.sum pairs are needed to resolve either of them.
 COPY go.mod go.sum ./
 COPY sdk/go/go.mod sdk/go/go.sum ./sdk/go/
-COPY xkey/go.mod xkey/go.sum ./xkey/
-COPY web/desktop/go.mod web/desktop/go.sum ./web/desktop/
 # In-house modules resolve from forge tags with the read-only fetch token in
 # the gomodauth BuildKit secret (dependency-resolution.md §6); without it
-# everything resolves through the goproxy secret's GO_BUILD_PROXY. Besides each build list this fetches the
-# wails CLI `make check-wailsjs` runs, so the test stage needs no network for it.
+# everything resolves through the goproxy secret's GO_BUILD_PROXY.
 RUN --mount=type=secret,id=gomodauth --mount=type=secret,id=goproxy \
     GO_BUILD_PROXY="$(cat /run/secrets/goproxy 2>/dev/null || :)" && \
     GOPROXY="${GO_BUILD_PROXY:-https://proxy.golang.org}" && export GOPROXY && \
@@ -397,13 +397,10 @@ RUN --mount=type=secret,id=gomodauth --mount=type=secret,id=goproxy \
     else \
         echo "modules: no gomodauth secret; resolving through GO_BUILD_PROXY"; \
     fi && \
-    for m in . sdk/go xkey web/desktop; do \
+    for m in . sdk/go; do \
         (cd "$m" && { go mod download || { sleep 10; go mod download; } || { sleep 10; go mod download; }; }) || exit 1; \
-    done && \
-    wails_version=$(cd xkey && go list -m -f '{{.Version}}' github.com/wailsapp/wails/v2) && \
-    GOBIN=/tmp/wails go install "github.com/wailsapp/wails/v2/cmd/wails@${wails_version}" && \
-    rm -rf /tmp/wails
-RUN for m in . sdk/go xkey web/desktop; do (cd "$m" && go mod verify) || exit 1; done
+    done
+RUN for m in . sdk/go; do (cd "$m" && go mod verify) || exit 1; done
 
 # ---------------------------------------------------------------------------
 # base: the Go toolchain, every native library and the verified module cache.
@@ -421,7 +418,7 @@ RUN printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\n' > /etc/apt/ap
 # gated by `trivy image --ignore-unfixed` (ci.yml).
 RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
     p=${APT_PROXY:+-o Acquire::http::Proxy=$APT_PROXY -o Acquire::http::Timeout=30 -o Acquire::Retries=3 -o Dir::Log::History=/dev/null}; \
-    aptx() { timeout 300 apt-get $p "$@" && return 0; rc=$?; [ -n "$p" ] || return $rc; echo 'apt: the proxy failed, retrying upstream' >&2; p=; [ "$1" = update ] || timeout 300 apt-get update || return; timeout 300 apt-get "$@"; }; \
+    aptx() { aptx1() { if [ "$1" = update ]; then timeout 300 apt-get $p "$@"; else timeout 300 apt-get $p -d "$@" && apt-get $p "$@"; fi; }; aptx1 "$@" && return 0; rc=$?; [ -n "$p" ] || return $rc; echo 'apt: the proxy failed, retrying upstream' >&2; p=; [ "$1" = update ] || aptx1 update || return; aptx1 "$@"; }; \
     aptx update && aptx upgrade -y && aptx install -y --no-install-recommends \
     # Core build tools (needed for CGO)
     build-essential \
@@ -581,12 +578,12 @@ FROM base AS toolchain
 # layer and no history entry), empty on a hosted runner. With a proxy set,
 # apt's history log, which records the command line, goes to /dev/null.
 # XKMS_NATIVE_BUILD tells the Makefile every native dependency is in this
-# image and no Docker daemon is, so the CGO and xkey builds run in place
+# image and no Docker daemon is, so the CGO builds run in place
 # instead of in their builder images.
 ENV HOME=/tmp XKMS_NATIVE_BUILD=1
 RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
     p=${APT_PROXY:+-o Acquire::http::Proxy=$APT_PROXY -o Acquire::http::Timeout=30 -o Acquire::Retries=3 -o Dir::Log::History=/dev/null}; \
-    aptx() { timeout 300 apt-get $p "$@" && return 0; rc=$?; [ -n "$p" ] || return $rc; echo 'apt: the proxy failed, retrying upstream' >&2; p=; [ "$1" = update ] || timeout 300 apt-get update || return; timeout 300 apt-get "$@"; }; \
+    aptx() { aptx1() { if [ "$1" = update ]; then timeout 300 apt-get $p "$@"; else timeout 300 apt-get $p -d "$@" && apt-get $p "$@"; fi; }; aptx1 "$@" && return 0; rc=$?; [ -n "$p" ] || return $rc; echo 'apt: the proxy failed, retrying upstream' >&2; p=; [ "$1" = update ] || aptx1 update || return; aptx1 "$@"; }; \
     aptx update && aptx install -y --no-install-recommends \
         bash \
         coreutils \
@@ -613,7 +610,7 @@ USER dev
 # ---------------------------------------------------------------------------
 # node-ci: CI-only; built in the job by `make docker-build-node-ci`, never
 # pushed or published. The job's toolchain image (a local tag, NODE_CI_BASE)
-# plus Node.js/npm, for make build's build-xkey-local and coverage-extras'
+# plus Node.js/npm, for coverage-extras'
 # test-web. USER, WORKDIR and ENV come from the toolchain image unchanged.
 # ---------------------------------------------------------------------------
 FROM ${NODE_CI_BASE} AS node-ci
@@ -634,7 +631,7 @@ COPY --from=node /opt/node /opt/node
 ENV PATH=/opt/node/bin:$PATH
 RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
     p=${APT_PROXY:+-o Acquire::http::Proxy=$APT_PROXY -o Acquire::http::Timeout=30 -o Acquire::Retries=3 -o Dir::Log::History=/dev/null}; \
-    aptx() { timeout 300 apt-get $p "$@" && return 0; rc=$?; [ -n "$p" ] || return $rc; echo 'apt: the proxy failed, retrying upstream' >&2; p=; [ "$1" = update ] || timeout 300 apt-get update || return; timeout 300 apt-get "$@"; }; \
+    aptx() { aptx1() { if [ "$1" = update ]; then timeout 300 apt-get $p "$@"; else timeout 300 apt-get $p -d "$@" && apt-get $p "$@"; fi; }; aptx1 "$@" && return 0; rc=$?; [ -n "$p" ] || return $rc; echo 'apt: the proxy failed, retrying upstream' >&2; p=; [ "$1" = update ] || aptx1 update || return; aptx1 "$@"; }; \
     aptx update && aptx install -y --no-install-recommends \
     git-lfs \
     # Networking and testing tools

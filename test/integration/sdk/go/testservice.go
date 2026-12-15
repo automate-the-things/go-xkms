@@ -1040,6 +1040,11 @@ func (s *TestXKMSService) EnrollDevice(ctx context.Context, req *xkms.EnrollDevi
 	return nil, ErrNotImplemented
 }
 
+// CompleteDeviceEnrollment is not implemented by the test service.
+func (s *TestXKMSService) CompleteDeviceEnrollment(ctx context.Context, req *xkms.CompleteDeviceEnrollmentRequest) (*xkms.CompleteDeviceEnrollmentResponse, error) {
+	return nil, ErrNotImplemented
+}
+
 // IssueLAKCertificate issues a Local Attestation Key certificate in the
 // WebAuthn Level 2 section 8.3.1 profile (go-xkms#715).
 func (s *TestXKMSService) IssueLAKCertificate(ctx context.Context, req *xkms.IssueLAKCertificateRequest) (*xkms.IssueLAKCertificateResponse, error) {
@@ -1398,6 +1403,14 @@ func (s *TestXKMSService) ListTenants(ctx context.Context) (*xkms.ListTenantsRes
 
 // DeleteTenant deletes a tenant.
 func (s *TestXKMSService) DeleteTenant(ctx context.Context, tenantID string) error {
+	return ErrNotImplemented
+}
+
+func (s *TestXKMSService) PairDevice(_ context.Context, _ *xkms.PairDeviceRequest) (*xkms.PairDeviceResponse, error) {
+	return nil, ErrNotImplemented
+}
+
+func (s *TestXKMSService) RevokeDevice(_ context.Context, _ string) error {
 	return ErrNotImplemented
 }
 

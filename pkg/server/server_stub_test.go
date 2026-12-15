@@ -21,6 +21,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/pinselect"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -106,13 +107,57 @@ func TestServer_InitPKCS11Backend_Stub(t *testing.T) {
 		// must reference a secret held elsewhere (go-xkms#654) --
 		// unconfigured is the correct shape for this test's purpose.
 	}
-	// Seal is off here, so no barrier exists and the default (auto ->
-	// sealed without a TPM) fails closed (#2262). Manual, which needs no
-	// barrier, is refused until the unseal request carries a backend PIN.
+	// The refusal comes before the backend-PIN step: a manual strategy,
+	// which would otherwise wait for a PIN, never gets to ask for one.
 	cfg.BackendPIN.Strategy = "manual"
 
 	_, err := newServerWithCleanup(t, cfg)
-	require.ErrorIs(t, err, ErrBackendPINManualUnavailable)
+	requirePKCS11NotCompiledIn(t, "New()", err)
+	require.NotErrorIs(t, err, ErrBackendPINManualUnavailable)
+	assert.Contains(t, err.Error(), "backend not compiled in: PKCS#11 (use -tags pkcs11)")
+}
+
+// An RNG explicitly in pkcs11 mode is refused the same way, in any spelling
+// Config.Validate accepts.
+func TestServer_New_RNGPKCS11ModeRefusedAsNotCompiledIn(t *testing.T) {
+	for _, mode := range []string{"pkcs11", "PKCS11", "Pkcs11"} {
+		t.Run(mode, func(t *testing.T) {
+			xkms.Reset()
+			defer xkms.Reset()
+
+			cfg := createMinimalConfig(t)
+			cfg.RNG.Mode = mode
+			cfg.RNG.PKCS11 = &config.RNGPKCS11Config{PINRequired: true, PIN: &types.SecretValue{Raw: "credential://rng-pin"}}
+			cfg.BackendPIN.Strategy = "manual"
+			require.NoError(t, cfg.Validate())
+
+			_, err := newServerWithCleanup(t, cfg)
+			requirePKCS11NotCompiledIn(t, "New()", err)
+		})
+	}
+}
+
+// An RNG with an explicit pkcs11 fallback and a PIN credential reference is
+// refused the same way, in any spelling Config.Validate accepts, before the
+// backend-PIN step could wait on that PIN.
+func TestServer_New_RNGPKCS11FallbackRefusedAsNotCompiledIn(t *testing.T) {
+	for _, mode := range []string{"pkcs11", "PKCS11", "Pkcs11"} {
+		t.Run(mode, func(t *testing.T) {
+			xkms.Reset()
+			defer xkms.Reset()
+
+			cfg := createMinimalConfig(t)
+			cfg.RNG.Mode = "software"
+			cfg.RNG.FallbackMode = mode
+			cfg.RNG.PKCS11 = &config.RNGPKCS11Config{PINRequired: true, PIN: &types.SecretValue{Raw: "credential://rng-pin"}}
+			cfg.BackendPIN.Strategy = "manual"
+			require.NoError(t, cfg.Validate())
+
+			_, err := newServerWithCleanup(t, cfg)
+			requirePKCS11NotCompiledIn(t, "New()", err)
+			require.NotErrorIs(t, err, ErrBackendPINManualUnavailable)
+		})
+	}
 }
 
 // An explicitly configured sealed backend PIN strategy with no barrier
@@ -122,11 +167,7 @@ func TestServer_New_SealedBackendPINWithoutBarrierFailsClosed(t *testing.T) {
 	defer xkms.Reset()
 
 	cfg := createMinimalConfig(t)
-	cfg.Backends.PKCS11 = &config.PKCS11Config{
-		Enabled: true,
-		Library: "/usr/lib/softhsm/libsofthsm2.so",
-		Token:   "test",
-	}
+	configurePINPolicyPKCS11(cfg, &types.SecretValue{Raw: "credential://rng-pin"})
 	cfg.BackendPIN.Strategy = "sealed"
 
 	server, err := New(cfg)
