@@ -8,7 +8,7 @@
 # root module plus its direct importers there, test imports included
 # (go list -f on ./...). A changed non-Go file counts for the nearest package
 # directory above it (pkg/x/testdata/in.json -> pkg/x). A package of a nested
-# module (sdk/go, xkey, web/desktop) is not printed itself, but its
+# module (sdk/go) is not printed itself, but its
 # root-module importers are; test/integration/ is touched-features.sh's.
 #
 # Renames count on both sides. Imports come from the working tree, under the

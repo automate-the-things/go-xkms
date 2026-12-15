@@ -259,7 +259,7 @@ func (s *Service) BeginRegistration(ctx context.Context, email, displayName stri
 
 	// beginRegistrationFor also checks account standing — which is how
 	// public registration created accounts as active from the start.
-	return s.beginRegistrationFor(ctx, user, existingCreds)
+	return s.beginRegistrationFor(ctx, user, existingCreds, enrolPublic)
 }
 
 // BeginInviteRegistration opens a WebAuthn registration ceremony for a
@@ -299,7 +299,7 @@ func (s *Service) BeginInviteRegistration(ctx context.Context, email string) (*p
 		return nil, "", ErrRegistrationRefused
 	}
 
-	return s.runBeginRegistration(ctx, user, nil)
+	return s.runBeginRegistration(ctx, user, nil, enrolInvite)
 }
 
 // BeginAddCredential starts a registration ceremony that adds a passkey to
@@ -333,7 +333,7 @@ func (s *Service) BeginAddCredential(ctx context.Context, acct SessionAccount) (
 	if err != nil {
 		return nil, "", WrapError("get credentials", err)
 	}
-	return s.beginRegistrationFor(ctx, user, existingCreds)
+	return s.beginRegistrationFor(ctx, user, existingCreds, enrolAddPasskey)
 }
 
 // beginRegistrationFor runs the registration ceremony for an already
@@ -341,12 +341,12 @@ func (s *Service) BeginAddCredential(ctx context.Context, acct SessionAccount) (
 // that is not active is refused with ErrRegistrationRefused, the same answer
 // every other refused enrolment gets, so the refusal does not reveal the
 // account's state (go-xkms#1298).
-func (s *Service) beginRegistrationFor(ctx context.Context, user User, existingCreds []*Credential) (*protocol.CredentialCreation, string, error) {
+func (s *Service) beginRegistrationFor(ctx context.Context, user User, existingCreds []*Credential, purpose enrolPurpose) (*protocol.CredentialCreation, string, error) {
 	if err := checkLifecycle(user); err != nil {
 		s.logStandingRefusal("begin registration", err)
 		return nil, "", ErrRegistrationRefused
 	}
-	return s.runBeginRegistration(ctx, user, existingCreds)
+	return s.runBeginRegistration(ctx, user, existingCreds, purpose)
 }
 
 // runBeginRegistration starts the go-webauthn ceremony for an already
@@ -356,7 +356,11 @@ func (s *Service) beginRegistrationFor(ctx context.Context, user User, existingC
 // reaching here — because BeginInviteRegistration's policy (pending, zero
 // credentials) and beginRegistrationFor's (active) are deliberately
 // different gates in front of the identical ceremony mechanics.
-func (s *Service) runBeginRegistration(ctx context.Context, user User, existingCreds []*Credential) (*protocol.CredentialCreation, string, error) {
+func (s *Service) runBeginRegistration(ctx context.Context, user User, existingCreds []*Credential, purpose enrolPurpose) (*protocol.CredentialCreation, string, error) {
+	scoped, ok := s.sessions.(ScopedSessionStore)
+	if !ok {
+		return nil, "", ErrRegistrationSessionsUnscoped
+	}
 	excludeList := make([]protocol.CredentialDescriptor, len(existingCreds))
 	for i, cred := range existingCreds {
 		excludeList[i] = protocol.CredentialDescriptor{
@@ -373,7 +377,9 @@ func (s *Service) runBeginRegistration(ctx context.Context, user User, existingC
 		return nil, "", WrapError("begin registration", err)
 	}
 
-	sessionID, err := s.sessions.Save(ctx, session)
+	// The session is saved under its enrolment purpose's scope, so only the
+	// finish of that purpose finds it (see takeRegistrationSession).
+	sessionID, err := scoped.SaveScoped(ctx, purpose.scope(), session)
 	if err != nil {
 		return nil, "", WrapError("save session", err)
 	}
@@ -419,7 +425,7 @@ func (s *Service) FinishRegistrationPair(ctx context.Context, sessionID string, 
 // The account must still be active: it may have left that state since the
 // ceremony began.
 func (s *Service) finishRegistrationUser(ctx context.Context, sessionID string, response *protocol.ParsedCredentialCreationData) (User, error) {
-	return s.runFinishRegistration(ctx, sessionID, response, func(user User) error {
+	return s.runFinishRegistration(ctx, sessionID, response, []enrolPurpose{enrolPublic, enrolAddPasskey}, func(user User) error {
 		if err := checkLifecycle(user); err != nil {
 			s.logStandingRefusal("finish registration", err)
 			return ErrRegistrationRefused
@@ -451,7 +457,7 @@ func (s *Service) FinishInviteRegistration(ctx context.Context, sessionID string
 // so a caller can refuse a session begun for another account than the
 // invitation it redeems (bind's error is returned as is; nil binds none).
 func (s *Service) FinishInviteRegistrationBound(ctx context.Context, sessionID string, response *protocol.ParsedCredentialCreationData, bind func(User) error) (User, error) {
-	return s.runFinishRegistration(ctx, sessionID, response, func(user User) error {
+	return s.runFinishRegistration(ctx, sessionID, response, []enrolPurpose{enrolInvite}, func(user User) error {
 		if user.Lifecycle() != qrdbsdk.LifecyclePending {
 			return ErrRegistrationRefused
 		}
@@ -470,7 +476,7 @@ func (s *Service) FinishInviteRegistrationBound(ctx context.Context, sessionID s
 // account must still be pending): everything else about completing a
 // WebAuthn registration ceremony is identical, and duplicating it per caller
 // is how the two could silently drift.
-func (s *Service) runFinishRegistration(ctx context.Context, sessionID string, response *protocol.ParsedCredentialCreationData, accept func(User) error) (User, error) {
+func (s *Service) runFinishRegistration(ctx context.Context, sessionID string, response *protocol.ParsedCredentialCreationData, purposes []enrolPurpose, accept func(User) error) (User, error) {
 	if !s.configured {
 		return nil, ErrNotConfigured
 	}
@@ -478,7 +484,7 @@ func (s *Service) runFinishRegistration(ctx context.Context, sessionID string, r
 	// Claim the session BEFORE anything is validated. Take is get-and-delete in
 	// one atomic step, so two concurrent finish requests for one ceremony
 	// cannot both proceed: the loser has nothing to validate against.
-	session, err := s.sessions.Take(ctx, sessionID)
+	session, err := s.takeRegistrationSession(ctx, sessionID, purposes)
 	if err != nil {
 		return nil, sessionClaimError("take registration session", err)
 	}
@@ -515,6 +521,45 @@ func (s *Service) runFinishRegistration(ctx context.Context, sessionID string, r
 	}
 
 	return user, nil
+}
+
+// enrolPurpose is the enrolment a registration ceremony was begun for. Its
+// session is saved under the purpose's key scope, so a finish claims only
+// sessions of the purposes it serves: an invitation session cannot be
+// finished as an ordinary registration once the account has activated, and
+// a public or add-passkey session never redeems an invitation.
+type enrolPurpose string
+
+const (
+	enrolPublic     enrolPurpose = "public"
+	enrolInvite     enrolPurpose = "invite"
+	enrolAddPasskey enrolPurpose = "add-passkey"
+)
+
+// scope is the purpose's session key scope. Session IDs are hex, so the
+// control-character delimiters never collide with an unscoped key.
+func (p enrolPurpose) scope() string { return "\x02enrol:" + string(p) + "\x00" }
+
+// ErrRegistrationSessionsUnscoped is returned by every registration begin and
+// finish when the Service's SessionStore is not a ScopedSessionStore: without
+// scopes a ceremony could not be bound to its enrolment purpose.
+var ErrRegistrationSessionsUnscoped = NewError("registration session", ErrNotConfigured)
+
+// takeRegistrationSession claims the registration session sessionID under
+// the first of purposes whose scope holds it. A session of any other
+// purpose reads as not found, as a session never issued does.
+func (s *Service) takeRegistrationSession(ctx context.Context, sessionID string, purposes []enrolPurpose) (*webauthn.SessionData, error) {
+	if _, ok := s.sessions.(ScopedSessionStore); !ok {
+		return nil, ErrRegistrationSessionsUnscoped
+	}
+	for _, purpose := range purposes {
+		session, err := s.sessions.Take(ctx, purpose.scope()+sessionID)
+		if errors.Is(err, ErrSessionNotFound) {
+			continue
+		}
+		return session, err
+	}
+	return nil, ErrSessionNotFound
 }
 
 // BeginLogin starts the WebAuthn authentication ceremony.

@@ -111,6 +111,10 @@ type tokenParts struct {
 	rems        [4][]byte
 	rpv         []byte
 	swMeasure   []byte
+	// legacyPlatform signs the legacy platform profile; noRealmProfile
+	// leaves the realm profile claim out, as the legacy realm token does.
+	legacyPlatform bool
+	noRealmProfile bool
 }
 
 func newParts(v *vendor, t *testing.T) *tokenParts {
@@ -193,6 +197,9 @@ func (p *tokenParts) build(t *testing.T) []byte {
 		claimRealmPublicKey:              rakPub,
 		claimRealmPublicKeyHashAlg:       "sha-256",
 	}
+	if p.noRealmProfile {
+		delete(realm, claimProfile)
+	}
 	platform := map[int]any{
 		claimProfile:                  ProfilePlatform,
 		claimChallenge:                sha256Sum(bindPub),
@@ -208,6 +215,9 @@ func (p *tokenParts) build(t *testing.T) []byte {
 		}},
 		claimPlatformVerificationService: "https://verifier.example/",
 		claimPlatformHashAlgorithm:       "sha-256",
+	}
+	if p.legacyPlatform {
+		platform[claimProfile] = profilePlatformLegacy
 	}
 	token, err := cbor.Marshal(cbor.Tag{
 		Number: tagCCAToken,

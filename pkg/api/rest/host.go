@@ -101,6 +101,11 @@ type TokenIssuerParams struct {
 	// CallContext binds the refresh store's and user resolver's qrdb calls; nil uses the caller's context.
 	CallContext CallContextFunc
 
+	// StoreCallContext, when set, binds the refresh store's calls instead of
+	// CallContext: the records are system-owned storage, so a revocation run
+	// from a tenant administrator's request must still reach them.
+	StoreCallContext CallContextFunc
+
 	// Logger receives provisioning diagnostics. Nil selects slog.Default().
 	Logger *slog.Logger
 
@@ -218,7 +223,11 @@ func BuildTokenIssuer(ctx context.Context, p TokenIssuerParams) (*token.Issuer, 
 		if storeErr != nil {
 			return nil, &TokenIssuerConfigError{Err: storeErr}
 		}
-		refreshStore = bindRefreshStore(qs, p.CallContext)
+		storeCtx := p.CallContext
+		if p.StoreCallContext != nil {
+			storeCtx = p.StoreCallContext
+		}
+		refreshStore = bindRefreshStore(qs, storeCtx)
 		userResolver = bindUserResolver(auth.NewQRDBUserResolver(p.QRDBClient.Users()), p.CallContext)
 		if p.TenantUsers != nil || p.TenantExists != nil {
 			systemTenant := p.SystemTenant
@@ -404,6 +413,11 @@ type WebAuthnServiceParams struct {
 	// through. Required.
 	DAOFactory *qrdbsdk.DAOFactory
 
+	// LegacyDAOFactory, when set, is the deployment-wide credential table
+	// a tenant relying party keeps reading credentials stored there before
+	// its tenant had its own store. Nil reads DAOFactory only.
+	LegacyDAOFactory *qrdbsdk.DAOFactory
+
 	// TenantID scopes qrdb-backed WebAuthn user creation and lookup.
 	// Defaults to DefaultWebAuthnTenant.
 	TenantID string
@@ -479,10 +493,11 @@ func BuildWebAuthnService(p WebAuthnServiceParams) (*webauthn.Service, error) {
 		users = p.QRDBClient.Users()
 	}
 	userStore, credStore, err := webauthn.NewQRDBUserStoreAdapter(webauthn.QRDBUserStoreOptions{
-		Users:       users,
-		DAOFactory:  p.DAOFactory,
-		TenantID:    tenantID,
-		CallContext: p.CallContext,
+		Users:            users,
+		DAOFactory:       p.DAOFactory,
+		LegacyDAOFactory: p.LegacyDAOFactory,
+		TenantID:         tenantID,
+		CallContext:      p.CallContext,
 	})
 	if err != nil {
 		return nil, &WebAuthnServiceBuildError{Err: err}
@@ -532,6 +547,11 @@ type WebAuthnTenantRouterParams struct {
 	// TenantUsers returns the user client a tenant's relying party uses; nil,
 	// or a nil result, keeps Service's.
 	TenantUsers func(tenantID string) qrdbtransport.UserClient
+	// TenantCredentials returns the DAO factory over a tenant's own store,
+	// which its relying party stores credentials in; Service's DAOFactory
+	// stays readable for credentials stored there before. Nil keeps
+	// Service's DAOFactory; an error refuses to build the tenant.
+	TenantCredentials func(tenantID string) (*qrdbsdk.DAOFactory, error)
 }
 
 // BuildWebAuthnTenantRouter builds the tenant router of go-xkms#2319: each
@@ -560,6 +580,14 @@ func BuildWebAuthnTenantRouter(p WebAuthnTenantRouterParams) (*webauthn.TenantRo
 				if users := p.TenantUsers(tenantID); users != nil {
 					params.Users = users
 				}
+			}
+			if p.TenantCredentials != nil {
+				factory, err := p.TenantCredentials(tenantID)
+				if err != nil {
+					return nil, &WebAuthnServiceBuildError{Err: err}
+				}
+				params.LegacyDAOFactory = p.Service.DAOFactory
+				params.DAOFactory = factory
 			}
 			return BuildWebAuthnService(params)
 		},

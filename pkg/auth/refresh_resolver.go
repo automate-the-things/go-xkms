@@ -203,16 +203,38 @@ func (r *TenantUserResolver) ResolveUser(ctx context.Context, id *Identity) (*Id
 	if id != nil && id.TenantID != "" && id.TenantID != r.systemTenant && r.tenantUsers != nil {
 		if users := r.tenantUsers(id.TenantID); users != nil {
 			fresh, err := NewQRDBUserResolver(users).ResolveUser(ctx, id)
-			if err != nil {
-				return nil, err
-			}
-			if fresh.TenantID != id.TenantID {
-				return nil, ErrRefreshSubjectNotFound
-			}
-			return fresh, nil
+			return r.sameTenant(id, fresh, err)
 		}
 	}
-	return r.system.ResolveUser(ctx, id)
+	fresh, err := r.system.ResolveUser(ctx, id)
+	return r.sameTenant(id, fresh, err)
+}
+
+// sameTenant passes through the identity a resolver returned for claim only
+// when it belongs to the claim's tenant (an empty tenant on either side is
+// the system tenant). Every resolver path runs through it, the system
+// fallback included, so a lookup that resolves a subject to another
+// tenant's account refuses the refresh before rotation instead of minting
+// the successor for that account's tenant and roles.
+func (r *TenantUserResolver) sameTenant(claim *Identity, fresh *Identity, err error) (*Identity, error) {
+	if err != nil {
+		return nil, err
+	}
+	if claim == nil || fresh == nil {
+		return fresh, nil
+	}
+	if r.effectiveTenant(fresh.TenantID) != r.effectiveTenant(claim.TenantID) {
+		return nil, ErrRefreshSubjectNotFound
+	}
+	return fresh, nil
+}
+
+// effectiveTenant reads an empty tenant as the system tenant.
+func (r *TenantUserResolver) effectiveTenant(tenantID string) string {
+	if tenantID == "" {
+		return r.systemTenant
+	}
+	return tenantID
 }
 
 func decodeWebAuthnHandle(subject string) (id uint64, ok bool) {

@@ -72,10 +72,7 @@ GO=${GO:-go}
 CURL=${CURL:-curl}
 
 # The lockstep tag namespaces. Every release publishes exactly one tag in each,
-# all pointing at the same commit (release-versioning.md P2). web/desktop is a
-# module but not a published one -- it carries no tag namespace because it
-# replaces all three siblings with local paths and is never resolved by a
-# consumer. Tags themselves are no longer created here — scripts/release-tag.sh
+# all pointing at the same commit (release-versioning.md P2). Tags themselves are no longer created here — scripts/release-tag.sh
 # owns TAG_NAMESPACES too, kept in step with this list deliberately — but the
 # namespaces are still the closed set this script checks the requested version
 # against before it prepares anything.
@@ -83,9 +80,9 @@ TAG_NAMESPACES=("" "sdk/go/" "xkey/")
 
 # The modules whose exported Go API the growth gate below compares. Same three
 # as TAG_NAMESPACES, named without the trailing slash a directory path does not
-# carry, and without web/desktop for the same reason it carries no tag
-# namespace: nothing ever resolves it as a versioned dependency.
-API_MODULES=("." "sdk/go" "xkey")
+# carry. xkey/ has no module in this repository any more, so it has no API
+# here to compare.
+API_MODULES=("." "sdk/go")
 
 # The DECLARED reciprocal pin edges: every "<file> requires <module> at the
 # release version" relationship in the repository, as "<file>:<module>".
@@ -102,10 +99,6 @@ API_MODULES=("." "sdk/go" "xkey")
 PIN_EDGES=(
 	"go.mod:github.com/jeremyhahn/go-xkms/sdk/go"
 	"sdk/go/go.mod:github.com/jeremyhahn/go-xkms"
-	"xkey/go.mod:github.com/jeremyhahn/go-xkms"
-	"xkey/go.mod:github.com/jeremyhahn/go-xkms/sdk/go"
-	"web/desktop/go.mod:github.com/jeremyhahn/go-xkms"
-	"web/desktop/go.mod:github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
 # Files the release commit is allowed to contain, and nothing else. DERIVED
@@ -218,11 +211,11 @@ bump_level() {
 #	replace ( github.com/jeremyhahn/go-xkms => ../ )         <- NOT a pin
 #
 # Inside a replace BLOCK the entry is indented and begins with the module path
-# exactly like a require entry, and xkey/go.mod has its replace block FIRST --
+# exactly like a require entry, and a go.mod may put its replace block FIRST --
 # so anchoring on the path alone reads "=>" as the version. The version token
 # is part of the pattern, not something read off afterwards. Demanding
 # whitespace immediately after the path is what stops the bare go-xkms pattern
-# from swallowing the /sdk/go and /xkey lines.
+# from swallowing the /sdk/go lines.
 pin_version() {
 	local file=$1 module=$2 line="" rest=""
 	# `|| line=""` because grep exits 1 on no match, which would otherwise abort

@@ -38,6 +38,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/auth/token"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/ca/provider"
+	"github.com/jeremyhahn/go-xkms/pkg/devicereg"
 	"github.com/jeremyhahn/go-xkms/pkg/escrow"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
@@ -130,6 +131,7 @@ type XKMSService struct {
 	purgeDueHook    func(keyID string)
 	oidcCredentials subsystem[*credential.Service]
 	trustRoots      subsystem[*truststore.DAOStore]
+	devices         subsystem[*devicereg.Registry]
 	peerEvidence    subsystem[*peergate.Collector]
 	appraiser       subsystem[*appraisal.Appraiser]
 	dekStatus       subsystem[DEKStatusSource] // tenant DEK keyring status; nil reports no DEKs
@@ -397,6 +399,13 @@ func (s *XKMSService) WebAuthnTenantExists(ctx context.Context, tenantID string)
 		}
 		return false, err
 	}
+	// go-qrdb's operational status is the one an administrator changes
+	// (UpdateTenantStatus): only a matching directory entry that is active
+	// admits login and refresh. An empty status (a record older than the
+	// field) fails closed, as go-qrdb reads it.
+	if info == nil || info.ID != tenantID || !info.Status.IsActive() {
+		return false, nil
+	}
 	// A tenant can outlive its deletion in go-qrdb while its local record
 	// is marked deleted; GetTenantDetail refuses it, so login must too.
 	detail, err := tenantDetail(ctx, s.tenantRecords.load(), tenantInfoToTransport(info))
@@ -407,8 +416,8 @@ func (s *XKMSService) WebAuthnTenantExists(ctx context.Context, tenantID string)
 		}
 		return false, err
 	}
-	// Only an active tenant admits login and refresh; a suspended (or any
-	// other non-active) record is refused like a deleted one.
+	// The local CA record must also be active (absent reads as active):
+	// a record marked suspended is refused like a deleted one.
 	return detail.Status() == transport.TenantStatusActive, nil
 }
 
@@ -500,18 +509,25 @@ func (s *XKMSService) SetTenantTargetAuthorizer(a qrdbserver.TenantTargetAuthori
 // identity's own tenant). A foreign tenant is decided by the tenant-target
 // authorizer on the supplied identity, and refused when none is wired.
 func (s *XKMSService) authorizeTenant(ctx context.Context, identity *auth.Identity, tenantID, resource, action string) error {
-	if !s.authorizer.Enabled() {
-		return nil
-	}
-	if identity == nil {
-		return auth.ErrUnauthenticated
-	}
-	own := identity.TenantID
-	if own == "" {
-		own = qrdbsdk.SystemTenantID
+	own := qrdbsdk.SystemTenantID
+	if identity != nil && identity.TenantID != "" {
+		own = identity.TenantID
 	}
 	if tenantID == "" || tenantID == own {
+		if !s.authorizer.Enabled() {
+			return nil
+		}
+		if identity == nil {
+			return auth.ErrUnauthenticated
+		}
 		return s.authorizer.Authorize(ctx, identity, resource, action)
+	}
+	// A tenant other than the caller's is go-qrdb's decision on that tenant
+	// whether or not RBAC is enabled for the caller's own tenant: with no
+	// identity or no target authorizer there is no decision to obtain, so
+	// the request is refused.
+	if identity == nil {
+		return auth.ErrUnauthenticated
 	}
 	if s.tenantTarget == nil {
 		return &qrdbsdk.PermissionDeniedError{

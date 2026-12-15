@@ -55,19 +55,20 @@ func (s *Server) initializeTokenIssuer() error {
 	accessTTL, refreshTTL := s.sessionTTLs()
 
 	issuer, err := rest.BuildTokenIssuer(s.ctx, rest.TokenIssuerParams{
-		Backend:      backend,
-		BackendName:  s.defaultBackendName,
-		SigningKeyCN: cn,
-		IssuerName:   issuerName,
-		Audience:     audience,
-		AccessTTL:    accessTTL,
-		RefreshTTL:   refreshTTL,
-		QRDBClient:   s.qrdbClient,
-		CallContext:  rest.CallContextFunc(s.serviceCallContext()),
-		Logger:       s.logger,
-		Retry:        retryNotLeader,
-		SystemTenant: webAuthnSystemTenant,
-		TenantUsers:  s.ceremonyUsers,
+		Backend:          backend,
+		BackendName:      s.defaultBackendName,
+		SigningKeyCN:     cn,
+		IssuerName:       issuerName,
+		Audience:         audience,
+		AccessTTL:        accessTTL,
+		RefreshTTL:       refreshTTL,
+		QRDBClient:       s.qrdbClient,
+		CallContext:      rest.CallContextFunc(s.serviceCallContext()),
+		StoreCallContext: s.refreshStoreCallContext(),
+		Logger:           s.logger,
+		Retry:            retryNotLeader,
+		SystemTenant:     webAuthnSystemTenant,
+		TenantUsers:      s.ceremonyUsers,
 		// Refresh re-checks tenant admission (active record) as login does.
 		TenantExists: func(ctx context.Context, tenantID string) (bool, error) {
 			x := s.XKMSService()
