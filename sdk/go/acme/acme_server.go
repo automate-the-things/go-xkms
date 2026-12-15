@@ -225,6 +225,16 @@ type ACMEEnrollmentConfig = acmeclient.EnrollmentConfig
 // ACMEClient.EnrollDevice: the issued IAK and IDevID certificate chain.
 type ACMEEnrollmentResult = acmeclient.EnrollmentResult
 
+// ACMENoDeviceConfigurationError ends an ACMEClient.EnrollDevice enroll-01
+// enrollment whose device the server holds no configuration for: nothing is
+// issued, and the device goes to endorse-01. Retrieve it with errors.As:
+// its EndorsementRequest field is the device's endorsement request (its EK,
+// its MAC and a fresh nonce), which an admin approves and the device then
+// presents to endorse-01 as ACMEEnrollmentConfig.EndorsementRequest. Its
+// Error() text never carries the request. It wraps
+// ACMEErrNoDeviceConfiguration.
+type ACMENoDeviceConfigurationError = acmeclient.NoDeviceConfigurationError
+
 // ACMERenewalInfo contains renewal information from ARI.
 type ACMERenewalInfo = acmeclient.RenewalInfo
 
@@ -323,6 +333,11 @@ var (
 	// ACMEErrAttestedKeyFailed is returned by ACMETPMModule.CreateAttestedKey
 	// when the certificate key cannot be created or certified.
 	ACMEErrAttestedKeyFailed = acmeclient.ErrAttestedKeyFailed
+
+	// ACMEErrNoDeviceConfiguration is matched (errors.Is) by the
+	// *ACMENoDeviceConfigurationError ACMEClient.EnrollDevice ends with when
+	// the server holds no configuration for the device.
+	ACMEErrNoDeviceConfiguration = acmeclient.ErrNoDeviceConfiguration
 )
 
 // ACME handler errors.
