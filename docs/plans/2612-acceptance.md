@@ -46,7 +46,12 @@ and "Next slice:" sentences, in this row's PR, with:
 > (`pkg/acme/admin/tenant_binding_test.go:436`). `XKMSService.CreateUser`
 > decides a named foreign tenant through go-qrdb under `users:create` on
 > that tenant (`pkg/xkms/servicer_user.go:158`, `authorizeAudited`,
-> `pkg/xkms/service.go:553`), and gRPC answers go-qrdb's refusal
+> `pkg/xkms/service.go:553`), whatever the own-tenant RBAC setting; xkmsd
+> wires the host's target authorizer onto the service it composes
+> (`wireServiceAuthorization`, `pkg/server/rbac_node.go:54`), test
+> `TestWireServiceAuthorization_DaemonForeignCreateAskedOfHostTarget`
+> (`pkg/server/service_tenant_target_test.go:76`). Past an admitting target
+> authorizer, go-qrdb refuses the create, and gRPC answers that refusal
 > `PermissionDenied` (`createUserErrorCode`,
 > `pkg/api/grpc/service_user.go:258`), test
 > `TestCreateUser_CrossTenantRealNodeRefused`
