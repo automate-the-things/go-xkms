@@ -82,8 +82,8 @@ func (s *Service) UpdateBranch(ctx context.Context, tenant, name, branch string,
 	return s.resignAll(ctx, st, scope, epoch, p)
 }
 
-// UpdatePolicy is the signed form of the policy update docs/SPEC.md names: it
-// updates the policy's branch named branch from the signed CoRIM corim,
+// UpdatePolicy is the signed form of the policy update (docs/SPEC.md names
+// it Service.UpdateBranch): it updates the policy's branch named branch from the signed CoRIM corim,
 // exactly as UpdateBranch does. No form of it captures live PCR values.
 func (s *Service) UpdatePolicy(ctx context.Context, tenant, name, branch string, corim []byte) (*Policy, error) {
 	return s.UpdateBranch(ctx, tenant, name, branch, corim)
