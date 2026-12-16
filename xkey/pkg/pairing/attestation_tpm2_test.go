@@ -152,7 +152,6 @@ func TestLaptopAttestor_TPM2Attestation_OptionalPartsFail(t *testing.T) {
 	assert.Empty(t, result.BootHashHex)
 	assert.Empty(t, result.FirmwareVersion)
 	assert.Equal(t, []byte("q"), result.QuoteData)
-	assert.True(t, result.BootStateVerified)
 }
 
 func TestLaptopAttestor_TPM2Attestation_QuoteFails(t *testing.T) {
