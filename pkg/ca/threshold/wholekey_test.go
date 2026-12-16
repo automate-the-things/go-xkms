@@ -394,7 +394,7 @@ func TestWholeKeyHolderKeysAreOwned(t *testing.T) {
 	require.NoError(t, err)
 	reload := func(keys map[string]crypto.PublicKey) {
 		ann := keys["ann"].(*ecdsa.PublicKey)
-		ann.X, ann.Y = mallory.X, mallory.Y
+		*ann = mallory.PublicKey
 		copy(keys["bob"].(ed25519.PublicKey), eve.Public().(ed25519.PublicKey))
 	}
 	swapped := map[string]crypto.Signer{"ann": mallory, "bob": eve}
