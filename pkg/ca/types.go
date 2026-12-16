@@ -314,6 +314,12 @@ type CertificateRequest struct {
 	// Not serialized as it contains parsed certificate data.
 	IssuerCert *x509.Certificate `yaml:"-" json:"-"`
 
+	// issuingCA is the CA this request is issued through. issueSignedSpec
+	// sets it so that a profile can check IssuerCert against the CA's own
+	// records (the kubernetes profiles' checkKubernetesIssuer); it is never
+	// read from a caller or serialized.
+	issuingCA *CA
+
 	// ProdModel is the device's product model string. IssueEKCertificate
 	// records it under tcg-at-platformModel.
 	ProdModel string `yaml:"prod-model" json:"prod_model" mapstructure:"prod-model"`

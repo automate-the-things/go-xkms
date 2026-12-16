@@ -16,6 +16,7 @@
 package ca
 
 import (
+	"context"
 	"crypto"
 	"crypto/elliptic"
 	"crypto/rsa"
@@ -83,6 +84,12 @@ func IsKubernetesReservedIdentity(name string) bool {
 const (
 	kubernetesClientDefaultLifetime  = 24 * time.Hour
 	kubernetesClientMaxLifetime      = 30 * 24 * time.Hour
+	// kubernetesReservedMaxLifetime bounds a kubernetes-client certificate
+	// that names a reserved identity or is issued under a front-proxy CA:
+	// the API server checks no revocation of client certificates
+	// (docs/kubernetes-pki), so its lifetime is all that ends one that
+	// leaked.
+	kubernetesReservedMaxLifetime = 24 * time.Hour
 	kubernetesServingDefaultLifetime = 30 * 24 * time.Hour
 	kubernetesServingMaxLifetime     = 90 * 24 * time.Hour
 )
@@ -114,39 +121,179 @@ var (
 	ErrKubernetesProfileExtension = errors.New("ca: a Kubernetes profile sets its own key usage, extended key usage and basic constraints")
 
 	// ErrKubernetesIssuer reports a Kubernetes issuance that is not signed
-	// by a cluster CA of the issuing tenant (checkKubernetesIssuer): the
-	// CA's own key, an issuer that is not a CA, an issuer whose key is not
-	// the signer's, or one whose subject OU is not the issuing tenant.
+	// by a Kubernetes CA of the issuing tenant whose role allows the profile
+	// (checkKubernetesIssuer, checkKubernetesRole): the CA's own key, an
+	// issuer that is not a CA, whose key is not the signer's, whose subject
+	// OU is not the issuing tenant, that this CA did not issue to that
+	// tenant, that is expired or revoked, that carries no role, or whose
+	// role never issues the profile.
 	ErrKubernetesIssuer = errors.New("ca: a Kubernetes certificate is issued only by a cluster CA of the issuing tenant")
 )
 
+// kubernetesCARole is the role of an issuing Kubernetes CA, which the CA
+// certificate carries as one certificate policy under
+// oidKubernetesCARole (docs/kubernetes-pki): the cluster CA (the cluster's
+// --client-ca-file), the front-proxy CA (its --requestheader-client-ca-file)
+// or a serving CA. The profiles read it from the issuer certificate and
+// refuse every profile and role pair docs/kubernetes-pki does not allow
+// (checkKubernetesRole).
+type kubernetesCARole int
+
+const (
+	kubernetesRoleCluster kubernetesCARole = iota + 1
+	kubernetesRoleFrontProxy
+	kubernetesRoleServing
+)
+
+// oidKubernetesCARole is id-tp-kubernetesCARole (1.3.6.1.4.1.29377.101.27),
+// go-xkms's arc for the role of an issuing Kubernetes CA. Its children are
+// the certificate policies that mark each role: .1 cluster, .2 front-proxy,
+// .3 serving.
+var oidKubernetesCARole = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 29377, 101, 27}
+
+// String names the role as docs/kubernetes-pki does.
+func (r kubernetesCARole) String() string {
+	switch r {
+	case kubernetesRoleCluster:
+		return "cluster"
+	case kubernetesRoleFrontProxy:
+		return "front-proxy"
+	case kubernetesRoleServing:
+		return "serving"
+	}
+	return "role " + strconv.Itoa(int(r))
+}
+
+// kubernetesCARolePolicy returns the certificate policy that marks a CA
+// certificate with role r.
+func kubernetesCARolePolicy(r kubernetesCARole) x509.OID {
+	return mustParseOID(oidKubernetesCARole.String() + "." + strconv.Itoa(int(r)))
+}
+
+// kubernetesCARoleOf reads the role of issuer: exactly one certificate
+// policy under oidKubernetesCARole, and one of the three roles. No role,
+// two roles or an unknown child of the arc is refused.
+func kubernetesCARoleOf(profile string, issuer *x509.Certificate) (kubernetesCARole, error) {
+	arc := oidKubernetesCARole.String() + "."
+	var role kubernetesCARole
+	for _, policy := range issuer.Policies {
+		if !strings.HasPrefix(policy.String(), arc) {
+			continue
+		}
+		var found kubernetesCARole
+		for _, r := range []kubernetesCARole{kubernetesRoleCluster, kubernetesRoleFrontProxy, kubernetesRoleServing} {
+			if policy.Equal(kubernetesCARolePolicy(r)) {
+				found = r
+			}
+		}
+		if found == 0 {
+			return 0, &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": issuer role " + policy.String() + " is unknown"}
+		}
+		if role != 0 {
+			return 0, &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": issuer carries more than one Kubernetes CA role"}
+		}
+		role = found
+	}
+	if role == 0 {
+		return 0, &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": issuer carries no Kubernetes CA role"}
+	}
+	return role, nil
+}
+
+// checkKubernetesRole refuses a profile and issuer role pair
+// docs/kubernetes-pki does not allow:
+//
+//   - kubernetes-client: under a cluster CA; under a front-proxy CA only
+//     with SignOptions.KubernetesReservedIdentity, because the API server
+//     takes any user and group, system:masters included, from the request
+//     headers of a client the front-proxy CA certified; never under a
+//     serving CA.
+//   - kubernetes-serving: under a cluster CA or a serving CA; never under
+//     a front-proxy CA.
+func checkKubernetesRole(profile string, role kubernetesCARole, reservedPermission bool) error {
+	switch {
+	case profile == ProfileNameKubernetesClient && role == kubernetesRoleFrontProxy && !reservedPermission:
+		return &errs.Detail{Err: ErrKubernetesReservedIdentity, Detail: profile + ": a client of the front-proxy CA asserts any user and group"}
+	case profile == ProfileNameKubernetesClient && role == kubernetesRoleServing,
+		profile == ProfileNameKubernetesServing && role == kubernetesRoleFrontProxy:
+		return &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": a " + role.String() + " CA never issues " + profile + " certificates"}
+	}
+	return nil
+}
+
 // checkKubernetesIssuer refuses a Kubernetes issuance unless it is signed by
-// a cluster CA of the issuing tenant: the caller signs with that CA's key
-// (SignOptions.Signer) under its certificate (SignOptions.IssuerCert), the
-// certificate is a CA allowed to sign certificates, its key is the signer's
-// and its subject names the issuing tenant as its one OU. The CA's own key,
-// which signs for every tenant, never issues a Kubernetes certificate: a
-// cluster trusts only its own cluster CA (docs/kubernetes-pki), and a
-// certificate the shared key signed would reach every cluster that trusted
-// the shared CA.
-func checkKubernetesIssuer(profile string, request *CertificateRequest) error {
+// a Kubernetes CA of the issuing tenant, and returns that CA's role. The
+// caller signs with the Kubernetes CA's key (SignOptions.Signer) under its
+// certificate (SignOptions.IssuerCert), and that certificate:
+//
+//   - is a CA allowed to sign certificates, whose key is the signer's and
+//     whose subject names the issuing tenant as its one OU;
+//   - was issued by this CA's issuing certificate (not the issuing
+//     certificate itself), is within its validity, is not revoked, and is
+//     recorded in this CA's store as issued to the issuing tenant;
+//   - carries one Kubernetes CA role (kubernetesCARoleOf).
+//
+// The CA's own key, which signs for every tenant, never issues a Kubernetes
+// certificate: a cluster trusts only its own Kubernetes CAs
+// (docs/kubernetes-pki), and a certificate the shared key signed would reach
+// every cluster that trusted the shared CA.
+func checkKubernetesIssuer(profile string, request *CertificateRequest) (kubernetesCARole, error) {
 	if request == nil || request.TenantID == "" {
-		return &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": no issuing tenant"}
+		return 0, &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": no issuing tenant"}
 	}
 	if request.Signer == nil || request.IssuerCert == nil {
-		return &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": the CA's own key never issues; sign with the tenant's cluster CA"}
+		return 0, &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": the CA's own key never issues; sign with the tenant's cluster CA"}
 	}
 	issuer := request.IssuerCert
 	name := strconv.Quote(issuer.Subject.CommonName)
 	if !issuer.BasicConstraintsValid || !issuer.IsCA || issuer.KeyUsage&x509.KeyUsageCertSign == 0 {
-		return &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": issuer " + name + " is not a CA allowed to sign certificates"}
+		return 0, &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": issuer " + name + " is not a CA allowed to sign certificates"}
 	}
 	signerKey, comparable := request.Signer.Public().(interface{ Equal(crypto.PublicKey) bool })
 	if !comparable || !signerKey.Equal(issuer.PublicKey) {
-		return &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": the signer's key is not the key of issuer " + name}
+		return 0, &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": the signer's key is not the key of issuer " + name}
 	}
 	if len(issuer.Subject.OrganizationalUnit) != 1 || issuer.Subject.OrganizationalUnit[0] != request.TenantID {
-		return &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": issuer " + name + " does not name the issuing tenant as its one OU"}
+		return 0, &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": issuer " + name + " does not name the issuing tenant as its one OU"}
+	}
+	if err := checkKubernetesIssuerRecord(profile, name, request); err != nil {
+		return 0, err
+	}
+	return kubernetesCARoleOf(profile, issuer)
+}
+
+// checkKubernetesIssuerRecord checks request.IssuerCert against the CA it
+// is issued through: issued by the CA's issuing certificate, within its
+// validity, not revoked, and recorded as issued to request.TenantID. A
+// caller-made CA certificate with the tenant's OU fails it, and so does a
+// Kubernetes CA of another tenant.
+func checkKubernetesIssuerRecord(profile, name string, request *CertificateRequest) error {
+	ca, issuer := request.issuingCA, request.IssuerCert
+	if ca == nil {
+		return &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": no CA to check issuer " + name + " against"}
+	}
+	ca.mu.RLock()
+	parent := ca.getIssuingCertificate()
+	ca.mu.RUnlock()
+	if parent == nil || issuer.Equal(parent) || issuer.CheckSignatureFrom(parent) != nil {
+		return &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": issuer " + name + " was not issued by this CA"}
+	}
+	if now := time.Now(); now.Before(issuer.NotBefore) || now.After(issuer.NotAfter) {
+		return &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": issuer " + name + " is outside its validity"}
+	}
+	revoked, err := ca.IsRevoked(issuer.SerialNumber)
+	if err != nil {
+		return &errs.Joined{Lead: ErrKubernetesIssuer, Detail: profile + ": revocation of issuer " + name, Cause: err}
+	}
+	if revoked {
+		return &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": issuer " + name + " is revoked"}
+	}
+	tenant, err := ca.CertificateTenant(context.Background(), issuer.SerialNumber)
+	if err != nil {
+		return &errs.Joined{Lead: ErrKubernetesIssuer, Detail: profile + ": tenant of issuer " + name, Cause: err}
+	}
+	if tenant != request.TenantID {
+		return &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": issuer " + name + " was not issued to the issuing tenant"}
 	}
 	return nil
 }
@@ -359,18 +506,32 @@ func (p *kubernetesClientProfile) Apply(template *x509.Certificate, request *Cer
 	if subject.OrganizationalUnit[0] != request.TenantID {
 		return &errs.Detail{Err: ErrKubernetesTenantMismatch, Detail: p.name + ": OU[0] " + strconv.Quote(subject.OrganizationalUnit[0]) + " is not the issuing tenant"}
 	}
-	if err := checkKubernetesIssuer(p.name, request); err != nil {
+	role, err := checkKubernetesIssuer(p.name, request)
+	if err != nil {
 		return err
 	}
-	if !request.KubernetesReservedIdentity {
-		if IsKubernetesReservedIdentity(subject.CommonName) {
+	if err := checkKubernetesRole(p.name, role, request.KubernetesReservedIdentity); err != nil {
+		return err
+	}
+	reserved := role == kubernetesRoleFrontProxy
+	if IsKubernetesReservedIdentity(subject.CommonName) {
+		if !request.KubernetesReservedIdentity {
 			return &errs.Detail{Err: ErrKubernetesReservedIdentity, Detail: p.name + ": user " + strconv.Quote(subject.CommonName)}
 		}
-		for _, g := range subject.Organization {
-			if IsKubernetesReservedIdentity(g) {
+		reserved = true
+	}
+	for _, g := range subject.Organization {
+		if IsKubernetesReservedIdentity(g) {
+			if !request.KubernetesReservedIdentity {
 				return &errs.Detail{Err: ErrKubernetesReservedIdentity, Detail: p.name + ": group " + strconv.Quote(g)}
 			}
+			reserved = true
 		}
+	}
+	// The API server checks no revocation of a client certificate, so a
+	// privileged one is bounded by its lifetime alone.
+	if lifetime := template.NotAfter.Sub(template.NotBefore); reserved && lifetime > kubernetesReservedMaxLifetime {
+		return &errs.Detail{Err: ErrValidityExceedsProfile, Detail: p.name + ": a reserved identity or front-proxy client lives at most " + kubernetesReservedMaxLifetime.String() + ", requested " + lifetime.String()}
 	}
 	return nil
 }
@@ -463,7 +624,11 @@ func (p *kubernetesServingProfile) Apply(template *x509.Certificate, request *Ce
 	if err := p.baseProfile.Apply(template, request); err != nil {
 		return err
 	}
-	if err := checkKubernetesIssuer(p.name, request); err != nil {
+	role, err := checkKubernetesIssuer(p.name, request)
+	if err != nil {
+		return err
+	}
+	if err := checkKubernetesRole(p.name, role, request.KubernetesReservedIdentity); err != nil {
 		return err
 	}
 	template.IsCA = false

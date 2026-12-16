@@ -2418,6 +2418,7 @@ func (ca *CA) issueSignedSpec(
 	// extensions would be issuing to itself. The FIDO2 attestation profile is
 	// the one profile that opts in, for id-fido-gen-ce-aaguid.
 	spec.Request.CSRExtensions = csr.Extensions
+	spec.Request.issuingCA = ca
 
 	tenantID := ""
 	precertificate := false
