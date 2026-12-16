@@ -230,7 +230,7 @@ func TestSelectedCARoot_IssuesFromRootWithIntermediates(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, testCA.rootCert.Raw, issuing.Raw)
 
-	leaf, err := testCA.SignCSR(context.Background(), generateTestCSRPEM(t, "leaf.example.com"), &SignOptions{})
+	leaf, err := testCA.SignCSR(context.Background(), generateTestCSRPEM(t, "leaf.example.com"), &SignOptions{TenantID: testTenant})
 	require.NoError(t, err)
 	require.NoError(t, leaf.CheckSignatureFrom(testCA.rootCert))
 }

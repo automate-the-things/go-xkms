@@ -181,11 +181,13 @@ func TestEndorsementIntermediate_RefusesEveryNonEKProfile(t *testing.T) {
 
 func TestEndorsementIntermediate_TenantSignerIsRefusedForAK(t *testing.T) {
 	// A caller handing the endorsement intermediate's key to an AK path is
-	// refused at signing, whichever path built the template.
+	// refused at signing, whichever path built the template. The exported
+	// IssueAKCertificate refuses earlier, for want of a residency proof, so
+	// the issuance below the proof is called directly.
 	testCA, _, _ := newClusterTestCA(t, defaultEndorsementTestConfig())
 	issuer := endorsementIssuer(t, testCA)
 
-	_, err := testCA.IssueAKCertificate(context.Background(), &CertificateRequest{
+	_, err := testCA.issueAKCertificate(context.Background(), &CertificateRequest{
 		TenantID:   testTenant,
 		Subject:    Subject{CommonName: "ak-refused"},
 		Signer:     issuer.Signer,
