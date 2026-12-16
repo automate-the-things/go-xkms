@@ -24,9 +24,13 @@
 //     [NewHybridManifestKey] for a backend ML-KEM key paired with one,
 //     [NewPostQuantumManifestKey] for a lone backend ML-KEM key). A backend
 //     key is refused when its attributes mark it exportable, its backend
-//     does not report itself hardware-backed, or the backend's own listing
-//     of its keys does not record the key as not exportable (a backend that
-//     cannot list its keys gives no such record); an ML-KEM key is refused
+//     does not report itself hardware-backed, or the backend does not report
+//     the key object its ECDH and deletion use as explicitly non-exportable
+//     ([types.KeyCustodyReporter]; a backend that reports no custody, or an
+//     extractability attribute it does not disclose, is no such record and
+//     the key is refused, so a backend without a custody report, such as
+//     TPM, cannot hold a manifest key); custody is checked once, when the
+//     manifest key is built; an ML-KEM key is refused
 //     when it does not report itself hardware-backed. The provider refuses
 //     a key whose private half is in process memory and any manifest key
 //     that is not one of these types, so every manifest key passed these

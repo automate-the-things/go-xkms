@@ -496,6 +496,23 @@ var (
 	// device activates the credential challenge (TCG DevID v1.00 r12
 	// §6.1.2 step 9), so callers enroll and complete instead.
 	ErrTCGActivationRequired = errors.New("ca: tcg-csr-idevid signing requires credential activation; use device enrollment")
+
+	// ErrTCGAKResidencyRequired is returned when an AK certificate, which
+	// carries the tcg-cap-verifiedTPMResidency and
+	// tcg-cap-verifiedTPMRestricted policy OIDs, is requested without proof
+	// of TPM residency: a bare public key, no AK public area, or no EK
+	// certificate. TCG TPM 2.0 Keys for Device Identity and Attestation
+	// v1.00 r12 §4: "A CA MUST verify TPM residency of a key before signing
+	// a certificate that includes TCG OIDs described in section 8.2." The
+	// CA issues an AK certificate only through BeginAKActivation and
+	// CompleteAKActivation; nothing falls back to issuing without the OIDs.
+	ErrTCGAKResidencyRequired = errors.New("ca: ak certificate requires tpm residency proof by credential activation against a verified ek")
+
+	// ErrTCGAKNotRestrictedSigning is returned when the AK public area is
+	// not a restricted signing key with fixedTPM and fixedParent set, the
+	// attributes the tcg-cap-verifiedTPMRestricted and
+	// tcg-cap-verifiedTPMResidency OIDs assert.
+	ErrTCGAKNotRestrictedSigning = errors.New("ca: ak public area is not a restricted signing key with fixedTPM and fixedParent")
 )
 
 // FIDO2 attestation errors indicate that a certificate signing request cannot
