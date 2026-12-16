@@ -37,6 +37,11 @@ const (
 	KeystoreService_RotateOTAImageKey_FullMethodName                = "/xkms.v1.KeystoreService/RotateOTAImageKey"
 	KeystoreService_ExportOTAImagePublicKey_FullMethodName          = "/xkms.v1.KeystoreService/ExportOTAImagePublicKey"
 	KeystoreService_SignOTAImage_FullMethodName                     = "/xkms.v1.KeystoreService/SignOTAImage"
+	KeystoreService_PairDevice_FullMethodName                       = "/xkms.v1.KeystoreService/PairDevice"
+	KeystoreService_RevokeDevice_FullMethodName                     = "/xkms.v1.KeystoreService/RevokeDevice"
+	KeystoreService_ShareDevice_FullMethodName                      = "/xkms.v1.KeystoreService/ShareDevice"
+	KeystoreService_UnshareDevice_FullMethodName                    = "/xkms.v1.KeystoreService/UnshareDevice"
+	KeystoreService_SyncDevices_FullMethodName                      = "/xkms.v1.KeystoreService/SyncDevices"
 	KeystoreService_ListKeyVersions_FullMethodName                  = "/xkms.v1.KeystoreService/ListKeyVersions"
 	KeystoreService_EnableKeyVersion_FullMethodName                 = "/xkms.v1.KeystoreService/EnableKeyVersion"
 	KeystoreService_DisableKeyVersion_FullMethodName                = "/xkms.v1.KeystoreService/DisableKeyVersion"
@@ -123,6 +128,7 @@ const (
 	KeystoreService_IssueAKCertificate_FullMethodName               = "/xkms.v1.KeystoreService/IssueAKCertificate"
 	KeystoreService_SignTCGCSR_FullMethodName                       = "/xkms.v1.KeystoreService/SignTCGCSR"
 	KeystoreService_EnrollDevice_FullMethodName                     = "/xkms.v1.KeystoreService/EnrollDevice"
+	KeystoreService_CompleteDeviceEnrollment_FullMethodName         = "/xkms.v1.KeystoreService/CompleteDeviceEnrollment"
 	KeystoreService_IssueLAKCertificate_FullMethodName              = "/xkms.v1.KeystoreService/IssueLAKCertificate"
 	KeystoreService_BootstrapListenerKeys_FullMethodName            = "/xkms.v1.KeystoreService/BootstrapListenerKeys"
 	KeystoreService_SetSOPIN_FullMethodName                         = "/xkms.v1.KeystoreService/SetSOPIN"
@@ -293,6 +299,24 @@ type KeystoreServiceClient interface {
 	// SignOTAImage signs an OTA image with the current version of its board's
 	// key.
 	SignOTAImage(ctx context.Context, in *SignOTAImageRequest, opts ...grpc.CallOption) (*SignResponse, error)
+	// PairDevice pairs a device into the caller's tenant device registry. The
+	// service stamps when and by whom it was paired.
+	PairDevice(ctx context.Context, in *PairDeviceRequest, opts ...grpc.CallOption) (*PairDeviceResponse, error)
+	// RevokeDevice revokes the caller's tenant's device. A device already
+	// revoked keeps its first revocation time and the call succeeds.
+	RevokeDevice(ctx context.Context, in *RevokeDeviceRequest, opts ...grpc.CallOption) (*RevokeDeviceResponse, error)
+	// ShareDevice grants a subject use of the caller's tenant's device. The
+	// service stamps when and by whom; a revoked device cannot be shared, and
+	// a subject the device is already shared with keeps its first share.
+	ShareDevice(ctx context.Context, in *ShareDeviceRequest, opts ...grpc.CallOption) (*ShareDeviceResponse, error)
+	// UnshareDevice withdraws a subject's use of the caller's tenant's device,
+	// gated on the permission that grants it. A subject the device is not
+	// shared with is a success.
+	UnshareDevice(ctx context.Context, in *UnshareDeviceRequest, opts ...grpc.CallOption) (*UnshareDeviceResponse, error)
+	// SyncDevices returns the caller's tenant's device records, active and
+	// revoked, with their shares, ordered by id: the read a host syncs its
+	// paired devices from.
+	SyncDevices(ctx context.Context, in *SyncDevicesRequest, opts ...grpc.CallOption) (*SyncDevicesResponse, error)
 	// ListKeyVersions lists every version of a key and marks the current one.
 	// A key that was never rotated lists version 1 alone.
 	ListKeyVersions(ctx context.Context, in *ListKeyVersionsRequest, opts ...grpc.CallOption) (*ListKeyVersionsResponse, error)
@@ -507,10 +531,17 @@ type KeystoreServiceClient interface {
 	IssueEKCertificate(ctx context.Context, in *IssueEKCertificateRequest, opts ...grpc.CallOption) (*IssueEKCertificateResponse, error)
 	// IssueAKCertificate issues an Attestation Key certificate for a TPM.
 	IssueAKCertificate(ctx context.Context, in *IssueAKCertificateRequest, opts ...grpc.CallOption) (*IssueAKCertificateResponse, error)
-	// SignTCGCSR signs a TCG-CSR-IDEVID and returns IAK and IDevID certificates.
+	// SignTCGCSR is refused: IAK and IDevID certificates are issued only after
+	// credential activation (TCG DevID v1.00 r12 section 6.1.2 step 9), through
+	// EnrollDevice and CompleteDeviceEnrollment.
 	SignTCGCSR(ctx context.Context, in *SignTCGCSRRequest, opts ...grpc.CallOption) (*SignTCGCSRResponse, error)
-	// EnrollDevice performs full TCG device enrollment with credential activation challenge.
+	// EnrollDevice is the challenge step of TCG device enrollment: it verifies
+	// the TCG-CSR-IDEVID and its EK certificate and returns the
+	// TPM2_MakeCredential challenge and an enrollment id. No certificate.
 	EnrollDevice(ctx context.Context, in *EnrollDeviceRequest, opts ...grpc.CallOption) (*EnrollDeviceResponse, error)
+	// CompleteDeviceEnrollment issues the IAK and IDevID certificates once the
+	// device presents the secret TPM2_ActivateCredential recovered.
+	CompleteDeviceEnrollment(ctx context.Context, in *CompleteDeviceEnrollmentRequest, opts ...grpc.CallOption) (*CompleteDeviceEnrollmentResponse, error)
 	// IssueLAKCertificate issues a Local Attestation Key certificate in the
 	// WebAuthn Level 2 section 8.3.1 profile, after verifying the LAK's
 	// TPM2_Certify evidence against the device's IAK certificate (go-xkms#715).
@@ -944,6 +975,56 @@ func (c *keystoreServiceClient) SignOTAImage(ctx context.Context, in *SignOTAIma
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(SignResponse)
 	err := c.cc.Invoke(ctx, KeystoreService_SignOTAImage_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) PairDevice(ctx context.Context, in *PairDeviceRequest, opts ...grpc.CallOption) (*PairDeviceResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PairDeviceResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_PairDevice_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) RevokeDevice(ctx context.Context, in *RevokeDeviceRequest, opts ...grpc.CallOption) (*RevokeDeviceResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RevokeDeviceResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_RevokeDevice_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) ShareDevice(ctx context.Context, in *ShareDeviceRequest, opts ...grpc.CallOption) (*ShareDeviceResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ShareDeviceResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_ShareDevice_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) UnshareDevice(ctx context.Context, in *UnshareDeviceRequest, opts ...grpc.CallOption) (*UnshareDeviceResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UnshareDeviceResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_UnshareDevice_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) SyncDevices(ctx context.Context, in *SyncDevicesRequest, opts ...grpc.CallOption) (*SyncDevicesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SyncDevicesResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_SyncDevices_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -1804,6 +1885,16 @@ func (c *keystoreServiceClient) EnrollDevice(ctx context.Context, in *EnrollDevi
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(EnrollDeviceResponse)
 	err := c.cc.Invoke(ctx, KeystoreService_EnrollDevice_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) CompleteDeviceEnrollment(ctx context.Context, in *CompleteDeviceEnrollmentRequest, opts ...grpc.CallOption) (*CompleteDeviceEnrollmentResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CompleteDeviceEnrollmentResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_CompleteDeviceEnrollment_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -3148,6 +3239,24 @@ type KeystoreServiceServer interface {
 	// SignOTAImage signs an OTA image with the current version of its board's
 	// key.
 	SignOTAImage(context.Context, *SignOTAImageRequest) (*SignResponse, error)
+	// PairDevice pairs a device into the caller's tenant device registry. The
+	// service stamps when and by whom it was paired.
+	PairDevice(context.Context, *PairDeviceRequest) (*PairDeviceResponse, error)
+	// RevokeDevice revokes the caller's tenant's device. A device already
+	// revoked keeps its first revocation time and the call succeeds.
+	RevokeDevice(context.Context, *RevokeDeviceRequest) (*RevokeDeviceResponse, error)
+	// ShareDevice grants a subject use of the caller's tenant's device. The
+	// service stamps when and by whom; a revoked device cannot be shared, and
+	// a subject the device is already shared with keeps its first share.
+	ShareDevice(context.Context, *ShareDeviceRequest) (*ShareDeviceResponse, error)
+	// UnshareDevice withdraws a subject's use of the caller's tenant's device,
+	// gated on the permission that grants it. A subject the device is not
+	// shared with is a success.
+	UnshareDevice(context.Context, *UnshareDeviceRequest) (*UnshareDeviceResponse, error)
+	// SyncDevices returns the caller's tenant's device records, active and
+	// revoked, with their shares, ordered by id: the read a host syncs its
+	// paired devices from.
+	SyncDevices(context.Context, *SyncDevicesRequest) (*SyncDevicesResponse, error)
 	// ListKeyVersions lists every version of a key and marks the current one.
 	// A key that was never rotated lists version 1 alone.
 	ListKeyVersions(context.Context, *ListKeyVersionsRequest) (*ListKeyVersionsResponse, error)
@@ -3362,10 +3471,17 @@ type KeystoreServiceServer interface {
 	IssueEKCertificate(context.Context, *IssueEKCertificateRequest) (*IssueEKCertificateResponse, error)
 	// IssueAKCertificate issues an Attestation Key certificate for a TPM.
 	IssueAKCertificate(context.Context, *IssueAKCertificateRequest) (*IssueAKCertificateResponse, error)
-	// SignTCGCSR signs a TCG-CSR-IDEVID and returns IAK and IDevID certificates.
+	// SignTCGCSR is refused: IAK and IDevID certificates are issued only after
+	// credential activation (TCG DevID v1.00 r12 section 6.1.2 step 9), through
+	// EnrollDevice and CompleteDeviceEnrollment.
 	SignTCGCSR(context.Context, *SignTCGCSRRequest) (*SignTCGCSRResponse, error)
-	// EnrollDevice performs full TCG device enrollment with credential activation challenge.
+	// EnrollDevice is the challenge step of TCG device enrollment: it verifies
+	// the TCG-CSR-IDEVID and its EK certificate and returns the
+	// TPM2_MakeCredential challenge and an enrollment id. No certificate.
 	EnrollDevice(context.Context, *EnrollDeviceRequest) (*EnrollDeviceResponse, error)
+	// CompleteDeviceEnrollment issues the IAK and IDevID certificates once the
+	// device presents the secret TPM2_ActivateCredential recovered.
+	CompleteDeviceEnrollment(context.Context, *CompleteDeviceEnrollmentRequest) (*CompleteDeviceEnrollmentResponse, error)
 	// IssueLAKCertificate issues a Local Attestation Key certificate in the
 	// WebAuthn Level 2 section 8.3.1 profile, after verifying the LAK's
 	// TPM2_Certify evidence against the device's IAK certificate (go-xkms#715).
@@ -3707,6 +3823,21 @@ func (UnimplementedKeystoreServiceServer) ExportOTAImagePublicKey(context.Contex
 func (UnimplementedKeystoreServiceServer) SignOTAImage(context.Context, *SignOTAImageRequest) (*SignResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method SignOTAImage not implemented")
 }
+func (UnimplementedKeystoreServiceServer) PairDevice(context.Context, *PairDeviceRequest) (*PairDeviceResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method PairDevice not implemented")
+}
+func (UnimplementedKeystoreServiceServer) RevokeDevice(context.Context, *RevokeDeviceRequest) (*RevokeDeviceResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RevokeDevice not implemented")
+}
+func (UnimplementedKeystoreServiceServer) ShareDevice(context.Context, *ShareDeviceRequest) (*ShareDeviceResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ShareDevice not implemented")
+}
+func (UnimplementedKeystoreServiceServer) UnshareDevice(context.Context, *UnshareDeviceRequest) (*UnshareDeviceResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method UnshareDevice not implemented")
+}
+func (UnimplementedKeystoreServiceServer) SyncDevices(context.Context, *SyncDevicesRequest) (*SyncDevicesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SyncDevices not implemented")
+}
 func (UnimplementedKeystoreServiceServer) ListKeyVersions(context.Context, *ListKeyVersionsRequest) (*ListKeyVersionsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListKeyVersions not implemented")
 }
@@ -3964,6 +4095,9 @@ func (UnimplementedKeystoreServiceServer) SignTCGCSR(context.Context, *SignTCGCS
 }
 func (UnimplementedKeystoreServiceServer) EnrollDevice(context.Context, *EnrollDeviceRequest) (*EnrollDeviceResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method EnrollDevice not implemented")
+}
+func (UnimplementedKeystoreServiceServer) CompleteDeviceEnrollment(context.Context, *CompleteDeviceEnrollmentRequest) (*CompleteDeviceEnrollmentResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CompleteDeviceEnrollment not implemented")
 }
 func (UnimplementedKeystoreServiceServer) IssueLAKCertificate(context.Context, *IssueLAKCertificateRequest) (*IssueLAKCertificateResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method IssueLAKCertificate not implemented")
@@ -4624,6 +4758,96 @@ func _KeystoreService_SignOTAImage_Handler(srv interface{}, ctx context.Context,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(KeystoreServiceServer).SignOTAImage(ctx, req.(*SignOTAImageRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_PairDevice_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PairDeviceRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).PairDevice(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_PairDevice_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).PairDevice(ctx, req.(*PairDeviceRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_RevokeDevice_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RevokeDeviceRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).RevokeDevice(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_RevokeDevice_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).RevokeDevice(ctx, req.(*RevokeDeviceRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_ShareDevice_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ShareDeviceRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).ShareDevice(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_ShareDevice_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).ShareDevice(ctx, req.(*ShareDeviceRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_UnshareDevice_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UnshareDeviceRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).UnshareDevice(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_UnshareDevice_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).UnshareDevice(ctx, req.(*UnshareDeviceRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_SyncDevices_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SyncDevicesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).SyncDevices(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_SyncDevices_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).SyncDevices(ctx, req.(*SyncDevicesRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -6172,6 +6396,24 @@ func _KeystoreService_EnrollDevice_Handler(srv interface{}, ctx context.Context,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(KeystoreServiceServer).EnrollDevice(ctx, req.(*EnrollDeviceRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_CompleteDeviceEnrollment_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CompleteDeviceEnrollmentRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).CompleteDeviceEnrollment(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_CompleteDeviceEnrollment_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).CompleteDeviceEnrollment(ctx, req.(*CompleteDeviceEnrollmentRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -8580,6 +8822,26 @@ var KeystoreService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _KeystoreService_SignOTAImage_Handler,
 		},
 		{
+			MethodName: "PairDevice",
+			Handler:    _KeystoreService_PairDevice_Handler,
+		},
+		{
+			MethodName: "RevokeDevice",
+			Handler:    _KeystoreService_RevokeDevice_Handler,
+		},
+		{
+			MethodName: "ShareDevice",
+			Handler:    _KeystoreService_ShareDevice_Handler,
+		},
+		{
+			MethodName: "UnshareDevice",
+			Handler:    _KeystoreService_UnshareDevice_Handler,
+		},
+		{
+			MethodName: "SyncDevices",
+			Handler:    _KeystoreService_SyncDevices_Handler,
+		},
+		{
 			MethodName: "ListKeyVersions",
 			Handler:    _KeystoreService_ListKeyVersions_Handler,
 		},
@@ -8922,6 +9184,10 @@ var KeystoreService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "EnrollDevice",
 			Handler:    _KeystoreService_EnrollDevice_Handler,
+		},
+		{
+			MethodName: "CompleteDeviceEnrollment",
+			Handler:    _KeystoreService_CompleteDeviceEnrollment_Handler,
 		},
 		{
 			MethodName: "IssueLAKCertificate",

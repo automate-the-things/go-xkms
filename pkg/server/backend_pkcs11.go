@@ -28,6 +28,12 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
+// refusePKCS11NotCompiledIn refuses nothing: PKCS#11 is compiled in, so the
+// backend-PIN step runs as configured.
+func (s *Server) refusePKCS11NotCompiledIn() error {
+	return nil
+}
+
 // initPKCS11Backend initializes the PKCS#11 backend if enabled in configuration
 func (s *Server) initPKCS11Backend() error {
 	if s.config.Backends.PKCS11 == nil || !s.config.Backends.PKCS11.Enabled {

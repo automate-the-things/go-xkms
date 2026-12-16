@@ -28,6 +28,8 @@ func TestResolveMethod_TCGCanonicalPaths(t *testing.T) {
 		"/api/v1/ca/tcg/ak":       "xkms.ca.tcg.issue-ak",
 		"/api/v1/ca/tcg/sign-csr": "xkms.ca.tcg.sign-csr",
 		"/api/v1/ca/tcg/enroll":   "xkms.ca.tcg.enroll",
+
+		"/api/v1/ca/tcg/enroll/complete": "xkms.ca.tcg.enroll-complete",
 	} {
 		got, ok := resolveMethod(path)
 		assert.True(t, ok, path)

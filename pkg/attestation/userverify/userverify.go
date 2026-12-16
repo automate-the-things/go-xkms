@@ -15,7 +15,7 @@
 // verification (ruling 167): it draws the local.verifyUser challenge and
 // judges the user-verification key's (UVK) answer before a FIDO2
 // authenticator mints a pinUvAuthToken. The wire contract and the check order
-// are xkey/docs/phone-hsm/engineering.md, "On-demand user verification".
+// are go-xkey/docs/phone-hsm/engineering.md, "On-demand user verification".
 //
 // Nothing is persisted. The UVK chain travels in every answer and is verified
 // on every use, so a UVK the phone regenerated after a biometric enrollment

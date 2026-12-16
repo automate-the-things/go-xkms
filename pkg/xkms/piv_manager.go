@@ -21,6 +21,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math/big"
 	"sync"
@@ -759,6 +760,13 @@ func GeneratePIVKey(ctx context.Context, req *transport.GeneratePIVKeyRequest) (
 	cn := PivSlotCN(slot)
 	signer, err := generator.GeneratePIVKey(slot, req.Algorithm, cn)
 	if err != nil {
+		slog.Error("PIV generate key failed",
+			"slot", req.Slot, "algorithm", req.Algorithm, "backend", req.Backend,
+			"output_format", format, "error", err)
+		return nil, err
+	}
+	if signer == nil {
+		err := fmt.Errorf("%w: key generator returned no signer", ErrPIVSignerNotAvailable)
 		slog.Error("PIV generate key failed",
 			"slot", req.Slot, "algorithm", req.Algorithm, "backend", req.Backend,
 			"output_format", format, "error", err)

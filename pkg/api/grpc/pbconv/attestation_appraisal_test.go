@@ -15,6 +15,8 @@ package pbconv
 
 import (
 	"context"
+	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,6 +28,7 @@ import (
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 )
 
 // TestAttestationAppraisalConversions_RoundTrip proves every appraisal
@@ -85,6 +88,38 @@ func TestAttestationAppraisalConversions_RoundTrip(t *testing.T) {
 		ReferenceValues: "golden", ManifestID: "m-1", Signer: "signer", BaselineSource: "signed", AppraisedAt: at,
 	}
 	assert.Equal(t, result, AttestationResultFromProto(AttestationResultToProto(result)))
+}
+
+// verifyingServer answers every appraisal verified and counts the calls.
+type verifyingServer struct {
+	pb.UnimplementedKeystoreServiceServer
+	calls atomic.Int32
+}
+
+func (s *verifyingServer) AppraiseAttestationQuote(context.Context, *pb.AppraiseAttestationQuoteRequest) (*pb.AttestationResult, error) {
+	s.calls.Add(1)
+	return &pb.AttestationResult{Verified: true}, nil
+}
+
+// The gRPC request carries no launch log, so the client refuses a request
+// holding one, empty or not, before the server can judge the quote alone.
+func TestAttestationAppraisalClient_RefusesLaunchLog(t *testing.T) {
+	ctx := context.Background()
+	server := &verifyingServer{}
+	client := AttestationAppraisalClient{Client: serveOIDC(t, server).Client}
+
+	for _, log := range [][]appraisal.MeasurementLogEntry{{}, {{PCR: 16, Bank: "sha256"}}} {
+		_, err := client.AppraiseAttestationQuote(ctx, &transport.AppraiseAttestationQuoteRequest{LaunchLog: log})
+		// The refusal is the standard unsupported-operation error, so a
+		// caller matches it without importing pbconv.
+		require.ErrorIs(t, err, errors.ErrUnsupported)
+	}
+	assert.Zero(t, server.calls.Load(), "a refused request must not reach the server")
+
+	result, err := client.AppraiseAttestationQuote(ctx, &transport.AppraiseAttestationQuoteRequest{})
+	require.NoError(t, err)
+	assert.True(t, result.Verified)
+	assert.Equal(t, int32(1), server.calls.Load())
 }
 
 // TestAttestationAppraisalConversions_NilMessages proves an absent message
@@ -174,6 +209,10 @@ func TestDeviceAttestationResult_RoundTripKeepsDeviceMetadata(t *testing.T) {
 		BootState:   "verified",
 		KeyOrigin:   "generated",
 		AppraisedAt: time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC),
+		TrustRootLists: []truststore.RootListPosition{{
+			Purpose: truststore.PurposeTPMManufacturer, Authority: "ab12", Sequence: 9, Digest: "cd34",
+			IssuedAt: time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC),
+		}},
 	}
 	assert.Equal(t, r, AttestationResultFromProto(AttestationResultToProto(r)))
 }

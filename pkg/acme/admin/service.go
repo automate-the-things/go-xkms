@@ -53,6 +53,29 @@ func NewAdminService(
 	}
 }
 
+// pageBounds returns the slice bounds [start, end) of page (1-based) of
+// perPage items out of total. A page past the last one is the empty
+// [total, total). It never computes (page-1)*perPage when that could
+// exceed total, so a client's unbounded page number cannot overflow into
+// negative or out-of-range bounds.
+func pageBounds(page, perPage, total int) (start, end int) {
+	if total <= 0 || perPage < 1 {
+		return 0, 0
+	}
+	if page < 1 {
+		page = 1
+	}
+	if page-1 > total/perPage {
+		return total, total
+	}
+	start = (page - 1) * perPage
+	if start > total {
+		start = total
+	}
+	end = start + min(perPage, total-start)
+	return start, end
+}
+
 // ListCertificates retrieves a paginated list of the certificates visible to
 // the caller (see visibleCertificates).
 func (s *AdminService) ListCertificates(ctx context.Context, req ListCertificatesRequest) ([]*CertificateInfo, *Pagination, error) {
@@ -105,8 +128,7 @@ func (s *AdminService) ListCertificates(ctx context.Context, req ListCertificate
 
 	// Calculate pagination
 	total := len(filteredCerts)
-	start := (req.Page - 1) * req.PerPage
-	end := start + req.PerPage
+	start, end := pageBounds(req.Page, req.PerPage, total)
 
 	if start >= total {
 		return []*CertificateInfo{}, &Pagination{
@@ -238,8 +260,7 @@ func (s *AdminService) ListAccounts(ctx context.Context, req ListAccountsRequest
 
 	// Calculate pagination
 	total := len(filteredAccounts)
-	start := (req.Page - 1) * req.PerPage
-	end := start + req.PerPage
+	start, end := pageBounds(req.Page, req.PerPage, total)
 
 	if start >= total {
 		return []*AccountInfo{}, &Pagination{
@@ -374,8 +395,7 @@ func (s *AdminService) ListOrders(ctx context.Context, req ListOrdersRequest) ([
 
 	// Calculate pagination
 	total := len(filteredOrders)
-	start := (req.Page - 1) * req.PerPage
-	end := start + req.PerPage
+	start, end := pageBounds(req.Page, req.PerPage, total)
 
 	if start >= total {
 		return []*OrderInfo{}, &Pagination{

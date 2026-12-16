@@ -38,6 +38,7 @@ import (
 	"golang.org/x/crypto/acme"
 
 	http01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/http-01"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/client/internal/chainreq"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/storage"
@@ -78,6 +79,7 @@ type Client struct {
 	accountEmail       string
 	accountSigner      crypto.Signer
 	accountRegistered  bool
+	accountURL         string
 	client             *acme.Client
 	config             *Config
 	httpClient         *http.Client
@@ -333,8 +335,13 @@ func (c *Client) fetchCABundle(directoryURL string) ([]*x509.Certificate, error)
 			MinVersion: tls.VersionTLS13,
 		},
 	}
+	var rt http.RoundTripper = transport
+	if c.config.RequireHTTPS {
+		// The bundle fetch and its redirects stay on https as well.
+		rt = httpsOnlyTransport{next: transport}
+	}
 	httpClient := &http.Client{
-		Transport: transport,
+		Transport: rt,
 		Timeout:   30 * time.Second,
 	}
 
@@ -467,11 +474,15 @@ func (c *Client) ensureAccountRegistered(ctx context.Context) error {
 		return nil
 	}
 
-	if _, err := c.registerAccount(ctx); err != nil {
+	account, err := c.registerAccount(ctx)
+	if err != nil {
 		return err
 	}
 
 	c.mutex.Lock()
+	if account != nil && account.URI != "" {
+		c.accountURL = account.URI
+	}
 	c.accountRegistered = true
 	c.wipeEABLocked()
 	c.mutex.Unlock()
@@ -907,8 +918,29 @@ func (c *Client) GetAuthorization(ctx context.Context, authzURL string) (*acme.A
 	return authz, nil
 }
 
-// RequestCertificate requests a new certificate from the ACME server
+// RequestCertificate requests a new certificate from the ACME server and
+// returns the leaf of the chain it issues.
 func (c *Client) RequestCertificate(ctx context.Context, req *CertificateRequest) (*x509.Certificate, error) {
+	chain, err := c.requestCertificateChain(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return chain[0], nil
+}
+
+// The client service deploys the intermediates with the leaf; it reaches
+// the chain through the internal chainreq package, so the public client
+// API keeps RequestCertificate only.
+func init() {
+	chainreq.Register(func(ctx context.Context, c *Client, req *CertificateRequest) ([]*x509.Certificate, error) {
+		return c.requestCertificateChain(ctx, req)
+	})
+}
+
+// requestCertificateChain requests a new certificate from the ACME server
+// and returns every certificate the server sent, leaf first, followed by
+// the intermediates that chain it to the issuing root (RFC 8555 §7.4.2).
+func (c *Client) requestCertificateChain(ctx context.Context, req *CertificateRequest) ([]*x509.Certificate, error) {
 	if err := req.Validate(); err != nil {
 		return nil, caerrors.MalformedError("invalid certificate request: %v", err)
 	}
@@ -944,11 +976,19 @@ func (c *Client) RequestCertificate(ctx context.Context, req *CertificateRequest
 		return nil, caerrors.InternalServerError("failed to finalize order: %v", err)
 	}
 
-	// Parse the certificate
-	cert, err := x509.ParseCertificate(orderCertChain[0])
-	if err != nil {
-		return nil, caerrors.MalformedError("failed to parse certificate: %v", err)
+	// Parse the leaf and every intermediate the server sent with it
+	if len(orderCertChain) == 0 {
+		return nil, caerrors.MalformedError("the server issued no certificate")
 	}
+	chain := make([]*x509.Certificate, 0, len(orderCertChain))
+	for _, der := range orderCertChain {
+		parsed, err := x509.ParseCertificate(der)
+		if err != nil {
+			return nil, caerrors.MalformedError("failed to parse certificate: %v", err)
+		}
+		chain = append(chain, parsed)
+	}
+	cert := chain[0]
 
 	// Store the certificate
 	if c.certificateStorage != nil {
@@ -992,7 +1032,7 @@ func (c *Client) RequestCertificate(ctx context.Context, req *CertificateRequest
 		slog.Time("not_before", cert.NotBefore),
 		slog.Time("not_after", cert.NotAfter))
 
-	return cert, nil
+	return chain, nil
 }
 
 // solveAuthorization brings the authorization at authzURL to valid. One the
