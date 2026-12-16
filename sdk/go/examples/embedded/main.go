@@ -126,6 +126,10 @@ func (m *MockXKMSService) RotateOTAImageKey(ctx context.Context, req *xkms.OTAIm
 	return &xkms.RotateKeyResponse{Success: true, KeyID: "ota-image-" + req.BoardID, KeyVersion: 2}, nil
 }
 
+func (m *MockXKMSService) ExportOTAImagePublicKey(ctx context.Context, req *xkms.OTAImageKeyRequest) (*xkms.OTAImagePublicKeyResponse, error) {
+	return &xkms.OTAImagePublicKeyResponse{KeyID: "ota-image-" + req.BoardID, BoardID: req.BoardID, Version: 1}, nil
+}
+
 func (m *MockXKMSService) SignOTAImage(ctx context.Context, req *xkms.OTAImageSignRequest) (*xkms.SignResponse, error) {
 	return &xkms.SignResponse{Signature: []byte("mock-signature"), KeyVersion: 1}, nil
 }
@@ -304,6 +308,10 @@ func (m *MockXKMSService) SignTCGCSR(ctx context.Context, req *transport.SignTCG
 }
 
 func (m *MockXKMSService) EnrollDevice(ctx context.Context, req *transport.EnrollDeviceRequest) (*transport.EnrollDeviceResponse, error) {
+	return nil, &mockUnsupportedError{capability: "TCG CA"}
+}
+
+func (m *MockXKMSService) CompleteDeviceEnrollment(ctx context.Context, req *transport.CompleteDeviceEnrollmentRequest) (*transport.CompleteDeviceEnrollmentResponse, error) {
 	return nil, &mockUnsupportedError{capability: "TCG CA"}
 }
 
@@ -773,6 +781,14 @@ func (m *MockXKMSService) DeleteTenant(ctx context.Context, tenantID string) err
 	return &mockUnsupportedError{capability: "tenant"}
 }
 
+func (m *MockXKMSService) PairDevice(_ context.Context, _ *transport.PairDeviceRequest) (*transport.PairDeviceResponse, error) {
+	return nil, &mockUnsupportedError{capability: "device"}
+}
+
+func (m *MockXKMSService) RevokeDevice(_ context.Context, _ string) error {
+	return &mockUnsupportedError{capability: "device"}
+}
+
 func (m *MockXKMSService) UpdateTenantEntitlements(_ context.Context, _ *transport.UpdateTenantEntitlementsRequest) (*transport.UpdateTenantEntitlementsResponse, error) {
 	return nil, nil
 }
@@ -826,6 +842,14 @@ func (m *MockXKMSService) RevokeKey(context.Context, *transport.RevokeKeyRequest
 }
 
 func (m *MockXKMSService) UpdateKeyStatus(context.Context, *transport.UpdateKeyStatusRequest) (*transport.UpdateKeyStatusResponse, error) {
+	return nil, &mockUnsupportedError{capability: "key management"}
+}
+
+func (m *MockXKMSService) ScheduleKeyDeletion(context.Context, *transport.ScheduleKeyDeletionRequest) (*transport.KeyDeletionResponse, error) {
+	return nil, &mockUnsupportedError{capability: "key management"}
+}
+
+func (m *MockXKMSService) CancelKeyDeletion(context.Context, *transport.KeyManagementRequest) (*transport.KeyDeletionResponse, error) {
 	return nil, &mockUnsupportedError{capability: "key management"}
 }
 
@@ -902,5 +926,9 @@ func (*MockXKMSService) DeleteSigningKeyBinding(context.Context, *transport.Dele
 	return nil
 }
 func (*MockXKMSService) ResolveSigningKey(context.Context, *transport.ResolveSigningKeyRequest) (*transport.SigningKeyResolution, error) {
+	return nil, nil
+}
+
+func (*MockXKMSService) SignReleaseCoRIM(context.Context, *transport.SignReleaseCoRIMRequest) (*transport.SignReleaseCoRIMResponse, error) {
 	return nil, nil
 }

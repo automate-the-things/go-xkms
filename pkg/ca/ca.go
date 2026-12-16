@@ -82,6 +82,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -95,8 +96,10 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
+	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
 )
 
 // Params contains the parameters for creating a new CA instance.
@@ -145,7 +148,7 @@ type Params struct {
 	// and tpm_enrollment.go. If nil, features that require an object store
 	// return ErrObjectStoreRequired when invoked.
 	// Optional.
-	ObjectStore qrdbsdk.Storage
+	ObjectStore qrdbstorage.Storage
 
 	// RevocationStore durably persists certificate revocations and the
 	// derived CRL artifact in the datastore so both survive restarts and
@@ -268,10 +271,17 @@ type CA struct {
 	// synchronization.
 	keystoreMap map[types.StoreType]xkms.Backend
 
+	// identityKeystores routes each CA identity's key to the backend
+	// BackendForStore resolved for that identity's common name and store
+	// type, so identities of one hierarchy with distinct stores of the same
+	// type (the root and the TPM endorsement intermediate) never share one.
+	// nil outside NewHierarchicalCA; read-only after construction.
+	identityKeystores map[string]map[types.StoreType]xkms.Backend
+
 	// objectStore is the optional blob store for cross-signed certs, AIA
 	// trust-chain cache, and attestation evidence. May be nil; features that
 	// require it return ErrObjectStoreRequired in that case.
-	objectStore qrdbsdk.Storage
+	objectStore qrdbstorage.Storage
 
 	// revocationStore durably persists revocation records and the derived CRL
 	// artifact in the datastore so both survive restarts (and replicate under
@@ -290,9 +300,29 @@ type CA struct {
 	rootCert         *x509.Certificate
 	intermediateCert *x509.Certificate
 
+	// endorsementCert is the TPM endorsement intermediate's certificate,
+	// verified against the root, its own key and its constraints when Init
+	// creates it or Load reads it (verifyEndorsementIssuer). EK issuance and
+	// EndorsementIssuerCertificate use this copy, never a fresh lookup in
+	// the CN-keyed certificate store, where issuance and import can replace
+	// a record. nil when the hierarchy has no such intermediate. Guarded by mu.
+	endorsementCert *x509.Certificate
+
 	// Revocation tracking
 	revocations      map[string]*RevocationInfo
 	revocationsMutex sync.RWMutex
+
+	// pendingEnrollments holds TCG enrollments whose credential challenge
+	// has been issued but whose activation secret has not yet returned.
+	// The zero value is ready to use.
+	pendingEnrollments pendingEnrollmentStore
+
+	// pendingAKActivations holds AK certificate requests whose credential
+	// challenge has been issued by BeginAKActivation but whose activation
+	// secret has not yet returned. Kept apart from pendingEnrollments so an
+	// id from one ceremony never completes the other. The zero value is
+	// ready to use.
+	pendingAKActivations pendingEnrollmentStore
 
 	// clock is the time source CRL generation and staleness detection use
 	// (see now() in crl_persistence.go). nil in production, which falls
@@ -300,6 +330,9 @@ type CA struct {
 	// regenerate-on-read behavior deterministic instead of sleeping out a
 	// real validity window.
 	clock Clock
+
+	// crlMu serializes CRL generation so each CRL number is read and persisted as one step.
+	crlMu sync.Mutex
 
 	// fetchClient downloads the PKI objects certificate extensions point at
 	// (AIA caIssuers certificates, CRL distribution points). nil in
@@ -459,6 +492,43 @@ func caConfigToMultiIdentity(cfg *CAConfig, keyAttrs *types.KeyAttributes) *Mult
 	}
 }
 
+// carryKeyPassword copies the resolved key password of keyAttrs onto the
+// first KeyConfig of identity. caConfigToMultiIdentity rebuilds the CA
+// identity from the flat CAConfig, which has no password field; without this
+// step every KeyAttributes later derived from the rebuilt identity (key
+// generation, signer reload) would lose the caller's password. The password is
+// re-sealed as a literal SecretValue (KeyConfig.Password, precedence 1 of
+// Identity.ToKeyAttributes) and the transient plaintext copy is wiped.
+func carryKeyPassword(ctx context.Context, identity *Identity, keyAttrs *types.KeyAttributes) error {
+	if identity == nil || len(identity.Keys) == 0 || keyAttrs == nil || keyAttrs.Password == nil {
+		return nil
+	}
+	// Borrow through WithBytes, not Bytes: Bytes returns nil both for an
+	// empty password and for a retrieval failure (a TPM unseal failure, a
+	// RequiredPassword placeholder), and treating a failure as "no password"
+	// would let Init persist the CA key unencrypted.
+	var password []byte
+	if err := keyAttrs.Password.WithBytes(func(b []byte) error {
+		if len(b) > 0 {
+			password = append([]byte(nil), b...)
+		}
+		return nil
+	}); err != nil {
+		return &errs.Wrapped{Msg: "ca: read CA key password", Err: err}
+	}
+	if len(password) == 0 {
+		return nil
+	}
+	defer secure.Wipe(password)
+
+	sealed, err := types.NewLiteralSecretValue(ctx, password)
+	if err != nil {
+		return &errs.Wrapped{Msg: "ca: seal CA key password", Err: err}
+	}
+	identity.Keys[0].Password = sealed
+	return nil
+}
+
 // New creates a new CA instance with the provided parameters.
 //
 // The CA is created in an uninitialized state. Call Init() to create a new CA
@@ -484,6 +554,9 @@ func New(params *Params) (TrustedCA, error) {
 
 	// Convert the flat CAConfig to a MultiIdentityCAConfig for internal use
 	multiConfig := caConfigToMultiIdentity(params.Config, params.KeyAttributes)
+	if err := carryKeyPassword(context.Background(), multiConfig.IssuingIdentity(), params.KeyAttributes); err != nil {
+		return nil, err
+	}
 	// Propagate the caller's key-password policy into the internal config so
 	// getOrGenerateCAKey can enforce it without needing a separate field on CA.
 	multiConfig.RequireKeyPassword = params.RequireKeyPassword
@@ -565,7 +638,7 @@ type MultiIdentityParams struct {
 	// ObjectStore provides blob storage for cross-signed certificates, AIA
 	// trust-chain cache, and attestation evidence.
 	// Optional. If nil, features that require it return ErrObjectStoreRequired.
-	ObjectStore qrdbsdk.Storage
+	ObjectStore qrdbstorage.Storage
 
 	// RevocationStore durably persists certificate revocations and the
 	// derived CRL artifact in the datastore so both survive restarts.
@@ -591,6 +664,11 @@ type MultiIdentityParams struct {
 // delegates to New(). This is used internally by go-xkms and by consumers
 // that work with the multi-identity configuration model.
 //
+// A configuration with a TPM endorsement intermediate (Identity.Purpose
+// "tpm-endorsement") is built by NewHierarchicalCA instead, so the
+// intermediate that signs EK certificates exists beside the issuing CA; that
+// path requires mp.BackendForStore and mp.RevocationStore.
+//
 // Thread-safe: Yes
 func NewFromMultiIdentityConfig(mp *MultiIdentityParams) (TrustedCA, error) {
 	if mp == nil {
@@ -603,6 +681,13 @@ func NewFromMultiIdentityConfig(mp *MultiIdentityParams) (TrustedCA, error) {
 	// Validate the multi-identity config
 	if err := mp.Config.Validate(); err != nil {
 		return nil, err
+	}
+
+	// A TPM endorsement intermediate is a sibling of the issuing identity
+	// that flattening would drop, leaving EK issuance without its issuer;
+	// such a hierarchy is kept whole.
+	if mp.Config.EndorsementIdentity() != nil {
+		return NewHierarchicalCA(mp)
 	}
 
 	// Get the issuing identity
@@ -675,6 +760,12 @@ func NewHierarchicalCA(mp *MultiIdentityParams) (TrustedCA, error) {
 	if err := mp.Config.Validate(); err != nil {
 		return nil, err
 	}
+	if mp.KeyStore == nil {
+		return nil, ErrKeyStoreRequired
+	}
+	if mp.CertStore == nil {
+		return nil, ErrCertStoreRequired
+	}
 	if mp.BackendForStore == nil {
 		return nil, ErrBackendForStoreRequired
 	}
@@ -686,12 +777,14 @@ func NewHierarchicalCA(mp *MultiIdentityParams) (TrustedCA, error) {
 	config.RequireKeyPassword = mp.Config.RequireKeyPassword
 
 	keystoreMap := make(map[types.StoreType]xkms.Backend, len(config.Identity))
+	identityKeystores := make(map[string]map[types.StoreType]xkms.Backend, len(config.Identity))
 	for i := range config.Identity {
 		id := &config.Identity[i]
 		m, err := buildKeystoreMap(id, id.Subject.CommonName, mp.BackendForStore)
 		if err != nil {
 			return nil, err
 		}
+		identityKeystores[id.Subject.CommonName] = m
 		for storeType, backend := range m {
 			keystoreMap[storeType] = backend
 		}
@@ -706,6 +799,8 @@ func NewHierarchicalCA(mp *MultiIdentityParams) (TrustedCA, error) {
 		revocationStore: mp.RevocationStore,
 		revocations:     make(map[string]*RevocationInfo),
 		auditLogger:     mp.AuditLogger,
+
+		identityKeystores: identityKeystores,
 	}
 	if mp.SerialGen != nil {
 		instance.serialGen = mp.SerialGen
@@ -724,7 +819,7 @@ func NewHierarchicalCA(mp *MultiIdentityParams) (TrustedCA, error) {
 // Used by CA-adjacent features (cross-signing, AIA cache, attestation
 // evidence, CRL snapshots) that need blob storage beyond the CN-keyed
 // CertStore. Callers should check for nil and surface ErrObjectStoreRequired.
-func (ca *CA) ObjectStore() qrdbsdk.Storage {
+func (ca *CA) ObjectStore() qrdbstorage.Storage {
 	return ca.objectStore
 }
 
@@ -857,12 +952,16 @@ func (ca *CA) Load(ctx context.Context) error {
 	if err != nil {
 		return &errs.Wrapped{Msg: "failed to get root key attributes", Err: err}
 	}
-	rootBackend, err := ca.resolveKeyBackend(rootAttrs.StoreType)
+	rootBackend, err := ca.resolveCAKeyBackend(rootAttrs)
 	if err != nil {
 		return err
 	}
 	if _, err := rootBackend.Signer(ctx, rootAttrs); err != nil {
 		return &errs.Detail{Err: ErrKeyStoreRequired, Detail: fmt.Sprintf("root key not found: %v", err)}
+	}
+
+	if err := ca.loadEndorsementIssuer(ctx, rootIdentity); err != nil {
+		return err
 	}
 
 	// Load intermediate certificates if configured
@@ -884,7 +983,7 @@ func (ca *CA) Load(ctx context.Context) error {
 		if err != nil {
 			return &errs.Wrapped{Msg: "failed to get intermediate key attributes", Err: err}
 		}
-		intermediateBackend, err := ca.resolveKeyBackend(intermediateAttrs.StoreType)
+		intermediateBackend, err := ca.resolveCAKeyBackend(intermediateAttrs)
 		if err != nil {
 			return err
 		}
@@ -898,7 +997,9 @@ func (ca *CA) Load(ctx context.Context) error {
 		// transport certificates — are guaranteed usable after Load.
 		for _, intermediate := range ca.config.IntermediateIdentities() {
 			cn := intermediate.Subject.CommonName
-			if cn == issuingIdentity.Subject.CommonName {
+			if cn == issuingIdentity.Subject.CommonName || intermediate.IsEndorsementIssuer() {
+				// loadEndorsementIssuer loaded and verified the TPM
+				// endorsement intermediate above.
 				continue
 			}
 			if _, err := ca.certStore.GetCertificate(cn); err != nil {
@@ -909,7 +1010,7 @@ func (ca *CA) Load(ctx context.Context) error {
 			if err != nil {
 				return &errs.Wrapped{Msg: fmt.Sprintf("failed to get intermediate %q key attributes", cn), Err: err}
 			}
-			backend, err := ca.resolveKeyBackend(attrs.StoreType)
+			backend, err := ca.resolveCAKeyBackend(attrs)
 			if err != nil {
 				return err
 			}
@@ -1151,21 +1252,31 @@ func (ca *CA) getIssuingCertificate() *x509.Certificate {
 // getSigner returns the crypto.Signer for the issuing CA.
 // This retrieves the signer from the keystore for the currently selected CA identity.
 func (ca *CA) getSigner(ctx context.Context) (crypto.Signer, error) {
-	issuingIdentity := ca.config.IssuingIdentity()
+	return ca.getSignerFor(ctx, ca.config.IssuingIdentity())
+}
+
+// getSignerFor returns the crypto.Signer of the given CA identity's key.
+func (ca *CA) getSignerFor(ctx context.Context, issuingIdentity *Identity) (crypto.Signer, error) {
 	if issuingIdentity == nil {
 		return nil, ErrInvalidConfig
 	}
 
-	attrs, err := ca.getCAKeyAttributes(ctx, issuingIdentity)
+	attrs, owned, err := ca.openCAKeyAttributes(ctx, issuingIdentity)
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to get signer", Err: err}
 	}
 
-	backend, err := ca.resolveKeyBackend(attrs.StoreType)
+	backend, err := ca.resolveCAKeyBackend(attrs)
 	if err != nil {
+		owned.clear()
 		return nil, err
 	}
-	return backend.Signer(ctx, attrs)
+	signer, err := backend.Signer(ctx, attrs)
+	if err != nil {
+		owned.clear()
+		return nil, err
+	}
+	return ca.passwordScoped(ctx, issuingIdentity, owned, signer), nil
 }
 
 // getCAKeyAttributes returns KeyAttributes for the specified identity.
@@ -1186,13 +1297,102 @@ func (ca *CA) getCAKeyAttributes(ctx context.Context, identity *Identity) (*type
 	return attrs, nil
 }
 
+// caKeyPasswords is the set of passwords one CA key lookup allocated: the
+// identity key's and those of its own configured parent chain. A backend may
+// attach further parents to the attributes during its call (the TPM 2.0
+// backend attaches its shared SRK attributes); those belong to the backend
+// and are not in the set, so the CA never clears them.
+type caKeyPasswords []types.Password
+
+// clear releases every password in the set. Identity.ToKeyAttributes builds
+// a fresh locked password per call, so a caller that discards the attributes
+// must clear them, or each lookup keeps a locked buffer live until process
+// exit.
+func (p caKeyPasswords) clear() {
+	for _, pw := range p {
+		pw.Clear()
+	}
+}
+
+// openCAKeyAttributes is getCAKeyAttributes for a caller that will clear
+// the key passwords: it records the passwords the lookup allocated before
+// any backend sees the attributes, so a later cleanup clears exactly those.
+func (ca *CA) openCAKeyAttributes(ctx context.Context, identity *Identity) (*types.KeyAttributes, caKeyPasswords, error) {
+	attrs, err := ca.getCAKeyAttributes(ctx, identity)
+	if err != nil {
+		return nil, nil, err
+	}
+	var owned caKeyPasswords
+	for a := attrs; a != nil; a = a.Parent {
+		if a.Password != nil {
+			owned = append(owned, a.Password)
+		}
+	}
+	return attrs, owned, nil
+}
+
+// passwordScoped returns a signer that keeps no CA-owned key password live
+// between signatures. A backend signer may read attrs.Password inside Sign
+// (the TPM 2.0 signer does), so the password cannot be cleared when the
+// lookup returns; instead each Sign resolves fresh attributes and a fresh
+// backend signer, signs, and clears the passwords that lookup allocated.
+// owned, the lookup's own passwords, is cleared here once signer's public
+// key is taken. A lookup that allocated no password needs no scoping and
+// signer is returned unchanged.
+func (ca *CA) passwordScoped(ctx context.Context, identity *Identity, owned caKeyPasswords, signer crypto.Signer) crypto.Signer {
+	if len(owned) == 0 {
+		return signer
+	}
+	pub := signer.Public()
+	owned.clear()
+	ctx = context.WithoutCancel(ctx)
+	return &passwordScopedSigner{
+		pub: pub,
+		open: func() (crypto.Signer, caKeyPasswords, error) {
+			attrs, owned, err := ca.openCAKeyAttributes(ctx, identity)
+			if err != nil {
+				return nil, nil, err
+			}
+			backend, err := ca.resolveCAKeyBackend(attrs)
+			if err != nil {
+				return nil, owned, err
+			}
+			s, err := backend.Signer(ctx, attrs)
+			return s, owned, err
+		},
+	}
+}
+
+// passwordScopedSigner opens the CA key, with its password, for one Sign.
+type passwordScopedSigner struct {
+	pub  crypto.PublicKey
+	open func() (crypto.Signer, caKeyPasswords, error)
+}
+
+func (s *passwordScopedSigner) Public() crypto.PublicKey { return s.pub }
+
+func (s *passwordScopedSigner) Sign(r io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	signer, owned, err := s.open()
+	defer owned.clear()
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "ca: open CA key for signing", Err: err}
+	}
+	// Pin the key: a lookup that now resolves another key (rotated or
+	// replaced) must not sign under the public key this signer reports.
+	pub, ok := signer.Public().(interface{ Equal(crypto.PublicKey) bool })
+	if !ok || !pub.Equal(s.pub) {
+		return nil, ErrCAKeyChanged
+	}
+	return signer.Sign(r, digest, opts)
+}
+
 // getOrGenerateCAKey retrieves an existing key or generates a new one if it doesn't exist.
 // This makes key operations idempotent, allowing CA initialization to be retried
 // without failing on "key already exists" errors.
 func (ca *CA) getOrGenerateCAKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
 	// Route to the backend configured for this key's StoreType via the
 	// per-instance keystoreMap built from BackendForStore.
-	backend, err := ca.resolveKeyBackend(attrs.StoreType)
+	backend, err := ca.resolveCAKeyBackend(attrs)
 	if err != nil {
 		return nil, err
 	}
@@ -1264,6 +1464,18 @@ func (ca *CA) resolveKeyBackend(storeType types.StoreType) (xkms.Backend, error)
 		return b, nil
 	}
 	return nil, &errs.Detail{Err: ErrKeyStoreRequired, Detail: fmt.Sprintf("no backend configured for store type %q", storeType)}
+}
+
+// resolveCAKeyBackend returns the backend of a CA identity's key: the one
+// resolved for the identity named attrs.CN when the hierarchy routes keys per
+// identity, else the instance backend of attrs.StoreType.
+func (ca *CA) resolveCAKeyBackend(attrs *types.KeyAttributes) (xkms.Backend, error) {
+	if byType, ok := ca.identityKeystores[attrs.CN]; ok {
+		if b, ok := byType[attrs.StoreType]; ok {
+			return b, nil
+		}
+	}
+	return ca.resolveKeyBackend(attrs.StoreType)
 }
 
 // buildKeystoreMap iterates identity.Keys, collects the unique StoreTypes, and
@@ -1444,12 +1656,15 @@ func (ca *CA) createIntermediateCertificates(ctx context.Context) error {
 		return ErrInvalidConfig
 	}
 
-	rootAttrs, err := rootIdentity.ToKeyAttributes(ctx)
+	// getCAKeyAttributes applies the KeyTypeCA default the root key was
+	// generated under, so a root whose keys leave key-type unset (the
+	// default configuration) resolves its signer.
+	rootAttrs, err := ca.getCAKeyAttributes(ctx, rootIdentity)
 	if err != nil {
 		return &errs.Wrapped{Msg: "failed to get root key attributes", Err: err}
 	}
 
-	rootBackend, err := ca.resolveKeyBackend(rootAttrs.StoreType)
+	rootBackend, err := ca.resolveCAKeyBackend(rootAttrs)
 	if err != nil {
 		return err
 	}
@@ -1477,6 +1692,11 @@ func (ca *CA) createIntermediateCertificates(ctx context.Context) error {
 	// Create each intermediate CA in order
 	for i, identity := range intermediateIdentities {
 		issuer := caIssuer{cert: parentCert, signer: parentSigner}
+		if identity.IsEndorsementIssuer() && identity.ParentCA == "" {
+			// The TPM endorsement intermediate is always a sibling under
+			// the root, never chained below the previous identity.
+			issuer = issuersByCN[rootIdentity.Subject.CommonName]
+		}
 		if identity.ParentCA != "" {
 			named, ok := issuersByCN[identity.ParentCA]
 			if !ok {
@@ -1509,29 +1729,58 @@ func (ca *CA) createIntermediateCertificates(ctx context.Context) error {
 			ca.intermediateCert = cert
 		}
 
-		// Update parent for next intermediate in chain
-		parentCert = cert
-
-		attrs, err := identity.ToKeyAttributes(ctx)
+		// getCAKeyAttributes applies the KeyTypeCA default the key was
+		// generated under, so an identity whose keys leave key-type unset
+		// (the default TPM endorsement intermediate) resolves its signer.
+		attrs, err := ca.getCAKeyAttributes(ctx, &identity)
 		if err != nil {
 			return &errs.Wrapped{Msg: "failed to get intermediate key attributes", Err: err}
 		}
 
-		intermediateBackend, err := ca.resolveKeyBackend(attrs.StoreType)
+		intermediateBackend, err := ca.resolveCAKeyBackend(attrs)
 		if err != nil {
 			return err
 		}
-		parentSigner, err = intermediateBackend.Signer(ctx, attrs)
+		intermediateSigner, err := intermediateBackend.Signer(ctx, attrs)
 		if err != nil {
 			return &errs.Wrapped{Msg: "failed to get intermediate signer", Err: err}
 		}
 
-		issuersByCN[identity.Subject.CommonName] = caIssuer{cert: cert, signer: parentSigner}
+		issuersByCN[identity.Subject.CommonName] = caIssuer{cert: cert, signer: intermediateSigner}
+
+		if identity.IsEndorsementIssuer() {
+			if err := verifyEndorsementIssuer(ca.rootCert, cert, intermediateSigner.Public()); err != nil {
+				return err
+			}
+			ca.endorsementCert = cert
+		}
+
+		// Update parent for next intermediate in chain. The TPM
+		// endorsement intermediate signs EK certificates only, so it is
+		// never the sequential parent of a later identity.
+		if !identity.IsEndorsementIssuer() {
+			parentCert = cert
+			parentSigner = intermediateSigner
+		}
 	}
 
-	// If no intermediate was selected, use the last one
-	if ca.intermediateCert == nil && len(intermediateIdentities) > 0 {
+	// If no intermediate was selected, use the last one that is not the
+	// TPM endorsement intermediate. SelectedCA 0 selects the root: its key
+	// signs, so the root certificate stays the issuing certificate (Load
+	// resolves the same pair).
+	if ca.intermediateCert == nil && ca.config.SelectedCA != 0 && len(intermediateIdentities) > 0 {
 		lastIdentity := &intermediateIdentities[len(intermediateIdentities)-1]
+		for i := len(intermediateIdentities) - 1; i >= 0; i-- {
+			if !intermediateIdentities[i].IsEndorsementIssuer() {
+				lastIdentity = &intermediateIdentities[i]
+				break
+			}
+		}
+		if lastIdentity.IsEndorsementIssuer() {
+			// Only the endorsement intermediate below the root: the root
+			// stays the issuing CA.
+			return nil
+		}
 		cert, err := ca.certStore.GetCertificate(lastIdentity.Subject.CommonName)
 		if err != nil {
 			return &errs.Wrapped{Msg: "failed to retrieve last intermediate certificate", Err: err}
@@ -1539,6 +1788,82 @@ func (ca *CA) createIntermediateCertificates(ctx context.Context) error {
 		ca.intermediateCert = cert
 	}
 
+	return nil
+}
+
+// loadEndorsementIssuer reads and verifies the TPM endorsement intermediate
+// during Load. A hierarchy that gained the intermediate after its root was
+// created has no certificate for it yet: it is provisioned under the
+// existing root, which keeps its certificate, serial and fingerprint, and no
+// other CA certificate is reissued.
+func (ca *CA) loadEndorsementIssuer(ctx context.Context, rootIdentity *Identity) error {
+	identity := ca.config.EndorsementIdentity()
+	if identity == nil {
+		return nil
+	}
+	cn := identity.Subject.CommonName
+	cert, err := ca.certStore.GetCertificate(cn)
+	if err != nil {
+		if !qrdbsdk.IsDAONotFound(err) {
+			return wrapCertLookupError(fmt.Sprintf("tpm endorsement intermediate %q certificate", cn), err)
+		}
+		rootSigner, err := ca.getSignerFor(ctx, rootIdentity)
+		if err != nil {
+			return &errs.Wrapped{Msg: "failed to get root signer", Err: err}
+		}
+		cert, err = ca.createSingleIntermediateCertificate(ctx, identity, ca.rootCert, rootSigner)
+		if err != nil {
+			return &errs.Wrapped{Msg: fmt.Sprintf("failed to provision tpm endorsement intermediate %q", cn), Err: err}
+		}
+		if auditErr := ca.emitAudit(ctx, auditActionCAInit, auditResourceCA, cn); auditErr != nil {
+			return auditErr
+		}
+		if err := ca.certStore.StoreCertificate(cert); err != nil {
+			return &errs.Wrapped{Msg: fmt.Sprintf("failed to store tpm endorsement intermediate %q certificate", cn), Err: err}
+		}
+	}
+	signer, err := ca.getSignerFor(ctx, identity)
+	if err != nil {
+		return &errs.Detail{Err: ErrKeyStoreRequired, Detail: fmt.Sprintf("tpm endorsement intermediate %q key not found: %v", cn, err)}
+	}
+	if err := verifyEndorsementIssuer(ca.rootCert, cert, signer.Public()); err != nil {
+		return err
+	}
+	ca.endorsementCert = cert
+	return nil
+}
+
+// verifyEndorsementIssuer checks that cert is the TPM endorsement
+// intermediate root issued for the key pub: an EK-only CA (tcg-kp-
+// EKCertificate extended key usage) at path length 0, signed by root,
+// certifying pub. Any other certificate fails with
+// ErrEndorsementIssuerInvalid.
+func verifyEndorsementIssuer(root, cert *x509.Certificate, pub crypto.PublicKey) error {
+	if cert == nil {
+		return &errs.Detail{Err: ErrEndorsementIssuerInvalid, Detail: "no certificate"}
+	}
+	fail := func(detail string) error {
+		return &errs.Detail{Err: ErrEndorsementIssuerInvalid, Detail: fmt.Sprintf("%q: %s", cert.Subject.CommonName, detail)}
+	}
+	if !isEndorsementIssuer(cert) {
+		return fail("not a CA certificate with the tcg-kp-EKCertificate extended key usage")
+	}
+	if !cert.BasicConstraintsValid || cert.MaxPathLen != 0 || !cert.MaxPathLenZero {
+		return fail("path length is not 0")
+	}
+	if cert.KeyUsage&x509.KeyUsageCertSign == 0 {
+		return fail("key usage lacks certificate signing")
+	}
+	if root == nil {
+		return fail("no root certificate to verify it against")
+	}
+	if err := cert.CheckSignatureFrom(root); err != nil {
+		return &errs.Joined{Lead: ErrEndorsementIssuerInvalid, Detail: fmt.Sprintf("%q is not signed by the root", cert.Subject.CommonName), Cause: err}
+	}
+	key, ok := pub.(interface{ Equal(crypto.PublicKey) bool })
+	if !ok || !key.Equal(cert.PublicKey) {
+		return fail("certificate does not certify the intermediate's key")
+	}
 	return nil
 }
 
@@ -1578,9 +1903,20 @@ func (ca *CA) createSingleIntermediateCertificate(
 
 	// An intermediate is a CA certificate signed by its parent. It is issued
 	// with the same CA profile as the root, so the two cannot drift apart.
-	caProfile, err := ca.Profiles().Get(ProfileNameCA)
-	if err != nil {
-		return nil, err
+	// The TPM endorsement intermediate takes the CA profile plus the
+	// tcg-kp-EKCertificate extended key usage, at path length 0.
+	// That profile is internal (never in the registry), so no general
+	// issuance path can select it.
+	maxPathLen, maxPathLenZero := identity.MaxPathLength, identity.MaxPathLengthZero
+	var caProfile ProfileProvider
+	if identity.IsEndorsementIssuer() {
+		caProfile = NewTPMEndorsementCAProfile()
+		maxPathLen, maxPathLenZero = 0, true
+	} else {
+		caProfile, err = ca.Profiles().Get(ProfileNameCA)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	now := time.Now()
@@ -1600,8 +1936,8 @@ func (ca *CA) createSingleIntermediateCertificate(
 			SANS:           identity.SANS,
 			Valid:          validityDays,
 			IsCA:           true,
-			MaxPathLen:     identity.MaxPathLength,
-			MaxPathLenZero: identity.MaxPathLengthZero,
+			MaxPathLen:     maxPathLen,
+			MaxPathLenZero: maxPathLenZero,
 		},
 		SANS: identity.SANS,
 	})
@@ -1698,6 +2034,19 @@ func (ca *CA) signCSR(ctx context.Context, csrPEM []byte, opts *SignOptions, req
 	return ca.signVerifiedCSR(ctx, csr, opts, request)
 }
 
+// refuseAKProfile returns ErrAKProfileRefused when name selects the tcg-ak or
+// tcg-iak profile. Generic issuance takes a public key without proof that it
+// is resident in a TPM, so attestation key certificates are issued only by
+// device enrollment, which loads those profiles itself and never reaches the
+// generic paths (owner ruling 2026, #3013).
+func refuseAKProfile(name string) error {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case ProfileNameTCGAttestationKey, ProfileNameTCGInitialAK:
+		return ErrAKProfileRefused
+	}
+	return nil
+}
+
 // signVerifiedCSR issues a certificate for a certificate request whose key
 // the caller has already established: a parsed CSR whose signature
 // checked, or a request IssueCertificateForKey assembled for a public key
@@ -1707,6 +2056,11 @@ func (ca *CA) signVerifiedCSR(ctx context.Context, csr *x509.CertificateRequest,
 	// for the issuer's fleet agent claim is refused.
 	if err := checkCSRFleetAgentClaim(csr); err != nil {
 		return nil, err
+	}
+	if opts != nil {
+		if err := refuseAKProfile(opts.Profile); err != nil {
+			return nil, err
+		}
 	}
 
 	// Determine the signing key and issuer certificate. When the caller
@@ -2179,6 +2533,9 @@ func (ca *CA) IssueCertificate(ctx context.Context, request *CertificateRequest)
 func (ca *CA) IssueCertificateWithProfile(ctx context.Context, request *CertificateRequest, profile string) (*IssuedCertificate, error) {
 	if !ca.initialized.Load() {
 		return nil, ErrNotInitialized
+	}
+	if err := refuseAKProfile(profile); err != nil {
+		return nil, err
 	}
 
 	if err := request.Validate(); err != nil {

@@ -24,7 +24,6 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/acme/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
-	"github.com/jeremyhahn/go-xkms/pkg/acme/server"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
@@ -97,7 +96,7 @@ func (s *RestService) KeyChangeHandler(w http.ResponseWriter, r *http.Request) {
 
 	// (2) Check that the payload of the JWS is a well-formed JWS object
 	// The inner JWS is signed with the NEW key, so we must allow all algorithms
-	innerJWS, err := jose.ParseSigned(string(outerPayload), server.AllowedJOSEAlgorithms)
+	innerJWS, err := parseFlattenedJWS(outerPayload)
 	if err != nil {
 		writeError(w, common.MalformedError("Invalid inner JWS", nil))
 		return

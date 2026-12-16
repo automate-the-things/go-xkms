@@ -1,6 +1,6 @@
 # Attestation Verifier — API
 
-> **Status: NORMATIVE** · Feature: `attestation-verifier` · Module: `go-xkms` · Last verified: 2026-10-24
+> **Status: NORMATIVE** · Feature: `attestation-verifier` · Module: `go-xkms` · Last verified: 2026-12-04
 
 Transport shapes:
 [`../key-management/api.md`](../key-management/api.md).
@@ -8,8 +8,9 @@ Transport shapes:
 ## Not a transport of its own
 
 `pkg/attestation` has no REST route, gRPC method, QUIC handler or MCP tool
-(its `appraisal` subpackage's signing-key verbs do; see
-[below](#repository-signing-keys)).
+(its `appraisal` subpackage's signing-key and appraisal verbs do; see
+[below](#repository-signing-keys) and
+[the appraisal section](#endorsements-reference-values-and-quote-appraisal)).
 It runs inside the handler for one existing capability — `SignCSR` — gating
 whether that call succeeds, not exposing a new one. The route itself is
 documented in [`../certificate-authority/api.md`](../certificate-authority/api.md):
@@ -50,8 +51,8 @@ behavior today.
 
 ## Repository signing keys
 
-The repository signing-key verbs (#1697) are the one appraisal capability
-served on every transport. Each acts on the caller's tenant. Without an
+The repository signing-key verbs (#1697) are served on every transport.
+Each acts on the caller's tenant. Without an
 Appraiser wired, each returns `ErrNotConfigured`.
 
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded | Auth |
@@ -61,12 +62,13 @@ Appraiser wired, each returns `ErrNotConfigured`.
 | Read a binding | `GET /api/v1/attestation/signing-keys/binding?repository=` | `GetSigningKeyBinding` | same as REST | `attestation.signing_key.get` | `GetSigningKeyBinding` | `attestation_signing_keys:get` |
 | Remove a binding | `DELETE /api/v1/attestation/signing-keys/binding?repository=` (204) | `DeleteSigningKeyBinding` | same as REST | `attestation.signing_key.delete` | `DeleteSigningKeyBinding` | `attestation_signing_keys:bind` |
 | Resolve a repository's key | `GET /api/v1/attestation/signing-keys/resolve?repository=` | `ResolveSigningKey` | same as REST | `attestation.signing_key.resolve` | `ResolveSigningKey` | `attestation_signing_keys:get` |
+| Sign a release CoRIM | `POST /api/v1/attestation/signing-keys/sign` | `SignReleaseCoRIM` | same as REST (server side) | `attestation.signing_key.sign` | `SignReleaseCoRIM` | `attestation_signing_keys:sign` |
 
 USB returns `ErrNotSupported`. A repository path contains slashes
 (`"org/app"`), so the REST routes take it as the `repository` query
-parameter (`pkg/api/rest/wire/signing_key.go:16`–`:27`). The gRPC methods
-are `pkg/api/grpc/proto/xkmsv1/xkms.proto:1002`–`:1023`. MCP routes them in
-`pkg/api/mcp/server.go:535`–`:539`. The TypeScript SDK serves them as
+parameter (`pkg/api/rest/wire/signing_key.go:16`–`:30`). The gRPC methods
+are `pkg/api/grpc/proto/xkmsv1/xkms.proto:1020`–`:1047`. MCP routes them in
+`pkg/api/mcp/server.go:542`–`:547`. The TypeScript SDK serves them as
 `client.signingKeys` (`sdk/ts/src/clients/signingKey.ts`).
 
 Fields (JSON): a binding is `repository`, `key_id`, `backend` (omitted when
@@ -82,7 +84,103 @@ the release key `release-signing`.
 | get or delete of an unbound repository | `ErrRecordNotFound` | not found (404) |
 
 The classes come from `apierrors.SigningKeySentinelClasses`
-(`pkg/api/apierrors/tables.go:330`).
+(`pkg/api/apierrors/tables.go:332`).
+
+## Endorsements, reference values and quote appraisal
+
+The appraisal verbs of `XKMSService` (`pkg/xkms/servicer_attestation.go`)
+are served over REST, QUIC, MCP, gRPC, the Unix socket and the embedded transport. Routes are declared at
+`pkg/api/rest/routes.go:489-501`, handled in
+`pkg/api/rest/handlers_attestation_appraisal.go:73-128` and called through
+`pkg/api/rest/wire/attestation_appraisal.go:53-132`. Every sdk/go `Client` carries them
+(`transport.Client` embeds `AttestationAppraisalService`, re-exported at
+`sdk/go/attestation_appraisal.go:38`). A write sent to a follower is answered
+with the leader redirect before any other error.
+QUIC rides the same REST wire client
+(`pkg/api/transport/quic/transport_attestation_appraisal.go:26-32`). MCP
+routes the tools in `pkg/api/mcp/server.go:550-557`, handles them in
+`pkg/api/mcp/handlers_attestation_appraisal.go:36-113` and calls them from
+`pkg/api/transport/mcp/transport_attestation_appraisal.go:32-110`.
+
+| Method and path | Verb | REST | gRPC / Unix | QUIC | MCP | Embedded | Auth |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `PUT /api/v1/attestation/endorsements` | `PutAttestationEndorsement` | yes | yes | same as REST | `attestation.endorsement.put` | yes | `attestation_endorsements:create` |
+| `GET /api/v1/attestation/endorsements?kind=` | `ListAttestationEndorsements` | yes | yes | same as REST | `attestation.endorsement.list` | yes | `attestation_endorsements:list` |
+| `DELETE /api/v1/attestation/endorsements?name=` | `DeleteAttestationEndorsement` | yes | yes | same as REST | `attestation.endorsement.delete` | yes | `attestation_endorsements:delete` |
+| `PUT /api/v1/attestation/reference-values` | `PutAttestationReferenceValues` | yes | yes | same as REST | `attestation.reference_values.put` | yes | `attestation_reference_values:create` |
+| `GET /api/v1/attestation/reference-values` | `ListAttestationReferenceValues` | yes | yes | same as REST | `attestation.reference_values.list` | yes | `attestation_reference_values:list` |
+| `GET /api/v1/attestation/reference-values/entry?name=` | `GetAttestationReferenceValues` | yes | yes | same as REST | `attestation.reference_values.get` | yes | `attestation_reference_values:get` |
+| `DELETE /api/v1/attestation/reference-values/entry?name=` | `DeleteAttestationReferenceValues` | yes | yes | same as REST | `attestation.reference_values.delete` | yes | `attestation_reference_values:delete` |
+| `POST /api/v1/attestation/appraise` | `AppraiseAttestationQuote` | yes | yes | same as REST | `attestation.appraise` | yes | `attestation_verifier:verify` |
+
+An MCP delete returns its request; the MCP error codes follow the same
+classes (`pkg/api/mcp/handlers_attestation_appraisal.go:42-50`); a refused
+evidence error's message starts with `EVIDENCE_REFUSED: `.
+
+USB: a USB device holds no tenant endorsements or reference values, so each
+of the 8 verbs returns `ErrNotSupported`
+(`pkg/api/transport/usb/transport_attestation_appraisal.go:29-67`).
+
+### Device evidence
+
+The Verifier appraises quotes only. It does not appraise Android key
+attestation chains or TPM EK certificates: no library method and no verb
+does, and the `android-root` and `ek-root` endorsement kinds are stored for
+the relying party's own use of `pkg/attestation` (`VerifyAndroidDeviceKey`,
+which requires an allow-listed application).
+
+### gRPC and the Unix socket
+
+The gRPC RPCs are declared at `pkg/api/grpc/proto/xkmsv1/xkms.proto:1049-1089`,
+each with a `qrdb.v1.permission` option equal to the Auth column above. The
+`Service` serves them at `pkg/api/grpc/service_attestation_appraisal.go:83-197`
+and classifies errors with the shared table below
+(`pkg/api/grpc/service_attestation_appraisal.go:64-76`). The Unix socket
+registers the same `Service` (`pkg/api/unix/grpc_server.go:337`). The gRPC and
+Unix transports call the RPCs through `pbconv.AttestationAppraisalClient`
+(`pkg/api/grpc/pbconv/attestation_appraisal.go:304`), from
+`pkg/api/transport/grpc/transport_attestation_appraisal.go:27-110` and
+`pkg/api/transport/unix/transport_attestation_appraisal.go:27-110`.
+
+| RPC | Request | Response | Permission |
+| --- | --- | --- | --- |
+| `PutAttestationEndorsement` | `PutAttestationEndorsementRequest` | `AttestationEndorsement` | `attestation_endorsements:create` |
+| `ListAttestationEndorsements` | `ListAttestationEndorsementsRequest` | `ListAttestationEndorsementsResponse` | `attestation_endorsements:list` |
+| `DeleteAttestationEndorsement` | `DeleteAttestationEndorsementRequest` | `DeleteAttestationEndorsementResponse` | `attestation_endorsements:delete` |
+| `PutAttestationReferenceValues` | `PutAttestationReferenceValuesRequest` | `AttestationReferenceValues` | `attestation_reference_values:create` |
+| `GetAttestationReferenceValues` | `GetAttestationReferenceValuesRequest` | `AttestationReferenceValues` | `attestation_reference_values:get` |
+| `ListAttestationReferenceValues` | `ListAttestationReferenceValuesRequest` | `ListAttestationReferenceValuesResponse` | `attestation_reference_values:list` |
+| `DeleteAttestationReferenceValues` | `DeleteAttestationReferenceValuesRequest` | `DeleteAttestationReferenceValuesResponse` | `attestation_reference_values:delete` |
+| `AppraiseAttestationQuote` | `AppraiseAttestationQuoteRequest` | `AttestationResult` | `attestation_verifier:verify` |
+
+The error classes map to gRPC codes: Unavailable to `Unavailable`,
+InvalidArgument to `InvalidArgument`, NotFound to `NotFound`,
+FailedPrecondition to `FailedPrecondition`; an error the table does not
+classify is `Internal`, and a caller without the permission gets
+`PermissionDenied`. A refused evidence error carries `EVIDENCE_REFUSED` in
+its `ErrorInfo`.
+
+Every call is scoped to the caller's tenant. A route is served only when the
+server is built with an `XKMSService`; a service without an Appraiser answers
+503. Deletes answer 204. An appraisal of evidence that does not verify is a
+200 with `verified: false` and the failed checks, not an error.
+
+| Error (`pkg/attestation/appraisal`) | Class | HTTP |
+| --- | --- | --- |
+| `xkms.ErrNotConfigured`, `ErrStoreUnavailable` | Unavailable | 503 |
+| `ErrNilRequest`, `ErrInvalidName`, `ErrInvalidTenant`, `ErrInvalidRepository`, `ErrEndorsementInvalid`, `ErrReferenceValuesRejected`, `ErrInvalidAKIntermediate` | InvalidArgument | 400 |
+| `ErrEvidenceRefused` | InvalidArgument | 400, with `reason` `EVIDENCE_REFUSED` |
+| `ErrRecordNotFound` | NotFound | 404 |
+| `xkms.ErrKeyNotFound` (a repository-signed CoRIM and no release signing key) | FailedPrecondition | 409, under a fixed message without the key ID |
+| `auth.ErrUnauthenticated` (the service's own authorization check) | Unauthenticated | 401, under a fixed message |
+| `qrdbsdk.PermissionDeniedError` (the service's own authorization check) | PermissionDenied | 403, under a fixed message without the authorizer's reason |
+
+The table is `apierrors.AttestationAppraisalSentinelClasses`
+(`pkg/api/apierrors/tables.go:357-380`); REST, MCP and gRPC all classify
+through `apierrors.AttestationAppraisalClassOf` (`pkg/api/apierrors/tables.go:384`).
+A store failure is shown as the bare `ErrStoreUnavailable` and a signer
+refusal without the bound key ID (`apierrors.AttestationAppraisalClientError`,
+`pkg/api/apierrors/tables.go:394`).
 
 ## Host and container evidence (embedded)
 

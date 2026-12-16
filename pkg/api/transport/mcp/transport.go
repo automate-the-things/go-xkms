@@ -131,6 +131,8 @@ var methodMapping = map[string]string{
 	"/api/v1/ca/tcg/sign-csr": "xkms.ca.tcg.sign-csr",
 	"/api/v1/ca/tcg/enroll":   "xkms.ca.tcg.enroll",
 
+	"/api/v1/ca/tcg/enroll/complete": "xkms.ca.tcg.enroll-complete",
+
 	// Attestation
 	"/api/v1/attest": "xkms.attestKey",
 
@@ -692,6 +694,16 @@ func (t *Transport) RotateOTAImageKey(ctx context.Context, req *transport.OTAIma
 	return &result, nil
 }
 
+// ExportOTAImagePublicKey returns the public half of a board's current OTA
+// image-signing key through xkms.exportOTAImagePublicKey.
+func (t *Transport) ExportOTAImagePublicKey(ctx context.Context, req *transport.OTAImageKeyRequest) (*transport.OTAImagePublicKeyResponse, error) {
+	var result transport.OTAImagePublicKeyResponse
+	if err := t.rpcCall(ctx, "xkms.exportOTAImagePublicKey", req, &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
 // SignOTAImage signs an OTA image with the current version of its board's
 // key.
 func (t *Transport) SignOTAImage(ctx context.Context, req *transport.OTAImageSignRequest) (*transport.SignResponse, error) {
@@ -1154,6 +1166,16 @@ func (t *Transport) SignTCGCSR(ctx context.Context, req *transport.SignTCGCSRReq
 func (t *Transport) EnrollDevice(ctx context.Context, req *transport.EnrollDeviceRequest) (*transport.EnrollDeviceResponse, error) {
 	var result transport.EnrollDeviceResponse
 	if err := t.rpcCall(ctx, "xkms.ca.tcg.enroll", req, &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+// CompleteDeviceEnrollment presents the activated secret for a pending
+// enrollment and returns the IAK and IDevID certificates.
+func (t *Transport) CompleteDeviceEnrollment(ctx context.Context, req *transport.CompleteDeviceEnrollmentRequest) (*transport.CompleteDeviceEnrollmentResponse, error) {
+	var result transport.CompleteDeviceEnrollmentResponse
+	if err := t.rpcCall(ctx, "xkms.ca.tcg.enroll-complete", req, &result); err != nil {
 		return nil, err
 	}
 	return &result, nil
@@ -2058,6 +2080,26 @@ func (t *Transport) ListTenants(ctx context.Context) (*transport.ListTenantsResp
 func (t *Transport) DeleteTenant(ctx context.Context, tenantID string) error {
 	params := map[string]string{"tenant_id": tenantID}
 	return t.rpcCall(ctx, "xkms.deleteTenant", params, nil)
+}
+
+// PairDevice pairs req's device into the caller's tenant device registry
+// (device.pair), gated on device:pair.
+func (t *Transport) PairDevice(ctx context.Context, req *transport.PairDeviceRequest) (*transport.PairDeviceResponse, error) {
+	if req == nil {
+		return nil, transport.ErrInvalidRequest
+	}
+	var result transport.PairDeviceResponse
+	if err := t.rpcCall(ctx, "device.pair", req, &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+// RevokeDevice revokes the caller's tenant's device deviceID
+// (device.revoke), gated on device:revoke.
+func (t *Transport) RevokeDevice(ctx context.Context, deviceID string) error {
+	params := map[string]string{"id": deviceID}
+	return t.rpcCall(ctx, "device.revoke", params, nil)
 }
 
 // UpdateTenantEntitlements updates a tenant's feature entitlements.

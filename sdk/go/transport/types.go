@@ -43,6 +43,7 @@ type ExportKeyResponse = pkgtransport.ExportKeyResponse
 type RotateKeyRequest = pkgtransport.RotateKeyRequest
 type RotateKeyResponse = pkgtransport.RotateKeyResponse
 type OTAImageKeyRequest = pkgtransport.OTAImageKeyRequest
+type OTAImagePublicKeyResponse = pkgtransport.OTAImagePublicKeyResponse
 type OTAImageSignRequest = pkgtransport.OTAImageSignRequest
 type GetImportParametersRequest = pkgtransport.GetImportParametersRequest
 type GetImportParametersResponse = pkgtransport.GetImportParametersResponse
@@ -144,6 +145,8 @@ type SignTCGCSRRequest = pkgtransport.SignTCGCSRRequest
 type SignTCGCSRResponse = pkgtransport.SignTCGCSRResponse
 type EnrollDeviceRequest = pkgtransport.EnrollDeviceRequest
 type EnrollDeviceResponse = pkgtransport.EnrollDeviceResponse
+type CompleteDeviceEnrollmentRequest = pkgtransport.CompleteDeviceEnrollmentRequest
+type CompleteDeviceEnrollmentResponse = pkgtransport.CompleteDeviceEnrollmentResponse
 type IssueLAKCertificateRequest = pkgtransport.IssueLAKCertificateRequest
 type IssueLAKCertificateResponse = pkgtransport.IssueLAKCertificateResponse
 
@@ -262,7 +265,10 @@ type RevokeKeyRequest = pkgtransport.RevokeKeyRequest
 type RevokeKeyResponse = pkgtransport.RevokeKeyResponse
 type UpdateKeyStatusRequest = pkgtransport.UpdateKeyStatusRequest
 type UpdateKeyStatusResponse = pkgtransport.UpdateKeyStatusResponse
+type ScheduleKeyDeletionRequest = pkgtransport.ScheduleKeyDeletionRequest
+type KeyDeletionResponse = pkgtransport.KeyDeletionResponse
 type KeyMetadata = pkgtransport.KeyMetadata
+type KeyUsageStats = pkgtransport.KeyUsageStats
 type KeyMetadataResponse = pkgtransport.KeyMetadataResponse
 type UpdateKeyMetadataRequest = pkgtransport.UpdateKeyMetadataRequest
 type KeyPolicy = pkgtransport.KeyPolicy
@@ -367,6 +373,23 @@ type ListSigningKeyBindingsResponse = pkgtransport.ListSigningKeyBindingsRespons
 type DeleteSigningKeyBindingRequest = pkgtransport.DeleteSigningKeyBindingRequest
 type ResolveSigningKeyRequest = pkgtransport.ResolveSigningKeyRequest
 type SigningKeyResolution = pkgtransport.SigningKeyResolution
+type SignReleaseCoRIMRequest = pkgtransport.SignReleaseCoRIMRequest
+type SignReleaseCoRIMResponse = pkgtransport.SignReleaseCoRIMResponse
+
+// Attestation appraisal types (the verifier's endorsements, reference
+// values and quote appraisal).
+type AttestationEndorsement = pkgtransport.AttestationEndorsement
+type PutAttestationEndorsementRequest = pkgtransport.PutAttestationEndorsementRequest
+type ListAttestationEndorsementsRequest = pkgtransport.ListAttestationEndorsementsRequest
+type ListAttestationEndorsementsResponse = pkgtransport.ListAttestationEndorsementsResponse
+type DeleteAttestationEndorsementRequest = pkgtransport.DeleteAttestationEndorsementRequest
+type AttestationReferenceValues = pkgtransport.AttestationReferenceValues
+type PutAttestationReferenceValuesRequest = pkgtransport.PutAttestationReferenceValuesRequest
+type GetAttestationReferenceValuesRequest = pkgtransport.GetAttestationReferenceValuesRequest
+type ListAttestationReferenceValuesResponse = pkgtransport.ListAttestationReferenceValuesResponse
+type DeleteAttestationReferenceValuesRequest = pkgtransport.DeleteAttestationReferenceValuesRequest
+type AppraiseAttestationQuoteRequest = pkgtransport.AppraiseAttestationQuoteRequest
+type AttestationResult = pkgtransport.AttestationResult
 type OIDCDeviceLogin = pkgtransport.OIDCDeviceLogin
 type OIDCAccessToken = pkgtransport.OIDCAccessToken
 
