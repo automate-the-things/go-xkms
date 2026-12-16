@@ -29,7 +29,14 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/rand"
 	"github.com/jeremyhahn/go-xkms/pkg/signing"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
+	pkgxkms "github.com/jeremyhahn/go-xkms/pkg/xkms"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
+	"github.com/jeremyhahn/go-xkms/sdk/go/transport/embedded"
+	"github.com/jeremyhahn/go-xkms/sdk/go/transport/grpc"
+	"github.com/jeremyhahn/go-xkms/sdk/go/transport/mcp"
+	"github.com/jeremyhahn/go-xkms/sdk/go/transport/quic"
+	"github.com/jeremyhahn/go-xkms/sdk/go/transport/rest"
+	"github.com/jeremyhahn/go-xkms/sdk/go/transport/unix"
 )
 
 // Shamir secret sharing types and functions re-exported via go-qrdb/sdk/go.
@@ -230,10 +237,38 @@ func (s *XKMSSigner) KeyStore() types.StoreType {
 	return s.keyStore
 }
 
-// KMSKey returns the backend's proof of the store that holds the key,
-// with this signer as the one that signs (image.KMSSigner).
+// KMSKey returns the proof of the store that holds the key, with this
+// signer as the one that signs (image.KMSSigner). The store is the server's
+// statement only when the client is one of the SDK's own network
+// transports, which reach an xkms server that refuses a Sign whose KeyStore
+// no longer matches the backend, or the embedded transport over go-xkms's
+// own service. Any other client (a caller-written Client, a wrapper around a
+// transport, or the embedded transport over a caller-supplied servicer) could report any store while signing with an
+// in-memory key, so its key names StoreUnknown and an image signer refuses
+// it.
 func (s *XKMSSigner) KMSKey() kmsprovenance.Key {
-	return kmsprovenance.New(s.KeyStore(), s)
+	store := types.StoreUnknown
+	if serverTransport(s.client) {
+		store = s.keyStore
+	}
+	return kmsprovenance.New(store, s)
+}
+
+// serverTransport reports whether client is exactly one of the SDK's
+// network transports to an xkms server, or the embedded transport over
+// go-xkms's own service. The match is on the concrete type, so a caller type
+// that embeds a transport and overrides GetBackend or Sign does not match,
+// and neither does the embedded transport over a caller-supplied servicer.
+// A test in this package may replace it.
+var serverTransport = func(client Client) bool {
+	switch c := client.(type) {
+	case *grpc.Transport, *rest.Transport, *unix.Transport, *quic.Transport, *mcp.Transport:
+		return true
+	case *embedded.Transport:
+		_, ok := c.Service().(*pkgxkms.XKMSService)
+		return ok
+	}
+	return false
 }
 
 // Sign signs the digest with the XKMS-managed key. The rand parameter is
