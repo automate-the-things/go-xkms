@@ -30,16 +30,26 @@ services:
   test:
     build:
       context: ../../../..
-      dockerfile: test/integration/pkcs11/Dockerfile
+      dockerfile: test/integration/Dockerfile.suite
       secrets:
         - gomodauth
+        - apt_proxy
     depends_on:
       tpm-simulator:
         condition: service_healthy
     environment:
       - TPM2_SIMULATOR_HOST=tpm-simulator
       - TPM2_SIMULATOR_PORT=2421
+      - SOFTHSM2_CONF=/etc/softhsm/softhsm2.conf
+    image: go-xkms-integration-suite:${XKMS_IMAGE_TAG:-latest}
     working_dir: /app
+    volumes:
+      - gocache:/root/.cache/go-build
+
+volumes:
+  gocache:
+    external: true
+    name: ${XKMS_GOCACHE_VOLUME:-go-xkms-gocache-latest}
 
 # Staged by `make stage-gomodauth` (dependency-resolution.md §6) into the
 # gitignored build/docker/devcontainer/gomodauth.env; empty when no Gitea credentials are
@@ -48,3 +58,7 @@ services:
 secrets:
   gomodauth:
     file: ../../../../build/docker/devcontainer/gomodauth.env
+  # Ruling 888: the pool's LAN apt cache as a BuildKit secret, which no
+  # layer and no history entry keeps; unset on a hosted runner, it is empty.
+  apt_proxy:
+    environment: DEVCACHE_APT_PROXY

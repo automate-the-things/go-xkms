@@ -19,12 +19,14 @@ import (
 	"log/slog"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	tpm2backend "github.com/jeremyhahn/go-xkms/pkg/backend/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/ca/provider"
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
+	"github.com/jeremyhahn/go-xkms/pkg/devicereg"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/oidc/credential"
@@ -84,6 +86,11 @@ type Deps struct {
 	// Enables key versions, trust roots and the Password Manager; with CA and Storage, the Certificate Authority;
 	// with TPMBackend, the TPM policy service.
 	DAOs *qrdbsdk.DAOFactory
+
+	// ResultIssuer signs the per-layer attestation results the attestation
+	// appraiser issues after each appraisal. Optional: without it the
+	// appraiser issues none.
+	ResultIssuer appraisal.ResultIssuer
 
 	// TPMBackend is the TPM2 key backend. With DAOs it enables
 	// the TPM policy service, which Build installs as the backend's scope
@@ -168,6 +175,12 @@ type Stores struct {
 	// TrustRoots is the platform trust-root store.
 	TrustRoots *truststore.DAOStore
 
+	// Devices is the tenant-scoped paired-device registry.
+	Devices *devicereg.Registry
+
+	// AttestationAppraiser is the attestation Verifier's appraiser.
+	AttestationAppraiser *appraisal.Appraiser
+
 	// Disabled holds one *FeatureDisabledError or *FeatureBuildError per
 	// feature Build left off.
 	Disabled []error
@@ -178,7 +191,7 @@ type Stores struct {
 // each on its datastore and sets d.DAOs to the factory serving them before
 // Build; a root that opens none leaves those features off.
 func Databases(d Deps) []string {
-	databases := []string{keyversion.DatabaseName, keypolicy.DatabaseName, sshrecords.DatabaseName, staticpw.DatabaseName, truststore.DatabaseName}
+	databases := []string{keyversion.DatabaseName, keypolicy.DatabaseName, sshrecords.DatabaseName, staticpw.DatabaseName, truststore.DatabaseName, devicereg.DatabaseName, appraisal.DatabaseName}
 	if d.CA != nil {
 		databases = append(databases, certstore.DatabaseName)
 	}
@@ -286,6 +299,17 @@ func Build(ctx context.Context, d Deps) (*Stores, error) {
 		})
 	}
 
+	if b.need(FeatureDevices, d.DAOs != nil, "DAO factory") {
+		st.Devices = built(b, FeatureDevices, func() (*devicereg.Registry, error) {
+			return BuildDeviceRegistry(d.DAOs)
+		})
+	}
+	if b.need(FeatureAttestationAppraisal, d.DAOs != nil, "DAO factory") {
+		st.AttestationAppraiser = built(b, FeatureAttestationAppraisal, func() (*appraisal.Appraiser, error) {
+			return BuildAttestationAppraiser(d.DAOs, d.Service, d.ResultIssuer)
+		})
+	}
+
 	if b.need(FeatureOIDCCredentials, d.BarrierRegistry != nil, "barrier registry") &&
 		b.need(FeatureOIDCCredentials, d.Leases != nil, "qrdb coordination") {
 		st.OIDCCredentials = built(b, FeatureOIDCCredentials, func() (*credential.Service, error) {
@@ -337,6 +361,14 @@ func (st *Stores) Wire(svc *xkms.XKMSService) {
 	}
 	if st.TrustRoots != nil {
 		svc.SetTrustRootStore(st.TrustRoots)
+	}
+	if st.Devices != nil {
+		svc.SetDeviceRegistry(st.Devices)
+	}
+	// An appraiser the host installed itself (SetAttestationAppraiser)
+	// holds bindings the composed one has never seen: keep it.
+	if st.AttestationAppraiser != nil && svc.AttestationAppraiser() == nil {
+		svc.SetAttestationAppraiser(st.AttestationAppraiser)
 	}
 	if st.OIDCCredentials != nil {
 		svc.SetOIDCCredentialService(st.OIDCCredentials)
