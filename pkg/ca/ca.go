@@ -293,6 +293,13 @@ type CA struct {
 	rootCert         *x509.Certificate
 	intermediateCert *x509.Certificate
 
+	// endorsementCert is the TPM endorsement intermediate's certificate,
+	// held apart from the CN-keyed issued-certificate store (where an
+	// issuance or import under the same common name replaces the record).
+	// It is set by Init when the intermediate is created and by Load only
+	// after verifyEndorsementIssuer accepts the stored copy.
+	endorsementCert *x509.Certificate
+
 	// Revocation tracking
 	revocations      map[string]*RevocationInfo
 	revocationsMutex sync.RWMutex
@@ -968,7 +975,7 @@ func (ca *CA) Load(ctx context.Context) error {
 		// transport certificates — are guaranteed usable after Load.
 		for _, intermediate := range ca.config.IntermediateIdentities() {
 			cn := intermediate.Subject.CommonName
-			if cn == issuingIdentity.Subject.CommonName {
+			if cn == issuingIdentity.Subject.CommonName || intermediate.IsEndorsementIssuer() {
 				continue
 			}
 			if _, err := ca.certStore.GetCertificate(cn); err != nil {
@@ -987,6 +994,13 @@ func (ca *CA) Load(ctx context.Context) error {
 				return &errs.Detail{Err: ErrKeyStoreRequired, Detail: fmt.Sprintf("intermediate %q key not found: %v", cn, err)}
 			}
 		}
+	}
+
+	// The TPM endorsement intermediate is verified against the root, or
+	// provisioned under the existing root when a deployment that predates it
+	// has none: the root and the other intermediates are never reissued.
+	if err := ca.loadEndorsementIssuer(ctx); err != nil {
+		return err
 	}
 
 	// Replay the revocation records persisted to the revocation store. A
@@ -1613,18 +1627,12 @@ func (ca *CA) createIntermediateCertificates(ctx context.Context) error {
 		return ErrInvalidConfig
 	}
 
-	rootAttrs, err := rootIdentity.ToKeyAttributes(ctx)
-	if err != nil {
-		return &errs.Wrapped{Msg: "failed to get root key attributes", Err: err}
-	}
-
-	rootBackend, err := ca.resolveKeyBackend(rootAttrs.StoreType)
+	// rootSigner applies the KeyTypeCA default the root key was generated
+	// under, so a root whose keys leave key-type unset (DefaultKeyConfig)
+	// resolves its signer.
+	parentSigner, err := ca.rootSigner(ctx)
 	if err != nil {
 		return err
-	}
-	parentSigner, err := rootBackend.Signer(ctx, rootAttrs)
-	if err != nil {
-		return &errs.Wrapped{Msg: "failed to get root signer", Err: err}
 	}
 
 	parentCert := ca.rootCert
@@ -1682,6 +1690,9 @@ func (ca *CA) createIntermediateCertificates(ctx context.Context) error {
 		if i+1 == ca.config.SelectedCA {
 			ca.intermediateCert = cert
 		}
+		if identity.IsEndorsementIssuer() {
+			ca.endorsementCert = cert
+		}
 
 		// getCAKeyAttributes applies the KeyTypeCA default the key was
 		// generated under, so an identity whose keys leave key-type unset
@@ -1712,8 +1723,10 @@ func (ca *CA) createIntermediateCertificates(ctx context.Context) error {
 	}
 
 	// If no intermediate was selected, use the last one that is not the
-	// TPM endorsement intermediate.
-	if ca.intermediateCert == nil && len(intermediateIdentities) > 0 {
+	// TPM endorsement intermediate. A selected root (SelectedCA 0) stays the
+	// issuing CA: getSigner returns the root key, so its certificate must be
+	// the root's.
+	if ca.intermediateCert == nil && ca.config.SelectedCA != 0 && len(intermediateIdentities) > 0 {
 		lastIdentity := &intermediateIdentities[len(intermediateIdentities)-1]
 		for i := len(intermediateIdentities) - 1; i >= 0; i-- {
 			if !intermediateIdentities[i].IsEndorsementIssuer() {
@@ -1774,15 +1787,17 @@ func (ca *CA) createSingleIntermediateCertificate(
 	// with the same CA profile as the root, so the two cannot drift apart.
 	// The TPM endorsement intermediate takes the CA profile plus the
 	// tcg-kp-EKCertificate extended key usage, at path length 0.
-	profileName := ProfileNameCA
+	// Its profile is internal (never in the registry).
 	maxPathLen, maxPathLenZero := identity.MaxPathLength, identity.MaxPathLengthZero
+	var caProfile ProfileProvider
 	if identity.IsEndorsementIssuer() {
-		profileName = ProfileNameTPMEndorsementCA
+		caProfile = newTPMEndorsementCAProfile()
 		maxPathLen, maxPathLenZero = 0, true
-	}
-	caProfile, err := ca.Profiles().Get(profileName)
-	if err != nil {
-		return nil, err
+	} else {
+		caProfile, err = ca.Profiles().Get(ProfileNameCA)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	now := time.Now()
@@ -1812,6 +1827,119 @@ func (ca *CA) createSingleIntermediateCertificate(
 	}
 
 	return cert, nil
+}
+
+
+// rootSigner returns the root CA's signer, resolved with the KeyTypeCA
+// default the root key was generated under (getCAKeyAttributes).
+func (ca *CA) rootSigner(ctx context.Context) (crypto.Signer, error) {
+	rootIdentity := ca.config.RootIdentity()
+	if rootIdentity == nil {
+		return nil, ErrInvalidConfig
+	}
+	rootAttrs, err := ca.getCAKeyAttributes(ctx, rootIdentity)
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "failed to get root key attributes", Err: err}
+	}
+	rootBackend, err := ca.resolveKeyBackend(rootAttrs.StoreType)
+	if err != nil {
+		return nil, err
+	}
+	signer, err := rootBackend.Signer(ctx, rootAttrs)
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "failed to get root signer", Err: err}
+	}
+	return signer, nil
+}
+
+// loadEndorsementIssuer loads the TPM endorsement intermediate's certificate
+// during Load and holds it in ca.endorsementCert once verifyEndorsementIssuer
+// accepts it. A hierarchy without the intermediate is a no-op. When the store
+// has no certificate under its common name (a deployment that predates the
+// intermediate), the intermediate alone is provisioned under the existing
+// root: the root and the other intermediates keep their serials. The caller
+// holds ca.mu.
+func (ca *CA) loadEndorsementIssuer(ctx context.Context) error {
+	identity := ca.config.EndorsementIdentity()
+	if identity == nil {
+		return nil
+	}
+	cn := identity.Subject.CommonName
+	cert, err := ca.certStore.GetCertificate(cn)
+	if err != nil {
+		lookupErr := wrapCertLookupError(fmt.Sprintf("tpm endorsement intermediate %q certificate", cn), err)
+		if !errors.Is(lookupErr, ErrCertificateNotFound) {
+			return lookupErr
+		}
+		cert, err = ca.provisionEndorsementIssuer(ctx, identity)
+		if err != nil {
+			return err
+		}
+	}
+	attrs, err := ca.getCAKeyAttributes(ctx, identity)
+	if err != nil {
+		return &errs.Wrapped{Msg: fmt.Sprintf("failed to get tpm endorsement intermediate %q key attributes", cn), Err: err}
+	}
+	backend, err := ca.resolveKeyBackend(attrs.StoreType)
+	if err != nil {
+		return err
+	}
+	signer, err := backend.Signer(ctx, attrs)
+	if err != nil {
+		return &errs.Detail{Err: ErrKeyStoreRequired, Detail: fmt.Sprintf("tpm endorsement intermediate %q key not found: %v", cn, err)}
+	}
+	if err := ca.verifyEndorsementIssuer(cert, signer.Public()); err != nil {
+		return err
+	}
+	ca.endorsementCert = cert
+	return nil
+}
+
+// provisionEndorsementIssuer creates and stores the TPM endorsement
+// intermediate under the already loaded root. The caller holds ca.mu.
+func (ca *CA) provisionEndorsementIssuer(ctx context.Context, identity *Identity) (*x509.Certificate, error) {
+	rootSigner, err := ca.rootSigner(ctx)
+	if err != nil {
+		return nil, err
+	}
+	cert, err := ca.createSingleIntermediateCertificate(ctx, identity, ca.rootCert, rootSigner)
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: fmt.Sprintf("failed to provision tpm endorsement intermediate %q", identity.Subject.CommonName), Err: err}
+	}
+	if auditErr := ca.emitAudit(ctx, auditActionCAInit, auditResourceCA, identity.Subject.CommonName); auditErr != nil {
+		return nil, auditErr
+	}
+	if err := ca.certStore.StoreCertificate(cert); err != nil {
+		return nil, &errs.Wrapped{Msg: fmt.Sprintf("failed to store tpm endorsement intermediate %q certificate", identity.Subject.CommonName), Err: err}
+	}
+	return cert, nil
+}
+
+// verifyEndorsementIssuer refuses, with ErrEndorsementIssuerInvalid, a
+// certificate that is not this CA's TPM endorsement intermediate: one whose
+// public key is not the intermediate's key, that the root did not sign, or
+// that is not an EK-only CA at path length 0 (TCG EK Credential Profile v2.6
+// §3.2.16).
+func (ca *CA) verifyEndorsementIssuer(cert *x509.Certificate, key crypto.PublicKey) error {
+	if cert == nil {
+		return &errs.Detail{Err: ErrEndorsementIssuerInvalid, Detail: "no certificate"}
+	}
+	cn := cert.Subject.CommonName
+	pub, ok := key.(interface{ Equal(crypto.PublicKey) bool })
+	if !ok || !pub.Equal(cert.PublicKey) {
+		return &errs.Detail{Err: ErrEndorsementIssuerInvalid, Detail: fmt.Sprintf("certificate %q does not certify the intermediate's key", cn)}
+	}
+	if ca.rootCert == nil {
+		return &errs.Detail{Err: ErrEndorsementIssuerInvalid, Detail: "no root certificate"}
+	}
+	if err := cert.CheckSignatureFrom(ca.rootCert); err != nil {
+		return &errs.Joined{Lead: ErrEndorsementIssuerInvalid, Detail: fmt.Sprintf("certificate %q is not signed by the root", cn), Cause: err}
+	}
+	if !isEndorsementIssuer(cert) || !cert.BasicConstraintsValid || cert.MaxPathLen != 0 ||
+		cert.KeyUsage&x509.KeyUsageCertSign == 0 || len(cert.ExtKeyUsage) != 0 || len(cert.UnknownExtKeyUsage) != 1 {
+		return &errs.Detail{Err: ErrEndorsementIssuerInvalid, Detail: fmt.Sprintf("certificate %q is not an EK-only CA at path length 0", cn)}
+	}
+	return nil
 }
 
 // determineSignatureAlgorithm returns the appropriate signature algorithm for the given public key.

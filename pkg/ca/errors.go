@@ -405,6 +405,12 @@ var (
 	// by the TPM endorsement intermediate, which issues EK certificates only.
 	ErrEndorsementIssuerEKOnly = errors.New("ca: the tpm endorsement intermediate issues EK certificates only")
 
+	// ErrEndorsementIssuerInvalid indicates the stored TPM endorsement
+	// intermediate certificate is not the one the root issued for the
+	// intermediate's key at path length 0 with the tcg-kp-EKCertificate
+	// extended key usage alone.
+	ErrEndorsementIssuerInvalid = errors.New("ca: the tpm endorsement intermediate certificate is invalid")
+
 	// ErrEndorsementIssuerNotConfigured indicates an EK certificate was
 	// requested from a CA whose hierarchy has no TPM endorsement
 	// intermediate. EK issuance never falls back to the TLS issuer.

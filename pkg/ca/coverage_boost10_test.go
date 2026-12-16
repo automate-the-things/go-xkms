@@ -53,8 +53,8 @@ func TestCreateIntermediateCertificates_NoSelectedCA_B10(t *testing.T) {
 	config.Identity[0].Keys[0].KeyType = "CA"
 	config.Identity[1].Subject.CommonName = "NoSelCA Intermediate B10"
 	config.Identity[1].Keys[0].KeyType = "CA"
-	// SelectedCA=0 means "use root"; the intermediate loop stores no
-	// intermediate cert in ca.intermediateCert, triggering the fallback.
+	// SelectedCA=0 means "use root": the root stays the issuing CA, never
+	// the last intermediate, since getSigner returns the root key.
 	config.SelectedCA = 0
 
 	ca := &CA{
@@ -67,9 +67,15 @@ func TestCreateIntermediateCertificates_NoSelectedCA_B10(t *testing.T) {
 		profiles:    NewDefaultProfileRegistry(),
 	}
 	require.NoError(t, ca.Init(context.Background()))
-	// After Init the fallback must have populated intermediateCert.
-	assert.NotNil(t, ca.intermediateCert)
-	assert.Equal(t, "NoSelCA Intermediate B10", ca.intermediateCert.Subject.CommonName)
+	assert.Nil(t, ca.intermediateCert)
+	assert.Equal(t, "NoSelCA Root B10", ca.getIssuingCertificate().Subject.CommonName)
+
+	// Ordinary issuance pairs the selected key with its own certificate.
+	signer, err := ca.getSigner(context.Background())
+	require.NoError(t, err)
+	pub, ok := signer.Public().(interface{ Equal(crypto.PublicKey) bool })
+	require.True(t, ok)
+	assert.True(t, pub.Equal(ca.getIssuingCertificate().PublicKey), "issuing certificate certifies the signer's key")
 }
 
 // =============================================================================

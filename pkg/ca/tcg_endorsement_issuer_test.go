@@ -22,6 +22,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/pkg/certstore"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -58,11 +62,9 @@ func withTestEndorsementIdentity(cfg *MultiIdentityCAConfig) {
 // with test key types: root, TLS intermediate (issuing) and the TPM
 // endorsement intermediate.
 func defaultEndorsementTestConfig() *MultiIdentityCAConfig {
-	cfg := DefaultMultiIdentityCAConfigWithIntermediate()
-	for i := range cfg.Identity {
-		cfg.Identity[i].Keys[0].KeyType = "CA"
-	}
-	return cfg
+	// The unmodified default: its keys leave key-type unset, so Init must
+	// resolve every CA signer with the KeyTypeCA default.
+	return DefaultMultiIdentityCAConfigWithIntermediate()
 }
 
 // issueDefaultEK issues an EK certificate from testCA's own issuers.
@@ -104,6 +106,90 @@ func TestDefaultConfig_CreatesEndorsementIntermediateUnderRoot(t *testing.T) {
 	require.NotNil(t, testCA.intermediateCert)
 	assert.Equal(t, "Intermediate CA", testCA.intermediateCert.Subject.CommonName)
 	assert.Error(t, endorsement.CheckSignatureFrom(testCA.intermediateCert))
+}
+
+
+// caOverStores builds an uninitialized CA over existing key and certificate
+// stores, as a restart does.
+func caOverStores(cfg *MultiIdentityCAConfig, backend xkms.Backend, cs certstore.CertStore) *CA {
+	return &CA{
+		config:          cfg,
+		keyStore:        backend,
+		keystoreMap:     map[types.StoreType]xkms.Backend{types.StoreSoftware: backend},
+		certStore:       cs,
+		revocationStore: storage.NewMemory(),
+		revocations:     make(map[string]*RevocationInfo),
+		serialGen:       NewSerialGenerator(NewMemoryStorage()),
+		profiles:        NewDefaultProfileRegistry(),
+	}
+}
+
+func TestEndorsementIssuerCertificate_NotReplacedThroughTheCertStore(t *testing.T) {
+	testCA, backend, cs := newClusterTestCA(t, defaultEndorsementTestConfig())
+	original, err := testCA.EndorsementIssuerCertificate()
+	require.NoError(t, err)
+
+	// A CA certificate carrying the EK OID under the same common name, for
+	// another key, replaces the store's record.
+	otherKey := generateTestECDSAKey(t)
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(99),
+		Subject:               original.Subject,
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign,
+		UnknownExtKeyUsage:    tcgEKCertificateExtKeyUsage(),
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+		MaxPathLenZero:        true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, otherKey.Public(), otherKey)
+	require.NoError(t, err)
+	replacement, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	require.NoError(t, cs.StoreCertificate(replacement))
+	stored, err := cs.GetCertificate(original.Subject.CommonName)
+	require.NoError(t, err)
+	require.Equal(t, replacement.Raw, stored.Raw, "the store's record was replaced")
+
+	// The running CA still returns, and signs EKs under, the original.
+	got, err := testCA.EndorsementIssuerCertificate()
+	require.NoError(t, err)
+	assert.Equal(t, original.Raw, got.Raw)
+	ek := issueDefaultEK(t, testCA)
+	require.NoError(t, ek.CheckSignatureFrom(original))
+
+	// A restart refuses the replacement instead of trusting it.
+	err = caOverStores(defaultEndorsementTestConfig(), backend, cs).Load(context.Background())
+	require.ErrorIs(t, err, ErrEndorsementIssuerInvalid)
+}
+
+func TestLoad_ProvisionsOnlyTheMissingEndorsementIntermediate(t *testing.T) {
+	// A deployment that predates the intermediate: root plus TLS
+	// intermediate only.
+	cfg := DefaultMultiIdentityCAConfigWithIntermediate()
+	cfg.Identity = cfg.Identity[:2]
+	_, backend, cs := newClusterTestCA(t, cfg)
+	rootBefore, err := cs.GetCertificate("Root CA")
+	require.NoError(t, err)
+	tlsBefore, err := cs.GetCertificate("Intermediate CA")
+	require.NoError(t, err)
+
+	restarted := caOverStores(defaultEndorsementTestConfig(), backend, cs)
+	require.NoError(t, restarted.Load(context.Background()))
+
+	rootAfter, err := cs.GetCertificate("Root CA")
+	require.NoError(t, err)
+	tlsAfter, err := cs.GetCertificate("Intermediate CA")
+	require.NoError(t, err)
+	assert.Equal(t, rootBefore.Raw, rootAfter.Raw, "root not reissued")
+	assert.Equal(t, tlsBefore.Raw, tlsAfter.Raw, "TLS intermediate not reissued")
+
+	endorsement, err := restarted.EndorsementIssuerCertificate()
+	require.NoError(t, err)
+	require.NoError(t, endorsement.CheckSignatureFrom(rootBefore))
+	ek := issueDefaultEK(t, restarted)
+	require.NoError(t, ek.CheckSignatureFrom(endorsement))
 }
 
 func TestIssueEKCertificate_DefaultConfigChainsToEndorsementIntermediate(t *testing.T) {
@@ -185,12 +271,19 @@ func TestEndorsementIntermediate_TenantSignerIsRefusedForAK(t *testing.T) {
 	testCA, _, _ := newClusterTestCA(t, defaultEndorsementTestConfig())
 	issuer := endorsementIssuer(t, testCA)
 
-	_, err := testCA.IssueAKCertificate(context.Background(), &CertificateRequest{
+	request := &CertificateRequest{
 		TenantID:   testTenant,
 		Subject:    Subject{CommonName: "ak-refused"},
 		Signer:     issuer.Signer,
 		IssuerCert: issuer.Certificate,
-	}, generateTestECDSAKey(t).Public())
+	}
+	// resolveTCGSigner refuses it before anything is built.
+	for _, purpose := range []tcgCredentialPurpose{tcgPurposeAttestation, tcgPurposeDeviceIdentity} {
+		_, _, _, err := testCA.resolveTCGSigner(context.Background(), request, purpose)
+		require.ErrorIs(t, err, ErrEndorsementIssuerEKOnly)
+	}
+	// Issuer.Sign refuses it too, whichever path built the template.
+	_, err := issuer.Sign(rand.Reader, &x509.Certificate{SerialNumber: big.NewInt(7), Subject: pkix.Name{CommonName: "ak-refused"}}, generateTestECDSAKey(t).Public())
 	require.ErrorIs(t, err, ErrEndorsementIssuerEKOnly)
 }
 

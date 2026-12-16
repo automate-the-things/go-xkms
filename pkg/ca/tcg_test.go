@@ -188,6 +188,38 @@ func createSelfSignedCACert(t *testing.T, key crypto.Signer) *x509.Certificate {
 	return cert
 }
 
+
+// createSelfSignedEKCACert creates a self-signed EK-only CA certificate (the
+// tcg-kp-EKCertificate extended key usage, path length 0), the issuer a
+// caller-supplied signer must present for IssueEKCertificate.
+func createSelfSignedEKCACert(t *testing.T, key crypto.Signer) *x509.Certificate {
+	t.Helper()
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject: pkix.Name{
+			CommonName:   "Test TCG CA",
+			Organization: []string{"Test Org"},
+		},
+		NotBefore:             time.Now().Add(-1 * time.Hour),
+		NotAfter:              time.Now().Add(10 * 365 * 24 * time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		UnknownExtKeyUsage:    tcgEKCertificateExtKeyUsage(),
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+		MaxPathLen:            0,
+		MaxPathLenZero:        true,
+	}
+	certDER, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+	if err != nil {
+		t.Fatalf("failed to create EK CA cert: %v", err)
+	}
+	cert, err := x509.ParseCertificate(certDER)
+	if err != nil {
+		t.Fatalf("failed to parse EK CA cert: %v", err)
+	}
+	return cert
+}
+
 // createTestCertRequest creates a CertificateRequest with external signer for testing.
 func createTestCertRequest(t *testing.T, signer crypto.Signer, issuerCert *x509.Certificate) *CertificateRequest {
 	t.Helper()
@@ -236,7 +268,7 @@ func hasEKUOID(cert *x509.Certificate, oid asn1.ObjectIdentifier) bool {
 func TestIssueEKCertificate_ExternalSigner_ECDSA(t *testing.T) {
 	ca := createTestCAForTCG(t)
 	signerKey := generateTestECDSAKey(t)
-	issuerCert := createSelfSignedCACert(t, signerKey)
+	issuerCert := createSelfSignedEKCACert(t, signerKey)
 
 	// Generate EK key pair (RSA is typical for EKs, but ECDSA also valid)
 	ekKey := generateTestECDSAKey(t)
@@ -295,7 +327,7 @@ func TestIssueEKCertificate_ExternalSigner_ECDSA(t *testing.T) {
 func TestIssueEKCertificate_ExternalSigner_RSA(t *testing.T) {
 	ca := createTestCAForTCG(t)
 	signerKey := generateTestRSAKey(t)
-	issuerCert := createSelfSignedCACert(t, signerKey)
+	issuerCert := createSelfSignedEKCACert(t, signerKey)
 
 	ekKey := generateTestRSAKey(t)
 
@@ -325,7 +357,7 @@ func TestIssueEKCertificate_ExternalSigner_RSA(t *testing.T) {
 func TestIssueEKCertificate_WithExtensions(t *testing.T) {
 	ca := createTestCAForTCG(t)
 	signerKey := generateTestECDSAKey(t)
-	issuerCert := createSelfSignedCACert(t, signerKey)
+	issuerCert := createSelfSignedEKCACert(t, signerKey)
 
 	ekKey := generateTestECDSAKey(t)
 
@@ -398,7 +430,7 @@ func countExtensionOID(cert *x509.Certificate, oid asn1.ObjectIdentifier) int {
 func TestIssueEKCertificate_CarriesRequestExtraExtensions(t *testing.T) {
 	ca := createTestCAForTCG(t)
 	signerKey := generateTestECDSAKey(t)
-	issuerCert := createSelfSignedCACert(t, signerKey)
+	issuerCert := createSelfSignedEKCACert(t, signerKey)
 
 	ekKey := generateTestECDSAKey(t)
 
@@ -433,7 +465,7 @@ func TestIssueEKCertificate_CarriesRequestExtraExtensions(t *testing.T) {
 func TestIssueEKCertificate_RefusesDuplicateRequestExtension(t *testing.T) {
 	ca := createTestCAForTCG(t)
 	signerKey := generateTestECDSAKey(t)
-	issuerCert := createSelfSignedCACert(t, signerKey)
+	issuerCert := createSelfSignedEKCACert(t, signerKey)
 
 	ekKey := generateTestECDSAKey(t)
 
@@ -453,7 +485,7 @@ func TestIssueEKCertificate_RefusesDuplicateRequestExtension(t *testing.T) {
 func TestIssueEKCertificate_WithSANs(t *testing.T) {
 	ca := createTestCAForTCG(t)
 	signerKey := generateTestECDSAKey(t)
-	issuerCert := createSelfSignedCACert(t, signerKey)
+	issuerCert := createSelfSignedEKCACert(t, signerKey)
 
 	ekKey := generateTestECDSAKey(t)
 
@@ -578,7 +610,7 @@ func TestIssueEKCertificate_CertStoreError(t *testing.T) {
 	store.storeError = errors.New("storage unavailable")
 
 	signerKey := generateTestECDSAKey(t)
-	issuerCert := createSelfSignedCACert(t, signerKey)
+	issuerCert := createSelfSignedEKCACert(t, signerKey)
 	ekKey := generateTestECDSAKey(t)
 
 	request := createTestCertRequest(t, signerKey, issuerCert)
@@ -593,7 +625,7 @@ func TestIssueEKCertificate_CertStoreError(t *testing.T) {
 func TestIssueEKCertificate_ECDSASigner_RSAPublicKey(t *testing.T) {
 	ca := createTestCAForTCG(t)
 	signerKey := generateTestECDSAKey(t)
-	issuerCert := createSelfSignedCACert(t, signerKey)
+	issuerCert := createSelfSignedEKCACert(t, signerKey)
 
 	// Use RSA as the EK key with ECDSA CA signer (cross-algorithm)
 	ekKey := generateTestRSAKey(t)
@@ -618,7 +650,7 @@ func TestIssueEKCertificate_ECDSASigner_RSAPublicKey(t *testing.T) {
 func TestIssueEKCertificate_NoExtensionFields(t *testing.T) {
 	ca := createTestCAForTCG(t)
 	signerKey := generateTestECDSAKey(t)
-	issuerCert := createSelfSignedCACert(t, signerKey)
+	issuerCert := createSelfSignedEKCACert(t, signerKey)
 
 	ekKey := generateTestECDSAKey(t)
 
@@ -1346,7 +1378,7 @@ func TestBuildIDevIDExtensions_NoIssuerKeyStoreType(t *testing.T) {
 func TestIssueEKCertificate_ConcurrentAccess(t *testing.T) {
 	ca := createTestCAForTCG(t)
 	signerKey := generateTestECDSAKey(t)
-	issuerCert := createSelfSignedCACert(t, signerKey)
+	issuerCert := createSelfSignedEKCACert(t, signerKey)
 
 	const numGoroutines = 10
 	errCh := make(chan error, numGoroutines)
@@ -1420,7 +1452,7 @@ func TestIssueAKCertificate_ConcurrentAccess(t *testing.T) {
 func TestIssueEKAndAKCertificates_UniqueSerials(t *testing.T) {
 	ca := createTestCAForTCG(t)
 	signerKey := generateTestECDSAKey(t)
-	issuerCert := createSelfSignedCACert(t, signerKey)
+	issuerCert := createSelfSignedEKCACert(t, signerKey)
 
 	serials := make(map[string]bool)
 
@@ -1448,6 +1480,9 @@ func TestIssueEKAndAKCertificates_UniqueSerials(t *testing.T) {
 		serials[serialStr] = true
 	}
 
+	// An AK is never signed by an EK-only CA: a general CA signs these.
+	signerKey = generateTestECDSAKey(t)
+	issuerCert = createSelfSignedCACert(t, signerKey)
 	for i := 0; i < 5; i++ {
 		akKey := generateTestECDSAKey(t)
 		request := &CertificateRequest{
@@ -1479,7 +1514,7 @@ func TestIssueEKAndAKCertificates_UniqueSerials(t *testing.T) {
 func TestIssueEKCertificate_NotBeforeBackdated(t *testing.T) {
 	ca := createTestCAForTCG(t)
 	signerKey := generateTestECDSAKey(t)
-	issuerCert := createSelfSignedCACert(t, signerKey)
+	issuerCert := createSelfSignedEKCACert(t, signerKey)
 	ekKey := generateTestECDSAKey(t)
 
 	before := time.Now()
@@ -1529,7 +1564,7 @@ func TestIssueAKCertificate_NotBeforeBackdated(t *testing.T) {
 func TestIssueEKCertificate_TPMSpecificationExtension(t *testing.T) {
 	ca := createTestCAForTCG(t)
 	signerKey := generateTestECDSAKey(t)
-	issuerCert := createSelfSignedCACert(t, signerKey)
+	issuerCert := createSelfSignedEKCACert(t, signerKey)
 	ekKey := generateTestECDSAKey(t)
 
 	request := createTestCertRequest(t, signerKey, issuerCert)
@@ -1559,7 +1594,7 @@ func TestIssueEKCertificate_TPMSpecificationExtension(t *testing.T) {
 func TestIssueEKCertificate_IssuerFieldsMatchSigningCert(t *testing.T) {
 	ca := createTestCAForTCG(t)
 	signerKey := generateTestECDSAKey(t)
-	issuerCert := createSelfSignedCACert(t, signerKey)
+	issuerCert := createSelfSignedEKCACert(t, signerKey)
 	ekKey := generateTestECDSAKey(t)
 
 	request := createTestCertRequest(t, signerKey, issuerCert)
@@ -1588,7 +1623,7 @@ func TestIssueEKCertificate_ECDSA_P384(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to generate P-384 key: %v", err)
 	}
-	issuerCert := createSelfSignedCACert(t, signerKey)
+	issuerCert := createSelfSignedEKCACert(t, signerKey)
 
 	ekKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
@@ -1617,7 +1652,7 @@ func TestIssueEKCertificate_ECDSA_P384(t *testing.T) {
 func TestIssueEKCertificate_ManufacturerReadableByDevIDEnrollment(t *testing.T) {
 	ca := createTestCAForTCG(t)
 	signerKey := generateTestECDSAKey(t)
-	issuerCert := createSelfSignedCACert(t, signerKey)
+	issuerCert := createSelfSignedEKCACert(t, signerKey)
 	ekKey := generateTestECDSAKey(t)
 
 	const manufacturer = "id:49465800"
@@ -1660,7 +1695,7 @@ func TestIssueEKCertificate_ManufacturerReadableByDevIDEnrollment(t *testing.T) 
 func TestIssueEKCertificate_RefusesMalformedManufacturer(t *testing.T) {
 	ca := createTestCAForTCG(t)
 	signerKey := generateTestECDSAKey(t)
-	issuerCert := createSelfSignedCACert(t, signerKey)
+	issuerCert := createSelfSignedEKCACert(t, signerKey)
 	ekKey := generateTestECDSAKey(t)
 
 	request := createTestCertRequest(t, signerKey, issuerCert)
@@ -1741,11 +1776,27 @@ func TestSignTCGCSRIDevID_RecordsTheIssuingTenant(t *testing.T) {
 func TestIssueEKCertificate_CallerSignedRecordsNoTenant(t *testing.T) {
 	ca := setupTestCA(t)
 	signerKey := generateTestECDSAKey(t)
-	request := createTestCertRequest(t, signerKey, createSelfSignedCACert(t, signerKey))
+	request := createTestCertRequest(t, signerKey, createSelfSignedEKCACert(t, signerKey))
 
 	cert, err := ca.IssueEKCertificate(context.Background(), request, generateTestECDSAKey(t).Public())
 	require.NoError(t, err)
 	requireRecordedTenant(t, ca, cert.Raw, "")
+}
+
+
+func TestIssueEKCertificate_CallerSignerMustBeAnEKOnlyCA(t *testing.T) {
+	// A caller-supplied tenant TLS CA, or a certificate whose key the signer
+	// does not hold, never signs an EK certificate.
+	ca := setupTestCA(t)
+	signerKey := generateTestECDSAKey(t)
+	ekPub := generateTestECDSAKey(t).Public()
+
+	_, err := ca.IssueEKCertificate(context.Background(), createTestCertRequest(t, signerKey, createSelfSignedCACert(t, signerKey)), ekPub)
+	require.ErrorIs(t, err, ErrEndorsementIssuerNotConfigured)
+
+	otherKey := generateTestECDSAKey(t)
+	_, err = ca.IssueEKCertificate(context.Background(), createTestCertRequest(t, signerKey, createSelfSignedEKCACert(t, otherKey)), ekPub)
+	require.ErrorIs(t, err, ErrTCGInvalidIssuer)
 }
 
 // TestIssueEKCertificate_TenantRecordFailureFailsIssuance proves that a
