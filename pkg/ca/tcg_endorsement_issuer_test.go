@@ -289,6 +289,12 @@ func TestValidate_EndorsementIdentity(t *testing.T) {
 			cfg.Identity[i].MaxPathLengthZero = false
 			cfg.Identity[i].MaxPathLength = 1
 		},
+		"common name shared with the issuing intermediate": func(cfg *MultiIdentityCAConfig) {
+			cfg.Identity[endorsementIndex(cfg)].Subject.CommonName = cfg.Identity[1].Subject.CommonName
+		},
+		"common name shared with the root": func(cfg *MultiIdentityCAConfig) {
+			cfg.Identity[endorsementIndex(cfg)].Subject.CommonName = cfg.Identity[0].Subject.CommonName
+		},
 		"parent other than the root": func(cfg *MultiIdentityCAConfig) {
 			cfg.Identity[endorsementIndex(cfg)].ParentCA = "Intermediate CA"
 		},

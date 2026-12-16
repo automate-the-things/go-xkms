@@ -188,6 +188,34 @@ func createSelfSignedCACert(t *testing.T, key crypto.Signer) *x509.Certificate {
 	return cert
 }
 
+
+// createSelfSignedEndorsementCACert returns a self-signed CA certificate
+// carrying the tcg-kp-EKCertificate extended key usage, the only kind of
+// caller-supplied issuer IssueEKCertificate accepts.
+func createSelfSignedEndorsementCACert(t *testing.T, key crypto.Signer) *x509.Certificate {
+	t.Helper()
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject: pkix.Name{
+			CommonName:   "Test TCG Endorsement CA",
+			Organization: []string{"Test Org"},
+		},
+		NotBefore:             time.Now().Add(-1 * time.Hour),
+		NotAfter:              time.Now().Add(10 * 365 * 24 * time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		UnknownExtKeyUsage:    []asn1.ObjectIdentifier{OIDTCGKpEKCertificate},
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+		MaxPathLen:            0,
+		MaxPathLenZero:        true,
+	}
+	certDER, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(certDER)
+	require.NoError(t, err)
+	return cert
+}
+
 // createTestCertRequest creates a CertificateRequest with external signer for testing.
 func createTestCertRequest(t *testing.T, signer crypto.Signer, issuerCert *x509.Certificate) *CertificateRequest {
 	t.Helper()
@@ -1737,7 +1765,7 @@ func TestSignTCGCSRIDevID_RecordsTheIssuingTenant(t *testing.T) {
 func TestIssueEKCertificate_CallerSignedRecordsNoTenant(t *testing.T) {
 	ca := setupTestCA(t)
 	signerKey := generateTestECDSAKey(t)
-	request := createTestCertRequest(t, signerKey, createSelfSignedCACert(t, signerKey))
+	request := createTestCertRequest(t, signerKey, createSelfSignedEndorsementCACert(t, signerKey))
 
 	cert, err := ca.IssueEKCertificate(context.Background(), request, generateTestECDSAKey(t).Public())
 	require.NoError(t, err)
