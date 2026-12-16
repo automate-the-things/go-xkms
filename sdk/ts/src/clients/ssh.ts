@@ -95,11 +95,15 @@ export class SshClient {
 
   /** POST /xkms/v1/ssh/keys/{scope}/{owner}/{name}/sign */
   async sign(scope: string, owner: string, name: string, req: SSHSignRequest): Promise<SSHSignResponse> {
+    // Snapshot the request before the call: the response is judged against
+    // the algorithm that was sent, not whatever the caller's object holds by
+    // the time the response arrives.
+    const sent: SSHSignRequest = { ...req };
     const res = await this.http.request<SSHSignResponse>('POST', keyReadPath(scope, owner, name, '/sign'), {
-      body: req,
+      body: sent,
     });
-    if (req.algorithm && res.format !== req.algorithm) {
-      throw new UnsupportedSignatureAlgorithmError(req.algorithm, res.format);
+    if (sent.algorithm && res.format !== sent.algorithm) {
+      throw new UnsupportedSignatureAlgorithmError(sent.algorithm, res.format);
     }
     return res;
   }
