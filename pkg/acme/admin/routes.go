@@ -187,18 +187,21 @@ func tenantRoutes() []route[*TenantHandlers] {
 		tenantRoute("PUT", "/{id}/default-intermediate-ca", auth.ResourceCA, auth.ActionUpdate, (*TenantHandlers).SetTenantDefaultIntermediateCA),
 		tenantRoute("GET", "/{id}/ca-status", auth.ResourceCA, auth.ActionRead, (*TenantHandlers).GetTenantCAStatus),
 
-		// External Account Bindings. acme_eab:create is the "endorser"
-		// authority; a deployment that needs an endorse-only principal
-		// creates a qrdb role holding exactly that permission.
+		// External Account Bindings. acme_eab:create mints the binding an
+		// ACME account registers with; approving a device's endorsement is
+		// acme_endorsements:approve, below.
 		tenantRoute("GET", "/{id}/eab", auth.ResourceACMEEAB, auth.ActionList, (*TenantHandlers).ListTenantEABs),
 		tenantRoute("POST", "/{id}/eab", auth.ResourceACMEEAB, auth.ActionCreate, (*TenantHandlers).CreateTenantEAB),
 		tenantRoute("GET", "/{id}/eab/{kid}", auth.ResourceACMEEAB, auth.ActionRead, (*TenantHandlers).GetTenantEAB),
 		tenantRoute("DELETE", "/{id}/eab/{kid}", auth.ResourceACMEEAB, auth.ActionDelete, (*TenantHandlers).DeleteTenantEAB),
 
 		// Device endorsement approval (endorse-01, #2616): an admin approves
-		// the request a device shows in its QR code. Gated on the endorser
-		// authority above until go-qrdb ships the endorse permission.
-		tenantRoute("POST", "/{id}/endorsements", auth.ResourceACMEEAB, auth.ActionCreate, (*TenantHandlers).ApproveTenantEndorsement),
+		// the request a device shows in its QR code, or accepts a bootstrapped
+		// node's EK TOFU. Gated on the endorse permission,
+		// acme_endorsements:approve, which xkms registers in go-qrdb's
+		// registry (pkg/apimodule endorsementPermissions); acme_eab:create
+		// does not reach it.
+		tenantRoute("POST", "/{id}/endorsements", auth.ResourceACMEEndorsements, auth.ActionApprove, (*TenantHandlers).ApproveTenantEndorsement),
 
 		// Tenant role management.
 		tenantRoute("GET", "/{id}/roles", auth.ResourceRoles, auth.ActionList, (*TenantHandlers).ListTenantRoles),

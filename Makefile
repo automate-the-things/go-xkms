@@ -1654,7 +1654,7 @@ test-enclaveprovider-swtpm:
 # the module at runtime), which the `test` CI job already installs as an
 # unconditional cgo dependency of the module graph.
 PKCS11_TAGGED_TAGS := $(TEST_TAGS) pkcs11
-PKCS11_TAGGED_PKGS := ./pkg/backend/pkcs11/... ./pkg/pkcs11strategy/... ./pkg/embeddednode/... ./pkg/factor/pkcs11/... ./pkg/pivcert/pkcs11/... ./pkg/crypto/rand/... ./pkg/storage/hardware/...
+PKCS11_TAGGED_PKGS := ./pkg/backend/pkcs11/... ./pkg/keyprovider/dispersal/... ./pkg/pkcs11strategy/... ./pkg/embeddednode/... ./pkg/factor/pkcs11/... ./pkg/pivcert/pkcs11/... ./pkg/crypto/rand/... ./pkg/storage/hardware/...
 
 .PHONY: test-pkcs11-tagged
 ## test-pkcs11-tagged: Run the pkcs11-tag-gated unit suites against SoftHSM2
@@ -3029,16 +3029,31 @@ INTEGRATION_DEV_IMAGE = go-xkms-dev:$(XKMS_IMAGE_TAG)
 # <image>=<digest ref> pairs `ci-registry.sh handoff find` printed, makes
 # integration-images pull those images instead of building them. An image
 # with no pair (a miss, or any local run) is built, as before.
-INTEGRATION_DEV_INPUTS = $(TOOLCHAIN_INPUTS) $(DEVCONTAINER_COMPOSE) $(DEVCONTAINER_DIR)/compose.ci.yaml
-INTEGRATION_DEV_TAG = $(shell { cat $(INTEGRATION_DEV_INPUTS); printf 'GO_IMAGE=%s\n' '$(GO_IMAGE)'; } | sha256sum | cut -c1-16)
+# it-compose-part prints the part of compose.yaml that defines one service:
+# everything above `services:` (the project name and the shared anchors a
+# service merges) and that service's own block. A content tag hashes this and
+# not the whole file, so a change to another service's definition does not
+# rename, and rebuild, an image it does not touch: until this, every edit of
+# compose.yaml renamed all three images, and each merge queue run rebuilt them
+# (20 minutes and more) until a push to main published the new names.
+# scripts/compose-service-part.sh reads the file; it also keeps the top-level
+# sections below services: (the volumes, networks and secrets a service names).
+# A layout it does not accept (a service key it cannot place, an alias to an
+# anchor in another service) it refuses, and the tag then hashes the whole
+# file, as before: such a file renames all three images on any edit, but never
+# leaves a change out of a tag. Its input is closed, so nothing waits on the
+# terminal.
+it-compose-part = { scripts/compose-service-part.sh '$(DEVCONTAINER_COMPOSE)' '$(1)' || { echo "$(DEVCONTAINER_COMPOSE): the $(1) content tag hashes the whole file" >&2; cat '$(DEVCONTAINER_COMPOSE)'; }; } </dev/null
+INTEGRATION_DEV_INPUTS = $(TOOLCHAIN_INPUTS) $(DEVCONTAINER_DIR)/compose.ci.yaml
+INTEGRATION_DEV_TAG = $(shell { cat $(INTEGRATION_DEV_INPUTS); $(call it-compose-part,devcontainer); printf 'GO_IMAGE=%s\n' '$(GO_IMAGE)'; } | sha256sum | cut -c1-16)
 INTEGRATION_DEV_CI_IMAGE = go-xkms-ci-dev:$(INTEGRATION_DEV_TAG)
 INTEGRATION_SOFTHSM_APK_SUM ?=
 INTEGRATION_SWTPM_APK_SUM ?=
-INTEGRATION_SOFTHSM_INPUTS = test/docker/softhsm/Dockerfile test/docker/softhsm/softhsm2.conf scripts/apk-mirror.sh scripts/build-softhsm.sh $(DEVCONTAINER_COMPOSE)
-INTEGRATION_SWTPM_INPUTS = test/docker/swtpm/Dockerfile scripts/apk-mirror.sh $(DEVCONTAINER_COMPOSE)
-INTEGRATION_SOFTHSM_CI_IMAGE = go-xkms-ci-softhsm:$(shell { cat $(INTEGRATION_SOFTHSM_INPUTS); \
+INTEGRATION_SOFTHSM_INPUTS = test/docker/softhsm/Dockerfile test/docker/softhsm/softhsm2.conf scripts/apk-mirror.sh scripts/build-softhsm.sh
+INTEGRATION_SWTPM_INPUTS = test/docker/swtpm/Dockerfile scripts/apk-mirror.sh
+INTEGRATION_SOFTHSM_CI_IMAGE = go-xkms-ci-softhsm:$(shell { cat $(INTEGRATION_SOFTHSM_INPUTS); $(call it-compose-part,softhsm); \
 	$(if $(INTEGRATION_SOFTHSM_APK_SUM),printf 'APK_INDEX_SUM=%s\n' '$(INTEGRATION_SOFTHSM_APK_SUM)';) } | sha256sum | cut -c1-16)
-INTEGRATION_SWTPM_CI_IMAGE = go-xkms-ci-swtpm:$(shell { cat $(INTEGRATION_SWTPM_INPUTS); \
+INTEGRATION_SWTPM_CI_IMAGE = go-xkms-ci-swtpm:$(shell { cat $(INTEGRATION_SWTPM_INPUTS); $(call it-compose-part,swtpm); \
 	$(if $(INTEGRATION_SWTPM_APK_SUM),printf 'APK_INDEX_SUM=%s\n' '$(INTEGRATION_SWTPM_APK_SUM)';) } | sha256sum | cut -c1-16)
 INTEGRATION_CONTENT_TAGS = $(INTEGRATION_DEV_CI_IMAGE) $(INTEGRATION_SOFTHSM_CI_IMAGE) $(INTEGRATION_SWTPM_CI_IMAGE)
 INTEGRATION_CONTENT_REFS ?=
@@ -3084,7 +3099,7 @@ integration-images:
 # a failed publish fails the target before any later push.
 # stdout is the <image>=<digest ref> lines handoff publish prints, and nothing
 # else; the build and check logs go to stderr.
-integration-images-push: export INTEGRATION_CONTENT_TAGS := $(INTEGRATION_CONTENT_TAGS)
+# Its recipe exports INTEGRATION_CONTENT_TAGS, set below TOOLCHAIN_INPUTS.
 .PHONY: integration-images-push
 ## integration-images-push: CI only: build the integration-images set, check it (Ruling 888), then push it to the run's handoff repository
 integration-images-push:
@@ -3864,6 +3879,11 @@ DEVCONTAINER_COMPOSE := $(DEVCONTAINER_DIR)/compose.yaml
 TOOLCHAIN_INPUTS := $(DEVCONTAINER_DIR)/Dockerfile $(DEVCONTAINER_DIR)/openssl-pkcs11.cnf \
 	$(TOOL_PINS) scripts/build-softhsm.sh \
 	go.mod go.sum sdk/go/go.mod sdk/go/go.sum
+# integration-images-push hands its recipe the content tags, hashed once.
+# A := is expanded where make reads it, so it stands here, below every input
+# the tags read (DEVCONTAINER_DIR, DEVCONTAINER_COMPOSE, TOOLCHAIN_INPUTS):
+# above them it hashed the wrong files, on every make run, whatever the target.
+integration-images-push: export INTEGRATION_CONTENT_TAGS := $(INTEGRATION_CONTENT_TAGS)
 TOOLCHAIN_TAG = $(shell cat $(TOOLCHAIN_INPUTS) | sha256sum | cut -c1-16)
 TOOLCHAIN_IMAGE = go-xkms-toolchain:$(TOOLCHAIN_TAG)
 IT_IMAGE ?= go-xkms-it:local
@@ -4479,6 +4499,17 @@ build-cross-check:
 	if [ -n "$$failed" ]; then echo "$(RED)✗ sdk/go does not build for:$$failed$(RESET)"; exit 1; fi
 	@echo "$(GREEN)✓ sdk/go builds for $(CROSS_CHECK_OSES)$(RESET)"
 
+# check-doc-citations runs the focused tests that hold a document's line
+# citations to the code they cite (go-xkms#2976): the appraisal section of
+# docs/attestation-verifier/architecture.md. It is a lint-gates prerequisite
+# because lint-gates runs on every pull request, a documentation-only one
+# included, where make coverage (the unit tests) is skipped: a PR that leaves
+# a stale citation in the document fails on that PR, not on a later one.
+.PHONY: check-doc-citations
+## check-doc-citations: Check the architecture document's line citations against the code
+check-doc-citations:
+	@$(GO) test -count=1 -run '^(TestArchitectureAppraisalCitationsResolve|TestCitationProblems_|TestFoldedSection_)' ./pkg/attestation/appraisal/
+
 # The repository's own gates beside `make lint`: format, script, module and
 # generated-code checks, cheapest first. CI runs this target in the lint-gates
 # job, in parallel with `make lint`: in the toolchain image with no network on
@@ -4490,8 +4521,8 @@ build-cross-check:
 # .github/scripts/make-gates-test.sh proves it fails closed, and its recipe
 # installs the pin when absent; listed here too it would run twice.
 .PHONY: lint-gates
-## lint-gates: Run the repository's own gates beside lint (fmt-check, check-insecure-tls, check-public-literals, check-test-helpers, proto-check, test-buildgates)
-lint-gates: fmt-check check-insecure-tls check-public-literals check-test-helpers proto-check test-buildgates
+## lint-gates: Run the repository's own gates beside lint (fmt-check, check-insecure-tls, check-public-literals, check-test-helpers, proto-check, check-doc-citations, test-buildgates)
+lint-gates: fmt-check check-insecure-tls check-public-literals check-test-helpers proto-check check-doc-citations test-buildgates
 	@echo "$(GREEN)$(BOLD)✓ Lint gates passed$(RESET)"
 
 # LINT_BASE (go-xkms#2801, owner ruling 1931) scopes golangci-lint to a pull

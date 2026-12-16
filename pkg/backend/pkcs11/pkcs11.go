@@ -1767,6 +1767,9 @@ func (b *Backend) Pool() *SessionPool {
 // SetSessionPool allows an external manager to inject a pre-created session pool.
 // This is the key integration point that eliminates the dual-init problem — the
 // PKCS#11 module manager can create a pool and share it with the backend.
+// The pool's slot is then the token of every key operation: KeyCustody,
+// DeriveKeyECDH and DeleteKey all run on its sessions, whatever slot the
+// configuration names.
 func (b *Backend) SetSessionPool(pool *SessionPool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()

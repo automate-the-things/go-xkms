@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/devicereg"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
@@ -128,4 +129,48 @@ func TestDeviceVerbs_NoRegistry(t *testing.T) {
 
 	assert.ErrorIs(t, svc.DevicePair(ctx, testDevice("phone-1")), ErrNotConfigured)
 	requireDenied(t, svc.DeviceRevoke(ctx, "phone-1"))
+}
+
+// TestPairDevice_TransportShape holds that the transport.DeviceServicer pair
+// records every field of the request in the caller's tenant and returns its
+// ID, and that it decides device:pair before anything else: an ungranted
+// caller is refused, even with a nil request.
+func TestPairDevice_TransportShape(t *testing.T) {
+	svc, reg, ctx := deviceAuthzService(t, permDevicePair)
+
+	resp, err := svc.PairDevice(ctx, &transport.PairDeviceRequest{
+		ID: "phone-1", Name: "Phone", IdentityKey: []byte{0x30, 0x01}, AttestationProtocolVersion: 2,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "phone-1", resp.ID)
+	got, err := reg.Get(ctx, "tenant-1", "phone-1")
+	require.NoError(t, err)
+	assert.Equal(t, "Phone", got.Name)
+	assert.Equal(t, []byte{0x30, 0x01}, got.IdentityKey)
+	assert.Equal(t, 2, got.AttestationProtocolVersion)
+	assert.Equal(t, "admin", got.PairedBy)
+
+	_, err = svc.PairDevice(ctx, nil)
+	assert.ErrorIs(t, err, ErrNilRequest)
+
+	denied, _, deniedCtx := deviceAuthzService(t, permDeviceRevoke)
+	_, err = denied.PairDevice(deniedCtx, &transport.PairDeviceRequest{ID: "phone-2", IdentityKey: []byte{0x30}})
+	requireDenied(t, err)
+	_, err = denied.PairDevice(deniedCtx, nil)
+	requireDenied(t, err)
+}
+
+// TestRevokeDevice_TransportShape holds that the transport.DeviceServicer
+// revoke is gated on device:revoke and revokes the caller's tenant's device.
+func TestRevokeDevice_TransportShape(t *testing.T) {
+	svc, reg, ctx := deviceAuthzService(t, permDevicePair, permDeviceRevoke)
+	require.NoError(t, svc.DevicePair(ctx, testDevice("phone-1")))
+
+	require.NoError(t, svc.RevokeDevice(ctx, "phone-1"))
+	active, err := reg.IsActive(ctx, "tenant-1", "phone-1")
+	require.NoError(t, err)
+	assert.False(t, active)
+
+	denied, _, deniedCtx := deviceAuthzService(t, permDevicePair)
+	requireDenied(t, denied.RevokeDevice(deniedCtx, "phone-1"))
 }

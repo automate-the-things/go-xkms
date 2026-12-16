@@ -111,11 +111,38 @@ func (m *MockCAForFinalize) IssueEKCertificate(_ context.Context, req *ca.Certif
 		Raw:         []byte("mock-ek-cert-der"),
 	}
 
+	// Without a caller signer the global CA signs with its TPM endorsement
+	// intermediate, the issuer EndorsementIssuerCertificate names: the
+	// handler verifies the certificate against it, so it is really signed.
+	if req.Signer == nil {
+		issuer, err := endorsementIssuerFixture()
+		if err != nil {
+			return nil, err
+		}
+		der, err := x509.CreateCertificate(rand.Reader, cert, issuer.Certificate, pubKey, issuer.Signer)
+		if err != nil {
+			return nil, err
+		}
+		if cert, err = x509.ParseCertificate(der); err != nil {
+			return nil, err
+		}
+	}
+
 	if m.returnCertWithNilSerial {
 		cert.SerialNumber = nil
 	}
 
 	return cert, nil
+}
+
+// EndorsementIssuerCertificate names the global CA's TPM endorsement
+// intermediate, as ca.CA does.
+func (m *MockCAForFinalize) EndorsementIssuerCertificate() (*x509.Certificate, error) {
+	issuer, err := endorsementIssuerFixture()
+	if err != nil {
+		return nil, err
+	}
+	return issuer.Certificate, nil
 }
 
 func (m *MockCAForFinalize) Verify(cert *x509.Certificate, _ ...crypto.Signer) ([][]*x509.Certificate, error) {

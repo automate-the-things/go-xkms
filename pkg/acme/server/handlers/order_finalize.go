@@ -837,8 +837,11 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 	// 3. Tenant's root CA (if no intermediate)
 	// 4. Global default CA (fallback)
 	var signingCAInfo *entities.SigningCAInfo
+	// The purpose follows the challenge that validated the order, never the
+	// identifier type: device-attest-01 also validates a permanent
+	// identifier, and its device identity is not an EK certificate.
 	purpose := entities.CAPurposeGeneral
-	if len(order.Identifiers) > 0 && order.Identifiers[0].Type == common.AuthzTypePermanentIdentifier {
+	if isEndorse01 {
 		purpose = entities.CAPurposeTPMEndorsement
 	}
 	signingCAInfo, err = s.resolveTenantSigningCA(ctx, account, purpose)
@@ -898,6 +901,10 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 	// identity may decode as a key without making it an EK.
 	var cert *x509.Certificate
 	isEndorse01Order := false
+	// ekIssuerCert is the global TPM endorsement intermediate when it signs
+	// this order's EK certificate: the issued certificate is verified, and
+	// its chain served, under that issuer, not the TLS issuer.
+	var ekIssuerCert *x509.Certificate
 
 	if isEndorse01 {
 		ekPubKey := endorse01Key
@@ -951,6 +958,15 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 		if tenantSigner != nil && issuerCert != nil {
 			ekRequest.Signer = tenantSigner
 			ekRequest.IssuerCert = issuerCert
+		} else {
+			// Resolved before issuance, so a CA without an endorsement
+			// intermediate refuses before the approval is consumed.
+			ekIssuerCert, err = s.globalEndorsementIssuer()
+			if err != nil {
+				s.logger.Error("No TPM endorsement intermediate for EK issuance", "error", err)
+				s.failOrder(ctx, orderDAO, order, account, start, w, common.ServerInternal("No TPM endorsement intermediate is configured"))
+				return
+			}
 		}
 		// The EK certificate bypasses the issuer and is never CT-logged.
 		// The EK is the TPM's own key, not the CSR's subject key, so the
@@ -1100,7 +1116,11 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 
 	// Verify the certificate as a final sanity check before delivering to
 	// the client: it must chain to the CA that signed it.
-	if err := s.verifyIssued(cert, issuerCert); err != nil {
+	verifyIssuer := issuerCert
+	if ekIssuerCert != nil {
+		verifyIssuer = ekIssuerCert
+	}
+	if err := s.verifyIssued(cert, verifyIssuer); err != nil {
 		s.failOrder(ctx, orderDAO, order, account, start, w, common.ServerInternal("Failed to verify certificate"))
 		return
 	}
@@ -1108,7 +1128,11 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 	// Encode the certificate to PEM, followed by the issuing chain so the
 	// body matches the application/pem-certificate-chain media type it is
 	// served under (RFC 8555 §7.4.2).
-	pem = s.appendIssuingChain(encodeCertificatePEM(cert.Raw))
+	if ekIssuerCert != nil {
+		pem = s.appendEndorsementChain(encodeCertificatePEM(cert.Raw), ekIssuerCert)
+	} else {
+		pem = s.appendIssuingChain(encodeCertificatePEM(cert.Raw))
+	}
 
 	// The CA has signed: the certificate exists in the world from here on, so
 	// it is audited now rather than after delivery. A finalization hook or a
@@ -1958,6 +1982,53 @@ func (s *RestService) appendIssuingChain(pem []byte) []byte {
 		return pem
 	}
 	return append(pem, bundle...)
+}
+
+// endorsementIssuerSource is the CA that names its TPM endorsement
+// intermediate (ca.CA.EndorsementIssuerCertificate).
+type endorsementIssuerSource interface {
+	EndorsementIssuerCertificate() (*x509.Certificate, error)
+}
+
+// globalEndorsementIssuer returns the global CA's TPM endorsement
+// intermediate, which signs every EK certificate the tenant's own
+// endorsement CA does not. A CA without one refuses: an EK is never signed
+// by the TLS issuer.
+func (s *RestService) globalEndorsementIssuer() (*x509.Certificate, error) {
+	src, ok := s.ca.(endorsementIssuerSource)
+	if !ok {
+		return nil, ca.ErrEndorsementIssuerNotConfigured
+	}
+	cert, err := src.EndorsementIssuerCertificate()
+	if err != nil {
+		return nil, fmt.Errorf("tpm endorsement intermediate: %w", err)
+	}
+	return cert, nil
+}
+
+// appendEndorsementChain appends the chain of an EK certificate the global
+// TPM endorsement intermediate signed: that intermediate, then the root it
+// chains to (the last certificate of the CA bundle).
+func (s *RestService) appendEndorsementChain(pemBytes []byte, endorsementIssuer *x509.Certificate) []byte {
+	issuerPEM := encodeCertificatePEM(endorsementIssuer.Raw)
+	out := make([]byte, 0, len(pemBytes)+len(issuerPEM))
+	out = append(out, pemBytes...)
+	out = append(out, issuerPEM...)
+	bundle, err := s.ca.CABundle()
+	if err != nil || len(bundle) == 0 {
+		s.logger.Warn("ACME: serving an EK certificate without its root; the CA bundle is unavailable", "error", err)
+		return out
+	}
+	var root []byte
+	for rest := bundle; ; {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			break
+		}
+		root = pem.EncodeToMemory(block)
+	}
+	return append(out, root...)
 }
 
 func encodeCertificatePEM(derBytes []byte) []byte {

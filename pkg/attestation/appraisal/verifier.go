@@ -32,6 +32,7 @@ import (
 	"github.com/google/go-tpm/tpm2"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/internal/akchain"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 )
@@ -313,6 +314,11 @@ type AttestationResult struct {
 	// TrustAnchor names the stored endorsement a device chain anchored in
 	// (Android key attestation and EK certificate appraisals).
 	TrustAnchor string `json:"trust_anchor,omitempty"`
+
+	// TrustRootLists are the positions of the signed trust-root lists the
+	// platform trust-root store held when the appraisal read it to judge
+	// withdrawn roots (docs/SPEC.md trust-root-list-sync).
+	TrustRootLists []truststore.RootListPosition `json:"trust_root_lists,omitempty"`
 
 	// BootState is the verified boot state an Android key attestation
 	// claims in its hardware-enforced root of trust.
@@ -805,7 +811,7 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 	now := a.now()
 	result := &AttestationResult{AppraisedAt: now.UTC(), ReferenceValues: req.ReferenceValues}
 
-	akKey, akCheck, anchor, err := a.appraiseAKCertificate(ctx, tenant, req.AKCertificatePEM, now)
+	akKey, akCheck, anchor, err := a.appraiseAKCertificate(ctx, tenant, req.AKCertificatePEM, now, result)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -858,14 +864,14 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 		// Registers no verified quote vouches for prove nothing either way:
 		// a replay that differs from them is not evidence of forgery.
 		launchCheck := AppraisalCheck{Name: AppraisalCheckLaunchLog, Outcome: AppraisalPass}
-		if outcome, reason := launchLogUnproven(quote, launchPCRs); outcome != "" {
-			launchCheck.Outcome, launchCheck.Reason = outcome, reason
-		} else if failure := appraiseLaunchLog(host); failure != nil {
+		if quote == nil {
+			launchCheck.Outcome, launchCheck.Reason = AppraisalAbsent, "not evaluated: no verified quote"
+		} else if failure := appraiseLaunchLog(host, quote.Selected); failure != nil {
 			launchCheck.Outcome = AppraisalOutcome(failure.Outcome)
 			launchCheck.Reason = failure.Reason
 			launchDivergences = failure.PCRs
 		} else {
-			launchCheck.Reason = launchLogScope(host)
+			launchCheck.Reason = launchLogScope(host, quote.Selected)
 		}
 		result.Checks = append(result.Checks, launchCheck)
 	}
@@ -917,7 +923,7 @@ func finishVerdict(result *AttestationResult) {
 
 // appraiseAKCertificate chains the AK certificate to the tenant's ak-root
 // endorsements. It returns the certified key when the check passes.
-func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, chainPEM []byte, now time.Time) (crypto.PublicKey, AppraisalCheck, string, error) {
+func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, chainPEM []byte, now time.Time, result *AttestationResult) (crypto.PublicKey, AppraisalCheck, string, error) {
 	if len(chainPEM) == 0 {
 		return nil, absentCheck(AppraisalCheckAKCertificate, "no attestation key certificate in evidence"), "", nil
 	}
@@ -928,10 +934,11 @@ func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, ch
 	if len(roots) == 0 {
 		return nil, absentCheck(AppraisalCheckAKCertificate, "no ak-root endorsement is stored; the attestation key certificate cannot be chained"), "", nil
 	}
-	withdrawn, err := a.withdrawnPlatformRoots()
+	withdrawn, positions, err := a.withdrawnPlatformRoots()
 	if err != nil {
 		return nil, AppraisalCheck{}, "", err
 	}
+	result.TrustRootLists = positions
 	pool := x509.NewCertPool()
 	anchors := make(map[string]string, len(roots))
 	anchored, skipped := 0, 0
@@ -960,7 +967,7 @@ func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, ch
 	if err != nil {
 		return nil, AppraisalCheck{Name: AppraisalCheckAKCertificate, Outcome: AppraisalForged, Reason: "attestation key certificate does not parse: " + err.Error()}, "", nil
 	}
-	key, root, err := evidence.VerifyAKCertificateChain(leaf, extra, evidence.AKCertificateOptions{Roots: pool, Now: now})
+	key, root, err := akchain.Verify(leaf, extra, akchain.Options{Roots: pool, Now: now})
 	if err != nil {
 		return nil, evidenceCheck(AppraisalCheckAKCertificate, err), "", nil
 	}
@@ -969,23 +976,32 @@ func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, ch
 	return key, AppraisalCheck{Name: AppraisalCheckAKCertificate, Outcome: AppraisalPass}, anchors[truststore.Fingerprint(root)], nil
 }
 
-// akTrustAnchor names the stored ak-root endorsement a verified attestation
-// key certificate chains to: the first verified chain's root.
 // withdrawnPlatformRoots returns the fingerprints the platform trust-root
 // store holds in quarantine or has removed, read afresh on each appraisal
 // so a withdrawal takes effect at once. With no store configured it
 // returns none.
-func (a *Appraiser) withdrawnPlatformRoots() (map[string]struct{}, error) {
+func (a *Appraiser) withdrawnPlatformRoots() (map[string]struct{}, []truststore.RootListPosition, error) {
 	if a.platformRoots == nil {
-		return nil, nil
+		return nil, nil, nil
+	}
+	// The list positions are read first: a list applied after this read
+	// only withdraws more, so the appraisal never reports a position newer
+	// than the withdrawals it judged by.
+	var positions []truststore.RootListPosition
+	if positioner, ok := a.platformRoots.(truststore.RootListPositioner); ok {
+		held, err := positioner.RootListPositions()
+		if err != nil {
+			return nil, nil, &StoreError{Op: "list", Key: "platform trust-root list positions", Err: err}
+		}
+		positions = held
 	}
 	certs, err := a.platformRoots.CertificatesByPurpose(truststore.PurposeSynced)
 	if err != nil {
-		return nil, &StoreError{Op: "list", Key: "platform trust roots", Err: err}
+		return nil, nil, &StoreError{Op: "list", Key: "platform trust roots", Err: err}
 	}
 	removed, err := a.platformRoots.RemovedFingerprints()
 	if err != nil {
-		return nil, &StoreError{Op: "list", Key: "removed platform trust roots", Err: err}
+		return nil, nil, &StoreError{Op: "list", Key: "removed platform trust roots", Err: err}
 	}
 	withdrawn := make(map[string]struct{}, len(certs)+len(removed))
 	for _, cert := range certs {
@@ -994,7 +1010,7 @@ func (a *Appraiser) withdrawnPlatformRoots() (map[string]struct{}, error) {
 	for _, fingerprint := range removed {
 		withdrawn[fingerprint] = struct{}{}
 	}
-	return withdrawn, nil
+	return withdrawn, positions, nil
 }
 
 // appraiseEventLog replays the optional event log against the quoted boot
@@ -1240,14 +1256,23 @@ func launchPCRsFromReset(host *HostEvidence) map[int]bool {
 	return fromReset
 }
 
-// appraiseLaunchLog replays the measurement log for each launch register
-// and compares it with the quoted value. It returns nil without a log or
-// when every register replays.
-func appraiseLaunchLog(ev *HostEvidence) *HostAppraisalFailure {
+// appraiseLaunchLog verifies the measurement log's chain, then replays it
+// for each launch register the verified quote selected and compares it with
+// the quoted value. A launch register outside selected, or one the log
+// never records, is absent evidence. It returns nil without a log or when
+// every launch register is quoted and replays.
+func appraiseLaunchLog(ev *HostEvidence, selected []int) *HostAppraisalFailure {
 	if ev.LaunchLog == nil {
 		return nil
 	}
 	failure := &HostAppraisalFailure{Check: AppraisalCheckLaunchLog, Outcome: string(AppraisalForged)}
+	// The sequence and hash chain are judged whatever registers the quote
+	// covers: a broken chain is a forged log even when no launch register
+	// is replayed against it.
+	if err := VerifyMeasurementLog(ev.LaunchLog); err != nil {
+		failure.Reason = err.Error()
+		return failure
+	}
 	// The replay reads only the quoted bank, so a launch register extended
 	// in another bank would pass unseen.
 	for _, entry := range ev.LaunchLog {
@@ -1257,11 +1282,18 @@ func appraiseLaunchLog(ev *HostEvidence) *HostAppraisalFailure {
 		failure.Reason = fmt.Sprintf("launch PCR %d is logged in bank %s but quoted in bank %s", entry.PCR, entry.Bank, ev.PCRBank)
 		return failure
 	}
-	var unrecorded []uint32
+	// A launch register outside the verified selection is missing
+	// evidence, not a contradiction: no signed value disagrees with the
+	// log, so it is absent rather than forged.
+	var unquoted, unrecorded []uint32
 	for _, index := range ev.LaunchPCRs {
+		if !slices.Contains(selected, int(index)) {
+			unquoted = append(unquoted, index)
+			continue
+		}
 		quoted, ok := ev.PCRs[index]
 		if !ok {
-			failure.Reason = fmt.Sprintf("launch PCR %d is not quoted", index)
+			failure.Reason = fmt.Sprintf("launch PCR %d is selected by the quote but carries no value", index)
 			return failure
 		}
 		// A register no entry records is missing evidence, not a
@@ -1284,36 +1316,32 @@ func appraiseLaunchLog(ev *HostEvidence) *HostAppraisalFailure {
 	if len(failure.PCRs) > 0 {
 		return failure
 	}
+	var absent []string
+	if len(ev.LaunchPCRs) == 0 {
+		absent = append(absent, "the quote covers no register the launch log records")
+	}
+	if len(unquoted) > 0 {
+		absent = append(absent, "launch PCR "+pcrList(unquoted)+" is not quoted")
+	}
 	if len(unrecorded) > 0 {
+		absent = append(absent, "measurement log records nothing for launch PCR "+pcrList(unrecorded))
+	}
+	if len(absent) > 0 {
 		return &HostAppraisalFailure{
 			Check:   AppraisalCheckLaunchLog,
 			Outcome: string(AppraisalAbsent),
-			Reason:  "measurement log records nothing for launch PCR " + pcrList(unrecorded),
+			Reason:  strings.Join(absent, "; "),
 		}
 	}
 	return nil
 }
 
-// launchLogUnproven returns AppraisalAbsent and why when a launch log that
-// replayed without a mismatch still proves nothing: the quote did not
-// verify, or it covers no register the log records, so no replay ran.
-// It returns an empty outcome when the replay is proof.
-func launchLogUnproven(quote *evidence.Quote, launchPCRs []uint32) (AppraisalOutcome, string) {
-	switch {
-	case quote == nil:
-		return AppraisalAbsent, "not evaluated: no verified quote"
-	case len(launchPCRs) == 0:
-		return AppraisalAbsent, "the quote covers no register the launch log records"
-	default:
-		return "", ""
-	}
-}
-
-// launchLogScope names the registers a passing launch-log replay proved and
-// the logged registers no quote vouched for, so a signed pass identifies
+// launchLogScope names the registers a passing launch-log replay proved,
+// the logged registers the verified selection quoted but the caller did not
+// select for replay, and the logged registers no quote vouched for, so a signed pass identifies
 // exactly which launches the TPM covered. The text is bounded by the bank
 // size: registers outside the bank are named once, not one by one.
-func launchLogScope(ev *HostEvidence) string {
+func launchLogScope(ev *HostEvidence, selected []int) string {
 	var logged [maxQuotedPCRs]bool
 	outside := false
 	for i := range ev.LaunchLog {
@@ -1324,13 +1352,20 @@ func launchLogScope(ev *HostEvidence) string {
 		}
 		logged[pcr] = true
 	}
-	var unquoted []uint32
+	var unquoted, unreplayed []uint32
 	for index, ok := range logged {
-		if ok && !slices.Contains(ev.LaunchPCRs, uint32(index)) { // #nosec G115 -- index < maxQuotedPCRs
+		switch {
+		case !ok:
+		case !slices.Contains(selected, index):
 			unquoted = append(unquoted, uint32(index)) // #nosec G115 -- index < maxQuotedPCRs
+		case !slices.Contains(ev.LaunchPCRs, uint32(index)): // #nosec G115 -- index < maxQuotedPCRs
+			unreplayed = append(unreplayed, uint32(index)) // #nosec G115 -- index < maxQuotedPCRs
 		}
 	}
 	scope := "replayed launch PCR " + pcrList(ev.LaunchPCRs) + " in bank " + ev.PCRBank
+	if len(unreplayed) > 0 {
+		scope += "; logged and quoted but not selected for replay: PCR " + pcrList(unreplayed)
+	}
 	if len(unquoted) > 0 {
 		scope += "; logged but not quoted, unproven: PCR " + pcrList(unquoted)
 	}
