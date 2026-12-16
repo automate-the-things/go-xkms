@@ -236,10 +236,12 @@ func TestIssueEKCertificateRaw_InvalidDER_B2(t *testing.T) {
 }
 
 // =============================================================================
-// service_adapter.go — IssueAKCertificateRaw (87% → exercise the happy path)
+// service_adapter.go — IssueAKCertificateRaw refuses a bare public key
 // =============================================================================
 
-func TestIssueAKCertificateRaw_Success_B2(t *testing.T) {
+// A DER public key is no proof of TPM residency: the direct AK route signs
+// nothing, whatever key it is given (go-xkms#2859).
+func TestIssueAKCertificateRaw_SoftwareKeyRefused_B2(t *testing.T) {
 	ca := setupTestCA(t)
 
 	akKey := generateTestECDSAKey(t)
@@ -247,18 +249,16 @@ func TestIssueAKCertificateRaw_Success_B2(t *testing.T) {
 	require.NoError(t, err)
 
 	certDER, err := ca.IssueAKCertificateRaw(context.Background(), "test-ak-raw", "Test Org", akPubDER, testTenant)
-	require.NoError(t, err)
-	assert.NotEmpty(t, certDER)
-
-	cert, err := x509.ParseCertificate(certDER)
-	require.NoError(t, err)
-	assert.Equal(t, "test-ak-raw", cert.Subject.CommonName)
+	require.ErrorIs(t, err, ErrTCGAKResidencyRequired)
+	assert.Nil(t, certDER)
+	_, err = ca.certStore.GetCertificate("test-ak-raw")
+	assert.Error(t, err, "no AK certificate may be stored for a refused request")
 }
 
 func TestIssueAKCertificateRaw_InvalidDER_B2(t *testing.T) {
 	ca := createTestCAForTCG(t)
 	_, err := ca.IssueAKCertificateRaw(context.Background(), "test-ak", "Test Org", []byte("bad"), testTenant)
-	assert.Error(t, err)
+	assert.ErrorIs(t, err, ErrTCGAKResidencyRequired)
 }
 
 // =============================================================================
@@ -277,7 +277,7 @@ func TestSignTCGCSRIDevIDRaw_InvalidCSR(t *testing.T) {
 
 func TestEnrollDeviceRaw_InvalidCSR(t *testing.T) {
 	ca := createTestCAForTCG(t)
-	_, _, _, _, _, err := ca.EnrollDeviceRaw(context.Background(), "device", "Org", []byte("garbage"), testTenant)
+	_, _, _, err := ca.EnrollDeviceRaw(context.Background(), "device", "Org", []byte("garbage"), testTenant)
 	assert.Error(t, err)
 }
 

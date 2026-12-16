@@ -62,7 +62,6 @@ func (h *HandlerContext) RewrapHandler(w http.ResponseWriter, r *http.Request) {
 		writeError(w, ErrInvalidRequest, http.StatusBadRequest)
 		return
 	}
-	req.Source.TenantID = callerTenantID(r.Context())
 	resp, err := h.xkmsService.Rewrap(r.Context(), &req)
 	respondKeyOp(w, resp, err)
 }
@@ -79,7 +78,6 @@ func (h *HandlerContext) EncryptBatchHandler(w http.ResponseWriter, r *http.Requ
 	}
 	req.KeyID = keyID
 	req.Backend = backendFromRequest(r, req.Backend)
-	req.TenantID = callerTenantID(r.Context())
 	resp, err := h.xkmsService.EncryptBatch(r.Context(), &req)
 	respondKeyOp(w, resp, err)
 }
@@ -96,7 +94,6 @@ func (h *HandlerContext) DecryptBatchHandler(w http.ResponseWriter, r *http.Requ
 	}
 	req.KeyID = keyID
 	req.Backend = backendFromRequest(r, req.Backend)
-	req.TenantID = callerTenantID(r.Context())
 	resp, err := h.xkmsService.DecryptBatch(r.Context(), &req)
 	respondKeyOp(w, resp, err)
 }
@@ -113,7 +110,6 @@ func (h *HandlerContext) dataKeyRequest(w http.ResponseWriter, r *http.Request) 
 	}
 	req.KeyID = keyID
 	req.Backend = backendFromRequest(r, req.Backend)
-	req.TenantID = callerTenantID(r.Context())
 	return &req, true
 }
 
@@ -150,7 +146,6 @@ func (h *HandlerContext) GenerateHMACHandler(w http.ResponseWriter, r *http.Requ
 	}
 	req.KeyID = keyID
 	req.Backend = backendFromRequest(r, req.Backend)
-	req.TenantID = callerTenantID(r.Context())
 	resp, err := h.xkmsService.GenerateHMAC(r.Context(), &req)
 	respondKeyOp(w, resp, err)
 }
@@ -167,7 +162,6 @@ func (h *HandlerContext) VerifyHMACHandler(w http.ResponseWriter, r *http.Reques
 	}
 	req.KeyID = keyID
 	req.Backend = backendFromRequest(r, req.Backend)
-	req.TenantID = callerTenantID(r.Context())
 	resp, err := h.xkmsService.VerifyHMAC(r.Context(), &req)
 	respondKeyOp(w, resp, err)
 }
