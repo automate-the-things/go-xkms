@@ -1252,16 +1252,29 @@ var _ ipc.Handler = (*fido2Device)(nil)
 
 // eventLoop processes incoming HID packets until the context is cancelled.
 func (d *fido2Device) eventLoop(ctx context.Context) error {
-	d.logger.Info("starting FIDO2 HID event loop")
+	return runHIDEventLoop(ctx, d.logger, d.uhidDevice, d.hidHandler)
+}
+
+// ctaphidCancel is the CTAPHID_CANCEL command byte of an initialization packet.
+const ctaphidCancel = 0x91
+
+// hidPacketSource yields the HID output reports the host writes to the device.
+type hidPacketSource interface {
+	ReadOutput() ([]byte, error)
+}
+
+// runHIDEventLoop reads HID packets until ctx ends and hands each to handler.
+func runHIDEventLoop(ctx context.Context, logger *slog.Logger, src hidPacketSource, handler *authenticator.CTAPHIDHandler) error {
+	logger.Info("starting FIDO2 HID event loop")
 
 	for {
 		select {
 		case <-ctx.Done():
-			d.logger.Info("context cancelled, stopping event loop")
+			logger.Info("context cancelled, stopping event loop")
 			return ctx.Err()
 		default:
 			// Read 64-byte HID packet from UHID
-			packet, err := d.uhidDevice.ReadOutput()
+			packet, err := src.ReadOutput()
 			if err != nil {
 				// Handle timeout - this is expected for polling
 				if errors.Is(err, uhid.ErrTimeout) {
@@ -1270,11 +1283,11 @@ func (d *fido2Device) eventLoop(ctx context.Context) error {
 
 				// Handle device closed
 				if errors.Is(err, uhid.ErrDeviceNotOpen) {
-					d.logger.Info("UHID device closed, stopping event loop")
+					logger.Info("UHID device closed, stopping event loop")
 					return nil
 				}
 
-				d.logger.Error("failed to read HID packet",
+				logger.Error("failed to read HID packet",
 					slog.String("error", err.Error()),
 				)
 				continue
@@ -1282,7 +1295,7 @@ func (d *fido2Device) eventLoop(ctx context.Context) error {
 
 			// Ensure we have a complete HID packet (64 bytes)
 			if len(packet) < authenticator.HIDPacketSize {
-				d.logger.Warn("received incomplete HID packet",
+				logger.Warn("received incomplete HID packet",
 					slog.Int("length", len(packet)),
 					slog.Int("expected", authenticator.HIDPacketSize),
 				)
@@ -1290,14 +1303,14 @@ func (d *fido2Device) eventLoop(ctx context.Context) error {
 			}
 
 			// Log received packet for debugging
-			d.logger.Debug("received HID packet",
+			logger.Debug("received HID packet",
 				slog.Int("length", len(packet)),
 				slog.String("cid", formatCID(packet)),
 				slog.String("cmd_or_seq", formatCmd(packet)),
 			)
 
 			// Process the HID packet through the CTAP-HID handler
-			d.hidHandler.HandleMessage(packet)
+			handler.HandleMessage(packet)
 		}
 	}
 }
