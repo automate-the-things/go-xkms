@@ -28,9 +28,10 @@ that auto-unseals at boot.
 
 **Prerequisites for the UI to actually be served:**
 
-- The `xkmsd` binary must be built with the `ui` tag (`make build-ui`). A
-  plain build serves the API only — the embed stub reports no UI and the
-  mount is skipped.
+- The `xkmsd` binary must not be built with the `noui` tag. Every default
+  build embeds the console; a `noui` build (`make build-server-noui`)
+  serves the API only — the embed stub reports no UI, the mount is skipped
+  and `/ui/` answers 404.
 - `protocols.rest: true` and a free REST port (default `8443`).
 - `ui.enabled` is true by default; nothing to set unless you want it off.
 
@@ -77,6 +78,8 @@ Source: `UIConfig` (`pkg/config/config.go:612`), `CORSConfig`
 `attestation_roots` together with `allow_unattested`
 (`pkg/config/config.go:1651`).
 
+Every token's `kid` header is the SPKI key ID of the signing key ([WebAuthn API](../webauthn/api.md#publishing-the-session-signing-key-jwks)).
+
 ## If the daemon refuses to start
 
 `xkmsd` is secure-by-default: it refuses to start when encryption-at-rest
@@ -95,9 +98,8 @@ flag to force past the gate. Each gap maps to a config section:
 
 ## Desktop app
 
-```sh
-cd web/desktop && go build -tags desktop -o xkms-console .
-```
+The desktop app is built in [automate-the-things/xkms-console](https://github.com/automate-the-things/xkms-console); build
+[`web/desktop`](https://github.com/automate-the-things/xkms-console/tree/main/web/desktop) there.
 
 **Remote mode** — manage an existing `xkmsd`:
 
@@ -166,7 +168,7 @@ services and have no console page: use `xkmsctl cluster` and
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `https://host:8443/ui/` 404s | Binary built without the `ui` tag | Rebuild with `make build-ui` |
+| `https://host:8443/ui/` 404s | Headless binary built with the `noui` tag | Rebuild without `noui` (`make build-server`) |
 | Daemon exits at startup with a `gaps: [...]` log line | Secure-by-default refused an insecure config | Fix the named control, or run `xkmsd init` |
 | Login screen offers no passkey option | `webauthn_enabled: false` in `/api/v1/capabilities` | The server has no WebAuthn RP configured |
 | Login screen offers no certificate option | `piv_login_enabled: false` | `auth.piv_login.enabled` is off, or `tls.client_auth` does not request client certs |

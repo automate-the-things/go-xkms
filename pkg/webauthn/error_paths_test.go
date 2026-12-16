@@ -55,6 +55,10 @@ func (s *faultyUserStore) GetByEmail(ctx context.Context, email string) (User, e
 	return s.inner.GetByEmail(ctx, email)
 }
 
+func (s *faultyUserStore) GetByUsername(ctx context.Context, username string) (User, error) {
+	return s.inner.GetByUsername(ctx, username)
+}
+
 func (s *faultyUserStore) Create(ctx context.Context, email, displayName string) (User, error) {
 	if s.createErr != nil {
 		return nil, s.createErr
@@ -112,6 +116,10 @@ func (s *faultyCredStore) Update(ctx context.Context, cred *Credential) error {
 	return s.inner.Update(ctx, cred)
 }
 
+func (s *faultyCredStore) UpdateSignCount(ctx context.Context, cred *Credential, checked uint32) error {
+	return s.inner.UpdateSignCount(ctx, cred, checked)
+}
+
 func (s *faultyCredStore) Delete(ctx context.Context, credID []byte) error {
 	return s.inner.Delete(ctx, credID)
 }
@@ -137,6 +145,15 @@ func (s *faultySessionStore) Save(ctx context.Context, data *webauthn.SessionDat
 		return "", s.saveErr
 	}
 	return s.inner.Save(ctx, data)
+}
+
+// SaveScoped honours saveErr like Save; the Service saves every
+// registration session scoped to its enrolment purpose.
+func (s *faultySessionStore) SaveScoped(ctx context.Context, scope string, data *webauthn.SessionData) (string, error) {
+	if s.saveErr != nil {
+		return "", s.saveErr
+	}
+	return s.inner.(ScopedSessionStore).SaveScoped(ctx, scope, data)
 }
 
 func (s *faultySessionStore) Get(ctx context.Context, sessionID string) (*webauthn.SessionData, error) {
@@ -255,7 +272,7 @@ func TestService_FinishRegistration_GetUserError(t *testing.T) {
 	svc := newServiceWith(t, us, mem, creds)
 
 	// Stash a session so Get succeeds and we reach the GetByID branch.
-	sessionID, err := mem.Save(ctx, &webauthn.SessionData{UserID: []byte("1")})
+	sessionID, err := mem.SaveScoped(ctx, enrolPublic.scope(), &webauthn.SessionData{UserID: []byte("1")})
 	if err != nil {
 		t.Fatalf("seed session: %v", err)
 	}
