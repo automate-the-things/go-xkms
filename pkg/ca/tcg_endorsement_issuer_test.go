@@ -18,6 +18,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"math/big"
 	"testing"
 	"time"
@@ -261,7 +262,37 @@ func TestEndorsementIntermediate_RefusesEveryNonEKProfile(t *testing.T) {
 		cert, err := issuer.Issue(rand.Reader, spec(t, ProfileNameTCGEndorsementKey))
 		require.NoError(t, err)
 		require.NoError(t, cert.CheckSignatureFrom(issuer.Certificate))
+		// The DER carries the EK profile's constraints and usages.
+		parsed, err := x509.ParseCertificate(cert.Raw)
+		require.NoError(t, err)
+		assert.False(t, parsed.IsCA)
+		assert.Zero(t, parsed.KeyUsage&x509.KeyUsageCertSign)
+		assert.True(t, hasEKUOID(parsed, OIDTCGKpEKCertificate))
 	})
+
+	// A caller-supplied extension that would replace the profile's
+	// basicConstraints, keyUsage or extKeyUsage on the wire is refused.
+	caBC, err := asn1.Marshal(struct {
+		IsCA bool `asn1:"optional"`
+	}{IsCA: true})
+	require.NoError(t, err)
+	serverEKU, err := asn1.Marshal([]asn1.ObjectIdentifier{{1, 3, 6, 1, 5, 5, 7, 3, 1}})
+	require.NoError(t, err)
+	certSignKU, err := asn1.Marshal(asn1.BitString{Bytes: []byte{0x04}, BitLength: 6})
+	require.NoError(t, err)
+	for name, ext := range map[string]pkix.Extension{
+		"basicConstraints CA": {Id: asn1.ObjectIdentifier{2, 5, 29, 19}, Critical: true, Value: caBC},
+		"keyUsage certSign":   {Id: asn1.ObjectIdentifier{2, 5, 29, 15}, Critical: true, Value: certSignKU},
+		"extKeyUsage server":  {Id: asn1.ObjectIdentifier{2, 5, 29, 37}, Value: serverEKU},
+	} {
+		t.Run("override "+name, func(t *testing.T) {
+			ekSpec := spec(t, ProfileNameTCGEndorsementKey)
+			ekSpec.ExtraExtensions = []pkix.Extension{ext}
+			cert, err := issuer.Issue(rand.Reader, ekSpec)
+			require.ErrorIs(t, err, ErrEndorsementIssuerEKOnly)
+			assert.Nil(t, cert)
+		})
+	}
 }
 
 func TestEndorsementIntermediate_TenantSignerIsRefusedForAK(t *testing.T) {
