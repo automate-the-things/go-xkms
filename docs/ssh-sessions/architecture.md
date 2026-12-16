@@ -109,14 +109,14 @@ client and the WebSocket bridge below ever construct a working
 `http.Handler` that bridges a WebSocket connection to an interactive SSH
 session. It exists to give a **local** process that renders a terminal in
 a browser or webview something to mount. Its only current caller is
-`xkey`'s desktop GUI, `xkey/pkg/gui/services/ssh_console_service.go:369`,
+`xkey`'s desktop GUI, `go-xkey/pkg/gui/services/ssh_console_service.go:369`,
 which serves it on xkey's own loopback HTTP server and consumes it from
 `sdk/ts`'s `ssh-console.ts` WebSocket client, entirely inside the
 operator's own machine.
 [`../web-console/architecture.md`](../web-console/architecture.md)
-already documents the other side of this boundary: `web/app` (the SPA
-`xkmsd` itself serves at `/ui/`) imports none of `ssh-console.ts` and the
-SSH screen there manages stored keys only — grepping `web/app/src` for
+already documents the other side of this boundary: [`web/app`](https://github.com/automate-the-things/xkms-console/tree/main/web/app) (the SPA
+`xkmsd` itself serves at `/ui/`, in xkms-console) imports none of `ssh-console.ts` and the
+SSH screen there manages stored keys only — grepping [`web/app/src`](https://github.com/automate-the-things/xkms-console/tree/main/web/app/src) for
 `ssh-console` or `WebSocket` returns nothing
 (`docs/web-console/api.md:6-13`). No `pkg/api/rest` route ever calls
 `NewWSHandler` on the `xkmsd` process; searching the whole repository for

@@ -36,10 +36,19 @@ type QRDBUserStoreOptions struct {
 	// by exactly one account (go-xkms#1295).
 	DAOFactory *qrdbsdk.DAOFactory
 
+	// LegacyDAOFactory, when set, is the deployment-wide credential table an
+	// earlier release stored a tenant's credentials in: they stay readable,
+	// usable and removable from there, while new credentials go to
+	// DAOFactory, the tenant's own store (go-xkms#2319).
+	LegacyDAOFactory *qrdbsdk.DAOFactory
+
 	// TenantID is the tenant scope for user creation and lookup. Use
 	// the system tenant ("system") for daemon-internal use, or a
 	// per-tenant id for multi-tenant deployments. Required.
 	TenantID string
+
+	// CallContext, when set, binds every user-client call.
+	CallContext CallContext
 }
 
 // qrdbUserStore implements xkms's UserStore over qrdb's user records. A
@@ -49,6 +58,27 @@ type qrdbUserStore struct {
 	users    qrdbtransport.UserClient
 	creds    CredentialStore
 	tenantID string
+	bind     CallContext
+}
+
+// CallContext derives the context a go-qrdb call runs on from the caller's.
+type CallContext func(context.Context) (context.Context, error)
+
+// callContext returns the context a user-client call runs on.
+func (s *qrdbUserStore) callContext(ctx context.Context) (context.Context, error) {
+	if s.bind == nil {
+		return ctx, nil
+	}
+	bound, err := s.bind(ctx)
+	if err != nil {
+		return nil, WrapError("bind qrdb call context", err)
+	}
+	return bound, nil
+}
+
+// TenantID returns the tenant this store creates and looks up users in.
+func (s *qrdbUserStore) TenantID() string {
+	return s.tenantID
 }
 
 // NewQRDBUserStoreAdapter constructs the (UserStore, CredentialStore) pair
@@ -70,8 +100,16 @@ func NewQRDBUserStoreAdapter(opts QRDBUserStoreOptions) (UserStore, CredentialSt
 	if err != nil {
 		return nil, nil, WrapError("build credential store", err)
 	}
-	users := &qrdbUserStore{users: opts.Users, creds: creds, tenantID: opts.TenantID}
-	return users, creds, nil
+	var store CredentialStore = creds
+	if opts.LegacyDAOFactory != nil && opts.LegacyDAOFactory != opts.DAOFactory {
+		legacy, err := newCredentialStore(opts.LegacyDAOFactory)
+		if err != nil {
+			return nil, nil, WrapError("build legacy credential store", err)
+		}
+		store = &tenantCredentialStore{tenant: creds, legacy: legacy}
+	}
+	users := &qrdbUserStore{users: opts.Users, creds: store, tenantID: opts.TenantID, bind: opts.CallContext}
+	return users, store, nil
 }
 
 // ----- handle <-> qrdb user id encoding -----
@@ -111,9 +149,18 @@ func (s *qrdbUserStore) GetByID(ctx context.Context, userID []byte) (User, error
 	if err != nil {
 		return nil, ErrUserNotFound
 	}
-	u, err := s.users.GetUser(ctx, id)
+	callCtx, err := s.callContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	u, err := s.users.GetUser(callCtx, id)
 	if err != nil {
 		return nil, mapNotFound(err)
+	}
+	// A handle names an account in one tenant: another tenant's account is
+	// not found on this RP, exactly like an unknown handle (go-xkms#2319).
+	if u.TenantID != s.tenantID {
+		return nil, ErrUserNotFound
 	}
 	return s.materialize(ctx, u)
 }
@@ -129,7 +176,29 @@ func (s *qrdbUserStore) GetByEmail(ctx context.Context, email string) (User, err
 	if email == "" {
 		return nil, ErrUserNotFound
 	}
-	u, err := s.users.GetUserByEmail(ctx, s.tenantID, email)
+	callCtx, err := s.callContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	u, err := s.users.GetUserByEmail(callCtx, s.tenantID, email)
+	if err != nil {
+		return nil, mapNotFound(err)
+	}
+	return s.materialize(ctx, u)
+}
+
+// GetByUsername looks up a user by the tenant-scoped username. A user created
+// without an email (the first-boot admin) is reachable only this way
+// (go-xkms #1759).
+func (s *qrdbUserStore) GetByUsername(ctx context.Context, username string) (User, error) {
+	if username == "" {
+		return nil, ErrUserNotFound
+	}
+	callCtx, err := s.callContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	u, err := s.users.GetUserByUsername(callCtx, s.tenantID, username)
 	if err != nil {
 		return nil, mapNotFound(err)
 	}
@@ -146,7 +215,11 @@ func (s *qrdbUserStore) Create(ctx context.Context, email, displayName string) (
 	if email == "" {
 		return nil, &QRDBAdapterConfigError{Field: "email"}
 	}
-	u, err := s.users.CreateUser(ctx, &qrdbtransport.CreateUserRequest{
+	callCtx, err := s.callContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	u, err := s.users.CreateUser(callCtx, &qrdbtransport.CreateUserRequest{
 		Username: email,
 		Email:    email,
 		Name:     displayName,
@@ -174,7 +247,11 @@ func (s *qrdbUserStore) Save(ctx context.Context, user User) error {
 	if err != nil {
 		return err
 	}
-	if _, uErr := s.users.UpdateUser(ctx, &qrdbtransport.UpdateUserRequest{
+	callCtx, err := s.callContext(ctx)
+	if err != nil {
+		return err
+	}
+	if _, uErr := s.users.UpdateUser(callCtx, &qrdbtransport.UpdateUserRequest{
 		ID:   id,
 		Name: dn,
 	}); uErr != nil {
@@ -192,7 +269,11 @@ func (s *qrdbUserStore) Delete(ctx context.Context, userID []byte) error {
 	if err != nil {
 		return err
 	}
-	if dErr := s.users.DeleteUser(ctx, id); dErr != nil {
+	callCtx, err := s.callContext(ctx)
+	if err != nil {
+		return err
+	}
+	if dErr := s.users.DeleteUser(callCtx, id); dErr != nil {
 		if isUserNotFound(dErr) {
 			return ErrUserNotFound
 		}
@@ -218,6 +299,9 @@ func (s *qrdbUserStore) materialize(ctx context.Context, u *qrdbtransport.User) 
 	// active — only qrdbsdk.LifecycleActive authenticates.
 	user.SetLifecycle(qrdbsdk.Lifecycle(u.Lifecycle))
 	user.SetAuthMethods(u.AuthMethods)
+	// Roles are the record's go-qrdb role IDs, read on every path; Save
+	// never writes them back.
+	user.SetRoleIDs(u.RoleIDs)
 
 	// A read failure is returned, never skipped: a user handed back with
 	// silently FEWER credentials than they have would make the

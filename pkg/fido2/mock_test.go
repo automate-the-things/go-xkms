@@ -280,7 +280,7 @@ func (m *MockHIDDevice) generateGetInfoResponse(cid uint32) {
 		0x02: []string{"hmac-secret"},        // extensions
 		0x03: make([]byte, 16),               // aaguid
 		0x04: map[string]bool{ // options
-			"rk":   true,
+			"rk":   m.sim == nil || !m.sim.noResidentKeys,
 			"up":   true,
 			"plat": false,
 		},
@@ -368,7 +368,7 @@ func (m *MockHIDDevice) generateGetAssertionResponse(cid uint32, reqData []byte)
 
 	encoded, err := m.sim.getAssertion(reqData)
 	if err != nil {
-		m.writeCBORError(cid, StatusInvalidParameter)
+		m.writeCBORError(cid, simStatus(err))
 		return
 	}
 	m.writeHIDPackets(cid, encoded)

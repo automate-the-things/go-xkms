@@ -18,6 +18,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"math/big"
+	"sync"
 	"testing"
 	"time"
 
@@ -55,7 +56,9 @@ func TestCRLBlob_PersistReadRoundTrip(t *testing.T) {
 	}
 
 	writer := &CA{revocationStore: backend}
-	require.NoError(t, writer.putCRLBlob(context.Background(), ski, rec))
+	stored, err := writer.putCRLBlob(context.Background(), ski, rec, nil)
+	require.NoError(t, err)
+	require.True(t, stored)
 
 	reader := &CA{revocationStore: backend}
 	got, err := reader.getCRLBlob(context.Background(), ski)
@@ -78,7 +81,7 @@ func TestGetCRLBlob_NotFound(t *testing.T) {
 // putCRLBlob/getCRLBlob's error-wrapping branches.
 var errCRLStoreFault = errors.New("crl_persistence_test: store unavailable")
 
-// faultyCRLBackend wraps a real storage.Backend and forces every Put and Get
+// faultyCRLBackend wraps a real storage.Backend and forces every Put, PutIfAbsent and Get
 // call to fail, letting tests drive the storage-fault branches without a
 // live storage fault.
 type faultyCRLBackend struct {
@@ -89,16 +92,21 @@ func (f *faultyCRLBackend) Put(ctx context.Context, key string, value []byte) er
 	return errCRLStoreFault
 }
 
+func (f *faultyCRLBackend) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	return false, errCRLStoreFault
+}
+
 func (f *faultyCRLBackend) Get(ctx context.Context, key string) ([]byte, error) {
 	return nil, errCRLStoreFault
 }
 
-// TestPutCRLBlob_StoreError covers putCRLBlob's revocationStore.Put error
+// TestPutCRLBlob_StoreError covers putCRLBlob's revocationStore.PutIfAbsent error
 // branch: the fault must surface wrapped in ErrStorageError, not be
 // silently swallowed.
 func TestPutCRLBlob_StoreError(t *testing.T) {
 	ca := &CA{revocationStore: &faultyCRLBackend{Backend: storage.NewMemory()}}
-	err := ca.putCRLBlob(context.Background(), []byte{0x01}, &persistedCRL{Number: "1"})
+	stored, err := ca.putCRLBlob(context.Background(), []byte{0x01}, &persistedCRL{Number: "1"}, nil)
+	assert.False(t, stored)
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrStorageError)
 	assert.Contains(t, err.Error(), errCRLStoreFault.Error())
@@ -290,4 +298,49 @@ func TestGenerateCRL_ForcesRegenerationEvenWhenFresh(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Equal(t, crl1.Number.Int64()+1, crl3.Number.Int64())
+}
+
+func TestGenerateCRL_ConcurrentCallsYieldDistinctIncreasingNumbers(t *testing.T) {
+	ca := setupTestCAWithRevocationStore(t)
+	ctx := context.Background()
+
+	const calls = 8
+	numbers := make([]int64, calls)
+	errsOut := make([]error, calls)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := 0; i < calls; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			der, err := ca.GenerateCRL(ctx)
+			if err != nil {
+				errsOut[i] = err
+				return
+			}
+			crl, err := x509.ParseRevocationList(der)
+			if err != nil {
+				errsOut[i] = err
+				return
+			}
+			numbers[i] = crl.Number.Int64()
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	seen := make(map[int64]bool, calls)
+	for i := 0; i < calls; i++ {
+		require.NoError(t, errsOut[i])
+		assert.False(t, seen[numbers[i]], "CRL number %d issued twice", numbers[i])
+		seen[numbers[i]] = true
+	}
+	for n := int64(1); n <= calls; n++ {
+		assert.True(t, seen[n], "CRL number %d missing", n)
+	}
+
+	rec, err := ca.getCRLBlob(ctx, ca.getIssuingCertificate().SubjectKeyId)
+	require.NoError(t, err)
+	assert.Equal(t, "8", rec.Number)
 }
