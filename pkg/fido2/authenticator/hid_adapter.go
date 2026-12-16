@@ -170,6 +170,10 @@ type CTAPHIDHandler struct {
 	// to abort blocking operations (e.g., user presence prompts) when the host
 	// sends CTAPHID_CANCEL.
 	cancelCBOR context.CancelFunc
+	// cborCID is the channel of the command cancelCBOR belongs to.
+	cborCID uint32
+	// cancelArmed holds channels whose next CBOR command starts cancelled.
+	cancelArmed map[uint32]bool
 
 	mu sync.Mutex
 }
@@ -491,7 +495,7 @@ func (h *CTAPHIDHandler) handleCancel(cid uint32) {
 
 	// Cancel the in-flight CBOR command context. This unblocks any pending
 	// user presence request, causing it to return context.Canceled.
-	if h.cancelCBOR != nil {
+	if h.cancelCBOR != nil && h.cborCID == cid {
 		h.cancelCBOR()
 		h.cancelCBOR = nil
 	}
@@ -534,6 +538,11 @@ func (h *CTAPHIDHandler) processCBORCommandLocked(cid uint32, payload []byte) {
 	// authenticatorSelection is bound to the channel it arrived on.
 	ctx, cancel := context.WithCancel(WithCTAPHIDChannel(context.Background(), cid))
 	h.cancelCBOR = cancel
+	h.cborCID = cid
+	if h.cancelArmed[cid] {
+		delete(h.cancelArmed, cid)
+		cancel()
+	}
 
 	// Multi-authenticator coexistence: when this authenticator has no
 	// matching credentials for a GetAssertion request AND the request
