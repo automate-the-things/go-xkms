@@ -3036,9 +3036,14 @@ INTEGRATION_DEV_IMAGE = go-xkms-dev:$(XKMS_IMAGE_TAG)
 # rename, and rebuild, an image it does not touch: until this, every edit of
 # compose.yaml renamed all three images, and each merge queue run rebuilt them
 # (20 minutes and more) until a push to main published the new names.
-# Its input is closed: where make expands a tag before DEVCONTAINER_COMPOSE is
-# set, awk has no file operand and must not wait on the terminal.
-it-compose-part = awk -v s='$(1)' 'BEGIN { head = 1 } /^services:/ { head = 0; print; next } head { print; next } /^[A-Za-z]/ { on = 0 } /^  [A-Za-z0-9_.-]+:/ { on = ($$1 == s ":") } on { print }' $(DEVCONTAINER_COMPOSE) </dev/null
+# scripts/compose-service-part.sh reads the file; it also keeps the top-level
+# sections below services: (the volumes, networks and secrets a service names).
+# A layout it does not accept (a service key it cannot place, an alias to an
+# anchor in another service) it refuses, and the tag then hashes the whole
+# file, as before: such a file renames all three images on any edit, but never
+# leaves a change out of a tag. Its input is closed, so nothing waits on the
+# terminal.
+it-compose-part = { scripts/compose-service-part.sh '$(DEVCONTAINER_COMPOSE)' '$(1)' || { echo "$(DEVCONTAINER_COMPOSE): the $(1) content tag hashes the whole file" >&2; cat '$(DEVCONTAINER_COMPOSE)'; }; } </dev/null
 INTEGRATION_DEV_INPUTS = $(TOOLCHAIN_INPUTS) $(DEVCONTAINER_DIR)/compose.ci.yaml
 INTEGRATION_DEV_TAG = $(shell { cat $(INTEGRATION_DEV_INPUTS); $(call it-compose-part,devcontainer); printf 'GO_IMAGE=%s\n' '$(GO_IMAGE)'; } | sha256sum | cut -c1-16)
 INTEGRATION_DEV_CI_IMAGE = go-xkms-ci-dev:$(INTEGRATION_DEV_TAG)
