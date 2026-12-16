@@ -58,6 +58,11 @@ var (
 	// holder's valid signature over the proposal: a removed or unknown
 	// holder, a bad or stale signature, or a second approval of one holder.
 	ErrApprovalRefused = errors.New("threshold: approval refused")
+
+	// ErrSubjectKey is returned for a self-signed issuance (no issuer
+	// certificate) whose subject key is not the CA key: the certificate
+	// would name the CA as issuer and fail verification under its own key.
+	ErrSubjectKey = errors.New("threshold: subject key is not the CA key")
 )
 
 // CustodyRule is the deployment's custody rule for a threshold CA key: the

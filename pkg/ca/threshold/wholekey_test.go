@@ -158,8 +158,8 @@ func TestWholeKeyApprovalRefusals(t *testing.T) {
 	require.NoError(t, err)
 	op, err := other.ProposeIssue(tmpl, nil, ca.Public())
 	require.NoError(t, err)
-	leaf, pub := leafTemplate(9)
-	lp, err := a.ProposeIssue(leaf, nil, pub)
+	leaf, _ := leafTemplate(9)
+	lp, err := a.ProposeIssue(leaf, nil, ca.Public())
 	require.NoError(t, err)
 
 	annBySigner := func(s crypto.Signer) Approval {
@@ -422,6 +422,47 @@ func TestWholeKeyHolderKeysAreOwned(t *testing.T) {
 	require.NoError(t, err)
 }
 
+
+// TestWholeKeySelfSignedNeedsCAKey pins that a nil parent (self-signed)
+// proposes and issues only a certificate for the CA key itself: any other
+// subject key would yield a certificate that names the CA as issuer and
+// fails verification under its own key, so it is refused before anything
+// is approved or logged, and needs an explicit issuer certificate.
+func TestWholeKeySelfSignedNeedsCAKey(t *testing.T) {
+	ctx := context.Background()
+	for name, ca := range caKeys(t) {
+		t.Run(name, func(t *testing.T) {
+			a, signers, log := newWholeCA(t, ca, 2, "ann", "bob", "cat")
+			tmpl := rootTemplate()
+			other, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+			require.NoError(t, err)
+			for _, pub := range []crypto.PublicKey{&other.PublicKey, (*ecdsa.PublicKey)(nil), nil} {
+				require.NotPanics(t, func() {
+					_, err := a.ProposeIssue(tmpl, nil, pub)
+					require.ErrorIs(t, err, ErrSubjectKey)
+					_, err = a.IssueCertificate(ctx, tmpl, nil, pub, nil)
+					require.ErrorIs(t, err, ErrSubjectKey)
+				})
+			}
+			assert.Equal(t, []CeremonyKind{CeremonyKeygen}, log.kinds())
+
+			// The CA key self-signs; the other key is certified under it.
+			p, err := a.ProposeIssue(tmpl, nil, ca.Public())
+			require.NoError(t, err)
+			root, err := a.IssueCertificate(ctx, tmpl, nil, ca.Public(), approve(t, p, signers, "ann", "bob"))
+			require.NoError(t, err)
+			require.NoError(t, root.CheckSignatureFrom(root))
+			leaf := rootTemplate()
+			leaf.SerialNumber = big.NewInt(9)
+			lp, err := a.ProposeIssue(leaf, root, &other.PublicKey)
+			require.NoError(t, err)
+			cert, err := a.IssueCertificate(ctx, leaf, root, &other.PublicKey, approve(t, lp, signers, "bob", "cat"))
+			require.NoError(t, err)
+			require.NoError(t, cert.CheckSignatureFrom(root))
+		})
+	}
+}
+
 // nilPublicSigner is a CA key whose public key is a typed nil.
 type nilPublicSigner struct{ pub crypto.PublicKey }
 
@@ -477,7 +518,8 @@ func TestWholeKeyConcurrentCeremonies(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			leaf, pub := leafTemplate(int64(100 + i))
+			leaf, _ := leafTemplate(int64(100 + i))
+			pub := ca.Public()
 			p, err := a.ProposeIssue(leaf, nil, pub)
 			if err != nil {
 				errs <- err

@@ -176,7 +176,9 @@ func (a *WholeKeyAuthority) Rule() CustodyRule {
 
 // ProposeIssue returns the proposal holders approve to issue the
 // certificate IssueCertificate makes from the same arguments. A nil parent
-// means self-signed. template.SerialNumber must be set, so the signed
+// means self-signed, and pub must then be the CA key (ErrSubjectKey
+// otherwise): a different key is certified under an explicit issuer
+// certificate. template.SerialNumber must be set, so the signed
 // certificate is the one approved.
 func (a *WholeKeyAuthority) ProposeIssue(template, parent *x509.Certificate, pub crypto.PublicKey) (Proposal, error) {
 	a.mu.Lock()
@@ -276,6 +278,13 @@ func (a *WholeKeyAuthority) proposeIssueLocked(template, parent *x509.Certificat
 		return Proposal{}, fmt.Errorf("threshold: issue %q with whole key %s: template has no serial number", template.Subject.CommonName, a.keyID)
 	}
 	if parent == nil {
+		// Self-signed: x509 names the subject as issuer and signs with the
+		// CA key, so the subject key must be the CA key or the certificate
+		// fails verification under its own key. A different subject key
+		// needs the issuer's certificate.
+		if _, err := publicKeyAlgorithm(pub); err != nil || !samePublicKey(pub, a.ca.Public()) {
+			return Proposal{}, fmt.Errorf("%w: self-signed %q with whole key %s binds a %T; pass the issuer certificate to certify a different key", ErrSubjectKey, template.Subject.CommonName, a.keyID, pub)
+		}
 		parent = template
 	}
 	c := &captureSigner{pub: a.ca.Public()}
@@ -487,6 +496,14 @@ func publicKeyAlgorithm(pub crypto.PublicKey) (string, error) {
 		return "", fmt.Errorf("unsupported key type %T", pub)
 	}
 	return "", fmt.Errorf("nil or malformed %T key", pub)
+}
+
+
+// samePublicKey reports whether a and b are the same key. a must have
+// passed publicKeyAlgorithm, so it is not a typed nil.
+func samePublicKey(a, b crypto.PublicKey) bool {
+	k, ok := a.(interface{ Equal(crypto.PublicKey) bool })
+	return ok && k.Equal(b)
 }
 
 func appendField(b, f []byte) []byte {
