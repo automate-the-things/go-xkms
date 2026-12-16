@@ -1,0 +1,105 @@
+# OpenTofu state key provider
+
+SPEC row `state-key-provider`: OpenTofu encrypts and decrypts its state and
+plan files with a key that never leaves go-xkms, through OpenTofu's external
+key-provider hook.
+
+## Use
+
+`xkmsctl key state-provider <key-id>` is the program OpenTofu's `external` key
+provider runs. `<key-id>` is a go-xkms AES-256-GCM key, the key-encryption key:
+
+```sh
+xkmsctl key generate tofu-state --backend software --key-type aes \
+  --algorithm aes-256-gcm --key-size 256
+```
+
+```hcl
+terraform {
+  encryption {
+    key_provider "external" "xkms" {
+      command = ["xkmsctl", "key", "state-provider", "tofu-state", "--backend", "software"]
+    }
+    method "aes_gcm" "xkms" {
+      keys = key_provider.external.xkms
+    }
+    state {
+      method = method.aes_gcm.xkms
+    }
+    plan {
+      method = method.aes_gcm.xkms
+    }
+  }
+}
+```
+
+xkmsctl reaches go-xkms with its usual configuration: server, TLS
+credentials and token.
+
+The encryption method is OpenTofu's own `aes_gcm`; go-xkms supplies only its
+key. `--data-key` picks that key's algorithm: `AES-128-GCM`, `AES-192-GCM` or
+`AES-256-GCM`. The default is `AES-256-GCM`, per the
+[crypto-agility defaults](../crypto-agility/engineering.md). Names are matched
+exactly, and any other name is refused.
+
+## Protocol
+
+The program speaks version 1 of OpenTofu's external key-provider protocol:
+
+1. It writes the header `{"magic":"OpenTofu-External-Key-Provider","version":1}`
+   on one line.
+2. It reads stdin, which is either `null` (OpenTofu has no stored metadata) or
+   `{"external_data":{...}}`, the metadata a previous answer gave.
+3. It writes `{"keys":{"encryption_key":...,"decryption_key":...},"meta":{"external_data":{...}}}`.
+   `decryption_key` is present only when stdin carried metadata.
+
+Each answer makes a fresh random data key. go-xkms encrypts it under
+`<key-id>`, and the metadata carries only that wrapped data key:
+
+| Field | Meaning |
+|---|---|
+| `version` | metadata version, `1` |
+| `key_id` | the go-xkms key that wrapped the data key |
+| `key_version` | the version of that key that wrapped it |
+| `data_key` | the data key algorithm |
+| `ciphertext`, `nonce`, `tag`, `gcm_nonce_mode` | the wrapped data key, as go-xkms returned it |
+
+The wrap's additional authenticated data binds the key id and the data key
+algorithm. Metadata that is relabelled, moved to another key or altered fails
+to unwrap.
+
+## Rotation
+
+`xkmsctl key rotate <key-id>` needs no change to the stack. Stored metadata
+names the key version that wrapped it, and go-xkms unwraps under that version.
+Every new answer wraps under the current version, so files re-encrypted after
+the rotation move to it.
+
+## Refusals
+
+The program fails closed. On any refusal it writes no keys (at most the header),
+prints the cause to stderr and exits 1, so OpenTofu gets no key.
+These inputs are refused:
+
+- an unknown `--data-key`;
+- stdin that is malformed, has unknown fields or trailing data, or is larger
+  than 1 MiB;
+- metadata of an unknown version, or one that names another key;
+- a data key go-xkms will not unwrap, or one of the wrong length;
+- a failed wrap, for example because the key does not exist or the caller may
+  not use it.
+
+go-xkms authorizes each wrap and unwrap as the caller, like any other encrypt
+or decrypt.
+
+## Seam
+
+The provider repository's deployments configure the `key_provider "external"`
+block above in their stacks. This repository ships the program, the
+`pkg/statekey` protocol and its tests:
+
+- `pkg/statekey` (unit);
+- `cmd/xkmsctl` (`key state-provider`);
+- `test/integration/state-key-provider`, run with
+  `make integration-test-state-key-provider`, against a real xkmsd on every
+  transport.
