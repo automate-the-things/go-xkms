@@ -352,6 +352,16 @@ type CertificateRequest struct {
 	TPMModel           string `yaml:"tpm-model" json:"tpm_model" mapstructure:"tpm-model"`
 	TPMFirmwareVersion string `yaml:"tpm-firmware-version" json:"tpm_firmware_version" mapstructure:"tpm-firmware-version"`
 
+	// TPMSpecification is the TPM specification (family, level, revision)
+	// the TPM implements, as TPM2_GetCapability reports it
+	// (TPM_PT_FAMILY_INDICATOR, TPM_PT_LEVEL, TPM_PT_REVISION).
+	// IssueEKCertificate records it in the tcg-at-tpmSpecification attribute
+	// and refuses a request without it (ErrTCGEKTPMSpecificationRequired); it
+	// is never defaulted. IssueEKCertificate likewise requires TPMManufacturer,
+	// TPMModel and TPMFirmwareVersion (ErrTCGEKTPMIdentityRequired).
+	// Runtime-only; not serialized.
+	TPMSpecification *TCGTPMSpecification `yaml:"-" json:"-"`
+
 	// IssuerKeyStoreType indicates the CA's keystore backend type for TCG extensions.
 	// When set, adds a tp-issuerKeyStore extension. Common values: "TPM2", "PKCS8", "PKCS11".
 	IssuerKeyStoreType string `yaml:"issuer-keystore-type" json:"issuer_keystore_type" mapstructure:"issuer-keystore-type"`

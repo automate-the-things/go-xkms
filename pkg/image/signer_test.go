@@ -21,6 +21,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -205,8 +206,69 @@ func TestNewSigner_RefusesSoftwareKey(t *testing.T) {
 	}
 }
 
+// selfLabelled is a caller's signer that names a KMS store for an
+// in-memory private key, the gap #2974 found: a label the signer supplies
+// is no provenance.
+type selfLabelled struct{ crypto.Signer }
+
+func (selfLabelled) KeyStore() types.StoreType { return types.StoreTPM2 }
+
+// signOverride embeds a backend signer, so it inherits the backend's
+// KMSKey, and replaces Sign with the caller's own signing.
+type signOverride struct {
+	kmsKey
+	called *bool
+}
+
+func (s signOverride) Sign(io.Reader, []byte, crypto.SignerOpts) ([]byte, error) {
+	*s.called = true
+	return nil, errTestSigner
+}
+
+// TestNewSigner_RefusesSelfLabelledSigner proves admission takes the store
+// from a backend's kmsprovenance.Key, never from the signer: a software key
+// whose wrapper claims a TPM store is refused, by NewSigner and by the
+// check RequestCodeSigningCertificate shares (checkKMSSigner).
+func TestNewSigner_RefusesSelfLabelledSigner(t *testing.T) {
+	f := newSignerFixture(t, registryConfig{})
+	for name, key := range signerKeys(t) {
+		t.Run(name, func(t *testing.T) {
+			certificate := f.pki.codeSigning(t, key.Public())
+			signer, err := NewSigner(&SignerConfig{Signer: selfLabelled{key}, Certificate: certificate, Registry: f.client})
+			require.ErrorIs(t, err, ErrSoftwareKey)
+			assert.Nil(t, signer)
+
+			_, err = checkKMSSigner(selfLabelled{key})
+			require.ErrorIs(t, err, ErrSoftwareKey)
+		})
+	}
+}
+
+// TestNewSigner_SignsThroughBackendSigner proves the signer pkg/image signs
+// with is the one the backend's provenance names: a wrapper that embeds a
+// backend signer but overrides Sign is admitted on the backend's store, and
+// its own Sign is never called.
+func TestNewSigner_SignsThroughBackendSigner(t *testing.T) {
+	f := newSignerFixture(t, registryConfig{})
+	for name, key := range signerKeys(t) {
+		t.Run(name, func(t *testing.T) {
+			called := false
+			backend := kms(key).(kmsKey)
+			wrapper := signOverride{kmsKey: backend, called: &called}
+			certificate := f.pki.codeSigning(t, key.Public())
+
+			signer, err := NewSigner(&SignerConfig{Signer: wrapper, Certificate: certificate, Registry: f.client})
+			require.NoError(t, err)
+			assert.Equal(t, crypto.Signer(backend), signer.signer, "the backend's signer signs, not the wrapper")
+			_, err = signEnvelope(signer.signer, PayloadTypeInToto, []byte("{}"))
+			require.NoError(t, err)
+			assert.False(t, called, "the wrapper's Sign is never called")
+		})
+	}
+}
+
 // TestNewSigner_SignsOnlyWithAKMSStore checks that provenance comes from
-// the signer's backend (KMSSigner.KeyStore), not from its concrete type: an
+// the signer's backend (KMSSigner.KMSKey().Store()), not from its concrete type: an
 // opaque signer that names no store, such as pkg/signing's wrapper of a
 // parsed key, is refused, and so is one whose backend names the software
 // store or any other store that is not a TPM, PKCS#11 or cloud KMS.
