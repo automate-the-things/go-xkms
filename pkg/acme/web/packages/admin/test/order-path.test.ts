@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { parseJSONLossless, quoteUnsafeIntegers } from '../../shared/src/api/lossless-json.ts';
-import { orderDetailPath, orderView } from '../src/lib/api/order-path.ts';
+import { orderView } from '../src/lib/api/order-path.ts';
 
 test('clicking a row with full-width IDs looks up the exact order', () => {
   // As the admin list handler serializes it: IDs as JSON numbers.
@@ -20,10 +20,6 @@ test('clicking a row with full-width IDs looks up the exact order', () => {
   };
   const view = orderView(res.data[0]);
   assert.deepEqual(view, { id: '18446744073709551615', accountId: '9007199254740993' });
-  assert.equal(
-    orderDetailPath(view.id, view.accountId),
-    '/admin/orders/18446744073709551615?account_id=9007199254740993',
-  );
   assert.equal(res.pagination.total, 1, 'safe integers stay numbers');
 
   // What res.json() did: the account ID rounds to a different account.
@@ -31,9 +27,8 @@ test('clicking a row with full-width IDs looks up the exact order', () => {
   assert.notEqual(String(rounded.data[0].account_id), '9007199254740993');
 });
 
-test('small IDs keep their exact URL', () => {
-  const view = orderView({ id: 7, account_id: 42 });
-  assert.equal(orderDetailPath(view.id, view.accountId), '/admin/orders/7?account_id=42');
+test('small IDs keep their exact text', () => {
+  assert.deepEqual(orderView({ id: 7, account_id: 42 }), { id: '7', accountId: '42' });
 });
 
 test('only unsafe integer literals outside strings are quoted', () => {

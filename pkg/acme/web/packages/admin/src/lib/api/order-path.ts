@@ -21,8 +21,3 @@ export interface OrderView {
 export function orderView(order: Pick<OrderInfo, 'id' | 'account_id'>): OrderView {
   return { id: String(order.id), accountId: String(order.account_id) };
 }
-
-/** orderDetailPath is the admin API path of an order under its account. */
-export function orderDetailPath(id: string, accountId: string): string {
-  return `/admin/orders/${encodeURIComponent(id)}?account_id=${encodeURIComponent(accountId)}`;
-}
