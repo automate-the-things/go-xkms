@@ -309,7 +309,8 @@ jobs:
         env:
           IT_BUILDER: ${{ steps.buildx.outputs.name || format('xkms-it-{0}-{1}-{2}', github.run_id, github.run_attempt, strategy.job-index) }}
         run: |
-          [ -z "${IT_BUILDER:-}" ] || docker buildx rm --force "$IT_BUILDER" || true
+          [ -n "${IT_BUILDER:-}" ] || exit 0
+          docker buildx rm --force "$IT_BUILDER"
 `
 
 func TestCIBuildxProblemsCatchEachBreak(t *testing.T) {

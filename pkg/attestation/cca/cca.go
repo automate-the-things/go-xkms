@@ -15,6 +15,12 @@
 // component measurements are measured, the realm extensible measurements
 // are runtime, the personalization value and platform configuration are
 // configured, and the platform identifiers are identity.
+//
+// Verify accepts the current profiles (ProfilePlatform with ProfileRealm)
+// and, only with VerifyOptions.AllowLegacyProfile set, the RMM 1.0 beta
+// token TF-RMM emits on the Arm FVP (platform profile
+// "http://arm.com/CCA-SSD/1.0.0", no realm profile, the RAK as a raw
+// P-384 point), each only as a pair.
 package cca
 
 import (
@@ -33,16 +39,17 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
 
-// Profiles of the CCA token the package accepts. A platform token in
-// ProfilePlatform comes with a realm token in ProfileRealm, whose RAK is a
-// COSE_Key. A platform token in ProfilePlatformSSD, the profile TF-RMM's
-// tokens carry before the 2023 profiles, comes with a realm token that
-// names no profile and whose RAK is a raw uncompressed P-384 point.
+// Profiles of the CCA token the package accepts.
 const (
-	ProfilePlatform    = "tag:arm.com,2023:cca_platform#1.0.0"
-	ProfileRealm       = "tag:arm.com,2023:realm#1.0.0"
-	ProfilePlatformSSD = "http://arm.com/CCA-SSD/1.0.0"
+	ProfilePlatform = "tag:arm.com,2023:cca_platform#1.0.0"
+	ProfileRealm    = "tag:arm.com,2023:realm#1.0.0"
 )
+
+// profilePlatformLegacy is the platform profile of the RMM 1.0 beta token
+// that TF-RMM emits on the Arm FVP. Its realm token carries no profile
+// claim and its RAK claim is the raw uncompressed P-384 point, not a
+// COSE_Key. Verify accepts the two only as a pair.
+const profilePlatformLegacy = "http://arm.com/CCA-SSD/1.0.0"
 
 // CBOR tag and map keys of the CCA token.
 const (
@@ -151,6 +158,11 @@ type VerifyOptions struct {
 	Now time.Time
 	// Challenge, when set, must equal the realm token's challenge.
 	Challenge []byte
+	// AllowLegacyProfile admits the RMM 1.0 beta token TF-RMM emits on
+	// the Arm FVP (platform profile "http://arm.com/CCA-SSD/1.0.0", no
+	// realm profile, the RAK as a raw P-384 point). Off by default: Verify
+	// then refuses a token with the legacy platform profile.
+	AllowLegacyProfile bool
 }
 
 var decMode = func() cbor.DecMode {
@@ -257,13 +269,17 @@ func Verify(token []byte, opts VerifyOptions) (*Evidence, error) {
 	if err := decodeClaims(realmMsg.Payload, &realm, "realm claims"); err != nil {
 		return nil, err
 	}
-	if err := realm.check(platform.Profile); err != nil {
+	legacy := platform.Profile == profilePlatformLegacy
+	if legacy && !opts.AllowLegacyProfile {
+		return nil, malformed("legacy platform profile %q without AllowLegacyProfile", platform.Profile)
+	}
+	if err := realm.check(legacy); err != nil {
 		return nil, err
 	}
 	if err := bindRealmKey(&realm, platform.Challenge); err != nil {
 		return nil, err
 	}
-	rak, err := parseRealmKey(realm.PublicKey, realm.Profile == "")
+	rak, err := parseRealmKey(realm.PublicKey, legacy)
 	if err != nil {
 		return nil, err
 	}
@@ -360,15 +376,15 @@ func malformed(format string, args ...any) error {
 	return &errs.Detail{Err: ErrMalformed, Detail: fmt.Sprintf(format, args...)}
 }
 
-// check checks the realm claims against the profile the platform token
-// names: a realm token in another profile than its platform's is refused.
-func (r *realmClaims) check(platformProfile string) error {
+// check validates the realm claims. legacy is true under the legacy
+// platform profile, whose realm token carries no profile claim.
+func (r *realmClaims) check(legacy bool) error {
 	want := ProfileRealm
-	if platformProfile == ProfilePlatformSSD {
+	if legacy {
 		want = ""
 	}
 	if r.Profile != want {
-		return malformed("realm profile %q with platform profile %q", r.Profile, platformProfile)
+		return malformed("realm profile %q under platform profile of the other version", r.Profile)
 	}
 	if len(r.Challenge) != 64 {
 		return malformed("realm challenge is %d bytes, want 64", len(r.Challenge))
@@ -401,7 +417,7 @@ func (r *realmClaims) check(platformProfile string) error {
 }
 
 func (p *platformClaims) check() error {
-	if p.Profile != ProfilePlatform && p.Profile != ProfilePlatformSSD {
+	if p.Profile != ProfilePlatform && p.Profile != profilePlatformLegacy {
 		return malformed("platform profile %q", p.Profile)
 	}
 	switch len(p.Challenge) {
@@ -446,11 +462,11 @@ func bindRealmKey(r *realmClaims, platformChallenge []byte) error {
 	return nil
 }
 
-func parseRealmKey(raw []byte, rawPoint bool) (crypto.PublicKey, error) {
-	if rawPoint {
+func parseRealmKey(raw []byte, legacy bool) (crypto.PublicKey, error) {
+	if legacy {
 		pub, err := ecdsa.ParseUncompressedPublicKey(elliptic.P384(), raw)
 		if err != nil {
-			return nil, &errs.Joined{Lead: ErrMalformed, Detail: "RAK is not an uncompressed P-384 point", Cause: err}
+			return nil, &errs.Joined{Lead: ErrMalformed, Detail: "RAK (raw P-384 point)", Cause: err}
 		}
 		return pub, nil
 	}

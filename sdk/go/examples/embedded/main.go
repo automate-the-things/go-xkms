@@ -781,6 +781,14 @@ func (m *MockXKMSService) DeleteTenant(ctx context.Context, tenantID string) err
 	return &mockUnsupportedError{capability: "tenant"}
 }
 
+func (m *MockXKMSService) PairDevice(_ context.Context, _ *transport.PairDeviceRequest) (*transport.PairDeviceResponse, error) {
+	return nil, &mockUnsupportedError{capability: "device"}
+}
+
+func (m *MockXKMSService) RevokeDevice(_ context.Context, _ string) error {
+	return &mockUnsupportedError{capability: "device"}
+}
+
 func (m *MockXKMSService) UpdateTenantEntitlements(_ context.Context, _ *transport.UpdateTenantEntitlementsRequest) (*transport.UpdateTenantEntitlementsResponse, error) {
 	return nil, nil
 }
