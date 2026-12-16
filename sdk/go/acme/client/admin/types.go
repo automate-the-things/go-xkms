@@ -19,6 +19,7 @@
 package admin
 
 import (
+	"bytes"
 	"encoding/json"
 	"strconv"
 	"time"
@@ -387,8 +388,12 @@ type AccountInfo struct {
 // quoted strings (protojson encodes uint64 as strings per proto3 spec).
 type FlexUint64 uint64
 
-// UnmarshalJSON handles both "123" and 123.
+// UnmarshalJSON handles both "123" and 123, and leaves f as it was on a
+// JSON null, as encoding/json does for a plain uint64.
 func (f *FlexUint64) UnmarshalJSON(data []byte) error {
+	if string(bytes.TrimSpace(data)) == "null" {
+		return nil
+	}
 	var n uint64
 	if err := json.Unmarshal(data, &n); err == nil {
 		*f = FlexUint64(n)
