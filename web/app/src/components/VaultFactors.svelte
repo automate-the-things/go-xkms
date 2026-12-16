@@ -115,7 +115,7 @@
               <button class="btn btn-ghost btn-xs" aria-label={`Change ${name(f)}`} onclick={() => { resetForm(); changing = f; }} disabled={busy}>Change</button>
             {/if}
             {#if f.factor !== "recovery"}
-              <button class="btn btn-ghost btn-xs text-error" aria-label={`Remove ${name(f)}`} onclick={() => remove(f)} disabled={busy}>Remove</button>
+              <button class="btn btn-ghost btn-xs text-wax-text" aria-label={`Remove ${name(f)}`} onclick={() => remove(f)} disabled={busy}>Remove</button>
             {/if}
           </td>
         </tr>

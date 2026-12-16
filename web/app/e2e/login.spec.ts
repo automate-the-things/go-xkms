@@ -16,7 +16,7 @@
  * methods (passkey / certificate) are gated on GET /api/v1/capabilities
  * (webauthn_enabled -> passkey, piv_login_enabled -> certificate). This is
  * BrowserCredentialProvider.methods() (always offers both) intersected with
- * the deployment's capability flags — see sdk/ts/svelte-auth LoginPanel.
+ * the deployment's capability flags — see web/app/src/lib/signin.ts.
  */
 
 import { test, expect } from '@playwright/test';
@@ -28,7 +28,7 @@ test.describe('Login screen', () => {
 
     await page.goto('/#/login');
 
-    await expect(page.getByText('xKMS Console')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Sign in to xKMS Console' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Sign in with passkey' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Sign in with certificate' })).toBeVisible();
   });
@@ -55,9 +55,9 @@ test.describe('Login screen', () => {
     await mockLoginCapabilities(page);
 
     await page.goto('/#/login');
-    await page.getByRole('button', { name: 'No passkey yet? Enroll one' }).click();
+    await page.getByRole('button', { name: 'Create an account' }).click();
 
-    await expect(page.getByRole('button', { name: 'Create account with passkey' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Create an account' })).toBeVisible();
     await expect(page).toHaveURL(/#\/register$/);
   });
 });

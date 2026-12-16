@@ -10,6 +10,7 @@
 #   integration  -- the hardened integration service (compose.yaml).
 #   devcontainer -- the interactive harness compose.yaml and devcontainer.json
 #                   start, with its swtpm/SoftHSM/softfido sidecars.
+#   node-ci      -- CI-only: the toolchain image plus Node.js/npm, built in the job, never pushed.
 #
 # Every version and download checksum comes from scripts/tool-pins.sh, which
 # the Makefile also includes. GO_IMAGE has no default on purpose: build through
@@ -27,6 +28,10 @@ ARG GO_IMAGE
 # passes its GO_BUILD_PROXY (CI sets Athens first, ci-template v1.29.5); this
 # default applies only when none is set. Checksum verification stays on.
 ARG GO_BUILD_PROXY=https://proxy.golang.org,direct
+# NODE_CI_BASE is the base of the CI-only node-ci stage: a LOCAL tag the
+# Makefile (docker-build-node-ci) gives the toolchain image the job runs;
+# never a registry reference.
+ARG NODE_CI_BASE=go-xkms-ci-node:local-base
 
 # ---------------------------------------------------------------------------
 # tools: the pinned gate tools and release binaries, collected under /out.
@@ -96,10 +101,8 @@ RUN . /tmp/tool-pins.sh && \
 RUN . /tmp/tool-pins.sh && \
     case "${TARGETARCH}" in \
         amd64) trivy_arch=64bit; trivy_sum=${TRIVY_SHA256_LINUX_AMD64}; \
-               node_arch=linux-x64; node_sum=${NODE_SHA256_LINUX_AMD64}; \
                shellcheck_arch=x86_64; shellcheck_sum=${SHELLCHECK_SHA256_LINUX_AMD64} ;; \
         arm64) trivy_arch=ARM64; trivy_sum=${TRIVY_SHA256_LINUX_ARM64}; \
-               node_arch=linux-arm64; node_sum=${NODE_SHA256_LINUX_ARM64}; \
                shellcheck_arch=aarch64; shellcheck_sum=${SHELLCHECK_SHA256_LINUX_ARM64} ;; \
         *) echo "no tool pins for architecture ${TARGETARCH}" >&2; exit 1 ;; \
     esac && \
@@ -108,6 +111,33 @@ RUN . /tmp/tool-pins.sh && \
     curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "${trivy_tgz}" "https://github.com/aquasecurity/trivy/releases/download/${TRIVY_VERSION}/${trivy_tgz}" && \
     echo "${trivy_sum}  ${trivy_tgz}" | sha256sum -c - && \
     tar -xzf "${trivy_tgz}" -C /out trivy && \
+    shellcheck_txz="shellcheck-${SHELLCHECK_VERSION}.linux.${shellcheck_arch}.tar.xz" && \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "${shellcheck_txz}" "https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/${shellcheck_txz}" && \
+    echo "${shellcheck_sum}  ${shellcheck_txz}" | sha256sum -c - && \
+    tar -xJf "${shellcheck_txz}" -C /out --strip-components=1 "shellcheck-${SHELLCHECK_VERSION}/shellcheck" && \
+    rm -f "${trivy_tgz}" "${shellcheck_txz}"
+
+# ---------------------------------------------------------------------------
+# node: Node.js and npm under /opt/node, for the devcontainer and the
+# CI-only node-ci stage. The published toolchain image does not reach it.
+# ---------------------------------------------------------------------------
+FROM ${GO_IMAGE} AS node
+ARG TARGETARCH
+RUN printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\n' > /etc/apt/apt.conf.d/80-retries
+RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
+    p=${APT_PROXY:+-o Acquire::http::Proxy=$APT_PROXY -o Acquire::http::Timeout=30 -o Acquire::Retries=3 -o Dir::Log::History=/dev/null}; \
+    aptx() { timeout 300 apt-get $p "$@" && return 0; rc=$?; [ -n "$p" ] || return $rc; echo 'apt: the proxy failed, retrying upstream' >&2; p=; [ "$1" = update ] || timeout 300 apt-get update || return; timeout 300 apt-get "$@"; }; \
+    aptx update && aptx install -y --no-install-recommends xz-utils && \
+    rm -rf /var/lib/apt/lists/*
+COPY scripts/tool-pins.sh /tmp/tool-pins.sh
+# The archives are checked against their pinned SHA-256 before unpacking.
+RUN . /tmp/tool-pins.sh && \
+    case "${TARGETARCH}" in \
+        amd64) node_arch=linux-x64; node_sum=${NODE_SHA256_LINUX_AMD64} ;; \
+        arm64) node_arch=linux-arm64; node_sum=${NODE_SHA256_LINUX_ARM64} ;; \
+        *) echo "no node pin for architecture ${TARGETARCH}" >&2; exit 1 ;; \
+    esac && \
+    cd /tmp && \
     node_txz="node-${NODE_VERSION}-${node_arch}.tar.xz" && \
     curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "${node_txz}" "https://nodejs.org/dist/${NODE_VERSION}/${node_txz}" && \
     echo "${node_sum}  ${node_txz}" | sha256sum -c - && \
@@ -115,13 +145,8 @@ RUN . /tmp/tool-pins.sh && \
     curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "npm-${NPM_VERSION}.tgz" "https://registry.npmjs.org/npm/-/npm-${NPM_VERSION}.tgz" && \
     echo "${NPM_SHA256}  npm-${NPM_VERSION}.tgz" | sha256sum -c - && \
     PATH="/opt/node/bin:${PATH}" /opt/node/bin/npm install -g --no-fund --no-audit "./npm-${NPM_VERSION}.tgz" && \
-    rm -f "npm-${NPM_VERSION}.tgz" && \
     PATH="/opt/node/bin:${PATH}" /opt/node/bin/npm cache clean --force && \
-    shellcheck_txz="shellcheck-${SHELLCHECK_VERSION}.linux.${shellcheck_arch}.tar.xz" && \
-    curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "${shellcheck_txz}" "https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/${shellcheck_txz}" && \
-    echo "${shellcheck_sum}  ${shellcheck_txz}" | sha256sum -c - && \
-    tar -xJf "${shellcheck_txz}" -C /out --strip-components=1 "shellcheck-${SHELLCHECK_VERSION}/shellcheck" && \
-    rm -f "${trivy_tgz}" "${node_txz}" "${shellcheck_txz}"
+    rm -f "${node_txz}" "npm-${NPM_VERSION}.tgz"
 
 # ---------------------------------------------------------------------------
 # native: the libraries and tools built from source, staged for COPY.
@@ -539,8 +564,6 @@ RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
     && rm -rf /var/lib/apt/lists/* && \
     git config --system --add safe.directory '*'
 COPY --from=tools /out/ /usr/local/bin/
-COPY --from=tools /opt/node /opt/node
-ENV PATH=/opt/node/bin:$PATH
 WORKDIR /src
 USER dev:dev
 
@@ -556,6 +579,16 @@ ENV HOME=/home/dev
 USER dev
 
 # ---------------------------------------------------------------------------
+# node-ci: CI-only; built in the job by `make docker-build-node-ci`, never
+# pushed or published. The job's toolchain image (a local tag, NODE_CI_BASE)
+# plus Node.js/npm, for make build's build-xkey-local and coverage-extras'
+# test-web. USER, WORKDIR and ENV come from the toolchain image unchanged.
+# ---------------------------------------------------------------------------
+FROM ${NODE_CI_BASE} AS node-ci
+COPY --from=node /opt/node /opt/node
+ENV PATH=/opt/node/bin:$PATH
+
+# ---------------------------------------------------------------------------
 # devcontainer: the interactive harness (compose.yaml, devcontainer.json).
 # ---------------------------------------------------------------------------
 FROM toolchain AS devcontainer
@@ -565,6 +598,8 @@ FROM toolchain AS devcontainer
 LABEL maintainer="go-xkms"
 LABEL description="Development environment for go-xkms with ALL build and test dependencies"
 USER root
+COPY --from=node /opt/node /opt/node
+ENV PATH=/opt/node/bin:$PATH
 RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
     p=${APT_PROXY:+-o Acquire::http::Proxy=$APT_PROXY -o Acquire::http::Timeout=30 -o Acquire::Retries=3 -o Dir::Log::History=/dev/null}; \
     aptx() { timeout 300 apt-get $p "$@" && return 0; rc=$?; [ -n "$p" ] || return $rc; echo 'apt: the proxy failed, retrying upstream' >&2; p=; [ "$1" = update ] || timeout 300 apt-get update || return; timeout 300 apt-get "$@"; }; \
