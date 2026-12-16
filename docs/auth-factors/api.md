@@ -43,6 +43,13 @@ public key travels in the factor record. It registers the WebAuthn verifier
 only when `WebAuthnService` is set, and the PIV verifier only when `PIVRoots`
 is set (`sdk/go/auth.go:151-165`). A missing dependency is not an error.
 
+The `fido2` factor `Credential` holds the raw credential ID bytes, the bytes
+WebAuthn returns as the credential's raw ID, never a text encoding of them.
+The WebAuthn verifier refuses with `CredentialMismatchError` unless the
+verified credential ID equals `Credential` byte for byte
+(`pkg/auth_factors/webauthn.go:137`). An embedder that stores its factors
+elsewhere converts the ID to raw bytes when it enrols the factor.
+
 `PIVLogin` posts to `POST /api/v1/auth/login/piv` (`sdk/go/login.go:122`). The
 PIV slot certificate is the TLS client certificate, so this client speaks
 mTLS HTTPS directly; possession of the card key is the credential.

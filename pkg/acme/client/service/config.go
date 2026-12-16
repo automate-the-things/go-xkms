@@ -151,6 +151,14 @@ type DeviceSpec struct {
 	// ${ENV_VAR} references are expanded at enrollment/attestation time.
 	Identifier string `yaml:"identifier" json:"identifier" mapstructure:"identifier"`
 
+	// MAC is the device's EUI-48 MAC address. With it, enroll-01 asks the
+	// server before finalize for the configuration its tenant pre-defined
+	// for the device (matched by its EK and this MAC) and downloads it after
+	// (DeviceEnrollResult.DeviceConfiguration); a device the server holds no
+	// configuration for is issued nothing (endorse-01). Empty asks and
+	// downloads nothing.
+	MAC string `yaml:"mac,omitempty" json:"mac,omitempty" mapstructure:"mac"`
+
 	// TPM selects and configures the TPM 2.0 device, or the in-process
 	// simulator, this spec enrolls and attests. Nil selects go-xkms's own
 	// TPM2 defaults (the in-process simulator) — development and testing

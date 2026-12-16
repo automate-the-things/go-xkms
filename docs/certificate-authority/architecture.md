@@ -286,6 +286,56 @@ it, and an issuing caller scopes a subordinate's paths with
 `WorkloadID.HasPathPrefix`, because the X.509 URI constraint binds only the
 trust domain. The package is a leaf with no go-xkms imports.
 
+## Issuer hierarchy and TCG roles
+
+`DefaultMultiIdentityCAConfigWithIntermediate` (`pkg/ca/config.go`) builds
+two siblings under the root. The TLS intermediate is the issuing CA
+(`selected-ca: 1`). The TPM endorsement intermediate signs endorsement key
+(EK) certificates and nothing else. TPM 2.0 Keys for Device Identity and
+Attestation v1.10 §5.7 (Figure 7) separates these roles: the authority that
+endorses a TPM is not the authority that issues the device's operational
+identities.
+
+```
+Root CA  (self-signed)
+├── Intermediate CA        selected-ca: 1; TLS, AK, IAK, IDevID, code signing
+└── TPM Endorsement CA     purpose: tpm-endorsement; pathLen 0;
+                           EKU tcg-kp-EKCertificate (2.23.133.8.1); EK only
+```
+
+| Issuer role | Signs | TCG reference |
+|---|---|---|
+| Root CA | the intermediates only | DevID v1.10 §5.7 Fig. 7, the owner's root |
+| Intermediate CA (issuing) | TLS leaves, AK, IAK and IDevID certificates | DevID v1.10 §5.7 Fig. 7, the IAK/IDevID issuer |
+| TPM Endorsement CA | EK certificates | EK Credential Profile v2.6 §2.2 (the TPM manufacturer / endorsement issuer role) and §3.2.16 (EKU tcg-kp-EKCertificate) |
+
+The endorsement intermediate is the identity whose `purpose` is
+`tpm-endorsement`. `Validate` refuses a configuration that selects it as the
+issuing CA, gives it a parent other than the root, a path length above zero, a
+child identity, or a second endorsement identity. A configuration with an
+endorsement identity is built whole (`NewFromMultiIdentityConfig` hands it to
+`NewHierarchicalCA`), so the intermediate exists beside the issuing CA.
+
+- **EK issuance never uses the TLS issuer.** `resolveTCGSigner` takes the
+  credential purpose. For an EK, `IssueEKCertificate` signs with the
+  endorsement intermediate, or with the tenant's `tpm-endorsement`
+  intermediate for a tenant-bound request. `Tenant.GetSigningCA` never falls
+  back from `tpm-endorsement` to the tenant's general or root CA; it returns
+  the global default. A CA with no endorsement intermediate refuses every EK
+  (`ErrEndorsementIssuerNotConfigured`).
+- **The endorsement intermediate refuses every other profile.** `Issuer.Sign`
+  refuses any template under a CA certificate that carries
+  tcg-kp-EKCertificate unless the template carries that EKU too. TLS server
+  and client, code signing, AK, IAK, IDevID and CA templates fail with
+  `ErrEndorsementIssuerEKOnly`, whichever issuance path built them.
+- **Trust anchors are the manufacturer roots plus the endorsement
+  intermediate, never the root.** `CA.EndorsementIssuerCertificate` returns
+  the intermediate's certificate. A consumer sets `TCGConfig.TrustAnchors` to
+  the TPM manufacturer roots plus that certificate. An IAK/IDevID CSR whose EK
+  chains to the endorsement intermediate then verifies, and an EK signed
+  directly by the root is refused (`ErrTCGEKCertUntrusted`). Trusting the
+  root would also admit any EK-shaped certificate the TLS issuer could sign.
+
 ## Trust boundaries
 
 - **The CA signing key is a keystore key.** Its protection is the backend's
