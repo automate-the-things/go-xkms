@@ -188,7 +188,6 @@ func createSelfSignedCACert(t *testing.T, key crypto.Signer) *x509.Certificate {
 	return cert
 }
 
-
 // createSelfSignedEKCACert creates a self-signed EK-only CA certificate (the
 // tcg-kp-EKCertificate extended key usage, path length 0), the issuer a
 // caller-supplied signer must present for IssueEKCertificate.
@@ -1782,7 +1781,6 @@ func TestIssueEKCertificate_CallerSignedRecordsNoTenant(t *testing.T) {
 	require.NoError(t, err)
 	requireRecordedTenant(t, ca, cert.Raw, "")
 }
-
 
 func TestIssueEKCertificate_CallerSignerMustBeAnEKOnlyCA(t *testing.T) {
 	// A caller-supplied tenant TLS CA, or a certificate whose key the signer

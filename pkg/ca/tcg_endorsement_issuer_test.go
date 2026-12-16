@@ -108,7 +108,6 @@ func TestDefaultConfig_CreatesEndorsementIntermediateUnderRoot(t *testing.T) {
 	assert.Error(t, endorsement.CheckSignatureFrom(testCA.intermediateCert))
 }
 
-
 // caOverStores builds an uninitialized CA over existing key and certificate
 // stores, as a restart does.
 func caOverStores(cfg *MultiIdentityCAConfig, backend xkms.Backend, cs certstore.CertStore) *CA {

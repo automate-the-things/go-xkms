@@ -649,7 +649,6 @@ func (ca *CA) resolveTCGSigner(ctx context.Context, request *CertificateRequest,
 // issues, which selects its issuer.
 type tcgCredentialPurpose int
 
-
 // checkExternalTCGIssuer checks a caller-supplied (tenant) signer and issuer
 // certificate against the credential's purpose before anything is signed.
 // The signer must hold the certificate's key. An EK certificate needs an

@@ -1829,7 +1829,6 @@ func (ca *CA) createSingleIntermediateCertificate(
 	return cert, nil
 }
 
-
 // rootSigner returns the root CA's signer, resolved with the KeyTypeCA
 // default the root key was generated under (getCAKeyAttributes).
 func (ca *CA) rootSigner(ctx context.Context) (crypto.Signer, error) {
