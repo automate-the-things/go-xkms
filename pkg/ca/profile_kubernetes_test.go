@@ -17,7 +17,6 @@ package ca
 
 import (
 	"context"
-	"fmt"
 	"crypto"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -29,6 +28,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 	"net"
 	"net/url"
@@ -706,7 +706,6 @@ func TestKubernetesClient_OtherTenantsClusterRefusesCertificate(t *testing.T) {
 		t.Fatalf("this tenant's cluster authenticated another tenant's certificate as %q %v", user, groups)
 	}
 }
-
 
 // TestKubernetesProfiles_RoleProfileReservedTenant is the one table over
 // the issuing CA's role x profile x reserved identity x tenant

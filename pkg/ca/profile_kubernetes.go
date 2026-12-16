@@ -82,14 +82,14 @@ func IsKubernetesReservedIdentity(name string) bool {
 // Lifetimes of the Kubernetes PKI profiles. Both renew through ACME ARI,
 // so they stay short.
 const (
-	kubernetesClientDefaultLifetime  = 24 * time.Hour
-	kubernetesClientMaxLifetime      = 30 * 24 * time.Hour
+	kubernetesClientDefaultLifetime = 24 * time.Hour
+	kubernetesClientMaxLifetime     = 30 * 24 * time.Hour
 	// kubernetesReservedMaxLifetime bounds a kubernetes-client certificate
 	// that names a reserved identity or is issued under a front-proxy CA:
 	// the API server checks no revocation of client certificates
 	// (docs/kubernetes-pki), so its lifetime is all that ends one that
 	// leaked.
-	kubernetesReservedMaxLifetime = 24 * time.Hour
+	kubernetesReservedMaxLifetime    = 24 * time.Hour
 	kubernetesServingDefaultLifetime = 30 * 24 * time.Hour
 	kubernetesServingMaxLifetime     = 90 * 24 * time.Hour
 )
