@@ -473,9 +473,9 @@ func (t *Transport) handleAdminRequest(ctx context.Context, tr *Transport, servi
 	if req == nil {
 		req = struct{}{}
 	}
-	req, err = adminRPCRequest(rpc, req)
+	req, err = transport.AdminRPCRequest(rpc, req)
 	if err != nil {
-		return nil, err
+		return nil, errors.Wrap(err, errors.CodeInvalidInput, "grpc.Transport", "failed to encode request")
 	}
 
 	// Create response placeholder.
@@ -496,38 +496,8 @@ func (t *Transport) handleAdminRequest(ctx context.Context, tr *Transport, servi
 		return nil, errors.Wrap(err, errors.CodeInternal, "grpc.Transport",
 			"failed to parse gRPC response")
 	}
-	if isRBACRPC(rpc) {
-		renameKeys(data, rbacResponseNames)
-	}
+	transport.RenameAdminResponse(rpc, data)
 	return data, nil
-}
-
-// adminRequestNames maps, per AdminService RPC, the JSON names the SDK admin
-// client's request carries (shaped for xkmsd's REST routes) to the RPC
-// message's field names. protojson reads neither "roleIDs" nor a bare "id",
-// and xkmsd's codec drops unknown fields, so without the mapping the roles
-// and the ID of the user or role being updated are lost.
-var adminRequestNames = map[string]map[string]string{
-	"CreateTenantUser": {"roleIDs": "role_ids"},
-	"UpdateTenantUser": {"id": "user_id", "roleIDs": "role_ids"},
-	"UpdateTenantRole": {"id": "role_id"},
-}
-
-// rbacResponseNames maps the proto field names xkmsd answers the RBAC RPCs
-// with to the JSON names the SDK's Role and User types read.
-var rbacResponseNames = map[string]string{
-	"tenant_id":  "tenantID",
-	"role_ids":   "roleIDs",
-	"created_at": "createdAt",
-	"updated_at": "updatedAt",
-	"has_more":   "hasMore",
-}
-
-// isRBACRPC reports whether rpc is one of the tenant role or user RPCs,
-// whose SDK types use REST's camelCase names.
-func isRBACRPC(rpc string) bool {
-	return strings.HasSuffix(rpc, "TenantRole") || strings.HasSuffix(rpc, "TenantRoles") ||
-		strings.HasSuffix(rpc, "TenantUser") || strings.HasSuffix(rpc, "TenantUsers")
 }
 
 // adminRPCs is the set of methods AdminService defines. Some admin operations
@@ -554,52 +524,6 @@ func adminServiceRPC(fullMethod string) string {
 		return ""
 	}
 	return rpc
-}
-
-// adminRPCRequest returns req with its fields renamed to the RPC message's
-// names (adminRequestNames); a request of an RPC without renames is
-// returned unchanged.
-func adminRPCRequest(rpc string, req interface{}) (interface{}, error) {
-	names, ok := adminRequestNames[rpc]
-	if !ok {
-		return req, nil
-	}
-	data, err := json.Marshal(req)
-	if err != nil {
-		return nil, errors.Wrap(err, errors.CodeInvalidInput, "grpc.Transport", "failed to encode request")
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fields); err != nil {
-		return nil, errors.Wrap(err, errors.CodeInvalidInput, "grpc.Transport", "request is not a JSON object")
-	}
-	for from, to := range names {
-		if v, ok := fields[from]; ok {
-			delete(fields, from)
-			fields[to] = v
-		}
-	}
-	return fields, nil
-}
-
-// renameKeys renames, in place, every key of v's objects (at any depth)
-// that names maps.
-func renameKeys(v interface{}, names map[string]string) {
-	switch val := v.(type) {
-	case map[string]interface{}:
-		for from, to := range names {
-			if field, ok := val[from]; ok {
-				delete(val, from)
-				val[to] = field
-			}
-		}
-		for _, field := range val {
-			renameKeys(field, names)
-		}
-	case []interface{}:
-		for _, item := range val {
-			renameKeys(item, names)
-		}
-	}
 }
 
 // handleACMEUnsupported returns an error for ACME operations.

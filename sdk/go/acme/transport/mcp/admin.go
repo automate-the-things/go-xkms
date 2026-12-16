@@ -99,6 +99,12 @@ func encodeAdminRequest(md protoreflect.MethodDescriptor, req interface{}) (json
 	const op = "mcp.encodeAdminRequest"
 	msg := dynamicpb.NewMessage(md.Input())
 	if req != nil {
+		// The SDK's REST-shaped RBAC names map to the RPC's fields as
+		// they do over gRPC (transport.AdminRPCRequest).
+		req, err := transport.AdminRPCRequest(string(md.Name()), req)
+		if err != nil {
+			return nil, errors.Wrap(err, errors.CodeInvalidInput, op, "failed to rename request fields")
+		}
 		raw, err := json.Marshal(req)
 		if err != nil {
 			return nil, errors.Wrap(err, errors.CodeInvalidInput, op, "failed to marshal request")
@@ -116,7 +122,8 @@ func encodeAdminRequest(md protoreflect.MethodDescriptor, req interface{}) (json
 }
 
 // decodeAdminResponse converts a tool's protojson result into the map the
-// SDK admin client decodes, keyed by proto field names.
+// SDK admin client decodes, keyed by proto field names; the RBAC RPCs'
+// fields carry the names the SDK's Role and User types read, as over gRPC.
 func decodeAdminResponse(md protoreflect.MethodDescriptor, result json.RawMessage) (map[string]interface{}, error) {
 	const op = "mcp.decodeAdminResponse"
 	msg := dynamicpb.NewMessage(md.Output())
@@ -132,6 +139,7 @@ func decodeAdminResponse(md protoreflect.MethodDescriptor, result json.RawMessag
 	if err := json.Unmarshal(out, &data); err != nil {
 		return nil, errors.Wrap(err, errors.CodeInternal, op, "failed to decode response")
 	}
+	transport.RenameAdminResponse(string(md.Name()), data)
 	return data, nil
 }
 
