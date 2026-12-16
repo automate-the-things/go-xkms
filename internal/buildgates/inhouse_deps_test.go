@@ -1,6 +1,7 @@
 package buildgates
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -13,13 +14,14 @@ import (
 )
 
 // inhouseFloors are the lowest in-house module tags any go.mod of this
-// repository may require (docs/18 V15, #2312).
+// repository may require (#2312), either as a require or as the target
+// version of a replace.
 var inhouseFloors = map[string]string{
-	"github.com/jeremyhahn/go-qrdb":        "v0.58.5-alpha", // docs/18 V15, #2312: GO-2026-6911 unreachable (ruling 1047)
-	"github.com/jeremyhahn/go-qrdb/sdk/go": "v0.58.5-alpha", // docs/18 V15, #2312: same tag as go-qrdb
-	"github.com/jeremyhahn/go-enclave":     "v0.12.0-alpha", // docs/18 V15, #2312
-	"github.com/jeremyhahn/go-codec":       "v1.5.1-alpha",  // docs/18 V15, #2312
-	"github.com/jeremyhahn/go-truststrap":  "v0.7.1-alpha",  // docs/18 V15, #2312
+	"github.com/jeremyhahn/go-qrdb":        "v0.58.5-alpha", // #2312: GO-2026-6911 unreachable (ruling 1047)
+	"github.com/jeremyhahn/go-qrdb/sdk/go": "v0.58.5-alpha", // #2312: same tag as go-qrdb
+	"github.com/jeremyhahn/go-enclave":     "v0.12.0-alpha", // #2312
+	"github.com/jeremyhahn/go-codec":       "v1.5.1-alpha",  // #2312
+	"github.com/jeremyhahn/go-truststrap":  "v0.7.1-alpha",  // #2312
 }
 
 // inhouseModFiles are the go.mod files of every module in this repository.
@@ -45,24 +47,96 @@ func parseModFile(t *testing.T, rel string) *modfile.File {
 }
 
 // TestInhouseDepsAtFloors fails when an in-house module is required below
-// its docs/18 V15 floor or at a pseudo-version.
+// its floor or at a pseudo-version, whether by a require or by the
+// version a replace resolves to.
 func TestInhouseDepsAtFloors(t *testing.T) {
 	for _, rel := range inhouseModFiles {
-		f := parseModFile(t, rel)
-		for _, r := range f.Require {
-			floor, ok := inhouseFloors[r.Mod.Path]
-			if !ok {
-				continue
-			}
-			if module.IsPseudoVersion(r.Mod.Version) {
-				t.Errorf("%s: %s %s is a pseudo-version; require a tag", rel, r.Mod.Path, r.Mod.Version)
-				continue
-			}
-			if semver.Compare(r.Mod.Version, floor) < 0 {
-				t.Errorf("%s: %s %s is below the docs/18 V15 floor %s (#2312)", rel, r.Mod.Path, r.Mod.Version, floor)
-			}
+		for _, problem := range inhouseFloorProblems(rel, parseModFile(t, rel)) {
+			t.Error(problem)
 		}
 	}
+}
+
+// TestNoGoEnclaveReplace fails when a go.mod replaces go-enclave, or a
+// module under its path, with anything but a local ../ or ./ path (#2600).
+func TestNoGoEnclaveReplace(t *testing.T) {
+	for _, rel := range inhouseModFiles {
+		for _, problem := range goEnclaveReplaceProblems(rel, parseModFile(t, rel)) {
+			t.Error(problem)
+		}
+	}
+}
+
+const goEnclaveModule = "github.com/jeremyhahn/go-enclave"
+
+// isLocalReplace reports whether a replace points at a directory relative
+// to the go.mod (a checkout next to this repository), not a module version.
+func isLocalReplace(r *modfile.Replace) bool {
+	return strings.HasPrefix(r.New.Path, "./") || strings.HasPrefix(r.New.Path, "../")
+}
+
+// checkFloorVersion returns why version, the effective version of an
+// in-house module, breaks its floor, or "" when it holds.
+func checkFloorVersion(version, floor string) string {
+	switch {
+	case version == "":
+		return "is not a tagged version"
+	case module.IsPseudoVersion(version):
+		return "is a pseudo-version; require a tag"
+	case !semver.IsValid(version):
+		return "is not a valid semantic version"
+	case semver.Compare(version, floor) < 0:
+		return "is below the floor " + floor + " (#2312)"
+	}
+	return ""
+}
+
+// inhouseFloorProblems lists every require and every non-local replace in f
+// that puts an in-house module below its floor in inhouseFloors. A replace
+// is judged by the version it resolves to (New.Version), since that is the
+// version the build uses (#2600).
+func inhouseFloorProblems(rel string, f *modfile.File) []string {
+	var problems []string
+	for _, r := range f.Require {
+		floor, ok := inhouseFloors[r.Mod.Path]
+		if !ok {
+			continue
+		}
+		if why := checkFloorVersion(r.Mod.Version, floor); why != "" {
+			problems = append(problems, fmt.Sprintf("%s: require %s %s %s", rel, r.Mod.Path, r.Mod.Version, why))
+		}
+	}
+	for _, r := range f.Replace {
+		floor, ok := inhouseFloors[r.Old.Path]
+		if !ok {
+			floor, ok = inhouseFloors[r.New.Path]
+		}
+		if !ok || isLocalReplace(r) {
+			continue
+		}
+		if why := checkFloorVersion(r.New.Version, floor); why != "" {
+			problems = append(problems, fmt.Sprintf("%s: replace %s => %s %s: the effective version %s",
+				rel, r.Old.Path, r.New.Path, r.New.Version, why))
+		}
+	}
+	return problems
+}
+
+// goEnclaveReplaceProblems lists every replace in f of go-enclave, or of a
+// module under its path, to a target that is not a local directory.
+func goEnclaveReplaceProblems(rel string, f *modfile.File) []string {
+	var problems []string
+	for _, r := range f.Replace {
+		if r.Old.Path != goEnclaveModule && !strings.HasPrefix(r.Old.Path, goEnclaveModule+"/") {
+			continue
+		}
+		if isLocalReplace(r) {
+			continue
+		}
+		problems = append(problems, fmt.Sprintf("%s: replace %s => %s %s: go-enclave may not be replaced except by a local ../ path (#2600)",
+			rel, r.Old.Path, r.New.Path, r.New.Version))
+	}
+	return problems
 }
 
 // TestInhouseReplacesDated fails when a replace of a github.com/jeremyhahn/
@@ -74,7 +148,7 @@ func TestInhouseReplacesDated(t *testing.T) {
 			if !strings.HasPrefix(r.Old.Path, "github.com/jeremyhahn/") {
 				continue
 			}
-			if strings.HasPrefix(r.New.Path, "./") || strings.HasPrefix(r.New.Path, "../") {
+			if isLocalReplace(r) {
 				continue
 			}
 			if !hasDatedReason(r.Syntax) {
