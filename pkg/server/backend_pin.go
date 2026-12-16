@@ -49,7 +49,7 @@ var errBackendPINNotBarrierSealed = errors.New("server: backend PIN strategy sea
 // ErrBackendPINManualUnavailable refuses backend_pin.strategy manual (and
 // minimum manual) until manual can be operational: the go-qrdb unseal
 // request carries no backend PIN, and the xkms service cannot register a
-// keystore after start-up (docs/SPEC.md:78).
+// keystore after start-up (SPEC row backend-pin-strategy).
 var ErrBackendPINManualUnavailable = errors.New("server: backend PIN strategy manual is unavailable: the unseal request carries no backend PIN")
 
 // ErrBackendPINCredentialInTPMCustody refuses an operator submission to a
@@ -163,7 +163,7 @@ func (s *Server) backendPINConfig(minimum pinselect.BackendPINStrategy, tpmPrese
 		PINDir:   s.backendPINDir(),
 		Strategy: pinselect.BackendPINStrategy(s.config.BackendPIN.Strategy),
 		Minimum:  minimum,
-		// auto selects tpm2 whenever a TPM 2.0 is present (docs/SPEC.md:78).
+		// auto selects tpm2 whenever a TPM 2.0 is present (SPEC row backend-pin-strategy).
 		// Store makes the strategy match the PIN's actual storage
 		// (credentials.seal_strategy): tpm2 needs a PIN sealed to the TPM,
 		// sealed a PIN stored under the barrier. Any other storage is
@@ -349,7 +349,7 @@ func (s *Server) backendPINStore() pinselect.BackendPINStrategy {
 // sealerIsPKCS11 reports a PKCS#11 token as the actual sealer of a sealed
 // backend PIN: the barrier itself sealed by PKCS#11 (barrier.strategy
 // pkcs11), or credentials sealed directly to PKCS#11. Either way the token
-// would store its own PIN (docs/SPEC.md:78).
+// would store its own PIN (SPEC row backend-pin-strategy).
 func (s *Server) sealerIsPKCS11() bool {
 	return s.config.Barrier.Strategy == "pkcs11" || s.config.Credentials.SealStrategy == "pkcs11"
 }

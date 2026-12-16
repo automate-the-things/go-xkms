@@ -337,7 +337,7 @@ func TestLoadBackendPINStrategy_CorruptIsLoadError(t *testing.T) {
 
 // An existing record with no strategy ({} or null) is a load error, never
 // "not persisted": ResolveBackendPIN must not treat it as a fresh install
-// and overwrite a pinned strategy (docs/SPEC.md:78, fail closed).
+// and overwrite a pinned strategy (SPEC row backend-pin-strategy, fail closed).
 func TestLoadBackendPINStrategy_EmptyRecordIsLoadError(t *testing.T) {
 	for _, body := range []string{"{}", "null", `{"strategy":""}`} {
 		dir := t.TempDir()

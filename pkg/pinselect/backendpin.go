@@ -301,7 +301,7 @@ func LoadBackendPINStrategy(pinDir string) (BackendPINStrategy, error) {
 	if rec.Strategy == "" {
 		// Only a missing file means unpersisted: an existing record with
 		// no strategy ({} or null) fails closed so it is never treated as
-		// a fresh install and overwritten (docs/SPEC.md:78).
+		// a fresh install and overwritten (SPEC row backend-pin-strategy).
 		return "", &StrategyLoadError{Path: path, Cause: errors.New("record has no strategy")}
 	}
 	return rec.Strategy, nil

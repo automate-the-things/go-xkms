@@ -174,7 +174,7 @@ func TestOpenPreNodePKCS11Backend_SealedStrategyRefusedBeforeOpen(t *testing.T) 
 	requireNoBackendPINRecord(t, s)
 }
 
-// auto with a TPM 2.0 present selects tpm2 (docs/SPEC.md:78); the PIN is not
+// auto with a TPM 2.0 present selects tpm2 (SPEC row backend-pin-strategy); the PIN is not
 // TPM-stored, so the pre-node open is refused with a store mismatch.
 func TestOpenPreNodePKCS11Backend_AutoTPMWithoutTPMStoreRefusedBeforeOpen(t *testing.T) {
 	s := preNodeServer(t, "/nonexistent/libsofthsm2.so", "token")

@@ -129,7 +129,7 @@ func TestResolveBackendPIN_RefusedFailsClosed(t *testing.T) {
 
 // tpm2 is reported only when the PIN is actually sealed to the TPM
 // (credentials.seal_strategy tpm2): a TPM alone with a barrier-sealed PIN
-// never satisfies strategy or minimum tpm2 (docs/SPEC.md:78).
+// never satisfies strategy or minimum tpm2 (SPEC row backend-pin-strategy).
 func TestResolveBackendPIN_TPM2RequiresTPMSealedPIN(t *testing.T) {
 	for _, seal := range []string{"", "barrier", "manual", "awskms"} {
 		s, _, _ := backendPINTestServer(t, "tpm2", []byte("backend-pin-1"), true, true)
@@ -150,7 +150,7 @@ func TestResolveBackendPIN_TPM2RequiresTPMSealedPIN(t *testing.T) {
 	require.Equal(t, "tpm2", s.BackendPINStrategy())
 }
 
-// auto selects tpm2 whenever a TPM 2.0 is present (docs/SPEC.md:78), and
+// auto selects tpm2 whenever a TPM 2.0 is present (SPEC row backend-pin-strategy), and
 // never the weaker sealed: a TPM host whose PIN is stored under the barrier
 // is refused before a record is persisted, not downgraded to sealed.
 func TestResolveBackendPIN_AutoWithTPMSelectsTPM2(t *testing.T) {
@@ -940,7 +940,7 @@ func TestResolveBackendPIN_SealedRequiresBarrierCredentialStorage(t *testing.T) 
 
 // A barrier sealed by the PKCS#11 token would store the token's own PIN
 // under the token: sealed is refused for barrier.strategy pkcs11 whatever
-// credentials.seal_strategy is (docs/SPEC.md:78).
+// credentials.seal_strategy is (SPEC row backend-pin-strategy).
 func TestResolveBackendPIN_SealedUnderPKCS11BarrierIsSelfStore(t *testing.T) {
 	for _, credSeal := range []string{"barrier", ""} {
 		s, opened, _ := backendPINTestServer(t, "sealed", []byte("backend-pin-1"), false, true)
@@ -992,7 +992,7 @@ func rngPKCS11PINServer(t *testing.T, strategy string, pin []byte) (*Server, *[]
 	return s, opened
 }
 
-// The policy covers rng.pkcs11.pin on its own (docs/SPEC.md:78): with the
+// The policy covers rng.pkcs11.pin on its own (SPEC row backend-pin-strategy): with the
 // key backend absent, an active RNG PIN is still resolved, persisted and
 // held to the minimum.
 func TestResolveBackendPIN_RNGPINWithoutKeyBackendEnforcesMinimum(t *testing.T) {
@@ -1153,7 +1153,7 @@ func TestStartPKCS11AfterUnseal_TPM2CustodyClearsConfigPIN(t *testing.T) {
 }
 
 // The plaintext copy handed to the opener is wiped once the opener
-// returns, on success and on failure (docs/SPEC.md:78 zeroization).
+// returns, on success and on failure (SPEC row backend-pin-strategy zeroization).
 func TestOpenPKCS11WithHeldPIN_WipesOpenerCopy(t *testing.T) {
 	for _, fail := range []bool{false, true} {
 		pin := []byte("backend-pin-1")
@@ -1230,7 +1230,7 @@ func TestManualBackendPIN_FromUnsealRequestNeverPersistedStopsAtSeal(t *testing.
 	require.Error(t, pinErr)
 }
 
-// Manual is refused until it can be operational (docs/SPEC.md:78): the
+// Manual is refused until it can be operational (SPEC row backend-pin-strategy): the
 // go-qrdb unseal request carries no backend PIN and the xkms service has no
 // late keystore registration. A manual strategy, a manual minimum, or a
 // persisted manual record fails closed at resolution with a named error,
@@ -1277,7 +1277,7 @@ func backendPINUnsealedBarrier(t *testing.T) *seal.Barrier {
 }
 
 // Sealing the running barrier (not shutdown) zeroizes the held PIN under
-// every strategy and stops a manual PKCS#11 provider (docs/SPEC.md:78).
+// every strategy and stops a manual PKCS#11 provider (SPEC row backend-pin-strategy).
 func TestBarrierSeal_ZeroizesBackendPIN(t *testing.T) {
 	t.Run("sealed", func(t *testing.T) {
 		s, _, providers := backendPINTestServer(t, "sealed", []byte("backend-pin-1"), false, true)
