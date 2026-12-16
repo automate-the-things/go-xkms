@@ -393,50 +393,53 @@ another tenant key for the repository (#1697, owner ruling 134). The
 binding changes which key a signature must be by, not which roots a
 certificate chains to.
 
-- **Binding.** `SetSigningKeyBinding` (`signing_keys.go:153`) stores a
+- **Binding.** `SetSigningKeyBinding` (`signing_keys.go:147`) stores a
   `SigningKeyBinding` — repository, key ID, optional backend — in the
   `signingKeys` collection of the same qrdb DAO database `attestation`
   (`pkg/attestation/appraisal/store.go:94`). A repository is an OCI
   repository path of at most 255 bytes (`ValidateRepository`,
-  `signing_keys.go:129`). Setting a repository again replaces its binding;
-  `DeleteSigningKeyBinding` (`:196`) returns it to the release key.
-- **Resolution.** `ResolveSigningKey` (`signing_keys.go:206`) answers with
+  `signing_keys.go:123`). Setting a repository again replaces its binding;
+  `DeleteSigningKeyBinding` (`:168`) returns it to the release key.
+- **Resolution.** `ResolveSigningKey` (`signing_keys.go:200`) answers with
   the bound key, or with the release key and `Default: true` when no binding
   names the repository. Resolution never fails for an unbound repository.
-- **CoRIM signing.** `XKMSService.SignCoRIM`
-  (`pkg/xkms/servicer_signing_keys.go:219`) is gated by
-  `attestation_signing_keys:sign` and acts on the caller's tenant. It resolves
-  the repository's key, takes its `crypto.Signer` from the backend, and calls
-  `refvalue.Sign` (`pkg/attestation/refvalue/sign.go:69`). That function wraps
-  the unsigned CoRIM (#6.501) in a COSE_Sign1 whose protected header carries
-  the algorithm, the content type `application/rim+cbor` and corim-meta
-  (label 8), as draft-ietf-rats-corim-11 §4.2 requires. A CoRIM signed this
-  way is accepted by the CoRIM check below. A refused signer key, bad meta, a
-  malformed CoRIM or a failed signature fails as a `*CoRIMSignError` that
-  wraps `refvalue.ErrSignerKey`, `ErrMeta`, `ErrMalformed` or `ErrSign`.
 - **Public keys only.** The Appraiser holds no keys. `WithSigningKeySource`
-  (`signing_keys.go:230`) gives it a `SigningKeySource`, and
-  `XKMSService.SigningPublicKey` (`pkg/xkms/servicer_signing_keys.go:158`)
+  (`signing_keys.go:224`) gives it a `SigningKeySource`, and
+  `XKMSService.SigningPublicKey` (`pkg/xkms/servicer_signing_keys.go:136`)
   implements it by returning the public half of the tenant key from the
   backend's signer. That works for non-extractable cloud KMS keys too.
 - **CoRIM.** A reference-values record that names a `Repository`
   (`pkg/attestation/appraisal/verifier.go:136`, `:155`) verifies under that
   repository's signing key alone (`verifyRepositoryCoRIM`,
-  `signing_keys.go:275`), on store (`verifier.go:384`) and again on
-  appraisal (`verifier.go:680`, `host.go:114`). A CoRIM signed by any other
+  `signing_keys.go:269`), on store (`verifier.go:384`) and again on
+  appraisal (`verifier.go:680`, `host.go:119`). A CoRIM signed by any other
   key is refused with a `*SignerRefusedError` (`ErrSigningKeyRefused`)
   inside a `*ReferenceValuesRejectedError`. Records with no repository still
   verify against the tenant's `reference-signer` endorsements.
 - **Images.** `image.VerifierConfig.SigningKeys`
   (`pkg/image/verifier.go:62`) takes a `SigningKeyResolver`;
-  `Appraiser.TenantSigningKeys(tenant)` (`signing_keys.go:254`) is one.
+  `Appraiser.TenantSigningKeys(tenant)` (`signing_keys.go:248`) is one.
   `VerifyImage` resolves the repository's key (`verifier.go:152`) and refuses
   an attestation whose signing certificate carries another key with
   `image.ErrSigningKeyMismatch`. The certificate must still chain to the
   configured roots.
-- **Service and transports.** `XKMSService` serves the five verbs (set,
-  get, list, delete, resolve) on the caller's tenant
-  (`pkg/xkms/servicer_signing_keys.go`). Each verb checks its
+- **Signing.** The same key is the default signer.
+  `XKMSService.RepositorySigner` (`pkg/xkms/release_signing.go:85`) checks
+  `attestation_signing_keys:sign`, resolves the caller tenant's key for the
+  repository and returns the tenant-scoped backend's `crypto.Signer`, so the
+  private key never leaves the backend. `SignReleaseCoRIM` (`:52`) signs an
+  unsigned CoRIM with it through `refvalue.Sign`
+  (`pkg/attestation/refvalue/sign.go:51`, COSE_Sign1 with the CoRIM meta
+  header). `image.NewRepositorySigner`
+  (`pkg/image/repository_signer.go:21`) builds an image signer over it when
+  the config names no `Signer`. `sdk/go` re-exports both as
+  `SignReleaseCoRIMRequest` and `NewRepositoryImageSigner`.
+- **Service and transports.** `XKMSService` serves six verbs (set, get,
+  list, delete, resolve, sign) on the caller's tenant. The first five live in
+  `pkg/xkms/servicer_signing_keys.go`; `sign` is
+  `XKMSService.SignReleaseCoRIM` (`pkg/xkms/release_signing.go`), which SDK
+  and `xkmsctl` callers reach through `Client.SignReleaseCoRIM` on any
+  transport. Each verb checks its
   `attestation_signing_keys:*` permission in the service as well as at the
   wire gate, so an in-process caller composing through `sdk/go` is refused
   the same way a remote caller is. Changing a binding redirects every later
@@ -444,6 +447,121 @@ certificate chains to.
   caller which key signs the repository, so it needs `:get` or `:list`. The
   verbs are served on REST, gRPC, Unix, QUIC, MCP and embedded; see
   [`api.md`](api.md#repository-signing-keys).
+
+## Continuous attestation
+
+A device appraised once, at enrollment, says nothing about the device an
+hour later. `pkg/attestation/continuous` re-attests enrolled devices and
+publishes each verdict (docs/SPEC.md:81). The composing product runs the
+engine in process; no transport serves a verdict verb. A remote re-attest
+verb is withheld pending a scope ruling, and reading stored verdicts back
+is a library call.
+
+- **On demand.** `Engine.Reattest` (pkg/attestation/continuous/engine.go:184)
+  draws a fresh 32-byte nonce, asks the `EvidenceSource` for a quote over it,
+  sets the request's nonce to the one it issued, and appraises the evidence
+  with `Appraiser.AppraiseQuote` (pkg/attestation/appraisal/verifier.go:710).
+- **Bound to the enrolled key.** Before appraisal, `bindDevice`
+  (pkg/attestation/continuous/engine.go:274) compares the public key of the
+  evidence's AK certificate with the key `EnrolledKeys`
+  (pkg/attestation/continuous/engine.go:37) names for the device; a quote
+  from another device's key is an unverified verdict.
+- **Baseline from the enrolment record.** The engine appraises against the
+  reference values `EnrolledKeys.ReferenceValues` names for the device and
+  overwrites whatever baseline the collected request names, so a device
+  cannot pick another of its tenant's baselines.
+- **On a schedule.** `Engine.Run` (pkg/attestation/continuous/engine.go:331)
+  makes one `Pass` (pkg/attestation/continuous/engine.go:299) per `Interval`
+  tick of an injected `Ticker`: every enrolled device of every tenant the
+  `Inventory` lists, once. Tests drive the ticker by hand; nothing sleeps.
+- **No silent skip.** A failed collection, a failed appraisal call or
+  evidence that fails appraisal is still a `Verdict`
+  (pkg/attestation/continuous/engine.go:62) with `Verified=false` and a
+  `Cause` (pkg/attestation/continuous/engine.go:77). The cause is one of the
+  stable `Cause*` phrases (`collection failed`, `enrolled key not found`,
+  `appraisal failed`, `timeout`, ...); backend error text goes only to
+  `Config.Logger`, never into a verdict.
+- **Stored per tenant.** `Store.SaveVerdict`
+  (pkg/attestation/continuous/store.go:103) keeps every verdict in the
+  `attestation_verdicts` DAO of the appraisal database, keyed under the
+  tenant's scope prefix like the appraisal records;
+  `Store.ListVerdicts` (pkg/attestation/continuous/store.go:308) and
+  `Store.LatestVerdict` (pkg/attestation/continuous/store.go:411) read one
+  device of one tenant only; the latest is the newest appraisal by `At`,
+  not the last write. The composing product builds the store on its
+  own DAO factory (sdk/go `NewAttestationVerdictStore`); no go-xkms host
+  opens it.
+- **Published.** Every `Publisher` receives each stored verdict. What a
+  consumer does with it (admit, quarantine, remediate, disconnect) is
+  outside xkms; this package names no consumer.
+
+## Signed per-layer attestation results
+
+`pkg/attestation/results` turns an appraisal into signed attestation
+results (RFC 9334 section 8.4), one per attester layer the appraisal
+covered:
+
+| Layer | Checks it rests on | Trust-vector claims |
+|-------|--------------------|---------------------|
+| `hardware` | `ek-certificate`, `ak-certificate`, `android-key-attestation` | `hardware`, `instance-identity` |
+| `boot` | `quote`, `event-log`, `baseline` | `instance-identity` (quote), `executables` (event log, baseline), `configuration` (baseline) |
+
+Each result carries:
+
+- **a trust vector** of claims valued by tier: 0 makes no claim, 2
+  affirms (the check passed), 32 warns (the evidence was absent, so the
+  check could not judge), 96 contraindicates (the evidence was present and
+  wrong). A skipped check makes no claim. The result's `status` is the
+  worst tier of its claims;
+- **a class**, the attester class of the evidence format (`tpm2` or
+  `android-key-attestation`);
+- **a basis**: the layer's checks with their outcomes and the
+  endorsements and reference values they used (trust anchor, boot state;
+  reference values name, manifest ID, signer, baseline source).
+
+`results.Issuer` signs each result as a compact JWS of type `ar+jwt`
+with the Verifier's key; the algorithm is a `pkg/cryptoagility` signature
+name mapped to its JOSE `alg` (ES256/384/512, EdDSA, PS/RS256-512; ML-DSA
+is refused until the JWS signer implements it). A result is valid for
+five minutes by default (`WithLifetime`). `results.Verify` checks the
+signature under the expected algorithm, the type, the validity window and
+that `status` matches the vector.
+
+An `Appraiser` built `WithResultIssuer(issuer)` issues the results after
+each `AppraiseQuote` and returns them in `AttestationResult.Results`,
+hardware first. A result it cannot sign fails the appraisal call rather
+than returning an unsigned verdict. Without an issuer no results are
+issued.
+
+xkmsd builds the issuer from the `attestation.results` section of its
+configuration and hands it to the composed appraiser
+(`compose.Deps.ResultIssuer`):
+
+```yaml
+attestation:
+  results:
+    issuer: xkms-verifier            # the "iss" of every result
+    backend: pkcs11                  # optional; the default backend when empty
+    key_id: verifier-results         # the key's name in that backend
+    signature_algorithm: ECDSA-SHA256
+    lifetime: 5m                     # optional; 5m by default
+```
+
+The result-signing key is configured by reference, never as a file: it is
+a system key in one of xkmsd's key store backends, and every result is
+signed through that backend's `crypto.Signer`, so the private key never
+enters xkmsd's memory from a file and a core dump or a readable file cannot
+leak it. Each result signature is admitted as a `Sign` call is: the key is
+resolved again, checked against its key state and its key policy for the
+sign operation, and signed with its current version. A results key that is
+disabled, revoked or outside its policy after startup signs no further
+result.
+`issuer`, `key_id` and `signature_algorithm` are all required once
+the section is present. A key the backend does not hold, or one that does
+not fit the algorithm (an Ed25519 key under `ECDSA-SHA256`, a P-384 key
+under `ECDSA-SHA256`), stops startup: `NewIssuer` signs and verifies one probe
+payload before it returns. Without the section the Verifier appraises as
+before and issues no results.
 
 ## What this feature deliberately does not do
 
