@@ -551,4 +551,3 @@ func probeCtrl(socket string) error {
 	}
 	return conn.Close()
 }
-
