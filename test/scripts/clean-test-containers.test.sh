@@ -35,8 +35,8 @@ mkdir -p "$FAKE_BIN"
 cat > "$FAKE_BIN/docker" <<'FAKE'
 #!/bin/bash
 # Fake docker: record the full argument vector, one invocation per line, and
-# succeed. The script under test only ever needs `compose ... down` and the two
-# prunes, so nothing here needs to answer a query.
+# succeed. The script under test only ever needs `compose ... down`, so nothing
+# here needs to answer a query.
 echo "$*" >> "$FAKE_DOCKER_LOG"
 exit 0
 FAKE
@@ -131,18 +131,14 @@ else
 fi
 
 # --------------------------------------------------------------------------
-start_case "prunes stay within what is provably unowned"
-# Dangling images and build cache cannot orphan a running stack. `image prune
-# -a` and `--volumes` can, and reach into other jobs.
-if grep -qE "^image prune( -f)?$" "$CALL_LOG"; then
-    pass "image prune is dangling-only"
+start_case "no prune runs under CI"
+# Any `docker image prune` deletes the lease of every pull in progress on a
+# Docker 29 containerd-store daemon, and `builder prune` and `--volumes` reach
+# into other jobs: under CI the script prunes nothing at all.
+if grep -qE "^(image|builder|system|volume) prune" "$CALL_LOG"; then
+    fail "a prune ran under CI: it fails other jobs' pulls on the same daemon"
 else
-    fail "expected a dangling-only 'image prune -f' under CI"
-fi
-if grep -qE "^image prune.*(-a|--all)" "$CALL_LOG"; then
-    fail "image prune -a removes images other jobs are about to run"
-else
-    pass "never runs 'image prune -a'"
+    pass "no image, builder, system or volume prune under CI"
 fi
 if grep -q -- "--volumes" "$CALL_LOG"; then
     fail "a prune reached volumes, which other jobs may still hold"
@@ -184,7 +180,7 @@ while read -r line; do
     while [ $# -gt 0 ]; do
         if [ "$1" = "-f" ]; then
             case "$2" in
-                */test/integration/*|*/xkey/test/integration/*) ;;
+                */test/integration/*) ;;
                 *) echo "      outside the integration trees: $2" >&2; stray=1 ;;
             esac
         fi
@@ -200,7 +196,7 @@ fi
 # --------------------------------------------------------------------------
 start_case "lane naming matches the Makefile's \$(call compose,<lane>)"
 # A lane torn down under the wrong project name is simply not torn down, and
-# the leak is silent. These three shapes are the ones that can drift.
+# the leak is silent. These two shapes are the ones that can drift.
 run_script 0 COMPOSE_RUN_ID=run42
 check_lane() {
     if grep -q -- "-p go-xkms-run42-$1 " "$CALL_LOG"; then
@@ -211,7 +207,6 @@ check_lane() {
 }
 check_lane "vault"              # flat lane
 check_lane "tpm2-idevid"        # nested lane, segments joined with '-'
-check_lane "xkey-oidc"          # xkey module lane, prefixed
 
 # --------------------------------------------------------------------------
 if [ "$FAILURES" -eq 0 ]; then

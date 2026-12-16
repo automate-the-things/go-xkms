@@ -128,9 +128,12 @@ func (g *DefaultJWTGenerator) GenerateToken(ctx context.Context, user User) (str
 		claims["email"] = email
 	}
 
-	// Add role if the user implements a role interface
-	if roleUser, ok := user.(interface{ GetRole() string }); ok {
-		claims["role"] = roleUser.GetRole()
+	// Roles are the bound go-qrdb user's role IDs, in the roles claim the
+	// token issuer and the JWT authenticator use.
+	if holder, ok := user.(RoleIDHolder); ok {
+		if roleIDs := holder.RoleIDs(); len(roleIDs) > 0 {
+			claims["roles"] = roleIDs
+		}
 	}
 
 	if g.keyID != "" {

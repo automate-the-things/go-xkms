@@ -41,14 +41,17 @@
 # pkg/config/config.go's Validate() only requires storage.backend "qrdb" when
 # a network protocol (rest/grpc/quic/mcp) is enabled (NetworkServing --
 # "the embedded qrdb node is the unified API server"); it does not require
-# the reverse. This lane still needs none of those: the ACME listener below
-# is its own dedicated net.Listener, wired directly in cmd/xkmsd/acme.go
-# independent of protocols.*. So every main protocol stays off except
-# protocols.unix, kept on solely because at least one protocol must be
-# enabled.
+# the reverse. The ACME listener below is its own dedicated net.Listener,
+# wired directly in cmd/xkmsd/acme.go independent of protocols.*.
+# protocols.rest is on for the admin routes alone: endorse-01 issues an EK
+# certificate only for a request an admin approved (go-xkms#2616), and the
+# tests approve through POST /api/v1/tenants/{id}/endorsements on this
+# unified mTLS listener (rest_port below), as the qrdb first-boot
+# administrator whose credential lands in datastore.path. Every other main
+# protocol stays off.
 protocols:
   unix: true
-  rest: false
+  rest: true
   grpc: false
   quic: false
   mcp: false
@@ -67,6 +70,9 @@ logging:
 tls:
   enabled: true
   server_cn: "acme-server"
+  # The init mTLS administrator needs its certificate requested; "verify"
+  # still lets clients without one connect (issue #2254).
+  client_auth: verify
 
 auth:
   enabled: true
@@ -115,6 +121,26 @@ ca:
       keystore-type: "software"
       is-root: true
       max-path-length: 1
+    # The TPM endorsement intermediate signs EK certificates, never the TLS
+    # issuer (TCG DevID v1.10 §5.7 Fig. 7; EK Credential Profile §2.2). The
+    # root stays the issuing CA (selected-ca: 0).
+    - subject:
+        cn: "ACME TPM Integration Test Endorsement CA"
+        organization: "go-xkms Integration Tests"
+        country: "US"
+      valid: 5
+      keys:
+        - algorithm: "ECDSA"
+          ecc:
+            curve: "P-256"
+          hash: "SHA-256"
+          signature-algorithm: "ECDSAWithSHA256"
+          store: "software"
+          key-type: "CA"
+      keystore-type: "software"
+      parent-ca: "ACME TPM Integration Test Root CA"
+      purpose: "tpm-endorsement"
+      max-path-length-zero: true
   selected-ca: 0
   default-validity-days: 365
   include-localhost-sans: true
@@ -122,17 +148,15 @@ ca:
   # pkg/ca/tcg_ek_trust.go refuses every device's EK certificate with
   # ErrTCGEKCertUntrusted ("no ek trust anchors configured") unless the CA
   # has at least one configured. The swtpm fixture (swtpm_helper_test.go's
-  # generateEKCertificate) signs every EK certificate with the fixed,
-  # committed key/cert at testdata/swtpm-test-ek-root.{crt,key} -- fixed
-  # rather than generated per test-binary run, specifically so this server
-  # process (a different container, started before the test binary even
-  # runs) can be told about it in advance, read from the source tree the
-  # image COPYs into /workspace (docker-compose.yml explains why it is not
-  # bind-mounted).
+  # generateEKCertificate) signs every EK certificate with the swtpm test EK
+  # root CA that certgen generates into the acme-data volume at
+  # /data/ek-root/swtpm-test-ek-root.{crt,key} before this server starts
+  # (docker-compose.yml, acme-server command); the test container mounts the
+  # same volume read-only and reads the key from there.
   tcg-config:
     trust-anchors:
       external_root_paths:
-        - "/workspace/test/integration/acme-tpm/testdata/swtpm-test-ek-root.crt"
+        - "/data/ek-root/swtpm-test-ek-root.crt"
 
 # ACME (RFC 8555) server. The TLS cert/key are generated at container start by
 # `go run ./test/integration/acme-tpm/certgen` (see docker-compose.yml) since
@@ -181,6 +205,12 @@ acme:
     # network alias, not a loopback address, so this stays off; kept explicit
     # rather than relying on the zero value.
     allow_loopback_identifier: false
+  # endorse-01 requires an External Account Binding naming the EK unless this
+  # is false (go-xkms#1392). The suite's endorse-01 tests register accounts
+  # with no EAB; an admin approval of the request the device shows is what
+  # authorizes each EK certificate here (go-xkms#2616). A closed lab server
+  # only; production leaves it unset (required).
+  endorse_eab_required: false
   # Rate limiting stays ON (RateLimit.IsEnabled defaults true; there is no
   # "disabled" value here) but the RFC 8555 Section 6.6 defaults are sized
   # for a real deployment's traffic, not one test binary that registers a

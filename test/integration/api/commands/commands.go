@@ -247,9 +247,9 @@ func KeyCommands() []CommandDefinition {
 			RequiresServer:  true,
 		},
 		{
-			Name:            "key-info",
+			Name:            "key-get",
 			Category:        CategoryKey,
-			Command:         []string{"key", "info"},
+			Command:         []string{"key", "get"},
 			Description:     "Show key information",
 			RequiresBackend: true,
 			RequiresKeyDir:  true,
@@ -257,6 +257,7 @@ func KeyCommands() []CommandDefinition {
 			RequiredArgs: []ArgDefinition{
 				{Flag: "", Value: "test-key", Description: "Key ID", IsPositional: true},
 			},
+			ExpectedOutputContains: []string{"Key Information:", "CN:"},
 		},
 		{
 			Name:            "key-sign",
@@ -320,16 +321,20 @@ func CertCommands() []CommandDefinition {
 			RequiresServer:  true,
 		},
 		{
-			Name:            "cert-info",
+			Name:            "cert-get",
 			Category:        CategoryCert,
-			Command:         []string{"cert", "info"},
-			Description:     "Show certificate information",
+			Command:         []string{"cert", "get"},
+			Description:     "Retrieve a saved certificate",
 			RequiresBackend: true,
 			RequiresKeyDir:  true,
 			RequiresServer:  true,
 			RequiredArgs: []ArgDefinition{
 				{Flag: "", Value: "test-key", Description: "Key ID", IsPositional: true},
 			},
+			// A certificate must be saved under the key ID first: the
+			// protocol suites provision one and run this with its ID.
+			RequiresSetup:          true,
+			ExpectedOutputContains: []string{"-----BEGIN CERTIFICATE-----"},
 		},
 	}
 }
@@ -338,9 +343,9 @@ func CertCommands() []CommandDefinition {
 func TLSCommands() []CommandDefinition {
 	return []CommandDefinition{
 		{
-			Name:            "tls-cert",
+			Name:            "tls-get",
 			Category:        CategoryTLS,
-			Command:         []string{"tls", "cert"},
+			Command:         []string{"tls", "get"},
 			Description:     "Get TLS certificate bundle",
 			RequiresBackend: true,
 			RequiresKeyDir:  true,
@@ -348,6 +353,9 @@ func TLSCommands() []CommandDefinition {
 			RequiredArgs: []ArgDefinition{
 				{Flag: "", Value: "test-key", Description: "Key ID", IsPositional: true},
 			},
+			// As cert-get: needs a certificate saved under the key ID.
+			RequiresSetup:          true,
+			ExpectedOutputContains: []string{"TLS Certificate:", "-----BEGIN CERTIFICATE-----"},
 		},
 	}
 }
@@ -603,21 +611,29 @@ func SealingCommands() []CommandDefinition {
 // "tpm policy" verb group, served on every transport. Every command but
 // tpm-policy-create depends on the "it-tpm-policy" policy that command
 // creates, so they carry RequiresSetup like the sealing workflow's
-// unseal/can-seal above.
+// unseal/can-seal above. The policy has a current and a next branch, as the
+// row's image-update flow uses, and verify expects both to match and be
+// approved.
+//
+// "tpm policy update" is not listed: a pcr policy moves only through a CoRIM
+// signed under the server's reference signer, and the integration xkmsd has
+// neither a signer nor a CoRIM. The signed update is proved against the TPM
+// simulator in pkg/tpm2/policy (TestService_UpdateBranchFromReferenceValues)
+// and xkey (TestTPMPolicyCommands_LocalSignedBranchUpdate).
 func PolicyCommands() []CommandDefinition {
 	return []CommandDefinition{
 		{
 			Name:           "tpm-policy-create",
 			Category:       CategoryPolicy,
 			Command:        []string{"tpm", "policy", "create"},
-			Description:    "Create a TPM policy over the live PCR values",
+			Description:    "Create a two-branch TPM policy (current, next) over the live PCR values",
 			RequiresServer: true,
 			RequiredArgs: []ArgDefinition{
 				{Flag: "", Value: "it-tpm-policy", Description: "Policy name", IsPositional: true},
 			},
 			OptionalArgs: []ArgDefinition{
-				{Flag: "bank", Value: "sha256", Description: "PCR bank"},
-				{Flag: "pcrs", Value: "23", Description: "Comma-separated PCR indices"},
+				{Flag: "branch", Value: "name=current;pcr=sha256:23", Description: "Current branch"},
+				{Flag: "branch", Value: "name=next;pcr=sha256:23", Description: "Next branch"},
 			},
 			ExpectedOutputContains: []string{"it-tpm-policy"},
 		},
@@ -652,18 +668,10 @@ func PolicyCommands() []CommandDefinition {
 			RequiredArgs: []ArgDefinition{
 				{Flag: "", Value: "it-tpm-policy", Description: "Policy name", IsPositional: true},
 			},
-		},
-		{
-			Name:           "tpm-policy-update",
-			Category:       CategoryPolicy,
-			Command:        []string{"tpm", "policy", "update"},
-			Description:    "Re-capture a TPM policy and re-approve it",
-			RequiresServer: true,
-			RequiresSetup:  true,
-			RequiredArgs: []ArgDefinition{
-				{Flag: "", Value: "it-tpm-policy", Description: "Policy name", IsPositional: true},
+			ExpectedOutputContains: []string{
+				"Branch current: PCRs match, approved: true",
+				"Branch next: PCRs match, approved: true",
 			},
-			ExpectedOutputContains: []string{"it-tpm-policy"},
 		},
 		{
 			Name:           "tpm-policy-objects",
