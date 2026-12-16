@@ -94,6 +94,20 @@ func (b hardwareBackend) Capabilities() types.Capabilities {
 	return c
 }
 
+// KeyCustody reports every key sealed, as a hardware backend reports a
+// token-generated key.
+func (hardwareBackend) KeyCustody(context.Context, *types.KeyAttributes) (types.KeyCustody, error) {
+	return types.KeyCustodyNonExportable, nil
+}
+
+// KeyAgreementProvider is the backend the test doubles wrap: a key
+// agreement backend that reports key custody, as [NewBackendManifestKey]
+// requires.
+type KeyAgreementProvider interface {
+	types.KeyAgreementProvider
+	types.KeyCustodyReporter
+}
+
 // pqKey is an ML-KEM-768 key standing in for one in a hardware backend.
 type pqKey struct {
 	mu        sync.Mutex
@@ -139,7 +153,7 @@ func (k *pqKey) Destroy(context.Context) error {
 // exportableKey is a manifest key held in process memory.
 type exportableKey struct{ priv hpke.PrivateKey }
 
-func (k exportableKey) PrivateKey(context.Context) (hpke.PrivateKey, error) { return k.priv, nil }
+func (k exportableKey) privateKey(context.Context) (hpke.PrivateKey, error) { return k.priv, nil }
 func (k exportableKey) Destroy(context.Context) error                       { return nil }
 func (exportableKey) sealed()                                               {}
 
@@ -150,12 +164,12 @@ type embeddingKey struct {
 	priv hpke.PrivateKey
 }
 
-func (k embeddingKey) PrivateKey(context.Context) (hpke.PrivateKey, error) { return k.priv, nil }
+func (k embeddingKey) privateKey(context.Context) (hpke.PrivateKey, error) { return k.priv, nil }
 
 // testBackend is a hardware backend whose ECDH can be made to fail or to
 // block until released, and that counts the deletes it runs.
 type testBackend struct {
-	types.KeyAgreementProvider
+	KeyAgreementProvider
 	fail    atomic.Bool
 	block   atomic.Bool
 	entered chan struct{}
@@ -288,7 +302,7 @@ func TestDispersedObjectUnreadableAfterShred(t *testing.T) {
 	// manifest, and neither can a direct HPKE open through the backend.
 	_, err = NewBackendManifestKey(t.Context(), kp, attrs, mk.pub)
 	require.Error(t, err)
-	priv, err := mk.PrivateKey(t.Context())
+	priv, err := mk.privateKey(t.Context())
 	require.NoError(t, err)
 	_, err = hpke.Open(priv, hpke.HKDFSHA256(), hpke.AES256GCM(), p.info(purposeObjectKey, objectIDTest, 0), m.wrappedKey)
 	require.Error(t, err)
@@ -323,7 +337,7 @@ func TestWrapUsesConfiguredSuite(t *testing.T) {
 			secret := []byte("object key material")
 			ct, err := p.WrapObjectKey(objectIDTest, secret)
 			require.NoError(t, err)
-			priv, err := mk.PrivateKey(t.Context())
+			priv, err := mk.privateKey(t.Context())
 			require.NoError(t, err)
 			require.Equal(t, tc.kem.ID(), priv.KEM().ID())
 			info := p.info(purposeObjectKey, objectIDTest, 0)
@@ -349,7 +363,7 @@ func TestHybridPolicy(t *testing.T) {
 	require.True(t, p.Suite().Hybrid())
 
 	m := disperse(t, p, objectIDTest, []byte("hybrid wrapped object"))
-	priv, err := hk.PrivateKey(t.Context())
+	priv, err := hk.privateKey(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, hpke.MLKEM768P256().ID(), priv.KEM().ID())
 	got, err := reassemble(t.Context(), p, m)
@@ -362,7 +376,7 @@ func TestHybridPolicy(t *testing.T) {
 
 	require.NoError(t, p.Shred(t.Context()))
 	require.Equal(t, 1, pq.destroyed)
-	_, err = NewBackendManifestKey(t.Context(), mk.ka, mk.attrs, mk.pub)
+	_, err = NewBackendManifestKey(t.Context(), mk.ka, mk.callAttrs(), mk.pub)
 	require.Error(t, err, "the classical half is destroyed too")
 }
 
@@ -392,13 +406,13 @@ func TestManifestKeyNeverLeavesBackend(t *testing.T) {
 	require.ErrorIs(t, err, ErrNoManifestKey, "a zero key is refused")
 	_, err = New(t.Context(), Config{Suite: suiteHybrid, ManifestKey: &HybridManifestKey{}})
 	require.ErrorIs(t, err, ErrNoManifestKey)
-	priv, err := mk.PrivateKey(t.Context())
+	priv, err := mk.privateKey(t.Context())
 	require.NoError(t, err)
 	_, err = priv.Bytes()
 	require.Error(t, err, "a backend manifest key does not serialise")
 	hk, err := NewHybridManifestKey(newPQKey(t), mk)
 	require.NoError(t, err)
-	hpriv, err := hk.PrivateKey(t.Context())
+	hpriv, err := hk.privateKey(t.Context())
 	require.NoError(t, err)
 	_, err = hpriv.Bytes()
 	require.Error(t, err, "a hybrid backend manifest key does not serialise")
@@ -419,8 +433,8 @@ func TestNewRefusals(t *testing.T) {
 		{"SHA3 KDF", Config{Suite: "DHKEM-P-256/HKDF-SHA3-256/AES-256-GCM", ManifestKey: mk}, ErrUnsupportedSuite},
 		{"XChaCha AEAD", Config{Suite: "DHKEM-P-256/HKDF-SHA-256/XChaCha20-Poly1305", ManifestKey: mk}, ErrUnsupportedSuite},
 		{"key of another curve", Config{Suite: "DHKEM-P-384/HKDF-SHA-256/AES-256-GCM", ManifestKey: mk}, ErrSuiteMismatch},
-		{"pure ML-KEM-768 has no hardware manifest key", Config{Suite: "ML-KEM-768/HKDF-SHA-256/AES-256-GCM", ManifestKey: mk}, ErrUnsupportedSuite},
-		{"pure ML-KEM-1024 has no hardware manifest key", Config{Suite: "ML-KEM-1024/HKDF-SHA-256/AES-256-GCM", ManifestKey: mk}, ErrUnsupportedSuite},
+		{"classical key under pure ML-KEM-768", Config{Suite: "ML-KEM-768/HKDF-SHA-256/AES-256-GCM", ManifestKey: mk}, ErrSuiteMismatch},
+		{"classical key under pure ML-KEM-1024", Config{Suite: "ML-KEM-1024/HKDF-SHA-256/AES-256-GCM", ManifestKey: mk}, ErrSuiteMismatch},
 		{"key of another type", Config{Suite: suiteP256, ManifestKey: brokenKey{}}, ErrUnsupportedManifestKey},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -438,7 +452,7 @@ func TestNewRefusals(t *testing.T) {
 	// the backend will not run ECDH for it.
 	other, err := ecdh.P384().GenerateKey(rand.Reader)
 	require.NoError(t, err)
-	_, err = NewBackendManifestKey(t.Context(), mk.ka, mk.attrs, other.PublicKey())
+	_, err = NewBackendManifestKey(t.Context(), mk.ka, mk.callAttrs(), other.PublicKey())
 	require.Error(t, err, "a public key of another curve than the backend key is refused")
 
 	// A backend that fails is reported.
@@ -454,7 +468,7 @@ var errBroken = errors.New("backend unavailable")
 
 type brokenKey struct{}
 
-func (brokenKey) PrivateKey(context.Context) (hpke.PrivateKey, error) { return nil, errBroken }
+func (brokenKey) privateKey(context.Context) (hpke.PrivateKey, error) { return nil, errBroken }
 func (brokenKey) Destroy(context.Context) error                       { return errBroken }
 func (brokenKey) sealed()                                             {}
 
@@ -586,7 +600,7 @@ func TestManifestKeyPublicHalfBound(t *testing.T) {
 	// New's self-test refuses a key whose public half does not open through
 	// the backend, even when it was not built by NewBackendManifestKey.
 	forgedID := classicalKeyID(other.PublicKey())
-	forged := &BackendManifestKey{ka: ka, attrs: attrs, pub: other.PublicKey(), id: forgedID, entry: registerKey(forgedID)}
+	forged := &BackendManifestKey{ka: ka, attrs: *attrs, pub: other.PublicKey(), id: forgedID, entry: registerKey(forgedID)}
 	_, err = New(t.Context(), Config{Suite: suiteP256, ManifestKey: forged})
 	require.ErrorIs(t, err, ErrManifestKeyMismatch)
 
@@ -647,11 +661,11 @@ func TestClassicalKeyServesOneRole(t *testing.T) {
 
 	// The role belongs to the backend key, not the struct: a second struct
 	// for the same key does not get around it.
-	directAgain, err := NewBackendManifestKey(t.Context(), direct.ka, direct.attrs, direct.pub)
+	directAgain, err := NewBackendManifestKey(t.Context(), direct.ka, direct.callAttrs(), direct.pub)
 	require.NoError(t, err)
 	_, err = NewHybridManifestKey(newPQKey(t), directAgain)
 	require.ErrorIs(t, err, ErrManifestKeyShared, "a second struct of a direct key is not a hybrid half")
-	halfAgain, err := NewBackendManifestKey(t.Context(), half.ka, half.attrs, half.pub)
+	halfAgain, err := NewBackendManifestKey(t.Context(), half.ka, half.callAttrs(), half.pub)
 	require.NoError(t, err)
 	_, err = New(t.Context(), Config{Suite: suiteP256, ManifestKey: halfAgain})
 	require.ErrorIs(t, err, ErrManifestKeyShared, "a second struct of a hybrid half is not used directly")
@@ -780,6 +794,6 @@ func TestHybridHalfNotDestroyedAlone(t *testing.T) {
 	require.ErrorIs(t, err, ErrManifestKeyShared, "a hybrid half is destroyed only through its hybrid key")
 	_, err = p.WrapObjectKey(objectIDTest, []byte("k"))
 	require.NoError(t, err, "the hybrid key still opens")
-	_, err = NewBackendManifestKey(t.Context(), half.ka, half.attrs, half.pub)
+	_, err = NewBackendManifestKey(t.Context(), half.ka, half.callAttrs(), half.pub)
 	require.NoError(t, err, "the half is still in its backend")
 }
