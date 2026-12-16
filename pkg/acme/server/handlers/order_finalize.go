@@ -2010,7 +2010,10 @@ func (s *RestService) globalEndorsementIssuer() (*x509.Certificate, error) {
 // TPM endorsement intermediate signed: that intermediate, then the root it
 // chains to (the last certificate of the CA bundle).
 func (s *RestService) appendEndorsementChain(pemBytes []byte, endorsementIssuer *x509.Certificate) []byte {
-	out := append(pemBytes, encodeCertificatePEM(endorsementIssuer.Raw)...)
+	issuerPEM := encodeCertificatePEM(endorsementIssuer.Raw)
+	out := make([]byte, 0, len(pemBytes)+len(issuerPEM))
+	out = append(out, pemBytes...)
+	out = append(out, issuerPEM...)
 	bundle, err := s.ca.CABundle()
 	if err != nil || len(bundle) == 0 {
 		s.logger.Warn("ACME: serving an EK certificate without its root; the CA bundle is unavailable", "error", err)
