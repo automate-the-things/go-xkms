@@ -178,6 +178,12 @@ func (ca *CA) GetCACertificatePEM() ([]byte, error) {
 
 // IssueEKCertificateRaw issues an EK certificate using primitive types.
 // ekPubDER is DER-encoded public key bytes. tenantID is the caller's tenant.
+//
+// It carries no TPM manufacturer, model, firmware version or TPM
+// specification, all of which IssueEKCertificate requires (TCG EK
+// Credential Profile v2.6 §3.2.9), so every call fails with
+// ErrTCGEKTPMIdentityRequired: an EK certificate is issued through
+// endorse-01, which reads them from the device's request.
 // Thread-safe: Yes
 func (ca *CA) IssueEKCertificateRaw(ctx context.Context, commonName, organization string, ekPubDER []byte, tenantID string) (certDER []byte, err error) {
 	pubKey, err := x509.ParsePKIXPublicKey(ekPubDER)
