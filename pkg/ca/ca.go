@@ -301,6 +301,13 @@ type CA struct {
 	// The zero value is ready to use.
 	pendingEnrollments pendingEnrollmentStore
 
+	// pendingAKActivations holds AK certificate requests whose credential
+	// challenge has been issued by BeginAKActivation but whose activation
+	// secret has not yet returned. Kept apart from pendingEnrollments so an
+	// id from one ceremony never completes the other. The zero value is
+	// ready to use.
+	pendingAKActivations pendingEnrollmentStore
+
 	// clock is the time source CRL generation and staleness detection use
 	// (see now() in crl_persistence.go). nil in production, which falls
 	// back to time.Now(); tests inject a fixed/advancing clock to make

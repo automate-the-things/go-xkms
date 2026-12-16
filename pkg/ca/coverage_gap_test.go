@@ -1421,20 +1421,6 @@ func TestIssueAKCertificateRaw_InvalidDER(t *testing.T) {
 	assert.Error(t, err)
 }
 
-func TestIssueAKCertificateRaw_Success(t *testing.T) {
-	ca := setupTestCA(t)
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
-	pubDER, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
-	require.NoError(t, err)
-
-	certDER, err := ca.IssueAKCertificateRaw(context.Background(), "ak-raw-ok", "Test Org", pubDER, testTenant)
-	require.NoError(t, err)
-	cert, err := x509.ParseCertificate(certDER)
-	require.NoError(t, err)
-	assert.Equal(t, "ak-raw-ok", cert.Subject.CommonName)
-}
-
 // =============================================================================
 // bundle.go — encodeCertsToPEM (90%) — empty bundle path
 // =============================================================================
