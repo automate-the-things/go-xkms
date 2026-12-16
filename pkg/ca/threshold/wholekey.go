@@ -32,6 +32,9 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	pkica "github.com/jeremyhahn/go-xkms/pkg/ca"
+	"github.com/jeremyhahn/go-xkms/pkg/keyprovider/quantum"
 )
 
 // approvalDomain separates approval signatures from every other use of a
@@ -205,7 +208,7 @@ func (a *WholeKeyAuthority) IssueCertificate(ctx context.Context, template, pare
 		parent = template
 	}
 	signer := &approvedSigner{ca: a.ca, digest: p.Digest}
-	der, err := x509.CreateCertificate(rand.Reader, template, parent, pub, signer)
+	der, err := a.createCertificate(template, parent, pub, signer)
 	if err != nil {
 		return nil, fmt.Errorf("threshold: issue certificate %q with whole key %s: %w", template.Subject.CommonName, a.keyID, err)
 	}
@@ -288,7 +291,7 @@ func (a *WholeKeyAuthority) proposeIssueLocked(template, parent *x509.Certificat
 		parent = template
 	}
 	c := &captureSigner{pub: a.ca.Public()}
-	_, err := x509.CreateCertificate(rand.Reader, template, parent, pub, c)
+	_, err := a.createCertificate(template, parent, pub, c)
 	if c.digest == nil {
 		if err == nil {
 			err = errors.New("nothing to sign")
@@ -296,6 +299,19 @@ func (a *WholeKeyAuthority) proposeIssueLocked(template, parent *x509.Certificat
 		return Proposal{}, fmt.Errorf("threshold: propose certificate %q with whole key %s: %w", template.Subject.CommonName, a.keyID, err)
 	}
 	return Proposal{Kind: CeremonyIssue, KeyID: a.keyID, Epoch: a.epoch, Digest: c.digest}, nil
+}
+
+
+// createCertificate builds the certificate and has signer sign it: through
+// x509 for the classical suites, and for an ML-DSA CA key, which x509
+// cannot sign with, through the CA package's ML-DSA certificate builder.
+// signer is a captureSigner or an approvedSigner over the CA key, so the
+// CA key signs only approved bytes on both paths.
+func (a *WholeKeyAuthority) createCertificate(template, parent *x509.Certificate, pub crypto.PublicKey, signer crypto.Signer) ([]byte, error) {
+	if _, ok := a.ca.Public().(*quantum.MLDSAPublicKey); ok {
+		return pkica.SignQuantumCertificate(template, parent, pub, signer)
+	}
+	return x509.CreateCertificate(rand.Reader, template, parent, pub, signer)
 }
 
 func (a *WholeKeyAuthority) proposeReshareLocked(rule CustodyRule, keys map[string]crypto.PublicKey) (Proposal, map[string]crypto.PublicKey, error) {
@@ -492,6 +508,14 @@ func publicKeyAlgorithm(pub crypto.PublicKey) (string, error) {
 		if len(k) == ed25519.PublicKeySize {
 			return x509.Ed25519.String(), nil
 		}
+	case *quantum.MLDSAPublicKey:
+		// ML-DSA has no go-frost threshold scheme: a whole key under a
+		// quorum is its only custody path.
+		if k != nil {
+			if _, err := k.MLDSA(); err == nil {
+				return k.Algorithm, nil
+			}
+		}
 	default:
 		return "", fmt.Errorf("unsupported key type %T", pub)
 	}
@@ -502,6 +526,10 @@ func publicKeyAlgorithm(pub crypto.PublicKey) (string, error) {
 // samePublicKey reports whether a and b are the same key. a must have
 // passed publicKeyAlgorithm, so it is not a typed nil.
 func samePublicKey(a, b crypto.PublicKey) bool {
+	if x, ok := a.(*quantum.MLDSAPublicKey); ok {
+		y, ok := b.(*quantum.MLDSAPublicKey)
+		return ok && y != nil && x.Algorithm == y.Algorithm && bytes.Equal(x.Key, y.Key)
+	}
 	k, ok := a.(interface{ Equal(crypto.PublicKey) bool })
 	return ok && k.Equal(b)
 }

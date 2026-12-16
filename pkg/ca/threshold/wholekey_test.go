@@ -34,6 +34,11 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	pkica "github.com/jeremyhahn/go-xkms/pkg/ca"
+	"github.com/jeremyhahn/go-xkms/pkg/keyprovider/quantum"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // holderKeys makes one whole key per name: the third is RSA, the others
@@ -459,6 +464,71 @@ func TestWholeKeySelfSignedNeedsCAKey(t *testing.T) {
 			cert, err := a.IssueCertificate(ctx, leaf, root, &other.PublicKey, approve(t, lp, signers, "bob", "cat"))
 			require.NoError(t, err)
 			require.NoError(t, cert.CheckSignatureFrom(root))
+		})
+	}
+}
+
+
+// newMLDSAKey makes an ML-DSA key with the quantum key provider the CA's
+// ML-DSA suites use.
+func newMLDSAKey(t *testing.T, alg types.QuantumAlgorithm) *quantum.MLDSAPrivateKey {
+	t.Helper()
+	qb, err := quantum.New(storage.NewMemory())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = qb.Close() })
+	key, err := qb.GenerateKey(context.Background(), &types.KeyAttributes{
+		CN:                "threshold-ca-" + string(alg),
+		StoreType:         types.StoreQuantum,
+		KeyType:           types.KeyTypeSigning,
+		QuantumAttributes: &types.QuantumAttributes{Algorithm: alg},
+	})
+	require.NoError(t, err)
+	k, ok := key.(*quantum.MLDSAPrivateKey)
+	require.True(t, ok, "got %T", key)
+	return k
+}
+
+// TestWholeKeyMLDSA pins the whole-key fallback for the CA's ML-DSA suites,
+// which have no go-frost threshold scheme: the CA key self-signs and
+// certifies another ML-DSA key with a quorum and not with one fewer, each
+// certificate verifies under its issuer, and each ceremony is logged.
+func TestWholeKeyMLDSA(t *testing.T) {
+	ctx := context.Background()
+	for _, alg := range []types.QuantumAlgorithm{types.QuantumAlgorithmMLDSA44, types.QuantumAlgorithmMLDSA65, types.QuantumAlgorithmMLDSA87} {
+		t.Run(string(alg), func(t *testing.T) {
+			ca := newMLDSAKey(t, alg)
+			a, signers, log := newWholeCA(t, ca, 2, "ann", "bob", "cat")
+			assert.Equal(t, string(alg), a.Algorithm())
+
+			tmpl := rootTemplate()
+			p, err := a.ProposeIssue(tmpl, nil, ca.Public())
+			require.NoError(t, err)
+			_, err = a.IssueCertificate(ctx, tmpl, nil, ca.Public(), approve(t, p, signers, "ann"))
+			require.ErrorIs(t, err, ErrQuorum)
+			root, err := a.IssueCertificate(ctx, tmpl, nil, ca.Public(), approve(t, p, signers, "ann", "cat"))
+			require.NoError(t, err)
+			require.NoError(t, pkica.VerifyQuantumCertificate(root.Raw, ca.PublicKey))
+			assert.Equal(t, root.Subject.String(), root.Issuer.String())
+			rec := log.last()
+			assert.Equal(t, CeremonyIssue, rec.Kind)
+			assert.Equal(t, string(alg), rec.Algorithm)
+			sum := sha256.Sum256(root.Raw)
+			assert.Equal(t, sum[:], rec.Digest)
+
+			// A self-signed certificate must bind the CA key itself.
+			leafKey := newMLDSAKey(t, alg)
+			_, err = a.ProposeIssue(tmpl, nil, leafKey.Public())
+			require.ErrorIs(t, err, ErrSubjectKey)
+
+			leaf, _ := leafTemplate(11)
+			lp, err := a.ProposeIssue(leaf, root, leafKey.Public())
+			require.NoError(t, err)
+			cert, err := a.IssueCertificate(ctx, leaf, root, leafKey.Public(), approve(t, lp, signers, "bob", "cat"))
+			require.NoError(t, err)
+			require.NoError(t, pkica.VerifyQuantumCertificate(cert.Raw, ca.PublicKey))
+			require.Error(t, pkica.VerifyQuantumCertificate(cert.Raw, leafKey.PublicKey))
+			assert.Equal(t, root.Subject.String(), cert.Issuer.String())
+			assert.Equal(t, []CeremonyKind{CeremonyKeygen, CeremonyIssue, CeremonyIssue}, log.kinds())
 		})
 	}
 }
