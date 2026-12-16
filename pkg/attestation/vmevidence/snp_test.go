@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/elliptic"
+	"crypto/x509/pkix"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -58,6 +59,25 @@ func TestVerifySNP_AcceptsAReportChainedToAStoredRoot(t *testing.T) {
 	}
 	if res.Leaf == nil || !bytes.Equal(res.Leaf.Raw, f.leaf.Raw) {
 		t.Error("Leaf is not the VCEK of the chain")
+	}
+}
+
+func TestVerifySNP_RefusesAChainAnchoredOnAnIntelNamedRoot(t *testing.T) {
+	for _, name := range []pkix.Name{
+		{CommonName: "Intel SGX Root CA", Organization: []string{"Intel Corporation"}},
+		{CommonName: "ARK-Milan", Organization: []string{"Not AMD"}},
+		{CommonName: "Milan", Organization: []string{"Advanced Micro Devices"}},
+	} {
+		t.Run(name.String(), func(t *testing.T) {
+			spec := defaultLeaf()
+			spec.rootName = &name
+			f := newSNPFixture(t, spec)
+			v := newVerifier(t, newRoots(truststore.PurposeVMVendor, f.ark))
+			_, err := v.Verify(context.Background(), snpEvidence(f.report(t, testNonce)), f.chain(), testNonce)
+			if !errors.Is(err, vmevidence.ErrChain) {
+				t.Fatalf("err = %v, want ErrChain for an SNP chain under %s", err, name)
+			}
+		})
 	}
 }
 

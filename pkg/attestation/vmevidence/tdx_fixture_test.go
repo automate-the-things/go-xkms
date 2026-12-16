@@ -62,6 +62,12 @@ type tdxFixture struct {
 
 func newTDXFixture(t *testing.T) *tdxFixture {
 	t.Helper()
+	return newTDXFixtureUnder(t, pkix.Name{CommonName: "Intel SGX Root CA", Organization: []string{"Intel Corporation"}})
+}
+
+// newTDXFixtureUnder is newTDXFixture with a root of the given subject.
+func newTDXFixtureUnder(t *testing.T, rootName pkix.Name) *tdxFixture {
+	t.Helper()
 	gen := func() *ecdsa.PrivateKey {
 		k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 		if err != nil {
@@ -88,6 +94,7 @@ func newTDXFixture(t *testing.T) *tdxFixture {
 		return c
 	}
 	rootTmpl := intel(1, "Intel SGX Root CA", true)
+	rootTmpl.Subject = rootName
 	root := mustCert(t, rootTmpl, rootTmpl, &rootKey.PublicKey, rootKey)
 	platformCA := mustCert(t, intel(2, "Intel SGX PCK Platform CA", true), root, &caKey.PublicKey, rootKey)
 	pck := mustCert(t, intel(3, "Intel SGX PCK Certificate", false), platformCA, &pckKey.PublicKey, caKey)
@@ -122,6 +129,26 @@ type quoteParts struct {
 	// qeReportData, when set, replaces the QE REPORT_DATA that binds the
 	// attestation key; the QE report is still signed by the PCK key.
 	qeReportData *[64]byte
+	// qeReportEdit, when set, changes the QE report after its identity
+	// fields are written and before the PCK key signs it.
+	qeReportEdit func(report []byte)
+}
+
+// Offsets of the QE report's identity fields (an SGX REPORT body) and the
+// identity of Intel's TD Quoting Enclave.
+const (
+	tdxQEOffMiscSelect = 16
+	tdxQEOffAttributes = 48
+	tdxQEOffMRSigner   = 128
+	tdxQEOffISVProdID  = 256
+	tdxQEISVProdID     = 2
+	tdxQEFlags         = 0x11 // INIT | PROVISIONKEY
+)
+
+// intelTDQEMRSigner is Intel's TD QE MRSIGNER (Intel PCS, "TD_QE").
+var intelTDQEMRSigner = []byte{
+	0xdc, 0x9e, 0x2a, 0x7c, 0x6f, 0x94, 0x8f, 0x17, 0x47, 0x4e, 0x34, 0xa7, 0xfc, 0x43, 0xed, 0x03,
+	0x0f, 0x7c, 0x15, 0x63, 0xf1, 0xba, 0xbd, 0xdf, 0x63, 0x40, 0xc8, 0x2e, 0x0e, 0x54, 0xa8, 0xc5,
 }
 
 func attKeyRaw(k *ecdsa.PrivateKey) []byte {
@@ -199,8 +226,14 @@ func (f *tdxFixture) quote(t *testing.T, nonce []byte, mods ...func(*quoteParts)
 
 	qeReport := make([]byte, tdxQEReportSize)
 	for i := range qeReport {
-		qeReport[i] = byte(i * 3) // CPUSVN, MRENCLAVE, MRSIGNER, ...: any value
+		qeReport[i] = byte(i * 3) // CPUSVN, MRENCLAVE, ...: any value
 	}
+	// Intel's TD QE: MISCSELECT 0, FLAGS INIT|PROVISIONKEY|MODE64BIT (the
+	// mask ignores MODE64BIT), any XFRM, its MRSIGNER and ISVPRODID.
+	binary.LittleEndian.PutUint32(qeReport[tdxQEOffMiscSelect:], 0)
+	binary.LittleEndian.PutUint64(qeReport[tdxQEOffAttributes:], tdxQEFlags|0x04)
+	copy(qeReport[tdxQEOffMRSigner:], intelTDQEMRSigner)
+	binary.LittleEndian.PutUint16(qeReport[tdxQEOffISVProdID:], tdxQEISVProdID)
 	qeRD := qeReport[tdxQEOffReportData:]
 	clear(qeRD)
 	if p.qeReportData != nil {
@@ -208,6 +241,9 @@ func (f *tdxFixture) quote(t *testing.T, nonce []byte, mods ...func(*quoteParts)
 	} else {
 		h := sha256.Sum256(append(append([]byte{}, attPub...), p.authData...))
 		copy(qeRD, h[:])
+	}
+	if p.qeReportEdit != nil {
+		p.qeReportEdit(qeReport)
 	}
 
 	var certData []byte
