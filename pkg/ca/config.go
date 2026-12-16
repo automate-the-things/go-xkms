@@ -339,6 +339,18 @@ func (c *MultiIdentityCAConfig) Validate() error {
 		return &errs.Detail{Err: ErrInvalidConfig, Detail: fmt.Sprintf("selected CA index %d is out of range", c.SelectedCA)}
 	}
 
+	// Keys, certificates and ParentCA are all keyed by common name: two
+	// identities under one name would share a signing key and overwrite
+	// each other's certificate.
+	seenCN := make(map[string]int, len(c.Identity))
+	for i := range c.Identity {
+		cn := c.Identity[i].Subject.CommonName
+		if first, dup := seenCN[cn]; dup {
+			return &errs.Detail{Err: ErrInvalidConfig, Detail: fmt.Sprintf("identity[%d] and identity[%d] share the common name %q", first, i, cn)}
+		}
+		seenCN[cn] = i
+	}
+
 	return c.validateEndorsementIdentity()
 }
 

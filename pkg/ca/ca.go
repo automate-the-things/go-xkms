@@ -300,6 +300,11 @@ type CA struct {
 	// after verifyEndorsementIssuer accepts the stored copy.
 	endorsementCert *x509.Certificate
 
+	// identityKeystores routes each CA identity's keys (by common name and
+	// store type) to the backend BackendForStore resolved for it
+	// (NewHierarchicalCA); resolveAttrsBackend consults it before keystoreMap.
+	identityKeystores map[string]map[types.StoreType]xkms.Backend
+
 	// Revocation tracking
 	revocations      map[string]*RevocationInfo
 	revocationsMutex sync.RWMutex
@@ -758,31 +763,43 @@ func NewHierarchicalCA(mp *MultiIdentityParams) (TrustedCA, error) {
 	if mp.RevocationStore == nil {
 		return nil, ErrRevocationStoreRequired
 	}
+	// The same required stores Params.Validate checks on the flat path.
+	if mp.KeyStore == nil {
+		return nil, ErrKeyStoreRequired
+	}
+	if mp.CertStore == nil {
+		return nil, ErrCertStoreRequired
+	}
 
 	config := mp.Config
 	config.RequireKeyPassword = mp.Config.RequireKeyPassword
 
+	// keystoreMap holds the root's backends for keys that are not a CA
+	// identity's; identityKeystores keeps each identity's own routing.
 	keystoreMap := make(map[types.StoreType]xkms.Backend, len(config.Identity))
-	for i := range config.Identity {
+	identityKeystores := make(map[string]map[types.StoreType]xkms.Backend, len(config.Identity))
+	for i := len(config.Identity) - 1; i >= 0; i-- {
 		id := &config.Identity[i]
 		m, err := buildKeystoreMap(id, id.Subject.CommonName, mp.BackendForStore)
 		if err != nil {
 			return nil, err
 		}
+		identityKeystores[id.Subject.CommonName] = m
 		for storeType, backend := range m {
 			keystoreMap[storeType] = backend
 		}
 	}
 
 	instance := &CA{
-		config:          config,
-		keyStore:        mp.KeyStore,
-		certStore:       mp.CertStore,
-		keystoreMap:     keystoreMap,
-		objectStore:     mp.ObjectStore,
-		revocationStore: mp.RevocationStore,
-		revocations:     make(map[string]*RevocationInfo),
-		auditLogger:     mp.AuditLogger,
+		config:            config,
+		keyStore:          mp.KeyStore,
+		certStore:         mp.CertStore,
+		keystoreMap:       keystoreMap,
+		identityKeystores: identityKeystores,
+		objectStore:       mp.ObjectStore,
+		revocationStore:   mp.RevocationStore,
+		revocations:       make(map[string]*RevocationInfo),
+		auditLogger:       mp.AuditLogger,
 	}
 	if mp.SerialGen != nil {
 		instance.serialGen = mp.SerialGen
@@ -934,7 +951,7 @@ func (ca *CA) Load(ctx context.Context) error {
 	if err != nil {
 		return &errs.Wrapped{Msg: "failed to get root key attributes", Err: err}
 	}
-	rootBackend, err := ca.resolveKeyBackend(rootAttrs.StoreType)
+	rootBackend, err := ca.resolveAttrsBackend(rootAttrs)
 	if err != nil {
 		return err
 	}
@@ -961,7 +978,7 @@ func (ca *CA) Load(ctx context.Context) error {
 		if err != nil {
 			return &errs.Wrapped{Msg: "failed to get intermediate key attributes", Err: err}
 		}
-		intermediateBackend, err := ca.resolveKeyBackend(intermediateAttrs.StoreType)
+		intermediateBackend, err := ca.resolveAttrsBackend(intermediateAttrs)
 		if err != nil {
 			return err
 		}
@@ -986,7 +1003,7 @@ func (ca *CA) Load(ctx context.Context) error {
 			if err != nil {
 				return &errs.Wrapped{Msg: fmt.Sprintf("failed to get intermediate %q key attributes", cn), Err: err}
 			}
-			backend, err := ca.resolveKeyBackend(attrs.StoreType)
+			backend, err := ca.resolveAttrsBackend(attrs)
 			if err != nil {
 				return err
 			}
@@ -1249,7 +1266,7 @@ func (ca *CA) getSignerFor(ctx context.Context, issuingIdentity *Identity) (cryp
 		return nil, &errs.Wrapped{Msg: "failed to get signer", Err: err}
 	}
 
-	backend, err := ca.resolveKeyBackend(attrs.StoreType)
+	backend, err := ca.resolveAttrsBackend(attrs)
 	if err != nil {
 		owned.clear()
 		return nil, err
@@ -1336,7 +1353,7 @@ func (ca *CA) passwordScoped(ctx context.Context, identity *Identity, owned caKe
 			if err != nil {
 				return nil, nil, err
 			}
-			backend, err := ca.resolveKeyBackend(attrs.StoreType)
+			backend, err := ca.resolveAttrsBackend(attrs)
 			if err != nil {
 				return nil, owned, err
 			}
@@ -1375,7 +1392,7 @@ func (s *passwordScopedSigner) Sign(r io.Reader, digest []byte, opts crypto.Sign
 func (ca *CA) getOrGenerateCAKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
 	// Route to the backend configured for this key's StoreType via the
 	// per-instance keystoreMap built from BackendForStore.
-	backend, err := ca.resolveKeyBackend(attrs.StoreType)
+	backend, err := ca.resolveAttrsBackend(attrs)
 	if err != nil {
 		return nil, err
 	}
@@ -1442,6 +1459,22 @@ func (ca *CA) getOrGenerateCAKey(ctx context.Context, attrs *types.KeyAttributes
 // every StoreType that appears in an identity's Keys is populated by
 // buildKeystoreMap at construction time, so a miss here means attrs.StoreType
 // names a backend the CA was never configured with.
+func (ca *CA) resolveAttrsBackend(attrs *types.KeyAttributes) (xkms.Backend, error) {
+	// A key of a CA identity goes to the backend BackendForStore resolved
+	// for that identity and store type: identities of one store type can
+	// live in distinct stores.
+	if attrs == nil {
+		return nil, &errs.Detail{Err: ErrKeyStoreRequired, Detail: "no key attributes"}
+	}
+	if byType, ok := ca.identityKeystores[attrs.CN]; ok {
+		if b, ok := byType[attrs.StoreType]; ok {
+			return b, nil
+		}
+	}
+	return ca.resolveKeyBackend(attrs.StoreType)
+}
+
+// resolveKeyBackend returns the backend of a store type.
 func (ca *CA) resolveKeyBackend(storeType types.StoreType) (xkms.Backend, error) {
 	if b, ok := ca.keystoreMap[storeType]; ok {
 		return b, nil
@@ -1702,7 +1735,7 @@ func (ca *CA) createIntermediateCertificates(ctx context.Context) error {
 			return &errs.Wrapped{Msg: "failed to get intermediate key attributes", Err: err}
 		}
 
-		intermediateBackend, err := ca.resolveKeyBackend(attrs.StoreType)
+		intermediateBackend, err := ca.resolveAttrsBackend(attrs)
 		if err != nil {
 			return err
 		}
@@ -1840,7 +1873,7 @@ func (ca *CA) rootSigner(ctx context.Context) (crypto.Signer, error) {
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to get root key attributes", Err: err}
 	}
-	rootBackend, err := ca.resolveKeyBackend(rootAttrs.StoreType)
+	rootBackend, err := ca.resolveAttrsBackend(rootAttrs)
 	if err != nil {
 		return nil, err
 	}
@@ -1879,7 +1912,7 @@ func (ca *CA) loadEndorsementIssuer(ctx context.Context) error {
 	if err != nil {
 		return &errs.Wrapped{Msg: fmt.Sprintf("failed to get tpm endorsement intermediate %q key attributes", cn), Err: err}
 	}
-	backend, err := ca.resolveKeyBackend(attrs.StoreType)
+	backend, err := ca.resolveAttrsBackend(attrs)
 	if err != nil {
 		return err
 	}

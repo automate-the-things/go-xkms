@@ -381,6 +381,9 @@ func TestValidate_EndorsementIdentity(t *testing.T) {
 			cfg.Identity[i].MaxPathLengthZero = false
 			cfg.Identity[i].MaxPathLength = 1
 		},
+		"common name shared with the TLS intermediate": func(cfg *MultiIdentityCAConfig) {
+			cfg.Identity[endorsementIndex(cfg)].Subject.CommonName = "Intermediate CA"
+		},
 		"parent other than the root": func(cfg *MultiIdentityCAConfig) {
 			cfg.Identity[endorsementIndex(cfg)].ParentCA = "Intermediate CA"
 		},
@@ -401,4 +404,77 @@ func TestValidate_EndorsementIdentity(t *testing.T) {
 			require.Error(t, cfg.Validate())
 		})
 	}
+}
+
+func TestNewFromMultiIdentityConfig_EndorsementRequiresStores(t *testing.T) {
+	backend, cs := newB9Backend(t)
+	factory := func(string, types.StoreType) (xkms.Backend, error) { return backend, nil }
+	params := func() *MultiIdentityParams {
+		return &MultiIdentityParams{
+			Config:          defaultEndorsementTestConfig(),
+			KeyStore:        backend,
+			CertStore:       cs,
+			RevocationStore: storage.NewMemory(),
+			BackendForStore: factory,
+		}
+	}
+
+	noCertStore := params()
+	noCertStore.CertStore = nil
+	_, err := NewFromMultiIdentityConfig(noCertStore)
+	require.ErrorIs(t, err, ErrCertStoreRequired)
+
+	noKeyStore := params()
+	noKeyStore.KeyStore = nil
+	_, err = NewFromMultiIdentityConfig(noKeyStore)
+	require.ErrorIs(t, err, ErrKeyStoreRequired)
+
+	_, err = NewFromMultiIdentityConfig(params())
+	require.NoError(t, err)
+}
+
+func TestNewFromMultiIdentityConfig_EndorsementKeepsPerIdentityKeystores(t *testing.T) {
+	// Root and TLS intermediate in one software store, the endorsement
+	// intermediate in another of the same type.
+	rootBackend, cs := newB9Backend(t)
+	endorsementBackend, _ := newB9Backend(t)
+	cfg := defaultEndorsementTestConfig()
+	endorsementCN := cfg.EndorsementIdentity().Subject.CommonName
+	factory := func(cn string, _ types.StoreType) (xkms.Backend, error) {
+		if cn == endorsementCN {
+			return endorsementBackend, nil
+		}
+		return rootBackend, nil
+	}
+	got, err := NewFromMultiIdentityConfig(&MultiIdentityParams{
+		Config:          cfg,
+		KeyStore:        rootBackend,
+		CertStore:       cs,
+		RevocationStore: storage.NewMemory(),
+		BackendForStore: factory,
+	})
+	require.NoError(t, err)
+	testCA := got.(*CA)
+	require.NoError(t, testCA.Init(context.Background()))
+
+	ctx := context.Background()
+	for _, tc := range []struct {
+		identity *Identity
+		in, out  xkms.Backend
+	}{
+		{cfg.RootIdentity(), rootBackend, endorsementBackend},
+		{cfg.IssuingIdentity(), rootBackend, endorsementBackend},
+		{cfg.EndorsementIdentity(), endorsementBackend, rootBackend},
+	} {
+		attrs, err := testCA.getCAKeyAttributes(ctx, tc.identity)
+		require.NoError(t, err)
+		_, err = tc.in.Signer(ctx, attrs)
+		require.NoError(t, err, "%s key in its own store", tc.identity.Subject.CommonName)
+		_, err = tc.out.Signer(ctx, attrs)
+		require.Error(t, err, "%s key not in the other store", tc.identity.Subject.CommonName)
+	}
+	ek := issueDefaultEK(t, testCA)
+	endorsement, err := testCA.EndorsementIssuerCertificate()
+	require.NoError(t, err)
+	require.NoError(t, ek.CheckSignatureFrom(endorsement))
 }
