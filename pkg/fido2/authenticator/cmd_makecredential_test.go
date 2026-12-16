@@ -2859,8 +2859,6 @@ func TestHandleMakeCredential_CBORWithAllOptions(t *testing.T) {
 		makeCredentialKeyOptions: map[string]interface{}{
 			"rk": true,
 		},
-		makeCredentialKeyPINUVAuthParam:        []byte{},
-		makeCredentialKeyPINUVAuthProtocol:     uint8(0),
 		makeCredentialKeyEnterpriseAttestation: uint8(0),
 	}
 
