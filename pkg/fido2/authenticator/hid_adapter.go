@@ -174,6 +174,8 @@ type CTAPHIDHandler struct {
 	cborCID uint32
 	// cancelArmed holds channels whose next CBOR command starts cancelled.
 	cancelArmed map[uint32]bool
+	// stopped makes every later CBOR command start cancelled.
+	stopped bool
 
 	mu sync.Mutex
 }
@@ -539,7 +541,7 @@ func (h *CTAPHIDHandler) processCBORCommandLocked(cid uint32, payload []byte) {
 	ctx, cancel := context.WithCancel(WithCTAPHIDChannel(context.Background(), cid))
 	h.cancelCBOR = cancel
 	h.cborCID = cid
-	if h.cancelArmed[cid] {
+	if h.cancelArmed[cid] || h.stopped {
 		delete(h.cancelArmed, cid)
 		cancel()
 	}

@@ -13,6 +13,7 @@ type HIDDispatcher struct {
 	h    *CTAPHIDHandler
 	work chan []byte
 	stop chan struct{}
+	done chan struct{}
 	once sync.Once
 
 	mu sync.Mutex
@@ -29,6 +30,7 @@ func NewHIDDispatcher(h *CTAPHIDHandler, queue int) *HIDDispatcher {
 		h:    h,
 		work: make(chan []byte, queue),
 		stop: make(chan struct{}),
+		done: make(chan struct{}),
 		busy: make(map[uint32]int),
 	}
 	go d.run()
@@ -70,17 +72,28 @@ func (d *HIDDispatcher) Dispatch(packet []byte) {
 	}
 }
 
-// Close stops the dispatcher; a packet being handled runs to completion.
+// Close stops the dispatcher, cancels the command being handled and returns
+// once the worker has finished with the handler.
 func (d *HIDDispatcher) Close() {
-	d.once.Do(func() { close(d.stop) })
+	d.once.Do(func() {
+		close(d.stop)
+		d.h.stopCommands()
+	})
+	<-d.done
 }
 
 func (d *HIDDispatcher) run() {
+	defer close(d.done)
 	for {
 		select {
 		case <-d.stop:
 			return
 		case packet := <-d.work:
+			select {
+			case <-d.stop:
+				return
+			default:
+			}
 			d.h.HandleMessage(packet)
 			cid := binary.BigEndian.Uint32(packet[0:4])
 			d.mu.Lock()
@@ -116,4 +129,15 @@ func (h *CTAPHIDHandler) disarmCancel(cid uint32) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	delete(h.cancelArmed, cid)
+}
+
+// stopCommands cancels the running CBOR command and every later one.
+func (h *CTAPHIDHandler) stopCommands() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.stopped = true
+	if h.cancelCBOR != nil {
+		h.cancelCBOR()
+		h.cancelCBOR = nil
+	}
 }
