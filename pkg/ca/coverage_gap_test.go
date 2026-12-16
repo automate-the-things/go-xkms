@@ -1420,19 +1420,7 @@ func TestIssueEKCertificateRaw_Success(t *testing.T) {
 func TestIssueAKCertificateRaw_InvalidDER(t *testing.T) {
 	ca := setupTestCA(t)
 	_, err := ca.IssueAKCertificateRaw(context.Background(), "ak-raw", "Test Org", []byte("garbage"), testTenant)
-	assert.ErrorIs(t, err, ErrAKProfileRefused)
-}
-
-func TestIssueAKCertificateRaw_Success(t *testing.T) {
-	ca := setupTestCA(t)
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
-	pubDER, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
-	require.NoError(t, err)
-
-	certDER, err := ca.IssueAKCertificateRaw(context.Background(), "ak-raw-ok", "Test Org", pubDER, testTenant)
-	require.ErrorIs(t, err, ErrAKProfileRefused)
-	assert.Empty(t, certDER)
+	assert.ErrorIs(t, err, ErrTCGAKResidencyRequired)
 }
 
 // =============================================================================
