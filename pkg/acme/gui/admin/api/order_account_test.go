@@ -64,7 +64,6 @@ func TestGetOrder_RequiresAccountID(t *testing.T) {
 	}
 }
 
-
 // A transport answers a missing order with a not-found error, not the
 // SDK's typed OrderNotFoundError; the page must still get a 404.
 func TestGetOrder_TransportNotFoundIs404(t *testing.T) {
