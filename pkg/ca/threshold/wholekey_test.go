@@ -25,6 +25,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"errors"
 	"io"
 	"math/big"
 	"sync"
@@ -320,6 +321,8 @@ func TestNewWholeKeyAuthorityRefusals(t *testing.T) {
 		"x25519":        {"ann": pubs["ann"], "bob": x.PublicKey()},
 		"p224":          {"ann": pubs["ann"], "bob": &p224.PublicKey},
 		"short ed25519": {"ann": pubs["ann"], "bob": ed25519.PublicKey{1, 2, 3}},
+		"nil ecdsa":     {"ann": pubs["ann"], "bob": (*ecdsa.PublicKey)(nil)},
+		"nil rsa":       {"ann": pubs["ann"], "bob": (*rsa.PublicKey)(nil)},
 	}
 	for name, keys := range bad {
 		t.Run(name, func(t *testing.T) {
@@ -337,6 +340,44 @@ func TestNewWholeKeyAuthorityRefusals(t *testing.T) {
 	require.ErrorIs(t, err, ErrHolderKey)
 	_, err = Proposal{}.Approve("ann", oddSigner{})
 	require.ErrorIs(t, err, ErrHolderKey)
+}
+
+
+// TestWholeKeyTypedNilKeys pins that a nil *ecdsa.PublicKey or
+// *rsa.PublicKey inside a non-nil interface is refused as a missing key,
+// at construction, at a reshare proposal and as the CA key, and never
+// dereferenced.
+func TestWholeKeyTypedNilKeys(t *testing.T) {
+	ctx := context.Background()
+	ca := caKeys(t)["ecdsa-p384"]
+	_, pubs := holderKeys(t, "ann", "bob")
+	rule := CustodyRule{Threshold: 2, Holders: []string{"ann", "bob"}}
+	a, _, _ := newWholeCA(t, ca, 2, "ann", "bob")
+	for name, nilKey := range map[string]crypto.PublicKey{"ecdsa": (*ecdsa.PublicKey)(nil), "rsa": (*rsa.PublicKey)(nil)} {
+		t.Run(name, func(t *testing.T) {
+			keys := map[string]crypto.PublicKey{"ann": pubs["ann"], "bob": nilKey}
+			require.NotPanics(t, func() {
+				_, err := NewWholeKeyAuthority(ctx, ca, rule, keys, &recordingLog{})
+				require.ErrorIs(t, err, ErrHolderKey)
+				_, err = a.ProposeReshare(rule, keys)
+				require.ErrorIs(t, err, ErrHolderKey)
+				err = a.Reshare(ctx, rule, keys, nil)
+				require.ErrorIs(t, err, ErrHolderKey)
+				_, err = NewWholeKeyAuthority(ctx, nilPublicSigner{pub: nilKey}, rule, pubs, &recordingLog{})
+				require.ErrorIs(t, err, ErrHolderKey)
+			})
+		})
+	}
+	assert.Equal(t, uint64(1), a.Epoch())
+}
+
+// nilPublicSigner is a CA key whose public key is a typed nil.
+type nilPublicSigner struct{ pub crypto.PublicKey }
+
+func (n nilPublicSigner) Public() crypto.PublicKey { return n.pub }
+
+func (nilPublicSigner) Sign(io.Reader, []byte, crypto.SignerOpts) ([]byte, error) {
+	return nil, errors.New("nil key signs nothing")
 }
 
 func TestWholeKeyCeremonyLogFailure(t *testing.T) {

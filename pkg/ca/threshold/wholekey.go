@@ -422,12 +422,18 @@ func checkHolderKey(key crypto.PublicKey) error {
 			return fmt.Errorf("ed25519 key of %d bytes", len(k))
 		}
 	case *ecdsa.PublicKey:
+		if k == nil {
+			return errors.New("nil ecdsa key")
+		}
 		switch k.Curve {
 		case elliptic.P256(), elliptic.P384(), elliptic.P521():
 		default:
 			return errors.New("ecdsa key on an unsupported curve")
 		}
 	case *rsa.PublicKey:
+		if k == nil {
+			return errors.New("nil rsa key")
+		}
 		if k.N == nil || k.N.BitLen() < minRSABits {
 			return fmt.Errorf("rsa key below %d bits", minRSABits)
 		}
@@ -452,15 +458,23 @@ func verifyApproval(key crypto.PublicKey, msg, sig []byte) bool {
 }
 
 func publicKeyAlgorithm(pub crypto.PublicKey) (string, error) {
-	switch pub.(type) {
+	switch k := pub.(type) {
 	case *rsa.PublicKey:
-		return x509.RSA.String(), nil
+		if k != nil {
+			return x509.RSA.String(), nil
+		}
 	case *ecdsa.PublicKey:
-		return x509.ECDSA.String(), nil
+		if k != nil {
+			return x509.ECDSA.String(), nil
+		}
 	case ed25519.PublicKey:
-		return x509.Ed25519.String(), nil
+		if len(k) == ed25519.PublicKeySize {
+			return x509.Ed25519.String(), nil
+		}
+	default:
+		return "", fmt.Errorf("unsupported key type %T", pub)
 	}
-	return "", fmt.Errorf("unsupported key type %T", pub)
+	return "", fmt.Errorf("nil or malformed %T key", pub)
 }
 
 func cloneKeys(keys map[string]crypto.PublicKey) map[string]crypto.PublicKey {
