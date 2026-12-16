@@ -549,7 +549,7 @@ func TestTenantUserResolver_SystemAdmissionCoversDefaultTenant(t *testing.T) {
 	system := &fakeRefreshResolver{}
 	suspended := false
 	r := NewTenantUserResolver("acme", system, nil).WithTenantAdmission(func(_ context.Context, tenantID string) (bool, error) {
-		return !(suspended && tenantID == "acme"), nil
+		return !suspended || tenantID != "acme", nil
 	}).WithSystemAdmission(true)
 
 	_, err := r.ResolveUser(ctx, &Identity{TenantID: "acme"})

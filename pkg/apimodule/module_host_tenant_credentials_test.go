@@ -19,17 +19,16 @@ import (
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/stretchr/testify/require"
 )
 
 // fakeTenantStores resolves every tenant to its own memory store.
 type fakeTenantStores struct {
-	stores map[string]*kvstore.MemoryKVStore
+	stores map[string]qrdbsdk.KVStore
 	asked  []string
 }
 
-func (f *fakeTenantStores) Resolve(_ context.Context, tenantID string) (kvstore.KVStore, error) {
+func (f *fakeTenantStores) Resolve(_ context.Context, tenantID string) (qrdbsdk.KVStore, error) {
 	f.asked = append(f.asked, tenantID)
 	kv, ok := f.stores[tenantID]
 	if !ok {
@@ -43,8 +42,8 @@ func (f *fakeTenantStores) Resolve(_ context.Context, tenantID string) (kvstore.
 // tenant's own store from the host's WithTenantStores resolver, so a tenant
 // passkey is written there and never through the deployment-wide factory.
 func TestTenantCredentialFactory_WritesOnlyToTheTenantStore(t *testing.T) {
-	tenantKV := kvstore.NewMemoryKVStore()
-	resolver := &fakeTenantStores{stores: map[string]*kvstore.MemoryKVStore{"tenant-b": tenantKV}}
+	tenantKV := qrdbsdk.NewMemoryKVStore()
+	resolver := &fakeTenantStores{stores: map[string]qrdbsdk.KVStore{"tenant-b": tenantKV}}
 	build := tenantCredentialFactory(func() qrdbsdk.TenantStoreResolver { return resolver })
 
 	factory, err := build("tenant-b")
