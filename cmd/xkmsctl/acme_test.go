@@ -161,3 +161,28 @@ func TestACMETypedErrors_Messages(t *testing.T) {
 		t.Errorf("expected the operation name in the message, got %q", got)
 	}
 }
+
+// TestDefaultACMEAdminClientFactory_GRPC pins that "xkmsctl acme" builds the
+// admin client for a gRPC address (grpcs://, and a bare host:port under the
+// default --acme-transport grpc): xkmsd serves the admin plane as the gRPC
+// AdminService, though the ACME protocol itself has no gRPC binding. The
+// dial is lazy, so nothing needs to listen at the address.
+func TestDefaultACMEAdminClientFactory_GRPC(t *testing.T) {
+	for _, server := range []string{"grpcs://127.0.0.1:9443", "127.0.0.1:9443"} {
+		t.Run(server, func(t *testing.T) {
+			resetACMEConnectionFlags(t)
+			acmeServerFlag = server
+
+			client, closeFn, err := defaultACMEAdminClientFactory(context.Background())
+			if err != nil {
+				t.Fatalf("defaultACMEAdminClientFactory(%q) = %v, want a gRPC admin client", server, err)
+			}
+			if client == nil {
+				t.Fatal("admin client is nil")
+			}
+			if err := closeFn(); err != nil {
+				t.Fatalf("close: %v", err)
+			}
+		})
+	}
+}

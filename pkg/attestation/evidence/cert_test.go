@@ -26,6 +26,8 @@ import (
 	"math/big"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/internal/akchain"
 )
 
 type certSpec struct {
@@ -150,6 +152,33 @@ func TestVerifyAKCertificate(t *testing.T) {
 	edAK, _ := issue(t, certSpec{cn: "ed", parent: root, parentKey: rootKey, key: edPriv, policies: []x509.OID{OIDTCGVerifiedTPMRestrictedPolicy}})
 	_, err = VerifyAKCertificate(edAK, nil, AKCertificateOptions{Roots: pool(root)})
 	wantClass(t, err, ClassForged, CheckAKCertificate, "unsupported public key")
+}
+
+// The chain-returning verification, shared with the appraisal through
+// internal/akchain, returns the root that ends the verified path, so a caller
+// names the anchor without validating the chain again.
+func TestAKChainVerify_ReturnsVerifiedRoot(t *testing.T) {
+	root, rootKey := issue(t, certSpec{cn: "root", isCA: true})
+	other, _ := issue(t, certSpec{cn: "other", isCA: true})
+	inter, interKey := issue(t, certSpec{cn: "inter", isCA: true, parent: root, parentKey: rootKey})
+	ak, akKey := issue(t, certSpec{cn: "ak", parent: inter, parentKey: interKey, policies: []x509.OID{OIDTCGVerifiedTPMRestrictedPolicy}})
+
+	key, anchor, err := akchain.Verify(ak, []*x509.Certificate{inter}, akchain.Options{Roots: pool(other, root)})
+	if err != nil {
+		t.Fatalf("akchain.Verify: %v", err)
+	}
+	if !key.(*ecdsa.PublicKey).Equal(akKey.Public()) {
+		t.Fatal("returned key is not the AK")
+	}
+	if anchor == nil || !anchor.Equal(root) {
+		t.Fatalf("anchor %v, want the root the chain ends at", anchor)
+	}
+	if _, anchor, err := akchain.Verify(ak, []*x509.Certificate{inter}, akchain.Options{Roots: pool(other)}); err == nil || anchor != nil {
+		t.Fatalf("a chain to no stored root returned anchor %v, err %v", anchor, err)
+	}
+	// The classified errors of the public entry point come through.
+	_, _, err = akchain.Verify(ak, []*x509.Certificate{inter}, akchain.Options{Roots: pool(other)})
+	wantClass(t, err, ClassForged, CheckAKCertificate, "does not chain")
 }
 
 func TestParseCertificatesPEM_Failures(t *testing.T) {
