@@ -43,6 +43,7 @@ func TestKeyPolicyClassOf(t *testing.T) {
 		{&keypolicy.KeyUnavailableError{KeyID: "k"}, ClassFailedPrecondition},
 		{&keypolicy.PolicyDeniedError{KeyID: "k", Operation: keypolicy.OpSign}, ClassPermissionDenied},
 		{&keypolicy.SafetyLimitError{KeyID: "k", Limit: "operations"}, ClassResourceExhausted},
+		{&xkms.KeyPolicyConflictError{KeyID: "k", Backend: "software"}, ClassFailedPrecondition},
 		{fmt.Errorf("wrapped: %w", &keypolicy.PolicyDeniedError{KeyID: "k"}), ClassPermissionDenied},
 	}
 	for _, tt := range tests {

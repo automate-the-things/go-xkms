@@ -110,6 +110,13 @@ type MCPOptions struct {
 //
 // Returns *NilInputError when Addr is empty.
 func NewMCP(opts MCPOptions) (Client, error) {
+	return newMCPContext(context.Background(), opts)
+}
+
+// newMCPContext is NewMCP with the session initialisation and the
+// post-connect health probe bound by ctx: a server that accepts the
+// connection and never answers fails the constructor when ctx ends.
+func newMCPContext(ctx context.Context, opts MCPOptions) (Client, error) {
 	if opts.Addr == "" {
 		return nil, &NilInputError{Field: "Addr"}
 	}
@@ -127,18 +134,34 @@ func NewMCP(opts MCPOptions) (Client, error) {
 	}
 
 	client := mcptool.NewClient(cfg)
-	if connErr := client.Connect(context.Background()); connErr != nil {
+	if connErr := client.Connect(ctx); connErr != nil {
 		return nil, &ProtocolError{Message: "connect " + opts.Addr, Err: connErr}
 	}
 
 	// Confirm the session is usable before handing it to the caller, the
 	// same guarantee the retired TCP transport gave with its post-dial
 	// health probe.
-	if err := client.Call(context.Background(), "health", nil, nil); err != nil {
-		return nil, errors.Join(&ProtocolError{Message: "health check after connect", Err: err}, client.Close())
+	if err := client.Call(ctx, "health", nil, nil); err != nil {
+		// The cleanup shares the caller's setup budget: a stalled
+		// session DELETE must not hold the caller past its deadline.
+		return nil, errors.Join(&ProtocolError{Message: "health check after connect", Err: err}, closeWithin(ctx, client.Close))
 	}
 
 	return &mcpClient{client: client}, nil
+}
+
+// closeWithin runs close and returns its error, or ctx's error once ctx is
+// done first. The close keeps running in its goroutine until it finishes on
+// its own bounded timeout; the caller just stops waiting for it.
+func closeWithin(ctx context.Context, close func() error) error {
+	done := make(chan error, 1)
+	go func() { done <- close() }()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // ----------------------------------------------------------------------------
@@ -438,18 +461,28 @@ func (s *mcpSigner) PublicKey() gossh.PublicKey { return s.pub }
 // Sign forwards the digest to the server and returns the assembled
 // gossh.Signature. The rand parameter is ignored — signing is
 // performed server-side.
-func (s *mcpSigner) Sign(r io.Reader, data []byte) (*gossh.Signature, error) {
-	return s.SignWithAlgorithm(r, data, "")
+func (s *mcpSigner) Sign(rand io.Reader, data []byte) (*gossh.Signature, error) {
+	return s.SignContextWithAlgorithm(context.Background(), rand, data, "")
+}
+
+// SignContext is Sign under ctx.
+func (s *mcpSigner) SignContext(ctx context.Context, rand io.Reader, data []byte) (*gossh.Signature, error) {
+	return s.SignContextWithAlgorithm(ctx, rand, data, "")
 }
 
 // SignWithAlgorithm implements ssh.AlgorithmSigner: the server signs data
 // with algorithm, or the key's default when algorithm is empty.
-func (s *mcpSigner) SignWithAlgorithm(_ io.Reader, data []byte, algorithm string) (*gossh.Signature, error) {
+func (s *mcpSigner) SignWithAlgorithm(rand io.Reader, data []byte, algorithm string) (*gossh.Signature, error) {
+	return s.SignContextWithAlgorithm(context.Background(), rand, data, algorithm)
+}
+
+// SignContextWithAlgorithm is SignWithAlgorithm under ctx.
+func (s *mcpSigner) SignContextWithAlgorithm(ctx context.Context, _ io.Reader, data []byte, algorithm string) (*gossh.Signature, error) {
 	if err := CheckSignatureAlgorithm(s.pub, algorithm); err != nil {
 		return nil, err
 	}
 	var result mcpSignResult
-	if err := s.c.call(context.Background(), "ssh.keys.sign", mcpSignParams{
+	if err := s.c.call(ctx, "ssh.keys.sign", mcpSignParams{
 		Scope:     s.scope,
 		Owner:     s.owner,
 		Name:      s.name,
