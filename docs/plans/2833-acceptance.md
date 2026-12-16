@@ -26,6 +26,7 @@ ceremony is logged.
 | 9 | Acceptance: a certificate issues with a quorum and not with one fewer | done (library) | `TestIssueCertificateQuorum`, `TestSignEverySuite` |
 | 10 | Acceptance: after resharing a removed holder's share signs nothing | done (library) | `TestReshareRemovedHolderSignsNothing` (refused, and cryptographically fails) |
 | 11 | Acceptance: each ceremony is logged | done (library) | `TestKeygenIsLogged`, ceremony records asserted in every test |
+| 12 | `make integration-test-threshold-ca` passes | done | `test/integration/threshold-ca`: quorum issuance chains with x509 and one fewer is refused, reshare retires a removed holder, refresh, log failure issues nothing, ceremony order logged; every go-frost suite and RSA/ECDSA whole keys |
 
 ## Open
 
