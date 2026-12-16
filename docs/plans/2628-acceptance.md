@@ -76,20 +76,24 @@ ROW OPEN: items 3, 4 unmet.
 ## Owner question (blocks items 3 and 4)
 
 - Blocks: go-xkms keeps no device-share policy. Row device-share-policy
-  (#2617, `docs/SPEC.md:90`) is `planned` and its plan
-  (`docs/plans/2617.md`) defines the `device:*` permissions and the
-  pair, revoke, share and sync verbs only: no policy document, no store
-  and no signing key. Embedded mode is the same go-xkms service in
+  (#2617) put its `device:*` verbs on main (`DevicePair`, `DeviceRevoke`,
+  `DeviceShare`, `DeviceUnshare`, `DeviceSync`,
+  `pkg/xkms/servicer_devices.go`; routes and clients by #3147, #3163).
+  Its plan ends with slice 5, which marks the row shipped. `DeviceSync`
+  carries the device records only, with no policy document, no store
+  and no signing key: the #2617 plan (slice 4 on its branch) leaves the
+  document to this question. Embedded mode is the same go-xkms service in
   process (`xkmssdk.NewEmbedded`, `App.initLocalKeyStore`,
   `go-xkey/pkg/gui/app.go:1447`), so it needs the same server side.
 - Options:
-  - (a) #2617 adds the tenant policy document (stored per tenant
-    beside `devicereg`), written under `device:share`, and this row adds
+  - (a) #2617 is reopened, or followed up, to add the tenant policy
+    document (stored per tenant beside `devicereg`), written under
+    `device:share`, and this row adds
     its Ed25519 signing key, the read route on REST, QUIC and MCP, and
     the SDK method `FetchDeviceSharePolicy` on the remote and embedded
     clients.
   - (b) This row builds the document, the store, the key and the
-    routes, ahead of #2617's verbs.
+    routes beside #2617's verbs, which are now on main.
   - (c) The row drops the backend source and keeps the SO-sealed policy
     with the anchored cache as shipped.
 - Recommendation: (a). The policy is #2617's (the row text names it),
