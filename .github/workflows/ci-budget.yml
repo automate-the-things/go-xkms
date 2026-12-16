@@ -108,7 +108,7 @@ jobs:
     steps:
       # The default branch's script (github.sha on workflow_run is the
       # default branch's commit), never the measured run's tree.
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -211,7 +211,8 @@ jobs:
 
   failure-issue:
     needs: [report]
-    if: ${{ always() && github.server_url == 'https://github.com' && needs.report.result != 'skipped' && github.event.workflow_run.event != 'pull_request' }}
+    # ci-budget v1.4 (owner order 12-11): enforce only; under report the check and the summary carry a breach, no issue.
+    if: ${{ always() && github.server_url == 'https://github.com' && needs.report.result != 'skipped' && github.event.workflow_run.event != 'pull_request' && vars.CI_BUDGET_MODE == 'enforce' }}
     permissions:
       issues: write
     uses: ./.github/workflows/failure-issue.yml

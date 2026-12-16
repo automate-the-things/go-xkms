@@ -251,19 +251,20 @@ func TestNewModule_OperatorGrants(t *testing.T) {
 }
 
 // TestNewModule_DeclaresGovernanceDutyForOwnedPermissions checks that every
-// governance declaration names a permission xkms owns -- qrdb declares the
-// duty of its own, and a conflicting declaration panics at startup -- and
-// that the declarations are in force once the module is built.
+// governance declaration names a module permission whose duty go-qrdb leaves
+// undeclared -- qrdb declares the duty of its own, and a conflicting
+// declaration panics at startup; the device:* family is qrdb-scoped but
+// xkms-dutied -- and that the declarations are in force once the module is
+// built.
 func TestNewModule_DeclaresGovernanceDutyForOwnedPermissions(t *testing.T) {
+	require.NoError(t, upstreamSnapshotErr, "upstream snapshot")
 	_, err := NewModule(func() *xkms.XKMSService { return nil })
 	require.NoError(t, err)
 
-	owned := map[qrdbsdk.Permission]bool{}
-	for _, p := range ownedScopedPermissions() {
-		owned[p] = true
-	}
 	for _, p := range governancePermissions() {
-		assert.True(t, owned[p], "%s is not an xkms-owned permission; go-qrdb declares its duty", p)
+		upstream, ok := upstreamDuty[p]
+		require.True(t, ok, "%s is not a module permission", p)
+		assert.Equal(t, qrdbsdk.PermissionDutyUndeclared, upstream, "go-qrdb declares the duty of %s; xkms must not", p)
 		assert.Equal(t, qrdbsdk.PermissionDutyGovernance, qrdbsdk.LookupPermissionDuty(p), "duty of %s", p)
 	}
 }

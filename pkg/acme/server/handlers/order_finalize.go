@@ -14,6 +14,7 @@
 package handlers
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/sha256"
@@ -49,6 +50,11 @@ import (
 
 type OrderFinalizeRequest struct {
 	CSR string `json:"csr"`
+	// EndorsementRequest is, for an endorse-01 order, the QR request the
+	// device showed its admin (endorsement.Request.Encode): finalize issues
+	// the EK certificate only when an admin approved this request, its EK,
+	// MAC and nonce. Other orders ignore it.
+	EndorsementRequest string `json:"endorsementRequest,omitempty"`
 }
 
 // Tenant CA resolution errors. These are returned by resolveTenantSigningCA,
@@ -358,10 +364,22 @@ func issuanceTenant(account *entities.ACMEAccount) string {
 // certificate. The caller returns the approval when issuance fails. An EK
 // the tenant has not approved is refused: the approval is the admin's
 // endorsement of the device.
-func (s *RestService) endorse01Endorser(ctx context.Context, account *entities.ACMEAccount, identifier string) (*pkix.Extension, *endorsement.Approval, *entities.Error) {
+func (s *RestService) endorse01Endorser(ctx context.Context, account *entities.ACMEAccount, identifier, encodedRequest string) (*pkix.Extension, *endorsement.Approval, *entities.Error) {
 	ekDER, err := base64.RawURLEncoding.DecodeString(identifier)
 	if err != nil {
 		return nil, nil, common.BadCSR("endorse-01 identifier is not a base64url EK")
+	}
+	// The request is checked before the approval is taken, so a device
+	// that sends a bad one can correct it without touching the store.
+	if encodedRequest == "" {
+		return nil, nil, common.MalformedError("endorse-01 finalize must carry the endorsement request the device showed", nil)
+	}
+	shown, err := endorsement.ParseRequest(encodedRequest)
+	if err != nil {
+		return nil, nil, common.MalformedError("Invalid endorsement request", nil)
+	}
+	if !bytes.Equal(shown.EKPublic, ekDER) {
+		return nil, nil, common.MalformedError("The endorsement request is not for the order's EK", nil)
 	}
 	tenant := issuanceTenant(account)
 	ekSHA256 := sha256.Sum256(ekDER)
@@ -379,6 +397,12 @@ func (s *RestService) endorse01Endorser(ctx context.Context, account *entities.A
 	if approval.Tenant != tenant || approval.EKSHA256 != ekSHA256 {
 		s.returnEndorse01Approval(ctx, approval)
 		return nil, nil, common.Unauthorized("No admin of the account's tenant has approved this EK")
+	}
+	// The approval endorses the one request the admin scanned: the same
+	// EK, MAC and nonce.
+	if !approval.Matches(ekDER, shown.MAC, shown.Nonce) {
+		s.returnEndorse01Approval(ctx, approval)
+		return nil, nil, common.Unauthorized("No admin of the account's tenant has approved this endorsement request")
 	}
 	ext, err := approval.Extension()
 	if err != nil {
@@ -666,7 +690,7 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 	var endorse01Approval *endorsement.Approval
 	if isEndorse01 && s.endorsementApprovals != nil {
 		var problem *entities.Error
-		endorse01Endorser, endorse01Approval, problem = s.endorse01Endorser(ctx, account, order.Identifiers[0].Value)
+		endorse01Endorser, endorse01Approval, problem = s.endorse01Endorser(ctx, account, order.Identifiers[0].Value, finalizeRequest.EndorsementRequest)
 		if problem != nil {
 			writeError(w, problem)
 			return

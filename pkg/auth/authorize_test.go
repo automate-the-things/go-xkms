@@ -31,6 +31,12 @@ import (
 type fakeRBACClient struct {
 	err   error
 	perms []qrdbtransport.PermissionInfo
+	own   []qrdbtransport.PermissionInfo
+
+	// ownIdentity is the identity ListOwnPermissions found on ctx;
+	// listCalls counts the identity-argument ListPermissions calls.
+	ownIdentity *Identity
+	listCalls   int
 
 	lastIdentity *qrdbtransport.Identity
 	lastResource string
@@ -47,14 +53,21 @@ func (f *fakeRBACClient) Authorize(ctx context.Context, identity *qrdbtransport.
 }
 
 func (f *fakeRBACClient) ListPermissions(ctx context.Context, identity *qrdbtransport.Identity) ([]qrdbtransport.PermissionInfo, error) {
+	f.listCalls++
 	f.lastIdentity = identity
 	f.lastTenant, _ = qrdbsdk.TenantFromContext(ctx)
 	return f.perms, f.err
 }
 
 func (f *fakeRBACClient) ListOwnPermissions(ctx context.Context) ([]qrdbtransport.PermissionInfo, error) {
-	return f.ListPermissions(ctx, nil)
+	f.ownIdentity = GetIdentity(ctx)
+	f.lastTenant, _ = qrdbsdk.TenantFromContext(ctx)
+	return f.own, f.err
 }
+
+// CallerScopedListing declares that ListOwnPermissions answers for the
+// identity on ctx, as go-qrdb's embedded client does.
+func (f *fakeRBACClient) CallerScopedListing() bool { return true }
 
 func TestNewAuthorizer_NilRBAC_Disabled(t *testing.T) {
 	a := NewAuthorizer(nil)
@@ -136,26 +149,36 @@ var scopedPermissions = []qrdbtransport.PermissionInfo{
 	{Name: "pin:read", Scope: qrdbtransport.PermissionScopeSelfStrict},
 }
 
-func TestAuthorizer_ListPermissions_TenantIdentityDropsCross(t *testing.T) {
-	fake := &fakeRBACClient{perms: scopedPermissions}
+func TestAuthorizer_ListPermissions_CallerScopedListingUnfiltered(t *testing.T) {
+	fake := &fakeRBACClient{own: scopedPermissions}
 	a := NewAuthorizer(fake)
 
-	got, err := a.ListPermissions(context.Background(), &Identity{Subject: "alice", TenantID: "acme"})
+	// (a) A tenant caller gets every name go-qrdb listed for it, in
+	// go-qrdb's order, the cross-scope one included.
+	caller := &Identity{Subject: "alice", TenantID: "acme"}
+	got, err := a.ListPermissions(context.Background(), caller)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"keys:sign", "passwords:read", "pin:read"}, got)
+	assert.Equal(t, []string{"keys:sign", "tenants:list:cross", "passwords:read", "pin:read"}, got)
+	require.NotNil(t, fake.ownIdentity)
+	assert.Equal(t, "alice", fake.ownIdentity.Subject)
+	assert.Equal(t, "acme", fake.ownIdentity.TenantID)
 	assert.Equal(t, "acme", fake.lastTenant)
-}
 
-func TestAuthorizer_ListPermissions_SystemIdentityDropsTenantOnly(t *testing.T) {
-	fake := &fakeRBACClient{perms: scopedPermissions}
-	a := NewAuthorizer(fake)
-
-	// An empty tenant is the system tenant.
-	got, err := a.ListPermissions(context.Background(), &Identity{Subject: "root"})
+	// (b) A caller with no tenant is bound to the system tenant on ctx,
+	// and its tenant-only permission is not dropped. The caller's own
+	// identity is not mutated.
+	root := &Identity{Subject: "root"}
+	got, err = a.ListPermissions(context.Background(), root)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"keys:sign", "tenants:list:cross", "pin:read"}, got)
-	assert.Equal(t, qrdbsdk.SystemTenantID, fake.lastIdentity.TenantID)
+	assert.Contains(t, got, "passwords:read")
+	require.NotNil(t, fake.ownIdentity)
+	assert.Equal(t, "root", fake.ownIdentity.Subject)
+	assert.Equal(t, qrdbsdk.SystemTenantID, fake.ownIdentity.TenantID)
 	assert.Equal(t, qrdbsdk.SystemTenantID, fake.lastTenant)
+	assert.Empty(t, root.TenantID)
+
+	// (c) The identity-argument listing is never called.
+	assert.Zero(t, fake.listCalls)
 }
 
 func TestAuthorizer_ListPermissions_Disabled_ReturnsEveryPermission(t *testing.T) {

@@ -28,8 +28,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkms/pkg/pairingproto"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	"github.com/jeremyhahn/go-xkms/xkey/pkg/attestation/attesttest"
 	xkeyconfig "github.com/jeremyhahn/go-xkms/xkey/pkg/config"
 	"github.com/jeremyhahn/go-xkms/xkey/pkg/pairing"
@@ -142,7 +142,7 @@ func newPairFlow(t *testing.T, phoneCA, trustCA *attesttest.CA, existing *Device
 			return nil
 		},
 		loadTrust: func() (*xkms.AndroidDeviceTrust, error) {
-			return &xkms.AndroidDeviceTrust{Roots: trustCA.Pool(), Applications: attesttest.Applications()}, nil
+			return &xkms.AndroidDeviceTrust{Roots: trustCA.Pool(), Applications: attesttest.Applications(), Revocation: attesttest.NoRevocations()}, nil
 		},
 		openBarrier: func(*cobra.Command) (pairing.NoiseKeyBarrier, func(), error) {
 			return xorTestBarrier{key: 0x5A}, func() {}, nil

@@ -20,7 +20,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkms/pkg/pairingproto"
+	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 	xkeyconfig "github.com/jeremyhahn/go-xkms/xkey/pkg/config"
 	"github.com/jeremyhahn/go-xkms/xkey/pkg/pairing"
@@ -208,7 +208,7 @@ func TestListenBridge_SecretBackupFollowsSyncExportDecision(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := &pairing.BridgeConfig{
 				Logger:       newTestLogger(),
-				SyncApproval: newSessionSyncApproval("Pixel", allowPhoneSyncExport(tt.sessionAllowed, tt.policy), discardLogger()),
+				SyncApproval: newSessionSyncApproval("Pixel", allowPhoneSyncExport(tt.sessionAllowed, tt.policy, nil), discardLogger()),
 			}
 			setBridgeBackupStores(cfg, &backupSources{oath: &oathStoreAdapter{}, passwords: &passwordStoreAdapter{}})
 			bridge, err := pairing.NewBridge(&listBackendsClient{}, cfg)

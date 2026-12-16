@@ -124,6 +124,8 @@ export namespace config {
 	    lock_pairing_application_policy: boolean;
 	    phone_sync_allow_secret_export: boolean;
 	    lock_phone_sync_policy: boolean;
+	    device_share_policy_key?: string;
+	    device_share_policy_tenant?: string;
 	    organization_name: string;
 	    policy_version: number;
 	
@@ -172,6 +174,8 @@ export namespace config {
 	        this.lock_pairing_application_policy = source["lock_pairing_application_policy"];
 	        this.phone_sync_allow_secret_export = source["phone_sync_allow_secret_export"];
 	        this.lock_phone_sync_policy = source["lock_phone_sync_policy"];
+	        this.device_share_policy_key = source["device_share_policy_key"];
+	        this.device_share_policy_tenant = source["device_share_policy_tenant"];
 	        this.organization_name = source["organization_name"];
 	        this.policy_version = source["policy_version"];
 	    }
