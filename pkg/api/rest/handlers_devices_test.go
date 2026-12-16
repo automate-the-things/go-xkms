@@ -80,6 +80,9 @@ func deviceRouter(t *testing.T, withRegistry bool, perms ...string) (http.Handle
 	r := chi.NewRouter()
 	r.Post("/api/v1/devices", h.PairDeviceHandler)
 	r.Post("/api/v1/devices/{id}/revoke", h.RevokeDeviceHandler)
+	r.Post("/api/v1/devices/{id}/share", h.ShareDeviceHandler)
+	r.Post("/api/v1/devices/{id}/unshare", h.UnshareDeviceHandler)
+	r.Get("/api/v1/devices", h.SyncDevicesHandler)
 	return r, reg
 }
 

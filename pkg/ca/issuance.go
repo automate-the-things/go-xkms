@@ -21,6 +21,7 @@ import (
 	"crypto"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"fmt"
 	"io"
 	"math/big"
@@ -362,6 +363,10 @@ func (iss *Issuer) Sign(randReader io.Reader, template *x509.Certificate, public
 		return nil, &errs.Detail{Err: ErrInvalidCertificate, Detail: "certificate template required"}
 	}
 
+	if err := refuseNonEKUnderEndorsementIssuer(iss.Certificate, template); err != nil {
+		return nil, err
+	}
+
 	// A self-signed certificate is its own parent and certifies its own key.
 	parent := iss.Certificate
 	if parent == nil {
@@ -376,6 +381,58 @@ func (iss *Issuer) Sign(randReader io.Reader, template *x509.Certificate, public
 		return nil, &errs.Detail{Err: ErrSigningFailed, Detail: fmt.Sprintf("%v", err)}
 	}
 	return der, nil
+}
+
+// isEndorsementIssuer reports whether cert is an EK-only issuing CA: a CA
+// certificate carrying tcg-kp-EKCertificate in its extended key usage (TCG
+// EK Credential Profile v2.6 §3.2.16).
+func isEndorsementIssuer(cert *x509.Certificate) bool {
+	return cert != nil && cert.IsCA && hasUnknownEKU(cert.UnknownExtKeyUsage, OIDTCGKpEKCertificate)
+}
+
+func hasUnknownEKU(ekus []asn1.ObjectIdentifier, oid asn1.ObjectIdentifier) bool {
+	for _, eku := range ekus {
+		if eku.Equal(oid) {
+			return true
+		}
+	}
+	return false
+}
+
+// refuseNonEKUnderEndorsementIssuer refuses, with ErrEndorsementIssuerEKOnly,
+// every certificate an EK-only issuing CA would sign that is not an EK
+// certificate: a CA certificate, or one without tcg-kp-EKCertificate in its
+// extended key usage (TLS, AK, IAK, IDevID, code signing).
+func refuseNonEKUnderEndorsementIssuer(issuer, template *x509.Certificate) error {
+	if !isEndorsementIssuer(issuer) {
+		return nil
+	}
+	if template.IsCA {
+		return &errs.Detail{Err: ErrEndorsementIssuerEKOnly, Detail: "refused a CA certificate"}
+	}
+	if !hasUnknownEKU(template.UnknownExtKeyUsage, OIDTCGKpEKCertificate) {
+		return &errs.Detail{Err: ErrEndorsementIssuerEKOnly, Detail: "refused a certificate without the tcg-kp-EKCertificate extended key usage"}
+	}
+	// The encoder writes ExtraExtensions in place of the fields checked
+	// above, so an extra basic constraints, key usage or extended key usage
+	// extension would sign constraints this check never saw.
+	for _, ext := range template.ExtraExtensions {
+		for _, owned := range profileOwnedExtensions {
+			if ext.Id.Equal(owned) {
+				return &errs.Detail{Err: ErrProfileExtensionOverride, Detail: fmt.Sprintf("extension %s", ext.Id)}
+			}
+		}
+	}
+	return nil
+}
+
+// profileOwnedExtensions are the extensions Issuer.Sign derives from the
+// template's IsCA, KeyUsage and ExtKeyUsage fields (RFC 5280 §4.2.1.9,
+// §4.2.1.3, §4.2.1.12).
+var profileOwnedExtensions = []asn1.ObjectIdentifier{
+	{2, 5, 29, 19}, // basicConstraints
+	{2, 5, 29, 15}, // keyUsage
+	{2, 5, 29, 37}, // extKeyUsage
 }
 
 // =============================================================================

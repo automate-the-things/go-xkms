@@ -400,6 +400,31 @@ var (
 	// ErrTCGInvalidIssuer indicates a signer was provided without an issuer cert.
 	ErrTCGInvalidIssuer = errors.New("ca: signer provided without issuer certificate")
 
+	// ErrEndorsementIssuerEKOnly indicates a certificate other than an EK
+	// certificate (TLS, AK, IAK, IDevID, code signing, a CA) was to be signed
+	// by the TPM endorsement intermediate, which issues EK certificates only.
+	ErrEndorsementIssuerEKOnly = errors.New("ca: the tpm endorsement intermediate issues EK certificates only")
+
+	// ErrEndorsementIssuerNotConfigured indicates an EK certificate was
+	// requested from a CA whose hierarchy has no TPM endorsement
+	// intermediate. EK issuance never falls back to the TLS issuer.
+	ErrEndorsementIssuerNotConfigured = errors.New("ca: no tpm endorsement intermediate is configured")
+
+	// ErrEndorsementIssuerInvalid indicates the TPM endorsement
+	// intermediate's certificate is not one the root issued for its key as
+	// an EK-only CA at path length 0: a replaced or altered record.
+	ErrEndorsementIssuerInvalid = errors.New("ca: the tpm endorsement intermediate certificate is invalid")
+
+	// ErrEndorsementIssuerPurpose indicates a signer supplied for EK
+	// issuance is not a TPM endorsement intermediate, or its key does not
+	// match its certificate.
+	ErrEndorsementIssuerPurpose = errors.New("ca: the issuer is not a tpm endorsement intermediate")
+
+	// ErrProfileExtensionOverride indicates a request's extra extensions
+	// replace an extension its profile owns (basic constraints, key usage,
+	// extended key usage) under an EK-only issuer.
+	ErrProfileExtensionOverride = errors.New("ca: extra extensions cannot override a profile-owned extension")
+
 	// ErrTCGCertIssuanceFailed indicates TCG certificate creation failed.
 	ErrTCGCertIssuanceFailed = errors.New("ca: tcg certificate issuance failed")
 
@@ -497,6 +522,11 @@ var (
 	// §6.1.2 step 9), so callers enroll and complete instead.
 	ErrTCGActivationRequired = errors.New("ca: tcg-csr-idevid signing requires credential activation; use device enrollment")
 
+	// ErrAKProfileRefused is returned when generic issuance names the
+	// tcg-ak or tcg-iak profile: an attestation key certificate is issued
+	// only through device enrollment, which proves the key is TPM-resident
+	// (owner ruling 2026, #3013).
+	ErrAKProfileRefused = errors.New("ca: attestation key profiles are issued only through device enrollment")
 	// ErrTCGAKResidencyRequired is returned when an AK certificate, which
 	// carries the tcg-cap-verifiedTPMResidency and
 	// tcg-cap-verifiedTPMRestricted policy OIDs, is requested without proof
