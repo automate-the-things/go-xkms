@@ -20,7 +20,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/jeremyhahn/go-xkms/pkg/statekey"
+	"github.com/jeremyhahn/go-xkms/sdk/go/statekey"
 )
 
 // keyStateProviderCmd is OpenTofu's external key provider: OpenTofu runs it
