@@ -1604,6 +1604,58 @@ start_case "handoff use: a content-named image keeps its content tag on the host
 run_script 0 handoff use "go-xkms-softhsm=$HANDOFF_REF" -- XKMS_IMAGE_TAG=ci "${RUN_TOKEN[@]}" INTEGRATION_CONTENT_TAGS="$SOFTHSM_TAG"
 called "docker tag go-xkms-softhsm:ci $SOFTHSM_TAG"
 
+# #3189: a merge_group run moves the queue-<tag> handoff tags to the images
+# it handed over, which the next queue run's build reads as a cache source
+# (test/integration/cache/*.cache-from.yml, IT_CACHE_HANDOFF). Nothing goes
+# to the cache repository, and no other run moves a queue tag.
+start_case "handoff publish: a merge_group run leaves its images as queue-<tag> for the next queue run"
+run_script 0 handoff publish go-xkms-dev:ci go-xkms-server:ci -- "${RELEASE[@]}" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=3 "${HANDOFF_DIGESTS[@]}" INTEGRATION_CONTENT_TAGS="$DEV_TAG" GITHUB_EVENT_NAME=merge_group GITHUB_REF=refs/heads/gh-readonly-queue/main/pr-1
+called "docker tag go-xkms-dev:ci $HANDOFF_REPO:queue-dev"
+called "docker push $HANDOFF_REPO:queue-dev"
+called "docker tag go-xkms-server:ci $HANDOFF_REPO:queue-server"
+called "docker push $HANDOFF_REPO:queue-server"
+stderr_has "the next queue run reads go-xkms-server:ci as $HANDOFF_REPO:queue-server"
+not_called "go-xkms-ci-buildcache"
+not_called "docker push $HANDOFF_REPO:dev-"
+stdout_lines_are 2
+
+start_case "handoff publish: an image with no cache tag moves no queue tag"
+run_script 0 handoff publish go-xkms-ci-it:ci -- "${RELEASE[@]}" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=3 "${HANDOFF_DIGESTS[@]}" GITHUB_EVENT_NAME=merge_group
+not_called "$HANDOFF_REPO:queue-"
+
+start_case "handoff publish: an image pulled by its content moves no queue tag"
+run_script 0 handoff publish go-xkms-softhsm:ci -- "${RELEASE[@]}" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=3 "${HANDOFF_DIGESTS[@]}" INTEGRATION_CONTENT_TAGS="$SOFTHSM_TAG" INTEGRATION_CONTENT_REFS="go-xkms-softhsm=$HANDOFF_REF" GITHUB_EVENT_NAME=merge_group
+not_called "$HANDOFF_REPO:queue-"
+
+for ev in pull_request push; do
+  start_case "handoff publish: a $ev run moves no queue tag"
+  run_script 0 handoff publish go-xkms-dev:ci go-xkms-server:ci -- "${RELEASE[@]}" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=3 "${HANDOFF_DIGESTS[@]}" INTEGRATION_CONTENT_TAGS="$DEV_TAG" GITHUB_EVENT_NAME=$ev GITHUB_REF=refs/heads/main
+  not_called "$HANDOFF_REPO:queue-"
+done
+
+start_case "handoff publish: a refused queue tag push warns; the handoff stands"
+run_script 0 handoff publish go-xkms-server:ci -- "${RELEASE[@]}" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=3 "${HANDOFF_DIGESTS[@]}" GITHUB_EVENT_NAME=merge_group FAKE_PUSH_FAIL="$HANDOFF_REPO:queue-server"
+stderr_has "::warning::ci-registry: handoff publish: cannot push $HANDOFF_REPO:queue-server; the next queue run reads main's layer cache alone"
+stdout_is "go-xkms-server=$HANDOFF_REPO@$HANDOFF_D1"
+
+start_case "cache-handoff: prints the handoff repository, logs in to nothing, writes nothing"
+run_script 0 cache-handoff -- "${RELEASE[@]}"
+stdout_is "$HANDOFF_REPO"
+not_called "docker"
+run_script 0 cache-handoff -- "${RUN_TOKEN[@]}" "${GHCR[@]}"
+stdout_is "ghcr.io/jeremyhahn/go-xkms-ci-handoff"
+
+# The layer cache's write side: only a push to main saves it, so a queue run
+# that read the last queue handoff above leaves the cache repository as it was.
+mkdir -p "$WORK_DIR/job-cfg"
+for ev in merge_group pull_request; do
+  start_case "cache-save: a $ev run writes no layer cache"
+  run_script 1 cache-save go-xkms-server:ci -- "${RELEASE[@]}" DOCKER_CONFIG="$WORK_DIR/job-cfg" GITHUB_EVENT_NAME=$ev GITHUB_REF=refs/heads/main
+  stderr_has "cache-save: only a push to main writes the layer cache, not this $ev run"
+  not_called "docker push"
+  not_called "docker login"
+done
+
 # --------------------------------------------------------------------------
 # buildcache: the xkms-server image's Go build cache, gocache-<key> in the
 # handoff repository, restored into the job's builder before the build and

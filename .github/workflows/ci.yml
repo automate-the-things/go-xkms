@@ -4442,6 +4442,10 @@ jobs:
       # records the builder there. Every run reads the cache; only a push to
       # main writes it (Tenant 02:32Z 12-10): merge_group, pull_request and
       # fork runs write nothing. A failed login builds without the cache.
+      # #3189: every run but a push to main also reads the handoff
+      # repository's queue-<tag> images (IT_CACHE_HANDOFF), the images the
+      # last merge queue run handed to its shards, so the queue run after an
+      # image-input change starts warm before main's push saved the cache.
       - name: Log in to the image layer cache
         if: ${{ github.server_url == 'https://github.com' }}
         timeout-minutes: 5
@@ -4471,6 +4475,13 @@ jobs:
             echo "IT_CACHE_WRITE=$CACHE_WRITE"
             echo "IT_CACHE_EPOCH=$(date -u +%F)"
           } >> "$GITHUB_ENV"
+          if [ -z "$CACHE_WRITE" ]; then
+            if handoff=$(scripts/ci-registry.sh cache-handoff); then
+              echo "IT_CACHE_HANDOFF=$handoff" >> "$GITHUB_ENV"
+            else
+              echo "::warning::cannot name the handoff repository; building with main's layer cache alone"
+            fi
+          fi
       # <<< CUSTOMIZE
 
       # >>> CUSTOMIZE (go-xkms): the images that read no source tree, the

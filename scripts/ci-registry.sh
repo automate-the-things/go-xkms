@@ -1013,7 +1013,7 @@ content_main_tag() {
 # backoff) in scope. handoff publish runs one per image in the
 # background; a failure exits that subshell alone, naming the image.
 handoff_push() {
-  local image=$1 target=$2 try d digest="" content ct
+  local image=$1 target=$2 try d digest="" content ct qt
   docker tag "$image" "$target" || die "cannot tag $image as $target"
   # #2773: GHCR refused the seventh of a run's pushes once, after six
   # had gone through with the same login: a transient refusal is
@@ -1049,6 +1049,23 @@ handoff_push() {
     else
       echo "==> only a push to main saves $image under its content; this ${GITHUB_EVENT_NAME:-local} run reads it" >&2
     fi
+  fi
+  # #3189: a merge_group run moves the image's queue tag (queue_tag_of) in
+  # the handoff repository to the image it just handed over, checked and
+  # pushed above: the next queue run reads its layers as a cache source
+  # while main's cache still holds the layers from before an image-input
+  # change. Only the tag moves (the layers are in the repository already);
+  # nothing goes to the cache repository, no pull request run moves a tag,
+  # and main reads none (its build reads no cache). A failed move warns: the
+  # next queue run reads an older image's layers, or main's alone.
+  qt=$(queue_tag_of "${image%:*}")
+  if [ -n "$qt" ] && [ "${GITHUB_EVENT_NAME:-}" = merge_group ]; then
+    if docker tag "$image" "$repo:$qt" && docker push "$repo:$qt" >&2; then
+      echo "==> the next queue run reads $image as $repo:$qt" >&2
+    else
+      warn "handoff publish: cannot push $repo:$qt; the next queue run reads main's layer cache alone"
+    fi
+    docker rmi "$repo:$qt" >/dev/null 2>&1 || true
   fi
 }
 
@@ -1420,6 +1437,24 @@ cache_tag_of() {
   esac
 }
 
+# #3189: the handoff tag under which a merge_group run leaves each image it
+# built and handed to its shards, queue-<cache tag> (queue-dev for the
+# devcontainer image), for the next queue run to read as a layer cache
+# source: test/integration/cache/*.cache-from.yml read these tags from the
+# handoff repository (IT_CACHE_HANDOFF) next to main's cache tags. Until a
+# push to main has saved the cache of a changed image input, the earlier
+# queue run's images are the only warm layers there are.
+queue_tag_of() {
+  local t
+  case $1 in
+    go-xkms-dev) echo queue-dev ;;
+    *)
+      t=$(cache_tag_of "$1")
+      [ -z "$t" ] || echo "queue-$t"
+      ;;
+  esac
+}
+
 # cache-save <image:tag>...: #2690, writes the integration-images layer cache.
 # Each image with a cache tag (cache_tag_of) is pushed from the daemon to the
 # cache repository under that tag. The images carry their layer cache inline
@@ -1474,8 +1509,19 @@ cache_login() {
   main_repo buildcache "$host"
 }
 
+# cache-handoff: #3189, prints the handoff repository whose queue-<tag> images
+# (queue_tag_of) the integration-images builds read as a second layer cache
+# source. It reads and writes nothing: cache-login's login covers the same
+# host, and only handoff publish from a merge_group run moves those tags.
+cache_handoff() {
+  [ $# -eq 0 ] || die "usage: cache-handoff"
+  local host
+  host=$(push_host) || exit 1
+  main_repo handoff "$host"
+}
+
 main() {
-  [ $# -ge 1 ] || die "usage: ci-registry.sh publish|resolve|pool|use|release|retain|handoff|cache-login|cache-save|buildcache ..."
+  [ $# -ge 1 ] || die "usage: ci-registry.sh publish|resolve|pool|use|release|retain|handoff|cache-login|cache-handoff|cache-save|buildcache ..."
   local cmd=$1
   shift
   case $cmd in
@@ -1487,6 +1533,7 @@ main() {
     retain) retain "$@" ;;
     handoff) handoff "$@" ;;
     cache-login) cache_login "$@" ;;
+    cache-handoff) cache_handoff "$@" ;;
     cache-save) cache_save "$@" ;;
     buildcache) buildcache "$@" ;;
     *) die "unknown command '$cmd'" ;;
