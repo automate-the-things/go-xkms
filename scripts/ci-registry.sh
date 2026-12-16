@@ -9,6 +9,8 @@
 #   ci-registry.sh release <hold>...       removes the holds
 #   ci-registry.sh retain toolchain|it     push to main: removes all but the newest two local generations
 #   ci-registry.sh handoff publish|use|find  the integration-images job's per-run handoff (below)
+#   ci-registry.sh cache-login             logs in for the integration-images layer cache, prints its repository
+#   ci-registry.sh cache-save <image:tag>...  push to main, after check-run-images: saves the layer cache
 #   ci-registry.sh buildcache restore|save <builder>  the xkms-server image's Go build cache (below)
 #
 # Each image is named by its content: the Makefile's tag (`make -s
@@ -1397,8 +1399,83 @@ retain() {
   done <<<"$generations"
 }
 
+# The job-scoped Docker config (DOCKER_CONFIG) a login may write to: never the
+# runner user's own, which every later job on the runner reads.
+job_config() {
+  local cfg=${DOCKER_CONFIG:-}
+  [ -n "$cfg" ] && [ -d "$cfg" ] || die "$1 needs DOCKER_CONFIG, a job-scoped Docker config directory"
+  [ "$(cd "$cfg" && pwd -P)" != "$(cd "${HOME:-/nonexistent}/.docker" 2>/dev/null && pwd -P)" ] ||
+    die "$1: DOCKER_CONFIG is the runner user's own config"
+}
+
+# The cache tag of each image the integration-images job saves as the layer
+# cache (#2690): test/integration/cache/*.cache-from.yml read these tags.
+cache_tag_of() {
+  case $1 in
+    go-xkms-server) echo server ;;
+    go-xkms-softhsm) echo softhsm ;;
+    go-xkms-swtpm) echo swtpm ;;
+    go-xkms-integration-suite) echo suite ;;
+    go-xkms-integration-suite-softhsm) echo suite-softhsm ;;
+  esac
+}
+
+# cache-save <image:tag>...: #2690, writes the integration-images layer cache.
+# Each image with a cache tag (cache_tag_of) is pushed from the daemon to the
+# cache repository under that tag. The images carry their layer cache inline
+# (test/integration/cache/*.cache-to.yml, cache_to type=inline, which holds
+# only the final image's layers), so nothing leaves the host but the images
+# themselves, and the job runs this only after check-run-images passed on
+# them (Ruling 888): no intermediate stage and no unchecked layer is pushed.
+# Only a push to main writes the cache (Tenant 02:32Z (a)); any other run is
+# refused here as well as by the workflow step's condition. A failed push
+# warns and leaves the old cache: the next run builds with less cache.
+cache_save() {
+  [ $# -ge 1 ] || die "usage: cache-save <image:tag>..."
+  [ "${GITHUB_EVENT_NAME:-}" = push ] && [ "${GITHUB_REF:-}" = refs/heads/main ] ||
+    die "cache-save: only a push to main writes the layer cache, not this ${GITHUB_EVENT_NAME:-local} run"
+  local i name tag host repo n=0
+  job_config cache-save
+  for i in "$@"; do
+    [[ $i == go-xkms-*:* ]] || die "cache-save: '$i' is not a go-xkms image:tag"
+  done
+  host=$(push_host) || exit 1
+  repo=$(main_repo buildcache "$host") || exit 1
+  push_login "$host"
+  for i in "$@"; do
+    name=${i%%:*}
+    tag=$(cache_tag_of "$name")
+    [ -n "$tag" ] || continue
+    if ! docker image inspect "$i" >/dev/null 2>&1; then
+      echo "::warning::cache-save: no image $i in the daemon; its layer cache stays as it was"
+      continue
+    fi
+    if docker tag "$i" "$repo:$tag" && docker push -q "$repo:$tag" >/dev/null; then
+      n=$((n + 1))
+      echo "==> saved the layer cache of $i as $repo:$tag" >&2
+    else
+      echo "::warning::cache-save: the push of $i as $repo:$tag failed; its layer cache stays as it was"
+    fi
+    docker image rm "$repo:$tag" >/dev/null 2>&1 || true
+  done
+  echo "==> cache-save: $n layer cache images saved" >&2
+}
+
+# cache-login: logs in to the run registry for the integration-images job's
+# layer cache (#2690) and prints the cache repository, next to the handoff
+# repository in the registry owner's namespace. The login lands in the
+# caller's DOCKER_CONFIG, which must be a job-scoped directory (job_config).
+cache_login() {
+  [ $# -eq 0 ] || die "usage: cache-login"
+  local host
+  job_config cache-login
+  host=$(push_host) || exit 1
+  push_login "$host"
+  main_repo buildcache "$host"
+}
+
 main() {
-  [ $# -ge 1 ] || die "usage: ci-registry.sh publish|resolve|pool|use|release|retain|handoff|buildcache ..."
+  [ $# -ge 1 ] || die "usage: ci-registry.sh publish|resolve|pool|use|release|retain|handoff|cache-login|cache-save|buildcache ..."
   local cmd=$1
   shift
   case $cmd in
@@ -1409,6 +1486,8 @@ main() {
     release) release "$@" ;;
     retain) retain "$@" ;;
     handoff) handoff "$@" ;;
+    cache-login) cache_login "$@" ;;
+    cache-save) cache_save "$@" ;;
     buildcache) buildcache "$@" ;;
     *) die "unknown command '$cmd'" ;;
   esac

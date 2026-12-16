@@ -43,9 +43,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/pkg/mcptool"
 	"github.com/jeremyhahn/go-xkms/sdk/go/acme/errors"
 	"github.com/jeremyhahn/go-xkms/sdk/go/acme/transport"
 )
@@ -130,18 +132,9 @@ var methodMappings = map[string]MethodHandler{
 	"authorization": authorizationMethods,
 	"challenge":     challengeMethods,
 	"certificate":   certificateMethods,
-	"admin":         adminMethods,
 
-	// Admin services (dotted names from SDK admin client)
-	"admin.tenant":      adminTenantMethods,
-	"admin.eab":         adminEABMethods,
-	"admin.role":        adminRoleMethods,
-	"admin.user":        adminUserMethods,
-	"admin.certificate": adminCertificateMethods,
-	"admin.account":     adminAccountMethods,
-	"admin.status":      adminStatusMethods,
-	"admin.order":       adminOrderMethods,
-	"admin.tenant.ca":   adminTenantCAMethods,
+	// Admin services ("admin" and "admin.<resource>") are not here: they
+	// are MCP tools on the unified listener (see adminRequest).
 }
 
 // Service-specific method handlers for O(1) routing.
@@ -228,172 +221,6 @@ func certificateMethods(service, method string) string {
 	return "acme.certificate." + method
 }
 
-func adminMethods(service, method string) string {
-	methods := map[string]string{
-		"createTenant":      "admin.createTenant",
-		"getTenant":         "admin.getTenant",
-		"updateTenant":      "admin.updateTenant",
-		"deleteTenant":      "admin.deleteTenant",
-		"listTenants":       "admin.listTenants",
-		"createEAB":         "admin.createEAB",
-		"getEAB":            "admin.getEAB",
-		"deleteEAB":         "admin.deleteEAB",
-		"listEABs":          "admin.listEABs",
-		"createPolicy":      "admin.createPolicy",
-		"getPolicy":         "admin.getPolicy",
-		"updatePolicy":      "admin.updatePolicy",
-		"deletePolicy":      "admin.deletePolicy",
-		"listPolicies":      "admin.listPolicies",
-		"listCertificates":  "admin.listCertificates",
-		"getCertificate":    "admin.getCertificate",
-		"revokeCertificate": "admin.revokeCertificate",
-		"getStatus":         "admin.getStatus",
-		"getStats":          "admin.getStats",
-	}
-	if m, ok := methods[method]; ok {
-		return m
-	}
-	return "admin." + method
-}
-
-// adminTenantMethods maps admin.tenant service methods to server-side JSON-RPC method names.
-// The server registers methods in admin.{verb}{Resource} format (e.g., admin.createTenant).
-func adminTenantMethods(service, method string) string {
-	tenantMap := map[string]string{
-		"create":       "admin.createTenant",
-		"get":          "admin.getTenant",
-		"update":       "admin.updateTenant",
-		"delete":       "admin.deleteTenant",
-		"list":         "admin.listTenants",
-		"updateStatus": "admin.updateTenantStatus",
-	}
-	if mapped, ok := tenantMap[method]; ok {
-		return mapped
-	}
-	return "admin." + method
-}
-
-// adminEABMethods maps admin.eab service methods to server-side JSON-RPC method names.
-func adminEABMethods(service, method string) string {
-	eabMap := map[string]string{
-		"create": "admin.createEAB",
-		"get":    "admin.getEAB",
-		"delete": "admin.deleteEAB",
-		"list":   "admin.listEABs",
-	}
-	if mapped, ok := eabMap[method]; ok {
-		return mapped
-	}
-	return "admin." + method
-}
-
-// adminRoleMethods maps admin.role service methods to server-side JSON-RPC method names.
-func adminRoleMethods(service, method string) string {
-	roleMap := map[string]string{
-		"create": "admin.createRole",
-		"get":    "admin.getRole",
-		"update": "admin.updateRole",
-		"delete": "admin.deleteRole",
-		"list":   "admin.listRoles",
-	}
-	if mapped, ok := roleMap[method]; ok {
-		return mapped
-	}
-	return "admin." + method
-}
-
-// adminUserMethods maps admin.user service methods to server-side JSON-RPC method names.
-func adminUserMethods(service, method string) string {
-	userMap := map[string]string{
-		"create": "admin.createUser",
-		"get":    "admin.getUser",
-		"update": "admin.updateUser",
-		"delete": "admin.deleteUser",
-		"list":   "admin.listUsers",
-	}
-	if mapped, ok := userMap[method]; ok {
-		return mapped
-	}
-	return "admin." + method
-}
-
-// adminCertificateMethods maps admin.certificate service methods to server-side JSON-RPC method names.
-func adminCertificateMethods(service, method string) string {
-	certMap := map[string]string{
-		"listCertificates":  "admin.listCertificates",
-		"getCertificate":    "admin.getCertificate",
-		"revokeCertificate": "admin.revokeCertificate",
-		// Short-form aliases used by SDK admin clients
-		"list":   "admin.listCertificates",
-		"get":    "admin.getCertificate",
-		"revoke": "admin.revokeCertificate",
-	}
-	if mapped, ok := certMap[method]; ok {
-		return mapped
-	}
-	return "admin." + method
-}
-
-// adminAccountMethods maps admin.account service methods to server-side JSON-RPC method names.
-func adminAccountMethods(service, method string) string {
-	accountMap := map[string]string{
-		"listAccounts":   "admin.listAccounts",
-		"getAccount":     "admin.getAccount",
-		"disableAccount": "admin.disableAccount",
-		// Short-form aliases used by SDK admin clients
-		"list":    "admin.listAccounts",
-		"get":     "admin.getAccount",
-		"disable": "admin.disableAccount",
-	}
-	if mapped, ok := accountMap[method]; ok {
-		return mapped
-	}
-	return "admin." + method
-}
-
-// adminStatusMethods maps admin.status service methods to server-side JSON-RPC method names.
-func adminStatusMethods(service, method string) string {
-	statusMap := map[string]string{
-		"status": "admin.getStatus",
-		"stats":  "admin.getStats",
-	}
-	if mapped, ok := statusMap[method]; ok {
-		return mapped
-	}
-	return "admin." + method
-}
-
-// adminOrderMethods maps admin.order service methods to server-side JSON-RPC method names.
-func adminOrderMethods(service, method string) string {
-	orderMap := map[string]string{
-		"listOrders": "admin.listOrders",
-		"getOrder":   "admin.getOrder",
-		// Short-form aliases used by SDK admin clients
-		"list": "admin.listOrders",
-		"get":  "admin.getOrder",
-	}
-	if mapped, ok := orderMap[method]; ok {
-		return mapped
-	}
-	return "admin." + method
-}
-
-// adminTenantCAMethods maps admin.tenant.ca service methods to server-side JSON-RPC method names.
-func adminTenantCAMethods(service, method string) string {
-	tenantCAMap := map[string]string{
-		"createRootCA":               "admin.createRootCA",
-		"status":                     "admin.getTenantCAStatus",
-		"createIntermediateCA":       "admin.createIntermediateCA",
-		"listIntermediateCAs":        "admin.listIntermediateCAs",
-		"getIntermediateCA":          "admin.getIntermediateCA",
-		"updateIntermediateCAStatus": "admin.updateIntermediateCAStatus",
-	}
-	if mapped, ok := tenantCAMap[method]; ok {
-		return mapped
-	}
-	return "admin." + method
-}
-
 // mapMethodName maps a service/method pair to an MCP method name using O(1) lookup.
 func mapMethodName(service, method string) string {
 	if handler, ok := methodMappings[service]; ok {
@@ -420,6 +247,15 @@ type Transport struct {
 	requestID  atomic.Int64
 	closed     atomic.Bool
 	authToken  string
+
+	// tlsConfig is the TLS configuration the admin MCP session dials with
+	// when baseURL is https.
+	tlsConfig *tls.Config
+
+	// sessionMu guards session, the MCP session admin calls share. It is
+	// opened on the first admin call and closed by Close.
+	sessionMu sync.Mutex
+	session   *mcptool.Client
 }
 
 // Option is a functional option for configuring the transport.
@@ -480,8 +316,9 @@ func NewTransport(cfg *transport.Config, opts ...Option) (transport.Transport, e
 	}
 
 	t := &Transport{
-		cfg:     cfg,
-		baseURL: baseURL,
+		cfg:       cfg,
+		baseURL:   baseURL,
+		tlsConfig: tlsConfig,
 		httpClient: &http.Client{
 			Transport: httpTransport,
 			Timeout:   timeout,
@@ -523,6 +360,10 @@ func (t *Transport) Request(ctx context.Context, service, method string, req int
 
 	if method == "" {
 		return nil, errors.NewInvalidInput(op, "method cannot be empty")
+	}
+
+	if transport.IsAdminService(service) {
+		return t.adminRequest(ctx, service, method, req)
 	}
 
 	// Map service/method to MCP method name
@@ -659,7 +500,7 @@ func (t *Transport) Close() error {
 		return nil
 	}
 	t.httpClient.CloseIdleConnections()
-	return nil
+	return t.closeSession()
 }
 
 // Healthy returns true if the transport is healthy (not closed).
