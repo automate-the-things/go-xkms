@@ -16,8 +16,10 @@
 //
 // A Key binds the store type a backend reports to the backend's own signer.
 // Its fields are unexported and this package is internal, so only code in
-// the go-xkms tree (the TPM, PKCS#11 and cloud KMS backends, the XKMS
-// service and the Go SDK) can mint one. A signer built outside the tree
+// the go-xkms tree can mint one, and TestNew_CalledOnlyByTheBackendSigners
+// keeps the callers to the TPM, PKCS#11 and cloud KMS backend signers, the
+// XKMS service's repository signer and the Go SDK's XKMSSigner, which names
+// a store only over the SDK's own transports to an xkms server. A signer built outside the tree
 // cannot claim a store: it can only hand on a Key a backend minted, and
 // then that backend's signer, never the caller's, does the signing.
 package kmsprovenance
