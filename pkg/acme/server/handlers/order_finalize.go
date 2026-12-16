@@ -838,7 +838,10 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 	// 4. Global default CA (fallback)
 	var signingCAInfo *entities.SigningCAInfo
 	purpose := entities.CAPurposeGeneral
-	if len(order.Identifiers) > 0 && order.Identifiers[0].Type == common.AuthzTypePermanentIdentifier {
+	// Only an endorse-01 order issues an EK certificate; a
+	// device-attest-01 order on the same permanent-identifier type is a
+	// device identity and keeps the tenant's general issuer.
+	if isEndorse01 {
 		purpose = entities.CAPurposeTPMEndorsement
 	}
 	signingCAInfo, err = s.resolveTenantSigningCA(ctx, account, purpose)

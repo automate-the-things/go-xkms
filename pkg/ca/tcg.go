@@ -24,6 +24,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -607,6 +608,14 @@ func (ca *CA) SignTCGCSRIDevID(
 // signer is used.
 func (ca *CA) resolveTCGSigner(ctx context.Context, request *CertificateRequest, purpose tcgCredentialPurpose) (crypto.Signer, *x509.Certificate, string, error) {
 	if request.Signer != nil && request.IssuerCert != nil {
+		// A caller-supplied issuer (a tenant CA) of an EK certificate must
+		// itself be a TPM endorsement intermediate over the signer's key:
+		// a tenant TLS CA never signs an EK.
+		if purpose == tcgPurposeEndorsement {
+			if err := checkExternalEndorsementIssuer(request.Signer, request.IssuerCert); err != nil {
+				return nil, nil, "", err
+			}
+		}
 		return request.Signer, request.IssuerCert, "external", nil
 	}
 	if request.Signer != nil {
@@ -676,6 +685,21 @@ func (ca *CA) resolveEndorsementSigner(ctx context.Context) (crypto.Signer, *x50
 	return signer, cert, string(identity.GetStoreType()), nil
 }
 
+// checkExternalEndorsementIssuer refuses, with ErrEndorsementIssuerEKOnly,
+// a caller-supplied EK issuer that is not a TPM endorsement intermediate (a
+// CA certificate carrying tcg-kp-EKCertificate) or whose certificate does not
+// certify the signer's key.
+func checkExternalEndorsementIssuer(signer crypto.Signer, issuerCert *x509.Certificate) error {
+	if !isEndorsementIssuer(issuerCert) {
+		return &errs.Detail{Err: ErrEndorsementIssuerEKOnly, Detail: fmt.Sprintf("issuer %q is not a tpm endorsement intermediate", issuerCert.Subject.CommonName)}
+	}
+	keyed, ok := signer.Public().(interface{ Equal(crypto.PublicKey) bool })
+	if !ok || !keyed.Equal(issuerCert.PublicKey) {
+		return &errs.Detail{Err: ErrEndorsementIssuerEKOnly, Detail: fmt.Sprintf("signer key is not the key of issuer %q", issuerCert.Subject.CommonName)}
+	}
+	return nil
+}
+
 // EndorsementIssuerCertificate returns the certificate of the TPM endorsement
 // intermediate, the CA that issues this CA's EK certificates. A consumer that
 // verifies EK certificate chains, such as TCGConfig.TrustAnchors before IAK
@@ -690,18 +714,88 @@ func (ca *CA) EndorsementIssuerCertificate() (*x509.Certificate, error) {
 	if !ca.initialized.Load() {
 		return nil, ErrNotInitialized
 	}
-	identity := ca.config.EndorsementIdentity()
-	if identity == nil {
+	if ca.config.EndorsementIdentity() == nil {
 		return nil, ErrEndorsementIssuerNotConfigured
 	}
-	cert, err := ca.certStore.GetCertificate(identity.Subject.CommonName)
-	if err != nil {
-		return nil, wrapCertLookupError(fmt.Sprintf("tpm endorsement intermediate %q certificate", identity.Subject.CommonName), err)
-	}
-	if !isEndorsementIssuer(cert) {
-		return nil, &errs.Detail{Err: ErrEndorsementIssuerNotConfigured, Detail: fmt.Sprintf("certificate %q does not carry the tcg-kp-EKCertificate extended key usage", identity.Subject.CommonName)}
+	ca.mu.RLock()
+	cert := ca.endorsementCert
+	ca.mu.RUnlock()
+	if cert == nil {
+		return nil, ErrEndorsementIssuerNotConfigured
 	}
 	return cert, nil
+}
+
+// loadEndorsementIssuer returns the TPM endorsement intermediate's
+// certificate for Load, verified by verifyEndorsementIssuer against the root
+// and the intermediate's own key. A hierarchy that has no certificate for it
+// yet (one that gained the identity) gets it now, signed by the existing
+// root: the root and the other intermediates are not reissued. Called with
+// ca.mu held.
+func (ca *CA) loadEndorsementIssuer(ctx context.Context, identity *Identity) (*x509.Certificate, error) {
+	cn := identity.Subject.CommonName
+	label := fmt.Sprintf("tpm endorsement intermediate %q", cn)
+	cert, err := ca.certStore.GetCertificate(cn)
+	if err != nil {
+		if lookupErr := wrapCertLookupError(label+" certificate", err); !errors.Is(lookupErr, ErrCertificateNotFound) {
+			return nil, lookupErr
+		}
+		rootSigner, err := ca.getSignerFor(ctx, ca.config.RootIdentity())
+		if err != nil {
+			return nil, &errs.Wrapped{Msg: "failed to get root signer for the " + label, Err: err}
+		}
+		cert, err = ca.createSingleIntermediateCertificate(ctx, identity, ca.rootCert, rootSigner)
+		if err != nil {
+			return nil, &errs.Wrapped{Msg: "failed to provision the " + label, Err: err}
+		}
+		if auditErr := ca.emitAudit(ctx, auditActionCAInit, auditResourceCA, cn); auditErr != nil {
+			return nil, auditErr
+		}
+		if err := ca.certStore.StoreCertificate(cert); err != nil {
+			return nil, &errs.Wrapped{Msg: "failed to store the " + label + " certificate", Err: err}
+		}
+	}
+	signer, err := ca.getSignerFor(ctx, identity)
+	if err != nil {
+		return nil, &errs.Detail{Err: ErrKeyStoreRequired, Detail: fmt.Sprintf("%s key not found: %v", label, err)}
+	}
+	if err := verifyEndorsementIssuer(cert, ca.rootCert, signer.Public()); err != nil {
+		return nil, &errs.Wrapped{Msg: label, Err: err}
+	}
+	return cert, nil
+}
+
+// verifyEndorsementIssuer checks that cert is the TPM endorsement
+// intermediate: signed by root, certifying key pub, a CA at path length 0
+// with certificate signing, and carrying tcg-kp-EKCertificate. Any other
+// certificate is refused with ErrEndorsementIssuerInvalid.
+func verifyEndorsementIssuer(cert, root *x509.Certificate, pub crypto.PublicKey) error {
+	refuse := func(why string) error {
+		return &errs.Detail{Err: ErrEndorsementIssuerInvalid, Detail: why}
+	}
+	if cert == nil || root == nil {
+		return refuse("certificate or root missing")
+	}
+	if !isEndorsementIssuer(cert) {
+		return refuse("not a CA certificate carrying the tcg-kp-EKCertificate extended key usage")
+	}
+	if !cert.BasicConstraintsValid || cert.MaxPathLen != 0 || !cert.MaxPathLenZero {
+		return refuse("path length is not 0")
+	}
+	if cert.KeyUsage&x509.KeyUsageCertSign == 0 {
+		return refuse("key usage lacks certificate signing")
+	}
+	if err := cert.CheckSignatureFrom(root); err != nil {
+		return &errs.Joined{Lead: ErrEndorsementIssuerInvalid, Detail: "not signed by the root", Cause: err}
+	}
+	if !bytes.Equal(cert.RawIssuer, root.RawSubject) {
+		return refuse("issuer is not the root")
+	}
+	keyed, ok := pub.(interface{ Equal(crypto.PublicKey) bool })
+	if !ok || !keyed.Equal(cert.PublicKey) {
+		return refuse("certificate does not certify the intermediate's key")
+	}
+	return nil
 }
 
 // issueTCGCertificate issues one TCG credential through the CA's canonical

@@ -746,6 +746,17 @@ func (s *TenantAwareAdminService) caProfile() ca.ProfileProvider {
 	return ca.NewCAProfile()
 }
 
+// intermediateProfile returns the profile a tenant intermediate of the given
+// purpose is issued with: a tpm-endorsement intermediate takes the TPM
+// endorsement CA profile (EKU tcg-kp-EKCertificate), so Issuer.Sign refuses
+// every non-EK certificate under it; any other purpose takes caProfile.
+func (s *TenantAwareAdminService) intermediateProfile(purpose string) ca.ProfileProvider {
+	if purpose == ca.IdentityPurposeTPMEndorsement {
+		return ca.NewTPMEndorsementCAProfile()
+	}
+	return s.caProfile()
+}
+
 // parentIdentity returns the issuing identity whose revocation and Authority
 // Information Access endpoints belong on a tenant intermediate.
 //
@@ -1007,7 +1018,7 @@ func (s *TenantAwareAdminService) CreateTenantIntermediateCA(ctx context.Context
 		NotBefore: now,
 		NotAfter:  now.AddDate(req.ValidityYears, 0, 0),
 		PublicKey: publicKey,
-		Profile:   s.caProfile(),
+		Profile:   s.intermediateProfile(req.Purpose),
 		Request: &ca.CertificateRequest{
 			Subject:        ca.Subject{CommonName: req.CommonName, Organization: tenantID, OrganizationalUnit: tenantID},
 			TenantID:       tenantID,

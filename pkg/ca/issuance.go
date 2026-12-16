@@ -403,9 +403,30 @@ func hasUnknownEKU(ekus []asn1.ObjectIdentifier, oid asn1.ObjectIdentifier) bool
 // every certificate an EK-only issuing CA would sign that is not an EK
 // certificate: a CA certificate, or one without tcg-kp-EKCertificate in its
 // extended key usage (TLS, AK, IAK, IDevID, code signing).
+// endorsementProfileOwnedExtensions are the extensions whose content
+// refuseNonEKUnderEndorsementIssuer judges from the template's fields: basic
+// constraints (RFC 5280 §4.2.1.9), key usage (§4.2.1.3) and extended key
+// usage (§4.2.1.12).
+var endorsementProfileOwnedExtensions = []asn1.ObjectIdentifier{
+	{2, 5, 29, 19},
+	{2, 5, 29, 15},
+	{2, 5, 29, 37},
+}
+
 func refuseNonEKUnderEndorsementIssuer(issuer, template *x509.Certificate) error {
 	if !isEndorsementIssuer(issuer) {
 		return nil
+	}
+	// Go's encoder writes an ExtraExtensions entry in place of the field it
+	// would encode from the template, so an extension that would carry
+	// basic constraints, key usage or extended key usage is refused: the
+	// checks below judge the fields that reach the wire.
+	for _, ext := range template.ExtraExtensions {
+		for _, owned := range endorsementProfileOwnedExtensions {
+			if ext.Id.Equal(owned) {
+				return &errs.Detail{Err: ErrEndorsementIssuerEKOnly, Detail: fmt.Sprintf("refused a caller-supplied extension %s the EK profile sets", ext.Id)}
+			}
+		}
 	}
 	if template.IsCA {
 		return &errs.Detail{Err: ErrEndorsementIssuerEKOnly, Detail: "refused a CA certificate"}

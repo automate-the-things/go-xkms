@@ -322,15 +322,16 @@ func (t *Tenant) GetDefaultIntermediateCA() *TenantIntermediateCA {
 	// If a default is specified, find it
 	if t.DefaultIntermediateCAID != "" {
 		for _, ca := range t.IntermediateCAs {
-			if ca.ID == t.DefaultIntermediateCAID && ca.Status == CAStatusActive {
+			if ca.ID == t.DefaultIntermediateCAID && ca.Status == CAStatusActive && ca.Purpose != CAPurposeTPMEndorsement {
 				return ca
 			}
 		}
 	}
 
-	// Otherwise, return the first active CA
+	// Otherwise, return the first active CA. A tpm-endorsement intermediate
+	// issues EK certificates only, so it is never the general default.
 	for _, ca := range t.IntermediateCAs {
-		if ca.Status == CAStatusActive {
+		if ca.Status == CAStatusActive && ca.Purpose != CAPurposeTPMEndorsement {
 			return ca
 		}
 	}
