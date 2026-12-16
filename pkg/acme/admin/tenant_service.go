@@ -801,6 +801,7 @@ func (s *TenantAwareAdminService) CreateTenantRootCA(ctx context.Context, tenant
 		// unconstrained. A permitted domain also admits its subdomains, so
 		// they are excluded: the URI host must be exactly the tenant ID.
 		NameConstraints: &ca.NameConstraints{
+			Critical:            true,
 			PermittedURIDomains: []string{tenantID},
 			ExcludedURIDomains:  []string{"." + tenantID},
 		},
@@ -974,6 +975,7 @@ func (s *TenantAwareAdminService) CreateTenantIntermediateCA(ctx context.Context
 		// admits its subdomains, so they are excluded: the URI host must be
 		// exactly the tenant ID.
 		NameConstraints: &ca.NameConstraints{
+			Critical:            true,
 			PermittedURIDomains: []string{tenantID},
 			ExcludedURIDomains:  []string{"." + tenantID},
 		},
