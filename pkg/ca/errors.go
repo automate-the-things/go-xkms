@@ -497,6 +497,11 @@ var (
 	// §6.1.2 step 9), so callers enroll and complete instead.
 	ErrTCGActivationRequired = errors.New("ca: tcg-csr-idevid signing requires credential activation; use device enrollment")
 
+	// ErrAKProfileRefused is returned when generic issuance names the
+	// tcg-ak or tcg-iak profile: an attestation key certificate is issued
+	// only through device enrollment, which proves the key is TPM-resident
+	// (owner ruling 2026, #3013).
+	ErrAKProfileRefused = errors.New("ca: attestation key profiles are issued only through device enrollment")
 	// ErrTCGAKResidencyRequired is returned when an AK certificate, which
 	// carries the tcg-cap-verifiedTPMResidency and
 	// tcg-cap-verifiedTPMRestricted policy OIDs, is requested without proof

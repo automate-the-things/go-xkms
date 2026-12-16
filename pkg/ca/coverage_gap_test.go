@@ -1415,10 +1415,12 @@ func TestIssueEKCertificateRaw_Success(t *testing.T) {
 	assert.Equal(t, "ek-raw-ok", cert.Subject.CommonName)
 }
 
+// IssueAKCertificateRaw is refused (go-xkms#2859, owner ruling 2026 #3013):
+// it answers ErrTCGAKResidencyRequired whatever the key.
 func TestIssueAKCertificateRaw_InvalidDER(t *testing.T) {
 	ca := setupTestCA(t)
 	_, err := ca.IssueAKCertificateRaw(context.Background(), "ak-raw", "Test Org", []byte("garbage"), testTenant)
-	assert.Error(t, err)
+	assert.ErrorIs(t, err, ErrTCGAKResidencyRequired)
 }
 
 // =============================================================================
