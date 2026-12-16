@@ -547,7 +547,10 @@ func (m *Module) keystore() (pb.KeystoreServiceServer, error) {
 // instead of at registration time. A resolution error is returned to the
 // caller as the RPC's status; the wire surface (service name, method set,
 // metadata, reflection descriptors) is byte-identical to the generated one.
-func lazyServiceDesc(src *grpc.ServiceDesc, impl func() (pb.KeystoreServiceServer, error)) *grpc.ServiceDesc {
+//
+// It is generic over the implementation type so the crypto-plane Module
+// (KeystoreService) and AdminModule (AdminService) share one copy.
+func lazyServiceDesc[T any](src *grpc.ServiceDesc, impl func() (T, error)) *grpc.ServiceDesc {
 	desc := &grpc.ServiceDesc{
 		ServiceName: src.ServiceName,
 		HandlerType: src.HandlerType,
@@ -568,8 +571,8 @@ func lazyServiceDesc(src *grpc.ServiceDesc, impl func() (pb.KeystoreServiceServe
 			},
 		})
 	}
-	// KeystoreService defines no streaming RPCs today; this keeps the copy
-	// correct-by-construction if a regeneration ever adds one.
+	// Streaming RPCs resolve impl the same way as unary ones, so the copy
+	// stays correct-by-construction for any service a regeneration changes.
 	for _, sd := range src.Streams {
 		handler := sd.Handler
 		desc.Streams = append(desc.Streams, grpc.StreamDesc{

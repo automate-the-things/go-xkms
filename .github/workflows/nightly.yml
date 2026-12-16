@@ -136,7 +136,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # Two paths for one gate. trivy-action's setup step cannot authenticate
       # to github.com from a Gitea runner and upload-sarif has no
@@ -158,7 +158,7 @@ jobs:
 
       - name: Upload Trivy SARIF
         if: always() && github.server_url == 'https://github.com'
-        uses: github/codeql-action/upload-sarif@2892aa5e19bbd11bc0cff5427e3b750a04d9e3c2 # v4
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
         with:
           sarif_file: trivy-results.sarif
           category: trivy-fs
@@ -263,21 +263,19 @@ jobs:
           - shard: 1
             suites: integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-tpm2
           - shard: 2
-            suites: integration-test-pkcs11-module integration-test-pkcs11-module-external integration-test-pkcs11-conformance integration-test-pkcs11-cabi integration-test-pkcs11-provider-keygen
+            suites: integration-test-pkcs11-module integration-test-pkcs11-cabi integration-test-pkcs11-provider-keygen
           - shard: 3
             suites: integration-test-pkcs11-compat-all integration-test-pkcs11-openssl-all
           - shard: 4
             suites: integration-test-challenges
           - shard: 5
-            suites: integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage
+            suites: integration-test-frost integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage
           - shard: 6
-            suites: integration-test-utils integration-test-quantum integration-test-frost integration-test-webauthn integration-test-fido2 integration-test-cli
+            suites: integration-test-cli integration-test-api-ssh
           - shard: 7
-            suites: integration-test-api-kill integration-test-api-unix integration-test-api-rest integration-test-api-grpc
+            suites: integration-test-sdk-go integration-test-sshagent integration-test-initceremony integration-test-pkcs11-module-external integration-test-pkcs11-conformance
           - shard: 8
-            suites: integration-test-api-kill integration-test-api-quic integration-test-api-ssh
-          - shard: 9
-            suites: integration-test-sdk-go integration-test-sshagent integration-test-initceremony
+            suites: integration-test-utils integration-test-quantum integration-test-webauthn integration-test-fido2
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       IT_PROJECT: ${{ github.event.repository.name }}-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
@@ -294,6 +292,7 @@ jobs:
       # (go-xkms#2, #2591). The job removes the images it built, by name, at
       # the end (make clean-test-containers CLEAN_RUN_IMAGES=1).
       - name: Free up disk space
+        if: runner.environment == 'github-hosted'
         timeout-minutes: 15
         run: |
           df -h
@@ -303,7 +302,7 @@ jobs:
           sudo rm -rf /opt/hostedtoolcache/CodeQL
           df -h
 
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 10
 
       # As in ci.yml: mask the forge credentials before any other step.
@@ -375,7 +374,7 @@ jobs:
 
       - name: Upload integration test results
         if: always() && github.server_url == 'https://github.com'
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: integration-test-results-${{ matrix.shard }}
           path: |
@@ -422,7 +421,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0

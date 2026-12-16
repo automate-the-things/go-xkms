@@ -18,7 +18,6 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
-	"crypto/sha256"
 	"crypto/x509"
 	"errors"
 
@@ -103,11 +102,24 @@ type RegisteredDeviceVerifier interface {
 	// verified chain's DiceTcbInfo declares.
 	VerifyRegisteredDevice(ctx context.Context, leaf *x509.Certificate, keyAuthorization string) (*VerifiedAttestation, error)
 
-	// ConfirmRegisteredDevice re-queries the registry at finalization and
-	// refuses a device whose record is gone, whose key is no longer
-	// attestedSPKI, or whose registered application reference the leaf's
-	// application evidence no longer matches.
-	ConfirmRegisteredDevice(ctx context.Context, ueid string, attestedSPKI []byte, leaf *x509.Certificate) error
+	// ConfirmRegisteredDevice authorizes the device at finalization against
+	// record, the provisioning record the finalization read once
+	// (VerifiedAttestation.RegistrySnapshot), and refuses, under
+	// ErrDeviceNotAuthorized, a device whose key is no longer attestedSPKI or
+	// whose registered application reference the leaf's application evidence
+	// no longer matches. A nil record re-queries the registry for ueid.
+	ConfirmRegisteredDevice(ctx context.Context, record *ProvisionedDevice, ueid string, attestedSPKI []byte, leaf *x509.Certificate) error
+
+	// RegisteredApplicationReference selects, at finalization, the device's
+	// registered application reference from record, the provisioning record
+	// the finalization read once (VerifiedAttestation.RegistrySnapshot), or
+	// refuses the device. A nil record re-queries the registry for ueid.
+	RegisteredApplicationReference(ctx context.Context, record *ProvisionedDevice, ueid string) ([]byte, error)
+
+	// RegisteredDevice reads the device's provisioning record once, for a
+	// finalization to check the possession request and the leaf against the
+	// same record (VerifiedAttestation.RegistrySnapshot).
+	RegisteredDevice(ctx context.Context, ueid string) (*ProvisionedDevice, error)
 }
 
 var _ RegisteredDeviceVerifier = (*TrustAnchorVerifier)(nil)
@@ -141,11 +153,35 @@ func (v *TrustAnchorVerifier) VerifyRegisteredDevice(ctx context.Context, leaf *
 }
 
 // ConfirmRegisteredDevice implements RegisteredDeviceVerifier.
-func (v *TrustAnchorVerifier) ConfirmRegisteredDevice(ctx context.Context, ueid string, attestedSPKI []byte, leaf *x509.Certificate) error {
+func (v *TrustAnchorVerifier) ConfirmRegisteredDevice(ctx context.Context, record *ProvisionedDevice, ueid string, attestedSPKI []byte, leaf *x509.Certificate) error {
+	if record == nil {
+		resolved, err := v.resolve(ctx, ueid)
+		if err != nil {
+			return err
+		}
+		record = resolved
+	}
+	return confirmRecord(record, attestedSPKI, leaf)
+}
+
+// RegisteredDevice implements RegisteredDeviceVerifier: one read of the
+// registry, copied so a later change to the registry's record cannot reach it.
+func (v *TrustAnchorVerifier) RegisteredDevice(ctx context.Context, ueid string) (*ProvisionedDevice, error) {
 	record, err := v.resolve(ctx, ueid)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	return &ProvisionedDevice{
+		DeviceIDKey:          bytes.Clone(record.DeviceIDKey),
+		DeviceIDCertificate:  bytes.Clone(record.DeviceIDCertificate),
+		ApplicationReference: bytes.Clone(record.ApplicationReference),
+	}, nil
+}
+
+// confirmRecord refuses a record whose key is no longer attestedSPKI, or
+// whose registered application reference leaf's application evidence does
+// not match.
+func confirmRecord(record *ProvisionedDevice, attestedSPKI []byte, leaf *x509.Certificate) error {
 	current, err := record.deviceIDSPKI()
 	if err != nil {
 		return notAuthorized(err)
@@ -187,10 +223,35 @@ func (v *TrustAnchorVerifier) resolve(ctx context.Context, ueid string) (*Provis
 	if (len(record.DeviceIDKey) > 0) == (len(record.DeviceIDCertificate) > 0) {
 		return nil, notAuthorized(&errs.Detail{Err: ErrProvisioningRecordInvalid, Detail: "a record carries exactly one of a DeviceID key and a DeviceID certificate"})
 	}
-	if record.ApplicationReference != nil && len(record.ApplicationReference) != sha256.Size {
+	if record.ApplicationReference != nil && len(record.ApplicationReference) != ApplicationReferenceSize {
 		return nil, notAuthorized(&errs.Joined{Lead: ErrProvisioningRecordInvalid, Cause: dice.ErrInvalidApplicationReference})
 	}
 	return record, nil
+}
+
+// RegisteredApplicationReference selects, at finalization, the application
+// reference the device's possession request must carry from record, the
+// finalization's one RegistrySnapshot, re-querying the registry for ueid
+// when record is nil. A device registered without one is refused:
+// docs/SPEC.md matches the evidence against the registered reference,
+// always.
+func (v *TrustAnchorVerifier) RegisteredApplicationReference(ctx context.Context, record *ProvisionedDevice, ueid string) ([]byte, error) {
+	if record == nil {
+		var err error
+		if record, err = v.resolve(ctx, ueid); err != nil {
+			return nil, err
+		}
+	}
+	return recordApplicationReference(record)
+}
+
+// recordApplicationReference is the application reference record registers;
+// a record without one is refused.
+func recordApplicationReference(record *ProvisionedDevice) ([]byte, error) {
+	if len(record.ApplicationReference) == 0 {
+		return nil, &errs.Detail{Err: ErrPossessionApplicationEvidenceMismatch, Detail: "no application reference is registered for the device"}
+	}
+	return bytes.Clone(record.ApplicationReference), nil
 }
 
 // verifyRawKeyDevice is the raw-key path: the leaf must carry the provisioned
@@ -207,14 +268,17 @@ func (v *TrustAnchorVerifier) verifyRawKeyDevice(leaf *x509.Certificate, record 
 	if err := verifyAliasSignature(leaf, key); err != nil {
 		return nil, notAuthorized(err)
 	}
-	// No roots: the signature check above is the anchor. It is not a trusted
-	// root, so the root type reads unreported (CA m452); only the endorsed
-	// DeviceID path below reports one.
-	rootType, err := v.verifyDICEClaims([]*x509.Certificate{leaf}, nil, keyAuthorization, record.ApplicationReference)
+	// No roots: the signature check above is the anchor. dice.Verify runs
+	// the same check (LeafSignerKey) so that it reads a version-2 claims
+	// set here; the check above comes first so that a foreign signer is
+	// refused as ErrAliasSignatureInvalid, not as a DICE policy failure. It is not a trusted root, so the
+	// root type reads unreported (CA m452); only the endorsed DeviceID path
+	// below reports one.
+	rootType, claimsV2, err := v.verifyDICEClaims([]*x509.Certificate{leaf}, nil, key, keyAuthorization, record.ApplicationReference)
 	if err != nil {
 		return nil, err
 	}
-	return &VerifiedAttestation{Leaf: leaf, AttestedSPKI: bytes.Clone(deviceIDKey), RootType: rootType}, nil
+	return &VerifiedAttestation{Leaf: leaf, AttestedSPKI: bytes.Clone(deviceIDKey), RootType: rootType, ClaimsV2: claimsV2}, nil
 }
 
 // verifyEndorsedDevice is the endorsement path: the provisioned DeviceID
@@ -236,19 +300,21 @@ func (v *TrustAnchorVerifier) verifyEndorsedDevice(leaf *x509.Certificate, recor
 	if endorsed != ueid {
 		return nil, notAuthorized(&errs.Detail{Err: ErrDeviceEndorsementInvalid, Detail: "the DeviceID certificate names ueid " + endorsed + ", not " + ueid})
 	}
-	rootType, err := v.verifyDICEClaims([]*x509.Certificate{leaf, deviceID}, v.dicePool, keyAuthorization, record.ApplicationReference)
+	rootType, claimsV2, err := v.verifyDICEClaims([]*x509.Certificate{leaf, deviceID}, v.dicePool, nil, keyAuthorization, record.ApplicationReference)
 	if err != nil {
 		if errors.Is(err, dice.ErrChainVerificationFailed) {
 			return nil, notAuthorized(&errs.Joined{Lead: ErrDeviceEndorsementInvalid, Cause: err})
 		}
 		return nil, err
 	}
-	return &VerifiedAttestation{Leaf: leaf, AttestedSPKI: bytes.Clone(deviceID.RawSubjectPublicKeyInfo), RootType: rootType}, nil
+	return &VerifiedAttestation{Leaf: leaf, AttestedSPKI: bytes.Clone(deviceID.RawSubjectPublicKeyInfo), RootType: rootType, ClaimsV2: claimsV2}, nil
 }
 
 // verifyDICEClaims runs dice.Verify over chain with the configured DICE policy
 // and the nonce derived from keyAuthorization, and returns the root type the
-// chain's DiceTcbInfo declares.
+// chain's DiceTcbInfo declares. signer is the raw-key path's provisioned
+// DeviceID key, the leaf's anchor when roots is nil; the endorsed path passes
+// nil.
 //
 // The device echoes SHA-256 of the key authorization, not the string (see
 // DICENonce). EAT bounds eat_nonce at 8-64 bytes, and a key authorization is
@@ -256,11 +322,13 @@ func (v *TrustAnchorVerifier) verifyEndorsedDevice(leaf *x509.Certificate, recor
 // base64url characters -- so the raw form cannot be carried by a conforming
 // UCCS claims set at all. Hashing is what Apple's device-attest-01 profile
 // does, for the same reason.
-func (v *TrustAnchorVerifier) verifyDICEClaims(chain []*x509.Certificate, roots *x509.CertPool, keyAuthorization string, applicationReference []byte) (dice.RootType, error) {
+func (v *TrustAnchorVerifier) verifyDICEClaims(chain []*x509.Certificate, roots *x509.CertPool, signer *ecdsa.PublicKey, keyAuthorization string, applicationReference []byte) (dice.RootType, *dice.ClaimsSetV2, error) {
 	evidence, err := dice.Verify(chain, &dice.VerifyOptions{
 		// The registered application, when the record holds one.
 		ApplicationReference: applicationReference,
 		TrustedRoots:         roots,
+		// The raw-key path's anchor, the provisioned DeviceID key.
+		LeafSignerKey: signer,
 		// The identity is read from the Ueid, so it is not optional.
 		RequireUeid:             true,
 		ExpectedNonce:           DICENonce(keyAuthorization),
@@ -270,9 +338,9 @@ func (v *TrustAnchorVerifier) verifyDICEClaims(chain []*x509.Certificate, roots 
 		PermittedFlags:          v.dice.PermittedFlags,
 	})
 	if err != nil {
-		return dice.RootTypeUnreported, &errs.Joined{Lead: ErrCertificateChainInvalid, Detail: "the dice evidence does not satisfy the configured DICE policy", Cause: err}
+		return dice.RootTypeUnreported, nil, &errs.Joined{Lead: ErrCertificateChainInvalid, Detail: "the dice evidence does not satisfy the configured DICE policy", Cause: err}
 	}
-	return evidence.RootType, nil
+	return evidence.RootType, evidence.ClaimsV2, nil
 }
 
 // deviceIDSPKI is the DER SubjectPublicKeyInfo the record vouches for: the
@@ -304,14 +372,12 @@ func provisionedKey(spki []byte) (*ecdsa.PublicKey, error) {
 
 // verifyAliasSignature verifies the alias certificate's signature over its
 // TBSCertificate with the provisioned key, under the ECDSA with SHA-256
-// algorithm the device signs with.
+// algorithm the device signs with. The check is dice.VerifyLeafSignature,
+// the one dice.Verify runs for LeafSignerKey; a refusal leads with
+// ErrAliasSignatureInvalid.
 func verifyAliasSignature(leaf *x509.Certificate, key *ecdsa.PublicKey) error {
-	if leaf.SignatureAlgorithm != x509.ECDSAWithSHA256 {
-		return &errs.Detail{Err: ErrAliasSignatureInvalid, Detail: "the alias certificate is signed with " + leaf.SignatureAlgorithm.String() + ", not ECDSA with SHA-256"}
-	}
-	digest := sha256.Sum256(leaf.RawTBSCertificate)
-	if !ecdsa.VerifyASN1(key, digest[:], leaf.Signature) {
-		return ErrAliasSignatureInvalid
+	if err := dice.VerifyLeafSignature(leaf, key); err != nil {
+		return &errs.Joined{Lead: ErrAliasSignatureInvalid, Cause: err}
 	}
 	return nil
 }
@@ -321,11 +387,15 @@ func notAuthorized(reason error) error {
 	return &errs.Joined{Lead: ErrDeviceNotAuthorized, Cause: reason}
 }
 
-// ConfirmRegistration re-queries the device registry for a "dice" attestation
-// at finalization (go-xkms#1441) and refuses, under ErrDeviceNotAuthorized, a
-// device whose record is gone or whose key is no longer the attested SPKI. A
-// format that is not anchored in the registry has nothing to confirm.
-func (v *VerifiedAttestation) ConfirmRegistration(ctx context.Context, verifier AttestationVerifier) error {
+// ConfirmRegistration asks verifier's RegisteredDeviceVerifier to confirm a
+// "dice" attestation at finalization (go-xkms#1441); it refuses, under
+// ErrDeviceNotAuthorized, a device the verifier no longer authorizes. record
+// is the finalization's RegistrySnapshot, so the possession request and the
+// registration are checked against the same record while the verifier keeps
+// the authorization decision; a nil record lets the verifier read the
+// registry. A format that is not anchored in the registry has nothing to
+// confirm.
+func (v *VerifiedAttestation) ConfirmRegistration(ctx context.Context, verifier AttestationVerifier, record *ProvisionedDevice) error {
 	if v == nil {
 		return ErrNoVerifiedAttestation
 	}
@@ -344,5 +414,76 @@ func (v *VerifiedAttestation) ConfirmRegistration(ctx context.Context, verifier 
 	if err != nil {
 		return notAuthorized(err)
 	}
-	return registry.ConfirmRegisteredDevice(ctx, ueid, v.AttestedSPKI, leaf)
+	return registry.ConfirmRegisteredDevice(ctx, record, ueid, v.AttestedSPKI, leaf)
+}
+
+// ApplicationReference returns, for FormatDICE, the application reference
+// the device's provisioning record registers, re-read from verifier's
+// registry: the value VerifyPossessionCSR compares the request's
+// application evidence with. It is nil for FormatTPM and for a device
+// registered without one that the policy admits.
+func (v *VerifiedAttestation) ApplicationReference(ctx context.Context, verifier AttestationVerifier) ([]byte, error) {
+	if v == nil {
+		return nil, ErrNoVerifiedAttestation
+	}
+	if v.Format != FormatDICE {
+		return nil, nil
+	}
+	registry, ok := verifier.(RegisteredDeviceVerifier)
+	if !ok {
+		return nil, notAuthorized(ErrNoDeviceResolver)
+	}
+	ueid, err := v.DeviceIdentity()
+	if err != nil {
+		return nil, notAuthorized(err)
+	}
+	return registry.RegisteredApplicationReference(ctx, nil, ueid)
+}
+
+// RegistrySnapshot reads, for FormatDICE, the attested device's provisioning
+// record from verifier's registry once. A finalization checks the possession
+// request (ApplicationReferenceIn) and the registration (ConfirmRegistration)
+// against this one record, so a registry change between two reads cannot
+// authorize evidence no single record does. It is nil for FormatTPM.
+func (v *VerifiedAttestation) RegistrySnapshot(ctx context.Context, verifier AttestationVerifier) (*ProvisionedDevice, error) {
+	if v == nil {
+		return nil, ErrNoVerifiedAttestation
+	}
+	if v.Format != FormatDICE {
+		return nil, nil
+	}
+	registry, ok := verifier.(RegisteredDeviceVerifier)
+	if !ok {
+		return nil, notAuthorized(ErrNoDeviceResolver)
+	}
+	ueid, err := v.DeviceIdentity()
+	if err != nil {
+		return nil, notAuthorized(err)
+	}
+	return registry.RegisteredDevice(ctx, ueid)
+}
+
+// ApplicationReferenceIn is ApplicationReference selected from record, a
+// RegistrySnapshot: verifier's RegisteredApplicationReference decides it from
+// that record, so a verifier that refuses the device refuses it on the same
+// snapshot the finalization confirms the key against.
+func (v *VerifiedAttestation) ApplicationReferenceIn(ctx context.Context, verifier AttestationVerifier, record *ProvisionedDevice) ([]byte, error) {
+	if v == nil {
+		return nil, ErrNoVerifiedAttestation
+	}
+	if v.Format != FormatDICE {
+		return nil, nil
+	}
+	if record == nil {
+		return nil, notAuthorized(ErrNoDeviceResolver)
+	}
+	registry, ok := verifier.(RegisteredDeviceVerifier)
+	if !ok {
+		return nil, notAuthorized(ErrNoDeviceResolver)
+	}
+	ueid, err := v.DeviceIdentity()
+	if err != nil {
+		return nil, notAuthorized(err)
+	}
+	return registry.RegisteredApplicationReference(ctx, record, ueid)
 }

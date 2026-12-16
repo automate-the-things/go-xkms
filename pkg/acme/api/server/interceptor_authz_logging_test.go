@@ -52,7 +52,7 @@ func TestUnaryAuthorizationInterceptor_LogsDenialCause(t *testing.T) {
 	interceptor := UnaryAuthorizationInterceptor(DefaultRoleMapping(), gate, testLogger())
 
 	ctx := auth.WithIdentity(context.Background(), &auth.Identity{
-		Subject: "tester", TenantID: "t1", Roles: []string{qrdbsdk.RoleNameAuditor},
+		Subject: "tester", TenantID: "t1", Roles: []string{qrdbsdk.SystemRoleID("t1", qrdbsdk.RoleNameAuditor)},
 	})
 
 	ran := false
@@ -85,7 +85,7 @@ func TestUnaryAuthorizationInterceptor_AllowedDoesNotLogDenial(t *testing.T) {
 	interceptor := UnaryAuthorizationInterceptor(DefaultRoleMapping(), gate, testLogger())
 
 	ctx := auth.WithIdentity(context.Background(), &auth.Identity{
-		Subject: "tester", TenantID: "t1", Roles: []string{qrdbsdk.RoleNameAdmin},
+		Subject: "tester", TenantID: "t1", Roles: []string{qrdbsdk.SystemRoleID("t1", qrdbsdk.RoleNameAdmin)},
 	})
 
 	ran := false
