@@ -181,7 +181,7 @@ func (r vmVendorRoots) CertificatesByPurpose(p truststore.CertPurpose) ([]*x509.
 
 // vmVerifier is the Options.VerifyVMReport of a verifier that checks the VM
 // report with vmevidence.Verifier against the store's vm-vendor roots, over
-// the 64-byte report data the verifier expects (ReportData of its own nonce
+// the 64-byte report data the verifier expects (boundReportData of its own nonce
 // and the GPU report) and the VM's certificate chain. It counts calls.
 func vmVerifier(t *testing.T, roots vmVendorRoots, chain [][]byte, reportData [2 * NonceSize]byte, asked *int) func(VMReport) error {
 	t.Helper()
@@ -200,7 +200,7 @@ func TestVerify_RecordedH100ReportBoundToSignedSNPReportYieldsConfidentialClaims
 	ev, nonce, roots := recorded(t)
 	vm := newSNPVM(t)
 	asked := 0
-	rd := ReportData(nonce, ev)
+	rd := boundReportData(nonce, ev)
 	verify := vmVerifier(t, vmVendorRoots{vm.ark}, [][]byte{vm.vcek.Raw, vm.ask.Raw}, rd, &asked)
 	claims, err := Verify(ev, vm.report(t, rd[:]), Options{Roots: roots, Nonce: nonce, VerifyVMReport: verify})
 	if err != nil {
@@ -222,7 +222,7 @@ func TestVerify_RefusesRecordedH100ReportBoundToUnverifiableSNPReport(t *testing
 	vm := newSNPVM(t)
 	other := newSNPVM(t)
 	chain := [][]byte{vm.vcek.Raw, vm.ask.Raw}
-	rd := ReportData(nonce, ev)
+	rd := boundReportData(nonce, ev)
 	forged := vm.report(t, rd[:])
 	forged.Data[tsnpOffMeasurement] ^= 0xFF // a signed byte, after signing
 	cases := map[string]struct {
@@ -255,7 +255,7 @@ func TestVerify_RefusesRecordedH100ReportUnboundToSignedSNPReport(t *testing.T) 
 	other := nonce
 	other[0] ^= 0xFF
 	asked := 0
-	otherRD := ReportData(other, ev)
+	otherRD := boundReportData(other, ev)
 	verify := vmVerifier(t, vmVendorRoots{vm.ark}, [][]byte{vm.vcek.Raw, vm.ask.Raw}, otherRD, &asked)
 	// The SNP report is genuine and over the verifier's nonce, but the GPU
 	// report carries the recorded nonce: the two are not bound.
@@ -283,7 +283,7 @@ func TestVerify_RefusesGPUReportSubstitutedUnderSignedSNPReport(t *testing.T) {
 	// The substitute is genuine: bound to a signed SNP report of its own, it
 	// verifies.
 	asked := 0
-	ownRD := ReportData(nonce, substitute)
+	ownRD := boundReportData(nonce, substitute)
 	verify := vmVerifier(t, vmVendorRoots{vm.ark}, chain, ownRD, &asked)
 	if _, err := Verify(substitute, vm.report(t, ownRD[:]), Options{Roots: device.roots, Nonce: nonce, VerifyVMReport: verify}); err != nil || asked != 1 {
 		t.Fatalf("substitute bound to its own SNP report: %v (asked %d), want verified", err, asked)
@@ -298,7 +298,7 @@ func TestVerify_RefusesGPUReportSubstitutedUnderSignedSNPReport(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			rd := ReportData(nonce, tc.bound)
+			rd := boundReportData(nonce, tc.bound)
 			asked := 0
 			verify := vmVerifier(t, vmVendorRoots{vm.ark}, chain, rd, &asked)
 			claims, err := Verify(tc.presented, vm.report(t, rd[:]), Options{Roots: tc.roots, Nonce: nonce, VerifyVMReport: verify})
