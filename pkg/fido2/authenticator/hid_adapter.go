@@ -495,6 +495,7 @@ func (h *CTAPHIDHandler) handleCancel(cid uint32) {
 		h.cancelCBOR()
 		h.cancelCBOR = nil
 	}
+	h.authenticator.clearChannelPresenceGrant(cid)
 
 	// Reset channel state.
 	h.channels[cid] = &channelState{cid: cid}
@@ -605,6 +606,8 @@ func (h *CTAPHIDHandler) processCBORCommandLocked(cid uint32, payload []byte) {
 
 		cancel()
 		h.cancelCBOR = nil
+		// The deferred GetAssertion ends without a credential, cancelled or timed out.
+		h.authenticator.clearChannelPresenceGrant(cid)
 
 		if h.logger != nil {
 			h.logger.Info("GetAssertion no-credentials deferral ended",
