@@ -43,6 +43,8 @@ var (
 	_ xkms.ImageTimestamper             = (*xkms.RFC3161Client)(nil)
 	_ xkms.ImageCertificateIssuer       = (*xkms.CA)(nil)
 	_ xkms.ImageRootStore[purpose]      = rootStore{}
+	_ image.KMSSigner                   = xkms.ImageKMSSigner(nil)
+	_ xkms.ImageKMSSigner               = image.KMSSigner(nil)
 )
 
 // purpose stands in for the trust-roots purpose type.
