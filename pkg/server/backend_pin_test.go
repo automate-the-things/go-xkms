@@ -560,6 +560,28 @@ func (b *custodyCrashBackend) Delete(ctx context.Context, key string) error {
 	return b.Backend.Delete(ctx, key)
 }
 
+// PutAllIfAllUnchanged forwards the base backend's guarded batch, which the
+// barrier's credential writes require, and fails an armed batch that deletes
+// a PIN version just as Delete does.
+func (b *custodyCrashBackend) PutAllIfAllUnchanged(ctx context.Context, guards []qrdbsdk.KVGuard, writes []qrdbsdk.KVWrite) (bool, error) {
+	b.mu.Lock()
+	fail := false
+	for _, w := range writes {
+		if b.armed && w.Delete && strings.Contains(w.Key, "#v") {
+			fail = true
+		}
+	}
+	b.mu.Unlock()
+	if fail {
+		return false, errors.New("crash while deleting a PIN version")
+	}
+	gb, ok := b.Backend.(storage.GuardedBatcher)
+	if !ok {
+		return false, errors.New("custodyCrashBackend: base has no guarded batch")
+	}
+	return gb.PutAllIfAllUnchanged(ctx, guards, writes)
+}
+
 // TestRecoverBackendPINCustody_InterruptedDeleteKeepsHistoryIndex: a custody
 // migration whose delete of the barrier-stored PIN is interrupted after the
 // second metadata read fails must not complete on restart while
