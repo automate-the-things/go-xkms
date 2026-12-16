@@ -137,7 +137,6 @@ func TestDeviceEnrollCmd_NoConfigurationWritesNothing(t *testing.T) {
 	assertPrintsEndorsementRequest(t, stdout, deviceCLITestMAC)
 }
 
-
 // failingWriter refuses every write, as a closed stdout does.
 type failingWriter struct{}
 
