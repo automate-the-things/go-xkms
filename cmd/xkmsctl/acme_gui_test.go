@@ -128,7 +128,6 @@ func TestACMEGUI_RefusesBeforeConnecting(t *testing.T) {
 	}
 }
 
-
 // TestACMEGUIClient_GRPC pins that "xkmsctl acme gui" connects to a gRPC
 // address (grpcs://, and a bare host:port under the default --acme-transport
 // grpc) as "xkmsctl acme status" does: the GUI's handlers use the admin API

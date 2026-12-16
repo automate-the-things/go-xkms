@@ -116,10 +116,9 @@ func acmeGUI(cfg *Config) error {
 	return acmegui.NewAdminApp(guiCfg, client, slog.Default()).Run(assets)
 }
 
-// newACMEClient connects the full SDK client (ACME protocol and admin API)
-// from --acme-server, --acme-transport and the global mTLS identity flags.
-// The desktop GUI connects through it; the acme subcommands, which need the
-// admin API only, connect through defaultACMEAdminClientFactory. It lives
+// newACMEClient connects the admin GUI's client (acmeGUIClient) from
+// --acme-server, --acme-transport and the global mTLS identity flags, on the
+// same connection path as the acme subcommands' defaultACMEAdminClientFactory. It lives
 // beside its one caller so a build without the gui tag carries no unused
 // function.
 func newACMEClient(cfg *Config) (trustedca.Client, error) {
@@ -128,13 +127,30 @@ func newACMEClient(cfg *Config) (trustedca.Client, error) {
 		return nil, err
 	}
 
-	cl, err := trustedca.NewClient(address, opts...)
+	admin, closeFn, err := trustedca.NewAdminClient(address, opts...)
 	if err != nil {
 		return nil, &ACMEAdminConnectError{Cause: err}
 	}
 
-	return cl, nil
+	return &acmeGUIClient{admin: admin, closeFn: closeFn}, nil
 }
+
+// acmeGUIClient is the client the admin GUI runs on: its handlers call
+// Admin() alone, so it carries the admin API, connected on every transport
+// "xkmsctl acme" connects on, gRPC included (xkmsd's AdminService), which a
+// full ACME client refuses. The ACME protocol methods it does not override
+// are those of the nil embedded Client, which the GUI never calls.
+type acmeGUIClient struct {
+	trustedca.Client
+	admin   trustedca.AdminClient
+	closeFn func() error
+}
+
+// Admin returns the admin API client.
+func (c *acmeGUIClient) Admin() trustedca.AdminClient { return c.admin }
+
+// Close closes the admin client's transport.
+func (c *acmeGUIClient) Close() error { return c.closeFn() }
 
 // acmeGUIConfig resolves the acme connection flags and the global mTLS
 // identity into the admin GUI's config, refusing a missing server address or
