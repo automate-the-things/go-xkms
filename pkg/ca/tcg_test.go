@@ -257,30 +257,14 @@ func TestIssueEKCertificate_ExternalSigner_ECDSA(t *testing.T) {
 		t.Errorf("Subject.Organization = %v, want [Test Org]", cert.Subject.Organization)
 	}
 
-	// Verify KeyUsage is KeyEncipherment per TCG EK profile
-	if cert.KeyUsage != x509.KeyUsageKeyEncipherment {
-		t.Errorf("KeyUsage = %v, want KeyUsageKeyEncipherment (%v)", cert.KeyUsage, x509.KeyUsageKeyEncipherment)
+	// TCG EK Credential Profile v2.6 §3.2.15: an ECC EK is keyAgreement only.
+	if cert.KeyUsage != x509.KeyUsageKeyAgreement {
+		t.Errorf("KeyUsage = %v, want KeyUsageKeyAgreement (%v)", cert.KeyUsage, x509.KeyUsageKeyAgreement)
 	}
 
-	// Verify ExtKeyUsage includes ClientAuth and ServerAuth
-	if len(cert.ExtKeyUsage) != 2 {
-		t.Fatalf("len(ExtKeyUsage) = %d, want 2", len(cert.ExtKeyUsage))
-	}
-	foundClientAuth := false
-	foundServerAuth := false
-	for _, eku := range cert.ExtKeyUsage {
-		if eku == x509.ExtKeyUsageClientAuth {
-			foundClientAuth = true
-		}
-		if eku == x509.ExtKeyUsageServerAuth {
-			foundServerAuth = true
-		}
-	}
-	if !foundClientAuth {
-		t.Error("ExtKeyUsage missing ClientAuth")
-	}
-	if !foundServerAuth {
-		t.Error("ExtKeyUsage missing ServerAuth")
+	// §3.2.16: tcg-kp-EKCertificate is the only EKU; no TLS purpose.
+	if len(cert.ExtKeyUsage) != 0 {
+		t.Errorf("ExtKeyUsage = %v, want none (tcg-kp-EKCertificate only)", cert.ExtKeyUsage)
 	}
 
 	// Verify NotAfter is TCG indefinite validity (99991231235959Z)
