@@ -20,6 +20,8 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
+	"fmt"
 	"io"
 
 	"github.com/jeremyhahn/go-enclave"
@@ -276,7 +278,10 @@ var serverTransport = func(client Client) bool {
 // The opts parameter is used to determine the hash algorithm to communicate
 // to the server.
 func (s *XKMSSigner) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
-	req := newSignRequest(s.backend, s.keyID, s.publicKey, digest, opts)
+	req, err := newSignRequest(s.backend, s.keyID, s.publicKey, digest, opts)
+	if err != nil {
+		return nil, &ErrSignerSign{KeyID: s.keyID, Err: err}
+	}
 	if s.keyStore != types.StoreUnknown {
 		req.KeyStore = string(s.keyStore)
 	}
@@ -292,8 +297,10 @@ func (s *XKMSSigner) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([
 // ECDSA caller passes the digest opts.HashFunc() produced (crypto.Signer's
 // contract), so the request sets DataIsDigest and the service signs it as
 // is instead of hashing it a second time. A pure Ed25519 caller passes the
-// message with a zero hash, which the service signs unchanged.
-func newSignRequest(backend, keyID string, pub crypto.PublicKey, digest []byte, opts crypto.SignerOpts) *transport.SignRequest {
+// message with a zero hash, which the service signs unchanged. A digest
+// whose length is not opts.HashFunc().Size() is refused before it is sent,
+// so it is never signed as a digest it is not.
+func newSignRequest(backend, keyID string, pub crypto.PublicKey, digest []byte, opts crypto.SignerOpts) (*transport.SignRequest, error) {
 	hashStr := ""
 	if opts != nil {
 		if h, ok := hashToString[opts.HashFunc()]; ok {
@@ -305,14 +312,21 @@ func newSignRequest(backend, keyID string, pub crypto.PublicKey, digest []byte, 
 	case *rsa.PublicKey, *ecdsa.PublicKey:
 		dataIsDigest = hashStr != ""
 	}
+	if dataIsDigest && len(digest) != opts.HashFunc().Size() {
+		return nil, fmt.Errorf("%w: digest is %d bytes, %s needs %d", errDigestLength, len(digest), hashStr, opts.HashFunc().Size())
+	}
 	return &transport.SignRequest{
 		Backend:      backend,
 		KeyID:        keyID,
 		Data:         digest,
 		Hash:         hashStr,
 		DataIsDigest: dataIsDigest,
-	}
+	}, nil
 }
+
+// errDigestLength is wrapped in the ErrSignerSign XKMSSigner.Sign returns when an RSA or ECDSA
+// caller passes a digest whose length does not match opts.HashFunc().
+var errDigestLength = errors.New("xkms signer: digest length does not match the hash")
 
 // XKMSDecrypter wraps an XKMS SDK client key into the crypto.Decrypter interface.
 // This allows XKMS-managed keys to be used with standard Go TLS for RSA key

@@ -24,6 +24,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
@@ -134,5 +135,33 @@ func TestXKMSSigner_Ed25519SignsMessage(t *testing.T) {
 	}
 	if !ed25519.Verify(edKey.Public().(ed25519.PublicKey), msg, sig) {
 		t.Fatal("Ed25519 signature does not verify over the message")
+	}
+}
+
+// TestXKMSSigner_RefusesWrongLengthDigest proves an RSA or ECDSA digest
+// whose length is not opts.HashFunc().Size() is refused before any request
+// reaches the service, so it is never signed as a digest it is not.
+func TestXKMSSigner_RefusesWrongLengthDigest(t *testing.T) {
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	short := sha256.Sum224([]byte("dsse signing input"))
+	for name, priv := range map[string]crypto.Signer{"ecdsa": ecKey, "rsa": rsaKey} {
+		t.Run(name, func(t *testing.T) {
+			var seen *transport.SignRequest
+			_, err := signerOver(t, priv, &seen).Sign(nil, short[:], crypto.SHA256)
+			var signErr *ErrSignerSign
+			if !errors.As(err, &signErr) || !errors.Is(err, errDigestLength) {
+				t.Fatalf("Sign(28-byte digest, SHA256) error = %v, want ErrSignerSign wrapping errDigestLength", err)
+			}
+			if seen != nil {
+				t.Fatal("a wrong-length digest reached the service")
+			}
+		})
 	}
 }
