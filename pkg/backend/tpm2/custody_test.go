@@ -63,7 +63,6 @@ func TestKeyCustodyRefusesWithoutAKey(t *testing.T) {
 	}
 }
 
-
 // TestKeyCustodyRefusesPersistentHandle: custody and ECDH load a key from
 // its blobs, but DeleteKey evicts a persistent handle the attributes name,
 // which may be another object, so a key with both is refused (#3131).

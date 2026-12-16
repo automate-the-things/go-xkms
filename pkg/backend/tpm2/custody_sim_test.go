@@ -58,7 +58,6 @@ func TestKeyCustodyReadsTheECDHObject(t *testing.T) {
 	}
 }
 
-
 // TestKeyCustodyFollowsTheLoadingTPM: a backend over a reused simulator TPM
 // (NewBackendWithTPM, no backend Config) judges custody from the TPM that
 // loads the key, so a simulator-backed key is not hardware (#3131).
