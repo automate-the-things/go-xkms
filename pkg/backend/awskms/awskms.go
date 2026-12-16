@@ -216,12 +216,14 @@ func (b *Backend) Get(attrs *types.KeyAttributes, extension types.FSExtension) (
 		if err != nil {
 			return nil, err
 		}
-		data, err := storage.GetKey(ctx, b.config.KeyStorage, ref.id())
+		// readRecord applies the tenant's ownership check and
+		// Config.LegacyTenantKeys, as every other lookup does.
+		_, data, _, found, err := b.readRecord(ctx, ref)
 		if err != nil {
-			if errors.Is(err, storage.ErrNotFound) {
-				return nil, &errs.Detail{Err: backend.ErrFileNotFound, Detail: ref.String()}
-			}
-			return nil, &errs.Joined{Lead: ErrMetadataStorage, Detail: fmt.Sprintf("failed to read metadata for %s", ref), Cause: err}
+			return nil, err
+		}
+		if !found {
+			return nil, &errs.Detail{Err: backend.ErrFileNotFound, Detail: ref.String()}
 		}
 		return data, nil
 	}
@@ -426,26 +428,27 @@ func isKeyAlreadyGone(err error) bool {
 	return false
 }
 
-// resolveAlias reports whether alias/<cn> targets keyID, the key Delete is
+// resolveAlias reports whether alias/<id> (id is a record's keyRef.id())
+// targets keyID, the key Delete is
 // about to schedule for deletion, and returns the key ID to schedule (the
 // alias's target when keyID is the alias itself). An alias that targets
 // another key (a newer generation's) is not owned and is left in place. A
 // missing alias is not owned; any other lookup failure is returned.
-func (b *Backend) resolveAlias(ctx context.Context, cn, keyID string) (string, bool, error) {
-	target, arn, found, err := b.describeAlias(ctx, cn)
+func (b *Backend) resolveAlias(ctx context.Context, id, keyID string) (string, bool, error) {
+	target, arn, found, err := b.describeAlias(ctx, id)
 	if err != nil || !found {
 		return keyID, false, err
 	}
-	if keyID == fmt.Sprintf("alias/%s", cn) {
+	if keyID == fmt.Sprintf("alias/%s", id) {
 		return target, true, nil
 	}
 	return keyID, keyID == target || keyID == arn, nil
 }
 
-// describeAlias resolves alias/<cn> to its target key ID and ARN. found is
+// describeAlias resolves alias/<id> (id is a record's keyRef.id()) to its target key ID and ARN. found is
 // false when the alias does not exist.
-func (b *Backend) describeAlias(ctx context.Context, cn string) (target, arn string, found bool, err error) {
-	aliasName := fmt.Sprintf("alias/%s", cn)
+func (b *Backend) describeAlias(ctx context.Context, id string) (target, arn string, found bool, err error) {
+	aliasName := fmt.Sprintf("alias/%s", id)
 	described, err := b.client.DescribeKey(ctx, &kms.DescribeKeyInput{KeyId: aws.String(aliasName)})
 	if err != nil {
 		var notFound *awstypes.NotFoundException
@@ -471,11 +474,11 @@ type aliasDeleter interface {
 // The SDK client NewBackend builds releases aliases.
 var _ aliasDeleter = (*kms.Client)(nil)
 
-// deleteAlias deletes alias/<cn> after its key went pending deletion. A
+// deleteAlias deletes alias/<id> (id is a record's keyRef.id()) after its key went pending deletion. A
 // missing alias is success; any other failure is returned, since a kept
 // alias blocks the CN.
-func deleteAlias(ctx context.Context, client aliasDeleter, cn string) error {
-	if _, err := client.DeleteAlias(ctx, &kms.DeleteAliasInput{AliasName: aws.String(fmt.Sprintf("alias/%s", cn))}); err != nil {
+func deleteAlias(ctx context.Context, client aliasDeleter, id string) error {
+	if _, err := client.DeleteAlias(ctx, &kms.DeleteAliasInput{AliasName: aws.String(fmt.Sprintf("alias/%s", id))}); err != nil {
 		var notFound *awstypes.NotFoundException
 		if !errors.As(err, &notFound) {
 			return &errs.Wrapped{Msg: "failed to delete KMS key alias", Err: err}
@@ -512,38 +515,38 @@ func (b *Backend) lifecycleLocks() *leaselock.Locker {
 	return processLocks
 }
 
-// lockLifecycle takes cn's lifecycle lock, waiting at most leaseWait for
-// another holder.
-func (b *Backend) lockLifecycle(ctx context.Context, cn string) (*leaselock.Held, error) {
+// lockLifecycle takes the lifecycle lock of id (a record's keyRef.id()),
+// waiting at most leaseWait for another holder.
+func (b *Backend) lockLifecycle(ctx context.Context, id string) (*leaselock.Held, error) {
 	wait := b.leaseWait
 	if wait <= 0 {
 		wait = defaultLifecycleWait
 	}
 	waitCtx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
-	held, err := b.lifecycleLocks().Lock(waitCtx, cn)
+	held, err := b.lifecycleLocks().Lock(waitCtx, id)
 	if err != nil && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
-		return nil, fmt.Errorf("%w: %q", errLifecycleBusy, cn)
+		return nil, fmt.Errorf("%w: %q", errLifecycleBusy, id)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("awskms: lifecycle lock for %q: %w", cn, err)
+		return nil, fmt.Errorf("awskms: lifecycle lock for %q: %w", id, err)
 	}
 	return held, nil
 }
 
-// removeMetadata deletes cn's metadata only while it still holds observed,
-// the record this Delete resolved the key from; a replacement's record is
-// kept. Without guarded writes it falls back to a plain delete under the
+// removeMetadata deletes the metadata record at id (a keyRef.id()) only
+// while it still holds observed, the record this Delete resolved the key
+// from; a replacement's record is kept. Without guarded writes it falls back to a plain delete under the
 // lifecycle lock.
-func (b *Backend) removeMetadata(ctx context.Context, cn string, observed []byte) error {
+func (b *Backend) removeMetadata(ctx context.Context, id string, observed []byte) error {
 	store := b.config.KeyStorage
 	if deleter, ok := store.(storage.CompareAndDeleter); ok && storage.GuardedWritesUsable(store) {
-		if _, err := deleter.CompareAndDelete(ctx, storage.KeyPath(cn), observed); err != nil {
+		if _, err := deleter.CompareAndDelete(ctx, storage.KeyPath(id), observed); err != nil {
 			return err
 		}
 		return nil
 	}
-	if err := storage.DeleteKey(ctx, store, cn); err != nil && !errors.Is(err, storage.ErrNotFound) {
+	if err := storage.DeleteKey(ctx, store, id); err != nil && !errors.Is(err, storage.ErrNotFound) {
 		return err
 	}
 	return nil
@@ -583,15 +586,18 @@ func (b *Backend) CreateKey(attrs *types.KeyAttributes) (string, error) {
 		return "", err
 	}
 	defer func() { _ = lease.Unlock(ctx) }()
-	// Never hide a key created before tenant binding that
-	// Config.LegacyTenantKeys assigns to this tenant behind a new one: the
-	// symmetric path (GenerateSymmetricKey) refuses the same way.
+	// Never hide a key created before tenant binding behind a new one: one
+	// Config.LegacyTenantKeys assigns to this tenant already exists, and
+	// one it assigns to no tenant is refused with ErrUnassignedLegacyKey.
+	// The symmetric path (GenerateSymmetricKey) refuses the same way.
 	if legacy, ok := b.legacyRef(ref); ok {
 		legacyLease, err := b.lockLifecycle(ctx, legacy.id())
 		if err != nil {
 			return "", err
 		}
 		defer func() { _ = legacyLease.Unlock(ctx) }()
+	}
+	if ref.tenant != "" {
 		rec, _, _, found, err := b.readRecord(ctx, ref)
 		if err != nil {
 			return "", err
@@ -935,7 +941,7 @@ func (b *Backend) readRecord(ctx context.Context, ref keyRef) (keyRef, []byte, m
 	}
 	legacy, ok := b.legacyRef(ref)
 	if !ok {
-		return ref, nil, nil, false, nil
+		return ref, nil, nil, false, b.checkUnassignedLegacy(ctx, ref)
 	}
 	// readRecordAt refuses a record carrying a tenant_id here: legacy is
 	// unscoped, so only a record with no owner passes checkOwner.
@@ -947,6 +953,39 @@ func (b *Backend) readRecord(ctx context.Context, ref keyRef) (keyRef, []byte, m
 		return ref, nil, nil, false, nil
 	}
 	return legacy, data, md, true, nil
+}
+
+
+// checkUnassignedLegacy returns ErrUnassignedLegacyKey when tenant ref has
+// no scoped record but its CN has a record written before tenant binding
+// (one without tenant_bound) that Config.LegacyTenantKeys assigns to no
+// tenant. That record may be this tenant's key from before the upgrade:
+// reporting the CN as missing would let a get-or-create caller replace it
+// with a new key that hides it. A CN assigned to another tenant is that
+// tenant's key and stays missing here; an unscoped ref has no fallback.
+func (b *Backend) checkUnassignedLegacy(ctx context.Context, ref keyRef) error {
+	if ref.tenant == "" {
+		return nil
+	}
+	if _, assigned := b.config.LegacyTenantKeys[ref.cn]; assigned {
+		return nil
+	}
+	bare := keyRef{cn: ref.cn}
+	data, err := storage.GetKey(ctx, b.config.KeyStorage, bare.id())
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			return nil
+		}
+		return &errs.Joined{Lead: ErrMetadataStorage, Detail: fmt.Sprintf("failed to read key metadata for %s", bare), Cause: err}
+	}
+	var md map[string]interface{}
+	if err := json.Unmarshal(data, &md); err != nil {
+		return &errs.Joined{Lead: ErrMetadataStorage, Detail: fmt.Sprintf("corrupt metadata record for %s", bare), Cause: err}
+	}
+	if _, bound := md[tenantBoundField]; bound {
+		return nil
+	}
+	return &errs.Detail{Err: ErrUnassignedLegacyKey, Detail: fmt.Sprintf("%s has a record at %s", ref, bare)}
 }
 
 // readRecordAt reads and parses the record stored at ref.id() and checks

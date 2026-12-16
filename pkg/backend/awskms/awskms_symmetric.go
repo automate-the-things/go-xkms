@@ -70,28 +70,26 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 	if err := b.initClient(ctx); err != nil {
 		return nil, err
 	}
-	if attrs != nil {
-		// Lock the tenant-bound ID; invalid attributes are refused below.
-		lockID := attrs.CN
-		r, refErr := newKeyRef(attrs)
-		if refErr == nil {
-			lockID = r.id()
-		}
-		lease, err := b.lockLifecycle(ctx, lockID)
+	// Bind the key to its tenant (the CN is unique within the tenant only)
+	// and refuse an invalid name before any lock is taken.
+	ref, err := newKeyRef(attrs)
+	if err != nil {
+		return nil, err
+	}
+	lease, err := b.lockLifecycle(ctx, ref.id())
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = lease.Unlock(ctx) }()
+	// A key created before tenant binding and assigned to this tenant is
+	// checked below: hold its bare-CN lock too (scoped ID first, as Delete
+	// and CreateKey take them).
+	if legacy, ok := b.legacyRef(ref); ok {
+		legacyLease, err := b.lockLifecycle(ctx, legacy.id())
 		if err != nil {
 			return nil, err
 		}
-		defer func() { _ = lease.Unlock(ctx) }()
-		// A key created before tenant binding and assigned to this tenant
-		// is checked below: hold its bare-CN lock too (scoped ID first,
-		// as Delete and CreateKey take them).
-		if legacy, ok := b.legacyRef(r); refErr == nil && ok {
-			legacyLease, err := b.lockLifecycle(ctx, legacy.id())
-			if err != nil {
-				return nil, err
-			}
-			defer func() { _ = legacyLease.Unlock(ctx) }()
-		}
+		defer func() { _ = legacyLease.Unlock(ctx) }()
 	}
 
 	if err := attrs.Validate(); err != nil {
@@ -107,15 +105,10 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 		return nil, &errs.Detail{Err: backend.ErrNotSupported, Detail: fmt.Sprintf("AWS KMS only supports AES-256 symmetric keys, got: %d bits", attrs.SymmetricAlgorithm.KeySize())}
 	}
 
-	// Bind the key to its tenant: the CN is unique within the tenant only.
-	ref, err := newKeyRef(attrs)
-	if err != nil {
-		return nil, err
-	}
-
 	// Check if key already exists in the tenant, including a key created
 	// before tenant binding that Config.LegacyTenantKeys assigns to it,
-	// which must not be hidden behind a new one.
+	// which must not be hidden behind a new one; readRecord refuses one it
+	// assigns to no tenant with ErrUnassignedLegacyKey.
 	_, _, _, exists, err := b.readRecord(ctx, ref)
 	if err != nil {
 		return nil, err

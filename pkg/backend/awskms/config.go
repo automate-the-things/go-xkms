@@ -89,8 +89,17 @@ type Config struct {
 	// that tenant resolves the record at the bare CN, and only while it
 	// has no key of that name in its own namespace; no other tenant ever
 	// does, and a record carrying a tenant_id is never resolved this way.
-	// Empty (the default): a tenant resolves only its own scoped keys, and
-	// a key stored under a bare CN belongs to the unscoped caller alone.
+	// A caller with no tenant (the operator) keeps its access to an
+	// assigned CN's bare record: assigning it to a tenant does not take it
+	// away from the unscoped namespace, and ListKeys reports the record
+	// under the tenant it is assigned to.
+	//
+	// A tenant whose CN has a bare record written before binding (one
+	// without tenant_bound) that this map does not list gets
+	// ErrUnassignedLegacyKey, never ErrKeyNotFound, from every lookup and
+	// create of that CN: a get-or-create caller must not replace the old
+	// key with a new one that hides it. Empty (the default): no bare
+	// record is resolved for any tenant.
 	LegacyTenantKeys map[string]string `yaml:"legacy_tenant_keys,omitempty" json:"legacy_tenant_keys,omitempty" mapstructure:"legacy_tenant_keys"`
 }
 

@@ -672,8 +672,6 @@ func TestTenantIsolation_CNPathSegmentsRefused(t *testing.T) {
 	}
 }
 
-// A CN in the reserved namespace never resolves another tenant's scoped
-// record for the caller.
 // A key created before tenant binding resolves for the one tenant
 // Config.LegacyTenantKeys assigns it to, and for no other; that tenant cannot
 // hide it behind a new key, lists it as its own, and deletes it under the
@@ -725,6 +723,10 @@ func TestTenantIsolation_LegacyTenantKeys(t *testing.T) {
 	}
 	if len(owners) != 1 || owners[0] != "tenant-a" {
 		t.Fatalf("ListKeys tenants of %s = %q, want [tenant-a]", sharedCN, owners)
+	}
+	// The operator (no tenant) keeps its access to the assigned record.
+	if _, err := f.backend.GetSymmetricKey(ctx, symmetricAttrs("")); err != nil {
+		t.Fatalf("GetSymmetricKey(no tenant) of the assigned legacy key: %v", err)
 	}
 
 	// Delete takes the lock on the bare CN the record lives at.
@@ -806,6 +808,8 @@ func TestTenantIsolation_LegacyTenantKeysValidated(t *testing.T) {
 	}
 }
 
+// A CN in the reserved namespace never resolves another tenant's scoped
+// record for the caller.
 func TestTenantIsolation_ReservedCNNeverFallsBack(t *testing.T) {
 	f := newTenantFixture(t)
 	ctx := context.Background()
@@ -816,5 +820,54 @@ func TestTenantIsolation_ReservedCNNeverFallsBack(t *testing.T) {
 	spoof.CN = tenantKeySegment + "/tenant-b/" + sharedCN
 	if _, err := f.backend.GetSymmetricKey(ctx, spoof); !errors.Is(err, backend.ErrKeyNotFound) {
 		t.Fatalf("GetSymmetricKey(tenant-a, %s): error = %v, want ErrKeyNotFound", spoof.CN, err)
+	}
+}
+
+
+// A key stored under its bare CN before tenant binding that
+// Config.LegacyTenantKeys assigns to no tenant never looks missing to a
+// tenant: lookups and creates of that CN fail closed with
+// ErrUnassignedLegacyKey, so a get-or-create caller cannot hide it.
+func TestTenantIsolation_UnassignedLegacyKeyRefused(t *testing.T) {
+	f := newTenantFixture(t)
+	ctx := context.Background()
+	meta, err := json.Marshal(map[string]interface{}{"key_id": "pre-upgrade-key", "algorithm": string(types.SymmetricAES256GCM)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.SaveKey(ctx, f.config.KeyStorage, sharedCN, meta); err != nil {
+		t.Fatal(err)
+	}
+	want := func(op string, err error) {
+		t.Helper()
+		if !errors.Is(err, ErrUnassignedLegacyKey) || errors.Is(err, backend.ErrKeyNotFound) {
+			t.Errorf("%s(tenant-a) error = %v, want ErrUnassignedLegacyKey and not ErrKeyNotFound", op, err)
+		}
+	}
+	_, err = f.backend.GetKey(ctx, signingAttrs("tenant-a"))
+	want("GetKey", err)
+	_, err = f.backend.GetSymmetricKey(ctx, symmetricAttrs("tenant-a"))
+	want("GetSymmetricKey", err)
+	_, err = f.backend.CreateKey(signingAttrs("tenant-a"))
+	want("CreateKey", err)
+	_, err = f.backend.GenerateSymmetricKey(ctx, symmetricAttrs("tenant-a"))
+	want("GenerateSymmetricKey", err)
+	_, err = f.backend.Get(signingAttrs("tenant-a"), backend.FSEXT_PRIVATE_BLOB)
+	want("Get(FSEXT_PRIVATE_BLOB)", err)
+	f.kms.mu.Lock()
+	created := f.kms.next
+	f.kms.mu.Unlock()
+	if created != 0 {
+		t.Fatalf("KMS keys created = %d, want none", created)
+	}
+
+	// Once assigned, the blob path resolves it for that tenant alone.
+	f.config.LegacyTenantKeys = map[string]string{sharedCN: "tenant-a"}
+	data, err := f.backend.Get(signingAttrs("tenant-a"), backend.FSEXT_PRIVATE_BLOB)
+	if err != nil || string(data) != string(meta) {
+		t.Fatalf("Get(tenant-a, FSEXT_PRIVATE_BLOB) = %q, %v; want the legacy record", data, err)
+	}
+	if _, err := f.backend.Get(signingAttrs("tenant-b"), backend.FSEXT_PUBLIC_BLOB); !errors.Is(err, backend.ErrFileNotFound) {
+		t.Fatalf("Get(tenant-b, FSEXT_PUBLIC_BLOB) error = %v, want ErrFileNotFound", err)
 	}
 }
