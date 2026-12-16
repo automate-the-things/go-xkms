@@ -72,7 +72,10 @@ var caPolicyGoldens = map[string]string{
 	// tcg_ek changed 2026-12-15 (#2873): TCG EK Credential Profile v2.6
 	// §3.2.15 makes an ECC EK keyAgreement only, and §3.2.16 leaves
 	// tcg-kp-EKCertificate as its only EKU (serverAuth and clientAuth dropped).
-	"tcg_ek": "918d850b6d0a533bb4799cbf21fb03e7e88f5fd4d1c7242b941a212f684f0399",
+	// It changed again the same day: §3.2.9 puts the TPM manufacturer, model
+	// and firmware version from the request in the subjectAltName, and the
+	// TPM specification attribute now comes from the request too.
+	"tcg_ek": "826e9fc82a804085c1cb95751a3148c86f49d5ab7bd1f64db81f46105c192362",
 	// tcg_ak changed 2026-09-04 (#358): the certificatePolicies extension
 	// carries tcg-cap-verifiedTPMRestricted (2.23.133.11.1.3). TCG DevID v1 r12
 	// §8.2 makes checking it a MUST for a relying party evaluating an
@@ -139,13 +142,13 @@ func issueAllCAPaths(t *testing.T) []caPolicyCase {
 	// TCG endorsement and attestation key certificates.
 	ekKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	ekCert, err := testCA.IssueEKCertificate(ctx, &CertificateRequest{
+	ekCert, err := testCA.IssueEKCertificate(ctx, withTestEKTPM(&CertificateRequest{
 		TenantID:    testTenant,
 		Subject:     Subject{CommonName: "tpm-ek", Organization: "Test Organization"},
 		ProdModel:   "model-1",
 		ProdSerial:  "serial-1",
 		PermanentID: "perm-1",
-	}, &ekKey.PublicKey)
+	}), &ekKey.PublicKey)
 	require.NoError(t, err)
 	cases = append(cases, caPolicyCase{name: "tcg_ek", cert: ekCert})
 
@@ -266,10 +269,10 @@ func TestCertificatePolicy_EndpointsReachEveryPath(t *testing.T) {
 
 	ekKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	ekCert, err := testCA.IssueEKCertificate(ctx, &CertificateRequest{
+	ekCert, err := testCA.IssueEKCertificate(ctx, withTestEKTPM(&CertificateRequest{
 		TenantID: testTenant,
 		Subject:  Subject{CommonName: "reach-ek"},
-	}, &ekKey.PublicKey)
+	}), &ekKey.PublicKey)
 	require.NoError(t, err)
 
 	akKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)

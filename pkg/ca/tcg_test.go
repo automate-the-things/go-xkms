@@ -215,10 +215,12 @@ func createSelfSignedEndorsementCACert(t *testing.T, key crypto.Signer) *x509.Ce
 	return cert
 }
 
-// createTestCertRequest creates a CertificateRequest with external signer for testing.
+// createTestCertRequest creates a CertificateRequest with external signer for
+// testing. It names the TPM the way IssueEKCertificate requires (TCG EK
+// Credential Profile v2.6 §3.2.9 and the TPM specification attribute).
 func createTestCertRequest(t *testing.T, signer crypto.Signer, issuerCert *x509.Certificate) *CertificateRequest {
 	t.Helper()
-	return &CertificateRequest{
+	return withTestEKTPM(&CertificateRequest{
 		TenantID: testTenant,
 		Subject: Subject{
 			CommonName:   "Test Device EK",
@@ -227,7 +229,38 @@ func createTestCertRequest(t *testing.T, signer crypto.Signer, issuerCert *x509.
 		},
 		Signer:     signer,
 		IssuerCert: issuerCert,
+	})
+}
+
+// Test TPM identity every EK test request carries.
+const (
+	testEKTPMManufacturer    = "id:49424D00"
+	testEKTPMModel           = "SW   TPM"
+	testEKTPMFirmwareVersion = "8217.4131"
+)
+
+// testEKTPMSpecification returns the TPM specification attribute of the test
+// TPM: TPM 2.0, level 0, revision 1.38.
+func testEKTPMSpecification() *TCGTPMSpecification {
+	return &TCGTPMSpecification{Family: "2.0", Level: 0, Revision: 138}
+}
+
+// withTestEKTPM fills the TPM manufacturer, model, firmware version and TPM
+// specification IssueEKCertificate requires, keeping any already set.
+func withTestEKTPM(request *CertificateRequest) *CertificateRequest {
+	if request.TPMManufacturer == "" {
+		request.TPMManufacturer = testEKTPMManufacturer
 	}
+	if request.TPMModel == "" {
+		request.TPMModel = testEKTPMModel
+	}
+	if request.TPMFirmwareVersion == "" {
+		request.TPMFirmwareVersion = testEKTPMFirmwareVersion
+	}
+	if request.TPMSpecification == nil {
+		request.TPMSpecification = testEKTPMSpecification()
+	}
+	return request
 }
 
 // hasExtensionOID checks if a certificate contains an extension with the given OID.
@@ -1385,14 +1418,14 @@ func TestIssueEKCertificate_ConcurrentAccess(t *testing.T) {
 				errCh <- err
 				return
 			}
-			request := &CertificateRequest{
+			request := withTestEKTPM(&CertificateRequest{
 				TenantID: testTenant,
 				Subject: Subject{
 					CommonName: "Concurrent EK " + big.NewInt(int64(idx)).String(),
 				},
 				Signer:     signerKey,
 				IssuerCert: issuerCert,
-			}
+			})
 			_, err = ca.IssueEKCertificate(context.Background(), request, ekKey.Public())
 			errCh <- err
 		}(i)
@@ -1457,14 +1490,14 @@ func TestIssueEKAndAKCertificates_UniqueSerials(t *testing.T) {
 	// Issue multiple EK and AK certificates and verify unique serial numbers
 	for i := 0; i < 5; i++ {
 		ekKey := generateTestECDSAKey(t)
-		request := &CertificateRequest{
+		request := withTestEKTPM(&CertificateRequest{
 			TenantID: testTenant,
 			Subject: Subject{
 				CommonName: "EK-" + big.NewInt(int64(i)).String(),
 			},
 			Signer:     signerKey,
 			IssuerCert: issuerCert,
-		}
+		})
 
 		cert, err := ca.IssueEKCertificate(context.Background(), request, ekKey.Public())
 		if err != nil {
@@ -1725,9 +1758,12 @@ func TestIssueEKAndAKCertificate_RecordTheIssuingTenant(t *testing.T) {
 	pubDER, err := x509.MarshalPKIXPublicKey(generateTestECDSAKey(t).Public())
 	require.NoError(t, err)
 
-	ekDER, err := ca.IssueEKCertificateRaw(context.Background(), "ek-tenant", "Test Org", pubDER, "tenant-a")
+	ekCert, err := ca.IssueEKCertificate(context.Background(), withTestEKTPM(&CertificateRequest{
+		TenantID: "tenant-a",
+		Subject:  Subject{CommonName: "ek-tenant", Organization: "Test Org"},
+	}), generateTestECDSAKey(t).Public())
 	require.NoError(t, err)
-	requireRecordedTenant(t, ca, ekDER, "tenant-a")
+	requireRecordedTenant(t, ca, ekCert.Raw, "tenant-a")
 
 	// The direct AK route is refused: a DER public key is no residency proof.
 	_, err = ca.IssueAKCertificateRaw(context.Background(), "ak-tenant", "Test Org", pubDER, "tenant-b")
@@ -1785,10 +1821,11 @@ func TestIssueEKCertificate_TenantRecordFailureFailsIssuance(t *testing.T) {
 	ca := setupTestCAWithEndorsement(t)
 	injected := errors.New("injected tenant-record put failure")
 	ca.revocationStore = &revokeFailingRevocationStore{Backend: ca.revocationStore, failPut: injected}
-	pubDER, err := x509.MarshalPKIXPublicKey(generateTestECDSAKey(t).Public())
-	require.NoError(t, err)
 
-	certDER, err := ca.IssueEKCertificateRaw(context.Background(), "ek-record-fail", "Test Org", pubDER, "tenant-a")
+	cert, err := ca.IssueEKCertificate(context.Background(), withTestEKTPM(&CertificateRequest{
+		TenantID: "tenant-a",
+		Subject:  Subject{CommonName: "ek-record-fail", Organization: "Test Org"},
+	}), generateTestECDSAKey(t).Public())
 	require.ErrorIs(t, err, injected)
-	assert.Nil(t, certDER)
+	assert.Nil(t, cert)
 }

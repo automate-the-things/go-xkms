@@ -2297,20 +2297,47 @@ func createEndorse01CSR(t *testing.T, template *x509.CertificateRequest, key cry
 	return createEndorse01CSRWithManufacturer(t, template, key, testEndorseTPMManufacturer)
 }
 
+// Model, firmware version and TPM specification an endorse-01 test device
+// asserts: swtpm's.
+const (
+	testEndorseTPMModel           = "SW   TPM"
+	testEndorseTPMFirmwareVersion = "8217.4131"
+)
+
+var testEndorseTPMSpecification = ca.TCGTPMSpecification{Family: "2.0", Level: 0, Revision: 138}
+
 // createEndorse01CSRWithManufacturer signs a certificate request whose
 // subjectAltName carries the template's DNS and IP names and a directoryName
-// asserting manufacturer. crypto/x509 drops the template's own names once a
-// subjectAltName extension is supplied, so all of them are encoded here.
+// asserting manufacturer, testEndorseTPMModel and
+// testEndorseTPMFirmwareVersion, and that carries the
+// testEndorseTPMSpecification attribute. crypto/x509 drops the template's own
+// names once a subjectAltName extension is supplied, so all of them are
+// encoded here.
 func createEndorse01CSRWithManufacturer(t *testing.T, template *x509.CertificateRequest, key crypto.Signer, manufacturer string) []byte {
 	t.Helper()
+	return createEndorse01CSRWithTPM(t, template, key, []pkix.AttributeTypeAndValue{
+		{Type: ca.OIDTCGAttributeTPMManufacturer, Value: manufacturer},
+		{Type: ca.OIDTCGAttributeTPMModel, Value: testEndorseTPMModel},
+		{Type: ca.OIDTCGAttributeTPMVersion, Value: testEndorseTPMFirmwareVersion},
+	}, &testEndorseTPMSpecification)
+}
+
+// createEndorse01CSRWithTPM signs an endorse-01 certificate request whose
+// subjectAltName directoryName holds tpmAttributes and that carries spec as
+// its TPM specification attribute (none when spec is nil).
+func createEndorse01CSRWithTPM(t *testing.T, template *x509.CertificateRequest, key crypto.Signer, tpmAttributes []pkix.AttributeTypeAndValue, spec *ca.TCGTPMSpecification) []byte {
+	t.Helper()
 	san, err := ca.BuildSubjectAltName(template.Subject, template.DNSNames, nil, template.IPAddresses, nil, nil,
-		[]pkix.Name{{ExtraNames: []pkix.AttributeTypeAndValue{
-			{Type: ca.OIDTCGAttributeTPMManufacturer, Value: manufacturer},
-		}}})
+		[]pkix.Name{{ExtraNames: tpmAttributes}})
 	require.NoError(t, err)
 
 	withSAN := *template
 	withSAN.ExtraExtensions = append(append([]pkix.Extension(nil), template.ExtraExtensions...), san)
+	if spec != nil {
+		specExt, err := ca.CreateTPMSpecificationExtension(*spec)
+		require.NoError(t, err)
+		withSAN.ExtraExtensions = append(withSAN.ExtraExtensions, specExt)
+	}
 	csrDER, err := x509.CreateCertificateRequest(rand.Reader, &withSAN, key)
 	require.NoError(t, err)
 	return csrDER
@@ -2416,6 +2443,54 @@ func TestOrderFinalizeHandler_Endorse01RecordsAssertedManufacturer(t *testing.T)
 	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
 	require.NotNil(t, f.mockCA.lastEKRequest)
 	assert.Equal(t, testEndorseTPMManufacturer, f.mockCA.lastEKRequest.TPMManufacturer)
+}
+
+// TestOrderFinalizeHandler_Endorse01RecordsTPMDescription_TCGEKProfile_3_2_9:
+// the TPM model and firmware version the device asserts (TCG EK Credential
+// Profile v2.6 §3.2.9) and its TPM specification attribute reach the EK
+// certificate request unchanged.
+func TestOrderFinalizeHandler_Endorse01RecordsTPMDescription_TCGEKProfile_3_2_9(t *testing.T) {
+	f := newEndorse01Fixture(t)
+	template := &x509.CertificateRequest{Subject: pkix.Name{CommonName: "node-01-ek"}}
+
+	resp := f.finalize(t, createEndorse01CSR(t, template, endorse01CSRKey(t)))
+
+	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+	require.NotNil(t, f.mockCA.lastEKRequest)
+	assert.Equal(t, testEndorseTPMModel, f.mockCA.lastEKRequest.TPMModel)
+	assert.Equal(t, testEndorseTPMFirmwareVersion, f.mockCA.lastEKRequest.TPMFirmwareVersion)
+	require.NotNil(t, f.mockCA.lastEKRequest.TPMSpecification)
+	assert.Equal(t, testEndorseTPMSpecification, *f.mockCA.lastEKRequest.TPMSpecification)
+}
+
+// TestOrderFinalizeHandler_Endorse01RefusesMissingTPMDescription_TCGEKProfile_3_2_9:
+// a request without the TPM model, firmware version (§3.2.9) or TPM
+// specification attribute is refused with badCSR and nothing is issued; the
+// CA never defaults them.
+func TestOrderFinalizeHandler_Endorse01RefusesMissingTPMDescription_TCGEKProfile_3_2_9(t *testing.T) {
+	template := &x509.CertificateRequest{Subject: pkix.Name{CommonName: "node-01-ek"}}
+	manufacturer := pkix.AttributeTypeAndValue{Type: ca.OIDTCGAttributeTPMManufacturer, Value: testEndorseTPMManufacturer}
+	model := pkix.AttributeTypeAndValue{Type: ca.OIDTCGAttributeTPMModel, Value: testEndorseTPMModel}
+	firmware := pkix.AttributeTypeAndValue{Type: ca.OIDTCGAttributeTPMVersion, Value: testEndorseTPMFirmwareVersion}
+	cases := []struct {
+		name       string
+		attributes []pkix.AttributeTypeAndValue
+		spec       *ca.TCGTPMSpecification
+	}{
+		{"no model", []pkix.AttributeTypeAndValue{manufacturer, firmware}, &testEndorseTPMSpecification},
+		{"no firmware version", []pkix.AttributeTypeAndValue{manufacturer, model}, &testEndorseTPMSpecification},
+		{"no TPM specification", []pkix.AttributeTypeAndValue{manufacturer, model, firmware}, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newEndorse01Fixture(t)
+
+			resp := f.finalize(t, createEndorse01CSRWithTPM(t, template, endorse01CSRKey(t), tc.attributes, tc.spec))
+
+			assertErrorType(t, resp, common.ErrTypeBadCSR, http.StatusBadRequest)
+			assert.Nil(t, f.mockCA.lastEKRequest)
+		})
+	}
 }
 
 // TestOrderFinalizeHandler_Endorse01RefusesMissingOrMalformedManufacturer

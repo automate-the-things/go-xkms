@@ -635,7 +635,8 @@ func (m *integrationTPM) EKAttributes() (*KeyAttributes, error) {
 	}, nil
 }
 
-func (m *integrationTPM) TPMManufacturer() (string, error) { return testTPMManufacturer, nil }
+func (m *integrationTPM) TPMManufacturer() (string, error)         { return testTPMManufacturer, nil }
+func (m *integrationTPM) TPMDescription() (*TPMDescription, error) { return testTPMDescription(), nil }
 
 func (m *integrationTPM) IAKAttributes() (*KeyAttributes, error) {
 	return m.iakAttrs, nil
@@ -839,6 +840,17 @@ func TestClient_RequestEndorsementKeyCertificate_FullFlow(t *testing.T) {
 	manufacturer, err := ca.TCGTPMManufacturerFromCSR(csr)
 	require.NoError(t, err)
 	assert.Equal(t, testTPMManufacturer, manufacturer)
+
+	// It also names the TPM's model and firmware version (TCG EK Credential
+	// Profile v2.6 §3.2.9) and carries its TPM specification attribute,
+	// which the CA refuses to default.
+	model, firmware, err := ca.TCGTPMModelFromCSR(csr)
+	require.NoError(t, err)
+	assert.Equal(t, testTPMDescription().Model, model)
+	assert.Equal(t, testTPMDescription().FirmwareVersion, firmware)
+	spec, err := ca.TCGTPMSpecificationFromCSR(csr)
+	require.NoError(t, err)
+	assert.Equal(t, testTPMDescription().Specification, *spec)
 }
 
 // TestClient_RequestEndorsementKeyCertificate_ManufacturerUnavailable covers
@@ -881,6 +893,49 @@ type manufacturerlessTPM struct {
 
 func (m *manufacturerlessTPM) TPMManufacturer() (string, error) {
 	return "", caerrors.NotFoundError("TPM manufacturer not available")
+}
+
+// TestClient_RequestEndorsementKeyCertificate_TPMDescriptionUnavailable: a
+// TPM that cannot report its model, firmware version and TPM specification
+// is refused before an order is opened, because the CA refuses an EK
+// certificate request without them (TCG EK Credential Profile v2.6 §3.2.9).
+func TestClient_RequestEndorsementKeyCertificate_TPMDescriptionUnavailable(t *testing.T) {
+	server := newFullACMEMockServer(t)
+	defer server.Close()
+
+	client := createRealClientWithMockServer(t, server)
+	defer func() { _ = client.Close() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	_, err := client.RegisterAccount()
+	require.NoError(t, err)
+
+	config := &EnrollmentConfig{
+		Challenge: "endorse-01",
+		IPAddress: "192.168.1.1",
+		Port:      "19994",
+		TPMModule: &undescribedTPM{integrationTPM: newIntegrationTPM(t)},
+		Timeout:   10 * time.Second,
+	}
+
+	cert, err := client.RequestEndorsementKeyCertificate(ctx, config)
+	assert.Nil(t, cert)
+	var caErr *caerrors.TrustedCAError
+	require.ErrorAs(t, err, &caErr)
+	assert.Equal(t, caerrors.BadCSR, caErr.Type)
+	assert.NotContains(t, server.requestLog, "POST /acme/new-order")
+}
+
+// undescribedTPM is a TPM that reports no model, firmware version or TPM
+// specification.
+type undescribedTPM struct {
+	*integrationTPM
+}
+
+func (m *undescribedTPM) TPMDescription() (*TPMDescription, error) {
+	return nil, caerrors.NotFoundError("TPM description not available")
 }
 
 // TestClient_RegisterAccount tests account registration
