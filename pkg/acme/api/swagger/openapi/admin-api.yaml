@@ -599,8 +599,10 @@ paths:
         shows in its QR code (EK, MAC and nonce). The approval is the
         caller's endorsement of the device: the device's endorse-01 order,
         finalized with the same request, takes it once, and its EK
-        certificate names the approving admin. Gated on acme_eab:create (the
-        endorser authority) until go-qrdb ships the endorse permission.
+        certificate names the approving admin. Gated on the endorse
+        permission acme_endorsements:approve, which xkms registers in
+        go-qrdb's IAM registry and grants to Admin; acme_eab:create does not
+        reach it.
       operationId: approveTenantEndorsement
       parameters:
         - $ref: '#/components/parameters/TenantIdParam'
