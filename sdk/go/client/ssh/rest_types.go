@@ -31,7 +31,8 @@ type restImportRequest struct {
 
 // restSignRequest is the JSON body of POST /keys/.../sign.
 type restSignRequest struct {
-	Digest []byte `json:"digest"`
+	Digest    []byte `json:"digest"`
+	Algorithm string `json:"algorithm,omitempty"`
 }
 
 // restSignResponse is the JSON body returned by the sign endpoint. It

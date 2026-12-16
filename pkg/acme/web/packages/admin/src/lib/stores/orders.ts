@@ -26,10 +26,10 @@ export async function fetchOrders(params?: {
   }
 }
 
-export async function fetchOrder(id: string): Promise<void> {
+export async function fetchOrder(id: string, accountId: string): Promise<void> {
   ordersLoading.set(true);
   try {
-    const order = await adminApi.getOrder(id);
+    const order = await adminApi.getOrder(id, accountId);
     selectedOrder.set(order);
   } catch (e) {
     notifyError(`Failed to fetch order: ${(e as Error).message}`);

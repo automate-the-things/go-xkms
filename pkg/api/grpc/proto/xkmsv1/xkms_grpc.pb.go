@@ -23,223 +23,242 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	KeystoreService_Health_FullMethodName                       = "/xkms.v1.KeystoreService/Health"
-	KeystoreService_ListBackends_FullMethodName                 = "/xkms.v1.KeystoreService/ListBackends"
-	KeystoreService_GetBackendInfo_FullMethodName               = "/xkms.v1.KeystoreService/GetBackendInfo"
-	KeystoreService_GenerateKey_FullMethodName                  = "/xkms.v1.KeystoreService/GenerateKey"
-	KeystoreService_ListKeys_FullMethodName                     = "/xkms.v1.KeystoreService/ListKeys"
-	KeystoreService_GetKey_FullMethodName                       = "/xkms.v1.KeystoreService/GetKey"
-	KeystoreService_Sign_FullMethodName                         = "/xkms.v1.KeystoreService/Sign"
-	KeystoreService_Verify_FullMethodName                       = "/xkms.v1.KeystoreService/Verify"
-	KeystoreService_DeleteKey_FullMethodName                    = "/xkms.v1.KeystoreService/DeleteKey"
-	KeystoreService_RotateKey_FullMethodName                    = "/xkms.v1.KeystoreService/RotateKey"
-	KeystoreService_CreateOTAImageKey_FullMethodName            = "/xkms.v1.KeystoreService/CreateOTAImageKey"
-	KeystoreService_RotateOTAImageKey_FullMethodName            = "/xkms.v1.KeystoreService/RotateOTAImageKey"
-	KeystoreService_SignOTAImage_FullMethodName                 = "/xkms.v1.KeystoreService/SignOTAImage"
-	KeystoreService_ListKeyVersions_FullMethodName              = "/xkms.v1.KeystoreService/ListKeyVersions"
-	KeystoreService_EnableKeyVersion_FullMethodName             = "/xkms.v1.KeystoreService/EnableKeyVersion"
-	KeystoreService_DisableKeyVersion_FullMethodName            = "/xkms.v1.KeystoreService/DisableKeyVersion"
-	KeystoreService_EnableAllKeyVersions_FullMethodName         = "/xkms.v1.KeystoreService/EnableAllKeyVersions"
-	KeystoreService_DisableAllKeyVersions_FullMethodName        = "/xkms.v1.KeystoreService/DisableAllKeyVersions"
-	KeystoreService_RetireKeyVersion_FullMethodName             = "/xkms.v1.KeystoreService/RetireKeyVersion"
-	KeystoreService_RotateScopeKeys_FullMethodName              = "/xkms.v1.KeystoreService/RotateScopeKeys"
-	KeystoreService_Encrypt_FullMethodName                      = "/xkms.v1.KeystoreService/Encrypt"
-	KeystoreService_Decrypt_FullMethodName                      = "/xkms.v1.KeystoreService/Decrypt"
-	KeystoreService_EncryptAsym_FullMethodName                  = "/xkms.v1.KeystoreService/EncryptAsym"
-	KeystoreService_Rewrap_FullMethodName                       = "/xkms.v1.KeystoreService/Rewrap"
-	KeystoreService_EncryptBatch_FullMethodName                 = "/xkms.v1.KeystoreService/EncryptBatch"
-	KeystoreService_DecryptBatch_FullMethodName                 = "/xkms.v1.KeystoreService/DecryptBatch"
-	KeystoreService_GenerateDataKey_FullMethodName              = "/xkms.v1.KeystoreService/GenerateDataKey"
-	KeystoreService_GenerateWrappedDataKey_FullMethodName       = "/xkms.v1.KeystoreService/GenerateWrappedDataKey"
-	KeystoreService_GenerateHMAC_FullMethodName                 = "/xkms.v1.KeystoreService/GenerateHMAC"
-	KeystoreService_VerifyHMAC_FullMethodName                   = "/xkms.v1.KeystoreService/VerifyHMAC"
-	KeystoreService_GenerateRandom_FullMethodName               = "/xkms.v1.KeystoreService/GenerateRandom"
-	KeystoreService_Hash_FullMethodName                         = "/xkms.v1.KeystoreService/Hash"
-	KeystoreService_GetPublicKey_FullMethodName                 = "/xkms.v1.KeystoreService/GetPublicKey"
-	KeystoreService_RevokeKey_FullMethodName                    = "/xkms.v1.KeystoreService/RevokeKey"
-	KeystoreService_UpdateKeyStatus_FullMethodName              = "/xkms.v1.KeystoreService/UpdateKeyStatus"
-	KeystoreService_GetKeyMetadata_FullMethodName               = "/xkms.v1.KeystoreService/GetKeyMetadata"
-	KeystoreService_UpdateKeyMetadata_FullMethodName            = "/xkms.v1.KeystoreService/UpdateKeyMetadata"
-	KeystoreService_SetKeyPolicy_FullMethodName                 = "/xkms.v1.KeystoreService/SetKeyPolicy"
-	KeystoreService_GetKeyPolicy_FullMethodName                 = "/xkms.v1.KeystoreService/GetKeyPolicy"
-	KeystoreService_DeleteKeyPolicy_FullMethodName              = "/xkms.v1.KeystoreService/DeleteKeyPolicy"
-	KeystoreService_SetKeyRotationPolicy_FullMethodName         = "/xkms.v1.KeystoreService/SetKeyRotationPolicy"
-	KeystoreService_GetKeyRotationPolicy_FullMethodName         = "/xkms.v1.KeystoreService/GetKeyRotationPolicy"
-	KeystoreService_DeleteKeyRotationPolicy_FullMethodName      = "/xkms.v1.KeystoreService/DeleteKeyRotationPolicy"
-	KeystoreService_GetSupportedAlgorithms_FullMethodName       = "/xkms.v1.KeystoreService/GetSupportedAlgorithms"
-	KeystoreService_BackendStatus_FullMethodName                = "/xkms.v1.KeystoreService/BackendStatus"
-	KeystoreService_BackendTest_FullMethodName                  = "/xkms.v1.KeystoreService/BackendTest"
-	KeystoreService_SetKeySafety_FullMethodName                 = "/xkms.v1.KeystoreService/SetKeySafety"
-	KeystoreService_ClearKeySafety_FullMethodName               = "/xkms.v1.KeystoreService/ClearKeySafety"
-	KeystoreService_SafetyCheck_FullMethodName                  = "/xkms.v1.KeystoreService/SafetyCheck"
-	KeystoreService_SafetyReport_FullMethodName                 = "/xkms.v1.KeystoreService/SafetyReport"
-	KeystoreService_DeriveKey_FullMethodName                    = "/xkms.v1.KeystoreService/DeriveKey"
-	KeystoreService_DeriveKeyECDH_FullMethodName                = "/xkms.v1.KeystoreService/DeriveKeyECDH"
-	KeystoreService_DeriveKeyECDHSecure_FullMethodName          = "/xkms.v1.KeystoreService/DeriveKeyECDHSecure"
-	KeystoreService_UseResidentKey_FullMethodName               = "/xkms.v1.KeystoreService/UseResidentKey"
-	KeystoreService_DestroyResidentKey_FullMethodName           = "/xkms.v1.KeystoreService/DestroyResidentKey"
-	KeystoreService_GenerateEphemeralECDH_FullMethodName        = "/xkms.v1.KeystoreService/GenerateEphemeralECDH"
-	KeystoreService_SaveCert_FullMethodName                     = "/xkms.v1.KeystoreService/SaveCert"
-	KeystoreService_GetCert_FullMethodName                      = "/xkms.v1.KeystoreService/GetCert"
-	KeystoreService_DeleteCert_FullMethodName                   = "/xkms.v1.KeystoreService/DeleteCert"
-	KeystoreService_ListCerts_FullMethodName                    = "/xkms.v1.KeystoreService/ListCerts"
-	KeystoreService_CertExists_FullMethodName                   = "/xkms.v1.KeystoreService/CertExists"
-	KeystoreService_SaveCertChain_FullMethodName                = "/xkms.v1.KeystoreService/SaveCertChain"
-	KeystoreService_GetCertChain_FullMethodName                 = "/xkms.v1.KeystoreService/GetCertChain"
-	KeystoreService_GetTLSCertificate_FullMethodName            = "/xkms.v1.KeystoreService/GetTLSCertificate"
-	KeystoreService_GetImportParameters_FullMethodName          = "/xkms.v1.KeystoreService/GetImportParameters"
-	KeystoreService_WrapKey_FullMethodName                      = "/xkms.v1.KeystoreService/WrapKey"
-	KeystoreService_UnwrapKey_FullMethodName                    = "/xkms.v1.KeystoreService/UnwrapKey"
-	KeystoreService_WrapKeyByID_FullMethodName                  = "/xkms.v1.KeystoreService/WrapKeyByID"
-	KeystoreService_UnwrapKeyByID_FullMethodName                = "/xkms.v1.KeystoreService/UnwrapKeyByID"
-	KeystoreService_ImportKey_FullMethodName                    = "/xkms.v1.KeystoreService/ImportKey"
-	KeystoreService_ExportKey_FullMethodName                    = "/xkms.v1.KeystoreService/ExportKey"
-	KeystoreService_ExportKeyMaterial_FullMethodName            = "/xkms.v1.KeystoreService/ExportKeyMaterial"
-	KeystoreService_CopyKey_FullMethodName                      = "/xkms.v1.KeystoreService/CopyKey"
-	KeystoreService_Seal_FullMethodName                         = "/xkms.v1.KeystoreService/Seal"
-	KeystoreService_Unseal_FullMethodName                       = "/xkms.v1.KeystoreService/Unseal"
-	KeystoreService_CanSeal_FullMethodName                      = "/xkms.v1.KeystoreService/CanSeal"
-	KeystoreService_AttestKey_FullMethodName                    = "/xkms.v1.KeystoreService/AttestKey"
-	KeystoreService_FrostGenerateKey_FullMethodName             = "/xkms.v1.KeystoreService/FrostGenerateKey"
-	KeystoreService_FrostImportKey_FullMethodName               = "/xkms.v1.KeystoreService/FrostImportKey"
-	KeystoreService_FrostListKeys_FullMethodName                = "/xkms.v1.KeystoreService/FrostListKeys"
-	KeystoreService_FrostGetKey_FullMethodName                  = "/xkms.v1.KeystoreService/FrostGetKey"
-	KeystoreService_FrostDeleteKey_FullMethodName               = "/xkms.v1.KeystoreService/FrostDeleteKey"
-	KeystoreService_FrostGenerateNonces_FullMethodName          = "/xkms.v1.KeystoreService/FrostGenerateNonces"
-	KeystoreService_FrostSignRound_FullMethodName               = "/xkms.v1.KeystoreService/FrostSignRound"
-	KeystoreService_FrostAggregate_FullMethodName               = "/xkms.v1.KeystoreService/FrostAggregate"
-	KeystoreService_FrostVerify_FullMethodName                  = "/xkms.v1.KeystoreService/FrostVerify"
-	KeystoreService_GetCABundle_FullMethodName                  = "/xkms.v1.KeystoreService/GetCABundle"
-	KeystoreService_GetCACertificate_FullMethodName             = "/xkms.v1.KeystoreService/GetCACertificate"
-	KeystoreService_SignCSR_FullMethodName                      = "/xkms.v1.KeystoreService/SignCSR"
-	KeystoreService_IssueCertificate_FullMethodName             = "/xkms.v1.KeystoreService/IssueCertificate"
-	KeystoreService_RevokeCertificate_FullMethodName            = "/xkms.v1.KeystoreService/RevokeCertificate"
-	KeystoreService_GenerateCRL_FullMethodName                  = "/xkms.v1.KeystoreService/GenerateCRL"
-	KeystoreService_IsRevoked_FullMethodName                    = "/xkms.v1.KeystoreService/IsRevoked"
-	KeystoreService_IssueEKCertificate_FullMethodName           = "/xkms.v1.KeystoreService/IssueEKCertificate"
-	KeystoreService_IssueAKCertificate_FullMethodName           = "/xkms.v1.KeystoreService/IssueAKCertificate"
-	KeystoreService_SignTCGCSR_FullMethodName                   = "/xkms.v1.KeystoreService/SignTCGCSR"
-	KeystoreService_EnrollDevice_FullMethodName                 = "/xkms.v1.KeystoreService/EnrollDevice"
-	KeystoreService_IssueLAKCertificate_FullMethodName          = "/xkms.v1.KeystoreService/IssueLAKCertificate"
-	KeystoreService_BootstrapListenerKeys_FullMethodName        = "/xkms.v1.KeystoreService/BootstrapListenerKeys"
-	KeystoreService_SetSOPIN_FullMethodName                     = "/xkms.v1.KeystoreService/SetSOPIN"
-	KeystoreService_SetUserPIN_FullMethodName                   = "/xkms.v1.KeystoreService/SetUserPIN"
-	KeystoreService_ChangeSOPIN_FullMethodName                  = "/xkms.v1.KeystoreService/ChangeSOPIN"
-	KeystoreService_ChangeUserPIN_FullMethodName                = "/xkms.v1.KeystoreService/ChangeUserPIN"
-	KeystoreService_VerifySOPIN_FullMethodName                  = "/xkms.v1.KeystoreService/VerifySOPIN"
-	KeystoreService_VerifyUserPIN_FullMethodName                = "/xkms.v1.KeystoreService/VerifyUserPIN"
-	KeystoreService_GetLockoutStatus_FullMethodName             = "/xkms.v1.KeystoreService/GetLockoutStatus"
-	KeystoreService_ResetLockout_FullMethodName                 = "/xkms.v1.KeystoreService/ResetLockout"
-	KeystoreService_ListPIVSlots_FullMethodName                 = "/xkms.v1.KeystoreService/ListPIVSlots"
-	KeystoreService_GetPIVCertificate_FullMethodName            = "/xkms.v1.KeystoreService/GetPIVCertificate"
-	KeystoreService_StorePIVCertificate_FullMethodName          = "/xkms.v1.KeystoreService/StorePIVCertificate"
-	KeystoreService_DeletePIVCertificate_FullMethodName         = "/xkms.v1.KeystoreService/DeletePIVCertificate"
-	KeystoreService_GeneratePIVKey_FullMethodName               = "/xkms.v1.KeystoreService/GeneratePIVKey"
-	KeystoreService_ImportPIVCertificate_FullMethodName         = "/xkms.v1.KeystoreService/ImportPIVCertificate"
-	KeystoreService_ExportPIVCertificate_FullMethodName         = "/xkms.v1.KeystoreService/ExportPIVCertificate"
-	KeystoreService_GeneratePIVCSR_FullMethodName               = "/xkms.v1.KeystoreService/GeneratePIVCSR"
-	KeystoreService_Algorithms_FullMethodName                   = "/xkms.v1.KeystoreService/Algorithms"
-	KeystoreService_CreateTenant_FullMethodName                 = "/xkms.v1.KeystoreService/CreateTenant"
-	KeystoreService_GetTenant_FullMethodName                    = "/xkms.v1.KeystoreService/GetTenant"
-	KeystoreService_ListTenants_FullMethodName                  = "/xkms.v1.KeystoreService/ListTenants"
-	KeystoreService_DeleteTenant_FullMethodName                 = "/xkms.v1.KeystoreService/DeleteTenant"
-	KeystoreService_UpdateTenantEntitlements_FullMethodName     = "/xkms.v1.KeystoreService/UpdateTenantEntitlements"
-	KeystoreService_UpdateTenantQuotas_FullMethodName           = "/xkms.v1.KeystoreService/UpdateTenantQuotas"
-	KeystoreService_PasswordAdd_FullMethodName                  = "/xkms.v1.KeystoreService/PasswordAdd"
-	KeystoreService_PasswordGet_FullMethodName                  = "/xkms.v1.KeystoreService/PasswordGet"
-	KeystoreService_PasswordList_FullMethodName                 = "/xkms.v1.KeystoreService/PasswordList"
-	KeystoreService_PasswordUpdate_FullMethodName               = "/xkms.v1.KeystoreService/PasswordUpdate"
-	KeystoreService_PasswordDelete_FullMethodName               = "/xkms.v1.KeystoreService/PasswordDelete"
-	KeystoreService_PasswordStoreUnlock_FullMethodName          = "/xkms.v1.KeystoreService/PasswordStoreUnlock"
-	KeystoreService_PasswordVaultStatus_FullMethodName          = "/xkms.v1.KeystoreService/PasswordVaultStatus"
-	KeystoreService_PasswordVaultEnroll_FullMethodName          = "/xkms.v1.KeystoreService/PasswordVaultEnroll"
-	KeystoreService_PasswordVaultRotate_FullMethodName          = "/xkms.v1.KeystoreService/PasswordVaultRotate"
-	KeystoreService_PasswordVaultRemoveFactor_FullMethodName    = "/xkms.v1.KeystoreService/PasswordVaultRemoveFactor"
-	KeystoreService_PasswordVaultRecover_FullMethodName         = "/xkms.v1.KeystoreService/PasswordVaultRecover"
-	KeystoreService_PasswordStoreLock_FullMethodName            = "/xkms.v1.KeystoreService/PasswordStoreLock"
-	KeystoreService_PasswordStoreStatus_FullMethodName          = "/xkms.v1.KeystoreService/PasswordStoreStatus"
-	KeystoreService_PasswordGenerate_FullMethodName             = "/xkms.v1.KeystoreService/PasswordGenerate"
-	KeystoreService_PasswordStoreSetAccessMode_FullMethodName   = "/xkms.v1.KeystoreService/PasswordStoreSetAccessMode"
-	KeystoreService_TPMPolicyCreate_FullMethodName              = "/xkms.v1.KeystoreService/TPMPolicyCreate"
-	KeystoreService_TPMPolicyGet_FullMethodName                 = "/xkms.v1.KeystoreService/TPMPolicyGet"
-	KeystoreService_TPMPolicyList_FullMethodName                = "/xkms.v1.KeystoreService/TPMPolicyList"
-	KeystoreService_TPMPolicyUpdate_FullMethodName              = "/xkms.v1.KeystoreService/TPMPolicyUpdate"
-	KeystoreService_TPMPolicyRevoke_FullMethodName              = "/xkms.v1.KeystoreService/TPMPolicyRevoke"
-	KeystoreService_TPMPolicyVerify_FullMethodName              = "/xkms.v1.KeystoreService/TPMPolicyVerify"
-	KeystoreService_TPMPolicyDelete_FullMethodName              = "/xkms.v1.KeystoreService/TPMPolicyDelete"
-	KeystoreService_TPMPolicyObjects_FullMethodName             = "/xkms.v1.KeystoreService/TPMPolicyObjects"
-	KeystoreService_TPMPolicySetAutoUnseal_FullMethodName       = "/xkms.v1.KeystoreService/TPMPolicySetAutoUnseal"
-	KeystoreService_TPMPolicySetDescription_FullMethodName      = "/xkms.v1.KeystoreService/TPMPolicySetDescription"
-	KeystoreService_TPMObjectPolicy_FullMethodName              = "/xkms.v1.KeystoreService/TPMObjectPolicy"
-	KeystoreService_TPMPolicyRotateAuthority_FullMethodName     = "/xkms.v1.KeystoreService/TPMPolicyRotateAuthority"
-	KeystoreService_GetTenantTPMMode_FullMethodName             = "/xkms.v1.KeystoreService/GetTenantTPMMode"
-	KeystoreService_SetTenantTPMMode_FullMethodName             = "/xkms.v1.KeystoreService/SetTenantTPMMode"
-	KeystoreService_TenantVTPMStatus_FullMethodName             = "/xkms.v1.KeystoreService/TenantVTPMStatus"
-	KeystoreService_TenantVTPMStart_FullMethodName              = "/xkms.v1.KeystoreService/TenantVTPMStart"
-	KeystoreService_TenantVTPMStop_FullMethodName               = "/xkms.v1.KeystoreService/TenantVTPMStop"
-	KeystoreService_TrustRootList_FullMethodName                = "/xkms.v1.KeystoreService/TrustRootList"
-	KeystoreService_TrustRootGet_FullMethodName                 = "/xkms.v1.KeystoreService/TrustRootGet"
-	KeystoreService_TrustRootImport_FullMethodName              = "/xkms.v1.KeystoreService/TrustRootImport"
-	KeystoreService_TrustRootQuarantine_FullMethodName          = "/xkms.v1.KeystoreService/TrustRootQuarantine"
-	KeystoreService_TrustRootRemove_FullMethodName              = "/xkms.v1.KeystoreService/TrustRootRemove"
-	KeystoreService_OIDCCredentialCreate_FullMethodName         = "/xkms.v1.KeystoreService/OIDCCredentialCreate"
-	KeystoreService_OIDCCredentialImport_FullMethodName         = "/xkms.v1.KeystoreService/OIDCCredentialImport"
-	KeystoreService_OIDCCredentialGet_FullMethodName            = "/xkms.v1.KeystoreService/OIDCCredentialGet"
-	KeystoreService_OIDCCredentialList_FullMethodName           = "/xkms.v1.KeystoreService/OIDCCredentialList"
-	KeystoreService_OIDCCredentialDelete_FullMethodName         = "/xkms.v1.KeystoreService/OIDCCredentialDelete"
-	KeystoreService_OIDCCredentialRefresh_FullMethodName        = "/xkms.v1.KeystoreService/OIDCCredentialRefresh"
-	KeystoreService_OIDCCredentialGetAccessToken_FullMethodName = "/xkms.v1.KeystoreService/OIDCCredentialGetAccessToken"
-	KeystoreService_OIDCCredentialDeviceStart_FullMethodName    = "/xkms.v1.KeystoreService/OIDCCredentialDeviceStart"
-	KeystoreService_OIDCCredentialDevicePoll_FullMethodName     = "/xkms.v1.KeystoreService/OIDCCredentialDevicePoll"
-	KeystoreService_PeerAttestationChallenge_FullMethodName     = "/xkms.v1.KeystoreService/PeerAttestationChallenge"
-	KeystoreService_SubmitPeerAttestation_FullMethodName        = "/xkms.v1.KeystoreService/SubmitPeerAttestation"
-	KeystoreService_SetSigningKeyBinding_FullMethodName         = "/xkms.v1.KeystoreService/SetSigningKeyBinding"
-	KeystoreService_GetSigningKeyBinding_FullMethodName         = "/xkms.v1.KeystoreService/GetSigningKeyBinding"
-	KeystoreService_ListSigningKeyBindings_FullMethodName       = "/xkms.v1.KeystoreService/ListSigningKeyBindings"
-	KeystoreService_DeleteSigningKeyBinding_FullMethodName      = "/xkms.v1.KeystoreService/DeleteSigningKeyBinding"
-	KeystoreService_ResolveSigningKey_FullMethodName            = "/xkms.v1.KeystoreService/ResolveSigningKey"
-	KeystoreService_PKCS11StatePut_FullMethodName               = "/xkms.v1.KeystoreService/PKCS11StatePut"
-	KeystoreService_PKCS11StatePutIfAbsent_FullMethodName       = "/xkms.v1.KeystoreService/PKCS11StatePutIfAbsent"
-	KeystoreService_PKCS11StateCAS_FullMethodName               = "/xkms.v1.KeystoreService/PKCS11StateCAS"
-	KeystoreService_PKCS11StateCAD_FullMethodName               = "/xkms.v1.KeystoreService/PKCS11StateCAD"
-	KeystoreService_PKCS11StateGet_FullMethodName               = "/xkms.v1.KeystoreService/PKCS11StateGet"
-	KeystoreService_PKCS11StateDelete_FullMethodName            = "/xkms.v1.KeystoreService/PKCS11StateDelete"
-	KeystoreService_PKCS11StateList_FullMethodName              = "/xkms.v1.KeystoreService/PKCS11StateList"
-	KeystoreService_SealStorePut_FullMethodName                 = "/xkms.v1.KeystoreService/SealStorePut"
-	KeystoreService_SealStoreGet_FullMethodName                 = "/xkms.v1.KeystoreService/SealStoreGet"
-	KeystoreService_SealStoreDelete_FullMethodName              = "/xkms.v1.KeystoreService/SealStoreDelete"
-	KeystoreService_SealStoreList_FullMethodName                = "/xkms.v1.KeystoreService/SealStoreList"
-	KeystoreService_SealStoreReseal_FullMethodName              = "/xkms.v1.KeystoreService/SealStoreReseal"
-	KeystoreService_SealStoreStatus_FullMethodName              = "/xkms.v1.KeystoreService/SealStoreStatus"
-	KeystoreService_CreateUser_FullMethodName                   = "/xkms.v1.KeystoreService/CreateUser"
-	KeystoreService_ListUsers_FullMethodName                    = "/xkms.v1.KeystoreService/ListUsers"
-	KeystoreService_GetUser_FullMethodName                      = "/xkms.v1.KeystoreService/GetUser"
-	KeystoreService_DeleteUser_FullMethodName                   = "/xkms.v1.KeystoreService/DeleteUser"
-	KeystoreService_EnableUser_FullMethodName                   = "/xkms.v1.KeystoreService/EnableUser"
-	KeystoreService_DisableUser_FullMethodName                  = "/xkms.v1.KeystoreService/DisableUser"
-	KeystoreService_BindUserCert_FullMethodName                 = "/xkms.v1.KeystoreService/BindUserCert"
-	KeystoreService_ListUserCredentials_FullMethodName          = "/xkms.v1.KeystoreService/ListUserCredentials"
-	KeystoreService_BeginRegistration_FullMethodName            = "/xkms.v1.KeystoreService/BeginRegistration"
-	KeystoreService_FinishRegistration_FullMethodName           = "/xkms.v1.KeystoreService/FinishRegistration"
-	KeystoreService_BeginAuthentication_FullMethodName          = "/xkms.v1.KeystoreService/BeginAuthentication"
-	KeystoreService_FinishAuthentication_FullMethodName         = "/xkms.v1.KeystoreService/FinishAuthentication"
-	KeystoreService_GetInvite_FullMethodName                    = "/xkms.v1.KeystoreService/GetInvite"
-	KeystoreService_BeginInviteRegistration_FullMethodName      = "/xkms.v1.KeystoreService/BeginInviteRegistration"
-	KeystoreService_FinishInviteRegistration_FullMethodName     = "/xkms.v1.KeystoreService/FinishInviteRegistration"
-	KeystoreService_ActivateInvitePIV_FullMethodName            = "/xkms.v1.KeystoreService/ActivateInvitePIV"
-	KeystoreService_SSHGenerateKey_FullMethodName               = "/xkms.v1.KeystoreService/SSHGenerateKey"
-	KeystoreService_SSHImportKey_FullMethodName                 = "/xkms.v1.KeystoreService/SSHImportKey"
-	KeystoreService_SSHListKeys_FullMethodName                  = "/xkms.v1.KeystoreService/SSHListKeys"
-	KeystoreService_SSHGetKey_FullMethodName                    = "/xkms.v1.KeystoreService/SSHGetKey"
-	KeystoreService_SSHDeleteKey_FullMethodName                 = "/xkms.v1.KeystoreService/SSHDeleteKey"
-	KeystoreService_SSHExportPublic_FullMethodName              = "/xkms.v1.KeystoreService/SSHExportPublic"
-	KeystoreService_SSHSign_FullMethodName                      = "/xkms.v1.KeystoreService/SSHSign"
-	KeystoreService_SSHAddKnownHost_FullMethodName              = "/xkms.v1.KeystoreService/SSHAddKnownHost"
-	KeystoreService_SSHListKnownHosts_FullMethodName            = "/xkms.v1.KeystoreService/SSHListKnownHosts"
-	KeystoreService_SSHRemoveKnownHost_FullMethodName           = "/xkms.v1.KeystoreService/SSHRemoveKnownHost"
-	KeystoreService_SSHAddAuthorizedKey_FullMethodName          = "/xkms.v1.KeystoreService/SSHAddAuthorizedKey"
-	KeystoreService_SSHListAuthorizedKeys_FullMethodName        = "/xkms.v1.KeystoreService/SSHListAuthorizedKeys"
-	KeystoreService_SSHRemoveAuthorizedKey_FullMethodName       = "/xkms.v1.KeystoreService/SSHRemoveAuthorizedKey"
+	KeystoreService_Health_FullMethodName                           = "/xkms.v1.KeystoreService/Health"
+	KeystoreService_ListBackends_FullMethodName                     = "/xkms.v1.KeystoreService/ListBackends"
+	KeystoreService_GetBackendInfo_FullMethodName                   = "/xkms.v1.KeystoreService/GetBackendInfo"
+	KeystoreService_GenerateKey_FullMethodName                      = "/xkms.v1.KeystoreService/GenerateKey"
+	KeystoreService_ListKeys_FullMethodName                         = "/xkms.v1.KeystoreService/ListKeys"
+	KeystoreService_GetKey_FullMethodName                           = "/xkms.v1.KeystoreService/GetKey"
+	KeystoreService_Sign_FullMethodName                             = "/xkms.v1.KeystoreService/Sign"
+	KeystoreService_Verify_FullMethodName                           = "/xkms.v1.KeystoreService/Verify"
+	KeystoreService_DeleteKey_FullMethodName                        = "/xkms.v1.KeystoreService/DeleteKey"
+	KeystoreService_RotateKey_FullMethodName                        = "/xkms.v1.KeystoreService/RotateKey"
+	KeystoreService_CreateOTAImageKey_FullMethodName                = "/xkms.v1.KeystoreService/CreateOTAImageKey"
+	KeystoreService_RotateOTAImageKey_FullMethodName                = "/xkms.v1.KeystoreService/RotateOTAImageKey"
+	KeystoreService_ExportOTAImagePublicKey_FullMethodName          = "/xkms.v1.KeystoreService/ExportOTAImagePublicKey"
+	KeystoreService_SignOTAImage_FullMethodName                     = "/xkms.v1.KeystoreService/SignOTAImage"
+	KeystoreService_PairDevice_FullMethodName                       = "/xkms.v1.KeystoreService/PairDevice"
+	KeystoreService_RevokeDevice_FullMethodName                     = "/xkms.v1.KeystoreService/RevokeDevice"
+	KeystoreService_ShareDevice_FullMethodName                      = "/xkms.v1.KeystoreService/ShareDevice"
+	KeystoreService_UnshareDevice_FullMethodName                    = "/xkms.v1.KeystoreService/UnshareDevice"
+	KeystoreService_SyncDevices_FullMethodName                      = "/xkms.v1.KeystoreService/SyncDevices"
+	KeystoreService_ListKeyVersions_FullMethodName                  = "/xkms.v1.KeystoreService/ListKeyVersions"
+	KeystoreService_EnableKeyVersion_FullMethodName                 = "/xkms.v1.KeystoreService/EnableKeyVersion"
+	KeystoreService_DisableKeyVersion_FullMethodName                = "/xkms.v1.KeystoreService/DisableKeyVersion"
+	KeystoreService_EnableAllKeyVersions_FullMethodName             = "/xkms.v1.KeystoreService/EnableAllKeyVersions"
+	KeystoreService_DisableAllKeyVersions_FullMethodName            = "/xkms.v1.KeystoreService/DisableAllKeyVersions"
+	KeystoreService_RetireKeyVersion_FullMethodName                 = "/xkms.v1.KeystoreService/RetireKeyVersion"
+	KeystoreService_RotateScopeKeys_FullMethodName                  = "/xkms.v1.KeystoreService/RotateScopeKeys"
+	KeystoreService_Encrypt_FullMethodName                          = "/xkms.v1.KeystoreService/Encrypt"
+	KeystoreService_Decrypt_FullMethodName                          = "/xkms.v1.KeystoreService/Decrypt"
+	KeystoreService_EncryptAsym_FullMethodName                      = "/xkms.v1.KeystoreService/EncryptAsym"
+	KeystoreService_Rewrap_FullMethodName                           = "/xkms.v1.KeystoreService/Rewrap"
+	KeystoreService_EncryptBatch_FullMethodName                     = "/xkms.v1.KeystoreService/EncryptBatch"
+	KeystoreService_DecryptBatch_FullMethodName                     = "/xkms.v1.KeystoreService/DecryptBatch"
+	KeystoreService_GenerateDataKey_FullMethodName                  = "/xkms.v1.KeystoreService/GenerateDataKey"
+	KeystoreService_GenerateWrappedDataKey_FullMethodName           = "/xkms.v1.KeystoreService/GenerateWrappedDataKey"
+	KeystoreService_GenerateHMAC_FullMethodName                     = "/xkms.v1.KeystoreService/GenerateHMAC"
+	KeystoreService_VerifyHMAC_FullMethodName                       = "/xkms.v1.KeystoreService/VerifyHMAC"
+	KeystoreService_GenerateRandom_FullMethodName                   = "/xkms.v1.KeystoreService/GenerateRandom"
+	KeystoreService_Hash_FullMethodName                             = "/xkms.v1.KeystoreService/Hash"
+	KeystoreService_GetPublicKey_FullMethodName                     = "/xkms.v1.KeystoreService/GetPublicKey"
+	KeystoreService_RevokeKey_FullMethodName                        = "/xkms.v1.KeystoreService/RevokeKey"
+	KeystoreService_UpdateKeyStatus_FullMethodName                  = "/xkms.v1.KeystoreService/UpdateKeyStatus"
+	KeystoreService_ScheduleKeyDeletion_FullMethodName              = "/xkms.v1.KeystoreService/ScheduleKeyDeletion"
+	KeystoreService_CancelKeyDeletion_FullMethodName                = "/xkms.v1.KeystoreService/CancelKeyDeletion"
+	KeystoreService_GetKeyMetadata_FullMethodName                   = "/xkms.v1.KeystoreService/GetKeyMetadata"
+	KeystoreService_UpdateKeyMetadata_FullMethodName                = "/xkms.v1.KeystoreService/UpdateKeyMetadata"
+	KeystoreService_SetKeyPolicy_FullMethodName                     = "/xkms.v1.KeystoreService/SetKeyPolicy"
+	KeystoreService_GetKeyPolicy_FullMethodName                     = "/xkms.v1.KeystoreService/GetKeyPolicy"
+	KeystoreService_DeleteKeyPolicy_FullMethodName                  = "/xkms.v1.KeystoreService/DeleteKeyPolicy"
+	KeystoreService_SetKeyRotationPolicy_FullMethodName             = "/xkms.v1.KeystoreService/SetKeyRotationPolicy"
+	KeystoreService_GetKeyRotationPolicy_FullMethodName             = "/xkms.v1.KeystoreService/GetKeyRotationPolicy"
+	KeystoreService_DeleteKeyRotationPolicy_FullMethodName          = "/xkms.v1.KeystoreService/DeleteKeyRotationPolicy"
+	KeystoreService_GetSupportedAlgorithms_FullMethodName           = "/xkms.v1.KeystoreService/GetSupportedAlgorithms"
+	KeystoreService_BackendStatus_FullMethodName                    = "/xkms.v1.KeystoreService/BackendStatus"
+	KeystoreService_BackendTest_FullMethodName                      = "/xkms.v1.KeystoreService/BackendTest"
+	KeystoreService_SetKeySafety_FullMethodName                     = "/xkms.v1.KeystoreService/SetKeySafety"
+	KeystoreService_ClearKeySafety_FullMethodName                   = "/xkms.v1.KeystoreService/ClearKeySafety"
+	KeystoreService_SafetyCheck_FullMethodName                      = "/xkms.v1.KeystoreService/SafetyCheck"
+	KeystoreService_SafetyReport_FullMethodName                     = "/xkms.v1.KeystoreService/SafetyReport"
+	KeystoreService_DeriveKey_FullMethodName                        = "/xkms.v1.KeystoreService/DeriveKey"
+	KeystoreService_DeriveKeyECDH_FullMethodName                    = "/xkms.v1.KeystoreService/DeriveKeyECDH"
+	KeystoreService_DeriveKeyECDHSecure_FullMethodName              = "/xkms.v1.KeystoreService/DeriveKeyECDHSecure"
+	KeystoreService_UseResidentKey_FullMethodName                   = "/xkms.v1.KeystoreService/UseResidentKey"
+	KeystoreService_DestroyResidentKey_FullMethodName               = "/xkms.v1.KeystoreService/DestroyResidentKey"
+	KeystoreService_GenerateEphemeralECDH_FullMethodName            = "/xkms.v1.KeystoreService/GenerateEphemeralECDH"
+	KeystoreService_SaveCert_FullMethodName                         = "/xkms.v1.KeystoreService/SaveCert"
+	KeystoreService_GetCert_FullMethodName                          = "/xkms.v1.KeystoreService/GetCert"
+	KeystoreService_DeleteCert_FullMethodName                       = "/xkms.v1.KeystoreService/DeleteCert"
+	KeystoreService_ListCerts_FullMethodName                        = "/xkms.v1.KeystoreService/ListCerts"
+	KeystoreService_CertExists_FullMethodName                       = "/xkms.v1.KeystoreService/CertExists"
+	KeystoreService_SaveCertChain_FullMethodName                    = "/xkms.v1.KeystoreService/SaveCertChain"
+	KeystoreService_GetCertChain_FullMethodName                     = "/xkms.v1.KeystoreService/GetCertChain"
+	KeystoreService_GetTLSCertificate_FullMethodName                = "/xkms.v1.KeystoreService/GetTLSCertificate"
+	KeystoreService_GetImportParameters_FullMethodName              = "/xkms.v1.KeystoreService/GetImportParameters"
+	KeystoreService_WrapKey_FullMethodName                          = "/xkms.v1.KeystoreService/WrapKey"
+	KeystoreService_UnwrapKey_FullMethodName                        = "/xkms.v1.KeystoreService/UnwrapKey"
+	KeystoreService_WrapKeyByID_FullMethodName                      = "/xkms.v1.KeystoreService/WrapKeyByID"
+	KeystoreService_UnwrapKeyByID_FullMethodName                    = "/xkms.v1.KeystoreService/UnwrapKeyByID"
+	KeystoreService_ImportKey_FullMethodName                        = "/xkms.v1.KeystoreService/ImportKey"
+	KeystoreService_ExportKey_FullMethodName                        = "/xkms.v1.KeystoreService/ExportKey"
+	KeystoreService_ExportKeyMaterial_FullMethodName                = "/xkms.v1.KeystoreService/ExportKeyMaterial"
+	KeystoreService_CopyKey_FullMethodName                          = "/xkms.v1.KeystoreService/CopyKey"
+	KeystoreService_Seal_FullMethodName                             = "/xkms.v1.KeystoreService/Seal"
+	KeystoreService_Unseal_FullMethodName                           = "/xkms.v1.KeystoreService/Unseal"
+	KeystoreService_CanSeal_FullMethodName                          = "/xkms.v1.KeystoreService/CanSeal"
+	KeystoreService_AttestKey_FullMethodName                        = "/xkms.v1.KeystoreService/AttestKey"
+	KeystoreService_FrostGenerateKey_FullMethodName                 = "/xkms.v1.KeystoreService/FrostGenerateKey"
+	KeystoreService_FrostImportKey_FullMethodName                   = "/xkms.v1.KeystoreService/FrostImportKey"
+	KeystoreService_FrostListKeys_FullMethodName                    = "/xkms.v1.KeystoreService/FrostListKeys"
+	KeystoreService_FrostGetKey_FullMethodName                      = "/xkms.v1.KeystoreService/FrostGetKey"
+	KeystoreService_FrostDeleteKey_FullMethodName                   = "/xkms.v1.KeystoreService/FrostDeleteKey"
+	KeystoreService_FrostGenerateNonces_FullMethodName              = "/xkms.v1.KeystoreService/FrostGenerateNonces"
+	KeystoreService_FrostSignRound_FullMethodName                   = "/xkms.v1.KeystoreService/FrostSignRound"
+	KeystoreService_FrostAggregate_FullMethodName                   = "/xkms.v1.KeystoreService/FrostAggregate"
+	KeystoreService_FrostVerify_FullMethodName                      = "/xkms.v1.KeystoreService/FrostVerify"
+	KeystoreService_GetCABundle_FullMethodName                      = "/xkms.v1.KeystoreService/GetCABundle"
+	KeystoreService_GetCACertificate_FullMethodName                 = "/xkms.v1.KeystoreService/GetCACertificate"
+	KeystoreService_SignCSR_FullMethodName                          = "/xkms.v1.KeystoreService/SignCSR"
+	KeystoreService_IssueCertificate_FullMethodName                 = "/xkms.v1.KeystoreService/IssueCertificate"
+	KeystoreService_RevokeCertificate_FullMethodName                = "/xkms.v1.KeystoreService/RevokeCertificate"
+	KeystoreService_GenerateCRL_FullMethodName                      = "/xkms.v1.KeystoreService/GenerateCRL"
+	KeystoreService_IsRevoked_FullMethodName                        = "/xkms.v1.KeystoreService/IsRevoked"
+	KeystoreService_IssueEKCertificate_FullMethodName               = "/xkms.v1.KeystoreService/IssueEKCertificate"
+	KeystoreService_IssueAKCertificate_FullMethodName               = "/xkms.v1.KeystoreService/IssueAKCertificate"
+	KeystoreService_SignTCGCSR_FullMethodName                       = "/xkms.v1.KeystoreService/SignTCGCSR"
+	KeystoreService_EnrollDevice_FullMethodName                     = "/xkms.v1.KeystoreService/EnrollDevice"
+	KeystoreService_CompleteDeviceEnrollment_FullMethodName         = "/xkms.v1.KeystoreService/CompleteDeviceEnrollment"
+	KeystoreService_IssueLAKCertificate_FullMethodName              = "/xkms.v1.KeystoreService/IssueLAKCertificate"
+	KeystoreService_BootstrapListenerKeys_FullMethodName            = "/xkms.v1.KeystoreService/BootstrapListenerKeys"
+	KeystoreService_SetSOPIN_FullMethodName                         = "/xkms.v1.KeystoreService/SetSOPIN"
+	KeystoreService_SetUserPIN_FullMethodName                       = "/xkms.v1.KeystoreService/SetUserPIN"
+	KeystoreService_ChangeSOPIN_FullMethodName                      = "/xkms.v1.KeystoreService/ChangeSOPIN"
+	KeystoreService_ChangeUserPIN_FullMethodName                    = "/xkms.v1.KeystoreService/ChangeUserPIN"
+	KeystoreService_VerifySOPIN_FullMethodName                      = "/xkms.v1.KeystoreService/VerifySOPIN"
+	KeystoreService_VerifyUserPIN_FullMethodName                    = "/xkms.v1.KeystoreService/VerifyUserPIN"
+	KeystoreService_GetLockoutStatus_FullMethodName                 = "/xkms.v1.KeystoreService/GetLockoutStatus"
+	KeystoreService_ResetLockout_FullMethodName                     = "/xkms.v1.KeystoreService/ResetLockout"
+	KeystoreService_ListPIVSlots_FullMethodName                     = "/xkms.v1.KeystoreService/ListPIVSlots"
+	KeystoreService_GetPIVCertificate_FullMethodName                = "/xkms.v1.KeystoreService/GetPIVCertificate"
+	KeystoreService_StorePIVCertificate_FullMethodName              = "/xkms.v1.KeystoreService/StorePIVCertificate"
+	KeystoreService_DeletePIVCertificate_FullMethodName             = "/xkms.v1.KeystoreService/DeletePIVCertificate"
+	KeystoreService_GeneratePIVKey_FullMethodName                   = "/xkms.v1.KeystoreService/GeneratePIVKey"
+	KeystoreService_ImportPIVCertificate_FullMethodName             = "/xkms.v1.KeystoreService/ImportPIVCertificate"
+	KeystoreService_ExportPIVCertificate_FullMethodName             = "/xkms.v1.KeystoreService/ExportPIVCertificate"
+	KeystoreService_GeneratePIVCSR_FullMethodName                   = "/xkms.v1.KeystoreService/GeneratePIVCSR"
+	KeystoreService_Algorithms_FullMethodName                       = "/xkms.v1.KeystoreService/Algorithms"
+	KeystoreService_CreateTenant_FullMethodName                     = "/xkms.v1.KeystoreService/CreateTenant"
+	KeystoreService_GetTenant_FullMethodName                        = "/xkms.v1.KeystoreService/GetTenant"
+	KeystoreService_ListTenants_FullMethodName                      = "/xkms.v1.KeystoreService/ListTenants"
+	KeystoreService_DeleteTenant_FullMethodName                     = "/xkms.v1.KeystoreService/DeleteTenant"
+	KeystoreService_UpdateTenantEntitlements_FullMethodName         = "/xkms.v1.KeystoreService/UpdateTenantEntitlements"
+	KeystoreService_UpdateTenantQuotas_FullMethodName               = "/xkms.v1.KeystoreService/UpdateTenantQuotas"
+	KeystoreService_PasswordAdd_FullMethodName                      = "/xkms.v1.KeystoreService/PasswordAdd"
+	KeystoreService_PasswordGet_FullMethodName                      = "/xkms.v1.KeystoreService/PasswordGet"
+	KeystoreService_PasswordList_FullMethodName                     = "/xkms.v1.KeystoreService/PasswordList"
+	KeystoreService_PasswordUpdate_FullMethodName                   = "/xkms.v1.KeystoreService/PasswordUpdate"
+	KeystoreService_PasswordDelete_FullMethodName                   = "/xkms.v1.KeystoreService/PasswordDelete"
+	KeystoreService_PasswordStoreUnlock_FullMethodName              = "/xkms.v1.KeystoreService/PasswordStoreUnlock"
+	KeystoreService_PasswordVaultStatus_FullMethodName              = "/xkms.v1.KeystoreService/PasswordVaultStatus"
+	KeystoreService_PasswordVaultEnroll_FullMethodName              = "/xkms.v1.KeystoreService/PasswordVaultEnroll"
+	KeystoreService_PasswordVaultRotate_FullMethodName              = "/xkms.v1.KeystoreService/PasswordVaultRotate"
+	KeystoreService_PasswordVaultRemoveFactor_FullMethodName        = "/xkms.v1.KeystoreService/PasswordVaultRemoveFactor"
+	KeystoreService_PasswordVaultRecover_FullMethodName             = "/xkms.v1.KeystoreService/PasswordVaultRecover"
+	KeystoreService_PasswordStoreLock_FullMethodName                = "/xkms.v1.KeystoreService/PasswordStoreLock"
+	KeystoreService_PasswordStoreStatus_FullMethodName              = "/xkms.v1.KeystoreService/PasswordStoreStatus"
+	KeystoreService_PasswordGenerate_FullMethodName                 = "/xkms.v1.KeystoreService/PasswordGenerate"
+	KeystoreService_PasswordStoreSetAccessMode_FullMethodName       = "/xkms.v1.KeystoreService/PasswordStoreSetAccessMode"
+	KeystoreService_TPMPolicyCreate_FullMethodName                  = "/xkms.v1.KeystoreService/TPMPolicyCreate"
+	KeystoreService_TPMPolicyGet_FullMethodName                     = "/xkms.v1.KeystoreService/TPMPolicyGet"
+	KeystoreService_TPMPolicyList_FullMethodName                    = "/xkms.v1.KeystoreService/TPMPolicyList"
+	KeystoreService_TPMPolicyUpdate_FullMethodName                  = "/xkms.v1.KeystoreService/TPMPolicyUpdate"
+	KeystoreService_TPMPolicyRevoke_FullMethodName                  = "/xkms.v1.KeystoreService/TPMPolicyRevoke"
+	KeystoreService_TPMPolicyVerify_FullMethodName                  = "/xkms.v1.KeystoreService/TPMPolicyVerify"
+	KeystoreService_TPMPolicyDelete_FullMethodName                  = "/xkms.v1.KeystoreService/TPMPolicyDelete"
+	KeystoreService_TPMPolicyObjects_FullMethodName                 = "/xkms.v1.KeystoreService/TPMPolicyObjects"
+	KeystoreService_TPMPolicySetAutoUnseal_FullMethodName           = "/xkms.v1.KeystoreService/TPMPolicySetAutoUnseal"
+	KeystoreService_TPMPolicySetDescription_FullMethodName          = "/xkms.v1.KeystoreService/TPMPolicySetDescription"
+	KeystoreService_TPMObjectPolicy_FullMethodName                  = "/xkms.v1.KeystoreService/TPMObjectPolicy"
+	KeystoreService_TPMPolicyRotateAuthority_FullMethodName         = "/xkms.v1.KeystoreService/TPMPolicyRotateAuthority"
+	KeystoreService_GetTenantTPMMode_FullMethodName                 = "/xkms.v1.KeystoreService/GetTenantTPMMode"
+	KeystoreService_SetTenantTPMMode_FullMethodName                 = "/xkms.v1.KeystoreService/SetTenantTPMMode"
+	KeystoreService_TenantVTPMStatus_FullMethodName                 = "/xkms.v1.KeystoreService/TenantVTPMStatus"
+	KeystoreService_TenantVTPMStart_FullMethodName                  = "/xkms.v1.KeystoreService/TenantVTPMStart"
+	KeystoreService_TenantVTPMStop_FullMethodName                   = "/xkms.v1.KeystoreService/TenantVTPMStop"
+	KeystoreService_TrustRootList_FullMethodName                    = "/xkms.v1.KeystoreService/TrustRootList"
+	KeystoreService_TrustRootGet_FullMethodName                     = "/xkms.v1.KeystoreService/TrustRootGet"
+	KeystoreService_TrustRootImport_FullMethodName                  = "/xkms.v1.KeystoreService/TrustRootImport"
+	KeystoreService_TrustRootQuarantine_FullMethodName              = "/xkms.v1.KeystoreService/TrustRootQuarantine"
+	KeystoreService_TrustRootRemove_FullMethodName                  = "/xkms.v1.KeystoreService/TrustRootRemove"
+	KeystoreService_OIDCCredentialCreate_FullMethodName             = "/xkms.v1.KeystoreService/OIDCCredentialCreate"
+	KeystoreService_OIDCCredentialImport_FullMethodName             = "/xkms.v1.KeystoreService/OIDCCredentialImport"
+	KeystoreService_OIDCCredentialGet_FullMethodName                = "/xkms.v1.KeystoreService/OIDCCredentialGet"
+	KeystoreService_OIDCCredentialList_FullMethodName               = "/xkms.v1.KeystoreService/OIDCCredentialList"
+	KeystoreService_OIDCCredentialDelete_FullMethodName             = "/xkms.v1.KeystoreService/OIDCCredentialDelete"
+	KeystoreService_OIDCCredentialRefresh_FullMethodName            = "/xkms.v1.KeystoreService/OIDCCredentialRefresh"
+	KeystoreService_OIDCCredentialGetAccessToken_FullMethodName     = "/xkms.v1.KeystoreService/OIDCCredentialGetAccessToken"
+	KeystoreService_OIDCCredentialDeviceStart_FullMethodName        = "/xkms.v1.KeystoreService/OIDCCredentialDeviceStart"
+	KeystoreService_OIDCCredentialDevicePoll_FullMethodName         = "/xkms.v1.KeystoreService/OIDCCredentialDevicePoll"
+	KeystoreService_PeerAttestationChallenge_FullMethodName         = "/xkms.v1.KeystoreService/PeerAttestationChallenge"
+	KeystoreService_SubmitPeerAttestation_FullMethodName            = "/xkms.v1.KeystoreService/SubmitPeerAttestation"
+	KeystoreService_SetSigningKeyBinding_FullMethodName             = "/xkms.v1.KeystoreService/SetSigningKeyBinding"
+	KeystoreService_GetSigningKeyBinding_FullMethodName             = "/xkms.v1.KeystoreService/GetSigningKeyBinding"
+	KeystoreService_ListSigningKeyBindings_FullMethodName           = "/xkms.v1.KeystoreService/ListSigningKeyBindings"
+	KeystoreService_DeleteSigningKeyBinding_FullMethodName          = "/xkms.v1.KeystoreService/DeleteSigningKeyBinding"
+	KeystoreService_ResolveSigningKey_FullMethodName                = "/xkms.v1.KeystoreService/ResolveSigningKey"
+	KeystoreService_SignReleaseCoRIM_FullMethodName                 = "/xkms.v1.KeystoreService/SignReleaseCoRIM"
+	KeystoreService_PutAttestationEndorsement_FullMethodName        = "/xkms.v1.KeystoreService/PutAttestationEndorsement"
+	KeystoreService_ListAttestationEndorsements_FullMethodName      = "/xkms.v1.KeystoreService/ListAttestationEndorsements"
+	KeystoreService_DeleteAttestationEndorsement_FullMethodName     = "/xkms.v1.KeystoreService/DeleteAttestationEndorsement"
+	KeystoreService_PutAttestationReferenceValues_FullMethodName    = "/xkms.v1.KeystoreService/PutAttestationReferenceValues"
+	KeystoreService_GetAttestationReferenceValues_FullMethodName    = "/xkms.v1.KeystoreService/GetAttestationReferenceValues"
+	KeystoreService_ListAttestationReferenceValues_FullMethodName   = "/xkms.v1.KeystoreService/ListAttestationReferenceValues"
+	KeystoreService_DeleteAttestationReferenceValues_FullMethodName = "/xkms.v1.KeystoreService/DeleteAttestationReferenceValues"
+	KeystoreService_AppraiseAttestationQuote_FullMethodName         = "/xkms.v1.KeystoreService/AppraiseAttestationQuote"
+	KeystoreService_PKCS11StatePut_FullMethodName                   = "/xkms.v1.KeystoreService/PKCS11StatePut"
+	KeystoreService_PKCS11StatePutIfAbsent_FullMethodName           = "/xkms.v1.KeystoreService/PKCS11StatePutIfAbsent"
+	KeystoreService_PKCS11StateCAS_FullMethodName                   = "/xkms.v1.KeystoreService/PKCS11StateCAS"
+	KeystoreService_PKCS11StateCAD_FullMethodName                   = "/xkms.v1.KeystoreService/PKCS11StateCAD"
+	KeystoreService_PKCS11StateGet_FullMethodName                   = "/xkms.v1.KeystoreService/PKCS11StateGet"
+	KeystoreService_PKCS11StateDelete_FullMethodName                = "/xkms.v1.KeystoreService/PKCS11StateDelete"
+	KeystoreService_PKCS11StateList_FullMethodName                  = "/xkms.v1.KeystoreService/PKCS11StateList"
+	KeystoreService_SealStorePut_FullMethodName                     = "/xkms.v1.KeystoreService/SealStorePut"
+	KeystoreService_SealStoreGet_FullMethodName                     = "/xkms.v1.KeystoreService/SealStoreGet"
+	KeystoreService_SealStoreDelete_FullMethodName                  = "/xkms.v1.KeystoreService/SealStoreDelete"
+	KeystoreService_SealStoreList_FullMethodName                    = "/xkms.v1.KeystoreService/SealStoreList"
+	KeystoreService_SealStoreReseal_FullMethodName                  = "/xkms.v1.KeystoreService/SealStoreReseal"
+	KeystoreService_SealStoreStatus_FullMethodName                  = "/xkms.v1.KeystoreService/SealStoreStatus"
+	KeystoreService_CreateUser_FullMethodName                       = "/xkms.v1.KeystoreService/CreateUser"
+	KeystoreService_ListUsers_FullMethodName                        = "/xkms.v1.KeystoreService/ListUsers"
+	KeystoreService_GetUser_FullMethodName                          = "/xkms.v1.KeystoreService/GetUser"
+	KeystoreService_DeleteUser_FullMethodName                       = "/xkms.v1.KeystoreService/DeleteUser"
+	KeystoreService_EnableUser_FullMethodName                       = "/xkms.v1.KeystoreService/EnableUser"
+	KeystoreService_DisableUser_FullMethodName                      = "/xkms.v1.KeystoreService/DisableUser"
+	KeystoreService_BindUserCert_FullMethodName                     = "/xkms.v1.KeystoreService/BindUserCert"
+	KeystoreService_ListUserCredentials_FullMethodName              = "/xkms.v1.KeystoreService/ListUserCredentials"
+	KeystoreService_GetCredentialStrategy_FullMethodName            = "/xkms.v1.KeystoreService/GetCredentialStrategy"
+	KeystoreService_BeginRegistration_FullMethodName                = "/xkms.v1.KeystoreService/BeginRegistration"
+	KeystoreService_FinishRegistration_FullMethodName               = "/xkms.v1.KeystoreService/FinishRegistration"
+	KeystoreService_BeginAuthentication_FullMethodName              = "/xkms.v1.KeystoreService/BeginAuthentication"
+	KeystoreService_FinishAuthentication_FullMethodName             = "/xkms.v1.KeystoreService/FinishAuthentication"
+	KeystoreService_GetInvite_FullMethodName                        = "/xkms.v1.KeystoreService/GetInvite"
+	KeystoreService_BeginInviteRegistration_FullMethodName          = "/xkms.v1.KeystoreService/BeginInviteRegistration"
+	KeystoreService_FinishInviteRegistration_FullMethodName         = "/xkms.v1.KeystoreService/FinishInviteRegistration"
+	KeystoreService_ActivateInvitePIV_FullMethodName                = "/xkms.v1.KeystoreService/ActivateInvitePIV"
+	KeystoreService_SSHGenerateKey_FullMethodName                   = "/xkms.v1.KeystoreService/SSHGenerateKey"
+	KeystoreService_SSHImportKey_FullMethodName                     = "/xkms.v1.KeystoreService/SSHImportKey"
+	KeystoreService_SSHListKeys_FullMethodName                      = "/xkms.v1.KeystoreService/SSHListKeys"
+	KeystoreService_SSHGetKey_FullMethodName                        = "/xkms.v1.KeystoreService/SSHGetKey"
+	KeystoreService_SSHDeleteKey_FullMethodName                     = "/xkms.v1.KeystoreService/SSHDeleteKey"
+	KeystoreService_SSHExportPublic_FullMethodName                  = "/xkms.v1.KeystoreService/SSHExportPublic"
+	KeystoreService_SSHSign_FullMethodName                          = "/xkms.v1.KeystoreService/SSHSign"
+	KeystoreService_SSHAddKnownHost_FullMethodName                  = "/xkms.v1.KeystoreService/SSHAddKnownHost"
+	KeystoreService_SSHListKnownHosts_FullMethodName                = "/xkms.v1.KeystoreService/SSHListKnownHosts"
+	KeystoreService_SSHRemoveKnownHost_FullMethodName               = "/xkms.v1.KeystoreService/SSHRemoveKnownHost"
+	KeystoreService_SSHAddAuthorizedKey_FullMethodName              = "/xkms.v1.KeystoreService/SSHAddAuthorizedKey"
+	KeystoreService_SSHListAuthorizedKeys_FullMethodName            = "/xkms.v1.KeystoreService/SSHListAuthorizedKeys"
+	KeystoreService_SSHRemoveAuthorizedKey_FullMethodName           = "/xkms.v1.KeystoreService/SSHRemoveAuthorizedKey"
 )
 
 // KeystoreServiceClient is the client API for KeystoreService service.
@@ -274,9 +293,30 @@ type KeystoreServiceClient interface {
 	// RotateOTAImageKey creates the next version of a board's OTA
 	// image-signing key; earlier versions keep verifying.
 	RotateOTAImageKey(ctx context.Context, in *OTAImageKeyRequest, opts ...grpc.CallOption) (*RotateKeyResponse, error)
+	// ExportOTAImagePublicKey returns the public half of a board's current OTA
+	// image-signing key as raw X||Y and as a COSE_Key.
+	ExportOTAImagePublicKey(ctx context.Context, in *OTAImageKeyRequest, opts ...grpc.CallOption) (*OTAImagePublicKeyResponse, error)
 	// SignOTAImage signs an OTA image with the current version of its board's
 	// key.
 	SignOTAImage(ctx context.Context, in *SignOTAImageRequest, opts ...grpc.CallOption) (*SignResponse, error)
+	// PairDevice pairs a device into the caller's tenant device registry. The
+	// service stamps when and by whom it was paired.
+	PairDevice(ctx context.Context, in *PairDeviceRequest, opts ...grpc.CallOption) (*PairDeviceResponse, error)
+	// RevokeDevice revokes the caller's tenant's device. A device already
+	// revoked keeps its first revocation time and the call succeeds.
+	RevokeDevice(ctx context.Context, in *RevokeDeviceRequest, opts ...grpc.CallOption) (*RevokeDeviceResponse, error)
+	// ShareDevice grants a subject use of the caller's tenant's device. The
+	// service stamps when and by whom; a revoked device cannot be shared, and
+	// a subject the device is already shared with keeps its first share.
+	ShareDevice(ctx context.Context, in *ShareDeviceRequest, opts ...grpc.CallOption) (*ShareDeviceResponse, error)
+	// UnshareDevice withdraws a subject's use of the caller's tenant's device,
+	// gated on the permission that grants it. A subject the device is not
+	// shared with is a success.
+	UnshareDevice(ctx context.Context, in *UnshareDeviceRequest, opts ...grpc.CallOption) (*UnshareDeviceResponse, error)
+	// SyncDevices returns the caller's tenant's device records, active and
+	// revoked, with their shares, ordered by id: the read a host syncs its
+	// paired devices from.
+	SyncDevices(ctx context.Context, in *SyncDevicesRequest, opts ...grpc.CallOption) (*SyncDevicesResponse, error)
 	// ListKeyVersions lists every version of a key and marks the current one.
 	// A key that was never rotated lists version 1 alone.
 	ListKeyVersions(ctx context.Context, in *ListKeyVersionsRequest, opts ...grpc.CallOption) (*ListKeyVersionsResponse, error)
@@ -336,6 +376,12 @@ type KeystoreServiceClient interface {
 	RevokeKey(ctx context.Context, in *RevokeKeyRequest, opts ...grpc.CallOption) (*RevokeKeyResponse, error)
 	// UpdateKeyStatus enables or disables a key or key version.
 	UpdateKeyStatus(ctx context.Context, in *UpdateKeyStatusRequest, opts ...grpc.CallOption) (*UpdateKeyStatusResponse, error)
+	// ScheduleKeyDeletion puts a key in pending deletion until its deletion
+	// date.
+	ScheduleKeyDeletion(ctx context.Context, in *ScheduleKeyDeletionRequest, opts ...grpc.CallOption) (*KeyDeletionResponse, error)
+	// CancelKeyDeletion takes a key out of pending deletion and restores its
+	// earlier state.
+	CancelKeyDeletion(ctx context.Context, in *CancelKeyDeletionRequest, opts ...grpc.CallOption) (*KeyDeletionResponse, error)
 	// GetKeyMetadata retrieves metadata for a key without exposing key material.
 	GetKeyMetadata(ctx context.Context, in *GetKeyMetadataRequest, opts ...grpc.CallOption) (*GetKeyMetadataResponse, error)
 	// UpdateKeyMetadata updates mutable metadata fields for a key.
@@ -485,10 +531,17 @@ type KeystoreServiceClient interface {
 	IssueEKCertificate(ctx context.Context, in *IssueEKCertificateRequest, opts ...grpc.CallOption) (*IssueEKCertificateResponse, error)
 	// IssueAKCertificate issues an Attestation Key certificate for a TPM.
 	IssueAKCertificate(ctx context.Context, in *IssueAKCertificateRequest, opts ...grpc.CallOption) (*IssueAKCertificateResponse, error)
-	// SignTCGCSR signs a TCG-CSR-IDEVID and returns IAK and IDevID certificates.
+	// SignTCGCSR is refused: IAK and IDevID certificates are issued only after
+	// credential activation (TCG DevID v1.00 r12 section 6.1.2 step 9), through
+	// EnrollDevice and CompleteDeviceEnrollment.
 	SignTCGCSR(ctx context.Context, in *SignTCGCSRRequest, opts ...grpc.CallOption) (*SignTCGCSRResponse, error)
-	// EnrollDevice performs full TCG device enrollment with credential activation challenge.
+	// EnrollDevice is the challenge step of TCG device enrollment: it verifies
+	// the TCG-CSR-IDEVID and its EK certificate and returns the
+	// TPM2_MakeCredential challenge and an enrollment id. No certificate.
 	EnrollDevice(ctx context.Context, in *EnrollDeviceRequest, opts ...grpc.CallOption) (*EnrollDeviceResponse, error)
+	// CompleteDeviceEnrollment issues the IAK and IDevID certificates once the
+	// device presents the secret TPM2_ActivateCredential recovered.
+	CompleteDeviceEnrollment(ctx context.Context, in *CompleteDeviceEnrollmentRequest, opts ...grpc.CallOption) (*CompleteDeviceEnrollmentResponse, error)
 	// IssueLAKCertificate issues a Local Attestation Key certificate in the
 	// WebAuthn Level 2 section 8.3.1 profile, after verifying the LAK's
 	// TPM2_Certify evidence against the device's IAK certificate (go-xkms#715).
@@ -681,6 +734,27 @@ type KeystoreServiceClient interface {
 	DeleteSigningKeyBinding(ctx context.Context, in *DeleteSigningKeyBindingRequest, opts ...grpc.CallOption) (*DeleteSigningKeyBindingResponse, error)
 	// ResolveSigningKey returns the key that signs a repository.
 	ResolveSigningKey(ctx context.Context, in *ResolveSigningKeyRequest, opts ...grpc.CallOption) (*SigningKeyResolution, error)
+	// SignReleaseCoRIM signs a CoRIM with the key of a repository: the
+	// caller tenant's release key unless a binding names another.
+	SignReleaseCoRIM(ctx context.Context, in *SignReleaseCoRIMRequest, opts ...grpc.CallOption) (*SignReleaseCoRIMResponse, error)
+	// PutAttestationEndorsement stores a trust anchor.
+	PutAttestationEndorsement(ctx context.Context, in *PutAttestationEndorsementRequest, opts ...grpc.CallOption) (*AttestationEndorsement, error)
+	// ListAttestationEndorsements lists the trust anchors, optionally by kind.
+	ListAttestationEndorsements(ctx context.Context, in *ListAttestationEndorsementsRequest, opts ...grpc.CallOption) (*ListAttestationEndorsementsResponse, error)
+	// DeleteAttestationEndorsement removes a trust anchor.
+	DeleteAttestationEndorsement(ctx context.Context, in *DeleteAttestationEndorsementRequest, opts ...grpc.CallOption) (*DeleteAttestationEndorsementResponse, error)
+	// PutAttestationReferenceValues verifies a signed CoRIM and stores its
+	// reference values.
+	PutAttestationReferenceValues(ctx context.Context, in *PutAttestationReferenceValuesRequest, opts ...grpc.CallOption) (*AttestationReferenceValues, error)
+	// GetAttestationReferenceValues returns stored reference values.
+	GetAttestationReferenceValues(ctx context.Context, in *GetAttestationReferenceValuesRequest, opts ...grpc.CallOption) (*AttestationReferenceValues, error)
+	// ListAttestationReferenceValues lists the stored reference values.
+	ListAttestationReferenceValues(ctx context.Context, in *ListAttestationReferenceValuesRequest, opts ...grpc.CallOption) (*ListAttestationReferenceValuesResponse, error)
+	// DeleteAttestationReferenceValues removes stored reference values.
+	DeleteAttestationReferenceValues(ctx context.Context, in *DeleteAttestationReferenceValuesRequest, opts ...grpc.CallOption) (*DeleteAttestationReferenceValuesResponse, error)
+	// AppraiseAttestationQuote appraises a TPM quote and returns the
+	// attestation result.
+	AppraiseAttestationQuote(ctx context.Context, in *AppraiseAttestationQuoteRequest, opts ...grpc.CallOption) (*AttestationResult, error)
 	PKCS11StatePut(ctx context.Context, in *PKCS11StatePutRequest, opts ...grpc.CallOption) (*PKCS11StatePutResponse, error)
 	PKCS11StatePutIfAbsent(ctx context.Context, in *PKCS11StatePutIfAbsentRequest, opts ...grpc.CallOption) (*PKCS11StatePutIfAbsentResponse, error)
 	PKCS11StateCAS(ctx context.Context, in *PKCS11StateCASRequest, opts ...grpc.CallOption) (*PKCS11StateCASResponse, error)
@@ -704,6 +778,10 @@ type KeystoreServiceClient interface {
 	DisableUser(ctx context.Context, in *DisableUserRequest, opts ...grpc.CallOption) (*UserResponse, error)
 	BindUserCert(ctx context.Context, in *BindUserCertRequest, opts ...grpc.CallOption) (*UserResponse, error)
 	ListUserCredentials(ctx context.Context, in *ListUserCredentialsRequest, opts ...grpc.CallOption) (*ListUserCredentialsResponse, error)
+	// GetCredentialStrategy reports the server's credential strategy and the
+	// resolved PKCS#11 backend PIN strategy (#2262); REST GET
+	// /api/v1/credentials/strategy.
+	GetCredentialStrategy(ctx context.Context, in *GetCredentialStrategyRequest, opts ...grpc.CallOption) (*CredentialStrategyResponse, error)
 	// FIDO2/WebAuthn registration ceremony. BeginRegistration returns the
 	// JSON-marshaled WebAuthn options plus an opaque session ID; the client
 	// drives an authenticator and echoes the session ID back to
@@ -883,10 +961,70 @@ func (c *keystoreServiceClient) RotateOTAImageKey(ctx context.Context, in *OTAIm
 	return out, nil
 }
 
+func (c *keystoreServiceClient) ExportOTAImagePublicKey(ctx context.Context, in *OTAImageKeyRequest, opts ...grpc.CallOption) (*OTAImagePublicKeyResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(OTAImagePublicKeyResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_ExportOTAImagePublicKey_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *keystoreServiceClient) SignOTAImage(ctx context.Context, in *SignOTAImageRequest, opts ...grpc.CallOption) (*SignResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(SignResponse)
 	err := c.cc.Invoke(ctx, KeystoreService_SignOTAImage_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) PairDevice(ctx context.Context, in *PairDeviceRequest, opts ...grpc.CallOption) (*PairDeviceResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PairDeviceResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_PairDevice_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) RevokeDevice(ctx context.Context, in *RevokeDeviceRequest, opts ...grpc.CallOption) (*RevokeDeviceResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RevokeDeviceResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_RevokeDevice_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) ShareDevice(ctx context.Context, in *ShareDeviceRequest, opts ...grpc.CallOption) (*ShareDeviceResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ShareDeviceResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_ShareDevice_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) UnshareDevice(ctx context.Context, in *UnshareDeviceRequest, opts ...grpc.CallOption) (*UnshareDeviceResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UnshareDeviceResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_UnshareDevice_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) SyncDevices(ctx context.Context, in *SyncDevicesRequest, opts ...grpc.CallOption) (*SyncDevicesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SyncDevicesResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_SyncDevices_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -1107,6 +1245,26 @@ func (c *keystoreServiceClient) UpdateKeyStatus(ctx context.Context, in *UpdateK
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(UpdateKeyStatusResponse)
 	err := c.cc.Invoke(ctx, KeystoreService_UpdateKeyStatus_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) ScheduleKeyDeletion(ctx context.Context, in *ScheduleKeyDeletionRequest, opts ...grpc.CallOption) (*KeyDeletionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(KeyDeletionResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_ScheduleKeyDeletion_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) CancelKeyDeletion(ctx context.Context, in *CancelKeyDeletionRequest, opts ...grpc.CallOption) (*KeyDeletionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(KeyDeletionResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_CancelKeyDeletion_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -1727,6 +1885,16 @@ func (c *keystoreServiceClient) EnrollDevice(ctx context.Context, in *EnrollDevi
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(EnrollDeviceResponse)
 	err := c.cc.Invoke(ctx, KeystoreService_EnrollDevice_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) CompleteDeviceEnrollment(ctx context.Context, in *CompleteDeviceEnrollmentRequest, opts ...grpc.CallOption) (*CompleteDeviceEnrollmentResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CompleteDeviceEnrollmentResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_CompleteDeviceEnrollment_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -2513,6 +2681,96 @@ func (c *keystoreServiceClient) ResolveSigningKey(ctx context.Context, in *Resol
 	return out, nil
 }
 
+func (c *keystoreServiceClient) SignReleaseCoRIM(ctx context.Context, in *SignReleaseCoRIMRequest, opts ...grpc.CallOption) (*SignReleaseCoRIMResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SignReleaseCoRIMResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_SignReleaseCoRIM_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) PutAttestationEndorsement(ctx context.Context, in *PutAttestationEndorsementRequest, opts ...grpc.CallOption) (*AttestationEndorsement, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AttestationEndorsement)
+	err := c.cc.Invoke(ctx, KeystoreService_PutAttestationEndorsement_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) ListAttestationEndorsements(ctx context.Context, in *ListAttestationEndorsementsRequest, opts ...grpc.CallOption) (*ListAttestationEndorsementsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListAttestationEndorsementsResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_ListAttestationEndorsements_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) DeleteAttestationEndorsement(ctx context.Context, in *DeleteAttestationEndorsementRequest, opts ...grpc.CallOption) (*DeleteAttestationEndorsementResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DeleteAttestationEndorsementResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_DeleteAttestationEndorsement_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) PutAttestationReferenceValues(ctx context.Context, in *PutAttestationReferenceValuesRequest, opts ...grpc.CallOption) (*AttestationReferenceValues, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AttestationReferenceValues)
+	err := c.cc.Invoke(ctx, KeystoreService_PutAttestationReferenceValues_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) GetAttestationReferenceValues(ctx context.Context, in *GetAttestationReferenceValuesRequest, opts ...grpc.CallOption) (*AttestationReferenceValues, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AttestationReferenceValues)
+	err := c.cc.Invoke(ctx, KeystoreService_GetAttestationReferenceValues_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) ListAttestationReferenceValues(ctx context.Context, in *ListAttestationReferenceValuesRequest, opts ...grpc.CallOption) (*ListAttestationReferenceValuesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListAttestationReferenceValuesResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_ListAttestationReferenceValues_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) DeleteAttestationReferenceValues(ctx context.Context, in *DeleteAttestationReferenceValuesRequest, opts ...grpc.CallOption) (*DeleteAttestationReferenceValuesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DeleteAttestationReferenceValuesResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_DeleteAttestationReferenceValues_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) AppraiseAttestationQuote(ctx context.Context, in *AppraiseAttestationQuoteRequest, opts ...grpc.CallOption) (*AttestationResult, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AttestationResult)
+	err := c.cc.Invoke(ctx, KeystoreService_AppraiseAttestationQuote_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *keystoreServiceClient) PKCS11StatePut(ctx context.Context, in *PKCS11StatePutRequest, opts ...grpc.CallOption) (*PKCS11StatePutResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(PKCS11StatePutResponse)
@@ -2717,6 +2975,16 @@ func (c *keystoreServiceClient) ListUserCredentials(ctx context.Context, in *Lis
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ListUserCredentialsResponse)
 	err := c.cc.Invoke(ctx, KeystoreService_ListUserCredentials_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) GetCredentialStrategy(ctx context.Context, in *GetCredentialStrategyRequest, opts ...grpc.CallOption) (*CredentialStrategyResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CredentialStrategyResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_GetCredentialStrategy_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -2965,9 +3233,30 @@ type KeystoreServiceServer interface {
 	// RotateOTAImageKey creates the next version of a board's OTA
 	// image-signing key; earlier versions keep verifying.
 	RotateOTAImageKey(context.Context, *OTAImageKeyRequest) (*RotateKeyResponse, error)
+	// ExportOTAImagePublicKey returns the public half of a board's current OTA
+	// image-signing key as raw X||Y and as a COSE_Key.
+	ExportOTAImagePublicKey(context.Context, *OTAImageKeyRequest) (*OTAImagePublicKeyResponse, error)
 	// SignOTAImage signs an OTA image with the current version of its board's
 	// key.
 	SignOTAImage(context.Context, *SignOTAImageRequest) (*SignResponse, error)
+	// PairDevice pairs a device into the caller's tenant device registry. The
+	// service stamps when and by whom it was paired.
+	PairDevice(context.Context, *PairDeviceRequest) (*PairDeviceResponse, error)
+	// RevokeDevice revokes the caller's tenant's device. A device already
+	// revoked keeps its first revocation time and the call succeeds.
+	RevokeDevice(context.Context, *RevokeDeviceRequest) (*RevokeDeviceResponse, error)
+	// ShareDevice grants a subject use of the caller's tenant's device. The
+	// service stamps when and by whom; a revoked device cannot be shared, and
+	// a subject the device is already shared with keeps its first share.
+	ShareDevice(context.Context, *ShareDeviceRequest) (*ShareDeviceResponse, error)
+	// UnshareDevice withdraws a subject's use of the caller's tenant's device,
+	// gated on the permission that grants it. A subject the device is not
+	// shared with is a success.
+	UnshareDevice(context.Context, *UnshareDeviceRequest) (*UnshareDeviceResponse, error)
+	// SyncDevices returns the caller's tenant's device records, active and
+	// revoked, with their shares, ordered by id: the read a host syncs its
+	// paired devices from.
+	SyncDevices(context.Context, *SyncDevicesRequest) (*SyncDevicesResponse, error)
 	// ListKeyVersions lists every version of a key and marks the current one.
 	// A key that was never rotated lists version 1 alone.
 	ListKeyVersions(context.Context, *ListKeyVersionsRequest) (*ListKeyVersionsResponse, error)
@@ -3027,6 +3316,12 @@ type KeystoreServiceServer interface {
 	RevokeKey(context.Context, *RevokeKeyRequest) (*RevokeKeyResponse, error)
 	// UpdateKeyStatus enables or disables a key or key version.
 	UpdateKeyStatus(context.Context, *UpdateKeyStatusRequest) (*UpdateKeyStatusResponse, error)
+	// ScheduleKeyDeletion puts a key in pending deletion until its deletion
+	// date.
+	ScheduleKeyDeletion(context.Context, *ScheduleKeyDeletionRequest) (*KeyDeletionResponse, error)
+	// CancelKeyDeletion takes a key out of pending deletion and restores its
+	// earlier state.
+	CancelKeyDeletion(context.Context, *CancelKeyDeletionRequest) (*KeyDeletionResponse, error)
 	// GetKeyMetadata retrieves metadata for a key without exposing key material.
 	GetKeyMetadata(context.Context, *GetKeyMetadataRequest) (*GetKeyMetadataResponse, error)
 	// UpdateKeyMetadata updates mutable metadata fields for a key.
@@ -3176,10 +3471,17 @@ type KeystoreServiceServer interface {
 	IssueEKCertificate(context.Context, *IssueEKCertificateRequest) (*IssueEKCertificateResponse, error)
 	// IssueAKCertificate issues an Attestation Key certificate for a TPM.
 	IssueAKCertificate(context.Context, *IssueAKCertificateRequest) (*IssueAKCertificateResponse, error)
-	// SignTCGCSR signs a TCG-CSR-IDEVID and returns IAK and IDevID certificates.
+	// SignTCGCSR is refused: IAK and IDevID certificates are issued only after
+	// credential activation (TCG DevID v1.00 r12 section 6.1.2 step 9), through
+	// EnrollDevice and CompleteDeviceEnrollment.
 	SignTCGCSR(context.Context, *SignTCGCSRRequest) (*SignTCGCSRResponse, error)
-	// EnrollDevice performs full TCG device enrollment with credential activation challenge.
+	// EnrollDevice is the challenge step of TCG device enrollment: it verifies
+	// the TCG-CSR-IDEVID and its EK certificate and returns the
+	// TPM2_MakeCredential challenge and an enrollment id. No certificate.
 	EnrollDevice(context.Context, *EnrollDeviceRequest) (*EnrollDeviceResponse, error)
+	// CompleteDeviceEnrollment issues the IAK and IDevID certificates once the
+	// device presents the secret TPM2_ActivateCredential recovered.
+	CompleteDeviceEnrollment(context.Context, *CompleteDeviceEnrollmentRequest) (*CompleteDeviceEnrollmentResponse, error)
 	// IssueLAKCertificate issues a Local Attestation Key certificate in the
 	// WebAuthn Level 2 section 8.3.1 profile, after verifying the LAK's
 	// TPM2_Certify evidence against the device's IAK certificate (go-xkms#715).
@@ -3372,6 +3674,27 @@ type KeystoreServiceServer interface {
 	DeleteSigningKeyBinding(context.Context, *DeleteSigningKeyBindingRequest) (*DeleteSigningKeyBindingResponse, error)
 	// ResolveSigningKey returns the key that signs a repository.
 	ResolveSigningKey(context.Context, *ResolveSigningKeyRequest) (*SigningKeyResolution, error)
+	// SignReleaseCoRIM signs a CoRIM with the key of a repository: the
+	// caller tenant's release key unless a binding names another.
+	SignReleaseCoRIM(context.Context, *SignReleaseCoRIMRequest) (*SignReleaseCoRIMResponse, error)
+	// PutAttestationEndorsement stores a trust anchor.
+	PutAttestationEndorsement(context.Context, *PutAttestationEndorsementRequest) (*AttestationEndorsement, error)
+	// ListAttestationEndorsements lists the trust anchors, optionally by kind.
+	ListAttestationEndorsements(context.Context, *ListAttestationEndorsementsRequest) (*ListAttestationEndorsementsResponse, error)
+	// DeleteAttestationEndorsement removes a trust anchor.
+	DeleteAttestationEndorsement(context.Context, *DeleteAttestationEndorsementRequest) (*DeleteAttestationEndorsementResponse, error)
+	// PutAttestationReferenceValues verifies a signed CoRIM and stores its
+	// reference values.
+	PutAttestationReferenceValues(context.Context, *PutAttestationReferenceValuesRequest) (*AttestationReferenceValues, error)
+	// GetAttestationReferenceValues returns stored reference values.
+	GetAttestationReferenceValues(context.Context, *GetAttestationReferenceValuesRequest) (*AttestationReferenceValues, error)
+	// ListAttestationReferenceValues lists the stored reference values.
+	ListAttestationReferenceValues(context.Context, *ListAttestationReferenceValuesRequest) (*ListAttestationReferenceValuesResponse, error)
+	// DeleteAttestationReferenceValues removes stored reference values.
+	DeleteAttestationReferenceValues(context.Context, *DeleteAttestationReferenceValuesRequest) (*DeleteAttestationReferenceValuesResponse, error)
+	// AppraiseAttestationQuote appraises a TPM quote and returns the
+	// attestation result.
+	AppraiseAttestationQuote(context.Context, *AppraiseAttestationQuoteRequest) (*AttestationResult, error)
 	PKCS11StatePut(context.Context, *PKCS11StatePutRequest) (*PKCS11StatePutResponse, error)
 	PKCS11StatePutIfAbsent(context.Context, *PKCS11StatePutIfAbsentRequest) (*PKCS11StatePutIfAbsentResponse, error)
 	PKCS11StateCAS(context.Context, *PKCS11StateCASRequest) (*PKCS11StateCASResponse, error)
@@ -3395,6 +3718,10 @@ type KeystoreServiceServer interface {
 	DisableUser(context.Context, *DisableUserRequest) (*UserResponse, error)
 	BindUserCert(context.Context, *BindUserCertRequest) (*UserResponse, error)
 	ListUserCredentials(context.Context, *ListUserCredentialsRequest) (*ListUserCredentialsResponse, error)
+	// GetCredentialStrategy reports the server's credential strategy and the
+	// resolved PKCS#11 backend PIN strategy (#2262); REST GET
+	// /api/v1/credentials/strategy.
+	GetCredentialStrategy(context.Context, *GetCredentialStrategyRequest) (*CredentialStrategyResponse, error)
 	// FIDO2/WebAuthn registration ceremony. BeginRegistration returns the
 	// JSON-marshaled WebAuthn options plus an opaque session ID; the client
 	// drives an authenticator and echoes the session ID back to
@@ -3490,8 +3817,26 @@ func (UnimplementedKeystoreServiceServer) CreateOTAImageKey(context.Context, *OT
 func (UnimplementedKeystoreServiceServer) RotateOTAImageKey(context.Context, *OTAImageKeyRequest) (*RotateKeyResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method RotateOTAImageKey not implemented")
 }
+func (UnimplementedKeystoreServiceServer) ExportOTAImagePublicKey(context.Context, *OTAImageKeyRequest) (*OTAImagePublicKeyResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ExportOTAImagePublicKey not implemented")
+}
 func (UnimplementedKeystoreServiceServer) SignOTAImage(context.Context, *SignOTAImageRequest) (*SignResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method SignOTAImage not implemented")
+}
+func (UnimplementedKeystoreServiceServer) PairDevice(context.Context, *PairDeviceRequest) (*PairDeviceResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method PairDevice not implemented")
+}
+func (UnimplementedKeystoreServiceServer) RevokeDevice(context.Context, *RevokeDeviceRequest) (*RevokeDeviceResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RevokeDevice not implemented")
+}
+func (UnimplementedKeystoreServiceServer) ShareDevice(context.Context, *ShareDeviceRequest) (*ShareDeviceResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ShareDevice not implemented")
+}
+func (UnimplementedKeystoreServiceServer) UnshareDevice(context.Context, *UnshareDeviceRequest) (*UnshareDeviceResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method UnshareDevice not implemented")
+}
+func (UnimplementedKeystoreServiceServer) SyncDevices(context.Context, *SyncDevicesRequest) (*SyncDevicesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SyncDevices not implemented")
 }
 func (UnimplementedKeystoreServiceServer) ListKeyVersions(context.Context, *ListKeyVersionsRequest) (*ListKeyVersionsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListKeyVersions not implemented")
@@ -3558,6 +3903,12 @@ func (UnimplementedKeystoreServiceServer) RevokeKey(context.Context, *RevokeKeyR
 }
 func (UnimplementedKeystoreServiceServer) UpdateKeyStatus(context.Context, *UpdateKeyStatusRequest) (*UpdateKeyStatusResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method UpdateKeyStatus not implemented")
+}
+func (UnimplementedKeystoreServiceServer) ScheduleKeyDeletion(context.Context, *ScheduleKeyDeletionRequest) (*KeyDeletionResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ScheduleKeyDeletion not implemented")
+}
+func (UnimplementedKeystoreServiceServer) CancelKeyDeletion(context.Context, *CancelKeyDeletionRequest) (*KeyDeletionResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CancelKeyDeletion not implemented")
 }
 func (UnimplementedKeystoreServiceServer) GetKeyMetadata(context.Context, *GetKeyMetadataRequest) (*GetKeyMetadataResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetKeyMetadata not implemented")
@@ -3744,6 +4095,9 @@ func (UnimplementedKeystoreServiceServer) SignTCGCSR(context.Context, *SignTCGCS
 }
 func (UnimplementedKeystoreServiceServer) EnrollDevice(context.Context, *EnrollDeviceRequest) (*EnrollDeviceResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method EnrollDevice not implemented")
+}
+func (UnimplementedKeystoreServiceServer) CompleteDeviceEnrollment(context.Context, *CompleteDeviceEnrollmentRequest) (*CompleteDeviceEnrollmentResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CompleteDeviceEnrollment not implemented")
 }
 func (UnimplementedKeystoreServiceServer) IssueLAKCertificate(context.Context, *IssueLAKCertificateRequest) (*IssueLAKCertificateResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method IssueLAKCertificate not implemented")
@@ -3979,6 +4333,33 @@ func (UnimplementedKeystoreServiceServer) DeleteSigningKeyBinding(context.Contex
 func (UnimplementedKeystoreServiceServer) ResolveSigningKey(context.Context, *ResolveSigningKeyRequest) (*SigningKeyResolution, error) {
 	return nil, status.Error(codes.Unimplemented, "method ResolveSigningKey not implemented")
 }
+func (UnimplementedKeystoreServiceServer) SignReleaseCoRIM(context.Context, *SignReleaseCoRIMRequest) (*SignReleaseCoRIMResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SignReleaseCoRIM not implemented")
+}
+func (UnimplementedKeystoreServiceServer) PutAttestationEndorsement(context.Context, *PutAttestationEndorsementRequest) (*AttestationEndorsement, error) {
+	return nil, status.Error(codes.Unimplemented, "method PutAttestationEndorsement not implemented")
+}
+func (UnimplementedKeystoreServiceServer) ListAttestationEndorsements(context.Context, *ListAttestationEndorsementsRequest) (*ListAttestationEndorsementsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListAttestationEndorsements not implemented")
+}
+func (UnimplementedKeystoreServiceServer) DeleteAttestationEndorsement(context.Context, *DeleteAttestationEndorsementRequest) (*DeleteAttestationEndorsementResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method DeleteAttestationEndorsement not implemented")
+}
+func (UnimplementedKeystoreServiceServer) PutAttestationReferenceValues(context.Context, *PutAttestationReferenceValuesRequest) (*AttestationReferenceValues, error) {
+	return nil, status.Error(codes.Unimplemented, "method PutAttestationReferenceValues not implemented")
+}
+func (UnimplementedKeystoreServiceServer) GetAttestationReferenceValues(context.Context, *GetAttestationReferenceValuesRequest) (*AttestationReferenceValues, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetAttestationReferenceValues not implemented")
+}
+func (UnimplementedKeystoreServiceServer) ListAttestationReferenceValues(context.Context, *ListAttestationReferenceValuesRequest) (*ListAttestationReferenceValuesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListAttestationReferenceValues not implemented")
+}
+func (UnimplementedKeystoreServiceServer) DeleteAttestationReferenceValues(context.Context, *DeleteAttestationReferenceValuesRequest) (*DeleteAttestationReferenceValuesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method DeleteAttestationReferenceValues not implemented")
+}
+func (UnimplementedKeystoreServiceServer) AppraiseAttestationQuote(context.Context, *AppraiseAttestationQuoteRequest) (*AttestationResult, error) {
+	return nil, status.Error(codes.Unimplemented, "method AppraiseAttestationQuote not implemented")
+}
 func (UnimplementedKeystoreServiceServer) PKCS11StatePut(context.Context, *PKCS11StatePutRequest) (*PKCS11StatePutResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method PKCS11StatePut not implemented")
 }
@@ -4041,6 +4422,9 @@ func (UnimplementedKeystoreServiceServer) BindUserCert(context.Context, *BindUse
 }
 func (UnimplementedKeystoreServiceServer) ListUserCredentials(context.Context, *ListUserCredentialsRequest) (*ListUserCredentialsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListUserCredentials not implemented")
+}
+func (UnimplementedKeystoreServiceServer) GetCredentialStrategy(context.Context, *GetCredentialStrategyRequest) (*CredentialStrategyResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetCredentialStrategy not implemented")
 }
 func (UnimplementedKeystoreServiceServer) BeginRegistration(context.Context, *BeginRegistrationRequest) (*BeginRegistrationResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method BeginRegistration not implemented")
@@ -4342,6 +4726,24 @@ func _KeystoreService_RotateOTAImageKey_Handler(srv interface{}, ctx context.Con
 	return interceptor(ctx, in, info, handler)
 }
 
+func _KeystoreService_ExportOTAImagePublicKey_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(OTAImageKeyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).ExportOTAImagePublicKey(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_ExportOTAImagePublicKey_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).ExportOTAImagePublicKey(ctx, req.(*OTAImageKeyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _KeystoreService_SignOTAImage_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(SignOTAImageRequest)
 	if err := dec(in); err != nil {
@@ -4356,6 +4758,96 @@ func _KeystoreService_SignOTAImage_Handler(srv interface{}, ctx context.Context,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(KeystoreServiceServer).SignOTAImage(ctx, req.(*SignOTAImageRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_PairDevice_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PairDeviceRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).PairDevice(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_PairDevice_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).PairDevice(ctx, req.(*PairDeviceRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_RevokeDevice_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RevokeDeviceRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).RevokeDevice(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_RevokeDevice_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).RevokeDevice(ctx, req.(*RevokeDeviceRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_ShareDevice_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ShareDeviceRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).ShareDevice(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_ShareDevice_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).ShareDevice(ctx, req.(*ShareDeviceRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_UnshareDevice_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UnshareDeviceRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).UnshareDevice(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_UnshareDevice_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).UnshareDevice(ctx, req.(*UnshareDeviceRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_SyncDevices_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SyncDevicesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).SyncDevices(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_SyncDevices_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).SyncDevices(ctx, req.(*SyncDevicesRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -4752,6 +5244,42 @@ func _KeystoreService_UpdateKeyStatus_Handler(srv interface{}, ctx context.Conte
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(KeystoreServiceServer).UpdateKeyStatus(ctx, req.(*UpdateKeyStatusRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_ScheduleKeyDeletion_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ScheduleKeyDeletionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).ScheduleKeyDeletion(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_ScheduleKeyDeletion_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).ScheduleKeyDeletion(ctx, req.(*ScheduleKeyDeletionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_CancelKeyDeletion_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CancelKeyDeletionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).CancelKeyDeletion(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_CancelKeyDeletion_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).CancelKeyDeletion(ctx, req.(*CancelKeyDeletionRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -5868,6 +6396,24 @@ func _KeystoreService_EnrollDevice_Handler(srv interface{}, ctx context.Context,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(KeystoreServiceServer).EnrollDevice(ctx, req.(*EnrollDeviceRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_CompleteDeviceEnrollment_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CompleteDeviceEnrollmentRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).CompleteDeviceEnrollment(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_CompleteDeviceEnrollment_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).CompleteDeviceEnrollment(ctx, req.(*CompleteDeviceEnrollmentRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -7276,6 +7822,168 @@ func _KeystoreService_ResolveSigningKey_Handler(srv interface{}, ctx context.Con
 	return interceptor(ctx, in, info, handler)
 }
 
+func _KeystoreService_SignReleaseCoRIM_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SignReleaseCoRIMRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).SignReleaseCoRIM(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_SignReleaseCoRIM_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).SignReleaseCoRIM(ctx, req.(*SignReleaseCoRIMRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_PutAttestationEndorsement_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PutAttestationEndorsementRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).PutAttestationEndorsement(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_PutAttestationEndorsement_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).PutAttestationEndorsement(ctx, req.(*PutAttestationEndorsementRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_ListAttestationEndorsements_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListAttestationEndorsementsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).ListAttestationEndorsements(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_ListAttestationEndorsements_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).ListAttestationEndorsements(ctx, req.(*ListAttestationEndorsementsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_DeleteAttestationEndorsement_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DeleteAttestationEndorsementRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).DeleteAttestationEndorsement(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_DeleteAttestationEndorsement_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).DeleteAttestationEndorsement(ctx, req.(*DeleteAttestationEndorsementRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_PutAttestationReferenceValues_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PutAttestationReferenceValuesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).PutAttestationReferenceValues(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_PutAttestationReferenceValues_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).PutAttestationReferenceValues(ctx, req.(*PutAttestationReferenceValuesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_GetAttestationReferenceValues_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetAttestationReferenceValuesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).GetAttestationReferenceValues(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_GetAttestationReferenceValues_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).GetAttestationReferenceValues(ctx, req.(*GetAttestationReferenceValuesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_ListAttestationReferenceValues_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListAttestationReferenceValuesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).ListAttestationReferenceValues(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_ListAttestationReferenceValues_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).ListAttestationReferenceValues(ctx, req.(*ListAttestationReferenceValuesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_DeleteAttestationReferenceValues_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DeleteAttestationReferenceValuesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).DeleteAttestationReferenceValues(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_DeleteAttestationReferenceValues_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).DeleteAttestationReferenceValues(ctx, req.(*DeleteAttestationReferenceValuesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_AppraiseAttestationQuote_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(AppraiseAttestationQuoteRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).AppraiseAttestationQuote(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_AppraiseAttestationQuote_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).AppraiseAttestationQuote(ctx, req.(*AppraiseAttestationQuoteRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _KeystoreService_PKCS11StatePut_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(PKCS11StatePutRequest)
 	if err := dec(in); err != nil {
@@ -7650,6 +8358,24 @@ func _KeystoreService_ListUserCredentials_Handler(srv interface{}, ctx context.C
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(KeystoreServiceServer).ListUserCredentials(ctx, req.(*ListUserCredentialsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_GetCredentialStrategy_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetCredentialStrategyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).GetCredentialStrategy(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_GetCredentialStrategy_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).GetCredentialStrategy(ctx, req.(*GetCredentialStrategyRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -8088,8 +8814,32 @@ var KeystoreService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _KeystoreService_RotateOTAImageKey_Handler,
 		},
 		{
+			MethodName: "ExportOTAImagePublicKey",
+			Handler:    _KeystoreService_ExportOTAImagePublicKey_Handler,
+		},
+		{
 			MethodName: "SignOTAImage",
 			Handler:    _KeystoreService_SignOTAImage_Handler,
+		},
+		{
+			MethodName: "PairDevice",
+			Handler:    _KeystoreService_PairDevice_Handler,
+		},
+		{
+			MethodName: "RevokeDevice",
+			Handler:    _KeystoreService_RevokeDevice_Handler,
+		},
+		{
+			MethodName: "ShareDevice",
+			Handler:    _KeystoreService_ShareDevice_Handler,
+		},
+		{
+			MethodName: "UnshareDevice",
+			Handler:    _KeystoreService_UnshareDevice_Handler,
+		},
+		{
+			MethodName: "SyncDevices",
+			Handler:    _KeystoreService_SyncDevices_Handler,
 		},
 		{
 			MethodName: "ListKeyVersions",
@@ -8178,6 +8928,14 @@ var KeystoreService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "UpdateKeyStatus",
 			Handler:    _KeystoreService_UpdateKeyStatus_Handler,
+		},
+		{
+			MethodName: "ScheduleKeyDeletion",
+			Handler:    _KeystoreService_ScheduleKeyDeletion_Handler,
+		},
+		{
+			MethodName: "CancelKeyDeletion",
+			Handler:    _KeystoreService_CancelKeyDeletion_Handler,
 		},
 		{
 			MethodName: "GetKeyMetadata",
@@ -8426,6 +9184,10 @@ var KeystoreService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "EnrollDevice",
 			Handler:    _KeystoreService_EnrollDevice_Handler,
+		},
+		{
+			MethodName: "CompleteDeviceEnrollment",
+			Handler:    _KeystoreService_CompleteDeviceEnrollment_Handler,
 		},
 		{
 			MethodName: "IssueLAKCertificate",
@@ -8740,6 +9502,42 @@ var KeystoreService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _KeystoreService_ResolveSigningKey_Handler,
 		},
 		{
+			MethodName: "SignReleaseCoRIM",
+			Handler:    _KeystoreService_SignReleaseCoRIM_Handler,
+		},
+		{
+			MethodName: "PutAttestationEndorsement",
+			Handler:    _KeystoreService_PutAttestationEndorsement_Handler,
+		},
+		{
+			MethodName: "ListAttestationEndorsements",
+			Handler:    _KeystoreService_ListAttestationEndorsements_Handler,
+		},
+		{
+			MethodName: "DeleteAttestationEndorsement",
+			Handler:    _KeystoreService_DeleteAttestationEndorsement_Handler,
+		},
+		{
+			MethodName: "PutAttestationReferenceValues",
+			Handler:    _KeystoreService_PutAttestationReferenceValues_Handler,
+		},
+		{
+			MethodName: "GetAttestationReferenceValues",
+			Handler:    _KeystoreService_GetAttestationReferenceValues_Handler,
+		},
+		{
+			MethodName: "ListAttestationReferenceValues",
+			Handler:    _KeystoreService_ListAttestationReferenceValues_Handler,
+		},
+		{
+			MethodName: "DeleteAttestationReferenceValues",
+			Handler:    _KeystoreService_DeleteAttestationReferenceValues_Handler,
+		},
+		{
+			MethodName: "AppraiseAttestationQuote",
+			Handler:    _KeystoreService_AppraiseAttestationQuote_Handler,
+		},
+		{
 			MethodName: "PKCS11StatePut",
 			Handler:    _KeystoreService_PKCS11StatePut_Handler,
 		},
@@ -8822,6 +9620,10 @@ var KeystoreService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListUserCredentials",
 			Handler:    _KeystoreService_ListUserCredentials_Handler,
+		},
+		{
+			MethodName: "GetCredentialStrategy",
+			Handler:    _KeystoreService_GetCredentialStrategy_Handler,
 		},
 		{
 			MethodName: "BeginRegistration",
