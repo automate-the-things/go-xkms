@@ -132,6 +132,9 @@ type quoteParts struct {
 	// qeReportEdit, when set, changes the QE report after its identity
 	// fields are written and before the PCK key signs it.
 	qeReportEdit func(report []byte)
+	// bodyEdit, when set, changes the TD report body after the MRTD and
+	// REPORTDATA are written and before the attestation key signs it.
+	bodyEdit func(body []byte)
 }
 
 // Offsets of the QE report's identity fields (an SGX REPORT body) and the
@@ -220,6 +223,9 @@ func (f *tdxFixture) quote(t *testing.T, nonce []byte, mods ...func(*quoteParts)
 	rd := body[tdxOffReportData-tdxOffBody:]
 	clear(rd)
 	copy(rd, p.nonce)
+	if p.bodyEdit != nil {
+		p.bodyEdit(body)
+	}
 
 	signed := append(append([]byte{}, header...), body...)
 	attPub := attKeyRaw(f.attKey)
