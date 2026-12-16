@@ -456,6 +456,25 @@ type CAStatus struct {
 	IntermediateCA string    `json:"intermediate_ca,omitempty"`
 }
 
+// UnmarshalJSON reads signature_algorithm, the name xkmsd's REST routes
+// send, and falls back to signature_algo, the proto field name the gRPC and
+// MCP transports carry (api/proto/admin/v1's CAStatus).
+func (s *CAStatus) UnmarshalJSON(data []byte) error {
+	type plain CAStatus
+	var wire struct {
+		plain
+		ProtoSignatureAlgo string `json:"signature_algo"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	*s = CAStatus(wire.plain)
+	if s.SignatureAlgo == "" {
+		s.SignatureAlgo = wire.ProtoSignatureAlgo
+	}
+	return nil
+}
+
 // CAStats represents CA statistics.
 type CAStats struct {
 	TotalCertificates   int `json:"total_certificates"`
