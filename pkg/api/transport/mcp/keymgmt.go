@@ -46,6 +46,16 @@ func (t *Transport) UpdateKeyStatus(ctx context.Context, req *transport.UpdateKe
 	return keyManagementCall[transport.UpdateKeyStatusResponse](ctx, t, "xkms.updateKeyStatus", req)
 }
 
+// ScheduleKeyDeletion puts a key into pending deletion for a window.
+func (t *Transport) ScheduleKeyDeletion(ctx context.Context, req *transport.ScheduleKeyDeletionRequest) (*transport.KeyDeletionResponse, error) {
+	return keyManagementCall[transport.KeyDeletionResponse](ctx, t, "xkms.scheduleKeyDeletion", req)
+}
+
+// CancelKeyDeletion takes a key out of pending deletion.
+func (t *Transport) CancelKeyDeletion(ctx context.Context, req *transport.KeyManagementRequest) (*transport.KeyDeletionResponse, error) {
+	return keyManagementCall[transport.KeyDeletionResponse](ctx, t, "xkms.cancelKeyDeletion", req)
+}
+
 // GetKeyMetadata returns a key's metadata.
 func (t *Transport) GetKeyMetadata(ctx context.Context, req *transport.KeyManagementRequest) (*transport.KeyMetadataResponse, error) {
 	return keyManagementCall[transport.KeyMetadataResponse](ctx, t, "xkms.getKeyMetadata", req)
