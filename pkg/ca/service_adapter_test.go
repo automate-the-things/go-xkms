@@ -42,6 +42,21 @@ import (
 // and certificate issuance operations.
 func setupTestCA(t *testing.T) *CA {
 	t.Helper()
+	return setupTestCAWith(t, nil)
+}
+
+// setupTestCAWithEndorsement is setupTestCA plus a TPM endorsement
+// intermediate below the root (withTestEndorsementIdentity), the issuer
+// IssueEKCertificate requires; the root stays the issuing CA.
+func setupTestCAWithEndorsement(t *testing.T) *CA {
+	t.Helper()
+	return setupTestCAWith(t, withTestEndorsementIdentity)
+}
+
+// setupTestCAWith is setupTestCA with mutate applied to the configuration
+// before the CA is built; a nil mutate builds setupTestCA's root-only CA.
+func setupTestCAWith(t *testing.T, mutate func(*MultiIdentityCAConfig)) *CA {
+	t.Helper()
 
 	// Create in-memory storage for keys
 	keyStorage := storage.NewMemory()
@@ -80,6 +95,9 @@ func setupTestCA(t *testing.T) *CA {
 
 	// Set the KeyType to "CA" -- required by KeyAttributes.Validate()
 	config.Identity[0].Keys[0].KeyType = "CA"
+	if mutate != nil {
+		mutate(config)
+	}
 
 	// Create CA
 	caIface, err := NewFromMultiIdentityConfig(&MultiIdentityParams{

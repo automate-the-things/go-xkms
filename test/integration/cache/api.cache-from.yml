@@ -1,0 +1,12 @@
+# Registry layer cache for `make integration-images` (#2690), read side of the
+# api project's builds: both are the root Dockerfile, the `server` tag the
+# devcontainer project's xkms-server writes.
+services:
+  xkms-server:
+    build:
+      cache_from:
+        - type=registry,ref=${IT_CACHE_REPO}:server
+  integration-tests:
+    build:
+      cache_from:
+        - type=registry,ref=${IT_CACHE_REPO}:server

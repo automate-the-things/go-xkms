@@ -69,7 +69,10 @@ var caPolicyGoldens = map[string]string{
 	// into the standard ExtKeyUsage extension's unknown_ext_key_usage, where
 	// RFC 5280 section 4.2.1.12 puts extended key usage purposes and where
 	// requireTCGEKCertificateEKU already looked for it.
-	"tcg_ek": "f6d77797f0bacb5e642ab3d39068fc0048c64fdd7443998310ec64b3e121364a",
+	// tcg_ek changed 2026-12-15 (#2873): TCG EK Credential Profile v2.6
+	// §3.2.15 makes an ECC EK keyAgreement only, and §3.2.16 leaves
+	// tcg-kp-EKCertificate as its only EKU (serverAuth and clientAuth dropped).
+	"tcg_ek": "918d850b6d0a533bb4799cbf21fb03e7e88f5fd4d1c7242b941a212f684f0399",
 	// tcg_ak changed 2026-09-04 (#358): the certificatePolicies extension
 	// carries tcg-cap-verifiedTPMRestricted (2.23.133.11.1.3). TCG DevID v1 r12
 	// §8.2 makes checking it a MUST for a relying party evaluating an
@@ -104,7 +107,7 @@ type caPolicyCase struct {
 func issueAllCAPaths(t *testing.T) []caPolicyCase {
 	t.Helper()
 	ctx := context.Background()
-	testCA := setupTestCA(t)
+	testCA := setupTestCAWithEndorsement(t)
 
 	cases := []caPolicyCase{
 		{name: "root", cert: testCA.rootCert},
@@ -148,7 +151,7 @@ func issueAllCAPaths(t *testing.T) []caPolicyCase {
 
 	akKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	akCert, err := testCA.IssueAKCertificate(ctx, &CertificateRequest{
+	akCert, err := testCA.issueAKCertificate(ctx, &CertificateRequest{
 		TenantID: testTenant,
 		Subject:  Subject{CommonName: "tpm-ak", Organization: "Test Organization"},
 	}, &akKey.PublicKey)
@@ -214,6 +217,7 @@ func setupTestCAWithEndpoints(t *testing.T) *CA {
 	config.Identity[0].OCSPServers = []string{reachOCSPServer}
 	config.Identity[0].CRLDistributionPoints = []string{reachCRLPoint}
 	config.Identity[0].IssuingCertificateURLs = []string{reachCAIssuer}
+	withTestEndorsementIdentity(config)
 
 	caIface, err := NewFromMultiIdentityConfig(&MultiIdentityParams{
 		Config:          config,
@@ -270,7 +274,7 @@ func TestCertificatePolicy_EndpointsReachEveryPath(t *testing.T) {
 
 	akKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	akCert, err := testCA.IssueAKCertificate(ctx, &CertificateRequest{
+	akCert, err := testCA.issueAKCertificate(ctx, &CertificateRequest{
 		TenantID: testTenant,
 		Subject:  Subject{CommonName: "reach-ak"},
 	}, &akKey.PublicKey)

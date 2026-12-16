@@ -860,7 +860,16 @@ func (s *vaultSigner) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts
 		}
 	} else {
 		// For RSA and ECDSA, use prehashed digest
-		vaultHash, _, err := s.backend.getHashAlgorithm(s.attrs)
+		// The caller's opts name the hash the digest was made with
+		// (crypto.Signer contract); the key's configured hash is only the
+		// default when opts name none.
+		hashAttrs := s.attrs
+		if opts != nil && opts.HashFunc() != 0 {
+			withHash := *s.attrs
+			withHash.Hash = opts.HashFunc()
+			hashAttrs = &withHash
+		}
+		vaultHash, _, err := s.backend.getHashAlgorithm(hashAttrs)
 		if err != nil {
 			return nil, err
 		}

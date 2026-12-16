@@ -15,16 +15,20 @@ package apierrors
 
 import (
 	"errors"
+	"fmt"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/peer"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/peergate"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	tpm2backend "github.com/jeremyhahn/go-xkms/pkg/backend/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/aead"
+	"github.com/jeremyhahn/go-xkms/pkg/devicereg"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyprovider/symmetric"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
@@ -336,12 +340,118 @@ var SigningKeySentinelClasses = []SentinelClass{
 	{appraisal.ErrInvalidTenant, ClassInvalidArgument},
 	{appraisal.ErrRecordNotFound, ClassNotFound},
 	{appraisal.ErrStoreUnavailable, ClassUnavailable},
+	{xkms.ErrKeyNotFound, ClassNotFound},
+	{xkms.ErrBackendNotFound, ClassNotFound},
+	{refvalue.ErrMalformed, ClassInvalidArgument},
+	{refvalue.ErrUnsupportedKey, ClassFailedPrecondition},
 }
 
 // SigningKeyClassOf classifies an error of the repository signing-key verbs.
+// A repository signer admits its key under key policy on every Sign, so the
+// key-policy refusals classify through KeyPolicyClassOf; a retained signer
+// whose key moved to a newer version is a failed precondition (obtain a new
+// signer), not a missing key.
 func SigningKeyClassOf(err error) (Class, bool) {
-	return ClassOf(SigningKeySentinelClasses, err)
+	// Checked first: the error also matches the key-not-found sentinel.
+	if As[*xkms.RepositorySigningKeyChangedError](err) {
+		return ClassFailedPrecondition, true
+	}
+	if As[*xkms.KeyVersionMissingError](err) {
+		return ClassFailedPrecondition, true
+	}
+	// After the overrides: a version name bound in place of a key is a bad
+	// argument, not a missing key.
+	if class, ok := KeyVersionClassOf(err); ok {
+		return class, true
+	}
+	if class, ok := ClassOf(SigningKeySentinelClasses, err); ok {
+		return class, true
+	}
+	return KeyPolicyClassOf(err)
 }
+
+// AttestationAppraisalSentinelClasses classifies the errors of the
+// attestation appraisal verbs (pkg/xkms's appraisal servicer methods over
+// pkg/attestation/appraisal, go-xkms#1660). A server without an Appraiser
+// has nothing to answer with; a request the Appraiser cannot use, or
+// evidence it refuses, is the caller's fault. The appraisal's typed errors
+// wrap these sentinels. The REST handlers
+// (pkg/api/rest/handlers_attestation_appraisal.go), the MCP handlers
+// (pkg/api/mcp/handlers_attestation_appraisal.go) and the gRPC service
+// (pkg/api/grpc/service_attestation_appraisal.go) all read this one table.
+var AttestationAppraisalSentinelClasses = []SentinelClass{
+	{xkms.ErrNotConfigured, ClassUnavailable},
+	// The service's own authorization check refuses below the transport
+	// gate: a caller it finds unauthenticated, or one without the
+	// permission, is the caller's fault, never a server fault.
+	// AttestationAppraisalClientError shows go-qrdb's typed refusal as
+	// errAppraisalPermissionDenied.
+	{auth.ErrUnauthenticated, ClassUnauthenticated},
+	{errAppraisalPermissionDenied, ClassPermissionDenied},
+	{appraisal.ErrNilRequest, ClassInvalidArgument},
+	{appraisal.ErrInvalidName, ClassInvalidArgument},
+	{appraisal.ErrInvalidTenant, ClassInvalidArgument},
+	{appraisal.ErrInvalidRepository, ClassInvalidArgument},
+	{appraisal.ErrEndorsementInvalid, ClassInvalidArgument},
+	{appraisal.ErrReferenceValuesRejected, ClassInvalidArgument},
+	{appraisal.ErrInvalidAKIntermediate, ClassInvalidArgument},
+	{appraisal.ErrEvidenceRefused, ClassInvalidArgument},
+	{appraisal.ErrRecordNotFound, ClassNotFound},
+	{appraisal.ErrStoreUnavailable, ClassUnavailable},
+	// A repository-signed CoRIM needs the tenant's release signing key: a
+	// tenant without it must create the key first, a stable precondition
+	// rather than a server fault.
+	{xkms.ErrKeyNotFound, ClassFailedPrecondition},
+}
+
+// AttestationAppraisalClassOf classifies an error of the attestation
+// appraisal verbs.
+func AttestationAppraisalClassOf(err error) (Class, bool) {
+	return ClassOf(AttestationAppraisalSentinelClasses, err)
+}
+
+// AttestationAppraisalClientError returns the error an appraisal client is
+// shown for err. A store failure keeps its retryable Unavailable class but
+// is shown as the bare appraisal.ErrStoreUnavailable, a fixed message: its
+// record key and the backend's text stay server-side. A signer refusal is
+// shown without the key ID the repository is bound to. withheld reports that
+// err was replaced, so the caller logs the cause.
+func AttestationAppraisalClientError(err error) (shown error, withheld bool) {
+	// An authorization refusal can carry the authorizer's reason (the
+	// grant, the tenant): the caller is shown a fixed message. A refusal is
+	// the caller's fault, not a server fault worth an error log.
+	if errors.Is(err, auth.ErrUnauthenticated) {
+		return auth.ErrUnauthenticated, false
+	}
+	if As[*qrdbsdk.PermissionDeniedError](err) {
+		return errAppraisalPermissionDenied, false
+	}
+	if errors.Is(err, appraisal.ErrStoreUnavailable) {
+		return appraisal.ErrStoreUnavailable, true
+	}
+	// A refused repository CoRIM names the key the repository is bound
+	// to: the caller is shown the refusal without it.
+	var refused *appraisal.SignerRefusedError
+	if errors.As(err, &refused) {
+		return &appraisal.ReferenceValuesRejectedError{Reason: refused.ClientReason()}, true
+	}
+	// A missing release signing key (or one of its versions) names the key
+	// ID the repository is bound to: the caller keeps the failed-precondition
+	// class under a fixed message.
+	if errors.Is(err, xkms.ErrKeyNotFound) {
+		return errAppraisalSigningKeyMissing, true
+	}
+	return err, false
+}
+
+// errAppraisalPermissionDenied is the fixed client message of a caller the
+// service's authorization check refuses the permission.
+var errAppraisalPermissionDenied = errors.New("attestation appraisal: permission denied")
+
+// errAppraisalSigningKeyMissing is the fixed client message of a repository
+// whose release signing key, or the version it is bound to, is missing. It
+// wraps xkms.ErrKeyNotFound so it keeps the failed-precondition class.
+var errAppraisalSigningKeyMissing = fmt.Errorf("attestation appraisal: the repository's release signing key is unavailable: %w", xkms.ErrKeyNotFound)
 
 // TypedClass classifies a typed error: Match reports whether an error's
 // chain holds the type.
@@ -395,6 +505,37 @@ func TPMPolicyClassOf(err error) (Class, bool) {
 	return ClassOf(TPMPolicySentinelClasses, err)
 }
 
+// DeviceSentinelClasses classifies the errors the device verbs
+// (XKMSService.DevicePair, DeviceRevoke, DeviceShare, DeviceUnshare and
+// DeviceSync) and the paired-device registry (pkg/devicereg) return. REST, gRPC and MCP read it through DeviceClassOf.
+var DeviceSentinelClasses = []SentinelClass{
+	{xkms.ErrNotConfigured, ClassUnavailable},
+	{xkms.ErrNilRequest, ClassInvalidArgument},
+	{auth.ErrUnauthenticated, ClassUnauthenticated},
+	{devicereg.ErrInvalidTenant, ClassInvalidArgument},
+	{devicereg.ErrInvalidID, ClassInvalidArgument},
+	{devicereg.ErrInvalidDevice, ClassInvalidArgument},
+	{devicereg.ErrDeviceExists, ClassAlreadyExists},
+	{devicereg.ErrDeviceNotFound, ClassNotFound},
+	{devicereg.ErrRevokeConflict, ClassUnavailable},
+	{devicereg.ErrInvalidShare, ClassInvalidArgument},
+	{devicereg.ErrDeviceRevoked, ClassFailedPrecondition},
+	{devicereg.ErrShareConflict, ClassUnavailable},
+}
+
+// DeviceClassOf classifies a device verb's error. The service's own
+// Authorizer refusal (go-qrdb's typed PermissionDeniedError) reads as
+// permission denied, not as an internal failure.
+func DeviceClassOf(err error) (Class, bool) {
+	if err == nil {
+		return ClassInternal, false
+	}
+	if As[*qrdbsdk.PermissionDeniedError](err) {
+		return ClassPermissionDenied, true
+	}
+	return ClassOf(DeviceSentinelClasses, err)
+}
+
 // KeyVersionTypedClasses classifies the errors of the key-version model
 // (pkg/keyversion, and pkg/xkms's version-aware key operations). Every
 // transport's key-operation mapper reads it through KeyVersionClassOf before
@@ -407,6 +548,9 @@ func TPMPolicyClassOf(err error) (Class, bool) {
 //     found.
 //   - Disabling or retiring the current version, using a disabled or retired
 //     one, or changing a retired one conflicts with the key's current state.
+//   - A version record another writer changed since it was read (a stale or
+//     concurrent rotation) conflicts with its current state; the caller reads
+//     it again and retries.
 var KeyVersionTypedClasses = []TypedClass{
 	{As[*keyversion.KeyVersionRequiredError], ClassInvalidArgument},
 	{As[*keyversion.ReservedKeyIDError], ClassInvalidArgument},
@@ -417,13 +561,16 @@ var KeyVersionTypedClasses = []TypedClass{
 	{As[*keyversion.CurrentVersionError], ClassFailedPrecondition},
 	{As[*keyversion.RetiredVersionError], ClassFailedPrecondition},
 	{As[*keyversion.VersionUnavailableError], ClassFailedPrecondition},
+	{As[*keyversion.VersionConflictError], ClassFailedPrecondition},
 	{As[*xkms.KeyExistsError], ClassAlreadyExists},
+	{As[*xkms.ErrKeyQuota], ClassResourceExhausted},
 	{As[*xkms.KeyRotationUnsupportedError], ClassUnimplemented},
 }
 
 // KeyVersionSentinelClasses classifies the key-version model's sentinels.
 var KeyVersionSentinelClasses = []SentinelClass{
 	{xkms.ErrKeyVersionsNotConfigured, ClassUnavailable},
+	{keyversion.ErrVersionConflict, ClassFailedPrecondition},
 }
 
 // KeyVersionClassOf classifies an error of the key-version model: its typed
@@ -455,6 +602,9 @@ func KeyVersionClassOf(err error) (Class, bool) {
 //   - An operation the key's policy refuses is the caller's lack of
 //     permission; a key past its AEAD usage limit (NIST SP 800-38D §8.3) has
 //     used up a resource and must be rotated.
+//   - A policy record that kept changing under the request is a concurrent
+//     write conflict, classified like a key-version conflict; the caller
+//     retries.
 var KeyPolicyTypedClasses = []TypedClass{
 	{As[*xkms.InvalidKeyPolicyError], ClassInvalidArgument},
 	{As[*xkms.KeyKindError], ClassInvalidArgument},
@@ -462,14 +612,21 @@ var KeyPolicyTypedClasses = []TypedClass{
 	{As[*xkms.UnenforceablePolicyError], ClassUnimplemented},
 	{As[*xkms.BackendTestUnsupportedError], ClassUnimplemented},
 	{As[*xkms.KeyStatusTransitionError], ClassFailedPrecondition},
+	{As[*xkms.KeyDeletionProtectedError], ClassFailedPrecondition},
 	{As[*keypolicy.KeyUnavailableError], ClassFailedPrecondition},
 	{As[*keypolicy.PolicyDeniedError], ClassPermissionDenied},
 	{As[*keypolicy.SafetyLimitError], ClassResourceExhausted},
+	{As[*xkms.KeyPolicyConflictError], ClassFailedPrecondition},
 }
 
 // KeyPolicySentinelClasses classifies the key management API's sentinels.
 var KeyPolicySentinelClasses = []SentinelClass{
 	{xkms.ErrKeyPoliciesNotConfigured, ClassUnavailable},
+	{xkms.ErrKeyDeletionInProgress, ClassFailedPrecondition},
+	{keypolicy.ErrDeletionWindowTooShort, ClassInvalidArgument},
+	{keypolicy.ErrDeletionPending, ClassFailedPrecondition},
+	{keypolicy.ErrNotPendingDeletion, ClassFailedPrecondition},
+	{keypolicy.ErrDeletionInProgress, ClassFailedPrecondition},
 }
 
 // KeyPolicyClassOf classifies an error of the key management API: its typed

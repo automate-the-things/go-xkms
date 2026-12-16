@@ -837,12 +837,12 @@ func TestMCPKeys_DeleteError(t *testing.T) {
 }
 
 func TestMCPKeys_SignerForwardsDigest(t *testing.T) {
-	line, sshPub := testPublicKeyLine(t)
+	line, sshPub, want := testSignedKeyLine(t, []byte("digest-bytes"))
 	srv := newFakeMCPServer(t)
 	srv.ok("ssh.keys.export", map[string]interface{}{"line": line, "algorithm": "ed25519"})
 	srv.ok("ssh.keys.sign", map[string]interface{}{
-		"format": "ssh-ed25519",
-		"blob":   []byte("sig-blob"),
+		"format": want.Format,
+		"blob":   want.Blob,
 	})
 	client := newMCPFixture(t, srv)
 
@@ -860,7 +860,7 @@ func TestMCPKeys_SignerForwardsDigest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Sign: %v", err)
 	}
-	if sig.Format != "ssh-ed25519" || string(sig.Blob) != "sig-blob" {
+	if sig.Format != "ssh-ed25519" || string(sig.Blob) != string(want.Blob) {
 		t.Errorf("signature = %+v", sig)
 	}
 
