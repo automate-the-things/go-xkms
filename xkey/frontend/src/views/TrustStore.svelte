@@ -16,34 +16,8 @@
   import { addNotification } from '$lib/stores/notifications';
   import { isWailsAvailable, callBackend, callBackendVoid, callBackendWithError } from '$lib/api/backend';
   import type { TrustCertInfo } from '$lib/api/backend';
-
-  type PurposeFilter = 'all' | 'tpm-manufacturer' | 'idevid-issuer' | 'user-ca' | 'bootstrap-ca' | 'android-hardware' | 'general' | 'synced';
-
-  interface PurposeTab {
-    value: PurposeFilter;
-    label: string;
-  }
-
-  const purposeTabs: PurposeTab[] = [
-    { value: 'all', label: 'All' },
-    { value: 'tpm-manufacturer', label: 'TPM Manufacturer' },
-    { value: 'idevid-issuer', label: 'IDevID Issuer' },
-    { value: 'user-ca', label: 'User CA' },
-    { value: 'bootstrap-ca', label: 'Bootstrap CA' },
-    { value: 'android-hardware', label: 'Android Hardware' },
-    { value: 'general', label: 'General' },
-    { value: 'synced', label: 'Synced' },
-  ];
-
-  const purposeColors: Record<string, { bg: string; fg: string }> = {
-    'tpm-manufacturer':  { bg: 'var(--color-primary-container)', fg: 'var(--color-on-primary-container)' },
-    'idevid-issuer':     { bg: 'var(--color-tertiary-container, #f3e8fd)', fg: 'var(--color-on-tertiary-container, #4a1e73)' },
-    'user-ca':           { bg: 'var(--color-secondary-container)', fg: 'var(--color-on-secondary-container)' },
-    'bootstrap-ca':      { bg: '#d4edda', fg: '#155724' },
-    'android-hardware':  { bg: '#fff3cd', fg: '#856404' },
-    'general':           { bg: 'var(--color-surface-container)', fg: 'var(--color-on-surface-variant)' },
-    'synced':            { bg: 'var(--color-surface-container)', fg: 'var(--color-on-surface-variant)' },
-  };
+  import { purposeTabs, getPurposeLabel, getPurposeStyle } from '$lib/utils/trustPurposes';
+  import type { PurposeFilter } from '$lib/utils/trustPurposes';
 
   let certificates: TrustCertInfo[] = [];
   let certCount = 0;
@@ -340,24 +314,6 @@
     } catch {
       return iso;
     }
-  }
-
-  function getPurposeStyle(purpose: string): string {
-    const colors = purposeColors[purpose] ?? purposeColors['general'];
-    return `background-color: ${colors.bg}; color: ${colors.fg};`;
-  }
-
-  function getPurposeLabel(purpose: string): string {
-    const labels: Record<string, string> = {
-      'tpm-manufacturer': 'TPM Manufacturer',
-      'idevid-issuer': 'IDevID Issuer',
-      'user-ca': 'User CA',
-      'bootstrap-ca': 'Bootstrap CA',
-      'android-hardware': 'Android Hardware',
-      'general': 'General',
-      'synced': 'Synced',
-    };
-    return labels[purpose] ?? purpose;
   }
 
   function truncateSubject(subject: string, maxLen: number = 80): string {
