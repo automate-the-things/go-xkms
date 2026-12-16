@@ -5,6 +5,7 @@ services:
       dockerfile: test/integration/Dockerfile.suite
       secrets:
         - gomodauth
+        - apt_proxy
     environment:
       - GOWORK=off
       - GOPRIVATE=${GOMODAUTH_GOPRIVATE:-${GOPRIVATE:-}}
@@ -43,3 +44,7 @@ networks:
 secrets:
   gomodauth:
     file: ../../../build/docker/devcontainer/gomodauth.env
+  # Ruling 888: the pool's LAN apt cache as a BuildKit secret, which no
+  # layer and no history entry keeps; unset on a hosted runner, it is empty.
+  apt_proxy:
+    environment: DEVCACHE_APT_PROXY
