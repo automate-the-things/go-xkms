@@ -239,10 +239,9 @@ func trustWritePermissions() []qrdbsdk.Permission {
 }
 
 // devicePermissions returns the device-share-policy permissions: device:pair,
-// device:revoke, device:share and device:sync. No xkms route, MCP method or
-// RPC names them yet; the device-registry verbs that do will gate on these
-// names. go-qrdb (v0.58.7-alpha) declares their ScopeSelf scope, so
-// module_scopes.go does not; xkms registers them, grants them to Admin with
+// device:revoke, device:share and device:sync, which the XKMSService device
+// verbs and their REST routes, MCP methods and gRPC RPCs gate on. go-qrdb
+// (v0.58.7-alpha) declares their ScopeSelf scope, so module_scopes.go does not; xkms registers them, grants them to Admin with
 // the rest of modulePermissions and files them under governance duty, which
 // go-qrdb leaves undeclared.
 func devicePermissions() []qrdbsdk.Permission {

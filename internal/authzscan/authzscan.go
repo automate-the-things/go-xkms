@@ -242,6 +242,8 @@ func Constants() map[string]string {
 		"ActionEnroll":             auth.ActionEnroll,
 		"ActionRevoke":             auth.ActionRevoke,
 		"ActionPair":               auth.ActionPair,
+		"ActionShare":              auth.ActionShare,
+		"ActionSync":               auth.ActionSync,
 		"ActionRead":               auth.ActionRead,
 		"ActionUpdate":             auth.ActionUpdate,
 		"ActionSetEntitlements":    auth.ActionSetEntitlements,

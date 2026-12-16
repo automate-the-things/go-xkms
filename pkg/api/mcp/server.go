@@ -281,6 +281,11 @@ var rpcMethods = map[string]rpcMethod{
 	// family, which go-qrdb grants to the tenant Admin and Owner roles.
 	"device.pair":   handle(auth.ResourceDevice, auth.ActionPair, (*Server).handlePairDevice),
 	"device.revoke": handle(auth.ResourceDevice, auth.ActionRevoke, (*Server).handleRevokeDevice),
+	// Unsharing withdraws what device:share granted, so it needs the same
+	// permission.
+	"device.share":   handle(auth.ResourceDevice, auth.ActionShare, (*Server).handleShareDevice),
+	"device.unshare": handle(auth.ResourceDevice, auth.ActionShare, (*Server).handleUnshareDevice),
+	"device.sync":    handle(auth.ResourceDevice, auth.ActionSync, (*Server).handleSyncDevices),
 
 	// Key versions: listing reads like listing keys; enabling and disabling
 	// versions is rotation lifecycle management; retiring destroys a
