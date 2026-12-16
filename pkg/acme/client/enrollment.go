@@ -780,15 +780,25 @@ func (c *Client) RequestEndorsementKeyCertificate(ctx context.Context, config *E
 
 	subject := pkix.Name{CommonName: commonName}
 
-	// Ask for the TPM's manufacturer code to be recorded in the EK
-	// certificate. A later enroll-01 names the TPM by it (TCG DevID v1 r12
-	// §8.1), and a TPM that needs endorse-01 has no manufacturer EK
-	// certificate to supply it from.
+	// Ask for the TPM's manufacturer, model and firmware version to be
+	// recorded in the EK certificate's subjectAltName (TCG EK Credential
+	// Profile v2.6 §3.2.9) and for its TPM specification attribute. A later
+	// enroll-01 names the TPM by its manufacturer (TCG DevID v1 r12 §8.1),
+	// and a TPM that needs endorse-01 has no manufacturer EK certificate to
+	// supply any of them from. The CA refuses a request missing any of them.
 	manufacturer, err := config.TPMModule.TPMManufacturer()
 	if err != nil {
 		return nil, caerrors.BadCSRError("endorsement failed: %v", err)
 	}
-	manufacturerSAN, err := ca.TCGTPMManufacturerSubjectAltName(subject, manufacturer)
+	description, err := config.TPMModule.TPMDescription()
+	if err != nil {
+		return nil, caerrors.BadCSRError("endorsement failed: %v", err)
+	}
+	identitySAN, err := ca.TCGTPMIdentitySubjectAltName(subject, manufacturer, description.Model, description.FirmwareVersion)
+	if err != nil {
+		return nil, caerrors.BadCSRError("endorsement failed: %v", err)
+	}
+	specificationExt, err := ca.CreateTPMSpecificationExtension(description.Specification)
 	if err != nil {
 		return nil, caerrors.BadCSRError("endorsement failed: %v", err)
 	}
@@ -872,7 +882,7 @@ func (c *Client) RequestEndorsementKeyCertificate(ctx context.Context, config *E
 	// EK public key named by the order's permanent identifier.
 	template := &x509.CertificateRequest{
 		Subject:         subject,
-		ExtraExtensions: []pkix.Extension{manufacturerSAN},
+		ExtraExtensions: []pkix.Extension{identitySAN, specificationExt},
 	}
 
 	// Create CSR with the account signer (the CA will issue a certificate
