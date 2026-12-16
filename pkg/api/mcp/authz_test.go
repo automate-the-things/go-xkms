@@ -619,6 +619,8 @@ var goldenMethodPermissions = map[string]string{
 	"xkms.hash":                    "keys:verify",
 	"xkms.getPublicKey":            "keys:get",
 	"xkms.revokeKey":               "keys:delete",
+	"xkms.scheduleKeyDeletion":     "keys:delete",
+	"xkms.cancelKeyDeletion":       "keys:delete",
 	"xkms.updateKeyStatus":         "keys:rotate",
 	"xkms.getKeyMetadata":          "keys:get",
 	"xkms.updateKeyMetadata":       "keys:rotate",
