@@ -147,7 +147,11 @@ RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
     rm -rf /var/lib/apt/lists/*
 COPY scripts/tool-pins.sh /tmp/tool-pins.sh
 # The archives are checked against their pinned SHA-256 before unpacking.
-RUN . /tmp/tool-pins.sh && \
+# The npm tarball comes through the pool's npm cache (the npm_registry build
+# secret, from the runner's NPM_CONFIG_REGISTRY) when it is set, and from
+# registry.npmjs.org when it is not, is down, or serves bytes off the pin.
+RUN --mount=type=secret,id=npm_registry,env=NPM_CONFIG_REGISTRY \
+    . /tmp/tool-pins.sh && \
     case "${TARGETARCH}" in \
         amd64) node_arch=linux-x64; node_sum=${NODE_SHA256_LINUX_AMD64} ;; \
         arm64) node_arch=linux-arm64; node_sum=${NODE_SHA256_LINUX_ARM64} ;; \
@@ -158,8 +162,8 @@ RUN . /tmp/tool-pins.sh && \
     curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "${node_txz}" "https://nodejs.org/dist/${NODE_VERSION}/${node_txz}" && \
     echo "${node_sum}  ${node_txz}" | sha256sum -c - && \
     mkdir -p /opt/node && tar -xJf "${node_txz}" -C /opt/node --strip-components=1 && \
-    curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "npm-${NPM_VERSION}.tgz" "https://registry.npmjs.org/npm/-/npm-${NPM_VERSION}.tgz" && \
-    echo "${NPM_SHA256}  npm-${NPM_VERSION}.tgz" | sha256sum -c - && \
+    npmget() { curl -fsSL --connect-timeout 30 --retry 5 --retry-all-errors --retry-delay 5 -o "npm-${NPM_VERSION}.tgz" "$1/npm/-/npm-${NPM_VERSION}.tgz" && echo "${NPM_SHA256}  npm-${NPM_VERSION}.tgz" | sha256sum -c -; } && \
+    { { [ -n "${NPM_CONFIG_REGISTRY:-}" ] && npmget "${NPM_CONFIG_REGISTRY%/}"; } || { [ -z "${NPM_CONFIG_REGISTRY:-}" ] || echo 'npm: the registry cache failed, retrying upstream' >&2; npmget https://registry.npmjs.org; }; } && \
     PATH="/opt/node/bin:${PATH}" /opt/node/bin/npm install -g --no-fund --no-audit "./npm-${NPM_VERSION}.tgz" && \
     PATH="/opt/node/bin:${PATH}" /opt/node/bin/npm cache clean --force && \
     rm -f "${node_txz}" "npm-${NPM_VERSION}.tgz"

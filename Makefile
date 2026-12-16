@@ -576,7 +576,9 @@ build-profile:
 ## builder-image: Build the Docker builder image for CGO builds (lib, server)
 builder-image:
 	@echo "$(CYAN)$(BOLD)→ Building builder image...$(RESET)"
-	@DOCKER_BUILDKIT=0 docker build -t $(BUILDER_IMAGE) -f Dockerfile.builder . >/dev/null 2>&1
+	@DOCKER_BUILDKIT=1 docker buildx build --load \
+		--secret id=apt_proxy,env=DEVCACHE_APT_PROXY \
+		-t $(BUILDER_IMAGE) -f Dockerfile.builder . >/dev/null 2>&1
 
 .PHONY: build-cli
 ## build-cli: Build the xkmsctl CLI binary (pure Go, no CGO)
@@ -3927,6 +3929,7 @@ DEVCONTAINER_BUILD = DOCKER_BUILDKIT=1 docker buildx build --load \
 	--build-arg GO_IMAGE=$(GO_IMAGE) \
 	--secret id=goproxy,src="$$goproxy_secret" \
 	--secret id=apt_proxy,env=DEVCACHE_APT_PROXY \
+	--secret id=npm_registry,env=NPM_CONFIG_REGISTRY \
 	--secret id=gomodauth,src=$(MODULE_ENV_FILE) \
 	-f $(DEVCONTAINER_DIR)/Dockerfile
 REQUIRE_BUILDX = @docker buildx version >/dev/null 2>&1 || { echo "docker buildx is required to build $(DEVCONTAINER_DIR)/Dockerfile" >&2; exit 1; }
@@ -3967,6 +3970,7 @@ docker-build-node-ci:
 		--build-arg GO_IMAGE=$(GO_IMAGE) \
 		--build-arg NODE_CI_BASE="$(NODE_CI_IMAGE)-base" \
 		--secret id=apt_proxy,env=DEVCACHE_APT_PROXY \
+		--secret id=npm_registry,env=NPM_CONFIG_REGISTRY \
 		-f $(DEVCONTAINER_DIR)/Dockerfile --target node-ci -t "$(NODE_CI_IMAGE)" .; \
 	rc=$$?; docker image rm "$(NODE_CI_IMAGE)-base" >/dev/null; exit $$rc
 
@@ -4016,6 +4020,7 @@ docker-build-server: stage-gomodauth
 	@echo "$(CYAN)$(BOLD)→ Building unified server Docker image...$(RESET)"
 	@DOCKER_BUILDKIT=1 docker buildx build --load \
 		--secret id=gomodauth,src=$(GOMODAUTH_FILE) \
+		--secret id=apt_proxy,env=DEVCACHE_APT_PROXY \
 		--build-arg VERSION=$(VERSION) \
 		--build-arg GIT_COMMIT=$(GIT_COMMIT) \
 		--build-arg BUILD_DATE=$(BUILD_DATE) \
@@ -4030,6 +4035,7 @@ docker-build-rest: stage-gomodauth
 	@echo "$(CYAN)$(BOLD)→ Building REST server Docker image...$(RESET)"
 	@DOCKER_BUILDKIT=1 docker buildx build --load \
 		--secret id=gomodauth,src=$(GOMODAUTH_FILE) \
+		--secret id=apt_proxy,env=DEVCACHE_APT_PROXY \
 		--build-arg VERSION=$(VERSION) \
 		--build-arg GIT_COMMIT=$(GIT_COMMIT) \
 		--build-arg BUILD_DATE=$(BUILD_DATE) \
@@ -4044,6 +4050,7 @@ docker-build-grpc: stage-gomodauth
 	@echo "$(CYAN)$(BOLD)→ Building gRPC server Docker image...$(RESET)"
 	@DOCKER_BUILDKIT=1 docker buildx build --load \
 		--secret id=gomodauth,src=$(GOMODAUTH_FILE) \
+		--secret id=apt_proxy,env=DEVCACHE_APT_PROXY \
 		--build-arg VERSION=$(VERSION) \
 		--build-arg GIT_COMMIT=$(GIT_COMMIT) \
 		--build-arg BUILD_DATE=$(BUILD_DATE) \
@@ -4058,6 +4065,7 @@ docker-build-quic: stage-gomodauth
 	@echo "$(CYAN)$(BOLD)→ Building QUIC server Docker image...$(RESET)"
 	@DOCKER_BUILDKIT=1 docker buildx build --load \
 		--secret id=gomodauth,src=$(GOMODAUTH_FILE) \
+		--secret id=apt_proxy,env=DEVCACHE_APT_PROXY \
 		--build-arg VERSION=$(VERSION) \
 		--build-arg GIT_COMMIT=$(GIT_COMMIT) \
 		--build-arg BUILD_DATE=$(BUILD_DATE) \
@@ -4072,6 +4080,7 @@ docker-build-mcp: stage-gomodauth
 	@echo "$(CYAN)$(BOLD)→ Building MCP server Docker image...$(RESET)"
 	@DOCKER_BUILDKIT=1 docker buildx build --load \
 		--secret id=gomodauth,src=$(GOMODAUTH_FILE) \
+		--secret id=apt_proxy,env=DEVCACHE_APT_PROXY \
 		--build-arg VERSION=$(VERSION) \
 		--build-arg GIT_COMMIT=$(GIT_COMMIT) \
 		--build-arg BUILD_DATE=$(BUILD_DATE) \
@@ -4086,6 +4095,7 @@ docker-build-cli: stage-gomodauth
 	@echo "$(CYAN)$(BOLD)→ Building CLI Docker image...$(RESET)"
 	@DOCKER_BUILDKIT=1 docker buildx build --load \
 		--secret id=gomodauth,src=$(GOMODAUTH_FILE) \
+		--secret id=apt_proxy,env=DEVCACHE_APT_PROXY \
 		--build-arg VERSION=$(VERSION) \
 		--build-arg GIT_COMMIT=$(GIT_COMMIT) \
 		--build-arg BUILD_DATE=$(BUILD_DATE) \
@@ -4953,7 +4963,9 @@ CI_IMAGE_NAME := go-xkms-ci
 ## docker-ci-build: Build the CI Docker image with all tools
 docker-ci-build:
 	@echo "$(CYAN)$(BOLD)→ Building CI Docker image...$(RESET)"
-	@DOCKER_BUILDKIT=0 docker build -t $(CI_IMAGE_NAME):latest -f Dockerfile.ci .
+	@DOCKER_BUILDKIT=1 docker buildx build --load \
+		--secret id=apt_proxy,env=DEVCACHE_APT_PROXY \
+		-t $(CI_IMAGE_NAME):latest -f Dockerfile.ci .
 	@echo "$(GREEN)✓ CI Docker image built$(RESET)"
 
 .PHONY: docker-ci
