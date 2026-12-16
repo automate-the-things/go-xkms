@@ -16,6 +16,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -539,7 +540,7 @@ func (b *custodyCrashBackend) arm(on bool) {
 func (b *custodyCrashBackend) Get(ctx context.Context, key string) ([]byte, error) {
 	b.mu.Lock()
 	fail := false
-	if b.armed && strings.HasSuffix(key, "#meta") {
+	if b.armed && strings.HasPrefix(key, "__sys:credential-meta/") {
 		b.metaReads++
 		fail = b.metaReads == 2
 	}
@@ -552,7 +553,7 @@ func (b *custodyCrashBackend) Get(ctx context.Context, key string) ([]byte, erro
 
 func (b *custodyCrashBackend) Delete(ctx context.Context, key string) error {
 	b.mu.Lock()
-	fail := b.armed && strings.Contains(key, "#v")
+	fail := b.armed && strings.HasPrefix(key, "__sys:credential-versions/")
 	b.mu.Unlock()
 	if fail {
 		return errors.New("crash while deleting a PIN version")
@@ -567,7 +568,7 @@ func (b *custodyCrashBackend) PutAllIfAllUnchanged(ctx context.Context, guards [
 	b.mu.Lock()
 	fail := false
 	for _, w := range writes {
-		if b.armed && w.Delete && strings.Contains(w.Key, "#v") {
+		if b.armed && w.Delete && strings.Contains(w.Key, "__sys:credential-versions/") {
 			fail = true
 		}
 	}
@@ -615,7 +616,7 @@ func TestRecoverBackendPINCustody_InterruptedDeleteKeepsHistoryIndex(t *testing.
 	require.NoError(t, err)
 	_, err = versioned.RotateCredential(ctx, name, qrdbsdk.RotateOptions{NewValue: []byte("new-pin"), GracePeriod: time.Hour})
 	require.NoError(t, err)
-	history, err := barrier.List(ctx, "credentials/"+name+"#v")
+	history, err := barrier.List(ctx, "__sys:credential-versions/"+base64.RawURLEncoding.EncodeToString([]byte(name))+"/")
 	require.NoError(t, err)
 	require.NotEmpty(t, history, "the PIN has a historical version before the migration")
 	// Step 1 of the migration: the envelope is staged in the journal.
@@ -630,7 +631,7 @@ func TestRecoverBackendPINCustody_InterruptedDeleteKeepsHistoryIndex(t *testing.
 
 	// Restart: recovery runs again over the same barrier.
 	require.NoError(t, s.recoverBackendPINCustody(ctx))
-	left, err := barrier.List(ctx, "credentials/"+name+"#v")
+	left, err := barrier.List(ctx, "__sys:credential-versions/"+base64.RawURLEncoding.EncodeToString([]byte(name))+"/")
 	require.NoError(t, err)
 	require.Empty(t, left, "no barrier-decryptable PIN version remains once custody completes")
 	buf, err := svc.RetrieveCredentialBuffer(ctx, name)
