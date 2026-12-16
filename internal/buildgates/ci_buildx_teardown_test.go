@@ -2,6 +2,7 @@ package buildgates
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -251,5 +252,125 @@ func TestCIBuildxTeardownProblemsCatchEachBreak(t *testing.T) {
 			}
 			t.Fatalf("want a problem containing %q, got %q", tc.want, problems)
 		})
+	}
+}
+
+// teardownFakeDocker logs each call and fails the removal its FAKE_* answer
+// names with that answer on stderr, as docker does.
+const teardownFakeDocker = `#!/bin/sh
+echo "docker $*" >> "$FAKE_LOG"
+case "$1 $2" in
+  "buildx rm") err=$FAKE_BUILDX_RM ;;
+  "rm --force") err=$FAKE_RM ;;
+  "volume rm") err=$FAKE_VOLUME_RM ;;
+  *) err= ;;
+esac
+if [ -n "$err" ]; then
+  echo "$err" >&2
+  exit 1
+fi
+exit 0
+`
+
+// TestCIBuilderRemovalOnTheLeakedPath runs each builder removal step of
+// ci.yml, as Actions runs it, against a docker that answers each removal as
+// told. #2772: the builder outlived its run when buildx had no record of it
+// (or its rm failed) and `|| true` hid that, so the BuildKit container and
+// its _state volume stayed. Each step must remove both by name and fail on
+// any error but "not found".
+func TestCIBuilderRemovalOnTheLeakedPath(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("no bash to run the workflow steps")
+	}
+	body, err := os.ReadFile(ciWorkflow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wf struct {
+		Jobs map[string]struct {
+			Steps []teardownStep `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(body, &wf); err != nil {
+		t.Fatalf("%s does not parse: %v", ciWorkflow, err)
+	}
+	const builder = "xkms-test-builder"
+	node := "buildx_buildkit_" + builder + "0"
+	rmNode := "docker rm --force --volumes " + node
+	rmVolume := "docker volume rm " + node + "_state"
+	cases := []struct {
+		name               string
+		buildx, rm, volume string
+		wantFail           bool
+		wantCalls          []string
+	}{
+		{"no buildx record removes container and volume by name", `ERROR: no builder "` + builder + `" found`, "", "", false, []string{rmNode, rmVolume}},
+		{"failed buildx rm fails and still removes by name", "ERROR: failed to remove builder: permission denied", "", "", true, []string{rmNode, rmVolume}},
+		{"container and volume already gone", "", "Error response from daemon: No such container: " + node, "Error response from daemon: get " + node + "_state: no such volume", false, []string{rmNode, rmVolume}},
+		{"failed container rm fails", "", "Error response from daemon: cannot remove container: device or resource busy", "", true, []string{rmVolume}},
+		{"failed volume rm fails", "", "", "Error response from daemon: remove volume: volume is in use", true, []string{rmNode}},
+	}
+	jobs := make([]string, 0, len(wf.Jobs))
+	for j := range wf.Jobs {
+		jobs = append(jobs, j)
+	}
+	sort.Strings(jobs)
+	steps := 0
+	for _, j := range jobs {
+		for i, st := range wf.Jobs[j].Steps {
+			m := teardownRemove.FindStringSubmatch(st.Run)
+			if m == nil {
+				continue
+			}
+			steps++
+			for _, tc := range cases {
+				t.Run(j+"/"+strconv.Itoa(i)+"/"+tc.name, func(t *testing.T) {
+					dir := t.TempDir()
+					bin := filepath.Join(dir, "bin")
+					if err := os.Mkdir(bin, 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(teardownFakeDocker), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					script := filepath.Join(dir, "step.sh")
+					if err := os.WriteFile(script, []byte(st.Run), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					log := filepath.Join(dir, "calls.log")
+					cmd := exec.Command(bash, "--noprofile", "--norc", "-eo", "pipefail", script)
+					cmd.Dir = dir
+					cmd.Env = []string{
+						"PATH=" + bin + ":/usr/bin:/bin",
+						"HOME=" + dir,
+						"FAKE_LOG=" + log,
+						m[1] + "=" + builder,
+						"FAKE_BUILDX_RM=" + tc.buildx,
+						"FAKE_RM=" + tc.rm,
+						"FAKE_VOLUME_RM=" + tc.volume,
+					}
+					out, runErr := cmd.CombinedOutput()
+					calls, err := os.ReadFile(log)
+					if err != nil && !os.IsNotExist(err) {
+						t.Fatal(err)
+					}
+					if failed := runErr != nil; failed != tc.wantFail {
+						t.Errorf("step failed=%v, want %v (%v): %s", failed, tc.wantFail, runErr, out)
+					}
+					if tc.wantFail && !strings.Contains(string(out), "::error::") {
+						t.Errorf("a failed removal reports no ::error::: %s", out)
+					}
+					for _, c := range tc.wantCalls {
+						if !strings.Contains(string(calls), c+"\n") {
+							t.Errorf("no %q among the calls %q", c, calls)
+						}
+					}
+				})
+			}
+		}
+	}
+	if steps == 0 {
+		t.Fatal("ci.yml has no builder removal step: the test checks nothing")
 	}
 }
