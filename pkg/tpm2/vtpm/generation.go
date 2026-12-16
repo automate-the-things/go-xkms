@@ -14,6 +14,7 @@
 package vtpm
 
 import (
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -42,11 +43,16 @@ const swtpmLockFile = ".lock"
 const maxStateFileSize = 16 << 20
 
 // generation is what the Manager records each time a named instance's
-// process exits: a counter of exits and the SHA-256 digest of the state it
-// left.
+// process exits: a counter of exits, the user the name is bound to, the
+// SHA-256 digest of the state it left, and an HMAC-SHA256 over all three
+// under a key derived from the instance's sealed state key (recordKey). Only
+// a host that can unseal that key under the vtpm-state policy can write a
+// record a start accepts.
 type generation struct {
 	Generation uint64 `json:"generation"`
+	UID        uint32 `json:"uid"`
 	Digest     string `json:"digest"`
+	MAC        string `json:"mac"`
 }
 
 // generationStore keeps the last generation of each named instance. Calls
@@ -111,8 +117,8 @@ func (f *fileGenerations) path(id string) string {
 // stateDigest returns the SHA-256 digest of the TPM state in dir -- every
 // file but swtpm's lock, by name, length and content -- and how many files it
 // covered. An entry that is not a regular file, or a file larger than
-// maxStateFileSize, is refused: the instance's own user owns dir, and
-// nothing but swtpm's own files may stand in its state.
+// maxStateFileSize, is refused: the instance's own user wrote dir while its
+// process ran, and nothing but swtpm's own files may stand in its state.
 func stateDigest(dir string) (string, int, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -168,13 +174,74 @@ func digestFile(h io.Writer, dir, name string) error {
 	return nil
 }
 
-// checkGeneration refuses to start the named instance inst over state that is not the state its
-// last exit recorded: a different (older, swapped) state, state with no
-// record, or a record whose state is gone.
-func (m *Manager) checkGeneration(inst *instance) error {
+// checkGeneration refuses to start the named instance inst over state that
+// is not the state its last exit recorded: a different (older, swapped)
+// state, state with no record, a record whose state is gone, a record that
+// does not carry its MAC under key (recordKey of the state key just
+// unsealed), or a record bound to another user. The caller has unsealed the
+// key first and parked the state directory, so nothing but the Manager can
+// change the state between this check and swtpm's start.
+// recordKeyLabel separates the record MAC key from every other use of a
+// named instance's state key.
+const recordKeyLabel = "go-xkms vtpm generation record v1"
+
+// recordKey derives the key that authenticates id's generation records from
+// its state key, which is sealed under the vtpm-state policy and never
+// stored in the clear.
+// boundUID returns the user id's last record binds its name to, and false
+// when it has no record. The record is authenticated only once the start
+// unseals the state key (checkGeneration); a forged binding refuses there.
+func (m *Manager) boundUID(id string) (uint32, bool, error) {
+	rec, ok, err := m.generations.Load(id)
+	if err != nil {
+		return 0, false, &GenerationError{ID: id, Op: "load", Err: err}
+	}
+	return rec.UID, ok, nil
+}
+
+func recordKey(stateKey []byte, id string) []byte {
+	mac := hmac.New(sha256.New, stateKey)
+	_, _ = mac.Write([]byte(recordKeyLabel))
+	_, _ = mac.Write([]byte{0})
+	_, _ = mac.Write([]byte(id))
+	return mac.Sum(nil)
+}
+
+// sum returns g's MAC for id under key.
+func (g generation) sum(key []byte, id string) []byte {
+	mac := hmac.New(sha256.New, key)
+	_, _ = mac.Write(binary.BigEndian.AppendUint32(nil, uint32(len(id))))
+	_, _ = mac.Write([]byte(id))
+	_, _ = mac.Write(binary.BigEndian.AppendUint64(nil, g.Generation))
+	_, _ = mac.Write(binary.BigEndian.AppendUint32(nil, g.UID))
+	_, _ = mac.Write([]byte(g.Digest))
+	return mac.Sum(nil)
+}
+
+// seal sets g's MAC for id under key.
+func (g *generation) seal(key []byte, id string) {
+	g.MAC = hex.EncodeToString(g.sum(key, id))
+}
+
+// authentic reports whether g carries its MAC for id under key.
+func (g generation) authentic(key []byte, id string) bool {
+	got, err := hex.DecodeString(g.MAC)
+	return err == nil && hmac.Equal(got, g.sum(key, id))
+}
+
+func (m *Manager) checkGeneration(inst *instance, key []byte) error {
 	rec, ok, err := m.generations.Load(inst.tenant)
 	if err != nil {
 		return &GenerationError{ID: inst.tenant, Op: "load", Err: err}
+	}
+	if ok {
+		if !rec.authentic(key, inst.tenant) {
+			return &GenerationError{ID: inst.tenant, Op: "verify", Err: ErrRecordNotAuthentic}
+		}
+		if rec.UID != inst.runAs.UID {
+			return &GenerationError{ID: inst.tenant, Op: "verify",
+				Err: fmt.Errorf("%w: %q is bound to uid %d", ErrRunAsShared, inst.name, rec.UID)}
+		}
 	}
 	digest, files, err := stateDigest(inst.stateDir)
 	if err != nil {
@@ -192,18 +259,23 @@ func (m *Manager) checkGeneration(inst *instance) error {
 	return nil
 }
 
-// recordGeneration records the next generation of inst and the digest of the
-// state its process left. It runs after every exit of the process.
-func (m *Manager) recordGeneration(inst *instance) error {
-	rec, _, err := m.generations.Load(inst.tenant)
+// recordGeneration records the next generation of inst, sealed with key, and
+// the digest of the state its process left. It runs after every exit of the
+// process, once the state directory is parked.
+func (m *Manager) recordGeneration(inst *instance, key []byte) error {
+	rec, ok, err := m.generations.Load(inst.tenant)
 	if err != nil {
 		return &GenerationError{ID: inst.tenant, Op: "load", Err: err}
+	}
+	if ok && !rec.authentic(key, inst.tenant) {
+		return &GenerationError{ID: inst.tenant, Op: "verify", Err: ErrRecordNotAuthentic}
 	}
 	digest, _, err := stateDigest(inst.stateDir)
 	if err != nil {
 		return &GenerationError{ID: inst.tenant, Op: "digest", Err: err}
 	}
-	next := generation{Generation: rec.Generation + 1, Digest: digest}
+	next := generation{Generation: rec.Generation + 1, UID: inst.runAs.UID, Digest: digest}
+	next.seal(key, inst.tenant)
 	if err := m.generations.Save(inst.tenant, next); err != nil {
 		return &GenerationError{ID: inst.tenant, Op: "save", Err: err}
 	}

@@ -273,6 +273,9 @@ func (m *Manager) start(ctx context.Context, inst *instance) error {
 			if running.mode != inst.mode {
 				return &StartError{Tenant: inst.tenant, Err: ErrModeConflict}
 			}
+			if inst.runAs != nil && (running.runAs == nil || *running.runAs != *inst.runAs) {
+				return &StartError{Tenant: inst.tenant, Err: ErrRunAsConflict}
+			}
 			if !running.running.Load() {
 				// Supervised, but its last restart has not become ready:
 				// a start succeeds only for a ready process.
@@ -490,17 +493,22 @@ type process struct {
 // process exists", must call awaitReady on the result and set inst.running
 // itself once that succeeds -- as Start and supervise's restart both do.
 func (m *Manager) spawn(inst *instance) (*process, error) {
-	if inst.name != "" {
-		if err := m.checkGeneration(inst); err != nil {
-			return nil, err
-		}
-	}
+	// The key is unsealed before a named instance's state is checked: the
+	// unseal is slow, and nothing may run between the check and swtpm's
+	// start but the hand-over of the parked state directory.
 	key, err := m.keys.StateKey(inst.tenant)
 	if err != nil {
 		return nil, &StateKeyError{Tenant: inst.tenant, Err: err}
 	}
 	if len(key) != StateKeySize {
 		return nil, &StateKeySizeError{Tenant: inst.tenant, Size: len(key)}
+	}
+	var recKey []byte
+	if inst.name != "" {
+		recKey = recordKey(key, inst.tenant)
+		if err := m.checkGeneration(inst, recKey); err != nil {
+			return nil, err
+		}
 	}
 
 	// A stale socket from a process that died without cleaning up would make
@@ -521,14 +529,27 @@ func (m *Manager) spawn(inst *instance) (*process, error) {
 	cmd.ExtraFiles = []*os.File{keyRead}
 	cmd.SysProcAttr = runAsAttr(inst.runAs)
 
+	if inst.name != "" {
+		if err := m.handState(inst); err != nil {
+			return nil, &StartError{Tenant: inst.tenant, Err: errors.Join(err, keyRead.Close(), keyWrite.Close(), m.parkState(inst))}
+		}
+	}
 	if err := cmd.Start(); err != nil {
-		return nil, &StartError{Tenant: inst.tenant, Err: errors.Join(err, keyRead.Close(), keyWrite.Close())}
+		var parkErr error
+		if inst.name != "" {
+			parkErr = m.parkState(inst)
+		}
+		return nil, &StartError{Tenant: inst.tenant, Err: errors.Join(err, keyRead.Close(), keyWrite.Close(), parkErr)}
 	}
 	// The child holds its own copy of the read end; the key is written and
 	// the write end closed so swtpm reads exactly the key and then EOF.
 	_, writeErr := keyWrite.Write(key)
 	if err := errors.Join(writeErr, keyWrite.Close(), keyRead.Close()); err != nil {
-		return nil, &StartError{Tenant: inst.tenant, Err: errors.Join(err, cmd.Process.Kill(), waitIgnoringKill(cmd))}
+		err = errors.Join(err, cmd.Process.Kill(), waitIgnoringKill(cmd))
+		if inst.name != "" {
+			err = errors.Join(err, m.parkState(inst))
+		}
+		return nil, &StartError{Tenant: inst.tenant, Err: err}
 	}
 
 	inst.procMu.Lock()
@@ -540,14 +561,22 @@ func (m *Manager) spawn(inst *instance) (*process, error) {
 	go func() {
 		proc.err = cmd.Wait()
 		inst.running.Store(false)
-		// Every exit of a named instance, a stop or a crash, records the
-		// generation and the digest of the state the process left, before
-		// anyone can start the next process over it.
+		// Every exit of a named instance, a stop or a crash, parks its state
+		// directory and records the generation and the digest of the state
+		// the process left, before anyone can start the next process over
+		// it.
 		if inst.name == "" {
 			close(proc.done)
 			return
 		}
-		if err := m.recordGeneration(inst); err != nil {
+		defer clear(recKey)
+		err := m.parkState(inst)
+		if err == nil {
+			err = m.recordGeneration(inst, recKey)
+		} else {
+			err = &GenerationError{ID: inst.tenant, Op: "park", Err: err}
+		}
+		if err != nil {
 			proc.recordErr = err
 			m.logger.Error("vTPM generation not recorded", slog.String("tenant", inst.tenant), slog.Any("error", err))
 		}
