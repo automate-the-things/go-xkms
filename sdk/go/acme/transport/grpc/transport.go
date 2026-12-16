@@ -451,11 +451,13 @@ func (t *Transport) releaseConnection(conn *grpc.ClientConn) {
 func (t *Transport) handleAdminRequest(ctx context.Context, tr *Transport, service, method string, req interface{}) (interface{}, error) {
 	// Build the full method path for gRPC invocation using service context.
 	fullMethod := buildFullMethod(service, method)
-	// Only a call that targets AdminService is checked against its
-	// descriptor and has its fields renamed (rpc is empty otherwise): an
-	// explicit path to another service is sent as is.
+	// Only a call that targets AdminService has its fields renamed (rpc is
+	// empty otherwise): an explicit path to another service is sent as is.
+	// Only the SDK operations known to be served by REST alone are refused
+	// before dialing; an RPC the caller names explicitly, or one this SDK's
+	// descriptors lack, is the server's to answer.
 	rpc := adminServiceRPC(fullMethod)
-	if rpc != "" && !adminRPCServed(rpc) {
+	if !strings.Contains(method, "/") && restOnlyAdminRPCs[rpc] {
 		return nil, errors.NewUnimplemented("grpc.Transport",
 			"AdminService has no "+rpc+" method; use the REST transport for this operation")
 	}
@@ -502,13 +504,38 @@ func (t *Transport) handleAdminRequest(ctx context.Context, tr *Transport, servi
 
 // adminRPCs is the set of methods AdminService defines. Some admin operations
 // map to RPC names it lacks (the tenant CA operations and the tenant status
-// update are served by the REST API alone); those are refused before dialing.
+// update are served by the REST API alone); restOnlyAdminRPCs lists those.
 var adminRPCs = func() map[string]bool {
 	served := make(map[string]bool, len(adminv1.AdminService_ServiceDesc.Methods))
 	for _, m := range adminv1.AdminService_ServiceDesc.Methods {
 		served[m.MethodName] = true
 	}
 	return served
+}()
+
+// restOnlyAdminOps are the SDK admin operations xkmsd serves over its REST
+// API alone: the tenant CA operations and the tenant status update.
+var restOnlyAdminOps = []struct{ service, method string }{
+	{"admin.tenant.ca", "createRootCA"},
+	{"admin.tenant.ca", "getRootCA"},
+	{"admin.tenant.ca", "createIntermediateCA"},
+	{"admin.tenant.ca", "listIntermediateCAs"},
+	{"admin.tenant.ca", "caStatus"},
+	{"admin.tenant.ca", "updateIntermediateCAStatus"},
+	{"admin.tenant", "updateStatus"},
+}
+
+// restOnlyAdminRPCs is the set of RPC names restOnlyAdminOps resolve to that
+// AdminService does not define; a call to one of them, made through the SDK
+// operation's name, is refused before dialing.
+var restOnlyAdminRPCs = func() map[string]bool {
+	set := make(map[string]bool, len(restOnlyAdminOps))
+	for _, op := range restOnlyAdminOps {
+		if rpc := transport.AdminRPC(op.service, op.method); !adminRPCServed(rpc) {
+			set[rpc] = true
+		}
+	}
+	return set
 }()
 
 // adminRPCServed reports whether AdminService defines the RPC.
