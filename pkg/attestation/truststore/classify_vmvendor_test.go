@@ -1,6 +1,9 @@
 package truststore
 
-import "testing"
+import (
+	"crypto/x509"
+	"testing"
+)
 
 // TestClassifyCertificate_VMVendorRoots pins the vm-vendor rule: AMD's ARKs
 // and Intel's SGX Root CA are VM evidence roots. The Intel root used to fall
@@ -45,5 +48,50 @@ func TestPurposeVMVendor_IsAValidAnchorPurpose(t *testing.T) {
 	}
 	if !IsAnchorPurpose(PurposeVMVendor) {
 		t.Errorf("IsAnchorPurpose(%q) = false, want true", PurposeVMVendor)
+	}
+}
+
+// A vm-vendor root anchors VM evidence chains only: an AMD ARK or Intel's
+// SGX root must never authenticate a TLS server, on either persistence layer.
+func TestTLSRoots_ExcludeVMVendorRoots(t *testing.T) {
+	file, err := NewFileStore(&FileStoreConfig{BaseDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("NewFileStore: %v", err)
+	}
+	stores := map[string]interface {
+		AddCertificateWithOptions(*x509.Certificate, *AddCertificateOptions) error
+		TLSRoots() ([]*x509.Certificate, error)
+		Close() error
+	}{
+		"file":    file,
+		"backend": newTestBackendStore(t),
+	}
+	for name, store := range stores {
+		t.Run(name, func(t *testing.T) {
+			defer func() {
+				if err := store.Close(); err != nil {
+					t.Errorf("Close: %v", err)
+				}
+			}()
+			userCA := generateTestCert(t, "user ca")
+			vmRoot := generateTestCert(t, "ARK-Genoa")
+			if err := store.AddCertificateWithOptions(userCA, &AddCertificateOptions{Purpose: PurposeUserCA}); err != nil {
+				t.Fatalf("add user CA: %v", err)
+			}
+			if err := store.AddCertificateWithOptions(vmRoot, &AddCertificateOptions{Purpose: PurposeVMVendor}); err != nil {
+				t.Fatalf("add vm-vendor root: %v", err)
+			}
+			roots, err := store.TLSRoots()
+			if err != nil {
+				t.Fatalf("TLSRoots: %v", err)
+			}
+			if len(roots) != 1 || roots[0].Subject.CommonName != "user ca" {
+				names := make([]string, len(roots))
+				for i, r := range roots {
+					names[i] = r.Subject.CommonName
+				}
+				t.Fatalf("TLSRoots = %v, want only the user CA", names)
+			}
+		})
 	}
 }
