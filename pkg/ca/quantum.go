@@ -328,7 +328,6 @@ func verifyQuantumCertificate(certDER []byte, issuerPubKey *quantum.MLDSAPublicK
 	return nil
 }
 
-
 // VerifyQuantumCertificate checks that certDER is signed by the ML-DSA key
 // issuerPubKey, with the signature algorithm that key's parameter set names.
 func VerifyQuantumCertificate(certDER []byte, issuerPubKey *quantum.MLDSAPublicKey) error {

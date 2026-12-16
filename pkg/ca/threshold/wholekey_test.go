@@ -347,7 +347,6 @@ func TestNewWholeKeyAuthorityRefusals(t *testing.T) {
 	require.ErrorIs(t, err, ErrHolderKey)
 }
 
-
 // TestWholeKeyTypedNilKeys pins that a nil *ecdsa.PublicKey or
 // *rsa.PublicKey inside a non-nil interface is refused as a missing key,
 // at construction, at a reshare proposal and as the CA key, and never
@@ -375,7 +374,6 @@ func TestWholeKeyTypedNilKeys(t *testing.T) {
 	}
 	assert.Equal(t, uint64(1), a.Epoch())
 }
-
 
 // TestWholeKeyHolderKeysAreOwned pins that the authority keeps its own copy
 // of every holder key, at construction and at a reshare: changing the
@@ -427,7 +425,6 @@ func TestWholeKeyHolderKeysAreOwned(t *testing.T) {
 	require.NoError(t, err)
 }
 
-
 // TestWholeKeySelfSignedNeedsCAKey pins that a nil parent (self-signed)
 // proposes and issues only a certificate for the CA key itself: any other
 // subject key would yield a certificate that names the CA as issuer and
@@ -467,7 +464,6 @@ func TestWholeKeySelfSignedNeedsCAKey(t *testing.T) {
 		})
 	}
 }
-
 
 // newMLDSAKey makes an ML-DSA key with the quantum key provider the CA's
 // ML-DSA suites use.

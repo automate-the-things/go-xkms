@@ -118,7 +118,6 @@ func TestSignCertificateWithQuantum_MLDSA44(t *testing.T) {
 	}
 }
 
-
 // wrappedMLDSASigner is a crypto.Signer that is not a
 // *quantum.MLDSAPrivateKey but holds one, as an HSM or a quorum-gated key
 // would.

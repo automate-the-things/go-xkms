@@ -301,7 +301,6 @@ func (a *WholeKeyAuthority) proposeIssueLocked(template, parent *x509.Certificat
 	return Proposal{Kind: CeremonyIssue, KeyID: a.keyID, Epoch: a.epoch, Digest: c.digest}, nil
 }
 
-
 // createCertificate builds the certificate and has signer sign it: through
 // x509 for the classical suites, and for an ML-DSA CA key, which x509
 // cannot sign with, through the CA package's ML-DSA certificate builder.
@@ -521,7 +520,6 @@ func publicKeyAlgorithm(pub crypto.PublicKey) (string, error) {
 	}
 	return "", fmt.Errorf("nil or malformed %T key", pub)
 }
-
 
 // samePublicKey reports whether a and b are the same key. a must have
 // passed publicKeyAlgorithm, so it is not a typed nil.
