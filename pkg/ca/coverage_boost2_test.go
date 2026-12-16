@@ -240,7 +240,9 @@ func TestIssueEKCertificateRaw_InvalidDER_B2(t *testing.T) {
 // (#3013); every call answers ErrAKProfileRefused and issues nothing.
 // =============================================================================
 
-func TestIssueAKCertificateRaw_Success_B2(t *testing.T) {
+// A DER public key is no proof of TPM residency: the direct AK route signs
+// nothing, whatever key it is given (go-xkms#2859).
+func TestIssueAKCertificateRaw_SoftwareKeyRefused_B2(t *testing.T) {
 	ca := setupTestCA(t)
 
 	akKey := generateTestECDSAKey(t)
@@ -249,6 +251,7 @@ func TestIssueAKCertificateRaw_Success_B2(t *testing.T) {
 
 	certDER, err := ca.IssueAKCertificateRaw(context.Background(), "test-ak-raw", "Test Org", akPubDER, testTenant)
 	require.ErrorIs(t, err, ErrAKProfileRefused)
+	require.ErrorIs(t, err, ErrTCGAKResidencyRequired)
 	assert.Empty(t, certDER)
 
 	_, getErr := ca.certStore.GetCertificate("test-ak-raw")

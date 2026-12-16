@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/pem"
+	"fmt"
 	"net"
 	"strings"
 
@@ -227,12 +228,23 @@ func (ca *CA) IssueEKCertificateRaw(ctx context.Context, commonName, organizatio
 //	return cert.Raw, nil
 // }
 
+// errAKRawRefused is IssueAKCertificateRaw's refusal: it matches both
+// ErrAKProfileRefused (#3013) and ErrTCGAKResidencyRequired (go-xkms#2859).
+var errAKRawRefused = fmt.Errorf("%w: %w", ErrAKProfileRefused, ErrTCGAKResidencyRequired)
+
 // IssueAKCertificateRaw is kept because provider.TCGCA declares it. The
 // standalone AK certificate command is disabled (owner ruling 2026, #3013),
-// so it issues nothing and answers ErrAKProfileRefused: an attestation key
-// certificate is issued only through device enrollment.
+// so it issues nothing: an attestation key certificate is issued only through
+// device enrollment, whose credential activation against a verified EK proves
+// the key is TPM-resident (BeginAKActivation, CompleteAKActivation). The
+// refusal matches both ErrAKProfileRefused and ErrTCGAKResidencyRequired, so
+// callers that map either sentinel keep their answer (go-xkms#2859).
+// Thread-safe: Yes
 func (ca *CA) IssueAKCertificateRaw(_ context.Context, _, _ string, _ []byte, _ string) (certDER []byte, err error) {
-	return nil, ErrAKProfileRefused
+	if !ca.initialized.Load() {
+		return nil, ErrNotInitialized
+	}
+	return nil, errAKRawRefused
 }
 
 // SignTCGCSRIDevIDRaw is the direct TCG-CSR-IDEVID signing route. It is

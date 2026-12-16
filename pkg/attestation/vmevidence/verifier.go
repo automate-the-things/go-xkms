@@ -38,8 +38,8 @@ func NewVerifier(roots truststore.PurposeLister) (*Verifier, error) {
 // Result holds the fields of evidence that Verify verified. It is not an
 // appraisal: see the package documentation. No AMD or Intel revocation list
 // is read and no TCB level is checked, so a revoked VCEK, VLEK or PCK still
-// yields a Result: no caller may trust one before the confidential-vm-appraisal
-// row (#2892) appraises it.
+// yields a Result: no caller may trust one before it is appraised
+// (AppraiseSNP for an SEV-SNP report).
 type Result struct {
 	// Format is the evidence format, one of confidentialvm's Format
 	// constants.

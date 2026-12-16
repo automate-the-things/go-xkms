@@ -19,9 +19,12 @@
 package ca
 
 import (
+	"crypto/ecdsa"
+	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"fmt"
 	"sort"
 	"strings"
 	"sync"
@@ -613,17 +616,63 @@ func tcgAIKCertificateExtKeyUsage() []asn1.ObjectIdentifier {
 const tcgValidityDays = 0
 
 // NewTCGEndorsementKeyProfile creates the profile for TPM endorsement key
-// certificates per the TCG EK Credential Profile.
+// certificates per the TCG EK Credential Profile v2.6.
 //
-// Key usage is KeyEncipherment: an endorsement key is an encryption key, not a
-// signing key.
+// Key usage follows the endorsement key's algorithm (§3.2.15): keyAgreement
+// only for an ECC EK, which is used in an ECDH key exchange, and
+// keyEncipherment only for an RSA EK, which decrypts. The profile reads the
+// algorithm from the template's public key when it is applied, and refuses a
+// template whose key is neither.
+//
+// Extended key usage is tcg-kp-EKCertificate alone, non-critical (§3.2.16).
+// An endorsement key signs nothing, so it serves neither TLS server nor TLS
+// client authentication, and the certificate asserts neither.
 func NewTCGEndorsementKeyProfile() ProfileProvider {
-	return &baseProfile{
+	return &tcgEndorsementKeyProfile{baseProfile: baseProfile{
 		name:               ProfileNameTCGEndorsementKey,
 		keyUsage:           x509.KeyUsageKeyEncipherment,
-		extKeyUsage:        tcgExtKeyUsage(),
 		unknownExtKeyUsage: tcgEKCertificateExtKeyUsage(),
 		defaultValidity:    tcgValidityDays,
+	}}
+}
+
+// tcgEndorsementKeyProfile is the EK profile: a base profile whose key usage is
+// chosen per certificate from the endorsement key's algorithm.
+type tcgEndorsementKeyProfile struct {
+	baseProfile
+}
+
+// Apply sets the EK certificate's key usage from the template's public key
+// (TCG EK Credential Profile v2.6 §3.2.15) and its extended key usage to
+// tcg-kp-EKCertificate only (§3.2.16). A template with no public key, or with a
+// key that is neither RSA nor ECC, is refused with ErrInvalidProfile: an EK
+// certificate is never issued with a guessed key usage.
+func (p *tcgEndorsementKeyProfile) Apply(template *x509.Certificate, request *CertificateRequest) error {
+	if template == nil {
+		return ErrInvalidProfile
+	}
+	usage, err := tcgEndorsementKeyUsage(template.PublicKey)
+	if err != nil {
+		return err
+	}
+	if err := p.baseProfile.Apply(template, request); err != nil {
+		return err
+	}
+	template.KeyUsage = usage
+	template.ExtKeyUsage = nil
+	return nil
+}
+
+// tcgEndorsementKeyUsage is the key usage TCG EK Credential Profile v2.6
+// §3.2.15 assigns an endorsement key of the given algorithm.
+func tcgEndorsementKeyUsage(pub any) (x509.KeyUsage, error) {
+	switch pub.(type) {
+	case *ecdsa.PublicKey:
+		return x509.KeyUsageKeyAgreement, nil
+	case *rsa.PublicKey:
+		return x509.KeyUsageKeyEncipherment, nil
+	default:
+		return 0, &errs.Detail{Err: ErrInvalidProfile, Detail: fmt.Sprintf("endorsement key certificate: unsupported public key type %T", pub)}
 	}
 }
 
