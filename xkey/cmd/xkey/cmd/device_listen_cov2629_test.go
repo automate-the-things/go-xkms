@@ -87,6 +87,15 @@ func TestRunDeviceAttestDevice_ValidKeysReachTheTransport(t *testing.T) {
 
 	err := runDeviceAttestDevice(cmd, nil)
 	require.Error(t, err)
-	require.NotErrorIs(t, err, ErrAttestDeviceVerifyFailed)
-	require.NotErrorIs(t, err, ErrDeviceNotFound)
+
+	// The stored keys unseal and decode, so the command gets as far as the
+	// BLE transport: the only errors left on a host without a reachable
+	// phone are the transport's own (no adapter, or no connection).
+	if errors.Is(err, ErrDeviceBLEUnavailable) {
+		return
+	}
+	var wrapped *WrappedError
+	require.True(t, errors.As(err, &wrapped), "want a transport-stage error, got %T: %v", err, err)
+	require.Contains(t, []string{"failed to initialize Bluetooth", "connection failed"}, wrapped.Msg,
+		"the error must come from the transport, not the key decoding: %v", err)
 }
