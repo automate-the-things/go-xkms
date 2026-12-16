@@ -955,7 +955,6 @@ func (b *Backend) readRecord(ctx context.Context, ref keyRef) (keyRef, []byte, m
 	return legacy, data, md, true, nil
 }
 
-
 // checkUnassignedLegacy returns ErrUnassignedLegacyKey when tenant ref has
 // no scoped record but its CN has a record written before tenant binding
 // (one without tenant_bound) that Config.LegacyTenantKeys assigns to no

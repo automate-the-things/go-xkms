@@ -823,7 +823,6 @@ func TestTenantIsolation_ReservedCNNeverFallsBack(t *testing.T) {
 	}
 }
 
-
 // A key stored under its bare CN before tenant binding that
 // Config.LegacyTenantKeys assigns to no tenant never looks missing to a
 // tenant: lookups and creates of that CN fail closed with
