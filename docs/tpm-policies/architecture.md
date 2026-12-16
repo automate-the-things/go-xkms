@@ -432,6 +432,41 @@ inside its own container.
   - Every policy test runs on the simulator behind the same
     `TrustedPlatformModule` interface.
 
+### Named vTPM instances
+
+Beside the tenant vTPMs, the same supervisor runs **named instances**
+(`Manager.StartInstance`, `StopInstance`, `InstanceStatus`,
+`InstanceTransport`; through the service, `Service.StartInstance` and the
+same names). They are enabled by `vtpm.Config.InstanceDir`.
+
+- **Spec:** a name (1 to 32 of `[a-z0-9_-]`), a mode and the instance's own
+  user and group. The user is never root and never shared with another
+  running instance. A node that is not root can run only its own user.
+- **Modes:**
+  - `server`: a command socket (`run/<name>/tpm.sock`) and a control socket
+    (`run/<name>/ctrl.sock`); swtpm runs TPM2_Startup(CLEAR) itself.
+  - `qemu`: only the control socket QEMU's `tpm-emulator` backend connects
+    to (`run/<name>/ctrl.sock`); QEMU initializes the TPM.
+- **Layout under `InstanceDir`:** `state/<name>` and `run/<name>` are 0700
+  and owned by the instance's user; the state files and sockets are 0600.
+  `records/` is 0700 and the node's own.
+- **State key:** a random AES-256 key per instance, sealed in the system
+  scope under `vtpm-state` as `vtpm-instance-state-<name>` and passed to
+  swtpm only over a pipe (`--key fd=3`). It is never cached: before every
+  start and restart the service checks the physical TPM's PCRs against the
+  branches of `vtpm-state`, and a host boot outside the policy fails with
+  `*HostBootError`.
+- **Generation and digest:** every exit the supervisor sees (a stop, a crash
+  before its restart) records `records/<name>.json`: the generation (the
+  count of recorded stops) and the SHA-256 digest of the state files. A
+  start over state that does not match the record (an older or swapped
+  state file, an edited one, or state with no record) is refused with
+  `*StateMismatchError`, and nothing runs. A node that dies with an
+  instance running leaves no record of that run, so its next start is
+  refused too, until an operator recovers it.
+- **Tests:** `pkg/tpm2/vtpm`, `pkg/tpm2/policy` and
+  `make integration-test-vtpm-instances` run real swtpm.
+
 ## xKey parity
 
 xKey uses the same package, `pkg/tpm2/policy`, re-exported through `sdk/go`:
