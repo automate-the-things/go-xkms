@@ -31,6 +31,10 @@ const REFERENCE_VALUES = '/api/v1/attestation/reference-values';
 const REFERENCE_VALUES_ENTRY = '/api/v1/attestation/reference-values/entry';
 const APPRAISE = '/api/v1/attestation/appraise';
 
+// The banks the Verifier replays a launch log in
+// (pkg/attestation/appraisal ReplayMeasurementLog), by the names it matches.
+const LAUNCH_LOG_BANKS: ReadonlySet<string | undefined> = new Set(['sha256', 'sha384', 'sha512']);
+
 /**
  * The attestation Verifier of the caller's tenant (go-xkms#1608): trust
  * anchors, signed reference values and quote appraisal. Mirrors
@@ -74,8 +78,25 @@ export class AttestationAppraisalClient {
     await this.http.request<void>('DELETE', REFERENCE_VALUES_ENTRY, { query: { name } });
   }
 
-  /** POST /api/v1/attestation/appraise — appraises a TPM quote against stored reference values. */
+  /**
+   * POST /api/v1/attestation/appraise — appraises a TPM quote against stored
+   * reference values. A request carrying a launch log without the bank the
+   * PCRs were quoted in rejects with a TypeError before anything is sent:
+   * the Verifier would judge every logged launch on a quoted register as
+   * forged, because its bank differs from the empty one. A bank the
+   * Verifier cannot replay a launch log in (anything but "sha256", "sha384"
+   * or "sha512", spelled so: the Verifier matches the name exactly) rejects
+   * the same way.
+   */
   appraiseQuote(req: AppraiseAttestationQuoteRequest): Promise<AttestationResult> {
+    if (req.launch_log !== undefined && !req.pcr_bank) {
+      return Promise.reject(new TypeError('appraiseQuote: a launch_log requires the pcr_bank the PCRs were quoted in'));
+    }
+    if (req.launch_log !== undefined && !LAUNCH_LOG_BANKS.has(req.pcr_bank)) {
+      return Promise.reject(
+        new TypeError(`appraiseQuote: pcr_bank ${JSON.stringify(req.pcr_bank)} is not a bank a launch_log replays in (sha256, sha384, sha512)`),
+      );
+    }
     return this.http.request('POST', APPRAISE, { body: req });
   }
 }

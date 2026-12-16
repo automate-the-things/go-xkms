@@ -35,13 +35,5 @@ export declare function buildURL(baseURL: string, path: string, query?: QueryPar
 /** encodePathSegment escapes a single URL path segment (share server URLs, hostnames, ...). */
 export declare function encodePathSegment(segment: string): string;
 /** HttpCore issues authenticated JSON requests against one xkms server. */
-export declare class HttpCore {
-    readonly baseURL: string;
-    private readonly token;
-    private readonly fetchImpl;
-    constructor(config: Pick<XkmsClientConfig, 'baseURL' | 'token' | 'fetch'>);
-    /** request performs a call and returns the decoded body. */
-    request<T>(method: HttpMethod, path: string, opts?: RequestOptions): Promise<T>;
-    /** requestRaw performs a call and returns the decoded body plus the Response. */
-    requestRaw<T>(method: HttpMethod, path: string, opts?: RequestOptions): Promise<HttpResult<T>>;
-}
+export declare const HttpCore: typeof import("./http.js", { with: { 'resolution-mode': 'import' } }).HttpCore;
+export type HttpCore = import("./http.js", { with: { 'resolution-mode': 'import' } }).HttpCore;

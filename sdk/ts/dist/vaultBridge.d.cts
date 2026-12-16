@@ -16,13 +16,11 @@
  */
 import type { PasswordVaultFactor } from './types/passwords.cjs';
 /** XkeyExtensionUnavailableError: the xKey browser extension did not answer. */
-export declare class XkeyExtensionUnavailableError extends Error {
-    constructor();
-}
+export declare const XkeyExtensionUnavailableError: typeof import("./vaultBridge.js", { with: { 'resolution-mode': 'import' } }).XkeyExtensionUnavailableError;
+export type XkeyExtensionUnavailableError = import("./vaultBridge.js", { with: { 'resolution-mode': 'import' } }).XkeyExtensionUnavailableError;
 /** XkeyBridgeError: xKey refused or failed the unlock; the message says why. */
-export declare class XkeyBridgeError extends Error {
-    constructor(message: string);
-}
+export declare const XkeyBridgeError: typeof import("./vaultBridge.js", { with: { 'resolution-mode': 'import' } }).XkeyBridgeError;
+export type XkeyBridgeError = import("./vaultBridge.js", { with: { 'resolution-mode': 'import' } }).XkeyBridgeError;
 /** The part of `window` the bridge uses; tests supply their own. */
 export interface BridgeWindow {
     location: {

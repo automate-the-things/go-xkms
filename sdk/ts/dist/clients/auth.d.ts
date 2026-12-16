@@ -4,6 +4,8 @@ import type { AuthMeResponse, AuthValidateResponse, TokenResponse, WebAuthnAuthR
 import type { AssertionCredentialJSON, AttestationCredentialJSON } from '../webauthn.js';
 /** WebAuthn session correlation header (pkg/webauthn/http/types.go). */
 export declare const HEADER_SESSION_ID = "X-Session-Id";
+/** Names the login's tenant on a WebAuthn ceremony finish (go-xkms#2319). */
+export declare const HEADER_TENANT_ID = "X-Tenant-Id";
 /**
  * Session and WebAuthn authentication client.
  *

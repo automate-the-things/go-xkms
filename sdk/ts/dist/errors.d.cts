@@ -30,33 +30,22 @@ export interface ErrorEnvelope {
  * then the HTTP status text. `correlationId` carries the X-Correlation-ID
  * response header when the server emitted one.
  */
-export declare class XkmsApiError extends Error {
-    readonly status: number;
-    readonly code: string;
-    readonly correlationId: string | undefined;
-    /** The parsed error envelope, when the body was JSON. */
-    readonly envelope: ErrorEnvelope | undefined;
-    constructor(status: number, code: string, message: string, correlationId?: string, envelope?: ErrorEnvelope);
-}
+export declare const XkmsApiError: typeof import("./errors.js", { with: { 'resolution-mode': 'import' } }).XkmsApiError;
+export type XkmsApiError = import("./errors.js", { with: { 'resolution-mode': 'import' } }).XkmsApiError;
 /**
  * XkmsNetworkError is thrown when the request never produced an HTTP
  * response (DNS failure, refused connection, aborted fetch, CORS block).
  */
-export declare class XkmsNetworkError extends Error {
-    readonly cause2: unknown;
-    constructor(message: string, cause?: unknown);
-}
+export declare const XkmsNetworkError: typeof import("./errors.js", { with: { 'resolution-mode': 'import' } }).XkmsNetworkError;
+export type XkmsNetworkError = import("./errors.js", { with: { 'resolution-mode': 'import' } }).XkmsNetworkError;
 /**
  * An SSH sign response whose signature format differs from the requested
  * algorithm (for example a server that ignores `algorithm` and answers in
  * the key's default). Mirrors the Go SDK's UnsupportedSignatureAlgorithmError:
  * the mismatch is refused, never accepted as a fallback.
  */
-export declare class UnsupportedSignatureAlgorithmError extends Error {
-    readonly algorithm: string;
-    readonly format: string;
-    constructor(algorithm: string, format: string);
-}
+export declare const UnsupportedSignatureAlgorithmError: typeof import("./errors.js", { with: { 'resolution-mode': 'import' } }).UnsupportedSignatureAlgorithmError;
+export type UnsupportedSignatureAlgorithmError = import("./errors.js", { with: { 'resolution-mode': 'import' } }).UnsupportedSignatureAlgorithmError;
 /**
  * parseErrorEnvelope maps a failed HTTP response body to an XkmsApiError.
  * Tolerates non-JSON bodies (proxies, HTML error pages).

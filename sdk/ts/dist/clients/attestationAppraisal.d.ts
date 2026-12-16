@@ -22,6 +22,15 @@ export declare class AttestationAppraisalClient {
     listReferenceValues(): Promise<ListAttestationReferenceValuesResponse>;
     /** DELETE /api/v1/attestation/reference-values/entry?name= (204). */
     deleteReferenceValues(name: string): Promise<void>;
-    /** POST /api/v1/attestation/appraise — appraises a TPM quote against stored reference values. */
+    /**
+     * POST /api/v1/attestation/appraise — appraises a TPM quote against stored
+     * reference values. A request carrying a launch log without the bank the
+     * PCRs were quoted in rejects with a TypeError before anything is sent:
+     * the Verifier would judge every logged launch on a quoted register as
+     * forged, because its bank differs from the empty one. A bank the
+     * Verifier cannot replay a launch log in (anything but "sha256", "sha384"
+     * or "sha512", spelled so: the Verifier matches the name exactly) rejects
+     * the same way.
+     */
     appraiseQuote(req: AppraiseAttestationQuoteRequest): Promise<AttestationResult>;
 }

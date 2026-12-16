@@ -10,5 +10,5 @@
     "lib": ["ESNext", "DOM"],
     "types": []
   },
-  "files": ["test/consumer/attestation-types.ts", "test/consumer/require.cts"]
+  "files": ["test/consumer/attestation-types.ts", "test/consumer/mixed.ts", "test/consumer/require.cts"]
 }
