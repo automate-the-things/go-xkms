@@ -6,10 +6,10 @@
 Surface-level map of every operation that round-trips to the xkms-server,
 with the corresponding GUI service method, xkey CLI command, xkmsctl
 command, and backend endpoint. This is the inventory used to plan the
-live-backend Playwright test suite under `xkey/frontend/tests/e2e/live/`.
+live-backend Playwright test suite under `go-xkey/frontend/tests/e2e/live/`.
 
 Status legend:
-- `ok` — a live E2E test exists in `xkey/frontend/tests/e2e/live/`. None of
+- `ok` — a live E2E test exists in `go-xkey/frontend/tests/e2e/live/`. None of
   them can pass today: the dev server they need does not start (see
   [live-e2e.md](live-e2e.md)).
 - `none` — no coverage at the live-backend tier
@@ -17,10 +17,10 @@ Status legend:
 
 In the CLI and GUI columns, `none` means no such entry point exists.
 
-Sources: GUI methods are on the services in `xkey/pkg/gui/services/`
+Sources: GUI methods are on the services in `go-xkey/pkg/gui/services/`
 (`trust_service.go`, `ca_service.go`, `key_service.go`,
 `certificate_service.go`, `admin_service.go`, `tenant_service.go`,
-`oidc_service.go`). xkey commands are in `xkey/cmd/xkey/cmd/`, xkmsctl
+`oidc_service.go`). xkey commands are in `go-xkey/cmd/xkey/cmd/`, xkmsctl
 commands in `cmd/xkmsctl/`. REST routes are the `/api/v1` table in
 `pkg/api/rest/routes.go`; line numbers below are that file's.
 
@@ -39,7 +39,7 @@ commands in `cmd/xkmsctl/`. REST routes are the `/api/v1` table in
 | Install to system | `TrustService.InstallToSystem` | `xkey trust install <fingerprint>` | n/a | n/a | none |
 | Remove | `TrustService.RemoveCertificate` | `xkey trust remove <fingerprint>` | n/a | n/a | none |
 
-`xkey trust bootstrap` takes `--method` as a list (`xkey/cmd/xkey/cmd/trust.go:336`).
+`xkey trust bootstrap` takes `--method` as a list (`go-xkey/cmd/xkey/cmd/trust.go:336`).
 
 ## CA (Certificate Authority)
 
@@ -138,6 +138,6 @@ against them:
 
 29 of the 31 rows have no live-backend test; six of those (the client-local
 trust-store rows) never reach the server. The only live specs are in
-`xkey/frontend/tests/e2e/live/truststrap-import.spec.ts` (SPKI and Noise).
+`go-xkey/frontend/tests/e2e/live/truststrap-import.spec.ts` (SPKI and Noise).
 The pattern is reusable — each operation needs about one spec file with
 2–4 test cases (happy path + error paths).

@@ -71,14 +71,17 @@ describe('KeyVersionsClient (keys.versions)', () => {
     expect(all.versions).toEqual([1]);
   });
 
-  it('rotateAll sends the tenant only when one is named', async () => {
+  it('rotateAll acts in the caller\'s tenant and never sends a tenant', async () => {
     const fake = newFakeFetch({ body: { tenant_id: 'acme', results: [], rotated: 0, skipped: 0, failed: 0 } });
     const c = make(fake);
-    await c.keys.versions.rotateAll('acme');
+    expect(c.keys.versions.rotateAll.length).toBe(0);
+    // An untyped caller passing a tenant still sends none: the server takes
+    // the tenant from the caller's identity (docs/SPEC.md kms-caller-identity).
+    await (c.keys.versions.rotateAll as (...args: unknown[]) => Promise<unknown>)('acme');
     await c.keys.versions.rotateAll();
     expect(fake.calls[0]?.method).toBe('POST');
     expect(fake.calls[0]?.url).toBe(`${BASE}/api/v1/keys/rotate-all`);
-    expect(fake.calls[0]?.body).toEqual({ tenant_id: 'acme' });
+    expect(fake.calls[0]?.body).toEqual({});
     expect(fake.calls[1]?.body).toEqual({});
   });
 
@@ -95,7 +98,7 @@ describe('KeyVersionsClient (keys.versions)', () => {
         failed: 0,
       },
     });
-    const resp = await make(fake).keys.versions.rotateAll('acme');
+    const resp = await make(fake).keys.versions.rotateAll();
     expect(resp.skipped).toBe(1);
     expect(resp.results[1]?.state).toBe('skipped');
     expect(resp.results[1]?.reason).toContain('certificate');

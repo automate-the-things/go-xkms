@@ -70,6 +70,10 @@ func (s *stubClient) RotateOTAImageKey(context.Context, *OTAImageKeyRequest) (*R
 	panic("stub")
 }
 
+func (s *stubClient) ExportOTAImagePublicKey(context.Context, *OTAImageKeyRequest) (*OTAImagePublicKeyResponse, error) {
+	panic("stub")
+}
+
 func (s *stubClient) SignOTAImage(context.Context, *OTAImageSignRequest) (*SignResponse, error) {
 	panic("stub")
 }
@@ -239,6 +243,10 @@ func (s *stubClient) SignTCGCSR(context.Context, *SignTCGCSRRequest) (*SignTCGCS
 	panic("stub")
 }
 func (s *stubClient) EnrollDevice(context.Context, *EnrollDeviceRequest) (*EnrollDeviceResponse, error) {
+	panic("stub")
+}
+
+func (s *stubClient) CompleteDeviceEnrollment(context.Context, *CompleteDeviceEnrollmentRequest) (*CompleteDeviceEnrollmentResponse, error) {
 	panic("stub")
 }
 func (s *stubClient) IssueLAKCertificate(context.Context, *IssueLAKCertificateRequest) (*IssueLAKCertificateResponse, error) {
@@ -458,6 +466,14 @@ func (s *stubClient) GetTenant(context.Context, string) (*GetTenantResponse, err
 }
 func (s *stubClient) ListTenants(context.Context) (*ListTenantsResponse, error) { panic("stub") }
 func (s *stubClient) DeleteTenant(context.Context, string) error                { panic("stub") }
+
+func (s *stubClient) PairDevice(context.Context, *PairDeviceRequest) (*PairDeviceResponse, error) {
+	panic("stub")
+}
+func (s *stubClient) RevokeDevice(context.Context, string) error                { panic("stub") }
+func (s *stubClient) ShareDevice(context.Context, string, string) error         { panic("stub") }
+func (s *stubClient) UnshareDevice(context.Context, string, string) error       { panic("stub") }
+func (s *stubClient) SyncDevices(context.Context) (*SyncDevicesResponse, error) { panic("stub") }
 func (s *stubClient) UpdateTenantEntitlements(_ context.Context, _ *UpdateTenantEntitlementsRequest) (*UpdateTenantEntitlementsResponse, error) {
 	return nil, nil
 }
@@ -554,6 +570,8 @@ var (
 	_ TPMPolicyService            = (*stubClient)(nil)
 	_ TenantService               = (*stubClient)(nil)
 	_ CredentialManagementService = (*stubClient)(nil)
+	_ AttestationAppraisalService = (*stubClient)(nil)
+	_ DeviceService               = (*stubClient)(nil)
 )
 
 // TestClientComposesAllSubInterfaces verifies that a value satisfying the
@@ -585,6 +603,11 @@ func TestClientComposesAllSubInterfaces(t *testing.T) {
 			var v CredentialManagementService = c
 			return v != nil
 		}},
+		{"AttestationAppraisalService", func() bool {
+			var v AttestationAppraisalService = c
+			return v != nil
+		}},
+		{"DeviceService", func() bool { var v DeviceService = c; return v != nil }},
 	}
 
 	for _, si := range subinterfaces {
@@ -684,5 +707,33 @@ func (*stubClient) DeleteSigningKeyBinding(context.Context, *DeleteSigningKeyBin
 	return nil
 }
 func (*stubClient) ResolveSigningKey(context.Context, *ResolveSigningKeyRequest) (*SigningKeyResolution, error) {
+	return nil, nil
+}
+func (*stubClient) PutAttestationEndorsement(context.Context, *PutAttestationEndorsementRequest) (*AttestationEndorsement, error) {
+	return nil, nil
+}
+func (*stubClient) ListAttestationEndorsements(context.Context, *ListAttestationEndorsementsRequest) (*ListAttestationEndorsementsResponse, error) {
+	return nil, nil
+}
+func (*stubClient) DeleteAttestationEndorsement(context.Context, *DeleteAttestationEndorsementRequest) error {
+	return nil
+}
+func (*stubClient) PutAttestationReferenceValues(context.Context, *PutAttestationReferenceValuesRequest) (*AttestationReferenceValues, error) {
+	return nil, nil
+}
+func (*stubClient) GetAttestationReferenceValues(context.Context, *GetAttestationReferenceValuesRequest) (*AttestationReferenceValues, error) {
+	return nil, nil
+}
+func (*stubClient) ListAttestationReferenceValues(context.Context) (*ListAttestationReferenceValuesResponse, error) {
+	return nil, nil
+}
+func (*stubClient) DeleteAttestationReferenceValues(context.Context, *DeleteAttestationReferenceValuesRequest) error {
+	return nil
+}
+func (*stubClient) AppraiseAttestationQuote(context.Context, *AppraiseAttestationQuoteRequest) (*AttestationResult, error) {
+	return nil, nil
+}
+
+func (*stubClient) SignReleaseCoRIM(context.Context, *SignReleaseCoRIMRequest) (*SignReleaseCoRIMResponse, error) {
 	return nil, nil
 }

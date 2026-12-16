@@ -68,23 +68,23 @@ func TestPartitions_ScopeLayout(t *testing.T) {
 	c, daos := newLayoutClient(t)
 	line, _ := publicLine(t)
 
-	generate(t, c, aliceA, "user", "alice", "laptop")
+	generate(t, c, aliceA, "user", "7", "laptop")
 	generate(t, c, aliceA, "tenant", tenantA, "deploy")
 	generate(t, c, aliceA, "service", "ci", "runner")
-	generate(t, c, platform, "user", "root", "admin")
+	generate(t, c, platform, "user", "1", "admin")
 	generate(t, c, platform, "tenant", qrdbsdk.SystemTenantID, "sys-shared")
 	generate(t, c, adminB, "tenant", tenantB, "b-shared")
-	require.NoError(t, c.KnownHosts().Add(as(aliceA), sdkssh.AddKnownHostRequest{Scope: "user", Owner: "alice", Host: "web.example.com", PublicKey: line}))
+	require.NoError(t, c.KnownHosts().Add(as(aliceA), sdkssh.AddKnownHostRequest{Scope: "user", Owner: "7", Host: "web.example.com", PublicKey: line}))
 	require.NoError(t, c.AuthorizedKeys().Add(as(adminB), sdkssh.AddAuthorizedKeyRequest{Scope: "tenant", Owner: tenantB, Name: "ops", Line: line}))
 
 	assert.ElementsMatch(t, []string{
-		"tenant-a/ssh/users/alice/keys/laptop",
+		"tenant-a/ssh/users/7/keys/laptop",
 		"tenant-a/ssh/shared/keys/deploy",
 		"tenant-a/ssh/services/ci/keys/runner",
-		"system/ssh/users/root/keys/admin",
+		"system/ssh/users/1/keys/admin",
 		"system/ssh/shared/keys/sys-shared",
 		"tenant-b/ssh/shared/keys/b-shared",
-		"tenant-a/ssh/users/alice/known_hosts/web.example.com",
+		"tenant-a/ssh/users/7/known_hosts/web.example.com",
 		"tenant-b/ssh/shared/authorized_keys/ops",
 	}, storedPaths(t, daos))
 }
@@ -94,14 +94,14 @@ func TestPartitions_ScopeLayout(t *testing.T) {
 // deleting one leaves the other.
 func TestPartitions_SameSubjectInTwoTenants(t *testing.T) {
 	c, daos := newLayoutClient(t)
-	generate(t, c, aliceA, "user", "alice", "laptop")
-	generate(t, c, aliceB, "user", "alice", "laptop")
+	generate(t, c, aliceA, "user", "7", "laptop")
+	generate(t, c, aliceB, "user", "7", "laptop")
 
 	assert.ElementsMatch(t, []string{
-		"tenant-a/ssh/users/alice/keys/laptop",
-		"tenant-b/ssh/users/alice/keys/laptop",
+		"tenant-a/ssh/users/7/keys/laptop",
+		"tenant-b/ssh/users/7/keys/laptop",
 	}, storedPaths(t, daos))
 
-	require.NoError(t, c.Keys().Delete(as(aliceA), sdkssh.DeleteKeyRequest{Scope: "user", Owner: "alice", Name: "laptop"}))
-	assert.Equal(t, []string{"tenant-b/ssh/users/alice/keys/laptop"}, storedPaths(t, daos))
+	require.NoError(t, c.Keys().Delete(as(aliceA), sdkssh.DeleteKeyRequest{Scope: "user", Owner: "7", Name: "laptop"}))
+	assert.Equal(t, []string{"tenant-b/ssh/users/7/keys/laptop"}, storedPaths(t, daos))
 }

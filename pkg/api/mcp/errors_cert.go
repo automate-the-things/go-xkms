@@ -74,5 +74,19 @@ func mapCAError(err error) error {
 		return &KeyOpError{Code: ErrCodeForbidden, Err: err}
 	}
 
+	// TCG device enrollment: certificates only after the activated
+	// secret matches; the direct TCG CSR route is refused.
+	// An AK certificate needs TPM residency proof (go-xkms#2859).
+	if errors.Is(err, ca.ErrTCGActivationSecretMismatch) || errors.Is(err, ca.ErrTCGActivationRequired) ||
+		errors.Is(err, ca.ErrTCGAKResidencyRequired) {
+		return &KeyOpError{Code: ErrCodeForbidden, Err: err}
+	}
+	if errors.Is(err, ca.ErrTCGEnrollmentNotFound) || errors.Is(err, ca.ErrTCGEnrollmentExpired) {
+		return &KeyOpError{Code: sdkssh.JSONRPCCodeNotFound, Err: err}
+	}
+	if errors.Is(err, ca.ErrTCGActivationSecretRequired) {
+		return &KeyOpError{Code: ErrCodeInvalidParams, Err: err}
+	}
+
 	return &KeyOpError{Code: ErrCodeInternalError, Err: err}
 }
