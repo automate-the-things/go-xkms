@@ -37,8 +37,11 @@
 // returned.
 //
 // Refresh gives every current holder a new share of the same key on a
-// zero-polynomial refresh. Reshare takes a quorum of current shares and
-// deals the same group key to the holders of a new custody rule, which may
+// zero-polynomial refresh. Reshare takes current shares, enough that the
+// ones not presented fall below the threshold (ErrOldQuorumRetained
+// otherwise: the group key is unchanged, so an unretired old quorum would
+// still sign under it; rotate the CA key when its shares cannot be
+// retired), and deals the same group key to the holders of a new custody rule, which may
 // remove and add holders and raise or lower the threshold: each presented
 // share, weighted by its Lagrange coefficient, is dealt again on a fresh
 // polynomial, and the new shares are checked to interpolate the group key.
