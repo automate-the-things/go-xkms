@@ -113,13 +113,13 @@ export interface AppraiseAttestationQuoteRequest {
 /** Mirrors appraisal.MeasurementLogEntry kinds. */
 export type MeasurementLogKind = 'launch' | 'anchor';
 
-/** Mirrors appraisal.MeasurementLogEntry: one entry of a node measurement log. */
-export interface MeasurementLogEntry {
+/**
+ * Mirrors appraisal.MeasurementLogEntry: the fields every entry of a node
+ * measurement log carries, whatever its kind.
+ */
+interface MeasurementLogEntryFields {
   /** The entry's 0-based position in the log. */
   sequence: number;
-  kind: MeasurementLogKind;
-  /** The register's value at an anchor, before any logged extend (zero). */
-  base?: Base64;
   /** The image reference the caller asked for. */
   image: string;
   /** The content digest that was launched. */
@@ -135,12 +135,34 @@ export interface MeasurementLogEntry {
   /** The register the measurement was extended into. */
   pcr: number;
   bank: string;
-  /** The exact data extended into the register. */
-  measurement: Base64;
   recorded_at: RFC3339;
   /** Hex SHA-256 over the previous entry's chain and this entry's content. */
   chain: string;
 }
+
+/** A launch entry: one measurement extended into the register. */
+export interface MeasurementLogLaunchEntry extends MeasurementLogEntryFields {
+  kind: 'launch';
+  /** The register's value at an anchor; absent on a launch. */
+  base?: Base64;
+  /** The exact data extended into the register. */
+  measurement: Base64;
+}
+
+/**
+ * An anchor entry: the register's starting value. It extends nothing, so Go
+ * marshals its nil measurement as null.
+ */
+export interface MeasurementLogAnchorEntry extends MeasurementLogEntryFields {
+  kind: 'anchor';
+  /** The register's value at the anchor, before any logged extend (zero). */
+  base?: Base64;
+  /** null: an anchor extends nothing. */
+  measurement: Base64 | null;
+}
+
+/** Mirrors appraisal.MeasurementLogEntry: one entry of a node measurement log. */
+export type MeasurementLogEntry = MeasurementLogLaunchEntry | MeasurementLogAnchorEntry;
 
 /** Mirrors appraisal.AppraisalOutcome. */
 export type AppraisalOutcome = 'pass' | 'forged' | 'absent' | 'skipped';
