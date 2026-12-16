@@ -898,7 +898,6 @@ func TestTenantIsolation_UnassignedLegacyKeyRefused(t *testing.T) {
 	}
 }
 
-
 // A bare record stored before tenant binding that the operator lists in
 // Config.OperatorKeys is the operator's: a tenant's lookup of that name is
 // not found (no ErrUnassignedLegacyKey, which would tell the tenant the

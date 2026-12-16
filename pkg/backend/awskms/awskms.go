@@ -832,7 +832,6 @@ func newKeyRef(attrs *types.KeyAttributes) (keyRef, error) {
 	return keyRef{tenant: attrs.TenantID, cn: attrs.CN}, nil
 }
 
-
 // inReservedNamespace reports whether an unscoped CN names the tenant
 // namespace, compared case-insensitively so a storage backend that folds
 // case cannot map it onto a tenant's record.
@@ -1003,7 +1002,6 @@ func (b *Backend) checkUnassignedLegacy(ctx context.Context, ref keyRef) error {
 	}
 	return &errs.Detail{Err: ErrUnassignedLegacyKey, Detail: fmt.Sprintf("%s has a record at %s", ref, bare)}
 }
-
 
 // legacyShadowed reports whether the tenant owning an assigned legacy record
 // (scoped) has since created its own key of that name, so the record at the
