@@ -84,7 +84,10 @@ func checkLayer(name string) Layer {
 		appraisal.AppraisalCheckAndroidKey:
 		return LayerHardware
 	case appraisal.AppraisalCheckQuote, appraisal.AppraisalCheckEventLog,
-		appraisal.AppraisalCheckBaseline:
+		appraisal.AppraisalCheckBaseline, appraisal.AppraisalCheckLaunchLog:
+		// The launch log replays quoted registers, so it is judged with
+		// the boot layer's measurements: a forged launch log is never
+		// left out of a signed result.
 		return LayerBoot
 	default:
 		return ""
@@ -153,7 +156,7 @@ func layerResults(ar *appraisal.AttestationResult) []Result {
 		v := TrustVector{
 			InstanceIdentity: judge(checks, appraisal.AppraisalCheckQuote),
 			Executables: judge(checks, appraisal.AppraisalCheckEventLog,
-				appraisal.AppraisalCheckBaseline),
+				appraisal.AppraisalCheckBaseline, appraisal.AppraisalCheckLaunchLog),
 			Configuration: judge(checks, appraisal.AppraisalCheckBaseline),
 		}
 		out = append(out, Result{
