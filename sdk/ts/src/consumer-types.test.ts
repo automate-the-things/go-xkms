@@ -14,7 +14,7 @@
 // it was, so only a fresh build shows the gap.
 
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, it, expect } from 'vitest';
@@ -132,4 +132,83 @@ describe('package consumers', () => {
     }
     expect(got.clients).toEqual(['function', 'function']);
   }, 120_000);
+
+  // dist is committed and shipped, so it must be exactly a build of src:
+  // then reviewing src reviews dist. The build emits no source maps, whose
+  // one-line embedded sources no reviewer can read.
+  it('the committed dist is byte for byte a clean build of src, with no source maps', () => {
+    expect(build).toBe('');
+    const fresh = join(dir, 'node_modules', '@go-xkms', 'sdk', 'dist');
+    const committed = join(root, 'dist');
+    const freshFiles = listFiles(fresh);
+    expect(freshFiles.filter((f) => f.endsWith('.map'))).toEqual([]);
+    expect(listFiles(committed), 'dist file list (run npm run build)').toEqual(freshFiles);
+    const stale = freshFiles.filter((f) => !readFileSync(join(fresh, f)).equals(readFileSync(join(committed, f))));
+    expect(stale, 'dist files that differ from a clean build (run npm run build)').toEqual([]);
+    // Every .d.cts aliases its classes rather than copying them.
+    for (const f of freshFiles.filter((name) => name.endsWith('.d.cts'))) {
+      expect(readFileSync(join(fresh, f), 'utf8'), f).not.toMatch(/\bdeclare\s+(?:abstract\s+)?class\b/);
+    }
+  }, 120_000);
+});
+
+function listFiles(dir: string): string[] {
+  return (readdirSync(dir, { recursive: true, withFileTypes: true }) as import('node:fs').Dirent[])
+    .filter((e) => e.isFile())
+    .map((e) => join(e.parentPath, e.name).slice(dir.length + 1))
+    .sort();
+}
+
+describe('cjs-declarations', () => {
+  const script = join(root, 'scripts', 'cjs-declarations.mjs');
+  let dir = '';
+
+  afterAll(() => {
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** convert writes x.d.ts with source, runs the script on it, and returns
+   * its failure output ('' on success) and x.d.cts. */
+  function convert(source: string): { err: string; cts: string } {
+    if (!dir) {
+      mkdirSync(join(root, 'node_modules', '.cache'), { recursive: true });
+      dir = mkdtempSync(join(root, 'node_modules', '.cache', 'cjs-decl-'));
+    }
+    const out = mkdtempSync(join(dir, 'case-'));
+    writeFileSync(join(out, 'x.d.ts'), source);
+    const err = run([script, out], root);
+    let cts = '';
+    try {
+      cts = readFileSync(join(out, 'x.d.cts'), 'utf8');
+    } catch {
+      // not written
+    }
+    return { err, cts };
+  }
+
+  it('aliases a class in tsc\'s format and keeps what follows it', () => {
+    const { err, cts } = convert(
+      "import { B } from './b.js';\nexport declare class A {\n    b: B;\n}\nexport declare function f(): void;\n",
+    );
+    expect(err).toBe('');
+    expect(cts).toContain("import { B } from './b.cjs';");
+    expect(cts).toContain("export declare const A: typeof import(\"./x.js\", { with: { 'resolution-mode': 'import' } }).A;");
+    expect(cts).toContain('export declare function f(): void;');
+    expect(cts).not.toMatch(/declare class/);
+  });
+
+  it('refuses a class whose closing brace is not at column 0', () => {
+    // An indented "}" would make the cut run on into the next declaration.
+    const { err, cts } = convert(
+      'export declare class A {\n    x: number;\n  }\nexport declare function f(): void;\nexport declare class C {\n    y: number;\n}\n',
+    );
+    expect(err).toMatch(/class A has an unindented body line/);
+    expect(cts).toBe('');
+  });
+
+  it('refuses a class declaration it does not recognise', () => {
+    const { err, cts } = convert('export declare class A\n{\n    x: number;\n}\n');
+    expect(err).toMatch(/class A is still declared/);
+    expect(cts).toBe('');
+  });
 });

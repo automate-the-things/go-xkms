@@ -49,8 +49,17 @@ function shareClasses(source, esmModule) {
     if (rest.trimStart().startsWith('<')) {
       throw new Error(`cjs-declarations: generic class ${name} has no alias form here`);
     }
-    let end = i;
-    while (end < lines.length && lines[end] !== '}') end++;
+    // The body ends at the first "}" at column 0, as tsc formats it today.
+    // Every line in between must be indented: one that is not belongs to the
+    // next declaration, so the "}" this found is not the class's own, and
+    // cutting to it would drop that declaration silently.
+    let end = i + 1;
+    while (end < lines.length && lines[end] !== '}') {
+      if (lines[end] !== '' && !/^\s/.test(lines[end])) {
+        throw new Error(`cjs-declarations: class ${name} has an unindented body line ${JSON.stringify(lines[end])}; tsc's format changed`);
+      }
+      end++;
+    }
     if (end === lines.length) {
       throw new Error(`cjs-declarations: class ${name} has no closing brace`);
     }
@@ -58,7 +67,14 @@ function shareClasses(source, esmModule) {
     out.push(`export type ${name} = ${esm}.${name};`);
     i = end;
   }
-  return out.join('\n');
+  const result = out.join('\n');
+  // A class head this did not recognise (a new modifier, a different brace
+  // placement) would be left as a copy, which is the bug the aliases fix.
+  const left = /^\s*(?:export\s+)?declare\s+(?:abstract\s+)?class\s+(\w+)/m.exec(result);
+  if (left) {
+    throw new Error(`cjs-declarations: class ${left[1]} is still declared in ${esmModule}'s CommonJS twin; tsc's format changed`);
+  }
+  return result;
 }
 
 /**

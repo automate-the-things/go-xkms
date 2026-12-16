@@ -27,7 +27,10 @@ export declare class AttestationAppraisalClient {
      * reference values. A request carrying a launch log without the bank the
      * PCRs were quoted in rejects with a TypeError before anything is sent:
      * the Verifier would judge every logged launch on a quoted register as
-     * forged, because its bank differs from the empty one.
+     * forged, because its bank differs from the empty one. A bank the
+     * Verifier cannot replay a launch log in (anything but "sha256", "sha384"
+     * or "sha512", spelled so: the Verifier matches the name exactly) rejects
+     * the same way.
      */
     appraiseQuote(req: AppraiseAttestationQuoteRequest): Promise<AttestationResult>;
 }

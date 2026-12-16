@@ -22,16 +22,22 @@ import { parseControl, encodeResize, encodeHostKeyResponse } from './protocol.js
  * module with named exports; Node reads its "main", a CommonJS bundle whose
  * exports Node cannot detect, so an ES import of it in Node (a server-side
  * render, a test runner) sees module.exports only as the default export.
+ * A module with the export in neither place throws here, when this module
+ * loads, rather than as "not a constructor" at the first open().
  */
-function named<M extends object, K extends keyof M>(mod: M, name: K): M[K] {
+function named<M extends object, K extends keyof M>(mod: M, name: K, from: string): M[K] {
   const direct = mod[name];
   if (direct !== undefined) return direct;
-  return (mod as { default?: M }).default?.[name] as M[K];
+  const viaDefault = (mod as { default?: M }).default?.[name];
+  if (viaDefault === undefined) {
+    throw new Error(`ssh-console: ${from} exports no ${String(name)}, as a named export or on its default export`);
+  }
+  return viaDefault;
 }
 
-const Terminal = named(xtermModule, 'Terminal');
+const Terminal = named(xtermModule, 'Terminal', '@xterm/xterm');
 type Terminal = xtermModule.Terminal;
-const FitAddon = named(fitModule, 'FitAddon');
+const FitAddon = named(fitModule, 'FitAddon', '@xterm/addon-fit');
 type FitAddon = fitModule.FitAddon;
 
 /** Connection details for SSHConsoleClient.open. */

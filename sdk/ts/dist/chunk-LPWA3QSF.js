@@ -48,4 +48,3 @@ export {
   encodeResize,
   encodeHostKeyResponse
 };
-//# sourceMappingURL=chunk-JUMKVBAM.js.map

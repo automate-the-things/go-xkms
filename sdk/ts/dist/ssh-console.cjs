@@ -79,13 +79,17 @@ function encodeHostKeyResponse(accept) {
 }
 
 // src/ssh-console.ts
-function named(mod, name) {
+function named(mod, name, from) {
   const direct = mod[name];
   if (direct !== void 0) return direct;
-  return mod.default?.[name];
+  const viaDefault = mod.default?.[name];
+  if (viaDefault === void 0) {
+    throw new Error(`ssh-console: ${from} exports no ${String(name)}, as a named export or on its default export`);
+  }
+  return viaDefault;
 }
-var Terminal = named(xtermModule, "Terminal");
-var FitAddon = named(fitModule, "FitAddon");
+var Terminal = named(xtermModule, "Terminal", "@xterm/xterm");
+var FitAddon = named(fitModule, "FitAddon", "@xterm/addon-fit");
 var SSHConsoleClient = class {
   constructor(opts = {}) {
     __publicField(this, "opts", opts);
@@ -226,4 +230,3 @@ var SSHConsoleClient = class {
 0 && (module.exports = {
   SSHConsoleClient
 });
-//# sourceMappingURL=ssh-console.cjs.map
