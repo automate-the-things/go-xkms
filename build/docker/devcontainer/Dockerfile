@@ -69,7 +69,7 @@ RUN . /tmp/tool-pins.sh && \
 # every module cmd/gosec imports.
 RUN . /tmp/tool-pins.sh && \
     mkdir /tmp/gosec && cd /tmp/gosec && go mod init gosec-build && \
-    go get github.com/securego/gosec/v2/cmd/gosec@${GOSEC_VERSION} golang.org/x/tools@${XTOOLS_VERSION} golang.org/x/net@v0.62.0 && \
+    go get github.com/securego/gosec/v2/cmd/gosec@${GOSEC_VERSION} golang.org/x/tools@${XTOOLS_VERSION} golang.org/x/net@${XNET_VERSION} && \
     go install github.com/securego/gosec/v2/cmd/gosec && \
     rm -rf /tmp/gosec
 # grpcurl is built from source the same way, against a current grpc: its
@@ -78,7 +78,7 @@ RUN . /tmp/tool-pins.sh && \
 RUN . /tmp/tool-pins.sh && \
     mkdir /tmp/grpcurl && cd /tmp/grpcurl && go mod init grpcurl-build && \
     for attempt in 1 2 3; do \
-        go get github.com/fullstorydev/grpcurl/cmd/grpcurl@v${GRPCURL_VERSION} google.golang.org/grpc@${GRPCURL_GRPC_VERSION} github.com/go-jose/go-jose/v4@${GRPCURL_GO_JOSE_VERSION} golang.org/x/net@v0.62.0 && break; \
+        go get github.com/fullstorydev/grpcurl/cmd/grpcurl@v${GRPCURL_VERSION} google.golang.org/grpc@${GRPCURL_GRPC_VERSION} github.com/go-jose/go-jose/v4@${GRPCURL_GO_JOSE_VERSION} golang.org/x/net@${XNET_VERSION} && break; \
         [ "$attempt" -lt 3 ] || exit 1; \
         echo "grpcurl: go get attempt ${attempt} failed; retrying" >&2; sleep 10; \
     done && \
@@ -112,7 +112,10 @@ RUN . /tmp/tool-pins.sh && \
     curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "${node_txz}" "https://nodejs.org/dist/${NODE_VERSION}/${node_txz}" && \
     echo "${node_sum}  ${node_txz}" | sha256sum -c - && \
     mkdir -p /opt/node && tar -xJf "${node_txz}" -C /opt/node --strip-components=1 && \
-    PATH="/opt/node/bin:${PATH}" /opt/node/bin/npm install -g --no-fund --no-audit "npm@${NPM_VERSION}" && \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "npm-${NPM_VERSION}.tgz" "https://registry.npmjs.org/npm/-/npm-${NPM_VERSION}.tgz" && \
+    echo "${NPM_SHA256}  npm-${NPM_VERSION}.tgz" | sha256sum -c - && \
+    PATH="/opt/node/bin:${PATH}" /opt/node/bin/npm install -g --no-fund --no-audit "./npm-${NPM_VERSION}.tgz" && \
+    rm -f "npm-${NPM_VERSION}.tgz" && \
     PATH="/opt/node/bin:${PATH}" /opt/node/bin/npm cache clean --force && \
     shellcheck_txz="shellcheck-${SHELLCHECK_VERSION}.linux.${shellcheck_arch}.tar.xz" && \
     curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "${shellcheck_txz}" "https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/${shellcheck_txz}" && \
@@ -326,17 +329,10 @@ COPY go.mod go.sum ./
 COPY sdk/go/go.mod sdk/go/go.sum ./sdk/go/
 COPY xkey/go.mod xkey/go.sum ./xkey/
 COPY web/desktop/go.mod web/desktop/go.sum ./web/desktop/
-COPY scripts/agsim.sum ./scripts/
 # In-house modules resolve from forge tags with the read-only fetch token in
 # the gomodauth BuildKit secret (dependency-resolution.md §6); without it
 # everything resolves through GO_BUILD_PROXY. Besides each build list this fetches the
-# trusted-firmware source scripts/build-agsim.sh compiles and the wails CLI
-# `make check-wailsjs` runs, so the test stage needs no network for either.
-# The trusted-firmware source comes from git at the commit scripts/agsim.sum
-# pins, not from `go mod download`: the repository root has no go.mod, so the
-# Go proxy serves no version of it (only sdk/go). It lands in
-# /opt/agsim-src/<version>, where build-agsim.sh fetches it from and checks the
-# commit and tree again.
+# wails CLI `make check-wailsjs` runs, so the test stage needs no network for it.
 RUN --mount=type=secret,id=gomodauth \
     if [ -s /run/secrets/gomodauth ]; then \
         set -a; . /run/secrets/gomodauth; set +a; \
@@ -347,14 +343,6 @@ RUN --mount=type=secret,id=gomodauth \
     for m in . sdk/go xkey web/desktop; do \
         (cd "$m" && { go mod download || { sleep 10; go mod download; } || { sleep 10; go mod download; }; }) || exit 1; \
     done && \
-    tfwsim_version=$(go list -m -f '{{.Version}}' github.com/jeremyhahn/trusted-firmware/sdk/go) && \
-    tfwsim_pin=$(awk -v v="${tfwsim_version}" '$1 !~ /^#/ && $2 == v' scripts/agsim.sum) && \
-    set -- ${tfwsim_pin} && \
-    tfwsim_src="/opt/agsim-src/${tfwsim_version}" && \
-    git init -q "${tfwsim_src}" && \
-    git -C "${tfwsim_src}" fetch -q --depth 1 "$1" "$3" && \
-    git -C "${tfwsim_src}" -c advice.detachedHead=false checkout -q FETCH_HEAD && \
-    test "$(git -C "${tfwsim_src}" rev-parse 'HEAD^{commit}') $(git -C "${tfwsim_src}" rev-parse 'HEAD^{tree}')" = "$3 $4" && \
     wails_version=$(cd xkey && go list -m -f '{{.Version}}' github.com/wailsapp/wails/v2) && \
     GOBIN=/tmp/wails go install "github.com/wailsapp/wails/v2/cmd/wails@${wails_version}" && \
     rm -rf /tmp/wails
@@ -523,8 +511,7 @@ RUN printf '%s\n' \
 # and test keys, and the skip must cover exactly this directory.
 ENV GOTOOLCHAIN=local CGO_ENABLED=1 GOFLAGS=-mod=readonly GOMODCACHE=/opt/go/mod GOCACHE=/gocache
 COPY --from=modules /opt/go/mod /opt/go/mod
-COPY --from=modules /opt/agsim-src /opt/agsim-src
-RUN chmod -R a+rX /opt/go/mod /opt/agsim-src && \
+RUN chmod -R a+rX /opt/go/mod && \
     go build -race std && \
     chmod -R a+rwX /gocache
 ENV GOPROXY=off

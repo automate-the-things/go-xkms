@@ -27,6 +27,8 @@ GRPCURL_GRPC_VERSION=v1.85.0
 # go-jose 4.1.4, which grpcurl's go.mod names, carries a HIGH finding fixed
 # in 4.1.6 that Trivy refuses in the toolchain image (DS-11403).
 GRPCURL_GO_JOSE_VERSION=v4.1.6
+# golang.org/x/net raised in the gosec and grpcurl builds (Trivy HIGH fixes).
+XNET_VERSION=v0.62.0
 
 # Go-installed devcontainer conveniences.
 DELVE_VERSION=v1.27.2
@@ -50,8 +52,10 @@ NODE_VERSION=v26.14.0
 NODE_SHA256_LINUX_AMD64=9d71dc178e15eb59247e7acfc863b1ad501d0c8feffbec81ff775d43cfb0e8f1
 NODE_SHA256_LINUX_ARM64=99064162db575e6a4cf77a6c34ea278b41d535808078766ec6ebd833915e872b
 # The npm the image installs over the one bundled with NODE_VERSION, whose
-# own dependencies lag (module registry integrity covers it).
+# own dependencies lag. NPM_SHA256 is the sha256 of the registry tarball
+# npm-${NPM_VERSION}.tgz (its sha512 matches the registry dist.integrity).
 NPM_VERSION=11.21.3
+NPM_SHA256=ee5fc68e724c4bdba38db9d96d9c661d4e736e4be7001ae44d2fbbaa52159514
 
 # Native libraries built from source (release tarballs).
 LIBFIDO2_VERSION=1.16.0

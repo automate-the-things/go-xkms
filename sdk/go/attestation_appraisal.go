@@ -14,6 +14,7 @@
 package xkms
 
 import (
+	pkgtransport "github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 )
 
@@ -28,6 +29,12 @@ import (
 // The service verbs scope every call to the caller's tenant. An embedder
 // that appraises in-process, such as a container runtime, calls the
 // Appraiser with the tenant directly.
+
+// AttestationAppraisalService is a server's attestation Verifier: the verbs
+// above, called over a Client's transport and scoped to the caller's tenant.
+// NewAttestationVerifier is the in-process X.509 chain verifier; this is the
+// remote one. Every Client carries it, so call the verbs on the Client.
+type AttestationAppraisalService = pkgtransport.AttestationAppraisalService
 
 // AttestationAppraiser appraises TPM quotes, hosts and containers against a
 // tenant's endorsements and reference values.
@@ -89,6 +96,10 @@ const (
 	// AttestationEndorsementReferenceSigner anchors signed CoRIM reference
 	// values.
 	AttestationEndorsementReferenceSigner = appraisal.EndorsementReferenceSigner
+	// AttestationEndorsementAndroidRoot anchors Android key attestation chains.
+	AttestationEndorsementAndroidRoot = appraisal.EndorsementAndroidRoot
+	// AttestationEndorsementEKRoot anchors TPM endorsement-key certificates.
+	AttestationEndorsementEKRoot = appraisal.EndorsementEKRoot
 )
 
 // Reference values: the signed baselines evidence is compared against.

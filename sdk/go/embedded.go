@@ -34,6 +34,8 @@ type EmbeddedServiceConfig struct {
 	// that wants the key material encrypted at rest passes a barrier-backed
 	// storage.Backend here (e.g. from pkg/pkcs11/localseal), so the embedded
 	// service consumes go-qrdb's barrier rather than any bespoke sealer.
+	// The attestation Verifier's endorsements and reference values live
+	// under KeyDir/attestation.
 	KeyStorage StorageBackend
 
 	// KeyVersions is the key-version store the service rotates and states
@@ -80,6 +82,13 @@ func NewEmbeddedService(cfg EmbeddedServiceConfig) (XKMSServicer, error) {
 		return nil, err
 	}
 
+	// The appraisal store is the last fallible storage setup; build it before
+	// the service singleton is published so a failure leaves none behind.
+	appraisalStore, err := newEmbeddedAttestationStore(cfg.KeyDir + "/attestation")
+	if err != nil {
+		return nil, err
+	}
+
 	name := cfg.BackendName
 	if name == "" {
 		name = string(ServiceBackendSoftware)
@@ -96,6 +105,7 @@ func NewEmbeddedService(cfg EmbeddedServiceConfig) (XKMSServicer, error) {
 
 	svc, err := pkgxkms.Get()
 	if err != nil {
+		pkgxkms.Reset()
 		return nil, err
 	}
 	if cfg.KeyVersions != nil {
@@ -104,7 +114,27 @@ func NewEmbeddedService(cfg EmbeddedServiceConfig) (XKMSServicer, error) {
 	if cfg.KeyPolicies != nil {
 		svc.SetKeyPolicyStore(cfg.KeyPolicies)
 	}
+	appraiser, err := NewAttestationAppraiser(appraisalStore, WithAttestationSigningKeySource(svc))
+	if err != nil {
+		pkgxkms.Reset()
+		return nil, err
+	}
+	svc.SetAttestationAppraiser(appraiser)
 	return svc, nil
+}
+
+// newEmbeddedAttestationStore builds the persistent appraisal store under dir
+// that the attestation Verifier's Appraiser uses, the way xkmsd does.
+func newEmbeddedAttestationStore(dir string) (*AttestationAppraisalStore, error) {
+	backend, err := NewFileStorageBackend(dir)
+	if err != nil {
+		return nil, err
+	}
+	daos, err := NewBackendDAOFactory(backend)
+	if err != nil {
+		return nil, err
+	}
+	return NewAttestationAppraisalStore(AttestationAppraisalStoreConfig{DAOs: daos})
 }
 
 // NewEmbeddedClient is a one-call convenience that builds the embedded service

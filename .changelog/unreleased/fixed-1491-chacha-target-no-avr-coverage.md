@@ -1,0 +1,1 @@
+- **`make test-chacha20poly1305` no longer reads AVR coverage.** Two leftover lines from the removed AVR coverage target no longer print a missing `avr.txt` after the ChaCha20-Poly1305 tests.

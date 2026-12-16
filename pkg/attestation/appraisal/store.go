@@ -17,6 +17,7 @@ import (
 	"context"
 	"sort"
 	"strings"
+	"unicode"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
@@ -55,7 +56,8 @@ const (
 // ValidateName applies the record-name rule: a name is 1-253 bytes and holds
 // no '/' that could escape its key prefix. It returns a *NameError.
 func ValidateName(name string) error {
-	if name == "" || len(name) > maxNameLen || strings.ContainsRune(name, '/') {
+	if name == "" || len(name) > maxNameLen || strings.ContainsRune(name, '/') ||
+		strings.IndexFunc(name, unicode.IsControl) >= 0 {
 		return &NameError{Name: name}
 	}
 	return nil
