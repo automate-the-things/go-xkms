@@ -21,7 +21,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"golang.org/x/term"
 )
 
 // TestReadOptionalPIN_NoTerminal proves a PIN prompt with no terminal on
@@ -29,9 +28,7 @@ import (
 // printing the prompt, instead of returning an empty PIN that a caller would
 // treat as "no PIN set".
 func TestReadOptionalPIN_NoTerminal(t *testing.T) {
-	if term.IsTerminal(int(os.Stdin.Fd())) {
-		t.Skip("stdin is a terminal: ReadPassword would wait for input")
-	}
+	withEmptyStdin(t)
 
 	var out bytes.Buffer
 	pin, err := readOptionalPIN(&out, "SO PIN (optional): ")
@@ -42,4 +39,19 @@ func TestReadOptionalPIN_NoTerminal(t *testing.T) {
 	require.True(t, errors.As(err, &pinErr), "got %T", err)
 	assert.Equal(t, "read_so_pin", pinErr.Operation)
 	assert.Equal(t, "SO PIN (optional): \n", out.String())
+}
+
+// withEmptyStdin points os.Stdin at an empty regular file for the test, so
+// code that reads a password from stdin fails at once instead of waiting on a
+// terminal.
+func withEmptyStdin(t *testing.T) {
+	t.Helper()
+	f, err := os.CreateTemp(t.TempDir(), "stdin")
+	require.NoError(t, err)
+	previous := os.Stdin
+	os.Stdin = f
+	t.Cleanup(func() {
+		os.Stdin = previous
+		_ = f.Close()
+	})
 }

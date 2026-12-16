@@ -76,14 +76,18 @@ func TestWritePEMOutput_FailedRenameLeavesNoTemporaryFile(t *testing.T) {
 
 // A successful write leaves a world-readable PEM file at the path.
 func TestWritePEMOutput_WritesAReadablePEMFile(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "cert.pem")
+	dir := t.TempDir()
+	path := filepath.Join(dir, "cert.pem")
 
 	require.NoError(t, writePEMOutput(&bytes.Buffer{}, path, []byte{0x30, 0x00}))
 
 	info, err := os.Stat(path)
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o644), info.Mode().Perm())
-	body, err := os.ReadFile(path) // #nosec G304 -- test temp dir
+	root, err := os.OpenRoot(dir)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = root.Close() })
+	body, err := root.ReadFile("cert.pem")
 	require.NoError(t, err)
 	assert.Contains(t, string(body), "-----BEGIN CERTIFICATE-----")
 }
