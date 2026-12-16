@@ -241,10 +241,19 @@ take their own connection flags instead:
 TLS material for `grpcs://`/`mcps://`/`quic://` targets or a bare address
 whose transport requires TLS.
 
-Against xkmsd, only `rest` (an `https://` address) connects: the gRPC, QUIC
-and MCP admin transports are served only by the library
-`MultiProtocolServer` ([`api.md`](api.md#transport-adapters)). Because
-`--acme-transport` defaults to `grpc`, give xkmsd a full `https://` URL.
+Every transport connects to xkmsd's admin plane. `rest` (`https://`) and
+`quic` (`quic://`) call the admin REST routes (`pkg/acme/admin/routes.go`)
+over HTTP/1.1-2 and over HTTP/3 on the REST port; `grpc`/`grpcs` call
+xkmsd's `AdminService`, decoded by xkmsd's `json` codec
+(`pkg/acme/api/server/codec.go`); `mcp`/`mcps` call the same RPCs as MCP
+tools on one MCP session. The tests are
+`TestAdminRequest_ServesAdminClientOverGRPC`
+(`sdk/go/acme/transport/grpc/admin_test.go`),
+`TestAdminRoutes_ServedByXKMSD`
+(`sdk/go/acme/transport/quic/admin_served_test.go`) and
+`TestAdminRequest_ServesAdminClientOverMCPSession`
+(`sdk/go/acme/transport/mcp/admin_test.go`). The `acmeadmin` integration
+suite drives `rest` only.
 
 ```
 xkmsctl acme --acme-server https://ca.example.com:8443 account list
