@@ -42,12 +42,16 @@ type mockTCGCA struct {
 	iakDER    []byte
 	idevidDER []byte
 	signErr   error
-	enrollIAK []byte
-	enrollDev []byte
+	enrollID  string
 	credBlob  []byte
 	encSecret []byte
-	plainSec  []byte
 	enrollErr error
+
+	completeIAK    []byte
+	completeDev    []byte
+	completeErr    error
+	completeID     string
+	completeSecret []byte
 
 	lakCertDER []byte
 	lakCertErr error
@@ -72,9 +76,16 @@ func (m *mockTCGCA) SignTCGCSRIDevIDRaw(_ context.Context, commonName, organizat
 	return m.iakDER, m.idevidDER, m.signErr
 }
 
-func (m *mockTCGCA) EnrollDeviceRaw(_ context.Context, commonName, organization string, packedCSR []byte, tenantID string) ([]byte, []byte, []byte, []byte, []byte, error) {
+func (m *mockTCGCA) EnrollDeviceRaw(_ context.Context, commonName, organization string, packedCSR []byte, tenantID string) (string, []byte, []byte, error) {
 	m.tenant = tenantID
-	return m.enrollIAK, m.enrollDev, m.credBlob, m.encSecret, m.plainSec, m.enrollErr
+	return m.enrollID, m.credBlob, m.encSecret, m.enrollErr
+}
+
+func (m *mockTCGCA) CompleteDeviceEnrollmentRaw(_ context.Context, enrollmentID string, activatedSecret []byte, tenantID string) ([]byte, []byte, error) {
+	m.tenant = tenantID
+	m.completeID = enrollmentID
+	m.completeSecret = activatedSecret
+	return m.completeIAK, m.completeDev, m.completeErr
 }
 
 func (m *mockTCGCA) IssueLAKCertificateRaw(
@@ -481,11 +492,9 @@ func TestSignTCGCSR_CAError(t *testing.T) {
 
 func TestEnrollDevice_Success(t *testing.T) {
 	tcg := &mockTCGCA{
-		enrollIAK: []byte("iak-cert-der"),
-		enrollDev: []byte("idevid-cert-der"),
+		enrollID:  "enrollment-1",
 		credBlob:  []byte("cred-blob"),
 		encSecret: []byte("enc-secret"),
-		plainSec:  []byte("plain-secret"),
 	}
 	svc := setupServiceWithTCGCA(t, tcg)
 	ctx := context.Background()
@@ -498,11 +507,63 @@ func TestEnrollDevice_Success(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, resp)
 
-	assert.Equal(t, []byte("iak-cert-der"), resp.IAKCertDER)
-	assert.Equal(t, []byte("idevid-cert-der"), resp.IDevIDCertDER)
+	assert.Equal(t, "enrollment-1", resp.EnrollmentID)
 	assert.Equal(t, []byte("cred-blob"), resp.CredentialBlob)
 	assert.Equal(t, []byte("enc-secret"), resp.EncryptedSecret)
-	assert.Equal(t, []byte("plain-secret"), resp.PlainSecret)
+}
+
+func TestCompleteDeviceEnrollment_Success(t *testing.T) {
+	tcg := &mockTCGCA{
+		completeIAK: []byte("iak-cert-der"),
+		completeDev: []byte("idevid-cert-der"),
+	}
+	svc := setupServiceWithTCGCA(t, tcg)
+
+	resp, err := svc.CompleteDeviceEnrollment(context.Background(), &transport.CompleteDeviceEnrollmentRequest{
+		EnrollmentID:    "enrollment-1",
+		ActivatedSecret: []byte("activated"),
+	})
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	assert.Equal(t, []byte("iak-cert-der"), resp.IAKCertDER)
+	assert.Equal(t, []byte("idevid-cert-der"), resp.IDevIDCertDER)
+	assert.Equal(t, "enrollment-1", tcg.completeID)
+	assert.Equal(t, []byte("activated"), tcg.completeSecret)
+}
+
+func TestCompleteDeviceEnrollment_Invalid(t *testing.T) {
+	svc := setupServiceWithTCGCA(t, &mockTCGCA{})
+	ctx := context.Background()
+
+	_, err := svc.CompleteDeviceEnrollment(ctx, nil)
+	assert.ErrorIs(t, err, ErrNilRequest)
+
+	_, err = svc.CompleteDeviceEnrollment(ctx, &transport.CompleteDeviceEnrollmentRequest{ActivatedSecret: []byte("s")})
+	assert.ErrorIs(t, err, ErrInvalidKeyAttributes)
+
+	_, err = svc.CompleteDeviceEnrollment(ctx, &transport.CompleteDeviceEnrollmentRequest{EnrollmentID: "id"})
+	assert.ErrorIs(t, err, ErrNilData)
+}
+
+func TestCompleteDeviceEnrollment_NonTCGCA(t *testing.T) {
+	svc := setupServiceWithCA(t, &mockCA{})
+	_, err := svc.CompleteDeviceEnrollment(context.Background(), &transport.CompleteDeviceEnrollmentRequest{
+		EnrollmentID:    "id",
+		ActivatedSecret: []byte("s"),
+	})
+	assert.ErrorIs(t, err, ErrNotSupported)
+}
+
+func TestCompleteDeviceEnrollment_CAError(t *testing.T) {
+	caErr := errors.New("ca: secret mismatch")
+	svc := setupServiceWithTCGCA(t, &mockTCGCA{completeErr: caErr})
+	resp, err := svc.CompleteDeviceEnrollment(context.Background(), &transport.CompleteDeviceEnrollmentRequest{
+		EnrollmentID:    "id",
+		ActivatedSecret: []byte("s"),
+	})
+	assert.Nil(t, resp)
+	assert.ErrorIs(t, err, caErr)
+	assert.Contains(t, err.Error(), "complete device enrollment")
 }
 
 func TestEnrollDevice_NilRequest(t *testing.T) {

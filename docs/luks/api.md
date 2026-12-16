@@ -20,6 +20,6 @@ The only network-reachable path today is embedding `pkg/luks` (through its
 `sdk/go/luks` re-export) directly into a Go binary and calling `Manager` /
 `TPMSealer` in-process — exactly what `xkey` does, as of go-xkms#917, for
 its `xkey luks2 *` commands (documented at
-[`../../xkey/docs/luks/api.md`](../../xkey/docs/luks/api.md), which likewise
+[`go-xkey/docs/luks/api.md`](https://github.com/automate-the-things/go-xkey/blob/main/docs/luks/api.md), which likewise
 has no server-transport surface — it operates entirely through the local
 `xkey` CLI and GUI processes).

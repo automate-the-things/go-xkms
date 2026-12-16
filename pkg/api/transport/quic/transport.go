@@ -684,6 +684,9 @@ func (t *Transport) Sign(ctx context.Context, req *transport.SignRequest) (*tran
 	if req.DataIsDigest {
 		body["data_is_digest"] = true
 	}
+	if req.KeyStore != "" {
+		body["key_store"] = req.KeyStore
+	}
 
 	data, err := t.doRawRequest(ctx, http.MethodPost, path, body)
 	if err != nil {
@@ -1796,6 +1799,30 @@ func (t *Transport) EnrollDevice(ctx context.Context, req *transport.EnrollDevic
 	}
 
 	var resp transport.EnrollDeviceResponse
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return nil, &errs.Wrapped{Msg: "failed to parse response", Err: err}
+	}
+
+	return &resp, nil
+}
+
+// CompleteDeviceEnrollment presents the activated secret for a pending
+// enrollment and returns the IAK and IDevID certificates.
+func (t *Transport) CompleteDeviceEnrollment(ctx context.Context, req *transport.CompleteDeviceEnrollmentRequest) (*transport.CompleteDeviceEnrollmentResponse, error) {
+	body := map[string]interface{}{
+		"enrollment_id":    req.EnrollmentID,
+		"activated_secret": req.ActivatedSecret,
+	}
+	if req.TenantID != "" {
+		body["tenant_id"] = req.TenantID
+	}
+
+	data, err := t.doRawRequest(ctx, http.MethodPost, "/api/v1/ca/tcg/enroll/complete", body)
+	if err != nil {
+		return nil, err
+	}
+
+	var resp transport.CompleteDeviceEnrollmentResponse
 	if err := json.Unmarshal(data, &resp); err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to parse response", Err: err}
 	}

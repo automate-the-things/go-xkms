@@ -112,15 +112,23 @@ type TCGCA interface {
 	// pubDER is DER-encoded public key bytes.
 	IssueAKCertificateRaw(ctx context.Context, commonName, organization string, pubDER []byte, tenantID string) (certDER []byte, err error)
 
-	// SignTCGCSRIDevIDRaw signs a packed TCG-CSR-IDEVID.
-	// packedCSR is the binary-marshalled TCG_CSR_IDEVID bytes.
-	// Returns IAK cert DER and IDevID cert DER.
+	// SignTCGCSRIDevIDRaw is the direct TCG-CSR-IDEVID signing route. It
+	// refuses with an activation-required error: IAK and IDevID
+	// certificates are issued only through EnrollDeviceRaw and
+	// CompleteDeviceEnrollmentRaw, after credential activation.
 	SignTCGCSRIDevIDRaw(ctx context.Context, commonName, organization string, packedCSR []byte, tenantID string) (iakDER, idevidDER []byte, err error)
 
-	// EnrollDeviceRaw performs TCG device enrollment.
-	// packedCSR is the binary-packed TCG_CSR_IDEVID bytes.
+	// EnrollDeviceRaw is the challenge step of TCG device enrollment.
+	// packedCSR is the binary-packed TCG_CSR_IDEVID bytes. It returns the
+	// pending enrollment's id and the TPM2_MakeCredential challenge.
 	EnrollDeviceRaw(ctx context.Context, commonName, organization string, packedCSR []byte, tenantID string) (
-		iakDER, idevidDER, credBlob, encSecret, plainSecret []byte, err error,
+		enrollmentID string, credBlob, encSecret []byte, err error,
+	)
+
+	// CompleteDeviceEnrollmentRaw is the completion step: it issues the IAK
+	// and IDevID certificates once the activated secret matches.
+	CompleteDeviceEnrollmentRaw(ctx context.Context, enrollmentID string, activatedSecret []byte, tenantID string) (
+		iakDER, idevidDER []byte, err error,
 	)
 
 	// IssueLAKCertificateRaw issues a Local Attestation Key certificate in

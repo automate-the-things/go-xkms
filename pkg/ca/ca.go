@@ -296,6 +296,11 @@ type CA struct {
 	revocations      map[string]*RevocationInfo
 	revocationsMutex sync.RWMutex
 
+	// pendingEnrollments holds TCG enrollments whose credential challenge
+	// has been issued but whose activation secret has not yet returned.
+	// The zero value is ready to use.
+	pendingEnrollments pendingEnrollmentStore
+
 	// clock is the time source CRL generation and staleness detection use
 	// (see now() in crl_persistence.go). nil in production, which falls
 	// back to time.Now(); tests inject a fixed/advancing clock to make

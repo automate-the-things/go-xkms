@@ -40,6 +40,20 @@ type ACMEOrder struct {
 	// empty is no predecessor. The predecessor counts as replaced once this
 	// order is processing or valid.
 	Replaces string `yaml:"replaces" json:"replaces,omitempty"`
+
+	// DeviceConfiguration is the device the ready-order device
+	// configuration check matched for an enroll-01 order. When the server
+	// holds device configurations, finalize signs an enroll-01 order only
+	// with this record and only while the configuration still exists.
+	DeviceConfiguration *DeviceConfigurationMatch `yaml:"device-configuration,omitempty" json:"device_configuration,omitempty"`
+}
+
+// DeviceConfigurationMatch names the device a configuration matched: its
+// MAC address in canonical form and the SHA-256 of its EK public key (PKIX
+// DER).
+type DeviceConfigurationMatch struct {
+	MAC      string `yaml:"mac" json:"mac"`
+	EKDigest []byte `yaml:"ek-digest" json:"ek_digest"`
 }
 
 // SetEntityID sets the unique identifier for the order.

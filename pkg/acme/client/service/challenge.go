@@ -222,8 +222,21 @@ func WriteHTTP01TokenFile(webroot, token, keyAuth string, logger *slog.Logger) e
 	}
 
 	tokenPath := filepath.Join(challengeDir, token)
-	// #nosec G306 - HTTP-01 challenge token needs to be readable by web server (group permissions)
-	if err := os.WriteFile(tokenPath, []byte(keyAuth), 0640); err != nil {
+	// The token is chosen by the server: the file is created exclusively, so
+	// an existing file of that name (or a symlink, which O_EXCL refuses to
+	// follow) is never truncated, redirected or later removed by cleanup.
+	// #nosec G302 G304 - HTTP-01 challenge token needs to be readable by web server (group permissions); token validated above
+	f, err := os.OpenFile(tokenPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0640)
+	if err != nil {
+		return caerrors.StorageFailureError("failed to create token file: %v", err)
+	}
+	if _, err := f.WriteString(keyAuth); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tokenPath)
+		return caerrors.StorageFailureError("failed to write token file: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tokenPath)
 		return caerrors.StorageFailureError("failed to write token file: %v", err)
 	}
 

@@ -564,13 +564,23 @@ service KeystoreService {
     option (qrdb.v1.permission) = "certs:issue";
   }
 
-  // SignTCGCSR signs a TCG-CSR-IDEVID and returns IAK and IDevID certificates.
+  // SignTCGCSR is refused: IAK and IDevID certificates are issued only after
+  // credential activation (TCG DevID v1.00 r12 section 6.1.2 step 9), through
+  // EnrollDevice and CompleteDeviceEnrollment.
   rpc SignTCGCSR(SignTCGCSRRequest) returns (SignTCGCSRResponse) {
     option (qrdb.v1.permission) = "certs:issue";
   }
 
-  // EnrollDevice performs full TCG device enrollment with credential activation challenge.
+  // EnrollDevice is the challenge step of TCG device enrollment: it verifies
+  // the TCG-CSR-IDEVID and its EK certificate and returns the
+  // TPM2_MakeCredential challenge and an enrollment id. No certificate.
   rpc EnrollDevice(EnrollDeviceRequest) returns (EnrollDeviceResponse) {
+    option (qrdb.v1.permission) = "certs:issue";
+  }
+
+  // CompleteDeviceEnrollment issues the IAK and IDevID certificates once the
+  // device presents the secret TPM2_ActivateCredential recovered.
+  rpc CompleteDeviceEnrollment(CompleteDeviceEnrollmentRequest) returns (CompleteDeviceEnrollmentResponse) {
     option (qrdb.v1.permission) = "certs:issue";
   }
 
@@ -1516,6 +1526,11 @@ message SignRequest {
   // 6.1.15), where the hash identity is needed for MGF1 but the data is not
   // to be hashed a second time.
   bool data_is_digest = 7;
+  // key_store, when set, names the store type the caller checked holds the
+  // key (for example a KMS store it admitted for image signing). The service
+  // refuses to sign unless the backend the request resolves to reports that
+  // store type. Empty skips the check.
+  string key_store = 8;
 }
 
 // SignResponse contains the signature
@@ -3535,11 +3550,23 @@ message EnrollDeviceRequest {
 
 // EnrollDeviceResponse contains the enrollment result with certificates and challenge.
 message EnrollDeviceResponse {
-  bytes iak_cert_der = 1;
-  bytes idevid_cert_der = 2;
+  // Certificates are issued by CompleteDeviceEnrollment, and the secret is
+  // never returned.
+  reserved 1, 2, 5;
+  reserved "iak_cert_der", "idevid_cert_der", "plain_secret";
   bytes credential_blob = 3;
   bytes encrypted_secret = 4;
-  bytes plain_secret = 5;
+  string enrollment_id = 6;
+}
+
+message CompleteDeviceEnrollmentRequest {
+  string enrollment_id = 1;
+  bytes activated_secret = 2;
+}
+
+message CompleteDeviceEnrollmentResponse {
+  bytes iak_cert_der = 1;
+  bytes idevid_cert_der = 2;
 }
 
 // IssueLAKCertificateRequest requests issuance of a Local Attestation Key
@@ -4913,6 +4940,9 @@ message BeginAuthenticationRequest {
   // email is the canonical tenant-unique login key of the account whose
   // credentials are challenged.
   string email = 1;
+  // tenant_id is the tenant whose accounts the login is scoped to
+  // (go-xkms#2319, ruling 1234); empty means the system tenant.
+  string tenant_id = 2;
 }
 
 // BeginAuthenticationResponse carries the session ID and JSON-marshaled WebAuthn
@@ -4928,6 +4958,10 @@ message FinishAuthenticationRequest {
   // email is the login key of the account whose credentials are asserted.
   string email = 2;
   string assertion_json = 3;
+  // tenant_id is the tenant whose accounts the login is scoped to, the
+  // tenant the ceremony began in (go-xkms#2319, ruling 1234); empty means
+  // the system tenant.
+  string tenant_id = 4;
 }
 
 // FinishAuthenticationResponse contains the result of WebAuthn authentication.

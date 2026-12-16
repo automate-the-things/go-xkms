@@ -72,6 +72,12 @@ type kmsSigner struct {
 	keyID     string
 }
 
+// KeyStore names the store that holds the key, AWS KMS, so pkg/image
+// (image.KMSSigner) accepts this signer as a KMS key.
+func (s *kmsSigner) KeyStore() types.StoreType {
+	return types.StoreAWSKMS
+}
+
 // kmsDecrypter implements the crypto.Decrypter interface using AWS KMS.
 type kmsDecrypter struct {
 	backend   *Backend
@@ -121,6 +127,9 @@ func NewBackendWithClient(config *Config, client KMSClient) (*Backend, error) {
 		config:  config,
 		client:  client,
 		tracker: tracker,
+	}
+	if config.Leases != nil {
+		b.locks = leaselock.New(config.Leases, lifecycleLockPrefix, 0)
 	}
 
 	return b, nil
@@ -347,7 +356,9 @@ func (b *Backend) Delete(attrs *types.KeyAttributes) error {
 	if observed == nil {
 		return nil
 	}
-	if err := lease.Check(); err != nil {
+	// Ask the lease service, not only the renewer: a lease that expired
+	// since its last renewal must not remove metadata.
+	if err := lease.Confirm(ctx); err != nil {
 		return err
 	}
 	if err := b.removeMetadata(ctx, attrs.CN, observed); err != nil {

@@ -152,6 +152,29 @@ func TestVerifyAKCertificate(t *testing.T) {
 	wantClass(t, err, ClassForged, CheckAKCertificate, "unsupported public key")
 }
 
+// VerifyAKCertificateChain returns the root that ends the verified path, so
+// a caller names the anchor without validating the chain again.
+func TestVerifyAKCertificateChain_ReturnsVerifiedRoot(t *testing.T) {
+	root, rootKey := issue(t, certSpec{cn: "root", isCA: true})
+	other, _ := issue(t, certSpec{cn: "other", isCA: true})
+	inter, interKey := issue(t, certSpec{cn: "inter", isCA: true, parent: root, parentKey: rootKey})
+	ak, akKey := issue(t, certSpec{cn: "ak", parent: inter, parentKey: interKey, policies: []x509.OID{OIDTCGVerifiedTPMRestrictedPolicy}})
+
+	key, anchor, err := VerifyAKCertificateChain(ak, []*x509.Certificate{inter}, AKCertificateOptions{Roots: pool(other, root)})
+	if err != nil {
+		t.Fatalf("VerifyAKCertificateChain: %v", err)
+	}
+	if !key.(*ecdsa.PublicKey).Equal(akKey.Public()) {
+		t.Fatal("returned key is not the AK")
+	}
+	if anchor == nil || !anchor.Equal(root) {
+		t.Fatalf("anchor %v, want the root the chain ends at", anchor)
+	}
+	if _, anchor, err := VerifyAKCertificateChain(ak, []*x509.Certificate{inter}, AKCertificateOptions{Roots: pool(other)}); err == nil || anchor != nil {
+		t.Fatalf("a chain to no stored root returned anchor %v, err %v", anchor, err)
+	}
+}
+
 func TestParseCertificatesPEM_Failures(t *testing.T) {
 	_, _, err := ParseCertificatesPEM([]byte("not pem"))
 	wantClass(t, err, ClassForged, CheckAKCertificate, "not a PEM CERTIFICATE")

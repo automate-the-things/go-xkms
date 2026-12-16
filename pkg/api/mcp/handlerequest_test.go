@@ -251,6 +251,7 @@ func TestHandleRequest_CARoutes(t *testing.T) {
 		"xkms.ca.tcg.issue-ak",
 		"xkms.ca.tcg.sign-csr",
 		"xkms.ca.tcg.enroll",
+		"xkms.ca.tcg.enroll-complete",
 	}
 
 	for _, method := range caMethods {

@@ -1040,6 +1040,11 @@ func (s *TestXKMSService) EnrollDevice(ctx context.Context, req *xkms.EnrollDevi
 	return nil, ErrNotImplemented
 }
 
+// CompleteDeviceEnrollment is not implemented by the test service.
+func (s *TestXKMSService) CompleteDeviceEnrollment(ctx context.Context, req *xkms.CompleteDeviceEnrollmentRequest) (*xkms.CompleteDeviceEnrollmentResponse, error) {
+	return nil, ErrNotImplemented
+}
+
 // IssueLAKCertificate issues a Local Attestation Key certificate in the
 // WebAuthn Level 2 section 8.3.1 profile (go-xkms#715).
 func (s *TestXKMSService) IssueLAKCertificate(ctx context.Context, req *xkms.IssueLAKCertificateRequest) (*xkms.IssueLAKCertificateResponse, error) {

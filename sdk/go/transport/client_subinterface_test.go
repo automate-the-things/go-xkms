@@ -245,6 +245,10 @@ func (s *stubClient) SignTCGCSR(context.Context, *SignTCGCSRRequest) (*SignTCGCS
 func (s *stubClient) EnrollDevice(context.Context, *EnrollDeviceRequest) (*EnrollDeviceResponse, error) {
 	panic("stub")
 }
+
+func (s *stubClient) CompleteDeviceEnrollment(context.Context, *CompleteDeviceEnrollmentRequest) (*CompleteDeviceEnrollmentResponse, error) {
+	panic("stub")
+}
 func (s *stubClient) IssueLAKCertificate(context.Context, *IssueLAKCertificateRequest) (*IssueLAKCertificateResponse, error) {
 	panic("stub")
 }

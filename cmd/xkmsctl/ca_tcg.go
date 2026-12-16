@@ -34,6 +34,10 @@ var (
 	tcgCSRFile    string
 	tcgPackedCSR  string
 
+	// enroll-complete flag variables
+	tcgEnrollmentID    string
+	tcgActivatedSecret string
+
 	// LAK (go-xkms#715) flag variables
 	tcgLAKManufacturer string
 	tcgLAKModel        string
@@ -356,17 +360,16 @@ func writeTCGCSROutput(dir string, iakDER, idevidDER []byte) error {
 	return nil
 }
 
-// caTCGEnrollCmd performs full device enrollment
+// caTCGEnrollCmd starts a device enrollment
 var caTCGEnrollCmd = &cobra.Command{
 	Use:   "enroll",
-	Short: "Enroll a TPM device",
-	Long: `Perform full TCG device enrollment using a packed TCG_CSR_IDEVID.
+	Short: "Start TPM device enrollment",
+	Long: `Start TCG device enrollment using a packed TCG_CSR_IDEVID.
 
-This command performs the complete enrollment flow:
-  1. Validates the packed CSR
-  2. Issues IAK and IDevID certificates
-  3. Creates a credential activation challenge
-  4. Returns certificates and challenge for the device
+The CA verifies the CSR and the EK chain and returns a credential
+activation challenge (TPM2_MakeCredential) plus an enrollment id. No
+certificate is issued yet: the device runs TPM2_ActivateCredential and
+presents the recovered secret with "xkmsctl ca tcg enroll-complete".
 
 Examples:
   xkmsctl ca tcg enroll --cn "Device-001" --packed-csr tcg_csr.bin
@@ -381,7 +384,7 @@ Examples:
 	},
 }
 
-// enrollDevice performs full device enrollment using the SDK client
+// enrollDevice starts device enrollment using the SDK client
 func enrollDevice(cfg *Config, printer *Printer) {
 	// Read packed CSR binary
 	// #nosec G304 - Packed CSR file path from CLI argument
@@ -427,10 +430,9 @@ func enrollDevice(cfg *Config, printer *Printer) {
 
 	if cfg.OutputFormat == "json" {
 		result := map[string]interface{}{
-			"iak_cert_size":        len(resp.IAKCertDER),
-			"idevid_cert_size":     len(resp.IDevIDCertDER),
-			"credential_blob_size": len(resp.CredentialBlob),
-			"has_challenge":        len(resp.EncryptedSecret) > 0,
+			"enrollment_id":         resp.EnrollmentID,
+			"credential_blob_size":  len(resp.CredentialBlob),
+			"encrypted_secret_size": len(resp.EncryptedSecret),
 		}
 		if tcgOutputFile != "" {
 			result["output_dir"] = tcgOutputFile
@@ -439,9 +441,8 @@ func enrollDevice(cfg *Config, printer *Printer) {
 			handleError(err)
 		}
 	} else {
-		fmt.Printf("Device Enrollment Complete:\n")
-		fmt.Printf("  IAK Certificate:    %d bytes (DER)\n", len(resp.IAKCertDER))
-		fmt.Printf("  IDevID Certificate: %d bytes (DER)\n", len(resp.IDevIDCertDER))
+		fmt.Printf("Device Enrollment Challenge:\n")
+		fmt.Printf("  Enrollment ID:      %s\n", resp.EnrollmentID)
 		fmt.Printf("  Credential Blob:    %d bytes\n", len(resp.CredentialBlob))
 		fmt.Printf("  Encrypted Secret:   %d bytes\n", len(resp.EncryptedSecret))
 		if tcgOutputFile != "" {
@@ -450,23 +451,11 @@ func enrollDevice(cfg *Config, printer *Printer) {
 	}
 }
 
-// writeEnrollmentOutput writes enrollment artifacts to the output directory.
+// writeEnrollmentOutput writes the activation challenge to the output directory.
 func writeEnrollmentOutput(dir string, resp *client.EnrollDeviceResponse) error {
 	// #nosec G301 - Output directory for enrollment artifacts
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return &WrappedError{Sentinel: ErrCreateOutputDirectoryFailed, Err: err}
-	}
-
-	iakPath := filepath.Join(dir, "iak_cert.der")
-	// #nosec G306 - Certificate files need to be readable
-	if err := os.WriteFile(iakPath, resp.IAKCertDER, 0644); err != nil {
-		return &WrappedError{Sentinel: ErrWriteIAKCertificateFailed, Err: err}
-	}
-
-	idevidPath := filepath.Join(dir, "idevid_cert.der")
-	// #nosec G306 - Certificate files need to be readable
-	if err := os.WriteFile(idevidPath, resp.IDevIDCertDER, 0644); err != nil {
-		return &WrappedError{Sentinel: ErrWriteIDevIDCertificateFailed, Err: err}
 	}
 
 	if len(resp.CredentialBlob) > 0 {
@@ -483,6 +472,107 @@ func writeEnrollmentOutput(dir string, resp *client.EnrollDeviceResponse) error 
 		if err := os.WriteFile(secretPath, resp.EncryptedSecret, 0644); err != nil {
 			return &WrappedError{Sentinel: ErrWriteEncryptedSecretFailed, Err: err}
 		}
+	}
+
+	return nil
+}
+
+// caTCGEnrollCompleteCmd finishes a device enrollment
+var caTCGEnrollCompleteCmd = &cobra.Command{
+	Use:   "enroll-complete",
+	Short: "Finish TPM device enrollment",
+	Long: `Present the secret recovered by TPM2_ActivateCredential for a pending
+enrollment. The CA issues the IAK and IDevID certificates only when the
+secret matches. An enrollment id can be used once.
+
+Examples:
+  xkmsctl ca tcg enroll-complete --enrollment-id <id> --activated-secret secret.bin
+  xkmsctl ca tcg enroll-complete --enrollment-id <id> --activated-secret secret.bin --output /tmp/enrollment/`,
+	Run: func(cmd *cobra.Command, args []string) {
+		cfg := getConfig()
+		printer := NewPrinter(cfg.OutputFormat, os.Stdout)
+
+		completeEnrollment(cfg, printer)
+	},
+}
+
+// completeEnrollment finishes device enrollment using the SDK client
+func completeEnrollment(cfg *Config, printer *Printer) {
+	// #nosec G304 - Activated secret file path from CLI argument
+	secret, err := os.ReadFile(tcgActivatedSecret)
+	if err != nil {
+		handleError(&WrappedError{Sentinel: ErrReadActivatedSecretFailed, Err: err})
+		return
+	}
+
+	cl, err := cfg.CreateClient()
+	if err != nil {
+		handleError(&WrappedError{Sentinel: ErrCreateClientFailed, Err: err})
+		return
+	}
+	defer closeQuietly(cl)
+
+	ctx := context.Background()
+	if err := cl.Connect(ctx); err != nil {
+		handleError(&WrappedError{Sentinel: ErrConnectFailed, Err: err})
+		return
+	}
+
+	resp, err := cl.CompleteDeviceEnrollment(ctx, &client.CompleteDeviceEnrollmentRequest{
+		EnrollmentID:    tcgEnrollmentID,
+		ActivatedSecret: secret,
+	})
+	if err != nil {
+		handleError(&WrappedError{Sentinel: ErrCompleteEnrollmentFailed, Err: err})
+		return
+	}
+
+	if tcgOutputFile != "" {
+		if err := writeEnrollmentCertificates(tcgOutputFile, resp); err != nil {
+			handleError(err)
+			return
+		}
+		printVerbose("Enrollment certificates written to: %s", tcgOutputFile)
+	}
+
+	if cfg.OutputFormat == "json" {
+		result := map[string]interface{}{
+			"iak_cert_size":    len(resp.IAKCertDER),
+			"idevid_cert_size": len(resp.IDevIDCertDER),
+		}
+		if tcgOutputFile != "" {
+			result["output_dir"] = tcgOutputFile
+		}
+		if err := printer.PrintJSON(result); err != nil {
+			handleError(err)
+		}
+	} else {
+		fmt.Printf("Device Enrollment Complete:\n")
+		fmt.Printf("  IAK Certificate:    %d bytes (DER)\n", len(resp.IAKCertDER))
+		fmt.Printf("  IDevID Certificate: %d bytes (DER)\n", len(resp.IDevIDCertDER))
+		if tcgOutputFile != "" {
+			fmt.Printf("  Output Directory:   %s\n", tcgOutputFile)
+		}
+	}
+}
+
+// writeEnrollmentCertificates writes the issued certificates to the output directory.
+func writeEnrollmentCertificates(dir string, resp *client.CompleteDeviceEnrollmentResponse) error {
+	// #nosec G301 - Output directory for enrollment artifacts
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return &WrappedError{Sentinel: ErrCreateOutputDirectoryFailed, Err: err}
+	}
+
+	iakPath := filepath.Join(dir, "iak_cert.der")
+	// #nosec G306 - Certificate files need to be readable
+	if err := os.WriteFile(iakPath, resp.IAKCertDER, 0644); err != nil {
+		return &WrappedError{Sentinel: ErrWriteIAKCertificateFailed, Err: err}
+	}
+
+	idevidPath := filepath.Join(dir, "idevid_cert.der")
+	// #nosec G306 - Certificate files need to be readable
+	if err := os.WriteFile(idevidPath, resp.IDevIDCertDER, 0644); err != nil {
+		return &WrappedError{Sentinel: ErrWriteIDevIDCertificateFailed, Err: err}
 	}
 
 	return nil
@@ -658,6 +748,13 @@ func init() {
 	caTCGEnrollCmd.Flags().StringVar(&tcgOrg, "org", "", "organization name")
 	caTCGEnrollCmd.Flags().StringVar(&tcgOutputFile, "output", "", "output directory for enrollment files")
 
+	// ca tcg enroll-complete flags
+	caTCGEnrollCompleteCmd.Flags().StringVar(&tcgEnrollmentID, "enrollment-id", "", "enrollment id returned by enroll (required)")
+	markFlagRequired(caTCGEnrollCompleteCmd, "enrollment-id")
+	caTCGEnrollCompleteCmd.Flags().StringVar(&tcgActivatedSecret, "activated-secret", "", "path to the secret recovered by TPM2_ActivateCredential (required)")
+	markFlagRequired(caTCGEnrollCompleteCmd, "activated-secret")
+	caTCGEnrollCompleteCmd.Flags().StringVar(&tcgOutputFile, "output", "", "output directory for the issued certificates")
+
 	// ca tcg issue-lak flags
 	caTCGIssueLAKCmd.Flags().StringVar(&tcgLAKManufacturer, "tpm-manufacturer", "", "TCG TPM manufacturer code, e.g. id:49465800 (required)")
 	markFlagRequired(caTCGIssueLAKCmd, "tpm-manufacturer")
@@ -683,6 +780,7 @@ func init() {
 	caTCGCmd.AddCommand(caTCGIssueAKCmd)
 	caTCGCmd.AddCommand(caTCGSignCSRCmd)
 	caTCGCmd.AddCommand(caTCGEnrollCmd)
+	caTCGCmd.AddCommand(caTCGEnrollCompleteCmd)
 	caTCGCmd.AddCommand(caTCGIssueLAKCmd)
 
 	// Wire caTCGCmd as subcommand of caCmd

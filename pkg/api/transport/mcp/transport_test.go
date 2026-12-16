@@ -373,6 +373,7 @@ var mockToolMethods = []string{
 	"xkms.ca.revoke",
 	"xkms.ca.sign-csr",
 	"xkms.ca.tcg.enroll",
+	"xkms.ca.tcg.enroll-complete",
 	"xkms.ca.tcg.issue-ak",
 	"xkms.ca.tcg.issue-ek",
 	"xkms.ca.tcg.sign-csr",

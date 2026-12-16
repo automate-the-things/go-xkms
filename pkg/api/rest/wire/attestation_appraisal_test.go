@@ -85,6 +85,17 @@ func TestAttestationAppraisalClient_Routes(t *testing.T) {
 			"ak_certificate_pem": "YWs=", "quote": "cQ==", "signature": "cw==", "nonce": "bg==",
 			"pcrs": map[string]any{"7": "cA=="}, "reference_values": "fw",
 		}},
+		{"appraise quote with an empty launch log", func() error {
+			_, err := c.AppraiseAttestationQuote(ctx, &transport.AppraiseAttestationQuoteRequest{
+				AKCertificatePEM: []byte("ak"), Quote: []byte("q"), Signature: []byte("s"), Nonce: []byte("n"),
+				PCRs: map[uint32][]byte{7: []byte("p")}, ReferenceValues: "fw",
+				LaunchLog: []appraisal.MeasurementLogEntry{},
+			})
+			return err
+		}, http.MethodPost, "/api/v1/attestation/appraise", map[string]any{
+			"ak_certificate_pem": "YWs=", "quote": "cQ==", "signature": "cw==", "nonce": "bg==",
+			"pcrs": map[string]any{"7": "cA=="}, "reference_values": "fw", "launch_log": []any{},
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
