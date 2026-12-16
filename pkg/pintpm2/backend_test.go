@@ -470,6 +470,20 @@ func TestTPM2Backend_ChangeUserPIN_NotSet(t *testing.T) {
 	}
 }
 
+// A rejected change left the PIN as it was, so its error must not carry
+// the committed-change marker that tells callers the PIN moved.
+func TestTPM2Backend_ChangeUserPIN_RejectedIsNotCommitted(t *testing.T) {
+	b, _ := newProvisionedTPM2Backend(t, "correct-pin")
+	err := b.ChangeUserPIN("wrong-current", "new-pin-123")
+	if err == nil {
+		t.Fatal("ChangeUserPIN() should fail with wrong current PIN")
+	}
+	var committed interface{ PINChangeCommitted() bool }
+	if errors.As(err, &committed) && committed.PINChangeCommitted() {
+		t.Fatalf("a rejected change must not be marked committed: %v", err)
+	}
+}
+
 func TestTPM2Backend_ChangeUserPIN_DALockoutOnFailure(t *testing.T) {
 	b, mock := newProvisionedTPM2Backend(t, "correct-pin")
 	mock.setLockoutInfo(5, 5, 0, 120)

@@ -21,7 +21,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
-	tenantpkg "github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
 
@@ -35,6 +34,8 @@ import (
 type fakeTenantServicer struct {
 	qrdbsdk.ServiceTenantServicer
 	tenants map[string]*qrdbsdk.ServiceTenantInfo
+	// statusPatches counts UpdateTenant calls that carried a status.
+	statusPatches int
 }
 
 func newFakeTenantServicer() *fakeTenantServicer {
@@ -46,7 +47,7 @@ func (f *fakeTenantServicer) CreateTenant(ctx context.Context, id, name string, 
 		return nil, qrdbsdk.ErrTenantExists
 	}
 	now := time.Now()
-	t := &qrdbsdk.ServiceTenantInfo{ID: id, Name: name, CreatedAt: now, UpdatedAt: now}
+	t := &qrdbsdk.ServiceTenantInfo{ID: id, Name: name, Status: qrdbsdk.TenantStatusActive, CreatedAt: now, UpdatedAt: now}
 	f.tenants[id] = t
 	cp := *t
 	return &cp, nil
@@ -77,16 +78,6 @@ func (f *fakeTenantServicer) DeleteTenant(ctx context.Context, tenantID string) 
 	return nil
 }
 
-// ReconcileDeletedTenants has no residue to remove: the fake hard-deletes.
-func (f *fakeTenantServicer) ReconcileDeletedTenants(context.Context) (*tenantpkg.ReconcileReport, error) {
-	return &tenantpkg.ReconcileReport{}, nil
-}
-
-// ListDeletedTenants reports no deleted tenants: the fake hard-deletes.
-func (f *fakeTenantServicer) ListDeletedTenants(context.Context, string, int) (*tenantpkg.DeletedTenantsPage, error) {
-	return &tenantpkg.DeletedTenantsPage{}, nil
-}
-
 func (f *fakeTenantServicer) UpdateTenant(ctx context.Context, tenantID string, patch qrdbsdk.TenantPatch) (*qrdbsdk.ServiceTenantInfo, error) {
 	t, ok := f.tenants[tenantID]
 	if !ok {
@@ -94,6 +85,10 @@ func (f *fakeTenantServicer) UpdateTenant(ctx context.Context, tenantID string, 
 	}
 	if patch.Name != "" {
 		t.Name = patch.Name
+	}
+	if patch.Status != nil {
+		f.statusPatches++
+		t.Status = *patch.Status
 	}
 	t.UpdatedAt = time.Now()
 	cp := *t

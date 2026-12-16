@@ -1,0 +1,23 @@
+package cca
+
+import "errors"
+
+// Errors Verify returns; test with errors.Is.
+var (
+	// ErrTrustSource reports options with no vendor root or no CPAK
+	// certificate.
+	ErrTrustSource = errors.New("cca: no vendor root or CPAK certificate")
+	// ErrMalformed reports input that is not a well-formed CCA token.
+	ErrMalformed = errors.New("cca: malformed token")
+	// ErrPlatformChain reports a CPAK certificate that does not chain to
+	// a vendor root at the verification time.
+	ErrPlatformChain = errors.New("cca: CPAK certificate does not chain to a vendor root")
+	// ErrSignature reports a platform token not signed by the CPAK or a
+	// realm token not signed by its RAK.
+	ErrSignature = errors.New("cca: token signature does not verify")
+	// ErrRealmBinding reports a realm token whose RAK the platform
+	// challenge does not bind.
+	ErrRealmBinding = errors.New("cca: realm token not bound to the platform token")
+	// ErrChallenge reports a realm challenge other than the verifier's.
+	ErrChallenge = errors.New("cca: realm challenge differs from the verifier's")
+)

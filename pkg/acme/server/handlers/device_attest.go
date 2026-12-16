@@ -16,6 +16,7 @@ package handlers
 import (
 	"context"
 	"crypto/x509"
+	"errors"
 	"net"
 	"strconv"
 	"strings"
@@ -222,20 +223,45 @@ func (s *RestService) bindDeviceAttestationKey(ctx context.Context, rec *entitie
 	if err != nil {
 		return common.BadCSR("device-attest-01: " + err.Error())
 	}
-	// A DICE device mints its request from the possession template, so the
-	// request itself must be that template: it is what proves the attested
-	// key answered this challenge (go-xkms#1441).
-	if verified.Format == deviceattest01.FormatDICE {
-		if err := verified.VerifyPossessionCSR(csr, order.Identifiers); err != nil {
-			return common.BadCSR("device-attest-01: certificate request is not the attested device's possession request: " + err.Error())
-		}
-	}
+	// The CSR's key is checked before the registry is read, so a request for
+	// any key but the attested one is a bad request whatever the registry's
+	// state.
 	if err := verified.BindCSRKey(csr); err != nil {
 		return common.BadCSR("device-attest-01: certificate request key does not match the attested key: " + err.Error())
 	}
+	// A DICE device mints its request from the possession template, so the
+	// request itself must be that template: it is what proves the attested
+	// key answered this challenge (go-xkms#1441).
+	//
+	// The registry is read once: the possession request and the leaf are
+	// both checked against that one record, so a reference that changes
+	// between two reads cannot authorize evidence no record does.
+	var record *deviceattest01.ProvisionedDevice
+	if verified.Format == deviceattest01.FormatDICE {
+		record, err = verified.RegistrySnapshot(ctx, s.deviceAttestationVerifier())
+		if err != nil {
+			s.logger.Warn("Refusing finalization: the device registry gave no record",
+				"error", err, "orderID", order.ID)
+			return common.Unauthorized("device-attest-01: the device's provisioning record no longer authorizes the attested key")
+		}
+		reference, err := verified.ApplicationReferenceIn(ctx, s.deviceAttestationVerifier(), record)
+		if err != nil {
+			if errors.Is(err, deviceattest01.ErrPossessionApplicationEvidenceMismatch) {
+				return common.BadCSR("device-attest-01: certificate request is not the attested device's possession request: " + err.Error())
+			}
+			s.logger.Warn("Refusing finalization: the device registry gave no application reference",
+				"error", err, "orderID", order.ID)
+			return common.Unauthorized("device-attest-01: the device's provisioning record no longer authorizes the attested key")
+		}
+		if err := verified.VerifyPossessionCSR(csr, order.Identifiers, reference); err != nil {
+			return common.BadCSR("device-attest-01: certificate request is not the attested device's possession request: " + err.Error())
+		}
+	}
 	// The cause can carry the registry's own error, so it is logged rather
 	// than returned to the client.
-	if err := verified.ConfirmRegistration(ctx, s.deviceAttestationVerifier()); err != nil {
+	// The injected verifier authorizes the device against the record read
+	// above, so an override that denies it is honoured on the same snapshot.
+	if err := verified.ConfirmRegistration(ctx, s.deviceAttestationVerifier(), record); err != nil {
 		s.logger.Warn("Refusing finalization: the device registry no longer vouches for the attested key",
 			"error", err, "orderID", order.ID)
 		return common.Unauthorized("device-attest-01: the device's provisioning record no longer authorizes the attested key")

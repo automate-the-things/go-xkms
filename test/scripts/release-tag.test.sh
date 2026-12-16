@@ -96,7 +96,6 @@ mkfixture() {
 	fxmod "$r" go.mod "$x" "$x/sdk/go" "$x/xkey"
 	fxmod "$r" sdk/go/go.mod "$x/sdk/go" "$x" "$x/xkey"
 	fxmod "$r" xkey/go.mod "$x/xkey" "$x" "$x/sdk/go"
-	fxmod "$r" web/desktop/go.mod "$x/web/desktop" "$x" "$x/sdk/go" "$x/xkey"
 	printf '# Changelog\n\n## [Unreleased]\n\n## [0.1.0-alpha] - 2026-01-01\n\n### Fixed\n\n- old entry\n' \
 		>"$r/CHANGELOG.md"
 	printf 'contributor notes\n' >"$r/.changelog/unreleased/README.md"
@@ -122,7 +121,7 @@ mkfixture() {
 mkrelease_commit() { # mkrelease_commit <repo> <version-with-v> [<subject-suffix>]
 	local r=$1 v=$2 suffix=${3:-}
 	printf '%s\n' "${v#v}" >"$r/VERSION"
-	sed -i "s/v0\.1\.0-alpha/$v/" "$r/go.mod" "$r/sdk/go/go.mod" "$r/xkey/go.mod" "$r/web/desktop/go.mod"
+	sed -i "s/v0\.1\.0-alpha/$v/" "$r/go.mod" "$r/sdk/go/go.mod" "$r/xkey/go.mod"
 	sed -i "s/## \[Unreleased\]/## [Unreleased]\n\n## [${v#v}] - 2026-02-02/" "$r/CHANGELOG.md"
 	fxgit "$r" add -A
 	fxgit "$r" -c commit.gpgsign=false commit -q -m "chore(release): ${v}${suffix}"
@@ -187,7 +186,7 @@ BARE=$(mkfixture "$FXNOCOMMIT")
 # bypassed.
 printf '0.2.0-alpha\n' >"$FXNOCOMMIT/VERSION"
 sed -i "s/v0\.1\.0-alpha/v0.2.0-alpha/" \
-	"$FXNOCOMMIT/go.mod" "$FXNOCOMMIT/sdk/go/go.mod" "$FXNOCOMMIT/xkey/go.mod" "$FXNOCOMMIT/web/desktop/go.mod"
+	"$FXNOCOMMIT/go.mod" "$FXNOCOMMIT/sdk/go/go.mod" "$FXNOCOMMIT/xkey/go.mod"
 sed -i "s/## \[Unreleased\]/## [Unreleased]\n\n## [0.2.0-alpha] - 2026-02-02/" "$FXNOCOMMIT/CHANGELOG.md"
 fxgit "$FXNOCOMMIT" add -A
 fxgit "$FXNOCOMMIT" -c commit.gpgsign=false commit -q -m "manually bump the version, bypassing release-alpha.sh"
@@ -207,7 +206,7 @@ printf '0.2.0-alpha\n' >"$FXBADPINS/VERSION"
 # Every pin except sdk/go's own move -- a genuinely inconsistent release
 # commit, the kind review is supposed to catch before it merges.
 sed -i "s/v0\.1\.0-alpha/v0.2.0-alpha/" \
-	"$FXBADPINS/go.mod" "$FXBADPINS/xkey/go.mod" "$FXBADPINS/web/desktop/go.mod"
+	"$FXBADPINS/go.mod" "$FXBADPINS/xkey/go.mod"
 sed -i "s/## \[Unreleased\]/## [Unreleased]\n\n## [0.2.0-alpha] - 2026-02-02/" "$FXBADPINS/CHANGELOG.md"
 fxgit "$FXBADPINS" add -A
 fxgit "$FXBADPINS" -c commit.gpgsign=false commit -q -m "chore(release): v0.2.0-alpha"
@@ -224,7 +223,7 @@ FXNOHEADING="$FXROOT/no-heading"
 BARE=$(mkfixture "$FXNOHEADING")
 printf '0.2.0-alpha\n' >"$FXNOHEADING/VERSION"
 sed -i "s/v0\.1\.0-alpha/v0.2.0-alpha/" \
-	"$FXNOHEADING/go.mod" "$FXNOHEADING/sdk/go/go.mod" "$FXNOHEADING/xkey/go.mod" "$FXNOHEADING/web/desktop/go.mod"
+	"$FXNOHEADING/go.mod" "$FXNOHEADING/sdk/go/go.mod" "$FXNOHEADING/xkey/go.mod"
 # CHANGELOG.md is deliberately left without a "## [0.2.0-alpha]" heading.
 fxgit "$FXNOHEADING" add -A
 fxgit "$FXNOHEADING" -c commit.gpgsign=false commit -q -m "chore(release): v0.2.0-alpha"
