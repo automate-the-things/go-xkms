@@ -25,6 +25,7 @@ import (
 const (
 	ErrTypeAccountDoesNotExist     = "accountDoesNotExist"
 	ErrTypeAlreadyRevoked          = "alreadyRevoked"
+	ErrTypeAlreadyReplaced         = "alreadyReplaced"
 	ErrTypeBadCSR                  = "badCSR"
 	ErrTypeBadNonce                = "badNonce"
 	ErrTypeBadPublicKey            = "badPublicKey"
@@ -65,6 +66,13 @@ func AccountDoesNotExist(detail string) *entities.Error {
 // AlreadyRevoked creates an ACME error for already revoked certificates.
 func AlreadyRevoked(detail string) *entities.Error {
 	return entities.NewError(ErrTypeAlreadyRevoked, detail, http.StatusBadRequest, nil)
+}
+
+// AlreadyReplaced creates the RFC 9773 Section 7.4 error for a newOrder or a
+// finalize whose "replaces" names a certificate another valid or processing
+// order already replaces.
+func AlreadyReplaced(detail string) *entities.Error {
+	return entities.NewError(ErrTypeAlreadyReplaced, detail, http.StatusConflict, nil)
 }
 
 // BadAttestationStatement creates an ACME error for invalid attestation statements.
@@ -141,6 +149,14 @@ func InvalidProfile(detail string) *entities.Error {
 // MalformedError creates an ACME error for malformed requests.
 func MalformedError(detail string, subproblems []entities.SubProblem) *entities.Error {
 	return entities.NewError(ErrTypeMalformedError, detail, http.StatusBadRequest, subproblems)
+}
+
+// NotFound creates an ACME error for a resource the server does not hold.
+// RFC 8555 Section 6.7 defines no dedicated type for this, so it is
+// "malformed" (the request names nothing the server can answer) carried
+// with HTTP 404.
+func NotFound(detail string) *entities.Error {
+	return entities.NewError(ErrTypeMalformedError, detail, http.StatusNotFound, nil)
 }
 
 // OrderNotReady creates an ACME error when an order is not yet ready for finalization.
