@@ -129,6 +129,13 @@ func (f *fakeOrderClient) Get(ctx context.Context, id uint64) (*sdkadmin.OrderIn
 	return &sdkadmin.OrderInfo{ID: id}, nil
 }
 
+func (f *fakeOrderClient) GetForAccount(ctx context.Context, id, accountID uint64) (*sdkadmin.OrderInfo, error) {
+	if f.getFunc != nil {
+		return f.getFunc(ctx, id)
+	}
+	return &sdkadmin.OrderInfo{ID: id, AccountID: accountID}, nil
+}
+
 // fakeTenantClient is a fake TenantClient.
 type fakeTenantClient struct {
 	listFunc   func(ctx context.Context, req *sdkadmin.ListTenantsRequest) (*sdkadmin.ListTenantsResponse, error)
@@ -1264,7 +1271,7 @@ func TestListOrders_Error(t *testing.T) {
 
 func TestGetOrder_Success(t *testing.T) {
 	router := newTestRouter(t, defaultFakeAdmin())
-	req := httptest.NewRequest(http.MethodGet, "/admin/orders/1", nil)
+	req := httptest.NewRequest(http.MethodGet, "/admin/orders/1?account_id=5", nil)
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 
@@ -1292,7 +1299,7 @@ func TestGetOrder_NotFound(t *testing.T) {
 		},
 	}
 	router := newTestRouter(t, admin)
-	req := httptest.NewRequest(http.MethodGet, "/admin/orders/99", nil)
+	req := httptest.NewRequest(http.MethodGet, "/admin/orders/99?account_id=5", nil)
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 
@@ -1309,7 +1316,7 @@ func TestGetOrder_InternalError(t *testing.T) {
 		},
 	}
 	router := newTestRouter(t, admin)
-	req := httptest.NewRequest(http.MethodGet, "/admin/orders/1", nil)
+	req := httptest.NewRequest(http.MethodGet, "/admin/orders/1?account_id=5", nil)
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 

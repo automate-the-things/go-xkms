@@ -36,7 +36,7 @@ func TestPeerCredentialTransport_Properties(t *testing.T) {
 	clone, ok := creds.Clone().(*peerCredentialTransport)
 	require.True(t, ok)
 	assert.NotSame(t, creds, clone)
-	assert.Same(t, policy, clone.policy)
+	assert.Same(t, policy, clone.admission)
 
 	assert.Equal(t, "peer_credentials", peerCredentialAuthInfo{}.AuthType())
 }

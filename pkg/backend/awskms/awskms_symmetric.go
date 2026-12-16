@@ -70,6 +70,18 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 	if err := b.initClient(ctx); err != nil {
 		return nil, err
 	}
+	if attrs != nil {
+		// Lock the tenant-bound ID; invalid attributes are refused below.
+		lockID := attrs.CN
+		if r, err := newKeyRef(attrs); err == nil {
+			lockID = r.id()
+		}
+		lease, err := b.lockLifecycle(ctx, lockID)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = lease.Unlock(ctx) }()
+	}
 
 	if err := attrs.Validate(); err != nil {
 		return nil, &errs.Joined{Lead: backend.ErrInvalidAttributes, Cause: err}
@@ -90,10 +102,11 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 		return nil, err
 	}
 
-	// Check if key already exists in the tenant
-	exists, err := storage.KeyExists(ctx, b.config.KeyStorage, ref.id())
+	// Check if key already exists in the tenant, including a key created
+	// before tenant binding, which must not be shadowed by a new one.
+	_, _, _, exists, err := b.readRecord(ctx, ref)
 	if err != nil {
-		return nil, &errs.Wrapped{Msg: "failed to check key existence", Err: err}
+		return nil, err
 	}
 	if exists {
 		return nil, &errs.Detail{Err: backend.ErrKeyAlreadyExists, Detail: ref.String()}
@@ -150,6 +163,8 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 		"algorithm": string(attrs.SymmetricAlgorithm),
 		"cn":        attrs.CN,
 		"key_type":  attrs.KeyType.String(),
+
+		tenantBoundField: true,
 	}
 	if ref.tenant != "" {
 		metadata["tenant_id"] = ref.tenant
@@ -208,21 +223,12 @@ func (b *Backend) GetSymmetricKey(ctx context.Context, attrs *types.KeyAttribute
 	if err != nil {
 		return nil, err
 	}
-	metadataBytes, err := storage.GetKey(ctx, b.config.KeyStorage, ref.id())
+	_, _, metadata, found, err := b.readRecord(ctx, ref)
 	if err != nil {
-		if errors.Is(err, storage.ErrNotFound) {
-			return nil, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: ref.String()}
-		}
-		return nil, &errs.Joined{Lead: ErrMetadataStorage, Detail: fmt.Sprintf("failed to read key metadata for %s", ref), Cause: err}
-	}
-
-	// Extract key ID from metadata
-	var metadata map[string]interface{}
-	if err := json.Unmarshal(metadataBytes, &metadata); err != nil {
-		return nil, &errs.Wrapped{Msg: "failed to unmarshal metadata", Err: err}
-	}
-	if err := ref.checkOwner(metadata); err != nil {
 		return nil, err
+	}
+	if !found {
+		return nil, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: ref.String()}
 	}
 
 	keyID, ok := metadata["key_id"].(string)
@@ -279,9 +285,9 @@ func (b *Backend) SymmetricEncrypter(ctx context.Context, attrs *types.KeyAttrib
 	if err != nil {
 		return nil, err
 	}
-	exists, err := storage.KeyExists(ctx, b.config.KeyStorage, ref.id())
+	_, _, _, exists, err := b.readRecord(ctx, ref)
 	if err != nil {
-		return nil, &errs.Wrapped{Msg: "failed to check key existence", Err: err}
+		return nil, err
 	}
 	if !exists {
 		return nil, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: ref.String()}
