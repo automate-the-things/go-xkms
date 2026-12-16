@@ -49,6 +49,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	adminv1 "github.com/jeremyhahn/go-xkms/api/proto/admin/v1"
 	"github.com/jeremyhahn/go-xkms/sdk/go/acme/errors"
 	"github.com/jeremyhahn/go-xkms/sdk/go/acme/transport"
 	"google.golang.org/grpc"
@@ -448,6 +449,14 @@ func (t *Transport) releaseConnection(conn *grpc.ClientConn) {
 
 // handleAdminRequest handles Admin API requests via gRPC.
 func (t *Transport) handleAdminRequest(ctx context.Context, tr *Transport, service, method string, req interface{}) (interface{}, error) {
+	// Build the full method path for gRPC invocation using service context.
+	fullMethod := buildFullMethod(service, method)
+	rpc := fullMethod[strings.LastIndex(fullMethod, "/")+1:]
+	if !adminRPCServed(rpc) {
+		return nil, errors.NewUnimplemented("grpc.Transport",
+			"AdminService has no "+rpc+" method; use the REST transport for this operation")
+	}
+
 	conn, err := tr.getConnection(ctx)
 	if err != nil {
 		return nil, err
@@ -456,10 +465,6 @@ func (t *Transport) handleAdminRequest(ctx context.Context, tr *Transport, servi
 	// releaseConnection reads the pool under the lock and does nothing once
 	// Close has cleared it, so the release is deferred unconditionally.
 	defer tr.releaseConnection(conn)
-
-	// Build the full method path for gRPC invocation using service context.
-	fullMethod := buildFullMethod(service, method)
-	rpc := fullMethod[strings.LastIndex(fullMethod, "/")+1:]
 
 	// Ensure request is not nil (gRPC requires a non-nil message).
 	if req == nil {
@@ -525,6 +530,22 @@ func isRBACRPC(rpc string) bool {
 // adminRPCRequest returns req with its fields renamed to the RPC message's
 // names (adminRequestNames); a request of an RPC without renames is
 // returned unchanged.
+// adminRPCs is the set of methods AdminService defines. Some admin operations
+// map to RPC names it lacks (the tenant CA operations and the tenant status
+// update are served by the REST API alone); those are refused before dialing.
+var adminRPCs = func() map[string]bool {
+	served := make(map[string]bool, len(adminv1.AdminService_ServiceDesc.Methods))
+	for _, m := range adminv1.AdminService_ServiceDesc.Methods {
+		served[m.MethodName] = true
+	}
+	return served
+}()
+
+// adminRPCServed reports whether AdminService defines the RPC.
+func adminRPCServed(rpc string) bool {
+	return adminRPCs[rpc]
+}
+
 func adminRPCRequest(rpc string, req interface{}) (interface{}, error) {
 	names, ok := adminRequestNames[rpc]
 	if !ok {
