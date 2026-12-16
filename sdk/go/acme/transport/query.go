@@ -16,7 +16,6 @@ package transport
 import (
 	"encoding/json"
 	"net/url"
-	"strconv"
 
 	"github.com/jeremyhahn/go-xkms/sdk/go/acme/errors"
 )
@@ -81,7 +80,7 @@ func EncodeQuery(req interface{}, params []QueryParam) (string, error) {
 			"failed to marshal request")
 	}
 	var fields map[string]interface{}
-	if err := json.Unmarshal(data, &fields); err != nil {
+	if err := DecodeJSON(data, &fields); err != nil {
 		return "", errors.Wrap(err, errors.CodeInvalidInput, "transport.EncodeQuery",
 			"request is not a JSON object")
 	}
@@ -93,9 +92,9 @@ func EncodeQuery(req interface{}, params []QueryParam) (string, error) {
 			if value != "" {
 				query.Set(param.Key, value)
 			}
-		case float64:
-			if value != 0 {
-				query.Set(param.Key, strconv.FormatInt(int64(value), 10))
+		case json.Number:
+			if value != "0" {
+				query.Set(param.Key, value.String())
 			}
 		}
 	}
