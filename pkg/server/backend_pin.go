@@ -773,16 +773,27 @@ func (s *Server) startPKCS11AfterUnseal() error {
 	if err := s.backendPIN.Unseal(s.ctx, nil); err != nil {
 		return &ErrBackendInit{Backend: "PKCS#11", Err: err}
 	}
+	clearConfiguredBackendPIN(s.primaryBackendPINSecret())
 	if s.rngBackendPIN != nil {
 		if err := s.rngBackendPIN.Unseal(s.ctx, nil); err != nil {
 			return &ErrBackendInit{Backend: "PKCS#11 RNG", Err: err}
 		}
+		clearConfiguredBackendPIN(s.rngBackendPINSecret())
 	}
 	if !s.pkcs11Enabled() {
 		// Only an RNG PIN is held: released, but no key backend to open.
 		return nil
 	}
 	return s.openPKCS11WithHeldPIN()
+}
+
+// clearConfiguredBackendPIN destroys the resolved config value of p once its
+// holder has taken the PIN: the holder (zeroized at seal) and, under tpm2,
+// the TPM-sealed copy it caches are the only copies left, so the config
+// value no longer keeps the plaintext PIN for the life of the process. Raw
+// (the reference) stays, so the field still reads as configured.
+func clearConfiguredBackendPIN(p backendPINSecret) {
+	p.secret.Clear()
 }
 
 // UnsealBackendPIN takes the manual backend PIN carried by the unseal
