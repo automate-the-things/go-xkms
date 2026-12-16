@@ -2989,12 +2989,14 @@ endif
 # a project whose compose finds its file by the working directory.
 # #3189: IT_CACHE_HANDOFF names the handoff repository (CI: `scripts/ci-registry.sh
 # cache-handoff`, on every run but a push to main). The cache-from files read
-# its queue-<tag> images, which the last merge queue run handed to its shards,
-# next to main's cache tags, so the queue run after an image-input change
-# builds on that run's layers instead of from cold until main's push saves
-# them. It is read only: no queue or pull request build writes a cache
-# (cache-save and buildcache save refuse any run but a push to main), and the
-# cache-to files a push to main loads read neither. Empty, it falls back to
+# its queue-<tag> images next to main's cache tags: the images the merge group
+# run that built main's tree handed to its shards, which only a push to main
+# points the tags at (`scripts/ci-registry.sh queue-cache`, the job's first
+# step), so the queue run after an image-input change builds on that run's
+# layers instead of from cold until main's push saves them. It is read only:
+# no queue or pull request run writes a cache or moves a queue-<tag>
+# (cache-save, buildcache save and queue-cache refuse any run but a push to
+# main), and the cache-to files a push to main loads read neither. Empty, it falls back to
 # IT_CACHE_REPO, whose queue-<tag> never exists: a miss, as on a cold cache.
 IT_CACHE_REPO ?=
 IT_CACHE_WRITE ?=

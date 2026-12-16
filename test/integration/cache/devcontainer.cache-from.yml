@@ -5,13 +5,14 @@
 # cache: devcontainer.cache-to.yml); local builds never load it. One cache tag per Dockerfile: every image built
 # from the root Dockerfile reads the `server` tag.
 # #3189: each image also reads the queue-<tag> image of the handoff repository
-# (IT_CACHE_HANDOFF), the image the last merge queue run built and handed to
-# its shards (scripts/ci-registry.sh queue_tag_of): after a change to an image
-# input, main's cache holds the old layers until the push to main saves the
-# new ones, and the earlier queue run's images hold them already. Both are
-# read only. cache_to type=inline writes nothing to a registry: it records
+# (IT_CACHE_HANDOFF), the image the merge group run that built main's tree
+# handed to its shards, which only a push to main points the tag at
+# (scripts/ci-registry.sh queue-cache): after a change to an image input,
+# main's cache holds the old layers until the push to main saves the new
+# ones, and that run's images hold them already. Both are read only. cache_to type=inline writes nothing to a registry: it records
 # the layer cache in each image's own config, so the image a queue run hands
-# over can serve the next run as a cache source. The devcontainer image has
+# over can serve a later run as a cache source once main's push points a tag
+# at it. The devcontainer image has
 # no tag in main's cache (main saves it by its content, dev-<hash>-main), so
 # it reads the queue image alone.
 services:

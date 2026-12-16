@@ -3,8 +3,10 @@
 # test/integration/cache/ files `make integration-images` loads on a queue or
 # pull request run and on a push to main, what those files read and write,
 # and that only a push to main saves a cache. A queue run reads main's cache
-# tags and the handoff repository's queue-<tag> images (the images the last
-# merge queue run handed to its shards, IT_CACHE_HANDOFF), and writes none.
+# tags and the handoff repository's queue-<tag> images (IT_CACHE_HANDOFF), and
+# writes none. Only a push to main points those tags (scripts/ci-registry.sh
+# queue-cache), at the images the merge group run of main's tree handed to
+# its shards; no queue, pull request or schedule run moves one.
 # No Docker: make -n prints the compose commands, and the compose files are
 # read as text. The cache-save refusal of any run but a push to main is
 # test/scripts/ci-registry.test.sh's.
@@ -75,9 +77,9 @@ has_line "-f $CACHE_DIR/devcontainer.cache-to.yml" "devcontainer writes its inli
 has_line "-f $CACHE_DIR/suite.cache-to.yml" "suite writes its inline cache"
 lacks ".cache-from.yml" "no cache-from file: main reads no cache, neither main's nor a queue run's"
 
-# Each image in a cache-from file reads main's tag and the last queue run's
-# image of the same family, the queue-<tag> that scripts/ci-registry.sh
-# handoff publish moves on a merge_group run (queue_tag_of).
+# Each image in a cache-from file reads main's tag and the queue-<tag> image
+# of the same family (queue_tag_of), which only scripts/ci-registry.sh
+# queue-cache moves, on a push to main.
 start_case "every cache-from source of main's cache has its queue-<tag> source in the handoff repository"
 for f in "$CACHE_DIR"/*.cache-from.yml; do
   while read -r tag; do
@@ -95,15 +97,34 @@ else
   fail "devcontainer.cache-from.yml does not read queue-dev"
 fi
 
-start_case "every queue-<tag> a cache-from file reads is one handoff publish writes"
+start_case "every queue-<tag> a cache-from file reads is one queue-cache moves"
+queue_images=$(grep -E "^queue_images='" "$REPO_ROOT/scripts/ci-registry.sh" | cut -d"'" -f2)
 while read -r tag; do
-  # queue_tag_of: queue-dev, or queue-<cache_tag_of's tag>.
-  if [ "$tag" = queue-dev ] || grep -qE "^ +go-xkms-[a-z-]+\) echo ${tag#queue-} ;;$" "$REPO_ROOT/scripts/ci-registry.sh"; then
-    pass "$tag is a tag queue_tag_of names"
+  # queue_tag_of: queue-dev, or queue-<cache_tag_of's tag>; queue-cache
+  # moves the tag of each image in queue_images.
+  img=go-xkms-dev
+  [ "$tag" = queue-dev ] || img=$(grep -oE "^ +go-xkms-[a-z-]+\) echo ${tag#queue-} ;;$" "$REPO_ROOT/scripts/ci-registry.sh" | sed -E 's/^ +([a-z-]+)\).*/\1/')
+  if [ -n "$img" ] && [[ " $queue_images " == *" $img "* ]]; then
+    pass "$tag is the tag queue-cache moves for $img"
   else
-    fail "$tag is read but scripts/ci-registry.sh never writes it"
+    fail "$tag is read but scripts/ci-registry.sh queue-cache never moves it"
   fi
 done < <(grep -ohE 'IT_CACHE_HANDOFF\}:queue-[a-z-]+' "$CACHE_DIR"/*.cache-from.yml | sed 's/.*://' | sort -u)
+
+start_case "only a push to main runs queue-cache: no queue, pull request or schedule run moves a queue tag"
+CI="$REPO_ROOT/.github/workflows/ci.yml"
+calls=$(grep -cE '^ +run: .*ci-registry\.sh queue-cache' "$CI")
+if [ "$calls" -eq 1 ]; then
+  pass "ci.yml runs queue-cache in one step"
+else
+  fail "ci.yml runs queue-cache $calls times, want 1"
+fi
+cond=$(grep -B8 -E '^ +run: .*ci-registry\.sh queue-cache' "$CI" | grep -E '^ +if:' | tail -1)
+if [[ $cond == *"github.event_name == 'push'"* && $cond == *"github.ref == 'refs/heads/main'"* ]]; then
+  pass "the queue-cache step runs on a push to main alone"
+else
+  fail "the queue-cache step's condition is '$cond', not a push to main"
+fi
 
 start_case "a cache-from file exports no cache: inline (in the image's own config) at most"
 for f in "$CACHE_DIR"/*.cache-from.yml; do
