@@ -576,8 +576,8 @@ SPEC row `attestation-results` (#2820) names the claim registry as one of
 the pieces that come first. `pkg/attestation/claims` (#2793) is that
 registry: the one list of claim names evidence, appraisal results and
 manifests may carry. `registry.json`, embedded and versioned, gives each
-claim its value type, its layer, the classes it may carry and its
-disclosure levels, and marks the claims a result must carry.
+claim its value type, its layer, the classes it may carry, its
+disclosure levels and whether it is mandatory.
 
 - **Classes.** `measured` (recorded by a measuring root), `verified`
   (checked by the appraiser), `endorsed` (vouched for by a signer) or
@@ -588,7 +588,12 @@ disclosure levels, and marks the claims a result must carry.
   level policy may open it to, from the widest to the narrowest: `public`,
   `member`, `customer`, `party`. The floor never sits above the default.
 - **Mandatory claims.** Every claim states `mandatory` as an explicit
-  boolean; an omitted or null member is refused at load.
+  boolean; an omitted or null member is refused at load. `mandatory` is
+  registry metadata about the evidence claim. It does not define the fields
+  of the signed result payload: `pkg/attestation/results.Result` carries a
+  trust vector, a class and its basis, not the claims marked mandatory
+  (`ak_certificate_pem`, `quote`, `pcrs`, `nonce`), and a consumer must not
+  refuse a signed per-layer result for lacking them.
 - **Names follow the producers.** A claim is registered under the name its
   producer serializes: the AK chain is `ak_certificate_pem`, as the
   appraisal request and the peer evidence transport carry it; the nonce is
