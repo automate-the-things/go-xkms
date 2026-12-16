@@ -124,7 +124,7 @@ func (ca *CA) IssueLAKCertificate(
 		return nil, err
 	}
 
-	signer, signingCert, _, err := ca.resolveTCGSigner(ctx, request)
+	signer, signingCert, _, err := ca.resolveTCGSigner(ctx, request, tcgPurposeAttestation)
 	if err != nil {
 		return nil, err
 	}
@@ -202,8 +202,8 @@ func (ca *CA) IssueLAKCertificate(
 // mode.
 //
 // Revocation is deliberately not checked here, matching every other TCG
-// issuance path in this file (IssueEKCertificate, IssueAKCertificate,
-// SignTCGCSRIDevID): none treats a credential's own revocation status as a
+// issuance path in this package (IssueEKCertificate, the AK activation in
+// CompleteAKActivation, SignTCGCSRIDevID): none treats a credential's own revocation status as a
 // precondition of issuing a *different* credential from it, and a relying
 // party verifying the issued LAK certificate later still checks revocation of
 // the LAK itself through the ordinary certstore/Verify path.

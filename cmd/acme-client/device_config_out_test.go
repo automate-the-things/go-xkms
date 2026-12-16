@@ -28,6 +28,7 @@ import (
 
 	testutil "github.com/jeremyhahn/go-xkms/internal/acmetestutil"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/client"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/endorsement"
 )
 
 const deviceCLITestMAC = "02:00:5e:10:00:21"
@@ -125,6 +126,29 @@ func TestDeviceEnrollCmd_NoConfigurationWritesNothing(t *testing.T) {
 	}
 	if _, statErr := os.Stat(out); !os.IsNotExist(statErr) {
 		t.Errorf("no configuration file may be written, stat: %v", statErr)
+	}
+	assertPrintsEndorsementRequest(t, stdout, deviceCLITestMAC)
+}
+
+// assertPrintsEndorsementRequest checks that stdout hands the device to
+// endorse-01 with an endorsement request for mac.
+func assertPrintsEndorsementRequest(t *testing.T, stdout, mac string) {
+	t.Helper()
+	const label = "  Endorsement request: "
+	i := strings.Index(stdout, label)
+	if i < 0 || !strings.Contains(stdout, "goes to endorse-01") {
+		t.Fatalf("the command must print the endorse-01 endorsement request, got: %q", stdout)
+	}
+	line, _, _ := strings.Cut(stdout[i+len(label):], "\n")
+	req, err := endorsement.ParseRequest(line)
+	if err != nil {
+		t.Fatalf("the printed endorsement request does not parse: %v (%q)", err, line)
+	}
+	if req.MAC.String() != mac {
+		t.Errorf("endorsement request MAC = %s, want %s", req.MAC, mac)
+	}
+	if len(req.EKPublic) == 0 {
+		t.Error("the endorsement request names no EK")
 	}
 }
 
