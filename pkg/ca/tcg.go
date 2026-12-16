@@ -179,8 +179,9 @@ func (ca *CA) IssueEKCertificate(ctx context.Context, request *CertificateReques
 	extraExtensions = append(extraExtensions, request.ExtraExtensions...)
 
 	// Issue the EK certificate per the TCG EK Credential Profile. The profile
-	// owns the key usage (KeyEncipherment: an endorsement key is an encryption
-	// key) and the extended key usage; the TCG device attributes assembled
+	// owns the key usage (keyAgreement for an ECC EK, keyEncipherment for an RSA
+	// EK, §3.2.15) and the extended key usage (tcg-kp-EKCertificate only,
+	// §3.2.16); the TCG device attributes assembled
 	// above ride along as caller extensions.
 	//
 	// NotBefore is backdated by 1 minute to handle clock skew between server
