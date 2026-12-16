@@ -39,25 +39,26 @@ func (s *Server) handleIssueEKCertificate(ctx context.Context, req *JSONRPCReque
 	return resp, nil
 }
 
-// handleIssueAKCertificate handles the xkms.ca.tcg.issue-ak method.
-// It issues an Attestation Key certificate for a TPM device.
-func (s *Server) handleIssueAKCertificate(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
-	svc := s.xkmsService
-	if svc == nil {
-		return nil, errXKMSServiceUnavailable()
-	}
-
-	var params transport.IssueAKCertificateRequest
-	if err := decodeParams(req, &params); err != nil {
-		return nil, err
-	}
-
-	resp, err := svc.IssueAKCertificate(ctx, &params)
-	if err != nil {
-		return nil, mapCAError(err)
-	}
-	return resp, nil
-}
+// Disabled by owner ruling 2026: the standalone AK certificate command issues without TPM-residency proof (#3013).
+// // handleIssueAKCertificate handles the xkms.ca.tcg.issue-ak method.
+// // It issues an Attestation Key certificate for a TPM device.
+// func (s *Server) handleIssueAKCertificate(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
+//	svc := s.xkmsService
+//	if svc == nil {
+//		return nil, errXKMSServiceUnavailable()
+//	}
+//
+//	var params transport.IssueAKCertificateRequest
+//	if err := decodeParams(req, &params); err != nil {
+//		return nil, err
+//	}
+//
+//	resp, err := svc.IssueAKCertificate(ctx, &params)
+//	if err != nil {
+//		return nil, mapCAError(err)
+//	}
+//	return resp, nil
+// }
 
 // handleSignTCGCSR handles the xkms.ca.tcg.sign-csr method.
 // It signs a TCG-CSR-IDEVID and returns IAK and IDevID certificates.
@@ -93,6 +94,27 @@ func (s *Server) handleEnrollDevice(ctx context.Context, req *JSONRPCRequest) (i
 	}
 
 	resp, err := svc.EnrollDevice(ctx, &params)
+	if err != nil {
+		return nil, mapCAError(err)
+	}
+	return resp, nil
+}
+
+// handleCompleteDeviceEnrollment handles the xkms.ca.tcg.enroll-complete
+// method. It presents the activated secret for a pending enrollment; the
+// CA issues the IAK and IDevID certificates only when the secret matches.
+func (s *Server) handleCompleteDeviceEnrollment(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
+	svc := s.xkmsService
+	if svc == nil {
+		return nil, errXKMSServiceUnavailable()
+	}
+
+	var params transport.CompleteDeviceEnrollmentRequest
+	if err := decodeParams(req, &params); err != nil {
+		return nil, err
+	}
+
+	resp, err := svc.CompleteDeviceEnrollment(ctx, &params)
 	if err != nil {
 		return nil, mapCAError(err)
 	}

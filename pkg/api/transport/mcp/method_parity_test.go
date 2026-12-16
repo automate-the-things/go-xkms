@@ -53,6 +53,8 @@ import (
 var knownServerGaps = map[string]string{
 	"xkms.getUser":   "go-xkms#758 (user.* family, not yet merged)",
 	"xkms.listUsers": "go-xkms#758 (user.* family, not yet merged)",
+	// Disabled by owner ruling 2026: the standalone AK certificate command issues without TPM-residency proof (#3013).
+	"xkms.ca.tcg.issue-ak": "go-xkms#3013 (server method disabled by owner ruling 2026)",
 }
 
 // literalMethodNames parses filename (a source file in this package) and

@@ -122,6 +122,7 @@ var keyOpSentinelCodes = []struct {
 	{xkms.ErrNilData, ErrCodeInvalidParams},
 	{xkms.ErrOperationNotSupported, ErrCodeMethodNotFound},
 	{xkms.ErrSealingNotSupported, ErrCodeMethodNotFound},
+	{xkms.ErrKeyStoreChanged, ErrCodeInternalError},
 	{xkms.ErrExportKeyMaterialFailed, ErrCodeInternalError},
 	{xkms.ErrBackendNotFound, sdkssh.JSONRPCCodeNotFound},
 	{xkms.ErrKeyNotFound, sdkssh.JSONRPCCodeNotFound},
