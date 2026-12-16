@@ -7,6 +7,7 @@
  */
 
 import { apiClient } from '@trustedca/shared/api/client';
+import { orderDetailPath } from './order-path';
 import type {
   CAStatus,
   CAStats,
@@ -80,7 +81,7 @@ export const adminApi = {
 
   // The server finds an order only under its account, so the lookup names it.
   getOrder: (id: string, accountId: string) =>
-    apiClient.get<OrderInfo>(`/admin/orders/${id}`, { account_id: accountId }),
+    apiClient.get<OrderInfo>(orderDetailPath(id, accountId)),
 
   // =========================================================================
   // Tenants  (/api/v1/tenants/*)
