@@ -16,7 +16,7 @@
 // client authenticate with an xkey-managed key — including a hardware-backed
 // key whose private half never leaves the device, because only the
 // crypto-backed ssh.Signer is exposed (never key material). It is distinct from
-// xkey/pkg/agent (the master↔child IPC forwarder).
+// go-xkey/pkg/agent (the master↔child IPC forwarder).
 package agent
 
 import (

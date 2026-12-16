@@ -262,7 +262,8 @@ func (s *XKMSService) SetAttestationVerifiers(verifiers map[string]*attestation.
 		if verifier == nil {
 			return &errs.Detail{Err: ErrAttestationVerifierInvalid, Detail: "nil verifier for format " + key}
 		}
-		if verifier.TrustAnchorCount() == 0 {
+		// A store-backed pool may be empty: VerifyChainAnchored refuses every attestation until a root is imported.
+		if !verifier.StoreBacked() && verifier.TrustAnchorCount() == 0 {
 			return &errs.Detail{Err: ErrAttestationVerifierInvalid, Detail: "no trust anchors for format " + key}
 		}
 		normalized[key] = verifier

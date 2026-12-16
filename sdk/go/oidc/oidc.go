@@ -72,6 +72,19 @@ type (
 // application/x-www-form-urlencoded.
 const TokenEncodingForm = pkg.TokenEncodingForm
 
+// TokenEncodingJSON encodes a token request as application/json.
+const TokenEncodingJSON = pkg.TokenEncodingJSON
+
+// CodexAuthModeChatGPT is the codex auth.json mode of a ChatGPT login.
+const CodexAuthModeChatGPT = pkg.CodexAuthModeChatGPT
+
+type (
+	// RedirectURLError reports a redirect URL the callback cannot serve.
+	RedirectURLError = pkg.RedirectURLError
+	// CallbackHostError reports a callback host that is not loopback.
+	CallbackHostError = pkg.CallbackHostError
+)
+
 var (
 	// NewProvider discovers and builds a Provider from config.
 	NewProvider = pkg.NewProvider
@@ -153,4 +166,10 @@ var (
 	ErrMissingRefreshToken = pkg.ErrMissingRefreshToken
 	// ErrTokenNotFound reports a token store miss.
 	ErrTokenNotFound = pkg.ErrTokenNotFound
+	// ErrInvalidTokenEncoding reports an unknown token request encoding.
+	ErrInvalidTokenEncoding = pkg.ErrInvalidTokenEncoding
+	// ErrCodexAuthInvalid reports a codex auth.json that does not parse.
+	ErrCodexAuthInvalid = pkg.ErrCodexAuthInvalid
+	// ErrCodexAuthMode reports a codex auth.json that is not a ChatGPT login.
+	ErrCodexAuthMode = pkg.ErrCodexAuthMode
 )

@@ -369,7 +369,7 @@ func substitutePathParams(url string, req interface{}) string {
 		return url
 	}
 	var m map[string]interface{}
-	if err := json.Unmarshal(data, &m); err != nil {
+	if err := transport.DecodeJSON(data, &m); err != nil {
 		return url
 	}
 	for key, val := range m {

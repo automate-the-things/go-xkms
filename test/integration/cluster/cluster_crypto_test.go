@@ -126,6 +126,7 @@ func TestCluster_DeleteReplication(t *testing.T) {
 	// Delete must be routed to / committed by the leader; issue it against the
 	// current leader to avoid NotLeader rejections.
 	leader = waitLeader(t, ctx, nodes)
+	deletedAt := time.Now()
 	code, body, err = deleteKey(ctx, leader, keyID)
 	if err != nil || (code != http.StatusOK && code != http.StatusNoContent) {
 		t.Fatalf("delete key on leader %s: status=%d err=%v body=%s", leader, code, err, body)
@@ -134,9 +135,11 @@ func TestCluster_DeleteReplication(t *testing.T) {
 	for i, u := range nodes {
 		nodeIdx := i + 1
 		poll(t, 20*time.Second, 400*time.Millisecond, func() (bool, string) {
-			return !keyExists(ctx, u, keyID),
-				fmt.Sprintf("key %q still present on node%d after delete", keyID, nodeIdx)
+			// Delete schedules deletion (kms-key-state): every node
+			// must report the key pending deletion, still readable.
+			ok, why := keyPendingDeletion(ctx, u, keyID, deletedAt)
+			return ok, fmt.Sprintf("node%d: %s", nodeIdx, why)
 		})
 	}
-	t.Logf("delete of %q replicated to all three nodes", keyID)
+	t.Logf("scheduled deletion of %q replicated to all three nodes", keyID)
 }
