@@ -70,6 +70,11 @@ func (s *qrdbUserStore) callContext(ctx context.Context) (context.Context, error
 	return bound, nil
 }
 
+// TenantID returns the tenant this store creates and looks up users in.
+func (s *qrdbUserStore) TenantID() string {
+	return s.tenantID
+}
+
 // NewQRDBUserStoreAdapter constructs the (UserStore, CredentialStore) pair
 // xkms's WebAuthn relying party runs on: users are go-qrdb's user records,
 // and credentials are go-qrdb DAO entities built from the injected factory.
@@ -157,6 +162,24 @@ func (s *qrdbUserStore) GetByEmail(ctx context.Context, email string) (User, err
 		return nil, err
 	}
 	u, err := s.users.GetUserByEmail(callCtx, s.tenantID, email)
+	if err != nil {
+		return nil, mapNotFound(err)
+	}
+	return s.materialize(ctx, u)
+}
+
+// GetByUsername looks up a user by the tenant-scoped username. A user created
+// without an email (the first-boot admin) is reachable only this way
+// (go-xkms #1759).
+func (s *qrdbUserStore) GetByUsername(ctx context.Context, username string) (User, error) {
+	if username == "" {
+		return nil, ErrUserNotFound
+	}
+	callCtx, err := s.callContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	u, err := s.users.GetUserByUsername(callCtx, s.tenantID, username)
 	if err != nil {
 		return nil, mapNotFound(err)
 	}
