@@ -57,8 +57,9 @@ func newDeviceCLIConfigServer(t *testing.T, mac string, template []byte) *testut
 }
 
 // runDeviceEnrollConfigOut configures edge01 with mac against directoryURL
-// and runs `device enroll edge01 --config-out out`.
-func runDeviceEnrollConfigOut(t *testing.T, directoryURL, port, mac, out string) (string, error) {
+// and runs `device enroll edge01 --config-out out`, returning what it wrote
+// to stdout and to stderr apart.
+func runDeviceEnrollConfigOut(t *testing.T, directoryURL, port, mac, out string) (stdout, stderr string, err error) {
 	t.Helper()
 	setDeviceCLIConfig(t, directoryURL, port)
 	if mac != "" {
@@ -69,11 +70,12 @@ func runDeviceEnrollConfigOut(t *testing.T, directoryURL, port, mac, out string)
 
 	cmd := deviceEnrollCmd
 	cmd.SetContext(context.Background())
-	buf := &bytes.Buffer{}
-	cmd.SetOut(buf)
-	cmd.SetErr(buf)
-	err := deviceEnrollCmd.RunE(cmd, []string{"edge01"})
-	return buf.String(), err
+	outBuf, errBuf := &bytes.Buffer{}, &bytes.Buffer{}
+	cmd.SetOut(outBuf)
+	cmd.SetErr(errBuf)
+	t.Cleanup(func() { cmd.SetOut(nil); cmd.SetErr(nil) })
+	err = deviceEnrollCmd.RunE(cmd, []string{"edge01"})
+	return outBuf.String(), errBuf.String(), err
 }
 
 // TestDeviceEnrollCmd_ConfigOutWritesTheDeviceConfiguration: a device whose
@@ -84,12 +86,12 @@ func TestDeviceEnrollCmd_ConfigOutWritesTheDeviceConfiguration(t *testing.T) {
 	server := newDeviceCLIConfigServer(t, deviceCLITestMAC, template)
 	out := filepath.Join(t.TempDir(), "device.conf")
 
-	stdout, err := runDeviceEnrollConfigOut(t, server.DirectoryURL(), "19823", deviceCLITestMAC, out)
+	stdout, stderr, err := runDeviceEnrollConfigOut(t, server.DirectoryURL(), "19823", deviceCLITestMAC, out)
 	if err != nil {
 		t.Fatalf("expected successful enrollment, got: %v", err)
 	}
-	if !strings.Contains(stdout, "enrolled successfully") || !strings.Contains(stdout, out) {
-		t.Errorf("expected the success message naming %s, got: %q", out, stdout)
+	if output := stdout + stderr; !strings.Contains(output, "enrolled successfully") || !strings.Contains(output, out) {
+		t.Errorf("expected the success message naming %s, got: %q", out, output)
 	}
 	got, err := os.ReadFile(out)
 	if err != nil {
@@ -114,20 +116,57 @@ func TestDeviceEnrollCmd_NoConfigurationWritesNothing(t *testing.T) {
 	server := newDeviceCLIConfigServer(t, "", nil)
 	out := filepath.Join(t.TempDir(), "device.conf")
 
-	stdout, err := runDeviceEnrollConfigOut(t, server.DirectoryURL(), "19824", deviceCLITestMAC, out)
+	stdout, stderr, err := runDeviceEnrollConfigOut(t, server.DirectoryURL(), "19824", deviceCLITestMAC, out)
 	if !errors.Is(err, client.ErrNoDeviceConfiguration) {
 		t.Fatalf("want ErrNoDeviceConfiguration, got: %v", err)
 	}
 	if !strings.Contains(err.Error(), "endorse-01") {
 		t.Errorf("the error must name endorse-01: %v", err)
 	}
-	if strings.Contains(stdout, "enrolled") {
-		t.Errorf("nothing is enrolled, got: %q", stdout)
+	if strings.Contains(stdout+stderr, "enrolled") {
+		t.Errorf("nothing is enrolled, got: %q", stdout+stderr)
+	}
+	// The request is on stdout alone: an operator capturing stdout for the
+	// approval captures it.
+	if strings.Contains(stderr, "Endorsement request") {
+		t.Errorf("the endorsement request must not go to stderr, got: %q", stderr)
 	}
 	if _, statErr := os.Stat(out); !os.IsNotExist(statErr) {
 		t.Errorf("no configuration file may be written, stat: %v", statErr)
 	}
 	assertPrintsEndorsementRequest(t, stdout, deviceCLITestMAC)
+}
+
+// failingWriter refuses every write, as a closed stdout does.
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errStdoutClosed }
+
+var errStdoutClosed = errors.New("stdout closed")
+
+// TestDeviceEnrollCmd_EndorsementRequestWriteFailureIsReported proves a
+// failed write of the endorsement request is not dropped: the error names it
+// and still carries the endorse-01 handoff.
+func TestDeviceEnrollCmd_EndorsementRequestWriteFailureIsReported(t *testing.T) {
+	server := newDeviceCLIConfigServer(t, "", nil)
+	setDeviceCLIConfig(t, server.DirectoryURL(), "19825")
+	viper.Set("devices.edge01.mac", deviceCLITestMAC)
+
+	cmd := deviceEnrollCmd
+	cmd.SetContext(context.Background())
+	cmd.SetOut(failingWriter{})
+	cmd.SetErr(&bytes.Buffer{})
+	t.Cleanup(func() { cmd.SetOut(nil); cmd.SetErr(nil) })
+	err := deviceEnrollCmd.RunE(cmd, []string{"edge01"})
+	if !errors.Is(err, client.ErrNoDeviceConfiguration) {
+		t.Fatalf("want ErrNoDeviceConfiguration, got: %v", err)
+	}
+	if !errors.Is(err, errStdoutClosed) {
+		t.Fatalf("the failed write of the endorsement request must be reported, got: %v", err)
+	}
+	if !strings.Contains(err.Error(), "endorsement request") {
+		t.Errorf("the error must name the endorsement request, got: %v", err)
+	}
 }
 
 // assertPrintsEndorsementRequest checks that stdout hands the device to
@@ -158,12 +197,12 @@ func TestDeviceEnrollCmd_ConfigOutWithoutMACIsRefused(t *testing.T) {
 	server := newDeviceCLIConfigServer(t, deviceCLITestMAC, []byte("template"))
 	out := filepath.Join(t.TempDir(), "device.conf")
 
-	stdout, err := runDeviceEnrollConfigOut(t, server.DirectoryURL(), "19825", "", out)
+	stdout, stderr, err := runDeviceEnrollConfigOut(t, server.DirectoryURL(), "19825", "", out)
 	if !errors.Is(err, errConfigOutWithoutMAC) {
 		t.Fatalf("want errConfigOutWithoutMAC, got: %v", err)
 	}
-	if strings.Contains(stdout, "enrolled") {
-		t.Errorf("nothing is enrolled, got: %q", stdout)
+	if strings.Contains(stdout+stderr, "enrolled") {
+		t.Errorf("nothing is enrolled, got: %q", stdout+stderr)
 	}
 	if ids := server.OrderedIdentifiers(); len(ids) != 1 || ids[0].Value != "device-under-test" {
 		t.Errorf("no order may be placed, the server saw identifiers %+v", ids)
