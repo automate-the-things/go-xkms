@@ -907,6 +907,7 @@ test-scripts:
 	@bash test/scripts/credential-ignores.test.sh
 	@bash test/scripts/no-credential-echo.test.sh
 	@bash test/scripts/ci-registry.test.sh
+	@bash test/scripts/it-cache.test.sh
 	@bash test/scripts/reap-stale-ci-stacks.test.sh
 	@bash test/scripts/in-toolchain-image.test.sh
 	@bash test/scripts/touched-features.test.sh
@@ -2986,14 +2987,25 @@ endif
 # job has its builder on a GitHub-hosted runner too, so it reads the cache there.
 # $(call it-cache,<project>[,<base compose file>]): the base file is named for
 # a project whose compose finds its file by the working directory.
+# #3189: IT_CACHE_HANDOFF names the handoff repository (CI: `scripts/ci-registry.sh
+# cache-handoff`, on every run but a push to main). The cache-from files read
+# its queue-<tag> images, which the last merge queue run handed to its shards,
+# next to main's cache tags, so the queue run after an image-input change
+# builds on that run's layers instead of from cold until main's push saves
+# them. It is read only: no queue or pull request build writes a cache
+# (cache-save and buildcache save refuse any run but a push to main), and the
+# cache-to files a push to main loads read neither. Empty, it falls back to
+# IT_CACHE_REPO, whose queue-<tag> never exists: a miss, as on a cold cache.
 IT_CACHE_REPO ?=
 IT_CACHE_WRITE ?=
 IT_CACHE_EPOCH ?=
+IT_CACHE_HANDOFF ?=
 IT_CACHE_DIR := $(CURDIR)/test/integration/cache
 it-cache-file = $(if $(IT_CACHE_WRITE),$(wildcard $(IT_CACHE_DIR)/$(1).cache-to.yml),$(IT_CACHE_DIR)/$(1).cache-from.yml)
 it-cache = $(if $(and $(IT_CACHE_REPO),$(IMAGES_BUILDER),$(call it-cache-file,$(1))),$(if $(2),-f $(2)) -f $(call it-cache-file,$(1)))
 integration-images: export IT_CACHE_REPO := $(IT_CACHE_REPO)
 integration-images: export IT_CACHE_EPOCH := $(IT_CACHE_EPOCH)
+integration-images: export IT_CACHE_HANDOFF := $(or $(IT_CACHE_HANDOFF),$(IT_CACHE_REPO))
 integration-images: DOCKER_COMPOSE += $(call it-cache,devcontainer)
 integration-images: SUITE_COMPOSE += $(call it-cache,suite)
 integration-images: API_COMPOSE += $(call it-cache,api,docker-compose.yml)
