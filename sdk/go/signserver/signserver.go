@@ -95,19 +95,20 @@ const StateDatabase = pkgsignserver.StateDatabase
 
 // Sentinel errors, matched with errors.Is.
 var (
-	ErrSocketPathRequired   = pkgsignserver.ErrSocketPathRequired
-	ErrNoAllowedPeers       = pkgsignserver.ErrNoAllowedPeers
-	ErrBackendsRequired     = pkgsignserver.ErrBackendsRequired
-	ErrStateStorageRequired = pkgsignserver.ErrStateStorageRequired
-	ErrSlotsRequired        = pkgsignserver.ErrSlotsRequired
-	ErrSlotTokenRequired    = pkgsignserver.ErrSlotTokenRequired
-	ErrSlotDuplicate        = pkgsignserver.ErrSlotDuplicate
-	ErrSlotKeysRequired     = pkgsignserver.ErrSlotKeysRequired
-	ErrUnknownSlot          = pkgsignserver.ErrUnknownSlot
-	ErrKeyNotNamed          = pkgsignserver.ErrKeyNotNamed
-	ErrKeyNotAdmitted       = pkgsignserver.ErrKeyNotAdmitted
-	ErrTokenWriteDenied     = pkgsignserver.ErrTokenWriteDenied
-	ErrRequestShape         = pkgsignserver.ErrRequestShape
+	ErrSocketPathRequired    = pkgsignserver.ErrSocketPathRequired
+	ErrNoAllowedPeers        = pkgsignserver.ErrNoAllowedPeers
+	ErrPeerAdmissionConflict = pkgsignserver.ErrPeerAdmissionConflict
+	ErrBackendsRequired      = pkgsignserver.ErrBackendsRequired
+	ErrStateStorageRequired  = pkgsignserver.ErrStateStorageRequired
+	ErrSlotsRequired         = pkgsignserver.ErrSlotsRequired
+	ErrSlotTokenRequired     = pkgsignserver.ErrSlotTokenRequired
+	ErrSlotDuplicate         = pkgsignserver.ErrSlotDuplicate
+	ErrSlotKeysRequired      = pkgsignserver.ErrSlotKeysRequired
+	ErrUnknownSlot           = pkgsignserver.ErrUnknownSlot
+	ErrKeyNotNamed           = pkgsignserver.ErrKeyNotNamed
+	ErrKeyNotAdmitted        = pkgsignserver.ErrKeyNotAdmitted
+	ErrTokenWriteDenied      = pkgsignserver.ErrTokenWriteDenied
+	ErrRequestShape          = pkgsignserver.ErrRequestShape
 
 	ErrProvisionClientRequired   = module.ErrProvisionClientRequired
 	ErrProvisionStorageRequired  = module.ErrProvisionStorageRequired

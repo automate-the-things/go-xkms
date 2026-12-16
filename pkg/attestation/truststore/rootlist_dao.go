@@ -1,0 +1,241 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package truststore
+
+import (
+	"context"
+	"crypto/x509"
+	"encoding/pem"
+	"fmt"
+	"sort"
+	"time"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+)
+
+// trustRootListEntityType is the entity namespace of the signed root lists.
+const trustRootListEntityType = "trust_root_lists"
+
+// TrustRootListEntity is the one record of a purpose's signed root list.
+// The whole list is one record, so a newer list replaces every root of the
+// purpose in one compare-and-swap: a reader sees the old roots or the new,
+// never a mix.
+type TrustRootListEntity struct {
+	ID        uint64    `json:"id"`
+	Purpose   string    `json:"purpose" index:"unique"`
+	Authority string    `json:"authority"`
+	Sequence  uint64    `json:"sequence"`
+	Digest    string    `json:"digest"`
+	IssuedAt  time.Time `json:"issued_at"`
+	AppliedAt time.Time `json:"applied_at"`
+	// Roots are the PEM certificates the list carries.
+	Roots []string `json:"roots"`
+	// Withdrawn are the fingerprints of the purpose's earlier roots that no
+	// list since carries: RemovedFingerprints reports them, as it does a
+	// removed root's tombstone.
+	Withdrawn []string `json:"withdrawn,omitempty"`
+}
+
+// EntityID returns the entity's unique identifier.
+func (e *TrustRootListEntity) EntityID() uint64 { return e.ID }
+
+// SetEntityID sets the entity's unique identifier.
+func (e *TrustRootListEntity) SetEntityID(id uint64) { e.ID = id }
+
+func (e *TrustRootListEntity) position() RootListPosition {
+	return RootListPosition{
+		Purpose:   CertPurpose(e.Purpose),
+		Authority: e.Authority,
+		Sequence:  e.Sequence,
+		Digest:    e.Digest,
+		IssuedAt:  e.IssuedAt,
+	}
+}
+
+func (s *DAOStore) rootListID(purpose CertPurpose) uint64 {
+	return s.listIDGen.NextID(&TrustRootListEntity{Purpose: string(purpose)})
+}
+
+// rootList returns the list record held for purpose, or nil when the
+// purpose's roots never came from a list.
+func (s *DAOStore) rootList(ctx context.Context, purpose CertPurpose) (*TrustRootListEntity, error) {
+	entity, err := s.lists.Get(ctx, s.rootListID(purpose))
+	if err != nil {
+		if qrdbsdk.IsDAONotFound(err) {
+			return nil, nil
+		}
+		return nil, &SentinelCauseError{Sentinel: ErrStorageRead, Cause: fmt.Errorf("root list %s: %w", purpose, err)}
+	}
+	return entity, nil
+}
+
+// ApplyRootList replaces the roots of authority.Purpose with the roots of a
+// signed list (a RootListEnvelope) and records the list's position. The
+// list must be signed by the authority's key (ErrRootListUnsigned,
+// ErrRootListAuthority) and carry a sequence above the list held for the
+// purpose (ErrRootListStale). The replacement is one compare-and-swap of
+// the purpose's list record: a concurrent apply that wrote first wins and
+// this one re-reads and is judged against it.
+func (s *DAOStore) ApplyRootList(ctx context.Context, authority RootListAuthority, signed []byte) (RootListPosition, error) {
+	if s.closed.Load() {
+		return RootListPosition{}, ErrStoreClosed
+	}
+	verified, err := verifyRootList(authority, signed)
+	if err != nil {
+		return RootListPosition{}, err
+	}
+	purpose := verified.list.Purpose
+
+	newRoots := make([]string, 0, len(verified.roots))
+	carried := make(map[string]struct{}, len(verified.roots))
+	for _, cert := range verified.roots {
+		newRoots = append(newRoots, string(pem.EncodeToMemory(&pem.Block{Type: pemBlockType, Bytes: cert.Raw})))
+		carried[Fingerprint(cert)] = struct{}{}
+	}
+
+	for attempt := 0; attempt < maxConfigSeedAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return RootListPosition{}, err
+		}
+		current, err := s.rootList(ctx, purpose)
+		if err != nil {
+			return RootListPosition{}, err
+		}
+		if current != nil && verified.list.Sequence <= current.Sequence {
+			return RootListPosition{}, &DetailError{Err: ErrRootListStale, Detail: fmt.Sprintf(": %s list %d offered, %d held", purpose, verified.list.Sequence, current.Sequence)}
+		}
+
+		// The roots this list replaces: the held list's, or the purpose's
+		// individually added roots when no list was held before.
+		var previous []*x509.Certificate
+		var withdrawn []string
+		if current != nil {
+			previous = parseRootPEMs(current.Roots)
+			withdrawn = current.Withdrawn
+		} else {
+			previous, err = s.storedByPurpose(ctx, purpose)
+			if err != nil {
+				return RootListPosition{}, err
+			}
+		}
+		next := &TrustRootListEntity{
+			Purpose:   string(purpose),
+			Authority: verified.position.Authority,
+			Sequence:  verified.list.Sequence,
+			Digest:    verified.position.Digest,
+			IssuedAt:  verified.position.IssuedAt,
+			AppliedAt: time.Now().UTC(),
+			Roots:     newRoots,
+			Withdrawn: mergeWithdrawn(withdrawn, previous, carried),
+		}
+		next.SetEntityID(s.rootListID(purpose))
+
+		var stored bool
+		if current == nil {
+			stored, err = s.lists.SaveIfAbsent(ctx, next)
+		} else {
+			stored, err = s.lists.CompareAndSwap(ctx, current, next)
+		}
+		if err != nil {
+			return RootListPosition{}, &SentinelCauseError{Sentinel: ErrStorageWrite, Cause: fmt.Errorf("root list %s: %w", purpose, err)}
+		}
+		if stored {
+			return next.position(), nil
+		}
+	}
+	return RootListPosition{}, ErrStoreConflict
+}
+
+// mergeWithdrawn returns the withdrawn fingerprints after a list carrying
+// the carried roots replaces previous: every earlier root no longer
+// carried, sorted, without duplicates.
+func mergeWithdrawn(withdrawn []string, previous []*x509.Certificate, carried map[string]struct{}) []string {
+	set := make(map[string]struct{}, len(withdrawn)+len(previous))
+	for _, fp := range withdrawn {
+		set[fp] = struct{}{}
+	}
+	for _, cert := range previous {
+		set[Fingerprint(cert)] = struct{}{}
+	}
+	out := make([]string, 0, len(set))
+	for fp := range set {
+		if _, still := carried[fp]; !still {
+			out = append(out, fp)
+		}
+	}
+	sort.Strings(out)
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// parseRootPEMs parses the PEM roots of a list record. Apply stores only
+// parsed certificates, so a record that no longer parses anchors nothing
+// and is passed over.
+func parseRootPEMs(pems []string) []*x509.Certificate {
+	certs := make([]*x509.Certificate, 0, len(pems))
+	for _, p := range pems {
+		cert, err := parsePEMBytes([]byte(p))
+		if err != nil {
+			continue
+		}
+		certs = append(certs, cert)
+	}
+	return certs
+}
+
+// RootListPosition returns the position of the list held for purpose and
+// whether one is held.
+func (s *DAOStore) RootListPosition(ctx context.Context, purpose CertPurpose) (RootListPosition, bool, error) {
+	if s.closed.Load() {
+		return RootListPosition{}, false, ErrStoreClosed
+	}
+	entity, err := s.rootList(ctx, purpose)
+	if err != nil || entity == nil {
+		return RootListPosition{}, false, err
+	}
+	return entity.position(), true, nil
+}
+
+// RootListPositions returns the positions of every list the store holds,
+// sorted by purpose.
+func (s *DAOStore) RootListPositions() ([]RootListPosition, error) {
+	entities, err := s.allRootLists(context.Background())
+	if err != nil {
+		return nil, err
+	}
+	positions := make([]RootListPosition, 0, len(entities))
+	for _, entity := range entities {
+		positions = append(positions, entity.position())
+	}
+	return positions, nil
+}
+
+// allRootLists returns every list record, sorted by purpose.
+func (s *DAOStore) allRootLists(ctx context.Context) ([]*TrustRootListEntity, error) {
+	if s.closed.Load() {
+		return nil, ErrStoreClosed
+	}
+	var entities []*TrustRootListEntity
+	err := s.lists.ForEachPage(ctx, qrdbsdk.PageQuery{Page: 1, PageSize: 1000}, func(result qrdbsdk.PageResult[*TrustRootListEntity]) error {
+		entities = append(entities, result.Entities...)
+		return nil
+	})
+	if err != nil {
+		return nil, &SentinelCauseError{Sentinel: ErrStorageRead, Cause: fmt.Errorf("root lists: %w", err)}
+	}
+	sort.Slice(entities, func(i, j int) bool { return entities[i].Purpose < entities[j].Purpose })
+	return entities, nil
+}

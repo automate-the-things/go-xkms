@@ -1,0 +1,51 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+// Package threshold implements the threshold-ca SPEC row: a CA key held as
+// FROST (RFC 9591) key shares by named share holders under the deployment's
+// custody rule, so that a certificate issues only with a quorum of shares.
+//
+// # Custody rule
+//
+// A CustodyRule names the share holders and the threshold: the number of
+// distinct holders whose shares a ceremony needs. NewAuthority deals one
+// share per named holder; the group key never exists whole after the deal.
+//
+// # Ceremonies
+//
+// Every ceremony (key generation, signing, certificate issuance, share
+// refresh and resharing) appends a Record to the deployment's CeremonyLog,
+// the transparency log. A ceremony whose record cannot be appended fails:
+// its signature, certificate or new shares are discarded and the authority's
+// state is unchanged.
+//
+// Sign and IssueCertificate refuse fewer shares than the threshold, a share
+// of a holder outside the current membership, a share of an earlier epoch
+// and two shares of the same holder. Aggregation verifies every signature
+// share against the current verification shares (RFC 9591 §5.4), and the
+// aggregate signature is verified against the group key before it is
+// returned.
+//
+// Refresh gives every current holder a new share of the same key; Reshare
+// does the same for the holders a membership change keeps, and the shares
+// of removed holders sign nothing afterwards: they lie on the old sharing
+// polynomial, which the refresh's zero polynomial moved every kept share
+// off. Both bump the epoch and wipe the old shares of the holders present.
+//
+// # Suites
+//
+// Quorum signing works in every go-frost suite (types.FrostAlgorithm).
+// IssueCertificate issues X.509 certificates in FROST-Ed25519-SHA512, whose
+// signatures are RFC 8032 Ed25519 signatures; the other suites have no X.509
+// signature algorithm and are refused with ErrNoX509Algorithm.
+package threshold

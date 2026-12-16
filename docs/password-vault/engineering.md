@@ -225,7 +225,7 @@ type PasswordService interface {
   nothing invalidates the credential itself. xkmsd never deletes on expiry;
   `ExpiryChecker` (`expiry.go:35-108`) does when a caller runs it: it deletes
   every entry whose `ExpiresAt` has passed and calls `onExpiry` for each. xkey's
-  GUI runs it hourly (`xkey/pkg/gui/app.go:3156`).
+  GUI runs it hourly (`go-xkey/pkg/gui/app.go:3156`).
 - **Generation has one implementation.** `generator.go`. A second generator at a
   call site is a defect.
 - **Encryption is the barrier's.** `DAOStore` persists through go-qrdb's DAO
@@ -354,7 +354,7 @@ pre-release, so old layouts are not carried forward).
 - **Cross-module** — xkey's autofill and extension suites exercise the same
   store through IPC.
 - **Integration** — `make integration-test-password-vault` (devcontainer, as
-  root for `/dev/uhid`) runs `xkey/test/integration/password`, the one
+  root for `/dev/uhid`) runs `go-xkey/test/integration/password`, the one
   password suite: xkey's local store CLI and, against a real xkmsd started
   by `test/integration/xkmsdtest` (passphrase barrier initialized through
   the sealed window, REST over mTLS, relying party `localhost`), the real

@@ -15,12 +15,13 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"strings"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
 )
@@ -120,16 +121,16 @@ func (s *Server) serveSealedWindow(node *qrdbnode.Node) error {
 		"host", host, "rest_port", s.config.Server.RESTPort, "timeout", timeout)
 
 	// Blocks until an operator unseals the barrier or ctx is canceled/expires.
-	// On cancellation this returns *qrdbsdk.SealedWindowCanceledError, which
+	// On cancellation this returns *qrdbserver.SealedWindowCanceledError, which
 	// initEmbeddedQRDBNode wraps and propagates as a non-fatal, clearly
 	// diagnosable startup failure rather than a panic or a silent hang.
 	// The window serves the node's pending-boot transports, which are
 	// TLS-only: it takes the same unified TLS material the full server will
 	// serve (qrdb does not carry WithServerTLS from the node's construction
 	// into the window).
-	var windowOpts []qrdbsdk.ServerOption
+	var windowOpts []qrdbserver.ServerOption
 	if s.sealedWindowTLS != nil {
-		windowOpts = append(windowOpts, qrdbsdk.WithServerTLS(s.sealedWindowTLS))
+		windowOpts = append(windowOpts, qrdbserver.WithServerTLS(s.sealedWindowTLS))
 	}
 	if err := qrdbnode.ServeSealedWindow(ctx, node, windowOpts...); err != nil {
 		return err
@@ -142,7 +143,44 @@ func (s *Server) serveSealedWindow(node *qrdbnode.Node) error {
 	// completing the pending boot (BuildServices + server.New); empty
 	// credentials are correct here.
 	if err := node.Unseal(ctx, seal.Credentials{}); err != nil {
-		return &QRDBNodeError{Stage: "complete boot after sealed window", Err: err}
+		return &QRDBNodeError{Stage: StageBootAfterSealedWindow, Err: err, Resealed: node.IsSealed()}
+	}
+	return nil
+}
+
+// StageBootAfterSealedWindow is the QRDBNodeError stage of a boot-completion
+// failure after the barrier was unsealed through the sealed-window listener
+// (for example a pebble WAL that fails to replay).
+const StageBootAfterSealedWindow = "complete boot after sealed window"
+
+// BootCompletionFailure reports whether err (as returned by New) carries a
+// boot-completion failure after unseal, and returns that QRDBNodeError. It
+// walks the whole chain: the outer QRDBNodeError is the "sealed window"
+// stage wrapping the boot-completion one. Every other failure (a cancelled
+// or timed-out window, a bind refusal, a TLS build error) returns false. A
+// failure that re-sealed the node (Resealed) is returned too: exiting on it
+// would make a restart loop that needs an unseal per boot (#2290), so the
+// failed-boot listener reports it with sealed=true.
+func BootCompletionFailure(err error) (*QRDBNodeError, bool) {
+	nodeErr := bootStageError(err)
+	if nodeErr == nil {
+		return nil, false
+	}
+	return nodeErr, true
+}
+
+// bootStageError walks err's QRDBNodeError chain and returns the
+// StageBootAfterSealedWindow one, or nil.
+func bootStageError(err error) *QRDBNodeError {
+	for err != nil {
+		var nodeErr *QRDBNodeError
+		if !errors.As(err, &nodeErr) {
+			return nil
+		}
+		if nodeErr.Stage == StageBootAfterSealedWindow {
+			return nodeErr
+		}
+		err = nodeErr.Unwrap()
 	}
 	return nil
 }
