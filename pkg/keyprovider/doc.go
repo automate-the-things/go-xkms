@@ -28,4 +28,6 @@
 //   - quantum: Post-quantum cryptography (ML-DSA, ML-KEM)
 //   - frost: FROST threshold signatures (RFC 9591)
 //   - threshold: Threshold cryptography (Shamir secret sharing, threshold ECDSA)
+//   - dispersal: object and block-key wrapping under a hardware manifest key
+//     for an object store's dispersal engine, with crypto-shredding
 package keyprovider

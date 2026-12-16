@@ -111,11 +111,38 @@ func (m *MockCAForFinalize) IssueEKCertificate(_ context.Context, req *ca.Certif
 		Raw:         []byte("mock-ek-cert-der"),
 	}
 
+	// Without a caller signer the global CA signs with its TPM endorsement
+	// intermediate, the issuer EndorsementIssuerCertificate names: the
+	// handler verifies the certificate against it, so it is really signed.
+	if req.Signer == nil {
+		issuer, err := endorsementIssuerFixture()
+		if err != nil {
+			return nil, err
+		}
+		der, err := x509.CreateCertificate(rand.Reader, cert, issuer.Certificate, pubKey, issuer.Signer)
+		if err != nil {
+			return nil, err
+		}
+		if cert, err = x509.ParseCertificate(der); err != nil {
+			return nil, err
+		}
+	}
+
 	if m.returnCertWithNilSerial {
 		cert.SerialNumber = nil
 	}
 
 	return cert, nil
+}
+
+// EndorsementIssuerCertificate names the global CA's TPM endorsement
+// intermediate, as ca.CA does.
+func (m *MockCAForFinalize) EndorsementIssuerCertificate() (*x509.Certificate, error) {
+	issuer, err := endorsementIssuerFixture()
+	if err != nil {
+		return nil, err
+	}
+	return issuer.Certificate, nil
 }
 
 func (m *MockCAForFinalize) Verify(cert *x509.Certificate, _ ...crypto.Signer) ([][]*x509.Certificate, error) {
@@ -1454,7 +1481,7 @@ func TestSendFinalizeResponse_Success(t *testing.T) {
 	certPEM := []byte("-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----")
 
 	w := httptest.NewRecorder()
-	service.sendFinalizeResponse(ctx, orderDAO, order, account, time.Now(), serialNumber, certPEM, w)
+	service.sendFinalizeResponse(ctx, orderDAO, order, account, time.Now(), serialNumber, certPEM, nil, w)
 
 	require.Equal(t, http.StatusOK, w.Code)
 
@@ -1490,7 +1517,7 @@ func TestSendFinalizeResponse_FullSerialNotTruncated(t *testing.T) {
 	certPEM := []byte("-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----")
 
 	w := httptest.NewRecorder()
-	service.sendFinalizeResponse(ctx, orderDAO, order, account, time.Now(), serialNumber, certPEM, w)
+	service.sendFinalizeResponse(ctx, orderDAO, order, account, time.Now(), serialNumber, certPEM, nil, w)
 
 	require.Equal(t, http.StatusOK, w.Code)
 
@@ -2098,7 +2125,7 @@ func TestSendFinalizeResponse_CertDAOCreationFailure(t *testing.T) {
 	certPEM := []byte("test-cert-pem")
 
 	w := httptest.NewRecorder()
-	service.sendFinalizeResponse(ctx, orderDAO, order, account, time.Now(), serialNumber, certPEM, w)
+	service.sendFinalizeResponse(ctx, orderDAO, order, account, time.Now(), serialNumber, certPEM, nil, w)
 
 	assertErrorType(t, w, common.ErrTypeServerInternal, http.StatusInternalServerError)
 }
@@ -2127,7 +2154,7 @@ func TestSendFinalizeResponse_CertSaveFailure(t *testing.T) {
 	certPEM := []byte("test-cert-pem")
 
 	w := httptest.NewRecorder()
-	service.sendFinalizeResponse(ctx, orderDAO, order, account, time.Now(), serialNumber, certPEM, w)
+	service.sendFinalizeResponse(ctx, orderDAO, order, account, time.Now(), serialNumber, certPEM, nil, w)
 
 	assertErrorType(t, w, common.ErrTypeServerInternal, http.StatusInternalServerError)
 }
@@ -2176,7 +2203,7 @@ func TestSendFinalizeResponse_OrderSaveFailure(t *testing.T) {
 	certPEM := []byte("test-cert-pem")
 
 	w := httptest.NewRecorder()
-	service.sendFinalizeResponse(ctx, mockOrderDAO, order, account, time.Now(), serialNumber, certPEM, w)
+	service.sendFinalizeResponse(ctx, mockOrderDAO, order, account, time.Now(), serialNumber, certPEM, nil, w)
 
 	assertErrorType(t, w, common.ErrTypeServerInternal, http.StatusInternalServerError)
 }
@@ -2270,20 +2297,47 @@ func createEndorse01CSR(t *testing.T, template *x509.CertificateRequest, key cry
 	return createEndorse01CSRWithManufacturer(t, template, key, testEndorseTPMManufacturer)
 }
 
+// Model, firmware version and TPM specification an endorse-01 test device
+// asserts: swtpm's.
+const (
+	testEndorseTPMModel           = "SW   TPM"
+	testEndorseTPMFirmwareVersion = "8217.4131"
+)
+
+var testEndorseTPMSpecification = ca.TCGTPMSpecification{Family: "2.0", Level: 0, Revision: 138}
+
 // createEndorse01CSRWithManufacturer signs a certificate request whose
 // subjectAltName carries the template's DNS and IP names and a directoryName
-// asserting manufacturer. crypto/x509 drops the template's own names once a
-// subjectAltName extension is supplied, so all of them are encoded here.
+// asserting manufacturer, testEndorseTPMModel and
+// testEndorseTPMFirmwareVersion, and that carries the
+// testEndorseTPMSpecification attribute. crypto/x509 drops the template's own
+// names once a subjectAltName extension is supplied, so all of them are
+// encoded here.
 func createEndorse01CSRWithManufacturer(t *testing.T, template *x509.CertificateRequest, key crypto.Signer, manufacturer string) []byte {
 	t.Helper()
+	return createEndorse01CSRWithTPM(t, template, key, []pkix.AttributeTypeAndValue{
+		{Type: ca.OIDTCGAttributeTPMManufacturer, Value: manufacturer},
+		{Type: ca.OIDTCGAttributeTPMModel, Value: testEndorseTPMModel},
+		{Type: ca.OIDTCGAttributeTPMVersion, Value: testEndorseTPMFirmwareVersion},
+	}, &testEndorseTPMSpecification)
+}
+
+// createEndorse01CSRWithTPM signs an endorse-01 certificate request whose
+// subjectAltName directoryName holds tpmAttributes and that carries spec as
+// its TPM specification attribute (none when spec is nil).
+func createEndorse01CSRWithTPM(t *testing.T, template *x509.CertificateRequest, key crypto.Signer, tpmAttributes []pkix.AttributeTypeAndValue, spec *ca.TCGTPMSpecification) []byte {
+	t.Helper()
 	san, err := ca.BuildSubjectAltName(template.Subject, template.DNSNames, nil, template.IPAddresses, nil, nil,
-		[]pkix.Name{{ExtraNames: []pkix.AttributeTypeAndValue{
-			{Type: ca.OIDTCGAttributeTPMManufacturer, Value: manufacturer},
-		}}})
+		[]pkix.Name{{ExtraNames: tpmAttributes}})
 	require.NoError(t, err)
 
 	withSAN := *template
 	withSAN.ExtraExtensions = append(append([]pkix.Extension(nil), template.ExtraExtensions...), san)
+	if spec != nil {
+		specExt, err := ca.CreateTPMSpecificationExtension(*spec)
+		require.NoError(t, err)
+		withSAN.ExtraExtensions = append(withSAN.ExtraExtensions, specExt)
+	}
 	csrDER, err := x509.CreateCertificateRequest(rand.Reader, &withSAN, key)
 	require.NoError(t, err)
 	return csrDER
@@ -2298,6 +2352,9 @@ type endorse01Fixture struct {
 	account  *entities.ACMEAccount
 	order    *entities.ACMEOrder
 	orderDAO qrdbsdk.GenericDAO[*entities.ACMEOrder]
+	// endorsementRequest is the encoded QR request finalize presents;
+	// empty sends none.
+	endorsementRequest string
 }
 
 // newEndorse01Fixture creates the account and its ready endorse-01 order.
@@ -2354,7 +2411,10 @@ func (f *endorse01Fixture) bindEAB(t *testing.T, manufacturer string) {
 // finalize submits csrDER to the fixture's order.
 func (f *endorse01Fixture) finalize(t *testing.T, csrDER []byte) *httptest.ResponseRecorder {
 	t.Helper()
-	payload := OrderFinalizeRequest{CSR: base64.RawURLEncoding.EncodeToString(csrDER)}
+	payload := OrderFinalizeRequest{
+		CSR:                base64.RawURLEncoding.EncodeToString(csrDER),
+		EndorsementRequest: f.endorsementRequest,
+	}
 	url := fmt.Sprintf("%s/acme/orders/%d/finalize", f.service.baseRESTURI, f.order.ID)
 	req := createJWSRequest(t, f.service, f.key, url, payload, true, f.account.ID)
 	req = mux.SetURLVars(req, map[string]string{"id": fmt.Sprintf("%d", f.order.ID)})
@@ -2376,7 +2436,7 @@ func endorse01CSRKey(t *testing.T) *ecdsa.PrivateKey {
 // manufacturer code the device asserts must reach the EK certificate request.
 func TestOrderFinalizeHandler_Endorse01RecordsAssertedManufacturer(t *testing.T) {
 	f := newEndorse01Fixture(t)
-	template := &x509.CertificateRequest{Subject: pkix.Name{CommonName: "lab-node-5-ek"}}
+	template := &x509.CertificateRequest{Subject: pkix.Name{CommonName: "node-01-ek"}}
 
 	resp := f.finalize(t, createEndorse01CSR(t, template, endorse01CSRKey(t)))
 
@@ -2385,12 +2445,60 @@ func TestOrderFinalizeHandler_Endorse01RecordsAssertedManufacturer(t *testing.T)
 	assert.Equal(t, testEndorseTPMManufacturer, f.mockCA.lastEKRequest.TPMManufacturer)
 }
 
+// TestOrderFinalizeHandler_Endorse01RecordsTPMDescription_TCGEKProfile_3_2_9:
+// the TPM model and firmware version the device asserts (TCG EK Credential
+// Profile v2.6 §3.2.9) and its TPM specification attribute reach the EK
+// certificate request unchanged.
+func TestOrderFinalizeHandler_Endorse01RecordsTPMDescription_TCGEKProfile_3_2_9(t *testing.T) {
+	f := newEndorse01Fixture(t)
+	template := &x509.CertificateRequest{Subject: pkix.Name{CommonName: "node-01-ek"}}
+
+	resp := f.finalize(t, createEndorse01CSR(t, template, endorse01CSRKey(t)))
+
+	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+	require.NotNil(t, f.mockCA.lastEKRequest)
+	assert.Equal(t, testEndorseTPMModel, f.mockCA.lastEKRequest.TPMModel)
+	assert.Equal(t, testEndorseTPMFirmwareVersion, f.mockCA.lastEKRequest.TPMFirmwareVersion)
+	require.NotNil(t, f.mockCA.lastEKRequest.TPMSpecification)
+	assert.Equal(t, testEndorseTPMSpecification, *f.mockCA.lastEKRequest.TPMSpecification)
+}
+
+// TestOrderFinalizeHandler_Endorse01RefusesMissingTPMDescription_TCGEKProfile_3_2_9:
+// a request without the TPM model, firmware version (§3.2.9) or TPM
+// specification attribute is refused with badCSR and nothing is issued; the
+// CA never defaults them.
+func TestOrderFinalizeHandler_Endorse01RefusesMissingTPMDescription_TCGEKProfile_3_2_9(t *testing.T) {
+	template := &x509.CertificateRequest{Subject: pkix.Name{CommonName: "node-01-ek"}}
+	manufacturer := pkix.AttributeTypeAndValue{Type: ca.OIDTCGAttributeTPMManufacturer, Value: testEndorseTPMManufacturer}
+	model := pkix.AttributeTypeAndValue{Type: ca.OIDTCGAttributeTPMModel, Value: testEndorseTPMModel}
+	firmware := pkix.AttributeTypeAndValue{Type: ca.OIDTCGAttributeTPMVersion, Value: testEndorseTPMFirmwareVersion}
+	cases := []struct {
+		name       string
+		attributes []pkix.AttributeTypeAndValue
+		spec       *ca.TCGTPMSpecification
+	}{
+		{"no model", []pkix.AttributeTypeAndValue{manufacturer, firmware}, &testEndorseTPMSpecification},
+		{"no firmware version", []pkix.AttributeTypeAndValue{manufacturer, model}, &testEndorseTPMSpecification},
+		{"no TPM specification", []pkix.AttributeTypeAndValue{manufacturer, model, firmware}, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newEndorse01Fixture(t)
+
+			resp := f.finalize(t, createEndorse01CSRWithTPM(t, template, endorse01CSRKey(t), tc.attributes, tc.spec))
+
+			assertErrorType(t, resp, common.ErrTypeBadCSR, http.StatusBadRequest)
+			assert.Nil(t, f.mockCA.lastEKRequest)
+		})
+	}
+}
+
 // TestOrderFinalizeHandler_Endorse01RefusesMissingOrMalformedManufacturer
 // covers the error paths: without a well-formed code the EK certificate would
 // name no TPM, so finalize is refused with badCSR, nothing is issued, and the
 // order stays ready for a corrected request.
 func TestOrderFinalizeHandler_Endorse01RefusesMissingOrMalformedManufacturer(t *testing.T) {
-	template := &x509.CertificateRequest{Subject: pkix.Name{CommonName: "lab-node-5-ek"}}
+	template := &x509.CertificateRequest{Subject: pkix.Name{CommonName: "node-01-ek"}}
 
 	t.Run("missing", func(t *testing.T) {
 		f := newEndorse01Fixture(t)
@@ -2420,7 +2528,7 @@ func TestOrderFinalizeHandler_Endorse01RefusesMissingOrMalformedManufacturer(t *
 // an operator who registered the device with a manufacturer code limits what
 // the device may assert.
 func TestOrderFinalizeHandler_Endorse01ManufacturerBoundByEAB(t *testing.T) {
-	template := &x509.CertificateRequest{Subject: pkix.Name{CommonName: "lab-node-5-ek"}}
+	template := &x509.CertificateRequest{Subject: pkix.Name{CommonName: "node-01-ek"}}
 
 	t.Run("matching", func(t *testing.T) {
 		f := newEndorse01Fixture(t)

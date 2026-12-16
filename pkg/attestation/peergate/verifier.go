@@ -56,7 +56,21 @@ type VerifierConfig struct {
 	// checked. Only absence is admitted: stored evidence is verified as
 	// always and a peer whose quote fails is refused.
 	AdmitUnattested bool
+
+	// Anchors, when set, supplies the live device identity (IDevID) issuer
+	// roots. With DeviceIdentity set it is authoritative: it is the device
+	// pool when DeviceIdentity.Anchors is nil, and otherwise the connection
+	// certificate must verify under both, so the embedder's pool can only
+	// narrow it. It never fills Policy.Anchors: an IDevID issuer is not an
+	// attestation key issuer. It is consulted on each verification, so a
+	// root withdrawn from it refuses the next peer; an error from it leaves
+	// the verifier undecided.
+	Anchors AnchorSource
 }
+
+// AnchorSource returns the current trust anchors, e.g. a persisted
+// trust-root store's roots of one purpose.
+type AnchorSource func(ctx context.Context) (*x509.CertPool, error)
 
 // Verifier is go-xkms's go-qrdb PeerAttestationVerifier: it judges the
 // evidence the Collector stored for the peer on a gated connection.
@@ -67,6 +81,13 @@ type Verifier struct {
 	engine          peer.Verifier
 	admitUnattested bool
 	now             func() time.Time
+
+	// anchors is the live device identity issuer pool, read per
+	// verification. deviceFromSource marks a device policy whose pool the
+	// configuration left nil, so the live pool is its only pool; otherwise
+	// the configured pool is a restriction checked on top of the live one.
+	anchors          AnchorSource
+	deviceFromSource bool
 }
 
 // Compile-time check that Verifier satisfies go-qrdb's attested-caller seam.
@@ -79,6 +100,15 @@ var _ qrdbsdk.PeerAttestationVerifier = (*Verifier)(nil)
 func NewVerifier(cfg VerifierConfig, opts ...Option) (*Verifier, error) {
 	if cfg.Store == nil {
 		return nil, &ConfigError{Field: "Store", Reason: "an evidence store is required"}
+	}
+	// The anchor source holds device identity issuers. It never fills the
+	// quote policy's attestation key pool: an IDevID issuer is not an AK
+	// issuer, so the AK anchors are always the embedder's own.
+	deviceFromSource := cfg.DeviceIdentity != nil && cfg.DeviceIdentity.Anchors == nil && cfg.Anchors != nil
+	if deviceFromSource {
+		device := *cfg.DeviceIdentity
+		device.Anchors = x509.NewCertPool()
+		cfg.DeviceIdentity = &device
 	}
 	if cfg.Policy.Anchors == nil {
 		return nil, &ConfigError{Field: "Policy.Anchors", Reason: "no attestation key anchors; no quote could ever verify"}
@@ -103,11 +133,17 @@ func NewVerifier(cfg VerifierConfig, opts ...Option) (*Verifier, error) {
 	}
 
 	v := &Verifier{
-		store:           cfg.Store,
-		policy:          cfg.Policy,
-		engine:          engine,
-		admitUnattested: cfg.AdmitUnattested,
-		now:             settings.now,
+		store:            cfg.Store,
+		policy:           cfg.Policy,
+		engine:           engine,
+		admitUnattested:  cfg.AdmitUnattested,
+		now:              settings.now,
+		deviceFromSource: deviceFromSource,
+	}
+	if cfg.DeviceIdentity != nil {
+		// The live store is authoritative for device identity issuers
+		// whether or not the embedder also supplied a pool.
+		v.anchors = cfg.Anchors
 	}
 	if cfg.DeviceIdentity != nil {
 		device := *cfg.DeviceIdentity
@@ -201,6 +237,24 @@ func (v *Verifier) VerifyPeer(ctx context.Context, attested qrdbsdk.AttestedPeer
 	}
 
 	policy := v.policy
+	device := v.device
+	var live *peer.DevIDPolicy
+	if v.anchors != nil {
+		pool, err := v.anchors(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if pool == nil {
+			pool = x509.NewCertPool()
+		}
+		current := *v.device
+		current.Anchors = pool
+		if v.deviceFromSource {
+			device = &current
+		} else {
+			live = &current
+		}
+	}
 	policy.ChannelBinding = record.ChannelBinding
 	verdict, err := v.engine.Verify(ctx, record.Evidence, policy)
 	if err != nil {
@@ -210,9 +264,20 @@ func (v *Verifier) VerifyPeer(ctx context.Context, attested qrdbsdk.AttestedPeer
 	if !verdict.Passed {
 		j.fail(verdict.Failure, verdict.Reason)
 	}
-	if v.device != nil {
-		if err := v.checkDevice(ctx, attested.Certificate, record.Evidence.AKCertificatePEM, j); err != nil {
+	if device != nil {
+		if err := checkDevice(ctx, *device, attested.Certificate, record.Evidence.AKCertificatePEM, j); err != nil {
 			return nil, err
+		}
+	}
+	if live != nil {
+		// The embedder's pool admitted the credential; its issuer must
+		// also still be a live root in the store.
+		if err := peer.VerifyIDevID(ctx, attested.Certificate, *live); err != nil {
+			var credential *peer.DevIDError
+			if !errors.As(err, &credential) {
+				return nil, err
+			}
+			j.fail(peer.FailureAbsence, "the device identity issuer is not a live root of the trust-root store: "+credential.Reason)
 		}
 	}
 
@@ -233,8 +298,8 @@ func (v *Verifier) VerifyPeer(ctx context.Context, attested qrdbsdk.AttestedPeer
 // an absence; two well-formed credentials naming different TPMs is the relay
 // this check exists for, and is cryptographic. It returns an error only when
 // the device policy cannot be evaluated or the context is done.
-func (v *Verifier) checkDevice(ctx context.Context, connection *x509.Certificate, akPEM []byte, j *judgment) error {
-	if err := peer.VerifyIDevID(ctx, connection, *v.device); err != nil {
+func checkDevice(ctx context.Context, device peer.DevIDPolicy, connection *x509.Certificate, akPEM []byte, j *judgment) error {
+	if err := peer.VerifyIDevID(ctx, connection, device); err != nil {
 		var credential *peer.DevIDError
 		if !errors.As(err, &credential) {
 			return err

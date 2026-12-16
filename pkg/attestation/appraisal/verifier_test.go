@@ -22,6 +22,7 @@ import (
 	"crypto/sha256"
 	"crypto/sha512"
 	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"strings"
 	"testing"
@@ -378,6 +379,201 @@ func TestVerifier_EndorsementValidation(t *testing.T) {
 	}
 	if _, err := w.app.PutEndorsement(w.ctx, w.tenant, nil); !errors.Is(err, ErrNilRequest) {
 		t.Fatalf("nil: %v", err)
+	}
+}
+
+// TestVerifier_EndorsementStoresOnlyTheCertificate checks that an upload
+// carrying any PEM block beyond its one certificate is refused, and that a
+// plain certificate is stored as its re-encoded DER.
+func TestVerifier_EndorsementStoresOnlyTheCertificate(t *testing.T) {
+	w := newVerifierWorld(t)
+	keyBlock := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte("secret key material")})
+	extra := append(append([]byte{}, w.akCA.CertificatePEM()...), keyBlock...)
+	req := &PutEndorsementRequest{Name: "extra", Kind: EndorsementAKRoot, CertificatePEM: extra}
+	if _, err := w.app.PutEndorsement(w.ctx, w.tenant, req); !errors.Is(err, ErrEndorsementInvalid) {
+		t.Fatalf("certificate + private key: %v, want %v", err, ErrEndorsementInvalid)
+	}
+	pub, err := w.rvCA.PublicKeyPEM()
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyReq := &PutEndorsementRequest{Name: "extra-key", Kind: EndorsementReferenceSigner, PublicKeyPEM: append(append([]byte{}, pub...), keyBlock...)}
+	if _, err := w.app.PutEndorsement(w.ctx, w.tenant, keyReq); !errors.Is(err, ErrEndorsementInvalid) {
+		t.Fatalf("public key + private key: %v, want %v", err, ErrEndorsementInvalid)
+	}
+
+	block, _ := pem.Decode(w.akCA.CertificatePEM())
+	padded := append([]byte("leading text\n"), w.akCA.CertificatePEM()...)
+	if _, err := w.app.PutEndorsement(w.ctx, w.tenant, &PutEndorsementRequest{Name: "plain", Kind: EndorsementAKRoot, CertificatePEM: padded}); err != nil {
+		t.Fatalf("plain certificate: %v", err)
+	}
+	list, err := w.app.ListEndorsements(w.ctx, w.tenant, &ListEndorsementsRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: block.Bytes})
+	for _, e := range list.Endorsements {
+		if e.Name == "extra" || e.Name == "extra-key" {
+			t.Fatalf("refused endorsement %q was stored", e.Name)
+		}
+		if e.Name == "plain" {
+			if !bytes.Equal(e.CertificatePEM, want) {
+				t.Fatalf("stored certificate = %q, want the re-encoded DER", e.CertificatePEM)
+			}
+			return
+		}
+	}
+	t.Fatal("plain certificate not listed")
+}
+
+func TestVerifier_ListEndorsementsRedactsLegacyPrivateMaterial(t *testing.T) {
+	w := newVerifierWorld(t)
+	keyBlock := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte("secret key material")})
+	mixed := append(append([]byte{}, w.akCA.CertificatePEM()...), keyBlock...)
+	if err := w.app.store.PutEndorsement(w.ctx, w.tenant, &Endorsement{Name: "legacy", Kind: EndorsementAKRoot, CertificatePEM: mixed}); err != nil {
+		t.Fatal(err)
+	}
+	pub, err := w.rvCA.PublicKeyPEM()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mixedKey := append(append([]byte{}, pub...), keyBlock...)
+	if err := w.app.store.PutEndorsement(w.ctx, w.tenant, &Endorsement{Name: "legacy-key", Kind: EndorsementReferenceSigner, PublicKeyPEM: mixedKey}); err != nil {
+		t.Fatal(err)
+	}
+	list, err := w.app.ListEndorsements(w.ctx, w.tenant, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Endorsements) != 2 {
+		t.Fatalf("listed %d endorsements, want 2", len(list.Endorsements))
+	}
+	block, _ := pem.Decode(w.akCA.CertificatePEM())
+	for _, e := range list.Endorsements {
+		for _, material := range [][]byte{e.CertificatePEM, e.PublicKeyPEM} {
+			if bytes.Contains(material, []byte("PRIVATE KEY")) || bytes.Contains(material, []byte("secret key material")) {
+				t.Fatalf("endorsement %q lists private key material: %q", e.Name, material)
+			}
+		}
+		switch e.Name {
+		case "legacy":
+			if want := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: block.Bytes}); !bytes.Equal(e.CertificatePEM, want) {
+				t.Fatalf("legacy certificate = %q, want the re-encoded certificate", e.CertificatePEM)
+			}
+		case "legacy-key":
+			if !bytes.Contains(e.PublicKeyPEM, []byte("PUBLIC KEY")) {
+				t.Fatalf("legacy public key = %q, want the public key block", e.PublicKeyPEM)
+			}
+		}
+	}
+}
+
+// A legacy endorsement lists only the object appraisal uses: the first PEM
+// block, or the whole value read as DER when it holds no PEM.
+func TestVerifier_ListEndorsementsListsTheEffectiveLegacyObject(t *testing.T) {
+	w := newVerifierWorld(t)
+	akBlock, _ := pem.Decode(w.akCA.CertificatePEM())
+	wantAK := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: akBlock.Bytes})
+	pub, err := w.rvCA.PublicKeyPEM()
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyBlock, _ := pem.Decode(pub)
+	wantKey := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: keyBlock.Bytes})
+	trailing := append(append([]byte{}, w.akCA.CertificatePEM()...), w.rvCA.CertificatePEM()...)
+	trailingKey := append(append([]byte{}, pub...), pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: []byte("not a key")})...)
+	legacy := []*Endorsement{
+		{Name: "raw-der", Kind: EndorsementAKRoot, CertificatePEM: akBlock.Bytes},
+		{Name: "trailing", Kind: EndorsementAKRoot, CertificatePEM: trailing},
+		{Name: "raw-der-key", Kind: EndorsementReferenceSigner, PublicKeyPEM: keyBlock.Bytes},
+		{Name: "trailing-key", Kind: EndorsementReferenceSigner, PublicKeyPEM: trailingKey},
+	}
+	for _, e := range legacy {
+		if err := w.app.store.PutEndorsement(w.ctx, w.tenant, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list, err := w.app.ListEndorsements(w.ctx, w.tenant, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Endorsements) != len(legacy) {
+		t.Fatalf("listed %d endorsements, want %d", len(list.Endorsements), len(legacy))
+	}
+	for _, e := range list.Endorsements {
+		switch e.Name {
+		case "raw-der", "trailing":
+			if !bytes.Equal(e.CertificatePEM, wantAK) {
+				t.Fatalf("%s certificate = %q, want only the effective certificate", e.Name, e.CertificatePEM)
+			}
+		case "raw-der-key", "trailing-key":
+			if !bytes.Equal(e.PublicKeyPEM, wantKey) {
+				t.Fatalf("%s public key = %q, want only the effective key", e.Name, e.PublicKeyPEM)
+			}
+		}
+	}
+}
+
+// TestVerifier_AppraiseQuoteBoundsPCRSet checks that the shared appraisal
+// path refuses a PCR set larger than a TPM's bank or naming an index outside
+// it, before any copy or diagnostic is built from it.
+func TestVerifier_AppraiseQuoteBoundsPCRSet(t *testing.T) {
+	w := newVerifierWorld(t)
+	w.endorse(t)
+	value := make([]byte, sha256.Size)
+	oversized := make(map[uint32][]byte, 4096)
+	for i := uint32(0); i < 4096; i++ {
+		oversized[i] = value
+	}
+	cases := map[string]map[uint32][]byte{
+		"oversized":    oversized,
+		"out of range": {0: value, 1 << 30: value},
+	}
+	for name, pcrs := range cases {
+		result, err := w.app.AppraiseQuote(w.ctx, w.tenant, &AppraiseQuoteRequest{
+			AKCertificatePEM: w.ak.CertificatePEM(),
+			Nonce:            []byte("n"),
+			PCRs:             pcrs,
+			ReferenceValues:  "golden",
+		})
+		if err != nil {
+			t.Fatalf("%s: %v, want an attestation result", name, err)
+		}
+		if result.Verified || !result.CryptographicFailure || outcomeOf(result, AppraisalCheckQuote) != AppraisalForged {
+			t.Fatalf("%s: result = %+v, want a forged quote check", name, result)
+		}
+		if outcomeOf(result, AppraisalCheckAKCertificate) != AppraisalPass {
+			t.Fatalf("%s: the AK certificate verdict is kept", name)
+		}
+		for _, check := range result.Checks {
+			if len(check.Reason) > 512 {
+				t.Fatalf("%s: %s diagnostic is %d bytes", name, check.Name, len(check.Reason))
+			}
+		}
+	}
+}
+
+func TestVerifier_OutOfRangePCRKeepsEarlierVerdicts(t *testing.T) {
+	w := newVerifierWorld(t)
+	w.endorse(t)
+	value := make([]byte, sha256.Size)
+	result, err := w.app.AppraiseQuote(w.ctx, w.tenant, &AppraiseQuoteRequest{
+		AKCertificatePEM: []byte("-----BEGIN CERTIFICATE-----\nZm9yZ2Vk\n-----END CERTIFICATE-----\n"),
+		Nonce:            []byte("n"),
+		PCRs:             map[uint32][]byte{0: value, 99: value},
+		ReferenceValues:  "golden",
+	})
+	if err != nil {
+		t.Fatalf("AppraiseQuote: %v, want an attestation result", err)
+	}
+	if result.Verified || !result.CryptographicFailure {
+		t.Fatalf("result = %+v, want a cryptographic failure", result)
+	}
+	if outcomeOf(result, AppraisalCheckAKCertificate) != AppraisalForged {
+		t.Fatalf("result = %+v, want the forged AK certificate verdict kept", result)
+	}
+	if outcomeOf(result, AppraisalCheckQuote) != AppraisalForged {
+		t.Fatalf("result = %+v, want the out-of-range PCR set reported as a failed quote check", result)
 	}
 }
 

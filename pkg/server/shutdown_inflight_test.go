@@ -113,7 +113,7 @@ func TestShutdown_DrainsInFlightRequestBeforeClosingStorage(t *testing.T) {
 	require.NoError(t, err)
 
 	ports.Release(t)
-	server, err = New(cfg, WithExtraModules(probe))
+	server, err = newServerWithCleanup(t, cfg, WithExtraModules(probe))
 	require.NoError(t, err)
 
 	caPEM, err := os.ReadFile(caFile)
@@ -130,7 +130,7 @@ func TestShutdown_DrainsInFlightRequestBeforeClosingStorage(t *testing.T) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
 		fmt.Sprintf("https://localhost:%d/admin/inflight", restPort), nil)
 	require.NoError(t, err)
-	req.Header.Set("Authorization", "Bearer "+mintTestSessionJWT(t))
+	req.Header.Set("Authorization", "Bearer "+mintTestSessionJWT(t, server))
 
 	requestDone := make(chan error, 1)
 	go func() {
