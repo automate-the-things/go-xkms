@@ -17,6 +17,7 @@ package ca
 
 import (
 	"context"
+	"fmt"
 	"crypto"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -62,17 +63,32 @@ type kubeClusterCA struct {
 // certificates, its subject naming the tenant as its one OU.
 func kubeCluster(t *testing.T, c *CA, tenant string) *kubeClusterCA {
 	t.Helper()
-	return kubeIssuerCert(t, c, &x509.Certificate{
-		Subject:               pkix.Name{CommonName: "cluster " + tenant, OrganizationalUnit: []string{tenant}},
+	return kubeRoleCA(t, c, tenant, kubernetesRoleCluster)
+}
+
+// kubeRoleCA issues, under c, a Kubernetes CA of role for tenant, as
+// docs/kubernetes-pki prescribes: the tenant as its one OU, the role as its
+// certificate policy, and the tenant recorded in c's store.
+func kubeRoleCA(t *testing.T, c *CA, tenant string, role kubernetesCARole) *kubeClusterCA {
+	t.Helper()
+	return kubeIssuerCert(t, c, kubeRoleCATemplate(tenant, role), tenant)
+}
+
+// kubeRoleCATemplate is the certificate template of a Kubernetes CA of role
+// for tenant.
+func kubeRoleCATemplate(tenant string, role kubernetesCARole) *x509.Certificate {
+	return &x509.Certificate{
+		Subject:               pkix.Name{CommonName: role.String() + " " + tenant, OrganizationalUnit: []string{tenant}},
 		IsCA:                  true,
 		BasicConstraintsValid: true,
 		MaxPathLenZero:        true,
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
-	})
+		Policies:              []x509.OID{kubernetesCARolePolicy(role)},
+	}
 }
 
 // kubeIssuerCert signs template with c's issuing key over a fresh P-256 key.
-func kubeIssuerCert(t *testing.T, c *CA, template *x509.Certificate) *kubeClusterCA {
+func kubeIssuerCert(t *testing.T, c *CA, template *x509.Certificate, tenant string) *kubeClusterCA {
 	t.Helper()
 	signer, err := c.getSigner(context.Background())
 	if err != nil {
@@ -87,11 +103,38 @@ func kubeIssuerCert(t *testing.T, c *CA, template *x509.Certificate) *kubeCluste
 		t.Fatal(err)
 	}
 	template.SerialNumber = serial
-	template.NotBefore = time.Now().Add(-time.Minute)
-	template.NotAfter = parent.NotAfter
+	if template.NotAfter.IsZero() {
+		template.NotBefore = time.Now().Add(-time.Minute)
+		template.NotAfter = parent.NotAfter
+	}
 	der, err := x509.CreateCertificate(rand.Reader, template, parent, key.Public(), signer)
 	if err != nil {
 		t.Fatalf("issue cluster CA: %v", err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tenant != "" {
+		if err := c.recordCertTenant(context.Background(), serial, tenant); err != nil {
+			t.Fatalf("record tenant: %v", err)
+		}
+	}
+	return &kubeClusterCA{key: key, cert: cert}
+}
+
+// kubeSelfMadeCA is a Kubernetes CA of role for tenant that the caller made
+// itself: well-formed, but it does not chain to the CA.
+func kubeSelfMadeCA(t *testing.T, tenant string, role kubernetesCARole) *kubeClusterCA {
+	t.Helper()
+	key := newECKey(t, elliptic.P256())
+	template := kubeRoleCATemplate(tenant, role)
+	template.SerialNumber = big.NewInt(7)
+	template.NotBefore = time.Now().Add(-time.Minute)
+	template.NotAfter = time.Now().Add(time.Hour)
+	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+	if err != nil {
+		t.Fatalf("self-made CA: %v", err)
 	}
 	cert, err := x509.ParseCertificate(der)
 	if err != nil {
@@ -232,7 +275,10 @@ func TestKubernetesClient_SubjectMustComeWholeFromIssuer(t *testing.T) {
 	if !slices.Equal(cert.Subject.OrganizationalUnit, []string{testTenant}) {
 		t.Errorf("OU = %v, want the tenant", cert.Subject.OrganizationalUnit)
 	}
-	other, err := KubernetesClientSubject("alice", nil, "other-tenant")
+	// Stamping replaces OU[0] only: the groups keep the issuer's order,
+	// which is not sorted, and the user stays the CN.
+	groups := []string{"zeta", "alpha", "mid"}
+	other, err := KubernetesClientSubject("alice", groups, "other-tenant")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,6 +288,9 @@ func TestKubernetesClient_SubjectMustComeWholeFromIssuer(t *testing.T) {
 	}
 	if !slices.Equal(oc.Subject.OrganizationalUnit, []string{testTenant}) {
 		t.Errorf("OU = %v, want the caller's tenant in place of the one named", oc.Subject.OrganizationalUnit)
+	}
+	if user, got, err := apiServerUser(t, k.cert, oc); err != nil || user != "alice" || !slices.Equal(got, groups) {
+		t.Errorf("after stamping: authenticated as %q %v (%v), want alice %v in order", user, got, err, groups)
 	}
 }
 
@@ -336,9 +385,10 @@ func TestKubernetesClient_ApplyRefusesForeignTenant(t *testing.T) {
 			}
 		})
 	}
-	k := kubeCluster(t, setupTestCA(t), testTenant)
+	c := setupTestCA(t)
+	k := kubeCluster(t, c, testTenant)
 	template := &x509.Certificate{RawSubject: own, PublicKey: key.Public()}
-	if err := NewKubernetesClientProfile().Apply(template, &CertificateRequest{TenantID: testTenant, Signer: k.key, IssuerCert: k.cert}); err != nil {
+	if err := NewKubernetesClientProfile().Apply(template, &CertificateRequest{TenantID: testTenant, Signer: k.key, IssuerCert: k.cert, issuingCA: c}); err != nil {
 		t.Fatalf("own tenant refused: %v", err)
 	}
 }
@@ -533,13 +583,48 @@ func TestKubernetesProfiles_IssuerMustBeTenantClusterCA(t *testing.T) {
 		Subject:               pkix.Name{CommonName: "leaf", OrganizationalUnit: []string{testTenant}},
 		BasicConstraintsValid: true,
 		KeyUsage:              x509.KeyUsageDigitalSignature,
-	})
+		Policies:              []x509.OID{kubernetesCARolePolicy(kubernetesRoleCluster)},
+	}, testTenant)
 	noTenant := kubeIssuerCert(t, c, &x509.Certificate{
 		Subject:               pkix.Name{CommonName: "cluster"},
 		IsCA:                  true,
 		BasicConstraintsValid: true,
 		KeyUsage:              x509.KeyUsageCertSign,
-	})
+		Policies:              []x509.OID{kubernetesCARolePolicy(kubernetesRoleCluster)},
+	}, testTenant)
+	// Issued by the CA with the tenant's OU, but recorded for no tenant (as
+	// IssueSubordinateCA records) or for another one.
+	noRecord := kubeIssuerCert(t, c, kubeRoleCATemplate(testTenant, kubernetesRoleCluster), "")
+	otherRecord := kubeIssuerCert(t, c, kubeRoleCATemplate(testTenant, kubernetesRoleCluster), "other-tenant")
+	selfMade := kubeSelfMadeCA(t, testTenant, kubernetesRoleCluster)
+	revoked := kubeCluster(t, c, testTenant)
+	if err := c.Revoke(context.Background(), revoked.cert.SerialNumber, 1); err != nil {
+		t.Fatalf("revoke: %v", err)
+	}
+	expiredTemplate := kubeRoleCATemplate(testTenant, kubernetesRoleCluster)
+	expiredTemplate.NotBefore = time.Now().Add(-2 * time.Hour)
+	expiredTemplate.NotAfter = time.Now().Add(-time.Hour)
+	expired := kubeIssuerCert(t, c, expiredTemplate, testTenant)
+	noRoleTemplate := kubeRoleCATemplate(testTenant, kubernetesRoleCluster)
+	noRoleTemplate.Policies = nil
+	noRole := kubeIssuerCert(t, c, noRoleTemplate, testTenant)
+	twoRolesTemplate := kubeRoleCATemplate(testTenant, kubernetesRoleCluster)
+	twoRolesTemplate.Policies = append(twoRolesTemplate.Policies, kubernetesCARolePolicy(kubernetesRoleServing))
+	twoRoles := kubeIssuerCert(t, c, twoRolesTemplate, testTenant)
+	unknownRole := kubeIssuerCert(t, c, &x509.Certificate{
+		Subject:               pkix.Name{CommonName: "cluster", OrganizationalUnit: []string{testTenant}},
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign,
+		Policies:              []x509.OID{kubernetesCARolePolicy(9)},
+	}, testTenant)
+	c.mu.RLock()
+	caCert := c.getIssuingCertificate()
+	c.mu.RUnlock()
+	caSigner, err := c.getSigner(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
 	key := newECKey(t, elliptic.P256())
 	csr := kubeCSR(t, key, pkix.Name{}, nil, nil, nil)
 	issuers := map[string]struct {
@@ -552,6 +637,15 @@ func TestKubernetesProfiles_IssuerMustBeTenantClusterCA(t *testing.T) {
 		"not a CA":                          {notCA.key, notCA.cert},
 		"issuer names no tenant":            {noTenant.key, noTenant.cert},
 		"signer is not the issuer's key":    {newECKey(t, elliptic.P256()), k.cert},
+		"CA's own key and certificate":      {caSigner, caCert},
+		"no tenant record":                  {noRecord.key, noRecord.cert},
+		"recorded for another tenant":       {otherRecord.key, otherRecord.cert},
+		"self-made, not chaining to the CA": {selfMade.key, selfMade.cert},
+		"revoked":                           {revoked.key, revoked.cert},
+		"expired":                           {expired.key, expired.cert},
+		"no role":                           {noRole.key, noRole.cert},
+		"two roles":                         {twoRoles.key, twoRoles.cert},
+		"unknown role":                      {unknownRole.key, unknownRole.cert},
 	}
 	for name, issuer := range issuers {
 		t.Run("client "+name, func(t *testing.T) {
@@ -610,5 +704,169 @@ func TestKubernetesClient_OtherTenantsClusterRefusesCertificate(t *testing.T) {
 	}
 	if user, groups, err := apiServerUser(t, k.cert, cert); err == nil {
 		t.Fatalf("this tenant's cluster authenticated another tenant's certificate as %q %v", user, groups)
+	}
+}
+
+
+// TestKubernetesProfiles_RoleProfileReservedTenant is the one table over
+// the issuing CA's role x profile x reserved identity x tenant
+// (docs/kubernetes-pki, "Kubernetes CA roles"). Every row is a cell of
+// role x profile x identity x permission under an issuer of the caller's
+// tenant: an allowed cell issues, a refused cell returns its named error.
+// Each row then runs under every issuer that is not the caller's tenant's
+// Kubernetes CA of that role (another tenant's, one recorded for another
+// tenant, one the caller made itself), and every one is refused with
+// ErrKubernetesIssuer whatever the cell.
+func TestKubernetesProfiles_RoleProfileReservedTenant(t *testing.T) {
+	c := setupTestCA(t)
+	key := newECKey(t, elliptic.P256())
+	csr := kubeCSR(t, key, pkix.Name{}, nil, nil, nil)
+	roles := []kubernetesCARole{kubernetesRoleCluster, kubernetesRoleFrontProxy, kubernetesRoleServing}
+	type issuer struct {
+		name string
+		ca   *kubeClusterCA
+	}
+	own := map[kubernetesCARole]*kubeClusterCA{}
+	foreign := map[kubernetesCARole][]issuer{}
+	for _, role := range roles {
+		own[role] = kubeRoleCA(t, c, testTenant, role)
+		foreign[role] = []issuer{
+			{"another tenant's CA", kubeRoleCA(t, c, "other-tenant", role)},
+			{"tenant's OU, recorded for another tenant", kubeIssuerCert(t, c, kubeRoleCATemplate(testTenant, role), "other-tenant")},
+			{"self-made, not chaining to the CA", kubeSelfMadeCA(t, testTenant, role)},
+		}
+	}
+	const (
+		client  = ProfileNameKubernetesClient
+		serving = ProfileNameKubernetesServing
+	)
+	var (
+		plain   = []string{"dev", "ops"}
+		masters = []string{"dev", "system:masters"}
+		kubeadm = []string{"kubeadm:cluster-admins"}
+		cluster = kubernetesRoleCluster
+		proxy   = kubernetesRoleFrontProxy
+		serve   = kubernetesRoleServing
+	)
+	rows := []struct {
+		role       kubernetesCARole
+		profile    string
+		user       string
+		groups     []string
+		permission bool
+		want       error
+	}{
+		// cluster CA: clients, reserved identities with the permission, serving.
+		{cluster, client, "alice", plain, false, nil},
+		{cluster, client, "alice", plain, true, nil},
+		{cluster, client, "alice", masters, false, ErrKubernetesReservedIdentity},
+		{cluster, client, "alice", masters, true, nil},
+		{cluster, client, "alice", kubeadm, false, ErrKubernetesReservedIdentity},
+		{cluster, client, "alice", kubeadm, true, nil},
+		{cluster, client, "system:kube-scheduler", nil, false, ErrKubernetesReservedIdentity},
+		{cluster, client, "system:kube-scheduler", nil, true, nil},
+		{cluster, serving, "", nil, false, nil},
+		{cluster, serving, "", nil, true, nil},
+		// front-proxy CA: every client needs the permission; never serving.
+		{proxy, client, "front-proxy-client", nil, false, ErrKubernetesReservedIdentity},
+		{proxy, client, "front-proxy-client", nil, true, nil},
+		{proxy, client, "alice", plain, false, ErrKubernetesReservedIdentity},
+		{proxy, client, "alice", plain, true, nil},
+		{proxy, client, "alice", masters, false, ErrKubernetesReservedIdentity},
+		{proxy, client, "alice", masters, true, nil},
+		{proxy, client, "alice", kubeadm, false, ErrKubernetesReservedIdentity},
+		{proxy, client, "alice", kubeadm, true, nil},
+		{proxy, serving, "", nil, false, ErrKubernetesIssuer},
+		{proxy, serving, "", nil, true, ErrKubernetesIssuer},
+		// serving CA: serving only, never a client.
+		{serve, client, "alice", plain, false, ErrKubernetesIssuer},
+		{serve, client, "alice", plain, true, ErrKubernetesIssuer},
+		{serve, client, "alice", masters, false, ErrKubernetesIssuer},
+		{serve, client, "alice", masters, true, ErrKubernetesIssuer},
+		{serve, client, "alice", kubeadm, false, ErrKubernetesIssuer},
+		{serve, client, "alice", kubeadm, true, ErrKubernetesIssuer},
+		{serve, serving, "", nil, false, nil},
+		{serve, serving, "", nil, true, nil},
+	}
+	sign := func(ca *kubeClusterCA, profile, user string, groups []string, permission bool) (*x509.Certificate, error) {
+		opts := &SignOptions{
+			TenantID: testTenant, Signer: ca.key, IssuerCert: ca.cert, Profile: profile,
+			KubernetesReservedIdentity: permission,
+		}
+		if profile == client {
+			opts.RawSubject = kubeClientSubject(t, user, groups)
+		} else {
+			opts.SANS = &SubjectAlternativeNames{DNS: []string{"kube-apiserver"}}
+		}
+		return c.SignCSR(context.Background(), csr, opts)
+	}
+	for _, row := range rows {
+		name := fmt.Sprintf("%s CA/%s/%s %v/permission=%t", row.role, row.profile, row.user, row.groups, row.permission)
+		t.Run(name, func(t *testing.T) {
+			ca := own[row.role]
+			cert, err := sign(ca, row.profile, row.user, row.groups, row.permission)
+			if row.want != nil {
+				if !errors.Is(err, row.want) {
+					t.Fatalf("err = %v, want %v", err, row.want)
+				}
+			} else {
+				if err != nil {
+					t.Fatalf("refused: %v", err)
+				}
+				if row.profile == client {
+					user, groups, err := apiServerUser(t, ca.cert, cert)
+					if err != nil || user != row.user || !slices.Equal(groups, row.groups) {
+						t.Fatalf("authenticated as %q %v (%v), want %q %v", user, groups, err, row.user, row.groups)
+					}
+				} else if !slices.Equal(cert.ExtKeyUsage, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}) {
+					t.Fatalf("EKU = %v, want serverAuth only", cert.ExtKeyUsage)
+				}
+			}
+			for _, f := range foreign[row.role] {
+				if _, err := sign(f.ca, row.profile, row.user, row.groups, row.permission); !errors.Is(err, ErrKubernetesIssuer) {
+					t.Errorf("under %s: err = %v, want ErrKubernetesIssuer", f.name, err)
+				}
+			}
+		})
+	}
+}
+
+// TestKubernetesClient_ReservedLifetime: a client certificate that names a
+// reserved identity, or that a front-proxy CA issues, lives at most a day,
+// because the API server checks no revocation of client certificates; an
+// ordinary client keeps the profile's 30-day maximum.
+func TestKubernetesClient_ReservedLifetime(t *testing.T) {
+	c := setupTestCA(t)
+	key := newECKey(t, elliptic.P256())
+	csr := kubeCSR(t, key, pkix.Name{}, nil, nil, nil)
+	cluster := kubeRoleCA(t, c, testTenant, kubernetesRoleCluster)
+	proxy := kubeRoleCA(t, c, testTenant, kubernetesRoleFrontProxy)
+	cases := map[string]struct {
+		ca     *kubeClusterCA
+		groups []string
+		want   error
+	}{
+		"system:masters under the cluster CA": {cluster, []string{"system:masters"}, ErrValidityExceedsProfile},
+		"front-proxy client":                  {proxy, nil, ErrValidityExceedsProfile},
+		"ordinary client":                     {cluster, []string{"dev"}, nil},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := c.SignCSR(context.Background(), csr, &SignOptions{
+				TenantID: testTenant, Signer: tc.ca.key, IssuerCert: tc.ca.cert, Profile: ProfileNameKubernetesClient,
+				RawSubject: kubeClientSubject(t, "alice", tc.groups), KubernetesReservedIdentity: true,
+				Validity: 48 * time.Hour,
+			})
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("48h: err = %v, want %v", err, tc.want)
+			}
+			if _, err := c.SignCSR(context.Background(), csr, &SignOptions{
+				TenantID: testTenant, Signer: tc.ca.key, IssuerCert: tc.ca.cert, Profile: ProfileNameKubernetesClient,
+				RawSubject: kubeClientSubject(t, "alice", tc.groups), KubernetesReservedIdentity: true,
+				Validity: kubernetesReservedMaxLifetime,
+			}); err != nil {
+				t.Fatalf("%v: %v", kubernetesReservedMaxLifetime, err)
+			}
+		})
 	}
 }
