@@ -1,24 +1,27 @@
 package buildgates
 
 import (
+	"fmt"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
 )
 
-// SPEC row xkey-ci-coverage: the Nested Module Tests job runs the xkey
-// suites with cover profiles and fails when the merged total falls below
-// xkey's Makefile COVERAGE_THRESHOLD, read from the Makefile, never copied.
+// SPEC row xkey-ci-coverage: each xkey leg of the Nested Module Tests job
+// writes cover profiles and uploads them, and the xkey-coverage job merges
+// them and fails when the total falls below xkey's Makefile
+// COVERAGE_THRESHOLD, read from the Makefile, never copied.
 
 const (
-	xkeyCoverJob         = "nested-module-test"
-	xkeyTestStepPrefix   = "xkey tests"
-	xkeyToolchainStep    = "xkey tests (toolchain image)"
+	xkeyLegJob           = "nested-module-test"
+	xkeyGateJob          = "xkey-coverage"
+	xkeyLegPrefix        = "xkey"
 	xkeyThresholdCommand = "make -s -C xkey print-coverage-threshold"
 )
 
@@ -29,20 +32,51 @@ var (
 )
 
 type xkeyCoverWorkflow struct {
-	Jobs map[string]struct {
-		Steps []xkeyCoverStep `yaml:"steps"`
-	} `yaml:"jobs"`
+	Jobs map[string]xkeyCoverJob `yaml:"jobs"`
+}
+
+type xkeyCoverJob struct {
+	Needs    xkeyNeeds `yaml:"needs"`
+	Strategy struct {
+		Matrix struct {
+			Include []map[string]any `yaml:"include"`
+		} `yaml:"matrix"`
+	} `yaml:"strategy"`
+	Steps []xkeyCoverStep `yaml:"steps"`
 }
 
 type xkeyCoverStep struct {
 	Name string            `yaml:"name"`
 	If   string            `yaml:"if"`
+	Uses string            `yaml:"uses"`
+	With map[string]any    `yaml:"with"`
 	Env  map[string]string `yaml:"env"`
 	Run  string            `yaml:"run"`
 }
 
-// goTestLines joins backslash continuations and returns each `go test`
-// command line of a step's script.
+// xkeyNeeds reads a job's needs: as a list or as one job name.
+type xkeyNeeds []string
+
+func (n *xkeyNeeds) UnmarshalYAML(v *yaml.Node) error {
+	if v.Kind == yaml.ScalarNode {
+		*n = xkeyNeeds{v.Value}
+		return nil
+	}
+	var list []string
+	if err := v.Decode(&list); err != nil {
+		return err
+	}
+	*n = list
+	return nil
+}
+
+func str(v any) string {
+	if v == nil {
+		return ""
+	}
+	return fmt.Sprint(v)
+}
+
 func goTestLines(run string) []string {
 	joined := strings.ReplaceAll(run, "\\\n", " ")
 	var out []string
@@ -55,7 +89,6 @@ func goTestLines(run string) []string {
 	return out
 }
 
-// xkeyThreshold returns xkey/Makefile's COVERAGE_THRESHOLD value.
 func xkeyThreshold(mk string) string {
 	if m := xkeyThresholdVar.FindStringSubmatch(mk); m != nil {
 		return m[1]
@@ -63,8 +96,55 @@ func xkeyThreshold(mk string) string {
 	return ""
 }
 
-// xkeyCoverProblems lists every way the workflow, the xkey Makefile and
-// the scripts a gate step calls miss the xkey coverage gate.
+// xkeyLegProfiles checks every go test line of the xkey legs writes its own
+// atomic cover profile, all in one directory (relative to xkey/), and
+// returns that directory.
+func xkeyLegProfiles(job xkeyCoverJob) (string, []string) {
+	var problems []string
+	profiles := map[string]string{}
+	dirs := map[string]bool{}
+	legs := 0
+	for _, leg := range job.Strategy.Matrix.Include {
+		name := str(leg["leg"])
+		if !strings.HasPrefix(name, xkeyLegPrefix) {
+			continue
+		}
+		legs++
+		lines := goTestLines(str(leg["run"]))
+		if len(lines) == 0 {
+			problems = append(problems, "leg "+name+": no go test line")
+		}
+		for _, line := range lines {
+			m := xkeyCoverProfileFlag.FindStringSubmatch(line)
+			if m == nil {
+				problems = append(problems, "leg "+name+": go test line writes no -coverprofile: "+line)
+				continue
+			}
+			if !strings.Contains(line, "-covermode=atomic") {
+				problems = append(problems, "leg "+name+": go test line lacks -covermode=atomic: "+line)
+			}
+			if other, dup := profiles[m[1]]; dup {
+				problems = append(problems, fmt.Sprintf("profile %s written by two go test lines (legs %q and %q)", m[1], other, name))
+			}
+			profiles[m[1]] = name
+			dirs[path.Dir(m[1])] = true
+		}
+	}
+	if legs == 0 {
+		problems = append(problems, xkeyLegJob+": no "+xkeyLegPrefix+" leg")
+	}
+	if len(dirs) != 1 {
+		if len(dirs) > 1 {
+			problems = append(problems, xkeyLegJob+": xkey cover profiles spread over more than one directory")
+		}
+		return "", problems
+	}
+	for d := range dirs {
+		return d, problems
+	}
+	return "", problems
+}
+
 func xkeyCoverProblems(wf xkeyCoverWorkflow, mk string, readScript func(string) (string, error)) []string {
 	var problems []string
 	threshold := xkeyThreshold(mk)
@@ -76,105 +156,85 @@ func xkeyCoverProblems(wf xkeyCoverWorkflow, mk string, readScript func(string) 
 		problems = append(problems, "xkey/Makefile: no print-coverage-threshold target printing $(COVERAGE_THRESHOLD)")
 	}
 
-	job, ok := wf.Jobs[xkeyCoverJob]
+	legJob, ok := wf.Jobs[xkeyLegJob]
 	if !ok {
-		return append(problems, "ci.yml: no "+xkeyCoverJob+" job")
+		return append(problems, "ci.yml: no "+xkeyLegJob+" job")
 	}
-	sawToolchain := false
-	for i, step := range job.Steps {
-		if !strings.HasPrefix(step.Name, xkeyTestStepPrefix) {
-			continue
-		}
-		if step.Name == xkeyToolchainStep {
-			sawToolchain = true
-		}
-		lines := goTestLines(step.Run)
-		if len(lines) == 0 {
-			problems = append(problems, step.Name+": no go test line")
-			continue
-		}
-		dirs := map[string]bool{}
-		profiles := map[string]bool{}
-		for _, line := range lines {
-			m := xkeyCoverProfileFlag.FindStringSubmatch(line)
-			if m == nil {
-				problems = append(problems, step.Name+": go test line writes no -coverprofile: "+line)
-				continue
-			}
-			if !strings.Contains(line, "-covermode=atomic") {
-				problems = append(problems, step.Name+": go test line lacks -covermode=atomic: "+line)
-			}
-			if profiles[m[1]] {
-				problems = append(problems, step.Name+": profile "+m[1]+" written by two go test lines")
-			}
-			profiles[m[1]] = true
-			dirs[path.Dir(m[1])] = true
-		}
-		if len(dirs) > 1 {
-			problems = append(problems, step.Name+": cover profiles spread over more than one directory")
-		}
-		// scripts/in-toolchain-image.sh runs on a copy of the checkout and
-		// copies back only IN_IMAGE_COPY_OUT, so a containerised test step
-		// must name the profiles' directory (relative to the root) there, or
-		// the gate step finds no profiles.
-		if strings.Contains(step.Run, "scripts/in-toolchain-image.sh") {
-			for d := range dirs {
-				if want := path.Join("xkey", d); step.Env["IN_IMAGE_COPY_OUT"] != want {
-					problems = append(problems, step.Name+": env IN_IMAGE_COPY_OUT is '"+step.Env["IN_IMAGE_COPY_OUT"]+"', want '"+want+"' (the profiles stay in the container)")
-				}
-			}
-		}
+	dir, p := xkeyLegProfiles(legJob)
+	problems = append(problems, p...)
+	if dir == "" {
+		return problems
+	}
+	root := path.Join("xkey", dir)
 
-		gate := xkeyGateStep(job.Steps[i+1:], step.If, dirs)
-		if gate == nil {
-			problems = append(problems, step.Name+": no following step with the same if: that gates the profiles' directory")
-			continue
+	// scripts/in-toolchain-image.sh runs on a copy of the checkout and copies
+	// back only IN_IMAGE_COPY_OUT, so the containerised leg step must name the
+	// profiles' directory (relative to the root) there, or none is uploaded.
+	artifact := ""
+	for _, s := range legJob.Steps {
+		if strings.Contains(s.Run, "scripts/in-toolchain-image.sh") && strings.Contains(s.Run, "$LEG_RUN") && s.Env["IN_IMAGE_COPY_OUT"] != root {
+			problems = append(problems, s.Name+": env IN_IMAGE_COPY_OUT is '"+s.Env["IN_IMAGE_COPY_OUT"]+"', want '"+root+"' (the profiles stay in the container)")
 		}
-		text := gate.Run
-		for _, ref := range xkeyScriptRef.FindAllString(gate.Run, -1) {
-			body, err := readScript(ref)
-			if err != nil {
-				problems = append(problems, gate.Name+": "+err.Error())
-				continue
-			}
-			text += "\n" + body
-		}
-		if !strings.Contains(text, xkeyThresholdCommand) {
-			problems = append(problems, gate.Name+": threshold not read with "+xkeyThresholdCommand)
-		}
-		if !strings.Contains(text, "go tool cover -func") {
-			problems = append(problems, gate.Name+": no go tool cover -func total")
-		}
-		copied := gate.Run
-		for k, v := range gate.Env {
-			copied += "\n" + k + "=" + v
-		}
-		if strings.Contains(copied, "COVERAGE_THRESHOLD") ||
-			(threshold != "" && regexp.MustCompile(`\b`+threshold+`\b`).MatchString(copied)) {
-			problems = append(problems, gate.Name+": threshold copied into ci.yml")
+		if strings.HasPrefix(s.Uses, "actions/upload-artifact@") && strings.HasPrefix(str(s.With["path"]), root+"/") {
+			artifact, _, _ = strings.Cut(str(s.With["name"]), "${{")
 		}
 	}
-	if !sawToolchain {
-		problems = append(problems, "ci.yml: no step "+xkeyToolchainStep)
+	if artifact == "" {
+		return append(problems, xkeyLegJob+": no upload-artifact step uploads "+root)
+	}
+
+	gateJob, ok := wf.Jobs[xkeyGateJob]
+	if !ok {
+		return append(problems, "ci.yml: no "+xkeyGateJob+" job")
+	}
+	if !slices.Contains(gateJob.Needs, xkeyLegJob) {
+		problems = append(problems, xkeyGateJob+": needs no "+xkeyLegJob)
+	}
+	downloads := 0
+	var gate *xkeyCoverStep
+	for i := range gateJob.Steps {
+		s := &gateJob.Steps[i]
+		if strings.HasPrefix(s.Uses, "actions/download-artifact@") {
+			downloads++
+			if str(s.With["pattern"]) != artifact+"*" || str(s.With["path"]) != root || str(s.With["merge-multiple"]) != "true" {
+				problems = append(problems, fmt.Sprintf("%s: downloads %q to %q (merge-multiple %q), want %q merged into %q", s.Name, str(s.With["pattern"]), str(s.With["path"]), str(s.With["merge-multiple"]), artifact+"*", root))
+			}
+			continue
+		}
+		if gate == nil && xkeyScriptRef.MatchString(s.Run) && strings.Contains(s.Run, dir) {
+			gate = s
+		}
+	}
+	if downloads == 0 {
+		problems = append(problems, xkeyGateJob+": no download-artifact step for "+artifact+"*")
+	}
+	if gate == nil {
+		return append(problems, xkeyGateJob+": no step gates the profiles' directory "+dir)
+	}
+	text := gate.Run
+	for _, ref := range xkeyScriptRef.FindAllString(gate.Run, -1) {
+		body, err := readScript(ref)
+		if err != nil {
+			problems = append(problems, gate.Name+": "+err.Error())
+			continue
+		}
+		text += "\n" + body
+	}
+	if !strings.Contains(text, xkeyThresholdCommand) {
+		problems = append(problems, gate.Name+": threshold not read with "+xkeyThresholdCommand)
+	}
+	if !strings.Contains(text, "go tool cover -func") {
+		problems = append(problems, gate.Name+": no go tool cover -func total")
+	}
+	copied := gate.Run
+	for k, v := range gate.Env {
+		copied += "\n" + k + "=" + v
+	}
+	if strings.Contains(copied, "COVERAGE_THRESHOLD") ||
+		(threshold != "" && regexp.MustCompile(`\b`+threshold+`\b`).MatchString(copied)) {
+		problems = append(problems, gate.Name+": threshold copied into ci.yml")
 	}
 	return problems
-}
-
-// xkeyGateStep returns the first step after an xkey test step that runs
-// under the same condition and names the profiles' directory.
-func xkeyGateStep(rest []xkeyCoverStep, cond string, dirs map[string]bool) *xkeyCoverStep {
-	for i := range rest {
-		s := &rest[i]
-		if strings.HasPrefix(s.Name, xkeyTestStepPrefix) || s.If != cond {
-			continue
-		}
-		for d := range dirs {
-			if strings.Contains(s.Run, d) {
-				return s
-			}
-		}
-	}
-	return nil
 }
 
 func readXkeyCoverInputs(t *testing.T) (xkeyCoverWorkflow, string) {
@@ -206,7 +266,6 @@ func TestXkeyCIEnforcesCoverageThreshold(t *testing.T) {
 	}
 }
 
-// The checker must catch each way the gate can be lost.
 func TestXkeyCoverProblems_CanFail(t *testing.T) {
 	const mk = "COVERAGE_THRESHOLD := 90\nprint-coverage-threshold:\n\t@echo $(COVERAGE_THRESHOLD)\n"
 	script := func(string) (string, error) {
@@ -214,57 +273,104 @@ func TestXkeyCoverProblems_CanFail(t *testing.T) {
 	}
 	good := func() xkeyCoverWorkflow {
 		var wf xkeyCoverWorkflow
-		_ = yaml.Unmarshal([]byte(`jobs:
+		if err := yaml.Unmarshal([]byte(`jobs:
   nested-module-test:
+    strategy:
+      matrix:
+        include:
+          - leg: sdk/go
+            run: |
+              cd sdk/go
+              go test ./...
+          - leg: xkey a
+            run: |
+              cd xkey
+              go test -covermode=atomic -coverprofile=build/c/1.out \
+                ./pkg/a
+          - leg: xkey b
+            run: |
+              cd xkey
+              go test -covermode=atomic -coverprofile=build/c/2.out ./pkg/b
     steps:
-      - name: xkey tests (toolchain image)
-        if: a
+      - name: tests (toolchain image)
         env:
           IN_IMAGE_COPY_OUT: xkey/build/c
-        run: |
-          scripts/in-toolchain-image.sh img '
-          go test -covermode=atomic -coverprofile=build/c/1.out \
-            ./pkg/a
-          go test -covermode=atomic -coverprofile=build/c/2.out ./pkg/b
-          '
+        run: scripts/in-toolchain-image.sh img "$LEG_RUN"
+      - name: upload
+        uses: actions/upload-artifact@x
+        with:
+          name: cov-${{ strategy.job-index }}
+          path: xkey/build/c/*.out
+  xkey-coverage:
+    needs: [preflight, nested-module-test]
+    steps:
+      - name: download
+        uses: actions/download-artifact@x
+        with:
+          pattern: cov-*
+          merge-multiple: true
+          path: xkey/build/c
       - name: xkey coverage gate
-        if: a
         run: scripts/gate.sh build/c
-`), &wf)
+`), &wf); err != nil {
+			t.Fatal(err)
+		}
 		return wf
 	}
 	if p := xkeyCoverProblems(good(), mk, script); len(p) != 0 {
 		t.Fatalf("good fixture flagged: %v", p)
 	}
+	leg := func(wf *xkeyCoverWorkflow, i int, old, repl string) {
+		l := wf.Jobs[xkeyLegJob].Strategy.Matrix.Include[i]
+		l["run"] = strings.Replace(str(l["run"]), old, repl, 1)
+	}
+	step := func(wf *xkeyCoverWorkflow, job string, i int) *xkeyCoverStep {
+		return &wf.Jobs[job].Steps[i]
+	}
 	cases := map[string]func(*xkeyCoverWorkflow, *string){
 		"no profile": func(wf *xkeyCoverWorkflow, _ *string) {
-			j := wf.Jobs[xkeyCoverJob]
-			j.Steps[0].Run = strings.Replace(j.Steps[0].Run, "-coverprofile=build/c/2.out", "", 1)
+			leg(wf, 2, "-coverprofile=build/c/2.out", "")
 		},
 		"no atomic": func(wf *xkeyCoverWorkflow, _ *string) {
-			j := wf.Jobs[xkeyCoverJob]
-			j.Steps[0].Run = strings.Replace(j.Steps[0].Run, "-covermode=atomic -coverprofile=build/c/1.out", "-coverprofile=build/c/1.out", 1)
+			leg(wf, 1, "-covermode=atomic ", "")
 		},
-		"shared profile": func(wf *xkeyCoverWorkflow, _ *string) {
-			j := wf.Jobs[xkeyCoverJob]
-			j.Steps[0].Run = strings.Replace(j.Steps[0].Run, "2.out", "1.out", 1)
+		"profile shared by two legs": func(wf *xkeyCoverWorkflow, _ *string) {
+			leg(wf, 2, "2.out", "1.out")
 		},
-		"no gate step": func(wf *xkeyCoverWorkflow, _ *string) {
-			j := wf.Jobs[xkeyCoverJob]
-			j.Steps = j.Steps[:1]
-			wf.Jobs[xkeyCoverJob] = j
-		},
-		"gate under other if": func(wf *xkeyCoverWorkflow, _ *string) {
-			wf.Jobs[xkeyCoverJob].Steps[1].If = "b"
-		},
-		"copied threshold": func(wf *xkeyCoverWorkflow, _ *string) {
-			wf.Jobs[xkeyCoverJob].Steps[1].Run = "scripts/gate.sh build/c 90"
+		"profiles in two directories": func(wf *xkeyCoverWorkflow, _ *string) {
+			leg(wf, 2, "build/c/2.out", "build/d/2.out")
 		},
 		"profiles not copied out": func(wf *xkeyCoverWorkflow, _ *string) {
-			wf.Jobs[xkeyCoverJob].Steps[0].Env = nil
+			step(wf, xkeyLegJob, 0).Env = nil
 		},
 		"copied out from elsewhere": func(wf *xkeyCoverWorkflow, _ *string) {
-			wf.Jobs[xkeyCoverJob].Steps[0].Env = map[string]string{"IN_IMAGE_COPY_OUT": "build/c"}
+			step(wf, xkeyLegJob, 0).Env = map[string]string{"IN_IMAGE_COPY_OUT": "build/c"}
+		},
+		"no upload": func(wf *xkeyCoverWorkflow, _ *string) {
+			step(wf, xkeyLegJob, 1).Uses = ""
+		},
+		"no gate job": func(wf *xkeyCoverWorkflow, _ *string) {
+			delete(wf.Jobs, xkeyGateJob)
+		},
+		"gate job runs before the legs": func(wf *xkeyCoverWorkflow, _ *string) {
+			j := wf.Jobs[xkeyGateJob]
+			j.Needs = xkeyNeeds{"preflight"}
+			wf.Jobs[xkeyGateJob] = j
+		},
+		"download into another directory": func(wf *xkeyCoverWorkflow, _ *string) {
+			step(wf, xkeyGateJob, 0).With["path"] = "build/c"
+		},
+		"download of another artifact": func(wf *xkeyCoverWorkflow, _ *string) {
+			step(wf, xkeyGateJob, 0).With["pattern"] = "coverage-*"
+		},
+		"no download": func(wf *xkeyCoverWorkflow, _ *string) {
+			step(wf, xkeyGateJob, 0).Uses = ""
+		},
+		"no gate step": func(wf *xkeyCoverWorkflow, _ *string) {
+			step(wf, xkeyGateJob, 1).Run = "true"
+		},
+		"copied threshold": func(wf *xkeyCoverWorkflow, _ *string) {
+			step(wf, xkeyGateJob, 1).Run = "scripts/gate.sh build/c 90"
 		},
 		"no make target": func(_ *xkeyCoverWorkflow, mk *string) {
 			*mk = "COVERAGE_THRESHOLD := 90\n"
