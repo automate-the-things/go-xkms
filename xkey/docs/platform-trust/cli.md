@@ -173,6 +173,7 @@ Everything after `add` is keyed by **fingerprint**, not by name.
 | `user-ca` | user and client certificates |
 | `bootstrap-ca` | the trust-bootstrap path |
 | `idevid-issuer` | IDevID issuance |
+| `vm-vendor` | anchoring confidential-VM evidence: AMD's ARK (SEV-SNP) and Intel's SGX Root CA (TDX) |
 | `synced` | nothing — received from a paired device by sync, quarantined until reclassified |
 
 ```
@@ -181,8 +182,10 @@ xkey trust classify 3fa1… --purpose tpm-manufacturer
 
 `general`, `user-ca`, and `bootstrap-ca` are the purposes that anchor a TLS
 server chain, so `xkey auth register` and `xkey auth login` reach a server
-issued by any of them with no pin and no `--tls-ca`. The three attestation
-purposes are deliberately not TLS anchors, and `synced` anchors nothing:
+issued by any of them with no pin and no `--tls-ca`. The four attestation
+purposes (`tpm-manufacturer`, `android-hardware`, `idevid-issuer`, `vm-vendor`)
+are deliberately not TLS anchors (`tlsAnchorPurposes`,
+`pkg/attestation/truststore/import.go`), and `synced` anchors nothing:
 promote a synced certificate with `classify` only once you have checked it
 yourself.
 
