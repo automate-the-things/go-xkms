@@ -156,6 +156,11 @@ var caTCGIssueAKCmd = &cobra.Command{
 The AK certificate attests to the identity of a TPM's Attestation Key,
 which is used for remote attestation and quoting operations.
 
+The server refuses this request (403): a bare public key is no proof that
+the key lives in a TPM, and an AK certificate carries the TCG residency
+OIDs only after credential activation against a verified EK
+(go-xkms#2859).
+
 Examples:
   xkmsctl ca tcg issue-ak --cn "Device-001-AK" --pub ak_pub.der
   xkmsctl ca tcg issue-ak --cn "Device-001-AK" --pub ak_pub.der --org "Acme Corp" --output ak_cert.pem`,

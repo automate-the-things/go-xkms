@@ -923,16 +923,16 @@ type TCGCA interface {
 	// Thread-safe: Yes
 	IssueEKCertificate(ctx context.Context, request *CertificateRequest, ekPubKey crypto.PublicKey) (*x509.Certificate, error)
 
-	// IssueAKCertificate issues an Attestation Key certificate per TCG spec.
-	// AK certs use indefinite validity and DigitalSignature key usage with
-	// TCG policy OIDs for TPM residency and fixed attributes.
+	// IssueAKCertificate is the direct Attestation Key certificate route and
+	// is refused: an AK certificate carries the TCG policy OIDs for TPM
+	// residency and fixed attributes, which a CA signs only after it proved
+	// TPM residency of the key (TCG TPM 2.0 Keys for Device Identity and
+	// Attestation v1.00 r12 §4). A bare public key is no such proof; the CA
+	// issues AK certificates through BeginAKActivation and
+	// CompleteAKActivation.
 	//
-	// If request.Signer and request.IssuerCert are set, uses them for signing
-	// (multi-tenant mode). Otherwise uses the CA's internal signer.
-	//
-	// Returns ErrNotInitialized if the CA has not been initialized.
-	// Returns ErrTCGInvalidPublicKey if pubKey is nil or unsupported.
-	// Returns ErrTCGInvalidIssuer if Signer is set without IssuerCert.
+	// Returns ErrNotInitialized if the CA has not been initialized, and
+	// ErrTCGAKResidencyRequired otherwise.
 	//
 	// Thread-safe: Yes
 	IssueAKCertificate(ctx context.Context, request *CertificateRequest, pubKey crypto.PublicKey) (*x509.Certificate, error)
