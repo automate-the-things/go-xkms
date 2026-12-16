@@ -164,6 +164,7 @@ func (s *adminServiceServer) CreateEAB(ctx context.Context, req *adminv1.CreateE
 		ExpiresInDays:     int(req.ExpiresInDays),
 		Contact:           req.Contact,
 		ExternalAccountID: req.ExternalAccountId,
+		Metadata:          req.Metadata,
 	}
 	if req.DeviceInfo != nil {
 		adminReq.DeviceInfo = convertProtoDeviceInfoToAdmin(req.DeviceInfo)
