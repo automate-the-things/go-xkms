@@ -83,7 +83,7 @@ login verifies under, and no tenant may be that trust domain.
   `id` (`TestCreateTenant_RefusesNonTrustDomainID`,
   `TestCreateTenant_RefusesClusterTrustDomain`). Tenant CA creation,
   `CreateTenantRootCA` and `CreateTenantIntermediateCA`
-  (`pkg/acme/admin/tenant_service.go:733`, `:875`), refuses the same IDs as a
+  (`pkg/acme/admin/tenant_service.go:733`, `:876`), refuses the same IDs as a
   malformed input on field `tenant_id` before any key is generated, which
   covers a tenant created directly in go-qrdb
   (`TestCreateTenantCA_RefusesNonTrustDomainID`,
@@ -92,11 +92,11 @@ login verifies under, and no tenant may be that trust domain.
   (`pkg/acme/admin/tenant_service.go:145`), wired from `Server.TrustDomain()`
   in `cmd/xkmsd/admin.go:142`; the core path reads `SPIFFETrustDomain()`.
   With no trust domain set the equality check is skipped.
-  go-qrdb's own plain create path is still open: go-qrdb v0.58.5-alpha (the
+  go-qrdb's own plain create path is still open: go-qrdb v0.58.7-alpha (the
   version go-xkms pins) refuses such an ID on its onboarding path
-  (`OnboardTenant`, `pkg/service/tenant_onboarding.go:347`,
+  (`OnboardTenant`, `pkg/service/tenant_onboarding.go:349`,
   `tenant.ValidateTenantIDTrustDomain`) but not on
-  `TenantService.CreateTenant` (`pkg/tenant/service.go:923`), which checks
+  `TenantService.CreateTenant` (`pkg/tenant/service.go:926`), which checks
   only the ID shape. go-xkms refuses such a tenant's CA and its SVID before
   signing; the go-qrdb create path closes upstream.
 - **go-quicbaas** receives SVIDs and verifies them against the tenant's bundle.
