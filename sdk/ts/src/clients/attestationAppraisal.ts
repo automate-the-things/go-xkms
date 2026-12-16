@@ -12,7 +12,6 @@
 //     Contact licensing@automatethethings.com for commercial licensing options.
 
 import type { HttpCore } from '../http.js';
-import { encodePathSegment } from '../http.js';
 import type {
   AppraiseAttestationQuoteRequest,
   AttestationEndorsement,
@@ -27,6 +26,9 @@ import type {
 
 const ENDORSEMENTS = '/api/v1/attestation/endorsements';
 const REFERENCE_VALUES = '/api/v1/attestation/reference-values';
+// One stored record of reference values, named by the `name` query
+// parameter (pkg/api/rest/wire/attestation_appraisal.go).
+const REFERENCE_VALUES_ENTRY = '/api/v1/attestation/reference-values/entry';
 const APPRAISE = '/api/v1/attestation/appraise';
 
 /**
@@ -47,9 +49,9 @@ export class AttestationAppraisalClient {
     return this.http.request('GET', ENDORSEMENTS, { query: { kind } });
   }
 
-  /** DELETE /api/v1/attestation/endorsements/{name} (204). */
+  /** DELETE /api/v1/attestation/endorsements?name= (204). */
   async deleteEndorsement(name: string): Promise<void> {
-    await this.http.request<void>('DELETE', `${ENDORSEMENTS}/${encodePathSegment(name)}`);
+    await this.http.request<void>('DELETE', ENDORSEMENTS, { query: { name } });
   }
 
   /** PUT /api/v1/attestation/reference-values — verifies and stores a signed CoRIM. */
@@ -57,9 +59,9 @@ export class AttestationAppraisalClient {
     return this.http.request('PUT', REFERENCE_VALUES, { body: req });
   }
 
-  /** GET /api/v1/attestation/reference-values/{name}. */
+  /** GET /api/v1/attestation/reference-values/entry?name=. */
   getReferenceValues(name: string): Promise<AttestationReferenceValues> {
-    return this.http.request('GET', `${REFERENCE_VALUES}/${encodePathSegment(name)}`);
+    return this.http.request('GET', REFERENCE_VALUES_ENTRY, { query: { name } });
   }
 
   /** GET /api/v1/attestation/reference-values — the tenant's reference values. */
@@ -67,9 +69,9 @@ export class AttestationAppraisalClient {
     return this.http.request('GET', REFERENCE_VALUES);
   }
 
-  /** DELETE /api/v1/attestation/reference-values/{name} (204). */
+  /** DELETE /api/v1/attestation/reference-values/entry?name= (204). */
   async deleteReferenceValues(name: string): Promise<void> {
-    await this.http.request<void>('DELETE', `${REFERENCE_VALUES}/${encodePathSegment(name)}`);
+    await this.http.request<void>('DELETE', REFERENCE_VALUES_ENTRY, { query: { name } });
   }
 
   /** POST /api/v1/attestation/appraise — appraises a TPM quote against stored reference values. */

@@ -23,13 +23,13 @@ import (
 	"unicode/utf8"
 )
 
-// maxSubjectLen is the longest share subject ValidateSubject accepts, in
+// maxSubjectLen is the longest share subject validateSubject accepts, in
 // bytes.
 const maxSubjectLen = 256
 
 // Share grants one identity of the device's tenant use of a paired device.
 type Share struct {
-	// Subject is the identity granted use of the device (ValidateSubject).
+	// Subject is the identity granted use of the device (validateSubject).
 	Subject string `json:"subject"`
 	// SharedAt is when the share was granted.
 	SharedAt time.Time `json:"shared_at"`
@@ -37,18 +37,12 @@ type Share struct {
 	SharedBy string `json:"shared_by,omitempty"`
 }
 
-// SharedWith reports whether the device holds a share for subject.
-func (d *Device) SharedWith(subject string) bool {
-	_, found := slices.BinarySearchFunc(d.Shares, subject, compareShareSubject)
-	return found
-}
-
 // compareShareSubject orders a share against a subject, by Subject.
 func compareShareSubject(s Share, subject string) int { return strings.Compare(s.Subject, subject) }
 
-// ValidateSubject reports whether subject names one identity a share can
+// validateSubject reports whether subject names one identity a share can
 // grant: 1 to 256 bytes of valid UTF-8 with no control character.
-func ValidateSubject(subject string) error {
+func validateSubject(subject string) error {
 	if subject == "" || len(subject) > maxSubjectLen || !utf8.ValidString(subject) ||
 		strings.ContainsFunc(subject, unicode.IsControl) {
 		return fmt.Errorf("%w: subject %q", ErrInvalidShare, subject)
@@ -62,7 +56,7 @@ func ValidateSubject(subject string) error {
 // keeps its first share; the call succeeds. The write is a compare-and-swap
 // as Revoke's, a StoreError matching ErrShareConflict when every swap lost.
 func (r *Registry) Share(ctx context.Context, tenant, id string, share Share) error {
-	if err := ValidateSubject(share.Subject); err != nil {
+	if err := validateSubject(share.Subject); err != nil {
 		return err
 	}
 	if share.SharedAt.IsZero() {
@@ -85,7 +79,7 @@ func (r *Registry) Share(ctx context.Context, tenant, id string, share Share) er
 // A subject the device is not shared with is a success: the share is gone
 // either way. The write is a compare-and-swap as Share's.
 func (r *Registry) Unshare(ctx context.Context, tenant, id, subject string) error {
-	if err := ValidateSubject(subject); err != nil {
+	if err := validateSubject(subject); err != nil {
 		return err
 	}
 	return r.update(ctx, "unshare", tenant, id, ErrShareConflict, func(device *Device) (bool, error) {
