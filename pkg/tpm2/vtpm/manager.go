@@ -85,6 +85,11 @@ type Config struct {
 	// RunDir holds the vTPM sockets. It is created with mode 0700.
 	RunDir string
 
+	// InstanceDir holds the named instances (StartInstance): their state
+	// directories, their sockets and the record of each stop. Empty
+	// disables named instances.
+	InstanceDir string
+
 	// Logger receives lifecycle events. Nil uses slog.Default().
 	Logger *slog.Logger
 }
@@ -106,6 +111,7 @@ type Manager struct {
 
 	mu        sync.Mutex
 	instances map[string]*instance
+	named     map[string]*instance
 	closed    atomic.Bool
 }
 
@@ -120,6 +126,17 @@ type instance struct {
 	pid      atomic.Int64
 	running  atomic.Bool
 	restarts atomic.Int64
+
+	// named is the spec of a named instance, nil for a tenant's vTPM. A
+	// named instance also has a control socket in server mode (ctrl), and
+	// the record of its stops (recordPath, generation). recordErr is the
+	// failure recording the last exit; the supervisor sets it before it
+	// closes stopped.
+	named      *InstanceSpec
+	ctrl       string
+	recordPath string
+	generation atomic.Uint64
+	recordErr  error
 
 	procMu sync.Mutex
 	proc   *os.Process
@@ -154,6 +171,7 @@ func NewManager(cfg Config, keys StateKeyProvider) (*Manager, error) {
 		keys:      keys,
 		logger:    logger,
 		instances: make(map[string]*instance),
+		named:     make(map[string]*instance),
 	}, nil
 }
 
@@ -245,10 +263,19 @@ func (m *Manager) Stop(tenant string) error {
 	if !ok {
 		return ErrNotRunning
 	}
+	if err := m.stopInst(inst); err != nil {
+		return err
+	}
+	m.logger.Info("vTPM stopped", slog.String("tenant", tenant))
+	return nil
+}
 
+// stopInst ends inst's supervision and stops its process: SIGTERM, then
+// SIGKILL after stopTimeout. It returns once the supervisor has returned.
+func (m *Manager) stopInst(inst *instance) error {
 	close(inst.stop)
 	if err := inst.signal(syscall.SIGTERM); err != nil {
-		return &StopError{Tenant: tenant, Err: err}
+		return &StopError{Tenant: inst.tenant, Err: err}
 	}
 
 	timer := time.NewTimer(stopTimeout)
@@ -257,11 +284,10 @@ func (m *Manager) Stop(tenant string) error {
 	case <-inst.stopped:
 	case <-timer.C:
 		if err := inst.signal(syscall.SIGKILL); err != nil {
-			return &StopError{Tenant: tenant, Err: err}
+			return &StopError{Tenant: inst.tenant, Err: err}
 		}
 		<-inst.stopped
 	}
-	m.logger.Info("vTPM stopped", slog.String("tenant", tenant))
 	return nil
 }
 
@@ -312,11 +338,20 @@ func (m *Manager) Close() error {
 	for tenant := range m.instances {
 		tenants = append(tenants, tenant)
 	}
+	names := make([]string, 0, len(m.named))
+	for name := range m.named {
+		names = append(names, name)
+	}
 	m.mu.Unlock()
 
 	var errs []error
 	for _, tenant := range tenants {
 		if err := m.Stop(tenant); err != nil && !errors.Is(err, ErrNotRunning) {
+			errs = append(errs, err)
+		}
+	}
+	for _, name := range names {
+		if err := m.StopInstance(name); err != nil && !errors.Is(err, ErrNotRunning) {
 			errs = append(errs, err)
 		}
 	}
@@ -338,7 +373,15 @@ type process struct {
 // process exists", must call awaitReady on the result and set inst.running
 // itself once that succeeds -- as Start and supervise's restart both do.
 func (m *Manager) spawn(inst *instance) (*process, error) {
-	key, err := m.keys.StateKey(inst.tenant)
+	// A named instance starts only over the state its last stop recorded,
+	// and only once its key unseals (for xkms: only on a host whose boot
+	// the vtpm-state policy allows).
+	if inst.named != nil {
+		if err := checkState(inst); err != nil {
+			return nil, err
+		}
+	}
+	key, err := m.stateKey(inst)
 	if err != nil {
 		return nil, &StateKeyError{Tenant: inst.tenant, Err: err}
 	}
@@ -348,8 +391,13 @@ func (m *Manager) spawn(inst *instance) (*process, error) {
 
 	// A stale socket from a process that died without cleaning up would make
 	// swtpm fail to bind.
-	if err := os.Remove(inst.socket); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, &StartError{Tenant: inst.tenant, Err: err}
+	for _, socket := range []string{inst.socket, inst.ctrl} {
+		if socket == "" {
+			continue
+		}
+		if err := os.Remove(socket); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, &StartError{Tenant: inst.tenant, Err: err}
+		}
 	}
 
 	keyRead, keyWrite, err := os.Pipe()
@@ -360,13 +408,20 @@ func (m *Manager) spawn(inst *instance) (*process, error) {
 	// #nosec G204 -- m.cfg.Binary is resolved and verified once, by
 	// resolveBinary in NewManager, to a regular, executable file; this is
 	// not a re-search of a tainted PATH value at every Start.
-	cmd := exec.Command(m.cfg.Binary, "socket", "--tpm2",
-		"--tpmstate", "dir="+inst.stateDir+",mode=0600",
-		"--server", "type=unixio,path="+inst.socket+",mode=0600",
+	args := []string{"socket", "--tpm2",
+		"--tpmstate", "dir=" + inst.stateDir + ",mode=0600",
+		"--server", "type=unixio,path=" + inst.socket + ",mode=0600",
 		"--key", "fd=3,mode=aes-256-cbc,format=binary",
 		"--flags", "not-need-init,startup-clear",
-		"--log", "level=0")
+		"--log", "level=0"}
+	if inst.named != nil {
+		args = instanceArgs(inst)
+	}
+	cmd := exec.Command(m.cfg.Binary, args...)
 	cmd.ExtraFiles = []*os.File{keyRead}
+	if inst.named != nil {
+		cmd.SysProcAttr = instanceCredential(inst.named)
+	}
 
 	if err := cmd.Start(); err != nil {
 		return nil, &StartError{Tenant: inst.tenant, Err: errors.Join(err, keyRead.Close(), keyWrite.Close())}
@@ -409,7 +464,7 @@ func (m *Manager) awaitReady(ctx context.Context, inst *instance, proc *process)
 		case <-deadline.C:
 			return &StartError{Tenant: inst.tenant, Err: context.DeadlineExceeded}
 		case <-poll.C:
-			if probeReady(inst.socket) == nil {
+			if inst.probe() == nil {
 				return nil
 			}
 		}
@@ -449,12 +504,44 @@ func probeReady(socket string) error {
 }
 
 // kill terminates a process that failed to become ready and waits for it.
+// For a named instance it records the state the process left.
 func (m *Manager) kill(inst *instance, proc *process) error {
 	if err := inst.signal(syscall.SIGKILL); err != nil {
 		return err
 	}
 	<-proc.done
+	return m.exited(inst)
+}
+
+// exited records the state a named instance's process left when it exited,
+// so the next start accepts exactly that state. A tenant's vTPM records
+// nothing.
+func (m *Manager) exited(inst *instance) error {
+	if inst.named == nil {
+		return nil
+	}
+	if err := recordStop(inst); err != nil {
+		return &StopError{Tenant: inst.tenant, Err: err}
+	}
 	return nil
+}
+
+// stateKey obtains inst's state key: a tenant's from the StateKeyProvider, a
+// named instance's from the InstanceKeyProvider.
+func (m *Manager) stateKey(inst *instance) ([]byte, error) {
+	if inst.named != nil {
+		return m.instanceKey(inst.named.Name)
+	}
+	return m.keys.StateKey(inst.tenant)
+}
+
+// probe reports whether inst answers: a TPM command on its command socket,
+// or, for a qemu-mode instance, a control command on QEMU's socket.
+func (i *instance) probe() error {
+	if i.named != nil && i.named.Mode == InstanceModeQEMU {
+		return probeCtrl(i.socket)
+	}
+	return probeReady(i.socket)
 }
 
 // supervise waits for inst's process to exit and restarts it with backoff
@@ -469,11 +556,20 @@ func (m *Manager) supervise(inst *instance, proc *process) {
 		case <-inst.stop:
 			if proc != nil {
 				<-proc.done
+				inst.recordErr = m.exited(inst)
 			}
 			return
 		case <-exitOf(proc):
 			m.logger.Warn("vTPM exited; restarting",
 				slog.String("tenant", inst.tenant), slog.Any("error", exitErr(proc)), slog.Duration("backoff", backoff))
+			if proc != nil {
+				inst.recordErr = m.exited(inst)
+				if err := inst.recordErr; err != nil {
+					// The restart's state check then refuses, and the
+					// instance stays down until an operator recovers it.
+					m.logger.Error("vTPM exit not recorded", slog.String("tenant", inst.tenant), slog.Any("error", err))
+				}
+			}
 		}
 
 		timer := time.NewTimer(backoff)
