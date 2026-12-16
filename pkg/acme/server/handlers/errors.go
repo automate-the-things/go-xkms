@@ -20,6 +20,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/deviceconfig"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 )
 
@@ -151,6 +152,91 @@ func (e *ErrOrderAuthorizationMissing) Error() string {
 // is at fault, not the request, so it is a server error and names no identifier.
 func (e *ErrOrderAuthorizationMissing) Problem() *entities.Error {
 	return common.ServerInternal("Order authorization is missing")
+}
+
+// ErrNoDeviceConfiguration is returned when an enroll-01 device asks its
+// order for its configuration and its tenant defined none for its EK and MAC.
+// It wraps deviceconfig.ErrNoConfiguration. Such a device enrols through
+// endorse-01 instead, and the problem document says so.
+type ErrNoDeviceConfiguration struct {
+	// OrderID is the order the device asked.
+	OrderID uint64
+}
+
+// Error implements the error interface.
+func (e *ErrNoDeviceConfiguration) Error() string {
+	return fmt.Sprintf("handlers: order %d: %v", e.OrderID, deviceconfig.ErrNoConfiguration)
+}
+
+// Unwrap returns deviceconfig.ErrNoConfiguration.
+func (e *ErrNoDeviceConfiguration) Unwrap() error {
+	return deviceconfig.ErrNoConfiguration
+}
+
+// Problem returns the problem document sent to the client: not found, naming
+// endorse-01 as the way this device enrols.
+func (e *ErrNoDeviceConfiguration) Problem() *entities.Error {
+	return &entities.Error{
+		Type:   deviceconfig.ProblemTypeNoConfiguration,
+		Detail: "No device configuration is defined for this device; enrol it with " + common.ChallengeTypeEndorse01,
+		Status: http.StatusNotFound,
+	}
+}
+
+// ErrDeviceConfigurationEvidence is returned when the enroll-01 evidence of
+// an order cannot be read to look its device up: no activation record, or
+// an EK certificate that does not parse. It is a server error, not a
+// configuration miss, so the device is not sent to endorse-01.
+type ErrDeviceConfigurationEvidence struct {
+	// OrderID is the order the device asked.
+	OrderID uint64
+
+	// Reason says what could not be read.
+	Reason string
+
+	// Err is the underlying error, if any.
+	Err error
+}
+
+// Error implements the error interface.
+func (e *ErrDeviceConfigurationEvidence) Error() string {
+	if e.Err != nil {
+		return fmt.Sprintf("handlers: order %d: enroll-01 evidence: %s: %v", e.OrderID, e.Reason, e.Err)
+	}
+	return fmt.Sprintf("handlers: order %d: enroll-01 evidence: %s", e.OrderID, e.Reason)
+}
+
+// Unwrap returns the underlying error.
+func (e *ErrDeviceConfigurationEvidence) Unwrap() error {
+	return e.Err
+}
+
+// Problem returns the problem document sent to the client.
+func (e *ErrDeviceConfigurationEvidence) Problem() *entities.Error {
+	return common.ServerInternal("The order's enroll-01 evidence cannot be read")
+}
+
+// ErrDeviceConfigurationNotPermitted is returned when an order that
+// enroll-01 alone did not validate asks for a device configuration: only a
+// device whose endorsement key enroll-01 activated downloads one.
+type ErrDeviceConfigurationNotPermitted struct {
+	// OrderID is the order that asked.
+	OrderID uint64
+
+	// Validated are the attestation challenge types that validated the
+	// order, sorted; empty when none did.
+	Validated []string
+}
+
+// Error implements the error interface.
+func (e *ErrDeviceConfigurationNotPermitted) Error() string {
+	return fmt.Sprintf("handlers: order %d was validated by %v, not %s alone: it has no device configuration",
+		e.OrderID, e.Validated, common.ChallengeTypeEnroll01)
+}
+
+// Problem returns the problem document sent to the client.
+func (e *ErrDeviceConfigurationNotPermitted) Problem() *entities.Error {
+	return common.Unauthorized("Only an order validated by " + common.ChallengeTypeEnroll01 + " has a device configuration")
 }
 
 // ErrFinalizeRequestNotPermitted is returned when a finalize request is not one

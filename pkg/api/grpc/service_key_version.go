@@ -18,6 +18,8 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/grpc/pbconv"
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
@@ -54,7 +56,7 @@ func (s *Service) ListKeyVersions(ctx context.Context, req *pb.ListKeyVersionsRe
 	}
 	return keyVersionCall(ctx, s, func(x *xkms.XKMSService) (*pb.ListKeyVersionsResponse, error) {
 		resp, err := x.ListKeyVersions(ctx, &transport.ListKeyVersionsRequest{
-			Backend: req.GetBackend(), KeyID: req.GetKeyId(), TenantID: callerTenantID(ctx),
+			Backend: req.GetBackend(), KeyID: req.GetKeyId(),
 		})
 		if err != nil {
 			return nil, err
@@ -112,7 +114,7 @@ func (s *Service) EnableAllKeyVersions(ctx context.Context, req *pb.EnableAllKey
 	}
 	return keyVersionCall(ctx, s, func(x *xkms.XKMSService) (*pb.EnableAllKeyVersionsResponse, error) {
 		resp, err := x.EnableAllKeyVersions(ctx, &transport.AllKeyVersionsRequest{
-			Backend: req.GetBackend(), KeyID: req.GetKeyId(), TenantID: callerTenantID(ctx),
+			Backend: req.GetBackend(), KeyID: req.GetKeyId(),
 		})
 		if err != nil {
 			return nil, err
@@ -128,7 +130,7 @@ func (s *Service) DisableAllKeyVersions(ctx context.Context, req *pb.DisableAllK
 	}
 	return keyVersionCall(ctx, s, func(x *xkms.XKMSService) (*pb.DisableAllKeyVersionsResponse, error) {
 		resp, err := x.DisableAllKeyVersions(ctx, &transport.AllKeyVersionsRequest{
-			Backend: req.GetBackend(), KeyID: req.GetKeyId(), TenantID: callerTenantID(ctx),
+			Backend: req.GetBackend(), KeyID: req.GetKeyId(),
 		})
 		if err != nil {
 			return nil, err
@@ -137,15 +139,19 @@ func (s *Service) DisableAllKeyVersions(ctx context.Context, req *pb.DisableAllK
 	})
 }
 
-// RotateScopeKeys rotates every key of a tenant. The tenant is the
-// request's, which the service binds to the caller: a tenant caller may name
-// only its own.
+// RotateScopeKeys rotates every key of the caller's tenant, taken from the
+// authenticated identity.
 func (s *Service) RotateScopeKeys(ctx context.Context, req *pb.RotateScopeKeysRequest) (*pb.RotateScopeKeysResponse, error) {
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionRotate, req.GetTenantId()); err != nil {
+	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionRotate, ""); err != nil {
 		return nil, err
 	}
 	return keyVersionCall(ctx, s, func(x *xkms.XKMSService) (*pb.RotateScopeKeysResponse, error) {
-		resp, err := x.RotateScopeKeys(ctx, &transport.RotateScopeKeysRequest{TenantID: req.GetTenantId()})
+		// An older client still sends the former tenant_id (field 1, now
+		// reserved); a foreign one is refused before any rotation starts.
+		if err := xkms.RefuseLegacyTenant(ctx, "rotate scope keys", legacyTenantField(req)); err != nil {
+			return nil, err
+		}
+		resp, err := x.RotateScopeKeys(ctx, &transport.RotateScopeKeysRequest{})
 		if err != nil {
 			return nil, err
 		}
@@ -153,13 +159,45 @@ func (s *Service) RotateScopeKeys(ctx context.Context, req *pb.RotateScopeKeysRe
 	})
 }
 
+// legacyTenantField returns the string an older client sent in field 1 of a
+// message whose tenant_id field is now reserved. The field arrives among the
+// unknown fields; the last occurrence wins, as protobuf decoding does.
+func legacyTenantField(m proto.Message) string {
+	if m == nil || !m.ProtoReflect().IsValid() {
+		return ""
+	}
+	raw := m.ProtoReflect().GetUnknown()
+	tenant := ""
+	for len(raw) > 0 {
+		num, typ, n := protowire.ConsumeTag(raw)
+		if n < 0 {
+			return tenant
+		}
+		raw = raw[n:]
+		if num == 1 && typ == protowire.BytesType {
+			v, used := protowire.ConsumeString(raw)
+			if used < 0 {
+				return tenant
+			}
+			tenant = v
+			raw = raw[used:]
+			continue
+		}
+		used := protowire.ConsumeFieldValue(num, typ, raw)
+		if used < 0 {
+			return tenant
+		}
+		raw = raw[used:]
+	}
+	return tenant
+}
+
 // keyVersionRequest builds the service request naming one version of a key
 // in the caller's tenant.
 func keyVersionRequest(ctx context.Context, backend, keyID string, version int32) *transport.KeyVersionRequest {
 	return &transport.KeyVersionRequest{
-		Backend:  backend,
-		KeyID:    keyID,
-		Version:  pbconv.KeyVersionFromProto(version),
-		TenantID: callerTenantID(ctx),
+		Backend: backend,
+		KeyID:   keyID,
+		Version: pbconv.KeyVersionFromProto(version),
 	}
 }

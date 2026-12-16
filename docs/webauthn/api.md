@@ -1,6 +1,6 @@
 # WebAuthn Relying Party — API
 
-> **Status: NORMATIVE** · Feature: `webauthn` · Repo: `go-xkms` · Last verified: 2026-09-29
+> **Status: NORMATIVE** · Feature: `webauthn` · Repo: `go-xkms` · Last verified: 2026-10-27
 
 Transport shapes: [`../key-management/api.md`](../key-management/api.md)
 §"How the six transports are shaped".
@@ -62,6 +62,7 @@ account that already has a passkey like the browser route does.
 | Only an account in good standing authenticates: lifecycle `active`, and an auth-method policy that is empty or names `webauthn`. Login begin answers any other account with the decoy an unknown one gets; finish (browser, SDK, gRPC, discoverable, and the qrdb FIDO2 factor) refuses a valid assertion as `verification_failed`; registration begin and add-passkey refuse it with `ErrRegistrationRefused`. The response never names the account's state; the server log does. | `CheckAccountStanding` (`pkg/webauthn/account_standing.go`), `Service.beginLoginOrDecoy` / `finishLoginUser` / `beginRegistrationFor` |
 | No user identifier before a successful login. The `X-User-Id` header is gone from login begin and is no longer read on login finish; the user ID comes back in the finish response. | `pkg/webauthn/http/handler.go` |
 | A credential ID belongs to exactly one account. Creating one that is already registered, to any account, fails with `ErrCredentialAlreadyExists`. | `CredentialStore.Save` (every store) |
+| A credential enrolled under the shared pre-tenant keyspace (`__xkms:webauthn/credentials/`) moves into its owner's tenant store when the consumer opens that store: the consumer calls `MigrateWebAuthnLegacyCredentials` before serving a ceremony from it. The old key is deleted only after the save; a record that cannot be moved stays in place and is reported, never dropped. | `MigrateLegacyCredentials` (`pkg/webauthn/legacy_migration.go`), re-exported as `sdk/go.MigrateWebAuthnLegacyCredentials` |
 
 The decoy key is drawn at startup and kept only in memory; the WebAuthn
 configuration has no server secret. So decoys change on restart and differ
@@ -105,6 +106,31 @@ decoders have been removed outright: `email` is the only login key any
 decoder reads, and a body that still carries `username` has that key ignored
 rather than honoured.
 
+### Legacy credential migration (go-xkms#1749)
+
+```go
+report, err := xkms.MigrateWebAuthnLegacyCredentials(ctx, xkms.WebAuthnLegacyCredentialMigration{
+    Legacy:   kv,       // qrdb KVClient over the shared legacy keyspace
+    Users:    users,    // qrdb UserClient: resolves each credential's tenant
+    TenantID: tenantID, // the tenant whose store is being opened
+    Store:    store,    // that tenant's store from NewWebAuthnQRDBUserStoreAdapter
+})
+```
+
+`WebAuthnCredentialMigrationReport` counts `Migrated`, `Skipped` (another
+tenant's credential, left for that tenant's store open) and `Failed`, with one
+typed error per record left in place in `Failures`. A second run reports zero
+migrated. Errors:
+
+| Error | Meaning |
+|---|---|
+| `*WebAuthnCredentialMigrationConfigError` | a field is missing (`Field`); nothing is read |
+| `*WebAuthnLegacyCredentialScanError` | the legacy keyspace cannot be read (sealed barrier, transport fault) |
+| `*WebAuthnLegacyCredentialCorruptError` | a record does not decode to the credential its key names |
+| `*WebAuthnCredentialOwnerUnresolvedError` | the credential's user, or the user's tenant, cannot be resolved |
+| `*WebAuthnCredentialMoveError` | a save, existing-record read or legacy delete failed (`Op`) |
+| `*WebAuthnCredentialMigrationIncompleteError` | returned with the report whenever `Failed > 0`; unwraps to every failure |
+
 ## Related identity routes
 
 Not part of the RP, but where its output is used:
@@ -134,6 +160,49 @@ handlers return an access/refresh pair; with a plain `JWTGenerator` they return
 a single token. The selection is a type assertion in the handler, so the same
 route serves both shapes depending on server configuration — a client must
 handle the shape its deployment produces.
+
+### Publishing the session signing key (JWKS)
+
+A host that embeds the `xkms` ServiceModule and verifies the module's session
+tokens itself (go-quicbaas does, against its own JWKS) publishes the module's
+signing key with:
+
+```go
+func ServiceModuleSessionSigningJWK(ctx context.Context, svc *xkms.XKMSService,
+    opts *ServiceModuleSessionOptions) (*JWK, error)
+```
+
+`sdk/go/apimodule.go:142` re-exports `rest.SessionSigningJWK`
+(`pkg/api/rest/session_jwk.go:93`). It returns the public key only, as an RFC
+7517 JWK: `kty` `EC`, `crv` `P-256`, `use` `sig` (§4.2), `alg` `ES256` (§4.4,
+RFC 7518 §3.4), with `x` and `y` at the full 32 octets (RFC 7518 §6.2.1.2,
+§6.2.1.3). The encoding is `pkg/encoding/jwk`'s `FromPublicKey`. The private
+key stays in the backend.
+
+**The `kid` rule.** Pass the same `opts` the module was built with
+(`WithServiceModuleSession`; nil selects the defaults), so the accessor reads
+the key under the same signing CN: `SigningKeyCN`, or `xkms-jwt-signing` when
+it is empty (`sessionSigningKeyCN`, `pkg/api/rest/host.go:249`). RFC 7517 §4.5
+leaves the `kid` value to the application. Here it is `jwk.SPKIKeyID`
+(`pkg/encoding/jwk/kid.go:46`, re-exported as `JWKSPKIKeyID`): the unpadded
+base64url (RFC 7515 §2) of SHA-256 over the key's DER SubjectPublicKeyInfo
+(RFC 5280 §4.1.2.7). That is the identifier go-quicbaas publishes each JWKS key
+under (#1724, comment c181516). `BuildTokenIssuer` (`pkg/api/rest/host.go:224`)
+derives the `kid` in every token's JWS header (RFC 7515 §4.1.4) from the same
+public key, so a token's `kid` always selects this JWK. The CN only names the
+key in the backend; it is not the `kid`.
+
+The call reads the key and never creates it. The module creates the key when
+it builds its REST surface, on the first request it serves. Call the accessor
+after that, or retry it on `ServiceModuleSessionSigningKeyMissingError`.
+
+| Error | When |
+|---|---|
+| `ServiceModuleSessionSigningKeyMissingError` (`CN`, `Backend`, wrapped cause) | The service has no default backend, or that backend holds no key under the CN |
+| `ServiceModuleSessionSigningKeyExportError` (`CN`, `Backend`, wrapped cause) | The backend holds the key but cannot return its public half. A signer with no public key wraps `ErrServiceModuleSessionSigningKeyNoPublicKey` |
+| `ServiceModuleSessionSigningKeyTypeError` (`CN`, `KeyType`) | The key is not a valid ECDSA P-256 key, so no ES256 JWK describes it |
+
+A nil service fails with `rest.HostXKMSServiceRequiredError`.
 
 ### `GET /api/v1/auth/me`
 
@@ -229,3 +298,50 @@ routes are not deprecated.
 Changing `RPID` is not a version change, it is an invalidation: every enrolled
 credential stops working. Treat it as a migration with user impact, never as
 configuration tidying.
+
+## Tenant-aware login (go-xkms#2319)
+
+A passkey login reaches the relying party of one tenant
+(`pkg/webauthn/tenant_router.go:41`). The tenant is chosen like this:
+
+- `tenant_id` in the `POST /login/begin` body (`pkg/webauthn/http/types.go:43`)
+  or the `X-Tenant-Id` header (`pkg/webauthn/http/types.go:20`). `FinishLogin`
+  reads only the header, so a client that names a tenant at begin sends the
+  header on both calls.
+- If neither is given, the request host's entry in `tenant_hosts` is used.
+  Each host there must be the host of an `rp_origins` entry
+  (`pkg/webauthn/config.go:100`):
+
+  ```yaml
+  webauthn:
+    rp_origins: ["https://example.com", "https://b.example.com"]
+    tenant_hosts:
+      b.example.com: tenant-b
+  ```
+
+- If there is still no tenant, the system tenant is used.
+
+Rules (`pkg/webauthn/tenant_router.go:122`):
+
+- On a host mapped in `tenant_hosts`, a request that names another tenant is
+  treated as an unknown tenant.
+- An unknown tenant gets decoy options shaped like a real begin, and its finish
+  fails like a wrong assertion. Unknown tenants are never cached.
+- The account lookup is scoped to the tenant (`pkg/webauthn/qrdb_userstore.go:119`),
+  so another tenant's account reads as unknown.
+- The minted token carries the tenant.
+- The SDK routes `/api/v1/webauthn/sdk/authentication/*` follow the same host
+  rule, with the same `tenant_id` and `X-Tenant-Id` fallback
+  (`pkg/xkms/service.go`, `webauthnFor`).
+- Adding a passkey (`BeginAddCredential`, then `FinishRegistration`) uses the
+  signed-in identity's tenant (`pkg/webauthn/http/handler.go`, `enrolService`).
+
+The SDK verbs `BeginAuthentication` and `FinishAuthentication` take the same
+optional `tenant_id` (`pkg/api/transport/types.go:1014`, `:1048`). On the
+gRPC and Unix wire it is `tenant_id` field 2 of `BeginAuthenticationRequest`
+and field 4 of `FinishAuthenticationRequest`
+(`pkg/api/grpc/proto/xkmsv1/xkms.proto:4666`, `:4683`); the server passes it
+to the tenant router (`pkg/api/grpc/service_fido2.go:115`, `:151`). An empty
+`tenant_id` means the system tenant. Send the same tenant on both calls.
+`xkmsctl user login <email> --tenant <id>` sets it on both
+(`cmd/xkmsctl/user.go:1139`).

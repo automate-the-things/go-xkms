@@ -43,12 +43,32 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
+	"github.com/jeremyhahn/go-xkms/pkg/spiffe"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
 // wrapInputError creates an error with context for invalid input.
 func wrapInputError(field, message string) error {
 	return caerrors.MalformedError("admin: invalid input - %s: %s", field, message)
+}
+
+// wrapInputCause is wrapInputError for a refusal that has a cause, kept
+// reachable with errors.Is.
+func wrapInputCause(field string, cause error) error {
+	return caerrors.Wrap(caerrors.Malformed, cause, "admin: invalid input - %s: %s", field, cause.Error())
+}
+
+// refuseNonTrustDomainTenant refuses, as a malformed input named field, a
+// tenant ID that can never be its SVIDs' trust domain (pkg/spiffe BuildURI)
+// or that is the cluster trust domain.
+func (s *TenantAwareAdminService) refuseNonTrustDomainTenant(field, id string) error {
+	if err := spiffe.ValidateTrustDomain(id); err != nil {
+		return wrapInputCause(field, err)
+	}
+	if s.clusterTrustDomain != "" && id == s.clusterTrustDomain {
+		return wrapInputCause(field, spiffe.ErrTenantIsClusterTrustDomain)
+	}
+	return nil
 }
 
 // tenantCAEntry represents a cached tenant CA.
@@ -102,6 +122,10 @@ type TenantAwareAdminService struct {
 	// ErrTenantServiceUnavailable when it is unset: qrdb is the single
 	// tenant authority, so there is no local-only path left to fall back to.
 	tenantSvc qrdbsdk.ServiceTenantServicer
+
+	// clusterTrustDomain is the cluster's SPIFFE trust domain; CreateTenant
+	// and tenant CA creation refuse it as a tenant ID. Empty skips the check.
+	clusterTrustDomain string
 }
 
 // SetTenantService wires the qrdb TenantServicer the tenant lifecycle
@@ -112,6 +136,14 @@ type TenantAwareAdminService struct {
 // NewTenantAwareAdminService in xkmsd's start-up sequence.
 func (s *TenantAwareAdminService) SetTenantService(svc qrdbsdk.ServiceTenantServicer) {
 	s.tenantSvc = svc
+}
+
+// SetClusterTrustDomain sets the cluster's SPIFFE trust domain, which
+// CreateTenant, CreateTenantRootCA and CreateTenantIntermediateCA refuse as
+// a tenant ID (pkg/spiffe BuildURI would refuse every SVID of such a
+// tenant). Empty skips the check.
+func (s *TenantAwareAdminService) SetClusterTrustDomain(trustDomain string) {
+	s.clusterTrustDomain = trustDomain
 }
 
 // TenantDAOInitError reports a failure to obtain the tenant-aware storage
@@ -198,6 +230,11 @@ func (s *TenantAwareAdminService) CreateTenant(ctx context.Context, req CreateTe
 	}
 	if req.ID == "" {
 		return nil, wrapInputError("id", "tenant ID is required")
+	}
+	// A tenant's ID is its SVIDs' trust domain (pkg/spiffe BuildURI); refuse
+	// one that can never be, before go-qrdb records the tenant.
+	if err := s.refuseNonTrustDomainTenant("id", req.ID); err != nil {
+		return nil, err
 	}
 	if req.Name == "" {
 		return nil, wrapInputError("name", "tenant name is required")
@@ -495,17 +532,56 @@ func (s *TenantAwareAdminService) updateTenantQRDB(ctx context.Context, tenantID
 	return info, nil
 }
 
-// UpdateTenantStatus updates a tenant's status.
-func (s *TenantAwareAdminService) UpdateTenantStatus(ctx context.Context, tenantID string, _ string) error {
+// UpdateTenantStatus moves a tenant to status through go-qrdb, which owns the
+// tenant status (SPEC row tenant-status): active, suspended or disabled.
+// A foreign tenant answers as missing (*TenantBindingError), as for every
+// tenant op. Changing a status is a platform operation, refused for a caller
+// outside the system tenant, its own tenant included, with a *PlatformScopeError (ErrForbidden), so a suspended
+// tenant cannot reactivate itself. A status go-qrdb does not know is refused
+// with *InvalidTenantStatusError (ErrTenantStatusInvalid) before any read; a
+// move go-qrdb's transition table does not allow from the tenant's current
+// status with *TenantStatusTransitionError (ErrTenantStatusTransition).
+func (s *TenantAwareAdminService) UpdateTenantStatus(ctx context.Context, tenantID string, status string) error {
 	if tenantID == "" {
 		return wrapInputError("tenant_id", "tenant ID is required")
 	}
+	// A foreign tenant answers as missing, like every other tenant op.
 	if err := admitTenant(ctx, "update tenant status", tenantID); err != nil {
 		return err
 	}
-	// SPEC.md:129: the status is a go-qrdb tenant field the pinned go-qrdb
-	// does not carry; refuse it before any storage read.
-	return TenantStatusUnsupported()
+	// Moving a tenant's status is a platform operation: a tenant-scoped
+	// caller must not suspend, disable or (above all) reactivate itself.
+	if identity := auth.GetIdentity(ctx); !qrdbsdk.IdentityIsSystemTenant(identity) {
+		return &PlatformScopeError{Op: "update tenant status", CallerTenantID: identity.TenantID}
+	}
+	want := qrdbsdk.TenantStatus(status)
+	if !want.Valid() {
+		return &InvalidTenantStatusError{Value: status}
+	}
+	if s.tenantSvc == nil {
+		return ErrTenantServiceUnavailable
+	}
+
+	current, err := s.tenantSvc.GetTenant(ctx, tenantID)
+	if err != nil {
+		if errors.Is(err, qrdbsdk.ErrTenantMissing) {
+			return ErrTenantNotFound
+		}
+		return caerrors.StorageFailureError("admin: failed to get tenant: %s", err)
+	}
+	if !current.Status.CanTransitionTo(want) {
+		return &TenantStatusTransitionError{TenantID: tenantID, From: string(current.Status), To: status}
+	}
+	if _, err := s.tenantSvc.UpdateTenant(ctx, tenantID, qrdbsdk.TenantPatch{Status: &want}); err != nil {
+		if errors.Is(err, qrdbsdk.ErrTenantMissing) {
+			return ErrTenantNotFound
+		}
+		return caerrors.StorageFailureError("admin: failed to update tenant status: %s", err)
+	}
+
+	s.logger.Info("tenant status updated",
+		slog.String("id", tenantID), slog.String("from", string(current.Status)), slog.String("to", status))
+	return nil
 }
 
 // DeleteTenant deletes a tenant and all associated resources, delegating
@@ -553,9 +629,14 @@ func (s *TenantAwareAdminService) DeleteTenant(ctx context.Context, tenantID str
 // ListTenants lists, with pagination, the tenants the caller may see: every
 // tenant for a cross-tenant caller, only its own tenant for a tenant-scoped
 // one. The pagination total counts only what the caller may see.
+//
+// req.Status filters on go-qrdb's tenant status (active, suspended,
+// disabled): empty lists every status, and a tenant with no status matches
+// no filter. A status go-qrdb does not know is refused with
+// *InvalidTenantStatusError before any tenant is read.
 func (s *TenantAwareAdminService) ListTenants(ctx context.Context, req ListTenantsRequest) ([]*TenantInfo, *Pagination, error) {
-	if req.Status != "" {
-		return nil, nil, TenantStatusUnsupported()
+	if req.Status != "" && !qrdbsdk.TenantStatus(req.Status).Valid() {
+		return nil, nil, &InvalidTenantStatusError{Value: req.Status}
 	}
 	// Set defaults
 	if req.Page < 1 {
@@ -592,6 +673,9 @@ func (s *TenantAwareAdminService) listTenantsQRDB(ctx context.Context, req ListT
 		if confined && qt.ID != caller {
 			continue
 		}
+		if req.Status != "" && qt.Status != qrdbsdk.TenantStatus(req.Status) {
+			continue
+		}
 		info := &TenantInfo{
 			ID:        qt.ID,
 			Name:      qt.Name,
@@ -617,8 +701,7 @@ func (s *TenantAwareAdminService) listTenantsQRDB(ctx context.Context, req ListT
 	})
 
 	total := len(infos)
-	start := (req.Page - 1) * req.PerPage
-	end := start + req.PerPage
+	start, end := pageBounds(req.Page, req.PerPage, total)
 	if start > total {
 		start = total
 	}
@@ -663,6 +746,18 @@ func (s *TenantAwareAdminService) caProfile() ca.ProfileProvider {
 	return ca.NewCAProfile()
 }
 
+// intermediateCAProfile returns the profile a tenant intermediate CA of the
+// given purpose is issued with: a tpm-endorsement CA takes the EK-only
+// endorsement CA profile (tcg-kp-EKCertificate extended key usage), so
+// Issuer.Sign refuses every non-EK certificate under it; any other purpose
+// takes the CA profile.
+func (s *TenantAwareAdminService) intermediateCAProfile(purpose string) ca.ProfileProvider {
+	if purpose == entities.CAPurposeTPMEndorsement {
+		return ca.NewTPMEndorsementCAProfile()
+	}
+	return s.caProfile()
+}
+
 // parentIdentity returns the issuing identity whose revocation and Authority
 // Information Access endpoints belong on a tenant intermediate.
 //
@@ -691,6 +786,9 @@ func (s *TenantAwareAdminService) CreateTenantRootCA(ctx context.Context, tenant
 		return nil, wrapInputError("tenant_id", "tenant ID is required")
 	}
 	if err := admitTenant(ctx, "create tenant root CA", tenantID); err != nil {
+		return nil, err
+	}
+	if err := s.refuseNonTrustDomainTenant("tenant_id", tenantID); err != nil {
 		return nil, err
 	}
 	if req.CommonName == "" {
@@ -742,18 +840,28 @@ func (s *TenantAwareAdminService) CreateTenantRootCA(ctx context.Context, tenant
 	cert, err := (&ca.Issuer{Signer: signer}).Issue(rand.Reader, &ca.CertificateSpec{
 		Serial: serialNumber,
 		Subject: pkix.Name{
-			CommonName:   req.CommonName,
-			Organization: []string{tenantID},
+			CommonName:         req.CommonName,
+			Organization:       []string{tenantID},
+			OrganizationalUnit: []string{tenantID},
 		},
 		NotBefore: now,
 		NotAfter:  now.AddDate(req.ValidityYears, 0, 0),
 		PublicKey: publicKey,
 		Profile:   s.caProfile(),
 		Request: &ca.CertificateRequest{
-			Subject:    ca.Subject{CommonName: req.CommonName, Organization: tenantID},
+			Subject:    ca.Subject{CommonName: req.CommonName, Organization: tenantID, OrganizationalUnit: tenantID},
 			TenantID:   tenantID,
 			IsCA:       true,
 			MaxPathLen: 1, // Allow one level of intermediate CAs
+		},
+		// A tenant is its SVIDs' trust domain, so the tenant's CA may name a
+		// URI only in that trust domain; DNS, IP and email names stay
+		// unconstrained. A permitted domain also admits its subdomains, so
+		// they are excluded: the URI host must be exactly the tenant ID.
+		NameConstraints: &ca.NameConstraints{
+			Critical:            true,
+			PermittedURIDomains: []string{tenantID},
+			ExcludedURIDomains:  []string{"." + tenantID},
 		},
 	})
 	if err != nil {
@@ -821,6 +929,9 @@ func (s *TenantAwareAdminService) CreateTenantIntermediateCA(ctx context.Context
 		return nil, wrapInputError("tenant_id", "tenant ID is required")
 	}
 	if err := admitTenant(ctx, "create tenant intermediate CA", tenantID); err != nil {
+		return nil, err
+	}
+	if err := s.refuseNonTrustDomainTenant("tenant_id", tenantID); err != nil {
 		return nil, err
 	}
 	if req.CommonName == "" {
@@ -901,19 +1012,30 @@ func (s *TenantAwareAdminService) CreateTenantIntermediateCA(ctx context.Context
 	}).Issue(rand.Reader, &ca.CertificateSpec{
 		Serial: serialNumber,
 		Subject: pkix.Name{
-			CommonName:   req.CommonName,
-			Organization: []string{tenantID},
+			CommonName:         req.CommonName,
+			Organization:       []string{tenantID},
+			OrganizationalUnit: []string{tenantID},
 		},
 		NotBefore: now,
 		NotAfter:  now.AddDate(req.ValidityYears, 0, 0),
 		PublicKey: publicKey,
-		Profile:   s.caProfile(),
+		Profile:   s.intermediateCAProfile(req.Purpose),
 		Request: &ca.CertificateRequest{
-			Subject:        ca.Subject{CommonName: req.CommonName, Organization: tenantID},
+			Subject:        ca.Subject{CommonName: req.CommonName, Organization: tenantID, OrganizationalUnit: tenantID},
 			TenantID:       tenantID,
 			IsCA:           true,
 			MaxPathLen:     0, // Cannot issue CA certificates
 			MaxPathLenZero: true,
+		},
+		// A tenant is its SVIDs' trust domain, so the tenant's CA may name a
+		// URI only in that trust domain, whichever root it chains to; DNS,
+		// IP and email names stay unconstrained. A permitted domain also
+		// admits its subdomains, so they are excluded: the URI host must be
+		// exactly the tenant ID.
+		NameConstraints: &ca.NameConstraints{
+			Critical:            true,
+			PermittedURIDomains: []string{tenantID},
+			ExcludedURIDomains:  []string{"." + tenantID},
 		},
 	})
 	if err != nil {
@@ -1529,8 +1651,7 @@ func (s *TenantAwareAdminService) ListTenantEABs(ctx context.Context, tenantID s
 	}
 
 	total := len(filtered)
-	start := (page - 1) * perPage
-	end := start + perPage
+	start, end := pageBounds(page, perPage, total)
 	if start > total {
 		start = total
 	}
@@ -1557,10 +1678,7 @@ func (s *TenantAwareAdminService) CreateTenantRole(ctx context.Context, tenantID
 	if tenantID == "" {
 		return nil, ErrInvalidTenantID
 	}
-	ctx, err := bindTenantIAM(ctx, "create tenant role", tenantID)
-	if err != nil {
-		return nil, err
-	}
+	ctx = bindTenantIAM(ctx, tenantID)
 	if s.qrdbService == nil || s.qrdbService.Roles() == nil {
 		return nil, ErrRBACNotAvailable
 	}
@@ -1574,10 +1692,7 @@ func (s *TenantAwareAdminService) GetTenantRole(ctx context.Context, tenantID st
 	if tenantID == "" {
 		return nil, ErrInvalidTenantID
 	}
-	ctx, err := bindTenantIAM(ctx, "get tenant role", tenantID)
-	if err != nil {
-		return nil, err
-	}
+	ctx = bindTenantIAM(ctx, tenantID)
 	if s.qrdbService == nil || s.qrdbService.Roles() == nil {
 		return nil, ErrRBACNotAvailable
 	}
@@ -1590,10 +1705,7 @@ func (s *TenantAwareAdminService) UpdateTenantRole(ctx context.Context, tenantID
 	if tenantID == "" {
 		return nil, ErrInvalidTenantID
 	}
-	ctx, err := bindTenantIAM(ctx, "update tenant role", tenantID)
-	if err != nil {
-		return nil, err
-	}
+	ctx = bindTenantIAM(ctx, tenantID)
 	if s.qrdbService == nil || s.qrdbService.Roles() == nil {
 		return nil, ErrRBACNotAvailable
 	}
@@ -1609,10 +1721,7 @@ func (s *TenantAwareAdminService) DeleteTenantRole(ctx context.Context, tenantID
 	if tenantID == "" {
 		return ErrInvalidTenantID
 	}
-	ctx, err := bindTenantIAM(ctx, "delete tenant role", tenantID)
-	if err != nil {
-		return err
-	}
+	ctx = bindTenantIAM(ctx, tenantID)
 	if s.qrdbService == nil || s.qrdbService.Roles() == nil {
 		return ErrRBACNotAvailable
 	}
@@ -1627,10 +1736,7 @@ func (s *TenantAwareAdminService) ListTenantRoles(ctx context.Context, tenantID 
 	if tenantID == "" {
 		return nil, ErrInvalidTenantID
 	}
-	ctx, err := bindTenantIAM(ctx, "list tenant roles", tenantID)
-	if err != nil {
-		return nil, err
-	}
+	ctx = bindTenantIAM(ctx, tenantID)
 	if s.qrdbService == nil || s.qrdbService.Roles() == nil {
 		return nil, ErrRBACNotAvailable
 	}
@@ -1663,10 +1769,7 @@ func (s *TenantAwareAdminService) CreateTenantUser(ctx context.Context, tenantID
 	if tenantID == "" {
 		return nil, ErrInvalidTenantID
 	}
-	ctx, err := bindTenantIAM(ctx, "create tenant user", tenantID)
-	if err != nil {
-		return nil, err
-	}
+	ctx = bindTenantIAM(ctx, tenantID)
 	if s.qrdbService == nil || s.qrdbService.Users() == nil {
 		return nil, ErrRBACNotAvailable
 	}
@@ -1680,10 +1783,7 @@ func (s *TenantAwareAdminService) GetTenantUser(ctx context.Context, tenantID st
 	if tenantID == "" {
 		return nil, ErrInvalidTenantID
 	}
-	ctx, err := bindTenantIAM(ctx, "get tenant user", tenantID)
-	if err != nil {
-		return nil, err
-	}
+	ctx = bindTenantIAM(ctx, tenantID)
 	if s.qrdbService == nil || s.qrdbService.Users() == nil {
 		return nil, ErrRBACNotAvailable
 	}
@@ -1700,10 +1800,7 @@ func (s *TenantAwareAdminService) UpdateTenantUser(ctx context.Context, tenantID
 	if tenantID == "" {
 		return nil, ErrInvalidTenantID
 	}
-	ctx, err := bindTenantIAM(ctx, "update tenant user", tenantID)
-	if err != nil {
-		return nil, err
-	}
+	ctx = bindTenantIAM(ctx, tenantID)
 	if s.qrdbService == nil || s.qrdbService.Users() == nil {
 		return nil, ErrRBACNotAvailable
 	}
@@ -1719,10 +1816,7 @@ func (s *TenantAwareAdminService) DeleteTenantUser(ctx context.Context, tenantID
 	if tenantID == "" {
 		return ErrInvalidTenantID
 	}
-	ctx, err := bindTenantIAM(ctx, "delete tenant user", tenantID)
-	if err != nil {
-		return err
-	}
+	ctx = bindTenantIAM(ctx, tenantID)
 	if s.qrdbService == nil || s.qrdbService.Users() == nil {
 		return ErrRBACNotAvailable
 	}
@@ -1741,10 +1835,7 @@ func (s *TenantAwareAdminService) ListTenantUsers(ctx context.Context, tenantID 
 	if tenantID == "" {
 		return nil, ErrInvalidTenantID
 	}
-	ctx, err := bindTenantIAM(ctx, "list tenant users", tenantID)
-	if err != nil {
-		return nil, err
-	}
+	ctx = bindTenantIAM(ctx, tenantID)
 	if s.qrdbService == nil || s.qrdbService.Users() == nil {
 		return nil, ErrRBACNotAvailable
 	}

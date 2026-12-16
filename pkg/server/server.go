@@ -42,13 +42,17 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	noiseproto "github.com/jeremyhahn/go-truststrap/pkg/noiseproto"
 	noiseboot "github.com/jeremyhahn/go-truststrap/pkg/noiseproto/bootstrap"
 	"github.com/jeremyhahn/go-xkms/pkg/aeadnonce"
 	grpcinternal "github.com/jeremyhahn/go-xkms/pkg/api/grpc"
 	"github.com/jeremyhahn/go-xkms/pkg/api/mcp"
 	"github.com/jeremyhahn/go-xkms/pkg/api/rest"
+	"github.com/jeremyhahn/go-xkms/pkg/apimodule"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/peergate"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/auth/token"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
@@ -58,6 +62,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/aead"
 	"github.com/jeremyhahn/go-xkms/pkg/datastore"
+	"github.com/jeremyhahn/go-xkms/pkg/devicereg"
 	"github.com/jeremyhahn/go-xkms/pkg/escrow"
 	_ "github.com/jeremyhahn/go-xkms/pkg/escrow/kmip" // registers the "kmip" escrow agent factory
 	_ "github.com/jeremyhahn/go-xkms/pkg/escrow/xkms" // registers the "xkms" escrow agent factory
@@ -67,6 +72,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/metrics"
 	"github.com/jeremyhahn/go-xkms/pkg/oidc/credential"
+	"github.com/jeremyhahn/go-xkms/pkg/pinselect"
 	"github.com/jeremyhahn/go-xkms/pkg/pkcs11state"
 	"github.com/jeremyhahn/go-xkms/pkg/ratelimit"
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
@@ -133,7 +139,34 @@ type Server struct {
 	mu           sync.RWMutex
 	backends     map[string]xkms.Backend
 	keyProviders map[string]types.KeyProvider
-	logger       *slog.Logger
+
+	// backendPIN holds the PKCS#11 backend PIN under the resolved
+	// backend_pin strategy (#2262); nil when no PKCS#11 backend is enabled.
+	backendPIN *pinselect.BackendPIN
+	// preNodeBackendPIN is the backend PIN strategy resolved before the
+	// pre-node PKCS#11 open (a Raft key on the token); resolveBackendPIN
+	// installs it instead of resolving a second time.
+	preNodeBackendPIN pinselect.BackendPINStrategy
+	// backendPINProbe reports (TPM present, barrier available) for the
+	// backend PIN resolution; nil uses the configured backends and barrier.
+	backendPINProbe func() (tpmPresent, barrierAvailable bool)
+	// tpmDeviceProbe reports a TPM 2.0 device on the host whatever
+	// backends.tpm2 says; nil probes the configured and default devices.
+	tpmDeviceProbe func() bool
+	// pkcs11PINOpener opens the PKCS#11 backend with a released PIN; nil
+	// uses the build's PKCS#11 opener.
+	pkcs11PINOpener func(pin []byte) (types.KeyProvider, error)
+	// backendPINCredentials stores the backend PIN credentials; nil uses
+	// the credential service.
+	backendPINCredentials backendPINCredentialStore
+	// backendPINTPMCustody reports the backend PIN in TPM custody: its
+	// credential holds only the TPM-sealed blob.
+	backendPINTPMCustody atomic.Bool
+	// rngBackendPIN holds an active rng.pkcs11.pin beside the key
+	// backend's PIN under the same strategy; nil otherwise.
+	rngBackendPIN           *pinselect.BackendPIN
+	rngBackendPINTPMCustody atomic.Bool
+	logger                  *slog.Logger
 
 	// sshClient is the shared SSH SDK client wired into every transport. It
 	// is built once, lazily, via ensureSSHClient.
@@ -162,6 +195,10 @@ type Server struct {
 	// the full server, and qrdb's transports are TLS-only. Nil when xkmsd
 	// does not serve the network (the window then serves no TLS transport).
 	sealedWindowTLS *tls.Config
+
+	// bootCtx, set by WithBootContext, cancels construction (s.ctx) while
+	// New runs; nil when the caller passed none.
+	bootCtx context.Context
 
 	// noiseBootstrapKey is the protected static key the bootstrap server's
 	// handshakes read in place. It lives here, alongside the server it
@@ -241,14 +278,28 @@ type Server struct {
 	// resolution instead of re-deriving (or consulting the singleton).
 	defaultBackendName string
 
+	// initializedService is the xkms singleton initializeBackends created
+	// over s.backends, nil when it found one already there. closeBackends
+	// releases it, so the singleton never outlives the backends it serves.
+	initializedService *xkms.XKMSService
+
 	// webauthnService is the single WebAuthn relying-party service shared
 	// between the REST browser ceremony and the SDK ceremony (via
 	// XKMSService.SetWebAuthn). It is non-nil only when WebAuthn is enabled.
 	webauthnService *webauthn.Service
 
+	// webauthnTenants routes passkey login to the relying party of the
+	// tenant a request names (go-xkms#2319); its System is webauthnService.
+	webauthnTenants *webauthn.TenantRouter
+
 	// Authorization. rbacAuthorizer is the single qrdb-backed authorizer that
 	// gates every transport (REST, gRPC, QUIC).
 	rbacAuthorizer *auth.Authorizer
+
+	// xkmsModule is the unified server's xkms module. The host hands its
+	// target-aware authorizer to the module, and the service composed here
+	// decides a request naming another tenant on it (wireServiceAuthorization).
+	xkmsModule *apimodule.Module
 
 	// Audit logging
 	auditLogger qrdbsdk.NodeAuditLogger
@@ -267,6 +318,9 @@ type Server struct {
 	// tenantStores resolves each tenant's system-database store, behind that
 	// tenant's barrier; nil without a node seal.
 	tenantStores qrdbsdk.TenantStoreResolver
+	// tenantCAKeys is the tenant login CA key factory wired into the node
+	// (nil when it is not); the tenant service is wrapped to provision it.
+	tenantCAKeys *tenantCAKeyFactory
 
 	// nodeSealEnabled indicates the qrdb node's barrier is engaged:
 	// Datastore.Mode=="standalone" && Barrier.Enabled. When true, the node
@@ -295,6 +349,12 @@ type Server struct {
 	// post-node RuntimeBackend that initializeCA signs from. nil except when
 	// the TrustedCA (ACME or local-CA mode) provisioned the cluster mTLS.
 	clusterCAKeyStrategy clustercapkg.ClusterCAKeyStrategy
+
+	// raftNodeKey names the backend key behind this node's Raft certificate
+	// when cluster ACME provisioned it. The key delivery decrypter runs its
+	// key agreement there (go-xkms#2083). nil for operator PEM files and for
+	// the signing-only IDevID key.
+	raftNodeKey *clustercapkg.NodeKey
 
 	// clusterCAKeyProvider is the TrustedCA as go-qrdb's cluster CA (Key A),
 	// handed to the node through WithClusterCAKeyProvider and bound in
@@ -363,6 +423,16 @@ type Server struct {
 	// keyVersions is the key-version record store. See
 	// initializeKeyVersionStore.
 	keyVersions *keyversion.Store
+
+	// trustRoots is the persisted, purpose-classified trust-root store:
+	// served as the trust_roots module verbs and appraised over by the
+	// attestation verifiers. See initializeTrustRootStore.
+	trustRoots *truststore.DAOStore
+
+	// peerTrustRoots publishes trustRoots to the attested-caller gate's
+	// anchor source, which runs on the node's goroutines and is built
+	// before the store opens.
+	peerTrustRoots atomic.Pointer[truststore.DAOStore]
 
 	// keyPolicies is the key-policy record store. See
 	// initializeKeyPolicyStore.
@@ -442,6 +512,11 @@ type Server struct {
 	// remote deployments it is the dialed cluster client.
 	qrdbClient *qrdbsdk.Client
 
+	// keyWrap is the KEK go-xkms registers on the embedded qrdb node
+	// (keyWrapServerOption); nil without one. New binds it to the key
+	// service.
+	keyWrap *xkms.KeyWrapProvider
+
 	// qrdbAuditSink is the compliance-grade audit sink supplied to the
 	// embedded qrdb node at construction (sdk.WithAuditLogger). It is the
 	// HMAC-chained file logger when file audit is configured, otherwise an
@@ -459,16 +534,16 @@ type Server struct {
 	// authDecorator optionally wraps the built authenticator before it is
 	// published (desktop loopback-token composite). Set via
 	// WithAuthenticatorDecorator.
-	authDecorator func(auth.Authenticator) auth.Authenticator
+	authDecorator func(auth.Authenticator, DecoratorUsers) auth.Authenticator
 
 	// extraModules holds additional qrdb ServiceModules to register on the
 	// embedded node's unified server alongside xkms's own module (the "xkms"
 	// ModuleName in pkg/apimodule). Set via WithExtraModules; consumed by
-	// initEmbeddedQRDBNode, which appends them into the same qrdbsdk.WithModule
+	// initEmbeddedQRDBNode, which appends them into the same qrdbserver.WithModule
 	// option list as xkmsModule. A composing binary (e.g. cmd/xkmsd mounting
 	// the admin surface) supplies its own ServiceModule this way instead of
 	// xkms hosting a second embedded node.
-	extraModules []qrdbsdk.ServiceModule
+	extraModules []qrdbserver.ServiceModule
 
 	// attestedCallerPolicy is the embedder's attested-caller gate policy, set
 	// via WithAttestedCallerPolicy. attestation.peer_gate decides whether a
@@ -480,6 +555,12 @@ type Server struct {
 	// peerEvidenceDAOs, published once the datastore opens.
 	peerGate         *peergate.Gate
 	peerEvidenceDAOs atomic.Pointer[qrdbsdk.DAOFactory]
+
+	// deviceRegistry is the paired-device registry: the service's device:*
+	// verbs act on it and RegisterPhoneBackend verifies a phone against it.
+	// Built at startup (initializeDeviceRegistry); a server assembled without
+	// New opens it on the datastore at first use. Guarded by mu.
+	deviceRegistry *devicereg.Registry
 
 	// restListener, when non-nil, is handed to the REST transport so it
 	// serves a pre-bound listener (loopback launcher: 127.0.0.1:0) instead of
@@ -569,20 +650,90 @@ type Option func(*Server)
 // a composite that also accepts a loopback per-launch token (desktop
 // standalone). It can only add acceptance paths on top of the configured
 // chain; it cannot disable the underlying authenticator.
-func WithAuthenticatorDecorator(fn func(auth.Authenticator) auth.Authenticator) Option {
+func WithAuthenticatorDecorator(fn func(auth.Authenticator, DecoratorUsers) auth.Authenticator) Option {
 	return func(s *Server) { s.authDecorator = fn }
+}
+
+// DecoratorUsers is the go-qrdb user plane an authenticator decorator binds
+// its identities to (row authz-claim-roles, #2605): a decorator takes roles
+// from the go-qrdb user its token binds to, never from the token itself.
+type DecoratorUsers struct {
+	// Users is the go-qrdb user client; nil when the server has none.
+	Users qrdbtransport.UserClient
+	// CallContext derives the context a go-qrdb call runs on from the
+	// caller's; nil runs the call on the caller's context.
+	CallContext func(context.Context) (context.Context, error)
+}
+
+// decoratorUsers returns the go-qrdb user plane handed to the decorator.
+func (s *Server) decoratorUsers() DecoratorUsers {
+	if s.qrdbClient == nil {
+		return DecoratorUsers{}
+	}
+	return DecoratorUsers{Users: s.qrdbClient.Users(), CallContext: s.serviceCallContext()}
 }
 
 // WithExtraModules registers additional qrdb ServiceModules on the embedded
 // node's unified server, alongside xkms's own "xkms" module. It is additive:
 // the composing binary supplies modules built against its own resolvers (for
 // example an admin-surface module mounted on the unified mTLS listener), and
-// initEmbeddedQRDBNode appends them into the same qrdbsdk.WithModule option
+// initEmbeddedQRDBNode appends them into the same qrdbserver.WithModule option
 // list it builds for the xkms module. Registering a module under a name that
 // collides with an existing one fails node construction, exactly as
-// qrdbsdk.WithModule does for any other duplicate.
-func WithExtraModules(mods ...qrdbsdk.ServiceModule) Option {
+// qrdbserver.WithModule does for any other duplicate.
+func WithExtraModules(mods ...qrdbserver.ServiceModule) Option {
 	return func(s *Server) { s.extraModules = append(s.extraModules, mods...) }
+}
+
+// WithBootContext ties server construction to ctx: when ctx is cancelled
+// while New is still running (for example while a sealed node waits for an
+// operator unseal behind the sealed-window listener), construction stops and
+// New returns an error. Once New has returned, ctx no longer affects the
+// server; Shutdown stops it as before.
+func WithBootContext(ctx context.Context) Option {
+	return func(s *Server) { s.bootCtx = ctx }
+}
+
+// ErrBootCancelled reports that the boot context set by WithBootContext
+// ended server construction during the sealed wait (a shutdown signal
+// before an unseal). errors.Is finds it in the error New returns whether or
+// not the release that follows succeeded; BootCancelledCleanly tells the
+// two apart.
+var ErrBootCancelled = errors.New("server: boot cancelled during the sealed wait")
+
+// bootCancelledError is New's error for a construction the boot context
+// ended. It wraps ErrBootCancelled and the construction step's own error.
+type bootCancelledError struct {
+	err error
+}
+
+func (e *bootCancelledError) Error() string {
+	return fmt.Sprintf("%v: %v", ErrBootCancelled, e.err)
+}
+
+func (e *bootCancelledError) Unwrap() []error {
+	return []error{ErrBootCancelled, e.err}
+}
+
+// BootCancelledCleanly reports whether err is New's error for a
+// construction the boot context ended and whose release succeeded: the
+// cancelled-boot error itself, with no release (close or flush) error
+// joined to it. A caller may treat only that case as a clean shutdown.
+func BootCancelledCleanly(err error) bool {
+	var cancelled *bootCancelledError
+	return errors.As(err, &cancelled) && err == error(cancelled)
+}
+
+// releaseOnBootCancel releases what construction built after the boot
+// context ended the sealed wait. A clean release returns the cancelled-boot
+// error alone; a release error is joined to it, so the caller sees a
+// failure and not a clean shutdown.
+func releaseOnBootCancel(err error, closeFn func() error) error {
+	cancelled := &bootCancelledError{err: err}
+	if closeErr := closeFn(); closeErr != nil {
+		return errors.Join(cancelled, fmt.Errorf("server: close storage after a cancelled boot: %w", closeErr))
+	}
+	return cancelled
 }
 
 // New creates a new unified server instance from cfg.
@@ -670,6 +821,23 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		opt(s)
 	}
 
+	// A boot context cancelled during construction cancels s.ctx, which
+	// ends the sealed-window wait; the watch stops when New returns.
+	if s.bootCtx != nil {
+		stopBootWatch := context.AfterFunc(s.bootCtx, cancel)
+		defer stopBootWatch()
+	}
+
+	// A PKCS#11 backend this binary was built without is refused first: the
+	// refusal needs only the validated configuration and the build tags, so
+	// it comes before node seal resolution and storage initialization (which
+	// can wait on an operator's unseal) and before the backend-PIN step
+	// (which would ask for a PIN it could not use).
+	if err := s.refusePKCS11NotCompiledIn(); err != nil {
+		cancel()
+		return nil, &ErrServiceInit{Service: "backends", Err: err}
+	}
+
 	// Decide whether the qrdb node's own barrier encrypts the data plane (the
 	// flip), and resolve the auto-unseal material — BEFORE the node is built so
 	// the seal strategy can be injected as a node option and a single TPM open
@@ -701,7 +869,15 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 	// node's barrier (s.barrier) is unsealed and adopted.
 	if err := s.initializeQRDBStorage(); err != nil {
 		cancel()
-		return nil, &ErrServiceInit{Service: "qrdb storage", Err: err}
+		initErr := &ErrServiceInit{Service: "qrdb storage", Err: err}
+		// A boot context that ended the sealed wait is a shutdown, not a
+		// boot failure: release what was built and report it distinctly.
+		// A boot-completion failure keeps its own path (the node is adopted
+		// for the failed-boot listener).
+		if _, completion := BootCompletionFailure(initErr); !completion && s.bootCtx != nil && s.bootCtx.Err() != nil {
+			return nil, releaseOnBootCancel(initErr, s.closeQRDBStorage)
+		}
+		return nil, releaseOnBootFailure(initErr, s.closeQRDBStorage)
 	}
 
 	// abortAfterStorage undoes initializeQRDBStorage when a later start-up
@@ -741,9 +917,28 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 	// KMS secret key, Azure Key Vault client secret, Vault token), which
 	// could not resolve here before this reorder. See resolveConfigSecrets
 	// for what this does and does not cover.
+	// The backend PIN policy checks that need no secret run first (#2262):
+	// a refused strategy never waits on a PIN reference resolution cannot
+	// serve. An interrupted TPM custody migration of the PIN is completed
+	// before, so resolution finds credential://name.
+	if err := s.recoverBackendPINCustody(s.ctx); err != nil {
+		abortAfterStorage("backend PIN custody recovery")
+		return nil, &ErrServiceInit{Service: "backend PIN custody recovery", Err: err}
+	}
+	if err := s.backendPINPolicyPreflight(); err != nil {
+		abortAfterStorage("backend PIN strategy")
+		return nil, &ErrServiceInit{Service: "backend PIN strategy", Err: err}
+	}
 	if err := s.resolveConfigSecrets(); err != nil {
 		abortAfterStorage("config secret resolution")
 		return nil, &ErrServiceInit{Service: "config secret resolution", Err: err}
+	}
+
+	// Resolve the backend PIN strategy (#2262) beside the secret registry:
+	// a refused resolution stops start-up (fail closed).
+	if err := s.resolveBackendPIN(); err != nil {
+		abortAfterStorage("backend PIN strategy")
+		return nil, &ErrServiceInit{Service: "backend PIN strategy", Err: err}
 	}
 
 	// Initialize backends
@@ -837,11 +1032,35 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		return nil, &ErrServiceInit{Service: "key version store", Err: err}
 	}
 
+	// Initialize the persisted trust-root store
+	if err := s.initializeTrustRootStore(); err != nil {
+		cancel()
+		s.closeBackends()
+		return nil, &ErrServiceInit{Service: "trust root store", Err: err}
+	}
+
+	// Initialize the paired-device registry behind the device:* verbs
+	if err := s.initializeDeviceRegistry(); err != nil {
+		cancel()
+		s.closeBackends()
+		return nil, &ErrServiceInit{Service: "device registry", Err: err}
+	}
+
 	// Initialize the key-policy record store
 	if err := s.initializeKeyPolicyStore(); err != nil {
 		cancel()
 		s.closeBackends()
 		return nil, &ErrServiceInit{Service: "key policy store", Err: err}
+	}
+
+	// Build the attestation Verifier's tenant-scoped store and Appraiser;
+	// the XKMSService composition below wires it.
+	appraiserService, _ := xkms.Get()
+	attestationAppraiser, err := s.buildAttestationAppraiser(appraiserService)
+	if err != nil {
+		cancel()
+		s.closeBackends()
+		return nil, &ErrServiceInit{Service: "attestation appraiser", Err: err}
 	}
 
 	// Initialize the TPM policy service
@@ -891,7 +1110,7 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 	// It is idempotent, so every start and every node of a cluster runs it, and
 	// it is fatal: a daemon whose bootstrap did not happen surfaces later as an
 	// unexplained authentication failure rather than as the missing bootstrap.
-	if err := s.runFirstBoot(ctx); err != nil {
+	if err := s.provisionTenantCAKeysThenFirstBoot(ctx); err != nil {
 		cancel()
 		s.closeBackends()
 		return nil, &ErrServiceInit{Service: "first-boot", Err: err}
@@ -915,10 +1134,9 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		s.mu.Lock()
 		s.xkmsService = svc
 		s.mu.Unlock()
-		// The service shares the transports' Authorizer for the decisions
-		// made below the route gate (XKMSService.AuthorizeCaller).
-		// A nil Authorizer means RBAC is disabled, as it does there.
-		svc.SetAuthorizer(s.rbacAuthorizer)
+		s.wireServiceAuthorization(svc)
+		// Those decisions are audited on the transports' sink.
+		svc.SetAuditLogger(s.auditLogger)
 		// Tenant-scoped client certificates the CA signs carry their
 		// tenant as a SPIFFE SAN in the deployment's trust domain, the
 		// form qrdb's certificate-to-tenant rule reads (go-xkms#1240).
@@ -934,8 +1152,12 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		if s.webauthnService != nil {
 			svc.SetWebAuthn(s.webauthnService)
 		}
+		if s.webauthnTenants != nil {
+			svc.SetWebAuthnTenants(s.webauthnTenants)
+		}
 		if s.passwordStore != nil && s.qrdbClient != nil {
 			svc.SetUserClients(s.qrdbClient.Users(), s.qrdbClient.Roles())
+			svc.SetCeremonyUsers(s.ceremonyUsers())
 		}
 		if s.pkcs11StateStore != nil {
 			svc.SetPKCS11StateStore(s.pkcs11StateStore)
@@ -944,6 +1166,8 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 			svc.SetEscrowRegistry(s.escrowRegistry)
 		}
 		s.wirePeerEvidenceCollector(svc)
+		s.wireDEKStatus(svc)
+		s.bindKeyWrap(svc)
 		// Wire leader-endpoint resolution for not-leader redirects. Only
 		// attach the live qrdb cluster client when clustering is enabled; a
 		// standalone node leaves it nil and has no redirect target. The shard
@@ -956,6 +1180,9 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		if s.tenantService != nil {
 			svc.SetTenantService(s.tenantService)
 		}
+		// The credential strategy status reports the backend PIN strategy
+		// (#2262).
+		svc.SetBackendPINStrategy(s.BackendPINStrategy)
 		// The enrollment-invitation store (go-xkms#1294 part B) is built and
 		// wired through composedStores()/compose.Stores.Wire above, the same
 		// one construction path (pkg/compose.BuildInviteStore) an embedding
@@ -970,15 +1197,31 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 			}
 			svc.SetInviteConfig(inviteCfg)
 		}
+		// The attestation Verifier (endorsements, reference values,
+		// appraise), built with the other record stores above, so a
+		// normally started xkmsd serves it.
+		svc.SetAttestationAppraiser(attestationAppraiser)
 		// Wire the hardware-attestation trust anchors. Without them,
 		// attestation-gated CSR signing fails closed, so a broken anchor
 		// configuration is fatal at startup rather than silently permissive.
 		if s.config.Attestation != nil {
-			verifiers, attErr := s.config.Attestation.Verifiers()
+			var roots truststore.PurposeLister
+			if s.trustRoots != nil {
+				roots = s.trustRoots
+			}
+			verifiers, attErr := s.config.Attestation.Verifiers(roots)
 			if attErr != nil {
 				cancel()
 				s.closeBackends()
 				return nil, attErr
+			}
+			if s.trustRoots != nil {
+				// A store-backed format with no roots stays registered and refuses attestations until a root is imported.
+				for format, verifier := range verifiers {
+					if verifier != nil && verifier.TrustAnchorCount() == 0 {
+						s.logger.Warn("Attestation format has no trusted roots; its attestations are refused", "format", format)
+					}
+				}
 			}
 			if attErr := svc.SetAttestationVerifiers(verifiers); attErr != nil {
 				cancel()
@@ -1024,6 +1267,9 @@ func (s *Server) composedStores() *compose.Stores {
 		}
 	}
 	s.buildOIDCCredentials()
+	s.mu.RLock()
+	devices := s.deviceRegistry
+	s.mu.RUnlock()
 	stores := &compose.Stores{
 		PasswordStore:   s.passwordStore,
 		PasswordManager: s.passwordManager,
@@ -1033,6 +1279,8 @@ func (s *Server) composedStores() *compose.Stores {
 		CA:              s.ca,
 		TPMPolicies:     s.tpmPolicies,
 		KeyVersions:     s.keyVersions,
+		TrustRoots:      s.trustRoots,
+		Devices:         devices,
 		KeyPolicies:     s.keyPolicies,
 		OIDCCredentials: s.oidcCredentials,
 	}
@@ -1168,7 +1416,13 @@ func (s *Server) initializeBackends() error {
 		return &ErrBackendInit{Backend: "TPM2", Err: err}
 	}
 
-	if err := s.initPKCS11Backend(); err != nil {
+	// With a backend PIN strategy (#2262) the PKCS#11 backend starts here,
+	// after unseal, with the held PIN (manual waits for UnsealBackendPIN).
+	if s.backendPIN != nil {
+		if err := s.startPKCS11AfterUnseal(); err != nil {
+			return err
+		}
+	} else if err := s.initPKCS11Backend(); err != nil {
 		return &ErrBackendInit{Backend: "PKCS#11", Err: err}
 	}
 
@@ -1233,19 +1487,23 @@ func (s *Server) initializeKeyStore() error {
 		return ErrNoKeystoresInitialized
 	}
 
-	// Determine the default backend by the one shared rule, so the same
-	// configuration resolves to the same store on every start. Ranging
-	// s.backends to take "the first" entry read Go's randomized map iteration
-	// order, so a config with no default_backend — or one naming a backend
-	// that is not compiled into this build — selected a different store on
-	// each start, and nothing said so (#171).
+	// A configured default that did not load (its hardware is absent or its
+	// keystore failed) stops startup: substituting another backend would put
+	// every key created without an explicit backend in that store, such as
+	// software.
 	configuredDefault := string(s.config.Default)
-	defaultBackend := xkms.ResolveDefaultBackend(configuredDefault, s.backends)
-	if configuredDefault != "" && defaultBackend != configuredDefault {
-		s.logger.Warn("configured default backend is not loaded, using resolved default",
-			"configured", configuredDefault,
-			"resolved", defaultBackend)
+	if configuredDefault != "" {
+		if _, ok := s.backends[configuredDefault]; !ok {
+			return fmt.Errorf("%w: %s", xkms.ErrDefaultBackendNotFound, configuredDefault)
+		}
 	}
+
+	// With no default configured, pick one by the one shared rule, so the
+	// same configuration resolves to the same store on every start. Ranging
+	// s.backends to take "the first" entry read Go's randomized map iteration
+	// order, so a config with no default_backend selected a different store
+	// on each start, and nothing said so (#171).
+	defaultBackend := xkms.ResolveDefaultBackend(configuredDefault, s.backends)
 	s.defaultBackendName = defaultBackend
 
 	// Initialize the global xkms service with the keystores. The resolved
@@ -1255,8 +1513,13 @@ func (s *Server) initializeKeyStore() error {
 		Backends:       s.backends,
 		DefaultBackend: defaultBackend,
 	}
+	_, noService := xkms.Get()
 	if err := xkms.Initialize(serviceConfig); err != nil {
 		return &ErrServiceInit{Service: "xkms service", Err: err}
+	}
+	if noService != nil {
+		// No service before this call: the one Initialize built is ours.
+		s.initializedService, _ = xkms.Get()
 	}
 
 	s.logger.Info("xKMS service initialized",
@@ -1281,7 +1544,7 @@ func (s *Server) initializeAuthentication() error {
 	// before publishing. Decorators add acceptance paths on top of the
 	// configured authenticator; they never replace it with a weaker one.
 	if s.authDecorator != nil {
-		s.authenticator = s.authDecorator(s.authenticator)
+		s.authenticator = s.authDecorator(s.authenticator, s.decoratorUsers())
 		s.logger.Info("Authenticator decorated", slog.String("name", s.authenticator.Name()))
 	}
 	// Publish on every success path. buildAuthenticator assigns s.authenticator
@@ -1354,7 +1617,7 @@ func (s *Server) buildAuthenticator() error {
 		if !s.config.TLS.Enabled {
 			return ErrMTLSRequiresTLS
 		}
-		mtlsConfig := &auth.MTLSConfig{}
+		mtlsConfig := &auth.MTLSConfig{TrustDomain: s.TrustDomain()}
 		if us := s.mtlsUserStore(); us != nil {
 			mtlsConfig.UserStore = us
 		}
@@ -1431,7 +1694,7 @@ func (s *Server) createCompositeAuthenticator() (auth.Authenticator, error) {
 			if !s.config.TLS.Enabled {
 				return nil, ErrCompositeMTLSRequiresTLS
 			}
-			mtlsConfig := &auth.MTLSConfig{}
+			mtlsConfig := &auth.MTLSConfig{TrustDomain: s.TrustDomain()}
 			if us := s.mtlsUserStore(); us != nil {
 				mtlsConfig.UserStore = us
 			}
@@ -1477,7 +1740,7 @@ func (s *Server) deriveCompositeAuthenticator() (auth.Authenticator, error) {
 		derived = append(derived, "jwt")
 	}
 	if s.config.TLS.Enabled {
-		mtlsConfig := &auth.MTLSConfig{}
+		mtlsConfig := &auth.MTLSConfig{TrustDomain: s.TrustDomain()}
 		if us := s.mtlsUserStore(); us != nil {
 			mtlsConfig.UserStore = us
 		}
@@ -1528,6 +1791,7 @@ func (s *Server) initializeWebAuthnService() error {
 		QRDBClient:  ds.Client(),
 		DAOFactory:  ds.DAOFactory(),
 		TenantID:    webAuthnSystemTenant,
+		CallContext: s.serviceCallContext(),
 		TokenIssuer: s.tokenIssuer,
 		Logger:      s.logger,
 		AuditLogger: s.auditLogger,
@@ -1536,8 +1800,70 @@ func (s *Server) initializeWebAuthnService() error {
 		return &ErrServiceInit{Service: "webauthn service", Err: err}
 	}
 	s.webauthnService = svc
+	// Tenant-aware login (go-xkms#2319): every known tenant gets its own
+	// relying party, built on first use; the tenant lookup reads the
+	// composed XKMSService, so a login before composition (or with no
+	// tenant directory, as in remote datastore mode) fails closed.
+	router, err := rest.BuildWebAuthnTenantRouter(rest.WebAuthnTenantRouterParams{
+		Service: rest.WebAuthnServiceParams{
+			Config:      s.webauthnConfig,
+			QRDBClient:  ds.Client(),
+			DAOFactory:  ds.DAOFactory(),
+			TenantID:    webAuthnSystemTenant,
+			TokenIssuer: s.tokenIssuer,
+			Logger:      s.logger,
+			AuditLogger: s.auditLogger,
+		},
+		System: svc,
+		TenantExists: func(ctx context.Context, tenantID string) (bool, error) {
+			x := s.XKMSService()
+			if x == nil {
+				return false, xkms.ErrTenantServiceNotConfigured
+			}
+			return x.WebAuthnTenantExists(ctx, tenantID)
+		},
+		TenantUsers:       s.ceremonyUsers(),
+		TenantCredentials: s.tenantCredentialFactory,
+	})
+	if err != nil {
+		return &ErrServiceInit{Service: "webauthn tenant router", Err: err}
+	}
+	s.webauthnTenants = router
 	s.logger.Info("WebAuthn service initialized", "rp_id", s.webauthnConfig.RPID)
 	return nil
+}
+
+// serviceCallContext binds WebAuthn and token-store calls to the embedded node's service principal.
+func (s *Server) serviceCallContext() webauthn.CallContext {
+	if s.qrdbNode == nil {
+		return nil
+	}
+	return s.qrdbNode.ServiceContext
+}
+
+// refreshStoreCallContext binds refresh-record calls to the system storage
+// context, whatever tenant the request targets; nil without an embedded node.
+func (s *Server) refreshStoreCallContext() rest.CallContextFunc {
+	if s.qrdbNode == nil {
+		return nil
+	}
+	return rest.CallContextFunc(s.systemServiceContext())
+}
+
+// tenantCredentialFactory returns the DAO factory over a tenant's own store
+// behind its tenant barrier, which the tenant's relying party stores its
+// credentials in (go-xkms#2319). Without a tenant store resolver no tenant
+// relying party is built.
+func (s *Server) tenantCredentialFactory(tenantID string) (*qrdbsdk.DAOFactory, error) {
+	stores := s.tenantStores
+	if stores == nil {
+		return nil, ErrWebAuthnNoTenantStores
+	}
+	kv, err := stores.Resolve(context.Background(), tenantID)
+	if err != nil {
+		return nil, err
+	}
+	return qrdbsdk.NewDAOFactory(func(uint64) qrdbsdk.KVStore { return kv }), nil
 }
 
 // initializeAuthorization sets up the authorization subsystem. All transports
@@ -1555,7 +1881,16 @@ func (s *Server) initializeAuthorization() error {
 	s.logger.Info("Initializing authorization...")
 
 	if s.config.Auth.EnableRBAC && s.qrdbClient != nil {
-		s.rbacAuthorizer = auth.NewAuthorizer(s.qrdbClient.RBAC())
+		// The node's composed authorizer decides on the caller's full
+		// go-qrdb identity (ScopePermissions, RoleBindings); the SDK RBAC
+		// client's projection drops them. It stays the permission lister.
+		var node qrdbsdk.Authorizer
+		if s.qrdbNode != nil {
+			if na := s.qrdbNode.Authorizer(); na != nil {
+				node = na
+			}
+		}
+		s.rbacAuthorizer = newNodeAuthorizer(s.qrdbClient.RBAC(), node)
 		s.logger.Info("RBAC authorization enabled (qrdb-backed)")
 	} else {
 		s.rbacAuthorizer = nil
@@ -1660,6 +1995,35 @@ func (n nodeCertUsers) UserByCertThumbprint(ctx context.Context, thumbprint stri
 	return users.UserByCertThumbprint(ctx, thumbprint)
 }
 
+// ceremonyUsers returns the function giving the tenant-confined user
+// client the login and invitation ceremonies of a tenant use; nil without
+// an embedded node. The node and client are captured here, when the
+// callback is wired, as the storage-context binder captures its node:
+// the callback runs while requests are served, and stopQRDBNode clears
+// s.qrdbNode and s.qrdbClient before the node drains its listener, so
+// reading those fields per call would race with shutdown.
+func (s *Server) ceremonyUsers() func(tenantID string) qrdbtransport.UserClient {
+	node, client := s.qrdbNode, s.qrdbClient
+	if node == nil || client == nil {
+		return nil
+	}
+	return ceremonyUsersOf(node, client.Users())
+}
+
+// ceremonyUsersOf builds the ceremony user clients over a captured node
+// and fallback user client.
+func ceremonyUsersOf(node *qrdbnode.Node, fallback qrdbtransport.UserClient) func(tenantID string) qrdbtransport.UserClient {
+	return func(tenantID string) qrdbtransport.UserClient {
+		return auth.NewCeremonyUsers(tenantID, func() auth.CeremonyUserService {
+			users := node.UserService()
+			if users == nil {
+				return nil
+			}
+			return users
+		}, fallback)
+	}
+}
+
 // initializeKeyVersionStore builds the key-version record store through
 // compose.BuildKeyVersionStore -- the path an embedding host's module takes
 // -- over its database on the server's datastore, whose calls run as the
@@ -1676,6 +2040,44 @@ func (s *Server) initializeKeyVersionStore() error {
 	}
 	s.keyVersions = store
 	s.logger.Info("xkms feature on", "feature", compose.FeatureKeyVersions)
+	return nil
+}
+
+// initializeTrustRootStore builds the persisted trust-root store
+// (compose.BuildTrustRootStore, the path an embedding host's module takes)
+// over the truststore.DatabaseName database.
+func (s *Server) initializeTrustRootStore() error {
+	daos, err := s.daoFactory(truststore.DatabaseName)
+	if err != nil {
+		return err
+	}
+	store, err := compose.BuildTrustRootStore(daos)
+	if err != nil {
+		return &ErrStorageCreate{Resource: "trust root storage", Err: err}
+	}
+	s.trustRoots = store
+	s.peerTrustRoots.Store(store)
+	s.logger.Info("xkms feature on", "feature", compose.FeatureTrustRoots)
+	return nil
+}
+
+// initializeDeviceRegistry builds the paired-device registry
+// (compose.BuildDeviceRegistry, the path an embedding host's module takes)
+// over the devicereg.DatabaseName database. The service's device:* verbs and
+// the phone backend's per-request device check share this one registry.
+func (s *Server) initializeDeviceRegistry() error {
+	daos, err := s.daoFactory(devicereg.DatabaseName)
+	if err != nil {
+		return err
+	}
+	reg, err := compose.BuildDeviceRegistry(daos)
+	if err != nil {
+		return &ErrStorageCreate{Resource: "device registry storage", Err: err}
+	}
+	s.mu.Lock()
+	s.deviceRegistry = reg
+	s.mu.Unlock()
+	s.logger.Info("xkms feature on", "feature", compose.FeatureDevices)
 	return nil
 }
 
@@ -1788,10 +2190,34 @@ func (s *Server) detachAEADNonceStore() {
 	s.aeadNonceStoreAttached = false
 }
 
+// nodeCredentialService returns the embedded go-qrdb node's credential
+// service, or nil when no node is hosted in-process.
+func (s *Server) nodeCredentialService() qrdbsdk.ServiceCredentialServicer {
+	if s.qrdbNode == nil {
+		return nil
+	}
+	svcs := s.qrdbNode.Services()
+	if svcs == nil || svcs.Credential == nil {
+		return nil
+	}
+	return svcs.Credential
+}
+
 // initializeCredentialService initializes the credential management service
 // for sealing/unsealing backend credentials (PKCS#11 User PIN, TPM2 auth, etc.)
 func (s *Server) initializeCredentialService() error {
-	svc, err := compose.BuildCredentialService(s.logger, s.config.Credentials.SealStrategy, s.platformStore, s.barrier)
+	var (
+		svc *credentialspkg.Service
+		err error
+	)
+	if nodeCreds := s.nodeCredentialService(); nodeCreds != nil && s.config.Credentials.SealStrategy == credentialspkg.StrategyBarrier {
+		// The embedded node owns the barrier-strategy records (see
+		// credentialspkg.NewNodeBacked): writing them to s.barrier directly
+		// loses them at the node's next boot.
+		svc, err = credentialspkg.NewNodeBacked(context.Background(), nodeCreds)
+	} else {
+		svc, err = compose.BuildCredentialService(s.logger, s.config.Credentials.SealStrategy, s.platformStore, s.barrier)
+	}
 	if err != nil {
 		return &ErrServiceInit{Service: "credential service", Err: err, Sentinel: ErrCredentialServiceFailed}
 	}
@@ -1920,6 +2346,7 @@ func (s *Server) createJWTAuthenticator() (*auth.JWTAuthenticator, error) {
 		pubKey   interface{}
 		issuer   string
 		audience []string
+		external bool
 	)
 
 	switch {
@@ -1938,6 +2365,7 @@ func (s *Server) createJWTAuthenticator() (*auth.JWTAuthenticator, error) {
 		pubKey = parsed
 		issuer = s.config.Auth.JWT.Issuer
 		audience = s.config.Auth.JWT.Audience
+		external = true
 
 	case s.tokenIssuer != nil:
 		pubKey = s.tokenIssuer.PublicKey()
@@ -1949,10 +2377,11 @@ func (s *Server) createJWTAuthenticator() (*auth.JWTAuthenticator, error) {
 	}
 
 	return auth.NewJWTAuthenticator(&auth.JWTConfig{
-		PublicKey:  pubKey,
-		Issuer:     issuer,
-		Audience:   audience,
-		HeaderName: "Authorization",
+		PublicKey:      pubKey,
+		Issuer:         issuer,
+		Audience:       audience,
+		HeaderName:     "Authorization",
+		ExternalIssuer: external,
 	})
 }
 
@@ -2543,6 +2972,9 @@ func (s *Server) Start() error {
 	// server; Shutdown stops the sweeper (s.ctx) and waits for it (s.wg).
 	s.startWebAuthnSessionSweeper()
 
+	// Purge keys past their deletion date for the life of the server.
+	s.startKeyPurge()
+
 	// Start Noise bootstrap server if enabled
 	if s.config.Protocols.Noise {
 		s.wg.Add(1)
@@ -2582,7 +3014,30 @@ func (s *Server) startWebAuthnSessionSweeper() {
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
+		if s.webauthnTenants != nil {
+			// Sweeps the system, decoy and every cached tenant service.
+			s.webauthnTenants.SweepSessions(s.ctx, webauthn.DefaultSessionSweepInterval)
+			return
+		}
 		s.webauthnService.SweepSessions(s.ctx, webauthn.DefaultSessionSweepInterval)
+	}()
+}
+
+// keyPurgeInterval is how often the daemon purges keys past their deletion date.
+const keyPurgeInterval = time.Hour
+
+// startKeyPurge purges keys past their deletion date every keyPurgeInterval
+// until Shutdown; each node purges and a purge is idempotent.
+func (s *Server) startKeyPurge() {
+	if s.xkmsService == nil {
+		return
+	}
+	ticker := time.NewTicker(keyPurgeInterval)
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		defer ticker.Stop()
+		s.xkmsService.RunKeyPurge(s.ctx, ticker.C)
 	}()
 }
 
@@ -2683,13 +3138,7 @@ func (s *Server) buildRESTConfig() (*rest.Config, error) {
 	// Cross-origin access is opt-in: without an explicit allowlist the REST
 	// router emits no CORS headers and browsers enforce same-origin (the
 	// embedded web UI is served same-origin and needs none).
-	if s.config.CORS.Enabled {
-		restConfig.CORS = &rest.CORSOptions{
-			AllowedOrigins:   s.config.CORS.AllowedOrigins,
-			AllowCredentials: s.config.CORS.AllowCredentials,
-			MaxAgeSeconds:    s.config.CORS.MaxAgeSeconds,
-		}
-	}
+	restConfig.CORS = s.corsOptions()
 
 	// Rate-limit identity: forwarding headers are believed only from the
 	// configured reverse proxies (server.trusted_proxies; none by default).
@@ -2771,6 +3220,7 @@ func (s *Server) buildRESTConfig() (*rest.Config, error) {
 	if s.webauthnConfig != nil {
 		restConfig.WebAuthnConfig = s.webauthnConfig
 		restConfig.WebAuthnService = s.webauthnService
+		restConfig.WebAuthnTenants = s.webauthnTenants
 		s.logger.Info("WebAuthn enabled for REST server",
 			"rp_id", s.webauthnConfig.RPID)
 	}
@@ -3682,6 +4132,12 @@ func (s *Server) shutdown() error {
 func (s *Server) closeBackends() {
 	s.closeOIDCCredentials()
 	s.closeTPMPolicies()
+	// Zeroize the held backend PIN first (#2262). Under manual this also
+	// closes the PKCS#11 provider and removes it from keyProviders, so the
+	// loop below never closes it a second time.
+	if err := s.SealBackendPIN(); err != nil {
+		s.logger.Error("Error sealing the backend PIN", slog.Any("error", err))
+	}
 	for name, backend := range s.keyProviders {
 		s.logger.Info("Closing key provider...", "key_provider", name)
 		if err := backend.Close(); err != nil {
@@ -3691,6 +4147,13 @@ func (s *Server) closeBackends() {
 	s.closePlatformStoreTPM()
 	if err := s.closeQRDBStorage(); err != nil {
 		s.logger.Error("Error closing qrdb storage", slog.Any("error", err))
+	}
+	// The singleton this server initialized serves the backends closed
+	// above: release it, so a failed New or a shutdown leaves no service
+	// pointing at closed backends.
+	if s.initializedService != nil {
+		xkms.Release(s.initializedService)
+		s.initializedService = nil
 	}
 }
 

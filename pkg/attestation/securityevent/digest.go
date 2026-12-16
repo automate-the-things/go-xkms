@@ -100,37 +100,54 @@ func DetachedDigest(claimsSet []byte, alg int) ([]byte, error) {
 // and its eat_nonce; VerifyDetached proves only that claimsSet is the record
 // the evidence vouches for.
 func VerifyDetached(claimsSet, dsd []byte) (Record, error) {
-	var parts []cbor.RawMessage
-	if err := decMode.Unmarshal(dsd, &parts); err != nil {
-		return Record{}, fmt.Errorf("%w: %v", ErrMalformedDigest, err)
-	}
-	if len(parts) != 2 {
-		return Record{}, fmt.Errorf("%w: %d elements, want 2", ErrMalformedDigest, len(parts))
-	}
-	alg, err := decodeAlg(parts[0])
+	alg, want, err := ParseDetachedDigest(dsd)
 	if err != nil {
 		return Record{}, err
-	}
-	// The digest must be a CBOR byte string (major type 2). Decoding into
-	// []byte alone would also accept an array of unsigned integers.
-	if len(parts[1]) == 0 || parts[1][0]>>5 != 2 {
-		return Record{}, fmt.Errorf("%w: digest is not a byte string", ErrMalformedDigest)
-	}
-	var want []byte
-	if err := decMode.Unmarshal(parts[1], &want); err != nil {
-		return Record{}, fmt.Errorf("%w: digest: %v", ErrMalformedDigest, err)
 	}
 	got, err := sum(alg, claimsSet)
 	if err != nil {
 		return Record{}, err
 	}
-	if len(want) != len(got) {
-		return Record{}, fmt.Errorf("%w: digest is %d bytes, want %d", ErrMalformedDigest, len(want), len(got))
-	}
 	if subtle.ConstantTimeCompare(got, want) != 1 {
 		return Record{}, ErrDigestMismatch
 	}
 	return Decode(claimsSet)
+}
+
+// ParseDetachedDigest reads a Detached Submodule Digest (RFC 9711
+// §4.2.18.2), the CBOR array [alg, digest], without the record it names.
+// It runs the shape checks VerifyDetached runs: a two-element array, a
+// supported hash algorithm, a byte-string digest and a digest of that
+// algorithm's length. It returns ErrMalformedDigest or
+// ErrUnsupportedAlgorithm.
+func ParseDetachedDigest(dsd []byte) (alg int, digest []byte, err error) {
+	var parts []cbor.RawMessage
+	if err := decMode.Unmarshal(dsd, &parts); err != nil {
+		return 0, nil, fmt.Errorf("%w: %v", ErrMalformedDigest, err)
+	}
+	if len(parts) != 2 {
+		return 0, nil, fmt.Errorf("%w: %d elements, want 2", ErrMalformedDigest, len(parts))
+	}
+	alg, err = decodeAlg(parts[0])
+	if err != nil {
+		return 0, nil, err
+	}
+	// The digest must be a CBOR byte string (major type 2). Decoding into
+	// []byte alone would also accept an array of unsigned integers.
+	if len(parts[1]) == 0 || parts[1][0]>>5 != 2 {
+		return 0, nil, fmt.Errorf("%w: digest is not a byte string", ErrMalformedDigest)
+	}
+	if err := decMode.Unmarshal(parts[1], &digest); err != nil {
+		return 0, nil, fmt.Errorf("%w: digest: %v", ErrMalformedDigest, err)
+	}
+	h, err := newHash(alg)
+	if err != nil {
+		return 0, nil, err
+	}
+	if len(digest) != h.Size() {
+		return 0, nil, fmt.Errorf("%w: digest is %d bytes, want %d", ErrMalformedDigest, len(digest), h.Size())
+	}
+	return alg, digest, nil
 }
 
 func decodeAlg(raw cbor.RawMessage) (int, error) {

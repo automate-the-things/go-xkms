@@ -6,6 +6,7 @@
 import { describe, it, expect } from 'vitest';
 import { createClient } from './client.js';
 import { newFakeFetch } from './testutil.js';
+import { UnsupportedSignatureAlgorithmError } from './errors.js';
 
 const BASE = 'https://xkms.example.com';
 
@@ -273,6 +274,29 @@ describe('FrostClient / PivClient', () => {
 });
 
 describe('SshClient', () => {
+  it('routes empty-owner reads and signing through the caller route', async () => {
+    const fake = newFakeFetch({ body: { scope: 'user', owner: 'alice', name: 'id1' } });
+    const c = make(fake);
+    await c.ssh.getKey('user', '', 'id1');
+    expect(fake.calls[0]?.url).toBe(`${BASE}/xkms/v1/ssh/caller/keys/user/id1`);
+
+    fake.respond({ body: { line: 'ssh-ed25519 AAAA' } });
+    await c.ssh.exportPublic('user', '', 'id1');
+    expect(fake.calls[1]?.url).toBe(`${BASE}/xkms/v1/ssh/caller/keys/user/id1/public`);
+
+    fake.respond({ body: { format: 'ssh-ed25519', blob: 'AQ==' } });
+    await c.ssh.sign('user', '', 'id1', { digest: 'ZGln' });
+    expect(fake.calls[2]?.url).toBe(`${BASE}/xkms/v1/ssh/caller/keys/user/id1/sign`);
+
+    fake.respond({ body: { format: 'ssh-ed25519', blob: 'AQ==' } });
+    await c.ssh.sign('user', 'alice', 'id1', { digest: 'ZGln' });
+    expect(fake.calls[3]?.url).toBe(`${BASE}/xkms/v1/ssh/keys/user/alice/id1/sign`);
+
+    fake.respond({ status: 204 });
+    await c.ssh.deleteKey('user', 'alice', 'id1');
+    expect(fake.calls[4]?.url).toBe(`${BASE}/xkms/v1/ssh/keys/user/alice/id1`);
+  });
+
   it('routes key, known-host, and authorized-key endpoints', async () => {
     const fake = newFakeFetch({ body: { items: [] } });
     const c = make(fake);
@@ -283,9 +307,10 @@ describe('SshClient', () => {
     await c.ssh.getKey('user', 'alice', 'id1');
     expect(fake.calls[1]?.url).toBe(`${BASE}/xkms/v1/ssh/keys/user/alice/id1`);
 
-    fake.respond({ body: { format: 'ssh-ed25519', blob: 'AQ==' } });
-    await c.ssh.sign('user', 'alice', 'id1', { digest: 'ZGln' });
+    fake.respond({ body: { format: 'rsa-sha2-512', blob: 'AQ==' } });
+    await c.ssh.sign('user', 'alice', 'id1', { digest: 'ZGln', algorithm: 'rsa-sha2-512' });
     expect(fake.calls[2]?.url).toBe(`${BASE}/xkms/v1/ssh/keys/user/alice/id1/sign`);
+    expect(fake.calls[2]?.body).toEqual({ digest: 'ZGln', algorithm: 'rsa-sha2-512' });
 
     fake.respond({ status: 204 });
     await c.ssh.removeKnownHost('db1.example.com', 'user', 'alice');
@@ -304,6 +329,65 @@ describe('SshClient', () => {
     fake.respond({ body: { line: 'ssh-ed25519 AAAA' } });
     await c.ssh.emitAuthorizedKey({ public_key: 'ssh-ed25519 AAAA' });
     expect(fake.calls[5]?.url).toBe(`${BASE}/xkms/v1/ssh/authorized-keys/emit`);
+  });
+
+  it('refuses a signature in a format other than the requested algorithm', async () => {
+    // An older server that ignores algorithm answers in the key's default.
+    const fake = newFakeFetch({ body: { format: 'ssh-rsa', blob: 'AQ==' } });
+    const c = make(fake);
+    const err = await c.ssh
+      .sign('user', 'alice', 'id1', { digest: 'ZGln', algorithm: 'rsa-sha2-512' })
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(UnsupportedSignatureAlgorithmError);
+    expect((err as UnsupportedSignatureAlgorithmError).algorithm).toBe('rsa-sha2-512');
+    expect((err as UnsupportedSignatureAlgorithmError).format).toBe('ssh-rsa');
+  });
+
+  it('keeps the server default when no algorithm is requested', async () => {
+    const fake = newFakeFetch({ body: { format: 'ssh-ed25519', blob: 'AQ==' } });
+    const c = make(fake);
+    const sig = await c.ssh.sign('user', 'alice', 'id1', { digest: 'ZGln' });
+    expect(sig.format).toBe('ssh-ed25519');
+  });
+
+  it('judges the response against the algorithm sent, not the reused request', async () => {
+    const fake = newFakeFetch({ body: { format: 'rsa-sha2-512', blob: 'AQ==' } });
+    const c = make(fake);
+    const req: { digest: string; algorithm?: string } = { digest: 'ZGln', algorithm: 'rsa-sha2-512' };
+    const pending = c.ssh.sign('user', 'alice', 'id1', req);
+    // The caller reuses its request object for the next signature while the
+    // first is still in flight.
+    req.algorithm = 'rsa-sha2-256';
+    const sig = await pending;
+    expect(sig.format).toBe('rsa-sha2-512');
+    expect(fake.calls[0]?.body).toEqual({ digest: 'ZGln', algorithm: 'rsa-sha2-512' });
+
+    // Clearing the field in flight still validates the algorithm that was sent.
+    fake.respond({ body: { format: 'ssh-rsa', blob: 'AQ==' } });
+    const cleared: { digest: string; algorithm?: string } = { digest: 'ZGln', algorithm: 'rsa-sha2-512' };
+    const refused = c.ssh.sign('user', 'alice', 'id1', cleared).catch((e: unknown) => e);
+    delete cleared.algorithm;
+    const err = await refused;
+    expect(err).toBeInstanceOf(UnsupportedSignatureAlgorithmError);
+    expect((err as UnsupportedSignatureAlgorithmError).algorithm).toBe('rsa-sha2-512');
+    expect(fake.calls[1]?.body).toEqual({ digest: 'ZGln', algorithm: 'rsa-sha2-512' });
+  });
+
+  it('sends an algorithm the request carries as a prototype getter', async () => {
+    // A class instance satisfies SSHSignRequest with an own digest field and
+    // an accessor for algorithm; object spread copies own fields only.
+    class SignRequest {
+      constructor(readonly digest: string) {}
+      get algorithm(): string {
+        return 'rsa-sha2-512';
+      }
+    }
+    const fake = newFakeFetch({ body: { format: 'ssh-rsa', blob: 'AQ==' } });
+    const c = make(fake);
+    const err = await c.ssh.sign('user', 'alice', 'id1', new SignRequest('ZGln')).catch((e: unknown) => e);
+    expect(fake.calls[0]?.body).toEqual({ digest: 'ZGln', algorithm: 'rsa-sha2-512' });
+    expect(err).toBeInstanceOf(UnsupportedSignatureAlgorithmError);
+    expect((err as UnsupportedSignatureAlgorithmError).algorithm).toBe('rsa-sha2-512');
   });
 
 });

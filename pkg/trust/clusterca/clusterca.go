@@ -47,6 +47,7 @@ import (
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
 
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -175,6 +176,23 @@ type Result struct {
 	// Advertiser is the running Noise NK bootstrap server on the founding
 	// node of a multi-node cluster, on every boot (nil otherwise). The caller must Stop() it during shutdown.
 	Advertiser *clusterenroll.Advertiser
+
+	// NodeKey names the node transport key behind MTLS.Certificate on the
+	// backend that holds it, so the composer can use that key for more than
+	// TLS signing (go-qrdb key delivery opens payloads sealed to it) without
+	// the key leaving the backend. Nil for operator-supplied PEM files, whose
+	// key go-qrdb reads itself, and for the TPM-resident IDevID key of a node
+	// that joined through ACME enroll-01, which is a signing-only key.
+	NodeKey *NodeKey
+}
+
+// NodeKey is the node transport key on the key provider that holds it.
+type NodeKey struct {
+	// Provider is the key provider holding the key.
+	Provider types.KeyProvider
+
+	// Attributes name the key on Provider.
+	Attributes *types.KeyAttributes
 }
 
 // Provisioner resolves cluster-node mTLS material per the package precedence.

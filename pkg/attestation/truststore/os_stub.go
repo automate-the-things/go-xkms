@@ -49,6 +49,11 @@ type OSCertStore interface {
 	// IsInstalled checks if a certificate with the given label is installed.
 	IsInstalled(label string) (bool, error)
 
+	// InstalledCertificate returns the certificate installed under label,
+	// or nil when none is. A label names only part of a fingerprint, so a
+	// caller compares the certificate before it removes the entry.
+	InstalledCertificate(label string) (*x509.Certificate, error)
+
 	// RefreshSystemStore runs the OS-specific command to rebuild the trust store.
 	RefreshSystemStore() error
 }
@@ -75,6 +80,11 @@ func (s *StubCertStore) Remove(_ string) error {
 // IsInstalled returns ErrUnsupportedOS.
 func (s *StubCertStore) IsInstalled(_ string) (bool, error) {
 	return false, ErrUnsupportedOS
+}
+
+// InstalledCertificate returns ErrUnsupportedOS.
+func (s *StubCertStore) InstalledCertificate(_ string) (*x509.Certificate, error) {
+	return nil, ErrUnsupportedOS
 }
 
 // RefreshSystemStore returns ErrUnsupportedOS.

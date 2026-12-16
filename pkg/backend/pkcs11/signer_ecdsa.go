@@ -24,7 +24,9 @@ import (
 	"io"
 	"math/big"
 
+	"github.com/jeremyhahn/go-xkms/internal/kmsprovenance"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 
 	"github.com/miekg/pkcs11"
 )
@@ -73,6 +75,18 @@ type pkcs11ECDSASigner struct {
 	label         string
 }
 
+// KeyStore names the store that holds the key, the PKCS#11 token, so pkg/image
+// (image.KMSSigner) accepts this signer as a KMS key.
+func (s *pkcs11ECDSASigner) KeyStore() types.StoreType {
+	return types.StorePKCS11
+}
+
+// KMSKey returns the backend's proof of the store that holds the key,
+// with this signer as the one that signs (image.KMSSigner).
+func (s *pkcs11ECDSASigner) KMSKey() kmsprovenance.Key {
+	return kmsprovenance.New(s.KeyStore(), s)
+}
+
 // Compile-time interface check.
 var _ crypto.Signer = (*pkcs11ECDSASigner)(nil)
 
@@ -87,10 +101,10 @@ func (s *pkcs11ECDSASigner) Public() crypto.PublicKey {
 func (s *pkcs11ECDSASigner) Sign(_ io.Reader, digest []byte, _ crypto.SignerOpts) ([]byte, error) {
 	var rawSig []byte
 	err := s.pool.WithSession(func(session pkcs11.SessionHandle) error {
-		if err := s.pool.Ctx().SignInit(session, []*pkcs11.Mechanism{
+		if err := ctxSignInit(s.pool.Ctx(), session, []*pkcs11.Mechanism{
 			pkcs11.NewMechanism(pkcs11.CKM_ECDSA, nil),
 		}, s.privateHandle); err != nil {
-			return &errs.Wrapped{Msg: "pkcs11: ECDSA SignInit", Err: err}
+			return signInitError("pkcs11: ECDSA SignInit", err)
 		}
 
 		var err error
