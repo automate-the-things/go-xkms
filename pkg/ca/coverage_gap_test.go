@@ -1402,7 +1402,7 @@ func TestIssueEKCertificateRaw_InvalidDER(t *testing.T) {
 }
 
 func TestIssueEKCertificateRaw_Success(t *testing.T) {
-	ca := setupTestCA(t)
+	ca := setupTestCAWithEndorsement(t)
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
 	pubDER, err := x509.MarshalPKIXPublicKey(&key.PublicKey)

@@ -165,7 +165,7 @@ func TestIssueCertificateRaw_RefusesARequestWithoutATenant(t *testing.T) {
 func TestIssueEKCertificate_StampsTheTenantOverTheRequestsOrganizationalUnit(t *testing.T) {
 	ca := createTestCAForTCG(t)
 	signerKey := generateTestECDSAKey(t)
-	request := createTestCertRequest(t, signerKey, createSelfSignedCACert(t, signerKey))
+	request := createTestCertRequest(t, signerKey, createSelfSignedEndorsementCACert(t, signerKey))
 	request.Subject.OrganizationalUnit = "another-tenant"
 
 	cert, err := ca.IssueEKCertificate(context.Background(), request, generateTestECDSAKey(t).Public())
@@ -176,7 +176,7 @@ func TestIssueEKCertificate_StampsTheTenantOverTheRequestsOrganizationalUnit(t *
 func TestIssueEKCertificate_RefusesARequestWithoutATenant(t *testing.T) {
 	ca := createTestCAForTCG(t)
 	signerKey := generateTestECDSAKey(t)
-	request := createTestCertRequest(t, signerKey, createSelfSignedCACert(t, signerKey))
+	request := createTestCertRequest(t, signerKey, createSelfSignedEndorsementCACert(t, signerKey))
 	request.TenantID = ""
 
 	_, err := ca.IssueEKCertificate(context.Background(), request, generateTestECDSAKey(t).Public())

@@ -34,7 +34,7 @@ func issueTestEK(t *testing.T, ekPub crypto.PublicKey) *x509.Certificate {
 	t.Helper()
 	ca := createTestCAForTCG(t)
 	signerKey := generateTestECDSAKey(t)
-	request := createTestCertRequest(t, signerKey, createSelfSignedCACert(t, signerKey))
+	request := createTestCertRequest(t, signerKey, createSelfSignedEndorsementCACert(t, signerKey))
 	request.Subject.CommonName = "EK profile test"
 	cert, err := ca.IssueEKCertificate(context.Background(), request, ekPub)
 	require.NoError(t, err)

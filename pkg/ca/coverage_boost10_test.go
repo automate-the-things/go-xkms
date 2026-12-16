@@ -53,8 +53,8 @@ func TestCreateIntermediateCertificates_NoSelectedCA_B10(t *testing.T) {
 	config.Identity[0].Keys[0].KeyType = "CA"
 	config.Identity[1].Subject.CommonName = "NoSelCA Intermediate B10"
 	config.Identity[1].Keys[0].KeyType = "CA"
-	// SelectedCA=0 means "use root"; the intermediate loop stores no
-	// intermediate cert in ca.intermediateCert, triggering the fallback.
+	// SelectedCA=0 selects the root: the intermediate loop stores no
+	// intermediate cert in ca.intermediateCert, and no fallback replaces it.
 	config.SelectedCA = 0
 
 	ca := &CA{
@@ -67,9 +67,13 @@ func TestCreateIntermediateCertificates_NoSelectedCA_B10(t *testing.T) {
 		profiles:    NewDefaultProfileRegistry(),
 	}
 	require.NoError(t, ca.Init(context.Background()))
-	// After Init the fallback must have populated intermediateCert.
-	assert.NotNil(t, ca.intermediateCert)
-	assert.Equal(t, "NoSelCA Intermediate B10", ca.intermediateCert.Subject.CommonName)
+	// SelectedCA 0 keeps the root as the issuing certificate; the
+	// intermediate is still created and stored.
+	assert.Nil(t, ca.intermediateCert)
+	assert.Equal(t, ca.rootCert, ca.getIssuingCertificate())
+	stored, err := cs.GetCertificate("NoSelCA Intermediate B10")
+	require.NoError(t, err)
+	assert.Equal(t, "NoSelCA Intermediate B10", stored.Subject.CommonName)
 }
 
 // =============================================================================
