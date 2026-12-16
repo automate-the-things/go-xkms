@@ -121,7 +121,6 @@ func (h *CTAPHIDHandler) cancelChannel(cid uint32) {
 		}
 		h.cancelArmed[cid] = true
 	}
-	h.authenticator.clearChannelPresenceGrant(cid)
 }
 
 // disarmCancel drops an armed cancel once cid has no packet left in flight.

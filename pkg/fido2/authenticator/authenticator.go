@@ -232,16 +232,6 @@ type Authenticator struct {
 	// acquisitions for the whole command, including any user-presence wait.
 	cmdMu sync.Mutex
 
-	// grantMu guards presenceGrant: the one-shot presence an approved
-	// authenticatorSelection leaves for the next MakeCredential or
-	// GetAssertion on the same CTAPHID channel (see presence_grant.go).
-	grantMu       sync.Mutex
-	presenceGrant *selectionGrant
-
-	// grantClock returns the current time for presenceGrant expiry. Nil
-	// means time.Now; tests replace it.
-	grantClock func() time.Time
-
 	// poweredUpAt is when this authenticator instance came up. It bounds the
 	// trust-on-first-use window for token initialization (CTAP 2.1 §6.9); for a
 	// software authenticator a power cycle is a process restart.
@@ -487,15 +477,6 @@ func (a *Authenticator) RPPolicyStore() RPPolicyStore {
 
 // requestUserPresence requests user presence confirmation via the configured handler.
 func (a *Authenticator) requestUserPresence(ctx context.Context, rpID, rpName, userName, operation string) error {
-	// An approved authenticatorSelection on this CTAPHID channel, moments
-	// ago, already collected this presence (presence_grant.go).
-	if grantableOperation(operation) && a.consumePresenceGrant(ctx) {
-		if a.logger != nil {
-			a.logger.Info("user presence satisfied by the preceding Selection",
-				slog.String("operation", operation))
-		}
-		return nil
-	}
 	return a.askUserPresence(ctx, rpID, rpName, userName, operation)
 }
 
@@ -596,22 +577,11 @@ func (a *Authenticator) ProcessCBORWithContext(ctx context.Context, cmd byte, da
 	a.cmdCtx.Store(&cmdCtxHolder{ctx: ctx})
 	defer a.cmdCtx.Store(nil)
 
-	// A Selection grant is bound to one CTAPHID channel: any command from
-	// another channel ends it.
-	a.dropForeignPresenceGrant(ctx)
-
 	response, err := a.dispatchCommand(cmd, data)
 	if err != nil {
-		if presenceEndsGrant(err) {
-			a.clearPresenceGrant()
-		}
 		return a.errorResponseFromError(err), err
 	}
 
-	// A completed credential operation ends the grant, prompted or not.
-	if cmd == CmdMakeCredential || cmd == CmdGetAssertion {
-		a.clearPresenceGrant()
-	}
 	return response, nil
 }
 
@@ -1195,9 +1165,8 @@ func (a *Authenticator) handleSelection() ([]byte, error) {
 	// authenticator was touched) CTAP2_ERR_KEEPALIVE_CANCEL and closes the
 	// prompt through the cancelled context.
 	//
-	// The approved touch is granted to the next MakeCredential or
-	// GetAssertion on the same channel within SelectionPresenceWindow, so
-	// choosing xkey does not cost a second touch after the PIN.
+	// The approval is not carried over: the MakeCredential or GetAssertion
+	// that follows asks for presence itself and shows its relying party.
 	if err := a.waitForSelectionPresence(a.commandContext(), "", "", "", PresenceOperationSelect); err != nil {
 		return nil, err
 	}

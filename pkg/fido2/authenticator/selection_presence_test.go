@@ -305,8 +305,8 @@ func TestMakeCredential_EmptyPinUvAuthParam_AnyProtocolAnyPINSupport(t *testing.
 	}
 }
 
-// Step 3: the prompt names the authenticator, and the relying party when
-// the command carries one.
+// Step 3: the prompt of a credential operation names its relying party;
+// the Selection prompt carries none.
 func TestSelection_PromptNamesRP(t *testing.T) {
 	t.Parallel()
 	h := newSelUPHandler()
@@ -329,98 +329,49 @@ func TestSelection_PromptNamesRP(t *testing.T) {
 	require.Equal(t, "Test RP", mc.RPName)
 }
 
-// Step 3: without a configured display name the prompt still names xkey.
-// Step 4: one approved touch at Selection satisfies the next MakeCredential
-// on the same CTAPHID channel within the window, once.
-func TestSelection_GrantSatisfiesNextMakeCredential(t *testing.T) {
+// An approved selection (authenticatorSelection or the CTAP 2.0
+// zero-length pinUvAuthParam idiom) is not carried over: the MakeCredential
+// that follows asks for presence itself, with its relying party, and a
+// decline there refuses the operation. The selection touch never signs for
+// an RP the user did not see.
+func TestSelection_ApprovalNotCarriedToMakeCredential(t *testing.T) {
 	t.Parallel()
-	const ch1, ch2 = uint32(0x01000001), uint32(0x01000002)
-
-	tests := []struct {
-		name      string
-		between   func(a *Authenticator, now *atomic.Int64)
-		mcChannel uint32
-		wantCalls int32 // presence prompts after Selection + MakeCredential
+	selections := []struct {
+		name   string
+		cmd    byte
+		data   func(t *testing.T) []byte
+		status byte
 	}{
-		{"SameChannel", nil, ch1, 1},
-		{"OtherChannel", nil, ch2, 2},
-		{"AfterWindow", func(_ *Authenticator, now *atomic.Int64) {
-			now.Add(int64(SelectionPresenceWindow + time.Second))
-		}, ch1, 2},
-		{"OtherChannelCommandClears", func(a *Authenticator, _ *atomic.Int64) {
-			_, _ = a.ProcessCBORWithContext(WithCTAPHIDChannel(context.Background(), ch2), CmdGetInfo, nil)
-		}, ch1, 2},
+		{"Selection", CmdSelection, func(*testing.T) []byte { return nil }, StatusOK},
+		{"EmptyPinUvAuthParam", CmdMakeCredential, func(t *testing.T) []byte { return selMakeCredentialData(t, true) }, StatusPINNotSet},
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+	for _, sel := range selections {
+		t.Run(sel.name, func(t *testing.T) {
 			t.Parallel()
 			h := newSelUPHandler()
 			h.auto.Store(true)
 			auth := newSelectionTestAuthenticator(t, h, nil)
-			var now atomic.Int64
-			now.Store(time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC).UnixNano())
-			auth.grantClock = func() time.Time { return time.Unix(0, now.Load()) }
 
-			resp, err := auth.ProcessCBORWithContext(WithCTAPHIDChannel(context.Background(), ch1), CmdSelection, nil)
+			resp, _ := auth.ProcessCBOR(sel.cmd, sel.data(t))
+			require.Equal(t, sel.status, resp[0])
+			require.Equal(t, int32(1), h.calls.Load())
+
+			h.auto.Store(false)
+			h.decide <- selDecision{approve: false}
+			resp, _ = auth.ProcessCBOR(CmdMakeCredential, selMakeCredentialData(t, false))
+			require.Equal(t, byte(StatusUPRequired), resp[0], "a declined MakeCredential prompt must refuse after an approved selection")
+			require.Equal(t, int32(2), h.calls.Load(), "MakeCredential must ask for presence after the selection")
+			mc := h.lastRequest(t)
+			require.Equal(t, "register", mc.Operation)
+			require.Equal(t, "test.example.com", mc.RPID)
+
+			h.decide <- selDecision{approve: true}
+			resp, err := auth.ProcessCBOR(CmdMakeCredential, selMakeCredentialData(t, false))
 			require.NoError(t, err)
 			require.Equal(t, byte(StatusOK), resp[0])
-
-			if tt.between != nil {
-				tt.between(auth, &now)
-			}
-
-			resp, err = auth.ProcessCBORWithContext(WithCTAPHIDChannel(context.Background(), tt.mcChannel),
-				CmdMakeCredential, selMakeCredentialData(t, false))
-			require.NoError(t, err)
-			require.Equal(t, byte(StatusOK), resp[0])
-			require.Equal(t, tt.wantCalls, h.calls.Load())
+			require.Equal(t, int32(3), h.calls.Load())
 		})
 	}
-
-	t.Run("ConsumedOnce", func(t *testing.T) {
-		t.Parallel()
-		h := newSelUPHandler()
-		h.auto.Store(true)
-		auth := newSelectionTestAuthenticator(t, h, nil)
-		ctx := WithCTAPHIDChannel(context.Background(), ch1)
-
-		_, err := auth.ProcessCBORWithContext(ctx, CmdSelection, nil)
-		require.NoError(t, err)
-		for range 2 {
-			resp, err := auth.ProcessCBORWithContext(ctx, CmdMakeCredential, selMakeCredentialData(t, false))
-			require.NoError(t, err)
-			require.Equal(t, byte(StatusOK), resp[0])
-		}
-		require.Equal(t, int32(2), h.calls.Load(), "the second MakeCredential must ask again")
-	})
-
-	t.Run("CancelClears", func(t *testing.T) {
-		t.Parallel()
-		h := newSelUPHandler()
-		h.auto.Store(true)
-		auth := newSelectionTestAuthenticator(t, h, nil)
-
-		_, err := auth.ProcessCBORWithContext(WithCTAPHIDChannel(context.Background(), ch1), CmdSelection, nil)
-		require.NoError(t, err)
-
-		// A second Selection on the same channel is cancelled by the host.
-		h.auto.Store(false)
-		ctx, cancel := context.WithCancel(WithCTAPHIDChannel(context.Background(), ch1))
-		res := runAsync(ctx, auth, CmdSelection, nil)
-		h.waitStarted(t)
-		h.waitStarted(t)
-		cancel()
-		require.Equal(t, byte(StatusKeepaliveCancel), awaitStatus(t, res))
-
-		h.auto.Store(true)
-		resp, err := auth.ProcessCBORWithContext(WithCTAPHIDChannel(context.Background(), ch1),
-			CmdMakeCredential, selMakeCredentialData(t, false))
-		require.NoError(t, err)
-		require.Equal(t, byte(StatusOK), resp[0])
-		require.Equal(t, int32(3), h.calls.Load(), "a cancelled Selection leaves no grant")
-	})
-
 }
 
 // selPINMakeCredentialData sets a PIN and a live pinUvAuthToken on auth and
@@ -452,10 +403,10 @@ func selPINMakeCredentialData(t *testing.T, auth *Authenticator) []byte {
 	return data
 }
 
-// TestSelection_GrantEndsWithCredentialOperation checks that a credential
-// operation that needed no prompt still ends the Selection grant, so a later
-// GetAssertion on the channel asks for presence itself.
-func TestSelection_GrantEndsWithCredentialOperation(t *testing.T) {
+// An approved Selection does not stand in for the presence check of a
+// GetAssertion: the assertion asks for presence with its relying party, and
+// a decline refuses it.
+func TestSelection_ApprovalNotCarriedToGetAssertion(t *testing.T) {
 	t.Parallel()
 	h := newSelUPHandler()
 	h.auto.Store(true)
@@ -463,29 +414,32 @@ func TestSelection_GrantEndsWithCredentialOperation(t *testing.T) {
 		c.EnablePIN = true
 		c.RequireUserPresence = false
 	})
-	ctx := WithCTAPHIDChannel(context.Background(), 0x01000001)
 
-	resp, err := auth.ProcessCBORWithContext(ctx, CmdSelection, nil)
+	resp, err := auth.ProcessCBOR(CmdMakeCredential, selPINMakeCredentialData(t, auth))
+	require.NoError(t, err)
+	require.Equal(t, byte(StatusOK), resp[0])
+	before := h.calls.Load()
+
+	resp, err = auth.ProcessCBOR(CmdSelection, nil)
 	require.NoError(t, err)
 	require.Equal(t, byte(StatusOK), resp[0])
 
-	resp, err = auth.ProcessCBORWithContext(ctx, CmdMakeCredential, selPINMakeCredentialData(t, auth))
-	require.NoError(t, err)
-	require.Equal(t, byte(StatusOK), resp[0])
-	require.Equal(t, int32(1), h.calls.Load(), "a PIN-authorized MakeCredential needs no prompt")
-
+	h.auto.Store(false)
+	h.decide <- selDecision{approve: false}
 	clientDataHash := sha256.Sum256([]byte("assertion"))
 	gaData, err := cbor.Marshal(map[int]interface{}{0x01: "test.example.com", 0x02: clientDataHash[:]})
 	require.NoError(t, err)
-	resp, err = auth.ProcessCBORWithContext(ctx, CmdGetAssertion, gaData)
-	require.NoError(t, err)
-	require.Equal(t, byte(StatusOK), resp[0])
-	require.Equal(t, int32(2), h.calls.Load(), "GetAssertion must not use the Selection grant")
+	resp, _ = auth.ProcessCBOR(CmdGetAssertion, gaData)
+	require.Equal(t, byte(StatusUPRequired), resp[0], "a declined GetAssertion prompt must refuse after an approved Selection")
+	require.Equal(t, before+2, h.calls.Load(), "GetAssertion must ask for presence after Selection")
+	ga := h.lastRequest(t)
+	require.Equal(t, "authenticate", ga.Operation)
+	require.Equal(t, "test.example.com", ga.RPID)
 }
 
-// TestSelection_IntentCheckKeepsGrant checks that the intent check before
-// PIN_REQUIRED leaves the Selection grant to the operation after the PIN.
-func TestSelection_IntentCheckKeepsGrant(t *testing.T) {
+// The intent check before PIN_REQUIRED shows the relying party even right
+// after an approved Selection, and a decline there refuses.
+func TestSelection_IntentCheckAsksAfterSelection(t *testing.T) {
 	t.Parallel()
 	h := newSelUPHandler()
 	h.auto.Store(true)
@@ -494,20 +448,26 @@ func TestSelection_IntentCheckKeepsGrant(t *testing.T) {
 		c.RequireUserPresence = true
 		c.EnableUserIntentCheck = true
 	})
-	ctx := WithCTAPHIDChannel(context.Background(), 0x01000001)
 	pinData := selPINMakeCredentialData(t, auth)
 
-	resp, err := auth.ProcessCBORWithContext(ctx, CmdSelection, nil)
+	resp, err := auth.ProcessCBOR(CmdSelection, nil)
 	require.NoError(t, err)
 	require.Equal(t, byte(StatusOK), resp[0])
 
-	resp, _ = auth.ProcessCBORWithContext(ctx, CmdMakeCredential, selMakeCredentialData(t, false))
+	h.auto.Store(false)
+	h.decide <- selDecision{approve: false}
+	resp, _ = auth.ProcessCBOR(CmdMakeCredential, selMakeCredentialData(t, false))
+	require.Equal(t, byte(StatusOperationDenied), resp[0], "the intent check must ask, not reuse the Selection touch")
+	require.Equal(t, int32(2), h.calls.Load())
+	require.Equal(t, "test.example.com", h.lastRequest(t).RPID)
+
+	h.auto.Store(true)
+	resp, _ = auth.ProcessCBOR(CmdMakeCredential, selMakeCredentialData(t, false))
 	require.Equal(t, byte(StatusPINRequired), resp[0])
-
-	resp, err = auth.ProcessCBORWithContext(ctx, CmdMakeCredential, pinData)
+	resp, err = auth.ProcessCBOR(CmdMakeCredential, pinData)
 	require.NoError(t, err)
 	require.Equal(t, byte(StatusOK), resp[0])
-	require.Equal(t, int32(1), h.calls.Load(), "the Selection touch must cover the whole flow")
+	require.Equal(t, int32(4), h.calls.Load(), "intent check and the operation each ask")
 }
 
 // --- CTAPHID transport helpers -------------------------------------------
@@ -688,9 +648,10 @@ func (d *selHIDDevice) sendCBOR(cmd byte, data []byte) {
 	}
 }
 
-// A CTAPHID_CANCEL that ends a no-credentials GetAssertion deferral also ends
-// the Selection grant, so the next MakeCredential on the channel prompts.
-func TestSelection_HIDCancelledDeferralEndsGrant(t *testing.T) {
+// Over CTAPHID, the MakeCredential after an approved Selection on the same
+// channel asks for presence again, with its relying party, and a decline
+// refuses it: the channel ID carries no presence.
+func TestSelection_HIDSameChannelMakeCredentialAsks(t *testing.T) {
 	t.Parallel()
 	d := newSelHIDDevice(t)
 	d.up.auto.Store(true)
@@ -701,39 +662,17 @@ func TestSelection_HIDCancelledDeferralEndsGrant(t *testing.T) {
 	require.Equal(t, byte(StatusOK), status)
 	require.Equal(t, int32(1), d.up.calls.Load())
 
-	clientDataHash := sha256.Sum256([]byte("absent"))
-	gaData, err := cbor.Marshal(map[int]interface{}{0x01: "test.example.com", 0x02: clientDataHash[:]})
-	require.NoError(t, err)
-	before := len(d.probe.keepaliveStatuses(d.cid))
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		d.sendCBOR(CmdGetAssertion, gaData)
-	}()
-	require.Eventually(t, func() bool { return len(d.probe.keepaliveStatuses(d.cid)) > before },
-		5*time.Second, 10*time.Millisecond)
-	d.hid.HandleMessage(selHIDPacket(d.cid, CTAPHIDCancel, nil))
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("GetAssertion deferral did not end on CANCEL")
-	}
-
 	d.probe.mu.Lock()
 	d.probe.pkts = nil
 	d.probe.mu.Unlock()
+	d.up.auto.Store(false)
+	d.up.decide <- selDecision{approve: false}
 	d.sendCBOR(CmdMakeCredential, selMakeCredentialData(t, false))
-	d.probe.mu.Lock()
-	var mcStatus []byte
-	for _, pkt := range d.probe.pkts {
-		if binary.BigEndian.Uint32(pkt[0:4]) == d.cid && pkt[4] == CTAPHIDCBOR {
-			mcStatus = append(mcStatus, pkt[7])
-			break
-		}
-	}
-	d.probe.mu.Unlock()
-	require.Equal(t, []byte{StatusOK}, mcStatus)
-	require.Equal(t, int32(2), d.up.calls.Load(), "a cancelled GetAssertion leaves no Selection grant")
+	status, ok = d.cborStatus()
+	require.True(t, ok)
+	require.Equal(t, byte(StatusUPRequired), status)
+	require.Equal(t, int32(2), d.up.calls.Load(), "MakeCredential must ask after Selection on its channel")
+	require.Equal(t, "test.example.com", d.up.lastRequest(t).RPID)
 }
 
 // racingUPHandler approves every request after running onApprove once.
@@ -753,9 +692,10 @@ func (h *racingUPHandler) RequestUserVerification(context.Context, *UserVerifica
 	return nil, ErrUserVerificationDenied
 }
 
-func TestSelection_CancelRacingApprovalLeavesNoGrant(t *testing.T) {
+// A CTAPHID_CANCEL that lands after the user approved but before the
+// handler returns answers KEEPALIVE_CANCEL, not CTAP2_OK.
+func TestSelection_CancelRacingApproval(t *testing.T) {
 	t.Parallel()
-	const ch = uint32(0x01000003)
 	h := &racingUPHandler{}
 	config := DefaultConfig()
 	config.Storage = NewMemoryStorage()
@@ -764,21 +704,10 @@ func TestSelection_CancelRacingApprovalLeavesNoGrant(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = auth.Close() })
 
-	ctx, cancel := context.WithCancel(WithCTAPHIDChannel(context.Background(), ch))
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	// The CANCEL lands after the user approved but before the handler returns.
-	h.onApprove = func() {
-		cancel()
-		auth.clearChannelPresenceGrant(ch)
-	}
+	h.onApprove = cancel
 	resp, _ := auth.ProcessCBORWithContext(ctx, CmdSelection, nil)
 	require.NotEmpty(t, resp)
 	require.Equal(t, byte(StatusKeepaliveCancel), resp[0])
-	require.False(t, auth.hasPresenceGrant(WithCTAPHIDChannel(context.Background(), ch)))
-
-	resp, err = auth.ProcessCBORWithContext(WithCTAPHIDChannel(context.Background(), ch),
-		CmdMakeCredential, selMakeCredentialData(t, false))
-	require.NoError(t, err)
-	require.Equal(t, byte(StatusOK), resp[0])
-	require.Equal(t, int32(2), h.calls.Load(), "a cancelled Selection leaves no grant")
 }
