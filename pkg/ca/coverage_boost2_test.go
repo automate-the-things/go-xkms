@@ -236,11 +236,12 @@ func TestIssueEKCertificateRaw_InvalidDER_B2(t *testing.T) {
 }
 
 // =============================================================================
-// service_adapter.go — IssueAKCertificateRaw: disabled by owner ruling 2026
-// (#3013); every call answers ErrAKProfileRefused and issues nothing.
+// service_adapter.go — IssueAKCertificateRaw refuses a bare public key
 // =============================================================================
 
-func TestIssueAKCertificateRaw_Success_B2(t *testing.T) {
+// A DER public key is no proof of TPM residency: the direct AK route signs
+// nothing, whatever key it is given (go-xkms#2859).
+func TestIssueAKCertificateRaw_SoftwareKeyRefused_B2(t *testing.T) {
 	ca := setupTestCA(t)
 
 	akKey := generateTestECDSAKey(t)
@@ -248,11 +249,10 @@ func TestIssueAKCertificateRaw_Success_B2(t *testing.T) {
 	require.NoError(t, err)
 
 	certDER, err := ca.IssueAKCertificateRaw(context.Background(), "test-ak-raw", "Test Org", akPubDER, testTenant)
-	require.ErrorIs(t, err, ErrAKProfileRefused)
-	assert.Empty(t, certDER)
-
-	_, getErr := ca.certStore.GetCertificate("test-ak-raw")
-	assert.Error(t, getErr, "a refused AK request must store no certificate")
+	require.ErrorIs(t, err, ErrTCGAKResidencyRequired)
+	assert.Nil(t, certDER)
+	_, err = ca.certStore.GetCertificate("test-ak-raw")
+	assert.Error(t, err, "no AK certificate may be stored for a refused request")
 }
 
 func TestIssueAKCertificateRaw_InvalidDER_B2(t *testing.T) {

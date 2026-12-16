@@ -127,7 +127,12 @@ func (s *Service) IssueEKCertificate(ctx context.Context, req *pb.IssueEKCertifi
 //		PublicKey:    req.GetPublicKey(),
 //	})
 //	if err != nil {
-//		return nil, status.Errorf(codes.Internal, "failed to issue AK certificate: %v", err)
+//		code := codes.Internal
+//		// An AK certificate needs TPM residency proof (go-xkms#2859).
+//		if errors.Is(err, xkmsca.ErrTCGAKResidencyRequired) {
+//			code = codes.PermissionDenied
+//		}
+//		return nil, status.Errorf(code, "failed to issue AK certificate: %v", err)
 //	}
 //
 //	return &pb.IssueAKCertificateResponse{
