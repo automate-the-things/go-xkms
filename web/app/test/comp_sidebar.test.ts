@@ -31,6 +31,15 @@ vi.mock("../src/stores/sdkClient.ts", () => ({
 
 import Sidebar from "../src/components/Sidebar.svelte";
 import { loadSession, clearSession } from "../src/stores/session.svelte.ts";
+import { navigateTo } from "../src/stores/router.svelte.ts";
+import { tick } from "svelte";
+
+// Items show under the expanded place, which follows the current route.
+async function at(path: string): Promise<void> {
+  navigateTo(path);
+  window.dispatchEvent(new HashChangeEvent("hashchange"));
+  await tick();
+}
 
 describe("Sidebar RBAC and capability gating", () => {
   beforeEach(() => {
@@ -59,6 +68,7 @@ describe("Sidebar RBAC and capability gating", () => {
       capabilities: {},
     });
     await loadSession();
+    await at("/backends");
     render(Sidebar);
 
     await waitFor(() => expect(screen.getByRole("button", { name: /Backends/ })).toBeInTheDocument());
@@ -84,6 +94,7 @@ describe("Sidebar RBAC and capability gating", () => {
       capabilities: { ca: true },
     });
     await loadSession();
+    await at("/ca");
     render(Sidebar);
 
     await waitFor(() =>
@@ -101,13 +112,16 @@ describe("Sidebar RBAC and capability gating", () => {
       capabilities: { ssh: true },
     });
     await loadSession();
+    await at("/pin");
     render(Sidebar);
 
     await waitFor(() => expect(screen.getByRole("button", { name: /^PIN$/ })).toBeInTheDocument());
+    // Neither the SSH place nor its SSH item renders.
     expect(screen.queryByRole("button", { name: /^SSH$/ })).not.toBeInTheDocument();
   });
 
-  it("shows an ungated item (Dashboard) even with no session loaded at all", () => {
+  it("shows an ungated item (Dashboard) even with no session loaded at all", async () => {
+    await at("/dashboard");
     render(Sidebar);
     expect(screen.getByRole("button", { name: /Dashboard/ })).toBeInTheDocument();
     // And a gated item stays hidden by default-deny.
@@ -124,7 +138,7 @@ describe("Sidebar RBAC and capability gating", () => {
     render(Sidebar);
 
     await waitFor(() => expect(screen.getByText("Overview")).toBeInTheDocument());
-    // "Keys & Crypto" has no visible items under this identity.
-    expect(screen.queryByText("Keys & Crypto")).not.toBeInTheDocument();
+    // The Keys place has no visible items under this identity.
+    expect(screen.queryByRole("button", { name: "Keys" })).not.toBeInTheDocument();
   });
 });

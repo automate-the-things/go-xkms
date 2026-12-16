@@ -25,60 +25,146 @@ export interface NavItem {
   capability?: string;
 }
 
-/** A labeled group of nav items. */
-export interface NavSection {
-  heading: string;
+/**
+ * itemVisible reports whether an item passes its RBAC gate and its
+ * capability gate.
+ */
+export function itemVisible(
+  item: NavItem,
+  can: (resource: string, action: string) => boolean,
+  hasCapability: (name: string) => boolean,
+): boolean {
+  if (item.requires && !can(item.requires.resource, item.requires.action)) return false;
+  if (item.capability && !hasCapability(item.capability)) return false;
+  return true;
+}
+
+/** One of the eight top-level places of the console. */
+export type PlaceId =
+  | "overview"
+  | "keys"
+  | "certificates"
+  | "devices"
+  | "secrets"
+  | "ssh"
+  | "access"
+  | "system";
+
+export interface NavPlace {
+  id: PlaceId;
+  label: string;
+  icon: string;
   items: NavItem[];
 }
 
-// navSections is the full navigation model. Icon names are lucide-svelte
-// component keys resolved in Sidebar.svelte. requires/capability drive
-// hiding; the server remains the enforcement authority.
-export const navSections: NavSection[] = [
+// navPlaces is the full navigation model: eight places, each owning its
+// routes. Icon names are lucide-svelte component names. requires/capability
+// drive hiding; the server remains the enforcement authority.
+export const navPlaces: NavPlace[] = [
   {
-    heading: "Overview",
+    id: "overview",
+    label: "Overview",
+    icon: "LayoutDashboard",
     items: [
       { route: "dashboard", path: "/dashboard", label: "Dashboard", icon: "LayoutDashboard" },
-      { route: "backends", path: "/backends", label: "Backends", icon: "Server", requires: { resource: "backends", action: "list" } },
     ],
   },
   {
-    heading: "Keys & Crypto",
+    id: "keys",
+    label: "Keys",
+    icon: "Key",
     items: [
       { route: "keys", path: "/keys", label: "Keys", icon: "Key", requires: { resource: "keys", action: "list" } },
       { route: "frost", path: "/frost", label: "FROST", icon: "Snowflake", capability: "frost", requires: { resource: "keys", action: "list" } },
-      { route: "tpmPolicies", path: "/tpm/policies", label: "TPM Policies", icon: "ShieldCheck", capability: "tpm_policies" },
     ],
   },
   {
-    heading: "Certificates & CA",
+    id: "certificates",
+    label: "Certificates",
+    icon: "FileBadge",
     items: [
       { route: "certificates", path: "/certs", label: "Certificates", icon: "FileBadge", requires: { resource: "certs", action: "list" } },
       { route: "ca", path: "/ca", label: "Certificate Authority", icon: "Landmark", capability: "ca" },
     ],
   },
   {
-    heading: "Security",
+    id: "devices",
+    label: "Devices",
+    icon: "Cpu",
     items: [
-      { route: "pin", path: "/pin", label: "PIN", icon: "KeyRound", requires: { resource: "pin", action: "read" } },
-      { route: "piv", path: "/piv", label: "PIV", icon: "CreditCard", requires: { resource: "piv", action: "read" } },
-      { route: "ssh", path: "/ssh", label: "SSH", icon: "TerminalSquare", capability: "ssh", requires: { resource: "ssh", action: "read" } },
-      { route: "passwords", path: "/passwords", label: "Passwords", icon: "Vault", capability: "passwords", requires: { resource: "passwords", action: "read" } },
-      { route: "oidcCredentials", path: "/oidc/credentials", label: "OIDC Credentials", icon: "LogIn", capability: "oidc_credentials", requires: { resource: "oidc_credentials", action: "list" } },
-      { route: "platform", path: "/platform", label: "Platform Secrets", icon: "FolderLock", capability: "platform" },
+      { route: "tpmPolicies", path: "/tpm/policies", label: "TPM Policies", icon: "ShieldCheck", capability: "tpm_policies" },
     ],
   },
   {
-    heading: "Identity & Access",
+    id: "secrets",
+    label: "Secrets",
+    icon: "Vault",
+    items: [
+      { route: "passwords", path: "/passwords", label: "Passwords", icon: "Vault", capability: "passwords", requires: { resource: "passwords", action: "read" } },
+      { route: "platform", path: "/platform", label: "Platform Secrets", icon: "FolderLock", capability: "platform" },
+      { route: "oidcCredentials", path: "/oidc/credentials", label: "OIDC Credentials", icon: "LogIn", capability: "oidc_credentials", requires: { resource: "oidc_credentials", action: "list" } },
+    ],
+  },
+  {
+    id: "ssh",
+    label: "SSH",
+    icon: "TerminalSquare",
+    items: [
+      { route: "ssh", path: "/ssh", label: "SSH", icon: "TerminalSquare", capability: "ssh", requires: { resource: "ssh", action: "read" } },
+    ],
+  },
+  {
+    id: "access",
+    label: "Access",
+    icon: "Users",
     items: [
       { route: "users", path: "/users", label: "Users", icon: "Users", requires: { resource: "users", action: "list" } },
       { route: "tenants", path: "/tenants", label: "Tenants", icon: "Building2", capability: "tenants", requires: { resource: "tenants", action: "list" } },
     ],
   },
   {
-    heading: "Settings",
+    id: "system",
+    label: "System",
+    icon: "Settings",
     items: [
+      { route: "backends", path: "/backends", label: "Backends", icon: "Server", requires: { resource: "backends", action: "list" } },
+      { route: "pin", path: "/pin", label: "PIN", icon: "KeyRound", requires: { resource: "pin", action: "read" } },
+      { route: "piv", path: "/piv", label: "PIV", icon: "CreditCard", requires: { resource: "piv", action: "read" } },
       { route: "settings", path: "/settings", label: "Settings", icon: "Settings" },
     ],
   },
 ];
+
+// navItems lists every item across the places, in place order.
+export const navItems: NavItem[] = navPlaces.flatMap((p) => p.items);
+
+// visiblePlaces returns the places with only their visible items; a place
+// with no visible item is dropped.
+export function visiblePlaces(
+  can: (resource: string, action: string) => boolean,
+  hasCapability: (name: string) => boolean,
+): NavPlace[] {
+  return navPlaces
+    .map((p) => ({ ...p, items: p.items.filter((i) => itemVisible(i, can, hasCapability)) }))
+    .filter((p) => p.items.length > 0);
+}
+
+// activePlace returns the place that owns route, or undefined for a route
+// with no place (sign-in, not found).
+export function activePlace(route: RouteName): NavPlace | undefined {
+  return navPlaces.find((p) => p.items.some((i) => i.route === route));
+}
+
+// expandedPlace picks the place whose items the sidebar shows: the one the
+// user opened, else the current route's place, else the first visible one.
+export function expandedPlace(
+  route: RouteName,
+  chosen: PlaceId | null,
+  places: NavPlace[],
+): PlaceId | undefined {
+  const ids = places.map((p) => p.id);
+  if (chosen && ids.includes(chosen)) return chosen;
+  const owner = activePlace(route)?.id;
+  if (owner && ids.includes(owner)) return owner;
+  return ids[0];
+}

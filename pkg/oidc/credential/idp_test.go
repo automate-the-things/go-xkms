@@ -232,12 +232,14 @@ func (e *env) customConfig() Config {
 	return Config{Issuer: e.idp.URL(), ClientID: "client-1", Scopes: []string{"openid", "offline_access"}}
 }
 
-func user(tenant, subject string) scope.Principal {
-	return scope.Principal{TenantID: tenant, Subject: subject, Authenticated: true}
+func user(tenant string, userID uint64) scope.Principal {
+	id := &qrdbsdk.Identity{}
+	id.BindUser(userID, fmt.Sprintf("user-%d", userID))
+	return scope.Principal{TenantID: tenant, Subject: id.Subject, UserID: id.UserID, Authenticated: true}
 }
 
 func platform(subject string) scope.Principal {
-	return user(scope.SystemTenant, subject)
+	return scope.Principal{TenantID: scope.SystemTenant, Subject: subject, Authenticated: true}
 }
 
 func shared(name string) Ref { return Ref{Scope: scope.Tenant, Name: name} }

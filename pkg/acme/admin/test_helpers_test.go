@@ -25,12 +25,14 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/auth"
 	acmestorage "github.com/jeremyhahn/go-xkms/pkg/acme/storage"
 	acmeobjstore "github.com/jeremyhahn/go-xkms/pkg/acme/storage/objstore"
+	xkmsauth "github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	xkmsstorage "github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/storage/kvadapter"
@@ -100,13 +102,35 @@ func newTestAuthMiddleware(role string) *AuthMiddleware {
 	for _, label := range []string{role, "viewer", "super-admin", "endorser", "admin", "operator", "auditor", "so"} {
 		client.AddToken("test-"+strings.ToLower(strings.ReplaceAll(label, "_", "-"))+"-key", claims)
 	}
-	return NewAuthMiddleware(client)
+	users, _ := qrdbUserResolver(&qrdbtransport.CreateUserRequest{
+		TenantID: claims.TenantID,
+		Username: claims.Username,
+		RoleIDs:  []string{role},
+	})
+	return NewAuthMiddleware(client, users)
 }
 
 // newTestAuthMiddlewareInvalid creates an AuthMiddleware with no valid tokens for testing
 func newTestAuthMiddlewareInvalid() *AuthMiddleware {
 	client := auth.NewMemoryClient()
-	return NewAuthMiddleware(client)
+	return NewAuthMiddleware(client, nil)
+}
+
+// qrdbUserResolver is the go-qrdb user binding the JWT admin middleware
+// takes a token's roles from (issue #2605): the production
+// QRDBUserResolver over a fake go-qrdb user store holding one active user
+// per request. The store is returned too, for tests that change a user.
+func qrdbUserResolver(users ...*qrdbtransport.CreateUserRequest) (*xkmsauth.QRDBUserResolver, *testutil.QRDBFakeTransport) {
+	store := testutil.NewQRDBFakeTransport()
+	for _, u := range users {
+		if u.Email == "" {
+			u.WithoutEmailLoginKey = true
+		}
+		if _, err := store.CreateUser(context.Background(), u); err != nil {
+			panic(err)
+		}
+	}
+	return xkmsauth.NewQRDBUserResolver(store), store
 }
 
 // createTestInfrastructure creates a test CA and storage factory for testing
