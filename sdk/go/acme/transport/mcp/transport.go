@@ -282,7 +282,7 @@ func NewTransport(cfg *transport.Config, opts ...Option) (transport.Transport, e
 	parsed := transport.ParseAddress(cfg.Address)
 	cfg.AddressType = parsed.Type
 
-	baseURL := buildBaseURL(parsed, cfg.Insecure)
+	baseURL := buildBaseURL(parsed, cfg.TLSConfig != nil)
 
 	// Insecure mode without an explicit TLSConfig is forbidden; callers must
 	// supply a root CA pool or an SPKI-pinned config. Return an error so the
@@ -334,14 +334,19 @@ func NewTransport(cfg *transport.Config, opts ...Option) (transport.Transport, e
 }
 
 // buildBaseURL constructs the base URL from the parsed address.
-func buildBaseURL(parsed *transport.ParsedAddress, insecure bool) string {
+func buildBaseURL(parsed *transport.ParsedAddress, tlsConfigured bool) string {
 	switch parsed.Type {
 	case transport.AddressTypeHTTP:
 		return parsed.Scheme + "://" + parsed.Address
 	case transport.AddressTypeHTTPS:
 		return parsed.Scheme + "://" + parsed.Address
 	default:
-		// For TCP addresses without scheme, default to HTTP (MCP convention)
+		// A bare host:port is HTTPS when the caller supplied TLS material
+		// (xkmsctl's mcps://host:port arrives this way) and plain HTTP
+		// otherwise (MCP convention).
+		if tlsConfigured {
+			return "https://" + parsed.Address
+		}
 		return "http://" + parsed.Address
 	}
 }

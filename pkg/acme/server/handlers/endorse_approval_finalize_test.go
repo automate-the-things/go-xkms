@@ -233,6 +233,32 @@ func TestOrderFinalizeHandler_Endorse01CarriesTheApprovingAdmin(t *testing.T) {
 	assert.Equal(t, want.Value, endorsers[0].Value)
 }
 
+// TestOrderFinalizeHandler_Endorse01CarriesTOFU proves that the EK of a node
+// an admin bootstrapped, accepted trust-on-first-use, is issued with an
+// endorser extension that says TOFU and names the admin who accepted it.
+func TestOrderFinalizeHandler_Endorse01CarriesTOFU(t *testing.T) {
+	f := newEndorse01Fixture(t)
+	req := showEndorsementRequest(t, f)
+	tenant := issuanceTenant(f.account)
+	accepted, err := endorsement.AcceptTOFU(req, endorsement.Endorser{Tenant: tenant, Principal: "bootstrap-admin"}, time.Now())
+	require.NoError(t, err)
+	f.service.endorsementApprovals = &fakeApprovals{approvals: map[approvalKey]*endorsement.Approval{
+		{tenant: accepted.Tenant, ek: accepted.EKSHA256}: &accepted,
+	}}
+	template := &x509.CertificateRequest{Subject: pkix.Name{CommonName: "node-01-ek"}}
+
+	resp := f.finalize(t, createEndorse01CSR(t, template, endorse01CSRKey(t)))
+
+	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+	require.NotNil(t, f.mockCA.lastEKRequest)
+	endorsers := endorserExtensions(f)
+	require.Len(t, endorsers, 1)
+	got, found, err := endorsement.ParseEndorser(&x509.Certificate{Extensions: endorsers})
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, endorsement.Endorser{Tenant: tenant, Principal: "bootstrap-admin", Basis: endorsement.BasisTOFU}, got)
+}
+
 // TestOrderFinalizeHandler_Endorse01WithoutApprovalIsRefused covers the error
 // paths: with approvals configured, an EK the account's tenant has not
 // approved is refused before the CA is called, and the order stays ready.
