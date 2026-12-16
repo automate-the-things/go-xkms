@@ -317,11 +317,11 @@ func (*BackendManifestKey) sealed() {}
 // as non-exportable: the backend must implement [types.KeyCustodyReporter]
 // and report the key object attrs resolves to (the one its ECDH and
 // deletion use; for PKCS#11 CKA_EXTRACTABLE false, CKA_SENSITIVE true,
-// CKA_NEVER_EXTRACTABLE true and CKA_ALWAYS_SENSITIVE true) explicitly
-// non-exportable, and any other
-// answer, missing evidence included, refuses the key, so the private key
-// has no copy outside the backend. A backend that does not implement
-// [types.KeyCustodyReporter] (only PKCS#11 does; a TPM backend does not) is
+// CKA_NEVER_EXTRACTABLE true and CKA_ALWAYS_SENSITIVE true on a hardware
+// slot; for a TPM fixedTPM and sensitiveDataOrigin on the loaded object)
+// explicitly non-exportable, and any other answer, missing evidence
+// included, refuses the key, so the private key has no copy outside the
+// backend. A backend that does not implement [types.KeyCustodyReporter] is
 // refused. Custody is checked here, once: the key holds no backend object
 // handle, and every later ECDH and deletion resolves the key object again by
 // the same identity. It proves
