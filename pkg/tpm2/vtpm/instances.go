@@ -70,10 +70,10 @@ type InstanceSpec struct {
 	Mode Mode
 
 	// RunAs is the instance's own user: its swtpm runs as this user, and its
-	// state and socket directories are owned by it. Required; never root,
-	// never the Manager's own user, and never the user of another named
-	// instance. The state directory's owner binds the name to the user
-	// across restarts.
+	// socket directory, and its state directory while its process runs, are
+	// owned by it. Required; never root, never the Manager's own user or
+	// group, and never the user of another named instance. The generation
+	// record binds the name to the user across restarts.
 	RunAs *Credential
 }
 
@@ -93,7 +93,8 @@ func InstanceID(name string) string {
 // StartInstance starts the named instance and returns once it is ready: in
 // ModeServer once it answers a TPM command, in ModeQEMU once its control
 // channel answers. Starting a running instance with the same mode is a
-// no-op; with another mode it is refused with ErrModeConflict.
+// no-op; with another mode it is refused with ErrModeConflict, and as
+// another user with ErrRunAsConflict.
 func (m *Manager) StartInstance(ctx context.Context, spec InstanceSpec) error {
 	if err := validateTenant(spec.Name); err != nil {
 		return err
@@ -107,7 +108,7 @@ func (m *Manager) StartInstance(ctx context.Context, spec InstanceSpec) error {
 	if spec.RunAs.UID == 0 || spec.RunAs.GID == 0 {
 		return ErrRunAsRoot
 	}
-	if int(spec.RunAs.UID) == os.Geteuid() && !m.ownUserAllowed {
+	if (int(spec.RunAs.UID) == os.Geteuid() || int(spec.RunAs.GID) == os.Getegid()) && !m.ownUserAllowed {
 		return ErrRunAsShared
 	}
 	id := InstanceID(spec.Name)

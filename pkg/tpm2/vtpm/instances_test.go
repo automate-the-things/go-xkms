@@ -201,6 +201,161 @@ func TestManager_SwappedOlderStateFileIsRefused(t *testing.T) {
 	require.NoError(t, m.StopInstance("acme"))
 }
 
+// twoGenerations runs acme twice, changing its TPM each time, and returns
+// the state each run left.
+func twoGenerations(t *testing.T, m *Manager, dir string) (older, current map[string][]byte) {
+	t.Helper()
+	require.NoError(t, startNamed(t, m, "acme"))
+	tpm, err := m.InstanceTransport("acme")
+	require.NoError(t, err)
+	defineNV(t, tpm, []byte("generation-1"))
+	require.NoError(t, tpm.Close())
+	require.NoError(t, m.StopInstance("acme"))
+	older = stateFiles(t, dir)
+
+	require.NoError(t, startNamed(t, m, "acme"))
+	tpm, err = m.InstanceTransport("acme")
+	require.NoError(t, err)
+	changeOwnerAuth(t, tpm, "generation-2")
+	require.NoError(t, tpm.Close())
+	require.NoError(t, m.StopInstance("acme"))
+	current = stateFiles(t, dir)
+	require.NotEqual(t, older, current, "the second run must change the state")
+	return older, current
+}
+
+// TestManager_ForgedGenerationRecordIsRefused proves a record rewritten to
+// vouch for older state is refused: whoever can write the record and the
+// state cannot seal the record without the instance's sealed state key.
+func TestManager_ForgedGenerationRecordIsRefused(t *testing.T) {
+	m, stateDir := newStateManager(t, &fixedKeys{keys: map[string][]byte{InstanceID("acme"): key(1)}})
+	dir := filepath.Join(stateDir, InstanceID("acme"))
+	id := InstanceID("acme")
+	older, current := twoGenerations(t, m, dir)
+	rec, ok, err := m.generations.Load(id)
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, uint32(os.Getuid()), rec.UID, "the record binds the name to its user")
+	assert.True(t, rec.authentic(recordKey(key(1), id), id), "the Manager seals what it records")
+
+	writeStateFiles(t, dir, older)
+	olderDigest, _, err := stateDigest(dir)
+	require.NoError(t, err)
+	forged := rec
+	forged.Digest = olderDigest
+	require.NoError(t, m.generations.Save(id, forged))
+	err = startNamed(t, m, "acme")
+	var genErr *GenerationError
+	require.True(t, errors.As(err, &genErr), "a record edited without the key must be refused, got %v", err)
+	assert.Equal(t, "verify", genErr.Op)
+	assert.ErrorIs(t, err, ErrRecordNotAuthentic)
+
+	forged.seal(recordKey(key(9), id), id)
+	require.NoError(t, m.generations.Save(id, forged))
+	assert.ErrorIs(t, startNamed(t, m, "acme"), ErrRecordNotAuthentic, "a record sealed under another key is refused")
+	assert.False(t, m.InstanceStatus("acme").Running)
+
+	require.NoError(t, m.generations.Save(id, rec))
+	writeStateFiles(t, dir, current)
+	require.NoError(t, startNamed(t, m, "acme"), "the authentic record and its state start")
+	require.NoError(t, m.StopInstance("acme"))
+}
+
+// swapKeys is a StateKeyProvider that runs swap while it unseals.
+type swapKeys struct {
+	*fixedKeys
+	swap atomic.Pointer[func()]
+}
+
+func (k *swapKeys) StateKey(id string) ([]byte, error) {
+	if swap := k.swap.Load(); swap != nil {
+		(*swap)()
+	}
+	return k.fixedKeys.StateKey(id)
+}
+
+// TestManager_StateSwappedDuringTheUnsealIsRefused proves the state is
+// checked after the state key is unsealed: a swap made while the unseal
+// runs is still refused.
+func TestManager_StateSwappedDuringTheUnsealIsRefused(t *testing.T) {
+	keys := &swapKeys{fixedKeys: &fixedKeys{keys: map[string][]byte{InstanceID("acme"): key(1)}}}
+	m, stateDir := newStateManager(t, keys.fixedKeys)
+	m.keys = keys
+	dir := filepath.Join(stateDir, InstanceID("acme"))
+	older, current := twoGenerations(t, m, dir)
+
+	swap := func() { writeStateFiles(t, dir, older) }
+	keys.swap.Store(&swap)
+	assert.ErrorIs(t, startNamed(t, m, "acme"), ErrStateMismatch)
+	assert.False(t, m.InstanceStatus("acme").Running)
+
+	keys.swap.Store(nil)
+	writeStateFiles(t, dir, current)
+	require.NoError(t, startNamed(t, m, "acme"))
+	require.NoError(t, m.StopInstance("acme"))
+}
+
+// TestManager_GenerationRecordBindsTheNameToItsUser proves the record's
+// user binds the name: neither the name nor that user is taken by another.
+func TestManager_GenerationRecordBindsTheNameToItsUser(t *testing.T) {
+	m, _ := newStateManager(t, &fixedKeys{keys: map[string][]byte{InstanceID("acme"): key(1), InstanceID("beta"): key(2)}})
+	id := InstanceID("acme")
+	require.NoError(t, startNamed(t, m, "acme"))
+	require.NoError(t, m.StopInstance("acme"))
+
+	rec, ok, err := m.generations.Load(id)
+	require.NoError(t, err)
+	require.True(t, ok)
+	other := uint32(os.Getuid()) + 1
+	rec.UID = other
+	rec.seal(recordKey(key(1), id), id)
+	require.NoError(t, m.generations.Save(id, rec))
+
+	assert.ErrorIs(t, startNamed(t, m, "acme"), ErrRunAsShared, "acme is bound to another user")
+	err = m.StartInstance(context.Background(), InstanceSpec{Name: "beta", Mode: ModeServer,
+		RunAs: &Credential{UID: other, GID: uint32(os.Getgid())}})
+	assert.ErrorIs(t, err, ErrRunAsShared, "acme's user runs nothing else")
+	assert.False(t, m.InstanceStatus("beta").Running)
+}
+
+// TestManager_StartInstanceRefusesTheManagersGroup proves an instance never
+// runs in the Manager's own group.
+func TestManager_StartInstanceRefusesTheManagersGroup(t *testing.T) {
+	if os.Getegid() == 0 {
+		t.Skip("the Manager's group is root's, refused as root")
+	}
+	m, _ := newStateManager(t, &fixedKeys{keys: map[string][]byte{InstanceID("acme"): key(1)}})
+	m.ownUserAllowed = false
+	err := m.StartInstance(context.Background(), InstanceSpec{Name: "acme", Mode: ModeServer,
+		RunAs: &Credential{UID: uint32(os.Geteuid()) + 1, GID: uint32(os.Getegid())}})
+	assert.ErrorIs(t, err, ErrRunAsShared)
+	assert.False(t, m.InstanceStatus("acme").Running)
+}
+
+// TestManager_StartAsAnotherUserOfARunningInstanceIsRefused proves a start
+// of a running instance with the same mode but another user is a conflict,
+// not a no-op.
+func TestManager_StartAsAnotherUserOfARunningInstanceIsRefused(t *testing.T) {
+	m, _ := newStateManager(t, &fixedKeys{keys: map[string][]byte{InstanceID("acme"): key(1)}})
+	require.NoError(t, startNamed(t, m, "acme"))
+	pid := m.InstanceStatus("acme").PID
+	err := m.StartInstance(context.Background(), InstanceSpec{Name: "acme", Mode: ModeServer,
+		RunAs: &Credential{UID: uint32(os.Getuid()), GID: uint32(os.Getgid()) + 1}})
+	assert.ErrorIs(t, err, ErrRunAsConflict)
+	require.NoError(t, startNamed(t, m, "acme"), "the same user and mode is a no-op")
+	assert.Equal(t, pid, m.InstanceStatus("acme").PID)
+	require.NoError(t, m.StopInstance("acme"))
+}
+
+// TestManager_StrayFileWithTheInstancePrefixBlocksNoStart proves a file
+// under StateDir whose name has the instance prefix names no instance.
+func TestManager_StrayFileWithTheInstancePrefixBlocksNoStart(t *testing.T) {
+	m, stateDir := newStateManager(t, &fixedKeys{keys: map[string][]byte{InstanceID("acme"): key(1)}})
+	require.NoError(t, os.WriteFile(filepath.Join(stateDir, InstanceID("stray")), []byte("x"), 0o600))
+	require.NoError(t, startNamed(t, m, "acme"))
+	require.NoError(t, m.StopInstance("acme"))
+}
+
 func TestManager_StateWithoutItsRecordOrRecordWithoutStateIsRefused(t *testing.T) {
 	// acme's record is gone: its state is no longer vouched for.
 	m, stateDir := newStateManager(t, &fixedKeys{keys: map[string][]byte{InstanceID("acme"): key(1)}})
@@ -480,11 +635,20 @@ func TestManager_NamedInstanceRunsAsADistinctUser(t *testing.T) {
 	nobody := &Credential{UID: 65534, GID: 65534}
 	ctx := context.Background()
 	require.NoError(t, m.StartInstance(ctx, InstanceSpec{Name: "a", Mode: ModeServer, RunAs: nobody}))
+	dir := filepath.Join(stateDir, InstanceID("a"))
+	owner, err := dirOwner(dir)
+	require.NoError(t, err)
+	assert.Equal(t, 65534, owner, "the running instance's user holds its state")
 	procStatus, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", m.InstanceStatus("a").PID))
 	require.NoError(t, err)
 	assert.Contains(t, string(procStatus), "Uid:\t65534\t")
 	assert.ErrorIs(t, m.StartInstance(ctx, InstanceSpec{Name: "b", Mode: ModeServer, RunAs: nobody}), ErrRunAsShared)
 	require.NoError(t, m.StopInstance("a"))
+	owner, err = dirOwner(dir)
+	require.NoError(t, err)
+	assert.Equal(t, os.Geteuid(), owner, "a stopped instance's state is parked with the Manager")
+	assert.ErrorIs(t, m.StartInstance(ctx, InstanceSpec{Name: "b", Mode: ModeServer, RunAs: nobody}), ErrRunAsShared,
+		"the record keeps the parked name's user bound")
 	other := &Credential{UID: 65533, GID: 65533}
 	assert.ErrorIs(t, m.StartInstance(ctx, InstanceSpec{Name: "a", Mode: ModeServer, RunAs: other}), ErrRunAsShared,
 		"the name stays bound to its user")
