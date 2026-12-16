@@ -14,13 +14,24 @@
 package appraisal
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
 	"errors"
+	"math/big"
+	"reflect"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/storage/kvadapter"
 )
 
 // platformRoots is a PurposeLister holding certificates by purpose.
@@ -113,5 +124,114 @@ func TestVerifier_PlatformRootsErrorFailsAppraisal(t *testing.T) {
 				t.Fatalf("a failing platform store was ignored: %+v", result)
 			}
 		})
+	}
+}
+
+// positionedRoots is a platform store that also reports root-list positions.
+type positionedRoots struct {
+	platformRoots
+	positions    []truststore.RootListPosition
+	positionsErr error
+}
+
+func (p *positionedRoots) RootListPositions() ([]truststore.RootListPosition, error) {
+	return p.positions, p.positionsErr
+}
+
+func TestVerifier_ReportsTrustRootListPosition(t *testing.T) {
+	w := newVerifierWorld(t)
+	w.endorse(t)
+	held := []truststore.RootListPosition{{Purpose: truststore.PurposeTPMManufacturer, Authority: "ab", Sequence: 7, Digest: "cd"}}
+	w.withPlatformRoots(t, &positionedRoots{positions: held})
+	result := w.appraise(t, w.pcrs, []byte("n"), []byte("n"))
+	if !result.Verified {
+		t.Fatalf("appraisal failed: %+v", result)
+	}
+	if !reflect.DeepEqual(result.TrustRootLists, held) {
+		t.Fatalf("appraisal reported list positions %+v, want %+v", result.TrustRootLists, held)
+	}
+}
+
+func TestVerifier_TrustRootListPositionErrorFailsAppraisal(t *testing.T) {
+	w := newVerifierWorld(t)
+	w.endorse(t)
+	w.withPlatformRoots(t, &positionedRoots{positionsErr: errors.New("store down")})
+	quote, err := appraisaltest.SignQuote(w.ak, w.pcrs, []byte("n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := w.app.AppraiseQuote(w.ctx, w.tenant, &AppraiseQuoteRequest{
+		AKCertificatePEM: w.ak.CertificatePEM(), Quote: quote.Attest, Signature: quote.Signature,
+		Nonce: []byte("n"), PCRs: w.pcrs, ReferenceValues: "golden",
+	})
+	if err == nil {
+		t.Fatalf("an unreadable list position was ignored: %+v", result)
+	}
+}
+
+// A signed list that drops the ak-root from the platform store withdraws it,
+// and the appraisal reports the list position it judged by.
+func TestVerifier_SignedListWithdrawsAKRootAndReportsPosition(t *testing.T) {
+	w := newVerifierWorld(t)
+	w.endorse(t)
+	backend := storage.NewMemory()
+	t.Cleanup(func() { backend.Close() })
+	kv, err := kvadapter.New(backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := truststore.NewDAOStore(dao.NewStoreFactory(kv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	if err := store.Add(w.ctx, w.akCA.Certificate, &truststore.AddCertificateOptions{Purpose: truststore.PurposeTPMManufacturer}); err != nil {
+		t.Fatal(err)
+	}
+	w.withPlatformRoots(t, store)
+	if result := w.appraise(t, w.pcrs, []byte("n"), []byte("n")); !result.Verified || len(result.TrustRootLists) != 0 {
+		t.Fatalf("before any list: %+v", result)
+	}
+
+	authKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "list authority"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &authKey.PublicKey, authKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authCert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(truststore.RootList{Purpose: truststore.PurposeTPMManufacturer, Sequence: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(truststore.RootListPAE(payload))
+	sig, err := ecdsa.SignASN1(rand.Reader, authKey, digest[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, err := json.Marshal(truststore.RootListEnvelope{
+		PayloadType: truststore.RootListPayloadType, Payload: payload,
+		Signatures: []truststore.RootListSignatureItem{{KeyID: truststore.Fingerprint(authCert), Sig: sig}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pos, err := store.ApplyRootList(w.ctx, truststore.RootListAuthority{Purpose: truststore.PurposeTPMManufacturer, Certificate: authCert}, signed)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	result := w.appraise(t, w.pcrs, []byte("n"), []byte("n"))
+	if result.Verified || outcomeOf(result, AppraisalCheckAKCertificate) == AppraisalPass {
+		t.Fatalf("an ak-root the signed list dropped still chained the attestation key: %+v", result)
+	}
+	if !reflect.DeepEqual(result.TrustRootLists, []truststore.RootListPosition{pos}) {
+		t.Fatalf("appraisal reported list positions %+v, want %+v", result.TrustRootLists, pos)
 	}
 }

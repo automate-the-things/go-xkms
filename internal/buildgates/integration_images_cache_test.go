@@ -62,6 +62,77 @@ func imagesPushOrderProblems(mk string) []string {
 	if !strings.Contains(recipe, `"$(IT_CACHE_WRITE)"`) {
 		problems = append(problems, "Makefile: integration-images-push saves the cache without IT_CACHE_WRITE")
 	}
+	// #3011: the integration-images job runs this target on a GitHub-hosted
+	// runner too, so a push to main there writes the layer cache, and a run
+	// that writes it checks its images here first on any runner.
+	for _, l := range strings.Split(recipe, "\n") {
+		if strings.Contains(l, "cache-save") && strings.Contains(l, "github-hosted") {
+			problems = append(problems, "Makefile: integration-images-push never saves the layer cache on a GitHub-hosted runner (#3011)")
+		}
+		if strings.Contains(l, "check-run-images") && strings.Contains(l, "github-hosted") && !strings.Contains(l, `-n "$(IT_CACHE_WRITE)"`) {
+			problems = append(problems, "Makefile: integration-images-push skips check-run-images on a GitHub-hosted run that writes the layer cache (Ruling 888)")
+		}
+	}
+	return append(problems, imagesPushCheckGateProblems(mk)...)
+}
+
+// imagesPushCheckGateProblems lists each path through the
+// integration-images-push recipe that reaches the handoff publish without
+// check-run-images having passed first (Ruling 888, #3011 review). make runs
+// a recipe's lines in order and stops at the first that fails, so the check
+// holds on every path, hosted or self-hosted, cache write or not, only when it
+// is a line of its own, before the one line that publishes, that runs on
+// every run (no shell condition, no runner or cache test) and whose failure
+// fails the target (no "-" prefix, no "||", no ";" after it).
+func imagesPushCheckGateProblems(mk string) []string {
+	lines := pushRecipeLines(mk, "integration-images-push")
+	if len(lines) == 0 {
+		return []string{"Makefile: no integration-images-push recipe"}
+	}
+	var problems []string
+	check, publish, publishes := -1, -1, 0
+	for i, l := range lines {
+		if strings.Contains(l, "handoff publish") {
+			publishes++
+			if publish < 0 {
+				publish = i
+			}
+		}
+		if !strings.Contains(l, "check-run-images") {
+			continue
+		}
+		cmd := strings.TrimLeft(strings.TrimPrefix(l, "\t"), "@+")
+		var why []string
+		if strings.HasPrefix(cmd, "-") {
+			why = append(why, "its failure is ignored (\"-\" prefix)")
+		}
+		if !strings.HasPrefix(strings.TrimLeft(cmd, "-@+"), "$(MAKE)") {
+			why = append(why, "it is not a plain $(MAKE) call")
+		}
+		for _, bad := range []string{"if ", "||", "&&", ";", "RUNNER_ENVIRONMENT", "runner.environment", "github-hosted", "self-hosted", "IT_CACHE_WRITE"} {
+			if strings.Contains(cmd, bad) {
+				why = append(why, fmt.Sprintf("it carries %q", bad))
+			}
+		}
+		if len(why) != 0 {
+			problems = append(problems, "Makefile: integration-images-push runs check-run-images on some paths only, or lets a finding pass: "+strings.Join(why, ", ")+" (Ruling 888: every run checks before the handoff publish)")
+			continue
+		}
+		if check < 0 {
+			check = i
+		}
+	}
+	switch {
+	case publish < 0:
+		problems = append(problems, "Makefile: integration-images-push has no handoff publish line")
+	case check < 0:
+		problems = append(problems, "Makefile: integration-images-push reaches the handoff publish with no unconditional check-run-images line (Ruling 888)")
+	case check > publish:
+		problems = append(problems, "Makefile: integration-images-push reaches the handoff publish before its unconditional check-run-images line (Ruling 888)")
+	}
+	if publishes > 1 {
+		problems = append(problems, fmt.Sprintf("Makefile: integration-images-push publishes to the handoff repository on %d lines; one publish, after the check, is the only path", publishes))
+	}
 	return problems
 }
 
@@ -93,16 +164,30 @@ func TestIntegrationImagesPushOrder_CatchEachMismatch(t *testing.T) {
 	if p := imagesPushOrderProblems(good); len(p) != 0 {
 		t.Fatalf("good recipe: %q", p)
 	}
+	// #3011 review: every path reaches the handoff publish through the
+	// check, so a hosted run that writes no cache (every pull_request and
+	// merge_group run) checks here too, before its images leave the job.
+	check := "\t@$(MAKE) check-run-images >&2\n"
+	guarded := func(line string) string { return strings.Replace(good, check, line, 1) }
 	for name, mk := range map[string]string{
 		"publish before check": "integration-images-push:\n" +
 			"\t@$(MAKE) integration-images >&2\n" +
 			"\t@scripts/ci-registry.sh handoff publish $$images\n" +
 			"\t@$(MAKE) check-run-images >&2\n" +
 			"\t@if [ -n \"$(IT_CACHE_WRITE)\" ]; then scripts/ci-registry.sh cache-save $$images; fi\n",
-		"no check":           strings.Replace(good, "check-run-images", "true", 1),
-		"bake to a registry": strings.Replace(good, "integration-images >&2", "integration-images >&2 && scripts/ci-registry.sh handoff bake", 1),
-		"cache on every run": strings.Replace(good, `if [ -n "$(IT_CACHE_WRITE)" ]; then `, "if true; then ", 1),
-		"no recipe":          "other:\n\ttrue\n",
+		"no check":                                 strings.Replace(good, "check-run-images", "true", 1),
+		"bake to a registry":                       strings.Replace(good, "integration-images >&2", "integration-images >&2 && scripts/ci-registry.sh handoff bake", 1),
+		"cache on every run":                       strings.Replace(good, `if [ -n "$(IT_CACHE_WRITE)" ]; then `, "if true; then ", 1),
+		"no cache on a hosted runner":              strings.Replace(good, `if [ -n "$(IT_CACHE_WRITE)" ]; then `, `if [ -n "$(IT_CACHE_WRITE)" ] && [ "$${RUNNER_ENVIRONMENT:-}" != github-hosted ]; then `, 1),
+		"hosted cache write unchecked":             strings.Replace(good, "\t@$(MAKE) check-run-images >&2\n", "\t@if [ \"$${RUNNER_ENVIRONMENT:-}\" != github-hosted ]; then $(MAKE) check-run-images >&2; fi\n", 1),
+		"hosted run without cache write unchecked": guarded("\t@if [ \"$${RUNNER_ENVIRONMENT:-}\" != github-hosted ] || [ -n \"$(IT_CACHE_WRITE)\" ]; then $(MAKE) check-run-images >&2; fi\n"),
+		"checked on a cache write alone":           guarded("\t@if [ -n \"$(IT_CACHE_WRITE)\" ]; then $(MAKE) check-run-images >&2; fi\n"),
+		"checked on self-hosted alone":             guarded("\t@[ \"$${RUNNER_ENVIRONMENT:-}\" = github-hosted ] || $(MAKE) check-run-images >&2\n"),
+		"finding ignored by prefix":                guarded("\t-@$(MAKE) check-run-images >&2\n"),
+		"finding ignored by or":                    guarded("\t@$(MAKE) check-run-images >&2 || true\n"),
+		"finding ignored by semicolon":             guarded("\t@$(MAKE) check-run-images >&2; true\n"),
+		"second publish before the check":          guarded("\t@scripts/ci-registry.sh handoff publish $$images\n" + check),
+		"no recipe":                                "other:\n\ttrue\n",
 	} {
 		if p := imagesPushOrderProblems(mk); len(p) == 0 {
 			t.Errorf("%s: not caught", name)

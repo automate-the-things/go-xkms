@@ -294,6 +294,7 @@ func TestModule_HostMount_MissingDependenciesAreTypedAndOff(t *testing.T) {
 		compose.FeatureKeyVersions:          "DAO factory",
 		compose.FeatureKeyPolicies:          "DAO factory",
 		compose.FeatureTrustRoots:           "DAO factory",
+		compose.FeatureDevices:              "DAO factory",
 		compose.FeatureSSH:                  "DAO factory",
 		compose.FeatureAttestationAppraisal: "DAO factory",
 	}, missing)

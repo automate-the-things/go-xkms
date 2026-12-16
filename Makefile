@@ -88,9 +88,14 @@ SERVER_BUILD_TAGS := pkcs8 awskms gcpkms azurekv vault pkcs11 frost awss3 minio 
 # All tags for integration testing (includes all possible build tags)
 ALL_TAGS := integration frost pkcs8 pkcs11 awskms gcpkms azurekv vault nitrokey fido2 webauthn awss3 minio gcpstorage azureblob glacier azurearchive codec_cbor codec_json codec_msgpack
 
+# The core tag set: what build-minimal compiles (every WITH_* off), that is
+# only the codec tags the go-qrdb DAO layer always needs. build-core builds
+# with exactly this set; every other tag is outside the core (ci-tag-scope).
+CORE_TAGS := codec_cbor codec_json codec_msgpack
+
 # Build tags based on backend flags (for development/testing)
 # Codec tags are always required for go-qrdb DAO layer serialization
-BUILD_TAGS := codec_cbor codec_json codec_msgpack
+BUILD_TAGS := $(CORE_TAGS)
 ifeq ($(WITH_PKCS8),1)
 	BUILD_TAGS += pkcs8
 endif
@@ -142,15 +147,6 @@ ifneq ($(call go_tags,$(BUILD_TAGS)),)
 else
 	TAG_FLAGS :=
 endif
-
-# xkey's production tag set comes from xkey/Makefile, the one place it is
-# declared. Every resolved toggle (umbrellas already applied) is passed on the
-# sub-make's command line: a $(shell) child does not inherit this make's
-# command-line variables on GNU make before 4.4, nor makefile assignments on
-# any version. Deferred (=) so only the recipes that build xkey pay for the
-# sub-make.
-XKEY_BUILD_TAGS = $(shell $(MAKE) -s --no-print-directory -C xkey \
-	$(foreach toggle,$(FEATURE_TOGGLES),$(toggle)=$($(toggle))) print-build-tags)
 
 # The pure-Go xkmsctl carries every selected feature except pkcs11, which
 # needs cgo.
@@ -212,20 +208,17 @@ DOCKER_IMAGE = $(PROJECT_NAME):$(IMAGE_TAG)
 DOCKER_INTEGRATION_IMAGE = $(PROJECT_NAME)-integration:$(IMAGE_TAG)
 DOCKER_CONTAINER := $(PROJECT_NAME)-container
 BUILDER_IMAGE = $(PROJECT_NAME)-builder:$(IMAGE_TAG)
-XKEY_BUILDER_IMAGE = $(PROJECT_NAME)-xkey-builder:$(IMAGE_TAG)
 
 # Inside the toolchain image (build/docker/devcontainer/Dockerfile sets
 # XKMS_NATIVE_BUILD=1) every native dependency is present and no Docker daemon
-# is, so the CGO builds run in place and `build` takes the local xkey build.
+# is, so the CGO builds run in place.
 # Everywhere else they run in the builder images, as before.
 ifeq ($(XKMS_NATIVE_BUILD),1)
 CGO_BUILDER_DEP :=
 CGO_RUN := bash -c
-BUILD_XKEY_TARGET := build-xkey-local
 else
 CGO_BUILDER_DEP := builder-image
 CGO_RUN = docker run --rm -v $(CURDIR):/workspace:cached $(BUILDER_MODULE_ENV) -w /workspace $(BUILDER_IMAGE) bash -c
-BUILD_XKEY_TARGET := build-xkey
 endif
 
 # Cross-repo first-party modules resolve from Gitea tags inside containers
@@ -395,7 +388,7 @@ else
 GITEA_MODULE_ENV := -e GOWORK=off
 endif
 # The warm host module cache, for containers that run AS ROOT only: the
-# builder images (Dockerfile.builder, xkey/Dockerfile.builder, Dockerfile.ci)
+# builder images (Dockerfile.builder, Dockerfile.ci)
 # declare no USER. The integration image runs `make test` as testuser
 # (Dockerfile), which cannot traverse /root, so docker-run and docker-test take
 # GITEA_MODULE_ENV alone and resolve modules inside the image as before.
@@ -538,12 +531,12 @@ deps:
 	@echo "  - macOS: brew install softhsm swtpm (SoftHSM 2.7.0+ for PKCS#11 tamper classification)"
 
 .PHONY: build
-## build: Build the shared library, CLI, server binaries, and xkey (default)
-build: lib build-cli build-servers $(BUILD_XKEY_TARGET)
+## build: Build the shared library, CLI and server binaries (default)
+build: lib build-cli build-servers
 
 .PHONY: build-local
 ## build-local: Build everything locally without Docker (requires dev packages)
-build-local: lib build-cli build-xkey-local
+build-local: lib build-cli
 
 .PHONY: build-full
 ## build-full: Compile every package and build xkmsctl + xkmsd locally with every WITH_* feature on
@@ -555,8 +548,21 @@ build-full:
 build-minimal:
 	@$(MAKE) --no-print-directory build-profile BUILD_PROFILE=minimal $(addsuffix =0,$(FEATURE_TOGGLES))
 
+.PHONY: build-core
+## build-core: Compile every package and build xkmsd with exactly the CORE_TAGS set, xkmsctl with CORE_TAGS plus gms_pure_go
+# GO_BUILD_TAGS is cleared for the sub-make: go_tags would append it to every
+# -tags flag, and the core takes no tag outside CORE_TAGS.
+build-core:
+	@$(MAKE) --no-print-directory build-profile BUILD_PROFILE=core $(addsuffix =0,$(FEATURE_TOGGLES)) BUILD_TAGS="$(CORE_TAGS)" GO_BUILD_TAGS=
+
+.PHONY: print-core-tags
+# print-core-tags prints the core tag set, one line, for tests and CI.
+print-core-tags:
+	@echo $(CORE_TAGS)
+
 # build-profile compiles the module and links xkmsctl and xkmsd under the
-# feature toggles its caller sets; build-full and build-minimal drive it.
+# feature toggles its caller sets; build-full, build-minimal and build-core
+# drive it.
 .PHONY: build-profile
 build-profile:
 	@echo "$(CYAN)$(BOLD)→ Building the $(BUILD_PROFILE) profile [tags: $(BUILD_TAGS)]$(RESET)"
@@ -611,60 +617,17 @@ build-server-noui: $(CGO_BUILDER_DEP)
 build-servers: build-server
 	@echo "$(GREEN)$(BOLD)✓ Server binary built successfully!$(RESET)"
 
-.PHONY: build-xkey
-## build-xkey: Build the xkey binary with embedded GUI frontend (uses Docker)
-## Modules resolve from Gitea tags via GITEA_MODULE_ENV (dependency-resolution.md §6).
-## The binary is output to $(BIN_DIR)/xkey alongside other project binaries.
-build-xkey:
-	@echo "$(CYAN)$(BOLD)→ Building xkey builder image...$(RESET)"
-	@DOCKER_BUILDKIT=0 docker build -t $(XKEY_BUILDER_IMAGE) -f xkey/Dockerfile.builder xkey/ >/dev/null 2>&1
-	@echo "$(CYAN)$(BOLD)→ Building xkey frontend...$(RESET)"
-	@docker run --rm \
-		-v $(CURDIR):/workspace:cached \
-		-w /workspace/xkey/frontend \
-		$(XKEY_BUILDER_IMAGE) \
-		bash -c "npm ci --silent && node ./node_modules/vite/bin/vite.js build && chown -R $(shell id -u):$(shell id -g) dist/ node_modules/"
-	@echo "$(CYAN)$(BOLD)→ Building xkey browser extension...$(RESET)"
-	@docker run --rm \
-		-v $(CURDIR):/workspace:cached \
-		-w /workspace/xkey/extension \
-		$(XKEY_BUILDER_IMAGE) \
-		bash -c "set -e && rm -rf node_modules && npm ci --silent && node node_modules/typescript/lib/tsc.js && cp manifest.json dist/ && cp src/popup.html dist/ && mkdir -p dist/icons && (cp -r src/icons/* dist/icons/ 2>/dev/null || true) && chown -R $(shell id -u):$(shell id -g) dist/ node_modules/"
-	@echo "$(CYAN)$(BOLD)→ Building xkey binary...$(RESET)"
-	@mkdir -p $(BIN_DIR)
-	@docker run --rm \
-		-v $(CURDIR):/workspace:cached \
-		$(BUILDER_MODULE_ENV) \
-		-w /workspace/xkey \
-		$(XKEY_BUILDER_IMAGE) \
-		bash -c "CGO_ENABLED=1 go build -tags '$(call go_tags,$(XKEY_BUILD_TAGS))' -buildvcs=false -ldflags '-X github.com/jeremyhahn/go-xkms/xkey/cmd/xkey/cmd.Version=$(VERSION) -X github.com/jeremyhahn/go-xkms/xkey/cmd/xkey/cmd.Commit=$(GIT_COMMIT) -X github.com/jeremyhahn/go-xkms/xkey/cmd/xkey/cmd.Date=$(BUILD_DATE)' -o /workspace/$(BIN_DIR)/xkey ./cmd/xkey && chown $(shell id -u):$(shell id -g) /workspace/$(BIN_DIR)/xkey"
-	@echo "$(GREEN)✓ xkey binary built: $(BIN_DIR)/xkey$(RESET)"
-	@echo "$(GREEN)  GUI mode:  ./$(BIN_DIR)/xkey$(RESET)"
-	@echo "$(GREEN)  CLI mode:  ./$(BIN_DIR)/xkey --no-gui$(RESET)"
-
-.PHONY: build-xkey-local
-## build-xkey-local: Build xkey locally without Docker (requires dev packages)
-## xkey/Makefile writes directly to this project's $(BIN_DIR) — no copy.
-build-xkey-local:
-	@$(MAKE) -C xkey build-local
-	@echo "$(GREEN)✓ xkey binary built at: $(BIN_DIR)/xkey$(RESET)"
-
 # ==============================================================================
-# Web UI Targets (server console SPA + TypeScript SDK)
+# Web UI Targets (TypeScript SDK)
 # ==============================================================================
 #
-# The SPA (web/app) consumes two workspace packages through npm `file:` deps:
-#   @go-xkms/sdk         → sdk/ts        (built: needs dist/)
-#   @go-xkms/svelte-auth → sdk/ts/svelte-auth (source-only)
-# The built dist/ is copied to two embed roots: web/dist (daemon `ui` build
-# tag) and web/desktop/frontend/dist (the future Wails shell). npm targets
-# no-op with a warning when npm is unavailable so a Go-only checkout still
-# builds.
+# The server and desktop console (its SPA, desktop shell and Playwright
+# suites) is built in https://github.com/automate-the-things/xkms-console;
+# web/dist holds the bundle xkmsd embeds. npm targets no-op with a warning
+# when npm is unavailable so a Go-only checkout still builds.
 
-WEB_APP_DIR := web/app
 SDK_TS_DIR := sdk/ts
 SVELTE_AUTH_DIR := sdk/ts/svelte-auth
-XKEY_FRONTEND_DIR := xkey/frontend
 NPM := $(shell command -v npm 2>/dev/null)
 
 .PHONY: build-sdk-ts
@@ -678,58 +641,8 @@ else
 	@echo "$(GREEN)✓ @go-xkms/sdk built$(RESET)"
 endif
 
-.PHONY: build-web
-## build-web: Build the server console SPA and stage it for embedding
-build-web: build-sdk-ts
-ifeq ($(NPM),)
-	@echo "$(YELLOW)⚠ npm not found; skipping build-web$(RESET)"
-else
-	@# svelte-auth resolves its @go-xkms/sdk devDependency (file:..) only through
-	@# its own node_modules, so install it before the web/app build (#2286).
-	@echo "$(CYAN)$(BOLD)→ Installing @go-xkms/svelte-auth dependencies...$(RESET)"
-	@cd $(SVELTE_AUTH_DIR) && npm ci --silent
-	@echo "$(CYAN)$(BOLD)→ Installing web/app dependencies...$(RESET)"
-	@cd $(WEB_APP_DIR) && npm ci --silent
-	@# npm rewrites file: deps to relative symlinks; force absolute symlinks so
-	@# resolution survives regardless of the working directory, then assert the
-	@# entrypoints resolve before building.
-	@mkdir -p $(WEB_APP_DIR)/node_modules/@go-xkms
-	@rm -rf $(WEB_APP_DIR)/node_modules/@go-xkms/sdk $(WEB_APP_DIR)/node_modules/@go-xkms/svelte-auth
-	@ln -sfn $(CURDIR)/$(SDK_TS_DIR) $(WEB_APP_DIR)/node_modules/@go-xkms/sdk
-	@ln -sfn $(CURDIR)/$(SVELTE_AUTH_DIR) $(WEB_APP_DIR)/node_modules/@go-xkms/svelte-auth
-	@test -f $(CURDIR)/$(SDK_TS_DIR)/dist/index.js || { echo "$(RED)✗ @go-xkms/sdk dist missing; run build-sdk-ts$(RESET)"; exit 1; }
-	@test -f $(CURDIR)/$(SVELTE_AUTH_DIR)/src/index.ts || { echo "$(RED)✗ @go-xkms/svelte-auth src missing$(RESET)"; exit 1; }
-	@echo "$(CYAN)$(BOLD)→ Building web/app SPA...$(RESET)"
-	@cd $(WEB_APP_DIR) && npm run build
-	@test -f $(WEB_APP_DIR)/dist/index.html || { echo "$(RED)✗ web/app build produced no dist/index.html$(RESET)"; exit 1; }
-	@echo "$(CYAN)$(BOLD)→ Staging dist for daemon and desktop embeds...$(RESET)"
-	@rm -rf web/dist && mkdir -p web/dist && cp -r $(WEB_APP_DIR)/dist/. web/dist/
-	@mkdir -p web/desktop/frontend/dist && rm -rf web/desktop/frontend/dist && mkdir -p web/desktop/frontend/dist && cp -r $(WEB_APP_DIR)/dist/. web/desktop/frontend/dist/
-	@echo "$(GREEN)✓ web UI built and staged (web/dist, web/desktop/frontend/dist)$(RESET)"
-endif
-
-.PHONY: dev-web
-## dev-web: Run the SPA dev server (proxies to XKMS_DEV_API, default :8443)
-dev-web:
-ifeq ($(NPM),)
-	@echo "$(YELLOW)⚠ npm not found; cannot run dev-web$(RESET)"
-else
-	@cd $(WEB_APP_DIR) && XKMS_DEV_API=$${XKMS_DEV_API:-https://localhost:8443} npm run dev
-endif
-
-.PHONY: build-desktop
-## build-desktop: Build the Wails desktop console (embeds the SPA)
-## The GUI needs cgo + WebKit; build under the "desktop" tag. Depends on
-## build-web to stage the SPA into web/desktop/frontend/dist first.
-build-desktop: build-web
-	@echo "$(CYAN)$(BOLD)→ Building xKMS desktop console...$(RESET)"
-	@mkdir -p $(BIN_DIR)
-	@cd web/desktop && CGO_ENABLED=1 $(GO) build -tags "$(call go_tags,desktop production webkit2_41)" \
-		-o $(CURDIR)/$(BIN_DIR)/xkms-console . && \
-		echo "$(GREEN)✓ xKMS desktop console built: $(BIN_DIR)/xkms-console$(RESET)"
-
 .PHONY: test-web
-## test-web: Type-check and unit-test the SDK, svelte-auth, SPA, and xKey GUI frontend
+## test-web: Type-check and unit-test the SDK and svelte-auth
 ## Runs under coverage so the 90% thresholds in each vitest config gate the
 ## build — a plain `vitest run` reports no coverage and enforces nothing.
 test-web:
@@ -740,60 +653,7 @@ else
 	@cd $(SDK_TS_DIR) && npm ci --silent && npm run test:coverage
 	@echo "$(CYAN)$(BOLD)→ Testing @go-xkms/svelte-auth...$(RESET)"
 	@cd $(SVELTE_AUTH_DIR) && npm ci --silent && npm run test:coverage
-	@echo "$(CYAN)$(BOLD)→ Type-checking and testing web/app...$(RESET)"
-	@cd $(WEB_APP_DIR) && npm ci --silent && npm run check && npm run test:coverage
-	@echo "$(CYAN)$(BOLD)→ Type-checking and testing the xKey GUI frontend...$(RESET)"
-	@cd $(XKEY_FRONTEND_DIR) && npm ci --silent && npm run check -- --fail-on-warnings && npm run test:coverage
 	@echo "$(GREEN)✓ web UI tests passed$(RESET)"
-endif
-
-# The xKey GUI's Wails bindings are generated from its Go services. The wails
-# CLI is run at the version xkey/go.mod pins, as pkg@version so its own
-# dependencies stay out of xkey's module, with the build tags wails.json names.
-XKEY_WAILS_VERSION = $(shell awk '/github.com\/wailsapp\/wails\/v2 /{print $$2}' xkey/go.mod)
-XKEY_WAILS_TAGS = $(shell sed -n 's/.*"tags": *"\([^"]*\)".*/\1/p' xkey/wails.json)
-
-.PHONY: generate-wailsjs
-## generate-wailsjs: Regenerate the xKey GUI's Wails bindings (xkey/frontend/wailsjs)
-generate-wailsjs:
-	@echo "$(CYAN)$(BOLD)→ Generating the xKey GUI's Wails bindings ($(XKEY_WAILS_VERSION))...$(RESET)"
-	@cd xkey && out=$$(GOWORK=off $(GO) run github.com/wailsapp/wails/v2/cmd/wails@$(XKEY_WAILS_VERSION) generate module -tags "$(XKEY_WAILS_TAGS)" 2>&1) || { echo "$$out"; exit 1; }
-
-.PHONY: check-wailsjs
-## check-wailsjs: Fail when the committed Wails bindings differ from the Go services
-check-wailsjs: generate-wailsjs
-	@if [ -n "$$(git -c core.fileMode=false status --porcelain --untracked-files=all -- $(XKEY_FRONTEND_DIR)/wailsjs)" ]; then \
-		echo "$(RED)$(BOLD)✗ The xKey GUI's Wails bindings are out of date with its Go services:$(RESET)"; \
-		git -c core.fileMode=false status --short -- $(XKEY_FRONTEND_DIR)/wailsjs; \
-		echo "$(YELLOW)  Commit the regenerated $(XKEY_FRONTEND_DIR)/wailsjs (make generate-wailsjs).$(RESET)"; \
-		exit 1; \
-	fi
-	@echo "$(GREEN)✓ Wails bindings match the Go services$(RESET)"
-
-.PHONY: test-web-e2e
-## test-web-e2e: Playwright mock-API tier (hermetic; no server required)
-## Drives the real SPA against page.route() interception, so it needs only a
-## browser — the live-server tier is integration-test-web.
-test-web-e2e:
-ifeq ($(NPM),)
-	@echo "$(YELLOW)⚠ npm not found; skipping test-web-e2e$(RESET)"
-else
-	@echo "$(CYAN)$(BOLD)→ Running web console e2e (mock API tier)...$(RESET)"
-	@cd $(WEB_APP_DIR) && npm ci --silent && npx playwright install --with-deps chromium && npm run e2e
-	@echo "$(GREEN)✓ web e2e (mock tier) passed$(RESET)"
-endif
-
-.PHONY: integration-test-web
-## integration-test-web: Playwright live-server tier against a real xkmsd
-## Boots a real daemon (run-server.sh) and drives passkey login through
-## Chrome's CDP virtual WebAuthn authenticator.
-integration-test-web:
-ifeq ($(NPM),)
-	@echo "$(YELLOW)⚠ npm not found; skipping integration-test-web$(RESET)"
-else
-	@echo "$(CYAN)$(BOLD)→ Running web console e2e (live server tier)...$(RESET)"
-	@cd test/integration/web && npm ci --silent && npx playwright install --with-deps chromium && npx playwright test
-	@echo "$(GREEN)✓ web e2e (live tier) passed$(RESET)"
 endif
 
 .PHONY: coverage-sdk-ts
@@ -816,19 +676,9 @@ else
 	@cd $(SVELTE_AUTH_DIR) && npm ci --silent && npm run test:coverage
 endif
 
-.PHONY: coverage-web-app
-## coverage-web-app: Coverage report for the web/app SPA
-coverage-web-app:
-ifeq ($(NPM),)
-	@echo "$(YELLOW)⚠ npm not found; skipping coverage-web-app$(RESET)"
-else
-	@echo "$(CYAN)$(BOLD)→ Coverage: web/app SPA...$(RESET)"
-	@cd $(WEB_APP_DIR) && npm ci --silent && npm run test:coverage
-endif
-
 .PHONY: coverage-web
-## coverage-web: Coverage for all three web packages (SDK, svelte-auth, SPA)
-coverage-web: coverage-sdk-ts coverage-svelte-auth coverage-web-app
+## coverage-web: Coverage for the TypeScript SDK packages (SDK, svelte-auth)
+coverage-web: coverage-sdk-ts coverage-svelte-auth
 	@echo "$(GREEN)✓ web coverage reports written (lcov + text per package)$(RESET)"
 
 # ==============================================================================
@@ -881,12 +731,6 @@ bench-pkcs11-module:
 	@echo "$(GREEN)✓ PKCS#11 module benchmarks complete$(RESET)"
 	@echo "$(CYAN)Results saved to: $(BENCH_DIR)/pkcs11-module.txt$(RESET)"
 
-.PHONY: bench-staticpw
-## bench-staticpw: Run static password benchmarks
-bench-staticpw:
-	@echo "$(CYAN)→ Running static password benchmarks...$(RESET)"
-	@cd xkey && $(GOTEST) -bench=. -benchmem ./pkg/staticpw/...
-
 .PHONY: test-pkcs11-compat
 ## test-pkcs11-compat: Test PKCS#11 module compatibility with pkcs11-tool
 test-pkcs11-compat: build-pkcs11-module
@@ -906,18 +750,6 @@ test-pkcs11-compat: build-pkcs11-module
 test-uhid:
 	@echo "$(CYAN)→ Testing UHID package...$(RESET)"
 	@$(GOTEST) $(TEST_FLAGS) ./pkg/fido2/uhid/...
-
-.PHONY: test-xkey
-## test-xkey: Run xkey command unit tests
-test-xkey:
-	@echo "$(CYAN)→ Testing xkey command...$(RESET)"
-	@cd xkey && $(GOTEST) $(TEST_FLAGS) ./cmd/xkey/...
-
-.PHONY: test-staticpw
-## test-staticpw: Run static password unit tests
-test-staticpw:
-	@echo "$(CYAN)→ Testing static password...$(RESET)"
-	@cd xkey && $(GOTEST) $(TEST_FLAGS) ./pkg/staticpw/...
 
 .PHONY: test-webauthn-verification
 ## test-webauthn-verification: Run WebAuthn end-to-end verification tests (MakeCredential → GetAssertion → RP verify)
@@ -940,76 +772,6 @@ coverage-uhid:
 	@$(GO) tool cover -html=$(COVERAGE_DIR)/uhid.out -o $(COVERAGE_DIR)/uhid.html
 	@$(GO) tool cover -func=$(COVERAGE_DIR)/uhid.out | tail -1
 	@echo "$(GREEN)✓ Coverage report: $(COVERAGE_DIR)/uhid.html$(RESET)"
-
-.PHONY: coverage-xkey-cmd
-## coverage-xkey-cmd: Generate xkey command coverage report
-coverage-xkey-cmd:
-	@echo "$(CYAN)→ Generating xkey command coverage report...$(RESET)"
-	@mkdir -p $(COVERAGE_DIR)
-	@# tpm_simulator, as xkey's own TEST_TAGS: the TPM commands' tests run on
-	@# the in-process simulator and are invisible to a run without it.
-	@cd xkey && $(GO) test -tags "$(call go_tags,$(BUILD_TAGS) tpm_simulator)" -race -coverprofile=../$(COVERAGE_DIR)/xkey-cmd.out -covermode=atomic ./cmd/xkey/...
-	@cd xkey && $(GO) tool cover -html=../$(COVERAGE_DIR)/xkey-cmd.out -o ../$(COVERAGE_DIR)/xkey-cmd.html
-	@cd xkey && $(GO) tool cover -func=../$(COVERAGE_DIR)/xkey-cmd.out | tail -1
-	@echo "$(GREEN)✓ Coverage report: $(COVERAGE_DIR)/xkey-cmd.html$(RESET)"
-
-.PHONY: coverage-staticpw
-## coverage-staticpw: Generate static password coverage report
-coverage-staticpw:
-	@echo "$(CYAN)→ Generating static password coverage report...$(RESET)"
-	@mkdir -p $(COVERAGE_DIR)
-	@cd xkey && $(GOTEST) -race -coverprofile=../$(COVERAGE_DIR)/staticpw.out -covermode=atomic ./pkg/staticpw/...
-	@$(GO) tool cover -html=$(COVERAGE_DIR)/staticpw.out -o $(COVERAGE_DIR)/staticpw.html
-	@$(GO) tool cover -func=$(COVERAGE_DIR)/staticpw.out | tail -1
-	@echo "$(GREEN)✓ Coverage report: $(COVERAGE_DIR)/staticpw.html$(RESET)"
-
-.PHONY: test-notify
-## test-notify: Run xkey notification package unit tests
-test-notify:
-	@echo "$(CYAN)→ Testing notification package...$(RESET)"
-	@cd xkey && $(GOTEST) $(TEST_FLAGS) ./pkg/notify/...
-
-.PHONY: coverage-notify
-## coverage-notify: Generate xkey notification package coverage report
-coverage-notify:
-	@echo "$(CYAN)→ Generating notification coverage report...$(RESET)"
-	@mkdir -p $(COVERAGE_DIR)
-	@cd xkey && $(GOTEST) -race -coverprofile=../$(COVERAGE_DIR)/notify.out -covermode=atomic ./pkg/notify/...
-	@$(GO) tool cover -html=$(COVERAGE_DIR)/notify.out -o $(COVERAGE_DIR)/notify.html
-	@$(GO) tool cover -func=$(COVERAGE_DIR)/notify.out | tail -1
-	@echo "$(GREEN)✓ Coverage report: $(COVERAGE_DIR)/notify.html$(RESET)"
-
-.PHONY: test-keyboard
-## test-keyboard: Run xkey keyboard package unit tests
-test-keyboard:
-	@echo "$(CYAN)→ Testing keyboard package...$(RESET)"
-	@cd xkey && $(GOTEST) $(TEST_FLAGS) ./pkg/keyboard/...
-
-.PHONY: coverage-keyboard
-## coverage-keyboard: Generate xkey keyboard package coverage report
-coverage-keyboard:
-	@echo "$(CYAN)→ Generating keyboard coverage report...$(RESET)"
-	@mkdir -p $(COVERAGE_DIR)
-	@cd xkey && $(GOTEST) -race -coverprofile=../$(COVERAGE_DIR)/keyboard.out -covermode=atomic ./pkg/keyboard/...
-	@$(GO) tool cover -html=$(COVERAGE_DIR)/keyboard.out -o $(COVERAGE_DIR)/keyboard.html
-	@$(GO) tool cover -func=$(COVERAGE_DIR)/keyboard.out | tail -1
-	@echo "$(GREEN)✓ Coverage report: $(COVERAGE_DIR)/keyboard.html$(RESET)"
-
-.PHONY: test-ipc
-## test-ipc: Run xkey IPC package unit tests
-test-ipc:
-	@echo "$(CYAN)→ Testing IPC package...$(RESET)"
-	@cd xkey && $(GOTEST) $(TEST_FLAGS) ./pkg/ipc/...
-
-.PHONY: coverage-ipc
-## coverage-ipc: Generate xkey IPC package coverage report
-coverage-ipc:
-	@echo "$(CYAN)→ Generating IPC coverage report...$(RESET)"
-	@mkdir -p $(COVERAGE_DIR)
-	@cd xkey && $(GOTEST) -race -coverprofile=../$(COVERAGE_DIR)/ipc.out -covermode=atomic ./pkg/ipc/...
-	@$(GO) tool cover -html=$(COVERAGE_DIR)/ipc.out -o $(COVERAGE_DIR)/ipc.html
-	@$(GO) tool cover -func=$(COVERAGE_DIR)/ipc.out | tail -1
-	@echo "$(GREEN)✓ Coverage report: $(COVERAGE_DIR)/ipc.html$(RESET)"
 
 # ==============================================================================
 # Cross-Compilation Targets (Release Builds with ALL Tags)
@@ -1111,7 +873,6 @@ test:
 	@$(MAKE) --no-print-directory test-runtimesecret
 	@$(MAKE) --no-print-directory test-pkcs11
 	@$(MAKE) --no-print-directory test-web
-	@$(MAKE) --no-print-directory check-wailsjs
 	@echo "$(GREEN)$(BOLD)✓ All unit tests passed (shell + Go + web)!$(RESET)"
 
 .PHONY: test-scripts
@@ -1138,7 +899,6 @@ test-scripts:
 	@bash test/scripts/xkms-server-diagnostics.test.sh
 	@bash test/scripts/check-public-literals.test.sh
 	@bash test/scripts/check-test-helpers.test.sh
-	@bash test/scripts/xkey-build-tags.test.sh
 	@bash test/scripts/go-build-tags.test.sh
 	@bash test/scripts/gomodauth.test.sh
 	@bash test/scripts/go-caches-env.test.sh
@@ -1146,10 +906,10 @@ test-scripts:
 	@bash test/scripts/no-credential-echo.test.sh
 	@bash test/scripts/ci-registry.test.sh
 	@bash test/scripts/reap-stale-ci-stacks.test.sh
-	@bash test/scripts/build-web-deps.test.sh
 	@bash test/scripts/in-toolchain-image.test.sh
 	@bash test/scripts/touched-features.test.sh
 	@bash test/scripts/touched-packages.test.sh
+	@bash test/scripts/lint-scope.test.sh
 	@$(GO) test -count=1 ./test/e2e/
 	@echo "$(GREEN)✓ Shell script tests passed$(RESET)"
 
@@ -1357,7 +1117,7 @@ coverage-unit-shard: check-insecure-tls
 
 .PHONY: coverage-extras
 ## coverage-extras: Run make test's lanes other than test-go (shell, !frost,
-## noui, runtimesecret, pkcs11, web, wailsjs), as make coverage does
+## noui, runtimesecret, pkcs11, web), as make coverage does
 coverage-extras:
 	@$(MAKE) --no-print-directory test-scripts
 	@$(MAKE) --no-print-directory test-nofrost
@@ -1365,11 +1125,10 @@ coverage-extras:
 	@$(MAKE) --no-print-directory test-runtimesecret
 	@$(MAKE) --no-print-directory test-pkcs11
 	@$(MAKE) --no-print-directory test-web
-	@$(MAKE) --no-print-directory check-wailsjs
 	@if [ -n "$$CI" ] && [ -n "$$(git status --porcelain)" ]; then \
 		git status --porcelain; echo "make coverage-extras left the tree dirty (#454)"; exit 1; \
 	fi
-	@echo "$(GREEN)$(BOLD)✓ Coverage extras passed (shell + !frost + noui + runtimesecret + pkcs11 + web + wailsjs)$(RESET)"
+	@echo "$(GREEN)$(BOLD)✓ Coverage extras passed (shell + !frost + noui + runtimesecret + pkcs11 + web)$(RESET)"
 
 .PHONY: coverage-total
 ## coverage-total: Merge the COVERAGE_SHARDS shard coverprofiles in
@@ -1895,7 +1654,7 @@ test-enclaveprovider-swtpm:
 # the module at runtime), which the `test` CI job already installs as an
 # unconditional cgo dependency of the module graph.
 PKCS11_TAGGED_TAGS := $(TEST_TAGS) pkcs11
-PKCS11_TAGGED_PKGS := ./pkg/backend/pkcs11/... ./pkg/pkcs11strategy/... ./pkg/embeddednode/... ./pkg/factor/pkcs11/... ./pkg/pivcert/pkcs11/... ./pkg/crypto/rand/... ./pkg/storage/hardware/...
+PKCS11_TAGGED_PKGS := ./pkg/backend/pkcs11/... ./pkg/keyprovider/dispersal/... ./pkg/pkcs11strategy/... ./pkg/embeddednode/... ./pkg/factor/pkcs11/... ./pkg/pivcert/pkcs11/... ./pkg/crypto/rand/... ./pkg/storage/hardware/...
 
 .PHONY: test-pkcs11-tagged
 ## test-pkcs11-tagged: Run the pkcs11-tag-gated unit suites against SoftHSM2
@@ -2112,11 +1871,8 @@ coverage-xkmsctl:
 # integration-test-cli runs every test under ./test/integration/api/..., the
 # unix, rest, grpc and quic packages included, with the tags and against the
 # compose stack integration-test-api-unix, -rest, -grpc and -quic use, so the
-# run takes only integration-test-api-ssh from integration-test-api-all: its
-# xkey binary (built with the three codec tags) and its backend set
-# (XKMS_SSH_TEST_BACKENDS) differ from the cli run's. integration-test-api-all
-# stays a target of its own.
-integration-test: clean-test-containers integration-images integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-pkcs11-module-all integration-test-tpm2 integration-test-challenges integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage integration-test-utils integration-test-quantum integration-test-frost integration-test-webauthn integration-test-fido2 integration-test-cli integration-test-api-ssh integration-test-sdk-go integration-test-sshagent integration-test-initceremony
+# run takes none of integration-test-api-all, which stays a target of its own.
+integration-test: clean-test-containers integration-images integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-pkcs11-module-all integration-test-tpm2 integration-test-challenges integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage integration-test-utils integration-test-quantum integration-test-frost integration-test-webauthn integration-test-fido2 integration-test-cli integration-test-sdk-go integration-test-sshagent integration-test-initceremony
 	@echo "$(GREEN)$(BOLD)✓ All integration tests complete!$(RESET)"
 
 # The suites of one integration-test run start the images integration-images
@@ -2127,17 +1883,26 @@ integration-test: SUITE_BUILD :=
 # CI runs integration-test as these shards, one matrix job each; together they run its suites.
 # The integration-images job builds the images once per run and hands them
 # over; each shard pulls them (integration-images-pull) instead of building
-# them (#2525). The eight shards are balanced by measured suite time, with
-# challenges alone and bootstrap first in its shard (ruling 981).
-INTEGRATION_SHARDS := 1 2 3 4 5 6 7 8
-integration-test-shard-1: clean-test-containers integration-images-pull integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier
-integration-test-shard-2: clean-test-containers integration-images-pull integration-test-challenges
-integration-test-shard-3: clean-test-containers integration-images-pull integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage integration-test-utils
-integration-test-shard-4: clean-test-containers integration-images-pull integration-test-api-ssh
-integration-test-shard-5: clean-test-containers integration-images-pull integration-test-sdk-go
-integration-test-shard-6: clean-test-containers integration-images-pull integration-test-pkcs11-module-all integration-test-tpm2
-integration-test-shard-7: clean-test-containers integration-images-pull integration-test-quantum integration-test-frost integration-test-webauthn integration-test-fido2 integration-test-cli
-integration-test-shard-8: clean-test-containers integration-images-pull integration-test-sshagent integration-test-initceremony
+# them (#2525). The nine shards (#3012) are the nine groups of ci.yml's
+# integration matrix and nightly.yml's, suite for suite, so a shard name means
+# the same suites everywhere; a group may name the sub-suites of an
+# integration-test suite (integration-test-pkcs11-module-all's, and the
+# suites of its -compat-all and -openssl-all), each in one shard only.
+# They are balanced by measured suite time so that no shard runs over 10 min
+# with its setup, with challenges and cli alone and bootstrap first in its
+# shard (ruling 981). Every shard that runs a PKCS#11 module suite builds
+# build/lib/libxkms_pkcs11.so once (about 3 min), so the module suites hold
+# three shards (4, 5 and 6), the fewest the 10 min cap allows.
+INTEGRATION_SHARDS := 1 2 3 4 5 6 7 8 9
+integration-test-shard-1: clean-test-containers integration-images-pull integration-test-bootstrap integration-test-gcpkms integration-test-utils
+integration-test-shard-2: clean-test-containers integration-images-pull integration-test-software integration-test-pkcs8 integration-test-tpm2 integration-test-azurekv integration-test-storage integration-test-sdk-go
+integration-test-shard-3: clean-test-containers integration-images-pull integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-webauthn integration-test-fido2
+integration-test-shard-4: clean-test-containers integration-images-pull integration-test-pkcs11-module integration-test-pkcs11-openssl integration-test-pkcs11-openssl-provider integration-test-pkcs11-openssl-schemes integration-test-pkcs11-openssl-backends integration-test-pkcs11-openssl-engine integration-test-pkcs11-openssl-x509 integration-test-pkcs11-openssl3-provider integration-test-vault
+integration-test-shard-5: clean-test-containers integration-images-pull integration-test-pkcs11-tool integration-test-pkcs11-ssh integration-test-pkcs11-ssh-login integration-test-quantum
+integration-test-shard-6: clean-test-containers integration-images-pull integration-test-pkcs11-module-external integration-test-pkcs11-conformance integration-test-pkcs11-cabi integration-test-pkcs11-provider-keygen integration-test-sshagent
+integration-test-shard-7: clean-test-containers integration-images-pull integration-test-challenges
+integration-test-shard-8: clean-test-containers integration-images-pull integration-test-awskms integration-test-frost integration-test-initceremony
+integration-test-shard-9: clean-test-containers integration-images-pull integration-test-cli
 integration-test-shard-1: XKMS_SERVER_UP_BUILD :=
 integration-test-shard-1: SUITE_BUILD :=
 integration-test-shard-2: XKMS_SERVER_UP_BUILD :=
@@ -2154,6 +1919,8 @@ integration-test-shard-7: XKMS_SERVER_UP_BUILD :=
 integration-test-shard-7: SUITE_BUILD :=
 integration-test-shard-8: XKMS_SERVER_UP_BUILD :=
 integration-test-shard-8: SUITE_BUILD :=
+integration-test-shard-9: XKMS_SERVER_UP_BUILD :=
+integration-test-shard-9: SUITE_BUILD :=
 .PHONY: $(addprefix integration-test-shard-,$(INTEGRATION_SHARDS))
 $(addprefix integration-test-shard-,$(INTEGRATION_SHARDS)):
 	@echo "$(GREEN)$(BOLD)✓ Integration shard $(@:integration-test-shard-%=%) complete!$(RESET)"
@@ -2479,17 +2246,9 @@ integration-test-pkcs11-module:
 # Mirrors integration-test-pkcs11-module's use of run_with_server: it starts
 # the compose xkms-server and publishes its CA + first-boot admin mTLS
 # credential to /tmp/xkms via build/docker/devcontainer/scripts/ensure-server-ca.sh,
-# which testutil.go in test/integration/logins reads. The xkey CLI is built
-# fresh (plain codec_json tag - no GUI/hardware tags needed for this suite)
-# and exported as XKEY_CLI_BIN for the fido2 leg, which drives it as a real
-# subprocess ("xkey auth register" / "xkey auth login") against a headless
-# "xkey fido2 --require-touch=false --pin=false" virtual authenticator (the
-# argv is VirtualAuthenticatorArgv in test/integration/logins/argv.go, and
-# xkey/cmd/xkey/cmd's unit tests check it against the registered flags). That
-# authenticator opens a uhid device, so the suite runs under sudo, the same
-# requirement integration-test-xkey-ctap has for the same reason.
+# which testutil.go in test/integration/logins reads. The suite runs under sudo.
 integration-test-logins:
-	$(call run_with_server,mkdir -p build/bin && cd xkey && /usr/local/go/bin/go build -buildvcs=false -tags='$(call go_tags,codec_json)' -o ../build/bin/xkey ./cmd/xkey && cd .. && XKEY_CLI_BIN=$(DEVCONTAINER_REPO)/build/bin/xkey sudo -E /usr/local/go/bin/go test -v -tags='$(call go_tags,integration$(comma)logins)' ./test/integration/logins/... -timeout 10m,integration-test-logins)
+	$(call run_with_server,sudo -E /usr/local/go/bin/go test -v -tags='$(call go_tags,integration$(comma)logins)' ./test/integration/logins/... -timeout 10m,integration-test-logins)
 
 .PHONY: integration-test-logins-quicbaas
 ## integration-test-logins-quicbaas: Login matrix including the quicbaasd leg (host-invoked; starts the compose quicbaas-server)
@@ -2518,7 +2277,7 @@ integration-test-logins-quicbaas:
 		sleep 2; \
 	done; [ -n "$$ok" ] || { echo "$(RED)✗ quicbaasd first boot never published /data/admin + /data/certs$(RESET)"; docker logs --tail 40 $$cid; exit 1; }
 	@chmod 0600 build/quicbaas-fixture/admin.key
-	$(call run_with_server,mkdir -p build/bin /tmp/quicbaas && cp $(DEVCONTAINER_REPO)/build/quicbaas-fixture/ca.crt /tmp/quicbaas/ca.crt && cp $(DEVCONTAINER_REPO)/build/quicbaas-fixture/admin.crt /tmp/quicbaas/admin.crt && cp $(DEVCONTAINER_REPO)/build/quicbaas-fixture/admin.key /tmp/quicbaas/admin.key && chmod 0600 /tmp/quicbaas/admin.key && bash build/docker/devcontainer/scripts/wait-quicbaas-login-planes.sh && cd xkey && /usr/local/go/bin/go build -buildvcs=false -tags='$(call go_tags,codec_json)' -o ../build/bin/xkey ./cmd/xkey && cd .. && XKEY_CLI_BIN=$(DEVCONTAINER_REPO)/build/bin/xkey QUICBAAS_REST_URL=https://quicbaas-server:8443 sudo -E /usr/local/go/bin/go test -v -tags='$(call go_tags,integration$(comma)logins)' ./test/integration/logins/... -timeout 15m,integration-test-logins-quicbaas)
+	$(call run_with_server,mkdir -p build/bin /tmp/quicbaas && cp $(DEVCONTAINER_REPO)/build/quicbaas-fixture/ca.crt /tmp/quicbaas/ca.crt && cp $(DEVCONTAINER_REPO)/build/quicbaas-fixture/admin.crt /tmp/quicbaas/admin.crt && cp $(DEVCONTAINER_REPO)/build/quicbaas-fixture/admin.key /tmp/quicbaas/admin.key && chmod 0600 /tmp/quicbaas/admin.key && bash build/docker/devcontainer/scripts/wait-quicbaas-login-planes.sh && QUICBAAS_REST_URL=https://quicbaas-server:8443 sudo -E /usr/local/go/bin/go test -v -tags='$(call go_tags,integration$(comma)logins)' ./test/integration/logins/... -timeout 15m,integration-test-logins-quicbaas)
 
 .PHONY: integration-test-pkcs11-conformance
 ## integration-test-pkcs11-conformance: Run the OASIS PKCS#11 v3.0 conformance suite (runs in devcontainer with xkms-server)
@@ -3196,7 +2955,8 @@ devcontainer-server-build:
 # rebuilt softhsm, swtpm and xkms-server each time. The images carry the
 # per-run XKMS_IMAGE_TAG, so clean-run-images removes them after the run.
 # DS-11365 / DS-11374: IMAGES_BUILDER names a buildx builder for these builds
-# alone (CI's Integration job sets it to a docker-container builder on a
+# alone (CI's integration-images job sets it to a docker-container builder on
+# every runner, #3011; the Integration shards' fallback build on a
 # self-hosted runner). Every FROM here is a registry image, so a builder that
 # cannot see the daemon's local images builds them all. Empty keeps the
 # default builder, and no other target reads it.
@@ -3219,8 +2979,9 @@ endif
 #   cache main writes is the images themselves, pushed by `scripts/ci-registry.sh
 #   cache-save` only after check-run-images passed on them (Ruling 888).
 # IT_CACHE_EPOCH re-runs the softhsm and swtpm runtime stages' apk upgrade.
-# IT_CACHE_REPO or IMAGES_BUILDER empty (a local run, a hosted runner, a
-# shard's fallback build) adds no file.
+# IT_CACHE_REPO or IMAGES_BUILDER empty (a local run, a run whose cache login
+# failed, a shard's fallback build) adds no file. #3011: the integration-images
+# job has its builder on a GitHub-hosted runner too, so it reads the cache there.
 # $(call it-cache,<project>[,<base compose file>]): the base file is named for
 # a project whose compose finds its file by the working directory.
 IT_CACHE_REPO ?=
@@ -3268,16 +3029,31 @@ INTEGRATION_DEV_IMAGE = go-xkms-dev:$(XKMS_IMAGE_TAG)
 # <image>=<digest ref> pairs `ci-registry.sh handoff find` printed, makes
 # integration-images pull those images instead of building them. An image
 # with no pair (a miss, or any local run) is built, as before.
-INTEGRATION_DEV_INPUTS = $(TOOLCHAIN_INPUTS) $(DEVCONTAINER_COMPOSE) $(DEVCONTAINER_DIR)/compose.ci.yaml
-INTEGRATION_DEV_TAG = $(shell { cat $(INTEGRATION_DEV_INPUTS); printf 'GO_IMAGE=%s\n' '$(GO_IMAGE)'; } | sha256sum | cut -c1-16)
+# it-compose-part prints the part of compose.yaml that defines one service:
+# everything above `services:` (the project name and the shared anchors a
+# service merges) and that service's own block. A content tag hashes this and
+# not the whole file, so a change to another service's definition does not
+# rename, and rebuild, an image it does not touch: until this, every edit of
+# compose.yaml renamed all three images, and each merge queue run rebuilt them
+# (20 minutes and more) until a push to main published the new names.
+# scripts/compose-service-part.sh reads the file; it also keeps the top-level
+# sections below services: (the volumes, networks and secrets a service names).
+# A layout it does not accept (a service key it cannot place, an alias to an
+# anchor in another service) it refuses, and the tag then hashes the whole
+# file, as before: such a file renames all three images on any edit, but never
+# leaves a change out of a tag. Its input is closed, so nothing waits on the
+# terminal.
+it-compose-part = { scripts/compose-service-part.sh '$(DEVCONTAINER_COMPOSE)' '$(1)' || { echo "$(DEVCONTAINER_COMPOSE): the $(1) content tag hashes the whole file" >&2; cat '$(DEVCONTAINER_COMPOSE)'; }; } </dev/null
+INTEGRATION_DEV_INPUTS = $(TOOLCHAIN_INPUTS) $(DEVCONTAINER_DIR)/compose.ci.yaml
+INTEGRATION_DEV_TAG = $(shell { cat $(INTEGRATION_DEV_INPUTS); $(call it-compose-part,devcontainer); printf 'GO_IMAGE=%s\n' '$(GO_IMAGE)'; } | sha256sum | cut -c1-16)
 INTEGRATION_DEV_CI_IMAGE = go-xkms-ci-dev:$(INTEGRATION_DEV_TAG)
 INTEGRATION_SOFTHSM_APK_SUM ?=
 INTEGRATION_SWTPM_APK_SUM ?=
-INTEGRATION_SOFTHSM_INPUTS = test/docker/softhsm/Dockerfile test/docker/softhsm/softhsm2.conf scripts/apk-mirror.sh scripts/build-softhsm.sh $(DEVCONTAINER_COMPOSE)
-INTEGRATION_SWTPM_INPUTS = test/docker/swtpm/Dockerfile scripts/apk-mirror.sh $(DEVCONTAINER_COMPOSE)
-INTEGRATION_SOFTHSM_CI_IMAGE = go-xkms-ci-softhsm:$(shell { cat $(INTEGRATION_SOFTHSM_INPUTS); \
+INTEGRATION_SOFTHSM_INPUTS = test/docker/softhsm/Dockerfile test/docker/softhsm/softhsm2.conf scripts/apk-mirror.sh scripts/build-softhsm.sh
+INTEGRATION_SWTPM_INPUTS = test/docker/swtpm/Dockerfile scripts/apk-mirror.sh
+INTEGRATION_SOFTHSM_CI_IMAGE = go-xkms-ci-softhsm:$(shell { cat $(INTEGRATION_SOFTHSM_INPUTS); $(call it-compose-part,softhsm); \
 	$(if $(INTEGRATION_SOFTHSM_APK_SUM),printf 'APK_INDEX_SUM=%s\n' '$(INTEGRATION_SOFTHSM_APK_SUM)';) } | sha256sum | cut -c1-16)
-INTEGRATION_SWTPM_CI_IMAGE = go-xkms-ci-swtpm:$(shell { cat $(INTEGRATION_SWTPM_INPUTS); \
+INTEGRATION_SWTPM_CI_IMAGE = go-xkms-ci-swtpm:$(shell { cat $(INTEGRATION_SWTPM_INPUTS); $(call it-compose-part,swtpm); \
 	$(if $(INTEGRATION_SWTPM_APK_SUM),printf 'APK_INDEX_SUM=%s\n' '$(INTEGRATION_SWTPM_APK_SUM)';) } | sha256sum | cut -c1-16)
 INTEGRATION_CONTENT_TAGS = $(INTEGRATION_DEV_CI_IMAGE) $(INTEGRATION_SOFTHSM_CI_IMAGE) $(INTEGRATION_SWTPM_CI_IMAGE)
 INTEGRATION_CONTENT_REFS ?=
@@ -3311,24 +3087,28 @@ integration-images:
 # #2690: CI's integration-images job hands the images over with this target on
 # its docker-container builder. Ruling 888 holds before anything leaves the
 # host: it builds the integration-images set into the daemon (with the layer
-# cache above), runs check-run-images on it (as the job's own check step does;
-# skipped on a GitHub-hosted runner, as that step is), and only then pushes
-# the images to the run's handoff repository (scripts/ci-registry.sh handoff
-# publish, one push per image). On a push to main (IT_CACHE_WRITE) it then
-# saves the checked images as the layer cache (cache-save). A finding, a
-# failed build or a failed publish fails the target before any later push.
+# cache above), runs check-run-images on it (as the job's own check step does),
+# and only then pushes the images to the run's handoff repository
+# (scripts/ci-registry.sh handoff publish, one push per image). On a push to
+# main (IT_CACHE_WRITE) it then saves the checked images as the layer cache
+# (cache-save), on a self-hosted or a GitHub-hosted runner alike (#3011).
+# The check runs on every run, on any runner, with or without a cache write:
+# it needs only docker and bash, which a hosted runner has, so no image reaches
+# the handoff repository or the cache unchecked (the job's step checks the
+# pulled digests again before any shard starts). A finding, a failed build or
+# a failed publish fails the target before any later push.
 # stdout is the <image>=<digest ref> lines handoff publish prints, and nothing
 # else; the build and check logs go to stderr.
-integration-images-push: export INTEGRATION_CONTENT_TAGS := $(INTEGRATION_CONTENT_TAGS)
+# Its recipe exports INTEGRATION_CONTENT_TAGS, set below TOOLCHAIN_INPUTS.
 .PHONY: integration-images-push
 ## integration-images-push: CI only: build the integration-images set, check it (Ruling 888), then push it to the run's handoff repository
 integration-images-push:
 	@[ -n "$(IMAGES_BUILDER)" ] || { echo "integration-images-push: IMAGES_BUILDER names no docker-container builder" >&2; exit 1; }
 	@$(MAKE) --no-print-directory integration-images >&2
-	@if [ "$${RUNNER_ENVIRONMENT:-}" != github-hosted ]; then $(MAKE) --no-print-directory check-run-images IT_IMAGE="$(IT_IMAGE)" >&2; fi
+	@$(MAKE) --no-print-directory check-run-images IT_IMAGE="$(IT_IMAGE)" >&2
 	@images=$$($(MAKE) -s --no-print-directory integration-images-list IT_PROJECT="$(IT_PROJECT)") && [ -n "$$images" ] || { echo "integration-images-push: integration-images built no image of this run's tag" >&2; exit 1; }; \
 	scripts/ci-registry.sh handoff publish $$images && \
-	if [ -n "$(IT_CACHE_WRITE)" ] && [ -n "$(IT_CACHE_REPO)" ] && [ "$${RUNNER_ENVIRONMENT:-}" != github-hosted ]; then scripts/ci-registry.sh cache-save $$images >&2 || echo "::warning::the layer cache was not saved; the next run builds with less cache" >&2; fi
+	if [ -n "$(IT_CACHE_WRITE)" ] && [ -n "$(IT_CACHE_REPO)" ]; then scripts/ci-registry.sh cache-save $$images >&2 || echo "::warning::the layer cache was not saved; the next run builds with less cache" >&2; fi
 
 # The images integration-images built for this run, one <repository>:<tag> per
 # line: the integration-images CI job hands these to the shards (#2525).
@@ -3363,6 +3143,16 @@ IT_IMAGES.integration-test-pkcs11-cabi := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-pkcs11-provider-keygen := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-pkcs11-compat-all := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-pkcs11-openssl-all := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-tool := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-openssl := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-ssh := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-ssh-login := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-openssl-provider := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-openssl-schemes := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-openssl-backends := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-openssl-engine := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-openssl-x509 := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-openssl3-provider := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-pkcs11-module-external := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-pkcs11-conformance := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-challenges := go-xkms-integration-acme-server go-xkms-integration-test
@@ -3378,7 +3168,6 @@ IT_IMAGES.integration-test-api-unix := $(IT_IMAGES_API)
 IT_IMAGES.integration-test-api-rest := $(IT_IMAGES_API)
 IT_IMAGES.integration-test-api-grpc := $(IT_IMAGES_API)
 IT_IMAGES.integration-test-api-quic := $(IT_IMAGES_API)
-IT_IMAGES.integration-test-api-ssh := $(IT_IMAGES_API)
 IT_IMAGES.integration-test-sdk-go := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-sshagent := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-initceremony := $(IT_IMAGES_DEVCONTAINER)
@@ -3544,165 +3333,21 @@ integration-test-fido2-webauthn:
 integration-test-fido2-multiprotocol:
 	$(call run_in_devcontainer,$(GO) build -tags='$(call go_tags,integration$(comma)fido2)' -o build/bin/xkmsctl ./cmd/xkmsctl && FIDO2_USE_VIRTUAL=true $(GO) test -v -tags='$(call go_tags,integration$(comma)fido2)' ./test/integration/fido2/... -run 'MultiProtocol' -timeout 15m,integration-test-fido2-multiprotocol)
 
-.PHONY: integration-test-uhid
-## integration-test-uhid: Run UHID package integration tests (runs in devcontainer with /dev/uhid access)
-## Note: Tests require root access to /dev/uhid, so run with sudo using full go path
-integration-test-uhid:
-	$(call run_in_devcontainer,cd xkey && sudo /usr/local/go/bin/go test -v -tags='$(call go_tags,integration$(comma)linux)' ./test/integration/uhid/... -timeout 5m,integration-test-uhid)
-
-.PHONY: integration-test-xkey-fido2
-## integration-test-xkey-fido2: Run xkey FIDO2 integration tests (runs in devcontainer with /dev/uhid access)
-## Note: Tests require root access to /dev/uhid, so run with sudo using full go path
-integration-test-xkey-fido2:
-	$(call run_in_devcontainer,cd xkey && sudo /usr/local/go/bin/go test -v -tags='$(call go_tags,integration$(comma)linux)' ./test/integration/... -timeout 5m,integration-test-xkey-fido2)
-
-.PHONY: integration-test-secretservice
-## integration-test-secretservice: Run the freedesktop Secret Service daemon integration tests
-## (secret-tool store/lookup/clear and git-credential-libsecret store/get/erase round trips)
-## against `xkey secret-service` under a private dbus-run-session bus. Runs only in the
-## devcontainer: it execs the real secret-tool and git-credential-libsecret binaries, which
-## are not installed in the devcontainer image today (see docs/secret-service/engineering.md
-## and go-xkms#723) -- this target reports that missing-tool failure rather than skip it.
-integration-test-secretservice:
-	$(call run_in_devcontainer,cd xkey && dbus-run-session -- $(GO) test -v -tags='$(call go_tags,integration$(comma)linux)' -run 'TestSecretService' ./test/integration -timeout 5m,integration-test-secretservice)
-
-.PHONY: integration-test-xkey-webauthn
-## integration-test-xkey-webauthn: Run Playwright browser tests against webauthn.io (Docker)
-## Tests use Chrome CDP virtual authenticator to validate full WebAuthn registration + authentication flow
-integration-test-xkey-webauthn:
-	@echo "$(CYAN)$(BOLD)→ Running xkey Playwright WebAuthn integration tests...$(RESET)"
-	@cd xkey/test/integration/webauthn && $(call compose,xkey-webauthn) down -v >/dev/null 2>&1 || true
-	@cd xkey/test/integration/webauthn && trap '$(call compose,xkey-webauthn) down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM && \
-		$(call compose,xkey-webauthn) run --rm webauthn-test
-	@echo "$(GREEN)✓ xkey Playwright WebAuthn integration tests complete$(RESET)"
-
-.PHONY: integration-test-xkey-backends
-## integration-test-xkey-backends: Run FIDO2 backend integration tests (software + TPM2 key backends)
-integration-test-xkey-backends:
-	$(call run_in_devcontainer,cd xkey && $(GO) test -v -tags='$(call go_tags,integration$(comma)linux)' -run 'TestWebAuthnFlow' ./test/integration -timeout 5m,integration-test-xkey-backends)
-
-.PHONY: integration-test-xkey-oidc
-## integration-test-xkey-oidc: Run OIDC integration tests with ORY Hydra (Docker)
-## Tests use a real ORY Hydra OIDC server to validate provider discovery, PKCE, and token flows
-integration-test-xkey-oidc:
-	@echo "$(CYAN)$(BOLD)→ Running xkey OIDC integration tests...$(RESET)"
-	@cd xkey/test/integration/oidc && $(call compose,xkey-oidc) down -v >/dev/null 2>&1 || true
-	@cd xkey/test/integration/oidc && trap '$(call compose,xkey-oidc) down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM && \
-		$(call compose,xkey-oidc) run --rm test-runner
-	@echo "$(GREEN)✓ xkey OIDC integration tests complete$(RESET)"
-
-.PHONY: integration-test-xkey-piv
-## integration-test-xkey-piv: Run PIV certificate storage integration tests
-## Tests PIV certificate operations with file-based storage backend (no hardware required)
-integration-test-xkey-piv:
-	@echo "$(CYAN)$(BOLD)→ Running xkey PIV integration tests...$(RESET)"
-	$(call run_in_devcontainer,cd xkey && $(GO) test -v -tags='$(call go_tags,integration)' ./test/integration/piv/... -timeout 5m,integration-test-xkey-piv)
-	@echo "$(GREEN)✓ xkey PIV integration tests complete$(RESET)"
-
-.PHONY: integration-test-xkey-oath
-## integration-test-xkey-oath: Run OATH (TOTP/HOTP) integration tests
-## Tests OTP generation and validation with RFC 4226/6238 compliance verification
-integration-test-xkey-oath:
-	@echo "$(CYAN)$(BOLD)→ Running xkey OATH integration tests...$(RESET)"
-	$(call run_in_devcontainer,cd xkey && $(GO) test -v -tags='$(call go_tags,integration)' ./test/integration/oath/... -timeout 5m,integration-test-xkey-oath)
-	@echo "$(GREEN)✓ xkey OATH integration tests complete$(RESET)"
-
-.PHONY: integration-test-password-vault
-## integration-test-password-vault: Password store and personal vault end to end (devcontainer): every
-## vault factor on its real token against a real xkmsd, recovery, isolation, the xKey browser bridge
-# One suite (xkey/test/integration/password) covers xkey's local store and the
-# server vault. It builds xkmsd, xkmsctl, xkey and the test binary as the
-# devcontainer user, then runs the test binary as root: the passkey leg opens
-# /dev/uhid for xkey's virtual FIDO2 authenticator.
-PASSWORD_VAULT_BIN := $(DEVCONTAINER_REPO)/build/bin
-integration-test-password-vault: stage-gomodauth
-	$(call run_in_devcontainer,if [ -s build/docker/devcontainer/gomodauth.env ]; then . build/docker/devcontainer/gomodauth.env; fi; mkdir -p build/bin && \
-		$(GO) build -buildvcs=false -tags '$(call go_tags,codec_cbor codec_json codec_msgpack)' -o build/bin/xkmsd ./cmd/xkmsd && \
-		$(GO) build -buildvcs=false -tags '$(call go_tags,codec_cbor codec_json codec_msgpack)' -o build/bin/xkmsctl ./cmd/xkmsctl && \
-		cd xkey && GOWORK=off $(GO) build -buildvcs=false -tags '$(call go_tags,codec_json pkcs11)' -o ../build/bin/xkey ./cmd/xkey && \
-		GOWORK=off $(GO) test -c -tags '$(call go_tags,integration passwordvault codec_json pkcs11)' -o ../build/bin/password-vault.test ./test/integration/password && \
-		cd test/integration/password && sudo -E env XKMSD_BIN=$(PASSWORD_VAULT_BIN)/xkmsd XKMSCTL_BIN=$(PASSWORD_VAULT_BIN)/xkmsctl XKEY_CLI_BIN=$(PASSWORD_VAULT_BIN)/xkey \
-		$(PASSWORD_VAULT_BIN)/password-vault.test -test.v -test.count=1 -test.timeout 20m,integration-test-password-vault)
-
-.PHONY: integration-test-xkey-touch
-## integration-test-xkey-touch: Run touch CLI integration tests
-integration-test-xkey-touch:
-	$(call run_in_devcontainer,cd xkey && $(GO) test -v -tags='$(call go_tags,integration)' ./test/integration/touch/... -timeout 5m,integration-test-xkey-touch)
-
-.PHONY: integration-test-xkey-ssh
-## integration-test-xkey-ssh: Run SSH agent and key management integration tests
-## Tests standalone mode and xkmsd server modes (Unix socket, gRPC)
-integration-test-xkey-ssh:
-	@if [ -n "$$XKMS_DEVCONTAINER" ]; then \
-		echo "$(CYAN)$(BOLD)→ Rebuilding xkms-server for SSH tests...$(RESET)"; \
-		$(DOCKER_COMPOSE) build xkms-server; \
-		echo "$(CYAN)$(BOLD)→ Starting xkms-server...$(RESET)"; \
-		$(DOCKER_COMPOSE) up -d xkms-server; \
-		echo "$(CYAN)$(BOLD)→ Waiting for xkms-server to be ready...$(RESET)"; \
-		for i in 1 2 3 4 5 6 7 8 9 10; do \
-			if [ -S /var/run/xkms/xkms.sock ]; then \
-				echo "$(GREEN)✓ Unix socket ready$(RESET)"; \
-				break; \
-			fi; \
-			echo "  Waiting for socket... ($$i/10)"; \
-			sleep 2; \
-		done; \
-		echo "$(CYAN)$(BOLD)→ Running SSH integration tests...$(RESET)"; \
-		cd xkey && $(GO) test -v -tags='$(call go_tags,integration)' ./test/integration/ssh/... -timeout 5m; \
-	else \
-		echo "$(CYAN)$(BOLD)→ Starting devcontainer...$(RESET)"; \
-		$(MAKE) --no-print-directory stage-gomodauth; \
-		$(DOCKER_COMPOSE) up -d devcontainer 2>/dev/null || true; \
-		echo "$(CYAN)$(BOLD)→ Rebuilding xkms-server...$(RESET)"; \
-		$(DOCKER_COMPOSE) build xkms-server; \
-		echo "$(CYAN)$(BOLD)→ Starting xkms-server...$(RESET)"; \
-		$(DOCKER_COMPOSE) up -d xkms-server; \
-		echo "$(CYAN)$(BOLD)→ Waiting for xkms-server...$(RESET)"; \
-		sleep 5; \
-		echo "$(CYAN)$(BOLD)→ Running in devcontainer: integration-test-xkey-ssh$(RESET)"; \
-		$(DOCKER_COMPOSE) exec -T devcontainer bash -c "cd $(DEVCONTAINER_REPO) && for i in 1 2 3 4 5 6 7 8 9 10; do [ -S $(XKMS_UNIX_SOCKET) ] && break; echo 'Waiting for socket... ('$$i'/10)'; sleep 2; done && cd xkey && $(GO) test -v -tags='$(call go_tags,integration)' ./test/integration/ssh/... -timeout 5m"; \
-	fi
-
 .PHONY: integration-test-oidc-credentials
 ## integration-test-oidc-credentials: Server-side OIDC credentials end to end (devcontainer):
-## a real xkmsd on every transport driven by xkey and xkmsctl, and the
+## a real xkmsd on every transport driven by xkmsctl, and the
 ## refresh lock and scheduler election over a real raft qrdb node
-# The suite builds xkmsd, xkmsctl and xkey inside the devcontainer, so it
+# The suite builds xkmsd and xkmsctl inside the devcontainer, so it
 # resolves the private first-party modules through the staged gomodauth env.
 integration-test-oidc-credentials: stage-gomodauth
 	$(call run_in_devcontainer,if [ -s build/docker/devcontainer/gomodauth.env ]; then . build/docker/devcontainer/gomodauth.env; fi; $(GO) test -v -count=1 -tags='$(call go_tags,integration codec_cbor codec_json codec_msgpack)' ./test/integration/oidccredentials/... -timeout 20m,integration-test-oidc-credentials)
 
-.PHONY: integration-test-xkey-ctap
-## integration-test-xkey-ctap: Run FIDO2 CTAP protocol integration tests (MakeCredential, GetAssertion, etc.)
-## Tests the full CTAP2 protocol through the UHID virtual device
-integration-test-xkey-ctap:
-	$(call run_in_devcontainer,cd xkey && sudo /usr/local/go/bin/go test -v -tags='$(call go_tags,integration$(comma)linux)' ./test/integration/fido2/... -timeout 10m,integration-test-xkey-ctap)
-
-.PHONY: integration-test-xkey-luks
-## integration-test-xkey-luks: Run LUKS encrypted storage integration tests (requires root for cryptsetup)
-integration-test-xkey-luks:
-	$(call run_in_devcontainer,mkdir -p build/bin && cd xkey && /usr/local/go/bin/go build -buildvcs=false -tags='$(call go_tags,$(XKEY_BUILD_TAGS))' -o ../build/bin/xkey ./cmd/xkey && sudo /usr/local/go/bin/go test -v -tags='$(call go_tags,integration$(comma)linux$(comma)codec_json)' ./test/integration/luks/... -timeout 10m,integration-test-xkey-luks)
-
-.PHONY: integration-test-xkey
-## integration-test-xkey: Run all xkey integration tests (FIDO2, CTAP, OIDC, PIV, OATH, Password, Touch, SSH, LUKS)
-integration-test-xkey: integration-test-xkey-backends integration-test-xkey-ctap integration-test-xkey-piv integration-test-xkey-oath integration-test-password-vault integration-test-xkey-touch integration-test-xkey-ssh integration-test-xkey-luks
-	@echo "$(GREEN)✓ All xkey integration tests complete$(RESET)"
-
-.PHONY: coverage-uhid-integration
-## coverage-uhid-integration: Generate UHID integration test coverage report
-## Note: Tests require root access to /dev/uhid, so run with sudo using full go path
-coverage-uhid-integration:
-	@echo "$(CYAN)$(BOLD)→ Generating UHID integration coverage report...$(RESET)"
-	$(call run_in_devcontainer,cd xkey && sudo /usr/local/go/bin/go test -v -tags='$(call go_tags,integration$(comma)linux)' -coverprofile=coverage-uhid-integration.out -covermode=atomic -coverpkg=github.com/jeremyhahn/go-xkms/pkg/fido2/uhid ./test/integration/uhid/... && /usr/local/go/bin/go tool cover -func=coverage-uhid-integration.out | tail -1,coverage-uhid-integration)
-	@echo "$(GREEN)✓ UHID integration coverage report generated$(RESET)"
-
-.PHONY: coverage-xkey-integration
-## coverage-xkey-integration: Generate xkey integration test coverage report
-## Note: Tests require root access to /dev/uhid, so run with sudo using full go path
-coverage-xkey-integration:
-	@echo "$(CYAN)$(BOLD)→ Generating xkey integration coverage report...$(RESET)"
-	$(call run_in_devcontainer,cd xkey && sudo /usr/local/go/bin/go test -v -tags='$(call go_tags,integration$(comma)linux)' -coverprofile=coverage-xkey-integration.out -covermode=atomic -coverpkg=./cmd/xkey/...$(comma)github.com/jeremyhahn/go-xkms/pkg/fido2/uhid ./test/integration/... ./cmd/xkey/... && /usr/local/go/bin/go tool cover -func=coverage-xkey-integration.out | tail -1,coverage-xkey-integration)
-	@echo "$(GREEN)✓ xkey integration coverage report generated$(RESET)"
+.PHONY: integration-test-public-surface-stability
+## integration-test-public-surface-stability: public-surface-stability guards (REST route golden) and the golden against a running xkmsd
+# The suite builds xkmsd inside the devcontainer, so it resolves the private
+# first-party modules through the staged gomodauth env.
+integration-test-public-surface-stability: stage-gomodauth
+	$(call run_in_devcontainer,if [ -s build/docker/devcontainer/gomodauth.env ]; then . build/docker/devcontainer/gomodauth.env; fi; $(GO) test -count=1 -run 'TestRESTRoutes_' ./pkg/api/rest/ && $(GO) test -v -count=1 -tags='$(call go_tags,integration publicsurface codec_cbor codec_json codec_msgpack)' ./test/integration/publicsurface/... -timeout 20m,integration-test-public-surface-stability)
 
 .PHONY: coverage-fido2
 ## coverage-fido2: Generate FIDO2 integration test coverage report
@@ -3803,6 +3448,11 @@ integration-test-clusterca:
 ## integration-test-trust-roots: Run the trust-root store suite: import/list/get, quarantine, removal across a restart, tenant refusal (runs in devcontainer)
 integration-test-trust-roots:
 	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration $(BUILD_TAGS))' ./test/integration/trust-roots/... -timeout 10m,integration-test-trust-roots)
+
+.PHONY: integration-test-luks-key-release
+## integration-test-luks-key-release: Run the LUKS key-release suite: format, unlock, rotate and refusal of a volume whose keyslot credential attested-key-release releases (runs in devcontainer)
+integration-test-luks-key-release:
+	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration $(BUILD_TAGS))' ./test/integration/luks-key-release/... -timeout 10m,integration-test-luks-key-release)
 
 .PHONY: integration-test-utils
 ## integration-test-utils: Run all utility package integration tests
@@ -4240,8 +3890,12 @@ DEVCONTAINER_DIR := build/docker/devcontainer
 DEVCONTAINER_COMPOSE := $(DEVCONTAINER_DIR)/compose.yaml
 TOOLCHAIN_INPUTS := $(DEVCONTAINER_DIR)/Dockerfile $(DEVCONTAINER_DIR)/openssl-pkcs11.cnf \
 	$(TOOL_PINS) scripts/build-softhsm.sh \
-	go.mod go.sum sdk/go/go.mod sdk/go/go.sum xkey/go.mod xkey/go.sum \
-	web/desktop/go.mod web/desktop/go.sum
+	go.mod go.sum sdk/go/go.mod sdk/go/go.sum
+# integration-images-push hands its recipe the content tags, hashed once.
+# A := is expanded where make reads it, so it stands here, below every input
+# the tags read (DEVCONTAINER_DIR, DEVCONTAINER_COMPOSE, TOOLCHAIN_INPUTS):
+# above them it hashed the wrong files, on every make run, whatever the target.
+integration-images-push: export INTEGRATION_CONTENT_TAGS := $(INTEGRATION_CONTENT_TAGS)
 TOOLCHAIN_TAG = $(shell cat $(TOOLCHAIN_INPUTS) | sha256sum | cut -c1-16)
 TOOLCHAIN_IMAGE = go-xkms-toolchain:$(TOOLCHAIN_TAG)
 IT_IMAGE ?= go-xkms-it:local
@@ -4303,8 +3957,8 @@ docker-build-toolchain: stage-gomodauth
 
 .PHONY: docker-build-node-ci
 ## docker-build-node-ci: Build the CI-only Node image (toolchain image + Node.js/npm), never pushed
-# The published toolchain image carries no Node.js or npm. make build's
-# build-xkey-local and coverage-extras' test-web need them, so CI builds this
+# The published toolchain image carries no Node.js or npm. coverage-extras'
+# test-web needs them, so CI builds this
 # image from the job's toolchain image in the job, removes it at teardown and
 # never pushes it. NODE_CI_BASE may be a registry reference or a bare image
 # ID: it is tagged locally first, so only the local tag reaches the build, and
@@ -4347,7 +4001,7 @@ toolchain-image:
 	@echo $(TOOLCHAIN_IMAGE)
 
 .PHONY: deps-check
-## deps-check: Fail when a direct dependency of the root, sdk/go or xkey module is behind its newest release
+## deps-check: Fail when a direct dependency of the root or sdk/go module is behind its newest release
 deps-check:
 	@./scripts/deps-check.sh
 
@@ -4453,11 +4107,10 @@ docker-build-all: docker-build-server docker-build-rest docker-build-grpc docker
 # Runs CMD in the toolchain image as the invoking user, with the checkout
 # bind-mounted (compose service `toolchain`), under the integration service's
 # posture: make docker-run CMD='make lint'. It gets a bridge network, as CI's
-# make build and make test do, because build-xkey-local and test-web run
+# make build and make test do, because test-web runs
 # `npm ci`; DOCKER_RUN_NETWORK=none runs CMD offline. A workstation target; CI
 # copies the checkout in instead (scripts/in-toolchain-image.sh). The toolchain
-# image carries no Node, so a CMD that needs npm (make build's xkey frontend,
-# test-web) runs in the devcontainer or the Node CI image (docker-build-node-ci).
+# image carries no Node, so a CMD that needs npm (test-web) runs in the devcontainer or the Node CI image (docker-build-node-ci).
 CMD ?= make build
 DOCKER_RUN_NETWORK ?= bridge
 .PHONY: docker-run
@@ -4682,16 +4335,15 @@ check-test-helpers:
 
 # Modules that `vet` and `lint` cover. Go tooling does not cross module
 # boundaries, so `./...` from the root reaches the root module ONLY -- this
-# repository has four go.mod files and CI was linting one of them (#81).
+# repository has three go.mod files and CI was linting one of them (#81).
 #
 # gofmt is not listed here because it is path-based rather than module-based:
 # `gofmt -l .` from the root already reaches every file in every module.
-LINT_MODULES := . sdk/go xkey web/desktop
+LINT_MODULES := . sdk/go
 
 # Build tags per module. A linter only analyses packages the tags select, so a
 # module linted without its tags reports a confident total having skipped the
-# code behind them -- xkey shows 69 findings untagged and 82 tagged, and the
-# root module shows 0 findings untagged against 107 under TEST_TAGS (#682):
+# code behind them -- the root module shows 0 findings untagged against 107 under TEST_TAGS (#682):
 # every *_simulator_test.go finding, including the deprecated ecdsa.PublicKey
 # X/Y and elliptic.Curve.IsOnCurve accesses CI never saw, lives behind
 # tpm_simulator and was invisible to a lint run that never passed that tag.
@@ -4707,25 +4359,16 @@ LINT_MODULES := . sdk/go xkey web/desktop
 #     `go test $(TEST_FLAGS) ./...`, and TEST_FLAGS carries TEST_TAGS), so
 #     both lint under LINT_TAGS_root, TEST_TAGS comma-joined for
 #     golangci-lint/go vet's -tags flag.
-#   - xkey's LINT_TAGS_xkey is the widest set that compiles together, checked
-#     rather than assumed: the transport/hardware tags plus every production
-#     backend -- tpm2 and the awskms/azurekv/gcpkms/vault implementations,
-#     which would otherwise sit outside both vet and lint entirely. All ten
-#     build, vet and lint together, so no tag matrix is needed here; if two
-#     ever become mutually exclusive this has to become one.
-#   - web/desktop has no test target (it needs cgo + WebKit headers `make
-#     vet`/`make lint` do not carry), so it stays untagged.
 empty :=
 space := $(empty) $(empty)
 LINT_TAGS_root := $(subst $(space),$(comma),$(strip $(TEST_TAGS)))
-LINT_TAGS_xkey := ble,pkcs11,usb,codec_json,tpm_simulator,tpm2,awskms,azurekv,gcpkms,vault
 
 # Root-module tag combinations `vet`/`lint` never reached before go-xkms#1348:
 # LINT_TAGS_root only ever carried TEST_TAGS, so every file behind the
 # pkcs11/awskms/azurekv/gcpkms/vault hardware-and-cloud-KMS backend tags, and
 # every file behind raft, was invisible to both go vet and golangci-lint --
 # the same "a tag nobody passes is a directory the toolchain never opens"
-# gap #650/#682 already closed for test/integration and for xkey. Two more
+# gap #650/#682 already closed for test/integration. Two more
 # passes over root close it here, each matching a tag combination CI already
 # proves compiles rather than a new one invented for lint:
 #   - LINT_TAGS_root_backends is LINT_TAGS_root plus pkcs8, tpm2 and the five
@@ -4779,19 +4422,21 @@ vet_comma := ,
 VET_BUILD_TAGS := $(subst $(vet_space),$(vet_comma),$(strip $(BUILD_TAGS)))
 
 .PHONY: vet
-## vet: Run go vet across every module (LINT_MODULES), plus the root module's backend and raft tag sets
+## vet: Run go vet across every module (LINT_MODULES), plus the root module's backend and raft tag sets (LINT_PART=1|2: the same half of the passes as lint's; empty runs every pass)
+# CI runs `make vet LINT_PART=N` after `make lint LINT_PART=N` in the same
+# lint leg, on the build cache golangci-lint warmed (#2961): part 1 vets the
+# root module and its backends pass, part 2 the other modules and the root
+# module's raft pass. Each pass's command and tags are those of the full run.
 vet:
 	@echo "$(CYAN)$(BOLD)→ Running go vet...$(RESET)"
-	@for m in $(LINT_MODULES); do \
+	@for m in $(LINT_PART_MODULES); do \
 		case "$$m" in \
-			xkey) tags="$(call go_tags,$(LINT_TAGS_xkey))" ;; \
-			web/desktop) tags="$(call go_tags,$(VET_BUILD_TAGS))" ;; \
 			*) tags="$(call go_tags,$(LINT_TAGS_root)$(comma)$(VET_BUILD_TAGS))" ;; \
 		esac; \
 		echo "$(CYAN)  → go vet ($$m)$${tags:+ [tags: $$tags]}$(RESET)"; \
 		( cd "$$m" && $(GO) vet $${tags:+-tags "$$tags"} ./... ) || exit 1; \
 	done
-	@for tags in "$(call go_tags,$(LINT_TAGS_root_backends)$(comma)$(VET_BUILD_TAGS))" "$(call go_tags,$(LINT_TAGS_root_raft)$(comma)$(VET_BUILD_TAGS))"; do \
+	@for tags in $(if $(filter backends,$(LINT_PART_ROOT_SETS)),"$(call go_tags,$(LINT_TAGS_root_backends)$(comma)$(VET_BUILD_TAGS))") $(if $(filter raft,$(LINT_PART_ROOT_SETS)),"$(call go_tags,$(LINT_TAGS_root_raft)$(comma)$(VET_BUILD_TAGS))"); do \
 		echo "$(CYAN)  → go vet (.) [tags: $$tags]$(RESET)"; \
 		CGO_ENABLED=1 $(GO) vet -tags "$$tags" ./... || exit 1; \
 	done
@@ -4866,21 +4511,48 @@ build-cross-check:
 	if [ -n "$$failed" ]; then echo "$(RED)✗ sdk/go does not build for:$$failed$(RESET)"; exit 1; fi
 	@echo "$(GREEN)✓ sdk/go builds for $(CROSS_CHECK_OSES)$(RESET)"
 
+# check-doc-citations runs the focused tests that hold a document's line
+# citations to the code they cite (go-xkms#2976): the appraisal section of
+# docs/attestation-verifier/architecture.md. It is a lint-gates prerequisite
+# because lint-gates runs on every pull request, a documentation-only one
+# included, where make coverage (the unit tests) is skipped: a PR that leaves
+# a stale citation in the document fails on that PR, not on a later one.
+.PHONY: check-doc-citations
+## check-doc-citations: Check the architecture document's line citations against the code
+check-doc-citations:
+	@$(GO) test -count=1 -run '^(TestArchitectureAppraisalCitationsResolve|TestCitationProblems_|TestFoldedSection_)' ./pkg/attestation/appraisal/
+
 # The repository's own gates beside `make lint`: format, script, module and
 # generated-code checks, cheapest first. CI runs this target in the lint-gates
 # job, in parallel with `make lint`: in the toolchain image with no network on
 # a hosted runner, and natively under XKMS_NATIVE_BUILD=1 on the bigdisk pool,
 # which has no Docker daemon. Every gate listed here therefore runs in place:
 # none starts a container, calls sudo or installs a tool
-# (internal/buildgates/lint_gates_target_test.go). Two gates are not listed.
+# (internal/buildgates/lint_gates_target_test.go). One gate is not listed:
 # actionlint stays a prerequisite of `lint`, where
 # .github/scripts/make-gates-test.sh proves it fails closed, and its recipe
 # installs the pin when absent; listed here too it would run twice.
-# check-wailsjs fetches and builds the Wails CLI through the module proxy.
 .PHONY: lint-gates
-## lint-gates: Run the repository's own gates beside lint (fmt-check, check-insecure-tls, check-public-literals, check-test-helpers, proto-check, test-buildgates)
-lint-gates: fmt-check check-insecure-tls check-public-literals check-test-helpers proto-check test-buildgates
+## lint-gates: Run the repository's own gates beside lint (fmt-check, check-insecure-tls, check-public-literals, check-test-helpers, proto-check, check-doc-citations, test-buildgates)
+lint-gates: fmt-check check-insecure-tls check-public-literals check-test-helpers proto-check check-doc-citations test-buildgates
 	@echo "$(GREEN)$(BOLD)✓ Lint gates passed$(RESET)"
+
+# LINT_BASE (go-xkms#2801, owner ruling 1931) scopes golangci-lint to a pull
+# request's diff: set to a revision, `make lint` lints only what
+# scripts/lint-scope.sh prints for LINT_BASE..HEAD -- the root packages
+# scripts/touched-packages.sh selects for unit tests (each changed package and
+# its direct importers), under every root tag set, plus each nested module in
+# LINT_MODULES that the diff changes or that imports a selected package, whole
+# -- or ALL, and then every module as with LINT_BASE unset. actionlint always
+# runs whole. A scope replaces GO_LINT_PKGS (below) and applies within the
+# modules of LINT_PART. Unset (the default), `make lint` lints every module
+# (the root module narrowed by GO_LINT_PKGS when that is set). CI's lint
+# job leaves it unset and writes `<HEAD> <base>` to the git directory's
+# LINT_BASE_FILE on a pull_request event only; the recipe takes the base from
+# that file only when its first field is HEAD, so a merge_group or push run,
+# or a file left by an earlier run on a reused runner, lints every module.
+LINT_BASE ?=
+LINT_BASE_FILE := ci-lint-base
 
 # GO_LINT_PKGS narrows lint's root-module runs to the named packages (CI's
 # affected-package selection, defaulting to GO_TEST_PKGS): set, golangci-lint
@@ -4890,10 +4562,11 @@ lint-gates: fmt-check check-insecure-tls check-public-literals check-test-helper
 GO_LINT_PKGS ?= $(GO_TEST_PKGS)
 lint_pkgs = $(strip $(GO_LINT_PKGS))
 
-# LINT_PART splits lint's six golangci-lint passes in two, which CI runs as
-# parallel jobs (the six in series took 15 to 21 min): 1 is actionlint and the
-# root module under its own and its backend tags, 2 is sdk/go, xkey,
-# web/desktop and the root module under its raft tags. Empty, the default,
+# LINT_PART splits lint's five golangci-lint passes in two, which CI runs as
+# parallel jobs (in series, the six passes there were then took 15 to 21 min,
+# xkey's included): 1 is actionlint and the
+# root module under its own and its backend tags, 2 is sdk/go
+# and the root module under its raft tags. Empty, the default,
 # runs all of them; the two parts together run each pass once.
 LINT_PART ?=
 ifeq ($(LINT_PART),)
@@ -4910,7 +4583,7 @@ $(error LINT_PART is '$(LINT_PART)': it is empty, 1 or 2)
 endif
 
 .PHONY: lint
-## lint: Run actionlint over the workflows, then golangci-lint across every module (LINT_MODULES), plus the root module's backend and raft tag sets (LINT_PART=1|2: one half; GO_LINT_PKGS narrows the root module's runs to those packages; other modules are linted whole)
+## lint: Run actionlint over the workflows, then golangci-lint across every module (LINT_MODULES), plus the root module's backend and raft tag sets (LINT_PART=1|2: one half; LINT_BASE=<rev> lints only that diff's scope (scripts/lint-scope.sh); else GO_LINT_PKGS narrows the root module's runs to those packages; other modules are linted whole)
 lint: $(if $(filter 2,$(LINT_PART)),,actionlint)
 	@echo "$(CYAN)$(BOLD)→ Running linters...$(RESET)"
 	$(if $(lint_pkgs),@echo "$(CYAN)  → GO_LINT_PKGS: the root module's runs lint only: $(lint_pkgs); every other module is linted whole$(RESET)")
@@ -4932,31 +4605,88 @@ lint: $(if $(filter 2,$(LINT_PART)),,actionlint)
 	lint_ci_after() { \
 		[ -z "$(LINT_CI)" ] || .github/scripts/disk-usage.sh "after golangci-lint $$1"; \
 	}; \
+	lint_base="$(LINT_BASE)"; \
+	if [ -z "$$lint_base" ] && lb_file=$$(git rev-parse --git-path $(LINT_BASE_FILE) 2>/dev/null) && [ -f "$$lb_file" ]; then \
+		lb_head=""; lb_base=""; \
+		read -r lb_head lb_base <"$$lb_file" || true; \
+		if [ -n "$$lb_head" ] && [ "$$lb_head" = "$$(git rev-parse HEAD 2>/dev/null)" ]; then \
+			lint_base=$$lb_base; \
+		else \
+			echo "$(YELLOW)  ⚠ $$lb_file names another HEAD: ignored, every module is linted$(RESET)"; \
+		fi; \
+	fi; \
+	scoped=""; scope_pkgs=""; scope_mods=" "; \
+	if [ -n "$$lint_base" ]; then \
+		if ! scope=$$(scripts/lint-scope.sh "$$lint_base" HEAD $(filter-out .,$(LINT_MODULES))); then \
+			echo "$(YELLOW)  ⚠ scripts/lint-scope.sh failed: every module is linted$(RESET)"; \
+		elif [ "$$scope" = ALL ]; then \
+			echo "$(CYAN)  → lint scope from $$lint_base: ALL, every module$(RESET)"; \
+		else \
+			scoped=1; \
+			for e in $$scope; do \
+				case "$$e" in \
+					pkg:*) scope_pkgs="$$scope_pkgs ./$${e#pkg:}" ;; \
+					module:*) scope_mods="$$scope_mods$${e#module:} " ;; \
+					*) echo "$(RED)✗ scripts/lint-scope.sh printed [$$e]$(RESET)"; exit 1 ;; \
+				esac; \
+			done; \
+			echo "$(CYAN)  → lint scope from $$lint_base: root packages:$${scope_pkgs:- none}; nested modules:$$scope_mods$(RESET)"; \
+		fi; \
+	fi; \
+	lint_root() { \
+		lr_env=$$1; lr_tags=$$2; lr_dirs=""; \
+		if [ -n "$$scoped" ]; then \
+			if [ -n "$$scope_pkgs" ]; then \
+				lr_dirs=$$(env $$lr_env $(GO) list -e $${lr_tags:+-tags "$$lr_tags"} -f '{{if or .GoFiles .CgoFiles .TestGoFiles .XTestGoFiles}}{{.Dir}}{{end}}' $$scope_pkgs) || return 1; \
+			fi; \
+			if [ -z "$$lr_dirs" ]; then \
+				echo "$(CYAN)  → golangci-lint (.)$${lr_tags:+ [tags: $$lr_tags]}: no package in the scope$(RESET)"; \
+				return 0; \
+			fi; \
+		else \
+			lr_dirs="$(lint_pkgs)"; \
+		fi; \
+		lint_ci_before "$$lr_tags"; \
+		echo "$(CYAN)  → golangci-lint (.)$${lr_tags:+ [tags: $$lr_tags]}$${scoped:+ [scoped]}$(RESET)"; \
+		env $$lr_env $$GOLANGCI_LINT_BIN run $${lr_tags:+--build-tags "$$lr_tags"} $$lr_dirs || return 1; \
+		lint_ci_after "(.)$${lr_tags:+ [tags: $$lr_tags]}"; \
+	}; \
 	for m in $(LINT_PART_MODULES); do \
 		case "$$m" in \
-			xkey) tags="$(call go_tags,$(LINT_TAGS_xkey))" ;; \
-			web/desktop) tags="$(call go_tags,)" ;; \
 			*) tags="$(call go_tags,$(LINT_TAGS_root))" ;; \
 		esac; \
-		if [ "$$m" = . ]; then pkgs="$(lint_pkgs)"; else pkgs=""; fi; \
+		if [ "$$m" = . ]; then \
+			if ! lint_root "" "$$tags"; then \
+				echo "$(RED)$(BOLD)✗ Linting failed in .$(RESET)"; \
+				exit 1; \
+			fi; \
+			continue; \
+		fi; \
+		if [ -n "$$scoped" ]; then \
+			case "$$scope_mods" in \
+				*" $$m "*) ;; \
+				*) echo "$(CYAN)  → golangci-lint ($$m): not in the scope$(RESET)"; continue ;; \
+			esac; \
+		fi; \
 		lint_ci_before "$$tags"; \
 		echo "$(CYAN)  → golangci-lint ($$m)$${tags:+ [tags: $$tags]}$(RESET)"; \
-		if ! ( cd "$$m" && $$GOLANGCI_LINT_BIN run $${tags:+--build-tags "$$tags"} $$pkgs ); then \
+		if ! ( cd "$$m" && $$GOLANGCI_LINT_BIN run $${tags:+--build-tags "$$tags"} ); then \
 			echo "$(RED)$(BOLD)✗ Linting failed in $$m$(RESET)"; \
 			exit 1; \
 		fi; \
 		lint_ci_after "($$m)$${tags:+ [tags: $$tags]}"; \
 	done; \
 	for tags in $(if $(filter backends,$(LINT_PART_ROOT_SETS)),"$(call go_tags,$(LINT_TAGS_root_backends))") $(if $(filter raft,$(LINT_PART_ROOT_SETS)),"$(call go_tags,$(LINT_TAGS_root_raft))"); do \
-		lint_ci_before "$$tags"; \
-		echo "$(CYAN)  → golangci-lint (.) [tags: $$tags]$(RESET)"; \
-		if ! CGO_ENABLED=1 $$GOLANGCI_LINT_BIN run --build-tags "$$tags" $(lint_pkgs); then \
+		if ! lint_root CGO_ENABLED=1 "$$tags"; then \
 			echo "$(RED)$(BOLD)✗ Linting failed (.) [tags: $$tags]$(RESET)"; \
 			exit 1; \
 		fi; \
-		lint_ci_after "(.) [tags: $$tags]"; \
 	done; \
-	echo "$(GREEN)✓ Linting complete ($(LINT_PART_MODULES), plus root $(LINT_PART_ROOT_SETS) tag sets)$(RESET)"
+	if [ -n "$$scoped" ]; then \
+		echo "$(GREEN)✓ Linting complete (the scope of $$lint_base..HEAD)$(RESET)"; \
+	else \
+		echo "$(GREEN)✓ Linting complete ($(LINT_PART_MODULES), plus root $(LINT_PART_ROOT_SETS) tag sets)$(RESET)"; \
+	fi
 
 # --------------------------------------------------------------------------
 # pkg/secure/analyzer sweep (go-xkms#549)
@@ -4980,11 +4710,7 @@ lint: $(if $(filter 2,$(LINT_PART)),,actionlint)
 # vet`) and under TEST_TAGS (matching what `make test` actually compiles):
 # a single tag combination only answers for the files it compiles, and
 # go-qrdb#429 measured a finding visible under the full tag set and invisible
-# under the narrower one. sdk/go and web/desktop build untagged, matching
-# `make vet`/`make lint`; xkey gets LINT_TAGS_xkey, the widest combination
-# already declared for ITS vet/lint (see that variable's comment for why
-# `desktop` is deliberately not a third web/desktop rung here either: it
-# needs cgo + WebKit headers `make vet`/`make lint` do not carry).
+# under the narrower one. sdk/go builds untagged, matching `make vet`/`make lint`.
 #
 # scripts/secure-analyzer-allowlist.txt is the exemption list -- not a
 # baseline. Its own header documents the one named, reasoned exemption
@@ -4994,7 +4720,7 @@ lint: $(if $(filter 2,$(LINT_PART)),,actionlint)
 # LINT_TAGS_root (declared with LINT_MODULES above) is the same TEST_TAGS,
 # comma-joined; reused here rather than recomputed so the two sweeps cannot
 # drift apart on what "the root module's tags" means.
-export SECURE_ANALYZER_RUNGS := . - . $(LINT_TAGS_root) sdk/go - xkey $(LINT_TAGS_xkey) web/desktop -
+export SECURE_ANALYZER_RUNGS := . - . $(LINT_TAGS_root) sdk/go -
 export SECURE_ANALYZER_ALLOWLIST := $(CURDIR)/scripts/secure-analyzer-allowlist.txt
 
 .PHONY: secure-analyzer
@@ -5026,7 +4752,6 @@ gosec:
 	if [ -x "$$GOSEC_BIN" ]; then \
 		$$GOSEC_BIN$(call go_tags_flag,) -exclude=$(GOSEC_EXCLUDE) -severity medium -confidence medium \
 			-exclude-dir=test -exclude-dir=testdata -exclude-dir=vendor \
-			-exclude-dir=xkey \
 			-exclude-generated \
 			-no-fail \
 			-fmt=text -out=$(BUILD_DIR)/gosec-report.txt ./... ; \
@@ -5497,7 +5222,7 @@ integration-test-api-kill:
 .PHONY: integration-test-api-all
 ## integration-test-api-all: Run ALL API protocol integration tests (Unix, REST, gRPC, QUIC)
 ## MCP is excluded: SDK transport speaks HTTP but MCP server speaks JSON-RPC over TCP.
-integration-test-api-all: integration-test-api-kill integration-test-api-unix integration-test-api-rest integration-test-api-grpc integration-test-api-quic integration-test-api-ssh
+integration-test-api-all: integration-test-api-kill integration-test-api-unix integration-test-api-rest integration-test-api-grpc integration-test-api-quic
 	@echo "$(GREEN)$(BOLD)✓ All API protocol integration tests complete!$(RESET)"
 
 .PHONY: integration-test-api-unix
@@ -5554,17 +5279,6 @@ integration-test-api-mcp:
 		$(API_COMPOSE) run --rm integration-tests \
 		sh -c "mkdir -p /app/build/bin && CGO_ENABLED=0 go build -buildvcs=false -tags='$(call go_tags,frost gms_pure_go codec_cbor codec_json codec_msgpack)' -o /app/build/bin/xkmsctl ./cmd/xkmsctl && go test -v -tags='$(call go_tags,integration frost codec_cbor codec_json codec_msgpack)' ./test/integration/api/... -run 'MCP|Mcp' -timeout 10m"
 	@echo "$(GREEN)✓ MCP protocol integration tests complete$(RESET)"
-
-.PHONY: integration-test-api-ssh
-## integration-test-api-ssh: Run SSH multi-protocol integration tests driving the xkey CLI against xkmsd
-integration-test-api-ssh:
-	@echo "$(CYAN)$(BOLD)→ Running SSH multi-protocol integration tests (xkey CLI vs xkmsd)...$(RESET)"
-	$(call kill_integration_containers)
-	$(if $(SUITE_BUILD),@$(API_COMPOSE) build)
-	@trap '$(API_STACK_TEARDOWN)' EXIT INT TERM ; \
-		$(API_COMPOSE) run --rm integration-tests \
-		sh -c "mkdir -p /app/build/bin && CGO_ENABLED=0 go build -buildvcs=false -tags='$(call go_tags,frost gms_pure_go codec_cbor codec_json codec_msgpack)' -o /app/build/bin/xkmsctl ./cmd/xkmsctl && (cd xkey && go build -tags='$(call go_tags,codec_cbor codec_json codec_msgpack)' -o /app/build/bin/xkey ./cmd/xkey) && XKMS_SSH_TEST_BACKENDS=software,tpm2,pkcs11 XKEY_CLI_BIN=/app/build/bin/xkey go test -v -tags='$(call go_tags,integration frost codec_cbor codec_json codec_msgpack)' ./test/integration/api/... -run 'XkeySSH' -timeout 10m"
-	@echo "$(GREEN)✓ SSH multi-protocol integration tests complete$(RESET)"
 
 .PHONY: integration-test-ssh-backends
 ## integration-test-ssh-backends: Confirm SSH key gen+sign+verify on EVERY backend (software/tpm2-sim/pkcs11-SoftHSM2/cloud); AWS via Floci, GCP+Azure via self-consistent mocks
@@ -5673,7 +5387,7 @@ integration-test-bootstrap: stage-gomodauth integration-gocache
 	@echo "$(GREEN)✓ Bootstrap integration tests complete$(RESET)"
 
 .PHONY: integration-test-acmeadmin
-## integration-test-acmeadmin: Run ACME admin plane CLI integration tests (xkmsctl acme/xkmsctl tenant against a real xkmsd, REST only)
+## integration-test-acmeadmin: Run ACME admin plane CLI integration tests (xkmsctl acme/xkmsctl tenant against a real xkmsd over REST, gRPC, QUIC and MCP)
 integration-test-acmeadmin: stage-gomodauth
 	@echo "$(CYAN)$(BOLD)→ Running ACME admin plane integration tests...$(RESET)"
 	@cd test/integration/acmeadmin && $(call compose,acmeadmin) down -v >/dev/null 2>&1 || true
@@ -5690,16 +5404,6 @@ integration-test-cluster: stage-gomodauth
 	@cd test/integration/cluster && trap '$(call compose,cluster) down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM && \
 		$(call compose,cluster) run --build --rm test
 	@echo "$(GREEN)✓ Cluster integration tests complete$(RESET)"
-
-.PHONY: integration-test-truststrap
-## integration-test-truststrap: Run xkey TrustService truststrap integration tests (Direct, SPKI, Noise)
-integration-test-truststrap:
-	@echo "$(CYAN)$(BOLD)→ Running xkey TrustService truststrap integration tests...$(RESET)"
-	@cd test/integration/bootstrap && $(call compose,bootstrap) --profile xkey down -v >/dev/null 2>&1 || true
-	@cd test/integration/bootstrap && $(call compose,bootstrap) --profile xkey build test
-	@cd test/integration/bootstrap && trap '$(call compose,bootstrap) --profile xkey down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM && \
-		$(call compose,bootstrap) --profile xkey run --rm xkey-truststrap-test
-	@echo "$(GREEN)✓ xkey TrustService truststrap integration tests complete$(RESET)"
 
 # ------------------------------------------------------------------
 # Developer backend server (xkms-server reachable from host)
@@ -5739,30 +5443,6 @@ dev-server-info:
 ## dev-server-logs: Tail logs from the running dev xkms-server
 dev-server-logs:
 	@docker logs -f $$($(BOOTSTRAP_COMPOSE) ps -q xkms-server)
-
-.PHONY: test-e2e-live
-## test-e2e-live: Run live-backend Playwright tests (requires dev-server-up + xkey dev-browser)
-test-e2e-live:
-	@echo "$(CYAN)$(BOLD)→ Running live-backend Playwright tests...$(RESET)"
-	@if [ -z "$$($(BOOTSTRAP_COMPOSE) ps -q xkms-server)" ]; then \
-		echo "$(RED)ERROR: xkms-server not running. Run 'make dev-server-up' first.$(RESET)"; \
-		exit 1; \
-	fi
-	@if ! curl --silent --fail http://localhost:34115/ >/dev/null 2>&1; then \
-		echo "$(RED)ERROR: xkey dev server not reachable at http://localhost:34115.$(RESET)"; \
-		echo "  Run 'cd xkey && make dev-browser' in a separate terminal, then rerun."; \
-		exit 1; \
-	fi
-	@cid=$$($(BOOTSTRAP_COMPOSE) ps -q xkms-server); \
-	HOST_REST_PORT=$$(docker port $$cid 8443/tcp | head -1 | awk -F: '{print $$NF}'); \
-	HOST_NOISE_PORT=$$(docker port $$cid 8445/tcp | head -1 | awk -F: '{print $$NF}'); \
-	export LIVE_XKMS_REST_URL=https://localhost:$${HOST_REST_PORT}; \
-	export LIVE_XKMS_NOISE_ADDR=localhost:$${HOST_NOISE_PORT}; \
-	export LIVE_XKMS_SPKI_PIN=$$(docker exec $$cid cat /etc/xkms/certs/spki.pin); \
-	export LIVE_XKMS_NOISE_KEY=$$(docker exec $$cid cat /etc/xkms/certs/noise.pub.hex); \
-	export LIVE_XKMS_CA_PEM=/tmp/xkms-dev-ca.crt; \
-	docker exec $$cid cat /etc/xkms/certs/ca.crt > $${LIVE_XKMS_CA_PEM}; \
-	cd xkey/frontend && BASE_URL=http://localhost:34115 npx playwright test tests/e2e/live/ --reporter=list
 
 .PHONY: show-backends
 ## show-backends: Display enabled backends for current build configuration
@@ -6030,39 +5710,6 @@ bench-cert-compare:
 # Deferred (=): a parse must not run go list, which fills the module cache (#2295).
 PKG_DIRS = $(shell go list ./pkg/... 2>/dev/null | sed 's|github.com/jeremyhahn/go-xkms/pkg/||')
 
-# Explicit xkey E2E targets that would otherwise be caught by test-% pattern.
-.PHONY: test-fido2-pkcs11
-test-fido2-pkcs11:
-	@$(MAKE) -C xkey test-fido2-pkcs11
-
-.PHONY: integration-test-fido2-adapter
-integration-test-fido2-adapter:
-	@$(MAKE) -C xkey integration-test-fido2-adapter
-
-.PHONY: integration-test-piv-pkcs11
-integration-test-piv-pkcs11:
-	@$(MAKE) -C xkey integration-test-piv-pkcs11
-
-.PHONY: integration-test-xkey-pkcs11
-## integration-test-xkey-pkcs11: Run xkey's PKCS#11 consumer tests (FIDO2 adapter + PIV)
-# Renamed from integration-test-pkcs11, which collided with the core-library
-# target above: make takes the LAST definition, so this recipe silently replaced
-# it and the SoftHSM backend suite never ran under that name.
-integration-test-xkey-pkcs11:
-	@$(MAKE) -C xkey integration-test-pkcs11
-
-.PHONY: playwright-test
-playwright-test:
-	@$(MAKE) -C xkey playwright-test
-
-.PHONY: playwright-test-docker
-playwright-test-docker:
-	@$(MAKE) -C xkey playwright-test-docker
-
-.PHONY: playwright-test-piv
-playwright-test-piv:
-	@$(MAKE) -C xkey playwright-test-piv
-
 # test_dir resolves a test-%/coverage-% stem to its directory: a library
 # package under pkg/ or a binary under cmd/ (make test-xkmsd). A stem naming
 # neither is an error, never a silent "matched no packages" pass.
@@ -6092,10 +5739,37 @@ test-%:
 	@$(GO) test -v $(TAG_FLAGS) $(call test_dir,$*)/...
 	@echo "[32m✓ Tests passed for $(call test_dir,$*)[0m"
 
-# Gadget integration tests live in xkey/ module — delegate to xkey Makefile.
-.PHONY: integration-test-gadget
-integration-test-gadget:
-	@$(MAKE) -C xkey integration-test-gadget
+# One feature's integration tests, the way a lane runs them before a push:
+#   scripts/touched-features <base> <tip>   (the features the diff touches)
+#   make integration-test-feature FEATURE=<feature>   (for each line)
+# FEATURE is a test/integration/<feature> directory with _test.go files (what
+# scripts/touched-features prints) or the name of an explicit
+# integration-test-<feature> rule (software, storage-memory). The target runs
+# integration-test-$(FEATURE): the explicit rule when one exists, else the
+# integration-test-% pattern. The worker it runs on has Docker but no
+# devices (no /dev/tpm*, no USB tokens, no --privileged), so a feature in
+# INTEGRATION_FEATURES_NEED_DEVICE prints "SKIP <feature>: needs <device>"
+# and exits 0; swtpm, SoftHSM and plain containers count as runnable.
+INTEGRATION_FEATURES_NEED_DEVICE :=
+# api: its compose file runs xkmsd and the test client with privileged: true (QUIC UDP buffer sizes).
+INTEGRATION_FEATURES_NEED_DEVICE += api
+integration_feature_device.api := --privileged
+# luks: the tests format and mount a LUKS volume as root through a loop device and dm-crypt.
+INTEGRATION_FEATURES_NEED_DEVICE += luks
+integration_feature_device.luks := root with /dev/loop* and dm-crypt
+
+# integration_feature_known: non-empty when $(1) names a feature directory
+# with tests or an explicit integration-test-$(1) rule.
+integration_feature_known = $(if $(filter-out feature,$(1)),$(if $(shell printf '%s\n' '$(1)' | grep -xE '[a-z0-9][a-z0-9-]*'),$(or \
+	$(shell find ./test/integration/$(1) -name '*_test.go' -print -quit 2>/dev/null),\
+	$(shell grep -qE '^integration-test-$(1):' $(firstword $(MAKEFILE_LIST)) && echo rule))))
+
+.PHONY: integration-test-feature
+## integration-test-feature: Run one feature's integration tests (FEATURE=<feature>, as scripts/touched-features prints)
+integration-test-feature:
+	$(if $(FEATURE),,$(error integration-test-feature: FEATURE is required: make integration-test-feature FEATURE=<feature>; scripts/touched-features <base> <tip> prints the features a diff touches))
+	$(if $(call integration_feature_known,$(FEATURE)),,$(error integration-test-feature: unknown feature '$(FEATURE)': it is neither a feature directory with _test.go files under the integration tests nor an explicit integration-test-$(FEATURE) rule))
+	$(if $(filter $(FEATURE),$(INTEGRATION_FEATURES_NEED_DEVICE)),@echo "SKIP $(FEATURE): needs $(integration_feature_device.$(FEATURE))",@$(MAKE) --no-print-directory integration-test-$(FEATURE))
 
 # Dynamic integration test target for individual packages
 # Usage: make integration-test-backend, make integration-test-pkcs11, etc.
