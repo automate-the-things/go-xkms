@@ -2,6 +2,7 @@ import { writable } from 'svelte/store';
 import type { OrderInfo, Pagination } from '@trustedca/shared/api/types';
 import { adminApi } from '../api/admin-api';
 import { notifyError } from '@trustedca/shared/stores/notifications';
+import { orderLookup } from './order-lookup';
 
 export const orders = writable<OrderInfo[]>([]);
 export const ordersPagination = writable<Pagination | null>(null);
@@ -26,14 +27,12 @@ export async function fetchOrders(params?: {
   }
 }
 
-export async function fetchOrder(id: string, accountId: string): Promise<void> {
-  ordersLoading.set(true);
-  try {
-    const order = await adminApi.getOrder(id, accountId);
-    selectedOrder.set(order);
-  } catch (e) {
-    notifyError(`Failed to fetch order: ${(e as Error).message}`);
-  } finally {
-    ordersLoading.set(false);
-  }
-}
+// fetchOrder opens an order: it clears the previous selection first, and a
+// late response to an earlier lookup never replaces the latest one
+// (order-lookup.ts).
+export const fetchOrder = orderLookup<OrderInfo>({
+  get: (id, accountId) => adminApi.getOrder(id, accountId),
+  select: (order) => selectedOrder.set(order),
+  loading: (on) => ordersLoading.set(on),
+  fail: (message) => notifyError(message),
+});
