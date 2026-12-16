@@ -37,6 +37,8 @@ import (
 	"errors"
 	"log/slog"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
@@ -302,6 +304,8 @@ var rpcMethods = map[string]rpcMethod{
 	// keys:rotate; backend probes are backends:read.
 	"xkms.getPublicKey":            handle(auth.ResourceKeys, auth.ActionGet, (*Server).handleGetPublicKey),
 	"xkms.revokeKey":               handle(auth.ResourceKeys, auth.ActionDelete, (*Server).handleRevokeKey),
+	"xkms.scheduleKeyDeletion":     handle(auth.ResourceKeys, auth.ActionDelete, (*Server).handleScheduleKeyDeletion),
+	"xkms.cancelKeyDeletion":       handle(auth.ResourceKeys, auth.ActionDelete, (*Server).handleCancelKeyDeletion),
 	"xkms.updateKeyStatus":         handle(auth.ResourceKeys, auth.ActionRotate, (*Server).handleUpdateKeyStatus),
 	"xkms.getKeyMetadata":          handle(auth.ResourceKeys, auth.ActionGet, (*Server).handleGetKeyMetadata),
 	"xkms.updateKeyMetadata":       handle(auth.ResourceKeys, auth.ActionRotate, (*Server).handleUpdateKeyMetadata),
@@ -428,15 +432,17 @@ var rpcMethods = map[string]rpcMethod{
 	// it mutates an existing user's state rather than replacing it.
 	// enable/disable carry qrdb's own users:enable/users:disable
 	// (go-xkms#1249), matching gRPC's EnableUser/DisableUser RPCs and REST's
-	// .../enable and .../disable routes.
-	"user.create":          handle(auth.ResourceUsers, auth.ActionCreate, (*Server).handleCreateUser),
-	"user.list":            handle(auth.ResourceUsers, auth.ActionList, (*Server).handleListUsers),
-	"user.get":             handle(auth.ResourceUsers, auth.ActionRead, (*Server).handleGetUser),
-	"user.delete":          handle(auth.ResourceUsers, auth.ActionDelete, (*Server).handleDeleteUser),
-	"user.enable":          handle(auth.ResourceUsers, auth.ActionEnable, (*Server).handleEnableUser),
-	"user.disable":         handle(auth.ResourceUsers, auth.ActionDisable, (*Server).handleDisableUser),
-	"user.bindCert":        handle(auth.ResourceUsers, auth.ActionUpdate, (*Server).handleBindUserCert),
-	"user.listCredentials": handle(auth.ResourceUsers, auth.ActionRead, (*Server).handleListUserCredentials),
+	// .../enable and .../disable routes. The entries name go-qrdb's users
+	// permissions (qrdbsdk.PermissionUsers*) through handlePermission, so
+	// the name is go-qrdb's and no local pair can drift from it (#2610).
+	"user.create":          handlePermission(qrdbsdk.PermissionUsersCreate, (*Server).handleCreateUser),
+	"user.list":            handlePermission(qrdbsdk.PermissionUsersList, (*Server).handleListUsers),
+	"user.get":             handlePermission(qrdbsdk.PermissionUsersRead, (*Server).handleGetUser),
+	"user.delete":          handlePermission(qrdbsdk.PermissionUsersDelete, (*Server).handleDeleteUser),
+	"user.enable":          handlePermission(qrdbsdk.PermissionUsersEnable, (*Server).handleEnableUser),
+	"user.disable":         handlePermission(qrdbsdk.PermissionUsersDisable, (*Server).handleDisableUser),
+	"user.bindCert":        handlePermission(qrdbsdk.PermissionUsersUpdate, (*Server).handleBindUserCert),
+	"user.listCredentials": handlePermission(qrdbsdk.PermissionUsersRead, (*Server).handleListUserCredentials),
 
 	// Invitation redemption (go-xkms#1294 part B) is public: there is no
 	// credential yet to authenticate a request with. REST serves the same two

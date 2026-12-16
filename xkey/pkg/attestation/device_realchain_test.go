@@ -22,8 +22,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkms/pkg/pairingproto"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	"github.com/jeremyhahn/go-xkms/sdk/go/truststore"
 	"github.com/jeremyhahn/go-xkms/xkey/pkg/attestation"
 	"github.com/jeremyhahn/go-xkms/xkey/pkg/pairing"
@@ -74,7 +74,7 @@ func loadProductionTrust(t *testing.T) *xkms.AndroidDeviceTrust {
 
 	store, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: t.TempDir()})
 	require.NoError(t, err)
-	trust, err := attestation.LoadTrust(store, realChainApplications)
+	trust, err := attestation.LoadTrust(store, realChainApplications, &xkms.AndroidStatusList{})
 	require.NoError(t, err)
 	return trust
 }

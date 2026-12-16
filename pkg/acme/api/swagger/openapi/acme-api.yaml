@@ -88,6 +88,7 @@ paths:
                 newOrder: "https://ca.example.com/acme/new-order"
                 revokeCert: "https://ca.example.com/acme/revoke-cert"
                 keyChange: "https://ca.example.com/acme/key-change"
+                renewalInfo: "https://ca.example.com/acme/renewal-info"
                 meta:
                   termsOfService: "https://ca.example.com/terms"
                   website: "https://ca.example.com"
@@ -497,6 +498,63 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
+  /renewal-info/{certID}:
+    get:
+      tags:
+        - Certificate
+      summary: Get renewal information
+      description: |
+        Returns the certificate's suggested renewal window (RFC 9773 Section 4).
+        Unauthenticated GET. An issued certificate's window spans two thirds to
+        five sixths of its validity; a revoked certificate's window is already
+        open. An unknown serial and a foreign AKI answer the same 404.
+      operationId: getRenewalInfo
+      parameters:
+        - name: certID
+          in: path
+          required: true
+          description: Certificate identifier "<base64url AKI>.<base64url serial>" (RFC 9773 Section 4.1)
+          schema:
+            type: string
+          example: "aYhba4dGQEHhs3uEe6CuLN4ByNQ.AIdlQyE"
+      responses:
+        '200':
+          description: Suggested renewal window
+          headers:
+            Retry-After:
+              description: Seconds until the client should poll again (21600, RFC 9773 Section 4.3)
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - suggestedWindow
+                properties:
+                  suggestedWindow:
+                    type: object
+                    required:
+                      - start
+                      - end
+                    properties:
+                      start:
+                        type: string
+                        format: date-time
+                      end:
+                        type: string
+                        format: date-time
+              example:
+                suggestedWindow:
+                  start: "2026-03-01T00:00:00Z"
+                  end: "2026-03-16T00:00:00Z"
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '405':
+          description: Method not allowed (only GET is served)
+
   /revoke-cert:
     post:
       tags:
@@ -727,6 +785,10 @@ components:
           type: string
           format: uri
           description: URL for account key rollover
+        renewalInfo:
+          type: string
+          format: uri
+          description: Base URL of the ACME Renewal Information resource (RFC 9773 Section 3)
         meta:
           $ref: '#/components/schemas/DirectoryMeta'
 

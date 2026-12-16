@@ -1,0 +1,1 @@
+- **Usage-only key records (#2421)** — the first metadata or policy update of a key whose record was created by counting its uses sets the record's creation time and owner, and rotating such a key moves its per-version counters to the new version at once.

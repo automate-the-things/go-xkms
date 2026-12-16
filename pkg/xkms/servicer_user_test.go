@@ -60,6 +60,9 @@ type mockUserClient struct {
 	unsuspendUser     func(ctx context.Context, id uint64) error
 	addCertBinding    func(ctx context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*qrdbtransport.User, error)
 	updateUser        func(ctx context.Context, req *qrdbtransport.UpdateUserRequest) (*qrdbtransport.User, error)
+
+	activateWithCertBinding func(ctx context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*qrdbtransport.User, error)
+	activatePending         func(ctx context.Context, userID uint64) (*qrdbtransport.User, error)
 }
 
 var _ qrdbtransport.UserClient = (*mockUserClient)(nil)
@@ -92,6 +95,20 @@ func (m *mockUserClient) GetUserByCertThumbprint(ctx context.Context, thumbprint
 
 func (m *mockUserClient) AddCertBinding(ctx context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*qrdbtransport.User, error) {
 	return m.addCertBinding(ctx, userID, thumbprint, notAfterUnix)
+}
+
+func (m *mockUserClient) ActivateWithCertBinding(ctx context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*qrdbtransport.User, error) {
+	if m.activateWithCertBinding != nil {
+		return m.activateWithCertBinding(ctx, userID, thumbprint, notAfterUnix)
+	}
+	return nil, errors.New("not used")
+}
+
+func (m *mockUserClient) ActivatePending(ctx context.Context, userID uint64) (*qrdbtransport.User, error) {
+	if m.activatePending != nil {
+		return m.activatePending(ctx, userID)
+	}
+	return nil, errors.New("not used")
 }
 
 func (m *mockUserClient) RemoveCertBinding(ctx context.Context, userID uint64, thumbprint string) (*qrdbtransport.User, error) {

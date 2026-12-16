@@ -1,0 +1,238 @@
+package leaselock
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+
+	"github.com/jeremyhahn/go-xkms/internal/leaselock/leaselocktest"
+)
+
+func newFakeLeases() *leaselocktest.Leases { return leaselocktest.New() }
+
+func TestLock_ExcludesAcrossLockers(t *testing.T) {
+	leases := newFakeLeases()
+	a, b := New(leases, "p/", time.Second), New(leases, "p/", time.Second)
+	held, err := a.Lock(context.Background(), "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	if _, err := b.Lock(ctx, "t1"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("second node Lock = %v, want deadline exceeded while held", err)
+	}
+	if err := held.Unlock(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	got, err := b.Lock(context.Background(), "t1")
+	if err != nil {
+		t.Fatalf("Lock after release: %v", err)
+	}
+	_ = got.Unlock(context.Background())
+}
+
+// A holder whose process ended stops renewing: its lease expires and the
+// next contender takes the lock with no operator step.
+func TestLock_DeadHolderExpiresAndIsTakenOver(t *testing.T) {
+	leases := newFakeLeases()
+	a, b := New(leases, "p/", 90*time.Millisecond), New(leases, "p/", 90*time.Millisecond)
+	if _, err := a.Lock(context.Background(), "t1"); err != nil {
+		t.Fatal(err)
+	}
+	leases.Kill(a.Key("t1"))
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	held, err := b.Lock(ctx, "t1")
+	if err != nil {
+		t.Fatalf("take over after holder died: %v", err)
+	}
+	_ = held.Unlock(context.Background())
+}
+
+// A live holder renews, so it keeps the lock past its TTL.
+func TestLock_RenewalKeepsLockPastTTL(t *testing.T) {
+	leases := newFakeLeases()
+	a, b := New(leases, "p/", 60*time.Millisecond), New(leases, "p/", 60*time.Millisecond)
+	held, err := a.Lock(context.Background(), "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Unlock(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+	if _, err := b.Lock(ctx, "t1"); err == nil {
+		t.Fatal("a renewing holder lost its lock")
+	}
+	if err := held.Check(); err != nil {
+		t.Fatalf("Check = %v", err)
+	}
+}
+
+func TestHold_LostLeaseCancelsAndReports(t *testing.T) {
+	leases := newFakeLeases()
+	l := New(leases, "p/", 60*time.Millisecond)
+	held, err := l.Lock(context.Background(), "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	leases.FailRenewals(errors.New("partitioned"))
+	err = held.Hold(context.Background(), func(ctx context.Context) error {
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	if !errors.Is(err, ErrLost) {
+		t.Fatalf("Hold = %v, want ErrLost", err)
+	}
+	_ = held.Unlock(context.Background())
+}
+
+func TestLock_StandaloneIsProcessMutex(t *testing.T) {
+	for name, l := range map[string]*Locker{
+		"nil leases": New(nil, "p/", 0),
+		"refused":    New(refusingLeases{}, "p/", 0),
+	} {
+		t.Run(name, func(t *testing.T) {
+			held, err := l.Lock(context.Background(), "t1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if l.Shared() {
+				t.Fatal("Shared() with no lease service")
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+			defer cancel()
+			if _, err := l.Lock(ctx, "t1"); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("second Lock = %v, want wait on the process mutex", err)
+			}
+			other, err := l.Lock(context.Background(), "t2")
+			if err != nil {
+				t.Fatalf("other name: %v", err)
+			}
+			_ = other.Unlock(context.Background())
+			_ = held.Unlock(context.Background())
+			_ = held.Unlock(context.Background())
+			again, err := l.Lock(context.Background(), "t1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = again.Unlock(context.Background())
+		})
+	}
+}
+
+// A clustered node's lock fails closed when the lease service is refused: a
+// process mutex would let a peer run the same critical section at once.
+func TestRequire_RefusedLeaseServiceFailsClosed(t *testing.T) {
+	l := New(Require(refusingLeases{}), "p/", 0)
+	if _, err := l.Lock(context.Background(), "t1"); !errors.Is(err, ErrNoLeaseService) {
+		t.Fatalf("Lock = %v, want ErrNoLeaseService", err)
+	}
+	if !l.Shared() {
+		t.Fatal("a required lease service degraded the Locker to a process mutex")
+	}
+	if _, err := l.Lock(context.Background(), "t1"); !errors.Is(err, ErrNoLeaseService) {
+		t.Fatalf("second Lock = %v, want ErrNoLeaseService again", err)
+	}
+	if Require(nil) != nil {
+		t.Fatal("Require(nil) must stay nil, so the caller decides")
+	}
+	held, err := New(Require(newFakeLeases()), "p/", time.Second).Lock(context.Background(), "t1")
+	if err != nil {
+		t.Fatalf("Lock over a working required lease service: %v", err)
+	}
+	_ = held.Unlock(context.Background())
+}
+
+func TestLock_AcquireErrorIsReturned(t *testing.T) {
+	l := New(failingLeases{}, "p/", 0)
+	if _, err := l.Lock(context.Background(), "t1"); err == nil {
+		t.Fatal("Lock succeeded over a failing lease service")
+	}
+	// The process mutex was released with the failure.
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := l.Lock(ctx, "t1"); errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal("process mutex leaked by a failed Lock")
+	}
+}
+
+type boundMarker struct{}
+
+// markingLeases refuses any call whose context bind did not mark.
+type markingLeases struct{ *leaselocktest.Leases }
+
+func marked(ctx context.Context) error {
+	if ctx.Value(boundMarker{}) == nil {
+		return errors.New("unauthenticated")
+	}
+	return nil
+}
+
+func (m markingLeases) AcquireLease(ctx context.Context, key string, ttl time.Duration) (qrdbsdk.Lease, error) {
+	if err := marked(ctx); err != nil {
+		return nil, err
+	}
+	lease, err := m.Leases.AcquireLease(ctx, key, ttl)
+	if err != nil {
+		return nil, err
+	}
+	return markingLease{lease}, nil
+}
+
+type markingLease struct{ qrdbsdk.Lease }
+
+func (l markingLease) Renew(ctx context.Context) error {
+	if err := marked(ctx); err != nil {
+		return err
+	}
+	return l.Lease.Renew(ctx)
+}
+
+func (l markingLease) Release(ctx context.Context) error {
+	if err := marked(ctx); err != nil {
+		return err
+	}
+	return l.Lease.Release(ctx)
+}
+
+func TestBound_EveryLeaseCallRunsOnTheBoundContext(t *testing.T) {
+	inner := leaselocktest.New()
+	bind := func(ctx context.Context) (context.Context, error) {
+		return context.WithValue(ctx, boundMarker{}, true), nil
+	}
+	l := New(Bound(markingLeases{inner}, bind), "p/", 60*time.Millisecond)
+	held, err := l.Lock(context.Background(), "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(150 * time.Millisecond) // several renewals
+	if err := held.Check(); err != nil {
+		t.Fatalf("renewal on an unbound context: %v", err)
+	}
+	if err := held.Unlock(context.Background()); err != nil {
+		t.Fatalf("release on an unbound context: %v", err)
+	}
+	if inner.Held(l.Key("t1")) {
+		t.Fatal("the lease was not released")
+	}
+	if _, err := New(markingLeases{inner}, "p/", 0).Lock(context.Background(), "t2"); err == nil {
+		t.Fatal("an unbound acquire was admitted")
+	}
+}
+
+type refusingLeases struct{}
+
+func (refusingLeases) AcquireLease(context.Context, string, time.Duration) (qrdbsdk.Lease, error) {
+	return nil, &qrdbtransport.CapabilityUnsupportedError{}
+}
+
+type failingLeases struct{}
+
+func (failingLeases) AcquireLease(context.Context, string, time.Duration) (qrdbsdk.Lease, error) {
+	return nil, errors.New("unavailable")
+}
