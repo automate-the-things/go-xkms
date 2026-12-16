@@ -46,10 +46,6 @@ var (
 	// signatures have no X.509 signature algorithm.
 	ErrNoX509Algorithm = errors.New("threshold: suite has no X.509 signature algorithm")
 
-	// ErrReshareUnsupported is returned for a membership change that adds a
-	// holder or lowers the threshold.
-	ErrReshareUnsupported = errors.New("threshold: membership change not supported")
-
 	// ErrUnsupportedSuite is returned for a suite go-frost does not provide.
 	ErrUnsupportedSuite = errors.New("threshold: unsupported suite")
 
