@@ -1265,13 +1265,46 @@ func parseSignedRequest(r *http.Request) (*jose.JSONWebSignature, error) {
 		return nil, caerrors.MalformedError("failed to read request body: %v", err)
 	}
 
-	jws, err := jose.ParseSignedJSON(strings.TrimSpace(string(body)), server.AllowedJOSEAlgorithms)
+	jws, err := parseFlattenedJWS(body)
 	if err != nil {
 		return nil, caerrors.MalformedError("failed to parse JWS: %v", err)
 	}
+	return jws, nil
+}
 
-	if len(jws.Signatures) == 0 {
-		return nil, caerrors.MalformedError("no signatures found in JWS")
+// errNotFlattenedJWS is returned for a JWS that is not the flattened JSON
+// serialization RFC 8555 section 6.2 requires: compact, general JSON (a
+// "signatures" array, even with one entry), or no "signature" member.
+var errNotFlattenedJWS = errors.New("JWS must use the flattened JSON serialization (RFC 8555 section 6.2)")
+
+// errUnprotectedJWSHeader is returned for a JWS with an unprotected
+// "header" member: RFC 8555 section 6.2 requires every JOSE header
+// parameter to sit in the integrity-protected header.
+var errUnprotectedJWSHeader = errors.New("JWS must not carry an unprotected header (RFC 8555 section 6.2)")
+
+// parseFlattenedJWS parses data as a flattened JSON JWS with exactly one
+// signature, without verifying it. go-jose's ParseSignedJSON also accepts
+// the general serialization, so the envelope's members are checked first.
+func parseFlattenedJWS(data []byte) (*jose.JSONWebSignature, error) {
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal(data, &envelope); err != nil {
+		return nil, errNotFlattenedJWS
+	}
+	if _, general := envelope["signatures"]; general {
+		return nil, errNotFlattenedJWS
+	}
+	if _, ok := envelope["signature"]; !ok {
+		return nil, errNotFlattenedJWS
+	}
+	if _, unprotected := envelope["header"]; unprotected {
+		return nil, errUnprotectedJWSHeader
+	}
+	jws, err := jose.ParseSignedJSON(strings.TrimSpace(string(data)), server.AllowedJOSEAlgorithms)
+	if err != nil {
+		return nil, err
+	}
+	if len(jws.Signatures) != 1 {
+		return nil, errNotFlattenedJWS
 	}
 	return jws, nil
 }

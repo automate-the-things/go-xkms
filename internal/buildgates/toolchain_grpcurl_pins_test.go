@@ -28,8 +28,23 @@ func TestToolchainGrpcurlModulePins(t *testing.T) {
 		pins[m[1]] = m[2]
 	}
 
+	// golang.org/x/net is pinned once, as XNET_VERSION: every go get that
+	// raises it names the pin, never a literal version.
+	xnet, ok := pins["XNET_VERSION"]
+	if !ok {
+		t.Error("scripts/tool-pins.sh has no XNET_VERSION pin for golang.org/x/net")
+	} else if !versionAtLeast(t, xnet, "v0.62.0") {
+		t.Errorf("scripts/tool-pins.sh XNET_VERSION=%s; Trivy needs v0.62.0 or later", xnet)
+	}
+	lines := strings.Split(string(df), "\n")
+	for i, line := range lines {
+		if strings.Contains(line, "golang.org/x/net@v") {
+			t.Errorf("Dockerfile:%d names a literal golang.org/x/net@v version; use ${XNET_VERSION}", i+1)
+		}
+	}
+
 	var getLine string
-	for _, line := range strings.Split(string(df), "\n") {
+	for _, line := range lines {
 		if strings.Contains(line, "go get github.com/fullstorydev/grpcurl/cmd/grpcurl@") {
 			getLine = line
 			break
@@ -39,9 +54,9 @@ func TestToolchainGrpcurlModulePins(t *testing.T) {
 		t.Fatal("Dockerfile: no `go get github.com/fullstorydev/grpcurl/cmd/grpcurl@` line")
 	}
 
-	for _, want := range []struct{ module, min string }{
-		{"github.com/go-jose/go-jose/v4", "v4.1.6"},
-		{"golang.org/x/net", "v0.62.0"},
+	for _, want := range []struct{ module, min, pin string }{
+		{"github.com/go-jose/go-jose/v4", "v4.1.6", ""},
+		{"golang.org/x/net", "v0.62.0", "XNET_VERSION"},
 	} {
 		m := regexp.MustCompile(regexp.QuoteMeta(want.module) + `@(\S+)`).FindStringSubmatch(getLine)
 		if m == nil {
@@ -49,7 +64,12 @@ func TestToolchainGrpcurlModulePins(t *testing.T) {
 			continue
 		}
 		v := m[1]
-		if ref := regexp.MustCompile(`^\$\{?([A-Z0-9_]+)\}?$`).FindStringSubmatch(v); ref != nil {
+		ref := regexp.MustCompile(`^\$\{?([A-Z0-9_]+)\}?$`).FindStringSubmatch(v)
+		if want.pin != "" && (ref == nil || ref[1] != want.pin) {
+			t.Errorf("grpcurl go get names %s@%s; it must name ${%s}", want.module, v, want.pin)
+			continue
+		}
+		if ref != nil {
 			pinned, ok := pins[ref[1]]
 			if !ok {
 				t.Errorf("grpcurl go get names %s@%s, but scripts/tool-pins.sh has no %s", want.module, v, ref[1])

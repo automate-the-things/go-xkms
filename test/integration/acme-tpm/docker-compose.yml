@@ -116,7 +116,7 @@ services:
     cpus: 4
     environment:
       - CGO_ENABLED=1
-      - GOMAXPROCS=${GOMAXPROCS:-8}
+      - GOMAXPROCS=${GOMAXPROCS:-4}
       - ACME_SERVER_URL=https://acme-server:8443
       - ACME_TPM_HOST=tpm-simulator
       - TPM_SOCKET_HOST=tpm-simulator

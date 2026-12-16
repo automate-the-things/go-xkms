@@ -77,7 +77,7 @@ services:
     cpus: 4
     environment:
       - CGO_ENABLED=1
-      - GOMAXPROCS=${GOMAXPROCS:-8}
+      - GOMAXPROCS=${GOMAXPROCS:-4}
       - ACME_SERVER_URL=https://acme-server:8443
       # Trust the acme-server listener's self-signed certificate explicitly
       # (test/integration/challenges/helpers.go's GetTLSConfig already reads
