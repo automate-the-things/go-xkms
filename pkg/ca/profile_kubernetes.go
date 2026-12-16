@@ -16,6 +16,7 @@
 package ca
 
 import (
+	"crypto"
 	"crypto/elliptic"
 	"crypto/rsa"
 	"crypto/x509"
@@ -111,7 +112,44 @@ var (
 	// extension that would replace the key usage, extended key usage or
 	// basic constraints a Kubernetes profile sets.
 	ErrKubernetesProfileExtension = errors.New("ca: a Kubernetes profile sets its own key usage, extended key usage and basic constraints")
+
+	// ErrKubernetesIssuer reports a Kubernetes issuance that is not signed
+	// by a cluster CA of the issuing tenant (checkKubernetesIssuer): the
+	// CA's own key, an issuer that is not a CA, an issuer whose key is not
+	// the signer's, or one whose subject OU is not the issuing tenant.
+	ErrKubernetesIssuer = errors.New("ca: a Kubernetes certificate is issued only by a cluster CA of the issuing tenant")
 )
+
+// checkKubernetesIssuer refuses a Kubernetes issuance unless it is signed by
+// a cluster CA of the issuing tenant: the caller signs with that CA's key
+// (SignOptions.Signer) under its certificate (SignOptions.IssuerCert), the
+// certificate is a CA allowed to sign certificates, its key is the signer's
+// and its subject names the issuing tenant as its one OU. The CA's own key,
+// which signs for every tenant, never issues a Kubernetes certificate: a
+// cluster trusts only its own cluster CA (docs/kubernetes-pki), and a
+// certificate the shared key signed would reach every cluster that trusted
+// the shared CA.
+func checkKubernetesIssuer(profile string, request *CertificateRequest) error {
+	if request == nil || request.TenantID == "" {
+		return &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": no issuing tenant"}
+	}
+	if request.Signer == nil || request.IssuerCert == nil {
+		return &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": the CA's own key never issues; sign with the tenant's cluster CA"}
+	}
+	issuer := request.IssuerCert
+	name := strconv.Quote(issuer.Subject.CommonName)
+	if !issuer.BasicConstraintsValid || !issuer.IsCA || issuer.KeyUsage&x509.KeyUsageCertSign == 0 {
+		return &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": issuer " + name + " is not a CA allowed to sign certificates"}
+	}
+	signerKey, comparable := request.Signer.Public().(interface{ Equal(crypto.PublicKey) bool })
+	if !comparable || !signerKey.Equal(issuer.PublicKey) {
+		return &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": the signer's key is not the key of issuer " + name}
+	}
+	if len(issuer.Subject.OrganizationalUnit) != 1 || issuer.Subject.OrganizationalUnit[0] != request.TenantID {
+		return &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": issuer " + name + " does not name the issuing tenant as its one OU"}
+	}
+	return nil
+}
 
 // kubernetesKeyPolicy is the key policy of both Kubernetes profiles: ECDSA
 // P-256 (the crypto-agility default) or P-384, or RSA of at least 2048 bits.
@@ -266,10 +304,12 @@ type kubernetesClientProfile struct {
 //     whose OU[0] is not that tenant (ErrKubernetesTenantMismatch).
 //     The API server's x509 authenticator reads only CN and O, never OU, so
 //     OU[0] keeps the tenant for go-xkms (revocation, audit), not for the
-//     cluster: what stops one tenant's certificate from authenticating to
-//     another tenant's cluster is that each cluster trusts only its own
-//     cluster intermediate, never a CA that signs for another tenant
-//     (docs/kubernetes-pki).
+//     cluster.
+//   - Issuer: a cluster CA of the issuing tenant, never the CA's own key
+//     (checkKubernetesIssuer, ErrKubernetesIssuer). What stops one
+//     tenant's certificate from authenticating to another tenant's cluster
+//     is that each cluster trusts only its own cluster CA, and that CA
+//     signs for its tenant only (docs/kubernetes-pki).
 //   - Reserved identities: a user or group in the system: or kubeadm:
 //     namespace
 //     (IsKubernetesReservedIdentity) is refused unless the issuer grants
@@ -318,6 +358,9 @@ func (p *kubernetesClientProfile) Apply(template *x509.Certificate, request *Cer
 	}
 	if subject.OrganizationalUnit[0] != request.TenantID {
 		return &errs.Detail{Err: ErrKubernetesTenantMismatch, Detail: p.name + ": OU[0] " + strconv.Quote(subject.OrganizationalUnit[0]) + " is not the issuing tenant"}
+	}
+	if err := checkKubernetesIssuer(p.name, request); err != nil {
+		return err
 	}
 	if !request.KubernetesReservedIdentity {
 		if IsKubernetesReservedIdentity(subject.CommonName) {
@@ -381,7 +424,12 @@ type kubernetesServingProfile struct {
 //     extended key usage serverAuth only.
 //   - Names: DNS names and IP addresses taken only from the issuer
 //     (CallerSANProfile), never the CSR; at least one; URI and email names
-//     are refused.
+//     are refused. The profile does not bind the names to a cluster: each
+//     cluster's serving CA is the only issuer of that cluster's serving
+//     certificates, and a client of the cluster trusts only it
+//     (docs/kubernetes-pki).
+//   - Issuer: a cluster CA of the issuing tenant, never the CA's own key
+//     (checkKubernetesIssuer, ErrKubernetesIssuer).
 //   - No issuer extension that replaces the key usage, extended key usage
 //     or basic constraints (ErrKubernetesProfileExtension).
 //   - Keys: kubernetesKeyPolicy.
@@ -413,6 +461,9 @@ func (p *kubernetesServingProfile) MaxLifetime() time.Duration { return kubernet
 // Apply implements ProfileProvider.
 func (p *kubernetesServingProfile) Apply(template *x509.Certificate, request *CertificateRequest) error {
 	if err := p.baseProfile.Apply(template, request); err != nil {
+		return err
+	}
+	if err := checkKubernetesIssuer(p.name, request); err != nil {
 		return err
 	}
 	template.IsCA = false
