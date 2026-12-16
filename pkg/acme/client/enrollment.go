@@ -37,6 +37,7 @@ import (
 	"golang.org/x/crypto/acme"
 
 	deviceattest01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/device-attest-01"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/deviceconfig"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/endorsement"
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
 	acmeserver "github.com/jeremyhahn/go-xkms/pkg/acme/server"
@@ -59,6 +60,7 @@ var (
 	ErrInvalidChallenge     = errors.New("acme-client: invalid challenge type")
 	ErrOrderNotReady        = errors.New("acme-client: order not ready for finalization")
 	ErrActivationFailed     = errors.New("acme-client: credential activation failed")
+	ErrInvalidMACAddress    = errors.New("acme-client: invalid MAC address")
 )
 
 // ekRequest represents the endorsement key request for endorse-01 challenge
@@ -118,6 +120,12 @@ type EnrollmentConfig struct {
 
 	// Timeout specifies the HTTP client timeout (default: 30 seconds)
 	Timeout time.Duration `yaml:"timeout,omitempty" json:"timeout,omitempty" mapstructure:"timeout"`
+
+	// MAC is the device's MAC address, named in the signed
+	// device-configuration request EnrollDevice makes after enroll-01: the
+	// server matches the configuration template by the device's EK and this
+	// MAC. Empty downloads nothing.
+	MAC string `yaml:"mac,omitempty" json:"mac,omitempty" mapstructure:"mac"`
 }
 
 // Validate validates the enrollment configuration
@@ -151,6 +159,12 @@ func (ec *EnrollmentConfig) Validate() error {
 		return ErrInvalidIPAddress
 	}
 
+	if ec.MAC != "" {
+		if _, err := parseDeviceMAC(ec.MAC); err != nil {
+			return err
+		}
+	}
+
 	// Set defaults
 	if ec.Port == "" {
 		ec.Port = "8080"
@@ -161,6 +175,40 @@ func (ec *EnrollmentConfig) Validate() error {
 	}
 
 	return nil
+}
+
+// parseDeviceMAC parses the device's MAC address with the rule the server
+// applies (deviceconfig.ParseMAC: EUI-48 in any separator spelling, or
+// none) and refuses any other address with a malformed ErrInvalidMACAddress.
+// NoDeviceConfigurationError ends an enroll-01 enrollment whose device the
+// server holds no configuration for: the order is not finalized and nothing
+// is issued. The client does not start endorse-01 for the device; until the
+// device-endorsement workflow lands, the caller decides what follows. It
+// wraps ErrNoDeviceConfiguration.
+type NoDeviceConfigurationError struct {
+	// MAC is the device's MAC address, in canonical form.
+	MAC string
+	// OrderURL is the enroll-01 order the server refused to configure.
+	OrderURL string
+	// Err is the server's answer, wrapping ErrNoDeviceConfiguration.
+	Err error
+}
+
+// Error implements error.
+func (e *NoDeviceConfigurationError) Error() string {
+	return fmt.Sprintf("acme-client: enrollment ended: the server holds no configuration for device %s (order %s); nothing was issued: %v", e.MAC, e.OrderURL, e.Err)
+}
+
+// Unwrap returns the server's answer, so errors.Is matches
+// ErrNoDeviceConfiguration.
+func (e *NoDeviceConfigurationError) Unwrap() error { return e.Err }
+
+func parseDeviceMAC(s string) (net.HardwareAddr, error) {
+	mac, err := deviceconfig.ParseMAC(s)
+	if err != nil {
+		return nil, caerrors.Wrap(caerrors.Malformed, ErrInvalidMACAddress, "invalid MAC address %q: %v", s, err)
+	}
+	return mac, nil
 }
 
 // expandEnvVars expands environment variables in the format ${VAR_NAME}
@@ -332,6 +380,13 @@ func (c *Client) EnrollDevice(ctx context.Context, config *EnrollmentConfig) (*E
 		return nil, caerrors.InternalServerError("order not ready: order status is %s, expected ready", order.Status)
 	}
 
+	// A device whose tenant defined no configuration for it ends here with a
+	// *NoDeviceConfigurationError: ask before finalize, so nothing is issued
+	// to it. Handing it to endorse-01 is the device-endorsement workflow's.
+	if err := c.enrollmentConfigurationDefined(ctx, config, order.URI); err != nil {
+		return nil, err
+	}
+
 	// For enroll-01, send the TCG-CSR-IDEVID for finalization
 	// The server expects the packed TCG-CSR-IDEVID, not a standard x509 CSR
 	if tcgCSRDER == nil {
@@ -344,7 +399,7 @@ func (c *Client) EnrollDevice(ctx context.Context, config *EnrollmentConfig) (*E
 	// Finalize the order with TCG-CSR-IDEVID
 	certChain, certURL, err := c.client.CreateOrderCert(ctx, order.FinalizeURL, tcgCSRDER, true)
 	if err != nil {
-		return nil, caerrors.InternalServerError("enrollment failed: order finalization failed: %v", err)
+		return nil, c.enrollmentFinalizeError(config, order.URI, err)
 	}
 
 	// The server returns both IAK and IDevID certificates, followed by the
@@ -383,6 +438,16 @@ func (c *Client) EnrollDevice(ctx context.Context, config *EnrollmentConfig) (*E
 		return nil, err
 	}
 
+	deviceConfig, err := c.enrollmentDeviceConfiguration(ctx, config, order.URI)
+	if err != nil {
+		// The certificates are issued and the IAK installed, so they are returned with the error.
+		return &EnrollmentResult{
+			IAKCertificate:    iakCert,
+			IDevIDCertificate: idevidCert,
+			Chain:             chain,
+		}, err
+	}
+
 	c.logger.Info("device enrollment completed successfully",
 		"cert_url", certURL,
 		"iak_subject", iakCert.Subject.CommonName,
@@ -393,10 +458,71 @@ func (c *Client) EnrollDevice(ctx context.Context, config *EnrollmentConfig) (*E
 		"not_after", idevidCert.NotAfter)
 
 	return &EnrollmentResult{
-		IAKCertificate:    iakCert,
-		IDevIDCertificate: idevidCert,
-		Chain:             chain,
+		IAKCertificate:      iakCert,
+		IDevIDCertificate:   idevidCert,
+		Chain:               chain,
+		DeviceConfiguration: deviceConfig,
 	}, nil
+}
+
+// enrollmentDeviceConfiguration downloads the device configuration of a
+// finalized order when config names the device's MAC. Every download error,
+// ErrNoDeviceConfiguration included, is returned: EnrollDevice hands it back
+// with the issued certificates.
+func (c *Client) enrollmentDeviceConfiguration(ctx context.Context, config *EnrollmentConfig, orderURL string) ([]byte, error) {
+	if config.MAC == "" {
+		return nil, nil
+	}
+	// Validate already refused a MAC that does not parse.
+	mac, err := parseDeviceMAC(config.MAC)
+	if err != nil {
+		return nil, err
+	}
+	deviceConfig, err := c.DeviceConfiguration(ctx, orderURL, mac)
+	if err != nil {
+		return nil, caerrors.Wrap(caerrors.InternalServer, err, "enrollment: the certificates are issued but the device configuration download failed")
+	}
+	return deviceConfig, nil
+}
+
+// enrollmentConfigurationDefined asks the server, before enroll-01 finalize,
+// whether the device named by config.MAC has a configuration. With none, it
+// returns a *NoDeviceConfigurationError (wrapping ErrNoDeviceConfiguration):
+// the enrollment ends and enroll-01 issues nothing. Without
+// a MAC there is nothing to ask.
+func (c *Client) enrollmentConfigurationDefined(ctx context.Context, config *EnrollmentConfig, orderURL string) error {
+	if config.MAC == "" {
+		return nil
+	}
+	mac, err := parseDeviceMAC(config.MAC)
+	if err != nil {
+		return err
+	}
+	err = c.DeviceConfigurationDefined(ctx, orderURL, mac)
+	if errors.Is(err, ErrNoDeviceConfiguration) {
+		return &NoDeviceConfigurationError{MAC: mac.String(), OrderURL: orderURL, Err: err}
+	}
+	if err != nil {
+		return caerrors.Wrap(caerrors.InternalServer, err, "enrollment: the device configuration check failed")
+	}
+	return nil
+}
+
+// enrollmentFinalizeError maps an enroll-01 finalize failure. A configuration
+// removed after the probe makes finalize answer the no-configuration problem:
+// that is the same outcome the probe reports, so it ends the enrollment with
+// the same *NoDeviceConfigurationError. Any other failure is kept as the
+// error's cause.
+func (c *Client) enrollmentFinalizeError(config *EnrollmentConfig, orderURL string, err error) error {
+	var problem *acme.Error
+	if errors.As(err, &problem) && problem.ProblemType == deviceconfig.ProblemTypeNoConfiguration {
+		mac := config.MAC
+		if parsed, perr := parseDeviceMAC(config.MAC); perr == nil {
+			mac = parsed.String()
+		}
+		return &NoDeviceConfigurationError{MAC: mac, OrderURL: orderURL, Err: fmt.Errorf("%w: %w", ErrNoDeviceConfiguration, err)}
+	}
+	return caerrors.Wrap(caerrors.InternalServer, err, "enrollment failed: order finalization failed")
 }
 
 // challengeServer is a challenge-response HTTP server for the enroll-01 and

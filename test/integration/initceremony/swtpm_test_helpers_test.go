@@ -76,7 +76,7 @@ var (
 // that first calls this (t.Cleanup below), which is sufficient today because
 // exactly one test in this package needs a TPM. A second such test would
 // need this promoted to a TestMain-driven lifecycle (mirroring
-// xkey/test/integration/swtpm_test_helpers.go) so neither test's cleanup
+// test/integration/swtpm_test_helpers.go in go-xkey) so neither test's cleanup
 // tears down the shared instance out from under the other.
 func startTPM2Simulator(t *testing.T) int {
 	t.Helper()
