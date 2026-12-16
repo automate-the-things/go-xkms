@@ -4505,19 +4505,25 @@ jobs:
 
       # >>> CUSTOMIZE (go-xkms)
       # DS-11365 / DS-11374: the run's one integration-images build (#2525)
-      # runs on a per-job docker-container builder on a self-hosted runner,
-      # as the Integration shards' fallback build does (see the integration
-      # job for the driver-opts). default-load=true loads the images into the
-      # daemon, so integration-images-list and the handoff find them.
-      - name: Set up the image builder (self-hosted)
+      # runs on a per-job docker-container builder, as the Integration
+      # shards' fallback build does (see the integration job for the
+      # driver-opts). default-load=true loads the images into the daemon, so
+      # integration-images-list and the handoff find them. #3011: the builder
+      # is set up on a GitHub-hosted runner too, so the registry layer cache
+      # (Makefile it-cache) and the Go build cache (scripts/ci-registry.sh
+      # buildcache) are read on every run and written on a push to main;
+      # without it a hosted run built every layer cold and wrote no cache.
+      # cgroup-parent=ci.slice exists only on the self-hosted hosts; on a
+      # hosted runner the expression gives an empty line, which the action
+      # drops.
+      - name: Set up the image builder
         id: buildx
-        if: ${{ runner.environment == 'self-hosted' }}
         timeout-minutes: 10
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           driver: docker-container
           driver-opts: |
-            cgroup-parent=ci.slice
+            ${{ runner.environment == 'self-hosted' && 'cgroup-parent=ci.slice' || '' }}
             default-load=true
             network=host
             image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
@@ -4547,8 +4553,11 @@ jobs:
       # below, which pushes them from the builder straight to the run's
       # handoff repository (no image export into the daemon); the step after
       # it pulls exactly those digests, as a shard does, and runs the Ruling
-      # 888 check on them. Any other run (a hosted runner, a fork's pull
-      # request, off github.com) builds and checks here, as before.
+      # 888 check on them. Any other run (a fork's pull request, off
+      # github.com) builds and checks here, as before. #3011: a GitHub-hosted
+      # runner has the builder too, so it hands over from it, and
+      # integration-images-push checks its images before the publish on
+      # every runner, with or without a cache write.
       - name: make integration-images
         if: ${{ steps.buildx.outputs.name == '' || env.IT_HANDOFF != '1' }}
         timeout-minutes: 90
