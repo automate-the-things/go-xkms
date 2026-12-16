@@ -152,14 +152,45 @@ func parseErrorBody(statusCode int, body []byte) error {
 	var problem problemDetail
 	if len(body) > 0 {
 		err := json.Unmarshal(body, &problem)
-		if err == nil && problem.Type == admin.ProblemTypeTenantStatusUnsupported {
-			return admin.TenantStatusUnsupported()
+		if err == nil {
+			switch problem.Type {
+			case admin.ProblemTypeTenantStatusUnsupported:
+				return admin.TenantStatusUnsupported()
+			case admin.ProblemTypeTenantStatusInvalid:
+				return invalidTenantStatusFromDetail(problem.Detail)
+			case admin.ProblemTypeTenantStatusTransition:
+				return tenantStatusTransitionFromDetail(problem.Detail)
+			}
 		}
 		if err == nil && problem.Detail != "" {
 			return caerrors.ConnectionFailureError("%s: %s (status %d)", problem.Title, problem.Detail, statusCode)
 		}
 	}
 	return caerrors.ConnectionFailureError("request failed with status %d: %s", statusCode, string(body))
+}
+
+// invalidTenantStatusFromDetail rebuilds the invalid-status refusal from the
+// problem detail the admin handler writes (the error's own text). A detail
+// that does not carry the refused value leaves it empty.
+func invalidTenantStatusFromDetail(detail string) *admin.InvalidTenantStatusError {
+	out := &admin.InvalidTenantStatusError{}
+	var value string
+	if _, err := fmt.Sscanf(detail, "admin: invalid tenant status %q", &value); err == nil {
+		out.Value = value
+	}
+	return out
+}
+
+// tenantStatusTransitionFromDetail rebuilds the refused-move error from the
+// problem detail the admin handler writes (the error's own text). A detail
+// that does not carry the tenant and both statuses leaves the fields empty.
+func tenantStatusTransitionFromDetail(detail string) *admin.TenantStatusTransitionError {
+	out := &admin.TenantStatusTransitionError{}
+	var tenantID, from, to string
+	if _, err := fmt.Sscanf(detail, "admin: tenant %q cannot move from status %q to %q", &tenantID, &from, &to); err == nil {
+		out.TenantID, out.From, out.To = tenantID, from, to
+	}
+	return out
 }
 
 // decodeResponse reads the response body, checks for errors using HTTP status
@@ -293,11 +324,9 @@ func (a *Adapter) DeleteTenant(ctx context.Context, tenantID string) error {
 	return decodeResponse(resp, nil)
 }
 
-// ListTenants lists all tenants.
+// ListTenants lists tenants. A status filter goes to the server, which
+// answers an unknown status with the tenant-status-invalid problem.
 func (a *Adapter) ListTenants(ctx context.Context, req *admin.ListTenantsRequest) ([]*admin.TenantInfo, *admin.Pagination, error) {
-	if req.Status != "" {
-		return nil, nil, admin.TenantStatusUnsupported()
-	}
 	resp, err := a.doRequest(ctx, http.MethodGet, api.TenantListPath(req), nil)
 	if err != nil {
 		return nil, nil, err

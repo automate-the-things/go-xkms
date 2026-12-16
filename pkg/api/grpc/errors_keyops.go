@@ -84,6 +84,7 @@ var keyOpSentinelCodes = []struct {
 	{xkms.ErrNilData, codes.InvalidArgument},
 	{xkms.ErrOperationNotSupported, codes.Unimplemented},
 	{xkms.ErrSealingNotSupported, codes.Unimplemented},
+	{xkms.ErrKeyStoreChanged, codes.FailedPrecondition},
 	{xkms.ErrExportKeyMaterialFailed, codes.FailedPrecondition},
 	{xkms.ErrBackendNotFound, codes.NotFound},
 	{xkms.ErrKeyNotFound, codes.NotFound},

@@ -224,5 +224,5 @@ go webauthn.SweepSessions(ctx, sessions, time.Minute)
 ## Further Reading
 
 - [WebAuthn Specification](https://www.w3.org/TR/webauthn-2/)
-- [go-xkms WebAuthn Documentation](../../xkey/docs/usage/webauthn.md)
+- [go-xkms WebAuthn Documentation](https://github.com/automate-the-things/go-xkey/blob/main/docs/usage/webauthn.md)
 - [FIDO Alliance](https://fidoalliance.org/)

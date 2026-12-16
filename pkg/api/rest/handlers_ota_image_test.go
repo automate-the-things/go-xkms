@@ -42,6 +42,7 @@ func otaImageRouter(h *HandlerContext) http.Handler {
 	r.Post("/api/v1/ota-image-keys/{board}", h.CreateOTAImageKeyHandler)
 	r.Post("/api/v1/ota-image-keys/{board}/rotate", h.RotateOTAImageKeyHandler)
 	r.Post("/api/v1/ota-image-keys/{board}/sign", h.SignOTAImageHandler)
+	r.Get("/api/v1/ota-image-keys/{board}/public-key", h.ExportOTAImagePublicKeyHandler)
 	return r
 }
 
@@ -166,4 +167,109 @@ func TestOTAImageKeyHandlers_UnknownBoardKey(t *testing.T) {
 	w := serveOTA(t, router, "/api/v1/ota-image-keys/"+otaTestBoard+"/rotate",
 		OTAImageKeyRequest{Backend: crossTenantSource})
 	assert.Equal(t, http.StatusNotFound, w.Code, w.Body.String())
+}
+
+func TestOTAImageKeyHandlers_ExportPublicKey(t *testing.T) {
+	h, _ := crossTenantHandlerContext(t)
+	router := otaImageRouter(h)
+
+	w := serveOTA(t, router, "/api/v1/ota-image-keys/"+otaTestBoard,
+		OTAImageKeyRequest{Backend: crossTenantSource, Algorithm: "ES256"})
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	var created GenerateKeyResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &created))
+
+	get := func(board string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, tenantIdentityRequest(t, http.MethodGet,
+			"/api/v1/ota-image-keys/"+board+"/public-key?backend="+crossTenantSource, nil, crossTenantA))
+		return rec
+	}
+
+	w = get(otaTestBoard)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var resp struct {
+		KeyID   string `json:"key_id"`
+		BoardID string `json:"board_id"`
+		Version uint32 `json:"version"`
+		Raw     []byte `json:"raw"`
+		COSEKey []byte `json:"cose_key"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	assert.Equal(t, created.KeyID, resp.KeyID)
+	assert.Equal(t, otaTestBoard, resp.BoardID)
+	assert.Equal(t, uint32(1), resp.Version)
+	pub := otaPublicKey(t, created.PublicKeyPEM)
+	uncompressed, err := pub.Bytes()
+	require.NoError(t, err)
+	assert.Equal(t, uncompressed[1:], resp.Raw,
+		"raw is the 64-byte X||Y of the board key")
+	assert.NotEmpty(t, resp.COSEKey)
+
+	w = get("pi5")
+	assert.Equal(t, http.StatusNotFound, w.Code, w.Body.String())
+}
+
+func TestOTAImageKeyRoutes_ExportPublicKeyNeedsKeysGet(t *testing.T) {
+	for _, spec := range Routes() {
+		if spec.Method == http.MethodGet && spec.Pattern == "/api/v1/ota-image-keys/{board}/public-key" {
+			assert.Equal(t, RouteAuthPermission, spec.Auth)
+			assert.Equal(t, "keys:get", spec.Resource+":"+spec.Action,
+				"a caller without keys:get is refused with 403")
+			return
+		}
+	}
+	t.Fatal("GET /api/v1/ota-image-keys/{board}/public-key is not routed")
+}
+
+func TestOTAImageKeyHandlers_BoardKeyIsPerTenant(t *testing.T) {
+	h, _ := crossTenantHandlerContext(t)
+	router := otaImageRouter(h)
+	base := "/api/v1/ota-image-keys/" + otaTestBoard
+
+	serve := func(method, path string, body interface{}, tenant string) *httptest.ResponseRecorder {
+		t.Helper()
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, tenantIdentityRequest(t, method, path, body, tenant))
+		return w
+	}
+	type publicKey struct {
+		Version uint32 `json:"version"`
+		Raw     []byte `json:"raw"`
+	}
+	export := func(tenant string) (*httptest.ResponseRecorder, publicKey) {
+		t.Helper()
+		w := serve(http.MethodGet, base+"/public-key?backend="+crossTenantSource, nil, tenant)
+		var pk publicKey
+		if w.Code == http.StatusOK {
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &pk))
+		}
+		return w, pk
+	}
+
+	w := serve(http.MethodPost, base, OTAImageKeyRequest{Backend: crossTenantSource, Algorithm: "ES256"}, crossTenantA)
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	w, keyA := export(crossTenantA)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	w = serve(http.MethodPost, base+"/rotate", OTAImageKeyRequest{Backend: crossTenantSource}, crossTenantB)
+	assert.Equal(t, http.StatusNotFound, w.Code, "tenant B rotates tenant A's board key: %s", w.Body.String())
+	digest := sha256.Sum256([]byte("firmware image"))
+	w = serve(http.MethodPost, base+"/sign", OTAImageSignRequest{
+		Backend: crossTenantSource, Data: digest[:], DataIsDigest: true,
+	}, crossTenantB)
+	assert.Equal(t, http.StatusNotFound, w.Code, "tenant B signs with tenant A's board key: %s", w.Body.String())
+	w, _ = export(crossTenantB)
+	assert.Equal(t, http.StatusNotFound, w.Code, "tenant B exports tenant A's board key: %s", w.Body.String())
+
+	w = serve(http.MethodPost, base, OTAImageKeyRequest{Backend: crossTenantSource, Algorithm: "ES256"}, crossTenantB)
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	w, keyB := export(crossTenantB)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.NotEqual(t, keyA.Raw, keyB.Raw, "each tenant has its own key for the same board")
+
+	w, again := export(crossTenantA)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, uint32(1), again.Version)
+	assert.Equal(t, keyA.Raw, again.Raw, "tenant B's create did not replace tenant A's key")
 }

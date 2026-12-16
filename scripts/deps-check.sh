@@ -5,8 +5,8 @@
 #   usage: scripts/deps-check.sh
 #
 # The latest-version stage of the company CI standard (handbook
-# ci-standard.md, `make deps-check`). It walks the root module, sdk/go and
-# xkey, asks the module proxy (and, for github.com/jeremyhahn/*, the forge
+# ci-standard.md, `make deps-check`). It walks the root module and sdk/go,
+# asks the module proxy (and, for github.com/jeremyhahn/*, the forge
 # through GOPRIVATE) for each direct requirement's newest release, and lists
 # every one that is behind. `make deps-latest` updates the in-house modules;
 # this check covers every direct requirement.
@@ -33,7 +33,7 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-modules=(. sdk/go xkey)
+modules=(. sdk/go)
 format='{{if and (not .Main) (not .Indirect) (not .Replace) .Update}}{{.Path}} {{.Version}} {{.Update.Version}} {{if .Update.Time}}{{.Update.Time.Unix}}{{else}}0{{end}}{{end}}'
 attempts=3
 retry_pause=5

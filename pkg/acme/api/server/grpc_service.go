@@ -28,6 +28,7 @@ import (
 	db "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	adminv1 "github.com/jeremyhahn/go-xkms/api/proto/admin/v1"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/admin"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 )
 
 // adminServiceServer implements the gRPC AdminServiceServer interface.
@@ -36,6 +37,19 @@ type adminServiceServer struct {
 	adminService  admin.Service
 	tenantService admin.TenantService
 	logger        *slog.Logger
+	// gate authorizes the caller-dependent grant ListTenants needs beyond
+	// the permission its descriptor declares (authorizeListTenants).
+	gate *admin.PermissionGate
+}
+
+// AdminServiceServerOption configures an AdminServiceServer at construction.
+type AdminServiceServerOption func(*adminServiceServer)
+
+// WithPermissionGate gives the AdminServiceServer the gate it authorizes
+// ListTenants' caller-dependent grant with. Without it, ListTenants refuses
+// every caller that is not confined to its own tenant.
+func WithPermissionGate(gate *admin.PermissionGate) AdminServiceServerOption {
+	return func(s *adminServiceServer) { s.gate = gate }
 }
 
 // NewAdminServiceServer creates a new gRPC AdminServiceServer.
@@ -43,12 +57,49 @@ func NewAdminServiceServer(
 	adminService admin.Service,
 	tenantService admin.TenantService,
 	logger *slog.Logger,
+	opts ...AdminServiceServerOption,
 ) adminv1.AdminServiceServer {
-	return &adminServiceServer{
+	s := &adminServiceServer{
 		adminService:  adminService,
 		tenantService: tenantService,
 		logger:        logger,
 	}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s
+}
+
+// authorizeListTenants enforces the caller-dependent ListTenants grant in the
+// service itself. ListTenants names no tenant, so its descriptor declares
+// tenants:list, which is all a caller confined to its own tenant needs: the
+// tenant service lists only that tenant. A system-tenant caller is answered
+// every tenant, so it must also hold tenants:list:cross, as the REST tenant
+// list requires (docs/acme-issuance/api.md). The check lives here, not only
+// in a transport's interceptor, because the unified listeners authorize each
+// RPC by its static descriptor permission and dispatch gRPC and MCP calls
+// straight to this service. It fails closed: a caller with no identity, or
+// any non-confined caller when no gate is configured, is refused.
+func (s *adminServiceServer) authorizeListTenants(ctx context.Context) error {
+	identity := auth.GetIdentity(ctx)
+	if identity != nil && !auth.IsCrossTenant(identity) {
+		return nil
+	}
+	if identity == nil {
+		return status.Errorf(codes.Unauthenticated,
+			"authentication required for %s", adminv1.AdminService_ListTenants_FullMethodName)
+	}
+	perm := qrdbsdk.PermissionTenantsListCross
+	if s.gate == nil {
+		return status.Errorf(codes.PermissionDenied,
+			"permission denied: %s requires %s", adminv1.AdminService_ListTenants_FullMethodName, perm)
+	}
+	if err := s.gate.Authorize(ctx, qrdbsdk.PermissionResource(perm), qrdbsdk.PermissionAction(perm),
+		slog.String("method", adminv1.AdminService_ListTenants_FullMethodName)); err != nil {
+		return status.Errorf(codes.PermissionDenied,
+			"permission denied: %s requires %s", adminv1.AdminService_ListTenants_FullMethodName, perm)
+	}
+	return nil
 }
 
 // Tenant operations
@@ -129,6 +180,9 @@ func (s *adminServiceServer) ListTenants(ctx context.Context, req *adminv1.ListT
 	if s.tenantService == nil {
 		return nil, status.Error(codes.Unimplemented, "tenant service not available")
 	}
+	if err := s.authorizeListTenants(ctx); err != nil {
+		return nil, err
+	}
 
 	adminReq := admin.ListTenantsRequest{
 		Page:    int(req.Page),
@@ -164,6 +218,7 @@ func (s *adminServiceServer) CreateEAB(ctx context.Context, req *adminv1.CreateE
 		ExpiresInDays:     int(req.ExpiresInDays),
 		Contact:           req.Contact,
 		ExternalAccountID: req.ExternalAccountId,
+		Metadata:          req.Metadata,
 	}
 	if req.DeviceInfo != nil {
 		adminReq.DeviceInfo = convertProtoDeviceInfoToAdmin(req.DeviceInfo)
@@ -496,6 +551,60 @@ func (s *adminServiceServer) ListCertificates(ctx context.Context, req *adminv1.
 		Certificates: protoCerts,
 		Pagination:   convertAdminPaginationToProto(pagination),
 	}, nil
+}
+
+// ListOrders lists ACME orders through the admin service.
+func (s *adminServiceServer) ListOrders(ctx context.Context, req *adminv1.ListOrdersRequest) (*adminv1.ListOrdersResponse, error) {
+	adminReq := admin.ListOrdersRequest{
+		Page:      int(req.Page),
+		PerPage:   int(req.PerPage),
+		AccountID: req.AccountId,
+		Status:    req.Status,
+	}
+
+	orders, pagination, err := s.adminService.ListOrders(ctx, adminReq)
+	if err != nil {
+		return nil, convertAdminErrorToGRPC(err)
+	}
+
+	protoOrders := make([]*adminv1.OrderInfo, len(orders))
+	for i, o := range orders {
+		protoOrders[i] = convertAdminOrderToProto(o)
+	}
+
+	return &adminv1.ListOrdersResponse{
+		Orders:     protoOrders,
+		Pagination: convertAdminPaginationToProto(pagination),
+	}, nil
+}
+
+// GetOrder returns one ACME order through the admin service.
+func (s *adminServiceServer) GetOrder(ctx context.Context, req *adminv1.GetOrderRequest) (*adminv1.OrderInfo, error) {
+	order, err := s.adminService.GetOrder(ctx, req.OrderId, req.AccountId)
+	if err != nil {
+		return nil, convertAdminErrorToGRPC(err)
+	}
+	return convertAdminOrderToProto(order), nil
+}
+
+func convertAdminOrderToProto(o *admin.OrderInfo) *adminv1.OrderInfo {
+	if o == nil {
+		return nil
+	}
+	pbOrder := &adminv1.OrderInfo{
+		Id:          o.ID,
+		AccountId:   o.AccountID,
+		Status:      o.Status,
+		Identifiers: o.Identifiers,
+		NotBefore:   o.NotBefore,
+		NotAfter:    o.NotAfter,
+		Expires:     o.Expires,
+		Certificate: o.Certificate,
+	}
+	if !o.CreatedAt.IsZero() {
+		pbOrder.CreatedAt = timestamppb.New(o.CreatedAt)
+	}
+	return pbOrder
 }
 
 func (s *adminServiceServer) GetCertificate(ctx context.Context, req *adminv1.GetCertificateRequest) (*adminv1.CertificateInfo, error) {

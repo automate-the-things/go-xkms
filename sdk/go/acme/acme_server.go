@@ -118,6 +118,14 @@ type ACMEOrderFinalizeHookContext = acmehandler.OrderFinalizeHookContext
 // ACMEOrderFinalizeHookRegistry manages registered order finalization hooks.
 type ACMEOrderFinalizeHookRegistry = acmehandler.OrderFinalizeHookRegistry
 
+// ACMEOrderFinalizeCommitHook is a function called after the certificate and
+// order saves of a finalized order, told whether the saves succeeded.
+type ACMEOrderFinalizeCommitHook = acmehandler.OrderFinalizeCommitHook
+
+// ACMEOrderFinalizeCommitHookRegistry manages registered order finalize
+// commit hooks.
+type ACMEOrderFinalizeCommitHookRegistry = acmehandler.OrderFinalizeCommitHookRegistry
+
 // ACMETCGEnrollmentData contains TPM/TCG-specific enrollment information.
 type ACMETCGEnrollmentData = acmehandler.TCGEnrollmentData
 
@@ -253,6 +261,10 @@ var NewACMECAAValidator = acmeserver.NewCAAValidator
 
 // NewACMEOrderFinalizeHookRegistry creates a new order finalization hook registry.
 var NewACMEOrderFinalizeHookRegistry = acmehandler.NewOrderFinalizeHookRegistry
+
+// NewACMEOrderFinalizeCommitHookRegistry creates a new order finalize commit
+// hook registry.
+var NewACMEOrderFinalizeCommitHookRegistry = acmehandler.NewOrderFinalizeCommitHookRegistry
 
 // NewACMEPreIssuanceHookRegistry creates a new pre-issuance hook registry.
 var NewACMEPreIssuanceHookRegistry = acmehandler.NewPreIssuanceHookRegistry
@@ -484,7 +496,9 @@ type ACMETrustAnchors = deviceattest01.TrustAnchors
 type ACMEDeviceResolver = deviceattest01.DeviceResolver
 
 // ACMEProvisionedDevice is a provisioning record: exactly one of the DeviceID
-// key (DER SubjectPublicKeyInfo) or the DeviceID certificate (DER).
+// key (DER SubjectPublicKeyInfo) or the DeviceID certificate (DER), plus an
+// optional 32-byte ApplicationReference that the alias certificate's
+// measurements claim must carry, at the challenge and again at finalization.
 type ACMEProvisionedDevice = deviceattest01.ProvisionedDevice
 
 // ACMEErrDeviceNotProvisioned is what an ACMEDeviceResolver returns for a UEID
@@ -498,6 +512,12 @@ var ACMEErrDeviceNotAuthorized = deviceattest01.ErrDeviceNotAuthorized
 // ACMEErrNoDeviceResolver is returned when a "dice" attestation is verified
 // with no ACMEDeviceResolver to anchor it.
 var ACMEErrNoDeviceResolver = deviceattest01.ErrNoDeviceResolver
+
+// ACMEErrProvisioningRecordInvalid is returned for a provisioning record that
+// sets neither or both DeviceID fields, holds an unusable key or certificate,
+// or holds an ApplicationReference that is not 32 bytes. It is joined under
+// ACMEErrDeviceNotAuthorized.
+var ACMEErrProvisioningRecordInvalid = deviceattest01.ErrProvisioningRecordInvalid
 
 // ACMEDICEPolicy is the policy a DICE alias certificate must meet beyond
 // anchoring: device-signed leaf, firmware measurement, DiceTcbInfo and

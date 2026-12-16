@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/google/go-tpm/tpm2"
 	"github.com/google/go-tpm/tpm2/transport"
 	"github.com/stretchr/testify/require"
 )
@@ -82,14 +83,7 @@ func sweepEachCommandFailure(
 	})
 	require.Greater(t, total, 0, "precondition: the operation must issue at least one TPM command")
 
-	tolerated := make(map[int]bool, len(bestEffort))
-	for _, n := range bestEffort {
-		if n < 0 {
-			n += total + 1
-		}
-		require.True(t, n >= 1 && n <= total, "best-effort command %d is outside the %d commands issued", n, total)
-		tolerated[n] = true
-	}
+	tolerated := bestEffortCommands(t, total, bestEffort)
 
 	for n := 0; n < total; n++ {
 		n := n
@@ -108,5 +102,112 @@ func sweepEachCommandFailure(
 			err := run(ft)
 			require.Error(t, err, "command %d of %d must have its failure propagated, not swallowed", n+1, total)
 		})
+	}
+}
+
+// bestEffortCommands maps the documented best-effort command positions
+// (1-based, or counted from the end when negative) of an operation that
+// issues total commands to the set of 1-based positions they name.
+func bestEffortCommands(t *testing.T, total int, bestEffort []int) map[int]bool {
+	t.Helper()
+	tolerated := make(map[int]bool, len(bestEffort))
+	for _, n := range bestEffort {
+		if n < 0 {
+			n += total + 1
+		}
+		require.True(t, n >= 1 && n <= total, "best-effort command %d is outside the %d commands issued", n, total)
+		tolerated[n] = true
+	}
+	return tolerated
+}
+
+// sweepEachCommandFailureOnOneFixture is sweepEachCommandFailure for an
+// operation that leaves the TPM as it found it, such as a signature: setup
+// builds the fixture once instead of once per command, which on the
+// simulator is most of the sweep's time (every fixture re-creates its RSA
+// primaries).
+//
+// Sharing the fixture keeps each iteration's TPM in the state the first run
+// saw. A faulted run sends no command after the injected fault, so the TPM
+// only ever sees a prefix of a healthy run; what that prefix can leave
+// behind is loaded transient objects and sessions, and those are flushed
+// after every run. Before each fault a healthy run must succeed and issue
+// exactly as many commands as the first one, so a fixture the previous
+// iteration disturbed fails the sweep instead of passing it for the wrong
+// reason.
+func sweepEachCommandFailureOnOneFixture(
+	t *testing.T,
+	setup func(t *testing.T) (transport.TPM, func(transport.TPM) error),
+	bestEffort ...int,
+) {
+	t.Helper()
+
+	inner, run := setup(t)
+	healthy := func(t *testing.T) int {
+		t.Helper()
+		unlimited := &nSendTransport{inner: inner, n: 1 << 30}
+		require.NoError(t, run(unlimited), "precondition: the operation must succeed against a healthy transport")
+		return unlimited.calls
+	}
+
+	total := healthy(t)
+	require.Greater(t, total, 0, "precondition: the operation must issue at least one TPM command")
+	baseline := loadedHandles(t, inner)
+	tolerated := bestEffortCommands(t, total, bestEffort)
+
+	for n := 0; n < total; n++ {
+		n := n
+		name := fmt.Sprintf("failAfterCommand%d", n+1)
+		if tolerated[n+1] {
+			name = fmt.Sprintf("bestEffortCommand%dFailureDoesNotAbort", n+1)
+		}
+		t.Run(name, func(t *testing.T) {
+			require.Equal(t, total, healthy(t), "a healthy run before the fault must issue the same %d commands as the first", total)
+			flushHandlesExcept(t, inner, baseline)
+
+			err := run(&nSendTransport{inner: inner, n: n})
+			flushHandlesExcept(t, inner, baseline)
+			if tolerated[n+1] {
+				require.NoError(t, err, "command %d of %d is documented best-effort and must not abort the operation", n+1, total)
+				return
+			}
+			require.Error(t, err, "command %d of %d must have its failure propagated, not swallowed", n+1, total)
+		})
+	}
+}
+
+// loadedHandles returns the transient objects and the loaded and saved
+// sessions the TPM holds.
+func loadedHandles(t *testing.T, tr transport.TPM) map[tpm2.TPMHandle]bool {
+	t.Helper()
+	held := make(map[tpm2.TPMHandle]bool)
+	for _, kind := range []tpm2.TPMHT{tpm2.TPMHTTransient, tpm2.TPMHTHMACSession, tpm2.TPMHTPolicySession} {
+		resp, err := tpm2.GetCapability{
+			Capability:    tpm2.TPMCapHandles,
+			Property:      uint32(kind) << 24,
+			PropertyCount: 255,
+		}.Execute(tr)
+		require.NoError(t, err)
+		handles, err := resp.CapabilityData.Data.Handles()
+		require.NoError(t, err)
+		// A loaded policy session is listed in the loaded-session range
+		// under its 0x03 handle, so the handles are taken as listed.
+		for _, h := range handles.Handle {
+			held[h] = true
+		}
+	}
+	return held
+}
+
+// flushHandlesExcept flushes every transient object and session the TPM
+// holds that is not in keep.
+func flushHandlesExcept(t *testing.T, tr transport.TPM, keep map[tpm2.TPMHandle]bool) {
+	t.Helper()
+	for h := range loadedHandles(t, tr) {
+		if keep[h] {
+			continue
+		}
+		_, err := tpm2.FlushContext{FlushHandle: h}.Execute(tr)
+		require.NoError(t, err, "flushing handle 0x%08x left by the previous run", uint32(h))
 	}
 }

@@ -258,6 +258,7 @@ func TestKeyLifecycleHandlers_OwnKeyStillReachable(t *testing.T) {
 	for _, route := range crossTenantRoutes() {
 		t.Run(route.name, func(t *testing.T) {
 			h, _ := crossTenantHandlerContext(t)
+			withKeyPolicyStore(t)
 			router := createRouterWithHandler(route.method, route.pattern, route.handler(h))
 
 			w := httptest.NewRecorder()

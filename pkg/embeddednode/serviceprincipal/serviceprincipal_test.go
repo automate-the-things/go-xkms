@@ -15,6 +15,7 @@ package serviceprincipal
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -146,9 +147,24 @@ func TestGrant_IsLeastPrivilegeCopy(t *testing.T) {
 	for _, p := range got {
 		assert.NotContains(t, string(p), "*", "the grant never holds a wildcard")
 	}
+	// Tenant ceremonies read the invited or logging-in account (#2319).
+	assert.Contains(t, Grant(), qrdbsdk.Permission("users:read"))
 
 	got[0] = "admin:*"
 	assert.NotEqual(t, got[0], Grant()[0], "Grant returns a copy")
+}
+
+// TestGrant_UsersPermissionsAreTheWebAuthnCeremonySet asserts the grant's
+// users permissions are exactly those the WebAuthn store's ceremonies call:
+// GetUser/GetUserByEmail (read), CreateUser (create), UpdateUser (update).
+func TestGrant_UsersPermissionsAreTheWebAuthnCeremonySet(t *testing.T) {
+	var users []string
+	for _, p := range Grant() {
+		if strings.HasPrefix(string(p), "users:") {
+			users = append(users, string(p))
+		}
+	}
+	assert.ElementsMatch(t, []string{"users:create", "users:read", "users:update"}, users)
 }
 
 // TestRegisterCeremonyGrant_AuthorizesAdminLookup proves the ceremony grant
