@@ -39,7 +39,10 @@ var (
 	// assign to any tenant. It must not satisfy
 	// errors.Is(err, backend.ErrKeyNotFound): a get-or-create caller would
 	// otherwise create a new key that hides the old one. The operator
-	// assigns the CN to its tenant (legacy_tenant_keys) to clear it.
+	// clears it by assigning the CN to the tenant that created it
+	// (legacy_tenant_keys) or, when the key is the operator's own, by
+	// listing it in operator_keys. Never assign an operator key to a
+	// tenant: that tenant would get full use of it, delete included.
 	ErrUnassignedLegacyKey = errors.New("awskms: key stored before tenant binding is not assigned to a tenant (legacy_tenant_keys)")
 
 	// ErrKeyRetrievalFailed is returned when DescribeKey fails for a reason

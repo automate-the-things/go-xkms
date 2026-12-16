@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -825,10 +826,22 @@ func newKeyRef(attrs *types.KeyAttributes) (keyRef, error) {
 	if err := validateKeyCN(attrs.CN, attrs.TenantID != ""); err != nil {
 		return keyRef{}, err
 	}
-	if attrs.TenantID == "" && (attrs.CN == tenantKeySegment || strings.HasPrefix(attrs.CN, tenantKeySegment+"/")) {
+	if attrs.TenantID == "" && inReservedNamespace(attrs.CN) {
 		return keyRef{}, &errs.Detail{Err: backend.ErrInvalidAttributes, Detail: fmt.Sprintf("key name %s is in the reserved tenant namespace %s/", attrs.CN, tenantKeySegment)}
 	}
 	return keyRef{tenant: attrs.TenantID, cn: attrs.CN}, nil
+}
+
+
+// inReservedNamespace reports whether an unscoped CN names the tenant
+// namespace, compared case-insensitively so a storage backend that folds
+// case cannot map it onto a tenant's record.
+func inReservedNamespace(cn string) bool {
+	if strings.EqualFold(cn, tenantKeySegment) {
+		return true
+	}
+	prefix := tenantKeySegment + "/"
+	return len(cn) >= len(prefix) && strings.EqualFold(cn[:len(prefix)], prefix)
 }
 
 // validateKeyCN refuses a CN that a storage backend or KMS could read as a
@@ -847,7 +860,7 @@ func validateKeyCN(cn string, scoped bool) error {
 		return nil
 	}
 	for _, seg := range strings.Split(cn, "/") {
-		if seg == "." || seg == ".." || (scoped && seg == "") {
+		if seg == "." || seg == ".." || seg == "" {
 			return &errs.Detail{Err: backend.ErrInvalidAttributes, Detail: fmt.Sprintf("key name %q has an empty, \".\" or \"..\" path segment", cn)}
 		}
 	}
@@ -943,8 +956,9 @@ func (b *Backend) readRecord(ctx context.Context, ref keyRef) (keyRef, []byte, m
 	if !ok {
 		return ref, nil, nil, false, b.checkUnassignedLegacy(ctx, ref)
 	}
-	// readRecordAt refuses a record carrying a tenant_id here: legacy is
-	// unscoped, so only a record with no owner passes checkOwner.
+	// readRecordAt refuses a record carrying a tenant_id here with
+	// ErrMetadataStorage, never resolving it: legacy is unscoped, so only a
+	// record with no owner passes checkOwner.
 	data, md, found, err = b.readRecordAt(ctx, legacy)
 	if err != nil || !found {
 		return ref, nil, nil, false, err
@@ -969,6 +983,9 @@ func (b *Backend) checkUnassignedLegacy(ctx context.Context, ref keyRef) error {
 	if _, assigned := b.config.LegacyTenantKeys[ref.cn]; assigned {
 		return nil
 	}
+	if slices.Contains(b.config.OperatorKeys, ref.cn) {
+		return nil // The operator's key: never the tenant's, so not found
+	}
 	bare := keyRef{cn: ref.cn}
 	data, err := storage.GetKey(ctx, b.config.KeyStorage, bare.id())
 	if err != nil {
@@ -985,6 +1002,31 @@ func (b *Backend) checkUnassignedLegacy(ctx context.Context, ref keyRef) error {
 		return nil
 	}
 	return &errs.Detail{Err: ErrUnassignedLegacyKey, Detail: fmt.Sprintf("%s has a record at %s", ref, bare)}
+}
+
+
+// legacyShadowed reports whether the tenant owning an assigned legacy record
+// (scoped) has since created its own key of that name, so the record at the
+// bare CN (bare) is no longer that tenant's key. It holds the lifecycle
+// locks of both IDs, scoped first and bare second as every lifecycle call
+// takes them, so a concurrent create or delete cannot change the answer
+// while it is read.
+func (b *Backend) legacyShadowed(ctx context.Context, scoped, bare keyRef) (bool, error) {
+	lease, err := b.lockLifecycle(ctx, scoped.id())
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = lease.Unlock(ctx) }()
+	bareLease, err := b.lockLifecycle(ctx, bare.id())
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = bareLease.Unlock(ctx) }()
+	shadowed, err := storage.KeyExists(ctx, b.config.KeyStorage, scoped.id())
+	if err != nil {
+		return false, &errs.Joined{Lead: ErrMetadataStorage, Detail: fmt.Sprintf("failed to check key metadata for %s", scoped), Cause: err}
+	}
+	return shadowed, nil
 }
 
 // readRecordAt reads and parses the record stored at ref.id() and checks
@@ -1322,9 +1364,9 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 		if owner := b.config.LegacyTenantKeys[ref.cn]; ref.tenant == "" && owner != "" {
 			if _, bound := metadata[tenantBoundField]; !bound {
 				scoped := keyRef{tenant: owner, cn: ref.cn}
-				shadowed, err := storage.KeyExists(ctx, b.config.KeyStorage, scoped.id())
+				shadowed, err := b.legacyShadowed(ctx, scoped, ref)
 				if err != nil {
-					return nil, &errs.Joined{Lead: ErrMetadataStorage, Detail: fmt.Sprintf("failed to check key metadata for %s", scoped), Cause: err}
+					return nil, err
 				}
 				if shadowed {
 					continue

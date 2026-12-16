@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -525,7 +526,10 @@ func TestTenantIsolation_UnscopedKeyNeverResolvesForTenant(t *testing.T) {
 	}
 	symID := symKey.(*awsKMSSymmetricKey).keyID
 	// Rewrite both records as ones stored before tenant binding: no
-	// tenant_id, no other marker.
+	// tenant_id, no other marker. The operator lists them as its own
+	// (OperatorKeys), so they are no tenant's key: a tenant's lookup of
+	// that name is not found, never ErrUnassignedLegacyKey.
+	f.config.OperatorKeys = []string{sharedCN, sym.CN}
 	for cn, keyID := range map[string]string{sharedCN: asym, sym.CN: symID} {
 		meta, err := json.Marshal(map[string]interface{}{"key_id": keyID, "cn": cn})
 		if err != nil {
@@ -651,6 +655,12 @@ func TestTenantIsolation_CNPathSegmentsRefused(t *testing.T) {
 		{"tenant-a", ""},
 		{"", "a/../" + sharedCN},
 		{"", ".."},
+		{"", "/" + sharedCN},
+		{"", "a//" + sharedCN},
+		{"", sharedCN + "/"},
+		{"", "/" + tenantKeySegment + "/tenant-a/" + sharedCN},
+		{"", strings.ToUpper(tenantKeySegment) + "/tenant-a/" + sharedCN},
+		{"", "Xkms-Tenant"},
 	} {
 		attrs := signingAttrs(tc.tenant)
 		attrs.CN = tc.cn
@@ -724,6 +734,23 @@ func TestTenantIsolation_LegacyTenantKeys(t *testing.T) {
 	if len(owners) != 1 || owners[0] != "tenant-a" {
 		t.Fatalf("ListKeys tenants of %s = %q, want [tenant-a]", sharedCN, owners)
 	}
+	// ListKeys decides the listed tenant under the lifecycle locks of the
+	// tenant's scoped ID and of the bare CN.
+	f.backend.leaseWait = 50 * time.Millisecond
+	for _, id := range []string{keyRef{tenant: "tenant-a", cn: sharedCN}.id(), sharedCN} {
+		held, err := f.backend.lockLifecycle(ctx, id)
+		if err != nil {
+			t.Fatalf("lock %s: %v", id, err)
+		}
+		if _, err := f.backend.ListKeys(ctx); !errors.Is(err, errLifecycleBusy) {
+			t.Errorf("ListKeys while %s is locked: error = %v, want errLifecycleBusy", id, err)
+		}
+		if err := held.Unlock(ctx); err != nil {
+			t.Fatalf("unlock: %v", err)
+		}
+	}
+	f.backend.leaseWait = 0
+
 	// The operator (no tenant) keeps its access to the assigned record.
 	if _, err := f.backend.GetSymmetricKey(ctx, symmetricAttrs("")); err != nil {
 		t.Fatalf("GetSymmetricKey(no tenant) of the assigned legacy key: %v", err)
@@ -868,5 +895,105 @@ func TestTenantIsolation_UnassignedLegacyKeyRefused(t *testing.T) {
 	}
 	if _, err := f.backend.Get(signingAttrs("tenant-b"), backend.FSEXT_PUBLIC_BLOB); !errors.Is(err, backend.ErrFileNotFound) {
 		t.Fatalf("Get(tenant-b, FSEXT_PUBLIC_BLOB) error = %v, want ErrFileNotFound", err)
+	}
+}
+
+
+// A bare record stored before tenant binding that the operator lists in
+// Config.OperatorKeys is the operator's: a tenant's lookup of that name is
+// not found (no ErrUnassignedLegacyKey, which would tell the tenant the
+// name exists), the tenant may create its own key of that name, and the
+// operator's key stays its own.
+func TestTenantIsolation_OperatorKeysNeverTenants(t *testing.T) {
+	f := newTenantFixture(t)
+	ctx := context.Background()
+	opKey, err := f.backend.GenerateSymmetricKey(ctx, symmetricAttrs(""))
+	if err != nil {
+		t.Fatalf("GenerateSymmetricKey(operator): %v", err)
+	}
+	opID := opKey.(*awsKMSSymmetricKey).keyID
+	meta, err := json.Marshal(map[string]interface{}{"key_id": opID, "algorithm": string(types.SymmetricAES256GCM)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.SaveKey(ctx, f.config.KeyStorage, sharedCN, meta); err != nil {
+		t.Fatal(err)
+	}
+	// Unlisted, it is refused as an unassigned legacy key.
+	if _, err := f.backend.GetSymmetricKey(ctx, symmetricAttrs("tenant-a")); !errors.Is(err, ErrUnassignedLegacyKey) {
+		t.Fatalf("GetSymmetricKey(tenant-a) before operator_keys: error = %v, want ErrUnassignedLegacyKey", err)
+	}
+
+	f.config.OperatorKeys = []string{sharedCN}
+	if _, err := f.backend.GetSymmetricKey(ctx, symmetricAttrs("tenant-a")); !errors.Is(err, backend.ErrKeyNotFound) || errors.Is(err, ErrUnassignedLegacyKey) {
+		t.Fatalf("GetSymmetricKey(tenant-a) over an operator key: error = %v, want ErrKeyNotFound only", err)
+	}
+	if _, err := f.backend.GetKey(ctx, signingAttrs("tenant-a")); !errors.Is(err, backend.ErrKeyNotFound) {
+		t.Fatalf("GetKey(tenant-a) over an operator key: error = %v, want ErrKeyNotFound", err)
+	}
+	own, err := f.backend.GenerateSymmetricKey(ctx, symmetricAttrs("tenant-a"))
+	if err != nil {
+		t.Fatalf("GenerateSymmetricKey(tenant-a) beside an operator key: %v", err)
+	}
+	if got := own.(*awsKMSSymmetricKey).keyID; got == opID {
+		t.Fatalf("GenerateSymmetricKey(tenant-a) returned the operator key %s", got)
+	}
+	if err := f.backend.DeleteKey(ctx, symmetricAttrs("tenant-a")); err != nil {
+		t.Fatalf("DeleteKey(tenant-a): %v", err)
+	}
+	if got := f.kms.last(t, "delete"); got == opID {
+		t.Fatal("DeleteKey(tenant-a) deleted the operator key")
+	}
+	got, err := f.backend.GetSymmetricKey(ctx, symmetricAttrs(""))
+	if err != nil || got.(*awsKMSSymmetricKey).keyID != opID {
+		t.Fatalf("GetSymmetricKey(operator) = %v, %v; want the operator key %s", got, err, opID)
+	}
+}
+
+// Config.Validate refuses an OperatorKeys entry that is no valid unscoped
+// key name or that LegacyTenantKeys also assigns to a tenant.
+func TestTenantIsolation_OperatorKeysValidated(t *testing.T) {
+	for _, tc := range []struct {
+		op     []string
+		legacy map[string]string
+	}{
+		{op: []string{""}},
+		{op: []string{"../" + sharedCN}},
+		{op: []string{"/" + sharedCN}},
+		{op: []string{tenantKeySegment + "/tenant-a/" + sharedCN}},
+		{op: []string{sharedCN}, legacy: map[string]string{sharedCN: "tenant-a"}},
+	} {
+		config := &Config{Region: "us-east-1", KeyStorage: storage.New(), CertStorage: storage.New(), OperatorKeys: tc.op, LegacyTenantKeys: tc.legacy}
+		if _, err := NewBackendWithClient(config, &MockKMSClient{}); !errors.Is(err, ErrInvalidConfig) {
+			t.Errorf("NewBackendWithClient(OperatorKeys %q, LegacyTenantKeys %q) error = %v, want ErrInvalidConfig", tc.op, tc.legacy, err)
+		}
+	}
+	config := &Config{Region: "us-east-1", KeyStorage: storage.New(), CertStorage: storage.New(), OperatorKeys: []string{sharedCN}}
+	b, err := NewBackendWithClient(config, &MockKMSClient{})
+	if err != nil {
+		t.Fatalf("NewBackendWithClient(OperatorKeys %q): %v", config.OperatorKeys, err)
+	}
+	_ = b.Close()
+}
+
+// A bare record carrying a tenant_id, at a CN Config.LegacyTenantKeys
+// assigns to that very tenant, is refused with ErrMetadataStorage: it is
+// never resolved for the tenant and never reported as not found.
+func TestTenantIsolation_LegacyRecordWithTenantIDRefused(t *testing.T) {
+	f := newTenantFixture(t)
+	ctx := context.Background()
+	f.config.LegacyTenantKeys = map[string]string{sharedCN: "tenant-a"}
+	for _, owner := range []string{"tenant-a", "tenant-b"} {
+		meta, err := json.Marshal(map[string]interface{}{"key_id": "k-" + owner, "tenant_id": owner, "algorithm": string(types.SymmetricAES256GCM)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := storage.SaveKey(ctx, f.config.KeyStorage, sharedCN, meta); err != nil {
+			t.Fatal(err)
+		}
+		_, err = f.backend.GetSymmetricKey(ctx, symmetricAttrs("tenant-a"))
+		if !errors.Is(err, ErrMetadataStorage) || errors.Is(err, backend.ErrKeyNotFound) {
+			t.Errorf("GetSymmetricKey(tenant-a) over a bare record of %s: error = %v, want ErrMetadataStorage", owner, err)
+		}
 	}
 }
