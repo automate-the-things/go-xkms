@@ -166,6 +166,34 @@ func TestHandleIssueEKCertificate_Error(t *testing.T) {
 }
 
 // --- HandleIssueAKCertificate ---
+//
+// Owner ruling 2026 (#3013) disabled the standalone AK certificate command:
+// POST /api/v1/ca/tcg/ak is no longer registered. Each case below sends the
+// request the handler used to serve through the real router and asserts the
+// route answers as an absent route does, whatever the CA and body.
+
+// assertAKRouteAbsent serves POST /api/v1/ca/tcg/ak with body against a
+// server over ca, and asserts the status equals the one an unregistered
+// sibling path receives, a 404 or 405.
+func assertAKRouteAbsent(t *testing.T, ca any, body string) {
+	t.Helper()
+	const tenantID = "tenant-a"
+	rbac := &routeAuthzRecordingClient{allowResource: "certs", allowAction: "issue"}
+	server := newGatedRouteServer(t, rbac, tenantScopedAuthenticator{tenantID: tenantID}, ca, tenantID)
+
+	serve := func(path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		w := httptest.NewRecorder()
+		server.server.Handler.ServeHTTP(w, req)
+		return w
+	}
+
+	absent := serve("/api/v1/ca/tcg/no-such-verb")
+	got := serve("/api/v1/ca/tcg/ak")
+	assert.Contains(t, []int{http.StatusNotFound, http.StatusMethodNotAllowed}, got.Code)
+	assert.Equal(t, absent.Code, got.Code)
+	assert.NotContains(t, got.Body.String(), "ak-cert")
+}
 
 func TestHandleIssueAKCertificate_Success(t *testing.T) {
 	mock := &mockTCGCAServicer{
@@ -174,79 +202,30 @@ func TestHandleIssueAKCertificate_Success(t *testing.T) {
 			SerialNumber:   "200",
 		},
 	}
-	h := newTestTCGCAHandlers(mock)
-
-	body := `{"common_name":"device1","public_key":"ZGF0YQ=="}`
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/ca/tcg/ak",
-		strings.NewReader(body))
-	w := httptest.NewRecorder()
-
-	h.HandleIssueAKCertificate(w, req)
-
-	assert.Equal(t, http.StatusCreated, w.Code)
+	assertAKRouteAbsent(t, mock, `{"common_name":"device1","public_key":"ZGF0YQ=="}`)
 }
 
 func TestHandleIssueAKCertificate_NotSupported(t *testing.T) {
-	h := NewCAHandlers(&mockCAServicer{}, slog.Default())
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/ca/tcg/ak",
-		strings.NewReader(`{"common_name":"d1","public_key":"ZGF0YQ=="}`))
-	w := httptest.NewRecorder()
-
-	h.HandleIssueAKCertificate(w, req)
-
-	assert.Equal(t, http.StatusNotImplemented, w.Code)
+	assertAKRouteAbsent(t, &mockCAServicer{}, `{"common_name":"d1","public_key":"ZGF0YQ=="}`)
 }
 
 func TestHandleIssueAKCertificate_InvalidJSON(t *testing.T) {
-	h := newTestTCGCAHandlers(&mockTCGCAServicer{})
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/ca/tcg/ak",
-		strings.NewReader(`{bad`))
-	w := httptest.NewRecorder()
-
-	h.HandleIssueAKCertificate(w, req)
-
-	assert.Equal(t, http.StatusBadRequest, w.Code)
+	assertAKRouteAbsent(t, &mockTCGCAServicer{}, `{bad`)
 }
 
 func TestHandleIssueAKCertificate_MissingCommonName(t *testing.T) {
-	h := newTestTCGCAHandlers(&mockTCGCAServicer{})
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/ca/tcg/ak",
-		strings.NewReader(`{"common_name":"","public_key":"ZGF0YQ=="}`))
-	w := httptest.NewRecorder()
-
-	h.HandleIssueAKCertificate(w, req)
-
-	assert.Equal(t, http.StatusBadRequest, w.Code)
+	assertAKRouteAbsent(t, &mockTCGCAServicer{}, `{"common_name":"","public_key":"ZGF0YQ=="}`)
 }
 
 func TestHandleIssueAKCertificate_MissingPublicKey(t *testing.T) {
-	h := newTestTCGCAHandlers(&mockTCGCAServicer{})
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/ca/tcg/ak",
-		strings.NewReader(`{"common_name":"device1"}`))
-	w := httptest.NewRecorder()
-
-	h.HandleIssueAKCertificate(w, req)
-
-	assert.Equal(t, http.StatusBadRequest, w.Code)
+	assertAKRouteAbsent(t, &mockTCGCAServicer{}, `{"common_name":"device1"}`)
 }
 
 func TestHandleIssueAKCertificate_Error(t *testing.T) {
 	mock := &mockTCGCAServicer{
 		issueAKErr: errors.New("ak failed"),
 	}
-	h := newTestTCGCAHandlers(mock)
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/ca/tcg/ak",
-		strings.NewReader(`{"common_name":"d1","public_key":"ZGF0YQ=="}`))
-	w := httptest.NewRecorder()
-
-	h.HandleIssueAKCertificate(w, req)
-
-	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assertAKRouteAbsent(t, mock, `{"common_name":"d1","public_key":"ZGF0YQ=="}`)
 }
 
 // --- HandleSignTCGCSR ---

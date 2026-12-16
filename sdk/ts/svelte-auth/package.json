@@ -22,18 +22,18 @@
     "test:coverage": "vitest run --coverage"
   },
   "peerDependencies": {
-    "svelte": "^5.0.0",
-    "@go-xkms/sdk": "*"
+    "@go-xkms/sdk": "*",
+    "svelte": "^5.0.0"
   },
   "devDependencies": {
     "@go-xkms/sdk": "file:..",
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
     "@testing-library/svelte": "^5.0.0",
     "@vitest/coverage-v8": "^5.1.2",
-    "jsdom": "^25.0.0",
-    "svelte": "^5.55.5",
-    "svelte-check": "^4.0.0",
-    "typescript": "^5.7.0",
+    "jsdom": "^31.0.1",
+    "svelte": "^5.61.0",
+    "svelte-check": "^4.7.9",
+    "typescript": "^6.0.3",
     "vite": "^8.4.2",
     "vitest": "^5.1.2"
   }
