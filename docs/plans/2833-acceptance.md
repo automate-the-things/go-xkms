@@ -15,14 +15,14 @@ ceremony is logged.
 
 | # | Item | Status | Evidence |
 |---|---|---|---|
-| 1 | CA issuance (certificate signing) by a quorum of key shares | TODO | |
-| 2 | Shares held by named share holders | TODO | |
-| 3 | Under the deployment's custody rule (threshold and holders configured) | TODO | |
-| 4 | Share refresh (same key, new shares, same holders) | TODO | |
-| 5 | Resharing on membership change | TODO | |
-| 6 | Every ceremony recorded in the transparency log | TODO | |
-| 7 | In every suite go-frost supports | TODO | |
+| 1 | CA issuance (certificate signing) by a quorum of key shares | done (library) | `threshold.Authority.IssueCertificate`; `TestIssueCertificateQuorum` |
+| 2 | Shares held by named share holders | done (in-process) | `CustodyRule.Holders`, `Share.Holder`; holder share storage/transport TODO |
+| 3 | Under the deployment's custody rule (threshold and holders configured) | partial | `CustodyRule` + `TestCustodyRuleValidate`; deployment config wiring TODO |
+| 4 | Share refresh (same key, new shares, same holders) | done | `Authority.Refresh`; `TestRefreshReplacesShares` |
+| 5 | Resharing on membership change | partial | removal + threshold raise: `Authority.Reshare`; adding a holder / lowering threshold TODO (go-frost repairable) |
+| 6 | Every ceremony recorded in the transparency log | partial | every ceremony appends to `CeremonyLog`, fail closed (`TestCeremonyLogFailureDiscardsOutput`); adapter to the transparency-log row's log TODO |
+| 7 | In every suite go-frost supports | done (signing) | `TestSignEverySuite`, `TestReshareRemovedHolderSignsNothing` over `threshold.Suites`; X.509 only Ed25519 (no OID for the others) |
 | 8 | A quorum of whole keys for suites with no threshold scheme | TODO | |
-| 9 | Acceptance: a certificate issues with a quorum and not with one fewer | TODO | |
-| 10 | Acceptance: after resharing a removed holder's share signs nothing | TODO | |
-| 11 | Acceptance: each ceremony is logged | TODO | |
+| 9 | Acceptance: a certificate issues with a quorum and not with one fewer | done (library) | `TestIssueCertificateQuorum`, `TestSignEverySuite` |
+| 10 | Acceptance: after resharing a removed holder's share signs nothing | done (library) | `TestReshareRemovedHolderSignsNothing` (refused, and cryptographically fails) |
+| 11 | Acceptance: each ceremony is logged | done (library) | `TestKeygenIsLogged`, ceremony records asserted in every test |
