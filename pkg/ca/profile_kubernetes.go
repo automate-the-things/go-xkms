@@ -452,15 +452,21 @@ type kubernetesClientProfile struct {
 //     The API server's x509 authenticator reads only CN and O, never OU, so
 //     OU[0] keeps the tenant for go-xkms (revocation, audit), not for the
 //     cluster.
-//   - Issuer: a cluster CA of the issuing tenant, never the CA's own key
-//     (checkKubernetesIssuer, ErrKubernetesIssuer). What stops one
+//   - Issuer: a cluster or front-proxy CA of the issuing tenant, never the
+//     CA's own key and never a serving CA (checkKubernetesIssuer,
+//     checkKubernetesRole, ErrKubernetesIssuer). The issuer must have been
+//     issued by this CA for the request's tenant, be unexpired and
+//     unrevoked, and carry its role as a certificate policy. What stops one
 //     tenant's certificate from authenticating to another tenant's cluster
 //     is that each cluster trusts only its own cluster CA, and that CA
 //     signs for its tenant only (docs/kubernetes-pki).
 //   - Reserved identities: a user or group in the system: or kubeadm:
-//     namespace
-//     (IsKubernetesReservedIdentity) is refused unless the issuer grants
-//     SignOptions.KubernetesReservedIdentity (ErrKubernetesReservedIdentity).
+//     namespace (IsKubernetesReservedIdentity), and every certificate a
+//     front-proxy CA issues, is refused unless the issuer grants
+//     SignOptions.KubernetesReservedIdentity (ErrKubernetesReservedIdentity),
+//     and lives at most kubernetesReservedMaxLifetime
+//     (ErrValidityExceedsProfile): the API server checks no revocation of
+//     client certificates.
 //   - No subject alternative name, and no issuer extension that replaces
 //     the key usage, extended key usage or basic constraints
 //     (ErrKubernetesProfileExtension).
@@ -587,10 +593,12 @@ type kubernetesServingProfile struct {
 //     (CallerSANProfile), never the CSR; at least one; URI and email names
 //     are refused. The profile does not bind the names to a cluster: each
 //     cluster's serving CA is the only issuer of that cluster's serving
-//     certificates, and a client of the cluster trusts only it
-//     (docs/kubernetes-pki).
-//   - Issuer: a cluster CA of the issuing tenant, never the CA's own key
-//     (checkKubernetesIssuer, ErrKubernetesIssuer).
+//     certificates, and a client of the cluster trusts only it; keeping
+//     one serving CA per cluster is the operator's (docs/kubernetes-pki).
+//   - Issuer: a cluster or serving CA of the issuing tenant, never the CA's
+//     own key and never a front-proxy CA (checkKubernetesIssuer,
+//     checkKubernetesRole, ErrKubernetesIssuer); the issuer checks are the
+//     client profile's.
 //   - No issuer extension that replaces the key usage, extended key usage
 //     or basic constraints (ErrKubernetesProfileExtension).
 //   - Keys: kubernetesKeyPolicy.
