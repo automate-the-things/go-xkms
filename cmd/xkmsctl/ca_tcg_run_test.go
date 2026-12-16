@@ -35,18 +35,12 @@ func TestCATCGIssueEKCmd_Run(t *testing.T) {
 	}
 }
 
+// TestCATCGIssueAKCmd_Run pins owner ruling 2026 (#3013): issue-ak has no
+// Run closure any more; "ca tcg issue-ak" is an unknown command.
 func TestCATCGIssueAKCmd_Run(t *testing.T) {
 	withGlobalConfig(t, newUserErrorConfig("text"))
-	oldPub := tcgPubFile
-	tcgPubFile = ""
-	defer func() { tcgPubFile = oldPub }()
 
-	code := captureExit(t, func() {
-		caTCGIssueAKCmd.Run(caTCGIssueAKCmd, nil)
-	})
-	if code != 1 {
-		t.Errorf("expected exit code 1, got %d", code)
-	}
+	assertIssueAKUnknown(t)
 }
 
 func TestCATCGSignCSRCmd_Run(t *testing.T) {

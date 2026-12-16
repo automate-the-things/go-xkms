@@ -2494,8 +2494,17 @@ const (
 	KeyCustodyExportable
 
 	// KeyCustodyNonExportable is an explicit answer that the private half
-	// cannot leave the backend and never could.
+	// cannot leave the backend and never could, and that the backend holds
+	// it in hardware it has evidence of (for PKCS#11, a slot the module
+	// flags CKF_HW_SLOT).
 	KeyCustodyNonExportable
+
+	// KeyCustodySoftwareNonExportable is an explicit answer that the
+	// backend refuses to let the private half out, and never did, but holds
+	// it in software, or has no evidence of hardware: a software PKCS#11
+	// token such as SoftHSM. A caller that needs the key in hardware
+	// refuses it.
+	KeyCustodySoftwareNonExportable
 )
 
 // String names c.
@@ -2505,6 +2514,8 @@ func (c KeyCustody) String() string {
 		return "exportable"
 	case KeyCustodyNonExportable:
 		return "non-exportable"
+	case KeyCustodySoftwareNonExportable:
+		return "software-non-exportable"
 	}
 	return "unknown"
 }

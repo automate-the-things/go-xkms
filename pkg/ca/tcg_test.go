@@ -1699,6 +1699,10 @@ func TestIssueEKAndAKCertificate_RecordTheIssuingTenant(t *testing.T) {
 	require.NoError(t, err)
 	requireRecordedTenant(t, ca, ekDER, "tenant-a")
 
+	// The direct AK route is refused: a DER public key is no residency proof.
+	_, err = ca.IssueAKCertificateRaw(context.Background(), "ak-tenant", "Test Org", pubDER, "tenant-b")
+	require.ErrorIs(t, err, ErrTCGAKResidencyRequired)
+
 	// The AK is signed by the issuance step CompleteAKActivation runs once
 	// residency is proven (the direct AK route is refused, go-xkms#2859).
 	akCert, err := ca.issueAKCertificate(context.Background(), &CertificateRequest{

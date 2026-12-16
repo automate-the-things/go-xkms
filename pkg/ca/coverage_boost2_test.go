@@ -258,7 +258,7 @@ func TestIssueAKCertificateRaw_SoftwareKeyRefused_B2(t *testing.T) {
 func TestIssueAKCertificateRaw_InvalidDER_B2(t *testing.T) {
 	ca := createTestCAForTCG(t)
 	_, err := ca.IssueAKCertificateRaw(context.Background(), "test-ak", "Test Org", []byte("bad"), testTenant)
-	assert.Error(t, err)
+	assert.ErrorIs(t, err, ErrTCGAKResidencyRequired)
 }
 
 // =============================================================================
