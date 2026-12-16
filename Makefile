@@ -1654,7 +1654,7 @@ test-enclaveprovider-swtpm:
 # the module at runtime), which the `test` CI job already installs as an
 # unconditional cgo dependency of the module graph.
 PKCS11_TAGGED_TAGS := $(TEST_TAGS) pkcs11
-PKCS11_TAGGED_PKGS := ./pkg/backend/pkcs11/... ./pkg/pkcs11strategy/... ./pkg/embeddednode/... ./pkg/factor/pkcs11/... ./pkg/pivcert/pkcs11/... ./pkg/crypto/rand/... ./pkg/storage/hardware/...
+PKCS11_TAGGED_PKGS := ./pkg/backend/pkcs11/... ./pkg/keyprovider/dispersal/... ./pkg/pkcs11strategy/... ./pkg/embeddednode/... ./pkg/factor/pkcs11/... ./pkg/pivcert/pkcs11/... ./pkg/crypto/rand/... ./pkg/storage/hardware/...
 
 .PHONY: test-pkcs11-tagged
 ## test-pkcs11-tagged: Run the pkcs11-tag-gated unit suites against SoftHSM2
@@ -3029,16 +3029,24 @@ INTEGRATION_DEV_IMAGE = go-xkms-dev:$(XKMS_IMAGE_TAG)
 # <image>=<digest ref> pairs `ci-registry.sh handoff find` printed, makes
 # integration-images pull those images instead of building them. An image
 # with no pair (a miss, or any local run) is built, as before.
-INTEGRATION_DEV_INPUTS = $(TOOLCHAIN_INPUTS) $(DEVCONTAINER_COMPOSE) $(DEVCONTAINER_DIR)/compose.ci.yaml
-INTEGRATION_DEV_TAG = $(shell { cat $(INTEGRATION_DEV_INPUTS); printf 'GO_IMAGE=%s\n' '$(GO_IMAGE)'; } | sha256sum | cut -c1-16)
+# it-compose-part prints the part of compose.yaml that defines one service:
+# everything above `services:` (the project name and the shared anchors a
+# service merges) and that service's own block. A content tag hashes this and
+# not the whole file, so a change to another service's definition does not
+# rename, and rebuild, an image it does not touch: until this, every edit of
+# compose.yaml renamed all three images, and each merge queue run rebuilt them
+# (20 minutes and more) until a push to main published the new names.
+it-compose-part = awk -v s='$(1)' 'BEGIN { head = 1 } /^services:/ { head = 0; print; next } head { print; next } /^[A-Za-z]/ { on = 0 } /^  [A-Za-z0-9_.-]+:/ { on = ($$1 == s ":") } on { print }' $(DEVCONTAINER_COMPOSE)
+INTEGRATION_DEV_INPUTS = $(TOOLCHAIN_INPUTS) $(DEVCONTAINER_DIR)/compose.ci.yaml
+INTEGRATION_DEV_TAG = $(shell { cat $(INTEGRATION_DEV_INPUTS); $(call it-compose-part,devcontainer); printf 'GO_IMAGE=%s\n' '$(GO_IMAGE)'; } | sha256sum | cut -c1-16)
 INTEGRATION_DEV_CI_IMAGE = go-xkms-ci-dev:$(INTEGRATION_DEV_TAG)
 INTEGRATION_SOFTHSM_APK_SUM ?=
 INTEGRATION_SWTPM_APK_SUM ?=
-INTEGRATION_SOFTHSM_INPUTS = test/docker/softhsm/Dockerfile test/docker/softhsm/softhsm2.conf scripts/apk-mirror.sh scripts/build-softhsm.sh $(DEVCONTAINER_COMPOSE)
-INTEGRATION_SWTPM_INPUTS = test/docker/swtpm/Dockerfile scripts/apk-mirror.sh $(DEVCONTAINER_COMPOSE)
-INTEGRATION_SOFTHSM_CI_IMAGE = go-xkms-ci-softhsm:$(shell { cat $(INTEGRATION_SOFTHSM_INPUTS); \
+INTEGRATION_SOFTHSM_INPUTS = test/docker/softhsm/Dockerfile test/docker/softhsm/softhsm2.conf scripts/apk-mirror.sh scripts/build-softhsm.sh
+INTEGRATION_SWTPM_INPUTS = test/docker/swtpm/Dockerfile scripts/apk-mirror.sh
+INTEGRATION_SOFTHSM_CI_IMAGE = go-xkms-ci-softhsm:$(shell { cat $(INTEGRATION_SOFTHSM_INPUTS); $(call it-compose-part,softhsm); \
 	$(if $(INTEGRATION_SOFTHSM_APK_SUM),printf 'APK_INDEX_SUM=%s\n' '$(INTEGRATION_SOFTHSM_APK_SUM)';) } | sha256sum | cut -c1-16)
-INTEGRATION_SWTPM_CI_IMAGE = go-xkms-ci-swtpm:$(shell { cat $(INTEGRATION_SWTPM_INPUTS); \
+INTEGRATION_SWTPM_CI_IMAGE = go-xkms-ci-swtpm:$(shell { cat $(INTEGRATION_SWTPM_INPUTS); $(call it-compose-part,swtpm); \
 	$(if $(INTEGRATION_SWTPM_APK_SUM),printf 'APK_INDEX_SUM=%s\n' '$(INTEGRATION_SWTPM_APK_SUM)';) } | sha256sum | cut -c1-16)
 INTEGRATION_CONTENT_TAGS = $(INTEGRATION_DEV_CI_IMAGE) $(INTEGRATION_SOFTHSM_CI_IMAGE) $(INTEGRATION_SWTPM_CI_IMAGE)
 INTEGRATION_CONTENT_REFS ?=

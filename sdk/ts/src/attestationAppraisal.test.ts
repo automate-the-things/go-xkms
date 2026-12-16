@@ -26,6 +26,7 @@ import type { AppraiseAttestationQuoteRequest, AttestationEndorsement } from './
 const BASE = 'https://xkms.example.com';
 const ENDORSEMENTS = `${BASE}/api/v1/attestation/endorsements`;
 const REFERENCE_VALUES = `${BASE}/api/v1/attestation/reference-values`;
+const REFERENCE_VALUES_ENTRY = `${BASE}/api/v1/attestation/reference-values/entry`;
 
 function make(fake: ReturnType<typeof newFakeFetch>) {
   return createClient({ baseURL: BASE, fetch: fake.fetch, token: () => 'tk' });
@@ -66,7 +67,7 @@ describe('AttestationAppraisalClient (wire contract)', () => {
     fake.respond({ status: 204 });
     await c.attestation.deleteEndorsement('ak ca/1');
     expect(fake.calls[3]?.method).toBe('DELETE');
-    expect(fake.calls[3]?.url).toBe(`${ENDORSEMENTS}/ak%20ca%2F1`);
+    expect(fake.calls[3]?.url).toBe(`${ENDORSEMENTS}?name=ak%20ca%2F1`);
   });
 
   it('stores, gets, lists and deletes reference values', async () => {
@@ -79,9 +80,9 @@ describe('AttestationAppraisalClient (wire contract)', () => {
     expect(fake.calls[0]?.url).toBe(REFERENCE_VALUES);
     expect(fake.calls[0]?.body).toEqual({ name: 'golden', signed_corim: 'AAEC', repository: 'acme/app' });
 
-    const got = await c.attestation.getReferenceValues('golden');
+    const got = await c.attestation.getReferenceValues('fw 1');
     expect(fake.calls[1]?.method).toBe('GET');
-    expect(fake.calls[1]?.url).toBe(`${REFERENCE_VALUES}/golden`);
+    expect(fake.calls[1]?.url).toBe(`${REFERENCE_VALUES_ENTRY}?name=fw%201`);
     expect(got.pcr_indices).toEqual([0, 4, 7]);
 
     fake.respond({ body: { reference_values: [golden] } });
@@ -90,9 +91,9 @@ describe('AttestationAppraisalClient (wire contract)', () => {
     expect(listed.reference_values[0]?.manifest_id).toBe('m-1');
 
     fake.respond({ status: 204 });
-    await c.attestation.deleteReferenceValues('golden');
+    await c.attestation.deleteReferenceValues('a/b');
     expect(fake.calls[3]?.method).toBe('DELETE');
-    expect(fake.calls[3]?.url).toBe(`${REFERENCE_VALUES}/golden`);
+    expect(fake.calls[3]?.url).toBe(`${REFERENCE_VALUES_ENTRY}?name=a%2Fb`);
   });
 
   it('appraises a quote with a POST of the evidence', async () => {

@@ -201,29 +201,18 @@ func (ca *CA) IssueEKCertificateRaw(ctx context.Context, commonName, organizatio
 	return cert.Raw, nil
 }
 
-// IssueAKCertificateRaw issues an AK certificate using primitive types.
-// pubDER is DER-encoded public key bytes. tenantID is the caller's tenant.
+// IssueAKCertificateRaw is the direct AK certificate route over primitive
+// types (REST, gRPC, MCP and the transports reach it). It is refused with
+// ErrTCGAKResidencyRequired, as IssueAKCertificate is: a DER public key is
+// no proof that the key is resident in a TPM, and an AK certificate's TCG
+// residency OIDs may be signed only after credential activation against a
+// verified EK (BeginAKActivation, CompleteAKActivation).
 // Thread-safe: Yes
-func (ca *CA) IssueAKCertificateRaw(ctx context.Context, commonName, organization string, pubDER []byte, tenantID string) (certDER []byte, err error) {
-	pubKey, err := x509.ParsePKIXPublicKey(pubDER)
-	if err != nil {
-		return nil, &errs.Wrapped{Msg: "parse AK public key", Err: err}
+func (ca *CA) IssueAKCertificateRaw(_ context.Context, _, _ string, _ []byte, _ string) (certDER []byte, err error) {
+	if !ca.initialized.Load() {
+		return nil, ErrNotInitialized
 	}
-
-	request := &CertificateRequest{
-		Subject: Subject{
-			CommonName:   commonName,
-			Organization: organization,
-		},
-		TenantID: tenantID,
-	}
-
-	cert, err := ca.IssueAKCertificate(ctx, request, pubKey)
-	if err != nil {
-		return nil, err
-	}
-
-	return cert.Raw, nil
+	return nil, ErrTCGAKResidencyRequired
 }
 
 // SignTCGCSRIDevIDRaw is the direct TCG-CSR-IDEVID signing route. It is
