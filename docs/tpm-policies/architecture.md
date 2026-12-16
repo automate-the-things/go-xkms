@@ -421,12 +421,20 @@ inside its own container.
     ID `_instance-<name>` (a tenant ID with that prefix, or `_generations`,
     is refused; the tenant methods refuse the prefix too), its own state
     directory and state key, and its own user (`InstanceSpec.RunAs`): not
-    root, not the manager's own user (`ErrRunAsShared`), and not a user
-    another instance's state directory belongs to. The state directory's
-    owner binds the name to its user, so a later start as a different user
-    is refused before anything is created. The user owns its 0700 state
-    directory and a private 0700 socket directory; their parents get search
-    access only. A state or run directory or ID containing a comma is
+    root, not the manager's own user or group (`ErrRunAsShared`), and not a
+    user another instance is bound to. The generation record binds the name
+    to its user, so a later start as a different user is refused before
+    anything is created, and a start of a running instance as another user
+    is refused with `ErrRunAsConflict`. The user owns a private 0700 socket
+    directory, and its 0700 state directory only while its process runs:
+    from each exit until the next start has checked the state, the manager
+    owns it (it is parked). Once a named instance has started, the shared
+    parents (the vTPM state and run directories) are 0711, search access
+    only: they list nothing, and each tenant's 0600 socket and 0700 state
+    directory are what keep it private. A tenant scope named
+    `_instance-<name>` is refused by the policy service
+    (`ErrReservedScope`), so a tenant never shares an instance's state key.
+    A state or run directory or ID containing a comma is
     refused, since it would split swtpm's options. Named instances are not
     supported on Windows (`ErrRunAsUnsupported`). It runs in one of
     two modes: `server` (a command socket; swtpm initializes the TPM) or
@@ -435,17 +443,32 @@ inside its own container.
     instance in the other mode is refused with `ErrModeConflict`.
   - State files and sockets are created 0600.
   - **Generations (named instances):** every exit of a named instance's
-    process, a stop or a crash, records the next generation and the SHA-256
-    digest of the state it left (a private store,
-    `<data>/vtpm/_generations/<id>.json`). The instance ID stays held until
-    that record is written, and a start after a failed restart reports the
-    failure. The digest refuses a link or other non-regular entry in the
-    state directory and a state file over 16 MiB. Tenant vTPMs keep no
-    record, so state written before records existed still starts.
-    A start over state whose digest differs from the record (a swapped
-    older state file), over state with no record, or with a record whose
-    state is gone is refused with `*StateMismatchError`; a record that
-    cannot be read refuses the start with `*GenerationError`.
+    process, a stop or a crash, parks the state directory and records the
+    next generation, the instance's user and the SHA-256 digest of the state
+    it left (a manager-only 0700 store,
+    `<data>/vtpm/_generations/<id>.json`), authenticated by an HMAC-SHA256
+    under a key derived from the instance's state key, which is sealed under
+    `vtpm-state`. The instance ID stays held until that record is written,
+    and a start after a failed restart reports the failure. The digest
+    refuses a link or other non-regular entry in the state directory and a
+    state file over 16 MiB. Tenant vTPMs keep no record, so state written
+    before records existed still starts. A start unseals the key first, then
+    checks the record and the parked state, and hands the directory to the
+    instance's user just before swtpm starts. A start over state whose digest
+    differs from the record (an older state file swapped in while the
+    instance was stopped), over state with no record, or with a record
+    whose state is gone is refused with `*StateMismatchError`; a record that
+    cannot be read, does not carry its MAC (`ErrRecordNotAuthentic`) or
+    names another user refuses the start with `*GenerationError`.
+    **What the record does not stop:** it is not a monotonic counter.
+    Restoring the state directory and its record together from an older
+    copy (a disk or backup restore) is not detected, since both were
+    written by the manager. While the process runs, its own user, and in
+    `qemu` mode the QEMU client of the control socket (which can also set
+    swtpm's state blobs), can replace the state, and the next exit records
+    whatever the process left: the instance's user and its QEMU client are
+    trusted with that instance's state. The record detects changes made
+    outside a running instance by anyone without the sealed key.
 - **State key:** a random 32 bytes created when the tenant's scope is created,
   and sealed under `vtpm-state`, a named policy in the system scope. It is
   stored in the system scope's storage and unsealed by the node at start. A
@@ -453,6 +476,9 @@ inside its own container.
   handled by updating `vtpm-state` rather than by losing the vTPMs. A named
   instance's key is sealed the same way by
   `Service.EnsureInstanceStateKey(name)`, under the ID `_instance-<name>`.
+  A retry replaces a key whose sealed blobs were never both written, and
+  refuses (`ErrStateKeyUnbound`) a key whose blobs survive but whose policy
+  binding is gone, since state may be encrypted under it.
   On a host boot outside the policy the key does not unseal, and the start
   fails with a typed error (`*SecretsError`, or `*vtpm.StateKeyError` from
   the Manager).
