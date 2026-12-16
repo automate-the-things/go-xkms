@@ -1413,6 +1413,15 @@ func (s *TestXKMSService) PairDevice(_ context.Context, _ *xkms.PairDeviceReques
 func (s *TestXKMSService) RevokeDevice(_ context.Context, _ string) error {
 	return ErrNotImplemented
 }
+func (s *TestXKMSService) ShareDevice(_ context.Context, _, _ string) error {
+	return ErrNotImplemented
+}
+func (s *TestXKMSService) UnshareDevice(_ context.Context, _, _ string) error {
+	return ErrNotImplemented
+}
+func (s *TestXKMSService) SyncDevices(_ context.Context) (*transport.SyncDevicesResponse, error) {
+	return nil, ErrNotImplemented
+}
 
 // UpdateTenantEntitlements updates a tenant's feature entitlements. No-op in the
 // in-memory test service; satisfies the transport.XKMSServicer interface.

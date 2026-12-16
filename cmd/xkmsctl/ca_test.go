@@ -628,6 +628,15 @@ func (m *mockCAClient) PairDevice(_ context.Context, _ *transport.PairDeviceRequ
 func (m *mockCAClient) RevokeDevice(_ context.Context, _ string) error {
 	return nil
 }
+func (m *mockCAClient) ShareDevice(_ context.Context, _, _ string) error {
+	return nil
+}
+func (m *mockCAClient) UnshareDevice(_ context.Context, _, _ string) error {
+	return nil
+}
+func (m *mockCAClient) SyncDevices(_ context.Context) (*transport.SyncDevicesResponse, error) {
+	return nil, nil
+}
 
 func (m *mockCAClient) UpdateTenantEntitlements(_ context.Context, _ *transport.UpdateTenantEntitlementsRequest) (*transport.UpdateTenantEntitlementsResponse, error) {
 	return nil, nil

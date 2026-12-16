@@ -162,3 +162,60 @@ func (s *XKMSService) PairDevice(ctx context.Context, req *transport.PairDeviceR
 func (s *XKMSService) RevokeDevice(ctx context.Context, deviceID string) error {
 	return s.DeviceRevoke(ctx, deviceID)
 }
+
+// ShareDevice is DeviceShare: it grants subject use of the caller's tenant's
+// device deviceID, gated on device:share. Implements
+// transport.DeviceServicer.
+func (s *XKMSService) ShareDevice(ctx context.Context, deviceID, subject string) error {
+	return s.DeviceShare(ctx, deviceID, subject)
+}
+
+// UnshareDevice is DeviceUnshare: it withdraws subject's use of the caller's
+// tenant's device deviceID, gated on device:share. Implements
+// transport.DeviceServicer.
+func (s *XKMSService) UnshareDevice(ctx context.Context, deviceID, subject string) error {
+	return s.DeviceUnshare(ctx, deviceID, subject)
+}
+
+// SyncDevices is DeviceSync on the transport wire shape: the caller's
+// tenant's device records with their shares, gated on device:sync, an empty
+// list for none. Implements transport.DeviceServicer.
+func (s *XKMSService) SyncDevices(ctx context.Context) (*transport.SyncDevicesResponse, error) {
+	devices, err := s.DeviceSync(ctx)
+	if err != nil {
+		return nil, err
+	}
+	resp := &transport.SyncDevicesResponse{Devices: make([]transport.DeviceRecord, 0, len(devices))}
+	for _, device := range devices {
+		if device == nil {
+			continue
+		}
+		resp.Devices = append(resp.Devices, deviceRecordToTransport(device))
+	}
+	return resp, nil
+}
+
+// deviceRecordToTransport is a registry record on the transport wire shape,
+// with copies of its identity key, revocation time and shares.
+func deviceRecordToTransport(device *devicereg.Device) transport.DeviceRecord {
+	record := transport.DeviceRecord{
+		ID:                         device.ID,
+		Name:                       device.Name,
+		IdentityKey:                append([]byte(nil), device.IdentityKey...),
+		AttestationProtocolVersion: device.AttestationProtocolVersion,
+		PairedAt:                   device.PairedAt,
+		PairedBy:                   device.PairedBy,
+	}
+	if device.RevokedAt != nil {
+		revokedAt := *device.RevokedAt
+		record.RevokedAt = &revokedAt
+	}
+	for _, share := range device.Shares {
+		record.Shares = append(record.Shares, transport.DeviceShare{
+			Subject:  share.Subject,
+			SharedAt: share.SharedAt,
+			SharedBy: share.SharedBy,
+		})
+	}
+	return record
+}

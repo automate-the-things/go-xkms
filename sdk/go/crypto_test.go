@@ -1004,6 +1004,15 @@ func (n *noopClient) PairDevice(_ context.Context, _ *transport.PairDeviceReques
 func (n *noopClient) RevokeDevice(_ context.Context, _ string) error {
 	return nil
 }
+func (n *noopClient) ShareDevice(_ context.Context, _, _ string) error {
+	return nil
+}
+func (n *noopClient) UnshareDevice(_ context.Context, _, _ string) error {
+	return nil
+}
+func (n *noopClient) SyncDevices(_ context.Context) (*transport.SyncDevicesResponse, error) {
+	return nil, nil
+}
 func (n *noopClient) UpdateTenantEntitlements(_ context.Context, _ *transport.UpdateTenantEntitlementsRequest) (*transport.UpdateTenantEntitlementsResponse, error) {
 	return nil, nil
 }
