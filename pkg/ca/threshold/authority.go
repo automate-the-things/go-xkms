@@ -308,6 +308,14 @@ func (a *Authority) Refresh(ctx context.Context, shares []*Share) (map[string]*S
 // new shares are the sums, so they lie on a new polynomial whose constant
 // term is the old secret. Shares of the old polynomial, a removed holder's
 // included, sign nothing with the new ones. The presented shares are wiped.
+//
+// The group key does not change, so shares of the old polynomial that are
+// not retired still sign under it among themselves. Reshare therefore
+// retires (verifies, then wipes) every presented share and refuses, with
+// ErrOldQuorumRetained, a ceremony that leaves threshold or more old shares
+// unpresented: a removed holder and enough absent holders would keep a
+// full previous-epoch quorum for the CA key. When those shares cannot be
+// retired, rotate the CA key with a new Authority instead.
 func (a *Authority) Reshare(ctx context.Context, rule CustodyRule, shares []*Share) (map[string]*Share, error) {
 	if err := rule.Validate(); err != nil {
 		return nil, err
@@ -317,6 +325,10 @@ func (a *Authority) Reshare(ctx context.Context, rule CustodyRule, shares []*Sha
 	kps, parts, err := a.checkSharesLocked(shares)
 	if err != nil {
 		return nil, err
+	}
+	if kept := len(a.rule.Holders) - len(parts); kept >= int(a.rule.Threshold) {
+		return nil, fmt.Errorf("%w: reshare of key %s retires %d of %d shares, so %d unretired shares still meet the epoch %d threshold of %d; present at least %d shares or rotate the CA key",
+			ErrOldQuorumRetained, a.keyID, len(parts), len(a.rule.Holders), kept, a.epoch, a.rule.Threshold, len(a.rule.Holders)-int(a.rule.Threshold)+1)
 	}
 	grp := a.suite.Group()
 	poly := helpers.NewPolynomialHelper(grp)

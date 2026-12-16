@@ -422,13 +422,57 @@ func TestReshareAddsHoldersAndLowersThreshold(t *testing.T) {
 			a.mu.Unlock()
 			assert.Error(t, errCrypto)
 
-			// A holder added back gets a fresh identifier.
-			again, err := a.Reshare(ctx, CustodyRule{Threshold: 2, Holders: []string{"erin", "frank", "carol"}}, pick(next, "erin", "frank"))
+			// A holder added back gets a fresh identifier. Three of the four
+			// epoch-2 shares are retired, so the one left cannot sign.
+			again, err := a.Reshare(ctx, CustodyRule{Threshold: 2, Holders: []string{"erin", "frank", "carol"}}, pick(next, "erin", "frank", "alice"))
 			require.NoError(t, err)
 			assert.Equal(t, gofrost.Identifier(7), again["carol"].kp.Identifier)
 			sig, err = a.Sign(ctx, msg, pick(again, "carol", "erin"))
 			require.NoError(t, err)
 			require.NoError(t, a.Verify(msg, sig))
+		})
+	}
+}
+
+// TestReshareRefusesToLeaveAnOldQuorum pins that a resharing ceremony
+// retires enough previous-epoch shares to break the old quorum: resharing
+// keeps the group key, so threshold unretired old shares (a removed
+// holder's among them) would still sign under the CA key. Such a reshare
+// is refused before anything changes; presenting enough shares succeeds
+// and wipes them, and the shares left cannot reach the old threshold.
+func TestReshareRefusesToLeaveAnOldQuorum(t *testing.T) {
+	for _, alg := range Suites {
+		t.Run(string(alg), func(t *testing.T) {
+			ctx := context.Background()
+			a, shares, log := newCA(t, alg, 2, "alice", "bob", "carol", "dave", "eve")
+			msg := []byte("old quorum")
+
+			// alice and bob remove eve; carol, dave and eve keep epoch-1
+			// shares, any two of which still make the CA key sign.
+			rule := CustodyRule{Threshold: 2, Holders: []string{"alice", "bob", "carol", "dave"}}
+			_, err := a.Reshare(ctx, rule, pick(shares, "alice", "bob"))
+			require.ErrorIs(t, err, ErrOldQuorumRetained)
+			a.mu.Lock()
+			sig, errCrypto := a.frostSignLocked(msg, []*gofrost.KeyPackage{shares["dave"].kp, shares["eve"].kp})
+			a.mu.Unlock()
+			require.NoError(t, errCrypto)
+			require.NoError(t, a.Verify(msg, sig), "unretired old shares sign under the group key")
+			assert.Equal(t, uint64(1), a.Epoch())
+			assert.Equal(t, []CeremonyKind{CeremonyKeygen}, log.kinds())
+			require.NotNil(t, shares["alice"].kp, "a refused reshare wipes nothing")
+
+			// Four presented shares leave only eve's: below the threshold.
+			next, err := a.Reshare(ctx, rule, pick(shares, "alice", "bob", "carol", "dave"))
+			require.NoError(t, err)
+			assert.Equal(t, []string{"eve"}, log.last().Removed)
+			for _, h := range []string{"alice", "bob", "carol", "dave"} {
+				assert.Nil(t, shares[h].kp, "presented share of %s is wiped", h)
+			}
+			sig, err = a.Sign(ctx, msg, pick(next, "carol", "dave"))
+			require.NoError(t, err)
+			require.NoError(t, a.Verify(msg, sig))
+			_, err = a.Sign(ctx, msg, []*Share{next["alice"], shares["eve"]})
+			assert.ErrorIs(t, err, ErrShareRefused)
 		})
 	}
 }
