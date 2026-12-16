@@ -505,7 +505,8 @@ func TestQUIC_DeleteKey(t *testing.T) {
 	assertNoError(t, err, "Failed to create test key")
 	resp.Body.Close()
 
-	// Delete the key
+	// Delete the key: it schedules deletion after the deletion window
+	deletedAt := time.Now()
 	resp, err = client.doRequest("DELETE",
 		fmt.Sprintf("/api/v1/keys/%s?backend=software", keyID), nil)
 	assertNoError(t, err, "Delete request failed")
@@ -528,15 +529,7 @@ func TestQUIC_DeleteKey(t *testing.T) {
 
 	t.Logf("Deleted key successfully via HTTP/3")
 
-	// Verify key is gone
-	resp, err = client.doRequest("GET",
-		fmt.Sprintf("/api/v1/keys/%s?backend=software", keyID), nil)
-	if err == nil {
-		defer resp.Body.Close()
-		if resp.StatusCode == http.StatusOK {
-			t.Fatal("Key still exists after deletion")
-		}
-	}
+	assertKeyPendingDeletionHTTP(t, client.doRequest, keyID, deletedAt)
 }
 
 // TestQUIC_ErrorHandling tests error handling in QUIC/HTTP3 API

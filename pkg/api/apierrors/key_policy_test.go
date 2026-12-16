@@ -52,6 +52,23 @@ func TestKeyPolicyClassOf(t *testing.T) {
 	}
 }
 
+func TestKeyPolicyClassOf_DeletionRefusals(t *testing.T) {
+	tests := []struct {
+		err  error
+		want Class
+	}{
+		{keypolicy.ErrDeletionWindowTooShort, ClassInvalidArgument},
+		{keypolicy.ErrDeletionPending, ClassFailedPrecondition},
+		{keypolicy.ErrNotPendingDeletion, ClassFailedPrecondition},
+		{fmt.Errorf("wrapped: %w", keypolicy.ErrNotPendingDeletion), ClassFailedPrecondition},
+	}
+	for _, tt := range tests {
+		got, ok := KeyPolicyClassOf(tt.err)
+		assert.True(t, ok, "%v must classify", tt.err)
+		assert.Equal(t, tt.want, got, "%v", tt.err)
+	}
+}
+
 // TestKeyPolicyClassOf_Unclassified proves errors outside the key management
 // API, and the bare not-configured sentinel, fall through to the other
 // tables.
