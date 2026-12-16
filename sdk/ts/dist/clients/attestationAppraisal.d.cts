@@ -1,0 +1,27 @@
+import type { HttpCore } from '../http.cjs';
+import type { AppraiseAttestationQuoteRequest, AttestationEndorsement, AttestationReferenceValues, AttestationResult, EndorsementKind, ListAttestationEndorsementsResponse, ListAttestationReferenceValuesResponse, PutAttestationEndorsementRequest, PutAttestationReferenceValuesRequest } from '../types/attestationAppraisal.cjs';
+/**
+ * The attestation Verifier of the caller's tenant (go-xkms#1608): trust
+ * anchors, signed reference values and quote appraisal. Mirrors
+ * pkg/api/rest/handlers_attestation_appraisal.go.
+ */
+export declare class AttestationAppraisalClient {
+    private readonly http;
+    constructor(http: HttpCore);
+    /** PUT /api/v1/attestation/endorsements — stores a trust anchor. */
+    putEndorsement(req: PutAttestationEndorsementRequest): Promise<AttestationEndorsement>;
+    /** GET /api/v1/attestation/endorsements?kind= — the tenant's trust anchors, of one kind when given. */
+    listEndorsements(kind?: EndorsementKind): Promise<ListAttestationEndorsementsResponse>;
+    /** DELETE /api/v1/attestation/endorsements?name= (204). */
+    deleteEndorsement(name: string): Promise<void>;
+    /** PUT /api/v1/attestation/reference-values — verifies and stores a signed CoRIM. */
+    putReferenceValues(req: PutAttestationReferenceValuesRequest): Promise<AttestationReferenceValues>;
+    /** GET /api/v1/attestation/reference-values/entry?name=. */
+    getReferenceValues(name: string): Promise<AttestationReferenceValues>;
+    /** GET /api/v1/attestation/reference-values — the tenant's reference values. */
+    listReferenceValues(): Promise<ListAttestationReferenceValuesResponse>;
+    /** DELETE /api/v1/attestation/reference-values/entry?name= (204). */
+    deleteReferenceValues(name: string): Promise<void>;
+    /** POST /api/v1/attestation/appraise — appraises a TPM quote against stored reference values. */
+    appraiseQuote(req: AppraiseAttestationQuoteRequest): Promise<AttestationResult>;
+}
