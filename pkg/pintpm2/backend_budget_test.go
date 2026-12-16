@@ -58,7 +58,14 @@ func TestTPM2Backend_FIDO2HashCache_RefusedByProcessBudget(t *testing.T) {
 	// The new hash is admitted before the old one is released, so the page
 	// is still taken: the change must stand, the refusal must surface, and
 	// the stale hash must be gone.
-	assertCacheRefused(t, "ChangeUserPIN", b.ChangeUserPIN("old-user-pin", "new-user-pin"))
+	changeErr := b.ChangeUserPIN("old-user-pin", "new-user-pin")
+	assertCacheRefused(t, "ChangeUserPIN", changeErr)
+	// Callers that keep state bound to the PIN (the passphrase barrier)
+	// must be able to tell this committed change from a rejected one.
+	var committed interface{ PINChangeCommitted() bool }
+	if !errors.As(changeErr, &committed) || !committed.PINChangeCommitted() {
+		t.Fatalf("ChangeUserPIN: err = %v, want it marked as a committed PIN change", changeErr)
+	}
 	if !b.UserPINSet() {
 		t.Fatal("the TPM accepted the change, so the PIN must still be reported set")
 	}

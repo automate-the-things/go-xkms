@@ -35,6 +35,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/metrics"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
+	"github.com/jeremyhahn/go-xkms/pkg/validation"
 )
 
 // defaultECDHKeyLength is the derived-key length in bytes used when a
@@ -316,9 +317,17 @@ func (s *XKMSService) Sign(ctx context.Context, req *transport.SignRequest) (res
 		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "nil sign request"}
 	}
 
-	k, err := s.resolveKeyIn(ctx, req.Backend, req.TenantID, req.KeyID)
+	k, err := s.resolveKeyIn(ctx, req.Backend, req.KeyID)
 	if err != nil {
 		return nil, err
+	}
+	if req.KeyStore != "" {
+		// The caller admitted the key on the store type it checked (an
+		// image signer accepts only a KMS store): a backend registered
+		// again under the name as another kind of store never signs for it.
+		if got := reportedStoreType(k.backend); got != req.KeyStore {
+			return nil, &ErrOperationWrap{Sentinel: ErrKeyStoreChanged, Err: fmt.Errorf("backend %q reports store %q, the caller checked %q", validation.SanitizeForLog(req.Backend), got, validation.SanitizeForLog(req.KeyStore))}
+		}
 	}
 	if err := s.admitKey(ctx, k, keypolicy.OpSign); err != nil {
 		return nil, err
@@ -346,6 +355,17 @@ var ecdsaDigestHashes = map[int]crypto.Hash{
 }
 
 // signWith signs req's data with the key attrs describes in b. See Sign.
+// reportedStoreType is the store type GetBackend reports for b (its key
+// provider's type), the value a caller checks and binds to a sign request
+// as SignRequest.KeyStore. A backend without a key provider reports its own
+// store type.
+func reportedStoreType(b Backend) string {
+	if kp := b.KeyProvider(); kp != nil {
+		return string(kp.Type())
+	}
+	return string(b.Type())
+}
+
 func signWith(ctx context.Context, b Backend, attrs *types.KeyAttributes, req *transport.SignRequest) (*transport.SignResponse, error) {
 	signer, err := b.Signer(ctx, attrs)
 	if err != nil {
@@ -541,7 +561,7 @@ func (s *XKMSService) Verify(ctx context.Context, req *transport.VerifyRequest) 
 		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "nil verify request"}
 	}
 
-	k, err := s.resolveKeyIn(ctx, req.Backend, req.TenantID, req.KeyID)
+	k, err := s.resolveKeyIn(ctx, req.Backend, req.KeyID)
 	if err != nil {
 		return nil, err
 	}
@@ -701,18 +721,54 @@ func (s *XKMSService) Encrypt(ctx context.Context, req *transport.EncryptRequest
 		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "nil encrypt request"}
 	}
 
-	k, err := s.resolveKeyIn(ctx, req.Backend, req.TenantID, req.KeyID)
+	k, err := s.resolveKeyIn(ctx, req.Backend, req.KeyID)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.admitKey(ctx, k, keypolicy.OpEncrypt, uint64(len(req.Plaintext))); err != nil {
+	// An encryption with an AEAD key is metered as an AEAD invocation unless
+	// it requests one of the unauthenticated modes (ECB, CBC, CBC-PAD). The
+	// mode is read from the request alone, so no backend lookup can fail
+	// open here, and no backend has to declare which modes it honours. A
+	// backend that ignores Mode (Vault Transit, cloud KMS) runs its AEAD
+	// anyway, so an unauthenticated request is refused up front once the
+	// safety limits are exhausted (meterCheck), and when its output carries
+	// a nonce or tag it is charged as the AEAD invocation it was (meterLate);
+	// should that charge be refused, the ciphertext is withheld, so no AEAD
+	// ciphertext leaves unmetered.
+	mode := meterNone
+	if aeadKey(k) {
+		mode = meterFull
+		if nonAEADMode(req.Mode) {
+			mode = meterCheck
+		}
+	}
+	if err := s.meterKeyUse(ctx, k, keypolicy.OpEncrypt, mode, uint64(len(req.Plaintext))); err != nil {
 		return nil, err
 	}
 	cur, err := k.current()
 	if err != nil {
 		return nil, err
 	}
-	return encryptVersion(ctx, k.backend, cur, req)
+	resp, err = encryptVersion(ctx, k.backend, cur, req)
+	if err != nil {
+		return nil, err
+	}
+	if mode == meterCheck && (len(resp.Nonce) > 0 || len(resp.Tag) > 0) {
+		if err := s.meterKeyUse(ctx, k, keypolicy.OpEncrypt, meterLate, uint64(len(req.Plaintext))); err != nil {
+			return nil, err
+		}
+	}
+	return resp, nil
+}
+
+// nonAEADMode reports whether mode names one of the unauthenticated cipher
+// modes. Every other mode, the empty default included, is metered as AEAD.
+func nonAEADMode(mode string) bool {
+	switch types.CipherMode(strings.ToLower(mode)) {
+	case types.CipherModeECB, types.CipherModeCBC, types.CipherModeCBCPad:
+		return true
+	}
+	return false
 }
 
 // encryptVersion encrypts req with one key version and reports that version.
@@ -879,7 +935,7 @@ func (s *XKMSService) Decrypt(ctx context.Context, req *transport.DecryptRequest
 		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "nil decrypt request"}
 	}
 
-	k, err := s.resolveKeyIn(ctx, req.Backend, req.TenantID, req.KeyID)
+	k, err := s.resolveKeyIn(ctx, req.Backend, req.KeyID)
 	if err != nil {
 		return nil, err
 	}
@@ -1089,7 +1145,7 @@ func (s *XKMSService) EncryptAsym(ctx context.Context, req *transport.EncryptAsy
 		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "nil encrypt-asym request"}
 	}
 
-	k, err := s.resolveKeyIn(ctx, req.Backend, req.TenantID, req.KeyID)
+	k, err := s.resolveKeyIn(ctx, req.Backend, req.KeyID)
 	if err != nil {
 		return nil, err
 	}
@@ -1457,7 +1513,7 @@ func (s *XKMSService) DeriveKeyECDH(ctx context.Context, req *transport.DeriveKe
 		}
 	}
 
-	b, err := s.resolveTenantBackend(req.Backend, req.TenantID)
+	b, err := s.resolveTenantBackend(req.Backend, scopedTenantIDFromContext(ctx))
 	if err != nil {
 		return nil, roleLookupError("backend", req.Backend, err)
 	}
@@ -1542,7 +1598,7 @@ func (s *XKMSService) AttestKey(ctx context.Context, req *transport.AttestKeyReq
 		return nil, requiredField("key_id")
 	}
 
-	b, err := s.resolveTenantBackend(req.Backend, req.TenantID)
+	b, err := s.resolveTenantBackend(req.Backend, scopedTenantIDFromContext(ctx))
 	if err != nil {
 		return nil, roleLookupError("backend", req.Backend, err)
 	}

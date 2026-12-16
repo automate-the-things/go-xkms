@@ -178,6 +178,43 @@ func TestProvision_HardwareKeyReusesKeyAcrossRestarts(t *testing.T) {
 		"the node key must be reused across restarts, not regenerated")
 }
 
+// The Result names the node transport key behind MTLS.Certificate on the
+// provider that holds it, on first issuance and on the cached restart alike,
+// so go-qrdb key delivery can be opened with that key (go-xkms#2083).
+func TestProvision_ResultNamesNodeKeyOnIssueAndRestart(t *testing.T) {
+	dataDir := t.TempDir()
+	backends := softwareBackends(t)
+
+	newProvisioner := func() *Provisioner {
+		p, err := New(&Options{
+			RaftAddress:     "127.0.0.1:8313",
+			NodeID:          9,
+			TrustDomain:     "test.cluster",
+			DataDir:         dataDir,
+			Members:         map[uint64]string{9: "127.0.0.1:8313"},
+			KeyBackend:      "software",
+			Backends:        backends,
+			NodeKeyBackends: backends,
+			CAConfig:        clusterCAConfig(),
+		}, testLogger())
+		require.NoError(t, err)
+		return p
+	}
+
+	for _, phase := range []string{"issue", "restart"} {
+		res, err := newProvisioner().Provision(context.Background())
+		require.NoError(t, err, phase)
+		require.NotNil(t, res.NodeKey, "%s: the Result must name the node key", phase)
+		require.NotNil(t, res.NodeKey.Provider, phase)
+		require.NotNil(t, res.NodeKey.Attributes, phase)
+
+		signer, err := res.NodeKey.Provider.Signer(context.Background(), res.NodeKey.Attributes)
+		require.NoError(t, err, phase)
+		assert.True(t, publicKeysEqual(res.MTLS.Certificate.Leaf.PublicKey, signer.Public()),
+			"%s: NodeKey must name the key the Raft certificate certifies", phase)
+	}
+}
+
 // TestProvision_LocalCAPropagatesBackendFailure verifies a key backend the
 // Backends seam cannot supply aborts provisioning with ErrKeyBackendUnavailable
 // instead of falling back to another backend or a key on disk. The software
@@ -299,7 +336,7 @@ func TestFinishACME_AdvertiserOnlyForFirstNodeOfMultiNodeCluster(t *testing.T) {
 		p, err := New(opts, testLogger())
 		require.NoError(t, err)
 
-		res, err := p.finishACME(tlsCert, anchorPEM)
+		res, err := p.finishACME(tlsCert, anchorPEM, nil)
 		require.NoError(t, err)
 		assert.Nil(t, res.Advertiser)
 		assert.Equal(t, anchorPEM, res.MTLS.CACert)
@@ -312,7 +349,7 @@ func TestFinishACME_AdvertiserOnlyForFirstNodeOfMultiNodeCluster(t *testing.T) {
 		p, err := New(opts, testLogger())
 		require.NoError(t, err)
 
-		res, err := p.finishACME(tlsCert, anchorPEM)
+		res, err := p.finishACME(tlsCert, anchorPEM, nil)
 		require.NoError(t, err)
 		assert.Nil(t, res.Advertiser, "only the first node advertises the anchor")
 	})
@@ -328,7 +365,7 @@ func TestFinishACME_AdvertiserOnlyForFirstNodeOfMultiNodeCluster(t *testing.T) {
 		p, err := New(opts, testLogger())
 		require.NoError(t, err)
 
-		res, err := p.finishACME(tlsCert, anchorPEM)
+		res, err := p.finishACME(tlsCert, anchorPEM, nil)
 		require.NoError(t, err)
 		require.NotNil(t, res.Advertiser, "peers need the anchor advertised to join")
 		t.Cleanup(res.Advertiser.Stop)
@@ -357,7 +394,7 @@ func TestFinishACME_RefusesToAdvertiseKeyBearingBundle(t *testing.T) {
 	p, err := New(opts, testLogger())
 	require.NoError(t, err)
 
-	res, err := p.finishACME(tlsCert, poisoned)
+	res, err := p.finishACME(tlsCert, poisoned, nil)
 	require.Error(t, err, "an anchor bundle carrying a private key must never be advertised")
 	assert.Nil(t, res)
 }

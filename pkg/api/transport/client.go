@@ -74,6 +74,10 @@ type KeyService interface {
 	// image-signing key and makes it current.
 	RotateOTAImageKey(ctx context.Context, req *OTAImageKeyRequest) (*RotateKeyResponse, error)
 
+	// ExportOTAImagePublicKey returns the public half of a board's current
+	// OTA image-signing key as raw X||Y and as a COSE_Key.
+	ExportOTAImagePublicKey(ctx context.Context, req *OTAImageKeyRequest) (*OTAImagePublicKeyResponse, error)
+
 	// SignOTAImage signs an OTA image with the current version of its
 	// board's key.
 	SignOTAImage(ctx context.Context, req *OTAImageSignRequest) (*SignResponse, error)
@@ -187,6 +191,14 @@ type KeyManagementService interface {
 
 	// UpdateKeyStatus enables or disables a key or one of its versions.
 	UpdateKeyStatus(ctx context.Context, req *UpdateKeyStatusRequest) (*UpdateKeyStatusResponse, error)
+
+	// ScheduleKeyDeletion puts a key in pending deletion until its
+	// deletion date.
+	ScheduleKeyDeletion(ctx context.Context, req *ScheduleKeyDeletionRequest) (*KeyDeletionResponse, error)
+
+	// CancelKeyDeletion takes a key out of pending deletion and restores
+	// the state it had when its deletion was scheduled.
+	CancelKeyDeletion(ctx context.Context, req *KeyManagementRequest) (*KeyDeletionResponse, error)
 
 	// GetKeyMetadata returns a key's metadata.
 	GetKeyMetadata(ctx context.Context, req *KeyManagementRequest) (*KeyMetadataResponse, error)
@@ -397,6 +409,9 @@ type TCGCAService interface {
 
 	// EnrollDevice performs complete TCG device enrollment.
 	EnrollDevice(ctx context.Context, req *EnrollDeviceRequest) (*EnrollDeviceResponse, error)
+	// CompleteDeviceEnrollment issues the IAK and IDevID certificates of an
+	// enrollment once the device presents its activated secret.
+	CompleteDeviceEnrollment(ctx context.Context, req *CompleteDeviceEnrollmentRequest) (*CompleteDeviceEnrollmentResponse, error)
 
 	// IssueLAKCertificate issues a Local Attestation Key certificate in the
 	// WebAuthn Level 2 §8.3.1 profile (go-xkms#715).
@@ -711,12 +726,15 @@ type Client interface {
 	SealStoreService
 	TPMPolicyService
 	SigningKeyService
+	ReleaseSigningService
+	AttestationAppraisalService
 	TrustRootService
 	OIDCCredentialService
 	TenantService
 	CredentialManagementService
 	BootstrapService
 	InviteService
+	DeviceService
 }
 
 // InviteService redeems administrator-issued account-activation
@@ -727,4 +745,15 @@ type InviteService interface {
 	BeginInviteRegistration(ctx context.Context, req *BeginInviteRegistrationRequest) (*BeginInviteRegistrationResponse, error)
 	FinishInviteRegistration(ctx context.Context, req *FinishInviteRegistrationRequest) (*FinishInviteRegistrationResponse, error)
 	ActivateInvitePIV(ctx context.Context, req *ActivateInvitePIVRequest) (*ActivateInvitePIVResponse, error)
+}
+
+// DeviceService is the client side of DeviceServicer: pair a device into,
+// revoke one from, share one out of and sync the caller's tenant device
+// registry.
+type DeviceService interface {
+	PairDevice(ctx context.Context, req *PairDeviceRequest) (*PairDeviceResponse, error)
+	RevokeDevice(ctx context.Context, deviceID string) error
+	ShareDevice(ctx context.Context, deviceID, subject string) error
+	UnshareDevice(ctx context.Context, deviceID, subject string) error
+	SyncDevices(ctx context.Context) (*SyncDevicesResponse, error)
 }

@@ -15,7 +15,12 @@ package storage
 
 import (
 	"context"
+	"errors"
+	"os"
+	"path/filepath"
 	"testing"
+
+	qrdbstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
 )
 
 // TestOpenEngineObjstoreLocal verifies object storage is a first-class engine:
@@ -47,4 +52,50 @@ func TestOpenEngineObjstoreDefaultsProviderLocal(t *testing.T) {
 		t.Fatalf("OpenEngine(objstore, empty provider): %v", err)
 	}
 	_ = b.Close()
+}
+
+// writeCredentialFile writes one owner-only credential file and returns its path.
+func writeCredentialFile(t *testing.T, name, value string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(path, []byte(value), 0o600); err != nil {
+		t.Fatalf("write %s: %v", name, err)
+	}
+	return path
+}
+
+// TestOpenEngineObjstoreForwardsCredentialFiles verifies the credential files
+// reach go-qrdb: the local provider reads no credential and refuses them.
+func TestOpenEngineObjstoreForwardsCredentialFiles(t *testing.T) {
+	_, err := OpenEngine(EngineConfig{
+		Kind:     EngineObjstore,
+		Provider: "local",
+		Options:  map[string]string{"path": t.TempDir()},
+		CredentialFiles: ObjstoreCredentialFiles{
+			SecretFile: writeCredentialFile(t, "secret-key", "example-secret"),
+		},
+	})
+	var ignored *qrdbstorage.ObjStoreCredentialIgnoredError
+	if !errors.As(err, &ignored) {
+		t.Fatalf("OpenEngine(objstore/local with credential files) = %v, want ObjStoreCredentialIgnoredError", err)
+	}
+}
+
+// TestOpenEngineObjstoreRefusesInlineCredentials verifies an inline secret in
+// the provider settings is refused in favour of credential files.
+func TestOpenEngineObjstoreRefusesInlineCredentials(t *testing.T) {
+	_, err := OpenEngine(EngineConfig{
+		Kind:     EngineObjstore,
+		Provider: "s3",
+		Options: map[string]string{
+			"bucket":    "xkms-test",
+			"region":    "us-east-1",
+			"accessKey": "AKIAEXAMPLEKEY",
+			"secretKey": "example-secret-access-key",
+		},
+	})
+	var setting *qrdbstorage.ObjStoreCredentialSettingError
+	if !errors.As(err, &setting) {
+		t.Fatalf("OpenEngine(objstore/s3 with inline credentials) = %v, want ObjStoreCredentialSettingError", err)
+	}
 }
