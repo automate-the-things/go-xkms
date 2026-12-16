@@ -13,11 +13,11 @@
 
 // Package web hosts the compiled single-page web UI embedded into xkmsd.
 //
-// The vite dist output is embedded only when the binary is built with the
-// "ui" build tag: embed.go carries the //go:embed directive behind that tag,
-// so building it requires web/dist to exist (produced by the web build).
-// Every other build compiles embed_stub.go instead, whose Assets returns
-// (nil, false), keeping `go build ./...` green without a dist directory.
+// The vite dist output is embedded by default: embed.go carries the
+// //go:embed directive for every build without the "noui" tag, using the
+// committed web/dist tree (refreshed by the web build). Builds with the
+// "noui" tag compile embed_stub.go instead, whose Assets returns
+// (nil, false), giving the headless binary for installers and appliances.
 // cmd/xkmsd calls Assets and installs the returned filesystem on the server
 // via SetUIAssets when ok is true.
 package web

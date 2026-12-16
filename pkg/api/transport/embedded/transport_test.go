@@ -109,6 +109,13 @@ func (m *mockService) RotateOTAImageKey(_ context.Context, req *transport.OTAIma
 	return &transport.RotateKeyResponse{Success: true, KeyID: "ota-image-" + req.BoardID, KeyVersion: 2}, nil
 }
 
+func (m *mockService) ExportOTAImagePublicKey(_ context.Context, req *transport.OTAImageKeyRequest) (*transport.OTAImagePublicKeyResponse, error) {
+	if m.shouldFail {
+		return nil, errMock
+	}
+	return &transport.OTAImagePublicKeyResponse{KeyID: "ota-image-" + req.BoardID, BoardID: req.BoardID, Version: 1}, nil
+}
+
 func (m *mockService) SignOTAImage(_ context.Context, _ *transport.OTAImageSignRequest) (*transport.SignResponse, error) {
 	if m.shouldFail {
 		return nil, errMock
@@ -429,6 +436,13 @@ func (m *mockService) EnrollDevice(_ context.Context, _ *transport.EnrollDeviceR
 		return nil, errMock
 	}
 	return &transport.EnrollDeviceResponse{}, nil
+}
+
+func (m *mockService) CompleteDeviceEnrollment(_ context.Context, _ *transport.CompleteDeviceEnrollmentRequest) (*transport.CompleteDeviceEnrollmentResponse, error) {
+	if m.shouldFail {
+		return nil, errMock
+	}
+	return &transport.CompleteDeviceEnrollmentResponse{}, nil
 }
 
 func (m *mockService) IssueLAKCertificate(_ context.Context, _ *transport.IssueLAKCertificateRequest) (*transport.IssueLAKCertificateResponse, error) {
@@ -968,6 +982,23 @@ func (m *mockService) DeleteTenant(_ context.Context, _ string) error {
 		return errMock
 	}
 	return nil
+}
+
+func (m *mockService) PairDevice(_ context.Context, _ *transport.PairDeviceRequest) (*transport.PairDeviceResponse, error) {
+	return nil, nil
+}
+
+func (m *mockService) RevokeDevice(_ context.Context, _ string) error {
+	return nil
+}
+func (m *mockService) ShareDevice(_ context.Context, _, _ string) error {
+	return nil
+}
+func (m *mockService) UnshareDevice(_ context.Context, _, _ string) error {
+	return nil
+}
+func (m *mockService) SyncDevices(_ context.Context) (*transport.SyncDevicesResponse, error) {
+	return nil, nil
 }
 
 func (m *mockService) UpdateTenantEntitlements(_ context.Context, _ *transport.UpdateTenantEntitlementsRequest) (*transport.UpdateTenantEntitlementsResponse, error) {

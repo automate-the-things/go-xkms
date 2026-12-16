@@ -79,6 +79,8 @@ var caErrorStatusMap = map[error]int{
 	xkms.ErrInvalidEncodingPEM:   http.StatusBadRequest,
 	ca.ErrCRLNotFound:            http.StatusNotFound,
 	ca.ErrNotInitialized:         http.StatusServiceUnavailable,
+	// IssueCertificate refuses a common name that already has a certificate.
+	ca.ErrCertificateAlreadyExists: http.StatusConflict,
 	// SignCSR's SPIFFE tenant is caller-supplied; the service's tenant
 	// binding refuses a foreign one as not-found (xkms.TenantBindingError).
 	qrdbsdk.ErrTenantMissing: http.StatusNotFound,
@@ -93,6 +95,16 @@ var caErrorStatusMap = map[error]int{
 	xkms.ErrSPIFFEKindForbidden:          http.StatusForbidden,
 	// A CSR may not request the issuer's fleet agent claim (go-xkms#1686).
 	ca.ErrFleetAgentClaimRequested: http.StatusBadRequest,
+	// TCG device enrollment issues certificates only after the activated
+	// secret matches; the direct TCG CSR route is refused.
+	ca.ErrTCGActivationSecretMismatch: http.StatusForbidden,
+	ca.ErrTCGEnrollmentNotFound:       http.StatusNotFound,
+	ca.ErrTCGEnrollmentExpired:        http.StatusNotFound,
+	ca.ErrTCGActivationSecretRequired: http.StatusBadRequest,
+	ca.ErrTCGEnrollmentLimit:          http.StatusServiceUnavailable,
+	ca.ErrTCGActivationRequired:       http.StatusForbidden,
+	// An AK certificate needs TPM residency proof (go-xkms#2859).
+	ca.ErrTCGAKResidencyRequired: http.StatusForbidden,
 }
 
 // CAHandlers provides HTTP handlers for the CA operations API.

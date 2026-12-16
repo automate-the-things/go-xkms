@@ -25,7 +25,7 @@ import (
 // every PrintX method by the number of lines it writes. Recording the
 // first error and checking it once, after all writes, gives every write
 // site the same safety without the repetition. Modeled on
-// xkey/tools/skillgen's writer.
+// go-xkey/tools/skillgen's writer.
 type outputWriter struct {
 	w   io.Writer
 	err error
