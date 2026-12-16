@@ -464,7 +464,7 @@ var rpcMethods = map[string]rpcMethod{
 `,
 	})
 
-	sites, err := ScanMap(dir, "rpcMethods", "handle")
+	sites, err := ScanMap(dir, "rpcMethods", "handle", "")
 	require.NoError(t, err)
 	require.Len(t, sites, 2, "the handlePublic entry registers no permission")
 
@@ -489,12 +489,60 @@ var rpcMethods = map[string]rpcMethod{
 `,
 	})
 
-	sites, err := ScanMap(dir, "rpcMethods", "handle")
+	sites, err := ScanMap(dir, "rpcMethods", "handle", "")
 	require.Error(t, err, "a raw literal action in the table must be rejected, not scanned")
 	assert.Nil(t, sites)
 
 	var rawErr *RawLiteralError
 	require.True(t, errors.As(err, &rawErr), "want *RawLiteralError, got %T", err)
+}
+
+func TestScanMap_ResolvesPermissionRegistrationCalls(t *testing.T) {
+	dir := writePkg(t, map[string]string{
+		"server.go": `package mcp
+
+var rpcMethods = map[string]rpcMethod{
+	"health":      handlePublic((*Server).handleHealth),
+	"xkms.sign":   handle(auth.ResourceKeys, auth.ActionSign, (*Server).handleSign),
+	"user.create": handlePermission(qrdbsdk.PermissionUsersCreate, (*Server).handleCreateUser),
+}
+`,
+	})
+
+	sites, err := ScanMap(dir, "rpcMethods", "handle", "handlePermission")
+	require.NoError(t, err)
+
+	got := map[string]string{}
+	for _, s := range sites {
+		got[s.Key] = s.Pair()
+	}
+	assert.Equal(t, map[string]string{
+		"xkms.sign":   auth.ResourceKeys + ":" + auth.ActionSign,
+		"user.create": string(qrdbsdk.PermissionUsersCreate),
+	}, got, "a permission registration resolves to the go-qrdb constant's pair")
+}
+
+func TestScanMap_RejectsUnknownOrLiteralPermission(t *testing.T) {
+	for name, arg := range map[string]string{
+		"raw literal":      `"users:create"`,
+		"unknown constant": `qrdbsdk.PermissionNoSuchThing`,
+		"local constant":   `auth.ResourceUsers`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := writePkg(t, map[string]string{
+				"server.go": `package mcp
+
+var rpcMethods = map[string]rpcMethod{
+	"user.create": handlePermission(` + arg + `, (*Server).handleCreateUser),
+}
+`,
+			})
+
+			sites, err := ScanMap(dir, "rpcMethods", "handle", "handlePermission")
+			require.Error(t, err, "a permission registration must name a known qrdbsdk constant")
+			assert.Nil(t, sites)
+		})
+	}
 }
 
 func TestScanMap_RejectsEntriesThatAreNotRegistrationCalls(t *testing.T) {
@@ -508,7 +556,7 @@ func TestScanMap_RejectsEntriesThatAreNotRegistrationCalls(t *testing.T) {
 				"server.go": "package mcp\n\nvar rpcMethods = map[string]rpcMethod{\n\t" + entry + "\n}\n",
 			})
 
-			sites, err := ScanMap(dir, "rpcMethods", "handle")
+			sites, err := ScanMap(dir, "rpcMethods", "handle", "")
 			require.Error(t, err)
 			assert.Nil(t, sites)
 
@@ -527,7 +575,7 @@ var somethingElse = 1
 `,
 	})
 
-	sites, err := ScanMap(dir, "rpcMethods", "handle")
+	sites, err := ScanMap(dir, "rpcMethods", "handle", "")
 	require.Error(t, err)
 	assert.Nil(t, sites)
 

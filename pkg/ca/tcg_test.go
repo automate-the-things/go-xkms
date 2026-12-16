@@ -34,6 +34,8 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
 	"github.com/jeremyhahn/go-xkms/pkg/tpm2"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // =============================================================================
@@ -255,30 +257,14 @@ func TestIssueEKCertificate_ExternalSigner_ECDSA(t *testing.T) {
 		t.Errorf("Subject.Organization = %v, want [Test Org]", cert.Subject.Organization)
 	}
 
-	// Verify KeyUsage is KeyEncipherment per TCG EK profile
-	if cert.KeyUsage != x509.KeyUsageKeyEncipherment {
-		t.Errorf("KeyUsage = %v, want KeyUsageKeyEncipherment (%v)", cert.KeyUsage, x509.KeyUsageKeyEncipherment)
+	// TCG EK Credential Profile v2.6 §3.2.15: an ECC EK is keyAgreement only.
+	if cert.KeyUsage != x509.KeyUsageKeyAgreement {
+		t.Errorf("KeyUsage = %v, want KeyUsageKeyAgreement (%v)", cert.KeyUsage, x509.KeyUsageKeyAgreement)
 	}
 
-	// Verify ExtKeyUsage includes ClientAuth and ServerAuth
-	if len(cert.ExtKeyUsage) != 2 {
-		t.Fatalf("len(ExtKeyUsage) = %d, want 2", len(cert.ExtKeyUsage))
-	}
-	foundClientAuth := false
-	foundServerAuth := false
-	for _, eku := range cert.ExtKeyUsage {
-		if eku == x509.ExtKeyUsageClientAuth {
-			foundClientAuth = true
-		}
-		if eku == x509.ExtKeyUsageServerAuth {
-			foundServerAuth = true
-		}
-	}
-	if !foundClientAuth {
-		t.Error("ExtKeyUsage missing ClientAuth")
-	}
-	if !foundServerAuth {
-		t.Error("ExtKeyUsage missing ServerAuth")
+	// §3.2.16: tcg-kp-EKCertificate is the only EKU; no TLS purpose.
+	if len(cert.ExtKeyUsage) != 0 {
+		t.Errorf("ExtKeyUsage = %v, want none (tcg-kp-EKCertificate only)", cert.ExtKeyUsage)
 	}
 
 	// Verify NotAfter is TCG indefinite validity (99991231235959Z)
@@ -392,6 +378,75 @@ func TestIssueEKCertificate_WithExtensions(t *testing.T) {
 	// Verify TP Issuer KeyStore extension is present (issuerKeyStoreType = "external")
 	if !hasExtensionOID(cert, OIDTPIssuerKeyStore) {
 		t.Error("certificate missing TP Issuer KeyStore extension")
+	}
+}
+
+// testRequestExtensionOID is an arbitrary OID outside every arc the CA
+// writes, standing in for an extension a caller hands the CA.
+var testRequestExtensionOID = asn1.ObjectIdentifier{1, 2, 3, 4, 5, 6}
+
+func countExtensionOID(cert *x509.Certificate, oid asn1.ObjectIdentifier) int {
+	n := 0
+	for _, ext := range cert.Extensions {
+		if ext.Id.Equal(oid) {
+			n++
+		}
+	}
+	return n
+}
+
+func TestIssueEKCertificate_CarriesRequestExtraExtensions(t *testing.T) {
+	ca := createTestCAForTCG(t)
+	signerKey := generateTestECDSAKey(t)
+	issuerCert := createSelfSignedCACert(t, signerKey)
+
+	ekKey := generateTestECDSAKey(t)
+
+	request := createTestCertRequest(t, signerKey, issuerCert)
+	request.Subject.CommonName = "EK With Request Extension"
+	request.ExtraExtensions = []pkix.Extension{{
+		Id:    testRequestExtensionOID,
+		Value: []byte{0x0c, 0x03, 'a', 'b', 'c'},
+	}}
+
+	cert, err := ca.IssueEKCertificate(context.Background(), request, ekKey.Public())
+	if err != nil {
+		t.Fatalf("IssueEKCertificate() returned unexpected error: %v", err)
+	}
+
+	if n := countExtensionOID(cert, testRequestExtensionOID); n != 1 {
+		t.Fatalf("request extension appears %d times, want 1", n)
+	}
+	for _, ext := range cert.Extensions {
+		if ext.Id.Equal(testRequestExtensionOID) && ext.Critical {
+			t.Error("request extension must stay non-critical")
+		}
+	}
+	if !hasExtensionOID(cert, OIDTCGAttributeTPMSpecification) {
+		t.Error("certificate missing TPM Specification extension")
+	}
+	if !hasExtensionOID(cert, OIDTPKeyStore) {
+		t.Error("certificate missing TP KeyStore extension")
+	}
+}
+
+func TestIssueEKCertificate_RefusesDuplicateRequestExtension(t *testing.T) {
+	ca := createTestCAForTCG(t)
+	signerKey := generateTestECDSAKey(t)
+	issuerCert := createSelfSignedCACert(t, signerKey)
+
+	ekKey := generateTestECDSAKey(t)
+
+	request := createTestCertRequest(t, signerKey, issuerCert)
+	request.Subject.CommonName = "EK With Duplicate Extension"
+	request.ExtraExtensions = []pkix.Extension{{
+		Id:    OIDTPKeyStore,
+		Value: []byte{0x0c, 0x03, 'a', 'b', 'c'},
+	}}
+
+	_, err := ca.IssueEKCertificate(context.Background(), request, ekKey.Public())
+	if !errors.Is(err, ErrTCGDuplicateExtension) {
+		t.Fatalf("IssueEKCertificate() err = %v, want ErrTCGDuplicateExtension", err)
 	}
 }
 
@@ -607,7 +662,7 @@ func TestIssueAKCertificate_ExternalSigner_ECDSA(t *testing.T) {
 	request := createTestCertRequest(t, signerKey, issuerCert)
 	request.Subject.CommonName = "Test AK Certificate"
 
-	cert, err := ca.IssueAKCertificate(context.Background(), request, akKey.Public())
+	cert, err := ca.issueAKCertificate(context.Background(), request, akKey.Public())
 	if err != nil {
 		t.Fatalf("IssueAKCertificate() returned unexpected error: %v", err)
 	}
@@ -693,7 +748,7 @@ func TestIssueAKCertificate_ExternalSigner_Ed25519(t *testing.T) {
 		IssuerCert: issuerCert,
 	}
 
-	cert, err := ca.IssueAKCertificate(context.Background(), request, akEd25519Key.Public())
+	cert, err := ca.issueAKCertificate(context.Background(), request, akEd25519Key.Public())
 	if err != nil {
 		t.Fatalf("IssueAKCertificate() with Ed25519 returned unexpected error: %v", err)
 	}
@@ -724,7 +779,7 @@ func TestIssueAKCertificate_ExternalSigner_RSA(t *testing.T) {
 	request := createTestCertRequest(t, signerKey, issuerCert)
 	request.Subject.CommonName = "RSA AK Certificate"
 
-	cert, err := ca.IssueAKCertificate(context.Background(), request, akKey.Public())
+	cert, err := ca.issueAKCertificate(context.Background(), request, akKey.Public())
 	if err != nil {
 		t.Fatalf("IssueAKCertificate() with RSA returned unexpected error: %v", err)
 	}
@@ -743,7 +798,7 @@ func TestIssueAKCertificate_NotInitialized(t *testing.T) {
 
 	request := createTestCertRequest(t, signerKey, issuerCert)
 
-	_, err := ca.IssueAKCertificate(context.Background(), request, akKey.Public())
+	_, err := ca.issueAKCertificate(context.Background(), request, akKey.Public())
 	if !errors.Is(err, ErrNotInitialized) {
 		t.Errorf("IssueAKCertificate() error = %v, want %v", err, ErrNotInitialized)
 	}
@@ -756,7 +811,7 @@ func TestIssueAKCertificate_NilPublicKey(t *testing.T) {
 
 	request := createTestCertRequest(t, signerKey, issuerCert)
 
-	_, err := ca.IssueAKCertificate(context.Background(), request, nil)
+	_, err := ca.issueAKCertificate(context.Background(), request, nil)
 	if !errors.Is(err, ErrTCGInvalidPublicKey) {
 		t.Errorf("IssueAKCertificate(nil pubkey) error = %v, want %v", err, ErrTCGInvalidPublicKey)
 	}
@@ -773,7 +828,7 @@ func TestIssueAKCertificate_UnsupportedKeyType(t *testing.T) {
 	type unsupportedKey struct{}
 	var badKey unsupportedKey
 
-	_, err := ca.IssueAKCertificate(context.Background(), request, badKey)
+	_, err := ca.issueAKCertificate(context.Background(), request, badKey)
 	if !errors.Is(err, ErrTCGInvalidPublicKey) {
 		t.Errorf("IssueAKCertificate(unsupported key type) error = %v, want %v", err, ErrTCGInvalidPublicKey)
 	}
@@ -792,7 +847,7 @@ func TestIssueAKCertificate_SignerWithoutIssuerCert(t *testing.T) {
 		// IssuerCert intentionally omitted
 	}
 
-	_, err := ca.IssueAKCertificate(context.Background(), request, akKey.Public())
+	_, err := ca.issueAKCertificate(context.Background(), request, akKey.Public())
 	if !errors.Is(err, ErrTCGInvalidIssuer) {
 		t.Errorf("IssueAKCertificate(signer without issuerCert) error = %v, want %v", err, ErrTCGInvalidIssuer)
 	}
@@ -812,7 +867,7 @@ func TestIssueAKCertificate_WithSANs(t *testing.T) {
 		IPs: []string{"10.0.0.42"},
 	}
 
-	cert, err := ca.IssueAKCertificate(context.Background(), request, akKey.Public())
+	cert, err := ca.issueAKCertificate(context.Background(), request, akKey.Public())
 	if err != nil {
 		t.Fatalf("IssueAKCertificate() with SANs returned unexpected error: %v", err)
 	}
@@ -837,7 +892,7 @@ func TestIssueAKCertificate_CertStoreError(t *testing.T) {
 	request := createTestCertRequest(t, signerKey, issuerCert)
 	request.Subject.CommonName = "AK Store Fail"
 
-	_, err := ca.IssueAKCertificate(context.Background(), request, akKey.Public())
+	_, err := ca.issueAKCertificate(context.Background(), request, akKey.Public())
 	if !errors.Is(err, ErrStorageError) {
 		t.Errorf("IssueAKCertificate() with storage error = %v, want wrapping %v", err, ErrStorageError)
 	}
@@ -1346,7 +1401,7 @@ func TestIssueAKCertificate_ConcurrentAccess(t *testing.T) {
 				Signer:     signerKey,
 				IssuerCert: issuerCert,
 			}
-			_, err = ca.IssueAKCertificate(context.Background(), request, akKey.Public())
+			_, err = ca.issueAKCertificate(context.Background(), request, akKey.Public())
 			errCh <- err
 		}(i)
 	}
@@ -1404,7 +1459,7 @@ func TestIssueEKAndAKCertificates_UniqueSerials(t *testing.T) {
 			IssuerCert: issuerCert,
 		}
 
-		cert, err := ca.IssueAKCertificate(context.Background(), request, akKey.Public())
+		cert, err := ca.issueAKCertificate(context.Background(), request, akKey.Public())
 		if err != nil {
 			t.Fatalf("IssueAKCertificate() iteration %d returned error: %v", i, err)
 		}
@@ -1456,7 +1511,7 @@ func TestIssueAKCertificate_NotBeforeBackdated(t *testing.T) {
 	request := createTestCertRequest(t, signerKey, issuerCert)
 	request.Subject.CommonName = "Backdated AK"
 
-	cert, err := ca.IssueAKCertificate(context.Background(), request, akKey.Public())
+	cert, err := ca.issueAKCertificate(context.Background(), request, akKey.Public())
 	if err != nil {
 		t.Fatalf("IssueAKCertificate() returned unexpected error: %v", err)
 	}
@@ -1567,7 +1622,7 @@ func TestIssueEKCertificate_ManufacturerReadableByDevIDEnrollment(t *testing.T) 
 
 	const manufacturer = "id:49465800"
 	request := createTestCertRequest(t, signerKey, issuerCert)
-	request.Subject.CommonName = "lab-node-5-ek"
+	request.Subject.CommonName = "node-01-ek"
 	request.PermanentID = "device-001"
 	request.TPMManufacturer = manufacturer
 
@@ -1619,4 +1674,91 @@ func TestIssueEKCertificate_RefusesMalformedManufacturer(t *testing.T) {
 	if cert != nil {
 		t.Error("no certificate may be issued for a malformed manufacturer code")
 	}
+}
+
+// requireRecordedTenant asserts that CertificateTenant reports want for the
+// certificate encoded in der.
+func requireRecordedTenant(t *testing.T, ca *CA, der []byte, want string) {
+	t.Helper()
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	got, err := ca.CertificateTenant(context.Background(), cert.SerialNumber)
+	require.NoError(t, err)
+	assert.Equal(t, want, got)
+}
+
+// TestIssueEKAndAKCertificate_RecordTheIssuingTenant proves that EK and AK
+// certificates signed by this CA record the request's tenant, so a tenant can
+// revoke and list its own device certificates (go-xkms#1764).
+func TestIssueEKAndAKCertificate_RecordTheIssuingTenant(t *testing.T) {
+	ca := setupTestCA(t)
+	pubDER, err := x509.MarshalPKIXPublicKey(generateTestECDSAKey(t).Public())
+	require.NoError(t, err)
+
+	ekDER, err := ca.IssueEKCertificateRaw(context.Background(), "ek-tenant", "Test Org", pubDER, "tenant-a")
+	require.NoError(t, err)
+	requireRecordedTenant(t, ca, ekDER, "tenant-a")
+
+	// The direct AK route is refused: a DER public key is no residency proof.
+	_, err = ca.IssueAKCertificateRaw(context.Background(), "ak-tenant", "Test Org", pubDER, "tenant-b")
+	require.ErrorIs(t, err, ErrTCGAKResidencyRequired)
+
+	// The AK is signed by the issuance step CompleteAKActivation runs once
+	// residency is proven (the direct AK route is refused, go-xkms#2859).
+	akCert, err := ca.issueAKCertificate(context.Background(), &CertificateRequest{
+		TenantID: "tenant-b",
+		Subject:  Subject{CommonName: "ak-tenant", Organization: "Test Org"},
+	}, generateTestECDSAKey(t).Public())
+	require.NoError(t, err)
+	requireRecordedTenant(t, ca, akCert.Raw, "tenant-b")
+}
+
+// TestSignTCGCSRIDevID_RecordsTheIssuingTenant proves that the IAK and IDevID
+// certificates of one enrollment both record the request's tenant.
+func TestSignTCGCSRIDevID_RecordsTheIssuingTenant(t *testing.T) {
+	ca := setupTestCA(t)
+	device := buildSoftwareTCGCSR(t, softwareCSRModel, softwareCSRSerial)
+	// trustSoftwareCSREKCertificate replaces the whole configuration; keep
+	// this CA's issuing configuration and take only the EK trust anchors.
+	config := ca.config
+	trustSoftwareCSREKCertificate(t, ca, device)
+	config.TCGConfig = ca.config.TCGConfig
+	ca.config = config
+
+	request := &CertificateRequest{
+		TenantID: "tenant-a",
+		Subject:  Subject{CommonName: softwareCSRModel + "-" + softwareCSRSerial},
+	}
+	iakDER, idevidDER, err := ca.SignTCGCSRIDevID(context.Background(), device.csr, request)
+	require.NoError(t, err)
+	requireRecordedTenant(t, ca, iakDER, "tenant-a")
+	requireRecordedTenant(t, ca, idevidDER, "tenant-a")
+}
+
+// TestIssueEKCertificate_CallerSignedRecordsNoTenant proves that a
+// certificate signed with a caller-supplied Signer belongs to another issuer
+// and so carries no tenant record: CertificateTenant reports the system scope.
+func TestIssueEKCertificate_CallerSignedRecordsNoTenant(t *testing.T) {
+	ca := setupTestCA(t)
+	signerKey := generateTestECDSAKey(t)
+	request := createTestCertRequest(t, signerKey, createSelfSignedCACert(t, signerKey))
+
+	cert, err := ca.IssueEKCertificate(context.Background(), request, generateTestECDSAKey(t).Public())
+	require.NoError(t, err)
+	requireRecordedTenant(t, ca, cert.Raw, "")
+}
+
+// TestIssueEKCertificate_TenantRecordFailureFailsIssuance proves that a
+// failure persisting the tenant record fails the issuance, as in signCSR,
+// rather than handing out a certificate no tenant can address.
+func TestIssueEKCertificate_TenantRecordFailureFailsIssuance(t *testing.T) {
+	ca := setupTestCA(t)
+	injected := errors.New("injected tenant-record put failure")
+	ca.revocationStore = &revokeFailingRevocationStore{Backend: ca.revocationStore, failPut: injected}
+	pubDER, err := x509.MarshalPKIXPublicKey(generateTestECDSAKey(t).Public())
+	require.NoError(t, err)
+
+	certDER, err := ca.IssueEKCertificateRaw(context.Background(), "ek-record-fail", "Test Org", pubDER, "tenant-a")
+	require.ErrorIs(t, err, injected)
+	assert.Nil(t, certDER)
 }

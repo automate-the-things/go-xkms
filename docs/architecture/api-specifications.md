@@ -74,7 +74,7 @@ Prefix: `routes.go:136`.
 |---|---|
 | GET | `/ca/bundle`, `/ca/certificate`, `/ca/crl`, `/ca/revoked/{serial}` |
 | POST | `/ca/sign-csr`, `/ca/issue`, `/ca/revoke`, `/ca/crl` |
-| POST | `/ca/tcg/ek`, `/ca/tcg/ak`, `/ca/tcg/sign-csr`, `/ca/tcg/enroll`, `/ca/tcg/lak` |
+| POST | `/ca/tcg/ek`, `/ca/tcg/ak`, `/ca/tcg/sign-csr`, `/ca/tcg/enroll`, `/ca/tcg/enroll/complete`, `/ca/tcg/lak` |
 
 Without a configured CA, `/ca/bundle` falls back to the generic bundle handler
 (`routes.go:272`, `:285`).
@@ -181,6 +181,8 @@ Prefix: `routes.go:488`.
 | GET, DELETE | `/keys/{scope}/{owner}/{name}` |
 | GET | `/keys/{scope}/{owner}/{name}/public` |
 | POST | `/keys/{scope}/{owner}/{name}/sign` |
+| GET | `/caller/keys/{scope}/{name}`, `/caller/keys/{scope}/{name}/public` |
+| POST | `/caller/keys/{scope}/{name}/sign` |
 | POST, GET | `/known-hosts` |
 | DELETE | `/known-hosts/{host}` |
 | POST | `/known-hosts/{host}/verify` |

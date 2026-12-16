@@ -18,6 +18,7 @@ import (
 	"errors"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"google.golang.org/grpc/codes"
 
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -38,6 +39,10 @@ func TestCreateUserErrorCode(t *testing.T) {
 		{"wrapped by the service is still client input",
 			&xkms.ErrUserOperation{Operation: "create user", Err: xkms.ErrEmailRequired},
 			codes.InvalidArgument},
+		{"go-qrdb's cross-tenant refusal is the caller's",
+			&xkms.ErrUserOperation{Operation: "create user", Err: &qrdbsdk.CrossTenantDeniedError{
+				IdentityTenantID: qrdbsdk.SystemTenantID, RequestedTenantID: "tenant-b", Op: "create user"}},
+			codes.PermissionDenied},
 		{"anything else remains internal", errors.New("store unavailable"), codes.Internal},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -52,12 +52,16 @@ put them in shell history and process listings.
 
 ## A backend that was not compiled in
 
-`xkmsctl backends list` shows only what the server actually loaded. A
-`pkcs11`, `awskms`, `gcpkms`, `azurekv` or `vault` section enabled in an
-`xkmsd` built without that backend's tag is logged as a warning at start-up
-and the backend is absent (`pkg/server/backend_vault_stub.go:19-24`); an
-enabled `frost` section stops the server with a "not compiled in" error
-(`pkg/server/backend_frost_stub.go:25-30`). Rebuild with the toggle on rather
+`xkmsctl backends list` shows only what the server actually loaded. An
+`awskms`, `gcpkms`, `azurekv` or `vault` section enabled in an `xkmsd` built
+without that backend's tag is logged as a warning at start-up and the backend
+is absent (`pkg/server/backend_vault_stub.go:19-24`). An enabled `pkcs11`
+section, or an RNG with `rng.mode` or `rng.fallback_mode` set to `pkcs11`,
+stops the server with `server: backend not compiled in: PKCS#11 (use -tags
+pkcs11)` before it waits for an unseal (`pkg/server/backend_pkcs11_stub.go`),
+and an enabled `frost` section stops it with the same "not compiled in"
+error naming FROST (`pkg/server/backend_frost_stub.go:25-30`). Either way a
+restart with that configuration leaves the daemon down. Rebuild with the toggle on rather
 than working around it; see [`engineering.md`](engineering.md)
 §Configuration.
 
