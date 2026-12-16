@@ -314,12 +314,7 @@ const (
 	StoreQuantum  StoreType = "quantum"
 	StoreFrost    StoreType = "frost"
 	StorePhone    StoreType = "phone"
-	// StoreAVR labels a key that lives in the secure element of an AVR
-	// device reached over the trusted-firmware wire protocol. The private
-	// half never leaves the element; what xkms holds is the public point
-	// and the device's attestation evidence.
-	StoreAVR     StoreType = "avr"
-	StoreUnknown StoreType = "unknown"
+	StoreUnknown  StoreType = "unknown"
 )
 
 // String returns the string representation of the store type.
@@ -337,7 +332,7 @@ func (st StoreType) IsValid() bool {
 // defines itself.
 func isBuiltinStoreType(st StoreType) bool {
 	switch st {
-	case StoreSoftware, StorePKCS11, StoreTPM2, StoreAWSKMS, StoreGCPKMS, StoreAzureKV, StoreVault, StoreQuantum, StoreFrost, StorePhone, StoreAVR:
+	case StoreSoftware, StorePKCS11, StoreTPM2, StoreAWSKMS, StoreGCPKMS, StoreAzureKV, StoreVault, StoreQuantum, StoreFrost, StorePhone:
 		return true
 	default:
 		return false
@@ -369,8 +364,6 @@ func ParseStoreType(s string) StoreType {
 		return StoreFrost
 	case "phone":
 		return StorePhone
-	case "avr":
-		return StoreAVR
 	default:
 		if IsRegisteredBackendType(BackendType(s)) {
 			return StoreType(s)
@@ -401,7 +394,6 @@ const (
 	BackendTypeSmartCardHSM BackendType = "smartcardhsm" // SmartCard-HSM (Nitrokey HSM, CardContact)
 	BackendTypeYubiKey      BackendType = "yubikey"      // YubiKey PIV
 	BackendTypeSoftHSM      BackendType = "softhsm"      // SoftHSM2 (development/testing)
-	BackendTypeAVR          BackendType = "avr"          // AVR device with a DICE-rooted identity, over the trusted-firmware wire protocol
 )
 
 // =============================================================================
@@ -2486,6 +2478,58 @@ type KeyAgreementProvider interface {
 	//
 	// Returns a slice of curve identifiers. The order may indicate preference.
 	SupportedCurves() []string
+}
+
+// KeyCustody is a backend's own answer to whether a key's private half can
+// leave it, read from the key object itself.
+type KeyCustody int
+
+const (
+	// KeyCustodyUnknown is no answer: the backend did not disclose the
+	// key's extractability. A caller that needs the key sealed refuses it.
+	KeyCustodyUnknown KeyCustody = iota
+
+	// KeyCustodyExportable is an explicit answer that the private half can
+	// leave the backend, or could be extracted or read at some point.
+	KeyCustodyExportable
+
+	// KeyCustodyNonExportable is an explicit answer that the private half
+	// cannot leave the backend and never could, and that the backend holds
+	// it in hardware it has evidence of (for PKCS#11, a slot the module
+	// flags CKF_HW_SLOT).
+	KeyCustodyNonExportable
+
+	// KeyCustodySoftwareNonExportable is an explicit answer that the
+	// backend refuses to let the private half out, and never did, but holds
+	// it in software, or has no evidence of hardware: a software PKCS#11
+	// token such as SoftHSM. A caller that needs the key in hardware
+	// refuses it.
+	KeyCustodySoftwareNonExportable
+)
+
+// String names c.
+func (c KeyCustody) String() string {
+	switch c {
+	case KeyCustodyExportable:
+		return "exportable"
+	case KeyCustodyNonExportable:
+		return "non-exportable"
+	case KeyCustodySoftwareNonExportable:
+		return "software-non-exportable"
+	}
+	return "unknown"
+}
+
+// KeyCustodyReporter is a backend that reports the custody of one key
+// object, resolved from its attributes exactly as the backend's own key
+// operations (DeriveKeyECDH, DeleteKey) resolve it, so the answer is about
+// the object those operations use.
+type KeyCustodyReporter interface {
+	// KeyCustody returns the custody of the private key attrs names. A
+	// backend that cannot read the key's extractability, or that finds no
+	// single key object for attrs, returns KeyCustodyUnknown with the
+	// reason; it never reads missing evidence as non-exportable.
+	KeyCustody(ctx context.Context, attrs *KeyAttributes) (KeyCustody, error)
 }
 
 // =============================================================================

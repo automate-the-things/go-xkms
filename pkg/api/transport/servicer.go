@@ -59,6 +59,7 @@ type XKMSServicer interface {
 	CredentialManagementServicer
 	BootstrapServicer
 	InviteServicer
+	DeviceServicer
 }
 
 // InviteServicer redeems administrator-issued account-activation
@@ -84,6 +85,36 @@ type InviteServicer interface {
 	// ActivateInvitePIV activates the account by verifying a presented PIV
 	// certificate instead of a WebAuthn ceremony.
 	ActivateInvitePIV(ctx context.Context, req *ActivateInvitePIVRequest) (*ActivateInvitePIVResponse, error)
+}
+
+// DeviceServicer pairs devices into, revokes them from, shares them out of
+// and syncs the caller's tenant device registry (SPEC row
+// device-share-policy). Each verb is gated
+// on its device:* permission through the Authorizer and acts on the caller's
+// own tenant only.
+type DeviceServicer interface {
+	// PairDevice pairs req's device into the caller's tenant, gated on
+	// device:pair.
+	PairDevice(ctx context.Context, req *PairDeviceRequest) (*PairDeviceResponse, error)
+
+	// RevokeDevice revokes the caller's tenant's device deviceID, gated on
+	// device:revoke. A device already revoked keeps its first revocation
+	// time and the call succeeds.
+	RevokeDevice(ctx context.Context, deviceID string) error
+
+	// ShareDevice grants subject use of the caller's tenant's device
+	// deviceID, gated on device:share. A revoked device cannot be shared,
+	// and a subject already shared keeps its first share.
+	ShareDevice(ctx context.Context, deviceID, subject string) error
+
+	// UnshareDevice withdraws subject's use of the caller's tenant's device
+	// deviceID, gated on device:share. A subject the device is not shared
+	// with is a success.
+	UnshareDevice(ctx context.Context, deviceID, subject string) error
+
+	// SyncDevices returns the caller's tenant's device records, active and
+	// revoked, with their shares, gated on device:sync.
+	SyncDevices(ctx context.Context) (*SyncDevicesResponse, error)
 }
 
 // HealthServicer handles health checks.
@@ -120,6 +151,9 @@ type KeyServicer interface {
 	RotateKey(ctx context.Context, req *RotateKeyRequest) (*RotateKeyResponse, error)
 	CreateOTAImageKey(ctx context.Context, req *OTAImageKeyRequest) (*GenerateKeyResponse, error)
 	RotateOTAImageKey(ctx context.Context, req *OTAImageKeyRequest) (*RotateKeyResponse, error)
+	// ExportOTAImagePublicKey returns a board's OTA image public key as raw
+	// X||Y and as a COSE_Key.
+	ExportOTAImagePublicKey(ctx context.Context, req *OTAImageKeyRequest) (*OTAImagePublicKeyResponse, error)
 	SignOTAImage(ctx context.Context, req *OTAImageSignRequest) (*SignResponse, error)
 	GetImportParameters(ctx context.Context, req *GetImportParametersRequest) (*GetImportParametersResponse, error)
 	CopyKey(ctx context.Context, req *CopyKeyRequest) (*CopyKeyResponse, error)
@@ -225,6 +259,9 @@ type TCGCAServicer interface {
 	IssueAKCertificate(ctx context.Context, req *IssueAKCertificateRequest) (*IssueAKCertificateResponse, error)
 	SignTCGCSR(ctx context.Context, req *SignTCGCSRRequest) (*SignTCGCSRResponse, error)
 	EnrollDevice(ctx context.Context, req *EnrollDeviceRequest) (*EnrollDeviceResponse, error)
+	// CompleteDeviceEnrollment issues the IAK and IDevID certificates of an
+	// enrollment once the device presents its activated secret.
+	CompleteDeviceEnrollment(ctx context.Context, req *CompleteDeviceEnrollmentRequest) (*CompleteDeviceEnrollmentResponse, error)
 	// IssueLAKCertificate issues a Local Attestation Key certificate in the
 	// WebAuthn Level 2 §8.3.1 profile (go-xkms#715).
 	IssueLAKCertificate(ctx context.Context, req *IssueLAKCertificateRequest) (*IssueLAKCertificateResponse, error)

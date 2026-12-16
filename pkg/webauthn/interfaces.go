@@ -30,6 +30,10 @@ type UserStore interface {
 	// Returns ErrUserNotFound if the user does not exist.
 	GetByEmail(ctx context.Context, email string) (User, error)
 
+	// GetByUsername retrieves a user by their username.
+	// Returns ErrUserNotFound if the user does not exist.
+	GetByUsername(ctx context.Context, username string) (User, error)
+
 	// Create creates a new user with the given email and display name.
 	// Returns the created user with its assigned ID.
 	Create(ctx context.Context, email, displayName string) (User, error)
@@ -87,10 +91,26 @@ type SessionStore interface {
 	Delete(ctx context.Context, sessionID string) error
 }
 
+// ScopedSessionStore is a SessionStore that can keep a session under a key
+// scope: SaveScoped returns a session ID that Get, Take and Delete find only
+// as scope+ID, never bare and never under another scope. The Service binds
+// each registration ceremony to its enrolment purpose (public sign-up,
+// invitation redemption, authenticated add-passkey) this way, so a session
+// begun for one purpose cannot be finished through another's entry point. A
+// Service whose store is not scoped refuses every registration ceremony.
+type ScopedSessionStore interface {
+	SessionStore
+	SaveScoped(ctx context.Context, scope string, data *webauthn.SessionData) (string, error)
+}
+
 // CredentialStore manages WebAuthn credential persistence.
 // Credentials are the public key records stored by the Relying Party.
 type CredentialStore interface {
-	// Save stores a new credential.
+	// Save stores a new credential only if no credential with its ID exists,
+	// with the check and the write as one atomic step in the backing store,
+	// so that services sharing the store cannot both register one ID.
+	// Every accepted registration passes through Save.
+	// Returns ErrCredentialAlreadyExists if a credential with the same ID exists.
 	Save(ctx context.Context, cred *Credential) error
 
 	// GetByUserID retrieves all credentials for a user.
@@ -102,8 +122,14 @@ type CredentialStore interface {
 	GetByCredentialID(ctx context.Context, credID []byte) (*Credential, error)
 
 	// Update updates an existing credential (e.g., sign counter, last used).
-	// Returns ErrCredentialNotFound if the credential does not exist.
+	// Returns ErrCredentialNotFound if the credential does not exist, and
+	// ErrCredentialUpdateConflict if cred's sign counter is below the stored one.
 	Update(ctx context.Context, cred *Credential) error
+
+	// UpdateSignCount updates cred only while the stored sign counter still
+	// equals checked, in one conditional write; otherwise it returns
+	// ErrCredentialUpdateConflict and writes nothing.
+	UpdateSignCount(ctx context.Context, cred *Credential, checked uint32) error
 
 	// Delete removes a credential by its ID.
 	// Returns ErrCredentialNotFound if the credential does not exist.

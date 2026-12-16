@@ -1,12 +1,12 @@
 # Lightweight builder for go-xkms server and library builds
 # Provides all CGO dependencies (libusb, PKCS#11) for portable binaries
-FROM golang:1.27.4-bookworm
+FROM golang:1.27.5-bookworm
 
 ENV GOTOOLCHAIN=auto
 ENV GOFLAGS="-buildvcs=false"
 
 # Install build dependencies
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN timeout 300 apt-get update && timeout 300 apt-get install -y --no-install-recommends \
     build-essential \
     pkg-config \
     ca-certificates \

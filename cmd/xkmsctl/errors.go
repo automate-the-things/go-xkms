@@ -377,6 +377,12 @@ var (
 	// ErrEnrollDeviceFailed is the sentinel error "failed to enroll device".
 	ErrEnrollDeviceFailed = errors.New("failed to enroll device")
 
+	// ErrCompleteEnrollmentFailed is the sentinel error "failed to complete device enrollment".
+	ErrCompleteEnrollmentFailed = errors.New("failed to complete device enrollment")
+
+	// ErrReadActivatedSecretFailed is the sentinel error "failed to read activated secret file".
+	ErrReadActivatedSecretFailed = errors.New("failed to read activated secret file")
+
 	// ErrExportKeyFailed is the sentinel error "failed to export key".
 	ErrExportKeyFailed = errors.New("failed to export key")
 
@@ -841,9 +847,84 @@ var (
 	// OTA image key".
 	ErrRotateOTAImageKeyFailed = errors.New("failed to rotate the OTA image key")
 
+	// ErrExportOTAImagePublicKeyFailed is the sentinel error "failed to
+	// export the OTA image public key".
+	ErrExportOTAImagePublicKeyFailed = errors.New("failed to export the OTA image public key")
+
 	// ErrSignOTAImageFailed is the sentinel error "failed to sign the OTA
 	// image".
 	ErrSignOTAImageFailed = errors.New("failed to sign the OTA image")
+
+	// ErrSignReleaseCoRIMFailed is the sentinel error "failed to sign the
+	// release CoRIM".
+	ErrSignReleaseCoRIMFailed = errors.New("failed to sign the release CoRIM")
+
+	// ErrSetSigningKeyBindingFailed is the sentinel error "failed to set the
+	// signing-key binding".
+	ErrSetSigningKeyBindingFailed = errors.New("failed to set the signing-key binding")
+
+	// ErrGetSigningKeyBindingFailed is the sentinel error "failed to get the
+	// signing-key binding".
+	ErrGetSigningKeyBindingFailed = errors.New("failed to get the signing-key binding")
+
+	// ErrListSigningKeyBindingsFailed is the sentinel error "failed to list
+	// the signing-key bindings".
+	ErrListSigningKeyBindingsFailed = errors.New("failed to list the signing-key bindings")
+
+	// ErrDeleteSigningKeyBindingFailed is the sentinel error "failed to
+	// delete the signing-key binding".
+	ErrDeleteSigningKeyBindingFailed = errors.New("failed to delete the signing-key binding")
+
+	// ErrResolveSigningKeyFailed is the sentinel error "failed to resolve the
+	// signing key".
+	ErrResolveSigningKeyFailed = errors.New("failed to resolve the signing key")
+	// ErrPutAttestationEndorsementFailed is the sentinel error "failed to put
+	// the attestation endorsement".
+	ErrPutAttestationEndorsementFailed = errors.New("failed to put the attestation endorsement")
+
+	// ErrListAttestationEndorsementsFailed is the sentinel error "failed to
+	// list the attestation endorsements".
+	ErrListAttestationEndorsementsFailed = errors.New("failed to list the attestation endorsements")
+
+	// ErrDeleteAttestationEndorsementFailed is the sentinel error "failed to
+	// delete the attestation endorsement".
+	ErrDeleteAttestationEndorsementFailed = errors.New("failed to delete the attestation endorsement")
+
+	// ErrInvalidEndorsementFlags is the sentinel error "invalid attestation
+	// endorsement flags".
+	ErrInvalidEndorsementFlags = errors.New("invalid attestation endorsement flags")
+
+	// ErrPutAttestationReferenceValuesFailed is the sentinel error "failed to
+	// put the attestation reference values".
+	ErrPutAttestationReferenceValuesFailed = errors.New("failed to put the attestation reference values")
+
+	// ErrGetAttestationReferenceValuesFailed is the sentinel error "failed to
+	// get the attestation reference values".
+	ErrGetAttestationReferenceValuesFailed = errors.New("failed to get the attestation reference values")
+
+	// ErrListAttestationReferenceValuesFailed is the sentinel error "failed to
+	// list the attestation reference values".
+	ErrListAttestationReferenceValuesFailed = errors.New("failed to list the attestation reference values")
+
+	// ErrDeleteAttestationReferenceValuesFailed is the sentinel error "failed
+	// to delete the attestation reference values".
+	ErrDeleteAttestationReferenceValuesFailed = errors.New("failed to delete the attestation reference values")
+
+	// ErrInvalidReferenceValuesFlags is the sentinel error "invalid
+	// attestation reference-values flags".
+	ErrInvalidReferenceValuesFlags = errors.New("invalid attestation reference-values flags")
+
+	// ErrAppraiseAttestationQuoteFailed is the sentinel error "failed to
+	// appraise the attestation quote".
+	ErrAppraiseAttestationQuoteFailed = errors.New("failed to appraise the attestation quote")
+
+	// ErrAttestationNotVerified is the sentinel error "attestation not
+	// verified": the appraisal ran and its result is not verified.
+	ErrAttestationNotVerified = errors.New("attestation not verified")
+
+	// ErrInvalidAppraiseFlags is the sentinel error "invalid attestation
+	// appraise flags".
+	ErrInvalidAppraiseFlags = errors.New("invalid attestation appraise flags")
 
 	// ErrChangeKeyVersionFailed is the sentinel error "failed to change the
 	// key version".
@@ -852,6 +933,10 @@ var (
 	// ErrInvalidKeyVersion is returned for a key version argument that is
 	// not a positive integer.
 	ErrInvalidKeyVersion = errors.New("invalid key version: must be a positive integer")
+
+	// ErrInvalidDecryptPadding is returned (inside a *DecryptPaddingError)
+	// for a key decrypt --padding value that is not oaep or pkcs1v15.
+	ErrInvalidDecryptPadding = errors.New("invalid --padding")
 
 	// ErrSOPINRequired is the sentinel error "--so-pin is required".
 	ErrSOPINRequired = errors.New("--so-pin is required")
@@ -1287,6 +1372,11 @@ var (
 	// signed reference values".
 	ErrReadReferenceValuesFailed = errors.New("failed to read the signed reference values")
 
+	// ErrTPMPolicyUpdateNeedsSignedBranch is returned when "tpm policy
+	// update" lacks --branch or --reference-values: a policy is updated only
+	// one named branch at a time, from a signed CoRIM, never by live capture.
+	ErrTPMPolicyUpdateNeedsSignedBranch = errors.New("--branch and --reference-values go together: a TPM policy branch is updated only from a signed CoRIM")
+
 	// ErrRevokeTPMPolicyFailed is the sentinel error "failed to revoke TPM policy".
 	ErrRevokeTPMPolicyFailed = errors.New("failed to revoke TPM policy")
 
@@ -1495,6 +1585,24 @@ func (e *WrappedError) Error() string {
 // Unwrap returns both the sentinel and the underlying cause.
 func (e *WrappedError) Unwrap() []error {
 	return []error{e.Sentinel, e.Err}
+}
+
+// DecryptPaddingError reports a key decrypt --padding value outside the
+// accepted set. It unwraps to ErrInvalidDecryptPadding.
+type DecryptPaddingError struct {
+	// Value is the rejected --padding value.
+	Value string
+}
+
+// Error renders the rejected value and the accepted values.
+func (e *DecryptPaddingError) Error() string {
+	return fmt.Sprintf("%s %q (accepted: %s, %s)", ErrInvalidDecryptPadding.Error(), e.Value,
+		decryptPaddingOAEP, decryptPaddingPKCS1v15)
+}
+
+// Unwrap exposes ErrInvalidDecryptPadding to errors.Is.
+func (e *DecryptPaddingError) Unwrap() error {
+	return ErrInvalidDecryptPadding
 }
 
 // WrappedDetailError pairs a sentinel error with a contextual detail string

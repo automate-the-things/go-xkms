@@ -635,7 +635,7 @@ func openTPMSimulator(t *testing.T) transport.TPMCloser {
 			t.Fatalf("Failed to connect to TPM simulator at %s: %v", addr, err)
 		}
 
-		return transport.FromReadWriteCloser(conn)
+		return transport.FromReadWriteCloser(deadlineConn{Conn: conn})
 	}
 
 	// Try embedded simulator
