@@ -374,6 +374,34 @@ func (e *SecretsError) Error() string {
 // Unwrap returns the underlying cause.
 func (e *SecretsError) Unwrap() error { return e.Err }
 
+// InstanceError wraps a failure starting or stopping a named vTPM instance.
+type InstanceError struct {
+	Instance string
+	Op       string
+	Err      error
+}
+
+// Error implements the error interface.
+func (e *InstanceError) Error() string {
+	return fmt.Sprintf("tpmpolicy: vTPM instance %q: %s: %v", e.Instance, e.Op, e.Err)
+}
+
+// Unwrap returns the underlying cause.
+func (e *InstanceError) Unwrap() error { return e.Err }
+
+// HostBootError refuses to start a named vTPM instance on a host whose boot
+// is outside Policy (vtpm-state): the physical TPM's current PCR values
+// satisfy none of its branches, so the instance's state key is not unsealed.
+type HostBootError struct {
+	Instance string
+	Policy   string
+}
+
+// Error implements the error interface.
+func (e *HostBootError) Error() string {
+	return fmt.Sprintf("tpmpolicy: vTPM instance %q: the host booted outside the %s policy", e.Instance, e.Policy)
+}
+
 // VTPMError wraps a failure starting, stopping or connecting to a tenant's
 // vTPM.
 type VTPMError struct {

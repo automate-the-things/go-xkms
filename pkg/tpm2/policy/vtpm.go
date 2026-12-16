@@ -176,8 +176,14 @@ func (s *Service) StateKey(tenant string) ([]byte, error) {
 // stateKeyAttrs returns the attributes of the system-scope sealed object
 // holding tenant's vTPM state key, bound to the vtpm-state policy.
 func (s *Service) stateKeyAttrs(tenant string, key []byte) *types.KeyAttributes {
+	return s.sealedStateKeyAttrs(stateKeyCNPrefix+tenant, key)
+}
+
+// sealedStateKeyAttrs returns the attributes of the system-scope sealed
+// object cn holding a vTPM state key, bound to the vtpm-state policy.
+func (s *Service) sealedStateKeyAttrs(cn string, key []byte) *types.KeyAttributes {
 	attrs := &types.KeyAttributes{
-		CN:            stateKeyCNPrefix + tenant,
+		CN:            cn,
 		KeyType:       types.KeyTypeHMAC,
 		Parent:        s.platformSRK,
 		StoreType:     types.StoreTPM2,
@@ -197,39 +203,55 @@ func (s *Service) stateKeyAttrs(tenant string, key []byte) *types.KeyAttributes 
 // is encrypted with it. ownerAuth authorizes the physical TPM's owner
 // hierarchy. The caller holds the tenant's lock, never the system scope's.
 func (s *Service) ensureStateKey(ctx context.Context, tenant string, ownerAuth []byte) error {
-	st, unlock, err := s.lockScope("")
+	key, err := s.ensureSealedStateKey(ctx, tenant, stateKeyCNPrefix+tenant, ownerAuth)
 	if err != nil {
 		return err
+	}
+	if key != nil {
+		s.stateKeys.Store(tenant, key)
+	}
+	return nil
+}
+
+// ensureSealedStateKey makes sure the system scope holds the sealed object
+// cn: a random AES-256 vTPM state key under the vtpm-state policy, which is
+// created first when it does not exist. It returns the key when it created
+// it, and nil when the object already existed (its key is kept: saved state
+// is encrypted with it). subject names the key's owner in errors.
+func (s *Service) ensureSealedStateKey(ctx context.Context, subject, cn string, ownerAuth []byte) ([]byte, error) {
+	st, unlock, err := s.lockScope("")
+	if err != nil {
+		return nil, err
 	}
 	defer unlock()
 	scope, err := s.loadActive(ctx, st, ownerAuth)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := s.ensureStatePolicy(ctx, st, scope, ownerAuth); err != nil {
-		return err
+		return nil, err
 	}
 
-	attrs := s.stateKeyAttrs(tenant, nil)
+	attrs := s.sealedStateKeyAttrs(cn, nil)
 	_, err = s.keys.Get(attrs, store.FSEXT_PUBLIC_BLOB)
 	switch {
 	case err == nil:
-		return nil
+		return nil, nil
 	case !errors.Is(err, store.ErrBlobNotFound):
-		return &SecretsError{Scope: tenant, Op: "read vTPM state key", Err: err}
+		return nil, &SecretsError{Scope: subject, Op: "read vTPM state key", Err: err}
 	}
 
 	key, err := randomSecret()
 	if err != nil {
-		return &SecretsError{Scope: tenant, Op: "generate vTPM state key", Err: err}
+		return nil, &SecretsError{Scope: subject, Op: "generate vTPM state key", Err: err}
 	}
-	created, err := s.tpm.SealKey(s.stateKeyAttrs(tenant, key), s.keys, false)
+	created, err := s.tpm.SealKey(s.sealedStateKeyAttrs(cn, key), s.keys, false)
 	if err != nil {
-		return &SecretsError{Scope: tenant, Op: "seal vTPM state key", Err: err}
+		return nil, &SecretsError{Scope: subject, Op: "seal vTPM state key", Err: err}
 	}
 	public, err := created.OutPublic.Contents()
 	if err != nil {
-		return &SecretsError{Scope: tenant, Op: "seal vTPM state key", Err: err}
+		return nil, &SecretsError{Scope: subject, Op: "seal vTPM state key", Err: err}
 	}
 	if err := s.registry.Assign(ctx, st.name, &Assignment{
 		ObjectID:   ObjectID(ObjectSealed, attrs.CN),
@@ -238,10 +260,9 @@ func (s *Service) ensureStateKey(ctx context.Context, tenant string, ownerAuth [
 		AuthPolicy: public.AuthPolicy.Buffer,
 		CreatedAt:  s.clock(),
 	}); err != nil {
-		return err
+		return nil, err
 	}
-	s.stateKeys.Store(tenant, key)
-	return nil
+	return key, nil
 }
 
 // ensureStatePolicy creates the system scope's vtpm-state policy over the
