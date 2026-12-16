@@ -305,9 +305,11 @@ func appraisalCitations(t *testing.T) []string {
 var lineCitation = regexp.MustCompile("`[^`\\s]*:[0-9][^`]*`")
 
 // bareFileCitation matches a file-and-line reference written without
-// backticks, for a file of any type, such as (verifier.go:12) or
-// (docs/SPEC.md:153), so a bare citation is caught as a backticked one is.
-var bareFileCitation = regexp.MustCompile(`[\w./-]*\.[A-Za-z0-9]+:[0-9]+`)
+// backticks, for a file of any type, with or without an extension, such as
+// (verifier.go:12), (docs/SPEC.md:153) or (Makefile:1), so a bare citation is
+// caught as a backticked one is. The name must carry a letter: a time of day
+// such as 12:30 does not match.
+var bareFileCitation = regexp.MustCompile(`[\w./-]*[A-Za-z][\w./-]*:[0-9]+`)
 
 // bareShorthandCitation matches a shorthand line number written without
 // backticks: a colon and a line number at the start of the text or after a
@@ -401,6 +403,7 @@ func TestCitationProblems_UnmatchedCitation(t *testing.T) {
 		"bare file":                 " Also (verifier.go:1).",
 		"bare non-Go file":          " Also (docs/SPEC.md:1).",
 		"bare non-Go file name":     " Also (architecture.md:1).",
+		"bare extensionless file":   " Also (Makefile:1).",
 		"bare shorthand":            " See also `verifier.go` at :1.",
 		"bare shorthand after code": " See also `verifier.go`:1.",
 	} {
