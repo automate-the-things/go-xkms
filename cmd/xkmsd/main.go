@@ -213,8 +213,8 @@ func run() int {
 		return 1
 	}
 
-	// Serve the embedded web UI when this binary was built with the "ui"
-	// tag (the stub Assets returns ok=false otherwise). The config-level
+	// Serve the embedded web UI unless this binary was built with the "noui"
+	// tag (the stub Assets returns ok=false then). The config-level
 	// ui.enabled switch is enforced inside the server.
 	if assets, ok := web.Assets(); ok {
 		srv.SetUIAssets(assets)
