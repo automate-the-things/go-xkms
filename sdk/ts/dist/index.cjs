@@ -288,6 +288,7 @@ function isWailsRuntime() {
 // src/clients/attestationAppraisal.ts
 var ENDORSEMENTS = "/api/v1/attestation/endorsements";
 var REFERENCE_VALUES = "/api/v1/attestation/reference-values";
+var REFERENCE_VALUES_ENTRY = "/api/v1/attestation/reference-values/entry";
 var APPRAISE = "/api/v1/attestation/appraise";
 var AttestationAppraisalClient = class {
   constructor(http) {
@@ -301,25 +302,25 @@ var AttestationAppraisalClient = class {
   listEndorsements(kind) {
     return this.http.request("GET", ENDORSEMENTS, { query: { kind } });
   }
-  /** DELETE /api/v1/attestation/endorsements/{name} (204). */
+  /** DELETE /api/v1/attestation/endorsements?name= (204). */
   async deleteEndorsement(name) {
-    await this.http.request("DELETE", `${ENDORSEMENTS}/${encodePathSegment(name)}`);
+    await this.http.request("DELETE", ENDORSEMENTS, { query: { name } });
   }
   /** PUT /api/v1/attestation/reference-values — verifies and stores a signed CoRIM. */
   putReferenceValues(req) {
     return this.http.request("PUT", REFERENCE_VALUES, { body: req });
   }
-  /** GET /api/v1/attestation/reference-values/{name}. */
+  /** GET /api/v1/attestation/reference-values/entry?name=. */
   getReferenceValues(name) {
-    return this.http.request("GET", `${REFERENCE_VALUES}/${encodePathSegment(name)}`);
+    return this.http.request("GET", REFERENCE_VALUES_ENTRY, { query: { name } });
   }
   /** GET /api/v1/attestation/reference-values — the tenant's reference values. */
   listReferenceValues() {
     return this.http.request("GET", REFERENCE_VALUES);
   }
-  /** DELETE /api/v1/attestation/reference-values/{name} (204). */
+  /** DELETE /api/v1/attestation/reference-values/entry?name= (204). */
   async deleteReferenceValues(name) {
-    await this.http.request("DELETE", `${REFERENCE_VALUES}/${encodePathSegment(name)}`);
+    await this.http.request("DELETE", REFERENCE_VALUES_ENTRY, { query: { name } });
   }
   /** POST /api/v1/attestation/appraise — appraises a TPM quote against stored reference values. */
   appraiseQuote(req) {
@@ -1272,11 +1273,12 @@ var SshClient = class {
   }
   /** POST /xkms/v1/ssh/keys/{scope}/{owner}/{name}/sign */
   async sign(scope, owner, name, req) {
+    const sent = { ...req };
     const res = await this.http.request("POST", keyReadPath(scope, owner, name, "/sign"), {
-      body: req
+      body: sent
     });
-    if (req.algorithm && res.format !== req.algorithm) {
-      throw new UnsupportedSignatureAlgorithmError(req.algorithm, res.format);
+    if (sent.algorithm && res.format !== sent.algorithm) {
+      throw new UnsupportedSignatureAlgorithmError(sent.algorithm, res.format);
     }
     return res;
   }
