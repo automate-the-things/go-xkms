@@ -77,8 +77,11 @@ Examples:
 				// an admin to approve. It goes to stdout (cmd.Printf writes
 				// stderr), so an operator capturing stdout captures it.
 				stdout := cmd.OutOrStdout()
-				fmt.Fprintf(stdout, "Device %q has no device configuration and goes to endorse-01\n", name)
-				fmt.Fprintf(stdout, "  Endorsement request: %s\n", noConfig.EndorsementRequest)
+				if _, werr := fmt.Fprintf(stdout,
+					"Device %q has no device configuration and goes to endorse-01\n  Endorsement request: %s\n",
+					name, noConfig.EndorsementRequest); werr != nil {
+					err = errors.Join(err, fmt.Errorf("write endorsement request of device %q: %w", name, werr))
+				}
 			}
 			if result != nil {
 				// Issued, but its configuration was not downloaded.

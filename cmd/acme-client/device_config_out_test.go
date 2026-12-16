@@ -137,6 +137,39 @@ func TestDeviceEnrollCmd_NoConfigurationWritesNothing(t *testing.T) {
 	assertPrintsEndorsementRequest(t, stdout, deviceCLITestMAC)
 }
 
+
+// failingWriter refuses every write, as a closed stdout does.
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errStdoutClosed }
+
+var errStdoutClosed = errors.New("stdout closed")
+
+// TestDeviceEnrollCmd_EndorsementRequestWriteFailureIsReported proves a
+// failed write of the endorsement request is not dropped: the error names it
+// and still carries the endorse-01 handoff.
+func TestDeviceEnrollCmd_EndorsementRequestWriteFailureIsReported(t *testing.T) {
+	server := newDeviceCLIConfigServer(t, "", nil)
+	setDeviceCLIConfig(t, server.DirectoryURL(), "19825")
+	viper.Set("devices.edge01.mac", deviceCLITestMAC)
+
+	cmd := deviceEnrollCmd
+	cmd.SetContext(context.Background())
+	cmd.SetOut(failingWriter{})
+	cmd.SetErr(&bytes.Buffer{})
+	t.Cleanup(func() { cmd.SetOut(nil); cmd.SetErr(nil) })
+	err := deviceEnrollCmd.RunE(cmd, []string{"edge01"})
+	if !errors.Is(err, client.ErrNoDeviceConfiguration) {
+		t.Fatalf("want ErrNoDeviceConfiguration, got: %v", err)
+	}
+	if !errors.Is(err, errStdoutClosed) {
+		t.Fatalf("the failed write of the endorsement request must be reported, got: %v", err)
+	}
+	if !strings.Contains(err.Error(), "endorsement request") {
+		t.Errorf("the error must name the endorsement request, got: %v", err)
+	}
+}
+
 // assertPrintsEndorsementRequest checks that stdout hands the device to
 // endorse-01 with an endorsement request for mac.
 func assertPrintsEndorsementRequest(t *testing.T, stdout, mac string) {
