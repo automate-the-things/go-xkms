@@ -79,6 +79,15 @@ func (m *mockTenantClient) PairDevice(_ context.Context, _ *transport.PairDevice
 func (m *mockTenantClient) RevokeDevice(_ context.Context, _ string) error {
 	return nil
 }
+func (m *mockTenantClient) ShareDevice(_ context.Context, _, _ string) error {
+	return nil
+}
+func (m *mockTenantClient) UnshareDevice(_ context.Context, _, _ string) error {
+	return nil
+}
+func (m *mockTenantClient) SyncDevices(_ context.Context) (*transport.SyncDevicesResponse, error) {
+	return nil, nil
+}
 
 func (m *mockTenantClient) UpdateTenantEntitlements(_ context.Context, _ *transport.UpdateTenantEntitlementsRequest) (*transport.UpdateTenantEntitlementsResponse, error) {
 	return m.updateEntitlementsResp, m.updateEntitlementsErr

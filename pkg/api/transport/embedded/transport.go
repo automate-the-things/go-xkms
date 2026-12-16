@@ -1354,6 +1354,33 @@ func (t *Transport) RevokeDevice(ctx context.Context, deviceID string) error {
 	return t.service.RevokeDevice(ctx, deviceID)
 }
 
+// ShareDevice grants subject use of the caller's tenant's device deviceID
+// through the in-process service, gated on device:share.
+func (t *Transport) ShareDevice(ctx context.Context, deviceID, subject string) error {
+	if !t.connected {
+		return ErrNotConnected
+	}
+	return t.service.ShareDevice(ctx, deviceID, subject)
+}
+
+// UnshareDevice withdraws subject's use of the caller's tenant's device
+// deviceID through the in-process service, gated on device:share.
+func (t *Transport) UnshareDevice(ctx context.Context, deviceID, subject string) error {
+	if !t.connected {
+		return ErrNotConnected
+	}
+	return t.service.UnshareDevice(ctx, deviceID, subject)
+}
+
+// SyncDevices returns the caller's tenant's device records with their shares
+// through the in-process service, gated on device:sync.
+func (t *Transport) SyncDevices(ctx context.Context) (*transport.SyncDevicesResponse, error) {
+	if !t.connected {
+		return nil, ErrNotConnected
+	}
+	return t.service.SyncDevices(ctx)
+}
+
 // UpdateTenantEntitlements updates a tenant's feature entitlements.
 func (t *Transport) UpdateTenantEntitlements(ctx context.Context, req *transport.UpdateTenantEntitlementsRequest) (*transport.UpdateTenantEntitlementsResponse, error) {
 	if !t.connected {
