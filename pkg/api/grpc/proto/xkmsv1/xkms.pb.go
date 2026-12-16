@@ -28207,7 +28207,7 @@ type CredentialStrategyResponse struct {
 	state      protoimpl.MessageState `protogen:"open.v1"`
 	Strategy   string                 `protobuf:"bytes,1,opt,name=strategy,proto3" json:"strategy,omitempty"`
 	AutoUnseal bool                   `protobuf:"varint,2,opt,name=auto_unseal,json=autoUnseal,proto3" json:"auto_unseal,omitempty"`
-	// Resolved PKCS#11 backend PIN strategy (sealed or manual); empty when no
+	// Resolved PKCS#11 backend PIN strategy (tpm2 or sealed); empty when no
 	// PKCS#11 backend is enabled (#2262).
 	BackendPinStrategy string `protobuf:"bytes,3,opt,name=backend_pin_strategy,json=backendPinStrategy,proto3" json:"backend_pin_strategy,omitempty"`
 	unknownFields      protoimpl.UnknownFields

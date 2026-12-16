@@ -5095,7 +5095,7 @@ message GetCredentialStrategyRequest {}
 message CredentialStrategyResponse {
   string strategy = 1;
   bool auto_unseal = 2;
-  // Resolved PKCS#11 backend PIN strategy (sealed or manual); empty when no
+  // Resolved PKCS#11 backend PIN strategy (tpm2 or sealed); empty when no
   // PKCS#11 backend is enabled (#2262).
   string backend_pin_strategy = 3;
 }
