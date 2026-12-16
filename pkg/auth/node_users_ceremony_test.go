@@ -539,3 +539,25 @@ func TestTenantUserResolver_RefusesUnadmittedTenant(t *testing.T) {
 	_, err = failing.ResolveUser(ctx, &Identity{TenantID: ceremonyTenant})
 	require.ErrorIs(t, err, lookupErr, "an admission lookup failure fails the refresh closed")
 }
+
+// TestTenantUserResolver_SystemAdmissionCoversDefaultTenant pins that a
+// host whose default login tenant is an ordinary tenant refuses refresh of
+// that tenant's sessions once it is suspended, through its name and
+// through the empty tenant that selects it (docs/SPEC.md tenant-aware-login).
+func TestTenantUserResolver_SystemAdmissionCoversDefaultTenant(t *testing.T) {
+	ctx := context.Background()
+	system := &fakeRefreshResolver{}
+	suspended := false
+	r := NewTenantUserResolver("acme", system, nil).WithTenantAdmission(func(_ context.Context, tenantID string) (bool, error) {
+		return !suspended || tenantID != "acme", nil
+	}).WithSystemAdmission(true)
+
+	_, err := r.ResolveUser(ctx, &Identity{TenantID: "acme"})
+	require.NoError(t, err)
+	suspended = true
+	for _, tenant := range []string{"acme", ""} {
+		_, err = r.ResolveUser(ctx, &Identity{TenantID: tenant})
+		require.ErrorIs(t, err, ErrRefreshSubjectNotFound, "tenant %q", tenant)
+	}
+	assert.Equal(t, 1, system.calls, "a suspended default tenant never reaches the user lookup")
+}

@@ -235,7 +235,8 @@ func BuildTokenIssuer(ctx context.Context, p TokenIssuerParams) (*token.Issuer, 
 				systemTenant = DefaultWebAuthnTenant
 			}
 			userResolver = auth.NewTenantUserResolver(systemTenant, userResolver, p.TenantUsers).
-				WithTenantAdmission(p.TenantExists)
+				WithTenantAdmission(p.TenantExists).
+				WithSystemAdmission(p.TenantExists != nil && systemTenant != DefaultWebAuthnTenant)
 		}
 	} else {
 		refreshStore = token.NewMemoryRefreshStore()
@@ -573,6 +574,9 @@ func BuildWebAuthnTenantRouter(p WebAuthnTenantRouterParams) (*webauthn.TenantRo
 		SystemTenant: systemTenant,
 		System:       system,
 		TenantExists: p.TenantExists,
+		// A default login tenant other than the deployment's system
+		// tenant is an ordinary tenant: its suspension refuses login.
+		AdmitSystem: systemTenant != DefaultWebAuthnTenant,
 		Build: func(tenantID string) (*webauthn.Service, error) {
 			params := p.Service
 			params.TenantID = tenantID
@@ -597,6 +601,18 @@ func BuildWebAuthnTenantRouter(p WebAuthnTenantRouterParams) (*webauthn.TenantRo
 // hostCeremonyUsers returns the tenant-confined user clients of a host's
 // tenant relying parties, or nil when the host supplies no node user
 // service.
+// systemStoreCallContext binds bind to the system tenant: the refresh
+// store is system-owned, and the node refuses the service principal a
+// write targeting another tenant. Nil stays nil (the request context).
+func systemStoreCallContext(bind webauthn.CallContext) CallContextFunc {
+	if bind == nil {
+		return nil
+	}
+	return func(ctx context.Context) (context.Context, error) {
+		return bind(qrdbsdk.ContextWithTenant(ctx, qrdbsdk.SystemTenantID))
+	}
+}
+
 func hostCeremonyUsers(hc *HostConfig) func(tenantID string) qrdbtransport.UserClient {
 	if hc.CeremonyUserService == nil || hc.QRDBClient == nil {
 		return nil
@@ -808,6 +824,12 @@ type HostConfig struct {
 	// ServiceCallContext binds the WebAuthn and token-store qrdb calls; nil uses the request context.
 	ServiceCallContext webauthn.CallContext
 
+	// TenantCredentials returns the DAO factory over a tenant's own store,
+	// behind its tenant barrier, which that tenant's relying party writes
+	// its passkeys to (go-xkms#2319), as xkmsd's tenantCredentialFactory
+	// does. Nil keeps every tenant on DAOFactory.
+	TenantCredentials func(tenantID string) (*qrdbsdk.DAOFactory, error)
+
 	// CeremonyUserService returns the embedded qrdb node's user service.
 	// Each tenant relying party (go-xkms#2319) reads and updates its
 	// accounts through auth.CeremonyUsers over it, confined to that tenant,
@@ -927,10 +949,14 @@ func NewHostServer(ctx context.Context, hc *HostConfig) (*Server, error) {
 			RefreshTTL:   session.RefreshTTL,
 			QRDBClient:   hc.QRDBClient,
 			CallContext:  CallContextFunc(hc.ServiceCallContext),
-			Logger:       logger,
-			SystemTenant: hc.WebAuthnTenantID,
-			TenantUsers:  hostCeremonyUsers(hc),
-			TenantExists: hc.XKMSService.WebAuthnTenantExists,
+			// Refresh records are system-owned whatever tenant the
+			// request targets (a tenant administrator's revocation), as
+			// xkmsd binds them (refreshStoreCallContext).
+			StoreCallContext: systemStoreCallContext(hc.ServiceCallContext),
+			Logger:           logger,
+			SystemTenant:     hc.WebAuthnTenantID,
+			TenantUsers:      hostCeremonyUsers(hc),
+			TenantExists:     hc.XKMSService.WebAuthnTenantExists,
 		})
 		if tiErr != nil {
 			logger.Error("host REST surface: token issuer construction failed; "+
@@ -1017,9 +1043,10 @@ func NewHostServer(ctx context.Context, hc *HostConfig) (*Server, error) {
 						AuditLogger:              hc.AuditLogger,
 						CallContext:              hostTenantCallContext(hc),
 					},
-					System:       svc,
-					TenantExists: hc.XKMSService.WebAuthnTenantExists,
-					TenantUsers:  hostCeremonyUsers(hc),
+					System:            svc,
+					TenantExists:      hc.XKMSService.WebAuthnTenantExists,
+					TenantUsers:       hostCeremonyUsers(hc),
+					TenantCredentials: hc.TenantCredentials,
 				})
 				if rErr != nil {
 					// Fatal, as in xkmsd: a host without its tenant router
