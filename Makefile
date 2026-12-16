@@ -4479,6 +4479,17 @@ build-cross-check:
 	if [ -n "$$failed" ]; then echo "$(RED)✗ sdk/go does not build for:$$failed$(RESET)"; exit 1; fi
 	@echo "$(GREEN)✓ sdk/go builds for $(CROSS_CHECK_OSES)$(RESET)"
 
+# check-doc-citations runs the focused tests that hold a document's line
+# citations to the code they cite (go-xkms#2976): the appraisal section of
+# docs/attestation-verifier/architecture.md. It is a lint-gates prerequisite
+# because lint-gates runs on every pull request, a documentation-only one
+# included, where make coverage (the unit tests) is skipped: a PR that leaves
+# a stale citation in the document fails on that PR, not on a later one.
+.PHONY: check-doc-citations
+## check-doc-citations: Check the architecture document's line citations against the code
+check-doc-citations:
+	@$(GO) test -count=1 -run '^(TestArchitectureAppraisalCitationsResolve|TestCitationProblems_|TestFoldedSection_)' ./pkg/attestation/appraisal/
+
 # The repository's own gates beside `make lint`: format, script, module and
 # generated-code checks, cheapest first. CI runs this target in the lint-gates
 # job, in parallel with `make lint`: in the toolchain image with no network on
@@ -4490,8 +4501,8 @@ build-cross-check:
 # .github/scripts/make-gates-test.sh proves it fails closed, and its recipe
 # installs the pin when absent; listed here too it would run twice.
 .PHONY: lint-gates
-## lint-gates: Run the repository's own gates beside lint (fmt-check, check-insecure-tls, check-public-literals, check-test-helpers, proto-check, test-buildgates)
-lint-gates: fmt-check check-insecure-tls check-public-literals check-test-helpers proto-check test-buildgates
+## lint-gates: Run the repository's own gates beside lint (fmt-check, check-insecure-tls, check-public-literals, check-test-helpers, proto-check, check-doc-citations, test-buildgates)
+lint-gates: fmt-check check-insecure-tls check-public-literals check-test-helpers proto-check check-doc-citations test-buildgates
 	@echo "$(GREEN)$(BOLD)✓ Lint gates passed$(RESET)"
 
 # LINT_BASE (go-xkms#2801, owner ruling 1931) scopes golangci-lint to a pull

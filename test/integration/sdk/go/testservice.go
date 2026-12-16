@@ -1406,6 +1406,14 @@ func (s *TestXKMSService) DeleteTenant(ctx context.Context, tenantID string) err
 	return ErrNotImplemented
 }
 
+func (s *TestXKMSService) PairDevice(_ context.Context, _ *xkms.PairDeviceRequest) (*xkms.PairDeviceResponse, error) {
+	return nil, ErrNotImplemented
+}
+
+func (s *TestXKMSService) RevokeDevice(_ context.Context, _ string) error {
+	return ErrNotImplemented
+}
+
 // UpdateTenantEntitlements updates a tenant's feature entitlements. No-op in the
 // in-memory test service; satisfies the transport.XKMSServicer interface.
 func (s *TestXKMSService) UpdateTenantEntitlements(_ context.Context, _ *xkms.UpdateTenantEntitlementsRequest) (*xkms.UpdateTenantEntitlementsResponse, error) {

@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
-	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
 )
 
 // Ported from go-quicbaas pkg/service/host_appraiser_launch_log_test.go:
@@ -120,11 +119,12 @@ func (w *verifierWorld) appraiseLaunched(t *testing.T, pcrs map[uint32][]byte, r
 
 func TestAppraiseLaunchLog(t *testing.T) {
 	zero := make([]byte, sha256.Size)
+	quoted16 := []int{16}
 
 	t.Run("NoLogBelowMeasuredTier", func(t *testing.T) {
 		ev := launchLogEvidence(bytes.Repeat([]byte{1}, sha256.Size))
 		ev.LaunchLog = nil
-		if failure := appraiseLaunchLog(ev); failure != nil {
+		if failure := appraiseLaunchLog(ev, quoted16); failure != nil {
 			t.Fatalf("evidence without a log must not be replayed, got %+v", failure)
 		}
 	})
@@ -133,7 +133,7 @@ func TestAppraiseLaunchLog(t *testing.T) {
 		// An anchor-only log replays to its base.
 		ev := launchLogEvidence(zero)
 		ev.LaunchLog = chainedLog(t, ev.LaunchLog)
-		if failure := appraiseLaunchLog(ev); failure != nil {
+		if failure := appraiseLaunchLog(ev, quoted16); failure != nil {
 			t.Fatalf("unexpected failure %+v", failure)
 		}
 	})
@@ -142,7 +142,7 @@ func TestAppraiseLaunchLog(t *testing.T) {
 		quoted := bytes.Repeat([]byte{7}, sha256.Size)
 		ev := launchLogEvidence(quoted)
 		ev.LaunchLog = chainedLog(t, ev.LaunchLog)
-		failure := appraiseLaunchLog(ev)
+		failure := appraiseLaunchLog(ev, quoted16)
 		if failure == nil || failure.Check != AppraisalCheckLaunchLog || failure.Outcome != string(AppraisalForged) {
 			t.Fatalf("expected a forged launch-log failure, got %+v", failure)
 		}
@@ -151,19 +151,48 @@ func TestAppraiseLaunchLog(t *testing.T) {
 		}
 	})
 
-	t.Run("UnquotedLaunchRegisterIsForged", func(t *testing.T) {
+	t.Run("UnquotedLaunchRegisterIsAbsent", func(t *testing.T) {
+		// The verified selection holds PCR 7 only: PCR 16 is missing
+		// evidence, never a forgery.
 		ev := launchLogEvidence(zero)
 		ev.LaunchLog = chainedLog(t, ev.LaunchLog)
-		delete(ev.PCRs, 16)
-		if failure := appraiseLaunchLog(ev); failure == nil {
-			t.Fatal("a launch register missing from the quote must fail")
+		ev.PCRs = map[uint32][]byte{7: zero}
+		failure := appraiseLaunchLog(ev, []int{7})
+		if failure == nil || failure.Outcome != string(AppraisalAbsent) || len(failure.PCRs) != 0 {
+			t.Fatalf("expected an absent launch-log failure, got %+v", failure)
+		}
+		if !strings.Contains(failure.Reason, "launch PCR 16 is not quoted") {
+			t.Fatalf("reason %q must name the unquoted register", failure.Reason)
 		}
 	})
 
 	t.Run("BrokenChainIsForged", func(t *testing.T) {
 		ev := launchLogEvidence(zero)
-		if failure := appraiseLaunchLog(ev); failure == nil {
-			t.Fatal("a log whose chain does not verify must fail")
+		if failure := appraiseLaunchLog(ev, quoted16); failure == nil || failure.Outcome != string(AppraisalForged) {
+			t.Fatalf("a log whose chain does not verify must be forged, got %+v", failure)
+		}
+	})
+
+	t.Run("BrokenChainIsForgedWithoutCoverage", func(t *testing.T) {
+		// No launch register is quoted or recorded, so no replay runs: the
+		// chain is still judged.
+		ev := launchLogEvidence(zero)
+		for _, coverage := range []struct {
+			name     string
+			launch   []uint32
+			selected []int
+		}{
+			{"unrecorded", []uint32{16}, quoted16},
+			{"unquoted", []uint32{16}, []int{7}},
+			{"no launch register", nil, quoted16},
+		} {
+			ev.LaunchPCRs = coverage.launch
+			ev.LaunchLog = []MeasurementLogEntry{
+				{Sequence: 0, Kind: MeasurementLogAnchor, Base: make([]byte, sha256.Size), PCR: 23, Bank: "sha256", Chain: "00"},
+			}
+			if failure := appraiseLaunchLog(ev, coverage.selected); failure == nil || failure.Outcome != string(AppraisalForged) {
+				t.Fatalf("%s: a log whose chain does not verify must be forged, got %+v", coverage.name, failure)
+			}
 		}
 	})
 
@@ -175,7 +204,7 @@ func TestAppraiseLaunchLog(t *testing.T) {
 			Sequence: 1, Kind: MeasurementLogAnchor, Base: make([]byte, sha512.Size384), PCR: 16, Bank: "sha384",
 		})
 		ev.LaunchLog = chainedLog(t, ev.LaunchLog)
-		failure := appraiseLaunchLog(ev)
+		failure := appraiseLaunchLog(ev, quoted16)
 		if failure == nil || failure.Check != AppraisalCheckLaunchLog || failure.Outcome != string(AppraisalForged) {
 			t.Fatalf("expected a forged launch-log failure, got %+v", failure)
 		}
@@ -515,6 +544,7 @@ func TestAppraiseQuote_LaunchLogWithoutReplayNeverPasses(t *testing.T) {
 	for i := range uncovered {
 		uncovered[i].PCR = 23
 	}
+	uncovered = chainedLog(t, uncovered)
 	ev := w.hostEvidence(t, map[uint32][]byte{16: cumulative}, "launch-pair")
 	req := &AppraiseQuoteRequest{
 		AKCertificatePEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ev.AKCertificate.Raw}),
@@ -547,18 +577,6 @@ func TestAppraiseQuote_LaunchLogWithoutReplayNeverPasses(t *testing.T) {
 	}
 }
 
-func TestLaunchLogUnproven(t *testing.T) {
-	if outcome, _ := launchLogUnproven(nil, []uint32{16}); outcome != AppraisalAbsent {
-		t.Fatalf("no verified quote: outcome %q, want absent", outcome)
-	}
-	if outcome, _ := launchLogUnproven(&evidence.Quote{}, nil); outcome != AppraisalAbsent {
-		t.Fatalf("no covered register: outcome %q, want absent", outcome)
-	}
-	if outcome, reason := launchLogUnproven(&evidence.Quote{}, []uint32{16}); outcome != "" || reason != "" {
-		t.Fatalf("verified quote covering a register: %q %q, want proof", outcome, reason)
-	}
-}
-
 func TestAppraiseHost_LaunchOnlyReferenceRefusesUnquotedLaunchPCR(t *testing.T) {
 	w := newHostWorld(t)
 	log, launched, _ := twoIdenticalLaunches(t)
@@ -570,6 +588,18 @@ func TestAppraiseHost_LaunchOnlyReferenceRefusesUnquotedLaunchPCR(t *testing.T) 
 	}
 	if failureOf(appraisal, AppraisalCheckBaseline) == nil {
 		t.Fatalf("failures %+v do not name the baseline check", appraisal.Failures)
+	}
+	// A valid quote that does not select the launch register is missing
+	// evidence for it: absent, never a cryptographic failure.
+	if appraisal.CryptographicFailure {
+		t.Fatalf("appraisal = %+v: an unquoted launch register is not a cryptographic failure", appraisal)
+	}
+	launch := failureOf(appraisal, AppraisalCheckLaunchLog)
+	if launch == nil || launch.Outcome != string(AppraisalAbsent) || len(launch.PCRs) != 0 {
+		t.Fatalf("launch-log failure %+v, want absent without a divergence", launch)
+	}
+	if !strings.Contains(launch.Reason, "launch PCR 16 is not quoted") {
+		t.Fatalf("reason %q must name the unquoted register", launch.Reason)
 	}
 }
 
