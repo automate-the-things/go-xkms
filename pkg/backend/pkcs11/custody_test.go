@@ -17,7 +17,9 @@ package pkcs11
 
 import (
 	"context"
+	"crypto/ecdh"
 	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/x509"
 	"encoding/asn1"
 	"testing"
@@ -25,7 +27,9 @@ import (
 	"github.com/miekg/pkcs11"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/internal/softhsmtest"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil/secrettest"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -38,7 +42,7 @@ func TestKeyCustodyOfGeneratedKey(t *testing.T) {
 
 	custody, err := b.KeyCustody(context.Background(), attrs)
 	require.NoError(t, err)
-	require.Equal(t, types.KeyCustodyNonExportable, custody, "a token-generated EC key is sealed")
+	require.Equal(t, types.KeyCustodySoftwareNonExportable, custody, "a token-generated EC key is sealed, in SoftHSM's software")
 
 	// The same name under another algorithm resolves to another CKA_ID: the
 	// custody query does not vouch for a key by its name.
@@ -109,6 +113,27 @@ func TestKeyCustodyRequiresDisclosure(t *testing.T) {
 	}
 }
 
+// TestKeyCustodyNeedsHardwareSlot is the second finding of #3119: the four
+// custody attributes are API restrictions a software token sets too, so a
+// sealed key is non-exportable in hardware only on a slot the module flags
+// CKF_HW_SLOT.
+func TestKeyCustodyNeedsHardwareSlot(t *testing.T) {
+	require.Equal(t, types.KeyCustodyNonExportable, custodyOnSlot(types.KeyCustodyNonExportable, pkcs11.CKF_HW_SLOT|pkcs11.CKF_TOKEN_PRESENT))
+	require.Equal(t, types.KeyCustodySoftwareNonExportable, custodyOnSlot(types.KeyCustodyNonExportable, pkcs11.CKF_TOKEN_PRESENT))
+	require.Equal(t, types.KeyCustodyExportable, custodyOnSlot(types.KeyCustodyExportable, pkcs11.CKF_HW_SLOT))
+	require.Equal(t, types.KeyCustodyExportable, custodyOnSlot(types.KeyCustodyExportable, 0))
+
+	// SoftHSM's slot carries no CKF_HW_SLOT: its sealed key is software.
+	b := newProvisionedBackend(t, "custody-hw")
+	attrs := provisionDerivableECKey(t, b, "custody-hw-p256", elliptic.P256())
+	info, err := b.p11ctx.GetSlotInfo(b.Pool().SlotID())
+	require.NoError(t, err)
+	require.Zero(t, info.Flags&pkcs11.CKF_HW_SLOT)
+	custody, err := b.KeyCustody(context.Background(), attrs)
+	require.NoError(t, err)
+	require.Equal(t, types.KeyCustodySoftwareNonExportable, custody)
+}
+
 // TestKeyCustodyOfOnceReadableKey is the P1 review finding on #3111: a key
 // generated not sensitive and not extractable has CKA_NEVER_EXTRACTABLE
 // true, its value can be read, and CKA_SENSITIVE can be turned on after.
@@ -169,4 +194,64 @@ func TestKeyCustodyOfOnceReadableKey(t *testing.T) {
 	custody, err := b.KeyCustody(context.Background(), attrs)
 	require.NoError(t, err)
 	require.Equal(t, types.KeyCustodyExportable, custody, "a key whose value was once readable is never non-exportable")
+}
+
+// TestOneTokenForCustodyECDHAndDelete is the first finding of #3119: with a
+// session pool injected on another token than the configured one, and a key
+// under the same CKA_ID on both tokens, KeyCustody, DeriveKeyECDH and
+// DeleteKey all act on the pool's token: the derivation matches the key the
+// custody was read from, and once DeleteKey removed it no derivation
+// succeeds with the configured token's key.
+func TestOneTokenForCustodyECDHAndDelete(t *testing.T) {
+	tokA := softhsmtest.Provision(t, "custody-a")
+	tokB := softhsmtest.AddToken(t, tokA, "custody-b")
+
+	config := testConfig(tokA.Library, tokA.Label)
+	config.PIN = secrettest.Literal(t, []byte(tokA.UserPIN))
+	config.SOPIN = secrettest.Literal(t, []byte(tokA.SOPIN))
+	b, err := NewBackend(config)
+	require.NoError(t, err)
+	require.NoError(t, b.Login())
+	t.Cleanup(func() { require.NoError(t, b.Close()) })
+
+	attrs := provisionDerivableECKey(t, b, "shared-id", elliptic.P256())
+	pubA := tokenECDHPublicKey(t, b, attrs)
+
+	// Inject a pool on token B; the configuration still names token A. The
+	// backend keeps finalizing the context it opened when it closes.
+	own := b.Pool()
+	pool, err := NewSessionPool(b.p11ctx, tokB.Slot(t, b.p11ctx), tokB.UserPIN, 2)
+	require.NoError(t, err)
+	b.SetSessionPool(pool)
+	b.ownsP11ctx, b.ownsP11Init = true, true
+	t.Cleanup(func() { require.NoError(t, own.Close()) })
+
+	_ = provisionDerivableECKey(t, b, "shared-id", elliptic.P256())
+	pubB := tokenECDHPublicKey(t, b, attrs)
+	require.False(t, pubA.Equal(pubB), "the two tokens hold different keys under one CKA_ID")
+
+	custody, err := b.KeyCustody(context.Background(), attrs)
+	require.NoError(t, err)
+	require.Equal(t, types.KeyCustodySoftwareNonExportable, custody)
+
+	derive := func() ([]byte, error) {
+		peer, err := ecdh.P256().GenerateKey(rand.Reader)
+		require.NoError(t, err)
+		got, err := b.DeriveKeyECDH(context.Background(), attrs, peer.PublicKey().Bytes(), &types.KDFParams{Algorithm: types.KDFAlgorithmRaw, KeyLength: 32})
+		if err != nil {
+			return nil, err
+		}
+		want, err := peer.ECDH(pubB)
+		require.NoError(t, err)
+		require.Equal(t, want, got, "the derivation uses the pool token's key, the one custody was read from")
+		return got, nil
+	}
+	_, err = derive()
+	require.NoError(t, err)
+
+	require.NoError(t, b.DeleteKey(context.Background(), attrs))
+	_, err = derive()
+	require.ErrorIs(t, err, backend.ErrKeyNotFound, "no derivation with the configured token's key once the pool token's key is deleted")
+	_, err = b.KeyCustody(context.Background(), attrs)
+	require.ErrorIs(t, err, backend.ErrKeyNotFound)
 }
