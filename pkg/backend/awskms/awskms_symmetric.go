@@ -84,13 +84,19 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 		return nil, &errs.Detail{Err: backend.ErrNotSupported, Detail: fmt.Sprintf("AWS KMS only supports AES-256 symmetric keys, got: %d bits", attrs.SymmetricAlgorithm.KeySize())}
 	}
 
-	// Check if key already exists
-	exists, err := storage.KeyExists(ctx, b.config.KeyStorage, attrs.CN)
+	// Bind the key to its tenant: the CN is unique within the tenant only.
+	ref, err := newKeyRef(attrs)
+	if err != nil {
+		return nil, err
+	}
+
+	// Check if key already exists in the tenant
+	exists, err := storage.KeyExists(ctx, b.config.KeyStorage, ref.id())
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to check key existence", Err: err}
 	}
 	if exists {
-		return nil, &errs.Detail{Err: backend.ErrKeyAlreadyExists, Detail: attrs.CN}
+		return nil, &errs.Detail{Err: backend.ErrKeyAlreadyExists, Detail: ref.String()}
 	}
 
 	// Create the KMS key with SYMMETRIC_DEFAULT spec (AES-256-GCM)
@@ -98,12 +104,8 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 		KeySpec:  awstypes.KeySpecSymmetricDefault, // AES-256-GCM
 		KeyUsage: awstypes.KeyUsageTypeEncryptDecrypt,
 		Description: aws.String(fmt.Sprintf("Symmetric encryption key for %s (%s)",
-			attrs.CN, attrs.KeyType)),
-		Tags: []awstypes.Tag{
-			{
-				TagKey:   aws.String("CN"),
-				TagValue: aws.String(attrs.CN),
-			},
+			ref, attrs.KeyType)),
+		Tags: append(ref.tags(), []awstypes.Tag{
 			{
 				TagKey:   aws.String("KeyType"),
 				TagValue: aws.String(string(attrs.KeyType)),
@@ -112,7 +114,7 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 				TagKey:   aws.String("Algorithm"),
 				TagValue: aws.String(string(attrs.SymmetricAlgorithm)),
 			},
-		},
+		}...),
 	}
 
 	output, err := b.client.CreateKey(ctx, input)
@@ -126,7 +128,7 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 	keyID := aws.ToString(output.KeyMetadata.KeyId)
 
 	// Create an alias for easier reference
-	aliasName := fmt.Sprintf("alias/%s", attrs.CN)
+	aliasName := ref.alias()
 	if _, err := b.client.CreateAlias(ctx, &kms.CreateAliasInput{
 		AliasName:   aws.String(aliasName),
 		TargetKeyId: aws.String(keyID),
@@ -149,13 +151,16 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 		"cn":        attrs.CN,
 		"key_type":  attrs.KeyType.String(),
 	}
+	if ref.tenant != "" {
+		metadata["tenant_id"] = ref.tenant
+	}
 
 	metadataBytes, err := json.Marshal(metadata)
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to marshal metadata", Err: err}
 	}
 
-	if err := storage.SaveKey(ctx, b.config.KeyStorage, attrs.CN, metadataBytes); err != nil {
+	if err := storage.SaveKey(ctx, b.config.KeyStorage, ref.id(), metadataBytes); err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to store metadata", Err: err}
 	}
 
@@ -199,18 +204,25 @@ func (b *Backend) GetSymmetricKey(ctx context.Context, attrs *types.KeyAttribute
 	// must not be conflated with "no key yet" (go-xkms#1119) -- callers such
 	// as seal.EnsureSealKey rely on that distinction to decide whether
 	// generating a replacement key is safe.
-	metadataBytes, err := storage.GetKey(ctx, b.config.KeyStorage, attrs.CN)
+	ref, err := newKeyRef(attrs)
+	if err != nil {
+		return nil, err
+	}
+	metadataBytes, err := storage.GetKey(ctx, b.config.KeyStorage, ref.id())
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
-			return nil, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: attrs.CN}
+			return nil, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: ref.String()}
 		}
-		return nil, &errs.Joined{Lead: ErrMetadataStorage, Detail: fmt.Sprintf("failed to read key metadata for %s", attrs.CN), Cause: err}
+		return nil, &errs.Joined{Lead: ErrMetadataStorage, Detail: fmt.Sprintf("failed to read key metadata for %s", ref), Cause: err}
 	}
 
 	// Extract key ID from metadata
 	var metadata map[string]interface{}
 	if err := json.Unmarshal(metadataBytes, &metadata); err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to unmarshal metadata", Err: err}
+	}
+	if err := ref.checkOwner(metadata); err != nil {
+		return nil, err
 	}
 
 	keyID, ok := metadata["key_id"].(string)
@@ -257,18 +269,22 @@ func (b *Backend) SymmetricEncrypter(ctx context.Context, attrs *types.KeyAttrib
 	}
 
 	// Get the key ID
-	keyID, err := b.getKeyID(ctx, attrs.CN)
+	keyID, err := b.getKeyID(ctx, attrs)
 	if err != nil {
 		return nil, err
 	}
 
-	// Verify key exists
-	exists, err := storage.KeyExists(ctx, b.config.KeyStorage, attrs.CN)
+	// Verify key exists in its tenant
+	ref, err := newKeyRef(attrs)
+	if err != nil {
+		return nil, err
+	}
+	exists, err := storage.KeyExists(ctx, b.config.KeyStorage, ref.id())
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to check key existence", Err: err}
 	}
 	if !exists {
-		return nil, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: attrs.CN}
+		return nil, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: ref.String()}
 	}
 
 	return &awsKMSSymmetricEncrypter{

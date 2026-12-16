@@ -526,7 +526,7 @@ func TestGetKeyID_CorruptMetadataRecord(t *testing.T) {
 		t.Fatalf("NewBackendWithClient() failed: %v", err)
 	}
 
-	_, gotErr := b.getKeyID(context.Background(), "corrupt-key")
+	_, gotErr := b.getKeyID(context.Background(), &types.KeyAttributes{CN: "corrupt-key"})
 	if gotErr == nil {
 		t.Fatal("getKeyID() with a corrupt (non-JSON) record must return an error")
 	}
@@ -553,7 +553,7 @@ func TestGetKeyID_MissingKeyIDField(t *testing.T) {
 		t.Fatalf("NewBackendWithClient() failed: %v", err)
 	}
 
-	_, gotErr := b.getKeyID(context.Background(), "no-key-id")
+	_, gotErr := b.getKeyID(context.Background(), &types.KeyAttributes{CN: "no-key-id"})
 	if gotErr == nil {
 		t.Fatal("getKeyID() with a record missing key_id must return an error")
 	}

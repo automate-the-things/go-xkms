@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"time"
 
@@ -185,19 +186,23 @@ func (b *Backend) Get(attrs *types.KeyAttributes, extension types.FSExtension) (
 	// from the metadata store must not be conflated with "no record yet"
 	// (go-xkms#1119, matching getKeyID's classification below).
 	if extension == backend.FSEXT_PRIVATE_BLOB || extension == backend.FSEXT_PUBLIC_BLOB {
-		data, err := storage.GetKey(ctx, b.config.KeyStorage, attrs.CN)
+		ref, err := newKeyRef(attrs)
+		if err != nil {
+			return nil, err
+		}
+		data, err := storage.GetKey(ctx, b.config.KeyStorage, ref.id())
 		if err != nil {
 			if errors.Is(err, storage.ErrNotFound) {
-				return nil, &errs.Detail{Err: backend.ErrFileNotFound, Detail: attrs.CN}
+				return nil, &errs.Detail{Err: backend.ErrFileNotFound, Detail: ref.String()}
 			}
-			return nil, &errs.Joined{Lead: ErrMetadataStorage, Detail: fmt.Sprintf("failed to read metadata for %s", attrs.CN), Cause: err}
+			return nil, &errs.Joined{Lead: ErrMetadataStorage, Detail: fmt.Sprintf("failed to read metadata for %s", ref), Cause: err}
 		}
 		return data, nil
 	}
 
 	// For public key extensions, retrieve from KMS
 	if extension == backend.FSEXT_PUBLIC_PKCS1 || extension == backend.FSEXT_PUBLIC_PEM {
-		keyID, err := b.getKeyID(ctx, attrs.CN)
+		keyID, err := b.getKeyID(ctx, attrs)
 		if err != nil {
 			return nil, err
 		}
@@ -225,19 +230,24 @@ func (b *Backend) Save(attrs *types.KeyAttributes, data []byte, extension types.
 		return err
 	}
 
+	ref, err := newKeyRef(attrs)
+	if err != nil {
+		return err
+	}
+
 	// Check if metadata already exists
 	if !overwrite {
-		exists, err := storage.KeyExists(ctx, b.config.KeyStorage, attrs.CN)
+		exists, err := storage.KeyExists(ctx, b.config.KeyStorage, ref.id())
 		if err != nil {
 			return &errs.Wrapped{Msg: "failed to check key existence", Err: err}
 		}
 		if exists {
-			return &errs.Detail{Err: ErrKeyAlreadyExists, Detail: attrs.CN}
+			return &errs.Detail{Err: ErrKeyAlreadyExists, Detail: ref.String()}
 		}
 	}
 
 	// Store metadata
-	if err := storage.SaveKey(ctx, b.config.KeyStorage, attrs.CN, data); err != nil {
+	if err := storage.SaveKey(ctx, b.config.KeyStorage, ref.id(), data); err != nil {
 		return &errs.Wrapped{Msg: "failed to store metadata", Err: err}
 	}
 
@@ -256,7 +266,7 @@ func (b *Backend) Delete(attrs *types.KeyAttributes) error {
 		return err
 	}
 
-	keyID, err := b.getKeyID(ctx, attrs.CN)
+	keyID, err := b.getKeyID(ctx, attrs)
 	if err != nil {
 		return err
 	}
@@ -264,7 +274,11 @@ func (b *Backend) Delete(attrs *types.KeyAttributes) error {
 	// Remove metadata. A missing entry is not an error here (Delete is
 	// idempotent): storage.DeleteKey's ErrNotFound is swallowed exactly
 	// like ScheduleKeyDeletion's below.
-	if err := storage.DeleteKey(ctx, b.config.KeyStorage, attrs.CN); err != nil && !errors.Is(err, storage.ErrNotFound) {
+	ref, err := newKeyRef(attrs)
+	if err != nil {
+		return err
+	}
+	if err := storage.DeleteKey(ctx, b.config.KeyStorage, ref.id()); err != nil && !errors.Is(err, storage.ErrNotFound) {
 		return &errs.Wrapped{Msg: "failed to remove key metadata", Err: err}
 	}
 
@@ -316,12 +330,19 @@ func (b *Backend) CreateKey(attrs *types.KeyAttributes) (string, error) {
 
 	keyUsage := b.getKeyUsage(attrs.KeyType)
 
+	// Bind the key to its tenant before anything is created in KMS.
+	ref, err := newKeyRef(attrs)
+	if err != nil {
+		return "", err
+	}
+
 	// Create the KMS key
 	output, err := b.client.CreateKey(ctx, &kms.CreateKeyInput{
 		KeySpec:  keySpec,
 		KeyUsage: keyUsage,
 		Description: aws.String(fmt.Sprintf("Key for %s (%s)",
-			attrs.CN, attrs.KeyType)),
+			ref, attrs.KeyType)),
+		Tags: ref.tags(),
 	})
 	if err != nil {
 		return "", &errs.Wrapped{Msg: "failed to create KMS key", Err: err}
@@ -333,7 +354,7 @@ func (b *Backend) CreateKey(attrs *types.KeyAttributes) (string, error) {
 	keyID := aws.ToString(output.KeyMetadata.KeyId)
 
 	// Create an alias for easier reference
-	aliasName := fmt.Sprintf("alias/%s", attrs.CN)
+	aliasName := ref.alias()
 	if _, err := b.client.CreateAlias(ctx, &kms.CreateAliasInput{
 		AliasName:   aws.String(aliasName),
 		TargetKeyId: aws.String(keyID),
@@ -354,13 +375,16 @@ func (b *Backend) CreateKey(attrs *types.KeyAttributes) (string, error) {
 		"cn":        attrs.CN,
 		"key_type":  attrs.KeyType.String(),
 	}
+	if ref.tenant != "" {
+		metadata["tenant_id"] = ref.tenant
+	}
 
 	metadataBytes, err := json.Marshal(metadata)
 	if err != nil {
 		return keyID, &errs.Wrapped{Msg: "failed to marshal metadata", Err: err}
 	}
 
-	if err := storage.SaveKey(ctx, b.config.KeyStorage, attrs.CN, metadataBytes); err != nil {
+	if err := storage.SaveKey(ctx, b.config.KeyStorage, ref.id(), metadataBytes); err != nil {
 		return keyID, &errs.Wrapped{Msg: "failed to store metadata", Err: err}
 	}
 
@@ -378,7 +402,7 @@ func (b *Backend) Sign(attrs *types.KeyAttributes, digest []byte) ([]byte, error
 		return nil, err
 	}
 
-	keyID, err := b.getKeyID(ctx, attrs.CN)
+	keyID, err := b.getKeyID(ctx, attrs)
 	if err != nil {
 		return nil, err
 	}
@@ -411,7 +435,7 @@ func (b *Backend) Verify(attrs *types.KeyAttributes, digest, signature []byte) e
 		return err
 	}
 
-	keyID, err := b.getKeyID(ctx, attrs.CN)
+	keyID, err := b.getKeyID(ctx, attrs)
 	if err != nil {
 		return err
 	}
@@ -448,12 +472,16 @@ func (b *Backend) OperatorSealKeyID() string {
 	return b.config.KeyID
 }
 
-// getKeyID resolves the AWS KMS key ID for cn from persisted metadata.
+// getKeyID resolves the AWS KMS key ID for attrs' CN within attrs' tenant
+// (keyRef) from persisted metadata. The same CN in two tenants resolves
+// through two metadata records to two KMS keys, and a record not bound to
+// the caller's tenant is refused (go-xkms#2636).
 //
 // Config.KeyStorage is this backend's sole source of truth for which AWS
 // key a CN maps to (go-xkms#839), so only ONE failure mode falls back
 // silently: storage.ErrNotFound, meaning no metadata record was ever
-// written for cn. That is safe to resolve as the "alias/{cn}" alias because
+// written for the key. That is safe to resolve as the key's tenant-scoped
+// alias (keyRef.alias: "alias/{cn}" or "alias/xkms-tenant/{tenant}/{cn}") because
 // every key-creation path in this backend -- CreateKey (asymmetric) and
 // GenerateSymmetricKey -- attempts to create that exact alias alongside the
 // key (best-effort in AWS terms: a failed CreateAlias does not fail key
@@ -466,26 +494,136 @@ func (b *Backend) OperatorSealKeyID() string {
 // error instead of falling back. Silently addressing "alias/{cn}" on a
 // transient storage failure would risk every caller talking to a different
 // KMS key than the one actually recorded, with nothing surfaced to say so.
-func (b *Backend) getKeyID(ctx context.Context, cn string) (string, error) {
-	metadataBytes, err := storage.GetKey(ctx, b.config.KeyStorage, cn)
+func (b *Backend) getKeyID(ctx context.Context, attrs *types.KeyAttributes) (string, error) {
+	ref, err := newKeyRef(attrs)
+	if err != nil {
+		return "", err
+	}
+	metadataBytes, err := storage.GetKey(ctx, b.config.KeyStorage, ref.id())
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
-			return fmt.Sprintf("alias/%s", cn), nil
+			return ref.alias(), nil
 		}
-		return "", &errs.Joined{Lead: ErrMetadataStorage, Detail: fmt.Sprintf("failed to read key metadata for %s", cn), Cause: err}
+		return "", &errs.Joined{Lead: ErrMetadataStorage, Detail: fmt.Sprintf("failed to read key metadata for %s", ref), Cause: err}
 	}
 
 	var metadata map[string]interface{}
 	if err := json.Unmarshal(metadataBytes, &metadata); err != nil {
-		return "", &errs.Joined{Lead: ErrMetadataStorage, Detail: fmt.Sprintf("corrupt metadata record for %s", cn), Cause: err}
+		return "", &errs.Joined{Lead: ErrMetadataStorage, Detail: fmt.Sprintf("corrupt metadata record for %s", ref), Cause: err}
+	}
+	if err := ref.checkOwner(metadata); err != nil {
+		return "", err
 	}
 
 	keyID, ok := metadata["key_id"].(string)
 	if !ok {
-		return "", &errs.Detail{Err: ErrMetadataStorage, Detail: fmt.Sprintf("metadata record for %s is missing key_id", cn)}
+		return "", &errs.Detail{Err: ErrMetadataStorage, Detail: fmt.Sprintf("metadata record for %s is missing key_id", ref)}
 	}
 
 	return keyID, nil
+}
+
+
+// tenantKeySegment is the reserved leading segment under which this backend
+// names every tenant-scoped key, both its metadata record and its KMS alias:
+// "xkms-tenant/{tenant}/{cn}" and "alias/xkms-tenant/{tenant}/{cn}". A
+// single-tenant common name may not begin with it, so the unscoped namespace
+// can never name, create or resolve a tenant's key (go-xkms#2636).
+const tenantKeySegment = "xkms-tenant"
+
+// keyRef names one key in this backend's namespace: the tenant that owns it
+// ("" for a single-tenant key, the unscoped namespace this backend has
+// always used) and its common name. A common name is unique per tenant: the
+// same CN in two tenants is two keys, with two metadata records and two
+// aliases.
+type keyRef struct {
+	tenant string
+	cn     string
+}
+
+// newKeyRef binds attrs to the tenant attrs.TenantID names. It refuses nil
+// attributes, a tenant ID that cannot be a namespace segment, and a
+// single-tenant common name inside the reserved tenant namespace.
+func newKeyRef(attrs *types.KeyAttributes) (keyRef, error) {
+	if attrs == nil {
+		return keyRef{}, backend.ErrInvalidAttributes
+	}
+	if err := storage.ValidateTenantID(attrs.TenantID); err != nil {
+		return keyRef{}, &errs.Joined{Lead: backend.ErrInvalidAttributes, Detail: fmt.Sprintf("tenant of key %s", attrs.CN), Cause: err}
+	}
+	if attrs.TenantID == "" && (attrs.CN == tenantKeySegment || strings.HasPrefix(attrs.CN, tenantKeySegment+"/")) {
+		return keyRef{}, &errs.Detail{Err: backend.ErrInvalidAttributes, Detail: fmt.Sprintf("key name %s is in the reserved tenant namespace %s/", attrs.CN, tenantKeySegment)}
+	}
+	return keyRef{tenant: attrs.TenantID, cn: attrs.CN}, nil
+}
+
+// id is the key's metadata record ID in Config.KeyStorage. An empty CN
+// yields "" so storage refuses it with storage.ErrInvalidID.
+func (r keyRef) id() string {
+	if r.tenant == "" || r.cn == "" {
+		return r.cn
+	}
+	return tenantKeySegment + "/" + r.tenant + "/" + r.cn
+}
+
+// alias is the KMS alias this backend creates for the key and resolves it
+// by when no metadata record exists.
+func (r keyRef) alias() string {
+	if r.tenant == "" {
+		return "alias/" + r.cn
+	}
+	return "alias/" + tenantKeySegment + "/" + r.tenant + "/" + r.cn
+}
+
+// String names the key in errors: "{tenant}/{cn}", or the CN alone for a
+// single-tenant key.
+func (r keyRef) String() string {
+	if r.tenant == "" {
+		return r.cn
+	}
+	return r.tenant + "/" + r.cn
+}
+
+// tags are the KMS tags that bind a created key to its name and tenant.
+func (r keyRef) tags() []awstypes.Tag {
+	tags := []awstypes.Tag{{TagKey: aws.String("CN"), TagValue: aws.String(r.cn)}}
+	if r.tenant != "" {
+		tags = append(tags, awstypes.Tag{TagKey: aws.String("TenantID"), TagValue: aws.String(r.tenant)})
+	}
+	return tags
+}
+
+// checkOwner refuses a metadata record that is not bound to r's tenant: its
+// "tenant_id" (absent = single-tenant) must equal r.tenant exactly, so a
+// record copied or written under another tenant's ID never resolves.
+func (r keyRef) checkOwner(metadata map[string]interface{}) error {
+	owner := ""
+	if v, present := metadata["tenant_id"]; present {
+		s, ok := v.(string)
+		if !ok {
+			return &errs.Detail{Err: ErrMetadataStorage, Detail: fmt.Sprintf("metadata record for %s has a non-string tenant_id", r)}
+		}
+		owner = s
+	}
+	if owner != r.tenant {
+		return &errs.Detail{Err: ErrMetadataStorage, Detail: fmt.Sprintf("metadata record for %s is bound to tenant %q", r, owner)}
+	}
+	return nil
+}
+
+// parseKeyRecordID is the inverse of keyRef.id for ListKeys: it splits a
+// metadata record ID into tenant and CN. ok is false for a malformed ID in
+// the reserved tenant namespace.
+func parseKeyRecordID(id string) (ref keyRef, ok bool) {
+	rest, scoped := strings.CutPrefix(id, tenantKeySegment+"/")
+	if !scoped {
+		return keyRef{cn: id}, id != tenantKeySegment
+	}
+	tenant, cn, found := strings.Cut(rest, "/")
+	if !found || tenant == "" || cn == "" {
+		return keyRef{}, false
+	}
+	return keyRef{tenant: tenant, cn: cn}, true
 }
 
 // rsaKeySpecs maps an RSA modulus size to the CreateKey KeySpec AWS KMS
@@ -656,13 +794,18 @@ func (b *Backend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypt
 		return nil, err
 	}
 
-	// Check if metadata exists
-	exists, err := storage.KeyExists(ctx, b.config.KeyStorage, attrs.CN)
+	ref, err := newKeyRef(attrs)
+	if err != nil {
+		return nil, err
+	}
+
+	// Check if metadata exists in the key's tenant
+	exists, err := storage.KeyExists(ctx, b.config.KeyStorage, ref.id())
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to check key existence", Err: err}
 	}
 	if !exists {
-		return nil, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: attrs.CN}
+		return nil, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: ref.String()}
 	}
 
 	// Verify key exists in KMS. Only a genuine NotFoundException -- KMS's
@@ -671,7 +814,7 @@ func (b *Backend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypt
 	// fault, an IAM/authorization denial) must not be conflated with "no
 	// key yet": getOrGenerateCAKey relies on that distinction to decide
 	// whether generating a replacement key is safe.
-	keyID, err := b.getKeyID(ctx, attrs.CN)
+	keyID, err := b.getKeyID(ctx, attrs)
 	if err != nil {
 		return nil, err
 	}
@@ -751,22 +894,35 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 	// below describes; any other failure must not be silently dropped from
 	// the result, which would return an incomplete list with nothing to say
 	// so (go-xkms#1119).
-	for _, cn := range cns {
-		metadataBytes, err := storage.GetKey(ctx, b.config.KeyStorage, cn)
+	//
+	// Each record ID names its tenant (keyRef.id), and every listed key
+	// carries that TenantID so a tenant-scoped view lists only its own keys;
+	// a record whose ID or tenant_id does not name one tenant is skipped like
+	// invalid metadata (go-xkms#2636).
+	for _, id := range cns {
+		ref, ok := parseKeyRecordID(id)
+		if !ok {
+			continue // Skip a malformed record ID in the tenant namespace
+		}
+		metadataBytes, err := storage.GetKey(ctx, b.config.KeyStorage, id)
 		if err != nil {
 			if errors.Is(err, storage.ErrNotFound) {
 				continue // Skip a CN whose metadata disappeared between List and Get
 			}
-			return nil, &errs.Joined{Lead: ErrMetadataStorage, Detail: fmt.Sprintf("failed to read key metadata for %s", cn), Cause: err}
+			return nil, &errs.Joined{Lead: ErrMetadataStorage, Detail: fmt.Sprintf("failed to read key metadata for %s", ref), Cause: err}
 		}
 
 		var metadata map[string]interface{}
 		if err := json.Unmarshal(metadataBytes, &metadata); err != nil {
 			continue // Skip invalid metadata
 		}
+		if ref.checkOwner(metadata) != nil {
+			continue // Skip a record not bound to the tenant its ID names
+		}
 
 		attrs := &types.KeyAttributes{
-			CN: cn,
+			CN:       ref.cn,
+			TenantID: ref.tenant,
 		}
 
 		// Extract key type. Both CreateKey and GenerateSymmetricKey persist
@@ -822,7 +978,7 @@ func (b *Backend) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypt
 		return nil, err
 	}
 
-	keyID, err := b.getKeyID(ctx, attrs.CN)
+	keyID, err := b.getKeyID(ctx, attrs)
 	if err != nil {
 		return nil, err
 	}
@@ -868,7 +1024,7 @@ func (b *Backend) Decrypter(ctx context.Context, attrs *types.KeyAttributes) (cr
 		return nil, err
 	}
 
-	keyID, err := b.getKeyID(ctx, attrs.CN)
+	keyID, err := b.getKeyID(ctx, attrs)
 	if err != nil {
 		return nil, err
 	}
@@ -906,7 +1062,7 @@ func (b *Backend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) err
 		return err
 	}
 
-	keyID, err := b.getKeyID(ctx, attrs.CN)
+	keyID, err := b.getKeyID(ctx, attrs)
 	if err != nil {
 		return err
 	}
@@ -1090,7 +1246,7 @@ func (b *Backend) GetImportParameters(ctx context.Context, attrs *types.KeyAttri
 	}
 
 	// Get the key ID
-	keyID, err := b.getKeyID(ctx, attrs.CN)
+	keyID, err := b.getKeyID(ctx, attrs)
 	if err != nil {
 		return nil, err
 	}
@@ -1232,7 +1388,7 @@ func (b *Backend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wra
 	}
 
 	// Get the key ID
-	keyID, err := b.getKeyID(ctx, attrs.CN)
+	keyID, err := b.getKeyID(ctx, attrs)
 	if err != nil {
 		return err
 	}
