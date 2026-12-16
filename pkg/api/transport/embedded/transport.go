@@ -1336,6 +1336,24 @@ func (t *Transport) DeleteTenant(ctx context.Context, tenantID string) error {
 	return t.service.DeleteTenant(ctx, tenantID)
 }
 
+// PairDevice pairs req's device into the caller's tenant device registry
+// through the in-process service, gated on device:pair.
+func (t *Transport) PairDevice(ctx context.Context, req *transport.PairDeviceRequest) (*transport.PairDeviceResponse, error) {
+	if !t.connected {
+		return nil, ErrNotConnected
+	}
+	return t.service.PairDevice(ctx, req)
+}
+
+// RevokeDevice revokes the caller's tenant's device deviceID through the
+// in-process service, gated on device:revoke.
+func (t *Transport) RevokeDevice(ctx context.Context, deviceID string) error {
+	if !t.connected {
+		return ErrNotConnected
+	}
+	return t.service.RevokeDevice(ctx, deviceID)
+}
+
 // UpdateTenantEntitlements updates a tenant's feature entitlements.
 func (t *Transport) UpdateTenantEntitlements(ctx context.Context, req *transport.UpdateTenantEntitlementsRequest) (*transport.UpdateTenantEntitlementsResponse, error) {
 	if !t.connected {

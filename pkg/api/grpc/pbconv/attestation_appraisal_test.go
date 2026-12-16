@@ -15,6 +15,7 @@ package pbconv
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -27,6 +28,7 @@ import (
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 )
 
 // TestAttestationAppraisalConversions_RoundTrip proves every appraisal
@@ -108,7 +110,9 @@ func TestAttestationAppraisalClient_RefusesLaunchLog(t *testing.T) {
 
 	for _, log := range [][]appraisal.MeasurementLogEntry{{}, {{PCR: 16, Bank: "sha256"}}} {
 		_, err := client.AppraiseAttestationQuote(ctx, &transport.AppraiseAttestationQuoteRequest{LaunchLog: log})
-		require.ErrorIs(t, err, ErrLaunchLogNotCarried)
+		// The refusal is the standard unsupported-operation error, so a
+		// caller matches it without importing pbconv.
+		require.ErrorIs(t, err, errors.ErrUnsupported)
 	}
 	assert.Zero(t, server.calls.Load(), "a refused request must not reach the server")
 
@@ -205,6 +209,10 @@ func TestDeviceAttestationResult_RoundTripKeepsDeviceMetadata(t *testing.T) {
 		BootState:   "verified",
 		KeyOrigin:   "generated",
 		AppraisedAt: time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC),
+		TrustRootLists: []truststore.RootListPosition{{
+			Purpose: truststore.PurposeTPMManufacturer, Authority: "ab12", Sequence: 9, Digest: "cd34",
+			IssuedAt: time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC),
+		}},
 	}
 	assert.Equal(t, r, AttestationResultFromProto(AttestationResultToProto(r)))
 }
