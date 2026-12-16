@@ -817,6 +817,16 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		defer stopBootWatch()
 	}
 
+	// A PKCS#11 backend this binary was built without is refused first: the
+	// refusal needs only the validated configuration and the build tags, so
+	// it comes before node seal resolution and storage initialization (which
+	// can wait on an operator's unseal) and before the backend-PIN step
+	// (which would ask for a PIN it could not use).
+	if err := s.refusePKCS11NotCompiledIn(); err != nil {
+		cancel()
+		return nil, &ErrServiceInit{Service: "backends", Err: err}
+	}
+
 	// Decide whether the qrdb node's own barrier encrypts the data plane (the
 	// flip), and resolve the auto-unseal material — BEFORE the node is built so
 	// the seal strategy can be injected as a node option and a single TPM open

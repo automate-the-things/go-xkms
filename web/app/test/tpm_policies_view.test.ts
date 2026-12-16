@@ -194,7 +194,6 @@ describe("TpmPoliciesView list", () => {
       ["Create policy", "tpm_policy:create"],
       ["Rotate authority", "tpm_policy:rotate"],
       ["Verify boot", "tpm_policy:verify"],
-      ["Update boot", "tpm_policy:update"],
       ["Revoke boot", "tpm_policy:revoke"],
       ["Delete boot", "tpm_policy:delete"],
       ["Toggle auto-unseal for boot", "tpm_policy:update"],
@@ -206,10 +205,26 @@ describe("TpmPoliciesView list", () => {
       await fireEvent.click(button);
     }
 
+    expect(screen.queryByRole("button", { name: "Update boot" })).toBeNull();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     for (const fn of [create, verify, update, revoke, del, setAutoUnseal, setDescription, rotateAuthority]) {
       expect(fn).not.toHaveBeenCalled();
     }
+  });
+
+  it("disables Re-approve of a policy with no PCR condition for a role without tpm_policy:update", async () => {
+    await signIn(["list", "get"]);
+    list.mockResolvedValue({
+      policies: [policy({ approved: false, branches: [{ conditions: [{ type: "auth_value" }], approved: false }] })],
+    });
+
+    render(TpmPoliciesView);
+    await screen.findByRole("button", { name: "Open boot" });
+
+    const button = screen.getByRole("button", { name: "Re-approve boot" });
+    expectGated(button, "tpm_policy:update");
+    await fireEvent.click(button);
+    expect(update).not.toHaveBeenCalled();
   });
 });
 
