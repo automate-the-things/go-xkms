@@ -26,11 +26,9 @@ import (
 	"encoding/asn1"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"math/big"
-	"slices"
 	"strconv"
-
-	"github.com/fxamacker/cbor/v2"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
@@ -63,7 +61,9 @@ import (
 //	        identifierValue = lower-case hex(ueid), no assigner
 //	    tcg-dice-UCCS-evidence, critical
 //	      uccs = the alias certificate's claims set with eat_nonce = b:
-//	        CBOR { 10 (eat_nonce): b, 256 (ueid), 273 (measurements) }
+//	        version 1: CBOR { 10 (eat_nonce): b, 256 (ueid), 273 (measurements) }
+//	        version 2: CBOR { 10 (eat_nonce): b, 256 (ueid), 265 (eat_profile),
+//	                          266 (submods), 273 (measurements) }
 //	  } } }
 //	}
 //
@@ -126,7 +126,73 @@ var (
 	// ErrPossessionCSRMalformed, when a possession set's measurements claim
 	// (273) is not the one shape that carries the application evidence.
 	ErrPossessionMeasurementsShape = errors.New("device-attest-01: the measurements claim is not the application evidence shape")
+
+	// ErrPossessionClaimsMismatch is returned when the possession request's
+	// claims set is not the same version as the verified alias certificate's,
+	// or its eat_profile (265) or submods (266) differ from the alias's.
+	ErrPossessionClaimsMismatch = errors.New("device-attest-01: the possession request's claims set is not the verified alias certificate's version")
+
+	// ErrPossessionApplicationEvidenceMismatch is a possession request whose
+	// application evidence is not the reference registered for the device,
+	// or a device registered without one.
+	ErrPossessionApplicationEvidenceMismatch = errors.New("device-attest-01: the possession request application evidence is not the device's registered reference")
+
+	// errPossessionEvidenceMismatch is returned by VerifyPossessionCSR when
+	// the request's application evidence is not the evidence of the alias
+	// certificate the challenge verified: finalization holds the alias's
+	// evidence to the registered reference, so the request must carry the
+	// same evidence.
+	errPossessionEvidenceMismatch = errors.New("device-attest-01: the possession request's application evidence is not the verified alias certificate's")
 )
+
+// matchAliasEvidence refuses a possession request whose application evidence
+// differs from the verified alias certificate's. ConfirmRegistration holds the
+// alias's evidence to the registered application reference (docs/SPEC.md,
+// acme-issuance), so a request accepted here carries evidence that met the
+// reference. An alias without a measurements claim carries no evidence: with
+// a registered reference ConfirmRegistration refuses it; without one there is
+// nothing to match.
+func matchAliasEvidence(leaf *x509.Certificate, requested []byte) error {
+	claims, err := dice.UccsFromCertificate(leaf)
+	if err != nil {
+		return &errs.Joined{Lead: errPossessionEvidenceMismatch, Detail: "the alias certificate's claims set does not parse", Cause: err}
+	}
+	measurements := claims.Other[dice.ClaimMeasurements]
+	if measurements == nil {
+		return fmt.Errorf("%w: the alias certificate attests no measurements (claim 273)", errPossessionEvidenceMismatch)
+	}
+	evidence, err := dice.ApplicationEvidence(measurements)
+	if err != nil {
+		return &errs.Joined{Lead: errPossessionEvidenceMismatch, Detail: "the alias certificate's measurements are not the application evidence shape", Cause: err}
+	}
+	if subtle.ConstantTimeCompare(evidence, requested) != 1 {
+		return errPossessionEvidenceMismatch
+	}
+	return nil
+}
+
+// matchAliasClaims refuses a possession request whose claims set is not the
+// verified alias certificate's version: the request's raw eat_profile (265)
+// and submods (266) must equal the alias's, and either both sets carry them
+// or neither does.
+func matchAliasClaims(leaf *x509.Certificate, requested *dice.ClaimsSet) error {
+	claims, err := dice.UccsFromCertificate(leaf)
+	if err != nil {
+		return &errs.Joined{Lead: ErrPossessionClaimsMismatch, Detail: "the alias certificate's claims set does not parse", Cause: err}
+	}
+	var other map[int64][]byte
+	if requested != nil {
+		other = requested.Other
+	}
+	for _, key := range []int64{dice.ClaimEatProfile, dice.ClaimSubmods} {
+		want, inAlias := claims.Other[key]
+		got, inRequest := other[key]
+		if inAlias != inRequest || !bytes.Equal(want, got) {
+			return &errs.Detail{Err: ErrPossessionClaimsMismatch, Detail: "claim " + strconv.FormatInt(key, 10) + " differs from the alias certificate's"}
+		}
+	}
+	return nil
+}
 
 // PossessionRequest is what a possession certificate request states.
 type PossessionRequest struct {
@@ -237,9 +303,11 @@ func possessionTemplate(pub *ecdsa.PublicKey, claims *dice.ClaimsSet, nonce []by
 }
 
 // possessionSet returns the ueid and the application evidence of a claims set
-// the template can carry: exactly the ueid and measurements claims beside the
-// nonce, the claims set a template-minting device's alias certificate
-// carries, its measurements in the one shape applicationEvidence reads.
+// the template can carry: beside the nonce, exactly the ueid and measurements
+// claims (version 1) or exactly the ueid, eat_profile, submods and
+// measurements claims (version 2, checked with dice.VerifyClaimsSetV2), the
+// claims sets a template-minting device's alias certificate carries, its
+// measurements in the one shape applicationEvidence reads.
 func possessionSet(claims *dice.ClaimsSet) (deviceID, evidence []byte, err error) {
 	if claims == nil {
 		return nil, nil, &errs.Detail{Err: ErrPossessionCSRMalformed, Detail: "no claims set"}
@@ -252,12 +320,23 @@ func possessionSet(claims *dice.ClaimsSet) (deviceID, evidence []byte, err error
 	if !present {
 		return nil, nil, &errs.Detail{Err: ErrPossessionCSRMalformed, Detail: "the claims set carries no measurements claim"}
 	}
-	if len(claims.Other) != 2 {
-		return nil, nil, &errs.Detail{Err: ErrPossessionCSRMalformed, Detail: "the claims set carries a claim beside the nonce, ueid and measurements"}
+	switch {
+	case len(claims.Other) == 2:
+	case len(claims.Other) == 4 && dice.IsClaimsSetV2(claims):
+		_, profile := claims.Other[dice.ClaimEatProfile]
+		_, submods := claims.Other[dice.ClaimSubmods]
+		if !profile || !submods {
+			return nil, nil, &errs.Detail{Err: ErrPossessionCSRMalformed, Detail: "the claims set carries a claim beside the nonce, ueid, eat_profile, submods and measurements"}
+		}
+		if _, err := dice.VerifyClaimsSetV2(claims, nil); err != nil {
+			return nil, nil, &errs.Joined{Lead: ErrPossessionCSRMalformed, Detail: "the version-2 claims are not valid", Cause: err}
+		}
+	default:
+		return nil, nil, &errs.Detail{Err: ErrPossessionCSRMalformed, Detail: "the claims set carries a claim beside the nonce, ueid and measurements, or beside those and eat_profile and submods"}
 	}
-	evidence, err = applicationEvidence(measurements)
+	evidence, err = dice.ApplicationEvidence(measurements)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, &errs.Joined{Lead: ErrPossessionMeasurementsShape, Cause: &errs.Joined{Lead: ErrPossessionCSRMalformed, Cause: err}}
 	}
 	return ueid, evidence, nil
 }
@@ -266,326 +345,9 @@ func possessionSet(claims *dice.ClaimsSet) (deviceID, evidence []byte, err error
 //
 // A possession set's measurements claim (273) has one shape, fixed by go-xkms
 // (docs/SPEC.md, acme-issuance) and pinned by the vector in
-// possession_test.go. RFC 9711 section 4.2.16 makes the claim a list of
-// measurements-format pairs [content-type, content-format] and requires a
-// CoSWID there to be an evidence CoSWID (RFC 9393), untagged:
-//
-//	273: [ [ 258,                           / CoAP content-format of CoSWID /
-//	         << {                           / evidence CoSWID /
-//	           0: tstr / bstr .size 16,     / tag-id /
-//	           1: tstr,                     / software-name /
-//	           2: { 31: tstr, 33: role },   / entity: entity-name, tag-creator /
-//	           3: { 17: {                   / evidence: one file /
-//	             7: [1, h'<32 bytes>'],     / hash: sha-256 hash-entry /
-//	             24: "app" } },             / fs-name /
-//	           12: int                      / tag-version /
-//	         } >> ] ]
-//
-// The 32 bytes are the application evidence, opaque to go-xkms. The tag-id,
-// tag-version, software-name and entity are the producer's (RFC 9393 section
-// 2.3, CA m463): they are checked for presence and type, never for value. The
-// shape holds no other field, and the claim and its CoSWID are each accepted
-// only in RFC 8949 core deterministic encoding.
-
-// The CoSWID keys (RFC 9393 section 6.1) and values the shape uses.
-const (
-	coapContentFormatCoSWID = 258
-	coswidTagID             = 0
-	coswidSoftwareName      = 1
-	coswidEntity            = 2
-	coswidEvidence          = 3
-	coswidHash              = 7
-	coswidTagVersion        = 12
-	coswidFile              = 17
-	coswidFsName            = 24
-	coswidEntityName        = 31
-	coswidRole              = 33
-	coswidRoleTagCreator    = 1
-
-	// coswidTagIDSize is the size of a byte-string tag-id, a UUID (RFC 9393
-	// section 2.3).
-	coswidTagIDSize = 16
-
-	// hashAlgSHA256 is sha-256's Named Information Hash Algorithm
-	// Registry identifier, the hash-alg-id of an RFC 9393 hash-entry.
-	hashAlgSHA256 = 1
-
-	// applicationFileName is the fs-name of the shape's one file.
-	applicationFileName = "app"
-)
-
-// measurementsFormat is RFC 9711's measurements-format pair.
-type measurementsFormat struct {
-	_             struct{} `cbor:",toarray"`
-	ContentType   uint64
-	ContentFormat []byte
-}
-
-// hashEntry is RFC 9393's hash-entry.
-type hashEntry struct {
-	_         struct{} `cbor:",toarray"`
-	Algorithm int64
-	Value     []byte
-}
-
-// measurementsDecMode refuses what the shape's encoding never contains: a key
-// twice, an indefinite length, a tag, invalid UTF-8.
-var measurementsDecMode = mustMeasurementsDecMode(cbor.DecOptions{
-	DupMapKey:   cbor.DupMapKeyEnforcedAPF,
-	IndefLength: cbor.IndefLengthForbidden,
-	TagsMd:      cbor.TagsForbidden,
-	UTF8:        cbor.UTF8RejectInvalid,
-})
-
-// measurementsEncMode re-encodes a decoded claim in RFC 8949 core
-// deterministic encoding, the one encoding the claim is accepted in.
-var measurementsEncMode = mustMeasurementsEncMode(cbor.CoreDetEncOptions())
-
-func mustMeasurementsDecMode(opts cbor.DecOptions) cbor.DecMode {
-	mode, err := opts.DecMode()
-	if err != nil {
-		panic("device-attest-01: invalid CBOR decode options: " + err.Error())
-	}
-	return mode
-}
-
-func mustMeasurementsEncMode(opts cbor.EncOptions) cbor.EncMode {
-	mode, err := opts.EncMode()
-	if err != nil {
-		panic("device-attest-01: invalid CBOR encode options: " + err.Error())
-	}
-	return mode
-}
-
-// applicationEvidence reads the application evidence out of a measurements
-// claim, and refuses a claim that is not the shape.
-func applicationEvidence(measurements []byte) ([]byte, error) {
-	if err := deterministic(measurements, "the claim"); err != nil {
-		return nil, err
-	}
-	var entries []cbor.RawMessage
-	if err := measurementsDecMode.Unmarshal(measurements, &entries); err != nil {
-		return nil, measurementsShapeError("the claim is not a list", err)
-	}
-	if len(entries) != 1 {
-		return nil, measurementsShapeError("the claim holds "+strconv.Itoa(len(entries))+" entries, not one", nil)
-	}
-	var format measurementsFormat
-	if err := measurementsDecMode.Unmarshal(entries[0], &format); err != nil {
-		return nil, measurementsShapeError("the entry is not a content-type and a byte string", err)
-	}
-	if format.ContentType != coapContentFormatCoSWID {
-		return nil, measurementsShapeError("the content-type is "+strconv.FormatUint(format.ContentType, 10)+", not CoSWID's 258", nil)
-	}
-	if err := deterministic(format.ContentFormat, "the payload"); err != nil {
-		return nil, err
-	}
-	var coswid map[int64]cbor.RawMessage
-	if err := measurementsDecMode.Unmarshal(format.ContentFormat, &coswid); err != nil {
-		return nil, measurementsShapeError("the payload is not an untagged CoSWID", err)
-	}
-	file, err := evidenceFile(coswid)
-	if err != nil {
-		return nil, err
-	}
-	if err := producerFields(coswid); err != nil {
-		return nil, err
-	}
-	return fileEvidence(file)
-}
-
-// deterministic refuses data that is not one CBOR item in RFC 8949 core
-// deterministic encoding: data must be what re-encoding its decoding writes.
-func deterministic(data []byte, what string) error {
-	var decoded any
-	if err := measurementsDecMode.Unmarshal(data, &decoded); err != nil {
-		return measurementsShapeError(what+" is not one CBOR item", err)
-	}
-	encoded, err := measurementsEncMode.Marshal(decoded)
-	if err != nil {
-		return measurementsShapeError(what+" does not re-encode", err)
-	}
-	if !bytes.Equal(encoded, data) {
-		return measurementsShapeError(what+" is not in core deterministic encoding", nil)
-	}
-	return nil
-}
-
-// onlyFields refuses a map that holds a key other than keys; what names the
-// map in the error.
-func onlyFields(m map[int64]cbor.RawMessage, what string, keys ...int64) error {
-	for key := range m {
-		if !slices.Contains(keys, key) {
-			return measurementsShapeError(what+" holds field "+strconv.FormatInt(key, 10)+", which the shape does not carry", nil)
-		}
-	}
-	return nil
-}
-
-// decodeField decodes the field of m at key into a Go value of the CBOR type
-// it holds, and refuses a missing field; name names it in the error.
-func decodeField(m map[int64]cbor.RawMessage, key int64, name string) (any, error) {
-	raw, present := m[key]
-	if !present {
-		return nil, measurementsShapeError("the "+name+" is missing", nil)
-	}
-	var value any
-	if err := measurementsDecMode.Unmarshal(raw, &value); err != nil {
-		return nil, measurementsShapeError("the "+name+" does not decode", err)
-	}
-	return value, nil
-}
-
-// producerFields checks the fields RFC 9393 section 2.3 requires of every
-// CoSWID by their CBOR type only: tag-id (text or a 16-byte UUID),
-// tag-version (an integer), software-name (text) and an entity with the
-// tag-creator role. Their values are the producer's (CA m463).
-func producerFields(coswid map[int64]cbor.RawMessage) error {
-	if err := onlyFields(coswid, "the CoSWID", coswidTagID, coswidSoftwareName, coswidEntity, coswidEvidence, coswidTagVersion); err != nil {
-		return err
-	}
-	tagID, err := decodeField(coswid, coswidTagID, "tag-id")
-	if err != nil {
-		return err
-	}
-	switch id := tagID.(type) {
-	case string:
-	case []byte:
-		if len(id) != coswidTagIDSize {
-			return measurementsShapeError("the tag-id is "+strconv.Itoa(len(id))+" bytes, not a 16-byte UUID", nil)
-		}
-	default:
-		return measurementsShapeError("the tag-id is neither text nor a byte string", nil)
-	}
-	tagVersion, err := decodeField(coswid, coswidTagVersion, "tag-version")
-	if err != nil {
-		return err
-	}
-	if !isInteger(tagVersion) {
-		return measurementsShapeError("the tag-version is not an integer", nil)
-	}
-	softwareName, err := decodeField(coswid, coswidSoftwareName, "software-name")
-	if err != nil {
-		return err
-	}
-	if _, ok := softwareName.(string); !ok {
-		return measurementsShapeError("the software-name is not text", nil)
-	}
-	return tagCreator(coswid[coswidEntity])
-}
-
-// tagCreator checks the CoSWID's entity: one entity-entry whose entity-name
-// is text and whose role, one role or a list of them, includes tag-creator.
-func tagCreator(rawEntity cbor.RawMessage) error {
-	if rawEntity == nil {
-		return measurementsShapeError("the entity is missing", nil)
-	}
-	var entity map[int64]cbor.RawMessage
-	if err := measurementsDecMode.Unmarshal(rawEntity, &entity); err != nil {
-		return measurementsShapeError("the entity is not one entity-entry", err)
-	}
-	if err := onlyFields(entity, "the entity", coswidEntityName, coswidRole); err != nil {
-		return err
-	}
-	name, err := decodeField(entity, coswidEntityName, "entity-name")
-	if err != nil {
-		return err
-	}
-	if _, ok := name.(string); !ok {
-		return measurementsShapeError("the entity-name is not text", nil)
-	}
-	role, err := decodeField(entity, coswidRole, "entity role")
-	if err != nil {
-		return err
-	}
-	roles, ok := role.([]any)
-	if !ok {
-		roles = []any{role}
-	}
-	creator := false
-	for _, r := range roles {
-		if _, text := r.(string); !text && !isInteger(r) {
-			return measurementsShapeError("the entity role is neither an integer nor text", nil)
-		}
-		if r == uint64(coswidRoleTagCreator) {
-			creator = true
-		}
-	}
-	if !creator {
-		return measurementsShapeError("the entity is not the tag-creator", nil)
-	}
-	return nil
-}
-
-// isInteger reports whether a decoded CBOR value is an integer.
-func isInteger(value any) bool {
-	switch value.(type) {
-	case uint64, int64:
-		return true
-	}
-	return false
-}
-
-// evidenceFile returns the one file-entry of an evidence CoSWID. RFC 9393's
-// file is one-or-more<file-entry>: one entry as itself, more as a list.
-func evidenceFile(coswid map[int64]cbor.RawMessage) (map[int64]cbor.RawMessage, error) {
-	rawEvidence, present := coswid[coswidEvidence]
-	if !present {
-		return nil, measurementsShapeError("the payload is not an evidence CoSWID", nil)
-	}
-	var evidence map[int64]cbor.RawMessage
-	if err := measurementsDecMode.Unmarshal(rawEvidence, &evidence); err != nil {
-		return nil, measurementsShapeError("the evidence is not a map", err)
-	}
-	if err := onlyFields(evidence, "the evidence", coswidFile); err != nil {
-		return nil, err
-	}
-	rawFile, present := evidence[coswidFile]
-	if !present {
-		return nil, measurementsShapeError("the evidence holds no file", nil)
-	}
-	var file map[int64]cbor.RawMessage
-	if err := measurementsDecMode.Unmarshal(rawFile, &file); err != nil {
-		return nil, measurementsShapeError("the evidence does not hold exactly one file", err)
-	}
-	if err := onlyFields(file, "the file", coswidFsName, coswidHash); err != nil {
-		return nil, err
-	}
-	return file, nil
-}
-
-// fileEvidence returns the hash-entry value of the shape's one file.
-func fileEvidence(file map[int64]cbor.RawMessage) ([]byte, error) {
-	name, err := decodeField(file, coswidFsName, "file's fs-name")
-	if err != nil {
-		return nil, err
-	}
-	if name != applicationFileName {
-		return nil, measurementsShapeError("the file's fs-name is not \""+applicationFileName+"\"", nil)
-	}
-	var hash hashEntry
-	if err := measurementsDecMode.Unmarshal(file[coswidHash], &hash); err != nil {
-		return nil, measurementsShapeError("the file's hash is not a hash-entry", err)
-	}
-	if hash.Algorithm != hashAlgSHA256 {
-		return nil, measurementsShapeError("the file's hash algorithm is not sha-256", nil)
-	}
-	if len(hash.Value) != sha256.Size {
-		return nil, measurementsShapeError("the file's digest is "+strconv.Itoa(len(hash.Value))+" bytes, not 32", nil)
-	}
-	return hash.Value, nil
-}
-
-// measurementsShapeError reports a measurements claim that is not the shape,
-// for the reason detail names and, when the claim did not decode, the
-// decoder's cause. It is a malformed possession request.
-func measurementsShapeError(detail string, cause error) error {
-	malformed := ErrPossessionCSRMalformed
-	if cause != nil {
-		malformed = &errs.Joined{Lead: ErrPossessionCSRMalformed, Cause: cause}
-	}
-	return &errs.Joined{Lead: ErrPossessionMeasurementsShape, Detail: detail, Cause: malformed}
-}
+// possession_test.go. dice.ApplicationEvidence (pkg/attestation/dice/
+// measurements.go) reads it; a refusal is ErrPossessionMeasurementsShape
+// wrapping dice.ErrMeasurementsShape.
 
 // possessionExtensions returns the template's two extensions, in template
 // order: the subjectAltName naming the device, then the UCCS evidence
@@ -618,6 +380,11 @@ func AssemblePossessionCSR(cri, signature []byte) ([]byte, error) {
 	var sig ecdsaSignature
 	if rest, err := asn1.Unmarshal(signature, &sig); err != nil || len(rest) != 0 {
 		return nil, &errs.Detail{Err: ErrPossessionSignatureInvalid, Detail: "the signature is not a DER ECDSA-Sig-Value"}
+	}
+	// The decoder ignores elements past the struct's two inside the
+	// SEQUENCE; re-encoding holds the signature to exactly r and s.
+	if exact, err := asn1.Marshal(sig); err != nil || !bytes.Equal(exact, signature) {
+		return nil, &errs.Detail{Err: ErrPossessionSignatureInvalid, Detail: "the signature is not exactly the two-integer ECDSA-Sig-Value"}
 	}
 
 	csr, err := asn1.Marshal(possessionCSR{
@@ -702,17 +469,20 @@ func possessionClaims(extensions []pkix.Extension) (*dice.ClaimsSet, error) {
 	return nil, &errs.Detail{Err: ErrPossessionCSRMalformed, Detail: "no UCCS evidence extension"}
 }
 
-// VerifyPossessionCSR runs the four finalize checks a DICE device's
+// VerifyPossessionCSR runs the five finalize checks a DICE device's
 // possession request must pass, each refusing with its own error:
 //
 //  1. the request signature verifies       ErrPossessionSignatureInvalid
 //  2. its key is the attested key           ErrPossessionKeyMismatch
 //  3. its nonce is this order's challenge   ErrPossessionNonceMismatch
 //  4. its identifiers are the order's       ErrPossessionIdentifierMismatch
+//  5. its application evidence is           ErrPossessionApplicationEvidenceMismatch
+//     applicationReference, the device's registered reference
+//     (VerifiedAttestation.ApplicationReference); nil is refused
 //
 // A request that is not the possession template at all is
 // ErrPossessionCSRMalformed, and none of the checks run.
-func (v *VerifiedAttestation) VerifyPossessionCSR(csr *x509.CertificateRequest, orderIdentifiers []entities.ACMEIdentifier) error {
+func (v *VerifiedAttestation) VerifyPossessionCSR(csr *x509.CertificateRequest, orderIdentifiers []entities.ACMEIdentifier, applicationReference []byte) error {
 	if v == nil {
 		return ErrNoVerifiedAttestation
 	}
@@ -737,11 +507,23 @@ func (v *VerifiedAttestation) VerifyPossessionCSR(csr *x509.CertificateRequest, 
 	if subtle.ConstantTimeCompare(request.Claims.Nonce, DICENonce(v.KeyAuthorization)) != 1 {
 		return ErrPossessionNonceMismatch
 	}
+	if err := matchAliasEvidence(leaf, request.ApplicationEvidence); err != nil {
+		return err
+	}
+	if err := matchAliasClaims(leaf, request.Claims); err != nil {
+		return err
+	}
 	if len(orderIdentifiers) != 1 || orderIdentifiers[0] != request.Identifier() {
 		return &errs.Detail{
 			Err:    ErrPossessionIdentifierMismatch,
 			Detail: "the request names only " + request.Identifier().Type + " " + request.Identifier().Value,
 		}
+	}
+	// The reference is the device's registered one
+	// (VerifiedAttestation.ApplicationReference); nil or any other value
+	// that is not exactly the request's evidence is refused.
+	if subtle.ConstantTimeCompare(request.ApplicationEvidence, applicationReference) != 1 {
+		return ErrPossessionApplicationEvidenceMismatch
 	}
 	return nil
 }

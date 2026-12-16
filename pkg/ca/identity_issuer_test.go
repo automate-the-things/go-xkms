@@ -29,9 +29,9 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
-// clusterTestConfig returns a three-identity hierarchy with SIBLING
-// intermediates: root, a platform CA (issuing, SelectedCA=1), and a cluster
-// CA — both direct children of the root via ParentCA.
+// clusterTestConfig returns a hierarchy with SIBLING intermediates: root, a
+// platform CA (issuing, SelectedCA=1), the default TPM endorsement CA, and a
+// cluster CA (last) — all direct children of the root.
 func clusterTestConfig() *MultiIdentityCAConfig {
 	cfg := DefaultMultiIdentityCAConfigWithIntermediate()
 	cfg.Identity[0].Subject.CommonName = "Test Root CA"
@@ -77,13 +77,14 @@ func newClusterTestCA(t *testing.T, cfg *MultiIdentityCAConfig) (*CA, xkms.Backe
 	require.NoError(t, err)
 
 	testCA := &CA{
-		config:      cfg,
-		keyStore:    backend,
-		keystoreMap: map[types.StoreType]xkms.Backend{types.StoreSoftware: backend},
-		certStore:   cs,
-		revocations: make(map[string]*RevocationInfo),
-		serialGen:   NewSerialGenerator(NewMemoryStorage()),
-		profiles:    NewDefaultProfileRegistry(),
+		config:          cfg,
+		keyStore:        backend,
+		keystoreMap:     map[types.StoreType]xkms.Backend{types.StoreSoftware: backend},
+		certStore:       cs,
+		revocationStore: storage.NewMemory(),
+		revocations:     make(map[string]*RevocationInfo),
+		serialGen:       NewSerialGenerator(NewMemoryStorage()),
+		profiles:        NewDefaultProfileRegistry(),
 	}
 	require.NoError(t, testCA.Init(context.Background()))
 	return testCA, backend, cs
@@ -112,7 +113,7 @@ func TestCreateIntermediates_SequentialDefaultPreserved(t *testing.T) {
 	cfg := clusterTestConfig()
 	// Clearing ParentCA restores the historical behavior: each intermediate
 	// is signed by the previous identity in the list.
-	cfg.Identity[2].ParentCA = ""
+	cfg.Identity[len(cfg.Identity)-1].ParentCA = ""
 
 	testCA, _, cs := newClusterTestCA(t, cfg)
 
@@ -133,7 +134,7 @@ func TestValidate_ParentCAReferences(t *testing.T) {
 
 	// Unknown parent reference is rejected with the typed error.
 	cfg = clusterTestConfig()
-	cfg.Identity[2].ParentCA = "No Such CA"
+	cfg.Identity[len(cfg.Identity)-1].ParentCA = "No Such CA"
 	err := cfg.Validate()
 	require.Error(t, err)
 	var unknownErr *ErrUnknownParentCA
@@ -236,8 +237,11 @@ func TestLoad_MissingNonSelectedIntermediateFails(t *testing.T) {
 	require.NoError(t, err)
 	platformCert, err := testCA.certStore.GetCertificate("Test Platform CA")
 	require.NoError(t, err)
+	endorsementCert, err := testCA.certStore.GetCertificate("TPM Endorsement CA")
+	require.NoError(t, err)
 	require.NoError(t, partial.StoreCertificate(rootCert))
 	require.NoError(t, partial.StoreCertificate(platformCert))
+	require.NoError(t, partial.StoreCertificate(endorsementCert))
 
 	reloaded := &CA{
 		config:          cfg,

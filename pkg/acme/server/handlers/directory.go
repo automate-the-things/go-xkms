@@ -43,6 +43,9 @@ func (s *RestService) DirectoryHandler(w http.ResponseWriter, r *http.Request) {
 			NewOrder:   fmt.Sprintf("%s/acme/new-order", s.baseRESTURI),
 			RevokeCert: fmt.Sprintf("%s/acme/revoke-cert", s.baseRESTURI),
 			KeyChange:  fmt.Sprintf("%s/acme/key-change", s.baseRESTURI),
+			// RFC 9773 Section 3: advertising renewalInfo is how a client
+			// learns the server answers ACME Renewal Information.
+			RenewalInfo: fmt.Sprintf("%s/acme/renewal-info", s.baseRESTURI),
 			Meta: common.Meta{
 				TermsOfService:     s.termsOfService,
 				Website:            s.baseRESTURI,

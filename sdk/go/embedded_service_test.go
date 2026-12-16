@@ -18,6 +18,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	pkgxkms "github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 // TestNewEmbeddedService_Success confirms the one-call constructor wires a
@@ -118,6 +120,31 @@ func TestNewEmbeddedService_CertStorageError(t *testing.T) {
 	_, err = NewEmbeddedService(EmbeddedServiceConfig{KeyDir: blocker, KeyStorage: keyStorage})
 	if err == nil {
 		t.Fatal("expected an error when cert storage cannot be created")
+	}
+}
+
+func TestNewEmbeddedService_AttestationStorageErrorLeavesNoService(t *testing.T) {
+	root := t.TempDir()
+	keyStorage, err := NewFileStorageBackend(filepath.Join(root, "keys"))
+	if err != nil {
+		t.Fatalf("failed to build key storage: %v", err)
+	}
+	dir := filepath.Join(root, "data")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatalf("failed to create key dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "attestation"), []byte("not a directory"), 0o600); err != nil {
+		t.Fatalf("failed to create blocker file: %v", err)
+	}
+
+	pkgxkms.Reset()
+	t.Cleanup(pkgxkms.Reset)
+	_, err = NewEmbeddedService(EmbeddedServiceConfig{KeyDir: dir, KeyStorage: keyStorage})
+	if err == nil {
+		t.Fatal("expected an error when attestation storage cannot be created")
+	}
+	if _, err := pkgxkms.Get(); err == nil {
+		t.Fatal("a failed NewEmbeddedService left a live service singleton")
 	}
 }
 

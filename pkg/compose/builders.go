@@ -20,11 +20,13 @@ import (
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	tpm2backend "github.com/jeremyhahn/go-xkms/pkg/backend/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
+	"github.com/jeremyhahn/go-xkms/pkg/devicereg"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/oidc/credential"
@@ -128,6 +130,48 @@ func BuildTrustRootStore(daos *qrdbsdk.DAOFactory) (*truststore.DAOStore, error)
 		return nil, &FeatureBuildError{Feature: FeatureTrustRoots, Err: err}
 	}
 	return store, nil
+}
+
+// BuildDeviceRegistry builds the paired-device registry over the
+// devicereg.DatabaseName database daos serves. The XKMSService it is wired
+// into (SetDeviceRegistry) serves it as the device:* verbs.
+func BuildDeviceRegistry(daos *qrdbsdk.DAOFactory) (*devicereg.Registry, error) {
+	if daos == nil {
+		return nil, &NilDependencyError{Feature: FeatureDevices, Dependency: "DAO factory"}
+	}
+	reg, err := devicereg.NewRegistry(daos)
+	if err != nil {
+		return nil, &FeatureBuildError{Feature: FeatureDevices, Err: err}
+	}
+	return reg, nil
+}
+
+// BuildAttestationAppraiser builds the attestation Verifier's appraiser over
+// the appraisal.DatabaseName database daos serves. svc, the XKMSService it is
+// wired into (SetAttestationAppraiser), is its repository signing-key
+// source: without it every repository-signed CoRIM fails as a ConfigError.
+// issuer, when non-nil, signs the per-layer attestation results each
+// appraisal issues; nil issues none.
+func BuildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, issuer appraisal.ResultIssuer) (*appraisal.Appraiser, error) {
+	if daos == nil {
+		return nil, &NilDependencyError{Feature: FeatureAttestationAppraisal, Dependency: "DAO factory"}
+	}
+	store, err := appraisal.NewStore(appraisal.StoreConfig{DAOs: daos})
+	if err != nil {
+		return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
+	}
+	var opts []appraisal.Option
+	if svc != nil {
+		opts = append(opts, appraisal.WithSigningKeySource(svc))
+	}
+	if issuer != nil {
+		opts = append(opts, appraisal.WithResultIssuer(issuer))
+	}
+	appraiser, err := appraisal.NewAppraiser(store, opts...)
+	if err != nil {
+		return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
+	}
+	return appraiser, nil
 }
 
 // BuildTenantPasswordManager builds the per-tenant Password Manager routing:

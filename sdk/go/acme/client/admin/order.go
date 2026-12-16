@@ -31,6 +31,28 @@ type OrderClient interface {
 	Get(ctx context.Context, orderID uint64) (*OrderInfo, error)
 }
 
+// OrderAccountClient is implemented by an OrderClient that can look an
+// order up under the account it belongs to, which the server needs to find
+// it. It is a separate interface so that OrderClient implementations
+// written before it existed still satisfy OrderClient; the client NewClient
+// returns implements both. Call it through GetOrderForAccount.
+type OrderAccountClient interface {
+	// GetForAccount retrieves an order by ID under its account.
+	GetForAccount(ctx context.Context, orderID, accountID uint64) (*OrderInfo, error)
+}
+
+// GetOrderForAccount retrieves an order by ID under its account through c.
+// It fails with an Unimplemented error when c does not implement
+// OrderAccountClient.
+func GetOrderForAccount(ctx context.Context, c OrderClient, orderID, accountID uint64) (*OrderInfo, error) {
+	getter, ok := c.(OrderAccountClient)
+	if !ok {
+		return nil, errors.NewUnimplemented("admin.GetOrderForAccount",
+			"the order client cannot look an order up under its account")
+	}
+	return getter.GetForAccount(ctx, orderID, accountID)
+}
+
 type orderClient struct {
 	transport transport.Transport
 }
@@ -41,7 +63,8 @@ func newOrderClient(t transport.Transport) OrderClient {
 
 // orderIDRequest wraps an order ID for transport serialization.
 type orderIDRequest struct {
-	OrderID uint64 `json:"orderId"`
+	OrderID   uint64 `json:"orderId"`
+	AccountID uint64 `json:"accountId,omitempty"`
 }
 
 func (c *orderClient) List(ctx context.Context, req *ListOrdersRequest) (*ListOrdersResponse, error) {
@@ -71,8 +94,27 @@ func (c *orderClient) Get(ctx context.Context, orderID uint64) (*OrderInfo, erro
 		return nil, errors.NewInvalidInput("admin.order.Get", "order ID cannot be zero")
 	}
 
-	raw, err := c.transport.Request(ctx, orderService, "get", &orderIDRequest{OrderID: orderID})
+	return c.get(ctx, &orderIDRequest{OrderID: orderID})
+}
+
+func (c *orderClient) GetForAccount(ctx context.Context, orderID, accountID uint64) (*OrderInfo, error) {
+	if orderID == 0 {
+		return nil, errors.NewInvalidInput("admin.order.GetForAccount", "order ID cannot be zero")
+	}
+	if accountID == 0 {
+		return nil, errors.NewInvalidInput("admin.order.GetForAccount", "account ID cannot be zero")
+	}
+	return c.get(ctx, &orderIDRequest{OrderID: orderID, AccountID: accountID})
+}
+
+func (c *orderClient) get(ctx context.Context, req *orderIDRequest) (*OrderInfo, error) {
+	raw, err := c.transport.Request(ctx, orderService, "get", req)
 	if err != nil {
+		if errors.IsNotFound(err) {
+			notFound := NewOrderNotFound("admin.order.Get", "order not found")
+			notFound.Err = err
+			return nil, notFound
+		}
 		return nil, err
 	}
 
