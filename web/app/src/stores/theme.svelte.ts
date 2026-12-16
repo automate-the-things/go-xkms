@@ -18,12 +18,21 @@ export type Theme = "xkms-dark" | "xkms-light";
 const STORAGE_KEY = "xkms_theme";
 const DEFAULT_THEME: Theme = "xkms-dark";
 
-function readStored(): Theme {
-  if (typeof localStorage === "undefined") {
+// systemTheme follows prefers-color-scheme; dark when it cannot be read.
+function systemTheme(): Theme {
+  if (typeof matchMedia !== "function") {
     return DEFAULT_THEME;
   }
+  return matchMedia("(prefers-color-scheme: light)").matches ? "xkms-light" : "xkms-dark";
+}
+
+// readStored returns the manual choice if one was made, else the system theme.
+function readStored(): Theme {
+  if (typeof localStorage === "undefined") {
+    return systemTheme();
+  }
   const v = localStorage.getItem(STORAGE_KEY);
-  return v === "xkms-light" || v === "xkms-dark" ? v : DEFAULT_THEME;
+  return v === "xkms-light" || v === "xkms-dark" ? v : systemTheme();
 }
 
 const initialTheme = readStored();

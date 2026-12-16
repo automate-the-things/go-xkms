@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/jeremyhahn/go-enclave"
 )
 
 // The evidence formats, the names the [Evidence] doc comment uses
@@ -42,33 +44,19 @@ var tsmReportRoot = "/sys/kernel/config/tsm/report"
 // errEmptyOutblob is the Cause when outblob reads empty.
 var errEmptyOutblob = errors.New("outblob is empty")
 
-// Evidence is a confidential VM's attestation evidence. Format names how Data
-// is laid out ([FormatSEVSNPReport] or [FormatTDXQuote]); Data is the report
-// or quote exactly as the platform returned it, for a relying party to verify.
-//
-// It has the fields and meaning of go-enclave v0.12's enclave.Evidence and
-// becomes that type when go-xkms lifts its go-enclave v0.8.0-alpha hold.
-type Evidence struct {
-	Format string
-	Data   []byte
-}
-
-// attester is the method set of go-enclave v0.12's enclave.Attester over the
-// package's own [Evidence]; it becomes enclave.Attester with the hold lifted.
-type attester interface {
-	Attest(ctx context.Context, nonce []byte) (Evidence, error)
-}
-
 // Attester attests the confidential VM the program runs in. It implements
-// Attest and nothing else of go-enclave's seam: it is no backend and holds
-// no material. Its methods are safe for concurrent use; concurrent calls never
-// share a report entry.
+// go-enclave's [enclave.Attester] and nothing else of go-enclave's seam: it is
+// no backend and holds no material. Its [enclave.Evidence] has Format
+// [FormatSEVSNPReport] or [FormatTDXQuote], and Data is the report or quote
+// exactly as the platform returned it, for a relying party to verify. Its
+// methods are safe for concurrent use; concurrent calls never share a report
+// entry.
 type Attester struct {
 	provider string
 	format   string
 }
 
-var _ attester = (*Attester)(nil)
+var _ enclave.Attester = (*Attester)(nil)
 
 // NewAttester returns the Attester of the SEV-SNP or TDX guest the program
 // runs in. It makes one configfs-tsm report entry, reads its provider and
@@ -111,19 +99,19 @@ func (a *Attester) Format() string {
 // is its error; a refused step is a *TSMReportError matching
 // [ErrTSMReportUnavailable], with Cause [ErrTSMReportConflict] when another
 // writer moved generation. A nil ctx is the background context.
-func (a *Attester) Attest(ctx context.Context, nonce []byte) (Evidence, error) {
+func (a *Attester) Attest(ctx context.Context, nonce []byte) (enclave.Evidence, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	rd, err := reportData(nonce)
 	if err != nil {
-		return Evidence{}, err
+		return enclave.Evidence{}, err
 	}
 	if err := ctx.Err(); err != nil {
-		return Evidence{}, err
+		return enclave.Evidence{}, err
 	}
 	if a == nil || a.format == "" {
-		return Evidence{}, &TSMReportError{Op: opProvider, Cause: errors.New("attester not made by NewAttester")}
+		return enclave.Evidence{}, &TSMReportError{Op: opProvider, Cause: errors.New("attester not made by NewAttester")}
 	}
 	type result struct {
 		data []byte
@@ -139,11 +127,11 @@ func (a *Attester) Attest(ctx context.Context, nonce []byte) (Evidence, error) {
 	select {
 	case r := <-done:
 		if r.err != nil {
-			return Evidence{}, r.err
+			return enclave.Evidence{}, r.err
 		}
-		return Evidence{Format: a.format, Data: r.data}, nil
+		return enclave.Evidence{Format: a.format, Data: r.data}, nil
 	case <-ctx.Done():
-		return Evidence{}, ctx.Err()
+		return enclave.Evidence{}, ctx.Err()
 	}
 }
 

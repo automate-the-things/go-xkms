@@ -1,0 +1,78 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package client
+
+import (
+	"encoding/pem"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+)
+
+// TestClient_RequireHTTPS_RefusesPlainHTTP proves a client configured with
+// RequireHTTPS never talks to a plain-HTTP directory, endpoint or redirect
+// target, so the trusted roots cannot be bypassed by an http:// URL.
+func TestClient_RequireHTTPS_RefusesPlainHTTP(t *testing.T) {
+	var plainHits int64
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt64(&plainHits, 1)
+		_, _ = w.Write([]byte("{}"))
+	}))
+	defer plain.Close()
+	secure := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/redirect" {
+			http.Redirect(w, r, plain.URL+"/directory", http.StatusFound)
+			return
+		}
+		_, _ = w.Write([]byte("{}"))
+	}))
+	defer secure.Close()
+	rootPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: secure.Certificate().Raw}))
+
+	newClient := func() *Client {
+		cfg := DefaultConfig()
+		cfg.RequireHTTPS = true
+		cfg.TrustedRoots = []string{rootPEM}
+		return &Client{config: cfg, logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	}
+
+	if _, err := newClient().createHTTPClient(plain.URL + "/directory"); err == nil {
+		t.Fatal("createHTTPClient accepted a plain-HTTP directory with RequireHTTPS")
+	}
+
+	hc, err := newClient().createHTTPClient(secure.URL + "/directory")
+	if err != nil {
+		t.Fatalf("createHTTPClient(https): %v", err)
+	}
+	resp, err := hc.Get(secure.URL + "/directory")
+	if err != nil {
+		t.Fatalf("https request: %v", err)
+	}
+	_ = resp.Body.Close()
+
+	if resp, err := hc.Get(plain.URL + "/new-nonce"); err == nil {
+		_ = resp.Body.Close()
+		t.Fatal("plain-HTTP request succeeded with RequireHTTPS")
+	}
+	if resp, err := hc.Get(secure.URL + "/redirect"); err == nil {
+		_ = resp.Body.Close()
+		t.Fatal("redirect to plain HTTP followed with RequireHTTPS")
+	}
+	if n := atomic.LoadInt64(&plainHits); n != 0 {
+		t.Fatalf("plain-HTTP server reached %d times", n)
+	}
+}

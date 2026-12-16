@@ -330,7 +330,7 @@
             <td>
               <StatusBadge label={status.label} kind={status.kind} />
               {#if detail}
-                <p class="text-xs mt-1" class:text-error={needsAttention(c.status)}>{detail}</p>
+                <p class="text-xs mt-1" class:text-wax-text={needsAttention(c.status)}>{detail}</p>
               {/if}
             </td>
             <td class="text-sm">{fmtTime(c.expires_at)}</td>
@@ -353,7 +353,7 @@
                 Import
               </button>
               <button
-                class="btn btn-ghost btn-xs text-error"
+                class="btn btn-ghost btn-xs text-wax-text"
                 aria-label={`Delete ${c.name}`}
                 onclick={() => (deleteTarget = c)}
               >
@@ -381,7 +381,7 @@
       spellcheck="false"
       bind:value={tAuthJson}
     ></textarea>
-    {#if tParseErr}<p class="text-xs text-error" role="alert">{tParseErr}</p>{/if}
+    {#if tParseErr}<p class="text-xs text-wax-text" role="alert">{tParseErr}</p>{/if}
     <button class="btn btn-sm" onclick={fillFromAuthJson} disabled={tAuthJson.trim() === ""}>Fill from auth.json</button>
   {/if}
   <input

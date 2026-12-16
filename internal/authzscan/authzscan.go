@@ -173,6 +173,13 @@ func Permissions() map[string]qrdbsdk.Permission {
 		"PermissionTenantsReadCross":   qrdbsdk.PermissionTenantsReadCross,
 		"PermissionTenantsUpdateCross": qrdbsdk.PermissionTenantsUpdateCross,
 		"PermissionTenantsDeleteCross": qrdbsdk.PermissionTenantsDeleteCross,
+		"PermissionUsersCreate":        qrdbsdk.PermissionUsersCreate,
+		"PermissionUsersList":          qrdbsdk.PermissionUsersList,
+		"PermissionUsersRead":          qrdbsdk.PermissionUsersRead,
+		"PermissionUsersUpdate":        qrdbsdk.PermissionUsersUpdate,
+		"PermissionUsersDelete":        qrdbsdk.PermissionUsersDelete,
+		"PermissionUsersEnable":        qrdbsdk.PermissionUsersEnable,
+		"PermissionUsersDisable":       qrdbsdk.PermissionUsersDisable,
 	}
 }
 
