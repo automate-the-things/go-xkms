@@ -251,6 +251,60 @@ func TestMakeCredential_EmptyPinUvAuthParam_WaitsForPresence(t *testing.T) {
 	}
 }
 
+func selEmptyPinAuthData(t *testing.T, withProtocol bool) []byte {
+	t.Helper()
+	clientDataHash := sha256.Sum256([]byte("selection"))
+	params := map[int]interface{}{
+		0x01: clientDataHash[:],
+		0x02: map[string]interface{}{"id": "test.example.com", "name": "Test RP"},
+		0x03: map[string]interface{}{"id": []byte{0x01, 0x02, 0x03}, "name": "testuser"},
+		0x04: []map[string]interface{}{{"type": "public-key", "alg": -7}},
+		0x08: []byte{},
+	}
+	if withProtocol {
+		params[0x09] = 1
+	}
+	data, err := cbor.Marshal(params)
+	require.NoError(t, err)
+	return data
+}
+
+func TestMakeCredential_EmptyPinUvAuthParam_AnyProtocolAnyPINSupport(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name         string
+		enablePIN    bool
+		pinSet       bool
+		withProtocol bool
+		want         byte
+	}{
+		{"NoProtocolPINNotSet", true, false, false, StatusPINNotSet},
+		{"NoProtocolPINSet", true, true, false, StatusPINInvalid},
+		{"PINDisabledWithProtocol", false, false, true, StatusPINNotSet},
+		{"PINDisabledNoProtocol", false, false, false, StatusPINNotSet},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			h := newSelUPHandler()
+			auth := newSelectionTestAuthenticator(t, h, func(c *Config) { c.EnablePIN = tt.enablePIN })
+			if tt.pinSet {
+				sum := sha256.Sum256([]byte("123456"))
+				auth.SetFIDO2PINHash(sum[:16])
+			}
+
+			ch := runAsync(context.Background(), auth, CmdMakeCredential, selEmptyPinAuthData(t, tt.withProtocol))
+			h.waitStarted(t)
+			requireNoAnswer(t, ch, "MakeCredential selection idiom before presence")
+
+			h.decide <- selDecision{approve: true}
+			require.Equal(t, tt.want, awaitStatus(t, ch))
+		})
+	}
+}
+
 // Step 3: the prompt names the authenticator, and the relying party when
 // the command carries one.
 func TestSelection_PromptNamesRP(t *testing.T) {
