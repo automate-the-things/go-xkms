@@ -1984,7 +1984,6 @@ func (s *RestService) appendIssuingChain(pem []byte) []byte {
 	return append(pem, bundle...)
 }
 
-
 // endorsementIssuerSource is the CA that names its TPM endorsement
 // intermediate (ca.CA.EndorsementIssuerCertificate).
 type endorsementIssuerSource interface {

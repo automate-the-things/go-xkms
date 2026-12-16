@@ -188,7 +188,6 @@ func createSelfSignedCACert(t *testing.T, key crypto.Signer) *x509.Certificate {
 	return cert
 }
 
-
 // createSelfSignedEndorsementCACert returns a self-signed CA certificate
 // carrying the tcg-kp-EKCertificate extended key usage, the only kind of
 // caller-supplied issuer IssueEKCertificate accepts.

@@ -681,7 +681,6 @@ func (ca *CA) resolveEndorsementSigner(ctx context.Context) (crypto.Signer, *x50
 	return signer, cert, string(identity.GetStoreType()), nil
 }
 
-
 // checkExternalEndorsementIssuer refuses, with ErrEndorsementIssuerPurpose,
 // a caller-supplied EK issuer that is not a TPM endorsement intermediate (a
 // CA certificate with the tcg-kp-EKCertificate extended key usage) or whose

@@ -1465,7 +1465,6 @@ func (ca *CA) resolveKeyBackend(storeType types.StoreType) (xkms.Backend, error)
 	return nil, &errs.Detail{Err: ErrKeyStoreRequired, Detail: fmt.Sprintf("no backend configured for store type %q", storeType)}
 }
 
-
 // resolveCAKeyBackend returns the backend of a CA identity's key: the one
 // resolved for the identity named attrs.CN when the hierarchy routes keys per
 // identity, else the instance backend of attrs.StoreType.
@@ -1790,7 +1789,6 @@ func (ca *CA) createIntermediateCertificates(ctx context.Context) error {
 
 	return nil
 }
-
 
 // loadEndorsementIssuer reads and verifies the TPM endorsement intermediate
 // during Load. A hierarchy that gained the intermediate after its root was
