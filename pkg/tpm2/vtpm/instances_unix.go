@@ -78,7 +78,6 @@ func (m *Manager) prepareRunAs(inst *instance) error {
 	return m.parkState(inst)
 }
 
-
 // parkState gives inst's state directory to the Manager while no process of
 // inst runs: from the exit of one process until the next start has checked
 // the state and handed it over, the instance's user can neither read nor
