@@ -313,11 +313,7 @@ func (t *Transport) Request(ctx context.Context, service, method string, req int
 	// Resolve the URL: admin routes use dynamic path resolution, ACME uses existing logic.
 	var url string
 	if isAdminRoute(service) {
-		if route.path != "" {
-			url = t.baseURL + route.path
-		} else {
-			url = resolveAdminURL(t.baseURL, key, req)
-		}
+		url = adminURL(t.baseURL, key, route, req)
 		if url == "" {
 			return nil, errors.NewInvalidInput(op, "failed to resolve URL for admin route: "+service+"/"+method)
 		}

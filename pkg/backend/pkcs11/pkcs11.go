@@ -30,6 +30,7 @@ import (
 	"sync"
 
 	"github.com/jeremyhahn/go-xkms/internal/keyslot"
+	"github.com/jeremyhahn/go-xkms/internal/kmsprovenance"
 	"github.com/jeremyhahn/go-xkms/internal/loginca"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
@@ -1766,6 +1767,9 @@ func (b *Backend) Pool() *SessionPool {
 // SetSessionPool allows an external manager to inject a pre-created session pool.
 // This is the key integration point that eliminates the dual-init problem — the
 // PKCS#11 module manager can create a pool and share it with the backend.
+// The pool's slot is then the token of every key operation: KeyCustody,
+// DeriveKeyECDH and DeleteKey all run on its sessions, whatever slot the
+// configuration names.
 func (b *Backend) SetSessionPool(pool *SessionPool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -2130,6 +2134,18 @@ type pkcs11Ed25519Signer struct {
 	publicKeyBytes ed25519.PublicKey
 }
 
+// KeyStore names the store that holds the key, the PKCS#11 token, so pkg/image
+// (image.KMSSigner) accepts this signer as a KMS key.
+func (s *pkcs11Ed25519Signer) KeyStore() types.StoreType {
+	return types.StorePKCS11
+}
+
+// KMSKey returns the backend's proof of the store that holds the key,
+// with this signer as the one that signs (image.KMSSigner).
+func (s *pkcs11Ed25519Signer) KMSKey() kmsprovenance.Key {
+	return kmsprovenance.New(s.KeyStore(), s)
+}
+
 // Public returns the public key corresponding to the opaque private key. It
 // never touches the HSM: the key was read and validated once, when this
 // signer was constructed, so this is a pure accessor.
@@ -2178,6 +2194,18 @@ type pkcs11MLDSASigner struct {
 	family        *quantumFamily // the family whose mechanisms drive the token
 	publicKey     crypto.PublicKey
 	mu            sync.RWMutex
+}
+
+// KeyStore names the store that holds the key, the PKCS#11 token, so pkg/image
+// (image.KMSSigner) accepts this signer as a KMS key.
+func (s *pkcs11MLDSASigner) KeyStore() types.StoreType {
+	return types.StorePKCS11
+}
+
+// KMSKey returns the backend's proof of the store that holds the key,
+// with this signer as the one that signs (image.KMSSigner).
+func (s *pkcs11MLDSASigner) KMSKey() kmsprovenance.Key {
+	return kmsprovenance.New(s.KeyStore(), s)
 }
 
 // Public returns the public key corresponding to the opaque private key.

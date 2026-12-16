@@ -127,7 +127,7 @@ the ACME server (draft-ietf-acme-device-attest). There is no flag-based, config-
 
 | Verb | Args | Purpose |
 |---|---|---|
-| `device enroll <name>` | spec name | Enroll the device via `enroll-01`, issuing its IAK and IDevID certificates |
+| `device enroll <name> [--config-out <path>]` | spec name | Enroll the device via `enroll-01`, issuing its IAK and IDevID certificates. With `mac:` on the spec, the server is first asked for the configuration the device's tenant pre-defined for it (matched by its EK and MAC): a device with none is issued nothing and goes to endorse-01: the command prints its endorsement request (`Endorsement request: ...`, its EK, MAC and a nonce) for an admin to approve, then fails; `--config-out` writes the downloaded configuration to a file at mode 0600 and needs `mac:` on the spec |
 | `device attest <name>` | spec name | Attest the device via `device-attest-01`: the IAK certifies the certificate key, which the TPM holds under the Platform SRK |
 
 ```
@@ -143,6 +143,7 @@ devices:
     account: prod
     common-name: edge-gateway-01.example.com
     identifier: edge-gateway-01.example.com   # ACME permanent-identifier value
+    mac: "02:00:5e:10:00:01"                  # optional: download its device configuration
     challenge:
       port: "8080"
     tpm:
@@ -260,7 +261,8 @@ tools on one MCP session. The tests are
 (`sdk/go/acme/transport/quic/admin_served_test.go`) and
 `TestAdminRequest_ServesAdminClientOverMCPSession`
 (`sdk/go/acme/transport/mcp/admin_test.go`). The `acmeadmin` integration
-suite drives `rest` only.
+suite (`test/integration/acmeadmin`) drives the CLI against a real xkmsd over
+all four transports: `rest`, `grpc`, `quic` and `mcp`.
 
 ```
 xkmsctl acme --acme-server https://ca.example.com:8443 account list

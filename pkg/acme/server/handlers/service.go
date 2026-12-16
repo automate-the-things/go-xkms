@@ -43,6 +43,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/acme/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/ct"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/deviceconfig"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/endorsement"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
@@ -190,6 +191,12 @@ type RestServicer interface {
 
 	// OrderFinalizeHandler finalizes an order with a CSR
 	OrderFinalizeHandler(w http.ResponseWriter, r *http.Request)
+
+	// OrderDeviceConfigurationHandler answers an enroll-01 device's request
+	// for the configuration its tenant defined for it (non-RFC 8555): 204 to
+	// a ready order when one exists, the template to a finalized one, the
+	// noDeviceConfiguration problem (endorse-01) when there is none.
+	OrderDeviceConfigurationHandler(w http.ResponseWriter, r *http.Request)
 
 	// RevokeCertHandler revokes a certificate
 	RevokeCertHandler(w http.ResponseWriter, r *http.Request)
@@ -348,6 +355,12 @@ type Params struct {
 	// network-zone extension OIDTPNetworkZone) that are appended to ExtraExtensions in
 	// registration order. A hook error aborts finalization fail-closed.
 	OrderPreSignHooks *OrderPreSignHookRegistry
+
+	// DeviceConfigurations holds the configurations tenants defined for
+	// their devices. An enroll-01 device downloads its own from its order
+	// (OrderDeviceConfigurationHandler). When nil no device has a
+	// configuration.
+	DeviceConfigurations *deviceconfig.Store
 
 	// EndorsementApprovals is the source of the admin approvals that endorse
 	// an EK for endorse-01. When set, endorse-01 finalize looks the approval
@@ -547,16 +560,24 @@ type RestService struct {
 	// all observe an expired epoch do not each construct and register a
 	// separate replacement.
 	nonceRotateMu sync.Mutex
+	// replacesMu serializes, within this node, the check that no other
+	// order already replaces an order's predecessor with the save that
+	// moves the order to "processing" (moveToProcessing).
+	replacesMu    sync.Mutex
 	nonceKey      []byte
 	noncePrefix   string
 	nonceLifetime time.Duration
 	nonceMaxUsed  int
 
-	orderFinalizeHooks *OrderFinalizeHookRegistry
-	orderCommitHooks   *OrderFinalizeCommitHookRegistry
-	params             *Params
-	preIssuanceHooks   *PreIssuanceHookRegistry
-	preSignHooks       *OrderPreSignHookRegistry
+	orderFinalizeHooks   *OrderFinalizeHookRegistry
+	orderCommitHooks     *OrderFinalizeCommitHookRegistry
+	params               *Params
+	preIssuanceHooks     *PreIssuanceHookRegistry
+	preSignHooks         *OrderPreSignHookRegistry
+	deviceConfigurations *deviceconfig.Store
+	// orderWrites serializes an order's state changes against the device
+	// configuration probe's conditional record (orderWriteLocks).
+	orderWrites orderWriteLocks
 	// endorsementApprovals is the endorse-01 approvals source (nil: none).
 	endorsementApprovals EndorsementApprovals
 	rejectReservedIPs    bool
@@ -915,6 +936,7 @@ func NewRestService(params *Params) (RestServicer, error) {
 		params:                  params,
 		preIssuanceHooks:        params.PreIssuanceHooks,
 		preSignHooks:            params.OrderPreSignHooks,
+		deviceConfigurations:    params.DeviceConfigurations,
 		endorsementApprovals:    params.EndorsementApprovals,
 		rejectReservedIPs:       rejectReservedIPs,
 		requirePublicSuffix:     requirePublicSuffix,
@@ -1201,6 +1223,7 @@ func (s *RestService) orderResponse(w http.ResponseWriter, order *entities.ACMEO
 		Finalize       string                    `json:"finalize"`
 		Certificate    string                    `json:"certificate,omitempty"`
 		Profile        string                    `json:"profile,omitempty"`
+		Replaces       string                    `json:"replaces,omitempty"`
 	}{
 		Status:         order.Status,
 		Expires:        order.Expires,
@@ -1212,6 +1235,7 @@ func (s *RestService) orderResponse(w http.ResponseWriter, order *entities.ACMEO
 		Finalize:       order.Finalize,
 		Certificate:    order.Certificate,
 		Profile:        order.Profile,
+		Replaces:       order.Replaces,
 	}
 
 	w.Header().Set("Content-Type", "application/json")

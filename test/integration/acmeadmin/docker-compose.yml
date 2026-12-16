@@ -2,7 +2,9 @@ services:
   # xkmsd with the ACME (RFC 8555) server and its admin plane enabled
   # (xkmsd.yaml). The ACME admin REST routes ("xkmsctl acme ...") and the
   # tenant control-plane routes ("xkmsctl tenant ...") are both served on
-  # the unified listener, server.rest_port (8443).
+  # the unified listener, server.rest_port (8443); the ACME admin plane is
+  # also served over QUIC (UDP 8443), gRPC (9443) and MCP (9444). Services
+  # on acmeadmin-net reach every port without publishing one.
   xkmsd:
     build:
       context: ../../..
@@ -68,6 +70,9 @@ services:
       - CGO_ENABLED=1
       - XKMSCTL_ACME_SERVER=https://xkmsd:8443
       - XKMSCTL_ACME_TRANSPORT=rest
+      # Every "xkmsctl acme" case runs once per entry (harness.go's
+      # forEachACMETransport).
+      - XKMSCTL_ACME_TRANSPORTS=rest=https://xkmsd:8443 grpc=grpcs://xkmsd:9443 quic=quic://xkmsd:8443 mcp=mcps://xkmsd:9444
       - XKMSCTL_SERVER=https://xkmsd:8443
       - XKMSCTL_TRANSPORT=rest
       # No XKMSCTL_TLS_CERT/KEY/CA here on purpose: main_test.go's TestMain

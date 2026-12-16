@@ -466,6 +466,7 @@ func (s *Server) handleSign(ctx context.Context, req *JSONRPCRequest) (interface
 		SaltLength:   params.SaltLength,
 		PreHash:      params.PreHash,
 		Context:      params.Context,
+		KeyStore:     params.KeyStore,
 	})
 	if err != nil {
 		return nil, mapKeyOpError(err)

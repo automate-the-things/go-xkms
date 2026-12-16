@@ -82,7 +82,7 @@ var (
 // implements verbatim, the same convention the gRPC service definitions use
 // (see pkg/api/grpc/proto/xkmsv1), so the wire contract stays consistent
 // across every xkms transport rather than borrowing the unrelated "local.*"
-// namespace xkey/pkg/pairing reserves for Android Keystore operations.
+// namespace go-xkey/pkg/pairing reserves for Android Keystore operations.
 const (
 	methodPasswordAdd         = "PasswordAdd"
 	methodPasswordGet         = "PasswordGet"

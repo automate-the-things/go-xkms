@@ -41,8 +41,11 @@ const (
 // cacheArg finds a build argument that would carry a cache into the history.
 var cacheArg = regexp.MustCompile(`(?m)^ARG (APT_PROXY|APK_MIRROR)\b`)
 
-// aptBuilt are the apt-based Dockerfiles the pool jobs build.
-var aptBuilt = []string{"build/docker/devcontainer/Dockerfile", "Dockerfile", "build/docker/devcontainer/Dockerfile.softfido"}
+// aptBuilt are the apt-based Dockerfiles the pool jobs build. The suite
+// image is one of the images the integration-images job builds for the queue
+// shards: without the LAN cache and its upstream fallback its apt fetches
+// failed queue runs whenever upstream stalled (#2577).
+var aptBuilt = []string{"build/docker/devcontainer/Dockerfile", "Dockerfile", "build/docker/devcontainer/Dockerfile.softfido", "test/integration/Dockerfile.suite"}
 
 // apkBuilt are the apk-based ones, each with the build context that carries
 // scripts/ (its compose services name it).

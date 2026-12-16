@@ -154,6 +154,101 @@ func (r *QRDBUserResolver) lookup(ctx context.Context, id *Identity) (*qrdbtrans
 // decodeWebAuthnHandle decodes a refresh-token subject as the base64url,
 // unpadded, big-endian 8-byte qrdb user handle a WebAuthn login stamps
 // (pkg/webauthn.HandleFromUserID), reporting ok=false for anything else.
+// refreshUserResolver is the method set of pkg/auth/token's UserResolver,
+// declared here because pkg/auth/token imports this package.
+type refreshUserResolver interface {
+	ResolveUser(ctx context.Context, id *Identity) (*Identity, error)
+}
+
+// TenantUserResolver routes a refresh re-check by the verified token's
+// tenant (go-xkms#2319): a subject of the system tenant goes to the system
+// resolver, a subject of any other tenant is re-resolved through that
+// tenant's confined user client (CeremonyUsers), so a tenant browser
+// login can refresh on a node whose service principal may not read other
+// tenants' users. Lifecycle checks are QRDBUserResolver's, and a user the
+// client returns from another tenant is refused as not found.
+type TenantUserResolver struct {
+	systemTenant string
+	system       refreshUserResolver
+	tenantUsers  func(tenantID string) qrdbtransport.UserClient
+	admit        func(ctx context.Context, tenantID string) (bool, error)
+	// admitSystem applies admit to the system tenant too: it is an
+	// ordinary tenant (a host's configured default login tenant).
+	admitSystem bool
+}
+
+// NewTenantUserResolver builds a TenantUserResolver. tenantUsers returning
+// nil for a tenant leaves that tenant on system.
+func NewTenantUserResolver(systemTenant string, system refreshUserResolver, tenantUsers func(tenantID string) qrdbtransport.UserClient) *TenantUserResolver {
+	return &TenantUserResolver{systemTenant: systemTenant, system: system, tenantUsers: tenantUsers}
+}
+
+// WithTenantAdmission makes every refresh of a non-system tenant's token
+// first ask admit whether that tenant is still admitted (it exists and is
+// not deleted). A tenant admit refuses ends its sessions with
+// ErrRefreshSubjectNotFound; an admit error fails the refresh closed.
+func (r *TenantUserResolver) WithTenantAdmission(admit func(ctx context.Context, tenantID string) (bool, error)) *TenantUserResolver {
+	r.admit = admit
+	return r
+}
+
+// WithSystemAdmission makes the admission check of WithTenantAdmission
+// cover the system tenant as well (and an empty tenant, which names it):
+// set it when the system tenant is an ordinary tenant, as a host's
+// configured default login tenant is, so suspending it ends its refreshes.
+func (r *TenantUserResolver) WithSystemAdmission(on bool) *TenantUserResolver {
+	r.admitSystem = on
+	return r
+}
+
+// ResolveUser re-checks id through the resolver its tenant selects.
+func (r *TenantUserResolver) ResolveUser(ctx context.Context, id *Identity) (*Identity, error) {
+	if id != nil && r.admit != nil && (r.admitSystem || r.effectiveTenant(id.TenantID) != r.systemTenant) {
+		admitted, err := r.admit(ctx, r.effectiveTenant(id.TenantID))
+		if err != nil {
+			return nil, err
+		}
+		if !admitted {
+			return nil, ErrRefreshSubjectNotFound
+		}
+	}
+	if id != nil && id.TenantID != "" && id.TenantID != r.systemTenant && r.tenantUsers != nil {
+		if users := r.tenantUsers(id.TenantID); users != nil {
+			fresh, err := NewQRDBUserResolver(users).ResolveUser(ctx, id)
+			return r.sameTenant(id, fresh, err)
+		}
+	}
+	fresh, err := r.system.ResolveUser(ctx, id)
+	return r.sameTenant(id, fresh, err)
+}
+
+// sameTenant passes through the identity a resolver returned for claim only
+// when it belongs to the claim's tenant (an empty tenant on either side is
+// the system tenant). Every resolver path runs through it, the system
+// fallback included, so a lookup that resolves a subject to another
+// tenant's account refuses the refresh before rotation instead of minting
+// the successor for that account's tenant and roles.
+func (r *TenantUserResolver) sameTenant(claim *Identity, fresh *Identity, err error) (*Identity, error) {
+	if err != nil {
+		return nil, err
+	}
+	if claim == nil || fresh == nil {
+		return fresh, nil
+	}
+	if r.effectiveTenant(fresh.TenantID) != r.effectiveTenant(claim.TenantID) {
+		return nil, ErrRefreshSubjectNotFound
+	}
+	return fresh, nil
+}
+
+// effectiveTenant reads an empty tenant as the system tenant.
+func (r *TenantUserResolver) effectiveTenant(tenantID string) string {
+	if tenantID == "" {
+		return r.systemTenant
+	}
+	return tenantID
+}
+
 func decodeWebAuthnHandle(subject string) (id uint64, ok bool) {
 	raw, err := base64.RawURLEncoding.DecodeString(subject)
 	if err != nil || len(raw) != 8 {

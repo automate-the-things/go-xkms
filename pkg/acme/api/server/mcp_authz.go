@@ -56,7 +56,7 @@ func (s *MultiProtocolServer) authorizeMCPMethod(ctx context.Context, method str
 	if !dispatchable {
 		return nil
 	}
-	perm, mapped := adminRPCPermissions[entry.rpc]
+	perm, mapped := callerPermission(ctx, entry.rpc)
 	if !mapped {
 		s.logger.ErrorContext(ctx, "ACME admin MCP method has no permission mapping; denying",
 			slog.String("method", method))
