@@ -729,6 +729,66 @@ func TestNativeVirtualDevice_CancelDuringSelection(t *testing.T) {
 	}
 }
 
+// endingPresence waits for the command context and records that it ended.
+type endingPresence struct {
+	started chan struct{}
+	ended   chan struct{}
+}
+
+func (p *endingPresence) RequestUserPresence(ctx context.Context, _ *authenticator.UserPresenceRequest) (*authenticator.UserPresenceResult, error) {
+	select {
+	case p.started <- struct{}{}:
+	default:
+	}
+	<-ctx.Done()
+	close(p.ended)
+	return nil, ctx.Err()
+}
+
+func (p *endingPresence) RequestUserVerification(context.Context, *authenticator.UserVerificationRequest) (*authenticator.UserVerificationResult, error) {
+	return nil, authenticator.ErrUserVerificationDenied
+}
+
+func TestNativeVirtualDevice_CloseDuringSelection(t *testing.T) {
+	presence := &endingPresence{started: make(chan struct{}, 1), ended: make(chan struct{})}
+	device, err := NewNativeVirtualDevice(&NativeVirtualDeviceConfig{UserPresenceHandler: presence})
+	if err != nil {
+		t.Fatalf("failed to create device: %v", err)
+	}
+	t.Cleanup(func() { _ = device.Close() })
+
+	cid := initializeChannel(t, device)
+	selectionPacket := make([]byte, xkms.FIDO2HIDPacketSize)
+	binary.BigEndian.PutUint32(selectionPacket[0:4], cid)
+	selectionPacket[4] = xkms.FIDO2CTAPHIDCBOR
+	binary.BigEndian.PutUint16(selectionPacket[5:7], 1)
+	selectionPacket[7] = authenticator.CmdSelection
+	if _, err := device.Write(selectionPacket); err != nil {
+		t.Fatalf("Selection Write failed: %v", err)
+	}
+	select {
+	case <-presence.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Selection never requested presence")
+	}
+
+	closed := make(chan error, 1)
+	go func() { closed <- device.Close() }()
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatalf("Close failed: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close did not return while Selection waited for presence")
+	}
+	select {
+	case <-presence.ended:
+	default:
+		t.Fatal("Close returned while the presence request was still pending")
+	}
+}
+
 // Helper functions
 
 // initializeChannel performs CTAPHID_INIT and returns the allocated CID.
