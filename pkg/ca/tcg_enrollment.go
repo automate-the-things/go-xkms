@@ -226,6 +226,7 @@ const maxPendingEnrollments = 4096
 // pendingEnrollment is an enrollment awaiting its activation secret.
 type pendingEnrollment struct {
 	csr          *tpm2.TCG_CSR_IDEVID
+	vtpmEK       *VTPMEKRequest
 	request      *CertificateRequest
 	tenantID     string
 	secretDigest [sha256.Size]byte
