@@ -39,7 +39,7 @@ login verifies under, and no tenant may be that trust domain.
   refuses with `ErrNameConstraintViolation` before signing. Tenant CAs created
   through the ACME admin service carry the tenant as their only permitted URI
   domain (`CreateTenantRootCA`, `CreateTenantIntermediateCA`,
-  `pkg/acme/admin/tenant_service.go:801`, `:968`), under the tenant's own root
+  `pkg/acme/admin/tenant_service.go:803`, `:976`), under the tenant's own root
   or the platform root, so a tenant CA cannot issue another trust domain's
   SPIFFE ID even when it chains to the shared platform root; DNS, IP and email
   names stay unconstrained
@@ -83,7 +83,7 @@ login verifies under, and no tenant may be that trust domain.
   `id` (`TestCreateTenant_RefusesNonTrustDomainID`,
   `TestCreateTenant_RefusesClusterTrustDomain`). Tenant CA creation,
   `CreateTenantRootCA` and `CreateTenantIntermediateCA`
-  (`pkg/acme/admin/tenant_service.go:733`, `:870`), refuses the same IDs as a
+  (`pkg/acme/admin/tenant_service.go:733`, `:875`), refuses the same IDs as a
   malformed input on field `tenant_id` before any key is generated, which
   covers a tenant created directly in go-qrdb
   (`TestCreateTenantCA_RefusesNonTrustDomainID`,
