@@ -2,11 +2,13 @@ package buildgates
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // devcontainerCompose is the compose file the integration content tags read.
@@ -154,6 +156,44 @@ func TestComposeServicePartKeepsItsOwnBlock(t *testing.T) {
 		if _, stderr, err := composeServicePart(t, readCompose(t), svc); err != nil {
 			t.Errorf("%s of %s refused: %v\n%s", svc, devcontainerCompose, err, stderr)
 		}
+	}
+}
+
+// #3132: make reads integration-images-push's immediate export of the content
+// tags on every run, whatever the target; it must stand below the variables
+// the tags read, so it holds the tags integration-content-images prints, and
+// no run, an unrelated target's included, waits on its standard input.
+func TestIntegrationImagesPushExportsTheContentTags(t *testing.T) {
+	tags, err := exec.Command("make", "-s", "--no-print-directory", "-C", repoRoot, "integration-content-images").Output() // #nosec G204 -- a fixed target
+	if err != nil {
+		t.Fatalf("make integration-content-images: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	// -p prints make's database: the target-specific value as make read it.
+	cmd := exec.CommandContext(ctx, "make", "-p", "-n", "--no-print-directory", "-C", repoRoot, "help") // #nosec G204 -- a fixed target
+	stdin, err := cmd.StdinPipe() // held open: a read of it would wait
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stdin.Close() }()
+	db, err := cmd.Output()
+	if ctx.Err() != nil {
+		t.Fatal("make help waited on its standard input")
+	}
+	if err != nil {
+		t.Fatalf("make -p help: %v", err)
+	}
+	const prefix = "integration-images-push: INTEGRATION_CONTENT_TAGS := "
+	var got []string
+	for _, line := range strings.Split(string(db), "\n") {
+		if v, ok := strings.CutPrefix(line, prefix); ok {
+			got = append(got, v)
+		}
+	}
+	want := strings.TrimSpace(string(tags))
+	if len(got) != 1 || got[0] != want {
+		t.Errorf("integration-images-push exports INTEGRATION_CONTENT_TAGS %q, want once %q", got, want)
 	}
 }
 
