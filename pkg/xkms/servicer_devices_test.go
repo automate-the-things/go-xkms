@@ -174,3 +174,42 @@ func TestRevokeDevice_TransportShape(t *testing.T) {
 	denied, _, deniedCtx := deviceAuthzService(t, permDevicePair)
 	requireDenied(t, denied.RevokeDevice(deniedCtx, "phone-1"))
 }
+
+// TestDevicePairRevoke_RefusedWithoutEnabledAuthorizer holds that pair and
+// revoke fail closed as share, unshare and sync do: with a registry wired but
+// no Authorizer, or one with RBAC disabled, each is denied, with or without an
+// identity on the context, and the registry is left as it was.
+func TestDevicePairRevoke_RefusedWithoutEnabledAuthorizer(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		authorizer *auth.Authorizer
+	}{
+		{"missing", nil},
+		{"disabled", auth.NewAuthorizer(nil)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, reg, ctx := deviceAuthzService(t)
+			svc.SetAuthorizer(tc.authorizer)
+			seedDevice(t, reg, "tenant-1", "phone-1")
+			seedDevice(t, reg, qrdbsdk.SystemTenantID, "phone-1")
+
+			for _, c := range []context.Context{ctx, context.Background()} {
+				requireDenied(t, svc.DevicePair(c, testDevice("phone-2")))
+				requireDenied(t, svc.DeviceRevoke(c, "phone-1"))
+				_, err := svc.PairDevice(c, &transport.PairDeviceRequest{ID: "phone-3", IdentityKey: []byte{0x30}})
+				requireDenied(t, err)
+				requireDenied(t, svc.RevokeDevice(c, "phone-1"))
+			}
+
+			for _, tenant := range []string{"tenant-1", qrdbsdk.SystemTenantID} {
+				for _, id := range []string{"phone-2", "phone-3"} {
+					_, err := reg.Get(ctx, tenant, id)
+					assert.ErrorIs(t, err, devicereg.ErrDeviceNotFound, "a refused pair records nothing")
+				}
+				active, err := reg.IsActive(ctx, tenant, "phone-1")
+				require.NoError(t, err)
+				assert.True(t, active, "a refused revoke leaves the device active")
+			}
+		})
+	}
+}

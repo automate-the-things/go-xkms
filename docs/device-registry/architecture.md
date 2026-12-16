@@ -128,9 +128,9 @@ is self-scoped, so a verb never names another tenant):
 
 The permission is decided first: an ungranted call is refused before the
 registry is read, and a granted call with no registry wired is
-`ErrNotConfigured`. Share, unshare and sync fail closed
+`ErrNotConfigured`. Every device verb fails closed
 (`enforcedDeviceRegistry`): with no Authorizer wired, or one with RBAC
-disabled, they are refused with a `PermissionDeniedError`, recorded as a
+disabled, it is refused with a `PermissionDeniedError`, recorded as a
 denial, rather than allowed as a disabled-RBAC request is elsewhere.
 
 Each verb is served on REST, MCP and gRPC, every route declaring the verb's
@@ -148,5 +148,5 @@ REST share and unshare carry the subject in the JSON body (`{"subject":…}`),
 since a subject may contain `/`. Errors are classified by
 `apierrors.DeviceClassOf`: an invalid subject is invalid-argument, sharing a
 revoked device failed-precondition (REST 409), a share that lost a concurrent
-write unavailable. Pair and revoke have clients on every transport; share,
-unshare and sync have none yet.
+write unavailable. Every verb has a client on every transport
+(`transport.DeviceService`) and in the Go SDK.
