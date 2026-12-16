@@ -21,14 +21,19 @@
 //
 //   - The manifest key is an HPKE private key whose decapsulation runs in a
 //     hardware backend ([NewBackendManifestKey] for a backend's ECDH key,
-//     [NewHybridManifestKey] for a backend ML-KEM key paired with one). A
-//     backend key is refused when its attributes mark it exportable or its
-//     backend does not report itself hardware-backed, and an ML-KEM key when
-//     it does not report itself hardware-backed; the provider refuses a key
-//     whose private half is in process memory and any manifest key that is
-//     not one of these two types, so every manifest key passed these checks.
-//     Those reports are the backend's: a backend that misreports its keys
-//     is outside this check.
+//     [NewHybridManifestKey] for a backend ML-KEM key paired with one,
+//     [NewPostQuantumManifestKey] for a lone backend ML-KEM key). A backend
+//     key is refused when its attributes mark it exportable, its backend
+//     does not report itself hardware-backed, or the backend's own listing
+//     of its keys does not record the key as not exportable (a backend that
+//     cannot list its keys gives no such record); an ML-KEM key is refused
+//     when it does not report itself hardware-backed. The provider refuses
+//     a key whose private half is in process memory and any manifest key
+//     that is not one of these types, so every manifest key passed these
+//     checks. Those reports are the backend's: a backend that misreports its
+//     keys is outside this check. A manifest key keeps its own copy of the
+//     attributes naming its backend key, and decapsulates only inside a
+//     provider's wrap and unwrap accounting: it exports no private key.
 //   - The manifest key's public half is proven to be the backend key's: the
 //     backend key's shared secret with an ephemeral key must match the one
 //     computed from the public half, and [New] wraps a random secret and
@@ -48,6 +53,7 @@
 //     afterwards, so every dispersed object under it is unreadable. The
 //     shred state belongs to the key, not the provider: every provider over
 //     the key refuses to wrap or unwrap from then on, so none wraps to a
-//     destroyed key. Pure ML-KEM suites are refused: an ML-KEM key serves
-//     only as the half of a hybrid key.
+//     destroyed key. The suites are those HPKE defines: crypto-agility suites
+//     with ML-KEM-512, a hybrid pair HPKE has no KEM for, or an HKDF-SHA3
+//     KDF are refused.
 package dispersal

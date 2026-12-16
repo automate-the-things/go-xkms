@@ -27,6 +27,11 @@ var (
 	// not report that it holds its keys in hardware.
 	ErrNotHardwareBacked = errors.New("dispersal: manifest key backend is not hardware-backed")
 
+	// ErrCustodyUnknown is returned when the manifest key's backend gives no
+	// record of the key's own exportability: it cannot list its keys, or
+	// does not list the key. The caller's attributes are not evidence.
+	ErrCustodyUnknown = errors.New("dispersal: backend gives no record that the manifest key is not exportable")
+
 	// ErrManifestKeyMismatch is returned when the manifest key's public half
 	// is not the public half of the key its backend holds, so a wrap to it
 	// would not open through the backend.
@@ -45,7 +50,7 @@ var (
 	// ErrUnsupportedManifestKey is returned when the manifest key is not one
 	// of this package's key types: only their constructors check that the
 	// key is hardware-backed and not exportable.
-	ErrUnsupportedManifestKey = errors.New("dispersal: manifest key is not a BackendManifestKey or HybridManifestKey")
+	ErrUnsupportedManifestKey = errors.New("dispersal: manifest key is not a BackendManifestKey, HybridManifestKey or PostQuantumManifestKey")
 
 	// ErrUnsupportedSuite is returned for a suite HPKE cannot run.
 	ErrUnsupportedSuite = errors.New("dispersal: unsupported suite")
