@@ -164,73 +164,82 @@ func TestIssueEKCertificate(t *testing.T) {
 	})
 }
 
+// TestIssueAKCertificate pins owner ruling 2026 (#3013): Service no longer
+// implements IssueAKCertificate, so the embedded
+// pb.UnimplementedKeystoreServiceServer answers codes.Unimplemented, whatever
+// the CA wiring and request. The xkms.proto wire contract is unchanged.
 func TestIssueAKCertificate(t *testing.T) {
 	svc := NewService(nil, nil, nil)
 
-	t.Run("returns error when CA not configured", func(t *testing.T) {
+	t.Run("answers Unimplemented when CA not configured", func(t *testing.T) {
 		svc.SetCA(nil)
 
-		_, err := svc.IssueAKCertificate(context.Background(), &pb.IssueAKCertificateRequest{
+		resp, err := svc.IssueAKCertificate(context.Background(), &pb.IssueAKCertificateRequest{
 			CommonName: "test",
 			PublicKey:  []byte("key"),
 		})
 		require.Error(t, err)
+		assert.Nil(t, resp)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
-		assert.Equal(t, codes.Unavailable, st.Code())
+		assert.Equal(t, codes.Unimplemented, st.Code())
 	})
 
-	t.Run("returns error when common name is empty", func(t *testing.T) {
+	t.Run("answers Unimplemented when common name is empty", func(t *testing.T) {
 		svc.SetCA(&mockCAIssueAK{})
 
-		_, err := svc.IssueAKCertificate(context.Background(), &pb.IssueAKCertificateRequest{
+		resp, err := svc.IssueAKCertificate(context.Background(), &pb.IssueAKCertificateRequest{
 			PublicKey: []byte("key"),
 		})
 		require.Error(t, err)
+		assert.Nil(t, resp)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
-		assert.Equal(t, codes.InvalidArgument, st.Code())
+		assert.Equal(t, codes.Unimplemented, st.Code())
 	})
 
-	t.Run("returns error when public key is empty", func(t *testing.T) {
+	t.Run("answers Unimplemented when public key is empty", func(t *testing.T) {
 		svc.SetCA(&mockCAIssueAK{})
 
-		_, err := svc.IssueAKCertificate(context.Background(), &pb.IssueAKCertificateRequest{
+		resp, err := svc.IssueAKCertificate(context.Background(), &pb.IssueAKCertificateRequest{
 			CommonName: "test",
 		})
 		require.Error(t, err)
+		assert.Nil(t, resp)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
-		assert.Equal(t, codes.InvalidArgument, st.Code())
+		assert.Equal(t, codes.Unimplemented, st.Code())
 	})
 
-	t.Run("returns error when CA does not support TCG", func(t *testing.T) {
+	t.Run("answers Unimplemented when CA does not support TCG", func(t *testing.T) {
 		svc.SetCA("not-tcg-ca")
 
-		_, err := svc.IssueAKCertificate(context.Background(), &pb.IssueAKCertificateRequest{
+		resp, err := svc.IssueAKCertificate(context.Background(), &pb.IssueAKCertificateRequest{
 			CommonName: "test",
 			PublicKey:  []byte("key"),
 		})
 		require.Error(t, err)
+		assert.Nil(t, resp)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
-		assert.Equal(t, codes.Unavailable, st.Code())
+		assert.Equal(t, codes.Unimplemented, st.Code())
 	})
 
-	t.Run("returns error when issuance fails", func(t *testing.T) {
+	t.Run("answers Unimplemented when issuance would fail", func(t *testing.T) {
 		svc.SetCA(&mockCAIssueAK{err: errors.New("ak issue failed")})
 
-		_, err := svc.IssueAKCertificate(context.Background(), &pb.IssueAKCertificateRequest{
+		resp, err := svc.IssueAKCertificate(context.Background(), &pb.IssueAKCertificateRequest{
 			CommonName: "test",
 			PublicKey:  []byte("key"),
 		})
 		require.Error(t, err)
+		assert.Nil(t, resp)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
-		assert.Equal(t, codes.Internal, st.Code())
+		assert.Equal(t, codes.Unimplemented, st.Code())
 	})
 
-	t.Run("returns certificate on success", func(t *testing.T) {
+	t.Run("answers Unimplemented when issuance would succeed", func(t *testing.T) {
 		svc.SetCA(&mockCAIssueAK{resp: &transport.IssueAKCertificateResponse{
 			CertificateDER: []byte("der"),
 			CertificatePEM: []byte("pem"),
@@ -242,10 +251,11 @@ func TestIssueAKCertificate(t *testing.T) {
 			Organization: "org",
 			PublicKey:    []byte("key"),
 		})
-		require.NoError(t, err)
-		assert.Equal(t, []byte("der"), resp.CertificateDer)
-		assert.Equal(t, []byte("pem"), resp.CertificatePem)
-		assert.Equal(t, "def456", resp.SerialNumber)
+		require.Error(t, err)
+		assert.Nil(t, resp)
+		st, ok := status.FromError(err)
+		require.True(t, ok)
+		assert.Equal(t, codes.Unimplemented, st.Code())
 	})
 }
 

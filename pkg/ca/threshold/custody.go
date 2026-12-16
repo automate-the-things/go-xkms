@@ -46,12 +46,18 @@ var (
 	// signatures have no X.509 signature algorithm.
 	ErrNoX509Algorithm = errors.New("threshold: suite has no X.509 signature algorithm")
 
-	// ErrReshareUnsupported is returned for a membership change that adds a
-	// holder or lowers the threshold.
-	ErrReshareUnsupported = errors.New("threshold: membership change not supported")
-
 	// ErrUnsupportedSuite is returned for a suite go-frost does not provide.
 	ErrUnsupportedSuite = errors.New("threshold: unsupported suite")
+
+	// ErrHolderKey is returned for a whole-key custody rule whose holder keys
+	// are missing, extra, of an unsupported type or size, or shared by two
+	// holders, and for a CA key x509 cannot sign with.
+	ErrHolderKey = errors.New("threshold: invalid holder key")
+
+	// ErrApprovalRefused is returned for an approval that is not a current
+	// holder's valid signature over the proposal: a removed or unknown
+	// holder, a bad or stale signature, or a second approval of one holder.
+	ErrApprovalRefused = errors.New("threshold: approval refused")
 )
 
 // CustodyRule is the deployment's custody rule for a threshold CA key: the
@@ -106,7 +112,12 @@ const (
 type Record struct {
 	Kind  CeremonyKind
 	KeyID string
+	// Suite is the FROST suite of a threshold key; empty for a whole-key
+	// authority.
 	Suite types.FrostAlgorithm
+	// Algorithm is the public-key algorithm of a whole-key authority's CA
+	// key; empty for a threshold key.
+	Algorithm string
 	// Epoch is the share epoch after the ceremony.
 	Epoch uint64
 	// Threshold and Holders are the custody rule after the ceremony.

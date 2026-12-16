@@ -701,8 +701,7 @@ func (s *TenantAwareAdminService) listTenantsQRDB(ctx context.Context, req ListT
 	})
 
 	total := len(infos)
-	start := (req.Page - 1) * req.PerPage
-	end := start + req.PerPage
+	start, end := pageBounds(req.Page, req.PerPage, total)
 	if start > total {
 		start = total
 	}
@@ -1640,8 +1639,7 @@ func (s *TenantAwareAdminService) ListTenantEABs(ctx context.Context, tenantID s
 	}
 
 	total := len(filtered)
-	start := (page - 1) * perPage
-	end := start + perPage
+	start, end := pageBounds(page, perPage, total)
 	if start > total {
 		start = total
 	}

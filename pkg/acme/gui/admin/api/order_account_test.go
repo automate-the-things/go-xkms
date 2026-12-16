@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	sdkadmin "github.com/jeremyhahn/go-xkms/sdk/go/acme/client/admin"
+	sdkerrors "github.com/jeremyhahn/go-xkms/sdk/go/acme/errors"
 )
 
 // accountOrderClient records the account ID an order lookup names.
@@ -60,5 +61,23 @@ func TestGetOrder_RequiresAccountID(t *testing.T) {
 		if rec.Code != http.StatusBadRequest {
 			t.Errorf("%s: status = %d, want 400", target, rec.Code)
 		}
+	}
+}
+
+// A transport answers a missing order with a not-found error, not the
+// SDK's typed OrderNotFoundError; the page must still get a 404.
+func TestGetOrder_TransportNotFoundIs404(t *testing.T) {
+	admin := defaultFakeAdmin()
+	admin.orderClient = &fakeOrderClient{
+		getFunc: func(context.Context, uint64) (*sdkadmin.OrderInfo, error) {
+			return nil, sdkerrors.NewNotFound("rest.Request", "404 Not Found")
+		},
+	}
+	router := newTestRouter(t, admin)
+
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/admin/orders/7?account_id=42", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404 (body %s)", rec.Code, rec.Body.String())
 	}
 }

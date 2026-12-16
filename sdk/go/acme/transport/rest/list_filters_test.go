@@ -23,6 +23,7 @@ type listFilterRequest struct {
 	AccountID uint64 `json:"account_id,omitempty"`
 	Status    string `json:"status,omitempty"`
 	Subject   string `json:"subject,omitempty"`
+	Expires   int    `json:"expires_days,omitempty"`
 }
 
 // The admin list routes are GETs: their filters reach the server only as
@@ -39,6 +40,11 @@ func TestAdminRoutes_ListRoutesEncodeFilters(t *testing.T) {
 			route: "admin.certificate/list",
 			req:   listFilterRequest{Page: 2, PerPage: 5, Status: "revoked", Subject: "example.test"},
 			want:  base + "/admin/certificates?page=2&per_page=5&status=revoked&subject=example.test",
+		},
+		{
+			route: "admin.certificate/list",
+			req:   listFilterRequest{Expires: 30},
+			want:  base + "/admin/certificates?expires_days=30",
 		},
 		{
 			route: "admin.account/list",
