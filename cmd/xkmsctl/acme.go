@@ -249,24 +249,6 @@ func defaultACMEAdminClientFactory(ctx context.Context) (acmeadmin.Client, func(
 	return cl, closeFn, nil
 }
 
-// newACMEClient connects the full SDK client (ACME protocol and admin API)
-// from --acme-server, --acme-transport and the global mTLS identity flags.
-// The desktop GUI connects through it; the acme subcommands, which need the
-// admin API only, connect through defaultACMEAdminClientFactory.
-func newACMEClient(cfg *Config) (trustedca.Client, error) {
-	address, opts, err := acmeClientOptions(cfg)
-	if err != nil {
-		return nil, err
-	}
-
-	cl, err := trustedca.NewClient(address, opts...)
-	if err != nil {
-		return nil, &ACMEAdminConnectError{Cause: err}
-	}
-
-	return cl, nil
-}
-
 // acmeClientOptions maps --acme-server/--acme-transport (and the CLI's TLS
 // material flags) onto a trustedca SDK address + option set.
 //
