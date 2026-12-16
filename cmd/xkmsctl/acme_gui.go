@@ -118,18 +118,13 @@ func acmeGUI(cfg *Config) error {
 
 // newACMEClient connects the admin GUI's client (acmeGUIClient) from
 // --acme-server, --acme-transport and the global mTLS identity flags, on the
-// same connection path as the acme subcommands' defaultACMEAdminClientFactory. It lives
+// same connection path as the acme subcommands (connectACMEAdmin). It lives
 // beside its one caller so a build without the gui tag carries no unused
 // function.
 func newACMEClient(cfg *Config) (trustedca.Client, error) {
-	address, opts, err := acmeClientOptions(cfg)
+	admin, closeFn, err := connectACMEAdmin(cfg)
 	if err != nil {
 		return nil, err
-	}
-
-	admin, closeFn, err := trustedca.NewAdminClient(address, opts...)
-	if err != nil {
-		return nil, &ACMEAdminConnectError{Cause: err}
 	}
 
 	return &acmeGUIClient{admin: admin, closeFn: closeFn}, nil
