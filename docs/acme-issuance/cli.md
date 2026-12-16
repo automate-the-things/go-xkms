@@ -252,8 +252,14 @@ tools on one MCP session. The tests are
 `TestAdminRoutes_ServedByXKMSD`
 (`sdk/go/acme/transport/quic/admin_served_test.go`) and
 `TestAdminRequest_ServesAdminClientOverMCPSession`
-(`sdk/go/acme/transport/mcp/admin_test.go`). The `acmeadmin` integration
-suite drives `rest` only.
+(`sdk/go/acme/transport/mcp/admin_test.go`). The ACME protocol has no gRPC
+binding, so the subcommands open the admin client through
+`trustedca.NewAdminClient` (`sdk/go/acme/trustedca.go`), which accepts a
+gRPC target, rather than `trustedca.NewClient`, which refuses one. An
+`mcps://` or TLS-configured bare MCP address opens its session over HTTPS.
+The `acmeadmin` integration suite runs every `xkmsctl acme` case once per
+transport (`XKMSCTL_ACME_TRANSPORTS` in its `docker-compose.yml`: `rest`,
+`grpc`, `quic`, `mcp`).
 
 ```
 xkmsctl acme --acme-server https://ca.example.com:8443 account list
