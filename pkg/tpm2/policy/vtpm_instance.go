@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 
+	"github.com/google/go-tpm/tpm2/transport"
 	xscope "github.com/jeremyhahn/go-xkms/pkg/scope"
 	"github.com/jeremyhahn/go-xkms/pkg/tpm2/vtpm"
 )
@@ -66,6 +67,20 @@ func (s *Service) InstanceStatus(name string) vtpm.InstanceStatus {
 		return vtpm.InstanceStatus{Name: name}
 	}
 	return s.vtpm.InstanceStatus(name)
+}
+
+// InstanceTransport returns a connection to a server-mode instance's
+// command socket (see vtpm.Manager InstanceTransport). The caller closes
+// it.
+func (s *Service) InstanceTransport(name string) (transport.TPMCloser, error) {
+	if s.vtpm == nil {
+		return nil, ErrVTPMUnavailable
+	}
+	conn, err := s.vtpm.InstanceTransport(name)
+	if err != nil {
+		return nil, &InstanceError{Instance: name, Op: "connect", Err: err}
+	}
+	return conn, nil
 }
 
 // InstanceStateKey implements vtpm.InstanceKeyProvider: the named
