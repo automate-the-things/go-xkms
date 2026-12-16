@@ -373,4 +373,21 @@ describe('SshClient', () => {
     expect(fake.calls[1]?.body).toEqual({ digest: 'ZGln', algorithm: 'rsa-sha2-512' });
   });
 
+  it('sends an algorithm the request carries as a prototype getter', async () => {
+    // A class instance satisfies SSHSignRequest with an own digest field and
+    // an accessor for algorithm; object spread copies own fields only.
+    class SignRequest {
+      constructor(readonly digest: string) {}
+      get algorithm(): string {
+        return 'rsa-sha2-512';
+      }
+    }
+    const fake = newFakeFetch({ body: { format: 'ssh-rsa', blob: 'AQ==' } });
+    const c = make(fake);
+    const err = await c.ssh.sign('user', 'alice', 'id1', new SignRequest('ZGln')).catch((e: unknown) => e);
+    expect(fake.calls[0]?.body).toEqual({ digest: 'ZGln', algorithm: 'rsa-sha2-512' });
+    expect(err).toBeInstanceOf(UnsupportedSignatureAlgorithmError);
+    expect((err as UnsupportedSignatureAlgorithmError).algorithm).toBe('rsa-sha2-512');
+  });
+
 });
