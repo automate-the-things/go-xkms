@@ -1064,6 +1064,71 @@ func TestStartPKCS11AfterUnseal_SealedStartsWithReleasedPIN(t *testing.T) {
 	require.ErrorIs(t, s.UnsealBackendPIN(context.Background(), []byte("other")), pinselect.ErrBackendPINNotManual)
 }
 
+// requireConfigPINCleared fails unless the config SecretValue sv resolves to
+// no bytes: once the backend PIN holder has taken its copy, the config value
+// must not keep the PIN for the rest of the process.
+func requireConfigPINCleared(t *testing.T, field string, sv *types.SecretValue) {
+	t.Helper()
+	require.NotNil(t, sv, "%s is still configured", field)
+	var n int
+	require.NoError(t, sv.WithBytes(context.Background(), func(b []byte) error {
+		n = len(b)
+		return nil
+	}))
+	require.Zero(t, n, "%s still resolves to a value after the holder took the PIN", field)
+}
+
+// After start-up hands the PIN to its holder, the config values of
+// backends.pkcs11.pin and rng.pkcs11.pin no longer resolve to it (sealed).
+func TestStartPKCS11AfterUnseal_SealedClearsConfigPIN(t *testing.T) {
+	keyPIN := []byte("backend-pin-1")
+	rngPIN := []byte("rng-pin-1")
+	s, opened, _ := backendPINTestServer(t, "sealed", keyPIN, false, true)
+	pv, err := types.NewLiteralSecretValue(context.Background(), rngPIN)
+	require.NoError(t, err)
+	s.config.RNG.Mode = "pkcs11"
+	s.config.RNG.PKCS11 = &config.RNGPKCS11Config{PINRequired: true, PIN: pv}
+	require.NoError(t, s.resolveBackendPIN())
+	require.NotNil(t, s.rngBackendPIN, "the RNG PIN has its own holder")
+
+	require.NoError(t, s.startPKCS11AfterUnseal())
+	require.Len(t, *opened, 1)
+	require.True(t, bytes.Equal(keyPIN, (*opened)[0]), "backend opened with the released PIN")
+	held, err := s.rngBackendPIN.PIN()
+	require.NoError(t, err)
+	require.True(t, bytes.Equal(rngPIN, held), "the RNG holder keeps its PIN")
+
+	requireConfigPINCleared(t, "backends.pkcs11.pin", s.config.Backends.PKCS11.Pin)
+	requireConfigPINCleared(t, "rng.pkcs11.pin", s.config.RNG.PKCS11.PIN)
+}
+
+// The first tpm2 start migrates the PINs into TPM custody; afterwards the
+// config values no longer resolve to the plaintext PINs they were resolved
+// to, and the holders still release the PINs from the TPM.
+func TestStartPKCS11AfterUnseal_TPM2CustodyClearsConfigPIN(t *testing.T) {
+	keyPIN := []byte("backend-pin-1")
+	rngPIN := []byte("rng-pin-1")
+	s, _, opened := distinctPINsServer(t, keyPIN, rngPIN)
+	backendPINSimulatorTPM(t, s)
+
+	err := s.resolveBackendPIN()
+	skipWithoutTPMSimulator(t, err)
+	require.NoError(t, err)
+	require.NoError(t, s.startPKCS11AfterUnseal())
+	require.Len(t, *opened, 1)
+	require.True(t, bytes.Equal(keyPIN, (*opened)[0]), "backend opened with the configured PIN")
+
+	requireConfigPINCleared(t, "backends.pkcs11.pin", s.config.Backends.PKCS11.Pin)
+	requireConfigPINCleared(t, "rng.pkcs11.pin", s.config.RNG.PKCS11.PIN)
+
+	// The holders release from the TPM-sealed copy, not the config value.
+	require.NoError(t, s.SealBackendPIN())
+	require.NoError(t, s.backendPIN.Unseal(context.Background(), nil))
+	got, err := s.backendPIN.PIN()
+	require.NoError(t, err)
+	require.True(t, bytes.Equal(keyPIN, got), "released PIN unsealed from the TPM")
+}
+
 // The plaintext copy handed to the opener is wiped once the opener
 // returns, on success and on failure (docs/SPEC.md:78 zeroization).
 func TestOpenPKCS11WithHeldPIN_WipesOpenerCopy(t *testing.T) {
