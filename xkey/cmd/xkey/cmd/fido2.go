@@ -1263,9 +1263,19 @@ type hidPacketSource interface {
 	ReadOutput() ([]byte, error)
 }
 
-// runHIDEventLoop reads HID packets until ctx ends and hands each to handler.
+// runHIDEventLoop reads HID packets until ctx ends. Packets are handled in
+// order on a worker goroutine, so a command waiting for the user does not stop
+// the reader; a CTAPHID_CANCEL with nothing queued reaches the handler at once.
 func runHIDEventLoop(ctx context.Context, logger *slog.Logger, src hidPacketSource, handler *authenticator.CTAPHIDHandler) error {
 	logger.Info("starting FIDO2 HID event loop")
+
+	work := make(chan []byte, 64)
+	defer close(work)
+	go func() {
+		for packet := range work {
+			handler.HandleMessage(packet)
+		}
+	}()
 
 	for {
 		select {
@@ -1309,8 +1319,11 @@ func runHIDEventLoop(ctx context.Context, logger *slog.Logger, src hidPacketSour
 				slog.String("cmd_or_seq", formatCmd(packet)),
 			)
 
-			// Process the HID packet through the CTAP-HID handler
-			handler.HandleMessage(packet)
+			if packet[4] == ctaphidCancel && len(work) == 0 {
+				handler.HandleMessage(packet)
+				continue
+			}
+			work <- append([]byte(nil), packet...)
 		}
 	}
 }
