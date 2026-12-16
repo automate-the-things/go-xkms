@@ -551,6 +551,7 @@ func certificateRequestFromTemplate(template *x509.Certificate, opts *SignOption
 		request.IssuerCert = opts.IssuerCert
 		request.SPIFFETrustDomain = opts.SPIFFETrustDomain
 		request.TenantID = opts.TenantID
+		request.KubernetesReservedIdentity = opts.KubernetesReservedIdentity
 		request.SPIFFEKind = opts.SPIFFEKind
 		request.SPIFFEName = opts.SPIFFEName
 		request.ExtraExtensions = opts.ExtraExtensions
@@ -596,6 +597,7 @@ func certificateRequestFromSpec(
 		request.IssuerCert = opts.IssuerCert
 		request.SPIFFETrustDomain = opts.SPIFFETrustDomain
 		request.TenantID = opts.TenantID
+		request.KubernetesReservedIdentity = opts.KubernetesReservedIdentity
 		request.SPIFFEKind = opts.SPIFFEKind
 		request.SPIFFEName = opts.SPIFFEName
 		request.ExtraExtensions = opts.ExtraExtensions
