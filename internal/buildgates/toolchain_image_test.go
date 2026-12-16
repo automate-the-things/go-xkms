@@ -173,7 +173,6 @@ func TestCIIntegrationPathsV176(t *testing.T) {
 	}
 }
 
-
 // TestCIIntegrationPatternNarrowed pins issue #2700 (hosted CI cut 2): a
 // ci:full pull request runs Integration only when a changed file is one the
 // integration tests exercise. The diff step tests each changed path with
