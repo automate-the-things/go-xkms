@@ -15,7 +15,7 @@ package grpc
 
 import (
 	"context"
-	"sync/atomic"
+	"sync"
 	"testing"
 	"time"
 
@@ -28,14 +28,15 @@ import (
 // as a CreateTenantUser request, whose fields the transport renames before the
 // call, it parks the request after it has leased a pooled connection and
 // before it reaches the wire, so Close lands while the request is in flight.
-// entered records that the encoding began, which is after the lease.
+// entered is closed when the encoding begins, which is after the lease.
 type heldRequest struct {
 	release <-chan struct{}
-	entered *atomic.Bool
+	entered chan<- struct{}
+	once    *sync.Once
 }
 
 func (h heldRequest) MarshalJSON() ([]byte, error) {
-	h.entered.Store(true)
+	h.once.Do(func() { close(h.entered) })
 	<-h.release
 	return []byte("{}"), nil
 }
@@ -44,24 +45,30 @@ func (h heldRequest) MarshalJSON() ([]byte, error) {
 // admin request holds a leased connection. Run with -race: the request must
 // read the pool only under the transport lock, because Close clears it.
 //
-// The request is given time to lease its connection by sleeping, not by a
-// signal back to the test: a signal would order the request's reads before
-// Close and hide an unlocked read from the race detector. That the request
-// did lease a connection (and so did not fail on a closed transport before
-// leasing one) is asserted from heldRequest.entered once it has returned.
+// The test waits on the request's lease (entered) instead of sleeping, then
+// lets the request go on (release) while Close runs on its own goroutine: the
+// request's release of its connection and Close's clearing of the pool are
+// left unordered, so an unlocked read of the pool is still a race the
+// detector reports.
 func TestAdminRequest_CloseDuringPooledRequest(t *testing.T) {
 	tr := serveAdminServer(t, statusAdmin{}, transport.Config{PoolEnabled: true})
 
 	release := make(chan struct{})
+	entered := make(chan struct{})
 	done := make(chan struct{})
-	var entered atomic.Bool
 	go func() {
 		defer close(done)
-		_, _ = tr.Request(context.Background(), "admin.user", "create", heldRequest{release: release, entered: &entered})
+		_, _ = tr.Request(context.Background(), "admin.user", "create",
+			heldRequest{release: release, entered: entered, once: &sync.Once{}})
 	}()
 
-	time.Sleep(200 * time.Millisecond)
-	require.NoError(t, tr.Close())
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the request never leased a connection")
+	}
+	closed := make(chan error, 1)
+	go func() { closed <- tr.Close() }()
 	close(release)
 
 	select {
@@ -69,5 +76,10 @@ func TestAdminRequest_CloseDuringPooledRequest(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the in-flight request did not return after Close")
 	}
-	require.True(t, entered.Load(), "the request never leased a connection: Close won the race, so no in-flight release was exercised")
+	select {
+	case err := <-closed:
+		require.NoError(t, err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("Close did not return")
+	}
 }
