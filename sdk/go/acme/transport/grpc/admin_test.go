@@ -38,7 +38,8 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	adminv1 "github.com/jeremyhahn/go-xkms/api/proto/admin/v1"
-	apiserver "github.com/jeremyhahn/go-xkms/pkg/acme/api/server"
+	// xkmsd's gRPC "json" codec registers itself, as in the daemon.
+	_ "github.com/jeremyhahn/go-xkms/pkg/acme/api/server"
 	"github.com/jeremyhahn/go-xkms/pkg/apimodule"
 	"github.com/jeremyhahn/go-xkms/sdk/go/acme/client/admin"
 	"github.com/jeremyhahn/go-xkms/sdk/go/acme/errors"
@@ -99,8 +100,10 @@ func adminTestTLS(t *testing.T) (server, client *tls.Config) {
 }
 
 // serveAdminGRPC serves xkmsd's own AdminService registration
-// (pkg/apimodule) on lis with xkmsd's gRPC "json" codec
-// (pkg/acme/api/server), as the unified listener does.
+// (pkg/apimodule) on lis as the unified listener does: the server selects
+// its codec from the registry by the request's content subtype, so the
+// "json" codec it picks is the one xkmsd registers (pkg/acme/api/server).
+// The SDK registers none: its client forces its own codec per call.
 func serveAdminGRPC(t *testing.T, lis net.Listener, serverTLS *tls.Config) {
 	t.Helper()
 	module, err := apimodule.NewAdminModule(func() http.Handler { return nil },
@@ -108,8 +111,7 @@ func serveAdminGRPC(t *testing.T, lis net.Listener, serverTLS *tls.Config) {
 		apimodule.WithAdminGRPCService(func() adminv1.AdminServiceServer { return statusAdmin{} }))
 	require.NoError(t, err)
 	srv := grpc.NewServer(
-		grpc.Creds(credentials.NewTLS(serverTLS)),
-		grpc.ForceServerCodec(apiserver.JSONCodec()))
+		grpc.Creds(credentials.NewTLS(serverTLS)))
 	module.RegisterGRPC(srv)
 	go func() { _ = srv.Serve(lis) }()
 	t.Cleanup(srv.Stop)
