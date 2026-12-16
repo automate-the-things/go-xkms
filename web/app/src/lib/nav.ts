@@ -58,7 +58,7 @@ export interface NavPlace {
 }
 
 // navPlaces is the full navigation model: eight places, each owning its
-// routes. Icon names are @lucide/svelte component names. requires/capability
+// routes. Icon names are lucide-svelte component names. requires/capability
 // drive hiding; the server remains the enforcement authority.
 export const navPlaces: NavPlace[] = [
   {

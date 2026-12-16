@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { Search } from "@lucide/svelte";
+  import { Search } from "lucide-svelte";
   import Modal from "./Modal.svelte";
   import { getSDKClient } from "$stores/sdkClient.ts";
   import { navigateTo } from "$stores/router.svelte.ts";
