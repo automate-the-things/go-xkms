@@ -36,6 +36,12 @@ package auth
 // transport must never declare its own resource or action string: two tables
 // expressing the same vocabulary drift silently, because a retyped pair simply
 // stops matching the grant with no compile error and no test failure.
+//
+// Where go-qrdb's SDK re-exports a permission, the gate names the
+// qrdbsdk.Permission* constant instead of a pair from this file, so the name
+// is go-qrdb's own: the REST and gRPC users:* gates do so far.
+// ResourceUsers and ResourceRoles stay until the MCP and ACME admin gates
+// move to the SDK constants as well.
 const (
 	// Resources.
 	ResourceKeys     = "keys"
@@ -329,6 +335,13 @@ const (
 	// Password vault actions.
 	ActionLock   = "lock"
 	ActionUnlock = "unlock"
+
+	// ActionAdministerShared (passwords:administer_shared) lets its holder
+	// update or delete a shared password-vault entry it does not own.
+	// passwords:write and passwords:delete, which User and Operator hold,
+	// never imply it. qrdb does not declare this name: xkms owns it and
+	// registers its scope, duty and grants (pkg/apimodule).
+	ActionAdministerShared = "administer_shared"
 
 	// ActionRestore overwrites live state from a backup (backup:restore). It
 	// is the most destructive backup action, so qrdb grants it separately
