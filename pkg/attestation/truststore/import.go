@@ -106,24 +106,33 @@ func bootstrapHost(server string) string {
 	return server
 }
 
-// purposeLister is the purpose-scoped read path every store implementation
+// PurposeLister is the purpose-scoped read path every store implementation
 // provides.
-type purposeLister interface {
+type PurposeLister interface {
 	CertificatesByPurpose(purpose CertPurpose) ([]*x509.Certificate, error)
+}
+
+// PlatformRootLister is the platform trust-root store as an appraiser reads
+// it: the roots by purpose and the fingerprints of the roots removed from
+// it, which a removal keeps as tombstones.
+type PlatformRootLister interface {
+	PurposeLister
+	RemovedFingerprints() ([]string, error)
 }
 
 // tlsAnchorPurposes are the purposes whose certificates may anchor a TLS
 // server chain: the CAs an operator added for a deployment.
 //
 // The attestation purposes (tpm-manufacturer, android-hardware,
-// idevid-issuer) are deliberately absent. They anchor device attestation
-// chains, and a TLS session to a server is not one; promoting them to TLS
-// roots would widen what a TPM vendor root can authenticate. PurposeSynced is
+// idevid-issuer, vm-vendor) are deliberately absent. They anchor device and
+// VM attestation chains, and a TLS session to a server is not one; promoting
+// them to TLS roots would widen what a TPM or CPU vendor root can
+// authenticate. PurposeSynced is
 // absent too: a certificate a paired device pushed is never an anchor.
 var tlsAnchorPurposes = []CertPurpose{PurposeUserCA, PurposeBootstrapCA, PurposeGeneral}
 
 // tlsRoots collects the store's TLS-eligible anchors.
-func tlsRoots(store purposeLister) ([]*x509.Certificate, error) {
+func tlsRoots(store PurposeLister) ([]*x509.Certificate, error) {
 	var roots []*x509.Certificate
 	for _, purpose := range tlsAnchorPurposes {
 		certs, err := store.CertificatesByPurpose(purpose)

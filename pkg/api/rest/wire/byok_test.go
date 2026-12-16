@@ -107,7 +107,7 @@ func TestWrapKeyRequest_EncodesTheWrappingKeyAsPEM(t *testing.T) {
 	der := testDER(t)
 	body, err := NewWrapKeyRequest(&transport.WrapKeyRequest{
 		Backend: "software", KeyMaterial: []byte("material"), Algorithm: "RSAES_OAEP_SHA_256",
-		WrappingPublicKey: der, ImportToken: []byte("tok"), KeySpec: "RSA_2048", TenantID: "t1",
+		WrappingPublicKey: der, ImportToken: []byte("tok"), KeySpec: "RSA_2048",
 	})
 	require.NoError(t, err)
 	assert.Contains(t, body.WrappingPublicKeyPEM, "BEGIN PUBLIC KEY")
@@ -162,7 +162,7 @@ func TestImportKeyRequest_CarriesEveryField(t *testing.T) {
 		Backend: "software", KeyID: "k", KeyType: "symmetric", KeySize: 256, Curve: "P-256", Hash: "SHA-256",
 		AESKeySize: 256, WrappedKeyMaterial: []byte("wrapped"), Algorithm: "RSAES_OAEP_SHA_256",
 		ImportToken: []byte("tok"), Partition: "p1", Metadata: map[string]string{"origin": "test"},
-		Exportable: &exportable, Sensitive: true, TenantID: "t1",
+		Exportable: &exportable, Sensitive: true,
 	})
 	assert.Equal(t, []byte("wrapped"), body.WrappedKey, "the material must reach the body")
 	assert.Equal(t, "p1", body.Partition)

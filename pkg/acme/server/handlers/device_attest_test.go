@@ -35,6 +35,7 @@ import (
 	deviceattest01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/device-attest-01"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/dice"
 	"github.com/stretchr/testify/require"
 )
@@ -65,9 +66,20 @@ func newDICEAliasDeviceKey(t *testing.T) *ecdsa.PrivateKey {
 // a device identity in this evidence.
 func newDICEAliasCert(t *testing.T, key *ecdsa.PrivateKey, keyAuth string, ueid []byte) []byte {
 	t.Helper()
+	return newDICEAliasCertMeasured(t, key, keyAuth, ueid, deviceTestMeasurements(t))
+}
 
+// newDICEAliasCertMeasured is newDICEAliasCert with the alias's claim 273
+// (measurements) set to measurements, or left out when it is nil.
+func newDICEAliasCertMeasured(t *testing.T, key *ecdsa.PrivateKey, keyAuth string, ueid, measurements []byte) []byte {
+	t.Helper()
+
+	claims := &dice.ClaimsSet{Nonce: deviceattest01.DICENonce(keyAuth), Other: map[int64][]byte{}}
+	if measurements != nil {
+		claims.Other[dice.ClaimMeasurements] = measurements
+	}
 	extensions := []pkix.Extension{}
-	uccs, err := dice.CreateUccsEvidenceExtension(&dice.ClaimsSet{Nonce: deviceattest01.DICENonce(keyAuth)})
+	uccs, err := dice.CreateUccsEvidenceExtension(claims)
 	require.NoError(t, err)
 	extensions = append(extensions, uccs)
 
@@ -199,7 +211,9 @@ func TestBindDeviceAttestationKey_DifferentKeyRefused(t *testing.T) {
 
 	problem := setup.bind(t, setup.rec, newDICEAliasDeviceKey(t))
 	requireProblem(t, problem, common.ErrTypeBadCSR)
-	require.Contains(t, problem.Detail, deviceattest01.ErrPossessionKeyMismatch.Error())
+	// The key is checked before the registry is read and before the
+	// possession request, so the refusal is the key binding's.
+	require.Contains(t, problem.Detail, attestation.ErrKeyNotBound.Error())
 }
 
 // TestBindDeviceAttestationKey_NoRecordRefused proves a permanent-identifier

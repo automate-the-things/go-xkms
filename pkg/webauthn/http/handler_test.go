@@ -360,14 +360,31 @@ func TestHandler_BeginLogin_ServiceErrors(t *testing.T) {
 func TestHandler_BeginLogin_InvalidJSON(t *testing.T) {
 	h := newTestHandler(t)
 
-	// Test with invalid JSON that will trigger json decode error but not fail (line 136-138)
-	req := httptest.NewRequest(http.MethodPost, "/login/begin", strings.NewReader("invalid json"))
-	req.Header.Set("Content-Type", "application/json")
+	// A malformed body is refused, never read as a discoverable login: a
+	// garbled tenant_id or user_id must not fall through to another login.
+	for name, body := range map[string]string{
+		"garbage":   "invalid json",
+		"truncated": `{"tenant_id":"acme"`,
+		"bad type":  `{"tenant_id":7}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/login/begin", strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+
+			h.BeginLogin(rec, req)
+
+			require.Equal(t, http.StatusBadRequest, rec.Code)
+			var errResp ErrorResponse
+			require.NoError(t, json.NewDecoder(rec.Body).Decode(&errResp))
+			assert.Equal(t, ErrorCodeInvalidRequest, errResp.Error)
+		})
+	}
+
+	// Only an empty body means a discoverable login.
+	req := httptest.NewRequest(http.MethodPost, "/login/begin", strings.NewReader(""))
 	rec := httptest.NewRecorder()
-
 	h.BeginLogin(rec, req)
-
-	// Should succeed with discoverable credentials flow
 	assert.Equal(t, http.StatusOK, rec.Code)
 }
 
@@ -686,6 +703,23 @@ func TestHandler_WithLogger(t *testing.T) {
 	assert.Same(t, h, result)
 }
 
+// TestHandleServiceError_UnclassifiedLogsCauseAtError proves an error no
+// case classifies is logged at Error with its cause through the handler's
+// logger, while the response body stays generic.
+func TestHandleServiceError_UnclassifiedLogsCauseAtError(t *testing.T) {
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	h := newTestHandler(t).WithLogger(logger)
+
+	w := httptest.NewRecorder()
+	h.handleServiceError(w, errors.New("qrdb create user: permission denied"))
+
+	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.NotContains(t, w.Body.String(), "permission denied")
+	assert.Contains(t, logs.String(), "level=ERROR")
+	assert.Contains(t, logs.String(), "qrdb create user: permission denied")
+}
+
 func TestHandler_FinishRegistration_InvalidSession(t *testing.T) {
 	h := newTestHandler(t)
 
@@ -838,6 +872,10 @@ func (e *errorUserStore) GetByEmail(ctx context.Context, email string) (pkgwebau
 		return nil, e.getByEmailErr
 	}
 	return e.UserStore.GetByEmail(ctx, email)
+}
+
+func (e *errorUserStore) GetByUsername(ctx context.Context, username string) (pkgwebauthn.User, error) {
+	return e.UserStore.GetByUsername(ctx, username)
 }
 
 func (e *errorUserStore) Create(ctx context.Context, email, displayName string) (pkgwebauthn.User, error) {
