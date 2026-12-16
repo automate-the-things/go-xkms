@@ -1,0 +1,536 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package ca
+
+import (
+	"bytes"
+	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
+	"encoding/hex"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	gotpm "github.com/google/go-tpm/tpm2"
+
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/results"
+	"github.com/jeremyhahn/go-xkms/pkg/tpm2"
+)
+
+const vtpmTestTenant = "tenant-a"
+
+// fakeHostResults holds one result per host EK digest, or fails.
+type fakeHostResults struct {
+	mu      sync.Mutex
+	results map[[sha256.Size]byte]*results.Result
+	err     error
+}
+
+func (f *fakeHostResults) HostResult(_ context.Context, _ string, digest [sha256.Size]byte) (*results.Result, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return nil, f.err
+	}
+	// The tenant is not filtered here, so the issuer's own tenant check is
+	// what a test of another tenant's result exercises.
+	r := f.results[digest]
+	if r == nil {
+		return nil, nil
+	}
+	cp := *r
+	return &cp, nil
+}
+
+func (f *fakeHostResults) set(digest [sha256.Size]byte, r *results.Result) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.results[digest] = r
+}
+
+// affirmingHostResult is a boot-layer result of tenant appraised at at.
+func affirmingHostResult(tenant string, at time.Time) *results.Result {
+	return &results.Result{
+		ID:          "r1",
+		Tenant:      tenant,
+		IssuedAt:    at.Unix(),
+		ExpiresAt:   at.Add(time.Hour).Unix(),
+		AppraisedAt: at,
+		Layer:       results.LayerBoot,
+		Class:       results.ClassTPM2,
+		Status:      results.TierAffirming,
+		TrustVector: results.TrustVector{Hardware: results.ValueAffirming, Executables: results.ValueAffirming},
+	}
+}
+
+type vtpmFixture struct {
+	ca          *CA
+	issuer      *VTPMEKIssuer
+	results     *fakeHostResults
+	now         time.Time
+	interKey    crypto.Signer
+	interCert   *x509.Certificate
+	hostDigest  [sha256.Size]byte
+	req         *VTPMEKRequest
+	lastSecret  []byte
+	secretMutex sync.Mutex
+}
+
+func newVTPMFixture(t *testing.T, ek crypto.PublicKey) *vtpmFixture {
+	t.Helper()
+	f := &vtpmFixture{
+		ca:      createTestCAForTCG(t),
+		results: &fakeHostResults{results: map[[sha256.Size]byte]*results.Result{}},
+		now:     time.Now(),
+	}
+	f.interKey = generateTestECDSAKey(t)
+	f.interCert = createSelfSignedCACert(t, f.interKey)
+
+	hostEK, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate host EK: %v", err)
+	}
+	f.hostDigest, err = vtpmHostEKDigest(&hostEK.PublicKey)
+	if err != nil {
+		t.Fatalf("host digest: %v", err)
+	}
+	f.results.set(f.hostDigest, affirmingHostResult(vtpmTestTenant, f.now.Add(-time.Second)))
+
+	f.req = &VTPMEKRequest{
+		TenantID:            vtpmTestTenant,
+		VMID:                "vm-17",
+		HostEKPublic:        &hostEK.PublicKey,
+		EKPublic:            ek,
+		ActivationKeyPublic: gotpm.Marshal(gotpm.ECCSRKTemplate),
+		TPMManufacturer:     "id:00001014",
+		TPMModel:            "swtpm",
+		TPMVersion:          "id:20191023",
+		TPMSpecLevel:        0,
+		TPMSpecRevision:     164,
+	}
+
+	f.issuer, err = f.ca.NewVTPMEKIssuer(VTPMEKIssuerConfig{
+		Signer:       f.interKey,
+		Certificate:  f.interCert,
+		HostResults:  f.results,
+		MaxResultAge: time.Minute,
+		Now:          func() time.Time { return f.now },
+		newChallenge: func(ekPub crypto.PublicKey, name []byte) (*tpm2.CredentialChallenge, []byte, error) {
+			c, secret, err := tpm2.NewCredentialChallenge(ekPub, name)
+			if err == nil {
+				f.secretMutex.Lock()
+				f.lastSecret = bytes.Clone(secret)
+				f.secretMutex.Unlock()
+			}
+			return c, secret, err
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewVTPMEKIssuer: %v", err)
+	}
+	return f
+}
+
+// activated is the secret the vTPM recovers with TPM2_ActivateCredential.
+func (f *vtpmFixture) activated() []byte {
+	f.secretMutex.Lock()
+	defer f.secretMutex.Unlock()
+	return bytes.Clone(f.lastSecret)
+}
+
+func generateVTPMRSAEK(t *testing.T) *rsa.PrivateKey {
+	t.Helper()
+	k, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate RSA EK: %v", err)
+	}
+	return k
+}
+
+func TestVTPMEK_IssuedCertificateMatchesEKProfileSection32(t *testing.T) {
+	rsaEK := generateVTPMRSAEK(t)
+	eccEK := generateTestECDSAKey(t)
+	for _, tc := range []struct {
+		name     string
+		ek       crypto.PublicKey
+		keyUsage x509.KeyUsage
+	}{
+		{"rsa", &rsaEK.PublicKey, x509.KeyUsageKeyEncipherment},
+		{"ecc", eccEK.Public(), x509.KeyUsageKeyAgreement},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newVTPMFixture(t, tc.ek)
+			ctx := context.Background()
+			ch, err := f.issuer.Begin(ctx, f.req)
+			if err != nil {
+				t.Fatalf("Begin: %v", err)
+			}
+			if len(ch.CredentialBlob) == 0 || len(ch.EncryptedSecret) == 0 || ch.ChallengeID == "" {
+				t.Fatalf("challenge incomplete: %+v", ch)
+			}
+			cert, err := f.issuer.Complete(ctx, ch.ChallengeID, f.activated(), vtpmTestTenant)
+			if err != nil {
+				t.Fatalf("Complete: %v", err)
+			}
+			checkVTPMEKProfile(t, f, cert, tc.ek, tc.keyUsage)
+		})
+	}
+}
+
+// checkVTPMEKProfile checks each field TCG EK Credential Profile §3.2 names.
+func checkVTPMEKProfile(t *testing.T, f *vtpmFixture, cert *x509.Certificate, ek crypto.PublicKey, keyUsage x509.KeyUsage) {
+	t.Helper()
+	// Version: v3.
+	if cert.Version != 3 {
+		t.Errorf("Version = %d, want 3", cert.Version)
+	}
+	// Serial number: positive, at most 20 octets.
+	if cert.SerialNumber.Sign() <= 0 || len(cert.SerialNumber.Bytes()) > 20 {
+		t.Errorf("SerialNumber = %v, want positive and at most 20 octets", cert.SerialNumber)
+	}
+	// Signature algorithm and issuer: the endorsement intermediate's.
+	if cert.SignatureAlgorithm != x509.ECDSAWithSHA256 {
+		t.Errorf("SignatureAlgorithm = %v, want ECDSAWithSHA256", cert.SignatureAlgorithm)
+	}
+	if !bytes.Equal(cert.RawIssuer, f.interCert.RawSubject) {
+		t.Errorf("Issuer = %v, want %v", cert.Issuer, f.interCert.Subject)
+	}
+	if err := cert.CheckSignatureFrom(f.interCert); err != nil {
+		t.Errorf("signature does not verify against the endorsement intermediate: %v", err)
+	}
+	// Validity: from issuance to the no-well-defined-expiration date.
+	if cert.NotBefore.After(f.now) || f.now.Sub(cert.NotBefore) > 2*time.Minute {
+		t.Errorf("NotBefore = %v, want just before %v", cert.NotBefore, f.now)
+	}
+	if !cert.NotAfter.Equal(tcgNotAfter) {
+		t.Errorf("NotAfter = %v, want %v", cert.NotAfter, tcgNotAfter)
+	}
+	// Subject: vm:<id>@host:<host EK digest>.
+	wantCN := "vm:vm-17@host:" + hex.EncodeToString(f.hostDigest[:])
+	if cert.Subject.CommonName != wantCN {
+		t.Errorf("Subject CN = %q, want %q", cert.Subject.CommonName, wantCN)
+	}
+	// Subject public key: the vTPM EK.
+	if !ek.(interface{ Equal(crypto.PublicKey) bool }).Equal(cert.PublicKey) {
+		t.Error("certified key is not the vTPM EK")
+	}
+	// Certificate policies: the virtual policy OID.
+	if len(cert.Policies) != 1 || !cert.Policies[0].Equal(OIDVTPMEKPolicy) {
+		t.Errorf("Policies = %v, want [%v]", cert.Policies, OIDVTPMEKPolicy)
+	}
+	// Basic constraints: present, cA false.
+	if !cert.BasicConstraintsValid || cert.IsCA {
+		t.Errorf("BasicConstraintsValid = %v, IsCA = %v, want true, false", cert.BasicConstraintsValid, cert.IsCA)
+	}
+	// Authority key identifier: the intermediate's subject key identifier.
+	if len(f.interCert.SubjectKeyId) == 0 || !bytes.Equal(cert.AuthorityKeyId, f.interCert.SubjectKeyId) {
+		t.Errorf("AuthorityKeyId = %x, want %x", cert.AuthorityKeyId, f.interCert.SubjectKeyId)
+	}
+	// Key usage: critical, keyEncipherment (RSA) or keyAgreement (ECC).
+	if cert.KeyUsage != keyUsage {
+		t.Errorf("KeyUsage = %v, want %v", cert.KeyUsage, keyUsage)
+	}
+	// Extended key usage: tcg-kp-EKCertificate alone.
+	if len(cert.ExtKeyUsage) != 0 || len(cert.UnknownExtKeyUsage) != 1 || !cert.UnknownExtKeyUsage[0].Equal(OIDTCGKpEKCertificate) {
+		t.Errorf("ExtKeyUsage = %v / %v, want only tcg-kp-EKCertificate", cert.ExtKeyUsage, cert.UnknownExtKeyUsage)
+	}
+
+	var sawSAN, sawSDA, sawKU bool
+	for _, ext := range cert.Extensions {
+		switch {
+		case ext.Id.Equal(asn1.ObjectIdentifier{2, 5, 29, 15}):
+			sawKU = true
+			if !ext.Critical {
+				t.Error("key usage extension is not critical")
+			}
+		case ext.Id.Equal(asn1.ObjectIdentifier{2, 5, 29, 17}):
+			sawSAN = true
+			// The subject is not empty, so the SAN is not critical.
+			if ext.Critical {
+				t.Error("subjectAltName is critical with a non-empty subject")
+			}
+			checkVTPMEKDirectoryName(t, ext.Value)
+		case ext.Id.Equal(oidSubjectDirectoryAttributes):
+			sawSDA = true
+			checkVTPMEKSpecification(t, ext.Value)
+		}
+	}
+	if !sawKU || !sawSAN || !sawSDA {
+		t.Errorf("extensions: keyUsage %v, subjectAltName %v, subjectDirectoryAttributes %v; want all", sawKU, sawSAN, sawSDA)
+	}
+}
+
+// checkVTPMEKDirectoryName checks the SAN directoryName holds the TPM
+// manufacturer, model and version.
+func checkVTPMEKDirectoryName(t *testing.T, san []byte) {
+	t.Helper()
+	var names []asn1.RawValue
+	if _, err := asn1.Unmarshal(san, &names); err != nil {
+		t.Fatalf("parse subjectAltName: %v", err)
+	}
+	want := map[string]string{
+		OIDTCGAttributeTPMManufacturer.String(): "id:00001014",
+		OIDTCGAttributeTPMModel.String():        "swtpm",
+		OIDTCGAttributeTPMVersion.String():      "id:20191023",
+	}
+	got := map[string]string{}
+	for _, n := range names {
+		if n.Class != asn1.ClassContextSpecific || n.Tag != 4 {
+			continue
+		}
+		var rdns pkix.RDNSequence
+		if _, err := asn1.Unmarshal(n.Bytes, &rdns); err != nil {
+			t.Fatalf("parse directoryName: %v", err)
+		}
+		for _, rdn := range rdns {
+			for _, atv := range rdn {
+				if s, ok := atv.Value.(string); ok {
+					got[atv.Type.String()] = s
+				}
+			}
+		}
+	}
+	for oid, v := range want {
+		if got[oid] != v {
+			t.Errorf("directoryName %s = %q, want %q", oid, got[oid], v)
+		}
+	}
+}
+
+// checkVTPMEKSpecification checks subjectDirectoryAttributes holds
+// tcg-at-tpmSpecification 2.0, level 0, revision 164.
+func checkVTPMEKSpecification(t *testing.T, sda []byte) {
+	t.Helper()
+	var attrs []struct {
+		Type   asn1.ObjectIdentifier
+		Values []asn1.RawValue `asn1:"set"`
+	}
+	if _, err := asn1.Unmarshal(sda, &attrs); err != nil {
+		t.Fatalf("parse subjectDirectoryAttributes: %v", err)
+	}
+	if len(attrs) != 1 || !attrs[0].Type.Equal(OIDTCGAttributeTPMSpecification) || len(attrs[0].Values) != 1 {
+		t.Fatalf("subjectDirectoryAttributes = %+v, want one tcg-at-tpmSpecification", attrs)
+	}
+	var spec TCGTPMSpecification
+	if _, err := asn1.Unmarshal(attrs[0].Values[0].FullBytes, &spec); err != nil {
+		t.Fatalf("parse tpmSpecification: %v", err)
+	}
+	if spec != (TCGTPMSpecification{Family: "2.0", Level: 0, Revision: 164}) {
+		t.Errorf("tpmSpecification = %+v, want 2.0 level 0 revision 164", spec)
+	}
+}
+
+func TestVTPMEK_RefusesWithoutFreshAffirmingHostResult(t *testing.T) {
+	sourceErr := errors.New("store down")
+	for _, tc := range []struct {
+		name   string
+		mutate func(f *vtpmFixture)
+		want   error
+	}{
+		{"missing", func(f *vtpmFixture) { f.results.set(f.hostDigest, nil) }, ErrVTPMHostResultMissing},
+		{"another host's result", func(f *vtpmFixture) {
+			r := f.results.results[f.hostDigest]
+			f.results.set(f.hostDigest, nil)
+			f.results.set([sha256.Size]byte{1}, r)
+		}, ErrVTPMHostResultMissing},
+		{"another tenant's result", func(f *vtpmFixture) {
+			f.results.set(f.hostDigest, affirmingHostResult("tenant-b", f.now))
+			f.req.TenantID = vtpmTestTenant
+		}, ErrVTPMHostResultMissing},
+		{"source fails", func(f *vtpmFixture) { f.results.err = sourceErr }, ErrVTPMHostResultUnavailable},
+		{"appraised too long ago", func(f *vtpmFixture) {
+			f.results.set(f.hostDigest, affirmingHostResult(vtpmTestTenant, f.now.Add(-2*time.Minute)))
+		}, ErrVTPMHostResultStale},
+		{"expired", func(f *vtpmFixture) {
+			r := affirmingHostResult(vtpmTestTenant, f.now)
+			r.ExpiresAt = f.now.Unix()
+			f.results.set(f.hostDigest, r)
+		}, ErrVTPMHostResultStale},
+		{"appraised in the future", func(f *vtpmFixture) {
+			f.results.set(f.hostDigest, affirmingHostResult(vtpmTestTenant, f.now.Add(time.Minute)))
+		}, ErrVTPMHostResultStale},
+		{"no appraisal time", func(f *vtpmFixture) {
+			r := affirmingHostResult(vtpmTestTenant, f.now)
+			r.AppraisedAt = time.Time{}
+			f.results.set(f.hostDigest, r)
+		}, ErrVTPMHostResultStale},
+		{"contraindicated", func(f *vtpmFixture) {
+			r := affirmingHostResult(vtpmTestTenant, f.now)
+			r.TrustVector.Executables = results.ValueContraindicated
+			r.Status = results.TierContraindicated
+			f.results.set(f.hostDigest, r)
+		}, ErrVTPMHostResultNotAffirming},
+		{"warning", func(f *vtpmFixture) {
+			r := affirmingHostResult(vtpmTestTenant, f.now)
+			r.TrustVector.Executables = results.ValueWarning
+			r.Status = results.TierWarning
+			f.results.set(f.hostDigest, r)
+		}, ErrVTPMHostResultNotAffirming},
+		{"status above its vector", func(f *vtpmFixture) {
+			r := affirmingHostResult(vtpmTestTenant, f.now)
+			r.TrustVector.Executables = results.ValueContraindicated
+			f.results.set(f.hostDigest, r)
+		}, ErrVTPMHostResultNotAffirming},
+		{"hardware layer only", func(f *vtpmFixture) {
+			r := affirmingHostResult(vtpmTestTenant, f.now)
+			r.Layer = results.LayerHardware
+			f.results.set(f.hostDigest, r)
+		}, ErrVTPMHostResultNotAffirming},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newVTPMFixture(t, generateTestECDSAKey(t).Public())
+			tc.mutate(f)
+			ch, err := f.issuer.Begin(context.Background(), f.req)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("Begin error = %v, want %v", err, tc.want)
+			}
+			if ch != nil {
+				t.Fatal("Begin returned a challenge with the refusal")
+			}
+			if tc.want == ErrVTPMHostResultUnavailable && !errors.Is(err, sourceErr) {
+				t.Errorf("error %v lost its cause", err)
+			}
+		})
+	}
+}
+
+func TestVTPMEK_CompleteRefusesHostResultThatWentStaleOrFailed(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(f *vtpmFixture)
+		want   error
+	}{
+		{"stale", func(f *vtpmFixture) { f.now = f.now.Add(2 * time.Minute) }, ErrVTPMHostResultStale},
+		{"failed", func(f *vtpmFixture) {
+			r := affirmingHostResult(vtpmTestTenant, f.now)
+			r.TrustVector.Hardware = results.ValueContraindicated
+			r.Status = results.TierContraindicated
+			f.results.set(f.hostDigest, r)
+		}, ErrVTPMHostResultNotAffirming},
+		{"withdrawn", func(f *vtpmFixture) { f.results.set(f.hostDigest, nil) }, ErrVTPMHostResultMissing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newVTPMFixture(t, generateTestECDSAKey(t).Public())
+			ctx := context.Background()
+			ch, err := f.issuer.Begin(ctx, f.req)
+			if err != nil {
+				t.Fatalf("Begin: %v", err)
+			}
+			tc.mutate(f)
+			cert, err := f.issuer.Complete(ctx, ch.ChallengeID, f.activated(), vtpmTestTenant)
+			if !errors.Is(err, tc.want) || cert != nil {
+				t.Fatalf("Complete = %v, %v; want %v", cert, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestVTPMEK_RefusesFailedActivation(t *testing.T) {
+	f := newVTPMFixture(t, generateTestECDSAKey(t).Public())
+	ctx := context.Background()
+	ch, err := f.issuer.Begin(ctx, f.req)
+	if err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	wrong := f.activated()
+	wrong[0] ^= 0xff
+	if cert, err := f.issuer.Complete(ctx, ch.ChallengeID, wrong, vtpmTestTenant); !errors.Is(err, ErrTCGActivationSecretMismatch) || cert != nil {
+		t.Fatalf("Complete with a wrong secret = %v, %v; want ErrTCGActivationSecretMismatch", cert, err)
+	}
+	// The challenge is spent: the right secret after a failed activation
+	// issues nothing.
+	if cert, err := f.issuer.Complete(ctx, ch.ChallengeID, f.activated(), vtpmTestTenant); !errors.Is(err, ErrTCGEnrollmentNotFound) || cert != nil {
+		t.Fatalf("Complete after a failed activation = %v, %v; want ErrTCGEnrollmentNotFound", cert, err)
+	}
+}
+
+func TestVTPMEK_CompleteRefusesNoSecretExpiryAndAnotherTenant(t *testing.T) {
+	ctx := context.Background()
+
+	f := newVTPMFixture(t, generateTestECDSAKey(t).Public())
+	ch, err := f.issuer.Begin(ctx, f.req)
+	if err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	if _, err := f.issuer.Complete(ctx, ch.ChallengeID, nil, vtpmTestTenant); !errors.Is(err, ErrTCGActivationSecretRequired) {
+		t.Errorf("Complete without a secret = %v, want ErrTCGActivationSecretRequired", err)
+	}
+	if _, err := f.issuer.Complete(ctx, ch.ChallengeID, f.activated(), "tenant-b"); !errors.Is(err, ErrTCGEnrollmentNotFound) {
+		t.Errorf("Complete by another tenant = %v, want ErrTCGEnrollmentNotFound", err)
+	}
+
+	f = newVTPMFixture(t, generateTestECDSAKey(t).Public())
+	f.issuer.cfg.MaxResultAge = time.Hour
+	ch, err = f.issuer.Begin(ctx, f.req)
+	if err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	f.now = f.now.Add(pendingEnrollmentTTL)
+	if _, err := f.issuer.Complete(ctx, ch.ChallengeID, f.activated(), vtpmTestTenant); !errors.Is(err, ErrTCGEnrollmentExpired) {
+		t.Errorf("Complete after the challenge expired = %v, want ErrTCGEnrollmentExpired", err)
+	}
+}
+
+func TestVTPMEK_BeginRefusesInvalidRequests(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(r *VTPMEKRequest)
+	}{
+		{"no VM id", func(r *VTPMEKRequest) { r.VMID = "" }},
+		{"VM id with @", func(r *VTPMEKRequest) { r.VMID = "a@b" }},
+		{"VM id with :", func(r *VTPMEKRequest) { r.VMID = "a:b" }},
+		{"VM id with space", func(r *VTPMEKRequest) { r.VMID = "a b" }},
+		{"no host EK", func(r *VTPMEKRequest) { r.HostEKPublic = nil }},
+		{"no vTPM EK", func(r *VTPMEKRequest) { r.EKPublic = nil }},
+		{"no activation key", func(r *VTPMEKRequest) { r.ActivationKeyPublic = nil }},
+		{"bad activation key", func(r *VTPMEKRequest) { r.ActivationKeyPublic = []byte{1, 2} }},
+		{"bad manufacturer", func(r *VTPMEKRequest) { r.TPMManufacturer = "IBM" }},
+		{"no model", func(r *VTPMEKRequest) { r.TPMModel = "" }},
+		{"no version", func(r *VTPMEKRequest) { r.TPMVersion = "" }},
+		{"no revision", func(r *VTPMEKRequest) { r.TPMSpecRevision = 0 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newVTPMFixture(t, generateTestECDSAKey(t).Public())
+			tc.mutate(f.req)
+			if _, err := f.issuer.Begin(context.Background(), f.req); !errors.Is(err, ErrVTPMEKInvalidRequest) {
+				t.Fatalf("Begin = %v, want ErrVTPMEKInvalidRequest", err)
+			}
+		})
+	}
+}
+
+func TestNewVTPMEKIssuer_RefusesIncompleteConfig(t *testing.T) {
+	ca := createTestCAForTCG(t)
+	key := generateTestECDSAKey(t)
+	cert := createSelfSignedCACert(t, key)
+	src := &fakeHostResults{}
+	for _, cfg := range []VTPMEKIssuerConfig{
+		{Certificate: cert, HostResults: src},
+		{Signer: key, HostResults: src},
+		{Signer: key, Certificate: cert},
+	} {
+		if _, err := ca.NewVTPMEKIssuer(cfg); !errors.Is(err, ErrVTPMEKNotConfigured) {
+			t.Errorf("NewVTPMEKIssuer(%+v) = %v, want ErrVTPMEKNotConfigured", cfg, err)
+		}
+	}
+}
