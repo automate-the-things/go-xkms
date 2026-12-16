@@ -520,6 +520,7 @@ var restOnlyAdminOps = []struct{ service, method string }{
 	{"admin.tenant.ca", "getRootCA"},
 	{"admin.tenant.ca", "createIntermediateCA"},
 	{"admin.tenant.ca", "listIntermediateCAs"},
+	{"admin.tenant.ca", "getIntermediateCA"},
 	{"admin.tenant.ca", "caStatus"},
 	{"admin.tenant.ca", "updateIntermediateCAStatus"},
 	{"admin.tenant", "updateStatus"},
