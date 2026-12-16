@@ -954,9 +954,9 @@ func NewHostServer(ctx context.Context, hc *HostConfig) (*Server, error) {
 			// xkmsd binds them (refreshStoreCallContext).
 			StoreCallContext: systemStoreCallContext(hc.ServiceCallContext),
 			Logger:           logger,
-			SystemTenant: hc.WebAuthnTenantID,
-			TenantUsers:  hostCeremonyUsers(hc),
-			TenantExists: hc.XKMSService.WebAuthnTenantExists,
+			SystemTenant:     hc.WebAuthnTenantID,
+			TenantUsers:      hostCeremonyUsers(hc),
+			TenantExists:     hc.XKMSService.WebAuthnTenantExists,
 		})
 		if tiErr != nil {
 			logger.Error("host REST surface: token issuer construction failed; "+
@@ -1043,7 +1043,7 @@ func NewHostServer(ctx context.Context, hc *HostConfig) (*Server, error) {
 						AuditLogger:              hc.AuditLogger,
 						CallContext:              hostTenantCallContext(hc),
 					},
-					System:       svc,
+					System:            svc,
 					TenantExists:      hc.XKMSService.WebAuthnTenantExists,
 					TenantUsers:       hostCeremonyUsers(hc),
 					TenantCredentials: hc.TenantCredentials,

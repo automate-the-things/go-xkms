@@ -345,9 +345,9 @@ func (i *Issuer) mintPair(ctx context.Context, id *auth.Identity, family string)
 	}
 
 	if err := i.store.Save(ctx, &Record{
-		JTI:       jti,
-		Family:    family,
-		Subject:   id.Subject,
+		JTI:     jti,
+		Family:  family,
+		Subject: id.Subject,
 		// Stored canonical: an empty tenant is the system tenant's
 		// spelling, and a stored empty tenant is reserved for legacy
 		// records (Record.ownedBy reads it as a wildcard).
