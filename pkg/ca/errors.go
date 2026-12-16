@@ -410,6 +410,21 @@ var (
 	// intermediate. EK issuance never falls back to the TLS issuer.
 	ErrEndorsementIssuerNotConfigured = errors.New("ca: no tpm endorsement intermediate is configured")
 
+	// ErrEndorsementIssuerInvalid indicates the TPM endorsement
+	// intermediate's certificate is not one the root issued for its key as
+	// an EK-only CA at path length 0: a replaced or altered record.
+	ErrEndorsementIssuerInvalid = errors.New("ca: the tpm endorsement intermediate certificate is invalid")
+
+	// ErrEndorsementIssuerPurpose indicates a signer supplied for EK
+	// issuance is not a TPM endorsement intermediate, or its key does not
+	// match its certificate.
+	ErrEndorsementIssuerPurpose = errors.New("ca: the issuer is not a tpm endorsement intermediate")
+
+	// ErrProfileExtensionOverride indicates a request's extra extensions
+	// replace an extension its profile owns (basic constraints, key usage,
+	// extended key usage) under an EK-only issuer.
+	ErrProfileExtensionOverride = errors.New("ca: extra extensions cannot override a profile-owned extension")
+
 	// ErrTCGCertIssuanceFailed indicates TCG certificate creation failed.
 	ErrTCGCertIssuanceFailed = errors.New("ca: tcg certificate issuance failed")
 

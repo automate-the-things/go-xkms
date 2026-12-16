@@ -413,7 +413,26 @@ func refuseNonEKUnderEndorsementIssuer(issuer, template *x509.Certificate) error
 	if !hasUnknownEKU(template.UnknownExtKeyUsage, OIDTCGKpEKCertificate) {
 		return &errs.Detail{Err: ErrEndorsementIssuerEKOnly, Detail: "refused a certificate without the tcg-kp-EKCertificate extended key usage"}
 	}
+	// The encoder writes ExtraExtensions in place of the fields checked
+	// above, so an extra basic constraints, key usage or extended key usage
+	// extension would sign constraints this check never saw.
+	for _, ext := range template.ExtraExtensions {
+		for _, owned := range profileOwnedExtensions {
+			if ext.Id.Equal(owned) {
+				return &errs.Detail{Err: ErrProfileExtensionOverride, Detail: fmt.Sprintf("extension %s", ext.Id)}
+			}
+		}
+	}
 	return nil
+}
+
+// profileOwnedExtensions are the extensions Issuer.Sign derives from the
+// template's IsCA, KeyUsage and ExtKeyUsage fields (RFC 5280 §4.2.1.9,
+// §4.2.1.3, §4.2.1.12).
+var profileOwnedExtensions = []asn1.ObjectIdentifier{
+	{2, 5, 29, 19}, // basicConstraints
+	{2, 5, 29, 15}, // keyUsage
+	{2, 5, 29, 37}, // extKeyUsage
 }
 
 // =============================================================================

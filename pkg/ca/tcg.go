@@ -607,6 +607,11 @@ func (ca *CA) SignTCGCSRIDevID(
 // signer is used.
 func (ca *CA) resolveTCGSigner(ctx context.Context, request *CertificateRequest, purpose tcgCredentialPurpose) (crypto.Signer, *x509.Certificate, string, error) {
 	if request.Signer != nil && request.IssuerCert != nil {
+		if purpose == tcgPurposeEndorsement {
+			if err := checkExternalEndorsementIssuer(request.Signer, request.IssuerCert); err != nil {
+				return nil, nil, "", err
+			}
+		}
 		return request.Signer, request.IssuerCert, "external", nil
 	}
 	if request.Signer != nil {
@@ -676,6 +681,23 @@ func (ca *CA) resolveEndorsementSigner(ctx context.Context) (crypto.Signer, *x50
 	return signer, cert, string(identity.GetStoreType()), nil
 }
 
+
+// checkExternalEndorsementIssuer refuses, with ErrEndorsementIssuerPurpose,
+// a caller-supplied EK issuer that is not a TPM endorsement intermediate (a
+// CA certificate with the tcg-kp-EKCertificate extended key usage) or whose
+// signer's key is not the key its certificate certifies: a tenant's TLS CA
+// never signs an EK certificate.
+func checkExternalEndorsementIssuer(signer crypto.Signer, cert *x509.Certificate) error {
+	if !isEndorsementIssuer(cert) {
+		return &errs.Detail{Err: ErrEndorsementIssuerPurpose, Detail: fmt.Sprintf("issuer %q lacks the tcg-kp-EKCertificate extended key usage", cert.Subject.CommonName)}
+	}
+	pub, ok := signer.Public().(interface{ Equal(crypto.PublicKey) bool })
+	if !ok || !pub.Equal(cert.PublicKey) {
+		return &errs.Detail{Err: ErrEndorsementIssuerPurpose, Detail: fmt.Sprintf("signer key is not the key issuer %q certifies", cert.Subject.CommonName)}
+	}
+	return nil
+}
+
 // EndorsementIssuerCertificate returns the certificate of the TPM endorsement
 // intermediate, the CA that issues this CA's EK certificates. A consumer that
 // verifies EK certificate chains, such as TCGConfig.TrustAnchors before IAK
@@ -694,12 +716,15 @@ func (ca *CA) EndorsementIssuerCertificate() (*x509.Certificate, error) {
 	if identity == nil {
 		return nil, ErrEndorsementIssuerNotConfigured
 	}
-	cert, err := ca.certStore.GetCertificate(identity.Subject.CommonName)
-	if err != nil {
-		return nil, wrapCertLookupError(fmt.Sprintf("tpm endorsement intermediate %q certificate", identity.Subject.CommonName), err)
-	}
-	if !isEndorsementIssuer(cert) {
-		return nil, &errs.Detail{Err: ErrEndorsementIssuerNotConfigured, Detail: fmt.Sprintf("certificate %q does not carry the tcg-kp-EKCertificate extended key usage", identity.Subject.CommonName)}
+	// The copy Init created or Load verified against the root and the
+	// intermediate's key, never a fresh store lookup: the certificate
+	// store is keyed by common name, and issuance or import can replace
+	// the record.
+	ca.mu.RLock()
+	cert := ca.endorsementCert
+	ca.mu.RUnlock()
+	if cert == nil {
+		return nil, &errs.Detail{Err: ErrEndorsementIssuerNotConfigured, Detail: fmt.Sprintf("tpm endorsement intermediate %q was not loaded", identity.Subject.CommonName)}
 	}
 	return cert, nil
 }

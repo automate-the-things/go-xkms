@@ -346,7 +346,7 @@ func (c *MultiIdentityCAConfig) Validate() error {
 // place in the hierarchy: at most one, never the root, never the selected
 // issuing CA, pathLen 0, signed by the root, and parent to no other identity.
 func (c *MultiIdentityCAConfig) validateEndorsementIdentity() error {
-	endorsementCN := ""
+	endorsementCN, found := "", false
 	for i := range c.Identity {
 		id := &c.Identity[i]
 		switch id.Purpose {
@@ -359,7 +359,7 @@ func (c *MultiIdentityCAConfig) validateEndorsementIdentity() error {
 		if id.IsRoot || i == 0 {
 			return &errs.Detail{Err: ErrInvalidConfig, Detail: "the root identity cannot be the tpm endorsement intermediate"}
 		}
-		if endorsementCN != "" {
+		if found {
 			return &errs.Detail{Err: ErrInvalidConfig, Detail: "at most one tpm endorsement intermediate is allowed"}
 		}
 		if i == c.SelectedCA {
@@ -371,10 +371,22 @@ func (c *MultiIdentityCAConfig) validateEndorsementIdentity() error {
 		if id.ParentCA != "" && id.ParentCA != c.Identity[0].Subject.CommonName {
 			return &errs.Detail{Err: ErrInvalidConfig, Detail: "the tpm endorsement intermediate must be signed by the root"}
 		}
-		endorsementCN = id.Subject.CommonName
+		endorsementCN, found = id.Subject.CommonName, true
 	}
-	if endorsementCN == "" {
+	if !found {
 		return nil
+	}
+	// Keys, certificates and parents are all looked up by common name: an
+	// identity sharing the endorsement intermediate's would share its key
+	// and overwrite its certificate.
+	seen := 0
+	for i := range c.Identity {
+		if c.Identity[i].Subject.CommonName == endorsementCN {
+			seen++
+		}
+	}
+	if endorsementCN == "" || seen > 1 {
+		return &errs.Detail{Err: ErrInvalidConfig, Detail: fmt.Sprintf("the tpm endorsement intermediate's common name %q must be unique among the identities", endorsementCN)}
 	}
 	for i := range c.Identity {
 		if c.Identity[i].ParentCA == endorsementCN {

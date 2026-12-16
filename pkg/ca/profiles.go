@@ -52,7 +52,6 @@ type defaultProfileRegistry struct {
 //   - ocsp-responder: OCSP response signing
 //   - timestamping: Timestamp authority
 //   - ca: Certificate Authority (subordinate CA)
-//   - tpm-endorsement-ca: TPM endorsement intermediate (EKU tcg-kp-EKCertificate, pathLen 0)
 //   - fido2-attestation: FIDO2 authenticator attestation (WebAuthn L2 8.2.1)
 //   - dice-idevid: DICE initial device identity (DICE Certificate Profiles 5.1.6.1)
 //   - ipsec-vtep: IKEv2 tunnel endpoint (RFC 4945), caller-supplied names
@@ -80,7 +79,6 @@ func (r *defaultProfileRegistry) registerBuiltinProfiles() {
 		NewOCSPResponderProfile(),
 		NewTimestampingProfile(),
 		NewCAProfile(),
-		NewTPMEndorsementCAProfile(),
 		NewACMELeafProfile(),
 		NewTCGEndorsementKeyProfile(),
 		NewTCGAttestationKeyProfile(),
@@ -457,9 +455,10 @@ func (p *caProfile) Apply(template *x509.Certificate, request *CertificateReques
 	return nil
 }
 
-// ProfileNameTPMEndorsementCA is the registry name of the TPM endorsement
-// intermediate's profile: the CA profile plus the tcg-kp-EKCertificate
-// extended key usage.
+// ProfileNameTPMEndorsementCA names the TPM endorsement intermediate's
+// profile: the CA profile plus the tcg-kp-EKCertificate extended key usage.
+// It is internal to hierarchy provisioning and never registered, so SignCSR
+// and IssueCertificateWithProfile cannot select it.
 const ProfileNameTPMEndorsementCA = "tpm-endorsement-ca"
 
 // NewTPMEndorsementCAProfile creates the profile of the TPM endorsement
