@@ -17,15 +17,11 @@
 // cactl_transport_matrix_test.go after go-xkms#949's port to xkmsctl.
 //
 // That file iterated every case (status, stats, tenant/EAB lifecycle,
-// certificate/account listing, output formats, error handling) across five
-// transports: REST, gRPC, QUIC, MCP, and Unix. xkmsd serves none of the
-// latter four for the ACME admin plane (docs/acme-issuance/api.md,
-// "Transport adapters"); wiring them is tracked in go-xkms#743,
-// at which point a real transport matrix belongs back here. Until then a
-// "matrix" of one transport is just the REST suite, so this file keeps only
-// the assertions cli_test.go does not already cover — the filtered-list and
-// validation cases — rather than a one-entry loop that adds nothing over a
-// second call to the same helpers.
+// certificate/account listing, output formats, error handling) across
+// transports. The matrix now lives in forEachACMETransport (harness.go),
+// which runs cli_test.go, account_test.go and the filtered-list case below
+// once per XKMSCTL_ACME_TRANSPORTS entry, so this file keeps only the
+// assertions cli_test.go does not already cover.
 package acmeadmin
 
 import (
@@ -42,13 +38,15 @@ func TestXkmsctlCertListFiltered(t *testing.T) {
 		t.Fatalf("xkmsctl binary not found: %v", err)
 	}
 
-	for _, status := range []string{"valid", "revoked"} {
-		t.Run(status, func(t *testing.T) {
-			output, err := runAcme(cfg, "cert", "list", "--status", status, "-o", "json")
-			require.NoError(t, err, "cert list --status %s should succeed", status)
-			assert.NotEmpty(t, output, "cert list --status %s should return output", status)
-		})
-	}
+	forEachACMETransport(t, cfg, func(t *testing.T, cfg *xkmsctlConfig) {
+		for _, status := range []string{"valid", "revoked"} {
+			t.Run(status, func(t *testing.T) {
+				output, err := runAcme(cfg, "cert", "list", "--status", status, "-o", "json")
+				require.NoError(t, err, "cert list --status %s should succeed", status)
+				assert.NotEmpty(t, output, "cert list --status %s should return output", status)
+			})
+		}
+	})
 }
 
 // TestXkmsctlTenantCreateMissingName tests that "xkmsctl tenant create"
