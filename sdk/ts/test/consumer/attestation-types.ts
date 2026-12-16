@@ -56,7 +56,7 @@ export const measuredLaunch: AppraiseAttestationQuoteRequest = {
     {
       sequence: 0,
       kind: 'anchor',
-      base: 'AA==',
+      base: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
       image: '',
       image_digest: '',
       config_digest: '',
@@ -98,6 +98,39 @@ export const launchWithoutMeasurement: MeasurementLogEntry = {
   measurement: null,
   recorded_at: '2026-01-01T00:00:02Z',
   chain: '02',
+};
+
+/** Replay refuses an anchor without a base: it must be the bank's zero digest. */
+// @ts-expect-error an anchor entry always carries its base
+export const anchorWithoutBase: MeasurementLogEntry = {
+  sequence: 0,
+  kind: 'anchor',
+  image: '',
+  image_digest: '',
+  config_digest: '',
+  policy_digest: '',
+  pcr: 16,
+  bank: 'sha256',
+  measurement: null,
+  recorded_at: '2026-01-01T00:00:00Z',
+  chain: '00',
+};
+
+/** Replay refuses an anchor that carries launch data. */
+// @ts-expect-error an anchor entry extends nothing, so its measurement is empty
+export const anchorWithMeasurement: MeasurementLogEntry = {
+  sequence: 0,
+  kind: 'anchor',
+  base: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+  image: '',
+  image_digest: '',
+  config_digest: '',
+  policy_digest: '',
+  pcr: 16,
+  bank: 'sha256',
+  measurement: 'AQ==',
+  recorded_at: '2026-01-01T00:00:00Z',
+  chain: '00',
 };
 
 export const signedResult: AttestationResult = {
