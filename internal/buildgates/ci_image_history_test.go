@@ -47,7 +47,7 @@ cat "$f"
 `
 
 const cleanHistory = `RUN |0 /bin/sh -c apk-mirror add --no-cache git # buildkit
-RUN /bin/sh -c go install golang.org/x/tools@v0.30.1 # go1.27.4, libfoo 1.10.2.3
+RUN /bin/sh -c go install golang.org/x/tools@v0.30.1 # go1.27.5, libfoo 1.10.2.3
 ENV PATH=/usr/local/go/bin:/usr/bin
 ADD alpine-minirootfs-3.22.1-x86_64.tar.gz / # buildkit`
 

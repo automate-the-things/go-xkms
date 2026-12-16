@@ -76,6 +76,38 @@ func (p DeviceSharePolicy) Stricter(q DeviceSharePolicy) DeviceSharePolicy {
 	}
 }
 
+// CapUnattestablePairing applies the backend's device-share policy b to the
+// host's own answer to "may a phone whose attestation cannot be verified
+// pair?": the stricter of the two. A nil b is no backend policy, and the
+// host's answer stands.
+func (b *DeviceSharePolicy) CapUnattestablePairing(host bool) bool {
+	return host && (b == nil || b.AllowUnattestableDevices)
+}
+
+// CapSecretExport applies b to the host's own answer to "may a phone sync
+// export vault or OATH secrets?", as CapUnattestablePairing does.
+func (b *DeviceSharePolicy) CapSecretExport(host bool) bool {
+	return host && (b == nil || b.AllowSecretExport)
+}
+
+// CapApplicationPolicy applies b to the application builds the host accepts
+// for attested pairing: only the applications, and the signing digests, both
+// accept remain (Stricter). A nil b is no backend policy, and the host's list
+// stands.
+func (b *DeviceSharePolicy) CapApplicationPolicy(host pairing.ApplicationPolicy) pairing.ApplicationPolicy {
+	if b == nil {
+		return host
+	}
+	capped := DeviceSharePolicy{
+		AllowedApplications:     host.AllowedApplications,
+		AllowUnpinnedSignatures: host.AllowUnpinnedSignatures,
+	}.Stricter(*b)
+	return pairing.ApplicationPolicy{
+		AllowedApplications:     capped.AllowedApplications,
+		AllowUnpinnedSignatures: capped.AllowUnpinnedSignatures,
+	}
+}
+
 // copyApplications deep-copies an allow-list, including each digest list.
 func copyApplications(apps []pairing.AllowedApplication) []pairing.AllowedApplication {
 	if apps == nil {

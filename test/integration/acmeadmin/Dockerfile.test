@@ -2,14 +2,14 @@
 # (scripts/build-softhsm.sh) instead of Debian's 2.6.1, which answers an AES-GCM
 # tag mismatch with the ambiguous CKR_GENERAL_ERROR so PKCS#11 tamper could not
 # be classified as types.ErrSealedDataAuthentication (go-xkms#1418).
-FROM golang:1.27.4-bookworm AS softhsm
+FROM golang:1.27.5-bookworm AS softhsm
 RUN timeout 300 apt-get update && timeout 300 apt-get install -y --no-install-recommends \
     autoconf automake libtool libssl-dev \
     && rm -rf /var/lib/apt/lists/*
 COPY scripts/build-softhsm.sh /build/build-softhsm.sh
 RUN DESTDIR=/build/softhsm-install sh /build/build-softhsm.sh
 
-FROM golang:1.27.4-bookworm
+FROM golang:1.27.5-bookworm
 ENV GOTOOLCHAIN=auto
 
 # Build deps for xkmsctl's cgo backends (pkcs11, tpm2) — matches Dockerfile.cli.

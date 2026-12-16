@@ -16,6 +16,7 @@ package rest
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"net/http"
 	"net/http/httptest"
@@ -3374,4 +3375,93 @@ func TestDoRequestInvalidURL(t *testing.T) {
 	if !strings.Contains(err.Error(), "failed to create request") {
 		t.Errorf("expected 'failed to create request' error, got %q", err.Error())
 	}
+}
+
+// tenantStatusProblem renders the problem document the admin REST handler
+// writes for a refused tenant status: the detail is the typed error's text.
+func tenantStatusProblem(t *testing.T, problemType string, status int, err error) string {
+	t.Helper()
+	body, mErr := json.Marshal(map[string]any{
+		"type":   problemType,
+		"title":  http.StatusText(status),
+		"detail": err.Error(),
+		"status": status,
+	})
+	if mErr != nil {
+		t.Fatalf("marshal problem: %v", mErr)
+	}
+	return string(body)
+}
+
+// TestTenantStatusProblemsAreTyped: the invalid-status (400) and
+// refused-transition (409) problem types reach a REST caller as the typed
+// admin errors, on the status PUT and on the list filter.
+func TestTenantStatusProblemsAreTyped(t *testing.T) {
+	invalid := &admin.InvalidTenantStatusError{Value: "deleted"}
+	transition := &admin.TenantStatusTransitionError{TenantID: "tenant-1", From: "disabled", To: "active"}
+	invalidBody := tenantStatusProblem(t, admin.ProblemTypeTenantStatusInvalid, http.StatusBadRequest, invalid)
+	transitionBody := tenantStatusProblem(t, admin.ProblemTypeTenantStatusTransition, http.StatusConflict, transition)
+
+	assertInvalid := func(t *testing.T, err error) {
+		t.Helper()
+		if !errors.Is(err, admin.ErrTenantStatusInvalid) {
+			t.Fatalf("error %v is not ErrTenantStatusInvalid", err)
+		}
+		var ise *admin.InvalidTenantStatusError
+		if !errors.As(err, &ise) {
+			t.Fatalf("error %v is not an *InvalidTenantStatusError", err)
+		}
+		if ise.Value != "deleted" {
+			t.Errorf("Value = %q, want deleted", ise.Value)
+		}
+	}
+
+	t.Run("update invalid", func(t *testing.T) {
+		srv, got := newCapturingServer(t, http.StatusBadRequest, invalidBody)
+		a := newAdapterFor(t, srv)
+		assertInvalid(t, a.UpdateTenantStatus(context.Background(), "tenant-1", "deleted"))
+		if got.Method != http.MethodPut || got.Path != "/api/v1/tenants/tenant-1/status" {
+			t.Errorf("request = %s %s, want PUT /api/v1/tenants/tenant-1/status", got.Method, got.Path)
+		}
+	})
+
+	t.Run("update transition", func(t *testing.T) {
+		srv, _ := newCapturingServer(t, http.StatusConflict, transitionBody)
+		a := newAdapterFor(t, srv)
+		err := a.UpdateTenantStatus(context.Background(), "tenant-1", "active")
+		if !errors.Is(err, admin.ErrTenantStatusTransition) {
+			t.Fatalf("error %v is not ErrTenantStatusTransition", err)
+		}
+		var tse *admin.TenantStatusTransitionError
+		if !errors.As(err, &tse) {
+			t.Fatalf("error %v is not a *TenantStatusTransitionError", err)
+		}
+		if *tse != *transition {
+			t.Errorf("transition error = %+v, want %+v", *tse, *transition)
+		}
+	})
+
+	t.Run("list filter invalid", func(t *testing.T) {
+		srv, got := newCapturingServer(t, http.StatusBadRequest, invalidBody)
+		a := newAdapterFor(t, srv)
+		_, _, err := a.ListTenants(context.Background(), &admin.ListTenantsRequest{Page: 1, PerPage: 10, Status: "deleted"})
+		assertInvalid(t, err)
+		if got.Method != http.MethodGet {
+			t.Errorf("method = %q, want GET", got.Method)
+		}
+	})
+
+	t.Run("detail the client cannot read", func(t *testing.T) {
+		body := `{"type":"` + admin.ProblemTypeTenantStatusTransition + `","title":"Conflict","status":409}`
+		srv, _ := newCapturingServer(t, http.StatusConflict, body)
+		a := newAdapterFor(t, srv)
+		err := a.UpdateTenantStatus(context.Background(), "tenant-1", "active")
+		var tse *admin.TenantStatusTransitionError
+		if !errors.As(err, &tse) {
+			t.Fatalf("error %v is not a *TenantStatusTransitionError", err)
+		}
+		if *tse != (admin.TenantStatusTransitionError{}) {
+			t.Errorf("fields invented from a body without them: %+v", *tse)
+		}
+	})
 }

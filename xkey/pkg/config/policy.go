@@ -119,6 +119,23 @@ type PolicySection struct {
 	PhoneSyncAllowSecretExport bool `yaml:"phone_sync_allow_secret_export" json:"phone_sync_allow_secret_export" mapstructure:"phone_sync_allow_secret_export"`
 	LockPhoneSyncPolicy        bool `yaml:"lock_phone_sync_policy" json:"lock_phone_sync_policy" mapstructure:"lock_phone_sync_policy"`
 
+	// Backend device-share policy anchor (#2628).
+	//
+	// DeviceSharePolicyKey is the go-xkms backend's Ed25519 public key
+	// (standard base64 of the 32 raw bytes), and DeviceSharePolicyTenant
+	// is the tenant this host belongs to. Together they name whose signed
+	// device-share policy caps this host's pairing and phone-sync answers
+	// (ResolveBackendDeviceSharePolicy). The backend policy only ever
+	// tightens those answers, so the anchor is honoured whether or not
+	// the section is sealed. Set only one of the two, or a key that does
+	// not decode, and the config fails validation.
+	//
+	// Both are omitempty so a section without an anchor keeps the
+	// canonical JSON, and therefore the seal, it had before these fields
+	// existed.
+	DeviceSharePolicyKey    string `yaml:"device_share_policy_key,omitempty" json:"device_share_policy_key,omitempty" mapstructure:"device_share_policy_key"`
+	DeviceSharePolicyTenant string `yaml:"device_share_policy_tenant,omitempty" json:"device_share_policy_tenant,omitempty" mapstructure:"device_share_policy_tenant"`
+
 	OrganizationName string `yaml:"organization_name" json:"organization_name" mapstructure:"organization_name"`
 	PolicyVersion    int    `yaml:"policy_version" json:"policy_version" mapstructure:"policy_version"`
 }

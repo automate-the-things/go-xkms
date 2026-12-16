@@ -55,12 +55,13 @@ func (e *ErrRaftTLSRead) Unwrap() error { return e.Err }
 // buildXKMSQRDBConfig; the initial membership comes from Cluster.Peers.
 func (s *Server) newQRDBNode(qcfg *qrdbsdk.DaemonConfig, serverOpts []qrdbserver.ServerOption, nodeOpts []qrdbnode.NodeOption) (*qrdbnode.Node, error) {
 	res, err := embeddednode.NewNode(s.qrdbNodeContext(), &embeddednode.NodeOptions{
-		QRDB:             qcfg,
-		Cluster:          s.nodeClusterOptions(),
-		Logger:           s.logger,
-		ServerOptions:    serverOpts,
-		NodeOptions:      nodeOpts,
-		RaftMTLSResolver: s.resolveRaftMTLS,
+		QRDB:                qcfg,
+		Cluster:             s.nodeClusterOptions(),
+		Logger:              s.logger,
+		ServerOptions:       serverOpts,
+		NodeOptions:         nodeOpts,
+		RaftMTLSResolver:    s.resolveRaftMTLS,
+		KeyDeliveryResolver: s.qrdbKeyDeliveryDecrypter,
 	})
 	if err != nil {
 		return nil, err

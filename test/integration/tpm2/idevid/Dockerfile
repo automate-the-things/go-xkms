@@ -1,4 +1,4 @@
-FROM golang:1.27.4-bookworm
+FROM golang:1.27.5-bookworm
 
 # Install dependencies
 RUN timeout 300 apt-get update && timeout 300 apt-get install -y \

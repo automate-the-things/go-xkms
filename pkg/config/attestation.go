@@ -59,6 +59,10 @@ type AttestationConfig struct {
 	// the embedder's (server.WithAttestedCallerPolicy); go-xkms ships no
 	// reference values.
 	PeerGate string `yaml:"peer_gate,omitempty"`
+
+	// Results configures the signed per-layer attestation results the
+	// Verifier issues after each appraisal. When nil, appraisals issue none.
+	Results *AttestationResultsConfig `yaml:"results,omitempty"`
 }
 
 // PeerGateMode is the configured attested-caller gate mode. A nil config is

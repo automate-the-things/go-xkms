@@ -371,6 +371,8 @@ type ListSigningKeyBindingsResponse = pkgtransport.ListSigningKeyBindingsRespons
 type DeleteSigningKeyBindingRequest = pkgtransport.DeleteSigningKeyBindingRequest
 type ResolveSigningKeyRequest = pkgtransport.ResolveSigningKeyRequest
 type SigningKeyResolution = pkgtransport.SigningKeyResolution
+type SignReleaseCoRIMRequest = pkgtransport.SignReleaseCoRIMRequest
+type SignReleaseCoRIMResponse = pkgtransport.SignReleaseCoRIMResponse
 
 // Attestation appraisal types (the verifier's endorsements, reference
 // values and quote appraisal).
