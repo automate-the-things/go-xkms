@@ -67,6 +67,13 @@ func TestService_VTPMInstanceKeySealedUnderVTPMState(t *testing.T) {
 
 	require.NoError(t, f.svc.StartInstance(f.ctx, spec, nil))
 	assert.True(t, f.svc.InstanceStatus("vm1").Running)
+	conn, err := f.svc.InstanceTransport("vm1")
+	require.NoError(t, err)
+	require.NoError(t, conn.Close())
+	_, err = f.svc.InstanceTransport("other")
+	var connErr *InstanceError
+	require.ErrorAs(t, err, &connErr)
+	assert.ErrorIs(t, err, vtpm.ErrNotRunning)
 	objects, err := f.svc.ObjectsOf(f.ctx, "", VTPMStatePolicy)
 	require.NoError(t, err)
 	assert.Contains(t, objects, "sealed/vtpm-instance-state-vm1")
@@ -110,8 +117,10 @@ func TestService_VTPMInstanceRefusals(t *testing.T) {
 	none := &Service{}
 	assert.ErrorIs(t, none.StartInstance(ctx, testInstanceSpec("vm1"), nil), ErrVTPMUnavailable)
 	assert.ErrorIs(t, none.StopInstance("vm1"), ErrVTPMUnavailable)
+	_, err := none.InstanceTransport("vm1")
+	assert.ErrorIs(t, err, ErrVTPMUnavailable)
 	assert.Equal(t, vtpm.InstanceStatus{Name: "vm1"}, none.InstanceStatus("vm1"))
-	_, err := none.InstanceStateKey("../vm1")
+	_, err = none.InstanceStateKey("../vm1")
 	assert.ErrorIs(t, err, vtpm.ErrInvalidInstance)
 
 	f := newSWTPMInstanceFixture(t)
