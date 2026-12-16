@@ -11,7 +11,12 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package transport
+// Package adminfields renames the fields of the SDK admin client's
+// requests and responses between the JSON names of xkmsd's REST routes and
+// the AdminService RPC messages' names, for the transports (gRPC and MCP)
+// that carry AdminService messages. It is internal: the names are a wire
+// detail of those transports, not part of the SDK's contract.
+package adminfields
 
 import (
 	"encoding/json"
@@ -41,17 +46,17 @@ var rbacResponseNames = map[string]string{
 	"has_more":   "hasMore",
 }
 
-// IsRBACRPC reports whether rpc is one of the AdminService tenant role or
+// isRBACRPC reports whether rpc is one of the AdminService tenant role or
 // user RPCs, whose SDK types use REST's camelCase names.
-func IsRBACRPC(rpc string) bool {
+func isRBACRPC(rpc string) bool {
 	return strings.HasSuffix(rpc, "TenantRole") || strings.HasSuffix(rpc, "TenantRoles") ||
 		strings.HasSuffix(rpc, "TenantUser") || strings.HasSuffix(rpc, "TenantUsers")
 }
 
-// AdminRPCRequest returns req with its fields renamed to the AdminService
+// Request returns req with its fields renamed to the AdminService
 // RPC message's names; the request of an RPC without renames is returned
 // unchanged.
-func AdminRPCRequest(rpc string, req interface{}) (interface{}, error) {
+func Request(rpc string, req interface{}) (interface{}, error) {
 	names, ok := adminRequestNames[rpc]
 	if !ok {
 		return req, nil
@@ -73,11 +78,11 @@ func AdminRPCRequest(rpc string, req interface{}) (interface{}, error) {
 	return fields, nil
 }
 
-// RenameAdminResponse renames, in place, the proto field names of an RBAC
+// RenameResponse renames, in place, the proto field names of an RBAC
 // RPC's decoded response to the names the SDK's Role and User types read.
 // The response of any other RPC is left as is.
-func RenameAdminResponse(rpc string, v interface{}) {
-	if IsRBACRPC(rpc) {
+func RenameResponse(rpc string, v interface{}) {
+	if isRBACRPC(rpc) {
 		renameKeys(v, rbacResponseNames)
 	}
 }

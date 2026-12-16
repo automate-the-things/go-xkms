@@ -63,7 +63,6 @@ func TestAdminRequest_UnservedRPCIsRefusedLocally(t *testing.T) {
 	}
 }
 
-
 // TestAdminRequest_SDKTenantCAOpsRefusedLocally drives every tenant CA
 // operation through the SDK's own client, so an operation name the
 // REST-only list misses fails here: each must be refused as unimplemented

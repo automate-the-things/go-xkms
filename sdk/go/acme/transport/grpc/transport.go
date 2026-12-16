@@ -52,6 +52,7 @@ import (
 	adminv1 "github.com/jeremyhahn/go-xkms/api/proto/admin/v1"
 	"github.com/jeremyhahn/go-xkms/sdk/go/acme/errors"
 	"github.com/jeremyhahn/go-xkms/sdk/go/acme/transport"
+	"github.com/jeremyhahn/go-xkms/sdk/go/acme/transport/internal/adminfields"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/connectivity"
@@ -475,7 +476,7 @@ func (t *Transport) handleAdminRequest(ctx context.Context, tr *Transport, servi
 	if req == nil {
 		req = struct{}{}
 	}
-	req, err = transport.AdminRPCRequest(rpc, req)
+	req, err = adminfields.Request(rpc, req)
 	if err != nil {
 		return nil, errors.Wrap(err, errors.CodeInvalidInput, "grpc.Transport", "failed to encode request")
 	}
@@ -498,7 +499,7 @@ func (t *Transport) handleAdminRequest(ctx context.Context, tr *Transport, servi
 		return nil, errors.Wrap(err, errors.CodeInternal, "grpc.Transport",
 			"failed to parse gRPC response")
 	}
-	transport.RenameAdminResponse(rpc, data)
+	adminfields.RenameResponse(rpc, data)
 	return data, nil
 }
 

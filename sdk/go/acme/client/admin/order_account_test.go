@@ -61,7 +61,6 @@ func TestOrderClient_GetForAccount_RefusesZeroIDs(t *testing.T) {
 	}
 }
 
-
 // listGetOrderClient is an OrderClient written against the interface as
 // published before the account lookup: List and Get only.
 type listGetOrderClient struct{}
