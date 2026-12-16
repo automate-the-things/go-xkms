@@ -21,7 +21,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
-	"github.com/jeremyhahn/go-xkms/pkg/statekey"
+	"github.com/jeremyhahn/go-xkms/sdk/go/statekey"
 )
 
 // refusingKeyService fails every call, so a test can tell whether the
