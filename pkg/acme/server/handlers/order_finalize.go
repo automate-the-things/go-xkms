@@ -837,11 +837,7 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 	// 3. Tenant's root CA (if no intermediate)
 	// 4. Global default CA (fallback)
 	var signingCAInfo *entities.SigningCAInfo
-	purpose := entities.CAPurposeGeneral
-	if len(order.Identifiers) > 0 && order.Identifiers[0].Type == common.AuthzTypePermanentIdentifier {
-		purpose = entities.CAPurposeTPMEndorsement
-	}
-	signingCAInfo, err = s.resolveTenantSigningCA(ctx, account, purpose)
+	signingCAInfo, err = s.resolveTenantSigningCA(ctx, account, finalizeSigningPurpose(isEndorse01))
 	if err != nil {
 		s.logger.Error("Failed to resolve tenant signing CA",
 			"error", err, "account_id", account.ID, "tenant_id", account.TenantID)
@@ -1333,6 +1329,17 @@ func orderHasPermanentIdentifier(order *entities.ACMEOrder) bool {
 		}
 	}
 	return false
+}
+
+// finalizeSigningPurpose selects the tenant CA purpose of a finalization from
+// the validated challenge. Only an endorse-01 order certifies an EK, so only
+// it takes the tpm-endorsement CA; a device-attest-01 order, which also names
+// a permanent identifier, gets its device identity from the general CA.
+func finalizeSigningPurpose(isEndorse01 bool) string {
+	if isEndorse01 {
+		return entities.CAPurposeTPMEndorsement
+	}
+	return entities.CAPurposeGeneral
 }
 
 // csrPermanentIdentifier reads the permanent identifier a certificate request

@@ -355,6 +355,11 @@ func TestEKTrustAnchors_EndorsementIntermediateNotRoot(t *testing.T) {
 		require.NoError(t, testCA.verifyEKCertificateChain(issueDefaultEK(t, testCA), nil))
 	})
 
+	t.Run("the endorsement intermediate itself is not a device EK", func(t *testing.T) {
+		err := testCA.verifyEKCertificateChain(endorsement, nil)
+		require.ErrorIs(t, err, ErrTCGEKCertUntrusted)
+	})
+
 	t.Run("EK chaining only to the root is refused", func(t *testing.T) {
 		err := testCA.verifyEKCertificateChain(rootSignedEK(t, testCA), nil)
 		require.ErrorIs(t, err, ErrTCGEKCertUntrusted)

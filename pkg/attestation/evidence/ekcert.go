@@ -92,6 +92,13 @@ func VerifyEKCertificate(leaf *x509.Certificate, intermediates []*x509.Certifica
 		return absent(CheckEKCertificate, "no endorsement key trust anchors configured")
 	}
 
+	// An EK credential is an end-entity certificate (TCG EK Credential
+	// Profile v2.6 §3.2.13): a CA, such as an EK-only issuing CA that carries
+	// the same extended key usage and may sit in Roots, is never one.
+	if leaf.IsCA {
+		return forged(CheckEKCertificate, "endorsement key certificate is a CA certificate, not a device credential")
+	}
+
 	StripEKCertificateQuirks(leaf)
 	pool := x509.NewCertPool()
 	for _, cert := range intermediates {

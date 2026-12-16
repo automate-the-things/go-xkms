@@ -259,6 +259,12 @@ func TestVerifyEKCertificate(t *testing.T) {
 
 	wantClass(t, VerifyEKCertificate(ek, nil, EKCertificateOptions{}), ClassAbsent, CheckEKCertificate, "no endorsement key trust anchors")
 	wantClass(t, VerifyEKCertificate(nil, nil, EKCertificateOptions{Roots: pool(root)}), ClassAbsent, CheckEKCertificate, "no endorsement key certificate")
+
+	// An EK-only issuing CA carries the EK OID and may itself be a trust
+	// anchor: it verifies as its own chain but is no device credential.
+	ekCA, _ := issue(t, certSpec{cn: "ek issuing ca", isCA: true, parent: root, parentKey: rootKey,
+		unknownEKU: []asn1.ObjectIdentifier{OIDTCGKpEKCertificate}})
+	wantClass(t, VerifyEKCertificate(ekCA, nil, EKCertificateOptions{Roots: pool(root, ekCA)}), ClassForged, CheckEKCertificate, "is a CA certificate")
 }
 
 func TestParseEKCertificateChain_Failures(t *testing.T) {

@@ -246,6 +246,25 @@ func TestOrderFinalizeHandler_TenantExplicitGlobalDefault_StillIssues(t *testing
 	assert.NotEmpty(t, orderResp.Certificate)
 }
 
+func TestFinalizeSigningPurpose_FromTheValidatedChallenge(t *testing.T) {
+	// endorse-01 certifies an EK under the tenant's tpm-endorsement CA; a
+	// device-attest-01 permanent-identifier order stays on the general CA.
+	assert.Equal(t, entities.CAPurposeTPMEndorsement, finalizeSigningPurpose(true))
+	assert.Equal(t, entities.CAPurposeGeneral, finalizeSigningPurpose(false))
+
+	tenant := &entities.Tenant{ID: "tenant-1", IntermediateCAs: []*entities.TenantIntermediateCA{
+		{ID: "ek", Purpose: entities.CAPurposeTPMEndorsement, Status: entities.CAStatusActive},
+		{ID: "general", Purpose: entities.CAPurposeGeneral, Status: entities.CAStatusActive},
+	}}
+	info := tenant.GetSigningCA(finalizeSigningPurpose(false))
+	require.NotNil(t, info)
+	require.NotNil(t, info.IntermediateCA)
+	assert.Equal(t, "general", info.IntermediateCA.ID, "a device-attest order keeps the tenant's general CA")
+	info = tenant.GetSigningCA(finalizeSigningPurpose(true))
+	require.NotNil(t, info.IntermediateCA)
+	assert.Equal(t, "ek", info.IntermediateCA.ID)
+}
+
 func TestOrderFinalizeHandler_SignerIssuerMismatch_Refused(t *testing.T) {
 	tenantDAO := &mockTenantDAOSimple{tenants: map[string]*entities.Tenant{
 		"tenant-1": {
