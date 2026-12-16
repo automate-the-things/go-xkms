@@ -252,6 +252,12 @@ func (b *Backend) Save(attrs *types.KeyAttributes, data []byte, extension types.
 	if err != nil {
 		return err
 	}
+	// A tenant's metadata record names the KMS key the tenant's operations
+	// use, so only this backend's own lifecycle writes it: a record a caller
+	// saved could point a tenant at another tenant's key.
+	if ref.tenant != "" {
+		return &errs.Detail{Err: backend.ErrNotSupported, Detail: fmt.Sprintf("save of key metadata for tenant key %s", ref)}
+	}
 	lease, err := b.lockLifecycle(ctx, ref.id())
 	if err != nil {
 		return err
@@ -297,14 +303,29 @@ func (b *Backend) Delete(attrs *types.KeyAttributes) error {
 		return err
 	}
 	defer func() { _ = lease.Unlock(ctx) }()
+	// A key created before tenant binding and assigned to this tenant
+	// (Config.LegacyTenantKeys) lives at its bare CN: lock that ID too,
+	// before reading, so this Delete holds the lock every other lifecycle
+	// call on that record takes. Locks are taken scoped ID first, bare CN
+	// second, the one order any call takes both in.
+	recLease := lease
+	if legacy, ok := b.legacyRef(ref); ok {
+		legacyLease, err := b.lockLifecycle(ctx, legacy.id())
+		if err != nil {
+			return err
+		}
+		defer func() { _ = legacyLease.Unlock(ctx) }()
+		recLease = legacyLease
+	}
 
 	// The metadata record this Delete resolves the key from; only this
 	// record is removed at the end, never one a replacement wrote.
-	// A key created before tenant binding is found under its bare CN: rec
-	// then names that record and the alias that key was given.
 	rec, observed, _, _, err := b.readRecord(ctx, ref)
 	if err != nil {
 		return err
+	}
+	if rec.id() == ref.id() {
+		recLease = lease
 	}
 	keyID, err := b.getKeyID(ctx, attrs)
 	if err != nil {
@@ -352,7 +373,7 @@ func (b *Backend) Delete(attrs *types.KeyAttributes) error {
 		// CN a replacement, whose alias this would remove. Hold runs the
 		// re-check and DeleteAlias under the lease, cancelling the call
 		// when the lease is lost.
-		if err := lease.Hold(ctx, func(ctx context.Context) error {
+		if err := recLease.Hold(ctx, func(ctx context.Context) error {
 			// Re-check the target: never release an alias that moved
 			// to another key while this one was being scheduled.
 			_, still, err := b.resolveAlias(ctx, rec.id(), keyID)
@@ -373,7 +394,7 @@ func (b *Backend) Delete(attrs *types.KeyAttributes) error {
 	}
 	// Ask the lease service, not only the renewer: a lease that expired
 	// since its last renewal must not remove metadata.
-	if err := lease.Confirm(ctx); err != nil {
+	if err := recLease.Confirm(ctx); err != nil {
 		return err
 	}
 	if err := b.removeMetadata(ctx, rec.id(), observed); err != nil {
@@ -555,6 +576,23 @@ func (b *Backend) CreateKey(attrs *types.KeyAttributes) (string, error) {
 		return "", err
 	}
 	defer func() { _ = lease.Unlock(ctx) }()
+	// Never hide a key created before tenant binding that
+	// Config.LegacyTenantKeys assigns to this tenant behind a new one: the
+	// symmetric path (GenerateSymmetricKey) refuses the same way.
+	if legacy, ok := b.legacyRef(ref); ok {
+		legacyLease, err := b.lockLifecycle(ctx, legacy.id())
+		if err != nil {
+			return "", err
+		}
+		defer func() { _ = legacyLease.Unlock(ctx) }()
+		rec, _, _, found, err := b.readRecord(ctx, ref)
+		if err != nil {
+			return "", err
+		}
+		if found && rec.id() != ref.id() {
+			return "", &errs.Detail{Err: ErrKeyAlreadyExists, Detail: fmt.Sprintf("%s (created before tenant binding)", ref)}
+		}
+	}
 
 	keySpec, err := b.getKeySpec(attrs)
 	if err != nil {
@@ -771,10 +809,36 @@ func newKeyRef(attrs *types.KeyAttributes) (keyRef, error) {
 	if err := storage.ValidateTenantID(attrs.TenantID); err != nil {
 		return keyRef{}, &errs.Joined{Lead: backend.ErrInvalidAttributes, Detail: fmt.Sprintf("tenant of key %s", attrs.CN), Cause: err}
 	}
+	if err := validateKeyCN(attrs.CN, attrs.TenantID != ""); err != nil {
+		return keyRef{}, err
+	}
 	if attrs.TenantID == "" && (attrs.CN == tenantKeySegment || strings.HasPrefix(attrs.CN, tenantKeySegment+"/")) {
 		return keyRef{}, &errs.Detail{Err: backend.ErrInvalidAttributes, Detail: fmt.Sprintf("key name %s is in the reserved tenant namespace %s/", attrs.CN, tenantKeySegment)}
 	}
 	return keyRef{tenant: attrs.TenantID, cn: attrs.CN}, nil
+}
+
+// validateKeyCN refuses a CN that a storage backend or KMS could read as a
+// path leaving its namespace: a "." or ".." segment, a backslash or a NUL.
+// A tenant's CN must also be non-empty with no empty segment (a leading,
+// trailing or doubled "/"), so the scoped ID always names one record
+// inside xkms-tenant/{tenant}/.
+func validateKeyCN(cn string, scoped bool) error {
+	if strings.ContainsAny(cn, "\\\x00") {
+		return &errs.Detail{Err: backend.ErrInvalidAttributes, Detail: fmt.Sprintf("key name %q contains a backslash or NUL", cn)}
+	}
+	if scoped && cn == "" {
+		return &errs.Detail{Err: backend.ErrInvalidAttributes, Detail: "a tenant key needs a name"}
+	}
+	if cn == "" {
+		return nil
+	}
+	for _, seg := range strings.Split(cn, "/") {
+		if seg == "." || seg == ".." || (scoped && seg == "") {
+			return &errs.Detail{Err: backend.ErrInvalidAttributes, Detail: fmt.Sprintf("key name %q has an empty, \".\" or \"..\" path segment", cn)}
+		}
+	}
+	return nil
 }
 
 // id is the key's metadata record ID in Config.KeyStorage. An empty CN
@@ -832,36 +896,47 @@ func (r keyRef) checkOwner(metadata map[string]interface{}) error {
 }
 
 // tenantBoundField marks a metadata record written by this backend since
-// keys are bound to their tenant (go-xkms#2636). A record without it was
-// written before, when a tenant's key was stored under its bare CN.
+// keys are bound to their tenant (go-xkms#2636). Only a record without it
+// was written before, when a tenant's key was stored under its bare CN.
 const tenantBoundField = "tenant_bound"
+
+// legacyRef returns the bare-CN ref a tenant's key created before tenant
+// binding was stored under, when Config.LegacyTenantKeys assigns that CN to
+// ref's tenant; ok is false for every other ref.
+func (b *Backend) legacyRef(ref keyRef) (keyRef, bool) {
+	if ref.tenant == "" || b.config == nil || b.config.LegacyTenantKeys[ref.cn] != ref.tenant {
+		return keyRef{}, false
+	}
+	return keyRef{cn: ref.cn}, true
+}
 
 // readRecord reads ref's metadata record and returns the ref it was found
 // under, its raw bytes and its fields; found is false when there is none.
 //
-// A tenant with no record at its scoped ID falls back to a record written
-// before tenant binding under the bare CN, so keys created then (and the
-// data sealed with them) keep resolving. The fallback accepts only such a
-// pre-binding record: one carrying neither tenant_bound nor tenant_id. A
-// record a single-tenant caller wrote since then carries tenant_bound and
-// is never resolved by a tenant, and a CN in the reserved namespace never
-// falls back, since its bare ID is another tenant's scoped record.
+// A tenant's key resolves from its scoped record. A record stored under a
+// bare CN (an unscoped key, or one created before tenant binding) is never
+// resolved for a tenant implicitly, so no tenant can use, rotate or delete
+// a key another tenant or the operator created under that name. The one
+// exception is opt-in: when Config.LegacyTenantKeys assigns the CN to this
+// tenant and the tenant has no scoped record, the bare record is resolved
+// for it alone, provided it carries neither tenant_id nor tenant_bound (a
+// record written before binding).
 func (b *Backend) readRecord(ctx context.Context, ref keyRef) (keyRef, []byte, map[string]interface{}, bool, error) {
 	data, md, found, err := b.readRecordAt(ctx, ref)
 	if err != nil || found {
 		return ref, data, md, found, err
 	}
-	if ref.tenant == "" || ref.cn == tenantKeySegment || strings.HasPrefix(ref.cn, tenantKeySegment+"/") {
+	legacy, ok := b.legacyRef(ref)
+	if !ok {
 		return ref, nil, nil, false, nil
 	}
-	legacy := keyRef{cn: ref.cn}
+	// readRecordAt refuses a record carrying a tenant_id here: legacy is
+	// unscoped, so only a record with no owner passes checkOwner.
 	data, md, found, err = b.readRecordAt(ctx, legacy)
 	if err != nil || !found {
 		return ref, nil, nil, false, err
 	}
-	_, bound := md[tenantBoundField]
-	_, owned := md["tenant_id"]
-	if bound || owned {
+	if _, bound := md[tenantBoundField]; bound {
 		return ref, nil, nil, false, nil
 	}
 	return legacy, data, md, true, nil
@@ -1194,6 +1269,23 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 		}
 		if ref.checkOwner(metadata) != nil {
 			continue // Skip a record not bound to the tenant its ID names
+		}
+
+		// A record created before tenant binding that
+		// Config.LegacyTenantKeys assigns to a tenant is that tenant's key,
+		// unless the tenant has since created one of that name.
+		if owner := b.config.LegacyTenantKeys[ref.cn]; ref.tenant == "" && owner != "" {
+			if _, bound := metadata[tenantBoundField]; !bound {
+				scoped := keyRef{tenant: owner, cn: ref.cn}
+				shadowed, err := storage.KeyExists(ctx, b.config.KeyStorage, scoped.id())
+				if err != nil {
+					return nil, &errs.Joined{Lead: ErrMetadataStorage, Detail: fmt.Sprintf("failed to check key metadata for %s", scoped), Cause: err}
+				}
+				if shadowed {
+					continue
+				}
+				ref = scoped
+			}
 		}
 
 		attrs := &types.KeyAttributes{

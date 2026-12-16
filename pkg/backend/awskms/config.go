@@ -82,6 +82,16 @@ type Config struct {
 	// serializes a key's alias and metadata changes across the nodes sharing
 	// this KMS account and key store. If nil, a process mutex serializes them.
 	Leases leaselock.Leases `yaml:"-" json:"-" mapstructure:"-"`
+
+	// LegacyTenantKeys names the keys tenants created before keys were
+	// bound to their tenant (go-xkms#2636), whose metadata records are
+	// stored under their bare CN: CN -> the one tenant that owns it. Only
+	// that tenant resolves the record at the bare CN, and only while it
+	// has no key of that name in its own namespace; no other tenant ever
+	// does, and a record carrying a tenant_id is never resolved this way.
+	// Empty (the default): a tenant resolves only its own scoped keys, and
+	// a key stored under a bare CN belongs to the unscoped caller alone.
+	LegacyTenantKeys map[string]string `yaml:"legacy_tenant_keys,omitempty" json:"legacy_tenant_keys,omitempty" mapstructure:"legacy_tenant_keys"`
 }
 
 // Validate checks if the configuration is valid and returns an error if not.
@@ -121,6 +131,18 @@ func (c *Config) Validate() error {
 	// time the barrier resolves the key (DescribeKey in GetSymmetricKey).
 	if c.KeyID != "" && !isValidKeyID(c.KeyID) {
 		return &errs.Detail{Err: ErrInvalidKeyID, Detail: c.KeyID}
+	}
+
+	for cn, tenant := range c.LegacyTenantKeys {
+		if tenant == "" {
+			return &errs.Detail{Err: ErrInvalidConfig, Detail: fmt.Sprintf("legacy_tenant_keys: key %q names no tenant", cn)}
+		}
+		if _, err := newKeyRef(&types.KeyAttributes{CN: cn}); err != nil || cn == "" {
+			return &errs.Detail{Err: ErrInvalidConfig, Detail: fmt.Sprintf("legacy_tenant_keys: key name %q is not a valid unscoped key name", cn)}
+		}
+		if _, err := newKeyRef(&types.KeyAttributes{CN: cn, TenantID: tenant}); err != nil {
+			return &errs.Joined{Lead: ErrInvalidConfig, Detail: fmt.Sprintf("legacy_tenant_keys: key %q", cn), Cause: err}
+		}
 	}
 
 	return nil

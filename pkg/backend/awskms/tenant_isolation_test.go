@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
@@ -505,37 +506,187 @@ func TestTenantIsolation_Refusals(t *testing.T) {
 	})
 }
 
-// A single-tenant key created since tenant binding is stored under the bare
-// CN too, but carries tenant_bound: a tenant with no key of that name must
-// not fall back to it, while it still resolves for the single-tenant caller.
-func TestTenantIsolation_PreBindingFallbackRefusesBoundRecords(t *testing.T) {
+// A key stored under its bare CN (a single-tenant key, or a tenant's key
+// created before tenant binding, whose record has no tenant_id) never
+// resolves for a tenant: tenant-c can neither use, rotate, nor delete it,
+// and its own key of that name is a new, distinct key.
+func TestTenantIsolation_UnscopedKeyNeverResolvesForTenant(t *testing.T) {
 	f := newTenantFixture(t)
 	ctx := context.Background()
-	if _, err := f.backend.GenerateSymmetricKey(ctx, symmetricAttrs("")); err != nil {
+	asym, err := f.backend.CreateKey(signingAttrs(""))
+	if err != nil {
+		t.Fatalf("CreateKey(single-tenant): %v", err)
+	}
+	sym := symmetricAttrs("")
+	sym.CN = "legacy-secret"
+	symKey, err := f.backend.GenerateSymmetricKey(ctx, sym)
+	if err != nil {
 		t.Fatalf("GenerateSymmetricKey(single-tenant): %v", err)
 	}
-	if _, err := f.backend.GetSymmetricKey(ctx, symmetricAttrs("")); err != nil {
+	symID := symKey.(*awsKMSSymmetricKey).keyID
+	// Rewrite both records as ones stored before tenant binding: no
+	// tenant_id, no other marker.
+	for cn, keyID := range map[string]string{sharedCN: asym, sym.CN: symID} {
+		meta, err := json.Marshal(map[string]interface{}{"key_id": keyID, "cn": cn})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := storage.SaveKey(ctx, f.config.KeyStorage, cn, meta); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	tenant := signingAttrs("tenant-c")
+	if _, err := f.backend.GetKey(ctx, tenant); !errors.Is(err, backend.ErrKeyNotFound) {
+		t.Errorf("GetKey(tenant-c) over an unscoped key: error = %v, want ErrKeyNotFound", err)
+	}
+	if _, err := f.backend.Signer(ctx, tenant); err == nil {
+		t.Errorf("Signer(tenant-c) over an unscoped key: no error")
+	}
+	if _, err := f.backend.Decrypter(ctx, tenant); err == nil {
+		t.Errorf("Decrypter(tenant-c) over an unscoped key: no error")
+	}
+	if err := f.backend.RotateKey(ctx, tenant); err == nil {
+		t.Errorf("RotateKey(tenant-c) over an unscoped key: no error")
+	}
+	tenantSym := symmetricAttrs("tenant-c")
+	tenantSym.CN = sym.CN
+	if _, err := f.backend.GetSymmetricKey(ctx, tenantSym); !errors.Is(err, backend.ErrKeyNotFound) {
+		t.Errorf("GetSymmetricKey(tenant-c) over an unscoped key: error = %v, want ErrKeyNotFound", err)
+	}
+	if _, err := f.backend.SymmetricEncrypter(ctx, tenantSym); !errors.Is(err, backend.ErrKeyNotFound) {
+		t.Errorf("SymmetricEncrypter(tenant-c) over an unscoped key: error = %v, want ErrKeyNotFound", err)
+	}
+	_ = f.backend.DeleteKey(ctx, tenant)
+	_ = f.backend.DeleteKey(ctx, tenantSym)
+	f.kms.mu.Lock()
+	for _, op := range []string{"sign", "decrypt", "rotate", "delete", "public", "describe"} {
+		for _, id := range f.kms.used[op] {
+			if id == asym || id == symID {
+				t.Errorf("tenant-c's %s reached the unscoped key %s", op, id)
+			}
+		}
+	}
+	aliasAsym := f.kms.aliases["alias/"+sharedCN]
+	aliasSym := f.kms.aliases["alias/"+sym.CN]
+	f.kms.mu.Unlock()
+	if aliasAsym != asym || aliasSym != symID {
+		t.Errorf("unscoped aliases after tenant-c's deletes: %q, %q; want %s, %s", aliasAsym, aliasSym, asym, symID)
+	}
+	for _, cn := range []string{sharedCN, sym.CN} {
+		if exists, err := storage.KeyExists(ctx, f.config.KeyStorage, cn); err != nil || !exists {
+			t.Errorf("unscoped record %s after tenant-c's delete: exists=%v err=%v, want kept", cn, exists, err)
+		}
+	}
+
+	// tenant-c's own key of that name is distinct, and the unscoped keys
+	// still resolve for the single-tenant caller.
+	own, err := f.backend.GenerateSymmetricKey(ctx, tenantSym)
+	if err != nil {
+		t.Fatalf("GenerateSymmetricKey(tenant-c): %v", err)
+	}
+	if got := own.(*awsKMSSymmetricKey).keyID; got == symID {
+		t.Fatalf("GenerateSymmetricKey(tenant-c) returned the unscoped key %s", got)
+	}
+	if _, err := f.backend.GetSymmetricKey(ctx, sym); err != nil {
 		t.Fatalf("GetSymmetricKey(single-tenant): %v", err)
 	}
-	if _, err := f.backend.GetSymmetricKey(ctx, symmetricAttrs("tenant-a")); !errors.Is(err, backend.ErrKeyNotFound) {
-		t.Fatalf("GetSymmetricKey(tenant-a) over a single-tenant key: error = %v, want ErrKeyNotFound", err)
-	}
-	if _, err := f.backend.SymmetricEncrypter(ctx, symmetricAttrs("tenant-a")); !errors.Is(err, backend.ErrKeyNotFound) {
-		t.Fatalf("SymmetricEncrypter(tenant-a) over a single-tenant key: error = %v, want ErrKeyNotFound", err)
+	if _, err := f.backend.GetKey(ctx, signingAttrs("")); err != nil {
+		t.Fatalf("GetKey(single-tenant): %v", err)
 	}
 }
 
-// A pre-binding record found through the fallback must not be shadowed: a
-// tenant generating the same name is refused, and deleting it releases the
-// bare record and the alias the key was given then.
-func TestTenantIsolation_PreBindingRecordLifecycle(t *testing.T) {
+// A tenant cannot write a metadata record through Save: the record names the
+// KMS key the tenant's operations use, so a saved one could point it at
+// another tenant's key.
+func TestTenantIsolation_SaveRefusedForTenant(t *testing.T) {
 	f := newTenantFixture(t)
 	ctx := context.Background()
-	legacyID, err := f.backend.GenerateSymmetricKey(ctx, symmetricAttrs(""))
+	idA, _ := f.createPair(t, signingAttrs)
+	record := []byte(fmt.Sprintf(`{"key_id":%q,"tenant_id":"tenant-c"}`, idA))
+	for _, overwrite := range []bool{false, true} {
+		if err := f.backend.Save(signingAttrs("tenant-c"), record, backend.FSEXT_PRIVATE_BLOB, overwrite); !errors.Is(err, backend.ErrNotSupported) {
+			t.Fatalf("Save(tenant-c, overwrite=%v) error = %v, want ErrNotSupported", overwrite, err)
+		}
+	}
+	if exists, err := storage.KeyExists(ctx, f.config.KeyStorage, "xkms-tenant/tenant-c/"+sharedCN); err != nil || exists {
+		t.Fatalf("tenant-c record after refused Save: exists=%v err=%v", exists, err)
+	}
+	if _, err := f.backend.Signer(ctx, signingAttrs("tenant-c")); err == nil {
+		t.Fatal("Signer(tenant-c) after refused Save: no error")
+	}
+	// Overwriting tenant-a's own record is refused too.
+	if err := f.backend.Save(signingAttrs("tenant-a"), []byte(`{"key_id":"other"}`), backend.FSEXT_PRIVATE_BLOB, true); !errors.Is(err, backend.ErrNotSupported) {
+		t.Fatalf("Save(tenant-a, overwrite) error = %v, want ErrNotSupported", err)
+	}
+	signer, err := f.backend.Signer(ctx, signingAttrs("tenant-a"))
+	if err != nil {
+		t.Fatalf("Signer(tenant-a): %v", err)
+	}
+	if _, err := signer.Sign(rand.Reader, make([]byte, 32), crypto.SHA256); err != nil {
+		t.Fatalf("Sign(tenant-a): %v", err)
+	}
+	if got := f.kms.last(t, "sign"); got != idA {
+		t.Fatalf("Sign(tenant-a) used %s, want %s", got, idA)
+	}
+}
+
+// A CN with a path segment that could leave the tenant's namespace is
+// refused before any record or KMS key is touched.
+func TestTenantIsolation_CNPathSegmentsRefused(t *testing.T) {
+	f := newTenantFixture(t)
+	ctx := context.Background()
+	if _, err := f.backend.CreateKey(signingAttrs("")); err != nil {
+		t.Fatalf("CreateKey(single-tenant): %v", err)
+	}
+	for _, tc := range []struct{ tenant, cn string }{
+		{"tenant-a", "../../" + sharedCN},
+		{"tenant-a", "../tenant-b/" + sharedCN},
+		{"tenant-a", "./" + sharedCN},
+		{"tenant-a", "a/../" + sharedCN},
+		{"tenant-a", "/" + sharedCN},
+		{"tenant-a", sharedCN + "/"},
+		{"tenant-a", "a//" + sharedCN},
+		{"tenant-a", `..\` + sharedCN},
+		{"tenant-a", ""},
+		{"", "a/../" + sharedCN},
+		{"", ".."},
+	} {
+		attrs := signingAttrs(tc.tenant)
+		attrs.CN = tc.cn
+		if _, err := f.backend.CreateKey(attrs); !errors.Is(err, backend.ErrInvalidAttributes) {
+			t.Errorf("CreateKey(tenant %q, cn %q) error = %v, want ErrInvalidAttributes", tc.tenant, tc.cn, err)
+		}
+		if _, err := f.backend.GetKey(ctx, attrs); !errors.Is(err, backend.ErrInvalidAttributes) {
+			t.Errorf("GetKey(tenant %q, cn %q) error = %v, want ErrInvalidAttributes", tc.tenant, tc.cn, err)
+		}
+		if err := f.backend.DeleteKey(ctx, attrs); !errors.Is(err, backend.ErrInvalidAttributes) {
+			t.Errorf("DeleteKey(tenant %q, cn %q) error = %v, want ErrInvalidAttributes", tc.tenant, tc.cn, err)
+		}
+	}
+	f.kms.mu.Lock()
+	created := f.kms.next
+	f.kms.mu.Unlock()
+	if created != 1 {
+		t.Fatalf("KMS keys created = %d, want only the single-tenant one", created)
+	}
+}
+
+// A CN in the reserved namespace never resolves another tenant's scoped
+// record for the caller.
+// A key created before tenant binding resolves for the one tenant
+// Config.LegacyTenantKeys assigns it to, and for no other; that tenant cannot
+// hide it behind a new key, lists it as its own, and deletes it under the
+// lock on its bare CN.
+func TestTenantIsolation_LegacyTenantKeys(t *testing.T) {
+	f := newTenantFixture(t)
+	ctx := context.Background()
+	f.config.LegacyTenantKeys = map[string]string{sharedCN: "tenant-a"}
+	legacyKey, err := f.backend.GenerateSymmetricKey(ctx, symmetricAttrs(""))
 	if err != nil {
 		t.Fatalf("GenerateSymmetricKey: %v", err)
 	}
-	keyID := legacyID.(*awsKMSSymmetricKey).keyID
+	keyID := legacyKey.(*awsKMSSymmetricKey).keyID
 	// Rewrite the record as one stored before tenant binding.
 	meta, err := json.Marshal(map[string]interface{}{"key_id": keyID, "algorithm": string(types.SymmetricAES256GCM)})
 	if err != nil {
@@ -544,28 +695,117 @@ func TestTenantIsolation_PreBindingRecordLifecycle(t *testing.T) {
 	if err := storage.SaveKey(ctx, f.config.KeyStorage, sharedCN, meta); err != nil {
 		t.Fatal(err)
 	}
+
+	enc, err := f.backend.SymmetricEncrypter(ctx, symmetricAttrs("tenant-a"))
+	if err != nil {
+		t.Fatalf("SymmetricEncrypter(tenant-a): %v", err)
+	}
+	if got := enc.(*awsKMSSymmetricEncrypter).keyID; got != keyID {
+		t.Fatalf("SymmetricEncrypter(tenant-a) key = %s, want the legacy key %s", got, keyID)
+	}
+	if _, err := f.backend.GetSymmetricKey(ctx, symmetricAttrs("tenant-b")); !errors.Is(err, backend.ErrKeyNotFound) {
+		t.Fatalf("GetSymmetricKey(tenant-b) over tenant-a's legacy key: error = %v, want ErrKeyNotFound", err)
+	}
 	if _, err := f.backend.GenerateSymmetricKey(ctx, symmetricAttrs("tenant-a")); !errors.Is(err, backend.ErrKeyAlreadyExists) {
-		t.Fatalf("GenerateSymmetricKey(tenant-a) over its pre-binding key: error = %v, want ErrKeyAlreadyExists", err)
+		t.Fatalf("GenerateSymmetricKey(tenant-a) over its legacy key: error = %v, want ErrKeyAlreadyExists", err)
+	}
+	if _, err := f.backend.CreateKey(signingAttrs("tenant-a")); !errors.Is(err, backend.ErrKeyAlreadyExists) {
+		t.Fatalf("CreateKey(tenant-a) over its legacy key: error = %v, want ErrKeyAlreadyExists", err)
+	}
+
+	keys, err := f.backend.ListKeys(ctx)
+	if err != nil {
+		t.Fatalf("ListKeys: %v", err)
+	}
+	var owners []string
+	for _, k := range keys {
+		if k.CN == sharedCN {
+			owners = append(owners, k.TenantID)
+		}
+	}
+	if len(owners) != 1 || owners[0] != "tenant-a" {
+		t.Fatalf("ListKeys tenants of %s = %q, want [tenant-a]", sharedCN, owners)
+	}
+
+	// Delete takes the lock on the bare CN the record lives at.
+	f.backend.leaseWait = 50 * time.Millisecond
+	held, err := f.backend.lockLifecycle(ctx, sharedCN)
+	if err != nil {
+		t.Fatalf("lock %s: %v", sharedCN, err)
+	}
+	if err := f.backend.DeleteKey(ctx, symmetricAttrs("tenant-a")); !errors.Is(err, errLifecycleBusy) {
+		t.Fatalf("DeleteKey(tenant-a) while %s is locked: error = %v, want errLifecycleBusy", sharedCN, err)
+	}
+	f.kms.mu.Lock()
+	deletes := len(f.kms.used["delete"])
+	f.kms.mu.Unlock()
+	if deletes != 0 {
+		t.Fatalf("DeleteKey(tenant-a) reached KMS while %s was locked", sharedCN)
+	}
+	if err := held.Unlock(ctx); err != nil {
+		t.Fatalf("unlock: %v", err)
+	}
+
+	if err := f.backend.DeleteKey(ctx, symmetricAttrs("tenant-b")); err == nil {
+		f.kms.mu.Lock()
+		deletes = len(f.kms.used["delete"])
+		f.kms.mu.Unlock()
+		if deletes != 0 {
+			t.Fatal("DeleteKey(tenant-b) deleted tenant-a's legacy key")
+		}
 	}
 	if err := f.backend.DeleteKey(ctx, symmetricAttrs("tenant-a")); err != nil {
 		t.Fatalf("DeleteKey(tenant-a): %v", err)
 	}
 	if got := f.kms.last(t, "delete"); got != keyID {
-		t.Fatalf("DeleteKey(tenant-a) deleted %s, want the pre-binding key %s", got, keyID)
+		t.Fatalf("DeleteKey(tenant-a) deleted %s, want the legacy key %s", got, keyID)
 	}
 	if exists, err := storage.KeyExists(ctx, f.config.KeyStorage, sharedCN); err != nil || exists {
-		t.Fatalf("pre-binding record after delete: exists=%v err=%v, want removed", exists, err)
+		t.Fatalf("legacy record after delete: exists=%v err=%v, want removed", exists, err)
 	}
 	f.kms.mu.Lock()
 	_, aliasKept := f.kms.aliases["alias/"+sharedCN]
 	f.kms.mu.Unlock()
 	if aliasKept {
-		t.Error("DeleteKey(tenant-a) kept the pre-binding alias")
+		t.Error("DeleteKey(tenant-a) kept the legacy alias")
 	}
 }
 
-// A CN in the reserved namespace never falls back: its bare ID is another
-// tenant's scoped record.
+// Even for a CN Config.LegacyTenantKeys assigns to a tenant, a bare record
+// written since tenant binding (it carries tenant_bound) is the unscoped
+// caller's key and never resolves for the tenant.
+func TestTenantIsolation_LegacyTenantKeysRefusesBoundRecord(t *testing.T) {
+	f := newTenantFixture(t)
+	ctx := context.Background()
+	f.config.LegacyTenantKeys = map[string]string{sharedCN: "tenant-a"}
+	if _, err := f.backend.GenerateSymmetricKey(ctx, symmetricAttrs("")); err != nil {
+		t.Fatalf("GenerateSymmetricKey(single-tenant): %v", err)
+	}
+	if _, err := f.backend.GetSymmetricKey(ctx, symmetricAttrs("tenant-a")); !errors.Is(err, backend.ErrKeyNotFound) {
+		t.Fatalf("GetSymmetricKey(tenant-a) over a bound single-tenant key: error = %v, want ErrKeyNotFound", err)
+	}
+	if _, err := f.backend.GetSymmetricKey(ctx, symmetricAttrs("")); err != nil {
+		t.Fatalf("GetSymmetricKey(single-tenant): %v", err)
+	}
+}
+
+// Config.Validate refuses a LegacyTenantKeys entry that names no valid
+// tenant or no valid unscoped key name.
+func TestTenantIsolation_LegacyTenantKeysValidated(t *testing.T) {
+	for _, m := range []map[string]string{
+		{sharedCN: ""},
+		{sharedCN: "a/b"},
+		{"": "tenant-a"},
+		{"../" + sharedCN: "tenant-a"},
+		{tenantKeySegment + "/tenant-b/" + sharedCN: "tenant-a"},
+	} {
+		config := &Config{Region: "us-east-1", KeyStorage: storage.New(), CertStorage: storage.New(), LegacyTenantKeys: m}
+		if _, err := NewBackendWithClient(config, &MockKMSClient{}); !errors.Is(err, ErrInvalidConfig) {
+			t.Errorf("NewBackendWithClient(LegacyTenantKeys %q) error = %v, want ErrInvalidConfig", m, err)
+		}
+	}
+}
+
 func TestTenantIsolation_ReservedCNNeverFallsBack(t *testing.T) {
 	f := newTenantFixture(t)
 	ctx := context.Background()
