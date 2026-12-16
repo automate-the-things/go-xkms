@@ -23,6 +23,7 @@ import (
 	"encoding/asn1"
 	"errors"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
@@ -36,24 +37,27 @@ const (
 	ProfileNameKubernetesClient = "kubernetes-client"
 
 	// ProfileNameKubernetesServing is the profile of a Kubernetes serving
-	// certificate (API server, kubelet, etcd peer or front proxy listener).
+	// certificate (API server, kubelet or front proxy listener). It asserts
+	// serverAuth only, so it does not serve an etcd peer, which needs
+	// clientAuth as well.
 	ProfileNameKubernetesServing = "kubernetes-serving"
 )
 
-// KubernetesReservedGroups is the reserved group set: a client certificate
-// naming one of these groups needs its own permission from the issuer, on
-// top of the permission to issue kubernetes-client certificates at all.
-// system:masters bypasses every authorizer of the API server.
-var KubernetesReservedGroups = []string{"system:masters"}
+// kubernetesReservedPrefix is the namespace Kubernetes keeps for its own
+// identities: system:masters bypasses every authorizer of the API server,
+// and the system:node:<name> users with the system:nodes group, the
+// system:kube-controller-manager and system:kube-scheduler users and the
+// other system: names are what the node authorizer and the built-in RBAC
+// bindings grant privileges to.
+const kubernetesReservedPrefix = "system:"
 
-// IsKubernetesReservedGroup reports whether group is in the reserved set.
-func IsKubernetesReservedGroup(group string) bool {
-	for _, g := range KubernetesReservedGroups {
-		if g == group {
-			return true
-		}
-	}
-	return false
+// IsKubernetesReservedIdentity reports whether name, a user or a group, is
+// in the reserved set: every name in the system: namespace. A
+// kubernetes-client certificate naming one needs
+// SignOptions.KubernetesReservedIdentity, the issuer's own permission, on
+// top of the permission to issue kubernetes-client certificates at all.
+func IsKubernetesReservedIdentity(name string) bool {
+	return strings.HasPrefix(name, kubernetesReservedPrefix)
 }
 
 // Lifetimes of the Kubernetes PKI profiles. Both renew through ACME ARI,
@@ -76,6 +80,15 @@ var (
 	// certificate whose subject was not supplied whole by the issuer
 	// (SignOptions.RawSubject), or that lacks the user or the tenant.
 	ErrKubernetesSubjectFromIssuer = errors.New("ca: a kubernetes-client subject comes whole from the issuer: CN user, O groups, OU[0] tenant")
+
+	// ErrKubernetesTenantMismatch reports a kubernetes-client issuance
+	// without a tenant, or whose subject OU[0] is not the issuing tenant.
+	ErrKubernetesTenantMismatch = errors.New("ca: a kubernetes-client subject must name the issuing tenant as OU[0]")
+
+	// ErrKubernetesReservedIdentity reports a kubernetes-client subject
+	// naming a reserved user or group (IsKubernetesReservedIdentity)
+	// without SignOptions.KubernetesReservedIdentity.
+	ErrKubernetesReservedIdentity = errors.New("ca: a reserved Kubernetes identity needs its own permission")
 )
 
 // kubernetesKeyPolicy is the key policy of both Kubernetes profiles: ECDSA
@@ -123,6 +136,62 @@ func KubernetesClientSubject(user string, groups []string, tenant string) ([]byt
 	return raw, nil
 }
 
+// kubernetesSubjectAttributes are the only attributes a kubernetes-client
+// subject carries: OU (the tenant), O (the groups) and CN (the user).
+var kubernetesSubjectAttributes = []asn1.ObjectIdentifier{
+	{2, 5, 4, 11}, // organizationalUnitName
+	{2, 5, 4, 10}, // organizationName
+	{2, 5, 4, 3},  // commonName
+}
+
+// decodeKubernetesClientSubject decodes and checks a kubernetes-client raw
+// subject: it must decode whole, carry only OU, O and CN attributes as
+// strings, exactly one non-empty OU, one non-empty CN and no empty O.
+func decodeKubernetesClientSubject(profile string, raw []byte) (pkix.Name, error) {
+	var subject pkix.Name
+	if len(raw) == 0 {
+		return subject, &errs.Detail{Err: ErrKubernetesSubjectFromIssuer, Detail: profile + ": no issuer-supplied subject"}
+	}
+	var rdns pkix.RDNSequence
+	if rest, err := asn1.Unmarshal(raw, &rdns); err != nil || len(rest) != 0 {
+		return subject, &errs.Detail{Err: ErrKubernetesSubjectFromIssuer, Detail: profile + ": subject does not decode"}
+	}
+	cns := 0
+	for _, rdn := range rdns {
+		for _, atv := range rdn {
+			known := false
+			for _, oid := range kubernetesSubjectAttributes {
+				if atv.Type.Equal(oid) {
+					known = true
+					break
+				}
+			}
+			if !known {
+				return subject, &errs.Detail{Err: ErrKubernetesSubjectFromIssuer, Detail: profile + ": subject attribute " + atv.Type.String() + " is not OU, O or CN"}
+			}
+			if _, isString := atv.Value.(string); !isString {
+				return subject, &errs.Detail{Err: ErrKubernetesSubjectFromIssuer, Detail: profile + ": subject attribute " + atv.Type.String() + " is not a string"}
+			}
+			if atv.Type.Equal(kubernetesSubjectAttributes[2]) {
+				cns++
+			}
+		}
+	}
+	subject.FillFromRDNSequence(&rdns)
+	if cns != 1 || subject.CommonName == "" {
+		return subject, &errs.Detail{Err: ErrKubernetesSubjectFromIssuer, Detail: profile + ": exactly one user (CN) is required"}
+	}
+	if len(subject.OrganizationalUnit) != 1 || subject.OrganizationalUnit[0] == "" {
+		return subject, &errs.Detail{Err: ErrKubernetesSubjectFromIssuer, Detail: profile + ": the tenant must be the one OU"}
+	}
+	for _, g := range subject.Organization {
+		if g == "" {
+			return subject, &errs.Detail{Err: ErrKubernetesSubjectFromIssuer, Detail: profile + ": empty group"}
+		}
+	}
+	return subject, nil
+}
+
 // refuseSANExtension refuses a subject alternative name carried as a
 // pre-encoded extension.
 func refuseSANExtension(profile string, exts []pkix.Extension) error {
@@ -153,6 +222,13 @@ type kubernetesClientProfile struct {
 //     (KubernetesClientSubject): CN the user, one O per group, the tenant in
 //     OU[0]. The CSR contributes its key only, and a CSR that names
 //     groups, a tenant or any alternative name is refused.
+//   - Tenant: OU[0] is the issuing tenant. SignCSR writes the caller's
+//     SignOptions.TenantID there in place of any OU the issuer named
+//     (StampTenant), and Apply refuses an issuance without a tenant or
+//     whose OU[0] is not that tenant (ErrKubernetesTenantMismatch).
+//   - Reserved identities: a user or group in the system: namespace
+//     (IsKubernetesReservedIdentity) is refused unless the issuer grants
+//     SignOptions.KubernetesReservedIdentity (ErrKubernetesReservedIdentity).
 //   - No subject alternative name.
 //   - Keys: kubernetesKeyPolicy.
 //   - Lifetime: 24 hours by default, 30 days at most; renewal is ACME ARI.
@@ -186,11 +262,34 @@ func (p *kubernetesClientProfile) Apply(template *x509.Certificate, request *Cer
 	if _, isRSA := template.PublicKey.(*rsa.PublicKey); isRSA {
 		template.KeyUsage |= x509.KeyUsageKeyEncipherment
 	}
+	subject, err := decodeKubernetesClientSubject(p.name, template.RawSubject)
+	if err != nil {
+		return err
+	}
+	if request == nil || request.TenantID == "" {
+		return &errs.Detail{Err: ErrKubernetesTenantMismatch, Detail: p.name + ": no issuing tenant"}
+	}
+	if subject.OrganizationalUnit[0] != request.TenantID {
+		return &errs.Detail{Err: ErrKubernetesTenantMismatch, Detail: p.name + ": OU[0] " + strconv.Quote(subject.OrganizationalUnit[0]) + " is not the issuing tenant"}
+	}
+	if !request.KubernetesReservedIdentity {
+		if IsKubernetesReservedIdentity(subject.CommonName) {
+			return &errs.Detail{Err: ErrKubernetesReservedIdentity, Detail: p.name + ": user " + strconv.Quote(subject.CommonName)}
+		}
+		for _, g := range subject.Organization {
+			if IsKubernetesReservedIdentity(g) {
+				return &errs.Detail{Err: ErrKubernetesReservedIdentity, Detail: p.name + ": group " + strconv.Quote(g)}
+			}
+		}
+	}
 	return nil
 }
 
 // ValidateCSR implements CSRValidator: the CSR may carry a CommonName (it
-// is ignored) and nothing else that names an identity.
+// is ignored) and nothing else that names an identity. Other CSR
+// extensions are not inspected: SignCSR never copies a CSR's extensions
+// into the certificate (only SignOptions.ExtraExtensions reach it), and
+// ValidateTemplate refuses a subject alternative name however it arrives.
 func (p *kubernetesClientProfile) ValidateCSR(csr *x509.CertificateRequest) error {
 	if len(csr.Subject.Organization) > 0 {
 		return &errs.Detail{Err: ErrKubernetesCSRNamesIdentity, Detail: p.name + ": the CSR names groups"}
@@ -206,25 +305,8 @@ func (p *kubernetesClientProfile) ValidateCSR(csr *x509.CertificateRequest) erro
 
 // ValidateTemplate implements TemplateValidator.
 func (p *kubernetesClientProfile) ValidateTemplate(template *x509.Certificate) error {
-	if len(template.RawSubject) == 0 {
-		return &errs.Detail{Err: ErrKubernetesSubjectFromIssuer, Detail: p.name + ": no issuer-supplied subject"}
-	}
-	var rdns pkix.RDNSequence
-	if rest, err := asn1.Unmarshal(template.RawSubject, &rdns); err != nil || len(rest) != 0 {
-		return &errs.Detail{Err: ErrKubernetesSubjectFromIssuer, Detail: p.name + ": subject does not decode"}
-	}
-	var subject pkix.Name
-	subject.FillFromRDNSequence(&rdns)
-	if subject.CommonName == "" {
-		return &errs.Detail{Err: ErrKubernetesSubjectFromIssuer, Detail: p.name + ": no user (CN)"}
-	}
-	if len(subject.OrganizationalUnit) != 1 || subject.OrganizationalUnit[0] == "" {
-		return &errs.Detail{Err: ErrKubernetesSubjectFromIssuer, Detail: p.name + ": the tenant must be the one OU"}
-	}
-	for _, g := range subject.Organization {
-		if g == "" {
-			return &errs.Detail{Err: ErrKubernetesSubjectFromIssuer, Detail: p.name + ": empty group"}
-		}
+	if _, err := decodeKubernetesClientSubject(p.name, template.RawSubject); err != nil {
+		return err
 	}
 	if len(template.DNSNames) > 0 || len(template.IPAddresses) > 0 || len(template.EmailAddresses) > 0 || len(template.URIs) > 0 {
 		return &errs.Detail{Err: ErrSubjectAltNameNotPermitted, Detail: p.name}

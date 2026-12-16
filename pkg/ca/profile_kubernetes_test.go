@@ -169,9 +169,11 @@ func TestKubernetesClient_SubjectMustComeWholeFromIssuer(t *testing.T) {
 		})
 	}
 
-	// The tenant is the CA's to write: a subject without one gets the
-	// caller's tenant as OU[0], and one naming another tenant gets the caller's
-	// tenant in its place.
+	// The tenant is the CA's to write: SignCSR stamps the caller's tenant as
+	// OU[0] (StampTenant in issueSignedSpec), so a subject without one gets
+	// it, and one naming another tenant gets the caller's tenant in its
+	// place. The profile's own refusal of a foreign OU[0] is
+	// TestKubernetesClient_ApplyRefusesForeignTenant.
 	cert, err := c.SignCSR(context.Background(), csr, &SignOptions{TenantID: testTenant, Profile: ProfileNameKubernetesClient, RawSubject: rawCNOnly})
 	if err != nil {
 		t.Fatalf("sign CN-only subject: %v", err)
@@ -208,8 +210,109 @@ func TestKubernetesClientSubject_Refusals(t *testing.T) {
 			}
 		})
 	}
-	if !IsKubernetesReservedGroup("system:masters") || IsKubernetesReservedGroup("system:authenticated") {
-		t.Error("reserved set is not exactly system:masters")
+	for _, name := range []string{"system:masters", "system:nodes", "system:node:n1", "system:kube-scheduler"} {
+		if !IsKubernetesReservedIdentity(name) {
+			t.Errorf("%q is not reserved", name)
+		}
+	}
+	for _, name := range []string{"alice", "dev", "masters", "system-masters"} {
+		if IsKubernetesReservedIdentity(name) {
+			t.Errorf("%q is reserved", name)
+		}
+	}
+}
+
+func TestKubernetesClient_ReservedIdentityNeedsOwnPermission(t *testing.T) {
+	c := setupTestCA(t)
+	key := newECKey(t, elliptic.P256())
+	csr := kubeCSR(t, key, pkix.Name{}, nil, nil, nil)
+	cases := map[string]struct {
+		user   string
+		groups []string
+	}{
+		"system:masters group":    {"alice", []string{"dev", "system:masters"}},
+		"system:nodes group":      {"alice", []string{"system:nodes"}},
+		"node user":               {"system:node:n1", []string{"dev"}},
+		"controller manager user": {"system:kube-controller-manager", nil},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			raw := kubeClientSubject(t, tc.user, tc.groups)
+			_, err := c.SignCSR(context.Background(), csr, &SignOptions{
+				TenantID: testTenant, Profile: ProfileNameKubernetesClient, RawSubject: raw,
+			})
+			if !errors.Is(err, ErrKubernetesReservedIdentity) {
+				t.Fatalf("without the permission: err = %v, want ErrKubernetesReservedIdentity", err)
+			}
+			cert, err := c.SignCSR(context.Background(), csr, &SignOptions{
+				TenantID: testTenant, Profile: ProfileNameKubernetesClient, RawSubject: raw,
+				KubernetesReservedIdentity: true,
+			})
+			if err != nil {
+				t.Fatalf("with the permission: %v", err)
+			}
+			user, groups, err := apiServerUser(t, c, cert)
+			if err != nil || user != tc.user || !slices.Equal(groups, tc.groups) {
+				t.Fatalf("authenticated as %q %v (%v), want %q %v", user, groups, err, tc.user, tc.groups)
+			}
+		})
+	}
+}
+
+func TestKubernetesClient_ApplyRefusesForeignTenant(t *testing.T) {
+	key := newECKey(t, elliptic.P256())
+	other, err := KubernetesClientSubject("alice", nil, "other-tenant")
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := kubeClientSubject(t, "alice", nil)
+	cases := map[string]struct {
+		raw     []byte
+		request *CertificateRequest
+	}{
+		"foreign OU[0]": {other, &CertificateRequest{TenantID: testTenant}},
+		"no tenant":     {own, &CertificateRequest{}},
+		"no request":    {own, nil},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			template := &x509.Certificate{RawSubject: tc.raw, PublicKey: key.Public()}
+			err := NewKubernetesClientProfile().Apply(template, tc.request)
+			if !errors.Is(err, ErrKubernetesTenantMismatch) {
+				t.Fatalf("err = %v, want ErrKubernetesTenantMismatch", err)
+			}
+		})
+	}
+	template := &x509.Certificate{RawSubject: own, PublicKey: key.Public()}
+	if err := NewKubernetesClientProfile().Apply(template, &CertificateRequest{TenantID: testTenant}); err != nil {
+		t.Fatalf("own tenant refused: %v", err)
+	}
+}
+
+func TestKubernetesClient_SubjectAttributesAllowList(t *testing.T) {
+	c := setupTestCA(t)
+	key := newECKey(t, elliptic.P256())
+	csr := kubeCSR(t, key, pkix.Name{}, nil, nil, nil)
+	base := pkix.RDNSequence{
+		{{Type: asn1.ObjectIdentifier{2, 5, 4, 11}, Value: testTenant}},
+		{{Type: asn1.ObjectIdentifier{2, 5, 4, 3}, Value: "alice"}},
+	}
+	cases := map[string]pkix.RelativeDistinguishedNameSET{
+		"serialNumber": {{Type: asn1.ObjectIdentifier{2, 5, 4, 5}, Value: "1"}},
+		"locality":     {{Type: asn1.ObjectIdentifier{2, 5, 4, 7}, Value: "x"}},
+		"second CN":    {{Type: asn1.ObjectIdentifier{2, 5, 4, 3}, Value: "bob"}},
+	}
+	for name, extra := range cases {
+		t.Run(name, func(t *testing.T) {
+			raw, err := asn1.Marshal(append(slices.Clone(base), extra))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = c.SignCSR(context.Background(), csr, &SignOptions{TenantID: testTenant, Profile: ProfileNameKubernetesClient, RawSubject: raw})
+			if !errors.Is(err, ErrKubernetesSubjectFromIssuer) {
+				t.Fatalf("err = %v, want ErrKubernetesSubjectFromIssuer", err)
+			}
+		})
 	}
 }
 

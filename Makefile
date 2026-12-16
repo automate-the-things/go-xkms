@@ -3444,8 +3444,10 @@ integration-test-trust-roots:
 
 .PHONY: integration-test-kubernetes-pki
 ## integration-test-kubernetes-pki: Run the Kubernetes PKI suite under the kubernetes build tag, which no other lane builds (docs/kubernetes-pki)
+# The suite starts no container (it signs with an in-process CA), so it runs
+# on the host like the unit tests; -race needs cgo, so it is pinned on.
 integration-test-kubernetes-pki:
-	$(GO) test -race -timeout $(UNIT_TEST_TIMEOUT) -tags='$(call go_tags,kubernetes $(TEST_TAGS))' -run 'Kubernetes' ./pkg/ca/
+	CGO_ENABLED=1 $(GO) test -race -timeout $(UNIT_TEST_TIMEOUT) -tags='$(call go_tags,kubernetes $(TEST_TAGS))' -run 'Kubernetes' ./pkg/ca/
 
 .PHONY: integration-test-utils
 ## integration-test-utils: Run all utility package integration tests

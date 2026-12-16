@@ -381,6 +381,15 @@ type CertificateRequest struct {
 	// serialized.
 	TenantID string `yaml:"-" json:"-"`
 
+	// KubernetesReservedIdentity is the issuer's own permission to name a
+	// reserved Kubernetes identity (a user or group in the system:
+	// namespace, system:masters among them) on a kubernetes-client
+	// certificate, on top of the permission to issue that profile at all.
+	// The caller sets it only after authorizing that permission; without it
+	// the profile refuses a reserved identity (ErrKubernetesReservedIdentity
+	// under the kubernetes build tag).
+	KubernetesReservedIdentity bool `yaml:"-" json:"-"`
+
 	// SPIFFEKind selects the workload kind for the SPIFFE SAN: "user" or "svc".
 	// Defaults to "user" when empty (and a SPIFFE SAN is requested).
 	// Runtime-only; not serialized.
@@ -604,6 +613,15 @@ type SignOptions struct {
 	// synthesize the SPIFFE SAN (together with SPIFFETrustDomain). The SO /
 	// bootstrap cert is issued with TenantID="system".
 	TenantID string
+
+	// KubernetesReservedIdentity is the issuer's own permission to name a
+	// reserved Kubernetes identity (a user or group in the system:
+	// namespace, system:masters among them) on a kubernetes-client
+	// certificate, on top of the permission to issue that profile at all.
+	// The caller sets it only after authorizing that permission; without it
+	// the profile refuses a reserved identity (ErrKubernetesReservedIdentity
+	// under the kubernetes build tag).
+	KubernetesReservedIdentity bool
 
 	// SPIFFEKind selects the workload kind for the SPIFFE SAN: "user" or
 	// "svc". Defaults to "user" when empty (and a SPIFFE SAN is requested).
