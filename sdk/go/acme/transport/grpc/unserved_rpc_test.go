@@ -1,0 +1,60 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package grpc
+
+import (
+	"context"
+	"net"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/sdk/go/acme/errors"
+	"github.com/jeremyhahn/go-xkms/sdk/go/acme/transport"
+)
+
+// TestAdminRequest_UnservedRPCIsRefusedLocally sends the admin operations
+// AdminService does not define -- the tenant CA operations and the tenant
+// status update, which the REST API alone serves -- to an address nothing
+// listens on. The transport must refuse them as unimplemented before it
+// dials, rather than send a call no xkmsd can answer.
+func TestAdminRequest_UnservedRPCIsRefusedLocally(t *testing.T) {
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	addr := lis.Addr().String()
+	require.NoError(t, lis.Close())
+
+	_, clientTLS := adminTestTLS(t)
+	tr, err := NewTransport(&transport.Config{Address: addr, TLSConfig: clientTLS, Timeout: 5 * time.Second})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tr.Close() })
+
+	calls := []struct{ service, method string }{
+		{"admin.tenant.ca", "createRootCA"},
+		{"admin.tenant.ca", "getRootCA"},
+		{"admin.tenant.ca", "createIntermediateCA"},
+		{"admin.tenant.ca", "listIntermediateCAs"},
+		{"admin.tenant.ca", "caStatus"},
+		{"admin.tenant.ca", "updateIntermediateCAStatus"},
+		{"admin.tenant", "updateStatus"},
+	}
+	for _, c := range calls {
+		t.Run(c.service+"/"+c.method, func(t *testing.T) {
+			_, err := tr.Request(context.Background(), c.service, c.method, map[string]string{"tenant_id": "t1"})
+			require.Error(t, err)
+			require.Truef(t, errors.IsUnimplemented(err), "want an unimplemented error, got %v", err)
+		})
+	}
+}
