@@ -1589,7 +1589,7 @@ func TestGRPC_ListTenants(t *testing.T) {
 		server := NewAdminServiceServer(&mockAdminService{}, mockTenant, newTestLogger())
 		grpcServer := server.(*adminServiceServer)
 
-		resp, err := grpcServer.ListTenants(context.Background(), &adminv1.ListTenantsRequest{
+		resp, err := grpcServer.ListTenants(listTenantsIdentity("tenant-1"), &adminv1.ListTenantsRequest{
 			Page:    1,
 			PerPage: 20,
 		})
@@ -2400,9 +2400,10 @@ func TestGRPC_ListTenants_Error(t *testing.T) {
 	server := NewAdminServiceServer(&mockAdminService{}, mockTenant, newTestLogger())
 	grpcServer := server.(*adminServiceServer)
 
-	_, err := grpcServer.ListTenants(context.Background(), &adminv1.ListTenantsRequest{})
+	_, err := grpcServer.ListTenants(listTenantsIdentity("tenant-1"), &adminv1.ListTenantsRequest{})
 
 	assert.Error(t, err)
+	assert.Equal(t, codes.Internal, status.Code(err))
 }
 
 // TestGRPC_ListTenants_StatusUnsupported proves the gRPC list path answers
@@ -2414,7 +2415,7 @@ func TestGRPC_ListTenants_StatusUnsupported(t *testing.T) {
 	server := NewAdminServiceServer(&mockAdminService{}, mockTenant, newTestLogger())
 	grpcServer := server.(*adminServiceServer)
 
-	_, err := grpcServer.ListTenants(context.Background(), &adminv1.ListTenantsRequest{Status: "suspended"})
+	_, err := grpcServer.ListTenants(listTenantsIdentity("tenant-1"), &adminv1.ListTenantsRequest{Status: "suspended"})
 
 	st, ok := status.FromError(err)
 	if !ok {

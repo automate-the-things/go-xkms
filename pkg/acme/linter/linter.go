@@ -51,7 +51,9 @@ type Config struct {
 //
 //   - the tenant is the subject's organizationalUnitName on every layer, with
 //     no organizationName;
-//   - the CA asserts no certificate policy OID;
+//   - the CA asserts no certificate policy OID, so neither the
+//     certificatePolicies extension nor a CA/Browser Forum reserved TLS
+//     policy identifier (BR §7.1.6.1) is present;
 //   - authorityInformationAccess and cRLDistributionPoints are present only
 //     when the CA identity configures them;
 //   - the validity period is the operator's, not BR §6.3.2's 200 days;
@@ -64,6 +66,7 @@ func PrivatePKIConfig() Config {
 		"e_subject_contains_organizational_unit_name_and_no_organization_name",
 		"e_sub_cert_cert_policy_empty",
 		"e_sub_cert_certificate_policies_missing",
+		"e_sub_cert_reserved_policy_missing",
 		"e_sub_cert_aia_missing",
 		"e_missing_crl_distrib_point",
 		"e_server_cert_valid_time_longer_than_200_days",

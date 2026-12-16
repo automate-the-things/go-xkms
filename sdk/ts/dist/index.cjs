@@ -22,6 +22,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
 // src/index.ts
 var index_exports = {};
 __export(index_exports, {
+  AttestationAppraisalClient: () => AttestationAppraisalClient,
   AuthClient: () => AuthClient,
   BackendsClient: () => BackendsClient,
   CaClient: () => CaClient,
@@ -42,9 +43,11 @@ __export(index_exports, {
   PivClient: () => PivClient,
   PlatformClient: () => PlatformClient,
   SealClient: () => SealClient,
+  SigningKeyClient: () => SigningKeyClient,
   SshClient: () => SshClient,
   TenantsClient: () => TenantsClient,
   TpmPolicyClient: () => TpmPolicyClient,
+  UnsupportedSignatureAlgorithmError: () => UnsupportedSignatureAlgorithmError,
   UsersClient: () => UsersClient,
   VAULT_PASSKEY_RP_NAME: () => VAULT_PASSKEY_RP_NAME,
   VaultPasskeyPrfUnsupportedError: () => VaultPasskeyPrfUnsupportedError,
@@ -145,6 +148,16 @@ var XkmsNetworkError = class extends Error {
     __publicField(this, "cause2");
     this.name = "XkmsNetworkError";
     this.cause2 = cause;
+  }
+};
+var UnsupportedSignatureAlgorithmError = class extends Error {
+  constructor(algorithm, format) {
+    super(`ssh: signature format ${JSON.stringify(format)} does not match the requested algorithm ${JSON.stringify(algorithm)}`);
+    __publicField(this, "algorithm");
+    __publicField(this, "format");
+    this.name = "UnsupportedSignatureAlgorithmError";
+    this.algorithm = algorithm;
+    this.format = format;
   }
 };
 function parseErrorEnvelope(status, statusText, bodyText, correlationId) {
@@ -272,8 +285,70 @@ function isWailsRuntime() {
   return w["go"] !== void 0 || w["runtime"] !== void 0;
 }
 
+// src/clients/attestationAppraisal.ts
+var ENDORSEMENTS = "/api/v1/attestation/endorsements";
+var REFERENCE_VALUES = "/api/v1/attestation/reference-values";
+var REFERENCE_VALUES_ENTRY = "/api/v1/attestation/reference-values/entry";
+var APPRAISE = "/api/v1/attestation/appraise";
+var LAUNCH_LOG_BANKS = /* @__PURE__ */ new Set(["sha256", "sha384", "sha512"]);
+var AttestationAppraisalClient = class {
+  constructor(http) {
+    __publicField(this, "http", http);
+  }
+  /** PUT /api/v1/attestation/endorsements — stores a trust anchor. */
+  putEndorsement(req) {
+    return this.http.request("PUT", ENDORSEMENTS, { body: req });
+  }
+  /** GET /api/v1/attestation/endorsements?kind= — the tenant's trust anchors, of one kind when given. */
+  listEndorsements(kind) {
+    return this.http.request("GET", ENDORSEMENTS, { query: { kind } });
+  }
+  /** DELETE /api/v1/attestation/endorsements?name= (204). */
+  async deleteEndorsement(name) {
+    await this.http.request("DELETE", ENDORSEMENTS, { query: { name } });
+  }
+  /** PUT /api/v1/attestation/reference-values — verifies and stores a signed CoRIM. */
+  putReferenceValues(req) {
+    return this.http.request("PUT", REFERENCE_VALUES, { body: req });
+  }
+  /** GET /api/v1/attestation/reference-values/entry?name=. */
+  getReferenceValues(name) {
+    return this.http.request("GET", REFERENCE_VALUES_ENTRY, { query: { name } });
+  }
+  /** GET /api/v1/attestation/reference-values — the tenant's reference values. */
+  listReferenceValues() {
+    return this.http.request("GET", REFERENCE_VALUES);
+  }
+  /** DELETE /api/v1/attestation/reference-values/entry?name= (204). */
+  async deleteReferenceValues(name) {
+    await this.http.request("DELETE", REFERENCE_VALUES_ENTRY, { query: { name } });
+  }
+  /**
+   * POST /api/v1/attestation/appraise — appraises a TPM quote against stored
+   * reference values. A request carrying a launch log without the bank the
+   * PCRs were quoted in rejects with a TypeError before anything is sent:
+   * the Verifier would judge every logged launch on a quoted register as
+   * forged, because its bank differs from the empty one. A bank the
+   * Verifier cannot replay a launch log in (anything but "sha256", "sha384"
+   * or "sha512", spelled so: the Verifier matches the name exactly) rejects
+   * the same way.
+   */
+  appraiseQuote(req) {
+    if (req.launch_log !== void 0 && !req.pcr_bank) {
+      return Promise.reject(new TypeError("appraiseQuote: a launch_log requires the pcr_bank the PCRs were quoted in"));
+    }
+    if (req.launch_log !== void 0 && !LAUNCH_LOG_BANKS.has(req.pcr_bank)) {
+      return Promise.reject(
+        new TypeError(`appraiseQuote: pcr_bank ${JSON.stringify(req.pcr_bank)} is not a bank a launch_log replays in (sha256, sha384, sha512)`)
+      );
+    }
+    return this.http.request("POST", APPRAISE, { body: req });
+  }
+};
+
 // src/clients/auth.ts
 var HEADER_SESSION_ID = "X-Session-Id";
+var HEADER_TENANT_ID = "X-Tenant-Id";
 var WEBAUTHN_BASE = "/api/v1/webauthn";
 var AuthClient = class {
   constructor(http, paths) {
@@ -342,7 +417,8 @@ var AuthClient = class {
    * POST /api/v1/webauthn/credentials/begin — start adding a passkey to the
    * signed-in account. Rides the configured TokenProvider: the account is the
    * session's own, never one named in the request. Complete the ceremony with
-   * webAuthnRegisterFinish under the returned session ID.
+   * webAuthnRegisterFinish under the returned session ID and, when the server
+   * returned one, the tenant ID.
    */
   async webAuthnAddCredentialBegin() {
     const { data, response } = await this.http.requestRaw(
@@ -350,21 +426,31 @@ var AuthClient = class {
       `${WEBAUTHN_BASE}/credentials/begin`,
       {}
     );
-    return {
+    const start = {
       options: data,
       sessionId: response.headers.get(HEADER_SESSION_ID) ?? ""
     };
+    const tenantId = response.headers.get(HEADER_TENANT_ID);
+    if (tenantId) {
+      start.tenantId = tenantId;
+    }
+    return start;
   }
   /**
    * POST /api/v1/webauthn/registration/finish — submit the encoded
    * attestation (encodeAttestationResponse) under the session's
-   * X-Session-Id header.
+   * X-Session-Id header. Pass the add-passkey begin's tenantId so the
+   * server finishes on that tenant's relying party (X-Tenant-Id).
    */
-  webAuthnRegisterFinish(sessionId, credential) {
+  webAuthnRegisterFinish(sessionId, credential, tenantId) {
+    const headers = { [HEADER_SESSION_ID]: sessionId };
+    if (tenantId) {
+      headers[HEADER_TENANT_ID] = tenantId;
+    }
     return this.http.request("POST", `${WEBAUTHN_BASE}/registration/finish`, {
       auth: false,
       body: credential,
-      headers: { [HEADER_SESSION_ID]: sessionId }
+      headers
     });
   }
   /**
@@ -388,12 +474,21 @@ var AuthClient = class {
   /**
    * POST /api/v1/webauthn/login/finish — submit the encoded assertion
    * (encodeAssertionResponse) under the session's X-Session-Id header.
+   *
+   * tenantId is the tenant the login named at begin (`tenant_id`); when it
+   * is non-empty it is sent as X-Tenant-Id so finish selects the same
+   * tenant's relying party that holds the ceremony session (go-xkms#2319).
+   * Omit it when begin named no tenant.
    */
-  webAuthnFinishLogin(sessionId, credential) {
+  webAuthnFinishLogin(sessionId, credential, tenantId) {
+    const headers = { [HEADER_SESSION_ID]: sessionId };
+    if (tenantId) {
+      headers[HEADER_TENANT_ID] = tenantId;
+    }
     return this.http.request("POST", `${WEBAUTHN_BASE}/login/finish`, {
       auth: false,
       body: credential,
-      headers: { [HEADER_SESSION_ID]: sessionId }
+      headers
     });
   }
 };
@@ -668,10 +763,10 @@ var KeyVersionsClient = class {
   disableAll(id, backend) {
     return this.http.request("POST", versionsPath(id, "/disable-all"), { query: { backend } });
   }
-  /** POST /api/v1/keys/rotate-all — rotates every key of the caller's tenant, or of tenantId (system callers only). */
-  rotateAll(tenantId) {
+  /** POST /api/v1/keys/rotate-all — rotates every key of the caller's tenant, taken from the caller's identity. */
+  rotateAll() {
     return this.http.request("POST", `${BASE5}/rotate-all`, {
-      body: tenantId ? { tenant_id: tenantId } : {}
+      body: {}
     });
   }
 };
@@ -928,8 +1023,36 @@ var OidcCredentialClient = class {
   }
 };
 
+// src/clients/signingKey.ts
+var BASE8 = "/api/v1/attestation/signing-keys";
+var SigningKeyClient = class {
+  constructor(http) {
+    __publicField(this, "http", http);
+  }
+  /** PUT /api/v1/attestation/signing-keys — names the key that signs a repository. */
+  set(req) {
+    return this.http.request("PUT", BASE8, { body: req });
+  }
+  /** GET /api/v1/attestation/signing-keys/binding?repository= — a repository's binding. */
+  get(repository) {
+    return this.http.request("GET", `${BASE8}/binding`, { query: { repository } });
+  }
+  /** GET /api/v1/attestation/signing-keys — the tenant's bindings. */
+  list() {
+    return this.http.request("GET", BASE8);
+  }
+  /** DELETE /api/v1/attestation/signing-keys/binding?repository= (204). */
+  async delete(repository) {
+    await this.http.request("DELETE", `${BASE8}/binding`, { query: { repository } });
+  }
+  /** GET /api/v1/attestation/signing-keys/resolve?repository= — the key that signs a repository. */
+  resolve(repository) {
+    return this.http.request("GET", `${BASE8}/resolve`, { query: { repository } });
+  }
+};
+
 // src/clients/passwords.ts
-var BASE8 = "/api/v1/passwords";
+var BASE9 = "/api/v1/passwords";
 var VAULT = "/api/v1/password-vault";
 var PasswordsClient = class {
   constructor(http) {
@@ -937,23 +1060,23 @@ var PasswordsClient = class {
   }
   /** POST /api/v1/passwords/ */
   add(req) {
-    return this.http.request("POST", `${BASE8}/`, { body: req });
+    return this.http.request("POST", `${BASE9}/`, { body: req });
   }
   /** GET /api/v1/passwords/?folder=&scope= */
   list(folder, scope) {
-    return this.http.request("GET", `${BASE8}/`, { query: { folder, scope } });
+    return this.http.request("GET", `${BASE9}/`, { query: { folder, scope } });
   }
   /** GET /api/v1/passwords/{id} */
   get(id) {
-    return this.http.request("GET", `${BASE8}/${encodeURIComponent(id)}`);
+    return this.http.request("GET", `${BASE9}/${encodeURIComponent(id)}`);
   }
   /** PUT /api/v1/passwords/{id} */
   update(id, req) {
-    return this.http.request("PUT", `${BASE8}/${encodeURIComponent(id)}`, { body: req });
+    return this.http.request("PUT", `${BASE9}/${encodeURIComponent(id)}`, { body: req });
   }
   /** DELETE /api/v1/passwords/{id} */
   delete(id) {
-    return this.http.request("DELETE", `${BASE8}/${encodeURIComponent(id)}`);
+    return this.http.request("DELETE", `${BASE9}/${encodeURIComponent(id)}`);
   }
   /** POST /api/v1/password-vault/unlock -- opens the caller's session with one of their vault factors. */
   unlock(req) {
@@ -992,58 +1115,58 @@ var PasswordsClient = class {
   }
   /** POST /api/v1/passwords/access-mode */
   setAccessMode(req) {
-    return this.http.request("POST", `${BASE8}/access-mode`, { body: req });
+    return this.http.request("POST", `${BASE9}/access-mode`, { body: req });
   }
   /** POST /api/v1/passwords/generate */
   generate(req) {
-    return this.http.request("POST", `${BASE8}/generate`, { body: req });
+    return this.http.request("POST", `${BASE9}/generate`, { body: req });
   }
 };
 
 // src/clients/pin.ts
-var BASE9 = "/api/v1/pin";
+var BASE10 = "/api/v1/pin";
 var PinClient = class {
   constructor(http) {
     __publicField(this, "http", http);
   }
   /** POST /api/v1/pin/so/set */
   setSO(req) {
-    return this.http.request("POST", `${BASE9}/so/set`, { body: req });
+    return this.http.request("POST", `${BASE10}/so/set`, { body: req });
   }
   /** POST /api/v1/pin/user/set */
   setUser(req) {
-    return this.http.request("POST", `${BASE9}/user/set`, { body: req });
+    return this.http.request("POST", `${BASE10}/user/set`, { body: req });
   }
   /** POST /api/v1/pin/so/change */
   changeSO(req) {
-    return this.http.request("POST", `${BASE9}/so/change`, { body: req });
+    return this.http.request("POST", `${BASE10}/so/change`, { body: req });
   }
   /** POST /api/v1/pin/user/change */
   changeUser(req) {
-    return this.http.request("POST", `${BASE9}/user/change`, { body: req });
+    return this.http.request("POST", `${BASE10}/user/change`, { body: req });
   }
   /** POST /api/v1/pin/so/verify */
   verifySO(req) {
-    return this.http.request("POST", `${BASE9}/so/verify`, { body: req });
+    return this.http.request("POST", `${BASE10}/so/verify`, { body: req });
   }
   /** POST /api/v1/pin/user/verify */
   verifyUser(req) {
-    return this.http.request("POST", `${BASE9}/user/verify`, { body: req });
+    return this.http.request("POST", `${BASE10}/user/verify`, { body: req });
   }
   /** GET /api/v1/pin/lockout */
   lockoutStatus() {
-    return this.http.request("GET", `${BASE9}/lockout`);
+    return this.http.request("GET", `${BASE10}/lockout`);
   }
   /** POST /api/v1/pin/lockout/reset */
   resetLockout(req) {
-    return this.http.request("POST", `${BASE9}/lockout/reset`, { body: req });
+    return this.http.request("POST", `${BASE10}/lockout/reset`, { body: req });
   }
 };
 
 // src/clients/piv.ts
-var BASE10 = "/api/v1/piv";
+var BASE11 = "/api/v1/piv";
 function slotPath(slot, suffix) {
-  return `${BASE10}/slots/${encodeURIComponent(slot)}${suffix}`;
+  return `${BASE11}/slots/${encodeURIComponent(slot)}${suffix}`;
 }
 var PivClient = class {
   constructor(http) {
@@ -1051,7 +1174,7 @@ var PivClient = class {
   }
   /** GET /api/v1/piv/slots?backend= */
   listSlots(backend) {
-    return this.http.request("GET", `${BASE10}/slots`, { query: { backend } });
+    return this.http.request("GET", `${BASE11}/slots`, { query: { backend } });
   }
   /** GET /api/v1/piv/slots/{slot}/certificate?backend=&format= */
   getCertificate(slot, backend, format) {
@@ -1090,36 +1213,36 @@ var PivClient = class {
 };
 
 // src/clients/platform.ts
-var BASE11 = "/api/v1/platform";
+var BASE12 = "/api/v1/platform";
 var PlatformClient = class {
   constructor(http) {
     __publicField(this, "http", http);
   }
   /** PUT /api/v1/platform/secrets/{key} */
   putSecret(key, req) {
-    return this.http.request("PUT", `${BASE11}/secrets/${encodeURIComponent(key)}`, {
+    return this.http.request("PUT", `${BASE12}/secrets/${encodeURIComponent(key)}`, {
       body: req
     });
   }
   /** GET /api/v1/platform/secrets/{key} */
   getSecret(key) {
-    return this.http.request("GET", `${BASE11}/secrets/${encodeURIComponent(key)}`);
+    return this.http.request("GET", `${BASE12}/secrets/${encodeURIComponent(key)}`);
   }
   /** DELETE /api/v1/platform/secrets/{key} */
   deleteSecret(key) {
-    return this.http.request("DELETE", `${BASE11}/secrets/${encodeURIComponent(key)}`);
+    return this.http.request("DELETE", `${BASE12}/secrets/${encodeURIComponent(key)}`);
   }
   /** GET /api/v1/platform/secrets */
   listSecrets() {
-    return this.http.request("GET", `${BASE11}/secrets`);
+    return this.http.request("GET", `${BASE12}/secrets`);
   }
   /** POST /api/v1/platform/secrets/{key}/reseal */
   resealSecret(key) {
-    return this.http.request("POST", `${BASE11}/secrets/${encodeURIComponent(key)}/reseal`);
+    return this.http.request("POST", `${BASE12}/secrets/${encodeURIComponent(key)}/reseal`);
   }
   /** GET /api/v1/platform/status */
   status() {
-    return this.http.request("GET", `${BASE11}/status`);
+    return this.http.request("GET", `${BASE12}/status`);
   }
 };
 
@@ -1143,12 +1266,18 @@ var SealClient = class {
 };
 
 // src/clients/ssh.ts
-var BASE12 = "/xkms/v1/ssh";
+var BASE13 = "/xkms/v1/ssh";
 function keyPath2(scope, owner, name, suffix = "") {
-  return `${BASE12}/keys/${encodePathSegment(scope)}/${encodePathSegment(owner)}/${encodePathSegment(name)}${suffix}`;
+  return `${BASE13}/keys/${encodePathSegment(scope)}/${encodePathSegment(owner)}/${encodePathSegment(name)}${suffix}`;
+}
+function keyReadPath(scope, owner, name, suffix = "") {
+  if (owner === "") {
+    return `${BASE13}/caller/keys/${encodePathSegment(scope)}/${encodePathSegment(name)}${suffix}`;
+  }
+  return keyPath2(scope, owner, name, suffix);
 }
 function authorizedPath(scope, owner, name) {
-  return `${BASE12}/authorized-keys/${encodePathSegment(scope)}/${encodePathSegment(owner)}/${encodePathSegment(name)}`;
+  return `${BASE13}/authorized-keys/${encodePathSegment(scope)}/${encodePathSegment(owner)}/${encodePathSegment(name)}`;
 }
 var SshClient = class {
   constructor(http) {
@@ -1159,19 +1288,19 @@ var SshClient = class {
   // ------------------------------------------------------------------
   /** POST /xkms/v1/ssh/keys */
   generateKey(req) {
-    return this.http.request("POST", `${BASE12}/keys`, { body: req });
+    return this.http.request("POST", `${BASE13}/keys`, { body: req });
   }
   /** POST /xkms/v1/ssh/keys/import */
   importKey(req) {
-    return this.http.request("POST", `${BASE12}/keys/import`, { body: req });
+    return this.http.request("POST", `${BASE13}/keys/import`, { body: req });
   }
   /** GET /xkms/v1/ssh/keys?scope=&owner= */
   listKeys(scope, owner) {
-    return this.http.request("GET", `${BASE12}/keys`, { query: { scope, owner } });
+    return this.http.request("GET", `${BASE13}/keys`, { query: { scope, owner } });
   }
   /** GET /xkms/v1/ssh/keys/{scope}/{owner}/{name} */
   getKey(scope, owner, name) {
-    return this.http.request("GET", keyPath2(scope, owner, name));
+    return this.http.request("GET", keyReadPath(scope, owner, name));
   }
   /** DELETE /xkms/v1/ssh/keys/{scope}/{owner}/{name} (204). */
   async deleteKey(scope, owner, name) {
@@ -1179,29 +1308,37 @@ var SshClient = class {
   }
   /** GET /xkms/v1/ssh/keys/{scope}/{owner}/{name}/public */
   exportPublic(scope, owner, name) {
-    return this.http.request("GET", keyPath2(scope, owner, name, "/public"));
+    return this.http.request("GET", keyReadPath(scope, owner, name, "/public"));
   }
   /** POST /xkms/v1/ssh/keys/{scope}/{owner}/{name}/sign */
-  sign(scope, owner, name, req) {
-    return this.http.request("POST", keyPath2(scope, owner, name, "/sign"), { body: req });
+  async sign(scope, owner, name, req) {
+    const { digest, algorithm } = req;
+    const sent = algorithm === void 0 ? { digest } : { digest, algorithm };
+    const res = await this.http.request("POST", keyReadPath(scope, owner, name, "/sign"), {
+      body: sent
+    });
+    if (algorithm && res.format !== algorithm) {
+      throw new UnsupportedSignatureAlgorithmError(algorithm, res.format);
+    }
+    return res;
   }
   // ------------------------------------------------------------------
   // Known hosts
   // ------------------------------------------------------------------
   /** POST /xkms/v1/ssh/known-hosts (201). */
   async addKnownHost(req) {
-    await this.http.request("POST", `${BASE12}/known-hosts`, {
+    await this.http.request("POST", `${BASE13}/known-hosts`, {
       body: req,
       parse: "void"
     });
   }
   /** GET /xkms/v1/ssh/known-hosts?scope=&owner= */
   listKnownHosts(scope, owner) {
-    return this.http.request("GET", `${BASE12}/known-hosts`, { query: { scope, owner } });
+    return this.http.request("GET", `${BASE13}/known-hosts`, { query: { scope, owner } });
   }
   /** DELETE /xkms/v1/ssh/known-hosts/{host}?scope=&owner= (204). */
   async removeKnownHost(host, scope, owner) {
-    await this.http.request("DELETE", `${BASE12}/known-hosts/${encodePathSegment(host)}`, {
+    await this.http.request("DELETE", `${BASE13}/known-hosts/${encodePathSegment(host)}`, {
       query: { scope, owner },
       parse: "void"
     });
@@ -1214,7 +1351,7 @@ var SshClient = class {
   async verifyKnownHost(host, req) {
     await this.http.request(
       "POST",
-      `${BASE12}/known-hosts/${encodePathSegment(host)}/verify`,
+      `${BASE13}/known-hosts/${encodePathSegment(host)}/verify`,
       { body: req, parse: "void" }
     );
   }
@@ -1223,14 +1360,14 @@ var SshClient = class {
   // ------------------------------------------------------------------
   /** POST /xkms/v1/ssh/authorized-keys (201). */
   async addAuthorizedKey(req) {
-    await this.http.request("POST", `${BASE12}/authorized-keys`, {
+    await this.http.request("POST", `${BASE13}/authorized-keys`, {
       body: req,
       parse: "void"
     });
   }
   /** GET /xkms/v1/ssh/authorized-keys?scope=&owner= */
   listAuthorizedKeys(scope, owner) {
-    return this.http.request("GET", `${BASE12}/authorized-keys`, { query: { scope, owner } });
+    return this.http.request("GET", `${BASE13}/authorized-keys`, { query: { scope, owner } });
   }
   /** GET /xkms/v1/ssh/authorized-keys/{scope}/{owner}/{name} */
   getAuthorizedKey(scope, owner, name) {
@@ -1244,18 +1381,18 @@ var SshClient = class {
   }
   /** POST /xkms/v1/ssh/authorized-keys/emit */
   emitAuthorizedKey(req) {
-    return this.http.request("POST", `${BASE12}/authorized-keys/emit`, { body: req });
+    return this.http.request("POST", `${BASE13}/authorized-keys/emit`, { body: req });
   }
   /** POST /xkms/v1/ssh/authorized-keys/verify — returns the matching entry. */
   verifyAuthorizedKey(req) {
-    return this.http.request("POST", `${BASE12}/authorized-keys/verify`, { body: req });
+    return this.http.request("POST", `${BASE13}/authorized-keys/verify`, { body: req });
   }
 };
 
 // src/clients/tenants.ts
-var BASE13 = "/api/v1/tenants";
+var BASE14 = "/api/v1/tenants";
 function tenantPath(id, suffix = "") {
-  return `${BASE13}/${encodeURIComponent(id)}${suffix}`;
+  return `${BASE14}/${encodeURIComponent(id)}${suffix}`;
 }
 var TenantsClient = class {
   constructor(http) {
@@ -1263,11 +1400,11 @@ var TenantsClient = class {
   }
   /** POST /api/v1/tenants/ */
   create(req) {
-    return this.http.request("POST", `${BASE13}/`, { body: req });
+    return this.http.request("POST", `${BASE14}/`, { body: req });
   }
   /** GET /api/v1/tenants/ */
   list(page) {
-    return this.http.request("GET", `${BASE13}/`, { query: { ...page } });
+    return this.http.request("GET", `${BASE14}/`, { query: { ...page } });
   }
   /** GET /api/v1/tenants/{tenantID} */
   get(tenantId) {
@@ -1314,12 +1451,12 @@ var TenantsClient = class {
 };
 
 // src/clients/tpmPolicy.ts
-var BASE14 = "/api/v1/tpm/policies";
+var BASE15 = "/api/v1/tpm/policies";
 function pcrBranch(bank, pcrs) {
   return { conditions: [{ type: "pcr", bank, pcrs }] };
 }
 function policyPath(name, action) {
-  const path = `${BASE14}/${encodeURIComponent(name)}`;
+  const path = `${BASE15}/${encodeURIComponent(name)}`;
   return action ? `${path}/${action}` : path;
 }
 var TpmPolicyClient = class {
@@ -1328,20 +1465,27 @@ var TpmPolicyClient = class {
   }
   /** POST /api/v1/tpm/policies — captures the live values of its pcr conditions. */
   create(req) {
-    return this.http.request("POST", BASE14, { body: req });
+    return this.http.request("POST", BASE15, { body: req });
   }
   /** GET /api/v1/tpm/policies?tenant_id= */
   list(tenantId) {
-    return this.http.request("GET", BASE14, { query: { tenant_id: tenantId } });
+    return this.http.request("GET", BASE15, { query: { tenant_id: tenantId } });
   }
   /** GET /api/v1/tpm/policies/{name}?tenant_id= */
   get(name, tenantId) {
     return this.http.request("GET", policyPath(name), { query: { tenant_id: tenantId } });
   }
-  /** POST /api/v1/tpm/policies/{name}/update — re-captures and re-approves. */
-  update(name, tenantId) {
+  /**
+   * POST /api/v1/tpm/policies/{name}/update — updates one named branch from a
+   * signed CoRIM. A policy with a pcr condition needs branchUpdate: the
+   * branch and its signed reference values
+   * (pkg/api/transport.TPMPolicyUpdateRequest); the server never captures
+   * live PCR values. Without branchUpdate it re-approves a policy that has
+   * no pcr condition, and refuses one that has.
+   */
+  update(name, tenantId, branchUpdate) {
     return this.http.request("POST", policyPath(name, "update"), {
-      body: { tenant_id: tenantId, name }
+      body: { tenant_id: tenantId, name, ...branchUpdate }
     });
   }
   /** POST /api/v1/tpm/policies/{name}/revoke — withdraws the approval. */
@@ -1402,9 +1546,9 @@ var TpmPolicyClient = class {
 };
 
 // src/clients/users.ts
-var BASE15 = "/api/v1/users";
+var BASE16 = "/api/v1/users";
 function userPath(username, suffix = "") {
-  return `${BASE15}/${encodeURIComponent(username)}${suffix}`;
+  return `${BASE16}/${encodeURIComponent(username)}${suffix}`;
 }
 var UsersClient = class {
   constructor(http) {
@@ -1412,11 +1556,11 @@ var UsersClient = class {
   }
   /** POST /api/v1/users/ */
   create(req) {
-    return this.http.request("POST", `${BASE15}/`, { body: req });
+    return this.http.request("POST", `${BASE16}/`, { body: req });
   }
   /** GET /api/v1/users/ */
   list() {
-    return this.http.request("GET", `${BASE15}/`);
+    return this.http.request("GET", `${BASE16}/`);
   }
   /** GET /api/v1/users/{username} */
   get(username) {
@@ -1463,6 +1607,8 @@ var XkmsClient = class {
     __publicField(this, "tenants");
     __publicField(this, "passwords");
     __publicField(this, "oidcCredentials");
+    __publicField(this, "signingKeys");
+    __publicField(this, "attestation");
     __publicField(this, "platform");
     __publicField(this, "tpmPolicies");
     __publicField(this, "credentials");
@@ -1484,6 +1630,8 @@ var XkmsClient = class {
     this.tenants = new TenantsClient(this.http);
     this.passwords = new PasswordsClient(this.http);
     this.oidcCredentials = new OidcCredentialClient(this.http);
+    this.signingKeys = new SigningKeyClient(this.http);
+    this.attestation = new AttestationAppraisalClient(this.http);
     this.platform = new PlatformClient(this.http);
     this.tpmPolicies = new TpmPolicyClient(this.http);
     this.credentials = new CredentialsClient(this.http);
@@ -1815,6 +1963,7 @@ async function unlockWithXkey(fingerprints, win = window, timeoutMs = XKEY_UNLOC
 }
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
+  AttestationAppraisalClient,
   AuthClient,
   BackendsClient,
   CaClient,
@@ -1835,9 +1984,11 @@ async function unlockWithXkey(fingerprints, win = window, timeoutMs = XKEY_UNLOC
   PivClient,
   PlatformClient,
   SealClient,
+  SigningKeyClient,
   SshClient,
   TenantsClient,
   TpmPolicyClient,
+  UnsupportedSignatureAlgorithmError,
   UsersClient,
   VAULT_PASSKEY_RP_NAME,
   VaultPasskeyPrfUnsupportedError,
@@ -1874,4 +2025,3 @@ async function unlockWithXkey(fingerprints, win = window, timeoutMs = XKEY_UNLOC
   unlockVaultPasskey,
   unlockWithXkey
 });
-//# sourceMappingURL=index.cjs.map

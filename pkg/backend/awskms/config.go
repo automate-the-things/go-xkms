@@ -20,6 +20,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/jeremyhahn/go-xkms/internal/leaselock"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -76,6 +77,11 @@ type Config struct {
 	// If nil, a default memory-based tracker will be created.
 	// For production systems, provide a persistent tracker.
 	Tracker types.AEADSafetyTracker `yaml:"-" json:"-" mapstructure:"-"`
+
+	// Leases is the cluster lease service (go-qrdb's coordinator) that
+	// serializes a key's alias and metadata changes across the nodes sharing
+	// this KMS account and key store. If nil, a process mutex serializes them.
+	Leases leaselock.Leases `yaml:"-" json:"-" mapstructure:"-"`
 }
 
 // Validate checks if the configuration is valid and returns an error if not.

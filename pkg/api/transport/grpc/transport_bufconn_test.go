@@ -333,6 +333,14 @@ func (s *mockKeystoreServer) SignTCGCSR(_ context.Context, _ *pb.SignTCGCSRReque
 
 func (s *mockKeystoreServer) EnrollDevice(_ context.Context, _ *pb.EnrollDeviceRequest) (*pb.EnrollDeviceResponse, error) {
 	return &pb.EnrollDeviceResponse{
+		EnrollmentId:    "enrollment-1",
+		CredentialBlob:  []byte("cred-blob"),
+		EncryptedSecret: []byte("enc-secret"),
+	}, nil
+}
+
+func (s *mockKeystoreServer) CompleteDeviceEnrollment(_ context.Context, _ *pb.CompleteDeviceEnrollmentRequest) (*pb.CompleteDeviceEnrollmentResponse, error) {
+	return &pb.CompleteDeviceEnrollmentResponse{
 		IakCertDer:    []byte("iak-cert-der"),
 		IdevidCertDer: []byte("idevid-cert-der"),
 	}, nil
@@ -496,7 +504,7 @@ func (s *mockKeystoreServer) RetireKeyVersion(_ context.Context, req *pb.RetireK
 // RotateScopeKeys echoes the requested tenant with one rotated key.
 func (s *mockKeystoreServer) RotateScopeKeys(_ context.Context, req *pb.RotateScopeKeysRequest) (*pb.RotateScopeKeysResponse, error) {
 	return &pb.RotateScopeKeysResponse{
-		TenantId: req.GetTenantId(), Rotated: 1,
+		TenantId: "acme", Rotated: 1,
 		Results: []*pb.KeyRotationResult{{Backend: "software", KeyId: "signer", KeyVersion: 3}},
 	}, nil
 }
@@ -1038,7 +1046,19 @@ func TestEnrollDevice_Connected(t *testing.T) {
 
 	resp, err := tr.EnrollDevice(context.Background(), &transport.EnrollDeviceRequest{})
 	require.NoError(t, err)
+	assert.Equal(t, "enrollment-1", resp.EnrollmentID)
+}
+
+func TestCompleteDeviceEnrollment_Connected(t *testing.T) {
+	tr, cleanup := newBufconnTransport(t)
+	defer cleanup()
+
+	resp, err := tr.CompleteDeviceEnrollment(context.Background(), &transport.CompleteDeviceEnrollmentRequest{
+		EnrollmentID: "enrollment-1", ActivatedSecret: []byte("secret"),
+	})
+	require.NoError(t, err)
 	assert.NotEmpty(t, resp.IAKCertDER)
+	assert.NotEmpty(t, resp.IDevIDCertDER)
 }
 
 func TestListPIVSlots_Connected(t *testing.T) {

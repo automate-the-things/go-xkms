@@ -1,0 +1,1 @@
+- **Cross-tenant user create over gRPC (#2612)** — a gRPC `CreateUser` naming another tenant that go-qrdb refuses, a system-tenant admin's included, answers `PermissionDenied` instead of `Internal`, as REST answers 403.

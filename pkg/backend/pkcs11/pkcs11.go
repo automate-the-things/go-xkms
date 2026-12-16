@@ -29,11 +29,15 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/jeremyhahn/go-xkms/internal/keyslot"
+	"github.com/jeremyhahn/go-xkms/internal/kmsprovenance"
+	"github.com/jeremyhahn/go-xkms/internal/loginca"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/pivcert"
 	pivpkcs11 "github.com/jeremyhahn/go-xkms/pkg/pivcert/pkcs11"
+	"github.com/jeremyhahn/go-xkms/pkg/scope"
 	"github.com/jeremyhahn/go-xkms/pkg/storage/hardware"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/miekg/pkcs11"
@@ -150,6 +154,24 @@ func (b *Backend) Type() types.BackendType {
 // Config returns the PKCS#11 configuration.
 func (b *Backend) Config() *Config {
 	return b.config
+}
+
+// fixedKeySlot reports whether every key this backend generates lands in one
+// slot: a YubiKey PIV token configured with Config.Slot, which resolveKeyID
+// returns before any name-based ID. Such a backend holds one key, not one
+// key per name. Callers ask internal/keyslot.Fixed.
+func (b *Backend) fixedKeySlot() bool {
+	return b.config != nil && b.config.IsYubiKeyPIV() && b.config.Slot != nil
+}
+
+func init() {
+	keyslot.Register(func(provider any) (bool, bool) {
+		b, ok := provider.(*Backend)
+		if !ok {
+			return false, false
+		}
+		return b.fixedKeySlot(), true
+	})
 }
 
 // userPIN borrows the configured user PIN as a plain string, the shape
@@ -519,7 +541,7 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 				}
 			}
 
-			decodeKeyType(ka, ckULong(readAttrs[2].Value), string(readAttrs[1].Value))
+			decodeListedLabel(ka, ckULong(readAttrs[2].Value), string(readAttrs[1].Value))
 
 			// CKA_EXTRACTABLE and CKA_SENSITIVE are the token's own record of
 			// whether this key may ever be wrapped out and whether its value
@@ -1745,6 +1767,9 @@ func (b *Backend) Pool() *SessionPool {
 // SetSessionPool allows an external manager to inject a pre-created session pool.
 // This is the key integration point that eliminates the dual-init problem — the
 // PKCS#11 module manager can create a pool and share it with the backend.
+// The pool's slot is then the token of every key operation: KeyCustody,
+// DeriveKeyECDH and DeleteKey all run on its sessions, whatever slot the
+// configuration names.
 func (b *Backend) SetSessionPool(pool *SessionPool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -1990,10 +2015,36 @@ func (b *Backend) resolveKeyID(attrs *types.KeyAttributes) ([]byte, error) {
 // createKeyID generates a PKCS#11 object identifier for a key.
 // Format: {CN}.{algorithm}
 func createKeyID(attrs *types.KeyAttributes) string {
+	var id string
 	if attrs.KeyAlgorithm == x509.UnknownPublicKeyAlgorithm {
-		return fmt.Sprintf("%s.", attrs.CN)
+		id = fmt.Sprintf("%s.", attrs.CN)
+	} else {
+		id = fmt.Sprintf("%s.%s", attrs.CN, strings.ToLower(attrs.KeyAlgorithm.String()))
 	}
-	return fmt.Sprintf("%s.%s", attrs.CN, strings.ToLower(attrs.KeyAlgorithm.String()))
+	// Every tenant's login CA key has one CN, so its token ID carries its
+	// tenant: two tenants' login CA keys are two objects. Only that key
+	// takes the scoped ID; every other key keeps the unscoped ID. System
+	// keys are never scoped.
+	if loginca.IsKeyName(attrs.CN) && !scope.IsSystem(attrs.TenantID) {
+		id = tenantKeyIDPrefix + attrs.TenantID + "/" + id
+	}
+	return id
+}
+
+// tenantKeyIDPrefix opens the token ID (CKA_ID and CKA_LABEL) of a tenant's
+// login CA key: "tenant=<tenant>/<CN>.<algorithm>".
+const tenantKeyIDPrefix = "tenant="
+
+// decodeListedLabel fills ka from a listed key's CKA_KEY_TYPE and CKA_LABEL,
+// the tenant included.
+func decodeListedLabel(ka *types.KeyAttributes, keyType uint, label string) {
+	if rest, ok := strings.CutPrefix(label, tenantKeyIDPrefix); ok {
+		if tenant, name, found := strings.Cut(rest, "/"); found && tenant != "" {
+			ka.TenantID = tenant
+			label = name
+		}
+	}
+	decodeKeyType(ka, keyType, label)
 }
 
 // keyIDToCN recovers the common name from a PKCS#11 object label that
@@ -2083,6 +2134,18 @@ type pkcs11Ed25519Signer struct {
 	publicKeyBytes ed25519.PublicKey
 }
 
+// KeyStore names the store that holds the key, the PKCS#11 token, so pkg/image
+// (image.KMSSigner) accepts this signer as a KMS key.
+func (s *pkcs11Ed25519Signer) KeyStore() types.StoreType {
+	return types.StorePKCS11
+}
+
+// KMSKey returns the backend's proof of the store that holds the key,
+// with this signer as the one that signs (image.KMSSigner).
+func (s *pkcs11Ed25519Signer) KMSKey() kmsprovenance.Key {
+	return kmsprovenance.New(s.KeyStore(), s)
+}
+
 // Public returns the public key corresponding to the opaque private key. It
 // never touches the HSM: the key was read and validated once, when this
 // signer was constructed, so this is a pure accessor.
@@ -2100,10 +2163,10 @@ func (s *pkcs11Ed25519Signer) Sign(_ io.Reader, digest []byte, _ crypto.SignerOp
 
 	var signature []byte
 	err := s.pool.WithSession(func(session pkcs11.SessionHandle) error {
-		if err := s.pool.Ctx().SignInit(session, []*pkcs11.Mechanism{
+		if err := ctxSignInit(s.pool.Ctx(), session, []*pkcs11.Mechanism{
 			pkcs11.NewMechanism(CKM_EDDSA, nil),
 		}, s.privateHandle); err != nil {
-			return &errs.Wrapped{Msg: "pkcs11: Ed25519 SignInit", Err: err}
+			return signInitError("pkcs11: Ed25519 SignInit", err)
 		}
 
 		var err error
@@ -2131,6 +2194,18 @@ type pkcs11MLDSASigner struct {
 	family        *quantumFamily // the family whose mechanisms drive the token
 	publicKey     crypto.PublicKey
 	mu            sync.RWMutex
+}
+
+// KeyStore names the store that holds the key, the PKCS#11 token, so pkg/image
+// (image.KMSSigner) accepts this signer as a KMS key.
+func (s *pkcs11MLDSASigner) KeyStore() types.StoreType {
+	return types.StorePKCS11
+}
+
+// KMSKey returns the backend's proof of the store that holds the key,
+// with this signer as the one that signs (image.KMSSigner).
+func (s *pkcs11MLDSASigner) KMSKey() kmsprovenance.Key {
+	return kmsprovenance.New(s.KeyStore(), s)
 }
 
 // Public returns the public key corresponding to the opaque private key.
@@ -2180,10 +2255,10 @@ func (s *pkcs11MLDSASigner) Sign(_ io.Reader, digest []byte, _ crypto.SignerOpts
 
 	var signature []byte
 	err := s.pool.WithSession(func(session pkcs11.SessionHandle) error {
-		if err := s.pool.Ctx().SignInit(session, []*pkcs11.Mechanism{
+		if err := ctxSignInit(s.pool.Ctx(), session, []*pkcs11.Mechanism{
 			pkcs11.NewMechanism(s.family.operation, nil),
 		}, s.privateHandle); err != nil {
-			return &errs.Wrapped{Msg: fmt.Sprintf("pkcs11: %s SignInit", s.algorithm), Err: err}
+			return signInitError(fmt.Sprintf("pkcs11: %s SignInit", s.algorithm), err)
 		}
 
 		var err error
