@@ -172,7 +172,7 @@ func TestIntegrationImagesPushExportsTheContentTags(t *testing.T) {
 	defer cancel()
 	// -p prints make's database: the target-specific value as make read it.
 	cmd := exec.CommandContext(ctx, "make", "-p", "-n", "--no-print-directory", "-C", repoRoot, "help") // #nosec G204 -- a fixed target
-	stdin, err := cmd.StdinPipe() // held open: a read of it would wait
+	stdin, err := cmd.StdinPipe()                                                                       // held open: a read of it would wait
 	if err != nil {
 		t.Fatal(err)
 	}
