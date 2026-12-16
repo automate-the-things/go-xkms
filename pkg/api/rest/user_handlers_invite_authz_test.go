@@ -3,6 +3,7 @@ package rest
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -53,4 +54,48 @@ func TestHandleCreateUser_InviteDeniedIsForbidden(t *testing.T) {
 	r.ServeHTTP(rr, req)
 
 	assert.Equal(t, http.StatusForbidden, rr.Code, "body: %s", rr.Body.String())
+}
+
+// TestHandleCreateUser_CrossTenantDeniedIsForbidden: go-qrdb refuses a
+// caller, the system tenant included, creating a user in another tenant
+// with a *CrossTenantDeniedError, which it documents as 403 on REST. The
+// refusal is the caller's, not a server fault, so the handler answers 403,
+// not 500 (SPEC row hsm-device-protocol, #1573: found by the device node's
+// second-tenant case).
+func TestHandleCreateUser_CrossTenantDeniedIsForbidden(t *testing.T) {
+	calls := 0
+	users := &restMockUserClient{
+		createUser: func(_ context.Context, req *qrdbtransport.CreateUserRequest) (*qrdbtransport.User, error) {
+			calls++
+			return nil, fmt.Errorf("keystore: failed to create user: %w", &qrdbsdk.CrossTenantDeniedError{
+				IdentityTenantID:  qrdbsdk.SystemTenantID,
+				RequestedTenantID: req.TenantID,
+				Op:                "create user",
+			})
+		},
+	}
+	r := setupUserHandlerTest(t, users, &restMockRoleClient{})
+	// The target authorizer admits the create, so the users client's
+	// refusal is the one the handler maps.
+	svc, err := xkms.Get()
+	require.NoError(t, err)
+	svc.SetTenantTargetAuthorizer(restAdmitTargetAuthorizer{})
+
+	req := httptest.NewRequest(http.MethodPost, "/users/",
+		bytes.NewBufferString(`{"username":"device-b","without_email_login_key":true,"tenant_id":"tenant-b"}`))
+	req = req.WithContext(auth.WithIdentity(req.Context(),
+		&auth.Identity{Subject: "admin", TenantID: qrdbsdk.SystemTenantID}))
+	rr := httptest.NewRecorder()
+	r.ServeHTTP(rr, req)
+
+	require.Equal(t, 1, calls, "the users client must receive the create")
+	assert.Equal(t, http.StatusForbidden, rr.Code, "body: %s", rr.Body.String())
+	assert.NotContains(t, rr.Body.String(), "tenant-b", "the qrdb detail stays out of the response")
+}
+
+// restAdmitTargetAuthorizer admits every target-tenant decision.
+type restAdmitTargetAuthorizer struct{}
+
+func (restAdmitTargetAuthorizer) AuthorizeTenantTarget(context.Context, string, qrdbsdk.Permission) error {
+	return nil
 }

@@ -431,6 +431,11 @@ var (
 	// the CA had verified less than it did. Issuance refuses instead.
 	ErrTCGMandatoryExtension = errors.New("ca: mandatory tcg certificate extension could not be built")
 
+	// ErrTCGDuplicateExtension indicates a request extension carries the OID
+	// of an extension the CA writes itself. Issuance refuses rather than put
+	// two values under one OID in the certificate.
+	ErrTCGDuplicateExtension = errors.New("ca: request extension duplicates a tcg certificate extension")
+
 	// ErrTCGEKCertUntrusted indicates the endorsement key certificate could
 	// not be chained to a configured TPM-manufacturer trust anchor, or does
 	// not carry the tcg-kp-EKCertificate extended key usage (or the
@@ -463,6 +468,56 @@ var (
 	// Level 2 §8.3.1 requirement 3 requires in the LAK certificate's critical
 	// subjectAltName directoryName.
 	ErrTCGLAKDeviceAttributesRequired = errors.New("ca: LAK certificate request requires the TPM manufacturer, model and firmware version")
+
+	// ErrTCGEnrollmentNotFound is returned when an enrollment completion
+	// names no pending enrollment: the id is unknown, belongs to another
+	// tenant, or was already used (each enrollment completes at most once).
+	ErrTCGEnrollmentNotFound = errors.New("ca: tcg enrollment not found or already completed")
+
+	// ErrTCGEnrollmentExpired is returned when an enrollment completion
+	// arrives after the pending enrollment's deadline.
+	ErrTCGEnrollmentExpired = errors.New("ca: tcg enrollment expired")
+
+	// ErrTCGActivationSecretMismatch is returned when the secret a device
+	// presents is not the one TPM2_MakeCredential bound to its EK: the
+	// device did not prove possession of the EK.
+	ErrTCGActivationSecretMismatch = errors.New("ca: tcg activation secret does not match the credential challenge")
+
+	// ErrTCGActivationSecretRequired is returned when an enrollment
+	// completion carries no enrollment id or no activation secret.
+	ErrTCGActivationSecretRequired = errors.New("ca: tcg enrollment completion requires the enrollment id and the activated secret")
+
+	// ErrTCGEnrollmentLimit is returned when too many enrollments await
+	// their activation secret.
+	ErrTCGEnrollmentLimit = errors.New("ca: too many pending tcg enrollments")
+
+	// ErrTCGActivationRequired is returned by the direct TCG-CSR-IDEVID
+	// signing route: IAK and IDevID certificates are issued only after the
+	// device activates the credential challenge (TCG DevID v1.00 r12
+	// §6.1.2 step 9), so callers enroll and complete instead.
+	ErrTCGActivationRequired = errors.New("ca: tcg-csr-idevid signing requires credential activation; use device enrollment")
+
+	// ErrAKProfileRefused is returned when generic issuance names the
+	// tcg-ak or tcg-iak profile: an attestation key certificate is issued
+	// only through device enrollment, which proves the key is TPM-resident
+	// (owner ruling 2026, #3013).
+	ErrAKProfileRefused = errors.New("ca: attestation key profiles are issued only through device enrollment")
+	// ErrTCGAKResidencyRequired is returned when an AK certificate, which
+	// carries the tcg-cap-verifiedTPMResidency and
+	// tcg-cap-verifiedTPMRestricted policy OIDs, is requested without proof
+	// of TPM residency: a bare public key, no AK public area, or no EK
+	// certificate. TCG TPM 2.0 Keys for Device Identity and Attestation
+	// v1.00 r12 §4: "A CA MUST verify TPM residency of a key before signing
+	// a certificate that includes TCG OIDs described in section 8.2." The
+	// CA issues an AK certificate only through BeginAKActivation and
+	// CompleteAKActivation; nothing falls back to issuing without the OIDs.
+	ErrTCGAKResidencyRequired = errors.New("ca: ak certificate requires tpm residency proof by credential activation against a verified ek")
+
+	// ErrTCGAKNotRestrictedSigning is returned when the AK public area is
+	// not a restricted signing key with fixedTPM and fixedParent set, the
+	// attributes the tcg-cap-verifiedTPMRestricted and
+	// tcg-cap-verifiedTPMResidency OIDs assert.
+	ErrTCGAKNotRestrictedSigning = errors.New("ca: ak public area is not a restricted signing key with fixedTPM and fixedParent")
 )
 
 // FIDO2 attestation errors indicate that a certificate signing request cannot

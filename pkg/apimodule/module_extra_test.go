@@ -82,6 +82,8 @@ func TestModule_PublicGRPCMethods(t *testing.T) {
 	want := []string{
 		"/xkms.v1.KeystoreService/Health",
 		"/xkms.v1.KeystoreService/Algorithms",
+		"/xkms.v1.KeystoreService/BeginAuthentication",
+		"/xkms.v1.KeystoreService/FinishAuthentication",
 	}
 	assert.Equal(t, want, got)
 }

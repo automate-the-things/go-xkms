@@ -50,6 +50,6 @@ These are not GCM, but they come up in the same suite.
 
 - The `pkg/testing/pkcs11test` oracle, its other mock mechanisms, and `pkg/pkcs11`: see
   [README.md](README.md).
-- The xkey module, including `xkey/pkg/nativemsg/crypto.go`: see [xkey.md](xkey.md).
+- The xkey module, including `go-xkey/pkg/nativemsg/crypto.go`: see [xkey.md](xkey.md).
 - `pkg/acme`.
 - SHA-1 refusals inside go-qrdb.

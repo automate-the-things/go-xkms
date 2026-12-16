@@ -485,6 +485,10 @@ func (m *mockBackendsClient) EnrollDevice(ctx context.Context, req *transport.En
 	return nil, nil
 }
 
+func (m *mockBackendsClient) CompleteDeviceEnrollment(ctx context.Context, req *transport.CompleteDeviceEnrollmentRequest) (*transport.CompleteDeviceEnrollmentResponse, error) {
+	return nil, nil
+}
+
 func (m *mockBackendsClient) IssueLAKCertificate(ctx context.Context, req *transport.IssueLAKCertificateRequest) (*transport.IssueLAKCertificateResponse, error) {
 	return nil, nil
 }
@@ -1128,6 +1132,14 @@ func (m *mockBackendsClient) DeleteTenant(_ context.Context, _ string) error {
 	return nil
 }
 
+func (m *mockBackendsClient) PairDevice(_ context.Context, _ *transport.PairDeviceRequest) (*transport.PairDeviceResponse, error) {
+	return nil, nil
+}
+
+func (m *mockBackendsClient) RevokeDevice(_ context.Context, _ string) error {
+	return nil
+}
+
 func (m *mockBackendsClient) UpdateTenantEntitlements(_ context.Context, _ *transport.UpdateTenantEntitlementsRequest) (*transport.UpdateTenantEntitlementsResponse, error) {
 	return nil, nil
 }
@@ -1214,5 +1226,9 @@ func (*mockBackendsClient) DeleteAttestationReferenceValues(context.Context, *tr
 	return nil
 }
 func (*mockBackendsClient) AppraiseAttestationQuote(context.Context, *transport.AppraiseAttestationQuoteRequest) (*transport.AttestationResult, error) {
+	return nil, nil
+}
+
+func (*mockBackendsClient) SignReleaseCoRIM(context.Context, *transport.SignReleaseCoRIMRequest) (*transport.SignReleaseCoRIMResponse, error) {
 	return nil, nil
 }

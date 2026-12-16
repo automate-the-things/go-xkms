@@ -188,33 +188,35 @@ func Permissions() map[string]qrdbsdk.Permission {
 // pin the constant a call site names *and* the string that constant carries.
 func Constants() map[string]string {
 	return map[string]string{
-		"ResourceKeys":            auth.ResourceKeys,
-		"ResourceCerts":           auth.ResourceCerts,
-		"ResourceBackends":        auth.ResourceBackends,
-		"ResourceUsers":           auth.ResourceUsers,
-		"ResourceRoles":           auth.ResourceRoles,
-		"ResourceTenants":         auth.ResourceTenants,
-		"ResourceAudit":           auth.ResourceAudit,
-		"ResourceAdmin":           auth.ResourceAdmin,
-		"ResourceSeal":            auth.ResourceSeal,
-		"ResourceBarrier":         auth.ResourceBarrier,
-		"ResourcePIV":             auth.ResourcePIV,
-		"ResourceSSH":             auth.ResourceSSH,
-		"ResourcePasswords":       auth.ResourcePasswords,
-		"ResourcePIN":             auth.ResourcePIN,
-		"ResourceTenantBarrier":   auth.ResourceTenantBarrier,
-		"ResourceCeremony":        auth.ResourceCeremony,
-		"ResourceCredentials":     auth.ResourceCredentials,
-		"ResourceACMEAccounts":    auth.ResourceACMEAccounts,
-		"ResourceACMEOrders":      auth.ResourceACMEOrders,
-		"ResourceACMEEAB":         auth.ResourceACMEEAB,
-		"ResourceCA":              auth.ResourceCA,
-		"ResourceBootstrap":       auth.ResourceBootstrap,
-		"ResourceTPMPolicy":       auth.ResourceTPMPolicy,
-		"ResourcePeerAttestation": auth.ResourcePeerAttestation,
-		"ResourceOIDCCredentials": auth.ResourceOIDCCredentials,
-		"ResourceBackup":          auth.ResourceBackup,
-		"ResourceTrustRoots":      auth.ResourceTrustRoots,
+		"ResourceKeys":             auth.ResourceKeys,
+		"ResourceCerts":            auth.ResourceCerts,
+		"ResourceBackends":         auth.ResourceBackends,
+		"ResourceUsers":            auth.ResourceUsers,
+		"ResourceRoles":            auth.ResourceRoles,
+		"ResourceTenants":          auth.ResourceTenants,
+		"ResourceAudit":            auth.ResourceAudit,
+		"ResourceAdmin":            auth.ResourceAdmin,
+		"ResourceSeal":             auth.ResourceSeal,
+		"ResourceBarrier":          auth.ResourceBarrier,
+		"ResourcePIV":              auth.ResourcePIV,
+		"ResourceSSH":              auth.ResourceSSH,
+		"ResourcePasswords":        auth.ResourcePasswords,
+		"ResourcePIN":              auth.ResourcePIN,
+		"ResourceTenantBarrier":    auth.ResourceTenantBarrier,
+		"ResourceCeremony":         auth.ResourceCeremony,
+		"ResourceCredentials":      auth.ResourceCredentials,
+		"ResourceACMEAccounts":     auth.ResourceACMEAccounts,
+		"ResourceACMEOrders":       auth.ResourceACMEOrders,
+		"ResourceACMEEAB":          auth.ResourceACMEEAB,
+		"ResourceACMEEndorsements": auth.ResourceACMEEndorsements,
+		"ResourceCA":               auth.ResourceCA,
+		"ResourceBootstrap":        auth.ResourceBootstrap,
+		"ResourceTPMPolicy":        auth.ResourceTPMPolicy,
+		"ResourcePeerAttestation":  auth.ResourcePeerAttestation,
+		"ResourceOIDCCredentials":  auth.ResourceOIDCCredentials,
+		"ResourceBackup":           auth.ResourceBackup,
+		"ResourceTrustRoots":       auth.ResourceTrustRoots,
+		"ResourceDevice":           auth.ResourceDevice,
 
 		"ResourceAttestationEndorsements":    auth.ResourceAttestationEndorsements,
 		"ResourceAttestationReferenceValues": auth.ResourceAttestationReferenceValues,
@@ -239,6 +241,9 @@ func Constants() map[string]string {
 		"ActionIssue":              auth.ActionIssue,
 		"ActionEnroll":             auth.ActionEnroll,
 		"ActionRevoke":             auth.ActionRevoke,
+		"ActionPair":               auth.ActionPair,
+		"ActionShare":              auth.ActionShare,
+		"ActionSync":               auth.ActionSync,
 		"ActionRead":               auth.ActionRead,
 		"ActionUpdate":             auth.ActionUpdate,
 		"ActionSetEntitlements":    auth.ActionSetEntitlements,
@@ -276,6 +281,7 @@ func Constants() map[string]string {
 		"ActionUnlock":             auth.ActionUnlock,
 		"ActionToken":              auth.ActionToken,
 		"ActionRestore":            auth.ActionRestore,
+		"ActionApprove":            auth.ActionApprove,
 	}
 }
 
@@ -603,7 +609,13 @@ func (e *MapEntryError) Error() string {
 // *RawLiteralError. This is the table counterpart of Scan's call-site
 // scanning, for the one transport (MCP) that declares its whole permission
 // table as data rather than a sequence of gate calls.
-func ScanMap(dir, varName, register string) ([]MapSite, error) {
+//
+// permRegister names a second registration function whose first argument
+// is a go-qrdb permission (pkg/api/mcp's handlePermission): it resolves as
+// Scan resolves a Seam with Permission set, so the argument must be a
+// qrdbsdk.Permission* constant Permissions lists, and anything else is
+// rejected. An empty register or permRegister scans no entry of that kind.
+func ScanMap(dir, varName, register, permRegister string) ([]MapSite, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, &ParseError{File: dir, Err: err}
@@ -673,7 +685,22 @@ func ScanMap(dir, varName, register string) ([]MapSite, error) {
 		if !ok {
 			return nil, &MapEntryError{Pos: position(fset, kv.Value.Pos()), Msg: fmt.Sprintf("value for key %q is not a registration call", key)}
 		}
-		if fun, ok := call.Fun.(*ast.Ident); !ok || fun.Name != register {
+		fun, ok := call.Fun.(*ast.Ident)
+		if !ok {
+			continue
+		}
+		if permRegister != "" && fun.Name == permRegister {
+			if len(call.Args) < 1 {
+				return nil, &MapEntryError{Pos: position(fset, kv.Value.Pos()), Msg: fmt.Sprintf("value for key %q does not pass %s a permission", key, permRegister)}
+			}
+			resource, action, err := resolvePermission(fset, call.Args[0])
+			if err != nil {
+				return nil, err
+			}
+			sites = append(sites, MapSite{Key: key, Resource: resource, Action: action, Pos: position(fset, kv.Value.Pos())})
+			continue
+		}
+		if register == "" || fun.Name != register {
 			continue
 		}
 		if len(call.Args) < 2 {

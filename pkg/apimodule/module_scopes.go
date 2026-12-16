@@ -154,6 +154,10 @@ func selfScopedPermissions() []qrdbsdk.Permission {
 		qrdbsdk.Permission(auth.ResourceAttestationSigningKeys + ":" + auth.ActionGet),
 		qrdbsdk.Permission(auth.ResourceAttestationSigningKeys + ":" + auth.ActionList),
 
+		// attestation_signing_keys:sign signs a CoRIM with the key resolved
+		// for one of the caller's own tenant's repositories (pkg/xkms
+		// SignReleaseCoRIM), bound like bind; xkms owns this name too.
+		qrdbsdk.Permission(auth.ResourceAttestationSigningKeys + ":" + auth.ActionSign),
 		// attestation_endorsements:*, attestation_reference_values:* and
 		// attestation_verifier:verify are the attestation Verifier's verbs
 		// (pkg/attestation/appraisal, go-xkms#1660): storing, reading,
@@ -176,6 +180,14 @@ func selfScopedPermissions() []qrdbsdk.Permission {
 		// like qrdb's own passwords:* verbs. qrdb does not declare this
 		// name; xkms owns it.
 		qrdbsdk.Permission(auth.ResourcePasswords + ":" + auth.ActionAdministerShared),
+
+		// acme_endorsements:approve is the endorse permission (go-xkms#2616):
+		// approving a device's endorse-01 request in the tenant the approve
+		// route reaches. The handler refuses a tenant other than the
+		// caller's own unless the caller is a system-tenant identity, like
+		// qrdb's own acme_eab:create, which is ScopeSelf. qrdb does not
+		// declare this name; xkms owns it.
+		qrdbsdk.Permission(auth.ResourceACMEEndorsements + ":" + auth.ActionApprove),
 	}
 }
 

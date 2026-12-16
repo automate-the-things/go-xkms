@@ -166,9 +166,22 @@ func (ca *CA) IssueEKCertificate(ctx context.Context, request *CertificateReques
 		extraExtensions = append(extraExtensions, issuerKeyStoreExt)
 	}
 
+	// The caller's own extensions (an endorsement record, say) ride after the
+	// CA's. One that reuses an OID the CA wrote above is refused: the
+	// certificate would carry two values under one OID.
+	for _, ext := range request.ExtraExtensions {
+		for _, own := range extraExtensions {
+			if ext.Id.Equal(own.Id) {
+				return nil, &errs.Detail{Err: ErrTCGDuplicateExtension, Detail: ext.Id.String()}
+			}
+		}
+	}
+	extraExtensions = append(extraExtensions, request.ExtraExtensions...)
+
 	// Issue the EK certificate per the TCG EK Credential Profile. The profile
-	// owns the key usage (KeyEncipherment: an endorsement key is an encryption
-	// key) and the extended key usage; the TCG device attributes assembled
+	// owns the key usage (keyAgreement for an ECC EK, keyEncipherment for an RSA
+	// EK, §3.2.15) and the extended key usage (tcg-kp-EKCertificate only,
+	// §3.2.16); the TCG device attributes assembled
 	// above ride along as caller extensions.
 	//
 	// NotBefore is backdated by 1 minute to handle clock skew between server
@@ -211,13 +224,35 @@ func (ca *CA) IssueEKCertificate(ctx context.Context, request *CertificateReques
 	return cert, nil
 }
 
-// IssueAKCertificate issues an Attestation Key certificate per TCG specifications.
+// IssueAKCertificate is the direct AK certificate route: a bare public key
+// with no proof that it is resident in a TPM. It is refused with
+// ErrTCGAKResidencyRequired. An AK certificate carries the
+// tcg-cap-verifiedTPMResidency and tcg-cap-verifiedTPMRestricted policy
+// OIDs, and TCG TPM 2.0 Keys for Device Identity and Attestation v1.00 r12
+// §4 lets a CA sign one only after it verified TPM residency of the key:
+// callers use BeginAKActivation and CompleteAKActivation, which issue only
+// after a credential-activation challenge against a verified EK succeeds.
+// Nothing falls back to issuing the certificate without the OIDs.
+//
+// Returns ErrNotInitialized if the CA has not been initialized.
+//
+// Thread-safe: Yes
+func (ca *CA) IssueAKCertificate(_ context.Context, _ *CertificateRequest, _ crypto.PublicKey) (*x509.Certificate, error) {
+	if !ca.initialized.Load() {
+		return nil, ErrNotInitialized
+	}
+	return nil, ErrTCGAKResidencyRequired
+}
+
+// issueAKCertificate signs and stores an Attestation Key certificate per TCG
+// specifications. It runs only after TPM residency of pubKey was proven by
+// credential activation (CompleteAKActivation).
 //
 // Per TCG TPM 2.0 Keys for Device Identity and Attestation:
 //   - AK certificates include TPM-specific policy OIDs
 //   - NotAfter SHOULD use 99991231235959Z for indefinite validity
 //   - Key usage is limited to digital signature (attestation, quotes)
-func (ca *CA) IssueAKCertificate(ctx context.Context, request *CertificateRequest, pubKey crypto.PublicKey) (*x509.Certificate, error) {
+func (ca *CA) issueAKCertificate(ctx context.Context, request *CertificateRequest, pubKey crypto.PublicKey) (*x509.Certificate, error) {
 	if !ca.initialized.Load() {
 		return nil, ErrNotInitialized
 	}
@@ -333,6 +368,26 @@ func (ca *CA) IAKCertificate(ctx context.Context, model, serial string) (*x509.C
 	return cert, nil
 }
 
+// verifyTCGCSRIDevIDSignature verifies the TCG-CSR-IDEVID's signature by
+// the IDevID key, trying each signature algorithm a TCG CSR may carry, and
+// returns the IDevID public key and the unpacked CSR.
+func verifyTCGCSRIDevIDSignature(tcgCSR *tpm2.TCG_CSR_IDEVID) (crypto.PublicKey, *tpm2.UNPACKED_TCG_CSR_IDEVID, error) {
+	sigAlgos := []x509.SignatureAlgorithm{
+		x509.SHA256WithRSAPSS,
+		x509.ECDSAWithSHA256,
+	}
+
+	var err error
+	for _, sigAlgo := range sigAlgos {
+		pubKey, unpacked, verifyErr := tpm2.VerifyTCG_CSR_IDevID_Stateless(tcgCSR, sigAlgo)
+		if verifyErr == nil {
+			return pubKey, unpacked, nil
+		}
+		err = verifyErr
+	}
+	return nil, nil, &errs.Detail{Err: ErrTCGCSRVerificationFailed, Detail: fmt.Sprintf("%v", err)}
+}
+
 // SignTCGCSRIDevID verifies and signs a TCG-CSR-IDEVID for device identity enrollment.
 //
 // This method:
@@ -343,6 +398,12 @@ func (ca *CA) IAKCertificate(ctx context.Context, model, serial string) (*x509.C
 //     name replaced -- so that it is stored apart from the IDevID record
 //  4. Issues an IDevID certificate with permanent identifier extension
 //     under the request subject, unchanged
+//
+// It does not run credential activation. TCG DevID v1.00 r12 §6.1.2 step 9
+// issues only after the activation secret returns, so callers reach this
+// only once the device has activated the credential challenge: the ACME
+// enroll-01 finalizer after TPM2_ActivateCredential, and
+// CompleteDeviceEnrollment after the secret verifies.
 func (ca *CA) SignTCGCSRIDevID(
 	ctx context.Context,
 	tcgCSR *tpm2.TCG_CSR_IDEVID,
@@ -355,23 +416,9 @@ func (ca *CA) SignTCGCSRIDevID(
 		return nil, nil, ErrInvalidCSR
 	}
 
-	// Verify the TCG-CSR-IDEVID - try multiple signature algorithms
-	var pubKey crypto.PublicKey
-	var unpacked *tpm2.UNPACKED_TCG_CSR_IDEVID
-
-	sigAlgos := []x509.SignatureAlgorithm{
-		x509.SHA256WithRSAPSS,
-		x509.ECDSAWithSHA256,
-	}
-
-	for _, sigAlgo := range sigAlgos {
-		pubKey, unpacked, err = tpm2.VerifyTCG_CSR_IDevID_Stateless(tcgCSR, sigAlgo)
-		if err == nil {
-			break
-		}
-	}
+	pubKey, unpacked, err := verifyTCGCSRIDevIDSignature(tcgCSR)
 	if err != nil {
-		return nil, nil, &errs.Detail{Err: ErrTCGCSRVerificationFailed, Detail: fmt.Sprintf("%v", err)}
+		return nil, nil, err
 	}
 
 	// The same gate the generic CSR carrier answers to.

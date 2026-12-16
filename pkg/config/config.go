@@ -56,6 +56,7 @@ type Config struct {
 	Bootstrap   BootstrapConfig           `yaml:"bootstrap"`
 	Barrier     BarrierConfig             `yaml:"barrier"`
 	PIN         PINConfig                 `yaml:"pin"`
+	BackendPIN  BackendPINConfig          `yaml:"backend_pin"`
 	Credentials CredentialsConfig         `yaml:"credentials"`
 	CA          *ca.MultiIdentityCAConfig `yaml:"ca,omitempty"`
 	ACME        *ACMEConfig               `yaml:"acme,omitempty"`
@@ -566,6 +567,11 @@ type WebAuthnConfig struct {
 	// user-creation path enroll their first passkey; only implicit account
 	// creation is withheld.
 	AllowPublicRegistration *bool `yaml:"allow_public_registration,omitempty"`
+
+	// TenantHosts maps a request host (no port) to the tenant whose relying
+	// party serves logins on it. Each host must be an RP origin host; a login
+	// naming another tenant on a mapped host is decoyed.
+	TenantHosts map[string]string `yaml:"tenant_hosts,omitempty"`
 
 	// JWT settings for token generation after successful authentication
 	JWTKeyID     string   `yaml:"jwt_key_id"`     // Key ID in xkms for JWT signing
@@ -1521,6 +1527,10 @@ func (c *Config) ComplianceGaps() []string {
 
 // Validate checks if the configuration is valid
 func (c *Config) Validate() error {
+	if err := c.BackendPIN.Validate(); err != nil {
+		return err
+	}
+
 	// Validate the datastore first: several later checks (network serving,
 	// the credentials "barrier" seal strategy, clustering) read
 	// c.Datastore.Mode and need it already defaulted.

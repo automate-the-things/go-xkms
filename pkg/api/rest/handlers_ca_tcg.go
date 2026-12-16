@@ -38,6 +38,10 @@ type tcgCAServicer interface {
 	// EnrollDevice performs full TCG device enrollment with credential activation challenge.
 	EnrollDevice(ctx context.Context, req *transport.EnrollDeviceRequest) (*transport.EnrollDeviceResponse, error)
 
+	// CompleteDeviceEnrollment checks the activated secret and only then
+	// issues the IAK and IDevID certificates.
+	CompleteDeviceEnrollment(ctx context.Context, req *transport.CompleteDeviceEnrollmentRequest) (*transport.CompleteDeviceEnrollmentResponse, error)
+
 	// IssueLAKCertificate issues a Local Attestation Key certificate in the
 	// WebAuthn Level 2 §8.3.1 profile (go-xkms#715).
 	IssueLAKCertificate(ctx context.Context, req *transport.IssueLAKCertificateRequest) (*transport.IssueLAKCertificateResponse, error)
@@ -45,15 +49,18 @@ type tcgCAServicer interface {
 
 // Typed errors for TCG CA handlers.
 var (
-	ErrMissingEKPublicKey    = &tcgCAError{"missing EK public key"}
-	ErrMissingPublicKey      = &tcgCAError{"missing public key"}
-	ErrMissingTCGCSR         = &tcgCAError{"missing TCG CSR data"}
-	ErrMissingPackedCSR      = &tcgCAError{"missing packed CSR data"}
-	ErrTCGCANotSupported     = &tcgCAError{"CA does not support TCG operations"}
-	ErrMissingIAKCertificate = &tcgCAError{"missing IAK certificate"}
-	ErrMissingCertifyInfo    = &tcgCAError{"missing TPM2_Certify evidence (certify info and signature)"}
-	ErrMissingLAKPublicArea  = &tcgCAError{"missing LAK public area"}
-	ErrMissingTPMDeviceInfo  = &tcgCAError{"missing TPM manufacturer, model or firmware version"}
+	ErrMissingEKPublicKey = &tcgCAError{"missing EK public key"}
+	ErrMissingPublicKey   = &tcgCAError{"missing public key"}
+	ErrMissingTCGCSR      = &tcgCAError{"missing TCG CSR data"}
+	ErrMissingPackedCSR   = &tcgCAError{"missing packed CSR data"}
+
+	ErrMissingEnrollmentID    = &tcgCAError{"missing enrollment id"}
+	ErrMissingActivatedSecret = &tcgCAError{"missing activated secret"}
+	ErrTCGCANotSupported      = &tcgCAError{"CA does not support TCG operations"}
+	ErrMissingIAKCertificate  = &tcgCAError{"missing IAK certificate"}
+	ErrMissingCertifyInfo     = &tcgCAError{"missing TPM2_Certify evidence (certify info and signature)"}
+	ErrMissingLAKPublicArea   = &tcgCAError{"missing LAK public area"}
+	ErrMissingTPMDeviceInfo   = &tcgCAError{"missing TPM manufacturer, model or firmware version"}
 )
 
 // tcgCAError is a typed error for TCG CA handler validation failures.
@@ -107,46 +114,47 @@ func (h *CAHandlers) HandleIssueEKCertificate(w http.ResponseWriter, r *http.Req
 	writeJSON(w, resp, http.StatusCreated)
 }
 
-// HandleIssueAKCertificate issues an Attestation Key certificate for a TPM.
-// POST /api/v1/ca/tcg/ak
-func (h *CAHandlers) HandleIssueAKCertificate(w http.ResponseWriter, r *http.Request) {
-	tcg, ok := h.ca.(tcgCAServicer)
-	if !ok {
-		writeError(w, ErrTCGCANotSupported, http.StatusNotImplemented)
-		return
-	}
-
-	var req transport.IssueAKCertificateRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, ErrInvalidRequest, http.StatusBadRequest)
-		return
-	}
-
-	if req.CommonName == "" {
-		writeError(w, ErrMissingCommonName, http.StatusBadRequest)
-		return
-	}
-
-	if len(req.PublicKey) == 0 {
-		writeError(w, ErrMissingPublicKey, http.StatusBadRequest)
-		return
-	}
-
-	resp, err := tcg.IssueAKCertificate(r.Context(), &req)
-	if err != nil {
-		h.logger.Warn("ca: issue AK certificate failed",
-			slog.String("common_name", req.CommonName),
-			slog.String("error", err.Error()))
-		writeError(w, err, mapCAError(err))
-		return
-	}
-
-	h.logger.Info("ca: AK certificate issued",
-		slog.String("common_name", req.CommonName),
-		slog.String("serial", resp.SerialNumber))
-
-	writeJSON(w, resp, http.StatusCreated)
-}
+// Disabled by owner ruling 2026: the standalone AK certificate command issues without TPM-residency proof (#3013).
+// // HandleIssueAKCertificate issues an Attestation Key certificate for a TPM.
+// // POST /api/v1/ca/tcg/ak
+// func (h *CAHandlers) HandleIssueAKCertificate(w http.ResponseWriter, r *http.Request) {
+//	tcg, ok := h.ca.(tcgCAServicer)
+//	if !ok {
+//		writeError(w, ErrTCGCANotSupported, http.StatusNotImplemented)
+//		return
+//	}
+//
+//	var req transport.IssueAKCertificateRequest
+//	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+//		writeError(w, ErrInvalidRequest, http.StatusBadRequest)
+//		return
+//	}
+//
+//	if req.CommonName == "" {
+//		writeError(w, ErrMissingCommonName, http.StatusBadRequest)
+//		return
+//	}
+//
+//	if len(req.PublicKey) == 0 {
+//		writeError(w, ErrMissingPublicKey, http.StatusBadRequest)
+//		return
+//	}
+//
+//	resp, err := tcg.IssueAKCertificate(r.Context(), &req)
+//	if err != nil {
+//		h.logger.Warn("ca: issue AK certificate failed",
+//			slog.String("common_name", req.CommonName),
+//			slog.String("error", err.Error()))
+//		writeError(w, err, mapCAError(err))
+//		return
+//	}
+//
+//	h.logger.Info("ca: AK certificate issued",
+//		slog.String("common_name", req.CommonName),
+//		slog.String("serial", resp.SerialNumber))
+//
+//	writeJSON(w, resp, http.StatusCreated)
+// }
 
 // HandleSignTCGCSR signs a TCG-CSR-IDEVID and returns IAK and IDevID certificates.
 // POST /api/v1/ca/tcg/sign-csr
@@ -223,8 +231,47 @@ func (h *CAHandlers) HandleEnrollDevice(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	h.logger.Info("ca: device enrolled",
+	h.logger.Info("ca: device enrollment challenge issued",
 		slog.String("common_name", req.CommonName))
+
+	writeJSON(w, resp, http.StatusCreated)
+}
+
+// HandleCompleteDeviceEnrollment presents the activated secret for a
+// pending enrollment and returns the IAK and IDevID certificates.
+// POST /api/v1/ca/tcg/enroll/complete
+func (h *CAHandlers) HandleCompleteDeviceEnrollment(w http.ResponseWriter, r *http.Request) {
+	tcg, ok := h.ca.(tcgCAServicer)
+	if !ok {
+		writeError(w, ErrTCGCANotSupported, http.StatusNotImplemented)
+		return
+	}
+
+	var req transport.CompleteDeviceEnrollmentRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, ErrInvalidRequest, http.StatusBadRequest)
+		return
+	}
+
+	if req.EnrollmentID == "" {
+		writeError(w, ErrMissingEnrollmentID, http.StatusBadRequest)
+		return
+	}
+
+	if len(req.ActivatedSecret) == 0 {
+		writeError(w, ErrMissingActivatedSecret, http.StatusBadRequest)
+		return
+	}
+
+	resp, err := tcg.CompleteDeviceEnrollment(r.Context(), &req)
+	if err != nil {
+		h.logger.Warn("ca: complete device enrollment failed",
+			slog.String("error", err.Error()))
+		writeError(w, err, mapCAError(err))
+		return
+	}
+
+	h.logger.Info("ca: device enrolled")
 
 	writeJSON(w, resp, http.StatusCreated)
 }

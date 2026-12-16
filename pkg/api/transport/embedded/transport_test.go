@@ -438,6 +438,13 @@ func (m *mockService) EnrollDevice(_ context.Context, _ *transport.EnrollDeviceR
 	return &transport.EnrollDeviceResponse{}, nil
 }
 
+func (m *mockService) CompleteDeviceEnrollment(_ context.Context, _ *transport.CompleteDeviceEnrollmentRequest) (*transport.CompleteDeviceEnrollmentResponse, error) {
+	if m.shouldFail {
+		return nil, errMock
+	}
+	return &transport.CompleteDeviceEnrollmentResponse{}, nil
+}
+
 func (m *mockService) IssueLAKCertificate(_ context.Context, _ *transport.IssueLAKCertificateRequest) (*transport.IssueLAKCertificateResponse, error) {
 	if m.shouldFail {
 		return nil, errMock
@@ -974,6 +981,14 @@ func (m *mockService) DeleteTenant(_ context.Context, _ string) error {
 	if m.shouldFail {
 		return errMock
 	}
+	return nil
+}
+
+func (m *mockService) PairDevice(_ context.Context, _ *transport.PairDeviceRequest) (*transport.PairDeviceResponse, error) {
+	return nil, nil
+}
+
+func (m *mockService) RevokeDevice(_ context.Context, _ string) error {
 	return nil
 }
 

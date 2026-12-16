@@ -39,9 +39,9 @@ package auth
 //
 // Where go-qrdb's SDK re-exports a permission, the gate names the
 // qrdbsdk.Permission* constant instead of a pair from this file, so the name
-// is go-qrdb's own: the REST and gRPC users:* gates do so far.
-// ResourceUsers and ResourceRoles stay until the MCP and ACME admin gates
-// move to the SDK constants as well.
+// is go-qrdb's own: the REST, gRPC and MCP users:* gates do so far.
+// ResourceUsers and ResourceRoles stay until the ACME admin gates move to
+// the SDK constants as well.
 const (
 	// Resources.
 	ResourceKeys     = "keys"
@@ -123,6 +123,18 @@ const (
 	ResourceACMEOrders   = "acme_orders"
 	ResourceACMEEAB      = "acme_eab"
 
+	// ResourceACMEEndorsements is the endorse-01 admin approval
+	// (pkg/acme/admin ApproveTenantEndorsement, go-xkms#2616): approving the
+	// endorsement request a device shows in its QR code, or accepting a
+	// bootstrapped node's EK trust-on-first-use, so the tenant's CA issues
+	// that EK a certificate naming the approving admin. Who may endorse is
+	// acme_endorsements:approve (ActionApprove), apart from acme_eab:create:
+	// minting an account binding is not endorsing a device. go-qrdb's
+	// canonical registry has no endorse permission, so xkms owns the name,
+	// registers it in go-qrdb's registry and declares its tenancy scope
+	// (pkg/apimodule/module_scopes.go); qrdbsdk.Authorizer checks it.
+	ResourceACMEEndorsements = "acme_endorsements"
+
 	// ResourceCA is certificate-authority hierarchy lifecycle: creating a
 	// root or intermediate CA, reading and listing the hierarchy, changing a
 	// CA's status, and selecting the default issuing CA. It is deliberately
@@ -169,6 +181,13 @@ const (
 	// declares and registers them (pkg/apimodule/module_grants.go). Both act
 	// on process-wide state, so they are cross-scoped like trust_roots.
 	ResourceTrust = "trust"
+
+	// ResourceDevice is the paired-device registry (pkg/devicereg) and its
+	// sharing. One permission family governs pairing, revoking, sharing and
+	// syncing a paired device. go-qrdb (v0.58.7-alpha) declares the family's
+	// ScopeSelf scope; xkms registers the names and declares their duty
+	// (pkg/apimodule/module_grants.go).
+	ResourceDevice = "device"
 
 	// ResourceBackup is whole-node backup and restore: capturing shard
 	// snapshots of the embedded go-qrdb node's replicated state, listing and
@@ -237,6 +256,18 @@ const (
 	// by trust_roots:import, which takes a root the caller supplies.
 	ActionPublishDANE   = "publish_dane"
 	ActionAutoImportAIA = "auto_import_aia"
+
+	// Device actions (ResourceDevice), with ActionRevoke. ActionPair adds a
+	// device record; ActionShare grants another identity use of a paired
+	// device; ActionSync distributes the device record and its policy.
+	ActionPair  = "pair"
+	ActionShare = "share"
+	ActionSync  = "sync"
+
+	// ActionApprove records the caller's approval of a request another party
+	// made: acme_endorsements:approve is an admin's endorsement of the device
+	// whose endorse-01 request it approves (ResourceACMEEndorsements).
+	ActionApprove = "approve"
 
 	// ActionToken reads a credential's current access token
 	// (oidc_credentials:token). It is the secret-bearing read, distinct

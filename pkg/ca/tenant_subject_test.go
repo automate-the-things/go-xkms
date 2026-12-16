@@ -189,7 +189,7 @@ func TestIssueAKCertificate_StampsTheTenantOverTheRequestsOrganizationalUnit(t *
 	request := createTestCertRequest(t, signerKey, createSelfSignedCACert(t, signerKey))
 	request.Subject.OrganizationalUnit = "another-tenant"
 
-	cert, err := ca.IssueAKCertificate(context.Background(), request, generateTestECDSAKey(t).Public())
+	cert, err := ca.issueAKCertificate(context.Background(), request, generateTestECDSAKey(t).Public())
 	require.NoError(t, err)
 	requireTenant(t, cert, testTenant)
 }
@@ -200,7 +200,7 @@ func TestIssueAKCertificate_RefusesARequestWithoutATenant(t *testing.T) {
 	request := createTestCertRequest(t, signerKey, createSelfSignedCACert(t, signerKey))
 	request.TenantID = ""
 
-	_, err := ca.IssueAKCertificate(context.Background(), request, generateTestECDSAKey(t).Public())
+	_, err := ca.issueAKCertificate(context.Background(), request, generateTestECDSAKey(t).Public())
 	require.ErrorIs(t, err, ErrTenantRequired)
 }
 
