@@ -22,7 +22,14 @@
 // policy must not allow debugging, the report must come from the reference
 // VMPL, its REPORTED_TCB must be at or above the reference floor in every
 // SPL, its launch measurement must be a reference one and its HOST_DATA the
-// reference's when that is named. Appraising TDX quotes (RTMR and CCEL
-// replay) and SVSM vTPM service attestation is the rest of the
-// confidential-vm-appraisal row's work (#2892).
+// reference's when that is named.
+//
+// AppraiseTDX appraises a TD quote after verifying it: the TD's
+// TDATTRIBUTES must not allow debugging, its TEE_TCB_SVN must be at or above
+// the reference floor in every component and its Quoting Enclave's ISVSVN at
+// or above the QE floor, its MRTD must be a reference one, every RTMR the
+// reference names must hold that value, and its MRCONFIGID must be the
+// reference's when that is named. Intel's signed TCB info and QE identity
+// collateral, CCEL replay into the RTMRs and SVSM vTPM service attestation
+// are the rest of the confidential-vm-appraisal row's work (#3062).
 package vmevidence

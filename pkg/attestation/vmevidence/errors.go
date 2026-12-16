@@ -42,7 +42,8 @@ var (
 	// evidence: no measurement, no TCB floor, or a value of the wrong size.
 	ErrReference = errors.New("vmevidence: reference values name nothing to appraise against")
 
-	// ErrDebugPolicy reports a guest whose policy allows debugging.
+	// ErrDebugPolicy reports a guest whose policy allows debugging: an SNP
+	// guest policy with DEBUG set, or a TD whose TDATTRIBUTES set DEBUG.
 	ErrDebugPolicy = errors.New("vmevidence: guest policy allows debugging")
 
 	// ErrVMPL reports evidence requested from another privilege level than
@@ -59,4 +60,12 @@ var (
 
 	// ErrHostData reports HOST_DATA other than the reference values name.
 	ErrHostData = errors.New("vmevidence: host data does not match")
+
+	// ErrRuntimeRegister reports a TD runtime measurement register (RTMR)
+	// other than the value the reference values name for it.
+	ErrRuntimeRegister = errors.New("vmevidence: runtime measurement register does not match")
+
+	// ErrConfigID reports a TD MRCONFIGID other than the reference values
+	// name.
+	ErrConfigID = errors.New("vmevidence: MRCONFIGID does not match")
 )
