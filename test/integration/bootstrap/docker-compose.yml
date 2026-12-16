@@ -112,6 +112,7 @@ services:
       dockerfile: test/integration/Dockerfile.suite
       secrets:
         - gomodauth
+        - apt_proxy
     image: go-xkms-integration-suite:${XKMS_IMAGE_TAG:-latest}
     depends_on:
       xkms-server:
