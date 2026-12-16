@@ -1618,13 +1618,11 @@ func TestAdminService_ListCertificates_ExpiresDaysFilter(t *testing.T) {
 	require.NoError(t, err)
 
 	// Cert expiring in 10 days
-	soonCert := createTestACMECertificate(t, 1, "soon.example.com", "valid")
-	soonCert.ExpiresAt = time.Now().Add(10 * 24 * time.Hour)
+	soonCert := createTestACMECertificateNotAfter(t, 1, "soon.example.com", "valid", time.Now().Add(10*24*time.Hour))
 	require.NoError(t, certDAO.Save(ctx, soonCert))
 
 	// Cert expiring in 60 days
-	laterCert := createTestACMECertificate(t, 2, "later.example.com", "valid")
-	laterCert.ExpiresAt = time.Now().Add(60 * 24 * time.Hour)
+	laterCert := createTestACMECertificateNotAfter(t, 2, "later.example.com", "valid", time.Now().Add(60*24*time.Hour))
 	require.NoError(t, certDAO.Save(ctx, laterCert))
 
 	// Only get certs expiring within 30 days

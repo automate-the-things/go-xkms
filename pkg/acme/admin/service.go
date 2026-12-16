@@ -100,6 +100,7 @@ func (s *AdminService) ListCertificates(ctx context.Context, req ListCertificate
 	}
 
 	// Filter certificates
+	now := time.Now()
 	filteredCerts := make([]*entities.ACMECertificate, 0)
 	for _, cert := range allCerts {
 		// Filter by status
@@ -116,11 +117,8 @@ func (s *AdminService) ListCertificates(ctx context.Context, req ListCertificate
 		}
 
 		// Filter by expiration days
-		if req.ExpiresDays > 0 {
-			daysUntilExpiry := int(time.Until(cert.ExpiresAt).Hours() / 24)
-			if daysUntilExpiry > req.ExpiresDays {
-				continue
-			}
+		if req.ExpiresDays > 0 && !expiresWithin(cert, now, req.ExpiresDays) {
+			continue
 		}
 
 		filteredCerts = append(filteredCerts, cert)
@@ -787,6 +785,22 @@ func convertToOrderInfo(order *entities.ACMEOrder) *OrderInfo {
 		Certificate: order.Certificate,
 		CreatedAt:   time.Now(), // Note: ACMEOrder doesn't have CreatedAt, using current time
 	}
+}
+
+// expiresWithin reports whether cert is still valid at now and expires no
+// later than days whole days after now. It judges the signed leaf's
+// NotAfter: the stored ExpiresAt is the issuance time plus 90 days for every
+// certificate, whatever its real lifetime (a one-hour X.509-SVID among
+// them). Only a record without a parseable leaf falls back to ExpiresAt.
+func expiresWithin(cert *entities.ACMECertificate, now time.Time, days int) bool {
+	notAfter := cert.ExpiresAt
+	if leaf, err := parsePEMCertificate(cert.PEM); err == nil {
+		notAfter = leaf.NotAfter
+	}
+	if !notAfter.After(now) {
+		return false
+	}
+	return !notAfter.After(now.Add(time.Duration(days) * 24 * time.Hour))
 }
 
 func parsePEMCertificate(pemData string) (*x509.Certificate, error) {
