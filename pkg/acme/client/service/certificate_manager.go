@@ -29,6 +29,7 @@ import (
 	"golang.org/x/crypto/acme"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/client"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/client/internal/chainreq"
 )
 
 // Compile-time interface check.
@@ -141,7 +142,7 @@ func (cm *certificateManager) Request(ctx context.Context, name string) (*CertRe
 		cm.serveHTTP01(certReq)
 	}
 
-	chain, err := acmeClient.RequestCertificateChain(ctx, certReq)
+	chain, err := chainreq.Request(ctx, acmeClient, certReq)
 	if err != nil {
 		return nil, err
 	}
@@ -198,19 +199,23 @@ func (cm *certificateManager) Request(ctx context.Context, name string) (*CertRe
 func (cm *certificateManager) serveHTTP01(req *client.CertificateRequest) {
 	h := cm.config.Challenge.HTTP01
 	if h.WebRoot != "" {
-		// token is set only once this request has created the file, so
-		// cleanup never removes a file the request did not write.
-		var token string
+		// tf is set only once this request has created the file, so cleanup
+		// never removes a file the request did not write; it holds the
+		// challenge directory the file was created in, so cleanup removes
+		// that file even if the webroot path is switched meanwhile.
+		var tf *http01TokenFile
 		req.ChallengeSetup = func(_, tok, keyAuth string) error {
-			if err := WriteHTTP01TokenFile(h.WebRoot, tok, keyAuth, cm.logger); err != nil {
+			f, err := createHTTP01TokenFile(h.WebRoot, tok, keyAuth, cm.logger)
+			if err != nil {
 				return err
 			}
-			token = tok
+			tf = f
 			return nil
 		}
 		req.ChallengeCleanup = func(string) {
-			if token != "" {
-				CleanupHTTP01TokenFile(h.WebRoot, token, cm.logger)
+			if tf != nil {
+				tf.remove(cm.logger)
+				tf = nil
 			}
 		}
 		return

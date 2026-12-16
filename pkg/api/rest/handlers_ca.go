@@ -103,6 +103,8 @@ var caErrorStatusMap = map[error]int{
 	ca.ErrTCGActivationSecretRequired: http.StatusBadRequest,
 	ca.ErrTCGEnrollmentLimit:          http.StatusServiceUnavailable,
 	ca.ErrTCGActivationRequired:       http.StatusForbidden,
+	// An AK certificate needs TPM residency proof (go-xkms#2859).
+	ca.ErrTCGAKResidencyRequired: http.StatusForbidden,
 }
 
 // CAHandlers provides HTTP handlers for the CA operations API.
