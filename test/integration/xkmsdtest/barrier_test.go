@@ -124,6 +124,31 @@ func TestOpenBarrier_UninitializedBarrierIsNeverUnsealed(t *testing.T) {
 	require.Zero(t, node.unseals.Load())
 }
 
+// TestBarrierState_InitializedFlag decodes the status the sealed window
+// serves today, which flags initialization and carries no initialization
+// time: it reports an initialized barrier, and without the flag an
+// uninitialized one.
+func TestBarrierState_InitializedFlag(t *testing.T) {
+	const served = `{"cluster_seal":{"active":false,"sealed":false,"epoch":0},"hardware_backed":false,"initialized":true,"sealed":true,"strategy":""}`
+	var state BarrierState
+	require.NoError(t, json.Unmarshal([]byte(served), &state))
+	require.True(t, state.Sealed)
+	require.True(t, state.Initialized(), "the sealed window's initialized flag must read as initialized")
+
+	var bare BarrierState
+	require.NoError(t, json.Unmarshal([]byte(`{"initialized":false,"sealed":true}`), &bare))
+	require.False(t, bare.Initialized())
+}
+
+func TestOpenBarrier_UnsealsAFlaggedSealedWindow(t *testing.T) {
+	bootstrap := servingCert(t, nil)
+	node := newBarrierNode(t, bootstrap, true, BarrierState{Sealed: true, HasRootKey: true})
+
+	err := openBarrier(t, persistAnchors(t, t.TempDir(), bootstrap.certPEM, nil), node.URL, 30*time.Second)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, node.unseals.Load())
+}
+
 // TestOpenBarrier_LeavesAnUnsealedNodeOnItsCAIssuedCertificateAlone proves
 // the case every suite after the first meets (DS-3769): the node is already
 // unsealed, serves the certificate its CA issued, which only the persisted CA
