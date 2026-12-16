@@ -108,7 +108,10 @@ func (d *HIDDispatcher) run() {
 }
 
 // cancelChannel cancels the running command of cid, or arms the cancel for
-// the next command of cid when none is running yet.
+// the next command of cid when none is running yet. Dispatch calls it with
+// d.mu held; the lock order is d.mu, then h.mu. It does not wait on a
+// presence prompt: processCBORCommandLocked releases h.mu while the
+// authenticator runs the command and while a GetAssertion deferral waits.
 func (h *CTAPHIDHandler) cancelChannel(cid uint32) {
 	h.mu.Lock()
 	defer h.mu.Unlock()

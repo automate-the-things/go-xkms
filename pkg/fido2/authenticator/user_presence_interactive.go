@@ -62,17 +62,45 @@ type lineResult struct {
 func (h *InteractiveHandler) startLineReader() {
 	h.lineRequests = make(chan struct{})
 	h.lines = make(chan lineResult, 1)
-	requests, lines := h.lineRequests, h.lines
+	requests, lines, reader := h.lineRequests, h.lines, h.reader
 	go func() {
-		scanner := bufio.NewScanner(h.reader)
 		for range requests {
-			if scanner.Scan() {
-				lines <- lineResult{text: scanner.Text(), ok: true}
-			} else {
-				lines <- lineResult{}
-			}
+			lines <- readOneLine(reader)
 		}
 	}()
+}
+
+// maxPromptLine bounds one line of prompt input, as bufio.Scanner's default
+// token size did.
+const maxPromptLine = bufio.MaxScanTokenSize
+
+// readOneLine reads one line from r a byte at a time, without read-ahead:
+// what follows the newline stays unread, where drainPendingInput can discard
+// it before the next prompt. A buffering reader would keep typed-ahead lines
+// across prompts and let a stale "y" approve a later one. The trailing
+// "\r\n" or "\n" is dropped; ok is false at EOF with nothing read, on a read
+// error, or when the line exceeds maxPromptLine.
+func readOneLine(r io.Reader) lineResult {
+	var line []byte
+	var b [1]byte
+	for {
+		n, err := r.Read(b[:])
+		if n == 1 {
+			if b[0] == '\n' {
+				return lineResult{text: string(bytes.TrimSuffix(line, []byte{'\r'})), ok: true}
+			}
+			if len(line) >= maxPromptLine {
+				return lineResult{}
+			}
+			line = append(line, b[0])
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) && len(line) > 0 {
+				return lineResult{text: string(bytes.TrimSuffix(line, []byte{'\r'})), ok: true}
+			}
+			return lineResult{}
+		}
+	}
 }
 
 // readLine waits for the next line typed after the prompt; h.mu must be held.
@@ -283,7 +311,7 @@ func drainPinReadResult(ch <-chan pinReadResult) {
 
 // readPIN reads a PIN from the terminal with hidden input, sealing it into
 // a protected buffer. The caller owns the returned Buffer and must Destroy
-// it.
+// it. h.mu must be held: off a terminal it reads through readLine.
 func (h *InteractiveHandler) readPIN(ctx context.Context) (*secure.Buffer, error) {
 	h.printf("\n   Enter PIN: ")
 	h.syncOutput()

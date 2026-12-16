@@ -14,9 +14,11 @@
 package authenticator
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 	"time"
 )
@@ -75,3 +77,34 @@ func TestInteractiveHandler_CancelledSelectionThenNextPrompt(t *testing.T) {
 		t.Fatalf("write: %v", err)
 	}
 }
+
+// TestReadOneLine_NoReadAhead checks that a prompt read consumes its own line
+// and nothing after it, and refuses EOF, read errors and overlong lines.
+func TestReadOneLine_NoReadAhead(t *testing.T) {
+	r := bytes.NewReader([]byte("y\r\nsecond\nlast"))
+	if got := readOneLine(r); !got.ok || got.text != "y" {
+		t.Fatalf("first line: %+v, want y", got)
+	}
+	if r.Len() != len("second\nlast") {
+		t.Fatalf("read ahead: %d bytes left, want %d", r.Len(), len("second\nlast"))
+	}
+	if got := readOneLine(r); !got.ok || got.text != "second" {
+		t.Fatalf("second line: %+v, want second", got)
+	}
+	if got := readOneLine(r); !got.ok || got.text != "last" {
+		t.Fatalf("unterminated last line: %+v, want last", got)
+	}
+	if got := readOneLine(r); got.ok {
+		t.Fatalf("at EOF: %+v, want not ok", got)
+	}
+	if got := readOneLine(iotestErrReader{}); got.ok {
+		t.Fatalf("read error: %+v, want not ok", got)
+	}
+	if got := readOneLine(strings.NewReader(strings.Repeat("y", maxPromptLine+1) + "\n")); got.ok {
+		t.Fatalf("overlong line: ok, want not ok")
+	}
+}
+
+type iotestErrReader struct{}
+
+func (iotestErrReader) Read([]byte) (int, error) { return 0, errors.New("read failed") }
