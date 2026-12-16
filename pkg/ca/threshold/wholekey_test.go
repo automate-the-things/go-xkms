@@ -371,6 +371,57 @@ func TestWholeKeyTypedNilKeys(t *testing.T) {
 	assert.Equal(t, uint64(1), a.Epoch())
 }
 
+
+// TestWholeKeyHolderKeysAreOwned pins that the authority keeps its own copy
+// of every holder key, at construction and at a reshare: changing the
+// caller's key objects in place afterwards neither lets the new key approve
+// nor stops the registered key from approving.
+func TestWholeKeyHolderKeysAreOwned(t *testing.T) {
+	ctx := context.Background()
+	names := []string{"ann", "bob", "cat"}
+	signers, pubs := holderKeys(t, names...)
+	a, err := NewWholeKeyAuthority(ctx, caKeys(t)["ecdsa-p384"], CustodyRule{Threshold: 2, Holders: names}, pubs, &recordingLog{})
+	require.NoError(t, err)
+
+	// Reload ann's ECDSA key and bob's Ed25519 key in place with keys the
+	// caller now holds the private halves of.
+	mallory, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	_, eve, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	reload := func(keys map[string]crypto.PublicKey) {
+		ann := keys["ann"].(*ecdsa.PublicKey)
+		ann.X, ann.Y = mallory.X, mallory.Y
+		copy(keys["bob"].(ed25519.PublicKey), eve.Public().(ed25519.PublicKey))
+	}
+	swapped := map[string]crypto.Signer{"ann": mallory, "bob": eve}
+
+	tmpl := rootTemplate()
+	ca := a.Public()
+	reload(pubs)
+	prop, err := a.ProposeIssue(tmpl, nil, ca)
+	require.NoError(t, err)
+	_, err = a.IssueCertificate(ctx, tmpl, nil, ca, approve(t, prop, swapped, "ann", "bob"))
+	require.ErrorIs(t, err, ErrApprovalRefused)
+	_, err = a.IssueCertificate(ctx, tmpl, nil, ca, approve(t, prop, signers, "ann", "bob"))
+	require.NoError(t, err)
+
+	// The same holds for the keys a reshare registers.
+	newSigners, newPubs := holderKeys(t, names...)
+	rule := CustodyRule{Threshold: 2, Holders: names}
+	rp, err := a.ProposeReshare(rule, newPubs)
+	require.NoError(t, err)
+	require.NoError(t, a.Reshare(ctx, rule, newPubs, approve(t, rp, signers, "ann", "cat")))
+	reload(newPubs)
+	tmpl.SerialNumber = big.NewInt(4243)
+	prop, err = a.ProposeIssue(tmpl, nil, ca)
+	require.NoError(t, err)
+	_, err = a.IssueCertificate(ctx, tmpl, nil, ca, approve(t, prop, swapped, "ann", "bob"))
+	require.ErrorIs(t, err, ErrApprovalRefused)
+	_, err = a.IssueCertificate(ctx, tmpl, nil, ca, approve(t, prop, newSigners, "ann", "bob"))
+	require.NoError(t, err)
+}
+
 // nilPublicSigner is a CA key whose public key is a typed nil.
 type nilPublicSigner struct{ pub crypto.PublicKey }
 

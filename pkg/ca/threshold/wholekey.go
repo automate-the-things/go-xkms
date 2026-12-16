@@ -127,7 +127,8 @@ func NewWholeKeyAuthority(ctx context.Context, ca crypto.Signer, rule CustodyRul
 	if err != nil {
 		return nil, fmt.Errorf("%w: CA key: %w", ErrHolderKey, err)
 	}
-	if err := validateHolderKeys(rule, keys); err != nil {
+	owned, _, err := snapshotHolderKeys(rule, keys)
+	if err != nil {
 		return nil, err
 	}
 	var idBytes [16]byte
@@ -141,7 +142,7 @@ func NewWholeKeyAuthority(ctx context.Context, ca crypto.Signer, rule CustodyRul
 		log:   log,
 		now:   time.Now,
 		rule:  CustodyRule{Threshold: rule.Threshold, Holders: slices.Clone(rule.Holders)},
-		keys:  cloneKeys(keys),
+		keys:  owned,
 		epoch: 1,
 	}
 	if err := a.appendLocked(ctx, Record{Kind: CeremonyKeygen}); err != nil {
@@ -225,7 +226,8 @@ func (a *WholeKeyAuthority) IssueCertificate(ctx context.Context, template, pare
 func (a *WholeKeyAuthority) ProposeReshare(rule CustodyRule, keys map[string]crypto.PublicKey) (Proposal, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.proposeReshareLocked(rule, keys)
+	prop, _, err := a.proposeReshareLocked(rule, keys)
+	return prop, err
 }
 
 // Reshare moves the authority to rule and keys once a quorum of the
@@ -237,7 +239,7 @@ func (a *WholeKeyAuthority) ProposeReshare(rule CustodyRule, keys map[string]cry
 func (a *WholeKeyAuthority) Reshare(ctx context.Context, rule CustodyRule, keys map[string]crypto.PublicKey, approvals []Approval) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	p, err := a.proposeReshareLocked(rule, keys)
+	p, owned, err := a.proposeReshareLocked(rule, keys)
 	if err != nil {
 		return err
 	}
@@ -257,7 +259,7 @@ func (a *WholeKeyAuthority) Reshare(ctx context.Context, rule CustodyRule, keys 
 	}
 	oldRule, oldKeys, oldEpoch := a.rule, a.keys, a.epoch
 	a.rule = CustodyRule{Threshold: rule.Threshold, Holders: slices.Clone(rule.Holders)}
-	a.keys = cloneKeys(keys)
+	a.keys = owned
 	a.epoch++
 	if err := a.appendLocked(ctx, Record{Kind: kind, Participants: parts, Removed: removed}); err != nil {
 		a.rule, a.keys, a.epoch = oldRule, oldKeys, oldEpoch
@@ -287,24 +289,20 @@ func (a *WholeKeyAuthority) proposeIssueLocked(template, parent *x509.Certificat
 	return Proposal{Kind: CeremonyIssue, KeyID: a.keyID, Epoch: a.epoch, Digest: c.digest}, nil
 }
 
-func (a *WholeKeyAuthority) proposeReshareLocked(rule CustodyRule, keys map[string]crypto.PublicKey) (Proposal, error) {
-	if err := validateHolderKeys(rule, keys); err != nil {
-		return Proposal{}, err
+func (a *WholeKeyAuthority) proposeReshareLocked(rule CustodyRule, keys map[string]crypto.PublicKey) (Proposal, map[string]crypto.PublicKey, error) {
+	owned, ders, err := snapshotHolderKeys(rule, keys)
+	if err != nil {
+		return Proposal{}, nil, err
 	}
-	h := sha256.New()
 	var b []byte
 	b = binary.BigEndian.AppendUint32(b, rule.Threshold)
 	b = binary.BigEndian.AppendUint32(b, uint32(len(rule.Holders)))
 	for _, name := range rule.Holders {
-		der, err := x509.MarshalPKIXPublicKey(keys[name])
-		if err != nil {
-			return Proposal{}, fmt.Errorf("%w: holder %q: %w", ErrHolderKey, name, err)
-		}
 		b = appendField(b, []byte(name))
-		b = appendField(b, der)
+		b = appendField(b, ders[name])
 	}
-	h.Write(b)
-	return Proposal{Kind: CeremonyReshare, KeyID: a.keyID, Epoch: a.epoch, Digest: h.Sum(nil)}, nil
+	sum := sha256.Sum256(b)
+	return Proposal{Kind: CeremonyReshare, KeyID: a.keyID, Epoch: a.epoch, Digest: sum[:]}, owned, nil
 }
 
 // checkApprovalsLocked refuses an approval of a holder not in the current
@@ -384,35 +382,49 @@ func (s *approvedSigner) Sign(r io.Reader, digest []byte, opts crypto.SignerOpts
 	return s.ca.Sign(r, digest, opts)
 }
 
-// validateHolderKeys refuses a rule that Validate refuses, a holder without
+// snapshotHolderKeys refuses a rule that Validate refuses, a holder without
 // a key, a key for a name the rule does not hold, an unsupported key and a
-// key two holders share.
-func validateHolderKeys(rule CustodyRule, keys map[string]crypto.PublicKey) error {
+// key two holders share. It returns the authority's own copy of each key,
+// parsed from its PKIX encoding, and that encoding.
+func snapshotHolderKeys(rule CustodyRule, keys map[string]crypto.PublicKey) (map[string]crypto.PublicKey, map[string][]byte, error) {
 	if err := rule.Validate(); err != nil {
-		return err
+		return nil, nil, err
 	}
 	if len(keys) != len(rule.Holders) {
-		return fmt.Errorf("%w: %d keys for %d holders", ErrHolderKey, len(keys), len(rule.Holders))
+		return nil, nil, fmt.Errorf("%w: %d keys for %d holders", ErrHolderKey, len(keys), len(rule.Holders))
 	}
+	owned := make(map[string]crypto.PublicKey, len(keys))
+	ders := make(map[string][]byte, len(keys))
 	seen := make(map[string]string, len(keys))
 	for _, name := range rule.Holders {
 		key, ok := keys[name]
 		if !ok || key == nil {
-			return fmt.Errorf("%w: holder %q has no key", ErrHolderKey, name)
+			return nil, nil, fmt.Errorf("%w: holder %q has no key", ErrHolderKey, name)
 		}
 		if err := checkHolderKey(key); err != nil {
-			return fmt.Errorf("%w: holder %q: %w", ErrHolderKey, name, err)
+			return nil, nil, fmt.Errorf("%w: holder %q: %w", ErrHolderKey, name, err)
 		}
 		der, err := x509.MarshalPKIXPublicKey(key)
 		if err != nil {
-			return fmt.Errorf("%w: holder %q: %w", ErrHolderKey, name, err)
+			return nil, nil, fmt.Errorf("%w: holder %q: %w", ErrHolderKey, name, err)
 		}
 		if other, dup := seen[string(der)]; dup {
-			return fmt.Errorf("%w: holders %q and %q share a key", ErrHolderKey, other, name)
+			return nil, nil, fmt.Errorf("%w: holders %q and %q share a key", ErrHolderKey, other, name)
 		}
 		seen[string(der)] = name
+		// The authority keeps a key parsed from the DER it checked, never the
+		// caller's object, so a later change to the caller's key cannot
+		// change who may approve.
+		own, err := x509.ParsePKIXPublicKey(der)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%w: holder %q: %w", ErrHolderKey, name, err)
+		}
+		if err := checkHolderKey(own); err != nil {
+			return nil, nil, fmt.Errorf("%w: holder %q: %w", ErrHolderKey, name, err)
+		}
+		owned[name], ders[name] = own, der
 	}
-	return nil
+	return owned, ders, nil
 }
 
 func checkHolderKey(key crypto.PublicKey) error {
@@ -475,14 +487,6 @@ func publicKeyAlgorithm(pub crypto.PublicKey) (string, error) {
 		return "", fmt.Errorf("unsupported key type %T", pub)
 	}
 	return "", fmt.Errorf("nil or malformed %T key", pub)
-}
-
-func cloneKeys(keys map[string]crypto.PublicKey) map[string]crypto.PublicKey {
-	out := make(map[string]crypto.PublicKey, len(keys))
-	for k, v := range keys {
-		out[k] = v
-	}
-	return out
 }
 
 func appendField(b, f []byte) []byte {
