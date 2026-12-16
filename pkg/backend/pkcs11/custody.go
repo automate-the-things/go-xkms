@@ -38,7 +38,8 @@ var custodyAttributes = []uint{pkcs11.CKA_EXTRACTABLE, pkcs11.CKA_SENSITIVE, pkc
 var _ types.KeyCustodyReporter = (*Backend)(nil)
 
 // KeyCustody reports the custody of the private key attrs names, read from
-// the key object DeriveKeyECDH and DeleteKey use: the object is found by
+// the key object DeriveKeyECDH and DeleteKey use, on the token of the
+// backend's session pool all three run on: the object is found by
 // the CKA_ID resolveKeyID returns (the PIV slot's, the configured slot's or
 // the one derived from the name and algorithm), and attrs must name exactly
 // one private key object.
