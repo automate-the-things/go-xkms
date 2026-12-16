@@ -117,6 +117,8 @@ type tokenParts struct {
 	legacyPlatform  bool
 	noRealmProfile  bool
 	platformProfile string
+	// emptyRealmProfile sets the realm profile claim to an empty string.
+	emptyRealmProfile bool
 }
 
 func newParts(v *vendor, t *testing.T) *tokenParts {
@@ -201,6 +203,9 @@ func (p *tokenParts) build(t *testing.T) []byte {
 	}
 	if p.noRealmProfile {
 		delete(realm, claimProfile)
+	}
+	if p.emptyRealmProfile {
+		realm[claimProfile] = ""
 	}
 	platform := map[int]any{
 		claimProfile:                  ProfilePlatform,
