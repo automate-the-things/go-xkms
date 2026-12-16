@@ -35,6 +35,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+	sdktransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
 
 // ProtocolType represents a supported SDK protocol.
@@ -469,6 +470,7 @@ func testKeyLifecycle(t *testing.T, ctx context.Context, proto SDKProtocol) {
 	t.Logf("[%s] Listed %d keys, found test key: %v", proto.Name(), len(listResp.Keys), found)
 
 	// Delete key
+	deletedAt := time.Now()
 	delResp, err := proto.Client().DeleteKey(ctx, "software", keyID)
 	if err != nil {
 		t.Fatalf("DeleteKey failed: %v", err)
@@ -478,12 +480,59 @@ func testKeyLifecycle(t *testing.T, ctx context.Context, proto SDKProtocol) {
 	}
 	t.Logf("[%s] Deleted key: %s", proto.Name(), keyID)
 
-	// Verify deletion - GetKey should fail
-	_, err = proto.Client().GetKey(ctx, "software", keyID)
-	if err == nil {
-		t.Error("Expected error after deletion, but GetKey succeeded")
+	if _, embedded := proto.(*embeddedProtocol); embedded {
+		// The embedded protocol runs the in-test fake service, which
+		// removes the key at once: GetKey must fail.
+		_, err = proto.Client().GetKey(ctx, "software", keyID)
+		if err == nil {
+			t.Error("Expected error after deletion, but GetKey succeeded")
+		}
+		t.Logf("[%s] Verified key deletion: GetKey correctly returned error", proto.Name())
+		return
 	}
-	t.Logf("[%s] Verified key deletion: GetKey correctly returned error", proto.Name())
+
+	assertSDKKeyPendingDeletion(t, ctx, proto, keyID, deletedAt)
+	t.Logf("[%s] Verified key pending deletion", proto.Name())
+}
+
+// assertSDKKeyPendingDeletion checks the delete semantics of the
+// kms-key-state SPEC row through the Go SDK against a server: DeleteKey
+// schedules deletion, so the key stays readable until purge, its metadata
+// reports pending deletion with a deletion date one default window (30 days)
+// after the delete, and a second delete is refused.
+func assertSDKKeyPendingDeletion(t *testing.T, ctx context.Context, proto SDKProtocol, keyID string, deletedAt time.Time) {
+	t.Helper()
+	const window = 30 * 24 * time.Hour
+
+	getResp, err := proto.Client().GetKey(ctx, "software", keyID)
+	if err != nil {
+		t.Fatalf("[%s] A key pending deletion stays readable until purge: GetKey failed: %v", proto.Name(), err)
+	}
+	if getResp.KeyID != keyID {
+		t.Errorf("[%s] GetKey after delete returned wrong key ID: expected %s, got %s", proto.Name(), keyID, getResp.KeyID)
+	}
+
+	metaResp, err := proto.Client().GetKeyMetadata(ctx, &xkms.KeyManagementRequest{Backend: "software", KeyID: keyID})
+	if err != nil {
+		t.Fatalf("[%s] GetKeyMetadata after delete failed: %v", proto.Name(), err)
+	}
+	if metaResp == nil || metaResp.Metadata == nil {
+		t.Fatalf("[%s] GetKeyMetadata response missing metadata", proto.Name())
+	}
+	if metaResp.Metadata.Status != sdktransport.KeyStatusPendingDeletion {
+		t.Fatalf("[%s] Expected status %q after delete, got %q",
+			proto.Name(), sdktransport.KeyStatusPendingDeletion, metaResp.Metadata.Status)
+	}
+	earliest := deletedAt.Add(window).Add(-time.Minute).Unix()
+	latest := time.Now().Add(window).Add(time.Minute).Unix()
+	if d := metaResp.Metadata.DeletionDate; d < earliest || d > latest {
+		t.Fatalf("[%s] Deletion date %d is not one deletion window after the delete (want %d..%d)",
+			proto.Name(), d, earliest, latest)
+	}
+
+	if _, err := proto.Client().DeleteKey(ctx, "software", keyID); err == nil {
+		t.Fatalf("[%s] A second delete of a key pending deletion must be refused", proto.Name())
+	}
 }
 
 func testSignVerify(t *testing.T, ctx context.Context, proto SDKProtocol) {

@@ -37,11 +37,14 @@ type SealStoreService = pkgtransport.SealStoreService
 type TPMPolicyService = pkgtransport.TPMPolicyService
 type OIDCCredentialService = pkgtransport.OIDCCredentialService
 type SigningKeyService = pkgtransport.SigningKeyService
+type ReleaseSigningService = pkgtransport.ReleaseSigningService
+type AttestationAppraisalService = pkgtransport.AttestationAppraisalService
 type TrustRootService = pkgtransport.TrustRootService
 type CredentialManagementService = pkgtransport.CredentialManagementService
 type TenantService = pkgtransport.TenantService
 type EscrowService = pkgtransport.EscrowService
 type BootstrapService = pkgtransport.BootstrapService
+type DeviceService = pkgtransport.DeviceService
 
 // Client composes all service sub-interfaces into a unified client.
 type Client = pkgtransport.Client

@@ -29,6 +29,10 @@ type OrderClient interface {
 
 	// Get retrieves an order by ID.
 	Get(ctx context.Context, orderID uint64) (*OrderInfo, error)
+
+	// GetForAccount retrieves an order by ID under the account it belongs
+	// to, which the server needs to find it.
+	GetForAccount(ctx context.Context, orderID, accountID uint64) (*OrderInfo, error)
 }
 
 type orderClient struct {
@@ -41,7 +45,8 @@ func newOrderClient(t transport.Transport) OrderClient {
 
 // orderIDRequest wraps an order ID for transport serialization.
 type orderIDRequest struct {
-	OrderID uint64 `json:"orderId"`
+	OrderID   uint64 `json:"orderId"`
+	AccountID uint64 `json:"accountId,omitempty"`
 }
 
 func (c *orderClient) List(ctx context.Context, req *ListOrdersRequest) (*ListOrdersResponse, error) {
@@ -71,7 +76,21 @@ func (c *orderClient) Get(ctx context.Context, orderID uint64) (*OrderInfo, erro
 		return nil, errors.NewInvalidInput("admin.order.Get", "order ID cannot be zero")
 	}
 
-	raw, err := c.transport.Request(ctx, orderService, "get", &orderIDRequest{OrderID: orderID})
+	return c.get(ctx, &orderIDRequest{OrderID: orderID})
+}
+
+func (c *orderClient) GetForAccount(ctx context.Context, orderID, accountID uint64) (*OrderInfo, error) {
+	if orderID == 0 {
+		return nil, errors.NewInvalidInput("admin.order.GetForAccount", "order ID cannot be zero")
+	}
+	if accountID == 0 {
+		return nil, errors.NewInvalidInput("admin.order.GetForAccount", "account ID cannot be zero")
+	}
+	return c.get(ctx, &orderIDRequest{OrderID: orderID, AccountID: accountID})
+}
+
+func (c *orderClient) get(ctx context.Context, req *orderIDRequest) (*OrderInfo, error) {
+	raw, err := c.transport.Request(ctx, orderService, "get", req)
 	if err != nil {
 		return nil, err
 	}

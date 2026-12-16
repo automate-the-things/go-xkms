@@ -45,7 +45,7 @@ request → authenticator → auth.WithIdentity(ctx, id)
 | Piece | Where | Owner |
 |---|---|---|
 | `auth.Authorizer` — the only authorization seam | `pkg/auth/authorize.go` | go-xkms |
-| `auth.HoldsSystemRole` — the only role-membership check, for the one decision that is membership rather than a permission | `pkg/auth/rolemembership.go:71` | go-xkms (resolves through qrdb's `ResolveSystemRoleID`) |
+| `qrdbsdk.HoldsSystemRole` — the only role-membership check, with no go-xkms call site since the shared-password override became the permission `passwords:administer_shared` (#2681); go-xkms supplies only the role-store lookup, `auth.NewRoleNameResolver` | `pkg/auth/rolemembership.go:62` | go-qrdb (go-xkms keeps the lookup adapter) |
 | Resource / action identifiers | `pkg/auth/permissions.go` — "the ONLY authorization vocabulary in the xkms process" (doc comment) | go-xkms (mirrors qrdb's canonical strings; registers no parallel vocabulary) |
 | Role definitions, grants, permission registry, scope declarations | go-qrdb's identity plane (`pkg/permission`, `pkg/role` in go-qrdb) | **go-qrdb** |
 | The 5 self-scoped permission exceptions xkms alone owns | `pkg/apimodule/module_scopes.go` | go-xkms |
@@ -166,7 +166,7 @@ declares the scope of every name it knows; xkms declares only the names it owns
 
 | Scope | Meaning | Families (actions) |
 |---|---|---|
-| `ScopeSelf` | exercised in the identity's own tenant; a system-tenant identity reaches any tenant | `admin` (peers, status) · `audit` (read) · `backends` (list, read) · `barrier` (unseal-share) · `bootstrap`† (read) · `ceremony` (claim_cert, claim_share_begin, claim_share_complete, enroll_custodian, revoke_custodian, sign_csr, status) · `certs` (generate, list, read, revoke) · `keys` (create, decrypt, delete, derive, encrypt, export, get, import, list, rotate, sign, unwrap, update†, verify, wrap) · `passwords` (delete, generate, lock, read, unlock, write) · `pin` (read, write) · `piv` (delete, read, use, write) · `seal` (bootstrap, enable_encryption, generate_recovery, initialize_shamir, recover_with_keys, rekey, rotate_root_key, seal, status, unseal) · `ssh` (delete, read, write, service†) · `tenants` (create, delete, list, read, set_entitlements, set_quotas) · `tpm_policy`† (create, delete, get, list, revoke, rotate, update, verify) · `users` (create, delete, disable, enable, list, read, update) |
+| `ScopeSelf` | exercised in the identity's own tenant; a system-tenant identity reaches any tenant | `admin` (peers, status) · `audit` (read) · `backends` (list, read) · `barrier` (unseal-share) · `bootstrap`† (read) · `ceremony` (claim_cert, claim_share_begin, claim_share_complete, enroll_custodian, revoke_custodian, sign_csr, status) · `certs` (generate, list, read, revoke) · `device` (pair, revoke, share, sync) · `keys` (create, decrypt, delete, derive, encrypt, export, get, import, list, rotate, sign, unwrap, update†, verify, wrap) · `passwords` (administer_shared†, delete, generate, lock, read, unlock, write) · `pin` (read, write) · `piv` (delete, read, use, write) · `seal` (bootstrap, enable_encryption, generate_recovery, initialize_shamir, recover_with_keys, rekey, rotate_root_key, seal, status, unseal) · `ssh` (delete, read, write, service†) · `tenants` (create, delete, list, read, set_entitlements, set_quotas) · `tpm_policy`† (create, delete, get, list, revoke, rotate, update, verify) · `users` (create, delete, disable, enable, list, read, update) |
 | `ScopeTenantOnly` | exercised only in the identity's own tenant, never lifted across tenants | `tenant_barrier` (init, status, unseal) |
 | `ScopeCross` | exercised only by a system-tenant identity | `credentials` (strategy, submit) · `tenants` (set_tpm_mode†) · `trust`† (auto_import_aia, publish_dane) · `trust_roots`† (delete, get, import, list, update) |
 
@@ -205,9 +205,18 @@ model itself: the tenant registry and plan management.
 Every authenticated identity carries qrdb role **identifiers** in `Roles`:
 go-qrdb's middleware sets `Identity.Roles = user.RoleIDs`, and xkms's mTLS
 authenticator copies the same slice (go-xkms#1069). A role *name* such as
-`"admin"` or `"so"` therefore never appears on a store-resolved identity. It
-appears only where an authenticator copied an unverified claim — an OIDC or
-JWT `roles`/`groups` claim for a subject with no qrdb user record.
+`"admin"` or `"so"` therefore never appears on a store-resolved identity. An
+external IdP's claims carry none either: an OIDC token's `roles`, `groups`
+and Keycloak realm/client role claims (`claimsToIdentity`,
+`pkg/auth/oidc.go`) and an external-issuer JWT's `roles`/`role` claims
+(`JWTConfig.ExternalIssuer`, `pkg/auth/jwt.go`) grant no roles (go-xkms#2605).
+The ACME admin plane's bearer tokens (`AuthMiddleware`,
+`pkg/acme/admin/auth.go`) take their roles from the `RoleIDs` of the go-qrdb
+user the token's user ID names, never from its roles claim; a token naming no
+active user of its tenant is refused, and with no go-qrdb client the token
+grants no roles. The desktop loopback token (`pkg/server/loopback`) carries
+no claims at all: its identity is fixed in code with go-qrdb's system Admin
+role ID.
 
 So no authorization decision compares `Roles` against a role name. Three
 places once did (go-xkms#1074), each with a different effect:
@@ -227,8 +236,9 @@ Each was replaced by the model the operation already declared:
 - **The shared-password override** is genuinely role membership: Admin and
   Operator hold the same `passwords:*` grants, so no permission separates
   the vault administrator from any other writer. It resolves membership with
-  `auth.HoldsSystemRole` against the identity's own tenant
-  (`pkg/xkms/servicer_password.go:113`, `:144`).
+  go-qrdb's `qrdbsdk.HoldsSystemRole` over `auth.NewRoleNameResolver`
+  against the identity's own tenant (`pkg/xkms/servicer_password.go:117`,
+  `:133`).
 - **The tenant gate** has no role exemption. It only selects the tenant
   barrier a request runs under; a nil or system-tenant identity passes with
   none (`pkg/api/tenantgate/tenantgate.go:116`), and passing grants no reach
