@@ -207,7 +207,7 @@ var adminPathTemplates = map[routeKey]adminPathInfo{
 	{service: "admin.user", method: "delete"}: {template: "/api/v1/tenants/{tenantId}/users/{userId}", fields: []string{"tenantId", "userId"}},
 
 	// Order
-	{service: "admin.order", method: "get"}: {template: "/admin/orders/{orderId}", fields: []string{"orderId"}},
+	{service: "admin.order", method: "get"}: {template: "/admin/orders/{orderId}", fields: []string{"orderId"}, query: transport.OrderGetQuery},
 
 	// Tenant CA
 	{service: "admin.tenant.ca", method: "createRootCA"}:               {template: "/api/v1/tenants/{tenantId}/root-ca", fields: []string{"tenantId"}},

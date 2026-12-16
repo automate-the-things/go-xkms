@@ -66,7 +66,7 @@ var adminEndpointRegistry = map[string]EndpointInfo{
 
 	// Order service (admin)
 	endpointKey("admin.order", "list"): {Path: "/admin/orders", Method: http.MethodGet, RequiresBody: false},
-	endpointKey("admin.order", "get"):  {Path: "/admin/orders/{orderId}", Method: http.MethodGet, RequiresBody: false},
+	endpointKey("admin.order", "get"):  {Path: "/admin/orders/{orderId}", Method: http.MethodGet, RequiresBody: false, Query: transport.OrderGetQuery},
 
 	// Tenant CA service
 	endpointKey("admin.tenant.ca", "createRootCA"):               {Path: "/api/v1/tenants/{tenantId}/root-ca", Method: http.MethodPost, RequiresBody: true},
