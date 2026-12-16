@@ -8,10 +8,5 @@ import type { HttpCore } from '../http.cjs';
  * endpoint serve the same map at the configured `authPaths.capabilities`
  * path (default /api/v1/capabilities).
  */
-export declare class CapabilitiesClient {
-    private readonly http;
-    private readonly paths;
-    constructor(http: HttpCore, paths: AuthPaths);
-    /** GET {authPaths.capabilities} -> { "<capability>": boolean, ... } */
-    get(): Promise<Record<string, boolean>>;
-}
+export declare const CapabilitiesClient: typeof import("./capabilities.js", { with: { 'resolution-mode': 'import' } }).CapabilitiesClient;
+export type CapabilitiesClient = import("./capabilities.js", { with: { 'resolution-mode': 'import' } }).CapabilitiesClient;

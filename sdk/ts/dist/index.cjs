@@ -322,8 +322,17 @@ var AttestationAppraisalClient = class {
   async deleteReferenceValues(name) {
     await this.http.request("DELETE", REFERENCE_VALUES_ENTRY, { query: { name } });
   }
-  /** POST /api/v1/attestation/appraise — appraises a TPM quote against stored reference values. */
+  /**
+   * POST /api/v1/attestation/appraise — appraises a TPM quote against stored
+   * reference values. A request carrying a launch log without the bank the
+   * PCRs were quoted in rejects with a TypeError before anything is sent:
+   * the Verifier would judge every logged launch on a quoted register as
+   * forged, because its bank differs from the empty one.
+   */
   appraiseQuote(req) {
+    if (req.launch_log !== void 0 && !req.pcr_bank) {
+      return Promise.reject(new TypeError("appraiseQuote: a launch_log requires the pcr_bank the PCRs were quoted in"));
+    }
     return this.http.request("POST", APPRAISE, { body: req });
   }
 };

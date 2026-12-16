@@ -6,17 +6,15 @@ export declare const VAULT_PASSKEY_RP_NAME = "xkms password vault";
  * no PRF result. The passkey cannot hold a vault factor; the message says
  * what would.
  */
-export declare class VaultPasskeyPrfUnsupportedError extends Error {
-    constructor();
-}
+export declare const VaultPasskeyPrfUnsupportedError: typeof import("./vaultPasskey.js", { with: { 'resolution-mode': 'import' } }).VaultPasskeyPrfUnsupportedError;
+export type VaultPasskeyPrfUnsupportedError = import("./vaultPasskey.js", { with: { 'resolution-mode': 'import' } }).VaultPasskeyPrfUnsupportedError;
 /**
  * VaultPasskeyUnavailableError: this page cannot use a vault passkey -- the
  * server offers none, the browser has no WebAuthn, or none of the vault's
  * passkeys belongs to this page's domain.
  */
-export declare class VaultPasskeyUnavailableError extends Error {
-    constructor(message: string);
-}
+export declare const VaultPasskeyUnavailableError: typeof import("./vaultPasskey.js", { with: { 'resolution-mode': 'import' } }).VaultPasskeyUnavailableError;
+export type VaultPasskeyUnavailableError = import("./vaultPasskey.js", { with: { 'resolution-mode': 'import' } }).VaultPasskeyUnavailableError;
 /** Where the module reaches WebAuthn and randomness; tests replace both. */
 export interface VaultPasskeyPlatform {
     credentials?: Pick<CredentialsContainer, 'create' | 'get'>;

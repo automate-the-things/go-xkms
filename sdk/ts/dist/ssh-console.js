@@ -6,8 +6,15 @@ import {
 } from "./chunk-JUMKVBAM.js";
 
 // src/ssh-console.ts
-import { Terminal } from "@xterm/xterm";
-import { FitAddon } from "@xterm/addon-fit";
+import * as xtermModule from "@xterm/xterm";
+import * as fitModule from "@xterm/addon-fit";
+function named(mod, name) {
+  const direct = mod[name];
+  if (direct !== void 0) return direct;
+  return mod.default?.[name];
+}
+var Terminal = named(xtermModule, "Terminal");
+var FitAddon = named(fitModule, "FitAddon");
 var SSHConsoleClient = class {
   constructor(opts = {}) {
     __publicField(this, "opts", opts);
