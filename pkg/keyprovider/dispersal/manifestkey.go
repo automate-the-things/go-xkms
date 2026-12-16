@@ -316,10 +316,15 @@ func (*BackendManifestKey) sealed() {}
 // that is not hardware-backed, and a key the backend itself does not record
 // as non-exportable: the backend must implement [types.KeyCustodyReporter]
 // and report the key object attrs resolves to (the one its ECDH and
-// deletion use; for PKCS#11 CKA_EXTRACTABLE false, CKA_SENSITIVE true and
-// CKA_NEVER_EXTRACTABLE true) explicitly non-exportable, and any other
+// deletion use; for PKCS#11 CKA_EXTRACTABLE false, CKA_SENSITIVE true,
+// CKA_NEVER_EXTRACTABLE true and CKA_ALWAYS_SENSITIVE true) explicitly
+// non-exportable, and any other
 // answer, missing evidence included, refuses the key, so the private key
-// has no copy outside the backend. It proves
+// has no copy outside the backend. A backend that does not implement
+// [types.KeyCustodyReporter] (only PKCS#11 does; a TPM backend does not) is
+// refused. Custody is checked here, once: the key holds no backend object
+// handle, and every later ECDH and deletion resolves the key object again by
+// the same identity. It proves
 // pub is the public half of the backend key: the backend's shared secret
 // with a fresh ephemeral key must equal the one computed locally from pub,
 // so a stale or substituted public key is refused here and nothing is ever

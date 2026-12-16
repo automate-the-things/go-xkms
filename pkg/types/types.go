@@ -2490,7 +2490,7 @@ const (
 	KeyCustodyUnknown KeyCustody = iota
 
 	// KeyCustodyExportable is an explicit answer that the private half can
-	// leave the backend, or has been extractable at some point.
+	// leave the backend, or could be extracted or read at some point.
 	KeyCustodyExportable
 
 	// KeyCustodyNonExportable is an explicit answer that the private half

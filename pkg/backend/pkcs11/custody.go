@@ -33,7 +33,7 @@ var ErrCustodyUndisclosed = errors.New("pkcs11: key custody not disclosed by the
 
 // custodyAttributes are the CK_BBOOL attributes KeyCustody reads, in one
 // C_GetAttributeValue call.
-var custodyAttributes = []uint{pkcs11.CKA_EXTRACTABLE, pkcs11.CKA_SENSITIVE, pkcs11.CKA_NEVER_EXTRACTABLE}
+var custodyAttributes = []uint{pkcs11.CKA_EXTRACTABLE, pkcs11.CKA_SENSITIVE, pkcs11.CKA_NEVER_EXTRACTABLE, pkcs11.CKA_ALWAYS_SENSITIVE}
 
 var _ types.KeyCustodyReporter = (*Backend)(nil)
 
@@ -44,8 +44,11 @@ var _ types.KeyCustodyReporter = (*Backend)(nil)
 // one private key object.
 //
 // The key is non-exportable only when the token states all of
-// CKA_EXTRACTABLE false, CKA_SENSITIVE true and CKA_NEVER_EXTRACTABLE true:
-// the value cannot be wrapped out, cannot be read, and never could be. An
+// CKA_EXTRACTABLE false, CKA_SENSITIVE true, CKA_NEVER_EXTRACTABLE true and
+// CKA_ALWAYS_SENSITIVE true: the value cannot be wrapped out, cannot be
+// read, and never could be (CKA_SENSITIVE can be turned on after the value
+// was read in plain form; CKA_ALWAYS_SENSITIVE records that it never was
+// off, as CKA_NEVER_EXTRACTABLE does for CKA_EXTRACTABLE). An
 // attribute the token does not disclose (unsupported, sensitive, or empty)
 // is no evidence and the answer is KeyCustodyUnknown with
 // ErrCustodyUndisclosed, never non-exportable.
@@ -113,8 +116,8 @@ func (b *Backend) objectCustody(session pkcs11.SessionHandle, handle pkcs11.Obje
 	return custodyFromValues(values)
 }
 
-// custodyFromValues judges the CKA_EXTRACTABLE, CKA_SENSITIVE and
-// CKA_NEVER_EXTRACTABLE values a token returned.
+// custodyFromValues judges the CKA_EXTRACTABLE, CKA_SENSITIVE,
+// CKA_NEVER_EXTRACTABLE and CKA_ALWAYS_SENSITIVE values a token returned.
 func custodyFromValues(values []*pkcs11.Attribute) (types.KeyCustody, error) {
 	flags := make(map[uint]bool, len(custodyAttributes))
 	for _, v := range values {
@@ -128,7 +131,7 @@ func custodyFromValues(values []*pkcs11.Attribute) (types.KeyCustody, error) {
 			return types.KeyCustodyUnknown, &errs.Detail{Err: ErrCustodyUndisclosed, Detail: fmt.Sprintf("attribute 0x%08x not disclosed", a)}
 		}
 	}
-	if flags[pkcs11.CKA_EXTRACTABLE] || !flags[pkcs11.CKA_SENSITIVE] || !flags[pkcs11.CKA_NEVER_EXTRACTABLE] {
+	if flags[pkcs11.CKA_EXTRACTABLE] || !flags[pkcs11.CKA_SENSITIVE] || !flags[pkcs11.CKA_NEVER_EXTRACTABLE] || !flags[pkcs11.CKA_ALWAYS_SENSITIVE] {
 		return types.KeyCustodyExportable, nil
 	}
 	return types.KeyCustodyNonExportable, nil
