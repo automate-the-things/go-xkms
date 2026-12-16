@@ -383,8 +383,9 @@ type CertificateRequest struct {
 
 	// KubernetesReservedIdentity is the issuer's own permission to name a
 	// reserved Kubernetes identity (a user or group in the system:
-	// namespace, system:masters among them) on a kubernetes-client
-	// certificate, on top of the permission to issue that profile at all.
+	// or kubeadm: namespace, system:masters and kubeadm:cluster-admins among
+	// them) on a kubernetes-client certificate, on top of the permission to
+	// issue that profile at all.
 	// The caller sets it only after authorizing that permission; without it
 	// the profile refuses a reserved identity (ErrKubernetesReservedIdentity
 	// under the kubernetes build tag).
@@ -616,12 +617,14 @@ type SignOptions struct {
 
 	// KubernetesReservedIdentity is the issuer's own permission to name a
 	// reserved Kubernetes identity (a user or group in the system:
-	// namespace, system:masters among them) on a kubernetes-client
-	// certificate, on top of the permission to issue that profile at all.
+	// or kubeadm: namespace, system:masters and kubeadm:cluster-admins among
+	// them) on a kubernetes-client certificate, on top of the permission to
+	// issue that profile at all.
 	// The caller sets it only after authorizing that permission; without it
 	// the profile refuses a reserved identity (ErrKubernetesReservedIdentity
-	// under the kubernetes build tag).
-	KubernetesReservedIdentity bool
+	// under the kubernetes build tag). It is never read from a request body or
+	// a configuration file: only the issuing code sets it.
+	KubernetesReservedIdentity bool `json:"-" yaml:"-"`
 
 	// SPIFFEKind selects the workload kind for the SPIFFE SAN: "user" or
 	// "svc". Defaults to "user" when empty (and a SPIFFE SAN is requested).

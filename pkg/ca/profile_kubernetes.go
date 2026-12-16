@@ -43,21 +43,38 @@ const (
 	ProfileNameKubernetesServing = "kubernetes-serving"
 )
 
-// kubernetesReservedPrefix is the namespace Kubernetes keeps for its own
-// identities: system:masters bypasses every authorizer of the API server,
-// and the system:node:<name> users with the system:nodes group, the
-// system:kube-controller-manager and system:kube-scheduler users and the
-// other system: names are what the node authorizer and the built-in RBAC
-// bindings grant privileges to.
-const kubernetesReservedPrefix = "system:"
+// kubernetesReservedPrefixes are the namespaces whose names Kubernetes or
+// its standard installer bind to privileges:
+//
+//   - system: Kubernetes keeps for its own identities. system:masters
+//     bypasses every authorizer of the API server, and the
+//     system:node:<name> users with the system:nodes group, the
+//     system:kube-controller-manager and system:kube-scheduler users and the
+//     other system: names are what the node authorizer and the built-in RBAC
+//     bindings grant privileges to.
+//   - kubeadm: kubeadm binds to its own roles; since v1.29 its admin.conf
+//     carries O=kubeadm:cluster-admins, which the kubeadm:cluster-admins
+//     ClusterRoleBinding makes cluster-admin.
+//
+// RBAC can grant any privilege to any name, so this set covers only the
+// names privileged on every cluster or on every kubeadm-built one. Which
+// other users and groups a given cluster privileges the CA cannot know: the
+// issuer decides which users and groups a caller may have named before it
+// calls SignCSR (docs/kubernetes-pki).
+var kubernetesReservedPrefixes = []string{"system:", "kubeadm:"}
 
 // IsKubernetesReservedIdentity reports whether name, a user or a group, is
-// in the reserved set: every name in the system: namespace. A
-// kubernetes-client certificate naming one needs
+// in the reserved set: every name in a kubernetesReservedPrefixes
+// namespace. A kubernetes-client certificate naming one needs
 // SignOptions.KubernetesReservedIdentity, the issuer's own permission, on
 // top of the permission to issue kubernetes-client certificates at all.
 func IsKubernetesReservedIdentity(name string) bool {
-	return strings.HasPrefix(name, kubernetesReservedPrefix)
+	for _, prefix := range kubernetesReservedPrefixes {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // Lifetimes of the Kubernetes PKI profiles. Both renew through ACME ARI,
@@ -89,6 +106,11 @@ var (
 	// naming a reserved user or group (IsKubernetesReservedIdentity)
 	// without SignOptions.KubernetesReservedIdentity.
 	ErrKubernetesReservedIdentity = errors.New("ca: a reserved Kubernetes identity needs its own permission")
+
+	// ErrKubernetesProfileExtension reports an issuer-supplied pre-encoded
+	// extension that would replace the key usage, extended key usage or
+	// basic constraints a Kubernetes profile sets.
+	ErrKubernetesProfileExtension = errors.New("ca: a Kubernetes profile sets its own key usage, extended key usage and basic constraints")
 )
 
 // kubernetesKeyPolicy is the key policy of both Kubernetes profiles: ECDSA
@@ -192,12 +214,28 @@ func decodeKubernetesClientSubject(profile string, raw []byte) (pkix.Name, error
 	return subject, nil
 }
 
-// refuseSANExtension refuses a subject alternative name carried as a
-// pre-encoded extension.
-func refuseSANExtension(profile string, exts []pkix.Extension) error {
+// kubernetesProfileExtensions are the extensions a Kubernetes profile sets
+// itself: an issuer-supplied pre-encoded copy would replace the one
+// CreateCertificate generates, and with it the profile's key usage, its one
+// extended key usage or its IsCA=false.
+var kubernetesProfileExtensions = []asn1.ObjectIdentifier{
+	oidKeyUsageExt,
+	oidBasicConstraintsExt,
+	oidExtKeyUsageExt,
+}
+
+// refuseIssuerExtensions refuses a subject alternative name carried as a
+// pre-encoded extension, and any pre-encoded extension that would replace
+// one the profile sets (kubernetesProfileExtensions).
+func refuseIssuerExtensions(profile string, exts []pkix.Extension) error {
 	for _, ext := range exts {
 		if ext.Id.Equal(oidSubjectAltNameExt) {
 			return &errs.Detail{Err: ErrSubjectAltNameNotPermitted, Detail: profile}
+		}
+		for _, own := range kubernetesProfileExtensions {
+			if ext.Id.Equal(own) {
+				return &errs.Detail{Err: ErrKubernetesProfileExtension, Detail: profile + ": extension " + ext.Id.String()}
+			}
 		}
 	}
 	return nil
@@ -226,10 +264,19 @@ type kubernetesClientProfile struct {
 //     SignOptions.TenantID there in place of any OU the issuer named
 //     (StampTenant), and Apply refuses an issuance without a tenant or
 //     whose OU[0] is not that tenant (ErrKubernetesTenantMismatch).
-//   - Reserved identities: a user or group in the system: namespace
+//     The API server's x509 authenticator reads only CN and O, never OU, so
+//     OU[0] keeps the tenant for go-xkms (revocation, audit), not for the
+//     cluster: what stops one tenant's certificate from authenticating to
+//     another tenant's cluster is that each cluster trusts only its own
+//     cluster intermediate, never a CA that signs for another tenant
+//     (docs/kubernetes-pki).
+//   - Reserved identities: a user or group in the system: or kubeadm:
+//     namespace
 //     (IsKubernetesReservedIdentity) is refused unless the issuer grants
 //     SignOptions.KubernetesReservedIdentity (ErrKubernetesReservedIdentity).
-//   - No subject alternative name.
+//   - No subject alternative name, and no issuer extension that replaces
+//     the key usage, extended key usage or basic constraints
+//     (ErrKubernetesProfileExtension).
 //   - Keys: kubernetesKeyPolicy.
 //   - Lifetime: 24 hours by default, 30 days at most; renewal is ACME ARI.
 func NewKubernetesClientProfile() ProfileProvider {
@@ -311,7 +358,7 @@ func (p *kubernetesClientProfile) ValidateTemplate(template *x509.Certificate) e
 	if len(template.DNSNames) > 0 || len(template.IPAddresses) > 0 || len(template.EmailAddresses) > 0 || len(template.URIs) > 0 {
 		return &errs.Detail{Err: ErrSubjectAltNameNotPermitted, Detail: p.name}
 	}
-	if err := refuseSANExtension(p.name, template.ExtraExtensions); err != nil {
+	if err := refuseIssuerExtensions(p.name, template.ExtraExtensions); err != nil {
 		return err
 	}
 	return p.keys.check(p.name, template.PublicKey)
@@ -335,6 +382,8 @@ type kubernetesServingProfile struct {
 //   - Names: DNS names and IP addresses taken only from the issuer
 //     (CallerSANProfile), never the CSR; at least one; URI and email names
 //     are refused.
+//   - No issuer extension that replaces the key usage, extended key usage
+//     or basic constraints (ErrKubernetesProfileExtension).
 //   - Keys: kubernetesKeyPolicy.
 //   - Lifetime: 30 days by default, 90 days at most; renewal is ACME ARI.
 func NewKubernetesServingProfile() ProfileProvider {
@@ -381,7 +430,7 @@ func (p *kubernetesServingProfile) ValidateTemplate(template *x509.Certificate) 
 	if len(template.URIs) > 0 || len(template.EmailAddresses) > 0 {
 		return &errs.Detail{Err: ErrInvalidSAN, Detail: p.name + ": URI and email names are not permitted"}
 	}
-	if err := refuseSANExtension(p.name, template.ExtraExtensions); err != nil {
+	if err := refuseIssuerExtensions(p.name, template.ExtraExtensions); err != nil {
 		return err
 	}
 	return p.keys.check(p.name, template.PublicKey)

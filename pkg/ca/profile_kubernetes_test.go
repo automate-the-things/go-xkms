@@ -25,6 +25,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"net"
@@ -210,12 +211,12 @@ func TestKubernetesClientSubject_Refusals(t *testing.T) {
 			}
 		})
 	}
-	for _, name := range []string{"system:masters", "system:nodes", "system:node:n1", "system:kube-scheduler"} {
+	for _, name := range []string{"system:masters", "system:nodes", "system:node:n1", "system:kube-scheduler", "kubeadm:cluster-admins"} {
 		if !IsKubernetesReservedIdentity(name) {
 			t.Errorf("%q is not reserved", name)
 		}
 	}
-	for _, name := range []string{"alice", "dev", "masters", "system-masters"} {
+	for _, name := range []string{"alice", "dev", "masters", "system-masters", "kubeadm", "cluster-admins"} {
 		if IsKubernetesReservedIdentity(name) {
 			t.Errorf("%q is reserved", name)
 		}
@@ -234,6 +235,7 @@ func TestKubernetesClient_ReservedIdentityNeedsOwnPermission(t *testing.T) {
 		"system:nodes group":      {"alice", []string{"system:nodes"}},
 		"node user":               {"system:node:n1", []string{"dev"}},
 		"controller manager user": {"system:kube-controller-manager", nil},
+		"kubeadm cluster admins":  {"alice", []string{"dev", "kubeadm:cluster-admins"}},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -311,6 +313,67 @@ func TestKubernetesClient_SubjectAttributesAllowList(t *testing.T) {
 			_, err = c.SignCSR(context.Background(), csr, &SignOptions{TenantID: testTenant, Profile: ProfileNameKubernetesClient, RawSubject: raw})
 			if !errors.Is(err, ErrKubernetesSubjectFromIssuer) {
 				t.Fatalf("err = %v, want ErrKubernetesSubjectFromIssuer", err)
+			}
+		})
+	}
+}
+
+// TestKubernetesReservedIdentity_NotDecoded checks that the reserved-identity
+// permission never arrives from a decoded request: only the issuing code
+// sets it.
+func TestKubernetesReservedIdentity_NotDecoded(t *testing.T) {
+	var opts SignOptions
+	if err := json.Unmarshal([]byte(`{"KubernetesReservedIdentity":true,"TenantID":"t1"}`), &opts); err != nil {
+		t.Fatal(err)
+	}
+	if opts.KubernetesReservedIdentity {
+		t.Error("SignOptions.KubernetesReservedIdentity was decoded from JSON")
+	}
+	var request CertificateRequest
+	if err := json.Unmarshal([]byte(`{"KubernetesReservedIdentity":true}`), &request); err != nil {
+		t.Fatal(err)
+	}
+	if request.KubernetesReservedIdentity {
+		t.Error("CertificateRequest.KubernetesReservedIdentity was decoded from JSON")
+	}
+}
+
+// TestKubernetesProfiles_RefuseProfileExtensions checks that an
+// issuer-supplied extension cannot replace the key usage, extended key usage
+// or basic constraints either profile sets.
+func TestKubernetesProfiles_RefuseProfileExtensions(t *testing.T) {
+	c := setupTestCA(t)
+	key := newECKey(t, elliptic.P256())
+	csr := kubeCSR(t, key, pkix.Name{}, nil, nil, nil)
+	mustMarshal := func(v any) []byte {
+		der, err := asn1.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return der
+	}
+	exts := map[string]pkix.Extension{
+		"extended key usage": {Id: oidExtKeyUsageExt, Value: mustMarshal([]asn1.ObjectIdentifier{{1, 3, 6, 1, 5, 5, 7, 3, 3}})},
+		"basic constraints":  {Id: oidBasicConstraintsExt, Critical: true, Value: mustMarshal(struct{ IsCA bool }{true})},
+		"key usage":          {Id: oidKeyUsageExt, Critical: true, Value: mustMarshal(asn1.BitString{Bytes: []byte{0x06}, BitLength: 7})},
+	}
+	for name, ext := range exts {
+		t.Run("client "+name, func(t *testing.T) {
+			_, err := c.SignCSR(context.Background(), csr, &SignOptions{
+				TenantID: testTenant, Profile: ProfileNameKubernetesClient, RawSubject: kubeClientSubject(t, "alice", nil),
+				ExtraExtensions: []pkix.Extension{ext},
+			})
+			if !errors.Is(err, ErrKubernetesProfileExtension) {
+				t.Fatalf("err = %v, want ErrKubernetesProfileExtension", err)
+			}
+		})
+		t.Run("serving "+name, func(t *testing.T) {
+			_, err := c.SignCSR(context.Background(), csr, &SignOptions{
+				TenantID: testTenant, Profile: ProfileNameKubernetesServing, SANS: &SubjectAlternativeNames{DNS: []string{"node-1"}},
+				ExtraExtensions: []pkix.Extension{ext},
+			})
+			if !errors.Is(err, ErrKubernetesProfileExtension) {
+				t.Fatalf("err = %v, want ErrKubernetesProfileExtension", err)
 			}
 		})
 	}
