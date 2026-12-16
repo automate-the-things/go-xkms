@@ -81,7 +81,7 @@ func TestAdminClient_FullWidthIDsOverREST(t *testing.T) {
 		t.Errorf("listed order = id %d account %d, want id %d account %d", got.ID, got.AccountID, maxID, beyondFloat)
 	}
 
-	order, err := client.Order().GetForAccount(ctx, maxID, beyondFloat)
+	order, err := admin.GetOrderForAccount(ctx, client.Order(), maxID, beyondFloat)
 	if err != nil {
 		t.Fatalf("Order().GetForAccount: %v", err)
 	}

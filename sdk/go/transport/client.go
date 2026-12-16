@@ -44,6 +44,7 @@ type CredentialManagementService = pkgtransport.CredentialManagementService
 type TenantService = pkgtransport.TenantService
 type EscrowService = pkgtransport.EscrowService
 type BootstrapService = pkgtransport.BootstrapService
+type DeviceService = pkgtransport.DeviceService
 
 // Client composes all service sub-interfaces into a unified client.
 type Client = pkgtransport.Client

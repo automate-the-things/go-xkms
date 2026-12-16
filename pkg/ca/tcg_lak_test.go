@@ -116,7 +116,7 @@ func issueTestIAKCertificate(t *testing.T, ca *CA, signerKey crypto.Signer, issu
 	t.Helper()
 	request := createTestCertRequest(t, signerKey, issuerCert)
 	request.Subject.CommonName = "iak-lak-fixture"
-	cert, err := ca.IssueAKCertificate(context.Background(), request, iakKey.Public())
+	cert, err := ca.issueAKCertificate(context.Background(), request, iakKey.Public())
 	if err != nil {
 		t.Fatalf("IssueAKCertificate() for IAK fixture: %v", err)
 	}
