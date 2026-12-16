@@ -506,8 +506,8 @@ func TPMPolicyClassOf(err error) (Class, bool) {
 }
 
 // DeviceSentinelClasses classifies the errors the device verbs
-// (XKMSService.DevicePair, DeviceRevoke) and the paired-device registry
-// (pkg/devicereg) return. REST, gRPC and MCP read it through DeviceClassOf.
+// (XKMSService.DevicePair, DeviceRevoke, DeviceShare, DeviceUnshare and
+// DeviceSync) and the paired-device registry (pkg/devicereg) return. REST, gRPC and MCP read it through DeviceClassOf.
 var DeviceSentinelClasses = []SentinelClass{
 	{xkms.ErrNotConfigured, ClassUnavailable},
 	{xkms.ErrNilRequest, ClassInvalidArgument},
@@ -518,6 +518,9 @@ var DeviceSentinelClasses = []SentinelClass{
 	{devicereg.ErrDeviceExists, ClassAlreadyExists},
 	{devicereg.ErrDeviceNotFound, ClassNotFound},
 	{devicereg.ErrRevokeConflict, ClassUnavailable},
+	{devicereg.ErrInvalidShare, ClassInvalidArgument},
+	{devicereg.ErrDeviceRevoked, ClassFailedPrecondition},
+	{devicereg.ErrShareConflict, ClassUnavailable},
 }
 
 // DeviceClassOf classifies a device verb's error. The service's own

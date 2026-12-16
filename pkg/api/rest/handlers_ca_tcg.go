@@ -114,46 +114,47 @@ func (h *CAHandlers) HandleIssueEKCertificate(w http.ResponseWriter, r *http.Req
 	writeJSON(w, resp, http.StatusCreated)
 }
 
-// HandleIssueAKCertificate issues an Attestation Key certificate for a TPM.
-// POST /api/v1/ca/tcg/ak
-func (h *CAHandlers) HandleIssueAKCertificate(w http.ResponseWriter, r *http.Request) {
-	tcg, ok := h.ca.(tcgCAServicer)
-	if !ok {
-		writeError(w, ErrTCGCANotSupported, http.StatusNotImplemented)
-		return
-	}
-
-	var req transport.IssueAKCertificateRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, ErrInvalidRequest, http.StatusBadRequest)
-		return
-	}
-
-	if req.CommonName == "" {
-		writeError(w, ErrMissingCommonName, http.StatusBadRequest)
-		return
-	}
-
-	if len(req.PublicKey) == 0 {
-		writeError(w, ErrMissingPublicKey, http.StatusBadRequest)
-		return
-	}
-
-	resp, err := tcg.IssueAKCertificate(r.Context(), &req)
-	if err != nil {
-		h.logger.Warn("ca: issue AK certificate failed",
-			slog.String("common_name", req.CommonName),
-			slog.String("error", err.Error()))
-		writeError(w, err, mapCAError(err))
-		return
-	}
-
-	h.logger.Info("ca: AK certificate issued",
-		slog.String("common_name", req.CommonName),
-		slog.String("serial", resp.SerialNumber))
-
-	writeJSON(w, resp, http.StatusCreated)
-}
+// Disabled by owner ruling 2026: the standalone AK certificate command issues without TPM-residency proof (#3013).
+// // HandleIssueAKCertificate issues an Attestation Key certificate for a TPM.
+// // POST /api/v1/ca/tcg/ak
+// func (h *CAHandlers) HandleIssueAKCertificate(w http.ResponseWriter, r *http.Request) {
+//	tcg, ok := h.ca.(tcgCAServicer)
+//	if !ok {
+//		writeError(w, ErrTCGCANotSupported, http.StatusNotImplemented)
+//		return
+//	}
+//
+//	var req transport.IssueAKCertificateRequest
+//	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+//		writeError(w, ErrInvalidRequest, http.StatusBadRequest)
+//		return
+//	}
+//
+//	if req.CommonName == "" {
+//		writeError(w, ErrMissingCommonName, http.StatusBadRequest)
+//		return
+//	}
+//
+//	if len(req.PublicKey) == 0 {
+//		writeError(w, ErrMissingPublicKey, http.StatusBadRequest)
+//		return
+//	}
+//
+//	resp, err := tcg.IssueAKCertificate(r.Context(), &req)
+//	if err != nil {
+//		h.logger.Warn("ca: issue AK certificate failed",
+//			slog.String("common_name", req.CommonName),
+//			slog.String("error", err.Error()))
+//		writeError(w, err, mapCAError(err))
+//		return
+//	}
+//
+//	h.logger.Info("ca: AK certificate issued",
+//		slog.String("common_name", req.CommonName),
+//		slog.String("serial", resp.SerialNumber))
+//
+//	writeJSON(w, resp, http.StatusCreated)
+// }
 
 // HandleSignTCGCSR signs a TCG-CSR-IDEVID and returns IAK and IDevID certificates.
 // POST /api/v1/ca/tcg/sign-csr

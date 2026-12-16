@@ -58,8 +58,10 @@ var tcgNotAfter = func() time.Time {
 //   - NotAfter SHOULD use the value 99991231235959Z
 //   - Key usage is limited to KeyEncipherment (encryption EKs)
 //
-// If request.Signer and request.IssuerCert are set, uses them for signing (multi-tenant mode).
-// Otherwise, uses the CA's internal signer and certificate.
+// If request.Signer and request.IssuerCert are set, uses them for signing
+// (multi-tenant mode: the tenant's tpm-endorsement intermediate). Otherwise
+// the CA's TPM endorsement intermediate signs it, never the TLS issuer: a CA
+// without one refuses with ErrEndorsementIssuerNotConfigured.
 func (ca *CA) IssueEKCertificate(ctx context.Context, request *CertificateRequest, ekPubKey crypto.PublicKey) (*x509.Certificate, error) {
 	if !ca.initialized.Load() {
 		return nil, ErrNotInitialized
@@ -76,7 +78,7 @@ func (ca *CA) IssueEKCertificate(ctx context.Context, request *CertificateReques
 	}
 
 	// Resolve signer and issuer certificate
-	signer, signingCert, issuerKeyStoreType, err := ca.resolveTCGSigner(ctx, request)
+	signer, signingCert, issuerKeyStoreType, err := ca.resolveTCGSigner(ctx, request, tcgPurposeEndorsement)
 	if err != nil {
 		return nil, err
 	}
@@ -179,8 +181,9 @@ func (ca *CA) IssueEKCertificate(ctx context.Context, request *CertificateReques
 	extraExtensions = append(extraExtensions, request.ExtraExtensions...)
 
 	// Issue the EK certificate per the TCG EK Credential Profile. The profile
-	// owns the key usage (KeyEncipherment: an endorsement key is an encryption
-	// key) and the extended key usage; the TCG device attributes assembled
+	// owns the key usage (keyAgreement for an ECC EK, keyEncipherment for an RSA
+	// EK, §3.2.15) and the extended key usage (tcg-kp-EKCertificate only,
+	// §3.2.16); the TCG device attributes assembled
 	// above ride along as caller extensions.
 	//
 	// NotBefore is backdated by 1 minute to handle clock skew between server
@@ -223,13 +226,35 @@ func (ca *CA) IssueEKCertificate(ctx context.Context, request *CertificateReques
 	return cert, nil
 }
 
-// IssueAKCertificate issues an Attestation Key certificate per TCG specifications.
+// IssueAKCertificate is the direct AK certificate route: a bare public key
+// with no proof that it is resident in a TPM. It is refused with
+// ErrTCGAKResidencyRequired. An AK certificate carries the
+// tcg-cap-verifiedTPMResidency and tcg-cap-verifiedTPMRestricted policy
+// OIDs, and TCG TPM 2.0 Keys for Device Identity and Attestation v1.00 r12
+// §4 lets a CA sign one only after it verified TPM residency of the key:
+// callers use BeginAKActivation and CompleteAKActivation, which issue only
+// after a credential-activation challenge against a verified EK succeeds.
+// Nothing falls back to issuing the certificate without the OIDs.
+//
+// Returns ErrNotInitialized if the CA has not been initialized.
+//
+// Thread-safe: Yes
+func (ca *CA) IssueAKCertificate(_ context.Context, _ *CertificateRequest, _ crypto.PublicKey) (*x509.Certificate, error) {
+	if !ca.initialized.Load() {
+		return nil, ErrNotInitialized
+	}
+	return nil, ErrTCGAKResidencyRequired
+}
+
+// issueAKCertificate signs and stores an Attestation Key certificate per TCG
+// specifications. It runs only after TPM residency of pubKey was proven by
+// credential activation (CompleteAKActivation).
 //
 // Per TCG TPM 2.0 Keys for Device Identity and Attestation:
 //   - AK certificates include TPM-specific policy OIDs
 //   - NotAfter SHOULD use 99991231235959Z for indefinite validity
 //   - Key usage is limited to digital signature (attestation, quotes)
-func (ca *CA) IssueAKCertificate(ctx context.Context, request *CertificateRequest, pubKey crypto.PublicKey) (*x509.Certificate, error) {
+func (ca *CA) issueAKCertificate(ctx context.Context, request *CertificateRequest, pubKey crypto.PublicKey) (*x509.Certificate, error) {
 	if !ca.initialized.Load() {
 		return nil, ErrNotInitialized
 	}
@@ -245,7 +270,7 @@ func (ca *CA) IssueAKCertificate(ctx context.Context, request *CertificateReques
 	}
 
 	// Resolve signer and issuer certificate
-	signer, signingCert, _, err := ca.resolveTCGSigner(ctx, request)
+	signer, signingCert, _, err := ca.resolveTCGSigner(ctx, request, tcgPurposeAttestation)
 	if err != nil {
 		return nil, err
 	}
@@ -430,7 +455,7 @@ func (ca *CA) SignTCGCSRIDevID(
 	}
 
 	// Get the CA signer and issuing certificate
-	signer, signingCert, issuerKeyStoreType, err := ca.resolveTCGSigner(ctx, request)
+	signer, signingCert, issuerKeyStoreType, err := ca.resolveTCGSigner(ctx, request, tcgPurposeDeviceIdentity)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -505,7 +530,7 @@ func (ca *CA) SignTCGCSRIDevID(
 		OtherNames:         otherNames,
 	})
 	if err != nil {
-		return nil, nil, &errs.Detail{Err: ErrTCGCertIssuanceFailed, Detail: fmt.Sprintf("iak: %v", err)}
+		return nil, nil, &errs.Joined{Lead: ErrTCGCertIssuanceFailed, Detail: "iak", Cause: err}
 	}
 
 	// Build IDevID certificate extensions and append any caller-supplied extras
@@ -553,7 +578,7 @@ func (ca *CA) SignTCGCSRIDevID(
 		OtherNames:         otherNames,
 	})
 	if err != nil {
-		return nil, nil, &errs.Detail{Err: ErrTCGCertIssuanceFailed, Detail: fmt.Sprintf("idevid: %v", err)}
+		return nil, nil, &errs.Joined{Lead: ErrTCGCertIssuanceFailed, Detail: "idevid", Cause: err}
 	}
 
 	// Persist both issued certs to the CA's certificate store so they
@@ -580,12 +605,23 @@ func (ca *CA) SignTCGCSRIDevID(
 // type for a TCG certificate operation. If the request provides an external signer
 // and issuer cert (multi-tenant mode), those are used. Otherwise the CA's internal
 // signer is used.
-func (ca *CA) resolveTCGSigner(ctx context.Context, request *CertificateRequest) (crypto.Signer, *x509.Certificate, string, error) {
+func (ca *CA) resolveTCGSigner(ctx context.Context, request *CertificateRequest, purpose tcgCredentialPurpose) (crypto.Signer, *x509.Certificate, string, error) {
 	if request.Signer != nil && request.IssuerCert != nil {
+		if purpose == tcgPurposeEndorsement {
+			if err := checkExternalEndorsementIssuer(request.Signer, request.IssuerCert); err != nil {
+				return nil, nil, "", err
+			}
+		}
 		return request.Signer, request.IssuerCert, "external", nil
 	}
 	if request.Signer != nil {
 		return nil, nil, "", ErrTCGInvalidIssuer
+	}
+
+	// An EK certificate is signed by the TPM endorsement intermediate, never
+	// by the TLS issuer: a CA without one refuses.
+	if purpose == tcgPurposeEndorsement {
+		return ca.resolveEndorsementSigner(ctx)
 	}
 
 	// Use internal CA signer
@@ -609,6 +645,87 @@ func (ca *CA) resolveTCGSigner(ctx context.Context, request *CertificateRequest)
 	}
 
 	return signer, signingCert, issuerKeyStoreType, nil
+}
+
+// tcgCredentialPurpose names the TCG credential a resolveTCGSigner caller
+// issues, which selects its issuer.
+type tcgCredentialPurpose int
+
+const (
+	// tcgPurposeEndorsement is an EK certificate, issued by the TPM
+	// endorsement intermediate (TCG EK Credential Profile v2.6 §2.2).
+	tcgPurposeEndorsement tcgCredentialPurpose = iota + 1
+	// tcgPurposeAttestation is an AK or LAK certificate.
+	tcgPurposeAttestation
+	// tcgPurposeDeviceIdentity is the IAK and IDevID pair of a
+	// TCG-CSR-IDEVID (TCG DevID v1.10 §5.7).
+	tcgPurposeDeviceIdentity
+)
+
+// resolveEndorsementSigner returns the TPM endorsement intermediate's signer,
+// certificate and key store type. It refuses with
+// ErrEndorsementIssuerNotConfigured when the hierarchy has none.
+func (ca *CA) resolveEndorsementSigner(ctx context.Context) (crypto.Signer, *x509.Certificate, string, error) {
+	identity := ca.config.EndorsementIdentity()
+	if identity == nil {
+		return nil, nil, "", ErrEndorsementIssuerNotConfigured
+	}
+	cert, err := ca.EndorsementIssuerCertificate()
+	if err != nil {
+		return nil, nil, "", err
+	}
+	signer, err := ca.getSignerFor(ctx, identity)
+	if err != nil {
+		return nil, nil, "", &errs.Detail{Err: ErrSigningFailed, Detail: fmt.Sprintf("tpm endorsement intermediate %q: %v", identity.Subject.CommonName, err)}
+	}
+	return signer, cert, string(identity.GetStoreType()), nil
+}
+
+// checkExternalEndorsementIssuer refuses, with ErrEndorsementIssuerPurpose,
+// a caller-supplied EK issuer that is not a TPM endorsement intermediate (a
+// CA certificate with the tcg-kp-EKCertificate extended key usage) or whose
+// signer's key is not the key its certificate certifies: a tenant's TLS CA
+// never signs an EK certificate.
+func checkExternalEndorsementIssuer(signer crypto.Signer, cert *x509.Certificate) error {
+	if !isEndorsementIssuer(cert) {
+		return &errs.Detail{Err: ErrEndorsementIssuerPurpose, Detail: fmt.Sprintf("issuer %q lacks the tcg-kp-EKCertificate extended key usage", cert.Subject.CommonName)}
+	}
+	pub, ok := signer.Public().(interface{ Equal(crypto.PublicKey) bool })
+	if !ok || !pub.Equal(cert.PublicKey) {
+		return &errs.Detail{Err: ErrEndorsementIssuerPurpose, Detail: fmt.Sprintf("signer key is not the key issuer %q certifies", cert.Subject.CommonName)}
+	}
+	return nil
+}
+
+// EndorsementIssuerCertificate returns the certificate of the TPM endorsement
+// intermediate, the CA that issues this CA's EK certificates. A consumer that
+// verifies EK certificate chains, such as TCGConfig.TrustAnchors before IAK
+// or IDevID issuance, trusts the TPM manufacturer roots plus this
+// certificate, never the root: an EK chaining only to the root was not
+// issued as an EK and is refused.
+//
+// Returns ErrNotInitialized before Init or Load, and
+// ErrEndorsementIssuerNotConfigured when the hierarchy has no TPM
+// endorsement intermediate.
+func (ca *CA) EndorsementIssuerCertificate() (*x509.Certificate, error) {
+	if !ca.initialized.Load() {
+		return nil, ErrNotInitialized
+	}
+	identity := ca.config.EndorsementIdentity()
+	if identity == nil {
+		return nil, ErrEndorsementIssuerNotConfigured
+	}
+	// The copy Init created or Load verified against the root and the
+	// intermediate's key, never a fresh store lookup: the certificate
+	// store is keyed by common name, and issuance or import can replace
+	// the record.
+	ca.mu.RLock()
+	cert := ca.endorsementCert
+	ca.mu.RUnlock()
+	if cert == nil {
+		return nil, &errs.Detail{Err: ErrEndorsementIssuerNotConfigured, Detail: fmt.Sprintf("tpm endorsement intermediate %q was not loaded", identity.Subject.CommonName)}
+	}
+	return cert, nil
 }
 
 // issueTCGCertificate issues one TCG credential through the CA's canonical
@@ -636,10 +753,13 @@ func (ca *CA) issueTCGCertificate(
 	ownSigner := spec.Request == nil || spec.Request.Signer == nil
 	if ownSigner {
 		issuer.Identity = ca.config.IssuingIdentity()
+		if isEndorsementIssuer(signingCert) {
+			issuer.Identity = ca.config.EndorsementIdentity()
+		}
 	}
 	cert, err := issuer.Issue(rand.Reader, spec)
 	if err != nil {
-		return nil, &errs.Detail{Err: ErrTCGCertIssuanceFailed, Detail: fmt.Sprintf("%v", err)}
+		return nil, &errs.Joined{Lead: ErrTCGCertIssuanceFailed, Cause: err}
 	}
 	if !ownSigner {
 		return cert, nil

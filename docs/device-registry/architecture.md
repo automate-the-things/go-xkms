@@ -37,8 +37,8 @@ go-xkms); the two records are separate types whose overlapping field names
 - `Shares` - the identities the tenant granted use of the device, one
   `Share` (`pkg/devicereg/share.go:30`) per `Subject`, ordered by subject,
   each with `SharedAt` and `SharedBy`. A subject is 1 to 256 bytes of valid
-  UTF-8 with no control character (`ValidateSubject`,
-  `pkg/devicereg/share.go:50`).
+  UTF-8 with no control character (`validateSubject`,
+  `pkg/devicereg/share.go:44`).
 
 ## The registry
 
@@ -120,13 +120,33 @@ is self-scoped, so a verb never names another tenant):
 
 | Verb | Permission | Registry call |
 |------|------------|---------------|
-| `DevicePair` (`:51`) | `device:pair` | `Pair` |
-| `DeviceRevoke` (`:70`) | `device:revoke` | `Revoke` |
-| `DeviceShare` (`:82`) | `device:share` | `Share`, stamped now and with the caller's subject |
-| `DeviceUnshare` (`:97`) | `device:share` | `Unshare` |
-| `DeviceSync` (`:108`) | `device:sync` | `List`: the tenant's records with their shares |
+| `DevicePair` (`:74`) | `device:pair` | `Pair` |
+| `DeviceRevoke` (`:93`) | `device:revoke` | `Revoke` |
+| `DeviceShare` (`:105`) | `device:share` | `Share`, stamped now and with the caller's subject |
+| `DeviceUnshare` (`:120`) | `device:share` | `Unshare` |
+| `DeviceSync` (`:131`) | `device:sync` | `List`: the tenant's records with their shares |
 
 The permission is decided first: an ungranted call is refused before the
 registry is read, and a granted call with no registry wired is
-`ErrNotConfigured`. Pair and revoke have REST, MCP and gRPC routes and
-clients on every transport; share, unshare and sync have none yet.
+`ErrNotConfigured`. Share, unshare and sync fail closed
+(`enforcedDeviceRegistry`): with no Authorizer wired, or one with RBAC
+disabled, they are refused with a `PermissionDeniedError`, recorded as a
+denial, rather than allowed as a disabled-RBAC request is elsewhere.
+
+Each verb is served on REST, MCP and gRPC, every route declaring the verb's
+permission (the transport gate asks first, the verb again):
+
+| Verb | REST | MCP | gRPC |
+|------|------|-----|------|
+| `DevicePair` | `POST /api/v1/devices` | `device.pair` | `PairDevice` |
+| `DeviceRevoke` | `POST /api/v1/devices/{id}/revoke` | `device.revoke` | `RevokeDevice` |
+| `DeviceShare` | `POST /api/v1/devices/{id}/share` | `device.share` | `ShareDevice` |
+| `DeviceUnshare` | `POST /api/v1/devices/{id}/unshare` | `device.unshare` | `UnshareDevice` |
+| `DeviceSync` | `GET /api/v1/devices` | `device.sync` | `SyncDevices` |
+
+REST share and unshare carry the subject in the JSON body (`{"subject":…}`),
+since a subject may contain `/`. Errors are classified by
+`apierrors.DeviceClassOf`: an invalid subject is invalid-argument, sharing a
+revoked device failed-precondition (REST 409), a share that lost a concurrent
+write unavailable. Pair and revoke have clients on every transport; share,
+unshare and sync have none yet.
