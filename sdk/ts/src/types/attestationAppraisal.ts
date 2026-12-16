@@ -21,9 +21,11 @@ import type { Base64, RFC3339 } from './common.js';
 
 /**
  * What an endorsement anchors: "ak-root" for attestation-key certificate
- * chains, "reference-signer" for reference-value signers.
+ * chains, "reference-signer" for reference-value signers, "android-root"
+ * for Android key attestation chains, "ek-root" for TPM endorsement key
+ * certificates. Mirrors appraisal.EndorsementKind.
  */
-export type EndorsementKind = 'ak-root' | 'reference-signer';
+export type EndorsementKind = 'ak-root' | 'reference-signer' | 'android-root' | 'ek-root';
 
 /** Mirrors transport.AttestationEndorsement: a stored trust anchor. */
 export interface AttestationEndorsement {
@@ -97,7 +99,74 @@ export interface AppraiseAttestationQuoteRequest {
   event_log?: Base64;
   /** The name of the stored reference values to compare against. */
   reference_values: string;
+  /** The bank the PCRs were quoted in ("sha256", ...); read with launch_log. */
+  pcr_bank?: string;
+  /**
+   * The node measurement log of a measured launch. When present, the quoted
+   * registers it logs launches on are judged as launch registers: the log
+   * must replay to each of them and the reference values judge the launches
+   * it records.
+   */
+  launch_log?: MeasurementLogEntry[];
 }
+
+/** Mirrors appraisal.MeasurementLogEntry kinds. */
+export type MeasurementLogKind = 'launch' | 'anchor';
+
+/**
+ * Mirrors appraisal.MeasurementLogEntry: the fields every entry of a node
+ * measurement log carries, whatever its kind.
+ */
+interface MeasurementLogEntryFields {
+  /** The entry's 0-based position in the log. */
+  sequence: number;
+  /** The image reference the caller asked for. */
+  image: string;
+  /** The content digest that was launched. */
+  image_digest: string;
+  /** The deterministic digest of the launch configuration. */
+  config_digest: string;
+  /** The digest of the launch policy the launch ran under. */
+  policy_digest: string;
+  /** The operator-assigned workload identity. */
+  trust_label?: string;
+  /** The allow-unsigned grant that admitted an unsigned image. */
+  allow_unsigned?: string;
+  /** The register the measurement was extended into. */
+  pcr: number;
+  bank: string;
+  recorded_at: RFC3339;
+  /** Hex SHA-256 over the previous entry's chain and this entry's content. */
+  chain: string;
+}
+
+/** A launch entry: one measurement extended into the register. */
+export interface MeasurementLogLaunchEntry extends MeasurementLogEntryFields {
+  kind: 'launch';
+  /** The register's value at an anchor; absent on a launch. */
+  base?: Base64;
+  /** The exact data extended into the register. */
+  measurement: Base64;
+}
+
+/**
+ * An anchor entry: the register's starting value. It extends nothing, so Go
+ * marshals its nil measurement as null. Replay (appraisal.ReplayMeasurementLog)
+ * refuses an anchor without a base or with a measurement.
+ */
+export interface MeasurementLogAnchorEntry extends MeasurementLogEntryFields {
+  kind: 'anchor';
+  /**
+   * The register's value at the anchor, before any logged extend: the
+   * bank's reset value, a zero digest of the bank's length.
+   */
+  base: Base64;
+  /** null (or empty): an anchor extends nothing. */
+  measurement: null | '';
+}
+
+/** Mirrors appraisal.MeasurementLogEntry: one entry of a node measurement log. */
+export type MeasurementLogEntry = MeasurementLogLaunchEntry | MeasurementLogAnchorEntry;
 
 /** Mirrors appraisal.AppraisalOutcome. */
 export type AppraisalOutcome = 'pass' | 'forged' | 'absent' | 'skipped';
@@ -121,5 +190,16 @@ export interface AttestationResult {
   manifest_id?: string;
   signer?: string;
   baseline_source?: string;
+  /** The stored endorsement a device chain anchored in. */
+  trust_anchor?: string;
+  /** The verified boot state an Android key attestation claims. */
+  boot_state?: string;
+  /** Where an Android attested key was created. */
+  key_origin?: string;
   appraised_at: RFC3339;
+  /**
+   * The signed per-layer attestation results (one compact JWS per layer),
+   * when the Verifier has a result issuer.
+   */
+  results?: string[];
 }
