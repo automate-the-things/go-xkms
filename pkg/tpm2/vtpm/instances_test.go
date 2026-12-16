@@ -668,7 +668,6 @@ func TestManager_CloseStopsNamedInstances(t *testing.T) {
 	assert.True(t, ok, "Close records the final generation")
 }
 
-
 // TestManager_InstancesStartWithoutTheManagersEnvironment proves a vTPM
 // process, named or tenant, does not inherit the Manager's environment: a
 // credential the daemon holds in a variable must not cross into a process
