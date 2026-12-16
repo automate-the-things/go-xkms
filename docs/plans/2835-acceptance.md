@@ -34,6 +34,15 @@ requester nonce, which is what `pkg/enclaveprovider/confidentialvm`
 | 4 | A recorded GPU report bound to a VM report verifies and yields `gpu-confidential` claims | MET | `Verify` `gpu.go` returns `Claims` with `Profile` `gpu-confidential`, `VMReportVerified` true and each block `Class` `measured` when `Options.VerifyVMReport` verifies the VM report; test `TestVerify_RecordedH100ReportBoundToVMReportYieldsConfidentialClaims` `pkg/attestation/gpu/recorded_test.go` over a report recorded from an NVIDIA H100 (`testdata/nvidia-h100-report.hex`, its GPU chain `testdata/nvidia-h100-chain.pem`, the NVIDIA Device Identity CA root `testdata/nvidia-device-root.pem`, from NVIDIA nvtrust, Apache-2.0, `testdata/README.md`) bound to an SNP report and a TD quote carrying its nonce: 64 measurements, the GH100 GSP FMC leaf; `TestVerify_RefusesRecordedH100ReportOutsideVendorRoot` (another root, leaf alone, changed signed byte); also the test-time reports of `TestVerify_VerifiedVMReportYieldsConfidentialClaims`; without a VM verifier `gpu-measured` (`TestVerifyBoundReportYieldsGPUMeasuredClaims`, `TestVerify_RawVMReportYieldsNoConfidentialProfile`). The VM report is authenticated: `TestVerify_RecordedH100ReportBoundToSignedSNPReportYieldsConfidentialClaims` `pkg/attestation/gpu/signed_vm_test.go` binds the recorded H100 report to an SNP report signed by a VCEK under an AMD ARK and ASK, and `Options.VerifyVMReport` is `vmevidence.Verifier.Verify` (signature, chain to a vm-vendor root of the trust-root store, nonce); `TestVerify_RefusesRecordedH100ReportBoundToUnverifiableSNPReport` (root the store lacks, no vm-vendor root, a signed byte changed, another VCEK) refuses with `ErrVMReport`, so the test fails if the VM report goes unchecked |
 | 5 | An unbound report is refused | MET | `ErrUnbound` `gpu.go:134`; test `TestVerifyRefusesUnboundReport` `gpu_test.go:218` (SNP report and TD quote with another nonce); `TestVerify_RefusesRecordedH100ReportUnbound` `recorded_test.go` (the recorded H100 report, a VM report with another nonce; the VM verifier is never asked) |
 
+End to end: `make integration-test-gpu-evidence`
+(`test/integration/gpu-evidence`) verifies the recorded H100 report bound to
+a signed SNP report whose AMD root is imported into an on-disk trust-root
+store through `TrustRootImport` and read back after a restart
+(`gpu-confidential` claims, 64 measured blocks); it refuses an unbound report
+(`ErrUnbound`, the VM verifier never asked), the bound report once the AMD
+root is removed (`ErrVMReport`) and under a GPU root other than NVIDIA's
+(`ErrChain`).
+
 ## Open
 
 - Every item is MET. No public recording carries a GPU report together
