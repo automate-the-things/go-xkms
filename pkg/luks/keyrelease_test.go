@@ -37,12 +37,13 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/keyrelease"
 )
 
+const krFormat keyrelease.EvidenceFormat = "test/sev-snp-report"
+
 const (
-	krFormat    keyrelease.EvidenceFormat = "test/sev-snp-report"
-	krClass                               = "confidential-vm"
-	krRefValues                           = "volume-cvm-2026-12"
-	krPolicy                              = "volume-release-v1"
-	krVolumeMiB                           = 20
+	krClass     = "confidential-vm"
+	krRefValues = "volume-cvm-2026-12"
+	krPolicy    = "volume-release-v1"
+	krVolumeMiB = 20
 )
 
 var krNow = time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
