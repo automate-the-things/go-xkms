@@ -71,7 +71,7 @@ func TestAllowUnattestablePairing_ProjectsTheUserPlane(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			require.Equal(t, tc.want, allowUnattestablePairing(tc.devices, tc.policy), tc.why)
+			require.Equal(t, tc.want, allowUnattestablePairing(tc.devices, tc.policy, nil), tc.why)
 		})
 	}
 }
@@ -128,7 +128,7 @@ func TestResolvePairingPolicy_SealedWithoutPINIsNotConsulted(t *testing.T) {
 	policy, err := resolvePairingPolicy(cmd, cfg, discardLogger())
 	require.NoError(t, err)
 	require.Nil(t, policy, "a sealed section without the SO PIN must not be consulted")
-	require.False(t, allowUnattestablePairing(&DevicesConfig{AttestationPolicy: &AttestationPolicy{AllowUnattestableDevices: true}}, policy),
+	require.False(t, allowUnattestablePairing(&DevicesConfig{AttestationPolicy: &AttestationPolicy{AllowUnattestableDevices: true}}, policy, nil),
 		"and the pairing fails closed whatever devices.yaml says")
 }
 
@@ -145,7 +145,7 @@ func TestResolvePairingPolicy_SealedAndVerifiedIsHonouredOpen(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, policy)
 	require.Equal(t, xkeyconfig.PolicySealedVerified, policy.State)
-	require.True(t, allowUnattestablePairing(&DevicesConfig{}, policy),
+	require.True(t, allowUnattestablePairing(&DevicesConfig{}, policy, nil),
 		"a verified policy locked open permits pairing over a devices.yaml that refuses")
 }
 

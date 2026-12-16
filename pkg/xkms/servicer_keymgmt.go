@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/audit"
@@ -664,7 +665,8 @@ func (s *XKMSService) SafetyCheck(ctx context.Context, req *transport.SafetyChec
 // SafetyReport returns the usage of every key of the caller's tenant with
 // usage limits, and how many are at warning and critical. It only reads.
 // With a DEK status source wired, TotalDEKs counts the caller's live (not
-// retired) data-encryption keyring versions, kept by go-qrdb; a source error
+// retired) data-encryption keyring versions, kept by go-qrdb; a caller go-qrdb
+// denies dek:status gets the report with no DEKs, and any other source error
 // fails the report. DEKsAtWarning and DEKsAtCritical stay zero: the keyring
 // has no usage limits.
 func (s *XKMSService) SafetyReport(ctx context.Context, req *transport.SafetyReportRequest) (*transport.SafetyReportResponse, error) {
@@ -689,7 +691,13 @@ func (s *XKMSService) SafetyReport(ctx context.Context, req *transport.SafetyRep
 	}
 	if src := s.dekStatus.load(); src != nil {
 		status, err := src.TenantDEKStatus(ctx, &qrdbtransport.TenantDEKRequest{})
-		if err != nil {
+		var denied *qrdbsdk.PermissionDeniedError
+		switch {
+		case errors.As(err, &denied):
+			// The caller may read its keys but not its keyring
+			// (go-qrdb grants dek:status to Operator and Admin).
+			return resp, nil
+		case err != nil:
 			return nil, fmt.Errorf("safety report: dek status: %w", err)
 		}
 		for _, v := range status.Versions {

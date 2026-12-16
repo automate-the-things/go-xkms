@@ -1,1 +1,0 @@
-- **External-issuer JWTs grant no roles from claims.** A JWT verified with an operator-supplied public key (`auth.jwt.public_key_file`, an external issuer) authenticates its subject only: its `roles`/`role` claims no longer grant xkms roles. Tokens minted by xkmsd's own issuer keep their roles claim (#2605).

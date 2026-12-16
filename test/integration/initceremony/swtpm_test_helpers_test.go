@@ -57,7 +57,6 @@ import (
 	"strconv"
 	"sync"
 	"testing"
-	"time"
 )
 
 var (
@@ -127,25 +126,23 @@ func launchSwtpm(t *testing.T) (int, error) {
 		"--flags", "startup-clear,not-need-init",
 		"--log", "level=1,file="+logPath,
 	)
-	if err := proc.Start(); err != nil {
+	watched, err := startWatched(proc, nil)
+	if err != nil {
 		_ = os.RemoveAll(stateDir)
 		return 0, fmt.Errorf("start swtpm socket: %w", err)
 	}
 
 	cmdAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(cmdPort))
-	if !waitUntil(10*time.Second, func() bool { return listenerAccepts("tcp", cmdAddr) }) {
+	ready := func() bool { return listenerAccepts("tcp", cmdAddr) }
+	if err := waitReady(readyBudget(t), watched, ready); err != nil {
 		logContents, _ := os.ReadFile(logPath)
-		_ = proc.Process.Kill()
-		_, _ = proc.Process.Wait()
+		watched.kill()
 		_ = os.RemoveAll(stateDir)
-		return 0, fmt.Errorf("swtpm command port %d never opened: %s", cmdPort, logContents)
+		return 0, fmt.Errorf("swtpm command port %d never opened: %w; swtpm log: %s", cmdPort, err, logContents)
 	}
 
 	t.Cleanup(func() {
-		if proc.Process != nil {
-			_ = proc.Process.Kill()
-			_, _ = proc.Process.Wait()
-		}
+		watched.kill()
 		_ = os.RemoveAll(stateDir)
 	})
 

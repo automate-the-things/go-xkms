@@ -1,0 +1,254 @@
+package image
+
+import (
+	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"io"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// fakeRepositorySigners hands out one signer per repository, like a
+// tenant's signing-key service over its release key and bindings.
+type fakeRepositorySigners struct {
+	signers map[string]crypto.Signer
+	err     error
+	asked   []string
+}
+
+func (f *fakeRepositorySigners) RepositorySigner(_ context.Context, repository string) (crypto.Signer, error) {
+	f.asked = append(f.asked, repository)
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.signers[repository], nil
+}
+
+func TestNewRepositorySigner_DefaultsToTheRepositoryKey(t *testing.T) {
+	f := newSignerFixture(t, registryConfig{})
+	release := newECDSAKey(t)
+	source := &fakeRepositorySigners{signers: map[string]crypto.Signer{"acme/app": release}}
+
+	signer, err := NewRepositorySigner(t.Context(), source, "acme/app", &SignerConfig{
+		Certificate: f.pki.codeSigning(t, release.Public()),
+		Registry:    f.client,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"acme/app"}, source.asked)
+	assert.Same(t, release, signer.signer, "the repository's resolved key signs")
+}
+
+// A repository signer signs and pushes only images of its own repository.
+func TestNewRepositorySigner_RefusesAnotherRepository(t *testing.T) {
+	f := newSignerFixture(t, registryConfig{referrers: true})
+	other, _ := f.registry.seedImage(t, "acme/other", "v1")
+	release := newECDSAKey(t)
+	source := &fakeRepositorySigners{signers: map[string]crypto.Signer{"acme/app": release}}
+
+	signer, err := NewRepositorySigner(t.Context(), source, "acme/app", &SignerConfig{
+		Certificate: f.pki.codeSigning(t, release.Public()),
+		Chain:       []*x509.Certificate{f.pki.certificate},
+		Registry:    f.client,
+	})
+	require.NoError(t, err)
+	_, err = signer.SignImage(t.Context(), other, nil)
+	require.ErrorIs(t, err, ErrRepositoryMismatch)
+}
+
+func TestNewRepositorySigner_CallerSignerWins(t *testing.T) {
+	f := newSignerFixture(t, registryConfig{})
+	own := newECDSAKey(t)
+	source := &fakeRepositorySigners{signers: map[string]crypto.Signer{"acme/app": newECDSAKey(t)}}
+	cfg := &SignerConfig{Signer: own, Certificate: f.pki.codeSigning(t, own.Public()), Registry: f.client}
+
+	signer, err := NewRepositorySigner(t.Context(), source, "acme/app", cfg)
+	require.NoError(t, err)
+	assert.Empty(t, source.asked, "a signer the caller set is never replaced")
+	assert.Same(t, own, signer.signer)
+}
+
+func TestNewRepositorySigner_Refusals(t *testing.T) {
+	f := newSignerFixture(t, registryConfig{})
+	key := newECDSAKey(t)
+	cfg := &SignerConfig{Certificate: f.pki.codeSigning(t, key.Public()), Registry: f.client}
+
+	_, err := NewRepositorySigner(t.Context(), nil, "acme/app", cfg)
+	require.ErrorIs(t, err, ErrSignerRequired, "no source and no signer")
+
+	_, err = NewRepositorySigner(t.Context(), &fakeRepositorySigners{}, "acme/app", nil)
+	require.ErrorIs(t, err, ErrSignerRequired, "nil config")
+
+	_, err = NewRepositorySigner(t.Context(), &fakeRepositorySigners{}, "", cfg)
+	require.ErrorIs(t, err, ErrRepositoryRequired)
+
+	denied := errors.New("denied")
+	_, err = NewRepositorySigner(t.Context(), &fakeRepositorySigners{err: denied}, "acme/app", cfg)
+	require.ErrorIs(t, err, denied, "the source's error is returned")
+
+	_, err = NewRepositorySigner(t.Context(), &fakeRepositorySigners{}, "acme/app", cfg)
+	require.ErrorIs(t, err, ErrSignerRequired, "a source that names no signer")
+
+	other := &fakeRepositorySigners{signers: map[string]crypto.Signer{"acme/app": newECDSAKey(t)}}
+	_, err = NewRepositorySigner(t.Context(), other, "acme/app", cfg)
+	require.ErrorIs(t, err, ErrKeyMismatch, "the certificate must certify the resolved key")
+	assert.Nil(t, cfg.Signer, "the caller's config is not modified")
+}
+
+// strictCurveSigner mirrors Azure Key Vault, which signs a P-384 key only
+// as ES384 over a SHA-384 digest (and likewise per curve for P-256/P-521).
+type strictCurveSigner struct {
+	key  *ecdsa.PrivateKey
+	seen crypto.Hash
+}
+
+func (s *strictCurveSigner) Public() crypto.PublicKey { return s.key.Public() }
+
+func (s *strictCurveSigner) Sign(random io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	s.seen = opts.HashFunc()
+	want := map[elliptic.Curve]crypto.Hash{
+		elliptic.P256(): crypto.SHA256,
+		elliptic.P384(): crypto.SHA384,
+		elliptic.P521(): crypto.SHA512,
+	}[s.key.Curve]
+	if opts.HashFunc() != want || len(digest) != want.Size() {
+		return nil, fmt.Errorf("strict %s signer: refuses %v over a %d-byte digest", s.key.Curve.Params().Name, opts.HashFunc(), len(digest))
+	}
+	return s.key.Sign(random, digest, opts)
+}
+
+func TestNewRepositorySigner_SignsImagesWithAStrictP384Key(t *testing.T) {
+	tests := map[string]struct {
+		curve elliptic.Curve
+		hash  crypto.Hash
+	}{
+		"P-256": {curve: elliptic.P256(), hash: crypto.SHA256},
+		"P-384": {curve: elliptic.P384(), hash: crypto.SHA384},
+		"P-521": {curve: elliptic.P521(), hash: crypto.SHA512},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			f := newSignerFixture(t, registryConfig{referrers: true})
+			key, err := ecdsa.GenerateKey(tt.curve, rand.Reader)
+			require.NoError(t, err)
+			strict := &strictCurveSigner{key: key}
+			source := &fakeRepositorySigners{signers: map[string]crypto.Signer{"team/app": strict}}
+
+			signer, err := NewRepositorySigner(t.Context(), source, "team/app", &SignerConfig{
+				Certificate: f.pki.codeSigning(t, strict.Public()),
+				Chain:       []*x509.Certificate{f.pki.certificate},
+				Registry:    f.client,
+			})
+			require.NoError(t, err)
+			_, err = signer.SignImage(t.Context(), f.ref, nil)
+			require.NoError(t, err)
+			assert.Equal(t, tt.hash, strict.seen, "the DSSE digest follows the curve")
+
+			verified, err := f.verifier(t, VerifierConfig[purpose]{}).VerifyImage(t.Context(), f.ref)
+			require.NoError(t, err)
+			assert.Equal(t, f.digest, verified.Digest)
+		})
+	}
+}
+
+// A P-224 key keeps signing: its envelopes are signed over SHA-256, the
+// digest verification has always checked for that curve.
+func TestNewSigner_SignsImagesWithAP224Key(t *testing.T) {
+	f := newSignerFixture(t, registryConfig{referrers: true})
+	key, err := ecdsa.GenerateKey(elliptic.P224(), rand.Reader)
+	require.NoError(t, err)
+
+	signer, err := NewSigner(&SignerConfig{
+		Signer:      key,
+		Certificate: f.pki.codeSigning(t, key.Public()),
+		Chain:       []*x509.Certificate{f.pki.certificate},
+		Registry:    f.client,
+	})
+	require.NoError(t, err)
+	_, err = signer.SignImage(t.Context(), f.ref, nil)
+	require.NoError(t, err)
+
+	verified, err := f.verifier(t, VerifierConfig[purpose]{}).VerifyImage(t.Context(), f.ref)
+	require.NoError(t, err)
+	assert.Equal(t, f.digest, verified.Digest)
+}
+
+// fixedPSSSigner is an RSA key whose backend signs RSASSA-PSS whatever
+// options it is given, like a GCP KMS RSA_SIGN_PSS_* key.
+type fixedPSSSigner struct{ key *rsa.PrivateKey }
+
+func (s *fixedPSSSigner) Public() crypto.PublicKey { return &s.key.PublicKey }
+
+func (s *fixedPSSSigner) Sign(r io.Reader, digest []byte, _ crypto.SignerOpts) ([]byte, error) {
+	return rsa.SignPSS(r, s.key, crypto.SHA256, digest, nil)
+}
+
+func (s *fixedPSSSigner) SignsPKCS1v15() bool { return false }
+
+func TestNewRepositorySigner_RefusesAFixedPSSKey(t *testing.T) {
+	f := newSignerFixture(t, registryConfig{referrers: true})
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	pss := &fixedPSSSigner{key: key}
+	source := &fakeRepositorySigners{signers: map[string]crypto.Signer{"team/app": pss}}
+
+	_, err = NewRepositorySigner(t.Context(), source, "team/app", &SignerConfig{
+		Certificate: f.pki.codeSigning(t, pss.Public()),
+		Chain:       []*x509.Certificate{f.pki.certificate},
+		Registry:    f.client,
+	})
+	require.ErrorIs(t, err, ErrUnsupportedKey, "an RSA key that cannot sign PKCS#1 v1.5 publishes no unverifiable image")
+}
+
+// fixedHashSigner is an RSA key that signs PKCS#1 v1.5 only over one hash,
+// as a Cloud KMS RSA_SIGN_PKCS1_4096_SHA512 key does.
+type fixedHashSigner struct {
+	key  *rsa.PrivateKey
+	hash crypto.Hash
+}
+
+func (s *fixedHashSigner) Public() crypto.PublicKey { return &s.key.PublicKey }
+
+func (s *fixedHashSigner) Sign(r io.Reader, digest []byte, _ crypto.SignerOpts) ([]byte, error) {
+	return rsa.SignPKCS1v15(r, s.key, s.hash, digest)
+}
+
+func (s *fixedHashSigner) SignsPKCS1v15() bool { return true }
+
+func (s *fixedHashSigner) SignsPKCS1v15With(h crypto.Hash) bool { return h == s.hash }
+
+func TestNewRepositorySigner_RefusesAFixedHashKeyOfAnotherHash(t *testing.T) {
+	f := newSignerFixture(t, registryConfig{referrers: true})
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	sha512Key := &fixedHashSigner{key: key, hash: crypto.SHA512}
+	source := &fakeRepositorySigners{signers: map[string]crypto.Signer{"team/app": sha512Key}}
+
+	_, err = NewRepositorySigner(t.Context(), source, "team/app", &SignerConfig{
+		Certificate: f.pki.codeSigning(t, sha512Key.Public()),
+		Chain:       []*x509.Certificate{f.pki.certificate},
+		Registry:    f.client,
+	})
+	var unsupported *UnsupportedRSAKeyError
+	require.ErrorAs(t, err, &unsupported, "an RSA key fixed to another hash publishes no unverifiable image")
+	assert.Equal(t, crypto.SHA256, unsupported.Hash)
+	require.ErrorIs(t, err, ErrUnsupportedKey)
+
+	// The same key fixed to SHA-256 signs.
+	sha256Key := &fixedHashSigner{key: key, hash: crypto.SHA256}
+	source.signers["team/app"] = sha256Key
+	_, err = NewRepositorySigner(t.Context(), source, "team/app", &SignerConfig{
+		Certificate: f.pki.codeSigning(t, sha256Key.Public()),
+		Chain:       []*x509.Certificate{f.pki.certificate},
+		Registry:    f.client,
+	})
+	require.NoError(t, err)
+}

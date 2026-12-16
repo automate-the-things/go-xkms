@@ -1,1 +1,0 @@
-- xkey tests now import fido2 (authenticator, keybackend, uhid, virtualdevice), fipstest, storage, types, xkms, auth, tpm2, backend, ca, certstore, attestation, autofill, pivcert, testutil, api, localtpm, oidc/credential and the integration helpers through `sdk/go`. The SDK gains same-named alias packages for these, so no xkey identifier changed. (#2800, slice b)

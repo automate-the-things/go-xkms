@@ -14,6 +14,7 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/rand"
@@ -36,6 +37,7 @@ import (
 	"golang.org/x/crypto/acme"
 
 	deviceattest01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/device-attest-01"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/endorsement"
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
 	acmeserver "github.com/jeremyhahn/go-xkms/pkg/acme/server"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/dice"
@@ -47,13 +49,16 @@ import (
 var (
 	ErrEnrollmentFailed  = errors.New("acme-client: device enrollment failed")
 	ErrEndorsementFailed = errors.New("acme-client: EK certificate request failed")
-	ErrAttestationFailed = errors.New("acme-client: device attestation failed")
-	ErrMissingTPMModule  = errors.New("acme-client: TPM module required for enrollment")
-	ErrInvalidIPAddress  = errors.New("acme-client: invalid IP address format")
-	ErrEnvVarNotFound    = errors.New("acme-client: environment variable not found")
-	ErrInvalidChallenge  = errors.New("acme-client: invalid challenge type")
-	ErrOrderNotReady     = errors.New("acme-client: order not ready for finalization")
-	ErrActivationFailed  = errors.New("acme-client: credential activation failed")
+	// ErrEndorsementRequestEK is returned when the endorsement request to
+	// present at endorse-01 finalize names another EK than the TPM's.
+	ErrEndorsementRequestEK = errors.New("acme-client: endorsement request is for another EK")
+	ErrAttestationFailed    = errors.New("acme-client: device attestation failed")
+	ErrMissingTPMModule     = errors.New("acme-client: TPM module required for enrollment")
+	ErrInvalidIPAddress     = errors.New("acme-client: invalid IP address format")
+	ErrEnvVarNotFound       = errors.New("acme-client: environment variable not found")
+	ErrInvalidChallenge     = errors.New("acme-client: invalid challenge type")
+	ErrOrderNotReady        = errors.New("acme-client: order not ready for finalization")
+	ErrActivationFailed     = errors.New("acme-client: credential activation failed")
 )
 
 // ekRequest represents the endorsement key request for endorse-01 challenge
@@ -100,6 +105,13 @@ type EnrollmentConfig struct {
 
 	// CommonName specifies the certificate common name
 	CommonName string `yaml:"common-name,omitempty" json:"common_name,omitempty" mapstructure:"common-name"`
+
+	// EndorsementRequest is the endorse-01 endorsement request the device
+	// showed in its QR code (endorsement.Request.Encode), which an admin
+	// approved. endorse-01 finalize carries it so the server binds the
+	// approval to it. Empty, finalize sends only the CSR: a host that keeps
+	// no endorsement approvals.
+	EndorsementRequest string `yaml:"endorsement-request,omitempty" json:"endorsement_request,omitempty" mapstructure:"endorsement-request"`
 
 	// PCRSelection specifies PCR indices for device-attest-01 challenge
 	PCRSelection []int `yaml:"pcr-selection,omitempty" json:"pcr_selection,omitempty" mapstructure:"pcr-selection"`
@@ -567,6 +579,18 @@ func (c *Client) RequestEndorsementKeyCertificate(ctx context.Context, config *E
 		return nil, caerrors.BadPublicKeyError("endorsement failed: failed to marshal EK public key: %v", err)
 	}
 
+	// The endorsement request the admin approved must be this TPM's: refuse
+	// one that does not parse or names another EK before opening an order.
+	if config.EndorsementRequest != "" {
+		shown, err := endorsement.ParseRequest(config.EndorsementRequest)
+		if err != nil {
+			return nil, caerrors.Wrap(caerrors.Malformed, err, "endorsement failed: endorsement request")
+		}
+		if !bytes.Equal(shown.EKPublic, ekPubKeyBytes) {
+			return nil, caerrors.Wrap(caerrors.Malformed, ErrEndorsementRequestEK, "endorsement failed")
+		}
+	}
+
 	// Use base64 encoded EK public key as permanent identifier
 	ekIdentifier := base64.RawURLEncoding.EncodeToString(ekPubKeyBytes)
 
@@ -680,8 +704,15 @@ func (c *Client) RequestEndorsementKeyCertificate(ctx context.Context, config *E
 		return nil, caerrors.BadCSRError("endorsement failed: failed to create CSR: %v", err)
 	}
 
-	// Finalize the order
-	certChain, certURL, err := c.client.CreateOrderCert(ctx, order.FinalizeURL, csrDER, true)
+	// Finalize the order, with the approved endorsement request beside the
+	// CSR when the device has one.
+	var certChain [][]byte
+	var certURL string
+	if config.EndorsementRequest != "" {
+		certChain, certURL, err = c.finalizeEndorsement(ctx, order, csrDER, config.EndorsementRequest)
+	} else {
+		certChain, certURL, err = c.client.CreateOrderCert(ctx, order.FinalizeURL, csrDER, true)
+	}
 	if err != nil {
 		return nil, caerrors.InternalServerError("endorsement failed: order finalization failed: %v", err)
 	}
