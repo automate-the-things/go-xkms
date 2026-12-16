@@ -36,7 +36,8 @@ import (
 
 	wire "github.com/jeremyhahn/go-xkms/pkg/api/rest/wire"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
-	"github.com/jeremyhahn/go-xkms/pkg/crypto/spki"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/trust/bootstrap"
 	"github.com/quic-go/quic-go/http3"
 )
 
@@ -183,7 +184,7 @@ func (t *Transport) buildTLSConfig() (*tls.Config, error) {
 		// and both callbacks must pass.
 		if t.config.SPKIPin != "" {
 			tlsConfig.VerifyConnection = chainVerifyConnection(
-				tlsConfig.VerifyConnection, spki.VerifyConnection(t.config.SPKIPin))
+				tlsConfig.VerifyConnection, bootstrap.SPKIPinVerifyConnection(t.config.SPKIPin))
 		}
 
 		return tlsConfig, nil
@@ -218,7 +219,7 @@ func (t *Transport) buildTLSConfig() (*tls.Config, error) {
 
 	// SPKI pin verification
 	if t.config.SPKIPin != "" {
-		tlsConfig = spki.PinTLSConfig(tlsConfig, t.config.SPKIPin)
+		tlsConfig = bootstrap.PinTLSConfig(tlsConfig, t.config.SPKIPin)
 	}
 
 	return tlsConfig, nil
@@ -455,14 +456,20 @@ func finishRawResponse(respBody []byte, status int) ([]byte, error) {
 		var errResp struct {
 			Error   string `json:"error"`
 			Message string `json:"message"`
+			Reason  string `json:"reason"`
 		}
+		var cause error
 		if err := json.Unmarshal(respBody, &errResp); err == nil && errResp.Error != "" {
-			return nil, &errs.Message{Msg: fmt.Sprintf("server error: %s", errResp.Error)}
+			cause = &errs.Message{Msg: fmt.Sprintf("server error: %s", errResp.Error)}
+		} else if err == nil && errResp.Message != "" {
+			cause = &errs.Message{Msg: fmt.Sprintf("server error: %s", errResp.Message)}
+		} else {
+			return nil, &errs.Message{Msg: fmt.Sprintf("server returned status %d: %s", status, string(respBody))}
 		}
-		if err := json.Unmarshal(respBody, &errResp); err == nil && errResp.Message != "" {
-			return nil, &errs.Message{Msg: fmt.Sprintf("server error: %s", errResp.Message)}
+		if errResp.Reason == appraisal.EvidenceRefusedCode {
+			return nil, &appraisal.RemoteEvidenceRefusedError{Cause: cause}
 		}
-		return nil, &errs.Message{Msg: fmt.Sprintf("server returned status %d: %s", status, string(respBody))}
+		return nil, cause
 	}
 
 	return respBody, nil
@@ -676,6 +683,9 @@ func (t *Transport) Sign(ctx context.Context, req *transport.SignRequest) (*tran
 	}
 	if req.DataIsDigest {
 		body["data_is_digest"] = true
+	}
+	if req.KeyStore != "" {
+		body["key_store"] = req.KeyStore
 	}
 
 	data, err := t.doRawRequest(ctx, http.MethodPost, path, body)
@@ -1796,6 +1806,30 @@ func (t *Transport) EnrollDevice(ctx context.Context, req *transport.EnrollDevic
 	return &resp, nil
 }
 
+// CompleteDeviceEnrollment presents the activated secret for a pending
+// enrollment and returns the IAK and IDevID certificates.
+func (t *Transport) CompleteDeviceEnrollment(ctx context.Context, req *transport.CompleteDeviceEnrollmentRequest) (*transport.CompleteDeviceEnrollmentResponse, error) {
+	body := map[string]interface{}{
+		"enrollment_id":    req.EnrollmentID,
+		"activated_secret": req.ActivatedSecret,
+	}
+	if req.TenantID != "" {
+		body["tenant_id"] = req.TenantID
+	}
+
+	data, err := t.doRawRequest(ctx, http.MethodPost, "/api/v1/ca/tcg/enroll/complete", body)
+	if err != nil {
+		return nil, err
+	}
+
+	var resp transport.CompleteDeviceEnrollmentResponse
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return nil, &errs.Wrapped{Msg: "failed to parse response", Err: err}
+	}
+
+	return &resp, nil
+}
+
 // IssueLAKCertificate issues a Local Attestation Key certificate in the
 // WebAuthn Level 2 section 8.3.1 profile (go-xkms#715).
 func (t *Transport) IssueLAKCertificate(ctx context.Context, req *transport.IssueLAKCertificateRequest) (*transport.IssueLAKCertificateResponse, error) {
@@ -2759,6 +2793,72 @@ func (t *Transport) ListTenants(ctx context.Context) (*transport.ListTenantsResp
 func (t *Transport) DeleteTenant(ctx context.Context, tenantID string) error {
 	_, err := t.doRawRequest(ctx, http.MethodDelete, fmt.Sprintf("/api/v1/tenants/%s", url.PathEscape(tenantID)), nil)
 	return err
+}
+
+// PairDevice pairs req's device into the caller's tenant device registry
+// (POST /api/v1/devices), gated on device:pair.
+func (t *Transport) PairDevice(ctx context.Context, req *transport.PairDeviceRequest) (*transport.PairDeviceResponse, error) {
+	if req == nil {
+		return nil, transport.ErrInvalidRequest
+	}
+	data, err := t.doRawRequest(ctx, http.MethodPost, "/api/v1/devices", req)
+	if err != nil {
+		return nil, err
+	}
+	var resp transport.PairDeviceResponse
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return nil, &errs.Wrapped{Msg: "failed to parse pair device response", Err: err}
+	}
+	return &resp, nil
+}
+
+// RevokeDevice revokes the caller's tenant's device deviceID
+// (POST /api/v1/devices/{id}/revoke), gated on device:revoke. An empty
+// deviceID is refused here: it names no route.
+func (t *Transport) RevokeDevice(ctx context.Context, deviceID string) error {
+	if deviceID == "" {
+		return fmt.Errorf("%w: device id is required", transport.ErrInvalidRequest)
+	}
+	_, err := t.doRawRequest(ctx, http.MethodPost, fmt.Sprintf("/api/v1/devices/%s/revoke", url.PathEscape(deviceID)), nil)
+	return err
+}
+
+// ShareDevice grants subject use of the caller's tenant's device deviceID
+// (POST /api/v1/devices/{id}/share), gated on device:share. An empty
+// deviceID is refused here: it names no route.
+func (t *Transport) ShareDevice(ctx context.Context, deviceID, subject string) error {
+	return t.postDeviceShare(ctx, deviceID, subject, "share")
+}
+
+// UnshareDevice withdraws subject's use of the caller's tenant's device
+// deviceID (POST /api/v1/devices/{id}/unshare), gated on device:share. An
+// empty deviceID is refused here: it names no route.
+func (t *Transport) UnshareDevice(ctx context.Context, deviceID, subject string) error {
+	return t.postDeviceShare(ctx, deviceID, subject, "unshare")
+}
+
+// postDeviceShare posts subject to device deviceID's share or unshare route.
+func (t *Transport) postDeviceShare(ctx context.Context, deviceID, subject, verb string) error {
+	if deviceID == "" {
+		return fmt.Errorf("%w: device id is required", transport.ErrInvalidRequest)
+	}
+	body := map[string]string{"subject": subject}
+	_, err := t.doRawRequest(ctx, http.MethodPost, fmt.Sprintf("/api/v1/devices/%s/%s", url.PathEscape(deviceID), verb), body)
+	return err
+}
+
+// SyncDevices returns the caller's tenant's device records with their shares
+// (GET /api/v1/devices), gated on device:sync.
+func (t *Transport) SyncDevices(ctx context.Context) (*transport.SyncDevicesResponse, error) {
+	data, err := t.doRawRequest(ctx, http.MethodGet, "/api/v1/devices", nil)
+	if err != nil {
+		return nil, err
+	}
+	var resp transport.SyncDevicesResponse
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return nil, &errs.Wrapped{Msg: "failed to parse sync devices response", Err: err}
+	}
+	return &resp, nil
 }
 
 // UpdateTenantEntitlements updates a tenant's feature entitlements.

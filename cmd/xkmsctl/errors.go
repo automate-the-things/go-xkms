@@ -377,6 +377,12 @@ var (
 	// ErrEnrollDeviceFailed is the sentinel error "failed to enroll device".
 	ErrEnrollDeviceFailed = errors.New("failed to enroll device")
 
+	// ErrCompleteEnrollmentFailed is the sentinel error "failed to complete device enrollment".
+	ErrCompleteEnrollmentFailed = errors.New("failed to complete device enrollment")
+
+	// ErrReadActivatedSecretFailed is the sentinel error "failed to read activated secret file".
+	ErrReadActivatedSecretFailed = errors.New("failed to read activated secret file")
+
 	// ErrExportKeyFailed is the sentinel error "failed to export key".
 	ErrExportKeyFailed = errors.New("failed to export key")
 
@@ -849,6 +855,77 @@ var (
 	// image".
 	ErrSignOTAImageFailed = errors.New("failed to sign the OTA image")
 
+	// ErrSignReleaseCoRIMFailed is the sentinel error "failed to sign the
+	// release CoRIM".
+	ErrSignReleaseCoRIMFailed = errors.New("failed to sign the release CoRIM")
+
+	// ErrSetSigningKeyBindingFailed is the sentinel error "failed to set the
+	// signing-key binding".
+	ErrSetSigningKeyBindingFailed = errors.New("failed to set the signing-key binding")
+
+	// ErrGetSigningKeyBindingFailed is the sentinel error "failed to get the
+	// signing-key binding".
+	ErrGetSigningKeyBindingFailed = errors.New("failed to get the signing-key binding")
+
+	// ErrListSigningKeyBindingsFailed is the sentinel error "failed to list
+	// the signing-key bindings".
+	ErrListSigningKeyBindingsFailed = errors.New("failed to list the signing-key bindings")
+
+	// ErrDeleteSigningKeyBindingFailed is the sentinel error "failed to
+	// delete the signing-key binding".
+	ErrDeleteSigningKeyBindingFailed = errors.New("failed to delete the signing-key binding")
+
+	// ErrResolveSigningKeyFailed is the sentinel error "failed to resolve the
+	// signing key".
+	ErrResolveSigningKeyFailed = errors.New("failed to resolve the signing key")
+	// ErrPutAttestationEndorsementFailed is the sentinel error "failed to put
+	// the attestation endorsement".
+	ErrPutAttestationEndorsementFailed = errors.New("failed to put the attestation endorsement")
+
+	// ErrListAttestationEndorsementsFailed is the sentinel error "failed to
+	// list the attestation endorsements".
+	ErrListAttestationEndorsementsFailed = errors.New("failed to list the attestation endorsements")
+
+	// ErrDeleteAttestationEndorsementFailed is the sentinel error "failed to
+	// delete the attestation endorsement".
+	ErrDeleteAttestationEndorsementFailed = errors.New("failed to delete the attestation endorsement")
+
+	// ErrInvalidEndorsementFlags is the sentinel error "invalid attestation
+	// endorsement flags".
+	ErrInvalidEndorsementFlags = errors.New("invalid attestation endorsement flags")
+
+	// ErrPutAttestationReferenceValuesFailed is the sentinel error "failed to
+	// put the attestation reference values".
+	ErrPutAttestationReferenceValuesFailed = errors.New("failed to put the attestation reference values")
+
+	// ErrGetAttestationReferenceValuesFailed is the sentinel error "failed to
+	// get the attestation reference values".
+	ErrGetAttestationReferenceValuesFailed = errors.New("failed to get the attestation reference values")
+
+	// ErrListAttestationReferenceValuesFailed is the sentinel error "failed to
+	// list the attestation reference values".
+	ErrListAttestationReferenceValuesFailed = errors.New("failed to list the attestation reference values")
+
+	// ErrDeleteAttestationReferenceValuesFailed is the sentinel error "failed
+	// to delete the attestation reference values".
+	ErrDeleteAttestationReferenceValuesFailed = errors.New("failed to delete the attestation reference values")
+
+	// ErrInvalidReferenceValuesFlags is the sentinel error "invalid
+	// attestation reference-values flags".
+	ErrInvalidReferenceValuesFlags = errors.New("invalid attestation reference-values flags")
+
+	// ErrAppraiseAttestationQuoteFailed is the sentinel error "failed to
+	// appraise the attestation quote".
+	ErrAppraiseAttestationQuoteFailed = errors.New("failed to appraise the attestation quote")
+
+	// ErrAttestationNotVerified is the sentinel error "attestation not
+	// verified": the appraisal ran and its result is not verified.
+	ErrAttestationNotVerified = errors.New("attestation not verified")
+
+	// ErrInvalidAppraiseFlags is the sentinel error "invalid attestation
+	// appraise flags".
+	ErrInvalidAppraiseFlags = errors.New("invalid attestation appraise flags")
+
 	// ErrChangeKeyVersionFailed is the sentinel error "failed to change the
 	// key version".
 	ErrChangeKeyVersionFailed = errors.New("failed to change the key version")
@@ -1294,6 +1371,11 @@ var (
 	// ErrReadReferenceValuesFailed is the sentinel error "failed to read the
 	// signed reference values".
 	ErrReadReferenceValuesFailed = errors.New("failed to read the signed reference values")
+
+	// ErrTPMPolicyUpdateNeedsSignedBranch is returned when "tpm policy
+	// update" lacks --branch or --reference-values: a policy is updated only
+	// one named branch at a time, from a signed CoRIM, never by live capture.
+	ErrTPMPolicyUpdateNeedsSignedBranch = errors.New("--branch and --reference-values go together: a TPM policy branch is updated only from a signed CoRIM")
 
 	// ErrRevokeTPMPolicyFailed is the sentinel error "failed to revoke TPM policy".
 	ErrRevokeTPMPolicyFailed = errors.New("failed to revoke TPM policy")

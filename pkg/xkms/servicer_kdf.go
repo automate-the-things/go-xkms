@@ -88,7 +88,7 @@ func (s *XKMSService) deriveFromStoredKey(ctx context.Context, req *transport.De
 		return nil, 0, requiredField("backend")
 	}
 
-	b, err := s.resolveTenantBackend(backendName, req.TenantID)
+	b, err := s.resolveTenantBackend(backendName, scopedTenantIDFromContext(ctx))
 	if err != nil {
 		return nil, 0, roleLookupError("backend", backendName, err)
 	}

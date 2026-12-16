@@ -58,20 +58,22 @@ type Server struct {
 	tenantGate      *TenantGate
 
 	// Custodian handlers
-	tenantHandlers          *TenantHandlers
-	passwordHandlers        *PasswordHandlers
-	pkcs11StateHandlers     *PKCS11StateHandlers
-	platformHandlers        *SealStoreHandlers
-	tpmPolicyHandlers       *TPMPolicyHandlers
-	trustRootHandlers       *TrustRootHandlers
-	oidcCredentialHandlers  *OIDCCredentialHandlers
-	signingKeyHandlers      *SigningKeyHandlers
-	peerAttestationHandlers *PeerAttestationHandlers
-	credentialHandlers      *CredentialHandlers
-	bootstrapHandlers       *BootstrapHandlers
-	caHandlers              *CAHandlers
-	sshHandlers             *SSHHandlers
-	sshClient               sdkssh.Client
+	tenantHandlers         *TenantHandlers
+	passwordHandlers       *PasswordHandlers
+	pkcs11StateHandlers    *PKCS11StateHandlers
+	platformHandlers       *SealStoreHandlers
+	tpmPolicyHandlers      *TPMPolicyHandlers
+	trustRootHandlers      *TrustRootHandlers
+	oidcCredentialHandlers *OIDCCredentialHandlers
+	signingKeyHandlers     *SigningKeyHandlers
+	// attestationAppraisalHandlers serves the attestation Verifier.
+	attestationAppraisalHandlers *AttestationAppraisalHandlers
+	peerAttestationHandlers      *PeerAttestationHandlers
+	credentialHandlers           *CredentialHandlers
+	bootstrapHandlers            *BootstrapHandlers
+	caHandlers                   *CAHandlers
+	sshHandlers                  *SSHHandlers
+	sshClient                    sdkssh.Client
 
 	// cors carries the CORS policy for the router; nil disables CORS
 	// entirely (no headers emitted — correct for the same-origin web UI).
@@ -161,6 +163,12 @@ type Config struct {
 	// browser ceremony and the SDK ceremony (via XKMSService.SetWebAuthn), so
 	// sessions and credentials live in one place.
 	WebAuthnService *webauthn.Service
+
+	// WebAuthnTenants, when set, makes the browser login tenant-aware
+	// (go-xkms#2319): tenant_id, X-Tenant-Id or the tenant_hosts entry of
+	// the request host selects the relying party. Its System service must
+	// be WebAuthnService.
+	WebAuthnTenants *webauthn.TenantRouter
 
 	// RateLimiter is the rate limiter instance (optional, disables rate limiting if not provided)
 	RateLimiter *ratelimit.Limiter
@@ -319,6 +327,10 @@ func NewServer(cfg *Config) (*Server, error) {
 		return nil, ErrPIVLoginUnattestedWithAnchors
 	}
 
+	if err := cfg.CORS.Validate(); err != nil {
+		return nil, err
+	}
+
 	// Set up logger (default to stdlib if not provided)
 	log := cfg.Logger
 	if log == nil {
@@ -398,6 +410,9 @@ func NewServer(cfg *Config) (*Server, error) {
 			return nil, ErrWebAuthnServiceRequired
 		}
 		server.webauthnHandler = webauthnhttp.NewHandler(cfg.WebAuthnService).WithLogger(server.logger)
+		if cfg.WebAuthnTenants != nil {
+			server.webauthnHandler.WithTenants(cfg.WebAuthnTenants)
+		}
 
 		log.Info("WebAuthn enabled",
 			slog.String("rpid", cfg.WebAuthnConfig.RPID))
@@ -457,6 +472,7 @@ func NewServer(cfg *Config) (*Server, error) {
 		server.trustRootHandlers = NewTrustRootHandlers(cfg.XKMSService)
 		server.oidcCredentialHandlers = NewOIDCCredentialHandlers(cfg.XKMSService)
 		server.signingKeyHandlers = NewSigningKeyHandlers(cfg.XKMSService)
+		server.attestationAppraisalHandlers = NewAttestationAppraisalHandlers(cfg.XKMSService)
 		server.peerAttestationHandlers = NewPeerAttestationHandlers(cfg.XKMSService)
 		server.credentialHandlers = NewCredentialHandlers(cfg.XKMSService, log)
 	}
@@ -727,6 +743,15 @@ func (s *Server) Addr() net.Addr {
 // routes without binding a port.
 func (s *Server) Handler() http.Handler {
 	return s.server.Handler
+}
+
+// WebAuthnTenants returns the tenant router the browser WebAuthn lane
+// routes logins through, nil when that lane is not tenant-aware.
+func (s *Server) WebAuthnTenants() *webauthn.TenantRouter {
+	if s.webauthnHandler == nil {
+		return nil
+	}
+	return s.webauthnHandler.Tenants()
 }
 
 // Stop gracefully stops the REST API server.

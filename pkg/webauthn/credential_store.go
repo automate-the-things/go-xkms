@@ -69,6 +69,8 @@ func newCredentialStore(factory *qrdbsdk.DAOFactory) (*daoCredentialStore, error
 // Save stores a NEW credential. A credential ID that is already registered
 // — to this account or any other — is refused with
 // ErrCredentialAlreadyExists and the stored record is left untouched.
+// It stores cred with one SaveIfAbsent call, so the ID check and the write
+// are one step and services sharing the store cannot both register one ID.
 func (s *daoCredentialStore) Save(ctx context.Context, cred *Credential) error {
 	if cred == nil || len(cred.ID) == 0 {
 		return ErrInvalidCredential

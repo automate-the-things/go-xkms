@@ -51,6 +51,13 @@ export PATH GOPATH GOMODCACHE GOCACHE GOPROXY GOTOOLCHAIN GOFLAGS
 # these tests copying the Makefile's value.
 pin="v9.9.9"
 fails=0
+# CI's lint job writes `<HEAD> <base>` to the git directory's
+# ci-lint-base on a pull_request event (Makefile LINT_BASE_FILE), and
+# `make lint` then lints only that diff's scope: none at all on a
+# docs-only pull request, so the golangci-lint fakes below are never
+# called. These cases test the lint of every module, so make reads a
+# base file name that never exists.
+no_lint_base="make-gates-test-no-lint-base"
 
 # fake <name> <rc> [version]: a tool that prints <version> for -version or
 # --version and otherwise records its arguments, one per line, in
@@ -78,7 +85,7 @@ expect() {
 	want="$1"
 	desc="$2"
 	shift 2
-	if make -s -C "$root" ACTIONLINT_VERSION="$pin" "$@" > "$work/out" 2>&1; then
+	if make -s -C "$root" ACTIONLINT_VERSION="$pin" LINT_BASE_FILE="$no_lint_base" "$@" > "$work/out" 2>&1; then
 		got=0
 	else
 		got=nonzero
@@ -169,10 +176,18 @@ expect_lint_calls() {
 rm -f "$work/golangci-lint.calls"
 expect 0 "make lint LINT_CI=1 passes" LINT_CI=1 lint
 expect_lint_calls "make lint LINT_CI=1 cleans the lint cache only when the tags change, and measures every pass" \
-	"run run cache run cache run cache run cache run " 6
+	"run run cache run cache run " 4
 rm -f "$work/golangci-lint.calls"
 expect 0 "make lint passes without LINT_CI" lint
-expect_lint_calls "make lint without LINT_CI neither cleans nor measures" "run run run run run run " 0
+expect_lint_calls "make lint without LINT_CI neither cleans nor measures" "run run run run " 0
+# LINT_PART=1|2: the two halves CI runs in parallel, each pass once.
+rm -f "$work/golangci-lint.calls"
+expect 0 "make lint LINT_PART=1 passes" LINT_PART=1 lint
+expect_lint_calls "make lint LINT_PART=1 runs the root module and its backend tags" "run run " 0
+rm -f "$work/golangci-lint.calls"
+expect 0 "make lint LINT_PART=2 passes" LINT_PART=2 lint
+expect_lint_calls "make lint LINT_PART=2 runs sdk/go and the root raft tags" "run run " 0
+expect nonzero "make lint refuses a LINT_PART other than 1 or 2" LINT_PART=3 lint
 unfake golangci-lint
 fake actionlint 0 "v0.0.1"
 expect nonzero "make actionlint fails when the pin is not installed and cannot be" actionlint

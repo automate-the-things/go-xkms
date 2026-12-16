@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
@@ -80,7 +81,8 @@ func IsValidationError(err error) bool {
 		errors.Is(err, ErrInvalidTenantID) ||
 		errors.Is(err, ErrInvalidEABPurpose) ||
 		errors.Is(err, ErrInvalidKeyAlgorithm) ||
-		errors.Is(err, ErrTenantStatusUnsupported)
+		errors.Is(err, ErrTenantStatusUnsupported) ||
+		errors.Is(err, ErrTenantStatusInvalid)
 }
 
 // IsAlreadyExistsError returns true if the error indicates a resource already exists.
@@ -404,18 +406,19 @@ type ListTenantsRequest struct {
 	Status  string `json:"status,omitempty"`
 }
 
-// tenantStatusUnsupportedReason is why go-xkms refuses a tenant status: the
-// status is a go-qrdb tenant field (SPEC.md:129) and the pinned go-qrdb
-// carries none, so a status kept here would not be enforced.
-const tenantStatusUnsupportedReason = "go-qrdb v0.51.0-alpha has no tenant status"
+// tenantStatusUnsupportedReason is why an admin client adapter (gRPC, MCP,
+// QUIC, REST) refuses a tenant status: the adapter does not carry the status
+// to the server yet. The admin service itself moves the status through
+// go-qrdb, which owns it (SPEC row tenant-status, #2624).
+const tenantStatusUnsupportedReason = "this admin client does not carry a tenant status yet"
 
-// ProblemTypeTenantStatusUnsupported is the stable problem type the admin
-// REST surface answers (400) when a caller sets a tenant status or filters
-// by one.
+// ProblemTypeTenantStatusUnsupported is the stable problem type an admin
+// client adapter maps back to *UnsupportedFieldError.
 const ProblemTypeTenantStatusUnsupported = "urn:trusted-ca:error:tenant-status-unsupported"
 
 // ErrTenantStatusUnsupported matches (errors.Is) the UnsupportedFieldError
-// returned for a tenant status, set or used as a list filter.
+// an admin client adapter returns for a tenant status, set or used as a list
+// filter, until the adapter carries it.
 var ErrTenantStatusUnsupported = errors.New("admin: tenant status is not supported")
 
 // UnsupportedFieldError refuses a request field go-xkms cannot honour.
@@ -439,6 +442,55 @@ func (e *UnsupportedFieldError) Is(target error) bool {
 func TenantStatusUnsupported() *UnsupportedFieldError {
 	return &UnsupportedFieldError{Field: "status", Reason: tenantStatusUnsupportedReason}
 }
+
+// ProblemTypeTenantStatusInvalid is the stable problem type the admin REST
+// surface answers (400) when a caller sets, or filters on, a tenant status
+// go-qrdb does not know.
+const ProblemTypeTenantStatusInvalid = "urn:trusted-ca:error:tenant-status-invalid"
+
+// ProblemTypeTenantStatusTransition is the stable problem type the admin
+// REST surface answers (409) when go-qrdb's transition table does not connect
+// a tenant's current status to the one asked for.
+const ProblemTypeTenantStatusTransition = "urn:trusted-ca:error:tenant-status-transition"
+
+// ErrTenantStatusInvalid matches (errors.Is) an *InvalidTenantStatusError.
+var ErrTenantStatusInvalid = errors.New("admin: invalid tenant status")
+
+// ErrTenantStatusTransition matches (errors.Is) a
+// *TenantStatusTransitionError.
+var ErrTenantStatusTransition = errors.New("admin: tenant status transition refused")
+
+// InvalidTenantStatusError refuses a tenant status, set or used as a list
+// filter, that is not one of go-qrdb's tenant statuses (active, suspended,
+// disabled). Value is the refused status.
+type InvalidTenantStatusError struct {
+	Value string
+}
+
+// Error names the refused status and the statuses go-qrdb carries.
+func (e *InvalidTenantStatusError) Error() string {
+	return fmt.Sprintf("admin: invalid tenant status %q; allowed: %s, %s, %s",
+		e.Value, qrdbsdk.TenantStatusActive, qrdbsdk.TenantStatusSuspended, qrdbsdk.TenantStatusDisabled)
+}
+
+// Unwrap returns ErrTenantStatusInvalid.
+func (e *InvalidTenantStatusError) Unwrap() error { return ErrTenantStatusInvalid }
+
+// TenantStatusTransitionError refuses a tenant status change go-qrdb's
+// transition table does not allow from the tenant's current status.
+type TenantStatusTransitionError struct {
+	TenantID string
+	From     string
+	To       string
+}
+
+// Error names the tenant and the refused move.
+func (e *TenantStatusTransitionError) Error() string {
+	return fmt.Sprintf("admin: tenant %q cannot move from status %q to %q", e.TenantID, e.From, e.To)
+}
+
+// Unwrap returns ErrTenantStatusTransition.
+func (e *TenantStatusTransitionError) Unwrap() error { return ErrTenantStatusTransition }
 
 // TenantCAStatusInfo represents tenant CA status
 type TenantCAStatusInfo struct {

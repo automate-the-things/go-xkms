@@ -21,6 +21,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math/big"
 	"sync"
@@ -592,6 +593,11 @@ func ListPIVSlots(ctx context.Context, req *transport.ListPIVSlotsRequest) (*tra
 			"backend", req.Backend, "error", keyErr)
 	} else {
 		for _, ka := range keys {
+			// The listing is unscoped: a tenant's same-CN key is not the
+			// slot's key.
+			if !isSystemTenantKey(ka) {
+				continue
+			}
 			if len(ka.CN) < 4 || ka.CN[:4] != "piv-" {
 				continue
 			}
@@ -759,6 +765,13 @@ func GeneratePIVKey(ctx context.Context, req *transport.GeneratePIVKeyRequest) (
 			"output_format", format, "error", err)
 		return nil, err
 	}
+	if signer == nil {
+		err := fmt.Errorf("%w: key generator returned no signer", ErrPIVSignerNotAvailable)
+		slog.Error("PIV generate key failed",
+			"slot", req.Slot, "algorithm", req.Algorithm, "backend", req.Backend,
+			"output_format", format, "error", err)
+		return nil, err
+	}
 
 	// Encode public key.
 	pubKeyDER, err := x509.MarshalPKIXPublicKey(signer.Public())
@@ -874,7 +887,7 @@ func SelfSignExistingPIVKey(ctx context.Context, backend, slotStr, commonName st
 	}
 	var attrs *types.KeyAttributes
 	for _, ka := range keys {
-		if ka.CN == cn {
+		if isSystemTenantKey(ka) && ka.CN == cn {
 			attrs = ka
 			break
 		}

@@ -1402,7 +1402,7 @@ func TestIssueEKCertificateRaw_InvalidDER(t *testing.T) {
 }
 
 func TestIssueEKCertificateRaw_Success(t *testing.T) {
-	ca := setupTestCA(t)
+	ca := setupTestCAWithEndorsement(t)
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
 	pubDER, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
@@ -1415,24 +1415,12 @@ func TestIssueEKCertificateRaw_Success(t *testing.T) {
 	assert.Equal(t, "ek-raw-ok", cert.Subject.CommonName)
 }
 
+// IssueAKCertificateRaw is refused (go-xkms#2859, owner ruling 2026 #3013):
+// it answers ErrTCGAKResidencyRequired whatever the key.
 func TestIssueAKCertificateRaw_InvalidDER(t *testing.T) {
 	ca := setupTestCA(t)
 	_, err := ca.IssueAKCertificateRaw(context.Background(), "ak-raw", "Test Org", []byte("garbage"), testTenant)
-	assert.Error(t, err)
-}
-
-func TestIssueAKCertificateRaw_Success(t *testing.T) {
-	ca := setupTestCA(t)
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
-	pubDER, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
-	require.NoError(t, err)
-
-	certDER, err := ca.IssueAKCertificateRaw(context.Background(), "ak-raw-ok", "Test Org", pubDER, testTenant)
-	require.NoError(t, err)
-	cert, err := x509.ParseCertificate(certDER)
-	require.NoError(t, err)
-	assert.Equal(t, "ak-raw-ok", cert.Subject.CommonName)
+	assert.ErrorIs(t, err, ErrTCGAKResidencyRequired)
 }
 
 // =============================================================================

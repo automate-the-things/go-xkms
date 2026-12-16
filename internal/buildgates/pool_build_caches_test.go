@@ -41,8 +41,11 @@ const (
 // cacheArg finds a build argument that would carry a cache into the history.
 var cacheArg = regexp.MustCompile(`(?m)^ARG (APT_PROXY|APK_MIRROR)\b`)
 
-// aptBuilt are the apt-based Dockerfiles the pool jobs build.
-var aptBuilt = []string{"build/docker/devcontainer/Dockerfile", "Dockerfile", "build/docker/devcontainer/Dockerfile.softfido"}
+// aptBuilt are the apt-based Dockerfiles the pool jobs build. The suite
+// image is one of the images the integration-images job builds for the queue
+// shards: without the LAN cache and its upstream fallback its apt fetches
+// failed queue runs whenever upstream stalled (#2577).
+var aptBuilt = []string{"build/docker/devcontainer/Dockerfile", "Dockerfile", "build/docker/devcontainer/Dockerfile.softfido", "test/integration/Dockerfile.suite"}
 
 // apkBuilt are the apk-based ones, each with the build context that carries
 // scripts/ (its compose services name it).
@@ -51,7 +54,7 @@ var apkBuilt = map[string]string{"test/docker/swtpm/Dockerfile": "scripts", "tes
 var (
 	cacheStage   = regexp.MustCompile(`(?m)^FROM\s`)
 	cacheRun     = regexp.MustCompile(`(?ms)^RUN .*?[^\\]$`)
-	aptCall      = regexp.MustCompile(`apt-get\s+(\$p\s+)?(update|install|upgrade|dist-upgrade)\b`)
+	aptCall      = regexp.MustCompile(`(apt-get\s+(\$p\s+)?|aptx\s+)(update|install|upgrade|dist-upgrade)\b`)
 	aptBareCall  = regexp.MustCompile(`apt-get\s+(update|install|upgrade|dist-upgrade)\b`)
 	apkBareCall  = regexp.MustCompile(`\bapk\s+(--no-cache\s+)?(add|upgrade|update)\b`)
 	apkHelperUse = regexp.MustCompile(`\bapk-mirror\s`)
@@ -74,7 +77,8 @@ func aptCacheProblems(name, df string) []string {
 			if !strings.Contains(run, aptSecret) {
 				problems = append(problems, name+" stage "+head+" has an apt RUN without "+aptSecret)
 			}
-			if aptBareCall.MatchString(run) {
+			// aptx's own upstream retry runs apt-get without $p on purpose.
+			if aptBareCall.MatchString(strings.ReplaceAll(run, aptFallbackDef, "")) {
 				problems = append(problems, name+" stage "+head+" runs apt-get without $p: it would not take the pool's apt cache")
 			}
 			if strings.Contains(run, "Acquire::http::Proxy=") && !strings.Contains(run, aptBound) {
@@ -415,7 +419,8 @@ func TestApkMirrorScript(t *testing.T) {
 	}{
 		{"the pool's mirror", "http://cache.example:3143/alpine", "", "http://cache.example:3143/alpine/v3.24/main\n", 0},
 		{"no mirror", "", "", repos, 0},
-		{"a failed apk", "http://cache.example:3143/alpine/", "3", "http://cache.example:3143/alpine/v3.24/main\n", 3},
+		// apk fails through the mirror and again upstream: the last run saw upstream.
+		{"a failed apk", "http://cache.example:3143/alpine/", "3", repos, 3},
 		{"a mirror that is no URL", "cache.example", "", "", 2},
 	} {
 		t.Run(c.name, func(t *testing.T) {

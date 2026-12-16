@@ -91,10 +91,26 @@ type SessionStore interface {
 	Delete(ctx context.Context, sessionID string) error
 }
 
+// ScopedSessionStore is a SessionStore that can keep a session under a key
+// scope: SaveScoped returns a session ID that Get, Take and Delete find only
+// as scope+ID, never bare and never under another scope. The Service binds
+// each registration ceremony to its enrolment purpose (public sign-up,
+// invitation redemption, authenticated add-passkey) this way, so a session
+// begun for one purpose cannot be finished through another's entry point. A
+// Service whose store is not scoped refuses every registration ceremony.
+type ScopedSessionStore interface {
+	SessionStore
+	SaveScoped(ctx context.Context, scope string, data *webauthn.SessionData) (string, error)
+}
+
 // CredentialStore manages WebAuthn credential persistence.
 // Credentials are the public key records stored by the Relying Party.
 type CredentialStore interface {
-	// Save stores a new credential.
+	// Save stores a new credential only if no credential with its ID exists,
+	// with the check and the write as one atomic step in the backing store,
+	// so that services sharing the store cannot both register one ID.
+	// Every accepted registration passes through Save.
+	// Returns ErrCredentialAlreadyExists if a credential with the same ID exists.
 	Save(ctx context.Context, cred *Credential) error
 
 	// GetByUserID retrieves all credentials for a user.

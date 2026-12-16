@@ -65,7 +65,6 @@ func (s *Service) CreateOTAImageKey(ctx context.Context, req *pb.OTAImageKeyRequ
 		Backend:   req.Backend,
 		BoardID:   req.BoardId,
 		Algorithm: req.Algorithm,
-		TenantID:  callerTenantID(ctx),
 	})
 	if err != nil {
 		return nil, mapKeyOpError(ctx, s.xkmsService, err)
@@ -98,7 +97,6 @@ func (s *Service) RotateOTAImageKey(ctx context.Context, req *pb.OTAImageKeyRequ
 		Backend:   req.Backend,
 		BoardID:   req.BoardId,
 		Algorithm: req.Algorithm,
-		TenantID:  callerTenantID(ctx),
 	})
 	if err != nil {
 		return nil, mapKeyOpError(ctx, s.xkmsService, err)
@@ -133,7 +131,6 @@ func (s *Service) ExportOTAImagePublicKey(ctx context.Context, req *pb.OTAImageK
 		Backend:   req.Backend,
 		BoardID:   req.BoardId,
 		Algorithm: req.Algorithm,
-		TenantID:  callerTenantID(ctx),
 	})
 	if err != nil {
 		return nil, mapKeyOpError(ctx, s.xkmsService, err)
@@ -167,7 +164,6 @@ func (s *Service) SignOTAImage(ctx context.Context, req *pb.SignOTAImageRequest)
 		BoardID:      req.BoardId,
 		Data:         req.Data,
 		DataIsDigest: req.DataIsDigest,
-		TenantID:     callerTenantID(ctx),
 	})
 	if err != nil {
 		return nil, mapKeyOpError(ctx, s.xkmsService, err)

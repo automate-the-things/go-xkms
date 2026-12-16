@@ -14,9 +14,12 @@
 package handlers
 
 import (
+	"bytes"
 	"context"
 	"crypto"
+	"crypto/sha256"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
@@ -32,6 +35,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/acme/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/ct"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/endorsement"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/issuance"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/kms"
@@ -46,6 +50,11 @@ import (
 
 type OrderFinalizeRequest struct {
 	CSR string `json:"csr"`
+	// EndorsementRequest is, for an endorse-01 order, the QR request the
+	// device showed its admin (endorsement.Request.Encode): finalize issues
+	// the EK certificate only when an admin approved this request, its EK,
+	// MAC and nonce. Other orders ignore it.
+	EndorsementRequest string `json:"endorsementRequest,omitempty"`
 }
 
 // Tenant CA resolution errors. These are returned by resolveTenantSigningCA,
@@ -348,6 +357,71 @@ func issuanceTenant(account *entities.ACMEAccount) string {
 	return account.TenantID
 }
 
+// endorse01Endorser takes the admin approval of the endorse-01 EK (the
+// base64url PKIX DER of the order's identifier) for the account's tenant
+// out of the store and returns its endorser extension for the EK
+// certificate, with the taken approval: an approval endorses one EK
+// certificate. The caller returns the approval when issuance fails. An EK
+// the tenant has not approved is refused: the approval is the admin's
+// endorsement of the device.
+func (s *RestService) endorse01Endorser(ctx context.Context, account *entities.ACMEAccount, identifier, encodedRequest string) (*pkix.Extension, *endorsement.Approval, *entities.Error) {
+	ekDER, err := base64.RawURLEncoding.DecodeString(identifier)
+	if err != nil {
+		return nil, nil, common.BadCSR("endorse-01 identifier is not a base64url EK")
+	}
+	// The request is checked before the approval is taken, so a device
+	// that sends a bad one can correct it without touching the store.
+	if encodedRequest == "" {
+		return nil, nil, common.MalformedError("endorse-01 finalize must carry the endorsement request the device showed", nil)
+	}
+	shown, err := endorsement.ParseRequest(encodedRequest)
+	if err != nil {
+		return nil, nil, common.MalformedError("Invalid endorsement request", nil)
+	}
+	if !bytes.Equal(shown.EKPublic, ekDER) {
+		return nil, nil, common.MalformedError("The endorsement request is not for the order's EK", nil)
+	}
+	tenant := issuanceTenant(account)
+	ekSHA256 := sha256.Sum256(ekDER)
+	approval, err := s.endorsementApprovals.TakeApproval(ctx, tenant, ekSHA256)
+	if errors.Is(err, endorsement.ErrNoApproval) {
+		return nil, nil, common.Unauthorized("No admin of the account's tenant has approved this EK")
+	}
+	if err != nil {
+		s.logger.Error("Failed to take endorse-01 approval", "error", fmt.Errorf("endorse-01 approval take: %w", err))
+		return nil, nil, common.ServerInternal("Failed to look up the EK approval")
+	}
+	if approval == nil {
+		return nil, nil, common.Unauthorized("No admin of the account's tenant has approved this EK")
+	}
+	if approval.Tenant != tenant || approval.EKSHA256 != ekSHA256 {
+		s.returnEndorse01Approval(ctx, approval)
+		return nil, nil, common.Unauthorized("No admin of the account's tenant has approved this EK")
+	}
+	// The approval endorses the one request the admin scanned: the same
+	// EK, MAC and nonce.
+	if !approval.Matches(ekDER, shown.MAC, shown.Nonce) {
+		s.returnEndorse01Approval(ctx, approval)
+		return nil, nil, common.Unauthorized("No admin of the account's tenant has approved this endorsement request")
+	}
+	ext, err := approval.Extension()
+	if err != nil {
+		s.returnEndorse01Approval(ctx, approval)
+		s.logger.Error("Failed to build endorser extension", "error", fmt.Errorf("endorse-01 endorser extension: %w", err))
+		return nil, nil, common.ServerInternal("Failed to record the approving admin")
+	}
+	return &ext, approval, nil
+}
+
+// returnEndorse01Approval puts a taken approval back in the store, so an
+// order that did not get its EK certificate can be retried. A failure is
+// logged and never answered to the client.
+func (s *RestService) returnEndorse01Approval(ctx context.Context, approval *endorsement.Approval) {
+	if err := s.endorsementApprovals.Put(context.WithoutCancel(ctx), *approval); err != nil {
+		s.logger.Error("Failed to return endorse-01 approval", "error", fmt.Errorf("endorse-01 approval put: %w", err))
+	}
+}
+
 // resolveTenantComplianceConfig retrieves the effective compliance configuration
 // for certificate issuance based on tenant settings and global configuration.
 //
@@ -458,6 +532,12 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 		writeError(w, common.OrderNotReady("Order is not ready for finalization"))
 		return
 	}
+	// An order past its expiry is finalized no more: a check made while it
+	// was live (the device configuration probe) authorizes nothing after.
+	if orderExpired(order, time.Now()) {
+		writeError(w, common.OrderNotReady("The order expired: it can no longer be finalized"))
+		return
+	}
 
 	// The order is not moved to "processing" until the payload, the CSR and
 	// the identifiers it carries have all been validated: a malformed
@@ -504,6 +584,13 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 				// no attestation challenge validated.
 				validatedChallenges, problem := s.bindTCGCSRToActivation(ctx, authzDAO, order, csrDER)
 				if problem != nil {
+					writeError(w, problem)
+					return
+				}
+				// With device configurations held, an enroll-01 order is
+				// signed only for the device its ready-order check matched,
+				// and only while that configuration still exists.
+				if problem := s.requireDeviceConfigurationMatch(ctx, account, order); problem != nil {
 					writeError(w, problem)
 					return
 				}
@@ -612,6 +699,23 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 			return
 		}
 	}
+	var endorse01Endorser *pkix.Extension
+	var endorse01Approval *endorsement.Approval
+	if isEndorse01 && s.endorsementApprovals != nil {
+		var problem *entities.Error
+		endorse01Endorser, endorse01Approval, problem = s.endorse01Endorser(ctx, account, order.Identifiers[0].Value, finalizeRequest.EndorsementRequest)
+		if problem != nil {
+			writeError(w, problem)
+			return
+		}
+		// The taken approval goes back to the store unless the CA issues
+		// the EK certificate, so a finalize that fails can be retried.
+		defer func() {
+			if endorse01Approval != nil {
+				s.returnEndorse01Approval(ctx, endorse01Approval)
+			}
+		}()
+	}
 
 	// A permanent-identifier order that is not endorse-01 is a
 	// device-attest-01 order: enroll-01 never reaches this point (its CSR is
@@ -657,10 +761,10 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 	// The CSR and its identifiers are now validated: only from this point can
 	// the order meaningfully move to "processing". Any failure past this line
 	// must drive the order to a terminal "invalid" state via failOrder rather
-	// than leave it stranded.
-	order.Status = common.StatusProcessing
-	if err := orderDAO.Save(ctx, order); err != nil {
-		writeError(w, common.ServerInternal("Failed to update order status"))
+	// than leave it stranded. An order replacing a certificate another order
+	// already replaces stays "ready" (RFC 9773 Section 5).
+	if problem := s.moveToProcessing(ctx, orderDAO, order); problem != nil {
+		writeError(w, problem)
 		return
 	}
 
@@ -733,8 +837,11 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 	// 3. Tenant's root CA (if no intermediate)
 	// 4. Global default CA (fallback)
 	var signingCAInfo *entities.SigningCAInfo
+	// The purpose follows the challenge that validated the order, never the
+	// identifier type: device-attest-01 also validates a permanent
+	// identifier, and its device identity is not an EK certificate.
 	purpose := entities.CAPurposeGeneral
-	if len(order.Identifiers) > 0 && order.Identifiers[0].Type == common.AuthzTypePermanentIdentifier {
+	if isEndorse01 {
 		purpose = entities.CAPurposeTPMEndorsement
 	}
 	signingCAInfo, err = s.resolveTenantSigningCA(ctx, account, purpose)
@@ -794,6 +901,10 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 	// identity may decode as a key without making it an EK.
 	var cert *x509.Certificate
 	isEndorse01Order := false
+	// ekIssuerCert is the global TPM endorsement intermediate when it signs
+	// this order's EK certificate: the issued certificate is verified, and
+	// its chain served, under that issuer, not the TLS issuer.
+	var ekIssuerCert *x509.Certificate
 
 	if isEndorse01 {
 		ekPubKey := endorse01Key
@@ -810,6 +921,10 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 
 		// Validated with the CSR, before the order moved to processing.
 		ekRequest.TPMManufacturer = endorse01Manufacturer
+		// The approving admin, looked up before the order moved to processing.
+		if endorse01Endorser != nil {
+			ekRequest.ExtraExtensions = append(ekRequest.ExtraExtensions, *endorse01Endorser)
+		}
 
 		// Copy organization info from CSR if available. The organizational
 		// unit is the account's tenant, never the CSR's.
@@ -843,6 +958,15 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 		if tenantSigner != nil && issuerCert != nil {
 			ekRequest.Signer = tenantSigner
 			ekRequest.IssuerCert = issuerCert
+		} else {
+			// Resolved before issuance, so a CA without an endorsement
+			// intermediate refuses before the approval is consumed.
+			ekIssuerCert, err = s.globalEndorsementIssuer()
+			if err != nil {
+				s.logger.Error("No TPM endorsement intermediate for EK issuance", "error", err)
+				s.failOrder(ctx, orderDAO, order, account, start, w, common.ServerInternal("No TPM endorsement intermediate is configured"))
+				return
+			}
 		}
 		// The EK certificate bypasses the issuer and is never CT-logged.
 		// The EK is the TPM's own key, not the CSR's subject key, so the
@@ -857,6 +981,8 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 			s.failOrder(ctx, orderDAO, order, account, start, w, common.ServerInternal("Failed to issue EK certificate"))
 			return
 		}
+		// The CA issued the EK certificate: the approval is consumed.
+		endorse01Approval = nil
 	}
 
 	if !isEndorse01Order {
@@ -990,7 +1116,11 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 
 	// Verify the certificate as a final sanity check before delivering to
 	// the client: it must chain to the CA that signed it.
-	if err := s.verifyIssued(cert, issuerCert); err != nil {
+	verifyIssuer := issuerCert
+	if ekIssuerCert != nil {
+		verifyIssuer = ekIssuerCert
+	}
+	if err := s.verifyIssued(cert, verifyIssuer); err != nil {
 		s.failOrder(ctx, orderDAO, order, account, start, w, common.ServerInternal("Failed to verify certificate"))
 		return
 	}
@@ -998,7 +1128,11 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 	// Encode the certificate to PEM, followed by the issuing chain so the
 	// body matches the application/pem-certificate-chain media type it is
 	// served under (RFC 8555 §7.4.2).
-	pem = s.appendIssuingChain(encodeCertificatePEM(cert.Raw))
+	if ekIssuerCert != nil {
+		pem = s.appendEndorsementChain(encodeCertificatePEM(cert.Raw), ekIssuerCert)
+	} else {
+		pem = s.appendIssuingChain(encodeCertificatePEM(cert.Raw))
+	}
 
 	// The CA has signed: the certificate exists in the world from here on, so
 	// it is audited now rather than after delivery. A finalization hook or a
@@ -1102,7 +1236,7 @@ func (s *RestService) sendFinalizeResponse(
 
 	order.Status = common.StatusValid
 	order.Certificate = certURL
-	if err := orderDAO.Save(ctx, order); err != nil {
+	if err := s.saveOrderState(ctx, orderDAO, order); err != nil {
 		s.runOrderFinalizeCommitHooks(hookCtx, err)
 		writeError(w, common.ServerInternal("Failed to update order"))
 		return
@@ -1457,7 +1591,7 @@ func (s *RestService) failOrder(
 
 	order.Status = common.StatusInvalid
 	order.Error = acmeErr
-	if saveErr := orderDAO.Save(ctx, order); saveErr != nil {
+	if saveErr := s.saveOrderState(ctx, orderDAO, order); saveErr != nil {
 		s.logger.Error("Failed to persist invalid order status",
 			"error", saveErr, "order_id", order.ID)
 	}
@@ -1848,6 +1982,53 @@ func (s *RestService) appendIssuingChain(pem []byte) []byte {
 		return pem
 	}
 	return append(pem, bundle...)
+}
+
+// endorsementIssuerSource is the CA that names its TPM endorsement
+// intermediate (ca.CA.EndorsementIssuerCertificate).
+type endorsementIssuerSource interface {
+	EndorsementIssuerCertificate() (*x509.Certificate, error)
+}
+
+// globalEndorsementIssuer returns the global CA's TPM endorsement
+// intermediate, which signs every EK certificate the tenant's own
+// endorsement CA does not. A CA without one refuses: an EK is never signed
+// by the TLS issuer.
+func (s *RestService) globalEndorsementIssuer() (*x509.Certificate, error) {
+	src, ok := s.ca.(endorsementIssuerSource)
+	if !ok {
+		return nil, ca.ErrEndorsementIssuerNotConfigured
+	}
+	cert, err := src.EndorsementIssuerCertificate()
+	if err != nil {
+		return nil, fmt.Errorf("tpm endorsement intermediate: %w", err)
+	}
+	return cert, nil
+}
+
+// appendEndorsementChain appends the chain of an EK certificate the global
+// TPM endorsement intermediate signed: that intermediate, then the root it
+// chains to (the last certificate of the CA bundle).
+func (s *RestService) appendEndorsementChain(pemBytes []byte, endorsementIssuer *x509.Certificate) []byte {
+	issuerPEM := encodeCertificatePEM(endorsementIssuer.Raw)
+	out := make([]byte, 0, len(pemBytes)+len(issuerPEM))
+	out = append(out, pemBytes...)
+	out = append(out, issuerPEM...)
+	bundle, err := s.ca.CABundle()
+	if err != nil || len(bundle) == 0 {
+		s.logger.Warn("ACME: serving an EK certificate without its root; the CA bundle is unavailable", "error", err)
+		return out
+	}
+	var root []byte
+	for rest := bundle; ; {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			break
+		}
+		root = pem.EncodeToMemory(block)
+	}
+	return append(out, root...)
 }
 
 func encodeCertificatePEM(derBytes []byte) []byte {

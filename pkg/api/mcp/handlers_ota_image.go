@@ -49,7 +49,6 @@ func (s *Server) handleCreateOTAImageKey(ctx context.Context, req *JSONRPCReques
 		Backend:   params.Backend,
 		BoardID:   params.BoardID,
 		Algorithm: params.Algorithm,
-		TenantID:  callerTenantID(ctx),
 	})
 	if err != nil {
 		return nil, mapKeyOpError(err)
@@ -70,7 +69,6 @@ func (s *Server) handleRotateOTAImageKey(ctx context.Context, req *JSONRPCReques
 		Backend:   params.Backend,
 		BoardID:   params.BoardID,
 		Algorithm: params.Algorithm,
-		TenantID:  callerTenantID(ctx),
 	})
 	if err != nil {
 		return nil, mapKeyOpError(err)
@@ -102,9 +100,8 @@ func (s *Server) handleExportOTAImagePublicKey(ctx context.Context, req *JSONRPC
 	}
 
 	resp, err := s.xkmsService.ExportOTAImagePublicKey(ctx, &transport.OTAImageKeyRequest{
-		Backend:  params.Backend,
-		BoardID:  params.BoardID,
-		TenantID: callerTenantID(ctx),
+		Backend: params.Backend,
+		BoardID: params.BoardID,
 	})
 	if err != nil {
 		return nil, mapKeyOpError(err)
@@ -132,7 +129,6 @@ func (s *Server) handleSignOTAImage(ctx context.Context, req *JSONRPCRequest) (i
 		BoardID:      params.BoardID,
 		Data:         params.Data,
 		DataIsDigest: params.DataIsDigest,
-		TenantID:     callerTenantID(ctx),
 	})
 	if err != nil {
 		return nil, mapKeyOpError(err)

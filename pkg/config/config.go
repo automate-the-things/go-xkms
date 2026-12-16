@@ -56,6 +56,7 @@ type Config struct {
 	Bootstrap   BootstrapConfig           `yaml:"bootstrap"`
 	Barrier     BarrierConfig             `yaml:"barrier"`
 	PIN         PINConfig                 `yaml:"pin"`
+	BackendPIN  BackendPINConfig          `yaml:"backend_pin"`
 	Credentials CredentialsConfig         `yaml:"credentials"`
 	CA          *ca.MultiIdentityCAConfig `yaml:"ca,omitempty"`
 	ACME        *ACMEConfig               `yaml:"acme,omitempty"`
@@ -306,6 +307,12 @@ func (c *Config) CredentialsBarrierStrategySupported() bool {
 // appear. Operators pin a host through server.host, XKMS_SERVER_HOST, or the
 // xkmsd --host flag, in that ascending precedence.
 const DefaultServerHost = ""
+
+// DefaultMCPPort is the port the MCP server listens on when server.mcp_port is
+// not set. It matches the SDK's DefaultMCPAddress (localhost:9444), so a stock
+// node serves MCP where a client with no MCP address dials. It differs from the
+// trust-bootstrap Noise default (8445).
+const DefaultMCPPort = 9444
 
 // ServerConfig contains server-level settings
 type ServerConfig struct {
@@ -561,6 +568,11 @@ type WebAuthnConfig struct {
 	// creation is withheld.
 	AllowPublicRegistration *bool `yaml:"allow_public_registration,omitempty"`
 
+	// TenantHosts maps a request host (no port) to the tenant whose relying
+	// party serves logins on it. Each host must be an RP origin host; a login
+	// naming another tenant on a mapped host is decoyed.
+	TenantHosts map[string]string `yaml:"tenant_hosts,omitempty"`
+
 	// JWT settings for token generation after successful authentication
 	JWTKeyID     string   `yaml:"jwt_key_id"`     // Key ID in xkms for JWT signing
 	JWTIssuer    string   `yaml:"jwt_issuer"`     // JWT issuer claim
@@ -613,7 +625,8 @@ type CORSConfig struct {
 	Enabled bool `yaml:"enabled"`
 
 	// AllowedOrigins lists the exact origins (scheme://host[:port]) allowed
-	// to make cross-origin requests.
+	// to make cross-origin requests. The wildcard "*" and malformed entries
+	// are refused at start by rest.CORSOptions.Validate.
 	AllowedOrigins []string `yaml:"allowed_origins"`
 
 	// AllowCredentials sets Access-Control-Allow-Credentials for allowed
@@ -1323,6 +1336,12 @@ type PhoneConfig struct {
 	// PhoneStaticKey is the hex-encoded Noise static public key of the paired phone
 	PhoneStaticKey string `yaml:"phone_static_key"`
 
+	// Tenant and DeviceID name the phone's record in the device registry
+	// (pkg/devicereg). In backend mode go-xkms accepts the phone only while
+	// that record is active and its identity key is PhoneStaticKey.
+	Tenant   string `yaml:"tenant"`
+	DeviceID string `yaml:"device_id"`
+
 	// RequestTimeout is the per-operation timeout for JSON-RPC requests to the phone.
 	// If zero, the phone backend applies its default (30s).
 	RequestTimeout time.Duration `yaml:"request_timeout"`
@@ -1508,6 +1527,10 @@ func (c *Config) ComplianceGaps() []string {
 
 // Validate checks if the configuration is valid
 func (c *Config) Validate() error {
+	if err := c.BackendPIN.Validate(); err != nil {
+		return err
+	}
+
 	// Validate the datastore first: several later checks (network serving,
 	// the credentials "barrier" seal strategy, clustering) read
 	// c.Datastore.Mode and need it already defaulted.

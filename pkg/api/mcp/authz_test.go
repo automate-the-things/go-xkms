@@ -279,6 +279,11 @@ func TestAuthorizeMethod_EveryPrivilegedMethod(t *testing.T) {
 		t.Run(method+"/allowed_with_permission", func(t *testing.T) {
 			rbac := newFakeRBAC(grant)
 			server := newRBACServer(t, svc, rbac)
+			// The device share and sync verbs also ask the service's own
+			// Authorizer and refuse when none is wired, so the service
+			// decides with the same grants as the gate.
+			svc.SetAuthorizer(auth.NewAuthorizer(rbac))
+			defer svc.SetAuthorizer(nil)
 
 			resp := call(server, authedCtx(), method)
 
@@ -599,13 +604,20 @@ var goldenMethodPermissions = map[string]string{
 	"xkms.rotateOTAImageKey":       "keys:rotate",
 	"xkms.exportOTAImagePublicKey": "keys:get",
 	"xkms.signOTAImage":            "keys:sign",
-	"xkms.listKeyVersions":         "keys:list",
-	"xkms.enableKeyVersion":        "keys:rotate",
-	"xkms.disableKeyVersion":       "keys:rotate",
-	"xkms.retireKeyVersion":        "keys:delete",
-	"xkms.enableAllKeyVersions":    "keys:rotate",
-	"xkms.disableAllKeyVersions":   "keys:rotate",
-	"xkms.rotateScopeKeys":         "keys:rotate",
+	// Paired devices: pkg/api/rest/routes.go /devices, pkg/api/grpc PairDevice
+	// and RevokeDevice.
+	"device.pair":                "device:pair",
+	"device.revoke":              "device:revoke",
+	"device.share":               "device:share",
+	"device.unshare":             "device:share",
+	"device.sync":                "device:sync",
+	"xkms.listKeyVersions":       "keys:list",
+	"xkms.enableKeyVersion":      "keys:rotate",
+	"xkms.disableKeyVersion":     "keys:rotate",
+	"xkms.retireKeyVersion":      "keys:delete",
+	"xkms.enableAllKeyVersions":  "keys:rotate",
+	"xkms.disableAllKeyVersions": "keys:rotate",
+	"xkms.rotateScopeKeys":       "keys:rotate",
 
 	// Crypto utility operations
 	"xkms.rewrap":                  "keys:decrypt",
@@ -619,6 +631,8 @@ var goldenMethodPermissions = map[string]string{
 	"xkms.hash":                    "keys:verify",
 	"xkms.getPublicKey":            "keys:get",
 	"xkms.revokeKey":               "keys:delete",
+	"xkms.scheduleKeyDeletion":     "keys:delete",
+	"xkms.cancelKeyDeletion":       "keys:delete",
 	"xkms.updateKeyStatus":         "keys:rotate",
 	"xkms.getKeyMetadata":          "keys:get",
 	"xkms.updateKeyMetadata":       "keys:rotate",
@@ -657,8 +671,10 @@ var goldenMethodPermissions = map[string]string{
 	"xkms.ca.sign-csr":    "certs:issue",
 
 	// TCG certificate authority — pkg/api/quic/handlers_ca_tcg.go.
-	"xkms.ca.tcg.enroll":    "certs:issue",
-	"xkms.ca.tcg.issue-ak":  "certs:issue",
+	"xkms.ca.tcg.enroll":          "certs:issue",
+	"xkms.ca.tcg.enroll-complete": "certs:issue",
+	// Disabled by owner ruling 2026: the standalone AK certificate command issues without TPM-residency proof (#3013).
+	// "xkms.ca.tcg.issue-ak":        "certs:issue",
 	"xkms.ca.tcg.issue-ek":  "certs:issue",
 	"xkms.ca.tcg.issue-lak": "certs:issue",
 	"xkms.ca.tcg.sign-csr":  "certs:issue",
@@ -755,6 +771,16 @@ var goldenMethodPermissions = map[string]string{
 	"attestation.signing_key.list":    "attestation_signing_keys:list",
 	"attestation.signing_key.delete":  "attestation_signing_keys:bind",
 	"attestation.signing_key.resolve": "attestation_signing_keys:get",
+	"attestation.signing_key.sign":    "attestation_signing_keys:sign",
+
+	"attestation.endorsement.put":         "attestation_endorsements:create",
+	"attestation.endorsement.list":        "attestation_endorsements:list",
+	"attestation.endorsement.delete":      "attestation_endorsements:delete",
+	"attestation.reference_values.put":    "attestation_reference_values:create",
+	"attestation.reference_values.get":    "attestation_reference_values:get",
+	"attestation.reference_values.list":   "attestation_reference_values:list",
+	"attestation.reference_values.delete": "attestation_reference_values:delete",
+	"attestation.appraise":                "attestation_verifier:verify",
 
 	// Attested-caller evidence.
 	"peer.attestation.challenge": "peer_attestation:challenge",
@@ -859,13 +885,17 @@ func TestMethodPermissions_NoInventedVocabulary(t *testing.T) {
 		auth.ResourceBarrier: {}, auth.ResourceCeremony: {},
 		auth.ResourceCredentials: {}, auth.ResourcePasswords: {},
 		auth.ResourceAudit: {}, auth.ResourceBootstrap: {},
-		auth.ResourceTPMPolicy:              {},
-		auth.ResourceOIDCCredentials:        {},
-		auth.ResourceAttestationSigningKeys: {},
-		auth.ResourceTrustRoots:             {},
-		auth.ResourcePeerAttestation:        {},
-		auth.ResourcePIN:                    {}, auth.ResourceTenants: {}, auth.ResourceTenantBarrier: {},
+		auth.ResourceTPMPolicy:                  {},
+		auth.ResourceOIDCCredentials:            {},
+		auth.ResourceAttestationSigningKeys:     {},
+		auth.ResourceAttestationEndorsements:    {},
+		auth.ResourceAttestationReferenceValues: {},
+		auth.ResourceAttestationVerifier:        {},
+		auth.ResourceTrustRoots:                 {},
+		auth.ResourcePeerAttestation:            {},
+		auth.ResourcePIN:                        {}, auth.ResourceTenants: {}, auth.ResourceTenantBarrier: {},
 		auth.ResourceUsers: {}, auth.ResourceBackup: {},
+		auth.ResourceDevice: {},
 	}
 
 	for method, perm := range registeredPermissions() {

@@ -1,5 +1,5 @@
 #!/bin/sh
-# apk-mirror: v1 (ci-template, rulings 886, 888, 901): apk through the LAN apk
+# apk-mirror: v2 (ci-template, rulings 886, 888, 901): apk through the LAN apk
 # cache when the build has one. On a pool runner DEVCACHE_APK_MIRROR names the
 # cache; the build passes it as the BuildKit secret apk_mirror (Makefile
 # `--secret id=apk_mirror,env=DEVCACHE_APK_MIRROR`, or a compose build secret
@@ -10,6 +10,11 @@
 # no layer keeps the mirror; a secret, unlike a build argument, is in no
 # history entry either. apk still checks the signed APKINDEX and every
 # package's hash. apk-index-sum.sh v2 reads the indexes through it too.
+# v2: when apk fails through the mirror (a mirror that is down answers
+# "Connection refused" and apk exits 99), the script says so on stderr
+# without the mirror's address, restores the repositories file and runs apk
+# once more against upstream, so a mirror outage slows a build instead of
+# failing it; that second run's status is the script's.
 #
 #   usage (in a Dockerfile RUN): apk-mirror <apk arguments...>
 #
@@ -34,4 +39,9 @@ cp "$repos" "$saved"
 restore() { cat "$saved" >"$repos" && rm -f "$saved"; }
 trap restore EXIT
 sed -i "s#https\{0,1\}://dl-cdn\.alpinelinux\.org/alpine#$mirror#" "$repos"
+if apk "$@"; then
+	exit 0
+fi
+echo "apk-mirror: mirror failed, retrying upstream" >&2
+cat "$saved" >"$repos"
 apk "$@"
