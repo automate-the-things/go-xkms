@@ -143,7 +143,7 @@ func buildAdminRouteMap() map[string]RouteInfo {
 		// Certificate service
 		"admin.certificate/list": {
 			Method:      MethodGET,
-			PathBuilder: adminPath("/admin/certificates"),
+			PathBuilder: adminPathWithQuery("/admin/certificates", transport.CertificateListQuery),
 		},
 		"admin.certificate/get": {
 			Method:      MethodGET,
@@ -159,7 +159,7 @@ func buildAdminRouteMap() map[string]RouteInfo {
 		// Account service
 		"admin.account/list": {
 			Method:      MethodGET,
-			PathBuilder: adminPath("/admin/accounts"),
+			PathBuilder: adminPathWithQuery("/admin/accounts", transport.AccountListQuery),
 		},
 		"admin.account/get": {
 			Method:      MethodGET,
@@ -281,7 +281,7 @@ func buildAdminRouteMap() map[string]RouteInfo {
 		// Order service (admin)
 		"admin.order/list": {
 			Method:      MethodGET,
-			PathBuilder: adminPath("/admin/orders"),
+			PathBuilder: adminPathWithQuery("/admin/orders", transport.OrderListQuery),
 		},
 		"admin.order/get": {
 			Method:      MethodGET,
