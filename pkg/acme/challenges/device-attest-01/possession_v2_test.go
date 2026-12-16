@@ -108,7 +108,6 @@ func TestPossessionTemplateAcceptsBothClaimsSetVersions(t *testing.T) {
 	}
 }
 
-
 // Version-2 possession vector (issue #2569): the version-1 vector's key,
 // nonce, ueid and measurements, with eat_profile (265) naming
 // dice.ProfileAliasClaimsSetV2 and submods (266) naming the security-event
