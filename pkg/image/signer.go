@@ -299,7 +299,10 @@ func RequestCodeSigningCertificate(ctx context.Context, issuer CertificateIssuer
 // holding its private key. The proof is a kmsprovenance.Key, which only
 // go-xkms's own backends mint: the signers of the TPM, PKCS#11, AWS KMS, GCP
 // KMS and Azure Key Vault backends, XKMSService.RepositorySigner's signers
-// and sdk/go's XKMSImageSigner. A Key binds the store type to the backend's
+// and sdk/go's XKMSSigner. XKMSSigner names a KMS store only when its client
+// is one of the SDK's own transports to an xkms server, which refuses a Sign
+// whose store changed; over any caller-written client its Key names no
+// store. A Key binds the store type to the backend's
 // own signer, and pkg/image signs through that signer, never through the
 // value it was handed: a caller cannot label an in-memory private key as a
 // KMS key, and a wrapper that embeds a backend signer still signs with the

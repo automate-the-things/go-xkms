@@ -268,7 +268,7 @@ func TestNewSigner_SignsThroughBackendSigner(t *testing.T) {
 }
 
 // TestNewSigner_SignsOnlyWithAKMSStore checks that provenance comes from
-// the signer's backend (KMSSigner.KeyStore), not from its concrete type: an
+// the signer's backend (KMSSigner.KMSKey().Store()), not from its concrete type: an
 // opaque signer that names no store, such as pkg/signing's wrapper of a
 // parsed key, is refused, and so is one whose backend names the software
 // store or any other store that is not a TPM, PKCS#11 or cloud KMS.

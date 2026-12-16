@@ -324,6 +324,9 @@ func newSignRequest(backend, keyID string, pub crypto.PublicKey, digest []byte, 
 	}, nil
 }
 
+// XKMSSigner signs images when its KMSKey names a KMS store.
+var _ ImageKMSSigner = (*XKMSSigner)(nil)
+
 // errDigestLength is wrapped in the ErrSignerSign XKMSSigner.Sign returns when an RSA or ECDSA
 // caller passes a digest whose length does not match opts.HashFunc().
 var errDigestLength = errors.New("xkms signer: digest length does not match the hash")

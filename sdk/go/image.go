@@ -90,7 +90,11 @@ type (
 	// ImageKMSSigner is a crypto.Signer whose go-xkms backend vouches for
 	// the store holding its key (KMSKey); an ImageSigner signs only with
 	// one whose store is a TPM, PKCS#11 or cloud KMS (IsImageKMSStore), and
-	// signs through the backend's own signer.
+	// signs through the backend's own signer. KMSKey returns a type internal
+	// to go-xkms, so only go-xkms's own signers implement it: the backend
+	// signers and XKMSSigner, whose Key names a KMS store only over the
+	// SDK's own transports (see XKMSSigner.KMSKey). A signer written outside
+	// go-xkms cannot sign images.
 	ImageKMSSigner = image.KMSSigner
 
 	// ImageTimestampInfo is a verified RFC 3161 timestamp.
