@@ -34,6 +34,7 @@ const (
 	opReport     = "report"
 	opDerivedKey = "derived-key"
 	opMemory     = "memory"
+	opErase      = "erase"
 )
 
 type TSMReportError struct {
@@ -72,7 +73,9 @@ var ErrDerivedKeyUnavailable = errors.New("confidentialvm: SNP derived key unava
 // matches [ErrDerivedKeyUnavailable], never enclave.ErrSealedAuthentication,
 // and unwraps to Cause.
 type DerivedKeyError struct {
-	// Op is the refused step: "open", "report", "derived-key" or "memory".
+	// Op is the refused step: "erase" (a build without runtime/secret
+	// erasure, GOEXPERIMENT=runtimesecret on linux/amd64), "open", "report",
+	// "derived-key" or "memory".
 	Op string
 	// Cause is the refused call's error: a *fs.PathError for "open", the
 	// *TSMReportError or the short report for "report", a *FirmwareError for
