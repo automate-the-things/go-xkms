@@ -126,7 +126,7 @@ func newUnixCATestServer(t *testing.T) *Server {
 		},
 	}
 
-	server, err := New(cfg)
+	server, err := newServerWithCleanup(t, cfg)
 	require.NoError(t, err)
 	return server
 }
@@ -152,6 +152,15 @@ func dialServerUnixGRPC(t *testing.T, s *Server) *grpc.ClientConn {
 	require.NoError(t, err)
 	roots := x509.NewCertPool()
 	roots.AddCert(leaf)
+	// With a CA and tls.server_cn the socket serves the CA-issued
+	// certificate instead (#2253): trust the one actually installed.
+	if s.unifiedTLS != nil {
+		if installed := s.unifiedTLS.cert.Load(); installed != nil && len(installed.Certificate) > 0 {
+			issued, parseErr := x509.ParseCertificate(installed.Certificate[0])
+			require.NoError(t, parseErr)
+			roots.AddCert(issued)
+		}
+	}
 
 	conn, err := grpc.NewClient("unix://"+socketPath,
 		grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12})),
@@ -183,7 +192,7 @@ func TestServer_UnixGRPC_GetCACertificate_NoCA(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+mintTestSessionJWT(t))
+	ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+mintTestSessionJWT(t, server))
 
 	_, err := client.GetCACertificate(ctx, &pb.GetCACertificateRequest{})
 	require.Error(t, err)
@@ -222,7 +231,7 @@ func TestServer_UnixGRPC_GetCACertificate_WithCA(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+mintTestSessionJWT(t))
+	ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+mintTestSessionJWT(t, server))
 
 	resp, err := client.GetCACertificate(ctx, &pb.GetCACertificateRequest{})
 	require.NoError(t, err)

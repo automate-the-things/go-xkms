@@ -76,6 +76,14 @@ const (
 	// FeatureTrustRoots is the platform trust-root store
 	// (pkg/attestation/truststore).
 	FeatureTrustRoots Feature = "trust-roots"
+
+	// FeatureDevices is the tenant-scoped paired-device registry
+	// (pkg/devicereg) behind the device:* verbs.
+	FeatureDevices Feature = "devices"
+
+	// FeatureAttestationAppraisal is the attestation Verifier's appraiser
+	// (pkg/attestation/appraisal).
+	FeatureAttestationAppraisal Feature = "attestation-appraisal"
 )
 
 // FeatureDisabledError reports a feature left off because a dependency it

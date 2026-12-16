@@ -117,6 +117,14 @@ func (m *restMockUserClient) EnableUser(ctx context.Context, id uint64) error {
 	return m.enableUser(ctx, id)
 }
 
+func (m *restMockUserClient) ActivateWithCertBinding(ctx context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*qrdbtransport.User, error) {
+	return nil, errors.New("not used")
+}
+
+func (m *restMockUserClient) ActivatePending(ctx context.Context, userID uint64) (*qrdbtransport.User, error) {
+	return nil, errors.New("not used")
+}
+
 func (m *restMockUserClient) DisableUser(ctx context.Context, id uint64) error {
 	return m.disableUser(ctx, id)
 }
@@ -187,6 +195,11 @@ func (m *restMockRoleClient) ListPermissions(ctx context.Context) (*qrdbtranspor
 // do. The convergence itself is go-qrdb's, served by its transports.
 func (m *restMockRoleClient) ReconcileBuiltInRoles(ctx context.Context, req *qrdbtransport.ReconcileRolesRequest) (*qrdbtransport.ReconcileRolesResponse, error) {
 	return nil, errRestMockUnused
+}
+
+// ReconcileBuiltInRolesAllTenants is not exercised by these tests.
+func (m *restMockRoleClient) ReconcileBuiltInRolesAllTenants(context.Context) (*qrdbtransport.ReconcileAllTenantsRolesResponse, error) {
+	return nil, errors.New("not used")
 }
 
 // restSingleStoreResolver resolves every tenant to the same backing

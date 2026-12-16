@@ -29,21 +29,39 @@ import (
 // loopback listener and hands the SPA this token, so the local owner is the
 // only possible caller. It is deliberately HTTP-only and loopback-gated — it
 // must never authenticate a remote request.
+//
+// The token binds to a go-qrdb user (row authz-claim-roles, #2605): every
+// accepted request resolves that user's CURRENT record, and the identity
+// carries its tenant and role IDs. A subject no active go-qrdb user backs is
+// refused; no role is ever taken from the binding itself.
 type StaticTokenAuthenticator struct {
-	token    []byte
-	identity Identity
+	token   []byte
+	binding Identity
+	users   StaticTokenUserResolver
+}
+
+// StaticTokenUserResolver resolves the go-qrdb user a loopback token binds
+// to and returns an identity carrying that user's current tenant and role
+// IDs. QRDBUserResolver is the production implementation.
+type StaticTokenUserResolver interface {
+	ResolveUser(ctx context.Context, id *Identity) (*Identity, error)
 }
 
 // NewStaticTokenAuthenticator constructs an authenticator for the given
-// per-launch token. The returned identity template is copied per request.
-func NewStaticTokenAuthenticator(token string, identity Identity) *StaticTokenAuthenticator {
-	if identity.Metadata == nil {
-		identity.Metadata = map[string]string{}
+// per-launch token, bound to the go-qrdb user binding names by username
+// (binding.Subject) in binding.TenantID. binding.Roles is ignored. A nil
+// users refuses every request.
+func NewStaticTokenAuthenticator(token string, binding Identity, users StaticTokenUserResolver) *StaticTokenAuthenticator {
+	md := make(map[string]string, len(binding.Metadata)+2)
+	for k, v := range binding.Metadata {
+		md[k] = v
 	}
-	identity.Metadata["auth_method"] = "loopback-token"
+	md["auth_method"] = "loopback-token"
+	md[SubjectKindMetadataKey] = SubjectKindUsername
 	return &StaticTokenAuthenticator{
-		token:    []byte(token),
-		identity: identity,
+		token:   []byte(token),
+		binding: Identity{Subject: binding.Subject, TenantID: binding.TenantID, Metadata: md},
+		users:   users,
 	}
 }
 
@@ -65,7 +83,14 @@ func (a *StaticTokenAuthenticator) AuthenticateHTTP(r *http.Request) (*Identity,
 		return nil, ErrAuthenticationFailed
 	}
 
-	return a.cloneIdentity(), nil
+	if a.users == nil {
+		return nil, ErrAuthenticationFailed
+	}
+	id, err := a.users.ResolveUser(r.Context(), a.cloneBinding())
+	if err != nil || id == nil {
+		return nil, ErrAuthenticationFailed
+	}
+	return id, nil
 }
 
 // AuthenticateGRPC always fails: the loopback token is an HTTP-only credential
@@ -77,19 +102,16 @@ func (a *StaticTokenAuthenticator) AuthenticateGRPC(_ context.Context, _ metadat
 // Name returns the authenticator name.
 func (a *StaticTokenAuthenticator) Name() string { return "statictoken" }
 
-// cloneIdentity returns a fresh copy of the identity template so a handler
+// cloneBinding returns a fresh copy of the binding so a resolver or handler
 // mutating Metadata cannot corrupt the shared template.
-func (a *StaticTokenAuthenticator) cloneIdentity() *Identity {
-	md := make(map[string]string, len(a.identity.Metadata))
-	for k, v := range a.identity.Metadata {
+func (a *StaticTokenAuthenticator) cloneBinding() *Identity {
+	md := make(map[string]string, len(a.binding.Metadata))
+	for k, v := range a.binding.Metadata {
 		md[k] = v
 	}
-	roles := make([]string, len(a.identity.Roles))
-	copy(roles, a.identity.Roles)
 	return &Identity{
-		Subject:  a.identity.Subject,
-		TenantID: a.identity.TenantID,
-		Roles:    roles,
+		Subject:  a.binding.Subject,
+		TenantID: a.binding.TenantID,
 		Metadata: md,
 	}
 }

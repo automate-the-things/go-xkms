@@ -100,6 +100,16 @@ func NewIntermediateAuthority(parent *Authority, commonName string) (*Authority,
 // issueAuthority creates a CA signed by parent, or self-signed when parent is
 // nil.
 func issueAuthority(commonName string, parent *Authority) (*Authority, error) {
+	return issueAuthorityValid(commonName, parent, time.Now().Add(-time.Hour), time.Now().Add(24*time.Hour))
+}
+
+// NewAuthorityValid returns a self-signed root CA valid only from notBefore
+// to notAfter, for appraisals made at an injected time.
+func NewAuthorityValid(commonName string, notBefore, notAfter time.Time) (*Authority, error) {
+	return issueAuthorityValid(commonName, nil, notBefore, notAfter)
+}
+
+func issueAuthorityValid(commonName string, parent *Authority, notBefore, notAfter time.Time) (*Authority, error) {
 	// local-keygen-ok: models an external AK or reference-value CA (a TPM vendor, a provider); the Verifier only verifies under it.
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -108,8 +118,8 @@ func issueAuthority(commonName string, parent *Authority) (*Authority, error) {
 	tmpl := &x509.Certificate{
 		SerialNumber:          big.NewInt(serial.Add(1)),
 		Subject:               pkix.Name{CommonName: commonName},
-		NotBefore:             time.Now().Add(-time.Hour),
-		NotAfter:              time.Now().Add(24 * time.Hour),
+		NotBefore:             notBefore,
+		NotAfter:              notAfter,
 		BasicConstraintsValid: true,
 		IsCA:                  true,
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,

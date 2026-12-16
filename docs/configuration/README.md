@@ -75,7 +75,7 @@ set when the PIN manager is enabled (`pkg/server/pin_manager.go:61-67`).
 **Related documentation:**
 - [Sealing and Barrier](../sealing-and-barrier/architecture.md)
 - [PIN Management](../pin-management/architecture.md)
-- [CLI PIN Commands](../../xkey/docs/usage/cli/pin.md)
+- [CLI PIN Commands](https://github.com/automate-the-things/go-xkey/blob/main/docs/usage/cli/pin.md)
 
 ### Attested-Caller Gate
 
@@ -101,8 +101,8 @@ embedder passes it with `server.WithAttestedCallerPolicy`. See
 
 ### TPM Dashboard GUI
 
-The xkey GUI's TPM view (`xkey/frontend/src/views/TPM.svelte`) is documented
-in [xkey GUI](../../xkey/docs/gui/user.md); policy management is in
+The xkey GUI's TPM view (`go-xkey/frontend/src/views/TPM.svelte`) is documented
+in [xkey GUI](https://github.com/automate-the-things/go-xkey/blob/main/docs/gui/user.md); policy management is in
 [TPM policies](../tpm-policies/user.md).
 
 ## Configuration Best Practices
@@ -115,4 +115,4 @@ in [xkey GUI](../../xkey/docs/gui/user.md); policy management is in
 
 - [Architecture Overview](../architecture/overview.md)
 - [Backend Documentation](../crypto-backends/)
-- [Getting Started Guide](../../xkey/docs/usage/getting-started.md)
+- [Getting Started Guide](https://github.com/automate-the-things/go-xkey/blob/main/docs/usage/getting-started.md)

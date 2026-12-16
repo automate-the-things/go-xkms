@@ -42,6 +42,8 @@ type JWTAuthenticator struct {
 	audience []string
 	// headerName is the HTTP header containing the token (default: "Authorization")
 	headerName string
+	// externalIssuer drops the token's role claims.
+	externalIssuer bool
 }
 
 // JWTConfig configures the JWT authenticator.
@@ -54,6 +56,8 @@ type JWTConfig struct {
 	Audience []string
 	// HeaderName is the HTTP header name (default: "Authorization")
 	HeaderName string
+	// ExternalIssuer marks tokens from an external issuer: they grant no roles; roles come from the go-qrdb role store.
+	ExternalIssuer bool
 }
 
 // NewJWTAuthenticator creates a new JWT authenticator.
@@ -76,11 +80,12 @@ func NewJWTAuthenticator(config *JWTConfig) (*JWTAuthenticator, error) {
 	}
 
 	return &JWTAuthenticator{
-		publicKey:    config.PublicKey,
-		validMethods: validMethods,
-		issuer:       config.Issuer,
-		audience:     config.Audience,
-		headerName:   headerName,
+		publicKey:      config.PublicKey,
+		validMethods:   validMethods,
+		issuer:         config.Issuer,
+		audience:       config.Audience,
+		headerName:     headerName,
+		externalIssuer: config.ExternalIssuer,
 	}, nil
 }
 
@@ -229,8 +234,10 @@ func (a *JWTAuthenticator) validateToken(tokenString string) (*Identity, error) 
 	}
 
 	// Extract roles. Prefer the multi-role "roles" claim; fall back to a
-	// single-role "role" claim for OAuth2 deployments that emit one role.
-	identity.Roles = extractRolesClaim(claims)
+	// single-role "role" claim. An external issuer's role claims grant nothing.
+	if !a.externalIssuer {
+		identity.Roles = extractRolesClaim(claims)
+	}
 
 	// Extract username if present
 	if username, ok := claims["username"].(string); ok {
