@@ -178,8 +178,10 @@ func TestServiceBoundary_DeleteKey_DecrementsKeysTotal(t *testing.T) {
 	afterCreate := gaugeValue(t, metrics.KeysTotal, "software")
 	require.GreaterOrEqual(t, afterCreate, float64(1))
 
+	withKeyPolicyStore(t, svc)
 	err = svc.DeleteKey(context.Background(), "software", "metrics-delete-key")
 	require.NoError(t, err)
+	purgeDeletedKeys(t, svc)
 
 	afterDelete := gaugeValue(t, metrics.KeysTotal, "software")
 	assert.Equal(t, afterCreate-1, afterDelete)
@@ -312,6 +314,7 @@ func TestServiceBoundary_DeleteKey_OnlyExistingListKeysCall(t *testing.T) {
 	counting := &countingBackend{Backend: software}
 	require.NoError(t, RegisterServiceBackend("software", counting))
 
+	withKeyPolicyStore(t, svc)
 	err = svc.DeleteKey(context.Background(), "software", "metrics-delete-list-count")
 	require.NoError(t, err)
 
