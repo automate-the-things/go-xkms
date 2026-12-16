@@ -1,0 +1,1 @@
+- **Release build matrix runs every leg at once.** release.yml's build-binaries job no longer sets `max-parallel: 2`: the job runs on ubuntu-latest hosted runners, which scale to 500, so the cap that guarded a self-hosted host's shared docker daemon (go-xkms#1026) only slowed the release.

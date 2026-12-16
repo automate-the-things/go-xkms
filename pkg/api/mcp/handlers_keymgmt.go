@@ -25,34 +25,19 @@ import (
 // map the service's errors through the key-operation classification.
 
 // The per-request tenant and key ID accessors keyVersionCall needs.
-func setKeyManagementTenant(p *transport.KeyManagementRequest, tenant string) { p.TenantID = tenant }
-func keyManagementKeyID(p *transport.KeyManagementRequest) string             { return p.KeyID }
-func setPublicKeyTenant(p *transport.GetPublicKeyRequest, tenant string)      { p.TenantID = tenant }
-func publicKeyKeyID(p *transport.GetPublicKeyRequest) string                  { return p.KeyID }
-func setRevokeKeyTenant(p *transport.RevokeKeyRequest, tenant string)         { p.TenantID = tenant }
-func revokeKeyKeyID(p *transport.RevokeKeyRequest) string                     { return p.KeyID }
-func setKeyStatusTenant(p *transport.UpdateKeyStatusRequest, tenant string)   { p.TenantID = tenant }
-func keyStatusKeyID(p *transport.UpdateKeyStatusRequest) string               { return p.KeyID }
-func setMetadataTenant(p *transport.UpdateKeyMetadataRequest, tenant string)  { p.TenantID = tenant }
-func metadataKeyID(p *transport.UpdateKeyMetadataRequest) string              { return p.KeyID }
-func setKeyPolicyTenant(p *transport.SetKeyPolicyRequest, tenant string)      { p.TenantID = tenant }
-func keyPolicyKeyID(p *transport.SetKeyPolicyRequest) string                  { return p.KeyID }
-func setRotationTenant(p *transport.SetKeyRotationPolicyRequest, tenant string) {
-	p.TenantID = tenant
-}
-func rotationKeyID(p *transport.SetKeyRotationPolicyRequest) string       { return p.KeyID }
-func setSafetyTenant(p *transport.SetKeySafetyRequest, tenant string)     { p.TenantID = tenant }
-func safetyKeyID(p *transport.SetKeySafetyRequest) string                 { return p.KeyID }
-func setBackendTenant(p *transport.BackendRequest, tenant string)         { p.TenantID = tenant }
-func setSafetyCheckTenant(p *transport.SafetyCheckRequest, tenant string) { p.TenantID = tenant }
-func setSafetyReportTenant(p *transport.SafetyReportRequest, tenant string) {
-	p.TenantID = tenant
-}
+func keyManagementKeyID(p *transport.KeyManagementRequest) string   { return p.KeyID }
+func publicKeyKeyID(p *transport.GetPublicKeyRequest) string        { return p.KeyID }
+func revokeKeyKeyID(p *transport.RevokeKeyRequest) string           { return p.KeyID }
+func keyStatusKeyID(p *transport.UpdateKeyStatusRequest) string     { return p.KeyID }
+func metadataKeyID(p *transport.UpdateKeyMetadataRequest) string    { return p.KeyID }
+func keyPolicyKeyID(p *transport.SetKeyPolicyRequest) string        { return p.KeyID }
+func rotationKeyID(p *transport.SetKeyRotationPolicyRequest) string { return p.KeyID }
+func safetyKeyID(p *transport.SetKeySafetyRequest) string           { return p.KeyID }
 
 // tenantCall decodes the optional params of a request that names no key,
 // scopes it to the caller's tenant and runs call with it, mapping its error
 // through the key-operation classification.
-func tenantCall[P, R any](s *Server, ctx context.Context, req *JSONRPCRequest, setTenant func(*P, string), call func(context.Context, *P) (R, error)) (interface{}, error) {
+func tenantCall[P, R any](s *Server, ctx context.Context, req *JSONRPCRequest, call func(context.Context, *P) (R, error)) (interface{}, error) {
 	if s.xkmsService == nil {
 		return nil, mapKeyOpError(xkms.ErrNotInitialized)
 	}
@@ -62,7 +47,6 @@ func tenantCall[P, R any](s *Server, ctx context.Context, req *JSONRPCRequest, s
 			return nil, err
 		}
 	}
-	setTenant(&params, callerTenantID(ctx))
 	resp, err := call(ctx, &params)
 	if err != nil {
 		return nil, mapKeyOpError(err)
@@ -72,90 +56,90 @@ func tenantCall[P, R any](s *Server, ctx context.Context, req *JSONRPCRequest, s
 
 // handleGetPublicKey handles xkms.getPublicKey.
 func (s *Server) handleGetPublicKey(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
-	return keyVersionCall(s, ctx, req, setPublicKeyTenant, publicKeyKeyID, s.xkmsService.GetPublicKey)
+	return keyVersionCall(s, ctx, req, publicKeyKeyID, s.xkmsService.GetPublicKey)
 }
 
 // handleRevokeKey handles xkms.revokeKey.
 func (s *Server) handleRevokeKey(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
-	return keyVersionCall(s, ctx, req, setRevokeKeyTenant, revokeKeyKeyID, s.xkmsService.RevokeKey)
+	return keyVersionCall(s, ctx, req, revokeKeyKeyID, s.xkmsService.RevokeKey)
 }
 
 // handleUpdateKeyStatus handles xkms.updateKeyStatus.
 func (s *Server) handleUpdateKeyStatus(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
-	return keyVersionCall(s, ctx, req, setKeyStatusTenant, keyStatusKeyID, s.xkmsService.UpdateKeyStatus)
+	return keyVersionCall(s, ctx, req, keyStatusKeyID, s.xkmsService.UpdateKeyStatus)
 }
 
 // handleGetKeyMetadata handles xkms.getKeyMetadata.
 func (s *Server) handleGetKeyMetadata(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
-	return keyVersionCall(s, ctx, req, setKeyManagementTenant, keyManagementKeyID, s.xkmsService.GetKeyMetadata)
+	return keyVersionCall(s, ctx, req, keyManagementKeyID, s.xkmsService.GetKeyMetadata)
 }
 
 // handleUpdateKeyMetadata handles xkms.updateKeyMetadata.
 func (s *Server) handleUpdateKeyMetadata(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
-	return keyVersionCall(s, ctx, req, setMetadataTenant, metadataKeyID, s.xkmsService.UpdateKeyMetadata)
+	return keyVersionCall(s, ctx, req, metadataKeyID, s.xkmsService.UpdateKeyMetadata)
 }
 
 // handleSetKeyPolicy handles xkms.setKeyPolicy.
 func (s *Server) handleSetKeyPolicy(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
-	return keyVersionCall(s, ctx, req, setKeyPolicyTenant, keyPolicyKeyID, s.xkmsService.SetKeyPolicy)
+	return keyVersionCall(s, ctx, req, keyPolicyKeyID, s.xkmsService.SetKeyPolicy)
 }
 
 // handleGetKeyPolicy handles xkms.getKeyPolicy.
 func (s *Server) handleGetKeyPolicy(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
-	return keyVersionCall(s, ctx, req, setKeyManagementTenant, keyManagementKeyID, s.xkmsService.GetKeyPolicy)
+	return keyVersionCall(s, ctx, req, keyManagementKeyID, s.xkmsService.GetKeyPolicy)
 }
 
 // handleDeleteKeyPolicy handles xkms.deleteKeyPolicy.
 func (s *Server) handleDeleteKeyPolicy(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
-	return keyVersionCall(s, ctx, req, setKeyManagementTenant, keyManagementKeyID, s.xkmsService.DeleteKeyPolicy)
+	return keyVersionCall(s, ctx, req, keyManagementKeyID, s.xkmsService.DeleteKeyPolicy)
 }
 
 // handleSetKeyRotationPolicy handles xkms.setKeyRotationPolicy.
 func (s *Server) handleSetKeyRotationPolicy(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
-	return keyVersionCall(s, ctx, req, setRotationTenant, rotationKeyID, s.xkmsService.SetKeyRotationPolicy)
+	return keyVersionCall(s, ctx, req, rotationKeyID, s.xkmsService.SetKeyRotationPolicy)
 }
 
 // handleGetKeyRotationPolicy handles xkms.getKeyRotationPolicy.
 func (s *Server) handleGetKeyRotationPolicy(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
-	return keyVersionCall(s, ctx, req, setKeyManagementTenant, keyManagementKeyID, s.xkmsService.GetKeyRotationPolicy)
+	return keyVersionCall(s, ctx, req, keyManagementKeyID, s.xkmsService.GetKeyRotationPolicy)
 }
 
 // handleDeleteKeyRotationPolicy handles xkms.deleteKeyRotationPolicy.
 func (s *Server) handleDeleteKeyRotationPolicy(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
-	return keyVersionCall(s, ctx, req, setKeyManagementTenant, keyManagementKeyID, s.xkmsService.DeleteKeyRotationPolicy)
+	return keyVersionCall(s, ctx, req, keyManagementKeyID, s.xkmsService.DeleteKeyRotationPolicy)
 }
 
 // handleGetSupportedAlgorithms handles xkms.getSupportedAlgorithms.
 func (s *Server) handleGetSupportedAlgorithms(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
-	return tenantCall(s, ctx, req, setBackendTenant, s.xkmsService.GetSupportedAlgorithms)
+	return tenantCall(s, ctx, req, s.xkmsService.GetSupportedAlgorithms)
 }
 
 // handleBackendStatus handles xkms.backendStatus.
 func (s *Server) handleBackendStatus(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
-	return tenantCall(s, ctx, req, setBackendTenant, s.xkmsService.BackendStatus)
+	return tenantCall(s, ctx, req, s.xkmsService.BackendStatus)
 }
 
 // handleBackendTest handles xkms.backendTest.
 func (s *Server) handleBackendTest(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
-	return tenantCall(s, ctx, req, setBackendTenant, s.xkmsService.BackendTest)
+	return tenantCall(s, ctx, req, s.xkmsService.BackendTest)
 }
 
 // handleSetKeySafety handles xkms.setKeySafety.
 func (s *Server) handleSetKeySafety(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
-	return keyVersionCall(s, ctx, req, setSafetyTenant, safetyKeyID, s.xkmsService.SetKeySafety)
+	return keyVersionCall(s, ctx, req, safetyKeyID, s.xkmsService.SetKeySafety)
 }
 
 // handleClearKeySafety handles xkms.clearKeySafety.
 func (s *Server) handleClearKeySafety(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
-	return keyVersionCall(s, ctx, req, setKeyManagementTenant, keyManagementKeyID, s.xkmsService.ClearKeySafety)
+	return keyVersionCall(s, ctx, req, keyManagementKeyID, s.xkmsService.ClearKeySafety)
 }
 
 // handleSafetyCheck handles xkms.safetyCheck.
 func (s *Server) handleSafetyCheck(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
-	return tenantCall(s, ctx, req, setSafetyCheckTenant, s.xkmsService.SafetyCheck)
+	return tenantCall(s, ctx, req, s.xkmsService.SafetyCheck)
 }
 
 // handleSafetyReport handles xkms.safetyReport.
 func (s *Server) handleSafetyReport(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
-	return tenantCall(s, ctx, req, setSafetyReportTenant, s.xkmsService.SafetyReport)
+	return tenantCall(s, ctx, req, s.xkmsService.SafetyReport)
 }

@@ -115,6 +115,19 @@ func ownTenant(ctx context.Context, op, requested string) (string, error) {
 	return tenant, nil
 }
 
+// RefuseLegacyTenant checks a tenant an older client still sends on the wire
+// for a request whose tenant now comes only from the caller's identity. An
+// empty value, or the caller's own tenant, passes; any other tenant is
+// refused with the same TenantBindingError (not found at every transport)
+// the service returns for a foreign tenant, before any work starts.
+func RefuseLegacyTenant(ctx context.Context, op, requested string) error {
+	if requested == "" {
+		return nil
+	}
+	_, err := ownTenant(ctx, op, requested)
+	return err
+}
+
 // admitTenantRecord admits op on target's tenant-registry record -- reading,
 // listing or deleting the tenant itself -- through auth.AdmitTenant. The
 // registry is the system tenant's, so a system caller may address any

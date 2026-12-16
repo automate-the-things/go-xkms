@@ -16,6 +16,11 @@ package android
 import (
 	"crypto/x509"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -142,6 +147,194 @@ func TestRequireAttestedKeyOrigin_Refuses(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			require.ErrorIs(t, RequireAttestedKeyOrigin(tc.desc), tc.want)
 		})
+	}
+}
+
+func TestRequirePerUseUserAuth(t *testing.T) {
+	perUse := func() AuthorizationList {
+		return AuthorizationList{Origin: OriginGenerated, UserAuthType: UserAuthBiometric, HasUserAuthType: true}
+	}
+	for _, tc := range []struct {
+		name string
+		desc *KeyDescription
+		want error
+	}{
+		{name: "biometric per use", desc: &KeyDescription{TeeEnforced: perUse()}, want: nil},
+		{
+			name: "userAuthType absent",
+			desc: &KeyDescription{TeeEnforced: AuthorizationList{Origin: OriginGenerated}},
+			want: ErrUserAuthNotPerUse,
+		},
+		{
+			// The biometric claim must be hardware-enforced (docs/SPEC.md,
+			// engineering step 5): software alone never satisfies it.
+			name: "userAuthType biometric only in softwareEnforced",
+			desc: &KeyDescription{
+				TeeEnforced:      AuthorizationList{Origin: OriginGenerated},
+				SoftwareEnforced: AuthorizationList{UserAuthType: UserAuthBiometric, HasUserAuthType: true},
+			},
+			want: ErrUserAuthNotPerUse,
+		},
+		{
+			name: "userAuthType password only",
+			desc: &KeyDescription{TeeEnforced: AuthorizationList{UserAuthType: 1, HasUserAuthType: true}},
+			want: ErrUserAuthNotPerUse,
+		},
+		{
+			name: "authTimeout in teeEnforced",
+			desc: &KeyDescription{TeeEnforced: func() AuthorizationList {
+				l := perUse()
+				l.HasAuthTimeout = true
+				return l
+			}()},
+			want: ErrUserAuthNotPerUse,
+		},
+		{
+			name: "allowWhileOnBody in teeEnforced",
+			desc: &KeyDescription{TeeEnforced: func() AuthorizationList {
+				l := perUse()
+				l.AllowWhileOnBody = true
+				return l
+			}()},
+			want: ErrUserAuthNotPerUse,
+		},
+		{
+			name: "noAuthRequired in teeEnforced",
+			desc: &KeyDescription{TeeEnforced: func() AuthorizationList {
+				l := perUse()
+				l.NoAuthRequired = true
+				return l
+			}()},
+			want: ErrUserAuthNotPerUse,
+		},
+		{
+			name: "noAuthRequired in softwareEnforced",
+			desc: &KeyDescription{
+				TeeEnforced:      perUse(),
+				SoftwareEnforced: AuthorizationList{NoAuthRequired: true},
+			},
+			want: ErrUserAuthNotPerUse,
+		},
+		{name: "nil description", desc: nil, want: ErrNilKeyDescription},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := RequirePerUseUserAuth(tc.desc)
+			if tc.want == nil {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, tc.want)
+		})
+	}
+}
+
+// packageAPI parses the package's non-test files and returns its exported
+// top-level identifiers and the exported fields of each exported struct.
+func packageAPI(t *testing.T) (idents map[string]bool, fields map[string]map[string]bool) {
+	t.Helper()
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatalf("read package dir: %v", err)
+	}
+	fset := token.NewFileSet()
+	var files []*ast.File
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		file, parseErr := parser.ParseFile(fset, name, nil, 0)
+		if parseErr != nil {
+			t.Fatalf("parse %s: %v", name, parseErr)
+		}
+		files = append(files, file)
+	}
+	if len(files) == 0 {
+		t.Fatal("no package files found")
+	}
+
+	idents = map[string]bool{}
+	fields = map[string]map[string]bool{}
+	for _, file := range files {
+		for _, decl := range file.Decls {
+			switch d := decl.(type) {
+			case *ast.FuncDecl:
+				if d.Recv == nil && d.Name.IsExported() {
+					idents[d.Name.Name] = true
+				}
+			case *ast.GenDecl:
+				for _, spec := range d.Specs {
+					switch s := spec.(type) {
+					case *ast.ValueSpec:
+						for _, n := range s.Names {
+							if n.IsExported() {
+								idents[n.Name] = true
+							}
+						}
+					case *ast.TypeSpec:
+						if !s.Name.IsExported() {
+							continue
+						}
+						idents[s.Name.Name] = true
+						st, isStruct := s.Type.(*ast.StructType)
+						if !isStruct {
+							continue
+						}
+						fs := map[string]bool{}
+						for _, f := range st.Fields.List {
+							for _, n := range f.Names {
+								if n.IsExported() {
+									fs[n.Name] = true
+								}
+							}
+						}
+						fields[s.Name.Name] = fs
+					}
+				}
+			}
+		}
+	}
+	return idents, fields
+}
+
+// TestAPISurface_UserAuth pins the phone-verify-user row's exported surface
+// (docs/SPEC.md, row 1764): the parsed user-authentication tags on
+// AuthorizationList, UserAuthBiometric and RequirePerUseUserAuth. Fixture
+// encoding of those tags and the other userAuthType values stay unexported.
+func TestAPISurface_UserAuth(t *testing.T) {
+	idents, fields := packageAPI(t)
+
+	for _, name := range []string{"UserAuthBiometric", "RequirePerUseUserAuth"} {
+		if !idents[name] {
+			t.Errorf("%s is not exported, want exported", name)
+		}
+	}
+	for _, name := range []string{"UserAuthTypeNone", "UserAuthTypePassword", "UserAuthTypeFingerprint"} {
+		if idents[name] {
+			t.Errorf("%s is exported, want unexported", name)
+		}
+	}
+
+	for _, name := range []string{
+		"NoAuthRequired", "UserAuthType", "HasUserAuthType",
+		"AuthTimeout", "HasAuthTimeout", "AllowWhileOnBody",
+	} {
+		if !fields["AuthorizationList"][name] {
+			t.Errorf("AuthorizationList.%s is not exported, want exported", name)
+		}
+	}
+
+	opts, ok := fields["AttestationExtensionOptions"]
+	if !ok {
+		t.Fatal("AttestationExtensionOptions not found")
+	}
+	for _, name := range []string{
+		"NoAuthRequired", "SoftwareNoAuthRequired", "UserAuthType",
+		"AuthTimeout", "HasAuthTimeout", "AllowWhileOnBody",
+	} {
+		if opts[name] {
+			t.Errorf("AttestationExtensionOptions.%s is exported, want the user-auth encoding unexported", name)
+		}
 	}
 }
 

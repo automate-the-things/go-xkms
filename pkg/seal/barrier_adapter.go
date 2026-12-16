@@ -58,6 +58,19 @@ func (s tenantMetadataStore) PutIfAllAbsent(ctx context.Context, key string, val
 	return fc.PutIfAllAbsent(ctx, key, value, fences...)
 }
 
+// CompareAndSwap forwards the atomic update go-qrdb's TenantService commits a
+// changed tenant record with; a store without it reports
+// storage.ErrCompareAndSwapUnsupported.
+func (s tenantMetadataStore) CompareAndSwap(ctx context.Context, key string, expect, set []byte) (bool, error) {
+	cas, ok := s.StorageBackend.(interface {
+		CompareAndSwap(ctx context.Context, key string, expect, set []byte) (bool, error)
+	})
+	if !ok {
+		return false, storage.ErrCompareAndSwapUnsupported
+	}
+	return cas.CompareAndSwap(ctx, key, expect, set)
+}
+
 // guardedStorageBackend adapts an xkms storage.Backend to go-qrdb's
 // StorageBackend, whose contract (go-quicraft's seal.StorageBackend) requires
 // CompareAndDelete as a MANDATORY method.
@@ -97,7 +110,29 @@ func guardStorage(base storage.Backend) qrdbsdk.StorageBackend {
 	if base == nil {
 		return nil
 	}
+	if batcher, ok := base.(storage.GuardedBatcher); ok {
+		return guardedBatchStorageBackend{guardedStorageBackend: guardedStorageBackend{base}, batcher: batcher}
+	}
 	return guardedStorageBackend{base}
+}
+
+// guardedBatchStorageBackend is guardedStorageBackend for a base that can
+// apply a guarded multi-key batch atomically (storage.GuardedBatcher).
+// go-qrdb's StorageBarrier.PutAllIfAllUnchanged discovers that capability by
+// type assertion on the storage it wraps and refuses a base without it
+// (seal.ErrGuardedBatchUnsupported), so the method exists only on this type,
+// chosen when the base declares it.
+type guardedBatchStorageBackend struct {
+	guardedStorageBackend
+
+	batcher storage.GuardedBatcher
+}
+
+// PutAllIfAllUnchanged delegates the guarded batch to the base; the barrier
+// has already encrypted the writes and turned plaintext guards into the
+// stored ciphertexts.
+func (g guardedBatchStorageBackend) PutAllIfAllUnchanged(ctx context.Context, guards []qrdbsdk.KVGuard, writes []qrdbsdk.KVWrite) (bool, error) {
+	return g.batcher.PutAllIfAllUnchanged(ctx, guards, writes)
 }
 
 // MissingKeyError reports a key absent from the xkms storage backend under a
