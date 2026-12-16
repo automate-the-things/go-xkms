@@ -303,12 +303,18 @@ func walDaemonUnseal(t *testing.T, storage, base string, done <-chan int) {
 		req.Header.Set("Content-Type", "application/json")
 		resp, err := client.Do(req)
 		if err == nil {
-			_, _ = io.Copy(io.Discard, resp.Body)
+			answer, _ := io.ReadAll(resp.Body)
 			_ = resp.Body.Close()
-			if resp.StatusCode == http.StatusNoContent {
-				return
+			// The request was written and answered: never retried. The
+			// sealed window always serves the unseal verb (go-qrdb
+			// pkg/api/sealedwindow Decide), so a 503 here is
+			// handleBarrierUnseal mapping a BarrierUnseal error of class
+			// Unavailable (pkg/api/rest/handlers_barrier.go, mapHTTPError),
+			// for which go-qrdb documents no retryable refusal code.
+			if err := walDaemonUnsealAnswer(resp.StatusCode, answer); err != nil {
+				t.Fatal(err)
 			}
-			t.Fatalf("sealed-window unseal answered %d, want 204", resp.StatusCode)
+			return
 		}
 		if wrote {
 			t.Fatalf("sealed-window unseal sent but not answered: %v", err)
@@ -318,6 +324,17 @@ func walDaemonUnseal(t *testing.T, storage, base string, done <-chan int) {
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
+}
+
+// walDaemonUnsealAnswer checks the answer to a written unseal request: only
+// 204 passes. Every other answer, any 503 included, is a failure carrying
+// the status and body, so an unseal-path error under load is never hidden
+// by a later attempt.
+func walDaemonUnsealAnswer(status int, body []byte) error {
+	if status == http.StatusNoContent {
+		return nil
+	}
+	return fmt.Errorf("sealed-window unseal answered %d %s, want 204", status, body)
 }
 
 // TestDaemon_WALRebootBootFailureKeepsDaemonUp is the daemon-level

@@ -20,6 +20,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"time"
 
@@ -127,6 +128,17 @@ func (v *Verifier) Verify(stmt *AttestationStatement, opts *VerifyOptions) (*Res
 			return result, &errs.Wrapped{Msg: "attestation: dice root type", Err: err}
 		}
 		result.RootType = rootType
+
+		// A version-2 alias claims set (eat_profile 265, submods 266) is
+		// read, like the root type, only from an anchored chain.
+		if paths != nil {
+			claimsV2, err := verifyDICEClaimsV2(stmt.CertificateChain)
+			if err != nil {
+				result.Error = err
+				return result, &errs.Wrapped{Msg: "attestation: dice claims set", Err: err}
+			}
+			result.DICEClaimsV2 = claimsV2
+		}
 	}
 
 	// Verify signature
@@ -577,6 +589,27 @@ func bytesEqual(a, b []byte) bool {
 		result |= a[i] ^ b[i]
 	}
 	return result == 0
+}
+
+// verifyDICEClaimsV2 reads the leaf's tcg-dice-UCCS-evidence claims set and,
+// when it is a version-2 set (eat_profile 265 or submods 266), checks it with
+// dice.VerifyClaimsSetV2. A leaf with no claims set, or with a version-1 set,
+// yields nil. The caller has verified the chain to a trust anchor.
+func verifyDICEClaimsV2(chain []*x509.Certificate) (*dice.ClaimsSetV2, error) {
+	if len(chain) == 0 || chain[0] == nil {
+		return nil, nil
+	}
+	claims, err := dice.UccsFromCertificate(chain[0])
+	if errors.Is(err, dice.ErrUccsEvidenceNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !dice.IsClaimsSetV2(claims) {
+		return nil, nil
+	}
+	return dice.VerifyClaimsSetV2(claims, nil)
 }
 
 // Hash returns a SHA-256 hash of the attested public key.

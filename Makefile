@@ -3138,11 +3138,32 @@ endif
 # `up -d devcontainer` built it again: 4 to 27 min per shard.
 INTEGRATION_DEV_IMAGE = go-xkms-dev:$(XKMS_IMAGE_TAG)
 
+# The devcontainer target of build/docker/devcontainer/Dockerfile reads only
+# TOOLCHAIN_INPUTS (no source tree), and compose builds it from the service
+# definitions in compose.yaml and compose.ci.yaml (context, target and the one
+# build argument, GO_IMAGE); INTEGRATION_DEV_INPUTS and GO_IMAGE's value name
+# its content. CI keeps it in the handoff repository as dev-<hash>-main,
+# which a push to main alone writes (scripts/ci-registry.sh handoff), and on
+# each runner host as this tag; INTEGRATION_DEV_REF, the digest reference
+# `ci-registry.sh handoff find` printed for it, makes integration-images pull
+# it instead of building it. Empty (a miss, or any local run) builds it, as
+# before.
+INTEGRATION_DEV_INPUTS = $(TOOLCHAIN_INPUTS) $(DEVCONTAINER_COMPOSE) $(DEVCONTAINER_DIR)/compose.ci.yaml
+INTEGRATION_DEV_TAG = $(shell { cat $(INTEGRATION_DEV_INPUTS); printf 'GO_IMAGE=%s\n' '$(GO_IMAGE)'; } | sha256sum | cut -c1-16)
+INTEGRATION_DEV_CI_IMAGE = go-xkms-ci-dev:$(INTEGRATION_DEV_TAG)
+INTEGRATION_DEV_REF ?=
+
+.PHONY: integration-dev-ci-image
+## integration-dev-ci-image: Print the devcontainer image's content tag (go-xkms-ci-dev:<toolchain hash>)
+integration-dev-ci-image:
+	@echo $(INTEGRATION_DEV_CI_IMAGE)
+
 .PHONY: integration-images
 ## integration-images: Build the devcontainer, shared suite, challenges, bootstrap and api images once for integration-test
 integration-images:
 	@$(MAKE) --no-print-directory stage-gomodauth
-	$(DOCKER_COMPOSE) build devcontainer softhsm swtpm xkms-server
+	$(if $(strip $(INTEGRATION_DEV_REF)),INTEGRATION_DEV_CONTENT_TAG=$(INTEGRATION_DEV_CI_IMAGE) scripts/ci-registry.sh handoff use go-xkms-dev=$(strip $(INTEGRATION_DEV_REF)))
+	$(DOCKER_COMPOSE) build $(if $(strip $(INTEGRATION_DEV_REF)),,devcontainer) softhsm swtpm xkms-server
 	$(SUITE_COMPOSE) build suite suite-softhsm
 	cd test/integration/challenges && $(call compose,challenges) build
 	cd test/integration/bootstrap && $(call compose,bootstrap) build xkms-server zone-generator
@@ -3164,7 +3185,7 @@ INTEGRATION_IMAGE_REFS ?=
 ## integration-images-pull: Pull the images CI built once for the run (INTEGRATION_IMAGE_REFS), else build them
 integration-images-pull:
 	@if [ -n "$(strip $(INTEGRATION_IMAGE_REFS))" ]; then \
-		scripts/ci-registry.sh handoff use $(INTEGRATION_IMAGE_REFS) || exit 1; \
+		INTEGRATION_DEV_CONTENT_TAG=$(INTEGRATION_DEV_CI_IMAGE) scripts/ci-registry.sh handoff use $(INTEGRATION_IMAGE_REFS) || exit 1; \
 		if ! docker image inspect $(INTEGRATION_DEV_IMAGE) >/dev/null 2>&1; then \
 			echo "::notice::No handed-over $(INTEGRATION_DEV_IMAGE); building it here (integration-dev-image)"; \
 			$(MAKE) --no-print-directory integration-dev-image; \
@@ -4642,9 +4663,28 @@ build-cross-check:
 lint-gates: fmt-check check-insecure-tls check-public-literals check-test-helpers proto-check test-buildgates
 	@echo "$(GREEN)$(BOLD)✓ Lint gates passed$(RESET)"
 
+# LINT_PART splits lint's six golangci-lint passes in two, which CI runs as
+# parallel jobs (the six in series took 15 to 21 min): 1 is actionlint and the
+# root module under its own and its backend tags, 2 is sdk/go, xkey,
+# web/desktop and the root module under its raft tags. Empty, the default,
+# runs all of them; the two parts together run each pass once.
+LINT_PART ?=
+ifeq ($(LINT_PART),)
+LINT_PART_MODULES := $(LINT_MODULES)
+LINT_PART_ROOT_SETS := backends raft
+else ifeq ($(LINT_PART),1)
+LINT_PART_MODULES := .
+LINT_PART_ROOT_SETS := backends
+else ifeq ($(LINT_PART),2)
+LINT_PART_MODULES := $(filter-out .,$(LINT_MODULES))
+LINT_PART_ROOT_SETS := raft
+else
+$(error LINT_PART is '$(LINT_PART)': it is empty, 1 or 2)
+endif
+
 .PHONY: lint
-## lint: Run actionlint over the workflows, then golangci-lint across every module (LINT_MODULES), plus the root module's backend and raft tag sets
-lint: actionlint
+## lint: Run actionlint over the workflows, then golangci-lint across every module (LINT_MODULES), plus the root module's backend and raft tag sets (LINT_PART=1|2: one half)
+lint: $(if $(filter 2,$(LINT_PART)),,actionlint)
 	@echo "$(CYAN)$(BOLD)→ Running linters...$(RESET)"
 	@GOLANGCI_LINT_BIN=$$(command -v golangci-lint 2>/dev/null || echo "$$HOME/go/bin/golangci-lint"); \
 	if [ ! -x "$$GOLANGCI_LINT_BIN" ]; then \
@@ -4664,7 +4704,7 @@ lint: actionlint
 	lint_ci_after() { \
 		[ -z "$(LINT_CI)" ] || .github/scripts/disk-usage.sh "after golangci-lint $$1"; \
 	}; \
-	for m in $(LINT_MODULES); do \
+	for m in $(LINT_PART_MODULES); do \
 		case "$$m" in \
 			xkey) tags="$(call go_tags,$(LINT_TAGS_xkey))" ;; \
 			web/desktop) tags="$(call go_tags,)" ;; \
@@ -4678,7 +4718,7 @@ lint: actionlint
 		fi; \
 		lint_ci_after "($$m)$${tags:+ [tags: $$tags]}"; \
 	done; \
-	for tags in "$(call go_tags,$(LINT_TAGS_root_backends))" "$(call go_tags,$(LINT_TAGS_root_raft))"; do \
+	for tags in $(if $(filter backends,$(LINT_PART_ROOT_SETS)),"$(call go_tags,$(LINT_TAGS_root_backends))") $(if $(filter raft,$(LINT_PART_ROOT_SETS)),"$(call go_tags,$(LINT_TAGS_root_raft))"); do \
 		lint_ci_before "$$tags"; \
 		echo "$(CYAN)  → golangci-lint (.) [tags: $$tags]$(RESET)"; \
 		if ! CGO_ENABLED=1 $$GOLANGCI_LINT_BIN run --build-tags "$$tags"; then \
@@ -4687,7 +4727,7 @@ lint: actionlint
 		fi; \
 		lint_ci_after "(.) [tags: $$tags]"; \
 	done; \
-	echo "$(GREEN)✓ Linting complete ($(LINT_MODULES), plus root backend and raft tag sets)$(RESET)"
+	echo "$(GREEN)✓ Linting complete ($(LINT_PART_MODULES), plus root $(LINT_PART_ROOT_SETS) tag sets)$(RESET)"
 
 # --------------------------------------------------------------------------
 # pkg/secure/analyzer sweep (go-xkms#549)

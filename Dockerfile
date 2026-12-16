@@ -190,10 +190,19 @@ COPY --chown=testuser:testuser xkey/go.mod xkey/go.sum ./xkey/
 # appears in a command line either. The mount is optional by design: with no
 # secret supplied these modules resolve from the public proxy once tags are
 # mirrored (§7), so the same Dockerfile builds on both hosts.
+#
+# The download goes to a BuildKit cache mount, /gomodcache, which CI restores
+# from and saves to the registry (scripts/ci-registry.sh buildcache), so a
+# module already fetched is not fetched again. The image's own module cache,
+# which the suites' `go test` reads, is then filled from that download over
+# the file proxy (GONOPROXY=none: in-house modules too), with every module
+# checked against go.sum as before; no network is used for it.
 RUN --mount=type=secret,id=gomodauth,uid=1000 \
+    --mount=type=cache,id=go-xkms-server-gomodcache,target=/gomodcache,uid=1000,gid=1000 \
     set -eu; \
     if [ -f /run/secrets/gomodauth ]; then . /run/secrets/gomodauth; fi; \
-    go mod download
+    GOMODCACHE=/gomodcache go mod download; \
+    GOPROXY=file:///gomodcache/cache/download GONOPROXY=none go mod download
 
 # Copy the entire source code
 COPY --chown=testuser:testuser . .
@@ -255,16 +264,22 @@ RUN mkdir -p /etc/xkms && cp /workspace/configs/xkmsd-integration.yaml /etc/xkms
 # Switch back to non-root user for security
 USER testuser
 
-# Build the server binary with all backends enabled
-RUN mkdir -p /app && \
-    CGO_ENABLED=1 go build -buildvcs=false -tags "pkcs8,tpm2,awskms,gcpkms,azurekv,pkcs11,frost,gms_pure_go,codec_cbor,codec_json,codec_msgpack" \
+# Build the server binary with all backends enabled. The Go build cache is a
+# BuildKit cache mount, never a layer: the image's own GOCACHE is
+# /tmp/go-cache (below), so a cache in the layer only made the image larger.
+# CI restores it from and saves it to the registry (scripts/ci-registry.sh
+# buildcache), so an unchanged package is not compiled again.
+RUN --mount=type=cache,id=go-xkms-server-gocache,target=/gocache,uid=1000,gid=1000 \
+    mkdir -p /app && \
+    GOCACHE=/gocache CGO_ENABLED=1 go build -buildvcs=false -tags "pkcs8,tpm2,awskms,gcpkms,azurekv,pkcs11,frost,gms_pure_go,codec_cbor,codec_json,codec_msgpack" \
     -o /app/xkmsd ./cmd/xkmsd/
 
 # Validate that the server binary exists
 RUN test -f /app/xkmsd || (echo "ERROR: Server binary not built" && exit 1)
 
 # Build the application with all backends enabled
-RUN go build -buildvcs=false -tags "pkcs8,tpm2,awskms,gcpkms,azurekv,pkcs11,frost,gms_pure_go,codec_cbor,codec_json,codec_msgpack" -v ./... 2>&1 | grep -v "build constraints exclude all Go files" || true
+RUN --mount=type=cache,id=go-xkms-server-gocache,target=/gocache,uid=1000,gid=1000 \
+    GOCACHE=/gocache go build -buildvcs=false -tags "pkcs8,tpm2,awskms,gcpkms,azurekv,pkcs11,frost,gms_pure_go,codec_cbor,codec_json,codec_msgpack" -v ./... 2>&1 | grep -v "build constraints exclude all Go files" || true
 
 # Health check to verify SoftHSM is accessible
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
