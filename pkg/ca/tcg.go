@@ -179,8 +179,9 @@ func (ca *CA) IssueEKCertificate(ctx context.Context, request *CertificateReques
 	extraExtensions = append(extraExtensions, request.ExtraExtensions...)
 
 	// Issue the EK certificate per the TCG EK Credential Profile. The profile
-	// owns the key usage (KeyEncipherment: an endorsement key is an encryption
-	// key) and the extended key usage; the TCG device attributes assembled
+	// owns the key usage (keyAgreement for an ECC EK, keyEncipherment for an RSA
+	// EK, §3.2.15) and the extended key usage (tcg-kp-EKCertificate only,
+	// §3.2.16); the TCG device attributes assembled
 	// above ride along as caller extensions.
 	//
 	// NotBefore is backdated by 1 minute to handle clock skew between server
@@ -223,13 +224,35 @@ func (ca *CA) IssueEKCertificate(ctx context.Context, request *CertificateReques
 	return cert, nil
 }
 
-// IssueAKCertificate issues an Attestation Key certificate per TCG specifications.
+// IssueAKCertificate is the direct AK certificate route: a bare public key
+// with no proof that it is resident in a TPM. It is refused with
+// ErrTCGAKResidencyRequired. An AK certificate carries the
+// tcg-cap-verifiedTPMResidency and tcg-cap-verifiedTPMRestricted policy
+// OIDs, and TCG TPM 2.0 Keys for Device Identity and Attestation v1.00 r12
+// §4 lets a CA sign one only after it verified TPM residency of the key:
+// callers use BeginAKActivation and CompleteAKActivation, which issue only
+// after a credential-activation challenge against a verified EK succeeds.
+// Nothing falls back to issuing the certificate without the OIDs.
+//
+// Returns ErrNotInitialized if the CA has not been initialized.
+//
+// Thread-safe: Yes
+func (ca *CA) IssueAKCertificate(_ context.Context, _ *CertificateRequest, _ crypto.PublicKey) (*x509.Certificate, error) {
+	if !ca.initialized.Load() {
+		return nil, ErrNotInitialized
+	}
+	return nil, ErrTCGAKResidencyRequired
+}
+
+// issueAKCertificate signs and stores an Attestation Key certificate per TCG
+// specifications. It runs only after TPM residency of pubKey was proven by
+// credential activation (CompleteAKActivation).
 //
 // Per TCG TPM 2.0 Keys for Device Identity and Attestation:
 //   - AK certificates include TPM-specific policy OIDs
 //   - NotAfter SHOULD use 99991231235959Z for indefinite validity
 //   - Key usage is limited to digital signature (attestation, quotes)
-func (ca *CA) IssueAKCertificate(ctx context.Context, request *CertificateRequest, pubKey crypto.PublicKey) (*x509.Certificate, error) {
+func (ca *CA) issueAKCertificate(ctx context.Context, request *CertificateRequest, pubKey crypto.PublicKey) (*x509.Certificate, error) {
 	if !ca.initialized.Load() {
 		return nil, ErrNotInitialized
 	}

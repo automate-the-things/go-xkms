@@ -28,18 +28,22 @@ import (
 )
 
 // ManifestKey is the manifest key in its hardware backend. It is sealed:
-// only [*BackendManifestKey] and [*HybridManifestKey], whose constructors
-// check that the key is hardware-backed and not exportable, implement it,
-// and [New] refuses any other type, a wrapper that embeds one included.
+// only [*BackendManifestKey], [*HybridManifestKey] and
+// [*PostQuantumManifestKey], whose constructors check that the key is
+// hardware-backed and not exportable, implement it, and [New] refuses any
+// other type, a wrapper that embeds one included. Decapsulation is not part
+// of its exported surface: only a [Provider] opens a wrap, and only while
+// the key is not shredded (see [Provider.Shred]).
 type ManifestKey interface {
-	// PrivateKey returns the HPKE private key whose decapsulation runs in
-	// the backend, bound to ctx for the backend calls it makes.
-	PrivateKey(ctx context.Context) (hpke.PrivateKey, error)
-
 	// Destroy crypto-shreds the key: every Provider over it refuses from
 	// the call on, and the key is destroyed in its backend once the wraps
 	// and unwraps in flight end.
 	Destroy(ctx context.Context) error
+
+	// privateKey returns the HPKE private key whose decapsulation runs in
+	// the backend, bound to ctx for the backend calls it makes. Only a
+	// Provider calls it, inside its in-flight accounting.
+	privateKey(ctx context.Context) (hpke.PrivateKey, error)
 
 	// sealed restricts ManifestKey to this package's key types.
 	sealed()
@@ -52,19 +56,21 @@ type PostQuantumKey interface {
 	Destroy(ctx context.Context) error
 
 	// HardwareBacked reports that the private key is held by a hardware
-	// backend and cannot be exported from it. [NewHybridManifestKey]
-	// refuses a key that reports false.
+	// backend and cannot be exported from it. [NewHybridManifestKey] and
+	// [NewPostQuantumManifestKey] refuse a key that reports false.
 	HardwareBacked() bool
 }
 
 // keyRole records what a backend key serves, so one backend key is never
 // both a classical manifest key and the half of a hybrid one, nor the half
-// of two hybrid keys: destroying a half shreds its hybrid key, and would
-// leave wraps under another key that shares it unopenable.
+// of two hybrid keys, nor an ML-KEM manifest key and a hybrid half:
+// destroying a key shreds every manifest key it serves, and would leave
+// wraps under another key that shares it unopenable.
 const (
 	roleUnclaimed int32 = iota
 	roleClassical
 	roleHybrid
+	rolePostQuantum
 )
 
 // keyEntry is the state of one backend key, shared by every struct and
@@ -88,6 +94,11 @@ var keys struct {
 func registerKey(id string) *keyEntry {
 	keys.mu.Lock()
 	defer keys.mu.Unlock()
+	return registeredLocked(id)
+}
+
+// registeredLocked returns the entry of id, creating it; keys.mu is held.
+func registeredLocked(id string) *keyEntry {
 	if e, ok := keys.m[id]; ok {
 		return e
 	}
@@ -109,17 +120,22 @@ func unregisterKey(id string, e *keyEntry) {
 }
 
 // claim claims e for role. A classical key may back several providers (they
-// share its shred state); a key claimed for another role, a hybrid half
-// claimed again and a shredded key are refused.
+// share its shred state); a key claimed for another role, a hybrid or
+// ML-KEM key claimed again and a shredded key are refused.
 func (e *keyEntry) claim(role int32) error {
 	keys.mu.Lock()
 	defer keys.mu.Unlock()
+	return e.claimLocked(role)
+}
+
+// claimable reports whether claimLocked(role) would succeed; keys.mu is
+// held.
+func (e *keyEntry) claimable(role int32) error {
 	if e.st.isShredded() {
 		return ErrShredded
 	}
 	switch {
 	case e.role == roleUnclaimed:
-		e.role = role
 		return nil
 	case e.role == role && role == roleClassical:
 		return nil
@@ -127,20 +143,56 @@ func (e *keyEntry) claim(role int32) error {
 	return ErrManifestKeyShared
 }
 
+// claimLocked claims e for role; keys.mu is held.
+func (e *keyEntry) claimLocked(role int32) error {
+	if err := e.claimable(role); err != nil {
+		return err
+	}
+	e.role = role
+	return nil
+}
+
 // shredState is the shred state of a manifest key, shared by every
 // Provider over it. Every wrap and unwrap counts itself in flight while it
 // runs; shred marks the key shredded first, so none starts after it, then
 // waits for idle under its context before it destroys the key.
 type shredState struct {
-	// mu guards shredded, inflight and idle.
+	// mu guards shredded, inflight, idle and destroying.
 	mu       sync.Mutex
 	shredded bool
 	inflight int
 	idle     chan struct{}
 
-	// destroyMu serialises the destroy and guards destroyed.
-	destroyMu sync.Mutex
-	destroyed bool
+	// destroying is a one-slot semaphore that serialises the destroy, so a
+	// shred waiting on another's backend deletion still observes its own
+	// context. Its holder guards the per-half state of a hybrid key.
+	destroying chan struct{}
+
+	// destroyed is closed, under mu, once a destroy succeeded: a shred sees
+	// a completed destruction whatever its own wait did.
+	destroyed chan struct{}
+}
+
+// destroyedChan returns the channel closed once the key is destroyed; mu
+// is held.
+func (s *shredState) destroyedChan() chan struct{} {
+	if s.destroyed == nil {
+		s.destroyed = make(chan struct{})
+	}
+	return s.destroyed
+}
+
+// isDestroyed reports whether a destroy succeeded.
+func (s *shredState) isDestroyed() bool {
+	s.mu.Lock()
+	done := s.destroyedChan()
+	s.mu.Unlock()
+	select {
+	case <-done:
+		return true
+	default:
+		return false
+	}
 }
 
 // isShredded reports whether shred was called.
@@ -175,8 +227,14 @@ func (s *shredState) end() {
 }
 
 // shred marks the key shredded, waits under ctx for the operations in
-// flight and runs destroy once: a destroy that succeeded is not run again,
-// and one that failed is retried by the next shred.
+// flight and for a destroy another shred is running, and runs destroy
+// once: a destroy that succeeded is not run again, and one that failed is
+// retried by the next shred.
+//
+// A completed destruction is reported as success even when ctx ends during
+// the wait, and destroy never starts under an ended ctx: cancellation is
+// checked again once the semaphore is held, since a backend (PKCS#11
+// deletion, for one) may ignore the context it is given.
 func (s *shredState) shred(ctx context.Context, destroy func(context.Context) error) error {
 	s.mu.Lock()
 	s.shredded = true
@@ -187,24 +245,50 @@ func (s *shredState) shred(ctx context.Context, destroy func(context.Context) er
 		}
 		idle = s.idle
 	}
+	if s.destroying == nil {
+		s.destroying = make(chan struct{}, 1)
+	}
+	sem := s.destroying
+	done := s.destroyedChan()
 	s.mu.Unlock()
+	interrupted := func() error {
+		select {
+		case <-done:
+			return nil
+		default:
+		}
+		return fmt.Errorf("%w: %w", ErrShredInterrupted, context.Cause(ctx))
+	}
 	if idle != nil {
 		select {
 		case <-idle:
+		case <-done:
+			return nil
 		case <-ctx.Done():
-			return fmt.Errorf("%w: %w", ErrShredInterrupted, context.Cause(ctx))
+			return interrupted()
 		}
 	}
 
-	s.destroyMu.Lock()
-	defer s.destroyMu.Unlock()
-	if s.destroyed {
+	select {
+	case sem <- struct{}{}:
+	case <-done:
 		return nil
+	case <-ctx.Done():
+		return interrupted()
+	}
+	defer func() { <-sem }()
+	if s.isDestroyed() {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return interrupted()
 	}
 	if err := destroy(ctx); err != nil {
 		return fmt.Errorf("dispersal: shred: %w", err)
 	}
-	s.destroyed = true
+	s.mu.Lock()
+	close(done)
+	s.mu.Unlock()
 	return nil
 }
 
@@ -212,8 +296,12 @@ func (s *shredState) shred(ctx context.Context, destroy func(context.Context) er
 // agreement backend (TPM 2.0, PKCS#11 and the like): the backend computes
 // every shared secret and the private key never leaves it.
 type BackendManifestKey struct {
-	ka    types.KeyAgreementProvider
-	attrs *types.KeyAttributes
+	ka types.KeyAgreementProvider
+	// attrs is the key's identity in its backend, copied at construction
+	// so the caller cannot redirect it; every backend call takes its own
+	// copy (see callAttrs), since a backend may write to the attributes it
+	// is given.
+	attrs types.KeyAttributes
 	pub   *ecdh.PublicKey
 
 	// id names the backend key in the registry; entry is its state.
@@ -224,12 +312,26 @@ type BackendManifestKey struct {
 func (*BackendManifestKey) sealed() {}
 
 // NewBackendManifestKey returns the manifest key attrs names in ka, whose
-// public half is pub. It refuses a key attrs marks exportable and a backend
-// that is not hardware-backed, so the private key has no copy outside the
-// backend. It proves pub is the public half of the backend key: the backend's
-// shared secret with a fresh ephemeral key must equal the one computed
-// locally from pub, so a stale or substituted public key is refused here and
-// nothing is ever wrapped to a key the backend does not hold.
+// public half is pub. It refuses a key attrs marks exportable, a backend
+// that is not hardware-backed, and a key the backend itself does not record
+// as non-exportable: the backend must implement [types.KeyCustodyReporter]
+// and report the key object attrs resolves to (the one its ECDH and
+// deletion use; for PKCS#11 CKA_EXTRACTABLE false, CKA_SENSITIVE true,
+// CKA_NEVER_EXTRACTABLE true and CKA_ALWAYS_SENSITIVE true on a hardware
+// slot; for a TPM fixedTPM and sensitiveDataOrigin on the loaded object)
+// explicitly non-exportable, and any other answer, missing evidence
+// included, refuses the key, so the private key has no copy outside the
+// backend. A backend that does not implement [types.KeyCustodyReporter] is
+// refused. Custody is checked here, once: the key holds no backend object
+// handle, and every later ECDH and deletion resolves the key object again by
+// the same identity. It proves
+// pub is the public half of the backend key: the backend's shared secret
+// with a fresh ephemeral key must equal the one computed locally from pub,
+// so a stale or substituted public key is refused here and nothing is ever
+// wrapped to a key the backend does not hold.
+//
+// The key keeps its own copy of attrs: changing or reusing attrs after the
+// call does not change which backend key it uses or destroys.
 //
 // Every BackendManifestKey of one backend key (one public half) shares its
 // role and its shred state: once one is destroyed, through it or a Provider
@@ -238,8 +340,10 @@ func NewBackendManifestKey(ctx context.Context, ka types.KeyAgreementProvider, a
 	if ka == nil || attrs == nil || pub == nil {
 		return nil, ErrNoManifestKey
 	}
-	if attrs.Exportable {
-		return nil, fmt.Errorf("%w: key %q is marked exportable", ErrManifestKeyExportable, attrs.CN)
+	k := &BackendManifestKey{ka: ka, attrs: *cloneAttrs(attrs), pub: pub, id: classicalKeyID(pub)}
+	cn := k.attrs.CN
+	if k.attrs.Exportable {
+		return nil, fmt.Errorf("%w: key %q is marked exportable", ErrManifestKeyExportable, cn)
 	}
 	if !ka.Capabilities().HardwareBacked {
 		return nil, fmt.Errorf("%w: backend %q", ErrNotHardwareBacked, ka.Type())
@@ -247,26 +351,94 @@ func NewBackendManifestKey(ctx context.Context, ka types.KeyAgreementProvider, a
 	if _, err := sharedSecretLen(pub.Curve()); err != nil {
 		return nil, err
 	}
-	k := &BackendManifestKey{ka: ka, attrs: attrs, pub: pub, id: classicalKeyID(pub)}
+	if err := checkCustody(ctx, ka, k.callAttrs()); err != nil {
+		return nil, err
+	}
 	eph, err := pub.Curve().GenerateKey(rand.Reader)
 	if err != nil {
-		return nil, fmt.Errorf("dispersal: probe manifest key %q: ephemeral key: %w", attrs.CN, err)
+		return nil, fmt.Errorf("dispersal: probe manifest key %q: ephemeral key: %w", cn, err)
 	}
 	local, err := eph.ECDH(pub)
 	if err != nil {
-		return nil, fmt.Errorf("dispersal: probe manifest key %q: local ECDH: %w", attrs.CN, err)
+		return nil, fmt.Errorf("dispersal: probe manifest key %q: local ECDH: %w", cn, err)
 	}
 	defer clear(local)
 	remote, err := (&backendKeyExchanger{ctx: ctx, key: k}).ECDH(eph.PublicKey())
 	if err != nil {
-		return nil, fmt.Errorf("dispersal: probe manifest key %q: %w", attrs.CN, err)
+		return nil, fmt.Errorf("dispersal: probe manifest key %q: %w", cn, err)
 	}
 	defer clear(remote)
 	if subtle.ConstantTimeCompare(local, remote) != 1 {
-		return nil, fmt.Errorf("%w: key %q", ErrManifestKeyMismatch, attrs.CN)
+		return nil, fmt.Errorf("%w: key %q", ErrManifestKeyMismatch, cn)
 	}
 	k.entry = registerKey(k.id)
 	return k, nil
+}
+
+// checkCustody asks the backend, not the caller, whether the key attrs
+// names can leave it. The backend reports the custody of the one key object
+// attrs resolves to, by the same identity its ECDH and deletion use (for
+// PKCS#11 the CKA_ID of the PIV slot, the configured slot or the name and
+// algorithm), so the answer is about the key the manifest key computes
+// with and destroys. Only an explicit non-exportable answer is accepted: a
+// backend that reports no custody, or cannot tell (an attribute the token
+// does not disclose), gives no evidence and the key is refused, and a key
+// sealed in software (a software PKCS#11 token, whose Capabilities still
+// read hardware-backed) is refused as not hardware-backed.
+func checkCustody(ctx context.Context, ka types.KeyAgreementProvider, attrs *types.KeyAttributes) error {
+	cn := attrs.CN
+	cr, ok := ka.(types.KeyCustodyReporter)
+	if !ok {
+		return fmt.Errorf("%w: key %q: backend %q reports no key custody", ErrCustodyUnknown, cn, ka.Type())
+	}
+	custody, err := cr.KeyCustody(ctx, attrs)
+	if err != nil {
+		return fmt.Errorf("%w: key %q: %w", ErrCustodyUnknown, cn, err)
+	}
+	switch custody {
+	case types.KeyCustodyNonExportable:
+		return nil
+	case types.KeyCustodyExportable:
+		return fmt.Errorf("%w: backend reports key %q exportable", ErrManifestKeyExportable, cn)
+	case types.KeyCustodySoftwareNonExportable:
+		return fmt.Errorf("%w: backend %q holds key %q in software", ErrNotHardwareBacked, ka.Type(), cn)
+	}
+	return fmt.Errorf("%w: backend reports key %q custody %v", ErrCustodyUnknown, cn, custody)
+}
+
+// cloneAttrs copies a and the attribute structs it points to, so no
+// pointer of the copy is shared with the caller.
+func cloneAttrs(a *types.KeyAttributes) *types.KeyAttributes {
+	if a == nil {
+		return nil
+	}
+	c := *a
+	c.Parent = cloneAttrs(a.Parent)
+	c.WrapAttributes = cloneAttrs(a.WrapAttributes)
+	c.PasswordCache = clonePtr(a.PasswordCache)
+	c.ECCAttributes = clonePtr(a.ECCAttributes)
+	c.RSAAttributes = clonePtr(a.RSAAttributes)
+	c.X25519Attributes = clonePtr(a.X25519Attributes)
+	c.QuantumAttributes = clonePtr(a.QuantumAttributes)
+	c.FrostAttributes = clonePtr(a.FrostAttributes)
+	c.AEADOptions = clonePtr(a.AEADOptions)
+	c.TPMAttributes = clonePtr(a.TPMAttributes)
+	return &c
+}
+
+// clonePtr returns a pointer to a copy of *p, or nil.
+func clonePtr[T any](p *T) *T {
+	if p == nil {
+		return nil
+	}
+	c := *p
+	return &c
+}
+
+// callAttrs returns a fresh copy of the key's attributes for one backend
+// call.
+func (k *BackendManifestKey) callAttrs() *types.KeyAttributes {
+	return cloneAttrs(&k.attrs)
 }
 
 // classicalKeyID is the registry name of the ECDH key whose public half is
@@ -275,8 +447,17 @@ func classicalKeyID(pub *ecdh.PublicKey) string {
 	return fmt.Sprintf("ecdh/%v/%x", pub.Curve(), pub.Bytes())
 }
 
-// PrivateKey returns the DHKEM private key over the backend key.
-func (k *BackendManifestKey) PrivateKey(ctx context.Context) (hpke.PrivateKey, error) {
+// postQuantumKeyID is the registry name of the ML-KEM key pq.
+func postQuantumKeyID(pq PostQuantumKey) (string, error) {
+	ek := pq.Encapsulator()
+	if ek == nil {
+		return "", ErrNoManifestKey
+	}
+	return fmt.Sprintf("mlkem/%x", ek.Bytes()), nil
+}
+
+// privateKey returns the DHKEM private key over the backend key.
+func (k *BackendManifestKey) privateKey(ctx context.Context) (hpke.PrivateKey, error) {
 	return hpke.NewDHKEMPrivateKey(&backendKeyExchanger{ctx: ctx, key: k})
 }
 
@@ -296,7 +477,7 @@ func (k *BackendManifestKey) Destroy(ctx context.Context) error {
 // deleteKey deletes the key from its backend and its entry from the
 // registry.
 func (k *BackendManifestKey) deleteKey(ctx context.Context) error {
-	if err := k.ka.DeleteKey(ctx, k.attrs); err != nil {
+	if err := k.ka.DeleteKey(ctx, k.callAttrs()); err != nil {
 		return fmt.Errorf("dispersal: destroy manifest key %q: %w", k.attrs.CN, err)
 	}
 	unregisterKey(k.id, k.entry)
@@ -338,7 +519,7 @@ func (x *backendKeyExchanger) ECDH(peer *ecdh.PublicKey) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return x.key.ka.DeriveKeyECDH(x.ctx, x.key.attrs, peer.Bytes(), &types.KDFParams{
+	return x.key.ka.DeriveKeyECDH(x.ctx, x.key.callAttrs(), peer.Bytes(), &types.KDFParams{
 		Algorithm: types.KDFAlgorithmRaw,
 		KeyLength: n,
 	})
@@ -355,8 +536,9 @@ type HybridManifestKey struct {
 	// st is the shred state of every Provider over the key.
 	st shredState
 
-	// pqDestroyed and classicalDestroyed are guarded by st.destroyMu, so a
-	// retried Destroy destroys only the half a failed one left.
+	// pqDestroyed and classicalDestroyed are guarded by the holder of
+	// st.destroying, so a retried Destroy destroys only the half a failed
+	// one left.
 	pqDestroyed        bool
 	classicalDestroyed bool
 }
@@ -365,9 +547,11 @@ func (*HybridManifestKey) sealed() {}
 
 // NewHybridManifestKey returns the hybrid manifest key of pq and classical.
 // It takes ownership of both halves: a half already claimed, by a Provider
-// or another hybrid key (through any struct over the same backend key), is
+// or another manifest key (through any struct over the same backend key), is
 // refused, and classical is refused as a Provider's manifest key from then
-// on. It refuses a pq that is not hardware-backed.
+// on. Both halves are checked and claimed in one step, so two constructors
+// racing for a half never both get it. It refuses a pq that is not
+// hardware-backed.
 func NewHybridManifestKey(pq PostQuantumKey, classical *BackendManifestKey) (*HybridManifestKey, error) {
 	if pq == nil || classical == nil || classical.entry == nil {
 		return nil, ErrNoManifestKey
@@ -375,34 +559,43 @@ func NewHybridManifestKey(pq PostQuantumKey, classical *BackendManifestKey) (*Hy
 	if !pq.HardwareBacked() {
 		return nil, fmt.Errorf("%w: ML-KEM manifest key", ErrNotHardwareBacked)
 	}
-	ek := pq.Encapsulator()
-	if ek == nil {
-		return nil, ErrNoManifestKey
+	pqID, err := postQuantumKeyID(pq)
+	if err != nil {
+		return nil, err
 	}
-	pqID := fmt.Sprintf("mlkem/%x", ek.Bytes())
-	pqEntry := registerKey(pqID)
-	if err := pqEntry.claim(roleHybrid); err != nil {
-		return nil, fmt.Errorf("ML-KEM half: %w", err)
-	}
-	if err := classical.entry.claim(roleHybrid); err != nil {
-		unclaim(pqID, pqEntry)
+	pqEntry, err := claimHybrid(pqID, classical.entry)
+	if err != nil {
 		return nil, err
 	}
 	return &HybridManifestKey{pq: pq, pqID: pqID, pqEntry: pqEntry, classical: classical}, nil
 }
 
-// unclaim releases the hybrid claim of an entry no key took.
-func unclaim(id string, e *keyEntry) {
+// claimHybrid claims the ML-KEM key pqID and the classical entry as the
+// halves of one hybrid key, both or neither, under one hold of keys.mu: no
+// other constructor sees one half claimed and the other not, and nothing is
+// rolled back.
+func claimHybrid(pqID string, classical *keyEntry) (*keyEntry, error) {
 	keys.mu.Lock()
 	defer keys.mu.Unlock()
-	e.role = roleUnclaimed
-	if keys.m[id] == e {
-		delete(keys.m, id)
+	pqEntry := keys.m[pqID]
+	if pqEntry != nil {
+		if err := pqEntry.claimable(roleHybrid); err != nil {
+			return nil, fmt.Errorf("ML-KEM half: %w", err)
+		}
 	}
+	if err := classical.claimable(roleHybrid); err != nil {
+		return nil, err
+	}
+	if pqEntry == nil {
+		pqEntry = registeredLocked(pqID)
+	}
+	pqEntry.role = roleHybrid
+	classical.role = roleHybrid
+	return pqEntry, nil
 }
 
-// PrivateKey returns the hybrid KEM private key over both backend keys.
-func (k *HybridManifestKey) PrivateKey(ctx context.Context) (hpke.PrivateKey, error) {
+// privateKey returns the hybrid KEM private key over both backend keys.
+func (k *HybridManifestKey) privateKey(ctx context.Context) (hpke.PrivateKey, error) {
 	return hpke.NewHybridPrivateKey(k.pq, &backendKeyExchanger{ctx: ctx, key: k.classical})
 }
 
@@ -415,10 +608,13 @@ func (k *HybridManifestKey) Destroy(ctx context.Context) error {
 }
 
 // destroyHalves destroys the halves still in their backends; shred holds
-// st.destroyMu.
+// st.destroying.
 func (k *HybridManifestKey) destroyHalves(ctx context.Context) error {
 	var errs []error
 	if !k.pqDestroyed {
+		if err := deletionAllowed(ctx, "ML-KEM"); err != nil {
+			return err
+		}
 		if err := k.pq.Destroy(ctx); err != nil {
 			errs = append(errs, fmt.Errorf("dispersal: destroy ML-KEM manifest key: %w", err))
 		} else {
@@ -427,6 +623,12 @@ func (k *HybridManifestKey) destroyHalves(ctx context.Context) error {
 		}
 	}
 	if !k.classicalDestroyed {
+		// A backend may ignore the context of its deletion (PKCS#11 does),
+		// so an ML-KEM deletion that outlived the deadline must not lead to
+		// a classical deletion after it: the half is left for a retry.
+		if err := deletionAllowed(ctx, "classical"); err != nil {
+			return errors.Join(append(errs, err)...)
+		}
 		if err := k.classical.deleteKey(ctx); err != nil {
 			errs = append(errs, err)
 		} else {
@@ -434,4 +636,66 @@ func (k *HybridManifestKey) destroyHalves(ctx context.Context) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// deletionAllowed refuses to start the deletion of the named half once ctx
+// has ended.
+func deletionAllowed(ctx context.Context, half string) error {
+	if ctx.Err() != nil {
+		return fmt.Errorf("%w: %s half not deleted: %w", ErrShredInterrupted, half, context.Cause(ctx))
+	}
+	return nil
+}
+
+// PostQuantumManifestKey is a manifest key that is a lone backend ML-KEM
+// key, for the pure ML-KEM suites.
+type PostQuantumManifestKey struct {
+	pq    PostQuantumKey
+	id    string
+	entry *keyEntry
+}
+
+func (*PostQuantumManifestKey) sealed() {}
+
+// NewPostQuantumManifestKey returns the ML-KEM manifest key pq. It takes
+// ownership of pq: a key already claimed, as the half of a hybrid key or by
+// another ML-KEM manifest key, is refused. It refuses a pq that is not
+// hardware-backed.
+func NewPostQuantumManifestKey(pq PostQuantumKey) (*PostQuantumManifestKey, error) {
+	if pq == nil {
+		return nil, ErrNoManifestKey
+	}
+	if !pq.HardwareBacked() {
+		return nil, fmt.Errorf("%w: ML-KEM manifest key", ErrNotHardwareBacked)
+	}
+	id, err := postQuantumKeyID(pq)
+	if err != nil {
+		return nil, err
+	}
+	keys.mu.Lock()
+	defer keys.mu.Unlock()
+	e := registeredLocked(id)
+	if err := e.claimLocked(rolePostQuantum); err != nil {
+		return nil, err
+	}
+	return &PostQuantumManifestKey{pq: pq, id: id, entry: e}, nil
+}
+
+// privateKey returns the ML-KEM private key over the backend key.
+func (k *PostQuantumManifestKey) privateKey(context.Context) (hpke.PrivateKey, error) {
+	return hpke.NewMLKEMPrivateKey(k.pq)
+}
+
+// Destroy crypto-shreds the key and destroys it in its backend.
+func (k *PostQuantumManifestKey) Destroy(ctx context.Context) error {
+	if k.entry == nil {
+		return ErrNoManifestKey
+	}
+	return k.entry.st.shred(ctx, func(ctx context.Context) error {
+		if err := k.pq.Destroy(ctx); err != nil {
+			return fmt.Errorf("dispersal: destroy ML-KEM manifest key: %w", err)
+		}
+		unregisterKey(k.id, k.entry)
+		return nil
+	})
 }
