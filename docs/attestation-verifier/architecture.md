@@ -372,7 +372,7 @@ v0.49.0-alpha, which predates the move).
   (`callerTenant`), so one tenant cannot read or appraise against another's
   records. Each verb names its permission: `attestation_endorsements`,
   `attestation_reference_values` and `attestation_verifier`
-  (`pkg/auth/permissions.go:144`, `:149`, `:154`). The SDK re-exports the
+  (`pkg/auth/permissions.go:156`, `:161`, `:166`). The SDK re-exports the
   package in `sdk/go/attestation_appraisal.go` (`NewAttestationAppraiser`,
   `NewAttestationAppraisalStore`, `:48`, `:80`).
 - **Transports.** The eight endorsement, reference-value and quote verbs are

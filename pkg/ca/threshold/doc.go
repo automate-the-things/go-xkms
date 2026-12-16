@@ -37,8 +37,11 @@
 // returned.
 //
 // Refresh gives every current holder a new share of the same key on a
-// zero-polynomial refresh. Reshare takes a quorum of current shares and
-// deals the same group key to the holders of a new custody rule, which may
+// zero-polynomial refresh. Reshare takes current shares, enough that the
+// ones not presented fall below the threshold (ErrOldQuorumRetained
+// otherwise: the group key is unchanged, so an unretired old quorum would
+// still sign under it; rotate the CA key when its shares cannot be
+// retired), and deals the same group key to the holders of a new custody rule, which may
 // remove and add holders and raise or lower the threshold: each presented
 // share, weighted by its Lagrange coefficient, is dealt again on a fresh
 // polynomial, and the new shares are checked to interpolate the group key.
@@ -55,7 +58,8 @@
 //
 // # Whole keys
 //
-// For a CA key in a suite with no threshold scheme (RSA, ECDSA), a
+// For a CA key in a suite with no threshold scheme (RSA, ECDSA, and the
+// ML-DSA-44/65/87 suites, whose certificates the CA package builds), a
 // WholeKeyAuthority keeps the CA key whole and signs only what a quorum of
 // the custody rule's holders approved, each with a whole key of their own
 // (Ed25519, ECDSA P-256/P-384/P-521 or RSA of at least 2048 bits, no key
