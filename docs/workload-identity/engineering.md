@@ -1,6 +1,6 @@
 # Workload Identity — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `workload-identity` · Repo: `go-xkms` · Last verified: 2026-12-08
+> **Status: NORMATIVE** · Feature: `workload-identity` · Repo: `go-xkms` · Last verified: 2026-12-16
 
 The contract is `docs/SPEC.md` row `workload-identity`. The tenant is the SPIFFE
 trust domain: a tenant identity is `spiffe://<tenant>/<kind>/<name>`, and the
