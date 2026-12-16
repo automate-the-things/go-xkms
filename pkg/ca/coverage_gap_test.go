@@ -1401,18 +1401,19 @@ func TestIssueEKCertificateRaw_InvalidDER(t *testing.T) {
 	assert.Error(t, err)
 }
 
-func TestIssueEKCertificateRaw_Success(t *testing.T) {
-	ca := setupTestCA(t)
+// TestIssueEKCertificateRaw_RSARefusedWithoutTPMIdentity: the raw API names
+// no TPM, so even a valid RSA EK is refused (TCG EK Credential Profile v2.6
+// §3.2.9).
+func TestIssueEKCertificateRaw_RSARefusedWithoutTPMIdentity(t *testing.T) {
+	ca := setupTestCAWithEndorsement(t)
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
 	pubDER, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
 	require.NoError(t, err)
 
 	certDER, err := ca.IssueEKCertificateRaw(context.Background(), "ek-raw-ok", "Test Org", pubDER, testTenant)
-	require.NoError(t, err)
-	cert, err := x509.ParseCertificate(certDER)
-	require.NoError(t, err)
-	assert.Equal(t, "ek-raw-ok", cert.Subject.CommonName)
+	require.ErrorIs(t, err, ErrTCGEKTPMIdentityRequired)
+	assert.Empty(t, certDER)
 }
 
 // IssueAKCertificateRaw is refused (go-xkms#2859, owner ruling 2026 #3013):

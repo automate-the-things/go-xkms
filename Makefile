@@ -3036,9 +3036,14 @@ INTEGRATION_DEV_IMAGE = go-xkms-dev:$(XKMS_IMAGE_TAG)
 # rename, and rebuild, an image it does not touch: until this, every edit of
 # compose.yaml renamed all three images, and each merge queue run rebuilt them
 # (20 minutes and more) until a push to main published the new names.
-# Its input is closed: where make expands a tag before DEVCONTAINER_COMPOSE is
-# set, awk has no file operand and must not wait on the terminal.
-it-compose-part = awk -v s='$(1)' 'BEGIN { head = 1 } /^services:/ { head = 0; print; next } head { print; next } /^[A-Za-z]/ { on = 0 } /^  [A-Za-z0-9_.-]+:/ { on = ($$1 == s ":") } on { print }' $(DEVCONTAINER_COMPOSE) </dev/null
+# scripts/compose-service-part.sh reads the file; it also keeps the top-level
+# sections below services: (the volumes, networks and secrets a service names).
+# A layout it does not accept (a service key it cannot place, an alias to an
+# anchor in another service) it refuses, and the tag then hashes the whole
+# file, as before: such a file renames all three images on any edit, but never
+# leaves a change out of a tag. Its input is closed, so nothing waits on the
+# terminal.
+it-compose-part = { scripts/compose-service-part.sh '$(DEVCONTAINER_COMPOSE)' '$(1)' || { echo "$(DEVCONTAINER_COMPOSE): the $(1) content tag hashes the whole file" >&2; cat '$(DEVCONTAINER_COMPOSE)'; }; } </dev/null
 INTEGRATION_DEV_INPUTS = $(TOOLCHAIN_INPUTS) $(DEVCONTAINER_DIR)/compose.ci.yaml
 INTEGRATION_DEV_TAG = $(shell { cat $(INTEGRATION_DEV_INPUTS); $(call it-compose-part,devcontainer); printf 'GO_IMAGE=%s\n' '$(GO_IMAGE)'; } | sha256sum | cut -c1-16)
 INTEGRATION_DEV_CI_IMAGE = go-xkms-ci-dev:$(INTEGRATION_DEV_TAG)
@@ -3094,7 +3099,7 @@ integration-images:
 # a failed publish fails the target before any later push.
 # stdout is the <image>=<digest ref> lines handoff publish prints, and nothing
 # else; the build and check logs go to stderr.
-integration-images-push: export INTEGRATION_CONTENT_TAGS := $(INTEGRATION_CONTENT_TAGS)
+# Its recipe exports INTEGRATION_CONTENT_TAGS, set below TOOLCHAIN_INPUTS.
 .PHONY: integration-images-push
 ## integration-images-push: CI only: build the integration-images set, check it (Ruling 888), then push it to the run's handoff repository
 integration-images-push:
@@ -3337,6 +3342,13 @@ integration-test-fido2-multiprotocol:
 integration-test-oidc-credentials: stage-gomodauth
 	$(call run_in_devcontainer,if [ -s build/docker/devcontainer/gomodauth.env ]; then . build/docker/devcontainer/gomodauth.env; fi; $(GO) test -v -count=1 -tags='$(call go_tags,integration codec_cbor codec_json codec_msgpack)' ./test/integration/oidccredentials/... -timeout 20m,integration-test-oidc-credentials)
 
+.PHONY: integration-test-public-surface-stability
+## integration-test-public-surface-stability: public-surface-stability guards (REST route golden) and the golden against a running xkmsd
+# The suite builds xkmsd inside the devcontainer, so it resolves the private
+# first-party modules through the staged gomodauth env.
+integration-test-public-surface-stability: stage-gomodauth
+	$(call run_in_devcontainer,if [ -s build/docker/devcontainer/gomodauth.env ]; then . build/docker/devcontainer/gomodauth.env; fi; $(GO) test -count=1 -run 'TestRESTRoutes_' ./pkg/api/rest/ && $(GO) test -v -count=1 -tags='$(call go_tags,integration publicsurface codec_cbor codec_json codec_msgpack)' ./test/integration/publicsurface/... -timeout 20m,integration-test-public-surface-stability)
+
 .PHONY: coverage-fido2
 ## coverage-fido2: Generate FIDO2 integration test coverage report
 coverage-fido2:
@@ -3436,6 +3448,11 @@ integration-test-clusterca:
 ## integration-test-trust-roots: Run the trust-root store suite: import/list/get, quarantine, removal across a restart, tenant refusal (runs in devcontainer)
 integration-test-trust-roots:
 	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration $(BUILD_TAGS))' ./test/integration/trust-roots/... -timeout 10m,integration-test-trust-roots)
+
+.PHONY: integration-test-luks-key-release
+## integration-test-luks-key-release: Run the LUKS key-release suite: format, unlock, rotate and refusal of a volume whose keyslot credential attested-key-release releases (runs in devcontainer)
+integration-test-luks-key-release:
+	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration $(BUILD_TAGS))' ./test/integration/luks-key-release/... -timeout 10m,integration-test-luks-key-release)
 
 .PHONY: integration-test-utils
 ## integration-test-utils: Run all utility package integration tests
@@ -3874,6 +3891,11 @@ DEVCONTAINER_COMPOSE := $(DEVCONTAINER_DIR)/compose.yaml
 TOOLCHAIN_INPUTS := $(DEVCONTAINER_DIR)/Dockerfile $(DEVCONTAINER_DIR)/openssl-pkcs11.cnf \
 	$(TOOL_PINS) scripts/build-softhsm.sh \
 	go.mod go.sum sdk/go/go.mod sdk/go/go.sum
+# integration-images-push hands its recipe the content tags, hashed once.
+# A := is expanded where make reads it, so it stands here, below every input
+# the tags read (DEVCONTAINER_DIR, DEVCONTAINER_COMPOSE, TOOLCHAIN_INPUTS):
+# above them it hashed the wrong files, on every make run, whatever the target.
+integration-images-push: export INTEGRATION_CONTENT_TAGS := $(INTEGRATION_CONTENT_TAGS)
 TOOLCHAIN_TAG = $(shell cat $(TOOLCHAIN_INPUTS) | sha256sum | cut -c1-16)
 TOOLCHAIN_IMAGE = go-xkms-toolchain:$(TOOLCHAIN_TAG)
 IT_IMAGE ?= go-xkms-it:local

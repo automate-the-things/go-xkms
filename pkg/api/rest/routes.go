@@ -206,6 +206,9 @@ func Routes() []RouteSpec {
 	// family, which go-qrdb grants to the tenant Admin and Owner roles.
 	perm("POST", "/devices", auth.ResourceDevice, auth.ActionPair, func(s *Server) http.HandlerFunc { return s.handlers.PairDeviceHandler })
 	perm("POST", "/devices/{id}/revoke", auth.ResourceDevice, auth.ActionRevoke, func(s *Server) http.HandlerFunc { return s.handlers.RevokeDeviceHandler })
+	perm("POST", "/devices/{id}/share", auth.ResourceDevice, auth.ActionShare, func(s *Server) http.HandlerFunc { return s.handlers.ShareDeviceHandler })
+	perm("POST", "/devices/{id}/unshare", auth.ResourceDevice, auth.ActionShare, func(s *Server) http.HandlerFunc { return s.handlers.UnshareDeviceHandler })
+	perm("GET", "/devices", auth.ResourceDevice, auth.ActionSync, func(s *Server) http.HandlerFunc { return s.handlers.SyncDevicesHandler })
 	// Key versions: listing reads like listing keys; enabling and disabling
 	// versions is rotation lifecycle management; retiring destroys a
 	// version's key material, as deleting a key does.

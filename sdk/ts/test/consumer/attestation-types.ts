@@ -84,6 +84,28 @@ export const measuredLaunch: AppraiseAttestationQuoteRequest = {
   ],
 };
 
+/** The replay reads only the quoted bank: a launch log travels with it. */
+// @ts-expect-error a request carrying a launch log carries its pcr_bank
+export const launchLogWithoutBank: AppraiseAttestationQuoteRequest = {
+  ak_certificate_pem: 'LS0t',
+  quote: '/1RDRw==',
+  signature: 'AAE=',
+  nonce: 'bm9uY2U=',
+  pcrs: { '16': 'AA==' },
+  reference_values: 'golden',
+  launch_log: measuredLaunch.launch_log ?? [],
+};
+
+/** A quote without a launch log needs no bank. */
+export const plainQuote: AppraiseAttestationQuoteRequest = {
+  ak_certificate_pem: 'LS0t',
+  quote: '/1RDRw==',
+  signature: 'AAE=',
+  nonce: 'bm9uY2U=',
+  pcrs: { '0': 'AA==' },
+  reference_values: 'golden',
+};
+
 /** A launch always extends a measurement: null is an anchor's alone. */
 // @ts-expect-error a launch entry's measurement is a base64 string, never null
 export const launchWithoutMeasurement: MeasurementLogEntry = {

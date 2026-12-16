@@ -83,8 +83,8 @@ export interface ListAttestationReferenceValuesResponse {
   reference_values: AttestationReferenceValues[];
 }
 
-/** Mirrors transport.AppraiseAttestationQuoteRequest: a TPM quote and its context. */
-export interface AppraiseAttestationQuoteRequest {
+/** The evidence fields of every quote appraisal request. */
+interface AppraiseAttestationQuoteFields {
   /** The attestation-key certificate, leaf first, then any intermediates. */
   ak_certificate_pem: Base64;
   /** The marshaled TPMS_ATTEST. */
@@ -99,16 +99,38 @@ export interface AppraiseAttestationQuoteRequest {
   event_log?: Base64;
   /** The name of the stored reference values to compare against. */
   reference_values: string;
+}
+
+/** A quote appraised without a launch log: pcr_bank is unread. */
+export interface AppraiseAttestationQuotePlainRequest extends AppraiseAttestationQuoteFields {
   /** The bank the PCRs were quoted in ("sha256", ...); read with launch_log. */
   pcr_bank?: string;
-  /**
-   * The node measurement log of a measured launch. When present, the quoted
-   * registers it logs launches on are judged as launch registers: the log
-   * must replay to each of them and the reference values judge the launches
-   * it records.
-   */
-  launch_log?: MeasurementLogEntry[];
+  launch_log?: never;
 }
+
+/**
+ * A quote appraised with the node measurement log of a measured launch.
+ * The quoted registers the log has launches on are judged as launch
+ * registers: the log must replay to each of them and the reference values
+ * judge the launches it records.
+ */
+export interface AppraiseAttestationQuoteLaunchRequest extends AppraiseAttestationQuoteFields {
+  /**
+   * The bank the PCRs were quoted in ("sha256", ...). Required with a launch
+   * log: the replay reads only this bank, and Go judges a logged entry in
+   * any other bank (an empty one included) as forged.
+   */
+  pcr_bank: string;
+  launch_log: MeasurementLogEntry[];
+}
+
+/**
+ * Mirrors transport.AppraiseAttestationQuoteRequest: a TPM quote and its
+ * context. A launch log always travels with the bank it was quoted in.
+ */
+export type AppraiseAttestationQuoteRequest =
+  | AppraiseAttestationQuotePlainRequest
+  | AppraiseAttestationQuoteLaunchRequest;
 
 /** Mirrors appraisal.MeasurementLogEntry kinds. */
 export type MeasurementLogKind = 'launch' | 'anchor';

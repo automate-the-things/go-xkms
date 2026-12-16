@@ -1967,6 +1967,80 @@ func (t *Transport) RevokeDevice(ctx context.Context, deviceID string) error {
 	return nil
 }
 
+// ShareDevice grants subject use of the caller's tenant's device deviceID
+// (KeystoreService.ShareDevice), gated on device:share.
+func (t *Transport) ShareDevice(ctx context.Context, deviceID, subject string) error {
+	if t.client == nil {
+		return ErrNotConnected
+	}
+	if _, err := t.client.ShareDevice(ctx, &pb.ShareDeviceRequest{Id: deviceID, Subject: subject}); err != nil {
+		return &errs.Wrapped{Msg: "share device failed", Err: err}
+	}
+	return nil
+}
+
+// UnshareDevice withdraws subject's use of the caller's tenant's device
+// deviceID (KeystoreService.UnshareDevice), gated on device:share.
+func (t *Transport) UnshareDevice(ctx context.Context, deviceID, subject string) error {
+	if t.client == nil {
+		return ErrNotConnected
+	}
+	if _, err := t.client.UnshareDevice(ctx, &pb.UnshareDeviceRequest{Id: deviceID, Subject: subject}); err != nil {
+		return &errs.Wrapped{Msg: "unshare device failed", Err: err}
+	}
+	return nil
+}
+
+// SyncDevices returns the caller's tenant's device records with their shares
+// (KeystoreService.SyncDevices), gated on device:sync.
+func (t *Transport) SyncDevices(ctx context.Context) (*transport.SyncDevicesResponse, error) {
+	if t.client == nil {
+		return nil, ErrNotConnected
+	}
+	resp, err := t.client.SyncDevices(ctx, &pb.SyncDevicesRequest{})
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "sync devices failed", Err: err}
+	}
+	out := &transport.SyncDevicesResponse{Devices: make([]transport.DeviceRecord, 0, len(resp.GetDevices()))}
+	for _, record := range resp.GetDevices() {
+		if record == nil {
+			continue
+		}
+		out.Devices = append(out.Devices, deviceRecordFromPB(record))
+	}
+	return out, nil
+}
+
+// deviceRecordFromPB is a gRPC device record on the transport wire shape;
+// RevokedAt stays nil while the record carries no revocation time.
+func deviceRecordFromPB(record *pb.DeviceRecord) transport.DeviceRecord {
+	device := transport.DeviceRecord{
+		ID:                         record.GetId(),
+		Name:                       record.GetName(),
+		IdentityKey:                record.GetIdentityKey(),
+		AttestationProtocolVersion: int(record.GetAttestationProtocolVersion()),
+		PairedBy:                   record.GetPairedBy(),
+	}
+	if record.GetPairedAt() != nil {
+		device.PairedAt = record.GetPairedAt().AsTime()
+	}
+	if record.GetRevokedAt() != nil {
+		revokedAt := record.GetRevokedAt().AsTime()
+		device.RevokedAt = &revokedAt
+	}
+	for _, share := range record.GetShares() {
+		if share == nil {
+			continue
+		}
+		entry := transport.DeviceShare{Subject: share.GetSubject(), SharedBy: share.GetSharedBy()}
+		if share.GetSharedAt() != nil {
+			entry.SharedAt = share.GetSharedAt().AsTime()
+		}
+		device.Shares = append(device.Shares, entry)
+	}
+	return device
+}
+
 // UpdateTenantEntitlements updates a tenant's feature entitlements.
 func (t *Transport) UpdateTenantEntitlements(ctx context.Context, req *transport.UpdateTenantEntitlementsRequest) (*transport.UpdateTenantEntitlementsResponse, error) {
 	if t.client == nil {

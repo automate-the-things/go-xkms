@@ -279,6 +279,11 @@ func TestAuthorizeMethod_EveryPrivilegedMethod(t *testing.T) {
 		t.Run(method+"/allowed_with_permission", func(t *testing.T) {
 			rbac := newFakeRBAC(grant)
 			server := newRBACServer(t, svc, rbac)
+			// The device share and sync verbs also ask the service's own
+			// Authorizer and refuse when none is wired, so the service
+			// decides with the same grants as the gate.
+			svc.SetAuthorizer(auth.NewAuthorizer(rbac))
+			defer svc.SetAuthorizer(nil)
 
 			resp := call(server, authedCtx(), method)
 
@@ -603,6 +608,9 @@ var goldenMethodPermissions = map[string]string{
 	// and RevokeDevice.
 	"device.pair":                "device:pair",
 	"device.revoke":              "device:revoke",
+	"device.share":               "device:share",
+	"device.unshare":             "device:share",
+	"device.sync":                "device:sync",
 	"xkms.listKeyVersions":       "keys:list",
 	"xkms.enableKeyVersion":      "keys:rotate",
 	"xkms.disableKeyVersion":     "keys:rotate",
