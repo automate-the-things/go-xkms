@@ -122,6 +122,46 @@ describe('AttestationAppraisalClient (wire contract)', () => {
     expect(result.checks[0]?.outcome).toBe('pass');
   });
 
+  it('sends a launch log with the bank the PCRs were quoted in', async () => {
+    const quote: AppraiseAttestationQuoteRequest = {
+      ak_certificate_pem: 'LS0t',
+      quote: '/1RDRw==',
+      signature: 'AAE=',
+      nonce: 'bm9uY2U=',
+      pcrs: { '16': 'AA==' },
+      reference_values: 'golden',
+      pcr_bank: 'sha256',
+      launch_log: [],
+    };
+    const fake = newFakeFetch({
+      body: { verified: true, cryptographic_failure: false, checks: [], appraised_at: '2026-01-01T00:00:00Z' },
+    });
+    await make(fake).attestation.appraiseQuote(quote);
+    expect(fake.calls[0]?.body).toEqual(quote);
+  });
+
+  it('refuses a launch log without its bank before sending', async () => {
+    const fake = newFakeFetch({ body: {} });
+    const c = make(fake);
+    for (const pcr_bank of [undefined, '']) {
+      // An untyped (JavaScript) caller: the type requires the bank.
+      const req = {
+        ak_certificate_pem: 'LS0t',
+        quote: '/1RDRw==',
+        signature: 'AAE=',
+        nonce: 'bm9uY2U=',
+        pcrs: { '16': 'AA==' },
+        reference_values: 'golden',
+        launch_log: [],
+        ...(pcr_bank === undefined ? {} : { pcr_bank }),
+      } as unknown as AppraiseAttestationQuoteRequest;
+      const err = await c.attestation.appraiseQuote(req).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(TypeError);
+      expect((err as Error).message).toMatch(/pcr_bank/);
+    }
+    expect(fake.calls).toHaveLength(0);
+  });
+
   it('rejects with the server\'s status and message', async () => {
     const fake = newFakeFetch({ status: 404, body: { error: 'record not found' } });
     const c = make(fake);
