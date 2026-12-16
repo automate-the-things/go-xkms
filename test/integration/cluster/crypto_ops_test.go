@@ -233,6 +233,41 @@ func deleteKey(ctx context.Context, baseURL, keyID string) (int, []byte, error) 
 	return resp.StatusCode, body, nil
 }
 
+// keyPendingDeletion reports whether keyID on baseURL is in the state the
+// kms-key-state SPEC row gives a deleted key: still readable, metadata status
+// pending_deletion, and a deletion date one default window (30 days) after
+// deletedAt. The string names what is missing.
+func keyPendingDeletion(ctx context.Context, baseURL, keyID string, deletedAt time.Time) (bool, string) {
+	const window = 30 * 24 * time.Hour
+	if !keyExists(ctx, baseURL, keyID) {
+		return false, fmt.Sprintf("key %q is not readable after delete; a key pending deletion stays readable until purge", keyID)
+	}
+	code, body, err := get(ctx,
+		fmt.Sprintf("%s/api/v1/keys/%s/metadata?backend=%s", baseURL, keyID, backendName))
+	if err != nil || code != http.StatusOK {
+		return false, fmt.Sprintf("metadata of %q after delete: status=%d err=%v body=%s", keyID, code, err, body)
+	}
+	var meta struct {
+		Metadata *struct {
+			Status       string `json:"status"`
+			DeletionDate int64  `json:"deletion_date"`
+		} `json:"metadata"`
+	}
+	if err := json.Unmarshal(body, &meta); err != nil || meta.Metadata == nil {
+		return false, fmt.Sprintf("metadata of %q after delete is not decodable: err=%v body=%s", keyID, err, body)
+	}
+	if meta.Metadata.Status != "pending_deletion" {
+		return false, fmt.Sprintf("key %q status after delete is %q, want pending_deletion", keyID, meta.Metadata.Status)
+	}
+	earliest := deletedAt.Add(window).Add(-time.Minute).Unix()
+	latest := time.Now().Add(window).Add(time.Minute).Unix()
+	if d := meta.Metadata.DeletionDate; d < earliest || d > latest {
+		return false, fmt.Sprintf("key %q deletion date %d is not one deletion window after the delete (want %d..%d)",
+			keyID, d, earliest, latest)
+	}
+	return true, ""
+}
+
 // waitKeyReplicated blocks until keyID is visible on every node, or fails.
 func waitKeyReplicated(t *testing.T, ctx context.Context, nodes [3]string, keyID string) {
 	t.Helper()

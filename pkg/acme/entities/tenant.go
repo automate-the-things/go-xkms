@@ -322,15 +322,16 @@ func (t *Tenant) GetDefaultIntermediateCA() *TenantIntermediateCA {
 	// If a default is specified, find it
 	if t.DefaultIntermediateCAID != "" {
 		for _, ca := range t.IntermediateCAs {
-			if ca.ID == t.DefaultIntermediateCAID && ca.Status == CAStatusActive {
+			if ca.ID == t.DefaultIntermediateCAID && ca.Status == CAStatusActive && ca.Purpose != CAPurposeTPMEndorsement {
 				return ca
 			}
 		}
 	}
 
-	// Otherwise, return the first active CA
+	// Otherwise, return the first active CA. A tpm-endorsement CA signs EK
+	// certificates only and is never the general issuer.
 	for _, ca := range t.IntermediateCAs {
-		if ca.Status == CAStatusActive {
+		if ca.Status == CAStatusActive && ca.Purpose != CAPurposeTPMEndorsement {
 			return ca
 		}
 	}
@@ -433,6 +434,17 @@ func (t *Tenant) GetSigningCA(purpose string) *SigningCAInfo {
 				IntermediateCA: purposeCAs[0],
 				TenantID:       t.ID,
 			}
+		}
+	}
+
+	// An EK certificate is issued only by a tpm-endorsement intermediate,
+	// never by the tenant's general (TLS) issuer: without a tenant one, it
+	// goes to the global TPM endorsement intermediate.
+	if purpose == CAPurposeTPMEndorsement {
+		return &SigningCAInfo{
+			Type:             SigningCATypeGlobal,
+			UseGlobalDefault: true,
+			TenantID:         t.ID,
 		}
 	}
 

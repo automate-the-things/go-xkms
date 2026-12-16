@@ -14,11 +14,10 @@ xkey/v<X.Y.Z>-alpha       github.com/jeremyhahn/go-xkms/xkey
 ```
 
 All three point at the same commit, and that commit carries the version in
-`VERSION` plus **nine reciprocal `go.mod` pins** moved to it. `web/desktop` is
-the repository's fourth module but is not published: it replaces all three
-siblings with local paths and no consumer ever resolves it, so it has no tag
-namespace. Its pins are still part of the edge set, because leaving them behind
-would let the four modules drift out of step in the tree.
+`VERSION` plus **four reciprocal `go.mod` pins** moved to it. The console's desktop module
+(formerly this repository's fourth) lives in
+[automate-the-things/xkms-console](https://github.com/automate-the-things/xkms-console)
+and pins these modules from there.
 
 ## Two steps, not one (go-xkms#419, go-xkms#211)
 

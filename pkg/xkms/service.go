@@ -22,19 +22,23 @@ import (
 	"errors"
 	"log"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/peergate"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
+	"github.com/jeremyhahn/go-xkms/pkg/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/auth/token"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/ca/provider"
+	"github.com/jeremyhahn/go-xkms/pkg/devicereg"
 	"github.com/jeremyhahn/go-xkms/pkg/escrow"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
@@ -62,6 +66,13 @@ var (
 	initMu   sync.RWMutex
 )
 
+// DEKStatusSource reports the versions of the caller's data-encryption key
+// keyring, kept per tenant by go-qrdb. A go-qrdb transport.DEKClient is one.
+// It never returns key material.
+type DEKStatusSource interface {
+	TenantDEKStatus(ctx context.Context, req *qrdbtransport.TenantDEKRequest) (*qrdbtransport.TenantDEKStatusResponse, error)
+}
+
 // XKMSService provides a simplified API for xkms operations
 // across multiple backends. Applications and services use this instead of managing
 // Backend instances directly, preventing leaky abstractions.
@@ -74,6 +85,9 @@ type XKMSService struct {
 	keyProviders   map[string]Backend // partial key provider name -> Backend
 	defaultBackend string             // default backend to use
 	mu             sync.RWMutex
+
+	// keyQuota tracks key creations in flight against tenant MaxKeys.
+	keyQuota keyQuota
 
 	// tenantService is go-qrdb's canonical TenantService, composed over the
 	// barrier registry with xkms hardware seal strategies injected. It owns
@@ -102,17 +116,29 @@ type XKMSService struct {
 	// users and roles are the embedded qrdb node's identity clients. xkms
 	// presents its own user-management API on top of them, so callers only
 	// ever see xkms users; qrdb is an internal implementation detail.
-	users           qrdbtransport.UserClient
-	roles           qrdbtransport.RoleClient
-	platformStore   subsystem[seal.PlatformStore]
-	tpmPolicies     subsystem[*tpmpolicy.Service]
-	keyVersions     subsystem[*keyversion.Store]
-	keyPolicies     subsystem[*keypolicy.Store]
+	users qrdbtransport.UserClient
+	// ceremonyUsers returns the tenant-confined user client of invitation
+	// redemption; nil uses users.
+	ceremonyUsers func(tenantID string) qrdbtransport.UserClient
+	roles         qrdbtransport.RoleClient
+	platformStore subsystem[seal.PlatformStore]
+	tpmPolicies   subsystem[*tpmpolicy.Service]
+	keyVersions   subsystem[*keyversion.Store]
+	keyPolicies   subsystem[*keypolicy.Store]
+	// purgeListedHook, when set by a test, runs after PurgeDueKeys lists a due record.
+	purgeListedHook func(keyID string)
+	// purgeDueHook, when set by a test, runs once the purge has found a record due.
+	purgeDueHook    func(keyID string)
 	oidcCredentials subsystem[*credential.Service]
 	trustRoots      subsystem[*truststore.DAOStore]
+	devices         subsystem[*devicereg.Registry]
 	peerEvidence    subsystem[*peergate.Collector]
 	appraiser       subsystem[*appraisal.Appraiser]
-	webauthnService *webauthn.Service
+	dekStatus       subsystem[DEKStatusSource] // tenant DEK keyring status; nil reports no DEKs
+	// The relying party and tenant router are published by host builds
+	// while ceremonies may already read them.
+	webauthnService atomic.Pointer[webauthn.Service]
+	webauthnTenants atomic.Pointer[webauthn.TenantRouter]
 
 	// tokenIssuer mints and revokes the browser/desktop session token
 	// pairs behind the WebAuthn, PIV, and mTLS login flows. DisableUser and
@@ -126,6 +152,8 @@ type XKMSService struct {
 	tokenIssuer *token.Issuer
 
 	credentialService subsystem[*credentialspkg.Service]
+	// backendPINStrategy reports the resolved backend PIN strategy (#2262).
+	backendPINStrategy subsystem[func() string]
 
 	// authorizer is the process's single qrdb-backed Authorizer, the same one
 	// every transport gates on. The service consults it only where a decision
@@ -134,6 +162,16 @@ type XKMSService struct {
 	// means RBAC is off, and the service then honours the configured
 	// allow-all intent exactly as the transports do.
 	authorizer *auth.Authorizer
+
+	// auditLogger is the node audit sink the service records the
+	// decisions it makes below the transport gate on (authorizeAudited).
+	// Nil means auditing is off, as audit.Emit treats it.
+	auditLogger qrdbsdk.NodeAuditLogger
+
+	// tenantTarget decides a request that names a tenant other than the
+	// caller's (SetTenantTargetAuthorizer). Nil confines decisions to the
+	// caller's own tenant.
+	tenantTarget qrdbserver.TenantTargetAuthorizer
 
 	// escrow holds the configured external key-escrow agents (pkg/escrow).
 	// Nil when escrow is not configured, in which case every EscrowServicer
@@ -240,6 +278,11 @@ type ServiceConfig struct {
 	// DefaultBackend is the name of the default backend to use
 	// when no backend is specified in the key ID
 	DefaultBackend string
+
+	// Authorizer is the qrdb-backed authorizer the service decides with,
+	// the same one the transports gate on. NewService wires it as
+	// SetAuthorizer does; nil leaves RBAC off, as SetAuthorizer(nil) does.
+	Authorizer *auth.Authorizer
 }
 
 // Get returns the initialized XKMSService singleton.
@@ -278,6 +321,24 @@ func (s *XKMSService) SetPasswordStore(p *staticpw.DAOStore) { s.passwordStore.s
 // SetPKCS11StateStore wires the remote-mode PKCS#11 state persistence store.
 func (s *XKMSService) SetPKCS11StateStore(p *pkcs11state.Store) { s.pkcs11StateStore = p }
 
+// SetCeremonyUsers wires the per-tenant user client invitation redemption
+// reads and activates accounts through.
+func (s *XKMSService) SetCeremonyUsers(users func(tenantID string) qrdbtransport.UserClient) {
+	s.ceremonyUsers = users
+}
+
+// inviteUsers returns the user client an invitation of tenantID is redeemed
+// through: the tenant-confined ceremony client when one is wired, else the
+// service's user client.
+func (s *XKMSService) inviteUsers(tenantID string) qrdbtransport.UserClient {
+	if s.ceremonyUsers != nil && tenantID != "" {
+		if users := s.ceremonyUsers(tenantID); users != nil {
+			return users
+		}
+	}
+	return s.users
+}
+
 // SetUserClients wires the embedded qrdb node's user and role clients into the
 // service so xkms can present its own user-management API backed by qrdb.
 func (s *XKMSService) SetUserClients(users qrdbtransport.UserClient, roles qrdbtransport.RoleClient) {
@@ -293,12 +354,92 @@ func (s *XKMSService) SetTokenIssuer(issuer *token.Issuer) { s.tokenIssuer = iss
 // SetPlatformStore sets the sealed platform credential store subsystem.
 func (s *XKMSService) SetPlatformStore(p seal.PlatformStore) { s.platformStore.store(p) }
 
+// SetDEKStatusSource wires the tenant DEK keyring status source SafetyReport
+// counts; nil wires none.
+func (s *XKMSService) SetDEKStatusSource(src DEKStatusSource) { s.dekStatus.store(src) }
+
+// DEKStatusSource returns the source SetDEKStatusSource wired, nil when none was.
+func (s *XKMSService) DEKStatusSource() DEKStatusSource { return s.dekStatus.load() }
+
 // SetEscrowRegistry wires the external key-escrow agent registry
 // (pkg/escrow) into the service.
 func (s *XKMSService) SetEscrowRegistry(r *escrow.Registry) { s.escrow = r }
 
 // SetWebAuthn sets the WebAuthn/FIDO2 subsystem.
-func (s *XKMSService) SetWebAuthn(w *webauthn.Service) { s.webauthnService = w }
+func (s *XKMSService) SetWebAuthn(w *webauthn.Service) { s.webauthnService.Store(w) }
+
+// SetWebAuthnTenants makes the passkey ceremonies tenant-aware
+// (go-xkms#2319): a request naming a tenant reaches that tenant's relying
+// party, an unknown tenant reaches the decoy, and an empty tenant keeps the
+// SetWebAuthn service.
+func (s *XKMSService) SetWebAuthnTenants(r *webauthn.TenantRouter) { s.webauthnTenants.Store(r) }
+
+// WebAuthnTenants returns the tenant router the SDK ceremony lane routes
+// through, nil when none is installed.
+func (s *XKMSService) WebAuthnTenants() *webauthn.TenantRouter { return s.webauthnTenants.Load() }
+
+// WebAuthnTenantExists reports whether tenantID names a registered tenant,
+// for TenantRouter. A login is unauthenticated, so this asks the tenant
+// service directly with no caller admission; it answers only the router,
+// never a client. Only qrdbsdk.ErrTenantMissing reads as an unknown tenant,
+// which the router answers with the decoy; any other failure is returned.
+func (s *XKMSService) WebAuthnTenantExists(ctx context.Context, tenantID string) (bool, error) {
+	if tenantID == "" {
+		return false, nil
+	}
+	// No directory means existence is unknown, not "absent": answering
+	// false would decoy every real tenant's login, so fail closed.
+	if s.tenantService == nil {
+		return false, ErrTenantServiceNotConfigured
+	}
+	info, err := s.tenantService.GetTenant(ctx, tenantID)
+	if err != nil {
+		if errors.Is(err, qrdbsdk.ErrTenantMissing) {
+			return false, nil
+		}
+		return false, err
+	}
+	// go-qrdb's operational status is the one an administrator changes
+	// (UpdateTenantStatus): only a matching directory entry that is active
+	// admits login and refresh. An empty status (a record older than the
+	// field) fails closed, as go-qrdb reads it.
+	if info == nil || info.ID != tenantID || !info.Status.IsActive() {
+		return false, nil
+	}
+	// A tenant can outlive its deletion in go-qrdb while its local record
+	// is marked deleted; GetTenantDetail refuses it, so login must too.
+	detail, err := tenantDetail(ctx, s.tenantRecords.load(), tenantInfoToTransport(info))
+	if err != nil {
+		var deleted *TenantDeletedError
+		if errors.As(err, &deleted) {
+			return false, nil
+		}
+		return false, err
+	}
+	// The local CA record must also be active (absent reads as active):
+	// a record marked suspended is refused like a deleted one.
+	return detail.Status() == transport.TenantStatusActive, nil
+}
+
+// webauthnFor returns the relying party of tenantID, applying the tenant host
+// rule to the host webauthn.ContextWithRequestHost put on ctx (no host and no
+// tenant reaches the system RP).
+// Codex round 2 on #2387: the SDK lane must follow the same host rule as
+// pkg/webauthn/http, so a mapped host decoys a login naming another tenant.
+func (s *XKMSService) webauthnFor(ctx context.Context, tenantID string) (*webauthn.Service, error) {
+	router := s.webauthnTenants.Load()
+	if router == nil {
+		// No router (the exported adapter, or a router that failed to
+		// build): an explicit tenant is honoured only when it is the one
+		// the installed relying party serves, never answered by it.
+		svc := s.webauthnService.Load()
+		if tenantID != "" && svc != nil && tenantID != svc.TenantID() {
+			return nil, ErrWebAuthnTenantNotRouted
+		}
+		return svc, nil
+	}
+	return router.ForRequest(ctx, webauthn.RequestHostFromContext(ctx), tenantID)
+}
 
 // SetInviteStore wires the per-tenant enrollment-invitation store
 // (go-xkms#1294 part B) into the service. Nil leaves invitations
@@ -318,6 +459,22 @@ func (s *XKMSService) SetAuthorizer(a *auth.Authorizer) {
 	s.authorizer = a
 }
 
+// EnabledAuthorizer returns the service's qrdb-backed Authorizer for
+// embedders, or the nil interface when none is wired or RBAC is disabled. A
+// disabled *auth.Authorizer allows every request, so it is never returned: a
+// caller that refuses when the result is nil keeps refusing.
+func (s *XKMSService) EnabledAuthorizer() qrdbsdk.Authorizer {
+	if s == nil || !s.authorizer.Enabled() {
+		return nil
+	}
+	return s.authorizer
+}
+
+// Authorizer returns the authorizer SetAuthorizer set, nil when none was.
+func (s *XKMSService) Authorizer() *auth.Authorizer {
+	return s.authorizer
+}
+
 // AuthorizeCaller reports whether the identity ctx carries holds
 // resource:action, for a decision made below the transport gate (for example
 // ssh:service, which only a request's scope reveals is needed). It returns nil
@@ -325,6 +482,104 @@ func (s *XKMSService) SetAuthorizer(a *auth.Authorizer) {
 // is allowed, as at the transport gate.
 func (s *XKMSService) AuthorizeCaller(ctx context.Context, resource, action string) error {
 	return s.authorizer.Authorize(ctx, auth.GetIdentity(ctx), resource, action)
+}
+
+// SetAuditLogger wires the node audit sink the service records its own
+// authorization decisions on (the ones made below the transport gate, such
+// as users:invite on CreateUser). Pass the sink the transports use; nil
+// means auditing is off. The service never closes it.
+func (s *XKMSService) SetAuditLogger(sink qrdbsdk.NodeAuditLogger) {
+	s.auditLogger = sink
+}
+
+// AuditLogger returns the sink SetAuditLogger set, nil when none was.
+func (s *XKMSService) AuditLogger() qrdbsdk.NodeAuditLogger {
+	return s.auditLogger
+}
+
+// SetTenantTargetAuthorizer wires the host's target-aware authorizer (the
+// AuthMiddleware its transports gate on), which decides a request naming a
+// tenant other than the caller's under go-qrdb's scope rules. Nil confines
+// every decision to the caller's own tenant.
+func (s *XKMSService) SetTenantTargetAuthorizer(a qrdbserver.TenantTargetAuthorizer) {
+	s.tenantTarget = a
+}
+
+// authorizeTenant is AuthorizeCaller for identity against tenantID ("" is the
+// identity's own tenant). A foreign tenant is decided by the tenant-target
+// authorizer on the supplied identity, and refused when none is wired.
+func (s *XKMSService) authorizeTenant(ctx context.Context, identity *auth.Identity, tenantID, resource, action string) error {
+	own := qrdbsdk.SystemTenantID
+	if identity != nil && identity.TenantID != "" {
+		own = identity.TenantID
+	}
+	if tenantID == "" || tenantID == own {
+		if !s.authorizer.Enabled() {
+			return nil
+		}
+		if identity == nil {
+			return auth.ErrUnauthenticated
+		}
+		return s.authorizer.Authorize(ctx, identity, resource, action)
+	}
+	// A tenant other than the caller's is go-qrdb's decision on that tenant
+	// whether or not RBAC is enabled for the caller's own tenant: with no
+	// identity or no target authorizer there is no decision to obtain, so
+	// the request is refused.
+	if identity == nil {
+		return auth.ErrUnauthenticated
+	}
+	if s.tenantTarget == nil {
+		return &qrdbsdk.PermissionDeniedError{
+			Resource: resource,
+			Action:   action,
+			Subject:  identity.Subject,
+			Reason:   "target tenant is not the caller's tenant",
+		}
+	}
+	bound := *identity
+	bound.TenantID = own
+	authzCtx := qrdbsdk.ContextWithTenant(auth.WithIdentity(ctx, &bound), own)
+	return s.tenantTarget.AuthorizeTenantTarget(authzCtx, tenantID, qrdbsdk.Permission(resource+":"+action))
+}
+
+// authorizeAudited is AuthorizeCaller against tenantID (the tenant the
+// request names; "" is the caller's own, authorizeTenant)
+// with the decision recorded on the audit chain, allow or deny
+// (docs/audit-log/engineering.md: denials are logged, always). A failed
+// audit write fails the call with go-qrdb's *AuditGateError rather than let
+// the decision be acted on unaudited; the refusal itself is returned
+// unchanged otherwise.
+func (s *XKMSService) authorizeAudited(ctx context.Context, tenantID, resource, action string) error {
+	identity := auth.GetIdentity(ctx)
+	return s.auditDecision(ctx, identity, tenantID, resource, action, s.authorizeTenant(ctx, identity, tenantID, resource, action))
+}
+
+// auditDecision records the decision err (nil is an allow) on identity's
+// resource:action against tenantID on the audit chain and returns err, or
+// go-qrdb's *AuditGateError when the audit write fails.
+func (s *XKMSService) auditDecision(ctx context.Context, identity *auth.Identity, tenantID, resource, action string, err error) error {
+	event := &audit.Event{
+		Timestamp: time.Now(),
+		Action:    action,
+		Resource:  resource,
+		Outcome:   audit.OutcomeAllow,
+		Details:   map[string]string{"layer": "service"},
+	}
+	if identity != nil {
+		event.Subject = identity.Subject
+	}
+	if tenantID != "" {
+		event.Details["target_tenant"] = tenantID
+	}
+	if err != nil {
+		event.Outcome = audit.OutcomeDeny
+		event.Details["reason"] = err.Error()
+	}
+	if auditErr := audit.Emit(ctx, s.auditLogger, event); auditErr != nil {
+		return auditErr
+	}
+	return err
 }
 
 // SetClusterClient wires the embedded qrdb node's cluster client into the
@@ -591,11 +846,26 @@ func NewService(config *ServiceConfig) (*XKMSService, error) {
 		}
 	}
 
-	return &XKMSService{
+	svc := &XKMSService{
 		backends:       config.Backends,
 		keyProviders:   config.KeyProviders,
 		defaultBackend: defaultBackend,
-	}, nil
+	}
+	svc.SetAuthorizer(config.Authorizer)
+	return svc, nil
+}
+
+// Release clears the process-wide service when it is svc, so the next
+// Initialize builds a fresh one. Unlike Reset it closes nothing: the caller
+// that built svc's backends closes them. A different or nil svc is a no-op.
+func Release(svc *XKMSService) {
+	initMu.Lock()
+	defer initMu.Unlock()
+	if svc == nil || service != svc {
+		return
+	}
+	service = nil
+	initOnce = sync.Once{}
 }
 
 // Reset clears the service (useful for testing)
@@ -994,7 +1264,7 @@ func DeleteKey(ctx context.Context, attrs *types.KeyAttributes) error {
 		return err
 	}
 
-	return b.DeleteKey(ctx, attrs)
+	return guardPackageDelete(ctx, attrs, func() error { return b.DeleteKey(ctx, attrs) })
 }
 
 // Certificate retrieves a certificate by key attributes.
@@ -1167,7 +1437,7 @@ func DeleteKeyByID(ctx context.Context, kid string) error {
 		return err
 	}
 
-	return b.DeleteKey(ctx, attrs)
+	return guardPackageDelete(ctx, attrs, func() error { return b.DeleteKey(ctx, attrs) })
 }
 
 // ListKeys lists all keys across all backends or from a specific backend

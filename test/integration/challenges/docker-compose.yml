@@ -35,7 +35,8 @@ services:
       dockerfile: Dockerfile
       secrets:
         - gomodauth
-    image: go-xkms-integration:${XKMS_IMAGE_TAG:-latest}
+        - apt_proxy
+    image: go-xkms-integration-acme-server:${XKMS_IMAGE_TAG:-latest}
     volumes:
       - acme-data:/data
     environment:
@@ -62,7 +63,8 @@ services:
       dockerfile: Dockerfile
       secrets:
         - gomodauth
-    image: go-xkms-integration:${XKMS_IMAGE_TAG:-latest}
+        - apt_proxy
+    image: go-xkms-integration-test:${XKMS_IMAGE_TAG:-latest}
     depends_on:
       acme-server:
         condition: service_healthy
@@ -71,8 +73,11 @@ services:
       # acme-server has already generated /data/acme-tls/acme.crt by the time
       # it reports healthy.
       - acme-data:/data:ro
+    # Bound go test to 4 CPUs: the hosted runner has 4 (issue #2559).
+    cpus: 4
     environment:
       - CGO_ENABLED=1
+      - GOMAXPROCS=${GOMAXPROCS:-4}
       - ACME_SERVER_URL=https://acme-server:8443
       # Trust the acme-server listener's self-signed certificate explicitly
       # (test/integration/challenges/helpers.go's GetTLSConfig already reads
@@ -97,3 +102,7 @@ volumes:
 secrets:
   gomodauth:
     file: ../../../build/docker/devcontainer/gomodauth.env
+  # Ruling 888: the pool's LAN package caches as BuildKit secrets, which no
+  # layer and no history entry keeps; unset on a hosted runner, each is empty.
+  apt_proxy:
+    environment: DEVCACHE_APT_PROXY
