@@ -42,7 +42,7 @@ func TestKeyCustodyOfGeneratedKey(t *testing.T) {
 
 	custody, err := b.KeyCustody(context.Background(), attrs)
 	require.NoError(t, err)
-	require.Equal(t, types.KeyCustodyNonExportable, custody, "a token-generated EC key is sealed")
+	require.Equal(t, types.KeyCustodySoftwareNonExportable, custody, "a token-generated EC key is sealed, in SoftHSM's software")
 
 	// The same name under another algorithm resolves to another CKA_ID: the
 	// custody query does not vouch for a key by its name.
@@ -111,6 +111,27 @@ func TestKeyCustodyRequiresDisclosure(t *testing.T) {
 			require.Equal(t, types.KeyCustodyExportable, custody)
 		})
 	}
+}
+
+// TestKeyCustodyNeedsHardwareSlot is the second finding of #3119: the four
+// custody attributes are API restrictions a software token sets too, so a
+// sealed key is non-exportable in hardware only on a slot the module flags
+// CKF_HW_SLOT.
+func TestKeyCustodyNeedsHardwareSlot(t *testing.T) {
+	require.Equal(t, types.KeyCustodyNonExportable, custodyOnSlot(types.KeyCustodyNonExportable, pkcs11.CKF_HW_SLOT|pkcs11.CKF_TOKEN_PRESENT))
+	require.Equal(t, types.KeyCustodySoftwareNonExportable, custodyOnSlot(types.KeyCustodyNonExportable, pkcs11.CKF_TOKEN_PRESENT))
+	require.Equal(t, types.KeyCustodyExportable, custodyOnSlot(types.KeyCustodyExportable, pkcs11.CKF_HW_SLOT))
+	require.Equal(t, types.KeyCustodyExportable, custodyOnSlot(types.KeyCustodyExportable, 0))
+
+	// SoftHSM's slot carries no CKF_HW_SLOT: its sealed key is software.
+	b := newProvisionedBackend(t, "custody-hw")
+	attrs := provisionDerivableECKey(t, b, "custody-hw-p256", elliptic.P256())
+	info, err := b.p11ctx.GetSlotInfo(b.Pool().SlotID())
+	require.NoError(t, err)
+	require.Zero(t, info.Flags&pkcs11.CKF_HW_SLOT)
+	custody, err := b.KeyCustody(context.Background(), attrs)
+	require.NoError(t, err)
+	require.Equal(t, types.KeyCustodySoftwareNonExportable, custody)
 }
 
 // TestKeyCustodyOfOnceReadableKey is the P1 review finding on #3111: a key
@@ -211,7 +232,7 @@ func TestOneTokenForCustodyECDHAndDelete(t *testing.T) {
 
 	custody, err := b.KeyCustody(context.Background(), attrs)
 	require.NoError(t, err)
-	require.Equal(t, types.KeyCustodyNonExportable, custody)
+	require.Equal(t, types.KeyCustodySoftwareNonExportable, custody)
 
 	derive := func() ([]byte, error) {
 		peer, err := ecdh.P256().GenerateKey(rand.Reader)

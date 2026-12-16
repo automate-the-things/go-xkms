@@ -382,7 +382,9 @@ func NewBackendManifestKey(ctx context.Context, ka types.KeyAgreementProvider, a
 // algorithm), so the answer is about the key the manifest key computes
 // with and destroys. Only an explicit non-exportable answer is accepted: a
 // backend that reports no custody, or cannot tell (an attribute the token
-// does not disclose), gives no evidence and the key is refused.
+// does not disclose), gives no evidence and the key is refused, and a key
+// sealed in software (a software PKCS#11 token, whose Capabilities still
+// read hardware-backed) is refused as not hardware-backed.
 func checkCustody(ctx context.Context, ka types.KeyAgreementProvider, attrs *types.KeyAttributes) error {
 	cn := attrs.CN
 	cr, ok := ka.(types.KeyCustodyReporter)
@@ -398,6 +400,8 @@ func checkCustody(ctx context.Context, ka types.KeyAgreementProvider, attrs *typ
 		return nil
 	case types.KeyCustodyExportable:
 		return fmt.Errorf("%w: backend reports key %q exportable", ErrManifestKeyExportable, cn)
+	case types.KeyCustodySoftwareNonExportable:
+		return fmt.Errorf("%w: backend %q holds key %q in software", ErrNotHardwareBacked, ka.Type(), cn)
 	}
 	return fmt.Errorf("%w: backend reports key %q custody %v", ErrCustodyUnknown, cn, custody)
 }
