@@ -77,8 +77,8 @@ const (
 )
 
 // endorsementKinds is the set of kinds an Appraiser without a format
-// registry takes. With one (WithFormats), ak-root and ek-root come from the
-// registry's entries instead, as the trust-root purposes of the formats that
+// registry takes. With one (WithFormats), ak-root, ek-root and android-root
+// come from the registry's entries instead, as the trust-root purposes of the formats that
 // name them.
 var endorsementKinds = map[EndorsementKind]bool{
 	EndorsementReferenceSigner: true,
@@ -88,10 +88,10 @@ var endorsementKinds = map[EndorsementKind]bool{
 }
 
 // fixedEndorsementKinds are the kinds no registered evidence format names:
-// reference-signer anchors reference values, not evidence, and android-root
-// anchors the Android key attestation the Appraiser checks itself. Their
-// stored records keep working whatever the registry holds.
-var fixedEndorsementKinds = []EndorsementKind{EndorsementReferenceSigner, EndorsementAndroidRoot}
+// reference-signer anchors reference values, not evidence. Every other
+// kind, android-root included, is taken only while a registered format
+// names it as a trust-root purpose.
+var fixedEndorsementKinds = []EndorsementKind{EndorsementReferenceSigner}
 
 // kindsOf returns the endorsement kinds formats' entries name, with the
 // fixed ones.
@@ -508,8 +508,7 @@ type Appraiser struct {
 }
 
 // WithFormats takes the endorsement kinds from the attestation format
-// registry: the trust-root purposes its entries name, with reference-signer
-// and android-root.
+// registry: the trust-root purposes its entries name, with reference-signer.
 func WithFormats(formats *format.Registry) Option {
 	return func(a *Appraiser) {
 		if formats != nil {
