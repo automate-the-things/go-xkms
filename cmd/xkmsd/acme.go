@@ -270,8 +270,12 @@ func startACMEServer(srv *server.Server, cfg *config.Config, logger *slog.Logger
 	// Create the storage factory for ACME accounts/orders/authorizations.
 	// ACME entities persist through the server's datastore: the DAOs come
 	// from its go-qrdb DAO factory, so ACME state lives in the same
-	// configured engine as the rest of xkmsd.
-	storageFactory, err := acmeobjstore.NewFactory(ds.DAOFactory())
+	// configured engine as the rest of xkmsd. The factory is tenant-aware:
+	// tenant records and each tenant's external account bindings live under
+	// that tenant, and the admin service and new-account share this factory,
+	// so a binding an admin creates for a tenant is read from that tenant's
+	// store and the tenant's signing CA is found at order time.
+	storageFactory, err := acmeobjstore.NewTenantAwareFactory(ds.DAOFactory())
 	if err != nil {
 		return nil, &acmeInitError{Stage: "create storage factory", Err: err}
 	}
