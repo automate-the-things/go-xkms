@@ -203,6 +203,12 @@ func (r *Releaser) ReleaseKey(ctx context.Context, req Request) (*Release, error
 	return rel, nil
 }
 
+// notReleaseTargets are the hardware classes whose evidence never releases a
+// key, whatever a release condition lists (docs/attested-key-release/
+// engineering.md §2): trustzone evidence -- dice, Android key attestation --
+// attests a device key, not a workload a key could be released to.
+var notReleaseTargets = map[string]bool{"trustzone": true}
+
 // judge returns the bound public key when a meets rec's release
 // condition at now, or the refusal reason and detail.
 func (r *Releaser) judge(rec *keypolicy.Record, a Appraisal, now time.Time) (*ecdh.PublicKey, Reason, string) {
@@ -222,6 +228,9 @@ func (r *Releaser) judge(rec *keypolicy.Record, a Appraisal, now time.Time) (*ec
 	class, ok := r.registry.Class(a.Format())
 	if !ok {
 		return nil, ReasonUnknownFormat, string(a.Format())
+	}
+	if notReleaseTargets[class] {
+		return nil, ReasonPlatformClass, class + " is not a release target"
 	}
 	if !slices.Contains(cond.PlatformClasses, class) {
 		return nil, ReasonPlatformClass, class
