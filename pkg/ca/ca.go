@@ -442,6 +442,9 @@ func caConfigToMultiIdentity(cfg *CAConfig, keyAttrs *types.KeyAttributes) *Mult
 			KeyType:            types.ParseKeyTypeString(keyAttrs.KeyType.String()),
 			Custody:            keyAttrs.Custody,
 		}
+		if keyAttrs.TPMAttributes != nil {
+			keyConfig.TPMPersistentHandle = uint32(keyAttrs.TPMAttributes.PersistentHandle)
+		}
 		if keyAttrs.ECCAttributes != nil {
 			keyConfig.ECCConfig = &types.ECCConfig{
 				Curve: types.EllipticCurve(types.CurveName(keyAttrs.ECCAttributes.Curve)),

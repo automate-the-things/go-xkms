@@ -101,4 +101,18 @@ var (
 	// must supply Keys explicitly -- e.g. pkg/server's tpm2 DAO factory, or
 	// an SDK/library caller's datastore handle.
 	ErrKeysRequired = errors.New("tpm2: key store is required")
+
+	// ErrPersistentHandleOccupied indicates GenerateKey was asked to keep a
+	// key at a persistent handle that already holds an object. The existing
+	// object is never evicted or overwritten.
+	ErrPersistentHandleOccupied = errors.New("tpm2: persistent handle already occupied")
+
+	// ErrPersistentKeyMismatch indicates the object at a persistent handle is
+	// not a signing key of the algorithm and size the key attributes name.
+	ErrPersistentKeyMismatch = errors.New("tpm2: persistent handle holds a different key")
+
+	// ErrPersistentHandleTenant indicates a tenant-scoped key asked for a
+	// persistent handle. Persistent handles are a TPM-wide namespace, so only
+	// system keys may use them.
+	ErrPersistentHandleTenant = errors.New("tpm2: persistent handles are reserved for system keys")
 )

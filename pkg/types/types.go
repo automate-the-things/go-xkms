@@ -90,6 +90,11 @@ var (
 	// ErrInvalidPermanentIdentifier is returned when an invalid permanent identifier is provided.
 	ErrInvalidPermanentIdentifier = errors.New("invalid permanent identifier")
 
+	// ErrInvalidTPMPersistentHandle is returned when a key names a TPM
+	// persistent handle outside the owner hierarchy's range, or names one
+	// while its key is not held in the TPM.
+	ErrInvalidTPMPersistentHandle = errors.New("invalid TPM persistent handle")
+
 	// ErrEnclaveUnavailable is returned when a non-empty password cannot get
 	// its locked buffer: the process locked-memory budget refuses it, or the
 	// kernel will not lock the pages (RLIMIT_MEMLOCK). Callers MUST
@@ -828,6 +833,13 @@ type TPMAttributes struct {
 
 	// HandleType specifies the type of TPM handle
 	HandleType tpm2.TPMHT
+
+	// PersistentHandle, when not zero, is the owner-hierarchy persistent
+	// handle a key is kept at besides its blobs: the TPM backend persists
+	// the key there when it creates it, and finds and signs with it there
+	// after the blobs are lost. Handle is the object's current handle and
+	// may be transient; this one is fixed by configuration.
+	PersistentHandle tpm2.TPMHandle
 
 	// Hierarchy specifies the TPM hierarchy (owner, endorsement, platform)
 	Hierarchy tpm2.TPMHandle
@@ -3807,7 +3819,20 @@ type KeyConfig struct {
 	// Custody is "local" (the default) or "external": a key held by a
 	// remote service, adopted again by name after its record is lost.
 	Custody KeyCustodyMode `yaml:"custody,omitempty" json:"custody,omitempty" mapstructure:"custody"`
+	// TPMPersistentHandle, when not zero, keeps a TPM key at this
+	// owner-hierarchy persistent handle (0x81000000-0x817FFFFF) as well as in
+	// its blobs, so the key outlives a wipe of the data directory. Only a key
+	// with store tpm2 may name one.
+	TPMPersistentHandle uint32 `yaml:"tpm-persistent-handle,omitempty" json:"tpm-persistent-handle,omitempty" mapstructure:"tpm-persistent-handle"`
 }
+
+// Owner-hierarchy persistent handles (TCG "Registry of Reserved TPM 2.0
+// Handles and Localities", section 2.3.1): the range a TPM key named by
+// KeyConfig.TPMPersistentHandle may take.
+const (
+	TPMOwnerPersistentFirst uint32 = 0x81000000
+	TPMOwnerPersistentLast  uint32 = 0x817FFFFF
+)
 
 // KeySerializer provides key serialization capabilities
 type KeySerializer interface {
@@ -3828,6 +3853,15 @@ func KeyAttributesFromConfig(ctx context.Context, config *KeyConfig) (*KeyAttrib
 	case "", KeyCustodyModeLocal, KeyCustodyModeExternal:
 	default:
 		return nil, &errs.Message{Msg: fmt.Sprintf("key custody %q is neither %q nor %q", config.Custody, KeyCustodyModeLocal, KeyCustodyModeExternal)}
+	}
+
+	if h := config.TPMPersistentHandle; h != 0 {
+		if h < TPMOwnerPersistentFirst || h > TPMOwnerPersistentLast {
+			return nil, &errs.Detail{Err: ErrInvalidTPMPersistentHandle, Detail: fmt.Sprintf("%#x is outside the owner persistent range %#x-%#x", h, TPMOwnerPersistentFirst, TPMOwnerPersistentLast)}
+		}
+		if config.StoreType != StoreTPM2 {
+			return nil, &errs.Detail{Err: ErrInvalidTPMPersistentHandle, Detail: fmt.Sprintf("%#x names a handle for a key in store %q, not %q", h, config.StoreType, StoreTPM2)}
+		}
 	}
 
 	keyAlgo, err := ParseKeyAlgorithm(string(config.KeyAlgorithm))
@@ -3860,6 +3894,9 @@ func KeyAttributesFromConfig(ctx context.Context, config *KeyConfig) (*KeyAttrib
 		StoreType:          storeType,
 		KeyType:            ParseKeyType(string(config.KeyType)),
 		Custody:            config.Custody,
+	}
+	if config.TPMPersistentHandle != 0 {
+		attrs.TPMAttributes = &TPMAttributes{PersistentHandle: tpm2.TPMHandle(config.TPMPersistentHandle)}
 	}
 
 	// Wire password from config so software (PKCS#8) backends write

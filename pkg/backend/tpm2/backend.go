@@ -280,16 +280,36 @@ func (b *Backend) GenerateKey(ctx context.Context, attrs *types.KeyAttributes) (
 	attrs.StoreType = types.StoreTPM2
 	applyDefaultTPMPolicy(attrs)
 
+	// A key kept at a persistent handle is a system key, and the handle
+	// must be free: an occupied handle is refused, never overwritten.
+	handle := persistentHandle(attrs)
+	if handle != 0 {
+		if err := refusePersistentTenant(attrs); err != nil {
+			return nil, err
+		}
+	}
+
 	scope, err := b.scope(ctx, attrs.TenantID)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { err = errors.Join(err, scope.close()) }()
 
+	if handle != 0 {
+		if err := persistentHandleFree(scope.tpm, handle); err != nil {
+			return nil, err
+		}
+	}
+
 	bound := scope.bind(attrs)
 	pub, err := createKey(scope.tpm, bound, scope.keys)
 	if err != nil {
 		return nil, err
+	}
+	if handle != 0 {
+		if err := persistKey(scope, bound, handle); err != nil {
+			return nil, err
+		}
 	}
 	if err := b.recordKey(ctx, scope, bound); err != nil {
 		return nil, err
@@ -356,6 +376,27 @@ func (b *Backend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypt
 
 	if attrs == nil {
 		return nil, ErrInvalidKeyAttributes
+	}
+
+	// A key kept at a persistent handle is read from the TPM itself, so it
+	// is found after its blobs are gone (a wiped data directory).
+	if handle := persistentHandle(attrs); handle != 0 {
+		if err := refusePersistentTenant(attrs); err != nil {
+			return nil, err
+		}
+		if attrs.Parent == nil {
+			attrs.Parent = b.srkAttrs
+		}
+		attrs.StoreType = types.StoreTPM2
+		pubKey, err := b.persistentPublicKey(attrs, handle)
+		if err != nil {
+			return nil, err
+		}
+		return &tpm2Signer{
+			backend:   b,
+			attrs:     attrs,
+			publicKey: pubKey,
+		}, nil
 	}
 
 	keys, err := b.keyStore(attrs.TenantID)
