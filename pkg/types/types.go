@@ -2495,8 +2495,8 @@ const (
 
 	// KeyCustodyNonExportable is an explicit answer that the private half
 	// cannot leave the backend and never could, and that the backend holds
-	// it in hardware it has evidence of (for PKCS#11, a slot the module
-	// flags CKF_HW_SLOT).
+	// it in hardware it has evidence of (for PKCS#11, the module stating
+	// the device performs the key's mechanism, CKF_HW).
 	KeyCustodyNonExportable
 
 	// KeyCustodySoftwareNonExportable is an explicit answer that the
