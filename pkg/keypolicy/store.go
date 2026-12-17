@@ -15,6 +15,7 @@ package keypolicy
 
 import (
 	"context"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -106,6 +107,37 @@ func validSegment(s string) bool {
 	return s != "" && s != "." && s != ".." && !strings.ContainsAny(s, "/\x00")
 }
 
+
+// validRelease refuses a record whose policy carries a release condition
+// that could never release the key: a write stores only a condition the
+// release path accepts, so a rejected write leaves the stored record as it
+// was. A nil condition is valid: it releases nothing.
+func validRelease(rec *Record) error {
+	if rec.Policy == nil || rec.Policy.Release == nil {
+		return nil
+	}
+	return rec.Policy.Release.Validate()
+}
+
+
+// validReleaseChange is validRelease for a swap: a next record that carries
+// the expected record's condition unchanged is not refused, so a write that
+// only claims, revokes or deletes the key still reaches a record stored
+// before conditions were checked at write.
+func validReleaseChange(expected, next *Record) error {
+	if expected != nil && reflect.DeepEqual(releaseOf(expected), releaseOf(next)) {
+		return nil
+	}
+	return validRelease(next)
+}
+
+func releaseOf(rec *Record) *ReleaseCondition {
+	if rec.Policy == nil {
+		return nil
+	}
+	return rec.Policy.Release
+}
+
 // Load returns the record of keyID in backend for tenant. A key with no
 // stored record has the implicit one (Implicit), and found reports false.
 func (s *Store) Load(ctx context.Context, tenant, backend, keyID string) (rec *Record, found bool, err error) {
@@ -132,6 +164,9 @@ func (s *Store) Put(ctx context.Context, tenant string, rec *Record) error {
 	if err != nil {
 		return err
 	}
+	if err := validRelease(rec); err != nil {
+		return err
+	}
 	if err := s.records.Save(ctx, &Entity{Name: name, Record: *rec}); err != nil {
 		return &StoreError{Op: "put", Key: name, Err: err}
 	}
@@ -149,6 +184,9 @@ func (s *Store) CompareAndPut(ctx context.Context, tenant string, expected, next
 	}
 	name, err := recordName(tenant, next.Backend, next.KeyID)
 	if err != nil {
+		return false, err
+	}
+	if err := validReleaseChange(expected, next); err != nil {
 		return false, err
 	}
 	if expected == nil {

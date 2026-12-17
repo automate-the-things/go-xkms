@@ -58,6 +58,104 @@ func TestReleaseConditionRoundTripsThroughStore(t *testing.T) {
 	assert.Equal(t, 1, count, "the condition adds no second record")
 }
 
+
+// A policy write refuses a release condition the release path would refuse,
+// so a stored policy never leaves its key unavailable; a refused
+// replacement leaves the stored record as it was.
+func TestReleaseCondition_InvalidConditionRefusedAtWrite(t *testing.T) {
+	invalid := map[string]func(c *ReleaseCondition){
+		"virtual without boundary": func(c *ReleaseCondition) { c.MinRootClass = claims.RootVirtual },
+		"virtual with repeated boundary": func(c *ReleaseCondition) {
+			c.MinRootClass = claims.RootVirtual
+			c.VTPMBoundaries = []string{claims.BoundaryHypervisor, claims.BoundaryHypervisor}
+		},
+		"zero max age": func(c *ReleaseCondition) { c.MaxEvidenceAgeSeconds = 0 },
+	}
+	for name, mutate := range invalid {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			s, raw := newTestStore(t)
+
+			bad := validCondition()
+			mutate(bad)
+			badRec := Implicit("k", "software")
+			badRec.Policy = &Policy{Version: 2, Release: bad}
+
+			// No record yet: neither write stores the invalid one.
+			requireInvalidWrite(t, s.Put(ctx, "acme", badRec))
+			swapped, err := s.CompareAndPut(ctx, "acme", nil, badRec)
+			requireInvalidWrite(t, err)
+			assert.False(t, swapped)
+			count, err := raw.Count(ctx)
+			require.NoError(t, err)
+			assert.Zero(t, count, "a refused write stores nothing")
+
+			// A stored record survives a refused replacement by either write.
+			good := Implicit("k", "software")
+			good.Policy = &Policy{Version: 1, Release: validCondition()}
+			require.NoError(t, s.Put(ctx, "acme", good))
+
+			requireInvalidWrite(t, s.Put(ctx, "acme", badRec))
+			swapped, err = s.CompareAndPut(ctx, "acme", good, badRec)
+			requireInvalidWrite(t, err)
+			assert.False(t, swapped)
+
+			got, found, err := s.Load(ctx, "acme", "software", "k")
+			require.NoError(t, err)
+			require.True(t, found)
+			assert.Equal(t, good.Policy, got.Policy, "the previous record is kept")
+		})
+	}
+}
+
+// A policy with no release condition is still written: it releases nothing.
+func TestReleaseCondition_NilConditionWrites(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newTestStore(t)
+	rec := Implicit("k", "software")
+	rec.Policy = &Policy{Version: 1}
+	require.NoError(t, s.Put(ctx, "acme", rec))
+	swapped, err := s.CompareAndPut(ctx, "acme", nil, Implicit("k2", "software"))
+	require.NoError(t, err)
+	assert.True(t, swapped)
+}
+
+
+// A record stored before conditions were checked at write can still be
+// swapped by a write that leaves its condition as it is (a claim, a
+// revocation), but not by one that keeps it invalid while changing it.
+func TestReleaseCondition_UnchangedConditionSwaps(t *testing.T) {
+	ctx := context.Background()
+	s, raw := newTestStore(t)
+
+	bad := validCondition()
+	bad.MinRootClass = claims.RootVirtual
+	old := Implicit("k", "software")
+	old.Policy = &Policy{Version: 1, Release: bad}
+	name, err := recordName("acme", "software", "k")
+	require.NoError(t, err)
+	require.NoError(t, raw.Save(ctx, &Entity{Name: name, Record: *old}))
+
+	next := old.Clone()
+	next.Status = StatusDisabled
+	swapped, err := s.CompareAndPut(ctx, "acme", old, next)
+	require.NoError(t, err)
+	assert.True(t, swapped, "a write that keeps the condition reaches the old record")
+
+	changed := next.Clone()
+	changed.Policy.Release.VTPMBoundaries = []string{claims.BoundaryHypervisor, claims.BoundaryHypervisor}
+	swapped, err = s.CompareAndPut(ctx, "acme", next, changed)
+	requireInvalidWrite(t, err)
+	assert.False(t, swapped)
+}
+
+func requireInvalidWrite(t *testing.T, err error) {
+	t.Helper()
+	var invalid *InvalidReleaseConditionError
+	require.True(t, errors.As(err, &invalid), "got %v", err)
+	assert.NotEmpty(t, invalid.Reason)
+}
+
 func TestReleaseConditionMaxEvidenceAge(t *testing.T) {
 	assert.Equal(t, 5*time.Minute, validCondition().MaxEvidenceAge())
 }
