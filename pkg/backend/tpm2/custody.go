@@ -51,14 +51,21 @@ type transportProvenance interface {
 // simulator address, holds it in software. Any other TPM (a caller-supplied
 // transport such as a tenant vTPM's, whose Config copies the physical TPM's,
 // or one without a Config) has no known provenance and is refused.
+// loadedInSoftware reports whether the TPM t, which loaded a key, holds it
+// in software. A TPM on the simulator, or configured for the simulator or a
+// TCP simulator address, holds it in software. Any other TPM has no known
+// provenance and is refused with ErrCustodyProvenance: a TPM character
+// device is no evidence of hardware, since a VM backed by a software TPM
+// exposes an ordinary /dev/tpm0 or /dev/tpmrm0 to its guest, and opening the
+// path proves nothing about what answers on it. Hardware custody needs
+// trusted evidence of the connected TPM's hardware provenance (an endorsement
+// key certified by a TPM manufacturer, proven held by this TPM), which this
+// backend does not gather, so no TPM is reported as holding a key in
+// hardware. A caller-supplied transport (a tenant vTPM's, whose Config copies
+// the physical TPM's) and a TPM without a Config are refused alike.
 func loadedInSoftware(t pkgtpm2.TrustedPlatformModule) (bool, error) {
-	if p, ok := t.(transportProvenance); ok {
-		if p.Simulated() {
-			return true, nil
-		}
-		if p.OnDevice() {
-			return false, nil
-		}
+	if p, ok := t.(transportProvenance); ok && p.Simulated() {
+		return true, nil
 	}
 	if cfg := t.Config(); cfg != nil && (cfg.UseSimulator || cfg.CommandAddress != "") {
 		return true, nil
@@ -87,9 +94,10 @@ func namesPersistentHandle(attrs *types.KeyAttributes) bool {
 //
 // Hardware custody is judged from the TPM that loaded the object (the
 // tenant scope's, which may be a vTPM, not the backend's own): a TPM on the
-// simulator answers KeyCustodySoftwareNonExportable for a sealed key, and a
-// TPM of unknown provenance is refused with ErrCustodyProvenance (see
-// loadedInSoftware). Attributes naming a persistent handle are refused with
+// simulator answers KeyCustodySoftwareNonExportable for a sealed key, and
+// any other TPM, one opened on a TPM device included, has no trusted
+// evidence of hardware provenance and is refused with ErrCustodyProvenance
+// (see loadedInSoftware). Attributes naming a persistent handle are refused with
 // ErrCustodyPersistentHandle: DeleteKey would evict that handle, not the
 // object loaded from the blobs.
 func (b *Backend) KeyCustody(ctx context.Context, attrs *types.KeyAttributes) (_ types.KeyCustody, err error) {

@@ -103,8 +103,9 @@ func (t transportTPM) OnDevice() bool  { return t.onDevice }
 func (t transportTPM) Simulated() bool { return t.simulated }
 
 // TestLoadedInSoftware: custody follows the TPM that loaded the key, never
-// the outer backend's config; only a TPM opened on a device is hardware,
-// and a TPM of unknown provenance is refused (#3131).
+// the outer backend's config; a simulator is software, and any other TPM,
+// one opened on a device included, has no trusted provenance and is
+// refused (#3131, #3216).
 func TestLoadedInSoftware(t *testing.T) {
 	device := &pkgtpm2.Config{Device: "/dev/tpmrm0"}
 	for _, tc := range []struct {
@@ -113,7 +114,9 @@ func TestLoadedInSoftware(t *testing.T) {
 		software bool
 		err      error
 	}{
-		{"opened on a device", transportTPM{configTPM: configTPM{config: device}, onDevice: true}, false, nil},
+		// A TPM device file is no evidence of hardware: a VM on a software
+		// TPM exposes an ordinary /dev/tpmrm0 (#3216).
+		{"opened on a device", transportTPM{configTPM: configTPM{config: device}, onDevice: true}, false, ErrCustodyProvenance},
 		{"on the simulator", transportTPM{configTPM: configTPM{config: device}, simulated: true}, true, nil},
 		{"simulator reused without a backend config", transportTPM{configTPM: configTPM{config: &pkgtpm2.Config{UseSimulator: true}}}, true, nil},
 		{"TCP simulator", configTPM{config: &pkgtpm2.Config{CommandAddress: "127.0.0.1:2321"}}, true, nil},
