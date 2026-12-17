@@ -30,6 +30,7 @@ import (
 //
 //   - adminRoute(method, path, resource, action, serve)
 //   - adminPermissionRoute(method, path, permission, serve)
+//   - tenantRoute(method, path, resource, action, serve)
 //   - tenantPermissionRoute(method, path, permission, serve)
 //   - tenantReachRoute(method, path, resource, action, cross, serve)
 //
@@ -45,6 +46,7 @@ import (
 var authzSeams = []authzscan.Seam{
 	{Method: "adminRoute", Args: 5, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{4}},
 	{Method: "adminPermissionRoute", Args: 4, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{3}},
+	{Method: "tenantRoute", Args: 5, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{4}},
 	{Method: "tenantPermissionRoute", Args: 4, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{3}},
 	{Method: "tenantReachRoute", Args: 6, ResourceArg: 4, Permission: true, Bare: true, LabelArgs: []int{5}},
 }
@@ -58,10 +60,12 @@ var authzSeams = []authzscan.Seam{
 // retyped, repointed, or swapped for a different one. It is the ACME admin
 // counterpart of pkg/api/grpc's goldenRPCPermissions.
 var goldenAdminPermissions = map[string]string{
-	"ApproveTenantEndorsement":         "acme_eab:create",
+	"ApproveTenantEndorsement":         "acme_endorsements:approve",
 	"CreateTenantEAB":                  "acme_eab:create",
 	"CreateTenantIntermediateCA":       "ca:create",
 	"CreateTenantRole":                 "roles:create",
+	"DefineTenantDeviceConfiguration":  "acme_device_configurations:configure",
+	"DeleteTenantDeviceConfiguration":  "acme_device_configurations:configure",
 	"CreateTenantRootCA":               "ca:create",
 	"CreateTenantUser":                 "users:create",
 	"DeleteTenantEAB":                  "acme_eab:delete",

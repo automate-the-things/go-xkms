@@ -377,6 +377,12 @@ var (
 	// ErrEnrollDeviceFailed is the sentinel error "failed to enroll device".
 	ErrEnrollDeviceFailed = errors.New("failed to enroll device")
 
+	// ErrCompleteEnrollmentFailed is the sentinel error "failed to complete device enrollment".
+	ErrCompleteEnrollmentFailed = errors.New("failed to complete device enrollment")
+
+	// ErrReadActivatedSecretFailed is the sentinel error "failed to read activated secret file".
+	ErrReadActivatedSecretFailed = errors.New("failed to read activated secret file")
+
 	// ErrExportKeyFailed is the sentinel error "failed to export key".
 	ErrExportKeyFailed = errors.New("failed to export key")
 
@@ -1365,6 +1371,11 @@ var (
 	// ErrReadReferenceValuesFailed is the sentinel error "failed to read the
 	// signed reference values".
 	ErrReadReferenceValuesFailed = errors.New("failed to read the signed reference values")
+
+	// ErrTPMPolicyUpdateNeedsSignedBranch is returned when "tpm policy
+	// update" lacks --branch or --reference-values: a policy is updated only
+	// one named branch at a time, from a signed CoRIM, never by live capture.
+	ErrTPMPolicyUpdateNeedsSignedBranch = errors.New("--branch and --reference-values go together: a TPM policy branch is updated only from a signed CoRIM")
 
 	// ErrRevokeTPMPolicyFailed is the sentinel error "failed to revoke TPM policy".
 	ErrRevokeTPMPolicyFailed = errors.New("failed to revoke TPM policy")

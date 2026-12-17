@@ -30,9 +30,8 @@ var allowedQRDBPkgTestImports = map[string][]string{}
 // goXKMSNestedModules are the directories holding their own go.mod that are
 // still go-xkms modules and so are walked.
 var goXKMSNestedModules = map[string]bool{
-	"sdk/go":      true,
-	"xkey":        true,
-	"web/desktop": true,
+	"sdk/go": true,
+	"xkey":   true,
 }
 
 func TestNoTestImportsQRDBPkg(t *testing.T) {

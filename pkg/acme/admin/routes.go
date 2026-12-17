@@ -117,7 +117,17 @@ func adminPermissionRoute(method, path string, perm qrdbsdk.Permission, serve fu
 }
 
 // tenantRoute declares a route under /api/v1/tenants gated on
-// resource:action.
+// resource:action: an xkms-owned pair go-qrdb's SDK has no constant for
+// (acme_endorsements:approve, acme_device_configurations:configure).
+func tenantRoute(method, path, resource, action string, serve func(*TenantHandlers, http.ResponseWriter, *http.Request)) route[*TenantHandlers] {
+	return route[*TenantHandlers]{
+		method: method,
+		path:   path,
+		grant:  grant{perm: qrdbsdk.Permission(resource + ":" + action)},
+		serve:  serve,
+	}
+}
+
 // tenantPermissionRoute declares a route under /api/v1/tenants gated on one
 // whole qrdb permission: a go-qrdb constant such as qrdbsdk.PermissionUsersList,
 // so the gate names go-qrdb's own vocabulary rather than an xkms
@@ -204,9 +214,20 @@ func tenantRoutes() []route[*TenantHandlers] {
 		tenantPermissionRoute("DELETE", "/{id}/eab/{kid}", qrdbsdk.PermissionACMEEABDelete, (*TenantHandlers).DeleteTenantEAB),
 
 		// Device endorsement approval (endorse-01, #2616): an admin approves
-		// the request a device shows in its QR code. Gated on the endorser
-		// authority above until go-qrdb ships the endorse permission.
-		tenantPermissionRoute("POST", "/{id}/endorsements", qrdbsdk.PermissionACMEEABCreate, (*TenantHandlers).ApproveTenantEndorsement),
+		// the request a device shows in its QR code, or accepts a bootstrapped
+		// node's EK TOFU. Gated on the endorse permission,
+		// acme_endorsements:approve, which xkms registers in go-qrdb's
+		// registry (pkg/apimodule endorsementPermissions); acme_eab:create
+		// does not reach it.
+		tenantRoute("POST", "/{id}/endorsements", auth.ResourceACMEEndorsements, auth.ActionApprove, (*TenantHandlers).ApproveTenantEndorsement),
+
+		// Device configurations (enroll-01, #2615): an admin defines the
+		// configuration a device downloads once enroll-01 matched its EK and
+		// MAC, or deletes it. Gated on the configure-devices permission,
+		// acme_device_configurations:configure, which xkms registers in
+		// go-qrdb's registry (pkg/apimodule deviceConfigurationPermissions).
+		tenantRoute("POST", "/{id}/device-configurations", auth.ResourceACMEDeviceConfigurations, auth.ActionConfigure, (*TenantHandlers).DefineTenantDeviceConfiguration),
+		tenantRoute("DELETE", "/{id}/device-configurations/{configId}", auth.ResourceACMEDeviceConfigurations, auth.ActionConfigure, (*TenantHandlers).DeleteTenantDeviceConfiguration),
 
 		// Tenant role management. go-qrdb owns the roles:* vocabulary, so
 		// these gates name its constants (row #2610).

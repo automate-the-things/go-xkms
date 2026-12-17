@@ -183,6 +183,18 @@ const (
 	ResourceACMEOrders   = "acme_orders"
 	ResourceACMEEAB      = "acme_eab"
 
+	// ResourceACMEEndorsements is the endorse-01 admin approval
+	// (pkg/acme/admin ApproveTenantEndorsement, go-xkms#2616): approving the
+	// endorsement request a device shows in its QR code, or accepting a
+	// bootstrapped node's EK trust-on-first-use, so the tenant's CA issues
+	// that EK a certificate naming the approving admin. Who may endorse is
+	// acme_endorsements:approve (ActionApprove), apart from acme_eab:create:
+	// minting an account binding is not endorsing a device. go-qrdb's
+	// canonical registry has no endorse permission, so xkms owns the name,
+	// registers it in go-qrdb's registry and declares its tenancy scope
+	// (pkg/apimodule/module_scopes.go); qrdbsdk.Authorizer checks it.
+	ResourceACMEEndorsements = "acme_endorsements"
+
 	// ResourceCA is certificate-authority hierarchy lifecycle: creating a
 	// root or intermediate CA, reading and listing the hierarchy, changing a
 	// CA's status, and selecting the default issuing CA. It is deliberately
@@ -263,6 +275,11 @@ const (
 	ActionShare = "share"
 	ActionSync  = "sync"
 
+	// ActionApprove records the caller's approval of a request another party
+	// made: acme_endorsements:approve is an admin's endorsement of the device
+	// whose endorse-01 request it approves (ResourceACMEEndorsements).
+	ActionApprove = "approve"
+
 	// ActionToken reads a credential's current access token
 	// (oidc_credentials:token). It is the secret-bearing read, distinct
 	// from oidc_credentials:get, which returns metadata only.
@@ -321,4 +338,21 @@ const (
 	// ActionChallenge issues a single-use challenge nonce the caller must
 	// answer (peer_attestation:challenge).
 	ActionChallenge = "challenge"
+)
+
+const (
+	// ResourceACMEDeviceConfigurations is the device configurations a tenant
+	// pre-defines for enroll-01 (pkg/acme/deviceconfig, go-xkms#2615): the
+	// device's MAC, its EK (public key or SHA-256) and the template it
+	// downloads once enroll-01 has matched its EK and MAC. Who may define or
+	// delete one is the configure-devices permission,
+	// acme_device_configurations:configure (ActionConfigure). go-qrdb
+	// (v0.58.7-alpha) has no such permission, so xkms owns the name, registers
+	// it in go-qrdb's registry and declares its tenancy scope
+	// (pkg/apimodule/module_scopes.go); qrdbsdk.Authorizer checks it.
+	ResourceACMEDeviceConfigurations = "acme_device_configurations"
+
+	// ActionConfigure defines or deletes a device's configuration
+	// (acme_device_configurations:configure).
+	ActionConfigure = "configure"
 )

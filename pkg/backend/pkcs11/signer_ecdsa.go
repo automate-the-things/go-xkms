@@ -24,7 +24,9 @@ import (
 	"io"
 	"math/big"
 
+	"github.com/jeremyhahn/go-xkms/internal/kmsprovenance"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 
 	"github.com/miekg/pkcs11"
 )
@@ -71,6 +73,18 @@ type pkcs11ECDSASigner struct {
 	privateHandle pkcs11.ObjectHandle
 	publicKey     *ecdsa.PublicKey
 	label         string
+}
+
+// KeyStore names the store that holds the key, the PKCS#11 token, so pkg/image
+// (image.KMSSigner) accepts this signer as a KMS key.
+func (s *pkcs11ECDSASigner) KeyStore() types.StoreType {
+	return types.StorePKCS11
+}
+
+// KMSKey returns the backend's proof of the store that holds the key,
+// with this signer as the one that signs (image.KMSSigner).
+func (s *pkcs11ECDSASigner) KMSKey() kmsprovenance.Key {
+	return kmsprovenance.New(s.KeyStore(), s)
 }
 
 // Compile-time interface check.

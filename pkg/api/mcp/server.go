@@ -277,6 +277,16 @@ var rpcMethods = map[string]rpcMethod{
 	"xkms.signOTAImage":            handlePermission(qrdbsdk.PermissionKeysSign, (*Server).handleSignOTAImage),
 	"xkms.exportOTAImagePublicKey": handlePermission(qrdbsdk.PermissionKeysGet, (*Server).handleExportOTAImagePublicKey),
 
+	// Paired devices (device-registry) in the caller's tenant: the device:*
+	// family, which go-qrdb grants to the tenant Admin and Owner roles.
+	"device.pair":   handle(auth.ResourceDevice, auth.ActionPair, (*Server).handlePairDevice),
+	"device.revoke": handle(auth.ResourceDevice, auth.ActionRevoke, (*Server).handleRevokeDevice),
+	// Unsharing withdraws what device:share granted, so it needs the same
+	// permission.
+	"device.share":   handle(auth.ResourceDevice, auth.ActionShare, (*Server).handleShareDevice),
+	"device.unshare": handle(auth.ResourceDevice, auth.ActionShare, (*Server).handleUnshareDevice),
+	"device.sync":    handle(auth.ResourceDevice, auth.ActionSync, (*Server).handleSyncDevices),
+
 	// Key versions: listing reads like listing keys; enabling and disabling
 	// versions is rotation lifecycle management; retiring destroys a
 	// version's key material, as deleting a key does.
@@ -386,11 +396,13 @@ var rpcMethods = map[string]rpcMethod{
 	"xkms.ca.is-revoked":  handlePermission(qrdbsdk.PermissionCertsRead, (*Server).handleIsRevoked),
 
 	// TCG certificate authority -- pkg/api/grpc/service_ca_tcg.go.
-	"xkms.ca.tcg.issue-ek":  handlePermission(qrdbsdk.PermissionCertsIssue, (*Server).handleIssueEKCertificate),
-	"xkms.ca.tcg.issue-ak":  handlePermission(qrdbsdk.PermissionCertsIssue, (*Server).handleIssueAKCertificate),
-	"xkms.ca.tcg.sign-csr":  handlePermission(qrdbsdk.PermissionCertsIssue, (*Server).handleSignTCGCSR),
-	"xkms.ca.tcg.enroll":    handlePermission(qrdbsdk.PermissionCertsIssue, (*Server).handleEnrollDevice),
-	"xkms.ca.tcg.issue-lak": handlePermission(qrdbsdk.PermissionCertsIssue, (*Server).handleIssueLAKCertificate),
+	"xkms.ca.tcg.issue-ek": handlePermission(qrdbsdk.PermissionCertsIssue, (*Server).handleIssueEKCertificate),
+	// Disabled by owner ruling 2026: the standalone AK certificate command issues without TPM-residency proof (#3013).
+	// "xkms.ca.tcg.issue-ak":        handlePermission(qrdbsdk.PermissionCertsIssue, (*Server).handleIssueAKCertificate),
+	"xkms.ca.tcg.sign-csr":        handlePermission(qrdbsdk.PermissionCertsIssue, (*Server).handleSignTCGCSR),
+	"xkms.ca.tcg.enroll":          handlePermission(qrdbsdk.PermissionCertsIssue, (*Server).handleEnrollDevice),
+	"xkms.ca.tcg.enroll-complete": handlePermission(qrdbsdk.PermissionCertsIssue, (*Server).handleCompleteDeviceEnrollment),
+	"xkms.ca.tcg.issue-lak":       handlePermission(qrdbsdk.PermissionCertsIssue, (*Server).handleIssueLAKCertificate),
 
 	// Trust bootstrap listener (go-xkms#632).
 	"bootstrap.showKeys": handle(auth.ResourceBootstrap, auth.ActionRead, (*Server).handleBootstrapShowKeys),

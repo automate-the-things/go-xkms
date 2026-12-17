@@ -20,12 +20,11 @@
 // why one process needs both).
 //
 // This package replaces test/integration/cactl (go-xkms#949): go-trusted-ca's
-// cactl binary no longer exists in this repository, and the ACME admin
-// plane it drove is served exclusively over REST by xkmsd today (see
-// docs/acme-issuance/api.md, "Transport adapters"). Every case here therefore runs a single
-// transport, REST, via "--acme-transport rest"; the former transport-matrix
-// coverage (gRPC/QUIC/MCP/Unix) is dropped, not adapted, because xkmsd does
-// not serve those transports (go-xkms#743 tracks wiring them).
+// cactl binary no longer exists in this repository. xkmsd serves the ACME
+// admin plane over REST, gRPC, QUIC and MCP (docs/acme-issuance/api.md,
+// "Transport adapters"), so every "xkmsctl acme" case runs once per entry
+// of XKMSCTL_ACME_TRANSPORTS (forEachACMETransport); the docker-compose
+// stack lists all four. Unix sockets are not exercised here.
 //
 // TENANT ROUTE OWNERSHIP (see cli_test.go's testCLITenantLifecycle doc
 // comment): xkmsd's core route table (pkg/api/rest/routes.go) is the one
@@ -37,7 +36,11 @@
 //
 // Environment variables:
 //   - XKMSCTL_BINARY: path to the xkmsctl binary (default: xkmsctl, resolved from PATH)
-//   - XKMSCTL_ACME_SERVER: ACME admin REST base URL (default: https://localhost:8443)
+//   - XKMSCTL_ACME_SERVER: ACME admin REST base URL (default: https://localhost:8443);
+//     the bootstrap TOFU CA fetch always uses it
+//   - XKMSCTL_ACME_TRANSPORTS: "name=address" entries, comma or space separated
+//     (e.g. "rest=https://xkmsd:8443 grpc=grpcs://xkmsd:9443"); each ACME case
+//     runs once per entry. Unset: one entry, XKMSCTL_ACME_TRANSPORT=XKMSCTL_ACME_SERVER
 //   - XKMSCTL_SERVER: xkmsd's own control-plane address, for "tenant" commands (default: https://localhost:8443)
 //   - XKMSCTL_TRANSPORT: transport for "tenant" commands (default: rest)
 //   - XKMSCTL_TLS_CERT / XKMSCTL_TLS_KEY / XKMSCTL_TLS_CA: mTLS client material.
@@ -55,7 +58,10 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strings"
+	"testing"
 	"time"
+	"unicode"
 
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
 )
@@ -109,6 +115,55 @@ func getEnvOrDefault(key, defaultValue string) string {
 		return v
 	}
 	return defaultValue
+}
+
+// acmeTarget is one ACME admin transport the suite drives: the name its
+// subtests carry and the --acme-server address that selects it.
+type acmeTarget struct {
+	Name    string
+	Address string
+}
+
+// acmeTargets returns the ACME admin transports to drive, from
+// XKMSCTL_ACME_TRANSPORTS: whitespace- or comma-separated name=address
+// entries, e.g. "rest=https://xkmsd:8443 grpc=grpcs://xkmsd:9443". Unset, it
+// is the one target XKMSCTL_ACME_SERVER/XKMSCTL_ACME_TRANSPORT name. A name
+// is also passed as --acme-transport, which routes an address without a
+// scheme, so it is one of rest, grpc, quic or mcp.
+func acmeTargets(cfg *xkmsctlConfig) ([]acmeTarget, error) {
+	spec := strings.TrimSpace(os.Getenv("XKMSCTL_ACME_TRANSPORTS"))
+	if spec == "" {
+		return []acmeTarget{{Name: cfg.ACMETransport, Address: cfg.ACMEServer}}, nil
+	}
+
+	var targets []acmeTarget
+	for _, entry := range strings.FieldsFunc(spec, func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) {
+		name, address, ok := strings.Cut(entry, "=")
+		if !ok || name == "" || address == "" {
+			return nil, fmt.Errorf("XKMSCTL_ACME_TRANSPORTS entry %q is not name=address", entry)
+		}
+		targets = append(targets, acmeTarget{Name: name, Address: address})
+	}
+	return targets, nil
+}
+
+// forEachACMETransport runs fn once per ACME admin transport (acmeTargets),
+// each as a subtest named after the transport with its own copy of cfg
+// pointed at that transport's address.
+func forEachACMETransport(t *testing.T, cfg *xkmsctlConfig, fn func(t *testing.T, cfg *xkmsctlConfig)) {
+	t.Helper()
+	targets, err := acmeTargets(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range targets {
+		t.Run(target.Name, func(t *testing.T) {
+			targetCfg := *cfg
+			targetCfg.ACMEServer = target.Address
+			targetCfg.ACMETransport = target.Name
+			fn(t, &targetCfg)
+		})
+	}
 }
 
 // tlsArgs returns the shared --tls-cert/--tls-key/--tls-ca flags, common to

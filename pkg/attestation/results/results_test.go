@@ -151,6 +151,40 @@ func TestIssuer_ForgedAndAbsentChecks(t *testing.T) {
 	}
 }
 
+// TestIssuer_LaunchLogJudgedInBootLayer: a launch-log check is part of the
+// boot layer's basis and a forged launch log contraindicates its
+// executables, so a signed result never omits it.
+func TestIssuer_LaunchLogJudgedInBootLayer(t *testing.T) {
+	iss, _ := newIssuer(t)
+	ar := tpmAppraisal()
+	ar.Checks = append(ar.Checks, check(appraisal.AppraisalCheckLaunchLog, appraisal.AppraisalForged))
+	rs, err := iss.Results("acme", ar)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rs) != 2 || rs[1].Layer != LayerBoot {
+		t.Fatalf("results = %+v, want hardware and boot layers", rs)
+	}
+	boot := rs[1]
+	found := false
+	for _, c := range boot.Basis.Checks {
+		if c.Name == appraisal.AppraisalCheckLaunchLog {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("boot basis %+v omits the launch-log check", boot.Basis.Checks)
+	}
+	if boot.TrustVector.Executables != ValueContraindicated || boot.Status != TierContraindicated {
+		t.Fatalf("boot = %+v (%s), want a forged launch log contraindicated", boot.TrustVector, boot.Status)
+	}
+	for _, c := range rs[0].Basis.Checks {
+		if c.Name == appraisal.AppraisalCheckLaunchLog {
+			t.Fatalf("hardware basis %+v carries the launch-log check", rs[0].Basis.Checks)
+		}
+	}
+}
+
 func TestIssuer_AndroidClassAndHardwareOnly(t *testing.T) {
 	iss, _ := newIssuer(t)
 	ar := &appraisal.AttestationResult{

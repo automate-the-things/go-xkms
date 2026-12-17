@@ -317,9 +317,9 @@ one.
    (`pkg/api/transport/usb/transport.go:87`-`95`).
 2. **USB vault traffic is in the product.** The desktop caller is the xkey
    CLI. Its vault commands already take a `PasswordStoreClientService`
-   (`xkey/cmd/xkey/cmd/password.go:105`-`117`), which the USB transport
+   (`go-xkey/cmd/xkey/cmd/password.go:105`-`117`), which the USB transport
    satisfies once it has the five methods. The scheme table has no `usb`
-   entry (`xkey/cmd/xkey/cmd/xkmsd_client.go:141`-`150`), so the row adds a
+   entry (`go-xkey/cmd/xkey/cmd/xkmsd_client.go:141`-`150`), so the row adds a
    `usb://` scheme that routes `xkey password` commands to
    `sdk/go/transport/usb`. Without that scheme the methods would have no
    caller, which is the gap #15 reported. USB vault traffic stays out of
@@ -381,7 +381,7 @@ one.
 | The vault | `pkg/staticpw` | go-xkms |
 | Wire surface | `pkg/api/rest/password_handlers.go`, `pkg/api/mcp/handlers_password.go`, `transport.PasswordService` | go-xkms |
 | CLI | `cmd/xkmsctl/password.go` | go-xkms |
-| Desktop client, autofill, browser extension | `xkey` (`xkey password …`, `xkey/pkg/autofill`, `xkey/extension`) | go-xkms (xkey surface) |
+| Desktop client, autofill, browser extension | `xkey` (`xkey password …`, `go-xkey/pkg/autofill`, `go-xkey/extension`) | go-xkms (xkey surface) |
 | Encryption at rest | the barrier — [`../sealing-and-barrier/`](../sealing-and-barrier/architecture.md) | **go-qrdb** owns the barrier |
 | Tenancy model | go-qrdb | **go-qrdb** |
 

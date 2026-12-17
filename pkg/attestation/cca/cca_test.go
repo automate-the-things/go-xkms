@@ -111,6 +111,12 @@ type tokenParts struct {
 	rems        [4][]byte
 	rpv         []byte
 	swMeasure   []byte
+	// legacyPlatform signs the legacy platform profile; noRealmProfile
+	// leaves the realm profile claim out, as the legacy realm token does.
+	// platformProfile, when set, replaces the platform profile claim.
+	legacyPlatform  bool
+	noRealmProfile  bool
+	platformProfile string
 }
 
 func newParts(v *vendor, t *testing.T) *tokenParts {
@@ -193,6 +199,9 @@ func (p *tokenParts) build(t *testing.T) []byte {
 		claimRealmPublicKey:              rakPub,
 		claimRealmPublicKeyHashAlg:       "sha-256",
 	}
+	if p.noRealmProfile {
+		delete(realm, claimProfile)
+	}
 	platform := map[int]any{
 		claimProfile:                  ProfilePlatform,
 		claimChallenge:                sha256Sum(bindPub),
@@ -208,6 +217,12 @@ func (p *tokenParts) build(t *testing.T) []byte {
 		}},
 		claimPlatformVerificationService: "https://verifier.example/",
 		claimPlatformHashAlgorithm:       "sha-256",
+	}
+	if p.legacyPlatform {
+		platform[claimProfile] = profilePlatformLegacy
+	}
+	if p.platformProfile != "" {
+		platform[claimProfile] = p.platformProfile
 	}
 	token, err := cbor.Marshal(cbor.Tag{
 		Number: tagCCAToken,
@@ -404,4 +419,37 @@ func TestVerifyRefusesMalformed(t *testing.T) {
 			t.Fatalf("Verify error = %v, want ErrTrustSource", err)
 		}
 	})
+}
+
+// TestVerifyRefusesMismatchedProfiles refuses a realm token in another
+// profile than its platform token's, even when every signature verifies
+// and the legacy profile is allowed.
+func TestVerifyRefusesMismatchedProfiles(t *testing.T) {
+	v := newVendor(t)
+	cases := map[string]func(p *tokenParts){
+		"SSD platform with a 2023 realm token":               func(p *tokenParts) { p.legacyPlatform = true },
+		"2023 platform with a realm token naming no profile": func(p *tokenParts) { p.noRealmProfile = true },
+		"unknown platform profile":                           func(p *tokenParts) { p.platformProfile = "tag:arm.com,2099:cca_platform#9.0.0" },
+		"SSD realm token whose RAK is a COSE_Key, not a raw point": func(p *tokenParts) {
+			p.legacyPlatform = true
+			p.noRealmProfile = true
+		},
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			p := newParts(v, t)
+			mutate(p)
+			// AllowLegacyProfile is set so the SSD cases reach the pairing
+			// checks rather than the opt-in refusal.
+			opts := v.options(nil)
+			opts.AllowLegacyProfile = true
+			ev, err := Verify(p.build(t), opts)
+			if !errors.Is(err, ErrMalformed) {
+				t.Fatalf("Verify error = %v, want ErrMalformed", err)
+			}
+			if ev != nil {
+				t.Fatalf("refused token yielded evidence %+v", ev)
+			}
+		})
+	}
 }
