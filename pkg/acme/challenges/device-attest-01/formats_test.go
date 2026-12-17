@@ -15,7 +15,13 @@ package deviceattest01
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
+	"encoding/hex"
 	"errors"
+	"math/big"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
@@ -79,4 +85,61 @@ func TestFormats_ComeFromTheRegistry(t *testing.T) {
 	var unknown *format.UnknownFormatError
 	require.True(t, errors.As(err, &unknown))
 	assert.Equal(t, format.Name("apple"), unknown.Name)
+}
+
+// A DICE device answers every challenge with a fresh alias certificate that
+// carries the nonce; the registry entry names the device by its verified
+// UEID, so two fresh answers from one device name the same hardware
+// identity, the one a factory record holds (#3265).
+func TestFormats_DICEDeviceIsTheSameAcrossFreshChallenges(t *testing.T) {
+	const otherKeyAuth = "another-token.another-thumbprint"
+	fixture := newDICEFixture(t, DICENonce(diceKeyAuth), true, true, true)
+	verifier := fixture.verifier(t, DICEPolicy{})
+	reg, err := format.NewRegistry(Formats()...)
+	require.NoError(t, err)
+	entry, err := reg.Lookup(format.Name(FormatDICE))
+	require.NoError(t, err)
+
+	first, err := entry.Verifier.Verify(context.Background(), format.Evidence{
+		Payload: attestationPayload(t, fixture.object()), Nonce: []byte(diceKeyAuth), Anchors: verifier,
+	})
+	require.NoError(t, err)
+
+	fresh := newDICEFixture(t, DICENonce(otherKeyAuth), true, true, true)
+	fixture.leafDER = fixture.aliasFrom(t, fresh.leafDER)
+	second, err := entry.Verifier.Verify(context.Background(), format.Evidence{
+		Payload: attestationPayload(t, fixture.object()), Nonce: []byte(otherKeyAuth), Anchors: verifier,
+	})
+	require.NoError(t, err)
+
+	assert.NotEqual(t, first.Detail.(*VerifiedAttestation).Leaf.Raw, second.Detail.(*VerifiedAttestation).Leaf.Raw)
+	assert.Equal(t, hex.EncodeToString(diceUeid), first.Device)
+	assert.Equal(t, first.Device, second.Device)
+}
+
+// aliasFrom re-issues the alias template of another fixture's leaf under this
+// fixture's DeviceID key: the same device answering another challenge.
+func (f *diceFixture) aliasFrom(t *testing.T, otherLeaf []byte) []byte {
+	t.Helper()
+	other, err := x509.ParseCertificate(otherLeaf)
+	require.NoError(t, err)
+	// Only the DICE evidence extensions travel: the X.509 ones (2.5.29.*)
+	// name the other fixture's issuer.
+	var evidence []pkix.Extension
+	for _, ext := range other.Extensions {
+		if !ext.Id.Equal(asn1.ObjectIdentifier{2, 5, 29, ext.Id[len(ext.Id)-1]}) {
+			evidence = append(evidence, ext)
+		}
+	}
+	template := &x509.Certificate{
+		SerialNumber:       big.NewInt(4),
+		Subject:            other.Subject,
+		NotBefore:          other.NotBefore,
+		NotAfter:           other.NotAfter,
+		SignatureAlgorithm: other.SignatureAlgorithm,
+		ExtraExtensions:    evidence,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, f.deviceID, f.key.Public(), f.key)
+	require.NoError(t, err)
+	return der
 }
