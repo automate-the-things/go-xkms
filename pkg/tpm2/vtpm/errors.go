@@ -50,6 +50,29 @@ var (
 	// size beyond the TPM 2.0 maximum.
 	ErrResponseTooLarge = errors.New("vtpm: response exceeds the maximum TPM response size")
 
+	// ErrStateMismatch is the cause of a StateMismatchError: a vTPM's state
+	// is not the state recorded at its last stop, so it is not started.
+	ErrStateMismatch = errors.New("vtpm: state does not match its recorded generation")
+
+	// ErrInvalidMode is returned for an instance mode other than ModeServer
+	// or ModeQEMU.
+	ErrInvalidMode = errors.New("vtpm: instance mode must be server or qemu")
+
+	// ErrModeConflict is returned when a running instance is started again
+	// in another mode.
+	ErrModeConflict = errors.New("vtpm: the instance is running in another mode")
+
+	// ErrRunAsRequired is returned for a named instance with no own user.
+	ErrRunAsRequired = errors.New("vtpm: a named instance needs its own user")
+
+	// ErrRunAsRoot is returned for a named instance whose user or group is
+	// root.
+	ErrRunAsRoot = errors.New("vtpm: a named instance never runs as root")
+
+	// ErrControlMode is returned for the command channel of a ModeQEMU
+	// instance: its data channel belongs to QEMU.
+	ErrControlMode = errors.New("vtpm: a qemu-mode instance has no command channel")
+
 	// errBinaryNotExecutable is BinaryError's sentinel cause when the
 	// resolved path exists but is not a regular, executable file (a
 	// directory, a socket, a file with no execute bit).
