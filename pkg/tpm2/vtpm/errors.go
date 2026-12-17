@@ -95,6 +95,11 @@ var (
 	// instance: its data channel belongs to QEMU.
 	ErrControlMode = errors.New("vtpm: a qemu-mode instance has no command channel")
 
+	// ErrSocketNotManaged refuses a connection to a vTPM socket whose peer
+	// is not the listener the Manager bound at that path: something put a
+	// link or another socket in its place.
+	ErrSocketNotManaged = errors.New("vtpm: the socket is not the one the Manager bound")
+
 	// errBinaryNotExecutable is BinaryError's sentinel cause when the
 	// resolved path exists but is not a regular, executable file (a
 	// directory, a socket, a file with no execute bit).

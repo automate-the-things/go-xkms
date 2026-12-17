@@ -31,11 +31,13 @@ package vtpm
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -450,7 +452,7 @@ func (m *Manager) transport(id string) (transport.TPMCloser, error) {
 	}
 	socket := inst.socket
 	return &socketTransport{dial: func() (net.Conn, error) {
-		return net.Dial("unix", socket)
+		return dialManaged(socket, 0)
 	}}, nil
 }
 
@@ -535,11 +537,14 @@ func (m *Manager) spawn(inst *instance) (*process, error) {
 		}
 	}
 
-	// A stale socket from a process that died without cleaning up would make
-	// swtpm fail to bind.
-	if err := os.Remove(inst.listenSocket()); err != nil && !errors.Is(err, os.ErrNotExist) {
+	// The Manager binds the socket and swtpm inherits it: the Manager never
+	// dials a socket some other process bound.
+	listener, err := m.listen(inst)
+	if err != nil {
 		return nil, &StartError{Tenant: inst.tenant, Err: err}
 	}
+	// The child holds its own copy of the listener once it has started.
+	defer func() { _ = listener.Close() }()
 
 	keyRead, keyWrite, err := os.Pipe()
 	if err != nil {
@@ -551,7 +556,7 @@ func (m *Manager) spawn(inst *instance) (*process, error) {
 	// not a re-search of a tainted PATH value at every Start.
 	cmd := exec.Command(m.cfg.Binary, inst.args()...)
 	cmd.Env = childEnv()
-	cmd.ExtraFiles = []*os.File{keyRead}
+	cmd.ExtraFiles = []*os.File{keyRead, listener} // keyFD, listenFD
 	cmd.SysProcAttr = runAsAttr(inst.runAs)
 
 	if inst.name != "" {
@@ -650,7 +655,11 @@ var readyProbe = []byte{
 // exited. Any response, success or TPM error code, is answered by a TPM whose
 // state loaded.
 func probeReady(socket string) error {
-	conn, err := net.DialTimeout("unix", socket, readyProbeTimeout)
+	return probeReadyOn(net.DialTimeout("unix", socket, readyProbeTimeout))
+}
+
+// probeReadyOn is probeReady over the connection conn, or the dial error err.
+func probeReadyOn(conn net.Conn, err error) error {
 	if err != nil {
 		return err
 	}
@@ -844,13 +853,13 @@ func validateTenant(tenant string) error {
 // initializes the TPM.
 func (i *instance) args() []string {
 	args := []string{"socket", "--tpm2", "--tpmstate", "dir=" + i.stateDir + ",mode=0600"}
+	listen := "type=unixio,fd=" + strconv.Itoa(listenFD)
 	if i.mode == ModeQEMU {
-		args = append(args, "--ctrl", "type=unixio,path="+i.ctrl+",mode=0600")
+		args = append(args, "--ctrl", listen)
 	} else {
-		args = append(args, "--server", "type=unixio,path="+i.socket+",mode=0600",
-			"--flags", "not-need-init,startup-clear")
+		args = append(args, "--server", listen, "--flags", "not-need-init,startup-clear")
 	}
-	return append(args, "--key", "fd=3,mode=aes-256-cbc,format=binary", "--log", "level=0")
+	return append(args, "--key", "fd="+strconv.Itoa(keyFD)+",mode=aes-256-cbc,format=binary", "--log", "level=0")
 }
 
 // listenSocket is the socket inst's swtpm binds and readiness probes.
@@ -865,7 +874,75 @@ func (i *instance) listenSocket() string {
 // answers a TPM command, a ModeQEMU vTPM once its control channel answers.
 func (i *instance) probe() error {
 	if i.mode == ModeQEMU {
-		return probeCtrl(i.ctrl)
+		return probeCtrlOn(dialManaged(i.ctrl, readyProbeTimeout))
 	}
-	return probeReady(i.socket)
+	return probeReadyOn(dialManaged(i.socket, readyProbeTimeout))
+}
+
+// listen binds the socket inst's swtpm serves on (listenSocket) and returns
+// the listener as a file for the child to inherit. Whatever stands at the
+// path -- a stale socket, or a link -- is removed first. The socket is 0600
+// and, for a named instance, owned by its user, so QEMU running as that user
+// can connect to a ModeQEMU control channel. The directory it is bound in is
+// the Manager's and closed to everyone else while it is bound, so nobody
+// connects before the mode is set.
+func (m *Manager) listen(inst *instance) (*os.File, error) {
+	path := inst.listenSocket()
+	if inst.runAs != nil {
+		if err := os.Chmod(inst.sockDir, 0o700); err != nil {
+			return nil, err
+		}
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		return nil, err
+	}
+	l.SetUnlinkOnClose(false)
+	f, err := l.File()
+	if err := errors.Join(err, l.Close()); err != nil {
+		if f != nil {
+			err = errors.Join(err, f.Close())
+		}
+		return nil, err
+	}
+	if err := m.ownSocket(inst, path); err != nil {
+		return nil, errors.Join(err, f.Close())
+	}
+	return f, nil
+}
+
+// ownSocket sets the mode and owner of inst's freshly bound socket at path,
+// and opens a ModeQEMU instance's socket directory to search by its user.
+func (m *Manager) ownSocket(inst *instance, path string) error {
+	if err := os.Chmod(path, 0o600); err != nil {
+		return err
+	}
+	if inst.runAs == nil {
+		return nil
+	}
+	if err := os.Lchown(path, int(inst.runAs.UID), int(inst.runAs.GID)); err != nil {
+		return err
+	}
+	if inst.mode == ModeQEMU {
+		return os.Chmod(inst.sockDir, 0o711)
+	}
+	return nil
+}
+
+// dialManaged connects to the vTPM socket at path and refuses the connection
+// (ErrSocketNotManaged) unless its peer is a listener bound at exactly path:
+// a link to another socket, put where the Manager bound its own, reaches a
+// listener bound elsewhere and is refused. A timeout of zero means none.
+func dialManaged(path string, timeout time.Duration) (net.Conn, error) {
+	conn, err := net.DialTimeout("unix", path, timeout)
+	if err != nil {
+		return nil, err
+	}
+	if peer := conn.RemoteAddr(); peer == nil || peer.String() != path {
+		return nil, errors.Join(fmt.Errorf("%w: %s answers as %v", ErrSocketNotManaged, path, peer), conn.Close())
+	}
+	return conn, nil
 }
