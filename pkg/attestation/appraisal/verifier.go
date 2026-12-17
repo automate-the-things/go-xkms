@@ -1620,17 +1620,20 @@ func launchLogFullyReplayed(ev *HostEvidence, selected []int) bool {
 	return true
 }
 
-// withLaunchRegisters adds the Appraiser's launch registers to the ones ev
-// read off its log, so the replay judges each configured register whether
-// or not the submitted log records it. Without configured registers ev
-// keeps only what its log names, and proves no launch.
+// withLaunchRegisters makes the Appraiser's launch registers the launch
+// registers of ev, replacing the ones ev read off its log: the configured
+// set alone decides which quoted registers the boot event log leaves out and
+// which registers' launches are proven, so a submitter cannot add a register
+// by logging a launch on it. The replay judges each configured register
+// whether or not the submitted log records it, and a launch the log puts on
+// any other quoted register leaves the launches unproven. Without
+// configured registers ev keeps only what its log names, and proves no
+// launch.
 func (a *Appraiser) withLaunchRegisters(ev *HostEvidence) *HostEvidence {
 	if ev == nil || len(a.launchRegisters) == 0 {
 		return ev
 	}
-	registers := append(slices.Clone(ev.LaunchPCRs), a.launchRegisters...)
-	slices.Sort(registers)
-	ev.LaunchPCRs = slices.Compact(registers)
+	ev.LaunchPCRs = slices.Clone(a.launchRegisters)
 	ev.launchPCRsFromLog = false
 	return ev
 }

@@ -77,7 +77,10 @@ func TestResult_ProvenFieldsIgnoreUnmeasuredMetadata(t *testing.T) {
 	}
 	appraise := func(t *testing.T, entries ...MeasurementLogEntry) *AttestationResult {
 		t.Helper()
-		w := newLaunchWorld(t)
+		// Both registers the log records launches on are configured: only
+		// a configured register's launches are proven.
+		w := newHostWorld(t)
+		WithLaunchRegisters(16, 17)(w.app)
 		pcrs := map[uint32][]byte{}
 		for _, e := range entries {
 			if e.Kind == MeasurementLogLaunch {
@@ -114,6 +117,41 @@ func TestResult_ProvenFieldsIgnoreUnmeasuredMetadata(t *testing.T) {
 	}
 	if !reflect.DeepEqual(first.PolicyExceptions, second.PolicyExceptions) {
 		t.Fatalf("policy exceptions changed with unmeasured metadata:\n%+v\n%+v", first.PolicyExceptions, second.PolicyExceptions)
+	}
+}
+
+// The Appraiser's configured launch registers are the only launch
+// registers: a submitted log that records launches on another quoted
+// register neither proves them nor makes the configured register's
+// launches count, since the extra register's history is not judged.
+func TestAppraiseQuote_SubmittedLogCannotAddALaunchRegister(t *testing.T) {
+	w := newLaunchWorld(t) // configures PCR 16 only
+	on16 := workloadLaunch("01", "configured")
+	on17 := workloadLaunch("02", "extra")
+	policy := LaunchPolicy{TrustLevel: TrustLevelMeasured, MeasurementPCR: 17, MeasurementBank: "sha256", AllowUnsigned: "grant-dev"}
+	on17.PCR, on17.AllowUnsigned, on17.PolicyDigest = 17, "grant-dev", policy.Digest()
+	on17.Measurement = LaunchMeasurementRecord(on17.ImageDigest, on17.ConfigDigest, on17.PolicyDigest, on17.TrustLabel)
+	extend := func(e MeasurementLogEntry) []byte {
+		h := sha256.Sum256(e.Measurement)
+		return appraisaltest.ExtendSHA256(make([]byte, sha256.Size), h[:])
+	}
+	log := chainedLog(t, []MeasurementLogEntry{
+		{Kind: MeasurementLogAnchor, Base: make([]byte, sha256.Size), PCR: 16, Bank: "sha256"}, on16,
+		{Kind: MeasurementLogAnchor, Base: make([]byte, sha256.Size), PCR: 17, Bank: "sha256"}, on17,
+	})
+	pcrs := map[uint32][]byte{16: extend(on16), 17: extend(on17)}
+	w.putReferenceValues(t, "launched", pcrs)
+	ev := w.hostEvidence(t, pcrs, "launched")
+	req := launchQuoteRequest(ev, log)
+	result, err := w.app.AppraiseQuote(w.ctx, w.tenant, req)
+	if err != nil {
+		t.Fatalf("AppraiseQuote: %v", err)
+	}
+	if result.LaunchEntries != nil || result.PolicyExceptions != nil {
+		t.Fatalf("entries %+v, exceptions %+v: a register the log added contributed", result.LaunchEntries, result.PolicyExceptions)
+	}
+	if got := w.app.withLaunchRegisters(req.launchEvidence()).LaunchPCRs; !slices.Equal(got, []uint32{16}) {
+		t.Fatalf("launch registers %v, want only the configured PCR 16", got)
 	}
 }
 
