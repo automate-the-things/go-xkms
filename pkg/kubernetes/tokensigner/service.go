@@ -28,6 +28,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -98,7 +99,9 @@ type Config struct {
 	// policies (docs/SPEC.md, contract §4) of the operator and of the key's
 	// tenant. Before every signature the current version's algorithm must
 	// be in their allowed set for cryptoagility.UseServiceAccountToken; a
-	// nil policy limits nothing.
+	// nil policy limits nothing. FetchKeys publishes a version only while
+	// its algorithm stays verifiable: allowed, or retired with a
+	// Retirement.VerifyUntil still ahead in every policy that retires it.
 	OperatorPolicy *cryptoagility.Policy
 	TenantPolicy   *cryptoagility.Policy
 }
@@ -113,13 +116,18 @@ type Service struct {
 	lifetime time.Duration
 	operator *cryptoagility.Policy
 	tenant   *cryptoagility.Policy
+	now      func() time.Time // the clock FetchKeys reads verification deadlines against
 }
 
 var _ externaljwtv1.ExternalJWTSignerServer = (*Service)(nil)
 
 // New returns a signer for the key cfg names. It refuses a key whose current
-// version signs with an algorithm the API server does not accept; older
-// enabled versions only verify, and FetchKeys checks their key types.
+// version signs with an algorithm the API server does not accept, and a key
+// any enabled version of which has a public key the API server cannot
+// verify with. When the policies allow the current algorithm, New signs one
+// probe digest and verifies it under the published key, so a key the
+// service will not sign with, or that signs another scheme than it lists,
+// is refused at startup; the probe counts as one use of the key.
 func New(ctx context.Context, cfg *Config) (*Service, error) {
 	if cfg == nil {
 		return nil, ErrConfigRequired
@@ -157,25 +165,42 @@ func New(ctx context.Context, cfg *Config) (*Service, error) {
 		lifetime: cfg.MaxTokenLifetime,
 		operator: cfg.OperatorPolicy,
 		tenant:   cfg.TenantPolicy,
+		now:      time.Now,
 	}
-	set, err := s.keySet(ctx)
-	if err != nil {
-		return nil, err
-	}
-	// Only the current version signs, so only its scheme must be one the
-	// API server accepts in a token header; older versions are published as
-	// public keys, whose type FetchKeys checks on every read.
-	key, err := current(set)
-	if err != nil {
-		return nil, err
-	}
-	if _, ok := hashOf[key.Algorithm]; !ok {
-		return nil, fmt.Errorf("%w: %s signs with %s", ErrAlgorithmUnsupported, key.KeyID, key.Algorithm)
-	}
-	if _, err := publicKeyDER(set.Key, key); err != nil {
+	if err := s.probe(ctx); err != nil {
 		return nil, err
 	}
 	return s, nil
+}
+
+// probe checks the key as New must: the current version's scheme is one the
+// API server accepts in a token header, every enabled version's key type is
+// one it verifies with, and, unless the policies deny the algorithm (Sign
+// then signs nothing), a probe signature by the current version verifies
+// under its published key.
+func (s *Service) probe(ctx context.Context) error {
+	for range signAttempts {
+		set, key, h, err := s.signingVersion(ctx)
+		if err != nil {
+			return err
+		}
+		if s.allowed(key) != nil {
+			return nil
+		}
+		digest := h.New()
+		digest.Write([]byte("tokensigner probe " + set.Key))
+		_, rotated, err := s.signBound(ctx, key, h, digest.Sum(nil))
+		if err != nil {
+			if errors.Is(err, ErrSignatureMismatch) || errors.Is(err, ErrSigningVersionUnreported) {
+				return err
+			}
+			return &Error{Code: codes.FailedPrecondition, Err: fmt.Errorf("%w: %s: %w", ErrKeyCannotSign, key.KeyID, err)}
+		}
+		if !rotated {
+			return nil
+		}
+	}
+	return &Error{Code: codes.Unavailable, Err: ErrKeyRotating}
 }
 
 // header is the JWT header the API server accepts: alg, kid and typ only.
@@ -216,18 +241,9 @@ func (s *Service) Sign(ctx context.Context, req *externaljwtv1.SignJWTRequest) (
 // signOnce signs with the version current when it reads the key set. It
 // reports rotated when another version signed.
 func (s *Service) signOnce(ctx context.Context, claims string) (*externaljwtv1.SignJWTResponse, bool, error) {
-	set, err := s.keySet(ctx)
+	_, key, h, err := s.signingVersion(ctx)
 	if err != nil {
 		return nil, false, err
-	}
-	key, err := current(set)
-	if err != nil {
-		return nil, false, err
-	}
-	h, ok := hashOf[key.Algorithm]
-	if !ok {
-		return nil, false, &Error{Code: codes.FailedPrecondition,
-			Err: fmt.Errorf("%w: %s signs with %s", ErrAlgorithmUnsupported, key.KeyID, key.Algorithm)}
 	}
 	if err := s.allowed(key); err != nil {
 		return nil, false, err
@@ -239,8 +255,50 @@ func (s *Service) signOnce(ctx context.Context, claims string) (*externaljwtv1.S
 	head := base64.RawURLEncoding.EncodeToString(encoded)
 	digest := h.New()
 	digest.Write([]byte(head + "." + claims))
+	sig, rotated, err := s.signBound(ctx, key, h, digest.Sum(nil))
+	if err != nil || rotated {
+		return nil, rotated, err
+	}
+	return &externaljwtv1.SignJWTResponse{Header: head, Signature: base64.RawURLEncoding.EncodeToString(sig)}, false, nil
+}
+
+// signingVersion reads the key set and returns its current version with the
+// digest of its algorithm. The current version's algorithm must be one the
+// API server accepts in a token header, and every enabled version's public
+// key one it verifies with: a token is never signed while FetchKeys would
+// fail to publish the keys that verify it.
+func (s *Service) signingVersion(ctx context.Context) (*signing.PublicKeySet, signing.PublishedKey, crypto.Hash, error) {
+	set, err := s.keySet(ctx)
+	if err != nil {
+		return nil, signing.PublishedKey{}, 0, err
+	}
+	key, err := current(set)
+	if err != nil {
+		return nil, signing.PublishedKey{}, 0, err
+	}
+	h, ok := hashOf[key.Algorithm]
+	if !ok {
+		return nil, signing.PublishedKey{}, 0, &Error{Code: codes.FailedPrecondition,
+			Err: fmt.Errorf("%w: %s signs with %s", ErrAlgorithmUnsupported, key.KeyID, key.Algorithm)}
+	}
+	for _, k := range set.Keys {
+		if _, err := publicKeyDER(set.Key, k); err != nil {
+			return nil, signing.PublishedKey{}, 0, err
+		}
+	}
+	return set, key, h, nil
+}
+
+// signBound has the key service sign digest with the current version and
+// binds the signature to key, the version read for the header: the service
+// must report that version, and the signature must verify as key.Algorithm
+// under key.PublicKey. A key purged and recreated under the same name and
+// version signs under another public key, so its signature is refused with
+// ErrSignatureMismatch, whatever its algorithm. The signature is returned in
+// its JWS form. It reports rotated when another version signed.
+func (s *Service) signBound(ctx context.Context, key signing.PublishedKey, h crypto.Hash, digest []byte) ([]byte, bool, error) {
 	signed, err := s.client.Sign(ctx, &transport.SignRequest{
-		Backend: s.backend, KeyID: s.keyID, Data: digest.Sum(nil), Hash: h.String(), DataIsDigest: true,
+		Backend: s.backend, KeyID: s.keyID, Data: digest, Hash: h.String(), DataIsDigest: true,
 	})
 	if err != nil {
 		return nil, false, withCode(codes.Internal, err)
@@ -252,27 +310,51 @@ func (s *Service) signOnce(ctx context.Context, claims string) (*externaljwtv1.S
 	default:
 		return nil, true, nil
 	}
-	sig := signed.Signature
-	if key.Algorithm != "RS256" {
-		if sig, err = jwt.ECDSASignatureToP1363(sig, key.PublicKey); err != nil {
-			return nil, false, withCode(codes.Internal, err)
-		}
+	mismatch := func(cause error) error {
+		return &Error{Code: codes.FailedPrecondition, Err: &signing.KeyVersionError{KeyID: s.keyID, Version: key.Version,
+			Err: fmt.Errorf("%w: %s: %w", ErrSignatureMismatch, key.Algorithm, cause)}}
 	}
-	return &externaljwtv1.SignJWTResponse{Header: head, Signature: base64.RawURLEncoding.EncodeToString(sig)}, false, nil
+	switch pub := key.PublicKey.(type) {
+	case *rsa.PublicKey:
+		if key.Algorithm != "RS256" {
+			return nil, false, mismatch(fmt.Errorf("an RSA key cannot sign %s", key.Algorithm))
+		}
+		if err := rsa.VerifyPKCS1v15(pub, h, digest, signed.Signature); err != nil {
+			return nil, false, mismatch(err)
+		}
+		return signed.Signature, false, nil
+	case *ecdsa.PublicKey:
+		sig, err := jwt.ECDSASignatureForDigest(signed.Signature, pub, digest)
+		if err != nil {
+			return nil, false, mismatch(err)
+		}
+		return sig, false, nil
+	default:
+		return nil, false, mismatch(fmt.Errorf("%T public key", key.PublicKey))
+	}
 }
 
-// FetchKeys returns the public key of every enabled version of the key.
+// FetchKeys returns the public key of every enabled version of the key
+// whose algorithm the policies leave verifiable (verifiable).
 func (s *Service) FetchKeys(ctx context.Context, _ *externaljwtv1.FetchKeysRequest) (*externaljwtv1.FetchKeysResponse, error) {
 	set, err := s.keySet(ctx)
 	if err != nil {
 		return nil, err
 	}
-	read := timestamppb.Now()
+	now := s.now()
+	read := timestamppb.New(now)
 	keys := make([]*externaljwtv1.Key, 0, len(set.Keys))
 	for _, k := range set.Keys {
 		der, err := publicKeyDER(set.Key, k)
 		if err != nil {
 			return nil, err
+		}
+		ok, err := s.verifiable(k, now)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			continue
 		}
 		keys = append(keys, &externaljwtv1.Key{KeyId: k.KeyID, Key: der})
 	}
@@ -301,9 +383,50 @@ func (s *Service) allowed(key signing.PublishedKey) error {
 		return withCode(codes.Internal, err)
 	}
 	if !set.Contains(name) {
-		return &Error{Code: codes.FailedPrecondition, Err: fmt.Errorf("%w: %s signs with %s", ErrAlgorithmNotAllowed, key.KeyID, name)}
+		return &Error{Code: codes.FailedPrecondition,
+			Err: fmt.Errorf("%w: %w: %s signs with %s", ErrAlgorithmNotAllowed, cryptoagility.ErrNoAllowedAlgorithm, key.KeyID, name)}
 	}
 	return nil
+}
+
+// verifiable reports whether the policies still let tokens signed with the
+// version's algorithm be verified at now (contract §6): the algorithm is
+// allowed for service-account tokens, or every policy that retires it does
+// so with a grace period, Retirement.VerifyUntil, not yet over. A
+// retirement without one ends verification with use.
+func (s *Service) verifiable(key signing.PublishedKey, now time.Time) (bool, error) {
+	name, err := cryptoagility.FromRegistry(cryptoagility.RegistryJOSE, cryptoagility.KindSignature, key.Algorithm)
+	if err != nil {
+		return false, &Error{Code: codes.FailedPrecondition, Err: fmt.Errorf("%w: %s signs with %s: %v", ErrAlgorithmUnsupported, key.KeyID, key.Algorithm, err)}
+	}
+	set, err := cryptoagility.Allowed(cryptoagility.UseServiceAccountToken, cryptoagility.NewSet(name),
+		inGrace(s.operator, name, now), inGrace(s.tenant, name, now), nil)
+	if err != nil {
+		return false, withCode(codes.Internal, err)
+	}
+	return set.Contains(name), nil
+}
+
+// inGrace returns p with the retirements of name whose grace period is not
+// over at now removed, for checking verification rather than new use. p is
+// not modified.
+func inGrace(p *cryptoagility.Policy, name cryptoagility.Name, now time.Time) *cryptoagility.Policy {
+	if p == nil {
+		return nil
+	}
+	out := &cryptoagility.Policy{Uses: make([]cryptoagility.UsePolicy, len(p.Uses))}
+	for i, up := range p.Uses {
+		retired := make([]cryptoagility.Retirement, 0, len(up.Retired))
+		for _, r := range up.Retired {
+			if r.Name == name && now.Before(r.VerifyUntil) {
+				continue
+			}
+			retired = append(retired, r)
+		}
+		up.Retired = retired
+		out.Uses[i] = up
+	}
+	return out
 }
 
 // keySet reads the enabled versions of the key in the backend New resolved.
