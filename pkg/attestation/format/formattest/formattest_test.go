@@ -33,6 +33,10 @@ type toy struct {
 	ignoreNonce   bool
 	ignoreAnchors bool
 	sameDevice    bool
+	// otherNil accepts the other device's evidence with no result.
+	otherNil bool
+	// otherUnnamed accepts the other device's evidence naming no device.
+	otherUnnamed bool
 }
 
 func (v toy) Verify(_ context.Context, ev format.Evidence) (*format.Result, error) {
@@ -59,6 +63,12 @@ func (v toy) Verify(_ context.Context, ev format.Evidence) (*format.Result, erro
 	name := string(device)
 	if v.sameDevice {
 		name = "device"
+	}
+	if name == "B" && v.otherNil {
+		return nil, nil
+	}
+	if name == "B" && v.otherUnnamed {
+		name = ""
 	}
 	return &format.Result{Format: "toy", Device: name}, nil
 }
@@ -98,10 +108,12 @@ func TestCheck_FindsEachBrokenCheck(t *testing.T) {
 		v    toy
 		want string
 	}{
-		"wrong nonce":    {toy{ignoreNonce: true}, "wrong nonce"},
-		"replay":         {toy{ignoreNonce: true}, "replay"},
-		"untrusted root": {toy{ignoreAnchors: true}, "untrusted root"},
-		"another device": {toy{sameDevice: true}, "another device"},
+		"wrong nonce":               {toy{ignoreNonce: true}, "wrong nonce"},
+		"replay":                    {toy{ignoreNonce: true}, "replay"},
+		"untrusted root":            {toy{ignoreAnchors: true}, "untrusted root"},
+		"another device":            {toy{sameDevice: true}, "another device"},
+		"another device, no result": {toy{otherNil: true}, "another device: its evidence is accepted naming no device"},
+		"another device, no name":   {toy{otherUnnamed: true}, "another device: its evidence is accepted naming no device"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

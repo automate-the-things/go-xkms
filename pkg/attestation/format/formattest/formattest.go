@@ -190,7 +190,12 @@ func (c *checker) run() {
 		c.failf("other device evidence: %v", err)
 		return
 	}
-	if other, err := c.verify(otherPayload, issued, c.fixture.Anchors); err == nil && other != nil && other.Device == accepted.Device {
+	other, err := c.verify(otherPayload, issued, c.fixture.Anchors)
+	switch {
+	case err != nil:
+	case other == nil || other.Device == "":
+		c.failf("another device: its evidence is accepted naming no device")
+	case other.Device == accepted.Device:
 		c.failf("another device: its evidence passes as device %q", accepted.Device)
 	}
 }

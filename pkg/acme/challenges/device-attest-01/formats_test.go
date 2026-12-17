@@ -83,3 +83,19 @@ func TestFormats_ComeFromTheRegistry(t *testing.T) {
 	require.True(t, errors.As(err, &unknown))
 	assert.Equal(t, format.Name("apple"), unknown.Name)
 }
+
+
+// A registered verifier that accepts evidence with no result is refused, not
+// dereferenced.
+func TestFormats_NilResultIsRefused(t *testing.T) {
+	reg, err := format.NewRegistry(format.Entry{Name: "test/empty", Class: "test", Verifier: format.VerifierFunc(func(context.Context, format.Evidence) (*format.Result, error) {
+		return nil, nil
+	})})
+	require.NoError(t, err)
+	obj := &AttestationObject{Format: "test/empty", AttStatement: AttestationStatement{X5c: []interface{}{[]byte("leaf")}}}
+	require.NotPanics(t, func() {
+		_, err = VerifyAttestation(context.Background(), &formatsVerifier{formats: reg}, attestationPayload(t, obj), "keyauth")
+	})
+	assert.ErrorIs(t, err, ErrInvalidAttestationFormat)
+	assert.Contains(t, err.Error(), `"test/empty"`)
+}
