@@ -26,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/ca/provider"
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
 	"github.com/jeremyhahn/go-xkms/pkg/devicereg"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
@@ -175,6 +176,9 @@ type Stores struct {
 	// TrustRoots is the platform trust-root store.
 	TrustRoots *truststore.DAOStore
 
+	// CryptoPolicies is the cryptographic agility policy store.
+	CryptoPolicies *policystore.Store
+
 	// Devices is the tenant-scoped paired-device registry.
 	Devices *devicereg.Registry
 
@@ -191,7 +195,7 @@ type Stores struct {
 // each on its datastore and sets d.DAOs to the factory serving them before
 // Build; a root that opens none leaves those features off.
 func Databases(d Deps) []string {
-	databases := []string{keyversion.DatabaseName, keypolicy.DatabaseName, sshrecords.DatabaseName, staticpw.DatabaseName, truststore.DatabaseName, devicereg.DatabaseName, appraisal.DatabaseName}
+	databases := []string{keyversion.DatabaseName, keypolicy.DatabaseName, sshrecords.DatabaseName, staticpw.DatabaseName, truststore.DatabaseName, policystore.DatabaseName, devicereg.DatabaseName, appraisal.DatabaseName}
 	if d.CA != nil {
 		databases = append(databases, certstore.DatabaseName)
 	}
@@ -299,6 +303,12 @@ func Build(ctx context.Context, d Deps) (*Stores, error) {
 		})
 	}
 
+	if b.need(FeatureCryptoPolicies, d.DAOs != nil, "DAO factory") {
+		st.CryptoPolicies = built(b, FeatureCryptoPolicies, func() (*policystore.Store, error) {
+			return BuildCryptoPolicyStore(d.DAOs)
+		})
+	}
+
 	if b.need(FeatureDevices, d.DAOs != nil, "DAO factory") {
 		st.Devices = built(b, FeatureDevices, func() (*devicereg.Registry, error) {
 			return BuildDeviceRegistry(d.DAOs)
@@ -361,6 +371,9 @@ func (st *Stores) Wire(svc *xkms.XKMSService) {
 	}
 	if st.TrustRoots != nil {
 		svc.SetTrustRootStore(st.TrustRoots)
+	}
+	if st.CryptoPolicies != nil {
+		svc.SetCryptoPolicyStore(st.CryptoPolicies)
 	}
 	if st.Devices != nil {
 		svc.SetDeviceRegistry(st.Devices)
