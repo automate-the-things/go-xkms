@@ -620,6 +620,15 @@ func (s *XKMSService) rotateKey(ctx context.Context, b Backend, backendName, key
 	return &rotation{version: next, attrs: attrs, key: priv}, nil
 }
 
+// checkRotatable refuses, with a *KeyRotationUnsupportedError, a key whose
+// type rotateKey cannot create a next version of.
+func checkRotatable(cur *types.KeyAttributes) error {
+	if cur.QuantumAttributes != nil || cur.X25519Attributes != nil {
+		return &KeyRotationUnsupportedError{KeyID: keyversion.BaseKeyID(cur.CN), Reason: "only RSA, ECDSA, Ed25519 and symmetric keys can be rotated"}
+	}
+	return nil
+}
+
 // nextVersionAttributes returns the attributes of a new version named name
 // of the key whose current version is cur. The algorithm parameters are read
 // from cur's public key rather than from the listing, which on several
@@ -639,9 +648,10 @@ func (s *XKMSService) nextVersionAttributes(ctx context.Context, b Backend, back
 		Sensitive:  cur.Sensitive,
 	}
 
+	if err := checkRotatable(cur); err != nil {
+		return nil, err
+	}
 	switch {
-	case cur.QuantumAttributes != nil, cur.X25519Attributes != nil:
-		return nil, &KeyRotationUnsupportedError{KeyID: keyversion.BaseKeyID(cur.CN), Reason: "only RSA, ECDSA, Ed25519 and symmetric keys can be rotated"}
 	case cur.IsSymmetric():
 		attrs.SymmetricAlgorithm = cur.SymmetricAlgorithm
 		attrs.KeyType = types.KeyTypeSecret

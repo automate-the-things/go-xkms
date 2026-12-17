@@ -577,10 +577,12 @@ type Server struct {
 	metricsListener net.Listener
 
 	// Lifecycle
-	ctx        context.Context
-	cancel     context.CancelFunc
-	wg         sync.WaitGroup
-	shutdownCh chan struct{}
+	ctx    context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+	// keyRotationEvery, when a test sets it, replaces keyRotationInterval.
+	keyRotationEvery time.Duration
+	shutdownCh       chan struct{}
 }
 
 // SetUIAssets installs the compiled web UI filesystem (rooted at the vite
@@ -2975,6 +2977,10 @@ func (s *Server) Start() error {
 	// Purge keys past their deletion date for the life of the server.
 	s.startKeyPurge()
 
+	// Rotate keys whose policy asks for automatic rotation once they are
+	// due, for the life of the server.
+	s.startKeyRotation()
+
 	// Start Noise bootstrap server if enabled
 	if s.config.Protocols.Noise {
 		s.wg.Add(1)
@@ -3038,6 +3044,31 @@ func (s *Server) startKeyPurge() {
 		defer s.wg.Done()
 		defer ticker.Stop()
 		s.xkmsService.RunKeyPurge(s.ctx, ticker.C)
+	}()
+}
+
+// keyRotationInterval is how often the daemon rotates keys whose automatic
+// rotation is due.
+const keyRotationInterval = time.Minute
+
+// startKeyRotation rotates keys whose automatic rotation is due every
+// keyRotationInterval (keyRotationEvery when a test sets it) until Shutdown.
+// Each node ticks; a due key is judged again under its claim, so it is
+// rotated once whichever nodes tick.
+func (s *Server) startKeyRotation() {
+	if s.xkmsService == nil {
+		return
+	}
+	every := s.keyRotationEvery
+	if every <= 0 {
+		every = keyRotationInterval
+	}
+	ticker := time.NewTicker(every)
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		defer ticker.Stop()
+		s.xkmsService.RunKeyRotation(s.ctx, ticker.C)
 	}()
 }
 

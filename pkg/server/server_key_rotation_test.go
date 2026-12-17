@@ -12,13 +12,20 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 // TestServer_StartsKeyRotation proves the daemon's key-rotation loop rotates
 // a key whose policy asks for automatic rotation once it is due, with no
 // caller, and stops at Shutdown.
 func TestServer_StartsKeyRotation(t *testing.T) {
-	srv, err := New(createMinimalConfig(t))
+	t.Cleanup(xkms.Reset)
+	xkms.Reset()
+	cfg := createMinimalConfig(t)
+	// First boot binds the bootstrap admin's certificate from the CA;
+	// without it the embedded node serves no data plane.
+	cfg.CA = testFirstBootCAConfig()
+	srv, err := New(cfg)
 	require.NoError(t, err)
 	stopped := false
 	t.Cleanup(func() {
