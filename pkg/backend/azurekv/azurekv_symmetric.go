@@ -83,6 +83,7 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 		"key_size":  keySize,
 		"symmetric": true,
 	}
+	bindTenant(metadata, attrs)
 
 	metadataBytes, err := json.Marshal(metadata)
 	if err != nil {
@@ -124,9 +125,12 @@ func (b *Backend) GetSymmetricKey(ctx context.Context, attrs *types.KeyAttribute
 		return nil, &errs.Message{Msg: "attributes cannot be nil"}
 	}
 
-	// Check if metadata exists
-	metadataBytes, err := storage.GetKey(ctx, b.config.KeyStorage, attrs.CN)
+	// Check if metadata exists in the caller's tenant
+	metadataBytes, _, found, err := b.readRecord(ctx, attrs)
 	if err != nil {
+		return nil, err
+	}
+	if !found {
 		return nil, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: attrs.CN}
 	}
 

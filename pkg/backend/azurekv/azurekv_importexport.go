@@ -314,6 +314,17 @@ func (b *Backend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wra
 		return err
 	}
 
+	// A key with no metadata record is the system tenant's: a tenant
+	// caller imports only into a key it has a record for, and a record of
+	// another tenant is refused (readRecord).
+	_, _, found, err := b.readRecord(ctx, attrs)
+	if err != nil {
+		return err
+	}
+	if !found && attrs.TenantID != "" {
+		return &errs.Detail{Err: ErrUnrecordedKeyImport, Detail: attrs.CN}
+	}
+
 	// Take the token: this call owns it whether or not the rest of the
 	// ceremony succeeds, so a completed or failed import can never be
 	// replayed.
@@ -365,6 +376,7 @@ func (b *Backend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wra
 		"import_time": time.Now().Unix(),
 		"kek_kid":     kek.kid,
 	}
+	bindTenant(metadata, attrs)
 
 	metadataBytes, err := json.Marshal(metadata)
 	if err != nil {

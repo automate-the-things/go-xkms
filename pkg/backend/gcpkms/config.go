@@ -80,6 +80,21 @@ type Config struct {
 	// If nil, a default memory-based tracker will be created.
 	// For production systems, provide a persistent tracker.
 	Tracker types.AEADSafetyTracker `yaml:"-" json:"-" mapstructure:"-"`
+
+	// LegacyTenantKeys names the keys tenants created before keys were
+	// bound to their tenant (go-xkms#2636, go-xkms#3322), whose metadata
+	// records carry no tenant_id: CN -> the one tenant that owns it. Only
+	// that tenant resolves such a record; no other tenant ever does, and a
+	// record carrying another tenant's tenant_id is refused
+	// (ErrMetadataStorage), as the AWS KMS backend does. A caller with no
+	// tenant (the system tenant) keeps its access to an assigned CN's
+	// record. Empty (the default): a record with no tenant_id is the system
+	// tenant's only.
+	//
+	// Never assign an operator key (one the system tenant created, such as
+	// a CA or seal key) here: the tenant it names gets full use of it,
+	// delete included.
+	LegacyTenantKeys map[string]string `yaml:"legacy_tenant_keys,omitempty" json:"legacy_tenant_keys,omitempty" mapstructure:"legacy_tenant_keys"`
 }
 
 // Validate checks if the configuration is valid and returns an error if not.
