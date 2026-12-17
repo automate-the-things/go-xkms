@@ -360,9 +360,13 @@ v0.49.0-alpha, which predates the move).
   if every check that ran passed and none was absent. A request that carries
   the kernel's IMA list (`ima_log`) adds a fifth check, `ima-log`: the list
   is replayed against the quoted register 10 and each proven file is compared
-  with the signed file entries. Only when that check judged the list is
-  register 10 left out of the fixed baseline comparison and of the firmware
-  event log's replay. The gRPC client refuses a request that carries the list
+  with the signed file entries. The check passes only when the list's first
+  entry, `boot_aggregate`, matches the quoted registers 0 to 9, so the list
+  is tied to this boot. Only when that check judged the list is register 10
+  left out of the fixed baseline comparison and of the firmware event log's
+  replay; a baseline left with no register to compare is `absent`, never a
+  pass. A signed folder that excuses unlisted files must be clean and is
+  never `/`. The gRPC client refuses a request that carries the list
   until the transport carries it.
 - **Hosts and containers.** `AppraiseHost` (`pkg/attestation/appraisal/host.go:155`)
   refuses a host whose quoted PCRs diverge from the reference values, with a

@@ -886,12 +886,9 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 	if req.IMALog != nil {
 		ima = replayIMA(req.IMALog, quote, proven)
 	}
-	eventLogExcluded := launchPCRs
-	if ima != nil && ima.judged {
-		eventLogExcluded = append(slices.Clone(launchPCRs), evidence.IMAPCR)
-	}
-	result.Checks = append(result.Checks, appraiseEventLog(req.EventLog, quote, proven, eventLogExcluded))
-	baseline, divergences, manifest, err := a.appraiseBaseline(ctx, tenant, req.ReferenceValues, quote, proven, host, launchPCRsFromReset(host), ima != nil && ima.judged, result)
+	judged := judgedRegisters{launch: launchPCRsFromReset(host), ima: ima != nil && ima.judged}
+	result.Checks = append(result.Checks, appraiseEventLog(req.EventLog, quote, proven, judged.eventLogExcluded(launchPCRs)))
+	baseline, divergences, manifest, err := a.appraiseBaseline(ctx, tenant, req.ReferenceValues, quote, proven, host, judged, result)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -1095,9 +1092,9 @@ func bootPCRs(proven map[int][]byte, launchPCRs []uint32) map[int][]byte {
 // appraiseBaseline compares the proven PCRs with the named reference values,
 // re-verifying their signature against the current endorsements first. It
 // returns the verified reference values, nil when none verified, for the
-// checks that read their other entries. When imaJudged is set the IMA list
-// was proven against register 10, which is then left out of the comparison.
-func (a *Appraiser) appraiseBaseline(ctx context.Context, tenant, name string, quote *evidence.Quote, proven map[int][]byte, host *HostEvidence, exclude map[int]bool, imaJudged bool, result *AttestationResult) (AppraisalCheck, []pcrDivergence, *refvalue.Manifest, error) {
+// checks that read their other entries. The registers judged names are
+// judged by a check of their own and left out of the fixed comparison.
+func (a *Appraiser) appraiseBaseline(ctx context.Context, tenant, name string, quote *evidence.Quote, proven map[int][]byte, host *HostEvidence, judged judgedRegisters, result *AttestationResult) (AppraisalCheck, []pcrDivergence, *refvalue.Manifest, error) {
 	if name == "" {
 		return absentCheck(AppraisalCheckBaseline, "no reference values named"), nil, nil, nil
 	}
@@ -1147,7 +1144,7 @@ func (a *Appraiser) appraiseBaseline(ctx context.Context, tenant, name string, q
 	// (its from-reset value, or the register after the launches logged up
 	// to it): log consistency alone does not authorize a launch, and a
 	// multi-workload host lists every co-resident launch.
-	for idx := range exclude {
+	for idx := range judged.launch {
 		if host == nil {
 			continue
 		}
@@ -1173,29 +1170,29 @@ func (a *Appraiser) appraiseBaseline(ctx context.Context, tenant, name string, q
 			}
 		}
 	}
-	if len(exclude) > 0 {
+	if judged.any() {
 		boot := make(map[int][][]byte, len(reference))
 		for idx, value := range reference {
-			if !exclude[idx] {
+			if !judged.has(idx) {
 				boot[idx] = value
 			}
 		}
 		quoted := make(map[int][]byte, len(proven))
 		for idx, value := range proven {
-			if !exclude[idx] {
+			if !judged.has(idx) {
 				quoted[idx] = value
 			}
 		}
 		if len(boot) == 0 && len(quoted) == 0 {
-			return AppraisalCheck{Name: AppraisalCheckBaseline, Outcome: AppraisalPass}, nil, manifest, nil
+			// The launch registers were compared with the signed launch
+			// measurements above. Register 10 alone is compared with
+			// nothing here, so it never makes the baseline pass.
+			if len(judged.launch) > 0 {
+				return AppraisalCheck{Name: AppraisalCheckBaseline, Outcome: AppraisalPass}, nil, manifest, nil
+			}
+			return absentCheck(AppraisalCheckBaseline, reasonNothingToCompare), nil, manifest, nil
 		}
 		proven, reference = quoted, boot
-	}
-	if imaJudged {
-		// The IMA list replayed to the verified quote's register 10 and is
-		// judged file by file: the register changes with every file the
-		// kernel reads, so no fixed value of it is compared.
-		proven, reference = withoutPCR(proven, evidence.IMAPCR), withoutPCR(reference, evidence.IMAPCR)
 	}
 	check, divergences := comparePCRBaseline(proven, reference)
 	return check, divergences, manifest, nil
@@ -1464,15 +1461,39 @@ func comparePCRBaseline(proven map[int][]byte, reference map[int][][]byte) (Appr
 	return AppraisalCheck{Name: AppraisalCheckBaseline, Outcome: AppraisalPass}, nil
 }
 
-// withoutPCR returns registers without register idx.
-func withoutPCR[V any](registers map[int]V, idx int) map[int]V {
-	out := make(map[int]V, len(registers))
-	for i, v := range registers {
-		if i != idx {
-			out[i] = v
-		}
+// reasonNothingToCompare is the baseline's reason when the signed reference
+// values and the quote cover only register 10 and the IMA list judges it.
+const reasonNothingToCompare = "nothing to compare: the signed reference values and the quote cover only register 10, which the IMA list judges"
+
+// judgedRegisters names the registers a check of their own judges, so no
+// fixed value of them is compared with the signed reference values: the
+// launch registers the launch log replays from reset (launch), and register
+// 10 when the IMA list replayed to the verified quote's value of it (ima).
+// The register changes with every file the kernel reads, so no fixed value
+// of it exists.
+type judgedRegisters struct {
+	launch map[int]bool
+	ima    bool
+}
+
+// has reports whether register idx is judged by a check of its own.
+func (j judgedRegisters) has(idx int) bool {
+	return j.launch[idx] || (j.ima && idx == evidence.IMAPCR)
+}
+
+// any reports whether any register is.
+func (j judgedRegisters) any() bool {
+	return len(j.launch) > 0 || j.ima
+}
+
+// eventLogExcluded returns the registers the firmware event log does not
+// replay: the host's launch registers, and register 10 when the IMA list
+// judges it (the firmware log does not record its runtime extensions).
+func (j judgedRegisters) eventLogExcluded(launchPCRs []uint32) []uint32 {
+	if !j.ima {
+		return launchPCRs
 	}
-	return out
+	return append(slices.Clone(launchPCRs), evidence.IMAPCR)
 }
 
 // pcrDivergence is one PCR whose proven value the reference values do not

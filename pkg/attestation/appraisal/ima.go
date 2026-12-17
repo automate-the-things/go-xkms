@@ -43,6 +43,22 @@ import (
 // boot registers.
 const imaBootAggregate = "boot_aggregate"
 
+// The values of IMAMeasurements.BootAggregate.
+const (
+	// imaBootMatched: the list's boot_aggregate equals the digest of the
+	// quoted registers 0 to 9, so the list belongs to this boot.
+	imaBootMatched = "matched"
+	// imaBootDiffers: it does not.
+	imaBootDiffers = "differs"
+	// imaBootMissing: the list's first register 10 entry is not a
+	// boot_aggregate.
+	imaBootMissing = "missing"
+	// imaBootNotCompared: the list has a boot_aggregate the quote cannot
+	// confirm: its digest is not in the quoted bank, or the quote lacks one
+	// of registers 0 to 9.
+	imaBootNotCompared = "not_compared"
+)
+
 // The claim classes an IMAMeasurements carries.
 const (
 	imaClassMeasured = "measured"
@@ -89,6 +105,13 @@ type IMAMeasurements struct {
 	// reference values excuse.
 	Matched int `json:"matched"`
 	Excused int `json:"excused,omitempty"`
+	// BootAggregate says whether the list is tied to the quoted boot: its
+	// first register 10 entry, boot_aggregate, compared with the quoted
+	// registers 0 to 9. "matched", "differs", "missing" (no such entry) or
+	// "not_compared" (its digest is not in the quoted bank, or the quote
+	// lacks one of the registers); empty when the list is not judged. Only
+	// "matched" lets the check pass.
+	BootAggregate string `json:"boot_aggregate,omitempty"`
 	// Forged names files whose digest differs from the signed one, Unknown
 	// files the signed reference values do not list, Uncompared files whose
 	// digest algorithm they state no digest in. Each names at most 32
@@ -205,28 +228,35 @@ func (a *imaAppraisal) judge(manifest *refvalue.Manifest, result *AttestationRes
 		entries = entries[:a.replay.Prefix]
 	}
 	c := &imaCounts{m: a.measurements}
-	var bootForged string
+	m := a.measurements
 	first := true
 	for i := range entries {
 		e := &entries[i]
 		if e.PCR != evidence.IMAPCR {
 			continue
 		}
+		if first && a.judged {
+			m.BootAggregate = imaBootMissing
+		}
 		if first && e.Path == imaBootAggregate && !e.Violation {
 			first = false
-			bootForged = a.bootAggregate(e)
+			if a.judged {
+				m.BootAggregate = a.bootAggregate(e)
+			}
 			continue
 		}
 		first = false
 		c.file(e, files, folders)
 	}
 
-	m := a.measurements
 	switch {
 	case !a.judged:
 		return absentCheck(AppraisalCheckIMALog, a.unanchored+c.summary())
-	case bootForged != "" || c.forged > 0:
-		reason := bootForged
+	case m.BootAggregate == imaBootDiffers || c.forged > 0:
+		var reason string
+		if m.BootAggregate == imaBootDiffers {
+			reason = "boot_aggregate does not match the quoted registers 0 to 9"
+		}
 		if c.forged > 0 {
 			if reason != "" {
 				reason += "; "
@@ -234,8 +264,14 @@ func (a *imaAppraisal) judge(manifest *refvalue.Manifest, result *AttestationRes
 			reason += "files differ from the signed reference values: " + namePaths(m.Forged, c.forged)
 		}
 		return AppraisalCheck{Name: AppraisalCheckIMALog, Outcome: AppraisalForged, Reason: reason}
-	case c.unknown > 0 || c.uncompared > 0 || c.violations > 0 || m.OtherRegister > 0:
+	case m.BootAggregate != imaBootMatched || c.unknown > 0 || c.uncompared > 0 || c.violations > 0 || m.OtherRegister > 0:
 		var parts []string
+		switch m.BootAggregate {
+		case imaBootMissing:
+			parts = append(parts, "the list's first register 10 entry is not boot_aggregate, so nothing ties it to the quoted boot")
+		case imaBootNotCompared:
+			parts = append(parts, "boot_aggregate was not compared (its digest is not in the quoted bank, or the quote lacks one of registers 0 to 9), so nothing ties the list to the quoted boot")
+		}
 		if c.unknown > 0 {
 			parts = append(parts, "files the signed reference values do not list: "+namePaths(m.Unknown, c.unknown))
 		}
@@ -253,26 +289,26 @@ func (a *imaAppraisal) judge(manifest *refvalue.Manifest, result *AttestationRes
 	return AppraisalCheck{Name: AppraisalCheckIMALog, Outcome: AppraisalPass, Reason: c.summary()[2:]}
 }
 
-// bootAggregate compares the list's boot_aggregate with the quoted
-// registers 0 to 9, when the list is anchored, the quote holds all of them
-// and the entry's digest is in the quoted bank. It returns the reason of a
-// mismatch, or "".
+// bootAggregate compares the judged list's boot_aggregate with the quoted
+// registers 0 to 9. It returns imaBootMatched or imaBootDiffers, or
+// imaBootNotCompared when the entry's digest is not in the quoted bank or
+// the quote lacks one of the registers.
 func (a *imaAppraisal) bootAggregate(e *evidence.IMAEntry) string {
-	if !a.judged || e.FileHash != a.bank {
-		return ""
+	if e.FileHash != a.bank {
+		return imaBootNotCompared
 	}
 	h := a.bank.New()
 	for idx := range imaBootRegisters {
 		value, ok := a.proven[idx]
 		if !ok {
-			return ""
+			return imaBootNotCompared
 		}
 		h.Write(value)
 	}
 	if !bytes.Equal(h.Sum(nil), e.FileDigest) {
-		return "boot_aggregate does not match the quoted registers 0 to 9"
+		return imaBootDiffers
 	}
-	return ""
+	return imaBootMatched
 }
 
 // imaCounts counts the compared files by outcome.

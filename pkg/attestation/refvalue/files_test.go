@@ -300,7 +300,14 @@ func TestFiles_Folders(t *testing.T) {
 		"folder with a digest": {sha256File("/var/lib/data/")},
 		"folder twice":         {data, data},
 		"relative folder":      {{path: "var/lib/"}},
-		"file without digest":  {{path: "/usr/bin/ls"}},
+		// "/" would excuse every file; a folder is compared as a prefix,
+		// so it must be clean.
+		"root folder":         {{path: "/"}},
+		"empty element":       {{path: "/var//lib/"}},
+		"dot element":         {{path: "/var/./lib/"}},
+		"dot-dot element":     {{path: "/var/lib/../"}},
+		"dot-dot at root":     {{path: "/../"}},
+		"file without digest": {{path: "/usr/bin/ls"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			paths := make([]string, len(tc))

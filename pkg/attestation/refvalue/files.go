@@ -130,8 +130,10 @@ func fileEntry(meas Measurement) (File, error) {
 // Folders returns, sorted, the folders the manifest names in which files it
 // does not list are allowed: path keys that end in "/". A folder carries no
 // digest (a CoRIM measurement needs a value, so it carries one the Verifier
-// does not read). A folder that is not absolute, carries a digest or is
-// listed twice is refused. Like Files, it reads the os layer (LayerOS)
+// does not read). A folder that is not absolute, is "/" (it would excuse
+// every file), is not clean (an empty, "." or ".." element: a folder
+// excuses the paths that begin with it, compared exactly), carries a digest
+// or is listed twice is refused. Like Files, it reads the os layer (LayerOS)
 // only: a folder signed for another layer excuses nothing.
 func (m *Manifest) Folders() ([]string, error) {
 	seen := make(map[string]bool)
@@ -148,6 +150,10 @@ func (m *Manifest) Folders() ([]string, error) {
 			switch {
 			case !strings.HasPrefix(path, "/"):
 				return nil, &errs.Detail{Err: ErrFileEntry, Detail: "folder " + strconv.Quote(path) + " is not an absolute path"}
+			case path == "/":
+				return nil, &errs.Detail{Err: ErrFileEntry, Detail: "folder \"/\" would excuse every file"}
+			case !cleanFolder(path):
+				return nil, &errs.Detail{Err: ErrFileEntry, Detail: "folder " + strconv.Quote(path) + " is not a clean path (an empty, \".\" or \"..\" element)"}
 			case len(meas.Digests) > 0:
 				return nil, &errs.Detail{Err: ErrFileEntry, Detail: "folder " + strconv.Quote(path) + " carries a digest"}
 			case seen[path]:
@@ -159,6 +165,17 @@ func (m *Manifest) Folders() ([]string, error) {
 	}
 	sort.Strings(out)
 	return out, nil
+}
+
+// cleanFolder reports whether folder, an absolute path ending in "/", has
+// no empty, "." or ".." element.
+func cleanFolder(folder string) bool {
+	for _, elem := range strings.Split(strings.TrimSuffix(folder[1:], "/"), "/") {
+		if elem == "" || elem == "." || elem == ".." {
+			return false
+		}
+	}
+	return true
 }
 
 // CoMID map keys (draft-ietf-rats-corim) the path keys are found under.
