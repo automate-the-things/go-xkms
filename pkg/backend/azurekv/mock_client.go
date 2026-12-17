@@ -835,6 +835,21 @@ func (m *MockKeyVaultClient) RotateKey(ctx context.Context, name string, options
 	return response, nil
 }
 
+// UpdateKey replaces the key's tags when the parameters carry them.
+func (m *MockKeyVaultClient) UpdateKey(ctx context.Context, name string, version string, parameters azkeys.UpdateKeyParameters, options *azkeys.UpdateKeyOptions) (azkeys.UpdateKeyResponse, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	mock, exists := m.keys[name]
+	if !exists {
+		return azkeys.UpdateKeyResponse{}, &azcore.ResponseError{StatusCode: http.StatusNotFound, ErrorCode: "KeyNotFound"}
+	}
+	if parameters.Tags != nil {
+		mock.tags = parameters.Tags
+	}
+	keyID := azkeys.ID(fmt.Sprintf("https://mock-vault.vault.azure.net/keys/%s/%s", name, mock.version))
+	return azkeys.UpdateKeyResponse{KeyBundle: azkeys.KeyBundle{Key: &azkeys.JSONWebKey{KID: &keyID}, Tags: mock.tags}}, nil
+}
+
 // ImportKey imports a key into the mock vault.
 func (m *MockKeyVaultClient) ImportKey(ctx context.Context, name string, params azkeys.ImportKeyParameters, options *azkeys.ImportKeyOptions) (azkeys.ImportKeyResponse, error) {
 	if m.createErr != nil {
@@ -938,6 +953,8 @@ func (m *MockKeyVaultClient) ImportKey(ctx context.Context, name string, params 
 			Attributes: &azkeys.KeyAttributes{
 				Enabled: &enabled,
 			},
+			// The fake keeps the key's tags across versions.
+			Tags: mock.tags,
 		},
 	}
 
@@ -953,7 +970,7 @@ func (m *MockKeyVaultClient) ImportKey(ctx context.Context, name string, params 
 // across package boundaries (e.g. pkg/seal's cloud-seal-strategy tests)
 // exactly as MockKeyVaultClient already is.
 type MockSecretsClient struct {
-	secrets  map[string]*string // name -> stored value; a present key with a nil value simulates a secret Azure reports with no Value
+	secrets  map[string]*string            // name -> stored value; a present key with a nil value simulates a secret Azure reports with no Value
 	tags     map[string]map[string]*string // name -> tags the secret was set with
 	setCalls int
 	setErr   error

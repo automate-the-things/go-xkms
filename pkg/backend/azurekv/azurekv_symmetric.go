@@ -74,22 +74,15 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 		return nil, &errs.Wrapped{Msg: "failed to generate random key", Err: err}
 	}
 
-	// Never replace another tenant's key of this name (go-xkms#3292). A key
-	// or secret of the name already in the vault with no record to say whose
-	// it is stays the system tenant's, or the tenant Config.LegacyTenantKeys
-	// assigns it to: the shared metadata record must not bind it to the
-	// caller.
-	inVault, err := b.nameInVault(ctx, attrs.CN)
-	if err != nil {
-		return nil, err
-	}
-	boundTenant, err := b.checkKeyOwner(ctx, attrs, inVault)
-	if err != nil {
+	// Create is create-only (go-xkms#3292): a key or a secret already under
+	// the name is refused, whoever owns it. SetSecret has no create-only
+	// form; the name carries the owner hash, so two tenants never share one.
+	if err := b.nameInVault(ctx, attrs); err != nil {
 		return nil, err
 	}
 
 	// Store the key as a secret in Azure Key Vault
-	if err := b.storeSymmetricKeySecret(ctx, attrs.CN, keyBytes, attrs); err != nil {
+	if err := b.storeSymmetricKeySecret(ctx, vaultName(attrs), keyBytes, attrs); err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to store symmetric key", Err: err}
 	}
 
@@ -100,14 +93,14 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 		"key_size":  keySize,
 		"symmetric": true,
 	}
-	bindTenant(metadata, boundTenant)
+	bindTenant(metadata, attrs.TenantID)
 
 	metadataBytes, err := json.Marshal(metadata)
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to marshal metadata", Err: err}
 	}
 
-	if err := storage.SaveKey(ctx, b.config.KeyStorage, attrs.CN, metadataBytes); err != nil {
+	if err := storage.SaveKey(ctx, b.config.KeyStorage, vaultName(attrs), metadataBytes); err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to store metadata", Err: err}
 	}
 
@@ -136,28 +129,48 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 	}, nil
 }
 
-// nameInVault reports whether the vault holds a key or a secret named name.
+// nameInVault refuses with ErrKeyAlreadyExists a name the vault already
+// holds as a key or as a secret, whoever owns it.
 // Only an HTTP 404 means it holds neither: any other failed lookup is
 // ErrKeyRetrievalFailed (go-xkms#3292).
-func (b *Backend) nameInVault(ctx context.Context, name string) (bool, error) {
+func (b *Backend) nameInVault(ctx context.Context, attrs *types.KeyAttributes) error {
 	if err := b.initClient(ctx); err != nil {
-		return false, err
+		return err
 	}
-	if inVault, err := b.vaultHasKey(ctx, name); err != nil || inVault {
-		return inVault, err
+	if err := b.checkKeyFree(ctx, attrs); err != nil {
+		return err
 	}
 	if err := b.initSecretsClient(ctx); err != nil {
-		return false, err
+		return err
 	}
+	name := vaultName(attrs)
 	_, err := b.secretsClient.GetSecret(ctx, name, "", nil)
 	if err == nil {
-		return true, nil
+		return &errs.Detail{Err: ErrKeyAlreadyExists, Detail: attrs.CN}
 	}
-	var respErr *azcore.ResponseError
-	if errors.As(err, &respErr) && respErr.StatusCode == http.StatusNotFound {
-		return false, nil
+	if isNotFound(err) {
+		return nil
 	}
-	return false, &errs.Joined{Lead: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("failed to look up secret %q", name), Cause: err}
+	return &errs.Joined{Lead: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("failed to look up secret %q", name), Cause: err}
+}
+
+// ownedSecret reads the secret attrs names and checks the owner on the
+// secret's own tags, as ownedKey does for a key. found is false when no
+// secret of the name exists.
+func (b *Backend) ownedSecret(ctx context.Context, attrs *types.KeyAttributes) (azsecrets.GetSecretResponse, bool, error) {
+	if err := b.initSecretsClient(ctx); err != nil {
+		return azsecrets.GetSecretResponse{}, false, err
+	}
+	name := vaultName(attrs)
+	resp, err := b.secretsClient.GetSecret(ctx, name, "", nil)
+	if err != nil {
+		var respErr *azcore.ResponseError
+		if errors.As(err, &respErr) && respErr.StatusCode == http.StatusNotFound {
+			return resp, false, nil
+		}
+		return resp, false, &errs.Joined{Lead: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("failed to look up secret %q", name), Cause: err}
+	}
+	return resp, true, checkOwnerTags("secret", name, resp.Tags, attrs)
 }
 
 // GetSymmetricKey retrieves an existing symmetric key from Azure Key Vault.
@@ -166,35 +179,20 @@ func (b *Backend) GetSymmetricKey(ctx context.Context, attrs *types.KeyAttribute
 		return nil, &errs.Message{Msg: "attributes cannot be nil"}
 	}
 
-	// Check if metadata exists
-	metadataBytes, err := storage.GetKey(ctx, b.config.KeyStorage, attrs.CN)
+	// The owner is read from the secret that holds the key, never from a
+	// key or a record (go-xkms#3292).
+	resp, found, err := b.ownedSecret(ctx, attrs)
 	if err != nil {
+		return nil, err
+	}
+	if !found || resp.Value == nil {
 		return nil, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: attrs.CN}
 	}
-
-	// Extract metadata
-	var metadata map[string]interface{}
-	if err := json.Unmarshal(metadataBytes, &metadata); err != nil {
-		return nil, &errs.Wrapped{Msg: "failed to unmarshal metadata", Err: err}
-	}
-
-	// Only the owner's tenant uses a key (go-xkms#3322).
-	owner, err := b.recordOwner(attrs.CN, metadata)
+	keyBytes, err := base64.StdEncoding.DecodeString(*resp.Value)
 	if err != nil {
-		return nil, err
+		return nil, &errs.Wrapped{Msg: "failed to decode secret", Err: err}
 	}
-	if err := owner.check(attrs); err != nil {
-		return nil, err
-	}
-
-	keySizeFloat, _ := metadata["key_size"].(float64)
-	keySize := int(keySizeFloat)
-
-	// Retrieve the key from Azure Key Vault secrets
-	keyBytes, err := b.retrieveSymmetricKeySecret(ctx, attrs.CN)
-	if err != nil {
-		return nil, &errs.Wrapped{Msg: "failed to retrieve symmetric key", Err: err}
-	}
+	keySize := len(keyBytes) * 8
 
 	return &azureSymmetricKey{
 		algorithm: string(attrs.SymmetricAlgorithm),
@@ -306,11 +304,12 @@ func (b *Backend) storeSymmetricKeySecret(ctx context.Context, name string, keyD
 		SecretAttributes: &azsecrets.SecretAttributes{
 			Enabled: ptrBool(true),
 		},
-		Tags: map[string]*string{
+		// The owner is written on the secret in the call that creates it.
+		Tags: withOwnerTags(map[string]*string{
 			"type":      ptrString("symmetric-key"),
 			"algorithm": ptrString(string(attrs.SymmetricAlgorithm)),
 			"keySize":   ptrString(fmt.Sprintf("%d", attrs.SymmetricAlgorithm.KeySize())),
-		},
+		}, attrs.TenantID),
 	}
 
 	if _, err := b.secretsClient.SetSecret(ctx, name, params, nil); err != nil {
@@ -318,31 +317,6 @@ func (b *Backend) storeSymmetricKeySecret(ctx context.Context, name string, keyD
 	}
 
 	return nil
-}
-
-// retrieveSymmetricKeySecret retrieves a symmetric key from Azure Key Vault secrets
-func (b *Backend) retrieveSymmetricKeySecret(ctx context.Context, name string) ([]byte, error) {
-	if err := b.initSecretsClient(ctx); err != nil {
-		return nil, err
-	}
-
-	// Get the secret
-	resp, err := b.secretsClient.GetSecret(ctx, name, "", nil)
-	if err != nil {
-		return nil, &errs.Wrapped{Msg: "failed to get secret", Err: err}
-	}
-
-	if resp.Value == nil {
-		return nil, &errs.Message{Msg: "secret value is nil"}
-	}
-
-	// Decode base64
-	keyData, err := base64.StdEncoding.DecodeString(*resp.Value)
-	if err != nil {
-		return nil, &errs.Wrapped{Msg: "failed to decode secret", Err: err}
-	}
-
-	return keyData, nil
 }
 
 // azureSymmetricKey implements types.SymmetricKey and types.SymmetricEncrypter
