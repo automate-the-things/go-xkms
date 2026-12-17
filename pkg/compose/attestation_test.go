@@ -45,7 +45,6 @@ func TestBuild_WiresTheAttestationAppraiser(t *testing.T) {
 	require.Empty(t, listed.Endorsements)
 }
 
-
 // After Wire, the composed appraiser reads only the service's trust-root
 // store: a replacement carrying a withdrawal is read, and once the service
 // holds no store every read fails with appraisal.ErrStoreUnavailable rather
