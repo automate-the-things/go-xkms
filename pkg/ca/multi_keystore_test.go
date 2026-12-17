@@ -240,10 +240,11 @@ func TestResolveKeyBackend_MissingStoreType(t *testing.T) {
 func TestNewCA_RequiresBackendForStore(t *testing.T) {
 	ks := newInMemoryBackend(t)
 	params := &Params{
-		Identity:        []Identity{rootIdentity("No BackendForStore Root CA")},
-		KeyStore:        ks,
-		CertStore:       newInMemoryCertStore(t),
-		RevocationStore: storage.NewMemory(),
+		Identity:         []Identity{rootIdentity("No BackendForStore Root CA")},
+		KeyStore:         ks,
+		CertStore:        newInMemoryCertStore(t),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
 	}
 
 	_, _, err := NewCA(context.Background(), params)
@@ -276,11 +277,12 @@ func TestNewCA_RequiresRevocationStore(t *testing.T) {
 func TestNewCA_ExplicitSingleBackend(t *testing.T) {
 	ks := newInMemoryBackend(t)
 	params := &Params{
-		Identity:        []Identity{rootIdentity("Explicit Single Backend Root CA")},
-		KeyStore:        ks,
-		CertStore:       newInMemoryCertStore(t),
-		BackendForStore: singleBackendFactory(ks),
-		RevocationStore: storage.NewMemory(),
+		Identity:         []Identity{rootIdentity("Explicit Single Backend Root CA")},
+		KeyStore:         ks,
+		CertStore:        newInMemoryCertStore(t),
+		BackendForStore:  singleBackendFactory(ks),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
 	}
 
 	root, intermediate, err := NewCA(context.Background(), params)
@@ -349,11 +351,12 @@ func TestInitSecondaryKeys_AllGenerated(t *testing.T) {
 	}
 
 	params := &Params{
-		Identity:        []Identity{id},
-		KeyStore:        sw, // used for TLS/CSR paths, not CA signing key routing
-		CertStore:       newInMemoryCertStore(t),
-		BackendForStore: factory,
-		RevocationStore: storage.NewMemory(),
+		Identity:         []Identity{id},
+		KeyStore:         sw, // used for TLS/CSR paths, not CA signing key routing
+		CertStore:        newInMemoryCertStore(t),
+		BackendForStore:  factory,
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
 	}
 
 	root, _, err := NewCA(context.Background(), params)
@@ -441,11 +444,12 @@ func TestInit_SecondaryKeyFailureIsRecordedNotFatal(t *testing.T) {
 	}
 
 	params := &Params{
-		Identity:        []Identity{id},
-		KeyStore:        primary,
-		CertStore:       newInMemoryCertStore(t),
-		BackendForStore: factory,
-		RevocationStore: storage.NewMemory(),
+		Identity:         []Identity{id},
+		KeyStore:         primary,
+		CertStore:        newInMemoryCertStore(t),
+		BackendForStore:  factory,
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
 	}
 
 	root, _, err := NewCA(context.Background(), params)
@@ -483,11 +487,12 @@ func TestInit_SecondaryKeySuccessLeavesNoError(t *testing.T) {
 	}
 
 	params := &Params{
-		Identity:        []Identity{id},
-		KeyStore:        sw,
-		CertStore:       newInMemoryCertStore(t),
-		BackendForStore: singleBackendFactory(sw),
-		RevocationStore: storage.NewMemory(),
+		Identity:         []Identity{id},
+		KeyStore:         sw,
+		CertStore:        newInMemoryCertStore(t),
+		BackendForStore:  singleBackendFactory(sw),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
 	}
 
 	root, _, err := NewCA(context.Background(), params)

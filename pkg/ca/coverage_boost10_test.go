@@ -93,12 +93,13 @@ func TestNewIntermediateCA_InvalidIdentity_B10(t *testing.T) {
 
 	backend, cs := newB9Backend(t)
 	_, err := NewIntermediateCA(context.Background(), &Params{
-		Identity:        cfg.Identity,
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       cs,
-		SerialGen:       NewSerialGenerator(NewMemoryStorage()),
+		Identity:         cfg.Identity,
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        cs,
+		SerialGen:        NewSerialGenerator(NewMemoryStorage()),
 	}, root)
 	require.Error(t, err)
 }

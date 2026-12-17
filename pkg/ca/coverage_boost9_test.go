@@ -87,11 +87,12 @@ func setupEd25519CA(t *testing.T) *CA {
 	config.Identity[0].Keys = b9Ed25519KeyConfig()
 
 	caIface, err := NewFromMultiIdentityConfig(&MultiIdentityParams{
-		Config:          config,
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       cs,
+		Config:           config,
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        cs,
 	})
 	require.NoError(t, err)
 	require.NoError(t, caIface.Init(context.Background()))
@@ -367,12 +368,13 @@ func TestNewCA_RootOnly_B9(t *testing.T) {
 	cfg.Identity[0].Keys[0].KeyType = "CA"
 
 	params := &Params{
-		Identity:        cfg.Identity,
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       cs,
-		SerialGen:       NewSerialGenerator(NewMemoryStorage()),
+		Identity:         cfg.Identity,
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        cs,
+		SerialGen:        NewSerialGenerator(NewMemoryStorage()),
 	}
 	root, intermediate, err := NewCA(context.Background(), params)
 	require.NoError(t, err)
@@ -392,12 +394,13 @@ func TestNewCA_WithIntermediate_B9(t *testing.T) {
 	cfg.Identity[1].Keys[0].KeyType = "CA"
 
 	params := &Params{
-		Identity:        cfg.Identity,
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       cs,
-		SerialGen:       NewSerialGenerator(NewMemoryStorage()),
+		Identity:         cfg.Identity,
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        cs,
+		SerialGen:        NewSerialGenerator(NewMemoryStorage()),
 	}
 	root, intermediate, err := NewCA(context.Background(), params)
 	require.NoError(t, err)
@@ -486,12 +489,13 @@ func TestNewParentCA_Success_B9(t *testing.T) {
 	cfg.Identity[0].Keys[0].KeyType = "CA"
 
 	params := &Params{
-		Identity:        cfg.Identity,
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       cs,
-		SerialGen:       NewSerialGenerator(NewMemoryStorage()),
+		Identity:         cfg.Identity,
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        cs,
+		SerialGen:        NewSerialGenerator(NewMemoryStorage()),
 	}
 	root, err := NewParentCA(params)
 	require.NoError(t, err)
@@ -562,9 +566,10 @@ func TestResolveStores_CertStoreFactory_B9(t *testing.T) {
 	backend, cs := newB9Backend(t)
 
 	p := &Params{
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
 		CertStoreFactory: func(cn string) (certstore.CertStore, error) {
 			return cs, nil
 		},
@@ -580,9 +585,10 @@ func TestResolveStores_CertStoreFactoryError_B9(t *testing.T) {
 	backend, _ := newB9Backend(t)
 
 	p := &Params{
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
 		CertStoreFactory: func(cn string) (certstore.CertStore, error) {
 			return nil, errors.New("certstore factory failure")
 		},
@@ -597,9 +603,10 @@ func TestResolveStores_CertStoreFactoryNil_B9(t *testing.T) {
 	backend, _ := newB9Backend(t)
 
 	p := &Params{
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
 		CertStoreFactory: func(cn string) (certstore.CertStore, error) {
 			return nil, nil
 		},
@@ -616,10 +623,11 @@ func TestResolveStores_ObjectStoreFactory_B9(t *testing.T) {
 	objStore := qrdbstorage.NewMemoryStorage()
 
 	p := &Params{
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       cs,
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        cs,
 		ObjectStoreFactory: ObjectStoreFactoryFunc(func(cn string) (qrdbstorage.Storage, error) {
 			return objStore, nil
 		}),
@@ -635,10 +643,11 @@ func TestResolveStores_ObjectStoreFactoryError_B9(t *testing.T) {
 	backend, cs := newB9Backend(t)
 
 	p := &Params{
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       cs,
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        cs,
 		ObjectStoreFactory: ObjectStoreFactoryFunc(func(cn string) (qrdbstorage.Storage, error) {
 			return nil, errors.New("objstore factory failure")
 		}),

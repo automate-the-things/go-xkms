@@ -244,10 +244,11 @@ func TestNewHierarchicalCA_RoutesKeysPerIdentity(t *testing.T) {
 	rootCN := cfg.Identity[0].Subject.CommonName
 
 	trusted, err := NewHierarchicalCA(&MultiIdentityParams{
-		Config:          cfg,
-		KeyStore:        rootBackend,
-		CertStore:       newMemoryTestCertStore(t),
-		RevocationStore: storage.NewMemory(),
+		Config:           cfg,
+		KeyStore:         rootBackend,
+		CertStore:        newMemoryTestCertStore(t),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
 		BackendForStore: func(cn string, _ types.StoreType) (xkms.Backend, error) {
 			if cn == rootCN {
 				return rootBackend, nil
@@ -281,11 +282,12 @@ func TestNewHierarchicalCA_RequiresStores(t *testing.T) {
 	backend := newMemoryTestBackend(t)
 	params := func() *MultiIdentityParams {
 		return &MultiIdentityParams{
-			Config:          defaultEndorsementTestConfig(),
-			KeyStore:        backend,
-			CertStore:       newMemoryTestCertStore(t),
-			RevocationStore: storage.NewMemory(),
-			BackendForStore: func(string, types.StoreType) (xkms.Backend, error) { return backend, nil },
+			Config:           defaultEndorsementTestConfig(),
+			KeyStore:         backend,
+			CertStore:        newMemoryTestCertStore(t),
+			RevocationStore:  storage.NewMemory(),
+			UnloggedIssuance: true,
+			BackendForStore:  func(string, types.StoreType) (xkms.Backend, error) { return backend, nil },
 		}
 	}
 

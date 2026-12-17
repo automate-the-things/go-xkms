@@ -386,6 +386,10 @@ func (p *Provisioner) stageBootstrapCA(ctx context.Context) (CAIssuer, error) {
 		SerialGen:       ca.NewSerialGenerator(ca.NewMemoryStorage()),
 		RevocationStore: storage.NewMemory(),
 		BackendForStore: backendForStore,
+		// No node has a verifiable-log appender yet (SPEC row
+		// transparency-log, go-qrdb pkg/vlog): until one is wired as
+		// IssuanceLog, this CA issues under the explicit opt-out (#2661).
+		UnloggedIssuance: true,
 	})
 	if err != nil {
 		return nil, err
