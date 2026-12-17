@@ -29,27 +29,32 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
-// cleanupWindowKeyStore runs onFirstSigner inside the first Signer call,
-// which is the revocation cleanup reading the key it is about to delete.
+// cleanupWindowKeyStore runs onFirstDelete inside the first DeleteKey call,
+// which is the revocation cleanup deleting the key it decided to delete.
 type cleanupWindowKeyStore struct {
 	xkms.Backend
 	fired         atomic.Bool
-	onFirstSigner func()
+	onFirstDelete func()
 }
 
-func (k *cleanupWindowKeyStore) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypto.Signer, error) {
-	s, err := k.Backend.Signer(ctx, attrs)
-	// Not sync.Once: Once would hold the hook's own Signer calls until
+func (k *cleanupWindowKeyStore) DeleteKey(ctx context.Context, attrs *types.KeyAttributes) error {
+	// Not sync.Once: Once would hold the hook's own DeleteKey calls until
 	// the hook returned, closing the window it opens.
 	if k.fired.CompareAndSwap(false, true) {
-		k.onFirstSigner()
+		k.onFirstDelete()
 	}
-	return s, err
+	return k.Backend.DeleteKey(ctx, attrs)
+}
+
+// sameRevokedPublicKey reports whether a and b are the same public key.
+func sameRevokedPublicKey(a, b crypto.PublicKey) bool {
+	eq, ok := a.(interface{ Equal(crypto.PublicKey) bool })
+	return ok && b != nil && eq.Equal(b)
 }
 
 // TestRevokeCert_ConcurrentCleanupKeepsTheReissuedKey: a retried cleanup and
-// a reissuance under the same name run between one cleanup's read of the
-// revoked key and its delete. The delete must not remove the replacement
+// a reissuance under the same name run while one cleanup deletes the revoked
+// key. The delete must not remove the replacement
 // key or certificate the reissuance stored.
 func TestRevokeCert_ConcurrentCleanupKeepsTheReissuedKey(t *testing.T) {
 	ca := setupTestCA(t)
@@ -62,7 +67,7 @@ func TestRevokeCert_ConcurrentCleanupKeepsTheReissuedKey(t *testing.T) {
 		issueErr error
 	)
 	ks := &cleanupWindowKeyStore{Backend: ca.keyStore}
-	ks.onFirstSigner = func() {
+	ks.onFirstDelete = func() {
 		done := make(chan struct{})
 		wg.Add(1)
 		go func() {
