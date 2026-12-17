@@ -42,7 +42,9 @@ import (
 type Suite string
 
 // SuiteDHKEMP256HKDFSHA256AES256GCM is HPKE base mode with
-// DHKEM(P-256, HKDF-SHA256), HKDF-SHA256 and AES-256-GCM.
+// DHKEM(P-256, HKDF-SHA256), HKDF-SHA256 and AES-256-GCM, by its suite
+// name of the cryptographic agility contract (§1), the default of the key
+// release wrap (§3).
 const SuiteDHKEMP256HKDFSHA256AES256GCM Suite = "DHKEM-P-256/HKDF-SHA-256/AES-256-GCM"
 
 // infoLabel prefixes the HPKE info of every release, so a ciphertext is
