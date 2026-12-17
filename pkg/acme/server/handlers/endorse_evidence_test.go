@@ -467,3 +467,58 @@ func TestEndorse_WithoutTheSettingIsUnchanged(t *testing.T) {
 		assert.Equal(t, common.StatusValid, challenge.Status)
 	})
 }
+
+
+// TestEndorse_UnresolvedTenantIsRefused proves an account of a named tenant
+// whose setting cannot be read is refused endorse-01 rather than let through
+// without evidence, and that a tenant store passed as Params.Tenants is the
+// one read when the storage factory is not tenant-aware (xkmsd's wiring).
+func TestEndorse_UnresolvedTenantIsRefused(t *testing.T) {
+	plainFactory := func(setup *endorseEvidenceSetup) *evidenceTenantFactory {
+		wrapped := setup.service.storageFactory.(*evidenceTenantFactory)
+		setup.service.storageFactory = wrapped.Factory
+		return wrapped
+	}
+
+	t.Run("no tenant store", func(t *testing.T) {
+		setup := newEndorseEvidenceSetup(t, false)
+		plainFactory(setup)
+
+		_, challenge := setup.post(t, nil)
+
+		assert.Equal(t, common.StatusInvalid, challenge.Status)
+	})
+
+	t.Run("a tenant the store does not hold", func(t *testing.T) {
+		setup := newEndorseEvidenceSetup(t, false)
+		setup.account.TenantID = "tenant-unknown"
+		accountDAO, err := setup.service.storageFactory.AccountDAO()
+		require.NoError(t, err)
+		require.NoError(t, accountDAO.Save(context.Background(), setup.account))
+
+		_, challenge := setup.post(t, nil)
+
+		assert.Equal(t, common.StatusInvalid, challenge.Status)
+	})
+
+	t.Run("the injected tenant store enforces the setting", func(t *testing.T) {
+		setup := newEndorseEvidenceSetup(t, true)
+		setup.service.tenants = plainFactory(setup).tenants
+
+		_, challenge := setup.post(t, nil)
+
+		assert.Equal(t, common.StatusInvalid, challenge.Status)
+		require.NotNil(t, challenge.Error)
+		assert.Contains(t, fmt.Sprint(challenge.Error), "requires hardware evidence")
+	})
+
+	t.Run("the injected tenant store without the setting validates", func(t *testing.T) {
+		setup := newEndorseEvidenceSetup(t, false)
+		setup.service.tenants = plainFactory(setup).tenants
+
+		resp, challenge := setup.post(t, nil)
+
+		require.Equal(t, 200, resp.Code, resp.Body.String())
+		assert.Equal(t, common.StatusValid, challenge.Status)
+	})
+}

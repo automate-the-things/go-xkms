@@ -146,6 +146,17 @@ func (s *TenantAwareAdminService) SetClusterTrustDomain(trustDomain string) {
 	s.clusterTrustDomain = trustDomain
 }
 
+// SetTenantDAO sets the store of the tenants' local records (settings, CA
+// linkage, status) when the storage factory is not a
+// storage.TenantAwareFactory. xkmsd passes the same store the ACME
+// endorse-01 handler reads RequireEndorseEvidence from, so a setting the
+// admin API writes is the one the handler enforces. A nil dao is ignored.
+func (s *TenantAwareAdminService) SetTenantDAO(dao qrdbsdk.GenericDAO[*entities.Tenant]) {
+	if dao != nil {
+		s.tenantDAO = dao
+	}
+}
+
 // TenantDAOInitError reports a failure to obtain the tenant-aware storage
 // factory's DAO for entities.Tenant while constructing a tenant-aware admin
 // service. Unlike a storage.TenantAwareFactory type assertion failing (which
