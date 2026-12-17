@@ -422,6 +422,15 @@ func PINAlreadySet(output string) bool {
 	return strings.Contains(strings.ToLower(output), "pin already set")
 }
 
+// VaultNotInitialized reports whether a password command's output is the
+// server refusing because the caller's personal vault has no enrolled factor
+// (staticpw.ErrVaultNotInitialized): "personal vault has no enrolled factor"
+// on gRPC, Unix and QUIC, "No vault factor is enrolled" on REST.
+func VaultNotInitialized(output string) bool {
+	out := strings.ToLower(output)
+	return strings.Contains(out, "no enrolled factor") || strings.Contains(out, "no vault factor is enrolled")
+}
+
 // PIVExportCertificate returns the PEM certificate "piv export" printed in
 // output. The block must be a CERTIFICATE that parses as X.509: a successful
 // export with malformed output is an error, never a reason to skip the cells

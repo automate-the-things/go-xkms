@@ -194,6 +194,46 @@ func (w *secretsWorkflow) skipKnown(t *testing.T, cmd commands.CommandDefinition
 	}
 }
 
+// vaultSetup leaves the caller's personal vault initialized and locked, so
+// the password-unlock cell runs from the same state whatever an earlier
+// transport or run left: an open session (the first enrollment and a
+// recovery open one, and a run that stops before "password lock" leaves it
+// open) is locked first. A vault with no factor is initialized by the first
+// enrollment, which shows the recovery code once and opens the session, so
+// the session is locked again. A cleanup locks the session the workflow
+// opens, so the next transport or run starts locked too.
+func (w *secretsWorkflow) vaultSetup(t *testing.T) {
+	t.Helper()
+	lock := w.command(t, "password-lock")
+	lockQuietly := func() {
+		// "Already locked" is the state wanted; a lock that fails for any
+		// other reason shows up as the unlock cell's failure.
+		w.runner.RunCommandTest(t, w.protocol, lock, nil)
+	}
+	t.Cleanup(lockQuietly)
+	lockQuietly()
+
+	unlock := w.exec(t, w.command(t, "password-unlock"), nil)
+	switch {
+	case unlock.Passed:
+	case commands.VaultNotInitialized(unlock.Stdout + unlock.Stderr):
+		result := w.exec(t, w.command(t, "password-vault-enroll"), map[string]string{
+			"passphrase": commands.SecretsVaultPassphrase,
+			"label":      "it-matrix-first",
+		})
+		if !result.Passed {
+			t.Fatalf("[%s] vault initialization failed: %s", w.protocol, result.Message)
+		}
+		w.state.recoveryCode = w.setupField(t, "password-vault-enroll", "recoverycode", result.Stdout, true)
+	default:
+		t.Fatalf("[%s] the vault has a factor but the matrix passphrase does not unlock it: %s\nstdout: %s\nstderr: %s",
+			w.protocol, unlock.Message, commands.RedactOutput(unlock.Stdout), commands.RedactOutput(unlock.Stderr))
+	}
+	if result := w.exec(t, lock, nil); !result.Passed {
+		t.Fatalf("[%s] locking the vault before the unlock cell failed: %s", w.protocol, result.Message)
+	}
+}
+
 // skipCell records a cell that cannot run, with its reason.
 func skipCell(t *testing.T, name, reason string) {
 	t.Helper()
@@ -233,20 +273,7 @@ func (w *secretsWorkflow) setupField(t setupFailer, name, field, out string, pas
 func (w *secretsWorkflow) password(t *testing.T) {
 	w.cell(t, "password-vault-status")
 
-	// Setup: the first enrollment initializes the vault and shows the
-	// recovery code once. A vault that already exists unlocks instead.
-	unlock := w.command(t, "password-unlock")
-	if !w.exec(t, unlock, nil).Passed {
-		first := w.command(t, "password-vault-enroll")
-		result := w.exec(t, first, map[string]string{
-			"passphrase": commands.SecretsVaultPassphrase,
-			"label":      "it-matrix-first",
-		})
-		if !result.Passed {
-			t.Fatalf("[%s] vault initialization failed: %s", w.protocol, result.Message)
-		}
-		w.state.recoveryCode = w.setupField(t, "password-vault-enroll", "recoverycode", result.Stdout, true)
-	}
+	w.vaultSetup(t)
 	skipCell(t, "password-unlock-passkey", skipPasskey)
 	if _, ok := w.cell(t, "password-unlock"); !ok {
 		return
