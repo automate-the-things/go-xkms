@@ -58,7 +58,6 @@ func TestReleaseConditionRoundTripsThroughStore(t *testing.T) {
 	assert.Equal(t, 1, count, "the condition adds no second record")
 }
 
-
 // The root class fields are stored with the condition: an explicit
 // hardware-rooted minimum, and a virtual minimum with its boundaries, read
 // back as written, so a reload never lowers the effective minimum.
@@ -148,7 +147,6 @@ func TestReleaseCondition_NilConditionWrites(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, swapped)
 }
-
 
 // A record stored before conditions were checked at write can still be
 // swapped by a write that leaves its condition as it is (a claim, a
