@@ -319,6 +319,23 @@ func (ca *CA) recoverOfflineClaim(ctx context.Context, identity *Identity, pub c
 // initOfflineRoot is Init under an offline root: it stores the root
 // certificate from its file and gives each child of the root its key.
 // Called with ca.mu held.
+// checkSingleOfflineRoot refuses a configuration that marks another
+// identity as a root beside an offline root: the offline root is the only
+// root, and every other identity is certified below it.
+func checkSingleOfflineRoot(config *MultiIdentityCAConfig) error {
+	root := config.RootIdentity()
+	if root == nil || !root.IsOfflineRoot() {
+		return nil
+	}
+	for _, identity := range config.IntermediateIdentities() {
+		if identity.IsRoot {
+			return &errs.Detail{Err: ErrInvalidConfig, Detail: fmt.Sprintf(
+				"identity %q is marked as a root while %q is the offline root", identity.Subject.CommonName, root.Subject.CommonName)}
+		}
+	}
+	return nil
+}
+
 func (ca *CA) initOfflineRoot(ctx context.Context) error {
 	root := ca.config.RootIdentity()
 	stored, err := ca.storedCertificates(ca.config.Identity)
