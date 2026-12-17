@@ -705,6 +705,31 @@ func TestVTPMEK_RecordsTenantOfIssuedCertificate(t *testing.T) {
 	}
 }
 
+
+// A vTPM EK certificate chains to the same endorsement intermediate as a
+// platform EK's; the platform EK paths (EK, AK activation, enrollment)
+// must still refuse it, or a vTPM would enroll as a platform TPM.
+func TestVTPMEK_PlatformEKVerificationRefusesVirtualEK(t *testing.T) {
+	f := newVTPMFixture(t, generateVTPMRSAEK(t).Public())
+	ctx := context.Background()
+	ch, err := f.issuer.Begin(ctx, f.req)
+	if err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	vtpmEK, err := f.issuer.Complete(ctx, ch.ChallengeID, f.activated(), vtpmTestTenant)
+	if err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	f.ca.config.TCGConfig = trustAnchorsFile(t, f.interCert)
+
+	if err := f.ca.verifyEKCertificateChain(issueDefaultEK(t, f.ca), nil); err != nil {
+		t.Fatalf("platform EK from the same intermediate refused: %v", err)
+	}
+	if err := f.ca.verifyEKCertificateChain(vtpmEK, nil); !errors.Is(err, ErrTCGEKCertUntrusted) {
+		t.Fatalf("verifyEKCertificateChain(vTPM EK) = %v, want ErrTCGEKCertUntrusted", err)
+	}
+}
+
 func TestVTPMEK_BeginRefusesInvalidRequests(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
