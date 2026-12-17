@@ -37,6 +37,7 @@ import (
 var adminRPCVocabulary = map[string]qrdbsdk.Permission{
 	adminv1.AdminService_CreateTenant_FullMethodName:      qrdbsdk.PermissionTenantsCreate,
 	adminv1.AdminService_UpdateTenant_FullMethodName:      tenantPermission(auth.ActionUpdate),
+	adminv1.AdminService_UpdateTenantStatus_FullMethodName: tenantPermission(auth.ActionUpdate),
 	adminv1.AdminService_DeleteTenant_FullMethodName:      tenantPermission(auth.ActionDelete),
 	adminv1.AdminService_GetTenant_FullMethodName:         tenantPermission(auth.ActionRead),
 	adminv1.AdminService_ListTenants_FullMethodName:       tenantPermission(auth.ActionList),

@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/gorilla/mux"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	db "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	adminv1 "github.com/jeremyhahn/go-xkms/api/proto/admin/v1"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/admin"
@@ -389,7 +390,11 @@ func (s *MultiProtocolServer) mcpUpdateTenant(ctx context.Context, params json.R
 	})
 }
 
-// mcpUpdateTenantStatus moves a tenant to a go-qrdb tenant status.
+// mcpUpdateTenantStatus moves a tenant to a go-qrdb tenant status. Params
+// that are missing or of the wrong JSON type answer -32602; a system-tenant
+// caller naming another tenant needs tenants:update:cross, as REST requires
+// (authorizeTenantReach). A committed move answers an explicit empty result,
+// so a JSON-RPC client sees the success it carries.
 func (s *MultiProtocolServer) mcpUpdateTenantStatus(ctx context.Context, params json.RawMessage) (interface{}, error) {
 	if s.tenantService == nil {
 		return nil, caerrors.InternalServerError("tenant service not available")
@@ -399,9 +404,22 @@ func (s *MultiProtocolServer) mcpUpdateTenantStatus(ctx context.Context, params 
 		Status   string `json:"status"`
 	}
 	if err := json.Unmarshal(params, &p); err != nil {
+		return nil, fmt.Errorf("%w: %s", errMCPInvalidParams, err.Error())
+	}
+	if p.TenantID == "" {
+		return nil, fmt.Errorf("%w: tenantId is required", errMCPInvalidParams)
+	}
+	if err := authorizeTenantReach(ctx, s.gate, adminv1.AdminService_UpdateTenantStatus_FullMethodName,
+		p.TenantID, qrdbsdk.PermissionTenantsUpdateCross); err != nil {
 		return nil, err
 	}
-	return nil, s.tenantService.UpdateTenantStatus(ctx, p.TenantID, p.Status)
+	if err := s.tenantService.UpdateTenantStatus(ctx, p.TenantID, p.Status); err != nil {
+		if caerrors.IsType(err, caerrors.Malformed) {
+			return nil, fmt.Errorf("%w: %s", errMCPInvalidParams, err.Error())
+		}
+		return nil, err
+	}
+	return struct{}{}, nil
 }
 
 func (s *MultiProtocolServer) mcpDeleteTenant(ctx context.Context, params json.RawMessage) (interface{}, error) {
@@ -1162,9 +1180,19 @@ func (s *MultiProtocolServer) handleMCP(w http.ResponseWriter, r *http.Request) 
 		case errors.Is(err, admin.ErrUnauthorized):
 			code = -32002
 			message = "Unauthorized"
-		case errors.Is(err, admin.ErrTenantStatusInvalid):
+		case errors.Is(err, admin.ErrTenantStatusInvalid),
+			errors.Is(err, errMCPInvalidParams):
 			code = -32602
 			message = "Invalid params"
+		case errors.Is(err, auth.ErrUnauthenticated):
+			s.writeMCPError(w, req.ID, -32002, "Unauthorized", nil)
+			return
+		case errors.Is(err, errTenantReachDenied):
+			// The denial reason stays server-side, like an authorization
+			// denial before dispatch.
+			s.logMCPError(r, req.Method, "ACME admin MCP request denied", err)
+			s.writeMCPError(w, req.ID, -32003, "Forbidden", nil)
+			return
 		case errors.As(err, new(*admin.PlatformScopeError)):
 			code = -32003
 			message = "Forbidden"

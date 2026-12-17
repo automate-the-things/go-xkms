@@ -168,14 +168,21 @@ func (s *adminServiceServer) UpdateTenant(ctx context.Context, req *adminv1.Upda
 // UpdateTenantStatus moves a tenant to a go-qrdb tenant status. An unknown
 // status answers InvalidArgument, a move go-qrdb's transition table refuses
 // Aborted, a tenant-scoped caller PermissionDenied, each with the service's
-// error text, which the client adapters read back into the typed error.
+// error text, which the client adapters read back into the typed error. A
+// system-tenant caller naming another tenant also needs
+// tenants:update:cross, as REST requires (authorizeTenantReach); malformed
+// input answers InvalidArgument and a backend fault a fixed Internal message.
 func (s *adminServiceServer) UpdateTenantStatus(ctx context.Context, req *adminv1.UpdateTenantStatusRequest) (*emptypb.Empty, error) {
 	if s.tenantService == nil {
 		return nil, status.Error(codes.Unimplemented, "tenant service not available")
 	}
 
+	if err := authorizeTenantReach(ctx, s.gate, adminv1.AdminService_UpdateTenantStatus_FullMethodName,
+		req.TenantId, qrdbsdk.PermissionTenantsUpdateCross); err != nil {
+		return nil, tenantReachToGRPC(adminv1.AdminService_UpdateTenantStatus_FullMethodName, err)
+	}
 	if err := s.tenantService.UpdateTenantStatus(ctx, req.TenantId, req.Status); err != nil {
-		return nil, convertAdminErrorToGRPC(err)
+		return nil, s.tenantStatusErrorToGRPC(ctx, err)
 	}
 
 	return &emptypb.Empty{}, nil

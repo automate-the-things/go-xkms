@@ -2440,7 +2440,7 @@ func TestGRPC_UpdateTenantStatus_Sent(t *testing.T) {
 	server := NewAdminServiceServer(&mockAdminService{}, mockTenant, newTestLogger())
 	grpcServer := server.(*adminServiceServer)
 
-	_, err := grpcServer.UpdateTenantStatus(context.Background(), &adminv1.UpdateTenantStatusRequest{
+	_, err := grpcServer.UpdateTenantStatus(listTenantsIdentity("tenant-1"), &adminv1.UpdateTenantStatusRequest{
 		TenantId: "tenant-1",
 		Status:   "suspended",
 	})
@@ -2468,7 +2468,7 @@ func TestGRPC_UpdateTenantStatus_Refusals(t *testing.T) {
 			server := NewAdminServiceServer(&mockAdminService{}, &mockTenantService{updateStatusErr: tt.err}, newTestLogger())
 			grpcServer := server.(*adminServiceServer)
 
-			_, err := grpcServer.UpdateTenantStatus(context.Background(), &adminv1.UpdateTenantStatusRequest{
+			_, err := grpcServer.UpdateTenantStatus(listTenantsIdentity("tenant-1"), &adminv1.UpdateTenantStatusRequest{
 				TenantId: "tenant-1",
 				Status:   "suspended",
 			})
