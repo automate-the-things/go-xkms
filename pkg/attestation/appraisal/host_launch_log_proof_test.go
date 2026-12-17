@@ -203,6 +203,7 @@ func TestAppraiseQuote_PartialCoverageNamesTheVerifiedScope(t *testing.T) {
 	w := newHostWorld(t)
 	log, launched, cumulative := twoIdenticalLaunches(t)
 	w.putReferenceValues(t, "launch-pair", map[uint32][]byte{16: launched})
+	WithLaunchRegisters(16)(w.app)
 	issuer := &fakeResultIssuer{}
 	WithResultIssuer(issuer)(w.app)
 	spanning := append([]MeasurementLogEntry(nil), log...)
@@ -260,6 +261,11 @@ func TestAppraiseHost_QuotedRegisterNotSelectedForReplayIsNotUnquoted(t *testing
 	want = "replayed launch PCR 16 in bank sha256; logged but not quoted, unproven: PCR 17"
 	if got := launchLogScope(ev, []int{16}); got != want {
 		t.Fatalf("launch-log basis %q, want %q", got, want)
+	}
+	// A partial replay proves no launches: PCR 17 is logged and quoted but
+	// not replayed, so the result states none.
+	if host.LaunchEntries != nil || host.PolicyExceptions != nil {
+		t.Fatalf("a partial replay yielded entries %+v, exceptions %+v", host.LaunchEntries, host.PolicyExceptions)
 	}
 }
 
