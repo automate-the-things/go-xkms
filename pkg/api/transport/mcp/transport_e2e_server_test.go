@@ -165,7 +165,7 @@ func TestE2E_CapabilityBoundaryIsUnimplemented(t *testing.T) {
 func TestE2E_ValidationFailureIsInvalidArgument(t *testing.T) {
 	backend := newE2EBackendWithBarrier(t)
 	tr := connectInProcessToModule(t, backend)
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	genResp, err := tr.GenerateKey(ctx, &transport.GenerateKeyRequest{
 		KeyID:     "mcp-e2e-rsa",
