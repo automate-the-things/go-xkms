@@ -152,3 +152,92 @@ func TestDeletesAs(t *testing.T) {
 		})
 	}
 }
+
+
+// objectTPM is a TPM that states its Config and answers TPM2_ReadPublic
+// for the loaded key with pub.
+type objectTPM struct {
+	*mockTPM
+	config *pkgtpm2.Config
+	pub    tpm2.TPMTPublic
+}
+
+func (o objectTPM) Config() *pkgtpm2.Config { return o.config }
+
+func (o objectTPM) ReadHandle(tpm2.TPMHandle) (tpm2.TPM2BName, tpm2.TPMTPublic, error) {
+	return tpm2.TPM2BName{}, o.pub, nil
+}
+
+// TestKeyCustodyReportsExportableOnAnyTPM: an imported or duplicable object
+// had a copy outside the TPM whatever answers on the transport, so its
+// custody is KeyCustodyExportable on a TPM of unknown provenance as well;
+// provenance is asked only of a sealed object (#3216).
+func TestKeyCustodyReportsExportableOnAnyTPM(t *testing.T) {
+	device := &pkgtpm2.Config{Device: "/dev/tpmrm0"}
+	for _, tc := range []struct {
+		name  string
+		attrs tpm2.TPMAObject
+		want  types.KeyCustody
+		err   error
+	}{
+		{"duplicable", tpm2.TPMAObject{SensitiveDataOrigin: true, Decrypt: true}, types.KeyCustodyExportable, nil},
+		{"imported", tpm2.TPMAObject{FixedTPM: true, Decrypt: true}, types.KeyCustodyExportable, nil},
+		{"sealed", tpm2.TPMAObject{FixedTPM: true, SensitiveDataOrigin: true, Decrypt: true}, types.KeyCustodyUnknown, errCustodyProvenance},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := &Backend{tpm: objectTPM{
+				mockTPM: &mockTPM{},
+				config:  device,
+				pub:     tpm2.TPMTPublic{Type: tpm2.TPMAlgECC, ObjectAttributes: tc.attrs},
+			}}
+			got, err := b.KeyCustody(context.Background(), &types.KeyAttributes{CN: "k", KeyAlgorithm: x509.ECDSA})
+			if !errors.Is(err, tc.err) {
+				t.Fatalf("KeyCustody err = %v, want %v", err, tc.err)
+			}
+			if got != tc.want {
+				t.Fatalf("KeyCustody = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestKeyCustodyRefusesObjectsDeleteKeyCannotUnseal: DeleteKey unseals
+// every object not named RSA or ECDSA, and TPM2_Unseal accepts only a
+// sealed data object (a keyedHash object with neither sign, decrypt nor
+// restricted set), so no custody is reported for any other object, a
+// symmetric cipher key CreateSecretKey makes included (#3216).
+func TestKeyCustodyRefusesObjectsDeleteKeyCannotUnseal(t *testing.T) {
+	sealed := tpm2.TPMAObject{FixedTPM: true, SensitiveDataOrigin: true}
+	for _, tc := range []struct {
+		name string
+		pub  tpm2.TPMTPublic
+	}{
+		{"symmetric cipher key", tpm2.TPMTPublic{Type: tpm2.TPMAlgSymCipher, ObjectAttributes: tpm2.TPMAObject{FixedTPM: true, SensitiveDataOrigin: true, Decrypt: true, SignEncrypt: true}}},
+		{"HMAC key", tpm2.TPMTPublic{Type: tpm2.TPMAlgKeyedHash, ObjectAttributes: tpm2.TPMAObject{FixedTPM: true, SensitiveDataOrigin: true, SignEncrypt: true}}},
+		{"keyedHash decryption key", tpm2.TPMTPublic{Type: tpm2.TPMAlgKeyedHash, ObjectAttributes: tpm2.TPMAObject{FixedTPM: true, SensitiveDataOrigin: true, Decrypt: true}}},
+		{"restricted keyedHash", tpm2.TPMTPublic{Type: tpm2.TPMAlgKeyedHash, ObjectAttributes: tpm2.TPMAObject{FixedTPM: true, SensitiveDataOrigin: true, Restricted: true}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := &Backend{tpm: objectTPM{
+				mockTPM: &mockTPM{},
+				config:  &pkgtpm2.Config{UseSimulator: true},
+				pub:     tc.pub,
+			}}
+			got, err := b.KeyCustody(context.Background(), &types.KeyAttributes{CN: "k"})
+			if !errors.Is(err, errCustodyKeyAlgorithm) {
+				t.Fatalf("KeyCustody = %v, %v; want errCustodyKeyAlgorithm", got, err)
+			}
+		})
+	}
+
+	// A sealed data object is what DeleteKey unseals and then deletes.
+	b := &Backend{tpm: objectTPM{
+		mockTPM: &mockTPM{},
+		config:  &pkgtpm2.Config{UseSimulator: true},
+		pub:     tpm2.TPMTPublic{Type: tpm2.TPMAlgKeyedHash, ObjectAttributes: sealed},
+	}}
+	got, err := b.KeyCustody(context.Background(), &types.KeyAttributes{CN: "k"})
+	if err != nil || got != types.KeyCustodySoftwareNonExportable {
+		t.Fatalf("KeyCustody of a sealed data object = %v, %v; want %v", got, err, types.KeyCustodySoftwareNonExportable)
+	}
+}
