@@ -239,3 +239,54 @@ func (s *DAOStore) allRootLists(ctx context.Context) ([]*TrustRootListEntity, er
 	sort.Slice(entities, func(i, j int) bool { return entities[i].Purpose < entities[j].Purpose })
 	return entities, nil
 }
+
+// SourceRootList is the Source of a root a held signed list carries.
+const SourceRootList = "root-list"
+
+// listedRoots returns the purposes a held list replaced the roots of and
+// the roots those lists carry, each as a record of its list's purpose
+// added when the list was applied.
+func (s *DAOStore) listedRoots(ctx context.Context) (map[CertPurpose]*TrustRootListEntity, []*TrustCertEntity, error) {
+	lists, err := s.allRootLists(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	managed := make(map[CertPurpose]*TrustRootListEntity, len(lists))
+	var roots []*TrustCertEntity
+	for _, list := range lists {
+		purpose := CertPurpose(list.Purpose)
+		managed[purpose] = list
+		for _, cert := range parseRootPEMs(list.Roots) {
+			entity := newTrustCertEntity(cert, purpose, SourceRootList)
+			entity.AddedAt = list.AppliedAt
+			roots = append(roots, entity)
+		}
+	}
+	return managed, roots, nil
+}
+
+// refuseListed refuses with ErrRootListManaged a change to the root
+// fingerprint when a held list carries it, and otherwise returns the
+// purposes the held lists manage.
+func (s *DAOStore) refuseListed(ctx context.Context, fingerprint string) (map[CertPurpose]*TrustRootListEntity, error) {
+	managed, roots, err := s.listedRoots(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, root := range roots {
+		if root.Fingerprint == fingerprint {
+			list := managed[CertPurpose(root.Purpose)]
+			return nil, &DetailError{Err: ErrRootListManaged, Detail: fmt.Sprintf(": %s is carried by the %s list %d", fingerprint, list.Purpose, list.Sequence)}
+		}
+	}
+	return managed, nil
+}
+
+// refuseSuperseded refuses with ErrRootListManaged a change to a root
+// added one by one to a purpose a held list replaced.
+func refuseSuperseded(managed map[CertPurpose]*TrustRootListEntity, entity *TrustCertEntity) error {
+	if list, replaced := managed[CertPurpose(entity.Purpose)]; replaced {
+		return &DetailError{Err: ErrRootListManaged, Detail: fmt.Sprintf(": the %s roots are replaced by list %d", list.Purpose, list.Sequence)}
+	}
+	return nil
+}

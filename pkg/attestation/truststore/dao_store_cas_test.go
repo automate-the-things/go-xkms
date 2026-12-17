@@ -18,8 +18,10 @@ func seedErr(_ *TrustCertEntity, err error) error { return err }
 // Get runs race right after its read: the other writer wins in between.
 func racingStore(store *DAOStore, race func()) *DAOStore {
 	return &DAOStore{
-		dao:   &withdrawAfterGetDAO{GenericDAO: store.dao, withdraw: race},
-		idGen: store.idGen,
+		dao:       &withdrawAfterGetDAO{GenericDAO: store.dao, withdraw: race},
+		idGen:     store.idGen,
+		lists:     store.lists,
+		listIDGen: store.listIDGen,
 	}
 }
 

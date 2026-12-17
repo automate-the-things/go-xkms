@@ -53,6 +53,11 @@ var (
 	// a malformed envelope or payload, a wrong payload type, a zero
 	// sequence or a root that is not a CA certificate.
 	ErrRootListInvalid = errors.New("truststore: invalid trust-root list")
+
+	// ErrRootListManaged is returned for a removal or reclassification of
+	// a root a held signed list carries, or of a root of a purpose a list
+	// replaced: only a newer signed list changes those roots.
+	ErrRootListManaged = errors.New("truststore: trust root is managed by a signed trust-root list")
 )
 
 // RootListAuthority is the configured issuer of one purpose's root lists:
