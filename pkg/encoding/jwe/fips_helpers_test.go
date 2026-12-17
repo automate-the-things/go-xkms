@@ -25,7 +25,8 @@ import (
 // and reports whether the caller can continue using it.
 //
 // Every content-encryption algorithm this package exposes (A128/192/256GCM,
-// the *GCMKW key-management family) goes through
+// the *GCMKW key-management family), except A*GCM under ECDH-ES key
+// management (ecdhes.go, #2939), goes through
 // github.com/go-jose/go-jose/v4, which builds its GCM cipher.AEAD with
 // cipher.NewGCM -- the arbitrary-IV constructor -- rather than
 // cipher.NewGCMWithRandomNonce (symmetric.go); "RSA-OAEP" (as opposed to
