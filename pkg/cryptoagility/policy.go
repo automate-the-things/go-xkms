@@ -216,10 +216,17 @@ func Allowed(use Use, supported Set, operator, tenant *Policy, key *Key) (Set, e
 // (contract §4): the first default of the use in the allowed set, else the
 // strongest allowed name, ties broken by the lower name. With nothing
 // allowed it returns ErrNoAllowedAlgorithm, never a weaker choice outside
-// the set.
+// the set. A use whose default is the format's own value
+// (DefaultFromFormat) returns ErrFormatDefault: the caller takes
+// Use.FormatDefault. A use whose default is the key's algorithm
+// (DefaultFromKey) takes the strongest name of an allowed set computed
+// under that key.
 func Choose(use Use, allowed Set) (Name, error) {
 	if _, err := ParseUse(string(use)); err != nil {
 		return "", err
+	}
+	if use.DefaultSource() == DefaultFromFormat {
+		return "", fmt.Errorf("%w: use %s: %q", ErrFormatDefault, use, use.FormatDefault())
 	}
 	for _, d := range use.Defaults() {
 		if allowed.Contains(d) {
