@@ -525,11 +525,12 @@ func TestParams_Validate_NilCertStore(t *testing.T) {
 	require.NoError(t, err)
 
 	p := &Params{
-		Config:          &CAConfig{Identity: "test", Subject: &Subject{CommonName: "test"}},
-		KeyAttributes:   &types.KeyAttributes{},
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
+		Config:           &CAConfig{Identity: "test", Subject: &Subject{CommonName: "test"}},
+		KeyAttributes:    &types.KeyAttributes{},
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
 	}
 	err = p.Validate()
 	assert.ErrorIs(t, err, ErrCertStoreRequired)
@@ -963,10 +964,11 @@ func TestNew_Success(t *testing.T) {
 			CN: "Flat CA", KeyAlgorithm: x509.ECDSA, KeyType: types.KeyTypeCA,
 			ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
 		},
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       cs,
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        cs,
 	}
 
 	caIface, err := New(params)
@@ -999,12 +1001,13 @@ func TestNew_WithCustomSerialGenAndProfiles(t *testing.T) {
 			CN: "Custom CA", KeyAlgorithm: x509.ECDSA, KeyType: types.KeyTypeCA,
 			ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
 		},
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       cs,
-		SerialGen:       customSerialGen,
-		Profiles:        customProfiles,
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        cs,
+		SerialGen:        customSerialGen,
+		Profiles:         customProfiles,
 	}
 
 	caIface, err := New(params)
