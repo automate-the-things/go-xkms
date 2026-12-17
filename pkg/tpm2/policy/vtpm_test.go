@@ -23,6 +23,7 @@ import (
 	pkgtpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/tpm2/store"
 	"github.com/jeremyhahn/go-xkms/pkg/tpm2/vtpm"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -236,6 +237,18 @@ func TestService_InstanceStateKeyIsUnsealedAtEveryStart(t *testing.T) {
 	_, err := f.svc.StateKey(vtpm.InstanceID("vm1"))
 	require.NoError(t, err)
 
+	// An instance runs as its own user, which only root can switch to.
+	var manager *vtpm.Manager
+	nobody := &vtpm.Credential{UID: 65534, GID: 65534}
+	spec := vtpm.InstanceSpec{Name: "vm1", Mode: vtpm.ModeServer, RunAs: nobody}
+	if os.Geteuid() == 0 {
+		manager, err = vtpm.NewManager(vtpm.Config{StateDir: t.TempDir(), RunDir: shortDir(t), Logger: quietLogger}, f.svc)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, manager.Close()) })
+		require.NoError(t, manager.StartInstance(f.ctx, spec), "the instance starts on an allowed boot")
+		require.NoError(t, manager.StopInstance("vm1"))
+	}
+
 	pcr := pkgtpm2.DefaultPlatformPCRs()[0]
 	_, err = tpm2.PCRExtend{
 		PCRHandle: tpm2.AuthHandle{Handle: tpm2.TPMHandle(pcr), Auth: tpm2.PasswordAuth(nil)},
@@ -249,6 +262,51 @@ func TestService_InstanceStateKeyIsUnsealedAtEveryStart(t *testing.T) {
 	_, err = f.svc.StateKey(vtpm.InstanceID("vm1"))
 	var secretsErr *SecretsError
 	require.ErrorAs(t, err, &secretsErr, "a key unsealed before the policy failed must not be served again")
+
+	if manager == nil {
+		t.Log("not root: the named instance's start on the disallowed boot is not exercised")
+		return
+	}
+	// The provisioned instance's next start, on the boot outside the
+	// policy, is refused with the typed policy failure and leaves it
+	// stopped.
+	err = manager.StartInstance(f.ctx, spec)
+	var keyErr *vtpm.StateKeyError
+	require.ErrorAs(t, err, &keyErr)
+	assert.Equal(t, vtpm.InstanceID("vm1"), keyErr.Tenant)
+	require.ErrorAs(t, err, &secretsErr)
+	assert.False(t, manager.InstanceStatus("vm1").Running)
+}
+
+// TestService_InstanceStateKeyUnderAnotherPolicyIsNotAdopted proves an
+// object a system-scope caller sealed at an instance's state-key name, under
+// a policy other than vtpm-state, is neither adopted as the instance's key
+// nor unsealed for it.
+func TestService_InstanceStateKeyUnderAnotherPolicyIsNotAdopted(t *testing.T) {
+	f := newSWTPMFixture(t)
+	f.createPolicy("", "other")
+	st := f.scopeTPM("")
+	attrs := &types.KeyAttributes{
+		CN:            instanceStateKeyCNPrefix + "vm1",
+		KeyType:       types.KeyTypeHMAC,
+		Parent:        st.Parent,
+		SealData:      types.NewSealData(bytes.Repeat([]byte{0x42}, vtpm.StateKeySize)),
+		StoreType:     types.StoreTPM2,
+		TPMPolicy:     "other",
+		TPMAttributes: &types.TPMAttributes{Hierarchy: tpm2.TPMRHOwner},
+	}
+	_, err := st.TPM.SealKey(attrs, st.Keys, false)
+	require.NoError(t, err)
+	f.closeScopeTPM(st)
+
+	err = f.svc.EnsureInstanceStateKey(f.ctx, "vm1", nil)
+	require.ErrorIs(t, err, ErrStateKeyPolicyMismatch)
+	objects, err := f.svc.ObjectsOf(f.ctx, "", VTPMStatePolicy)
+	require.NoError(t, err)
+	assert.NotContains(t, objects, "sealed/vtpm-instance-state-vm1", "the object is not adopted")
+
+	_, err = f.svc.StateKey(vtpm.InstanceID("vm1"))
+	require.ErrorIs(t, err, ErrStateKeyPolicyMismatch, "nor unsealed as the instance's key")
 }
 
 // TestService_InstanceStateKeyRetryReconcilesAPartialKey proves a retried

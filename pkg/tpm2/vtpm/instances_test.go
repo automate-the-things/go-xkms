@@ -18,7 +18,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"net"
 	"os"
 	"os/exec"
@@ -46,6 +45,9 @@ func newStateManager(t *testing.T, keys *fixedKeys) (*Manager, string) {
 	runDir, err := os.MkdirTemp("", "vtpm")
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, os.RemoveAll(runDir)) })
+	// Searchable, as a RunDir the Manager creates is: a qemu-mode instance's
+	// user reaches its socket below it, also when that is not the test's.
+	require.NoError(t, os.Chmod(runDir, 0o711))
 	stateDir := t.TempDir()
 	m, err := NewManager(Config{StateDir: stateDir, RunDir: runDir}, keys)
 	require.NoError(t, err)
@@ -60,8 +62,14 @@ func startNamed(t *testing.T, m *Manager, name string) error {
 	return m.StartInstance(context.Background(), InstanceSpec{Name: name, Mode: ModeServer, RunAs: self()})
 }
 
-// self is the test process's own user, the only user it can run swtpm as.
+// self is the user the tests run named instances as: the test process's
+// own, the only user it can run swtpm as -- or, when the tests run as root,
+// which a named instance never runs as (ErrRunAsRoot), nobody (65534), whom
+// root can switch to.
 func self() *Credential {
+	if os.Geteuid() == 0 {
+		return &Credential{UID: 65534, GID: 65534}
+	}
 	return &Credential{UID: uint32(os.Getuid()), GID: uint32(os.Getgid())}
 }
 
@@ -237,7 +245,7 @@ func TestManager_ForgedGenerationRecordIsRefused(t *testing.T) {
 	rec, ok, err := m.generations.Load(id)
 	require.NoError(t, err)
 	require.True(t, ok)
-	assert.Equal(t, uint32(os.Getuid()), rec.UID, "the record binds the name to its user")
+	assert.Equal(t, self().UID, rec.UID, "the record binds the name to its user")
 	assert.True(t, rec.authentic(recordKey(key(1), id), id), "the Manager seals what it records")
 
 	writeStateFiles(t, dir, older)
@@ -308,14 +316,14 @@ func TestManager_GenerationRecordBindsTheNameToItsUser(t *testing.T) {
 	rec, ok, err := m.generations.Load(id)
 	require.NoError(t, err)
 	require.True(t, ok)
-	other := uint32(os.Getuid()) + 1
+	other := self().UID + 1
 	rec.UID = other
 	rec.seal(recordKey(key(1), id), id)
 	require.NoError(t, m.generations.Save(id, rec))
 
 	assert.ErrorIs(t, startNamed(t, m, "acme"), ErrRunAsShared, "acme is bound to another user")
 	err = m.StartInstance(context.Background(), InstanceSpec{Name: "beta", Mode: ModeServer,
-		RunAs: &Credential{UID: other, GID: uint32(os.Getgid())}})
+		RunAs: &Credential{UID: other, GID: self().GID}})
 	assert.ErrorIs(t, err, ErrRunAsShared, "acme's user runs nothing else")
 	assert.False(t, m.InstanceStatus("beta").Running)
 }
@@ -342,7 +350,7 @@ func TestManager_StartAsAnotherUserOfARunningInstanceIsRefused(t *testing.T) {
 	require.NoError(t, startNamed(t, m, "acme"))
 	pid := m.InstanceStatus("acme").PID
 	err := m.StartInstance(context.Background(), InstanceSpec{Name: "acme", Mode: ModeServer,
-		RunAs: &Credential{UID: uint32(os.Getuid()), GID: uint32(os.Getgid()) + 1}})
+		RunAs: &Credential{UID: self().UID, GID: self().GID + 1}})
 	assert.ErrorIs(t, err, ErrRunAsConflict)
 	require.NoError(t, startNamed(t, m, "acme"), "the same user and mode is a no-op")
 	assert.Equal(t, pid, m.InstanceStatus("acme").PID)
@@ -474,7 +482,7 @@ func TestManager_NamedServerInstanceRunsBesideTheTenantAsItsOwnUser(t *testing.T
 	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm(), "the socket is 0600")
 	procStatus, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", st.PID))
 	require.NoError(t, err)
-	assert.Contains(t, string(procStatus), fmt.Sprintf("Uid:\t%d\t", os.Getuid()))
+	assert.Contains(t, string(procStatus), fmt.Sprintf("Uid:\t%d\t", self().UID))
 
 	tpm, err := m.InstanceTransport("web")
 	require.NoError(t, err)
@@ -697,7 +705,13 @@ func TestManager_CommaNeverEntersSwtpmOptions(t *testing.T) {
 func TestManager_NamedInstanceUserIsItsOwn(t *testing.T) {
 	m, _ := newStateManager(t, &fixedKeys{keys: map[string][]byte{InstanceID("a"): key(1), InstanceID("b"): key(2)}})
 	m.ownUserAllowed = false
-	assert.ErrorIs(t, startNamed(t, m, "a"), ErrRunAsShared, "the Manager's own user is refused")
+	own := &Credential{UID: uint32(os.Geteuid()), GID: uint32(os.Getegid())}
+	refused := ErrRunAsShared
+	if os.Geteuid() == 0 {
+		refused = ErrRunAsRoot // root's own user is refused as root
+	}
+	assert.ErrorIs(t, m.StartInstance(context.Background(), InstanceSpec{Name: "a", Mode: ModeServer, RunAs: own}),
+		refused, "the Manager's own user is refused")
 	m.ownUserAllowed = true
 
 	require.NoError(t, startNamed(t, m, "a"))
@@ -815,28 +829,34 @@ func TestManager_CloseStopsNamedInstances(t *testing.T) {
 	assert.True(t, ok, "Close records the final generation")
 }
 
-// TestManager_InstancesStartWithoutTheManagersEnvironment proves a vTPM
-// process, named or tenant, does not inherit the Manager's environment: a
+// TestManager_InstancesStartWithoutTheManagersEnvironment proves a named
+// instance's process does not inherit the Manager's environment -- a
 // credential the daemon holds in a variable must not cross into a process
-// that runs as the instance's own user.
+// that runs as the instance's own user -- while a tenant vTPM, which runs as
+// the Manager, keeps it as it did before named instances.
 func TestManager_InstancesStartWithoutTheManagersEnvironment(t *testing.T) {
 	const sentinel = "XKMS_VTPM_TEST_SENTINEL_SECRET"
 	t.Setenv(sentinel, "manager-only-credential")
 	m, _ := newStateManager(t, &fixedKeys{keys: map[string][]byte{InstanceID("a"): key(1), "acme": key(2)}})
 	require.NoError(t, startNamed(t, m, "a"))
 	require.NoError(t, m.Start(context.Background(), "acme"))
-	for name, pid := range map[string]int{"named": m.InstanceStatus("a").PID, "tenant": m.Status("acme").PID} {
+	environOf := func(pid int) map[string]bool {
 		environ, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid))
-		require.NoError(t, err, name)
+		require.NoError(t, err)
+		keys := map[string]bool{}
 		for _, kv := range strings.Split(strings.TrimRight(string(environ), "\x00"), "\x00") {
-			if kv == "" {
-				continue
+			if kv != "" {
+				name, _, _ := strings.Cut(kv, "=")
+				keys[name] = true
 			}
-			key, _, _ := strings.Cut(kv, "=")
-			assert.NotEqual(t, sentinel, key, "the %s instance inherits the Manager's environment", name)
-			assert.Contains(t, childEnvAllowlist, key, "the %s instance carries %q, which is not on the allowlist", name, key)
 		}
+		return keys
 	}
+	for name := range environOf(m.InstanceStatus("a").PID) {
+		assert.NotEqual(t, sentinel, name, "the named instance inherits the Manager's environment")
+		assert.Contains(t, childEnvAllowlist, name, "the named instance carries %q, which is not on the allowlist", name)
+	}
+	assert.True(t, environOf(m.Status("acme").PID)[sentinel], "a tenant vTPM keeps the Manager's environment, as before named instances")
 }
 
 // blockingGenerations is a generationStore whose Save waits for release.
@@ -844,11 +864,15 @@ type blockingGenerations struct {
 	fileGenerations
 	saving  chan struct{}
 	release chan struct{}
+	err     error // when set, Save fails with it once released
 }
 
 func (b *blockingGenerations) Save(id string, g generation) error {
 	close(b.saving)
 	<-b.release
+	if b.err != nil {
+		return b.err
+	}
 	return b.fileGenerations.Save(id, g)
 }
 
@@ -903,6 +927,33 @@ func TestManager_CloseWaitsForAStopInFlight(t *testing.T) {
 	assert.True(t, ok, "the last exit is recorded by the time Close returns")
 }
 
+// TestManager_CloseReportsAStopInFlightThatFailedToRecord proves Close, which
+// waits for a concurrent StopInstance, reports that stop's failure to record
+// the generation rather than a clean shutdown.
+func TestManager_CloseReportsAStopInFlightThatFailedToRecord(t *testing.T) {
+	m, stateDir := newStateManager(t, &fixedKeys{keys: map[string][]byte{InstanceID("a"): key(1)}})
+	saveErr := errors.New("disk full")
+	gens := &blockingGenerations{fileGenerations: fileGenerations{dir: filepath.Join(stateDir, generationsDir)},
+		saving: make(chan struct{}), release: make(chan struct{}), err: saveErr}
+	m.generations = gens
+	require.NoError(t, startNamed(t, m, "a"))
+
+	stopped := make(chan error, 1)
+	go func() { stopped <- m.StopInstance("a") }()
+	<-gens.saving
+	closed := make(chan error, 1)
+	go func() { closed <- m.Close() }()
+	select {
+	case err := <-closed:
+		t.Fatalf("Close returned (%v) while a stop was still recording", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	close(gens.release)
+	require.ErrorIs(t, <-closed, saveErr, "Close reports the failed record of the stop it waited for")
+	require.ErrorIs(t, <-stopped, saveErr)
+}
+
 // TestManager_AnExitThatWasNotRecordedRefusesEveryLaterStart proves a
 // failed generation write is never forgotten: the next start -- also by a
 // new Manager, and also when the failure could only be kept in memory -- is
@@ -933,19 +984,24 @@ func TestManager_AnExitThatWasNotRecordedRefusesEveryLaterStart(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, again.Close()) })
 	refusedUnrecorded(startNamed(t, again, "acme"))
 
-	// beta's failure cannot even be marked on disk: it is kept in memory.
-	// beta runs as the test's user too, which acme holds while its state
-	// exists.
+	// beta's failure cannot be marked again on disk: the mark its start
+	// wrote stays, and the failure is also kept in memory. beta runs as the
+	// test's user too, which acme holds while its state exists.
 	require.NoError(t, os.RemoveAll(filepath.Join(stateDir, instancesDir, "acme")))
 	require.NoError(t, startNamed(t, again, "beta"))
+	betaMark := filepath.Join(gensDir, InstanceID("beta")+unrecordedSuffix)
 	again.generations = &failingGenerations{fileGenerations: fileGenerations{dir: gensDir}}
-	require.NoError(t, os.Chmod(gensDir, 0o500))
+	require.NoError(t, os.Chmod(betaMark, 0o400))
 	require.Error(t, again.StopInstance("beta"))
-	require.NoError(t, os.Chmod(gensDir, 0o700))
-	_, err = os.Lstat(filepath.Join(gensDir, InstanceID("beta")+unrecordedSuffix))
-	require.ErrorIs(t, err, fs.ErrNotExist, "the marker could not be written")
+	assert.FileExists(t, betaMark, "the start's mark stays")
 	again.generations = &fileGenerations{dir: gensDir}
 	refusedUnrecorded(startNamed(t, again, "beta"))
+	if os.Geteuid() != 0 {
+		// The mark could not be written again: the Manager keeps it in
+		// memory, also once the file is gone.
+		require.NoError(t, os.Remove(betaMark))
+		refusedUnrecorded(startNamed(t, again, "beta"))
+	}
 }
 
 // recordingFS is a recordFS that logs each step of a record write and
@@ -1061,10 +1117,11 @@ func TestManager_StartRefusesAnInstanceWhoseRestartFailed(t *testing.T) {
 	require.NoError(t, m.StopInstance("acme"))
 }
 
-// TestManager_StateKeyIsClearedOnceSwtpmHasIt proves the Manager keeps no
-// unsealed state key in its memory after a start: every key the provider
-// handed out is zero once the vTPMs run.
-func TestManager_StateKeyIsClearedOnceSwtpmHasIt(t *testing.T) {
+// TestManager_StateKeyLeavesTheProvidersSliceIntact proves the Manager
+// never writes the slice a StateKeyProvider returned: it clears only its own
+// copy, so a provider that keeps its key and returns the same slice again
+// still holds it after a start that succeeded and after one that failed.
+func TestManager_StateKeyLeavesTheProvidersSliceIntact(t *testing.T) {
 	keys := &fixedKeys{keys: map[string][]byte{InstanceID("a"): key(1), "acme": key(2)}}
 	m, _ := newStateManager(t, keys)
 	require.NoError(t, startNamed(t, m, "a"))
@@ -1074,12 +1131,49 @@ func TestManager_StateKeyIsClearedOnceSwtpmHasIt(t *testing.T) {
 	issued := keys.issued
 	keys.mu.Unlock()
 	require.Len(t, issued, 2)
-	for _, k := range issued {
-		assert.Equal(t, make([]byte, StateKeySize), k, "an unsealed key is left in memory")
-	}
+	assert.Equal(t, key(1), issued[0], "the Manager wrote the provider's slice")
+	assert.Equal(t, key(2), issued[1], "the Manager wrote the provider's slice")
 	require.NoError(t, m.StopInstance("a"))
 	require.NoError(t, startNamed(t, m, "a"), "the provider's own key is untouched")
 	require.NoError(t, m.StopInstance("a"))
+
+	// A provider that returns the same backing slice at every start, as
+	// one that keeps its key may, supplies it intact again after a start
+	// that failed and after one that succeeded.
+	stable := stableKey(key(3))
+	sm, err := NewManager(Config{StateDir: t.TempDir(), RunDir: shortRunDir(t)}, stable)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, sm.Close()) })
+	require.NoError(t, sm.Start(context.Background(), "globex"))
+	require.NoError(t, sm.Stop("globex"))
+	assert.Equal(t, key(3), []byte(stable), "a successful start cleared the provider's key")
+	require.NoError(t, sm.Start(context.Background(), "globex"), "the state written under the key opens again")
+	require.NoError(t, sm.Stop("globex"))
+
+	short := stableKey(key(4)[:StateKeySize-1])
+	fm, err := NewManager(Config{StateDir: t.TempDir(), RunDir: shortRunDir(t)}, short)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, fm.Close()) })
+	var sizeErr *StateKeySizeError
+	require.ErrorAs(t, fm.Start(context.Background(), "globex"), &sizeErr)
+	assert.Equal(t, key(4)[:StateKeySize-1], []byte(short), "a failed start cleared the provider's key")
+}
+
+// stableKey is a StateKeyProvider that keeps its key and returns the same
+// backing slice at every call.
+type stableKey []byte
+
+// StateKey returns the key itself, not a copy.
+func (k stableKey) StateKey(string) ([]byte, error) { return k, nil }
+
+// shortRunDir returns a run directory whose path leaves room for a socket
+// name.
+func shortRunDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "vtpm")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, os.RemoveAll(dir)) })
+	return dir
 }
 
 func TestManager_TenantMethodsRefuseNamedInstanceIDs(t *testing.T) {
@@ -1195,6 +1289,102 @@ func TestManager_InstanceUserIsBoundForAsLongAsItsStateExists(t *testing.T) {
 	assert.NoError(t, check(named("b", 4242)), "once a's state is gone its user is free")
 }
 
+// TestManager_AFailedFirstStartReservesNothing proves a named instance's
+// first start that fails before any state is written -- here for want of its
+// state key -- leaves no state directory and no uid binding: the name is not
+// kept bound to a user it never ran as.
+func TestManager_AFailedFirstStartReservesNothing(t *testing.T) {
+	keys := &fixedKeys{err: errors.New("unseal refused")}
+	m, stateDir := newStateManager(t, keys)
+	require.Error(t, startNamed(t, m, "a"))
+	assert.NoDirExists(t, filepath.Join(stateDir, instancesDir, "a"), "the failed start leaves no state directory")
+	assert.NoFileExists(t, m.uidBindingPath(InstanceID("a")), "the failed start leaves no uid binding")
+
+	// Once the key is there, the first start that succeeds keeps both.
+	keys.mu.Lock()
+	keys.err, keys.keys = nil, map[string][]byte{InstanceID("a"): key(1)}
+	keys.mu.Unlock()
+	require.NoError(t, startNamed(t, m, "a"))
+	require.NoError(t, m.StopInstance("a"))
+	assert.DirExists(t, filepath.Join(stateDir, instancesDir, "a"))
+	assert.FileExists(t, m.uidBindingPath(InstanceID("a")))
+
+	// A later start that fails keeps the state and the binding.
+	keys.mu.Lock()
+	keys.err = errors.New("unseal refused")
+	keys.mu.Unlock()
+	require.Error(t, startNamed(t, m, "a"))
+	assert.DirExists(t, filepath.Join(stateDir, instancesDir, "a"))
+	assert.FileExists(t, m.uidBindingPath(InstanceID("a")))
+}
+
+// TestManager_ARunIsMarkedUntilItsExitIsRecorded proves a named instance's
+// run is durably marked in progress while its swtpm may change the state:
+// a Manager that dies before recording the exit leaves the mark, so the
+// next start is refused as an unrecorded exit. The mark goes once the exit
+// is recorded, and a start that cannot write it is refused.
+func TestManager_ARunIsMarkedUntilItsExitIsRecorded(t *testing.T) {
+	m, stateDir := newStateManager(t, &fixedKeys{keys: map[string][]byte{InstanceID("a"): key(1)}})
+	gensDir := filepath.Join(stateDir, generationsDir)
+	marker := filepath.Join(gensDir, InstanceID("a")+unrecordedSuffix)
+
+	require.NoError(t, startNamed(t, m, "a"))
+	assert.FileExists(t, marker, "a running instance is marked")
+	require.NoError(t, m.StopInstance("a"))
+	assert.NoFileExists(t, marker, "the mark goes once the exit is recorded")
+
+	if os.Geteuid() == 0 {
+		t.Log("root writes a read-only directory: the refused mark is not checked")
+		return
+	}
+	require.NoError(t, os.Chmod(gensDir, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(gensDir, 0o700) })
+	err := startNamed(t, m, "a")
+	var genErr *GenerationError
+	require.ErrorAs(t, err, &genErr, "a start that cannot mark its run is refused")
+	assert.Equal(t, "mark", genErr.Op)
+	assert.False(t, m.InstanceStatus("a").Running)
+	require.NoError(t, os.Chmod(gensDir, 0o700))
+	require.NoError(t, startNamed(t, m, "a"))
+	require.NoError(t, m.StopInstance("a"))
+}
+
+// TestManager_ADescriptorOpenedBeforeTheStartWritesNothingSwtpmSees proves
+// the start check moves each state file to a fresh inode: a descriptor the
+// instance's user opened before the park writes only the old, unlinked
+// inode, never the state swtpm was handed or the next record.
+func TestManager_ADescriptorOpenedBeforeTheStartWritesNothingSwtpmSees(t *testing.T) {
+	m, stateDir := newStateManager(t, &fixedKeys{keys: map[string][]byte{InstanceID("a"): key(1)}})
+	require.NoError(t, startNamed(t, m, "a"))
+	require.NoError(t, m.StopInstance("a"))
+	state := filepath.Join(stateDir, instancesDir, "a", "tpm2-00.permall")
+	before, err := os.ReadFile(state)
+	require.NoError(t, err)
+
+	// Opened while the user still held the state, i.e. before the park.
+	require.NoError(t, os.Chmod(state, 0o600))
+	held, err := os.OpenFile(state, os.O_WRONLY, 0)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = held.Close() })
+	var oldIno uint64
+	if info, err := held.Stat(); assert.NoError(t, err) {
+		oldIno = info.Sys().(*syscall.Stat_t).Ino
+	}
+
+	require.NoError(t, startNamed(t, m, "a"))
+	info, err := os.Stat(state)
+	require.NoError(t, err)
+	assert.NotEqual(t, oldIno, info.Sys().(*syscall.Stat_t).Ino, "the start check moved the state to a fresh inode")
+	_, err = held.WriteAt(bytes.Repeat([]byte{0xA5}, len(before)), 0)
+	require.NoError(t, err)
+	require.NoError(t, m.StopInstance("a"))
+	after, err := os.ReadFile(state)
+	require.NoError(t, err)
+	assert.NotContains(t, string(after), string(bytes.Repeat([]byte{0xA5}, len(before))), "the held descriptor's write reached the state")
+	require.NoError(t, startNamed(t, m, "a"), "the state recorded at the stop opens again")
+	require.NoError(t, m.StopInstance("a"))
+}
+
 // TestManager_SecondManagerOnTheSameStateDirIsRefused proves only one
 // Manager starts named instances under a StateDir at a time.
 func TestManager_SecondManagerOnTheSameStateDirIsRefused(t *testing.T) {
@@ -1212,6 +1402,53 @@ func TestManager_SecondManagerOnTheSameStateDirIsRefused(t *testing.T) {
 	require.NoError(t, first.Close())
 	require.NoError(t, startNamed(t, second, "a"), "the lock is released by Close")
 	require.NoError(t, second.StopInstance("a"))
+}
+
+// TestManager_SecondManagerOnTheSameRunDirIsRefused proves a Manager over
+// another StateDir but the same RunDir is refused too: it would bind and
+// remove the same instances' sockets.
+func TestManager_SecondManagerOnTheSameRunDirIsRefused(t *testing.T) {
+	keys := &fixedKeys{keys: map[string][]byte{InstanceID("a"): key(1)}}
+	first, _ := newStateManager(t, keys)
+	require.NoError(t, startNamed(t, first, "a"))
+
+	second, err := NewManager(Config{StateDir: t.TempDir(), RunDir: first.cfg.RunDir}, keys)
+	require.NoError(t, err)
+	second.ownUserAllowed = true
+	t.Cleanup(func() { require.NoError(t, second.Close()) })
+	assert.ErrorIs(t, startNamed(t, second, "a"), ErrManagerLocked)
+	assert.True(t, first.InstanceStatus("a").Running, "the first Manager's instance is untouched")
+	require.NoError(t, first.StopInstance("a"))
+}
+
+// TestManager_ANamedInstanceHoldsTheLocksWhileItRuns proves the locks live
+// as long as a named instance's process: with the Manager's own copies
+// closed, as when it dies, neither StateDir's nor RunDir's lock can be taken
+// until that process has exited.
+func TestManager_ANamedInstanceHoldsTheLocksWhileItRuns(t *testing.T) {
+	m, stateDir := newStateManager(t, &fixedKeys{keys: map[string][]byte{InstanceID("a"): key(1)}})
+	require.NoError(t, startNamed(t, m, "a"))
+	m.mu.Lock()
+	for _, f := range m.instancesLocks {
+		require.NoError(t, f.Close())
+	}
+	m.instancesLocks = nil
+	m.mu.Unlock()
+
+	paths := []string{
+		filepath.Join(stateDir, instancesDir, managerLockFile),
+		filepath.Join(m.cfg.RunDir, instancesDir, managerLockFile),
+	}
+	for _, path := range paths {
+		_, err := lockFile(path)
+		assert.ErrorIs(t, err, ErrManagerLocked, "%s is held by the running instance", path)
+	}
+	require.NoError(t, m.StopInstance("a"))
+	for _, path := range paths {
+		f, err := lockFile(path)
+		require.NoError(t, err, "%s is free once the instance has exited", path)
+		require.NoError(t, f.Close())
+	}
 }
 
 func TestManager_LinkInStateDirectoryRefusesTheStart(t *testing.T) {
