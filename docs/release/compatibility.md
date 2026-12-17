@@ -40,9 +40,9 @@ tag and at the release tree, and refuses the release if any name was
 - a **removed** exported name (`-` lines) passes the gate;
 - a minor or major bump, or a release with no baseline tag, skips the
   comparison entirely;
-- `exportsurface` records names only (`<module>:<pkg>.<name>`), not
-  signatures, so a changed function signature, struct field or method set
-  passes.
+- `exportsurface` records names only (`<module>:<pkg>.<name>`,
+  struct fields and interface methods among them), not types or signatures,
+  so a changed type, function signature or field type passes.
 
 **Gap:** there is no Go API breaking-change guard yet. The row's
 "no removal and no incompatible change within a major version" needs a
@@ -73,11 +73,12 @@ signatures, not names.
 
 | Surface | Version | Defined in | Guard |
 |---|---|---|---|
-| Evidence, other technologies (TPM quote and event log, DICE, peer, host and container appraisal) | platform version (no format version of their own) | `pkg/attestation/invariants.go` (`Evidence`), `pkg/attestation/evidence/` (quote, event log, AK and EK certificates), `pkg/attestation/dice/verify.go`, `pkg/attestation/peer/types.go`, `pkg/attestation/appraisal/host.go`, `pkg/attestation/appraisal/container.go` | none yet (see [Not yet in the code](#not-yet-in-the-code)) |
+| Evidence, other technologies (TPM quote and event log, peer, host and container appraisal) | platform version (no format version of their own) | `pkg/attestation/invariants.go` (`Evidence`), `pkg/attestation/evidence/` (quote, event log, AK and EK certificates), `pkg/attestation/peer/types.go`, `pkg/attestation/appraisal/host.go`, `pkg/attestation/appraisal/container.go` | no golden; the captured event log `test/integration/tpm2/testdata/real_eventlog.bin` is read by `TestIntegration_RealEventLog` (`test/integration/tpm2/eventlog_pcr_test.go`), and the software-generated virtual TPM recording `test/integration/virtual-tpm-appraisal/testdata/recorded.json` by `test/integration/virtual-tpm-appraisal/virtual_tpm_appraisal_test.go` (see [Not yet in the code](#not-yet-in-the-code)) |
+| DICE alias claims set | claims set versions `1` and `2` (`ProfileVersion1`, `ProfileVersion2`; version 2 carries `eat_profile` and submodules), and the trusted-firmware EAT profile (`ProfileTrustedFirmware`) | `pkg/attestation/dice/eat_profile.go`, `pkg/attestation/dice/claims_v2.go`, `pkg/attestation/dice/verify.go` | `pkg/attestation/dice/eat_profile_test.go` (each version told from its claims set); sets are built by the test fixture, no captured claims set is committed |
 | AMD SEV-SNP attestation report | report versions `2` and `3` (version 3 adds the CPUID fields; any other version is refused) | `pkg/attestation/vmevidence/snp.go` (`verifySNP`) | `pkg/attestation/vmevidence/snp_test.go`: `TestVerifySNP_AcceptsTheReportVersionsItReads` (2 and 3 accepted), `TestVerifySNP_RefusesMalformedReports` (1 and 4 refused); reports are built by the test fixture, no captured report is committed |
 | Intel TDX quote | quote version `4` (`tdxVersion`; any other version is refused) | `pkg/attestation/vmevidence/tdx.go` (`verifyTDX`, `parseTDXQuote`) | `pkg/attestation/vmevidence/tdx_test.go`: `TestVerifyTDX_AcceptsAQuoteChainedToAStoredRoot` (4 accepted), `TestVerifyTDX_RefusesMalformedQuotes` (3 and 5 refused); quotes are built by the test fixture, no captured quote is committed |
-| Arm CCA attestation token | platform version | `pkg/attestation/cca/cca.go` | captured TF-RMM token `pkg/attestation/cca/testdata/tf-rmm-cca-token.cbor` (with `tf-rmm-cpak.pub`) |
-| NVIDIA GPU attestation report | platform version | `pkg/attestation/gpu/gpu.go` | captured H100 report `pkg/attestation/gpu/testdata/nvidia-h100-report.hex` (with `nvidia-h100-chain.pem`, `nvidia-device-root.pem`) |
+| Arm CCA attestation token | platform profile `tag:arm.com,2023:cca_platform#1.0.0` with realm profile `tag:arm.com,2023:realm#1.0.0` (`ProfilePlatform`, `ProfileRealm`; the pair is required, any other profile is refused); the RMM 1.0 beta platform profile `http://arm.com/CCA-SSD/1.0.0` with no realm profile only when `AllowLegacyProfile` is set | `pkg/attestation/cca/cca.go` | `pkg/attestation/cca/cca_test.go` (`TestVerifyRefusesMismatchedProfiles`); captured TF-RMM token `pkg/attestation/cca/testdata/tf-rmm-cca-token.cbor` (with `tf-rmm-cpak.pub`), which carries the legacy profile and is read with `AllowLegacyProfile` (`pkg/attestation/cca/cca_recorded_test.go`, `TestVerifyRefusesLegacyProfileByDefault`) |
+| NVIDIA GPU attestation report | SPDM version `1.1` (`spdmVersion11`; any other SPDM version is refused) | `pkg/attestation/gpu/gpu.go`, `pkg/attestation/gpu/verify.go` | `pkg/attestation/gpu/gpu_test.go` (`TestVerifyRefusesMalformedReport`: SPDM 1.2 refused); captured H100 report `pkg/attestation/gpu/testdata/nvidia-h100-report.hex` (with `nvidia-h100-chain.pem`, `nvidia-device-root.pem`) |
 | Attestation result | platform version; `xkms.v1.AttestationResult` on the wire | `pkg/attestation/results/result.go` (`Result`, `Basis`), `pkg/attestation/appraisal/verifier.go` (`AttestationResult`), `pkg/api/grpc/proto/xkmsv1/xkms.proto` | golden `pkg/attestation/results/testdata/wire-format/attestation-result-v1.json` (payload and signed `ar+jwt` token per layer), test `pkg/attestation/results/result_golden_test.go`; protobuf check for the carrying field only (see below) |
 | Reference values (CoRIM / CoSWID manifests) | platform version; `xkms.v1.AttestationReferenceValues` on the wire | `pkg/attestation/refvalue/refvalue.go` (`Manifest`, `ReferenceValue`), `pkg/attestation/appraisal/verifier.go` (`ReferenceValues`), `pkg/api/grpc/proto/xkmsv1/xkms.proto` | golden signed CoRIM `pkg/attestation/refvalue/testdata/wire-format/reference-values-v1.cbor`, test `pkg/attestation/refvalue/refvalue_golden_test.go`; protobuf check for the carrying field only (see below) |
 
@@ -94,8 +95,12 @@ things:
   `attestation-result-v1.json` (`TestResultGolden_VerifiesTheGoldenTokens`);
   the COSE_Sign1 signed CoRIM, its headers and corim-meta by
   `reference-values-v1.cbor` (`TestRefValueGolden_VerifiesTheGoldenCoRIM`).
-- **Evidence**: the captured CCA token and GPU report are the only committed
-  evidence payloads; see the evidence rows above.
+- **Evidence**: the committed evidence payloads are the captured CCA token
+  and GPU report, the captured TPM event log
+  `test/integration/tpm2/testdata/real_eventlog.bin` and the
+  software-generated virtual TPM recording
+  `test/integration/virtual-tpm-appraisal/testdata/recorded.json`; see the
+  evidence rows above.
 
 ### Certificate profiles
 
@@ -119,6 +124,7 @@ things:
   evidence types above are per technology. The row's envelope gets its entry
   when it exists.
 - **Golden fixture for the evidence formats**: there is no single evidence
-  format to pin (see the envelope above). The CCA token and the GPU report
-  have captured samples; the SEV-SNP and TDX rows are guarded by
-  fixture-built reports only, and the other technologies have no golden yet.
+  format to pin (see the envelope above). The CCA token, the GPU report and
+  the TPM event log have captured samples; the SEV-SNP, TDX and DICE rows are
+  guarded by fixture-built evidence only, and the other technologies have no
+  golden yet.
