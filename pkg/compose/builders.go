@@ -160,7 +160,11 @@ func BuildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, 
 	if err != nil {
 		return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
 	}
-	var opts []appraisal.Option
+	formats, err := BuildAttestationFormats()
+	if err != nil {
+		return nil, err
+	}
+	opts := []appraisal.Option{appraisal.WithFormats(formats)}
 	if svc != nil {
 		opts = append(opts, appraisal.WithSigningKeySource(svc))
 	}
