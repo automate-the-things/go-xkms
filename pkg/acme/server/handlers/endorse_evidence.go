@@ -123,11 +123,11 @@ func (s *RestService) checkEndorseEvidence(
 		return nil, evidenceRefused("tenant settings unavailable", err)
 	}
 	answer, present, parseErr := endorse01.ParseEvidence(payload)
+	// ParseEvidence reports a payload that does not decode as present, so
+	// malformed evidence is refused below and only the explicit empty
+	// answer takes the legacy path.
 	if !present {
 		if required {
-			if parseErr != nil {
-				return nil, evidenceRefused("malformed evidence", parseErr)
-			}
 			return nil, evidenceRefused("the tenant requires hardware evidence", nil)
 		}
 		return nil, nil
