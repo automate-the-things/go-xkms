@@ -76,6 +76,13 @@ type InstanceSpec struct {
 	RunAs *Credential
 }
 
+// ValidateName refuses a tenant ID or instance name that cannot name a vTPM:
+// empty, "." or "..", one with a path separator, or one reserved for the
+// Manager (ErrInvalidTenant).
+func ValidateName(name string) error {
+	return validateTenant(name)
+}
+
 // InstanceID is the ID under which a named instance's state key is
 // requested from the StateKeyProvider and its generation is recorded.
 func InstanceID(name string) string {

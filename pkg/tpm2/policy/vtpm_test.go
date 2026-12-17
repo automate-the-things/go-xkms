@@ -190,3 +190,34 @@ func TestService_VTPMStartRefusesAHostBootOutsideTheStatePolicy(t *testing.T) {
 	assert.Equal(t, "acme", keyErr.Tenant)
 	assert.False(t, manager.Status("acme").Running)
 }
+
+// TestService_InstanceStateKeyIsSealedUnderVTPMState proves a named
+// instance's state key is a random AES-256 key sealed under vtpm-state,
+// unsealed again after a restart, and starts the instance.
+func TestService_InstanceStateKeyIsSealedUnderVTPMState(t *testing.T) {
+	f := newSWTPMFixture(t)
+	require.ErrorIs(t, f.svc.EnsureInstanceStateKey(f.ctx, "a/b", nil), vtpm.ErrInvalidTenant)
+	require.ErrorIs(t, f.svc.EnsureInstanceStateKey(f.ctx, "", nil), vtpm.ErrInvalidTenant)
+
+	require.NoError(t, f.svc.EnsureInstanceStateKey(f.ctx, "vm1", nil))
+	stateKey, err := f.svc.StateKey(vtpm.InstanceID("vm1"))
+	require.NoError(t, err)
+	assert.Len(t, stateKey, vtpm.StateKeySize)
+	require.NoError(t, f.svc.EnsureInstanceStateKey(f.ctx, "vm1", nil), "an existing key is kept")
+	objects, err := f.svc.ObjectsOf(f.ctx, "", VTPMStatePolicy)
+	require.NoError(t, err)
+	assert.Contains(t, objects, "sealed/vtpm-state-"+vtpm.InstanceID("vm1"))
+
+	f.restart()
+	unsealed, err := f.svc.StateKey(vtpm.InstanceID("vm1"))
+	require.NoError(t, err)
+	assert.Equal(t, stateKey, unsealed, "the key survives a restart, so the instance's state still opens")
+
+	manager, err := vtpm.NewManager(vtpm.Config{StateDir: t.TempDir(), RunDir: shortDir(t), Logger: quietLogger}, f.svc)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, manager.Close()) })
+	self := &vtpm.Credential{UID: uint32(os.Getuid()), GID: uint32(os.Getgid())}
+	require.NoError(t, manager.StartInstance(f.ctx, vtpm.InstanceSpec{Name: "vm1", Mode: vtpm.ModeServer, RunAs: self}))
+	assert.True(t, manager.InstanceStatus("vm1").Running)
+	require.NoError(t, manager.StopInstance("vm1"))
+}
