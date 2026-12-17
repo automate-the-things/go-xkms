@@ -29,28 +29,21 @@ import (
 var _ types.KeyCustodyReporter = (*Backend)(nil)
 
 var (
-	// ErrCustodyPersistentHandle is returned by KeyCustody for attributes
+	// errCustodyPersistentHandle is returned by KeyCustody for attributes
 	// that name a persistent handle: custody and ECDH load the key from its
 	// blobs, but DeleteKey evicts the persistent handle, which may be a
 	// different object, so no custody is reported for such a key.
-	ErrCustodyPersistentHandle = errors.New("tpm2: key custody refused for attributes naming a persistent handle")
+	errCustodyPersistentHandle = errors.New("tpm2: key custody refused for attributes naming a persistent handle")
 
-	// ErrCustodyProvenance is returned by KeyCustody when the TPM that
+	// errCustodyProvenance is returned by KeyCustody when the TPM that
 	// loaded the key states neither a TPM device nor a simulator.
-	ErrCustodyProvenance = errors.New("tpm2: key custody refused: the TPM that loaded the key has no known provenance")
+	errCustodyProvenance = errors.New("tpm2: key custody refused: the TPM that loaded the key has no known provenance")
 
 	// errCustodyKeyAlgorithm is returned by KeyCustody when attrs'
 	// KeyAlgorithm does not match the TPM object they resolve to, so
 	// DeleteKey would take the wrong branch for it (see deletesAs).
 	errCustodyKeyAlgorithm = errors.New("tpm2: key custody refused: the key algorithm does not match the TPM object")
 )
-
-// transportProvenance is what a *pkgtpm2.TPM2 states about the transport it
-// reaches its TPM on.
-type transportProvenance interface {
-	OnDevice() bool
-	Simulated() bool
-}
 
 // loadedInSoftware reports whether the TPM t, which loaded a key, holds it
 // in software. A TPM that opened a TPM character device itself holds it in
@@ -59,9 +52,9 @@ type transportProvenance interface {
 // transport such as a tenant vTPM's, whose Config copies the physical TPM's,
 // or one without a Config) has no known provenance and is refused.
 // loadedInSoftware reports whether the TPM t, which loaded a key, holds it
-// in software. A TPM on the simulator, or configured for the simulator or a
-// TCP simulator address, holds it in software. Any other TPM has no known
-// provenance and is refused with ErrCustodyProvenance: a TPM character
+// in software. A TPM configured for the simulator or a TCP simulator
+// address holds it in software. Any other TPM has no known
+// provenance and is refused with errCustodyProvenance: a TPM character
 // device is no evidence of hardware, since a VM backed by a software TPM
 // exposes an ordinary /dev/tpm0 or /dev/tpmrm0 to its guest, and opening the
 // path proves nothing about what answers on it. Hardware custody needs
@@ -71,13 +64,10 @@ type transportProvenance interface {
 // hardware. A caller-supplied transport (a tenant vTPM's, whose Config copies
 // the physical TPM's) and a TPM without a Config are refused alike.
 func loadedInSoftware(t pkgtpm2.TrustedPlatformModule) (bool, error) {
-	if p, ok := t.(transportProvenance); ok && p.Simulated() {
-		return true, nil
-	}
 	if cfg := t.Config(); cfg != nil && (cfg.UseSimulator || cfg.CommandAddress != "") {
 		return true, nil
 	}
-	return false, ErrCustodyProvenance
+	return false, errCustodyProvenance
 }
 
 // namesPersistentHandle reports whether attrs name a persistent handle,
@@ -118,9 +108,9 @@ func deletesAs(alg x509.PublicKeyAlgorithm, typ tpm2.TPMAlgID) bool {
 // tenant scope's, which may be a vTPM, not the backend's own): a TPM on the
 // simulator answers KeyCustodySoftwareNonExportable for a sealed key, and
 // any other TPM, one opened on a TPM device included, has no trusted
-// evidence of hardware provenance and is refused with ErrCustodyProvenance
+// evidence of hardware provenance and is refused with errCustodyProvenance
 // (see loadedInSoftware). Attributes naming a persistent handle are refused with
-// ErrCustodyPersistentHandle: DeleteKey would evict that handle, not the
+// errCustodyPersistentHandle: DeleteKey would evict that handle, not the
 // object loaded from the blobs.
 func (b *Backend) KeyCustody(ctx context.Context, attrs *types.KeyAttributes) (_ types.KeyCustody, err error) {
 	if ctx != nil {
@@ -144,7 +134,7 @@ func (b *Backend) KeyCustody(ctx context.Context, attrs *types.KeyAttributes) (_
 		return b.persistentCustody(attrs, handle)
 	}
 	if namesPersistentHandle(attrs) {
-		return types.KeyCustodyUnknown, ErrCustodyPersistentHandle
+		return types.KeyCustodyUnknown, errCustodyPersistentHandle
 	}
 
 	scope, err := b.scope(ctx, attrs.TenantID)
