@@ -1287,6 +1287,9 @@ var (
 	oidSubjectAltName = asn1.ObjectIdentifier{2, 5, 29, 17}
 	// oidPermanentIdentifier is id-on-permanentIdentifier (RFC 4043).
 	oidPermanentIdentifier = asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 8, 3}
+	// oidTCGOnEKPermIDSha256 is tcg-on-ekPermIdSha256: a permanent
+	// identifier under this assigner is the SHA-256 of an EK certificate.
+	oidTCGOnEKPermIDSha256 = asn1.ObjectIdentifier{2, 23, 133, 12, 1}
 )
 
 // akNamesEK reports whether the AK certificate ak names the EK certificate
@@ -1302,8 +1305,9 @@ func akNamesEK(ak, ek *x509.Certificate) bool {
 }
 
 // permanentIdentifier returns the value of the one permanentIdentifier
-// otherName in cert's subjectAltName; ok is false when there is none, more
-// than one, or the extension does not parse.
+// otherName in cert's subjectAltName whose assigner is
+// tcg-on-ekPermIdSha256; ok is false when there is none, more than one, or
+// the extension does not parse.
 func permanentIdentifier(cert *x509.Certificate) (id string, ok bool) {
 	for _, ext := range cert.Extensions {
 		if !ext.Id.Equal(oidSubjectAltName) {
@@ -1340,7 +1344,16 @@ func permanentIdentifier(cert *x509.Certificate) (id string, ok bool) {
 				IdentifierValue string                `asn1:"optional,utf8"`
 				Assigner        asn1.ObjectIdentifier `asn1:"optional"`
 			}
-			if _, err := asn1.Unmarshal(wrapped.Bytes, &permanent); err != nil || permanent.IdentifierValue == "" || id != "" {
+			if _, err := asn1.Unmarshal(wrapped.Bytes, &permanent); err != nil {
+				return "", false
+			}
+			// Only the tcg-on-ekPermIdSha256 assigner makes the value an EK
+			// certificate digest; an identifier under any other assigner, or
+			// none, names something else.
+			if !permanent.Assigner.Equal(oidTCGOnEKPermIDSha256) {
+				continue
+			}
+			if permanent.IdentifierValue == "" || id != "" {
 				return "", false
 			}
 			id = permanent.IdentifierValue
