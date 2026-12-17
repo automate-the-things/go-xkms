@@ -290,8 +290,8 @@ func (v *TrustAnchorVerifier) verifyRawKeyDevice(leaf *x509.Certificate, record 
 }
 
 // verifyEndorsedDevice is the endorsement path: the provisioned DeviceID
-// certificate must name the leaf's UEID, and the two must anchor in the DICE
-// roots together.
+// certificate must name the leaf's UEID and be the leaf's issuer, and the two
+// must anchor in the DICE roots together.
 func (v *TrustAnchorVerifier) verifyEndorsedDevice(leaf *x509.Certificate, record *ProvisionedDevice, ueid, keyAuthorization string) (*VerifiedAttestation, error) {
 	deviceIDDER := record.DeviceIDCertificate
 	if v.dicePool == nil {
@@ -307,6 +307,16 @@ func (v *TrustAnchorVerifier) verifyEndorsedDevice(leaf *x509.Certificate, recor
 	}
 	if endorsed != ueid {
 		return nil, notAuthorized(&errs.Detail{Err: ErrDeviceEndorsementInvalid, Detail: "the DeviceID certificate names ueid " + endorsed + ", not " + ueid})
+	}
+	// The registered DeviceID certificate is the alias's issuer: its key
+	// signed the alias. A path from the alias to a configured root that
+	// leaves it out would anchor the alias without showing that the
+	// registered device signed it.
+	if !bytes.Equal(leaf.RawIssuer, deviceID.RawSubject) {
+		return nil, notAuthorized(&errs.Detail{Err: ErrDeviceEndorsementInvalid, Detail: "the alias certificate's issuer is not the registered DeviceID certificate's subject"})
+	}
+	if err := leaf.CheckSignatureFrom(deviceID); err != nil {
+		return nil, notAuthorized(&errs.Joined{Lead: ErrDeviceEndorsementInvalid, Detail: "the registered DeviceID certificate did not issue the alias certificate", Cause: err})
 	}
 	rootType, claimsV2, err := v.verifyDICEClaims([]*x509.Certificate{leaf, deviceID}, v.dicePool, nil, keyAuthorization, record.ApplicationReference)
 	if err != nil {
