@@ -226,6 +226,14 @@ func (s *Service) IssueCertificate(ctx context.Context, req *pb.IssueCertificate
 	}, nil
 }
 
+// validRevocationReason reports whether reason is one RFC 5280 §5.3.1
+// assigns. The CA refuses any other; the handler refuses it first, as the
+// caller's error, so it never reaches the client as an internal failure.
+// (A package-level helper: RevokeCertificate shadows the ca package.)
+func validRevocationReason(reason int) bool {
+	return ca.IsValidRevocationReason(reason)
+}
+
 // RevokeCertificate revokes a certificate by its serial number.
 func (s *Service) RevokeCertificate(ctx context.Context, req *pb.RevokeCertificateRequest) (*pb.RevokeCertificateResponse, error) {
 	ca := s.ca
@@ -248,6 +256,9 @@ func (s *Service) RevokeCertificate(ctx context.Context, req *pb.RevokeCertifica
 
 	if _, err := parseCASerialHex(req.GetSerialNumber()); err != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "%v", err)
+	}
+	if !validRevocationReason(int(req.GetReason())) {
+		return nil, status.Errorf(codes.InvalidArgument, "unassigned revocation reason %d", req.GetReason())
 	}
 
 	resp, err := revoker.RevokeCertificate(ctx, &transport.RevokeCertificateRequest{
