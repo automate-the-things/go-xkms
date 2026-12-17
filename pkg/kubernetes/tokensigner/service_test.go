@@ -17,9 +17,12 @@ package tokensigner_test
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"sort"
 	"strings"
@@ -456,5 +459,80 @@ func TestNew_RSAPSSKeyRefused(t *testing.T) {
 	_, err := tokensigner.New(ctx, &tokensigner.Config{Client: pssLister{client}, Backend: "software", KeyID: "pss", MaxTokenLifetime: time.Hour})
 	if !errors.Is(err, tokensigner.ErrAlgorithmUnsupported) {
 		t.Fatalf("RSA-PSS key: error %v, want ErrAlgorithmUnsupported", err)
+	}
+}
+
+// editLister edits each version listing with edit, when set.
+type editLister struct {
+	transport.Client
+	edit func(*transport.ListKeyVersionsResponse)
+}
+
+func (e *editLister) ListKeyVersions(ctx context.Context, req *transport.ListKeyVersionsRequest) (*transport.ListKeyVersionsResponse, error) {
+	resp, err := e.Client.ListKeyVersions(ctx, req)
+	if err == nil && e.edit != nil {
+		e.edit(resp)
+	}
+	return resp, err
+}
+
+// TestNew_HistoricalPSSVersionAccepted pins that the signing restriction
+// applies to the current version only (#3375): an older enabled RSA version
+// bound to PSS signs no token, so the signer starts, signs RS256 with the
+// current version and publishes both public keys.
+func TestNew_HistoricalPSSVersionAccepted(t *testing.T) {
+	inner := newKeyService(t)
+	generateKey(t, inner, &transport.GenerateKeyRequest{KeyID: "rsa", KeyType: "signing", Algorithm: "rsa", KeySize: 2048})
+	rotateKey(t, inner, "rsa")
+	client := &editLister{Client: inner, edit: func(resp *transport.ListKeyVersionsResponse) {
+		for i := range resp.Versions {
+			if resp.Versions[i].Version == 1 {
+				resp.Versions[i].SignatureAlgorithm = "SHA256-RSA-PSS"
+			}
+		}
+	}}
+	svc := newSigner(t, client, "rsa")
+	payload := claims(t)
+	token := signToken(t, svc, payload)
+	if kid := verifyWithFetchedKeys(t, svc, token, payload); kid != "rsa/2" {
+		t.Fatalf("kid %q, want rsa/2", kid)
+	}
+	if got := fetchedKeyIDs(t, svc); strings.Join(got, ",") != "rsa/1,rsa/2" {
+		t.Fatalf("FetchKeys %v, want both versions", got)
+	}
+}
+
+// TestFetchKeys_UnsupportedKeyTypeRefused pins that FetchKeys checks the
+// public-key type of every version on every read, after startup too (#3375):
+// a version whose key the API server cannot verify with fails the read.
+func TestFetchKeys_UnsupportedKeyTypeRefused(t *testing.T) {
+	inner := newKeyService(t)
+	generateECDSA(t, inner, "sa-signer", "P-256")
+	rotateKey(t, inner, "sa-signer")
+	client := &editLister{Client: inner}
+	svc := newSigner(t, client, "sa-signer")
+	if got := fetchedKeyIDs(t, svc); len(got) != 2 {
+		t.Fatalf("FetchKeys %v, want two versions", got)
+	}
+
+	edPub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKIXPublicKey(edPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
+	client.edit = func(resp *transport.ListKeyVersionsResponse) {
+		for i := range resp.Versions {
+			if resp.Versions[i].Version == 1 {
+				resp.Versions[i].PublicKeyPEM = edPEM
+			}
+		}
+	}
+	_, err = svc.FetchKeys(context.Background(), &externaljwtv1.FetchKeysRequest{})
+	if !errors.Is(err, tokensigner.ErrAlgorithmUnsupported) || status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("FetchKeys with an Ed25519 version: error %v (code %v), want ErrAlgorithmUnsupported FailedPrecondition", err, status.Code(err))
 	}
 }

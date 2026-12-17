@@ -22,6 +22,9 @@ package tokensigner
 import (
 	"context"
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rsa"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -104,7 +107,8 @@ type Service struct {
 var _ externaljwtv1.ExternalJWTSignerServer = (*Service)(nil)
 
 // New returns a signer for the key cfg names. It refuses a key whose current
-// version signs with an algorithm the API server does not accept.
+// version signs with an algorithm the API server does not accept; older
+// enabled versions only verify, and FetchKeys checks their key types.
 func New(ctx context.Context, cfg *Config) (*Service, error) {
 	if cfg == nil {
 		return nil, ErrConfigRequired
@@ -139,13 +143,18 @@ func New(ctx context.Context, cfg *Config) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := current(set); err != nil {
+	// Only the current version signs, so only its scheme must be one the
+	// API server accepts in a token header; older versions are published as
+	// public keys, whose type FetchKeys checks on every read.
+	key, err := current(set)
+	if err != nil {
 		return nil, err
 	}
-	for _, k := range set.Keys {
-		if _, ok := hashOf[k.Algorithm]; !ok {
-			return nil, fmt.Errorf("%w: %s signs with %s", ErrAlgorithmUnsupported, k.KeyID, k.Algorithm)
-		}
+	if _, ok := hashOf[key.Algorithm]; !ok {
+		return nil, fmt.Errorf("%w: %s signs with %s", ErrAlgorithmUnsupported, key.KeyID, key.Algorithm)
+	}
+	if _, err := publicKeyDER(set.Key, key); err != nil {
+		return nil, err
 	}
 	return s, nil
 }
@@ -239,9 +248,9 @@ func (s *Service) FetchKeys(ctx context.Context, _ *externaljwtv1.FetchKeysReque
 	read := timestamppb.Now()
 	keys := make([]*externaljwtv1.Key, 0, len(set.Keys))
 	for _, k := range set.Keys {
-		der, err := x509.MarshalPKIXPublicKey(k.PublicKey)
+		der, err := publicKeyDER(set.Key, k)
 		if err != nil {
-			return nil, withCode(codes.Internal, &signing.KeyVersionError{KeyID: set.Key, Version: k.Version, Err: err})
+			return nil, err
 		}
 		keys = append(keys, &externaljwtv1.Key{KeyId: k.KeyID, Key: der})
 	}
@@ -274,6 +283,32 @@ func current(set *signing.PublicKeySet) (signing.PublishedKey, error) {
 		}
 	}
 	return signing.PublishedKey{}, &Error{Code: codes.FailedPrecondition, Err: fmt.Errorf("%w: %s", ErrNoCurrentVersion, set.Key)}
+}
+
+// publicKeyDER is the PKIX form of a version's public key, refused unless it
+// is a type the API server verifies service-account tokens with: RSA, or
+// ECDSA on P-256, P-384 or P-521. Every FetchKeys read checks it, as a
+// version enabled after startup is published too.
+func publicKeyDER(key string, k signing.PublishedKey) ([]byte, error) {
+	fail := func(err error) error {
+		return &Error{Code: codes.FailedPrecondition, Err: &signing.KeyVersionError{KeyID: key, Version: k.Version, Err: err}}
+	}
+	switch pub := k.PublicKey.(type) {
+	case *rsa.PublicKey:
+	case *ecdsa.PublicKey:
+		switch pub.Curve {
+		case elliptic.P256(), elliptic.P384(), elliptic.P521():
+		default:
+			return nil, fail(fmt.Errorf("%w: curve %s", ErrAlgorithmUnsupported, pub.Curve.Params().Name))
+		}
+	default:
+		return nil, fail(fmt.Errorf("%w: %T public key", ErrAlgorithmUnsupported, k.PublicKey))
+	}
+	der, err := x509.MarshalPKIXPublicKey(k.PublicKey)
+	if err != nil {
+		return nil, withCode(codes.Internal, &signing.KeyVersionError{KeyID: key, Version: k.Version, Err: err})
+	}
+	return der, nil
 }
 
 // base64URLAlphabet reports whether every byte of s is in the base64url
