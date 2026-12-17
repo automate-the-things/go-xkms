@@ -677,6 +677,55 @@ func TestAppraise_UnsupportedTemplateIsNotForged(t *testing.T) {
 	}
 }
 
+
+// TestAppraise_UnsupportedTemplateKeepsTheFirmwareLogGenuine appraises a
+// list of an unsupported template beside a genuine firmware log, with
+// register 10 extended at runtime: the firmware log does not record those
+// extensions, so it is not forged by them, and nothing is a cryptographic
+// failure (#3376).
+func TestAppraise_UnsupportedTemplateKeepsTheFirmwareLogGenuine(t *testing.T) {
+	nonce := []byte("ima-nonce")
+	eventLog, booted := appraisaltest.BootEventLog([]appraisaltest.LogEvent{
+		{PCR: 0, Digest: appraisaltest.ExtendSHA256(make([]byte, 32), []byte("fw0"))[:32]},
+	})
+	for idx := range uint32(10) {
+		if _, ok := booted[idx]; !ok {
+			booted[idx] = make([]byte, 32)
+		}
+	}
+	list, _ := appraisaltest.IMAList(appraisaltest.IMABootAggregate(booted))
+	list = binary.LittleEndian.AppendUint32(list, 10)
+	list = append(list, bytes.Repeat([]byte{0x22}, 20)...)
+	list = binary.LittleEndian.AppendUint32(list, uint32(len("ima-buf")))
+	list = append(list, "ima-buf"...)
+	list = binary.LittleEndian.AppendUint32(list, 4)
+	list = append(list, 0, 0, 0, 0)
+
+	w := newIMAWorld(t, booted)
+	pcrs := maps.Clone(booted)
+	pcrs[10] = appraisaltest.ExtendSHA256(make([]byte, 32), []byte("runtime"))[:32]
+	quote, err := appraisaltest.SignQuote(w.ak, pcrs, nonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := w.app.AppraiseQuote(w.ctx, w.tenant, &AppraiseQuoteRequest{
+		AKCertificatePEM: w.ak.CertificatePEM(), Quote: quote.Attest, Signature: quote.Signature,
+		Nonce: nonce, PCRs: pcrs, ReferenceValues: "golden", EventLog: eventLog, IMALog: list,
+	})
+	if err != nil {
+		t.Fatalf("AppraiseQuote: %v", err)
+	}
+	if outcomeOf(result, AppraisalCheckEventLog) != AppraisalPass {
+		t.Fatalf("checks = %+v, want event-log pass", result.Checks)
+	}
+	if outcomeOf(result, AppraisalCheckIMALog) != AppraisalAbsent {
+		t.Fatalf("checks = %+v, want ima-log absent", result.Checks)
+	}
+	if result.CryptographicFailure || result.Verified {
+		t.Fatalf("verified %v, cryptographic failure %v; want neither", result.Verified, result.CryptographicFailure)
+	}
+}
+
 // TestAppraise_InvalidPCRSetStillAppraisesTheList: a request whose PCR set
 // no bank can hold fails its quote, and its list is still appraised with
 // no verified quote: unanchored, never missing.

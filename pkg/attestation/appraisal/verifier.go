@@ -1100,7 +1100,7 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 	if req.IMALog != nil {
 		ima = replayIMA(req.IMALog, quote, proven)
 	}
-	judged := judgedRegisters{launch: launchPCRsFromReset(host), ima: ima != nil && ima.judged}
+	judged := judgedRegisters{launch: launchPCRsFromReset(host), ima: ima != nil && ima.judged, imaList: ima != nil}
 	result.Checks = append(result.Checks, appraiseEventLog(req.EventLog, quote, proven, judged.eventLogExcluded(launchPCRs)))
 	baseline, divergences, manifest, err := a.appraiseBaseline(ctx, tenant, req.ReferenceValues, quote, proven, host, judged, result)
 	if err != nil {
@@ -1759,6 +1759,12 @@ const reasonNothingToCompare = "nothing to compare: the signed reference values 
 type judgedRegisters struct {
 	launch map[int]bool
 	ima    bool
+	// imaList is set when the request carries an IMA list, judged or
+	// not: register 10 then holds the kernel's runtime extensions, which
+	// the firmware event log never records, so the firmware log's replay
+	// leaves it out (eventLogExcluded). Whether its signed value is still
+	// compared in the baseline is ima's decision alone.
+	imaList bool
 }
 
 // has reports whether register idx is judged by a check of its own.
@@ -1772,10 +1778,13 @@ func (j judgedRegisters) any() bool {
 }
 
 // eventLogExcluded returns the registers the firmware event log does not
-// replay: the host's launch registers, and register 10 when the IMA list
-// judges it (the firmware log does not record its runtime extensions).
+// replay: the host's launch registers, and register 10 when the request
+// carries an IMA list, whether or not the list is judged (the firmware log
+// does not record the register's runtime extensions, so its replay of an
+// extended register 10 would differ from the quote even for a genuine
+// log).
 func (j judgedRegisters) eventLogExcluded(launchPCRs []uint32) []uint32 {
-	if !j.ima {
+	if !j.ima && !j.imaList {
 		return launchPCRs
 	}
 	return append(slices.Clone(launchPCRs), evidence.IMAPCR)
