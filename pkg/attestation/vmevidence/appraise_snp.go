@@ -299,26 +299,22 @@ func (v *Verifier) AppraiseSNP(ctx context.Context, coll SNPCollateral, report [
 	if err := checkSNPRevocation(ctx, coll, product, res.chain, v.now()); err != nil {
 		return nil, err
 	}
-	floor, ok := ref.TCBFloors[product]
-	if !ok {
-		return nil, fmt.Errorf("%w: no TCB floor for AMD product %q", ErrReference, product)
-	}
 	tcb := snpTCBFromReported(res.ReportedTCB)
-	if below := tcb.belowFloor(floor); below != "" {
-		return nil, fmt.Errorf("%w: %s %s", ErrTCBBelowFloor, product, below)
+	hostData := report[snpOffHostData : snpOffHostData+snpHostDataLen]
+	if ref.HostData != nil && subtle.ConstantTimeCompare(hostData, ref.HostData) != 1 {
+		return nil, fmt.Errorf("%w: HOST_DATA %x", ErrHostData, hostData)
 	}
-	measurements, err := v.snpMeasurements(ctx, coll, ref.ReferenceValues)
+	triples, err := v.snpMeasurements(ctx, coll, ref.ReferenceValues)
 	if err != nil {
 		return nil, err
 	}
-	if !oneOf(res.Measurement, measurements) {
-		return nil, fmt.Errorf("%w: launch measurement %x", ErrMeasurement, res.Measurement)
+	var policyFloor *SNPTCB
+	if floor, ok := ref.TCBFloors[product]; ok {
+		policyFloor = &floor
 	}
-	if ref.HostData != nil {
-		got := report[snpOffHostData : snpOffHostData+snpHostDataLen]
-		if subtle.ConstantTimeCompare(got, ref.HostData) != 1 {
-			return nil, fmt.Errorf("%w: HOST_DATA %x", ErrHostData, got)
-		}
+	ev := snpTripleEvidence{product: product, measurement: res.Measurement, chipID: res.ChipID, hostData: hostData, tcb: tcb}
+	if err := matchSNPTriples(ref.ReferenceValues, triples, ev, policyFloor); err != nil {
+		return nil, err
 	}
 	return &SNPAppraisal{Result: res, TCB: tcb, VMPL: vmpl, Product: product}, nil
 }
@@ -328,9 +324,6 @@ func (v *Verifier) AppraiseSNP(ctx context.Context, coll SNPCollateral, report [
 func checkSNPReference(ref SNPReference) error {
 	if ref.ReferenceValues == "" {
 		return fmt.Errorf("%w: no reference values named", ErrReference)
-	}
-	if len(ref.TCBFloors) == 0 {
-		return fmt.Errorf("%w: no TCB floor", ErrReference)
 	}
 	for product, floor := range ref.TCBFloors {
 		if floor == (SNPTCB{}) {
@@ -412,9 +405,10 @@ func checkSNPRevocation(ctx context.Context, coll SNPCollateral, product string,
 
 // snpMeasurements reads the signed CoRIM coll stores under name, verifies it
 // now against the tenant's current reference signers (the CA certificates
-// as x5chain anchors, then each pinned key), and returns its SHA-384 SEV-SNP
-// launch measurements.
-func (v *Verifier) snpMeasurements(ctx context.Context, coll SNPCollateral, name string) ([][]byte, error) {
+// as x5chain anchors, then each pinned key), and returns its SEV-SNP
+// reference-value triples: vendor SNPReferenceVendor, model
+// SNPReferenceModel or an SNPProductModel.
+func (v *Verifier) snpMeasurements(ctx context.Context, coll SNPCollateral, name string) ([]refvalue.ReferenceValue, error) {
 	signed, err := coll.ReferenceValues(ctx, name)
 	if err != nil {
 		return nil, fmt.Errorf("%w: read reference values %q: %w", ErrReference, name, err)
@@ -460,20 +454,144 @@ func (v *Verifier) snpMeasurements(ctx context.Context, coll SNPCollateral, name
 		}
 		return nil, fmt.Errorf("%w: reference values %q: %w", ErrReferenceSigner, name, joined)
 	}
-	snp := &refvalue.Manifest{}
+	var out []refvalue.ReferenceValue
 	for _, rv := range manifest.ReferenceValues {
-		if rv.Environment.Vendor == SNPReferenceVendor && rv.Environment.Model == SNPReferenceModel {
-			snp.ReferenceValues = append(snp.ReferenceValues, rv)
+		if rv.Environment.Vendor == SNPReferenceVendor && (rv.Environment.Model == SNPReferenceModel || strings.HasPrefix(rv.Environment.Model, SNPReferenceModel+"/")) {
+			out = append(out, rv)
 		}
 	}
-	out, err := snp.RegisterDigests(refvalue.RegisterSNPMeasurement, crypto.SHA384)
-	if err != nil {
-		return nil, fmt.Errorf("%w: reference values %q: %w", ErrReference, name, err)
-	}
-	if len(out) == 0 {
-		return nil, fmt.Errorf("%w: reference values %q name no SHA-384 SEV-SNP launch measurement", ErrReference, name)
-	}
 	return out, nil
+}
+
+// SNPProductModel is the environment model of a reference-value triple
+// scoped to one AMD product ("Milan", "Genoa"): only such a triple may state
+// a signed TCB minimum, because TCB layouts are product-specific.
+func SNPProductModel(product string) string {
+	return SNPReferenceModel + "/" + product
+}
+
+// snpTripleEvidence is what a reference-value triple is matched against.
+type snpTripleEvidence struct {
+	product     string
+	measurement []byte
+	chipID      []byte
+	hostData    []byte
+	tcb         SNPTCB
+}
+
+// matchSNPTriples affirms ev when one SEV-SNP triple of the signed
+// reference values accepts it whole: its SHA-384 launch measurement, then,
+// in that same triple, its instance selector, its HOST_DATA and its TCB
+// floor. The floor is the triple's signed minimum, tightened SPL by SPL by
+// the caller's policy floor for the product; with neither the triple
+// accepts nothing. A triple scoped by a selector the appraisal cannot
+// evaluate accepts nothing.
+func matchSNPTriples(name string, triples []refvalue.ReferenceValue, ev snpTripleEvidence, policyFloor *SNPTCB) error {
+	var firstErr error
+	launches := 0
+	for _, rv := range triples {
+		if rv.Environment.Model != SNPReferenceModel && rv.Environment.Model != SNPProductModel(ev.product) {
+			continue // another product's triple
+		}
+		one := &refvalue.Manifest{ReferenceValues: []refvalue.ReferenceValue{rv}}
+		digests, err := one.RegisterDigests(refvalue.RegisterSNPMeasurement, crypto.SHA384)
+		if err != nil {
+			return fmt.Errorf("%w: reference values %q: %w", ErrReference, name, err)
+		}
+		launches += len(digests)
+		if !oneOf(ev.measurement, digests) {
+			continue
+		}
+		err = checkSNPTriple(name, rv, one, ev, policyFloor)
+		if err == nil {
+			return nil
+		}
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
+	if firstErr != nil {
+		return firstErr
+	}
+	if launches == 0 {
+		return fmt.Errorf("%w: reference values %q name no SHA-384 SEV-SNP launch measurement for %s", ErrReference, name, ev.product)
+	}
+	return fmt.Errorf("%w: launch measurement %x", ErrMeasurement, ev.measurement)
+}
+
+// checkSNPTriple checks the rest of a triple whose launch measurement ev
+// matched: its selectors, its HOST_DATA and its TCB floor.
+func checkSNPTriple(name string, rv refvalue.ReferenceValue, one *refvalue.Manifest, ev snpTripleEvidence, policyFloor *SNPTCB) error {
+	env := rv.Environment
+	if env.Layer != nil || env.Index != nil || env.Group != "" {
+		return fmt.Errorf("%w: reference values %q: a triple scoped by a selector the appraisal cannot evaluate", ErrReference, name)
+	}
+	if env.Instance != "" {
+		if env.InstanceType != "bytes" {
+			return fmt.Errorf("%w: reference values %q: instance of type %q cannot be evaluated", ErrReference, name, env.InstanceType)
+		}
+		if subtle.ConstantTimeCompare(env.InstanceBytes, ev.chipID) != 1 {
+			return fmt.Errorf("%w: reference values %q are for instance %x", ErrInstance, name, env.InstanceBytes)
+		}
+	}
+	regs, err := one.Registers()
+	if err != nil {
+		return fmt.Errorf("%w: reference values %q: %w", ErrReference, name, err)
+	}
+	if hd := regs[refvalue.RegisterSNPHostData]; len(hd) > 0 {
+		matched := false
+		for _, m := range hd {
+			if len(m.RawValue) != snpHostDataLen {
+				return fmt.Errorf("%w: reference values %q: host data of %d bytes, want %d", ErrReference, name, len(m.RawValue), snpHostDataLen)
+			}
+			if subtle.ConstantTimeCompare(m.RawValue, ev.hostData) == 1 {
+				matched = true
+			}
+		}
+		if !matched {
+			return fmt.Errorf("%w: HOST_DATA %x", ErrHostData, ev.hostData)
+		}
+	}
+	floor, err := snpTripleFloor(name, env, regs[refvalue.RegisterSNPMeasurement], ev.product, policyFloor)
+	if err != nil {
+		return err
+	}
+	if below := ev.tcb.belowFloor(floor); below != "" {
+		return fmt.Errorf("%w: %s %s", ErrTCBBelowFloor, ev.product, below)
+	}
+	return nil
+}
+
+// snpTripleFloor is a triple's TCB floor: the highest signed minimum its
+// launch measurements state (MinSVN, a TCB_VERSION as the report packs it),
+// raised SPL by SPL to the policy floor, which can only tighten it. A
+// signed minimum is honoured only in a triple scoped to the product
+// (SNPProductModel); with no floor at all the triple accepts nothing.
+func snpTripleFloor(name string, env refvalue.Environment, launches []refvalue.Measurement, product string, policyFloor *SNPTCB) (SNPTCB, error) {
+	var floor SNPTCB
+	signed := false
+	for _, m := range launches {
+		if m.MinSVN == nil {
+			continue
+		}
+		if env.Model != SNPProductModel(product) {
+			return floor, fmt.Errorf("%w: reference values %q: a TCB minimum in a triple that names no AMD product", ErrReference, name)
+		}
+		floor = floor.raise(snpTCBFromReported(*m.MinSVN))
+		signed = true
+	}
+	if policyFloor != nil {
+		floor = floor.raise(*policyFloor)
+	}
+	if !signed && policyFloor == nil {
+		return floor, fmt.Errorf("%w: no TCB floor for AMD product %q", ErrReference, product)
+	}
+	return floor, nil
+}
+
+// raise returns the SPL-wise maximum of t and o.
+func (t SNPTCB) raise(o SNPTCB) SNPTCB {
+	return SNPTCB{Bootloader: max(t.Bootloader, o.Bootloader), TEE: max(t.TEE, o.TEE), SNP: max(t.SNP, o.SNP), Microcode: max(t.Microcode, o.Microcode)}
 }
 
 func oneOf(got []byte, want [][]byte) bool {

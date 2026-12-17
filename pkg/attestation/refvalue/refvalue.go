@@ -114,6 +114,9 @@ type Environment struct {
 	InstanceType string
 	// InstanceBytes is the instance identifier's raw bytes.
 	InstanceBytes []byte
+	// Group is the group identifier in its string form, and GroupType
+	// names its type; both empty when absent.
+	Group, GroupType string
 }
 
 // Measurement is one expected measurement.
@@ -789,6 +792,10 @@ func convertEnvironment(env comid.Environment) Environment {
 		out.Instance = inst.String()
 		out.InstanceType = inst.Type()
 		out.InstanceBytes = bytes.Clone(inst.Bytes())
+	}
+	if g := env.Group; g != nil && g.Value != nil {
+		out.Group = g.String()
+		out.GroupType = g.Type()
 	}
 	return out
 }
