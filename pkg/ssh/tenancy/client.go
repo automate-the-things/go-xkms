@@ -95,6 +95,14 @@ type Options struct {
 
 // PermissionChecker reports whether the identity on ctx holds
 // resource:action, returning nil when it does.
+// PermissionService is the explicit permission to address service-scoped
+// SSH objects (pkg/scope Service): workload-owned assets that no user owns,
+// so owner == caller cannot authorize them. It is checked here, below the
+// transport gate, in addition to the verb's own qrdbsdk.PermissionSSH*
+// permission. go-qrdb does not declare the name; xkms owns it and registers
+// its scope (pkg/apimodule/module_scopes.go).
+const PermissionService qrdbsdk.Permission = "ssh:service"
+
 type PermissionChecker interface {
 	AuthorizeCaller(ctx context.Context, resource, action string) error
 }
@@ -212,7 +220,7 @@ func (c *client) serviceAccess(ctx context.Context) bool {
 	if c.permissions == nil {
 		return false
 	}
-	return c.permissions.AuthorizeCaller(ctx, auth.ResourceSSH, auth.ActionService) == nil
+	return c.permissions.AuthorizeCaller(ctx, qrdbsdk.PermissionResource(PermissionService), qrdbsdk.PermissionAction(PermissionService)) == nil
 }
 
 // visibility returns the listing filter for the caller: whether an asset of
