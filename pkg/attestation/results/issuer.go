@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"time"
 
 	jose "github.com/go-jose/go-jose/v4"
@@ -98,6 +99,9 @@ type Issuer struct {
 	alg      jose.SignatureAlgorithm
 	lifetime time.Duration
 	now      func() time.Time
+	// random is the source of each result's ID: crypto/rand outside
+	// tests, a fixed stream in the wire-format golden.
+	random io.Reader
 }
 
 // joseAlgorithm maps a cryptoagility signature name to its JWS "alg".
@@ -135,7 +139,7 @@ func NewIssuer(name string, key crypto.Signer, sig cryptoagility.Name, opts ...I
 	if _, err := signToken(key, alg, []byte("attestation-results probe")); err != nil {
 		return nil, err
 	}
-	i := &Issuer{name: name, key: key, alg: alg, lifetime: DefaultLifetime, now: time.Now}
+	i := &Issuer{name: name, key: key, alg: alg, lifetime: DefaultLifetime, now: time.Now, random: rand.Reader}
 	for _, opt := range opts {
 		opt(i)
 	}
@@ -200,7 +204,7 @@ func (i *Issuer) Results(tenant string, ar *appraisal.AttestationResult) ([]Resu
 	now := i.now().UTC()
 	for n := range out {
 		id := make([]byte, 16)
-		if _, err := rand.Read(id); err != nil {
+		if _, err := io.ReadFull(i.random, id); err != nil {
 			return nil, err
 		}
 		out[n].ID = hex.EncodeToString(id)
