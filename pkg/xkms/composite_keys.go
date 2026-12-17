@@ -18,6 +18,7 @@ import (
 	"crypto"
 	"crypto/x509"
 
+	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/opaque"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
@@ -191,6 +192,27 @@ func (c *compositeBackend) GetKey(ctx context.Context, attrs *types.KeyAttribute
 		return nil, &ErrKeyOperation{Operation: "create opaque key", Err: err}
 	}
 	return opaqueKey, nil
+}
+
+// Verify at compile time that the composite passes adoption through.
+var _ types.KeyAdopter = (*compositeBackend)(nil)
+
+// AdoptKey takes back a key whose metadata record was lost, through the key
+// provider when it is a types.KeyAdopter. A key provider that cannot adopt
+// keys returns an error matching backend.ErrNotSupported; one with no such
+// remote key returns an error matching backend.ErrKeyNotFound.
+func (c *compositeBackend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) error {
+	if attrs == nil {
+		return ErrInvalidKeyAttributes
+	}
+	adopter, ok := c.backend.(types.KeyAdopter)
+	if !ok {
+		return &ErrKeyOperation{Operation: "adopt key", Err: backend.ErrNotSupported}
+	}
+	if err := adopter.AdoptKey(ctx, attrs); err != nil {
+		return &ErrKeyOperation{Operation: "adopt key", Err: err}
+	}
+	return nil
 }
 
 // DeleteKey removes a key identified by its attributes.

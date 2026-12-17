@@ -440,6 +440,7 @@ func caConfigToMultiIdentity(cfg *CAConfig, keyAttrs *types.KeyAttributes) *Mult
 			SignatureAlgorithm: signatureAlgorithmToName(keyAttrs.SignatureAlgorithm),
 			StoreType:          storeType,
 			KeyType:            types.ParseKeyTypeString(keyAttrs.KeyType.String()),
+			Custody:            keyAttrs.Custody,
 		}
 		if keyAttrs.ECCAttributes != nil {
 			keyConfig.ECCConfig = &types.ECCConfig{
@@ -1402,9 +1403,6 @@ func (s *passwordScopedSigner) Sign(r io.Reader, digest []byte, opts crypto.Sign
 	return signer.Sign(r, digest, opts)
 }
 
-// getOrGenerateCAKey retrieves an existing key or generates a new one if it doesn't exist.
-// This makes key operations idempotent, allowing CA initialization to be retried
-// without failing on "key already exists" errors.
 // RootMismatchError reports a root CA key or root certificate whose public
 // key is not the one ca.expected-root-spki pins. Actual is empty when no root
 // key exists at all: a pinned root is never generated.
@@ -1463,10 +1461,17 @@ func (ca *CA) getPinnedCAKey(ctx context.Context, attrs *types.KeyAttributes) (c
 	}
 	privateKey, err := backend.GetKey(ctx, attrs)
 	if err != nil {
-		if errors.Is(err, backendpkg.ErrKeyNotFound) {
+		if !errors.Is(err, backendpkg.ErrKeyNotFound) {
+			return nil, &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("CA identity %q: %v", attrs.CN, err)}
+		}
+		adopted, ok, adoptErr := adoptExternalCAKey(ctx, backend, attrs)
+		if adoptErr != nil {
+			return nil, adoptErr
+		}
+		if !ok {
 			return nil, &RootMismatchError{CN: attrs.CN, Expected: ca.config.ExpectedRootSPKI}
 		}
-		return nil, &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("CA identity %q: %v", attrs.CN, err)}
+		privateKey = adopted
 	}
 	signer, ok := privateKey.(crypto.Signer)
 	if !ok {
@@ -1478,6 +1483,38 @@ func (ca *CA) getPinnedCAKey(ctx context.Context, attrs *types.KeyAttributes) (c
 	return privateKey, nil
 }
 
+// adoptExternalCAKey takes back a CA key held by a remote service (custody:
+// external) whose metadata record was lost, and returns it with ok true. It
+// returns ok false when the key is not external, the backend cannot adopt
+// keys, or the remote service holds no such key: the caller then treats the
+// key as missing. Any other failure, a remote key of another algorithm
+// included, is an error, so the caller fails closed and never generates.
+func adoptExternalCAKey(ctx context.Context, backend xkms.Backend, attrs *types.KeyAttributes) (key crypto.PrivateKey, ok bool, err error) {
+	if !attrs.Custody.IsExternal() {
+		return nil, false, nil
+	}
+	adopter, isAdopter := backend.(types.KeyAdopter)
+	if !isAdopter {
+		return nil, false, nil
+	}
+	if err := adopter.AdoptKey(ctx, attrs); err != nil {
+		if errors.Is(err, backendpkg.ErrKeyNotFound) || errors.Is(err, backendpkg.ErrNotSupported) {
+			return nil, false, nil
+		}
+		return nil, false, &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("CA identity %q: adopt external key: %v", attrs.CN, err)}
+	}
+	key, err = backend.GetKey(ctx, attrs)
+	if err != nil {
+		return nil, false, &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("CA identity %q: adopted key: %v", attrs.CN, err)}
+	}
+	return key, true, nil
+}
+
+// getOrGenerateCAKey retrieves an existing key or generates a new one if it
+// doesn't exist. This makes key operations idempotent, allowing CA
+// initialization to be retried without failing on "key already exists"
+// errors. A key held externally whose record was lost is adopted, not
+// generated again.
 func (ca *CA) getOrGenerateCAKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
 	// Route to the backend configured for this key's StoreType via the
 	// per-instance keystoreMap built from BackendForStore.
@@ -1503,6 +1540,16 @@ func (ca *CA) getOrGenerateCAKey(ctx context.Context, attrs *types.KeyAttributes
 	// right now. Fail closed instead.
 	if !errors.Is(err, backendpkg.ErrKeyNotFound) {
 		return nil, &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("CA identity %q: %v", attrs.CN, err)}
+	}
+
+	// A key held by a remote service outlives its metadata record: after a
+	// wipe it is adopted by name, never replaced by a second key.
+	adopted, ok, err := adoptExternalCAKey(ctx, backend, attrs)
+	if err != nil {
+		return nil, err
+	}
+	if ok {
+		return adopted, nil
 	}
 
 	// Enforce the optional password policy before any I/O: when RequireKeyPassword
