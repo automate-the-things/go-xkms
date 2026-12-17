@@ -1312,12 +1312,16 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 		// v1.5 or PSS) and hash. It is the algorithm of the exact version
 		// Signer pins, read from that version's public key: the template
 		// names only what a future version gets, and the active version may
-		// use another padding. The listed primary stands in when the pinned
-		// version cannot be read.
+		// use another padding. A pinned version that cannot be read fails
+		// the listing: the scheme of a fixed-scheme key is never guessed
+		// from the primary or the template, and never left empty.
 		if key.Purpose == kmspb.CryptoKey_ASYMMETRIC_SIGN {
-			attrs.SignatureAlgorithm = b.pinnedSignatureAlgorithm(ctx, keyID)
-		}
-		if attrs.SignatureAlgorithm == x509.UnknownSignatureAlgorithm && key.Primary != nil {
+			alg, err := b.pinnedSignatureAlgorithm(ctx, keyID)
+			if err != nil {
+				return nil, &errs.Wrapped{Msg: "failed to read the signature algorithm of key " + keyID, Err: err}
+			}
+			attrs.SignatureAlgorithm = alg
+		} else if key.Primary != nil {
 			attrs.SignatureAlgorithm = signatureAlgorithm(key.Primary.Algorithm)
 		}
 
@@ -1541,18 +1545,21 @@ func (b *Backend) resolvePrimaryVersionName(ctx context.Context, keyID string) (
 }
 
 // pinnedSignatureAlgorithm returns the signature algorithm of the version
-// Signer pins for keyID, read from that version's public key, or
-// x509.UnknownSignatureAlgorithm when the version cannot be read.
-func (b *Backend) pinnedSignatureAlgorithm(ctx context.Context, keyID string) x509.SignatureAlgorithm {
+// Signer pins for keyID, read from that version's public key. It returns the
+// error when the version cannot be resolved or its public key read.
+func (b *Backend) pinnedSignatureAlgorithm(ctx context.Context, keyID string) (x509.SignatureAlgorithm, error) {
 	versionName, err := b.resolvePrimaryVersionName(ctx, keyID)
 	if err != nil {
-		return x509.UnknownSignatureAlgorithm
+		return x509.UnknownSignatureAlgorithm, err
 	}
 	pub, err := b.client.GetPublicKey(ctx, &kmspb.GetPublicKeyRequest{Name: versionName})
-	if err != nil || pub == nil {
-		return x509.UnknownSignatureAlgorithm
+	if err != nil {
+		return x509.UnknownSignatureAlgorithm, err
 	}
-	return signatureAlgorithm(pub.Algorithm)
+	if pub == nil {
+		return x509.UnknownSignatureAlgorithm, fmt.Errorf("gcpkms: no public key for %s", versionName)
+	}
+	return signatureAlgorithm(pub.Algorithm), nil
 }
 
 // initialVersionStates are the states a newly created key's first version
