@@ -22,7 +22,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/google/go-tpm/tpm2/transport"
@@ -71,14 +70,16 @@ type InstanceSpec struct {
 	Mode Mode
 
 	// RunAs is the instance's own user: its swtpm runs as this user, and its
-	// state and socket directories are owned by it. Required, and never
-	// root.
+	// state and socket directories are owned by it. Required; never root,
+	// never the Manager's own user, and never the user of another named
+	// instance. The state directory's owner binds the name to the user
+	// across restarts.
 	RunAs *Credential
 }
 
 // ValidateName refuses a tenant ID or instance name that cannot name a vTPM:
-// empty, "." or "..", one with a path separator, or one reserved for the
-// Manager (ErrInvalidTenant).
+// empty, "." or "..", one with a path separator or a comma (swtpm's option
+// delimiter), or one reserved for the Manager (ErrInvalidTenant).
 func ValidateName(name string) error {
 	return validateTenant(name)
 }
@@ -106,6 +107,9 @@ func (m *Manager) StartInstance(ctx context.Context, spec InstanceSpec) error {
 	if spec.RunAs.UID == 0 || spec.RunAs.GID == 0 {
 		return ErrRunAsRoot
 	}
+	if int(spec.RunAs.UID) == os.Geteuid() && !m.ownUserAllowed {
+		return ErrRunAsShared
+	}
 	id := InstanceID(spec.Name)
 	runAs := *spec.RunAs
 	sockDir := filepath.Join(m.cfg.RunDir, id)
@@ -130,6 +134,9 @@ func (m *Manager) StopInstance(name string) error {
 // InstanceStatus reports the named instance. An instance that is not
 // running reports Running false.
 func (m *Manager) InstanceStatus(name string) Status {
+	if validateTenant(name) != nil {
+		return Status{Instance: name}
+	}
 	st := m.status(InstanceID(name))
 	st.Tenant = ""
 	st.Instance = name
@@ -143,43 +150,9 @@ func (m *Manager) InstanceTransport(name string) (transport.TPMCloser, error) {
 	if err := validateTenant(name); err != nil {
 		return nil, err
 	}
-	return m.Transport(InstanceID(name))
+	return m.transport(InstanceID(name))
 }
 
-// prepareRunAs gives inst's own user its state directory and a private
-// socket directory. The caller has created the state directory.
-func prepareRunAs(inst *instance) error {
-	if inst.runAs == nil {
-		return nil
-	}
-	uid, gid := int(inst.runAs.UID), int(inst.runAs.GID)
-	if err := os.MkdirAll(inst.sockDir, 0o700); err != nil {
-		return err
-	}
-	for _, dir := range []string{inst.stateDir, inst.sockDir} {
-		if err := os.Chmod(dir, 0o700); err != nil {
-			return err
-		}
-		if err := os.Chown(dir, uid, gid); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// runAsAttr returns the process attributes that run swtpm as cred. Every
-// supplementary group is dropped, unless cred is the node's own user and
-// group, which has nothing to drop.
-func runAsAttr(cred *Credential) *syscall.SysProcAttr {
-	if cred == nil {
-		return nil
-	}
-	c := &syscall.Credential{Uid: cred.UID, Gid: cred.GID, Groups: []uint32{}}
-	if int(cred.UID) == os.Geteuid() && int(cred.GID) == os.Getegid() {
-		c.NoSetGroups = true
-	}
-	return &syscall.SysProcAttr{Credential: c}
-}
 
 // probeCtrl reports whether swtpm's control channel at socket answers
 // CMD_GET_CAPABILITY.

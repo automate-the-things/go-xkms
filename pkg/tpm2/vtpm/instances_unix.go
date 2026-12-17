@@ -1,0 +1,144 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+//go:build !windows
+
+package vtpm
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+)
+
+// checkRunAs refuses inst's user unless it is the instance's alone: the
+// owner of an existing state directory is the user the name is bound to,
+// and no other named instance's state directory may belong to the user. It
+// runs before anything is created, so a refused start binds nothing. The
+// caller holds m.mu.
+func (m *Manager) checkRunAs(inst *instance) error {
+	uid := int(inst.runAs.UID)
+	owner, err := dirOwner(inst.stateDir)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		return err
+	case owner != uid && owner != os.Geteuid():
+		return fmt.Errorf("%w: %q is bound to uid %d", ErrRunAsShared, inst.name, owner)
+	}
+	return m.refuseSharedUser(inst, uid)
+}
+
+// prepareRunAs gives inst's own user its state directory and a private
+// socket directory. The shared parents get search access only, so the user
+// reaches its own directories but lists nothing. The caller holds m.mu, has
+// checked the user with checkRunAs and has created the state directory.
+func (m *Manager) prepareRunAs(inst *instance) error {
+	uid, gid := int(inst.runAs.UID), int(inst.runAs.GID)
+	for _, parent := range []string{m.cfg.StateDir, m.cfg.RunDir} {
+		if err := allowSearch(parent); err != nil {
+			return err
+		}
+	}
+	if err := os.MkdirAll(inst.sockDir, 0o700); err != nil {
+		return err
+	}
+	for _, dir := range []string{inst.stateDir, inst.sockDir} {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			return err
+		}
+		if err := os.Lchown(dir, uid, gid); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// refuseSharedUser returns ErrRunAsShared when a named instance other than
+// inst has a state directory owned by uid.
+func (m *Manager) refuseSharedUser(inst *instance, uid int) error {
+	entries, err := os.ReadDir(m.cfg.StateDir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), instancePrefix) || e.Name() == inst.tenant {
+			continue
+		}
+		owner, err := dirOwner(filepath.Join(m.cfg.StateDir, e.Name()))
+		if err != nil {
+			return err
+		}
+		if owner == uid {
+			return fmt.Errorf("%w: uid %d runs %q", ErrRunAsShared, uid, strings.TrimPrefix(e.Name(), instancePrefix))
+		}
+	}
+	return nil
+}
+
+// dirOwner returns the owner of the directory dir, which must not be a link.
+func dirOwner(dir string) (int, error) {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return 0, err
+	}
+	if !info.IsDir() {
+		return 0, fmt.Errorf("vtpm: %s: %w", dir, errNotDirectory)
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, fmt.Errorf("vtpm: %s: %w", dir, ErrRunAsUnsupported)
+	}
+	return int(st.Uid), nil
+}
+
+// allowSearch adds search (execute) permission for group and others to dir,
+// and nothing else.
+func allowSearch(dir string) error {
+	info, err := os.Stat(dir)
+	if err != nil {
+		return err
+	}
+	perm := info.Mode().Perm()
+	if perm&0o011 == 0o011 {
+		return nil
+	}
+	return os.Chmod(dir, perm|0o011)
+}
+
+// runAsAttr returns the process attributes that run swtpm as cred. Every
+// supplementary group is dropped, unless cred is the node's own user and
+// group, which has nothing to drop.
+func runAsAttr(cred *Credential) *syscall.SysProcAttr {
+	if cred == nil {
+		return nil
+	}
+	c := &syscall.Credential{Uid: cred.UID, Gid: cred.GID, Groups: []uint32{}}
+	if int(cred.UID) == os.Geteuid() && int(cred.GID) == os.Getegid() {
+		c.NoSetGroups = true
+	}
+	return &syscall.SysProcAttr{Credential: c}
+}
+
+// openNoFollow opens path for reading without following a final symbolic
+// link, and without blocking on a FIFO put in its place.
+func openNoFollow(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) // #nosec G304 -- a file of the Manager's own state directory, opened without following links
+}

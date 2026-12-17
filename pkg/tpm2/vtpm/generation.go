@@ -20,60 +20,69 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
 )
 
-// generationsDir is the directory, under Config.StateDir, of the default
-// GenerationStore. A tenant ID equal to it is refused.
+// generationsDir is the directory, under Config.StateDir, of the
+// generation records. A tenant ID equal to it is refused.
 const generationsDir = "_generations"
 
 // swtpmLockFile is the lock swtpm holds in a state directory. It carries no
 // TPM state, so it is not part of the state digest.
 const swtpmLockFile = ".lock"
 
-// Generation is what the Manager records each time a vTPM's process exits:
-// a counter of exits and the SHA-256 digest of the state it left.
-type Generation struct {
+// maxStateFileSize bounds each file of a named instance's state directory.
+// libtpms keeps its permanent and volatile state in files of tens of
+// kilobytes; a larger file is not state swtpm wrote, and is refused rather
+// than read.
+const maxStateFileSize = 16 << 20
+
+// generation is what the Manager records each time a named instance's
+// process exits: a counter of exits and the SHA-256 digest of the state it
+// left.
+type generation struct {
 	Generation uint64 `json:"generation"`
 	Digest     string `json:"digest"`
 }
 
-// GenerationStore keeps the last Generation of each vTPM. Calls for
-// different IDs may run concurrently; calls for one ID never do.
-type GenerationStore interface {
-	// Load returns id's last Generation, and false when none was recorded.
-	Load(id string) (Generation, bool, error)
-	// Save records id's Generation.
-	Save(id string, g Generation) error
+// generationStore keeps the last generation of each named instance. Calls
+// for different IDs may run concurrently; calls for one ID never do: the
+// Manager holds the ID from its start until its last exit is recorded.
+type generationStore interface {
+	// Load returns id's last generation, and false when none was recorded.
+	Load(id string) (generation, bool, error)
+	// Save records id's generation.
+	Save(id string, g generation) error
 }
 
-// fileGenerations is the default GenerationStore: one 0600 JSON file per
-// vTPM in a 0700 directory.
+// fileGenerations is the generationStore: one 0600 JSON file per instance
+// in a 0700 directory.
 type fileGenerations struct {
 	dir string
 }
 
-// Load implements GenerationStore.
-func (f *fileGenerations) Load(id string) (Generation, bool, error) {
+// Load implements generationStore.
+func (f *fileGenerations) Load(id string) (generation, bool, error) {
 	data, err := os.ReadFile(f.path(id))
 	if errors.Is(err, fs.ErrNotExist) {
-		return Generation{}, false, nil
+		return generation{}, false, nil
 	}
 	if err != nil {
-		return Generation{}, false, err
+		return generation{}, false, err
 	}
-	var g Generation
+	var g generation
 	if err := json.Unmarshal(data, &g); err != nil {
-		return Generation{}, false, err
+		return generation{}, false, err
 	}
 	return g, true, nil
 }
 
-// Save implements GenerationStore. The record is replaced atomically.
-func (f *fileGenerations) Save(id string, g Generation) error {
+// Save implements generationStore. The record is replaced atomically.
+func (f *fileGenerations) Save(id string, g generation) error {
 	if err := os.MkdirAll(f.dir, 0o700); err != nil {
 		return err
 	}
@@ -100,8 +109,10 @@ func (f *fileGenerations) path(id string) string {
 }
 
 // stateDigest returns the SHA-256 digest of the TPM state in dir -- every
-// regular file but swtpm's lock, by name, length and content -- and how many
-// files it covered.
+// file but swtpm's lock, by name, length and content -- and how many files it
+// covered. An entry that is not a regular file, or a file larger than
+// maxStateFileSize, is refused: the instance's own user owns dir, and
+// nothing but swtpm's own files may stand in its state.
 func stateDigest(dir string) (string, int, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -111,23 +122,53 @@ func stateDigest(dir string) (string, int, error) {
 	h := sha256.New()
 	files := 0
 	for _, e := range entries {
-		if e.Name() == swtpmLockFile || !e.Type().IsRegular() {
+		if !e.Type().IsRegular() {
+			return "", 0, fmt.Errorf("vtpm: state file %q: %w", e.Name(), errNotRegular)
+		}
+		if e.Name() == swtpmLockFile {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(dir, e.Name()))
-		if err != nil {
+		if err := digestFile(h, dir, e.Name()); err != nil {
 			return "", 0, err
 		}
-		h.Write(binary.BigEndian.AppendUint32(nil, uint32(len(e.Name()))))
-		h.Write([]byte(e.Name()))
-		h.Write(binary.BigEndian.AppendUint64(nil, uint64(len(data))))
-		h.Write(data)
 		files++
 	}
 	return hex.EncodeToString(h.Sum(nil)), files, nil
 }
 
-// checkGeneration refuses to start inst over state that is not the state its
+// digestFile writes name's length, name, size and content to h. The file is
+// opened without following a link, checked to be the regular file of at most
+// maxStateFileSize the directory listed, and read through a bounded buffer.
+func digestFile(h io.Writer, dir, name string) error {
+	f, err := openNoFollow(filepath.Join(dir, name))
+	if err != nil {
+		return fmt.Errorf("vtpm: state file %q: %w", name, err)
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("vtpm: state file %q: %w", name, err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("vtpm: state file %q: %w", name, errNotRegular)
+	}
+	if info.Size() > maxStateFileSize {
+		return fmt.Errorf("vtpm: state file %q: %w", name, errStateFileTooLarge)
+	}
+	_, _ = h.Write(binary.BigEndian.AppendUint32(nil, uint32(len(name))))
+	_, _ = h.Write([]byte(name))
+	_, _ = h.Write(binary.BigEndian.AppendUint64(nil, uint64(info.Size())))
+	n, err := io.Copy(h, io.LimitReader(f, maxStateFileSize+1))
+	if err != nil {
+		return fmt.Errorf("vtpm: state file %q: %w", name, err)
+	}
+	if n != info.Size() {
+		return fmt.Errorf("vtpm: state file %q: %w", name, errStateFileChanged)
+	}
+	return nil
+}
+
+// checkGeneration refuses to start the named instance inst over state that is not the state its
 // last exit recorded: a different (older, swapped) state, state with no
 // record, or a record whose state is gone.
 func (m *Manager) checkGeneration(inst *instance) error {
@@ -162,7 +203,7 @@ func (m *Manager) recordGeneration(inst *instance) error {
 	if err != nil {
 		return &GenerationError{ID: inst.tenant, Op: "digest", Err: err}
 	}
-	next := Generation{Generation: rec.Generation + 1, Digest: digest}
+	next := generation{Generation: rec.Generation + 1, Digest: digest}
 	if err := m.generations.Save(inst.tenant, next); err != nil {
 		return &GenerationError{ID: inst.tenant, Op: "save", Err: err}
 	}
@@ -178,6 +219,14 @@ type StateMismatchError struct {
 	Recorded   string
 	Found      string
 }
+
+// errNotRegular, errStateFileTooLarge and errStateFileChanged refuse an
+// entry of a named instance's state directory that is not state swtpm wrote.
+var (
+	errNotRegular        = errors.New("not a regular file")
+	errStateFileTooLarge = errors.New("larger than any vTPM state file")
+	errStateFileChanged  = errors.New("changed size while it was read")
+)
 
 // Error implements the error interface.
 func (e *StateMismatchError) Error() string {

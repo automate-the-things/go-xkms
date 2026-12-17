@@ -92,10 +92,6 @@ type Config struct {
 
 	// Logger receives lifecycle events. Nil uses slog.Default().
 	Logger *slog.Logger
-
-	// Generations keeps each vTPM's generation and state digest. Nil keeps
-	// them in files under <StateDir>/_generations.
-	Generations GenerationStore
 }
 
 // Status describes one tenant's vTPM.
@@ -115,7 +111,11 @@ type Manager struct {
 	cfg         Config
 	keys        StateKeyProvider
 	logger      *slog.Logger
-	generations GenerationStore
+	generations generationStore
+
+	// ownUserAllowed lets a named instance run as the Manager's own user.
+	// Only this package's tests set it: they cannot switch users.
+	ownUserAllowed bool
 
 	mu        sync.Mutex
 	instances map[string]*instance
@@ -137,14 +137,35 @@ type instance struct {
 	// set by supervise before it closes stopped.
 	stopErr error
 
+	// stopping is set, under Manager.mu, once stop has claimed the
+	// instance; its ID stays reserved until released closes.
+	stopping bool
+
 	stop     chan struct{} // closed to end supervision
 	stopped  chan struct{} // closed when the supervisor has returned
+	released chan struct{} // closed when the ID is free for a new start
 	pid      atomic.Int64
 	running  atomic.Bool
 	restarts atomic.Int64
 
-	procMu sync.Mutex
-	proc   *os.Process
+	procMu  sync.Mutex
+	proc    *os.Process
+	lastErr error // why the last restart did not become ready; nil once one did
+}
+
+// failure returns why inst's last restart did not become ready.
+func (i *instance) failure() error {
+	i.procMu.Lock()
+	defer i.procMu.Unlock()
+	return i.lastErr
+}
+
+// setFailure records why inst's last restart did not become ready; nil
+// clears it.
+func (i *instance) setFailure(err error) {
+	i.procMu.Lock()
+	i.lastErr = err
+	i.procMu.Unlock()
 }
 
 // NewManager returns a Manager. Every vTPM it starts encrypts its state with
@@ -159,6 +180,10 @@ func NewManager(cfg Config, keys StateKeyProvider) (*Manager, error) {
 	if keys == nil {
 		return nil, ErrKeyProviderRequired
 	}
+	// Both directories enter swtpm's comma-separated option strings.
+	if strings.ContainsRune(cfg.StateDir, ',') || strings.ContainsRune(cfg.RunDir, ',') {
+		return nil, ErrInvalidDir
+	}
 	if cfg.Binary == "" {
 		cfg.Binary = defaultBinary
 	}
@@ -171,15 +196,11 @@ func NewManager(cfg Config, keys StateKeyProvider) (*Manager, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	generations := cfg.Generations
-	if generations == nil {
-		generations = &fileGenerations{dir: filepath.Join(cfg.StateDir, generationsDir)}
-	}
 	return &Manager{
 		cfg:         cfg,
 		keys:        keys,
 		logger:      logger,
-		generations: generations,
+		generations: &fileGenerations{dir: filepath.Join(cfg.StateDir, generationsDir)},
 		instances:   make(map[string]*instance),
 	}, nil
 }
@@ -231,6 +252,7 @@ func (m *Manager) newInstance(id string, mode Mode) *instance {
 		stateDir: filepath.Join(m.cfg.StateDir, id),
 		stop:     make(chan struct{}),
 		stopped:  make(chan struct{}),
+		released: make(chan struct{}),
 	}
 }
 
@@ -242,21 +264,52 @@ func (m *Manager) start(ctx context.Context, inst *instance) error {
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if running, ok := m.instances[inst.tenant]; ok {
-		if running.mode != inst.mode {
-			return &StartError{Tenant: inst.tenant, Err: ErrModeConflict}
+	for {
+		running, ok := m.instances[inst.tenant]
+		if !ok {
+			break
 		}
-		return nil
+		if !running.stopping {
+			if running.mode != inst.mode {
+				return &StartError{Tenant: inst.tenant, Err: ErrModeConflict}
+			}
+			if !running.running.Load() {
+				// Supervised, but its last restart has not become ready:
+				// a start succeeds only for a ready process.
+				return &StartError{Tenant: inst.tenant, Err: errors.Join(ErrNotRunning, running.failure())}
+			}
+			return nil
+		}
+		// The ID stays reserved until the stopping process's last exit is
+		// recorded; the start waits for it.
+		m.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			m.mu.Lock()
+			return &StartError{Tenant: inst.tenant, Err: ctx.Err()}
+		case <-running.released:
+		}
+		m.mu.Lock()
+		if m.closed.Load() {
+			return ErrManagerClosed
+		}
 	}
 
+	if inst.runAs != nil {
+		if err := m.checkRunAs(inst); err != nil {
+			return &StartError{Tenant: inst.tenant, Err: err}
+		}
+	}
 	if err := os.MkdirAll(inst.stateDir, 0o700); err != nil {
 		return &StartError{Tenant: inst.tenant, Err: err}
 	}
 	if err := os.MkdirAll(m.cfg.RunDir, 0o700); err != nil {
 		return &StartError{Tenant: inst.tenant, Err: err}
 	}
-	if err := prepareRunAs(inst); err != nil {
-		return &StartError{Tenant: inst.tenant, Err: err}
+	if inst.runAs != nil {
+		if err := m.prepareRunAs(inst); err != nil {
+			return &StartError{Tenant: inst.tenant, Err: err}
+		}
 	}
 
 	proc, err := m.spawn(inst)
@@ -290,17 +343,32 @@ func (m *Manager) Stop(tenant string) error {
 func (m *Manager) stop(id string) error {
 	m.mu.Lock()
 	inst, ok := m.instances[id]
+	if ok && inst.stopping {
+		ok = false
+	}
 	if ok {
-		delete(m.instances, id)
+		inst.stopping = true
 	}
 	m.mu.Unlock()
 	if !ok {
 		return ErrNotRunning
 	}
+	// The ID is released only once the supervisor has recorded the last
+	// exit, so no start runs over state that is still being written.
+	defer func() {
+		m.mu.Lock()
+		if m.instances[id] == inst {
+			delete(m.instances, id)
+		}
+		m.mu.Unlock()
+		close(inst.released)
+	}()
 
 	close(inst.stop)
 	if err := inst.signal(syscall.SIGTERM); err != nil {
-		return &StopError{Tenant: id, Err: err}
+		killErr := inst.signal(syscall.SIGKILL)
+		<-inst.stopped
+		return &StopError{Tenant: id, Err: errors.Join(err, killErr, inst.stopErr)}
 	}
 
 	timer := time.NewTimer(stopTimeout)
@@ -309,7 +377,8 @@ func (m *Manager) stop(id string) error {
 	case <-inst.stopped:
 	case <-timer.C:
 		if err := inst.signal(syscall.SIGKILL); err != nil {
-			return &StopError{Tenant: id, Err: err}
+			<-inst.stopped
+			return &StopError{Tenant: id, Err: errors.Join(err, inst.stopErr)}
 		}
 		<-inst.stopped
 	}
@@ -323,6 +392,9 @@ func (m *Manager) stop(id string) error {
 // Status reports the tenant's vTPM. A tenant with no vTPM reports
 // Running false.
 func (m *Manager) Status(tenant string) Status {
+	if validateTenant(tenant) != nil {
+		return Status{Tenant: tenant}
+	}
 	return m.status(tenant)
 }
 
@@ -353,11 +425,19 @@ func (m *Manager) status(id string) Status {
 // follows the vTPM across restarts: after the process is replaced, the next
 // command reconnects. The caller closes it.
 func (m *Manager) Transport(tenant string) (transport.TPMCloser, error) {
+	if err := validateTenant(tenant); err != nil {
+		return nil, err
+	}
+	return m.transport(tenant)
+}
+
+// transport returns a connection to the command channel of the vTPM id.
+func (m *Manager) transport(id string) (transport.TPMCloser, error) {
 	if m.closed.Load() {
 		return nil, ErrManagerClosed
 	}
 	m.mu.Lock()
-	inst, ok := m.instances[tenant]
+	inst, ok := m.instances[id]
 	m.mu.Unlock()
 	if !ok {
 		return nil, ErrNotRunning
@@ -377,15 +457,17 @@ func (m *Manager) Close() error {
 		return nil
 	}
 	m.mu.Lock()
-	tenants := make([]string, 0, len(m.instances))
-	for tenant := range m.instances {
-		tenants = append(tenants, tenant)
+	ids := make([]string, 0, len(m.instances))
+	for id := range m.instances {
+		ids = append(ids, id)
 	}
 	m.mu.Unlock()
 
+	// The map holds tenants and named instances alike: each is stopped by
+	// its internal ID, never through the tenant-validating Stop.
 	var errs []error
-	for _, tenant := range tenants {
-		if err := m.Stop(tenant); err != nil && !errors.Is(err, ErrNotRunning) {
+	for _, id := range ids {
+		if err := m.stop(id); err != nil && !errors.Is(err, ErrNotRunning) {
 			errs = append(errs, err)
 		}
 	}
@@ -408,8 +490,10 @@ type process struct {
 // process exists", must call awaitReady on the result and set inst.running
 // itself once that succeeds -- as Start and supervise's restart both do.
 func (m *Manager) spawn(inst *instance) (*process, error) {
-	if err := m.checkGeneration(inst); err != nil {
-		return nil, err
+	if inst.name != "" {
+		if err := m.checkGeneration(inst); err != nil {
+			return nil, err
+		}
 	}
 	key, err := m.keys.StateKey(inst.tenant)
 	if err != nil {
@@ -456,9 +540,13 @@ func (m *Manager) spawn(inst *instance) (*process, error) {
 	go func() {
 		proc.err = cmd.Wait()
 		inst.running.Store(false)
-		// Every exit, a stop or a crash, records the generation and the
-		// digest of the state the process left, before anyone can start
-		// the next process over it.
+		// Every exit of a named instance, a stop or a crash, records the
+		// generation and the digest of the state the process left, before
+		// anyone can start the next process over it.
+		if inst.name == "" {
+			close(proc.done)
+			return
+		}
 		if err := m.recordGeneration(inst); err != nil {
 			proc.recordErr = err
 			m.logger.Error("vTPM generation not recorded", slog.String("tenant", inst.tenant), slog.Any("error", err))
@@ -539,16 +627,24 @@ func (m *Manager) kill(inst *instance, proc *process) error {
 // first process.
 func (m *Manager) supervise(inst *instance, proc *process) {
 	defer close(inst.stopped)
+	// recordErr is the failure to record the generation at the last exit of
+	// any process of inst. A replacement that became ready records afresh;
+	// until then, every way out of the loop reports it.
+	var recordErr error
 	backoff := minBackoff
 	for {
 		select {
 		case <-inst.stop:
 			if proc != nil {
 				<-proc.done
-				inst.stopErr = proc.recordErr
+				recordErr = proc.recordErr
 			}
+			inst.stopErr = recordErr
 			return
 		case <-exitOf(proc):
+			if proc != nil {
+				recordErr = proc.recordErr
+			}
 			m.logger.Warn("vTPM exited; restarting",
 				slog.String("tenant", inst.tenant), slog.Any("error", exitErr(proc)), slog.Duration("backoff", backoff))
 		}
@@ -557,6 +653,7 @@ func (m *Manager) supervise(inst *instance, proc *process) {
 		select {
 		case <-inst.stop:
 			timer.Stop()
+			inst.stopErr = recordErr
 			return
 		case <-timer.C:
 		}
@@ -567,6 +664,7 @@ func (m *Manager) supervise(inst *instance, proc *process) {
 			// No process is running; the next loop iteration waits out the
 			// backoff (exitOf(nil) is already closed) and tries again.
 			m.logger.Error("vTPM restart failed", slog.String("tenant", inst.tenant), slog.Any("error", err))
+			inst.setFailure(err)
 			proc = nil
 			continue
 		}
@@ -584,11 +682,16 @@ func (m *Manager) supervise(inst *instance, proc *process) {
 		if readyErr != nil {
 			m.logger.Error("vTPM restart failed to become ready",
 				slog.String("tenant", inst.tenant), slog.Any("error", readyErr))
+			inst.setFailure(readyErr)
 			if killErr := m.kill(inst, next); killErr != nil {
 				m.logger.Error("vTPM restart cleanup failed", slog.String("tenant", inst.tenant), slog.Any("error", killErr))
+			} else {
+				// kill waited for the exit, so its recording is done.
+				recordErr = next.recordErr
 			}
 			select {
 			case <-inst.stop:
+				inst.stopErr = recordErr
 				return
 			default:
 			}
@@ -596,6 +699,8 @@ func (m *Manager) supervise(inst *instance, proc *process) {
 			continue
 		}
 
+		inst.setFailure(nil)
+		recordErr = nil
 		inst.running.Store(true)
 		inst.restarts.Add(1)
 		backoff = minBackoff
@@ -671,9 +776,9 @@ func waitIgnoringKill(cmd *exec.Cmd) error {
 }
 
 // validateTenant refuses a tenant ID that cannot safely name a directory
-// and socket.
+// and socket, or enter swtpm's comma-separated option strings.
 func validateTenant(tenant string) error {
-	if tenant == "" || tenant == "." || tenant == ".." || strings.ContainsAny(tenant, `/\`) || reservedID(tenant) {
+	if tenant == "" || tenant == "." || tenant == ".." || strings.ContainsAny(tenant, `/\,`) || reservedID(tenant) {
 		return ErrInvalidTenant
 	}
 	return nil
