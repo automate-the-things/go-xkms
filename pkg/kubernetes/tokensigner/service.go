@@ -39,12 +39,11 @@ import (
 
 const (
 	// MinTokenLifetime is the shortest maximum token lifetime the API server
-	// accepts from a signer's metadata.
+	// accepts from a signer's metadata (600 seconds in the ExternalJWTSigner
+	// v1 protocol). There is no upper bound on the metadata: the protocol's
+	// one-year limit applies only to the expiration the API server computes
+	// for an extended token, not to the maximum the signer announces.
 	MinTokenLifetime = 10 * time.Minute
-
-	// MaxTokenLifetimeLimit is the longest maximum token lifetime the signer
-	// announces: the API server caps an extended token at one year.
-	MaxTokenLifetimeLimit = 365 * 24 * time.Hour
 
 	// RefreshHint is how often the API server is told to fetch the keys
 	// again: a fixed, positive whole number of seconds, as the
@@ -86,8 +85,7 @@ type Config struct {
 	KeyID string
 
 	// MaxTokenLifetime is the longest token lifetime the API server may
-	// request: whole seconds between MinTokenLifetime and
-	// MaxTokenLifetimeLimit.
+	// request: whole seconds, at least MinTokenLifetime.
 	MaxTokenLifetime time.Duration
 }
 
@@ -115,10 +113,9 @@ func New(ctx context.Context, cfg *Config) (*Service, error) {
 	if cfg.KeyID == "" {
 		return nil, ErrKeyIDRequired
 	}
-	if cfg.MaxTokenLifetime < MinTokenLifetime || cfg.MaxTokenLifetime > MaxTokenLifetimeLimit ||
-		cfg.MaxTokenLifetime%time.Second != 0 {
-		return nil, fmt.Errorf("%w: %v, want whole seconds from %v to %v",
-			ErrMaxTokenLifetime, cfg.MaxTokenLifetime, MinTokenLifetime, MaxTokenLifetimeLimit)
+	if cfg.MaxTokenLifetime < MinTokenLifetime || cfg.MaxTokenLifetime%time.Second != 0 {
+		return nil, fmt.Errorf("%w: %v, want whole seconds, at least %v",
+			ErrMaxTokenLifetime, cfg.MaxTokenLifetime, MinTokenLifetime)
 	}
 	s := &Service{
 		client:   cfg.Client,
