@@ -203,6 +203,7 @@ func TestAppraiseQuote_PartialCoverageNamesTheVerifiedScope(t *testing.T) {
 	w := newHostWorld(t)
 	log, launched, cumulative := twoIdenticalLaunches(t)
 	w.putReferenceValues(t, "launch-pair", map[uint32][]byte{16: launched})
+	WithLaunchRegisters(16)(w.app)
 	issuer := &fakeResultIssuer{}
 	WithResultIssuer(issuer)(w.app)
 	spanning := append([]MeasurementLogEntry(nil), log...)
