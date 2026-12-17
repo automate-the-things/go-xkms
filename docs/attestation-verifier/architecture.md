@@ -363,8 +363,9 @@ v0.49.0-alpha, which predates the move).
   with the signed file entries. The check passes only when the list's first
   entry, `boot_aggregate`, matches the quoted registers 0 to 9, so the list
   is tied to this boot. Only when that check judged the list is register 10
-  left out of the fixed baseline comparison and of the firmware event log's
-  replay; a baseline left with no register to compare is `absent`, never a
+  left out of the fixed baseline comparison; whenever a list is supplied,
+  judged or not, register 10 is left out of the firmware event log's
+  replay, which never records the kernel's runtime extensions; a baseline left with no register to compare is `absent`, never a
   pass. A signed folder that excuses unlisted files must be clean and is
   never `/`. The gRPC client refuses a request that carries the list
   until the transport carries it. Every result has its own
