@@ -204,6 +204,42 @@ func TestService_RevokeReachesEveryBoundObject(t *testing.T) {
 	require.Error(t, err, "revocation refuses the sealed object too")
 }
 
+
+// TestService_UpdateBranchRestoresOnlyTheNamedBranch proves that updating
+// one branch of a revoked legacy policy, whose branches carry the default
+// names, re-signs that branch alone: the revoked sibling still refuses the
+// image it was captured for.
+func TestService_UpdateBranchRestoresOnlyTheNamedBranch(t *testing.T) {
+	signer := newSigner(t)
+	f := referenceFixture(t, signer)
+	f.createComposite("acme", "boot", pcrBranch(), pcrBranch())
+	key := f.createKey("acme", "signer", "boot", nil)
+	require.NoError(t, f.sign("acme", key), "both branches release the booted image")
+
+	_, err := f.svc.RevokePolicy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	require.ErrorIs(t, f.sign("acme", key), ErrPolicyRevoked)
+
+	updated, err := f.svc.UpdateBranch(f.ctx, "acme", "boot", "branch-1", signedReference(t, signer, registeredImage[:]))
+	require.NoError(t, err)
+	require.Len(t, updated.Approvals, 2)
+	assert.NotNil(t, updated.Approvals[0], "the named branch is re-signed")
+	assert.Nil(t, updated.Approvals[1], "the revoked sibling stays revoked")
+
+	require.Error(t, f.sign("acme", key), "branch-2 still refuses the image it was revoked for")
+	v, err := f.svc.VerifyPolicy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	assert.True(t, v.Branches[0].Approved)
+	assert.False(t, v.Branches[1].Approved, "verify reports branch-2 revoked")
+
+	boot(t, f.tpm.Transport(), registeredImage[:])
+	require.NoError(t, f.sign("acme", key), "the restored branch releases the registered image")
+
+	_, err = f.svc.RevokePolicy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	require.ErrorIs(t, f.sign("acme", key), ErrPolicyRevoked, "a partly restored policy can be revoked again")
+}
+
 func TestService_UpdateBranchRefusals(t *testing.T) {
 	signer := newSigner(t)
 	f := referenceFixture(t, signer)
