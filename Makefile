@@ -599,6 +599,14 @@ build-cli-gui:
 	@CGO_ENABLED=1 $(GO) build -buildvcs=false -tags "$(call go_tags,$(CLI_TAGS) gui production webkit2_41)" -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/xkmsctl ./cmd/xkmsctl
 	@echo "$(GREEN)✓ CLI binary built with GUI: $(BIN_DIR)/xkmsctl$(RESET)"
 
+.PHONY: build-kubernetes-kms
+## build-kubernetes-kms: Build the Kubernetes KMS v2 plugin xkms-kubernetes-kms (pure Go, tag kubernetes)
+build-kubernetes-kms:
+	@echo "$(CYAN)$(BOLD)→ Building xkms-kubernetes-kms...$(RESET)"
+	@mkdir -p $(BIN_DIR)
+	@CGO_ENABLED=0 $(GO) build -buildvcs=false -tags "$(call go_tags,kubernetes)" -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/xkms-kubernetes-kms ./cmd/xkms-kubernetes-kms
+	@echo "$(GREEN)✓ Plugin binary built: $(BIN_DIR)/xkms-kubernetes-kms$(RESET)"
+
 .PHONY: build-server
 ## build-server: Build the unified xkmsd server binary with the embedded web console (uses Docker for CGO deps)
 build-server: $(CGO_BUILDER_DEP)
@@ -3358,11 +3366,11 @@ integration-test-oidc-credentials: stage-gomodauth
 	$(call run_in_devcontainer,if [ -s build/docker/devcontainer/gomodauth.env ]; then . build/docker/devcontainer/gomodauth.env; fi; $(GO) test -v -count=1 -tags='$(call go_tags,integration codec_cbor codec_json codec_msgpack)' ./test/integration/oidccredentials/... -timeout 20m,integration-test-oidc-credentials)
 
 .PHONY: integration-test-public-surface-stability
-## integration-test-public-surface-stability: public-surface-stability guards (REST route golden, protobuf surface goldens, golden certificate per profile, sealed-blob goldens) and the REST golden against a running xkmsd
+## integration-test-public-surface-stability: public-surface-stability guards (REST route golden, protobuf surface goldens, golden certificate per profile, sealed-blob, attestation-result and reference-value goldens, algorithm-identifier golden) and the REST golden against a running xkmsd
 # The suite builds xkmsd inside the devcontainer, so it resolves the private
 # first-party modules through the staged gomodauth env.
 integration-test-public-surface-stability: stage-gomodauth
-	$(call run_in_devcontainer,if [ -s build/docker/devcontainer/gomodauth.env ]; then . build/docker/devcontainer/gomodauth.env; fi; $(GO) test -count=1 -run 'TestRESTRoutes_' ./pkg/api/rest/ && $(GO) test -count=1 -run 'TestProfileGolden_' ./pkg/ca/ && $(GO) test -count=1 -run 'TestEnvelopeGolden_' ./pkg/enclaveprovider/ && $(GO) test -count=1 ./internal/publicsurface/... && $(GO) test -v -count=1 -tags='$(call go_tags,integration publicsurface codec_cbor codec_json codec_msgpack)' ./test/integration/publicsurface/... -timeout 20m,integration-test-public-surface-stability)
+	$(call run_in_devcontainer,if [ -s build/docker/devcontainer/gomodauth.env ]; then . build/docker/devcontainer/gomodauth.env; fi; $(GO) test -count=1 -run 'TestRESTRoutes_' ./pkg/api/rest/ && $(GO) test -count=1 -run 'TestProfileGolden_' ./pkg/ca/ && $(GO) test -count=1 -run 'TestEnvelopeGolden_' ./pkg/enclaveprovider/ && $(GO) test -count=1 -run 'TestResultGolden_' ./pkg/attestation/results/ && $(GO) test -count=1 -run 'TestRefValueGolden_' ./pkg/attestation/refvalue/ && $(GO) test -count=1 -run 'TestIdentifiersGolden_' ./pkg/cryptoagility/ && $(GO) test -count=1 ./internal/publicsurface/... && $(GO) test -v -count=1 -tags='$(call go_tags,integration publicsurface codec_cbor codec_json codec_msgpack)' ./test/integration/publicsurface/... -timeout 20m,integration-test-public-surface-stability)
 
 .PHONY: coverage-fido2
 ## coverage-fido2: Generate FIDO2 integration test coverage report

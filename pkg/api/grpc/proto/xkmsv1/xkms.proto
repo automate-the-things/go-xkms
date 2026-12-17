@@ -4995,6 +4995,42 @@ message AppraiseAttestationQuoteRequest {
   bytes event_log = 6;
   // reference_values names the stored reference values to compare against.
   string reference_values = 7;
+  // pcr_bank names the bank pcrs were quoted in ("sha256", ...). It is read
+  // with launch_log.
+  string pcr_bank = 8;
+  // launch_log is the node measurement log of a measured launch. Unset below
+  // the measured tier; a set log with no entries is an empty log, which is
+  // judged, never taken as absent.
+  AttestationLaunchLog launch_log = 9;
+}
+
+// AttestationLaunchLog wraps a node measurement log so that an absent log
+// and an empty one stay distinct on the wire.
+message AttestationLaunchLog {
+  repeated AttestationMeasurementLogEntry entries = 1;
+}
+
+// AttestationMeasurementLogEntry is one entry of a node measurement log, as
+// the node recorded and chained it.
+message AttestationMeasurementLogEntry {
+  uint64 sequence = 1;
+  // kind is "launch" or "anchor".
+  string kind = 2;
+  // base is an anchor's register value at the log's first use of it.
+  bytes base = 3;
+  string image = 4;
+  string image_digest = 5;
+  string config_digest = 6;
+  string policy_digest = 7;
+  string trust_label = 8;
+  string allow_unsigned = 9;
+  int64 pcr = 10;
+  string bank = 11;
+  // measurement is the exact data extended into the register.
+  bytes measurement = 12;
+  google.protobuf.Timestamp recorded_at = 13;
+  // chain is the hex chain digest over the previous entry and this one.
+  string chain = 14;
 }
 
 // AttestationAppraisalCheck is one check of an appraisal.
@@ -5029,6 +5065,45 @@ message AttestationResult {
   // platform trust-root store held when the appraisal judged withdrawn
   // roots (docs/SPEC.md trust-root-list-sync).
   repeated TrustRootListPosition trust_root_lists = 13;
+  // id identifies this result; the Verifier keeps the result under it.
+  string id = 14;
+  // format_version is the version of this result's form.
+  int32 format_version = 15;
+  // platform_class is the class of platform appraised, "tpm" for a quote.
+  string platform_class = 16;
+  // launch_entries are the launches the event log proves, set only when
+  // the log replays to the quoted register.
+  repeated AttestationLaunchEntry launch_entries = 17;
+  // policy_exceptions are the proven launches that ran under a policy
+  // exception.
+  repeated AttestationPolicyException policy_exceptions = 18;
+}
+
+// AttestationLaunchEntry is one launch a replayed event log proves. It
+// carries only measured fields: the log position and image reference are
+// not measured.
+message AttestationLaunchEntry {
+  reserved 1, 2;
+  reserved "sequence", "image";
+  string image_digest = 3;
+  string config_digest = 4;
+  string policy_digest = 5;
+  string trust_label = 6;
+  // allow_unsigned names the grant that let an unsigned image run.
+  string allow_unsigned = 7;
+  int32 pcr = 8;
+  string bank = 9;
+}
+
+// AttestationPolicyException is a proven launch that ran under a policy
+// exception.
+message AttestationPolicyException {
+  reserved 1;
+  reserved "sequence";
+  // kind is "allow-unsigned".
+  string kind = 2;
+  string grant = 3;
+  string image_digest = 4;
 }
 
 // TrustRootListPosition records which signed list a purpose's trust roots
