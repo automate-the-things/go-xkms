@@ -176,6 +176,12 @@ func (s *RestService) resolveTenantSigningCA(ctx context.Context, account *entit
 		return nil, ErrTenantInactive
 	}
 
+	// The ACME record's status is not moved by UpdateTenantStatus: the
+	// authoritative status is, and a failed read of it refuses issuance.
+	if err := s.checkTenantOperational(ctx, account.TenantID); err != nil {
+		return nil, err
+	}
+
 	// Get the signing CA for this tenant
 	signingCA := tenant.GetSigningCA(purpose)
 

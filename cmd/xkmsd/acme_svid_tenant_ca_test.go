@@ -130,7 +130,8 @@ func svidSystemAdminCtx() context.Context {
 
 // makeTenantCA makes the tenant, its root, its default intermediate and an
 // EAB key through the ACME admin service as xkmsd's admin module builds it.
-func makeTenantCA(t *testing.T, l *svidLifetime, logger *slog.Logger) (*admin.TenantIntCAInfo, *admin.CreateEABResponse) {
+// svidAdmin is the ACME admin service as xkmsd's admin module builds it.
+func svidAdmin(t *testing.T, l *svidLifetime, logger *slog.Logger) *admin.TenantAwareAdminService {
 	t.Helper()
 	adminSvc, err := admin.NewTenantAwareAdminService(l.as.CA(), l.as.StorageFactory(), l.srv.QRDBClient(), logger, Version)
 	if err != nil {
@@ -138,6 +139,12 @@ func makeTenantCA(t *testing.T, l *svidLifetime, logger *slog.Logger) (*admin.Te
 	}
 	adminSvc.SetTenantService(l.srv.TenantService())
 	adminSvc.SetTenantCAKeys(l.srv.TenantCAKeys())
+	return adminSvc
+}
+
+func makeTenantCA(t *testing.T, l *svidLifetime, logger *slog.Logger) (*admin.TenantIntCAInfo, *admin.CreateEABResponse) {
+	t.Helper()
+	adminSvc := svidAdmin(t, l, logger)
 
 	ctx := svidSystemAdminCtx()
 	if _, err := adminSvc.CreateTenant(ctx, admin.CreateTenantRequest{ID: svidE2ETenant, Name: "SVID tenant"}); err != nil {
@@ -268,5 +275,22 @@ func TestACME_SVIDOrderUnderTenantCA(t *testing.T) {
 	pub, ok := leaf.PublicKey.(*ecdsa.PublicKey)
 	if !ok || !pub.Equal(&leafKey.PublicKey) {
 		t.Fatal("leaf does not carry the CSR's public key")
+	}
+
+	// Suspending the tenant in go-qrdb, the status UpdateTenantStatus moves,
+	// stops the account's next order: the ACME tenant record alone still
+	// reads active.
+	if err := svidAdmin(t, second, logger).UpdateTenantStatus(svidSystemAdminCtx(), svidE2ETenant,
+		string(qrdbsdk.TenantStatusSuspended)); err != nil {
+		t.Fatalf("suspend tenant: %v", err)
+	}
+	if _, err := client.AuthorizeOrder(ctx, []acme.AuthzID{{Type: "spiffe", Value: svidE2EID}},
+		acme.WithOrderIssuanceProfile(acme.ProfileName(nativeca.ProfileNameX509SVID))); err == nil {
+		t.Fatal("new-order succeeded for an account of a suspended tenant")
+	} else {
+		var ae *acme.Error
+		if !errors.As(err, &ae) || ae.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("new-order of a suspended tenant: %v, want 401 unauthorized", err)
+		}
 	}
 }
