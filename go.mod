@@ -77,6 +77,7 @@ require (
 	gopkg.in/natefinch/lumberjack.v2 v2.2.1
 	gopkg.in/yaml.v3 v3.0.1
 	k8s.io/externaljwt v0.36.8
+	k8s.io/kms v0.38.0
 )
 
 require (
