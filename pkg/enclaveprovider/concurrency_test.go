@@ -115,3 +115,94 @@ func TestRootUnsealer_SerialisesSealerCalls(t *testing.T) {
 	}
 	require.False(t, s.overlap.Load(), "calls into the sealer overlapped")
 }
+
+
+// gateSealer holds the first call into it until release is closed, so a
+// second caller queues behind a slow backend call.
+type gateSealer struct {
+	types.Sealer
+	hold    atomic.Bool
+	entered chan struct{}
+	release chan struct{}
+	calls   atomic.Int32
+}
+
+func newGateSealer(sb types.Sealer) *gateSealer {
+	return &gateSealer{Sealer: sb, entered: make(chan struct{}, 1), release: make(chan struct{})}
+}
+
+func (s *gateSealer) gate() {
+	s.calls.Add(1)
+	if s.hold.CompareAndSwap(true, false) {
+		s.entered <- struct{}{}
+		<-s.release
+	}
+}
+
+func (s *gateSealer) Seal(ctx context.Context, data []byte, opts *types.SealOptions) (*types.SealedData, error) {
+	s.gate()
+	return s.Sealer.Seal(ctx, data, opts)
+}
+
+func (s *gateSealer) Unseal(ctx context.Context, sealed *types.SealedData, opts *types.UnsealOptions) ([]byte, error) {
+	s.gate()
+	return s.Sealer.Unseal(ctx, sealed, opts)
+}
+
+// queuedCallHonoursDeadline holds one call inside the sealer, then runs call
+// with a short deadline and requires it to return the deadline error while
+// still queued, without reaching the sealer.
+func queuedCallHonoursDeadline(t *testing.T, s *gateSealer, first func(), call func(context.Context) error, lead error) {
+	t.Helper()
+	s.hold.Store(true)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		first()
+	}()
+	<-s.entered
+	defer func() {
+		close(s.release)
+		<-done
+	}()
+	before := s.calls.Load()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	errc := make(chan error, 1)
+	go func() { errc <- call(ctx) }()
+	select {
+	case err := <-errc:
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.ErrorIs(t, err, lead)
+	case <-time.After(5 * time.Second):
+		t.Fatal("queued call did not return at its deadline")
+	}
+	require.Equal(t, before, s.calls.Load(), "queued call reached the sealer")
+}
+
+func TestKeyProtector_Protect_QueuedCallHonoursContext(t *testing.T) {
+	sb, attrs := newSoftwareSealer(t)
+	s := newGateSealer(sb)
+	p, err := NewKeyProtector(s, attrs)
+	require.NoError(t, err)
+	key := make([]byte, enclave.RootKeyBytes)
+	queuedCallHonoursDeadline(t, s,
+		func() { _, _ = p.Protect(context.Background(), key) },
+		func(ctx context.Context) error { _, err := p.Protect(ctx, key); return err },
+		ErrProtectFailed)
+}
+
+func TestKeyProtector_Unprotect_QueuedCallHonoursContext(t *testing.T) {
+	sb, attrs := newSoftwareSealer(t)
+	s := newGateSealer(sb)
+	p, err := NewKeyProtector(s, attrs)
+	require.NoError(t, err)
+	key := make([]byte, enclave.RootKeyBytes)
+	blob, err := p.Protect(context.Background(), key)
+	require.NoError(t, err)
+	queuedCallHonoursDeadline(t, s,
+		func() { _ = p.Unprotect(context.Background(), blob, make([]byte, enclave.RootKeyBytes)) },
+		func(ctx context.Context) error { return p.Unprotect(ctx, blob, make([]byte, enclave.RootKeyBytes)) },
+		ErrUnprotectFailed)
+}
