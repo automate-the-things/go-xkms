@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"os"
 	"os/exec"
@@ -872,6 +873,173 @@ func TestManager_StopHoldsTheIDUntilTheGenerationIsRecorded(t *testing.T) {
 	m.generations = &gens.fileGenerations
 	require.NoError(t, startNamed(t, m, "a"), "the recorded state starts once the ID is released")
 	require.NoError(t, m.StopInstance("a"))
+}
+
+// TestManager_CloseWaitsForAStopInFlight proves Close returns only once a
+// Stop that was already running has recorded the instance's last exit.
+func TestManager_CloseWaitsForAStopInFlight(t *testing.T) {
+	m, stateDir := newStateManager(t, &fixedKeys{keys: map[string][]byte{InstanceID("a"): key(1)}})
+	gens := &blockingGenerations{fileGenerations: fileGenerations{dir: filepath.Join(stateDir, generationsDir)},
+		saving: make(chan struct{}), release: make(chan struct{})}
+	m.generations = gens
+	require.NoError(t, startNamed(t, m, "a"))
+
+	stopped := make(chan error, 1)
+	go func() { stopped <- m.StopInstance("a") }()
+	<-gens.saving
+	closed := make(chan error, 1)
+	go func() { closed <- m.Close() }()
+	select {
+	case err := <-closed:
+		t.Fatalf("Close returned (%v) while a stop was still recording", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	close(gens.release)
+	require.NoError(t, <-closed)
+	require.NoError(t, <-stopped)
+	_, ok, err := gens.fileGenerations.Load(InstanceID("a"))
+	require.NoError(t, err)
+	assert.True(t, ok, "the last exit is recorded by the time Close returns")
+}
+
+// TestManager_AnExitThatWasNotRecordedRefusesEveryLaterStart proves a
+// failed generation write is never forgotten: the next start -- also by a
+// new Manager, and also when the failure could only be kept in memory -- is
+// refused with a *StateMismatchError marked Unrecorded.
+func TestManager_AnExitThatWasNotRecordedRefusesEveryLaterStart(t *testing.T) {
+	keys := &fixedKeys{keys: map[string][]byte{InstanceID("acme"): key(1), InstanceID("beta"): key(2)}}
+	m, stateDir := newStateManager(t, keys)
+	gensDir := filepath.Join(stateDir, generationsDir)
+	working := m.generations
+	m.generations = &failingGenerations{fileGenerations: fileGenerations{dir: gensDir}}
+
+	require.NoError(t, startNamed(t, m, "acme"))
+	require.Error(t, m.StopInstance("acme"))
+	m.generations = working
+	refusedUnrecorded := func(err error) {
+		t.Helper()
+		var mismatch *StateMismatchError
+		require.True(t, errors.As(err, &mismatch), "got %v", err)
+		assert.True(t, mismatch.Unrecorded)
+		assert.ErrorIs(t, err, ErrStateMismatch)
+	}
+	refusedUnrecorded(startNamed(t, m, "acme"))
+
+	require.NoError(t, m.Close())
+	again, err := NewManager(Config{StateDir: stateDir, RunDir: m.cfg.RunDir}, keys)
+	require.NoError(t, err)
+	again.ownUserAllowed = true
+	t.Cleanup(func() { require.NoError(t, again.Close()) })
+	refusedUnrecorded(startNamed(t, again, "acme"))
+
+	// beta's failure cannot even be marked on disk: it is kept in memory.
+	// beta runs as the test's user too, which acme holds while its state
+	// exists.
+	require.NoError(t, os.RemoveAll(filepath.Join(stateDir, instancesDir, "acme")))
+	require.NoError(t, startNamed(t, again, "beta"))
+	again.generations = &failingGenerations{fileGenerations: fileGenerations{dir: gensDir}}
+	require.NoError(t, os.Chmod(gensDir, 0o500))
+	require.Error(t, again.StopInstance("beta"))
+	require.NoError(t, os.Chmod(gensDir, 0o700))
+	_, err = os.Lstat(filepath.Join(gensDir, InstanceID("beta")+unrecordedSuffix))
+	require.ErrorIs(t, err, fs.ErrNotExist, "the marker could not be written")
+	again.generations = &fileGenerations{dir: gensDir}
+	refusedUnrecorded(startNamed(t, again, "beta"))
+}
+
+// recordingFS is a recordFS that logs each step of a record write and
+// fails the step named fail.
+type recordingFS struct {
+	osRecordFS
+	steps []string
+	fail  string
+}
+
+func (r *recordingFS) step(name string) error {
+	r.steps = append(r.steps, name)
+	if name == r.fail {
+		return fmt.Errorf("injected %s failure", name)
+	}
+	return nil
+}
+
+func (r *recordingFS) CreateTemp(dir, pattern string) (recordFile, error) {
+	if err := r.step("create"); err != nil {
+		return nil, err
+	}
+	f, err := r.osRecordFS.CreateTemp(dir, pattern)
+	if err != nil {
+		return nil, err
+	}
+	return &recordingFile{recordFile: f, fs: r}, nil
+}
+
+func (r *recordingFS) Rename(oldpath, newpath string) error {
+	if err := r.step("rename"); err != nil {
+		return err
+	}
+	return r.osRecordFS.Rename(oldpath, newpath)
+}
+
+func (r *recordingFS) SyncDir(dir string) error {
+	if err := r.step("syncdir"); err != nil {
+		return err
+	}
+	return r.osRecordFS.SyncDir(dir)
+}
+
+type recordingFile struct {
+	recordFile
+	fs *recordingFS
+}
+
+func (f *recordingFile) Write(p []byte) (int, error) {
+	if err := f.fs.step("write"); err != nil {
+		return 0, err
+	}
+	return f.recordFile.Write(p)
+}
+
+func (f *recordingFile) Sync() error {
+	if err := f.fs.step("sync"); err != nil {
+		return err
+	}
+	return f.recordFile.Sync()
+}
+
+func (f *recordingFile) Close() error {
+	_ = f.fs.step("close")
+	return f.recordFile.Close()
+}
+
+// TestFileGenerations_SaveIsDurableAndLeavesTheOldRecordOnFailure proves a
+// record is written to a temporary file, synced, closed, renamed into place
+// and the directory synced -- in that order -- and that a failure before
+// the rename leaves the previous record, with no temporary file behind.
+func TestFileGenerations_SaveIsDurableAndLeavesTheOldRecordOnFailure(t *testing.T) {
+	dir := t.TempDir()
+	rec := &recordingFS{}
+	g := &fileGenerations{dir: dir, fs: rec}
+	require.NoError(t, g.Save("instance:a", generation{Generation: 1, Digest: "one"}))
+	assert.Equal(t, []string{"create", "write", "sync", "close", "rename", "syncdir"}, rec.steps)
+
+	for _, fail := range []string{"write", "sync", "rename", "syncdir"} {
+		rec := &recordingFS{fail: fail}
+		g := &fileGenerations{dir: dir, fs: rec}
+		require.Error(t, g.Save("instance:a", generation{Generation: 2, Digest: "two"}), fail)
+		got, ok, err := g.Load("instance:a")
+		require.NoError(t, err)
+		require.True(t, ok)
+		if fail == "syncdir" {
+			assert.Equal(t, uint64(2), got.Generation, "the rename happened; only its durability failed")
+			continue
+		}
+		assert.Equal(t, uint64(1), got.Generation, "a failed %s keeps the previous record", fail)
+		entries, err := os.ReadDir(dir)
+		require.NoError(t, err)
+		assert.Len(t, entries, 1, "no temporary file is left after a failed %s", fail)
+	}
 }
 
 func TestManager_StartRefusesAnInstanceWhoseRestartFailed(t *testing.T) {

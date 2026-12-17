@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -66,9 +67,65 @@ type generationStore interface {
 }
 
 // fileGenerations is the generationStore: one 0600 JSON file per instance
-// in a 0700 directory.
+// in a 0700 directory. fs is the file system it writes through; nil is the
+// host's (osRecordFS).
 type fileGenerations struct {
 	dir string
+	fs  recordFS
+}
+
+// recordFS is what fileGenerations.Save writes a record through, in this
+// order: CreateTemp, the file's Write, Sync and Close, Rename, SyncDir.
+// Tests replace it to see that order and to fail any step.
+type recordFS interface {
+	CreateTemp(dir, pattern string) (recordFile, error)
+	Rename(oldpath, newpath string) error
+	SyncDir(dir string) error
+	Remove(name string) error
+}
+
+// recordFile is the temporary file a record is written to.
+type recordFile interface {
+	io.Writer
+	Sync() error
+	Close() error
+	Name() string
+}
+
+// osRecordFS is the host's recordFS.
+type osRecordFS struct{}
+
+// CreateTemp implements recordFS.
+func (osRecordFS) CreateTemp(dir, pattern string) (recordFile, error) {
+	return os.CreateTemp(dir, pattern)
+}
+
+// Rename implements recordFS.
+func (osRecordFS) Rename(oldpath, newpath string) error {
+	return os.Rename(oldpath, newpath)
+}
+
+// SyncDir implements recordFS: it makes the directory's entries, such as a
+// rename into it, durable.
+func (osRecordFS) SyncDir(dir string) error {
+	d, err := os.Open(filepath.Clean(dir))
+	if err != nil {
+		return err
+	}
+	return errors.Join(d.Sync(), d.Close())
+}
+
+// Remove implements recordFS.
+func (osRecordFS) Remove(name string) error {
+	return os.Remove(name)
+}
+
+// files returns f's recordFS.
+func (f *fileGenerations) files() recordFS {
+	if f.fs == nil {
+		return osRecordFS{}
+	}
+	return f.fs
 }
 
 // Load implements generationStore.
@@ -87,7 +144,11 @@ func (f *fileGenerations) Load(id string) (generation, bool, error) {
 	return g, true, nil
 }
 
-// Save implements generationStore. The record is replaced atomically.
+// Save implements generationStore. The record is written to a temporary
+// file, which is synced, closed and renamed over the record; the directory
+// is then synced, so the rename survives a crash. A failure before the
+// rename leaves the previous record in place; a failure of the directory
+// sync is returned, though the new record may already be visible.
 func (f *fileGenerations) Save(id string, g generation) error {
 	if err := os.MkdirAll(f.dir, 0o700); err != nil {
 		return err
@@ -96,18 +157,19 @@ func (f *fileGenerations) Save(id string, g generation) error {
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(f.dir, id+".*.tmp")
+	files := f.files()
+	tmp, err := files.CreateTemp(f.dir, id+".*.tmp")
 	if err != nil {
 		return err
 	}
 	_, writeErr := tmp.Write(data)
 	if err := errors.Join(writeErr, tmp.Sync(), tmp.Close()); err != nil {
-		return errors.Join(err, os.Remove(tmp.Name()))
+		return errors.Join(err, files.Remove(tmp.Name()))
 	}
-	if err := os.Rename(tmp.Name(), f.path(id)); err != nil {
-		return errors.Join(err, os.Remove(tmp.Name()))
+	if err := files.Rename(tmp.Name(), f.path(id)); err != nil {
+		return errors.Join(err, files.Remove(tmp.Name()))
 	}
-	return nil
+	return files.SyncDir(f.dir)
 }
 
 func (f *fileGenerations) path(id string) string {
@@ -245,6 +307,16 @@ func (m *Manager) checkGeneration(inst *instance, key []byte) error {
 	if err != nil {
 		return &GenerationError{ID: inst.tenant, Op: "load", Err: err}
 	}
+	unrecorded, err := m.unrecordedExit(inst.tenant)
+	if err != nil {
+		return &GenerationError{ID: inst.tenant, Op: "load", Err: err}
+	}
+	if unrecorded {
+		// An exit whose state was never recorded: the record describes an
+		// older state, and nothing vouches for the one now in place.
+		found, _, _ := stateDigest(inst.stateDir)
+		return &StateMismatchError{ID: inst.tenant, Generation: rec.Generation, Recorded: rec.Digest, Found: found, Unrecorded: true}
+	}
 	if ok {
 		if !rec.authentic(key, inst.tenant) {
 			return &GenerationError{ID: inst.tenant, Op: "verify", Err: ErrRecordNotAuthentic}
@@ -295,12 +367,72 @@ func (m *Manager) recordGeneration(inst *instance, key []byte) error {
 
 // StateMismatchError reports a vTPM whose state is not the state recorded
 // at its last stop. Generation 0 with an empty Recorded means state was
-// found with no record at all.
+// found with no record at all. Unrecorded means a later exit of the
+// instance could not be recorded (markUnrecorded): Generation and Recorded
+// are the last record's, which no longer describes the state.
 type StateMismatchError struct {
 	ID         string
 	Generation uint64
 	Recorded   string
 	Found      string
+	Unrecorded bool
+}
+
+// unrecordedSuffix ends the marker file, in the generations directory, of a
+// named instance whose last exit could not be recorded.
+const unrecordedSuffix = ".unrecorded"
+
+// markUnrecorded records that the last exit of the named instance id was
+// not recorded, so that every later start of it is refused with a
+// *StateMismatchError (Unrecorded) until an operator has checked its state
+// and removed the marker file. When even the marker cannot be written, the
+// Manager keeps the mark in memory instead, for as long as it runs.
+func (m *Manager) markUnrecorded(id string) {
+	err := writeMarker(filepath.Join(m.cfg.StateDir, generationsDir), id+unrecordedSuffix)
+	if err == nil {
+		return
+	}
+	m.logger.Error("vTPM unrecorded exit kept in memory only", slog.String("tenant", id), slog.Any("error", err))
+	m.unrecordedMu.Lock()
+	defer m.unrecordedMu.Unlock()
+	if m.unrecorded == nil {
+		m.unrecorded = make(map[string]bool)
+	}
+	m.unrecorded[id] = true
+}
+
+// unrecordedExit reports whether markUnrecorded marked the named instance id.
+func (m *Manager) unrecordedExit(id string) (bool, error) {
+	m.unrecordedMu.Lock()
+	marked := m.unrecorded[id]
+	m.unrecordedMu.Unlock()
+	if marked {
+		return true, nil
+	}
+	_, err := os.Lstat(filepath.Join(m.cfg.StateDir, generationsDir, id+unrecordedSuffix))
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, fs.ErrNotExist):
+		return false, nil
+	default:
+		return false, err
+	}
+}
+
+// writeMarker creates the empty file name in dir, durably.
+func writeMarker(dir, name string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(filepath.Clean(filepath.Join(dir, name)), os.O_WRONLY|os.O_CREATE, 0o600)
+	if err != nil {
+		return err
+	}
+	if err := errors.Join(f.Sync(), f.Close()); err != nil {
+		return err
+	}
+	return osRecordFS{}.SyncDir(dir)
 }
 
 // errNotRegular, errStateFileTooLarge and errStateFileChanged refuse an
@@ -314,6 +446,9 @@ var (
 
 // Error implements the error interface.
 func (e *StateMismatchError) Error() string {
+	if e.Unrecorded {
+		return fmt.Sprintf("vtpm: %q exited after generation %d without its state being recorded; its state (digest %s) is not vouched for", e.ID, e.Generation, e.Found)
+	}
 	if e.Recorded == "" {
 		return fmt.Sprintf("vtpm: %q has state (digest %s) but no recorded generation", e.ID, e.Found)
 	}
