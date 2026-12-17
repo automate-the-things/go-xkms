@@ -28,6 +28,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -318,7 +319,12 @@ type Params struct {
 }
 
 type TPM2 struct {
-	algID tpm2.TPMAlgID
+	// sealMu serializes Seal and Unseal: each runs a sequence of TPM
+	// commands (load parent, start session, create or unseal, flush) on the
+	// one transport, and two interleaved sequences break each other's
+	// sessions and handles.
+	sealMu sync.Mutex
+	algID  tpm2.TPMAlgID
 	// storageCloser is Params.StorageCloser: Close closes it last.
 	storageCloser io.Closer
 	backend       store.KeyBackend
