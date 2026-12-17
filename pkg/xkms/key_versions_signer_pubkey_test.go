@@ -85,3 +85,47 @@ func TestListKeyVersions_PublicKeyFromSigner(t *testing.T) {
 		})
 	}
 }
+
+// schemeStampingBackend wraps a real backend and records scheme as the
+// signature scheme of every key it lists, as a backend that binds each key
+// to one scheme (a cloud KMS key spec, a TPM key's scheme) does.
+type schemeStampingBackend struct {
+	Backend
+	scheme x509.SignatureAlgorithm
+}
+
+func (b *schemeStampingBackend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) {
+	listed, err := b.Backend.ListKeys(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range listed {
+		a.SignatureAlgorithm = b.scheme
+	}
+	return listed, nil
+}
+
+// TestListKeyVersions_CarriesTheSignatureScheme is the #3260 listing half:
+// each live version reports the signature scheme its backend records, since
+// an RSA public key cannot tell PKCS #1 v1.5 from PSS.
+func TestListKeyVersions_CarriesTheSignatureScheme(t *testing.T) {
+	svc := setupDeriveService(t)
+	stamped := &schemeStampingBackend{Backend: svc.backends["software"]}
+	svc.backends["software"] = stamped
+	genKey(t, svc, "", "rsa-signer", "rsa", 2048)
+
+	list := func() transport.KeyVersionInfo {
+		t.Helper()
+		resp, err := svc.ListKeyVersions(context.Background(), &transport.ListKeyVersionsRequest{
+			Backend: "software", KeyID: "rsa-signer",
+		})
+		require.NoError(t, err)
+		require.Len(t, resp.Versions, 1)
+		return resp.Versions[0]
+	}
+
+	assert.Empty(t, list().SignatureAlgorithm, "a backend that records no scheme lists none")
+
+	stamped.scheme = x509.SHA256WithRSAPSS
+	assert.Equal(t, "SHA256-RSAPSS", list().SignatureAlgorithm)
+}

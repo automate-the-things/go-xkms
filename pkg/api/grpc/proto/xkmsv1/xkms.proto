@@ -1765,6 +1765,10 @@ message KeyVersionInfo {
   // public_key_pem is the version's public key, for an asymmetric version
   // that has not been retired.
   string public_key_pem = 6;
+  // signature_algorithm is the signature scheme the version's key is bound
+  // to, in Go crypto/x509 spelling ("SHA256-RSA", "SHA256-RSAPSS",
+  // "ECDSA-SHA256", "Ed25519"); empty when the backend records none.
+  string signature_algorithm = 7;
 }
 
 // ListKeyVersionsRequest requests listing of key versions

@@ -3633,9 +3633,13 @@ type KeyVersionInfo struct {
 	Current bool `protobuf:"varint,5,opt,name=current,proto3" json:"current,omitempty"`
 	// public_key_pem is the version's public key, for an asymmetric version
 	// that has not been retired.
-	PublicKeyPem  string `protobuf:"bytes,6,opt,name=public_key_pem,json=publicKeyPem,proto3" json:"public_key_pem,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	PublicKeyPem string `protobuf:"bytes,6,opt,name=public_key_pem,json=publicKeyPem,proto3" json:"public_key_pem,omitempty"`
+	// signature_algorithm is the signature scheme the version's key is bound
+	// to, in Go crypto/x509 spelling ("SHA256-RSA", "SHA256-RSAPSS",
+	// "ECDSA-SHA256", "Ed25519"); empty when the backend records none.
+	SignatureAlgorithm string `protobuf:"bytes,7,opt,name=signature_algorithm,json=signatureAlgorithm,proto3" json:"signature_algorithm,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *KeyVersionInfo) Reset() {
@@ -3706,6 +3710,13 @@ func (x *KeyVersionInfo) GetCurrent() bool {
 func (x *KeyVersionInfo) GetPublicKeyPem() string {
 	if x != nil {
 		return x.PublicKeyPem
+	}
+	return ""
+}
+
+func (x *KeyVersionInfo) GetSignatureAlgorithm() string {
+	if x != nil {
+		return x.SignatureAlgorithm
 	}
 	return ""
 }
@@ -29799,7 +29810,7 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\tpaired_by\x18\a \x01(\tR\bpairedBy\x12,\n" +
 	"\x06shares\x18\b \x03(\v2\x14.xkms.v1.DeviceShareR\x06shares\"F\n" +
 	"\x13SyncDevicesResponse\x12/\n" +
-	"\adevices\x18\x01 \x03(\v2\x15.xkms.v1.DeviceRecordR\adevices\"\xc0\x01\n" +
+	"\adevices\x18\x01 \x03(\v2\x15.xkms.v1.DeviceRecordR\adevices\"\xf1\x01\n" +
 	"\x0eKeyVersionInfo\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\x05R\aversion\x12\x16\n" +
 	"\x06status\x18\x02 \x01(\tR\x06status\x12\x1d\n" +
@@ -29808,7 +29819,8 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\n" +
 	"created_by\x18\x04 \x01(\tR\tcreatedBy\x12\x18\n" +
 	"\acurrent\x18\x05 \x01(\bR\acurrent\x12$\n" +
-	"\x0epublic_key_pem\x18\x06 \x01(\tR\fpublicKeyPem\"I\n" +
+	"\x0epublic_key_pem\x18\x06 \x01(\tR\fpublicKeyPem\x12/\n" +
+	"\x13signature_algorithm\x18\a \x01(\tR\x12signatureAlgorithm\"I\n" +
 	"\x16ListKeyVersionsRequest\x12\x15\n" +
 	"\x06key_id\x18\x01 \x01(\tR\x05keyId\x12\x18\n" +
 	"\abackend\x18\x02 \x01(\tR\abackend\"\xbe\x01\n" +
