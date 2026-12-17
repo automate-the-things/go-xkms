@@ -589,7 +589,6 @@ func TestCaConfigToMultiIdentity_WithRSAKeyAttrs(t *testing.T) {
 	assert.Len(t, multi.Identity[0].Keys, 1)
 }
 
-
 // TestCaConfigToMultiIdentity_CarriesKeyCustodyAndHandle: the flat config's
 // key keeps its custody and its persistent TPM handle, without which a wipe
 // would lose a root key the TPM or a cloud key store still holds.

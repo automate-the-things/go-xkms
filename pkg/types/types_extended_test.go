@@ -633,7 +633,6 @@ func TestKeyAttributesFromConfig_StandardStoreType(t *testing.T) {
 	assert.Equal(t, StoreSoftware, attrs.StoreType)
 }
 
-
 // TestKeyAttributesFromConfig_TPMPersistentHandle: a TPM key may name an
 // owner-hierarchy persistent handle, carried to its TPM attributes; a handle
 // outside that range, or one on a key that is not in the TPM, is refused.
