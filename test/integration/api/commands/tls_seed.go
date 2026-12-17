@@ -24,7 +24,43 @@ const (
 	// matrixTLSKey is the key ID the TLS cells store the seeded certificate
 	// and chain under; uniqueKeyIDs gives every run its own.
 	matrixTLSKey = "it-matrix-tls-key"
+
+	// MatrixAdminCertFile is the operator certificate admin create binds;
+	// SeedAdminCertificate writes it into the run's work dir.
+	MatrixAdminCertFile = "admin-operator.pem"
 )
+
+// SeedAdminCertificate writes a self-signed client certificate on a fresh
+// P-256 key into workDir as MatrixAdminCertFile. admin create binds its SPKI
+// thumbprint, so every run and transport binds a key no other one holds.
+func SeedAdminCertificate(workDir string) error {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return fmt.Errorf("admin key: %w", err)
+	}
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 62))
+	if err != nil {
+		return err
+	}
+	now := time.Now()
+	tmpl := &x509.Certificate{
+		SerialNumber: serial,
+		Subject:      pkix.Name{CommonName: "it-matrix-admin"},
+		NotBefore:    now.Add(-time.Minute),
+		NotAfter:     now.Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		return fmt.Errorf("admin certificate: %w", err)
+	}
+	data := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	if err := os.WriteFile(filepath.Join(workDir, MatrixAdminCertFile), data, 0o600); err != nil {
+		return fmt.Errorf("write %s: %w", MatrixAdminCertFile, err)
+	}
+	return nil
+}
 
 // SeedTLSCertificates writes a fresh CA certificate and a leaf it signed
 // into workDir, as PEM.
