@@ -115,6 +115,28 @@ func TestAdoptKey_WrongAlgorithmRefused(t *testing.T) {
 	}
 }
 
+// TestAdoptKey_DisabledKeyRefused checks that a Key Vault key an operator
+// disabled is not adopted and leaves no record: a CA must not take back a
+// key that was switched off.
+func TestAdoptKey_DisabledKeyRefused(t *testing.T) {
+	ctx := context.Background()
+	client := NewMockKeyVaultClient()
+	attrs := adoptRSAAttrs("adopt-disabled")
+	_, err := newAdoptBackend(t, client).GenerateKey(ctx, attrs)
+	require.NoError(t, err)
+	require.True(t, client.SetKeyEnabled(attrs.CN, false))
+
+	b := newAdoptBackend(t, client)
+	err = b.AdoptKey(ctx, attrs)
+	require.True(t, errors.Is(err, ErrAdoptedKeyMismatch), "got %v", err)
+	_, err = b.GetKey(ctx, attrs)
+	require.True(t, errors.Is(err, backend.ErrKeyNotFound), "a refused key must leave no record, got %v", err)
+	require.Equal(t, 1, client.CreateKeyCallCount(attrs.CN), "AdoptKey must not create a key")
+
+	require.True(t, client.SetKeyEnabled(attrs.CN, true))
+	require.NoError(t, b.AdoptKey(ctx, attrs), "the key is adopted once it is enabled again")
+}
+
 // TestAdoptKey_NoRemoteKey checks that AdoptKey reports ErrKeyNotFound when
 // Key Vault has no key under the name, so the caller may generate one.
 func TestAdoptKey_NoRemoteKey(t *testing.T) {
