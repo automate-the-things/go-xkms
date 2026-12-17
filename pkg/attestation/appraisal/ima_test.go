@@ -436,6 +436,49 @@ func TestAppraise_FirmwareAndIMALogs(t *testing.T) {
 	}
 }
 
+
+// TestAppraise_ResetRegister10KeepsTheFirmwareComparison: a quote that shows
+// register 10 at its reset value while the firmware log records an extension
+// of it is a contradiction no IMA list hides (#3395). The list, unanchored
+// against a reset register, leaves register 10 in the firmware log's replay,
+// so the event-log check is forged although the baseline admits the reset
+// value.
+func TestAppraise_ResetRegister10KeepsTheFirmwareComparison(t *testing.T) {
+	nonce := []byte("ima-nonce")
+	events := []appraisaltest.LogEvent{
+		{PCR: 0, Digest: appraisaltest.ExtendSHA256(make([]byte, 32), []byte("fw0"))[:32]},
+		{PCR: 10, Digest: appraisaltest.ExtendSHA256(make([]byte, 32), []byte("fw10"))[:32]},
+	}
+	eventLog, booted := appraisaltest.BootEventLog(events)
+	for idx := range uint32(11) {
+		if _, ok := booted[idx]; !ok {
+			booted[idx] = make([]byte, 32)
+		}
+	}
+	// The quote shows register 10 at reset, and the signed baseline admits
+	// that value.
+	booted[10] = make([]byte, 32)
+	w := newIMAWorld(t, booted)
+	list, _ := genuineIMAList()
+	quote, err := appraisaltest.SignQuote(w.ak, booted, nonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := w.app.AppraiseQuote(w.ctx, w.tenant, &AppraiseQuoteRequest{
+		AKCertificatePEM: w.ak.CertificatePEM(), Quote: quote.Attest, Signature: quote.Signature,
+		Nonce: nonce, PCRs: booted, ReferenceValues: "golden", EventLog: eventLog, IMALog: list,
+	})
+	if err != nil {
+		t.Fatalf("AppraiseQuote: %v", err)
+	}
+	if outcomeOf(result, AppraisalCheckEventLog) != AppraisalForged || result.Verified {
+		t.Fatalf("checks = %+v, want event-log forged", result.Checks)
+	}
+	if m := result.IMAMeasurements; m == nil || !m.Unanchored {
+		t.Fatalf("measurements = %+v, want the list unanchored", m)
+	}
+}
+
 // Reference values whose file or folder entries are unusable are refused
 // at upload, and the record they would replace stays.
 func TestPutReferenceValues_UnusableFileEntriesKeepTheRecord(t *testing.T) {
