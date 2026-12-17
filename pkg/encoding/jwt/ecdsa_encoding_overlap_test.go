@@ -53,7 +53,15 @@ func keyVerifying(r, s *big.Int, digest []byte) *ecdsa.PublicKey {
 	ax, ay := c.ScalarMult(r, y, a.Bytes()) //nolint:staticcheck // the test builds a key for chosen signature bytes; crypto/ecdh has no point addition.
 	bx, by := c.ScalarBaseMult(b.Bytes())   //nolint:staticcheck // as above.
 	qx, qy := c.Add(ax, ay, bx, by)         //nolint:staticcheck // as above.
-	pub := &ecdsa.PublicKey{Curve: c, X: qx, Y: qy}
+	size := (c.Params().BitSize + 7) / 8
+	point := make([]byte, 1+2*size)
+	point[0] = 4
+	qx.FillBytes(point[1 : 1+size])
+	qy.FillBytes(point[1+size:])
+	pub, err := ecdsa.ParseUncompressedPublicKey(c, point)
+	if err != nil {
+		return nil
+	}
 	if !ecdsa.Verify(pub, digest, r, s) {
 		return nil
 	}
