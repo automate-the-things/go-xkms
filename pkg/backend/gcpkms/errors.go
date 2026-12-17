@@ -94,4 +94,13 @@ var (
 	// ErrInvalidVersionName is returned when Cloud KMS reports a crypto key
 	// version whose name does not end in a numeric version ID.
 	ErrInvalidVersionName = errors.New("gcpkms: invalid crypto key version name")
+
+	// ErrKeyTenantMismatch is returned when a caller gets, signs with,
+	// rotates or deletes a key that belongs to another tenant (go-xkms#3322):
+	// the tenant its metadata record is bound to, or, for a key with no
+	// tenant recorded, the system tenant or the tenant
+	// Config.LegacyTenantKeys assigns it to. It does not satisfy
+	// errors.Is(err, backend.ErrKeyNotFound): a get-or-create caller must
+	// not go on to create a key of a name another tenant holds.
+	ErrKeyTenantMismatch = errors.New("gcpkms: key belongs to another tenant")
 )

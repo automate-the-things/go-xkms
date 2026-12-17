@@ -221,8 +221,11 @@ func (b *Backend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wra
 		return &errs.Detail{Err: backend.ErrInvalidAlgorithm, Detail: fmt.Sprintf("unsupported wrapping algorithm %s", wrapped.Algorithm)}
 	}
 
-	// Never import into another tenant's key (go-xkms#3292).
-	if err := b.checkKeyOwner(ctx, attrs); err != nil {
+	// Never import into another tenant's key (go-xkms#3292). The crypto key
+	// already exists: one with no metadata record (created outside xkms) is
+	// the system tenant's or the tenant Config.LegacyTenantKeys assigns it
+	// to (go-xkms#3322).
+	if err := b.checkKeyOwner(ctx, attrs, true); err != nil {
 		return err
 	}
 
