@@ -326,7 +326,6 @@ func TestEndorse_EvidenceAndRecordMustBothMatch(t *testing.T) {
 	})
 }
 
-
 // TestEndorse_WaivedEABStillMatchesEvidenceToTheRecord proves that when the
 // operator waives EAB (Params.EndorseEABOptional), an answer carrying
 // evidence is still matched against the account's own validated binding.
@@ -467,7 +466,6 @@ func TestEndorse_WithoutTheSettingIsUnchanged(t *testing.T) {
 		assert.Equal(t, common.StatusValid, challenge.Status)
 	})
 }
-
 
 // TestEndorse_UnresolvedTenantIsRefused proves an account of a named tenant
 // whose setting cannot be read is refused endorse-01 rather than let through

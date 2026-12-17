@@ -27,7 +27,7 @@ import (
 // The platform classes and trust-root purposes of this package's formats.
 // The root purposes are the stored endorsement kinds that anchor them.
 const (
-	classTPM  = "tpm"
+	classTPM = "tpm"
 	// DICE devices are of class trustzone, which enrols and is appraised
 	// but is not a release target (docs/attested-key-release/engineering.md
 	// section 2).
