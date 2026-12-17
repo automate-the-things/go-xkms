@@ -80,7 +80,7 @@ type krService struct {
 
 func newKRService(t *testing.T) *krService {
 	t.Helper()
-	reg, err := format.NewRegistry(format.Entry{Name: krFormat, Class: krClass})
+	reg, err := format.NewRegistry(format.Entry{Name: krFormat, Class: krClass, Release: true})
 	require.NoError(t, err)
 	r, err := keyrelease.NewReleaser(reg, &krSink{}, keyrelease.WithClock(func() time.Time { return krNow }))
 	require.NoError(t, err)
