@@ -70,15 +70,17 @@ func ListKeyVersionsResponseToProto(r *transport.ListKeyVersionsResponse) *pb.Li
 		CurrentVersion: versionToProto(r.CurrentVersion),
 		Versions:       make([]*pb.KeyVersionInfo, 0, len(r.Versions)),
 		Total:          int32(min(len(r.Versions), math.MaxInt32)), // #nosec G115 -- bounded above
+		KeyStatus:      r.KeyStatus,
 	}
 	for _, v := range r.Versions {
 		out.Versions = append(out.Versions, &pb.KeyVersionInfo{
-			Version:      versionToProto(v.Version),
-			Status:       v.State,
-			CreatedAt:    v.CreatedAt,
-			CreatedBy:    v.CreatedBy,
-			Current:      v.Current,
-			PublicKeyPem: v.PublicKeyPEM,
+			Version:            versionToProto(v.Version),
+			Status:             v.State,
+			CreatedAt:          v.CreatedAt,
+			CreatedBy:          v.CreatedBy,
+			Current:            v.Current,
+			PublicKeyPem:       v.PublicKeyPEM,
+			SignatureAlgorithm: v.SignatureAlgorithm,
 		})
 	}
 	return out
@@ -91,15 +93,17 @@ func ListKeyVersionsResponseFromProto(r *pb.ListKeyVersionsResponse) *transport.
 		Backend:        r.GetBackend(),
 		CurrentVersion: versionFromProto(r.GetCurrentVersion()),
 		Versions:       make([]transport.KeyVersionInfo, 0, len(r.GetVersions())),
+		KeyStatus:      r.GetKeyStatus(),
 	}
 	for _, v := range r.GetVersions() {
 		out.Versions = append(out.Versions, transport.KeyVersionInfo{
-			Version:      versionFromProto(v.GetVersion()),
-			State:        v.GetStatus(),
-			Current:      v.GetCurrent(),
-			CreatedAt:    v.GetCreatedAt(),
-			CreatedBy:    v.GetCreatedBy(),
-			PublicKeyPEM: v.GetPublicKeyPem(),
+			Version:            versionFromProto(v.GetVersion()),
+			State:              v.GetStatus(),
+			Current:            v.GetCurrent(),
+			CreatedAt:          v.GetCreatedAt(),
+			CreatedBy:          v.GetCreatedBy(),
+			PublicKeyPEM:       v.GetPublicKeyPem(),
+			SignatureAlgorithm: v.GetSignatureAlgorithm(),
 		})
 	}
 	return out

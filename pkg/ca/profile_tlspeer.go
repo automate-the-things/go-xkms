@@ -1,0 +1,105 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package ca
+
+import (
+	"crypto/x509"
+	"encoding/asn1"
+
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
+)
+
+// ProfileNameTLSPeer is the registry name of the tls-peer profile.
+const ProfileNameTLSPeer = "tls-peer"
+
+// tlsPeerProfile issues one certificate that authenticates as both TLS
+// server and TLS client, and is never a CA.
+type tlsPeerProfile struct {
+	baseProfile
+}
+
+// NewTLSPeerProfile creates the profile for a peer that both serves and dials
+// mutual TLS, such as a fleet agent.
+//
+//   - Key usage: digitalSignature, keyEncipherment.
+//   - Extended key usage: serverAuth, clientAuth.
+//   - Not a CA: basic constraints asserted with cA false.
+//   - Names and identity come from the request; the default validity is the
+//     client profile's.
+//
+// A request for a CA certificate, in the CSR's basic constraints or in the
+// certificate request (IsCA or a path length), is refused with
+// ErrCARequestNotPermitted before anything is built from it.
+func NewTLSPeerProfile() ProfileProvider {
+	client := NewClientProfile()
+	return &tlsPeerProfile{
+		baseProfile: baseProfile{
+			name:                  ProfileNameTLSPeer,
+			keyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+			extKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+			defaultValidity:       client.DefaultValidity(),
+			basicConstraintsValid: true,
+		},
+	}
+}
+
+// Apply refuses a certificate request that asks for a CA, then applies the
+// profile's usages with cA false.
+func (p *tlsPeerProfile) Apply(template *x509.Certificate, request *CertificateRequest) error {
+	if request != nil && (request.IsCA || request.MaxPathLen > 0 || request.MaxPathLenZero) {
+		return &errs.Detail{Err: ErrCARequestNotPermitted, Detail: p.name + ": the request asks for a CA certificate"}
+	}
+	if err := p.baseProfile.Apply(template, request); err != nil {
+		return err
+	}
+	template.IsCA = false
+	template.MaxPathLen = 0
+	template.MaxPathLenZero = false
+	return nil
+}
+
+// ValidateCSR implements CSRValidator: a CSR whose basic constraints assert
+// cA or carry a path length is refused.
+func (p *tlsPeerProfile) ValidateCSR(csr *x509.CertificateRequest) error {
+	for _, ext := range csr.Extensions {
+		if !ext.Id.Equal(oidBasicConstraintsExt) {
+			continue
+		}
+		var constraints struct {
+			IsCA       bool `asn1:"optional"`
+			MaxPathLen int  `asn1:"optional,default:-1"`
+		}
+		if rest, err := asn1.Unmarshal(ext.Value, &constraints); err != nil || len(rest) > 0 {
+			return &errs.Detail{Err: ErrCARequestNotPermitted, Detail: p.name + ": the requested basic constraints do not decode"}
+		}
+		if constraints.IsCA || constraints.MaxPathLen >= 0 {
+			return &errs.Detail{Err: ErrCARequestNotPermitted, Detail: p.name + ": the CSR requests a CA certificate"}
+		}
+	}
+	return nil
+}
+
+// ValidateTemplate implements TemplateValidator: the finished certificate
+// must not be a CA, whatever the issuing caller added.
+func (p *tlsPeerProfile) ValidateTemplate(template *x509.Certificate) error {
+	if template.IsCA {
+		return &errs.Detail{Err: ErrCARequestNotPermitted, Detail: p.name + ": the certificate asserts cA"}
+	}
+	for _, ext := range template.ExtraExtensions {
+		if ext.Id.Equal(oidBasicConstraintsExt) {
+			return &errs.Detail{Err: ErrCARequestNotPermitted, Detail: p.name + ": the certificate carries its own basic constraints extension"}
+		}
+	}
+	return nil
+}
