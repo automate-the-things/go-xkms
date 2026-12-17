@@ -1115,13 +1115,16 @@ func (b *Backend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypt
 
 var _ types.KeyAdopter = (*Backend)(nil)
 
-// AdoptKey brings a Cloud KMS signing key made outside go-xkms under it, for
+// AdoptKey brings a Cloud KMS signing or symmetric key made outside go-xkms
+// (or before go-xkms wrote owner labels, which answers ErrKeyNotAdopted
+// until it is adopted) under it, for
 // a key under external custody (row ca-continuity, #3061). It is the system
 // administrator's call: the caller names the tenant the key is for in
 // attrs.TenantID ("" is the system tenant), and the service layer admits
 // only the system administrator to it. The key is found by its fixed name,
 // the key ring and attrs.CN; it must be an ASYMMETRIC_SIGN key with the
-// algorithm attrs ask for and an enabled version, else
+// algorithm attrs ask for, or for symmetric attributes an ENCRYPT_DECRYPT
+// GOOGLE_SYMMETRIC_ENCRYPTION key, and have an enabled version, else
 // ErrAdoptedKeyMismatch and nothing is written. With no key of that name it
 // returns ErrKeyNotFound. A key that already carries a label of ours is
 // go-xkms's, a tenant's or the system's: adopting it again would move it,
@@ -1144,14 +1147,20 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) erro
 	}
 
 	var (
-		want  kmspb.CryptoKeyVersion_CryptoKeyVersionAlgorithm
-		curve string
-		err   error
+		want        kmspb.CryptoKeyVersion_CryptoKeyVersionAlgorithm
+		wantPurpose = kmspb.CryptoKey_ASYMMETRIC_SIGN
+		curve       string
+		err         error
 	)
-	switch attrs.KeyAlgorithm {
-	case x509.RSA:
+	switch {
+	case attrs.IsSymmetric():
+		// Cloud KMS holds every symmetric key as GOOGLE_SYMMETRIC_ENCRYPTION
+		// (AES-256-GCM); GenerateSymmetricKey makes no other.
+		wantPurpose = kmspb.CryptoKey_ENCRYPT_DECRYPT
+		want = kmspb.CryptoKeyVersion_GOOGLE_SYMMETRIC_ENCRYPTION
+	case attrs.KeyAlgorithm == x509.RSA:
 		want, err = rsaSignAlgorithm(attrs)
-	case x509.ECDSA:
+	case attrs.KeyAlgorithm == x509.ECDSA:
 		c := ecCurve(attrs)
 		curve = c.Params().Name
 		want, err = mapCurveToAlgorithm(c)
@@ -1176,8 +1185,8 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) erro
 	if hasOurLabel(cryptoKey.Labels) {
 		return &errs.Detail{Err: ErrKeyTenantMismatch, Detail: fmt.Sprintf("key %q is already owned", attrs.CN)}
 	}
-	if cryptoKey.Purpose != kmspb.CryptoKey_ASYMMETRIC_SIGN {
-		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("%s has purpose %s, want %s", keyName, cryptoKey.Purpose, kmspb.CryptoKey_ASYMMETRIC_SIGN)}
+	if cryptoKey.Purpose != wantPurpose {
+		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("%s has purpose %s, want %s", keyName, cryptoKey.Purpose, wantPurpose)}
 	}
 	if got := cryptoKey.GetVersionTemplate().GetAlgorithm(); got != want {
 		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("%s has algorithm %s, want %s", keyName, got, want)}
