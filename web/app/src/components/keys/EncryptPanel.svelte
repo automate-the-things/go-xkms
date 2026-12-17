@@ -162,7 +162,7 @@
       <span class="label-text">Plaintext (base64)</span>
       <textarea class="textarea textarea-bordered font-mono text-xs" rows="3" bind:value={plainB64}></textarea>
       {#if plainB64 !== ""}
-        <span class="label-text-alt {isB64(plainB64) ? '' : 'text-error'}">
+        <span class="label-text-alt {isB64(plainB64) ? '' : 'text-wax-text'}">
           {isB64(plainB64) ? `${b64Bytes(plainB64)} bytes` : "not valid base64"}
         </span>
       {/if}

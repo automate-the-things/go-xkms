@@ -77,11 +77,12 @@ describe("KeyDetail", () => {
     for (const t of [...toastStore.toasts]) dismissToast(t.id);
   });
 
-  it("opens on the overview tab and shows the PEM when present", async () => {
-    await withPermissions({});
+  it("opens on the overview tab and shows the PEM on the public key tab", async () => {
+    await withPermissions({ "keys:get": true });
     render(KeyDetail, { props: { keyInfo: ecKey, allKeys: [ecKey], onClose: () => {}, onChanged: () => {} } });
 
     expect(screen.getByRole("tab", { name: "Overview" })).toHaveClass("tab-active");
+    await fireEvent.click(screen.getByRole("tab", { name: "Public key" }));
     expect(screen.getByText(/BEGIN PUBLIC KEY/)).toBeInTheDocument();
   });
 
@@ -89,25 +90,28 @@ describe("KeyDetail", () => {
     await withPermissions({ "keys:sign": true });
     render(KeyDetail, { props: { keyInfo: ecKey, allKeys: [ecKey], onClose: () => {}, onChanged: () => {} } });
 
+    await fireEvent.click(screen.getByRole("tab", { name: "Operations" }));
     expect(screen.getByRole("tab", { name: "Sign" })).toBeInTheDocument();
     expect(screen.queryByRole("tab", { name: "Verify" })).not.toBeInTheDocument();
     expect(screen.queryByRole("tab", { name: "Encrypt" })).not.toBeInTheDocument();
     expect(screen.queryByRole("tab", { name: "Wrap" })).not.toBeInTheDocument();
     expect(screen.queryByRole("tab", { name: "Derive" })).not.toBeInTheDocument();
-    // Transfer and Advanced are never permission-gated.
+    // Transfer and Attestation are never permission-gated.
     expect(screen.getByRole("tab", { name: "Transfer" })).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: "Advanced" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Attestation" })).toBeInTheDocument();
   });
 
   it("hides Decrypt for an asymmetric key even with keys:decrypt granted", async () => {
     await withPermissions({ "keys:decrypt": true });
     render(KeyDetail, { props: { keyInfo: ecKey, allKeys: [ecKey], onClose: () => {}, onChanged: () => {} } });
+    await fireEvent.click(screen.getByRole("tab", { name: "Operations" }));
     expect(screen.queryByRole("tab", { name: "Decrypt" })).not.toBeInTheDocument();
   });
 
   it("shows Decrypt for a symmetric key when keys:decrypt is granted", async () => {
     await withPermissions({ "keys:decrypt": true });
     render(KeyDetail, { props: { keyInfo: aesKey, allKeys: [aesKey], onClose: () => {}, onChanged: () => {} } });
+    await fireEvent.click(screen.getByRole("tab", { name: "Operations" }));
     expect(screen.getByRole("tab", { name: "Decrypt" })).toBeInTheDocument();
   });
 
@@ -116,6 +120,7 @@ describe("KeyDetail", () => {
     sign.mockResolvedValue({ signature: "c2ln" });
     render(KeyDetail, { props: { keyInfo: ecKey, allKeys: [ecKey], onClose: () => {}, onChanged: () => {} } });
 
+    await fireEvent.click(screen.getByRole("tab", { name: "Operations" }));
     await fireEvent.click(screen.getByRole("tab", { name: "Sign" }));
     await fireEvent.input(screen.getByRole("textbox"), { target: { value: "hello" } });
     await fireEvent.click(screen.getByRole("button", { name: "Sign" }));
@@ -132,6 +137,7 @@ describe("KeyDetail", () => {
     sign.mockRejectedValue(new Error("key is not permitted to sign"));
     render(KeyDetail, { props: { keyInfo: ecKey, allKeys: [ecKey], onClose: () => {}, onChanged: () => {} } });
 
+    await fireEvent.click(screen.getByRole("tab", { name: "Operations" }));
     await fireEvent.click(screen.getByRole("tab", { name: "Sign" }));
     await fireEvent.click(screen.getByRole("button", { name: "Sign" }));
 
@@ -143,6 +149,7 @@ describe("KeyDetail", () => {
     verify.mockResolvedValue({ valid: false });
     render(KeyDetail, { props: { keyInfo: ecKey, allKeys: [ecKey], onClose: () => {}, onChanged: () => {} } });
 
+    await fireEvent.click(screen.getByRole("tab", { name: "Operations" }));
     await fireEvent.click(screen.getByRole("tab", { name: "Verify" }));
     await fireEvent.click(screen.getByRole("button", { name: "Verify" }));
 
@@ -153,7 +160,8 @@ describe("KeyDetail", () => {
     await withPermissions({});
     render(KeyDetail, { props: { keyInfo: ecKey, allKeys: [ecKey], onClose: () => {}, onChanged: () => {} } });
 
-    await fireEvent.click(screen.getByRole("tab", { name: "Advanced" }));
+    await fireEvent.click(screen.getByRole("tab", { name: "Operations" }));
+    await fireEvent.click(screen.getByRole("tab", { name: "Attestation" }));
 
     expect(screen.getByRole("button", { name: "Request attestation" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Export material" })).not.toBeInTheDocument();
@@ -164,7 +172,8 @@ describe("KeyDetail", () => {
     exportMaterial.mockResolvedValue({ key_material: "c2VjcmV0" });
     render(KeyDetail, { props: { keyInfo: aesKey, allKeys: [aesKey], onClose: () => {}, onChanged: () => {} } });
 
-    await fireEvent.click(screen.getByRole("tab", { name: "Advanced" }));
+    await fireEvent.click(screen.getByRole("tab", { name: "Operations" }));
+    await fireEvent.click(screen.getByRole("tab", { name: "Attestation" }));
     await fireEvent.click(screen.getByRole("button", { name: "Export material" }));
 
     await waitFor(() => expect(exportMaterial).toHaveBeenCalledWith("vault-aes", "software"));
@@ -179,7 +188,8 @@ describe("KeyDetail", () => {
     attest.mockResolvedValue({ attested: true, key_id: "vault-ec" });
     render(KeyDetail, { props: { keyInfo: ecKey, allKeys: [ecKey], onClose: () => {}, onChanged: () => {} } });
 
-    await fireEvent.click(screen.getByRole("tab", { name: "Advanced" }));
+    await fireEvent.click(screen.getByRole("tab", { name: "Operations" }));
+    await fireEvent.click(screen.getByRole("tab", { name: "Attestation" }));
     await fireEvent.click(screen.getByRole("button", { name: "Request attestation" }));
 
     await waitFor(() => expect(attest).toHaveBeenCalledOnce());
@@ -201,6 +211,7 @@ describe("KeyDetail", () => {
     const onChanged = vi.fn();
     render(KeyDetail, { props: { keyInfo: ecKey, allKeys: [ecKey], onClose: () => {}, onChanged } });
 
+    await fireEvent.click(screen.getByRole("tab", { name: "Lifecycle" }));
     await fireEvent.click(screen.getByRole("button", { name: "Rotate" }));
 
     await waitFor(() => expect(rotate).toHaveBeenCalledWith("vault-ec", "pkcs11"));
@@ -214,6 +225,7 @@ describe("KeyDetail", () => {
     rotate.mockResolvedValue({ success: true, key_id: "vault-ec", key_type: "SIGNING", certificate_reissue_required: true });
     render(KeyDetail, { props: { keyInfo: ecKey, allKeys: [ecKey], onClose: () => {}, onChanged: vi.fn() } });
 
+    await fireEvent.click(screen.getByRole("tab", { name: "Lifecycle" }));
     await fireEvent.click(screen.getByRole("button", { name: "Rotate" }));
 
     await waitFor(() =>
@@ -227,6 +239,7 @@ describe("KeyDetail", () => {
     const onChanged = vi.fn();
     render(KeyDetail, { props: { keyInfo: ecKey, allKeys: [ecKey], onClose: () => {}, onChanged } });
 
+    await fireEvent.click(screen.getByRole("tab", { name: "Lifecycle" }));
     await fireEvent.click(screen.getByRole("button", { name: "Delete" }));
 
     await waitFor(() =>
@@ -248,6 +261,7 @@ describe("KeyDetail", () => {
     await withPermissions({});
     render(KeyDetail, { props: { keyInfo: ecKey, allKeys: [ecKey], onClose: () => {}, onChanged: () => {} } });
 
+    await fireEvent.click(screen.getByRole("tab", { name: "Operations" }));
     await fireEvent.click(screen.getByRole("tab", { name: "Transfer" }));
 
     expect(await screen.findByRole("button", { name: /Export wrapped/ })).toBeInTheDocument();
