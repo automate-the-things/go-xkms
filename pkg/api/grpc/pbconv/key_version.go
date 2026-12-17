@@ -74,11 +74,11 @@ func ListKeyVersionsResponseToProto(r *transport.ListKeyVersionsResponse) *pb.Li
 	}
 	for _, v := range r.Versions {
 		out.Versions = append(out.Versions, &pb.KeyVersionInfo{
-			Version:      versionToProto(v.Version),
-			Status:       v.State,
-			CreatedAt:    v.CreatedAt,
-			CreatedBy:    v.CreatedBy,
-			Current:      v.Current,
+			Version:            versionToProto(v.Version),
+			Status:             v.State,
+			CreatedAt:          v.CreatedAt,
+			CreatedBy:          v.CreatedBy,
+			Current:            v.Current,
 			PublicKeyPem:       v.PublicKeyPEM,
 			SignatureAlgorithm: v.SignatureAlgorithm,
 		})
@@ -97,11 +97,11 @@ func ListKeyVersionsResponseFromProto(r *pb.ListKeyVersionsResponse) *transport.
 	}
 	for _, v := range r.GetVersions() {
 		out.Versions = append(out.Versions, transport.KeyVersionInfo{
-			Version:      versionFromProto(v.GetVersion()),
-			State:        v.GetStatus(),
-			Current:      v.GetCurrent(),
-			CreatedAt:    v.GetCreatedAt(),
-			CreatedBy:    v.GetCreatedBy(),
+			Version:            versionFromProto(v.GetVersion()),
+			State:              v.GetStatus(),
+			Current:            v.GetCurrent(),
+			CreatedAt:          v.GetCreatedAt(),
+			CreatedBy:          v.GetCreatedBy(),
 			PublicKeyPEM:       v.GetPublicKeyPem(),
 			SignatureAlgorithm: v.GetSignatureAlgorithm(),
 		})
