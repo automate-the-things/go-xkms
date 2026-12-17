@@ -42,6 +42,19 @@ import (
 // KeyKindPath is the kind of a measurement key that names a file by path.
 const KeyKindPath = "path"
 
+// LayerOS is the environment class layer of the operating system's file
+// entries: the os layer's place in the claim registry's layer order
+// (hardware 0, firmware 1, boot 2, os 3). Files and Folders read path keys
+// only from reference values whose environment names this layer, so a file
+// or folder signed for another layer or environment never judges, or
+// excuses, a file of the operating system under appraisal.
+const LayerOS uint64 = 3
+
+// inOSLayer reports whether rv's environment is the os layer.
+func inOSLayer(rv ReferenceValue) bool {
+	return rv.Environment.Layer != nil && *rv.Environment.Layer == LayerOS
+}
+
 // ErrFileEntry reports a file entry that is not usable: a path that is not
 // absolute or is listed twice, or no SHA-256, SHA-384 or SHA-512 digest (or
 // two different digests of one algorithm).
@@ -61,12 +74,16 @@ func (f File) Digest(hash crypto.Hash) ([]byte, bool) {
 	return bytes.Clone(d), ok
 }
 
-// Files returns the manifest's file entries by path. Paths are compared
-// exactly. A path listed twice, in one reference value or in two, is
-// refused, as is an entry without a SHA-256, SHA-384 or SHA-512 digest.
+// Files returns the manifest's file entries of the os layer (LayerOS) by
+// path. Paths are compared exactly. A path listed twice, in one reference
+// value or in two, is refused, as is an entry without a SHA-256, SHA-384 or
+// SHA-512 digest. Path keys of another layer are not read.
 func (m *Manifest) Files() (map[string]File, error) {
 	out := make(map[string]File)
 	for _, rv := range m.ReferenceValues {
+		if !inOSLayer(rv) {
+			continue
+		}
 		for _, meas := range rv.Measurements {
 			if meas.Key.Kind != KeyKindPath || strings.HasSuffix(meas.Key.String, "/") {
 				continue
@@ -114,11 +131,15 @@ func fileEntry(meas Measurement) (File, error) {
 // does not list are allowed: path keys that end in "/". A folder carries no
 // digest (a CoRIM measurement needs a value, so it carries one the Verifier
 // does not read). A folder that is not absolute, carries a digest or is
-// listed twice is refused.
+// listed twice is refused. Like Files, it reads the os layer (LayerOS)
+// only: a folder signed for another layer excuses nothing.
 func (m *Manifest) Folders() ([]string, error) {
 	seen := make(map[string]bool)
 	var out []string
 	for _, rv := range m.ReferenceValues {
+		if !inOSLayer(rv) {
+			continue
+		}
 		for _, meas := range rv.Measurements {
 			path := meas.Key.String
 			if meas.Key.Kind != KeyKindPath || !strings.HasSuffix(path, "/") {

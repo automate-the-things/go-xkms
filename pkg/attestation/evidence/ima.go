@@ -118,20 +118,29 @@ type IMALog struct {
 // IMAReplay is the result of replaying a list against a quoted register.
 type IMAReplay struct {
 	// Unanchored is set when the register is at its reset value and the
-	// list holds entries for it: the kernel never extended the register, so
-	// no entry is proven.
+	// list is not empty: the kernel never extended the register, so no
+	// entry is proven, whichever registers the entries name.
 	Unanchored bool
-	// Proven is the number of entries, from the start of the list, up to
+	// Prefix is the number of entries, from the start of the list, up to
 	// and including the one at which the register reaches the quoted value.
+	Prefix int
+	// Proven is the number of entries of the register within the prefix:
+	// the entries the quoted value proves. It is at least 1 when the
+	// replay succeeds and the list is not unanchored.
 	Proven int
-	// OtherRegister counts the proven entries of another register: they are
-	// within the proven part of the list, and this register proves nothing
-	// about them.
+	// OtherRegister counts the entries of another register within the
+	// prefix: this register proves nothing about them, so they are neither
+	// proven nor judged, and the list's coverage is incomplete.
 	OtherRegister int
-	// Unjudged is the number of entries after the proven ones.
+	// Unjudged is the number of entries after the prefix.
 	Unjudged int
-	// Violations lists the paths of the proven violation entries.
-	Violations []string
+	// Violations is the number of proven violation entries. The quote
+	// proves that each occurred: a violation extends a fixed value.
+	Violations int
+	// ViolationPaths are the paths the list gives for those violations. A
+	// violation extends the fixed value whatever its template data, so the
+	// quote does not prove these paths: they are as the list supplies them.
+	ViolationPaths []string
 }
 
 // ParseIMA parses the kernel's binary measurement list. It refuses a list
@@ -222,6 +231,18 @@ func (r *imaReader) entry(n int) (*IMAEntry, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The template is checked before any of its data is read: the legacy
+	// ima template writes its digest where ima-ng writes the data length,
+	// so its bytes must never be read as one.
+	var fields int
+	switch string(name) {
+	case IMATemplateNG:
+		fields = 2
+	case IMATemplateSig:
+		fields = 3
+	default:
+		return nil, &errs.Detail{Err: ErrIMATemplate, Detail: "entry " + strconv.Itoa(n) + ": template " + strconv.Quote(string(name))}
+	}
 	dataLen, err := r.u32(n, "template data length")
 	if err != nil {
 		return nil, err
@@ -235,15 +256,6 @@ func (r *imaReader) entry(n int) (*IMAEntry, error) {
 		Template:  string(name),
 		Data:      data,
 		Violation: isZero(digest),
-	}
-	var fields int
-	switch e.Template {
-	case IMATemplateNG:
-		fields = 2
-	case IMATemplateSig:
-		fields = 3
-	default:
-		return nil, &errs.Detail{Err: ErrIMATemplate, Detail: "entry " + strconv.Itoa(n) + ": template " + strconv.Quote(e.Template)}
 	}
 	if err := e.parseFields(data, fields, start, n); err != nil {
 		return nil, err
@@ -323,10 +335,10 @@ func (l *IMALog) Replay(hash crypto.Hash, pcr int, quoted []byte) (*IMAReplay, e
 
 	value := ResetValue(pcr, hash.Size())
 	if bytes.Equal(value, quoted) {
-		for _, e := range l.Entries {
-			if e.PCR == pcr {
-				return &IMAReplay{Unanchored: true, Unjudged: len(l.Entries)}, nil
-			}
+		// The register was never extended, so it proves no entry: of its
+		// own, or of another register. Only an empty list is consistent.
+		if len(l.Entries) > 0 {
+			return &IMAReplay{Unanchored: true, Unjudged: len(l.Entries)}, nil
 		}
 		return &IMAReplay{}, nil
 	}
@@ -354,15 +366,18 @@ func (l *IMALog) Replay(hash crypto.Hash, pcr int, quoted []byte) (*IMAReplay, e
 	return nil, ErrIMAReplay
 }
 
-// proven reports the first n entries as proven against register pcr.
+// proven reports the entries of register pcr among the first n as proven.
 func (l *IMALog) proven(n, pcr int) *IMAReplay {
-	r := &IMAReplay{Proven: n, Unjudged: len(l.Entries) - n}
+	r := &IMAReplay{Prefix: n, Unjudged: len(l.Entries) - n}
 	for _, e := range l.Entries[:n] {
-		switch {
-		case e.PCR != pcr:
+		if e.PCR != pcr {
 			r.OtherRegister++
-		case e.Violation:
-			r.Violations = append(r.Violations, e.Path)
+			continue
+		}
+		r.Proven++
+		if e.Violation {
+			r.Violations++
+			r.ViolationPaths = append(r.ViolationPaths, e.Path)
 		}
 	}
 	return r

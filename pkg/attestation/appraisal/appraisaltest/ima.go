@@ -21,6 +21,8 @@ import (
 
 	"github.com/fxamacker/cbor/v2"
 	"github.com/veraison/corim/comid"
+
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 )
 
 // imaTemplateDigestSize is the size of a list entry's template digest.
@@ -128,7 +130,7 @@ func addFileEntries(c *comid.Comid, files []FileDigest, folders []string) ([]str
 		paths = append(paths, folder)
 	}
 	class := comid.NewClassOID("1.3.6.1.4.1.29377.200.1")
-	class.SetVendor("Example Vendor").SetModel("Example OS")
+	class.SetVendor("Example Vendor").SetModel("Example OS").SetLayer(refvalue.LayerOS)
 	if c.AddReferenceValue(comid.ReferenceValue{Environment: comid.Environment{Class: class}, Measurements: *measurements}) == nil {
 		return nil, &FixtureError{Step: "file reference value"}
 	}

@@ -47,7 +47,7 @@ func sha256File(path string) testFile {
 func fileReferenceValue(t *testing.T, index *uint64, files ...testFile) comid.ReferenceValue {
 	t.Helper()
 	class := comid.NewClassOID("1.3.6.1.4.1.29377.200.1")
-	class.SetVendor("Example Vendor").SetModel("Example OS")
+	class.SetVendor("Example Vendor").SetModel("Example OS").SetLayer(LayerOS)
 	if index != nil {
 		class.SetIndex(*index)
 	}
@@ -277,6 +277,23 @@ func TestFiles_Folders(t *testing.T) {
 	}
 	if len(folders) != 2 || folders[0] != "/var/cache/" || folders[1] != "/var/lib/data/" {
 		t.Fatalf("Folders = %q, want [/var/cache/ /var/lib/data/]", folders)
+	}
+
+	// File and folder entries signed for another layer, or with no layer,
+	// are out of the os layer's scope: they neither list nor excuse a file.
+	other := fileReferenceValue(t, nil, sha256File("/usr/bin/other"), testFile{path: "/opt/"})
+	other.Environment.Class.SetLayer(LayerOS - 1)
+	unscoped := fileReferenceValue(t, nil, testFile{path: "/srv/"})
+	unscoped.Environment.Class.Layer = nil
+	m = signFiles(t, []string{bash.path, "/usr/bin/other", "/opt/", "/srv/"},
+		fileReferenceValue(t, nil, bash), other, unscoped)
+	files, err = m.Files()
+	if err != nil || len(files) != 1 || files[bash.path].Path != bash.path {
+		t.Fatalf("Files with another layer = %v, %v; want only %s", files, err, bash.path)
+	}
+	folders, err = m.Folders()
+	if err != nil || len(folders) != 0 {
+		t.Fatalf("Folders with another layer = %q, %v; want none", folders, err)
 	}
 
 	for name, tc := range map[string][]testFile{
