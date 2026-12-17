@@ -47,9 +47,10 @@ var (
 	// ErrHostEKRefused: the host EK certificate does not chain to the
 	// tenant's EK anchors.
 	ErrHostEKRefused = errors.New("vtpm appraisal: host EK certificate refused")
-	// ErrHostIsVirtual: the host EK certificate carries the virtual TPM
-	// policy: the host is itself a virtual TPM.
-	ErrHostIsVirtual = errors.New("vtpm appraisal: host EK certificate is a virtual TPM's")
+	// ErrHostIsVirtual: the host EK or AK certificate carries the virtual
+	// TPM policy, or the stored host result has root class virtual: the
+	// host is itself a virtual TPM.
+	ErrHostIsVirtual = errors.New("vtpm appraisal: host is a virtual TPM")
 	// ErrHostEKNotOfHostAK: the host AK certificate's permanent identifier
 	// is not the host EK certificate's.
 	ErrHostEKNotOfHostAK = errors.New("vtpm appraisal: host EK certificate is not the host attestation key's")
