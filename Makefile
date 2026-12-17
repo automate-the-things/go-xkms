@@ -383,7 +383,11 @@ IMAGE_TAG = $(if $(XKMS_IMAGE_TAG),$(XKMS_IMAGE_TAG),latest)
 # The tag the devcontainer stack's xkms-server image carries, mirroring that
 # compose file's `${XKMS_IMAGE_TAG:-dev}` so lookups find what compose built.
 XKMS_SERVER_IMAGE = go-xkms-server:$(if $(XKMS_IMAGE_TAG),$(XKMS_IMAGE_TAG),dev)
-GOMODCACHE_HOST := $(shell go env GOMODCACHE 2>/dev/null || echo $(HOME)/go/pkg/mod)
+# GOTOOLCHAIN=local: the path is the same under any toolchain, and the
+# exported GOTOOLCHAIN (go.mod's version) would make this parse-time query
+# download that toolchain into the module cache when the host Go differs
+# (test/scripts/go-caches-env.test.sh: a parse writes no module cache).
+GOMODCACHE_HOST := $(shell GOTOOLCHAIN=local go env GOMODCACHE 2>/dev/null || echo $(HOME)/go/pkg/mod)
 ifneq ($(GOMODAUTH_GIT_CONFIG_COUNT),0)
 GITEA_MODULE_ENV := -e GOWORK=off \
                     -e GOPRIVATE='$(GOMODAUTH_GOPRIVATE)' \
