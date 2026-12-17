@@ -21,6 +21,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/dice"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
 
@@ -76,6 +77,12 @@ type TrustAnchors struct {
 
 	// DICE is the policy a "dice" leaf must meet beyond anchoring.
 	DICE DICEPolicy
+
+	// Formats is the attestation format registry the verifier dispatches
+	// through, read at each attestation: the server's start-up registry, so a
+	// format registered at run time is taken at once. Nil uses this
+	// package's formats (Formats).
+	Formats *format.Registry
 }
 
 // DeviceResolver looks up a DICE device's provisioning record (go-xkms#1441).
@@ -149,7 +156,8 @@ type DICEPolicy struct {
 }
 
 // TrustAnchorVerifier is the AttestationVerifier built from configured trust
-// anchors. It is safe for concurrent use: it is immutable after construction.
+// anchors. It is safe for concurrent use: its anchors are immutable after
+// construction, and its format registry is safe for concurrent use.
 type TrustAnchorVerifier struct {
 	tpmPool  *x509.CertPool
 	dicePool *x509.CertPool
@@ -161,9 +169,22 @@ type TrustAnchorVerifier struct {
 	devices DeviceResolver
 
 	dice DICEPolicy
+
+	// formats is the registry evidence is dispatched through; nil uses this
+	// package's formats.
+	formats *format.Registry
 }
 
-var _ AttestationVerifier = (*TrustAnchorVerifier)(nil)
+var (
+	_ AttestationVerifier = (*TrustAnchorVerifier)(nil)
+	_ FormatSource        = (*TrustAnchorVerifier)(nil)
+)
+
+// Formats returns the format registry the verifier dispatches through, or
+// nil when it uses this package's formats.
+func (v *TrustAnchorVerifier) Formats() *format.Registry {
+	return v.formats
+}
 
 // NewTrustAnchorVerifier returns a verifier for anchors. It returns
 // ErrNoTrustAnchors when no TPM root, no DICE root and no device registry is
@@ -173,7 +194,7 @@ func NewTrustAnchorVerifier(anchors TrustAnchors) (*TrustAnchorVerifier, error) 
 	if len(anchors.TPMRoots) == 0 && len(anchors.DICERoots) == 0 && anchors.Devices == nil {
 		return nil, ErrNoTrustAnchors
 	}
-	verifier := &TrustAnchorVerifier{devices: anchors.Devices, dice: anchors.DICE}
+	verifier := &TrustAnchorVerifier{devices: anchors.Devices, dice: anchors.DICE, formats: anchors.Formats}
 	tpmRoots, tpmPool, err := anchorSet(anchors.TPMRoots)
 	if err != nil {
 		return nil, err
