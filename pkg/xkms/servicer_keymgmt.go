@@ -168,11 +168,16 @@ func (s *XKMSService) GetPublicKey(ctx context.Context, req *transport.GetPublic
 // GetKey for a non-extractable key.
 func versionPublicKey(ctx context.Context, b Backend, attrs *types.KeyAttributes) (crypto.PublicKey, error) {
 	priv, err := b.GetKey(ctx, attrs)
+	// A cloud KMS provider returns no private key for a non-extractable key,
+	// which the composite backend reports as ErrPublicKeyExtraction: the
+	// public key is then read through the key's signer or decrypter, and a
+	// key neither reaches is still an error.
+	var noKey *ErrPublicKeyExtraction
+	if errors.As(err, &noKey) || (err == nil && priv == nil) {
+		return backendPublicKey(ctx, b, attrs)
+	}
 	if err != nil {
 		return nil, err
-	}
-	if priv == nil {
-		return backendPublicKey(ctx, b, attrs)
 	}
 	return publicKeyOf(priv)
 }

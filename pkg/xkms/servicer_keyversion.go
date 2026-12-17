@@ -15,6 +15,7 @@ package xkms
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"slices"
 	"sort"
@@ -41,10 +42,18 @@ func (s *XKMSService) ListKeyVersions(ctx context.Context, req *transport.ListKe
 	if err != nil {
 		return nil, err
 	}
+	// The key's own status governs every version: Verify refuses all of a
+	// revoked or disabled key's versions, so a verifier building its trust
+	// set from this listing must see that status too.
+	policy, err := s.loadPolicyRecord(ctx, k)
+	if err != nil {
+		return nil, err
+	}
 
 	resp := &transport.ListKeyVersionsResponse{
 		KeyID:          k.keyID,
 		Backend:        k.backendName,
+		KeyStatus:      string(policy.EffectiveStatus()),
 		CurrentVersion: k.record.Current,
 		Versions:       make([]transport.KeyVersionInfo, 0, len(k.record.Versions)),
 	}
@@ -58,10 +67,30 @@ func (s *XKMSService) ListKeyVersions(ctx context.Context, req *transport.ListKe
 		}
 		if attrs, ok := k.present[v.Number]; ok && v.State != keyversion.StateRetired {
 			info.PublicKeyPEM = publicKeyPEMOf(ctx, k.backend, attrs)
+			info.SignatureAlgorithm = signatureSchemeName(attrs.SignatureAlgorithm)
 		}
 		resp.Versions = append(resp.Versions, info)
 	}
 	return resp, nil
+}
+
+// signatureSchemeName returns the cryptographic agility name of a key's
+// recorded signing scheme (types.SignatureAlgorithmName), or "" when the key
+// records none and its signer takes the scheme per operation.
+func signatureSchemeName(alg x509.SignatureAlgorithm) string {
+	switch alg {
+	case x509.UnknownSignatureAlgorithm:
+		return ""
+	case x509.SHA256WithRSAPSS:
+		return string(types.SigSHA256WithRSAPSS)
+	case x509.SHA384WithRSAPSS:
+		return string(types.SigSHA384WithRSAPSS)
+	case x509.SHA512WithRSAPSS:
+		return string(types.SigSHA512WithRSAPSS)
+	}
+	// Every other x509 name ("SHA256-RSA", "ECDSA-SHA384", "Ed25519") is
+	// spelled as the agility name is.
+	return alg.String()
 }
 
 // EnableKeyVersion enables a disabled version of a key, so operations may
