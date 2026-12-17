@@ -513,6 +513,9 @@ func KeyCommands() []CommandDefinition {
 		if slices.Contains(importCeremonySteps, cmds[i].Name) {
 			cmds[i] = limitToServer(cmds[i], ReasonEmbeddedImportCeremony)
 		}
+		if cmds[i].Name == "key-delete" {
+			cmds[i] = limitToServer(cmds[i], ReasonEmbeddedNoKeyPolicies)
+		}
 	}
 	return cmds
 }
