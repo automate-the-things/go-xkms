@@ -322,6 +322,10 @@ func (a *Appraiser) hostResult(ctx context.Context, ev *Evidence, now time.Time)
 	if !result.Verified {
 		return nil, ErrHostNotVerified
 	}
+	// A host whose own appraisal found it virtual cannot root a vm layer.
+	if result.RootClass == claims.RootVirtual {
+		return nil, ErrHostIsVirtual
+	}
 	for _, step := range []struct {
 		name string
 		err  error
@@ -390,7 +394,7 @@ func checkHostEK(ev *Evidence, roots *x509.CertPool, now time.Time) error {
 	if err := evidence.VerifyEKCertificate(ev.HostEKCertificate, ev.HostEKChain, evidence.EKCertificateOptions{Roots: roots, Now: now}); err != nil {
 		return fmt.Errorf("%w: %v", ErrHostEKRefused, err)
 	}
-	if evidence.HasVirtualTPMPolicy(ev.HostEKCertificate) {
+	if evidence.HasVirtualTPMPolicy(ev.HostEKCertificate) || evidence.HasVirtualTPMPolicy(ev.HostAKCertificate) {
 		return ErrHostIsVirtual
 	}
 	return ofEK(ev.HostAKCertificate, ev.HostEKCertificate, ErrHostEKNotOfHostAK)
