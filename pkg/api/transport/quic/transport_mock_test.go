@@ -92,7 +92,10 @@ func mockHandler() http.Handler {
 		case strings.HasSuffix(path, "/export-material"):
 			respond(transport.ExportKeyMaterialResponse{KeyMaterial: []byte("raw"), KeyType: "aes256"})
 		case strings.HasSuffix(path, "/export"):
-			respond(transport.ExportKeyResponse{KeyID: "key-1", WrappedKeyMaterial: []byte("wrapped")})
+			respond(wire.ExportKeyResponse{
+				KeyID: "key-1", WrappedKey: []byte("wrapped"), Algorithm: "RSA_AES_KEY_WRAP_SHA_256",
+				ImportToken: []byte("export-token"), Metadata: map[string]string{"hash_function": "sha256"},
+			})
 		case strings.Contains(path, "/keys/copy"):
 			respond(transport.CopyKeyResponse{Success: true, KeyID: "dest-key"})
 		case strings.Contains(path, "/keys/derive-ecdh"):
@@ -581,7 +584,12 @@ func TestExportKey_MockConnected(t *testing.T) {
 	defer cleanup()
 	resp, err := tr.ExportKey(context.Background(), &transport.ExportKeyRequest{KeyID: "key-1", Backend: "software"})
 	require.NoError(t, err)
-	assert.NotEmpty(t, resp.WrappedKeyMaterial)
+	// The handler names the ciphertext "wrapped_key"; every field of its
+	// answer reaches the transport response (go-xkms#3282).
+	assert.Equal(t, []byte("wrapped"), resp.WrappedKeyMaterial)
+	assert.Equal(t, "RSA_AES_KEY_WRAP_SHA_256", resp.Algorithm)
+	assert.Equal(t, []byte("export-token"), resp.ImportToken)
+	assert.Equal(t, map[string]string{"hash_function": "sha256"}, resp.Metadata)
 }
 
 func TestCopyKey_MockConnected(t *testing.T) {

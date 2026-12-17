@@ -979,12 +979,14 @@ func (t *Transport) ExportKey(ctx context.Context, req *transport.ExportKeyReque
 		return nil, err
 	}
 
-	var resp transport.ExportKeyResponse
+	// The body names the ciphertext "wrapped_key"; map it explicitly
+	// (go-xkms#3282).
+	var resp wire.ExportKeyResponse
 	if err := json.Unmarshal(data, &resp); err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to parse response", Err: err}
 	}
 
-	return &resp, nil
+	return resp.Transport(), nil
 }
 
 // RotateKey rotates a key.
