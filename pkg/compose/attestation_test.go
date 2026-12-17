@@ -43,7 +43,6 @@ func TestBuild_WiresTheAttestationAppraiser(t *testing.T) {
 	require.Empty(t, listed.Endorsements)
 }
 
-
 // An appraiser that cannot read the platform trust-root store cannot tell
 // whether a root was withdrawn: when the trust-root store fails to build,
 // the composition leaves the appraiser off rather than serving one that

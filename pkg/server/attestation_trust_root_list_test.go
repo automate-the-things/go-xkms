@@ -119,7 +119,6 @@ func TestServer_AppraisalHonoursSignedTrustRootList(t *testing.T) {
 	assert.Equal(t, []truststore.RootListPosition{pos}, after.TrustRootLists)
 }
 
-
 // The appraiser resolves the service's trust-root store on each appraisal:
 // a store wired in place of the first one is the store a withdrawal is read
 // from, so a root removed from the active store chains no attestation key.

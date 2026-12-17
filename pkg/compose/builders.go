@@ -15,6 +15,7 @@ package compose
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"log/slog"
 	"time"
@@ -153,13 +154,23 @@ func BuildDeviceRegistry(daos *qrdbsdk.DAOFactory) (*devicereg.Registry, error) 
 // issuer, when non-nil, signs the per-layer attestation results each
 // appraisal issues; nil issues none. Every result is kept in the same
 // database under its own identifier, and the latest result of each
-// attestation key is recorded beside it (appraisal.Results). roots, when
-// non-nil, is the platform trust-root store (the store the trust-root verbs
-// and signed root lists act on): a root it quarantines, removes or a signed
-// list withdraws chains no attestation key, and each appraisal reports the
-// list positions it judged by (docs/SPEC.md trust-root-list-sync). nil
-// consults no platform store.
-func BuildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, issuer appraisal.ResultIssuer, roots truststore.PlatformRootLister) (*appraisal.Appraiser, error) {
+// attestation key is recorded beside it (appraisal.Results). The platform
+// trust-root store svc serves (SetTrustRootStore), the store the trust-root
+// verbs and signed root lists act on, is resolved on each appraisal: a root
+// it quarantines, removes or a signed list withdraws chains no attestation
+// key, a store wired in place of another is the one read, and each
+// appraisal reports the list positions it judged by (docs/SPEC.md
+// trust-root-list-sync). While svc serves no trust-root store the appraiser
+// consults none.
+func BuildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, issuer appraisal.ResultIssuer) (*appraisal.Appraiser, error) {
+	return buildAttestationAppraiser(daos, svc, issuer, nil)
+}
+
+// buildAttestationAppraiser is BuildAttestationAppraiser whose appraiser
+// reads composed while svc serves no trust-root store: Build passes the
+// store it composed, so its appraiser judges by that store before Wire
+// hands it to svc.
+func buildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, issuer appraisal.ResultIssuer, composed *truststore.DAOStore) (*appraisal.Appraiser, error) {
 	if daos == nil {
 		return nil, &NilDependencyError{Feature: FeatureAttestationAppraisal, Dependency: "DAO factory"}
 	}
@@ -182,14 +193,60 @@ func BuildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, 
 	if issuer != nil {
 		opts = append(opts, appraisal.WithResultIssuer(issuer))
 	}
-	if roots != nil {
-		opts = append(opts, appraisal.WithPlatformRoots(roots))
+	if svc != nil || composed != nil {
+		opts = append(opts, appraisal.WithPlatformRoots(activeTrustRoots{svc: svc, composed: composed}))
 	}
 	appraiser, err := appraisal.NewAppraiser(store, opts...)
 	if err != nil {
 		return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
 	}
 	return appraiser, nil
+}
+
+// activeTrustRoots is the platform trust-root store an appraisal judges by,
+// resolved on each read: the store svc serves, else composed. A store wired
+// into svc in place of another is read from the next appraisal on; with
+// neither, no root is withdrawn.
+type activeTrustRoots struct {
+	svc      *xkms.XKMSService
+	composed *truststore.DAOStore
+}
+
+func (r activeTrustRoots) store() *truststore.DAOStore {
+	if r.svc != nil {
+		if store := r.svc.TrustRootStore(); store != nil {
+			return store
+		}
+	}
+	return r.composed
+}
+
+// CertificatesByPurpose returns the active store's roots of purpose.
+func (r activeTrustRoots) CertificatesByPurpose(purpose truststore.CertPurpose) ([]*x509.Certificate, error) {
+	store := r.store()
+	if store == nil {
+		return nil, nil
+	}
+	return store.CertificatesByPurpose(purpose)
+}
+
+// RemovedFingerprints returns the active store's removed fingerprints.
+func (r activeTrustRoots) RemovedFingerprints() ([]string, error) {
+	store := r.store()
+	if store == nil {
+		return nil, nil
+	}
+	return store.RemovedFingerprints()
+}
+
+// PlatformRootSnapshot reads the active store once, so one appraisal judges
+// by one store.
+func (r activeTrustRoots) PlatformRootSnapshot() (truststore.PlatformRootSnapshot, error) {
+	store := r.store()
+	if store == nil {
+		return truststore.PlatformRootSnapshot{}, nil
+	}
+	return store.PlatformRootSnapshot()
 }
 
 // BuildTenantPasswordManager builds the per-tenant Password Manager routing:
