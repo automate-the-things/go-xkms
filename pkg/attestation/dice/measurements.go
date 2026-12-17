@@ -126,6 +126,25 @@ func mustMeasurementsEncMode(opts cbor.EncOptions) cbor.EncMode {
 // measurements claim (273) value, and refuses, with ErrMeasurementsShape, a
 // claim that is not the shape.
 func ApplicationEvidence(measurements []byte) ([]byte, error) {
+	coswid, err := measurementsCoSWID(measurements)
+	if err != nil {
+		return nil, err
+	}
+	file, err := evidenceFile(coswid)
+	if err != nil {
+		return nil, err
+	}
+	if err := producerFields(coswid); err != nil {
+		return nil, err
+	}
+	return fileEvidence(file)
+}
+
+// measurementsCoSWID reads the one evidence CoSWID out of a measurements claim
+// (273) value: a list of one [258, bstr .cbor concise-swid-tag] pair, the
+// claim and the CoSWID each in core deterministic encoding. The CoSWID is
+// returned as its raw fields, unchecked.
+func measurementsCoSWID(measurements []byte) (map[int64]cbor.RawMessage, error) {
 	if err := deterministic(measurements, "the claim"); err != nil {
 		return nil, err
 	}
@@ -150,14 +169,7 @@ func ApplicationEvidence(measurements []byte) ([]byte, error) {
 	if err := measurementsDecMode.Unmarshal(format.ContentFormat, &coswid); err != nil {
 		return nil, measurementsShapeError("the payload is not an untagged CoSWID", err)
 	}
-	file, err := evidenceFile(coswid)
-	if err != nil {
-		return nil, err
-	}
-	if err := producerFields(coswid); err != nil {
-		return nil, err
-	}
-	return fileEvidence(file)
+	return coswid, nil
 }
 
 // deterministic refuses data that is not one CBOR item in core deterministic
