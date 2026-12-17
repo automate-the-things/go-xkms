@@ -37,7 +37,6 @@ func refuseReservedKey(ref string) error {
 	return nil
 }
 
-
 // refuseReservedDestination refuses attrs when they name a reserved key as
 // the destination of a key creation -- generate, import, unwrap or copy --
 // so no caller creates a key under a name the node keeps for itself.

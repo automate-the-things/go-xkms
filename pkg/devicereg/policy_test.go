@@ -297,7 +297,6 @@ func TestPolicyStoreFailures(t *testing.T) {
 	}
 }
 
-
 // TestDecodeStatementStrict holds that a statement is one JSON value and
 // nothing after it, with a policy present, not null, and valid.
 func TestDecodeStatementStrict(t *testing.T) {
