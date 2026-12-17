@@ -16,6 +16,7 @@ package wrapping
 import (
 	"crypto/rand"
 	"crypto/rsa"
+	"math/big"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -30,8 +31,10 @@ import (
 // RSA floor: both RSA-OAEP families refuse it with types.ValidateRSAKeySize's
 // own error, and a key at the floor is accepted (go-xkms#2509).
 func TestWrapRSA_RefusesWrappingKeyBelowMinimum(t *testing.T) {
-	weak, err := rsa.GenerateKey(rand.Reader, 1024)
-	require.NoError(t, err)
+	// Only the public modulus's length matters to the refusal, so the weak
+	// key is a fixed 1024-bit public value: crypto/rsa refuses to generate a
+	// 1024-bit key under GODEBUG=fips140=only.
+	weak := &rsa.PrivateKey{PublicKey: *publicKeyOfBits(1024)}
 	floor, err := rsa.GenerateKey(rand.Reader, types.RSAKeySize2048)
 	require.NoError(t, err)
 
@@ -59,5 +62,47 @@ func TestWrapRSA_RefusesWrappingKeyBelowMinimum(t *testing.T) {
 			require.NoError(t, err)
 			assert.NotEmpty(t, wrapped)
 		})
+	}
+}
+
+
+// publicKeyOfBits returns an RSA public value whose modulus is exactly bits
+// long. It is not a usable key; it stands in for one where only the size of
+// the modulus is checked.
+func publicKeyOfBits(bits int) *rsa.PublicKey {
+	n := new(big.Int).Lsh(big.NewInt(1), uint(bits-1))
+	n.Or(n, big.NewInt(1))
+	return &rsa.PublicKey{N: n, E: 65537}
+}
+
+// TestWrapRSA_RefusesWrappingKeyWithoutModulus proves both RSA-OAEP helpers
+// refuse a public key with a nil or zero modulus with an error, never a
+// panic, and return no ciphertext.
+func TestWrapRSA_RefusesWrappingKeyWithoutModulus(t *testing.T) {
+	material := make([]byte, 32)
+	keys := map[string]*rsa.PublicKey{
+		"nil modulus":  {E: 65537},
+		"zero modulus": {N: new(big.Int), E: 65537},
+	}
+	wraps := map[string]func(*rsa.PublicKey) ([]byte, error){
+		"RSAES_OAEP_SHA_256": func(pub *rsa.PublicKey) ([]byte, error) {
+			return WrapRSAOAEP(material, pub, backend.WrappingAlgorithmRSAES_OAEP_SHA_256)
+		},
+		"RSA_AES_KEY_WRAP_SHA_256": func(pub *rsa.PublicKey) ([]byte, error) {
+			return WrapRSAAES(material, pub, backend.WrappingAlgorithmRSA_AES_KEY_WRAP_SHA_256)
+		},
+	}
+	for keyName, pub := range keys {
+		for wrapName, wrap := range wraps {
+			t.Run(keyName+"/"+wrapName, func(t *testing.T) {
+				var wrapped []byte
+				var err error
+				require.NotPanics(t, func() { wrapped, err = wrap(pub) })
+				var sizeErr *types.RSAKeySizeError
+				require.ErrorAs(t, err, &sizeErr)
+				assert.Equal(t, 0, sizeErr.Requested)
+				assert.Nil(t, wrapped)
+			})
+		}
 	}
 }

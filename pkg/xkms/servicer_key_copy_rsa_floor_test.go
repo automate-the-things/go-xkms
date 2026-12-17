@@ -15,10 +15,15 @@ package xkms
 
 import (
 	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
 	"errors"
+	"io"
+	"math/big"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -28,39 +33,55 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
-// copyRSASourceWithUnknownSize sets up a source backend holding an RSA key of
-// the given modulus whose stored attributes carry a size of 0, the way
-// several backends list a key whose size they do not record, and returns the
-// service and the destination provider.
-func copyRSASourceWithUnknownSize(t *testing.T, bits int) (*XKMSService, *boostIEKeyProvider) {
+// publicOnlySigner is a source key whose backend reports pub as its public
+// key. It signs nothing: CopyKey's size check only reads Public().
+type publicOnlySigner struct{ pub crypto.PublicKey }
+
+func (s publicOnlySigner) Public() crypto.PublicKey { return s.pub }
+func (s publicOnlySigner) Sign(io.Reader, []byte, crypto.SignerOpts) ([]byte, error) {
+	return nil, errors.New("publicOnlySigner does not sign")
+}
+
+// rsaPublicOfBits returns an RSA public value whose modulus is exactly bits
+// long. It is not a usable key; it stands in for one where only the size of
+// the modulus is checked, so the weak-key cases need no rsa.GenerateKey,
+// which refuses a 1024-bit key under GODEBUG=fips140=only.
+func rsaPublicOfBits(bits int) *rsa.PublicKey {
+	n := new(big.Int).Lsh(big.NewInt(1), uint(bits-1))
+	n.Or(n, big.NewInt(1))
+	return &rsa.PublicKey{N: n, E: 65537}
+}
+
+// copyRSASource sets up a source backend holding key under "rsa-key", listed
+// as an RSA key of listedBits (0: the listing carries no size), and returns
+// the service and the destination provider.
+func copyRSASource(t *testing.T, key crypto.PrivateKey, listedBits int) (*XKMSService, *boostIEKeyProvider) {
 	t.Helper()
 	Reset()
 	t.Cleanup(Reset)
 
 	srcKP := newBoostIEKeyProvider()
-	srcStore := newMockKeyStore("hw-source")
+	srcStore := newMockKeyStore("pkcs11")
 	srcStore.backend = srcKP
 
 	dstKP := newBoostIEKeyProvider()
-	dstStore := newMockKeyStore("software-dest")
+	dstStore := newMockKeyStore("software")
 	dstStore.backend = dstKP
 
 	require.NoError(t, Initialize(&ServiceConfig{
 		Backends: map[string]Backend{
-			"hw-source":     srcStore,
-			"software-dest": dstStore,
+			"pkcs11":     srcStore,
+			"software": dstStore,
 		},
-		DefaultBackend: "software-dest",
+		DefaultBackend: "software",
 	}))
 	svc, err := Get()
 	require.NoError(t, err)
 
-	key, err := rsa.GenerateKey(rand.Reader, bits)
-	require.NoError(t, err)
 	attrs := &types.KeyAttributes{
 		CN:            "rsa-key",
 		KeyAlgorithm:  x509.RSA,
-		RSAAttributes: &types.RSAAttributes{KeySize: 0},
+		RSAAttributes: &types.RSAAttributes{KeySize: listedBits},
 		Exportable:    true,
 	}
 	srcStore.keys[attrs.CN] = key
@@ -70,6 +91,41 @@ func copyRSASourceWithUnknownSize(t *testing.T, bits int) (*XKMSService, *boostI
 	return svc, dstKP
 }
 
+// copyRSASourceWithUnknownSize sets up a source RSA key of the given modulus
+// whose stored attributes carry a size of 0, the way several backends list a
+// key whose size they do not record.
+func copyRSASourceWithUnknownSize(t *testing.T, bits int) (*XKMSService, *boostIEKeyProvider) {
+	t.Helper()
+	if bits < types.RSAKeySize2048 {
+		return copyRSASource(t, publicOnlySigner{pub: rsaPublicOfBits(bits)}, 0)
+	}
+	key, err := rsa.GenerateKey(rand.Reader, bits)
+	require.NoError(t, err)
+	return copyRSASource(t, key, 0)
+}
+
+func copyRSAKeyRequest() *transport.CopyKeyRequest {
+	return &transport.CopyKeyRequest{
+		SourceBackend: "pkcs11",
+		SourceKeyID:   "rsa-key",
+		DestBackend:   "software",
+		DestKeyID:     "rsa-key-copy",
+	}
+}
+
+// requireRSASizeRefusal asserts err is a client-facing validation error that
+// still carries the typed RSA size error naming bits.
+func requireRSASizeRefusal(t *testing.T, err error, bits int) {
+	t.Helper()
+	require.Error(t, err)
+	var validation *ErrValidation
+	require.ErrorAs(t, err, &validation, "unexpected error: %v", err)
+	assert.True(t, errors.Is(err, ErrInvalidKeyAttributes))
+	var sizeErr *types.RSAKeySizeError
+	require.ErrorAs(t, err, &sizeErr, "the typed RSA size error must stay in the chain: %v", err)
+	assert.Equal(t, bits, sizeErr.Requested)
+}
+
 // TestCopyKeyRefusesSubFloorRSASourceWithUnknownSize proves CopyKey checks
 // the source key's real RSA modulus when its stored size is 0: a 1024-bit key
 // listed without a size is refused like one listed as 1024 bits, before the
@@ -77,36 +133,138 @@ func copyRSASourceWithUnknownSize(t *testing.T, bits int) (*XKMSService, *boostI
 func TestCopyKeyRefusesSubFloorRSASourceWithUnknownSize(t *testing.T) {
 	svc, dstKP := copyRSASourceWithUnknownSize(t, 1024)
 
-	_, err := svc.CopyKey(context.Background(), &transport.CopyKeyRequest{
-		SourceBackend: "hw-source",
-		SourceKeyID:   "rsa-key",
-		DestBackend:   "software-dest",
-		DestKeyID:     "rsa-key-copy",
-	})
-	require.Error(t, err)
-	var validation *ErrValidation
-	require.ErrorAs(t, err, &validation, "unexpected error: %v", err)
-	assert.True(t, errors.Is(err, ErrInvalidKeyAttributes))
+	_, err := svc.CopyKey(context.Background(), copyRSAKeyRequest())
+	requireRSASizeRefusal(t, err, 1024)
 
 	_, imported := dstKP.importedKeys["rsa-key-copy"]
 	assert.False(t, imported,
 		"the destination must never receive an import of a source key below the RSA floor")
 }
 
+// TestCopyKeyRefusesSubFloorRSASourceListedAtDefault proves a listed size is
+// not taken as the measured one: the software backend lists every RSA key as
+// 2048 bits, so a 1024-bit key listed that way is still refused.
+func TestCopyKeyRefusesSubFloorRSASourceListedAtDefault(t *testing.T) {
+	svc, dstKP := copyRSASource(t, publicOnlySigner{pub: rsaPublicOfBits(1024)}, types.RSAKeySize2048)
+
+	_, err := svc.CopyKey(context.Background(), copyRSAKeyRequest())
+	requireRSASizeRefusal(t, err, 1024)
+	assert.Empty(t, dstKP.importedKeys)
+}
+
 // TestCopyKeyAcceptsFloorRSASourceWithUnknownSize proves a source at the RSA
-// floor whose stored size is 0 is copied.
+// floor whose stored size is 0 is copied, and the destination is told the
+// measured size rather than the 0 the listing carried.
 func TestCopyKeyAcceptsFloorRSASourceWithUnknownSize(t *testing.T) {
 	svc, dstKP := copyRSASourceWithUnknownSize(t, types.RSAKeySize2048)
 
-	resp, err := svc.CopyKey(context.Background(), &transport.CopyKeyRequest{
-		SourceBackend: "hw-source",
-		SourceKeyID:   "rsa-key",
-		DestBackend:   "software-dest",
-		DestKeyID:     "rsa-key-copy",
-	})
+	resp, err := svc.CopyKey(context.Background(), copyRSAKeyRequest())
 	require.NoError(t, err)
 	assert.True(t, resp.Success)
 
 	_, imported := dstKP.importedKeys["rsa-key-copy"]
 	assert.True(t, imported, "the destination must receive the copy")
+	dstAttrs := dstKP.keyAttrs["rsa-key-copy"]
+	require.NotNil(t, dstAttrs)
+	require.NotNil(t, dstAttrs.RSAAttributes)
+	assert.Equal(t, types.RSAKeySize2048, dstAttrs.RSAAttributes.KeySize,
+		"the destination attributes must carry the measured size")
+}
+
+// TestCopyKeyRefusesRSASourceWithoutUsableRSAPublicKey proves a source listed
+// as RSA whose backend reports no usable RSA public key is refused with an
+// error, never a panic, before the destination is asked for import
+// parameters.
+func TestCopyKeyRefusesRSASourceWithoutUsableRSAPublicKey(t *testing.T) {
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	cases := map[string]crypto.PublicKey{
+		"nil public key":         nil,
+		"non-RSA public key":     &ecKey.PublicKey,
+		"typed nil RSA key":      (*rsa.PublicKey)(nil),
+		"RSA key without modulus": &rsa.PublicKey{E: 65537},
+	}
+	negotiated := errors.New("destination import parameters were requested")
+	for name, pub := range cases {
+		t.Run(name, func(t *testing.T) {
+			svc, dstKP := copyRSASource(t, publicOnlySigner{pub: pub}, 0)
+			dstKP.getParamsErr = negotiated
+
+			var err error
+			require.NotPanics(t, func() {
+				_, err = svc.CopyKey(context.Background(), copyRSAKeyRequest())
+			})
+			require.Error(t, err)
+			assert.NotErrorIs(t, err, negotiated, "the copy must stop before destination negotiation")
+			assert.True(t, errors.Is(err, ErrInvalidKeyAttributes), "unexpected error: %v", err)
+			assert.Empty(t, dstKP.importedKeys)
+		})
+	}
+}
+
+// TestCopyKeyByKIDRefusesSubFloorRSASource proves the package-level key-ID
+// CopyKey applies the same source check as the service method.
+func TestCopyKeyByKIDRefusesSubFloorRSASource(t *testing.T) {
+	_, dstKP := copyRSASource(t, publicOnlySigner{pub: rsaPublicOfBits(1024)}, types.RSAKeySize2048)
+
+	err := CopyKey(context.Background(), "pkcs11:::rsa-key", "software", nil)
+	requireRSASizeRefusal(t, err, 1024)
+	assert.Empty(t, dstKP.importedKeys)
+}
+
+// TestCopyKeyByKIDCarriesMeasuredSize proves the package-level key-ID CopyKey
+// gives the destination the measured size of a source listed without one.
+func TestCopyKeyByKIDCarriesMeasuredSize(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, types.RSAKeySize2048)
+	require.NoError(t, err)
+	_, dstKP := copyRSASource(t, key, 0)
+
+	require.NoError(t, CopyKey(context.Background(), "pkcs11:::rsa-key", "software", nil))
+	dstAttrs := dstKP.keyAttrs["rsa-key"]
+	require.NotNil(t, dstAttrs)
+	require.NotNil(t, dstAttrs.RSAAttributes)
+	assert.Equal(t, types.RSAKeySize2048, dstAttrs.RSAAttributes.KeySize)
+}
+
+
+// TestWrapKeyByIDRefusesOutOfRangeRSAWrappingKey proves the WrapKeyByID
+// RSA-OAEP path (which the PKCS#11 module's C_WrapKey reaches) measures the
+// stored wrapping key's modulus: a key below the floor, or one with no
+// modulus, is refused with the typed size error inside a validation error,
+// never a panic, and no ciphertext is produced.
+func TestWrapKeyByIDRefusesOutOfRangeRSAWrappingKey(t *testing.T) {
+	cases := map[string]struct {
+		pub  *rsa.PublicKey
+		bits int
+	}{
+		"1024-bit modulus": {rsaPublicOfBits(1024), 1024},
+		"8192-bit modulus": {rsaPublicOfBits(8192), 8192},
+		"nil modulus":      {&rsa.PublicKey{E: 65537}, 0},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			store := newMockKeyStore("pkcs11")
+			attrs := &types.KeyAttributes{CN: "kek", KeyAlgorithm: x509.RSA}
+			store.keys[attrs.CN] = publicOnlySigner{pub: tc.pub}
+
+			var wrapped []byte
+			var err error
+			require.NotPanics(t, func() {
+				wrapped, err = wrapRSAOAEP(context.Background(), store, attrs, crypto.SHA256, nil, make([]byte, 32))
+			})
+			requireRSASizeRefusal(t, err, tc.bits)
+			assert.Nil(t, wrapped)
+		})
+	}
+
+	t.Run("typed nil RSA key", func(t *testing.T) {
+		store := newMockKeyStore("pkcs11")
+		attrs := &types.KeyAttributes{CN: "kek", KeyAlgorithm: x509.RSA}
+		store.keys[attrs.CN] = publicOnlySigner{pub: (*rsa.PublicKey)(nil)}
+		var err error
+		require.NotPanics(t, func() {
+			_, err = wrapRSAOAEP(context.Background(), store, attrs, crypto.SHA256, nil, make([]byte, 32))
+		})
+		assert.ErrorIs(t, err, ErrInvalidKeyType)
+	})
 }
