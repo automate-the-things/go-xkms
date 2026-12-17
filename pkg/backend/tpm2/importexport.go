@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math/big"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
@@ -405,7 +406,22 @@ func checkDuplicateRSAKeySize(public *tpm2.TPMTPublic) error {
 	if err != nil {
 		return &errs.Detail{Err: ErrInvalidKeyAttributes, Detail: fmt.Sprintf("failed to read duplicated RSA parameters: %v", err)}
 	}
-	return types.ValidateRSAKeySize(int(detail.KeyBits))
+	unique, err := public.Unique.RSA()
+	if err != nil {
+		return &errs.Detail{Err: ErrInvalidKeyAttributes, Detail: fmt.Sprintf("failed to read duplicated RSA modulus: %v", err)}
+	}
+	// KeyBits and the modulus are separate fields of the caller's blob: the
+	// modulus is measured, and a declared size that disagrees with it is
+	// refused, so neither field alone decides what enters the TPM.
+	measured := new(big.Int).SetBytes(unique.Buffer).BitLen()
+	if err := types.ValidateRSAKeySize(measured); err != nil {
+		return err
+	}
+	if measured != int(detail.KeyBits) {
+		return &errs.Detail{Err: ErrInvalidKeyAttributes, Detail: fmt.Sprintf(
+			"duplicated RSA object declares %d bits but its modulus is %d bits", detail.KeyBits, measured)}
+	}
+	return nil
 }
 
 // loadAndUnseal loads an imported keyedhash object under the SRK and unseals it,
