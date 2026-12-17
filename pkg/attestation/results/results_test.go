@@ -422,6 +422,34 @@ func TestVM_NoHardwareLayer(t *testing.T) {
 	}
 }
 
+// A TPM hardware layer affirms its hardware claim only for an attestation
+// key whose root class the appraisal established from an EK certificate:
+// without one the claim is at most a warning.
+func TestResults_HardwareAffirmsOnlyWithRootClass(t *testing.T) {
+	iss, _ := newIssuer(t)
+	for _, tc := range []struct {
+		root claims.RootClass
+		want Value
+	}{
+		{"", ValueWarning},
+		{claims.RootPlatformRooted, ValueAffirming},
+		{claims.RootHardwareRooted, ValueAffirming},
+	} {
+		ar := tpmAppraisal()
+		ar.RootClass = tc.root
+		rs, err := iss.Results("acme", ar)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rs) == 0 || rs[0].Layer != LayerHardware {
+			t.Fatalf("root class %q: layers = %+v, want a hardware layer first", tc.root, rs)
+		}
+		if rs[0].TrustVector.Hardware != tc.want {
+			t.Fatalf("root class %q: hardware claim %d, want %d", tc.root, rs[0].TrustVector.Hardware, tc.want)
+		}
+	}
+}
+
 func TestVM_HostResultRequired(t *testing.T) {
 	iss, _ := newIssuer(t)
 	cases := map[string]func(*Result){
