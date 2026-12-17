@@ -225,8 +225,9 @@ func (b *Backend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wra
 	// already exists: one with no metadata record (created outside xkms) is
 	// the system tenant's or the tenant Config.LegacyTenantKeys assigns it
 	// to (go-xkms#3322).
-	if err := b.checkKeyOwner(ctx, attrs, true); err != nil {
-		return err
+	boundTenant, ownerErr := b.checkKeyOwner(ctx, attrs, true)
+	if ownerErr != nil {
+		return ownerErr
 	}
 
 	// Import the crypto key version
@@ -246,7 +247,7 @@ func (b *Backend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wra
 		"import_job":    importJobName,
 		"imported":      true,
 	}
-	bindTenant(metadata, attrs.TenantID)
+	bindTenant(metadata, boundTenant)
 
 	metadataBytes, err := json.Marshal(metadata)
 	if err != nil {
