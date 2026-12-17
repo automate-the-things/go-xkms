@@ -213,12 +213,29 @@ type Params struct {
 	// audit logging for the CA entirely (opt-in wiring) and is not itself a
 	// failure. Optional.
 	AuditLogger qrdbsdk.NodeAuditLogger
+	// IssuanceLog receives the cert-issued transparency log entry of every
+	// certificate the CA issues through SignCSR, IssueCertificate and
+	// IssueCertificateWithProfile (SPEC row transparency-log, #2661). The
+	// entry is written before the certificate is stored or returned; a
+	// failed append refuses the issuance (ErrIssuanceLogFailed). A CA with
+	// no IssuanceLog refuses every such issuance (ErrIssuanceLogRequired)
+	// unless UnloggedIssuance is set. Exclusive with UnloggedIssuance.
+	IssuanceLog IssuanceLog
+
+	// UnloggedIssuance is the explicit opt-out from the transparency log:
+	// the CA issues with no log entry. It exists for a node that has no
+	// verifiable-log service and for tests; the default (false) refuses
+	// to issue without a log. Exclusive with IssuanceLog. Optional.
+	UnloggedIssuance bool
 }
 
 // Validate checks that all required parameters are present.
 func (p *Params) Validate() error {
 	if p.Config == nil {
 		return ErrInvalidConfig
+	}
+	if err := validateIssuanceLog(p.IssuanceLog, p.UnloggedIssuance); err != nil {
+		return err
 	}
 	if err := p.Config.Validate(); err != nil {
 		return &errs.Detail{Err: ErrInvalidConfig, Detail: fmt.Sprintf("%v", err)}
@@ -351,6 +368,15 @@ type CA struct {
 	// auditLogger records CA lifecycle events (see Params.AuditLogger and
 	// pkg/ca/audit.go). nil disables audit logging for this CA instance.
 	auditLogger qrdbsdk.NodeAuditLogger
+
+	// issuanceLog receives the cert-issued entry of every issued
+	// certificate (see Params.IssuanceLog). nil with unloggedIssuance unset
+	// refuses issuance.
+	issuanceLog IssuanceLog
+
+	// unloggedIssuance is the explicit opt-out from the transparency log
+	// (see Params.UnloggedIssuance).
+	unloggedIssuance bool
 
 	// secondaryKeyErr records the error from the most recent
 	// initSecondaryKeys call during Init, or nil if every secondary key
@@ -603,6 +629,8 @@ func New(params *Params) (TrustedCA, error) {
 		revocationStore: params.RevocationStore,
 		revocations:     make(map[string]*RevocationInfo),
 		auditLogger:     params.AuditLogger,
+		issuanceLog:      params.IssuanceLog,
+		unloggedIssuance: params.UnloggedIssuance,
 	}
 
 	// Set up serial generator (use memory storage if not provided)
@@ -667,6 +695,20 @@ type MultiIdentityParams struct {
 	// AuditLogger records CA lifecycle events. See Params.AuditLogger.
 	// Optional.
 	AuditLogger qrdbsdk.NodeAuditLogger
+	// IssuanceLog receives the cert-issued transparency log entry of every
+	// certificate the CA issues through SignCSR, IssueCertificate and
+	// IssueCertificateWithProfile (SPEC row transparency-log, #2661). The
+	// entry is written before the certificate is stored or returned; a
+	// failed append refuses the issuance (ErrIssuanceLogFailed). A CA with
+	// no IssuanceLog refuses every such issuance (ErrIssuanceLogRequired)
+	// unless UnloggedIssuance is set. Exclusive with UnloggedIssuance.
+	IssuanceLog IssuanceLog
+
+	// UnloggedIssuance is the explicit opt-out from the transparency log:
+	// the CA issues with no log entry. It exists for a node that has no
+	// verifiable-log service and for tests; the default (false) refuses
+	// to issue without a log. Exclusive with IssuanceLog. Optional.
+	UnloggedIssuance bool
 }
 
 // NewFromMultiIdentityConfig creates a new CA from a MultiIdentityCAConfig.
@@ -757,6 +799,8 @@ func NewFromMultiIdentityConfig(mp *MultiIdentityParams) (TrustedCA, error) {
 		RequireKeyPassword: mp.Config.RequireKeyPassword,
 		ExpectedRootSPKI:   mp.Config.ExpectedRootSPKI,
 		AuditLogger:        mp.AuditLogger,
+		IssuanceLog:      mp.IssuanceLog,
+		UnloggedIssuance: mp.UnloggedIssuance,
 	})
 }
 
@@ -797,6 +841,9 @@ func NewHierarchicalCA(mp *MultiIdentityParams) (TrustedCA, error) {
 	if mp.RevocationStore == nil {
 		return nil, ErrRevocationStoreRequired
 	}
+	if err := validateIssuanceLog(mp.IssuanceLog, mp.UnloggedIssuance); err != nil {
+		return nil, err
+	}
 
 	config := mp.Config
 	config.RequireKeyPassword = mp.Config.RequireKeyPassword
@@ -824,6 +871,8 @@ func NewHierarchicalCA(mp *MultiIdentityParams) (TrustedCA, error) {
 		revocationStore: mp.RevocationStore,
 		revocations:     make(map[string]*RevocationInfo),
 		auditLogger:     mp.AuditLogger,
+		issuanceLog:      mp.IssuanceLog,
+		unloggedIssuance: mp.UnloggedIssuance,
 
 		identityKeystores: identityKeystores,
 	}
@@ -2779,6 +2828,12 @@ func (ca *CA) issueSignedSpec(
 		issuer.Identity = ca.config.IssuingIdentity()
 	}
 
+	// Nothing is signed on a CA that has no transparency log to write the
+	// certificate's entry to and has not opted out of logging (#2661).
+	if err := ca.checkIssuanceLog(); err != nil {
+		return nil, err
+	}
+
 	cert, err := issuer.Issue(rand.Reader, spec)
 	if err != nil {
 		return nil, err
@@ -2788,6 +2843,12 @@ func (ca *CA) issueSignedSpec(
 	// certificate, which shares its serial, is the one stored and recorded.
 	if precertificate {
 		return cert, nil
+	}
+
+	// The cert-issued entry is written before the certificate is stored or
+	// returned: a certificate whose entry could not be written is refused.
+	if err := ca.logIssued(ctx, cert, spec.Profile, tenantID); err != nil {
+		return nil, err
 	}
 
 	// Store the certificate. The store is keyed by Common Name, so a
