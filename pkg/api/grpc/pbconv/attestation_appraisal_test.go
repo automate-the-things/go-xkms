@@ -15,6 +15,7 @@ package pbconv
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
