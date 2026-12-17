@@ -21,11 +21,17 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"math/big"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	backendpkg "github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/certstore"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
 )
 
 // foreignCertWithSerial returns a self-signed certificate, from an issuer
@@ -64,4 +70,70 @@ func TestRevokeCert_KeepsImportedCertificateWithTheSameSerial(t *testing.T) {
 	stored, err := ca.certStore.GetCertificate(cn)
 	require.NoError(t, err, "the imported certificate must survive the cleanup")
 	assert.True(t, stored.Equal(imported))
+}
+
+// TestRevokeCert_DeletesEmptySubjectCertificateByThumbprint: a certificate
+// with an empty subject (the LAK certificate) is stored under its SPKI
+// thumbprint, and the cleanup finds and deletes it there (#3367).
+func TestRevokeCert_DeletesEmptySubjectCertificateByThumbprint(t *testing.T) {
+	ca := setupTestCA(t)
+	cert := foreignCertWithSerial(t, "", big.NewInt(424242))
+	key := certstore.CertificateKey(cert)
+	require.NotEmpty(t, key)
+	require.NoError(t, ca.certStore.StoreCertificate(cert))
+
+	require.NoError(t, ca.RevokeCert(context.Background(), cert, RevokeOptions{DeleteKeys: true}))
+
+	_, err := ca.certStore.GetCertificate(key)
+	assert.ErrorIs(t, err, certstore.ErrCertNotFound, "the revoked empty-subject certificate must be deleted")
+}
+
+// issuedKeyRecordWindowStore delays the first issued-key record write and
+// runs onRecord in that window, after issuance has published the
+// certificate and before it has recorded the key.
+type issuedKeyRecordWindowStore struct {
+	storage.Backend
+	once     sync.Once
+	onRecord func()
+}
+
+func (s *issuedKeyRecordWindowStore) Put(ctx context.Context, key string, value []byte) error {
+	if strings.HasPrefix(key, issuedKeyPrefix) {
+		s.once.Do(s.onRecord)
+	}
+	return s.Backend.Put(ctx, key, value)
+}
+
+// TestRevokeCert_WaitsForTheIssuedKeyRecord: a revocation of a certificate
+// retrieved between its publication and its key record reads the record
+// only once issuance has written it, and deletes the key (#3367).
+func TestRevokeCert_WaitsForTheIssuedKeyRecord(t *testing.T) {
+	ca := setupTestCA(t)
+	const cn = "record-window.example.com"
+	var (
+		wg        sync.WaitGroup
+		revokeErr error
+	)
+	ca.revocationStore = &issuedKeyRecordWindowStore{
+		Backend: ca.revocationStore,
+		onRecord: func() {
+			published, err := ca.certStore.GetCertificate(cn)
+			require.NoError(t, err)
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				revokeErr = ca.RevokeCert(context.Background(), published, RevokeOptions{DeleteKeys: true})
+			}()
+			// Give the revocation the window; a correct CA holds its
+			// record read off until the record is written.
+			time.Sleep(200 * time.Millisecond)
+		},
+	}
+
+	_, attrs := issueServerKeyedCert(t, ca, cn)
+	wg.Wait()
+	require.NoError(t, revokeErr)
+
+	_, err := ca.keyStore.Signer(context.Background(), attrs)
+	assert.ErrorIs(t, err, backendpkg.ErrKeyNotFound, "the revoked certificate's key must be deleted")
 }
