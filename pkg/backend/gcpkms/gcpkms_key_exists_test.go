@@ -49,6 +49,7 @@ func newKeyExistsTestBackend(t *testing.T) *Backend {
 		created[name] = true
 		return &kmspb.CryptoKey{
 			Name:    name,
+			Labels:  ownerLabels(nil, ""),
 			Purpose: req.CryptoKey.Purpose,
 			Primary: &kmspb.CryptoKeyVersion{
 				Name:      name + "/cryptoKeyVersions/1",

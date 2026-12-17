@@ -101,10 +101,9 @@ var (
 	ErrInvalidVersionName = errors.New("gcpkms: invalid crypto key version name")
 
 	// ErrKeyTenantMismatch is returned when a caller gets, signs with,
-	// rotates or deletes a key that belongs to another tenant (go-xkms#3322):
-	// the tenant its metadata record is bound to, or, for a key with no
-	// tenant recorded, the system tenant or the tenant
-	// Config.LegacyTenantKeys assigns it to. It does not satisfy
+	// rotates, imports into or deletes a key whose CryptoKey owner label names
+	// another tenant, or a key that carries no go-xkms labels, which is
+	// refused for every caller (go-xkms#3292, go-xkms#3322). It does not satisfy
 	// errors.Is(err, backend.ErrKeyNotFound): a get-or-create caller must
 	// not go on to create a key of a name another tenant holds.
 	ErrKeyTenantMismatch = errors.New("gcpkms: key belongs to another tenant")

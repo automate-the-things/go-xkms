@@ -30,7 +30,7 @@ import (
 // TestTenantCheck_SaveWritesNoRecord: Save never writes the metadata record
 // every tenant check trusts, for any caller.
 func TestTenantCheck_SaveWritesNoRecord(t *testing.T) {
-	b, _, config := tenantCheckBackend(t, nil)
+	b, _, config := tenantCheckBackend(t)
 	createTenantKey(t, b, "owned", "tenant-a")
 	before, err := storage.GetKey(context.Background(), config.KeyStorage, "owned")
 	if err != nil {
@@ -55,7 +55,7 @@ func TestTenantCheck_SaveWritesNoRecord(t *testing.T) {
 // TestTenantCheck_DeleteKeyKeepsTheRecordOnFailure: a DeleteKey whose destroy
 // fails leaves the key's record, so the key stays bound to its tenant.
 func TestTenantCheck_DeleteKeyKeepsTheRecordOnFailure(t *testing.T) {
-	b, client, config := tenantCheckBackend(t, nil)
+	b, client, config := tenantCheckBackend(t)
 	createTenantKey(t, b, "owned", "tenant-a")
 	client.DestroyCryptoKeyVersionFunc = func(ctx context.Context, req *kmspb.DestroyCryptoKeyVersionRequest, opts ...interface{}) (*kmspb.CryptoKeyVersion, error) {
 		return nil, errors.New("destroy failed")
@@ -66,72 +66,28 @@ func TestTenantCheck_DeleteKeyKeepsTheRecordOnFailure(t *testing.T) {
 	if !recordExists(t, config, "owned") {
 		t.Fatal("a failed DeleteKey removed the metadata record")
 	}
-	refusedEverywhere(t, b, tenantAttrs("owned", "tenant-b"), true)
+	refusedEverywhere(t, b, tenantAttrs("owned", "tenant-b"))
 }
 
-// TestTenantCheck_SystemImportKeepsTheAssignment: the system tenant's import
-// into a key Config.LegacyTenantKeys assigns to a tenant records that
-// tenant, so the assignment is not dropped.
-func TestTenantCheck_SystemImportKeepsTheAssignment(t *testing.T) {
-	b, client, config := tenantCheckBackend(t, map[string]string{"assigned": "tenant-a"})
-	client.ImportCryptoKeyVersionFunc = func(ctx context.Context, req *kmspb.ImportCryptoKeyVersionRequest, opts ...interface{}) (*kmspb.CryptoKeyVersion, error) {
-		return &kmspb.CryptoKeyVersion{
-			Name:      req.Parent + "/cryptoKeyVersions/2",
-			State:     kmspb.CryptoKeyVersion_ENABLED,
-			Algorithm: req.Algorithm,
-		}, nil
-	}
-	wrapped := &backend.WrappedKeyMaterial{
-		ImportToken: []byte("projects/test-project/locations/us-central1/keyRings/test-keyring/importJobs/job"),
-		Algorithm:   backend.WrappingAlgorithmRSAES_OAEP_SHA_256,
-		WrappedKey:  []byte{1},
-	}
-	if err := b.ImportKey(context.Background(), tenantAttrs("assigned", ""), wrapped); err != nil {
-		t.Fatalf("ImportKey(assigned) by the system tenant error = %v", err)
-	}
-	data, err := storage.GetKey(context.Background(), config.KeyStorage, "assigned")
+// TestListKeys_ByOwnerLabel: ListKeys lists a key under the tenant its
+// record names only when the CryptoKey's owner label agrees; a key whose
+// labels name another tenant, or that carries no label of ours, is left out.
+func TestListKeys_ByOwnerLabel(t *testing.T) {
+	ctx := context.Background()
+	b, client, config := tenantCheckBackend(t)
+	createTenantKey(t, b, "owned", "tenant-a")
+	createTenantKey(t, b, "system", "")
+	createTenantKey(t, b, "forged", "tenant-a")
+	record, err := json.Marshal(map[string]interface{}{"cn": "forged", "store_type": backend.STORE_GCPKMS, "tenant_id": "tenant-b", "tenant_bound": true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var record map[string]interface{}
-	if err := json.Unmarshal(data, &record); err != nil {
+	if err := storage.SaveKey(ctx, config.KeyStorage, "forged", record); err != nil {
 		t.Fatal(err)
 	}
-	if record[tenantIDField] != "tenant-a" {
-		t.Errorf("record of assigned names tenant %v, want tenant-a", record[tenantIDField])
-	}
-}
+	plantKey(b, client, "outside", nil)
 
-// TestTenantCheck_TenantBoundFalse: a record whose tenant_bound is not true
-// was not bound to a tenant; with no tenant_id it is the tenant
-// Config.LegacyTenantKeys assigns it to.
-func TestTenantCheck_TenantBoundFalse(t *testing.T) {
-	b, _, config := tenantCheckBackend(t, map[string]string{"assigned": "tenant-a"})
-	record, _ := json.Marshal(map[string]interface{}{"cn": "assigned", "store_type": backend.STORE_GCPKMS, "tenant_bound": false})
-	if err := storage.SaveKey(context.Background(), config.KeyStorage, "assigned", record); err != nil {
-		t.Fatal(err)
-	}
-	refusedEverywhere(t, b, tenantAttrs("assigned", "tenant-b"), true)
-	allowedEverywhere(t, b, tenantAttrs("assigned", "tenant-a"), true)
-}
-
-// TestListKeys_LegacyTenantKeys: a key with no tenant recorded (no record,
-// or a record written before keys were bound to their tenant) lists under
-// the tenant Config.LegacyTenantKeys assigns it to.
-func TestListKeys_LegacyTenantKeys(t *testing.T) {
-	b, client, config := tenantCheckBackend(t, map[string]string{"no-record": "tenant-a", "old-record": "tenant-a"})
-	record, _ := json.Marshal(map[string]interface{}{"cn": "old-record", "store_type": backend.STORE_GCPKMS})
-	if err := storage.SaveKey(context.Background(), config.KeyStorage, "old-record", record); err != nil {
-		t.Fatal(err)
-	}
-	client.ListCryptoKeysFunc = func(ctx context.Context, req *kmspb.ListCryptoKeysRequest, opts ...interface{}) ([]*kmspb.CryptoKey, error) {
-		var keys []*kmspb.CryptoKey
-		for _, cn := range []string{"no-record", "old-record", "outside"} {
-			keys = append(keys, &kmspb.CryptoKey{Name: config.KeyRingName() + "/cryptoKeys/" + cn, Purpose: kmspb.CryptoKey_ASYMMETRIC_SIGN})
-		}
-		return keys, nil
-	}
-	listed, err := b.ListKeys(context.Background())
+	listed, err := b.ListKeys(ctx)
 	if err != nil {
 		t.Fatalf("ListKeys() error = %v", err)
 	}
@@ -139,10 +95,15 @@ func TestListKeys_LegacyTenantKeys(t *testing.T) {
 	for _, attrs := range listed {
 		got[attrs.CN] = attrs.TenantID
 	}
-	want := map[string]string{"no-record": "tenant-a", "old-record": "tenant-a", "outside": ""}
+	want := map[string]string{"owned": "tenant-a", "system": ""}
 	for cn, tenant := range want {
 		if tenant2, ok := got[cn]; !ok || tenant2 != tenant {
 			t.Errorf("ListKeys listed %q under %q (listed %v), want %q", cn, tenant2, ok, tenant)
+		}
+	}
+	for _, cn := range []string{"forged", "outside"} {
+		if tenant, ok := got[cn]; ok {
+			t.Errorf("ListKeys listed %q under %q, want it left out", cn, tenant)
 		}
 	}
 }

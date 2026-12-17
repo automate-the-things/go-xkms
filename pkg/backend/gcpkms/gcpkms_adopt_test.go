@@ -31,10 +31,11 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// Row ca-continuity (#3061), slice 2: a Cloud KMS key outlives the metadata
-// record that names it. After the record is lost, AdoptKey finds the key by
-// its fixed name (the key ring and the CN), checks it is the key asked for,
-// and writes the record back without creating a key.
+// Row ca-continuity (#3061), slice 2, and go-xkms#3292: a Cloud KMS key
+// carries its owner in its labels, so it outlives the metadata record that
+// names it. AdoptKey brings a key made outside go-xkms (no labels of ours)
+// under it: it checks it is the key asked for, writes the owner labels and
+// the record, and creates no key.
 
 var _ types.KeyAdopter = (*Backend)(nil)
 
@@ -70,6 +71,17 @@ func adoptRSAAttrs(cn string) *types.KeyAttributes {
 	return &types.KeyAttributes{CN: cn, KeyType: backend.KEY_TYPE_SIGNING, StoreType: backend.STORE_GCPKMS, KeyAlgorithm: x509.RSA}
 }
 
+// plantExternalKey plants an RSA-2048 signing key made outside go-xkms,
+// with no labels of ours, named cn.
+func plantExternalKey(client *MockKMSClient, cn string) {
+	client.PutCryptoKey(&kmspb.CryptoKey{
+		Name:            "projects/test-project/locations/us-central1/keyRings/test-keyring/cryptoKeys/" + cn,
+		Purpose:         kmspb.CryptoKey_ASYMMETRIC_SIGN,
+		VersionTemplate: &kmspb.CryptoKeyVersionTemplate{Algorithm: kmspb.CryptoKeyVersion_RSA_SIGN_PKCS1_2048_SHA256},
+		Labels:          map[string]string{"team": "pki"},
+	})
+}
+
 func TestAdoptKey_AfterMetadataLoss(t *testing.T) {
 	ctx := context.Background()
 	client := newAdoptKMS()
@@ -79,19 +91,36 @@ func TestAdoptKey_AfterMetadataLoss(t *testing.T) {
 	signer, err := before.GenerateRSA(ctx, attrs)
 	require.NoError(t, err)
 
+	// The owner label is on the key: a wiped store loses nothing.
 	after := newAdoptBackend(t, client)
 	_, err = after.GetKey(ctx, attrs)
-	require.ErrorIs(t, err, backend.ErrKeyNotFound, "the wiped store has no record")
-
-	require.NoError(t, after.AdoptKey(ctx, attrs))
-	_, err = after.GetKey(ctx, attrs)
-	require.NoError(t, err, "AdoptKey writes the record back")
-	adopted, err := after.Signer(ctx, attrs)
+	require.NoError(t, err, "the key's labels name its owner")
+	kept, err := after.Signer(ctx, attrs)
 	require.NoError(t, err)
-	require.True(t, signer.Public().(interface{ Equal(x crypto.PublicKey) bool }).Equal(adopted.Public()), "the adopted key is the original key")
-	require.Len(t, client.keys, 1, "adoption creates no KMS key")
+	require.True(t, signer.Public().(interface{ Equal(x crypto.PublicKey) bool }).Equal(kept.Public()), "the key is the original key")
 
-	require.NoError(t, after.AdoptKey(ctx, attrs), "a key with a record needs no adoption")
+	// A key that carries our labels is never adopted again.
+	require.ErrorIs(t, after.AdoptKey(ctx, attrs), ErrKeyTenantMismatch)
+	require.Len(t, client.keys, 1, "adoption creates no KMS key")
+}
+
+func TestAdoptKey_ExternalKey(t *testing.T) {
+	ctx := context.Background()
+	client := newAdoptKMS()
+	attrs := adoptRSAAttrs("continuity-root")
+	plantExternalKey(client, attrs.CN)
+
+	b := newAdoptBackend(t, client)
+	_, err := b.GetKey(ctx, attrs)
+	require.ErrorIs(t, err, ErrKeyTenantMismatch, "a key without our labels is nobody's")
+
+	require.NoError(t, b.AdoptKey(ctx, attrs))
+	_, err = b.GetKey(ctx, attrs)
+	require.NoError(t, err, "AdoptKey writes the owner labels")
+	_, err = b.Signer(ctx, attrs)
+	require.NoError(t, err)
+	require.Len(t, client.keys, 1, "adoption creates no KMS key")
+	require.Equal(t, "pki", client.keys[b.cryptoKeyName(attrs.CN)].Labels["team"], "adoption keeps the key's other labels")
 }
 
 func TestAdoptKey_WrongAlgorithmRefused(t *testing.T) {
@@ -108,8 +137,7 @@ func TestAdoptKey_WrongAlgorithmRefused(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			client := newAdoptKMS()
-			_, err := newAdoptBackend(t, client).GenerateRSA(ctx, adoptRSAAttrs("continuity-root"))
-			require.NoError(t, err)
+			plantExternalKey(client, "continuity-root")
 			if tc.mutate != nil {
 				for _, k := range client.keys {
 					tc.mutate(k)
@@ -117,10 +145,11 @@ func TestAdoptKey_WrongAlgorithmRefused(t *testing.T) {
 			}
 
 			after := newAdoptBackend(t, client)
-			err = after.AdoptKey(ctx, tc.attrs)
+			err := after.AdoptKey(ctx, tc.attrs)
 			require.ErrorIs(t, err, ErrAdoptedKeyMismatch)
 			_, err = after.GetKey(ctx, tc.attrs)
-			require.ErrorIs(t, err, backend.ErrKeyNotFound, "a refused adoption writes no record")
+			require.ErrorIs(t, err, ErrKeyTenantMismatch, "a refused adoption writes no label")
+			require.False(t, recordExists(t, after.config, tc.attrs.CN), "a refused adoption writes no record")
 		})
 	}
 }

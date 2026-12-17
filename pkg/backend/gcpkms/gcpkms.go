@@ -21,13 +21,17 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"hash/crc32"
 	"io"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -49,6 +53,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/fieldmaskpb"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
@@ -61,6 +66,7 @@ import (
 type KMSClient interface {
 	CreateCryptoKey(ctx context.Context, req *kmspb.CreateCryptoKeyRequest, opts ...interface{}) (*kmspb.CryptoKey, error)
 	GetCryptoKey(ctx context.Context, req *kmspb.GetCryptoKeyRequest, opts ...interface{}) (*kmspb.CryptoKey, error)
+	UpdateCryptoKey(ctx context.Context, req *kmspb.UpdateCryptoKeyRequest, opts ...interface{}) (*kmspb.CryptoKey, error)
 	GetCryptoKeyVersion(ctx context.Context, req *kmspb.GetCryptoKeyVersionRequest, opts ...interface{}) (*kmspb.CryptoKeyVersion, error)
 	ListCryptoKeys(ctx context.Context, req *kmspb.ListCryptoKeysRequest, opts ...interface{}) ([]*kmspb.CryptoKey, error)
 	ListCryptoKeyVersions(ctx context.Context, req *kmspb.ListCryptoKeyVersionsRequest, opts ...interface{}) ([]*kmspb.CryptoKeyVersion, error)
@@ -88,6 +94,10 @@ func (r *realKMSClient) CreateCryptoKey(ctx context.Context, req *kmspb.CreateCr
 
 func (r *realKMSClient) GetCryptoKey(ctx context.Context, req *kmspb.GetCryptoKeyRequest, opts ...interface{}) (*kmspb.CryptoKey, error) {
 	return r.KeyManagementClient.GetCryptoKey(ctx, req)
+}
+
+func (r *realKMSClient) UpdateCryptoKey(ctx context.Context, req *kmspb.UpdateCryptoKeyRequest, opts ...interface{}) (*kmspb.CryptoKey, error) {
+	return r.KeyManagementClient.UpdateCryptoKey(ctx, req)
 }
 
 func (r *realKMSClient) GetCryptoKeyVersion(ctx context.Context, req *kmspb.GetCryptoKeyVersionRequest, opts ...interface{}) (*kmspb.CryptoKeyVersion, error) {
@@ -531,19 +541,13 @@ func (b *Backend) GenerateRSA(ctx context.Context, attrs *types.KeyAttributes) (
 			VersionTemplate: &kmspb.CryptoKeyVersionTemplate{
 				Algorithm: algorithm,
 			},
-			Labels: map[string]string{
-				"created-by": "go-xkms",
-			},
+			Labels: ownerLabels(map[string]string{"created-by": "go-xkms"}, attrs.TenantID),
 		},
 	}
 
-	// Never create a name another tenant owns (go-xkms#3292).
-	boundTenant, ownerErr := b.checkKeyOwner(ctx, attrs, false)
-	if ownerErr != nil {
-		b.mu.Unlock()
-		return nil, ownerErr
-	}
-
+	// Create is create-only: Cloud KMS answers AlreadyExists for a name in
+	// use, whoever owns it, and the owner labels go on the key in this
+	// call (go-xkms#3292).
 	cryptoKey, err := b.client.CreateCryptoKey(ctx, req)
 	if err != nil {
 		b.mu.Unlock()
@@ -575,7 +579,7 @@ func (b *Backend) GenerateRSA(ctx context.Context, attrs *types.KeyAttributes) (
 		"key_algorithm": attrs.KeyAlgorithm,
 		"store_type":    backend.STORE_GCPKMS,
 	}
-	bindTenant(metadata, boundTenant)
+	bindTenant(metadata, attrs.TenantID)
 
 	metadataBytes, err := json.Marshal(metadata)
 	if err != nil {
@@ -623,19 +627,13 @@ func (b *Backend) GenerateECDSA(ctx context.Context, attrs *types.KeyAttributes)
 			VersionTemplate: &kmspb.CryptoKeyVersionTemplate{
 				Algorithm: algorithm,
 			},
-			Labels: map[string]string{
-				"created-by": "go-xkms",
-			},
+			Labels: ownerLabels(map[string]string{"created-by": "go-xkms"}, attrs.TenantID),
 		},
 	}
 
-	// Never create a name another tenant owns (go-xkms#3292).
-	boundTenant, ownerErr := b.checkKeyOwner(ctx, attrs, false)
-	if ownerErr != nil {
-		b.mu.Unlock()
-		return nil, ownerErr
-	}
-
+	// Create is create-only: Cloud KMS answers AlreadyExists for a name in
+	// use, whoever owns it, and the owner labels go on the key in this
+	// call (go-xkms#3292).
 	cryptoKey, err := b.client.CreateCryptoKey(ctx, req)
 	if err != nil {
 		b.mu.Unlock()
@@ -668,7 +666,7 @@ func (b *Backend) GenerateECDSA(ctx context.Context, attrs *types.KeyAttributes)
 		"store_type":    backend.STORE_GCPKMS,
 		"curve":         curve.Params().Name,
 	}
-	bindTenant(metadata, boundTenant)
+	bindTenant(metadata, attrs.TenantID)
 
 	metadataBytes, err := json.Marshal(metadata)
 	if err != nil {
@@ -730,20 +728,17 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 			VersionTemplate: &kmspb.CryptoKeyVersionTemplate{
 				Algorithm: kmspb.CryptoKeyVersion_GOOGLE_SYMMETRIC_ENCRYPTION,
 			},
-			Labels: map[string]string{
+			Labels: ownerLabels(map[string]string{
 				"created-by":    "go-xkms",
 				"key-type":      string(attrs.KeyType),
 				"key-algorithm": string(attrs.SymmetricAlgorithm),
-			},
+			}, attrs.TenantID),
 		},
 	}
 
-	// Never create a name another tenant owns (go-xkms#3292).
-	boundTenant, ownerErr := b.checkKeyOwner(ctx, attrs, false)
-	if ownerErr != nil {
-		return nil, ownerErr
-	}
-
+	// Create is create-only: Cloud KMS answers AlreadyExists for a name in
+	// use, whoever owns it, and the owner labels go on the key in this
+	// call (go-xkms#3292).
 	cryptoKey, err := b.client.CreateCryptoKey(ctx, req)
 	if err != nil {
 		if status.Code(err) == codes.AlreadyExists {
@@ -771,7 +766,7 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 		"key_algorithm": attrs.KeyAlgorithm,
 		"store_type":    backend.STORE_GCPKMS,
 	}
-	bindTenant(metadata, boundTenant)
+	bindTenant(metadata, attrs.TenantID)
 
 	metadataBytes, err := json.Marshal(metadata)
 	if err != nil {
@@ -1089,49 +1084,28 @@ func (b *Backend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypt
 		return nil, ErrNotInitialized
 	}
 
-	// Check if metadata exists. Keyed by CN alone, not attrs.ID() (which
-	// also folds in KeyType and KeyAlgorithm): GetSignerByID, GetDecrypterByID
-	// and ListKeys all reach this path with a KeyAttributes that has only CN
-	// (and sometimes KeyType) set -- ListKeys in particular is reading this
-	// same metadata specifically to learn KeyAlgorithm, so an ID() keyed on
-	// KeyAlgorithm can never be computed by the reader in the first place.
-	// Every write site in this package (GenerateRSA, GenerateECDSA,
-	// GenerateSymmetricKey, ImportKey) persists under attrs.CN for the same
-	// reason (go-xkms#705).
-	// Only a genuine storage.ErrNotFound is reported as ErrKeyNotFound; any
-	// other failure from the metadata store (I/O error, unavailable backend)
-	// must not be conflated with "no key yet".
-	if b.config.KeyStorage != nil {
-		_, err := storage.GetKey(ctx, b.config.KeyStorage, attrs.CN)
-		if err != nil {
-			if errors.Is(err, storage.ErrNotFound) {
-				return nil, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: attrs.CN}
-			}
-			return nil, &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("metadata lookup for %s: %v", attrs.CN, err)}
-		}
-	}
-
-	// Only the owner's tenant gets a key (go-xkms#3322).
+	// The key exists and is the caller's when its CryptoKey carries the
+	// caller's owner label (go-xkms#3292): checkTenant reads it. Only a
+	// gRPC NotFound status -- Cloud KMS's signal that the crypto key
+	// resource genuinely does not exist -- is reported as ErrKeyNotFound.
+	// Any other failure (throttling, a transport fault, an
+	// IAM/authorization denial) must not be conflated with "no key yet":
+	// getOrGenerateCAKey relies on that distinction to decide whether
+	// generating a replacement key is safe. The metadata record is not
+	// consulted: a key whose record was lost is still its owner's.
 	if err := b.checkTenant(ctx, attrs); err != nil {
 		return nil, err
 	}
-
-	// Verify key exists in KMS. Only a gRPC NotFound status -- Cloud KMS's
-	// signal that the crypto key resource genuinely does not exist -- is
-	// reported as ErrKeyNotFound. Any other failure (throttling, a
-	// transport fault, an IAM/authorization denial) must not be conflated
-	// with "no key yet": getOrGenerateCAKey relies on that distinction to
-	// decide whether generating a replacement key is safe.
-	keyName := b.cryptoKeyName(attrs.CN)
-
-	_, err := b.client.GetCryptoKey(ctx, &kmspb.GetCryptoKeyRequest{
-		Name: keyName,
-	})
+	// A key whose versions are all destroyed or scheduled for destruction
+	// keeps its CryptoKey and labels, but is no usable key: ErrKeyDestroyed.
+	versions, err := b.client.ListCryptoKeyVersions(ctx, &kmspb.ListCryptoKeyVersionsRequest{Parent: b.cryptoKeyName(attrs.CN)})
 	if err != nil {
-		if status.Code(err) == codes.NotFound {
-			return nil, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: fmt.Sprintf("failed to get key: %v", err)}
-		}
-		return nil, &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("failed to get key: %v", err)}
+		return nil, &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("failed to list versions of key %s: %v", attrs.CN, err)}
+	}
+	if len(versions) > 0 && !slices.ContainsFunc(versions, func(v *kmspb.CryptoKeyVersion) bool {
+		return v.State != kmspb.CryptoKeyVersion_DESTROYED && v.State != kmspb.CryptoKeyVersion_DESTROY_SCHEDULED
+	}) {
+		return nil, &errs.Detail{Err: backenderr.ErrKeyDestroyed, Detail: attrs.CN}
 	}
 
 	// Return nil for private key since it's not extractable from KMS
@@ -1141,13 +1115,20 @@ func (b *Backend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypt
 
 var _ types.KeyAdopter = (*Backend)(nil)
 
-// AdoptKey takes back the Cloud KMS signing key of attrs after its metadata
-// record is lost (row ca-continuity, #3061). The key is found by its fixed
-// name, the key ring and attrs.CN; it must be an ASYMMETRIC_SIGN key with
-// the algorithm attrs ask for and an enabled version, else
-// ErrAdoptedKeyMismatch and no record is written. With no key of that name
-// it returns ErrKeyNotFound. A key whose record is still present needs no
-// adoption. AdoptKey never creates a key.
+// AdoptKey brings a Cloud KMS signing key made outside go-xkms under it, for
+// a key under external custody (row ca-continuity, #3061). It is the system
+// administrator's call: the caller names the tenant the key is for in
+// attrs.TenantID ("" is the system tenant), and the service layer admits
+// only the system administrator to it. The key is found by its fixed name,
+// the key ring and attrs.CN; it must be an ASYMMETRIC_SIGN key with the
+// algorithm attrs ask for and an enabled version, else
+// ErrAdoptedKeyMismatch and nothing is written. With no key of that name it
+// returns ErrKeyNotFound. A key that already carries a label of ours is
+// go-xkms's, a tenant's or the system's: adopting it again would move it,
+// so it is refused with ErrKeyTenantMismatch (go-xkms#3292). AdoptKey writes
+// the owner labels on the CryptoKey (UpdateCryptoKey with an update mask on
+// labels) and the record GenerateRSA or GenerateECDSA would have written. It
+// never creates a key.
 func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) error {
 	if attrs == nil {
 		return backend.ErrInvalidAttributes
@@ -1181,16 +1162,6 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) erro
 		return err
 	}
 
-	if b.config.KeyStorage != nil {
-		_, err := storage.GetKey(ctx, b.config.KeyStorage, attrs.CN)
-		if err == nil {
-			return nil
-		}
-		if !errors.Is(err, storage.ErrNotFound) {
-			return &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("metadata lookup for %s: %v", attrs.CN, err)}
-		}
-	}
-
 	keyName := b.cryptoKeyName(attrs.CN)
 	cryptoKey, err := b.client.GetCryptoKey(ctx, &kmspb.GetCryptoKeyRequest{Name: keyName})
 	if err != nil {
@@ -1202,6 +1173,9 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) erro
 	if cryptoKey == nil {
 		return &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("GetCryptoKey returned no key for %s", keyName)}
 	}
+	if hasOurLabel(cryptoKey.Labels) {
+		return &errs.Detail{Err: ErrKeyTenantMismatch, Detail: fmt.Sprintf("key %q is already owned", attrs.CN)}
+	}
 	if cryptoKey.Purpose != kmspb.CryptoKey_ASYMMETRIC_SIGN {
 		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("%s has purpose %s, want %s", keyName, cryptoKey.Purpose, kmspb.CryptoKey_ASYMMETRIC_SIGN)}
 	}
@@ -1211,6 +1185,15 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) erro
 	versionName, err := b.versionNameFor(ctx, cryptoKey, signingVersionStates)
 	if err != nil {
 		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("%s has no enabled version: %v", keyName, err)}
+	}
+
+	// The owner is written on the CryptoKey itself: every use reads it from
+	// there (go-xkms#3292).
+	if _, err := b.client.UpdateCryptoKey(ctx, &kmspb.UpdateCryptoKeyRequest{
+		CryptoKey:  &kmspb.CryptoKey{Name: keyName, Labels: ownerLabels(cryptoKey.Labels, attrs.TenantID)},
+		UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"labels"}},
+	}); err != nil {
+		return &errs.Wrapped{Msg: "failed to label the adopted key", Err: err}
 	}
 
 	metadata := map[string]interface{}{
@@ -1225,6 +1208,7 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) erro
 	if curve != "" {
 		metadata["curve"] = curve
 	}
+	bindTenant(metadata, attrs.TenantID)
 	metadataBytes, err := json.Marshal(metadata)
 	if err != nil {
 		return &errs.Wrapped{Msg: "failed to marshal metadata", Err: err}
@@ -1342,34 +1326,40 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 			StoreType: backend.STORE_GCPKMS,
 		}
 
-		// Load metadata to get additional attributes and the tenant the key
-		// is bound to, so a tenant-scoped view lists only its own keys. A
-		// key with no tenant recorded (no record, as for one created
-		// outside go-xkms, or a record written before keys were bound to
-		// their tenant) is the system tenant's or the tenant
-		// Config.LegacyTenantKeys assigns it to; a record that cannot be
-		// read or decoded is an error, never a key with no owner
-		// (go-xkms#3292).
-		attrs.TenantID = b.config.LegacyTenantKeys[attrs.CN]
+		// A key's owner is the label on its CryptoKey (go-xkms#3292). The
+		// label holds a hash of the tenant ID, so the tenant named in the
+		// key's metadata record (none: the system tenant) is listed only
+		// when the label names that same tenant: a key without our labels,
+		// or whose record names another tenant than its label, is nobody's
+		// and is not listed. A record that cannot be read or decoded is an
+		// error, never a key with no owner.
+		var (
+			metadata map[string]interface{}
+			found    bool
+		)
 		if b.config.KeyStorage != nil {
-			metadata, found, err := b.readKeyRecord(ctx, attrs.CN)
+			var err error
+			metadata, found, err = b.readKeyRecord(ctx, attrs.CN)
 			if err != nil {
 				return nil, err
 			}
-			owner, err := b.recordKeyOwner(attrs.CN, metadata, found)
-			if err != nil {
-				return nil, err
+		}
+		tenant, err := recordOwner(attrs.CN, metadata)
+		if err != nil {
+			return nil, err
+		}
+		if checkOwnerLabels(attrs.CN, key.Labels, tenant) != nil {
+			continue
+		}
+		attrs.TenantID = tenant
+		if found {
+			// Extract key type
+			if keyTypeStr, ok := metadata["key_type"].(string); ok {
+				attrs.KeyType = types.ParseKeyType(keyTypeStr)
 			}
-			attrs.TenantID = owner.tenant
-			if found {
-				// Extract key type
-				if keyTypeStr, ok := metadata["key_type"].(string); ok {
-					attrs.KeyType = types.ParseKeyType(keyTypeStr)
-				}
-				// Extract key algorithm - stored as x509.PublicKeyAlgorithm int
-				if keyAlgFloat, ok := metadata["key_algorithm"].(float64); ok {
-					attrs.KeyAlgorithm = x509.PublicKeyAlgorithm(keyAlgFloat)
-				}
+			// Extract key algorithm - stored as x509.PublicKeyAlgorithm int
+			if keyAlgFloat, ok := metadata["key_algorithm"].(float64); ok {
+				attrs.KeyAlgorithm = x509.PublicKeyAlgorithm(keyAlgFloat)
 			}
 		}
 
@@ -1484,107 +1474,81 @@ func recordOwner(cn string, metadata map[string]interface{}) (string, error) {
 	return owner, nil
 }
 
-// checkKeyOwner refuses a create or import of attrs.CN by a caller who does
-// not own that name. A key ring has one namespace of crypto key names, so a
-// name is the key of the tenant recorded in its metadata (go-xkms#3292): a
-// caller of any other tenant, the operator included, gets
-// ErrKeyAlreadyExists. A record with no tenant_id is the operator's or was
-// written before keys were bound to their tenant; as in pkg/backend/awskms,
-// it never becomes a tenant's key unless Config.LegacyTenantKeys assigns it
-// to that tenant (go-xkms#3322). existing reports that the crypto key must
-// already exist (an import): with no record to say whose it is, it is the
-// system tenant's or the assigned tenant's, and any other caller is refused.
-// It returns the tenant the key's record is to name: the owner's.
-func (b *Backend) checkKeyOwner(ctx context.Context, attrs *types.KeyAttributes, existing bool) (string, error) {
-	owner, err := b.ownerOf(ctx, attrs.CN)
-	if err != nil {
-		return "", err
-	}
-	if !owner.recorded && !existing {
-		return attrs.TenantID, nil // A new name: whoever creates it owns it
-	}
-	if owner.allows(attrs.TenantID) {
-		// The system tenant writing a key Config.LegacyTenantKeys assigns to
-		// a tenant keeps the assignment.
-		return owner.tenant, nil
-	}
-	if !owner.recorded {
-		return "", &errs.Detail{Err: ErrKeyAlreadyExists, Detail: fmt.Sprintf("key %q exists with no tenant recorded", attrs.CN)}
-	}
-	return "", &errs.Detail{Err: ErrKeyAlreadyExists, Detail: fmt.Sprintf("key %q belongs to another tenant", attrs.CN)}
+// The labels every CryptoKey this backend creates carries, set in the
+// CreateCryptoKey call itself (go-xkms#3292): ownerLabel names the owning
+// tenant by ownerHash, and managedLabel says the key is go-xkms's. Every use
+// reads them from the CryptoKey it is about to use; a CryptoKey without them
+// is refused for every caller, and the metadata record never decides.
+const (
+	ownerLabel        = "xkms-owner"
+	managedLabel      = "xkms-managed"
+	managedLabelValue = "go-xkms"
+)
+
+// ownerHash returns the fixed-length lower-case owner label value of tenant
+// ("" is the system tenant): 32 hex digits of a SHA-256 of the tenant ID, a
+// valid Cloud KMS label value whatever the tenant ID holds.
+func ownerHash(tenant string) string {
+	sum := sha256.Sum256([]byte("go-xkms-tenant\x00" + tenant))
+	return hex.EncodeToString(sum[:16])
 }
 
-// keyOwner is whose key a name is (go-xkms#3322).
-type keyOwner struct {
-	// tenant is the owning tenant; "" is the system tenant (the unscoped
-	// caller).
-	tenant string
-	// unbound reports that no tenant is recorded for the key: it has no
-	// metadata record, or its record was written before keys were bound to
-	// their tenant. The system tenant may use such a key even when
-	// Config.LegacyTenantKeys assigns it to a tenant.
-	unbound bool
-	// recorded reports that the key has a metadata record.
-	recorded bool
+// ownerLabels returns labels with the owner and managed labels of tenant
+// added.
+func ownerLabels(labels map[string]string, tenant string) map[string]string {
+	out := make(map[string]string, len(labels)+2)
+	maps.Copy(out, labels)
+	out[ownerLabel] = ownerHash(tenant)
+	out[managedLabel] = managedLabelValue
+	return out
 }
 
-// allows reports whether a caller of tenant may use the key.
-func (o keyOwner) allows(tenant string) bool {
-	return tenant == o.tenant || (o.unbound && tenant == "")
+// hasOurLabel reports whether labels carry a label of ours.
+func hasOurLabel(labels map[string]string) bool {
+	_, owner := labels[ownerLabel]
+	_, managed := labels[managedLabel]
+	return owner || managed
 }
 
-// check refuses with ErrKeyTenantMismatch a caller the key does not allow.
-func (o keyOwner) check(attrs *types.KeyAttributes) error {
-	if o.allows(attrs.TenantID) {
-		return nil
+// checkOwnerLabels refuses with ErrKeyTenantMismatch a caller whose tenant
+// the labels of the CryptoKey named cn do not name as owner, and every
+// caller, the system tenant included, when the key carries no go-xkms
+// labels.
+func checkOwnerLabels(cn string, labels map[string]string, tenant string) error {
+	owner, ok := labels[ownerLabel]
+	if labels[managedLabel] != managedLabelValue || !ok {
+		return &errs.Detail{Err: ErrKeyTenantMismatch, Detail: fmt.Sprintf("key %q carries no go-xkms owner label", cn)}
 	}
-	return &errs.Detail{Err: ErrKeyTenantMismatch, Detail: fmt.Sprintf("key %q", attrs.CN)}
+	if owner != ownerHash(tenant) {
+		return &errs.Detail{Err: ErrKeyTenantMismatch, Detail: fmt.Sprintf("key %q", cn)}
+	}
+	return nil
 }
 
-// ownerOf reads cn's metadata record and returns whose key it is: the
-// tenant the record is bound to or, for a key with no record (created
-// outside xkms) or a record written before keys were bound to their tenant
-// (no tenant_id, tenant_bound not true), the system tenant or the tenant
-// Config.LegacyTenantKeys assigns it to. A record that cannot be read or
-// decoded is ErrKeyRetrievalFailed.
-func (b *Backend) ownerOf(ctx context.Context, cn string) (keyOwner, error) {
-	if b.config.KeyStorage == nil {
-		return b.recordKeyOwner(cn, nil, false)
-	}
-	metadata, found, err := b.readKeyRecord(ctx, cn)
-	if err != nil {
-		return keyOwner{}, err
-	}
-	return b.recordKeyOwner(cn, metadata, found)
-}
-
-// recordKeyOwner returns whose key cn is from its decoded metadata record
-// (found is false when it has none), as ownerOf describes.
-func (b *Backend) recordKeyOwner(cn string, metadata map[string]interface{}, found bool) (keyOwner, error) {
-	legacy := keyOwner{tenant: b.config.LegacyTenantKeys[cn], unbound: true}
-	if !found {
-		return legacy, nil
-	}
-	tenant, err := recordOwner(cn, metadata)
-	if err != nil {
-		return keyOwner{}, err
-	}
-	if bound, _ := metadata[tenantBoundField].(bool); tenant == "" && !bound {
-		legacy.recorded = true
-		return legacy, nil
-	}
-	return keyOwner{tenant: tenant, recorded: true}, nil
-}
-
-// checkTenant refuses with ErrKeyTenantMismatch a caller whose tenant does
-// not own attrs.CN (go-xkms#3322). Get, sign, rotate and delete call it
-// before they touch the key or its record.
+// checkTenant reads the CryptoKey of attrs.CN and refuses with
+// ErrKeyTenantMismatch a caller its labels do not name as owner
+// (checkOwnerLabels). A missing CryptoKey is ErrKeyNotFound; any other
+// failure to read it is ErrKeyRetrievalFailed. Every use of a key (get,
+// sign, decrypt, encrypt, import, rotate, delete) calls it before it
+// touches the key or its record. A key whose versions are all destroyed or
+// scheduled for destruction keeps its CryptoKey and its labels, so it stays
+// its owner's and every other caller is refused here.
 func (b *Backend) checkTenant(ctx context.Context, attrs *types.KeyAttributes) error {
-	owner, err := b.ownerOf(ctx, attrs.CN)
-	if err != nil {
-		return err
+	if attrs == nil {
+		return backend.ErrInvalidAttributes
 	}
-	return owner.check(attrs)
+	keyName := b.cryptoKeyName(attrs.CN)
+	cryptoKey, err := b.client.GetCryptoKey(ctx, &kmspb.GetCryptoKeyRequest{Name: keyName})
+	if err != nil {
+		if status.Code(err) == codes.NotFound {
+			return &errs.Detail{Err: backend.ErrKeyNotFound, Detail: fmt.Sprintf("%s: %v", attrs.CN, err)}
+		}
+		return &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("failed to get key %s: %v", attrs.CN, err)}
+	}
+	if cryptoKey == nil {
+		return &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("GetCryptoKey returned no key for %s", keyName)}
+	}
+	return checkOwnerLabels(attrs.CN, cryptoKey.Labels, attrs.TenantID)
 }
 
 // Decrypter returns a crypto.Decrypter for the key identified by attrs.
@@ -1681,7 +1645,12 @@ func (b *Backend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) err
 
 	keyName := b.cryptoKeyName(attrs.CN)
 
-	// Create a new crypto key version
+	// Create a new crypto key version. The owner labels stay on the
+	// CryptoKey: labels are a field of the CryptoKey resource, not of its
+	// versions (Cloud KMS "Labeling keys",
+	// https://cloud.google.com/kms/docs/labeling-keys; the
+	// CryptoKeyVersion resource has no labels field), so a new version
+	// neither carries nor changes them (go-xkms#3292).
 	createReq := &kmspb.CreateCryptoKeyVersionRequest{
 		Parent: keyName,
 		CryptoKeyVersion: &kmspb.CryptoKeyVersion{

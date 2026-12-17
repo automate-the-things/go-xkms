@@ -108,6 +108,7 @@ func TestBackend_Get_GetPublicKey_NotFound(t *testing.T) {
 		GetCryptoKeyFunc: func(ctx context.Context, req *kmspb.GetCryptoKeyRequest, opts ...interface{}) (*kmspb.CryptoKey, error) {
 			return &kmspb.CryptoKey{
 				Name:    req.Name,
+				Labels:  ownerLabels(nil, ""),
 				Purpose: kmspb.CryptoKey_ASYMMETRIC_SIGN,
 				Primary: &kmspb.CryptoKeyVersion{
 					Name:      req.Name + "/cryptoKeyVersions/1",
@@ -151,6 +152,7 @@ func TestBackend_Get_GetPublicKey_RetrievalError(t *testing.T) {
 		GetCryptoKeyFunc: func(ctx context.Context, req *kmspb.GetCryptoKeyRequest, opts ...interface{}) (*kmspb.CryptoKey, error) {
 			return &kmspb.CryptoKey{
 				Name:    req.Name,
+				Labels:  ownerLabels(nil, ""),
 				Purpose: kmspb.CryptoKey_ASYMMETRIC_SIGN,
 				Primary: &kmspb.CryptoKeyVersion{
 					Name:      req.Name + "/cryptoKeyVersions/1",
