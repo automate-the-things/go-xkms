@@ -15,7 +15,7 @@ login verifies under, and no tenant may be that trust domain.
 | `spiffe.BuildURI(clusterTrustDomain, tenantID, kind, name)` | `pkg/spiffe/spiffe.go:146` | Builds `spiffe://<tenant>/<kind>/<name>`. The cluster trust domain must be valid, and a tenant equal to it is `ErrTenantIsClusterTrustDomain` (`pkg/spiffe/spiffe.go:54`). A tenant that is not a trust-domain name is refused (`pkg/spiffe/spiffe.go:97`). Kind is `user` or `svc` (`pkg/spiffe/spiffe.go:69`, `:72`); name is one path segment. |
 | `spiffe.ParseID(u)` | `pkg/spiffe/spiffe.go:165` | Reads a tenant identity back. A URI that is not two path segments of a known kind is skipped (`ok=false`, no error); a malformed tenant is an error. |
 | `spiffe.TenantFromURIs(uris, clusterTrustDomain)` | `pkg/spiffe/spiffe.go:206` | Finds the one tenant identity among the SANs. The cluster trust domain as tenant, or two different tenants, is an error (fail-closed). |
-| `(*CA).SignCSRWithSPIFFE(ctx, csrPEM, profile, validityDays, trustDomain, tenantID, kind, name)` | `pkg/ca/service_adapter.go:63` | Signs a CSR stamped with the tenant identity under the cluster trust domain. Kind defaults to `user`; name defaults to the subject CN. The same signature is on `pkg/ca/provider` and the `sdk/go` CA. |
+| `(*CA).SignCSRWithSPIFFE(ctx, csrPEM, profile, validityDays, trustDomain, tenantID, kind, name)` | `pkg/ca/service_adapter.go:62` | Signs a CSR stamped with the tenant identity under the cluster trust domain. Kind defaults to `user`; name defaults to the subject CN. The same signature is on `pkg/ca/provider` and the `sdk/go` CA. |
 | `SignOptions` / `CertificateRequest` `SPIFFETrustDomain`, `TenantID`, `SPIFFEKind`, `SPIFFEName` | `pkg/ca/types.go` | `SPIFFETrustDomain` with `TenantID` requests the SAN (`pkg/ca/ca.go:2026`). `TenantID` always stamps OU[0] (`StampTenant`, `pkg/ca/tenant_subject.go:22`) and records ownership for revocation. |
 
 ## Invariants
@@ -109,7 +109,7 @@ profile (draft-aaron-acme-profiles).
 - **Profile.** The directory lists `x509-svid` in `meta.profiles`
   (`pkg/acme/server/handlers/directory.go:54`, from `orderProfiles`,
   `pkg/acme/server/handlers/order_svid.go:36`). A newOrder naming any other
-  profile is `invalidProfile` (`pkg/acme/server/handlers/new_order.go:82`).
+  profile is `invalidProfile` (`pkg/acme/server/handlers/new_order.go:85`).
 - **Identifier.** The order names exactly one `spiffe` identifier
   (`common.AuthzTypeSPIFFE`, `pkg/acme/common/types.go:42`) in canonical form,
   `spiffe://<tenant>/svc/<name>` (`svidIdentity`, `order_svid.go:70`).

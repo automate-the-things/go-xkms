@@ -24,13 +24,46 @@ open sibling rows authz-peercred-roles (#2609), authz-permission-vocabulary
 (#2610) and authz-tenant-ou (#2613), not by a go-xkms change in this row's
 file map. `auth.AdmitTenant` guards tenant records, CAs and EABs, not users
 or roles; no row names it yet, which is the one item-7 gap no sibling row
-carries. Items 1-6, the row's own IAM clauses, are met: go-qrdb
+carries (see "auth.AdmitTenant against go-qrdb" below). Items 1-6, the
+row's own IAM clauses, are met: go-qrdb
 v0.58.7-alpha refuses a system-tenant admin another tenant's users and roles
 at its users client (`CrossTenantDeniedError`) and store, as items 2 and 5
 show, so slice 3 of docs/plans/2612.md needs no further go-qrdb release for
 these clauses.
 
 ROW OPEN: item 7 unmet.
+
+## auth.AdmitTenant against go-qrdb (2026-12-15, main at c66d9cca0)
+
+`auth.AdmitTenant` (pkg/auth/auth.go:145) is called by `admitTenant`
+(pkg/acme/admin/tenant_binding.go:106: tenant get, update, status and
+delete, tenant CAs and EABs, `RequireTenantScope`) and by
+pkg/xkms/tenant_binding.go:136. It is one go-xkms rule: a caller for which
+`auth.IsCrossTenant` holds (pkg/auth/auth.go:118, go-qrdb's
+`IdentityIsSystemTenant`: a nil identity or the system tenant) passes with
+no decision asked of go-qrdb; any other caller is held to its own tenant
+by `qrdbsdk.OwnTenant`.
+
+go-qrdb v0.58.7-alpha has no function that states this rule:
+`OwnTenant` and `EffectiveTenant` (pkg/tenant) both refuse a differing
+request tenant to every identity, the system tenant included (owner ruling
+2026-10-01, "Strict tenant isolation"); the sdk doc of `EffectiveTenant`
+still describes the removed system-tenant lift. So `AdmitTenant` cannot be
+replaced by a direct go-qrdb call without refusing a system-tenant admin
+every other tenant's record, CA and EAB.
+
+The go-qrdb way to decide it is the host's target-aware authorizer
+(`qrdbserver.TenantTargetAuthorizer`, handed to the module by
+`SetTenantTargetAuthorizer`, pkg/apimodule/module.go:457), asked for the
+operation's permission on the named tenant, as `CreateUser` does (item 4).
+Its ScopeSelf rule lifts a system-tenant identity across tenants
+(pkg/apimodule/module_scopes.go:63), so the outcome for a granted platform
+admin is unchanged, and a tenant-a caller naming tenant-b stays refused.
+That change gives the ACME admin `TenantService` a new option to carry the
+authorizer (refusing a foreign tenant when none is wired) and changes the
+xkmsd and module composition; it is outside this row's file map and no
+SPEC row names it. It waits on an owner decision: a row for it, or a
+ruling that this row carries it.
 
 The SPEC row text (docs/SPEC.md:75) still names "`bindTenantIAM`'s local
 admission becomes a go-qrdb target-tenant decision" as the next slice and

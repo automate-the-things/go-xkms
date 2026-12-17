@@ -76,6 +76,44 @@ func (s *XKMSService) DeviceRevoke(ctx context.Context, id string) error {
 	return reg.Revoke(ctx, callerTenant(ctx), id, time.Now().UTC())
 }
 
+// DeviceShare grants subject use of the caller's tenant's device id now,
+// gated on device:share. The service stamps SharedAt now and SharedBy with
+// the caller's subject; the registry refuses an invalid subject and a
+// revoked device, and keeps the first share of a subject shared twice.
+func (s *XKMSService) DeviceShare(ctx context.Context, id, subject string) error {
+	reg, err := s.deviceRegistry(ctx, auth.ActionShare)
+	if err != nil {
+		return err
+	}
+	share := devicereg.Share{Subject: subject, SharedAt: time.Now().UTC()}
+	if identity := auth.GetIdentity(ctx); identity != nil {
+		share.SharedBy = identity.Subject
+	}
+	return reg.Share(ctx, callerTenant(ctx), id, share)
+}
+
+// DeviceUnshare withdraws subject's use of the caller's tenant's device id,
+// gated on device:share: the permission that grants a share also withdraws
+// it. A subject the device is not shared with is a success.
+func (s *XKMSService) DeviceUnshare(ctx context.Context, id, subject string) error {
+	reg, err := s.deviceRegistry(ctx, auth.ActionShare)
+	if err != nil {
+		return err
+	}
+	return reg.Unshare(ctx, callerTenant(ctx), id, subject)
+}
+
+// DeviceSync returns the caller's tenant's device records, active and
+// revoked, with their shares, ordered by ID, gated on device:sync: the read
+// a host syncs its paired devices from.
+func (s *XKMSService) DeviceSync(ctx context.Context) ([]*devicereg.Device, error) {
+	reg, err := s.deviceRegistry(ctx, auth.ActionSync)
+	if err != nil {
+		return nil, err
+	}
+	return reg.List(ctx, callerTenant(ctx))
+}
+
 // PairDevice is DevicePair on the transport wire shape: it pairs req's
 // device into the caller's tenant, gated on device:pair. Implements
 // transport.DeviceServicer.
