@@ -207,5 +207,5 @@ func signed(t testing.TB, key *ecdsa.PrivateKey, field string, body []byte) []by
 	sig := make([]byte, 64)
 	r.FillBytes(sig[:32])
 	s.FillBytes(sig[32:])
-	return []byte(fmt.Sprintf(`{"%s":%s,"signature":"%s"}`, field, body, hex.EncodeToString(sig)))
+	return []byte(fmt.Sprintf(`{%q:%s,"signature":%q}`, field, body, hex.EncodeToString(sig)))
 }

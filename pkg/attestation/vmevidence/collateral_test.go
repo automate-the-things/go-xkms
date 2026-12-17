@@ -89,7 +89,7 @@ func tdxBundle(t *testing.T, f *tdxFixture, edit func(*collateral.Bundle)) colla
 				MiscSelectMask: 0xFFFFFFFF,
 				Attributes:     [16]byte{0x11},
 				AttributesMask: [16]byte{0xFB, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF},
-				MRSigner:       intelTDQEMRSigner,
+				MRSigner:       [32]byte(intelTDQEMRSigner),
 				ISVProdID:      tdxQEISVProdID,
 				Levels:         []collateraltest.QELevel{{ISVSVN: 0, Status: "UpToDate"}},
 			}),
