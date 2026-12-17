@@ -113,8 +113,9 @@ type TPMPolicyBinding struct {
 	// record carries no approvals.
 	Authority []byte
 
-	// Approvals are the policy's approvals, one per branch, each encoded by
-	// pkg/tpm2. Empty when the policy was revoked as the record was written.
+	// Approvals are the policy's approvals, one per branch in branch order,
+	// each encoded by pkg/tpm2; a zero-length entry is a revoked branch.
+	// Empty when the policy was revoked as the record was written.
 	Approvals [][]byte
 }
 
@@ -144,12 +145,17 @@ func (b *TPMPolicyBinding) validate() error {
 	case len(b.Approvals) > 0 && len(b.Authority) == 0:
 		return &TPMPolicyBindingFormatError{Reason: "approvals without an authority"}
 	}
+	approved := len(b.Approvals) == 0
 	for i, approval := range b.Approvals {
-		if len(approval) == 0 || len(approval) > tpmPolicyBindingMaxBlob {
+		if len(approval) > tpmPolicyBindingMaxBlob {
 			return &TPMPolicyBindingFormatError{
 				Reason: "invalid approval " + strconv.Itoa(i) + " length: " + strconv.Itoa(len(approval)),
 			}
 		}
+		approved = approved || len(approval) > 0
+	}
+	if !approved {
+		return &TPMPolicyBindingFormatError{Reason: "approvals of revoked branches only"}
 	}
 	return nil
 }

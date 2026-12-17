@@ -245,12 +245,17 @@ func (tpm *TPM2) approvedPolicySession(
 	if err != nil {
 		return nil, noopCloser, err
 	}
-	if len(approvals) == 0 {
+	if !anyApproval(approvals) {
 		return nil, noopCloser, &errs.Detail{Err: ErrInvalidPolicyApproval, Detail: "no branch approvals"}
 	}
 	hashAlg := tpm2.TPMAlgID(binding.HashAlg)
 	refusals := make([]error, 0, len(approvals))
 	for i, approval := range approvals {
+		if approval == nil {
+			// A revoked branch: skipped, so each other branch keeps its
+			// position in refusals.
+			continue
+		}
 		if err := validateApproval(approval, binding, hashAlg); err != nil {
 			return nil, noopCloser, err
 		}
@@ -273,6 +278,16 @@ func (tpm *TPM2) approvedPolicySession(
 		refusals = append(refusals, err)
 	}
 	return nil, noopCloser, &PolicyBranchesRefusedError{Scope: binding.Scope, Policy: binding.Policy, Branches: refusals}
+}
+
+// anyApproval reports whether approvals holds a branch that is not revoked.
+func anyApproval(approvals []*PolicyApproval) bool {
+	for _, a := range approvals {
+		if a != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // isBranchRefusal reports whether err is the TPM refusing one branch --
