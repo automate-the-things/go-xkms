@@ -138,7 +138,7 @@ key encryption; cloud KMS → envelope encryption; PKCS#8 → HKDF + AES-GCM.
 | azurekv | `azurekv` | provider HSM | **no** | provider | envelope | supports `Import`, deliberately not `Export` |
 | vault | `vault` | no | policy | no | transit | HashiCorp Vault transit engine |
 | frost | `frost` | n/a | n/a | no | — | threshold signing; see `../frost-threshold/` |
-| phone | — | **yes** (TEE/StrongBox) | no | yes | — | xkey-android as HSM; see `../../xkey/docs/phone-hsm/` |
+| phone | — | **yes** (TEE/StrongBox) | no | yes | — | xkey-android as HSM; see `go-xkey/docs/phone-hsm/` |
 
 Never assume a capability from this table at a call site — read
 `Capabilities` from the backend, because a deployment's token or provider policy
@@ -502,11 +502,11 @@ toggles do not reach `TEST_TAGS` (`Makefile:408`), and a plain `go build`
 outside `make` passes no tags at all. `make show-backends` (`Makefile:4701`)
 prints the key-backend toggles and the resulting `BUILD_TAGS`.
 
-`xkey/Makefile` has its own, smaller set: `WITH_PKCS11` (`xkey/Makefile:35`)
-and the same six object-store toggles (`xkey/Makefile:44-49`), listed in its
-`FEATURE_TOGGLES` (`xkey/Makefile:50`), the same three umbrellas over the
-object-store family only (`xkey/Makefile:53-57`), and its own `build-full` /
-`build-minimal` (`xkey/Makefile:237`, `:242`).
+`go-xkey/Makefile` has its own, smaller set: `WITH_PKCS11` (`go-xkey/Makefile:35`)
+and the same six object-store toggles (`go-xkey/Makefile:44-49`), listed in its
+`FEATURE_TOGGLES` (`go-xkey/Makefile:50`), the same three umbrellas over the
+object-store family only (`go-xkey/Makefile:53-57`), and its own `build-full` /
+`build-minimal` (`go-xkey/Makefile:237`, `:242`).
 
 ### A configured backend that is not compiled in
 

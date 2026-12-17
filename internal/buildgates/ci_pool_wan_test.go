@@ -45,6 +45,7 @@ var poolSumdbEnv = []string{"GOSUMDB", "GONOSUMDB", "GONOSUMCHECK", "GONOPROXY",
 var poolGoRun = regexp.MustCompile(`(^|[\s;&|(` + "`" + `])(go|make)\s`)
 
 type poolStep struct {
+	ID   string            `yaml:"id"`
 	Name string            `yaml:"name"`
 	If   string            `yaml:"if"`
 	Uses string            `yaml:"uses"`
@@ -140,6 +141,27 @@ func poolUnwrap(p string) string {
 
 func poolOff(s poolStep) bool {
 	return poolConjunct(s.If, poolHostedTerm) || poolConjunct(s.If, poolGiteaTerm)
+}
+
+// poolHostedOutput matches a top-level conjunct that needs a non-empty
+// output of an earlier step (v1.85: "steps.gocache.outputs.prefix != ”").
+var poolHostedOutput = regexp.MustCompile(`^steps\.([A-Za-z0-9_-]+)\.outputs\.[A-Za-z0-9_-]+ != ''$`)
+
+// poolOffVia reports whether the step only runs when a step that is itself
+// pool-off (in off, by id) set an output: a skipped step's outputs are empty,
+// so the step is skipped on the pool too.
+func poolOffVia(s poolStep, off map[string]bool) bool {
+	c := strings.TrimSpace(s.If)
+	c = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(c, "${{"), "}}"))
+	if c == "" || strings.Contains(c, "||") {
+		return false
+	}
+	for _, part := range poolTopLevelAnd(c) {
+		if m := poolHostedOutput.FindStringSubmatch(poolUnwrap(part)); m != nil && off[m[1]] {
+			return true
+		}
+	}
+	return false
 }
 
 // poolHostedLabel matches the GitHub-hosted labels actionlint.yaml lists
@@ -297,8 +319,12 @@ func poolWANProblems(file string, data []byte, labels map[string]bool) []string 
 		if _, ok := job.Env["GOPROXY"]; ok {
 			problems = append(problems, where+": the job env sets GOPROXY, replacing the pool's LAN-first module proxy")
 		}
+		off := map[string]bool{}
 		for _, s := range job.Steps {
-			if poolOff(s) {
+			if poolOff(s) || poolOffVia(s, off) {
+				if s.ID != "" {
+					off[s.ID] = true
+				}
 				continue
 			}
 			step := where + " step " + s.Name
@@ -352,6 +378,9 @@ func TestPoolWANProblems(t *testing.T) {
 		{"a hosted term inside a negated group is not hosted-only", "jobs:\n  a:\n" + pool + "    steps:\n      - name: d\n        if: ${{ !(failure() && runner.environment == 'github-hosted') }}\n        uses: actions/download-artifact@0000\n", "uses actions/download-artifact@"},
 		{"a hosted term inside a group with another term is not hosted-only", "jobs:\n  a:\n" + pool + "    steps:\n      - name: d\n        if: (x && runner.environment == 'github-hosted') == false\n        uses: actions/download-artifact@0000\n", "uses actions/download-artifact@"},
 		{"a negated hosted term is not hosted-only", "jobs:\n  a:\n" + pool + "    steps:\n      - name: d\n        if: \"!(runner.environment == 'github-hosted')\"\n        uses: actions/download-artifact@0000\n", "uses actions/download-artifact@"},
+		{"a restore gated on a pool step's output", "jobs:\n  a:\n" + pool + "    steps:\n      - name: n\n        id: n\n        run: echo prefix=x\n      - name: c\n        if: steps.n.outputs.prefix != ''\n        uses: actions/cache/restore@0000\n", "uses actions/cache/restore@"},
+		{"a restore gated on an empty hosted output", "jobs:\n  a:\n" + pool + "    steps:\n      - name: n\n        id: n\n        if: runner.environment == 'github-hosted'\n        run: echo prefix=x\n      - name: c\n        if: steps.n.outputs.prefix == ''\n        uses: actions/cache/restore@0000\n", "uses actions/cache/restore@"},
+		{"a hosted output under || is not hosted-only", "jobs:\n  a:\n" + pool + "    steps:\n      - name: n\n        id: n\n        if: runner.environment == 'github-hosted'\n        run: echo prefix=x\n      - name: c\n        if: steps.n.outputs.prefix != '' || true\n        uses: actions/cache/restore@0000\n", "uses actions/cache/restore@"},
 		{"unparsable", "jobs: [", "not parseable"},
 		{"a server_url split that is the pool on github.com", "jobs:\n  a:\n    runs-on: ${{ github.server_url == 'https://github.com' && 'bigdisk' || 'ubuntu-latest' }}\n    steps:\n      - name: s\n        env:\n          GOPROXY: x\n", "step s: sets GOPROXY"},
 		{"a pool label alone", "jobs:\n  a:\n    runs-on: bigdisk\n    steps:\n      - name: s\n        env:\n          GOPROXY: x\n", "step s: sets GOPROXY"},
@@ -381,6 +410,7 @@ func TestPoolWANProblems(t *testing.T) {
 		{"a hosted-only Go step needs no gate", "jobs:\n  a:\n" + pool + ro + "    steps:\n" + setup + "      - name: t\n        if: ${{ !cancelled() && runner.environment == 'github-hosted' }}\n        run: make test\n"},
 		{"a Gitea-only step of a pool job may download", "jobs:\n  a:\n" + pool + "    steps:\n      - name: d\n        if: x && github.server_url != 'https://github.com'\n        uses: actions/download-artifact@0000\n"},
 		{"a parenthesised hosted conjunct is hosted-only", "jobs:\n  a:\n" + pool + "    steps:\n      - name: d\n        if: ${{ x != 'y' && (runner.environment == 'github-hosted') }}\n        uses: actions/download-artifact@0000\n"},
+		{"a restore gated on a hosted-only step's output is hosted-only", "jobs:\n  a:\n" + pool + "    steps:\n      - name: n\n        id: gocache\n        if: ${{ !cancelled() && runner.environment == 'github-hosted' }}\n        run: echo prefix=x\n      - name: c\n        if: ${{ steps.gocache.outputs.prefix != '' }}\n        uses: actions/cache/restore@0000\n"},
 		{"a hosted-only step of a pool job may download", "jobs:\n  a:\n" + pool + "    steps:\n      - name: d\n        if: runner.environment == 'github-hosted'\n        uses: actions/download-artifact@0000\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {

@@ -213,7 +213,11 @@ func finalizeAdminModule(srv *server.Server, acme *acmeServer, logger *slog.Logg
 	// unified listener's gRPC transport. Authentication and RBAC there are
 	// qrdb's chain, each RPC authorized by its qrdb.v1.permission option,
 	// so only the service implementation is taken from the ACME API server.
-	grpcSvc := adminserver.NewAdminServiceServer(adminSvc, adminSvc, logger)
+	// That chain grants ListTenants on tenants:list alone; the service
+	// checks the system-tenant caller's tenants:list:cross through gate, on
+	// gRPC and on the MCP tools that dispatch to it.
+	grpcSvc := adminserver.NewAdminServiceServer(adminSvc, adminSvc, logger,
+		adminserver.WithPermissionGate(gate))
 	adminGRPCState.Store(&grpcSvc)
 
 	logger.Info("ACME admin surface mounted on the unified mTLS listener",

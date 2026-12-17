@@ -6,14 +6,14 @@ Row: device-registry (`docs/SPEC.md:88`). This document is the row's detail doc.
 
 | Mode | Who is the authority | Where the record lives |
 |---|---|---|
-| Local (embedded) | the xkey host the phone paired with | `pairing.PairedDevice` (`xkey/pkg/pairing/device.go:39`), one row of `devices.yaml`, owned as described in `xkey/docs/phone-hsm/architecture.md:83` |
+| Local (embedded) | the xkey host the phone paired with | `pairing.PairedDevice` (`go-xkey/pkg/pairing/device.go:39`), one row of `devices.yaml`, owned as described in `go-xkey/docs/phone-hsm/architecture.md:83` |
 | Backend | go-xkms, the verifier for a tenant | `devicereg.Device` (`pkg/devicereg/registry.go:45`), one qrdb record per tenant and device ID |
 
 Local mode: `PhoneService.Connect`
-(`xkey/pkg/gui/services/phone_service.go:1160`) refuses a device name with no
+(`go-xkey/pkg/gui/services/phone_service.go:1160`) refuses a device name with no
 pairing record and pins the Noise session to the record's key (`:1206`,
 `:1242`); a session with no pinned key is refused with `ErrUntrustedDevice`
-(`xkey/pkg/phone/phone.go:375`). Backend mode is `pkg/devicereg`: go-xkms's
+(`go-xkey/pkg/phone/phone.go:375`). Backend mode is `pkg/devicereg`: go-xkms's
 record of which devices a tenant paired, checked by the verifier
 (`checkPhoneDevice`, `pkg/server/backend_phone.go:203`: `Get`, `Device.Active`
 and the identity-key binding, see [The verifier](#the-verifier)) and revoked

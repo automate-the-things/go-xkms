@@ -15,6 +15,7 @@ package grpc
 
 import (
 	"context"
+	"errors"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -22,6 +23,7 @@ import (
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	xkmsca "github.com/jeremyhahn/go-xkms/pkg/ca"
 )
 
 // grpcCAMethodIssueEK issues an Endorsement Key certificate.
@@ -42,6 +44,10 @@ type grpcCAMethodSignTCGCSR interface {
 // grpcCAMethodEnrollDevice performs full TCG device enrollment.
 type grpcCAMethodEnrollDevice interface {
 	EnrollDevice(ctx context.Context, req *transport.EnrollDeviceRequest) (*transport.EnrollDeviceResponse, error)
+}
+
+type grpcCAMethodCompleteDeviceEnrollment interface {
+	CompleteDeviceEnrollment(ctx context.Context, req *transport.CompleteDeviceEnrollmentRequest) (*transport.CompleteDeviceEnrollmentResponse, error)
 }
 
 // grpcCAMethodIssueLAK issues a Local Attestation Key certificate.
@@ -202,12 +208,65 @@ func (s *Service) EnrollDevice(ctx context.Context, req *pb.EnrollDeviceRequest)
 	}
 
 	return &pb.EnrollDeviceResponse{
-		IakCertDer:      resp.IAKCertDER,
-		IdevidCertDer:   resp.IDevIDCertDER,
+		EnrollmentId:    resp.EnrollmentID,
 		CredentialBlob:  resp.CredentialBlob,
 		EncryptedSecret: resp.EncryptedSecret,
-		PlainSecret:     resp.PlainSecret,
 	}, nil
+}
+
+// CompleteDeviceEnrollment finishes a pending TCG enrollment. The CA
+// compares the activated secret with the one sealed by EnrollDevice and
+// only then issues the IAK and IDevID certificates.
+func (s *Service) CompleteDeviceEnrollment(ctx context.Context, req *pb.CompleteDeviceEnrollmentRequest) (*pb.CompleteDeviceEnrollmentResponse, error) {
+	ca := s.ca
+	if ca == nil {
+		return nil, status.Error(codes.Unavailable, ErrCANotConfigured.Error())
+	}
+
+	if err := s.authorize(ctx, auth.ResourceCerts, auth.ActionIssue, ""); err != nil {
+		return nil, err
+	}
+
+	if req.GetEnrollmentId() == "" {
+		return nil, status.Error(codes.InvalidArgument, "enrollment id is required")
+	}
+
+	if len(req.GetActivatedSecret()) == 0 {
+		return nil, status.Error(codes.InvalidArgument, "activated secret is required")
+	}
+
+	completer, ok := ca.(grpcCAMethodCompleteDeviceEnrollment)
+	if !ok {
+		return nil, status.Error(codes.Unavailable, "CA does not support TCG operations")
+	}
+
+	resp, err := completer.CompleteDeviceEnrollment(ctx, &transport.CompleteDeviceEnrollmentRequest{
+		EnrollmentID:    req.GetEnrollmentId(),
+		ActivatedSecret: req.GetActivatedSecret(),
+	})
+	if err != nil {
+		return nil, status.Errorf(completeEnrollmentCode(err), "failed to complete device enrollment: %v", err)
+	}
+
+	return &pb.CompleteDeviceEnrollmentResponse{
+		IakCertDer:    resp.IAKCertDER,
+		IdevidCertDer: resp.IDevIDCertDER,
+	}, nil
+}
+
+// completeEnrollmentCode maps the enrollment sentinels to gRPC codes.
+func completeEnrollmentCode(err error) codes.Code {
+	switch {
+	case errors.Is(err, xkmsca.ErrTCGActivationSecretMismatch):
+		return codes.PermissionDenied
+	case errors.Is(err, xkmsca.ErrTCGEnrollmentNotFound),
+		errors.Is(err, xkmsca.ErrTCGEnrollmentExpired):
+		return codes.NotFound
+	case errors.Is(err, xkmsca.ErrTCGActivationSecretRequired):
+		return codes.InvalidArgument
+	default:
+		return codes.Internal
+	}
 }
 
 // IssueLAKCertificate issues a Local Attestation Key certificate in the

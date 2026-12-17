@@ -75,6 +75,26 @@ func methodPermission(method protoreflect.MethodDescriptor) (qrdbsdk.Permission,
 	return qrdbsdk.Permission(perm), true
 }
 
+// callerPermission returns the permission the caller on ctx needs to call
+// rpc, and false when rpc declares none. It is the rpc's declared
+// permission, except for ListTenants, which names no tenant: a caller
+// confined to its own tenant lists with tenants:list, while a system-tenant
+// caller reaches every tenant and needs tenants:list:cross, as the REST
+// tenant list requires (docs/acme-issuance/api.md). gRPC and MCP both
+// authorize through it, so the rule holds on every RPC surface.
+func callerPermission(ctx context.Context, rpc string) (qrdbsdk.Permission, bool) {
+	perm, mapped := adminRPCPermissions[rpc]
+	if !mapped {
+		return "", false
+	}
+	if rpc == adminv1.AdminService_ListTenants_FullMethodName {
+		if identity := auth.GetIdentity(ctx); identity != nil && auth.IsCrossTenant(identity) {
+			return qrdbsdk.PermissionTenantsListCross, true
+		}
+	}
+	return perm, true
+}
+
 // UnaryAuthorizationInterceptor returns a gRPC unary server interceptor that
 // authorizes every AdminService call through the qrdb-backed PermissionGate —
 // the same seam the ACME admin REST routes and the MCP surface use.
@@ -106,14 +126,14 @@ func UnaryAuthorizationInterceptor(roleMapping *RoleMapping, gate *admin.Permiss
 		info *grpc.UnaryServerInfo,
 		handler grpc.UnaryHandler,
 	) (interface{}, error) {
-		perm, mapped := adminRPCPermissions[info.FullMethod]
-		if !mapped {
+		if _, mapped := adminRPCPermissions[info.FullMethod]; !mapped {
 			logger.ErrorContext(ctx, "ACME admin gRPC method has no permission mapping; denying",
 				slog.String("method", info.FullMethod))
 			return nil, status.Error(codes.PermissionDenied, admin.ErrOperationUnmapped.Error())
 		}
 
 		ctx = withResolvedIdentity(ctx, roleMapping)
+		perm, _ := callerPermission(ctx, info.FullMethod)
 
 		if err := gate.Authorize(ctx, qrdbsdk.PermissionResource(perm), qrdbsdk.PermissionAction(perm),
 			slog.String("method", info.FullMethod)); err != nil {

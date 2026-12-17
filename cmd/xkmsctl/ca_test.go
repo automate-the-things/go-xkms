@@ -59,6 +59,10 @@ type mockCAClient struct {
 	enrollResp  *transport.EnrollDeviceResponse
 	enrollErr   error
 
+	completeReq  *transport.CompleteDeviceEnrollmentRequest
+	completeResp *transport.CompleteDeviceEnrollmentResponse
+	completeErr  error
+
 	issueLAKResp *transport.IssueLAKCertificateResponse
 	issueLAKErr  error
 	gotLAKReq    *transport.IssueLAKCertificateRequest
@@ -291,6 +295,14 @@ func (m *mockCAClient) EnrollDevice(_ context.Context, _ *transport.EnrollDevice
 		return nil, m.enrollErr
 	}
 	return m.enrollResp, nil
+}
+
+func (m *mockCAClient) CompleteDeviceEnrollment(_ context.Context, req *transport.CompleteDeviceEnrollmentRequest) (*transport.CompleteDeviceEnrollmentResponse, error) {
+	m.completeReq = req
+	if m.completeErr != nil {
+		return nil, m.completeErr
+	}
+	return m.completeResp, nil
 }
 
 func (m *mockCAClient) IssueLAKCertificate(_ context.Context, req *transport.IssueLAKCertificateRequest) (*transport.IssueLAKCertificateResponse, error) {

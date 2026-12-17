@@ -2130,6 +2130,12 @@ type pkcs11Ed25519Signer struct {
 	publicKeyBytes ed25519.PublicKey
 }
 
+// KeyStore names the store that holds the key, the PKCS#11 token, so pkg/image
+// (image.KMSSigner) accepts this signer as a KMS key.
+func (s *pkcs11Ed25519Signer) KeyStore() types.StoreType {
+	return types.StorePKCS11
+}
+
 // Public returns the public key corresponding to the opaque private key. It
 // never touches the HSM: the key was read and validated once, when this
 // signer was constructed, so this is a pure accessor.
@@ -2178,6 +2184,12 @@ type pkcs11MLDSASigner struct {
 	family        *quantumFamily // the family whose mechanisms drive the token
 	publicKey     crypto.PublicKey
 	mu            sync.RWMutex
+}
+
+// KeyStore names the store that holds the key, the PKCS#11 token, so pkg/image
+// (image.KMSSigner) accepts this signer as a KMS key.
+func (s *pkcs11MLDSASigner) KeyStore() types.StoreType {
+	return types.StorePKCS11
 }
 
 // Public returns the public key corresponding to the opaque private key.

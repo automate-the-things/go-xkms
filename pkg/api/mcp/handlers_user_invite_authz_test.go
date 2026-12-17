@@ -57,8 +57,10 @@ func TestHandleCreateUser_InviteDeniedIsForbidden(t *testing.T) {
 // tenant's users: a create naming another tenant is the caller's refusal
 // (Forbidden), as REST answers it 403, never an internal error.
 func TestHandleCreateUser_CrossTenantDeniedIsForbidden(t *testing.T) {
+	calls := 0
 	server := newUserTestServer(t, &mcpMockUserClient{
 		createUser: func(_ context.Context, req *qrdbtransport.CreateUserRequest) (*qrdbtransport.User, error) {
+			calls++
 			return nil, fmt.Errorf("keystore: failed to create user: %w", &qrdbsdk.CrossTenantDeniedError{
 				IdentityTenantID:  qrdbsdk.SystemTenantID,
 				RequestedTenantID: req.TenantID,
@@ -66,6 +68,9 @@ func TestHandleCreateUser_CrossTenantDeniedIsForbidden(t *testing.T) {
 			})
 		},
 	})
+	// The target authorizer admits the create, so the users client's
+	// refusal is the one the handler maps.
+	server.xkmsService.SetTenantTargetAuthorizer(mcpAdmitTargetAuthorizer{})
 
 	ctx := auth.WithIdentity(context.Background(),
 		&auth.Identity{Subject: "admin", TenantID: qrdbsdk.SystemTenantID})
@@ -73,8 +78,16 @@ func TestHandleCreateUser_CrossTenantDeniedIsForbidden(t *testing.T) {
 		Username: "device-b", WithoutEmailLoginKey: true, TenantID: "tenant-b"})
 	_, err := server.handleCreateUser(ctx, req)
 
+	require.Equal(t, 1, calls, "the users client must receive the create")
 	var opErr *KeyOpError
 	require.True(t, errors.As(err, &opErr), "want a KeyOpError, got %v", err)
 	assert.Equal(t, ErrCodeForbidden, opErr.Code)
 	assert.NotContains(t, opErr.Error(), "tenant-b", "the qrdb detail stays out of the response")
+}
+
+// mcpAdmitTargetAuthorizer admits every target-tenant decision.
+type mcpAdmitTargetAuthorizer struct{}
+
+func (mcpAdmitTargetAuthorizer) AuthorizeTenantTarget(context.Context, string, qrdbsdk.Permission) error {
+	return nil
 }

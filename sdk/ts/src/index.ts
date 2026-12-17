@@ -32,7 +32,6 @@ export {
 export {
   XkmsApiError,
   XkmsNetworkError,
-  XkmsInsecureTransportError,
   UnsupportedSignatureAlgorithmError,
   parseErrorEnvelope,
   type ErrorEnvelope,

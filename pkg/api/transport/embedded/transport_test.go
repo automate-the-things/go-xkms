@@ -438,6 +438,13 @@ func (m *mockService) EnrollDevice(_ context.Context, _ *transport.EnrollDeviceR
 	return &transport.EnrollDeviceResponse{}, nil
 }
 
+func (m *mockService) CompleteDeviceEnrollment(_ context.Context, _ *transport.CompleteDeviceEnrollmentRequest) (*transport.CompleteDeviceEnrollmentResponse, error) {
+	if m.shouldFail {
+		return nil, errMock
+	}
+	return &transport.CompleteDeviceEnrollmentResponse{}, nil
+}
+
 func (m *mockService) IssueLAKCertificate(_ context.Context, _ *transport.IssueLAKCertificateRequest) (*transport.IssueLAKCertificateResponse, error) {
 	if m.shouldFail {
 		return nil, errMock

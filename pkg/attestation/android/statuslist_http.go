@@ -203,6 +203,14 @@ func (h *HTTPStatusList) fresh() *StatusList {
 func (h *HTTPStatusList) download(revalidate bool) (_ *StatusList, _ time.Time, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), h.timeout)
 	defer cancel()
+	// Runs before cancel: a fetch the deadline ended reports
+	// context.DeadlineExceeded even when the transport or the body read
+	// surfaced only an error of its own (a reset, an unexpected EOF).
+	defer func() {
+		if ctxErr := ctx.Err(); err != nil && ctxErr != nil && !errors.Is(err, ctxErr) {
+			err = errors.Join(err, ctxErr)
+		}
+	}()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, h.url, nil)
 	if err != nil {

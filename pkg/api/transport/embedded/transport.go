@@ -637,6 +637,15 @@ func (t *Transport) EnrollDevice(ctx context.Context, req *transport.EnrollDevic
 	return t.service.EnrollDevice(ctx, req)
 }
 
+// CompleteDeviceEnrollment presents the activated secret for a pending
+// enrollment and returns the IAK and IDevID certificates.
+func (t *Transport) CompleteDeviceEnrollment(ctx context.Context, req *transport.CompleteDeviceEnrollmentRequest) (*transport.CompleteDeviceEnrollmentResponse, error) {
+	if !t.connected {
+		return nil, ErrNotConnected
+	}
+	return t.service.CompleteDeviceEnrollment(ctx, req)
+}
+
 // IssueLAKCertificate issues a Local Attestation Key certificate in the
 // WebAuthn Level 2 §8.3.1 profile (go-xkms#715).
 func (t *Transport) IssueLAKCertificate(ctx context.Context, req *transport.IssueLAKCertificateRequest) (*transport.IssueLAKCertificateResponse, error) {

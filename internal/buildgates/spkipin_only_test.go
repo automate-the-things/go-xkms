@@ -64,7 +64,7 @@ func TestSpkipinUpstreamReviewed(t *testing.T) {
 	}
 	const module = "github.com/jeremyhahn/go-truststrap "
 	found := 0
-	for _, sum := range []string{"go.sum", "sdk/go/go.sum", "xkey/go.sum", "web/desktop/go.sum"} {
+	for _, sum := range []string{"go.sum", "sdk/go/go.sum"} {
 		data, err := os.ReadFile(filepath.Join(repoRoot, filepath.FromSlash(sum)))
 		if err != nil {
 			t.Fatalf("read %s: %v", sum, err)

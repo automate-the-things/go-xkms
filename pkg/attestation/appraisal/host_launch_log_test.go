@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
 )
 
 // Ported from go-quicbaas pkg/service/host_appraiser_launch_log_test.go:
@@ -495,6 +496,66 @@ func TestAppraiseQuote_LaunchLogMatchesAppraiseHost(t *testing.T) {
 				t.Fatalf("AppraiseQuote without the log verified %+v", bare.Checks)
 			}
 		})
+	}
+}
+
+// TestAppraiseQuote_LaunchLogWithoutReplayNeverPasses: a launch log whose
+// registers the quote does not cover replays nothing, so the result the
+// issuer signs carries an absent launch-log check, never a pass.
+func TestAppraiseQuote_LaunchLogWithoutReplayNeverPasses(t *testing.T) {
+	w := newHostWorld(t)
+	log, launched, cumulative := twoIdenticalLaunches(t)
+	w.putReferenceValues(t, "launch-pair", map[uint32][]byte{16: launched})
+	issuer := &fakeResultIssuer{}
+	WithResultIssuer(issuer)(w.app)
+
+	// The log records register 23; the quote covers only register 16.
+	uncovered := make([]MeasurementLogEntry, len(log))
+	copy(uncovered, log)
+	for i := range uncovered {
+		uncovered[i].PCR = 23
+	}
+	ev := w.hostEvidence(t, map[uint32][]byte{16: cumulative}, "launch-pair")
+	req := &AppraiseQuoteRequest{
+		AKCertificatePEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ev.AKCertificate.Raw}),
+		Quote:            ev.Quoted,
+		Signature:        ev.Signature,
+		Nonce:            ev.Nonce,
+		PCRs:             ev.PCRs,
+		ReferenceValues:  ev.ReferenceValues,
+		PCRBank:          "sha256",
+		LaunchLog:        uncovered,
+	}
+	result, err := w.app.AppraiseQuote(w.ctx, w.tenant, req)
+	if err != nil {
+		t.Fatalf("AppraiseQuote: %v", err)
+	}
+	if issuer.seen != result {
+		t.Fatalf("the issuer signed %p, want the returned result %p", issuer.seen, result)
+	}
+	var launch *AppraisalCheck
+	for i := range issuer.seen.Checks {
+		if issuer.seen.Checks[i].Name == AppraisalCheckLaunchLog {
+			launch = &issuer.seen.Checks[i]
+		}
+	}
+	if launch == nil || launch.Outcome != AppraisalAbsent {
+		t.Fatalf("signed checks %+v, want an absent launch-log check", issuer.seen.Checks)
+	}
+	if result.Verified {
+		t.Fatalf("a launch log that replayed nothing verified %+v", result.Checks)
+	}
+}
+
+func TestLaunchLogUnproven(t *testing.T) {
+	if outcome, _ := launchLogUnproven(nil, []uint32{16}); outcome != AppraisalAbsent {
+		t.Fatalf("no verified quote: outcome %q, want absent", outcome)
+	}
+	if outcome, _ := launchLogUnproven(&evidence.Quote{}, nil); outcome != AppraisalAbsent {
+		t.Fatalf("no covered register: outcome %q, want absent", outcome)
+	}
+	if outcome, reason := launchLogUnproven(&evidence.Quote{}, []uint32{16}); outcome != "" || reason != "" {
+		t.Fatalf("verified quote covering a register: %q %q, want proof", outcome, reason)
 	}
 }
 

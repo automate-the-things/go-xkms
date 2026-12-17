@@ -532,6 +532,12 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 		writeError(w, common.OrderNotReady("Order is not ready for finalization"))
 		return
 	}
+	// An order past its expiry is finalized no more: a check made while it
+	// was live (the device configuration probe) authorizes nothing after.
+	if orderExpired(order, time.Now()) {
+		writeError(w, common.OrderNotReady("The order expired: it can no longer be finalized"))
+		return
+	}
 
 	// The order is not moved to "processing" until the payload, the CSR and
 	// the identifiers it carries have all been validated: a malformed
@@ -578,6 +584,13 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 				// no attestation challenge validated.
 				validatedChallenges, problem := s.bindTCGCSRToActivation(ctx, authzDAO, order, csrDER)
 				if problem != nil {
+					writeError(w, problem)
+					return
+				}
+				// With device configurations held, an enroll-01 order is
+				// signed only for the device its ready-order check matched,
+				// and only while that configuration still exists.
+				if problem := s.requireDeviceConfigurationMatch(ctx, account, order); problem != nil {
 					writeError(w, problem)
 					return
 				}
@@ -750,7 +763,7 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 	// must drive the order to a terminal "invalid" state via failOrder rather
 	// than leave it stranded.
 	order.Status = common.StatusProcessing
-	if err := orderDAO.Save(ctx, order); err != nil {
+	if err := s.saveOrderState(ctx, orderDAO, order); err != nil {
 		writeError(w, common.ServerInternal("Failed to update order status"))
 		return
 	}
@@ -1199,7 +1212,7 @@ func (s *RestService) sendFinalizeResponse(
 
 	order.Status = common.StatusValid
 	order.Certificate = certURL
-	if err := orderDAO.Save(ctx, order); err != nil {
+	if err := s.saveOrderState(ctx, orderDAO, order); err != nil {
 		s.runOrderFinalizeCommitHooks(hookCtx, err)
 		writeError(w, common.ServerInternal("Failed to update order"))
 		return
@@ -1554,7 +1567,7 @@ func (s *RestService) failOrder(
 
 	order.Status = common.StatusInvalid
 	order.Error = acmeErr
-	if saveErr := orderDAO.Save(ctx, order); saveErr != nil {
+	if saveErr := s.saveOrderState(ctx, orderDAO, order); saveErr != nil {
 		s.logger.Error("Failed to persist invalid order status",
 			"error", saveErr, "order_id", order.ID)
 	}

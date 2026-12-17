@@ -47,7 +47,7 @@ func TestResolveModuleRoot_Accepts(t *testing.T) {
 		{"the root itself", ".", root},
 		{"a single-segment subdirectory", "sdk", filepath.Join(root, "sdk")},
 		{"a multi-segment subdirectory", "sdk/go", filepath.Join(root, "sdk", "go")},
-		{"a trailing slash is cleaned away", "xkey/", filepath.Join(root, "xkey")},
+		{"a trailing slash is cleaned away", "sdk/go/", filepath.Join(root, "sdk", "go")},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

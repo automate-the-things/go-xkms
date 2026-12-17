@@ -485,6 +485,10 @@ func (m *mockBackendsClient) EnrollDevice(ctx context.Context, req *transport.En
 	return nil, nil
 }
 
+func (m *mockBackendsClient) CompleteDeviceEnrollment(ctx context.Context, req *transport.CompleteDeviceEnrollmentRequest) (*transport.CompleteDeviceEnrollmentResponse, error) {
+	return nil, nil
+}
+
 func (m *mockBackendsClient) IssueLAKCertificate(ctx context.Context, req *transport.IssueLAKCertificateRequest) (*transport.IssueLAKCertificateResponse, error) {
 	return nil, nil
 }

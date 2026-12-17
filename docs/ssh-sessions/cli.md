@@ -16,9 +16,9 @@ target host on the operator's behalf.
 
 `connect.Start`, `console.Dial`, `pkg/ssh/profile`, `pkg/ssh/sessions`,
 and `pkg/ssh/local` are consumed by the `xkey` CLI, in
-`xkey/cmd/xkey/cmd/ssh_connect.go`, `ssh_console_cmd.go`, `ssh_local.go`,
+`go-xkey/cmd/xkey/cmd/ssh_connect.go`, `ssh_console_cmd.go`, `ssh_local.go`,
 and `ssh_sessions.go`. The full flag reference for these verbs is
-normative in [`../../xkey/docs/ssh/cli.md`](../../xkey/docs/ssh/cli.md);
+normative in [`go-xkey/docs/ssh/cli.md`](https://github.com/automate-the-things/go-xkey/blob/main/docs/ssh/cli.md);
 this section lists only the verbs and the go-xkms package each maps to,
 so a reader tracing from the root packages can find the command without
 re-deriving it:
@@ -32,7 +32,7 @@ re-deriving it:
 | `xkey ssh local hosts\|keys` (`ssh_local.go:31-44`) | `pkg/ssh/local` |
 
 `xkey`'s desktop GUI exposes the same capabilities through its SSH
-services; see [`../../xkey/docs/ssh/`](../../xkey/docs/ssh/) for the GUI
+services; see [`go-xkey/docs/ssh/`](https://github.com/automate-the-things/go-xkey/tree/main/docs/ssh) for the GUI
 surface and the shared storage resolver both front ends build on.
 
 ## No `xkmsctl Console`-over-network workaround

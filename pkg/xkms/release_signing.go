@@ -192,6 +192,7 @@ func (s *XKMSService) resolutionSigner(ctx context.Context, tenant string, key *
 	// checked to be the key Public returns.
 	signCtx := context.WithoutCancel(ctx)
 	version := k.record.Current
+	keyStore := b.Type()
 	sign := func(rand io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
 		// The backend is looked up again too: a retained signer never keeps
 		// using a backend that was removed or replaced since it was obtained.
@@ -199,7 +200,9 @@ func (s *XKMSService) resolutionSigner(ctx context.Context, tenant string, key *
 		if err != nil {
 			return nil, err
 		}
-		if cbName != backendName {
+		// A backend registered again under the name must be the same kind of
+		// store: the signer's KeyStore never names a store it does not use.
+		if cbName != backendName || cb.Type() != keyStore {
 			return nil, &KeyVersionMissingError{KeyID: k.keyID, Version: version}
 		}
 		use, err := s.resolveKeyOf(signCtx, cb, cbName, k.keyID, owner)
@@ -254,7 +257,7 @@ func (s *XKMSService) resolutionSigner(ctx context.Context, tenant string, key *
 		}
 		return sig, nil
 	}
-	return opaqueSigner{pub: pinned, sigAlg: cur.attrs.SignatureAlgorithm, store: cur.attrs.StoreType, backend: backendName, sign: sign}, nil
+	return opaqueSigner{pub: pinned, sigAlg: cur.attrs.SignatureAlgorithm, store: cur.attrs.StoreType, backend: backendName, keyStore: keyStore, sign: sign}, nil
 }
 
 // checkRepositorySignDigest refuses the digests XKMSService.Sign refuses: a
@@ -306,7 +309,11 @@ type opaqueSigner struct {
 	// backend is the registered name of the backend that holds the key,
 	// resolved from the binding or the default backend.
 	backend string
-	sign    func(rand io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error)
+	// keyStore is the store type the backend that holds the key reports
+	// (Backend.Type), not a label in the key's attributes: KeyStore hands
+	// it to pkg/image, which signs only with a KMS store's key.
+	keyStore types.StoreType
+	sign     func(rand io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error)
 }
 
 // errOpaqueSignerUnbound is returned by an opaqueSigner with no signing
@@ -341,6 +348,13 @@ func (o opaqueSigner) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts
 		return o.sign(rand, digest, opts)
 	}
 	return nil, errOpaqueSignerUnbound
+}
+
+// KeyStore returns the store type the backend holding the key reports, so
+// pkg/image (image.KMSSigner) refuses a repository key the software backend
+// holds and signs only with a TPM, PKCS#11 or cloud KMS key.
+func (o opaqueSigner) KeyStore() types.StoreType {
+	return o.keyStore
 }
 
 // SignsPKCS1v15 reports whether an RSA key signs PKCS#1 v1.5 when given bare

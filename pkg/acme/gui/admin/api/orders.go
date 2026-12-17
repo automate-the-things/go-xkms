@@ -59,7 +59,15 @@ func (h *handlers) getOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	order, err := h.client.Admin().Order().Get(r.Context(), orderID)
+	// The server finds an order only under its account; the order list
+	// names each order's account, and the detail request carries it.
+	accountID, err := strconv.ParseUint(r.URL.Query().Get("account_id"), 10, 64)
+	if err != nil || accountID == 0 {
+		writeErrorResponse(w, http.StatusBadRequest, "INVALID_PARAM", "account_id parameter is required")
+		return
+	}
+
+	order, err := h.client.Admin().Order().GetForAccount(r.Context(), orderID, accountID)
 	if err != nil {
 		var notFound *sdkadmin.OrderNotFoundError
 		if isErrorType(err, &notFound) {

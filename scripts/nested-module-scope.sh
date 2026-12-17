@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # nested-module-scope.sh decides whether a pull request's CI runs the tests of
-# one nested module (xkey, sdk/go, web/desktop): owner direction, a change to
-# the server must not run xkey's tests on every pull request. The merge_group
+# one nested module (sdk/go): owner direction, a change to
+# the server must not run a nested module's tests on every pull request. The merge_group
 # run, a push to main and every other event run them all: there is no list of
 # changed files, and this exits 0.
 #

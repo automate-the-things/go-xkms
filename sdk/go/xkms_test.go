@@ -1039,6 +1039,10 @@ func (m *mockXKMSService) EnrollDevice(ctx context.Context, req *transport.Enrol
 	return nil, nil
 }
 
+func (m *mockXKMSService) CompleteDeviceEnrollment(ctx context.Context, req *transport.CompleteDeviceEnrollmentRequest) (*transport.CompleteDeviceEnrollmentResponse, error) {
+	return nil, nil
+}
+
 func (m *mockXKMSService) IssueLAKCertificate(ctx context.Context, req *transport.IssueLAKCertificateRequest) (*transport.IssueLAKCertificateResponse, error) {
 	return nil, nil
 }

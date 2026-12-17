@@ -21,7 +21,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
+	sdkssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 )
 
 func TestHandleGetCABundle(t *testing.T) {
@@ -265,6 +267,57 @@ func TestHandleEnrollDevice(t *testing.T) {
 		_, err := server.handleEnrollDevice(ctx, req)
 		_ = err
 	})
+}
+
+func TestHandleCompleteDeviceEnrollment(t *testing.T) {
+	server := createTestServer(t)
+	defer cleanupXKMS()
+
+	ctx := context.Background()
+
+	t.Run("fails with invalid JSON params", func(t *testing.T) {
+		req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.ca.tcg.enroll-complete", Params: json.RawMessage(`{bad`), ID: 1}
+		_, err := server.handleCompleteDeviceEnrollment(ctx, req)
+		require.Error(t, err)
+	})
+
+	t.Run("refuses a missing enrollment id", func(t *testing.T) {
+		paramsJSON, _ := json.Marshal(map[string]any{"activated_secret": []byte("secret")})
+		req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.ca.tcg.enroll-complete", Params: paramsJSON, ID: 1}
+		resp, err := server.handleCompleteDeviceEnrollment(ctx, req)
+		require.Error(t, err)
+		assert.Nil(t, resp)
+	})
+
+	t.Run("refuses an unknown enrollment", func(t *testing.T) {
+		paramsJSON, _ := json.Marshal(map[string]any{"enrollment_id": "unknown", "activated_secret": []byte("secret")})
+		req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.ca.tcg.enroll-complete", Params: paramsJSON, ID: 1}
+		resp, err := server.handleCompleteDeviceEnrollment(ctx, req)
+		require.Error(t, err)
+		assert.Nil(t, resp)
+	})
+}
+
+func TestMapCAError_TCGEnrollment(t *testing.T) {
+	wrap := func(err error) error {
+		return &xkms.ErrCAOperation{Operation: "complete device enrollment", Err: err}
+	}
+	for name, tc := range map[string]struct {
+		err  error
+		code int
+	}{
+		"wrong secret":        {wrap(ca.ErrTCGActivationSecretMismatch), ErrCodeForbidden},
+		"activation required": {wrap(ca.ErrTCGActivationRequired), ErrCodeForbidden},
+		"unknown id":          {wrap(ca.ErrTCGEnrollmentNotFound), sdkssh.JSONRPCCodeNotFound},
+		"expired":             {wrap(ca.ErrTCGEnrollmentExpired), sdkssh.JSONRPCCodeNotFound},
+		"missing secret":      {wrap(ca.ErrTCGActivationSecretRequired), ErrCodeInvalidParams},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var opErr *KeyOpError
+			require.ErrorAs(t, mapCAError(tc.err), &opErr)
+			assert.Equal(t, tc.code, opErr.Code)
+		})
+	}
 }
 
 func TestHandleUnseal_AdditionalPaths(t *testing.T) {

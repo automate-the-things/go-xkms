@@ -345,6 +345,26 @@ func (ca *CA) IAKCertificate(ctx context.Context, model, serial string) (*x509.C
 	return cert, nil
 }
 
+// verifyTCGCSRIDevIDSignature verifies the TCG-CSR-IDEVID's signature by
+// the IDevID key, trying each signature algorithm a TCG CSR may carry, and
+// returns the IDevID public key and the unpacked CSR.
+func verifyTCGCSRIDevIDSignature(tcgCSR *tpm2.TCG_CSR_IDEVID) (crypto.PublicKey, *tpm2.UNPACKED_TCG_CSR_IDEVID, error) {
+	sigAlgos := []x509.SignatureAlgorithm{
+		x509.SHA256WithRSAPSS,
+		x509.ECDSAWithSHA256,
+	}
+
+	var err error
+	for _, sigAlgo := range sigAlgos {
+		pubKey, unpacked, verifyErr := tpm2.VerifyTCG_CSR_IDevID_Stateless(tcgCSR, sigAlgo)
+		if verifyErr == nil {
+			return pubKey, unpacked, nil
+		}
+		err = verifyErr
+	}
+	return nil, nil, &errs.Detail{Err: ErrTCGCSRVerificationFailed, Detail: fmt.Sprintf("%v", err)}
+}
+
 // SignTCGCSRIDevID verifies and signs a TCG-CSR-IDEVID for device identity enrollment.
 //
 // This method:
@@ -355,6 +375,12 @@ func (ca *CA) IAKCertificate(ctx context.Context, model, serial string) (*x509.C
 //     name replaced -- so that it is stored apart from the IDevID record
 //  4. Issues an IDevID certificate with permanent identifier extension
 //     under the request subject, unchanged
+//
+// It does not run credential activation. TCG DevID v1.00 r12 §6.1.2 step 9
+// issues only after the activation secret returns, so callers reach this
+// only once the device has activated the credential challenge: the ACME
+// enroll-01 finalizer after TPM2_ActivateCredential, and
+// CompleteDeviceEnrollment after the secret verifies.
 func (ca *CA) SignTCGCSRIDevID(
 	ctx context.Context,
 	tcgCSR *tpm2.TCG_CSR_IDEVID,
@@ -367,23 +393,9 @@ func (ca *CA) SignTCGCSRIDevID(
 		return nil, nil, ErrInvalidCSR
 	}
 
-	// Verify the TCG-CSR-IDEVID - try multiple signature algorithms
-	var pubKey crypto.PublicKey
-	var unpacked *tpm2.UNPACKED_TCG_CSR_IDEVID
-
-	sigAlgos := []x509.SignatureAlgorithm{
-		x509.SHA256WithRSAPSS,
-		x509.ECDSAWithSHA256,
-	}
-
-	for _, sigAlgo := range sigAlgos {
-		pubKey, unpacked, err = tpm2.VerifyTCG_CSR_IDevID_Stateless(tcgCSR, sigAlgo)
-		if err == nil {
-			break
-		}
-	}
+	pubKey, unpacked, err := verifyTCGCSRIDevIDSignature(tcgCSR)
 	if err != nil {
-		return nil, nil, &errs.Detail{Err: ErrTCGCSRVerificationFailed, Detail: fmt.Sprintf("%v", err)}
+		return nil, nil, err
 	}
 
 	// The same gate the generic CSR carrier answers to.

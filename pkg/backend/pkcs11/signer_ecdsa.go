@@ -25,6 +25,7 @@ import (
 	"math/big"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 
 	"github.com/miekg/pkcs11"
 )
@@ -71,6 +72,12 @@ type pkcs11ECDSASigner struct {
 	privateHandle pkcs11.ObjectHandle
 	publicKey     *ecdsa.PublicKey
 	label         string
+}
+
+// KeyStore names the store that holds the key, the PKCS#11 token, so pkg/image
+// (image.KMSSigner) accepts this signer as a KMS key.
+func (s *pkcs11ECDSASigner) KeyStore() types.StoreType {
+	return types.StorePKCS11
 }
 
 // Compile-time interface check.

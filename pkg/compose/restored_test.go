@@ -48,6 +48,7 @@ func TestBuild_EveryDependencyComposesEveryFeature(t *testing.T) {
 	assert.NotNil(t, st.KeyPolicies)
 	assert.NotNil(t, st.Invite)
 	assert.NotNil(t, st.TrustRoots)
+	assert.NotNil(t, st.Devices)
 	assert.NotNil(t, st.OIDCCredentials)
 	assert.Equal(t, "barrier", st.Credentials.Strategy())
 	t.Cleanup(func() { require.NoError(t, st.Close()) })
@@ -90,6 +91,9 @@ func TestBuild_EveryDependencyComposesEveryFeature(t *testing.T) {
 	roots, err := svc.TrustRootList(ctx, &transport.TrustRootListRequest{})
 	require.NoError(t, err)
 	assert.Empty(t, roots.Roots)
+
+	// The device registry is wired into the service's device:* verbs.
+	assert.Same(t, st.Devices, svc.DeviceRegistry())
 }
 
 // TestBuild_NoDependenciesLeavesEveryFeatureOffWithTypedReasons proves a
@@ -121,6 +125,7 @@ func TestBuild_NoDependenciesLeavesEveryFeatureOffWithTypedReasons(t *testing.T)
 		FeatureOIDCCredentials:      "barrier registry",
 		FeatureInvite:               "storage",
 		FeatureTrustRoots:           "DAO factory",
+		FeatureDevices:              "DAO factory",
 		FeatureAttestationAppraisal: "DAO factory",
 	}, missing)
 
@@ -134,6 +139,7 @@ func TestBuild_NoDependenciesLeavesEveryFeatureOffWithTypedReasons(t *testing.T)
 	assert.Nil(t, st.KeyPolicies)
 	assert.Nil(t, st.Invite)
 	assert.Nil(t, st.TrustRoots)
+	assert.Nil(t, st.Devices)
 
 	// Wiring an empty composition leaves the service answering "not
 	// configured" for each feature.
@@ -146,5 +152,6 @@ func TestBuild_NoDependenciesLeavesEveryFeatureOffWithTypedReasons(t *testing.T)
 	assert.ErrorIs(t, err, xkms.ErrNotConfigured, "rotation needs the key-version store")
 	_, err = svc.TrustRootList(platformCtx(), &transport.TrustRootListRequest{})
 	assert.ErrorIs(t, err, xkms.ErrNotConfigured)
+	assert.Nil(t, svc.DeviceRegistry())
 	assert.NoError(t, st.Close(), "closing stores without a TPM policy service is a no-op")
 }

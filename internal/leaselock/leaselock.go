@@ -93,7 +93,7 @@ func (l *Locker) Lock(ctx context.Context, name string) (*Held, error) {
 	if err != nil {
 		return nil, err
 	}
-	h := &Held{release: release, lost: make(chan struct{}), stop: make(chan struct{}), done: make(chan struct{})}
+	h := &Held{release: release, ttl: l.ttl, lost: make(chan struct{}), stop: make(chan struct{}), done: make(chan struct{}), renewSem: make(chan struct{}, 1)}
 	lease, err := l.acquire(ctx, l.Key(name))
 	if err != nil {
 		release()
@@ -268,6 +268,12 @@ type Held struct {
 	stop     chan struct{}
 	stopOnce sync.Once
 	done     chan struct{}
+	// ttl is the lease's TTL; a renewal call gets ttl/3 to complete.
+	ttl time.Duration
+	// renewSem serialises renewals, the renewer's and Confirm's, with the
+	// loss check before each and the loss each failure records. It is a
+	// semaphore, not a mutex, so a renewal waiting for it ends with its ctx.
+	renewSem chan struct{}
 }
 
 func (h *Held) markLost() { h.lostOnce.Do(func() { close(h.lost) }) }
@@ -284,11 +290,7 @@ func (h *Held) renew(ttl time.Duration) {
 			h.markLost()
 			return
 		case <-ticker.C:
-			ctx, cancel := context.WithTimeout(context.Background(), ttl/3)
-			err := h.lease.Renew(ctx)
-			cancel()
-			if err != nil {
-				h.markLost()
+			if h.renewOnce(context.Background()) != nil {
 				return
 			}
 		}
@@ -308,10 +310,73 @@ func (h *Held) Check() error {
 	}
 }
 
-// Hold runs fn under a context that ends if the lease is lost, and returns
-// ErrLost (joined with fn's error) when it was lost before fn returned.
-func (h *Held) Hold(ctx context.Context, fn func(context.Context) error) error {
+// Confirm asks the lease service whether the lease is still held, by
+// renewing it now, and returns ErrLost if it is not. Check reports only what
+// the renewer has seen so far, which trails an expiry by up to a renewal
+// interval; a holder about to act on a long step it ran under the lock
+// confirms first. A process-local lock is always held.
+func (h *Held) Confirm(ctx context.Context) error {
+	if h.lease == nil {
+		return h.Check()
+	}
+	return h.renewOnce(ctx)
+}
+
+// renewOnce renews the lease once. Holding renewSem it checks for a recorded
+// loss, renews, and records a failed renewal as a loss, so no renewal
+// succeeds after another recorded a loss. The call gets ttl/3, timed from
+// when it holds the lock: a renewal that waited for another keeps its whole
+// budget, and a lease service that never answers cannot hold the lock, or a
+// caller without a deadline, past it. A renewal ended by ctx itself, while
+// it waits for renewSem or during the call, returns ctx's error and records
+// no loss. A renewal the service accepted still returns ErrLost if a loss
+// was recorded or the lease ended meanwhile.
+func (h *Held) renewOnce(ctx context.Context) error {
+	select {
+	case h.renewSem <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-h.renewSem }()
+	if err := h.lostNow(); err != nil {
+		return err
+	}
+	callCtx, cancel := context.WithTimeout(ctx, h.ttl/3)
+	defer cancel()
+	if err := h.lease.Renew(callCtx); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		h.markLost()
+		return errors.Join(ErrLost, err)
+	}
+	// The lease may have ended, and the renewer recorded it, while the
+	// accepted renewal was on its way back: a renewal never reports a lease
+	// held once a loss is seen.
+	return h.lostNow()
+}
+
+// lostNow returns ErrLost if a loss is recorded or the lease has ended,
+// recording the latter.
+func (h *Held) lostNow() error {
 	if err := h.Check(); err != nil {
+		return err
+	}
+	select {
+	case <-h.lease.Done():
+		h.markLost()
+		return ErrLost
+	default:
+		return nil
+	}
+}
+
+// Hold runs fn under a context that ends if the lease is lost, and returns
+// ErrLost (joined with fn's error) when it was lost before fn returned. It
+// confirms the lease with the lease service (see Confirm) before fn runs, so
+// a lease that expired before the renewer noticed never runs fn.
+func (h *Held) Hold(ctx context.Context, fn func(context.Context) error) error {
+	if err := h.Confirm(ctx); err != nil {
 		return err
 	}
 	fnCtx, cancel := context.WithCancel(ctx)

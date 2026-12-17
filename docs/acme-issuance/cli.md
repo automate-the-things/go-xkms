@@ -260,7 +260,8 @@ tools on one MCP session. The tests are
 (`sdk/go/acme/transport/quic/admin_served_test.go`) and
 `TestAdminRequest_ServesAdminClientOverMCPSession`
 (`sdk/go/acme/transport/mcp/admin_test.go`). The `acmeadmin` integration
-suite drives `rest` only.
+suite (`test/integration/acmeadmin`) drives the CLI against a real xkmsd over
+all four transports: `rest`, `grpc`, `quic` and `mcp`.
 
 ```
 xkmsctl acme --acme-server https://ca.example.com:8443 account list
