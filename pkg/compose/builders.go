@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -160,8 +161,8 @@ func BuildDeviceRegistry(daos *qrdbsdk.DAOFactory) (*devicereg.Registry, error) 
 // it quarantines, removes or a signed list withdraws chains no attestation
 // key, a store wired in place of another is the one read, and each
 // appraisal reports the list positions it judged by (docs/SPEC.md
-// trust-root-list-sync). While svc serves no trust-root store the appraiser
-// consults none.
+// trust-root-list-sync). While svc serves no trust-root store an appraisal
+// that reads the platform roots fails with appraisal.ErrStoreUnavailable.
 func BuildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, issuer appraisal.ResultIssuer) (*appraisal.Appraiser, error) {
 	return buildAttestationAppraiser(daos, svc, issuer, nil)
 }
@@ -205,8 +206,11 @@ func buildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, 
 
 // activeTrustRoots is the platform trust-root store an appraisal judges by,
 // resolved on each read: the store svc serves, else composed. A store wired
-// into svc in place of another is read from the next appraisal on; with
-// neither, no root is withdrawn.
+// into svc in place of another is read from the next appraisal on. With
+// neither (a store unwired from svc) every read fails with
+// appraisal.ErrStoreUnavailable: an appraiser that cannot read the store
+// cannot tell whether a root was withdrawn, so it never judges as though
+// none was.
 type activeTrustRoots struct {
 	svc      *xkms.XKMSService
 	composed *truststore.DAOStore
@@ -225,7 +229,7 @@ func (r activeTrustRoots) store() *truststore.DAOStore {
 func (r activeTrustRoots) CertificatesByPurpose(purpose truststore.CertPurpose) ([]*x509.Certificate, error) {
 	store := r.store()
 	if store == nil {
-		return nil, nil
+		return nil, errTrustRootsUnwired
 	}
 	return store.CertificatesByPurpose(purpose)
 }
@@ -234,7 +238,7 @@ func (r activeTrustRoots) CertificatesByPurpose(purpose truststore.CertPurpose) 
 func (r activeTrustRoots) RemovedFingerprints() ([]string, error) {
 	store := r.store()
 	if store == nil {
-		return nil, nil
+		return nil, errTrustRootsUnwired
 	}
 	return store.RemovedFingerprints()
 }
@@ -244,10 +248,14 @@ func (r activeTrustRoots) RemovedFingerprints() ([]string, error) {
 func (r activeTrustRoots) PlatformRootSnapshot() (truststore.PlatformRootSnapshot, error) {
 	store := r.store()
 	if store == nil {
-		return truststore.PlatformRootSnapshot{}, nil
+		return truststore.PlatformRootSnapshot{}, errTrustRootsUnwired
 	}
 	return store.PlatformRootSnapshot()
 }
+
+// errTrustRootsUnwired is the error of a read of activeTrustRoots while no
+// trust-root store is wired.
+var errTrustRootsUnwired = fmt.Errorf("platform trust-root store not wired: %w", appraisal.ErrStoreUnavailable)
 
 // BuildTenantPasswordManager builds the per-tenant Password Manager routing:
 // tenant-scoped entries go to the tenant's own go-qrdb store, which stores
