@@ -15,12 +15,15 @@ package keypolicy
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 )
 
 func validCondition() *ReleaseCondition {
@@ -89,4 +92,95 @@ func TestReleaseConditionValidate(t *testing.T) {
 	var nilCondition *ReleaseCondition
 	var invalid *InvalidReleaseConditionError
 	assert.True(t, errors.As(nilCondition.Validate(), &invalid), "a nil condition releases nothing")
+}
+
+func requireInvalidCondition(t *testing.T, c *ReleaseCondition) {
+	t.Helper()
+	var invalid *InvalidReleaseConditionError
+	require.True(t, errors.As(c.Validate(), &invalid), "condition %+v must be refused", c)
+	assert.NotEmpty(t, invalid.Reason)
+}
+
+// A condition that names no root class accepts platform-rooted or better,
+// never a virtual TPM.
+func TestReleaseCondition_EmptyMinimumIsPlatformRooted(t *testing.T) {
+	c := validCondition()
+	require.NoError(t, c.Validate())
+	assert.Equal(t, claims.RootPlatformRooted, c.EffectiveMinRootClass())
+	assert.NotEqual(t, claims.RootVirtual, c.EffectiveMinRootClass())
+
+	for _, class := range []claims.RootClass{claims.RootHardwareRooted, claims.RootPlatformRooted} {
+		c.MinRootClass = class
+		require.NoError(t, c.Validate(), class)
+		assert.Equal(t, class, c.EffectiveMinRootClass())
+	}
+}
+
+// Accepting a virtual result needs at least one accepted boundary.
+func TestReleaseCondition_VirtualNeedsABoundary(t *testing.T) {
+	c := validCondition()
+	c.MinRootClass = claims.RootVirtual
+	requireInvalidCondition(t, c)
+
+	c.VTPMBoundaries = []string{}
+	requireInvalidCondition(t, c)
+
+	for _, b := range []string{claims.BoundaryHypervisor, claims.BoundaryInGuestSVSM, claims.BoundaryInGuestSoftware, "paravisor:openhcl"} {
+		c.VTPMBoundaries = []string{b}
+		require.NoError(t, c.Validate(), b)
+	}
+	c.VTPMBoundaries = []string{claims.BoundaryHypervisor, "paravisor:openhcl"}
+	require.NoError(t, c.Validate())
+}
+
+// A boundary is named only when a virtual result is accepted.
+func TestReleaseCondition_BoundaryNeedsVirtual(t *testing.T) {
+	for _, class := range []claims.RootClass{"", claims.RootPlatformRooted, claims.RootHardwareRooted} {
+		c := validCondition()
+		c.MinRootClass = class
+		c.VTPMBoundaries = []string{claims.BoundaryHypervisor}
+		requireInvalidCondition(t, c)
+	}
+}
+
+func TestReleaseCondition_UnknownNamesRefused(t *testing.T) {
+	for _, class := range []claims.RootClass{"hardware", "Virtual", "firmware-rooted", " "} {
+		c := validCondition()
+		c.MinRootClass = class
+		requireInvalidCondition(t, c)
+	}
+	for _, b := range []string{"", "paravisor:", "paravisor", "hypervisor ", "in-guest", "svsm"} {
+		c := validCondition()
+		c.MinRootClass = claims.RootVirtual
+		c.VTPMBoundaries = []string{b}
+		requireInvalidCondition(t, c)
+
+		c.VTPMBoundaries = []string{claims.BoundaryHypervisor, b}
+		requireInvalidCondition(t, c)
+	}
+}
+
+// A condition stored before the root class fields existed still reads,
+// validates and means platform-rooted or better; written back, it carries
+// no new field.
+func TestReleaseCondition_OldRecordReads(t *testing.T) {
+	stored := []byte(`{"platform_classes":["tpm"],"reference_values":["golden"],"max_evidence_age_seconds":60}`)
+	var c ReleaseCondition
+	require.NoError(t, json.Unmarshal(stored, &c))
+	require.NoError(t, c.Validate())
+	assert.Empty(t, c.MinRootClass)
+	assert.Empty(t, c.VTPMBoundaries)
+	assert.Equal(t, claims.RootPlatformRooted, c.EffectiveMinRootClass())
+
+	out, err := json.Marshal(&c)
+	require.NoError(t, err)
+	assert.JSONEq(t, string(stored), string(out))
+
+	withFields := []byte(`{"platform_classes":["tpm"],"reference_values":["golden"],"max_evidence_age_seconds":60,` +
+		`"min_root_class":"virtual","vtpm_boundaries":["in-guest-svsm"]}`)
+	var v ReleaseCondition
+	require.NoError(t, json.Unmarshal(withFields, &v))
+	require.NoError(t, v.Validate())
+	assert.Equal(t, claims.RootVirtual, v.MinRootClass)
+	assert.Equal(t, []string{claims.BoundaryInGuestSVSM}, v.VTPMBoundaries)
 }
