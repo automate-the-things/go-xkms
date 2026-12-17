@@ -5368,6 +5368,13 @@ integration-test-initceremony:
 	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration initceremony codec_cbor codec_json codec_msgpack tpm_simulator)' ./test/integration/initceremony/... -timeout 10m,integration-test-initceremony)
 	@echo "$(GREEN)✓ Init-ceremony integration tests complete$(RESET)"
 
+.PHONY: integration-test-kubernetes
+## integration-test-kubernetes: Start and stop a stock kube-apiserver with etcd of each supported Kubernetes minor (test/integration/kubernetes/versions.go; needs docker)
+integration-test-kubernetes:
+	@echo "$(CYAN)$(BOLD)→ Running Kubernetes API server integration tests...$(RESET)"
+	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration kubernetes)' ./test/integration/kubernetes/... -timeout 20m,integration-test-kubernetes)
+	@echo "$(GREEN)✓ Kubernetes API server integration tests complete$(RESET)"
+
 .PHONY: integration-test-sdk-go-remote
 ## integration-test-sdk-go-remote: Run Go SDK remote protocol integration tests against docker-compose server
 integration-test-sdk-go-remote:

@@ -20,6 +20,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/hex"
+	"errors"
 	"math/big"
 	"testing"
 	"time"
@@ -221,4 +222,54 @@ func TestVerifyAttestationRawKeyClaimsSetV2(t *testing.T) {
 		assert.ErrorIs(t, err, ErrDeviceNotAuthorized)
 		assert.Nil(t, verified)
 	})
+}
+
+// THE ROW'S MALFORMED CLAIMS SET (dice-verification). The alias is signed by
+// the provisioned key and carries the right UEID; only its UCCS claims set
+// does not decode. pkg/attestation/dice is the one verifier on this path, so
+// the set it cannot read refuses the device rather than passing it on with no
+// nonce checked.
+func TestVerifyAttestationRefusesAMalformedClaimsSet(t *testing.T) {
+	ctx := context.Background()
+	key := newP256Key(t)
+	verifier := provisionedFor(t, key)
+
+	// The control: the same key, UEID and registry accept a well-formed set,
+	// so each refusal below is the claims set's alone.
+	verified, err := VerifyAttestation(ctx, verifier, attestationPayload(t, diceLeafObject(mintRawKeyAliasWithClaims(t, key, vectorClaimsSet(t)))), diceKeyAuth)
+	require.NoError(t, err)
+	require.NotNil(t, verified)
+
+	good, err := dice.CreateUccsEvidenceExtension(vectorClaimsSet(t))
+	require.NoError(t, err)
+
+	malformed := map[string][]byte{
+		"not CBOR":                {0xff, 0x00, 0x13},
+		"a truncated claims set":  good.Value[:len(good.Value)/2],
+		"a CBOR array, not a map": {0x82, 0x01, 0x02},
+		"an empty value":          {},
+	}
+	for name, value := range malformed {
+		t.Run(name, func(t *testing.T) {
+			template := &x509.Certificate{
+				SerialNumber:       big.NewInt(13),
+				Subject:            pkix.Name{CommonName: "Test DICE Alias"},
+				NotBefore:          time.Now().Add(-time.Hour),
+				NotAfter:           time.Now().Add(time.Hour),
+				SignatureAlgorithm: x509.ECDSAWithSHA256,
+				ExtraExtensions: []pkix.Extension{
+					{Id: dice.OIDUccsEvidence, Value: value},
+					ueidExtension(t),
+				},
+			}
+			leaf, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+			require.NoError(t, err)
+
+			verified, err := VerifyAttestation(ctx, verifier, attestationPayload(t, diceLeafObject(leaf)), diceKeyAuth)
+			require.Error(t, err, "a claims set that does not decode was accepted")
+			assert.True(t, errors.Is(err, dice.ErrMalformedUccsEvidence) || errors.Is(err, dice.ErrMalformedClaimsSet),
+				"the refusal must be pkg/attestation/dice reading the claims set, not another check: %v", err)
+			assert.Nil(t, verified, "a refused attestation must carry no leaf forward")
+		})
+	}
 }
