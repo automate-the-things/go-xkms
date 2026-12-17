@@ -110,8 +110,8 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 
 - **confidential-vm-provider** — go-enclave's confidential-VM Attester (SEV-SNP and TDX over configfs-tsm) and SEV-SNP derived-key KeyProtector as `pkg/enclaveprovider/confidentialvm`, moved with history; open: the hardware round trip on an SNP guest and the move to `enclave.Evidence` when the go-enclave hold lifts — [#2380](../../issues/2380), ruling 1234 — open
 - **attestation-verifier** — event-log replay against signed CoRIM reference values — [#1443](../../issues/1443) — open
-- **boot-evidence** — boot event log replayed into firmware- and boot-layer claims per stage — open
-- **ima-evidence** — Linux IMA measurement list appraised as os-layer evidence against reference values — open
+- **boot-evidence** — boot event log replayed into firmware- and boot-layer claims per stage — [#3212](../../issues/3212) — open
+- **ima-evidence** — Linux IMA measurement list appraised as os-layer evidence against reference values — [#3213](../../issues/3213) — open
 - **acme-issuance** — `sdk/go` `AssemblePossessionCSR` for device-attest-01 finalize — [trusted-firmware #28](../../../trusted-firmware/issues/28), [SPEC](docs/SPEC.md#features) — open; the server refusing any measurements (273) shape but the ruled one is done, matching its 32 bytes against the registered reference is open
 - **dice-device-identity** — alias claims in the ruled measurements (273) shape, the CoSWID's tag-id, software-name and entity the producer's (CA m463; trusted-firmware's are accepted), open until the server matches the 32 bytes against the registered reference; the root type (hardware or software UDS, from DiceTcbInfo) is in the evidence, the attestation `Result` and device-attest-01, and `dice-idevid` shipped in [#658](../../issues/658), [#1510](../../issues/1510) — [SPEC](docs/SPEC.md#features) — open
 
@@ -140,6 +140,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **kms-rotate-on-limit** — crossing a usage-limit threshold marks the key due for the next rotation tick — [#2420](../../issues/2420) — open
 - **kms-dek-rewrap-job** — resumable job rewraps every named DEK under the current KEK version — [#2422](../../issues/2422) — open
 - **http3-listener-switch** — `rest.http3: false` keeps the REST port TCP only, no UDP socket or `Alt-Svc` — [#2653](../../issues/2653) — open
+- **device-policy-document** — a tenant's device-share policy stored, signed and served to its hosts — [#3214](../../issues/3214) — open
 
 ## Later
 
@@ -175,7 +176,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **xkey-sdk-only** — after RC, xkey moves to its own repository, pinned on a released go-xkms; xkey-android is already separate — [SPEC](docs/SPEC.md#features) — blocked: after RC
 - **seed-signing** — sign the first-boot seed and supply the verification go-qrdb's seed seam calls — [SPEC](docs/SPEC.md#features) — open
 - **public-surface-stability** — every public surface listed with its version and guarded against incompatible change from the release-candidate freeze — [SPEC](docs/SPEC.md#features) — open
-- **crypto-agility** — every cryptographic choice an identified, policy-limited parameter with a default — [docs/crypto-agility/](docs/crypto-agility/) — open
+- **crypto-agility** — every cryptographic choice an identified, policy-limited parameter with a default — [#3211](../../issues/3211), [docs/crypto-agility/](docs/crypto-agility/) — open
 - **hardware-root-endorsement** — endorse a device's attestation key on evidence from its hardware root of trust, by a registered format — [docs/hardware-root-endorsement/](docs/hardware-root-endorsement/) — open
 - **attested-key-release** — release a tenant key or secret to a remote caller only against appraised evidence — [docs/attested-key-release/](docs/attested-key-release/) — open
 - **attested-workload-identity** — issue a workload's short-lived SVID only on affirming evidence — [docs/attested-workload-identity/](docs/attested-workload-identity/) — open
