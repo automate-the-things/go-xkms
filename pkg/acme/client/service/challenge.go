@@ -390,6 +390,16 @@ const http01AsidePrefix = ".acme-cleanup-"
 // replace it to make removal fail.
 var http01RenameAside = func(dir *os.Root, token, aside string) error { return dir.Rename(token, aside) }
 
+// http01LinkBack, http01BeforeRestore and http01RemoveAside are the
+// restoring link, the point just before an entry is put back at the token's
+// name, and the removal of a private cleanup name; tests replace them to
+// fail or race each step.
+var (
+	http01LinkBack      = func(dir *os.Root, from, to string) error { return dir.Link(from, to) }
+	http01BeforeRestore func()
+	http01RemoveAside   = func(dir *os.Root, name string) error { return dir.Remove(name) }
+)
+
 // remove deletes the token file from the challenge directory it was created
 // in, unless the name now holds a different file. Once the outcome is final
 // it releases the file and directory handles and returns true; if removal
@@ -440,7 +450,7 @@ func (tf *http01TokenFile) removeOwned(logger *slog.Logger) error {
 	if http01AfterIdentityCheck != nil {
 		http01AfterIdentityCheck()
 	}
-	if err := tf.dir.Remove(tf.aside); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := http01RemoveAside(tf.dir, tf.aside); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	tf.aside = ""
@@ -454,8 +464,8 @@ func (tf *http01TokenFile) removeOwned(logger *slog.Logger) error {
 func (tf *http01TokenFile) restoreAside(logger *slog.Logger, cur os.FileInfo) error {
 	// A hard link never replaces an existing name.
 	if !cur.IsDir() {
-		if err := tf.dir.Link(tf.aside, tf.token); err == nil {
-			if err := tf.dir.Remove(tf.aside); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := http01LinkBack(tf.dir, tf.aside, tf.token); err == nil {
+			if err := http01RemoveAside(tf.dir, tf.aside); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return err
 			}
 			tf.aside = ""
@@ -470,6 +480,9 @@ func (tf *http01TokenFile) restoreAside(logger *slog.Logger, cur os.FileInfo) er
 		return nil
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
+	}
+	if http01BeforeRestore != nil {
+		http01BeforeRestore()
 	}
 	if err := tf.dir.Rename(tf.aside, tf.token); err != nil {
 		return err
