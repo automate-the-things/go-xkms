@@ -138,6 +138,13 @@ func (s *RestService) resolveTenantSigningCA(ctx context.Context, account *entit
 		return nil, nil
 	}
 
+	// The authoritative tenant status is checked first, before any other
+	// lookup can return: the ACME record's status is not moved by
+	// UpdateTenantStatus, and a failed read of it refuses issuance.
+	if err := s.checkTenantOperational(ctx, account.TenantID); err != nil {
+		return nil, err
+	}
+
 	// Check if storage factory supports tenant-aware operations
 	tenantAwareFactory, ok := s.storageFactory.(storage.TenantAwareFactory)
 	if !ok {
@@ -174,12 +181,6 @@ func (s *RestService) resolveTenantSigningCA(ctx context.Context, account *entit
 			"tenant_id", account.TenantID,
 			"tenant_status", tenant.Status)
 		return nil, ErrTenantInactive
-	}
-
-	// The ACME record's status is not moved by UpdateTenantStatus: the
-	// authoritative status is, and a failed read of it refuses issuance.
-	if err := s.checkTenantOperational(ctx, account.TenantID); err != nil {
-		return nil, err
 	}
 
 	// Get the signing CA for this tenant
@@ -300,7 +301,22 @@ func (s *RestService) withKMSBreaker(ctx context.Context, fn func() error) error
 	if s.kmsBreaker == nil {
 		return fn()
 	}
-	return s.kmsBreaker.ExecuteContext(ctx, fn)
+	// A key or certificate one tenant lacks is that tenant's state, not a
+	// KMS fault: it is returned to the caller but never counted by the
+	// breaker every tenant shares, so it cannot open it for the others.
+	var missing error
+	err := s.kmsBreaker.ExecuteContext(ctx, func() error {
+		err := fn()
+		if errors.Is(err, kms.ErrKeyNotFound) || errors.Is(err, kms.ErrNotFound) {
+			missing = err
+			return nil
+		}
+		return err
+	})
+	if missing != nil {
+		return missing
+	}
+	return err
 }
 
 // tenantIssuerCertificate retrieves and parses the tenant's own issuing

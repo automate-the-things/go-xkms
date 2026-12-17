@@ -115,3 +115,20 @@ func TestTenantStatus_NoSourceOrNoTenantPasses(t *testing.T) {
 	}
 	assert.NoError(t, service.checkTenantOperational(context.Background(), ""))
 }
+
+// The authoritative status is checked before any ACME tenant lookup can
+// return: an account of a suspended tenant with no ACME tenant record is
+// refused as inactive, not as a missing record, and the status is read.
+func TestTenantStatus_CheckedBeforeTenantRecordLookup(t *testing.T) {
+	service, _, cleanup := setupTenantCAService(t, &mockTenantDAOSimple{tenants: map[string]*entities.Tenant{}})
+	defer cleanup()
+	var asked []string
+	service.tenantStatus = func(_ context.Context, id string) (bool, error) {
+		asked = append(asked, id)
+		return false, nil
+	}
+	_, err := service.resolveTenantSigningCA(context.Background(),
+		&entities.ACMEAccount{ID: 1, TenantID: "tenant-without-record"}, entities.CAPurposeGeneral)
+	assert.ErrorIs(t, err, ErrTenantInactive)
+	assert.Equal(t, []string{"tenant-without-record"}, asked)
+}
