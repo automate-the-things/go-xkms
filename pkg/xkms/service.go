@@ -133,10 +133,12 @@ type XKMSService struct {
 	oidcCredentials subsystem[*credential.Service]
 	trustRoots      subsystem[*truststore.DAOStore]
 	cryptoPolicies  subsystem[*policystore.Store]
-	devices         subsystem[*devicereg.Registry]
-	peerEvidence    subsystem[*peergate.Collector]
-	appraiser       subsystem[*appraisal.Appraiser]
-	dekStatus       subsystem[DEKStatusSource] // tenant DEK keyring status; nil reports no DEKs
+	// cryptoPolicyCache serves the key verbs' crypto-policy checks.
+	cryptoPolicyCache cryptoPolicyCache
+	devices           subsystem[*devicereg.Registry]
+	peerEvidence      subsystem[*peergate.Collector]
+	appraiser         subsystem[*appraisal.Appraiser]
+	dekStatus         subsystem[DEKStatusSource] // tenant DEK keyring status; nil reports no DEKs
 	// The relying party and tenant router are published by host builds
 	// while ceremonies may already read them.
 	webauthnService atomic.Pointer[webauthn.Service]

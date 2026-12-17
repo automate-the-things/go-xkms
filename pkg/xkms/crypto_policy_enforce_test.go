@@ -1,0 +1,337 @@
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package xkms
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
+)
+
+// The enforcement tests (#3211 slice 4) run the key verbs on the real
+// software backend under an operator or tenant crypto policy: a name
+// outside the policy is refused, a retired name verifies until its date
+// and then fails with ErrAlgorithmRetired.
+
+// policyEnforcer is a software-backed service with a crypto policy store, and
+// the revisions of the policies it has written.
+type policyEnforcer struct {
+	svc       *XKMSService
+	store     *policystore.Store
+	revisions map[string]uint64
+}
+
+func newPolicyEnforcer(t *testing.T) *policyEnforcer {
+	t.Helper()
+	svc := setupDeriveService(t)
+	store, err := policystore.New(testutil.NewMemoryDAOFactory())
+	require.NoError(t, err)
+	svc.SetCryptoPolicyStore(store)
+	return &policyEnforcer{svc: svc, store: store, revisions: map[string]uint64{}}
+}
+
+// operator writes the operator policy of one use.
+func (e *policyEnforcer) operator(t *testing.T, use cryptoagility.Use, allowed []string, retired ...transport.CryptoPolicyRetirement) {
+	t.Helper()
+	e.put(t, systemCtx(), transport.CryptoPolicyScopeOperator, use, allowed, retired)
+}
+
+// tenant writes the policy of one use for the tenant of ctx.
+func (e *policyEnforcer) tenant(t *testing.T, ctx context.Context, use cryptoagility.Use, allowed []string) {
+	t.Helper()
+	e.put(t, ctx, transport.CryptoPolicyScopeTenant, use, allowed, nil)
+}
+
+func (e *policyEnforcer) put(t *testing.T, ctx context.Context, scope string, use cryptoagility.Use, allowed []string, retired []transport.CryptoPolicyRetirement) {
+	t.Helper()
+	doc := &transport.CryptoPolicyDocument{Uses: []transport.CryptoPolicyUse{{Use: string(use), Allowed: allowed, Retired: retired}}}
+	rec, err := setCryptoPolicy(ctx, e.svc, scope, e.revisions[scope], doc)
+	require.NoError(t, err)
+	e.revisions[scope] = rec.Revision
+}
+
+// retire retires name with a grace period ending at until.
+func peRetire(name string, until time.Time) transport.CryptoPolicyRetirement {
+	return transport.CryptoPolicyRetirement{Name: name, VerifyUntil: until}
+}
+
+func peInGrace() time.Time   { return time.Now().Add(time.Hour) }
+func pePastGrace() time.Time { return time.Now().Add(-time.Hour) }
+
+// --- signed-document: Sign and Verify ---
+
+func TestEnforce_SignRefusedOutsidePolicy(t *testing.T) {
+	e := newPolicyEnforcer(t)
+	genKey(t, e.svc, "", "signer", "ecdsa", 0)
+	e.operator(t, cryptoagility.UseSignedDocument, []string{string(types.SigECDSAWithSHA384)})
+
+	_, err := e.svc.Sign(context.Background(), &transport.SignRequest{Backend: "software", KeyID: "signer", Data: []byte("d"), Hash: "SHA-256"})
+	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
+
+	_, err = e.svc.Sign(context.Background(), &transport.SignRequest{Backend: "software", KeyID: "signer", Data: []byte("d"), Hash: "SHA-384"})
+	require.NoError(t, err, "a name inside the policy signs")
+}
+
+func TestEnforce_VerifyRefusedOutsidePolicy(t *testing.T) {
+	e := newPolicyEnforcer(t)
+	genKey(t, e.svc, "", "signer", "ed25519", 0)
+	sig := sign(t, e.svc, "signer", []byte("d"))
+	e.operator(t, cryptoagility.UseSignedDocument, []string{string(types.SigECDSAWithSHA384)})
+
+	_, err := verify(e.svc, "signer", []byte("d"), sig.Signature, 0)
+	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
+}
+
+func TestEnforce_SignatureVerifiesInsideGrace(t *testing.T) {
+	e := newPolicyEnforcer(t)
+	genKey(t, e.svc, "", "signer", "ecdsa", 0)
+	sig := sign(t, e.svc, "signer", []byte("d"))
+	e.operator(t, cryptoagility.UseSignedDocument, nil, peRetire(string(types.SigECDSAWithSHA256), peInGrace()))
+
+	_, err := e.svc.Sign(context.Background(), &transport.SignRequest{Backend: "software", KeyID: "signer", Data: []byte("d")})
+	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm, "a retired name is out of new use")
+
+	resp, err := verify(e.svc, "signer", []byte("d"), sig.Signature, 0)
+	require.NoError(t, err)
+	assert.True(t, resp.Valid, "a retired name verifies until its date")
+}
+
+func TestEnforce_SignatureRetiredAfterGrace(t *testing.T) {
+	e := newPolicyEnforcer(t)
+	genKey(t, e.svc, "", "signer", "ecdsa", 0)
+	sig := sign(t, e.svc, "signer", []byte("d"))
+	e.operator(t, cryptoagility.UseSignedDocument, nil, peRetire(string(types.SigECDSAWithSHA256), pePastGrace()))
+
+	_, err := verify(e.svc, "signer", []byte("d"), sig.Signature, 0)
+	require.ErrorIs(t, err, cryptoagility.ErrAlgorithmRetired)
+}
+
+func TestEnforce_SignatureRetiredWithNoGraceDate(t *testing.T) {
+	e := newPolicyEnforcer(t)
+	genKey(t, e.svc, "", "signer", "ed25519", 0)
+	sig := sign(t, e.svc, "signer", []byte("d"))
+	e.operator(t, cryptoagility.UseSignedDocument, nil, peRetire(string(types.SigEd25519), time.Time{}))
+
+	_, err := verify(e.svc, "signer", []byte("d"), sig.Signature, 0)
+	require.ErrorIs(t, err, cryptoagility.ErrAlgorithmRetired, "with no grace date verification stops with use")
+}
+
+// --- stored-secret: Encrypt and Decrypt ---
+
+func peEncrypt(svc *XKMSService, keyID string) (*transport.EncryptResponse, error) {
+	return svc.Encrypt(context.Background(), &transport.EncryptRequest{Backend: "software", KeyID: keyID, Plaintext: []byte("secret")})
+}
+
+func peDecrypt(svc *XKMSService, keyID string, enc *transport.EncryptResponse) (*transport.DecryptResponse, error) {
+	return svc.Decrypt(context.Background(), &transport.DecryptRequest{
+		Backend: "software", KeyID: keyID, Ciphertext: enc.Ciphertext, Nonce: enc.Nonce, Tag: enc.Tag, GCMNonceMode: enc.GCMNonceMode,
+	})
+}
+
+func TestEnforce_EncryptRefusedOutsidePolicy(t *testing.T) {
+	e := newPolicyEnforcer(t)
+	genKey(t, e.svc, "", "aead", "aes-256-gcm", 0)
+	e.operator(t, cryptoagility.UseStoredSecret, []string{string(types.AEADChaCha20Poly1305)})
+
+	_, err := peEncrypt(e.svc, "aead")
+	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
+
+	_, err = e.svc.Encrypt(context.Background(), &transport.EncryptRequest{
+		Backend: "software", KeyID: "aead", Plaintext: []byte("block cipher text"), Mode: "cbc-pad",
+	})
+	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm, "an unauthenticated mode is outside a stored-secret policy")
+}
+
+func TestEnforce_DecryptRefusedOutsidePolicy(t *testing.T) {
+	e := newPolicyEnforcer(t)
+	genKey(t, e.svc, "", "aead", "aes-256-gcm", 0)
+	enc, err := peEncrypt(e.svc, "aead")
+	require.NoError(t, err)
+	e.operator(t, cryptoagility.UseStoredSecret, []string{string(types.AEADChaCha20Poly1305)})
+
+	_, err = peDecrypt(e.svc, "aead", enc)
+	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
+}
+
+func TestEnforce_CiphertextDecryptsInsideGrace(t *testing.T) {
+	e := newPolicyEnforcer(t)
+	genKey(t, e.svc, "", "aead", "aes-256-gcm", 0)
+	enc, err := peEncrypt(e.svc, "aead")
+	require.NoError(t, err)
+	e.operator(t, cryptoagility.UseStoredSecret, nil, peRetire(string(types.AEADAES256GCM), peInGrace()))
+
+	_, err = peEncrypt(e.svc, "aead")
+	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm, "a retired name is out of new use")
+
+	dec, err := peDecrypt(e.svc, "aead", enc)
+	require.NoError(t, err)
+	assert.Equal(t, []byte("secret"), dec.Plaintext)
+}
+
+func TestEnforce_CiphertextRetiredAfterGrace(t *testing.T) {
+	e := newPolicyEnforcer(t)
+	genKey(t, e.svc, "", "aead", "aes-256-gcm", 0)
+	enc, err := peEncrypt(e.svc, "aead")
+	require.NoError(t, err)
+	e.operator(t, cryptoagility.UseStoredSecret, nil, peRetire(string(types.AEADAES256GCM), pePastGrace()))
+
+	_, err = peDecrypt(e.svc, "aead", enc)
+	require.ErrorIs(t, err, cryptoagility.ErrAlgorithmRetired)
+}
+
+// --- key-service-wrap: WrapKeyByID, UnwrapKeyByID, WrapKey and UnwrapKey ---
+
+// peWrapFixture generates a KEK and an exportable target and wraps the
+// target under the KEK with algorithm.
+func peWrapFixture(t *testing.T, e *policyEnforcer, algorithm types.KeyWrapAlgorithm) []byte {
+	t.Helper()
+	genKey(t, e.svc, "", "kek", "aes-256-gcm", 0)
+	_, err := e.svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+		Backend: "software", KeyID: "target", KeyType: "secret", Algorithm: "aes-256-gcm", Exportable: true,
+	})
+	require.NoError(t, err)
+	resp, err := peWrap(e.svc, algorithm)
+	require.NoError(t, err)
+	return resp.WrappedKey
+}
+
+func peWrap(svc *XKMSService, algorithm types.KeyWrapAlgorithm) (*transport.WrapKeyByIDResponse, error) {
+	return svc.WrapKeyByID(context.Background(), &transport.WrapKeyByIDRequest{
+		WrappingKeyBackend: "software", WrappingKeyID: "kek",
+		TargetKeyBackend: "software", TargetKeyID: "target",
+		Algorithm: string(algorithm),
+	})
+}
+
+func peUnwrap(svc *XKMSService, algorithm types.KeyWrapAlgorithm, wrapped []byte) (*transport.UnwrapKeyByIDResponse, error) {
+	return svc.UnwrapKeyByID(context.Background(), &transport.UnwrapKeyByIDRequest{
+		WrappedKey:           wrapped,
+		UnwrappingKeyBackend: "software", UnwrappingKeyID: "kek",
+		Algorithm:        string(algorithm),
+		TargetKeyBackend: "software", TargetKeyID: "recovered",
+		TargetKeyType: "aes", TargetExportable: true,
+	})
+}
+
+func TestEnforce_WrapRefusedOutsidePolicy(t *testing.T) {
+	e := newPolicyEnforcer(t)
+	wrapped := peWrapFixture(t, e, types.WrapAESKWP)
+	e.operator(t, cryptoagility.UseKeyServiceWrap, []string{string(types.WrapAES256KWP)})
+
+	_, err := peWrap(e.svc, types.WrapAESKWP)
+	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
+	_, err = peUnwrap(e.svc, types.WrapAESKWP, wrapped)
+	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
+
+	_, err = e.svc.WrapKey(context.Background(), &transport.WrapKeyRequest{Backend: "software", Algorithm: string(types.WrapRSAAESKWSHA256)})
+	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
+	_, err = e.svc.UnwrapKey(context.Background(), &transport.UnwrapKeyRequest{Backend: "software", Algorithm: string(types.WrapRSAAESKWSHA256)})
+	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
+}
+
+func TestEnforce_WrappedKeyUnwrapsInsideGrace(t *testing.T) {
+	e := newPolicyEnforcer(t)
+	wrapped := peWrapFixture(t, e, types.WrapAESKWP)
+	e.operator(t, cryptoagility.UseKeyServiceWrap, nil, peRetire(string(types.WrapAESKWP), peInGrace()))
+
+	_, err := peWrap(e.svc, types.WrapAESKWP)
+	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm, "a retired name is out of new use")
+
+	_, err = peUnwrap(e.svc, types.WrapAESKWP, wrapped)
+	require.NoError(t, err, "a retired name unwraps until its date")
+}
+
+func TestEnforce_WrappedKeyRetiredAfterGrace(t *testing.T) {
+	e := newPolicyEnforcer(t)
+	wrapped := peWrapFixture(t, e, types.WrapAESKWP)
+	e.operator(t, cryptoagility.UseKeyServiceWrap, nil, peRetire(string(types.WrapAESKWP), pePastGrace()))
+
+	_, err := peUnwrap(e.svc, types.WrapAESKWP, wrapped)
+	require.ErrorIs(t, err, cryptoagility.ErrAlgorithmRetired)
+
+	_, err = e.svc.UnwrapKey(context.Background(), &transport.UnwrapKeyRequest{Backend: "software", Algorithm: string(types.WrapAESKWP)})
+	require.ErrorIs(t, err, cryptoagility.ErrAlgorithmRetired)
+}
+
+// --- key creation ---
+
+func TestEnforce_GenerateKeyRefusedOutsidePolicy(t *testing.T) {
+	e := newPolicyEnforcer(t)
+	e.operator(t, cryptoagility.UseSignedDocument, []string{string(types.SigEd25519)})
+
+	_, err := e.svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+		Backend: "software", KeyID: "ec", KeyType: "signing", Algorithm: "ecdsa",
+	})
+	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
+	genKey(t, e.svc, "", "ed", "ed25519", 0)
+
+	e.operator(t, cryptoagility.UseStoredSecret, []string{string(types.AEADChaCha20Poly1305)})
+	_, err = e.svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+		Backend: "software", KeyID: "aes", KeyType: "secret", Algorithm: "aes-256-gcm",
+	})
+	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
+}
+
+func TestEnforce_GenerateKeyRefusesARetiredName(t *testing.T) {
+	e := newPolicyEnforcer(t)
+	e.operator(t, cryptoagility.UseSignedDocument, nil, peRetire(string(types.SigEd25519), peInGrace()))
+
+	_, err := e.svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+		Backend: "software", KeyID: "ed", KeyType: "signing", Algorithm: "ed25519",
+	})
+	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
+	genKey(t, e.svc, "", "ec", "ecdsa", 0)
+}
+
+// --- tenant policy and cache ---
+
+func TestEnforce_TenantPolicyNarrowsItsOwnKeys(t *testing.T) {
+	e := newPolicyEnforcer(t)
+	acme := identityCtx("acme")
+	genKey(t, e.svc, "acme", "signer", "ecdsa", 0)
+	genKey(t, e.svc, "", "signer", "ecdsa", 0)
+	e.tenant(t, acme, cryptoagility.UseSignedDocument, []string{string(types.SigECDSAWithSHA384)})
+
+	_, err := e.svc.Sign(acme, &transport.SignRequest{Backend: "software", KeyID: "signer", Data: []byte("d")})
+	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
+	sign(t, e.svc, "signer", []byte("d"))
+}
+
+func TestEnforce_SignDoesNotReadTheStoreEachCall(t *testing.T) {
+	e := newPolicyEnforcer(t)
+	genKey(t, e.svc, "", "signer", "ecdsa", 0)
+	sign(t, e.svc, "signer", []byte("d"))
+
+	// A write that bypasses CryptoPolicySet is seen only once the cache
+	// expires; CryptoPolicySet drops the cache at once.
+	policy := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{
+		Use: cryptoagility.UseSignedDocument, Allowed: []cryptoagility.Name{cryptoagility.Name(types.SigECDSAWithSHA384)},
+	}}}
+	_, err := e.store.PutOperator(context.Background(), 0, policy)
+	require.NoError(t, err)
+	sign(t, e.svc, "signer", []byte("d"))
+
+	e.revisions[transport.CryptoPolicyScopeOperator] = 1
+	e.operator(t, cryptoagility.UseSignedDocument, []string{string(types.SigECDSAWithSHA384)})
+	_, err = e.svc.Sign(context.Background(), &transport.SignRequest{Backend: "software", KeyID: "signer", Data: []byte("d")})
+	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
+}

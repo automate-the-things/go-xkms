@@ -40,6 +40,7 @@ var ErrInvalidCryptoPolicy = errors.New("keystore: invalid crypto policy")
 // SetCryptoPolicyStore wires the crypto policy store.
 func (s *XKMSService) SetCryptoPolicyStore(store *policystore.Store) {
 	s.cryptoPolicies.store(store)
+	s.cryptoPolicyCache.clear()
 }
 
 // CryptoPolicyGet returns the operator policy or the caller's tenant's.
@@ -101,6 +102,7 @@ func (s *XKMSService) CryptoPolicySet(ctx context.Context, req *transport.Crypto
 		if err != nil {
 			return nil, cryptoPolicyWriteError(err)
 		}
+		s.cryptoPolicyCache.clear()
 		return cryptoPolicyToTransport(req.Scope, "", rec), nil
 	case transport.CryptoPolicyScopeTenant:
 		tenant, err := policyTenant(ctx, "set crypto policy", req.Tenant)
@@ -118,6 +120,7 @@ func (s *XKMSService) CryptoPolicySet(ctx context.Context, req *transport.Crypto
 		if err != nil {
 			return nil, cryptoPolicyWriteError(err)
 		}
+		s.cryptoPolicyCache.clear()
 		return cryptoPolicyToTransport(req.Scope, tenant, rec), nil
 	}
 	return nil, unknownCryptoPolicyScope(req.Scope)
