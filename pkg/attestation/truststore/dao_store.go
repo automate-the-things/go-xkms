@@ -622,9 +622,20 @@ func (s *DAOStore) CertificatesByPurpose(purpose CertPurpose) ([]*x509.Certifica
 		withdrawn[fingerprint] = struct{}{}
 	}
 	kept := certs[:0:0]
+	named := make(map[string]struct{}, len(quarantined))
 	for _, cert := range certs {
-		if _, ok := withdrawn[Fingerprint(cert)]; ok {
+		fingerprint := Fingerprint(cert)
+		if _, ok := withdrawn[fingerprint]; ok {
 			kept = append(kept, cert)
+			named[fingerprint] = struct{}{}
+		}
+	}
+	// A quarantined root whose stored certificate no longer parses cannot
+	// be returned as a certificate: the read fails rather than leave a
+	// caller trusting the root.
+	for _, fingerprint := range quarantined {
+		if _, ok := named[fingerprint]; !ok {
+			return nil, &SentinelCauseError{Sentinel: ErrStorageRead, Cause: fmt.Errorf("quarantined root %s: stored certificate does not parse", fingerprint)}
 		}
 	}
 	return kept, nil
@@ -892,7 +903,7 @@ func (s *DAOStore) Delete(ctx context.Context, fingerprint string) error {
 // query.SortField (a TrustCertEntity field name; Subject when empty) and
 // query.SortOrder, the fingerprint breaking ties. A field the entity does
 // not have, or one that cannot be ordered, is refused with
-// ErrInvalidSortField.
+// errInvalidSortField.
 func (s *DAOStore) Page(ctx context.Context, query qrdbsdk.PageQuery) (qrdbsdk.PageResult[*TrustCertEntity], error) {
 	if s.closed.Load() {
 		return qrdbsdk.PageResult[*TrustCertEntity]{}, ErrStoreClosed
@@ -933,9 +944,9 @@ func (s *DAOStore) Page(ctx context.Context, query qrdbsdk.PageQuery) (qrdbsdk.P
 	return result, nil
 }
 
-// ErrInvalidSortField reports a Page query whose SortField names no
+// errInvalidSortField reports a Page query whose SortField names no
 // orderable TrustCertEntity field.
-var ErrInvalidSortField = errors.New("truststore: invalid sort field")
+var errInvalidSortField = errors.New("truststore: invalid sort field")
 
 // sortEntities orders entities by the TrustCertEntity field named field
 // (Subject when empty), descending when descending is set, the fingerprint
@@ -946,7 +957,7 @@ func sortEntities(entities []*TrustCertEntity, field string, descending bool) er
 	}
 	sf, ok := reflect.TypeOf(TrustCertEntity{}).FieldByName(field)
 	if !ok || !sf.IsExported() {
-		return &DetailError{Err: ErrInvalidSortField, Detail: fmt.Sprintf(": %q", field)}
+		return &DetailError{Err: errInvalidSortField, Detail: fmt.Sprintf(": %q", field)}
 	}
 	var less func(a, b reflect.Value) bool
 	switch {
@@ -961,7 +972,7 @@ func sortEntities(entities []*TrustCertEntity, field string, descending bool) er
 	case sf.Type.Kind() >= reflect.Uint && sf.Type.Kind() <= reflect.Uint64:
 		less = func(a, b reflect.Value) bool { return a.Uint() < b.Uint() }
 	default:
-		return &DetailError{Err: ErrInvalidSortField, Detail: fmt.Sprintf(": %q cannot be ordered", field)}
+		return &DetailError{Err: errInvalidSortField, Detail: fmt.Sprintf(": %q cannot be ordered", field)}
 	}
 	sort.SliceStable(entities, func(i, j int) bool {
 		a := reflect.ValueOf(entities[i]).Elem().FieldByIndex(sf.Index)
