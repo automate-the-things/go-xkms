@@ -409,7 +409,6 @@ func TestCreateStateBackend_FilesystemToLocal(t *testing.T) {
 	_ = backend.Close()
 }
 
-
 // TestCreateStateBackend_ForwardsCredentialFiles verifies the storage
 // credential files reach the object-store engine: the local provider reads no
 // credential, so go-qrdb refuses the files it was handed instead of silently
