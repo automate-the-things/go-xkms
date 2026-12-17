@@ -94,6 +94,7 @@ type (
 	HostAppraisal        = xkmsappraisal.HostAppraisal
 	ContainerEvidence    = xkmsappraisal.ContainerEvidence
 	PCRDivergence        = xkmsappraisal.PCRDivergence
+	IMAMeasurements      = xkmsappraisal.IMAMeasurements
 )
 
 const (
@@ -109,6 +110,7 @@ const (
 	AppraisalCheckAndroidKey    = xkmsappraisal.AppraisalCheckAndroidKey
 	AppraisalCheckEKCertificate = xkmsappraisal.AppraisalCheckEKCertificate
 	AppraisalCheckLaunchLog     = xkmsappraisal.AppraisalCheckLaunchLog
+	AppraisalCheckIMALog        = xkmsappraisal.AppraisalCheckIMALog
 
 	BaselineSourceSigned = xkmsappraisal.BaselineSourceSigned
 	EvidenceRefusedCode  = xkmsappraisal.EvidenceRefusedCode

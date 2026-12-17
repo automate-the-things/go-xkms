@@ -348,16 +348,20 @@ v0.49.0-alpha, which predates the move).
   must chain to) or a `reference-signer` (a CA or pinned key a signed CoRIM
   must verify under). They are managed with `PutEndorsement`,
   `ListEndorsements` and `DeleteEndorsement`
-  (`pkg/attestation/appraisal/verifier.go:424`, `:519`, `:598`).
-- **Reference values.** `PutReferenceValues` (`verifier.go:609`) stores a
+  (`pkg/attestation/appraisal/verifier.go:442`, `:537`, `:616`).
+- **Reference values.** `PutReferenceValues` (`verifier.go:627`) stores a
   signed CoRIM only if a stored reference-signer verifies it; otherwise it
   returns `ErrReferenceValuesRejected`. `GetReferenceValues`,
-  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:753`,
-  `:762`, `:775`) read and remove them.
-- **Quote appraisal.** `AppraiseQuote` (`verifier.go:787`) runs four checks:
+  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:771`,
+  `:780`, `:793`) read and remove them.
+- **Quote appraisal.** `AppraiseQuote` (`verifier.go:805`) runs four checks:
   the AK certificate, the quote, the event log and the baseline. Each check
   reports `pass`, `forged`, `absent` or `skipped`. The result is verified only
-  if every check that ran passed and none was absent.
+  if every check that ran passed and none was absent. A request that carries
+  the kernel's IMA list (`ima_log`) adds a fifth check, `ima-log`: the list
+  is replayed against the quoted register 10 and each proven file is compared
+  with the signed file entries. Only when that check judged the list is
+  register 10 left out of the fixed baseline comparison.
 - **Hosts and containers.** `AppraiseHost` (`pkg/attestation/appraisal/host.go:155`)
   refuses a host whose quoted PCRs diverge from the reference values, with a
   `*HostAppraisalError` that unwraps to `ErrHostNotVerified`, and also to

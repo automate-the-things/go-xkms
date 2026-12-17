@@ -1,0 +1,356 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package appraisal
+
+import (
+	"bytes"
+	"crypto"
+	"errors"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/google/go-tpm/tpm2"
+
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
+)
+
+// The os layer: the list of files the Linux kernel measured (IMA), proven
+// against the quoted register 10 and compared file by file with the signed
+// reference values (docs/plans/3213.md).
+//
+// The list is anchored only when a verified quote selects register 10, the
+// register is not at its reset value, and the list replays to it. Then the
+// entries up to the quoted value are judged and the claim is measured; any
+// later entries are counted, not judged. An unanchored list (the register
+// at reset, not quoted, or no verified quote) is still compared, so its
+// failures are reported, but its claim is declared and its check never
+// passes.
+
+// imaBootAggregate is the path of the list's first entry, the digest of the
+// boot registers.
+const imaBootAggregate = "boot_aggregate"
+
+// The claim classes an IMAMeasurements carries.
+const (
+	imaClassMeasured = "measured"
+	imaClassDeclared = "declared"
+)
+
+// imaBootRegisters is the number of registers, from 0, boot_aggregate
+// covers in a SHA-256, SHA-384 or SHA-512 bank: the kernel hashes registers
+// 0 to 7 and, for any bank but SHA-1, 8 and 9
+// (security/integrity/ima/ima_crypto.c, ima_calc_boot_aggregate_tfm).
+const imaBootRegisters = 10
+
+// maxIMANamedPaths bounds each list of paths an appraisal names: a busy
+// host lists more files than a result should carry, and the counts carry
+// the rest.
+const maxIMANamedPaths = 32
+
+// maxIMAReasonPaths is the number of paths a check's reason names.
+const maxIMAReasonPaths = 5
+
+// IMAMeasurements is the os layer's evidence, the claim ima_measurements:
+// what the appraisal of an IMA measurement list found. It holds counts and
+// the paths of the files that did not affirm, never the list itself.
+type IMAMeasurements struct {
+	// Class is "measured" when a verified quote anchors the list,
+	// "declared" otherwise: the claim classes of the claims registry, which
+	// this package cannot import (the registry's tests import this package).
+	Class string `json:"class"`
+	// Unanchored is set when no verified quote proves the list.
+	Unanchored bool `json:"unanchored,omitempty"`
+	// Entries is the number of entries in the list.
+	Entries int `json:"entries"`
+	// Proven is the number of entries, from the start, the quoted register
+	// proves; Unjudged the number after them, or of the whole list when it
+	// is unanchored. OtherRegister counts proven entries of another
+	// register, which register 10 proves nothing about.
+	Proven        int `json:"proven"`
+	Unjudged      int `json:"unjudged"`
+	OtherRegister int `json:"other_register,omitempty"`
+	// Matched is the number of files whose digest equals the signed one;
+	// Excused the number of unlisted files in a folder the signed
+	// reference values excuse.
+	Matched int `json:"matched"`
+	Excused int `json:"excused,omitempty"`
+	// Forged names files whose digest differs from the signed one, Unknown
+	// files the signed reference values do not list, Uncompared files whose
+	// digest algorithm they state no digest in, and Violations files the
+	// kernel could not measure. Each names at most 32 paths; Omitted counts
+	// the paths left out.
+	Forged     []string `json:"forged,omitempty"`
+	Unknown    []string `json:"unknown,omitempty"`
+	Uncompared []string `json:"uncompared,omitempty"`
+	Violations []string `json:"violations,omitempty"`
+	Omitted    int      `json:"omitted,omitempty"`
+}
+
+// imaAppraisal carries an IMA list from its replay, before the boot
+// baseline, to its comparison with the signed files after it.
+type imaAppraisal struct {
+	log    *evidence.IMALog
+	replay *evidence.IMAReplay
+	// judged is set when the list replays to a verified quote's register
+	// 10: only then is the register left out of the fixed comparison.
+	judged bool
+	// unanchored says why the list is not anchored.
+	unanchored string
+	// failed is the check of a list that is malformed or does not replay.
+	failed       *AppraisalCheck
+	measurements *IMAMeasurements
+	quote        *evidence.Quote
+	bank         crypto.Hash
+	proven       map[int][]byte
+}
+
+// replayIMA parses list and proves it against register 10 of the verified
+// quote, when there is one.
+func replayIMA(list []byte, quote *evidence.Quote, proven map[int][]byte) *imaAppraisal {
+	a := &imaAppraisal{
+		measurements: &IMAMeasurements{Class: imaClassDeclared, Unanchored: true},
+		quote:        quote,
+		proven:       proven,
+	}
+	log, err := evidence.ParseIMA(list)
+	if err != nil {
+		a.failed = &AppraisalCheck{Name: AppraisalCheckIMALog, Outcome: AppraisalForged, Reason: err.Error()}
+		return a
+	}
+	a.log = log
+	a.measurements.Entries = len(log.Entries)
+	a.measurements.Unjudged = len(log.Entries)
+
+	value, quoted := proven[evidence.IMAPCR]
+	switch {
+	case quote == nil:
+		a.unanchored = "unanchored: no verified quote"
+		return a
+	case !quoted || !slices.Contains(quote.Selected, evidence.IMAPCR):
+		a.unanchored = "unanchored: the quote does not select register 10"
+		return a
+	}
+	bank, err := tpm2.TPMIAlgHash(quote.Bank).Hash()
+	if err != nil {
+		a.unanchored = "unanchored: the quoted bank names no supported hash"
+		return a
+	}
+	a.bank = bank
+	r, err := log.Replay(bank, evidence.IMAPCR, value)
+	switch {
+	case errors.Is(err, evidence.ErrIMAReplay):
+		a.failed = &AppraisalCheck{Name: AppraisalCheckIMALog, Outcome: AppraisalForged, Reason: err.Error()}
+		return a
+	case err != nil:
+		a.unanchored = "unanchored: " + err.Error()
+		return a
+	case r.Unanchored:
+		a.unanchored = "unanchored: register 10 is at its reset value"
+		return a
+	}
+	a.replay, a.judged = r, true
+	m := a.measurements
+	m.Class, m.Unanchored = imaClassMeasured, false
+	m.Proven, m.Unjudged, m.OtherRegister = r.Proven, r.Unjudged, r.OtherRegister
+	return a
+}
+
+// judge compares the list's files with the signed reference values
+// (manifest; nil when none verified), sets the os claims on result, and
+// returns the ima-log check.
+func (a *imaAppraisal) judge(manifest *refvalue.Manifest, result *AttestationResult) AppraisalCheck {
+	result.IMAMeasurements = a.measurements
+	if a.failed != nil {
+		return *a.failed
+	}
+	if manifest == nil {
+		return absentCheck(AppraisalCheckIMALog, "not evaluated: no signed reference values")
+	}
+	files, err := manifest.Files()
+	if err != nil {
+		return absentCheck(AppraisalCheckIMALog, "reference values: "+err.Error())
+	}
+	folders, err := manifest.Folders()
+	if err != nil {
+		return absentCheck(AppraisalCheckIMALog, "reference values: "+err.Error())
+	}
+	if len(folders) > 0 {
+		result.IMAPolicyExceptions = folders
+	}
+
+	entries := a.log.Entries
+	if a.judged {
+		entries = entries[:a.replay.Proven]
+	}
+	c := &imaCounts{m: a.measurements}
+	var bootForged string
+	first := true
+	for i := range entries {
+		e := &entries[i]
+		if e.PCR != evidence.IMAPCR {
+			continue
+		}
+		if first && e.Path == imaBootAggregate && !e.Violation {
+			first = false
+			bootForged = a.bootAggregate(e)
+			continue
+		}
+		first = false
+		c.file(e, files, folders)
+	}
+
+	m := a.measurements
+	switch {
+	case !a.judged:
+		return absentCheck(AppraisalCheckIMALog, a.unanchored+c.summary())
+	case bootForged != "" || c.forged > 0:
+		reason := bootForged
+		if c.forged > 0 {
+			if reason != "" {
+				reason += "; "
+			}
+			reason += "files differ from the signed reference values: " + namePaths(m.Forged, c.forged)
+		}
+		return AppraisalCheck{Name: AppraisalCheckIMALog, Outcome: AppraisalForged, Reason: reason}
+	case c.unknown > 0 || c.uncompared > 0 || c.violations > 0:
+		var parts []string
+		if c.unknown > 0 {
+			parts = append(parts, "files the signed reference values do not list: "+namePaths(m.Unknown, c.unknown))
+		}
+		if c.uncompared > 0 {
+			parts = append(parts, "files without a signed digest in their algorithm: "+namePaths(m.Uncompared, c.uncompared))
+		}
+		if c.violations > 0 {
+			parts = append(parts, "files the kernel could not measure: "+namePaths(m.Violations, c.violations))
+		}
+		return absentCheck(AppraisalCheckIMALog, strings.Join(parts, "; "))
+	}
+	return AppraisalCheck{Name: AppraisalCheckIMALog, Outcome: AppraisalPass, Reason: c.summary()[2:]}
+}
+
+// bootAggregate compares the list's boot_aggregate with the quoted
+// registers 0 to 9, when the list is anchored, the quote holds all of them
+// and the entry's digest is in the quoted bank. It returns the reason of a
+// mismatch, or "".
+func (a *imaAppraisal) bootAggregate(e *evidence.IMAEntry) string {
+	if !a.judged || e.FileHash != a.bank {
+		return ""
+	}
+	h := a.bank.New()
+	for idx := range imaBootRegisters {
+		value, ok := a.proven[idx]
+		if !ok {
+			return ""
+		}
+		h.Write(value)
+	}
+	if !bytes.Equal(h.Sum(nil), e.FileDigest) {
+		return "boot_aggregate does not match the quoted registers 0 to 9"
+	}
+	return ""
+}
+
+// imaCounts counts the compared files by outcome.
+type imaCounts struct {
+	m                                       *IMAMeasurements
+	forged, unknown, uncompared, violations int
+}
+
+// file compares one entry with the signed files and folders.
+func (c *imaCounts) file(e *evidence.IMAEntry, files map[string]refvalue.File, folders []string) {
+	m := c.m
+	if e.Violation {
+		c.violations++
+		c.name(&m.Violations, e.Path)
+		return
+	}
+	f, listed := files[e.Path]
+	if !listed {
+		if excused(folders, e.Path) {
+			m.Excused++
+			return
+		}
+		c.unknown++
+		c.name(&m.Unknown, e.Path)
+		return
+	}
+	var want []byte
+	ok := false
+	switch e.FileHash {
+	case crypto.SHA256, crypto.SHA384, crypto.SHA512:
+		want, ok = f.Digest(e.FileHash)
+	}
+	switch {
+	case !ok:
+		c.uncompared++
+		c.name(&m.Uncompared, e.Path)
+	case !bytes.Equal(want, e.FileDigest):
+		c.forged++
+		c.name(&m.Forged, e.Path)
+	default:
+		m.Matched++
+	}
+}
+
+// name adds path to list, or counts it as omitted when list is full.
+func (c *imaCounts) name(list *[]string, path string) {
+	if len(*list) < maxIMANamedPaths {
+		*list = append(*list, path)
+		return
+	}
+	c.m.Omitted++
+}
+
+// summary describes the comparison, after a "; ".
+func (c *imaCounts) summary() string {
+	m := c.m
+	s := "; " + strconv.Itoa(m.Matched) + " files match the signed reference values"
+	if m.Excused > 0 {
+		s += ", " + strconv.Itoa(m.Excused) + " are in signed folders"
+	}
+	if c.forged+c.unknown+c.uncompared+c.violations > 0 {
+		s += ", " + strconv.Itoa(c.forged+c.unknown+c.uncompared+c.violations) + " do not"
+	}
+	if !m.Unanchored && m.Unjudged > 0 {
+		s += "; " + strconv.Itoa(m.Unjudged) + " entries after the quoted value are not judged"
+	}
+	return s
+}
+
+// excused reports whether path is inside one of the signed folders, each
+// an absolute path ending in "/". Paths are compared exactly.
+func excused(folders []string, path string) bool {
+	for _, folder := range folders {
+		if strings.HasPrefix(path, folder) {
+			return true
+		}
+	}
+	return false
+}
+
+// namePaths quotes the first paths of named; total is how many there are.
+func namePaths(named []string, total int) string {
+	n := min(len(named), maxIMAReasonPaths)
+	quoted := make([]string, n)
+	for i, p := range named[:n] {
+		quoted[i] = strconv.Quote(p)
+	}
+	s := strings.Join(quoted, ", ")
+	if total > n {
+		s += " and " + strconv.Itoa(total-n) + " more"
+	}
+	return s
+}
