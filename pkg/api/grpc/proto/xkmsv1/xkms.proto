@@ -85,6 +85,39 @@ service KeystoreService {
     option (qrdb.v1.permission) = "keys:sign";
   }
 
+  // PairDevice pairs a device into the caller's tenant device registry. The
+  // service stamps when and by whom it was paired.
+  rpc PairDevice(PairDeviceRequest) returns (PairDeviceResponse) {
+    option (qrdb.v1.permission) = "device:pair";
+  }
+
+  // RevokeDevice revokes the caller's tenant's device. A device already
+  // revoked keeps its first revocation time and the call succeeds.
+  rpc RevokeDevice(RevokeDeviceRequest) returns (RevokeDeviceResponse) {
+    option (qrdb.v1.permission) = "device:revoke";
+  }
+
+  // ShareDevice grants a subject use of the caller's tenant's device. The
+  // service stamps when and by whom; a revoked device cannot be shared, and
+  // a subject the device is already shared with keeps its first share.
+  rpc ShareDevice(ShareDeviceRequest) returns (ShareDeviceResponse) {
+    option (qrdb.v1.permission) = "device:share";
+  }
+
+  // UnshareDevice withdraws a subject's use of the caller's tenant's device,
+  // gated on the permission that grants it. A subject the device is not
+  // shared with is a success.
+  rpc UnshareDevice(UnshareDeviceRequest) returns (UnshareDeviceResponse) {
+    option (qrdb.v1.permission) = "device:share";
+  }
+
+  // SyncDevices returns the caller's tenant's device records, active and
+  // revoked, with their shares, ordered by id: the read a host syncs its
+  // paired devices from.
+  rpc SyncDevices(SyncDevicesRequest) returns (SyncDevicesResponse) {
+    option (qrdb.v1.permission) = "device:sync";
+  }
+
   // ListKeyVersions lists every version of a key and marks the current one.
   // A key that was never rotated lists version 1 alone.
   rpc ListKeyVersions(ListKeyVersionsRequest) returns (ListKeyVersionsResponse) {
@@ -1631,6 +1664,94 @@ message SignOTAImageRequest {
   bytes data = 3;
   // data_is_digest states that data is already the image's SHA-256 digest.
   bool data_is_digest = 4;
+}
+
+// PairDeviceRequest pairs a device into the caller's tenant registry.
+message PairDeviceRequest {
+  // id is the device's name in the tenant: one path-safe name.
+  string id = 1;
+  // name is the human-readable device name.
+  string name = 2;
+  // identity_key is the device identity public key, SPKI DER.
+  bytes identity_key = 3;
+  // attestation_protocol_version is the attestation model the device pairs
+  // under.
+  int32 attestation_protocol_version = 4;
+}
+
+// PairDeviceResponse names the device a pair recorded.
+message PairDeviceResponse {
+  string id = 1;
+}
+
+// RevokeDeviceRequest names the caller's tenant's device to revoke.
+message RevokeDeviceRequest {
+  string id = 1;
+}
+
+// RevokeDeviceResponse names the device a revoke revoked.
+message RevokeDeviceResponse {
+  string id = 1;
+}
+
+// ShareDeviceRequest grants subject use of the caller's tenant's device id.
+message ShareDeviceRequest {
+  string id = 1;
+  // subject is the identity granted use of the device: 1 to 256 bytes of
+  // UTF-8 with no control character.
+  string subject = 2;
+}
+
+// ShareDeviceResponse names the device and the subject a share granted.
+message ShareDeviceResponse {
+  string id = 1;
+  string subject = 2;
+}
+
+// UnshareDeviceRequest withdraws subject's use of the caller's tenant's
+// device id.
+message UnshareDeviceRequest {
+  string id = 1;
+  string subject = 2;
+}
+
+// UnshareDeviceResponse names the device and the subject an unshare
+// withdrew.
+message UnshareDeviceResponse {
+  string id = 1;
+  string subject = 2;
+}
+
+// SyncDevicesRequest reads the caller's tenant's device records; the tenant
+// is the caller's own, so the request names none.
+message SyncDevicesRequest {}
+
+// DeviceShare is one identity a paired device is shared with.
+message DeviceShare {
+  string subject = 1;
+  google.protobuf.Timestamp shared_at = 2;
+  string shared_by = 3;
+}
+
+// DeviceRecord is one paired device of the caller's tenant.
+message DeviceRecord {
+  string id = 1;
+  string name = 2;
+  // identity_key is the device identity public key, SPKI DER.
+  bytes identity_key = 3;
+  int64 attestation_protocol_version = 4;
+  google.protobuf.Timestamp paired_at = 5;
+  // revoked_at is unset while the device is active.
+  google.protobuf.Timestamp revoked_at = 6;
+  string paired_by = 7;
+  // shares are ordered by subject, at most one per subject.
+  repeated DeviceShare shares = 8;
+}
+
+// SyncDevicesResponse carries the caller's tenant's device records, ordered
+// by id.
+message SyncDevicesResponse {
+  repeated DeviceRecord devices = 1;
 }
 
 // KeyVersionInfo contains information about a key version

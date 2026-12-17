@@ -21,6 +21,8 @@ import (
 	"encoding/asn1"
 	"encoding/pem"
 	"time"
+
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/internal/akchain"
 )
 
 // OIDTCGVerifiedTPMRestricted is tcg-cap-verifiedTPMRestricted
@@ -98,15 +100,28 @@ func ParseCertificatesPEM(pemBytes []byte) (*x509.Certificate, []*x509.Certifica
 // no standard EKU that names attestation, so the chain is verified for any
 // usage; what the key is FOR is established by the TCG policy.
 func VerifyAKCertificate(leaf *x509.Certificate, extra []*x509.Certificate, opts AKCertificateOptions) (crypto.PublicKey, error) {
-	key, _, err := VerifyAKCertificateChain(leaf, extra, opts)
+	key, _, err := verifyAKCertificateChain(leaf, extra, opts)
 	return key, err
 }
 
-// VerifyAKCertificateChain verifies the attestation key certificate as
+// The attestation packages share the chain-returning verification through
+// an internal package: it is no public API of evidence.
+func init() {
+	akchain.Verify = func(leaf *x509.Certificate, extra []*x509.Certificate, opts akchain.Options) (crypto.PublicKey, *x509.Certificate, error) {
+		return verifyAKCertificateChain(leaf, extra, AKCertificateOptions{
+			Roots:             opts.Roots,
+			Intermediates:     opts.Intermediates,
+			Now:               opts.Now,
+			AllowUnrestricted: opts.AllowUnrestricted,
+		})
+	}
+}
+
+// verifyAKCertificateChain verifies the attestation key certificate as
 // VerifyAKCertificate does and also returns the trust anchor that ends the
 // verified path, so a caller names the root that admitted the key without
 // validating the path a second time.
-func VerifyAKCertificateChain(leaf *x509.Certificate, extra []*x509.Certificate, opts AKCertificateOptions) (crypto.PublicKey, *x509.Certificate, error) {
+func verifyAKCertificateChain(leaf *x509.Certificate, extra []*x509.Certificate, opts AKCertificateOptions) (crypto.PublicKey, *x509.Certificate, error) {
 	if leaf == nil {
 		return nil, nil, absent(CheckAKCertificate, "no attestation key certificate in evidence")
 	}

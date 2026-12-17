@@ -16,6 +16,7 @@ package pbconv
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
@@ -406,7 +407,7 @@ func (c AttestationAppraisalClient) AppraiseAttestationQuote(ctx context.Context
 		return nil, ErrNilRequest
 	}
 	if req.LaunchLog != nil {
-		return nil, ErrLaunchLogNotCarried
+		return nil, errLaunchLogNotCarried
 	}
 	resp, err := c.Client.AppraiseAttestationQuote(ctx, AppraiseAttestationQuoteRequestToProto(req))
 	if err != nil {
@@ -415,10 +416,11 @@ func (c AttestationAppraisalClient) AppraiseAttestationQuote(ctx context.Context
 	return AttestationResultFromProto(resp), nil
 }
 
-// ErrLaunchLogNotCarried refuses a request carrying a launch log: the gRPC
+// errLaunchLogNotCarried refuses a request carrying a launch log: the gRPC
 // request has no launch-log field, and a quote sent without the log it was
 // read with would be judged on different evidence than the caller holds.
-var ErrLaunchLogNotCarried = errors.New("pbconv: the gRPC transport does not carry a launch log; appraise it over REST or QUIC")
+// Callers match the standard errors.ErrUnsupported it wraps.
+var errLaunchLogNotCarried = fmt.Errorf("pbconv: the gRPC transport does not carry a launch log; appraise it over REST or QUIC: %w", errors.ErrUnsupported)
 
 // EvidenceRefusalStatus returns the gRPC status of a classified appraisal
 // error, with appraisal.EvidenceRefusedCode in its details when err is a

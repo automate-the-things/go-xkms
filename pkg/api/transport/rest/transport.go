@@ -2817,6 +2817,72 @@ func (t *Transport) DeleteTenant(ctx context.Context, tenantID string) error {
 	return err
 }
 
+// PairDevice pairs req's device into the caller's tenant device registry
+// (POST /api/v1/devices), gated on device:pair.
+func (t *Transport) PairDevice(ctx context.Context, req *transport.PairDeviceRequest) (*transport.PairDeviceResponse, error) {
+	if req == nil {
+		return nil, transport.ErrInvalidRequest
+	}
+	data, err := t.DoRawRequest(ctx, http.MethodPost, "/api/v1/devices", req)
+	if err != nil {
+		return nil, err
+	}
+	var resp transport.PairDeviceResponse
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return nil, &errs.Wrapped{Msg: "failed to parse pair device response", Err: err}
+	}
+	return &resp, nil
+}
+
+// RevokeDevice revokes the caller's tenant's device deviceID
+// (POST /api/v1/devices/{id}/revoke), gated on device:revoke. An empty
+// deviceID is refused here: it names no route.
+func (t *Transport) RevokeDevice(ctx context.Context, deviceID string) error {
+	if deviceID == "" {
+		return fmt.Errorf("%w: device id is required", transport.ErrInvalidRequest)
+	}
+	_, err := t.DoRawRequest(ctx, http.MethodPost, fmt.Sprintf("/api/v1/devices/%s/revoke", url.PathEscape(deviceID)), nil)
+	return err
+}
+
+// ShareDevice grants subject use of the caller's tenant's device deviceID
+// (POST /api/v1/devices/{id}/share), gated on device:share. An empty
+// deviceID is refused here: it names no route.
+func (t *Transport) ShareDevice(ctx context.Context, deviceID, subject string) error {
+	return t.postDeviceShare(ctx, deviceID, subject, "share")
+}
+
+// UnshareDevice withdraws subject's use of the caller's tenant's device
+// deviceID (POST /api/v1/devices/{id}/unshare), gated on device:share. An
+// empty deviceID is refused here: it names no route.
+func (t *Transport) UnshareDevice(ctx context.Context, deviceID, subject string) error {
+	return t.postDeviceShare(ctx, deviceID, subject, "unshare")
+}
+
+// postDeviceShare posts subject to device deviceID's share or unshare route.
+func (t *Transport) postDeviceShare(ctx context.Context, deviceID, subject, verb string) error {
+	if deviceID == "" {
+		return fmt.Errorf("%w: device id is required", transport.ErrInvalidRequest)
+	}
+	body := map[string]string{"subject": subject}
+	_, err := t.DoRawRequest(ctx, http.MethodPost, fmt.Sprintf("/api/v1/devices/%s/%s", url.PathEscape(deviceID), verb), body)
+	return err
+}
+
+// SyncDevices returns the caller's tenant's device records with their shares
+// (GET /api/v1/devices), gated on device:sync.
+func (t *Transport) SyncDevices(ctx context.Context) (*transport.SyncDevicesResponse, error) {
+	data, err := t.DoRawRequest(ctx, http.MethodGet, "/api/v1/devices", nil)
+	if err != nil {
+		return nil, err
+	}
+	var resp transport.SyncDevicesResponse
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return nil, &errs.Wrapped{Msg: "failed to parse sync devices response", Err: err}
+	}
+	return &resp, nil
+}
+
 // UpdateTenantEntitlements updates a tenant's feature entitlements.
 func (t *Transport) UpdateTenantEntitlements(ctx context.Context, req *transport.UpdateTenantEntitlementsRequest) (*transport.UpdateTenantEntitlementsResponse, error) {
 	path := fmt.Sprintf("/api/v1/tenants/%s/entitlements", url.PathEscape(req.TenantID))
