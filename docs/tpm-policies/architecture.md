@@ -443,7 +443,11 @@ inside its own container.
     two modes: `server` (a command socket; swtpm initializes the TPM) or
     `qemu` (only the `--ctrl` control socket, which a QEMU `tpm-emulator`
     chardev connects to; QEMU initializes the TPM). Starting a running
-    instance in the other mode is refused with `ErrModeConflict`.
+    instance in the other mode is refused with `ErrModeConflict`. QEMU runs
+    as the instance's user, so a `qemu` start is refused with
+    `ErrSocketUnreachable` unless that user can search every directory from
+    `/` down to `<RunDir>/:instances`; a RunDir the manager creates is
+    0711.
   - State files and sockets are created 0600.
   - **Generations (named instances):** every exit of a named instance's
     process, a stop or a crash, parks the state directory and records the

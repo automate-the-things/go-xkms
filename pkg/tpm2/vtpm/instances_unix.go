@@ -21,6 +21,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -46,6 +47,14 @@ func (m *Manager) checkRunAs(inst *instance) error {
 	}
 	if err := m.lockInstances(); err != nil {
 		return err
+	}
+	if inst.mode == ModeQEMU {
+		// The socket directory itself is opened to the user once the
+		// socket is bound (ownSocket); every directory above it must
+		// already be searchable by the user.
+		if err := searchableBy(filepath.Dir(inst.sockDir), *inst.runAs); err != nil {
+			return err
+		}
 	}
 	uid := int(inst.runAs.UID)
 	owner, err := dirOwner(inst.stateDir)
@@ -362,7 +371,13 @@ func dirOwner(dir string) (int, error) {
 // otherwise left as they are.
 func (m *Manager) instanceParents() error {
 	for _, root := range []string{m.cfg.StateDir, m.cfg.RunDir} {
-		if err := os.MkdirAll(root, 0o700); err != nil {
+		// A RunDir the Manager creates is searchable (0711): QEMU, running
+		// as a ModeQEMU instance's user, connects to a socket below it.
+		perm := os.FileMode(0o700)
+		if root == m.cfg.RunDir {
+			perm = 0o711
+		}
+		if err := os.MkdirAll(root, perm); err != nil {
 			return err
 		}
 		parent := filepath.Join(root, instancesDir)
@@ -390,6 +405,56 @@ func (m *Manager) instanceParents() error {
 		}
 	}
 	return nil
+}
+
+// searchableBy refuses, with ErrSocketUnreachable, a dir that cred cannot
+// reach: one of the directories from / down to dir, links resolved, grants
+// cred no search (x) permission by its owner, group or other bits. cred's
+// groups are its GID and, where the user database lists them, the user's
+// supplementary groups. Root reaches every directory.
+func searchableBy(dir string, cred Credential) error {
+	if cred.UID == 0 {
+		return nil
+	}
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return err
+	}
+	groups := map[uint32]bool{cred.GID: true}
+	if u, err := user.LookupId(strconv.FormatUint(uint64(cred.UID), 10)); err == nil {
+		if ids, err := u.GroupIds(); err == nil {
+			for _, id := range ids {
+				if gid, err := strconv.ParseUint(id, 10, 32); err == nil {
+					groups[uint32(gid)] = true
+				}
+			}
+		}
+	}
+	for p := resolved; ; p = filepath.Dir(p) {
+		info, err := os.Stat(p)
+		if err != nil {
+			return err
+		}
+		st, ok := info.Sys().(*syscall.Stat_t)
+		if !ok {
+			return fmt.Errorf("%w: %s has no owner", ErrSocketUnreachable, p)
+		}
+		var bit os.FileMode
+		switch {
+		case st.Uid == cred.UID:
+			bit = 0o100
+		case groups[st.Gid]:
+			bit = 0o010
+		default:
+			bit = 0o001
+		}
+		if info.Mode().Perm()&bit == 0 {
+			return fmt.Errorf("%w: uid %d cannot search %s", ErrSocketUnreachable, cred.UID, p)
+		}
+		if p == filepath.Dir(p) {
+			return nil
+		}
+	}
 }
 
 // privateDir creates dir 0700 if it is missing, and refuses it if it is not
