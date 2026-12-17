@@ -246,6 +246,7 @@ func (a *imaAppraisal) judge(manifest *refvalue.Manifest, result *AttestationRes
 		entries = entries[:a.replay.Prefix]
 	}
 	c := &imaCounts{m: a.measurements}
+	excusing := folderSet(folders)
 	m := a.measurements
 	first := true
 	for i := range entries {
@@ -264,7 +265,7 @@ func (a *imaAppraisal) judge(manifest *refvalue.Manifest, result *AttestationRes
 			continue
 		}
 		first = false
-		c.file(e, files, folders, refs == "")
+		c.file(e, files, excusing, refs == "")
 	}
 
 	switch {
@@ -388,7 +389,7 @@ type imaCounts struct {
 // file compares one entry with the signed files and folders.
 // compare is false when there are no signed files to compare with: only
 // the violations, which the quote proves, are counted.
-func (c *imaCounts) file(e *evidence.IMAEntry, files map[string]refvalue.File, folders []string, compare bool) {
+func (c *imaCounts) file(e *evidence.IMAEntry, files map[string]refvalue.File, folders map[string]bool, compare bool) {
 	m := c.m
 	c.files++
 	if e.Violation {
@@ -455,14 +456,30 @@ func (c *imaCounts) summary() string {
 }
 
 // excused reports whether path is inside one of the signed folders, each
-// an absolute path ending in "/". Paths are compared exactly.
-func excused(folders []string, path string) bool {
-	for _, folder := range folders {
-		if strings.HasPrefix(path, folder) {
+// an absolute path ending in "/". Paths are compared exactly. folders is
+// indexed once (folderSet), and only the directory prefixes of path, each
+// ending in "/", are looked up: the work is bounded by the path's length,
+// whatever the number of signed folders.
+func excused(folders map[string]bool, path string) bool {
+	if len(folders) == 0 {
+		return false
+	}
+	for i := 0; i < len(path); i++ {
+		if path[i] == '/' && folders[path[:i+1]] {
 			return true
 		}
 	}
 	return false
+}
+
+
+// folderSet indexes the signed folders for excused.
+func folderSet(folders []string) map[string]bool {
+	set := make(map[string]bool, len(folders))
+	for _, f := range folders {
+		set[f] = true
+	}
+	return set
 }
 
 // namePaths quotes the first paths of named; total is how many there are.
