@@ -108,7 +108,7 @@ func TestVTPMEK_SimulatorAnswersResidencyChallenge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AnswerCredentialChallenge: %v", err)
 	}
-	cert, err := f.issuer.Complete(ctx, ch.ChallengeID, secret, vtpmTestTenant)
+	cert, err := f.issuer.Complete(ctx, ch.ChallengeID, secret, f.activateHost(t, ch), vtpmTestTenant)
 	if err != nil {
 		t.Fatalf("Complete: %v", err)
 	}
