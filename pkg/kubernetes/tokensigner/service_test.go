@@ -239,6 +239,7 @@ func TestSign_RotationBetweenHeaderAndSignature(t *testing.T) {
 		client := &rotatingClient{Client: newKeyService(t), t: t}
 		generateECDSA(t, client.Client, "sa-signer", "P-256")
 		svc := newSigner(t, client, "sa-signer")
+		client.signs.Store(0) // New signs once to prove the key signs
 
 		client.rotations.Store(1)
 		payload := claims(t)
@@ -255,6 +256,7 @@ func TestSign_RotationBetweenHeaderAndSignature(t *testing.T) {
 		client := &rotatingClient{Client: newKeyService(t), t: t}
 		generateECDSA(t, client.Client, "sa-signer", "P-256")
 		svc := newSigner(t, client, "sa-signer")
+		client.signs.Store(0)
 
 		client.rotations.Store(100)
 		_, err := svc.Sign(context.Background(), &externaljwtv1.SignJWTRequest{Claims: claims(t)})
@@ -313,6 +315,7 @@ func TestSign_InvalidClaimsRefused(t *testing.T) {
 	generateECDSA(t, inner, "sa-signer", "P-256")
 	client := &rotatingClient{Client: inner, t: t}
 	svc := newSigner(t, client, "sa-signer")
+	client.signs.Store(0) // New signs once to prove the key signs
 	payload := claims(t)
 	for _, bad := range []string{
 		"", "not base64!", payload + "=", "a.b",
@@ -385,6 +388,10 @@ func TestSign_AlgorithmPolicyDenies(t *testing.T) {
 			}
 			if !errors.Is(err, tokensigner.ErrAlgorithmNotAllowed) || status.Code(err) != codes.FailedPrecondition {
 				t.Fatalf("Sign error %v (code %v), want ErrAlgorithmNotAllowed FailedPrecondition", err, status.Code(err))
+			}
+			// The shared sentinel stays matchable beside the signer's own.
+			if !errors.Is(err, cryptoagility.ErrNoAllowedAlgorithm) {
+				t.Fatalf("Sign error %v does not wrap cryptoagility.ErrNoAllowedAlgorithm", err)
 			}
 			if got := client.signs.Load(); got != 0 {
 				t.Fatalf("%d backend signatures under a denying policy, want none", got)

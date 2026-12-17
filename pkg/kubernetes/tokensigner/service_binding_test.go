@@ -1,0 +1,255 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+//go:build kubernetes
+
+package tokensigner_test
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/pem"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	externaljwtv1 "k8s.io/externaljwt/apis/v1"
+
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
+	"github.com/jeremyhahn/go-xkms/pkg/kubernetes/tokensigner"
+)
+
+// swapClient signs with another key when to is set, as a backend does once
+// the key was purged and recreated under the same name: the version number
+// matches, the key behind it does not.
+type swapClient struct {
+	transport.Client
+	to string
+}
+
+func (c *swapClient) Sign(ctx context.Context, req *transport.SignRequest) (*transport.SignResponse, error) {
+	if c.to != "" {
+		swapped := *req
+		swapped.KeyID = c.to
+		return c.Client.Sign(ctx, &swapped)
+	}
+	return c.Client.Sign(ctx, req)
+}
+
+// A signature by a key other than the one the header names is refused: the
+// signer binds each signature to the public key it read with the version,
+// whatever the replacement's algorithm.
+func TestSign_ReplacedKeyRefused(t *testing.T) {
+	for name, replacement := range map[string]transport.GenerateKeyRequest{
+		"same algorithm":    {KeyType: "ECDSA", Algorithm: "ECDSA", Curve: "P-256"},
+		"another algorithm": {KeyType: "signing", Algorithm: "rsa", KeySize: 2048},
+		"another curve":     {KeyType: "ECDSA", Algorithm: "ECDSA", Curve: "P-384"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			inner := newKeyService(t)
+			generateECDSA(t, inner, "sa-signer", "P-256")
+			req := replacement
+			req.KeyID = "replacement"
+			generateKey(t, inner, &req)
+			client := &swapClient{Client: inner}
+			svc := newSigner(t, client, "sa-signer")
+			payload := claims(t)
+			verifyWithFetchedKeys(t, svc, signToken(t, svc, payload), payload)
+
+			client.to = "replacement"
+			resp, err := svc.Sign(context.Background(), &externaljwtv1.SignJWTRequest{Claims: payload})
+			if !errors.Is(err, tokensigner.ErrSignatureMismatch) || status.Code(err) != codes.FailedPrecondition {
+				t.Fatalf("Sign by a replaced key: %v (code %v), want ErrSignatureMismatch FailedPrecondition", err, status.Code(err))
+			}
+			if resp != nil {
+				t.Fatalf("Sign returned a token %v for a replaced key", resp)
+			}
+		})
+	}
+}
+
+// failingSigner refuses every signature, as the key service does for a key
+// whose usage is not signing (an AWS ENCRYPT_DECRYPT RSA key).
+type failingSigner struct{ transport.Client }
+
+func (failingSigner) Sign(context.Context, *transport.SignRequest) (*transport.SignResponse, error) {
+	return nil, status.Error(codes.FailedPrecondition, "key usage is ENCRYPT_DECRYPT")
+}
+
+// pssSigner signs RSA-PSS whatever is asked, as a key whose fixed scheme the
+// listing does not show (a raw or PSS cloud key reported without one).
+type pssSigner struct{ transport.Client }
+
+func (p pssSigner) Sign(ctx context.Context, req *transport.SignRequest) (*transport.SignResponse, error) {
+	pss := *req
+	pss.Padding = "pss"
+	return p.Client.Sign(ctx, &pss)
+}
+
+// New proves the current version signs what it publishes before serving:
+// a key the service will not sign with, or one whose signature does not
+// verify as the published algorithm, is refused at startup.
+func TestNew_KeyThatCannotSignRefused(t *testing.T) {
+	ctx := context.Background()
+	inner := newKeyService(t)
+	generateKey(t, inner, &transport.GenerateKeyRequest{KeyID: "rsa", KeyType: "signing", Algorithm: "rsa", KeySize: 2048})
+
+	_, err := tokensigner.New(ctx, &tokensigner.Config{Client: failingSigner{inner}, Backend: "software", KeyID: "rsa", MaxTokenLifetime: time.Hour})
+	if !errors.Is(err, tokensigner.ErrKeyCannotSign) || status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("encrypt-only key: %v (code %v), want ErrKeyCannotSign FailedPrecondition", err, status.Code(err))
+	}
+
+	_, err = tokensigner.New(ctx, &tokensigner.Config{Client: pssSigner{inner}, Backend: "software", KeyID: "rsa", MaxTokenLifetime: time.Hour})
+	if !errors.Is(err, tokensigner.ErrSignatureMismatch) || status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("PSS key listed without a scheme: %v (code %v), want ErrSignatureMismatch FailedPrecondition", err, status.Code(err))
+	}
+
+	if _, err := tokensigner.New(ctx, &tokensigner.Config{Client: inner, Backend: "software", KeyID: "rsa", MaxTokenLifetime: time.Hour}); err != nil {
+		t.Fatalf("a signing RSA key: %v", err)
+	}
+}
+
+func ed25519PEM(t *testing.T) string {
+	t.Helper()
+	edPub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKIXPublicKey(edPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
+}
+
+// Every enabled version must be a key type the API server verifies with
+// before anything is signed, at startup and after: otherwise Sign would mint
+// tokens FetchKeys then fails to publish keys for.
+func TestSign_EveryVersionKeyTypeChecked(t *testing.T) {
+	edPEM := ed25519PEM(t)
+	edVersion1 := func(resp *transport.ListKeyVersionsResponse) {
+		for i := range resp.Versions {
+			if resp.Versions[i].Version == 1 {
+				resp.Versions[i].PublicKeyPEM = edPEM
+			}
+		}
+	}
+
+	t.Run("at startup", func(t *testing.T) {
+		inner := newKeyService(t)
+		generateECDSA(t, inner, "sa-signer", "P-256")
+		rotateKey(t, inner, "sa-signer")
+		_, err := tokensigner.New(context.Background(), &tokensigner.Config{
+			Client: &editLister{Client: inner, edit: edVersion1}, Backend: "software", KeyID: "sa-signer", MaxTokenLifetime: time.Hour,
+		})
+		if !errors.Is(err, tokensigner.ErrAlgorithmUnsupported) || status.Code(err) != codes.FailedPrecondition {
+			t.Fatalf("New with an Ed25519 version: %v (code %v), want ErrAlgorithmUnsupported FailedPrecondition", err, status.Code(err))
+		}
+	})
+
+	t.Run("after startup", func(t *testing.T) {
+		inner := newKeyService(t)
+		generateECDSA(t, inner, "sa-signer", "P-256")
+		rotateKey(t, inner, "sa-signer")
+		counting := &rotatingClient{Client: inner, t: t}
+		client := &editLister{Client: counting}
+		svc := newSigner(t, client, "sa-signer")
+		counting.signs.Store(0)
+
+		client.edit = edVersion1
+		_, err := svc.Sign(context.Background(), &externaljwtv1.SignJWTRequest{Claims: claims(t)})
+		if !errors.Is(err, tokensigner.ErrAlgorithmUnsupported) || status.Code(err) != codes.FailedPrecondition {
+			t.Fatalf("Sign with an Ed25519 version: %v (code %v), want ErrAlgorithmUnsupported FailedPrecondition", err, status.Code(err))
+		}
+		if got := counting.signs.Load(); got != 0 {
+			t.Fatalf("%d backend signatures with an unpublishable version, want none", got)
+		}
+	})
+}
+
+// FetchKeys applies the verification policy: a retired algorithm is
+// published until its Retirement.VerifyUntil and not after, and not at all
+// without a grace period. Sign refuses it throughout.
+func TestFetchKeys_RetiredAlgorithmVerifyUntil(t *testing.T) {
+	rs256, err := cryptoagility.FromRegistry(cryptoagility.RegistryJOSE, cryptoagility.KindSignature, "RS256")
+	if err != nil {
+		t.Fatal(err)
+	}
+	retire := func(until time.Time) *cryptoagility.Policy {
+		return &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{
+			Use: cryptoagility.UseServiceAccountToken, Retired: []cryptoagility.Retirement{{Name: rs256, VerifyUntil: until}},
+		}}}
+	}
+	deadline := time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)
+	newRSA := func(t *testing.T, operator, tenant *cryptoagility.Policy) *tokensigner.Service {
+		t.Helper()
+		client := newKeyService(t)
+		generateKey(t, client, &transport.GenerateKeyRequest{KeyID: "rsa", KeyType: "signing", Algorithm: "rsa", KeySize: 2048})
+		svc, err := tokensigner.New(context.Background(), &tokensigner.Config{
+			Client: client, Backend: "software", KeyID: "rsa", MaxTokenLifetime: time.Hour,
+			OperatorPolicy: operator, TenantPolicy: tenant,
+		})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		return svc
+	}
+
+	t.Run("refresh on both sides of the deadline", func(t *testing.T) {
+		svc := newRSA(t, nil, retire(deadline))
+		now := deadline.Add(-time.Minute)
+		tokensigner.SetNow(svc, func() time.Time { return now })
+		if got := fetchedKeyIDs(t, svc); strings.Join(got, ",") != "rsa/1" {
+			t.Fatalf("before the deadline FetchKeys %v, want rsa/1", got)
+		}
+		if _, err := svc.Sign(context.Background(), &externaljwtv1.SignJWTRequest{Claims: claims(t)}); !errors.Is(err, tokensigner.ErrAlgorithmNotAllowed) {
+			t.Fatalf("Sign with a retired algorithm in its grace period: %v, want ErrAlgorithmNotAllowed", err)
+		}
+		now = deadline
+		if got := fetchedKeyIDs(t, svc); len(got) != 0 {
+			t.Fatalf("at the deadline FetchKeys %v, want none", got)
+		}
+		now = deadline.Add(time.Minute)
+		if got := fetchedKeyIDs(t, svc); len(got) != 0 {
+			t.Fatalf("after the deadline FetchKeys %v, want none", got)
+		}
+	})
+
+	t.Run("no grace period", func(t *testing.T) {
+		svc := newRSA(t, retire(time.Time{}), nil)
+		if got := fetchedKeyIDs(t, svc); len(got) != 0 {
+			t.Fatalf("FetchKeys %v, want none for a retirement without a grace period", got)
+		}
+	})
+
+	t.Run("both policies must leave it verifiable", func(t *testing.T) {
+		svc := newRSA(t, retire(deadline), retire(time.Time{}))
+		tokensigner.SetNow(svc, func() time.Time { return deadline.Add(-time.Hour) })
+		if got := fetchedKeyIDs(t, svc); len(got) != 0 {
+			t.Fatalf("FetchKeys %v, want none: the tenant retired it with no grace", got)
+		}
+	})
+
+	t.Run("not retired", func(t *testing.T) {
+		svc := newRSA(t, nil, nil)
+		if got := fetchedKeyIDs(t, svc); strings.Join(got, ",") != "rsa/1" {
+			t.Fatalf("FetchKeys %v, want rsa/1", got)
+		}
+	})
+}
