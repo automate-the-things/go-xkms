@@ -30,6 +30,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/crypto/kdf"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/tpmblobtest"
 	pkgtpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
@@ -326,6 +327,13 @@ func TestScopedBackend_VTPMInstanceStateKeyIsReserved(t *testing.T) {
 
 	_, err = f.backend.Seal(f.ctx, []byte("attacker key"), &types.SealOptions{KeyAttributes: attrs()})
 	require.ErrorIs(t, err, ErrReservedObject, "seal over the instance's key")
+
+	_, err = f.backend.GetSymmetricKey(f.ctx, attrs())
+	require.ErrorIs(t, err, ErrReservedObject, "symmetric lookup of the instance's key")
+	_, err = f.backend.SymmetricEncrypter(f.ctx, attrs())
+	require.ErrorIs(t, err, ErrReservedObject, "an encrypter over the instance's key")
+	_, err = f.backend.DeriveFromSymmetricKey(f.ctx, attrs(), &kdf.KDFParams{})
+	require.ErrorIs(t, err, ErrReservedObject, "a derivation from the instance's key")
 
 	err = f.backend.DeleteKey(f.ctx, attrs())
 	require.ErrorIs(t, err, ErrReservedObject)
