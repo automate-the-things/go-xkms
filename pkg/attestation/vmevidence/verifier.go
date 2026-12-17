@@ -59,6 +59,10 @@ type Result struct {
 	// VLEK, or for a TDX quote the PCK certificate, whose key signed the
 	// Quoting Enclave's report.
 	Leaf *x509.Certificate
+	// Chain is the verified certificate chain, leaf first, ending at the
+	// trust-root store's vm-vendor root it anchors on: for an SEV-SNP
+	// report the VCEK or VLEK, the ASK or ASVK, then the product's ARK.
+	Chain []*x509.Certificate
 }
 
 // Verify verifies ev against chain and nonce. chain is the DER certificate
@@ -85,8 +89,9 @@ func (v *Verifier) Verify(ctx context.Context, ev enclave.Evidence, chain [][]by
 // verifyChain parses chain and verifies its leaf through the intermediates
 // to a vm-vendor root read from the store now that is named as format's
 // vendor root (rootFitsFormat): one purpose holds both vendors' roots, so an
-// SNP chain never anchors on Intel's root nor a TDX chain on an AMD ARK.
-func (v *Verifier) verifyChain(chain [][]byte, format string) (*x509.Certificate, error) {
+// SNP chain never anchors on Intel's root nor a TDX chain on an AMD ARK. It
+// returns the verified chain, leaf first, ending at the store's root.
+func (v *Verifier) verifyChain(chain [][]byte, format string) ([]*x509.Certificate, error) {
 	if len(chain) < 2 {
 		return nil, fmt.Errorf("%w: want the leaf and its intermediates, got %d certificates", ErrChain, len(chain))
 	}
@@ -119,7 +124,7 @@ func (v *Verifier) verifyChain(chain [][]byte, format string) (*x509.Certificate
 	for _, c := range certs[1:] {
 		inter.AddCert(c)
 	}
-	_, err = certs[0].Verify(x509.VerifyOptions{
+	verified, err := certs[0].Verify(x509.VerifyOptions{
 		Roots:         rootPool,
 		Intermediates: inter,
 		CurrentTime:   v.now(),
@@ -128,7 +133,7 @@ func (v *Verifier) verifyChain(chain [][]byte, format string) (*x509.Certificate
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrChain, err)
 	}
-	return certs[0], nil
+	return verified[0], nil
 }
 
 // checkNonce compares the evidence's report data with the nonce,
