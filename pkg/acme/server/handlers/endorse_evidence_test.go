@@ -326,6 +326,61 @@ func TestEndorse_EvidenceAndRecordMustBothMatch(t *testing.T) {
 	})
 }
 
+
+// TestEndorse_WaivedEABStillMatchesEvidenceToTheRecord proves that when the
+// operator waives EAB (Params.EndorseEABOptional), an answer carrying
+// evidence is still matched against the account's own validated binding.
+func TestEndorse_WaivedEABStillMatchesEvidenceToTheRecord(t *testing.T) {
+	t.Run("evidence for the recorded device validates", func(t *testing.T) {
+		setup := newEndorseEvidenceSetup(t, false)
+		setup.service.endorseEABRequired = false
+
+		resp, challenge := setup.post(t, setup.device.evidence(t, setup.nonce, setup.identifier))
+
+		require.Equal(t, 200, resp.Code, resp.Body.String())
+		assert.Equal(t, common.StatusValid, challenge.Status)
+	})
+
+	t.Run("evidence for another device is refused", func(t *testing.T) {
+		setup := newEndorseEvidenceSetup(t, false)
+		setup.service.endorseEABRequired = false
+		other := setup.ca.device(t, "device-0002")
+
+		_, challenge := setup.post(t, other.evidence(t, setup.nonce, setup.identifier))
+
+		assert.Equal(t, common.StatusInvalid, challenge.Status)
+	})
+
+	t.Run("an account with no binding is refused", func(t *testing.T) {
+		setup := newEndorseEvidenceSetup(t, false)
+		setup.service.endorseEABRequired = false
+		setup.account.ExternalAccountBinding = nil
+		accountDAO, err := setup.service.storageFactory.AccountDAO()
+		require.NoError(t, err)
+		require.NoError(t, accountDAO.Save(context.Background(), setup.account))
+
+		_, challenge := setup.post(t, setup.device.evidence(t, setup.nonce, setup.identifier))
+
+		assert.Equal(t, common.StatusInvalid, challenge.Status)
+	})
+
+	t.Run("a binding of another account is refused", func(t *testing.T) {
+		setup := newEndorseEvidenceSetup(t, false)
+		setup.service.endorseEABRequired = false
+		ctx := context.Background()
+		eabDAO, err := setup.service.storageFactory.ExternalAccountBindingDAO()
+		require.NoError(t, err)
+		binding, err := eabDAO.Get(ctx, entities.StringToEntityID("endorse-kid"))
+		require.NoError(t, err)
+		binding.AccountID = setup.account.ID + 1
+		require.NoError(t, eabDAO.Save(ctx, binding))
+
+		_, challenge := setup.post(t, setup.device.evidence(t, setup.nonce, setup.identifier))
+
+		assert.Equal(t, common.StatusInvalid, challenge.Status)
+	})
+}
+
 func TestEndorse_NonceIsUsedOnce(t *testing.T) {
 	t.Run("the challenge carries a nonce of NonceSize bytes", func(t *testing.T) {
 		nonce, err := endorse01.NewNonce()
