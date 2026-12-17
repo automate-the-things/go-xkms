@@ -27,12 +27,15 @@ import (
 	"encoding/asn1"
 	"encoding/hex"
 	"errors"
+	"io"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
 	gotpm "github.com/google/go-tpm/tpm2"
 
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/results"
 	"github.com/jeremyhahn/go-xkms/pkg/tpm2"
 )
@@ -110,7 +113,7 @@ func newVTPMFixture(t *testing.T, ek crypto.PublicKey) *vtpmFixture {
 	if err != nil {
 		t.Fatalf("generate host EK: %v", err)
 	}
-	f.hostDigest, err = vtpmHostEKDigest(&hostEK.PublicKey)
+	f.hostDigest, err = evidence.HostEKDigest(&hostEK.PublicKey)
 	if err != nil {
 		t.Fatalf("host digest: %v", err)
 	}
@@ -235,8 +238,8 @@ func checkVTPMEKProfile(t *testing.T, f *vtpmFixture, cert *x509.Certificate, ek
 		t.Error("certified key is not the vTPM EK")
 	}
 	// Certificate policies: the virtual policy OID.
-	if len(cert.Policies) != 1 || !cert.Policies[0].Equal(OIDVTPMEKPolicy) {
-		t.Errorf("Policies = %v, want [%v]", cert.Policies, OIDVTPMEKPolicy)
+	if len(cert.Policies) != 1 || !cert.Policies[0].Equal(evidence.OIDVirtualTPMPolicy) {
+		t.Errorf("Policies = %v, want [%v]", cert.Policies, evidence.OIDVirtualTPMPolicy)
 	}
 	// Basic constraints: present, cA false.
 	if !cert.BasicConstraintsValid || cert.IsCA {
@@ -277,6 +280,82 @@ func checkVTPMEKProfile(t *testing.T, f *vtpmFixture, cert *x509.Certificate, ek
 	}
 	if !sawKU || !sawSAN || !sawSDA {
 		t.Errorf("extensions: keyUsage %v, subjectAltName %v, subjectDirectoryAttributes %v; want all", sawKU, sawSAN, sawSDA)
+	}
+}
+
+// countingSigner counts the signatures it is asked for.
+type countingSigner struct {
+	crypto.Signer
+	calls int
+}
+
+func (c *countingSigner) Sign(r io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	c.calls++
+	return c.Signer.Sign(r, digest, opts)
+}
+
+func TestVTPMEKIssuer_EveryCertificateCarriesVirtualOID(t *testing.T) {
+	rsaEK := generateVTPMRSAEK(t)
+	for _, tc := range []struct {
+		name string
+		ek   crypto.PublicKey
+	}{
+		{"rsa", &rsaEK.PublicKey},
+		{"ecc", generateTestECDSAKey(t).Public()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newVTPMFixture(t, tc.ek)
+			ctx := context.Background()
+			ch, err := f.issuer.Begin(ctx, f.req)
+			if err != nil {
+				t.Fatalf("Begin: %v", err)
+			}
+			cert, err := f.issuer.Complete(ctx, ch.ChallengeID, f.activated(), vtpmTestTenant)
+			if err != nil {
+				t.Fatalf("Complete: %v", err)
+			}
+			if !evidence.HasVirtualTPMPolicy(cert) {
+				t.Fatalf("Policies = %v, want %v", cert.Policies, evidence.OIDVirtualTPMPolicy)
+			}
+			vmID, digest, err := evidence.ParseVirtualTPMSubject(cert.Subject.CommonName)
+			if err != nil {
+				t.Fatalf("ParseVirtualTPMSubject(%q): %v", cert.Subject.CommonName, err)
+			}
+			if vmID != f.req.VMID {
+				t.Errorf("VM id = %q, want %q", vmID, f.req.VMID)
+			}
+			if digest != f.hostDigest {
+				t.Errorf("host EK digest = %x, want %x", digest, f.hostDigest)
+			}
+		})
+	}
+}
+
+func TestVTPMEKIssuer_RefusesTemplateWithoutVirtualOID(t *testing.T) {
+	f := newVTPMFixture(t, generateTestECDSAKey(t).Public())
+	signer := &countingSigner{Signer: f.interKey}
+	f.issuer.cfg.Signer = signer
+	ctx := context.Background()
+
+	spec, err := f.issuer.spec(ctx, f.req, f.hostDigest, f.now)
+	if err != nil {
+		t.Fatalf("spec: %v", err)
+	}
+	profile, ok := spec.Profile.(*baseProfile)
+	if !ok {
+		t.Fatalf("Profile = %T, want *baseProfile", spec.Profile)
+	}
+	profile.policies = slices.DeleteFunc(profile.policies, evidence.OIDVirtualTPMPolicy.Equal)
+
+	cert, err := f.issuer.sign(ctx, spec)
+	if !errors.Is(err, ErrVTPMEKVirtualPolicyMissing) {
+		t.Fatalf("sign error = %v, want ErrVTPMEKVirtualPolicyMissing", err)
+	}
+	if cert != nil {
+		t.Errorf("sign returned a certificate: %v", cert.Subject)
+	}
+	if signer.calls != 0 {
+		t.Errorf("signer called %d times, want 0", signer.calls)
 	}
 }
 
