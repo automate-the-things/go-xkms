@@ -41,6 +41,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/keyrelease"
+	"github.com/jeremyhahn/go-xkms/pkg/scope"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
@@ -231,6 +232,9 @@ type world struct {
 
 	// resultKey signs the vm layer result.
 	resultKey *ecdsa.PrivateKey
+
+	// results is the store the last appraise call used.
+	results *appraisal.Results
 }
 
 func passing(names ...string) []appraisal.AppraisalCheck {
@@ -243,7 +247,14 @@ func passing(names ...string) []appraisal.AppraisalCheck {
 
 func newWorld(t *testing.T) *world {
 	t.Helper()
-	w := &world{t: t, ctx: context.Background(), now: time.Now().UTC().Truncate(time.Second), recordTenant: testTenant}
+	return newWorldIn(t, testTenant)
+}
+
+// newWorldIn is newWorld with the endorsements, reference values, host
+// result and evidence under tenant.
+func newWorldIn(t *testing.T, tenant string) *world {
+	t.Helper()
+	w := &world{t: t, ctx: context.Background(), now: time.Now().UTC().Truncate(time.Second), recordTenant: tenant}
 	w.manufacturer = newAuthority(t, "TPM manufacturer root", nil)
 	w.endorsementRoot = newAuthority(t, "endorsement root", nil)
 	w.intermediate = newAuthority(t, "endorsement intermediate", w.endorsementRoot)
@@ -263,7 +274,7 @@ func newWorld(t *testing.T) *world {
 		{Name: "ak-ca", Kind: appraisal.EndorsementAKRoot, CertificatePEM: w.akCA.CertificatePEM()},
 		{Name: "rv-ca", Kind: appraisal.EndorsementReferenceSigner, CertificatePEM: rvCA.CertificatePEM()},
 	} {
-		if _, err := w.quotes.PutEndorsement(w.ctx, testTenant, &e); err != nil {
+		if _, err := w.quotes.PutEndorsement(w.ctx, tenant, &e); err != nil {
 			t.Fatalf("endorse %s: %v", e.Name, err)
 		}
 	}
@@ -276,7 +287,7 @@ func newWorld(t *testing.T) *world {
 	if err != nil {
 		t.Fatalf("sign CoRIM: %v", err)
 	}
-	if _, err := w.quotes.PutReferenceValues(w.ctx, testTenant, &appraisal.PutReferenceValuesRequest{Name: testRVName, SignedCoRIM: corim}); err != nil {
+	if _, err := w.quotes.PutReferenceValues(w.ctx, tenant, &appraisal.PutReferenceValuesRequest{Name: testRVName, SignedCoRIM: corim}); err != nil {
 		t.Fatalf("reference values: %v", err)
 	}
 
@@ -310,7 +321,7 @@ func newWorld(t *testing.T) *world {
 	nonce := []byte("0123456789abcdef0123456789abcdef")
 	params := keyrelease.Params{BindingHash: "SHA-512", Suites: []keyrelease.Suite{keyrelease.SuiteDHKEMP256HKDFSHA256AES256GCM}}
 	w.ev = &Evidence{
-		Tenant:            testTenant,
+		Tenant:            tenant,
 		HostAKCertificate: w.hostAK.Certificate,
 		HostEKCertificate: hostEK,
 		VTPMEKCertificate: vtpmEK,
@@ -392,6 +403,7 @@ func (w *world) appraise() (*Result, error) {
 		}
 	}
 	w.app.Results = res
+	w.results = res
 	return w.app.Appraise(w.ctx, w.ev)
 }
 
@@ -594,6 +606,56 @@ func TestAppraise_HostIsItselfVirtualRefused(t *testing.T) {
 	w.hostAK.Certificate = akCert(t, w.akCA, &w.hostAK.Key.PublicKey, w.ev.HostEKCertificate, false)
 	w.ev.HostAKCertificate = w.hostAK.Certificate
 	w.refused(ErrHostIsVirtual)
+}
+
+// A host whose own attestation key carries the virtual TPM policy is a
+// virtual host, even when its endorsement certificate does not.
+func TestAppraise_HostAKMarkedVirtualRefused(t *testing.T) {
+	w := newWorld(t)
+	w.hostAK.Certificate = akCert(t, w.akCA, &w.hostAK.Key.PublicKey, w.ev.HostEKCertificate, true)
+	w.ev.HostAKCertificate = w.hostAK.Certificate
+	w.refused(ErrHostIsVirtual)
+}
+
+// A stored host result whose root class is virtual cannot root a vm layer.
+func TestAppraise_StoredVirtualHostRefused(t *testing.T) {
+	w := newWorld(t)
+	w.record.RootClass = claims.RootVirtual
+	w.refused(ErrHostIsVirtual)
+}
+
+// An empty tenant is the system tenant on the signed result, as it is for
+// the stored host result.
+func TestAppraise_EmptyTenantSignsSystem(t *testing.T) {
+	w := newWorldIn(t, "")
+	r, err := w.appraise()
+	if err != nil {
+		t.Fatalf("Appraise: %v", err)
+	}
+	signed, err := results.Verify(r.Token, &w.resultKey.PublicKey, cryptoagility.Name(types.SigECDSAWithSHA256), w.now)
+	if err != nil {
+		t.Fatalf("vm result token: %v", err)
+	}
+	if r.Tenant != scope.TenantName("") || signed.Tenant != scope.TenantName("") {
+		t.Fatalf("result tenant %q, signed tenant %q, want %q", r.Tenant, signed.Tenant, scope.TenantName(""))
+	}
+}
+
+// The signed vm layer is kept as an immutable appraisal record under its
+// own identifier.
+func TestAppraise_VMLayerKept(t *testing.T) {
+	w := newWorld(t)
+	r, err := w.appraise()
+	if err != nil {
+		t.Fatalf("Appraise: %v", err)
+	}
+	kept, found, err := w.results.Get(w.ctx, testTenant, r.ID)
+	if err != nil || !found {
+		t.Fatalf("kept vm layer %q: found %v, %v", r.ID, found, err)
+	}
+	if kept.ID != r.ID || !kept.Verified || kept.RootClass != claims.RootVirtual || len(kept.Results) != 1 || kept.Results[0] != r.Token {
+		t.Fatalf("kept vm layer = %+v", kept)
+	}
 }
 
 func TestAppraise_HostEKNotOfHostAKRefused(t *testing.T) {
