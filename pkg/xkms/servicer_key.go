@@ -350,15 +350,25 @@ func (s *XKMSService) appendPagedKeys(ctx context.Context, listed []pagedKey, b 
 }
 
 // publicKeyPEMOf returns attrs' public key, PEM-encoded, or "" when the key
-// has none to report. A symmetric key has no public half, and a backend that
-// cannot hand out a key's handle leaves the listing without it rather than
-// failing the whole listing; the field is informational on every transport.
+// has none to report. A symmetric key has no public half. A backend that
+// cannot hand out a key's private handle reports the public half through the
+// key's signer; one that can do neither leaves the listing without it rather
+// than failing the whole listing.
 func publicKeyPEMOf(ctx context.Context, b Backend, attrs *types.KeyAttributes) string {
-	privKey, err := b.GetKey(ctx, attrs)
-	if err != nil {
+	if privKey, err := b.GetKey(ctx, attrs); err == nil && privKey != nil {
+		if pemStr, err := pubKeyPEM(privKey); err == nil {
+			return pemStr
+		}
+	}
+	// A cloud KMS backend never hands out its private key: GetKey returns
+	// nothing (or an error) there, but the key's signer still carries the
+	// public half. Without this fallback such a version listed no public key,
+	// and a consumer that publishes listed keys refused it.
+	signer, err := b.Signer(ctx, attrs)
+	if err != nil || signer == nil {
 		return ""
 	}
-	pemStr, err := pubKeyPEM(privKey)
+	pemStr, err := pubKeyPEM(signer)
 	if err != nil {
 		return ""
 	}
