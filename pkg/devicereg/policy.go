@@ -18,8 +18,11 @@ import (
 	"context"
 	"crypto"
 	"crypto/ed25519"
+	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"time"
 
@@ -42,6 +45,14 @@ const (
 
 	// policyRecordName is the one record name of a tenant's policy.
 	policyRecordName = "current"
+
+	// policyKeyEntityType is the qrdb entity type of a policy key's
+	// provisioning record.
+	policyKeyEntityType = "device_share_policy_keys"
+
+	// policyKeyRecordName is the one record name of a tenant's policy key
+	// provisioning record.
+	policyKeyRecordName = "key"
 
 	// maxPolicyEntries bounds the applications and the pinned digests of a
 	// policy, each.
@@ -144,22 +155,44 @@ func (st *Statement) Encode() ([]byte, error) {
 	return json.Marshal(st)
 }
 
-// DecodeStatement parses the signed bytes of a statement. Unknown fields and
-// trailing data are refused.
+// DecodeStatement parses the signed bytes of a statement: one JSON value
+// and nothing after it. Unknown fields, trailing data, a missing or null
+// policy and a policy that does not validate (Policy.Normalize) are refused.
 func DecodeStatement(data []byte) (*Statement, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
-	var st Statement
-	if err := dec.Decode(&st); err != nil {
+	var wire struct {
+		Tenant    string    `json:"tenant"`
+		Serial    uint64    `json:"serial"`
+		IssuedAt  time.Time `json:"issued_at"`
+		Algorithm string    `json:"algorithm"`
+		Policy    *Policy   `json:"policy"`
+	}
+	if err := dec.Decode(&wire); err != nil {
 		return nil, fmt.Errorf("%w: statement: %v", ErrInvalidPolicy, err)
 	}
-	if dec.More() {
+	// Exactly one value: anything after it but white space, a stray closing
+	// delimiter included, is refused.
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("%w: statement: trailing data", ErrInvalidPolicy)
 	}
-	if st.Tenant == "" || st.Serial == 0 || st.IssuedAt.IsZero() || st.Algorithm == "" {
+	if wire.Tenant == "" || wire.Serial == 0 || wire.IssuedAt.IsZero() || wire.Algorithm == "" {
 		return nil, fmt.Errorf("%w: statement: missing tenant, serial, issue time or algorithm", ErrInvalidPolicy)
 	}
-	return &st, nil
+	if wire.Policy == nil {
+		return nil, fmt.Errorf("%w: statement: missing or null policy", ErrInvalidPolicy)
+	}
+	policy, err := wire.Policy.Normalize()
+	if err != nil {
+		return nil, fmt.Errorf("statement: %w", err)
+	}
+	return &Statement{
+		Tenant:    wire.Tenant,
+		Serial:    wire.Serial,
+		IssuedAt:  wire.IssuedAt,
+		Algorithm: wire.Algorithm,
+		Policy:    *policy,
+	}, nil
 }
 
 // SignedPolicy is a policy statement as served: the exact bytes signed and
@@ -204,12 +237,126 @@ func VerifyPolicy(pub crypto.PublicKey, signed *SignedPolicy, tenant string, min
 	return st, nil
 }
 
-// policyEntity is a SignedPolicy as the qrdb DAO stores it.
+// policyEntity is a SignedPolicy as the qrdb DAO stores it, with the
+// public key it was signed under (PKIX DER), the pin a host is handed.
 type policyEntity struct {
-	ID     uint64       `json:"id"`
-	Key    string       `json:"key"`
-	Serial uint64       `json:"serial"`
-	Signed SignedPolicy `json:"signed"`
+	ID        uint64       `json:"id"`
+	Key       string       `json:"key"`
+	Serial    uint64       `json:"serial"`
+	Signed    SignedPolicy `json:"signed"`
+	PublicKey []byte       `json:"public_key"`
+}
+
+// PolicyKey is a tenant's policy key provisioning record: the key the node
+// provisioned to sign the tenant's policies. Policy writes are signed with
+// this key only.
+type PolicyKey struct {
+	// Backend is the name of the backend the key was created in.
+	Backend string `json:"backend"`
+	// KeyID is the key's ID in the tenant's view of Backend.
+	KeyID string `json:"key_id"`
+	// PublicKey is the key's public key, PKIX DER.
+	PublicKey []byte `json:"public_key"`
+}
+
+// ed25519Key parses k's public key, which must be an Ed25519 key.
+func (k *PolicyKey) ed25519Key() (ed25519.PublicKey, error) {
+	parsed, err := x509.ParsePKIXPublicKey(k.PublicKey)
+	if err != nil {
+		return nil, fmt.Errorf("%w: policy key: %v", ErrInvalidPolicy, err)
+	}
+	pub, ok := parsed.(ed25519.PublicKey)
+	if !ok {
+		return nil, fmt.Errorf("%w: policy key is not an Ed25519 key", ErrInvalidPolicy)
+	}
+	return pub, nil
+}
+
+// policyKeyEntity is a PolicyKey as the qrdb DAO stores it.
+type policyKeyEntity struct {
+	ID     uint64    `json:"id"`
+	Key    string    `json:"key"`
+	Record PolicyKey `json:"record"`
+}
+
+// EntityID implements the qrdb entity interface.
+func (e *policyKeyEntity) EntityID() uint64 { return e.ID }
+
+// SetEntityID implements the qrdb entity interface.
+func (e *policyKeyEntity) SetEntityID(id uint64) { e.ID = id }
+
+// policyKeyRecordKey is the natural key of tenant's policy key record.
+func policyKeyRecordKey(tenant string) (string, error) {
+	prefix, err := tenantPrefix(tenant)
+	if err != nil {
+		return "", err
+	}
+	return prefix + policyFeature + "/" + policyKeyRecordName, nil
+}
+
+// RecordPolicyKey records key as tenant's provisioned policy key. The record
+// is written once: a tenant that has one is refused with ErrPolicyConflict
+// and the record is unchanged. A record without a backend or key ID, or
+// whose public key is not an Ed25519 key, is refused with ErrInvalidPolicy.
+func (r *Registry) RecordPolicyKey(ctx context.Context, tenant string, key *PolicyKey) error {
+	natural, err := policyKeyRecordKey(tenant)
+	if err != nil {
+		return err
+	}
+	if key == nil || key.Backend == "" || key.KeyID == "" {
+		return fmt.Errorf("%w: a policy key record needs a backend and a key ID", ErrInvalidPolicy)
+	}
+	if _, err := key.ed25519Key(); err != nil {
+		return err
+	}
+	won, err := r.policyKeys.SaveIfAbsent(ctx, &policyKeyEntity{
+		Key:    natural,
+		Record: PolicyKey{Backend: key.Backend, KeyID: key.KeyID, PublicKey: bytes.Clone(key.PublicKey)},
+	})
+	if err != nil {
+		return &StoreError{Op: "record policy key", Err: err}
+	}
+	if !won {
+		return ErrPolicyConflict
+	}
+	return nil
+}
+
+// ProvisionedPolicyKey returns tenant's policy key provisioning record, or
+// ErrPolicyKeyNotProvisioned when the tenant has none.
+func (r *Registry) ProvisionedPolicyKey(ctx context.Context, tenant string) (*PolicyKey, error) {
+	natural, err := policyKeyRecordKey(tenant)
+	if err != nil {
+		return nil, err
+	}
+	stored, err := r.policyKeys.GetByNaturalKey(ctx, natural)
+	if qrdbsdk.IsDAONotFound(err) {
+		return nil, ErrPolicyKeyNotProvisioned
+	}
+	if err != nil {
+		return nil, &StoreError{Op: "get policy key", Err: err}
+	}
+	rec := stored.Record
+	rec.PublicKey = bytes.Clone(rec.PublicKey)
+	return &rec, nil
+}
+
+// CurrentPolicyKey returns the public key (PKIX DER) tenant's current
+// policy was signed under, read from the committed policy: a tenant with no
+// committed policy answers ErrPolicyNotFound, also when a key was
+// provisioned for it.
+func (r *Registry) CurrentPolicyKey(ctx context.Context, tenant string) ([]byte, error) {
+	stored, found, err := r.loadPolicy(ctx, tenant)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, ErrPolicyNotFound
+	}
+	if len(stored.PublicKey) == 0 {
+		return nil, &StoreError{Op: "get policy key", Err: errors.New("the stored policy names no key")}
+	}
+	return bytes.Clone(stored.PublicKey), nil
 }
 
 // EntityID implements the qrdb entity interface.
@@ -243,8 +390,12 @@ func (r *Registry) CurrentPolicy(ctx context.Context, tenant string) (*SignedPol
 	}, nil
 }
 
-// ReplacePolicy replaces tenant's policy with the statement sign returns.
-// sign is given the serial of the current policy, 0 when there is none, and
+// ReplacePolicy replaces tenant's policy with the statement sign returns,
+// signed with the tenant's provisioned policy key (RecordPolicyKey), whose
+// public key is committed with it (CurrentPolicyKey). A tenant without a
+// provisioned key is refused with ErrPolicyKeyNotProvisioned, and a
+// statement whose signature does not verify under it with
+// ErrPolicyKeyMismatch; neither stores anything. sign is given the serial of the current policy, 0 when there is none, and
 // returns a statement of tenant with a higher serial, signed. The write is
 // one atomic conditional put against the policy read: a write that lost a
 // race to another is refused with ErrPolicyConflict and stores nothing. A
@@ -252,6 +403,14 @@ func (r *Registry) CurrentPolicy(ctx context.Context, tenant string) (*SignedPol
 // qrdbsdk.ErrKVAtomicWriteUnsupported.
 func (r *Registry) ReplacePolicy(ctx context.Context, tenant string, sign func(prevSerial uint64) (*SignedPolicy, error)) (*SignedPolicy, error) {
 	key, err := policyKey(tenant)
+	if err != nil {
+		return nil, err
+	}
+	provisioned, err := r.ProvisionedPolicyKey(ctx, tenant)
+	if err != nil {
+		return nil, err
+	}
+	pub, err := provisioned.ed25519Key()
 	if err != nil {
 		return nil, err
 	}
@@ -277,10 +436,14 @@ func (r *Registry) ReplacePolicy(ctx context.Context, tenant string, sign func(p
 	if st.Tenant != tenant || st.Serial <= prev {
 		return nil, fmt.Errorf("%w: statement of tenant %q serial %d does not follow serial %d of %q", ErrInvalidPolicy, st.Tenant, st.Serial, prev, tenant)
 	}
+	if _, err := VerifyPolicy(pub, signed, tenant, prev+1); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrPolicyKeyMismatch, err)
+	}
 	next := &policyEntity{
-		Key:    key,
-		Serial: st.Serial,
-		Signed: SignedPolicy{Statement: bytes.Clone(signed.Statement), Signature: bytes.Clone(signed.Signature)},
+		Key:       key,
+		Serial:    st.Serial,
+		Signed:    SignedPolicy{Statement: bytes.Clone(signed.Statement), Signature: bytes.Clone(signed.Signature)},
+		PublicKey: bytes.Clone(provisioned.PublicKey),
 	}
 	var won bool
 	if !found {

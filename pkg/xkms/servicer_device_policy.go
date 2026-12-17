@@ -14,6 +14,7 @@
 package xkms
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ed25519"
@@ -33,29 +34,37 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
-// DeviceSharePolicyKeyID is the key ID of a tenant's device-share policy
+// deviceSharePolicyKeyID is the key ID of a tenant's device-share policy
 // key in the tenant's view of the default backend. The node creates it on
-// the tenant's first policy write; it has that one use, is never exported,
-// and no caller reaches it by name (refuseReservedKey).
-const DeviceSharePolicyKeyID = "xkms-device-share-policy"
+// the tenant's first policy write and records it in the device registry
+// (devicereg.PolicyKey); it has that one use, is never exported, and no
+// caller creates, imports, unwraps, copies or reaches a key by the name
+// (refuseReservedKey).
+const deviceSharePolicyKeyID = "xkms-device-share-policy"
 
-// deviceSharePolicyKeyMu serialises the find-or-create of policy keys.
-var deviceSharePolicyKeyMu sync.Mutex
+// deviceSharePolicyMu serialises policy writes, and with them the
+// provisioning of policy keys, in this process.
+var deviceSharePolicyMu sync.Mutex
+
+// errDeviceSharePolicyUnaudited refuses a policy write when no audit sink
+// is wired: a policy is published only once its write is on the audit chain.
+var errDeviceSharePolicyUnaudited = fmt.Errorf("%w: no audit sink for device-share policy writes", ErrNotConfigured)
 
 // auditActionSetDeviceSharePolicy is the audit action of a policy write.
 const auditActionSetDeviceSharePolicy = "set_device_share_policy"
 
 // isDeviceSharePolicyKeyName reports whether name is the policy key's name.
 func isDeviceSharePolicyKeyName(name string) bool {
-	return strings.EqualFold(name, DeviceSharePolicyKeyID)
+	return strings.EqualFold(name, deviceSharePolicyKeyID)
 }
 
 // SetDeviceSharePolicy replaces the caller's tenant's device-share policy,
 // gated on device:share, and returns the new signed statement: the tenant,
 // the next serial, the issue time, the algorithm's name and the policy,
-// signed with the tenant's policy key, created on the first write. A write
-// that lost a race to another is refused with devicereg.ErrPolicyConflict.
-// Each write is audited.
+// signed with the tenant's policy key, provisioned and recorded on the first
+// write and the only key a later write signs with. A write that lost a race
+// to another is refused with devicereg.ErrPolicyConflict. Each write is
+// audited before it commits; without an audit sink it is refused.
 func (s *XKMSService) SetDeviceSharePolicy(ctx context.Context, req *transport.SetDeviceSharePolicyRequest) (*transport.SignedDeviceSharePolicy, error) {
 	if req == nil {
 		return nil, ErrNilConfig
@@ -68,8 +77,13 @@ func (s *XKMSService) SetDeviceSharePolicy(ctx context.Context, req *transport.S
 	if err != nil {
 		return nil, err
 	}
+	if s.auditLogger == nil {
+		return nil, errDeviceSharePolicyUnaudited
+	}
 	tenant := callerTenant(ctx)
-	signer, err := s.deviceSharePolicySigner(ctx, true)
+	deviceSharePolicyMu.Lock()
+	defer deviceSharePolicyMu.Unlock()
+	signer, err := s.deviceSharePolicySigner(ctx, reg, tenant)
 	if err != nil {
 		return nil, err
 	}
@@ -87,14 +101,16 @@ func (s *XKMSService) SetDeviceSharePolicy(ctx context.Context, req *transport.S
 		}
 		sig, err := signer.Sign(rand.Reader, data, crypto.Hash(0))
 		if err != nil {
-			return nil, &ErrKeyOperation{Operation: "sign device-share policy", KeyID: DeviceSharePolicyKeyID, Err: err}
+			return nil, &ErrKeyOperation{Operation: "sign device-share policy", KeyID: deviceSharePolicyKeyID, Err: err}
+		}
+		// The write is audited before it commits: a write the audit chain
+		// did not take is not published, and the old policy stays.
+		if err := s.auditDeviceSharePolicyWrite(ctx, tenant, st.Serial); err != nil {
+			return nil, err
 		}
 		return &devicereg.SignedPolicy{Statement: data, Signature: sig}, nil
 	})
 	if err != nil {
-		return nil, err
-	}
-	if err := s.auditDeviceSharePolicyWrite(ctx, tenant, signed); err != nil {
 		return nil, err
 	}
 	return &transport.SignedDeviceSharePolicy{Statement: signed.Statement, Signature: signed.Signature}, nil
@@ -121,66 +137,86 @@ func (s *XKMSService) FetchDeviceSharePolicy(ctx context.Context) (*transport.Si
 
 // DeviceSharePolicyKey returns the public key of the caller's tenant's
 // device-share policy key, which a host pins, to any authenticated identity
-// of the tenant. A tenant that never wrote a policy has no key and answers
-// devicereg.ErrPolicyNotFound.
+// of the tenant. The key is read from the committed policy: a tenant whose
+// first policy has not committed answers devicereg.ErrPolicyNotFound.
 func (s *XKMSService) DeviceSharePolicyKey(ctx context.Context) (*transport.DeviceSharePolicyKeyResponse, error) {
 	if auth.GetIdentity(ctx) == nil {
 		return nil, auth.ErrUnauthenticated
 	}
-	signer, err := s.deviceSharePolicySigner(ctx, false)
+	reg := s.devices.load()
+	if reg == nil {
+		return nil, ErrNotConfigured
+	}
+	der, err := reg.CurrentPolicyKey(ctx, callerTenant(ctx))
 	if err != nil {
 		return nil, err
-	}
-	der, err := x509.MarshalPKIXPublicKey(signer.Public())
-	if err != nil {
-		return nil, &ErrKeyOperation{Operation: "encode device-share policy key", KeyID: DeviceSharePolicyKeyID, Err: err}
 	}
 	return &transport.DeviceSharePolicyKeyResponse{Algorithm: devicereg.PolicyAlgorithmEd25519, PublicKey: der}, nil
 }
 
-// deviceSharePolicySigner returns the signer of the caller's tenant's policy
-// key in the tenant's view of the default backend. When the tenant has none,
-// create makes it, an Ed25519 signing key that is not exportable; without
-// create the answer is devicereg.ErrPolicyNotFound. A key under the name
-// that is not an Ed25519 key is refused.
-func (s *XKMSService) deviceSharePolicySigner(ctx context.Context, create bool) (crypto.Signer, error) {
-	b, backendName, err := s.resolveTenantBackendWithName("", scopedTenantIDFromContext(ctx))
+// deviceSharePolicySigner returns the signer of tenant's policy key: the key
+// its provisioning record in reg names, or, for a tenant without a record, a
+// key provisioned and recorded now. The caller holds deviceSharePolicyMu.
+func (s *XKMSService) deviceSharePolicySigner(ctx context.Context, reg *devicereg.Registry, tenant string) (crypto.Signer, error) {
+	rec, err := reg.ProvisionedPolicyKey(ctx, tenant)
+	if errors.Is(err, devicereg.ErrPolicyKeyNotProvisioned) {
+		return s.provisionDeviceSharePolicyKey(ctx, reg, tenant)
+	}
 	if err != nil {
 		return nil, err
 	}
-	if create {
-		// One find-or-create at a time in this process; a second process that
-		// creates the key first is met by the backend's refusal of a taken
-		// name (createDeviceSharePolicyKey).
-		deviceSharePolicyKeyMu.Lock()
-		defer deviceSharePolicyKeyMu.Unlock()
+	return s.recordedDeviceSharePolicySigner(ctx, rec)
+}
+
+// recordedDeviceSharePolicySigner returns the signer of the key rec names.
+// It fails closed with devicereg.ErrPolicyKeyMismatch when that key is gone
+// or its public key is not the one recorded; no other key is used.
+func (s *XKMSService) recordedDeviceSharePolicySigner(ctx context.Context, rec *devicereg.PolicyKey) (crypto.Signer, error) {
+	b, _, err := s.resolveTenantBackendWithName(rec.Backend, scopedTenantIDFromContext(ctx))
+	if err != nil {
+		return nil, err
 	}
-	attrs, err := findKeyAttrs(ctx, b, DeviceSharePolicyKeyID)
+	attrs, err := findKeyAttrs(ctx, b, rec.KeyID)
 	if errors.Is(err, ErrKeyNotFound) {
-		if !create {
-			return nil, devicereg.ErrPolicyNotFound
-		}
-		attrs, err = s.createDeviceSharePolicyKey(ctx, b, backendName)
+		return nil, fmt.Errorf("%w: the recorded key %q of backend %q is gone", devicereg.ErrPolicyKeyMismatch, rec.KeyID, rec.Backend)
 	}
 	if err != nil {
 		return nil, err
 	}
-	signer, err := b.Signer(ctx, attrs)
+	signer, der, err := deviceSharePolicySignerOf(ctx, b, attrs)
 	if err != nil {
-		return nil, &ErrKeyOperation{Operation: "read device-share policy key", KeyID: DeviceSharePolicyKeyID, Err: err}
+		return nil, err
 	}
-	if _, ok := signer.Public().(ed25519.PublicKey); !ok {
-		return nil, &ErrKeyOperation{Operation: "read device-share policy key", KeyID: DeviceSharePolicyKeyID, Err: fmt.Errorf("%w: not an Ed25519 key", ErrUnsupportedKeyAlgorithm)}
+	if !bytes.Equal(der, rec.PublicKey) {
+		return nil, fmt.Errorf("%w: key %q of backend %q is not the recorded key", devicereg.ErrPolicyKeyMismatch, rec.KeyID, rec.Backend)
 	}
 	return signer, nil
 }
 
-// createDeviceSharePolicyKey creates the policy key in b and returns its
-// attributes. A concurrent first write that created it first wins: its key
-// is read back and used.
-func (s *XKMSService) createDeviceSharePolicyKey(ctx context.Context, b Backend, backendName string) (*types.KeyAttributes, error) {
+// provisionDeviceSharePolicyKey creates tenant's policy key in the tenant's
+// view of the default backend, against a reserved slot of the tenant's key
+// quota, and records it in reg. A key already under the name, which no
+// record explains, is refused with devicereg.ErrPolicyKeyMismatch and never
+// adopted. A key created but not recorded is deleted again.
+func (s *XKMSService) provisionDeviceSharePolicyKey(ctx context.Context, reg *devicereg.Registry, tenant string) (crypto.Signer, error) {
+	b, backendName, err := s.resolveTenantBackendWithName("", scopedTenantIDFromContext(ctx))
+	if err != nil {
+		return nil, err
+	}
+	_, err = findKeyAttrs(ctx, b, deviceSharePolicyKeyID)
+	if err == nil {
+		return nil, fmt.Errorf("%w: key %q of backend %q has no provisioning record", devicereg.ErrPolicyKeyMismatch, deviceSharePolicyKeyID, backendName)
+	}
+	if !errors.Is(err, ErrKeyNotFound) {
+		return nil, err
+	}
+	done, err := s.reserveKey(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	attrs, err := buildKeyAttributes(&transport.GenerateKeyRequest{
-		KeyID:     DeviceSharePolicyKeyID,
+		KeyID:     deviceSharePolicyKeyID,
 		KeyType:   "signing",
 		Algorithm: "ed25519",
 	}, backendName, b.Type())
@@ -188,21 +224,55 @@ func (s *XKMSService) createDeviceSharePolicyKey(ctx context.Context, b Backend,
 		return nil, err
 	}
 	attrs.Exportable = false
+	// A key another process created first is refused here as taken, never
+	// read back and used.
 	if _, err := generateKeyWithAttributes(ctx, b, backendName, attrs); err != nil {
-		var exists *KeyExistsError
-		if !errors.As(err, &exists) {
-			return nil, err
-		}
+		return nil, err
 	}
-	return findKeyAttrs(ctx, b, DeviceSharePolicyKeyID)
+	var (
+		signer crypto.Signer
+		der    []byte
+	)
+	stored, err := findKeyAttrs(ctx, b, deviceSharePolicyKeyID)
+	if err == nil {
+		attrs = stored
+		signer, der, err = deviceSharePolicySignerOf(ctx, b, attrs)
+	}
+	if err == nil {
+		err = reg.RecordPolicyKey(ctx, tenant, &devicereg.PolicyKey{Backend: backendName, KeyID: deviceSharePolicyKeyID, PublicKey: der})
+	}
+	if err != nil {
+		if delErr := b.DeleteKey(ctx, attrs); delErr != nil {
+			return nil, errors.Join(err, &ErrKeyOperation{Operation: "delete unrecorded device-share policy key", KeyID: deviceSharePolicyKeyID, Err: delErr})
+		}
+		return nil, err
+	}
+	return signer, nil
 }
 
-// auditDeviceSharePolicyWrite records a policy write of tenant on the audit
-// chain, with the serial written.
-func (s *XKMSService) auditDeviceSharePolicyWrite(ctx context.Context, tenant string, signed *devicereg.SignedPolicy) error {
-	st, err := devicereg.DecodeStatement(signed.Statement)
+// deviceSharePolicySignerOf returns the signer of the policy key attrs names
+// in b and its public key, PKIX DER. A key that is not an Ed25519 key is
+// refused.
+func deviceSharePolicySignerOf(ctx context.Context, b Backend, attrs *types.KeyAttributes) (crypto.Signer, []byte, error) {
+	signer, err := b.Signer(ctx, attrs)
 	if err != nil {
-		return err
+		return nil, nil, &ErrKeyOperation{Operation: "read device-share policy key", KeyID: deviceSharePolicyKeyID, Err: err}
+	}
+	if _, ok := signer.Public().(ed25519.PublicKey); !ok {
+		return nil, nil, &ErrKeyOperation{Operation: "read device-share policy key", KeyID: deviceSharePolicyKeyID, Err: fmt.Errorf("%w: not an Ed25519 key", ErrUnsupportedKeyAlgorithm)}
+	}
+	der, err := x509.MarshalPKIXPublicKey(signer.Public())
+	if err != nil {
+		return nil, nil, &ErrKeyOperation{Operation: "encode device-share policy key", KeyID: deviceSharePolicyKeyID, Err: err}
+	}
+	return signer, der, nil
+}
+
+// auditDeviceSharePolicyWrite records a policy write of tenant at serial on
+// the audit chain. It runs before the write commits.
+func (s *XKMSService) auditDeviceSharePolicyWrite(ctx context.Context, tenant string, serial uint64) error {
+	if s.auditLogger == nil {
+		return errDeviceSharePolicyUnaudited
 	}
 	event := &audit.Event{
 		Timestamp: time.Now(),
@@ -212,7 +282,7 @@ func (s *XKMSService) auditDeviceSharePolicyWrite(ctx context.Context, tenant st
 		Details: map[string]string{
 			"layer":         "service",
 			"target_tenant": tenant,
-			"serial":        strconv.FormatUint(st.Serial, 10),
+			"serial":        strconv.FormatUint(serial, 10),
 		},
 	}
 	if identity := auth.GetIdentity(ctx); identity != nil {

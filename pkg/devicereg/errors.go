@@ -69,6 +69,15 @@ var (
 	// than one the host already accepted.
 	ErrPolicyRollback = errors.New("devicereg: device-share policy serial rolled back")
 
+	// ErrPolicyKeyNotProvisioned reports a tenant for which no policy key
+	// was provisioned: the registry holds no record naming one.
+	ErrPolicyKeyNotProvisioned = errors.New("devicereg: no device-share policy key provisioned")
+
+	// ErrPolicyKeyMismatch reports a policy key that is not the one the
+	// tenant's provisioning record names: the recorded key is gone or
+	// different, or a key under the policy key's name has no record.
+	ErrPolicyKeyMismatch = errors.New("devicereg: device-share policy key is not the provisioned key")
+
 	// ErrRevokeConflict reports a revoke whose every compare-and-swap lost
 	// to a concurrent write of the same record.
 	ErrRevokeConflict = errors.New("devicereg: revoke lost every compare-and-swap")
