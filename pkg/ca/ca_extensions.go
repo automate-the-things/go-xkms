@@ -31,6 +31,8 @@ import (
 	"sync"
 	"time"
 
+	backendpkg "github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/certstore"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 
@@ -224,6 +226,8 @@ func (ca *CA) ImportCertificate(ctx context.Context, cert *x509.Certificate) err
 		return &errs.Detail{Err: ErrInvalidCertificate, Detail: "certificate has empty common name"}
 	}
 
+	defer issuanceLocks.lock(cn, cert.Subject.CommonName)()
+
 	var keyStoreErr error
 	if ca.keyStore != nil {
 		if err := ca.keyStore.SaveCert(ctx, cn, cert); err != nil {
@@ -255,6 +259,8 @@ func (ca *CA) ImportCertificatePEM(ctx context.Context, cn string, pemBytes []by
 	if err != nil {
 		return &errs.Detail{Err: ErrInvalidCertificate, Detail: fmt.Sprintf("%v", err)}
 	}
+
+	defer issuanceLocks.lock(cn, cert.Subject.CommonName)()
 
 	var keyStoreErr error
 	if ca.keyStore != nil {
@@ -659,21 +665,20 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 	// never held that key, so deletion is correctly a no-op rather than a
 	// failure.
 	attrs, err := ca.resolveIssuedKeyAttributes(ctx, cert.SerialNumber)
-	switch {
-	case err != nil:
+	if err != nil {
 		cleanupErrs = append(cleanupErrs, &errs.Wrapped{Msg: "ca: resolve issued key attributes failed", Err: err})
-	case attrs == nil:
-		slog.Info("ca: revoke delete-keys: no CA-held key recorded for certificate; skipping key deletion",
-			"serial", cert.SerialNumber.Text(10), "cn", cert.Subject.CommonName)
-	default:
-		if ca.keyStore == nil {
-			cleanupErrs = append(cleanupErrs, ErrKeyStoreRequired)
-		} else if err := ca.keyStore.DeleteKey(ctx, attrs); err != nil {
-			cleanupErrs = append(cleanupErrs, &errs.Wrapped{Msg: "ca: keystore delete key failed", Err: err})
-		} else if err := ca.deleteIssuedKeyRecord(ctx, cert.SerialNumber); err != nil {
-			cleanupErrs = append(cleanupErrs, &errs.Wrapped{Msg: "ca: delete issued key record failed", Err: err})
-		}
 	}
+	keyCN := ""
+	if attrs != nil {
+		keyCN = attrs.CN
+	}
+
+	// The key and the certificate are stored under names a reissuance
+	// reuses, so the checks below and the deletes they guard run under the
+	// names' issuance lock: no issuance can store a replacement between
+	// them.
+	unlock := issuanceLocks.lock(cert.Subject.CommonName, keyCN)
+	defer unlock()
 
 	// certStore is the authoritative certificate store for every issuance
 	// and import path (both IssueCertificateWithProfile/signCSR and
@@ -682,7 +687,45 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 	// for issued certificates -- only ImportCertificate/ImportCertificatePEM
 	// call keyStore.SaveCert, and only best-effort -- so there is no
 	// keyStore certificate copy to delete here.
-	if ca.certStore != nil {
+	//
+	// The store is keyed by common name: a certificate issued since under
+	// the same name holds that entry now, and its key may be this one. The
+	// cleanup deletes nothing a stored certificate other than the revoked
+	// one still names.
+	deleteCert, replaced := false, false
+	if ca.certStore != nil && cert.Subject.CommonName != "" {
+		stored, getErr := ca.certStore.GetCertificate(cert.Subject.CommonName)
+		switch {
+		case getErr == nil && stored != nil:
+			if stored.SerialNumber != nil && stored.SerialNumber.Cmp(cert.SerialNumber) == 0 {
+				deleteCert = true
+			} else {
+				replaced = true
+			}
+		case getErr != nil && !errors.Is(getErr, certstore.ErrCertNotFound):
+			cleanupErrs = append(cleanupErrs, &errs.Wrapped{Msg: "ca: certstore read certificate failed", Err: getErr})
+			replaced = true // fail closed: unknown store state deletes nothing
+		}
+	}
+
+	switch {
+	case attrs == nil:
+		if err == nil {
+			slog.Info("ca: revoke delete-keys: no CA-held key recorded for certificate; skipping key deletion",
+				"serial", cert.SerialNumber.Text(10), "cn", cert.Subject.CommonName)
+		}
+	case replaced:
+		slog.Info("ca: revoke delete-keys: a newer certificate holds the name; keeping its key",
+			"serial", cert.SerialNumber.Text(10), "cn", cert.Subject.CommonName)
+	case ca.keyStore == nil:
+		cleanupErrs = append(cleanupErrs, ErrKeyStoreRequired)
+	default:
+		if err := ca.deleteRevokedKey(ctx, cert, attrs); err != nil {
+			cleanupErrs = append(cleanupErrs, err)
+		}
+	}
+
+	if deleteCert {
 		if err := ca.certStore.DeleteCertificate(cert.Subject.CommonName); err != nil {
 			cleanupErrs = append(cleanupErrs, &errs.Wrapped{Msg: "ca: certstore delete certificate failed", Err: err})
 		}
@@ -692,6 +735,40 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 		return errors.Join(cleanupErrs...)
 	}
 	return nil
+}
+
+// deleteRevokedKey deletes the key attrs names only while it is still the
+// revoked certificate's key: a key generated since under the same
+// attributes belongs to a reissuance and is kept. The issued-key record is
+// removed either way once the revoked key is gone. The caller holds the
+// name's issuance lock.
+func (ca *CA) deleteRevokedKey(ctx context.Context, cert *x509.Certificate, attrs *types.KeyAttributes) error {
+	signer, err := ca.keyStore.Signer(ctx, attrs)
+	switch {
+	case err == nil:
+		if !sameRevokedPublicKey(signer.Public(), cert.PublicKey) {
+			slog.Info("ca: revoke delete-keys: the stored key is not the revoked certificate's; keeping it",
+				"serial", cert.SerialNumber.Text(10), "cn", cert.Subject.CommonName)
+			break
+		}
+		if err := ca.keyStore.DeleteKey(ctx, attrs); err != nil {
+			return &errs.Wrapped{Msg: "ca: keystore delete key failed", Err: err}
+		}
+	case errors.Is(err, backendpkg.ErrKeyNotFound):
+		// Already gone: only the record is left to remove.
+	default:
+		return &errs.Wrapped{Msg: "ca: keystore read key failed", Err: err}
+	}
+	if err := ca.deleteIssuedKeyRecord(ctx, cert.SerialNumber); err != nil {
+		return &errs.Wrapped{Msg: "ca: delete issued key record failed", Err: err}
+	}
+	return nil
+}
+
+// sameRevokedPublicKey reports whether a and b are the same public key.
+func sameRevokedPublicKey(a, b crypto.PublicKey) bool {
+	eq, ok := a.(interface{ Equal(crypto.PublicKey) bool })
+	return ok && b != nil && eq.Equal(b)
 }
 
 // =============================================================================
@@ -751,6 +828,12 @@ func revocationKey(serial *big.Int) string {
 func (ca *CA) recordRevocation(ctx context.Context, serial *big.Int, reason int, deletedKeys bool) error {
 	if serial == nil {
 		return ErrInvalidCertificate
+	}
+	// RFC 5280 §5.3.1 leaves 7 and anything outside 0-10 unassigned: refuse
+	// such a reason before anything is read or written, so a corrected retry
+	// can still revoke.
+	if !IsValidRevocationReason(reason) {
+		return &errs.Detail{Err: ErrInvalidRequest, Detail: fmt.Sprintf("unassigned revocation reason %d", reason)}
 	}
 
 	key := serial.Text(10)
