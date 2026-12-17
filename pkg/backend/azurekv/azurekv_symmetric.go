@@ -71,6 +71,11 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 		return nil, &errs.Wrapped{Msg: "failed to generate random key", Err: err}
 	}
 
+	// Never replace another tenant's key of this name (go-xkms#3292).
+	if err := b.checkKeyOwner(ctx, attrs, false); err != nil {
+		return nil, err
+	}
+
 	// Store the key as a secret in Azure Key Vault
 	if err := b.storeSymmetricKeySecret(ctx, attrs.CN, keyBytes, attrs); err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to store symmetric key", Err: err}
@@ -83,6 +88,7 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 		"key_size":  keySize,
 		"symmetric": true,
 	}
+	bindTenant(metadata, attrs.TenantID)
 
 	metadataBytes, err := json.Marshal(metadata)
 	if err != nil {
