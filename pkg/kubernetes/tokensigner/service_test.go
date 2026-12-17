@@ -411,3 +411,33 @@ func TestNew_UnsupportedAlgorithmRefused(t *testing.T) {
 		t.Fatal("New accepted a key the service does not hold")
 	}
 }
+
+// pssLister reports every version of the key as bound to RSA-PSS, as a cloud
+// KMS RSASSA_PSS key's listing does.
+type pssLister struct {
+	transport.Client
+}
+
+func (p pssLister) ListKeyVersions(ctx context.Context, req *transport.ListKeyVersionsRequest) (*transport.ListKeyVersionsResponse, error) {
+	resp, err := p.Client.ListKeyVersions(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	for i := range resp.Versions {
+		resp.Versions[i].SignatureAlgorithm = "SHA256-RSAPSS"
+	}
+	return resp, nil
+}
+
+// TestNew_RSAPSSKeyRefused is the #3260 regression: an RSA key bound to PSS
+// signs PS256, which the API server does not accept, so the signer refuses
+// it at startup instead of publishing it as RS256.
+func TestNew_RSAPSSKeyRefused(t *testing.T) {
+	ctx := context.Background()
+	client := newKeyService(t)
+	generateKey(t, client, &transport.GenerateKeyRequest{KeyID: "pss", KeyType: "signing", Algorithm: "rsa", KeySize: 2048})
+	_, err := tokensigner.New(ctx, &tokensigner.Config{Client: pssLister{client}, Backend: "software", KeyID: "pss", MaxTokenLifetime: time.Hour})
+	if !errors.Is(err, tokensigner.ErrAlgorithmUnsupported) {
+		t.Fatalf("RSA-PSS key: error %v, want ErrAlgorithmUnsupported", err)
+	}
+}

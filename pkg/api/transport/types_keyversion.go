@@ -49,6 +49,12 @@ type KeyVersionInfo struct {
 	// PublicKeyPEM is the version's public key, for an asymmetric version
 	// that has not been retired.
 	PublicKeyPEM string `json:"public_key_pem,omitempty"`
+
+	// SignatureAlgorithm is the signature scheme the version's key is bound
+	// to, in Go crypto/x509 spelling ("SHA256-RSA", "SHA256-RSAPSS",
+	// "ECDSA-SHA256", "Ed25519"); empty when the backend records none. An
+	// RSA key's public key alone cannot tell PKCS #1 v1.5 from PSS.
+	SignatureAlgorithm string `json:"signature_algorithm,omitempty"`
 }
 
 // ListKeyVersionsRequest names the key whose versions to list.

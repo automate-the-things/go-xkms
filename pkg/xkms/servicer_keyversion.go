@@ -15,6 +15,7 @@ package xkms
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"slices"
 	"sort"
@@ -31,8 +32,9 @@ import (
 var _ transport.KeyVersionServicer = (*XKMSService)(nil)
 
 // ListKeyVersions lists a key's versions, oldest first, with each version's
-// state and, for a version that still has key material, its public key. A
-// key that was never rotated lists version 1 alone.
+// state and, for a version that still has key material, its public key and
+// the signature scheme its key is bound to. A key that was never rotated
+// lists version 1 alone.
 func (s *XKMSService) ListKeyVersions(ctx context.Context, req *transport.ListKeyVersionsRequest) (*transport.ListKeyVersionsResponse, error) {
 	if req == nil {
 		return nil, ErrNilRequest
@@ -58,6 +60,9 @@ func (s *XKMSService) ListKeyVersions(ctx context.Context, req *transport.ListKe
 		}
 		if attrs, ok := k.present[v.Number]; ok && v.State != keyversion.StateRetired {
 			info.PublicKeyPEM = publicKeyPEMOf(ctx, k.backend, attrs)
+			if attrs.SignatureAlgorithm != x509.UnknownSignatureAlgorithm {
+				info.SignatureAlgorithm = attrs.SignatureAlgorithm.String()
+			}
 		}
 		resp.Versions = append(resp.Versions, info)
 	}

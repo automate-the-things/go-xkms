@@ -326,6 +326,71 @@ func TestKeySet_UnreadablePublicKeyFails(t *testing.T) {
 	}
 }
 
+// schemeSetter records scheme as every version's signature scheme, as a
+// backend that binds a key to one scheme would.
+type schemeSetter struct {
+	signing.KeyVersionLister
+	scheme string
+}
+
+func (p schemeSetter) ListKeyVersions(ctx context.Context, req *transport.ListKeyVersionsRequest) (*transport.ListKeyVersionsResponse, error) {
+	resp, err := p.KeyVersionLister.ListKeyVersions(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	for i := range resp.Versions {
+		resp.Versions[i].SignatureAlgorithm = p.scheme
+	}
+	return resp, nil
+}
+
+// TestKeySet_AlgorithmFollowsTheSignatureScheme is the #3260 regression: an
+// RSA key bound to PSS publishes as PS256, never RS256, and a scheme that
+// does not fit the key, or has no JOSE name, fails the set.
+func TestKeySet_AlgorithmFollowsTheSignatureScheme(t *testing.T) {
+	ctx := context.Background()
+	client := newKeySetService(t)
+	if _, err := client.GenerateKey(ctx, &transport.GenerateKeyRequest{
+		KeyID: "rsa", Backend: "software", KeyType: "signing", Algorithm: "rsa", KeySize: 2048,
+	}); err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	generateKey(t, client, "ec384", "P-384")
+
+	for _, tc := range []struct {
+		key, scheme, want string
+		err               error
+	}{
+		{key: "rsa", scheme: "SHA256-RSAPSS", want: "PS256"},
+		{key: "rsa", scheme: "SHA512-RSAPSS", want: "PS512"},
+		{key: "rsa", scheme: "SHA256-RSA", want: "RS256"},
+		{key: "rsa", scheme: "SHA384-RSA", want: "RS384"},
+		{key: "ec384", scheme: "ECDSA-SHA384", want: "ES384"},
+		{key: "ec384", scheme: "ECDSA-SHA256", want: "ES384"},
+		{key: "ec384", scheme: "SHA256-RSAPSS", err: signing.ErrSignatureSchemeMismatch},
+		{key: "rsa", scheme: "ECDSA-SHA256", err: signing.ErrSignatureSchemeMismatch},
+		{key: "rsa", scheme: "Ed25519", err: signing.ErrSignatureSchemeMismatch},
+		{key: "rsa", scheme: "SHA1-RSA", err: signing.ErrKeyAlgorithmUnsupported},
+		{key: "rsa", scheme: "bogus", err: signing.ErrKeyAlgorithmUnsupported},
+	} {
+		t.Run(tc.key+" "+tc.scheme, func(t *testing.T) {
+			set, err := signing.KeySet(ctx, schemeSetter{KeyVersionLister: client, scheme: tc.scheme}, tc.key)
+			if tc.err != nil {
+				if !errors.Is(err, tc.err) {
+					t.Fatalf("err %v, want %v", err, tc.err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("KeySet: %v", err)
+			}
+			if len(set.Keys) != 1 || set.Keys[0].Algorithm != tc.want {
+				t.Fatalf("key set %+v, want one %s key", set.Keys, tc.want)
+			}
+		})
+	}
+}
+
 func TestKeySet_JWKSRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	client := newKeySetService(t)
