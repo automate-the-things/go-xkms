@@ -18,8 +18,10 @@ import (
 	"context"
 	"crypto"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/x509"
+	"encoding/asn1"
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
@@ -33,6 +35,7 @@ import (
 
 	"github.com/google/go-tpm/tpm2"
 
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/internal/akchain"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
@@ -211,6 +214,12 @@ type AppraiseQuoteRequest struct {
 	// any intermediates after it.
 	AKCertificatePEM []byte `json:"ak_certificate_pem"`
 
+	// EKCertificatePEM is the endorsement key certificate of the TPM the
+	// attestation key is in, leaf first, with any intermediates after it.
+	// Optional. The appraisal ties it to the attestation key certificate
+	// and reads the result's root class from the two certificates only.
+	EKCertificatePEM []byte `json:"ek_certificate_pem,omitempty"`
+
 	// Quote is the marshaled TPMS_ATTEST.
 	Quote []byte `json:"quote"`
 
@@ -309,6 +318,15 @@ type AttestationResult struct {
 	// the Verifier judged it (PlatformClassTPM for a TPM quote); a caller
 	// never states its own class.
 	PlatformClass string `json:"platform_class,omitempty"`
+
+	// RootClass is what the attestation key is rooted in, read from the
+	// certificates only (Appraiser.AppraiseQuote): virtual for an EK or AK
+	// certificate with the virtual TPM policy, hardware-rooted for an EK
+	// that chains to a TPM manufacturer's ek-root, platform-rooted for one
+	// under the endorsement intermediate. Empty when no EK certificate is
+	// tied to a verified attestation key: such a result releases nothing
+	// that needs a class.
+	RootClass claims.RootClass `json:"root_class,omitempty"`
 
 	// Verified is true only when every check that ran passed and none was
 	// absent.
@@ -479,6 +497,9 @@ type Appraiser struct {
 	// them, whatever registers the submitted log records. Empty proves no
 	// launch from a submitted log.
 	launchRegisters []uint32
+	// endorsementIntermediate is the issuer of platform and virtual TPM EK
+	// certificates; nil classes no EK as platform-rooted.
+	endorsementIntermediate *x509.Certificate
 }
 
 // WithLaunchRegisters names the registers a container runtime extends at
@@ -514,6 +535,17 @@ type Option func(*Appraiser)
 func WithPlatformRoots(roots truststore.PlatformRootLister) Option {
 	return func(a *Appraiser) {
 		a.platformRoots = roots
+	}
+}
+
+
+// WithEndorsementIntermediate sets the endorsement intermediate, the CA
+// that issues the EK certificates of platform (firmware) and virtual TPMs.
+// A quote whose tied EK certificate chains to it, without the virtual TPM
+// policy, is platform-rooted. Without it no EK is platform-rooted.
+func WithEndorsementIntermediate(cert *x509.Certificate) Option {
+	return func(a *Appraiser) {
+		a.endorsementIntermediate = cert
 	}
 }
 
@@ -1018,6 +1050,13 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 	}
 	result.Checks = append(result.Checks, akCheck)
 	result.TrustAnchor = anchor
+	if akLeaf != nil && akCheck.Outcome == AppraisalPass {
+		rootClass, err := a.rootClass(ctx, tenant, akLeaf, req.EKCertificatePEM, now)
+		if err != nil {
+			return nil, nil, nil, nil, err
+		}
+		result.RootClass = rootClass
+	}
 
 	// Bound the caller's PCR set before it is copied or rendered into any
 	// diagnostic: a TPM bank holds at most maxQuotedPCRs registers.
@@ -1186,6 +1225,130 @@ func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, ch
 	// The anchor is the root of the path that admitted the key, so the
 	// reported basis names the endorsement the verification itself used.
 	return key, leaf, AppraisalCheck{Name: AppraisalCheckAKCertificate, Outcome: AppraisalPass}, anchors[truststore.Fingerprint(root)], nil
+}
+
+
+// rootClass reads the root class of the verified attestation key ak from
+// certificates only: ak itself and the EK certificate chain ekPEM, which
+// counts only when ak names it. The virtual TPM policy is read first: a
+// certificate that carries it is a virtual TPM's whatever it chains to.
+// An EK under the endorsement intermediate is platform-rooted, one under a
+// tenant's ek-root (a TPM manufacturer's CA) hardware-rooted. Anything else,
+// and an AK with no EK tied to it, has no class.
+func (a *Appraiser) rootClass(ctx context.Context, tenant string, ak *x509.Certificate, ekPEM []byte, now time.Time) (claims.RootClass, error) {
+	if evidence.HasVirtualTPMPolicy(ak) {
+		return claims.RootVirtual, nil
+	}
+	if len(ekPEM) == 0 {
+		return "", nil
+	}
+	ek, chain, err := evidence.ParseEKCertificateChain(ekPEM)
+	if err != nil || !akNamesEK(ak, ek) {
+		return "", nil
+	}
+	if evidence.HasVirtualTPMPolicy(ek) {
+		return claims.RootVirtual, nil
+	}
+	if a.endorsementIntermediate != nil {
+		pool := x509.NewCertPool()
+		pool.AddCert(a.endorsementIntermediate)
+		if evidence.VerifyEKCertificate(ek, chain, evidence.EKCertificateOptions{Roots: pool, Now: now}) == nil {
+			return claims.RootPlatformRooted, nil
+		}
+	}
+	roots, err := a.loadEndorsements(ctx, tenant, EndorsementEKRoot)
+	if err != nil {
+		return "", err
+	}
+	if len(roots) == 0 {
+		return "", nil
+	}
+	withdrawn, _, err := a.withdrawnPlatformRoots()
+	if err != nil {
+		return "", err
+	}
+	pool := x509.NewCertPool()
+	for _, root := range roots {
+		cert, err := parseCertificatePEM(root.CertificatePEM)
+		if err != nil {
+			continue
+		}
+		if _, isWithdrawn := withdrawn[truststore.Fingerprint(cert)]; isWithdrawn {
+			continue
+		}
+		pool.AddCert(cert)
+	}
+	if evidence.VerifyEKCertificate(ek, chain, evidence.EKCertificateOptions{Roots: pool, Now: now}) == nil {
+		return claims.RootHardwareRooted, nil
+	}
+	return "", nil
+}
+
+var (
+	// oidSubjectAltName is the subjectAltName extension (RFC 5280).
+	oidSubjectAltName = asn1.ObjectIdentifier{2, 5, 29, 17}
+	// oidPermanentIdentifier is id-on-permanentIdentifier (RFC 4043).
+	oidPermanentIdentifier = asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 8, 3}
+)
+
+// akNamesEK reports whether the AK certificate ak names the EK certificate
+// ek: its one permanentIdentifier is the hex SHA-256 of ek's DER (TCG
+// permanent identifier of the EK certificate).
+func akNamesEK(ak, ek *x509.Certificate) bool {
+	id, ok := permanentIdentifier(ak)
+	if !ok {
+		return false
+	}
+	want := sha256.Sum256(ek.Raw)
+	return subtle.ConstantTimeCompare([]byte(id), []byte(hex.EncodeToString(want[:]))) == 1
+}
+
+// permanentIdentifier returns the value of the one permanentIdentifier
+// otherName in cert's subjectAltName; ok is false when there is none, more
+// than one, or the extension does not parse.
+func permanentIdentifier(cert *x509.Certificate) (id string, ok bool) {
+	for _, ext := range cert.Extensions {
+		if !ext.Id.Equal(oidSubjectAltName) {
+			continue
+		}
+		var names asn1.RawValue
+		if rest, err := asn1.Unmarshal(ext.Value, &names); err != nil || len(rest) > 0 {
+			return "", false
+		}
+		for in := names.Bytes; len(in) > 0; {
+			var name asn1.RawValue
+			rest, err := asn1.Unmarshal(in, &name)
+			if err != nil {
+				return "", false
+			}
+			in = rest
+			// otherName is GeneralName CHOICE [0].
+			if name.Class != asn1.ClassContextSpecific || name.Tag != 0 {
+				continue
+			}
+			var typeID asn1.ObjectIdentifier
+			value, err := asn1.Unmarshal(name.Bytes, &typeID)
+			if err != nil {
+				return "", false
+			}
+			if !typeID.Equal(oidPermanentIdentifier) {
+				continue
+			}
+			var wrapped asn1.RawValue
+			if _, err := asn1.Unmarshal(value, &wrapped); err != nil {
+				return "", false
+			}
+			var permanent struct {
+				IdentifierValue string                `asn1:"optional,utf8"`
+				Assigner        asn1.ObjectIdentifier `asn1:"optional"`
+			}
+			if _, err := asn1.Unmarshal(wrapped.Bytes, &permanent); err != nil || permanent.IdentifierValue == "" || id != "" {
+				return "", false
+			}
+			id = permanent.IdentifierValue
+		}
+	}
+	return id, id != ""
 }
 
 // withdrawnPlatformRoots returns the fingerprints the platform trust-root

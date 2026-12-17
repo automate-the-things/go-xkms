@@ -127,6 +127,7 @@ var aliasFuncs = []struct {
 	{"ValidateRepository", ValidateRepository, xkmsappraisal.ValidateRepository},
 	{"VerifyMeasurementLog", VerifyMeasurementLog, xkmsappraisal.VerifyMeasurementLog},
 	{"WithClock", WithClock, xkmsappraisal.WithClock},
+	{"WithEndorsementIntermediate", WithEndorsementIntermediate, xkmsappraisal.WithEndorsementIntermediate},
 	{"WithLaunchRegisters", WithLaunchRegisters, xkmsappraisal.WithLaunchRegisters},
 	{"WithPlatformRoots", WithPlatformRoots, xkmsappraisal.WithPlatformRoots},
 	{"WithResultIssuer", WithResultIssuer, xkmsappraisal.WithResultIssuer},

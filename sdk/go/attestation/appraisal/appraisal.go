@@ -31,13 +31,14 @@ type (
 )
 
 var (
-	NewAppraiser         = xkmsappraisal.NewAppraiser
-	WithClock            = xkmsappraisal.WithClock
-	WithLaunchRegisters  = xkmsappraisal.WithLaunchRegisters
-	WithPlatformRoots    = xkmsappraisal.WithPlatformRoots
-	WithResultIssuer     = xkmsappraisal.WithResultIssuer
-	WithResults          = xkmsappraisal.WithResults
-	WithSigningKeySource = xkmsappraisal.WithSigningKeySource
+	NewAppraiser                = xkmsappraisal.NewAppraiser
+	WithClock                   = xkmsappraisal.WithClock
+	WithEndorsementIntermediate = xkmsappraisal.WithEndorsementIntermediate
+	WithLaunchRegisters         = xkmsappraisal.WithLaunchRegisters
+	WithPlatformRoots           = xkmsappraisal.WithPlatformRoots
+	WithResultIssuer            = xkmsappraisal.WithResultIssuer
+	WithResults                 = xkmsappraisal.WithResults
+	WithSigningKeySource        = xkmsappraisal.WithSigningKeySource
 )
 
 // The appraisal store: endorsements, reference values and signing-key
