@@ -411,15 +411,14 @@ func TestDeleteKey_MetadataDeleteFailurePropagates(t *testing.T) {
 		t.Fatalf("GenerateKey failed: %v", err)
 	}
 
-	// Fail only the metadata delete: the key blob is removed first, so failing
-	// every delete would abort before the record is reached.
+	// Fail only the metadata delete, so the failure is the record's and not
+	// the key blob's.
 	be.storage = &metaDeleteFailStorage{Backend: keyStorage}
 
 	if err := be.DeleteKey(ctx, attrs); err == nil {
 		t.Fatal("DeleteKey must report a failure to remove the metadata record")
 	}
 }
-
 
 // TestDeleteKey_RetryAfterMetadataDeleteFailureLeavesNoRecord: a DeleteKey
 // whose metadata removal fails must be completable by a retry. The record must
@@ -469,6 +468,65 @@ func TestDeleteKey_RetryAfterMetadataDeleteFailureLeavesNoRecord(t *testing.T) {
 	if findByCN(t, listed, "orphan.com").Exportable {
 		t.Error("a later key under the same identifier inherited the deleted key's exportable flag")
 	}
+}
+
+// TestDeleteKey_BlobDeleteFailureFailsClosed: when the key blob cannot be
+// removed after its record was, the key is listed without the record's
+// attributes (not exportable, origin unknown) and a retry completes the
+// delete.
+func TestDeleteKey_BlobDeleteFailureFailsClosed(t *testing.T) {
+	keyStorage := storage.New()
+	real, err := NewBackend(&Config{KeyStorage: keyStorage, AllowPlaintextKeys: true})
+	if err != nil {
+		t.Fatalf("NewBackend failed: %v", err)
+	}
+	be := real.(*PKCS8Backend)
+	defer func() { _ = be.Close() }()
+
+	ctx := context.Background()
+	attrs := tenantRSAAttrs("tenant-a", "blob-delete-fails.com")
+	attrs.Exportable = true
+	if _, err := be.GenerateKey(ctx, attrs); err != nil {
+		t.Fatalf("GenerateKey failed: %v", err)
+	}
+
+	be.storage = &blobDeleteFailStorage{Backend: keyStorage}
+	if err := be.DeleteKey(ctx, attrs); err == nil {
+		t.Fatal("DeleteKey must report a failure to remove the key blob")
+	}
+
+	listed, err := be.ListKeys(ctx)
+	if err != nil {
+		t.Fatalf("ListKeys failed: %v", err)
+	}
+	left := findByCN(t, listed, "blob-delete-fails.com")
+	if left.Exportable {
+		t.Error("a key whose delete was interrupted is still listed as exportable")
+	}
+	if left.KeyOrigin != types.KeyOriginUnknown {
+		t.Errorf("KeyOrigin = %q, want %q", left.KeyOrigin, types.KeyOriginUnknown)
+	}
+
+	be.storage = keyStorage
+	if err := be.DeleteKey(ctx, attrs); err != nil {
+		t.Fatalf("retried DeleteKey failed: %v", err)
+	}
+	if _, err := be.GetKey(ctx, attrs); !errors.Is(err, backend.ErrKeyNotFound) {
+		t.Fatalf("GetKey after the retried delete: err = %v, want ErrKeyNotFound", err)
+	}
+}
+
+// blobDeleteFailStorage fails every delete except of a metadata record.
+type blobDeleteFailStorage struct {
+	storage.Backend
+}
+
+// Delete rejects key blob paths and delegates metadata paths.
+func (s *blobDeleteFailStorage) Delete(ctx context.Context, key string) error {
+	if !strings.HasPrefix(key, "meta/") {
+		return errors.New("injected key blob delete failure")
+	}
+	return s.Backend.Delete(ctx, key)
 }
 
 // metaDeleteFailStorage fails deletes of metadata records only.

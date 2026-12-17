@@ -401,18 +401,29 @@ func (b *PKCS8Backend) DeleteKey(ctx context.Context, attrs *types.KeyAttributes
 	}
 
 	keyID := attrs.ID()
+
+	// Remove the metadata record before the key blob, so a deleted key leaves
+	// no tenant or Exportable flag behind for a future key of the same
+	// identifier to inherit. The store offers no atomic batch, so the order is
+	// what bounds an interrupted delete:
+	//   - the record removal fails: nothing is removed, and a retry starts over;
+	//   - the blob removal fails or never runs: the blob remains without a
+	//     record. That is the shape of a key written before records existed,
+	//     and every reader handles it fail-closed -- ListKeys keeps the
+	//     identifier's own parse with Exportable false and KeyOriginUnknown,
+	//     GetKey reads no record. A retry finds no record (not an error) and
+	//     removes the blob.
+	// The record goes even when the blob is already gone, so a retry also
+	// clears a record left by an earlier interrupted delete.
+	if err := b.deleteKeyMetadata(ctx, keyID); err != nil {
+		return err
+	}
+
 	if err := storage.DeleteKey(ctx, b.storage, keyID); err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
 			return &errs.Detail{Err: backend.ErrKeyNotFound, Detail: keyID}
 		}
 		return &errs.Wrapped{Msg: "failed to delete key", Err: err}
-	}
-
-	// Remove the metadata record so a deleted key leaves no orphaned tenant or
-	// Exportable flag behind for a future key of the same identifier to
-	// inherit.
-	if err := b.deleteKeyMetadata(ctx, keyID); err != nil {
-		return err
 	}
 
 	return nil
