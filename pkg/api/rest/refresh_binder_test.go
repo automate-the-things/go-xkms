@@ -25,6 +25,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/auth/token"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	xkmsmocks "github.com/jeremyhahn/go-xkms/pkg/xkms/mocks"
 )
 
@@ -98,7 +99,7 @@ func TestRefresh_NoUserBinderRefused(t *testing.T) {
 	_, err := issuer.Refresh(context.Background(), pair.RefreshToken)
 	var recheck *token.UserRecheckFailedError
 	require.ErrorAs(t, err, &recheck)
-	require.ErrorIs(t, err, errRefreshUserBinderRequired)
+	require.ErrorIs(t, err, ErrRefreshUserBinderRequired)
 }
 
 func TestRefresh_RecordBinderNeverReadsUser(t *testing.T) {
@@ -134,6 +135,60 @@ func TestRefresh_UserBinderGetsTokenTenant(t *testing.T) {
 	_, err := issuer.Refresh(reqCtx, pair.RefreshToken)
 	require.NoError(t, err)
 	require.Equal(t, []string{"acme"}, binds.tenants)
+}
+
+// newBinderHost builds a REST host over a fake qrdb client holding an active
+// user "alice" of tenant, with hc's binders, and mints her a pair.
+func newBinderHost(t *testing.T, tenant string, hc HostConfig) (*Server, *token.Pair) {
+	t.Helper()
+	xkms.Reset()
+	t.Cleanup(xkms.Reset)
+	require.NoError(t, xkms.Initialize(&xkms.ServiceConfig{
+		Backends:       map[string]xkms.Backend{"test": xkmsmocks.NewMockKeyStore()},
+		DefaultBackend: "test",
+	}))
+	svc, err := xkms.Get()
+	require.NoError(t, err)
+	client, _ := newFakeQRDBClient(t)
+	_, err = client.Users().CreateUser(context.Background(), &qrdbtransport.CreateUserRequest{
+		Username: "alice", Email: "alice@example.com", TenantID: tenant,
+	})
+	require.NoError(t, err)
+	hc.XKMSService = svc
+	hc.QRDBClient = client
+	srv, err := NewHostServer(context.Background(), &hc)
+	require.NoError(t, err)
+	require.NotNil(t, srv.tokenIssuer)
+	pair, err := srv.tokenIssuer.Mint(context.Background(), &auth.Identity{
+		Subject:  "alice",
+		TenantID: tenant,
+		Metadata: map[string]string{auth.SubjectKindMetadataKey: auth.SubjectKindUsername},
+	})
+	require.NoError(t, err)
+	return srv, pair
+}
+
+// TestHostRefresh_NoBinderRefused pins that a host with neither a user
+// re-check binder nor a service context refuses refresh with the typed
+// error naming the option, instead of re-checking on the caller's context.
+func TestHostRefresh_NoBinderRefused(t *testing.T) {
+	srv, pair := newBinderHost(t, DefaultWebAuthnTenant, HostConfig{})
+
+	_, err := srv.tokenIssuer.Refresh(context.Background(), pair.RefreshToken)
+	require.ErrorIs(t, err, ErrRefreshUserBinderRequired)
+	require.Contains(t, ErrRefreshUserBinderRequired.Error(), "UserCallContext")
+}
+
+// TestHostRefresh_UserCallContextGetsTokenTenant pins that a host's
+// UserCallContext runs the re-check for the token's tenant, not the
+// tenant the request names.
+func TestHostRefresh_UserCallContextGetsTokenTenant(t *testing.T) {
+	binds := &userBinds{}
+	srv, pair := newBinderHost(t, DefaultWebAuthnTenant, HostConfig{UserCallContext: binds.bind})
+
+	_, err := srv.tokenIssuer.Refresh(qrdbsdk.ContextWithTenant(context.Background(), "other"), pair.RefreshToken)
+	require.NoError(t, err)
+	require.Equal(t, []string{DefaultWebAuthnTenant}, binds.tenants)
 }
 
 // userResolverFunc adapts a function to token.UserResolver.
