@@ -21,6 +21,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"errors"
 	"math/big"
 	"strings"
 	"sync"
@@ -118,9 +119,8 @@ func TestSignCSR_ChecksTheBoundKeyInsideTheIssuanceLock(t *testing.T) {
 	require.Error(t, err, "a certificate must not be issued for a bound key deleted before the signature")
 }
 
-// issuedKeyRecordWindowStore delays the first issued-key record write and
-// runs onRecord in that window, after issuance has published the
-// certificate and before it has recorded the key.
+// issuedKeyRecordWindowStore runs onRecord at the first issued-key record
+// write, before it lands.
 type issuedKeyRecordWindowStore struct {
 	storage.Backend
 	once     sync.Once
@@ -134,38 +134,67 @@ func (s *issuedKeyRecordWindowStore) Put(ctx context.Context, key string, value 
 	return s.Backend.Put(ctx, key, value)
 }
 
-// TestRevokeCert_WaitsForTheIssuedKeyRecord: a revocation of a certificate
-// retrieved between its publication and its key record reads the record
-// only once issuance has written it, and deletes the key (#3367).
-func TestRevokeCert_WaitsForTheIssuedKeyRecord(t *testing.T) {
+// TestIssuance_RecordsTheKeyBeforePublishing: issuance writes the issued-key
+// record before it publishes the certificate, so a revoker on another node
+// that can read the certificate always finds the record, and its cleanup
+// deletes the key (#3323).
+func TestIssuance_RecordsTheKeyBeforePublishing(t *testing.T) {
 	ca := setupTestCA(t)
 	const cn = "record-window.example.com"
 	var (
-		wg        sync.WaitGroup
-		revokeErr error
+		fired       bool
+		publishedAt error
 	)
 	ca.revocationStore = &issuedKeyRecordWindowStore{
 		Backend: ca.revocationStore,
 		onRecord: func() {
-			published, err := ca.certStore.GetCertificate(cn)
-			require.NoError(t, err)
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				revokeErr = ca.RevokeCert(context.Background(), published, RevokeOptions{DeleteKeys: true})
-			}()
-			// Give the revocation the window; a correct CA holds its
-			// record read off until the record is written.
-			time.Sleep(200 * time.Millisecond)
+			fired = true
+			_, publishedAt = ca.certStore.GetCertificate(cn)
 		},
 	}
 
-	_, attrs := issueServerKeyedCert(t, ca, cn)
-	wg.Wait()
-	require.NoError(t, revokeErr)
+	cert, attrs := issueServerKeyedCert(t, ca, cn)
+	require.True(t, fired, "issuance must write an issued-key record")
+	require.Error(t, publishedAt, "the certificate must not be readable before its issued-key record is written")
 
+	require.NoError(t, ca.RevokeCert(context.Background(), cert, RevokeOptions{DeleteKeys: true}))
 	_, err := ca.keyStore.Signer(context.Background(), attrs)
 	assert.ErrorIs(t, err, backendpkg.ErrKeyNotFound, "the revoked certificate's key must be deleted")
+}
+
+// TestIssuance_FailedPublicationRemovesTheKeyRecord: a certificate the store
+// refuses is never published, and its issued-key record is removed so no
+// record names a key for a serial nobody holds.
+func TestIssuance_FailedPublicationRemovesTheKeyRecord(t *testing.T) {
+	ca := setupTestCA(t)
+	storeErr := errors.New("injected certstore StoreCertificate failure")
+	ca.certStore = &failingCertStore{CertStore: ca.certStore, failStore: storeErr}
+
+	recorded := false
+	ca.revocationStore = &issuedKeyRecordWindowStore{Backend: ca.revocationStore, onRecord: func() { recorded = true }}
+
+	const cn = "record-rollback.example.com"
+	_, err := ca.IssueCertificate(context.Background(), &CertificateRequest{
+		TenantID: testTenant,
+		Subject:  Subject{CommonName: cn},
+		Valid:    365,
+		KeyAttributes: &types.KeyAttributes{
+			CN:            cn,
+			StoreType:     types.StoreSoftware,
+			KeyType:       types.KeyTypeTLS,
+			KeyAlgorithm:  x509.ECDSA,
+			ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
+		},
+	})
+	require.ErrorIs(t, err, storeErr)
+	require.True(t, recorded, "issuance must have written the record before the failed publication")
+
+	var left []string
+	require.NoError(t, ca.revocationStore.Scan(context.Background(), issuedKeyPrefix, func(k string, _ []byte) error {
+		left = append(left, k)
+		return nil
+	}))
+	assert.Empty(t, left, "a failed publication must remove its issued-key record")
 }
 
 // otherNodeReplacesCertStore stands in for a second node sharing the

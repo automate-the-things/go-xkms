@@ -2840,12 +2840,21 @@ func (ca *CA) issueSignedSpec(
 	// revocation cleanup may have deleted the bound key since. Holding the
 	// key name's lock from this check to the signature keeps the cleanup
 	// from deleting the key the certificate is issued for.
+	//
+	// The issued name is the certificate store's key for the certificate
+	// (certstore.CertificateKey): its common name, or for a CN-less
+	// certificate the SPKI thumbprint of the CSR's key, the lock RevokeCert
+	// takes for it.
 	if request == nil {
 		boundCN := ""
 		if opts != nil && opts.BoundKey != nil {
 			boundCN = opts.BoundKey.CN
 		}
-		defer issuanceLocks.lock(spec.Subject.CommonName, boundCN)()
+		issuedKey := certstore.CertificateKey(&x509.Certificate{
+			Subject:                 pkix.Name{CommonName: spec.Subject.CommonName},
+			RawSubjectPublicKeyInfo: csr.RawSubjectPublicKeyInfo,
+		})
+		defer issuanceLocks.lock(issuedKey, boundCN)()
 		if opts != nil && opts.BoundKey != nil {
 			if err := ca.checkBoundKey(ctx, csr, opts.BoundKey); err != nil {
 				return nil, err
@@ -2873,6 +2882,23 @@ func (ca *CA) issueSignedSpec(
 		return cert, nil
 	}
 
+	// Record the exact KeyAttributes the CA generated or resolved for this
+	// certificate's key, keyed by its serial number, so a later
+	// RevokeCert(..., RevokeOptions{DeleteKeys: true}) can delete precisely
+	// this key (go-xkms#751). The record is written before the certificate
+	// is published: a revoker on any node that can read the certificate
+	// finds its record, never a gap it would read as a caller-held key. A
+	// publication that fails removes the record again, so no record is left
+	// for a serial nobody holds. Skipped when the caller supplied an external
+	// Signer (CreateCSR never touched ca.keyStore) and for direct CSR
+	// signing, where the CA never held the requester's key.
+	recordKey := request != nil && request.Signer == nil
+	if recordKey {
+		if err := ca.recordIssuedKey(ctx, cert.SerialNumber, request.KeyAttributes); err != nil {
+			return nil, err
+		}
+	}
+
 	// Store the certificate. The store is keyed by Common Name, so a
 	// certificate with none cannot be stored there. Only a caller-named
 	// profile issues such a certificate — an X.509-SVID needs no subject —
@@ -2880,7 +2906,11 @@ func (ca *CA) issueSignedSpec(
 	// its tenant is recorded below by serial.
 	if cert.Subject.CommonName != "" || !isCallerSANProfile(spec.Profile) {
 		if err := ca.certStore.StoreCertificate(cert); err != nil {
-			return nil, &errs.Wrapped{Msg: "failed to store certificate", Err: err}
+			storeErr := &errs.Wrapped{Msg: "failed to store certificate", Err: err}
+			if recordKey {
+				return nil, errors.Join(storeErr, ca.deleteIssuedKeyRecord(ctx, cert.SerialNumber))
+			}
+			return nil, storeErr
 		}
 	}
 
@@ -2989,18 +3019,8 @@ func (ca *CA) IssueCertificateWithProfile(ctx context.Context, request *Certific
 		return nil, err
 	}
 
-	// Record the exact KeyAttributes the CA generated or resolved for this
-	// certificate's key, keyed by its serial number, so a later
-	// RevokeCert(..., RevokeOptions{DeleteKeys: true}) can delete precisely
-	// this key instead of reconstructing incomplete attributes from the
-	// certificate alone (go-xkms#751). Skipped when the caller supplied an
-	// external Signer: CreateCSR never touched ca.keyStore for that request,
-	// so there is no CA-held key to record.
-	if request.Signer == nil {
-		if err := ca.recordIssuedKey(ctx, cert.SerialNumber, request.KeyAttributes); err != nil {
-			return nil, err
-		}
-	}
+	// signCSR recorded the key (request.Signer == nil) before it published
+	// the certificate.
 
 	// Build response
 	certPEM := pem.EncodeToMemory(&pem.Block{

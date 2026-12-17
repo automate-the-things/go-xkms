@@ -226,7 +226,7 @@ func (ca *CA) ImportCertificate(ctx context.Context, cert *x509.Certificate) err
 		return &errs.Detail{Err: ErrInvalidCertificate, Detail: "certificate has empty common name"}
 	}
 
-	defer issuanceLocks.lock(cn, cert.Subject.CommonName)()
+	defer issuanceLocks.lock(cn, certstore.CertificateKey(cert))()
 
 	var keyStoreErr error
 	if ca.keyStore != nil {
@@ -260,7 +260,9 @@ func (ca *CA) ImportCertificatePEM(ctx context.Context, cn string, pemBytes []by
 		return &errs.Detail{Err: ErrInvalidCertificate, Detail: fmt.Sprintf("%v", err)}
 	}
 
-	defer issuanceLocks.lock(cn, cert.Subject.CommonName)()
+	// The certificate store keys the certificate by certstore.CertificateKey
+	// (its SPKI thumbprint when CN-less), the name RevokeCert's cleanup locks.
+	defer issuanceLocks.lock(cn, certstore.CertificateKey(cert))()
 
 	var keyStoreErr error
 	if ca.keyStore != nil {
