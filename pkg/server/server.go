@@ -1864,8 +1864,20 @@ func (s *Server) refreshUserCallContext() func(context.Context, string) (context
 			return bind(qrdbsdk.ContextWithTenant(ctx, tenantID))
 		}
 	}
-	if s.qrdbClient != nil {
+	if s.identityClient() != nil {
 		return remoteRefreshUserCallContext
+	}
+	return nil
+}
+
+// identityClient is the opened go-qrdb client: the embedded node's, else the
+// remote datastore's; nil before storage is opened.
+func (s *Server) identityClient() *qrdbsdk.Client {
+	if s.qrdbClient != nil {
+		return s.qrdbClient
+	}
+	if ds := s.datastore.Load(); ds != nil {
+		return ds.Client()
 	}
 	return nil
 }

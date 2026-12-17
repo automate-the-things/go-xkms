@@ -62,7 +62,7 @@ func (s *Server) initializeTokenIssuer() error {
 		Audience:         audience,
 		AccessTTL:        accessTTL,
 		RefreshTTL:       refreshTTL,
-		QRDBClient:       s.qrdbClient,
+		QRDBClient:       s.identityClient(),
 		StoreCallContext: s.refreshStoreCallContext(),
 		UserCallContext:  s.refreshUserCallContext(),
 		Logger:           s.logger,

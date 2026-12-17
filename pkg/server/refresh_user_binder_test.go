@@ -29,8 +29,8 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/embeddednode"
-	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	xkmsmocks "github.com/jeremyhahn/go-xkms/pkg/xkms/mocks"
 )
 
@@ -88,7 +88,6 @@ func TestRefreshUserCallContext_RemoteClientBindsTokenTenant(t *testing.T) {
 func TestRefreshUserCallContext_NoClientNoBinder(t *testing.T) {
 	require.Nil(t, (&Server{}).refreshUserCallContext())
 }
-
 
 // startRemoteQRDB starts a go-qrdb node serving gRPC over mutual TLS and
 // returns the datastore config that dials it as a remote go-qrdb.
