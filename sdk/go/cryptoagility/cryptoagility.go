@@ -48,6 +48,8 @@ type (
 	UsePolicy = pkgca.UsePolicy
 	// Retirement retires a name from new use.
 	Retirement = pkgca.Retirement
+	// Key is the key of a call: its names, curve and size.
+	Key = pkgca.Key
 )
 
 // Constants.
@@ -118,6 +120,12 @@ var (
 	Choose = pkgca.Choose
 	// Strength returns a name's security strength in bits.
 	Strength = pkgca.Strength
+	// StrengthWith returns a name's security strength in bits with a key.
+	StrengthWith = pkgca.StrengthWith
+	// RSAModulus returns the RSA modulus a name is used with.
+	RSAModulus = pkgca.RSAModulus
+	// HashOutput returns the output length of the hash a name carries.
+	HashOutput = pkgca.HashOutput
 )
 
 // Errors.

@@ -44,6 +44,7 @@ func TestSDK_CryptoAgilityAliases(t *testing.T) {
 		{"Policy", reflect.TypeOf(Policy{}), reflect.TypeOf(pkgca.Policy{})},
 		{"UsePolicy", reflect.TypeOf(UsePolicy{}), reflect.TypeOf(pkgca.UsePolicy{})},
 		{"Retirement", reflect.TypeOf(Retirement{}), reflect.TypeOf(pkgca.Retirement{})},
+		{"Key", reflect.TypeOf(Key{}), reflect.TypeOf(pkgca.Key{})},
 	} {
 		if tc.sdk != tc.src {
 			t.Errorf("%s: sdk type %v is not %v", tc.name, tc.sdk, tc.src)
@@ -70,6 +71,9 @@ func TestSDK_CryptoAgilityAliases(t *testing.T) {
 		{"Allowed", Allowed, pkgca.Allowed},
 		{"Choose", Choose, pkgca.Choose},
 		{"Strength", Strength, pkgca.Strength},
+		{"StrengthWith", StrengthWith, pkgca.StrengthWith},
+		{"RSAModulus", RSAModulus, pkgca.RSAModulus},
+		{"HashOutput", HashOutput, pkgca.HashOutput},
 	} {
 		if reflect.TypeOf(tc.sdk) != reflect.TypeOf(tc.src) ||
 			reflect.ValueOf(tc.sdk).Pointer() != reflect.ValueOf(tc.src).Pointer() {
