@@ -417,7 +417,8 @@ func pinnedKeyReason(b Backend, keyID string) (string, bool) {
 	return "", false
 }
 
-// certifiedKeys returns the names of b's keys that have a certificate.
+// certifiedKeys returns the names of b's keys that have a certificate or a
+// certificate chain.
 // Certificates are stored under the key reference their caller gave -- the
 // bare name or a "backend:type:algo:name" key ID -- whose last segment is
 // the key's name.
@@ -426,12 +427,28 @@ func certifiedKeys(ctx context.Context, b Backend) (map[string]struct{}, error) 
 	if err != nil {
 		return nil, err
 	}
+	// A chain is stored apart from the key's certificate and ListCerts
+	// leaves it out, so a key whose certificate was saved only in a chain
+	// (SaveCertificateChain) is found through the chains (#3383).
+	if lister, ok := b.(certChainLister); ok {
+		chains, err := lister.ListCertChains(ctx)
+		if err != nil {
+			return nil, err
+		}
+		ids = append(ids, chains...)
+	}
 	names := make(map[string]struct{}, len(ids))
 	for _, id := range ids {
 		name := id[strings.LastIndex(id, ":")+1:]
 		names[keyversion.BaseKeyID(strings.TrimSpace(name))] = struct{}{}
 	}
 	return names, nil
+}
+
+// certChainLister is a Backend that lists its stored certificate chains,
+// which ListCerts excludes.
+type certChainLister interface {
+	ListCertChains(ctx context.Context) ([]string, error)
 }
 
 // tenantKeyIDs returns the IDs of tenant's keys among keys, each once and
