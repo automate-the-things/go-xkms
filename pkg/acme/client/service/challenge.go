@@ -356,13 +356,13 @@ func createHTTP01TokenFile(webroot, token, keyAuth string, logger *slog.Logger) 
 	}
 	tf := &http01TokenFile{dir: dir, token: token, path: tokenPath, file: f, info: info}
 	if err := http01WriteTokenFile(f, keyAuth); err != nil {
-		tf.remove(logger)
+		tf.rollback(logger)
 		return nil, caerrors.StorageFailureError("failed to write token file: %v", err)
 	}
 	// The file stays open until removal (see http01TokenFile.file); Sync
 	// reports the write errors a close would.
 	if err := f.Sync(); err != nil {
-		tf.remove(logger)
+		tf.rollback(logger)
 		return nil, caerrors.StorageFailureError("failed to write token file: %v", err)
 	}
 
@@ -386,14 +386,22 @@ var http01AfterIdentityCheck func()
 // removal. '.' is outside the token alphabet, so it never names a token.
 const http01AsidePrefix = ".acme-cleanup-"
 
+// http01RenameAside moves the token file to its private cleanup name; tests
+// replace it to make removal fail.
+var http01RenameAside = func(dir *os.Root, token, aside string) error { return dir.Rename(token, aside) }
+
 // remove deletes the token file from the challenge directory it was created
-// in, unless the name now holds a different file, and releases the file and
-// directory handles.
-func (tf *http01TokenFile) remove(logger *slog.Logger) {
-	defer func() { _ = tf.close() }()
+// in, unless the name now holds a different file. Once the outcome is final
+// it releases the file and directory handles and returns true; if removal
+// could not finish (a transient failure such as a permission error) it keeps
+// both handles and returns false, so a later call can retry.
+func (tf *http01TokenFile) remove(logger *slog.Logger) bool {
 	if err := tf.removeOwned(logger); err != nil {
-		logger.Warn("failed to remove token file", slog.String("path", tf.path), slog.String("error", err.Error()))
+		logger.Warn("failed to remove token file; kept for a retry", slog.String("path", tf.path), slog.String("error", err.Error()))
+		return false
 	}
+	_ = tf.close()
+	return true
 }
 
 // removeOwned removes the token file only if the entry it removes is the
@@ -408,7 +416,7 @@ func (tf *http01TokenFile) remove(logger *slog.Logger) {
 func (tf *http01TokenFile) removeOwned(logger *slog.Logger) error {
 	if tf.aside == "" {
 		aside := http01AsidePrefix + rand.Text()
-		if err := tf.dir.Rename(tf.token, aside); err != nil {
+		if err := http01RenameAside(tf.dir, tf.token, aside); err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
 				return nil
 			}
@@ -475,6 +483,15 @@ func (tf *http01TokenFile) restoreAside(logger *slog.Logger, cur os.FileInfo) er
 // (or SetupHTTP01Challenge in webroot mode) created for webroot and token. It
 // removes it through the challenge directory it was created in, and only while
 // that name still holds the file created; it removes nothing it did not create.
+// rollback removes the token file of a failed setup through remove and
+// releases its handles even if the removal could not finish: a failed setup
+// has no registration a later cleanup could retry from.
+func (tf *http01TokenFile) rollback(logger *slog.Logger) {
+	if !tf.remove(logger) {
+		_ = tf.close()
+	}
+}
+
 func CleanupHTTP01TokenFile(webroot, token string, logger *slog.Logger) {
 	if webroot == "" {
 		return
@@ -486,12 +503,11 @@ func CleanupHTTP01TokenFile(webroot, token string, logger *slog.Logger) {
 	}
 
 	key := newHTTP01TokenKey(webroot, token)
+	// The registry stays locked through the removal, so two cleanups of one
+	// registration never run it at once.
 	createdHTTP01TokenFiles.Lock()
+	defer createdHTTP01TokenFiles.Unlock()
 	tf := createdHTTP01TokenFiles.files[key]
-	if tf != nil {
-		delete(createdHTTP01TokenFiles.files, key)
-	}
-	createdHTTP01TokenFiles.Unlock()
 	if tf == nil {
 		// Only a file WriteHTTP01TokenFile created is removed: a file of
 		// that name this process did not write is left in place.
@@ -501,7 +517,11 @@ func CleanupHTTP01TokenFile(webroot, token string, logger *slog.Logger) {
 	}
 	// Removal acts on the challenge directory the file was created in, so a
 	// webroot switched since setup cannot direct it to another deployment.
-	tf.remove(logger)
+	// A removal that could not finish keeps the registration (and with it
+	// the reservation and both handles), so a later cleanup retries it.
+	if tf.remove(logger) {
+		delete(createdHTTP01TokenFiles.files, key)
+	}
 }
 
 // ComputeDNS01Response computes the DNS-01 challenge response value.

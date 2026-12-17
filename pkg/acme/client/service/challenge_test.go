@@ -563,6 +563,79 @@ func TestCreateHTTP01TokenFile_RollbackOwnership(t *testing.T) {
 	}
 }
 
+
+// TestCleanupHTTP01TokenFile_RetriesTransientFailure fails the first
+// cleanup's removal: the file stays, and the registration and its handles
+// are kept, so a second cleanup removes the file.
+func TestCleanupHTTP01TokenFile_RetriesTransientFailure(t *testing.T) {
+	defaultRename := http01RenameAside
+	t.Cleanup(func() { http01RenameAside = defaultRename })
+	webroot := t.TempDir()
+	const token = "retry-token"
+	tokenPath := filepath.Join(webroot, ".well-known", "acme-challenge", token)
+	require.NoError(t, WriteHTTP01TokenFile(webroot, token, "ka", testLogger()))
+
+	http01RenameAside = func(*os.Root, string, string) error { return os.ErrPermission }
+	CleanupHTTP01TokenFile(webroot, token, testLogger())
+	_, err := os.Lstat(tokenPath)
+	require.NoError(t, err, "a failed removal leaves the file")
+	createdHTTP01TokenFiles.Lock()
+	tf := createdHTTP01TokenFiles.files[newHTTP01TokenKey(webroot, token)]
+	createdHTTP01TokenFiles.Unlock()
+	require.NotNil(t, tf, "a failed removal must keep the registration")
+	_, err = tf.file.Stat()
+	require.NoError(t, err, "a failed removal must keep the file handle open")
+
+	http01RenameAside = defaultRename
+	CleanupHTTP01TokenFile(webroot, token, testLogger())
+	_, err = os.Lstat(tokenPath)
+	assert.True(t, os.IsNotExist(err), "the retried cleanup must remove the file")
+	createdHTTP01TokenFiles.Lock()
+	_, ok := createdHTTP01TokenFiles.files[newHTTP01TokenKey(webroot, token)]
+	createdHTTP01TokenFiles.Unlock()
+	assert.False(t, ok, "a finished removal releases the registration")
+}
+
+// TestHTTP01TokenFile_ManagedRemoveRetries: the managed solver's removal
+// reports an unfinished removal and keeps its handles for a retry.
+func TestHTTP01TokenFile_ManagedRemoveRetries(t *testing.T) {
+	defaultRename := http01RenameAside
+	t.Cleanup(func() { http01RenameAside = defaultRename })
+	webroot := t.TempDir()
+	const token = "managed-retry"
+	tf, err := createHTTP01TokenFile(webroot, token, "ka", testLogger())
+	require.NoError(t, err)
+
+	http01RenameAside = func(*os.Root, string, string) error { return os.ErrPermission }
+	require.False(t, tf.remove(testLogger()))
+	_, err = tf.file.Stat()
+	require.NoError(t, err, "an unfinished removal keeps the file handle")
+
+	http01RenameAside = defaultRename
+	require.True(t, tf.remove(testLogger()))
+	_, err = os.Lstat(filepath.Join(webroot, ".well-known", "acme-challenge", token))
+	assert.True(t, os.IsNotExist(err))
+}
+
+// TestHTTP01TokenFile_DirectoryReplacementRestored replaces the token file
+// with a directory: removal moves it aside, finds it is not the file created
+// and renames it back to the token's name.
+func TestHTTP01TokenFile_DirectoryReplacementRestored(t *testing.T) {
+	webroot := t.TempDir()
+	const token = "dir-token"
+	tf, err := createHTTP01TokenFile(webroot, token, "ka", testLogger())
+	require.NoError(t, err)
+	tokenPath := filepath.Join(webroot, ".well-known", "acme-challenge", token)
+	require.NoError(t, os.Remove(tokenPath))
+	require.NoError(t, os.Mkdir(tokenPath, 0o750))
+
+	require.True(t, tf.remove(testLogger()))
+	st, err := os.Lstat(tokenPath)
+	require.NoError(t, err, "the replacement directory must be back at the token name")
+	assert.True(t, st.IsDir())
+	assertNoAsideEntries(t, filepath.Dir(tokenPath))
+}
+
 // TestComputeDNS01Response verifies the DNS-01 response computation matches
 // RFC 8555 Section 8.4: base64url(SHA-256(keyAuthorization)).
 func TestComputeDNS01Response(t *testing.T) {
