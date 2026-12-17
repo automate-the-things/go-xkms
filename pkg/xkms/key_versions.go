@@ -462,6 +462,10 @@ type rotation struct {
 
 // claimReleaseTimeout bounds the release of a rotation's claim, which runs
 // detached from the request's cancellation.
+// rotateCondition is a condition rotateKey checks while it holds the key's
+// claim; an error refuses the rotation.
+type rotateCondition func(ctx context.Context, k *versionedKey) error
+
 const claimReleaseTimeout = 30 * time.Second
 
 // rotateKey creates the next version of keyID in b, the view of the backend
@@ -469,7 +473,13 @@ const claimReleaseTimeout = 30 * time.Second
 // backend key "K--v<n>" with the current version's algorithm and attributes
 // -- for TPM2, the same tenant scope and TPM policy -- so a rotation never
 // touches an existing version's key material.
-func (s *XKMSService) rotateKey(ctx context.Context, b Backend, backendName, keyID string) (*rotation, error) {
+//
+// when, if not nil, is checked once the rotation holds the key's claim, with
+// the key as read under the claim: an error from it stops the rotation, which
+// then creates no version and releases the claim. No other rotation of the
+// key, in any process, can record a version while when runs, so a decision
+// it makes from the stored records still holds when the version is created.
+func (s *XKMSService) rotateKey(ctx context.Context, b Backend, backendName, keyID string, when rotateCondition) (*rotation, error) {
 	k, err := s.resolveKey(ctx, b, backendName, keyID)
 	if err != nil {
 		return nil, err
@@ -535,6 +545,11 @@ func (s *XKMSService) rotateKey(ctx context.Context, b Backend, backendName, key
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), claimReleaseTimeout)
 		defer cancel()
 		return errors.Join(err, store.Release(rctx, k.tenant, backendName, keyID, token))
+	}
+	if when != nil {
+		if err := when(ctx, k); err != nil {
+			return nil, release(err)
+		}
 	}
 
 	// A backend key under the next version's name that the record does not
