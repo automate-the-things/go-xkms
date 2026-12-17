@@ -708,3 +708,18 @@ func TestMatrix_EmbeddedImportCeremonySkipped(t *testing.T) {
 		}
 	}
 }
+
+// TestMatrix_FIDO2ListNoHidrawIsNamedSkip checks the fixture limit (no
+// hidraw class on the CLI host) skips fido2 list-devices with a named
+// reason, and any other failure still fails the cell.
+func TestMatrix_FIDO2ListNoHidrawIsNamedSkip(t *testing.T) {
+	def := matrixCommand(t, "fido2-list-devices")
+	noClass := &TestResult{Stderr: "Error: failed to read hidraw devices: open /sys/class/hidraw: no such file or directory"}
+	if r, skip := unsupportedOnBackend(def, noClass); !skip || r != ReasonFixtureNoHidraw {
+		t.Errorf("no hidraw class: skip=%v reason=%q, want %q", skip, r, ReasonFixtureNoHidraw)
+	}
+	other := &TestResult{Stderr: "Error: failed to open HID device"}
+	if r, skip := unsupportedOnBackend(def, other); skip {
+		t.Errorf("other failure skipped with %q", r)
+	}
+}

@@ -62,6 +62,15 @@ const (
 	skipChain = "requires prior setup (workflow tests; later #2321 slices)"
 	// skipFIDO2 names commands that need a FIDO2 authenticator touch.
 	skipFIDO2 = "needs a FIDO2 authenticator (user presence); the compose stack has none"
+
+	// ReasonFixtureNoHidraw names the fido2 list-devices skip on a host
+	// without /sys/class/hidraw (the compose fixture loads no hidraw
+	// driver); pkg/fido2 reports that as an enumeration error.
+	ReasonFixtureNoHidraw = "the CLI host has no hidraw class (/sys/class/hidraw); the compose fixture loads no hidraw driver"
+
+	// fixtureNoHidrawMarker is the pkg/fido2 enumeration error text.
+	fixtureNoHidrawMarker = "failed to read hidraw devices"
+
 	// skipNoOIDCProvider names oidc verbs that need a live identity provider.
 	skipNoOIDCProvider = "needs an OIDC provider; the compose stack configures none"
 )
@@ -751,6 +760,10 @@ func FIDO2Commands() []CommandDefinition {
 			RequiresLocal:          true,
 			BuildTags:              []string{"fido2"},
 			ExpectedOutputContains: []string{},
+			// The compose fixture has no hidraw class directory, and the
+			// enumerator reports that as an error: a fixture limit, named here.
+			SkipWhenOutputContains: []string{fixtureNoHidrawMarker},
+			SkipWhenReason:         ReasonFixtureNoHidraw,
 		},
 		// Wait for device
 		{
