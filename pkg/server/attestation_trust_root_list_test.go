@@ -19,6 +19,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
 // signedTrustRootList returns a list of roots for purpose at sequence,
@@ -116,4 +117,57 @@ func TestServer_AppraisalHonoursSignedTrustRootList(t *testing.T) {
 		}
 	}
 	assert.Equal(t, []truststore.RootListPosition{pos}, after.TrustRootLists)
+}
+
+
+// The appraiser resolves the service's trust-root store on each appraisal:
+// a store wired in place of the first one is the store a withdrawal is read
+// from, so a root removed from the active store chains no attestation key.
+func TestServer_AppraisalReadsReplacedTrustRootStore(t *testing.T) {
+	cfg := createMinimalConfig(t)
+	cfg.CA = testFirstBootCAConfig()
+	srv, err := New(cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, srv.Shutdown()) })
+	svc := srv.XKMSService()
+	require.NotNil(t, svc)
+	ctx := context.Background()
+
+	akCA, err := appraisaltest.NewAuthority("AK CA")
+	require.NoError(t, err)
+	rvCA, err := appraisaltest.NewAuthority("Reference Value CA")
+	require.NoError(t, err)
+	signerCert, signerKey, err := appraisaltest.SignerUnder(rvCA)
+	require.NoError(t, err)
+	ak, err := appraisaltest.IssueAttestationKey(akCA, true)
+	require.NoError(t, err)
+	pcrs := appraisaltest.PCRValues(0, 4, 7)
+	corim, err := appraisaltest.SignCoRIM(pcrs, signerKey, []*x509.Certificate{signerCert})
+	require.NoError(t, err)
+	_, err = svc.PutAttestationEndorsement(ctx, &appraisal.PutEndorsementRequest{Name: "ak-ca", Kind: appraisal.EndorsementAKRoot, CertificatePEM: akCA.CertificatePEM()})
+	require.NoError(t, err)
+	_, err = svc.PutAttestationEndorsement(ctx, &appraisal.PutEndorsementRequest{Name: "rv-ca", Kind: appraisal.EndorsementReferenceSigner, CertificatePEM: rvCA.CertificatePEM()})
+	require.NoError(t, err)
+	_, err = svc.PutAttestationReferenceValues(ctx, &appraisal.PutReferenceValuesRequest{Name: "golden", SignedCoRIM: corim})
+	require.NoError(t, err)
+	appraise := func() *appraisal.AttestationResult {
+		t.Helper()
+		quote, err := appraisaltest.SignQuote(ak, pcrs, []byte("n"))
+		require.NoError(t, err)
+		result, err := svc.AppraiseAttestationQuote(ctx, &appraisal.AppraiseQuoteRequest{
+			AKCertificatePEM: ak.CertificatePEM(), Quote: quote.Attest, Signature: quote.Signature,
+			Nonce: []byte("n"), PCRs: pcrs, ReferenceValues: "golden",
+		})
+		require.NoError(t, err)
+		return result
+	}
+	require.True(t, appraise().Verified)
+
+	replacement, err := truststore.NewDAOStore(testutil.NewMemoryDAOFactory())
+	require.NoError(t, err)
+	require.NoError(t, replacement.Add(ctx, akCA.Certificate, &truststore.AddCertificateOptions{Purpose: truststore.PurposeTPMManufacturer}))
+	require.NoError(t, replacement.Delete(ctx, truststore.Fingerprint(akCA.Certificate)))
+	svc.SetTrustRootStore(replacement)
+
+	assert.False(t, appraise().Verified, "a root removed from the active trust-root store still verified")
 }
