@@ -599,11 +599,11 @@ build-cli-gui:
 	@echo "$(GREEN)✓ CLI binary built with GUI: $(BIN_DIR)/xkmsctl$(RESET)"
 
 .PHONY: build-kubernetes-kms
-## build-kubernetes-kms: Build the Kubernetes KMS v2 plugin xkms-kubernetes-kms (pure Go, tag kubernetes)
+## build-kubernetes-kms: Build the Kubernetes KMS v2 plugin xkms-kubernetes-kms (pure Go: tags kubernetes and gms_pure_go)
 build-kubernetes-kms:
 	@echo "$(CYAN)$(BOLD)→ Building xkms-kubernetes-kms...$(RESET)"
 	@mkdir -p $(BIN_DIR)
-	@CGO_ENABLED=0 $(GO) build -buildvcs=false -tags "$(call go_tags,kubernetes)" -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/xkms-kubernetes-kms ./cmd/xkms-kubernetes-kms
+	@CGO_ENABLED=0 $(GO) build -buildvcs=false -tags "$(call go_tags,kubernetes gms_pure_go)" -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/xkms-kubernetes-kms ./cmd/xkms-kubernetes-kms
 	@echo "$(GREEN)✓ Plugin binary built: $(BIN_DIR)/xkms-kubernetes-kms$(RESET)"
 
 .PHONY: build-server
@@ -880,6 +880,7 @@ test:
 	@$(MAKE) --no-print-directory test-go
 	@$(MAKE) --no-print-directory test-nofrost
 	@$(MAKE) --no-print-directory test-noui
+	@$(MAKE) --no-print-directory test-kubernetes
 	@$(MAKE) --no-print-directory test-runtimesecret
 	@$(MAKE) --no-print-directory test-pkcs11
 	@$(MAKE) --no-print-directory test-web
@@ -1021,6 +1022,26 @@ test-noui:
 	@$(GOTEST) $(TEST_FLAGS_NOUI) ./pkg/api/rest/... ./web/...
 	@echo "$(GREEN)✓ noui unit tests complete$(RESET)"
 
+.PHONY: test-kubernetes
+## test-kubernetes: Run the kubernetes-tagged unit tests (pkg/kubernetes, the
+## xkms-kubernetes-kms command: the mutual-TLS round trip against xkmsd and the
+## cross-tenant refusal) under -race with the CI tags plus kubernetes, then build
+## the plugin as the release does (CGO_ENABLED=0, build-kubernetes-kms). test-go
+## builds without the tag, so without this lane those tests never run in CI;
+## it fails if the plugin's two xkmsd tests did not run.
+test-kubernetes:
+	@echo "$(CYAN)$(BOLD)→ Running kubernetes-tagged unit tests...$(RESET)"
+	@mkdir -p $(COVERAGE_DIR); \
+	log=$(COVERAGE_DIR)/kubernetes.log; \
+	$(GOTEST) -v -race -count=1 -timeout $(UNIT_TEST_TIMEOUT) -tags="$(call go_tags,$(TEST_TAGS) kubernetes)" ./pkg/kubernetes/... ./cmd/xkms-kubernetes-kms/... > $$log 2>&1; \
+	rc=$$?; grep -E '^(--- FAIL|FAIL|ok|panic)' $$log; \
+	if [ $$rc -ne 0 ]; then exit $$rc; fi; \
+	for want in '--- PASS: TestRun_AgainstXkmsd ' '--- PASS: TestRun_OtherTenantsKeyNotFound '; do \
+		grep -qF -- "$$want" $$log || { echo "$(RED)✗ no \"$$want\" under the kubernetes tag$(RESET)"; exit 1; }; \
+	done
+	@$(MAKE) --no-print-directory build-kubernetes-kms BIN_DIR=$(COVERAGE_DIR)/kubernetes-bin
+	@echo "$(GREEN)✓ kubernetes-tagged unit tests and plugin build complete$(RESET)"
+
 .PHONY: test-runtimesecret
 ## test-runtimesecret: Run pkg/enclaveprovider/confidentialvm built with
 ## GOEXPERIMENT=runtimesecret, the build NewKeyProtector requires (#2380): the
@@ -1127,18 +1148,19 @@ coverage-unit-shard: check-insecure-tls
 
 .PHONY: coverage-extras
 ## coverage-extras: Run make test's lanes other than test-go (shell, !frost,
-## noui, runtimesecret, pkcs11, web), as make coverage does
+## noui, kubernetes, runtimesecret, pkcs11, web), as make coverage does
 coverage-extras:
 	@$(MAKE) --no-print-directory test-scripts
 	@$(MAKE) --no-print-directory test-nofrost
 	@$(MAKE) --no-print-directory test-noui
+	@$(MAKE) --no-print-directory test-kubernetes
 	@$(MAKE) --no-print-directory test-runtimesecret
 	@$(MAKE) --no-print-directory test-pkcs11
 	@$(MAKE) --no-print-directory test-web
 	@if [ -n "$$CI" ] && [ -n "$$(git status --porcelain)" ]; then \
 		git status --porcelain; echo "make coverage-extras left the tree dirty (#454)"; exit 1; \
 	fi
-	@echo "$(GREEN)$(BOLD)✓ Coverage extras passed (shell + !frost + noui + runtimesecret + pkcs11 + web)$(RESET)"
+	@echo "$(GREEN)$(BOLD)✓ Coverage extras passed (shell + !frost + noui + kubernetes + runtimesecret + pkcs11 + web)$(RESET)"
 
 .PHONY: coverage-total
 ## coverage-total: Merge the COVERAGE_SHARDS shard coverprofiles in
