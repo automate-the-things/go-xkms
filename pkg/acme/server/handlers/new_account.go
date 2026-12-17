@@ -128,7 +128,7 @@ func (s *RestService) NewAccountHandler(w http.ResponseWriter, r *http.Request) 
 		}
 
 		newAccountURL := fmt.Sprintf("%s/acme/new-account", s.baseRESTURI)
-		verifier := newBindingVerifier(NewBindingLookup(s.storageFactory), newAccountURL)
+		verifier := newBindingVerifier(newBindingLookup(s.storageFactory), newAccountURL)
 
 		var err error
 		verifiedBinding, err = verifier.Verify(ctx, req.ExternalAccountBinding, jwk)
@@ -177,7 +177,7 @@ func (s *RestService) NewAccountHandler(w http.ResponseWriter, r *http.Request) 
 		// Per RFC 8555, we still try to verify it if provided
 		if _, err := s.storageFactory.ExternalAccountBindingDAO(); err == nil {
 			newAccountURL := fmt.Sprintf("%s/acme/new-account", s.baseRESTURI)
-			verifier := newBindingVerifier(NewBindingLookup(s.storageFactory), newAccountURL)
+			verifier := newBindingVerifier(newBindingLookup(s.storageFactory), newAccountURL)
 			var verifyErr error
 			verifiedBinding, verifyErr = verifier.Verify(ctx, req.ExternalAccountBinding, jwk)
 			if verifyErr != nil {
@@ -223,7 +223,7 @@ func (s *RestService) NewAccountHandler(w http.ResponseWriter, r *http.Request) 
 		// stays in that tenant's store.
 		if _, err := s.storageFactory.ExternalAccountBindingDAO(); err == nil {
 			verifiedBinding.MarkUsed(accountID)
-			if err := NewBindingLookup(s.storageFactory).Save(ctx, verifiedBinding); err != nil {
+			if err := newBindingLookup(s.storageFactory).save(ctx, verifiedBinding); err != nil {
 				s.logger.Error("Failed to update external account binding",
 					"error", err, "kid", verifiedBinding.ID)
 				// Don't fail the request - the account was created successfully

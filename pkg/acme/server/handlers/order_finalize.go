@@ -1621,7 +1621,7 @@ func (s *RestService) endorse01TPMManufacturer(
 			"error", err.Error(), "account_id", account.ID)
 		return "", common.ServerInternal("Failed to resolve external account binding")
 	}
-	validator := newEndorseValidator(NewBindingLookup(s.storageFactory), s.endorseEABRequired, s.endorseDeviceIDMetaKey)
+	validator := newEndorseValidator(newBindingLookup(s.storageFactory), s.endorseEABRequired, s.endorseDeviceIDMetaKey)
 	bound, err := validator.BoundTPMManufacturer(ctx, account)
 	if err != nil {
 		s.logger.Error("Failed to resolve the TPM manufacturer bound by the external account binding",
