@@ -154,6 +154,36 @@ func TestRefresh_NoUserBinderRefused(t *testing.T) {
 	require.ErrorIs(t, err, ErrRefreshUserBinderRequired)
 }
 
+
+// TestRefresh_NoClientNoBinderRefused pins that an issuer with neither a
+// qrdb client nor a user re-check binder refuses refresh instead of minting
+// on the token's own claims, and still mints at login; with a binder it
+// refreshes.
+func TestRefresh_NoClientNoBinderRefused(t *testing.T) {
+	id := &auth.Identity{Subject: "alice", TenantID: DefaultWebAuthnTenant}
+	build := func(bind func(context.Context, string) (context.Context, error)) *token.Issuer {
+		issuer, err := BuildTokenIssuer(context.Background(), TokenIssuerParams{
+			Backend:         xkmsmocks.NewMockKeyStore(),
+			BackendName:     "test",
+			UserCallContext: bind,
+		})
+		require.NoError(t, err)
+		return issuer
+	}
+
+	refused := build(nil)
+	pair, err := refused.Mint(context.Background(), id)
+	require.NoError(t, err)
+	_, err = refused.Refresh(context.Background(), pair.RefreshToken)
+	require.ErrorIs(t, err, ErrRefreshUserBinderRequired)
+
+	bound := build(func(ctx context.Context, _ string) (context.Context, error) { return ctx, nil })
+	pair, err = bound.Mint(context.Background(), id)
+	require.NoError(t, err)
+	_, err = bound.Refresh(context.Background(), pair.RefreshToken)
+	require.NoError(t, err)
+}
+
 func TestRefresh_RecordBinderNeverReadsUser(t *testing.T) {
 	binds := &userBinds{}
 	issuer, pair, _, _ := newRefreshFixture(t, DefaultWebAuthnTenant, binds.bind)

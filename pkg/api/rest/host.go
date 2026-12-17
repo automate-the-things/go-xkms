@@ -106,15 +106,10 @@ type TokenIssuerParams struct {
 
 	// UserCallContext binds the refresh re-check of the token's user to
 	// tenantID, the tenant on the refresh token (empty selects SystemTenant),
-	// never the request's. Required with QRDBClient: without it every
-	// refresh is refused with ErrRefreshUserBinderRequired. It is never
-	// built from the caller's context.
+	// never the request's. Required for refresh, with or without QRDBClient:
+	// without it every refresh is refused with ErrRefreshUserBinderRequired,
+	// and login still mints. It is never built from the caller's context.
 	UserCallContext func(ctx context.Context, tenantID string) (context.Context, error)
-
-	// RefuseRefresh refuses every refresh with ErrRefreshUserBinderRequired,
-	// with or without QRDBClient: set by a deployment whose user re-check
-	// cannot run, such as xkmsd on a remote go-qrdb. Login still mints.
-	RefuseRefresh bool
 
 	// Logger receives provisioning diagnostics. Nil selects slog.Default().
 	Logger *slog.Logger
@@ -219,11 +214,11 @@ func BuildTokenIssuer(ctx context.Context, p TokenIssuerParams) (*token.Issuer, 
 	// falling back to process memory (sessions then end on restart, which
 	// is the correct fail-closed behavior without a durable identity plane).
 	//
-	// The user resolver rides the same availability: with a qrdb client, the
-	// refresh token's subject is re-checked against the CURRENT user record
-	// on every refresh (go-xkms#1297); without one there is no identity
-	// plane to check against, so the resolver stays nil and Refresh trusts
-	// the token's own claims exactly as it always has.
+	// With a qrdb client the refresh token's subject is re-checked against
+	// the CURRENT user record on every refresh (go-xkms#1297), on the
+	// UserCallContext binder. Without a binder every refresh is refused,
+	// with or without a qrdb client; a binder without a qrdb client has no
+	// identity plane to check against, so the resolver stays nil.
 	var (
 		refreshStore token.RefreshStore
 		userResolver token.UserResolver
@@ -252,9 +247,11 @@ func BuildTokenIssuer(ctx context.Context, p TokenIssuerParams) (*token.Issuer, 
 	} else {
 		refreshStore = token.NewMemoryRefreshStore()
 	}
-	if p.RefuseRefresh {
-		// No binder: the resolver refuses before any lookup.
-		userResolver = bindUserResolver(userResolver, nil, "")
+	if p.UserCallContext == nil && userResolver == nil {
+		// No binder and no qrdb client: refresh is refused, never minted
+		// on the token's own claims. With a qrdb client the bound resolver
+		// above refuses the same way.
+		userResolver = bindUserResolver(nil, nil, "")
 	}
 
 	accessTTL := p.AccessTTL

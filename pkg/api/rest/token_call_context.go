@@ -78,8 +78,8 @@ func (b *boundRefreshStore) RevokeBySubject(ctx context.Context, tenant, subject
 	return b.inner.RevokeBySubject(c, tenant, subject)
 }
 
-// ErrRefreshUserBinderRequired refuses a refresh of an issuer that has a qrdb
-// client but no user re-check binder: the re-check never falls back to the
+// ErrRefreshUserBinderRequired refuses a refresh of an issuer that has no
+// user re-check binder: the re-check never falls back to the
 // request's context. Set TokenIssuerParams.UserCallContext (on a REST host,
 // HostConfig.UserCallContext or HostConfig.ServiceCallContext).
 var ErrRefreshUserBinderRequired = errors.New("rest: refresh refused: no user re-check binder; set HostConfig.UserCallContext (TokenIssuerParams.UserCallContext for BuildTokenIssuer)")

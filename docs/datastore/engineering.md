@@ -224,11 +224,11 @@ whole lookup, a tenant's own user client included; tenant admission runs on
 the request's context. The record binder never reads a user. xkmsd binds the
 re-check to the embedded node's service context in the token's tenant; on a
 remote go-qrdb it has no binder and refuses every refresh with
-`rest.ErrRefreshUserBinderRequired` (`TokenIssuerParams.RefuseRefresh`). A REST host takes
+`rest.ErrRefreshUserBinderRequired`. A REST host takes
 `HostConfig.UserCallContext`, which binds only the refresh re-check, else its
 `ServiceCallContext` with the token's tenant; a host that wants only the
 re-check bound sets `UserCallContext` and leaves `ServiceCallContext` unset.
-With neither, and with a qrdb client, every refresh is refused with
+With neither, with or without a qrdb client, every refresh is refused with
 `rest.ErrRefreshUserBinderRequired`; it never falls back to the request's
 context. A feature DAO is xkms persisting what it has already
 authorized, exactly as the storage backend is, so it runs bound. `Node.ServiceContext` on a node built without the option

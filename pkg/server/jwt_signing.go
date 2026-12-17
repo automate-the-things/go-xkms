@@ -65,12 +65,10 @@ func (s *Server) initializeTokenIssuer() error {
 		QRDBClient:       s.qrdbClient,
 		StoreCallContext: s.refreshStoreCallContext(),
 		UserCallContext:  s.refreshUserCallContext(),
-		// On a remote go-qrdb no re-check binder exists: refresh is refused.
-		RefuseRefresh: s.qrdbNode == nil && s.datastore.Load() != nil,
-		Logger:        s.logger,
-		Retry:         retryNotLeader,
-		SystemTenant:  webAuthnSystemTenant,
-		TenantUsers:   s.ceremonyUsers(),
+		Logger:           s.logger,
+		Retry:            retryNotLeader,
+		SystemTenant:     webAuthnSystemTenant,
+		TenantUsers:      s.ceremonyUsers(),
 		// Refresh re-checks tenant admission (active record) as login does.
 		TenantExists: func(ctx context.Context, tenantID string) (bool, error) {
 			x := s.XKMSService()
