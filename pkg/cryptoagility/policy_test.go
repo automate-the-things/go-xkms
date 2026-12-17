@@ -49,7 +49,7 @@ func sortedNames(s Set) []Name {
 	return out
 }
 
-func mustAllowed(t *testing.T, use Use, supported Set, operator, tenant *Policy, key Set) Set {
+func mustAllowed(t *testing.T, use Use, supported Set, operator, tenant *Policy, key *Key) Set {
 	t.Helper()
 	got, err := Allowed(use, supported, operator, tenant, key)
 	if err != nil {
@@ -118,7 +118,7 @@ func TestAllowed_Filters(t *testing.T) {
 		desc     string
 		use      Use
 		operator *Policy
-		key      Set
+		key      *Key
 		want     []Name
 	}{
 		{"unsupported allow-list names are absent", UseKeyReleaseWrap,
@@ -137,7 +137,8 @@ func TestAllowed_Filters(t *testing.T) {
 				Retired: []Retirement{{Name: suiteP256, VerifyUntil: time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)}}}}},
 			nil, []Name{suiteP384}},
 		{"the key's own algorithm", UseKeyServiceWrap, nil,
-			NewSet(Name(types.WrapRSAOAEPSHA256), Name(types.WrapRSAOAEPSHA512)),
+			&Key{Names: NewSet(Name(types.WrapRSAOAEPSHA256), Name(types.WrapRSAOAEPSHA512)),
+				Algorithm: Name(types.AlgorithmRSA), Bits: 2048},
 			[]Name{Name(types.WrapRSAOAEPSHA256), Name(types.WrapRSAOAEPSHA512)}},
 		{"names of another kind are not this use's", UseStoredSecret, nil,
 			nil, []Name{
@@ -187,6 +188,83 @@ func TestAllowed_InvalidPolicyRefused(t *testing.T) {
 				t.Fatalf("Allowed = %v, %v; want nil, %v", sortedNames(got), err, tc.want)
 			}
 		})
+	}
+}
+
+// TestAllowed_KeyParameters: the policy limits the key actually used, not
+// only the name. AES_256_KWP is rated 256 bits by name, but under a
+// 128-bit AES key it is as strong as the key; an RSA name is held to the
+// key's modulus; a name is held to the output of the hash it uses.
+func TestAllowed_KeyParameters(t *testing.T) {
+	supported := supportedAll()
+	kwp := Name(types.WrapAES256KWP)
+	aesNames := NewSet(kwp, Name(types.WrapAESKWP))
+	min256 := &Policy{Uses: []UsePolicy{{Use: UseKeyServiceWrap, MinStrength: 256}}}
+	rsa3072 := &Policy{Uses: []UsePolicy{{Use: UseKeyServiceWrap, MinRSAModulus: 3072}}}
+	rsaNames := NewSet(Name(types.WrapRSAOAEPSHA256), Name(types.WrapRSAOAEPSHA384))
+	hash384 := &Policy{Uses: []UsePolicy{{Use: UseSignedDocument, MinHashOutput: 384}}}
+	for _, tc := range []struct {
+		desc     string
+		use      Use
+		operator *Policy
+		tenant   *Policy
+		key      *Key
+		want     []Name
+	}{
+		{"128-bit AES key under a 256-bit minimum admits nothing", UseKeyServiceWrap, min256, nil,
+			&Key{Names: aesNames, Algorithm: Name(types.AlgorithmAES), Bits: 128}, []Name{}},
+		{"tenant minimum also holds the key", UseKeyServiceWrap, nil, min256,
+			&Key{Names: aesNames, Algorithm: Name(types.AlgorithmAES), Bits: 128}, []Name{}},
+		{"256-bit AES key under a 256-bit minimum keeps AES_256_KWP", UseKeyServiceWrap, min256, nil,
+			&Key{Names: aesNames, Algorithm: Name(types.AlgorithmAES), Bits: 256}, []Name{kwp}},
+		{"no key: RSA names rated at a 2048-bit modulus", UseKeyServiceWrap, rsa3072, nil, nil,
+			[]Name{kwp, Name(types.WrapAESKWP), Name(types.WrapAESGCM)}},
+		{"2048-bit RSA key under a 3072-bit minimum", UseKeyServiceWrap, rsa3072, nil,
+			&Key{Names: rsaNames, Algorithm: Name(types.AlgorithmRSA), Bits: 2048}, []Name{}},
+		{"4096-bit RSA key under a 3072-bit minimum", UseKeyServiceWrap, rsa3072, nil,
+			&Key{Names: rsaNames, Algorithm: Name(types.AlgorithmRSA), Bits: 4096},
+			[]Name{Name(types.WrapRSAOAEPSHA256), Name(types.WrapRSAOAEPSHA384)}},
+		{"ECDSA P-256 key under a 192-bit minimum", UseSignedDocument,
+			&Policy{Uses: []UsePolicy{{Use: UseSignedDocument, MinStrength: 192}}}, nil,
+			&Key{Names: NewSet(Name(types.SigECDSAWithSHA384), Name(types.SigECDSAWithSHA512)),
+				Algorithm: Name(types.AlgorithmECDSA), Curve: Name(types.CurveP256)}, []Name{}},
+		{"minimum hash output", UseSignedDocument, hash384, nil,
+			&Key{Names: NewSet(Name(types.SigECDSAWithSHA256), Name(types.SigECDSAWithSHA384),
+				Name(types.QuantumAlgorithmMLDSA65)),
+				Algorithm: Name(types.AlgorithmECDSA), Curve: Name(types.CurveP384)},
+			[]Name{Name(types.SigECDSAWithSHA384), Name(types.QuantumAlgorithmMLDSA65)}},
+		{"minimum hash output holds a suite's KDF", UseKeyReleaseWrap,
+			&Policy{Uses: []UsePolicy{{Use: UseKeyReleaseWrap, MinHashOutput: 384}}}, nil, nil,
+			[]Name{suiteP384}},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			got := mustAllowed(t, tc.use, supported, tc.operator, tc.tenant, tc.key)
+			want := slices.Clone(tc.want)
+			slices.Sort(want)
+			if !slices.Equal(sortedNames(got), want) {
+				t.Fatalf("allowed = %v, want %v", sortedNames(got), want)
+			}
+		})
+	}
+}
+
+// TestAllowed_KeyUnrated: a key whose parameters cannot be rated is an
+// error, never a set that ignores the key.
+func TestAllowed_KeyUnrated(t *testing.T) {
+	for _, tc := range []struct {
+		key  *Key
+		want error
+	}{
+		{&Key{Algorithm: Name(types.AlgorithmAES), Bits: 64}, ErrInvalidKey},
+		{&Key{Algorithm: Name(types.AlgorithmRSA), Bits: 1024}, ErrInvalidKey},
+		{&Key{Algorithm: Name(types.AlgorithmECDSA)}, ErrInvalidKey},
+		{&Key{Algorithm: Name(types.AlgorithmECDSA), Curve: Name(types.CurveX25519)}, ErrInvalidKey},
+		{&Key{Algorithm: "DSA"}, ErrUnknownAlgorithm},
+	} {
+		got, err := Allowed(UseKeyServiceWrap, supportedAll(), nil, nil, tc.key)
+		if !errors.Is(err, tc.want) || got != nil {
+			t.Errorf("Allowed(key %+v) = %v, %v; want nil, %v", *tc.key, sortedNames(got), err, tc.want)
+		}
 	}
 }
 
@@ -259,6 +337,8 @@ func TestPolicyValidate(t *testing.T) {
 			Retired: []Retirement{{Name: "aes-256-gcm"}}}}}, ErrUnknownAlgorithm},
 		{"use twice", &Policy{Uses: []UsePolicy{{Use: UseStoredSecret}, {Use: UseStoredSecret}}}, ErrInvalidPolicy},
 		{"negative strength", &Policy{Uses: []UsePolicy{{Use: UseStoredSecret, MinStrength: -1}}}, ErrInvalidPolicy},
+		{"negative RSA modulus", &Policy{Uses: []UsePolicy{{Use: UseKeyServiceWrap, MinRSAModulus: -1}}}, ErrInvalidPolicy},
+		{"negative hash output", &Policy{Uses: []UsePolicy{{Use: UseSignedDocument, MinHashOutput: -1}}}, ErrInvalidPolicy},
 		{"unknown class", &Policy{Uses: []UsePolicy{{Use: UseStoredSecret, RequiredClass: Class(9)}}}, ErrInvalidPolicy},
 	} {
 		t.Run(tc.desc, func(t *testing.T) {

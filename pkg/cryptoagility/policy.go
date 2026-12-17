@@ -18,6 +18,8 @@ import (
 	"fmt"
 	"slices"
 	"time"
+
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // ErrInvalidPolicy is returned for a policy whose shape is wrong: a use
@@ -41,6 +43,14 @@ type UsePolicy struct {
 	// MinStrength is the minimum security strength in bits (Strength);
 	// zero means none.
 	MinStrength int `json:"min_strength,omitempty"`
+	// MinRSAModulus is the minimum RSA modulus in bits of a name that
+	// uses an RSA key; zero means none. With no key, an RSA name is
+	// rated at the smallest modulus go-xkms accepts (2048).
+	MinRSAModulus int `json:"min_rsa_modulus,omitempty"`
+	// MinHashOutput is the minimum output size in bits of the hash a
+	// name uses (HashOutput); a name that uses no hash is not limited.
+	// Zero means none.
+	MinHashOutput int `json:"min_hash_output,omitempty"`
 	// RequiredClass is the class every name must have; ClassNone means
 	// any class.
 	RequiredClass Class `json:"required_class,omitempty"`
@@ -57,7 +67,7 @@ type Retirement struct {
 }
 
 // Validate checks that every use is known and listed once, every name is
-// a name of its use's kinds, and strengths and classes are in range. A
+// a name of its use's kinds, and minimums and classes are in range. A
 // nil policy is valid.
 func (p *Policy) Validate() error {
 	if p == nil {
@@ -72,8 +82,8 @@ func (p *Policy) Validate() error {
 			return fmt.Errorf("%w: use %s listed twice", ErrInvalidPolicy, up.Use)
 		}
 		seen[up.Use] = true
-		if up.MinStrength < 0 {
-			return fmt.Errorf("%w: use %s: negative minimum strength", ErrInvalidPolicy, up.Use)
+		if up.MinStrength < 0 || up.MinRSAModulus < 0 || up.MinHashOutput < 0 {
+			return fmt.Errorf("%w: use %s: negative minimum", ErrInvalidPolicy, up.Use)
 		}
 		if up.RequiredClass < ClassNone || up.RequiredClass > ClassHybrid {
 			return fmt.Errorf("%w: use %s: class %s", ErrInvalidPolicy, up.Use, up.RequiredClass)
@@ -106,8 +116,11 @@ func (p *Policy) forUse(u Use) *UsePolicy {
 }
 
 // permits reports whether the use policy lets a name of the kind into new
-// use. A nil use policy permits everything.
-func (up *UsePolicy) permits(kind Kind, name Name) bool {
+// use under the key, nil for a call that names no key. The name's
+// strength is bounded by the key's (keyBits, used when key is not nil)
+// and an RSA name's modulus is the key's. A nil use policy permits
+// everything.
+func (up *UsePolicy) permits(kind Kind, name Name, key *Key, keyBits int) bool {
 	if up == nil {
 		return true
 	}
@@ -121,7 +134,24 @@ func (up *UsePolicy) permits(kind Kind, name Name) bool {
 	}
 	if up.MinStrength > 0 {
 		bits, err := Strength(kind, name)
+		if key != nil {
+			bits = min(bits, keyBits)
+		}
 		if err != nil || bits < up.MinStrength {
+			return false
+		}
+	}
+	if up.MinRSAModulus > 0 && usesRSA(kind, name) {
+		modulus := minRSAModulus
+		if key != nil && key.Algorithm == Name(types.AlgorithmRSA) {
+			modulus = key.Bits
+		}
+		if modulus < up.MinRSAModulus {
+			return false
+		}
+	}
+	if up.MinHashOutput > 0 {
+		if bits, ok := HashOutput(kind, name); ok && bits < up.MinHashOutput {
 			return false
 		}
 	}
@@ -138,12 +168,15 @@ func (up *UsePolicy) permits(kind Kind, name Name) bool {
 // supported names that are names of the use's kinds, filtered by the
 // operator policy, then by the tenant policy, then by the key's own
 // algorithm. supported is what the build and its backends report. key is
-// the set of names the call's key can be used with, or nil for a call
-// that names no key. A nil policy limits nothing. Both policies are
+// the call's key, or nil for a call that names no key: a name outside its
+// Names is not allowed, and the policies' minimums apply to the key's own
+// parameters (Key.Strength, its RSA modulus), not only to the name. A key
+// that cannot be rated is an error wrapping ErrInvalidKey or
+// ErrUnknownAlgorithm. A nil policy limits nothing. Both policies are
 // validated first: an invalid one (a use listed twice, an unknown class)
 // is an error wrapping ErrInvalidPolicy or the name's parse error, never
 // a set computed from part of it.
-func Allowed(use Use, supported Set, operator, tenant *Policy, key Set) (Set, error) {
+func Allowed(use Use, supported Set, operator, tenant *Policy, key *Key) (Set, error) {
 	if _, err := ParseUse(string(use)); err != nil {
 		return nil, err
 	}
@@ -153,6 +186,14 @@ func Allowed(use Use, supported Set, operator, tenant *Policy, key Set) (Set, er
 	if err := tenant.Validate(); err != nil {
 		return nil, fmt.Errorf("tenant policy: %w", err)
 	}
+	var keyBits int
+	if key != nil {
+		bits, err := key.Strength()
+		if err != nil {
+			return nil, err
+		}
+		keyBits = bits
+	}
 	op, tn := operator.forUse(use), tenant.forUse(use)
 	out := make(Set)
 	for name := range supported {
@@ -160,10 +201,10 @@ func Allowed(use Use, supported Set, operator, tenant *Policy, key Set) (Set, er
 		if err != nil {
 			continue
 		}
-		if !op.permits(kind, name) || !tn.permits(kind, name) {
+		if !op.permits(kind, name, key, keyBits) || !tn.permits(kind, name, key, keyBits) {
 			continue
 		}
-		if key != nil && !key.Contains(name) {
+		if key != nil && key.Names != nil && !key.Names.Contains(name) {
 			continue
 		}
 		out[name] = struct{}{}
