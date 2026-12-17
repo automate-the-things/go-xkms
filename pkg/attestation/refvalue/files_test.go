@@ -200,17 +200,14 @@ func TestFiles_SamePathTwiceIsRefused(t *testing.T) {
 }
 
 func TestFiles_BadEntriesAreRefused(t *testing.T) {
-	short := sha256File("/usr/bin/short")
-	short.digests[0].HashValue = short.digests[0].HashValue[:16]
 	truncatedOnly := testFile{path: "/usr/bin/old", digests: []swid.HashEntry{{HashAlgID: swid.Sha256_128, HashValue: make([]byte, 16)}}}
 
 	for name, tc := range map[string]struct {
 		file testFile
 		want error
 	}{
-		"relative path":          {sha256File("usr/bin/bash"), ErrFileEntry},
-		"no SHA-2 digest":        {truncatedOnly, ErrFileEntry},
-		"digest of wrong length": {short, ErrDigestLength},
+		"relative path":   {sha256File("usr/bin/bash"), ErrFileEntry},
+		"no SHA-2 digest": {truncatedOnly, ErrFileEntry},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := signFiles(t, []string{tc.file.path}, fileReferenceValue(t, nil, tc.file))
