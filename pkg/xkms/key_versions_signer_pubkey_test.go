@@ -25,13 +25,13 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
-	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // cloudShapedBackend wraps a real backend and, once hide is set, answers
 // GetKey the way a cloud KMS does -- no private key handle -- while Signer
-// still works. nilKey picks the "nil, nil" answer over an error.
+// still works. nilKey picks the "nil, nil" answer over the composite
+// backend's *ErrPublicKeyExtraction, the error a non-extractable key gives.
 type cloudShapedBackend struct {
 	Backend
 	hide   bool
@@ -45,7 +45,7 @@ func (c *cloudShapedBackend) GetKey(ctx context.Context, attrs *types.KeyAttribu
 	if c.nilKey {
 		return nil, nil
 	}
-	return nil, backend.ErrOperationNotSupported
+	return nil, &ErrPublicKeyExtraction{Algorithm: "ECDSA"}
 }
 
 // TestListKeyVersions_PublicKeyFromSigner is the #3260 regression: a backend
@@ -127,5 +127,5 @@ func TestListKeyVersions_CarriesTheSignatureScheme(t *testing.T) {
 	assert.Empty(t, list().SignatureAlgorithm, "a backend that records no scheme lists none")
 
 	stamped.scheme = x509.SHA256WithRSAPSS
-	assert.Equal(t, "SHA256-RSAPSS", list().SignatureAlgorithm)
+	assert.Equal(t, "SHA256-RSA-PSS", list().SignatureAlgorithm)
 }

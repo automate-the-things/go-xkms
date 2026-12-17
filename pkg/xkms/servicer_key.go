@@ -18,6 +18,7 @@ import (
 	"crypto"
 	"crypto/elliptic"
 	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"maps"
@@ -351,41 +352,21 @@ func (s *XKMSService) appendPagedKeys(ctx context.Context, listed []pagedKey, b 
 
 // publicKeyPEMOf returns attrs' public key, PEM-encoded, or "" when the key
 // has none to report. A symmetric key has no public half, and a backend that
-// cannot hand out a key's handle (or fails to) leaves the response without
-// it rather than failing the whole call; the field is informational on every
-// transport.
+// cannot hand out a key's handle leaves the listing without it rather than
+// failing the whole listing; the field is informational on every transport.
 func publicKeyPEMOf(ctx context.Context, b Backend, attrs *types.KeyAttributes) string {
-	privKey, err := b.GetKey(ctx, attrs)
-	if err != nil || privKey == nil {
-		return ""
-	}
-	pemStr, err := pubKeyPEM(privKey)
+	// versionPublicKey falls back to the backend's signer or decrypter when
+	// GetKey returns no private key, as the cloud KMS backends do for a
+	// non-extractable key, so such a key still lists its public key.
+	pub, err := versionPublicKey(ctx, b, attrs)
 	if err != nil {
 		return ""
 	}
-	return pemStr
-}
-
-// versionPublicKeyPEMOf is publicKeyPEMOf for the version listing, which
-// also reports a version whose backend never hands out its private key. A
-// cloud KMS backend's GetKey returns nothing (or an error) there, but the
-// key's signer still carries the public half: without it such a version
-// listed no public key, and a consumer that publishes listed keys (the
-// Kubernetes token signer's key set) refused it. GetKey and ListKeys keep
-// publicKeyPEMOf, which reports no key when the key lookup fails.
-func versionPublicKeyPEMOf(ctx context.Context, b Backend, attrs *types.KeyAttributes) string {
-	if pemStr := publicKeyPEMOf(ctx, b, attrs); pemStr != "" {
-		return pemStr
-	}
-	signer, err := b.Signer(ctx, attrs)
-	if err != nil || signer == nil {
-		return ""
-	}
-	pemStr, err := pubKeyPEM(signer)
+	der, err := x509.MarshalPKIXPublicKey(pub)
 	if err != nil {
 		return ""
 	}
-	return pemStr
+	return string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
 }
 
 // GetKey retrieves key information for a specific key in a backend.

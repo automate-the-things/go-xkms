@@ -17,7 +17,7 @@ import (
 	"context"
 	"crypto"
 	"crypto/ecdsa"
-	"crypto/sha256"
+	"crypto/sha512"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
@@ -27,6 +27,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport/embedded"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
+	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/signing"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -57,6 +58,11 @@ func newKeySetService(t *testing.T) transport.Client {
 		t.Fatal(err)
 	}
 	svc.SetKeyVersionStore(versions)
+	policies, err := keypolicy.NewStore(testutil.NewMemoryDAOFactory())
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.SetKeyPolicyStore(policies)
 	client, err := embedded.New(svc)
 	if err != nil {
 		t.Fatal(err)
@@ -108,7 +114,7 @@ func TestKeySet_EnabledVersionsOnly(t *testing.T) {
 	rotateKey(t, client, "sa-signer")
 	rotateKey(t, client, "sa-signer")
 
-	set, err := signing.KeySet(ctx, client, "sa-signer")
+	set, err := signing.KeySet(ctx, client, "software", "sa-signer")
 	if err != nil {
 		t.Fatalf("KeySet: %v", err)
 	}
@@ -119,7 +125,7 @@ func TestKeySet_EnabledVersionsOnly(t *testing.T) {
 	if _, err := client.DisableKeyVersion(ctx, &transport.KeyVersionRequest{Backend: "software", KeyID: "sa-signer", Version: 2}); err != nil {
 		t.Fatalf("DisableKeyVersion: %v", err)
 	}
-	set, err = signing.KeySet(ctx, client, "sa-signer")
+	set, err = signing.KeySet(ctx, client, "software", "sa-signer")
 	if err != nil {
 		t.Fatalf("KeySet after disable: %v", err)
 	}
@@ -130,7 +136,7 @@ func TestKeySet_EnabledVersionsOnly(t *testing.T) {
 	if _, err := client.EnableKeyVersion(ctx, &transport.KeyVersionRequest{Backend: "software", KeyID: "sa-signer", Version: 2}); err != nil {
 		t.Fatalf("EnableKeyVersion: %v", err)
 	}
-	set, err = signing.KeySet(ctx, client, "sa-signer")
+	set, err = signing.KeySet(ctx, client, "software", "sa-signer")
 	if err != nil {
 		t.Fatalf("KeySet after enable: %v", err)
 	}
@@ -152,7 +158,7 @@ func TestKeySet_AfterRotation(t *testing.T) {
 	client := newKeySetService(t)
 	generateKey(t, client, "sa-signer", "P-384")
 
-	before, err := signing.KeySet(ctx, client, "sa-signer")
+	before, err := signing.KeySet(ctx, client, "software", "sa-signer")
 	if err != nil {
 		t.Fatalf("KeySet: %v", err)
 	}
@@ -161,7 +167,7 @@ func TestKeySet_AfterRotation(t *testing.T) {
 	}
 
 	rotateKey(t, client, "sa-signer")
-	after, err := signing.KeySet(ctx, client, "sa-signer")
+	after, err := signing.KeySet(ctx, client, "software", "sa-signer")
 	if err != nil {
 		t.Fatalf("KeySet after rotation: %v", err)
 	}
@@ -184,14 +190,144 @@ func TestKeySet_AfterRotation(t *testing.T) {
 		}
 	}
 
-	// The current version's published key verifies what Sign returns.
-	digest := sha256.Sum256([]byte("claims"))
-	signed, err := client.Sign(ctx, &transport.SignRequest{Backend: "software", KeyID: "sa-signer", Data: digest[:], Hash: "SHA-256", DataIsDigest: true})
+	// The published key of the version Sign used, under its advertised
+	// algorithm (ES384: ECDSA P-384 over SHA-384), verifies what Sign
+	// returns.
+	digest := sha512.Sum384([]byte("claims"))
+	signed, err := client.Sign(ctx, &transport.SignRequest{Backend: "software", KeyID: "sa-signer", Data: digest[:], Hash: "SHA-384", DataIsDigest: true})
 	if err != nil {
 		t.Fatalf("Sign: %v", err)
 	}
-	if !ecdsa.VerifyASN1(after.Keys[1].PublicKey.(*ecdsa.PublicKey), digest[:], signed.Signature) {
-		t.Fatal("the current version's published key does not verify the service's signature")
+	var used *signing.PublishedKey
+	for i := range after.Keys {
+		if after.Keys[i].Version == signed.KeyVersion {
+			used = &after.Keys[i]
+		}
+	}
+	if used == nil || used.KeyID != after.Current {
+		t.Fatalf("Sign used version %d, not the published current %q", signed.KeyVersion, after.Current)
+	}
+	if used.Algorithm != "ES384" {
+		t.Fatalf("signing version advertised as %q, want ES384", used.Algorithm)
+	}
+	if !ecdsa.VerifyASN1(used.PublicKey.(*ecdsa.PublicKey), digest[:], signed.Signature) {
+		t.Fatal("the signing version's published key does not verify the service's SHA-384 signature")
+	}
+}
+
+func TestKeySet_RevokedKeyPublishesNoVersion(t *testing.T) {
+	ctx := context.Background()
+	client := newKeySetService(t)
+	generateKey(t, client, "sa-signer", "P-256")
+	rotateKey(t, client, "sa-signer")
+
+	before, err := signing.KeySet(ctx, client, "software", "sa-signer")
+	if err != nil {
+		t.Fatalf("KeySet: %v", err)
+	}
+	if len(before.Keys) != 2 {
+		t.Fatalf("key set %v, want two versions", keyIDs(before))
+	}
+
+	if _, err := client.RevokeKey(ctx, &transport.RevokeKeyRequest{Backend: "software", KeyID: "sa-signer", Reason: "compromised"}); err != nil {
+		t.Fatalf("RevokeKey: %v", err)
+	}
+	// A verifier refreshing its set after the revocation trusts no version
+	// of the key, though each version's own record is still enabled.
+	after, err := signing.KeySet(ctx, client, "software", "sa-signer")
+	if err != nil {
+		t.Fatalf("KeySet after revocation: %v", err)
+	}
+	if len(after.Keys) != 0 || after.Current != "" {
+		t.Fatalf("a revoked key publishes %v (current %q), want none", keyIDs(after), after.Current)
+	}
+	jwks, err := after.JWKS()
+	if err != nil || len(jwks.Keys) != 0 {
+		t.Fatalf("JWKS of a revoked key %+v, err %v; want an empty set", jwks, err)
+	}
+
+	// A listing that does not report the key's status is refused, never
+	// taken as an enabled key.
+	if _, err := signing.KeySet(ctx, statusStripper{client}, "software", "sa-signer"); !errors.Is(err, signing.ErrKeyStatusMissing) {
+		t.Fatalf("err %v, want ErrKeyStatusMissing", err)
+	}
+}
+
+// statusStripper drops the key status from the listing.
+type statusStripper struct {
+	signing.KeyVersionLister
+}
+
+func (p statusStripper) ListKeyVersions(ctx context.Context, req *transport.ListKeyVersionsRequest) (*transport.ListKeyVersionsResponse, error) {
+	resp, err := p.KeyVersionLister.ListKeyVersions(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	resp.KeyStatus = ""
+	return resp, nil
+}
+
+// schemeSetter records a fixed signing scheme on every version of the
+// listing, as a backend whose keys fix their scheme (TPM2, cloud KMS) lists
+// it.
+type schemeSetter struct {
+	signing.KeyVersionLister
+	scheme string
+}
+
+func (p schemeSetter) ListKeyVersions(ctx context.Context, req *transport.ListKeyVersionsRequest) (*transport.ListKeyVersionsResponse, error) {
+	resp, err := p.KeyVersionLister.ListKeyVersions(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	for i := range resp.Versions {
+		resp.Versions[i].SignatureAlgorithm = p.scheme
+	}
+	return resp, nil
+}
+
+func TestKeySet_AlgorithmFollowsTheRecordedScheme(t *testing.T) {
+	ctx := context.Background()
+	client := newKeySetService(t)
+	for _, k := range []struct{ id, algorithm string }{{"rsa", "rsa"}, {"ec", "ecdsa"}, {"ed", "ed25519"}} {
+		if _, err := client.GenerateKey(ctx, &transport.GenerateKeyRequest{
+			KeyID: k.id, Backend: "software", KeyType: "signing", Algorithm: k.algorithm, KeySize: 2048,
+		}); err != nil {
+			t.Fatalf("GenerateKey %s: %v", k.id, err)
+		}
+	}
+	for _, tc := range []struct {
+		key, scheme, want string
+	}{
+		{key: "rsa", scheme: "SHA384-RSA-PSS", want: "PS384"},
+		{key: "rsa", scheme: "SHA256-RSA-PSS", want: "PS256"},
+		{key: "rsa", scheme: "SHA512-RSA", want: "RS512"},
+		{key: "rsa", scheme: "SHA256-RSA", want: "RS256"},
+		{key: "ec", scheme: "ECDSA-SHA256", want: "ES256"},
+		{key: "ed", scheme: "Ed25519", want: "EdDSA"},
+		// A scheme with no JOSE name, or one the key cannot sign with, is
+		// refused rather than published under another name.
+		{key: "rsa", scheme: "SHA1-RSA"},
+		{key: "rsa", scheme: "ECDSA-SHA256"},
+		{key: "ec", scheme: "ECDSA-SHA384"},
+		{key: "ec", scheme: "SHA256-RSA"},
+		{key: "ed", scheme: "ECDSA-SHA256"},
+	} {
+		t.Run(tc.key+"/"+tc.scheme, func(t *testing.T) {
+			set, err := signing.KeySet(ctx, schemeSetter{client, tc.scheme}, "software", tc.key)
+			if tc.want == "" {
+				if !errors.Is(err, signing.ErrKeyAlgorithmUnsupported) {
+					t.Fatalf("err %v, want ErrKeyAlgorithmUnsupported", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("KeySet: %v", err)
+			}
+			if len(set.Keys) != 1 || set.Keys[0].Algorithm != tc.want {
+				t.Fatalf("key set %+v, want one %s key", set.Keys, tc.want)
+			}
+		})
 	}
 }
 
@@ -212,7 +348,7 @@ func TestKeySet_AlgorithmOfEachKeyType(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("GenerateKey: %v", err)
 			}
-			set, err := signing.KeySet(ctx, client, tc.keyID)
+			set, err := signing.KeySet(ctx, client, "software", tc.keyID)
 			if err != nil {
 				t.Fatalf("KeySet: %v", err)
 			}
@@ -254,7 +390,7 @@ func TestKeySet_MissingPublicKeyFails(t *testing.T) {
 	t.Run("version without public key", func(t *testing.T) {
 		generateKey(t, client, "sa-signer", "P-256")
 		rotateKey(t, client, "sa-signer")
-		_, err := signing.KeySet(ctx, pemStripper{KeyVersionLister: client, version: 1}, "sa-signer")
+		_, err := signing.KeySet(ctx, pemStripper{KeyVersionLister: client, version: 1}, "software", "sa-signer")
 		if !errors.Is(err, signing.ErrPublicKeyMissing) {
 			t.Fatalf("err %v, want ErrPublicKeyMissing", err)
 		}
@@ -270,22 +406,22 @@ func TestKeySet_MissingPublicKeyFails(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("GenerateKey: %v", err)
 		}
-		if _, err := signing.KeySet(ctx, client, "aes"); !errors.Is(err, signing.ErrPublicKeyMissing) {
+		if _, err := signing.KeySet(ctx, client, "software", "aes"); !errors.Is(err, signing.ErrPublicKeyMissing) {
 			t.Fatalf("err %v, want ErrPublicKeyMissing", err)
 		}
 	})
 
 	t.Run("unknown key", func(t *testing.T) {
-		if _, err := signing.KeySet(ctx, client, "absent"); err == nil {
+		if _, err := signing.KeySet(ctx, client, "software", "absent"); err == nil {
 			t.Fatal("KeySet of a key that does not exist must fail")
 		}
 	})
 
 	t.Run("arguments", func(t *testing.T) {
-		if _, err := signing.KeySet(ctx, nil, "sa-signer"); !errors.Is(err, signing.ErrKeyVersionListerRequired) {
+		if _, err := signing.KeySet(ctx, nil, "software", "sa-signer"); !errors.Is(err, signing.ErrKeyVersionListerRequired) {
 			t.Fatalf("nil lister: err %v", err)
 		}
-		if _, err := signing.KeySet(ctx, client, ""); !errors.Is(err, signing.ErrKeyIDRequired) {
+		if _, err := signing.KeySet(ctx, client, "software", ""); !errors.Is(err, signing.ErrKeyIDRequired) {
 			t.Fatalf("empty key: err %v", err)
 		}
 	})
@@ -318,30 +454,12 @@ func TestKeySet_UnreadablePublicKeyFails(t *testing.T) {
 		"not PKIX": string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: []byte{1, 2, 3}})),
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := signing.KeySet(ctx, pemReplacer{KeyVersionLister: client, pem: text}, "sa-signer")
+			_, err := signing.KeySet(ctx, pemReplacer{KeyVersionLister: client, pem: text}, "software", "sa-signer")
 			if !errors.Is(err, signing.ErrPublicKeyUnreadable) {
 				t.Fatalf("err %v, want ErrPublicKeyUnreadable", err)
 			}
 		})
 	}
-}
-
-// schemeSetter records scheme as every version's signature scheme, as a
-// backend that binds a key to one scheme would.
-type schemeSetter struct {
-	signing.KeyVersionLister
-	scheme string
-}
-
-func (p schemeSetter) ListKeyVersions(ctx context.Context, req *transport.ListKeyVersionsRequest) (*transport.ListKeyVersionsResponse, error) {
-	resp, err := p.KeyVersionLister.ListKeyVersions(ctx, req)
-	if err != nil {
-		return nil, err
-	}
-	for i := range resp.Versions {
-		resp.Versions[i].SignatureAlgorithm = p.scheme
-	}
-	return resp, nil
 }
 
 // TestKeySet_AlgorithmFollowsTheSignatureScheme is the #3260 regression: an
@@ -361,20 +479,22 @@ func TestKeySet_AlgorithmFollowsTheSignatureScheme(t *testing.T) {
 		key, scheme, want string
 		err               error
 	}{
-		{key: "rsa", scheme: "SHA256-RSAPSS", want: "PS256"},
-		{key: "rsa", scheme: "SHA512-RSAPSS", want: "PS512"},
+		{key: "rsa", scheme: "SHA256-RSA-PSS", want: "PS256"},
+		{key: "rsa", scheme: "SHA512-RSA-PSS", want: "PS512"},
 		{key: "rsa", scheme: "SHA256-RSA", want: "RS256"},
 		{key: "rsa", scheme: "SHA384-RSA", want: "RS384"},
 		{key: "ec384", scheme: "ECDSA-SHA384", want: "ES384"},
-		{key: "ec384", scheme: "ECDSA-SHA256", want: "ES384"},
-		{key: "ec384", scheme: "SHA256-RSAPSS", err: signing.ErrSignatureSchemeMismatch},
+		// JOSE binds each ES* name to one curve, so a P-384 key bound to
+		// ECDSA-SHA256 has no JOSE name it signs under.
+		{key: "ec384", scheme: "ECDSA-SHA256", err: signing.ErrSignatureSchemeMismatch},
+		{key: "ec384", scheme: "SHA256-RSA-PSS", err: signing.ErrSignatureSchemeMismatch},
 		{key: "rsa", scheme: "ECDSA-SHA256", err: signing.ErrSignatureSchemeMismatch},
 		{key: "rsa", scheme: "Ed25519", err: signing.ErrSignatureSchemeMismatch},
 		{key: "rsa", scheme: "SHA1-RSA", err: signing.ErrKeyAlgorithmUnsupported},
 		{key: "rsa", scheme: "bogus", err: signing.ErrKeyAlgorithmUnsupported},
 	} {
 		t.Run(tc.key+" "+tc.scheme, func(t *testing.T) {
-			set, err := signing.KeySet(ctx, schemeSetter{KeyVersionLister: client, scheme: tc.scheme}, tc.key)
+			set, err := signing.KeySet(ctx, schemeSetter{KeyVersionLister: client, scheme: tc.scheme}, "software", tc.key)
 			if tc.err != nil {
 				if !errors.Is(err, tc.err) {
 					t.Fatalf("err %v, want %v", err, tc.err)
@@ -397,7 +517,7 @@ func TestKeySet_JWKSRoundTrip(t *testing.T) {
 	generateKey(t, client, "sa-signer", "P-521")
 	rotateKey(t, client, "sa-signer")
 
-	set, err := signing.KeySet(ctx, client, "sa-signer")
+	set, err := signing.KeySet(ctx, client, "software", "sa-signer")
 	if err != nil {
 		t.Fatalf("KeySet: %v", err)
 	}

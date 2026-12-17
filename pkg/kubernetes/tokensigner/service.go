@@ -246,9 +246,21 @@ func (s *Service) Metadata(context.Context, *externaljwtv1.MetadataRequest) (*ex
 	return &externaljwtv1.MetadataResponse{MaxTokenExpirationSeconds: int64(s.lifetime / time.Second)}, nil
 }
 
-// keySet reads the enabled versions of the key.
+// keySet reads the enabled versions of the key. signing.KeySet names the
+// backend it lists, so an empty Config.Backend is first resolved to the
+// service's default through a listing that names none.
 func (s *Service) keySet(ctx context.Context) (*signing.PublicKeySet, error) {
-	set, err := signing.KeySet(ctx, backendLister{client: s.client, backend: s.backend}, s.keyID)
+	backend := s.backend
+	if backend == "" {
+		listed, err := s.client.ListKeyVersions(ctx, &transport.ListKeyVersionsRequest{KeyID: s.keyID})
+		if err != nil {
+			return nil, withCode(codes.Unavailable, err)
+		}
+		if backend = listed.Backend; backend == "" {
+			return nil, withCode(codes.Unavailable, fmt.Errorf("key %s: listing names no backend: %w", s.keyID, signing.ErrBackendRequired))
+		}
+	}
+	set, err := signing.KeySet(ctx, s.client, backend, s.keyID)
 	if err != nil {
 		return nil, withCode(codes.Unavailable, err)
 	}
@@ -263,17 +275,4 @@ func current(set *signing.PublicKeySet) (signing.PublishedKey, error) {
 		}
 	}
 	return signing.PublishedKey{}, &Error{Code: codes.FailedPrecondition, Err: fmt.Errorf("%w: %s", ErrNoCurrentVersion, set.Key)}
-}
-
-// backendLister lists the versions on the configured backend.
-type backendLister struct {
-	client  Client
-	backend string
-}
-
-func (l backendLister) ListKeyVersions(ctx context.Context, req *transport.ListKeyVersionsRequest) (*transport.ListKeyVersionsResponse, error) {
-	if req.Backend == "" {
-		req.Backend = l.backend
-	}
-	return l.client.ListKeyVersions(ctx, req)
 }

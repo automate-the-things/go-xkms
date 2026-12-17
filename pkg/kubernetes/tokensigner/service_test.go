@@ -424,7 +424,7 @@ func (p pssLister) ListKeyVersions(ctx context.Context, req *transport.ListKeyVe
 		return nil, err
 	}
 	for i := range resp.Versions {
-		resp.Versions[i].SignatureAlgorithm = "SHA256-RSAPSS"
+		resp.Versions[i].SignatureAlgorithm = "SHA256-RSA-PSS"
 	}
 	return resp, nil
 }
