@@ -3015,10 +3015,12 @@ func (t *Transport) Algorithms(ctx context.Context) (*transport.AlgorithmsRespon
 		return nil, err
 	}
 
-	return &transport.AlgorithmsResponse{
+	out := &transport.AlgorithmsResponse{
 		Signing:          pbAlgorithmInfosToTransport(resp.GetSigning()),
 		KeyEncapsulation: pbAlgorithmInfosToTransport(resp.GetKeyEncapsulation()),
-	}, nil
+	}
+	pbconv.AlgorithmListsFromProto(resp, out)
+	return out, nil
 }
 
 // pbAlgorithmInfosToTransport converts proto algorithm entries to their

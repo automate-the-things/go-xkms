@@ -262,7 +262,6 @@ func (s *Server) AuthenticationMiddleware() func(http.Handler) http.Handler {
 	}
 }
 
-
 // optionalIdentity serves a public route with the caller's identity when
 // the request authenticates, and without one when it does not: the route
 // answers both, an authenticated caller with more (the algorithm discovery
