@@ -123,23 +123,23 @@ func TestManager_StateFilesHoldNoPlaintextTPMStructure(t *testing.T) {
 	runPlainSWTPM(t, plainDir)
 	require.True(t, holdsPlaintext(stateFiles(t, plainDir)), "control: unencrypted state must show the marker")
 
-	m, stateDir := newStateManager(t, &fixedKeys{keys: map[string][]byte{"acme": key(1)}})
-	ctx := context.Background()
-	require.NoError(t, m.Start(ctx, "acme"))
-	tpm, err := m.Transport("acme")
+	m, stateDir := newStateManager(t, &fixedKeys{keys: map[string][]byte{InstanceID("acme"): key(1)}})
+	require.NoError(t, startNamed(t, m, "acme"))
+	tpm, err := m.InstanceTransport("acme")
 	require.NoError(t, err)
 	defineNV(t, tpm, plaintextMarker)
 	require.NoError(t, tpm.Close())
-	require.NoError(t, m.Stop("acme"))
+	require.NoError(t, m.StopInstance("acme"))
 
-	files := stateFiles(t, filepath.Join(stateDir, "acme"))
+	dir := filepath.Join(stateDir, instancesDir, "acme")
+	files := stateFiles(t, dir)
 	assert.False(t, holdsPlaintext(files), "a vTPM's state file holds its NV contents in plaintext")
 	plain := stateFiles(t, plainDir)
 	for name, data := range files {
 		if p, ok := plain[name]; ok && len(p) >= 16 {
 			assert.False(t, bytes.HasPrefix(data, p[:16]), "%s starts with the plaintext state's header", name)
 		}
-		info, err := os.Stat(filepath.Join(stateDir, "acme", name))
+		info, err := os.Stat(filepath.Join(dir, name))
 		require.NoError(t, err)
 		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm(), "%s", name)
 	}
@@ -1043,23 +1043,43 @@ func TestFileGenerations_SaveIsDurableAndLeavesTheOldRecordOnFailure(t *testing.
 }
 
 func TestManager_StartRefusesAnInstanceWhoseRestartFailed(t *testing.T) {
-	keys := &fixedKeys{keys: map[string][]byte{"acme": key(1)}}
+	keys := &fixedKeys{keys: map[string][]byte{InstanceID("acme"): key(1)}}
 	m, _ := newStateManager(t, keys)
-	ctx := context.Background()
-	require.NoError(t, m.Start(ctx, "acme"))
+	require.NoError(t, startNamed(t, m, "acme"))
 	keys.mu.Lock()
 	keys.err = errors.New("unseal refused")
 	keys.mu.Unlock()
-	proc, err := os.FindProcess(m.Status("acme").PID)
+	proc, err := os.FindProcess(m.InstanceStatus("acme").PID)
 	require.NoError(t, err)
 	require.NoError(t, proc.Signal(syscall.SIGKILL))
 
 	var keyErr *StateKeyError
 	require.Eventually(t, func() bool {
-		return errors.As(m.Start(ctx, "acme"), &keyErr)
+		return errors.As(startNamed(t, m, "acme"), &keyErr)
 	}, readyTimeout, readyPoll, "a start over a failed restart reports the failure")
-	assert.ErrorIs(t, m.Start(ctx, "acme"), ErrNotRunning)
-	require.NoError(t, m.Stop("acme"))
+	assert.ErrorIs(t, startNamed(t, m, "acme"), ErrNotRunning)
+	require.NoError(t, m.StopInstance("acme"))
+}
+
+// TestManager_StateKeyIsClearedOnceSwtpmHasIt proves the Manager keeps no
+// unsealed state key in its memory after a start: every key the provider
+// handed out is zero once the vTPMs run.
+func TestManager_StateKeyIsClearedOnceSwtpmHasIt(t *testing.T) {
+	keys := &fixedKeys{keys: map[string][]byte{InstanceID("a"): key(1), "acme": key(2)}}
+	m, _ := newStateManager(t, keys)
+	require.NoError(t, startNamed(t, m, "a"))
+	require.NoError(t, m.Start(context.Background(), "acme"))
+
+	keys.mu.Lock()
+	issued := keys.issued
+	keys.mu.Unlock()
+	require.Len(t, issued, 2)
+	for _, k := range issued {
+		assert.Equal(t, make([]byte, StateKeySize), k, "an unsealed key is left in memory")
+	}
+	require.NoError(t, m.StopInstance("a"))
+	require.NoError(t, startNamed(t, m, "a"), "the provider's own key is untouched")
+	require.NoError(t, m.StopInstance("a"))
 }
 
 func TestManager_TenantMethodsRefuseNamedInstanceIDs(t *testing.T) {
