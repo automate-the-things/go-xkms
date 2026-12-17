@@ -263,7 +263,20 @@ const (
 
 	// SigEd25519 is Ed25519 (pure EdDSA, no pre-hashing).
 	SigEd25519 SignatureAlgorithmName = "Ed25519"
+
+	// SigUnsupported names UnsupportedSignatureAlgorithm. It is in no
+	// algorithm registry, so a key reported with it is refused wherever a
+	// scheme is looked up.
+	SigUnsupported SignatureAlgorithmName = "unsupported"
 )
+
+// UnsupportedSignatureAlgorithm is reported for a key whose signature scheme
+// is fixed by its backend but cannot be used here: the scheme has no x509
+// name (raw PKCS#1, for example), or the version that would sign cannot be
+// read (destroyed, or its public key unreadable). It differs from
+// x509.UnknownSignatureAlgorithm, which means the scheme is chosen per
+// operation; a caller must refuse such a key, never default its scheme.
+const UnsupportedSignatureAlgorithm x509.SignatureAlgorithm = -1
 
 // String returns the string representation.
 func (s SignatureAlgorithmName) String() string {

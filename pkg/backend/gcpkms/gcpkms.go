@@ -1312,15 +1312,15 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 		// v1.5 or PSS) and hash. It is the algorithm of the exact version
 		// Signer pins, read from that version's public key: the template
 		// names only what a future version gets, and the active version may
-		// use another padding. A pinned version that cannot be read fails
-		// the listing: the scheme of a fixed-scheme key is never guessed
-		// from the primary or the template, and never left empty.
+		// use another padding. Every GCP signing key fixes its scheme, so it
+		// is never guessed from the primary or the template, and never left
+		// empty (empty means "chosen per operation"). A key whose pinned
+		// version cannot be read (destroyed, or its public key unreadable),
+		// or whose scheme x509 has no name for, is listed as
+		// types.UnsupportedSignatureAlgorithm: callers refuse that key, and
+		// the rest of the ring stays usable.
 		if key.Purpose == kmspb.CryptoKey_ASYMMETRIC_SIGN {
-			alg, err := b.pinnedSignatureAlgorithm(ctx, keyID)
-			if err != nil {
-				return nil, &errs.Wrapped{Msg: "failed to read the signature algorithm of key " + keyID, Err: err}
-			}
-			attrs.SignatureAlgorithm = alg
+			attrs.SignatureAlgorithm = b.pinnedSignatureAlgorithm(ctx, keyID)
 		} else if key.Primary != nil {
 			attrs.SignatureAlgorithm = signatureAlgorithm(key.Primary.Algorithm)
 		}
@@ -1545,21 +1545,25 @@ func (b *Backend) resolvePrimaryVersionName(ctx context.Context, keyID string) (
 }
 
 // pinnedSignatureAlgorithm returns the signature algorithm of the version
-// Signer pins for keyID, read from that version's public key. It returns the
-// error when the version cannot be resolved or its public key read.
-func (b *Backend) pinnedSignatureAlgorithm(ctx context.Context, keyID string) (x509.SignatureAlgorithm, error) {
+// Signer pins for the signing key keyID, read from that version's public
+// key. It returns types.UnsupportedSignatureAlgorithm when the version
+// cannot be resolved, its public key cannot be read, or its algorithm has
+// no x509 name: the failure is confined to this key, and the key is never
+// reported as one whose scheme is chosen per operation.
+func (b *Backend) pinnedSignatureAlgorithm(ctx context.Context, keyID string) x509.SignatureAlgorithm {
 	versionName, err := b.resolvePrimaryVersionName(ctx, keyID)
 	if err != nil {
-		return x509.UnknownSignatureAlgorithm, err
+		return types.UnsupportedSignatureAlgorithm
 	}
 	pub, err := b.client.GetPublicKey(ctx, &kmspb.GetPublicKeyRequest{Name: versionName})
-	if err != nil {
-		return x509.UnknownSignatureAlgorithm, err
+	if err != nil || pub == nil {
+		return types.UnsupportedSignatureAlgorithm
 	}
-	if pub == nil {
-		return x509.UnknownSignatureAlgorithm, fmt.Errorf("gcpkms: no public key for %s", versionName)
+	alg := signatureAlgorithm(pub.Algorithm)
+	if alg == x509.UnknownSignatureAlgorithm {
+		return types.UnsupportedSignatureAlgorithm
 	}
-	return signatureAlgorithm(pub.Algorithm), nil
+	return alg
 }
 
 // initialVersionStates are the states a newly created key's first version
