@@ -341,9 +341,11 @@ func TestFiles_TwoOSEnvironmentsAreRefused(t *testing.T) {
 		t.Fatalf("Folders of one environment: %v", err)
 	}
 	for name, change := range map[string]func(*comid.ReferenceValue){
-		"model":    func(rv *comid.ReferenceValue) { rv.Environment.Class.SetModel("Other OS") },
-		"class id": func(rv *comid.ReferenceValue) { rv.Environment.Class.ClassID = comid.NewClassOID("1.3.6.1.4.1.29377.200.2").ClassID },
-		"index":    func(rv *comid.ReferenceValue) { rv.Environment.Class.SetIndex(1) },
+		"model": func(rv *comid.ReferenceValue) { rv.Environment.Class.SetModel("Other OS") },
+		"class id": func(rv *comid.ReferenceValue) {
+			rv.Environment.Class.ClassID = comid.NewClassOID("1.3.6.1.4.1.29377.200.2").ClassID
+		},
+		"index": func(rv *comid.ReferenceValue) { rv.Environment.Class.SetIndex(1) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			other := fileReferenceValue(t, nil, folder)
