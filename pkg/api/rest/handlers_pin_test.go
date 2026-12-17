@@ -73,7 +73,7 @@ func handlerOverPINManager(pm qrdbsdk.PINBackend) *HandlerContext {
 func TestSetSOPINHandler_Success(t *testing.T) {
 	h := handlerOverPINManager(&mockPINManager{})
 
-	req := httptest.NewRequest(http.MethodPost, "/v1/pin/so-pin",
+	req := systemCallerRequest(http.MethodPost, "/v1/pin/so-pin",
 		strings.NewReader(`{"current_so_pin":"","new_so_pin":"123456"}`))
 	w := httptest.NewRecorder()
 
@@ -121,7 +121,7 @@ func TestSetSOPINHandler_MissingNewSOPIN(t *testing.T) {
 func TestSetSOPINHandler_PINError(t *testing.T) {
 	h := handlerOverPINManager(&mockPINManager{setSOPINErr: qrdbsdk.ErrPINTooShort})
 
-	req := httptest.NewRequest(http.MethodPost, "/v1/pin/so-pin",
+	req := systemCallerRequest(http.MethodPost, "/v1/pin/so-pin",
 		strings.NewReader(`{"new_so_pin":"123456"}`))
 	w := httptest.NewRecorder()
 
@@ -135,7 +135,7 @@ func TestSetSOPINHandler_PINError(t *testing.T) {
 func TestSetUserPINHandler_Success(t *testing.T) {
 	h := handlerOverPINManager(&mockPINManager{})
 
-	req := httptest.NewRequest(http.MethodPost, "/v1/pin/user-pin",
+	req := systemCallerRequest(http.MethodPost, "/v1/pin/user-pin",
 		strings.NewReader(`{"so_pin":"654321","new_user_pin":"123456"}`))
 	w := httptest.NewRecorder()
 
@@ -209,7 +209,7 @@ func TestSetUserPINHandler_Error(t *testing.T) {
 func TestChangeSOPINHandler_Success(t *testing.T) {
 	h := handlerOverPINManager(&mockPINManager{})
 
-	req := httptest.NewRequest(http.MethodPost, "/v1/pin/so-pin/change",
+	req := systemCallerRequest(http.MethodPost, "/v1/pin/so-pin/change",
 		strings.NewReader(`{"current_so_pin":"old123","new_so_pin":"new123"}`))
 	w := httptest.NewRecorder()
 
@@ -283,7 +283,7 @@ func TestChangeSOPINHandler_Error(t *testing.T) {
 func TestChangeUserPINHandler_Success(t *testing.T) {
 	h := handlerOverPINManager(&mockPINManager{})
 
-	req := httptest.NewRequest(http.MethodPost, "/v1/pin/user-pin/change",
+	req := systemCallerRequest(http.MethodPost, "/v1/pin/user-pin/change",
 		strings.NewReader(`{"current_user_pin":"old123","new_user_pin":"new123"}`))
 	w := httptest.NewRecorder()
 
@@ -343,7 +343,7 @@ func TestChangeUserPINHandler_MissingNewPIN(t *testing.T) {
 func TestChangeUserPINHandler_Error(t *testing.T) {
 	h := handlerOverPINManager(&mockPINManager{changeUserErr: qrdbsdk.ErrPINLocked})
 
-	req := httptest.NewRequest(http.MethodPost, "/v1/pin/user-pin/change",
+	req := systemCallerRequest(http.MethodPost, "/v1/pin/user-pin/change",
 		strings.NewReader(`{"current_user_pin":"old123","new_user_pin":"new123"}`))
 	w := httptest.NewRecorder()
 
@@ -357,7 +357,7 @@ func TestChangeUserPINHandler_Error(t *testing.T) {
 func TestVerifySOPINHandler_Success(t *testing.T) {
 	h := handlerOverPINManager(&mockPINManager{})
 
-	req := httptest.NewRequest(http.MethodPost, "/v1/pin/so-pin/verify",
+	req := systemCallerRequest(http.MethodPost, "/v1/pin/so-pin/verify",
 		strings.NewReader(`{"pin":"123456"}`))
 	w := httptest.NewRecorder()
 
@@ -405,7 +405,7 @@ func TestVerifySOPINHandler_MissingPIN(t *testing.T) {
 func TestVerifySOPINHandler_InvalidPIN(t *testing.T) {
 	h := handlerOverPINManager(&mockPINManager{verifySOPINErr: qrdbsdk.ErrPINInvalid})
 
-	req := httptest.NewRequest(http.MethodPost, "/v1/pin/so-pin/verify",
+	req := systemCallerRequest(http.MethodPost, "/v1/pin/so-pin/verify",
 		strings.NewReader(`{"pin":"wrong1"}`))
 	w := httptest.NewRecorder()
 
@@ -422,7 +422,7 @@ func TestVerifySOPINHandler_InvalidPIN(t *testing.T) {
 func TestVerifyUserPINHandler_Success(t *testing.T) {
 	h := handlerOverPINManager(&mockPINManager{})
 
-	req := httptest.NewRequest(http.MethodPost, "/v1/pin/user-pin/verify",
+	req := systemCallerRequest(http.MethodPost, "/v1/pin/user-pin/verify",
 		strings.NewReader(`{"pin":"123456"}`))
 	w := httptest.NewRecorder()
 
@@ -470,7 +470,7 @@ func TestVerifyUserPINHandler_MissingPIN(t *testing.T) {
 func TestVerifyUserPINHandler_Error(t *testing.T) {
 	h := handlerOverPINManager(&mockPINManager{verifyUserErr: qrdbsdk.ErrPINNotSet})
 
-	req := httptest.NewRequest(http.MethodPost, "/v1/pin/user-pin/verify",
+	req := systemCallerRequest(http.MethodPost, "/v1/pin/user-pin/verify",
 		strings.NewReader(`{"pin":"123456"}`))
 	w := httptest.NewRecorder()
 
@@ -490,7 +490,7 @@ func TestGetLockoutStatusHandler_Success(t *testing.T) {
 		},
 	})
 
-	req := httptest.NewRequest(http.MethodGet, "/v1/pin/lockout", nil)
+	req := systemCallerRequest(http.MethodGet, "/v1/pin/lockout", nil)
 	w := httptest.NewRecorder()
 
 	h.GetLockoutStatusHandler(w, req)
@@ -519,7 +519,7 @@ func TestGetLockoutStatusHandler_NilManager(t *testing.T) {
 func TestResetLockoutHandler_Success(t *testing.T) {
 	h := handlerOverPINManager(&mockPINManager{})
 
-	req := httptest.NewRequest(http.MethodPost, "/v1/pin/lockout/reset",
+	req := systemCallerRequest(http.MethodPost, "/v1/pin/lockout/reset",
 		strings.NewReader(`{"so_pin":"123456"}`))
 	w := httptest.NewRecorder()
 

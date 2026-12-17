@@ -15,6 +15,9 @@ package rest
 
 import (
 	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
@@ -29,4 +32,12 @@ func systemCallerCtx() context.Context {
 	return auth.WithIdentity(context.Background(), &auth.Identity{
 		Subject: "system@test", TenantID: qrdbsdk.SystemTenantID,
 	})
+}
+
+// systemCallerRequest returns an httptest request whose context carries the
+// system-tenant identity of systemCallerCtx, as the authentication
+// middleware binds for a platform caller; a handler test that calls the
+// service as the platform builds its request with it.
+func systemCallerRequest(method, target string, body io.Reader) *http.Request {
+	return httptest.NewRequest(method, target, body).WithContext(systemCallerCtx())
 }
