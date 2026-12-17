@@ -276,7 +276,6 @@ func TestHTTP01TokenFile_RemoveAfterWebrootSwitch(t *testing.T) {
 	require.NoError(t, err, "cleanup must not remove a file in the switched-in webroot")
 }
 
-
 // TestSetupHTTP01Challenge_CleanupAfterWebrootSwitch drives the public
 // webroot lifecycle: the webroot symlink switches between setup and cleanup,
 // and cleanup removes the file setup created, not the same-named file in the
