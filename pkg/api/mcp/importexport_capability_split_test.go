@@ -217,7 +217,7 @@ func mcpRPC(t *testing.T, method string, params any) *JSONRPCRequest {
 // pre-fix undifferentiated refusal that also demanded the export half.
 func TestMCP_ImportOnlyBackend_ImportsThroughEveryMethod(t *testing.T) {
 	server := setupCapabilitySplitServer(t, "import-only", newMCPImportOnlyProvider(t))
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	paramsResult, err := server.handleGetImportParameters(ctx, mcpRPC(t, "xkms.getImportParameters", GetImportParametersParams{
 		KeyID: "mcp-import-only-key", Backend: "import-only", Algorithm: "RSAES_OAEP_SHA_256", KeyType: "symmetric", KeySize: 256,

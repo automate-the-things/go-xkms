@@ -215,7 +215,7 @@ func TestHandler_GenerateKey(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleGenerateKey(context.Background(), req)
+		result, err := server.handleGenerateKey(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		genResult, ok := result.(GenerateKeyResult)
@@ -241,7 +241,7 @@ func TestHandler_GenerateKey(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleGenerateKey(context.Background(), req)
+		result, err := server.handleGenerateKey(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		genResult, ok := result.(GenerateKeyResult)
@@ -265,7 +265,7 @@ func TestHandler_GenerateKey(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleGenerateKey(context.Background(), req)
+		result, err := server.handleGenerateKey(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		genResult, ok := result.(GenerateKeyResult)
@@ -288,7 +288,7 @@ func TestHandler_GenerateKey(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleGenerateKey(context.Background(), req)
+		_, err := server.handleGenerateKey(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "key_id is required")
 	})
@@ -301,7 +301,7 @@ func TestHandler_GenerateKey(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleGenerateKey(context.Background(), req)
+		_, err := server.handleGenerateKey(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid params")
 	})
@@ -321,7 +321,7 @@ func TestHandler_GenerateKey(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleGenerateKey(context.Background(), req)
+		_, err := server.handleGenerateKey(systemCallerCtx(), req)
 		require.Error(t, err)
 		// An unregistered backend is now refused in the service layer's
 		// vocabulary. The local gate this replaces went through
@@ -347,7 +347,7 @@ func TestHandler_GenerateKey(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleGenerateKey(context.Background(), req)
+		_, err := server.handleGenerateKey(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "unsupported key algorithm")
 	})
@@ -367,7 +367,7 @@ func TestHandler_GenerateKey(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleGenerateKey(context.Background(), req)
+		result, err := server.handleGenerateKey(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		genResult, ok := result.(GenerateKeyResult)
@@ -390,7 +390,7 @@ func TestHandler_GenerateKey(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleGenerateKey(context.Background(), req)
+		result, err := server.handleGenerateKey(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		genResult, ok := result.(GenerateKeyResult)
@@ -414,7 +414,7 @@ func TestHandler_GenerateKey(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleGenerateKey(context.Background(), req)
+		_, err := server.handleGenerateKey(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid curve")
 	})
@@ -434,7 +434,7 @@ func TestHandler_GetKey(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 
 	t.Run("gets existing key", func(t *testing.T) {
@@ -451,7 +451,7 @@ func TestHandler_GetKey(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleGetKey(context.Background(), req)
+		result, err := server.handleGetKey(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		getResult, ok := result.(GetKeyResult)
@@ -471,7 +471,7 @@ func TestHandler_GetKey(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleGetKey(context.Background(), req)
+		_, err := server.handleGetKey(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "key_id is required")
 	})
@@ -484,7 +484,7 @@ func TestHandler_GetKey(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleGetKey(context.Background(), req)
+		_, err := server.handleGetKey(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid params")
 	})
@@ -503,7 +503,7 @@ func TestHandler_GetKey(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleGetKey(context.Background(), req)
+		_, err := server.handleGetKey(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "key not found")
 	})
@@ -523,7 +523,7 @@ func TestHandler_DeleteKey(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 	withKeyPolicyStore(t)
 
@@ -541,7 +541,7 @@ func TestHandler_DeleteKey(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleDeleteKey(context.Background(), req)
+		result, err := server.handleDeleteKey(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		deleteResult, ok := result.(map[string]interface{})
@@ -560,7 +560,7 @@ func TestHandler_DeleteKey(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleDeleteKey(context.Background(), req)
+		_, err := server.handleDeleteKey(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "key_id is required")
 	})
@@ -573,7 +573,7 @@ func TestHandler_DeleteKey(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleDeleteKey(context.Background(), req)
+		_, err := server.handleDeleteKey(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid params")
 	})
@@ -588,7 +588,7 @@ func TestHandler_DeleteKey(t *testing.T) {
 		}
 		genParamsJSON, _ := json.Marshal(genParams)
 		genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-		_, err := server.handleGenerateKey(context.Background(), genReq)
+		_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 		require.NoError(t, err)
 
 		params := DeleteKeyParams{
@@ -604,7 +604,7 @@ func TestHandler_DeleteKey(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleDeleteKey(context.Background(), req)
+		result, err := server.handleDeleteKey(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		deleteResult, ok := result.(map[string]interface{})
@@ -623,7 +623,7 @@ func TestHandler_ListKeys(t *testing.T) {
 		genParams := GenerateKeyParams{KeyID: keyID, Backend: "software", KeyType: "rsa", Algorithm: "rsa", KeySize: 2048}
 		genParamsJSON, _ := json.Marshal(genParams)
 		genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-		_, err := server.handleGenerateKey(context.Background(), genReq)
+		_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 		require.NoError(t, err)
 	}
 
@@ -634,7 +634,7 @@ func TestHandler_ListKeys(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleListKeys(context.Background(), req)
+		result, err := server.handleListKeys(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		listResult, ok := result.(ListKeysResult)
@@ -657,7 +657,7 @@ func TestHandler_Sign(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 
 	t.Run("signs data successfully", func(t *testing.T) {
@@ -676,7 +676,7 @@ func TestHandler_Sign(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleSign(context.Background(), req)
+		result, err := server.handleSign(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		signResult, ok := result.(SignResult)
@@ -699,7 +699,7 @@ func TestHandler_Sign(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleSign(context.Background(), req)
+		_, err := server.handleSign(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "key_id is required")
 	})
@@ -712,7 +712,7 @@ func TestHandler_Sign(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleSign(context.Background(), req)
+		_, err := server.handleSign(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid params")
 	})
@@ -733,7 +733,7 @@ func TestHandler_Sign(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleSign(context.Background(), req)
+		_, err := server.handleSign(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "unsupported hash algorithm")
 	})
@@ -753,7 +753,7 @@ func TestHandler_Verify(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 
 	// Sign data
@@ -765,7 +765,7 @@ func TestHandler_Verify(t *testing.T) {
 	}
 	signParamsJSON, _ := json.Marshal(signParams)
 	signReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.sign", Params: signParamsJSON, ID: 1}
-	signResult, err := server.handleSign(context.Background(), signReq)
+	signResult, err := server.handleSign(systemCallerCtx(), signReq)
 	require.NoError(t, err)
 
 	signature := signResult.(SignResult).Signature
@@ -787,7 +787,7 @@ func TestHandler_Verify(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleVerify(context.Background(), req)
+		result, err := server.handleVerify(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		verifyResult, ok := result.(VerifyResult)
@@ -811,7 +811,7 @@ func TestHandler_Verify(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleVerify(context.Background(), req)
+		_, err := server.handleVerify(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "key_id is required")
 	})
@@ -824,7 +824,7 @@ func TestHandler_Verify(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleVerify(context.Background(), req)
+		_, err := server.handleVerify(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid params")
 	})
@@ -853,7 +853,7 @@ func TestHandler_Verify(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleVerify(context.Background(), req)
+		result, err := server.handleVerify(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		verifyResult, ok := result.(VerifyResult)
@@ -878,7 +878,7 @@ func TestHandler_Verify(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleVerify(context.Background(), req)
+		_, err := server.handleVerify(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "unsupported hash algorithm")
 	})
@@ -898,7 +898,7 @@ func TestHandler_RotateKey(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	initialResult, err := server.handleGenerateKey(context.Background(), genReq)
+	initialResult, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 	initialPEM := initialResult.(GenerateKeyResult).PublicKeyPEM
 
@@ -916,7 +916,7 @@ func TestHandler_RotateKey(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleRotateKey(context.Background(), req)
+		result, err := server.handleRotateKey(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		rotateResult, ok := result.(RotateKeyResult)
@@ -938,7 +938,7 @@ func TestHandler_RotateKey(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleRotateKey(context.Background(), req)
+		_, err := server.handleRotateKey(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "key_id is required")
 	})
@@ -951,7 +951,7 @@ func TestHandler_RotateKey(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleRotateKey(context.Background(), req)
+		_, err := server.handleRotateKey(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid params")
 	})
@@ -970,7 +970,7 @@ func TestHandler_RotateKey(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleRotateKey(context.Background(), req)
+		_, err := server.handleRotateKey(systemCallerCtx(), req)
 		require.Error(t, err)
 		// An unregistered backend is now refused in the service layer's
 		// vocabulary. The local gate this replaces went through
@@ -996,7 +996,7 @@ func TestHandler_Certificates(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 
 	// Create a self-signed certificate for testing
@@ -1034,7 +1034,7 @@ func TestHandler_Certificates(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleSaveCert(context.Background(), req)
+		result, err := server.handleSaveCert(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		saveResult, ok := result.(map[string]interface{})
@@ -1053,7 +1053,7 @@ func TestHandler_Certificates(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleSaveCert(context.Background(), req)
+		_, err := server.handleSaveCert(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "key_id is required")
 	})
@@ -1069,7 +1069,7 @@ func TestHandler_Certificates(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleSaveCert(context.Background(), req)
+		_, err := server.handleSaveCert(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "cert_pem is required")
 	})
@@ -1088,7 +1088,7 @@ func TestHandler_Certificates(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleSaveCert(context.Background(), req)
+		_, err := server.handleSaveCert(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.ErrorIs(t, err, xkms.ErrInvalidEncodingPEM)
 	})
@@ -1101,7 +1101,7 @@ func TestHandler_Certificates(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleSaveCert(context.Background(), req)
+		_, err := server.handleSaveCert(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid params")
 	})
@@ -1117,7 +1117,7 @@ func TestHandler_Certificates(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleGetCert(context.Background(), req)
+		result, err := server.handleGetCert(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		getCertResult, ok := result.(GetCertResult)
@@ -1137,7 +1137,7 @@ func TestHandler_Certificates(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleGetCert(context.Background(), req)
+		_, err := server.handleGetCert(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "key_id is required")
 	})
@@ -1150,7 +1150,7 @@ func TestHandler_Certificates(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleGetCert(context.Background(), req)
+		_, err := server.handleGetCert(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid params")
 	})
@@ -1166,7 +1166,7 @@ func TestHandler_Certificates(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleCertExists(context.Background(), req)
+		result, err := server.handleCertExists(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		existsResult, ok := result.(CertExistsResult)
@@ -1185,7 +1185,7 @@ func TestHandler_Certificates(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleCertExists(context.Background(), req)
+		_, err := server.handleCertExists(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "key_id is required")
 	})
@@ -1198,7 +1198,7 @@ func TestHandler_Certificates(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleCertExists(context.Background(), req)
+		_, err := server.handleCertExists(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid params")
 	})
@@ -1210,7 +1210,7 @@ func TestHandler_Certificates(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleListCerts(context.Background(), req)
+		result, err := server.handleListCerts(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		listResult, ok := result.(ListCertsResult)
@@ -1229,7 +1229,7 @@ func TestHandler_Certificates(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleDeleteCert(context.Background(), req)
+		result, err := server.handleDeleteCert(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		deleteResult, ok := result.(map[string]interface{})
@@ -1248,7 +1248,7 @@ func TestHandler_Certificates(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleDeleteCert(context.Background(), req)
+		_, err := server.handleDeleteCert(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "key_id is required")
 	})
@@ -1261,7 +1261,7 @@ func TestHandler_Certificates(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleDeleteCert(context.Background(), req)
+		_, err := server.handleDeleteCert(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid params")
 	})
@@ -1520,7 +1520,7 @@ func TestHandler_AsymmetricEncrypt(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 
 	t.Run("encrypts data", func(t *testing.T) {
@@ -1538,7 +1538,7 @@ func TestHandler_AsymmetricEncrypt(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleAsymmetricEncrypt(context.Background(), req)
+		result, err := server.handleAsymmetricEncrypt(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		encResult, ok := result.(AsymmetricEncryptResult)
@@ -1560,7 +1560,7 @@ func TestHandler_AsymmetricEncrypt(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleAsymmetricEncrypt(context.Background(), req)
+		_, err := server.handleAsymmetricEncrypt(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "key_id is required")
 	})
@@ -1573,7 +1573,7 @@ func TestHandler_AsymmetricEncrypt(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleAsymmetricEncrypt(context.Background(), req)
+		_, err := server.handleAsymmetricEncrypt(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid params")
 	})
@@ -1593,7 +1593,7 @@ func TestHandler_AsymmetricEncrypt(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleAsymmetricEncrypt(context.Background(), req)
+		_, err := server.handleAsymmetricEncrypt(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid backend")
 	})
@@ -1608,7 +1608,7 @@ func TestHandler_AsymmetricEncrypt(t *testing.T) {
 		}
 		genParamsJSON, _ := json.Marshal(genParams)
 		genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-		_, err := server.handleGenerateKey(context.Background(), genReq)
+		_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 		require.NoError(t, err)
 
 		params := AsymmetricEncryptParams{
@@ -1625,7 +1625,7 @@ func TestHandler_AsymmetricEncrypt(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err = server.handleAsymmetricEncrypt(context.Background(), req)
+		_, err = server.handleAsymmetricEncrypt(systemCallerCtx(), req)
 		require.Error(t, err)
 		// The key-type refusal now comes from the service layer, which owns
 		// the OAEP construction; the wording is its own.
@@ -1647,14 +1647,14 @@ func TestHandler_AsymmetricDecrypt(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 
 	// Get a signer for the key to extract the public key
-	attrs, err := server.findKeyByCN(context.Background(), "test-asym-decrypt-key")
+	attrs, err := server.findKeyByCN(systemCallerCtx(), "test-asym-decrypt-key")
 	require.NoError(t, err)
 
-	signer, err := server.keystore.Signer(context.Background(), attrs)
+	signer, err := server.keystore.Signer(systemCallerCtx(), attrs)
 	require.NoError(t, err)
 
 	rsaPubKey, ok := signer.Public().(*rsa.PublicKey)
@@ -1683,7 +1683,7 @@ func TestHandler_AsymmetricDecrypt(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleAsymmetricDecrypt(context.Background(), req)
+		result, err := server.handleAsymmetricDecrypt(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		decResult, ok := result.(AsymmetricDecryptResult)
@@ -1705,7 +1705,7 @@ func TestHandler_AsymmetricDecrypt(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleAsymmetricDecrypt(context.Background(), req)
+		_, err := server.handleAsymmetricDecrypt(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "key_id is required")
 	})
@@ -1718,7 +1718,7 @@ func TestHandler_AsymmetricDecrypt(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleAsymmetricDecrypt(context.Background(), req)
+		_, err := server.handleAsymmetricDecrypt(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid params")
 	})
@@ -1738,7 +1738,7 @@ func TestHandler_AsymmetricDecrypt(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleAsymmetricDecrypt(context.Background(), req)
+		_, err := server.handleAsymmetricDecrypt(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid backend")
 	})
@@ -2123,7 +2123,7 @@ func TestHandler_SymmetricEncrypt(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 
 	t.Run("encrypts data", func(t *testing.T) {
@@ -2141,7 +2141,7 @@ func TestHandler_SymmetricEncrypt(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleEncrypt(context.Background(), req)
+		result, err := server.handleEncrypt(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		encResult, ok := result.(EncryptResult)
@@ -2166,7 +2166,7 @@ func TestHandler_SymmetricEncrypt(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleEncrypt(context.Background(), req)
+		result, err := server.handleEncrypt(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		encResult, ok := result.(EncryptResult)
@@ -2188,7 +2188,7 @@ func TestHandler_SymmetricEncrypt(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleEncrypt(context.Background(), req)
+		_, err := server.handleEncrypt(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "key_id is required")
 	})
@@ -2208,7 +2208,7 @@ func TestHandler_SymmetricEncrypt(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleEncrypt(context.Background(), req)
+		_, err := server.handleEncrypt(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "plaintext is required")
 	})
@@ -2221,7 +2221,7 @@ func TestHandler_SymmetricEncrypt(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleEncrypt(context.Background(), req)
+		_, err := server.handleEncrypt(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid params")
 	})
@@ -2241,7 +2241,7 @@ func TestHandler_SymmetricDecrypt(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 
 	// Encrypt data first using the software backend
@@ -2252,7 +2252,7 @@ func TestHandler_SymmetricDecrypt(t *testing.T) {
 	}
 	encryptParamsJSON, _ := json.Marshal(encryptParams)
 	encryptReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.encrypt", Params: encryptParamsJSON, ID: 1}
-	encryptResult, err := server.handleEncrypt(context.Background(), encryptReq)
+	encryptResult, err := server.handleEncrypt(systemCallerCtx(), encryptReq)
 	require.NoError(t, err)
 
 	encResult := encryptResult.(EncryptResult)
@@ -2275,7 +2275,7 @@ func TestHandler_SymmetricDecrypt(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleDecrypt(context.Background(), req)
+		result, err := server.handleDecrypt(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		decResult, ok := result.(DecryptResult)
@@ -2293,7 +2293,7 @@ func TestHandler_SymmetricDecrypt(t *testing.T) {
 		}
 		encryptParamsAADJSON, _ := json.Marshal(encryptParamsAAD)
 		encryptReqAAD := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.encrypt", Params: encryptParamsAADJSON, ID: 1}
-		encryptResultAAD, err := server.handleEncrypt(context.Background(), encryptReqAAD)
+		encryptResultAAD, err := server.handleEncrypt(systemCallerCtx(), encryptReqAAD)
 		require.NoError(t, err)
 
 		encResultAAD := encryptResultAAD.(EncryptResult)
@@ -2316,7 +2316,7 @@ func TestHandler_SymmetricDecrypt(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleDecrypt(context.Background(), req)
+		result, err := server.handleDecrypt(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		decResult, ok := result.(DecryptResult)
@@ -2338,7 +2338,7 @@ func TestHandler_SymmetricDecrypt(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleDecrypt(context.Background(), req)
+		_, err := server.handleDecrypt(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "key_id is required")
 	})
@@ -2351,7 +2351,7 @@ func TestHandler_SymmetricDecrypt(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleDecrypt(context.Background(), req)
+		_, err := server.handleDecrypt(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid params")
 	})
@@ -2373,7 +2373,7 @@ func TestHandler_SymmetricDecrypt(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleDecrypt(context.Background(), req)
+		result, err := server.handleDecrypt(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		decResult, ok := result.(DecryptResult)
@@ -2396,17 +2396,17 @@ func TestHandler_FindKeyByCN(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 
 	t.Run("finds existing key", func(t *testing.T) {
-		attrs, err := server.findKeyByCN(context.Background(), "find-key-test")
+		attrs, err := server.findKeyByCN(systemCallerCtx(), "find-key-test")
 		require.NoError(t, err)
 		assert.Equal(t, "find-key-test", attrs.CN)
 	})
 
 	t.Run("returns error for non-existent key", func(t *testing.T) {
-		_, err := server.findKeyByCN(context.Background(), "non-existent-key")
+		_, err := server.findKeyByCN(systemCallerCtx(), "non-existent-key")
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "key not found")
 	})
@@ -2426,22 +2426,22 @@ func TestHandler_FindKeyInBackend(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 
 	t.Run("finds key in specified backend", func(t *testing.T) {
-		attrs, err := server.findKeyInBackend(context.Background(), "find-backend-key-test", "software")
+		attrs, err := server.findKeyInBackend(systemCallerCtx(), "find-backend-key-test", "software")
 		require.NoError(t, err)
 		assert.Equal(t, "find-backend-key-test", attrs.CN)
 	})
 
 	t.Run("returns error for invalid backend", func(t *testing.T) {
-		_, err := server.findKeyInBackend(context.Background(), "find-backend-key-test", "nonexistent")
+		_, err := server.findKeyInBackend(systemCallerCtx(), "find-backend-key-test", "nonexistent")
 		require.Error(t, err)
 	})
 
 	t.Run("returns error for non-existent key", func(t *testing.T) {
-		_, err := server.findKeyInBackend(context.Background(), "non-existent-key", "software")
+		_, err := server.findKeyInBackend(systemCallerCtx(), "non-existent-key", "software")
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "key not found")
 	})
@@ -2835,7 +2835,7 @@ func TestHandler_Verify_InvalidSignature(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 
 	t.Run("returns false for invalid signature", func(t *testing.T) {
@@ -2855,7 +2855,7 @@ func TestHandler_Verify_InvalidSignature(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleVerify(context.Background(), req)
+		result, err := server.handleVerify(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		verifyResult, ok := result.(VerifyResult)
@@ -2885,7 +2885,7 @@ func TestHandler_GenerateKey_Symmetric(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleGenerateKey(context.Background(), req)
+		result, err := server.handleGenerateKey(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		genResult, ok := result.(GenerateKeyResult)
@@ -2908,7 +2908,7 @@ func TestHandler_GenerateKey_Symmetric(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleGenerateKey(context.Background(), req)
+		result, err := server.handleGenerateKey(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		genResult, ok := result.(GenerateKeyResult)
@@ -2931,7 +2931,7 @@ func TestHandler_Sign_WithECDSA(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 
 	t.Run("signs data with ECDSA", func(t *testing.T) {
@@ -2950,7 +2950,7 @@ func TestHandler_Sign_WithECDSA(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleSign(context.Background(), req)
+		result, err := server.handleSign(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		signResult, ok := result.(SignResult)
@@ -2972,7 +2972,7 @@ func TestHandler_Sign_WithEd25519(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 
 	t.Run("signs data with Ed25519", func(t *testing.T) {
@@ -2991,7 +2991,7 @@ func TestHandler_Sign_WithEd25519(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleSign(context.Background(), req)
+		result, err := server.handleSign(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		signResult, ok := result.(SignResult)
@@ -3014,7 +3014,7 @@ func TestHandler_Verify_WithECDSA(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 
 	// Sign data
@@ -3026,7 +3026,7 @@ func TestHandler_Verify_WithECDSA(t *testing.T) {
 	}
 	signParamsJSON, _ := json.Marshal(signParams)
 	signReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.sign", Params: signParamsJSON, ID: 1}
-	signResult, err := server.handleSign(context.Background(), signReq)
+	signResult, err := server.handleSign(systemCallerCtx(), signReq)
 	require.NoError(t, err)
 
 	signature := signResult.(SignResult).Signature
@@ -3048,7 +3048,7 @@ func TestHandler_Verify_WithECDSA(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleVerify(context.Background(), req)
+		result, err := server.handleVerify(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		verifyResult, ok := result.(VerifyResult)
@@ -3070,7 +3070,7 @@ func TestHandler_Verify_WithEd25519(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 
 	// Sign data
@@ -3082,7 +3082,7 @@ func TestHandler_Verify_WithEd25519(t *testing.T) {
 	}
 	signParamsJSON, _ := json.Marshal(signParams)
 	signReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.sign", Params: signParamsJSON, ID: 1}
-	signResult, err := server.handleSign(context.Background(), signReq)
+	signResult, err := server.handleSign(systemCallerCtx(), signReq)
 	require.NoError(t, err)
 
 	signature := signResult.(SignResult).Signature
@@ -3104,7 +3104,7 @@ func TestHandler_Verify_WithEd25519(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleVerify(context.Background(), req)
+		result, err := server.handleVerify(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		verifyResult, ok := result.(VerifyResult)
@@ -3127,7 +3127,7 @@ func TestHandler_Sign_WithDifferentHashes(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 
 	hashAlgs := []string{"SHA224", "SHA256", "SHA384", "SHA512", "SHA3-256"}
@@ -3149,7 +3149,7 @@ func TestHandler_Sign_WithDifferentHashes(t *testing.T) {
 				ID:      1,
 			}
 
-			result, err := server.handleSign(context.Background(), req)
+			result, err := server.handleSign(systemCallerCtx(), req)
 			require.NoError(t, err)
 
 			signResult, ok := result.(SignResult)
@@ -3173,7 +3173,7 @@ func TestHandler_Verify_SignatureAsArray(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 
 	// Sign data
@@ -3185,7 +3185,7 @@ func TestHandler_Verify_SignatureAsArray(t *testing.T) {
 	}
 	signParamsJSON, _ := json.Marshal(signParams)
 	signReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.sign", Params: signParamsJSON, ID: 1}
-	signResult, err := server.handleSign(context.Background(), signReq)
+	signResult, err := server.handleSign(systemCallerCtx(), signReq)
 	require.NoError(t, err)
 
 	signature := signResult.(SignResult).Signature.([]byte)
@@ -3213,7 +3213,7 @@ func TestHandler_Verify_SignatureAsArray(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleVerify(context.Background(), req)
+		result, err := server.handleVerify(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		verifyResult, ok := result.(VerifyResult)
@@ -3239,7 +3239,7 @@ func TestHandler_Verify_SignatureAsArray(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleVerify(context.Background(), req)
+		result, err := server.handleVerify(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		verifyResult, ok := result.(VerifyResult)
@@ -3262,7 +3262,7 @@ func TestHandler_GetTLSCertificate_Success(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 
 	// Create a self-signed certificate
@@ -3293,7 +3293,7 @@ func TestHandler_GetTLSCertificate_Success(t *testing.T) {
 	}
 	saveCertParamsJSON, _ := json.Marshal(saveCertParams)
 	saveCertReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.saveCert", Params: saveCertParamsJSON, ID: 1}
-	_, err = server.handleSaveCert(context.Background(), saveCertReq)
+	_, err = server.handleSaveCert(systemCallerCtx(), saveCertReq)
 	require.NoError(t, err)
 
 	t.Run("gets TLS certificate", func(t *testing.T) {
@@ -3310,7 +3310,7 @@ func TestHandler_GetTLSCertificate_Success(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleGetTLSCertificate(context.Background(), req)
+		result, err := server.handleGetTLSCertificate(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		tlsResult, ok := result.(transport.GetTLSCertificateResponse)
@@ -3331,7 +3331,7 @@ func TestHandler_GetTLSCertificate_Success(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleGetTLSCertificate(context.Background(), req)
+		result, err := server.handleGetTLSCertificate(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		tlsResult, ok := result.(transport.GetTLSCertificateResponse)
@@ -3354,14 +3354,14 @@ func TestHandler_DecryptAsymmetric(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 
 	// Get the signer to extract the public key
-	attrs, err := server.findKeyByCN(context.Background(), "test-asym-decrypt-path")
+	attrs, err := server.findKeyByCN(systemCallerCtx(), "test-asym-decrypt-path")
 	require.NoError(t, err)
 
-	signer, err := server.keystore.Signer(context.Background(), attrs)
+	signer, err := server.keystore.Signer(systemCallerCtx(), attrs)
 	require.NoError(t, err)
 
 	rsaPubKey, ok := signer.Public().(*rsa.PublicKey)
@@ -3389,7 +3389,7 @@ func TestHandler_DecryptAsymmetric(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleDecrypt(context.Background(), req)
+		result, err := server.handleDecrypt(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		decResult, ok := result.(DecryptResult)
@@ -3414,7 +3414,7 @@ func TestHandler_DecryptAsymmetric(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleDecrypt(context.Background(), req)
+		result, err := server.handleDecrypt(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		decResult, ok := result.(DecryptResult)
@@ -3592,7 +3592,7 @@ func TestHandler_SymmetricEncrypt_WithNonSymmetricBackend(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 
 	// Encrypting an RSA key through xkms.encrypt is no longer an error. The
@@ -3610,7 +3610,7 @@ func TestHandler_SymmetricEncrypt_WithNonSymmetricBackend(t *testing.T) {
 			Backend:   "software",
 			Plaintext: []byte("secret data"),
 		})
-		_, err := server.handleEncrypt(context.Background(), &JSONRPCRequest{
+		_, err := server.handleEncrypt(systemCallerCtx(), &JSONRPCRequest{
 			JSONRPC: "2.0",
 			Method:  "xkms.encrypt",
 			Params:  paramsJSON,
@@ -3640,7 +3640,7 @@ func TestHandler_SymmetricEncrypt_WithNonSymmetricBackend(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleEncrypt(context.Background(), req)
+		result, err := server.handleEncrypt(systemCallerCtx(), req)
 		if err != nil {
 			// This RPC's asymmetric fallback deliberately mirrors
 			// PKCS#11's CKM_RSA_PKCS mechanism -- raw PKCS#1 v1.5
@@ -3668,7 +3668,7 @@ func TestHandler_SymmetricEncrypt_WithNonSymmetricBackend(t *testing.T) {
 		}
 		decParamsJSON, _ := json.Marshal(decParams)
 		decReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.decrypt", Params: decParamsJSON, ID: 2}
-		decResult, err := server.handleDecrypt(context.Background(), decReq)
+		decResult, err := server.handleDecrypt(systemCallerCtx(), decReq)
 		require.NoError(t, err)
 		assert.Equal(t, []byte("secret data"), decResult.(DecryptResult).Plaintext)
 	})
@@ -3714,7 +3714,7 @@ func TestHandler_DeleteKey_SymmetricBackendSearch(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 	withKeyPolicyStore(t)
 
@@ -3732,7 +3732,7 @@ func TestHandler_DeleteKey_SymmetricBackendSearch(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleDeleteKey(context.Background(), req)
+		result, err := server.handleDeleteKey(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		deleteResult, ok := result.(map[string]interface{})
@@ -3788,7 +3788,7 @@ func TestHandler_SHA1Hash(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 
 	signParams := SignParams{
@@ -3801,7 +3801,7 @@ func TestHandler_SHA1Hash(t *testing.T) {
 	signReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.sign", Params: signParamsJSON, ID: 1}
 
 	t.Run("SHA-1 signing is refused and yields no signature", func(t *testing.T) {
-		result, signErr := server.handleSign(context.Background(), signReq)
+		result, signErr := server.handleSign(systemCallerCtx(), signReq)
 		require.Error(t, signErr)
 		require.ErrorIs(t, signErr, xkms.ErrInvalidHashFunction)
 		assert.Nil(t, result)
@@ -3818,7 +3818,7 @@ func TestHandler_SHA1Hash(t *testing.T) {
 		paramsJSON, _ := json.Marshal(params)
 
 		req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.verify", Params: paramsJSON, ID: 1}
-		result, verifyErr := server.handleVerify(context.Background(), req)
+		result, verifyErr := server.handleVerify(systemCallerCtx(), req)
 		require.Error(t, verifyErr)
 		require.ErrorIs(t, verifyErr, xkms.ErrInvalidHashFunction)
 		assert.Nil(t, result)
@@ -3834,12 +3834,12 @@ func TestHandler_SHA1Hash(t *testing.T) {
 		// to re-open (see pkg/types/hashpolicy.go), so SHA-1 signing stays
 		// refused under GODEBUG=fips140=only regardless of the policy.
 		if types.FIPSMode() {
-			_, signErr := server.handleSign(context.Background(), signReq)
+			_, signErr := server.handleSign(systemCallerCtx(), signReq)
 			require.ErrorIs(t, signErr, xkms.ErrInvalidHashFunction)
 			return
 		}
 
-		signResult, signErr := server.handleSign(context.Background(), signReq)
+		signResult, signErr := server.handleSign(systemCallerCtx(), signReq)
 		require.NoError(t, signErr)
 		signature := signResult.(SignResult).Signature
 		require.NotEmpty(t, signature)
@@ -3854,7 +3854,7 @@ func TestHandler_SHA1Hash(t *testing.T) {
 		paramsJSON, _ := json.Marshal(params)
 
 		req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.verify", Params: paramsJSON, ID: 1}
-		result, verifyErr := server.handleVerify(context.Background(), req)
+		result, verifyErr := server.handleVerify(systemCallerCtx(), req)
 		require.NoError(t, verifyErr)
 
 		verifyResult, ok := result.(VerifyResult)
@@ -3877,7 +3877,7 @@ func TestHandler_Verify_SHA384Hash(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 
 	// Sign with SHA384
@@ -3889,7 +3889,7 @@ func TestHandler_Verify_SHA384Hash(t *testing.T) {
 	}
 	signParamsJSON, _ := json.Marshal(signParams)
 	signReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.sign", Params: signParamsJSON, ID: 1}
-	signResult, err := server.handleSign(context.Background(), signReq)
+	signResult, err := server.handleSign(systemCallerCtx(), signReq)
 	require.NoError(t, err)
 
 	signature := signResult.(SignResult).Signature
@@ -3911,7 +3911,7 @@ func TestHandler_Verify_SHA384Hash(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleVerify(context.Background(), req)
+		result, err := server.handleVerify(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		verifyResult, ok := result.(VerifyResult)
@@ -3934,7 +3934,7 @@ func TestHandler_Verify_SHA512Hash(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 
 	// Sign with SHA512
@@ -3946,7 +3946,7 @@ func TestHandler_Verify_SHA512Hash(t *testing.T) {
 	}
 	signParamsJSON, _ := json.Marshal(signParams)
 	signReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.sign", Params: signParamsJSON, ID: 1}
-	signResult, err := server.handleSign(context.Background(), signReq)
+	signResult, err := server.handleSign(systemCallerCtx(), signReq)
 	require.NoError(t, err)
 
 	signature := signResult.(SignResult).Signature
@@ -3968,7 +3968,7 @@ func TestHandler_Verify_SHA512Hash(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleVerify(context.Background(), req)
+		result, err := server.handleVerify(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		verifyResult, ok := result.(VerifyResult)
@@ -3991,7 +3991,7 @@ func TestHandler_GetTLSCertificate_WithChain(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 
 	// Create certificates for chain
@@ -4047,7 +4047,7 @@ func TestHandler_GetTLSCertificate_WithChain(t *testing.T) {
 	}
 	saveCertParamsJSON, _ := json.Marshal(saveCertParams)
 	saveCertReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.saveCert", Params: saveCertParamsJSON, ID: 1}
-	_, err = server.handleSaveCert(context.Background(), saveCertReq)
+	_, err = server.handleSaveCert(systemCallerCtx(), saveCertReq)
 	require.NoError(t, err)
 
 	// Save certificate chain
@@ -4057,7 +4057,7 @@ func TestHandler_GetTLSCertificate_WithChain(t *testing.T) {
 	}
 	saveChainParamsJSON, _ := json.Marshal(saveChainParams)
 	saveChainReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.saveCertChain", Params: saveChainParamsJSON, ID: 1}
-	_, err = server.handleSaveCertChain(context.Background(), saveChainReq)
+	_, err = server.handleSaveCertChain(systemCallerCtx(), saveChainReq)
 	require.NoError(t, err)
 
 	t.Run("gets TLS certificate with chain", func(t *testing.T) {
@@ -4074,7 +4074,7 @@ func TestHandler_GetTLSCertificate_WithChain(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleGetTLSCertificate(context.Background(), req)
+		result, err := server.handleGetTLSCertificate(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		tlsResult, ok := result.(transport.GetTLSCertificateResponse)
@@ -4102,7 +4102,7 @@ func TestHandler_Encrypt_DefaultBackend(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 
 	t.Run("encrypts without specifying backend", func(t *testing.T) {
@@ -4120,7 +4120,7 @@ func TestHandler_Encrypt_DefaultBackend(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleEncrypt(context.Background(), req)
+		result, err := server.handleEncrypt(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		encResult, ok := result.(EncryptResult)
@@ -4222,7 +4222,7 @@ func TestHandler_ImportExportKeyFlow(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 
 	t.Run("handles export when wrapping key is too small", func(t *testing.T) {
@@ -4241,7 +4241,7 @@ func TestHandler_ImportExportKeyFlow(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleExportKey(context.Background(), req)
+		_, err := server.handleExportKey(systemCallerCtx(), req)
 		// This will error due to key size limitations
 		require.Error(t, err)
 	})
@@ -4346,7 +4346,7 @@ func copyKeyThroughHandler(t *testing.T, server *Server, keyID string, exportabl
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 
 	params := CopyKeyParams{
@@ -4358,7 +4358,7 @@ func copyKeyThroughHandler(t *testing.T, server *Server, keyID string, exportabl
 	}
 	paramsJSON, _ := json.Marshal(params)
 	req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.copyKey", Params: paramsJSON, ID: 1}
-	_, err = server.handleCopyKey(context.Background(), req)
+	_, err = server.handleCopyKey(systemCallerCtx(), req)
 	return err
 }
 
@@ -4433,7 +4433,7 @@ func TestHandler_ExportKey_NonExportableKey(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 
 	t.Run("fails to export non-exportable key", func(t *testing.T) {
@@ -4450,7 +4450,7 @@ func TestHandler_ExportKey_NonExportableKey(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleExportKey(context.Background(), req)
+		_, err := server.handleExportKey(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "not exportable")
 	})
@@ -4470,7 +4470,7 @@ func TestHandler_Decrypt_SymmetricWithInvalidCiphertext(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 
 	t.Run("fails with invalid ciphertext", func(t *testing.T) {
@@ -4489,7 +4489,7 @@ func TestHandler_Decrypt_SymmetricWithInvalidCiphertext(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleDecrypt(context.Background(), req)
+		_, err := server.handleDecrypt(systemCallerCtx(), req)
 		require.Error(t, err)
 	})
 }
@@ -4557,7 +4557,7 @@ func TestHandler_DeleteKey_SearchFallback(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 	withKeyPolicyStore(t)
 
@@ -4575,7 +4575,7 @@ func TestHandler_DeleteKey_SearchFallback(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleDeleteKey(context.Background(), req)
+		result, err := server.handleDeleteKey(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		deleteResult, ok := result.(map[string]interface{})
@@ -4600,7 +4600,7 @@ func TestHandler_ListKeys_MultipleKeys(t *testing.T) {
 		}
 		genParamsJSON, _ := json.Marshal(genParams)
 		genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-		_, err := server.handleGenerateKey(context.Background(), genReq)
+		_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 		require.NoError(t, err)
 	}
 
@@ -4611,7 +4611,7 @@ func TestHandler_ListKeys_MultipleKeys(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleListKeys(context.Background(), req)
+		result, err := server.handleListKeys(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		listResult, ok := result.(ListKeysResult)
@@ -4634,7 +4634,7 @@ func TestHandler_Sign_InvalidHashAlgorithm(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 
 	t.Run("fails with invalid hash algorithm", func(t *testing.T) {
@@ -4653,7 +4653,7 @@ func TestHandler_Sign_InvalidHashAlgorithm(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleSign(context.Background(), req)
+		_, err := server.handleSign(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "unsupported hash algorithm")
 	})
@@ -4673,7 +4673,7 @@ func TestHandler_Verify_InvalidHashAlgorithm(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 
 	t.Run("fails with invalid hash algorithm", func(t *testing.T) {
@@ -4693,7 +4693,7 @@ func TestHandler_Verify_InvalidHashAlgorithm(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleVerify(context.Background(), req)
+		_, err := server.handleVerify(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "unsupported hash algorithm")
 	})
@@ -4713,7 +4713,7 @@ func TestHandler_GetKey_WithDefaultBackend(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 
 	t.Run("gets key without specifying backend", func(t *testing.T) {
@@ -4730,7 +4730,7 @@ func TestHandler_GetKey_WithDefaultBackend(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleGetKey(context.Background(), req)
+		result, err := server.handleGetKey(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		getResult, ok := result.(GetKeyResult)
@@ -4753,7 +4753,7 @@ func TestHandler_DeleteKey_WithBackend(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 	withKeyPolicyStore(t)
 
@@ -4771,7 +4771,7 @@ func TestHandler_DeleteKey_WithBackend(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleDeleteKey(context.Background(), req)
+		result, err := server.handleDeleteKey(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		deleteResult, ok := result.(map[string]interface{})
@@ -4851,7 +4851,7 @@ func TestHandler_GenerateKey_Ed25519(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleGenerateKey(context.Background(), req)
+		result, err := server.handleGenerateKey(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		genResult, ok := result.(GenerateKeyResult)
@@ -4874,7 +4874,7 @@ func TestHandler_Sign_DefaultHash(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 
 	t.Run("signs with default hash when not specified", func(t *testing.T) {
@@ -4893,7 +4893,7 @@ func TestHandler_Sign_DefaultHash(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleSign(context.Background(), req)
+		result, err := server.handleSign(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		signResult, ok := result.(SignResult)
@@ -4916,7 +4916,7 @@ func TestHandler_RotateKey_WithBackend(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 
 	t.Run("rotates key with backend specified", func(t *testing.T) {
@@ -4933,7 +4933,7 @@ func TestHandler_RotateKey_WithBackend(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleRotateKey(context.Background(), req)
+		result, err := server.handleRotateKey(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		rotateResult, ok := result.(RotateKeyResult)
@@ -4956,7 +4956,7 @@ func TestHandler_Sign_WithoutBackend(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 
 	t.Run("signs without specifying backend", func(t *testing.T) {
@@ -4975,7 +4975,7 @@ func TestHandler_Sign_WithoutBackend(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleSign(context.Background(), req)
+		result, err := server.handleSign(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		signResult, ok := result.(SignResult)
@@ -4998,7 +4998,7 @@ func TestHandler_Verify_WithoutBackend(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 
 	// Sign data
@@ -5010,7 +5010,7 @@ func TestHandler_Verify_WithoutBackend(t *testing.T) {
 	}
 	signParamsJSON, _ := json.Marshal(signParams)
 	signReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.sign", Params: signParamsJSON, ID: 1}
-	signResult, err := server.handleSign(context.Background(), signReq)
+	signResult, err := server.handleSign(systemCallerCtx(), signReq)
 	require.NoError(t, err)
 
 	signature := signResult.(SignResult).Signature
@@ -5032,7 +5032,7 @@ func TestHandler_Verify_WithoutBackend(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleVerify(context.Background(), req)
+		result, err := server.handleVerify(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		verifyResult, ok := result.(VerifyResult)
@@ -5096,7 +5096,7 @@ func TestHandler_AsymmetricEncrypt_DefaultBackend(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 
 	t.Run("encrypts without specifying backend", func(t *testing.T) {
@@ -5114,7 +5114,7 @@ func TestHandler_AsymmetricEncrypt_DefaultBackend(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleAsymmetricEncrypt(context.Background(), req)
+		result, err := server.handleAsymmetricEncrypt(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		encResult, ok := result.(AsymmetricEncryptResult)
@@ -5137,14 +5137,14 @@ func TestHandler_AsymmetricDecrypt_DefaultBackend(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 
 	// Get signer to get public key
-	attrs, err := server.findKeyByCN(context.Background(), "test-asym-dec-no-backend")
+	attrs, err := server.findKeyByCN(systemCallerCtx(), "test-asym-dec-no-backend")
 	require.NoError(t, err)
 
-	signer, err := server.keystore.Signer(context.Background(), attrs)
+	signer, err := server.keystore.Signer(systemCallerCtx(), attrs)
 	require.NoError(t, err)
 
 	rsaPubKey := signer.Public().(*rsa.PublicKey)
@@ -5169,7 +5169,7 @@ func TestHandler_AsymmetricDecrypt_DefaultBackend(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleAsymmetricDecrypt(context.Background(), req)
+		result, err := server.handleAsymmetricDecrypt(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		decResult, ok := result.(AsymmetricDecryptResult)
@@ -5192,7 +5192,7 @@ func TestHandler_DeleteKey_SearchSymmetric(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 	withKeyPolicyStore(t)
 
@@ -5210,7 +5210,7 @@ func TestHandler_DeleteKey_SearchSymmetric(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleDeleteKey(context.Background(), req)
+		result, err := server.handleDeleteKey(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		deleteResult, ok := result.(map[string]interface{})
@@ -5233,7 +5233,7 @@ func TestHandler_ListKeys_WithBackend(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 
 	t.Run("lists keys with backend filter", func(t *testing.T) {
@@ -5249,7 +5249,7 @@ func TestHandler_ListKeys_WithBackend(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleListKeys(context.Background(), req)
+		result, err := server.handleListKeys(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		listResult, ok := result.(ListKeysResult)
@@ -5272,7 +5272,7 @@ func TestHandler_Decrypt_Asymmetric(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 
 	// Get the public key to encrypt with
@@ -5282,7 +5282,7 @@ func TestHandler_Decrypt_Asymmetric(t *testing.T) {
 	}
 	getParamsJSON, _ := json.Marshal(getParams)
 	getReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.getKey", Params: getParamsJSON, ID: 2}
-	result, err := server.handleGetKey(context.Background(), getReq)
+	result, err := server.handleGetKey(systemCallerCtx(), getReq)
 	require.NoError(t, err)
 	getResult := result.(GetKeyResult)
 
@@ -5317,7 +5317,7 @@ func TestHandler_Decrypt_Asymmetric(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleDecrypt(context.Background(), req)
+		result, err := server.handleDecrypt(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		decryptResult, ok := result.(DecryptResult)
@@ -5630,7 +5630,7 @@ func TestHandler_Decrypt_WithBackendSearch(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 
 	// Encrypt some data
@@ -5641,7 +5641,7 @@ func TestHandler_Decrypt_WithBackendSearch(t *testing.T) {
 	}
 	encryptParamsJSON, _ := json.Marshal(encryptParams)
 	encryptReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.encrypt", Params: encryptParamsJSON, ID: 2}
-	encResult, err := server.handleEncrypt(context.Background(), encryptReq)
+	encResult, err := server.handleEncrypt(systemCallerCtx(), encryptReq)
 	require.NoError(t, err)
 	encryptResult := encResult.(EncryptResult)
 
@@ -5663,7 +5663,7 @@ func TestHandler_Decrypt_WithBackendSearch(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleDecrypt(context.Background(), req)
+		result, err := server.handleDecrypt(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		decryptResult, ok := result.(DecryptResult)
@@ -5687,7 +5687,7 @@ func TestHandler_Decrypt_SearchInSoftwareBackend(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 
 	// Get the public key to encrypt with
@@ -5697,7 +5697,7 @@ func TestHandler_Decrypt_SearchInSoftwareBackend(t *testing.T) {
 	}
 	getParamsJSON, _ := json.Marshal(getParams)
 	getReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.getKey", Params: getParamsJSON, ID: 2}
-	result, err := server.handleGetKey(context.Background(), getReq)
+	result, err := server.handleGetKey(systemCallerCtx(), getReq)
 	require.NoError(t, err)
 	getResult := result.(GetKeyResult)
 
@@ -5734,7 +5734,7 @@ func TestHandler_Decrypt_SearchInSoftwareBackend(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleDecrypt(context.Background(), req)
+		result, err := server.handleDecrypt(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		decryptResult, ok := result.(DecryptResult)
@@ -5784,7 +5784,7 @@ func TestHandler_Verify_SignatureAsStruct(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 
 	t.Run("handles signature as map/struct type", func(t *testing.T) {
@@ -5813,7 +5813,7 @@ func TestHandler_Verify_SignatureAsStruct(t *testing.T) {
 		// was discarded; the empty slice that survived was then reported as an
 		// invalid signature -- an answer indistinguishable from a genuine
 		// verification failure.
-		_, err := server.handleVerify(context.Background(), req)
+		_, err := server.handleVerify(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "signature")
 	})
@@ -5837,7 +5837,7 @@ func TestHandler_Verify_SignatureAsStruct(t *testing.T) {
 
 		// A bare number is not a signature encoding either; see the map case
 		// above for why decoding it to an empty slice was worse than refusing.
-		_, err := server.handleVerify(context.Background(), req)
+		_, err := server.handleVerify(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "signature")
 	})
@@ -5857,7 +5857,7 @@ func TestHandler_Verify_WithByteSliceSignature(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 
 	// Sign data
@@ -5869,7 +5869,7 @@ func TestHandler_Verify_WithByteSliceSignature(t *testing.T) {
 	}
 	signParamsJSON, _ := json.Marshal(signParams)
 	signReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.sign", Params: signParamsJSON, ID: 1}
-	signResult, err := server.handleSign(context.Background(), signReq)
+	signResult, err := server.handleSign(systemCallerCtx(), signReq)
 	require.NoError(t, err)
 
 	signature := signResult.(SignResult).Signature.([]byte)
@@ -5891,7 +5891,7 @@ func TestHandler_Verify_WithByteSliceSignature(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleVerify(context.Background(), req)
+		result, err := server.handleVerify(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		verifyResult, ok := result.(VerifyResult)

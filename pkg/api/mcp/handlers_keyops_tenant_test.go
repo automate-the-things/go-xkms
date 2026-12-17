@@ -37,7 +37,7 @@ import (
 // belongs to tenantID. An empty tenantID returns a context with no identity.
 func tenantContext(tenantID string) context.Context {
 	if tenantID == "" {
-		return context.Background()
+		return systemCallerCtx()
 	}
 	return auth.WithIdentity(context.Background(),
 		&auth.Identity{Subject: "svc", TenantID: tenantID})

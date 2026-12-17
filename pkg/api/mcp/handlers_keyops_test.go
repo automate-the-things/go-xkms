@@ -629,7 +629,7 @@ func TestHandler_UnwrapKeyByID_Success(t *testing.T) {
 	require.NoError(t, err)
 
 	req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.unwrapKeyByID", Params: paramsJSON, ID: 1}
-	result, err := server.handleUnwrapKeyByID(context.Background(), req)
+	result, err := server.handleUnwrapKeyByID(systemCallerCtx(), req)
 	require.NoError(t, err)
 
 	resp, ok := result.(*transport.UnwrapKeyByIDResponse)

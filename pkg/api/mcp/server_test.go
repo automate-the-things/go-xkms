@@ -226,7 +226,7 @@ func TestServer_HandleRequest_MoreMethods(t *testing.T) {
 	server, err := NewServer(&Config{XKMSService: svc, Authenticator: auth.NewNoOpAuthenticator()})
 	require.NoError(t, err)
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	// First generate a key to use in subsequent tests
 	genParams := map[string]interface{}{
@@ -339,7 +339,7 @@ func TestServer_HandleRequest_EncryptDecrypt(t *testing.T) {
 	server, err := NewServer(&Config{XKMSService: svc, Authenticator: auth.NewNoOpAuthenticator()})
 	require.NoError(t, err)
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	// Generate a symmetric key first
 	genParams := map[string]interface{}{
@@ -390,7 +390,7 @@ func TestServer_HandleRequest_AsymmetricOps(t *testing.T) {
 	server, err := NewServer(&Config{XKMSService: svc, Authenticator: auth.NewNoOpAuthenticator()})
 	require.NoError(t, err)
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	// Generate an RSA key first
 	genParams := map[string]interface{}{
@@ -557,7 +557,7 @@ func TestServer_HandleRequest_VerifyRoute(t *testing.T) {
 	server, err := NewServer(&Config{XKMSService: svc, Authenticator: auth.NewNoOpAuthenticator()})
 	require.NoError(t, err)
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	// Generate an RSA key first
 	genParams := map[string]interface{}{
@@ -626,7 +626,7 @@ func TestServer_HandleRequest_DecryptRoute(t *testing.T) {
 	server, err := NewServer(&Config{XKMSService: svc, Authenticator: auth.NewNoOpAuthenticator()})
 	require.NoError(t, err)
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	// Generate a symmetric key
 	genParams := map[string]interface{}{
@@ -694,7 +694,7 @@ func TestServer_HandleRequest_AsymmetricDecryptRoute(t *testing.T) {
 	server, err := NewServer(&Config{XKMSService: svc, Authenticator: auth.NewNoOpAuthenticator()})
 	require.NoError(t, err)
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	// Generate an RSA key
 	genParams := map[string]interface{}{
@@ -718,10 +718,10 @@ func TestServer_HandleRequest_AsymmetricDecryptRoute(t *testing.T) {
 	assert.Nil(t, resp.Error)
 
 	// Get signer to get public key for encryption
-	attrs, err := server.findKeyByCN(context.Background(), "test-asym-dec-route-key")
+	attrs, err := server.findKeyByCN(systemCallerCtx(), "test-asym-dec-route-key")
 	require.NoError(t, err)
 
-	signer, err := server.keystore.Signer(context.Background(), attrs)
+	signer, err := server.keystore.Signer(systemCallerCtx(), attrs)
 	require.NoError(t, err)
 
 	rsaPubKey, ok := signer.Public().(*rsa.PublicKey)
