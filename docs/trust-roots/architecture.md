@@ -116,8 +116,18 @@ Not readers of this store:
   file truststore from the CA's own `trust-anchors` configuration.
 
 The appraiser still anchors on the tenant's `ak-root` endorsements; the store
-only withdraws them. A root removed from the store is a tombstone it no longer
-lists, so only quarantine withdraws an endorsement.
+only withdraws them (`PlatformRootSnapshot`, `dao_store.go`). A root is
+withdrawn when:
+
+- a signed root list drops it. The withdrawal keeps its purpose: another
+  purpose's list carrying the same root does not cancel it, and only a newer
+  list of the dropping purpose restores it;
+- it is quarantined or removed (a tombstone) and no root list carries it.
+
+An appraisal with no store wired fails with store-unavailable rather than
+reading no withdrawals. Writes to the store (add, reclassify, remove, seed,
+list apply) hold one store-wide write guard, so an ownership check and a
+racing list apply cannot interleave.
 
 The end-to-end suite is `test/integration/trust-roots`
 (`make integration-test-trust-roots`): import, list and get for every
