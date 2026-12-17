@@ -179,11 +179,14 @@ func (a *Appraiser) AppraiseHost(ctx context.Context, tenant string, ev *HostEvi
 	}
 	req.AKCertificatePEM = chainPEM
 	req.PCRBank, req.LaunchLog = ev.PCRBank, ev.LaunchLog
-	result, divergences, launchDivergences, err := a.appraiseQuote(ctx, tenant, req, ev)
+	result, divergences, launchDivergences, latest, err := a.appraiseQuote(ctx, tenant, req, ev)
 	if err != nil {
 		return nil, err
 	}
 	if err := a.keep(ctx, tenant, result); err != nil {
+		return nil, err
+	}
+	if err := a.recordLatest(ctx, tenant, result, latest); err != nil {
 		return nil, err
 	}
 

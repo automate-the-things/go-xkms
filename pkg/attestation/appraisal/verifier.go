@@ -894,7 +894,7 @@ func (a *Appraiser) DeleteReferenceValues(ctx context.Context, tenant string, re
 // evidence that fails appraisal is a successful call whose result says
 // Verified=false.
 func (a *Appraiser) AppraiseQuote(ctx context.Context, tenant string, req *AppraiseQuoteRequest) (*AttestationResult, error) {
-	result, _, _, err := a.appraiseQuote(ctx, tenant, req, req.launchEvidence())
+	result, _, _, latest, err := a.appraiseQuote(ctx, tenant, req, req.launchEvidence())
 	if err != nil {
 		return nil, err
 	}
@@ -904,7 +904,12 @@ func (a *Appraiser) AppraiseQuote(ctx context.Context, tenant string, req *Appra
 			return nil, fmt.Errorf("attestation result: %w", err)
 		}
 	}
+	// The result is final and kept by its identifier before it becomes
+	// the latest: Latest never names a result Get cannot return.
 	if err := a.keep(ctx, tenant, result); err != nil {
+		return nil, err
+	}
+	if err := a.recordLatest(ctx, tenant, result, latest); err != nil {
 		return nil, err
 	}
 	return result, nil
@@ -923,6 +928,25 @@ func (a *Appraiser) keep(ctx context.Context, tenant string, result *Attestation
 	return nil
 }
 
+
+// latestRecord is what the results store needs to record a result as the
+// latest of its attestation key: the verified leaf and the quote's clock.
+type latestRecord struct {
+	akCertificate []byte
+	clock         QuoteClock
+}
+
+// recordLatest records result as the latest of its attestation key, when
+// the appraisal verified a quote and the Appraiser has a results store. It
+// runs after the result is final and kept; a result that cannot be
+// recorded fails the appraisal.
+func (a *Appraiser) recordLatest(ctx context.Context, tenant string, result *AttestationResult, latest *latestRecord) error {
+	if a.results == nil || latest == nil {
+		return nil
+	}
+	return a.results.Record(ctx, tenant, latest.akCertificate, result, latest.clock)
+}
+
 // Results returns the store the Appraiser records and keeps results in;
 // nil when it has none.
 func (a *Appraiser) Results() *Results {
@@ -933,9 +957,9 @@ func (a *Appraiser) Results() *Results {
 // divergent, which a host appraiser reports in detail. launchPCRs are quoted
 // registers extended at container launch: the event-log replay leaves them
 // to the baseline.
-func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *AppraiseQuoteRequest, host *HostEvidence) (*AttestationResult, []pcrDivergence, []PCRDivergence, error) {
+func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *AppraiseQuoteRequest, host *HostEvidence) (*AttestationResult, []pcrDivergence, []PCRDivergence, *latestRecord, error) {
 	if req == nil {
-		return nil, nil, nil, ErrNilRequest
+		return nil, nil, nil, nil, ErrNilRequest
 	}
 	var launchPCRs []uint32
 	if host != nil {
@@ -944,7 +968,7 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 	now := a.now()
 	id, err := newResultID()
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	result := &AttestationResult{
 		ID: id, FormatVersion: ResultFormatVersion, PlatformClass: PlatformClassTPM,
@@ -953,7 +977,7 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 
 	akKey, akLeaf, akCheck, anchor, err := a.appraiseAKCertificate(ctx, tenant, req.AKCertificatePEM, now, result)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	result.Checks = append(result.Checks, akCheck)
 	result.TrustAnchor = anchor
@@ -965,7 +989,7 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 	if reason := invalidPCRSet(req.PCRs); reason != "" {
 		result.Checks = append(result.Checks, AppraisalCheck{Name: AppraisalCheckQuote, Outcome: AppraisalForged, Reason: reason})
 		finishVerdict(result)
-		return result, nil, nil, nil
+		return result, nil, nil, nil, nil
 	}
 	proven := make(map[int][]byte, len(req.PCRs))
 	for idx, value := range req.PCRs {
@@ -993,7 +1017,7 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 
 	baseline, divergences, err := a.appraiseBaseline(ctx, tenant, req.ReferenceValues, quote, proven, host, launchPCRsFromReset(host), result)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	result.Checks = append(result.Checks, baseline)
 
@@ -1021,19 +1045,19 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 
 	finishVerdict(result)
 	// Only a quote that verified carries a clock the results store can
-	// order by; a result that cannot be recorded fails the appraisal.
-	if a.results != nil && quote != nil {
+	// order by. The caller records it as the latest only after the result
+	// is final and kept by its identifier (recordLatest).
+	var latest *latestRecord
+	if quote != nil {
 		// The result is recorded under the leaf the verification used, never
 		// under whatever block the caller put first.
-		if err := a.results.Record(ctx, tenant, akLeaf.Raw, result, QuoteClock{
+		latest = &latestRecord{akCertificate: akLeaf.Raw, clock: QuoteClock{
 			ResetCount:   quote.Clock.ResetCount,
 			RestartCount: quote.Clock.RestartCount,
 			Clock:        quote.Clock.Clock,
-		}); err != nil {
-			return nil, nil, nil, err
-		}
+		}}
 	}
-	return result, divergences, launchDivergences, nil
+	return result, divergences, launchDivergences, latest, nil
 }
 
 // invalidPCRSet returns why a caller's PCR set cannot be a quoted bank (more
