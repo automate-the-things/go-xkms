@@ -32,7 +32,6 @@ func (m *Manager) prepareRunAs(*instance) error {
 	return ErrRunAsUnsupported
 }
 
-
 // parkState refuses: this platform runs no named instance.
 func (m *Manager) parkState(*instance) error {
 	return ErrRunAsUnsupported
@@ -42,7 +41,6 @@ func (m *Manager) parkState(*instance) error {
 func (m *Manager) handState(*instance) error {
 	return ErrRunAsUnsupported
 }
-
 
 // dirOwner refuses: this platform has no numeric owner to bind a name to.
 func dirOwner(string) (int, error) {
