@@ -560,6 +560,10 @@ func checkOfflineDescendant(cn string, parent, cert *x509.Certificate, pub crypt
 	if err := cert.CheckSignatureFrom(parent); err != nil {
 		return fail("the stored certificate is not signed by its configured parent", err)
 	}
+	if now := time.Now(); now.Before(cert.NotBefore) || now.After(cert.NotAfter) {
+		return fail(fmt.Sprintf("the stored certificate is valid from %s to %s, not now",
+			cert.NotBefore.UTC().Format(time.RFC3339), cert.NotAfter.UTC().Format(time.RFC3339)), ErrIssuedCARefused)
+	}
 	return nil
 }
 
@@ -707,6 +711,12 @@ func checkIssuedCA(identity *Identity, depth int, root, cert *x509.Certificate, 
 	}
 	if cert.Subject.CommonName != cn {
 		return refuse(fmt.Sprintf("the certificate names %q", cert.Subject.CommonName))
+	}
+	// An issuing certificate outside its validity window is never ready,
+	// on import as on reload.
+	if now := time.Now(); now.Before(cert.NotBefore) || now.After(cert.NotAfter) {
+		return refuse(fmt.Sprintf("valid from %s to %s, not now",
+			cert.NotBefore.UTC().Format(time.RFC3339), cert.NotAfter.UTC().Format(time.RFC3339)))
 	}
 	// Only the critical extensions checked here are accepted: any other
 	// would bind the CA to a rule nothing enforces.
