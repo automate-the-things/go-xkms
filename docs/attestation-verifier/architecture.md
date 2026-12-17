@@ -348,20 +348,22 @@ v0.49.0-alpha, which predates the move).
   must chain to) or a `reference-signer` (a CA or pinned key a signed CoRIM
   must verify under). They are managed with `PutEndorsement`,
   `ListEndorsements` and `DeleteEndorsement`
-  (`pkg/attestation/appraisal/verifier.go:442`, `:537`, `:616`).
-- **Reference values.** `PutReferenceValues` (`verifier.go:627`) stores a
+  (`pkg/attestation/appraisal/verifier.go:445`, `:540`, `:619`).
+- **Reference values.** `PutReferenceValues` (`verifier.go:630`) stores a
   signed CoRIM only if a stored reference-signer verifies it; otherwise it
   returns `ErrReferenceValuesRejected`. `GetReferenceValues`,
-  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:771`,
-  `:780`, `:793`) read and remove them.
-- **Quote appraisal.** `AppraiseQuote` (`verifier.go:805`) runs four checks:
+  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:782`,
+  `:791`, `:804`) read and remove them.
+- **Quote appraisal.** `AppraiseQuote` (`verifier.go:816`) runs four checks:
   the AK certificate, the quote, the event log and the baseline. Each check
   reports `pass`, `forged`, `absent` or `skipped`. The result is verified only
   if every check that ran passed and none was absent. A request that carries
   the kernel's IMA list (`ima_log`) adds a fifth check, `ima-log`: the list
   is replayed against the quoted register 10 and each proven file is compared
   with the signed file entries. Only when that check judged the list is
-  register 10 left out of the fixed baseline comparison.
+  register 10 left out of the fixed baseline comparison and of the firmware
+  event log's replay. The gRPC client refuses a request that carries the list
+  until the transport carries it.
 - **Hosts and containers.** `AppraiseHost` (`pkg/attestation/appraisal/host.go:155`)
   refuses a host whose quoted PCRs diverge from the reference values, with a
   `*HostAppraisalError` that unwraps to `ErrHostNotVerified`, and also to
@@ -419,11 +421,11 @@ certificate chains to.
   implements it by returning the public half of the tenant key from the
   backend's signer. That works for non-extractable cloud KMS keys too.
 - **CoRIM.** A reference-values record that names a `Repository`
-  (`pkg/attestation/appraisal/verifier.go:163`, `:182`) verifies under that
+  (`pkg/attestation/appraisal/verifier.go:167`, `:186`) verifies under that
   repository's signing key alone (`verifyRepositoryCoRIM`,
-  `signing_keys.go:269`), on store (`verifier.go:604`), again on
-  appraisal (`verifier.go:1023`, `host.go:128`) and on launch approval
-  (`ApproveLaunch`, `verifier.go:1133`). A CoRIM signed by any other
+  `signing_keys.go:269`), on store (`verifier.go:645`), again on
+  appraisal (`verifier.go:1115`, `host.go:128`) and on launch approval
+  (`ApproveLaunch`, `verifier.go:1218`). A CoRIM signed by any other
   key is refused with a `*SignerRefusedError` (`ErrSigningKeyRefused`)
   inside a `*ReferenceValuesRejectedError`. Records with no repository still
   verify against the tenant's `reference-signer` endorsements.
@@ -471,7 +473,7 @@ is a library call.
 - **On demand.** `Engine.Reattest` (pkg/attestation/continuous/engine.go:184)
   draws a fresh 32-byte nonce, asks the `EvidenceSource` for a quote over it,
   sets the request's nonce to the one it issued, and appraises the evidence
-  with `Appraiser.AppraiseQuote` (pkg/attestation/appraisal/verifier.go:781).
+  with `Appraiser.AppraiseQuote` (pkg/attestation/appraisal/verifier.go:816).
 - **Bound to the enrolled key.** Before appraisal, `bindDevice`
   (pkg/attestation/continuous/engine.go:274) compares the public key of the
   evidence's AK certificate with the key `EnrolledKeys`
