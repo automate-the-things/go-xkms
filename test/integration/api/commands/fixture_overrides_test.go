@@ -146,7 +146,7 @@ func TestCAIssueCommonNameDiffersPerProtocol(t *testing.T) {
 
 	cn := func(protocol ProtocolType) string {
 		argv := runner.BuildCommandArgs(caIssue,
-			commandOverrides(caIssue, protocol, runID, keyIDs, workDir))
+			commandOverrides(caIssue, protocol, runID, keyIDs, workDir, nil))
 		for i := 0; i+1 < len(argv); i++ {
 			if argv[i] == "--cn" {
 				return argv[i+1]

@@ -16,7 +16,11 @@
 // between REST, gRPC, QUIC, MCP, and Unix socket interfaces.
 package commands
 
-import "slices"
+import (
+	"errors"
+	"slices"
+	"strings"
+)
 
 // CommandCategory represents a category of commands
 type CommandCategory string
@@ -139,6 +143,14 @@ type CommandDefinition struct {
 	// certificate); an error fails the cell.
 	VerifyStdout func(workDir, stdout string) error
 
+	// Capture, when set, reads a value from a passing command's stdout (e.g.
+	// the key ID eab create prints) for later cells; an error fails the cell.
+	Capture func(stdout string) (string, error)
+
+	// CaptureAs is the placeholder a later cell's arg Value names to receive
+	// the captured value; it starts with capturePlaceholderPrefix.
+	CaptureAs string
+
 	// ExpectedOutputContains are strings that should be in successful output
 	ExpectedOutputContains []string
 
@@ -189,10 +201,9 @@ func AllCommands() []CommandDefinition {
 		SealingCommands(),
 		CACommands(),
 		PolicyCommands(),
-		ACMECommands(),
 		AdminCommands(),
 		VersionCommands(),
-		TenantCommands(),
+		tenantWithACME(),
 		UserCommands(),
 		AuthCommands(),
 		CredentialCommands(),
@@ -210,6 +221,15 @@ func AllCommands() []CommandDefinition {
 		RebalanceCommands(),
 		BootstrapCommands(),
 	)
+}
+
+// tenantWithACME runs the acme family inside the tenant block, after
+// tenant-create and before tenant-delete: the EAB chain keeps its keys in
+// the disposable tenant tenant-create made.
+func tenantWithACME() []CommandDefinition {
+	tenant := TenantCommands()
+	last := len(tenant) - 1
+	return slices.Concat(tenant[:last], ACMECommands(), tenant[last:])
 }
 
 // VersionCommands returns version-related commands
@@ -999,7 +1019,10 @@ func acmeCmd(name string, parts []string, desc string, positional ...ArgDefiniti
 func ACMECommands() []CommandDefinition {
 	account := ArgDefinition{Flag: "", Value: "it-acme-account", Description: "ACME account ID", IsPositional: true}
 	serial := ArgDefinition{Flag: "", Value: "it-acme-serial", Description: "Certificate serial", IsPositional: true}
-	eab := ArgDefinition{Flag: "", Value: "it-acme-eab", Description: "EAB key ID", IsPositional: true}
+	// eab get/delete name the key ID eab create printed in the same run.
+	eab := ArgDefinition{Flag: "", Value: acmeEABKeyIDPlaceholder, Description: "EAB key ID", IsPositional: true}
+	// The EAB keys belong to the disposable tenant tenant-create made.
+	tenant := ArgDefinition{Flag: "tenant", Value: "it-tenant", Description: "Tenant holding the EAB key"}
 
 	cmds := []CommandDefinition{
 		acmeCmd("acme-account-list", []string{"acme", "account", "list"}, "List ACME accounts"),
@@ -1008,22 +1031,26 @@ func ACMECommands() []CommandDefinition {
 		acmeCmd("acme-cert-list", []string{"acme", "cert", "list"}, "List ACME-issued certificates"),
 		acmeCmd("acme-cert-get", []string{"acme", "cert", "get"}, "Show an ACME-issued certificate", serial),
 		acmeCmd("acme-cert-revoke", []string{"acme", "cert", "revoke"}, "Revoke an ACME-issued certificate", serial),
-		acmeCmd("acme-eab-create", []string{"acme", "eab", "create"}, "Create an EAB key"),
-		acmeCmd("acme-eab-get", []string{"acme", "eab", "get"}, "Show an EAB key", eab),
-		acmeCmd("acme-eab-list", []string{"acme", "eab", "list"}, "List EAB keys"),
-		acmeCmd("acme-eab-delete", []string{"acme", "eab", "delete"}, "Delete an EAB key", eab),
+		acmeCmd("acme-eab-create", []string{"acme", "eab", "create"}, "Create an EAB key", tenant),
+		acmeCmd("acme-eab-get", []string{"acme", "eab", "get"}, "Show an EAB key", tenant, eab),
+		acmeCmd("acme-eab-list", []string{"acme", "eab", "list"}, "List EAB keys", tenant),
+		acmeCmd("acme-eab-delete", []string{"acme", "eab", "delete"}, "Delete an EAB key", tenant, eab),
 		acmeCmd("acme-status", []string{"acme", "status"}, "Show ACME server status"),
 		acmeCmd("acme-stats", []string{"acme", "stats"}, "Show ACME server statistics"),
 	}
 	for i := range cmds {
 		switch cmds[i].Name {
-		case "acme-account-get", "acme-account-disable", "acme-cert-get", "acme-cert-revoke",
-			"acme-eab-get", "acme-eab-list", "acme-eab-delete":
+		case "acme-account-get", "acme-account-disable", "acme-cert-get", "acme-cert-revoke":
 			cmds[i].RequiresSetup = true
-			cmds[i].Unsupported = ReasonACMEChainNoIDs
+			cmds[i].Unsupported = ReasonACMENoOrder
 		case "acme-eab-create":
-			// eab create needs --tenant naming an existing tenant.
-			cmds[i].Unsupported = ReasonACMEChainNoIDs
+			cmds[i].RequiresSetup = true
+			cmds[i].SetupSteps = []string{"tenant-create"}
+			cmds[i].Capture = captureEABKeyID
+			cmds[i].CaptureAs = acmeEABKeyIDPlaceholder
+		case "acme-eab-get", "acme-eab-list", "acme-eab-delete":
+			cmds[i].RequiresSetup = true
+			cmds[i].SetupSteps = []string{"tenant-create", "acme-eab-create"}
 		}
 	}
 
@@ -1031,6 +1058,28 @@ func ACMECommands() []CommandDefinition {
 	gui.BuildTags = []string{"gui"}
 	gui.Skip = "acme gui opens a Wails desktop window (-tags gui); no display in the integration stack"
 	return append(cmds, gui)
+}
+
+// capturePlaceholderPrefix starts every CaptureAs placeholder, so a cell can
+// tell an uncaptured placeholder from a literal argument.
+const capturePlaceholderPrefix = "captured:"
+
+// acmeEABKeyIDPlaceholder names the key ID acme-eab-create captures.
+const acmeEABKeyIDPlaceholder = capturePlaceholderPrefix + "acme-eab-key-id"
+
+// captureEABKeyID reads the key ID from acme eab create's text output
+// ("  Key ID:    <id>", cmd/xkmsctl/acme_eab.go).
+func captureEABKeyID(stdout string) (string, error) {
+	for _, line := range strings.Split(stdout, "\n") {
+		rest, ok := strings.CutPrefix(strings.TrimSpace(line), "Key ID:")
+		if !ok {
+			continue
+		}
+		if id := strings.TrimSpace(rest); id != "" {
+			return id, nil
+		}
+	}
+	return "", errors.New("no Key ID line in acme eab create output")
 }
 
 // AdminCommands returns the admin family (cmd/xkmsctl/admin.go). list and

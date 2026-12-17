@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -197,8 +198,8 @@ func (r *TestRunner) RunCommand(t testing.TB, args ...string) (string, string, e
 
 	if r.Verbose {
 		t.Logf("Command: %s %s", r.CLIBinPath, strings.Join(redactArgs(args), " "))
-		t.Logf("Stdout: %s", stdout.String())
-		t.Logf("Stderr: %s", stderr.String())
+		t.Logf("Stdout: %s", redactOutput(stdout.String()))
+		t.Logf("Stderr: %s", redactOutput(stderr.String()))
 	}
 
 	return stdout.String(), stderr.String(), err
@@ -227,6 +228,15 @@ func redactArgs(args []string) []string {
 		}
 	}
 	return out
+}
+
+// secretOutput matches the secrets a command prints (the EAB MAC key in
+// acme eab create's text and JSON output); group 1 is the label kept.
+var secretOutput = regexp.MustCompile(`(MAC Key:[ \t]*|"mac_key"[ \t]*:[ \t]*")[^\s"]+`)
+
+// redactOutput masks the secrets in command output before it is logged.
+func redactOutput(s string) string {
+	return secretOutput.ReplaceAllString(s, "${1}[REDACTED]")
 }
 
 // RunCommandWithProtocol executes a CLI command with a specific protocol
@@ -448,6 +458,9 @@ func (r *TestRunner) RunAllCommandsForProtocol(t *testing.T, protocol ProtocolTy
 	// Commands that passed in this run; a SetupSteps command runs only after
 	// all its steps passed.
 	passed := map[string]bool{}
+	// Values passed cells captured from their output, by CaptureAs
+	// placeholder (e.g. the EAB key ID eab create prints).
+	captured := map[string]string{}
 
 	for _, cmd := range AllCommands() {
 		// Skip commands this cell cannot run, naming the reason
@@ -459,8 +472,14 @@ func (r *TestRunner) RunAllCommandsForProtocol(t *testing.T, protocol ProtocolTy
 			t.Logf("Skipping (%s, %s) %s: setup step %s did not pass", cmd.Category, protocol, cmd.Name, step)
 			continue
 		}
+		// A step that passed but captured no value is a failed setup: the
+		// cell never calls the server with the placeholder.
+		if step, ok := pendingCapture(cmd, captured); ok {
+			t.Logf("Skipping (%s, %s) %s: setup step %s did not pass (no captured value)", cmd.Category, protocol, cmd.Name, step)
+			continue
+		}
 
-		overrides := commandOverrides(cmd, protocol, runID, keyIDs, workDir)
+		overrides := commandOverrides(cmd, protocol, runID, keyIDs, workDir, captured)
 
 		// For key-verify, use the captured signature from key-sign
 		if cmd.Name == "key-verify" && capturedSignature != "" {
@@ -494,6 +513,16 @@ func (r *TestRunner) RunAllCommandsForProtocol(t *testing.T, protocol ProtocolTy
 					t.Errorf("(%s, %s) %s: %s", cmd.Category, protocol, cmd.Name, result.Message)
 				}
 			}
+			if result.Passed && cmd.Capture != nil {
+				value, err := cmd.Capture(result.Stdout)
+				if err != nil {
+					result.Passed = false
+					result.Message = fmt.Sprintf("capture %s: %v", cmd.CaptureAs, err)
+					t.Errorf("(%s, %s) %s: %s", cmd.Category, protocol, cmd.Name, result.Message)
+				} else {
+					captured[cmd.CaptureAs] = value
+				}
+			}
 			results = append(results, result)
 			passed[cmd.Name] = result.Passed
 
@@ -508,8 +537,8 @@ func (r *TestRunner) RunAllCommandsForProtocol(t *testing.T, protocol ProtocolTy
 
 			if !result.Passed {
 				t.Logf("Command %s failed: %s", cmd.Name, result.Message)
-				t.Logf("Stdout: %s", result.Stdout)
-				t.Logf("Stderr: %s", result.Stderr)
+				t.Logf("Stdout: %s", redactOutput(result.Stdout))
+				t.Logf("Stderr: %s", redactOutput(result.Stderr))
 			}
 		})
 	}
@@ -518,8 +547,9 @@ func (r *TestRunner) RunAllCommandsForProtocol(t *testing.T, protocol ProtocolTy
 }
 
 // commandOverrides builds the per-cell argument overrides for cmd: unique
-// key IDs, a per-protocol CA common name and work-dir file paths.
-func commandOverrides(cmd CommandDefinition, protocol ProtocolType, runID int64, keyIDs map[string]string, workDir string) map[string]string {
+// key IDs, a per-protocol CA common name, work-dir file paths and the values
+// earlier cells captured (an arg whose Value is a captured placeholder).
+func commandOverrides(cmd CommandDefinition, protocol ProtocolType, runID int64, keyIDs map[string]string, workDir string, captured map[string]string) map[string]string {
 	overrides := make(map[string]string)
 	for _, arg := range cmd.RequiredArgs {
 		if arg.Description == "Key ID" {
@@ -560,7 +590,39 @@ func commandOverrides(cmd CommandDefinition, protocol ProtocolType, runID int64,
 		}
 		overrides[key] = name
 	}
+	for _, arg := range append(slices.Clone(cmd.RequiredArgs), cmd.OptionalArgs...) {
+		value, ok := captured[arg.Value]
+		if !ok {
+			continue
+		}
+		key := arg.Flag
+		if arg.IsPositional {
+			key = arg.Description
+		}
+		overrides[key] = value
+	}
 	return overrides
+}
+
+// pendingCapture reports the command whose captured value cmd names but no
+// earlier cell captured; the cell then fails its setup instead of calling
+// the server with the placeholder.
+func pendingCapture(cmd CommandDefinition, captured map[string]string) (string, bool) {
+	for _, arg := range append(slices.Clone(cmd.RequiredArgs), cmd.OptionalArgs...) {
+		if !strings.HasPrefix(arg.Value, capturePlaceholderPrefix) {
+			continue
+		}
+		if _, ok := captured[arg.Value]; ok {
+			continue
+		}
+		for _, producer := range AllCommands() {
+			if producer.CaptureAs == arg.Value {
+				return producer.Name, true
+			}
+		}
+		return arg.Value, true
+	}
+	return "", false
 }
 
 // Helper functions
