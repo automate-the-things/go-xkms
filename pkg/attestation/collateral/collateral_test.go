@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/collateral"
-	"github.com/jeremyhahn/go-xkms/pkg/attestation/collateral/collateraltest"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/internal/collateraltest"
 )
 
 const (

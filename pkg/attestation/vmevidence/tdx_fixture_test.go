@@ -15,7 +15,7 @@ import (
 
 	"github.com/jeremyhahn/go-enclave"
 
-	"github.com/jeremyhahn/go-xkms/pkg/attestation/collateral/collateraltest"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/internal/collateraltest"
 	"github.com/jeremyhahn/go-xkms/pkg/enclaveprovider/confidentialvm"
 )
 

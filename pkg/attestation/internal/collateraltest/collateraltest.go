@@ -1,6 +1,7 @@
 // Package collateraltest builds synthetic vendor collateral for tests:
 // revocation lists, Intel PCK certificate extensions, and signed Intel TCB
-// info and QE identity documents in the layout Intel's PCS serves.
+// info and QE identity documents in the layout Intel's PCS serves. It is
+// internal: only the attestation packages' tests use it.
 package collateraltest
 
 import (
