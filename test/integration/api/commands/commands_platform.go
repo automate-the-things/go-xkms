@@ -97,6 +97,11 @@ func PlatformCommands() []CommandDefinition {
 	return cmds
 }
 
+// fixtureNoShardMarkers are the errors the qrdb SDK and rebalance service
+// give for a shard the node does not host (sdk.ShardNotFoundError,
+// service.ShardNotLoadedError).
+var fixtureNoShardMarkers = []string{"shard not found in membership view", "shard not loaded"}
+
 // ClusterCommands returns the qrdb cluster membership commands. add and
 // remove take the replica the workflow names; on a one-node cluster there is
 // none, and the workflow skips them with that reason.
@@ -111,6 +116,9 @@ func ClusterCommands() []CommandDefinition {
 			Workflow:       WorkflowCluster,
 			Transports:     qrdbControlTransports,
 			TransportSkip:  ReasonQRDBControlPlane,
+			// Only a node with no shard answers with these.
+			SkipWhenOutputContains: fixtureNoShardMarkers,
+			SkipWhenReason:         ReasonFixtureNoShard,
 		}
 	}
 	add := def("cluster-add", "add", "Add a replica to a shard")
@@ -145,6 +153,9 @@ func RebalanceCommands() []CommandDefinition {
 			Transports:     qrdbControlTransports,
 			TransportSkip:  ReasonQRDBControlPlane,
 			RequiredArgs:   args,
+			// Only a node with no shard answers with these.
+			SkipWhenOutputContains: fixtureNoShardMarkers,
+			SkipWhenReason:         ReasonFixtureNoShard,
 		}
 	}
 	return []CommandDefinition{

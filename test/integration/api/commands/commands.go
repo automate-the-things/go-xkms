@@ -77,6 +77,13 @@ const (
 	// fixtureNoHidrawMarker is the pkg/fido2 enumeration error text.
 	fixtureNoHidrawMarker = "failed to read hidraw devices"
 
+	// ReasonFixtureNoShard names the cluster and rebalance skip on a node
+	// that hosts no Raft shard: the compose fixture runs xkmsd standalone
+	// (cluster.enabled false, no raft build), so its node loads no shard and
+	// membership and shard stats have nothing to report. A clustered fixture
+	// answers and the cells run.
+	ReasonFixtureNoShard = "the server node hosts no Raft shard (the compose fixture runs xkmsd standalone, cluster.enabled false)"
+
 	// skipNoOIDCProvider names oidc verbs that need a live identity provider.
 	skipNoOIDCProvider = "needs an OIDC provider; the compose stack configures none"
 )

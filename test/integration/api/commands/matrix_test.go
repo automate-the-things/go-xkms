@@ -723,6 +723,38 @@ func TestMatrix_FIDO2ListNoHidrawIsNamedSkip(t *testing.T) {
 	}
 }
 
+// TestMatrix_ClusterNoShardIsNamedSkip checks a node that hosts no Raft
+// shard (the standalone compose fixture) skips every cluster and rebalance
+// command with a named reason, using the errors CI saw, and any other
+// failure still fails the cell.
+func TestMatrix_ClusterNoShardIsNamedSkip(t *testing.T) {
+	noShard := map[string]string{
+		"cluster-status":  "Error: failed to list cluster members: sdk: shard not found in membership view: 1",
+		"rebalance-stats": "Error: GetShardStats: rpc error: code = Internal desc = get shard stats 1 failed: shard not loaded: 1",
+	}
+	for _, def := range AllCommands() {
+		if def.Category != CategoryCluster && def.Category != CategoryRebalance {
+			continue
+		}
+		stderr, ok := noShard[def.Name]
+		if !ok {
+			stderr = noShard["cluster-status"]
+		}
+		if r, skip := WorkflowSkipReason(def, &TestResult{Stderr: stderr}); !skip || r != ReasonFixtureNoShard {
+			t.Errorf("%s with no shard: skip=%v reason=%q, want %q", def.Name, skip, r, ReasonFixtureNoShard)
+		}
+		if r, skip := WorkflowSkipReason(def, &TestResult{Stderr: "Error: connection refused"}); skip {
+			t.Errorf("%s: other failure skipped with %q", def.Name, r)
+		}
+		if _, skip := WorkflowSkipReason(def, &TestResult{Passed: true, Stdout: "shard not loaded"}); skip {
+			t.Errorf("%s: a passing result skipped", def.Name)
+		}
+	}
+	if _, ok := noShard["cluster-status"]; !ok || len(CommandsByCategory(CategoryCluster)) == 0 {
+		t.Fatal("no cluster commands")
+	}
+}
+
 // TestMatrix_AuthRotateNamesReplacement checks auth factor rotate passes the
 // replacement factor's --type and --label, which the CLI requires.
 func TestMatrix_AuthRotateNamesReplacement(t *testing.T) {
