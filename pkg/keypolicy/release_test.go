@@ -97,7 +97,7 @@ func TestReleaseCondition_InvalidConditionRefusedAtWrite(t *testing.T) {
 			c.MinRootClass = claims.RootVirtual
 			c.VTPMBoundaries = []string{claims.BoundaryHypervisor, claims.BoundaryHypervisor}
 		},
-		"zero max age": func(c *ReleaseCondition) { c.MaxEvidenceAgeSeconds = 0 },
+		"negative max age": func(c *ReleaseCondition) { c.MaxEvidenceAgeSeconds = -1 },
 	}
 	for name, mutate := range invalid {
 		t.Run(name, func(t *testing.T) {
@@ -133,6 +133,38 @@ func TestReleaseCondition_InvalidConditionRefusedAtWrite(t *testing.T) {
 			require.True(t, found)
 			assert.Equal(t, good.Policy, got.Policy, "the previous record is kept")
 		})
+	}
+}
+
+// An omitted maximum evidence age is the server's configured maximum
+// (attested-key-release contract §5), so a policy that leaves it out is
+// written by both write paths and reads back without one. Validate, the
+// release-path check, still refuses it until that maximum is resolved.
+func TestReleaseCondition_OmittedMaxAgeWrites(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newTestStore(t)
+
+	cond := validCondition()
+	cond.MaxEvidenceAgeSeconds = 0
+	require.NoError(t, cond.ValidateWrite())
+	require.Error(t, cond.Validate(), "the release path refuses until the configured maximum is resolved")
+
+	put := Implicit("put", "software")
+	put.Policy = &Policy{Version: 1, Release: cond}
+	require.NoError(t, s.Put(ctx, "acme", put))
+
+	cas := Implicit("cas", "software")
+	cas.Policy = &Policy{Version: 1, Release: cond}
+	swapped, err := s.CompareAndPut(ctx, "acme", nil, cas)
+	require.NoError(t, err)
+	assert.True(t, swapped)
+
+	for _, keyID := range []string{"put", "cas"} {
+		got, found, err := s.Load(ctx, "acme", "software", keyID)
+		require.NoError(t, err)
+		require.True(t, found, keyID)
+		require.NotNil(t, got.Policy.Release, keyID)
+		assert.Zero(t, got.Policy.Release.MaxEvidenceAgeSeconds, keyID)
 	}
 }
 
