@@ -334,6 +334,62 @@ func TestGetCertificate_AfterDelete(t *testing.T) {
 	assert.Error(t, err)
 }
 
+// noAtomicCertDAO is a certificate DAO whose backing store cannot write
+// atomically.
+type noAtomicCertDAO struct {
+	qrdbsdk.GenericDAO[*certificateEntity]
+}
+
+func (noAtomicCertDAO) DeleteIfMatch(context.Context, *certificateEntity) (bool, error) {
+	return false, qrdbsdk.ErrKVAtomicWriteUnsupported
+}
+
+// TestDeleteCertificateIfMatch_RefusesWithoutAtomicWrites: a store that
+// cannot delete conditionally keeps the certificate and reports why, never
+// falling back to an unconditional delete another instance could race.
+func TestDeleteCertificateIfMatch_RefusesWithoutAtomicWrites(t *testing.T) {
+	store, err := New(&Config{DAOs: testutil.NewMemoryDAOFactory()})
+	require.NoError(t, err)
+	defer func() { _ = store.Close() }()
+	cs := store.(*compositeCertStore)
+	cs.certs = noAtomicCertDAO{cs.certs}
+
+	cert, _ := generateTestCert(t, "no-atomic.example.com", false, nil, nil)
+	require.NoError(t, cs.StoreCertificate(cert))
+
+	deleted, err := cs.DeleteCertificateIfMatch(cert)
+	require.ErrorIs(t, err, qrdbsdk.ErrKVAtomicWriteUnsupported)
+	assert.False(t, deleted)
+	kept, err := cs.GetCertificate(cert.Subject.CommonName)
+	require.NoError(t, err, "the certificate must survive the refused delete")
+	assert.True(t, kept.Equal(cert))
+}
+
+// TestDeleteCertificateIfMatch_DeletesOnlyTheSameCertificate covers the
+// guarded delete itself: a different certificate under the key is kept.
+func TestDeleteCertificateIfMatch_DeletesOnlyTheSameCertificate(t *testing.T) {
+	store, err := New(&Config{DAOs: testutil.NewMemoryDAOFactory()})
+	require.NoError(t, err)
+	defer func() { _ = store.Close() }()
+	cs := store.(*compositeCertStore)
+
+	old, _ := generateTestCert(t, "if-match.example.com", false, nil, nil)
+	replacement, _ := generateTestCert(t, "if-match.example.com", false, nil, nil)
+	require.NoError(t, cs.StoreCertificate(replacement))
+
+	deleted, err := cs.DeleteCertificateIfMatch(old)
+	require.NoError(t, err)
+	assert.False(t, deleted, "a replacement under the key is not the certificate asked for")
+	_, err = cs.GetCertificate("if-match.example.com")
+	require.NoError(t, err)
+
+	deleted, err = cs.DeleteCertificateIfMatch(replacement)
+	require.NoError(t, err)
+	assert.True(t, deleted)
+	_, err = cs.GetCertificate("if-match.example.com")
+	require.ErrorIs(t, err, ErrCertNotFound)
+}
+
 // TestConcurrentReadWrite tests concurrent reads and writes
 func TestConcurrentReadWrite(t *testing.T) {
 	cs, err := New(&Config{DAOs: testutil.NewMemoryDAOFactory()})
