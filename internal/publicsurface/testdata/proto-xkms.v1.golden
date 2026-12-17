@@ -45,6 +45,19 @@ field xkms.v1.AttestationEndorsement 2 kind json=kind singular string
 field xkms.v1.AttestationEndorsement 3 certificate_pem json=certificatePem singular bytes
 field xkms.v1.AttestationEndorsement 4 public_key_pem json=publicKeyPem singular bytes
 field xkms.v1.AttestationEndorsement 5 created_at json=createdAt singular google.protobuf.Timestamp
+field xkms.v1.AttestationLaunchEntry 1 sequence json=sequence singular uint64
+field xkms.v1.AttestationLaunchEntry 2 image json=image singular string
+field xkms.v1.AttestationLaunchEntry 3 image_digest json=imageDigest singular string
+field xkms.v1.AttestationLaunchEntry 4 config_digest json=configDigest singular string
+field xkms.v1.AttestationLaunchEntry 5 policy_digest json=policyDigest singular string
+field xkms.v1.AttestationLaunchEntry 6 trust_label json=trustLabel singular string
+field xkms.v1.AttestationLaunchEntry 7 allow_unsigned json=allowUnsigned singular string
+field xkms.v1.AttestationLaunchEntry 8 pcr json=pcr singular int32
+field xkms.v1.AttestationLaunchEntry 9 bank json=bank singular string
+field xkms.v1.AttestationPolicyException 1 sequence json=sequence singular uint64
+field xkms.v1.AttestationPolicyException 2 kind json=kind singular string
+field xkms.v1.AttestationPolicyException 3 grant json=grant singular string
+field xkms.v1.AttestationPolicyException 4 image_digest json=imageDigest singular string
 field xkms.v1.AttestationReferenceValues 1 name json=name singular string
 field xkms.v1.AttestationReferenceValues 10 signed_corim json=signedCorim singular bytes
 field xkms.v1.AttestationReferenceValues 2 manifest_id json=manifestId singular string
@@ -60,6 +73,11 @@ field xkms.v1.AttestationResult 10 boot_state json=bootState singular string
 field xkms.v1.AttestationResult 11 key_origin json=keyOrigin singular string
 field xkms.v1.AttestationResult 12 results json=results repeated string
 field xkms.v1.AttestationResult 13 trust_root_lists json=trustRootLists repeated xkms.v1.TrustRootListPosition
+field xkms.v1.AttestationResult 14 id json=id singular string
+field xkms.v1.AttestationResult 15 format_version json=formatVersion singular int32
+field xkms.v1.AttestationResult 16 platform_class json=platformClass singular string
+field xkms.v1.AttestationResult 17 launch_entries json=launchEntries repeated xkms.v1.AttestationLaunchEntry
+field xkms.v1.AttestationResult 18 policy_exceptions json=policyExceptions repeated xkms.v1.AttestationPolicyException
 field xkms.v1.AttestationResult 2 cryptographic_failure json=cryptographicFailure singular bool
 field xkms.v1.AttestationResult 3 checks json=checks repeated xkms.v1.AttestationAppraisalCheck
 field xkms.v1.AttestationResult 4 reference_values json=referenceValues singular string
@@ -1517,6 +1535,8 @@ message xkms.v1.AttestKeyRequest
 message xkms.v1.AttestKeyResponse
 message xkms.v1.AttestationAppraisalCheck
 message xkms.v1.AttestationEndorsement
+message xkms.v1.AttestationLaunchEntry
+message xkms.v1.AttestationPolicyException
 message xkms.v1.AttestationReferenceValues
 message xkms.v1.AttestationResult
 message xkms.v1.BackendInfo

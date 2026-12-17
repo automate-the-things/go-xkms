@@ -5025,6 +5025,42 @@ message AttestationResult {
   // platform trust-root store held when the appraisal judged withdrawn
   // roots (docs/SPEC.md trust-root-list-sync).
   repeated TrustRootListPosition trust_root_lists = 13;
+  // id identifies this result; the Verifier keeps the result under it.
+  string id = 14;
+  // format_version is the version of this result's form.
+  int32 format_version = 15;
+  // platform_class is the class of platform appraised, "tpm" for a quote.
+  string platform_class = 16;
+  // launch_entries are the launches the event log proves, set only when
+  // the log replays to the quoted register.
+  repeated AttestationLaunchEntry launch_entries = 17;
+  // policy_exceptions are the proven launches that ran under a policy
+  // exception.
+  repeated AttestationPolicyException policy_exceptions = 18;
+}
+
+// AttestationLaunchEntry is one launch a replayed event log proves.
+message AttestationLaunchEntry {
+  uint64 sequence = 1;
+  string image = 2;
+  string image_digest = 3;
+  string config_digest = 4;
+  string policy_digest = 5;
+  string trust_label = 6;
+  // allow_unsigned names the grant that let an unsigned image run.
+  string allow_unsigned = 7;
+  int32 pcr = 8;
+  string bank = 9;
+}
+
+// AttestationPolicyException is a proven launch that ran under a policy
+// exception.
+message AttestationPolicyException {
+  uint64 sequence = 1;
+  // kind is "allow-unsigned".
+  string kind = 2;
+  string grant = 3;
+  string image_digest = 4;
 }
 
 // TrustRootListPosition records which signed list a purpose's trust roots

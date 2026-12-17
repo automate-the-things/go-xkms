@@ -89,7 +89,6 @@ func TestBuild_AttestationAppraiserWithoutIssuer(t *testing.T) {
 	require.Nil(t, ar.Results)
 }
 
-
 // The composition wires a results store into the appraiser: every
 // appraisal is kept in go-qrdb under its own identifier and read back
 // exactly as it was returned.

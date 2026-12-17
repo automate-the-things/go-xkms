@@ -229,6 +229,32 @@ func TestAttestationResult_RoundTripKeepsSignedResults(t *testing.T) {
 	assert.Equal(t, r, AttestationResultFromProto(pbr))
 }
 
+// A result's identifier, form, class, proven launches and policy exceptions
+// cross gRPC in both directions, so the appraise verb returns them on every
+// transport.
+func TestAttestationResult_RoundTripKeepsLaunchEntries(t *testing.T) {
+	r := &transport.AttestationResult{
+		Verified:      true,
+		Checks:        []appraisal.AppraisalCheck{{Name: "launch-log", Outcome: appraisal.AppraisalPass}},
+		ID:            "0a1b2c",
+		FormatVersion: appraisal.ResultFormatVersion,
+		PlatformClass: appraisal.PlatformClassTPM,
+		LaunchEntries: []appraisal.LaunchEntry{
+			{Sequence: 1, Image: "registry/app", ImageDigest: "sha256:aa", ConfigDigest: "sha256:bb",
+				PolicyDigest: "sha256:cc", TrustLabel: "signed", PCR: 16, Bank: "sha256"},
+			{Sequence: 2, Image: "registry/dev", ImageDigest: "sha256:dd", ConfigDigest: "sha256:ee",
+				PolicyDigest: "sha256:ff", AllowUnsigned: "grant-dev", PCR: 16, Bank: "sha256"},
+		},
+		PolicyExceptions: []appraisal.PolicyException{
+			{Sequence: 2, Kind: appraisal.PolicyExceptionAllowUnsigned, Grant: "grant-dev", ImageDigest: "sha256:dd"},
+		},
+	}
+	pbr := AttestationResultToProto(r)
+	assert.Equal(t, "0a1b2c", pbr.GetId())
+	assert.Len(t, pbr.GetLaunchEntries(), 2)
+	assert.Equal(t, r, AttestationResultFromProto(pbr))
+}
+
 // TestAttestationAppraisalClient_OverTheWire proves the client sends each
 // request and returns the server's answer, and the server's status error
 // unchanged.
