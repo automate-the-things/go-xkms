@@ -177,7 +177,7 @@ func (ca *CA) ImportIssuedCA(ctx context.Context, data []byte) (string, error) {
 	if identity == nil {
 		return "", refuse(fmt.Sprintf("%q certifies another key than the awaited identities' keys", cert.Subject.CommonName))
 	}
-	if err := checkIssuedCA(identity, ca.rootCert, cert, pub); err != nil {
+	if err := checkIssuedCA(identity, issuerDepths(offlineIssuerParents(ca.config))[identity.Subject.CommonName], ca.rootCert, cert, pub); err != nil {
 		return "", err
 	}
 	now := time.Now()
@@ -239,7 +239,7 @@ func (ca *CA) initOfflineRoot(ctx context.Context) error {
 	if len(stored) > 0 {
 		return &errs.Detail{Err: ErrCAStateExists, Detail: fmt.Sprintf("stored: certificates %q", stored)}
 	}
-	cert, err := readOfflineRootCertificate(root)
+	cert, err := readOfflineRootCertificate(root, issuerDepths(offlineIssuerParents(ca.config))[root.Subject.CommonName])
 	if err != nil {
 		return err
 	}
@@ -275,21 +275,13 @@ func (ca *CA) resumeOfflineHierarchy(ctx context.Context) ([]string, error) {
 	var pending []string
 	var selected, lastIssuing, endorsement *x509.Certificate
 
-	previous := rootCN
+	parents := offlineIssuerParents(ca.config)
+	depths := issuerDepths(parents)
 	intermediates := ca.config.IntermediateIdentities()
 	for i := range intermediates {
 		identity := &intermediates[i]
 		cn := identity.Subject.CommonName
-		parent := previous
-		if identity.IsEndorsementIssuer() && identity.ParentCA == "" {
-			parent = rootCN
-		}
-		if identity.ParentCA != "" {
-			parent = identity.ParentCA
-		}
-		if !identity.IsEndorsementIssuer() {
-			previous = cn
-		}
+		parent := parents[cn]
 
 		var cert *x509.Certificate
 		var signer crypto.Signer
@@ -305,7 +297,7 @@ func (ca *CA) resumeOfflineHierarchy(ctx context.Context) ([]string, error) {
 					return nil, incompleteCAError(fmt.Sprintf("intermediate %q key is missing while its certificate is stored", cn),
 						&errs.Detail{Err: ErrKeyStoreRequired, Detail: fmt.Sprintf("intermediate %q key not found: %v", cn, err)})
 				}
-				if err := checkIssuedCA(identity, ca.rootCert, cert, signer.Public()); err != nil {
+				if err := checkIssuedCA(identity, depths[cn], ca.rootCert, cert, signer.Public()); err != nil {
 					return nil, err
 				}
 			case qrdbsdk.IsDAONotFound(err):
@@ -407,19 +399,103 @@ func (ca *CA) offlineChildKey(ctx context.Context, identity *Identity) (crypto.S
 	return signer, nil
 }
 
-// pathLengthLimit is the longest path length a child of the offline root
-// may carry: 0 for the TPM endorsement intermediate, else the identity's.
-func pathLengthLimit(identity *Identity) int {
-	if identity.IsEndorsementIssuer() {
-		return 0
+// offlineIssuerParents maps each intermediate identity's common name to
+// its parent's, as Init creates the hierarchy: the ParentCA it names, else
+// the previous issuing identity, and the root for a TPM endorsement
+// intermediate without one.
+func offlineIssuerParents(config *MultiIdentityCAConfig) map[string]string {
+	rootCN := config.RootIdentity().Subject.CommonName
+	parents := map[string]string{}
+	previous := rootCN
+	intermediates := config.IntermediateIdentities()
+	for i := range intermediates {
+		identity := &intermediates[i]
+		cn := identity.Subject.CommonName
+		parent := previous
+		if identity.IsEndorsementIssuer() && identity.ParentCA == "" {
+			parent = rootCN
+		}
+		if identity.ParentCA != "" {
+			parent = identity.ParentCA
+		}
+		if !identity.IsEndorsementIssuer() {
+			previous = cn
+		}
+		parents[cn] = parent
 	}
-	return identity.MaxPathLength
+	return parents
+}
+
+// issuerDepths is, for each issuer of the configured hierarchy, the number
+// of CA certificates configured below it: the shortest path length its own
+// certificate may carry for every chain under it to verify. An issuer of
+// leaves only has depth 0.
+func issuerDepths(parents map[string]string) map[string]int {
+	depths := map[string]int{}
+	for cn := range parents {
+		below := 0
+		for parent, seen := parents[cn], map[string]bool{cn: true}; parent != "" && !seen[parent]; parent = parents[parent] {
+			seen[parent] = true
+			below++
+			if depths[parent] < below {
+				depths[parent] = below
+			}
+		}
+	}
+	return depths
+}
+
+// configuredPathLength is the longest path length the identity allows its
+// certificate, and whether it sets one: the TPM endorsement intermediate
+// is held to 0; otherwise a stated 0 (MaxPathLengthZero) is 0, and an
+// identity that states none sets no limit.
+func configuredPathLength(identity *Identity) (int, bool) {
+	switch {
+	case identity.IsEndorsementIssuer():
+		return 0, true
+	case identity.MaxPathLength > 0:
+		return identity.MaxPathLength, true
+	case identity.MaxPathLength == 0 && identity.MaxPathLengthZero:
+		return 0, true
+	default:
+		return -1, false
+	}
+}
+
+// certPathLength is the path length a CA certificate states, and whether
+// it states one: an absent constraint (unlimited) and a stated 0 are kept
+// apart, as x509 parses them (MaxPathLen -1, or 0 without MaxPathLenZero,
+// is absent).
+func certPathLength(cert *x509.Certificate) (int, bool) {
+	if cert.MaxPathLen < 0 || (cert.MaxPathLen == 0 && !cert.MaxPathLenZero) {
+		return -1, false
+	}
+	return cert.MaxPathLen, true
+}
+
+// checkPathLength checks an issuer certificate's path length against the
+// configured hierarchy: long enough for the depth configured below it, and
+// no longer than the identity allows (unlimited exceeds any stated limit).
+func checkPathLength(cert *x509.Certificate, depth, limit int, bounded bool) string {
+	stated, ok := certPathLength(cert)
+	switch {
+	case !ok && bounded:
+		return fmt.Sprintf("path length is unlimited, the identity allows %d", limit)
+	case ok && bounded && stated > limit:
+		return fmt.Sprintf("path length %d is longer than the identity's %d", stated, limit)
+	case ok && stated < depth:
+		return fmt.Sprintf("path length %d is shorter than the %d CA levels configured below it", stated, depth)
+	}
+	return ""
 }
 
 // checkIssuedCA checks that cert is the certificate of identity, a child of
-// the offline root: signed by root, for the key pub, a CA certificate whose
-// path length is no longer than the identity's.
-func checkIssuedCA(identity *Identity, root, cert *x509.Certificate, pub crypto.PublicKey) error {
+// the offline root with depth CA levels configured below it: signed by
+// root, for the key pub, a CA certificate for certificate and CRL signing
+// with a subject key identifier, whose path length fits the configured
+// hierarchy, and for the TPM endorsement intermediate a CA for EK
+// certificates and nothing else.
+func checkIssuedCA(identity *Identity, depth int, root, cert *x509.Certificate, pub crypto.PublicKey) error {
 	cn := identity.Subject.CommonName
 	refuse := func(detail string) error {
 		return &errs.Detail{Err: ErrIssuedCARefused, Detail: fmt.Sprintf("%q: %s", cn, detail)}
@@ -439,16 +515,23 @@ func checkIssuedCA(identity *Identity, root, cert *x509.Certificate, pub crypto.
 	if !cert.BasicConstraintsValid || !cert.IsCA || cert.KeyUsage&x509.KeyUsageCertSign == 0 {
 		return refuse("not a CA certificate with certificate signing")
 	}
-	limit := pathLengthLimit(identity)
-	if cert.MaxPathLen < 0 || (cert.MaxPathLen == 0 && !cert.MaxPathLenZero) {
-		return refuse(fmt.Sprintf("path length is unlimited, the identity allows %d", limit))
+	if cert.KeyUsage&x509.KeyUsageCRLSign == 0 {
+		return refuse("key usage lacks CRL signing")
 	}
-	if cert.MaxPathLen > limit {
-		return refuse(fmt.Sprintf("path length %d is longer than the identity's %d", cert.MaxPathLen, limit))
+	if len(cert.SubjectKeyId) == 0 {
+		return refuse("no subject key identifier")
+	}
+	limit, bounded := configuredPathLength(identity)
+	if detail := checkPathLength(cert, depth, limit, bounded); detail != "" {
+		return refuse(detail)
 	}
 	if identity.IsEndorsementIssuer() {
 		if err := verifyEndorsementIssuer(root, cert, pub); err != nil {
 			return &errs.Joined{Lead: ErrIssuedCARefused, Detail: fmt.Sprintf("%q", cn), Cause: err}
+		}
+		if len(cert.ExtKeyUsage) != 0 || len(cert.UnknownExtKeyUsage) != 1 || !cert.UnknownExtKeyUsage[0].Equal(OIDTCGKpEKCertificate) {
+			return &errs.Joined{Lead: ErrIssuedCARefused, Detail: fmt.Sprintf("%q", cn), Cause: &errs.Detail{
+				Err: ErrEndorsementIssuerInvalid, Detail: "extended key usage is not exactly tcg-kp-EKCertificate"}}
 		}
 	}
 	return nil
@@ -458,10 +541,11 @@ func checkIssuedCA(identity *Identity, root, cert *x509.Certificate, pub crypto.
 // for in its signing request: a CA at its path length and, for the TPM
 // endorsement intermediate, the tcg-kp-EKCertificate usage.
 func requestedCAExtensions(identity *Identity) ([]pkix.Extension, error) {
+	limit, _ := configuredPathLength(identity) // -1 (omitted) when unset
 	constraints, err := asn1.Marshal(struct {
 		IsCA       bool `asn1:"optional"`
 		MaxPathLen int  `asn1:"optional,default:-1"`
-	}{IsCA: true, MaxPathLen: pathLengthLimit(identity)})
+	}{IsCA: true, MaxPathLen: limit})
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to encode basic constraints", Err: err}
 	}
@@ -477,8 +561,9 @@ func requestedCAExtensions(identity *Identity) ([]pkix.Extension, error) {
 }
 
 // readOfflineRootCertificate reads the offline root's certificate file and
-// checks it is a valid self-signed CA certificate for the root identity.
-func readOfflineRootCertificate(root *Identity) (*x509.Certificate, error) {
+// checks it is a valid self-signed CA certificate for the root identity,
+// whose path length leaves room for the depth CA levels configured below it.
+func readOfflineRootCertificate(root *Identity, depth int) (*x509.Certificate, error) {
 	fail := func(detail string, cause error) error {
 		return &errs.Joined{Lead: ErrOfflineRootCertificate, Detail: fmt.Sprintf("%s: %s", root.CertificateFile, detail), Cause: cause}
 	}
@@ -496,6 +581,10 @@ func readOfflineRootCertificate(root *Identity) (*x509.Certificate, error) {
 	if !cert.BasicConstraintsValid || !cert.IsCA {
 		return nil, fail("is not a CA certificate", nil)
 	}
+	limit, bounded := configuredPathLength(root)
+	if detail := checkPathLength(cert, depth, limit, bounded); detail != "" {
+		return nil, fail(detail, nil)
+	}
 	if err := cert.CheckSignatureFrom(cert); err != nil {
 		return nil, fail("is not self-signed", err)
 	}
@@ -509,8 +598,9 @@ func readOfflineRootCertificate(root *Identity) (*x509.Certificate, error) {
 // root: the root certificate the store holds must certify the key of the
 // certificate the root identity's file holds. Another root under the same
 // name is refused before anything below it is read or created.
-func checkStoredOfflineRoot(root *Identity, stored *x509.Certificate) error {
-	configured, err := readOfflineRootCertificate(root)
+func checkStoredOfflineRoot(config *MultiIdentityCAConfig, stored *x509.Certificate) error {
+	root := config.RootIdentity()
+	configured, err := readOfflineRootCertificate(root, issuerDepths(offlineIssuerParents(config))[root.Subject.CommonName])
 	if err != nil {
 		return err
 	}
