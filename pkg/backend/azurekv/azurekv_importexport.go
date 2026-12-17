@@ -352,6 +352,11 @@ func (b *Backend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wra
 		},
 	}
 
+	// Never import over another tenant's key of this name (go-xkms#3292).
+	if err := b.checkKeyOwner(ctx, attrs, false); err != nil {
+		return err
+	}
+
 	if _, err := b.client.ImportKey(ctx, attrs.CN, params, nil); err != nil {
 		return &errs.Wrapped{Msg: "failed to import key into Azure Key Vault", Err: err}
 	}
@@ -365,6 +370,7 @@ func (b *Backend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wra
 		"import_time": time.Now().Unix(),
 		"kek_kid":     kek.kid,
 	}
+	bindTenant(metadata, attrs.TenantID)
 
 	metadataBytes, err := json.Marshal(metadata)
 	if err != nil {

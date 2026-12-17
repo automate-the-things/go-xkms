@@ -478,7 +478,12 @@ func (b *Backend) CreateKey(attrs *types.KeyAttributes) (string, error) {
 	existingResp, err := b.client.GetKey(ctx, attrs.CN, "", nil)
 	b.mu.RUnlock()
 
-	if err == nil && existingResp.Key != nil && existingResp.Key.KID != nil {
+	inVault := err == nil && existingResp.Key != nil && existingResp.Key.KID != nil
+	// The name is refused when another tenant owns it (go-xkms#3292).
+	if err := b.checkKeyOwner(ctx, attrs, inVault); err != nil {
+		return "", err
+	}
+	if inVault {
 		// Key already exists, return its ID
 		return string(*existingResp.Key.KID), nil
 	}
@@ -513,6 +518,7 @@ func (b *Backend) CreateKey(attrs *types.KeyAttributes) (string, error) {
 		"cn":        attrs.CN,
 		"algorithm": attrs.KeyAlgorithm.String(),
 	}
+	bindTenant(metadata, attrs.TenantID)
 
 	metadataBytes, err := json.Marshal(metadata)
 	if err != nil {
@@ -787,7 +793,12 @@ func (b *Backend) CreateSecretKey(attrs *types.KeyAttributes, keySize int) (stri
 	existingResp, err := b.client.GetKey(ctx, attrs.CN, "", nil)
 	b.mu.RUnlock()
 
-	if err == nil && existingResp.Key != nil && existingResp.Key.KID != nil {
+	inVault := err == nil && existingResp.Key != nil && existingResp.Key.KID != nil
+	// The name is refused when another tenant owns it (go-xkms#3292).
+	if err := b.checkKeyOwner(ctx, attrs, inVault); err != nil {
+		return "", err
+	}
+	if inVault {
 		// Key already exists, return its ID
 		return string(*existingResp.Key.KID), nil
 	}
@@ -828,6 +839,7 @@ func (b *Backend) CreateSecretKey(attrs *types.KeyAttributes, keySize int) (stri
 		"key_size":  keySize,
 		"symmetric": true,
 	}
+	bindTenant(metadata, attrs.TenantID)
 
 	metadataBytes, err := json.Marshal(metadata)
 	if err != nil {
@@ -978,8 +990,18 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 			continue // Skip invalid metadata
 		}
 
+		// Each listed key carries the tenant its record is bound to, so a
+		// tenant-scoped view lists only its own keys; a record whose
+		// tenant_id is not a string is skipped like invalid metadata, as in
+		// pkg/backend/awskms (go-xkms#3292).
+		tenant, err := recordTenant(cn, metadata)
+		if err != nil {
+			continue
+		}
+
 		attrs := &types.KeyAttributes{
-			CN: cn,
+			CN:       cn,
+			TenantID: tenant,
 		}
 
 		// Extract key type
@@ -1018,6 +1040,74 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 	}
 
 	return allKeys, nil
+}
+
+
+// The metadata fields that bind a key to its tenant, as pkg/backend/awskms
+// writes them (go-xkms#2636): tenant_id names the tenant a key was created
+// for (absent: the unscoped caller, the operator), and tenant_bound marks a
+// record written after keys were bound to their tenant.
+const (
+	tenantIDField    = "tenant_id"
+	tenantBoundField = "tenant_bound"
+)
+
+// bindTenant records in a new key's metadata the tenant it is created for.
+func bindTenant(metadata map[string]interface{}, tenant string) {
+	metadata[tenantBoundField] = true
+	if tenant != "" {
+		metadata[tenantIDField] = tenant
+	}
+}
+
+// recordTenant returns the tenant a metadata record is bound to: its
+// tenant_id, or "" when it has none. A non-string tenant_id is refused with
+// ErrMetadataStorage.
+func recordTenant(cn string, metadata map[string]interface{}) (string, error) {
+	v, present := metadata[tenantIDField]
+	if !present {
+		return "", nil
+	}
+	owner, ok := v.(string)
+	if !ok {
+		return "", &errs.Detail{Err: ErrMetadataStorage, Detail: fmt.Sprintf("metadata record for %q has a non-string tenant_id", cn)}
+	}
+	return owner, nil
+}
+
+// checkKeyOwner refuses a create of attrs.CN by a caller who does not own
+// that name. Azure Key Vault has one namespace of key names per vault, so a
+// name is the key of the tenant recorded in its metadata (go-xkms#3292): a
+// caller of any other tenant, the operator included, gets
+// ErrKeyAlreadyExists, never the other tenant's key. A record with no
+// tenant_id is the operator's or was written before keys were bound to their
+// tenant; as in pkg/backend/awskms, it never becomes a tenant's key. inVault
+// reports that the vault already holds a key of that name: with no record
+// to say whose it is, a tenant is refused too. A record that cannot be read
+// or decoded is ErrMetadataStorage.
+func (b *Backend) checkKeyOwner(ctx context.Context, attrs *types.KeyAttributes, inVault bool) error {
+	data, err := storage.GetKey(ctx, b.config.KeyStorage, attrs.CN)
+	if err != nil {
+		if !errors.Is(err, storage.ErrNotFound) {
+			return &errs.Joined{Lead: ErrMetadataStorage, Detail: fmt.Sprintf("failed to read key metadata for %q", attrs.CN), Cause: err}
+		}
+		if inVault && attrs.TenantID != "" {
+			return &errs.Detail{Err: ErrKeyAlreadyExists, Detail: fmt.Sprintf("key %q exists with no tenant recorded", attrs.CN)}
+		}
+		return nil
+	}
+	var metadata map[string]interface{}
+	if err := json.Unmarshal(data, &metadata); err != nil {
+		return &errs.Joined{Lead: ErrMetadataStorage, Detail: fmt.Sprintf("corrupt metadata record for %q", attrs.CN), Cause: err}
+	}
+	owner, err := recordTenant(attrs.CN, metadata)
+	if err != nil {
+		return err
+	}
+	if owner != attrs.TenantID {
+		return &errs.Detail{Err: ErrKeyAlreadyExists, Detail: fmt.Sprintf("key %q belongs to another tenant", attrs.CN)}
+	}
+	return nil
 }
 
 // azurekvSigner implements crypto.Signer using Azure Key Vault. It pins the
