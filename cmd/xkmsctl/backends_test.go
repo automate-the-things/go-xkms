@@ -485,6 +485,10 @@ func (m *mockBackendsClient) EnrollDevice(ctx context.Context, req *transport.En
 	return nil, nil
 }
 
+func (m *mockBackendsClient) CompleteDeviceEnrollment(ctx context.Context, req *transport.CompleteDeviceEnrollmentRequest) (*transport.CompleteDeviceEnrollmentResponse, error) {
+	return nil, nil
+}
+
 func (m *mockBackendsClient) IssueLAKCertificate(ctx context.Context, req *transport.IssueLAKCertificateRequest) (*transport.IssueLAKCertificateResponse, error) {
 	return nil, nil
 }
@@ -1126,6 +1130,23 @@ func (m *mockBackendsClient) ListTenants(_ context.Context) (*transport.ListTena
 
 func (m *mockBackendsClient) DeleteTenant(_ context.Context, _ string) error {
 	return nil
+}
+
+func (m *mockBackendsClient) PairDevice(_ context.Context, _ *transport.PairDeviceRequest) (*transport.PairDeviceResponse, error) {
+	return nil, nil
+}
+
+func (m *mockBackendsClient) RevokeDevice(_ context.Context, _ string) error {
+	return nil
+}
+func (m *mockBackendsClient) ShareDevice(_ context.Context, _, _ string) error {
+	return nil
+}
+func (m *mockBackendsClient) UnshareDevice(_ context.Context, _, _ string) error {
+	return nil
+}
+func (m *mockBackendsClient) SyncDevices(_ context.Context) (*transport.SyncDevicesResponse, error) {
+	return nil, nil
 }
 
 func (m *mockBackendsClient) UpdateTenantEntitlements(_ context.Context, _ *transport.UpdateTenantEntitlementsRequest) (*transport.UpdateTenantEntitlementsResponse, error) {

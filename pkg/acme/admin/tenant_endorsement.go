@@ -34,6 +34,10 @@ type ApproveEndorsementRequest struct {
 	// Request is the endorsement request the device shows in its QR code
 	// (endorsement.Request.Encode).
 	Request string `json:"request"`
+	// Basis is how the caller vouches for the device: "endorsed" (the
+	// default when empty) is the caller's endorsement, "tofu" accepts the
+	// EK of a node the caller bootstraps trust-on-first-use.
+	Basis string `json:"basis,omitempty"`
 }
 
 // EndorsementApprovalResponse describes a stored approval.
@@ -42,6 +46,7 @@ type EndorsementApprovalResponse struct {
 	Principal  string    `json:"principal"`
 	EKSHA256   string    `json:"ek_sha256"`
 	MAC        string    `json:"mac"`
+	Basis      string    `json:"basis"`
 	ApprovedAt time.Time `json:"approved_at"`
 }
 
@@ -73,16 +78,26 @@ func (h *TenantHandlers) ApproveTenantEndorsement(w http.ResponseWriter, r *http
 		writeProblem(w, http.StatusBadRequest, problemBadRequest, "request is required: the endorsement request the device shows")
 		return
 	}
+	basis, err := endorsement.ParseBasis(body.Basis)
+	if err != nil {
+		writeProblem(w, http.StatusBadRequest, problemBadRequest, `basis must be "endorsed" or "tofu"`)
+		return
+	}
 	shown, err := endorsement.ParseRequest(body.Request)
 	if err != nil {
 		writeProblem(w, http.StatusBadRequest, problemBadRequest, "Invalid endorsement request")
 		return
 	}
 
-	// The caller is the endorser. The approval's tenant is the tenant the
+	// The caller is the endorser, or with basis tofu the admin who accepts
+	// the EK of a node it bootstraps. The approval's tenant is the tenant the
 	// route reaches, the one whose accounts' endorse-01 orders take it.
 	caller := GetUserFromContext(r.Context())
-	approval, err := endorsement.Approve(shown, endorsement.Endorser{Tenant: tenantID, Principal: caller.UserID}, h.now())
+	record := endorsement.Approve
+	if basis == endorsement.BasisTOFU {
+		record = endorsement.AcceptTOFU
+	}
+	approval, err := record(shown, endorsement.Endorser{Tenant: tenantID, Principal: caller.UserID}, h.now())
 	if errors.Is(err, endorsement.ErrEmptyPrincipal) {
 		writeProblem(w, http.StatusUnauthorized, problemUnauthorized, "The caller has no principal to record as endorser")
 		return
@@ -106,12 +121,14 @@ func (h *TenantHandlers) ApproveTenantEndorsement(w http.ResponseWriter, r *http
 	h.logger.Info("endorsement approved",
 		slog.String("tenant", tenantID),
 		slog.String("principal", approval.Principal),
+		slog.String("basis", approval.Basis.String()),
 		slog.String("ek_sha256", hex.EncodeToString(approval.EKSHA256[:])))
 	writeJSON(w, http.StatusCreated, EndorsementApprovalResponse{
 		Tenant:     approval.Tenant,
 		Principal:  approval.Principal,
 		EKSHA256:   hex.EncodeToString(approval.EKSHA256[:]),
 		MAC:        approval.MAC.String(),
+		Basis:      approval.Basis.String(),
 		ApprovedAt: approval.ApprovedAt,
 	})
 }

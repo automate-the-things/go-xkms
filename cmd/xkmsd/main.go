@@ -247,11 +247,14 @@ func run() int {
 	}
 
 	// Serve the embedded web UI unless this binary was built with the "noui"
-	// tag (the stub Assets returns ok=false then). The config-level
-	// ui.enabled switch is enforced inside the server.
+	// tag (the stub Assets returns ok=false then) or without a console bundle
+	// in web/dist, which MissingBundle names. The config-level ui.enabled
+	// switch is enforced inside the server.
 	if assets, ok := web.Assets(); ok {
 		srv.SetUIAssets(assets)
 		logger.Info("Embedded web UI assets loaded")
+	} else if msg := web.MissingBundle(); msg != "" {
+		logger.Warn(msg)
 	}
 
 	// Reload the configuration on SIGHUP until run returns; stopping the

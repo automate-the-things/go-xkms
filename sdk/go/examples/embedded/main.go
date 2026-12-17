@@ -311,6 +311,10 @@ func (m *MockXKMSService) EnrollDevice(ctx context.Context, req *transport.Enrol
 	return nil, &mockUnsupportedError{capability: "TCG CA"}
 }
 
+func (m *MockXKMSService) CompleteDeviceEnrollment(ctx context.Context, req *transport.CompleteDeviceEnrollmentRequest) (*transport.CompleteDeviceEnrollmentResponse, error) {
+	return nil, &mockUnsupportedError{capability: "TCG CA"}
+}
+
 func (m *MockXKMSService) IssueLAKCertificate(ctx context.Context, req *transport.IssueLAKCertificateRequest) (*transport.IssueLAKCertificateResponse, error) {
 	return nil, &mockUnsupportedError{capability: "TCG CA"}
 }
@@ -775,6 +779,23 @@ func (m *MockXKMSService) ListTenants(ctx context.Context) (*transport.ListTenan
 
 func (m *MockXKMSService) DeleteTenant(ctx context.Context, tenantID string) error {
 	return &mockUnsupportedError{capability: "tenant"}
+}
+
+func (m *MockXKMSService) PairDevice(_ context.Context, _ *transport.PairDeviceRequest) (*transport.PairDeviceResponse, error) {
+	return nil, &mockUnsupportedError{capability: "device"}
+}
+
+func (m *MockXKMSService) RevokeDevice(_ context.Context, _ string) error {
+	return &mockUnsupportedError{capability: "device"}
+}
+func (m *MockXKMSService) ShareDevice(_ context.Context, _, _ string) error {
+	return &mockUnsupportedError{capability: "device"}
+}
+func (m *MockXKMSService) UnshareDevice(_ context.Context, _, _ string) error {
+	return &mockUnsupportedError{capability: "device"}
+}
+func (m *MockXKMSService) SyncDevices(_ context.Context) (*transport.SyncDevicesResponse, error) {
+	return nil, &mockUnsupportedError{capability: "device"}
 }
 
 func (m *MockXKMSService) UpdateTenantEntitlements(_ context.Context, _ *transport.UpdateTenantEntitlementsRequest) (*transport.UpdateTenantEntitlementsResponse, error) {

@@ -37,7 +37,7 @@ func TestCATCGCmd_Exists(t *testing.T) {
 }
 
 func TestCATCGCmd_HasSubcommands(t *testing.T) {
-	expected := []string{"issue-ek", "issue-ak", "sign-csr", "enroll"}
+	expected := []string{"issue-ek", "sign-csr", "enroll"}
 	found := make(map[string]bool)
 	for _, cmd := range caTCGCmd.Commands() {
 		found[cmd.Name()] = true
@@ -45,6 +45,36 @@ func TestCATCGCmd_HasSubcommands(t *testing.T) {
 	for _, name := range expected {
 		assert.True(t, found[name], "expected subcommand %q not found", name)
 	}
+	// Owner ruling 2026 (#3013): issue-ak is disabled.
+	assert.False(t, found["issue-ak"], "issue-ak must not be registered")
+}
+
+// runCATCGIssueAK runs "xkmsctl ca tcg issue-ak" with the extra args through
+// the real command tree and returns the error and combined output.
+func runCATCGIssueAK(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	var buf bytes.Buffer
+	rootCmd.SetOut(&buf)
+	rootCmd.SetErr(&buf)
+	defer func() {
+		rootCmd.SetOut(nil)
+		rootCmd.SetErr(nil)
+		rootCmd.SetArgs([]string{})
+	}()
+	rootCmd.SetArgs(append([]string{"ca", "tcg", "issue-ak"}, args...))
+	err := rootCmd.Execute()
+	return buf.String(), err
+}
+
+// assertIssueAKUnknown asserts "xkmsctl ca tcg issue-ak" is an unknown
+// command: owner ruling 2026 (#3013) disabled the standalone AK certificate
+// command.
+func assertIssueAKUnknown(t *testing.T, args ...string) {
+	t.Helper()
+	out, err := runCATCGIssueAK(t, args...)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `unknown command "issue-ak"`)
+	assert.NotContains(t, out, "AK Certificate Issued")
 }
 
 func TestCATCGIssueEKCmd_RequiredFlags(t *testing.T) {
@@ -53,8 +83,12 @@ func TestCATCGIssueEKCmd_RequiredFlags(t *testing.T) {
 }
 
 func TestCATCGIssueAKCmd_RequiredFlags(t *testing.T) {
-	assert.NotNil(t, caTCGIssueAKCmd.Flags().Lookup("cn"))
-	assert.NotNil(t, caTCGIssueAKCmd.Flags().Lookup("pub"))
+	// The --cn and --pub flags went with the command: naming them is now an
+	// unknown flag on "ca tcg", and the bare verb an unknown command.
+	_, err := runCATCGIssueAK(t, "--cn", "Device-001-AK", "--pub", "ak_pub.der")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "unknown flag: --cn")
+	assertIssueAKUnknown(t)
 }
 
 func TestCATCGSignCSRCmd_RequiredFlags(t *testing.T) {
@@ -280,38 +314,19 @@ func TestIssueEKCertificate_APIError(t *testing.T) {
 // issueAKCertificate tests
 // =============================================================================
 
+// The tests below kept their scenarios from before owner ruling 2026
+// (#3013); each now asserts "ca tcg issue-ak" is an unknown command and that
+// nothing reaches the client or the output file.
+
 func TestIssueAKCertificate_TextOutput_Success(t *testing.T) {
 	mc := newMockCAClient()
 	mc.issueAKResp = &transport.IssueAKCertificateResponse{
 		CertificatePEM: []byte("ak-cert-pem"),
 		SerialNumber:   "AK01",
 	}
-	cfg, _ := setupCATest(t, mc, "text")
+	setupCATest(t, mc, "text")
 
-	tmpDir := t.TempDir()
-	pubFile := filepath.Join(tmpDir, "ak_pub.der")
-	require.NoError(t, os.WriteFile(pubFile, []byte("ak-key"), 0644))
-
-	oldPub := tcgPubFile
-	tcgPubFile = pubFile
-	oldOutput := tcgOutputFile
-	tcgOutputFile = ""
-	defer func() { tcgPubFile = oldPub; tcgOutputFile = oldOutput }()
-
-	old := os.Stdout
-	r, w, _ := os.Pipe()
-	os.Stdout = w
-
-	var buf bytes.Buffer
-	printer := NewPrinter("text", &buf)
-	issueAKCertificate(cfg, printer)
-
-	w.Close()
-	os.Stdout = old
-	var stdoutBuf bytes.Buffer
-	stdoutBuf.ReadFrom(r)
-
-	assert.Contains(t, stdoutBuf.String(), "AK01")
+	assertIssueAKUnknown(t)
 }
 
 func TestIssueAKCertificate_JSONOutput_Success(t *testing.T) {
@@ -320,23 +335,12 @@ func TestIssueAKCertificate_JSONOutput_Success(t *testing.T) {
 		CertificatePEM: []byte("ak-pem"),
 		SerialNumber:   "AK02",
 	}
-	cfg, _ := setupCATest(t, mc, "json")
+	setupCATest(t, mc, "json")
 
-	tmpDir := t.TempDir()
-	pubFile := filepath.Join(tmpDir, "ak_pub.der")
-	require.NoError(t, os.WriteFile(pubFile, []byte("key"), 0644))
-
-	oldPub := tcgPubFile
-	tcgPubFile = pubFile
-	oldOutput := tcgOutputFile
-	tcgOutputFile = ""
-	defer func() { tcgPubFile = oldPub; tcgOutputFile = oldOutput }()
-
-	var buf bytes.Buffer
-	printer := NewPrinter("json", &buf)
-	issueAKCertificate(cfg, printer)
-
-	assert.Contains(t, buf.String(), "AK02")
+	out, err := runCATCGIssueAK(t)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `unknown command "issue-ak"`)
+	assert.NotContains(t, out, "AK02")
 }
 
 func TestIssueAKCertificate_WriteToFile(t *testing.T) {
@@ -345,51 +349,22 @@ func TestIssueAKCertificate_WriteToFile(t *testing.T) {
 		CertificatePEM: []byte("ak-cert-data"),
 		SerialNumber:   "AK03",
 	}
-	cfg, _ := setupCATest(t, mc, "text")
+	setupCATest(t, mc, "text")
 
-	tmpDir := t.TempDir()
-	pubFile := filepath.Join(tmpDir, "ak_pub.der")
-	require.NoError(t, os.WriteFile(pubFile, []byte("key"), 0644))
-	outFile := filepath.Join(tmpDir, "ak_cert.pem")
+	outFile := filepath.Join(t.TempDir(), "ak_cert.pem")
+	_, err := runCATCGIssueAK(t, "--output", outFile)
+	require.Error(t, err)
 
-	oldPub := tcgPubFile
-	tcgPubFile = pubFile
-	oldOutput := tcgOutputFile
-	tcgOutputFile = outFile
-	defer func() { tcgPubFile = oldPub; tcgOutputFile = oldOutput }()
-
-	old := os.Stdout
-	r, w, _ := os.Pipe()
-	os.Stdout = w
-
-	var buf bytes.Buffer
-	printer := NewPrinter("text", &buf)
-	issueAKCertificate(cfg, printer)
-
-	w.Close()
-	os.Stdout = old
-	var stdoutBuf bytes.Buffer
-	stdoutBuf.ReadFrom(r)
-
-	data, err := os.ReadFile(outFile)
-	require.NoError(t, err)
-	assert.Equal(t, "ak-cert-data", string(data))
+	assertIssueAKUnknown(t)
+	_, statErr := os.Stat(outFile)
+	assert.True(t, os.IsNotExist(statErr), "no certificate file may be written")
 }
 
 func TestIssueAKCertificate_MissingKeyFile(t *testing.T) {
 	mc := newMockCAClient()
-	cfg, _ := setupCATest(t, mc, "text")
+	setupCATest(t, mc, "text")
 
-	oldPub := tcgPubFile
-	tcgPubFile = "/nonexistent/key.der"
-	defer func() { tcgPubFile = oldPub }()
-
-	var buf bytes.Buffer
-	printer := NewPrinter("text", &buf)
-	exitCode := captureExit(t, func() {
-		issueAKCertificate(cfg, printer)
-	})
-	assert.Equal(t, 1, exitCode)
+	assertIssueAKUnknown(t)
 }
 
 func TestIssueAKCertificate_ClientError(t *testing.T) {
@@ -402,61 +377,26 @@ func TestIssueAKCertificate_ClientError(t *testing.T) {
 	globalConfig = cfg
 	defer func() { globalConfig = origConfig }()
 
-	tmpDir := t.TempDir()
-	pubFile := filepath.Join(tmpDir, "ak.der")
-	require.NoError(t, os.WriteFile(pubFile, []byte("key"), 0644))
-	oldPub := tcgPubFile
-	tcgPubFile = pubFile
-	defer func() { tcgPubFile = oldPub }()
-
-	var buf bytes.Buffer
-	printer := NewPrinter("text", &buf)
-	exitCode := captureExit(t, func() {
-		issueAKCertificate(cfg, printer)
-	})
-	assert.Equal(t, 1, exitCode)
+	assertIssueAKUnknown(t)
 }
 
 func TestIssueAKCertificate_ConnectError(t *testing.T) {
 	mc := newMockCAClient()
 	mc.connectErr = errors.New("connect fail")
-	cfg, _ := setupCATest(t, mc, "text")
+	setupCATest(t, mc, "text")
 
-	tmpDir := t.TempDir()
-	pubFile := filepath.Join(tmpDir, "ak.der")
-	require.NoError(t, os.WriteFile(pubFile, []byte("key"), 0644))
-	oldPub := tcgPubFile
-	tcgPubFile = pubFile
-	defer func() { tcgPubFile = oldPub }()
-
-	var buf bytes.Buffer
-	printer := NewPrinter("text", &buf)
-	exitCode := captureExit(t, func() {
-		issueAKCertificate(cfg, printer)
-	})
-	assert.Equal(t, 1, exitCode)
+	assertIssueAKUnknown(t)
 }
 
 func TestIssueAKCertificate_APIError(t *testing.T) {
 	mc := newMockCAClient()
 	mc.issueAKErr = errors.New("issue ak error")
-	cfg, _ := setupCATest(t, mc, "text")
+	setupCATest(t, mc, "text")
 
-	tmpDir := t.TempDir()
-	pubFile := filepath.Join(tmpDir, "ak.der")
-	require.NoError(t, os.WriteFile(pubFile, []byte("key"), 0644))
-	oldPub := tcgPubFile
-	tcgPubFile = pubFile
-	defer func() { tcgPubFile = oldPub }()
-
-	var buf bytes.Buffer
-	printer := NewPrinter("text", &buf)
-	exitCode := captureExit(t, func() {
-		issueAKCertificate(cfg, printer)
-	})
-	assert.Equal(t, 1, exitCode)
+	assertIssueAKUnknown(t)
 }
 
+// =============================================================================
 // =============================================================================
 // signTCGCSR tests
 // =============================================================================
@@ -704,8 +644,7 @@ func TestWriteTCGCSROutput_InvalidDirectory(t *testing.T) {
 func TestEnrollDevice_TextOutput_Success(t *testing.T) {
 	mc := newMockCAClient()
 	mc.enrollResp = &transport.EnrollDeviceResponse{
-		IAKCertDER:      []byte("iak"),
-		IDevIDCertDER:   []byte("idevid"),
+		EnrollmentID:    "enrollment-1",
 		CredentialBlob:  []byte("blob"),
 		EncryptedSecret: []byte("secret"),
 	}
@@ -735,16 +674,17 @@ func TestEnrollDevice_TextOutput_Success(t *testing.T) {
 	stdoutBuf.ReadFrom(r)
 
 	output := stdoutBuf.String()
-	assert.Contains(t, output, "Device Enrollment Complete")
+	assert.Contains(t, output, "Device Enrollment Challenge")
+	assert.Contains(t, output, "enrollment-1")
 	assert.Contains(t, output, "Credential Blob")
 	assert.Contains(t, output, "Encrypted Secret")
+	assert.NotContains(t, output, "IAK Certificate")
 }
 
 func TestEnrollDevice_JSONOutput_Success(t *testing.T) {
 	mc := newMockCAClient()
 	mc.enrollResp = &transport.EnrollDeviceResponse{
-		IAKCertDER:      []byte("iak"),
-		IDevIDCertDER:   []byte("idevid"),
+		EnrollmentID:    "enrollment-1",
 		CredentialBlob:  []byte("blob"),
 		EncryptedSecret: []byte("secret"),
 	}
@@ -765,15 +705,15 @@ func TestEnrollDevice_JSONOutput_Success(t *testing.T) {
 	enrollDevice(cfg, printer)
 
 	output := buf.String()
-	assert.Contains(t, output, "iak_cert_size")
-	assert.Contains(t, output, "has_challenge")
+	assert.Contains(t, output, "enrollment-1")
+	assert.Contains(t, output, "credential_blob_size")
+	assert.NotContains(t, output, "iak_cert_size")
 }
 
 func TestEnrollDevice_WriteToDirectory(t *testing.T) {
 	mc := newMockCAClient()
 	mc.enrollResp = &transport.EnrollDeviceResponse{
-		IAKCertDER:      []byte("iak-data"),
-		IDevIDCertDER:   []byte("idevid-data"),
+		EnrollmentID:    "enrollment-1",
 		CredentialBlob:  []byte("blob-data"),
 		EncryptedSecret: []byte("secret-data"),
 	}
@@ -803,9 +743,8 @@ func TestEnrollDevice_WriteToDirectory(t *testing.T) {
 	var stdoutBuf bytes.Buffer
 	stdoutBuf.ReadFrom(r)
 
-	iak, err := os.ReadFile(filepath.Join(outDir, "iak_cert.der"))
-	require.NoError(t, err)
-	assert.Equal(t, "iak-data", string(iak))
+	_, err := os.Stat(filepath.Join(outDir, "iak_cert.der"))
+	assert.True(t, os.IsNotExist(err), "enroll must write no certificate")
 
 	blob, err := os.ReadFile(filepath.Join(outDir, "credential_blob.bin"))
 	require.NoError(t, err)
@@ -816,11 +755,70 @@ func TestEnrollDevice_WriteToDirectory(t *testing.T) {
 	assert.Equal(t, "secret-data", string(secret))
 }
 
+func TestCompleteEnrollment_WritesCertificates(t *testing.T) {
+	mc := newMockCAClient()
+	mc.completeResp = &transport.CompleteDeviceEnrollmentResponse{
+		IAKCertDER:    []byte("iak-data"),
+		IDevIDCertDER: []byte("idevid-data"),
+	}
+	cfg, _ := setupCATest(t, mc, "json")
+
+	tmpDir := t.TempDir()
+	secretFile := filepath.Join(tmpDir, "activated.bin")
+	require.NoError(t, os.WriteFile(secretFile, []byte("activated"), 0600))
+	outDir := filepath.Join(tmpDir, "certs")
+
+	oldID, oldSecret, oldOutput := tcgEnrollmentID, tcgActivatedSecret, tcgOutputFile
+	tcgEnrollmentID, tcgActivatedSecret, tcgOutputFile = "enrollment-1", secretFile, outDir
+	defer func() { tcgEnrollmentID, tcgActivatedSecret, tcgOutputFile = oldID, oldSecret, oldOutput }()
+
+	var buf bytes.Buffer
+	completeEnrollment(cfg, NewPrinter("json", &buf))
+
+	require.NotNil(t, mc.completeReq)
+	assert.Equal(t, "enrollment-1", mc.completeReq.EnrollmentID)
+	assert.Equal(t, []byte("activated"), mc.completeReq.ActivatedSecret)
+	assert.Contains(t, buf.String(), "iak_cert_size")
+
+	iak, err := os.ReadFile(filepath.Join(outDir, "iak_cert.der"))
+	require.NoError(t, err)
+	assert.Equal(t, "iak-data", string(iak))
+	idevid, err := os.ReadFile(filepath.Join(outDir, "idevid_cert.der"))
+	require.NoError(t, err)
+	assert.Equal(t, "idevid-data", string(idevid))
+}
+
+func TestCompleteEnrollment_Errors(t *testing.T) {
+	tmpDir := t.TempDir()
+	secretFile := filepath.Join(tmpDir, "activated.bin")
+	require.NoError(t, os.WriteFile(secretFile, []byte("activated"), 0600))
+
+	oldID, oldSecret, oldOutput := tcgEnrollmentID, tcgActivatedSecret, tcgOutputFile
+	defer func() { tcgEnrollmentID, tcgActivatedSecret, tcgOutputFile = oldID, oldSecret, oldOutput }()
+	tcgEnrollmentID, tcgOutputFile = "enrollment-1", ""
+
+	t.Run("missing secret file", func(t *testing.T) {
+		cfg, _ := setupCATest(t, newMockCAClient(), "text")
+		tcgActivatedSecret = filepath.Join(tmpDir, "missing.bin")
+		var buf bytes.Buffer
+		assert.Equal(t, 1, captureExit(t, func() { completeEnrollment(cfg, NewPrinter("text", &buf)) }))
+	})
+
+	t.Run("api error", func(t *testing.T) {
+		mc := newMockCAClient()
+		mc.completeErr = errors.New("secret mismatch")
+		cfg, _ := setupCATest(t, mc, "text")
+		tcgActivatedSecret = secretFile
+		var buf bytes.Buffer
+		assert.Equal(t, 1, captureExit(t, func() { completeEnrollment(cfg, NewPrinter("text", &buf)) }))
+	})
+}
+
 func TestEnrollDevice_JSONOutput_WithOutputDir(t *testing.T) {
 	mc := newMockCAClient()
 	mc.enrollResp = &transport.EnrollDeviceResponse{
-		IAKCertDER:    []byte("iak"),
-		IDevIDCertDER: []byte("idevid"),
+		EnrollmentID:   "enrollment-1",
+		CredentialBlob: []byte("blob"),
 	}
 	cfg, _ := setupCATest(t, mc, "json")
 
@@ -932,18 +930,13 @@ func TestWriteEnrollmentOutput_Success(t *testing.T) {
 	outDir := filepath.Join(tmpDir, "enrollment")
 
 	resp := &transport.EnrollDeviceResponse{
-		IAKCertDER:      []byte("iak"),
-		IDevIDCertDER:   []byte("idevid"),
+		EnrollmentID:    "enrollment-1",
 		CredentialBlob:  []byte("blob"),
 		EncryptedSecret: []byte("secret"),
 	}
 
 	err := writeEnrollmentOutput(outDir, resp)
 	require.NoError(t, err)
-
-	iak, err := os.ReadFile(filepath.Join(outDir, "iak_cert.der"))
-	require.NoError(t, err)
-	assert.Equal(t, "iak", string(iak))
 
 	blob, err := os.ReadFile(filepath.Join(outDir, "credential_blob.bin"))
 	require.NoError(t, err)
@@ -958,10 +951,7 @@ func TestWriteEnrollmentOutput_NoBlob(t *testing.T) {
 	tmpDir := t.TempDir()
 	outDir := filepath.Join(tmpDir, "enrollment")
 
-	resp := &transport.EnrollDeviceResponse{
-		IAKCertDER:    []byte("iak"),
-		IDevIDCertDER: []byte("idevid"),
-	}
+	resp := &transport.EnrollDeviceResponse{EnrollmentID: "enrollment-1"}
 
 	err := writeEnrollmentOutput(outDir, resp)
 	require.NoError(t, err)
@@ -972,10 +962,7 @@ func TestWriteEnrollmentOutput_NoBlob(t *testing.T) {
 }
 
 func TestWriteEnrollmentOutput_InvalidDirectory(t *testing.T) {
-	resp := &transport.EnrollDeviceResponse{
-		IAKCertDER:    []byte("iak"),
-		IDevIDCertDER: []byte("idevid"),
-	}
+	resp := &transport.EnrollDeviceResponse{EnrollmentID: "enrollment-1"}
 	err := writeEnrollmentOutput("/proc/nonexistent/impossible", resp)
 	assert.Error(t, err)
 }

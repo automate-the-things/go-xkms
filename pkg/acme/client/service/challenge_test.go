@@ -229,6 +229,53 @@ func TestCleanupHTTP01TokenFile_InvalidToken(t *testing.T) {
 	require.NoError(t, err, "a traversal token must not delete files outside webroot")
 }
 
+// TestWriteHTTP01TokenFile_SymlinkedChallengeDirOutsideWebroot verifies that
+// a .well-known directory that is a symlink leaving the webroot is refused:
+// the token file is never written outside the configured root.
+func TestWriteHTTP01TokenFile_SymlinkedChallengeDirOutsideWebroot(t *testing.T) {
+	webroot := t.TempDir()
+	outside := t.TempDir()
+	require.NoError(t, os.Symlink(outside, filepath.Join(webroot, ".well-known")))
+
+	err := WriteHTTP01TokenFile(webroot, "escape-token", "ka", testLogger())
+	require.Error(t, err)
+
+	_, statErr := os.Stat(filepath.Join(outside, "acme-challenge", "escape-token"))
+	assert.True(t, os.IsNotExist(statErr), "token file must not be written outside the webroot")
+}
+
+// TestHTTP01TokenFile_RemoveAfterWebrootSwitch verifies that the solver's
+// cleanup removes the file it created, in the challenge directory it created
+// it in, even when the webroot symlink is switched to another directory
+// holding a file of the same name between creation and cleanup.
+func TestHTTP01TokenFile_RemoveAfterWebrootSwitch(t *testing.T) {
+	base := t.TempDir()
+	first := filepath.Join(base, "first")
+	second := filepath.Join(base, "second")
+	require.NoError(t, os.MkdirAll(first, 0o750))
+	link := filepath.Join(base, "webroot")
+	require.NoError(t, os.Symlink(first, link))
+
+	const token = "switch-token"
+	tf, err := createHTTP01TokenFile(link, token, "ka", testLogger())
+	require.NoError(t, err)
+
+	// Switch the webroot to a second tree holding an unrelated file at the
+	// same relative path.
+	victim := filepath.Join(second, ".well-known", "acme-challenge", token)
+	require.NoError(t, os.MkdirAll(filepath.Dir(victim), 0o750))
+	require.NoError(t, os.WriteFile(victim, []byte("keep"), 0o600))
+	require.NoError(t, os.Remove(link))
+	require.NoError(t, os.Symlink(second, link))
+
+	tf.remove(testLogger())
+
+	_, err = os.Stat(filepath.Join(first, ".well-known", "acme-challenge", token))
+	assert.True(t, os.IsNotExist(err), "the token file created must be removed")
+	_, err = os.Stat(victim)
+	require.NoError(t, err, "cleanup must not remove a file in the switched-in webroot")
+}
+
 // TestComputeDNS01Response verifies the DNS-01 response computation matches
 // RFC 8555 Section 8.4: base64url(SHA-256(keyAuthorization)).
 func TestComputeDNS01Response(t *testing.T) {

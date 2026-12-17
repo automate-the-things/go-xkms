@@ -576,7 +576,9 @@ build-profile:
 ## builder-image: Build the Docker builder image for CGO builds (lib, server)
 builder-image:
 	@echo "$(CYAN)$(BOLD)→ Building builder image...$(RESET)"
-	@DOCKER_BUILDKIT=0 docker build -t $(BUILDER_IMAGE) -f Dockerfile.builder . >/dev/null 2>&1
+	@DOCKER_BUILDKIT=1 docker buildx build --load \
+		--secret id=apt_proxy,env=DEVCACHE_APT_PROXY \
+		-t $(BUILDER_IMAGE) -f Dockerfile.builder . >/dev/null 2>&1
 
 .PHONY: build-cli
 ## build-cli: Build the xkmsctl CLI binary (pure Go, no CGO)
@@ -618,18 +620,14 @@ build-servers: build-server
 	@echo "$(GREEN)$(BOLD)✓ Server binary built successfully!$(RESET)"
 
 # ==============================================================================
-# Web UI Targets (server console SPA + TypeScript SDK)
+# Web UI Targets (TypeScript SDK)
 # ==============================================================================
 #
-# The SPA (web/app) consumes two workspace packages through npm `file:` deps:
-#   @go-xkms/sdk         → sdk/ts        (built: needs dist/)
-#   @go-xkms/svelte-auth → sdk/ts/svelte-auth (source-only)
-# The built dist/ is copied to two embed roots: web/dist (daemon `ui` build
-# tag) and web/desktop/frontend/dist (the future Wails shell). npm targets
-# no-op with a warning when npm is unavailable so a Go-only checkout still
-# builds.
+# The server and desktop console (its SPA, desktop shell and Playwright
+# suites) is built in https://github.com/automate-the-things/xkms-console;
+# web/dist holds the bundle xkmsd embeds. npm targets no-op with a warning
+# when npm is unavailable so a Go-only checkout still builds.
 
-WEB_APP_DIR := web/app
 SDK_TS_DIR := sdk/ts
 SVELTE_AUTH_DIR := sdk/ts/svelte-auth
 NPM := $(shell command -v npm 2>/dev/null)
@@ -645,58 +643,8 @@ else
 	@echo "$(GREEN)✓ @go-xkms/sdk built$(RESET)"
 endif
 
-.PHONY: build-web
-## build-web: Build the server console SPA and stage it for embedding
-build-web: build-sdk-ts
-ifeq ($(NPM),)
-	@echo "$(YELLOW)⚠ npm not found; skipping build-web$(RESET)"
-else
-	@# svelte-auth resolves its @go-xkms/sdk devDependency (file:..) only through
-	@# its own node_modules, so install it before the web/app build (#2286).
-	@echo "$(CYAN)$(BOLD)→ Installing @go-xkms/svelte-auth dependencies...$(RESET)"
-	@cd $(SVELTE_AUTH_DIR) && npm ci --silent
-	@echo "$(CYAN)$(BOLD)→ Installing web/app dependencies...$(RESET)"
-	@cd $(WEB_APP_DIR) && npm ci --silent
-	@# npm rewrites file: deps to relative symlinks; force absolute symlinks so
-	@# resolution survives regardless of the working directory, then assert the
-	@# entrypoints resolve before building.
-	@mkdir -p $(WEB_APP_DIR)/node_modules/@go-xkms
-	@rm -rf $(WEB_APP_DIR)/node_modules/@go-xkms/sdk $(WEB_APP_DIR)/node_modules/@go-xkms/svelte-auth
-	@ln -sfn $(CURDIR)/$(SDK_TS_DIR) $(WEB_APP_DIR)/node_modules/@go-xkms/sdk
-	@ln -sfn $(CURDIR)/$(SVELTE_AUTH_DIR) $(WEB_APP_DIR)/node_modules/@go-xkms/svelte-auth
-	@test -f $(CURDIR)/$(SDK_TS_DIR)/dist/index.js || { echo "$(RED)✗ @go-xkms/sdk dist missing; run build-sdk-ts$(RESET)"; exit 1; }
-	@test -f $(CURDIR)/$(SVELTE_AUTH_DIR)/src/index.ts || { echo "$(RED)✗ @go-xkms/svelte-auth src missing$(RESET)"; exit 1; }
-	@echo "$(CYAN)$(BOLD)→ Building web/app SPA...$(RESET)"
-	@cd $(WEB_APP_DIR) && npm run build
-	@test -f $(WEB_APP_DIR)/dist/index.html || { echo "$(RED)✗ web/app build produced no dist/index.html$(RESET)"; exit 1; }
-	@echo "$(CYAN)$(BOLD)→ Staging dist for daemon and desktop embeds...$(RESET)"
-	@rm -rf web/dist && mkdir -p web/dist && cp -r $(WEB_APP_DIR)/dist/. web/dist/
-	@mkdir -p web/desktop/frontend/dist && rm -rf web/desktop/frontend/dist && mkdir -p web/desktop/frontend/dist && cp -r $(WEB_APP_DIR)/dist/. web/desktop/frontend/dist/
-	@echo "$(GREEN)✓ web UI built and staged (web/dist, web/desktop/frontend/dist)$(RESET)"
-endif
-
-.PHONY: dev-web
-## dev-web: Run the SPA dev server (proxies to XKMS_DEV_API, default :8443)
-dev-web:
-ifeq ($(NPM),)
-	@echo "$(YELLOW)⚠ npm not found; cannot run dev-web$(RESET)"
-else
-	@cd $(WEB_APP_DIR) && XKMS_DEV_API=$${XKMS_DEV_API:-https://localhost:8443} npm run dev
-endif
-
-.PHONY: build-desktop
-## build-desktop: Build the Wails desktop console (embeds the SPA)
-## The GUI needs cgo + WebKit; build under the "desktop" tag. Depends on
-## build-web to stage the SPA into web/desktop/frontend/dist first.
-build-desktop: build-web
-	@echo "$(CYAN)$(BOLD)→ Building xKMS desktop console...$(RESET)"
-	@mkdir -p $(BIN_DIR)
-	@cd web/desktop && CGO_ENABLED=1 $(GO) build -tags "$(call go_tags,desktop production webkit2_41)" \
-		-o $(CURDIR)/$(BIN_DIR)/xkms-console . && \
-		echo "$(GREEN)✓ xKMS desktop console built: $(BIN_DIR)/xkms-console$(RESET)"
-
 .PHONY: test-web
-## test-web: Type-check and unit-test the SDK, svelte-auth and SPA
+## test-web: Type-check and unit-test the SDK and svelte-auth
 ## Runs under coverage so the 90% thresholds in each vitest config gate the
 ## build — a plain `vitest run` reports no coverage and enforces nothing.
 test-web:
@@ -707,35 +655,7 @@ else
 	@cd $(SDK_TS_DIR) && npm ci --silent && npm run test:coverage
 	@echo "$(CYAN)$(BOLD)→ Testing @go-xkms/svelte-auth...$(RESET)"
 	@cd $(SVELTE_AUTH_DIR) && npm ci --silent && npm run test:coverage
-	@echo "$(CYAN)$(BOLD)→ Type-checking and testing web/app...$(RESET)"
-	@cd $(WEB_APP_DIR) && npm ci --silent && npm run check && npm run test:coverage
 	@echo "$(GREEN)✓ web UI tests passed$(RESET)"
-endif
-
-.PHONY: test-web-e2e
-## test-web-e2e: Playwright mock-API tier (hermetic; no server required)
-## Drives the real SPA against page.route() interception, so it needs only a
-## browser — the live-server tier is integration-test-web.
-test-web-e2e:
-ifeq ($(NPM),)
-	@echo "$(YELLOW)⚠ npm not found; skipping test-web-e2e$(RESET)"
-else
-	@echo "$(CYAN)$(BOLD)→ Running web console e2e (mock API tier)...$(RESET)"
-	@cd $(WEB_APP_DIR) && npm ci --silent && npx playwright install --with-deps chromium && npm run e2e
-	@echo "$(GREEN)✓ web e2e (mock tier) passed$(RESET)"
-endif
-
-.PHONY: integration-test-web
-## integration-test-web: Playwright live-server tier against a real xkmsd
-## Boots a real daemon (run-server.sh) and drives passkey login through
-## Chrome's CDP virtual WebAuthn authenticator.
-integration-test-web:
-ifeq ($(NPM),)
-	@echo "$(YELLOW)⚠ npm not found; skipping integration-test-web$(RESET)"
-else
-	@echo "$(CYAN)$(BOLD)→ Running web console e2e (live server tier)...$(RESET)"
-	@cd test/integration/web && npm ci --silent && npx playwright install --with-deps chromium && npx playwright test
-	@echo "$(GREEN)✓ web e2e (live tier) passed$(RESET)"
 endif
 
 .PHONY: coverage-sdk-ts
@@ -758,19 +678,9 @@ else
 	@cd $(SVELTE_AUTH_DIR) && npm ci --silent && npm run test:coverage
 endif
 
-.PHONY: coverage-web-app
-## coverage-web-app: Coverage report for the web/app SPA
-coverage-web-app:
-ifeq ($(NPM),)
-	@echo "$(YELLOW)⚠ npm not found; skipping coverage-web-app$(RESET)"
-else
-	@echo "$(CYAN)$(BOLD)→ Coverage: web/app SPA...$(RESET)"
-	@cd $(WEB_APP_DIR) && npm ci --silent && npm run test:coverage
-endif
-
 .PHONY: coverage-web
-## coverage-web: Coverage for all three web packages (SDK, svelte-auth, SPA)
-coverage-web: coverage-sdk-ts coverage-svelte-auth coverage-web-app
+## coverage-web: Coverage for the TypeScript SDK packages (SDK, svelte-auth)
+coverage-web: coverage-sdk-ts coverage-svelte-auth
 	@echo "$(GREEN)✓ web coverage reports written (lcov + text per package)$(RESET)"
 
 # ==============================================================================
@@ -998,7 +908,6 @@ test-scripts:
 	@bash test/scripts/no-credential-echo.test.sh
 	@bash test/scripts/ci-registry.test.sh
 	@bash test/scripts/reap-stale-ci-stacks.test.sh
-	@bash test/scripts/build-web-deps.test.sh
 	@bash test/scripts/in-toolchain-image.test.sh
 	@bash test/scripts/touched-features.test.sh
 	@bash test/scripts/touched-packages.test.sh
@@ -1747,7 +1656,7 @@ test-enclaveprovider-swtpm:
 # the module at runtime), which the `test` CI job already installs as an
 # unconditional cgo dependency of the module graph.
 PKCS11_TAGGED_TAGS := $(TEST_TAGS) pkcs11
-PKCS11_TAGGED_PKGS := ./pkg/backend/pkcs11/... ./pkg/pkcs11strategy/... ./pkg/embeddednode/... ./pkg/factor/pkcs11/... ./pkg/pivcert/pkcs11/... ./pkg/crypto/rand/... ./pkg/storage/hardware/...
+PKCS11_TAGGED_PKGS := ./pkg/backend/pkcs11/... ./pkg/keyprovider/dispersal/... ./pkg/pkcs11strategy/... ./pkg/embeddednode/... ./pkg/factor/pkcs11/... ./pkg/pivcert/pkcs11/... ./pkg/crypto/rand/... ./pkg/storage/hardware/...
 
 .PHONY: test-pkcs11-tagged
 ## test-pkcs11-tagged: Run the pkcs11-tag-gated unit suites against SoftHSM2
@@ -1976,16 +1885,26 @@ integration-test: SUITE_BUILD :=
 # CI runs integration-test as these shards, one matrix job each; together they run its suites.
 # The integration-images job builds the images once per run and hands them
 # over; each shard pulls them (integration-images-pull) instead of building
-# them (#2525). The seven shards are balanced by measured suite time, with
-# challenges alone and bootstrap first in its shard (ruling 981).
-INTEGRATION_SHARDS := 1 2 3 4 5 6 7
-integration-test-shard-1: clean-test-containers integration-images-pull integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier
-integration-test-shard-2: clean-test-containers integration-images-pull integration-test-challenges
-integration-test-shard-3: clean-test-containers integration-images-pull integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage integration-test-utils
-integration-test-shard-4: clean-test-containers integration-images-pull integration-test-sdk-go
-integration-test-shard-5: clean-test-containers integration-images-pull integration-test-pkcs11-module-all integration-test-tpm2
-integration-test-shard-6: clean-test-containers integration-images-pull integration-test-quantum integration-test-frost integration-test-webauthn integration-test-fido2 integration-test-cli
-integration-test-shard-7: clean-test-containers integration-images-pull integration-test-sshagent integration-test-initceremony
+# them (#2525). The nine shards (#3012) are the nine groups of ci.yml's
+# integration matrix and nightly.yml's, suite for suite, so a shard name means
+# the same suites everywhere; a group may name the sub-suites of an
+# integration-test suite (integration-test-pkcs11-module-all's, and the
+# suites of its -compat-all and -openssl-all), each in one shard only.
+# They are balanced by measured suite time so that no shard runs over 10 min
+# with its setup, with challenges and cli alone and bootstrap first in its
+# shard (ruling 981). Every shard that runs a PKCS#11 module suite builds
+# build/lib/libxkms_pkcs11.so once (about 3 min), so the module suites hold
+# three shards (4, 5 and 6), the fewest the 10 min cap allows.
+INTEGRATION_SHARDS := 1 2 3 4 5 6 7 8 9
+integration-test-shard-1: clean-test-containers integration-images-pull integration-test-bootstrap integration-test-gcpkms integration-test-utils
+integration-test-shard-2: clean-test-containers integration-images-pull integration-test-software integration-test-pkcs8 integration-test-tpm2 integration-test-azurekv integration-test-storage integration-test-sdk-go
+integration-test-shard-3: clean-test-containers integration-images-pull integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-webauthn integration-test-fido2
+integration-test-shard-4: clean-test-containers integration-images-pull integration-test-pkcs11-module integration-test-pkcs11-openssl integration-test-pkcs11-openssl-provider integration-test-pkcs11-openssl-schemes integration-test-pkcs11-openssl-backends integration-test-pkcs11-openssl-engine integration-test-pkcs11-openssl-x509 integration-test-pkcs11-openssl3-provider integration-test-vault
+integration-test-shard-5: clean-test-containers integration-images-pull integration-test-pkcs11-tool integration-test-pkcs11-ssh integration-test-pkcs11-ssh-login integration-test-quantum
+integration-test-shard-6: clean-test-containers integration-images-pull integration-test-pkcs11-module-external integration-test-pkcs11-conformance integration-test-pkcs11-cabi integration-test-pkcs11-provider-keygen integration-test-sshagent
+integration-test-shard-7: clean-test-containers integration-images-pull integration-test-challenges
+integration-test-shard-8: clean-test-containers integration-images-pull integration-test-awskms integration-test-frost integration-test-initceremony
+integration-test-shard-9: clean-test-containers integration-images-pull integration-test-cli
 integration-test-shard-1: XKMS_SERVER_UP_BUILD :=
 integration-test-shard-1: SUITE_BUILD :=
 integration-test-shard-2: XKMS_SERVER_UP_BUILD :=
@@ -2000,6 +1919,10 @@ integration-test-shard-6: XKMS_SERVER_UP_BUILD :=
 integration-test-shard-6: SUITE_BUILD :=
 integration-test-shard-7: XKMS_SERVER_UP_BUILD :=
 integration-test-shard-7: SUITE_BUILD :=
+integration-test-shard-8: XKMS_SERVER_UP_BUILD :=
+integration-test-shard-8: SUITE_BUILD :=
+integration-test-shard-9: XKMS_SERVER_UP_BUILD :=
+integration-test-shard-9: SUITE_BUILD :=
 .PHONY: $(addprefix integration-test-shard-,$(INTEGRATION_SHARDS))
 $(addprefix integration-test-shard-,$(INTEGRATION_SHARDS)):
 	@echo "$(GREEN)$(BOLD)✓ Integration shard $(@:integration-test-shard-%=%) complete!$(RESET)"
@@ -3034,7 +2957,8 @@ devcontainer-server-build:
 # rebuilt softhsm, swtpm and xkms-server each time. The images carry the
 # per-run XKMS_IMAGE_TAG, so clean-run-images removes them after the run.
 # DS-11365 / DS-11374: IMAGES_BUILDER names a buildx builder for these builds
-# alone (CI's Integration job sets it to a docker-container builder on a
+# alone (CI's integration-images job sets it to a docker-container builder on
+# every runner, #3011; the Integration shards' fallback build on a
 # self-hosted runner). Every FROM here is a registry image, so a builder that
 # cannot see the daemon's local images builds them all. Empty keeps the
 # default builder, and no other target reads it.
@@ -3057,8 +2981,9 @@ endif
 #   cache main writes is the images themselves, pushed by `scripts/ci-registry.sh
 #   cache-save` only after check-run-images passed on them (Ruling 888).
 # IT_CACHE_EPOCH re-runs the softhsm and swtpm runtime stages' apk upgrade.
-# IT_CACHE_REPO or IMAGES_BUILDER empty (a local run, a hosted runner, a
-# shard's fallback build) adds no file.
+# IT_CACHE_REPO or IMAGES_BUILDER empty (a local run, a run whose cache login
+# failed, a shard's fallback build) adds no file. #3011: the integration-images
+# job has its builder on a GitHub-hosted runner too, so it reads the cache there.
 # $(call it-cache,<project>[,<base compose file>]): the base file is named for
 # a project whose compose finds its file by the working directory.
 IT_CACHE_REPO ?=
@@ -3106,16 +3031,31 @@ INTEGRATION_DEV_IMAGE = go-xkms-dev:$(XKMS_IMAGE_TAG)
 # <image>=<digest ref> pairs `ci-registry.sh handoff find` printed, makes
 # integration-images pull those images instead of building them. An image
 # with no pair (a miss, or any local run) is built, as before.
-INTEGRATION_DEV_INPUTS = $(TOOLCHAIN_INPUTS) $(DEVCONTAINER_COMPOSE) $(DEVCONTAINER_DIR)/compose.ci.yaml
-INTEGRATION_DEV_TAG = $(shell { cat $(INTEGRATION_DEV_INPUTS); printf 'GO_IMAGE=%s\n' '$(GO_IMAGE)'; } | sha256sum | cut -c1-16)
+# it-compose-part prints the part of compose.yaml that defines one service:
+# everything above `services:` (the project name and the shared anchors a
+# service merges) and that service's own block. A content tag hashes this and
+# not the whole file, so a change to another service's definition does not
+# rename, and rebuild, an image it does not touch: until this, every edit of
+# compose.yaml renamed all three images, and each merge queue run rebuilt them
+# (20 minutes and more) until a push to main published the new names.
+# scripts/compose-service-part.sh reads the file; it also keeps the top-level
+# sections below services: (the volumes, networks and secrets a service names).
+# A layout it does not accept (a service key it cannot place, an alias to an
+# anchor in another service) it refuses, and the tag then hashes the whole
+# file, as before: such a file renames all three images on any edit, but never
+# leaves a change out of a tag. Its input is closed, so nothing waits on the
+# terminal.
+it-compose-part = { scripts/compose-service-part.sh '$(DEVCONTAINER_COMPOSE)' '$(1)' || { echo "$(DEVCONTAINER_COMPOSE): the $(1) content tag hashes the whole file" >&2; cat '$(DEVCONTAINER_COMPOSE)'; }; } </dev/null
+INTEGRATION_DEV_INPUTS = $(TOOLCHAIN_INPUTS) $(DEVCONTAINER_DIR)/compose.ci.yaml
+INTEGRATION_DEV_TAG = $(shell { cat $(INTEGRATION_DEV_INPUTS); $(call it-compose-part,devcontainer); printf 'GO_IMAGE=%s\n' '$(GO_IMAGE)'; } | sha256sum | cut -c1-16)
 INTEGRATION_DEV_CI_IMAGE = go-xkms-ci-dev:$(INTEGRATION_DEV_TAG)
 INTEGRATION_SOFTHSM_APK_SUM ?=
 INTEGRATION_SWTPM_APK_SUM ?=
-INTEGRATION_SOFTHSM_INPUTS = test/docker/softhsm/Dockerfile test/docker/softhsm/softhsm2.conf scripts/apk-mirror.sh scripts/build-softhsm.sh $(DEVCONTAINER_COMPOSE)
-INTEGRATION_SWTPM_INPUTS = test/docker/swtpm/Dockerfile scripts/apk-mirror.sh $(DEVCONTAINER_COMPOSE)
-INTEGRATION_SOFTHSM_CI_IMAGE = go-xkms-ci-softhsm:$(shell { cat $(INTEGRATION_SOFTHSM_INPUTS); \
+INTEGRATION_SOFTHSM_INPUTS = test/docker/softhsm/Dockerfile test/docker/softhsm/softhsm2.conf scripts/apk-mirror.sh scripts/build-softhsm.sh
+INTEGRATION_SWTPM_INPUTS = test/docker/swtpm/Dockerfile scripts/apk-mirror.sh
+INTEGRATION_SOFTHSM_CI_IMAGE = go-xkms-ci-softhsm:$(shell { cat $(INTEGRATION_SOFTHSM_INPUTS); $(call it-compose-part,softhsm); \
 	$(if $(INTEGRATION_SOFTHSM_APK_SUM),printf 'APK_INDEX_SUM=%s\n' '$(INTEGRATION_SOFTHSM_APK_SUM)';) } | sha256sum | cut -c1-16)
-INTEGRATION_SWTPM_CI_IMAGE = go-xkms-ci-swtpm:$(shell { cat $(INTEGRATION_SWTPM_INPUTS); \
+INTEGRATION_SWTPM_CI_IMAGE = go-xkms-ci-swtpm:$(shell { cat $(INTEGRATION_SWTPM_INPUTS); $(call it-compose-part,swtpm); \
 	$(if $(INTEGRATION_SWTPM_APK_SUM),printf 'APK_INDEX_SUM=%s\n' '$(INTEGRATION_SWTPM_APK_SUM)';) } | sha256sum | cut -c1-16)
 INTEGRATION_CONTENT_TAGS = $(INTEGRATION_DEV_CI_IMAGE) $(INTEGRATION_SOFTHSM_CI_IMAGE) $(INTEGRATION_SWTPM_CI_IMAGE)
 INTEGRATION_CONTENT_REFS ?=
@@ -3149,24 +3089,28 @@ integration-images:
 # #2690: CI's integration-images job hands the images over with this target on
 # its docker-container builder. Ruling 888 holds before anything leaves the
 # host: it builds the integration-images set into the daemon (with the layer
-# cache above), runs check-run-images on it (as the job's own check step does;
-# skipped on a GitHub-hosted runner, as that step is), and only then pushes
-# the images to the run's handoff repository (scripts/ci-registry.sh handoff
-# publish, one push per image). On a push to main (IT_CACHE_WRITE) it then
-# saves the checked images as the layer cache (cache-save). A finding, a
-# failed build or a failed publish fails the target before any later push.
+# cache above), runs check-run-images on it (as the job's own check step does),
+# and only then pushes the images to the run's handoff repository
+# (scripts/ci-registry.sh handoff publish, one push per image). On a push to
+# main (IT_CACHE_WRITE) it then saves the checked images as the layer cache
+# (cache-save), on a self-hosted or a GitHub-hosted runner alike (#3011).
+# The check runs on every run, on any runner, with or without a cache write:
+# it needs only docker and bash, which a hosted runner has, so no image reaches
+# the handoff repository or the cache unchecked (the job's step checks the
+# pulled digests again before any shard starts). A finding, a failed build or
+# a failed publish fails the target before any later push.
 # stdout is the <image>=<digest ref> lines handoff publish prints, and nothing
 # else; the build and check logs go to stderr.
-integration-images-push: export INTEGRATION_CONTENT_TAGS := $(INTEGRATION_CONTENT_TAGS)
+# Its recipe exports INTEGRATION_CONTENT_TAGS, set below TOOLCHAIN_INPUTS.
 .PHONY: integration-images-push
 ## integration-images-push: CI only: build the integration-images set, check it (Ruling 888), then push it to the run's handoff repository
 integration-images-push:
 	@[ -n "$(IMAGES_BUILDER)" ] || { echo "integration-images-push: IMAGES_BUILDER names no docker-container builder" >&2; exit 1; }
 	@$(MAKE) --no-print-directory integration-images >&2
-	@if [ "$${RUNNER_ENVIRONMENT:-}" != github-hosted ]; then $(MAKE) --no-print-directory check-run-images IT_IMAGE="$(IT_IMAGE)" >&2; fi
+	@$(MAKE) --no-print-directory check-run-images IT_IMAGE="$(IT_IMAGE)" >&2
 	@images=$$($(MAKE) -s --no-print-directory integration-images-list IT_PROJECT="$(IT_PROJECT)") && [ -n "$$images" ] || { echo "integration-images-push: integration-images built no image of this run's tag" >&2; exit 1; }; \
 	scripts/ci-registry.sh handoff publish $$images && \
-	if [ -n "$(IT_CACHE_WRITE)" ] && [ -n "$(IT_CACHE_REPO)" ] && [ "$${RUNNER_ENVIRONMENT:-}" != github-hosted ]; then scripts/ci-registry.sh cache-save $$images >&2 || echo "::warning::the layer cache was not saved; the next run builds with less cache" >&2; fi
+	if [ -n "$(IT_CACHE_WRITE)" ] && [ -n "$(IT_CACHE_REPO)" ]; then scripts/ci-registry.sh cache-save $$images >&2 || echo "::warning::the layer cache was not saved; the next run builds with less cache" >&2; fi
 
 # The images integration-images built for this run, one <repository>:<tag> per
 # line: the integration-images CI job hands these to the shards (#2525).
@@ -3201,6 +3145,16 @@ IT_IMAGES.integration-test-pkcs11-cabi := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-pkcs11-provider-keygen := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-pkcs11-compat-all := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-pkcs11-openssl-all := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-tool := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-openssl := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-ssh := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-ssh-login := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-openssl-provider := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-openssl-schemes := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-openssl-backends := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-openssl-engine := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-openssl-x509 := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-openssl3-provider := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-pkcs11-module-external := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-pkcs11-conformance := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-challenges := go-xkms-integration-acme-server go-xkms-integration-test
@@ -3390,6 +3344,13 @@ integration-test-fido2-multiprotocol:
 integration-test-oidc-credentials: stage-gomodauth
 	$(call run_in_devcontainer,if [ -s build/docker/devcontainer/gomodauth.env ]; then . build/docker/devcontainer/gomodauth.env; fi; $(GO) test -v -count=1 -tags='$(call go_tags,integration codec_cbor codec_json codec_msgpack)' ./test/integration/oidccredentials/... -timeout 20m,integration-test-oidc-credentials)
 
+.PHONY: integration-test-public-surface-stability
+## integration-test-public-surface-stability: public-surface-stability guards (REST route golden, protobuf surface goldens, golden certificate per profile, sealed-blob goldens) and the REST golden against a running xkmsd
+# The suite builds xkmsd inside the devcontainer, so it resolves the private
+# first-party modules through the staged gomodauth env.
+integration-test-public-surface-stability: stage-gomodauth
+	$(call run_in_devcontainer,if [ -s build/docker/devcontainer/gomodauth.env ]; then . build/docker/devcontainer/gomodauth.env; fi; $(GO) test -count=1 -run 'TestRESTRoutes_' ./pkg/api/rest/ && $(GO) test -count=1 -run 'TestProfileGolden_' ./pkg/ca/ && $(GO) test -count=1 -run 'TestEnvelopeGolden_' ./pkg/enclaveprovider/ && $(GO) test -count=1 ./internal/publicsurface/... && $(GO) test -v -count=1 -tags='$(call go_tags,integration publicsurface codec_cbor codec_json codec_msgpack)' ./test/integration/publicsurface/... -timeout 20m,integration-test-public-surface-stability)
+
 .PHONY: coverage-fido2
 ## coverage-fido2: Generate FIDO2 integration test coverage report
 coverage-fido2:
@@ -3489,6 +3450,11 @@ integration-test-clusterca:
 ## integration-test-trust-roots: Run the trust-root store suite: import/list/get, quarantine, removal across a restart, tenant refusal (runs in devcontainer)
 integration-test-trust-roots:
 	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration $(BUILD_TAGS))' ./test/integration/trust-roots/... -timeout 10m,integration-test-trust-roots)
+
+.PHONY: integration-test-luks-key-release
+## integration-test-luks-key-release: Run the LUKS key-release suite: format, unlock, rotate and refusal of a volume whose keyslot credential attested-key-release releases (runs in devcontainer)
+integration-test-luks-key-release:
+	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration $(BUILD_TAGS))' ./test/integration/luks-key-release/... -timeout 10m,integration-test-luks-key-release)
 
 .PHONY: integration-test-utils
 ## integration-test-utils: Run all utility package integration tests
@@ -3926,8 +3892,12 @@ DEVCONTAINER_DIR := build/docker/devcontainer
 DEVCONTAINER_COMPOSE := $(DEVCONTAINER_DIR)/compose.yaml
 TOOLCHAIN_INPUTS := $(DEVCONTAINER_DIR)/Dockerfile $(DEVCONTAINER_DIR)/openssl-pkcs11.cnf \
 	$(TOOL_PINS) scripts/build-softhsm.sh \
-	go.mod go.sum sdk/go/go.mod sdk/go/go.sum \
-	web/desktop/go.mod web/desktop/go.sum
+	go.mod go.sum sdk/go/go.mod sdk/go/go.sum
+# integration-images-push hands its recipe the content tags, hashed once.
+# A := is expanded where make reads it, so it stands here, below every input
+# the tags read (DEVCONTAINER_DIR, DEVCONTAINER_COMPOSE, TOOLCHAIN_INPUTS):
+# above them it hashed the wrong files, on every make run, whatever the target.
+integration-images-push: export INTEGRATION_CONTENT_TAGS := $(INTEGRATION_CONTENT_TAGS)
 TOOLCHAIN_TAG = $(shell cat $(TOOLCHAIN_INPUTS) | sha256sum | cut -c1-16)
 TOOLCHAIN_IMAGE = go-xkms-toolchain:$(TOOLCHAIN_TAG)
 IT_IMAGE ?= go-xkms-it:local
@@ -3964,6 +3934,7 @@ DEVCONTAINER_BUILD = DOCKER_BUILDKIT=1 docker buildx build --load \
 	--build-arg GO_IMAGE=$(GO_IMAGE) \
 	--secret id=goproxy,src="$$goproxy_secret" \
 	--secret id=apt_proxy,env=DEVCACHE_APT_PROXY \
+	--secret id=npm_registry,env=NPM_CONFIG_REGISTRY \
 	--secret id=gomodauth,src=$(MODULE_ENV_FILE) \
 	-f $(DEVCONTAINER_DIR)/Dockerfile
 REQUIRE_BUILDX = @docker buildx version >/dev/null 2>&1 || { echo "docker buildx is required to build $(DEVCONTAINER_DIR)/Dockerfile" >&2; exit 1; }
@@ -4004,6 +3975,7 @@ docker-build-node-ci:
 		--build-arg GO_IMAGE=$(GO_IMAGE) \
 		--build-arg NODE_CI_BASE="$(NODE_CI_IMAGE)-base" \
 		--secret id=apt_proxy,env=DEVCACHE_APT_PROXY \
+		--secret id=npm_registry,env=NPM_CONFIG_REGISTRY \
 		-f $(DEVCONTAINER_DIR)/Dockerfile --target node-ci -t "$(NODE_CI_IMAGE)" .; \
 	rc=$$?; docker image rm "$(NODE_CI_IMAGE)-base" >/dev/null; exit $$rc
 
@@ -4053,6 +4025,7 @@ docker-build-server: stage-gomodauth
 	@echo "$(CYAN)$(BOLD)→ Building unified server Docker image...$(RESET)"
 	@DOCKER_BUILDKIT=1 docker buildx build --load \
 		--secret id=gomodauth,src=$(GOMODAUTH_FILE) \
+		--secret id=apt_proxy,env=DEVCACHE_APT_PROXY \
 		--build-arg VERSION=$(VERSION) \
 		--build-arg GIT_COMMIT=$(GIT_COMMIT) \
 		--build-arg BUILD_DATE=$(BUILD_DATE) \
@@ -4067,6 +4040,7 @@ docker-build-rest: stage-gomodauth
 	@echo "$(CYAN)$(BOLD)→ Building REST server Docker image...$(RESET)"
 	@DOCKER_BUILDKIT=1 docker buildx build --load \
 		--secret id=gomodauth,src=$(GOMODAUTH_FILE) \
+		--secret id=apt_proxy,env=DEVCACHE_APT_PROXY \
 		--build-arg VERSION=$(VERSION) \
 		--build-arg GIT_COMMIT=$(GIT_COMMIT) \
 		--build-arg BUILD_DATE=$(BUILD_DATE) \
@@ -4081,6 +4055,7 @@ docker-build-grpc: stage-gomodauth
 	@echo "$(CYAN)$(BOLD)→ Building gRPC server Docker image...$(RESET)"
 	@DOCKER_BUILDKIT=1 docker buildx build --load \
 		--secret id=gomodauth,src=$(GOMODAUTH_FILE) \
+		--secret id=apt_proxy,env=DEVCACHE_APT_PROXY \
 		--build-arg VERSION=$(VERSION) \
 		--build-arg GIT_COMMIT=$(GIT_COMMIT) \
 		--build-arg BUILD_DATE=$(BUILD_DATE) \
@@ -4095,6 +4070,7 @@ docker-build-quic: stage-gomodauth
 	@echo "$(CYAN)$(BOLD)→ Building QUIC server Docker image...$(RESET)"
 	@DOCKER_BUILDKIT=1 docker buildx build --load \
 		--secret id=gomodauth,src=$(GOMODAUTH_FILE) \
+		--secret id=apt_proxy,env=DEVCACHE_APT_PROXY \
 		--build-arg VERSION=$(VERSION) \
 		--build-arg GIT_COMMIT=$(GIT_COMMIT) \
 		--build-arg BUILD_DATE=$(BUILD_DATE) \
@@ -4109,6 +4085,7 @@ docker-build-mcp: stage-gomodauth
 	@echo "$(CYAN)$(BOLD)→ Building MCP server Docker image...$(RESET)"
 	@DOCKER_BUILDKIT=1 docker buildx build --load \
 		--secret id=gomodauth,src=$(GOMODAUTH_FILE) \
+		--secret id=apt_proxy,env=DEVCACHE_APT_PROXY \
 		--build-arg VERSION=$(VERSION) \
 		--build-arg GIT_COMMIT=$(GIT_COMMIT) \
 		--build-arg BUILD_DATE=$(BUILD_DATE) \
@@ -4123,6 +4100,7 @@ docker-build-cli: stage-gomodauth
 	@echo "$(CYAN)$(BOLD)→ Building CLI Docker image...$(RESET)"
 	@DOCKER_BUILDKIT=1 docker buildx build --load \
 		--secret id=gomodauth,src=$(GOMODAUTH_FILE) \
+		--secret id=apt_proxy,env=DEVCACHE_APT_PROXY \
 		--build-arg VERSION=$(VERSION) \
 		--build-arg GIT_COMMIT=$(GIT_COMMIT) \
 		--build-arg BUILD_DATE=$(BUILD_DATE) \
@@ -4371,7 +4349,7 @@ check-test-helpers:
 #
 # gofmt is not listed here because it is path-based rather than module-based:
 # `gofmt -l .` from the root already reaches every file in every module.
-LINT_MODULES := . sdk/go web/desktop
+LINT_MODULES := . sdk/go
 
 # Build tags per module. A linter only analyses packages the tags select, so a
 # module linted without its tags reports a confident total having skipped the
@@ -4391,8 +4369,6 @@ LINT_MODULES := . sdk/go web/desktop
 #     `go test $(TEST_FLAGS) ./...`, and TEST_FLAGS carries TEST_TAGS), so
 #     both lint under LINT_TAGS_root, TEST_TAGS comma-joined for
 #     golangci-lint/go vet's -tags flag.
-#   - web/desktop has no test target (it needs cgo + WebKit headers `make
-#     vet`/`make lint` do not carry), so it stays untagged.
 empty :=
 space := $(empty) $(empty)
 LINT_TAGS_root := $(subst $(space),$(comma),$(strip $(TEST_TAGS)))
@@ -4456,18 +4432,21 @@ vet_comma := ,
 VET_BUILD_TAGS := $(subst $(vet_space),$(vet_comma),$(strip $(BUILD_TAGS)))
 
 .PHONY: vet
-## vet: Run go vet across every module (LINT_MODULES), plus the root module's backend and raft tag sets
+## vet: Run go vet across every module (LINT_MODULES), plus the root module's backend and raft tag sets (LINT_PART=1|2: the same half of the passes as lint's; empty runs every pass)
+# CI runs `make vet LINT_PART=N` after `make lint LINT_PART=N` in the same
+# lint leg, on the build cache golangci-lint warmed (#2961): part 1 vets the
+# root module and its backends pass, part 2 the other modules and the root
+# module's raft pass. Each pass's command and tags are those of the full run.
 vet:
 	@echo "$(CYAN)$(BOLD)→ Running go vet...$(RESET)"
-	@for m in $(LINT_MODULES); do \
+	@for m in $(LINT_PART_MODULES); do \
 		case "$$m" in \
-			web/desktop) tags="$(call go_tags,$(VET_BUILD_TAGS))" ;; \
 			*) tags="$(call go_tags,$(LINT_TAGS_root)$(comma)$(VET_BUILD_TAGS))" ;; \
 		esac; \
 		echo "$(CYAN)  → go vet ($$m)$${tags:+ [tags: $$tags]}$(RESET)"; \
 		( cd "$$m" && $(GO) vet $${tags:+-tags "$$tags"} ./... ) || exit 1; \
 	done
-	@for tags in "$(call go_tags,$(LINT_TAGS_root_backends)$(comma)$(VET_BUILD_TAGS))" "$(call go_tags,$(LINT_TAGS_root_raft)$(comma)$(VET_BUILD_TAGS))"; do \
+	@for tags in $(if $(filter backends,$(LINT_PART_ROOT_SETS)),"$(call go_tags,$(LINT_TAGS_root_backends)$(comma)$(VET_BUILD_TAGS))") $(if $(filter raft,$(LINT_PART_ROOT_SETS)),"$(call go_tags,$(LINT_TAGS_root_raft)$(comma)$(VET_BUILD_TAGS))"); do \
 		echo "$(CYAN)  → go vet (.) [tags: $$tags]$(RESET)"; \
 		CGO_ENABLED=1 $(GO) vet -tags "$$tags" ./... || exit 1; \
 	done
@@ -4542,6 +4521,17 @@ build-cross-check:
 	if [ -n "$$failed" ]; then echo "$(RED)✗ sdk/go does not build for:$$failed$(RESET)"; exit 1; fi
 	@echo "$(GREEN)✓ sdk/go builds for $(CROSS_CHECK_OSES)$(RESET)"
 
+# check-doc-citations runs the focused tests that hold a document's line
+# citations to the code they cite (go-xkms#2976): the appraisal section of
+# docs/attestation-verifier/architecture.md. It is a lint-gates prerequisite
+# because lint-gates runs on every pull request, a documentation-only one
+# included, where make coverage (the unit tests) is skipped: a PR that leaves
+# a stale citation in the document fails on that PR, not on a later one.
+.PHONY: check-doc-citations
+## check-doc-citations: Check the architecture document's line citations against the code
+check-doc-citations:
+	@$(GO) test -count=1 -run '^(TestArchitectureAppraisalCitationsResolve|TestCitationProblems_|TestFoldedSection_)' ./pkg/attestation/appraisal/
+
 # The repository's own gates beside `make lint`: format, script, module and
 # generated-code checks, cheapest first. CI runs this target in the lint-gates
 # job, in parallel with `make lint`: in the toolchain image with no network on
@@ -4553,8 +4543,8 @@ build-cross-check:
 # .github/scripts/make-gates-test.sh proves it fails closed, and its recipe
 # installs the pin when absent; listed here too it would run twice.
 .PHONY: lint-gates
-## lint-gates: Run the repository's own gates beside lint (fmt-check, check-insecure-tls, check-public-literals, check-test-helpers, proto-check, test-buildgates)
-lint-gates: fmt-check check-insecure-tls check-public-literals check-test-helpers proto-check test-buildgates
+## lint-gates: Run the repository's own gates beside lint (fmt-check, check-insecure-tls, check-public-literals, check-test-helpers, proto-check, check-doc-citations, test-buildgates)
+lint-gates: fmt-check check-insecure-tls check-public-literals check-test-helpers proto-check check-doc-citations test-buildgates
 	@echo "$(GREEN)$(BOLD)✓ Lint gates passed$(RESET)"
 
 # LINT_BASE (go-xkms#2801, owner ruling 1931) scopes golangci-lint to a pull
@@ -4585,8 +4575,8 @@ lint_pkgs = $(strip $(GO_LINT_PKGS))
 # LINT_PART splits lint's five golangci-lint passes in two, which CI runs as
 # parallel jobs (in series, the six passes there were then took 15 to 21 min,
 # xkey's included): 1 is actionlint and the
-# root module under its own and its backend tags, 2 is sdk/go,
-# web/desktop and the root module under its raft tags. Empty, the default,
+# root module under its own and its backend tags, 2 is sdk/go
+# and the root module under its raft tags. Empty, the default,
 # runs all of them; the two parts together run each pass once.
 LINT_PART ?=
 ifeq ($(LINT_PART),)
@@ -4673,7 +4663,6 @@ lint: $(if $(filter 2,$(LINT_PART)),,actionlint)
 	}; \
 	for m in $(LINT_PART_MODULES); do \
 		case "$$m" in \
-			web/desktop) tags="$(call go_tags,)" ;; \
 			*) tags="$(call go_tags,$(LINT_TAGS_root))" ;; \
 		esac; \
 		if [ "$$m" = . ]; then \
@@ -4731,9 +4720,7 @@ lint: $(if $(filter 2,$(LINT_PART)),,actionlint)
 # vet`) and under TEST_TAGS (matching what `make test` actually compiles):
 # a single tag combination only answers for the files it compiles, and
 # go-qrdb#429 measured a finding visible under the full tag set and invisible
-# under the narrower one. sdk/go and web/desktop build untagged, matching
-# `make vet`/`make lint` (`desktop` is deliberately not a second web/desktop
-# rung here: it needs cgo + WebKit headers `make vet`/`make lint` do not carry).
+# under the narrower one. sdk/go builds untagged, matching `make vet`/`make lint`.
 #
 # scripts/secure-analyzer-allowlist.txt is the exemption list -- not a
 # baseline. Its own header documents the one named, reasoned exemption
@@ -4743,7 +4730,7 @@ lint: $(if $(filter 2,$(LINT_PART)),,actionlint)
 # LINT_TAGS_root (declared with LINT_MODULES above) is the same TEST_TAGS,
 # comma-joined; reused here rather than recomputed so the two sweeps cannot
 # drift apart on what "the root module's tags" means.
-export SECURE_ANALYZER_RUNGS := . - . $(LINT_TAGS_root) sdk/go - web/desktop -
+export SECURE_ANALYZER_RUNGS := . - . $(LINT_TAGS_root) sdk/go -
 export SECURE_ANALYZER_ALLOWLIST := $(CURDIR)/scripts/secure-analyzer-allowlist.txt
 
 .PHONY: secure-analyzer
@@ -4981,7 +4968,9 @@ CI_IMAGE_NAME := go-xkms-ci
 ## docker-ci-build: Build the CI Docker image with all tools
 docker-ci-build:
 	@echo "$(CYAN)$(BOLD)→ Building CI Docker image...$(RESET)"
-	@DOCKER_BUILDKIT=0 docker build -t $(CI_IMAGE_NAME):latest -f Dockerfile.ci .
+	@DOCKER_BUILDKIT=1 docker buildx build --load \
+		--secret id=apt_proxy,env=DEVCACHE_APT_PROXY \
+		-t $(CI_IMAGE_NAME):latest -f Dockerfile.ci .
 	@echo "$(GREEN)✓ CI Docker image built$(RESET)"
 
 .PHONY: docker-ci
@@ -5410,7 +5399,7 @@ integration-test-bootstrap: stage-gomodauth integration-gocache
 	@echo "$(GREEN)✓ Bootstrap integration tests complete$(RESET)"
 
 .PHONY: integration-test-acmeadmin
-## integration-test-acmeadmin: Run ACME admin plane CLI integration tests (xkmsctl acme/xkmsctl tenant against a real xkmsd, REST only)
+## integration-test-acmeadmin: Run ACME admin plane CLI integration tests (xkmsctl acme/xkmsctl tenant against a real xkmsd over REST, gRPC, QUIC and MCP)
 integration-test-acmeadmin: stage-gomodauth
 	@echo "$(CYAN)$(BOLD)→ Running ACME admin plane integration tests...$(RESET)"
 	@cd test/integration/acmeadmin && $(call compose,acmeadmin) down -v >/dev/null 2>&1 || true
@@ -5761,6 +5750,38 @@ test-%:
 	@echo "[36m→ Running tests for $(call test_dir,$*)...[0m"
 	@$(GO) test -v $(TAG_FLAGS) $(call test_dir,$*)/...
 	@echo "[32m✓ Tests passed for $(call test_dir,$*)[0m"
+
+# One feature's integration tests, the way a lane runs them before a push:
+#   scripts/touched-features <base> <tip>   (the features the diff touches)
+#   make integration-test-feature FEATURE=<feature>   (for each line)
+# FEATURE is a test/integration/<feature> directory with _test.go files (what
+# scripts/touched-features prints) or the name of an explicit
+# integration-test-<feature> rule (software, storage-memory). The target runs
+# integration-test-$(FEATURE): the explicit rule when one exists, else the
+# integration-test-% pattern. The worker it runs on has Docker but no
+# devices (no /dev/tpm*, no USB tokens, no --privileged), so a feature in
+# INTEGRATION_FEATURES_NEED_DEVICE prints "SKIP <feature>: needs <device>"
+# and exits 0; swtpm, SoftHSM and plain containers count as runnable.
+INTEGRATION_FEATURES_NEED_DEVICE :=
+# api: its compose file runs xkmsd and the test client with privileged: true (QUIC UDP buffer sizes).
+INTEGRATION_FEATURES_NEED_DEVICE += api
+integration_feature_device.api := --privileged
+# luks: the tests format and mount a LUKS volume as root through a loop device and dm-crypt.
+INTEGRATION_FEATURES_NEED_DEVICE += luks
+integration_feature_device.luks := root with /dev/loop* and dm-crypt
+
+# integration_feature_known: non-empty when $(1) names a feature directory
+# with tests or an explicit integration-test-$(1) rule.
+integration_feature_known = $(if $(filter-out feature,$(1)),$(if $(shell printf '%s\n' '$(1)' | grep -xE '[a-z0-9][a-z0-9-]*'),$(or \
+	$(shell find ./test/integration/$(1) -name '*_test.go' -print -quit 2>/dev/null),\
+	$(shell grep -qE '^integration-test-$(1):' $(firstword $(MAKEFILE_LIST)) && echo rule))))
+
+.PHONY: integration-test-feature
+## integration-test-feature: Run one feature's integration tests (FEATURE=<feature>, as scripts/touched-features prints)
+integration-test-feature:
+	$(if $(FEATURE),,$(error integration-test-feature: FEATURE is required: make integration-test-feature FEATURE=<feature>; scripts/touched-features <base> <tip> prints the features a diff touches))
+	$(if $(call integration_feature_known,$(FEATURE)),,$(error integration-test-feature: unknown feature '$(FEATURE)': it is neither a feature directory with _test.go files under the integration tests nor an explicit integration-test-$(FEATURE) rule))
+	$(if $(filter $(FEATURE),$(INTEGRATION_FEATURES_NEED_DEVICE)),@echo "SKIP $(FEATURE): needs $(integration_feature_device.$(FEATURE))",@$(MAKE) --no-print-directory integration-test-$(FEATURE))
 
 # Dynamic integration test target for individual packages
 # Usage: make integration-test-backend, make integration-test-pkcs11, etc.

@@ -114,9 +114,9 @@ which serves it on xkey's own loopback HTTP server and consumes it from
 `sdk/ts`'s `ssh-console.ts` WebSocket client, entirely inside the
 operator's own machine.
 [`../web-console/architecture.md`](../web-console/architecture.md)
-already documents the other side of this boundary: `web/app` (the SPA
-`xkmsd` itself serves at `/ui/`) imports none of `ssh-console.ts` and the
-SSH screen there manages stored keys only — grepping `web/app/src` for
+already documents the other side of this boundary: [`web/app`](https://github.com/automate-the-things/xkms-console/tree/main/web/app) (the SPA
+`xkmsd` itself serves at `/ui/`, in xkms-console) imports none of `ssh-console.ts` and the
+SSH screen there manages stored keys only — grepping [`web/app/src`](https://github.com/automate-the-things/xkms-console/tree/main/web/app/src) for
 `ssh-console` or `WebSocket` returns nothing
 (`docs/web-console/api.md:6-13`). No `pkg/api/rest` route ever calls
 `NewWSHandler` on the `xkmsd` process; searching the whole repository for

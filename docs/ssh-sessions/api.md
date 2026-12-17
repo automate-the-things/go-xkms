@@ -60,7 +60,7 @@ serves it on xkey's own loopback HTTP listener, consumed by
 `sdk/ts`'s `ssh-console.ts` from xkey's own webview — never from `xkmsd`'s
 served SPA. See
 [`../web-console/api.md`](../web-console/api.md) for the confirmation
-that `web/app` (the SPA `xkmsd` serves at `/ui/`) imports none of
+that [`web/app`](https://github.com/automate-the-things/xkms-console/tree/main/web/app) in xkms-console (the SPA `xkmsd` serves at `/ui/`) imports none of
 `ssh-console.ts`.
 
 ## `pkg/ssh/connect` is a process launcher, not a client transport

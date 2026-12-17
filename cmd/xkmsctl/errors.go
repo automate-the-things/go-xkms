@@ -377,6 +377,12 @@ var (
 	// ErrEnrollDeviceFailed is the sentinel error "failed to enroll device".
 	ErrEnrollDeviceFailed = errors.New("failed to enroll device")
 
+	// ErrCompleteEnrollmentFailed is the sentinel error "failed to complete device enrollment".
+	ErrCompleteEnrollmentFailed = errors.New("failed to complete device enrollment")
+
+	// ErrReadActivatedSecretFailed is the sentinel error "failed to read activated secret file".
+	ErrReadActivatedSecretFailed = errors.New("failed to read activated secret file")
+
 	// ErrExportKeyFailed is the sentinel error "failed to export key".
 	ErrExportKeyFailed = errors.New("failed to export key")
 

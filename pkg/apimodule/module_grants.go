@@ -239,10 +239,9 @@ func trustWritePermissions() []qrdbsdk.Permission {
 }
 
 // devicePermissions returns the device-share-policy permissions: device:pair,
-// device:revoke, device:share and device:sync. No xkms route, MCP method or
-// RPC names them yet; the device-registry verbs that do will gate on these
-// names. go-qrdb (v0.58.7-alpha) declares their ScopeSelf scope, so
-// module_scopes.go does not; xkms registers them, grants them to Admin with
+// device:revoke, device:share and device:sync, which the XKMSService device
+// verbs and their REST routes, MCP methods and gRPC RPCs gate on. go-qrdb
+// (v0.58.7-alpha) declares their ScopeSelf scope, so module_scopes.go does not; xkms registers them, grants them to Admin with
 // the rest of modulePermissions and files them under governance duty, which
 // go-qrdb leaves undeclared.
 func devicePermissions() []qrdbsdk.Permission {
@@ -259,6 +258,41 @@ func devicePermissions() []qrdbsdk.Permission {
 // password-vault entry the caller does not own. It is checked below the
 // transport gate by XKMSService.checkSharedPasswordOwnership; no route names
 // it. It is granted to Admin and SO, the tenant administrators of the vault.
+// endorsementPermissions returns the endorse permission,
+// acme_endorsements:approve: who may approve a device's endorse-01 request,
+// which is that admin's endorsement of the device, or accept a bootstrapped
+// node's EK trust-on-first-use (go-xkms#2616). The ACME admin route
+// POST /api/v1/tenants/{id}/endorsements gates on it; that route table is
+// not one of the three surfaces modulePermissions derives from, so it is
+// listed here. go-qrdb (v0.58.7-alpha) has no endorse permission: xkms
+// registers the name in go-qrdb's registry, declares its ScopeSelf scope
+// (module_scopes.go) and grants it to Admin with the rest of
+// modulePermissions; Owner holds it through registration. No other role
+// holds it by default, and it carries no governance duty, so the Security
+// Officer cannot be granted it.
+func endorsementPermissions() []qrdbsdk.Permission {
+	return []qrdbsdk.Permission{
+		qrdbsdk.Permission(auth.ResourceACMEEndorsements + ":" + auth.ActionApprove),
+	}
+}
+
+// deviceConfigurationPermissions returns the configure-devices permission,
+// acme_device_configurations:configure: who may define or delete the device
+// configurations a tenant pre-defines for enroll-01 (go-xkms#2615). The ACME
+// admin routes POST /api/v1/tenants/{id}/device-configurations and DELETE
+// /api/v1/tenants/{id}/device-configurations/{configId} gate on it; that
+// route table is not one of the three surfaces modulePermissions derives
+// from, so it is listed here. go-qrdb (v0.58.7-alpha) has no configure-devices
+// permission: xkms registers the name in go-qrdb's registry, declares its
+// ScopeSelf scope (module_scopes.go) and grants it to Admin with the rest of
+// modulePermissions; Owner holds it through registration. No other role holds
+// it by default, and it carries no governance duty.
+func deviceConfigurationPermissions() []qrdbsdk.Permission {
+	return []qrdbsdk.Permission{
+		qrdbsdk.Permission(auth.ResourceACMEDeviceConfigurations + ":" + auth.ActionConfigure),
+	}
+}
+
 func sharedPasswordAdministerPermissions() []qrdbsdk.Permission {
 	return []qrdbsdk.Permission{
 		qrdbsdk.Permission(auth.ResourcePasswords + ":" + auth.ActionAdministerShared),
@@ -271,8 +305,9 @@ func sharedPasswordAdministerPermissions() []qrdbsdk.Permission {
 // method descriptors; plus the permissions it checks below the gate
 // (belowGatePermissions), the trust write permissions its consumer gates
 // (trustWritePermissions), the device-share-policy family
-// (devicePermissions) and the shared-password override
-// (sharedPasswordAdministerPermissions).
+// (devicePermissions), the shared-password override
+// (sharedPasswordAdministerPermissions) and the endorse permission of the
+// ACME admin approve route (endorsementPermissions).
 //
 // It is DERIVED rather than hand-copied so a new RPC, route, or tool is
 // granted — and scope-checked — the moment it is declared, and so the
@@ -320,6 +355,14 @@ func modulePermissions() []qrdbsdk.Permission {
 	}
 
 	for _, p := range sharedPasswordAdministerPermissions() {
+		set[string(p)] = struct{}{}
+	}
+
+	for _, p := range endorsementPermissions() {
+		set[string(p)] = struct{}{}
+	}
+
+	for _, p := range deviceConfigurationPermissions() {
 		set[string(p)] = struct{}{}
 	}
 

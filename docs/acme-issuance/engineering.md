@@ -134,9 +134,29 @@ directory (`pkg/acme/server/handlers/directory.go:48`) and serves
 identical 404 when the serial is unknown or the stored certificate's AKI
 differs. An issued certificate's window spans two thirds to five sixths of
 its validity; a revoked certificate's window is already open; every answer
-carries `Retry-After: 21600`. `CreateOrderWithReplaces` (`:195`)
-does **not** send the `replaces` field: it logs a warning and opens an
-ordinary order (`:260-287`).
+carries `Retry-After: 21600`.
+
+The server accepts the RFC 9773 §5 `replaces` member on newOrder
+(`NewOrderRequest.Replaces`, `checkReplaces` at
+`pkg/acme/server/handlers/replaces.go:75`). The named certificate must be one
+this account was issued: the serial's stored certificate must carry the
+identifier's AKI, and one of the account's own valid orders must hold that
+certificate's URL. An unknown certificate and another account's certificate
+both get the same 400 `malformed` detail. The new order must share at least
+one identifier with the predecessor order (DNS compared case-insensitively),
+or newOrder answers 400 `malformed`. The order stores the canonical
+identifier in `ACMEOrder.Replaces` and echoes it as `replaces`. A
+certificate counts as replaced once an order naming it is processing or
+valid. Nothing is written to the certificate row, so no lost update can occur
+there. newOrder then answers 409 `alreadyReplaced` (RFC 9773 §7.4). Finalize
+moves an order to processing through `moveToProcessing` (`:152`), which
+re-checks under `RestService.replacesMu`. Of two ready orders replacing one
+certificate, only the first to finalize proceeds; the other gets 409 and
+stays ready. The mutex orders finalizes on one node only; two nodes
+finalizing replacements of one certificate at the same instant can both
+proceed. The client's `CreateOrderWithReplaces` (`:195`) does **not** send
+the `replaces` field yet: it logs a warning and opens an ordinary order
+(`:260-287`).
 
 Without ARI, the local helpers decide renewal: `ShouldRenewAt(cert, threshold)`
 (`:543`) returns `NotAfter − validity × threshold`, where `threshold` is the
@@ -1791,6 +1811,8 @@ The mapping an implementer needs:
 | request body over `MaxRequestBodySize` (256 KiB) | `malformed` | 413 |
 | more than 100 identifiers in one new-order | `malformed` | 400 |
 | order not ready to finalize | `orderNotReady` | 403 |
+| newOrder `replaces` malformed, unknown, another account's, or sharing no identifier | `malformed` | 400 |
+| certificate named by `replaces` already replaced (another order processing or valid), at newOrder or finalize | `alreadyReplaced` | 409 |
 | CSR does not match the order (`dns`/`ip` orders) | `badCSR` | 400 |
 | permanent-identifier CSR missing/malformed/extra otherName | `badCSR` | 400 |
 | permanent-identifier or DNS/IP SAN not authorized by the order (`ErrCSRIdentifierMismatch`) | `badCSR` | 400 |

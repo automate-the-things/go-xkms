@@ -318,8 +318,8 @@ func collectModule(root, module, revision string) (result map[string]struct{}, r
 // surface: hidden directories, fixtures, vendored code, anything named or
 // nested under "internal" (go-xkms#419/#421's growth gate is scoped to the
 // PUBLISHED surface, and "internal" is the language's own boundary for what
-// is not that), and the root of another Go module -- sdk/go and web/desktop are
-// scanned as their own --module entries, so descending into them while
+// is not that), and the root of another Go module -- sdk/go is
+// scanned as its own --module entry, so descending into them while
 // scanning "." would double count their symbols under the wrong label. p is
 // relative to the os.Root fsys was opened on, in io/fs's always-forward-slash
 // form, joined with "path" rather than "path/filepath" accordingly.

@@ -35,6 +35,7 @@ import (
 	db "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/acme/deviceconfig"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/endorsement"
 )
 
@@ -634,6 +635,8 @@ func TestOpenAPIResponses_Endorsements(t *testing.T) {
 		want  int
 	}{
 		{"approve_success", &recordingApprovals{}, approveBody(t, encoded), http.StatusCreated},
+		{"approve_tofu", &recordingApprovals{}, approveBodyBasis(t, encoded, "tofu"), http.StatusCreated},
+		{"approve_unknown_basis", &recordingApprovals{}, approveBodyBasis(t, encoded, "trusted"), http.StatusBadRequest},
 		{"approve_malformed", &recordingApprovals{}, approveBody(t, "xkms-endorse:1:@"), http.StatusBadRequest},
 		{"approve_conflict", &recordingApprovals{err: endorsement.ErrApprovalExists}, approveBody(t, encoded), http.StatusConflict},
 		{"approve_not_configured", nil, approveBody(t, encoded), http.StatusNotImplemented},
@@ -642,6 +645,49 @@ func TestOpenAPIResponses_Endorsements(t *testing.T) {
 			w := approveEndorsement(endorsementHandlers(tc.store), "acme-corp", tc.body, createAdminUser("acme-corp"))
 			require.Equal(t, tc.want, w.Code, w.Body.String())
 			requireResponseMatchesSpec(t, router, http.MethodPost, path, w)
+		})
+	}
+}
+
+func TestOpenAPIResponses_DeviceConfigurations(t *testing.T) {
+	_, router := loadAdminAPISpecRouter(t)
+	_, der := deviceEK(t)
+	valid := defineBody(t, DefineDeviceConfigurationRequest{MAC: deviceConfigMAC, EKPublicKey: der, Template: []byte("t")})
+	const collection = "/api/v1/tenants/acme-corp/device-configurations"
+
+	for _, tc := range []struct {
+		name  string
+		store DeviceConfigurationStore
+		body  string
+		want  int
+	}{
+		{"define_success", &recordingDeviceConfigurations{}, valid, http.StatusCreated},
+		{"define_invalid", &recordingDeviceConfigurations{}, defineBody(t, DefineDeviceConfigurationRequest{MAC: deviceConfigMAC, Template: []byte("t")}), http.StatusBadRequest},
+		{"define_conflict", &recordingDeviceConfigurations{err: &deviceconfig.DuplicateConfigurationError{TenantID: "acme-corp", MAC: deviceConfigMAC}}, valid, http.StatusConflict},
+		{"define_store_error", &recordingDeviceConfigurations{err: errors.New("dao down")}, valid, http.StatusInternalServerError},
+		{"define_not_configured", nil, valid, http.StatusNotImplemented},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := defineDeviceConfiguration(deviceConfigHandlers(tc.store), "acme-corp", tc.body, createAdminUser("acme-corp"))
+			require.Equal(t, tc.want, w.Code, w.Body.String())
+			requireResponseMatchesSpec(t, router, http.MethodPost, collection, w)
+		})
+	}
+
+	for _, tc := range []struct {
+		name  string
+		store DeviceConfigurationStore
+		want  int
+	}{
+		{"delete_success", &recordingDeviceConfigurations{}, http.StatusNoContent},
+		{"delete_not_found", &recordingDeviceConfigurations{err: deviceconfig.ErrNoConfiguration}, http.StatusNotFound},
+		{"delete_store_error", &recordingDeviceConfigurations{err: errors.New("dao down")}, http.StatusInternalServerError},
+		{"delete_not_configured", nil, http.StatusNotImplemented},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := deleteDeviceConfiguration(deviceConfigHandlers(tc.store), "acme-corp", "42", createAdminUser("acme-corp"))
+			require.Equal(t, tc.want, w.Code, w.Body.String())
+			requireResponseMatchesSpec(t, router, http.MethodDelete, collection+"/42", w)
 		})
 	}
 }

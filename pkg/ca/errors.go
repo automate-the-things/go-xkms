@@ -400,6 +400,31 @@ var (
 	// ErrTCGInvalidIssuer indicates a signer was provided without an issuer cert.
 	ErrTCGInvalidIssuer = errors.New("ca: signer provided without issuer certificate")
 
+	// ErrEndorsementIssuerEKOnly indicates a certificate other than an EK
+	// certificate (TLS, AK, IAK, IDevID, code signing, a CA) was to be signed
+	// by the TPM endorsement intermediate, which issues EK certificates only.
+	ErrEndorsementIssuerEKOnly = errors.New("ca: the tpm endorsement intermediate issues EK certificates only")
+
+	// ErrEndorsementIssuerNotConfigured indicates an EK certificate was
+	// requested from a CA whose hierarchy has no TPM endorsement
+	// intermediate. EK issuance never falls back to the TLS issuer.
+	ErrEndorsementIssuerNotConfigured = errors.New("ca: no tpm endorsement intermediate is configured")
+
+	// ErrEndorsementIssuerInvalid indicates the TPM endorsement
+	// intermediate's certificate is not one the root issued for its key as
+	// an EK-only CA at path length 0: a replaced or altered record.
+	ErrEndorsementIssuerInvalid = errors.New("ca: the tpm endorsement intermediate certificate is invalid")
+
+	// ErrEndorsementIssuerPurpose indicates a signer supplied for EK
+	// issuance is not a TPM endorsement intermediate, or its key does not
+	// match its certificate.
+	ErrEndorsementIssuerPurpose = errors.New("ca: the issuer is not a tpm endorsement intermediate")
+
+	// ErrProfileExtensionOverride indicates a request's extra extensions
+	// replace an extension its profile owns (basic constraints, key usage,
+	// extended key usage) under an EK-only issuer.
+	ErrProfileExtensionOverride = errors.New("ca: extra extensions cannot override a profile-owned extension")
+
 	// ErrTCGCertIssuanceFailed indicates TCG certificate creation failed.
 	ErrTCGCertIssuanceFailed = errors.New("ca: tcg certificate issuance failed")
 
@@ -417,6 +442,17 @@ var (
 	// extension is a SHALL. Issuing without it would put a name in the
 	// certificate that does not identify the TPM it claims to.
 	ErrTCGEKManufacturerUnknown = errors.New("ca: tcg tpm manufacturer code unknown")
+
+	// ErrTCGEKTPMIdentityRequired indicates an EK certificate request that
+	// does not name the TPM's manufacturer, model and firmware version, which
+	// TCG EK Credential Profile v2.6 §3.2.9 makes mandatory in the EK
+	// certificate's subjectAltName.
+	ErrTCGEKTPMIdentityRequired = errors.New("ca: tcg ek certificate requires the tpm manufacturer, model and firmware version")
+
+	// ErrTCGEKTPMSpecificationRequired indicates an EK certificate request
+	// without the TPM specification (family, level, revision) the TPM
+	// implements. The CA records the request's value and never defaults it.
+	ErrTCGEKTPMSpecificationRequired = errors.New("ca: tcg ek certificate requires the tpm specification")
 
 	// ErrTCGInvalidManufacturerCode indicates a TCG TPM manufacturer code is
 	// not in the form tcg-at-tpmManufacturer carries: "id:" followed by the
@@ -468,6 +504,56 @@ var (
 	// Level 2 §8.3.1 requirement 3 requires in the LAK certificate's critical
 	// subjectAltName directoryName.
 	ErrTCGLAKDeviceAttributesRequired = errors.New("ca: LAK certificate request requires the TPM manufacturer, model and firmware version")
+
+	// ErrTCGEnrollmentNotFound is returned when an enrollment completion
+	// names no pending enrollment: the id is unknown, belongs to another
+	// tenant, or was already used (each enrollment completes at most once).
+	ErrTCGEnrollmentNotFound = errors.New("ca: tcg enrollment not found or already completed")
+
+	// ErrTCGEnrollmentExpired is returned when an enrollment completion
+	// arrives after the pending enrollment's deadline.
+	ErrTCGEnrollmentExpired = errors.New("ca: tcg enrollment expired")
+
+	// ErrTCGActivationSecretMismatch is returned when the secret a device
+	// presents is not the one TPM2_MakeCredential bound to its EK: the
+	// device did not prove possession of the EK.
+	ErrTCGActivationSecretMismatch = errors.New("ca: tcg activation secret does not match the credential challenge")
+
+	// ErrTCGActivationSecretRequired is returned when an enrollment
+	// completion carries no enrollment id or no activation secret.
+	ErrTCGActivationSecretRequired = errors.New("ca: tcg enrollment completion requires the enrollment id and the activated secret")
+
+	// ErrTCGEnrollmentLimit is returned when too many enrollments await
+	// their activation secret.
+	ErrTCGEnrollmentLimit = errors.New("ca: too many pending tcg enrollments")
+
+	// ErrTCGActivationRequired is returned by the direct TCG-CSR-IDEVID
+	// signing route: IAK and IDevID certificates are issued only after the
+	// device activates the credential challenge (TCG DevID v1.00 r12
+	// §6.1.2 step 9), so callers enroll and complete instead.
+	ErrTCGActivationRequired = errors.New("ca: tcg-csr-idevid signing requires credential activation; use device enrollment")
+
+	// ErrAKProfileRefused is returned when generic issuance names the
+	// tcg-ak or tcg-iak profile: an attestation key certificate is issued
+	// only through device enrollment, which proves the key is TPM-resident
+	// (owner ruling 2026, #3013).
+	ErrAKProfileRefused = errors.New("ca: attestation key profiles are issued only through device enrollment")
+	// ErrTCGAKResidencyRequired is returned when an AK certificate, which
+	// carries the tcg-cap-verifiedTPMResidency and
+	// tcg-cap-verifiedTPMRestricted policy OIDs, is requested without proof
+	// of TPM residency: a bare public key, no AK public area, or no EK
+	// certificate. TCG TPM 2.0 Keys for Device Identity and Attestation
+	// v1.00 r12 §4: "A CA MUST verify TPM residency of a key before signing
+	// a certificate that includes TCG OIDs described in section 8.2." The
+	// CA issues an AK certificate only through BeginAKActivation and
+	// CompleteAKActivation; nothing falls back to issuing without the OIDs.
+	ErrTCGAKResidencyRequired = errors.New("ca: ak certificate requires tpm residency proof by credential activation against a verified ek")
+
+	// ErrTCGAKNotRestrictedSigning is returned when the AK public area is
+	// not a restricted signing key with fixedTPM and fixedParent set, the
+	// attributes the tcg-cap-verifiedTPMRestricted and
+	// tcg-cap-verifiedTPMResidency OIDs assert.
+	ErrTCGAKNotRestrictedSigning = errors.New("ca: ak public area is not a restricted signing key with fixedTPM and fixedParent")
 )
 
 // FIDO2 attestation errors indicate that a certificate signing request cannot
