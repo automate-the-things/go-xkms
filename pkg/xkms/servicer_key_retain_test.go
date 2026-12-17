@@ -344,14 +344,17 @@ func TestRotation_AuditsUnderTheKeysTenant(t *testing.T) {
 // RotateScopeKeys skips it: it keeps its version, so retention never
 // disables the version its certificate holds, the skip is audited with the
 // reason, and its next rotation moves on by an interval so the next tick
-// does not judge it again (#3370).
+// does not judge it again (#3370). The skip leaves its next rotation time,
+// the deadline rotation_required enforces, where it was: only the time the
+// scheduler judges it again moves (#3383).
 func TestRotateDueKeys_SkipsPinnedAndCertifiedKeys(t *testing.T) {
 	svc, _ := policyKVService(t)
 	genKey(t, svc, "", "tls", "ecdsa", 0)
 	genKey(t, svc, "", seal.SealKeyCN, "ecdsa", 0)
 	saveCert(t, svc, "tls")
+	due := time.Now().Add(-time.Minute)
 	for _, keyID := range []string{"tls", seal.SealKeyCN, "aead"} {
-		setRetainedRotation(t, svc, keyID, 1, time.Now().Add(-time.Minute))
+		setRetainedRotation(t, svc, keyID, 1, due)
 	}
 	rec := &audittest.Recorder{}
 	svc.SetAuditLogger(rec)
@@ -363,7 +366,8 @@ func TestRotateDueKeys_SkipsPinnedAndCertifiedKeys(t *testing.T) {
 	assert.Zero(t, overdue, "a skipped key is not overdue")
 	for keyID, reason := range map[string]string{"tls": SkipReasonCertificate, seal.SealKeyCN: SkipReasonBarrierSealKey} {
 		assert.Equal(t, uint32(1), currentVersion(t, svc, keyID), "%s keeps its version", keyID)
-		assert.Greater(t, rotationOf(t, svc, keyID).NextRotation, now.Unix(), "%s is due again in an interval", keyID)
+		assert.Equal(t, due.Unix(), rotationOf(t, svc, keyID).NextRotation, "%s keeps its rotation deadline", keyID)
+		assert.Greater(t, rotationOf(t, svc, keyID).SkippedUntil, now.Unix(), "%s is judged again in an interval", keyID)
 		ev := schedulerEvents(rec)[auditActionScheduledSkip+" "+keyID]
 		require.NotNil(t, ev, keyID)
 		assert.Equal(t, reason, ev.Details["reason"])
@@ -373,6 +377,20 @@ func TestRotateDueKeys_SkipsPinnedAndCertifiedKeys(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, rotated)
 	assert.Len(t, schedulerEvents(rec), 4, "the next tick judges no skipped key again")
+
+	// Once the skip's interval has passed the key is judged again, and a
+	// rotation clears the skip.
+	later := now.Add(2 * time.Hour)
+	_, err = svc.RotateDueKeys(context.Background(), "", later)
+	require.NoError(t, err)
+	assert.Greater(t, rotationOf(t, svc, "tls").SkippedUntil, later.Unix(), "the certified key is skipped again")
+	b, err := svc.LookupBackend("software")
+	require.NoError(t, err)
+	require.NoError(t, b.DeleteCert(context.Background(), "tls"))
+	rotated, err = svc.RotateDueKeys(context.Background(), "", later.Add(2*time.Hour))
+	require.NoError(t, err)
+	assert.Contains(t, rotated, "tls", "a key no longer certified is rotated")
+	assert.Zero(t, rotationOf(t, svc, "tls").SkippedUntil)
 }
 
 // A key the tick could not rotate is counted as overdue; a key rotated, or

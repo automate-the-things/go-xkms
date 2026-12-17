@@ -994,6 +994,7 @@ func (s *XKMSService) keyRotated(ctx context.Context, k *versionedKey) error {
 func rotationReconciled(rec *keypolicy.Record, rotatedAt time.Time) {
 	if rec.Rotation != nil && rec.Rotation.Enabled {
 		rec.Rotation.NextRotation = rotatedAt.Unix() + rec.Rotation.IntervalSeconds
+		rec.Rotation.SkippedUntil = 0
 	}
 }
 
@@ -1018,11 +1019,13 @@ var errRotationNotDue = errors.New("keystore: key rotation not due")
 
 // rotationDue reports whether rec asks the rotation scheduler to rotate its
 // key at now: an enabled key whose enabled policy sets auto_rotate and whose
-// next rotation time has passed. A policy without auto_rotate, as every
+// next rotation time has passed, unless the scheduler skipped it and its
+// time to be judged again (SkippedUntil) has not come. A policy without
+// auto_rotate, as every
 // policy stored before the scheduler, is never rotated by it.
 func rotationDue(rec *keypolicy.Record, now time.Time) bool {
 	r := rec.Rotation
-	return r != nil && r.Enabled && r.AutoRotate && r.NextRotation <= now.Unix() &&
+	return r != nil && r.Enabled && r.AutoRotate && r.NextRotation <= now.Unix() && r.SkippedUntil <= now.Unix() &&
 		rec.EffectiveStatus() == keypolicy.StatusEnabled
 }
 
@@ -1090,16 +1093,19 @@ type scheduledRotation struct {
 	skipped string
 }
 
-// skipScheduledRotation moves the next rotation of k, a due key the
-// scheduler skips, on by one interval from now, so the key is judged again
-// at its next due date and not on every tick. It reports whether it moved
-// it: a key no longer due, skipped or rotated elsewhere, is left as it is.
+// skipScheduledRotation sets the time the scheduler judges k again, a due
+// key it skips, one interval from now, so the key is not judged on every
+// tick. Its next rotation time is left as it is: it is the deadline that
+// rotation_required enforces (keypolicy.Record), and a skip must not make
+// an overdue key usable again or move its deadline on (#3383). It reports
+// whether it set it: a key no longer due, skipped or rotated elsewhere, is
+// left as it is.
 func (s *XKMSService) skipScheduledRotation(ctx context.Context, k *versionedKey, now time.Time) (bool, error) {
 	_, err := s.updatePolicyRecord(ctx, k, func(rec *keypolicy.Record, _ time.Time) error {
 		if !rotationDue(rec, now) {
 			return errRotationNotDue
 		}
-		rec.Rotation.NextRotation = now.Unix() + rec.Rotation.IntervalSeconds
+		rec.Rotation.SkippedUntil = now.Unix() + rec.Rotation.IntervalSeconds
 		return nil
 	})
 	if errors.Is(err, errRotationNotDue) {
