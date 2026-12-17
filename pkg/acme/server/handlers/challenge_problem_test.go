@@ -24,9 +24,12 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	deviceattest01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/device-attest-01"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/challenges/validation"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/netguard"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -68,6 +71,12 @@ func TestChallengeProblem(t *testing.T) {
 			err:        fmt.Errorf("breaker: %w", &validation.Error{Kind: validation.KindResponseTooLarge}),
 			wantType:   common.ErrTypeConnectionError,
 			wantDetail: "Challenge validation failed: response too large",
+		},
+		{
+			name:       "unregistered attestation format is named",
+			err:        &errs.Joined{Lead: deviceattest01.ErrInvalidAttestationFormat, Cause: &format.UnknownFormatError{Name: "edge\nlock"}},
+			wantType:   "badAttestationStatement",
+			wantDetail: `Unsupported attestation format "edge\nlock"`,
 		},
 		{
 			name:       "any other verifier error",

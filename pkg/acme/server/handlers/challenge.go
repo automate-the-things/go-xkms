@@ -32,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/server"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/server/metrics"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
@@ -63,6 +64,10 @@ func challengeProblem(err error) *entities.Error {
 	if errors.As(err, &noIdentity) {
 		return common.ServerInternal("Challenge verifier returned no result")
 	}
+	var unknownFormat *format.UnknownFormatError
+	if errors.As(err, &unknownFormat) {
+		return common.BadAttestationStatement("Unsupported attestation format " + safeFormatName(unknownFormat.Name))
+	}
 	if errors.Is(err, deviceattest01.ErrDeviceNotAuthorized) {
 		return common.Unauthorized("The device's provisioning record does not authorize this attestation")
 	}
@@ -75,6 +80,21 @@ func challengeProblem(err error) *entities.Error {
 		return common.IncorrectResponse(detail)
 	}
 	return common.ConnectionError(detail)
+}
+
+// maxFormatNameInProblem bounds the client-sent format name a problem
+// repeats.
+const maxFormatNameInProblem = 64
+
+// safeFormatName renders a client-sent format name for a problem document:
+// quoted with every control or non-printable character escaped, and cut to
+// maxFormatNameInProblem runes.
+func safeFormatName(name format.Name) string {
+	runes := []rune(string(name))
+	if len(runes) > maxFormatNameInProblem {
+		return strconv.QuoteToASCII(string(runes[:maxFormatNameInProblem])) + "..."
+	}
+	return strconv.QuoteToASCII(string(name))
 }
 
 // verifyAttestation runs an attestation challenge through verifier and
