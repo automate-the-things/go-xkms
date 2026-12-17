@@ -21,6 +21,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/results"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
+	"github.com/jeremyhahn/go-xkms/pkg/crypto/aead"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -376,8 +377,13 @@ func TestNew_RestartWithDisabledResultKeyFailsClosed(t *testing.T) {
 // Server.New and signs with the current version: the startup probe reads
 // the persisted key versions.
 func TestNew_RestartWithRotatedResultKeyStarts(t *testing.T) {
+	var rotated crypto.PublicKey
 	srv, err := restartWithResultKey(t, func(ctx context.Context, svc *xkms.XKMSService) {
-		_, err := svc.RotateKey(ctx, &transport.RotateKeyRequest{Backend: "software", KeyID: "verifier-results"})
+		resp, err := svc.RotateKey(ctx, &transport.RotateKeyRequest{Backend: "software", KeyID: "verifier-results"})
+		require.NoError(t, err)
+		block, _ := pem.Decode([]byte(resp.PublicKeyPEM))
+		require.NotNil(t, block)
+		rotated, err = x509.ParsePKIXPublicKey(block.Bytes)
 		require.NoError(t, err)
 		_, err = svc.RetireKeyVersion(ctx, &transport.KeyVersionRequest{
 			Backend: "software", KeyID: "verifier-results", Version: 1,
@@ -387,18 +393,78 @@ func TestNew_RestartWithRotatedResultKeyStarts(t *testing.T) {
 	require.NoError(t, err)
 	svc := srv.XKMSService()
 	require.NotNil(t, svc)
-	signer, err := resultKeyResolver(context.Background(), svc)("software", "verifier-results")
+	// The restarted server's own appraiser signs the result: an appraisal
+	// that verifies nothing is still a signed result.
+	appraiser := svc.AttestationAppraiser()
+	require.NotNil(t, appraiser)
+	result, err := appraiser.AppraiseQuote(context.Background(), "", &appraisal.AppraiseQuoteRequest{})
 	require.NoError(t, err)
-	iss, err := (&config.AttestationConfig{Results: &config.AttestationResultsConfig{
+	require.NotEmpty(t, result.Results, "the restarted appraiser signs its results")
+	for _, token := range result.Results {
+		_, err = results.Verify(token, rotated, cryptoagility.Name(types.SigECDSAWithSHA256), time.Now())
+		require.NoError(t, err)
+	}
+}
+
+// TestNew_FailedRestartDetachesTheNonceStore pins that a construction that
+// fails after the AEAD nonce guard's store was attached detaches it before
+// the storage closes: a later claim in the same process must not reach the
+// closed storage.
+func TestNew_FailedRestartDetachesTheNonceStore(t *testing.T) {
+	srv, err := restartWithResultKey(t, func(ctx context.Context, svc *xkms.XKMSService) {
+		_, err := svc.UpdateKeyStatus(ctx, &transport.UpdateKeyStatusRequest{
+			Backend: "software", KeyID: "verifier-results", Status: transport.KeyStatusDisabled,
+		})
+		require.NoError(t, err)
+	})
+	require.Nil(t, srv)
+	require.Error(t, err)
+	guard, err := aead.SharedAEADNonceGuard()
+	require.NoError(t, err)
+	require.NoError(t, guard.UseContext(context.Background(),
+		[]byte("failed-restart-nonce-key"), []byte("failed-restart-nonce")))
+}
+
+// TestServer_ResultKeyProbeLeavesABorrowedServiceAlone pins that the results
+// key probe never wires this server's key-version and key-policy stores into
+// a service the server did not build, and that the probe still reads this
+// server's persisted key state.
+func TestServer_ResultKeyProbeLeavesABorrowedServiceAlone(t *testing.T) {
+	cfg := createMinimalConfig(t)
+	cfg.CA = testFirstBootCAConfig()
+	srv, err := New(cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, srv.Shutdown()) })
+	own := srv.XKMSService()
+	require.NotNil(t, own)
+	ctx := context.Background()
+	_, err = own.GenerateKey(ctx, &transport.GenerateKeyRequest{
+		KeyID: "verifier-results", Backend: "software", KeyType: "signing", Algorithm: "ecdsa", Curve: "P-256",
+	})
+	require.NoError(t, err)
+	_, err = own.UpdateKeyStatus(ctx, &transport.UpdateKeyStatusRequest{
+		Backend: "software", KeyID: "verifier-results", Status: transport.KeyStatusDisabled,
+	})
+	require.NoError(t, err)
+
+	borrowed, err := xkms.NewService(&xkms.ServiceConfig{Backends: srv.backends, DefaultBackend: srv.defaultBackendName})
+	require.NoError(t, err)
+
+	srv.config.Attestation = nil
+	_, err = srv.buildAttestationAppraiser(borrowed)
+	require.NoError(t, err)
+	assert.Nil(t, borrowed.KeyVersionStore(), "the probe set a borrowed service's key-version store")
+	assert.Nil(t, borrowed.KeyPolicyStore(), "the probe set a borrowed service's key-policy store")
+
+	srv.config.Attestation = &config.AttestationConfig{Results: &config.AttestationResultsConfig{
 		Issuer: "xkms-verifier", Backend: "software", KeyID: "verifier-results",
 		SignatureAlgorithm: string(types.SigECDSAWithSHA256),
-	}}).ResultIssuer(resultKeyResolver(context.Background(), svc))
-	require.NoError(t, err)
-	tokens, err := issueOneResult(iss)
-	require.NoError(t, err)
-	require.Len(t, tokens, 1)
-	_, err = results.Verify(tokens[0], signer.Public(), cryptoagility.Name(types.SigECDSAWithSHA256), time.Now())
-	require.NoError(t, err)
+	}}
+	_, err = srv.buildAttestationAppraiser(borrowed)
+	var unavailable *keypolicy.KeyUnavailableError
+	require.ErrorAs(t, err, &unavailable, "the probe reads this server's persisted key state")
+	assert.Nil(t, borrowed.KeyVersionStore())
+	assert.Nil(t, borrowed.KeyPolicyStore())
 }
 
 // TestServer_RepositoryCoRIMWithoutReleaseKey proves a repository-signed
