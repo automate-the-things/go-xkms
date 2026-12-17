@@ -890,7 +890,7 @@ func TestTenantService_ListTenantUsers_NilQRDB(t *testing.T) {
 // ============================================================================
 
 func TestAdminService_GetCertificate_InvalidPEM(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -915,7 +915,7 @@ func TestAdminService_GetCertificate_InvalidPEM(t *testing.T) {
 }
 
 func TestAdminService_RevokeCertificate_InvalidPEMCertSkipped(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -939,7 +939,7 @@ func TestAdminService_RevokeCertificate_InvalidPEMCertSkipped(t *testing.T) {
 }
 
 func TestAdminService_ListAccounts_Pagination_StartExceedsTotal(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -965,7 +965,7 @@ func TestAdminService_ListAccounts_Pagination_StartExceedsTotal(t *testing.T) {
 }
 
 func TestAdminService_DisableAccount_AlreadyDeactivated(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -986,7 +986,7 @@ func TestAdminService_DisableAccount_AlreadyDeactivated(t *testing.T) {
 }
 
 func TestAdminService_ListOrders_Pagination_StartExceedsTotal(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -1018,7 +1018,7 @@ func TestAdminService_ListOrders_Pagination_StartExceedsTotal(t *testing.T) {
 }
 
 func TestAdminService_ListOrders_DefaultPagination(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -1032,7 +1032,7 @@ func TestAdminService_ListOrders_DefaultPagination(t *testing.T) {
 }
 
 func TestAdminService_ListOrders_MaxPerPage(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -1044,7 +1044,7 @@ func TestAdminService_ListOrders_MaxPerPage(t *testing.T) {
 }
 
 func TestAdminService_GetStats_WithRevokedAndExpiredCerts(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -1126,7 +1126,7 @@ func TestAdminService_ConvertToCertificateInfo_InvalidPEM(t *testing.T) {
 }
 
 func TestAdminService_ListCertificates_WithConvertError(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -1158,7 +1158,7 @@ func TestAdminService_ListCertificates_WithConvertError(t *testing.T) {
 }
 
 func TestAdminService_ListCertificates_SubjectFilter_InvalidPEM(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -1186,7 +1186,7 @@ func TestAdminService_ListCertificates_SubjectFilter_InvalidPEM(t *testing.T) {
 }
 
 func TestAdminService_ListAccounts_DefaultAndMaxPagination(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -1268,7 +1268,7 @@ func TestWriteJSON_DirectData(t *testing.T) {
 // ============================================================================
 
 func TestAdminService_ListCertificates_StartExceedsTotal(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -1569,7 +1569,7 @@ func TestCoverageBoost_StoreKeyAndCert_WithRealCA_Ed25519(t *testing.T) {
 // ============================================================================
 
 func TestAdminService_ListOrders_SpecificAccountWithStatus(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -1610,7 +1610,7 @@ func TestAdminService_ListOrders_SpecificAccountWithStatus(t *testing.T) {
 // ============================================================================
 
 func TestAdminService_ListCertificates_ExpiresDaysFilter(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 

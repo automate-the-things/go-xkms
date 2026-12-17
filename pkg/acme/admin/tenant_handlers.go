@@ -146,7 +146,7 @@ func writeIdentityError(w http.ResponseWriter, err error, failure string) {
 func writeTenantIAMError(w http.ResponseWriter, r *http.Request, target string, err error, failure string) {
 	var denied *qrdbsdk.PermissionDeniedError
 	if errors.As(err, &denied) && auth.GetIdentity(r.Context()) != nil {
-		if own, scoped := callerTenant(r.Context()); scoped && !sameTenant(own, target) {
+		if own, scoped, _ := callerTenant(r.Context()); scoped && !sameTenant(own, target) {
 			writeTenantNotFound(w)
 			return
 		}
