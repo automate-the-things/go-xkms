@@ -485,7 +485,6 @@ type process struct {
 	recordErr error // the failure to record the generation after the exit
 }
 
-
 // childEnvAllowlist names the only variables of the Manager's environment a
 // vTPM process receives. A daemon may hold credentials in its environment
 // (a DNS provider's API keys, a cloud SDK's secrets), and a named instance
