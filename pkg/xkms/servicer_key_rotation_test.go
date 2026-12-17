@@ -21,6 +21,7 @@ import (
 	"context"
 	"crypto"
 	"errors"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -381,6 +382,38 @@ func TestKeyRotationPolicy_AutoRotateRefusesPinnedKeys(t *testing.T) {
 	var unsupported *KeyRotationUnsupportedError
 	require.ErrorAs(t, err, &unsupported)
 	assert.Equal(t, SkipReasonBarrierSealKey, unsupported.Reason)
+}
+
+// An interval whose next deadline cannot be represented is refused when the
+// policy is installed, and a stored record carrying one -- written before
+// the bound -- rotates once and is then never due, rather than wrapping
+// into the past and rotating on every tick (#3266).
+func TestKeyRotationPolicy_IntervalOverflow(t *testing.T) {
+	svc, _ := policyKVService(t)
+	var invalid *InvalidKeyPolicyError
+	_, err := svc.SetKeyRotationPolicy(ctxFor(""), &transport.SetKeyRotationPolicyRequest{Backend: "software", KeyID: "aead",
+		Policy: &transport.RotationPolicy{Enabled: true, IntervalSeconds: math.MaxInt64, AutoRotate: true}})
+	require.ErrorAs(t, err, &invalid)
+	assert.Equal(t, "interval_seconds", invalid.Field)
+	_, err = svc.SetKeyRotationPolicy(ctxFor(""), &transport.SetKeyRotationPolicyRequest{Backend: "software", KeyID: "aead",
+		Policy: &transport.RotationPolicy{Enabled: true, IntervalSeconds: maxRotationIntervalSeconds, AutoRotate: true}})
+	require.NoError(t, err, "the bound itself is accepted")
+
+	k, err := svc.resolveKeyIn(context.Background(), "software", "aead")
+	require.NoError(t, err)
+	_, err = svc.updatePolicyRecord(context.Background(), k, func(rec *keypolicy.Record, _ time.Time) error {
+		rec.Rotation = &keypolicy.Rotation{Enabled: true, AutoRotate: true, IntervalSeconds: math.MaxInt64 - 10, NextRotation: time.Now().Add(-time.Minute).Unix()}
+		return nil
+	})
+	require.NoError(t, err)
+	now := time.Now()
+	for i, want := range [][]string{{"aead"}, nil} {
+		rotated, err := svc.RotateDueKeys(context.Background(), "", now)
+		require.NoError(t, err)
+		assert.Equal(t, want, rotated, "tick %d", i)
+	}
+	assert.Equal(t, int64(math.MaxInt64), rotationOf(t, svc, "aead").NextRotation, "the deadline saturates")
+	assert.Equal(t, []uint32{1, 2}, versionsOf(t, svc, "aead"))
 }
 
 // A key type that cannot be rotated is refused when an automatic rotation

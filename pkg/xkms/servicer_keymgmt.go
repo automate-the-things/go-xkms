@@ -538,7 +538,7 @@ func (s *XKMSService) SetKeyRotationPolicy(ctx context.Context, req *transport.S
 	rec, err := s.updatePolicyRecord(ctx, k, func(rec *keypolicy.Record, now time.Time) error {
 		next := req.Policy.NextRotation
 		if req.Policy.Enabled && next == 0 {
-			next = now.Unix() + req.Policy.IntervalSeconds
+			next = rotationDeadline(now.Unix(), req.Policy.IntervalSeconds)
 		}
 		rec.Rotation = &keypolicy.Rotation{
 			Enabled:         req.Policy.Enabled,
@@ -567,6 +567,8 @@ func checkRotationPolicy(keyID string, p *transport.RotationPolicy) error {
 		return &UnenforceablePolicyError{KeyID: keyID, Field: "retain_versions", Reason: "the service retires no versions by itself; disable them with UpdateKeyStatus"}
 	case p.IntervalSeconds < 0:
 		return &InvalidKeyPolicyError{Field: "interval_seconds", Reason: "negative"}
+	case p.IntervalSeconds > maxRotationIntervalSeconds:
+		return &InvalidKeyPolicyError{Field: "interval_seconds", Reason: "longer than " + strconv.FormatInt(maxRotationIntervalSeconds, 10) + " seconds (100 years)"}
 	case p.Enabled && p.IntervalSeconds == 0:
 		return &InvalidKeyPolicyError{Field: "interval_seconds", Reason: "an enabled policy needs an interval"}
 	case p.NextRotation < 0:
@@ -995,8 +997,24 @@ func (s *XKMSService) keyRotated(ctx context.Context, k *versionedKey) error {
 // when that version was created.
 func rotationReconciled(rec *keypolicy.Record, rotatedAt time.Time) {
 	if rec.Rotation != nil && rec.Rotation.Enabled {
-		rec.Rotation.NextRotation = rotatedAt.Unix() + rec.Rotation.IntervalSeconds
+		rec.Rotation.NextRotation = rotationDeadline(rotatedAt.Unix(), rec.Rotation.IntervalSeconds)
 	}
+}
+
+// maxRotationIntervalSeconds bounds a rotation policy's interval at 100
+// years, so a next rotation time an interval after any real time stays
+// representable.
+const maxRotationIntervalSeconds = 100 * 365 * 24 * 60 * 60
+
+// rotationDeadline is the rotation time interval seconds after from. A sum
+// past the int64 range, which only a record stored before the interval was
+// bounded can ask for, saturates: the key is never due, rather than wrapping
+// into the past and being due on every tick.
+func rotationDeadline(from, interval int64) int64 {
+	if interval > 0 && from > math.MaxInt64-interval {
+		return math.MaxInt64
+	}
+	return from + interval
 }
 
 // versionCreatedAt is when k's current version was created, or now when the
