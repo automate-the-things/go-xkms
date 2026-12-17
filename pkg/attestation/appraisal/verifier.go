@@ -1108,7 +1108,7 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 	if req.IMALog != nil {
 		ima = replayIMA(req.IMALog, quote, proven)
 	}
-	judged := judgedRegisters{launch: launchPCRsFromReset(host), ima: ima != nil && ima.judged, imaList: ima != nil}
+	judged := judgedRegisters{launch: launchPCRsFromReset(host), ima: ima != nil && ima.judged, imaList: ima != nil, imaAtReset: atResetValue(proven[evidence.IMAPCR])}
 	result.Checks = append(result.Checks, appraiseEventLog(req.EventLog, quote, proven, judged.eventLogExcluded(launchPCRs)))
 	baseline, divergences, manifest, err := a.appraiseBaseline(ctx, tenant, req.ReferenceValues, quote, proven, host, judged, result)
 	if err != nil {
@@ -1796,6 +1796,26 @@ type judgedRegisters struct {
 	// leaves it out (eventLogExcluded). Whether its signed value is still
 	// compared in the baseline is ima's decision alone.
 	imaList bool
+	// imaAtReset is set when the quote carries register 10 at its reset
+	// value: no runtime extension reached it, so the firmware log's replay
+	// still judges it and a firmware log that records an extension there
+	// is a contradiction a list never hides (#3395).
+	imaAtReset bool
+}
+
+
+// atResetValue reports whether value is a register's reset value: present
+// and all zero.
+func atResetValue(value []byte) bool {
+	if len(value) == 0 {
+		return false
+	}
+	for _, b := range value {
+		if b != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // has reports whether register idx is judged by a check of its own.
@@ -1810,12 +1830,13 @@ func (j judgedRegisters) any() bool {
 
 // eventLogExcluded returns the registers the firmware event log does not
 // replay: the host's launch registers, and register 10 when the request
-// carries an IMA list, whether or not the list is judged (the firmware log
+// carries an IMA list and the quote does not show it at its reset value,
+// whether or not the list is judged (the firmware log
 // does not record the register's runtime extensions, so its replay of an
 // extended register 10 would differ from the quote even for a genuine
 // log).
 func (j judgedRegisters) eventLogExcluded(launchPCRs []uint32) []uint32 {
-	if !j.ima && !j.imaList {
+	if !j.ima && (!j.imaList || j.imaAtReset) {
 		return launchPCRs
 	}
 	return append(slices.Clone(launchPCRs), evidence.IMAPCR)

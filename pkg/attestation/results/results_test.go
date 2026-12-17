@@ -222,6 +222,35 @@ func TestIssuer_JudgedIMAListInBootLayer(t *testing.T) {
 	}
 }
 
+
+// TestIssuer_ResetRegister10FirmwareContradiction: the appraisal of a quote
+// whose register 10 is at reset while the firmware log extended it returns
+// event-log forged beside an unanchored list (#3395,
+// TestAppraise_ResetRegister10KeepsTheFirmwareComparison). The signed boot
+// result is then contraindicated: the unanchored list leaves the boot
+// layer, the firmware contradiction does not.
+func TestIssuer_ResetRegister10FirmwareContradiction(t *testing.T) {
+	iss, _ := newIssuer(t)
+	ar := tpmAppraisal()
+	for i := range ar.Checks {
+		if ar.Checks[i].Name == appraisal.AppraisalCheckEventLog {
+			ar.Checks[i].Outcome = appraisal.AppraisalForged
+		}
+	}
+	ar.IMAMeasurements = &appraisal.IMAMeasurements{Class: "declared", Unanchored: true}
+	ar.Checks = append(ar.Checks, check(appraisal.AppraisalCheckIMALog, appraisal.AppraisalAbsent))
+	rs, err := iss.Results("acme", ar)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rs) != 3 || rs[1].Layer != LayerBoot {
+		t.Fatalf("results = %+v, want hardware, boot and os layers", rs)
+	}
+	if got := rs[1].TrustVector.Executables; got != ValueContraindicated {
+		t.Fatalf("boot executables = %v, want contraindicated (basis %+v)", got, rs[1].Basis.Checks)
+	}
+}
+
 func TestIssuer_AndroidClassAndHardwareOnly(t *testing.T) {
 	iss, _ := newIssuer(t)
 	ar := &appraisal.AttestationResult{
