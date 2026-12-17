@@ -73,7 +73,9 @@ func (a *fakeAppraisal) BoundKey() []byte                { return a.boundKey }
 func (a *fakeAppraisal) KeyBinding() []byte              { return a.binding }
 func (a *fakeAppraisal) RootClass() string               { return a.rootClass }
 func (a *fakeAppraisal) VTPMBoundary() string            { return a.boundary }
-func (a *fakeAppraisal) HostResult() string              { return a.hostResult }
+func (a *fakeAppraisal) HostResult() (string, bool) {
+	return a.hostResult, a.hostAffirming
+}
 
 type recordingSink struct {
 	mu     sync.Mutex

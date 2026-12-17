@@ -68,7 +68,7 @@ func (a appraisal) BoundKey() []byte                  { return a.pub }
 func (a appraisal) KeyBinding() []byte                { s := sha512.Sum512(a.pub); return s[:] }
 func (a appraisal) RootClass() string                 { return string(claims.RootHardwareRooted) }
 func (a appraisal) VTPMBoundary() string              { return "" }
-func (a appraisal) HostResult() string                { return "" }
+func (a appraisal) HostResult() (string, bool)        { return "", false }
 
 type auditLog struct{ events []keyrelease.AuditEvent }
 
