@@ -187,10 +187,7 @@ func (a *Appraiser) AppraiseHost(ctx context.Context, tenant string, ev *HostEvi
 	if err != nil {
 		return nil, err
 	}
-	if err := a.keep(ctx, tenant, result); err != nil {
-		return nil, err
-	}
-	if err := a.recordLatest(ctx, tenant, result, latest); err != nil {
+	if err := a.finish(ctx, tenant, result, latest); err != nil {
 		return nil, err
 	}
 
