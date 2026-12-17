@@ -503,7 +503,7 @@ func (m *Module) Name() string { return ModuleName }
 // resolver yields a service, every RPC answers codes.Unavailable — fail-safe,
 // never a nil dereference.
 func (m *Module) RegisterGRPC(reg grpc.ServiceRegistrar) {
-	reg.RegisterService(lazyServiceDesc(&pb.KeystoreService_ServiceDesc, m.keystore), nil)
+	reg.RegisterService(lazyServiceDesc(grpcapi.ServiceDesc(), m.keystore), nil)
 }
 
 // PublicGRPCMethods declares the KeystoreService RPCs that must be reachable

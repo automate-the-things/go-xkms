@@ -18,6 +18,7 @@ import (
 	"errors"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -27,6 +28,53 @@ import (
 )
 
 // grpcCAMethodIssueEK issues an Endorsement Key certificate.
+// disabledMethods names the KeystoreService RPCs the xkms.v1 contract still
+// declares but no listener registers. IssueAKCertificate is disabled by owner
+// ruling 2026 (#3013): the standalone AK certificate command issues without
+// TPM-residency proof. Leaving the method in the registered descriptor would
+// let a listener resolve it and enforce its certs:issue permission before the
+// unimplemented stub answers, so a caller would see PermissionDenied (or
+// Unavailable during startup) where an absent method answers Unimplemented
+// (#3140).
+var disabledMethods = map[string]struct{}{
+	"IssueAKCertificate": {},
+}
+
+// DisabledMethods returns the full method names ("/service/method") of the
+// KeystoreService RPCs ServiceDesc leaves out.
+func DisabledMethods() []string {
+	out := make([]string, 0, len(disabledMethods))
+	for _, md := range pb.KeystoreService_ServiceDesc.Methods {
+		if _, off := disabledMethods[md.MethodName]; off {
+			out = append(out, "/"+pb.KeystoreService_ServiceDesc.ServiceName+"/"+md.MethodName)
+		}
+	}
+	return out
+}
+
+// ServiceDesc returns a copy of the generated KeystoreService descriptor
+// without the disabled methods. Every listener registers this descriptor, never
+// pb.KeystoreService_ServiceDesc, so a disabled RPC is answered Unimplemented
+// on the wire exactly as an unknown one is.
+func ServiceDesc() *grpc.ServiceDesc {
+	src := &pb.KeystoreService_ServiceDesc
+	desc := *src
+	desc.Methods = make([]grpc.MethodDesc, 0, len(src.Methods))
+	for _, md := range src.Methods {
+		if _, off := disabledMethods[md.MethodName]; off {
+			continue
+		}
+		desc.Methods = append(desc.Methods, md)
+	}
+	desc.Streams = append([]grpc.StreamDesc(nil), src.Streams...)
+	return &desc
+}
+
+// RegisterService registers srv on reg under ServiceDesc.
+func RegisterService(reg grpc.ServiceRegistrar, srv pb.KeystoreServiceServer) {
+	reg.RegisterService(ServiceDesc(), srv)
+}
+
 type grpcCAMethodIssueEK interface {
 	IssueEKCertificate(ctx context.Context, req *transport.IssueEKCertificateRequest) (*transport.IssueEKCertificateResponse, error)
 }

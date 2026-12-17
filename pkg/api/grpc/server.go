@@ -26,7 +26,6 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/correlation"
 	"github.com/jeremyhahn/go-xkms/pkg/metrics"
@@ -163,7 +162,7 @@ func NewServer(cfg *ServerConfig) (*Server, error) {
 	grpcSrv := grpc.NewServer(opts...)
 
 	// Register service
-	pb.RegisterKeystoreServiceServer(grpcSrv, service)
+	RegisterService(grpcSrv, service)
 
 	server.grpcSrv = grpcSrv
 
