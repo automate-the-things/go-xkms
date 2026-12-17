@@ -48,6 +48,15 @@ func (c *deleteWindowCertStore) DeleteCertificate(cn string) error {
 	return c.CertStore.DeleteCertificate(cn)
 }
 
+// DeleteCertificateIfMatch is the conditional delete the revocation cleanup
+// uses: the window opens before it, as for DeleteCertificate.
+func (c *deleteWindowCertStore) DeleteCertificateIfMatch(cert *x509.Certificate) (bool, error) {
+	if cert.Subject.CommonName == c.name && c.fired.CompareAndSwap(false, true) {
+		c.onDelete()
+	}
+	return c.CertStore.(conditionalCertDeleter).DeleteCertificateIfMatch(cert)
+}
+
 // requireReissueSurvivesCleanup revokes first, stored under cn, with cleanup
 // on, and runs reissue -- which stores a new certificate under cn -- inside
 // the window between the cleanup's check of the stored certificate and its

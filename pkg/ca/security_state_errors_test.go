@@ -69,6 +69,15 @@ func (f *failingCertStore) DeleteCertificate(cn string) error {
 	return f.CertStore.DeleteCertificate(cn)
 }
 
+// DeleteCertificateIfMatch is the conditional delete the revocation cleanup
+// uses; failDelete fails it as it fails DeleteCertificate.
+func (f *failingCertStore) DeleteCertificateIfMatch(cert *x509.Certificate) (bool, error) {
+	if f.failDelete != nil {
+		return false, f.failDelete
+	}
+	return f.CertStore.(conditionalCertDeleter).DeleteCertificateIfMatch(cert)
+}
+
 // TestImportCertificate_KeyStoreSaveCertFailurePropagates proves a keystore
 // SaveCert failure is now returned to the caller instead of being
 // discarded, while the certStore write — the authoritative copy — still
