@@ -28,10 +28,11 @@
 //     with the virtual TPM policy, its subject naming the host EK;
 //  3. the vTPM AK certificate: chained to the tenant's AK anchors, with the
 //     virtual TPM policy, the vTPM EK's;
-//  4. the binding quote: signed by the host AK over the binding digest
-//     H("xkms-vtpm-binding-v1" ‖ P ‖ nonce ‖ SPKI of the vTPM attestation
-//     key), on the TPM boot and restart of the stored result and not before
-//     it;
+//  4. the binding quote: signed by the host AK with qualifying data
+//     keyrelease.VTPMQuoteQualifyingData, in the quoted bank, of the one
+//     binding digest keyrelease.VTPMBindingDigest over the call's
+//     parameters, the nonce and the vTPM attestation key, on the TPM boot
+//     and restart of the stored result and not before it;
 //  5. the VM quote, appraised against the VM's signed reference values, and
 //     the vTPM state generation of the VM;
 //  6. the result: root class virtual, boundary hypervisor, host class none.
@@ -48,15 +49,15 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/google/go-tpm/tpm2"
+
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/results"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
+	"github.com/jeremyhahn/go-xkms/pkg/keyrelease"
 )
-
-// BindingDomain is the domain string of the vTPM binding digest.
-const BindingDomain = "xkms-vtpm-binding-v1"
 
 // DefaultMaxHostResultAge is the oldest stored host result an Appraiser
 // accepts when it sets no limit of its own.
@@ -98,12 +99,11 @@ type Evidence struct {
 	VTPMAKChain       []*x509.Certificate
 	// Quote is the vTPM's quote of the VM.
 	Quote *Quote
-	// Nonce is the verifier's fresh nonce; Params the canonical encoding
-	// of the call's algorithm parameters (P); Hash the binding hash
-	// (SHA-512 when zero).
+	// Nonce is the verifier's fresh nonce and Params the call's algorithm
+	// parameters (the binding hash name and the suite offer) the binding
+	// digest covers.
 	Nonce  []byte
-	Params []byte
-	Hash   crypto.Hash
+	Params keyrelease.Params
 	// ReferenceValues names the tenant's signed reference values for the
 	// VM.
 	ReferenceValues string
@@ -125,27 +125,6 @@ type Result struct {
 	HostSubject     string       `json:"host.subject"`
 	HostAppraisedAt time.Time    `json:"host.appraised-at"`
 	Generation      uint64       `json:"vtpm.generation"`
-}
-
-// BindingDigest is H(BindingDomain ‖ params ‖ nonce ‖ SPKI of ak), the
-// qualifying data of the host's binding quote.
-func BindingDigest(hash crypto.Hash, params, nonce []byte, ak crypto.PublicKey) ([]byte, error) {
-	if hash == 0 {
-		hash = crypto.SHA512
-	}
-	if !hash.Available() {
-		return nil, fmt.Errorf("vtpm binding digest: hash %v is not available", hash)
-	}
-	spki, err := x509.MarshalPKIXPublicKey(ak)
-	if err != nil {
-		return nil, fmt.Errorf("vtpm binding digest: encode the vTPM attestation key: %w", err)
-	}
-	h := hash.New()
-	h.Write([]byte(BindingDomain))
-	h.Write(params)
-	h.Write(nonce)
-	h.Write(spki)
-	return h.Sum(nil), nil
 }
 
 // Appraiser appraises vTPM evidence.
@@ -455,17 +434,41 @@ func checkVTPMAK(ev *Evidence, akRoots *x509.CertPool, now time.Time) (crypto.Pu
 	return key, nil
 }
 
+// bankHash is the hash of each register bank evidence.ParseQuote accepts.
+var bankHash = map[tpm2.TPMAlgID]crypto.Hash{
+	tpm2.TPMAlgSHA256: crypto.SHA256,
+	tpm2.TPMAlgSHA384: crypto.SHA384,
+	tpm2.TPMAlgSHA512: crypto.SHA512,
+}
+
 // checkBinding is step 4.
 func checkBinding(ev *Evidence, vtpmAK crypto.PublicKey, stored appraisal.QuoteClock) error {
-	switch ev.Hash {
-	case 0, crypto.SHA256, crypto.SHA384, crypto.SHA512:
-	default:
-		return fmt.Errorf("%w: %v", ErrBindingHash, ev.Hash)
+	spki, err := x509.MarshalPKIXPublicKey(vtpmAK)
+	if err != nil {
+		return fmt.Errorf("%w: encode the vTPM attestation key: %v", ErrBindingQuoteRefused, err)
+	}
+	digest, err := keyrelease.VTPMBindingDigest(ev.Params, ev.Nonce, spki)
+	if errors.Is(err, keyrelease.ErrNoAllowedAlgorithm) {
+		return fmt.Errorf("%w: %v", ErrBindingHash, err)
+	}
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrBindingQuoteRefused, err)
 	}
 	if ev.Binding == nil {
 		return ErrBindingQuoteMissing
 	}
-	digest, err := BindingDigest(ev.Hash, ev.Params, ev.Nonce, vtpmAK)
+	// The qualifying data is the digest's hash in the bank the quote
+	// selects; the bank is read before the signature is checked, and the
+	// signature then covers it.
+	parsed, err := evidence.ParseQuote(ev.Binding.Attest)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrBindingQuoteRefused, err)
+	}
+	bank, ok := bankHash[parsed.Bank]
+	if !ok {
+		return fmt.Errorf("%w: register bank %v", ErrBindingQuoteRefused, parsed.Bank)
+	}
+	qualifying, err := keyrelease.VTPMQuoteQualifyingData(digest, bank)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrBindingQuoteRefused, err)
 	}
@@ -473,7 +476,7 @@ func checkBinding(ev *Evidence, vtpmAK crypto.PublicKey, stored appraisal.QuoteC
 		Attest:         ev.Binding.Attest,
 		Signature:      ev.Binding.Signature,
 		Key:            ev.HostAKCertificate.PublicKey,
-		QualifyingData: digest,
+		QualifyingData: qualifying,
 		PCRs:           ev.Binding.PCRs,
 	})
 	if err != nil {
