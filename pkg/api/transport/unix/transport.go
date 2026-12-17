@@ -413,7 +413,6 @@ func (t *Transport) ImportKey(ctx context.Context, req *transport.ImportKeyReque
 	}, nil
 }
 
-
 // importKeySize is the key size the protobuf ImportKeyRequest carries. The
 // message has one key_size field; the CLI's --aes-key-size lands in
 // AESKeySize and leaves KeySize at zero, so an AES import sent KeySize alone
