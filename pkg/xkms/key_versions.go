@@ -480,6 +480,16 @@ const claimReleaseTimeout = 30 * time.Second
 // key, in any process, can record a version while when runs, so a decision
 // it makes from the stored records still holds when the version is created.
 func (s *XKMSService) rotateKey(ctx context.Context, b Backend, backendName, keyID string, when rotateCondition) (*rotation, error) {
+	return s.rotateKeyAt(ctx, b, backendName, keyID, when, time.Time{})
+}
+
+// rotateKeyAt is rotateKey recording the new version as created at the
+// process clock or notBefore, whichever is later. A scheduled rotation
+// passes the host's tick, so the next deadline its reconciliation sets from
+// the creation time is past the tick that judged the key due: the same
+// tick, repeated, finds it not due even when it runs ahead of the process
+// clock.
+func (s *XKMSService) rotateKeyAt(ctx context.Context, b Backend, backendName, keyID string, when rotateCondition, notBefore time.Time) (*rotation, error) {
 	k, err := s.resolveKey(ctx, b, backendName, keyID)
 	if err != nil {
 		return nil, err
@@ -598,7 +608,11 @@ func (s *XKMSService) rotateKey(ctx context.Context, b Backend, backendName, key
 	// an expired claim over reserves a higher version, so no other rotation
 	// creates or records a key under it. Only a definite conflict removes
 	// the key; a store error may hide a write that went through.
-	k.record.AddCurrent(next, time.Now().UTC(), callerSubject(ctx))
+	createdAt := time.Now().UTC()
+	if notBefore.After(createdAt) {
+		createdAt = notBefore.UTC()
+	}
+	k.record.AddCurrent(next, createdAt, callerSubject(ctx))
 	if err := store.CompareAndPut(ctx, k.tenant, token, read, k.record); err != nil {
 		var conflict *keyversion.VersionConflictError
 		if errors.As(err, &conflict) {

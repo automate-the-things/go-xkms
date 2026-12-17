@@ -116,6 +116,23 @@ func TestRotateDueKeys_DueKeyRotatesAndMovesOn(t *testing.T) {
 	assert.Equal(t, uint32(2), currentVersion(t, svc, "aead"))
 }
 
+// A host tick ahead of the process clock by more than an interval, repeated:
+// the second call finds nothing due, as the decision and the next deadline
+// share the tick's time basis (#3266).
+func TestRotateDueKeys_SameAdvancedTickRotatesOnce(t *testing.T) {
+	svc, _ := policyKVService(t)
+	setScheduledRotation(t, svc, "aead", true, time.Now().Add(-time.Minute))
+	tick := time.Now().Add(3 * time.Hour) // the interval is one hour
+
+	for i, want := range [][]string{{"aead"}, nil} {
+		rotated, err := svc.RotateDueKeys(context.Background(), "", tick)
+		require.NoError(t, err)
+		assert.Equal(t, want, rotated, "call %d", i)
+	}
+	assert.Equal(t, []uint32{1, 2}, versionsOf(t, svc, "aead"))
+	assert.Greater(t, rotationOf(t, svc, "aead").NextRotation, tick.Unix())
+}
+
 // A key not yet due, and an overdue key whose policy does not set
 // auto_rotate -- as every policy stored before the scheduler -- are left
 // alone.

@@ -1136,7 +1136,7 @@ func (s *XKMSService) rotateIfDue(ctx context.Context, tenant, backendName, keyI
 	if err != nil {
 		return false, err
 	}
-	rotated, err := s.rotateKey(ctx, b, resolvedName, keyID, func(ctx context.Context, k *versionedKey) error {
+	rotated, err := s.rotateKeyAt(ctx, b, resolvedName, keyID, func(ctx context.Context, k *versionedKey) error {
 		due, err := s.settleRotation(ctx, k, now)
 		if err != nil {
 			return err
@@ -1145,7 +1145,7 @@ func (s *XKMSService) rotateIfDue(ctx context.Context, tenant, backendName, keyI
 			return errRotationNotDue
 		}
 		return nil
-	})
+	}, now)
 	// Not due under the claim, a rotation elsewhere holding the claim or
 	// recording first, or a key disabled since it was judged: another node
 	// or a person has acted, which is not a failure of this one. rotateKey
