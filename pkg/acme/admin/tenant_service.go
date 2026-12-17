@@ -39,6 +39,7 @@ import (
 	db "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/kms"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
@@ -126,6 +127,10 @@ type TenantAwareAdminService struct {
 	// clusterTrustDomain is the cluster's SPIFFE trust domain; CreateTenant
 	// and tenant CA creation refuse it as a tenant ID. Empty skips the check.
 	clusterTrustDomain string
+
+	// caKeys holds tenant CA keys and certificates in a key backend
+	// (SetTenantCAKeys). Without it no tenant CA is made.
+	caKeys kms.TenantCAKeys
 }
 
 // SetTenantService wires the qrdb TenantServicer the tenant lifecycle
@@ -798,6 +803,10 @@ func (s *TenantAwareAdminService) CreateTenantRootCA(ctx context.Context, tenant
 		req.ValidityYears = 10 // Default 10 years for root CA
 	}
 
+	if err := s.loadTenantCAs(ctx, tenantID); err != nil {
+		return nil, caerrors.StorageFailureError("admin: %s", err)
+	}
+
 	// Check if tenant already has a root CA
 	s.mu.RLock()
 	if entry, exists := s.tenantCAs[tenantID]; exists && entry.rootCA != nil {
@@ -812,23 +821,27 @@ func (s *TenantAwareAdminService) CreateTenantRootCA(ctx context.Context, tenant
 		return nil, wrapInputError("key_algorithm", err.Error())
 	}
 
-	// Generate key pair
-	privateKey, publicKey, err := s.generateKeyPair(keyAlgo)
+	// Generate the key in the key backend: no tenant CA key lives in memory.
+	signer, err := s.createCAKey(ctx, tenantID, kms.TenantRootCAID, keyAlgo)
 	if err != nil {
+		if errors.Is(err, ErrTenantCAKeysNotConfigured) {
+			return nil, err
+		}
 		return nil, caerrors.KeyGenerationFailureError("admin: failed to generate key pair: %s", err)
 	}
+	publicKey := signer.Public()
+	created := false
+	defer func() {
+		if !created {
+			s.discardCAKey(ctx, tenantID, kms.TenantRootCAID)
+		}
+	}()
 
 	// Create self-signed root CA certificate
 	now := time.Now()
 	serialNumber, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
 	if err != nil {
 		return nil, caerrors.InternalServerError("admin: failed to generate serial number: %s", err)
-	}
-
-	// Get signer
-	signer, ok := privateKey.(crypto.Signer)
-	if !ok {
-		return nil, caerrors.InternalServerError("admin: private key does not implement crypto.Signer")
 	}
 
 	// Create the self-signed root through pkg/ca, which is the single
@@ -868,8 +881,11 @@ func (s *TenantAwareAdminService) CreateTenantRootCA(ctx context.Context, tenant
 		return nil, caerrors.SigningFailureError("admin: failed to create root CA certificate: %s", err)
 	}
 
-	// Store in keystore if available
-	if err := s.storeKeyAndCert(ctx, tenantID, "root", privateKey, cert); err != nil {
+	// Store the certificate beside the key, then the CA metadata.
+	if err := s.tenantCAKeys().StoreCACertificate(ctx, tenantID, kms.TenantRootCAID, cert); err != nil {
+		return nil, caerrors.Wrap(caerrors.StorageFailure, err, "admin: failed to store root CA: %s", err)
+	}
+	if err := s.storeKeyAndCert(ctx, tenantID, kms.TenantRootCAID, signer, cert); err != nil {
 		return nil, caerrors.StorageFailureError("admin: failed to store root CA: %s", err)
 	}
 
@@ -900,12 +916,14 @@ func (s *TenantAwareAdminService) CreateTenantRootCA(ctx context.Context, tenant
 			}
 			tenant.UpdatedAt = now
 			if err := s.tenantDAO.Save(ctx, tenant); err != nil {
-				s.logger.Warn("failed to update tenant with root CA info",
-					slog.String("tenant_id", tenantID),
-					slog.String("error", err.Error()))
+				s.mu.Lock()
+				s.tenantCAs[tenantID].rootCA, s.tenantCAs[tenantID].rootSigner = nil, nil
+				s.mu.Unlock()
+				return nil, caerrors.StorageFailureError("admin: failed to update tenant with root CA info: %s", err)
 			}
 		}
 	}
+	created = true
 
 	s.logger.Info("tenant root CA created",
 		slog.String("tenant_id", tenantID),
@@ -952,6 +970,9 @@ func (s *TenantAwareAdminService) CreateTenantIntermediateCA(ctx context.Context
 	var parentCert *x509.Certificate
 
 	if req.ParentType == "tenant" {
+		if err := s.loadTenantCAs(ctx, tenantID); err != nil {
+			return nil, caerrors.StorageFailureError("admin: %s", err)
+		}
 		// Use tenant's root CA as parent
 		s.mu.RLock()
 		entry, exists := s.tenantCAs[tenantID]
@@ -988,11 +1009,21 @@ func (s *TenantAwareAdminService) CreateTenantIntermediateCA(ctx context.Context
 		return nil, wrapInputError("key_algorithm", err.Error())
 	}
 
-	// Generate key pair for intermediate CA
-	privateKey, publicKey, err := s.generateKeyPair(keyAlgo)
+	// Generate the intermediate's own key in the key backend.
+	signer, err := s.createCAKey(ctx, tenantID, caID, keyAlgo)
 	if err != nil {
+		if errors.Is(err, ErrTenantCAKeysNotConfigured) {
+			return nil, err
+		}
 		return nil, caerrors.KeyGenerationFailureError("admin: failed to generate key pair: %s", err)
 	}
+	publicKey := signer.Public()
+	created := false
+	defer func() {
+		if !created {
+			s.discardCAKey(ctx, tenantID, caID)
+		}
+	}()
 
 	// Create intermediate CA certificate
 	now := time.Now()
@@ -1042,14 +1073,11 @@ func (s *TenantAwareAdminService) CreateTenantIntermediateCA(ctx context.Context
 		return nil, caerrors.SigningFailureError("admin: failed to create intermediate CA certificate: %s", err)
 	}
 
-	// Get signer for caching
-	signer, ok := privateKey.(crypto.Signer)
-	if !ok {
-		return nil, caerrors.InternalServerError("admin: private key does not implement crypto.Signer")
+	// Store the certificate beside the key, then the CA metadata.
+	if err := s.tenantCAKeys().StoreCACertificate(ctx, tenantID, caID, cert); err != nil {
+		return nil, caerrors.Wrap(caerrors.StorageFailure, err, "admin: failed to store intermediate CA: %s", err)
 	}
-
-	// Store in keystore and KV
-	if err := s.storeKeyAndCert(ctx, tenantID, caID, privateKey, cert); err != nil {
+	if err := s.storeKeyAndCert(ctx, tenantID, caID, signer, cert); err != nil {
 		return nil, caerrors.StorageFailureError("admin: failed to store intermediate CA: %s", err)
 	}
 
@@ -1092,12 +1120,17 @@ func (s *TenantAwareAdminService) CreateTenantIntermediateCA(ctx context.Context
 			}
 			tenant.UpdatedAt = now
 			if err := s.tenantDAO.Save(ctx, tenant); err != nil {
-				s.logger.Warn("failed to update tenant with intermediate CA info",
-					slog.String("tenant_id", tenantID),
-					slog.String("error", err.Error()))
+				s.mu.Lock()
+				delete(s.tenantCAs[tenantID].intermediateCAs, caID)
+				if s.tenantCAs[tenantID].defaultIntCA == caID {
+					s.tenantCAs[tenantID].defaultIntCA = ""
+				}
+				s.mu.Unlock()
+				return nil, caerrors.StorageFailureError("admin: failed to update tenant with intermediate CA info: %s", err)
 			}
 		}
 	}
+	created = true
 
 	s.logger.Info("tenant intermediate CA created",
 		slog.String("tenant_id", tenantID),
@@ -1131,6 +1164,9 @@ func (s *TenantAwareAdminService) GetTenantIntermediateCA(ctx context.Context, t
 		return nil, wrapInputError("ca_id", "CA ID is required")
 	}
 
+	if err := s.loadTenantCAs(ctx, tenantID); err != nil {
+		return nil, caerrors.StorageFailureError("admin: %s", err)
+	}
 	s.mu.RLock()
 	entry, exists := s.tenantCAs[tenantID]
 	s.mu.RUnlock()
@@ -1170,6 +1206,9 @@ func (s *TenantAwareAdminService) ListTenantIntermediateCAs(ctx context.Context,
 		return nil, err
 	}
 
+	if err := s.loadTenantCAs(ctx, tenantID); err != nil {
+		return nil, caerrors.StorageFailureError("admin: %s", err)
+	}
 	s.mu.RLock()
 	entry, exists := s.tenantCAs[tenantID]
 	s.mu.RUnlock()
@@ -1220,6 +1259,9 @@ func (s *TenantAwareAdminService) UpdateTenantIntermediateCAStatus(ctx context.C
 		return wrapInputError("status", "invalid status: must be active, suspended, or revoked")
 	}
 
+	if err := s.loadTenantCAs(ctx, tenantID); err != nil {
+		return caerrors.StorageFailureError("admin: %s", err)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -1293,6 +1335,9 @@ func (s *TenantAwareAdminService) SetTenantDefaultIntermediateCA(ctx context.Con
 		return wrapInputError("ca_id", "CA ID is required")
 	}
 
+	if err := s.loadTenantCAs(ctx, tenantID); err != nil {
+		return caerrors.StorageFailureError("admin: %s", err)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -1346,6 +1391,9 @@ func (s *TenantAwareAdminService) GetTenantCAStatus(ctx context.Context, tenantI
 		return nil, err
 	}
 
+	if err := s.loadTenantCAs(ctx, tenantID); err != nil {
+		return nil, caerrors.StorageFailureError("admin: %s", err)
+	}
 	s.mu.RLock()
 	entry, exists := s.tenantCAs[tenantID]
 	s.mu.RUnlock()
@@ -1940,8 +1988,7 @@ func (s *TenantAwareAdminService) storeKeyAndCert(ctx context.Context, tenantID,
 
 			// Save cert to keystore
 			if err := ks.SaveCert(ctx, keyID, cert); err != nil {
-				s.logger.Warn("failed to save cert to keystore, continuing with KV storage",
-					slog.String("error", err.Error()))
+				return caerrors.StorageFailureError("failed to save CA certificate to keystore: %s", err)
 			}
 		}
 	}
@@ -1965,8 +2012,7 @@ func (s *TenantAwareAdminService) storeKeyAndCert(ctx context.Context, tenantID,
 
 	if s.qrdbService != nil && s.qrdbService.KV() != nil {
 		if err := s.qrdbService.KV().Put(ctx, kvKey, data); err != nil {
-			s.logger.Warn("failed to store CA in KV, using memory only",
-				slog.String("error", err.Error()))
+			return caerrors.StorageFailureError("failed to store CA metadata in KV: %s", err)
 		}
 	}
 
@@ -1979,6 +2025,9 @@ func (s *TenantAwareAdminService) storeKeyAndCert(ctx context.Context, tenantID,
 // 2. Tenant's root CA (if exists)
 // 3. Global default intermediate CA
 func (s *TenantAwareAdminService) GetTenantSigningCA(ctx context.Context, tenantID string) (crypto.Signer, *x509.Certificate, error) {
+	if err := s.loadTenantCAs(ctx, tenantID); err != nil {
+		return nil, nil, caerrors.StorageFailureError("admin: %s", err)
+	}
 	s.mu.RLock()
 	entry, exists := s.tenantCAs[tenantID]
 	s.mu.RUnlock()

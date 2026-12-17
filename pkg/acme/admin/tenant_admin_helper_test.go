@@ -19,10 +19,14 @@ import (
 	"log/slog"
 	"testing"
 
+	"github.com/jeremyhahn/go-xkms/pkg/acme/kms/backendkms"
 	acmestorage "github.com/jeremyhahn/go-xkms/pkg/acme/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/datastore"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -68,5 +72,17 @@ func mustTenantAwareAdminService(
 	t.Helper()
 	svc, err := NewTenantAwareAdminService(certificateAuthority, storageFactory, qrdbService, logger, version)
 	require.NoError(t, err)
+	svc.SetTenantCAKeys(newSoftwareTenantCAKeys(t))
 	return svc
+}
+
+// newSoftwareTenantCAKeys returns the production tenant CA key service over
+// an in-memory software backend.
+func newSoftwareTenantCAKeys(t testing.TB) *backendkms.Service {
+	t.Helper()
+	provider, err := software.NewBackend(&software.Config{KeyStorage: storage.New()})
+	require.NoError(t, err)
+	base, err := xkms.New(&xkms.BackendConfig{Backend: provider, CertStorage: storage.New()})
+	require.NoError(t, err)
+	return backendkms.NewForBackend(base)
 }
