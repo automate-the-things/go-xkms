@@ -49,6 +49,7 @@ import (
 	"hash"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 )
 
@@ -85,6 +86,11 @@ func WrapRSAOAEP(keyMaterial []byte, publicKey *rsa.PublicKey, algorithm backend
 	}
 	if publicKey == nil {
 		return nil, &NilInputError{Field: "publicKey"}
+	}
+	// The destination's wrapping key protects the exported material: a
+	// modulus outside the project's RSA bounds is refused (go-xkms#2509).
+	if err := types.ValidateRSAKeySize(publicKey.N.BitLen()); err != nil {
+		return nil, err
 	}
 	h, err := hashFuncForAlgorithm(algorithm)
 	if err != nil {
@@ -141,6 +147,11 @@ func WrapRSAAES(keyMaterial []byte, publicKey *rsa.PublicKey, algorithm backend.
 	}
 	if publicKey == nil {
 		return nil, &NilInputError{Field: "publicKey"}
+	}
+	// The destination's wrapping key protects the exported material: a
+	// modulus outside the project's RSA bounds is refused (go-xkms#2509).
+	if err := types.ValidateRSAKeySize(publicKey.N.BitLen()); err != nil {
+		return nil, err
 	}
 	h, err := hashFuncForAlgorithm(algorithm)
 	if err != nil {

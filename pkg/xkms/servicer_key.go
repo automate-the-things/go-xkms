@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto"
 	"crypto/elliptic"
+	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -782,12 +783,11 @@ func (s *XKMSService) CopyKey(ctx context.Context, req *transport.CopyKeyRequest
 	// legitimate copy outright (go-xkms#1220). A key generated before the
 	// floor existed, or copied in from a backend that never enforced it, is
 	// refused here rather than propagated to a new backend under a new name.
-	// A caller-named size of zero is left alone -- the copy always sets one
-	// from the source's own attributes.
-	if srcAttrs.RSAAttributes != nil && srcAttrs.RSAAttributes.KeySize != 0 {
-		if err := types.ValidateRSAKeySize(srcAttrs.RSAAttributes.KeySize); err != nil {
-			return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: err.Error()}
-		}
+	// A stored size of zero is not a pass: several backends list a key
+	// without its size, so the real modulus is read from the source key's
+	// public key and checked instead (go-xkms#2510).
+	if err := checkCopySourceRSAKeySize(ctx, srcB, srcAttrs); err != nil {
+		return nil, err
 	}
 
 	// The destination describes the same key under a new name: the store type
@@ -853,6 +853,37 @@ func (s *XKMSService) CopyKey(ctx context.Context, req *transport.CopyKeyRequest
 		Success: true,
 		KeyID:   req.DestKeyID,
 	}, nil
+}
+
+// checkCopySourceRSAKeySize refuses, with a client-facing *ErrValidation, a
+// CopyKey source RSA key whose modulus is outside the project's RSA bounds
+// (types.ValidateRSAKeySize). The stored size is checked when the source's
+// attributes carry one; when they carry 0 -- or an RSA algorithm with no RSA
+// attributes at all -- the size is read from the key's own public key, so a
+// key listed without its size cannot skip the floor (go-xkms#2510). A source
+// whose public key cannot be read is refused: its size cannot be proven.
+func checkCopySourceRSAKeySize(ctx context.Context, b Backend, attrs *types.KeyAttributes) error {
+	if attrs.RSAAttributes != nil && attrs.RSAAttributes.KeySize != 0 {
+		if err := types.ValidateRSAKeySize(attrs.RSAAttributes.KeySize); err != nil {
+			return &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: err.Error()}
+		}
+		return nil
+	}
+	if attrs.RSAAttributes == nil && attrs.KeyAlgorithm != x509.RSA {
+		return nil
+	}
+	pub, err := backendPublicKey(ctx, b, attrs)
+	if err != nil {
+		return &ErrKeyOperation{Operation: "read source key size", KeyID: attrs.CN, Err: err}
+	}
+	rsaPub, ok := pub.(*rsa.PublicKey)
+	if !ok {
+		return nil
+	}
+	if err := types.ValidateRSAKeySize(rsaPub.N.BitLen()); err != nil {
+		return &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: err.Error()}
+	}
+	return nil
 }
 
 // ExportKeyMaterial exports raw symmetric key bytes for extractable keys: the
