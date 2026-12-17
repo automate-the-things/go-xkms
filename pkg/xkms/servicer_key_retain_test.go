@@ -21,9 +21,11 @@ package xkms
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -33,8 +35,10 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
+	"github.com/jeremyhahn/go-xkms/pkg/dao"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
+	"github.com/jeremyhahn/go-xkms/pkg/metrics"
 )
 
 // setRetainedRotation stores an automatic rotation policy on keyID that
@@ -355,6 +359,72 @@ func TestRotateDueKeys_CountsOverdueKeys(t *testing.T) {
 	_, overdue, err = svc.rotateDueKeys(context.Background(), "", time.Now())
 	require.Error(t, err)
 	assert.Equal(t, 1, overdue, "the failing key stays overdue")
+}
+
+// scanFailKV is a key-value store whose listings fail once failing is set
+// and more than allowed have been made since.
+type scanFailKV struct {
+	*qrdbsdk.MemoryKVStore
+	failing atomic.Bool
+	allowed atomic.Int32
+}
+
+func (s *scanFailKV) scan() error {
+	if s.failing.Load() && s.allowed.Add(-1) < 0 {
+		return errors.New("injected scan failure")
+	}
+	return nil
+}
+
+func (s *scanFailKV) List(ctx context.Context, prefix string) ([]string, error) {
+	if err := s.scan(); err != nil {
+		return nil, err
+	}
+	return s.MemoryKVStore.List(ctx, prefix)
+}
+
+func (s *scanFailKV) Scan(ctx context.Context, prefix string, fn func(string, []byte) error) error {
+	if err := s.scan(); err != nil {
+		return err
+	}
+	return s.MemoryKVStore.Scan(ctx, prefix, fn)
+}
+
+// A tick whose scan of a tenant fails saw none of that tenant's due keys,
+// so it leaves the overdue gauge at the last complete tick's count instead
+// of publishing a backlog of zero; the next complete tick publishes again
+// (#3370).
+func TestRotateAllDueKeys_FailedScanKeepsTheOverdueGauge(t *testing.T) {
+	shared := setupDeriveService(t).backends["software"]
+	svc := schedulerService(t, &failGenerateBackend{Backend: shared, failing: "bad"})
+	kv := &scanFailKV{MemoryKVStore: qrdbsdk.NewMemoryKVStore()}
+	policies, err := keypolicy.NewStore(dao.NewStoreFactory(kv))
+	require.NoError(t, err)
+	svc.SetKeyPolicyStore(policies)
+	genKey(t, svc, "", "bad", "ed25519", 0)
+	setScheduledRotation(t, svc, "bad", true, time.Now().Add(-time.Minute))
+	metrics.Enable()
+
+	_, err = svc.RotateAllDueKeys(context.Background(), time.Now())
+	require.Error(t, err)
+	require.Equal(t, 1.0, testutil.ToFloat64(metrics.KeysRotationOverdue))
+
+	// The tenants are listed; the scan of the tenant's records fails.
+	kv.allowed.Store(1000)
+	kv.failing.Store(true)
+	_, err = policies.Tenants(context.Background())
+	require.NoError(t, err)
+	kv.allowed.Store(1000 - kv.allowed.Load())
+	_, err = svc.RotateAllDueKeys(context.Background(), time.Now())
+	var scan *tenantScanError
+	require.ErrorAs(t, err, &scan)
+	assert.Equal(t, 1.0, testutil.ToFloat64(metrics.KeysRotationOverdue), "the last complete count is kept")
+
+	kv.failing.Store(false)
+	setScheduledRotation(t, svc, "bad", false, time.Now().Add(-time.Minute))
+	_, err = svc.RotateAllDueKeys(context.Background(), time.Now())
+	require.NoError(t, err)
+	assert.Equal(t, 0.0, testutil.ToFloat64(metrics.KeysRotationOverdue))
 }
 
 // retain_versions is accepted with auto_rotate, stored and reported. It is

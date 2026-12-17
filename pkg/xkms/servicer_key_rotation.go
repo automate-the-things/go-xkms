@@ -77,7 +77,7 @@ func (s *XKMSService) rotateDueKeys(ctx context.Context, tenant string, now time
 
 	records, err := store.List(tick, tenant)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, &tenantScanError{Tenant: tenant, Err: err}
 	}
 	var rotated []string
 	var errs []error
@@ -201,7 +201,23 @@ func (s *XKMSService) auditScheduler(ctx context.Context, action, tenant, backen
 // RotateAllDueKeys runs RotateDueKeys for every tenant with key-policy
 // records and returns how many keys it rotated. A tenant that fails does not
 // stop the others. It sets the overdue-keys metric to the due keys the tick
-// left unrotated.
+// left unrotated, once it has scanned every tenant: a tick whose scan of a
+// tenant failed counted none of that tenant's due keys, so it leaves the
+// metric at the last complete tick's count rather than publish a backlog
+// that may have cleared only because it was not seen.
+// tenantScanError is a failure to list a tenant's key-policy records: the
+// tick saw none of that tenant's due keys.
+type tenantScanError struct {
+	Tenant string
+	Err    error
+}
+
+func (e *tenantScanError) Error() string {
+	return fmt.Sprintf("list the key policies of tenant %q: %v", recordTenant(e.Tenant), e.Err)
+}
+
+func (e *tenantScanError) Unwrap() error { return e.Err }
+
 func (s *XKMSService) RotateAllDueKeys(ctx context.Context, now time.Time) (int, error) {
 	store, err := s.requirePolicyStore()
 	if err != nil {
@@ -211,7 +227,7 @@ func (s *XKMSService) RotateAllDueKeys(ctx context.Context, now time.Time) (int,
 	if err != nil {
 		return 0, err
 	}
-	total, overdue := 0, 0
+	total, overdue, complete := 0, 0, true
 	var errs []error
 	for _, tenant := range tenants {
 		rotated, left, err := s.rotateDueKeys(ctx, tenant, now)
@@ -219,9 +235,15 @@ func (s *XKMSService) RotateAllDueKeys(ctx context.Context, now time.Time) (int,
 		overdue += left
 		if err != nil {
 			errs = append(errs, err)
+			var scan *tenantScanError
+			if errors.As(err, &scan) {
+				complete = false
+			}
 		}
 	}
-	metrics.SetKeysRotationOverdue(float64(overdue))
+	if complete {
+		metrics.SetKeysRotationOverdue(float64(overdue))
+	}
 	return total, errors.Join(errs...)
 }
 
