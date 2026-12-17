@@ -48,7 +48,7 @@ type Suite string
 
 // SuiteDHKEMP256HKDFSHA256AES256GCM is HPKE base mode with
 // DHKEM(P-256, HKDF-SHA256), HKDF-SHA256 and AES-256-GCM.
-const SuiteDHKEMP256HKDFSHA256AES256GCM Suite = "DHKEM-P256-HKDF-SHA256/HKDF-SHA256/AES-256-GCM"
+const SuiteDHKEMP256HKDFSHA256AES256GCM Suite = "DHKEM-P-256/HKDF-SHA-256/AES-256-GCM"
 
 // infoLabel prefixes the HPKE info of every release, so a ciphertext is
 // bound to this protocol and to the released key's ID.
