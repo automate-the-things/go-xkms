@@ -510,7 +510,6 @@ func itoa(n int64) string {
 	return strconv.FormatInt(n, 10)
 }
 
-
 // A reference whose tag-version differs from the evidence's is not the
 // image's reference, even with the same tag-id, fs-names and digests (§6:
 // the evidence carries the reference's tag-version).
