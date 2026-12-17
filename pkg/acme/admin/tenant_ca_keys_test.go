@@ -1,0 +1,211 @@
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+//  1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//     See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+//  2. Commercial License
+//     Contact licensing@automatethethings.com for commercial licensing options.
+
+package admin
+
+import (
+	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"errors"
+	"log/slog"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/pkg/acme/kms"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/kms/backendkms"
+	acmeobjstore "github.com/jeremyhahn/go-xkms/pkg/acme/storage/objstore"
+	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/storage/kvadapter"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
+)
+
+// tenantCARestartFixture holds everything that outlives a process: the key
+// and certificate storage behind the backend, the tenant record store and
+// the qrdb client. lifetime builds a fresh admin service and a fresh backend
+// over that storage, as xkmsd does at start.
+type tenantCARestartFixture struct {
+	keyStorage  storage.Backend
+	certStorage storage.Backend
+	factory     *acmeobjstore.TenantAwareFactory
+	qrdb        QRDBClient
+}
+
+func newTenantCARestartFixture(t *testing.T) *tenantCARestartFixture {
+	t.Helper()
+	kv, err := kvadapter.New(storage.NewMemory())
+	require.NoError(t, err)
+	factory, err := acmeobjstore.NewTenantAwareFactoryFromKVStore(kv)
+	require.NoError(t, err)
+	return &tenantCARestartFixture{
+		keyStorage:  storage.New(),
+		certStorage: storage.New(),
+		factory:     factory,
+		qrdb:        newTestQRDB(t),
+	}
+}
+
+func (f *tenantCARestartFixture) lifetime(t *testing.T) (*TenantAwareAdminService, *backendkms.Service) {
+	t.Helper()
+	provider, err := software.NewBackend(&software.Config{KeyStorage: f.keyStorage})
+	require.NoError(t, err)
+	base, err := xkms.New(&xkms.BackendConfig{Backend: provider, CertStorage: f.certStorage})
+	require.NoError(t, err)
+	keys := backendkms.NewForBackend(base)
+
+	svc, err := NewTenantAwareAdminService(nil, f.factory, f.qrdb, slog.Default(), "1.0.0")
+	require.NoError(t, err)
+	svc.SetTenantService(newFakeTenantServicer())
+	svc.SetTenantCAKeys(keys)
+	return svc, keys
+}
+
+func assertSignsFor(t *testing.T, signer crypto.Signer, cert *x509.Certificate) {
+	t.Helper()
+	digest := sha256.Sum256([]byte("tenant CA signs after restart"))
+	sig, err := signer.Sign(rand.Reader, digest[:], crypto.SHA256)
+	require.NoError(t, err)
+	pub, ok := cert.PublicKey.(*ecdsa.PublicKey)
+	require.True(t, ok, "certificate key is %T", cert.PublicKey)
+	assert.True(t, ecdsa.VerifyASN1(pub, digest[:], sig), "signature does not verify against the CA certificate")
+}
+
+// TestTenantCA_SignsAfterRestart: a tenant root and intermediate made in one
+// process lifetime sign in the next one, with keys loaded from the backend.
+func TestTenantCA_SignsAfterRestart(t *testing.T) {
+	ctx := context.Background()
+	f := newTenantCARestartFixture(t)
+	const tenantID = "tenant-restart"
+
+	svc, _ := f.lifetime(t)
+	_, err := svc.CreateTenant(ctx, CreateTenantRequest{ID: tenantID, Name: "Restart"})
+	require.NoError(t, err)
+	_, err = svc.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Restart Root", KeyAlgorithm: "ECDSA"})
+	require.NoError(t, err)
+	intCA, err := svc.CreateTenantIntermediateCA(ctx, tenantID, CreateTenantIntermediateCARequest{
+		CommonName: "Restart Issuing", ParentType: "tenant", KeyAlgorithm: "ECDSA", SetAsDefault: true,
+	})
+	require.NoError(t, err)
+
+	// Restart: new backend over the same storage, new admin service.
+	svc2, keys2 := f.lifetime(t)
+	signer, cert, err := svc2.GetTenantSigningCA(ctx, tenantID)
+	require.NoError(t, err)
+	assert.Equal(t, "Restart Issuing", cert.Subject.CommonName)
+	assertSignsFor(t, signer, cert)
+
+	// The key service the handlers read holds the same CA.
+	kmsSigner, err := keys2.CASigner(ctx, tenantID, intCA.ID)
+	require.NoError(t, err)
+	kmsCert, err := keys2.CACertificate(ctx, tenantID, intCA.ID)
+	require.NoError(t, err)
+	assert.Equal(t, cert.Raw, kmsCert.Raw)
+	assertSignsFor(t, kmsSigner, kmsCert)
+
+	// A second intermediate under the reloaded root can still be issued.
+	_, err = svc2.CreateTenantIntermediateCA(ctx, tenantID, CreateTenantIntermediateCARequest{
+		CommonName: "After Restart", ParentType: "tenant", KeyAlgorithm: "ECDSA",
+	})
+	require.NoError(t, err)
+}
+
+// TestTenantCA_TwoIntermediatesTwoKeys: each intermediate of a tenant has its
+// own key in the backend, addressed by CA ID.
+func TestTenantCA_TwoIntermediatesTwoKeys(t *testing.T) {
+	ctx := context.Background()
+	f := newTenantCARestartFixture(t)
+	const tenantID = "tenant-two-ints"
+
+	svc, keys := f.lifetime(t)
+	_, err := svc.CreateTenant(ctx, CreateTenantRequest{ID: tenantID, Name: "Two"})
+	require.NoError(t, err)
+	_, err = svc.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Two Root", KeyAlgorithm: "ECDSA"})
+	require.NoError(t, err)
+	int1, err := svc.CreateTenantIntermediateCA(ctx, tenantID, CreateTenantIntermediateCARequest{
+		CommonName: "Int One", ParentType: "tenant", KeyAlgorithm: "ECDSA",
+	})
+	require.NoError(t, err)
+	int2, err := svc.CreateTenantIntermediateCA(ctx, tenantID, CreateTenantIntermediateCARequest{
+		CommonName: "Int Two", ParentType: "tenant", KeyAlgorithm: "ECDSA",
+	})
+	require.NoError(t, err)
+	require.NotEqual(t, int1.ID, int2.ID)
+
+	s1, err := keys.CASigner(ctx, tenantID, int1.ID)
+	require.NoError(t, err)
+	s2, err := keys.CASigner(ctx, tenantID, int2.ID)
+	require.NoError(t, err)
+	p1, ok := s1.Public().(*ecdsa.PublicKey)
+	require.True(t, ok)
+	assert.False(t, p1.Equal(s2.Public()), "two intermediates share one key")
+
+	c1, err := keys.CACertificate(ctx, tenantID, int1.ID)
+	require.NoError(t, err)
+	c2, err := keys.CACertificate(ctx, tenantID, int2.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "Int One", c1.Subject.CommonName)
+	assert.Equal(t, "Int Two", c2.Subject.CommonName)
+	assertSignsFor(t, s1, c1)
+	assertSignsFor(t, s2, c2)
+
+	// Both survive a restart under their own IDs.
+	svc2, _ := f.lifetime(t)
+	require.NoError(t, svc2.SetTenantDefaultIntermediateCA(ctx, tenantID, int2.ID))
+	_, cert, err := svc2.GetTenantSigningCA(ctx, tenantID)
+	require.NoError(t, err)
+	assert.Equal(t, "Int Two", cert.Subject.CommonName)
+	require.NoError(t, svc2.SetTenantDefaultIntermediateCA(ctx, tenantID, int1.ID))
+	_, cert, err = svc2.GetTenantSigningCA(ctx, tenantID)
+	require.NoError(t, err)
+	assert.Equal(t, "Int One", cert.Subject.CommonName)
+}
+
+// failingCAKeys is a key service whose certificate store fails.
+type failingCAKeys struct {
+	kms.TenantCAKeys
+}
+
+var errCertStoreDown = errors.New("certificate store down")
+
+func (failingCAKeys) StoreCACertificate(context.Context, string, string, *x509.Certificate) error {
+	return errCertStoreDown
+}
+
+// TestTenantCA_StoreFailureRefused: a CA whose key or certificate cannot be
+// saved in the backend is refused, not kept in memory with a warning.
+func TestTenantCA_StoreFailureRefused(t *testing.T) {
+	ctx := context.Background()
+	f := newTenantCARestartFixture(t)
+	const tenantID = "tenant-store-fails"
+
+	svc, keys := f.lifetime(t)
+	svc.SetTenantCAKeys(failingCAKeys{TenantCAKeys: keys})
+
+	_, err := svc.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Refused Root", KeyAlgorithm: "ECDSA"})
+	require.Error(t, err)
+	assert.ErrorIs(t, err, errCertStoreDown)
+
+	_, _, err = svc.GetTenantSigningCA(ctx, tenantID)
+	assert.ErrorIs(t, err, ErrNoSigningCAAvailable, "a refused CA must not sign")
+
+	// Without a key service no tenant CA key is made at all.
+	bare, err := NewTenantAwareAdminService(nil, f.factory, f.qrdb, slog.Default(), "1.0.0")
+	require.NoError(t, err)
+	_, err = bare.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "No Keys", KeyAlgorithm: "ECDSA"})
+	assert.ErrorIs(t, err, ErrTenantCAKeysNotConfigured)
+}
