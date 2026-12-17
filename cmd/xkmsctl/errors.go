@@ -513,10 +513,6 @@ var (
 	// the offline root's signing requests".
 	ErrOfflineSigningRequestsFailed = errors.New("failed to list the offline root's signing requests")
 
-	// ErrWriteSigningRequestFailed is the sentinel error "failed to write
-	// signing request".
-	ErrWriteSigningRequestFailed = errors.New("failed to write signing request")
-
 	// ErrReadIssuedCAFileFailed is the sentinel error "failed to read issued
 	// CA certificate file".
 	ErrReadIssuedCAFileFailed = errors.New("failed to read issued CA certificate file")
