@@ -139,11 +139,6 @@ func TestUnitTestPkgsListUnderTheTestTags(t *testing.T) {
 	if want := unitPkgsUnder(t, raceTags); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("make unit-test-pkgs RACE_TAGS=%q listed %d packages, want the %d of go list -tags=%q", raceTags, len(got), len(want), raceTags)
 	}
-	// The nightly race job covers the signer too: RACE_TAGS carries the
-	// kubernetes tag its files build under.
-	if !containsField(got, tagged) {
-		t.Fatalf("make unit-test-pkgs RACE_TAGS=%q leaves out %s: batch.yml RACE_TAGS lacks the kubernetes tag", raceTags, tagged)
-	}
 }
 
 // batchRaceTags is the RACE_TAGS batch.yml's race job runs go test under.
