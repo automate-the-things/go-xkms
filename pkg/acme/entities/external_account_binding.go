@@ -100,6 +100,11 @@ type EABDeviceInfo struct {
 	// Used for device identity verification in endorse-01 challenges.
 	EKPublicKeyHash string `json:"ekPublicKeyHash,omitempty" yaml:"ekPublicKeyHash,omitempty"`
 
+	// HardwareID is the device identity the factory recorded, as a
+	// hardware-root evidence format names it. When endorse-01 evidence is
+	// presented, the device the evidence proves must equal it.
+	HardwareID string `json:"hardwareId,omitempty" yaml:"hardwareId,omitempty"`
+
 	// TPMManufacturer is the TPM manufacturer identifier.
 	TPMManufacturer string `json:"tpmManufacturer,omitempty" yaml:"tpmManufacturer,omitempty"`
 
