@@ -15,6 +15,7 @@ import (
 
 	"github.com/jeremyhahn/go-enclave"
 
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/collateral"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/enclaveprovider/confidentialvm"
 )
@@ -198,8 +199,7 @@ type SNPAppraisal struct {
 // ref.HostData when that is set. The REPORT_DATA must
 // equal binding.ReportData(): the verifier's challenge, the protocol and
 // the recipient key presented with the report, so the same report never
-// passes for another key. Every refusal wraps one of the package's
-// sentinels.
+// passes for another key.
 //
 // coll is the tenant's cached collateral; the appraisal makes no network
 // call. The AMD CRL coll holds for the report's product must be signed by
@@ -207,6 +207,13 @@ type SNPAppraisal struct {
 // appraisal, and must list no certificate of the chain: missing, stale or
 // unauthenticated collateral is refused with ErrCollateral, a revoked chain
 // member with ErrRevoked.
+//
+// The Verifier must also hold the tenant's collateral view
+// (WithCollateral), so Verify has checked the chain against it: without
+// it, or with collateral missing or expired, the refusal wraps
+// collateral.ErrCollateralUnavailable, and a revoked ASK or ASVK wraps
+// collateral.ErrRevoked. Every other refusal wraps one of the package's
+// sentinels.
 func (v *Verifier) AppraiseSNP(ctx context.Context, coll SNPCollateral, report []byte, chain [][]byte, binding SNPBinding, ref SNPReference) (*SNPAppraisal, error) {
 	if err := checkSNPReference(ref); err != nil {
 		return nil, err
@@ -221,6 +228,11 @@ func (v *Verifier) AppraiseSNP(ctx context.Context, coll SNPCollateral, report [
 	res, err := v.Verify(ctx, enclave.Evidence{Format: confidentialvm.FormatSEVSNPReport, Data: report}, chain, reportData[:])
 	if err != nil {
 		return nil, err
+	}
+	if !res.CollateralChecked {
+		// No verdict before the collateral is checked: a Verifier without
+		// a tenant's collateral cannot know the ASK is not revoked.
+		return nil, fmt.Errorf("%w: the verifier has no collateral cache", collateral.ErrCollateralUnavailable)
 	}
 	// Verify refused any report not of snpReportSize bytes.
 	policy := binary.LittleEndian.Uint64(report[snpOffPolicy:])

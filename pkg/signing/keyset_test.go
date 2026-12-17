@@ -1,0 +1,371 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package signing_test
+
+import (
+	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"testing"
+
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport/embedded"
+	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
+	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
+	"github.com/jeremyhahn/go-xkms/pkg/signing"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
+)
+
+// newKeySetService is a real in-process key service over a software
+// backend, reached through the embedded transport: the verbs the key set
+// reads are the ones every caller uses.
+func newKeySetService(t *testing.T) transport.Client {
+	t.Helper()
+	provider, err := software.NewBackend(&software.Config{KeyStorage: storage.NewMemory()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend, err := xkms.New(&xkms.BackendConfig{Backend: provider, CertStorage: storage.NewMemory()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = backend.Close() })
+	svc, err := xkms.NewService(&xkms.ServiceConfig{Backends: map[string]xkms.Backend{"software": backend}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	versions, err := keyversion.NewStore(testutil.NewMemoryDAOFactory())
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.SetKeyVersionStore(versions)
+	client, err := embedded.New(svc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client
+}
+
+func generateKey(t *testing.T, client transport.Client, keyID, curve string) {
+	t.Helper()
+	_, err := client.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+		KeyID: keyID, Backend: "software", KeyType: "ECDSA", Algorithm: "ECDSA", Curve: curve,
+	})
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+}
+
+func rotateKey(t *testing.T, client transport.Client, keyID string) {
+	t.Helper()
+	if _, err := client.RotateKey(context.Background(), &transport.RotateKeyRequest{Backend: "software", KeyID: keyID}); err != nil {
+		t.Fatalf("RotateKey: %v", err)
+	}
+}
+
+func keyIDs(set *signing.PublicKeySet) []string {
+	ids := make([]string, 0, len(set.Keys))
+	for _, k := range set.Keys {
+		ids = append(ids, k.KeyID)
+	}
+	return ids
+}
+
+func equalStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func TestKeySet_EnabledVersionsOnly(t *testing.T) {
+	ctx := context.Background()
+	client := newKeySetService(t)
+	generateKey(t, client, "sa-signer", "P-256")
+	rotateKey(t, client, "sa-signer")
+	rotateKey(t, client, "sa-signer")
+
+	set, err := signing.KeySet(ctx, client, "sa-signer")
+	if err != nil {
+		t.Fatalf("KeySet: %v", err)
+	}
+	if got, want := keyIDs(set), []string{"sa-signer/1", "sa-signer/2", "sa-signer/3"}; !equalStrings(got, want) {
+		t.Fatalf("key set %v, want %v", got, want)
+	}
+
+	if _, err := client.DisableKeyVersion(ctx, &transport.KeyVersionRequest{Backend: "software", KeyID: "sa-signer", Version: 2}); err != nil {
+		t.Fatalf("DisableKeyVersion: %v", err)
+	}
+	set, err = signing.KeySet(ctx, client, "sa-signer")
+	if err != nil {
+		t.Fatalf("KeySet after disable: %v", err)
+	}
+	if got, want := keyIDs(set), []string{"sa-signer/1", "sa-signer/3"}; !equalStrings(got, want) {
+		t.Fatalf("a disabled version must leave the set: got %v, want %v", got, want)
+	}
+
+	if _, err := client.EnableKeyVersion(ctx, &transport.KeyVersionRequest{Backend: "software", KeyID: "sa-signer", Version: 2}); err != nil {
+		t.Fatalf("EnableKeyVersion: %v", err)
+	}
+	set, err = signing.KeySet(ctx, client, "sa-signer")
+	if err != nil {
+		t.Fatalf("KeySet after enable: %v", err)
+	}
+	if got := keyIDs(set); len(got) != 3 {
+		t.Fatalf("an enabled version returns to the set: got %v", got)
+	}
+	for _, k := range set.Keys {
+		if k.Algorithm != "ES256" {
+			t.Fatalf("%s: algorithm %q, want ES256", k.KeyID, k.Algorithm)
+		}
+		if _, ok := k.PublicKey.(*ecdsa.PublicKey); !ok {
+			t.Fatalf("%s: public key %T, want *ecdsa.PublicKey", k.KeyID, k.PublicKey)
+		}
+	}
+}
+
+func TestKeySet_AfterRotation(t *testing.T) {
+	ctx := context.Background()
+	client := newKeySetService(t)
+	generateKey(t, client, "sa-signer", "P-384")
+
+	before, err := signing.KeySet(ctx, client, "sa-signer")
+	if err != nil {
+		t.Fatalf("KeySet: %v", err)
+	}
+	if got, want := keyIDs(before), []string{"sa-signer/1"}; !equalStrings(got, want) {
+		t.Fatalf("key set %v, want %v", got, want)
+	}
+
+	rotateKey(t, client, "sa-signer")
+	after, err := signing.KeySet(ctx, client, "sa-signer")
+	if err != nil {
+		t.Fatalf("KeySet after rotation: %v", err)
+	}
+	if got, want := keyIDs(after), []string{"sa-signer/1", "sa-signer/2"}; !equalStrings(got, want) {
+		t.Fatalf("a rotation adds one version: got %v, want %v", got, want)
+	}
+	if after.Current != "sa-signer/2" {
+		t.Fatalf("current %q, want sa-signer/2", after.Current)
+	}
+	old, ok := before.Keys[0].PublicKey.(interface{ Equal(crypto.PublicKey) bool })
+	if !ok || !old.Equal(after.Keys[0].PublicKey) {
+		t.Fatal("the previous version keeps its public key after a rotation")
+	}
+	if old.Equal(after.Keys[1].PublicKey) {
+		t.Fatal("the new version has a new public key")
+	}
+	for _, k := range after.Keys {
+		if k.Algorithm != "ES384" {
+			t.Fatalf("%s: algorithm %q, want ES384", k.KeyID, k.Algorithm)
+		}
+	}
+
+	// The current version's published key verifies what Sign returns.
+	digest := sha256.Sum256([]byte("claims"))
+	signed, err := client.Sign(ctx, &transport.SignRequest{Backend: "software", KeyID: "sa-signer", Data: digest[:], Hash: "SHA-256", DataIsDigest: true})
+	if err != nil {
+		t.Fatalf("Sign: %v", err)
+	}
+	if !ecdsa.VerifyASN1(after.Keys[1].PublicKey.(*ecdsa.PublicKey), digest[:], signed.Signature) {
+		t.Fatal("the current version's published key does not verify the service's signature")
+	}
+}
+
+func TestKeySet_AlgorithmOfEachKeyType(t *testing.T) {
+	ctx := context.Background()
+	client := newKeySetService(t)
+	for _, tc := range []struct {
+		keyID, algorithm string
+		size             int
+		want             string
+	}{
+		{keyID: "rsa", algorithm: "rsa", size: 2048, want: "RS256"},
+		{keyID: "ed", algorithm: "ed25519", want: "EdDSA"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			if _, err := client.GenerateKey(ctx, &transport.GenerateKeyRequest{
+				KeyID: tc.keyID, Backend: "software", KeyType: "signing", Algorithm: tc.algorithm, KeySize: tc.size,
+			}); err != nil {
+				t.Fatalf("GenerateKey: %v", err)
+			}
+			set, err := signing.KeySet(ctx, client, tc.keyID)
+			if err != nil {
+				t.Fatalf("KeySet: %v", err)
+			}
+			if len(set.Keys) != 1 || set.Keys[0].Algorithm != tc.want {
+				t.Fatalf("key set %+v, want one %s key", set.Keys, tc.want)
+			}
+			jwks, err := set.JWKS()
+			if err != nil || len(jwks.Keys) != 1 || jwks.Keys[0].Alg != tc.want {
+				t.Fatalf("JWKS %+v, err %v", jwks, err)
+			}
+		})
+	}
+}
+
+// pemStripper drops the public key of one version from the listing, as a
+// backend that cannot read it would.
+type pemStripper struct {
+	signing.KeyVersionLister
+	version uint32
+}
+
+func (p pemStripper) ListKeyVersions(ctx context.Context, req *transport.ListKeyVersionsRequest) (*transport.ListKeyVersionsResponse, error) {
+	resp, err := p.KeyVersionLister.ListKeyVersions(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	for i := range resp.Versions {
+		if resp.Versions[i].Version == p.version {
+			resp.Versions[i].PublicKeyPEM = ""
+		}
+	}
+	return resp, nil
+}
+
+func TestKeySet_MissingPublicKeyFails(t *testing.T) {
+	ctx := context.Background()
+	client := newKeySetService(t)
+
+	t.Run("version without public key", func(t *testing.T) {
+		generateKey(t, client, "sa-signer", "P-256")
+		rotateKey(t, client, "sa-signer")
+		_, err := signing.KeySet(ctx, pemStripper{KeyVersionLister: client, version: 1}, "sa-signer")
+		if !errors.Is(err, signing.ErrPublicKeyMissing) {
+			t.Fatalf("err %v, want ErrPublicKeyMissing", err)
+		}
+		var verr *signing.KeyVersionError
+		if !errors.As(err, &verr) || verr.Version != 1 || verr.KeyID != "sa-signer" {
+			t.Fatalf("err %v does not name version 1 of sa-signer", err)
+		}
+	})
+
+	t.Run("symmetric key", func(t *testing.T) {
+		if _, err := client.GenerateKey(ctx, &transport.GenerateKeyRequest{
+			KeyID: "aes", Backend: "software", KeyType: "Symmetric", Algorithm: "Symmetric", KeySize: 256,
+		}); err != nil {
+			t.Fatalf("GenerateKey: %v", err)
+		}
+		if _, err := signing.KeySet(ctx, client, "aes"); !errors.Is(err, signing.ErrPublicKeyMissing) {
+			t.Fatalf("err %v, want ErrPublicKeyMissing", err)
+		}
+	})
+
+	t.Run("unknown key", func(t *testing.T) {
+		if _, err := signing.KeySet(ctx, client, "absent"); err == nil {
+			t.Fatal("KeySet of a key that does not exist must fail")
+		}
+	})
+
+	t.Run("arguments", func(t *testing.T) {
+		if _, err := signing.KeySet(ctx, nil, "sa-signer"); !errors.Is(err, signing.ErrKeyVersionListerRequired) {
+			t.Fatalf("nil lister: err %v", err)
+		}
+		if _, err := signing.KeySet(ctx, client, ""); !errors.Is(err, signing.ErrKeyIDRequired) {
+			t.Fatalf("empty key: err %v", err)
+		}
+	})
+}
+
+// pemReplacer publishes a fixed public key for every version.
+type pemReplacer struct {
+	signing.KeyVersionLister
+	pem string
+}
+
+func (p pemReplacer) ListKeyVersions(ctx context.Context, req *transport.ListKeyVersionsRequest) (*transport.ListKeyVersionsResponse, error) {
+	resp, err := p.KeyVersionLister.ListKeyVersions(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	for i := range resp.Versions {
+		resp.Versions[i].PublicKeyPEM = p.pem
+	}
+	return resp, nil
+}
+
+func TestKeySet_UnreadablePublicKeyFails(t *testing.T) {
+	ctx := context.Background()
+	client := newKeySetService(t)
+	generateKey(t, client, "sa-signer", "P-256")
+
+	for name, text := range map[string]string{
+		"not PEM":  "not a key",
+		"not PKIX": string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: []byte{1, 2, 3}})),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := signing.KeySet(ctx, pemReplacer{KeyVersionLister: client, pem: text}, "sa-signer")
+			if !errors.Is(err, signing.ErrPublicKeyUnreadable) {
+				t.Fatalf("err %v, want ErrPublicKeyUnreadable", err)
+			}
+		})
+	}
+}
+
+func TestKeySet_JWKSRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	client := newKeySetService(t)
+	generateKey(t, client, "sa-signer", "P-521")
+	rotateKey(t, client, "sa-signer")
+
+	set, err := signing.KeySet(ctx, client, "sa-signer")
+	if err != nil {
+		t.Fatalf("KeySet: %v", err)
+	}
+	jwks, err := set.JWKS()
+	if err != nil {
+		t.Fatalf("JWKS: %v", err)
+	}
+	data, err := json.Marshal(jwks)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var parsed signing.JWKS
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(parsed.Keys) != len(set.Keys) {
+		t.Fatalf("%d JWKs, want %d", len(parsed.Keys), len(set.Keys))
+	}
+	for i, k := range parsed.Keys {
+		want := set.Keys[i]
+		if k.Kid != want.KeyID || k.Alg != "ES512" || k.Use != "sig" || k.IsPrivate() {
+			t.Fatalf("JWK %d: kid %q alg %q use %q private %v", i, k.Kid, k.Alg, k.Use, k.IsPrivate())
+		}
+		pub, err := k.ToPublicKey()
+		if err != nil {
+			t.Fatalf("JWK %d: %v", i, err)
+		}
+		if !pub.(*ecdsa.PublicKey).Equal(want.PublicKey) {
+			t.Fatalf("JWK %d does not carry version %d's public key", i, want.Version)
+		}
+		der, err := x509.MarshalPKIXPublicKey(pub)
+		if err != nil || len(der) == 0 {
+			t.Fatalf("JWK %d: public key does not marshal: %v", i, err)
+		}
+	}
+}

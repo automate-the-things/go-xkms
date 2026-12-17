@@ -212,7 +212,7 @@ func collateralFor(t *testing.T, fs ...*snpFixture) fakeCollateral {
 func TestAppraiseSNP_RefusesWithoutCurrentRevocationCollateral(t *testing.T) {
 	f := newSNPFixture(t, defaultLeaf())
 	genoa := newSNPFixture(t, genoaLeaf())
-	v := newVerifier(t, newRoots(truststore.PurposeVMVendor, f.ark))
+	v := snpVerifier(t, f)
 	report := snpReportWith(t, f, boundData(t), withHostData)
 	_, askKey := amdKeys(t)
 	now := time.Now()
@@ -296,7 +296,7 @@ func TestAppraiseSNP_HoldsAReportToItsOwnProductsFloor(t *testing.T) {
 	genoa := newSNPFixture(t, genoaLeaf())
 	// Both ARKs installed: a Genoa chain verifies, and must be held to the
 	// Genoa floor, not to the lower Milan one its SPLs clear.
-	v := newVerifier(t, newRoots(truststore.PurposeVMVendor, milan.ark, genoa.ark))
+	v := snpVerifierFor(t, milan, genoa)
 	coll := collateralFor(t, milan, genoa)
 	report := snpReportWith(t, genoa, boundData(t), withHostData)
 
@@ -331,7 +331,7 @@ func withHostData(r []byte) { copy(r[offHostData:], hostData()) }
 
 func TestAppraiseSNP_AffirmsAReportMeetingItsReference(t *testing.T) {
 	f := newSNPFixture(t, defaultLeaf())
-	v := newVerifier(t, newRoots(truststore.PurposeVMVendor, f.ark))
+	v := snpVerifier(t, f)
 	coll := collateralFor(t, f)
 	report := snpReportWith(t, f, boundData(t), withHostData)
 
@@ -353,7 +353,7 @@ func TestAppraiseSNP_AffirmsAReportMeetingItsReference(t *testing.T) {
 
 func TestAppraiseSNP_AffirmsWithoutHostDataWhenTheReferenceNamesNone(t *testing.T) {
 	f := newSNPFixture(t, defaultLeaf())
-	v := newVerifier(t, newRoots(truststore.PurposeVMVendor, f.ark))
+	v := snpVerifier(t, f)
 	coll := collateralFor(t, f)
 	ref := snpReference()
 	ref.HostData = nil
@@ -372,7 +372,7 @@ func TestAppraiseSNP_AffirmsWithoutHostDataWhenTheReferenceNamesNone(t *testing.
 
 func TestAppraiseSNP_AffirmsATCBAboveTheFloor(t *testing.T) {
 	f := newSNPFixture(t, defaultLeaf())
-	v := newVerifier(t, newRoots(truststore.PurposeVMVendor, f.ark))
+	v := snpVerifier(t, f)
 	coll := collateralFor(t, f)
 	ref := snpReference()
 	// Every SPL at or above its floor, the bootloader and microcode
@@ -391,7 +391,7 @@ func TestAppraiseSNP_AffirmsATCBAboveTheFloor(t *testing.T) {
 
 func TestAppraiseSNP_Refuses(t *testing.T) {
 	f := newSNPFixture(t, defaultLeaf())
-	v := newVerifier(t, newRoots(truststore.PurposeVMVendor, f.ark))
+	v := snpVerifier(t, f)
 	otherNonce := bytes.Repeat([]byte{0xEE}, 32)
 
 	cases := []struct {
@@ -558,7 +558,7 @@ func TestAppraiseSNP_RefusesWhatVerifyRefuses(t *testing.T) {
 		t.Fatalf("AppraiseSNP error = %v, want ErrChain", err)
 	}
 	report[0x90] ^= 1 // a signed byte: the measurement
-	v = newVerifier(t, newRoots(truststore.PurposeVMVendor, f.ark))
+	v = snpVerifier(t, f)
 	if _, err := v.AppraiseSNP(context.Background(), coll, report, f.chain(), testBinding(), snpReference()); !errors.Is(err, vmevidence.ErrEvidenceSignature) {
 		t.Fatalf("AppraiseSNP error = %v, want ErrEvidenceSignature", err)
 	}

@@ -544,16 +544,19 @@ func buildManifest(signed *corim.SignedCorim) (*Manifest, error) {
 		if !ok {
 			continue // a CoSWID or CoTS tag carries no reference-value triples
 		}
-		c, err := decodeCoMID(body)
+		c, paths, err := decodeCoMID(body)
 		if err != nil {
 			return nil, err
 		}
 		if c.Triples.ReferenceValues == nil {
 			continue
 		}
+		var rvs []ReferenceValue
 		for _, rv := range *c.Triples.ReferenceValues {
-			m.ReferenceValues = append(m.ReferenceValues, convertReferenceValue(rv))
+			rvs = append(rvs, convertReferenceValue(rv))
 		}
+		setPathKeys(rvs, paths)
+		m.ReferenceValues = append(m.ReferenceValues, rvs...)
 	}
 	return m, nil
 }
@@ -562,20 +565,24 @@ func buildManifest(signed *corim.SignedCorim) (*Manifest, error) {
 // well-formed CBOR item with bounded container sizes first: the pinned comid
 // decoder indexes past the end of a bare tag head and panics. A panic the
 // decoder still raises on well-formed input is returned as ErrMalformed.
-func decodeCoMID(body []byte) (c *comid.Comid, err error) {
+func decodeCoMID(body []byte) (c *comid.Comid, paths [][]string, err error) {
 	if err := wellformedMode.Wellformed(body); err != nil {
-		return nil, &errs.Joined{Lead: ErrMalformed, Cause: err}
+		return nil, nil, &errs.Joined{Lead: ErrMalformed, Cause: err}
+	}
+	body, paths, err = pathKeys(body)
+	if err != nil {
+		return nil, nil, err
 	}
 	defer func() {
 		if r := recover(); r != nil {
-			c, err = nil, &errs.Joined{Lead: ErrMalformed, Cause: fmt.Errorf("comid decoder: %v", r)}
+			c, paths, err = nil, nil, &errs.Joined{Lead: ErrMalformed, Cause: fmt.Errorf("comid decoder: %v", r)}
 		}
 	}()
 	c = &comid.Comid{}
 	if err := c.FromCBOR(body); err != nil {
-		return nil, &errs.Joined{Lead: ErrMalformed, Cause: err}
+		return nil, nil, &errs.Joined{Lead: ErrMalformed, Cause: err}
 	}
-	return c, nil
+	return c, paths, nil
 }
 
 // checkTags checks every embedded tag of an unsigned CoRIM before it is
@@ -602,7 +609,7 @@ func checkTag(tag corim.Tag) (err error) {
 		}
 	}()
 	if body, ok := bytes.CutPrefix(tag, corim.ComidTag); ok {
-		c, err := decodeCoMID(body)
+		c, _, err := decodeCoMID(body)
 		if err != nil {
 			return err
 		}

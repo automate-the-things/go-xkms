@@ -15,8 +15,12 @@
 //
 // A verified signature is not an appraisal: a report from a debug guest, at
 // an old TCB or with an unexpected measurement verifies here, and so does a
-// quote whose Quoting Enclave ISVSVN or PCK TCB is out of date. No AMD or
-// Intel CRL is read, so a revoked VCEK, VLEK or PCK verifies too.
+// quote whose Quoting Enclave ISVSVN or PCK TCB is out of date. Only a
+// Verifier built WithCollateral reads the tenant's collateral cache (never
+// the network): AMD's and Intel's revocation lists, and for a quote Intel's
+// TCB info and TD QE identity, where a Revoked level is refused. Without
+// it a revoked VCEK, VLEK or PCK verifies too, and Result.CollateralChecked
+// is false.
 //
 // AppraiseSNP appraises an SEV-SNP report after verifying it, from the
 // tenant's cached collateral and with no network call: the AMD CRL for the
