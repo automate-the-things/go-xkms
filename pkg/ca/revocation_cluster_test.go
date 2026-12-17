@@ -284,8 +284,9 @@ func TestGenerateCRL_CorruptRecord_FailsClosed(t *testing.T) {
 // start the sequence: no artifact has been published.
 func TestNextCRLNumber_NotFound_StartsAtOne(t *testing.T) {
 	ca := &CA{revocationStore: storage.NewMemory()}
-	n, err := ca.nextCRLNumber(context.Background(), []byte{0x01})
+	n, prev, err := ca.nextCRLNumber(context.Background(), []byte{0x01})
 	require.NoError(t, err)
+	assert.Nil(t, prev, "no artifact: the write must be a create")
 	assert.Equal(t, int64(1), n.Int64())
 }
 
@@ -293,9 +294,13 @@ func TestNextCRLNumber_NotFound_StartsAtOne(t *testing.T) {
 func TestNextCRLNumber_Increments(t *testing.T) {
 	ctx := context.Background()
 	ca := &CA{revocationStore: storage.NewMemory()}
-	require.NoError(t, ca.putCRLBlob(ctx, []byte{0x01}, &persistedCRL{Number: "41"}))
+	stored, err := ca.putCRLBlob(ctx, []byte{0x01}, &persistedCRL{Number: "41"}, nil)
+	require.NoError(t, err)
+	require.True(t, stored)
 
-	n, err := ca.nextCRLNumber(ctx, []byte{0x01})
+	n, prev, err := ca.nextCRLNumber(ctx, []byte{0x01})
+	require.NoError(t, err)
+	assert.Contains(t, string(prev), `"number":"41"`, "the guard is the artifact the number came from")
 	require.NoError(t, err)
 	assert.Equal(t, int64(42), n.Int64())
 }
@@ -308,7 +313,7 @@ func TestNextCRLNumber_StoreError_FailsClosed(t *testing.T) {
 		Backend: storage.NewMemory(),
 		failGet: failKeysWithPrefix(crlKeyPrefix),
 	}}
-	_, err := ca.nextCRLNumber(context.Background(), []byte{0x01})
+	_, _, err := ca.nextCRLNumber(context.Background(), []byte{0x01})
 	require.ErrorIs(t, err, ErrStorageError)
 	assert.ErrorIs(t, err, errRevocationFault)
 }
@@ -320,9 +325,10 @@ func TestNextCRLNumber_InvalidNumber_FailsClosed(t *testing.T) {
 		t.Run(number, func(t *testing.T) {
 			ctx := context.Background()
 			ca := &CA{revocationStore: storage.NewMemory()}
-			require.NoError(t, ca.putCRLBlob(ctx, []byte{0x01}, &persistedCRL{Number: number}))
+			_, err := ca.putCRLBlob(ctx, []byte{0x01}, &persistedCRL{Number: number}, nil)
+			require.NoError(t, err)
 
-			_, err := ca.nextCRLNumber(ctx, []byte{0x01})
+			_, _, err = ca.nextCRLNumber(ctx, []byte{0x01})
 			require.ErrorIs(t, err, ErrStorageError)
 			assert.Contains(t, err.Error(), crlKey([]byte{0x01}))
 		})
