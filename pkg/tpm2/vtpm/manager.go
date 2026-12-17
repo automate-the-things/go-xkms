@@ -123,6 +123,11 @@ type Manager struct {
 	instances map[string]*instance
 	closed    atomic.Bool
 
+	// unrecorded marks the named instances whose last exit was not recorded
+	// and whose marker file could not be written either (markUnrecorded).
+	unrecordedMu sync.Mutex
+	unrecorded   map[string]bool
+
 	// instancesLock is the open lock file whose flock makes this Manager
 	// the only one starting named instances under StateDir; nil until the
 	// first named start. Guarded by mu; Close releases it.
@@ -271,6 +276,12 @@ func (m *Manager) start(ctx context.Context, inst *instance) error {
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.closed.Load() {
+		// Close set closed before it took mu to list the instances: a start
+		// that got here after that list would leave a process Close never
+		// stops.
+		return ErrManagerClosed
+	}
 	for {
 		running, ok := m.instances[inst.tenant]
 		if !ok {
@@ -461,25 +472,31 @@ func (m *Manager) transport(id string) (transport.TPMCloser, error) {
 	}}, nil
 }
 
-// Close stops every vTPM. The Manager cannot be used afterwards.
+// Close stops every vTPM, waits for every stop already in flight to finish,
+// and releases the Manager's named-instance lock. The Manager cannot be
+// used afterwards.
 func (m *Manager) Close() error {
 	if !m.closed.CompareAndSwap(false, true) {
 		return nil
 	}
 	m.mu.Lock()
-	ids := make([]string, 0, len(m.instances))
-	for id := range m.instances {
-		ids = append(ids, id)
+	insts := make([]*instance, 0, len(m.instances))
+	for _, inst := range m.instances {
+		insts = append(insts, inst)
 	}
 	m.mu.Unlock()
 
 	// The map holds tenants and named instances alike: each is stopped by
-	// its internal ID, never through the tenant-validating Stop.
+	// its internal ID, never through the tenant-validating Stop. One a
+	// concurrent Stop is already stopping (ErrNotRunning here) is waited
+	// for all the same: Close returns only once every process has exited
+	// and every named instance's last exit is recorded.
 	var errs []error
-	for _, id := range ids {
-		if err := m.stop(id); err != nil && !errors.Is(err, ErrNotRunning) {
+	for _, inst := range insts {
+		if err := m.stop(inst.tenant); err != nil && !errors.Is(err, ErrNotRunning) {
 			errs = append(errs, err)
 		}
+		<-inst.released
 	}
 	m.mu.Lock()
 	if m.instancesLock != nil {
@@ -632,6 +649,7 @@ func (m *Manager) spawn(inst *instance) (*process, error) {
 		}
 		if err != nil {
 			proc.recordErr = err
+			m.markUnrecorded(inst.tenant)
 			m.logger.Error("vTPM generation not recorded", slog.String("tenant", inst.tenant), slog.Any("error", err))
 		}
 		close(proc.done)
