@@ -203,6 +203,14 @@ func tenantRoutes() []route[*TenantHandlers] {
 		// does not reach it.
 		tenantRoute("POST", "/{id}/endorsements", auth.ResourceACMEEndorsements, auth.ActionApprove, (*TenantHandlers).ApproveTenantEndorsement),
 
+		// Device configurations (enroll-01, #2615): an admin defines the
+		// configuration a device downloads once enroll-01 matched its EK and
+		// MAC, or deletes it. Gated on the configure-devices permission,
+		// acme_device_configurations:configure, which xkms registers in
+		// go-qrdb's registry (pkg/apimodule deviceConfigurationPermissions).
+		tenantRoute("POST", "/{id}/device-configurations", auth.ResourceACMEDeviceConfigurations, auth.ActionConfigure, (*TenantHandlers).DefineTenantDeviceConfiguration),
+		tenantRoute("DELETE", "/{id}/device-configurations/{configId}", auth.ResourceACMEDeviceConfigurations, auth.ActionConfigure, (*TenantHandlers).DeleteTenantDeviceConfiguration),
+
 		// Tenant role management.
 		tenantRoute("GET", "/{id}/roles", auth.ResourceRoles, auth.ActionList, (*TenantHandlers).ListTenantRoles),
 		tenantRoute("POST", "/{id}/roles", auth.ResourceRoles, auth.ActionCreate, (*TenantHandlers).CreateTenantRole),
