@@ -42,4 +42,22 @@ var (
 
 	// ErrVerificationFailed indicates the signature does not verify
 	ErrVerificationFailed = errors.New("signing: signature verification failed")
+
+	// ErrKeyVersionListerRequired indicates KeySet was given no way to list
+	// the key's versions
+	ErrKeyVersionListerRequired = errors.New("signing: key version lister is required")
+
+	// ErrKeyIDRequired indicates KeySet was given no key name
+	ErrKeyIDRequired = errors.New("signing: key identifier is required")
+
+	// ErrPublicKeyMissing indicates an enabled key version has no public key
+	ErrPublicKeyMissing = errors.New("signing: enabled key version has no public key")
+
+	// ErrPublicKeyUnreadable indicates an enabled key version's public key
+	// does not parse
+	ErrPublicKeyUnreadable = errors.New("signing: key version public key cannot be read")
+
+	// ErrKeyAlgorithmUnsupported indicates a key whose public key maps to no
+	// JOSE signature algorithm
+	ErrKeyAlgorithmUnsupported = errors.New("signing: key algorithm has no JOSE name")
 )
