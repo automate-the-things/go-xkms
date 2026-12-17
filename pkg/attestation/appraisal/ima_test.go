@@ -471,6 +471,36 @@ func TestPutReferenceValues_UnusableFileEntriesKeepTheRecord(t *testing.T) {
 	}
 }
 
+
+// TestPutReferenceValues_IndexedOSFilePolicy stores and applies a file
+// policy whose os environment carries an index: its measurements are path
+// keys, not component measurements, so it is not refused as one (#3376).
+func TestPutReferenceValues_IndexedOSFilePolicy(t *testing.T) {
+	ref := imaBoot()
+	w := newIMAWorld(t, ref)
+	var files []appraisaltest.FileDigest
+	for _, path := range slices.Sorted(maps.Keys(imaTestFiles)) {
+		files = append(files, appraisaltest.FileFor(path, imaTestFiles[path]))
+	}
+	indexed, err := appraisaltest.SignCoRIMIndexedFiles(appraisaltest.SHA256Digests(ref), files, nil, 1,
+		w.signerKey, []*x509.Certificate{w.signerCert})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.app.PutReferenceValues(w.ctx, w.tenant, &PutReferenceValuesRequest{Name: "golden", SignedCoRIM: indexed}); err != nil {
+		t.Fatalf("PutReferenceValues of an indexed os file policy: %v", err)
+	}
+	nonce := []byte("ima-nonce")
+	list, pcr10 := genuineIMAList()
+	result := w.appraiseIMA(t, withPCR(10, pcr10), list, nonce, nonce)
+	if check := checkOf(result, AppraisalCheckIMALog); check.Outcome != AppraisalPass {
+		t.Fatalf("ima-log = %+v, want pass", check)
+	}
+	if !result.Verified {
+		t.Fatalf("result = %+v, want verified", result.Checks)
+	}
+}
+
 // The list's first entry, boot_aggregate, is compared with registers 0 to
 // 9 when the quote holds all of them.
 func TestAppraise_BootAggregate(t *testing.T) {
