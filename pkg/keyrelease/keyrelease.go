@@ -144,9 +144,10 @@ type Release struct {
 
 // Releaser decides releases.
 type Releaser struct {
-	registry *Registry
-	audit    AuditSink
-	now      func() time.Time
+	registry       *Registry
+	audit          AuditSink
+	now            func() time.Time
+	maxEvidenceAge time.Duration
 }
 
 // Option configures a Releaser.
@@ -161,6 +162,22 @@ func WithClock(now func() time.Time) Option {
 	}
 }
 
+// DefaultMaxEvidenceAge is the server's maximum evidence age when none is
+// configured with WithMaxEvidenceAge. A release condition stored without a
+// maximum age (attested-key-release contract §5) is judged against it.
+const DefaultMaxEvidenceAge = 5 * time.Minute
+
+// WithMaxEvidenceAge sets the server's configured maximum evidence age: the
+// age a release condition that omits its own is judged against. A
+// non-positive value keeps DefaultMaxEvidenceAge.
+func WithMaxEvidenceAge(d time.Duration) Option {
+	return func(r *Releaser) {
+		if d > 0 {
+			r.maxEvidenceAge = d
+		}
+	}
+}
+
 // NewReleaser returns a Releaser judging formats by registry and recording
 // every decision to audit.
 func NewReleaser(registry *Registry, audit AuditSink, opts ...Option) (*Releaser, error) {
@@ -170,7 +187,7 @@ func NewReleaser(registry *Registry, audit AuditSink, opts ...Option) (*Releaser
 	if audit == nil {
 		return nil, ErrNilAuditSink
 	}
-	r := &Releaser{registry: registry, audit: audit, now: time.Now}
+	r := &Releaser{registry: registry, audit: audit, now: time.Now, maxEvidenceAge: DefaultMaxEvidenceAge}
 	for _, opt := range opts {
 		opt(r)
 	}
@@ -233,7 +250,7 @@ func (r *Releaser) judge(rec *keypolicy.Record, a Appraisal, now time.Time) (*ec
 	if rec.Policy == nil || rec.Policy.Release == nil {
 		return nil, ReasonNoCondition, ""
 	}
-	cond := rec.Policy.Release
+	cond := r.resolveMaxAge(rec.Policy.Release)
 	if err := cond.Validate(); err != nil {
 		return nil, ReasonInvalidCondition, err.Error()
 	}
@@ -283,6 +300,19 @@ func (r *Releaser) judge(rec *keypolicy.Record, a Appraisal, now time.Time) (*ec
 // minimum and, for a virtual TPM, its boundary against the accepted ones. A
 // virtual TPM behind the hypervisor is only as good as its host, so it needs
 // a host result.
+// resolveMaxAge returns cond with an omitted (zero) maximum evidence age
+// replaced by the server's configured maximum, as the contract (§5) defines
+// it. The stored condition is not modified; any other age is kept as is, so
+// a negative one is still refused by Validate.
+func (r *Releaser) resolveMaxAge(cond *keypolicy.ReleaseCondition) *keypolicy.ReleaseCondition {
+	if cond.MaxEvidenceAgeSeconds != 0 {
+		return cond
+	}
+	resolved := *cond
+	resolved.MaxEvidenceAgeSeconds = int64((r.maxEvidenceAge + time.Second - 1) / time.Second)
+	return &resolved
+}
+
 func judgeRootClass(cond *keypolicy.ReleaseCondition, a Appraisal) (Reason, string) {
 	root := claims.RootClass(a.RootClass())
 	if root == "" {

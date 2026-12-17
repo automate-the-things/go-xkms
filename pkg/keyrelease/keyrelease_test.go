@@ -32,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
 const (
@@ -219,6 +220,58 @@ func TestReleaseKeyAtMaximumAge(t *testing.T) {
 	assert.NotNil(t, rel)
 }
 
+// A policy stored without a maximum evidence age is judged against the
+// server's configured maximum (contract §5): evidence at that age releases,
+// evidence a second beyond it is refused as stale, and with no configured
+// maximum the default applies.
+func TestReleaseKey_OmittedMaxAgeUsesConfiguredMaximum(t *testing.T) {
+	ctx := context.Background()
+	store, err := keypolicy.NewStore(testutil.NewMemoryDAOFactory())
+	require.NoError(t, err)
+	put := testRecord()
+	put.Policy.Release.MaxEvidenceAgeSeconds = 0
+	require.NoError(t, store.Put(ctx, "acme", put))
+	stored, found, err := store.Load(ctx, "acme", "software", "payments-dek")
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Zero(t, stored.Policy.Release.MaxEvidenceAgeSeconds)
+
+	cases := []struct {
+		name   string
+		opts   []Option
+		age    time.Duration
+		reason Reason
+	}{
+		{"at configured maximum", []Option{WithMaxEvidenceAge(2 * time.Minute)}, 2 * time.Minute, ""},
+		{"beyond configured maximum", []Option{WithMaxEvidenceAge(2 * time.Minute)}, 2*time.Minute + time.Second, ReasonEvidenceStale},
+		{"at default maximum", nil, DefaultMaxEvidenceAge, ""},
+		{"beyond default maximum", nil, DefaultMaxEvidenceAge + time.Second, ReasonEvidenceStale},
+		{"non-positive keeps default", []Option{WithMaxEvidenceAge(0)}, DefaultMaxEvidenceAge, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := append([]Option{WithClock(func() time.Time { return testNow })}, tc.opts...)
+			r, err := NewReleaser(testRegistry(t), &recordingSink{}, opts...)
+			require.NoError(t, err)
+			priv := workloadKey(t)
+			a := boundAppraisal(t, priv.PublicKey())
+			a.evidenceTime = testNow.Add(-tc.age)
+
+			rel, err := r.ReleaseKey(ctx, Request{Record: stored, Material: keyMaterial(t), Appraisal: a})
+			if tc.reason == "" {
+				require.NoError(t, err)
+				require.NotNil(t, rel)
+				return
+			}
+			assert.Nil(t, rel)
+			var refusal *RefusalError
+			require.True(t, errors.As(err, &refusal), "got %v", err)
+			assert.Equal(t, tc.reason, refusal.Reason)
+		})
+	}
+	assert.Zero(t, stored.Policy.Release.MaxEvidenceAgeSeconds, "judging does not write the resolved age back")
+}
+
 // Every unmet condition is a typed refusal that carries no key material,
 // and every refusal is audited with the attestation result it judged.
 func TestReleaseKeyRefusals(t *testing.T) {
@@ -232,7 +285,7 @@ func TestReleaseKeyRefusals(t *testing.T) {
 		{name: "key disabled", reason: ReasonKeyUnavailable, record: func(r *keypolicy.Record) { r.Status = keypolicy.StatusDisabled }},
 		{name: "no policy", reason: ReasonNoCondition, record: func(r *keypolicy.Record) { r.Policy = nil }},
 		{name: "no condition", reason: ReasonNoCondition, record: func(r *keypolicy.Record) { r.Policy.Release = nil }},
-		{name: "invalid condition", reason: ReasonInvalidCondition, record: func(r *keypolicy.Record) { r.Policy.Release.MaxEvidenceAgeSeconds = 0 }},
+		{name: "invalid condition", reason: ReasonInvalidCondition, record: func(r *keypolicy.Record) { r.Policy.Release.MaxEvidenceAgeSeconds = -1 }},
 		{name: "not verified", reason: ReasonNotVerified, apprl: func(a *fakeAppraisal) { a.verified = false }},
 		{name: "unregistered format", reason: ReasonUnknownFormat, apprl: func(a *fakeAppraisal) { a.format = "test/unknown" }},
 		{name: "class not allowed", reason: ReasonPlatformClass, apprl: func(a *fakeAppraisal) { a.format = formatTPM }},
