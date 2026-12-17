@@ -14,6 +14,7 @@
 package ca
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -184,6 +185,12 @@ func (v *VTPMEKIssuer) Begin(ctx context.Context, req *VTPMEKRequest) (*VTPMEKCh
 	if err != nil {
 		return nil, err
 	}
+	// From here on only the issuer's own copy is used: the caller may
+	// change its keys or bytes after Begin returns.
+	req, err = snapshotVTPMEKRequest(req)
+	if err != nil {
+		return nil, err
+	}
 	now, err := v.checkHostResult(ctx, req.TenantID, hostDigest)
 	if err != nil {
 		return nil, err
@@ -203,10 +210,9 @@ func (v *VTPMEKIssuer) Begin(ctx context.Context, req *VTPMEKRequest) (*VTPMEKCh
 	secretDigest := sha256.Sum256(secret)
 	clear(secret)
 
-	copied := *req
 	expiresAt := now.Add(pendingEnrollmentTTL)
 	id, err := v.pending.put(&pendingEnrollment{
-		vtpmEK:       &copied,
+		vtpmEK:       req,
 		tenantID:     req.TenantID,
 		secretDigest: secretDigest,
 		expiresAt:    expiresAt,
@@ -431,6 +437,31 @@ func validateVTPMEKRequest(req *VTPMEKRequest) ([sha256.Size]byte, error) {
 // extension of EK Credential Profile §3.2 carrying tcg-at-tpmSpecification.
 // isTCGIDCode reports whether s is "id:" and eight upper-case hex digits,
 // the form the TCG attributes tpmManufacturer and tpmVersion take.
+// snapshotVTPMEKRequest returns a deep copy of req: its keys are
+// re-parsed from their SubjectPublicKeyInfo and its byte slices cloned, so
+// nothing the caller holds is shared with the pending challenge.
+func snapshotVTPMEKRequest(req *VTPMEKRequest) (*VTPMEKRequest, error) {
+	cp := *req
+	var err error
+	if cp.EKPublic, err = clonePublicKey(req.EKPublic); err != nil {
+		return nil, &errs.Joined{Lead: ErrVTPMEKInvalidRequest, Detail: "vTPM EK", Cause: err}
+	}
+	if cp.HostEKPublic, err = clonePublicKey(req.HostEKPublic); err != nil {
+		return nil, &errs.Joined{Lead: ErrVTPMEKInvalidRequest, Detail: "host EK", Cause: err}
+	}
+	cp.ActivationKeyPublic = bytes.Clone(req.ActivationKeyPublic)
+	return &cp, nil
+}
+
+// clonePublicKey returns a copy of pub that shares no memory with it.
+func clonePublicKey(pub crypto.PublicKey) (crypto.PublicKey, error) {
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		return nil, err
+	}
+	return x509.ParsePKIXPublicKey(der)
+}
+
 func isTCGIDCode(s string) bool {
 	digits, ok := strings.CutPrefix(s, tcgManufacturerCodePrefix)
 	if !ok || len(digits) != tcgManufacturerCodeDigits {
