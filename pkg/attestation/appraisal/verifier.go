@@ -734,7 +734,6 @@ func referenceValuesRecord(name string, signed []byte, manifest *refvalue.Manife
 	}, nil
 }
 
-
 // carriesComponents reports whether the manifest holds any component
 // measurement (a reference value whose environment carries an index).
 func carriesComponents(manifest *refvalue.Manifest) bool {

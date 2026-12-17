@@ -352,9 +352,9 @@ v0.49.0-alpha, which predates the move).
 - **Reference values.** `PutReferenceValues` (`verifier.go:609`) stores a
   signed CoRIM only if a stored reference-signer verifies it; otherwise it
   returns `ErrReferenceValuesRejected`. `GetReferenceValues`,
-  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:751`,
-  `:760`, `:773`) read and remove them.
-- **Quote appraisal.** `AppraiseQuote` (`verifier.go:785`) runs four checks:
+  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:750`,
+  `:759`, `:772`) read and remove them.
+- **Quote appraisal.** `AppraiseQuote` (`verifier.go:784`) runs four checks:
   the AK certificate, the quote, the event log and the baseline. Each check
   reports `pass`, `forged`, `absent` or `skipped`. The result is verified only
   if every check that ran passed and none was absent.
