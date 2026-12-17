@@ -87,3 +87,29 @@ func TestRegistry_NamesAndRootPurposes(t *testing.T) {
 	assert.Equal(t, []string{"ak-root", "ek-root"}, reg.RootPurposes())
 	assert.Len(t, reg.Entries(), 2)
 }
+
+// What Lookup and Entries return is a copy: editing its trust-root purposes
+// or registers leaves the registered entry as it was.
+func TestRegistry_LookupsReturnCopies(t *testing.T) {
+	e := entry("tpm", "tpm")
+	e.RootPurposes = []string{"ak-root"}
+	e.Registers = []string{"pcr0"}
+	reg, err := NewRegistry(e)
+	require.NoError(t, err)
+
+	got, err := reg.Lookup("tpm")
+	require.NoError(t, err)
+	got.RootPurposes[0] = "android-root"
+	got.Registers[0] = "pcr9"
+
+	listed := reg.Entries()
+	require.Len(t, listed, 1)
+	listed[0].RootPurposes[0] = "ek-root"
+	listed[0].Registers[0] = "pcr7"
+
+	again, err := reg.Lookup("tpm")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ak-root"}, again.RootPurposes)
+	assert.Equal(t, []string{"pcr0"}, again.Registers)
+	assert.Equal(t, []string{"ak-root"}, reg.RootPurposes())
+}

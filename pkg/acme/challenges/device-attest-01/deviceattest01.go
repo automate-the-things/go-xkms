@@ -239,7 +239,9 @@ func Verify(ctx context.Context, verifier AttestationVerifier, payload []byte, e
 	if verified.bindsThroughTheCSR() {
 		return &errs.Detail{Err: ErrKeyBindingRequired, Detail: string(verified.Format)}
 	}
-	return nil
+	// A format with no CSR binding attests nothing this verifier can tie to
+	// the key being certified, so its answer is never an authorization.
+	return &errs.Detail{Err: ErrKeyBindingUnavailable, Detail: string(verified.Format) + " has no key binding"}
 }
 
 // VerifyAttestation is Verify, returning what the attestation established so a
