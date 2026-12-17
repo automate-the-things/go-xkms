@@ -1874,7 +1874,7 @@ coverage-xkmsctl:
 # unix, rest, grpc and quic packages included, with the tags and against the
 # compose stack integration-test-api-unix, -rest, -grpc and -quic use, so the
 # run takes none of integration-test-api-all, which stays a target of its own.
-integration-test: clean-test-containers integration-images integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-pkcs11-module-all integration-test-tpm2 integration-test-challenges integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage integration-test-utils integration-test-quantum integration-test-frost integration-test-webauthn integration-test-fido2 integration-test-cli integration-test-sdk-go integration-test-sshagent integration-test-initceremony
+integration-test: clean-test-containers integration-images integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-pkcs11-module-all integration-test-tpm2 integration-test-challenges integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage integration-test-utils integration-test-quantum integration-test-frost integration-test-webauthn integration-test-fido2 integration-test-cli integration-test-sdk-go integration-test-sshagent integration-test-initceremony integration-test-kubernetes
 	@echo "$(GREEN)$(BOLD)✓ All integration tests complete!$(RESET)"
 
 # The suites of one integration-test run start the images integration-images
@@ -1891,8 +1891,8 @@ integration-test: SUITE_BUILD :=
 # integration-test suite (integration-test-pkcs11-module-all's, and the
 # suites of its -compat-all and -openssl-all), each in one shard only.
 # They are balanced by measured suite time so that no shard runs over 10 min
-# with its setup, with challenges and cli alone and bootstrap first in its
-# shard (ruling 981). Every shard that runs a PKCS#11 module suite builds
+# with its setup, with cli alone, challenges joined only by kubernetes (#3071)
+# and bootstrap first in its shard (ruling 981). Every shard that runs a PKCS#11 module suite builds
 # build/lib/libxkms_pkcs11.so once (about 3 min), so the module suites hold
 # three shards (4, 5 and 6), the fewest the 10 min cap allows.
 INTEGRATION_SHARDS := 1 2 3 4 5 6 7 8 9
@@ -1902,7 +1902,7 @@ integration-test-shard-3: clean-test-containers integration-images-pull integrat
 integration-test-shard-4: clean-test-containers integration-images-pull integration-test-pkcs11-module integration-test-pkcs11-openssl integration-test-pkcs11-openssl-provider integration-test-pkcs11-openssl-schemes integration-test-pkcs11-openssl-backends integration-test-pkcs11-openssl-engine integration-test-pkcs11-openssl-x509 integration-test-pkcs11-openssl3-provider integration-test-vault
 integration-test-shard-5: clean-test-containers integration-images-pull integration-test-pkcs11-tool integration-test-pkcs11-ssh integration-test-pkcs11-ssh-login integration-test-quantum
 integration-test-shard-6: clean-test-containers integration-images-pull integration-test-pkcs11-module-external integration-test-pkcs11-conformance integration-test-pkcs11-cabi integration-test-pkcs11-provider-keygen integration-test-sshagent
-integration-test-shard-7: clean-test-containers integration-images-pull integration-test-challenges
+integration-test-shard-7: clean-test-containers integration-images-pull integration-test-challenges integration-test-kubernetes
 integration-test-shard-8: clean-test-containers integration-images-pull integration-test-awskms integration-test-frost integration-test-initceremony
 integration-test-shard-9: clean-test-containers integration-images-pull integration-test-cli
 integration-test-shard-1: XKMS_SERVER_UP_BUILD :=
@@ -5367,6 +5367,13 @@ integration-test-initceremony:
 	@echo "$(CYAN)$(BOLD)→ Running init-ceremony integration tests...$(RESET)"
 	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration initceremony codec_cbor codec_json codec_msgpack tpm_simulator)' ./test/integration/initceremony/... -timeout 10m,integration-test-initceremony)
 	@echo "$(GREEN)✓ Init-ceremony integration tests complete$(RESET)"
+
+.PHONY: integration-test-kubernetes
+## integration-test-kubernetes: Start and stop a stock kube-apiserver with etcd of each supported Kubernetes minor (test/integration/kubernetes/versions.go; needs docker)
+integration-test-kubernetes:
+	@echo "$(CYAN)$(BOLD)→ Running Kubernetes API server integration tests...$(RESET)"
+	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration kubernetes)' ./test/integration/kubernetes/... -timeout 20m,integration-test-kubernetes)
+	@echo "$(GREEN)✓ Kubernetes API server integration tests complete$(RESET)"
 
 .PHONY: integration-test-sdk-go-remote
 ## integration-test-sdk-go-remote: Run Go SDK remote protocol integration tests against docker-compose server
