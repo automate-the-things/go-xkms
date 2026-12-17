@@ -478,6 +478,73 @@ func TestJudge_HostResultJudged(t *testing.T) {
 	}
 }
 
+// An eligible vTPM result is released through ReleaseKey, wrapped to the
+// bound key, and audited once as released; a result whose boundary the
+// condition does not list is refused with a typed refusal and audited once
+// as refused.
+func TestReleaseKey_VirtualAudited(t *testing.T) {
+	released := []struct {
+		name     string
+		boundary string
+		host     *HostAppraisal
+		accepted []string
+	}{
+		{"in-guest svsm", claims.BoundaryInGuestSVSM, nil, []string{claims.BoundaryInGuestSVSM}},
+		{"paravisor", "paravisor:openhcl", nil, []string{claims.BoundaryInGuestSVSM, "paravisor:openhcl"}},
+		{"hypervisor with host result", claims.BoundaryHypervisor, affirmingHost(), []string{claims.BoundaryHypervisor}},
+	}
+	for _, tc := range released {
+		t.Run("released/"+tc.name, func(t *testing.T) {
+			sink := &recordingSink{}
+			r := newTestReleaser(t, sink)
+			priv := workloadKey(t)
+			material := keyMaterial(t)
+			a := boundAppraisal(t, priv.PublicKey())
+			a.rootClass = string(claims.RootVirtual)
+			a.boundary = tc.boundary
+			a.hostResult = tc.host
+
+			rel, err := r.ReleaseKey(context.Background(), Request{Record: virtualRecord(tc.accepted...), Material: material, Appraisal: a})
+			require.NoError(t, err)
+			require.NotNil(t, rel)
+			assert.Equal(t, resultName, rel.ResultID)
+			opened, err := openRelease(t, priv, rel)
+			require.NoError(t, err)
+			assert.Equal(t, material, opened)
+
+			require.Len(t, sink.events, 1)
+			ev := sink.events[0]
+			assert.True(t, ev.Released)
+			assert.Equal(t, resultName, ev.ResultID)
+			assert.Equal(t, "payments-dek", ev.KeyID)
+			assert.Empty(t, ev.Reason)
+		})
+	}
+
+	for _, b := range []string{claims.BoundaryInGuestSoftware, claims.BoundaryHypervisor, "paravisor:other", ""} {
+		t.Run("refused/"+b, func(t *testing.T) {
+			sink := &recordingSink{}
+			r := newTestReleaser(t, sink)
+			rec := virtualRecord(claims.BoundaryInGuestSVSM, "paravisor:openhcl")
+
+			rel, err := r.ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: virtualAppraisal(t, b)})
+			assert.Nil(t, rel, "a refusal returns no key material")
+			var refusal *RefusalError
+			require.True(t, errors.As(err, &refusal), "got %v", err)
+			assert.Equal(t, ReasonVTPMBoundary, refusal.Reason)
+			assert.Equal(t, resultName, refusal.ResultID)
+			assert.ErrorIs(t, err, ErrReleaseClassRefused)
+
+			require.Len(t, sink.events, 1)
+			ev := sink.events[0]
+			assert.False(t, ev.Released)
+			assert.Equal(t, ReasonVTPMBoundary, ev.Reason)
+			assert.Equal(t, resultName, ev.ResultID)
+			assert.Equal(t, "payments-dek", ev.KeyID)
+		})
+	}
+}
+
 // The root class and boundary are judged after the platform class and
 // before the reference values, measurements and evidence age.
 func TestJudge_ClassBeforeTCBAndReferenceValues(t *testing.T) {
