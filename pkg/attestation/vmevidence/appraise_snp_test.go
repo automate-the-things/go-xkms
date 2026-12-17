@@ -12,6 +12,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"math/big"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -348,6 +349,33 @@ func TestAppraiseSNP_AffirmsAReportMeetingItsReference(t *testing.T) {
 	}
 	if got.Result == nil || !bytes.Equal(got.Result.Measurement, measurement()) {
 		t.Error("Result does not carry the report's measurement")
+	}
+}
+
+
+// The result never hands a caller the trust store's root: the verified
+// chain stays private to the appraisal, and the one certificate it exposes
+// is the evidence's signing leaf.
+func TestResult_ExposesNoTrustStoreCertificate(t *testing.T) {
+	f := newSNPFixture(t, defaultLeaf())
+	v := newVerifier(t, newRoots(truststore.PurposeVMVendor, f.ark))
+	got, err := v.AppraiseSNP(context.Background(), collateralFor(t, f), snpReportWith(t, f, boundData(t), withHostData), f.chain(), testBinding(), snpReference())
+	if err != nil {
+		t.Fatalf("AppraiseSNP: %v", err)
+	}
+	certType := reflect.TypeOf((*x509.Certificate)(nil))
+	rt := reflect.TypeOf(*got.Result)
+	for i := range rt.NumField() {
+		field := rt.Field(i)
+		if !field.IsExported() {
+			continue
+		}
+		if field.Type.Kind() == reflect.Slice && field.Type.Elem() == certType {
+			t.Errorf("Result.%s exposes a certificate chain", field.Name)
+		}
+	}
+	if got.Result.Leaf == nil || got.Result.Leaf.Equal(f.ark) || got.Result.Leaf.Equal(f.ask) {
+		t.Errorf("Result.Leaf is not the report's signing leaf")
 	}
 }
 

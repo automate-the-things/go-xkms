@@ -231,11 +231,11 @@ func (v *Verifier) AppraiseSNP(ctx context.Context, coll SNPCollateral, report [
 	if vmpl != ref.VMPL {
 		return nil, fmt.Errorf("%w: report from VMPL %d, want %d", ErrVMPL, vmpl, ref.VMPL)
 	}
-	product, err := snpProduct(res.Chain)
+	product, err := snpProduct(res.chain)
 	if err != nil {
 		return nil, err
 	}
-	if err := checkSNPRevocation(ctx, coll, product, res.Chain, v.now()); err != nil {
+	if err := checkSNPRevocation(ctx, coll, product, res.chain, v.now()); err != nil {
 		return nil, err
 	}
 	floor, ok := ref.TCBFloors[product]
