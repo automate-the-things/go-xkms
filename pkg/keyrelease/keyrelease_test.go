@@ -343,7 +343,6 @@ func TestRegistry(t *testing.T) {
 	assert.ErrorIs(t, reg.Register(format.Entry{Name: added, Class: classTPM}), format.ErrFormatConflict)
 }
 
-
 // The trustzone class (dice, Android key attestation) is not a release
 // target: its evidence is refused even under a condition that names it.
 func TestReleaseKeyRefusesTrustZoneEvidence(t *testing.T) {
