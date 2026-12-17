@@ -503,6 +503,66 @@ func assertNoAsideEntries(t *testing.T, dir string) {
 	}
 }
 
+
+// TestCreateHTTP01TokenFile_RollbackOwnership fails setup after the
+// exclusive create and checks the rollback applies the ownership rule: with
+// the file's identity unknown the entry is left alone; after a failed write
+// the file created is removed, but a replacement installed at the token's
+// name is not.
+func TestCreateHTTP01TokenFile_RollbackOwnership(t *testing.T) {
+	failWrite := func(replace bool) func(*os.File, string) error {
+		return func(f *os.File, _ string) error {
+			if replace {
+				p := f.Name()
+				if err := os.Rename(p, p+".old"); err != nil {
+					return err
+				}
+				if err := os.WriteFile(p, []byte("keep"), 0o600); err != nil {
+					return err
+				}
+			}
+			return fmt.Errorf("injected write failure")
+		}
+	}
+	t.Run("identity unknown", func(t *testing.T) {
+		http01StatTokenFile = func(*os.File) (os.FileInfo, error) { return nil, fmt.Errorf("injected stat failure") }
+		t.Cleanup(func() { http01StatTokenFile = func(f *os.File) (os.FileInfo, error) { return f.Stat() } })
+		webroot := t.TempDir()
+		const token = "stat-fail"
+		_, err := createHTTP01TokenFile(webroot, token, "ka", testLogger())
+		require.Error(t, err)
+		_, err = os.Lstat(filepath.Join(webroot, ".well-known", "acme-challenge", token))
+		require.NoError(t, err, "an entry whose identity is unknown must be left in place")
+	})
+	for name, replace := range map[string]bool{"own file removed": false, "replacement kept": true} {
+		t.Run(name, func(t *testing.T) {
+			defaultWrite := http01WriteTokenFile
+			http01WriteTokenFile = failWrite(replace)
+			t.Cleanup(func() { http01WriteTokenFile = defaultWrite })
+			webroot := t.TempDir()
+			const token = "write-fail"
+			tokenPath := filepath.Join(webroot, ".well-known", "acme-challenge", token)
+			err := WriteHTTP01TokenFile(webroot, token, "ka", testLogger())
+			require.Error(t, err)
+			if replace {
+				got, rerr := os.ReadFile(tokenPath) //nolint:gosec // test temp dir
+				require.NoError(t, rerr, "rollback must not remove a replacement at the token name")
+				assert.Equal(t, "keep", string(got))
+				_, rerr = os.Lstat(tokenPath + ".old")
+				require.NoError(t, rerr, "the file created was moved away by the test, not by rollback")
+			} else {
+				_, rerr := os.Lstat(tokenPath)
+				assert.True(t, os.IsNotExist(rerr), "rollback must remove the file setup created")
+			}
+			assertNoAsideEntries(t, filepath.Dir(tokenPath))
+			createdHTTP01TokenFiles.Lock()
+			_, reserved := createdHTTP01TokenFiles.files[newHTTP01TokenKey(webroot, token)]
+			createdHTTP01TokenFiles.Unlock()
+			assert.False(t, reserved, "a failed setup must release its reservation")
+		})
+	}
+}
+
 // TestComputeDNS01Response verifies the DNS-01 response computation matches
 // RFC 8555 Section 8.4: base64url(SHA-256(keyAuthorization)).
 func TestComputeDNS01Response(t *testing.T) {

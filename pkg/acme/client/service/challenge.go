@@ -301,6 +301,16 @@ var createdHTTP01TokenFiles = struct {
 // or swapped .well-known or acme-challenge cannot place the file outside it;
 // the token file itself is created exclusively. The caller removes the file
 // with remove, which also releases the directory handle.
+// http01StatTokenFile and http01WriteTokenFile are the token file's stat
+// and write; tests replace them to fail setup at each step.
+var (
+	http01StatTokenFile  = func(f *os.File) (os.FileInfo, error) { return f.Stat() }
+	http01WriteTokenFile = func(f *os.File, keyAuth string) error {
+		_, err := f.WriteString(keyAuth)
+		return err
+	}
+)
+
 func createHTTP01TokenFile(webroot, token, keyAuth string, logger *slog.Logger) (*http01TokenFile, error) {
 	if err := validateHTTP01Token(token); err != nil {
 		return nil, err
@@ -334,32 +344,32 @@ func createHTTP01TokenFile(webroot, token, keyAuth string, logger *slog.Logger) 
 		_ = dir.Close()
 		return nil, caerrors.StorageFailureError("failed to create token file: %v", err)
 	}
-	if _, err := f.WriteString(keyAuth); err != nil {
-		_ = f.Close()
-		_ = dir.Remove(token)
-		_ = dir.Close()
-		return nil, caerrors.StorageFailureError("failed to write token file: %v", err)
-	}
-	info, err := f.Stat()
+	// The file's identity is taken before anything else can fail: every
+	// later failure rolls back through removeOwned, which removes the name
+	// only while it holds this file. Without an identity the entry cannot be
+	// proved to be this file, so it is left in place.
+	info, err := http01StatTokenFile(f)
 	if err != nil {
 		_ = f.Close()
-		_ = dir.Remove(token)
 		_ = dir.Close()
-		return nil, caerrors.StorageFailureError("failed to stat token file: %v", err)
+		return nil, caerrors.StorageFailureError("failed to stat token file %s (left in place): %v", tokenPath, err)
+	}
+	tf := &http01TokenFile{dir: dir, token: token, path: tokenPath, file: f, info: info}
+	if err := http01WriteTokenFile(f, keyAuth); err != nil {
+		tf.remove(logger)
+		return nil, caerrors.StorageFailureError("failed to write token file: %v", err)
 	}
 	// The file stays open until removal (see http01TokenFile.file); Sync
 	// reports the write errors a close would.
 	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		_ = dir.Remove(token)
-		_ = dir.Close()
+		tf.remove(logger)
 		return nil, caerrors.StorageFailureError("failed to write token file: %v", err)
 	}
 
 	logger.Info("HTTP-01 challenge token file written",
 		slog.String("path", tokenPath))
 
-	return &http01TokenFile{dir: dir, token: token, path: tokenPath, file: f, info: info}, nil
+	return tf, nil
 }
 
 // close releases the token file and challenge directory handles without
