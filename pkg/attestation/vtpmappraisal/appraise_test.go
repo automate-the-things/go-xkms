@@ -27,6 +27,7 @@ import (
 	"errors"
 	"math/big"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -38,8 +39,10 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/results"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/keyrelease"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 const (
@@ -225,6 +228,9 @@ type world struct {
 	vmPCRs map[uint32][]byte
 	ev     *Evidence
 	app    *Appraiser
+
+	// resultKey signs the vm layer result.
+	resultKey *ecdsa.PrivateKey
 }
 
 func passing(names ...string) []appraisal.AppraisalCheck {
@@ -290,6 +296,7 @@ func newWorld(t *testing.T) *world {
 	w.vtpmAK = &appraisaltest.AttestationKey{Key: vtpmAKKey, Certificate: akCert(t, w.akCA, &vtpmAKKey.PublicKey, vtpmEK, true)}
 
 	w.record = appraisal.AttestationResult{
+		ID:       "host-appraisal-1",
 		Verified: true,
 		Checks: append(passing(appraisal.AppraisalCheckAKCertificate, appraisal.AppraisalCheckQuote),
 			appraisal.AppraisalCheck{Name: appraisal.AppraisalCheckEventLog, Outcome: appraisal.AppraisalSkipped},
@@ -315,7 +322,14 @@ func newWorld(t *testing.T) *world {
 		ReferenceValues:   testRVName,
 	}
 	w.ev.Binding = w.bindingBy(w.hostAK)
+	w.resultKey = newKey(t)
+	issuer, err := results.NewIssuer("xkms-verifier", w.resultKey, cryptoagility.Name(types.SigECDSAWithSHA256),
+		results.WithIssuerClock(func() time.Time { return w.now }))
+	if err != nil {
+		t.Fatalf("result issuer: %v", err)
+	}
 	w.app = &Appraiser{
+		Issuer:                  issuer,
 		Quotes:                  w.quotes,
 		EndorsementIntermediate: w.intermediate.Certificate,
 		Generations:             generations{testVMID: 3},
@@ -413,6 +427,25 @@ func TestAppraise_AffirmsInApprovedNames(t *testing.T) {
 	if r.HostSubject != appraisal.AttestationSubject(w.hostAK.Certificate.Raw) || !r.HostAppraisedAt.Equal(w.record.AppraisedAt) {
 		t.Fatalf("result is not linked to the host result: %+v", r)
 	}
+	signed, err := results.Verify(r.Token, &w.resultKey.PublicKey, cryptoagility.Name(types.SigECDSAWithSHA256), w.now)
+	if err != nil {
+		t.Fatalf("vm result token: %v", err)
+	}
+	if signed.Layer != results.LayerVM || signed.ID != r.ID || !strings.HasSuffix(r.ID, ".vm") {
+		t.Fatalf("vm result layer %q jti %q (result %q), want vm layer under the appraisal identifier", signed.Layer, signed.ID, r.ID)
+	}
+	if signed.Basis.HostAppraisal != w.record.ID || signed.HostResult != results.TierAffirming || signed.RootClass != claims.RootVirtual {
+		t.Fatalf("vm result basis %+v host.result %q root.class %q", signed.Basis, signed.HostResult, signed.RootClass)
+	}
+	if signed.TrustVector.Hardware != results.ValueAffirming {
+		t.Fatalf("vm hardware claim %d, want the host's tier", signed.TrustVector.Hardware)
+	}
+}
+
+func TestAppraise_NoIssuerRefused(t *testing.T) {
+	w := newWorld(t)
+	w.app.Issuer = nil
+	w.refused(ErrAppraiserConfig)
 }
 
 func TestAppraise_NoVTPMEKRefused(t *testing.T) {

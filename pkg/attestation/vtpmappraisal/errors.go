@@ -19,7 +19,7 @@ import "errors"
 // Each is returned wrapped with its cause.
 var (
 	// ErrAppraiserConfig: the Appraiser has no results store, no quote
-	// appraiser or no endorsement intermediate.
+	// appraiser, no endorsement intermediate or no result issuer.
 	ErrAppraiserConfig = errors.New("vtpm appraisal: appraiser is not configured")
 
 	// ErrHostResultMissing: no result is stored for the caller's tenant
