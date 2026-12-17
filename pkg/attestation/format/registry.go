@@ -44,8 +44,10 @@ var (
 	// second class.
 	ErrFormatConflict = errors.New("attestation format already registered")
 
-	// ErrInvalidEntry is returned for an entry without a name or a class.
-	ErrInvalidEntry = errors.New("attestation format entry must name its format and platform class")
+	// ErrInvalidEntry is returned for an entry without a name, a class or a
+	// verifier: a format the build has no implementation of is not registered,
+	// so every protocol refuses it.
+	ErrInvalidEntry = errors.New("attestation format entry must name its format and platform class and carry its verifier")
 )
 
 // UnknownFormatError is a format the registry has no entry for.
@@ -115,8 +117,8 @@ type Entry struct {
 	// Registers names the measurement registers the evidence carries.
 	Registers []string
 
-	// Verifier checks the evidence. A format appraised elsewhere, which only
-	// contributes its class, has none.
+	// Verifier checks the evidence. It is required: the registry holds only
+	// formats the build has an implementation of.
 	Verifier Verifier
 }
 
@@ -140,9 +142,9 @@ func NewRegistry(entries ...Entry) (*Registry, error) {
 
 // Register adds e. Registering a format again under the same class keeps
 // the first entry; a second class for it returns ErrFormatConflict, and an
-// entry without a name or class ErrInvalidEntry.
+// entry without a name, class or verifier ErrInvalidEntry.
 func (r *Registry) Register(e Entry) error {
-	if strings.TrimSpace(string(e.Name)) == "" || strings.TrimSpace(e.Class) == "" {
+	if strings.TrimSpace(string(e.Name)) == "" || strings.TrimSpace(e.Class) == "" || e.Verifier == nil {
 		return ErrInvalidEntry
 	}
 	r.mu.Lock()

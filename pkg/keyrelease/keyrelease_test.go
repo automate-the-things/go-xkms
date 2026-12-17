@@ -111,11 +111,19 @@ func boundAppraisal(t *testing.T, pub *ecdh.PublicKey) *fakeAppraisal {
 	}
 }
 
+// formatEntry is a registry entry with a verifier that is never called: the
+// Releaser reads only the class of an implemented format.
+func formatEntry(name EvidenceFormat, class string) format.Entry {
+	return format.Entry{Name: name, Class: class, Verifier: format.VerifierFunc(func(context.Context, format.Evidence) (*format.Result, error) {
+		return nil, errors.New("not called")
+	})}
+}
+
 func testRegistry(t *testing.T) *format.Registry {
 	t.Helper()
 	reg, err := format.NewRegistry(
-		format.Entry{Name: formatSNP, Class: classCVM},
-		format.Entry{Name: formatTPM, Class: classTPM},
+		formatEntry(formatSNP, classCVM),
+		formatEntry(formatTPM, classTPM),
 	)
 	require.NoError(t, err)
 	return reg
@@ -324,9 +332,15 @@ func TestRegistry(t *testing.T) {
 	_, ok := reg.Class(added)
 	assert.False(t, ok)
 
-	require.NoError(t, reg.Register(format.Entry{Name: added, Class: "new-tee"}))
+	// A class with no implementation is never registered, so it never
+	// releases (docs/attested-key-release/engineering.md section 2).
+	assert.ErrorIs(t, reg.Register(format.Entry{Name: added, Class: "new-tee"}), format.ErrInvalidEntry)
+	_, ok = reg.Class(added)
+	assert.False(t, ok)
+
+	require.NoError(t, reg.Register(formatEntry(added, "new-tee")))
 	class, ok := reg.Class(added)
 	assert.True(t, ok)
 	assert.Equal(t, "new-tee", class)
-	assert.ErrorIs(t, reg.Register(format.Entry{Name: added, Class: classTPM}), format.ErrFormatConflict)
+	assert.ErrorIs(t, reg.Register(formatEntry(added, classTPM)), format.ErrFormatConflict)
 }

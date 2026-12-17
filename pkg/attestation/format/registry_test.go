@@ -69,6 +69,9 @@ func TestRegistry_RefusesSecondClassForAFormat(t *testing.T) {
 
 	assert.ErrorIs(t, reg.Register(entry("", "tpm")), ErrInvalidEntry)
 	assert.ErrorIs(t, reg.Register(entry("x", " ")), ErrInvalidEntry)
+	assert.ErrorIs(t, reg.Register(Entry{Name: "no-verifier", Class: "tpm"}), ErrInvalidEntry, "a format without an implementation")
+	_, ok = reg.Class("no-verifier")
+	assert.False(t, ok)
 
 	_, err = NewRegistry(entry("a", "tpm"), entry("a", "dice"))
 	assert.ErrorIs(t, err, ErrFormatConflict)
@@ -87,7 +90,6 @@ func TestRegistry_NamesAndRootPurposes(t *testing.T) {
 	assert.Equal(t, []string{"ak-root", "ek-root"}, reg.RootPurposes())
 	assert.Len(t, reg.Entries(), 2)
 }
-
 
 // A caller editing an entry it read changes neither the registry nor what
 // the next caller reads.

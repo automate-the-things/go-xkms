@@ -14,6 +14,8 @@
 package appraisal
 
 import (
+	"context"
+	"errors"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
@@ -24,8 +26,16 @@ import (
 // With a format registry, ak-root and ek-root are endorsement kinds because
 // an entry names them; reference-signer and android-root stay; a kind no
 // entry names is refused by its name.
+// entryOf is a registry entry naming purposes, with a verifier this
+// package never calls.
+func entryOf(name format.Name, class string, purposes ...string) format.Entry {
+	return format.Entry{Name: name, Class: class, RootPurposes: purposes, Verifier: format.VerifierFunc(func(context.Context, format.Evidence) (*format.Result, error) {
+		return nil, errors.New("not called")
+	})}
+}
+
 func TestEndorsementKinds_ComeFromTheRegistry(t *testing.T) {
-	reg, err := format.NewRegistry(format.Entry{Name: "tpm", Class: "tpm", RootPurposes: []string{"ak-root"}})
+	reg, err := format.NewRegistry(entryOf("tpm", "tpm", "ak-root"))
 	require.NoError(t, err)
 	kinds := kindsOf(reg)
 	assert.Equal(t, map[EndorsementKind]bool{
@@ -39,7 +49,7 @@ func TestEndorsementKinds_ComeFromTheRegistry(t *testing.T) {
 	require.ErrorAs(t, err, &invalid)
 	assert.Contains(t, invalid.Reason, `"ek-root"`)
 
-	full, err := format.NewRegistry(format.Entry{Name: "tpm", Class: "tpm", RootPurposes: []string{"ak-root", "ek-root"}})
+	full, err := format.NewRegistry(entryOf("tpm", "tpm", "ak-root", "ek-root"))
 	require.NoError(t, err)
 	assert.Equal(t, endorsementKinds, kindsOf(full), "the registered formats keep every stored kind")
 }
