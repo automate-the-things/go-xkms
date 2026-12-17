@@ -796,8 +796,21 @@ func rsaWrappingPublicKey(ctx context.Context, b Backend, attrs *types.KeyAttrib
 		return nil, &ErrValidation{Sentinel: ErrInvalidKeyType, Detail: "wrapping key does not implement crypto.Signer"}
 	}
 	rsaPub, ok := signer.Public().(*rsa.PublicKey)
-	if !ok {
+	if !ok || rsaPub == nil {
 		return nil, &ErrValidation{Sentinel: ErrInvalidKeyType, Detail: "wrapping key is not RSA"}
+	}
+	// The wrapping key protects the material it wraps: its measured modulus
+	// must be inside the project's RSA bounds, the same rule the export
+	// wrapping helpers apply (go-xkms#2509). A nil modulus measures 0 bits.
+	bits := 0
+	if rsaPub.N != nil {
+		bits = rsaPub.N.BitLen()
+	}
+	if err := types.ValidateRSAKeySize(bits); err != nil {
+		return nil, &rsaKeySizeRefusal{
+			validation: &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "wrapping key: " + err.Error()},
+			size:       err,
+		}
 	}
 	return rsaPub, nil
 }
