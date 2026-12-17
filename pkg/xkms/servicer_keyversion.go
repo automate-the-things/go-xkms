@@ -59,7 +59,7 @@ func (s *XKMSService) ListKeyVersions(ctx context.Context, req *transport.ListKe
 			CreatedBy: v.CreatedBy,
 		}
 		if attrs, ok := k.present[v.Number]; ok && v.State != keyversion.StateRetired {
-			info.PublicKeyPEM = publicKeyPEMOf(ctx, k.backend, attrs)
+			info.PublicKeyPEM = versionPublicKeyPEMOf(ctx, k.backend, attrs)
 			if attrs.SignatureAlgorithm != x509.UnknownSignatureAlgorithm {
 				info.SignatureAlgorithm = attrs.SignatureAlgorithm.String()
 			}
