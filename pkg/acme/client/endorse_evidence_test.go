@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/acme"
+	"gopkg.in/yaml.v3"
 
 	endorse01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/endorse-01"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
@@ -89,4 +90,32 @@ func TestEndorseEvidencePayload_BindsTheChallengeNonce(t *testing.T) {
 	evidence, err := answer.Payload()
 	require.NoError(t, err)
 	assert.Equal(t, append([]byte("evidence:"), seen...), evidence)
+}
+
+// The evidence callback is runtime-only, like TPMModule: a configuration
+// carrying one still serializes, and the round trip keeps the settings
+// (#3265).
+func TestEnrollmentConfig_EvidenceCallbackDoesNotBreakSerialization(t *testing.T) {
+	cfg := EnrollmentConfig{
+		Challenge: "endorse-01",
+		IPAddress: "192.0.2.7",
+		Evidence: func(context.Context, []byte) (string, []byte, error) {
+			return "edgelock", []byte("evidence"), nil
+		},
+	}
+
+	raw, err := json.Marshal(cfg)
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), "Evidence")
+	var fromJSON EnrollmentConfig
+	require.NoError(t, json.Unmarshal(raw, &fromJSON))
+	assert.Equal(t, cfg.IPAddress, fromJSON.IPAddress)
+	assert.Nil(t, fromJSON.Evidence)
+
+	rawYAML, err := yaml.Marshal(cfg)
+	require.NoError(t, err)
+	var fromYAML EnrollmentConfig
+	require.NoError(t, yaml.Unmarshal(rawYAML, &fromYAML))
+	assert.Equal(t, cfg.IPAddress, fromYAML.IPAddress)
+	assert.Nil(t, fromYAML.Evidence)
 }
