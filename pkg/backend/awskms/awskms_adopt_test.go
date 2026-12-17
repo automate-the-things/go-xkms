@@ -13,12 +13,11 @@
 
 //go:build awskms
 
-//go:build awskms
-
 package awskms
 
 import (
 	"context"
+	"crypto"
 	"crypto/x509"
 	"errors"
 	"testing"
@@ -75,11 +74,14 @@ func TestAdoptKey_AfterMetadataLoss(t *testing.T) {
 
 	// The metadata store is wiped; the key stays in KMS.
 	after := newAliasReleaseBackend(t, fake)
-	if _, err := after.Signer(ctx, attrs); !errors.Is(err, backend.ErrKeyNotFound) {
-		t.Fatalf("Signer() on the wiped store error = %v, want ErrKeyNotFound", err)
+	if _, err := after.GetKey(ctx, attrs); !errors.Is(err, backend.ErrKeyNotFound) {
+		t.Fatalf("GetKey() on the wiped store error = %v, want ErrKeyNotFound", err)
 	}
 	if err := after.AdoptKey(ctx, attrs); err != nil {
 		t.Fatalf("AdoptKey: %v", err)
+	}
+	if _, err := after.GetKey(ctx, attrs); err != nil {
+		t.Fatalf("GetKey() after AdoptKey: %v", err)
 	}
 	adopted, err := after.Signer(ctx, attrs)
 	if err != nil {
@@ -88,7 +90,7 @@ func TestAdoptKey_AfterMetadataLoss(t *testing.T) {
 	if got := adopted.(*kmsSigner).keyID; got != keyID {
 		t.Fatalf("adopted key ID = %q, want the original %q", got, keyID)
 	}
-	pub, ok := signer.Public().(interface{ Equal(x any) bool })
+	pub, ok := signer.Public().(interface{ Equal(x crypto.PublicKey) bool })
 	if !ok || !pub.Equal(adopted.Public()) {
 		t.Fatal("the adopted key's public key differs from the original")
 	}
@@ -127,8 +129,8 @@ func TestAdoptKey_WrongAlgorithmRefused(t *testing.T) {
 			if err := after.AdoptKey(ctx, attrs); !errors.Is(err, ErrAdoptedKeyMismatch) {
 				t.Fatalf("AdoptKey error = %v, want ErrAdoptedKeyMismatch", err)
 			}
-			if _, err := after.Signer(ctx, attrs); !errors.Is(err, backend.ErrKeyNotFound) {
-				t.Fatalf("Signer() after a refused adoption error = %v, want ErrKeyNotFound: no record is written", err)
+			if _, err := after.GetKey(ctx, attrs); !errors.Is(err, backend.ErrKeyNotFound) {
+				t.Fatalf("GetKey() after a refused adoption error = %v, want ErrKeyNotFound: no record is written", err)
 			}
 		})
 	}
@@ -156,8 +158,8 @@ func TestGenerateKey_ExternalCustodyFailsWithoutAlias(t *testing.T) {
 	if _, err := b.CreateKey(attrs); !errors.Is(err, refuse) {
 		t.Fatalf("CreateKey error = %v, want the CreateAlias failure: an external key with no alias cannot be found again", err)
 	}
-	if _, err := b.Signer(ctx, attrs); !errors.Is(err, backend.ErrKeyNotFound) {
-		t.Fatalf("Signer() after the failed create error = %v, want ErrKeyNotFound", err)
+	if _, err := b.GetKey(ctx, attrs); !errors.Is(err, backend.ErrKeyNotFound) {
+		t.Fatalf("GetKey() after the failed create error = %v, want ErrKeyNotFound", err)
 	}
 
 	// A key in local custody keeps today's behaviour: the alias is optional.
