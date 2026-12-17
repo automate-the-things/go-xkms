@@ -5774,7 +5774,9 @@ test-%:
 # integration-test-% pattern. The worker it runs on has Docker but no
 # devices (no /dev/tpm*, no USB tokens, no --privileged), so a feature in
 # INTEGRATION_FEATURES_NEED_DEVICE prints "SKIP <feature>: needs <device>"
-# and exits 0; swtpm, SoftHSM and plain containers count as runnable.
+# and exits 0; swtpm, SoftHSM and plain containers count as runnable. A
+# feature in INTEGRATION_FEATURES_DIRECT runs its suite with go test here,
+# not through its devcontainer rule.
 INTEGRATION_FEATURES_NEED_DEVICE :=
 # api: its compose file runs xkmsd and the test client with privileged: true (QUIC UDP buffer sizes).
 INTEGRATION_FEATURES_NEED_DEVICE += api
@@ -5782,6 +5784,15 @@ integration_feature_device.api := --privileged
 # luks: the tests format and mount a LUKS volume as root through a loop device and dm-crypt.
 INTEGRATION_FEATURES_NEED_DEVICE += luks
 integration_feature_device.luks := root with /dev/loop* and dm-crypt
+
+# A feature in INTEGRATION_FEATURES_DIRECT has an explicit rule that runs its
+# suite in the devcontainer (CI's shard, integration-test), while the suite
+# itself needs nothing of it: integration-test-feature runs it with go test
+# straight on the worker, as the integration-test-% pattern does, because the
+# devcontainer is privileged and maps /dev/kvm, which a worker has not (#3317).
+INTEGRATION_FEATURES_DIRECT :=
+# virtual-tpm-appraisal: recorded evidence only, appraised in-process.
+INTEGRATION_FEATURES_DIRECT += virtual-tpm-appraisal
 
 # integration_feature_known: non-empty when $(1) names a feature directory
 # with tests or an explicit integration-test-$(1) rule.
@@ -5794,7 +5805,8 @@ integration_feature_known = $(if $(filter-out feature,$(1)),$(if $(shell printf 
 integration-test-feature:
 	$(if $(FEATURE),,$(error integration-test-feature: FEATURE is required: make integration-test-feature FEATURE=<feature>; scripts/touched-features <base> <tip> prints the features a diff touches))
 	$(if $(call integration_feature_known,$(FEATURE)),,$(error integration-test-feature: unknown feature '$(FEATURE)': it is neither a feature directory with _test.go files under the integration tests nor an explicit integration-test-$(FEATURE) rule))
-	$(if $(filter $(FEATURE),$(INTEGRATION_FEATURES_NEED_DEVICE)),@echo "SKIP $(FEATURE): needs $(integration_feature_device.$(FEATURE))",@$(MAKE) --no-print-directory integration-test-$(FEATURE))
+	$(if $(filter $(FEATURE),$(INTEGRATION_FEATURES_NEED_DEVICE)),@echo "SKIP $(FEATURE): needs $(integration_feature_device.$(FEATURE))",$(if $(filter $(FEATURE),$(INTEGRATION_FEATURES_DIRECT)),@$(GO) test -v -tags='$(call go_tags,integration $(BUILD_TAGS))' $(call integration_dir,$(FEATURE))/... -timeout 10m))
+	$(if $(filter $(FEATURE),$(INTEGRATION_FEATURES_NEED_DEVICE) $(INTEGRATION_FEATURES_DIRECT)),,@$(MAKE) --no-print-directory integration-test-$(FEATURE))
 
 # Dynamic integration test target for individual packages
 # Usage: make integration-test-backend, make integration-test-pkcs11, etc.

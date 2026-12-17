@@ -8,6 +8,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -646,6 +647,8 @@ func TestMakefileTestPkgUsesUnitTestTags(t *testing.T) {
 
 var needDeviceAssign = regexp.MustCompile(`(?m)^INTEGRATION_FEATURES_NEED_DEVICE[ \t]*[:+]?=[ \t]*(.*)$`)
 
+var directFeatureAssign = regexp.MustCompile(`(?m)^INTEGRATION_FEATURES_DIRECT[ \t]*[:+]?=[ \t]*(.*)$`)
+
 // touchedFeaturesOn runs script (relative to the repository root) on a
 // two-commit history whose second commit changes only path. The history
 // lives in a throwaway git directory and the work tree is the repository's
@@ -773,6 +776,42 @@ func TestNeedDeviceFeaturesAreFeatures(t *testing.T) {
 		if err != nil || !strings.Contains(out, "SKIP "+n+": needs ") {
 			t.Errorf("make -n integration-test-feature FEATURE=%s: want a SKIP %s: needs <device> line, got err %v:\n%s", n, n, err, out)
 		}
+	}
+}
+
+// TestDirectFeaturesRunGoTestOnTheWorker checks that a feature in
+// INTEGRATION_FEATURES_DIRECT is a feature whose lane run is a go test of its
+// directory, never the devcontainer (privileged, /dev/kvm) its explicit rule
+// starts for CI, and that the explicit rule still starts it (#3317).
+func TestDirectFeaturesRunGoTestOnTheWorker(t *testing.T) {
+	mk := readMakefile(t)
+	feats := map[string]bool{}
+	for _, d := range integrationFeatureDirs(t) {
+		feats[d] = true
+	}
+	var names []string
+	for _, m := range directFeatureAssign.FindAllStringSubmatch(mk, -1) {
+		names = append(names, strings.Fields(m[1])...)
+	}
+	if !slices.Contains(names, "virtual-tpm-appraisal") {
+		t.Fatalf("INTEGRATION_FEATURES_DIRECT must name virtual-tpm-appraisal; names %q", names)
+	}
+	for _, n := range names {
+		if !feats[n] {
+			t.Errorf("INTEGRATION_FEATURES_DIRECT names %q, which is no test/integration/<feature> directory with tests", n)
+			continue
+		}
+		out, err := makeN("integration-test-feature", "FEATURE="+n)
+		if err != nil || !strings.Contains(out, "test -v -tags=") || !strings.Contains(out, "./test/integration/"+n+"/...") {
+			t.Errorf("make -n integration-test-feature FEATURE=%s must run go test on ./test/integration/%s/...; err %v:\n%s", n, n, err, out)
+		}
+		if strings.Contains(out, "devcontainer") {
+			t.Errorf("make -n integration-test-feature FEATURE=%s must not start the devcontainer:\n%s", n, out)
+		}
+	}
+	out, err := makeN("integration-test-virtual-tpm-appraisal")
+	if err != nil || !strings.Contains(out, "devcontainer") {
+		t.Errorf("make -n integration-test-virtual-tpm-appraisal (CI shard 1) must run in the devcontainer; err %v:\n%s", err, out)
 	}
 }
 

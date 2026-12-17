@@ -128,10 +128,21 @@ print `SKIP <feature>: needs <device>` and exit 0; CI runs them:
 - `luks`: the tests format and mount a LUKS volume as root through a loop
   device and dm-crypt.
 
+The features in `INTEGRATION_FEATURES_DIRECT` have an explicit rule that runs
+the suite in the devcontainer, which is privileged and maps `/dev/kvm`; CI's
+shard and `integration-test` take that rule. Their suites need nothing of the
+devcontainer, so `integration-test-feature` runs them with `go test` on the
+worker instead:
+
+- `virtual-tpm-appraisal`: recorded host and VM evidence, appraised
+  in-process (SPEC row `virtual-tpm-appraisal`).
+
 `internal/buildgates/integration_targets_test.go` checks that a Makefile-only
 change prints every feature and no `ALL`, that a docs-only change prints
 nothing, that every feature resolves to an `integration-test-<feature>`
-target, and that every `INTEGRATION_FEATURES_NEED_DEVICE` name is a feature.
+target, that every `INTEGRATION_FEATURES_NEED_DEVICE` name is a feature, and
+that every `INTEGRATION_FEATURES_DIRECT` name is a feature whose
+`integration-test-feature` run is a `go test` and starts no devcontainer.
 
 ## Testing Guides
 
