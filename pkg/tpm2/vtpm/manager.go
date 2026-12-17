@@ -132,10 +132,13 @@ type Manager struct {
 	unrecordedMu sync.Mutex
 	unrecorded   map[string]bool
 
-	// instancesLock is the open lock file whose flock makes this Manager
-	// the only one starting named instances under StateDir; nil until the
-	// first named start. Guarded by mu; Close releases it.
-	instancesLock *os.File
+	// instancesLocks are the open lock files, in StateDir's and RunDir's
+	// instancesDir, whose flocks make this Manager the only one starting
+	// named instances under either; nil until the first named start. Every
+	// named instance's process inherits them, so the locks are held for as
+	// long as any such process runs, also past Close or the Manager's own
+	// death. Guarded by mu; Close releases its descriptors.
+	instancesLocks []*os.File
 }
 
 // instance is one tenant's supervised swtpm process.
@@ -161,6 +164,10 @@ type instance struct {
 	// before released closes: Close, finding a stop already in flight,
 	// reports it.
 	stopResult error
+
+	// locks are the Manager's instancesLocks, which a named instance's
+	// every process inherits; set by start, under Manager.mu.
+	locks []*os.File
 
 	stop     chan struct{} // closed to end supervision
 	stopped  chan struct{} // closed when the supervisor has returned
@@ -372,6 +379,7 @@ func (m *Manager) start(ctx context.Context, inst *instance) (err error) {
 		if err := m.checkRunAs(inst); err != nil {
 			return &StartError{Tenant: inst.tenant, Err: err}
 		}
+		inst.locks = m.instancesLocks
 	}
 	if err := os.MkdirAll(inst.stateDir, 0o700); err != nil {
 		return &StartError{Tenant: inst.tenant, Err: err}
@@ -557,11 +565,12 @@ func (m *Manager) Close() error {
 		}
 	}
 	m.mu.Lock()
-	if m.instancesLock != nil {
-		// Closing the descriptor releases its flock.
-		errs = append(errs, m.instancesLock.Close())
-		m.instancesLock = nil
+	for _, f := range m.instancesLocks {
+		// Closing the descriptor releases its flock, once no named
+		// instance's process holds a copy.
+		errs = append(errs, f.Close())
 	}
+	m.instancesLocks = nil
 	m.mu.Unlock()
 	return errors.Join(errs...)
 }
@@ -680,7 +689,13 @@ func (m *Manager) spawn(inst *instance) (*process, error) {
 			return nil, &StartError{Tenant: inst.tenant, Err: errors.Join(err, keyRead.Close(), keyWrite.Close(), m.clearUnrecorded(inst.tenant))}
 		}
 		defer func() { _ = stateDir.Close() }()
+		// The child also inherits the Manager's locks (after stateFD,
+		// unused by swtpm): no other Manager takes this StateDir or RunDir
+		// while it runs, also once this Manager has closed its own copies
+		// or died. Its user can only release them early, which exposes
+		// only its own instance's state.
 		cmd.ExtraFiles = append(cmd.ExtraFiles, stateDir)
+		cmd.ExtraFiles = append(cmd.ExtraFiles, inst.locks...)
 		if err := m.handState(inst); err != nil {
 			return nil, &StartError{Tenant: inst.tenant, Err: errors.Join(err, keyRead.Close(), keyWrite.Close(), m.endRun(inst, recKey))}
 		}

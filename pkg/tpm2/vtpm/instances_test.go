@@ -1353,6 +1353,53 @@ func TestManager_SecondManagerOnTheSameStateDirIsRefused(t *testing.T) {
 	require.NoError(t, second.StopInstance("a"))
 }
 
+// TestManager_SecondManagerOnTheSameRunDirIsRefused proves a Manager over
+// another StateDir but the same RunDir is refused too: it would bind and
+// remove the same instances' sockets.
+func TestManager_SecondManagerOnTheSameRunDirIsRefused(t *testing.T) {
+	keys := &fixedKeys{keys: map[string][]byte{InstanceID("a"): key(1)}}
+	first, _ := newStateManager(t, keys)
+	require.NoError(t, startNamed(t, first, "a"))
+
+	second, err := NewManager(Config{StateDir: t.TempDir(), RunDir: first.cfg.RunDir}, keys)
+	require.NoError(t, err)
+	second.ownUserAllowed = true
+	t.Cleanup(func() { require.NoError(t, second.Close()) })
+	assert.ErrorIs(t, startNamed(t, second, "a"), ErrManagerLocked)
+	assert.True(t, first.InstanceStatus("a").Running, "the first Manager's instance is untouched")
+	require.NoError(t, first.StopInstance("a"))
+}
+
+// TestManager_ANamedInstanceHoldsTheLocksWhileItRuns proves the locks live
+// as long as a named instance's process: with the Manager's own copies
+// closed, as when it dies, neither StateDir's nor RunDir's lock can be taken
+// until that process has exited.
+func TestManager_ANamedInstanceHoldsTheLocksWhileItRuns(t *testing.T) {
+	m, stateDir := newStateManager(t, &fixedKeys{keys: map[string][]byte{InstanceID("a"): key(1)}})
+	require.NoError(t, startNamed(t, m, "a"))
+	m.mu.Lock()
+	for _, f := range m.instancesLocks {
+		require.NoError(t, f.Close())
+	}
+	m.instancesLocks = nil
+	m.mu.Unlock()
+
+	paths := []string{
+		filepath.Join(stateDir, instancesDir, managerLockFile),
+		filepath.Join(m.cfg.RunDir, instancesDir, managerLockFile),
+	}
+	for _, path := range paths {
+		_, err := lockFile(path)
+		assert.ErrorIs(t, err, ErrManagerLocked, "%s is held by the running instance", path)
+	}
+	require.NoError(t, m.StopInstance("a"))
+	for _, path := range paths {
+		f, err := lockFile(path)
+		require.NoError(t, err, "%s is free once the instance has exited", path)
+		require.NoError(t, f.Close())
+	}
+}
+
 func TestManager_LinkInStateDirectoryRefusesTheStart(t *testing.T) {
 	m, stateDir := newStateManager(t, &fixedKeys{keys: map[string][]byte{InstanceID("a"): key(1)}})
 	dir := filepath.Join(stateDir, instancesDir, "a")

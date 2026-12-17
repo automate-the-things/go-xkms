@@ -79,28 +79,48 @@ func (m *Manager) checkRunAs(inst *instance) error {
 	return m.bindUID(inst.tenant, inst.runAs.UID)
 }
 
-// lockInstances takes, once, the exclusive flock on StateDir's named-instance
-// lock file, which this Manager then holds until Close. A second Manager on
+// lockInstances takes, once, the exclusive flocks on StateDir's and RunDir's
+// named-instance lock files, which this Manager then holds until Close and
+// every named instance's process holds while it runs. A second Manager on
 // the same StateDir is refused with ErrManagerLocked: it would park, hand
-// over and record the same instances' state. The caller holds m.mu.
+// over and record the same instances' state. So is one on the same RunDir:
+// it would bind and remove the same instances' sockets. The caller holds
+// m.mu.
 func (m *Manager) lockInstances() error {
-	if m.instancesLock != nil {
+	if m.instancesLocks != nil {
 		return nil
 	}
-	path := filepath.Join(m.cfg.StateDir, instancesDir, managerLockFile)
-	f, err := os.OpenFile(filepath.Clean(path), os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
+	var locks []*os.File
+	for _, root := range []string{m.cfg.StateDir, m.cfg.RunDir} {
+		f, err := lockFile(filepath.Join(root, instancesDir, managerLockFile))
+		if err != nil {
+			for _, l := range locks {
+				err = errors.Join(err, l.Close())
+			}
+			return err
+		}
+		locks = append(locks, f)
+	}
+	m.instancesLocks = locks
+	return nil
+}
+
+// lockFile opens path, read-only (a named instance's process inherits it,
+// and must not write it), and takes an exclusive flock on it:
+// ErrManagerLocked when another open of it holds one.
+func lockFile(path string) (*os.File, error) {
+	f, err := os.OpenFile(filepath.Clean(path), os.O_RDONLY|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		closeErr := f.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return errors.Join(ErrManagerLocked, closeErr)
+			return nil, errors.Join(ErrManagerLocked, closeErr)
 		}
-		return errors.Join(err, closeErr)
+		return nil, errors.Join(err, closeErr)
 	}
-	m.instancesLock = f
-	return nil
+	return f, nil
 }
 
 // bindUID records, in the Manager's generations directory, that the named

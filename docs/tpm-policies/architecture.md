@@ -524,8 +524,12 @@ inside its own container.
     directory 0700, files 0600) and `<RunDir>/:instances/<name>` (0700,
     sockets 0600); records and markers live in the 0700
     `<StateDir>/:generations` (`<id>.json`, `<id>.uid`,
-    `<id>.unrecorded`); the manager lock is
-    `<StateDir>/:instances/:manager.lock` (0600).
+    `<id>.unrecorded`); the manager locks are
+    `<StateDir>/:instances/:manager.lock` and
+    `<RunDir>/:instances/:manager.lock` (0600). A second manager on either
+    directory is refused with `ErrManagerLocked`. Every named instance's
+    swtpm inherits both locks, so they stay held while it runs, also after
+    the manager that started it has exited.
 - **First start:** `swtpm_setup` with an EK, then xkms provisions the vTPM's
   SRK, the tenant's authority and the counter.
 - **Tests:**
