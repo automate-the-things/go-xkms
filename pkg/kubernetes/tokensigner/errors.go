@@ -32,6 +32,11 @@ var (
 	// ErrKeyIDRequired is returned by New without the name of the signing key.
 	ErrKeyIDRequired = errors.New("tokensigner: key name is required")
 
+	// ErrBackendRequired is returned by New when Config.Backend is empty and
+	// the key service does not resolve its default backend through the
+	// client's transport.
+	ErrBackendRequired = errors.New("tokensigner: key service backend is required")
+
 	// ErrMaxTokenLifetime is returned by New when the maximum token lifetime
 	// is not a whole number of seconds of at least MinTokenLifetime.
 	ErrMaxTokenLifetime = errors.New("tokensigner: maximum token lifetime out of bounds")

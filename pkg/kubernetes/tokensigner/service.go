@@ -76,8 +76,10 @@ type Config struct {
 	// Client reaches the key service holding the signing key.
 	Client Client
 
-	// Backend names the key service backend holding the key; empty selects
-	// the service's default.
+	// Backend names the key service backend holding the key. Empty selects
+	// the service's default, which New resolves once through a version
+	// listing that names no backend; a transport that cannot resolve it
+	// (REST requires the backend on every request) needs Backend set.
 	Backend string
 
 	// KeyID names the signing key. Its versions are published as
@@ -94,7 +96,7 @@ type Service struct {
 	externaljwtv1.UnimplementedExternalJWTSignerServer
 
 	client   Client
-	backend  string
+	backend  string // resolved once by New; every listing and Sign names it
 	keyID    string
 	lifetime time.Duration
 }
@@ -117,9 +119,19 @@ func New(ctx context.Context, cfg *Config) (*Service, error) {
 		return nil, fmt.Errorf("%w: %v, want whole seconds, at least %v",
 			ErrMaxTokenLifetime, cfg.MaxTokenLifetime, MinTokenLifetime)
 	}
+	backend := cfg.Backend
+	if backend == "" {
+		listed, err := cfg.Client.ListKeyVersions(ctx, &transport.ListKeyVersionsRequest{KeyID: cfg.KeyID})
+		if err != nil {
+			return nil, fmt.Errorf("%w: the key service did not resolve its default backend for key %s: %w", ErrBackendRequired, cfg.KeyID, err)
+		}
+		if backend = listed.Backend; backend == "" {
+			return nil, fmt.Errorf("%w: the listing of key %s names no backend", ErrBackendRequired, cfg.KeyID)
+		}
+	}
 	s := &Service{
 		client:   cfg.Client,
-		backend:  cfg.Backend,
+		backend:  backend,
 		keyID:    cfg.KeyID,
 		lifetime: cfg.MaxTokenLifetime,
 	}
@@ -196,14 +208,8 @@ func (s *Service) signOnce(ctx context.Context, claims string) (*externaljwtv1.S
 	head := base64.RawURLEncoding.EncodeToString(encoded)
 	digest := h.New()
 	digest.Write([]byte(head + "." + claims))
-	// The backend the listing resolved: an empty Config.Backend selects the
-	// service's default, which a gRPC Sign refuses to infer.
-	backend := set.Backend
-	if backend == "" {
-		backend = s.backend
-	}
 	signed, err := s.client.Sign(ctx, &transport.SignRequest{
-		Backend: backend, KeyID: s.keyID, Data: digest.Sum(nil), Hash: h.String(), DataIsDigest: true,
+		Backend: s.backend, KeyID: s.keyID, Data: digest.Sum(nil), Hash: h.String(), DataIsDigest: true,
 	})
 	if err != nil {
 		return nil, false, withCode(codes.Internal, err)
@@ -251,21 +257,9 @@ func (s *Service) Metadata(context.Context, *externaljwtv1.MetadataRequest) (*ex
 	return &externaljwtv1.MetadataResponse{MaxTokenExpirationSeconds: int64(s.lifetime / time.Second)}, nil
 }
 
-// keySet reads the enabled versions of the key. signing.KeySet names the
-// backend it lists, so an empty Config.Backend is first resolved to the
-// service's default through a listing that names none.
+// keySet reads the enabled versions of the key in the backend New resolved.
 func (s *Service) keySet(ctx context.Context) (*signing.PublicKeySet, error) {
-	backend := s.backend
-	if backend == "" {
-		listed, err := s.client.ListKeyVersions(ctx, &transport.ListKeyVersionsRequest{KeyID: s.keyID})
-		if err != nil {
-			return nil, withCode(codes.Unavailable, err)
-		}
-		if backend = listed.Backend; backend == "" {
-			return nil, withCode(codes.Unavailable, fmt.Errorf("key %s: listing names no backend: %w", s.keyID, signing.ErrBackendRequired))
-		}
-	}
-	set, err := signing.KeySet(ctx, s.client, backend, s.keyID)
+	set, err := signing.KeySet(ctx, s.client, s.backend, s.keyID)
 	if err != nil {
 		return nil, withCode(codes.Unavailable, err)
 	}
@@ -281,7 +275,6 @@ func current(set *signing.PublicKeySet) (signing.PublishedKey, error) {
 	}
 	return signing.PublishedKey{}, &Error{Code: codes.FailedPrecondition, Err: fmt.Errorf("%w: %s", ErrNoCurrentVersion, set.Key)}
 }
-
 
 // base64URLAlphabet reports whether every byte of s is in the base64url
 // alphabet (RFC 4648 Section 5), with no padding and no line break.
