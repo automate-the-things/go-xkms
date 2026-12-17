@@ -96,22 +96,33 @@ cat >"$WORK/bin/trivy" <<'EOF'
 #!/usr/bin/env bash
 printf 'TMPDIR=%s\nTRIVY_CACHE_DIR=%s\nargs=%s\n' "$TMPDIR" "$TRIVY_CACHE_DIR" "$*" >"$FAKE_STATE/trivy.out"
 EOF
-REAL_CP=$(command -v cp)
-# A cp stub: with FAKE_SEED_KILL set, a seed copy into the gobuild volume
-# copies one file into a mode 700 directory, then the seed shell is killed.
-cat >"$WORK/bin/cp" <<EOF
+# stat and chown stubs: a fake volume directory has no real root owner, so
+# its owner is kept in <volume>.owner beside it (0:0, a new volume's, when
+# absent); chown of a volume directory records the new owner there. Any
+# other path goes to the real tool.
+REAL_STAT=$(command -v stat)
+cat >"$WORK/bin/stat" <<EOF
 #!/usr/bin/env bash
-if [ -n "\${FAKE_SEED_KILL:-}" ] && [ "\$1" = -a ]; then
-  case \$PWD in
-    */c/gobuild)
-      mkdir -p "\$3/a" && chmod 700 "\$3/a" && "$REAL_CP" -a "\${2%/.}/a/f1" "\$3/a/"
-      kill -KILL "\$PPID"
-      exit 137 ;;
+if [ "\$1" = -c ] && [ "\$2" = %u:%g ]; then
+  d=\$(readlink -f "\$3")
+  case \$d in
+    "\$FAKE_VOLS"/*) if [ -e "\$d.owner" ]; then cat "\$d.owner"; else echo 0:0; fi; exit 0 ;;
   esac
 fi
-exec "$REAL_CP" "\$@"
+exec "$REAL_STAT" "\$@"
 EOF
-chmod +x "$WORK/bin/docker" "$WORK/bin/trivy" "$WORK/bin/cp"
+cat >"$WORK/bin/chown" <<EOF
+#!/usr/bin/env bash
+if [ "\$#" = 2 ]; then
+  d=\$(readlink -f "\$2")
+  case \$d in
+    "\$FAKE_VOLS"/*) printf '%s\n' "\$1" >"\$d.owner"; printf '%s %s\n' "\$1" "\$d" >>"\$FAKE_VOLS.chowns"; exit 0 ;;
+  esac
+fi
+printf 'chown stub: unexpected %s\n' "\$*" >&2
+exit 99
+EOF
+chmod +x "$WORK/bin/docker" "$WORK/bin/trivy" "$WORK/bin/stat" "$WORK/bin/chown"
 export FAKE_VOLS="$WORK/vols"
 # The job uid the cache seed hands the volumes to: this test's own, so a
 # non-root run can chown to it.
@@ -189,50 +200,52 @@ eq "the pattern value is not on the docker command line" "no" "$(grep -qF throwa
 run IN_IMAGE_NETWORK=none
 eq "an unset input is not forwarded" "no" "$(grep -qxF RELEASABILITY_PATTERNS "$FAKE_STATE/create.args" && echo yes || echo no)"
 
-# --- a seed killed partway is redone by the next job (#3336) ----------------
-# v8 hid a cut-off copy and left a half seed every later job failed on. Now a
-# volume with no completion marker is emptied and seeded again under its lock,
-# and ends owned by the job's uid throughout, with the marker last.
-section "killed seed, then a second job"
-kv="$WORK/vols-kill"
-mkdir -p "$kv/src-ci-cache-main-gobuild/a" "$kv/src-ci-cache-main-gobuild/b" "$kv/src-ci-cache-main-golangci" "$kv/src-ci-cache-main-gomod/m"
+# --- a pr or mq volume: the top directory is handed over, nothing copied ---
+# The script seeds nothing (#3336): a new volume (root-owned, empty) has only
+# its top directory given to the job uid and the first job fills it; a volume
+# whose top directory has another owner is refused by name. No lock or
+# marker files are written.
+section "pr volume ownership"
+kv="$WORK/vols-own"
+mkdir -p "$kv/src-ci-cache-main-gobuild/a"
 echo one >"$kv/src-ci-cache-main-gobuild/a/f1"
-echo two >"$kv/src-ci-cache-main-gobuild/a/f2"
-echo three >"$kv/src-ci-cache-main-gobuild/b/g"
-echo lint >"$kv/src-ci-cache-main-golangci/l"
-echo mod >"$kv/src-ci-cache-main-gomod/m/v"
-chmod 700 "$kv/src-ci-cache-main-gobuild/a"
-# runjob [VAR=value...] -- one job on the kill volumes that reads the seeded
-# caches and writes to the build cache; sets OUT and RC.
+# runjob -- one job on the $kv volumes that writes to its
+# build cache; sets OUT and RC.
 runjob() {
 	rm -rf "$FAKE_STATE"
 	mkdir -p "$FAKE_STATE"
+	rm -f "$kv.chowns"
 	# shellcheck disable=SC2016 # expands in the job, not here
 	OUT=$(cd "$WORK/src" && env -u GOCACHE -u GOLANGCI_LINT_CACHE PATH="$WORK/bin:$PATH" IN_IMAGE_CPUS=2 IN_IMAGE_NETWORK=bridge \
-		IN_IMAGE_SCRATCH="$WORK/scratch" IN_IMAGE_UID="$juid" FAKE_VOLS="$kv" "$@" \
-		"$SCRIPT" toolchain:test 'test -r "$GOCACHE/a/f1" && test -r "$GOCACHE/a/f2" && test -r "$GOLANGCI_LINT_CACHE/l" && touch "$GOCACHE/job-wrote"' 2>&1)
+		IN_IMAGE_SCRATCH="$WORK/scratch" IN_IMAGE_UID="$juid" FAKE_VOLS="$kv" \
+		"$SCRIPT" toolchain:test 'touch "$GOCACHE/job-wrote"' 2>&1)
 	RC=$?
 }
-runjob FAKE_SEED_KILL=1
-eq "the job whose seed was killed fails" "1" "$RC"
-eq "it says the seed failed" "yes" "$(grep -qF 'in-toolchain-image: seeding the pr cache volumes (src-ci-cache-pr-*) from main'"'"'s failed' <<<"$OUT" && echo yes || echo no)"
-eq "the killed seed left no marker" "no" "$([ -e "$kv/src-ci-cache-pr-gobuild/.ci-seed-complete" ] && echo yes || echo no)"
-eq "the killed seed left a half copy" "yes" "$([ -e "$kv/src-ci-cache-pr-gobuild/.ci-seed-tmp/a/f1" ] && echo yes || echo no)"
 runjob
-eq "the second job exits 0" "0" "$RC"
-eq "the second job has no permission error" "no" "$(grep -qi 'permission denied' <<<"$OUT" && echo yes || echo no)"
-eq "the second job wrote to its build cache" "yes" "$([ -e "$kv/src-ci-cache-pr-gobuild/job-wrote" ] && echo yes || echo no)"
+eq "a job on new volumes exits 0" "0" "$RC"
 for k in gobuild golangci gomod; do
 	v="$kv/src-ci-cache-pr-$k"
-	eq "$k: the volume has the completion marker" "yes" "$([ -e "$v/.ci-seed-complete" ] && echo yes || echo no)"
-	eq "$k: no temporary directory is left" "no" "$([ -e "$v/.ci-seed-tmp" ] && echo yes || echo no)"
-	eq "$k: the job uid owns the volume throughout" "" "$(find "$v" ! -user "$juid" -print)"
-	eq "$k: the volume holds main's cache" "" "$(diff -r -x .ci-seed-complete -x .ci-seed.lock -x job-wrote "$kv/src-ci-cache-main-$k" "$v" 2>&1)"
+	eq "$k: the new volume's top directory goes to the job uid" "$juid:$juid" "$(cat "$v.owner" 2>/dev/null)"
+	eq "$k: only the top directory was chowned" "$juid:$juid $v" "$(grep -F " $v" "$kv.chowns")"
 done
-touch "$kv/src-ci-cache-pr-gobuild/kept"
+eq "nothing is copied from main's" "" "$(ls -A "$kv/src-ci-cache-pr-golangci"; ls -A "$kv/src-ci-cache-pr-gomod")"
+eq "the job wrote to its build cache" "job-wrote" "$(ls -A "$kv/src-ci-cache-pr-gobuild")"
+eq "no lock or marker files anywhere" "" "$(find "$kv" -name '.ci-seed*' -print)"
 runjob
-eq "a third job exits 0" "0" "$RC"
-eq "a marked volume is not seeded again" "yes" "$([ -e "$kv/src-ci-cache-pr-gobuild/kept" ] && echo yes || echo no)"
+eq "a second job exits 0" "0" "$RC"
+eq "a volume the job uid owns is not chowned again" "no" "$([ -e "$kv.chowns" ] && echo yes || echo no)"
+echo 0:0 >"$kv/src-ci-cache-pr-golangci.owner"
+touch "$kv/src-ci-cache-pr-golangci/half"
+runjob
+eq "a root-owned volume that is not empty is refused" "1" "$RC"
+eq "the refusal names the volume" "yes" "$(grep -qF "in-toolchain-image: the pr cache volume src-ci-cache-pr-golangci is owned by 0:0, not the job's $juid:$juid" <<<"$OUT" && echo yes || echo no)"
+eq "the refused job did not run" "no" "$([ -e "$FAKE_STATE/cmd" ] && echo yes || echo no)"
+rm -f "$kv/src-ci-cache-pr-golangci/half"
+echo 4242:4242 >"$kv/src-ci-cache-pr-golangci.owner"
+runjob
+eq "a volume another uid owns is refused" "1" "$RC"
+eq "the refusal names the volume and its owner" "yes" "$(grep -qF "in-toolchain-image: the pr cache volume src-ci-cache-pr-golangci is owned by 4242:4242, not the job's $juid:$juid" <<<"$OUT" && echo yes || echo no)"
+eq "the refused volume was not chowned" "4242:4242" "$(cat "$kv/src-ci-cache-pr-golangci.owner")"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
