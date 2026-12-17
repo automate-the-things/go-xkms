@@ -384,7 +384,7 @@ func TestConvertEnvironment_KeepsTheGroup(t *testing.T) {
 }
 
 // TestFiles_InstanceOrGroupScopedPolicyIsRefused refuses os file and folder
-// entries signed for one instance or one group: the Verifier cannot match
+// entries signed for one class index, one instance or one group: the Verifier cannot match
 // either to the attester, so the policy would apply to every device of the
 // tenant (#3376).
 func TestFiles_InstanceOrGroupScopedPolicyIsRefused(t *testing.T) {
@@ -400,6 +400,11 @@ func TestFiles_InstanceOrGroupScopedPolicyIsRefused(t *testing.T) {
 		},
 		"group": func(rv *comid.ReferenceValue) {
 			rv.Environment.Group = comid.MustNewUUIDGroup("31fb5abf-023e-4992-aa4e-95f9c1503bfa")
+		},
+		// A class index names one clone of the class; nothing in the
+		// evidence binds the attester to it (#3395).
+		"index": func(rv *comid.ReferenceValue) {
+			rv.Environment.Class.SetIndex(1)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

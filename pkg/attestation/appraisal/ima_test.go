@@ -30,6 +30,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 )
 
 // The files of the test operating system, and the content each was signed
@@ -528,17 +529,11 @@ func TestPutReferenceValues_IndexedOSFilePolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.app.PutReferenceValues(w.ctx, w.tenant, &PutReferenceValuesRequest{Name: "golden", SignedCoRIM: indexed}); err != nil {
-		t.Fatalf("PutReferenceValues of an indexed os file policy: %v", err)
-	}
-	nonce := []byte("ima-nonce")
-	list, pcr10 := genuineIMAList()
-	result := w.appraiseIMA(t, withPCR(10, pcr10), list, nonce, nonce)
-	if check := checkOf(result, AppraisalCheckIMALog); check.Outcome != AppraisalPass {
-		t.Fatalf("ima-log = %+v, want pass", check)
-	}
-	if !result.Verified {
-		t.Fatalf("result = %+v, want verified", result.Checks)
+	// The index names one clone of the class, and nothing in the evidence
+	// binds the attester to it: the policy is refused at upload rather
+	// than applied to every attester (#3395).
+	if _, err := w.app.PutReferenceValues(w.ctx, w.tenant, &PutReferenceValuesRequest{Name: "golden", SignedCoRIM: indexed}); !errors.Is(err, refvalue.ErrFileEntry) {
+		t.Fatalf("PutReferenceValues of an indexed os file policy: err = %v, want ErrFileEntry", err)
 	}
 }
 
