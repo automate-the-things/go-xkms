@@ -56,7 +56,14 @@ func newIMAWorld(t *testing.T, ref map[uint32][]byte, folders ...string) *verifi
 
 // genuineIMAList is a list of the test files as signed.
 func genuineIMAList(extra ...appraisaltest.IMAEntry) ([]byte, []byte) {
-	return appraisaltest.IMAList(append(imaEntries(), extra...)...)
+	entries := append([]appraisaltest.IMAEntry{appraisaltest.IMABootAggregate(imaBoot())}, imaEntries()...)
+	return appraisaltest.IMAList(append(entries, extra...)...)
+}
+
+// imaBoot are the quoted boot registers, 0 to 9: the ones the genuine
+// list's boot_aggregate covers.
+func imaBoot() map[uint32][]byte {
+	return appraisaltest.PCRValues(0, 1, 2, 3, 4, 5, 6, 7, 8, 9)
 }
 
 // appraiseIMA appraises a quote over pcrs with the IMA list (nil: none).
@@ -83,7 +90,7 @@ func (w *verifierWorld) appraiseIMA(t *testing.T, pcrs map[uint32][]byte, list [
 
 // withPCR returns the test registers 0, 4 and 7 and register idx at value.
 func withPCR(idx uint32, value []byte) map[uint32][]byte {
-	pcrs := appraisaltest.PCRValues(0, 4, 7)
+	pcrs := imaBoot()
 	pcrs[idx] = value
 	return pcrs
 }
@@ -102,7 +109,7 @@ func checkOf(r *AttestationResult, name string) AppraisalCheck {
 // then: quoted without a list, it is still compared, and the signed
 // reference values hold no value for it.
 func TestAppraise_NoListMeansNoOSClaim(t *testing.T) {
-	ref := appraisaltest.PCRValues(0, 4, 7)
+	ref := imaBoot()
 	w := newIMAWorld(t, ref)
 	nonce := []byte("ima-nonce")
 
@@ -123,8 +130,8 @@ func TestAppraise_NoListMeansNoOSClaim(t *testing.T) {
 		t.Fatalf("genuine list: checks = %+v, want ima-log pass and verified", result.Checks)
 	}
 	m := result.IMAMeasurements
-	if m == nil || m.Class != string(claims.ClassMeasured) || m.Unanchored || m.Proven != 3 || m.Matched != 3 {
-		t.Fatalf("genuine list: measurements = %+v, want measured, 3 proven and matched", m)
+	if m == nil || m.Class != string(claims.ClassMeasured) || m.Unanchored || m.Proven != 4 || m.Matched != 3 || m.BootAggregate != imaBootMatched {
+		t.Fatalf("genuine list: measurements = %+v, want measured, boot_aggregate matched, 4 proven and 3 files matched", m)
 	}
 
 	// Register 10 quoted, no list: nothing judged it, so the fixed
@@ -151,8 +158,8 @@ func TestAppraise_UnanchoredNeverAffirms(t *testing.T) {
 		t.Fatalf("ima-log = %+v, want absent and unanchored", check)
 	}
 	m := result.IMAMeasurements
-	if m == nil || m.Class != string(claims.ClassDeclared) || !m.Unanchored || m.Proven != 0 || m.Unjudged != 3 {
-		t.Fatalf("measurements = %+v, want declared, unanchored, 3 unjudged", m)
+	if m == nil || m.Class != string(claims.ClassDeclared) || !m.Unanchored || m.Proven != 0 || m.Unjudged != 4 || m.BootAggregate != "" {
+		t.Fatalf("measurements = %+v, want declared, unanchored, 4 unjudged, boot_aggregate not judged", m)
 	}
 	// Register 10 was not judged by the list, so the fixed comparison keeps
 	// it: the board's signed reset value passes.
@@ -161,7 +168,7 @@ func TestAppraise_UnanchoredNeverAffirms(t *testing.T) {
 	}
 
 	// An anchored list behind a quote that does not verify.
-	w = newIMAWorld(t, appraisaltest.PCRValues(0, 4, 7))
+	w = newIMAWorld(t, imaBoot())
 	result = w.appraiseIMA(t, withPCR(10, pcr10), list, nonce, []byte("other-nonce"))
 	if outcomeOf(result, AppraisalCheckQuote) != AppraisalForged {
 		t.Fatalf("quote = %s, want forged", outcomeOf(result, AppraisalCheckQuote))
@@ -176,7 +183,7 @@ func TestAppraise_UnanchoredNeverAffirms(t *testing.T) {
 
 // A listed file whose digest differs from the signed one is forged, by path.
 func TestAppraise_WrongFileIsNamed(t *testing.T) {
-	w := newIMAWorld(t, appraisaltest.PCRValues(0, 4, 7))
+	w := newIMAWorld(t, imaBoot())
 	nonce := []byte("ima-nonce")
 	var entries []appraisaltest.IMAEntry
 	for _, path := range slices.Sorted(maps.Keys(imaTestFiles)) {
@@ -214,7 +221,7 @@ func TestAppraise_UnknownFile(t *testing.T) {
 	)
 	pcrs := withPCR(10, pcr10)
 
-	w := newIMAWorld(t, appraisaltest.PCRValues(0, 4, 7))
+	w := newIMAWorld(t, imaBoot())
 	result := w.appraiseIMA(t, pcrs, list, nonce, nonce)
 	check := checkOf(result, AppraisalCheckIMALog)
 	if check.Outcome != AppraisalAbsent || !strings.Contains(check.Reason, `"/var/lib/data/state.db"`) {
@@ -229,7 +236,7 @@ func TestAppraise_UnknownFile(t *testing.T) {
 		t.Fatalf("exceptions = %v, want none signed", result.IMAPolicyExceptions)
 	}
 
-	w = newIMAWorld(t, appraisaltest.PCRValues(0, 4, 7), "/var/lib/data/", "/var/log/")
+	w = newIMAWorld(t, imaBoot(), "/var/lib/data/", "/var/log/")
 	result = w.appraiseIMA(t, pcrs, list, nonce, nonce)
 	m = result.IMAMeasurements
 	if m == nil || m.Excused != 1 || !slices.Equal(m.Unknown, []string{"/var/lib/database/x"}) {
@@ -254,7 +261,7 @@ func TestAppraise_UnknownFile(t *testing.T) {
 // A quote that does not select register 10 does not anchor the list: the
 // os claim is declared and unanchored, and the boot baseline is untouched.
 func TestAppraise_QuoteWithoutRegister10IsUnanchored(t *testing.T) {
-	ref := appraisaltest.PCRValues(0, 4, 7)
+	ref := imaBoot()
 	w := newIMAWorld(t, ref)
 	nonce := []byte("ima-nonce")
 	list, _ := genuineIMAList()
@@ -308,7 +315,7 @@ func TestAppraise_OtherRegisterEntriesAreNotProven(t *testing.T) {
 	mixed := append([]appraisaltest.IMAEntry{entries[0], trojan}, entries[1:]...)
 	list, pcr10 := appraisaltest.IMAList(mixed...)
 
-	w := newIMAWorld(t, appraisaltest.PCRValues(0, 4, 7))
+	w := newIMAWorld(t, imaBoot())
 	result := w.appraiseIMA(t, withPCR(10, pcr10), list, nonce, nonce)
 	check := checkOf(result, AppraisalCheckIMALog)
 	if check.Outcome != AppraisalAbsent || !strings.Contains(check.Reason, "another register") {
@@ -327,8 +334,8 @@ func TestAppraise_OtherRegisterEntriesAreNotProven(t *testing.T) {
 // parsed and refused, and JSON keeps it apart from an absent list.
 func TestAppraise_EmptyListIsMalformed(t *testing.T) {
 	nonce := []byte("ima-nonce")
-	w := newIMAWorld(t, appraisaltest.PCRValues(0, 4, 7))
-	result := w.appraiseIMA(t, appraisaltest.PCRValues(0, 4, 7), []byte{}, nonce, nonce)
+	w := newIMAWorld(t, imaBoot())
+	result := w.appraiseIMA(t, imaBoot(), []byte{}, nonce, nonce)
 	check := checkOf(result, AppraisalCheckIMALog)
 	if check.Outcome != AppraisalForged || !strings.Contains(check.Reason, "empty") {
 		t.Fatalf("ima-log = %+v, want forged naming the empty list", check)
@@ -368,8 +375,15 @@ func TestAppraise_FirmwareAndIMALogs(t *testing.T) {
 		{PCR: 7, Digest: appraisaltest.ExtendSHA256(make([]byte, 32), []byte("fw7"))[:32]},
 	}
 	eventLog, booted := appraisaltest.BootEventLog(events)
+	// The registers the firmware log records no event in stay at their
+	// reset value, and are quoted: boot_aggregate covers 0 to 9.
+	for idx := range uint32(10) {
+		if _, ok := booted[idx]; !ok {
+			booted[idx] = make([]byte, 32)
+		}
+	}
 	w := newIMAWorld(t, booted)
-	list, pcr10 := genuineIMAList()
+	list, pcr10 := appraisaltest.IMAList(append([]appraisaltest.IMAEntry{appraisaltest.IMABootAggregate(booted)}, imaEntries()...)...)
 	pcrs := maps.Clone(booted)
 	pcrs[10] = pcr10
 
@@ -405,7 +419,7 @@ func TestAppraise_FirmwareAndIMALogs(t *testing.T) {
 // Reference values whose file or folder entries are unusable are refused
 // at upload, and the record they would replace stays.
 func TestPutReferenceValues_UnusableFileEntriesKeepTheRecord(t *testing.T) {
-	ref := appraisaltest.PCRValues(0, 4, 7)
+	ref := imaBoot()
 	w := newIMAWorld(t, ref)
 	bash := appraisaltest.FileFor("/usr/bin/bash", []byte("bash"))
 	for name, tc := range map[string]struct {
@@ -414,6 +428,8 @@ func TestPutReferenceValues_UnusableFileEntriesKeepTheRecord(t *testing.T) {
 	}{
 		"same path twice": {files: []appraisaltest.FileDigest{bash, bash}},
 		"relative folder": {folders: []string{"var/lib/"}},
+		"root folder":     {folders: []string{"/"}},
+		"dot-dot folder":  {folders: []string{"/var/lib/../"}},
 		"relative file":   {files: []appraisaltest.FileDigest{appraisaltest.FileFor("usr/bin/ls", []byte("ls"))}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -439,33 +455,75 @@ func TestPutReferenceValues_UnusableFileEntriesKeepTheRecord(t *testing.T) {
 // 9 when the quote holds all of them.
 func TestAppraise_BootAggregate(t *testing.T) {
 	nonce := []byte("ima-nonce")
-	ref := appraisaltest.PCRValues(0, 1, 2, 3, 4, 5, 6, 7, 8, 9)
+	ref := imaBoot()
 	noNine := appraisaltest.PCRValues(0, 1, 2, 3, 4, 5, 6, 7, 8)
+	aggregate := appraisaltest.IMABootAggregate(ref)
+	files := imaEntries()
 
 	for name, tc := range map[string]struct {
-		quoted, aggregate map[uint32][]byte
-		want              AppraisalOutcome
+		quoted  map[uint32][]byte
+		entries []appraisaltest.IMAEntry
+		want    AppraisalOutcome
+		status  string
+		reason  string
 	}{
-		"matches":    {ref, ref, AppraisalPass},
-		"other boot": {ref, appraisaltest.PCRValues(0, 1, 2, 3, 4, 5, 6, 7, 8, 10), AppraisalForged},
-		// The quote lacks register 9: the aggregate is not compared.
-		"not covered": {noNine, ref, AppraisalPass},
+		"matches": {ref, append([]appraisaltest.IMAEntry{aggregate}, files...), AppraisalPass, imaBootMatched, ""},
+		"other boot": {ref, append([]appraisaltest.IMAEntry{appraisaltest.IMABootAggregate(appraisaltest.PCRValues(0, 1, 2, 3, 4, 5, 6, 7, 8, 10))}, files...),
+			AppraisalForged, imaBootDiffers, "boot_aggregate does not match"},
+		// The quote lacks register 9: the aggregate cannot be compared, so
+		// nothing ties the list to this boot and the check never passes.
+		"not covered": {noNine, append([]appraisaltest.IMAEntry{aggregate}, files...), AppraisalAbsent, imaBootNotCompared, "boot_aggregate was not compared"},
+		// No boot_aggregate at all.
+		"missing": {ref, files, AppraisalAbsent, imaBootMissing, "not boot_aggregate"},
+		// A boot_aggregate after the first entry ties nothing: the list
+		// does not begin with it, and it is judged as a file.
+		"not first": {ref, append(slices.Clone(files), aggregate), AppraisalAbsent, imaBootMissing, "not boot_aggregate"},
+		// A violation named boot_aggregate carries no digest.
+		"violation": {ref, append([]appraisaltest.IMAEntry{{Path: "boot_aggregate", Violation: true}}, files...), AppraisalAbsent, imaBootMissing, "not boot_aggregate"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newIMAWorld(t, tc.quoted)
-			entries := append([]appraisaltest.IMAEntry{appraisaltest.IMABootAggregate(tc.aggregate)}, imaEntries()...)
-			list, pcr10 := appraisaltest.IMAList(entries...)
+			list, pcr10 := appraisaltest.IMAList(tc.entries...)
 			pcrs := maps.Clone(tc.quoted)
 			pcrs[10] = pcr10
 			result := w.appraiseIMA(t, pcrs, list, nonce, nonce)
 			check := checkOf(result, AppraisalCheckIMALog)
-			if check.Outcome != tc.want {
-				t.Fatalf("ima-log = %+v, want %s", check, tc.want)
+			if check.Outcome != tc.want || !strings.Contains(check.Reason, tc.reason) {
+				t.Fatalf("ima-log = %+v, want %s naming %q", check, tc.want, tc.reason)
 			}
-			if tc.want == AppraisalForged && !strings.Contains(check.Reason, "boot_aggregate") {
-				t.Fatalf("reason %q does not name boot_aggregate", check.Reason)
+			if m := result.IMAMeasurements; m == nil || m.BootAggregate != tc.status || m.Class != string(claims.ClassMeasured) {
+				t.Fatalf("measurements = %+v, want measured, boot_aggregate %q", m, tc.status)
+			}
+			if tc.want != AppraisalPass && result.Verified {
+				t.Fatalf("result verified with ima-log %s", check.Outcome)
 			}
 		})
+	}
+}
+
+// The signed reference values and the quote cover only register 10: once
+// the list judges it, the fixed comparison has nothing left and never
+// passes by default.
+func TestAppraise_BaselineOfRegister10AloneIsAbsent(t *testing.T) {
+	nonce := []byte("ima-nonce")
+	list, pcr10 := genuineIMAList()
+	only10 := map[uint32][]byte{10: pcr10}
+	w := newIMAWorld(t, only10)
+
+	result := w.appraiseIMA(t, only10, list, nonce, nonce)
+	check := checkOf(result, AppraisalCheckBaseline)
+	if check.Outcome != AppraisalAbsent || check.Reason != reasonNothingToCompare || result.Verified {
+		t.Fatalf("baseline = %+v, verified %v, want absent: nothing to compare", check, result.Verified)
+	}
+	if m := result.IMAMeasurements; m == nil || m.Class != string(claims.ClassMeasured) {
+		t.Fatalf("measurements = %+v, want the list judged", m)
+	}
+
+	// Without the list register 10 stays in the fixed comparison, which
+	// it passes.
+	result = w.appraiseIMA(t, only10, nil, nonce, nonce)
+	if outcomeOf(result, AppraisalCheckBaseline) != AppraisalPass {
+		t.Fatalf("checks = %+v, want baseline pass without a list", result.Checks)
 	}
 }
 
