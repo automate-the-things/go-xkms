@@ -383,3 +383,37 @@ func TestConvertEnvironment_KeepsTheGroup(t *testing.T) {
 		t.Fatal("environments of distinct groups compare equal")
 	}
 }
+
+
+// TestFiles_InstanceOrGroupScopedPolicyIsRefused refuses os file and folder
+// entries signed for one instance or one group: the Verifier cannot match
+// either to the attester, so the policy would apply to every device of the
+// tenant (#3376).
+func TestFiles_InstanceOrGroupScopedPolicyIsRefused(t *testing.T) {
+	bash := sha256File("/usr/bin/bash")
+	folder := testFile{path: "/opt/"}
+	for name, scope := range map[string]func(*comid.ReferenceValue){
+		"instance": func(rv *comid.ReferenceValue) {
+			inst, err := comid.NewBytesInstance([]byte{0xde, 0xad, 0xbe, 0xef})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rv.Environment.Instance = inst
+		},
+		"group": func(rv *comid.ReferenceValue) {
+			rv.Environment.Group = comid.MustNewUUIDGroup("31fb5abf-023e-4992-aa4e-95f9c1503bfa")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rv := fileReferenceValue(t, nil, bash, folder)
+			scope(&rv)
+			m := signFiles(t, []string{bash.path, folder.path}, rv)
+			if _, err := m.Files(); !errors.Is(err, ErrFileEntry) {
+				t.Fatalf("Files err = %v, want ErrFileEntry", err)
+			}
+			if _, err := m.Folders(); !errors.Is(err, ErrFileEntry) {
+				t.Fatalf("Folders err = %v, want ErrFileEntry", err)
+			}
+		})
+	}
+}
