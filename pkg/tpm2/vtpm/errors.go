@@ -105,6 +105,11 @@ var (
 	// it alone.
 	ErrUnsafeInstanceDir = errors.New("vtpm: the named-instance parent directory is not the Manager's alone")
 
+	// ErrManagerLocked refuses a named instance's start while another
+	// Manager holds the lock on the same StateDir: two Managers would park,
+	// hand over and record the same state.
+	ErrManagerLocked = errors.New("vtpm: another Manager holds the named-instance lock on this StateDir")
+
 	// errBinaryNotExecutable is BinaryError's sentinel cause when the
 	// resolved path exists but is not a regular, executable file (a
 	// directory, a socket, a file with no execute bit).

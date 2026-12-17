@@ -29,8 +29,8 @@ import (
 )
 
 // generationsDir is the directory, under Config.StateDir, of the
-// generation records. A tenant ID equal to it is refused.
-const generationsDir = "_generations"
+// generation records. Its ':' keeps every tenant ID from naming it.
+const generationsDir = ":generations"
 
 // swtpmLockFile is the lock swtpm holds in a state directory. It carries no
 // TPM state, so it is not part of the state digest.

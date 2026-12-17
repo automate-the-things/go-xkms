@@ -43,10 +43,12 @@ const (
 )
 
 const (
-	// instancePrefix starts the ID of every named instance. A tenant ID with
-	// this prefix is refused, so a named instance never shares a tenant's
-	// state directory, socket, state key or generation record.
-	instancePrefix = "_instance-"
+	// instancePrefix starts the ID of every named instance. It holds a ':',
+	// which no tenant ID may (validateTenant, like storage.ValidateTenantID,
+	// refuses it), so an instance ID is never a valid tenant ID and no valid
+	// tenant ID is reserved by it: a named instance never shares a tenant's
+	// state key or generation record.
+	instancePrefix = "instance:"
 
 	// ctrlGetCapability is swtpm's control-channel CMD_GET_CAPABILITY.
 	ctrlGetCapability = 1
@@ -68,6 +70,10 @@ const (
 	// RunDir, of every named instance's directory. A tenant ID cannot
 	// contain its ':', so no tenant's directory is ever it.
 	instancesDir = ":instances"
+
+	// managerLockFile, in instancesDir, is the file the Manager starting
+	// named instances holds an exclusive flock on (lockInstances).
+	managerLockFile = ":manager.lock"
 )
 
 // Credential is the user and group a named instance's swtpm runs as.

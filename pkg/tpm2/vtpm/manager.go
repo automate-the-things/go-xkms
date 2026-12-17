@@ -122,6 +122,11 @@ type Manager struct {
 	mu        sync.Mutex
 	instances map[string]*instance
 	closed    atomic.Bool
+
+	// instancesLock is the open lock file whose flock makes this Manager
+	// the only one starting named instances under StateDir; nil until the
+	// first named start. Guarded by mu; Close releases it.
+	instancesLock *os.File
 }
 
 // instance is one tenant's supervised swtpm process.
@@ -476,6 +481,13 @@ func (m *Manager) Close() error {
 			errs = append(errs, err)
 		}
 	}
+	m.mu.Lock()
+	if m.instancesLock != nil {
+		// Closing the descriptor releases its flock.
+		errs = append(errs, m.instancesLock.Close())
+		m.instancesLock = nil
+	}
+	m.mu.Unlock()
 	return errors.Join(errs...)
 }
 
@@ -852,7 +864,10 @@ func waitIgnoringKill(cmd *exec.Cmd) error {
 
 // validateTenant refuses a tenant ID that cannot safely name a directory
 // and socket, or enter swtpm's comma-separated option strings, and one with
-// a ':', which only the Manager's own names (instancesDir) carry.
+// a ':', which only the Manager's own names carry (instancesDir,
+// generationsDir, and every InstanceID). These are the only IDs reserved:
+// storage.ValidateTenantID refuses ':' as well, so no tenant ID valid there
+// is refused here for being reserved.
 func validateTenant(tenant string) error {
 	if tenant == "" || tenant == "." || tenant == ".." || strings.ContainsAny(tenant, `/\,:`) || reservedID(tenant) {
 		return ErrInvalidTenant
