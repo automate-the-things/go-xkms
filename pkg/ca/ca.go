@@ -2889,12 +2889,13 @@ func (ca *CA) issueSignedSpec(
 	// is published: a revoker on any node that can read the certificate
 	// finds its record, never a gap it would read as a caller-held key. A
 	// publication that fails removes the record again, so no record is left
-	// for a serial nobody holds. Skipped when the caller supplied an external
-	// Signer (CreateCSR never touched ca.keyStore) and for direct CSR
-	// signing, where the CA never held the requester's key.
-	recordKey := request != nil && request.Signer == nil
+	// for a serial nobody holds. Only IssueCertificateWithProfile asks for
+	// it (opts.issuedKey), for a key the CA itself generated or resolved:
+	// direct CSR signing and IssueCertificateForKey sign a key the caller
+	// holds.
+	recordKey := opts != nil && opts.issuedKey != nil
 	if recordKey {
-		if err := ca.recordIssuedKey(ctx, cert.SerialNumber, request.KeyAttributes); err != nil {
+		if err := ca.recordIssuedKey(ctx, cert.SerialNumber, opts.issuedKey); err != nil {
 			return nil, err
 		}
 	}
@@ -3010,6 +3011,15 @@ func (ca *CA) IssueCertificateWithProfile(ctx context.Context, request *Certific
 		SPIFFEKind:        request.SPIFFEKind,
 		SPIFFEName:        request.SPIFFEName,
 		ExtraExtensions:   request.ExtraExtensions,
+	}
+	// The CA holds the key unless the caller supplied an external Signer
+	// (CreateCSR never touched ca.keyStore then): signCSR records it before
+	// it publishes the certificate.
+	if request.Signer == nil {
+		if request.KeyAttributes == nil {
+			return nil, ErrInvalidKeyAttributes
+		}
+		opts.issuedKey = request.KeyAttributes
 	}
 
 	// Sign the CSR, forwarding the originating request so the profile sees the
