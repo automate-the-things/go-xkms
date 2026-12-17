@@ -91,7 +91,6 @@ func (s *Server) buildAttestationAppraiser(svc *xkms.XKMSService) (*appraisal.Ap
 	return appraiser, nil
 }
 
-
 // resultKeyService returns the service attestation.results' key resolves
 // and signs in, with this server's key-version and key-policy stores wired:
 // without them key admission skips the persisted policy and state, and
