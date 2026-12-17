@@ -458,7 +458,6 @@ func (b *Backend) Delete(attrs *types.KeyAttributes) error {
 	return nil
 }
 
-
 // tenantField is the metadata record field naming the tenant that owns the
 // key, written on every record a tenant caller creates (bindTenant) and
 // checked on every lookup (checkOwner), as the AWS KMS backend does.
