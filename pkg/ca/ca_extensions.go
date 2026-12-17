@@ -733,7 +733,7 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 	}
 
 	if deleteCert {
-		if err := ca.certStore.DeleteCertificate(certKey); err != nil {
+		if err := ca.deleteRevokedCertificate(cert, certKey); err != nil {
 			cleanupErrs = append(cleanupErrs, &errs.Wrapped{Msg: "ca: certstore delete certificate failed", Err: err})
 		}
 	}
@@ -742,6 +742,21 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 		return errors.Join(cleanupErrs...)
 	}
 	return nil
+}
+
+// deleteRevokedCertificate removes the revoked certificate from the
+// certificate store. The issuance lock RevokeCert holds orders it against
+// this process's issuance only; another node sharing the store can store a
+// replacement under the same name after the read that chose to delete. A
+// store that can delete conditionally does so only while the entry is
+// still the revoked certificate, so that replacement survives. A store
+// that cannot is not shareable, and the lock is guard enough.
+func (ca *CA) deleteRevokedCertificate(cert *x509.Certificate, certKey string) error {
+	if cd, ok := ca.certStore.(certstore.ConditionalDeleter); ok {
+		_, err := cd.DeleteCertificateIfMatch(cert)
+		return err
+	}
+	return ca.certStore.DeleteCertificate(certKey)
 }
 
 // deleteRevokedKey deletes the key attrs names only while it is still the
