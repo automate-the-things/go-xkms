@@ -317,11 +317,10 @@ func TestRefresh_TenantDisabledUserRefused(t *testing.T) {
 }
 
 // TestRefresh_TenantUserRefreshes pins that an enabled user of an admitted
-// non-system tenant still refreshes through the binder.
+// non-system tenant still refreshes through the binder, with admission on
+// the caller's context.
 func TestRefresh_TenantUserRefreshes(t *testing.T) {
 	binds := &userBinds{}
-	issuer, pair, _, _, _ := newTenantRefreshFixture(t, binds.bind)
-
 	issuer, pair, _, _, admitted := newTenantRefreshFixture(t, binds.bind)
 
 	_, err := issuer.Refresh(callerContext(), pair.RefreshToken)
