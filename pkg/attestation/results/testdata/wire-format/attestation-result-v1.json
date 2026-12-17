@@ -1,0 +1,64 @@
+{
+  "payloads": [
+    {
+      "jti": "00000000000000000000000000000001",
+      "iss": "xkms-verifier",
+      "tenant": "acme",
+      "iat": 1796990400,
+      "exp": 1796990700,
+      "appraised-at": "2026-12-11T12:00:00Z",
+      "layer": "hardware",
+      "class": "tpm2",
+      "status": "affirming",
+      "trust-vector": {
+        "instance-identity": 2,
+        "hardware": 2
+      },
+      "basis": {
+        "checks": [
+          {
+            "name": "ak-certificate",
+            "outcome": "pass"
+          }
+        ],
+        "trust-anchor": "ak-ca"
+      }
+    },
+    {
+      "jti": "00000000000000000000000000000002",
+      "iss": "xkms-verifier",
+      "tenant": "acme",
+      "iat": 1796990400,
+      "exp": 1796990700,
+      "appraised-at": "2026-12-11T12:00:00Z",
+      "layer": "boot",
+      "class": "tpm2",
+      "status": "affirming",
+      "trust-vector": {
+        "instance-identity": 2,
+        "configuration": 2,
+        "executables": 2
+      },
+      "basis": {
+        "checks": [
+          {
+            "name": "quote",
+            "outcome": "pass"
+          },
+          {
+            "name": "baseline",
+            "outcome": "pass"
+          }
+        ],
+        "reference-values": "golden",
+        "manifest-id": "manifest-1",
+        "signer": "rv-ca",
+        "baseline-source": "signed"
+      }
+    }
+  ],
+  "tokens": [
+    "eyJhbGciOiJFZERTQSIsImtpZCI6IlpHMXI1SjJmQUVqNVQyZDBuc28xRlc3dFQzcDc0WTVQeEtsTF9VVGpBTEEiLCJ0eXAiOiJhcitqd3QifQ.eyJqdGkiOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMSIsImlzcyI6InhrbXMtdmVyaWZpZXIiLCJ0ZW5hbnQiOiJhY21lIiwiaWF0IjoxNzk2OTkwNDAwLCJleHAiOjE3OTY5OTA3MDAsImFwcHJhaXNlZC1hdCI6IjIwMjYtMTItMTFUMTI6MDA6MDBaIiwibGF5ZXIiOiJoYXJkd2FyZSIsImNsYXNzIjoidHBtMiIsInN0YXR1cyI6ImFmZmlybWluZyIsInRydXN0LXZlY3RvciI6eyJpbnN0YW5jZS1pZGVudGl0eSI6MiwiaGFyZHdhcmUiOjJ9LCJiYXNpcyI6eyJjaGVja3MiOlt7Im5hbWUiOiJhay1jZXJ0aWZpY2F0ZSIsIm91dGNvbWUiOiJwYXNzIn1dLCJ0cnVzdC1hbmNob3IiOiJhay1jYSJ9fQ.T9QmXlAGyDSdpuFQYROLyUMEWyFblgYDADF3BxqPO_ZrjzvkkKVzStM6LImVCn9SSq1ZcPZDWDCMfxa8pr8pDw",
+    "eyJhbGciOiJFZERTQSIsImtpZCI6IlpHMXI1SjJmQUVqNVQyZDBuc28xRlc3dFQzcDc0WTVQeEtsTF9VVGpBTEEiLCJ0eXAiOiJhcitqd3QifQ.eyJqdGkiOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMiIsImlzcyI6InhrbXMtdmVyaWZpZXIiLCJ0ZW5hbnQiOiJhY21lIiwiaWF0IjoxNzk2OTkwNDAwLCJleHAiOjE3OTY5OTA3MDAsImFwcHJhaXNlZC1hdCI6IjIwMjYtMTItMTFUMTI6MDA6MDBaIiwibGF5ZXIiOiJib290IiwiY2xhc3MiOiJ0cG0yIiwic3RhdHVzIjoiYWZmaXJtaW5nIiwidHJ1c3QtdmVjdG9yIjp7Imluc3RhbmNlLWlkZW50aXR5IjoyLCJjb25maWd1cmF0aW9uIjoyLCJleGVjdXRhYmxlcyI6Mn0sImJhc2lzIjp7ImNoZWNrcyI6W3sibmFtZSI6InF1b3RlIiwib3V0Y29tZSI6InBhc3MifSx7Im5hbWUiOiJiYXNlbGluZSIsIm91dGNvbWUiOiJwYXNzIn1dLCJyZWZlcmVuY2UtdmFsdWVzIjoiZ29sZGVuIiwibWFuaWZlc3QtaWQiOiJtYW5pZmVzdC0xIiwic2lnbmVyIjoicnYtY2EiLCJiYXNlbGluZS1zb3VyY2UiOiJzaWduZWQifX0.hxoqZPKDxfLeknlXfoSVsl0a6ZXrKEv30TkTgDUaib1E6B9OY23RH_9ohK839_L-mL2fShc8iQ2KD3tTATnxBw"
+  ]
+}
