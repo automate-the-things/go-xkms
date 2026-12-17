@@ -293,7 +293,6 @@ func TestScopedBackend_ReservedObjectsAreHidden(t *testing.T) {
 	assert.True(t, f.backend.TenantBoundSealing())
 }
 
-
 // TestScopedBackend_VTPMInstanceStateKeyIsReserved proves a named vTPM
 // instance's state key, sealed in the system scope by the policy service, is
 // out of reach of the ordinary key and sealing entry points: it is not
