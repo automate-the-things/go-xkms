@@ -18,7 +18,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"net"
 	"os"
 	"os/exec"
@@ -970,19 +969,24 @@ func TestManager_AnExitThatWasNotRecordedRefusesEveryLaterStart(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, again.Close()) })
 	refusedUnrecorded(startNamed(t, again, "acme"))
 
-	// beta's failure cannot even be marked on disk: it is kept in memory.
-	// beta runs as the test's user too, which acme holds while its state
-	// exists.
+	// beta's failure cannot be marked again on disk: the mark its start
+	// wrote stays, and the failure is also kept in memory. beta runs as the
+	// test's user too, which acme holds while its state exists.
 	require.NoError(t, os.RemoveAll(filepath.Join(stateDir, instancesDir, "acme")))
 	require.NoError(t, startNamed(t, again, "beta"))
+	betaMark := filepath.Join(gensDir, InstanceID("beta")+unrecordedSuffix)
 	again.generations = &failingGenerations{fileGenerations: fileGenerations{dir: gensDir}}
-	require.NoError(t, os.Chmod(gensDir, 0o500))
+	require.NoError(t, os.Chmod(betaMark, 0o400))
 	require.Error(t, again.StopInstance("beta"))
-	require.NoError(t, os.Chmod(gensDir, 0o700))
-	_, err = os.Lstat(filepath.Join(gensDir, InstanceID("beta")+unrecordedSuffix))
-	require.ErrorIs(t, err, fs.ErrNotExist, "the marker could not be written")
+	assert.FileExists(t, betaMark, "the start's mark stays")
 	again.generations = &fileGenerations{dir: gensDir}
 	refusedUnrecorded(startNamed(t, again, "beta"))
+	if os.Geteuid() != 0 {
+		// The mark could not be written again: the Manager keeps it in
+		// memory, also once the file is gone.
+		require.NoError(t, os.Remove(betaMark))
+		refusedUnrecorded(startNamed(t, again, "beta"))
+	}
 }
 
 // recordingFS is a recordFS that logs each step of a record write and
@@ -1297,6 +1301,37 @@ func TestManager_AFailedFirstStartReservesNothing(t *testing.T) {
 	require.Error(t, startNamed(t, m, "a"))
 	assert.DirExists(t, filepath.Join(stateDir, instancesDir, "a"))
 	assert.FileExists(t, m.uidBindingPath(InstanceID("a")))
+}
+
+// TestManager_ARunIsMarkedUntilItsExitIsRecorded proves a named instance's
+// run is durably marked in progress while its swtpm may change the state:
+// a Manager that dies before recording the exit leaves the mark, so the
+// next start is refused as an unrecorded exit. The mark goes once the exit
+// is recorded, and a start that cannot write it is refused.
+func TestManager_ARunIsMarkedUntilItsExitIsRecorded(t *testing.T) {
+	m, stateDir := newStateManager(t, &fixedKeys{keys: map[string][]byte{InstanceID("a"): key(1)}})
+	gensDir := filepath.Join(stateDir, generationsDir)
+	marker := filepath.Join(gensDir, InstanceID("a")+unrecordedSuffix)
+
+	require.NoError(t, startNamed(t, m, "a"))
+	assert.FileExists(t, marker, "a running instance is marked")
+	require.NoError(t, m.StopInstance("a"))
+	assert.NoFileExists(t, marker, "the mark goes once the exit is recorded")
+
+	if os.Geteuid() == 0 {
+		t.Log("root writes a read-only directory: the refused mark is not checked")
+		return
+	}
+	require.NoError(t, os.Chmod(gensDir, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(gensDir, 0o700) })
+	err := startNamed(t, m, "a")
+	var genErr *GenerationError
+	require.ErrorAs(t, err, &genErr, "a start that cannot mark its run is refused")
+	assert.Equal(t, "mark", genErr.Op)
+	assert.False(t, m.InstanceStatus("a").Running)
+	require.NoError(t, os.Chmod(gensDir, 0o700))
+	require.NoError(t, startNamed(t, m, "a"))
+	require.NoError(t, m.StopInstance("a"))
 }
 
 // TestManager_SecondManagerOnTheSameStateDirIsRefused proves only one

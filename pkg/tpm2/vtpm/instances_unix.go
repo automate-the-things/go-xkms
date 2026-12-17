@@ -108,8 +108,12 @@ func (m *Manager) lockInstances() error {
 // and before the state directory is created, so an instance whose state
 // exists is always bound, also before its first exit is recorded and after
 // a record failed. The binding counts only while the state directory
-// exists: a name whose state was removed may be taken by another user.
+// exists: a name whose state was removed may be taken by another user. A
+// binding already to uid is left as it is.
 func (m *Manager) bindUID(id string, uid uint32) error {
+	if bound, ok, err := m.uidBinding(id); err == nil && ok && bound == uid {
+		return nil
+	}
 	dir := filepath.Join(m.cfg.StateDir, generationsDir)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err

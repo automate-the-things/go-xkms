@@ -366,6 +366,30 @@ func (m *Manager) recordGeneration(inst *instance, key []byte) error {
 	return nil
 }
 
+// endRun ends a run of the named instance inst once no process of it runs:
+// it parks the state directory, records the generation, and only then
+// clears the in-progress mark spawn wrote. When a step fails the mark stays
+// (markUnrecorded), so every later start is refused until an operator has
+// checked the state.
+func (m *Manager) endRun(inst *instance, recKey []byte) error {
+	err := m.parkState(inst)
+	if err != nil {
+		err = &GenerationError{ID: inst.tenant, Op: "park", Err: err}
+	} else {
+		err = m.recordGeneration(inst, recKey)
+	}
+	if err == nil {
+		if clearErr := m.clearUnrecorded(inst.tenant); clearErr != nil {
+			err = &GenerationError{ID: inst.tenant, Op: "unmark", Err: clearErr}
+		}
+	}
+	if err != nil {
+		m.markUnrecorded(inst.tenant)
+		m.logger.Error("vTPM generation not recorded", slog.String("tenant", inst.tenant), slog.Any("error", err))
+	}
+	return err
+}
+
 // StateMismatchError reports a vTPM whose state is not the state recorded
 // at its last stop. Generation 0 with an empty Recorded means state was
 // found with no record at all. Unrecorded means a later exit of the
@@ -380,7 +404,9 @@ type StateMismatchError struct {
 }
 
 // unrecordedSuffix ends the marker file, in the generations directory, of a
-// named instance whose last exit could not be recorded.
+// named instance that is running, or whose last exit could not be recorded:
+// spawn writes it before the state is handed to swtpm and endRun removes it
+// once the exit is recorded, so it survives a Manager that died first.
 const unrecordedSuffix = ".unrecorded"
 
 // markUnrecorded records that the last exit of the named instance id was
@@ -419,6 +445,18 @@ func (m *Manager) unrecordedExit(id string) (bool, error) {
 	default:
 		return false, err
 	}
+}
+
+// clearUnrecorded removes, durably, the marker file of the named instance
+// id. Only endRun, after the exit is recorded, and a start that failed
+// before its state was handed over call it: the marker of an exit that was
+// not recorded is the operator's to remove.
+func (m *Manager) clearUnrecorded(id string) error {
+	dir := filepath.Join(m.cfg.StateDir, generationsDir)
+	if err := os.Remove(filepath.Join(dir, id+unrecordedSuffix)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return osRecordFS{}.SyncDir(dir)
 }
 
 // writeMarker creates the empty file name in dir, durably.

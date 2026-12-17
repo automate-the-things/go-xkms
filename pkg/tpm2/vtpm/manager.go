@@ -663,24 +663,34 @@ func (m *Manager) spawn(inst *instance) (*process, error) {
 	cmd.SysProcAttr = runAsAttr(inst.runAs)
 
 	if inst.name != "" {
+		// The run is marked in progress, durably, before its user can
+		// change the state: a Manager that dies before the exit is recorded
+		// leaves the mark, and the next start is refused as an unrecorded
+		// exit rather than trusting state nothing vouches for. endRun
+		// clears it once the exit is recorded. A start that cannot write
+		// it is refused.
+		if err := writeMarker(filepath.Join(m.cfg.StateDir, generationsDir), inst.tenant+unrecordedSuffix); err != nil {
+			return nil, &StartError{Tenant: inst.tenant, Err: errors.Join(&GenerationError{ID: inst.tenant, Op: "mark", Err: err},
+				keyRead.Close(), keyWrite.Close())}
+		}
 		// swtpm, running as the instance's user, reaches its state through
 		// this descriptor (stateFD), opened while the directory is parked.
 		stateDir, err := openStateDir(inst.stateDir)
 		if err != nil {
-			return nil, &StartError{Tenant: inst.tenant, Err: errors.Join(err, keyRead.Close(), keyWrite.Close())}
+			return nil, &StartError{Tenant: inst.tenant, Err: errors.Join(err, keyRead.Close(), keyWrite.Close(), m.clearUnrecorded(inst.tenant))}
 		}
 		defer func() { _ = stateDir.Close() }()
 		cmd.ExtraFiles = append(cmd.ExtraFiles, stateDir)
 		if err := m.handState(inst); err != nil {
-			return nil, &StartError{Tenant: inst.tenant, Err: errors.Join(err, keyRead.Close(), keyWrite.Close(), m.parkState(inst))}
+			return nil, &StartError{Tenant: inst.tenant, Err: errors.Join(err, keyRead.Close(), keyWrite.Close(), m.endRun(inst, recKey))}
 		}
 	}
 	if err := cmd.Start(); err != nil {
-		var parkErr error
+		var endErr error
 		if inst.name != "" {
-			parkErr = m.parkState(inst)
+			endErr = m.endRun(inst, recKey)
 		}
-		return nil, &StartError{Tenant: inst.tenant, Err: errors.Join(err, keyRead.Close(), keyWrite.Close(), parkErr)}
+		return nil, &StartError{Tenant: inst.tenant, Err: errors.Join(err, keyRead.Close(), keyWrite.Close(), endErr)}
 	}
 	// The child holds its own copy of the read end; the key is written and
 	// the write end closed so swtpm reads exactly the key and then EOF.
@@ -688,7 +698,7 @@ func (m *Manager) spawn(inst *instance) (*process, error) {
 	if err := errors.Join(writeErr, keyWrite.Close(), keyRead.Close()); err != nil {
 		err = errors.Join(err, cmd.Process.Kill(), waitIgnoringKill(cmd))
 		if inst.name != "" {
-			err = errors.Join(err, m.parkState(inst))
+			err = errors.Join(err, m.endRun(inst, recKey))
 		}
 		return nil, &StartError{Tenant: inst.tenant, Err: err}
 	}
@@ -711,17 +721,7 @@ func (m *Manager) spawn(inst *instance) (*process, error) {
 			return
 		}
 		defer clear(recKey)
-		err := m.parkState(inst)
-		if err == nil {
-			err = m.recordGeneration(inst, recKey)
-		} else {
-			err = &GenerationError{ID: inst.tenant, Op: "park", Err: err}
-		}
-		if err != nil {
-			proc.recordErr = err
-			m.markUnrecorded(inst.tenant)
-			m.logger.Error("vTPM generation not recorded", slog.String("tenant", inst.tenant), slog.Any("error", err))
-		}
+		proc.recordErr = m.endRun(inst, recKey)
 		close(proc.done)
 	}()
 	return proc, nil

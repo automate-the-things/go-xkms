@@ -453,11 +453,15 @@ inside its own container.
     file, synced, renamed, then the directory synced), authenticated by an HMAC-SHA256
     under a key derived from the instance's state key, which is sealed under
     `vtpm-state`. The instance ID stays held until that record is written,
-    and a start after a failed restart reports the failure. An exit whose
-    record could not be written leaves an `<id>.unrecorded` marker (kept in
-    memory if that write fails too), and every later start is refused with
-    `*StateMismatchError` (`Unrecorded`) until an operator resolves it.
-    `Close` waits for every stop in flight to release its instance. The
+    and a start after a failed restart reports the failure. Every start
+    durably writes an `<id>.unrecorded` marker before the state is handed
+    to swtpm, and refuses to start if it cannot. The marker is removed only
+    once the exit is recorded, so an exit whose record could not be written,
+    or a manager that died while the instance ran, leaves it (kept in memory
+    as well if it cannot be written again). Every later start is then
+    refused with `*StateMismatchError` (`Unrecorded`) until an operator
+    resolves it. `Close` waits for every stop in flight to release its
+    instance and reports that stop's failure. The
     digest
     refuses a link or other non-regular entry in the state directory and a
     state file over 16 MiB. Tenant vTPMs keep no record, so state written
