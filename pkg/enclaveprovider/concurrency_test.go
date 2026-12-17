@@ -148,10 +148,27 @@ func (s *gateSealer) Unseal(ctx context.Context, sealed *types.SealedData, opts 
 	return s.Sealer.Unseal(ctx, sealed, opts)
 }
 
-// queuedCallHonoursDeadline holds one call inside the sealer, then runs call
-// with a short deadline and requires it to return the deadline error while
-// still queued, without reaching the sealer.
-func queuedCallHonoursDeadline(t *testing.T, s *gateSealer, first func(), call func(context.Context) error, lead error) {
+// waitingCtx signals waiting the first time a caller asks for its Done
+// channel. In this package only sealBox.acquire does, while it waits for the
+// sealer slot, so the signal tells the test the caller is queued and its
+// context is still live.
+type waitingCtx struct {
+	context.Context
+	once    sync.Once
+	waiting chan struct{}
+}
+
+func (c *waitingCtx) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.waiting) })
+	return c.Context.Done()
+}
+
+// queuedCallHonoursContext holds one call inside the sealer, starts call with
+// a live context, waits until call is queued for the sealer slot, then
+// cancels the context and requires call to return the cancellation while
+// still queued, without reaching the sealer. The first call stays inside
+// the sealer until the assertions are done.
+func queuedCallHonoursContext(t *testing.T, s *gateSealer, first func(), call func(context.Context) error, lead error) {
 	t.Helper()
 	s.hold.Store(true)
 	done := make(chan struct{})
@@ -166,16 +183,30 @@ func queuedCallHonoursDeadline(t *testing.T, s *gateSealer, first func(), call f
 	}()
 	before := s.calls.Load()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	inner, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	ctx := &waitingCtx{Context: inner, waiting: make(chan struct{})}
 	errc := make(chan error, 1)
 	go func() { errc <- call(ctx) }()
 	select {
+	case <-ctx.waiting:
 	case err := <-errc:
-		require.ErrorIs(t, err, context.DeadlineExceeded)
+		t.Fatalf("call returned before it queued for the sealer: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("call never queued for the sealer slot")
+	}
+	select {
+	case err := <-errc:
+		t.Fatalf("queued call returned with a live context: %v", err)
+	default:
+	}
+	cancel()
+	select {
+	case err := <-errc:
+		require.ErrorIs(t, err, context.Canceled)
 		require.ErrorIs(t, err, lead)
 	case <-time.After(5 * time.Second):
-		t.Fatal("queued call did not return at its deadline")
+		t.Fatal("queued call did not return when its context ended")
 	}
 	require.Equal(t, before, s.calls.Load(), "queued call reached the sealer")
 }
@@ -186,7 +217,7 @@ func TestKeyProtector_Protect_QueuedCallHonoursContext(t *testing.T) {
 	p, err := NewKeyProtector(s, attrs)
 	require.NoError(t, err)
 	key := make([]byte, enclave.RootKeyBytes)
-	queuedCallHonoursDeadline(t, s,
+	queuedCallHonoursContext(t, s,
 		func() { _, _ = p.Protect(context.Background(), key) },
 		func(ctx context.Context) error { _, err := p.Protect(ctx, key); return err },
 		ErrProtectFailed)
@@ -200,7 +231,7 @@ func TestKeyProtector_Unprotect_QueuedCallHonoursContext(t *testing.T) {
 	key := make([]byte, enclave.RootKeyBytes)
 	blob, err := p.Protect(context.Background(), key)
 	require.NoError(t, err)
-	queuedCallHonoursDeadline(t, s,
+	queuedCallHonoursContext(t, s,
 		func() { _ = p.Unprotect(context.Background(), blob, make([]byte, enclave.RootKeyBytes)) },
 		func(ctx context.Context) error { return p.Unprotect(ctx, blob, make([]byte, enclave.RootKeyBytes)) },
 		ErrUnprotectFailed)
