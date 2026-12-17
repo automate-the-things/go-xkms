@@ -97,45 +97,101 @@ func persistKey(scope *keyScope, bound *types.KeyAttributes, handle tpm2.TPMHand
 // attestation key, a key of another curve) is never handed out as the key
 // attrs asked for.
 func (b *Backend) persistentPublicKey(attrs *types.KeyAttributes, handle tpm2.TPMHandle) (crypto.PublicKey, error) {
-	_, pub, err := b.tpm.ReadHandle(handle)
+	pubKey, _, _, err := b.persistentObject(attrs, handle)
+	return pubKey, err
+}
+
+// persistentObject is persistentPublicKey that also returns the object's
+// name and public area, for the callers that act on the object itself.
+func (b *Backend) persistentObject(attrs *types.KeyAttributes, handle tpm2.TPMHandle) (crypto.PublicKey, tpm2.TPM2BName, tpm2.TPMTPublic, error) {
+	var none tpm2.TPM2BName
+	name, pub, err := b.tpm.ReadHandle(handle)
 	if err != nil {
 		if pkgtpm2.IsMissingHandle(err) {
-			return nil, &errs.Detail{Err: ErrKeyNotFound, Detail: fmt.Sprintf("%s at 0x%08x", attrs.CN, uint32(handle))}
+			return nil, none, pub, &errs.Detail{Err: ErrKeyNotFound, Detail: fmt.Sprintf("%s at 0x%08x", attrs.CN, uint32(handle))}
 		}
-		return nil, &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("%s at 0x%08x: %v", attrs.CN, uint32(handle), err)}
+		return nil, none, pub, &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("%s at 0x%08x: %v", attrs.CN, uint32(handle), err)}
 	}
-	mismatch := func(why string) error {
-		return &errs.Detail{Err: ErrPersistentKeyMismatch, Detail: fmt.Sprintf("0x%08x: %s", uint32(handle), why)}
+	mismatch := func(why string) (crypto.PublicKey, tpm2.TPM2BName, tpm2.TPMTPublic, error) {
+		return nil, none, pub, &errs.Detail{Err: ErrPersistentKeyMismatch, Detail: fmt.Sprintf("0x%08x: %s", uint32(handle), why)}
 	}
 	if !pub.ObjectAttributes.SignEncrypt || pub.ObjectAttributes.Restricted || pub.ObjectAttributes.Decrypt {
-		return nil, mismatch("not an unrestricted signing key")
+		return mismatch("not an unrestricted signing key")
 	}
 	pubKey, err := b.tpm.ParsePublicKey(tpm2.Marshal(&pub))
 	if err != nil {
-		return nil, mismatch(err.Error())
+		return mismatch(err.Error())
 	}
 	switch key := pubKey.(type) {
 	case *rsa.PublicKey:
 		if attrs.KeyAlgorithm != x509.RSA {
-			return nil, mismatch("holds an RSA key")
+			return mismatch("holds an RSA key")
 		}
 		if attrs.RSAAttributes != nil && attrs.RSAAttributes.KeySize != 0 &&
 			key.N.BitLen() != attrs.RSAAttributes.KeySize {
-			return nil, mismatch(fmt.Sprintf("holds an RSA-%d key", key.N.BitLen()))
+			return mismatch(fmt.Sprintf("holds an RSA-%d key", key.N.BitLen()))
 		}
 	case *ecdsa.PublicKey:
 		if attrs.KeyAlgorithm != x509.ECDSA {
-			return nil, mismatch("holds an ECDSA key")
+			return mismatch("holds an ECDSA key")
 		}
 		want := elliptic.P256()
 		if attrs.ECCAttributes != nil && attrs.ECCAttributes.Curve != nil {
 			want = attrs.ECCAttributes.Curve
 		}
 		if key.Curve.Params().Name != want.Params().Name {
-			return nil, mismatch("holds a " + key.Curve.Params().Name + " key")
+			return mismatch("holds a " + key.Curve.Params().Name + " key")
 		}
 	default:
-		return nil, mismatch(fmt.Sprintf("holds a %T key", pubKey))
+		return mismatch(fmt.Sprintf("holds a %T key", pubKey))
 	}
-	return pubKey, nil
+	return pubKey, name, pub, nil
+}
+
+// persistentCustody answers KeyCustody for a key kept at a persistent handle
+// from the object at that handle; its blobs may be gone.
+func (b *Backend) persistentCustody(attrs *types.KeyAttributes, handle tpm2.TPMHandle) (types.KeyCustody, error) {
+	if err := refusePersistentTenant(attrs); err != nil {
+		return types.KeyCustodyUnknown, err
+	}
+	_, _, pub, err := b.persistentObject(attrs, handle)
+	if err != nil {
+		return types.KeyCustodyUnknown, err
+	}
+	return objectCustody(pub.ObjectAttributes, b.config != nil && b.config.UseSimulator), nil
+}
+
+// keyEvicter is the part of a TPM that can evict a persistent key; pkg/tpm2's
+// TPM2 implements it.
+type keyEvicter interface {
+	EvictPersistentKey(attrs *types.KeyAttributes, object tpm2.NamedHandle) error
+}
+
+// deletePersistentKey evicts the key kept at attrs' persistent handle and
+// deletes whatever blobs of it remain. The object is checked first: a handle
+// holding some other key is refused, never evicted.
+func (b *Backend) deletePersistentKey(attrs *types.KeyAttributes, handle tpm2.TPMHandle) error {
+	if err := refusePersistentTenant(attrs); err != nil {
+		return err
+	}
+	if attrs.Parent == nil {
+		attrs.Parent = b.srkAttrs
+	}
+	_, name, _, err := b.persistentObject(attrs, handle)
+	if err != nil {
+		return err
+	}
+	evicter, ok := b.tpm.(keyEvicter)
+	if !ok {
+		return &errs.Detail{Err: ErrUnsupportedOperation, Detail: "TPM cannot evict keys"}
+	}
+	if err := evicter.EvictPersistentKey(attrs, tpm2.NamedHandle{Handle: handle, Name: name}); err != nil {
+		return &errs.Wrapped{Msg: "tpm2: evict persistent key", Err: err}
+	}
+	if b.keyBackend != nil {
+		if err := b.keyBackend.Delete(attrs); err != nil && !errors.Is(err, store.ErrBlobNotFound) {
+			return &errs.Wrapped{Msg: "tpm2: delete blobs of evicted key", Err: err}
+		}
+	}
+	return nil
 }

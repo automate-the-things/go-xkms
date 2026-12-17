@@ -55,6 +55,9 @@ func (b *Backend) KeyCustody(ctx context.Context, attrs *types.KeyAttributes) (_
 	if b.closed {
 		return types.KeyCustodyUnknown, ErrNotInitialized
 	}
+	if handle := persistentHandle(attrs); handle != 0 {
+		return b.persistentCustody(attrs, handle)
+	}
 
 	scope, err := b.scope(ctx, attrs.TenantID)
 	if err != nil {

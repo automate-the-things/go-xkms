@@ -468,6 +468,9 @@ func (b *Backend) DeleteKey(ctx context.Context, attrs *types.KeyAttributes) (er
 	if err := b.refuseReserved(attrs); err != nil {
 		return err
 	}
+	if handle := persistentHandle(attrs); handle != 0 {
+		return b.deletePersistentKey(attrs, handle)
+	}
 
 	scope, err := b.scope(ctx, attrs.TenantID)
 	if err != nil {
