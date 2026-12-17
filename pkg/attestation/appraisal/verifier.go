@@ -895,11 +895,19 @@ func referenceValuesRecord(name string, signed []byte, manifest *refvalue.Manife
 const reasonComponentsUnsupported = "the CoRIM carries component measurements, which quote appraisal does not replay"
 
 // carriesComponents reports whether the manifest holds any component
-// measurement (a reference value whose environment carries an index).
+// measurement: a measurement keyed by a register (any key but a path) in a
+// reference value whose environment carries an index, as ComponentDigests
+// reads them. An indexed os environment whose measurements are all path
+// keys is a file policy, not a component (#3376).
 func carriesComponents(manifest *refvalue.Manifest) bool {
 	for _, rv := range manifest.ReferenceValues {
-		if rv.Environment.Index != nil {
-			return true
+		if rv.Environment.Index == nil {
+			continue
+		}
+		for _, meas := range rv.Measurements {
+			if meas.Key.Kind != refvalue.KeyKindPath {
+				return true
+			}
 		}
 	}
 	return false

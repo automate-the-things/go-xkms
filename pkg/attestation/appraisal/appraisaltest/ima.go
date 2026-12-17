@@ -116,8 +116,8 @@ func IMAList(entries ...IMAEntry) (list, pcr10 []byte) {
 // addFileEntries adds one reference value to c with a keyless measurement
 // per file and per folder, and returns their paths in order: Veraison's
 // builder has no text measurement key, so withPathKeys sets them on the
-// encoding.
-func addFileEntries(c *comid.Comid, files []FileDigest, folders []string) ([]string, error) {
+// encoding. index, when not nil, is the os environment's index.
+func addFileEntries(c *comid.Comid, files []FileDigest, folders []string, index *uint64) ([]string, error) {
 	if len(files) == 0 && len(folders) == 0 {
 		return nil, nil
 	}
@@ -144,6 +144,9 @@ func addFileEntries(c *comid.Comid, files []FileDigest, folders []string) ([]str
 	}
 	class := comid.NewClassOID("1.3.6.1.4.1.29377.200.1")
 	class.SetVendor("Example Vendor").SetModel("Example OS").SetLayer(refvalue.LayerOS)
+	if index != nil {
+		class.SetIndex(*index)
+	}
 	if c.AddReferenceValue(comid.ReferenceValue{Environment: comid.Environment{Class: class}, Measurements: *measurements}) == nil {
 		return nil, &FixtureError{Step: "file reference value"}
 	}

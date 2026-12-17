@@ -247,6 +247,19 @@ var folderValue = []byte("unknown files allowed")
 // folder in which files the document does not list are allowed (a path that
 // ends in "/", carrying no digest).
 func SignCoRIMFiles(digests []PCRDigest, files []FileDigest, folders []string, signer crypto.Signer, chain []*x509.Certificate) ([]byte, error) {
+	return signCoRIMFiles(digests, files, folders, nil, signer, chain)
+}
+
+// SignCoRIMIndexedFiles is SignCoRIMFiles with the os environment of the
+// file entries carrying index: an os environment told apart by its index,
+// whose measurements are path keys only, not component measurements.
+func SignCoRIMIndexedFiles(digests []PCRDigest, files []FileDigest, folders []string, index uint64, signer crypto.Signer, chain []*x509.Certificate) ([]byte, error) {
+	return signCoRIMFiles(digests, files, folders, &index, signer, chain)
+}
+
+// signCoRIMFiles signs the CoRIM of SignCoRIMFiles; osIndex, when not nil,
+// is the index of the file entries' os environment.
+func signCoRIMFiles(digests []PCRDigest, files []FileDigest, folders []string, osIndex *uint64, signer crypto.Signer, chain []*x509.Certificate) ([]byte, error) {
 	byIndex := make(map[uint32][]PCRDigest)
 	for _, d := range digests {
 		byIndex[d.Index] = append(byIndex[d.Index], d)
@@ -281,7 +294,7 @@ func SignCoRIMFiles(digests []PCRDigest, files []FileDigest, folders []string, s
 	if c == nil {
 		return nil, &FixtureError{Step: "comid"}
 	}
-	paths, err := addFileEntries(c, files, folders)
+	paths, err := addFileEntries(c, files, folders, osIndex)
 	if err != nil {
 		return nil, err
 	}
