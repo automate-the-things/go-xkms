@@ -1,0 +1,186 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package appraisaltest
+
+import (
+	"crypto"
+	"crypto/sha256"
+	"encoding/binary"
+	"strings"
+
+	"github.com/fxamacker/cbor/v2"
+	"github.com/veraison/corim/comid"
+)
+
+// imaTemplateDigestSize is the size of a list entry's template digest.
+const imaTemplateDigestSize = 20
+
+// IMAEntry is one entry of a test IMA measurement list, template ima-ng
+// with a SHA-256 file digest, extended into register 10.
+type IMAEntry struct {
+	Path   string
+	Digest []byte
+	// Violation writes the entry the kernel writes for a file it could not
+	// measure: zero template digest, zero file digest.
+	Violation bool
+}
+
+// IMAFile is the entry for a file of the given content.
+func IMAFile(path string, content []byte) IMAEntry {
+	sum := sha256.Sum256(content)
+	return IMAEntry{Path: path, Digest: sum[:]}
+}
+
+// IMABootAggregate is the list's first entry: the SHA-256 over registers 0
+// to 9 of the SHA-256 bank, as the kernel computes it for a non-SHA-1 bank.
+func IMABootAggregate(pcrs map[uint32][]byte) IMAEntry {
+	h := sha256.New()
+	for idx := range uint32(10) {
+		h.Write(pcrs[idx])
+	}
+	return IMAEntry{Path: "boot_aggregate", Digest: h.Sum(nil)}
+}
+
+// FileFor is the signed SHA-256 file entry for a file of the given content.
+func FileFor(path string, content []byte) FileDigest {
+	sum := sha256.Sum256(content)
+	return FileDigest{Path: path, Hash: crypto.SHA256, Value: sum[:]}
+}
+
+// imaField is one length-prefixed template field.
+func imaField(data []byte) []byte {
+	return append(binary.LittleEndian.AppendUint32(nil, uint32(len(data))), data...)
+}
+
+// IMAList encodes entries as the kernel's binary measurement list and
+// returns it with the SHA-256 value of register 10 after them.
+func IMAList(entries ...IMAEntry) (list, pcr10 []byte) {
+	pcr10 = make([]byte, sha256.Size)
+	for _, e := range entries {
+		digest := e.Digest
+		if e.Violation {
+			digest = make([]byte, sha256.Size)
+		}
+		data := imaField(append([]byte("sha256:\x00"), digest...))
+		data = append(data, imaField(append([]byte(e.Path), 0))...)
+
+		// The list's 20-byte template digest is SHA-1 in the kernel's list;
+		// the Verifier reads only whether it is zero (a violation), so the
+		// fixture writes the first 20 bytes of the SHA-256 digest.
+		template := make([]byte, imaTemplateDigestSize)
+		extend := make([]byte, sha256.Size)
+		for i := range extend {
+			extend[i] = 0xFF
+		}
+		if !e.Violation {
+			sum := sha256.Sum256(data)
+			copy(template, sum[:])
+			extend = sum[:]
+		}
+		pcr10 = ExtendSHA256(pcr10, extend)
+
+		list = binary.LittleEndian.AppendUint32(list, 10)
+		list = append(list, template...)
+		list = append(list, imaField([]byte("ima-ng"))...)
+		list = append(list, imaField(data)...)
+	}
+	return list, pcr10
+}
+
+// addFileEntries adds one reference value to c with a keyless measurement
+// per file and per folder, and returns their paths in order: Veraison's
+// builder has no text measurement key, so withPathKeys sets them on the
+// encoding.
+func addFileEntries(c *comid.Comid, files []FileDigest, folders []string) ([]string, error) {
+	if len(files) == 0 && len(folders) == 0 {
+		return nil, nil
+	}
+	measurements := comid.NewMeasurements()
+	var paths []string
+	for _, f := range files {
+		alg, ok := swidHashAlgs[f.Hash]
+		if !ok {
+			return nil, &FixtureError{Step: "file digest " + f.Hash.String()}
+		}
+		m := &comid.Measurement{}
+		m.AddDigest(alg, f.Value)
+		measurements.AddMeasurement(m)
+		paths = append(paths, f.Path)
+	}
+	for _, folder := range folders {
+		if !strings.HasSuffix(folder, "/") {
+			return nil, &FixtureError{Step: "folder " + folder + " does not end in /"}
+		}
+		m := &comid.Measurement{}
+		m.SetRawValueBytes(folderValue, nil)
+		measurements.AddMeasurement(m)
+		paths = append(paths, folder)
+	}
+	class := comid.NewClassOID("1.3.6.1.4.1.29377.200.1")
+	class.SetVendor("Example Vendor").SetModel("Example OS")
+	if c.AddReferenceValue(comid.ReferenceValue{Environment: comid.Environment{Class: class}, Measurements: *measurements}) == nil {
+		return nil, &FixtureError{Step: "file reference value"}
+	}
+	return paths, nil
+}
+
+// withPathKeys sets the key of each keyless measurement of a CoMID, in
+// order, to the next path: the CoRIM text measurement key.
+func withPathKeys(body []byte, paths []string) ([]byte, error) {
+	var m map[any]any
+	if err := cbor.Unmarshal(body, &m); err != nil {
+		return nil, &FixtureError{Step: "comid decode", Cause: err}
+	}
+	triples, ok := m[uint64(4)].(map[any]any)
+	if !ok {
+		return nil, &FixtureError{Step: "comid has no triples"}
+	}
+	rvs, ok := triples[uint64(0)].([]any)
+	if !ok {
+		return nil, &FixtureError{Step: "comid has no reference values"}
+	}
+	next := 0
+	for _, rv := range rvs {
+		triple, ok := rv.([]any)
+		if !ok || len(triple) != 2 {
+			return nil, &FixtureError{Step: "reference value triple"}
+		}
+		ms, ok := triple[1].([]any)
+		if !ok {
+			return nil, &FixtureError{Step: "reference value measurements"}
+		}
+		for _, meas := range ms {
+			mm, ok := meas.(map[any]any)
+			if !ok {
+				return nil, &FixtureError{Step: "measurement"}
+			}
+			if _, keyed := mm[uint64(0)]; keyed {
+				continue
+			}
+			if next == len(paths) {
+				return nil, &FixtureError{Step: "more keyless measurements than paths"}
+			}
+			mm[uint64(0)] = paths[next]
+			next++
+		}
+	}
+	if next != len(paths) {
+		return nil, &FixtureError{Step: "fewer keyless measurements than paths"}
+	}
+	out, err := cbor.Marshal(m)
+	if err != nil {
+		return nil, &FixtureError{Step: "comid encode", Cause: err}
+	}
+	return out, nil
+}

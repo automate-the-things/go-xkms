@@ -57,6 +57,10 @@ func fileReferenceValue(t *testing.T, index *uint64, files ...testFile) comid.Re
 		for _, d := range f.digests {
 			m.AddDigest(d.HashAlgID, d.HashValue)
 		}
+		if len(f.digests) == 0 {
+			// A folder: a CoRIM measurement needs a value.
+			m.SetRawValueBytes([]byte("unknown files allowed"), nil)
+		}
 		measurements.AddMeasurement(m)
 	}
 	return comid.ReferenceValue{Environment: comid.Environment{Class: class}, Measurements: *measurements}
@@ -249,5 +253,49 @@ func TestFiles_NotReadAsRegisters(t *testing.T) {
 	files, err := pcrManifest.Files()
 	if err != nil || len(files) != 0 {
 		t.Fatalf("Files of a register manifest = %v, %v; want none", files, err)
+	}
+}
+
+func TestFiles_Folders(t *testing.T) {
+	bash := sha256File("/usr/bin/bash")
+	data := testFile{path: "/var/lib/data/"}
+	cache := testFile{path: "/var/cache/"}
+	m := signFiles(t, []string{bash.path, data.path, cache.path},
+		fileReferenceValue(t, nil, bash, data),
+		fileReferenceValue(t, nil, cache))
+
+	files, err := m.Files()
+	if err != nil {
+		t.Fatalf("Files: %v", err)
+	}
+	if len(files) != 1 || files[bash.path].Path != bash.path {
+		t.Fatalf("Files = %v, want only %s", files, bash.path)
+	}
+	folders, err := m.Folders()
+	if err != nil {
+		t.Fatalf("Folders: %v", err)
+	}
+	if len(folders) != 2 || folders[0] != "/var/cache/" || folders[1] != "/var/lib/data/" {
+		t.Fatalf("Folders = %q, want [/var/cache/ /var/lib/data/]", folders)
+	}
+
+	for name, tc := range map[string][]testFile{
+		"folder with a digest": {sha256File("/var/lib/data/")},
+		"folder twice":         {data, data},
+		"relative folder":      {{path: "var/lib/"}},
+		"file without digest":  {{path: "/usr/bin/ls"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			paths := make([]string, len(tc))
+			for i, f := range tc {
+				paths[i] = f.path
+			}
+			m := signFiles(t, paths, fileReferenceValue(t, nil, tc...))
+			_, filesErr := m.Files()
+			_, foldersErr := m.Folders()
+			if !errors.Is(filesErr, ErrFileEntry) && !errors.Is(foldersErr, ErrFileEntry) {
+				t.Fatalf("Files err = %v, Folders err = %v, want ErrFileEntry", filesErr, foldersErr)
+			}
+		})
 	}
 }

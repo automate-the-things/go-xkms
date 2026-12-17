@@ -21,6 +21,7 @@
 package appraisaltest
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -227,6 +228,25 @@ var swidHashAlgs = map[crypto.Hash]uint64{
 // SignCoRIMDigests is SignCoRIM over digests in any mix of PCR banks: one
 // measurement per PCR, carrying every digest given for it.
 func SignCoRIMDigests(digests []PCRDigest, signer crypto.Signer, chain []*x509.Certificate) ([]byte, error) {
+	return SignCoRIMFiles(digests, nil, nil, signer, chain)
+}
+
+// FileDigest is the expected digest of one file, in the algorithm Hash.
+type FileDigest struct {
+	Path  string
+	Hash  crypto.Hash
+	Value []byte
+}
+
+// folderValue is the raw value a folder entry carries: a CoRIM measurement
+// needs a value, and the Verifier does not read this one.
+var folderValue = []byte("unknown files allowed")
+
+// SignCoRIMFiles is SignCoRIMDigests with file entries: one measurement per
+// file, keyed by its path (the CoRIM text measurement key), and one per
+// folder in which files the document does not list are allowed (a path that
+// ends in "/", carrying no digest).
+func SignCoRIMFiles(digests []PCRDigest, files []FileDigest, folders []string, signer crypto.Signer, chain []*x509.Certificate) ([]byte, error) {
 	byIndex := make(map[uint32][]PCRDigest)
 	for _, d := range digests {
 		byIndex[d.Index] = append(byIndex[d.Index], d)
@@ -261,10 +281,29 @@ func SignCoRIMDigests(digests []PCRDigest, signer crypto.Signer, chain []*x509.C
 	if c == nil {
 		return nil, &FixtureError{Step: "comid"}
 	}
+	paths, err := addFileEntries(c, files, folders)
+	if err != nil {
+		return nil, err
+	}
 	if err := c.Valid(); err != nil {
 		return nil, &FixtureError{Step: "comid", Cause: err}
 	}
-	unsigned := corim.NewUnsignedCorim().SetID("corim-" + strconv.FormatInt(serial.Add(1), 10)).AddComid(*c).AddProfile("tag:example.com,2026:tpm-pcr")
+	unsigned := corim.NewUnsignedCorim().SetID("corim-" + strconv.FormatInt(serial.Add(1), 10))
+	if len(paths) == 0 {
+		unsigned = unsigned.AddComid(*c)
+	} else {
+		body, err := c.ToCBOR()
+		if err != nil {
+			return nil, &FixtureError{Step: "comid cbor", Cause: err}
+		}
+		if body, err = withPathKeys(body, paths); err != nil {
+			return nil, err
+		}
+		unsigned.Tags = append(unsigned.Tags, corim.Tag(append(bytes.Clone(corim.ComidTag), body...)))
+	}
+	if unsigned != nil {
+		unsigned = unsigned.AddProfile("tag:example.com,2026:tpm-pcr")
+	}
 	if unsigned == nil {
 		return nil, &FixtureError{Step: "unsigned corim"}
 	}
