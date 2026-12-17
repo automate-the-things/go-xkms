@@ -32,6 +32,7 @@ import (
 	"github.com/google/go-tpm/tpm2"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/internal/akchain"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
@@ -72,12 +73,34 @@ const (
 	EndorsementEKRoot EndorsementKind = "ek-root"
 )
 
-// endorsementKinds is the closed set of kinds.
+// endorsementKinds is the set of kinds an Appraiser without a format
+// registry takes. With one (WithFormats), ak-root and ek-root come from the
+// registry's entries instead, as the trust-root purposes of the formats that
+// name them.
 var endorsementKinds = map[EndorsementKind]bool{
 	EndorsementReferenceSigner: true,
 	EndorsementAKRoot:          true,
 	EndorsementAndroidRoot:     true,
 	EndorsementEKRoot:          true,
+}
+
+// fixedEndorsementKinds are the kinds no registered evidence format names:
+// reference-signer anchors reference values, not evidence, and android-root
+// anchors the Android key attestation the Appraiser checks itself. Their
+// stored records keep working whatever the registry holds.
+var fixedEndorsementKinds = []EndorsementKind{EndorsementReferenceSigner, EndorsementAndroidRoot}
+
+// kindsOf returns the endorsement kinds formats' entries name, with the
+// fixed ones.
+func kindsOf(formats *format.Registry) map[EndorsementKind]bool {
+	kinds := make(map[EndorsementKind]bool, len(fixedEndorsementKinds))
+	for _, kind := range fixedEndorsementKinds {
+		kinds[kind] = true
+	}
+	for _, purpose := range formats.RootPurposes() {
+		kinds[EndorsementKind(purpose)] = true
+	}
+	return kinds
 }
 
 // certificateOnlyKinds are the endorsement kinds that anchor a certificate
@@ -365,6 +388,20 @@ type Appraiser struct {
 	// issuer signs the per-layer results of each appraisal; nil issues
 	// none.
 	issuer ResultIssuer
+	// kinds are the endorsement kinds PutEndorsement takes; nil takes
+	// endorsementKinds.
+	kinds map[EndorsementKind]bool
+}
+
+// WithFormats takes the endorsement kinds from the attestation format
+// registry: the trust-root purposes its entries name, with reference-signer
+// and android-root.
+func WithFormats(formats *format.Registry) Option {
+	return func(a *Appraiser) {
+		if formats != nil {
+			a.kinds = kindsOf(formats)
+		}
+	}
 }
 
 // WithResultIssuer makes the Appraiser issue signed per-layer attestation
@@ -428,7 +465,11 @@ func (a *Appraiser) PutEndorsement(ctx context.Context, tenant string, req *PutE
 	if err := ValidateName(req.Name); err != nil {
 		return nil, err
 	}
-	certPEM, keyPEM, err := canonicalEndorsement(req)
+	kinds := a.kinds
+	if kinds == nil {
+		kinds = endorsementKinds
+	}
+	certPEM, keyPEM, err := canonicalEndorsementOf(kinds, req)
 	if err != nil {
 		return nil, err
 	}
@@ -456,8 +497,19 @@ func validateEndorsement(req *PutEndorsementRequest) error {
 // never the caller's bytes. Input with any PEM block beyond the one
 // certificate or key is refused, so no other material is ever stored.
 func canonicalEndorsement(req *PutEndorsementRequest) (certPEM, keyPEM []byte, err error) {
-	if !endorsementKinds[req.Kind] {
-		return nil, nil, &EndorsementInvalidError{Reason: "kind must be reference-signer, ak-root, android-root or ek-root"}
+	return canonicalEndorsementOf(endorsementKinds, req)
+}
+
+// canonicalEndorsementOf is canonicalEndorsement taking the kinds in kinds.
+// A kind outside them is refused by its name.
+func canonicalEndorsementOf(kinds map[EndorsementKind]bool, req *PutEndorsementRequest) (certPEM, keyPEM []byte, err error) {
+	if !kinds[req.Kind] {
+		names := make([]string, 0, len(kinds))
+		for kind := range kinds {
+			names = append(names, string(kind))
+		}
+		sort.Strings(names)
+		return nil, nil, &EndorsementInvalidError{Reason: fmt.Sprintf("kind %q is not one of %s", string(req.Kind), strings.Join(names, ", "))}
 	}
 	hasCert, hasKey := len(req.CertificatePEM) > 0, len(req.PublicKeyPEM) > 0
 	if hasCert == hasKey {
