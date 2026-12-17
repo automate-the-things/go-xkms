@@ -2354,16 +2354,34 @@ func (ca *CA) signCSR(ctx context.Context, csrPEM []byte, opts *SignOptions, req
 }
 
 // refuseAKProfile returns ErrAKProfileRefused when name selects the tcg-ak or
-// tcg-iak profile. Generic issuance takes a public key without proof that it
-// is resident in a TPM, so attestation key certificates are issued only by
+// tcg-iak profile, by its name or by a registry key resolving to either.
+// Generic issuance takes a public key without proof that it is resident in a
+// TPM, so attestation key certificates are issued only by
 // device enrollment, which loads those profiles itself and never reaches the
 // generic paths (owner ruling 2026, #3013).
-func refuseAKProfile(name string) error {
-	switch strings.ToLower(strings.TrimSpace(name)) {
-	case ProfileNameTCGAttestationKey, ProfileNameTCGInitialAK:
+func (ca *CA) refuseAKProfile(name string) error {
+	if isAKProfileName(name) {
+		return ErrAKProfileRefused
+	}
+	// A registry key is independent of the provider's Name(): an alias for a
+	// built-in AK provider would otherwise apply it through generic issuance.
+	if strings.TrimSpace(name) == "" {
+		return nil
+	}
+	if provider, err := ca.Profiles().Get(name); err == nil && provider != nil && isAKProfileName(provider.Name()) {
 		return ErrAKProfileRefused
 	}
 	return nil
+}
+
+// isAKProfileName reports whether name is the tcg-ak or tcg-iak profile name,
+// whatever the case or surrounding space.
+func isAKProfileName(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case ProfileNameTCGAttestationKey, ProfileNameTCGInitialAK:
+		return true
+	}
+	return false
 }
 
 // signVerifiedCSR issues a certificate for a certificate request whose key
@@ -2377,7 +2395,7 @@ func (ca *CA) signVerifiedCSR(ctx context.Context, csr *x509.CertificateRequest,
 		return nil, err
 	}
 	if opts != nil {
-		if err := refuseAKProfile(opts.Profile); err != nil {
+		if err := ca.refuseAKProfile(opts.Profile); err != nil {
 			return nil, err
 		}
 	}
@@ -2456,6 +2474,9 @@ func (ca *CA) signVerifiedCSR(ctx context.Context, csr *x509.CertificateRequest,
 		resolved, err := ca.Profiles().Get(opts.Profile)
 		if err != nil {
 			return nil, err
+		}
+		if isAKProfileName(resolved.Name()) {
+			return nil, ErrAKProfileRefused
 		}
 		profile = resolved
 		keyUsage = profile.KeyUsage()
@@ -2853,7 +2874,7 @@ func (ca *CA) IssueCertificateWithProfile(ctx context.Context, request *Certific
 	if !ca.initialized.Load() {
 		return nil, ErrNotInitialized
 	}
-	if err := refuseAKProfile(profile); err != nil {
+	if err := ca.refuseAKProfile(profile); err != nil {
 		return nil, err
 	}
 
