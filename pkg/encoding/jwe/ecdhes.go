@@ -128,6 +128,25 @@ func newGCM(cek []byte) (cipher.AEAD, error) {
 // encryptECDHES encrypts plaintext to a compact JWE for an ECDH-ES family
 // algorithm with AES-GCM content encryption. header carries extra protected
 // header parameters (kid among them); alg, enc and epk are always set here.
+// headerPartyInfo returns the decoded value of the agreement-party member
+// name ("apu" or "apv") of a header to be issued, nil when it is absent. The
+// value must be a base64url string (RFC 7518 §4.6.1.2, §4.6.1.3).
+func headerPartyInfo(header map[string]interface{}, name string) ([]byte, error) {
+	v, ok := header[name]
+	if !ok {
+		return nil, nil
+	}
+	str, ok := v.(string)
+	if !ok {
+		return nil, &errs.Message{Msg: fmt.Sprintf("%s header must be a base64url string, got %T", name, v)}
+	}
+	decoded, err := base64.RawURLEncoding.DecodeString(str)
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: fmt.Sprintf("invalid %s header", name), Err: err}
+	}
+	return decoded, nil
+}
+
 func encryptECDHES(pub *ecdsa.PublicKey, alg jose.KeyAlgorithm, enc jose.ContentEncryption, header map[string]interface{}, plaintext []byte) (string, error) {
 	kwSize, _ := ecdhesKeyWrapSize(alg)
 	cekSize, _ := gcmKeySize(enc)
@@ -144,16 +163,24 @@ func encryptECDHES(pub *ecdsa.PublicKey, alg jose.KeyAlgorithm, enc jose.Content
 	if err != nil {
 		return "", &errs.Wrapped{Msg: "failed to convert ephemeral key", Err: err}
 	}
+	apu, err := headerPartyInfo(header, "apu")
+	if err != nil {
+		return "", err
+	}
+	apv, err := headerPartyInfo(header, "apv")
+	if err != nil {
+		return "", err
+	}
 
 	var cek, encryptedKey []byte
 	if alg == jose.ECDH_ES {
-		cek, err = deriveECDHES(string(enc), ephemeralECDH, recipient, nil, nil, cekSize)
+		cek, err = deriveECDHES(string(enc), ephemeralECDH, recipient, apu, apv, cekSize)
 		if err != nil {
 			return "", err
 		}
 	} else {
 		var kek []byte
-		if kek, err = deriveECDHES(string(alg), ephemeralECDH, recipient, nil, nil, kwSize); err != nil {
+		if kek, err = deriveECDHES(string(alg), ephemeralECDH, recipient, apu, apv, kwSize); err != nil {
 			return "", err
 		}
 		cek = make([]byte, cekSize)
