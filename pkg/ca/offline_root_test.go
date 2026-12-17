@@ -50,6 +50,12 @@ type offlineRoot struct {
 
 func newOfflineRoot(t *testing.T, cn string) *offlineRoot {
 	t.Helper()
+	return newEditedOfflineRoot(t, cn, nil)
+}
+
+// newEditedOfflineRoot is newOfflineRoot after edit adjusts the template.
+func newEditedOfflineRoot(t *testing.T, cn string, edit func(*x509.Certificate)) *offlineRoot {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	template := &x509.Certificate{
@@ -61,6 +67,9 @@ func newOfflineRoot(t *testing.T, cn string) *offlineRoot {
 		BasicConstraintsValid: true,
 		MaxPathLen:            1,
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+	}
+	if edit != nil {
+		edit(template)
 	}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
 	require.NoError(t, err)
@@ -271,6 +280,12 @@ func TestOfflineRoot_ImportRefusals(t *testing.T) {
 		{"path length too long", func(f *offlineRootFixture, csr []byte) []byte {
 			return f.root.sign(t, csr, func(c *x509.Certificate) { c.MaxPathLen, c.MaxPathLenZero = 2, false })
 		}},
+		{"path length absent where 0 is configured", func(f *offlineRootFixture, csr []byte) []byte {
+			return f.root.sign(t, csr, func(c *x509.Certificate) { c.MaxPathLen, c.MaxPathLenZero = -1, false })
+		}},
+		{"no CRL signing", func(f *offlineRootFixture, csr []byte) []byte {
+			return f.root.sign(t, csr, func(c *x509.Certificate) { c.KeyUsage = x509.KeyUsageCertSign })
+		}},
 		{"expired", func(f *offlineRootFixture, csr []byte) []byte {
 			return f.root.sign(t, csr, func(c *x509.Certificate) {
 				c.NotBefore, c.NotAfter = time.Now().AddDate(-2, 0, 0), time.Now().AddDate(-1, 0, 0)
@@ -328,6 +343,13 @@ func TestOfflineRoot_EndorsementIntermediate(t *testing.T) {
 	}))
 	require.ErrorIs(t, err, ErrIssuedCARefused)
 	require.ErrorIs(t, err, ErrEndorsementIssuerInvalid)
+	_, err = ca.ImportIssuedCA(ctx, f.root.sign(t, requests[offlineEKCN], func(c *x509.Certificate) {
+		c.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
+	}))
+	require.ErrorIs(t, err, ErrIssuedCARefused, "an EK intermediate may serve EK certificates only")
+	require.ErrorIs(t, err, ErrEndorsementIssuerInvalid)
+	_, err = f.stores.certs.GetCertificate(offlineEKCN)
+	require.Error(t, err, "a refused certificate is never stored")
 
 	_, err = ca.ImportIssuedCA(ctx, f.root.sign(t, requests[offlineEKCN], nil))
 	require.NoError(t, err)
@@ -339,6 +361,62 @@ func TestOfflineRoot_EndorsementIntermediate(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, offlineEKCN, endorsement.Subject.CommonName)
 	require.NoError(t, endorsement.CheckSignatureFrom(f.root.cert))
+}
+
+
+// The path length of every issuer is checked against the configured
+// hierarchy: an issuer with a CA configured below it needs a path length
+// of at least 1, an absent constraint is unlimited (never read as 0), and a
+// certificate without a subject key identifier is refused.
+func TestOfflineRoot_IssuerChecksFollowTheHierarchy(t *testing.T) {
+	ctx := context.Background()
+	assert.Equal(t, map[string]int{"root": 2, "policy": 1},
+		issuerDepths(map[string]string{"policy": "root", "issuing": "policy", "ek": "root"}))
+
+	f := newOfflineRootFixture(t)
+	ca, requests := f.initWaiting(t)
+	csr := requests[offlineIssuingCN]
+	pub := csrPublicKey(t, csr)
+	identity := ca.identityByCN(offlineIssuingCN)
+	parse := func(data []byte) *x509.Certificate {
+		block, _ := pem.Decode(data)
+		require.NotNil(t, block)
+		cert, err := x509.ParseCertificate(block.Bytes)
+		require.NoError(t, err)
+		return cert
+	}
+
+	zero := parse(f.root.sign(t, csr, nil))
+	require.NoError(t, checkIssuedCA(identity, 0, f.root.cert, zero, pub))
+	err := checkIssuedCA(identity, 1, f.root.cert, zero, pub)
+	require.ErrorIs(t, err, ErrIssuedCARefused, "path length 0 leaves no room for a CA below")
+	assert.Contains(t, err.Error(), "shorter")
+
+	unbounded := *identity
+	unbounded.MaxPathLength, unbounded.MaxPathLengthZero = 0, false
+	absent := parse(f.root.sign(t, csr, func(c *x509.Certificate) { c.MaxPathLen, c.MaxPathLenZero = -1, false }))
+	require.NoError(t, checkIssuedCA(&unbounded, 1, f.root.cert, absent, pub), "absent is unlimited, not 0")
+	require.ErrorIs(t, checkIssuedCA(&unbounded, 1, f.root.cert, zero, pub), ErrIssuedCARefused, "a stated 0 is 0")
+
+	noSKI := *zero
+	noSKI.SubjectKeyId = nil
+	err = checkIssuedCA(identity, 0, f.root.cert, &noSKI, pub)
+	require.ErrorIs(t, err, ErrIssuedCARefused)
+	assert.Contains(t, err.Error(), "subject key identifier")
+	require.ErrorIs(t, ca.Load(ctx), ErrAwaitingIssuedCA, "checking stores nothing")
+	assert.ElementsMatch(t, []string{offlineIssuingCN, offlineEKCN}, awaitingIssued(t, ca))
+}
+
+// A root certificate whose stated path length 0 leaves no room for the
+// children configured below it is refused before anything is stored.
+func TestOfflineRoot_RootPathLengthTooShort(t *testing.T) {
+	f := newOfflineRootFixture(t)
+	f.root = newEditedOfflineRoot(t, offlineRootCN, func(c *x509.Certificate) { c.MaxPathLen, c.MaxPathLenZero = 0, true })
+	f.config = offlineRootConfig(f.root.file)
+	err := f.newCA(t).Init(context.Background())
+	require.ErrorIs(t, err, ErrOfflineRootCertificate)
+	_, err = f.stores.certs.GetCertificate(offlineRootCN)
+	require.Error(t, err, "a refused root is never stored")
 }
 
 func TestOfflineRoot_ConfigValidation(t *testing.T) {
