@@ -1699,6 +1699,7 @@ func (t *Transport) ListPIVSlots(ctx context.Context, req *transport.ListPIVSlot
 			Name:        s.Name,
 			Description: s.Description,
 			HasCert:     s.HasCert,
+			HasKey:      s.HasKey,
 			Subject:     s.Subject,
 			Algorithm:   s.Algorithm,
 			KeySize:     int(s.KeySize),
