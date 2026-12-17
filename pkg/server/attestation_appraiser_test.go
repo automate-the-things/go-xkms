@@ -322,6 +322,86 @@ func TestServer_ResultKeyDisabledBeforeStartupFailsClosed(t *testing.T) {
 	assert.Equal(t, keypolicy.StatusDisabled, unavailable.Status)
 }
 
+
+// restartWithResultKey starts a server, lets prepare change the results key
+// verifier-results it generates, shuts the server down and starts a fresh
+// Server.New over the same persisted state with that key configured as the
+// results key: the startup probe then resolves the key against the stored
+// key-policy and key-version records, not a test-time rewiring.
+func restartWithResultKey(t *testing.T, prepare func(ctx context.Context, svc *xkms.XKMSService)) (*Server, error) {
+	t.Helper()
+	cfg := createMinimalConfig(t)
+	cfg.CA = testFirstBootCAConfig()
+	srv, err := New(cfg)
+	require.NoError(t, err)
+	svc := srv.XKMSService()
+	require.NotNil(t, svc)
+	ctx := context.Background()
+	_, err = svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
+		KeyID: "verifier-results", Backend: "software", KeyType: "signing", Algorithm: "ecdsa", Curve: "P-256",
+	})
+	require.NoError(t, err)
+	prepare(ctx, svc)
+	require.NoError(t, srv.Shutdown())
+
+	cfg.Attestation = &config.AttestationConfig{Results: &config.AttestationResultsConfig{
+		Issuer: "xkms-verifier", Backend: "software", KeyID: "verifier-results",
+		SignatureAlgorithm: string(types.SigECDSAWithSHA256),
+	}}
+	restarted, err := New(cfg)
+	if err == nil {
+		t.Cleanup(func() { require.NoError(t, restarted.Shutdown()) })
+	}
+	return restarted, err
+}
+
+// TestNew_RestartWithDisabledResultKeyFailsClosed (#3233): a results key
+// disabled before a restart stops the fresh Server.New: the startup probe
+// reads the persisted key policy.
+func TestNew_RestartWithDisabledResultKeyFailsClosed(t *testing.T) {
+	srv, err := restartWithResultKey(t, func(ctx context.Context, svc *xkms.XKMSService) {
+		_, err := svc.UpdateKeyStatus(ctx, &transport.UpdateKeyStatusRequest{
+			Backend: "software", KeyID: "verifier-results", Status: transport.KeyStatusDisabled,
+		})
+		require.NoError(t, err)
+	})
+	require.Nil(t, srv)
+	require.ErrorIs(t, err, config.ErrAttestationResults)
+	var unavailable *keypolicy.KeyUnavailableError
+	require.ErrorAs(t, err, &unavailable)
+	assert.Equal(t, keypolicy.StatusDisabled, unavailable.Status)
+}
+
+// TestNew_RestartWithRotatedResultKeyStarts (#3233): a results key rotated
+// and its first version retired before a restart starts the fresh
+// Server.New and signs with the current version: the startup probe reads
+// the persisted key versions.
+func TestNew_RestartWithRotatedResultKeyStarts(t *testing.T) {
+	srv, err := restartWithResultKey(t, func(ctx context.Context, svc *xkms.XKMSService) {
+		_, err := svc.RotateKey(ctx, &transport.RotateKeyRequest{Backend: "software", KeyID: "verifier-results"})
+		require.NoError(t, err)
+		_, err = svc.RetireKeyVersion(ctx, &transport.KeyVersionRequest{
+			Backend: "software", KeyID: "verifier-results", Version: 1,
+		})
+		require.NoError(t, err)
+	})
+	require.NoError(t, err)
+	svc := srv.XKMSService()
+	require.NotNil(t, svc)
+	signer, err := resultKeyResolver(context.Background(), svc)("software", "verifier-results")
+	require.NoError(t, err)
+	iss, err := (&config.AttestationConfig{Results: &config.AttestationResultsConfig{
+		Issuer: "xkms-verifier", Backend: "software", KeyID: "verifier-results",
+		SignatureAlgorithm: string(types.SigECDSAWithSHA256),
+	}}).ResultIssuer(resultKeyResolver(context.Background(), svc))
+	require.NoError(t, err)
+	tokens, err := issueOneResult(iss)
+	require.NoError(t, err)
+	require.Len(t, tokens, 1)
+	_, err = results.Verify(tokens[0], signer.Public(), cryptoagility.Name(types.SigECDSAWithSHA256), time.Now())
+	require.NoError(t, err)
+}
+
 // TestServer_RepositoryCoRIMWithoutReleaseKey proves a repository-signed
 // CoRIM for a tenant without its release key is a stable failed-precondition
 // answer, not an internal error.

@@ -70,6 +70,20 @@ func (s *Server) buildAttestationAppraiser(svc *xkms.XKMSService) (*appraisal.Ap
 	// attestation.results, when set, names by reference the key store key
 	// the Verifier signs its per-layer attestation results with; a key it
 	// cannot resolve stops startup rather than failing every appraisal.
+	// The key-version and key-policy stores are wired into svc before the
+	// results key is resolved and probed: without them key admission skips
+	// the persisted policy and state, and resolution assumes version 1, so
+	// a restart would sign the probe with a disabled key or refuse a
+	// rotated key whose first version is retired. stores.Wire sets them
+	// again later in New; the setters are idempotent.
+	if svc != nil {
+		if s.keyVersions != nil {
+			svc.SetKeyVersionStore(s.keyVersions)
+		}
+		if s.keyPolicies != nil {
+			svc.SetKeyPolicyStore(s.keyPolicies)
+		}
+	}
 	var issuer appraisal.ResultIssuer
 	resultIssuer, err := s.config.Attestation.ResultIssuer(resultKeyResolver(context.Background(), svc))
 	if err != nil {
