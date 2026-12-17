@@ -269,7 +269,6 @@ func TestComponents_MissingEventIsNamed(t *testing.T) {
 	})
 }
 
-
 // A StartupLocality event after an extend of PCR 0 would let the quote vouch
 // only for the events after it: quote appraisal refuses the log as forged
 // before any stage claim is made, so the hidden event is never measured.
