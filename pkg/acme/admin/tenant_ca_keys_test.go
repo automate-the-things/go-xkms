@@ -209,3 +209,133 @@ func TestTenantCA_StoreFailureRefused(t *testing.T) {
 	_, err = bare.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "No Keys", KeyAlgorithm: "ECDSA"})
 	assert.ErrorIs(t, err, ErrTenantCAKeysNotConfigured)
 }
+
+
+// TestTenantCA_MissingKeyIsReplaced: a tenant whose record names CAs with no
+// key in the key service, as every tenant CA made before the keys lived in a
+// backend, can list and inspect its CAs and create them again; until it
+// does, it refuses to sign rather than sign under the global CA.
+func TestTenantCA_MissingKeyIsReplaced(t *testing.T) {
+	ctx := context.Background()
+	f := newTenantCARestartFixture(t)
+	const tenantID = "tenant-missing-keys"
+
+	svc, _ := f.lifetime(t)
+	_, err := svc.CreateTenant(ctx, CreateTenantRequest{ID: tenantID, Name: "Missing"})
+	require.NoError(t, err)
+	_, err = svc.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Old Root", KeyAlgorithm: "ECDSA"})
+	require.NoError(t, err)
+	oldInt, err := svc.CreateTenantIntermediateCA(ctx, tenantID, CreateTenantIntermediateCARequest{
+		CommonName: "Old Issuing", ParentType: "tenant", KeyAlgorithm: "ECDSA", SetAsDefault: true,
+	})
+	require.NoError(t, err)
+
+	// The keys and certificates are gone; the tenant record still names
+	// the root and the intermediate.
+	f.keyStorage, f.certStorage = storage.New(), storage.New()
+	svc2, keys2 := f.lifetime(t)
+
+	_, _, err = svc2.GetTenantSigningCA(ctx, tenantID)
+	assert.ErrorIs(t, err, ErrTenantCAKeyMissing, "a tenant with missing CA keys must not sign")
+
+	status, err := svc2.GetTenantCAStatus(ctx, tenantID)
+	require.NoError(t, err)
+	assert.Nil(t, status.RootCA)
+	assert.False(t, status.CanIssueCerts)
+	ints, err := svc2.ListTenantIntermediateCAs(ctx, tenantID)
+	require.NoError(t, err)
+	assert.Empty(t, ints)
+	assert.Error(t, svc2.SetTenantDefaultIntermediateCA(ctx, tenantID, oldInt.ID),
+		"an intermediate with no key cannot be the default")
+
+	// The CAs are created again and sign.
+	_, err = svc2.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "New Root", KeyAlgorithm: "ECDSA"})
+	require.NoError(t, err)
+	_, err = svc2.CreateTenantIntermediateCA(ctx, tenantID, CreateTenantIntermediateCARequest{
+		CommonName: "New Issuing", ParentType: "tenant", KeyAlgorithm: "ECDSA", SetAsDefault: true,
+	})
+	require.NoError(t, err)
+	signer, cert, err := svc2.GetTenantSigningCA(ctx, tenantID)
+	require.NoError(t, err)
+	assert.Equal(t, "New Issuing", cert.Subject.CommonName)
+	assertSignsFor(t, signer, cert)
+
+	// And in the next lifetime, the old intermediate is still skipped while
+	// the new CAs load.
+	svc3, _ := f.lifetime(t)
+	_, cert, err = svc3.GetTenantSigningCA(ctx, tenantID)
+	require.NoError(t, err)
+	assert.Equal(t, "New Issuing", cert.Subject.CommonName)
+	_, err = keys2.CASigner(ctx, tenantID, oldInt.ID)
+	assert.ErrorIs(t, err, kms.ErrKeyNotFound)
+}
+
+// unreadableCAKeys is a key service whose certificate reads fail.
+type unreadableCAKeys struct {
+	kms.TenantCAKeys
+}
+
+var errCertReadDown = errors.New("certificate read down")
+
+func (unreadableCAKeys) CACertificate(context.Context, string, string) (*x509.Certificate, error) {
+	return nil, errCertReadDown
+}
+
+// TestTenantCA_UnreadableKeyRefused: a key service that fails to read a CA,
+// as opposed to not holding it, refuses every tenant CA operation.
+func TestTenantCA_UnreadableKeyRefused(t *testing.T) {
+	ctx := context.Background()
+	f := newTenantCARestartFixture(t)
+	const tenantID = "tenant-unreadable"
+
+	svc, _ := f.lifetime(t)
+	_, err := svc.CreateTenant(ctx, CreateTenantRequest{ID: tenantID, Name: "Unreadable"})
+	require.NoError(t, err)
+	_, err = svc.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Root", KeyAlgorithm: "ECDSA"})
+	require.NoError(t, err)
+
+	svc2, keys2 := f.lifetime(t)
+	svc2.SetTenantCAKeys(unreadableCAKeys{TenantCAKeys: keys2})
+	_, _, err = svc2.GetTenantSigningCA(ctx, tenantID)
+	assert.ErrorIs(t, err, errCertReadDown)
+	_, err = svc2.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Again", KeyAlgorithm: "ECDSA"})
+	assert.ErrorIs(t, err, errCertReadDown)
+}
+
+
+// TestTenantCA_DeleteTenantRemovesKeys: deleting a tenant removes its root
+// and intermediate keys and certificates from the backend, so a tenant made
+// again under the same ID creates its root afresh.
+func TestTenantCA_DeleteTenantRemovesKeys(t *testing.T) {
+	ctx := context.Background()
+	f := newTenantCARestartFixture(t)
+	const tenantID = "tenant-deleted"
+
+	tenants := newFakeTenantServicer()
+	svc, _ := f.lifetime(t)
+	svc.SetTenantService(tenants)
+	_, err := svc.CreateTenant(ctx, CreateTenantRequest{ID: tenantID, Name: "Deleted"})
+	require.NoError(t, err)
+	_, err = svc.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Gone Root", KeyAlgorithm: "ECDSA"})
+	require.NoError(t, err)
+	intCA, err := svc.CreateTenantIntermediateCA(ctx, tenantID, CreateTenantIntermediateCARequest{
+		CommonName: "Gone Issuing", ParentType: "tenant", KeyAlgorithm: "ECDSA",
+	})
+	require.NoError(t, err)
+
+	// Deleted from a fresh lifetime, whose cache holds nothing yet.
+	svc2, keys2 := f.lifetime(t)
+	svc2.SetTenantService(tenants)
+	require.NoError(t, svc2.DeleteTenant(ctx, tenantID))
+	for _, caID := range []string{kms.TenantRootCAID, intCA.ID} {
+		_, err = keys2.CASigner(ctx, tenantID, caID)
+		assert.ErrorIs(t, err, kms.ErrKeyNotFound, "CA %s key outlived its tenant", caID)
+		_, err = keys2.CACertificate(ctx, tenantID, caID)
+		assert.ErrorIs(t, err, kms.ErrNotFound, "CA %s certificate outlived its tenant", caID)
+	}
+
+	_, err = svc2.CreateTenant(ctx, CreateTenantRequest{ID: tenantID, Name: "Again"})
+	require.NoError(t, err)
+	_, err = svc2.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Again Root", KeyAlgorithm: "ECDSA"})
+	require.NoError(t, err)
+}
