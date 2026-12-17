@@ -121,8 +121,13 @@ type tokenParts struct {
 	legacyPlatform  bool
 	noRealmProfile  bool
 	platformProfile string
-	// emptyRealmProfile sets the realm profile claim to an empty string.
+	// emptyRealmProfile sets the realm profile claim to an empty string;
+	// nullRealmProfile sets it to CBOR null.
 	emptyRealmProfile bool
+	nullRealmProfile  bool
+	// rawRAK carries the RAK as the raw uncompressed P-384 point the
+	// legacy realm token carries, not as a COSE_Key.
+	rawRAK bool
 	// lifecycle, when set, replaces the secured (0x3000) platform
 	// security lifecycle claim.
 	lifecycle *uint64
@@ -190,6 +195,13 @@ func sign1(t *testing.T, key *ecdsa.PrivateKey, payload any) []byte {
 func (p *tokenParts) build(t *testing.T) []byte {
 	t.Helper()
 	rakPub := coseKey(t, &p.rak.PublicKey)
+	if p.rawRAK {
+		raw, err := p.rak.PublicKey.Bytes()
+		if err != nil {
+			t.Fatal(err)
+		}
+		rakPub = raw
+	}
 	bindPub := rakPub
 	if p.bindKey != nil {
 		bindPub = coseKey(t, p.bindKey)
@@ -213,6 +225,9 @@ func (p *tokenParts) build(t *testing.T) []byte {
 	}
 	if p.emptyRealmProfile {
 		realm[claimProfile] = ""
+	}
+	if p.nullRealmProfile {
+		realm[claimProfile] = nil
 	}
 	platform := map[int]any{
 		claimProfile:                  ProfilePlatform,

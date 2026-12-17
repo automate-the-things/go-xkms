@@ -189,8 +189,10 @@ type collection struct {
 }
 
 type realmClaims struct {
-	// Profile is nil when the claim is absent, so a present empty
-	// profile is told from no profile.
+	// Profile is nil when the claim is absent or null, so a present empty
+	// profile is told from no profile. profilePresent records whether the
+	// map carries the claim's key at all, whatever its value: a null
+	// profile is present.
 	Profile                *string  `cbor:"265,keyasint"`
 	Challenge              []byte   `cbor:"10,keyasint"`
 	Personalization        []byte   `cbor:"44235,keyasint"`
@@ -199,6 +201,8 @@ type realmClaims struct {
 	InitialMeasurement     []byte   `cbor:"44238,keyasint"`
 	ExtensibleMeasurements [][]byte `cbor:"44239,keyasint"`
 	PublicKeyHashAlgorithm string   `cbor:"44240,keyasint"`
+
+	profilePresent bool
 }
 
 type swComponent struct {
@@ -282,6 +286,9 @@ func Verify(token []byte, opts VerifyOptions) (*Evidence, error) {
 	}
 	var realm realmClaims
 	if err := decodeClaims(realmMsg.Payload, &realm, "realm claims"); err != nil {
+		return nil, err
+	}
+	if realm.profilePresent, err = hasClaim(realmMsg.Payload, claimProfile, "realm claims"); err != nil {
 		return nil, err
 	}
 	legacy := platform.Profile == profilePlatformLegacy
@@ -387,17 +394,32 @@ func decodeClaims(payload []byte, v any, what string) error {
 	return nil
 }
 
+// hasClaim reports whether the claims map in payload carries key, whatever
+// its value. Decoding into a struct leaves a pointer field nil both when
+// the key is absent and when its value is null, so presence is read from
+// the map itself.
+func hasClaim(payload []byte, key int64, what string) (bool, error) {
+	var m map[int64]cbor.RawMessage
+	if err := decMode.Unmarshal(payload, &m); err != nil {
+		return false, &errs.Joined{Lead: ErrMalformed, Detail: what, Cause: err}
+	}
+	_, ok := m[key]
+	return ok, nil
+}
+
 func malformed(format string, args ...any) error {
 	return &errs.Detail{Err: ErrMalformed, Detail: fmt.Sprintf(format, args...)}
 }
 
 // check validates the realm claims. legacy is true under the legacy
 // platform profile, whose realm token carries no profile claim: a present
-// one, even empty, is refused.
+// one, even empty or null, is refused.
 func (r *realmClaims) check(legacy bool) error {
 	switch {
 	case legacy && r.Profile != nil:
 		return malformed("realm profile %q present under the legacy platform profile", *r.Profile)
+	case legacy && r.profilePresent:
+		return malformed("null realm profile present under the legacy platform profile")
 	case !legacy && r.Profile == nil:
 		return malformed("no realm profile under platform profile %q", ProfilePlatform)
 	case !legacy && *r.Profile != ProfileRealm:
