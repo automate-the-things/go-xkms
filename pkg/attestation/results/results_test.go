@@ -21,6 +21,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -211,8 +212,8 @@ func TestIssuer_JudgedIMAListInBootLayer(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(rs) != 2 || rs[1].Layer != LayerBoot {
-				t.Fatalf("results = %+v, want hardware and boot layers", rs)
+			if len(rs) != 3 || rs[1].Layer != LayerBoot || rs[2].Layer != LayerOS {
+				t.Fatalf("results = %+v, want hardware, boot and os layers", rs)
 			}
 			if got := rs[1].TrustVector.Executables; got != tc.want {
 				t.Fatalf("boot executables = %v, want %v (basis %+v)", got, tc.want, rs[1].Basis.Checks)
@@ -266,6 +267,66 @@ func TestIssueAndVerify(t *testing.T) {
 		if r.Layer != layer || r.Status != TierAffirming || r.Class != ClassTPM2 || len(r.Basis.Checks) == 0 {
 			t.Fatalf("verified %s result = %+v", layer, r)
 		}
+	}
+}
+
+// TestIssueAndVerify_OSResult: an appraisal given an IMA list issues a
+// signed os result carrying the list's claims and its check, anchored or
+// not, so an unanchored list and no list never read alike; an appraisal
+// with no list issues none.
+func TestIssueAndVerify_OSResult(t *testing.T) {
+	iss, key := newIssuer(t)
+	for name, tc := range map[string]struct {
+		m       *appraisal.IMAMeasurements
+		outcome appraisal.AppraisalOutcome
+		want    Value
+		status  Tier
+	}{
+		"anchored":   {&appraisal.IMAMeasurements{Class: "measured", Entries: 4, Proven: 4, Matched: 3, BootAggregate: "matched"}, appraisal.AppraisalPass, ValueAffirming, TierAffirming},
+		"unanchored": {&appraisal.IMAMeasurements{Class: "declared", Unanchored: true, Entries: 4, Unjudged: 4}, appraisal.AppraisalAbsent, ValueWarning, TierWarning},
+		"absent":     {nil, "", ValueNoClaim, TierNone},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ar := tpmAppraisal()
+			ar.IMAMeasurements = tc.m
+			if tc.m != nil {
+				ar.Checks = append(ar.Checks, check(appraisal.AppraisalCheckIMALog, tc.outcome))
+				ar.IMAPolicyExceptions = []string{"/var/cache/"}
+			}
+			tokens, err := iss.IssueResults("acme", ar)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var os *Result
+			for _, token := range tokens {
+				r, err := Verify(token, key.Public(), es256, fixedAt.Add(time.Minute))
+				if err != nil {
+					t.Fatalf("Verify: %v", err)
+				}
+				if r.Layer == LayerOS {
+					os = r
+				}
+			}
+			if tc.m == nil {
+				if os != nil || len(tokens) != 2 {
+					t.Fatalf("no list issued %d tokens, os result %+v; want no os result", len(tokens), os)
+				}
+				return
+			}
+			if os == nil {
+				t.Fatalf("issued %d tokens, want an os result", len(tokens))
+			}
+			if os.TrustVector.Executables != tc.want || os.Status != tc.status {
+				t.Fatalf("os executables %v status %v, want %v %v", os.TrustVector.Executables, os.Status, tc.want, tc.status)
+			}
+			if len(os.Basis.Checks) != 1 || os.Basis.Checks[0].Name != appraisal.AppraisalCheckIMALog || os.Basis.Checks[0].Outcome != tc.outcome {
+				t.Fatalf("os basis checks = %+v, want the ima-log check", os.Basis.Checks)
+			}
+			m := os.Basis.IMAMeasurements
+			if m == nil || !reflect.DeepEqual(m, tc.m) || len(os.Basis.IMAPolicyExceptions) != 1 {
+				t.Fatalf("os claims = %+v, %q; want %+v and the exceptions", m, os.Basis.IMAPolicyExceptions, tc.m)
+			}
+		})
 	}
 }
 

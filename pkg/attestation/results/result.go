@@ -29,6 +29,11 @@ const (
 	// LayerBoot is the measured boot: the signed quote, the event log and
 	// the reference-value baseline.
 	LayerBoot Layer = "boot"
+	// LayerOS is the operating system: the kernel's IMA measurement list
+	// (the check ima-log) and the claims it yields. It has a result
+	// whenever the appraisal was given a list, anchored or not, so a
+	// relying party tells an unanchored list from no list.
+	LayerOS Layer = "os"
 )
 
 // Attester classes: the evidence format the appraisal judged.
@@ -47,6 +52,10 @@ type Basis struct {
 	BaselineSource  string                     `json:"baseline-source,omitempty"`
 	TrustAnchor     string                     `json:"trust-anchor,omitempty"`
 	BootState       string                     `json:"boot-state,omitempty"`
+	// IMAMeasurements and IMAPolicyExceptions are the os layer's claims,
+	// ima_measurements and ima_policy_exceptions: set on its result only.
+	IMAMeasurements     *appraisal.IMAMeasurements `json:"ima-measurements,omitempty"`
+	IMAPolicyExceptions []string                   `json:"ima-policy-exceptions,omitempty"`
 }
 
 // Result is one layer's attestation result, the JWS payload the Issuer
@@ -82,13 +91,12 @@ func layerChecks(ar *appraisal.AttestationResult, layer Layer) []appraisal.Appra
 	return out
 }
 
-// imaInBootLayer reports whether the ima-log check c is judged with the
-// boot layer's measurements. Until the os layer has a signed result of its
-// own, a list that was judged (anchored: register 10 was then left out of
-// the fixed comparison, and the list replaced it) or that is forged is
-// never left out of a signed result: it is part of the boot layer, like the
-// launch log. An unanchored list leaves register 10 in the fixed
-// comparison, so the boot layer does not depend on it.
+// imaInBootLayer reports whether the ima-log check c is also judged with
+// the boot layer's measurements. Every list has the os layer's result; a
+// list that was judged (anchored: register 10 may then have left the fixed
+// comparison, and the list replaced it) or that is forged is part of the
+// boot layer too, like the launch log. An unanchored list leaves register
+// 10 in the fixed comparison, so the boot layer does not depend on it.
 func imaInBootLayer(ar *appraisal.AttestationResult, c appraisal.AppraisalCheck) bool {
 	if c.Outcome == appraisal.AppraisalForged {
 		return true
@@ -184,6 +192,28 @@ func layerResults(ar *appraisal.AttestationResult) []Result {
 			Basis: Basis{
 				Checks: checks, ReferenceValues: ar.ReferenceValues, ManifestID: ar.ManifestID,
 				Signer: ar.Signer, BaselineSource: ar.BaselineSource,
+			},
+		})
+	}
+	if ar.IMAMeasurements != nil {
+		// A list was supplied: its os result is issued whatever the list
+		// proved, carrying its claims and its check.
+		var checks []appraisal.AppraisalCheck
+		for _, c := range ar.Checks {
+			if c.Name == appraisal.AppraisalCheckIMALog && c.Outcome != appraisal.AppraisalSkipped {
+				checks = append(checks, c)
+			}
+		}
+		if len(checks) == 0 {
+			checks = []appraisal.AppraisalCheck{{Name: appraisal.AppraisalCheckIMALog, Outcome: appraisal.AppraisalAbsent, Reason: "the appraisal carries no ima-log check"}}
+		}
+		v := TrustVector{Executables: judge(checks, appraisal.AppraisalCheckIMALog)}
+		out = append(out, Result{
+			Layer: LayerOS, Class: class, TrustVector: v, Status: v.Status(),
+			Basis: Basis{
+				Checks: checks, ReferenceValues: ar.ReferenceValues, ManifestID: ar.ManifestID,
+				Signer: ar.Signer, IMAMeasurements: ar.IMAMeasurements,
+				IMAPolicyExceptions: ar.IMAPolicyExceptions,
 			},
 		})
 	}
