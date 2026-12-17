@@ -15,6 +15,8 @@ package admin
 
 import (
 	"context"
+	"fmt"
+	"unicode"
 
 	"github.com/jeremyhahn/go-xkms/sdk/go/acme/errors"
 	"github.com/jeremyhahn/go-xkms/sdk/go/acme/transport"
@@ -238,6 +240,9 @@ func (c *tenantCAClient) UpdateTenantStatus(ctx context.Context, tenantID string
 	if tenantID == "" {
 		return errors.NewInvalidInput("admin.tenant.ca.UpdateTenantStatus", "tenant ID cannot be empty")
 	}
+	if err := checkTenantIDSegment(tenantID); err != nil {
+		return errors.NewInvalidInput("admin.tenant.ca.UpdateTenantStatus", err.Error())
+	}
 	if status == "" {
 		return errors.NewInvalidInput("admin.tenant.ca.UpdateTenantStatus", "status cannot be empty")
 	}
@@ -247,4 +252,23 @@ func (c *tenantCAClient) UpdateTenantStatus(ctx context.Context, tenantID string
 		Status:   status,
 	})
 	return err
+}
+
+
+// checkTenantIDSegment refuses a tenant ID that cannot stand as one URL path
+// segment of a tenant route: one that is "." or "..", or carries a path
+// separator, a query or fragment delimiter, a percent sign, whitespace or a
+// control character. go-qrdb keys a tenant's data under "<tenant>/", so no
+// tenant ID it holds carries any of them; the check keeps an ID from
+// changing which route an authenticated request reaches.
+func checkTenantIDSegment(tenantID string) error {
+	if tenantID == "." || tenantID == ".." {
+		return fmt.Errorf("tenant ID %q is not a valid tenant ID", tenantID)
+	}
+	for _, r := range tenantID {
+		if r == '/' || r == '\\' || r == '?' || r == '#' || r == '%' || unicode.IsSpace(r) || unicode.IsControl(r) {
+			return fmt.Errorf("tenant ID %q carries %q, which no tenant ID may carry", tenantID, r)
+		}
+	}
+	return nil
 }
