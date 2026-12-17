@@ -53,7 +53,7 @@ func withHostData(r []byte) { copy(r[offHostData:], hostData()) }
 
 func TestAppraiseSNP_AffirmsAReportMeetingItsReference(t *testing.T) {
 	f := newSNPFixture(t, defaultLeaf())
-	v := newVerifier(t, newRoots(truststore.PurposeVMVendor, f.ark))
+	v := snpVerifier(t, f)
 	report := snpReportWith(t, f, testNonce, withHostData)
 
 	got, err := v.AppraiseSNP(context.Background(), report, f.chain(), testNonce, snpReference())
@@ -74,7 +74,7 @@ func TestAppraiseSNP_AffirmsAReportMeetingItsReference(t *testing.T) {
 
 func TestAppraiseSNP_AffirmsWithoutHostDataWhenTheReferenceNamesNone(t *testing.T) {
 	f := newSNPFixture(t, defaultLeaf())
-	v := newVerifier(t, newRoots(truststore.PurposeVMVendor, f.ark))
+	v := snpVerifier(t, f)
 	ref := snpReference()
 	ref.HostData = nil
 	ref.VMPL = 2
@@ -92,7 +92,7 @@ func TestAppraiseSNP_AffirmsWithoutHostDataWhenTheReferenceNamesNone(t *testing.
 
 func TestAppraiseSNP_Refuses(t *testing.T) {
 	f := newSNPFixture(t, defaultLeaf())
-	v := newVerifier(t, newRoots(truststore.PurposeVMVendor, f.ark))
+	v := snpVerifier(t, f)
 	otherNonce := bytes.Repeat([]byte{0xEE}, 32)
 
 	cases := []struct {
@@ -175,7 +175,7 @@ func TestAppraiseSNP_RefusesWhatVerifyRefuses(t *testing.T) {
 		t.Fatalf("AppraiseSNP error = %v, want ErrChain", err)
 	}
 	report[0x90] ^= 1 // a signed byte: the measurement
-	v = newVerifier(t, newRoots(truststore.PurposeVMVendor, f.ark))
+	v = snpVerifier(t, f)
 	if _, err := v.AppraiseSNP(context.Background(), report, f.chain(), testNonce, snpReference()); !errors.Is(err, vmevidence.ErrEvidenceSignature) {
 		t.Fatalf("AppraiseSNP error = %v, want ErrEvidenceSignature", err)
 	}

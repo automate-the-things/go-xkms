@@ -25,6 +25,10 @@ const (
 	recordedCPAK  = "testdata/tf-rmm-cpak.pub"
 )
 
+// recordedChallenge is the realm challenge TF-RMM recorded in the token:
+// the nonce the verifier that asked for it would pass.
+var recordedChallenge = bytes.Repeat([]byte{0xab}, 64)
+
 // recordedVendor issues a certificate for the recorded CPAK public key
 // under a vendor root generated at test time: the FVP CPAK has no vendor
 // certificate, so the test stands in for the vendor that would issue one.
@@ -134,7 +138,7 @@ func endorse(t *testing.T, pub *ecdsa.PublicKey) (*x509.Certificate, *x509.Certi
 func recordedOptions(root, cpak *x509.Certificate) VerifyOptions {
 	pool := x509.NewCertPool()
 	pool.AddCert(root)
-	return VerifyOptions{Roots: pool, PlatformChain: []*x509.Certificate{cpak}, Now: testNow, AllowLegacyProfile: true}
+	return VerifyOptions{Roots: pool, PlatformChain: []*x509.Certificate{cpak}, Now: testNow, Challenge: recordedChallenge, AllowLegacyProfile: true}
 }
 
 func TestVerifyRecordedTokenYieldsRealmMeasurementAsMeasured(t *testing.T) {
@@ -143,6 +147,7 @@ func TestVerifyRecordedTokenYieldsRealmMeasurementAsMeasured(t *testing.T) {
 		Roots:              roots,
 		PlatformChain:      []*x509.Certificate{cpakCert},
 		Now:                testNow,
+		Challenge:          recordedChallenge,
 		AllowLegacyProfile: true,
 	})
 	if err != nil {
@@ -214,7 +219,7 @@ func TestVerifyRecordedTokenRefusesBrokenChain(t *testing.T) {
 
 	t.Run("CPAK certificate from another vendor root", func(t *testing.T) {
 		otherRoots, _ := recordedVendor(t)
-		_, err := Verify(token, VerifyOptions{Roots: otherRoots, PlatformChain: []*x509.Certificate{cpakCert}, Now: testNow, AllowLegacyProfile: true})
+		_, err := Verify(token, VerifyOptions{Roots: otherRoots, PlatformChain: []*x509.Certificate{cpakCert}, Now: testNow, Challenge: recordedChallenge, AllowLegacyProfile: true})
 		if !errors.Is(err, ErrPlatformChain) {
 			t.Fatalf("err = %v, want ErrPlatformChain", err)
 		}
@@ -222,7 +227,7 @@ func TestVerifyRecordedTokenRefusesBrokenChain(t *testing.T) {
 
 	t.Run("platform token not signed by the certified CPAK", func(t *testing.T) {
 		v := newVendor(t)
-		_, err := Verify(token, VerifyOptions{Roots: v.roots(), PlatformChain: []*x509.Certificate{v.cpakCert}, Now: testNow, AllowLegacyProfile: true})
+		_, err := Verify(token, VerifyOptions{Roots: v.roots(), PlatformChain: []*x509.Certificate{v.cpakCert}, Now: testNow, Challenge: recordedChallenge, AllowLegacyProfile: true})
 		if !errors.Is(err, ErrSignature) {
 			t.Fatalf("err = %v, want ErrSignature", err)
 		}
@@ -231,7 +236,7 @@ func TestVerifyRecordedTokenRefusesBrokenChain(t *testing.T) {
 	t.Run("recorded token with a flipped signature byte", func(t *testing.T) {
 		broken := append([]byte(nil), token...)
 		broken[len(broken)-1] ^= 0x01
-		_, err := Verify(broken, VerifyOptions{Roots: roots, PlatformChain: []*x509.Certificate{cpakCert}, Now: testNow, AllowLegacyProfile: true})
+		_, err := Verify(broken, VerifyOptions{Roots: roots, PlatformChain: []*x509.Certificate{cpakCert}, Now: testNow, Challenge: recordedChallenge, AllowLegacyProfile: true})
 		if !errors.Is(err, ErrSignature) {
 			t.Fatalf("err = %v, want ErrSignature", err)
 		}
@@ -318,11 +323,32 @@ func TestVerifyRecordedTokenRefusesEachBrokenLink(t *testing.T) {
 	}
 }
 
+// TestVerifyRecordedTokenRefusesReplay: the recorded token verifies only
+// against the challenge it was made for. Without a verifier challenge, or
+// with another one, it is refused as a replay.
+func TestVerifyRecordedTokenRefusesReplay(t *testing.T) {
+	root, cpak := endorse(t, readRecordedCPAK(t))
+	t.Run("no verifier challenge", func(t *testing.T) {
+		o := recordedOptions(root, cpak)
+		o.Challenge = nil
+		if _, err := Verify(readRecordedToken(t), o); !errors.Is(err, ErrNoChallenge) {
+			t.Fatalf("Verify error = %v, want ErrNoChallenge", err)
+		}
+	})
+	t.Run("another verifier challenge", func(t *testing.T) {
+		o := recordedOptions(root, cpak)
+		o.Challenge = bytes.Repeat([]byte{0xcd}, 64)
+		if _, err := Verify(readRecordedToken(t), o); !errors.Is(err, ErrChallenge) {
+			t.Fatalf("Verify error = %v, want ErrChallenge", err)
+		}
+	})
+}
+
 // TestVerifyRefusesLegacyProfileByDefault: without AllowLegacyProfile the
 // recorded RMM 1.0 beta token is refused as malformed.
 func TestVerifyRefusesLegacyProfileByDefault(t *testing.T) {
 	roots, cpakCert := recordedVendor(t)
-	_, err := Verify(readRecordedToken(t), VerifyOptions{Roots: roots, PlatformChain: []*x509.Certificate{cpakCert}, Now: testNow})
+	_, err := Verify(readRecordedToken(t), VerifyOptions{Roots: roots, PlatformChain: []*x509.Certificate{cpakCert}, Now: testNow, Challenge: recordedChallenge})
 	if !errors.Is(err, ErrMalformed) || !errors.Is(err, errLegacyProfile) {
 		t.Fatalf("Verify error = %v, want ErrMalformed for the legacy profile", err)
 	}
@@ -338,12 +364,12 @@ func TestVerifyRefusesLegacyProfileBeforeTheRealmKey(t *testing.T) {
 	p.legacyPlatform, p.noRealmProfile = true, true
 	token := p.build(t)
 
-	_, err := Verify(token, v.options(nil))
+	_, err := Verify(token, v.options(testChallenge))
 	if !errors.Is(err, errLegacyProfile) || errors.Is(err, errRealmKey) {
 		t.Fatalf("default Verify error = %v, want the legacy-profile refusal", err)
 	}
 
-	opts := v.options(nil)
+	opts := v.options(testChallenge)
 	opts.AllowLegacyProfile = true
 	_, err = Verify(token, opts)
 	if !errors.Is(err, ErrMalformed) || !errors.Is(err, errRealmKey) || errors.Is(err, errLegacyProfile) {
@@ -358,7 +384,7 @@ func TestVerifyRefusesMixedProfiles(t *testing.T) {
 	v := newVendor(t)
 	// AllowLegacyProfile is set so the legacy cases reach the pairing
 	// check rather than the legacy-profile opt-in refusal.
-	opts := v.options(nil)
+	opts := v.options(testChallenge)
 	opts.AllowLegacyProfile = true
 	for name, set := range map[string]func(*tokenParts){
 		"legacy platform, current realm profile": func(p *tokenParts) { p.legacyPlatform = true },
