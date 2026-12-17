@@ -562,9 +562,12 @@ func Routes() []RouteSpec {
 	// credentials.* methods are gated with, checked through the authorizer
 	// and refused when it denies (#2451). None is on the pre-operational
 	// ceremony allowlist, so gating them never blocks an account-less
-	// officer. GET /credentials lists only the names of the stored
-	// credentials, the ceremony status credentials:strategy already reports,
-	// so it takes that pair rather than a new one. It is the collection path
+	// officer. GET /credentials reuses credentials:strategy rather than a new
+	// pair, so that grant permits two reads: the strategy route's seal
+	// strategy, auto-unseal availability and backend PIN strategy, and here,
+	// for a platform caller, the names (never the values) of the stored
+	// credentials. The gate answers 403 before ListCredentials refuses a
+	// tenant-scoped caller with not-found. It is the collection path
 	// with no trailing slash, the one xkmsctl calls (go-xkms#1464). ---
 	hasCreds := func(s *Server) bool { return s.credentialHandlers != nil }
 	permIf("POST", "/credentials/submit", auth.ResourceCredentials, auth.ActionSubmit, hasCreds, func(s *Server) http.HandlerFunc { return s.credentialHandlers.HandleSubmit })

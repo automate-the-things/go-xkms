@@ -160,10 +160,14 @@ the not-found answer above to **every** tenant-scoped caller, including one
 naming its own tenant. Only a platform (system-tenant) identity changes a
 plan.
 
-**Platform-global operations** (go-xkms#1226, #1227) are refused with the
-same not-found answer to every tenant-scoped caller, whatever grants it
-holds; only a platform (system-tenant) identity, or an in-process caller with
-no identity, reaches them:
+**Platform-global operations** (go-xkms#1226, #1227) are checked in two
+steps. First the gate: each route and method carries its own permission pair
+(for example `credentials:strategy` on `GET /api/v1/credentials`, #2451), and
+a caller without the grant gets `403` / `PermissionDenied` before its scope
+is considered. Then the scope: a tenant-scoped caller that holds the grant is
+refused with the same not-found answer (`404` / `NotFound`) as a genuine
+miss; only a platform (system-tenant) identity, or an in-process caller with
+no identity, reaches the operation:
 
 | Capability | REST | gRPC / Unix | MCP |
 |---|---|---|---|

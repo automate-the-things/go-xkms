@@ -111,9 +111,9 @@ var gatedRoutePermissions = []gatedRoute{
 	{http.MethodDelete, "/api/v1/password-vault/factors/f1", "passwords", "unlock"},
 	{http.MethodPost, "/api/v1/password-vault/recover", "passwords", "unlock"},
 
-	// Credentials — the MCP credentials.* methods. GET /credentials lists
-	// only the names of the stored credentials, the same ceremony status the
-	// strategy route reports, so it carries credentials:strategy (#2451).
+	// Credentials — the MCP credentials.* methods. GET /credentials reuses
+	// credentials:strategy (#2451): the grant covers both the strategy read
+	// and, for a platform caller, the list of stored credential names.
 	{http.MethodPost, "/api/v1/credentials/submit", "credentials", "submit"},
 	{http.MethodGet, "/api/v1/credentials/strategy", "credentials", "strategy"},
 	{http.MethodGet, "/api/v1/credentials", "credentials", "strategy"},
