@@ -15,6 +15,8 @@ package compose
 
 import (
 	deviceattest01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/device-attest-01"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 )
 
@@ -24,7 +26,20 @@ import (
 func AttestationFormats() []format.Entry {
 	var entries []format.Entry
 	entries = append(entries, deviceattest01.Formats()...)
+	entries = append(entries, androidKeyAttestation())
 	return entries
+}
+
+// androidKeyAttestation is Android key attestation, which the appraiser
+// checks itself against android-root endorsements. Its entry carries no
+// verifier: it contributes its class and the root purpose that makes
+// android-root an endorsement kind.
+func androidKeyAttestation() format.Entry {
+	return format.Entry{
+		Name:         format.Name(attestation.FormatAndroidKey),
+		Class:        "trustzone",
+		RootPurposes: []string{string(appraisal.EndorsementAndroidRoot)},
+	}
 }
 
 // BuildAttestationFormats returns the attestation format registry holding
