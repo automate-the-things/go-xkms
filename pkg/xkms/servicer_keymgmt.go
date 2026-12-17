@@ -1128,6 +1128,9 @@ func (s *XKMSService) rotateIfDue(ctx context.Context, tenant, backendName, keyI
 	if err != nil || !due {
 		return false, err
 	}
+	if s.rotationJudged != nil {
+		s.rotationJudged(keyID)
+	}
 	// A certificate stays on the version it certifies, so the rotation is
 	// reported as needing the certificate issued again, as RotateKey reports
 	// it. The certificates are read before the rotation, so a failure to

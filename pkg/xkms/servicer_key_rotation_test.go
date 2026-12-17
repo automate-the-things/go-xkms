@@ -254,6 +254,43 @@ func TestRotateDueKeys_TwoNodesMakeOneVersion(t *testing.T) {
 	assert.Equal(t, []uint32{1, 2}, versionsOf(t, here, "k"), "still one new version")
 }
 
+// Two nodes over one store. One judges the key due and pauses before it
+// takes the key's claim; the other rotates the key, moves its schedule on
+// and releases the claim; then the first resumes. The claim is free, so
+// only the due check under the claim stops a second version (#3266).
+func TestRotateDueKeys_DueCheckUnderTheClaimStopsAPausedNode(t *testing.T) {
+	shared := setupDeriveService(t).backends["software"]
+	here := schedulerService(t, shared)
+	elsewhere := schedulerService(t, shared)
+	versionsKV, policiesKV := qrdbsdk.NewMemoryKVStore(), qrdbsdk.NewMemoryKVStore()
+	for _, svc := range []*XKMSService{here, elsewhere} {
+		versions, err := keyversion.NewStore(dao.NewStoreFactory(versionsKV))
+		require.NoError(t, err)
+		svc.SetKeyVersionStore(versions)
+		policies, err := keypolicy.NewStore(dao.NewStoreFactory(policiesKV))
+		require.NoError(t, err)
+		svc.SetKeyPolicyStore(policies)
+	}
+	genKey(t, here, "", "k", "ed25519", 0)
+	setScheduledRotation(t, here, "k", true, time.Now().Add(-time.Minute))
+	now := time.Now()
+
+	var other []string
+	var otherErr error
+	paused := false
+	here.rotationJudged = func(keyID string) {
+		paused = true
+		other, otherErr = elsewhere.RotateDueKeys(context.Background(), "", now)
+	}
+	mine, err := here.RotateDueKeys(context.Background(), "", now)
+	require.True(t, paused, "the node judged the key due before the other rotated it")
+	require.NoError(t, otherErr)
+	require.NoError(t, err, "finding the key rotated under the claim is not an error")
+	assert.Equal(t, []string{"k"}, other)
+	assert.Empty(t, mine, "the paused node did not rotate the key again")
+	assert.Equal(t, []uint32{1, 2}, versionsOf(t, here, "k"), "one new version")
+}
+
 // One key whose rotation fails does not stop the others: they rotate, and
 // the failure is returned naming the key.
 func TestRotateDueKeys_OneFailureDoesNotStopTheRest(t *testing.T) {
