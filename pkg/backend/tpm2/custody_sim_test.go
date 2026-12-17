@@ -57,3 +57,37 @@ func TestKeyCustodyReadsTheECDHObject(t *testing.T) {
 		t.Fatalf("KeyCustody after DeleteKey = %v, want an error", got)
 	}
 }
+
+// TestKeyCustodyFollowsTheLoadingTPM: a backend over a reused simulator TPM
+// (NewBackendWithTPM, no backend Config) judges custody from the TPM that
+// loads the key, so a simulator-backed key is not hardware (#3131).
+func TestKeyCustodyFollowsTheLoadingTPM(t *testing.T) {
+	outer := simSigningBackend(t)
+	ctx := context.Background()
+
+	reused, err := NewBackendWithTPM(&ExternalTPMConfig{TPM: outer.tpm, KeyBackend: outer.keyBackend})
+	if err != nil {
+		t.Fatalf("NewBackendWithTPM: %v", err)
+	}
+	if reused.config != nil {
+		t.Fatalf("NewBackendWithTPM config = %v, want nil", reused.config)
+	}
+
+	attrs := &types.KeyAttributes{
+		CN:            "custody-reused-sim",
+		KeyAlgorithm:  x509.ECDSA,
+		KeyType:       types.KeyTypeEncryption,
+		StoreType:     types.StoreTPM2,
+		ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
+	}
+	if _, err := reused.GenerateKey(ctx, attrs); err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	got, err := reused.KeyCustody(ctx, attrs)
+	if err != nil {
+		t.Fatalf("KeyCustody: %v", err)
+	}
+	if got != types.KeyCustodySoftwareNonExportable {
+		t.Fatalf("KeyCustody = %v, want %v", got, types.KeyCustodySoftwareNonExportable)
+	}
+}
