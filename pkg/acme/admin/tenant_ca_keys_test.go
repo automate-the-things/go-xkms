@@ -210,7 +210,6 @@ func TestTenantCA_StoreFailureRefused(t *testing.T) {
 	assert.ErrorIs(t, err, ErrTenantCAKeysNotConfigured)
 }
 
-
 // TestTenantCA_MissingKeyIsReplaced: a tenant whose record names CAs with no
 // key in the key service, as every tenant CA made before the keys lived in a
 // backend, can list and inspect its CAs and create them again; until it
@@ -301,7 +300,6 @@ func TestTenantCA_UnreadableKeyRefused(t *testing.T) {
 	_, err = svc2.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Again", KeyAlgorithm: "ECDSA"})
 	assert.ErrorIs(t, err, errCertReadDown)
 }
-
 
 // TestTenantCA_DeleteTenantRemovesKeys: deleting a tenant removes its root
 // and intermediate keys and certificates from the backend, so a tenant made

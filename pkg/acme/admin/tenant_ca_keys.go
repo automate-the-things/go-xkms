@@ -84,7 +84,6 @@ func (s *TenantAwareAdminService) discardCAKey(ctx context.Context, tenantID, ca
 	}
 }
 
-
 // releaseTenantCAKeys removes the key and certificate of every CA of a
 // tenant about to be deleted: the root, and each intermediate its record or
 // the cache names. A tenant made again under the same ID starts with no
