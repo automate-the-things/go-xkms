@@ -657,7 +657,6 @@ func TestMatrix_FixtureServicesDeclared(t *testing.T) {
 func TestMatrix_EmbeddedCellsNameMissingSubsystem(t *testing.T) {
 	cases := map[string]string{
 		"key-rotate":              "key version",
-		"key-rotate-all":          "key version",
 		"key-versions":            "key version",
 		"key-version-disable":     "key version",
 		"key-version-enable":      "key version",

@@ -68,6 +68,12 @@ const (
 	// driver); pkg/fido2 reports that as an enumeration error.
 	ReasonFixtureNoHidraw = "the CLI host has no hidraw class (/sys/class/hidraw); the compose fixture loads no hidraw driver"
 
+	// ReasonRotateAllNeedsTenantPrincipal names the key rotate-all skip:
+	// rotate-all acts on the caller's own tenant, and the fixture holds only
+	// the system admin certificate, with no way to sign in as a principal of
+	// the disposable tenant tenant-create makes.
+	ReasonRotateAllNeedsTenantPrincipal = "rotates every key of the caller's tenant; the fixture has no principal in a disposable tenant, and the system tenant is shared"
+
 	// fixtureNoHidrawMarker is the pkg/fido2 enumeration error text.
 	fixtureNoHidrawMarker = "failed to read hidraw devices"
 
@@ -1219,18 +1225,19 @@ func TenantCommands() []CommandDefinition {
 			ArgDefinition{Flag: "isolation-modes", Value: "prefix,barrier", Description: "Permitted isolation modes"}),
 		chain("tenant-update-quotas", []string{"tenant", "update-quotas"}, "Update a tenant's quotas",
 			ArgDefinition{Flag: "max-keys", Value: "100", Description: "Max keys"}),
-		// key rotate-all advances every key of a tenant, so it never runs
-		// against the caller's own tenant: it names the disposable tenant
-		// tenant-create made, before tenant-delete removes it.
+		// key rotate-all advances every key of the caller's own tenant (the
+		// CLI takes no --tenant), so it never runs as the fixture's system
+		// principal on a shared endpoint; it is a named skip until the
+		// fixture can sign in as a principal of the disposable tenant.
 		limitToServer(CommandDefinition{
 			Name:           "key-rotate-all",
 			Category:       CategoryKey,
 			Command:        []string{"key", "rotate-all"},
-			Description:    "Rotate every key of the disposable matrix tenant",
+			Description:    "Rotate every key of the caller's tenant",
 			RequiresServer: true,
 			RequiresSetup:  true,
 			SetupSteps:     []string{"tenant-create"},
-			RequiredArgs:   []ArgDefinition{{Flag: "tenant", Value: id.Value, Description: "Disposable tenant to rotate"}},
+			Skip:           ReasonRotateAllNeedsTenantPrincipal,
 		}, ReasonEmbeddedNoKeyVersions),
 		chain("tenant-delete", []string{"tenant", "delete"}, "Delete a tenant"),
 	}
