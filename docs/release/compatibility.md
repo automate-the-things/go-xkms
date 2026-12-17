@@ -73,7 +73,11 @@ signatures, not names.
 
 | Surface | Version | Defined in | Guard |
 |---|---|---|---|
-| Evidence (the per-technology evidence go-xkms accepts) | platform version | `pkg/attestation/invariants.go` (`Evidence`), `pkg/attestation/evidence/` (quote, event log, AK and EK certificates), `pkg/attestation/cca/cca.go`, `pkg/attestation/dice/verify.go`, `pkg/attestation/gpu/gpu.go`, `pkg/attestation/peer/types.go`, `pkg/attestation/appraisal/host.go`, `pkg/attestation/appraisal/container.go` | none yet (see [Not yet in the code](#not-yet-in-the-code)) |
+| Evidence, other technologies (TPM quote and event log, DICE, peer, host and container appraisal) | platform version (no format version of their own) | `pkg/attestation/invariants.go` (`Evidence`), `pkg/attestation/evidence/` (quote, event log, AK and EK certificates), `pkg/attestation/dice/verify.go`, `pkg/attestation/peer/types.go`, `pkg/attestation/appraisal/host.go`, `pkg/attestation/appraisal/container.go` | none yet (see [Not yet in the code](#not-yet-in-the-code)) |
+| AMD SEV-SNP attestation report | report versions `2` and `3` (version 3 adds the CPUID fields; any other version is refused) | `pkg/attestation/vmevidence/snp.go` (`verifySNP`) | `pkg/attestation/vmevidence/snp_test.go`: `TestVerifySNP_AcceptsTheReportVersionsItReads` (2 and 3 accepted), `TestVerifySNP_RefusesMalformedReports` (1 and 4 refused); reports are built by the test fixture, no captured report is committed |
+| Intel TDX quote | quote version `4` (`tdxVersion`; any other version is refused) | `pkg/attestation/vmevidence/tdx.go` (`verifyTDX`, `parseTDXQuote`) | `pkg/attestation/vmevidence/tdx_test.go`: `TestVerifyTDX_AcceptsAQuoteChainedToAStoredRoot` (4 accepted), `TestVerifyTDX_RefusesMalformedQuotes` (3 and 5 refused); quotes are built by the test fixture, no captured quote is committed |
+| Arm CCA attestation token | platform version | `pkg/attestation/cca/cca.go` | captured TF-RMM token `pkg/attestation/cca/testdata/tf-rmm-cca-token.cbor` (with `tf-rmm-cpak.pub`) |
+| NVIDIA GPU attestation report | platform version | `pkg/attestation/gpu/gpu.go` | captured H100 report `pkg/attestation/gpu/testdata/nvidia-h100-report.hex` (with `nvidia-h100-chain.pem`, `nvidia-device-root.pem`) |
 | Attestation result | platform version; `xkms.v1.AttestationResult` on the wire | `pkg/attestation/results/result.go` (`Result`, `Basis`), `pkg/attestation/appraisal/verifier.go` (`AttestationResult`), `pkg/api/grpc/proto/xkmsv1/xkms.proto` | golden `pkg/attestation/results/testdata/wire-format/attestation-result-v1.json` (payload and signed `ar+jwt` token per layer), test `pkg/attestation/results/result_golden_test.go`; protobuf check |
 | Reference values (CoRIM / CoSWID manifests) | platform version; `xkms.v1.AttestationReferenceValues` on the wire | `pkg/attestation/refvalue/refvalue.go` (`Manifest`, `ReferenceValue`), `pkg/attestation/appraisal/verifier.go` (`ReferenceValues`), `pkg/api/grpc/proto/xkmsv1/xkms.proto` | golden signed CoRIM `pkg/attestation/refvalue/testdata/wire-format/reference-values-v1.cbor`, test `pkg/attestation/refvalue/refvalue_golden_test.go`; protobuf check |
 
@@ -102,5 +106,6 @@ the protobuf breaking-change check.
   evidence types above are per technology. The row's envelope gets its entry
   when it exists.
 - **Golden fixture for the evidence formats**: there is no single evidence
-  format to pin (see the envelope above); the per-technology evidence has no
-  golden yet.
+  format to pin (see the envelope above). The CCA token and the GPU report
+  have captured samples; the SEV-SNP and TDX rows are guarded by
+  fixture-built reports only, and the other technologies have no golden yet.
