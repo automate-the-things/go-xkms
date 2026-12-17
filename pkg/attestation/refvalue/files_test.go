@@ -346,6 +346,12 @@ func TestFiles_TwoOSEnvironmentsAreRefused(t *testing.T) {
 			rv.Environment.Class.ClassID = comid.NewClassOID("1.3.6.1.4.1.29377.200.2").ClassID
 		},
 		"index": func(rv *comid.ReferenceValue) { rv.Environment.Class.SetIndex(1) },
+		// A group identifier is part of the environment (CoRIM
+		// environment-map key 2): a folder of one group never excuses a
+		// file of another (#3376).
+		"group": func(rv *comid.ReferenceValue) {
+			rv.Environment.Group = comid.MustNewUUIDGroup("31fb5abf-023e-4992-aa4e-95f9c1503bfa")
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			other := fileReferenceValue(t, nil, folder)
@@ -358,5 +364,22 @@ func TestFiles_TwoOSEnvironmentsAreRefused(t *testing.T) {
 				t.Fatalf("Folders err = %v, want ErrFileEntry", err)
 			}
 		})
+	}
+}
+
+
+// TestConvertEnvironment_KeepsTheGroup keeps the signed group identifier
+// and its type, so two environments of distinct groups never compare equal
+// (#3376).
+func TestConvertEnvironment_KeepsTheGroup(t *testing.T) {
+	class := comid.NewClassOID("1.3.6.1.4.1.29377.200.1")
+	a := convertEnvironment(comid.Environment{Class: class, Group: comid.MustNewUUIDGroup("31fb5abf-023e-4992-aa4e-95f9c1503bfa")})
+	if a.GroupType != "uuid" || a.Group != "31fb5abf-023e-4992-aa4e-95f9c1503bfa" || len(a.GroupBytes) != 16 {
+		t.Fatalf("group = %q %q %x", a.GroupType, a.Group, a.GroupBytes)
+	}
+	b := convertEnvironment(comid.Environment{Class: class, Group: comid.MustNewUUIDGroup("8d0d3e9e-1f4c-4e8e-9a54-2b8d6b5e7a01")})
+	none := convertEnvironment(comid.Environment{Class: class})
+	if sameEnvironment(a, b) || sameEnvironment(a, none) || !sameEnvironment(a, a) {
+		t.Fatal("environments of distinct groups compare equal")
 	}
 }

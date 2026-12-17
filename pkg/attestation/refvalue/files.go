@@ -57,7 +57,7 @@ func inOSLayer(rv ReferenceValue) bool {
 
 // oneOSEnvironment refuses a manifest whose os-layer file and folder
 // entries are signed for two distinct environments (another class,
-// vendor, model, index or instance). The Verifier cannot yet tell which
+// vendor, model, index, instance or group). The Verifier cannot yet tell which
 // environment a measurement list belongs to, so pooling them would let a
 // folder signed for one excuse an unknown file of the other.
 func (m *Manifest) oneOSEnvironment() error {
@@ -95,7 +95,9 @@ func sameEnvironment(a, b Environment) bool {
 		a.Vendor == b.Vendor && a.Model == b.Model &&
 		same(a.Layer, b.Layer) && same(a.Index, b.Index) &&
 		a.Instance == b.Instance && a.InstanceType == b.InstanceType &&
-		bytes.Equal(a.InstanceBytes, b.InstanceBytes)
+		bytes.Equal(a.InstanceBytes, b.InstanceBytes) &&
+		a.Group == b.Group && a.GroupType == b.GroupType &&
+		bytes.Equal(a.GroupBytes, b.GroupBytes)
 }
 
 // ErrFileEntry reports a file entry that is not usable: a path that is not
