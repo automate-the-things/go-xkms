@@ -34,6 +34,10 @@ import (
 var (
 	ErrInvalidSignatureAlgorithm = errors.New("jwt: invalid signature algorithm")
 	ErrInvalidKey                = errors.New("jwt: invalid key type")
+
+	// ErrMalformedECDSASignature is an ECDSA signature whose DER form has
+	// trailing data or whose r or s is not in [1, N-1] for the key's curve.
+	ErrMalformedECDSASignature = errors.New("jwt: malformed ECDSA signature")
 )
 
 // SigningMethodSigner implements jwt.SigningMethod for crypto.Signer keys.
@@ -196,12 +200,24 @@ func ECDSASignatureToP1363(sig []byte, pub crypto.PublicKey) ([]byte, error) {
 	byteLen := (ecPub.Curve.Params().BitSize + 7) / 8
 
 	var parsed struct{ R, S *big.Int }
-	if _, err := asn1.Unmarshal(sig, &parsed); err != nil {
+	rest, err := asn1.Unmarshal(sig, &parsed)
+	if err == nil && len(rest) != 0 {
+		err = fmt.Errorf("%w: %d bytes after the DER sequence", ErrMalformedECDSASignature, len(rest))
+	}
+	if err != nil {
 		if len(sig) == 2*byteLen {
 			// Already raw r||s (some cloud KMS signers).
 			return sig, nil
 		}
 		return nil, &errs.Wrapped{Msg: "jwt: ECDSA signature is neither DER nor raw r||s", Err: err}
+	}
+	// A backend's DER reply is not trusted: FillBytes panics on a scalar
+	// wider than the curve, so r and s must lie in [1, N-1] first.
+	n := ecPub.Curve.Params().N
+	for _, v := range []*big.Int{parsed.R, parsed.S} {
+		if v == nil || v.Sign() <= 0 || v.Cmp(n) >= 0 {
+			return nil, fmt.Errorf("%w: scalar outside [1, N-1] for %s", ErrMalformedECDSASignature, ecPub.Curve.Params().Name)
+		}
 	}
 
 	out := make([]byte, 2*byteLen)
