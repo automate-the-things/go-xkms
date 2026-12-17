@@ -129,21 +129,30 @@ func entryVerifier(name AttestationFormat, check evidenceVerifier) format.Verifi
 		if err != nil {
 			return nil, err
 		}
-		return &format.Result{Format: format.Name(name), Device: deviceIdentity(verified), Detail: verified}, nil
+		device, err := deviceIdentity(name, verified)
+		if err != nil {
+			return nil, err
+		}
+		return &format.Result{Format: format.Name(name), Device: device, Detail: verified}, nil
 	})
 }
 
-// deviceIdentity names the hardware identity of verified evidence: the
-// SHA-256 of its leaf certificate, else of the attested key's public area.
-func deviceIdentity(verified *VerifiedAttestation) string {
+// deviceIdentity names the hardware identity of verified evidence: for dice
+// the UEID its leaf states, which is the same for every challenge; else the
+// SHA-256 of its leaf certificate (for tpm the AIK certificate), else of the
+// attested key's public area.
+func deviceIdentity(name AttestationFormat, verified *VerifiedAttestation) (string, error) {
+	if name == FormatDICE {
+		return DeviceIdentityFromCertificate(FormatDICE, verified.Leaf)
+	}
 	switch {
 	case verified.Leaf != nil:
 		sum := sha256.Sum256(verified.Leaf.Raw)
-		return hex.EncodeToString(sum[:])
+		return hex.EncodeToString(sum[:]), nil
 	case len(verified.PubArea) > 0:
 		sum := sha256.Sum256(verified.PubArea)
-		return hex.EncodeToString(sum[:])
+		return hex.EncodeToString(sum[:]), nil
 	default:
-		return ""
+		return "", nil
 	}
 }
