@@ -20,6 +20,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/results"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
@@ -108,6 +109,59 @@ func TestServer_StoresARepositorySignedCoRIM(t *testing.T) {
 	require.ErrorIs(t, err, appraisal.ErrSigningKeyRefused)
 	var cfgErr *appraisal.ConfigError
 	assert.NotErrorAs(t, err, &cfgErr)
+}
+
+// TestServer_RemovedPlatformRootAnchorsNoAK proves the Appraiser
+// server.New composes reads the platform trust-root store: an ak-root the
+// tenant endorses but the store has removed anchors no attestation key.
+func TestServer_RemovedPlatformRootAnchorsNoAK(t *testing.T) {
+	cfg := createMinimalConfig(t)
+	cfg.CA = testFirstBootCAConfig()
+	srv, err := New(cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, srv.Shutdown()) })
+	svc := srv.XKMSService()
+	require.NotNil(t, svc)
+	require.NotNil(t, srv.trustRoots)
+	ctx := context.Background()
+
+	akCA, err := appraisaltest.NewAuthority("platform ak-root")
+	require.NoError(t, err)
+	ak, err := appraisaltest.IssueAttestationKey(akCA, true)
+	require.NoError(t, err)
+	_, err = svc.PutAttestationEndorsement(ctx, &appraisal.PutEndorsementRequest{
+		Name: "ak-ca", Kind: appraisal.EndorsementAKRoot, CertificatePEM: akCA.CertificatePEM(),
+	})
+	require.NoError(t, err)
+
+	appraise := func() *appraisal.AttestationResult {
+		t.Helper()
+		pcrs := appraisaltest.PCRValues(0, 7)
+		quote, err := appraisaltest.SignQuote(ak, pcrs, []byte("n"))
+		require.NoError(t, err)
+		result, err := svc.AppraiseAttestationQuote(ctx, &appraisal.AppraiseQuoteRequest{
+			AKCertificatePEM: ak.CertificatePEM(),
+			Quote:            quote.Attest,
+			Signature:        quote.Signature,
+			Nonce:            []byte("n"),
+			PCRs:             pcrs,
+		})
+		require.NoError(t, err)
+		return result
+	}
+	akOutcome := func(r *appraisal.AttestationResult) appraisal.AppraisalOutcome {
+		for _, c := range r.Checks {
+			if c.Name == appraisal.AppraisalCheckAKCertificate {
+				return c.Outcome
+			}
+		}
+		return ""
+	}
+	require.Equal(t, appraisal.AppraisalPass, akOutcome(appraise()), "the endorsed ak-root anchors the AK")
+
+	require.NoError(t, srv.trustRoots.Add(ctx, akCA.Certificate, &truststore.AddCertificateOptions{Purpose: truststore.PurposeGeneral}))
+	require.NoError(t, srv.trustRoots.Delete(ctx, truststore.Fingerprint(akCA.Certificate)))
+	assert.NotEqual(t, appraisal.AppraisalPass, akOutcome(appraise()), "a removed platform root still anchored the AK")
 }
 
 // attestation.results names its key by reference: xkmsd resolves it in the
