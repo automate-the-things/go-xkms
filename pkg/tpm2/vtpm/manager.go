@@ -156,6 +156,11 @@ type instance struct {
 	// instance; its ID stays reserved until released closes.
 	stopping bool
 
+	// stopResult is what the stop that claimed the instance returned, set
+	// before released closes: Close, finding a stop already in flight,
+	// reports it.
+	stopResult error
+
 	stop     chan struct{} // closed to end supervision
 	stopped  chan struct{} // closed when the supervisor has returned
 	released chan struct{} // closed when the ID is free for a new start
@@ -394,7 +399,7 @@ func (m *Manager) Stop(tenant string) error {
 }
 
 // stop stops the vTPM id.
-func (m *Manager) stop(id string) error {
+func (m *Manager) stop(id string) (err error) {
 	m.mu.Lock()
 	inst, ok := m.instances[id]
 	if ok && inst.stopping {
@@ -415,6 +420,7 @@ func (m *Manager) stop(id string) error {
 			delete(m.instances, id)
 		}
 		m.mu.Unlock()
+		inst.stopResult = err
 		close(inst.released)
 	}()
 
@@ -522,14 +528,19 @@ func (m *Manager) Close() error {
 	// The map holds tenants and named instances alike: each is stopped by
 	// its internal ID, never through the tenant-validating Stop. One a
 	// concurrent Stop is already stopping (ErrNotRunning here) is waited
-	// for all the same: Close returns only once every process has exited
-	// and every named instance's last exit is recorded.
+	// for all the same, and its result is Close's: Close returns only once
+	// every process has exited and every named instance's last exit is
+	// recorded, and reports every failure to record one.
 	var errs []error
 	for _, inst := range insts {
-		if err := m.stop(inst.tenant); err != nil && !errors.Is(err, ErrNotRunning) {
+		err := m.stop(inst.tenant)
+		<-inst.released
+		if errors.Is(err, ErrNotRunning) {
+			err = inst.stopResult
+		}
+		if err != nil {
 			errs = append(errs, err)
 		}
-		<-inst.released
 	}
 	m.mu.Lock()
 	if m.instancesLock != nil {

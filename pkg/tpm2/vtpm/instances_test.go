@@ -850,11 +850,15 @@ type blockingGenerations struct {
 	fileGenerations
 	saving  chan struct{}
 	release chan struct{}
+	err     error // when set, Save fails with it once released
 }
 
 func (b *blockingGenerations) Save(id string, g generation) error {
 	close(b.saving)
 	<-b.release
+	if b.err != nil {
+		return b.err
+	}
 	return b.fileGenerations.Save(id, g)
 }
 
@@ -907,6 +911,33 @@ func TestManager_CloseWaitsForAStopInFlight(t *testing.T) {
 	_, ok, err := gens.Load(InstanceID("a"))
 	require.NoError(t, err)
 	assert.True(t, ok, "the last exit is recorded by the time Close returns")
+}
+
+// TestManager_CloseReportsAStopInFlightThatFailedToRecord proves Close, which
+// waits for a concurrent StopInstance, reports that stop's failure to record
+// the generation rather than a clean shutdown.
+func TestManager_CloseReportsAStopInFlightThatFailedToRecord(t *testing.T) {
+	m, stateDir := newStateManager(t, &fixedKeys{keys: map[string][]byte{InstanceID("a"): key(1)}})
+	saveErr := errors.New("disk full")
+	gens := &blockingGenerations{fileGenerations: fileGenerations{dir: filepath.Join(stateDir, generationsDir)},
+		saving: make(chan struct{}), release: make(chan struct{}), err: saveErr}
+	m.generations = gens
+	require.NoError(t, startNamed(t, m, "a"))
+
+	stopped := make(chan error, 1)
+	go func() { stopped <- m.StopInstance("a") }()
+	<-gens.saving
+	closed := make(chan error, 1)
+	go func() { closed <- m.Close() }()
+	select {
+	case err := <-closed:
+		t.Fatalf("Close returned (%v) while a stop was still recording", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	close(gens.release)
+	require.ErrorIs(t, <-closed, saveErr, "Close reports the failed record of the stop it waited for")
+	require.ErrorIs(t, <-stopped, saveErr)
 }
 
 // TestManager_AnExitThatWasNotRecordedRefusesEveryLaterStart proves a
