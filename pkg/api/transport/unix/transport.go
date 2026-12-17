@@ -392,7 +392,7 @@ func (t *Transport) ImportKey(ctx context.Context, req *transport.ImportKeyReque
 		Algorithm:   req.Algorithm,
 		ImportToken: req.ImportToken,
 		KeyType:     req.KeyType,
-		KeySize:     int32(req.KeySize),
+		KeySize:     int32(importKeySize(req)),
 		Curve:       req.Curve,
 		Hash:        req.Hash,
 		Partition:   req.Partition,
@@ -411,6 +411,18 @@ func (t *Transport) ImportKey(ctx context.Context, req *transport.ImportKeyReque
 		KeyID:   resp.KeyId,
 		Message: resp.Message,
 	}, nil
+}
+
+
+// importKeySize is the key size the protobuf ImportKeyRequest carries. The
+// message has one key_size field; the CLI's --aes-key-size lands in
+// AESKeySize and leaves KeySize at zero, so an AES import sent KeySize alone
+// reached the service as size 0, which no AES backend accepts.
+func importKeySize(req *transport.ImportKeyRequest) int {
+	if req.KeySize == 0 && req.AESKeySize != 0 {
+		return req.AESKeySize
+	}
+	return req.KeySize
 }
 
 // ExportKey exports a key.
@@ -434,6 +446,8 @@ func (t *Transport) ExportKey(ctx context.Context, req *transport.ExportKeyReque
 		KeyID:              req.KeyID,
 		WrappedKeyMaterial: resp.WrappedKey,
 		Algorithm:          resp.Algorithm,
+		ImportToken:        resp.ImportToken,
+		Metadata:           resp.Metadata,
 	}, nil
 }
 
@@ -658,6 +672,7 @@ func (t *Transport) WrapKey(ctx context.Context, req *transport.WrapKeyRequest) 
 		Algorithm:         req.Algorithm,
 		ImportToken:       req.ImportToken,
 		WrappingPublicKey: req.WrappingPublicKey,
+		KeySpec:           req.KeySpec,
 	}
 
 	resp, err := t.client.WrapKey(ctx, pbReq)
@@ -668,6 +683,8 @@ func (t *Transport) WrapKey(ctx context.Context, req *transport.WrapKeyRequest) 
 	return &transport.WrapKeyResponse{
 		WrappedKeyMaterial: resp.WrappedKey,
 		Algorithm:          resp.Algorithm,
+		ImportToken:        resp.ImportToken,
+		Metadata:           resp.Metadata,
 	}, nil
 }
 
