@@ -98,13 +98,17 @@ type TokenIssuerParams struct {
 	// restart).
 	QRDBClient *qrdbsdk.Client
 
-	// CallContext binds the refresh store's and user resolver's qrdb calls; nil uses the caller's context.
-	CallContext CallContextFunc
-
-	// StoreCallContext, when set, binds the refresh store's calls instead of
-	// CallContext: the records are system-owned storage, so a revocation run
-	// from a tenant administrator's request must still reach them.
+	// StoreCallContext binds the refresh store's calls; nil uses the caller's
+	// context. The records are system-owned storage, so a revocation run from
+	// a tenant administrator's request must still reach them. It never binds
+	// a user read.
 	StoreCallContext CallContextFunc
+
+	// UserCallContext binds the refresh re-check of the token's user to
+	// tenantID, the tenant on the refresh token (empty selects SystemTenant),
+	// never the request's. Required with QRDBClient: without it every
+	// refresh is refused.
+	UserCallContext func(ctx context.Context, tenantID string) (context.Context, error)
 
 	// Logger receives provisioning diagnostics. Nil selects slog.Default().
 	Logger *slog.Logger
@@ -223,19 +227,20 @@ func BuildTokenIssuer(ctx context.Context, p TokenIssuerParams) (*token.Issuer, 
 		if storeErr != nil {
 			return nil, &TokenIssuerConfigError{Err: storeErr}
 		}
-		storeCtx := p.CallContext
-		if p.StoreCallContext != nil {
-			storeCtx = p.StoreCallContext
+		refreshStore = bindRefreshStore(qs, p.StoreCallContext)
+		systemTenant := p.SystemTenant
+		if systemTenant == "" {
+			systemTenant = DefaultWebAuthnTenant
 		}
-		refreshStore = bindRefreshStore(qs, storeCtx)
-		userResolver = bindUserResolver(auth.NewQRDBUserResolver(p.QRDBClient.Users()), p.CallContext)
+		userResolver = bindUserResolver(auth.NewQRDBUserResolver(p.QRDBClient.Users()), p.UserCallContext, systemTenant)
 		if p.TenantUsers != nil || p.TenantExists != nil {
-			systemTenant := p.SystemTenant
-			if systemTenant == "" {
-				systemTenant = DefaultWebAuthnTenant
-			}
 			userResolver = auth.NewTenantUserResolver(systemTenant, userResolver, p.TenantUsers).
-				WithTenantAdmission(p.TenantExists)
+				WithTenantAdmission(p.TenantExists).
+				WithSystemAdmission(p.TenantExists != nil && systemTenant != DefaultWebAuthnTenant)
+		}
+		if p.UserCallContext == nil {
+			// No re-check binder: refuse every refresh, the tenant path too.
+			userResolver = bindUserResolver(userResolver, nil, systemTenant)
 		}
 	} else {
 		refreshStore = token.NewMemoryRefreshStore()
@@ -573,6 +578,9 @@ func BuildWebAuthnTenantRouter(p WebAuthnTenantRouterParams) (*webauthn.TenantRo
 		SystemTenant: systemTenant,
 		System:       system,
 		TenantExists: p.TenantExists,
+		// A default login tenant other than the deployment's system
+		// tenant is an ordinary tenant: its suspension refuses login.
+		AdmitSystem: systemTenant != DefaultWebAuthnTenant,
 		Build: func(tenantID string) (*webauthn.Service, error) {
 			params := p.Service
 			params.TenantID = tenantID
@@ -597,6 +605,31 @@ func BuildWebAuthnTenantRouter(p WebAuthnTenantRouterParams) (*webauthn.TenantRo
 // hostCeremonyUsers returns the tenant-confined user clients of a host's
 // tenant relying parties, or nil when the host supplies no node user
 // service.
+// systemStoreCallContext binds bind to the system tenant: the refresh
+// store is system-owned, and the node refuses the service principal a
+// write targeting another tenant. Nil stays nil (the request context).
+func systemStoreCallContext(bind webauthn.CallContext) CallContextFunc {
+	if bind == nil {
+		return nil
+	}
+	return func(ctx context.Context) (context.Context, error) {
+		return bind(qrdbsdk.ContextWithTenant(ctx, qrdbsdk.SystemTenantID))
+	}
+}
+
+// tenantUserCallContext binds a refresh's user re-check to the token's
+// tenant on bind's context (the request's context when bind is nil, with
+// its tenant replaced by the token's).
+func tenantUserCallContext(bind webauthn.CallContext) func(context.Context, string) (context.Context, error) {
+	return func(ctx context.Context, tenantID string) (context.Context, error) {
+		ctx = qrdbsdk.ContextWithTenant(ctx, tenantID)
+		if bind == nil {
+			return ctx, nil
+		}
+		return bind(ctx)
+	}
+}
+
 func hostCeremonyUsers(hc *HostConfig) func(tenantID string) qrdbtransport.UserClient {
 	if hc.CeremonyUserService == nil || hc.QRDBClient == nil {
 		return nil
@@ -808,6 +841,12 @@ type HostConfig struct {
 	// ServiceCallContext binds the WebAuthn and token-store qrdb calls; nil uses the request context.
 	ServiceCallContext webauthn.CallContext
 
+	// TenantCredentials returns the DAO factory over a tenant's own store,
+	// behind its tenant barrier, which that tenant's relying party writes
+	// its passkeys to (go-xkms#2319), as xkmsd's tenantCredentialFactory
+	// does. Nil keeps every tenant on DAOFactory.
+	TenantCredentials func(tenantID string) (*qrdbsdk.DAOFactory, error)
+
 	// CeremonyUserService returns the embedded qrdb node's user service.
 	// Each tenant relying party (go-xkms#2319) reads and updates its
 	// accounts through auth.CeremonyUsers over it, confined to that tenant,
@@ -926,11 +965,16 @@ func NewHostServer(ctx context.Context, hc *HostConfig) (*Server, error) {
 			AccessTTL:    session.AccessTTL,
 			RefreshTTL:   session.RefreshTTL,
 			QRDBClient:   hc.QRDBClient,
-			CallContext:  CallContextFunc(hc.ServiceCallContext),
-			Logger:       logger,
-			SystemTenant: hc.WebAuthnTenantID,
-			TenantUsers:  hostCeremonyUsers(hc),
-			TenantExists: hc.XKMSService.WebAuthnTenantExists,
+			// Refresh records are system-owned whatever tenant the
+			// request targets (a tenant administrator's revocation), as
+			// xkmsd binds them (refreshStoreCallContext); the user
+			// re-check binds the token's tenant.
+			StoreCallContext: systemStoreCallContext(hc.ServiceCallContext),
+			UserCallContext:  tenantUserCallContext(hc.ServiceCallContext),
+			Logger:           logger,
+			SystemTenant:     hc.WebAuthnTenantID,
+			TenantUsers:      hostCeremonyUsers(hc),
+			TenantExists:     hc.XKMSService.WebAuthnTenantExists,
 		})
 		if tiErr != nil {
 			logger.Error("host REST surface: token issuer construction failed; "+
@@ -1017,9 +1061,10 @@ func NewHostServer(ctx context.Context, hc *HostConfig) (*Server, error) {
 						AuditLogger:              hc.AuditLogger,
 						CallContext:              hostTenantCallContext(hc),
 					},
-					System:       svc,
-					TenantExists: hc.XKMSService.WebAuthnTenantExists,
-					TenantUsers:  hostCeremonyUsers(hc),
+					System:            svc,
+					TenantExists:      hc.XKMSService.WebAuthnTenantExists,
+					TenantUsers:       hostCeremonyUsers(hc),
+					TenantCredentials: hc.TenantCredentials,
 				})
 				if rErr != nil {
 					// Fatal, as in xkmsd: a host without its tenant router

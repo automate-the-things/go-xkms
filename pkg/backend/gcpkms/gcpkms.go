@@ -33,6 +33,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/internal/kmsprovenance"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
 	kms "cloud.google.com/go/kms/apiv1"
@@ -1082,6 +1083,105 @@ func (b *Backend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypt
 	return nil, nil
 }
 
+var _ types.KeyAdopter = (*Backend)(nil)
+
+// AdoptKey takes back the Cloud KMS signing key of attrs after its metadata
+// record is lost (row ca-continuity, #3061). The key is found by its fixed
+// name, the key ring and attrs.CN; it must be an ASYMMETRIC_SIGN key with
+// the algorithm attrs ask for and an enabled version, else
+// ErrAdoptedKeyMismatch and no record is written. With no key of that name
+// it returns ErrKeyNotFound. A key whose record is still present needs no
+// adoption. AdoptKey never creates a key.
+func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) error {
+	if attrs == nil {
+		return backend.ErrInvalidAttributes
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.client == nil {
+		return ErrNotInitialized
+	}
+
+	var (
+		want  kmspb.CryptoKeyVersion_CryptoKeyVersionAlgorithm
+		curve string
+		err   error
+	)
+	switch attrs.KeyAlgorithm {
+	case x509.RSA:
+		want, err = rsaSignAlgorithm(attrs)
+	case x509.ECDSA:
+		c := ecCurve(attrs)
+		curve = c.Params().Name
+		want, err = mapCurveToAlgorithm(c)
+	default:
+		return backend.ErrInvalidAttributes
+	}
+	if err != nil {
+		return err
+	}
+
+	if b.config.KeyStorage != nil {
+		_, err := storage.GetKey(ctx, b.config.KeyStorage, attrs.CN)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, storage.ErrNotFound) {
+			return &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("metadata lookup for %s: %v", attrs.CN, err)}
+		}
+	}
+
+	keyName := b.cryptoKeyName(attrs.CN)
+	cryptoKey, err := b.client.GetCryptoKey(ctx, &kmspb.GetCryptoKeyRequest{Name: keyName})
+	if err != nil {
+		if status.Code(err) == codes.NotFound {
+			return &errs.Detail{Err: backend.ErrKeyNotFound, Detail: keyName}
+		}
+		return &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("failed to get key %s: %v", keyName, err)}
+	}
+	if cryptoKey == nil {
+		return &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("GetCryptoKey returned no key for %s", keyName)}
+	}
+	if cryptoKey.Purpose != kmspb.CryptoKey_ASYMMETRIC_SIGN {
+		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("%s has purpose %s, want %s", keyName, cryptoKey.Purpose, kmspb.CryptoKey_ASYMMETRIC_SIGN)}
+	}
+	if got := cryptoKey.GetVersionTemplate().GetAlgorithm(); got != want {
+		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("%s has algorithm %s, want %s", keyName, got, want)}
+	}
+	versionName, err := b.versionNameFor(ctx, cryptoKey, signingVersionStates)
+	if err != nil {
+		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("%s has no enabled version: %v", keyName, err)}
+	}
+
+	metadata := map[string]interface{}{
+		"key_name":      cryptoKey.Name,
+		"algorithm":     want.String(),
+		"purpose":       cryptoKey.Purpose.String(),
+		"cn":            attrs.CN,
+		"key_type":      attrs.KeyType.String(), // see ListKeys: read back via types.ParseKeyType (go-xkms#705)
+		"key_algorithm": attrs.KeyAlgorithm,
+		"store_type":    backend.STORE_GCPKMS,
+	}
+	if curve != "" {
+		metadata["curve"] = curve
+	}
+	metadataBytes, err := json.Marshal(metadata)
+	if err != nil {
+		return &errs.Wrapped{Msg: "failed to marshal metadata", Err: err}
+	}
+	if b.config.KeyStorage != nil {
+		if err := storage.SaveKey(ctx, b.config.KeyStorage, attrs.CN, metadataBytes); err != nil {
+			return &errs.Wrapped{Msg: "failed to save metadata", Err: err}
+		}
+	}
+	b.versionCache.Store(attrs.CN, versionName)
+	return nil
+}
+
 // GetSignerByID retrieves a crypto.Signer for the specified key by name.
 func (b *Backend) GetSignerByID(keyID string) (crypto.Signer, error) {
 	attrs := &types.KeyAttributes{
@@ -1556,6 +1656,12 @@ type kmsSigner struct {
 // (image.KMSSigner) accepts this signer as a KMS key.
 func (s *kmsSigner) KeyStore() types.StoreType {
 	return types.StoreGCPKMS
+}
+
+// KMSKey returns the backend's proof of the store that holds the key,
+// with this signer as the one that signs (image.KMSSigner).
+func (s *kmsSigner) KMSKey() kmsprovenance.Key {
+	return kmsprovenance.New(s.KeyStore(), s)
 }
 
 // checkHash refuses a digest whose hash differs from the one fixed by the

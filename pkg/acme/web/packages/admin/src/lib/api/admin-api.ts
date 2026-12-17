@@ -78,8 +78,10 @@ export const adminApi = {
   listOrders: (params?: ListOrdersParams) =>
     apiClient.get<ApiResponse<OrderInfo[]>>('/admin/orders', params as Record<string, unknown>),
 
-  getOrder: (id: string) =>
-    apiClient.get<OrderInfo>(`/admin/orders/${id}`),
+  // The server finds an order only under its account, so the lookup names it.
+  // The IDs are the exact decimal text orderView (./order-path) gives.
+  getOrder: (id: string, accountId: string) =>
+    apiClient.get<OrderInfo>(`/admin/orders/${encodeURIComponent(id)}`, { account_id: accountId }),
 
   // =========================================================================
   // Tenants  (/api/v1/tenants/*)

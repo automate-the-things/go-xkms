@@ -31,51 +31,60 @@ import (
 
 const suiteMLKEM768 = "ML-KEM-768/HKDF-SHA-256/AES-256-GCM"
 
-// listingBackend is a hardware backend whose key listing a test controls:
-// it reports keys exportable, fails, or omits them, whatever the caller's
-// attributes say.
-type listingBackend struct {
-	types.KeyAgreementProvider
-	exportable bool
-	fail       bool
-	omit       bool
+// custodyBackend is a hardware backend whose custody report a test
+// controls: it reports the key exportable, unknown or fails, whatever the
+// caller's attributes say, and records the attributes its custody query and
+// its ECDH are given.
+type custodyBackend struct {
+	KeyAgreementProvider
+	custody types.KeyCustody
+	fail    bool
+
+	mu          sync.Mutex
+	custodyOf   []*types.KeyAttributes
+	derivedWith []*types.KeyAttributes
 }
 
-func (b listingBackend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) {
+func (b *custodyBackend) KeyCustody(_ context.Context, attrs *types.KeyAttributes) (types.KeyCustody, error) {
+	b.mu.Lock()
+	b.custodyOf = append(b.custodyOf, cloneAttrs(attrs))
+	b.mu.Unlock()
 	if b.fail {
-		return nil, errBroken
+		return types.KeyCustodyUnknown, errBroken
 	}
-	listed, err := b.KeyAgreementProvider.ListKeys(ctx)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]*types.KeyAttributes, 0, len(listed))
-	for _, l := range listed {
-		if b.omit {
-			continue
-		}
-		c := *l
-		c.Exportable = b.exportable
-		out = append(out, &c)
-	}
-	return out, nil
+	return b.custody, nil
 }
 
-// TestCustodyFromBackend is finding 1 of #3067: the constructor takes the
-// backend's record of the key's exportability, not the caller's, and fails
-// closed when the backend gives none.
+func (b *custodyBackend) DeriveKeyECDH(ctx context.Context, attrs *types.KeyAttributes, peer []byte, params *types.KDFParams) ([]byte, error) {
+	b.mu.Lock()
+	b.derivedWith = append(b.derivedWith, cloneAttrs(attrs))
+	b.mu.Unlock()
+	return b.KeyAgreementProvider.DeriveKeyECDH(ctx, attrs, peer, params)
+}
+
+// TestCustodyFromBackend is finding 1 of #3067 and findings 1 and 2 of
+// #3103: the constructor takes the backend's record of the key's
+// exportability, not the caller's, accepts only an explicit non-exportable
+// answer, and fails closed when the backend gives none.
 func TestCustodyFromBackend(t *testing.T) {
 	soft, attrs, pub := softwareKey(t, elliptic.P256())
 	require.False(t, attrs.Exportable, "the caller's attributes say the key is sealed")
 
+	noReporter := struct{ types.KeyAgreementProvider }{hardwareBackend{soft}}
+	_, ok := any(noReporter).(types.KeyCustodyReporter)
+	require.False(t, ok)
+	mk, err := NewBackendManifestKey(t.Context(), noReporter, attrs, pub)
+	require.ErrorIs(t, err, ErrCustodyUnknown, "a backend that reports no custody gives no evidence")
+	require.Nil(t, mk)
+
 	for _, tc := range []struct {
 		name string
-		ka   listingBackend
+		ka   *custodyBackend
 		want error
 	}{
-		{"backend reports the key exportable", listingBackend{KeyAgreementProvider: hardwareBackend{soft}, exportable: true}, ErrManifestKeyExportable},
-		{"backend cannot list its keys", listingBackend{KeyAgreementProvider: hardwareBackend{soft}, fail: true}, ErrCustodyUnknown},
-		{"backend does not list the key", listingBackend{KeyAgreementProvider: hardwareBackend{soft}, omit: true}, ErrCustodyUnknown},
+		{"backend reports the key exportable", &custodyBackend{KeyAgreementProvider: hardwareBackend{soft}, custody: types.KeyCustodyExportable}, ErrManifestKeyExportable},
+		{"backend cannot report custody", &custodyBackend{KeyAgreementProvider: hardwareBackend{soft}, fail: true}, ErrCustodyUnknown},
+		{"backend has no evidence", &custodyBackend{KeyAgreementProvider: hardwareBackend{soft}, custody: types.KeyCustodyUnknown}, ErrCustodyUnknown},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mk, err := NewBackendManifestKey(t.Context(), tc.ka, attrs, pub)
@@ -84,14 +93,23 @@ func TestCustodyFromBackend(t *testing.T) {
 		})
 	}
 
-	mk, err := NewBackendManifestKey(t.Context(), listingBackend{KeyAgreementProvider: hardwareBackend{soft}}, attrs, pub)
-	require.NoError(t, err, "a key the backend lists as not exportable is accepted")
+	// The custody query names the key object exactly as the ECDH does: the
+	// PIV slot and the rest of the identity travel with it, not only the CN.
+	slotted := cloneAttrs(attrs)
+	slotted.PIVSlot = "9d"
+	ka := &custodyBackend{KeyAgreementProvider: hardwareBackend{soft}, custody: types.KeyCustodyNonExportable}
+	mk, err = NewBackendManifestKey(t.Context(), ka, slotted, pub)
+	require.NoError(t, err, "a key the backend reports non-exportable is accepted")
 	require.NotNil(t, mk)
+	require.Len(t, ka.custodyOf, 1)
+	require.NotEmpty(t, ka.derivedWith)
+	require.Equal(t, "9d", ka.custodyOf[0].PIVSlot)
+	require.Equal(t, ka.derivedWith[0], ka.custodyOf[0], "custody is asked of the key the backend computes with")
 }
 
 // storeTypeWriter is a hardware backend that writes to the attributes each
 // call is given, as the TPM backend's DeriveKeyECDH writes StoreType.
-type storeTypeWriter struct{ types.KeyAgreementProvider }
+type storeTypeWriter struct{ KeyAgreementProvider }
 
 func (b storeTypeWriter) DeriveKeyECDH(ctx context.Context, attrs *types.KeyAttributes, peer []byte, params *types.KDFParams) ([]byte, error) {
 	attrs.StoreType = types.ParseStoreType(string(attrs.StoreType))
@@ -178,7 +196,7 @@ func TestConcurrentHybridClaims(t *testing.T) {
 // blockingDelete is a hardware backend whose DeleteKey blocks until
 // released.
 type blockingDelete struct {
-	types.KeyAgreementProvider
+	KeyAgreementProvider
 	entered chan struct{}
 	release chan struct{}
 }
@@ -214,6 +232,109 @@ func TestSecondShredHonoursContext(t *testing.T) {
 	close(bk.release)
 	require.NoError(t, <-first, "the first Shred destroys the key")
 	require.NoError(t, p.Shred(t.Context()), "a later Shred sees the key destroyed")
+}
+
+// TestCanceledShredNeverDestroys is the fourth finding of #3103: a shred
+// whose context has ended never starts the backend deletion, even when the
+// destroy semaphore is free (the two cases of one select are both ready).
+func TestCanceledShredNeverDestroys(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for range 500 {
+		var st shredState
+		calls := 0
+		err := st.shred(ctx, func(context.Context) error { calls++; return nil })
+		require.ErrorIs(t, err, ErrShredInterrupted)
+		require.ErrorIs(t, err, context.Canceled)
+		require.Zero(t, calls, "no backend deletion under an ended context")
+		require.True(t, st.isShredded(), "the key is shredded all the same")
+	}
+}
+
+// blockingPQ is an ML-KEM key whose deletion blocks until released and,
+// like a PKCS#11 deletion, ignores its context.
+type blockingPQ struct {
+	*pqKey
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (k blockingPQ) Destroy(ctx context.Context) error {
+	close(k.entered)
+	<-k.release
+	return k.pqKey.Destroy(ctx)
+}
+
+// countingDelete is a hardware backend that counts its key deletions.
+type countingDelete struct {
+	KeyAgreementProvider
+	deletes atomic.Int32
+}
+
+func (b *countingDelete) DeleteKey(ctx context.Context, attrs *types.KeyAttributes) error {
+	b.deletes.Add(1)
+	return b.KeyAgreementProvider.DeleteKey(ctx, attrs)
+}
+
+// TestHybridShredStopsAtDeadline: a hybrid shred whose context ends while
+// the ML-KEM half is being deleted does not start the classical deletion;
+// a retry deletes only the classical half.
+func TestHybridShredStopsAtDeadline(t *testing.T) {
+	soft, attrs, pub := softwareKey(t, elliptic.P256())
+	ka := &countingDelete{KeyAgreementProvider: hardwareBackend{soft}}
+	classical, err := NewBackendManifestKey(t.Context(), ka, attrs, pub)
+	require.NoError(t, err)
+	pq := blockingPQ{pqKey: newPQKey(t), entered: make(chan struct{}), release: make(chan struct{})}
+	mk, err := NewHybridManifestKey(pq, classical)
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- mk.Destroy(ctx) }()
+	<-pq.entered
+	cancel()
+	close(pq.release)
+	err = <-done
+	require.ErrorIs(t, err, ErrShredInterrupted)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, 1, pq.destroyed, "the ML-KEM deletion under way completes")
+	require.Zero(t, ka.deletes.Load(), "no classical deletion after the context ended")
+
+	require.NoError(t, mk.Destroy(t.Context()), "a retry finishes the shred")
+	require.Equal(t, 1, pq.destroyed, "the deleted ML-KEM half is not deleted again")
+	require.EqualValues(t, 1, ka.deletes.Load())
+}
+
+// TestCompletedShredSurvivesCanceledWait is the fourth finding of #3103: a
+// destruction that completed is reported as done whatever the waiting
+// shred's context does, and is never run again.
+func TestCompletedShredSurvivesCanceledWait(t *testing.T) {
+	var st shredState
+	calls := 0
+	destroy := func(context.Context) error { calls++; return nil }
+	require.NoError(t, st.shred(t.Context(), destroy))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for range 500 {
+		require.NoError(t, st.shred(ctx, destroy), "the key is destroyed: no ErrShredInterrupted")
+	}
+	require.Equal(t, 1, calls)
+
+	// A shred that waits on a destroy in progress and whose context ends
+	// after that destroy completed reports success.
+	var st2 shredState
+	st2.destroying = make(chan struct{}, 1)
+	st2.destroying <- struct{}{}
+	res := make(chan error, 1)
+	ctx2, cancel2 := context.WithCancel(t.Context())
+	defer cancel2()
+	go func() { res <- st2.shred(ctx2, destroy) }()
+	st2.mu.Lock()
+	close(st2.destroyedChan())
+	st2.mu.Unlock()
+	require.NoError(t, <-res, "a completed destruction is observed by the waiting shred")
+	cancel2()
+	require.Equal(t, 1, calls, "the waiting shred ran no destroy of its own")
 }
 
 // TestNoExportedDecapsulation is finding 7 of #3067: no manifest key type

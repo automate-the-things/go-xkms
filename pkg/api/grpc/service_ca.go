@@ -21,7 +21,6 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
-	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -105,7 +104,7 @@ func (s *Service) GetCACertificate(ctx context.Context, req *pb.GetCACertificate
 		return nil, status.Error(codes.Unavailable, ErrCANotConfigured.Error())
 	}
 
-	if err := s.authorize(ctx, auth.ResourceCerts, auth.ActionRead, ""); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionCertsRead, ""); err != nil {
 		return nil, err
 	}
 
@@ -137,7 +136,7 @@ func (s *Service) SignCSR(ctx context.Context, req *pb.SignCSRRequest) (*pb.Sign
 		return nil, status.Error(codes.Unavailable, ErrCANotConfigured.Error())
 	}
 
-	if err := s.authorize(ctx, auth.ResourceCerts, auth.ActionIssue, ""); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionCertsIssue, ""); err != nil {
 		return nil, err
 	}
 
@@ -194,7 +193,7 @@ func (s *Service) IssueCertificate(ctx context.Context, req *pb.IssueCertificate
 		return nil, status.Error(codes.Unavailable, ErrCANotConfigured.Error())
 	}
 
-	if err := s.authorize(ctx, auth.ResourceCerts, auth.ActionIssue, ""); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionCertsIssue, ""); err != nil {
 		return nil, err
 	}
 
@@ -234,7 +233,7 @@ func (s *Service) RevokeCertificate(ctx context.Context, req *pb.RevokeCertifica
 		return nil, status.Error(codes.Unavailable, ErrCANotConfigured.Error())
 	}
 
-	if err := s.authorize(ctx, auth.ResourceCerts, auth.ActionRevoke, ""); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionCertsRevoke, ""); err != nil {
 		return nil, err
 	}
 
@@ -272,7 +271,7 @@ func (s *Service) GenerateCRL(ctx context.Context, req *pb.GenerateCRLRequest) (
 		return nil, status.Error(codes.Unavailable, ErrCANotConfigured.Error())
 	}
 
-	if err := s.authorize(ctx, auth.ResourceCerts, auth.ActionRead, ""); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionCertsRead, ""); err != nil {
 		return nil, err
 	}
 
@@ -298,7 +297,7 @@ func (s *Service) IsRevoked(ctx context.Context, req *pb.IsRevokedRequest) (*pb.
 		return nil, status.Error(codes.Unavailable, ErrCANotConfigured.Error())
 	}
 
-	if err := s.authorize(ctx, auth.ResourceCerts, auth.ActionRead, ""); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionCertsRead, ""); err != nil {
 		return nil, err
 	}
 

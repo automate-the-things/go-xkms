@@ -577,10 +577,12 @@ type Server struct {
 	metricsListener net.Listener
 
 	// Lifecycle
-	ctx        context.Context
-	cancel     context.CancelFunc
-	wg         sync.WaitGroup
-	shutdownCh chan struct{}
+	ctx    context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+	// keyRotationEvery, when a test sets it, replaces keyRotationInterval.
+	keyRotationEvery time.Duration
+	shutdownCh       chan struct{}
 }
 
 // SetUIAssets installs the compiled web UI filesystem (rooted at the vite
@@ -1157,7 +1159,7 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		}
 		if s.passwordStore != nil && s.qrdbClient != nil {
 			svc.SetUserClients(s.qrdbClient.Users(), s.qrdbClient.Roles())
-			svc.SetCeremonyUsers(s.ceremonyUsers)
+			svc.SetCeremonyUsers(s.ceremonyUsers())
 		}
 		if s.pkcs11StateStore != nil {
 			svc.SetPKCS11StateStore(s.pkcs11StateStore)
@@ -1822,7 +1824,7 @@ func (s *Server) initializeWebAuthnService() error {
 			}
 			return x.WebAuthnTenantExists(ctx, tenantID)
 		},
-		TenantUsers:       s.ceremonyUsers,
+		TenantUsers:       s.ceremonyUsers(),
 		TenantCredentials: s.tenantCredentialFactory,
 	})
 	if err != nil {
@@ -1848,6 +1850,23 @@ func (s *Server) refreshStoreCallContext() rest.CallContextFunc {
 		return nil
 	}
 	return rest.CallContextFunc(s.systemServiceContext())
+}
+
+// refreshUserCallContext binds a refresh's user re-check to the refresh
+// token's tenant, never the request's: on the embedded node's service
+// context, or with a remote client on the caller's context.
+func (s *Server) refreshUserCallContext() func(context.Context, string) (context.Context, error) {
+	var bind webauthn.CallContext
+	if s.qrdbNode != nil {
+		bind = s.qrdbNode.ServiceContext
+	}
+	return func(ctx context.Context, tenantID string) (context.Context, error) {
+		ctx = qrdbsdk.ContextWithTenant(ctx, tenantID)
+		if bind == nil {
+			return ctx, nil
+		}
+		return bind(ctx)
+	}
 }
 
 // tenantCredentialFactory returns the DAO factory over a tenant's own store
@@ -1995,20 +2014,33 @@ func (n nodeCertUsers) UserByCertThumbprint(ctx context.Context, thumbprint stri
 	return users.UserByCertThumbprint(ctx, thumbprint)
 }
 
-// ceremonyUsers returns the tenant-confined user client the login and
-// invitation ceremonies of tenantID use; nil without an embedded node.
-func (s *Server) ceremonyUsers(tenantID string) qrdbtransport.UserClient {
-	if s.qrdbNode == nil || s.qrdbClient == nil {
+// ceremonyUsers returns the function giving the tenant-confined user
+// client the login and invitation ceremonies of a tenant use; nil without
+// an embedded node. The node and client are captured here, when the
+// callback is wired, as the storage-context binder captures its node:
+// the callback runs while requests are served, and stopQRDBNode clears
+// s.qrdbNode and s.qrdbClient before the node drains its listener, so
+// reading those fields per call would race with shutdown.
+func (s *Server) ceremonyUsers() func(tenantID string) qrdbtransport.UserClient {
+	node, client := s.qrdbNode, s.qrdbClient
+	if node == nil || client == nil {
 		return nil
 	}
-	node := s.qrdbNode
-	return auth.NewCeremonyUsers(tenantID, func() auth.CeremonyUserService {
-		users := node.UserService()
-		if users == nil {
-			return nil
-		}
-		return users
-	}, s.qrdbClient.Users())
+	return ceremonyUsersOf(node, client.Users())
+}
+
+// ceremonyUsersOf builds the ceremony user clients over a captured node
+// and fallback user client.
+func ceremonyUsersOf(node *qrdbnode.Node, fallback qrdbtransport.UserClient) func(tenantID string) qrdbtransport.UserClient {
+	return func(tenantID string) qrdbtransport.UserClient {
+		return auth.NewCeremonyUsers(tenantID, func() auth.CeremonyUserService {
+			users := node.UserService()
+			if users == nil {
+				return nil
+			}
+			return users
+		}, fallback)
+	}
 }
 
 // initializeKeyVersionStore builds the key-version record store through
@@ -2962,6 +2994,10 @@ func (s *Server) Start() error {
 	// Purge keys past their deletion date for the life of the server.
 	s.startKeyPurge()
 
+	// Rotate keys whose policy asks for automatic rotation once they are
+	// due, for the life of the server.
+	s.startKeyRotation()
+
 	// Start Noise bootstrap server if enabled
 	if s.config.Protocols.Noise {
 		s.wg.Add(1)
@@ -3025,6 +3061,31 @@ func (s *Server) startKeyPurge() {
 		defer s.wg.Done()
 		defer ticker.Stop()
 		s.xkmsService.RunKeyPurge(s.ctx, ticker.C)
+	}()
+}
+
+// keyRotationInterval is how often the daemon rotates keys whose automatic
+// rotation is due.
+const keyRotationInterval = time.Minute
+
+// startKeyRotation rotates keys whose automatic rotation is due every
+// keyRotationInterval (keyRotationEvery when a test sets it) until Shutdown.
+// Each node ticks; a due key is judged again under its claim, so it is
+// rotated once whichever nodes tick.
+func (s *Server) startKeyRotation() {
+	if s.xkmsService == nil {
+		return
+	}
+	every := s.keyRotationEvery
+	if every <= 0 {
+		every = keyRotationInterval
+	}
+	ticker := time.NewTicker(every)
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		defer ticker.Stop()
+		s.xkmsService.RunKeyRotation(s.ctx, ticker.C)
 	}()
 }
 

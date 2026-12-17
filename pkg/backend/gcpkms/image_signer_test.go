@@ -73,7 +73,7 @@ func TestSigner_IsAnImageKMSSigner(t *testing.T) {
 
 	held, ok := signer.(image.KMSSigner)
 	require.True(t, ok, "%T names the store that holds its key", signer)
-	require.Equal(t, types.StoreGCPKMS, held.KeyStore())
+	require.Equal(t, types.StoreGCPKMS, held.KMSKey().Store())
 	_, err = image.NewSigner(&image.SignerConfig{Signer: signer})
 	require.ErrorIs(t, err, image.ErrCertificateRequired, "a GCP KMS key passes the image signer's KMS check")
 }

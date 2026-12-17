@@ -15,6 +15,7 @@ package ca
 
 import (
 	"context"
+	"crypto"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -226,10 +227,16 @@ const maxPendingEnrollments = 4096
 // pendingEnrollment is an enrollment awaiting its activation secret.
 type pendingEnrollment struct {
 	csr          *tpm2.TCG_CSR_IDEVID
+	vtpmEK       *VTPMEKRequest
 	request      *CertificateRequest
 	tenantID     string
 	secretDigest [sha256.Size]byte
 	expiresAt    time.Time
+
+	// akPublicKey is the attestation key a pending AK activation
+	// (BeginAKActivation) certifies once the secret matches. Unset for a
+	// device enrollment.
+	akPublicKey crypto.PublicKey
 }
 
 // pendingEnrollmentStore holds pending enrollments by id. The zero value
