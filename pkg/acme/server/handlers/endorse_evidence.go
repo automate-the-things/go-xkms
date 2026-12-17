@@ -78,30 +78,42 @@ func endorseAuditDetails(challengeType string, ev *endorseEvidenceRecord) map[st
 	return details
 }
 
+// errTenantUnresolved is the cause of a refusal when an account names a
+// tenant whose settings cannot be read.
+var errTenantUnresolved = errors.New("the account's tenant cannot be resolved")
+
 // endorseEvidenceRequired reports whether account's tenant requires hardware
-// evidence for endorse-01. An account with no tenant, a server without
-// tenants, or an unknown tenant has no such setting; any other storage
-// failure refuses rather than skip the check.
+// evidence for endorse-01. Only an account with no tenant has no such
+// setting. An account naming a tenant the server has no record of, or a
+// server with no tenant store, is refused: its setting is unknown, and
+// skipping the check would let it pass without evidence.
 func (s *RestService) endorseEvidenceRequired(ctx context.Context, account *entities.ACMEAccount) (bool, error) {
 	if account == nil || account.TenantID == "" {
 		return false, nil
 	}
-	tenantFactory, ok := s.storageFactory.(storage.TenantAwareFactory)
-	if !ok {
-		return false, nil
-	}
-	tenantDAO, err := tenantFactory.TenantDAO()
-	if err != nil {
-		return false, fmt.Errorf("tenant settings: %w", err)
+	tenantDAO := s.tenants
+	if tenantDAO == nil {
+		tenantFactory, ok := s.storageFactory.(storage.TenantAwareFactory)
+		if !ok {
+			return false, fmt.Errorf("tenant %q: no tenant store: %w", account.TenantID, errTenantUnresolved)
+		}
+		var err error
+		tenantDAO, err = tenantFactory.TenantDAO()
+		if err != nil {
+			return false, fmt.Errorf("tenant settings: %w", err)
+		}
 	}
 	tenant, err := tenantDAO.Get(ctx, entities.StringToEntityID(account.TenantID))
 	if err != nil {
 		if qrdbsdk.IsDAONotFound(err) || errors.Is(err, ErrTenantNotFound) {
-			return false, nil
+			return false, fmt.Errorf("tenant %q: %w", account.TenantID, errTenantUnresolved)
 		}
 		return false, fmt.Errorf("tenant settings: %w", err)
 	}
-	return tenant != nil && tenant.Settings != nil && tenant.Settings.RequireEndorseEvidence, nil
+	if tenant == nil {
+		return false, fmt.Errorf("tenant %q: %w", account.TenantID, errTenantUnresolved)
+	}
+	return tenant.Settings != nil && tenant.Settings.RequireEndorseEvidence, nil
 }
 
 // endorseEvidenceBinding resolves the External Account Binding of account
