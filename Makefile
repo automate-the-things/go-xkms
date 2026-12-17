@@ -3358,11 +3358,11 @@ integration-test-oidc-credentials: stage-gomodauth
 	$(call run_in_devcontainer,if [ -s build/docker/devcontainer/gomodauth.env ]; then . build/docker/devcontainer/gomodauth.env; fi; $(GO) test -v -count=1 -tags='$(call go_tags,integration codec_cbor codec_json codec_msgpack)' ./test/integration/oidccredentials/... -timeout 20m,integration-test-oidc-credentials)
 
 .PHONY: integration-test-public-surface-stability
-## integration-test-public-surface-stability: public-surface-stability guards (REST route golden, protobuf surface goldens, golden certificate per profile) and the REST golden against a running xkmsd
+## integration-test-public-surface-stability: public-surface-stability guards (REST route golden, protobuf surface goldens, golden certificate per profile, sealed-blob goldens) and the REST golden against a running xkmsd
 # The suite builds xkmsd inside the devcontainer, so it resolves the private
 # first-party modules through the staged gomodauth env.
 integration-test-public-surface-stability: stage-gomodauth
-	$(call run_in_devcontainer,if [ -s build/docker/devcontainer/gomodauth.env ]; then . build/docker/devcontainer/gomodauth.env; fi; $(GO) test -count=1 -run 'TestRESTRoutes_' ./pkg/api/rest/ && $(GO) test -count=1 -run 'TestProfileGolden_' ./pkg/ca/ && $(GO) test -count=1 ./internal/publicsurface/... && $(GO) test -v -count=1 -tags='$(call go_tags,integration publicsurface codec_cbor codec_json codec_msgpack)' ./test/integration/publicsurface/... -timeout 20m,integration-test-public-surface-stability)
+	$(call run_in_devcontainer,if [ -s build/docker/devcontainer/gomodauth.env ]; then . build/docker/devcontainer/gomodauth.env; fi; $(GO) test -count=1 -run 'TestRESTRoutes_' ./pkg/api/rest/ && $(GO) test -count=1 -run 'TestProfileGolden_' ./pkg/ca/ && $(GO) test -count=1 -run 'TestEnvelopeGolden_' ./pkg/enclaveprovider/ && $(GO) test -count=1 ./internal/publicsurface/... && $(GO) test -v -count=1 -tags='$(call go_tags,integration publicsurface codec_cbor codec_json codec_msgpack)' ./test/integration/publicsurface/... -timeout 20m,integration-test-public-surface-stability)
 
 .PHONY: coverage-fido2
 ## coverage-fido2: Generate FIDO2 integration test coverage report
@@ -5380,6 +5380,13 @@ integration-test-initceremony:
 	@echo "$(CYAN)$(BOLD)→ Running init-ceremony integration tests...$(RESET)"
 	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration initceremony codec_cbor codec_json codec_msgpack tpm_simulator)' ./test/integration/initceremony/... -timeout 10m,integration-test-initceremony)
 	@echo "$(GREEN)✓ Init-ceremony integration tests complete$(RESET)"
+
+.PHONY: integration-test-kubernetes
+## integration-test-kubernetes: Start and stop a stock kube-apiserver with etcd of each supported Kubernetes minor (test/integration/kubernetes/versions.go; needs docker)
+integration-test-kubernetes:
+	@echo "$(CYAN)$(BOLD)→ Running Kubernetes API server integration tests...$(RESET)"
+	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration kubernetes)' ./test/integration/kubernetes/... -timeout 20m,integration-test-kubernetes)
+	@echo "$(GREEN)✓ Kubernetes API server integration tests complete$(RESET)"
 
 .PHONY: integration-test-sdk-go-remote
 ## integration-test-sdk-go-remote: Run Go SDK remote protocol integration tests against docker-compose server
