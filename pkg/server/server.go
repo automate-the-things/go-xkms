@@ -1853,20 +1853,27 @@ func (s *Server) refreshStoreCallContext() rest.CallContextFunc {
 }
 
 // refreshUserCallContext binds a refresh's user re-check to the refresh
-// token's tenant, never the request's: on the embedded node's service
-// context, or with a remote client on the caller's context.
+// token's tenant, never the request's. With the embedded node it runs on the
+// node's service context; with a remote client it runs as the client's own
+// credential (the dialed mTLS identity) in the token's tenant. Without a
+// qrdb client there is no re-check, and nil is returned.
 func (s *Server) refreshUserCallContext() func(context.Context, string) (context.Context, error) {
-	var bind webauthn.CallContext
 	if s.qrdbNode != nil {
-		bind = s.qrdbNode.ServiceContext
-	}
-	return func(ctx context.Context, tenantID string) (context.Context, error) {
-		ctx = qrdbsdk.ContextWithTenant(ctx, tenantID)
-		if bind == nil {
-			return ctx, nil
+		bind := s.qrdbNode.ServiceContext
+		return func(ctx context.Context, tenantID string) (context.Context, error) {
+			return bind(qrdbsdk.ContextWithTenant(ctx, tenantID))
 		}
-		return bind(ctx)
 	}
+	if s.qrdbClient != nil {
+		return remoteRefreshUserCallContext
+	}
+	return nil
+}
+
+// remoteRefreshUserCallContext is a remote client's refresh re-check binder:
+// the client's credential, in the token's tenant.
+func remoteRefreshUserCallContext(ctx context.Context, tenantID string) (context.Context, error) {
+	return qrdbsdk.ContextWithTenant(ctx, tenantID), nil
 }
 
 // tenantCredentialFactory returns the DAO factory over a tenant's own store
