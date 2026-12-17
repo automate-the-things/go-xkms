@@ -236,3 +236,69 @@ func TestKeyProtector_Unprotect_QueuedCallHonoursContext(t *testing.T) {
 		func(ctx context.Context) error { return p.Unprotect(ctx, blob, make([]byte, enclave.RootKeyBytes)) },
 		ErrUnprotectFailed)
 }
+
+
+// endsWhileWaitingCtx is live until a caller asks for its Done channel and
+// cancelled from then on, though Done never closes: the context ends while
+// the caller waits for the sealer slot, after the slot is already free, so
+// the caller takes the slot and must then see its context has ended.
+type endsWhileWaitingCtx struct {
+	context.Context
+	waited atomic.Bool
+}
+
+func (c *endsWhileWaitingCtx) Done() <-chan struct{} {
+	c.waited.Store(true)
+	return c.Context.Done()
+}
+
+func (c *endsWhileWaitingCtx) Err() error {
+	if c.waited.Load() {
+		return context.Canceled
+	}
+	return nil
+}
+
+// slotTakenAfterContextEnded runs call with a context that ends while call
+// waits for a free sealer slot, and requires call to return the
+// cancellation without reaching the sealer and to free the slot, so a later
+// call with a live context reaches the sealer.
+func slotTakenAfterContextEnded(t *testing.T, s *gateSealer, call func(context.Context) error, lead error) {
+	t.Helper()
+	before := s.calls.Load()
+	ctx := &endsWhileWaitingCtx{Context: context.Background()}
+	err := call(ctx)
+	require.True(t, ctx.waited.Load(), "call never waited for the sealer slot")
+	require.ErrorIs(t, err, context.Canceled)
+	require.ErrorIs(t, err, lead)
+	require.Equal(t, before, s.calls.Load(), "call with an ended context reached the sealer")
+
+	live, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	require.NoError(t, call(live), "a later call did not get the sealer slot")
+	require.Equal(t, before+1, s.calls.Load())
+}
+
+func TestKeyProtector_Protect_ContextEndsAsSlotFrees(t *testing.T) {
+	sb, attrs := newSoftwareSealer(t)
+	s := newGateSealer(sb)
+	p, err := NewKeyProtector(s, attrs)
+	require.NoError(t, err)
+	key := make([]byte, enclave.RootKeyBytes)
+	slotTakenAfterContextEnded(t, s,
+		func(ctx context.Context) error { _, err := p.Protect(ctx, key); return err },
+		ErrProtectFailed)
+}
+
+func TestKeyProtector_Unprotect_ContextEndsAsSlotFrees(t *testing.T) {
+	sb, attrs := newSoftwareSealer(t)
+	s := newGateSealer(sb)
+	p, err := NewKeyProtector(s, attrs)
+	require.NoError(t, err)
+	key := make([]byte, enclave.RootKeyBytes)
+	blob, err := p.Protect(context.Background(), key)
+	require.NoError(t, err)
+	slotTakenAfterContextEnded(t, s,
+		func(ctx context.Context) error { return p.Unprotect(ctx, blob, make([]byte, enclave.RootKeyBytes)) },
+		ErrUnprotectFailed)
+}
