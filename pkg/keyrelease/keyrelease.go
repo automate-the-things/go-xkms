@@ -217,9 +217,13 @@ func (r *Releaser) judge(rec *keypolicy.Record, a Appraisal, now time.Time) (*ec
 	if !a.Verified() {
 		return nil, ReasonNotVerified, ""
 	}
-	class, ok := r.registry.Class(a.Format())
-	if !ok {
+	entry, err := r.registry.Lookup(a.Format())
+	if err != nil {
 		return nil, ReasonUnknownFormat, string(a.Format())
+	}
+	class := entry.Class
+	if !entry.Release {
+		return nil, ReasonClassUnsupported, class
 	}
 	if !slices.Contains(cond.PlatformClasses, class) {
 		return nil, ReasonPlatformClass, class

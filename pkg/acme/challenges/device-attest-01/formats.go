@@ -28,7 +28,10 @@ import (
 // The root purposes are the stored endorsement kinds that anchor them.
 const (
 	classTPM  = "tpm"
-	classDICE = "dice"
+	// DICE devices are of class trustzone, which enrols and is appraised
+	// but is not a release target (docs/attested-key-release/engineering.md
+	// section 2).
+	classDICE = "trustzone"
 
 	rootPurposeAKRoot = "ak-root"
 	rootPurposeEKRoot = "ek-root"
@@ -52,6 +55,7 @@ func Formats() []format.Entry {
 			Class:        classTPM,
 			RootPurposes: []string{rootPurposeAKRoot, rootPurposeEKRoot},
 			Verifier:     entryVerifier(FormatTPM, verifyTPMAttestation),
+			Release:      true,
 		},
 		{
 			Name:     format.Name(FormatDICE),

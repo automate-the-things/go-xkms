@@ -118,6 +118,13 @@ type Entry struct {
 	// Verifier checks the evidence. A format appraised elsewhere, which only
 	// contributes its class, has none.
 	Verifier Verifier
+
+	// Release marks a format whose class is a release target of attested
+	// key release (docs/attested-key-release/engineering.md section 2).
+	// Registration alone never makes a format releasable: a format that
+	// only enrols and is appraised, such as dice (class trustzone), leaves
+	// it false and ReleaseKey refuses it whatever a policy names.
+	Release bool
 }
 
 // Registry maps format names to their entries. It is safe for concurrent
