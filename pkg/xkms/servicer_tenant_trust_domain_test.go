@@ -14,7 +14,6 @@
 package xkms
 
 import (
-	"context"
 	"strings"
 	"testing"
 
@@ -44,7 +43,7 @@ func TestCreateTenantDetail_RefusesNonTrustDomainID(t *testing.T) {
 			svc.SetTenantService(fake)
 			svc.SetSPIFFETrustDomain("cluster.example")
 
-			_, err := svc.CreateTenantDetail(context.Background(), &transport.CreateTenantRequest{ID: tc.id, Name: "Tenant"}, nil)
+			_, err := svc.CreateTenantDetail(systemCtx(), &transport.CreateTenantRequest{ID: tc.id, Name: "Tenant"}, nil)
 			require.Error(t, err)
 			assert.ErrorIs(t, err, tc.want)
 			assert.ErrorIs(t, err, ErrInvalidTenantID, "transports classify the refusal as the caller's bad input")
@@ -61,7 +60,7 @@ func TestCreateTenantDetail_AcceptsTrustDomainID(t *testing.T) {
 			svc.SetTenantService(fake)
 			svc.SetSPIFFETrustDomain("cluster.example")
 
-			detail, err := svc.CreateTenantDetail(context.Background(), &transport.CreateTenantRequest{ID: id, Name: "Tenant"}, nil)
+			detail, err := svc.CreateTenantDetail(systemCtx(), &transport.CreateTenantRequest{ID: id, Name: "Tenant"}, nil)
 			require.NoError(t, err)
 			assert.Equal(t, id, detail.Tenant.ID)
 			assert.Equal(t, id, fake.createID)
@@ -74,7 +73,7 @@ func TestCreateTenantDetail_NoTrustDomainSkipsEqualityCheck(t *testing.T) {
 	svc := &XKMSService{}
 	svc.SetTenantService(fake)
 
-	_, err := svc.CreateTenantDetail(context.Background(), &transport.CreateTenantRequest{ID: "cluster.example", Name: "Tenant"}, nil)
+	_, err := svc.CreateTenantDetail(systemCtx(), &transport.CreateTenantRequest{ID: "cluster.example", Name: "Tenant"}, nil)
 	require.NoError(t, err)
 	assert.Equal(t, "cluster.example", fake.createID)
 }
@@ -83,8 +82,8 @@ func TestCreateTenantDetail_EmptyChecksKeepOrder(t *testing.T) {
 	svc := &XKMSService{}
 	svc.SetTenantService(&fakeTenantServicer{})
 
-	_, err := svc.CreateTenantDetail(context.Background(), &transport.CreateTenantRequest{Name: "Tenant"}, nil)
+	_, err := svc.CreateTenantDetail(systemCtx(), &transport.CreateTenantRequest{Name: "Tenant"}, nil)
 	assert.ErrorIs(t, err, ErrTenantIDRequired)
-	_, err = svc.CreateTenantDetail(context.Background(), &transport.CreateTenantRequest{ID: "Acme"}, nil)
+	_, err = svc.CreateTenantDetail(systemCtx(), &transport.CreateTenantRequest{ID: "Acme"}, nil)
 	assert.ErrorIs(t, err, ErrTenantNameRequired)
 }

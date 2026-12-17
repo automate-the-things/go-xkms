@@ -45,8 +45,8 @@ func newTPMPolicyService(t *testing.T) (*XKMSService, *tpmpolicy.Service, *tpmpo
 
 // TestTPMPolicyTarget_BindsTheCallersTenant proves a tenant-scoped caller
 // acts on its own tenant whether or not it names it and cannot name another.
-// A system caller -- or a context with no identity, the in-process path -- is
-// confined the same way to the system scope, "" (#1406).
+// A system caller is confined the same way to the system scope, "" (#1406);
+// a context with no identity is refused outright (#2664).
 func TestTPMPolicyTarget_BindsTheCallersTenant(t *testing.T) {
 	got, err := ownTenant(tenantCtx("acme"), "op", "")
 	require.NoError(t, err)
@@ -67,11 +67,10 @@ func TestTPMPolicyTarget_BindsTheCallersTenant(t *testing.T) {
 	assert.Empty(t, got, "a system caller naming no tenant acts on the system scope")
 
 	_, err = ownTenant(context.Background(), "op", "acme")
-	requireBindingRefusal(t, err, "no identity naming a tenant")
+	requireUnauthenticated(t, err, "no identity naming a tenant")
 
-	got, err = ownTenant(context.Background(), "op", "")
-	require.NoError(t, err)
-	assert.Empty(t, got, "no identity acts on the system scope")
+	_, err = ownTenant(context.Background(), "op", "")
+	requireUnauthenticated(t, err, "no identity naming no tenant (#2664)")
 }
 
 // TestTPMPolicy_TenantCannotAddressAnotherTenant proves every TPM policy

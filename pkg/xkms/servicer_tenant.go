@@ -21,7 +21,6 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
-	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/spiffe"
 )
 
@@ -107,8 +106,8 @@ func (s *XKMSService) CreateTenantDetail(ctx context.Context, req *transport.Cre
 	if td := s.SPIFFETrustDomain(); td != "" && tenantID == td {
 		return nil, fmt.Errorf("%w %q: %w", ErrInvalidTenantID, tenantID, spiffe.ErrTenantIsClusterTrustDomain)
 	}
-	if !qrdbsdk.IdentityIsSystemTenant(auth.GetIdentity(ctx)) {
-		return nil, refuseTenant(ctx, "create tenant", tenantID)
+	if err := requirePlatformScope(ctx, "create tenant", tenantID); err != nil {
+		return nil, err
 	}
 	if s.tenantService == nil {
 		return nil, ErrTenantServiceNotConfigured
@@ -217,6 +216,11 @@ func (s *XKMSService) ListTenantDetails(ctx context.Context, status string) ([]t
 	if s.tenantService == nil {
 		return nil, ErrTenantServiceNotConfigured
 	}
+	// A context with no identity is refused outright (#2664), never answered
+	// with an empty list.
+	if err := requireIdentity(ctx, "list tenants"); err != nil {
+		return nil, err
+	}
 
 	infos, err := s.tenantService.ListTenants(ctx)
 	if err != nil {
@@ -319,8 +323,8 @@ func (s *XKMSService) UpdateTenantEntitlements(ctx context.Context, req *transpo
 	if req.TenantID == "" {
 		return nil, ErrTenantIDRequired
 	}
-	if !qrdbsdk.IdentityIsSystemTenant(auth.GetIdentity(ctx)) {
-		return nil, refuseTenant(ctx, "update tenant entitlements", req.TenantID)
+	if err := requirePlatformScope(ctx, "update tenant entitlements", req.TenantID); err != nil {
+		return nil, err
 	}
 	if s.tenantService == nil {
 		return nil, ErrTenantServiceNotConfigured
@@ -346,8 +350,8 @@ func (s *XKMSService) UpdateTenantQuotas(ctx context.Context, req *transport.Upd
 	if req.TenantID == "" {
 		return nil, ErrTenantIDRequired
 	}
-	if !qrdbsdk.IdentityIsSystemTenant(auth.GetIdentity(ctx)) {
-		return nil, refuseTenant(ctx, "update tenant quotas", req.TenantID)
+	if err := requirePlatformScope(ctx, "update tenant quotas", req.TenantID); err != nil {
+		return nil, err
 	}
 	if s.tenantService == nil {
 		return nil, ErrTenantServiceNotConfigured
