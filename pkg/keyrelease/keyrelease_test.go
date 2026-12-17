@@ -114,7 +114,7 @@ func boundAppraisal(t *testing.T, pub *ecdh.PublicKey) *fakeAppraisal {
 // formatEntry is a registry entry with a verifier that is never called: the
 // Releaser reads only the class of an implemented format.
 func formatEntry(name EvidenceFormat, class string) format.Entry {
-	return format.Entry{Name: name, Class: class, Verifier: format.VerifierFunc(func(context.Context, format.Evidence) (*format.Result, error) {
+	return format.Entry{Name: name, Class: class, ReleaseTarget: true, Verifier: format.VerifierFunc(func(context.Context, format.Evidence) (*format.Result, error) {
 		return nil, errors.New("not called")
 	})}
 }
@@ -343,4 +343,29 @@ func TestRegistry(t *testing.T) {
 	assert.True(t, ok)
 	assert.Equal(t, "new-tee", class)
 	assert.ErrorIs(t, reg.Register(formatEntry(added, classTPM)), format.ErrFormatConflict)
+}
+
+// A class that only enrols never releases: an otherwise passing appraisal of
+// dice evidence (class trustzone) is refused by its class, with no key, even
+// when the release condition lists trustzone (docs/SPEC.md, attested-key-release).
+func TestReleaseKey_EnrolOnlyClassIsRefused(t *testing.T) {
+	reg := testRegistry(t)
+	dice := formatEntry("dice", "trustzone")
+	dice.ReleaseTarget = false
+	require.NoError(t, reg.Register(dice))
+	sink := &recordingSink{}
+	r, err := NewReleaser(reg, sink, WithClock(func() time.Time { return testNow }))
+	require.NoError(t, err)
+
+	priv := workloadKey(t)
+	rec := testRecord()
+	rec.Policy.Release.PlatformClasses = append(rec.Policy.Release.PlatformClasses, "trustzone")
+	a := boundAppraisal(t, priv.PublicKey())
+	a.format = "dice"
+
+	rel, err := r.ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: a})
+	assert.Nil(t, rel, "a refusal returns no wrapped key")
+	var refusal *RefusalError
+	require.True(t, errors.As(err, &refusal), "got %v", err)
+	assert.Equal(t, ReasonClassUnsupported, refusal.Reason)
 }

@@ -217,9 +217,15 @@ func (r *Releaser) judge(rec *keypolicy.Record, a Appraisal, now time.Time) (*ec
 	if !a.Verified() {
 		return nil, ReasonNotVerified, ""
 	}
-	class, ok := r.registry.Class(a.Format())
-	if !ok {
+	entry, err := r.registry.Lookup(a.Format())
+	if err != nil {
 		return nil, ReasonUnknownFormat, string(a.Format())
+	}
+	class := entry.Class
+	// Release eligibility is the registry's, not the policy's: a class that
+	// only enrols is refused even when a condition lists it.
+	if !entry.ReleaseTarget {
+		return nil, ReasonClassUnsupported, class
 	}
 	if !slices.Contains(cond.PlatformClasses, class) {
 		return nil, ReasonPlatformClass, class

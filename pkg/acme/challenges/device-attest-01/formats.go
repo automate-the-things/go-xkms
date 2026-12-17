@@ -27,8 +27,10 @@ import (
 // The platform classes and trust-root purposes of this package's formats.
 // The root purposes are the stored endorsement kinds that anchor them.
 const (
-	classTPM  = "tpm"
-	classDICE = "dice"
+	classTPM = "tpm"
+	// classDICE is trustzone: a DICE device enrols and is appraised but is
+	// never a key release target (docs/attested-key-release/engineering.md).
+	classDICE = "trustzone"
 
 	rootPurposeAKRoot = "ak-root"
 	rootPurposeEKRoot = "ek-root"

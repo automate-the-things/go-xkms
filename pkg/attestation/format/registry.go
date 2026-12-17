@@ -117,6 +117,12 @@ type Entry struct {
 	// Registers names the measurement registers the evidence carries.
 	Registers []string
 
+	// ReleaseTarget says the class's evidence may release a key
+	// (attested-key-release). A class that only enrols and is appraised, as
+	// trustzone, leaves it false, and key release refuses it whatever a
+	// release condition lists.
+	ReleaseTarget bool
+
 	// Verifier checks the evidence. It is required: the registry holds only
 	// formats the build has an implementation of.
 	Verifier Verifier

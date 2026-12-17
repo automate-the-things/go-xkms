@@ -83,7 +83,7 @@ type keyService struct {
 
 func newKeyService(t *testing.T, keyIDs ...string) *keyService {
 	t.Helper()
-	reg, err := attformat.NewRegistry(attformat.Entry{Name: format, Class: class, Verifier: attformat.VerifierFunc(func(context.Context, attformat.Evidence) (*attformat.Result, error) {
+	reg, err := attformat.NewRegistry(attformat.Entry{Name: format, Class: class, ReleaseTarget: true, Verifier: attformat.VerifierFunc(func(context.Context, attformat.Evidence) (*attformat.Result, error) {
 		return nil, fmt.Errorf("not called")
 	})})
 	require.NoError(t, err)

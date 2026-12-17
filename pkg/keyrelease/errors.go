@@ -46,6 +46,9 @@ const (
 	ReasonNotVerified      Reason = "evidence-not-verified"
 	ReasonUnknownFormat    Reason = "unknown-evidence-format"
 	ReasonPlatformClass    Reason = "platform-class-not-allowed"
+	// ReasonClassUnsupported is a class that is no release target, as
+	// trustzone: its devices enrol and are appraised, never receive a key.
+	ReasonClassUnsupported Reason = "release-class-unsupported"
 	ReasonReferenceValues  Reason = "reference-values-not-allowed"
 	ReasonMeasurement      Reason = "launch-measurement-mismatch"
 	ReasonPolicyException  Reason = "policy-exception-in-log"
