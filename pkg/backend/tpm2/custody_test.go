@@ -15,6 +15,7 @@ package tpm2
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"testing"
 
@@ -131,6 +132,34 @@ func TestLoadedInSoftware(t *testing.T) {
 			}
 			if tc.err == nil && software != tc.software {
 				t.Fatalf("loadedInSoftware = %v, want %v", software, tc.software)
+			}
+		})
+	}
+}
+
+// TestDeletesAs: DeleteKey loads RSA and ECDSA attributes and unseals any
+// other, so custody is reported only for attributes whose algorithm sends
+// the object's destruction down the branch that destroys it (#3216).
+func TestDeletesAs(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		alg  x509.PublicKeyAlgorithm
+		typ  tpm2.TPMAlgID
+		want bool
+	}{
+		{"EC key named ECDSA", x509.ECDSA, tpm2.TPMAlgECC, true},
+		{"EC key with no algorithm", x509.UnknownPublicKeyAlgorithm, tpm2.TPMAlgECC, false},
+		{"EC key named RSA", x509.RSA, tpm2.TPMAlgECC, false},
+		{"EC key named Ed25519", x509.Ed25519, tpm2.TPMAlgECC, false},
+		{"RSA key named RSA", x509.RSA, tpm2.TPMAlgRSA, true},
+		{"RSA key with no algorithm", x509.UnknownPublicKeyAlgorithm, tpm2.TPMAlgRSA, false},
+		{"RSA key named ECDSA", x509.ECDSA, tpm2.TPMAlgRSA, false},
+		{"sealed object with no algorithm", x509.UnknownPublicKeyAlgorithm, tpm2.TPMAlgKeyedHash, true},
+		{"sealed object named ECDSA", x509.ECDSA, tpm2.TPMAlgKeyedHash, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := deletesAs(tc.alg, tc.typ); got != tc.want {
+				t.Fatalf("deletesAs(%v, 0x%04x) = %v, want %v", tc.alg, uint16(tc.typ), got, tc.want)
 			}
 		})
 	}
