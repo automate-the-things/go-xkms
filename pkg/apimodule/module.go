@@ -49,6 +49,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
+	"github.com/jeremyhahn/go-xkms/internal/keystoredesc"
 	grpcapi "github.com/jeremyhahn/go-xkms/pkg/api/grpc"
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/rest"
@@ -503,7 +504,7 @@ func (m *Module) Name() string { return ModuleName }
 // resolver yields a service, every RPC answers codes.Unavailable — fail-safe,
 // never a nil dereference.
 func (m *Module) RegisterGRPC(reg grpc.ServiceRegistrar) {
-	reg.RegisterService(lazyServiceDesc(grpcapi.ServiceDesc(), m.keystore), nil)
+	reg.RegisterService(lazyServiceDesc(keystoredesc.ServiceDesc(), m.keystore), nil)
 }
 
 // PublicGRPCMethods declares the KeystoreService RPCs that must be reachable

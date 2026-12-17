@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-xkms/internal/keystoredesc"
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 )
 
@@ -61,7 +62,7 @@ func invokeCode(t *testing.T, conn *grpc.ClientConn, method string) codes.Code {
 // descriptor: through a listener whose permission gate denies every resolved
 // call, it is answered Unimplemented, exactly as an unknown RPC is (#3140).
 func TestServiceDesc_DisabledMethodAnsweredAsUnknown(t *testing.T) {
-	conn := serveKeystore(t, ServiceDesc())
+	conn := serveKeystore(t, keystoredesc.ServiceDesc())
 
 	unknown := "/" + pb.KeystoreService_ServiceDesc.ServiceName + "/NoSuchMethod"
 	if got := invokeCode(t, conn, unknown); got != codes.Unimplemented {
@@ -83,23 +84,5 @@ func TestServiceDesc_GeneratedDescriptorReachesGate(t *testing.T) {
 	conn := serveKeystore(t, &pb.KeystoreService_ServiceDesc)
 	if got := invokeCode(t, conn, pb.KeystoreService_IssueAKCertificate_FullMethodName); got != codes.PermissionDenied {
 		t.Fatalf("IssueAKCertificate code = %v, want PermissionDenied under the generated descriptor", got)
-	}
-}
-
-func TestServiceDesc_OmitsOnlyDisabledMethods(t *testing.T) {
-	desc := ServiceDesc()
-	if got, want := len(desc.Methods), len(pb.KeystoreService_ServiceDesc.Methods)-len(DisabledMethods()); got != want {
-		t.Fatalf("methods = %d, want %d", got, want)
-	}
-	for _, md := range desc.Methods {
-		if md.MethodName == "IssueAKCertificate" {
-			t.Fatal("ServiceDesc registers IssueAKCertificate")
-		}
-	}
-	if got := DisabledMethods(); len(got) != 1 || got[0] != pb.KeystoreService_IssueAKCertificate_FullMethodName {
-		t.Fatalf("DisabledMethods = %v, want [%s]", got, pb.KeystoreService_IssueAKCertificate_FullMethodName)
-	}
-	if len(pb.KeystoreService_ServiceDesc.Methods) == len(desc.Methods) {
-		t.Fatal("ServiceDesc shares the generated method slice")
 	}
 }

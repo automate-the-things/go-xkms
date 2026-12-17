@@ -34,7 +34,6 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-xkms/internal/publicsurface"
-	xkmsgrpc "github.com/jeremyhahn/go-xkms/pkg/api/grpc"
 	"github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/test/integration/xkmsdtest"
 )
@@ -177,9 +176,7 @@ func TestProtoGolden_ServedByXkmsd(t *testing.T) {
 	// ruling 2026, #3140): no listener registers them, so each is answered
 	// Unimplemented, exactly as the unknown method above.
 	disabled := make(map[string]bool)
-	for _, full := range xkmsgrpc.DisabledMethods() {
-		disabled[full] = true
-	}
+	disabled[xkmsv1.KeystoreService_IssueAKCertificate_FullMethodName] = true
 	var missing, served []string
 	for _, m := range methods {
 		code := probeMethod(t, conn, m)

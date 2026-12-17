@@ -31,7 +31,6 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 
-	grpcapi "github.com/jeremyhahn/go-xkms/pkg/api/grpc"
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	sdkssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
@@ -75,7 +74,7 @@ func TestModule_LifecycleNoOps(t *testing.T) {
 // TestModule_RegisterGRPC_RegistersFullKeystoreSurface proves
 // RegisterGRPC attaches the WHOLESALE KeystoreService: the registered service
 // name and per-method set are the generated service descriptor's, less the
-// RPCs grpcapi.DisabledMethods names (IssueAKCertificate, owner ruling 2026,
+// disabled RPCs (IssueAKCertificate, owner ruling 2026,
 // #3140), which the unified listener must answer as unknown.
 func TestModule_RegisterGRPC_RegistersFullKeystoreSurface(t *testing.T) {
 	m, err := NewModule(func() *xkms.XKMSService { return nil })
@@ -88,7 +87,7 @@ func TestModule_RegisterGRPC_RegistersFullKeystoreSurface(t *testing.T) {
 	require.True(t, ok, "KeystoreService must be registered under %s", pb.KeystoreService_ServiceDesc.ServiceName)
 
 	disabled := make(map[string]struct{})
-	for _, full := range grpcapi.DisabledMethods() {
+	for _, full := range []string{pb.KeystoreService_IssueAKCertificate_FullMethodName} {
 		disabled[full[strings.LastIndex(full, "/")+1:]] = struct{}{}
 	}
 	require.NotEmpty(t, disabled)
