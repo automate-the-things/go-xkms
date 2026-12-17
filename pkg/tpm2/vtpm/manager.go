@@ -210,6 +210,7 @@ func NewManager(cfg Config, keys StateKeyProvider) (*Manager, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	logCollisions(logger, cfg.StateDir)
 	return &Manager{
 		cfg:         cfg,
 		keys:        keys,
@@ -217,6 +218,35 @@ func NewManager(cfg Config, keys StateKeyProvider) (*Manager, error) {
 		generations: &fileGenerations{dir: filepath.Join(cfg.StateDir, generationsDir)},
 		instances:   make(map[string]*instance),
 	}, nil
+}
+
+// logCollisions names, in an error log, every entry of stateDir that an
+// earlier release may have left under a tenant ID that now collides: an ID
+// validateTenant refuses (one with ':'), or a name the old layout gave the
+// Manager's own records ("_generations") or a named instance ("_instance-"),
+// which a tenant may now take. The Manager's own ":instances" and
+// ":generations" are skipped. It only logs: the operator moves or removes the
+// entry, since the Manager cannot tell whose state it holds.
+func logCollisions(logger *slog.Logger, stateDir string) {
+	entries, err := os.ReadDir(stateDir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		name := e.Name()
+		var reason string
+		switch {
+		case name == instancesDir || name == generationsDir:
+			continue
+		case validateTenant(name) != nil:
+			reason = "tenant ID is now refused"
+		case name == legacyGenerationsDir || strings.HasPrefix(name, legacyInstancePrefix):
+			reason = "name was the Manager's own in the old layout"
+		default:
+			continue
+		}
+		logger.Error("vTPM state directory collides", slog.String("tenant", name), slog.String("reason", reason), slog.String("path", filepath.Join(stateDir, name)))
+	}
 }
 
 // resolveBinary validates Config.Binary once, at construction (gosec G204:
