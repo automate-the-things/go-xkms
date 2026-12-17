@@ -229,6 +229,46 @@ func TestAttestationResult_RoundTripKeepsSignedResults(t *testing.T) {
 	assert.Equal(t, r, AttestationResultFromProto(pbr))
 }
 
+// stagesServer answers every appraisal with a fixed result.
+type stagesServer struct {
+	pb.UnimplementedKeystoreServiceServer
+	result *transport.AttestationResult
+}
+
+func (s *stagesServer) AppraiseAttestationQuote(context.Context, *pb.AppraiseAttestationQuoteRequest) (*pb.AttestationResult, error) {
+	return AttestationResultToProto(s.result), nil
+}
+
+// Both stage lists cross the wire, the transport of the gRPC and
+// Unix-socket clients: unlisted events included, and a stage at register
+// 0, position 0 stays apart from one with no register or position.
+func TestAttestationAppraisalClient_StagesCrossTheWire(t *testing.T) {
+	zero, one, four := uint32(0), uint32(1), uint32(4)
+	want := &transport.AttestationResult{
+		Verified: true,
+		Checks:   []appraisal.AppraisalCheck{{Name: "baseline", Outcome: appraisal.AppraisalPass}},
+		FirmwareStages: appraisal.StageList{
+			{Stage: "boot-rom", Class: appraisal.StageAbsent},
+			{Stage: "trusted-firmware", Class: appraisal.StageMeasured, Register: &zero, Position: &zero, Algorithm: "sha256", Digest: []byte{0x02}},
+			{Class: appraisal.StageUnlisted, Register: &zero, Position: &one, Algorithm: "sha256", Digest: []byte{0x0E}},
+		},
+		BootStages: appraisal.StageList{
+			{Stage: "kernel", Class: appraisal.StageMeasured, Register: &four, Position: &zero, Algorithm: "sha384", Digest: []byte{0x04}},
+		},
+		AppraisedAt: time.Date(2026, 12, 17, 3, 0, 0, 0, time.UTC),
+	}
+	client := AttestationAppraisalClient{Client: serveOIDC(t, &stagesServer{result: want}).Client}
+	got, err := client.AppraiseAttestationQuote(context.Background(), &transport.AppraiseAttestationQuoteRequest{})
+	require.NoError(t, err)
+	assert.Equal(t, want.FirmwareStages, got.FirmwareStages)
+	assert.Equal(t, want.BootStages, got.BootStages)
+	require.Len(t, got.FirmwareStages, 3)
+	assert.Nil(t, got.FirmwareStages[0].Register)
+	assert.Nil(t, got.FirmwareStages[0].Position)
+	require.NotNil(t, got.FirmwareStages[1].Position)
+	assert.Zero(t, *got.FirmwareStages[1].Position)
+}
+
 // TestAttestationAppraisalClient_OverTheWire proves the client sends each
 // request and returns the server's answer, and the server's status error
 // unchanged.
