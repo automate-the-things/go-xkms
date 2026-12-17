@@ -132,6 +132,31 @@ eq "names it as unexpected, not missing" "unexpected: xkmsd-$V-linux-mips.sha256
 rm -f "$ASSETS/xkmsd-$V-linux-mips.sha256" "$ASSETS/checksums.txt"
 eq "state restored to the 16-asset matrix for the sections below" "16" "$("$SCRIPT" list | wc -l | tr -d ' ')"
 
+# --- plugin: the KMS plugin's assets, expected only when the tag has it -------
+# (#3071). release.yml passes `plugin` to verify and verify-complete when the
+# tagged source has cmd/xkms-kubernetes-kms, and nothing for an older tag.
+section "plugin"
+eq "the plugin is 8 assets (2 arch x 2 variants x file+sha256)" "8" "$("$SCRIPT" plugin "$V" | wc -l | tr -d ' ')"
+true_ "a FIPS plugin for arm64 is named" grep -qx "xkms-kubernetes-kms-$V-linux-arm64-fips.sha256" <<<"$("$SCRIPT" plugin "$V")"
+false_ "the plugin is not in the matrix of a tag without it" grep -q "^xkms-kubernetes-kms-" <<<"$("$SCRIPT" expected "$V")"
+mapfile -t PLUGIN < <("$SCRIPT" plugin "$V")
+OUT=$("$SCRIPT" verify "$V" "${PLUGIN[@]}" 2>&1); RC=$?
+eq "a tag with the plugin fails verify while its assets are absent" "1" "$RC"
+eq "each plugin asset is named missing" "8" "$(grep -c '^missing: xkms-kubernetes-kms-' <<<"$OUT")"
+for n in "${PLUGIN[@]}"; do printf 'sha256 of %s\n' "$n" > "$ASSETS/$n"; done
+OUT=$("$SCRIPT" verify "$V" "${PLUGIN[@]}" 2>&1); RC=$?
+eq "with the plugin assets uploaded verify passes" "0" "$RC"
+printf 'master\n' > "$ASSETS/checksums.txt"
+OUT=$("$SCRIPT" verify-complete "$V" "${PLUGIN[@]}" 2>&1); RC=$?
+eq "matrix + plugin + checksums.txt passes verify-complete" "0" "$RC"
+eq "states the exact count" "1" "$(grep -c '25 asset' <<<"$OUT")"
+OUT=$("$SCRIPT" verify-complete "$V" 2>&1); RC=$?
+eq "without the plugin names verify-complete refuses the plugin assets" "1" "$RC"
+eq "names each as unexpected" "8" "$(grep -c '^unexpected: xkms-kubernetes-kms-' <<<"$OUT")"
+for n in "${PLUGIN[@]}"; do rm -f "$ASSETS/$n"; done
+rm -f "$ASSETS/checksums.txt"
+eq "state restored to the 16-asset matrix again" "16" "$("$SCRIPT" list | wc -l | tr -d ' ')"
+
 # --- download: honours the glob and the token ---------------------------------
 section "download"
 D="$STUB/dl"

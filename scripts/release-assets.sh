@@ -6,6 +6,7 @@
 #	scripts/release-assets.sh list
 #	scripts/release-assets.sh expected        VERSION
 #	scripts/release-assets.sh sdk             VERSION
+#	scripts/release-assets.sh plugin          VERSION
 #	scripts/release-assets.sh hashed          VERSION
 #	scripts/release-assets.sh verify          VERSION [NAME...]
 #	scripts/release-assets.sh verify-complete VERSION [NAME...]
@@ -39,7 +40,7 @@
 # through the API, never against what this run happens to have built.
 set -euo pipefail
 
-usage() { sed -n '3,25p' "$0" >&2; exit 2; }
+usage() { sed -n '3,26p' "$0" >&2; exit 2; }
 
 need_env() {
 	local v
@@ -126,6 +127,22 @@ sdk_tarball() { echo "go-xkms-sdk-$1.tgz"; }
 cmd_sdk() {
 	sdk_tarball "$1"
 	echo "$(sdk_tarball "$1").sha256"
+}
+
+# plugin VERSION — the Kubernetes KMS v2 plugin's assets the build matrix
+# uploads when the tagged source has cmd/xkms-kubernetes-kms (#3071): the
+# binary and its .sha256 per arch and variant. A tag cut before the plugin
+# has none, so they are not in `expected`: release.yml decides from the
+# tagged source, and when it has the plugin passes these names to verify and
+# verify-complete as extra expected names, as it passes the `sdk` pair.
+cmd_plugin() {
+	local version="$1" arch variant
+	for arch in amd64 arm64; do
+		for variant in "" "-fips"; do
+			echo "xkms-kubernetes-kms-${version}-linux-${arch}${variant}"
+			echo "xkms-kubernetes-kms-${version}-linux-${arch}${variant}.sha256"
+		done
+	done
 }
 
 # hashed VERSION — the assets a consumer pins by SHA-256 (handbook
@@ -363,6 +380,7 @@ case "$cmd" in
 list)            cmd_list "$@" ;;
 expected)        [ $# -eq 1 ] || usage; cmd_expected "$@" ;;
 sdk)             [ $# -eq 1 ] || usage; cmd_sdk "$@" ;;
+plugin)          [ $# -eq 1 ] || usage; cmd_plugin "$@" ;;
 verify)          [ $# -ge 1 ] || usage; cmd_verify "$@" ;;
 verify-complete) [ $# -ge 1 ] || usage; cmd_verify_complete "$@" ;;
 verify-hashes)   [ $# -eq 1 ] || usage; cmd_verify_hashes "$@" ;;
