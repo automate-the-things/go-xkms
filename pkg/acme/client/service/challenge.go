@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -252,6 +253,10 @@ type http01TokenFile struct {
 	dir   *os.Root
 	token string
 	path  string
+	// file is the token file created, held open until removal: while it
+	// is open its inode stays allocated, so no file created at the token's
+	// name meanwhile can reuse it and pass the identity check.
+	file *os.File
 	// info identifies the file created (device and inode on Unix): removal
 	// skips a different file found at the token's name.
 	info os.FileInfo
@@ -337,7 +342,10 @@ func createHTTP01TokenFile(webroot, token, keyAuth string, logger *slog.Logger) 
 		_ = dir.Close()
 		return nil, caerrors.StorageFailureError("failed to stat token file: %v", err)
 	}
-	if err := f.Close(); err != nil {
+	// The file stays open until removal (see http01TokenFile.file); Sync
+	// reports the write errors a close would.
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
 		_ = dir.Remove(token)
 		_ = dir.Close()
 		return nil, caerrors.StorageFailureError("failed to write token file: %v", err)
@@ -346,19 +354,20 @@ func createHTTP01TokenFile(webroot, token, keyAuth string, logger *slog.Logger) 
 	logger.Info("HTTP-01 challenge token file written",
 		slog.String("path", tokenPath))
 
-	return &http01TokenFile{dir: dir, token: token, path: tokenPath, info: info}, nil
+	return &http01TokenFile{dir: dir, token: token, path: tokenPath, file: f, info: info}, nil
 }
 
-// close releases the challenge directory handle without removing the file.
+// close releases the token file and challenge directory handles without
+// removing the file.
 func (tf *http01TokenFile) close() error {
-	return tf.dir.Close()
+	return errors.Join(tf.file.Close(), tf.dir.Close())
 }
 
 // remove deletes the token file from the challenge directory it was created
 // in, unless the name now holds a different file, and releases the directory
 // handle.
 func (tf *http01TokenFile) remove(logger *slog.Logger) {
-	defer func() { _ = tf.dir.Close() }()
+	defer func() { _ = tf.close() }()
 	cur, err := tf.dir.Lstat(tf.token)
 	if err != nil {
 		if !os.IsNotExist(err) {
