@@ -78,7 +78,14 @@ func (s *Server) buildAttestationAppraiser(svc *xkms.XKMSService) (*appraisal.Ap
 	if resultIssuer != nil {
 		issuer = resultIssuer
 	}
-	appraiser, err := compose.BuildAttestationAppraiser(daos, svc, issuer)
+	// The platform trust-root store, opened before this call, is
+	// authoritative over the tenant's ak-root and ek-root endorsements: a
+	// root it has withdrawn anchors nothing.
+	var extra []appraisal.Option
+	if s.trustRoots != nil {
+		extra = append(extra, appraisal.WithPlatformRoots(s.trustRoots))
+	}
+	appraiser, err := compose.BuildAttestationAppraiser(daos, svc, issuer, extra...)
 	if err != nil {
 		return nil, &ErrStorageCreate{Resource: "attestation appraisal storage", Err: err}
 	}
