@@ -1,13 +1,15 @@
+//go:build linux
+
 package service
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -26,9 +28,11 @@ func http01ChallengePath(webroot, token string) string {
 // restoreHTTP01Seams puts every token-file test seam back at the end of t.
 func restoreHTTP01Seams(t *testing.T) {
 	t.Helper()
-	rename, link, remove, write := http01RenameAside, http01LinkBack, http01RemoveAside, http01WriteTokenFile
+	rename, restore, unlink := http01RenameAside, http01RestoreAside, http01UnlinkAside
+	write, stat := http01WriteTokenFile, http01StatTokenFile
 	t.Cleanup(func() {
-		http01RenameAside, http01LinkBack, http01RemoveAside, http01WriteTokenFile = rename, link, remove, write
+		http01RenameAside, http01RestoreAside, http01UnlinkAside = rename, restore, unlink
+		http01WriteTokenFile, http01StatTokenFile = write, stat
 		http01AfterIdentityCheck, http01BeforeRestore = nil, nil
 	})
 }
@@ -37,7 +41,7 @@ func restoreHTTP01Seams(t *testing.T) {
 func http01Registered(webroot, token string) bool {
 	createdHTTP01TokenFiles.Lock()
 	defer createdHTTP01TokenFiles.Unlock()
-	_, ok := createdHTTP01TokenFiles.files[newHTTP01TokenKey(webroot, token)]
+	_, ok := createdHTTP01TokenFiles.files[testHTTP01Key(webroot, token)]
 	return ok
 }
 
@@ -50,85 +54,340 @@ func replaceInPlace(t *testing.T, path, content string) {
 	require.NoError(t, os.Rename(tmp, path))
 }
 
-// swapDuringMove makes the move of the token file to its cleanup name move a
-// replacement instead: another solver replaces the file just before the move.
+// swapDuringMove makes the move of the token file into the staging
+// directory move a replacement instead: another solver replaces the file
+// just before the move.
 func swapDuringMove(t *testing.T, tokenPath, content string) {
 	t.Helper()
 	real := http01RenameAside
 	swapped := false
-	http01RenameAside = func(dir *os.Root, token, aside string) error {
+	http01RenameAside = func(dirfd int, token string, stagingfd int, aside string) error {
 		if !swapped {
 			swapped = true
 			replaceInPlace(t, tokenPath, content)
 		}
-		return real(dir, token, aside)
+		return real(dirfd, token, stagingfd, aside)
 	}
 }
 
-// findContent reports whether a regular file below dir holds content.
-func findContent(t *testing.T, dir, content string) bool {
+// readString returns the content of path, failing t if it cannot be read.
+func readString(t *testing.T, path string) string {
 	t.Helper()
-	found := false
-	require.NoError(t, filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-		b, err := os.ReadFile(p) //nolint:gosec // test temp dir
-		if err == nil && string(b) == content {
-			found = true
-		}
-		return nil
-	}))
-	return found
+	b, err := os.ReadFile(path) //nolint:gosec // test temp dir
+	require.NoError(t, err)
+	return string(b)
 }
 
-// TestCleanupHTTP01TokenFile_CleanupNameReplacedKept replaces the entry at
-// the private cleanup name after the identity check: cleanup removes the file
-// it created and never the entry another directory writer put at that name.
-func TestCleanupHTTP01TokenFile_CleanupNameReplacedKept(t *testing.T) {
+// replaceStagingDir renames the staging directory at staging away to
+// staging+".old" and puts a new directory at its name, as another writer
+// could; it returns the old directory's path.
+func replaceStagingDir(t *testing.T, staging string) string {
+	t.Helper()
+	require.NoError(t, os.Rename(staging, staging+".old"))
+	require.NoError(t, os.Mkdir(staging, 0o700))
+	return staging + ".old"
+}
+
+// TestCleanupHTTP01TokenFile_MoveAnchoredToHeldStaging replaces the staging
+// directory's name, with a new directory holding a file at the aside name,
+// just before the token file is moved: the move goes into the directory
+// held, never overwrites the decoy, and the token file is removed there.
+func TestCleanupHTTP01TokenFile_MoveAnchoredToHeldStaging(t *testing.T) {
 	restoreHTTP01Seams(t)
 	webroot := t.TempDir()
-	const token = "aside-swap"
+	const token = "anchored-move"
 	tokenPath := http01ChallengePath(webroot, token)
-	dir := filepath.Dir(tokenPath)
+	staging := filepath.Join(filepath.Dir(tokenPath), http01StagingDir)
 	require.NoError(t, WriteHTTP01TokenFile(webroot, token, "ka", testLogger()))
 
-	var keepPath string
-	http01AfterIdentityCheck = func() {
-		entries, err := os.ReadDir(dir)
-		require.NoError(t, err)
-		for _, e := range entries {
-			if !strings.HasPrefix(e.Name(), http01AsidePrefix) {
-				continue
-			}
-			p := filepath.Join(dir, e.Name())
-			require.NoError(t, os.Rename(p, p+".moved"))
-			if e.IsDir() {
-				require.NoError(t, os.Mkdir(p, 0o700))
-				keepPath = filepath.Join(p, token)
-			} else {
-				keepPath = p
-			}
-			require.NoError(t, os.WriteFile(keepPath, []byte("keep"), 0o600))
-			return
-		}
-		t.Error("no private cleanup entry found")
+	real := http01RenameAside
+	var decoy, old string
+	http01RenameAside = func(dirfd int, tok string, stagingfd int, aside string) error {
+		old = replaceStagingDir(t, staging)
+		decoy = filepath.Join(staging, aside)
+		require.NoError(t, os.WriteFile(decoy, []byte("keep"), 0o600))
+		return real(dirfd, tok, stagingfd, aside)
 	}
 
 	CleanupHTTP01TokenFile(webroot, token, testLogger())
 
-	require.NotEmpty(t, keepPath)
-	got, err := os.ReadFile(keepPath) //nolint:gosec // test temp dir
-	require.NoError(t, err, "cleanup must not remove an entry another writer put at its cleanup name")
-	assert.Equal(t, "keep", string(got))
-	_, err = os.Lstat(tokenPath)
-	assert.True(t, os.IsNotExist(err), "the file created must be removed")
+	require.NotEmpty(t, decoy)
+	assert.Equal(t, "keep", readString(t, decoy), "the move must not overwrite an entry in a directory put at the staging name")
+	_, err := os.Lstat(tokenPath)
+	assert.True(t, os.IsNotExist(err), "the token file must be removed")
+	entries, err := os.ReadDir(old)
+	require.NoError(t, err)
+	assert.Empty(t, entries, "the token file is removed in the staging directory held")
+	assert.False(t, http01Registered(webroot, token))
+}
+
+// TestCleanupHTTP01TokenFile_RestoreAnchoredToHeldStaging swaps a
+// replacement in during the move, then replaces the staging directory's
+// name, with a decoy at the aside name, before the replacement is put back:
+// the restore takes the replacement from the directory held and leaves the
+// decoy alone.
+func TestCleanupHTTP01TokenFile_RestoreAnchoredToHeldStaging(t *testing.T) {
+	restoreHTTP01Seams(t)
+	webroot := t.TempDir()
+	const token = "anchored-restore"
+	tokenPath := http01ChallengePath(webroot, token)
+	staging := filepath.Join(filepath.Dir(tokenPath), http01StagingDir)
+	require.NoError(t, WriteHTTP01TokenFile(webroot, token, "ka", testLogger()))
+
+	swapDuringMove(t, tokenPath, "replacement")
+	var decoy, old string
+	http01BeforeRestore = func() {
+		entries, err := os.ReadDir(staging)
+		require.NoError(t, err)
+		require.Len(t, entries, 1)
+		old = replaceStagingDir(t, staging)
+		decoy = filepath.Join(staging, entries[0].Name())
+		require.NoError(t, os.WriteFile(decoy, []byte("decoy"), 0o600))
+	}
+
+	CleanupHTTP01TokenFile(webroot, token, testLogger())
+
+	require.NotEmpty(t, decoy)
+	assert.Equal(t, "replacement", readString(t, tokenPath), "the replacement must be put back from the staging directory held")
+	assert.Equal(t, "decoy", readString(t, decoy), "the restore must not publish or move an entry of the directory now at the staging name")
+	entries, err := os.ReadDir(old)
+	require.NoError(t, err)
+	assert.Empty(t, entries)
+}
+
+// TestCleanupHTTP01TokenFile_StagingNameNeverRemoved puts a regular file or
+// an empty directory at the staging directory's name while the token file
+// is in the directory held: cleanup removes the token file and never removes
+// the entry at the staging name.
+func TestCleanupHTTP01TokenFile_StagingNameNeverRemoved(t *testing.T) {
+	for name, put := range map[string]func(t *testing.T, p string){
+		"file":            func(t *testing.T, p string) { require.NoError(t, os.WriteFile(p, []byte("keep"), 0o600)) },
+		"empty directory": func(t *testing.T, p string) { require.NoError(t, os.Mkdir(p, 0o700)) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			restoreHTTP01Seams(t)
+			webroot := t.TempDir()
+			token := "staging-name-" + strings.ReplaceAll(name, " ", "-")
+			tokenPath := http01ChallengePath(webroot, token)
+			staging := filepath.Join(filepath.Dir(tokenPath), http01StagingDir)
+			require.NoError(t, WriteHTTP01TokenFile(webroot, token, "ka", testLogger()))
+			http01AfterIdentityCheck = func() {
+				require.NoError(t, os.Rename(staging, staging+".old"))
+				put(t, staging)
+			}
+
+			CleanupHTTP01TokenFile(webroot, token, testLogger())
+
+			_, err := os.Lstat(staging)
+			require.NoError(t, err, "cleanup must not remove the entry at the staging name")
+			_, err = os.Lstat(tokenPath)
+			assert.True(t, os.IsNotExist(err))
+			entries, err := os.ReadDir(staging + ".old")
+			require.NoError(t, err)
+			assert.Empty(t, entries, "the token file is removed in the staging directory held")
+		})
+	}
+}
+
+// TestCleanupHTTP01TokenFile_StagingNotPrivateRefused: a staging directory
+// other users can write, or a symlink at its name, is refused: the token
+// file is left in place and the removal stays pending until the staging
+// directory is private.
+func TestCleanupHTTP01TokenFile_StagingNotPrivateRefused(t *testing.T) {
+	for name, tc := range map[string]struct {
+		make, fix func(t *testing.T, staging string)
+	}{
+		"group writable": {
+			make: func(t *testing.T, staging string) {
+				require.NoError(t, os.Mkdir(staging, 0o700))
+				require.NoError(t, os.Chmod(staging, 0o770)) //nolint:gosec // the test makes it shared on purpose
+			},
+			fix: func(t *testing.T, staging string) { require.NoError(t, os.Chmod(staging, 0o700)) },
+		},
+		"symlink": {
+			make: func(t *testing.T, staging string) { require.NoError(t, os.Symlink(t.TempDir(), staging)) },
+			fix:  func(t *testing.T, staging string) { require.NoError(t, os.Remove(staging)) },
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			webroot := t.TempDir()
+			const token = "not-private"
+			tokenPath := http01ChallengePath(webroot, token)
+			require.NoError(t, WriteHTTP01TokenFile(webroot, token, "ka", testLogger()))
+			staging := filepath.Join(filepath.Dir(tokenPath), http01StagingDir)
+			tc.make(t, staging)
+
+			CleanupHTTP01TokenFile(webroot, token, testLogger())
+			_, err := os.Lstat(tokenPath)
+			require.NoError(t, err, "the token file is left in place when the staging directory is not private")
+			require.True(t, http01Registered(webroot, token), "the removal stays pending")
+
+			tc.fix(t, staging)
+			CleanupHTTP01TokenFile(webroot, token, testLogger())
+			_, err = os.Lstat(tokenPath)
+			assert.True(t, os.IsNotExist(err))
+			assert.False(t, http01Registered(webroot, token))
+		})
+	}
+}
+
+// TestCleanupHTTP01TokenFile_TransientRestoreFailureRetried swaps a
+// replacement in during the move and fails putting it back once with a
+// permission error, while the token's name is free: the removal stays
+// pending, and the retried cleanup puts the replacement back.
+func TestCleanupHTTP01TokenFile_TransientRestoreFailureRetried(t *testing.T) {
+	restoreHTTP01Seams(t)
+	webroot := t.TempDir()
+	const token = "restore-retry"
+	tokenPath := http01ChallengePath(webroot, token)
+	require.NoError(t, WriteHTTP01TokenFile(webroot, token, "ka", testLogger()))
+
+	swapDuringMove(t, tokenPath, "replacement")
+	real := http01RestoreAside
+	failed := false
+	http01RestoreAside = func(stagingfd int, aside string, dirfd int, tok string) error {
+		if !failed {
+			failed = true
+			return fmt.Errorf("injected: %w", os.ErrPermission)
+		}
+		return real(stagingfd, aside, dirfd, tok)
+	}
+
+	CleanupHTTP01TokenFile(webroot, token, testLogger())
+	require.True(t, failed)
+	_, err := os.Lstat(tokenPath)
+	require.True(t, os.IsNotExist(err))
+	require.True(t, http01Registered(webroot, token), "a restore that failed transiently stays pending")
+
+	CleanupHTTP01TokenFile(webroot, token, testLogger())
+	assert.Equal(t, "replacement", readString(t, tokenPath), "the retried cleanup puts the replacement back")
+	assertNoAsideEntries(t, filepath.Dir(tokenPath))
+	assert.False(t, http01Registered(webroot, token))
+}
+
+// TestCleanupHTTP01TokenFile_BoundToOwnRegistration: a public cleanup fails
+// transiently, a managed request then sets up the same pair (finishing the
+// pending removal first), and the public cleanup is retried: it leaves the
+// managed request's file, which only the managed request's own cleanup
+// removes. The reverse holds too: a managed request's cleanup never removes
+// a file a later public write created after it finished the managed
+// request's pending removal.
+func TestCleanupHTTP01TokenFile_BoundToOwnRegistration(t *testing.T) {
+	restoreHTTP01Seams(t)
+	webroot := t.TempDir()
+	const token = "bound-cleanup"
+	tokenPath := http01ChallengePath(webroot, token)
+	cfg := certTestAccountAndSpec("http://127.0.0.1:1/directory")
+	cfg.Challenge.HTTP01.WebRoot = webroot
+	cm := newCertTestManager(t, cfg).(*certificateManager)
+	real := http01RenameAside
+	failRemoval := func(int, string, int, string) error { return os.ErrPermission }
+
+	require.NoError(t, WriteHTTP01TokenFile(webroot, token, "public", testLogger()))
+	http01RenameAside = failRemoval
+	CleanupHTTP01TokenFile(webroot, token, testLogger())
+	require.True(t, http01Registered(webroot, token))
+	http01RenameAside = real
+
+	req := &client.CertificateRequest{}
+	cm.serveHTTP01(req)
+	require.NoError(t, req.ChallengeSetup("http-01", token, "managed"))
+	assert.Equal(t, "managed", readString(t, tokenPath))
+	CleanupHTTP01TokenFile(webroot, token, testLogger())
+	assert.Equal(t, "managed", readString(t, tokenPath), "a public cleanup must not remove a managed request's file")
+
+	http01RenameAside = failRemoval
+	req.ChallengeCleanup("http-01")
+	require.True(t, http01Registered(webroot, token))
+	http01RenameAside = real
+	require.NoError(t, WriteHTTP01TokenFile(webroot, token, "public again", testLogger()))
+	req.ChallengeCleanup("http-01")
+	assert.Equal(t, "public again", readString(t, tokenPath), "a managed cleanup must not remove a later registration's file")
+
+	CleanupHTTP01TokenFile(webroot, token, testLogger())
+	_, err := os.Lstat(tokenPath)
+	assert.True(t, os.IsNotExist(err))
+}
+
+// TestWriteHTTP01TokenFile_PendingRetryScopedToPair leaves a removal pending
+// in one webroot and stalls its retry: a setup in another webroot neither
+// retries that removal nor waits for it.
+func TestWriteHTTP01TokenFile_PendingRetryScopedToPair(t *testing.T) {
+	restoreHTTP01Seams(t)
+	stalled, other := t.TempDir(), t.TempDir()
+	const token = "scoped-retry"
+	require.NoError(t, WriteHTTP01TokenFile(stalled, token, "ka", testLogger()))
+	real := http01RenameAside
+	calls := 0
+	http01RenameAside = func(int, string, int, string) error { calls++; return os.ErrPermission }
+	CleanupHTTP01TokenFile(stalled, token, testLogger())
+	require.Equal(t, 1, calls)
+
+	require.NoError(t, WriteHTTP01TokenFile(other, "unrelated", "ka", testLogger()))
+	assert.Equal(t, 1, calls, "a setup of another pair must not retry this pending removal")
+	CleanupHTTP01TokenFile(other, "unrelated", testLogger())
+
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	http01RenameAside = func(dirfd int, tok string, stagingfd int, aside string) error {
+		once.Do(func() { close(entered) })
+		<-release
+		return real(dirfd, tok, stagingfd, aside)
+	}
+	done := make(chan struct{})
+	go func() { CleanupHTTP01TokenFile(stalled, token, testLogger()); close(done) }()
+	<-entered
+
+	setup := make(chan error, 1)
+	go func() { setup <- WriteHTTP01TokenFile(other, token, "ka", testLogger()) }()
+	select {
+	case err := <-setup:
+		require.NoError(t, err)
+	case <-time.After(10 * time.Second):
+		close(release)
+		t.Fatal("a setup in another webroot waited for a stalled removal")
+	}
+	close(release)
+	<-done
+	_, err := os.Lstat(http01ChallengePath(stalled, token))
+	assert.True(t, os.IsNotExist(err), "the stalled removal finishes once released")
+	assert.False(t, http01Registered(stalled, token))
+	CleanupHTTP01TokenFile(other, token, testLogger())
+}
+
+// TestWriteHTTP01TokenFile_RefusesEmptyOrDotDotWebroot: an empty webroot
+// (which would name the working directory) and a webroot with a ".."
+// element (whose directory depends on symlinks) are refused before anything
+// is created or registered.
+func TestWriteHTTP01TokenFile_RefusesEmptyOrDotDotWebroot(t *testing.T) {
+	t.Run("empty", func(t *testing.T) {
+		cwd := t.TempDir()
+		t.Chdir(cwd)
+		require.Error(t, WriteHTTP01TokenFile("", "empty-webroot", "ka", testLogger()))
+		_, err := os.Lstat(filepath.Join(cwd, ".well-known"))
+		assert.True(t, os.IsNotExist(err), "nothing may be written into the working directory")
+		assert.False(t, http01Registered("", "empty-webroot"))
+	})
+	t.Run("dot-dot", func(t *testing.T) {
+		base := t.TempDir()
+		inner := filepath.Join(base, "a", "b")
+		require.NoError(t, os.MkdirAll(inner, 0o750))
+		link := filepath.Join(base, "link")
+		require.NoError(t, os.Symlink(inner, link))
+		const token = "dot-dot"
+		err := WriteHTTP01TokenFile(link+"/..", token, "ka", testLogger())
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), `".."`)
+		for _, dir := range []string{base, filepath.Join(base, "a")} {
+			_, err := os.Lstat(filepath.Join(dir, ".well-known"))
+			assert.True(t, os.IsNotExist(err), "nothing may be written under %s", dir)
+		}
+	})
 }
 
 // TestCleanupHTTP01TokenFile_RestoreNeverReplacesNewerEntry swaps a
 // replacement in while cleanup moves the token file, then lets a newer entry
-// take the token's name before the replacement is put back on a filesystem
-// without hard links: the newer entry is never overwritten and the
+// take the token's name before the replacement is put back: the newer entry is never overwritten and the
 // replacement is kept.
 func TestCleanupHTTP01TokenFile_RestoreNeverReplacesNewerEntry(t *testing.T) {
 	restoreHTTP01Seams(t)
@@ -138,7 +397,6 @@ func TestCleanupHTTP01TokenFile_RestoreNeverReplacesNewerEntry(t *testing.T) {
 	require.NoError(t, WriteHTTP01TokenFile(webroot, token, "ka", testLogger()))
 
 	swapDuringMove(t, tokenPath, "replacement")
-	http01LinkBack = func(*os.Root, string, string) error { return errors.ErrUnsupported }
 	http01BeforeRestore = func() {
 		require.NoError(t, os.WriteFile(tokenPath, []byte("newer"), 0o600))
 	}
@@ -163,9 +421,9 @@ func TestCleanupHTTP01TokenFile_ReplacedEntryNotMoved(t *testing.T) {
 	replaceInPlace(t, tokenPath, "keep")
 
 	real := http01RenameAside
-	http01RenameAside = func(dir *os.Root, tok, aside string) error {
+	http01RenameAside = func(dirfd int, tok string, stagingfd int, aside string) error {
 		t.Error("cleanup moved an entry that is not the file it created")
-		return real(dir, tok, aside)
+		return real(dirfd, tok, stagingfd, aside)
 	}
 
 	CleanupHTTP01TokenFile(webroot, token, testLogger())
@@ -230,7 +488,7 @@ func TestCertificateManager_RetriesPendingTokenRemoval(t *testing.T) {
 	dir := filepath.Join(cfg.Challenge.HTTP01.WebRoot, ".well-known", "acme-challenge")
 
 	real := http01RenameAside
-	http01RenameAside = func(*os.Root, string, string) error { return os.ErrPermission }
+	http01RenameAside = func(int, string, int, string) error { return os.ErrPermission }
 	_, err := newCertTestManager(t, cfg).Request(context.Background(), "web")
 	require.NoError(t, err)
 	entries, err := os.ReadDir(dir)
@@ -242,7 +500,10 @@ func TestCertificateManager_RetriesPendingTokenRemoval(t *testing.T) {
 	require.NoError(t, err, "the next request retries the pending removal first")
 	entries, err = os.ReadDir(dir)
 	require.NoError(t, err)
-	assert.Empty(t, entries, "the pending removal and the new request's file are both done")
+	for _, e := range entries {
+		assert.Equal(t, http01StagingDir, e.Name(), "the pending removal and the new request's file are both done")
+	}
+	assertNoAsideEntries(t, dir)
 }
 
 // TestWriteHTTP01TokenFile_FailedRollbackKeepsRegistration fails setup after
@@ -270,7 +531,7 @@ func TestWriteHTTP01TokenFile_FailedRollbackKeepsRegistration(t *testing.T) {
 			token := "rollback-" + strings.ReplaceAll(name, " ", "-")
 			realRename, realWrite := http01RenameAside, http01WriteTokenFile
 			http01WriteTokenFile = func(*os.File, string) error { return fmt.Errorf("injected write failure") }
-			http01RenameAside = func(*os.Root, string, string) error { return os.ErrPermission }
+			http01RenameAside = func(int, string, int, string) error { return os.ErrPermission }
 
 			err := WriteHTTP01TokenFile(webroot, token, "ka", testLogger())
 			require.Error(t, err)
@@ -283,64 +544,6 @@ func TestWriteHTTP01TokenFile_FailedRollbackKeepsRegistration(t *testing.T) {
 			assertNoAsideEntries(t, filepath.Dir(http01ChallengePath(webroot, token)))
 		})
 	}
-}
-
-// TestCleanupHTTP01TokenFile_RetryAfterPartialRestore: a replacement swapped
-// in during the move is linked back to the token's name, and removing the
-// private name fails once; the retried cleanup finishes removing it, so no
-// extra name for the replacement is left behind.
-func TestCleanupHTTP01TokenFile_RetryAfterPartialRestore(t *testing.T) {
-	restoreHTTP01Seams(t)
-	webroot := t.TempDir()
-	const token = "partial-restore"
-	tokenPath := http01ChallengePath(webroot, token)
-	require.NoError(t, WriteHTTP01TokenFile(webroot, token, "ka", testLogger()))
-
-	swapDuringMove(t, tokenPath, "replacement")
-	realRemove := http01RemoveAside
-	failed := false
-	http01RemoveAside = func(dir *os.Root, name string) error {
-		if !failed {
-			failed = true
-			return os.ErrPermission
-		}
-		return realRemove(dir, name)
-	}
-
-	CleanupHTTP01TokenFile(webroot, token, testLogger())
-	require.True(t, failed)
-	require.True(t, http01Registered(webroot, token), "an unfinished removal stays registered")
-	CleanupHTTP01TokenFile(webroot, token, testLogger())
-
-	got, err := os.ReadFile(tokenPath) //nolint:gosec // test temp dir
-	require.NoError(t, err)
-	assert.Equal(t, "replacement", string(got))
-	assertNoAsideEntries(t, filepath.Dir(tokenPath))
-	assert.False(t, http01Registered(webroot, token))
-}
-
-// TestWriteHTTP01TokenFile_WebrootResolvedOnce uses a webroot whose
-// symlink-then-".." spelling resolves elsewhere than its cleaned form: the
-// file is created in the directory the registration names.
-func TestWriteHTTP01TokenFile_WebrootResolvedOnce(t *testing.T) {
-	base := t.TempDir()
-	inner := filepath.Join(base, "a", "b")
-	require.NoError(t, os.MkdirAll(inner, 0o750))
-	link := filepath.Join(base, "link")
-	require.NoError(t, os.Symlink(inner, link))
-	webroot := link + "/.."
-	const token = "resolve-once"
-
-	require.NoError(t, WriteHTTP01TokenFile(webroot, token, "ka", testLogger()))
-	key := newHTTP01TokenKey(webroot, token)
-	_, err := os.Lstat(http01ChallengePath(key.webroot, token))
-	require.NoError(t, err, "the file must be created in the webroot the registration names")
-	_, err = os.Lstat(http01ChallengePath(filepath.Join(base, "a"), token))
-	assert.True(t, os.IsNotExist(err), "the file must not be created where the original spelling resolves")
-
-	CleanupHTTP01TokenFile(webroot, token, testLogger())
-	_, err = os.Lstat(http01ChallengePath(key.webroot, token))
-	assert.True(t, os.IsNotExist(err))
 }
 
 // TestWriteHTTP01TokenFile_RefusesSetupWhileFirstInProgress pauses the first
@@ -380,5 +583,113 @@ func TestWriteHTTP01TokenFile_RefusesSetupWhileFirstInProgress(t *testing.T) {
 
 	CleanupHTTP01TokenFile(link, token, testLogger())
 	_, err = os.Lstat(http01ChallengePath(first, token))
+	assert.True(t, os.IsNotExist(err))
+}
+
+// findContent reports whether a regular file below dir holds content.
+func findContent(t *testing.T, dir, content string) bool {
+	t.Helper()
+	found := false
+	require.NoError(t, filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := os.ReadFile(p) //nolint:gosec // test temp dir
+		if err == nil && string(b) == content {
+			found = true
+		}
+		return nil
+	}))
+	return found
+}
+
+// TestHTTP01TokenFile_ReplacementAfterIdentityCheck installs a replacement at
+// the token's name after cleanup has checked the file's identity and before
+// it removes it: the file created is removed and the replacement stays, for
+// the managed solver's removal and for the public cleanup.
+func TestHTTP01TokenFile_ReplacementAfterIdentityCheck(t *testing.T) {
+	for name, run := range map[string]func(t *testing.T, webroot, token string){
+		"managed": func(t *testing.T, webroot, token string) {
+			tf, err := writeHTTP01TokenFile(webroot, token, "ka", true, testLogger())
+			require.NoError(t, err)
+			tf.cleanup(testLogger())
+		},
+		"public": func(t *testing.T, webroot, token string) {
+			require.NoError(t, WriteHTTP01TokenFile(webroot, token, "ka", testLogger()))
+			CleanupHTTP01TokenFile(webroot, token, testLogger())
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			webroot := t.TempDir()
+			token := "late-" + name
+			tokenPath := filepath.Join(webroot, ".well-known", "acme-challenge", token)
+			hooked := false
+			http01AfterIdentityCheck = func() {
+				hooked = true
+				require.NoError(t, os.WriteFile(tokenPath, []byte("keep"), 0o600))
+			}
+			t.Cleanup(func() { http01AfterIdentityCheck = nil })
+
+			run(t, webroot, token)
+
+			require.True(t, hooked, "the identity check must have passed")
+			got, err := os.ReadFile(tokenPath) //nolint:gosec // test temp dir
+			require.NoError(t, err, "a replacement installed after the identity check must stay")
+			assert.Equal(t, "keep", string(got))
+			assertNoAsideEntries(t, filepath.Dir(tokenPath))
+		})
+	}
+}
+
+// TestCleanupHTTP01TokenFile_RetriesTransientFailure fails the first
+// cleanup's removal: the file stays, and the registration and its handles
+// are kept, so a second cleanup removes the file.
+func TestCleanupHTTP01TokenFile_RetriesTransientFailure(t *testing.T) {
+	defaultRename := http01RenameAside
+	t.Cleanup(func() { http01RenameAside = defaultRename })
+	webroot := t.TempDir()
+	const token = "retry-token"
+	tokenPath := filepath.Join(webroot, ".well-known", "acme-challenge", token)
+	require.NoError(t, WriteHTTP01TokenFile(webroot, token, "ka", testLogger()))
+
+	http01RenameAside = func(int, string, int, string) error { return os.ErrPermission }
+	CleanupHTTP01TokenFile(webroot, token, testLogger())
+	_, err := os.Lstat(tokenPath)
+	require.NoError(t, err, "a failed removal leaves the file")
+	createdHTTP01TokenFiles.Lock()
+	tf := createdHTTP01TokenFiles.files[testHTTP01Key(webroot, token)]
+	createdHTTP01TokenFiles.Unlock()
+	require.NotNil(t, tf, "a failed removal must keep the registration")
+	_, err = tf.file.Stat()
+	require.NoError(t, err, "a failed removal must keep the file handle open")
+
+	http01RenameAside = defaultRename
+	CleanupHTTP01TokenFile(webroot, token, testLogger())
+	_, err = os.Lstat(tokenPath)
+	assert.True(t, os.IsNotExist(err), "the retried cleanup must remove the file")
+	createdHTTP01TokenFiles.Lock()
+	_, ok := createdHTTP01TokenFiles.files[testHTTP01Key(webroot, token)]
+	createdHTTP01TokenFiles.Unlock()
+	assert.False(t, ok, "a finished removal releases the registration")
+}
+
+// TestHTTP01TokenFile_ManagedRemoveRetries: the managed solver's removal
+// reports an unfinished removal and keeps its handles for a retry.
+func TestHTTP01TokenFile_ManagedRemoveRetries(t *testing.T) {
+	defaultRename := http01RenameAside
+	t.Cleanup(func() { http01RenameAside = defaultRename })
+	webroot := t.TempDir()
+	const token = "managed-retry"
+	tf, err := writeHTTP01TokenFile(webroot, token, "ka", true, testLogger())
+	require.NoError(t, err)
+
+	http01RenameAside = func(int, string, int, string) error { return os.ErrPermission }
+	require.False(t, tf.cleanup(testLogger()))
+	_, err = tf.file.Stat()
+	require.NoError(t, err, "an unfinished removal keeps the file handle")
+
+	http01RenameAside = defaultRename
+	require.True(t, tf.cleanup(testLogger()))
+	_, err = os.Lstat(filepath.Join(webroot, ".well-known", "acme-challenge", token))
 	assert.True(t, os.IsNotExist(err))
 }
