@@ -262,6 +262,23 @@ func (s *Server) AuthenticationMiddleware() func(http.Handler) http.Handler {
 	}
 }
 
+
+// optionalIdentity serves a public route with the caller's identity when
+// the request authenticates, and without one when it does not: the route
+// answers both, an authenticated caller with more (the algorithm discovery
+// route's allowed set). A failed authentication is not refused, since the
+// route needs none.
+func (s *Server) optionalIdentity(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.authenticator != nil {
+			if identity, err := s.authenticator.AuthenticateHTTP(r); err == nil && identity != nil {
+				r = r.WithContext(auth.WithIdentity(r.Context(), identity))
+			}
+		}
+		next(w, r)
+	}
+}
+
 // SecurityHeadersMiddleware sets the browser security headers for the
 // embedded web UI: a same-origin Content Security Policy that also refuses
 // framing, MIME-type sniffing protection, and a no-referrer policy. It is
