@@ -38,6 +38,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport/embedded"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/kubernetes/tokensigner"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -325,6 +326,70 @@ func TestSign_InvalidClaimsRefused(t *testing.T) {
 	}
 	if got := client.signs.Load(); got != 0 {
 		t.Fatalf("%d backend signatures for invalid claims, want none", got)
+	}
+}
+
+// TestSign_AlgorithmPolicyDenies pins that the operator and tenant
+// cryptographic agility policies for service-account tokens apply before
+// every signature (#3375): a denied algorithm signs nothing on the backend,
+// and an allowed one signs.
+func TestSign_AlgorithmPolicyDenies(t *testing.T) {
+	name := func(alg string) cryptoagility.Name {
+		n, err := cryptoagility.FromRegistry(cryptoagility.RegistryJOSE, cryptoagility.KindSignature, alg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	policy := func(up cryptoagility.UsePolicy) *cryptoagility.Policy {
+		up.Use = cryptoagility.UseServiceAccountToken
+		return &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{up}}
+	}
+	rsaKey := transport.GenerateKeyRequest{KeyType: "signing", Algorithm: "rsa", KeySize: 2048}
+	ecKey := transport.GenerateKeyRequest{KeyType: "ECDSA", Algorithm: "ECDSA", Curve: "P-256"}
+	for _, tc := range []struct {
+		name             string
+		key              transport.GenerateKeyRequest
+		operator, tenant *cryptoagility.Policy
+		denied           bool
+	}{
+		{name: "tenant retires SHA256-RSA", key: rsaKey,
+			tenant: policy(cryptoagility.UsePolicy{Retired: []cryptoagility.Retirement{{Name: name("RS256")}}}), denied: true},
+		{name: "operator allows only ECDSA", key: rsaKey,
+			operator: policy(cryptoagility.UsePolicy{Allowed: []cryptoagility.Name{name("ES256")}}), denied: true},
+		{name: "tenant retires ES256, operator allows it", key: ecKey,
+			operator: policy(cryptoagility.UsePolicy{Allowed: []cryptoagility.Name{name("ES256")}}),
+			tenant:   policy(cryptoagility.UsePolicy{Retired: []cryptoagility.Retirement{{Name: name("ES256")}}}), denied: true},
+		{name: "allowed", key: ecKey,
+			operator: policy(cryptoagility.UsePolicy{Allowed: []cryptoagility.Name{name("ES256")}})},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inner := newKeyService(t)
+			req := tc.key
+			req.KeyID = "sa-signer"
+			generateKey(t, inner, &req)
+			client := &rotatingClient{Client: inner, t: t}
+			svc, err := tokensigner.New(context.Background(), &tokensigner.Config{
+				Client: client, Backend: "software", KeyID: "sa-signer", MaxTokenLifetime: time.Hour,
+				OperatorPolicy: tc.operator, TenantPolicy: tc.tenant,
+			})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			_, err = svc.Sign(context.Background(), &externaljwtv1.SignJWTRequest{Claims: claims(t)})
+			if !tc.denied {
+				if err != nil {
+					t.Fatalf("Sign: %v", err)
+				}
+				return
+			}
+			if !errors.Is(err, tokensigner.ErrAlgorithmNotAllowed) || status.Code(err) != codes.FailedPrecondition {
+				t.Fatalf("Sign error %v (code %v), want ErrAlgorithmNotAllowed FailedPrecondition", err, status.Code(err))
+			}
+			if got := client.signs.Load(); got != 0 {
+				t.Fatalf("%d backend signatures under a denying policy, want none", got)
+			}
+		})
 	}
 }
 
