@@ -192,7 +192,8 @@ the resources below, verbatim from the constants.
 `acme_device_configurations`, `acme_endorsements`,
 `attestation_endorsements`, `attestation_reference_values`,
 `attestation_signing_keys`, `attestation_verifier`, `barrier`, `bootstrap`,
-`oidc_credentials`, `peer_attestation`, `tpm_policy`, `trust_roots`.
+`crypto_policy`, `oidc_credentials`, `peer_attestation`, `tpm_policy`,
+`trust_roots`.
 
 A local constant is not a claim to the permission's scope. go-qrdb declares
 the scopes of the permissions it registers, and a module registration that
