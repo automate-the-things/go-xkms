@@ -1,0 +1,382 @@
+# DICE Device Identity — EAT Profile for trusted-firmware Devices
+
+> **Status: NORMATIVE** · Feature: `dice-device-identity` · Repo: `go-xkms` · Issue: #2933 · Last verified: 2026-12-17
+
+go-xkms is the Verifier (RFC 9334 §3) for trusted-firmware's DICE devices.
+This document is the EAT profile (RFC 9711 §6) those devices declare: what a
+device puts in its claims set, how it is carried and protected, and how
+go-xkms appraises it. It is a **full** profile (RFC 9711 §6.2): a Verifier
+that follows it can decode, verify and check the freshness of every claims
+set a conforming device sends, so it may be named in `eat_profile`.
+
+This is the document; the Verifier code that accepts the profile is a later
+slice of the same row. Until it lands, go-xkms accepts only the version-1 and
+version-2 claims sets (see [Migration](#migration)) and refuses a claims set
+naming this profile as an unknown profile.
+
+## 1. Identifier
+
+The profile is identified by an OID in go-xkms's private arc
+`1.3.6.1.4.1.29377`. The arc already holds `.101.*` (certificate extensions,
+[certificate-authority/engineering.md](../certificate-authority/engineering.md))
+and `.200.1` (a test CoMID class). This profile opens `.102` for EAT profiles:
+
+| Item | Value |
+|------|-------|
+| Arc for EAT profiles | `1.3.6.1.4.1.29377.102` |
+| This profile | **`1.3.6.1.4.1.29377.102.1`** |
+| DER content bytes (10) | `2B 06 01 04 01 81 E5 41 66 01` |
+| DER encoding (12) | `06 0A 2B 06 01 04 01 81 E5 41 66 01` |
+| CBOR in `eat_profile` (11) | `4A 2B 06 01 04 01 81 E5 41 66 01` |
+| Claim with its key (14) | `19 01 09` `4A 2B 06 01 04 01 81 E5 41 66 01` |
+
+RFC 9711 §4.3.2 lets `eat_profile` (claim 265) be a URI or an OID, and §7.2.1
+encodes an OID as the RFC 9090 `oid` type **without the tag number**: a CBOR
+byte string (major type 2) holding the DER content bytes, no `06` identifier
+and no length octet of its own. The device sends the 11 bytes in the table's
+CBOR row. A Verifier also accepts the same content bytes under RFC 9090 tag 111
+(`D8 6F 4A ...`, 13 bytes), since a CBOR decoder that reads `~oid` loosely
+reads both; a device never sends the tag.
+
+A later revision of this profile that changes anything a device sends takes
+the next number (`.102.2`); this number is never reused.
+
+## 2. Measured layers (fs-names)
+
+Each measured layer is one file-entry in the evidence (§6) and one in the
+reference (§7), named by its CoSWID `fs-name`:
+
+| fs-name | What it measures |
+|---------|------------------|
+| `boot` | The boot stage. Present only where the boot stage hands a measurement over to the next layer; a boot ROM that measures nothing has no `boot` entry. |
+| `fw` | The firmware image (trusted-firmware itself). |
+| `app` | The application image only. It never carries the firmware's hash: a device whose application and firmware are one image measures that image as `fw` and has no `app` entry. |
+| `s` | The TrustZone secure side (the secure-world image, for example TF-M). |
+| `m7` | The i.MX 95 Cortex-M7 co-processor image. |
+| `ta` | An OP-TEE trusted application. |
+
+**The layer set is a per-image constant.** Which fs-names an image sends is
+fixed when the image is built and is the same set the image's reference lists
+(§7); a device never adds or drops a layer at run time. A layer whose
+measurement is missing at run time (a stage that did not hand its digest over,
+a co-processor that did not start) is still sent, with 32 zero bytes as its
+digest. The all-zero digest never matches a reference: a reference whose
+digest for a layer is 32 zero bytes is refused as malformed, so the layer
+fails appraisal rather than passing by accident.
+
+The recommended layout is three layers, `boot`, `fw` and `app`; a TrustZone
+image sends `s` in place of, or beside, `boot`.
+
+## 3. oemid and hwmodel
+
+### oemid (claim 258)
+
+The value of `oemid` is **open: it is an owner question.** RFC 9711 §4.2.3
+allows three forms and requires a receiver to handle all of them; this
+profile allows two:
+
+- an IANA Private Enterprise Number (§4.2.3.3), a CBOR unsigned integer
+  (major type 0), or
+- a random 16-byte OEM ID (§4.2.3.1), a CBOR byte string of 16 bytes.
+
+The IEEE form (§4.2.3.2) is not used. Whichever form the owner picks, every
+trusted-firmware device sends that one value.
+
+### hwmodel (claim 259)
+
+`hwmodel` is unique only within its `oemid` (RFC 9711 §4.2.4): the pair
+(`oemid`, `hwmodel`) is the global identifier of a product, and the Verifier
+always reads and compares the two together. The same `hwmodel` bytes under a
+PEN `oemid` and under a random `oemid` name two different products, and a
+reference or endorsement is keyed on the pair. `hwmodel` is sent only with
+`oemid`, as §4.2.4 requires.
+
+**One `hwmodel` per board and root.** The root of trust is part of the model:
+the same board with a secure element and without one is two models. The value
+is a CBOR byte string of **3 bytes**:
+
+| Byte | Meaning |
+|------|---------|
+| 0-1 | Board number, unsigned 16-bit, big-endian. 0 is reserved. |
+| 2 | Crypto tier (the values of §4). |
+
+Encoded, the claim is `19 01 03 43 <b0> <b1> <tier>` (7 bytes). The Verifier
+treats the bytes as opaque (RFC 9711 §4.2.4): it compares them for equality
+with the endorsement's model (§4.3) and does not decode the tier from them.
+The tier it reports comes from the endorsement.
+
+Boards are trusted-firmware's `boards/` directory, numbered in name order:
+
+| Board | No. | Tier | hwmodel | Note |
+|-------|----:|------|---------|------|
+| atmega2560 | 1 | 1 software | `00 01 01` | AVR, keys in flash |
+| atmega2560 | 1 | 2 secure element | `00 01 02` | AVR with ATECC608A |
+| atmega328p | 2 | 1 software | `00 02 01` | AVR |
+| atmega328p | 2 | 2 secure element | `00 02 02` | AVR with ATECC608A |
+| atmega32u4 | 3 | 1 software | `00 03 01` | AVR |
+| atmega32u4 | 3 | 2 secure element | `00 03 02` | AVR with ATECC608A |
+| attiny85 | 4 | 1 software | `00 04 01` | AVR |
+| attiny85 | 4 | 2 secure element | `00 04 02` | AVR with ATECC608A |
+| esp32-qemu | 5 | 2 secure element | `00 05 02` | ESP32, eFuse HMAC (emulated) |
+| esp32p4-poe | 6 | 2 secure element | `00 06 02` | ESP32, eFuse HMAC |
+| frdm-imx95-m7 | 7 | 5 SoC enclave | `00 07 05` | i.MX 95, EdgeLock ELE |
+| frdm-mcxn947 | 8 | 4 TrustZone | `00 08 04` | Cortex-M33 with TrustZone; tier by kind, unconfirmed |
+| mps2-an500 | 9 | 1 software | `00 09 01` | Cortex-M7 FPGA image, no TrustZone; tier by kind, unconfirmed |
+| mps2-an505 | 10 | 4 TrustZone | `00 0A 04` | Cortex-M33 with TrustZone; tier by kind, unconfirmed |
+| nrf54l15-dk | 11 | 4 TrustZone | `00 0B 04` | Cortex-M33 with TrustZone; tier by kind, unconfirmed |
+| nucleo-h563zi | 12 | 4 TrustZone | `00 0C 04` | STM32H5 under TF-M |
+| rp2350-pico2w | 13 | 4 TrustZone | `00 0D 04` | RP2350 |
+| stm32h573i-dk | 14 | 4 TrustZone | `00 0E 04` | STM32H5 under TF-M |
+
+Where a board's possible roots are not known here, the table lists the pair
+with the tier a board of that kind has (AVR: software, or secure element with
+ATECC608A; ESP32: secure element through eFuse HMAC; STM32H5 and RP2350:
+TrustZone; i.MX 95: SoC enclave). A board that turns out to support another
+root gets a new row with the same board number and the other tier.
+
+**The table extends, never renumbers.** A new board takes the next free
+number, a new root on a known board a new row; a number or a value once
+assigned is never reused or changed, so an endorsement written today stays
+valid. Tier 0 (none) never appears: an unattested device sends no evidence.
+
+## 4. The crypto tier (CoRIM endorsement)
+
+The crypto tier is **not a device claim.** A device cannot vouch for where its
+own keys live; the tier is endorsed by whoever provisions the model, in a
+CoRIM, and the Verifier reads it from there.
+
+### 4.1 The extension
+
+This profile extends CoRIM's `measurement-values-map` at its
+`$$measurement-values-map-extension` point (draft-ietf-rats-corim-11 §5.2.1;
+non-negative keys are IANA's, so a profile's own key is negative and means
+something only under this profile):
+
+```cddl
+$$measurement-values-map-extension //= (
+  &(tfw-crypto-tier: -1) => tfw-crypto-tier-type
+)
+tfw-crypto-tier-type = 0..255
+```
+
+| Value | Name | Meaning |
+|------:|------|---------|
+| 0 | none | Unattested. |
+| 1 | software | Keys in flash behind lock bits; the device reports `notSecure`. |
+| 2 | secure element | Non-exportable key in a secure element: ATECC608A, OPTIGA, ESP32 eFuse HMAC. |
+| 3 | TPM 2.0 | A TPM with a manufacturer EK chain. |
+| 4 | TrustZone | The TrustZone secure side holds the key: RP2350, STM32H5 under TF-M. |
+| 5 | SoC enclave | The SoC's own enclave holds the key: EdgeLock ELE. |
+
+The values mirror trusted-firmware's `tfw_crypto_tier_t` exactly and **extend,
+never renumber**: a new category takes the next value. The values name
+categories, not a ranking; the Verifier compares a tier for equality with what
+policy asks for and never as "at least".
+
+### 4.2 Against go-xkms's root types
+
+`pkg/attestation/dice/roottype.go` has three root types, read from the alias
+chain's DiceTcbInfo `vendorInfo` (see [architecture.md](architecture.md#the-root-of-trust-is-hardware-or-software-and-the-chain-says-which)).
+They answer a coarser question, where the UDS lives, and map as follows:
+
+| Tier | RootType the chain should declare |
+|------|-----------------------------------|
+| 0 none | `RootTypeUnreported` |
+| 1 software | `RootTypeSoftware` (`notSecure` set) |
+| 2 secure element | `RootTypeHardware` |
+| 3 TPM 2.0 | `RootTypeHardware` |
+| 4 TrustZone | `RootTypeHardware` |
+| 5 SoC enclave | `RootTypeHardware` |
+
+The tier refines the root type; it does not replace it. A device whose
+endorsed tier is 2 to 5 and whose chain declares a software root, or sets
+`notSecure`, contradicts its endorsement, and the Verifier does not affirm its
+hardware (§4.4).
+
+### 4.3 The endorsement
+
+The tier is a CoRIM `endorsed-triples` entry (draft-ietf-rats-corim-11 §5.1.5)
+whose condition `environment-map` names the model and whose endorsement sets
+the tier:
+
+```
+[ / endorsed-triple-record /
+  { / environment-map /
+    0: { / class-map /
+         1: "<vendor>",   / vendor: the oemid /
+         2: "<model>"     / model: the hwmodel /
+       } },
+  [ { / measurement-map /
+      1: { / measurement-values-map / -1: <tier> } } ]
+]
+```
+
+`class-map` `vendor` and `model` are text, and `oemid` and `hwmodel` are not,
+so they are written as:
+
+- **vendor**: a PEN `oemid` as its decimal digits (`"29377"`), a random
+  `oemid` as 32 lower-case hex digits;
+- **model**: the `hwmodel` bytes as lower-case hex (`"000c04"`).
+
+The Verifier matches the evidence's (`oemid`, `hwmodel`) to the endorsement by
+that rendering, byte for byte. The CoRIM carrying the endorsement names this
+profile's OID in its `corim-map` `profile` (key 3, as a tagged OID), which is
+what makes key -1 mean the tier.
+
+### 4.4 Reporting
+
+go-xkms reports the outcome in EAR, in the trustworthiness vector's
+`hardware` claim (draft-ietf-rats-ar4si): affirming when the evidence names an
+(`oemid`, `hwmodel`) that an endorsement covers and the chain's root type
+agrees with the endorsed tier (§4.2); contraindicated when they disagree; no
+claim when no endorsement covers the model. The endorsed tier itself travels
+beside it in the EAR as the appraised tier. Whether a fleet accepts a given
+tier is the relying party's policy.
+
+## 5. Profile checklist (RFC 9711 §6.3)
+
+| Item | This profile |
+|------|--------------|
+| §6.3.1 JSON or CBOR | CBOR only, at every level, including the CoSWID inside `measurements`. |
+| §6.3.2 Map and array encoding | Definite-length maps and arrays only. |
+| §6.3.3 String encoding | Definite-length strings only. |
+| §6.3.4 Preferred serialization | The device sends core deterministic encoding (RFC 8949 §4.2.1): preferred serialization, map keys in bytewise order. The Verifier accepts only that. |
+| §6.3.5 CBOR tags | No CWT tag and no UCCS tag (RFC 9781's tag 601 is refused): the carrier's OID identifies the content. |
+| §6.3.6 COSE/JOSE protection | None at the token level. The claims set is an unsigned claims set (UCCS) in the DICE alias certificate extension `tcg-dice-UCCS-evidence` (2.23.133.5.4.6, TCG DICE Attestation Architecture r0.23 §6.1.4), and the alias certificate's signature authenticates it and protects its integrity. It is not a COSE_Sign1 CWT. |
+| §6.3.7 Algorithms | The alias certificate's: ECDSA P-256 keys, signed with ecdsa-with-SHA256 ([architecture.md](architecture.md#ecdsa-p-256-and-nothing-else)). Measurement digests are SHA-256 (§6). The security-event record's Detached Submodule Digest uses the algorithms `pkg/attestation/securityevent` accepts (SHA-256, SHA-384, SHA-512); the device sends SHA-256. |
+| §6.3.8 Detached EAT bundle | Not used. |
+| §6.3.9 Key identification | The alias key: the subject public key of the alias certificate that carries the claims set. The chain is anchored in the device's provisioning record or in a configured DICE root ([architecture.md](architecture.md#anchored-in-the-provisioning-record)). |
+| §6.3.10 Endorsement identification | By (`oemid`, `hwmodel`), matched to a CoRIM `class-map` (§4.3); reference values by the CoSWID tag-id (§7). |
+| §6.3.11 Freshness | `eat_nonce` (claim 10), one 32-byte byte string, the Verifier's challenge. No array of nonces. |
+| §6.3.12 Claims requirements | Listed below. A claim outside the list is refused. |
+
+### Claims
+
+| Claim | Key | Presence | Content |
+|-------|----:|----------|---------|
+| `eat_nonce` | 10 | required | 32 bytes, the Verifier's challenge. |
+| `ueid` | 256 | required | The device's UEID (RFC 9711 §4.2.1). |
+| `oemid` | 258 | required | PEN (uint) or random 16-byte bstr (§3). |
+| `hwmodel` | 259 | required | 3-byte bstr (§3). |
+| `eat_profile` | 265 | required | This profile's OID, untagged (§1). |
+| `submods` | 266 | only with a security-event record | One entry, `"a6"`, the record's Detached Submodule Digest (§8). |
+| `measurements` | 273 | required | One CoSWID (§6). |
+
+The profile reverses RFC 9711's default of accepting unknown claims: the
+claims set is the device's whole statement, minted from a fixed template, and
+a claim the Verifier cannot place is refused.
+
+## 6. Measurement format
+
+`measurements` (273, RFC 9711 §4.2.16) carries exactly one entry,
+`[258, bstr .cbor concise-swid-tag]` (258 is the CoAP content-format of
+`application/swid+cbor`). The CoSWID (RFC 9393) keeps these items and no
+others:
+
+| CoSWID item | Key | Value |
+|-------------|----:|-------|
+| tag-id | 0 | The image's tag-id, equal to the tag-id of the image's reference CoSWID (§7). |
+| tag-version | 12 | The reference's tag-version. |
+| software-name | 1 | `"tfw"` |
+| entity | 2 | `{entity-name (31): "tfw", role (33): tag-creator (1)}` |
+| evidence | 3 | `{file (17): [ + file-entry ]}` |
+
+Each `file-entry` is one layer, in the order of §2's table:
+
+```
+{ 7: [1, h'<32-byte digest>'],   / hash: sha-256 (Named Information id 1) /
+  24: "<fs-name>" }              / fs-name /
+```
+
+`hash` (7) is a `hash-entry` with algorithm 1, sha-256, from the IANA Named
+Information Hash Algorithm Registry, and a 32-byte digest. `fs-name` (24) is
+one of §2's names, each at most once.
+
+## 7. Appraisal against reference values
+
+The image's reference values are a CoSWID whose `payload` (6) lists the same
+files by the same fs-names and digests. It is carried either as a TCG RIM or
+inside a CoRIM `corim-map` as a `concise-swid-tag`. The Verifier:
+
+1. finds the reference CoSWID whose tag-id equals the evidence tag-id;
+2. requires the evidence's fs-names to be exactly the reference's (the layer
+   set is a per-image constant, §2);
+3. matches each evidence file-entry to the payload file-entry of the same
+   fs-name, comparing algorithm and digest; a 32-byte zero digest never
+   matches (§2).
+
+**Choice: a CoSWID payload, not CoMID reference-triples.** The evidence is one
+CoSWID evidence tag, and the reference is one CoSWID payload tag for the same
+image; matching one tag against the other by tag-id and fs-name is the shape
+shipped today, for the single `app` file of versions 1 and 2. Restating the
+layers as CoMID `reference-triples` would need a second encoding of the same
+image, kept in step with the first, and a mapping from fs-names to CoMID
+environments, for no gain in what the Verifier can conclude. The crypto tier
+is the one thing a CoSWID cannot say, and it is the one thing that goes in a
+CoMID (§4).
+
+## 8. The security-event record
+
+The security-event record stays as version 2 defines it
+([attestation-evidence/architecture.md](../attestation-evidence/architecture.md#device-security-event-record)):
+a Claims-Set under go-xkms's private-use claim key -71765, bound by a Detached
+Submodule Digest (RFC 9711 §4.2.18.2) under `submods` (266) entry `"a6"` in
+evidence the device signs after the record's last entry, over the Verifier's
+nonce. This profile changes nothing in it and only allows claim 266 for it.
+
+No EAT or CoRIM structure holds an event log. EAT's claims describe the
+Attester's state at the time of the token, and `measurements` holds what was
+measured, not what happened; CoRIM describes reference values and
+endorsements, which are known ahead of time, while a tamper record is not. So
+the record is go-xkms's own claim until one is registered, and only its
+digest rides in the EAT.
+
+## 9. Size
+
+The recommended three-layer layout (`boot`, `fw`, `app`) with the OID profile
+and a PEN `oemid` is about 270 to 275 bytes, depending on the UEID's length
+and the PEN's:
+
+| Part | Bytes |
+|------|------:|
+| map header | 1 |
+| `eat_nonce` | 35 |
+| `ueid` (17-byte UEID) | 21 |
+| `eat_profile` | 14 |
+| `oemid` (PEN below 65536) | 6 |
+| `hwmodel` | 7 |
+| `measurements` (16-byte tag-id, three files) | 183 |
+| **total** | **267** |
+
+That is over the 255-byte cap trusted-firmware's writer has today (a
+`uint8_t` length). This profile does not depend on that cap and sets no
+limit of its own; widening the writer is trusted-firmware's change, and an
+owner question there. A security-event `submods` entry adds its digest
+(about 45 bytes).
+
+## Migration
+
+Versions 1 and 2 stay accepted exactly as the `dice-device-identity` and
+`dice-claims-set-v2` rows describe them:
+
+| Version | Claims | `eat_profile` |
+|---------|--------|---------------|
+| 1 | {10, 256, 273} | none |
+| 2 | {10, 256, 265, 266, 273} | `https://github.com/jeremyhahn/trusted-firmware/uccs/2` |
+| this profile | {10, 256, 258, 259, 265, 273}, and 266 with a record | `1.3.6.1.4.1.29377.102.1` |
+
+A device declares this profile by sending its OID in `eat_profile`; the
+Verifier chooses the rules by that value, and a set with no `eat_profile` is
+read as version 1. Nothing changes for a device that keeps sending version 1
+or 2.
+
+## Open
+
+- **oemid** — a PEN or 16 random bytes (§3): owner question.
+- **Tiers by kind** — frdm-mcxn947, mps2-an500, mps2-an505 and nrf54l15-dk
+  carry the tier a board of their kind has (§3); trusted-firmware confirms or
+  adds rows.
+- **Writer cap** — widening trusted-firmware's 255-byte length (§9) is
+  trusted-firmware's, and an owner question there.
+- **Verifier** — the code that accepts this profile, reads the tier
+  endorsement and reports EAR `hardware` is the next slice.
