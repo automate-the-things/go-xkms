@@ -57,18 +57,18 @@ type appraisal struct {
 	pub      []byte
 }
 
-func (a appraisal) ResultID() string                  { return "ar-node-1" }
-func (a appraisal) Format() keyrelease.EvidenceFormat { return format }
-func (a appraisal) Verified() bool                    { return a.verified }
-func (a appraisal) ReferenceValues() string           { return refValues }
-func (a appraisal) Measurements() map[string][]byte   { return map[string][]byte{"pcr7": {0x07}} }
-func (a appraisal) PolicyExceptions() []string        { return nil }
-func (a appraisal) EvidenceTime() time.Time           { return now.Add(-10 * time.Second) }
-func (a appraisal) BoundKey() []byte                  { return a.pub }
-func (a appraisal) KeyBinding() []byte                { s := sha512.Sum512(a.pub); return s[:] }
-func (a appraisal) RootClass() string                 { return string(claims.RootHardwareRooted) }
-func (a appraisal) VTPMBoundary() string              { return "" }
-func (a appraisal) HostResult() string                { return "" }
+func (a appraisal) ResultID() string                      { return "ar-node-1" }
+func (a appraisal) Format() keyrelease.EvidenceFormat     { return format }
+func (a appraisal) Verified() bool                        { return a.verified }
+func (a appraisal) ReferenceValues() string               { return refValues }
+func (a appraisal) Measurements() map[string][]byte       { return map[string][]byte{"pcr7": {0x07}} }
+func (a appraisal) PolicyExceptions() []string            { return nil }
+func (a appraisal) EvidenceTime() time.Time               { return now.Add(-10 * time.Second) }
+func (a appraisal) BoundKey() []byte                      { return a.pub }
+func (a appraisal) KeyBinding() []byte                    { s := sha512.Sum512(a.pub); return s[:] }
+func (a appraisal) RootClass() string                     { return string(claims.RootHardwareRooted) }
+func (a appraisal) VTPMBoundary() string                  { return "" }
+func (a appraisal) HostResult() *keyrelease.HostAppraisal { return nil }
 
 type auditLog struct{ events []keyrelease.AuditEvent }
 

@@ -66,7 +66,7 @@ func (a *krAppraisal) BoundKey() []byte                                      { r
 func (a *krAppraisal) KeyBinding() []byte                                    { s := sha512.Sum512(a.pub); return s[:] }
 func (a *krAppraisal) RootClass() string                                     { return string(claims.RootPlatformRooted) }
 func (a *krAppraisal) VTPMBoundary() string                                  { return "" }
-func (a *krAppraisal) HostResult() string                                    { return "" }
+func (a *krAppraisal) HostResult() *keyrelease.HostAppraisal                 { return nil }
 func (s *krSink) RecordRelease(context.Context, keyrelease.AuditEvent) error { return nil }
 
 type krSink struct{}

@@ -57,7 +57,7 @@ type fakeAppraisal struct {
 	binding      []byte
 	rootClass    string
 	boundary     string
-	hostResult   string
+	hostResult   *HostAppraisal
 }
 
 func (a *fakeAppraisal) ResultID() string                { return a.resultID }
@@ -71,7 +71,7 @@ func (a *fakeAppraisal) BoundKey() []byte                { return a.boundKey }
 func (a *fakeAppraisal) KeyBinding() []byte              { return a.binding }
 func (a *fakeAppraisal) RootClass() string               { return a.rootClass }
 func (a *fakeAppraisal) VTPMBoundary() string            { return a.boundary }
-func (a *fakeAppraisal) HostResult() string              { return a.hostResult }
+func (a *fakeAppraisal) HostResult() *HostAppraisal      { return a.hostResult }
 
 type recordingSink struct {
 	mu     sync.Mutex
@@ -327,7 +327,7 @@ func TestJudge_OldTPMConditionRefusesVirtual(t *testing.T) {
 
 	a := virtualAppraisal(t, claims.BoundaryHypervisor)
 	a.format = formatTPM
-	a.hostResult = "ar-host-0001"
+	a.hostResult = affirmingHost()
 	requireJudged(t, r, rec, a, ReasonRootClassBelowMinimum)
 
 	rel, err := r.ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: a})
@@ -335,7 +335,7 @@ func TestJudge_OldTPMConditionRefusesVirtual(t *testing.T) {
 	assert.ErrorIs(t, err, ErrReleaseClassRefused)
 
 	a.rootClass = string(claims.RootPlatformRooted)
-	a.boundary, a.hostResult = "", ""
+	a.boundary, a.hostResult = "", nil
 	requireJudged(t, r, rec, a, "")
 }
 
@@ -426,8 +426,56 @@ func TestJudge_HypervisorWithoutHostResult(t *testing.T) {
 	assert.Equal(t, ReasonNotVerified, refusal.Reason)
 	assert.NotErrorIs(t, err, ErrReleaseClassRefused)
 
-	a.hostResult = "ar-host-0001"
+	a.hostResult = affirmingHost()
 	requireJudged(t, r, rec, a, "")
+}
+
+// affirmingHost is a verified host result rooted in a manufacturer's TPM.
+func affirmingHost() *HostAppraisal {
+	return &HostAppraisal{
+		ResultID:  "ar-host-0001",
+		Verified:  true,
+		HostClass: claims.HostClassNone,
+		RootClass: string(claims.RootHardwareRooted),
+	}
+}
+
+func TestJudge_HostResultJudged(t *testing.T) {
+	r := newTestReleaser(t, &recordingSink{})
+	rec := virtualRecord(claims.BoundaryHypervisor)
+	tests := []struct {
+		name  string
+		edit  func(h *HostAppraisal)
+		want  Reason
+		class bool
+	}{
+		{"no result id", func(h *HostAppraisal) { h.ResultID = "" }, ReasonNotVerified, false},
+		{"not verified", func(h *HostAppraisal) { h.Verified = false }, ReasonNotVerified, false},
+		{"no host class", func(h *HostAppraisal) { h.HostClass = "" }, ReasonNotVerified, false},
+		{"unknown host class", func(h *HostAppraisal) { h.HostClass = "sgx" }, ReasonNotVerified, false},
+		{"no root class", func(h *HostAppraisal) { h.RootClass = "" }, ReasonRootClassMissing, true},
+		{"unknown root class", func(h *HostAppraisal) { h.RootClass = "firmware-rooted" }, ReasonRootClassBelowMinimum, true},
+		{"virtual host", func(h *HostAppraisal) { h.RootClass = string(claims.RootVirtual) }, ReasonRootClassBelowMinimum, true},
+		{"platform-rooted host", func(h *HostAppraisal) { h.RootClass = string(claims.RootPlatformRooted) }, "", false},
+		{"sev-snp host", func(h *HostAppraisal) { h.HostClass = claims.HostClassSEVSNP }, "", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			a := virtualAppraisal(t, claims.BoundaryHypervisor)
+			a.hostResult = affirmingHost()
+			tc.edit(a.hostResult)
+			requireJudged(t, r, rec, a, tc.want)
+			if tc.want == "" {
+				return
+			}
+			rel, err := r.ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: a})
+			assert.Nil(t, rel)
+			var refusal *RefusalError
+			require.True(t, errors.As(err, &refusal))
+			assert.Equal(t, tc.want, refusal.Reason)
+			assert.Equal(t, tc.class, errors.Is(err, ErrReleaseClassRefused))
+		})
+	}
 }
 
 // The root class and boundary are judged after the platform class and
