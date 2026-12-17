@@ -367,7 +367,6 @@ func TestFiles_TwoOSEnvironmentsAreRefused(t *testing.T) {
 	}
 }
 
-
 // TestConvertEnvironment_KeepsTheGroup keeps the signed group identifier
 // and its type, so two environments of distinct groups never compare equal
 // (#3376).
@@ -383,7 +382,6 @@ func TestConvertEnvironment_KeepsTheGroup(t *testing.T) {
 		t.Fatal("environments of distinct groups compare equal")
 	}
 }
-
 
 // TestFiles_InstanceOrGroupScopedPolicyIsRefused refuses os file and folder
 // entries signed for one instance or one group: the Verifier cannot match

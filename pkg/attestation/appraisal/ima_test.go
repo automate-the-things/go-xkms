@@ -471,7 +471,6 @@ func TestPutReferenceValues_UnusableFileEntriesKeepTheRecord(t *testing.T) {
 	}
 }
 
-
 // TestPutReferenceValues_IndexedOSFilePolicy stores and applies a file
 // policy whose os environment carries an index: its measurements are path
 // keys, not component measurements, so it is not refused as one (#3376).
@@ -677,7 +676,6 @@ func TestAppraise_UnsupportedTemplateIsNotForged(t *testing.T) {
 	}
 }
 
-
 // TestAppraise_UnsupportedTemplateKeepsTheFirmwareLogGenuine appraises a
 // list of an unsupported template beside a genuine firmware log, with
 // register 10 extended at runtime: the firmware log does not record those
@@ -726,7 +724,6 @@ func TestAppraise_UnsupportedTemplateKeepsTheFirmwareLogGenuine(t *testing.T) {
 	}
 }
 
-
 // TestAppraise_BootAggregateAloneJudgesNoFile appraises a proven list that
 // holds boot_aggregate alone against a manifest that lists files: no file
 // is judged, so the check is absent, never a pass (#3376).
@@ -747,7 +744,6 @@ func TestAppraise_BootAggregateAloneJudgesNoFile(t *testing.T) {
 	}
 }
 
-
 // TestExcused_LooksUpTheDirectoryPrefixes excuses a path inside a signed
 // folder through the folder index: a path is excused exactly when one of
 // its directory prefixes is a signed folder, among any number of them
@@ -759,18 +755,18 @@ func TestExcused_LooksUpTheDirectoryPrefixes(t *testing.T) {
 	}
 	set := folderSet(folders)
 	for path, want := range map[string]bool{
-		"/opt/tool":              true,
-		"/opt/a/b/c":             true,
-		"/opt//x":                true,
-		"/opt":                   false,
-		"/optx/tool":             false,
-		"/var/lib/app/data":      true,
-		"/var/lib/apps/data":     false,
-		"/var/lib/x":             false,
-		"/srv/4999/bin":          true,
-		"/srv/5000/bin":          false,
-		"relative/opt/tool":      false,
-		"/usr/bin/bash":          false,
+		"/opt/tool":             true,
+		"/opt/a/b/c":            true,
+		"/opt//x":               true,
+		"/opt":                  false,
+		"/optx/tool":            false,
+		"/var/lib/app/data":     true,
+		"/var/lib/apps/data":    false,
+		"/var/lib/x":            false,
+		"/srv/4999/bin":         true,
+		"/srv/5000/bin":         false,
+		"relative/opt/tool":     false,
+		"/usr/bin/bash":         false,
 		"/srv/12/sub/dir/f\x00": true,
 	} {
 		if got := excused(set, path); got != want {
