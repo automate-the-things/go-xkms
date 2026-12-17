@@ -177,6 +177,7 @@ func (x *xkmsd) client(t *testing.T, tenant string) sdk.Client {
 func newKey(t *testing.T, c sdk.Client, name string) {
 	t.Helper()
 	if _, err := c.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+		Backend:   "software",
 		KeyID:     name,
 		KeyType:   "symmetric",
 		Algorithm: "aes256-gcm",
@@ -294,7 +295,7 @@ func TestRun_AgainstXkmsd(t *testing.T) {
 	}
 
 	// A rotation in go-xkms changes the key_id; the old seed still opens.
-	if _, err := admin.RotateKey(context.Background(), &transport.RotateKeyRequest{KeyID: "cluster-kek"}); err != nil {
+	if _, err := admin.RotateKey(context.Background(), &transport.RotateKeyRequest{Backend: "software", KeyID: "cluster-kek"}); err != nil {
 		t.Fatalf("rotate: %v", err)
 	}
 	st2, err := kms.Status(ctx, &kmsapi.StatusRequest{})
