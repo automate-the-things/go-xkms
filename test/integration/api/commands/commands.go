@@ -17,6 +17,7 @@
 package commands
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -150,6 +151,11 @@ type CommandDefinition struct {
 	// CaptureAs is the placeholder a later cell's arg Value names to receive
 	// the captured value; it starts with capturePlaceholderPrefix.
 	CaptureAs string
+
+	// Prepare, when set, sets the cell up outside the CLI (e.g. registers an
+	// ACME account) before it runs and returns values by placeholder for this
+	// and later cells; an error fails the cell, it is never skipped.
+	Prepare func(ctx context.Context, r *TestRunner) (map[string]string, error)
 
 	// ExpectedOutputContains are strings that should be in successful output
 	ExpectedOutputContains []string
@@ -1012,7 +1018,8 @@ func acmeCmd(name string, parts []string, desc string, positional ...ArgDefiniti
 // cells (eab create -> get -> list -> delete, account/cert get on a seeded
 // order) are RequiresSetup.
 func ACMECommands() []CommandDefinition {
-	account := ArgDefinition{Flag: "", Value: "it-acme-account", Description: "ACME account ID", IsPositional: true}
+	// account get/disable name the account prepareACMEAccount registers.
+	account := ArgDefinition{Flag: "", Value: acmeAccountIDPlaceholder, Description: "ACME account ID", IsPositional: true}
 	serial := ArgDefinition{Flag: "", Value: "it-acme-serial", Description: "Certificate serial", IsPositional: true}
 	// eab get/delete name the key ID eab create printed in the same run.
 	eab := ArgDefinition{Flag: "", Value: acmeEABKeyIDPlaceholder, Description: "EAB key ID", IsPositional: true}
@@ -1035,7 +1042,13 @@ func ACMECommands() []CommandDefinition {
 	}
 	for i := range cmds {
 		switch cmds[i].Name {
-		case "acme-account-get", "acme-account-disable", "acme-cert-get", "acme-cert-revoke":
+		case "acme-account-get":
+			cmds[i].RequiresSetup = true
+			cmds[i].Prepare = prepareACMEAccount
+		case "acme-account-disable":
+			cmds[i].RequiresSetup = true
+			cmds[i].SetupSteps = []string{"acme-account-get"}
+		case "acme-cert-get", "acme-cert-revoke":
 			cmds[i].RequiresSetup = true
 			cmds[i].Unsupported = ReasonACMENoOrder
 		case "acme-eab-create":
