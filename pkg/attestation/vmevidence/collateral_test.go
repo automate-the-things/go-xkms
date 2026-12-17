@@ -120,6 +120,28 @@ func TestAppraiseSNP_WithoutCollateralIsRefused(t *testing.T) {
 	}
 }
 
+// A caller that supplies WithCollateral gets collateral checks or no
+// Verifier: a nil view is refused, never a Verifier that skips them.
+func TestNewVerifier_NilCollateralViewIsRefused(t *testing.T) {
+	f := newSNPFixture(t, defaultLeaf())
+	roots := newRoots(truststore.PurposeVMVendor, f.ark)
+	if v, err := vmevidence.NewVerifier(roots, vmevidence.WithCollateral(nil)); err == nil || v != nil {
+		t.Fatalf("NewVerifier(WithCollateral(nil)) = %v, %v; want an error", v, err)
+	}
+	if v, err := vmevidence.NewVerifier(roots, nil); err == nil || v != nil {
+		t.Fatalf("NewVerifier(nil option) = %v, %v; want an error", v, err)
+	}
+	// Omitting the option keeps the signature-only Verifier.
+	v, err := vmevidence.NewVerifier(roots)
+	if err != nil {
+		t.Fatalf("NewVerifier without collateral: %v", err)
+	}
+	res, err := v.Verify(context.Background(), snpEvidence(snpReportWith(t, f, testNonce, withHostData)), f.chain(), testNonce)
+	if err != nil || res.CollateralChecked {
+		t.Fatalf("Verify without collateral = %+v, %v; want a Result with CollateralChecked false", res, err)
+	}
+}
+
 func TestAppraiseSNP_CollateralRefusals(t *testing.T) {
 	f := newSNPFixture(t, defaultLeaf())
 	report := snpReportWith(t, f, testNonce, withHostData)

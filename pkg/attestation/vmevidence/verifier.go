@@ -28,16 +28,25 @@ type Verifier struct {
 	now   func() time.Time
 }
 
-// Option configures a Verifier.
-type Option func(*Verifier)
+// Option configures a Verifier. An option that cannot apply makes
+// NewVerifier fail.
+type Option func(*Verifier) error
 
 // WithCollateral makes the Verifier check evidence against a tenant's
 // collateral cache view: revocation lists for both vendors, and for a TDX
 // quote the TCB info and the TD QE identity. The view never fetches, so
 // verifying never uses the network. Without it, a Result says the
-// collateral was not checked, and no appraisal affirms it.
+// collateral was not checked, and no appraisal affirms it. A nil view is
+// refused: a caller that asks for collateral checks never gets a Verifier
+// that skips them.
 func WithCollateral(view *collateral.View) Option {
-	return func(v *Verifier) { v.coll = view }
+	return func(v *Verifier) error {
+		if view == nil {
+			return errors.New("vmevidence: WithCollateral given a nil collateral view")
+		}
+		v.coll = view
+		return nil
+	}
 }
 
 // NewVerifier returns a Verifier that reads its roots from roots, under
@@ -48,7 +57,12 @@ func NewVerifier(roots truststore.PurposeLister, opts ...Option) (*Verifier, err
 	}
 	v := &Verifier{roots: roots, now: time.Now}
 	for _, opt := range opts {
-		opt(v)
+		if opt == nil {
+			return nil, errors.New("vmevidence: nil option")
+		}
+		if err := opt(v); err != nil {
+			return nil, err
+		}
 	}
 	return v, nil
 }
