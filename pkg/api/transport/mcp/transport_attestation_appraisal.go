@@ -105,5 +105,15 @@ func (t *Transport) AppraiseAttestationQuote(ctx context.Context, req *transport
 	if req == nil {
 		return nil, appraisal.ErrNilRequest
 	}
-	return appraisalCall[transport.AttestationResult](t, ctx, "attestation.appraise", req)
+	resp, err := appraisalCall[transport.AttestationResult](t, ctx, "attestation.appraise", req)
+	if err != nil {
+		return nil, err
+	}
+	// A server that predates the IMA list decodes the request with
+	// json.Unmarshal, which drops the member, and may return a verified
+	// verdict that never read it: the same check the REST client makes.
+	if err := appraisal.CheckIMALogAcknowledged(req, resp); err != nil {
+		return nil, err
+	}
+	return resp, nil
 }
