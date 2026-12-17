@@ -15,10 +15,12 @@ package service
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -257,6 +259,9 @@ type http01TokenFile struct {
 	// is open its inode stays allocated, so no file created at the token's
 	// name meanwhile can reuse it and pass the identity check.
 	file *os.File
+	// aside is the private name the entry was moved to for removal while
+	// that removal is unfinished; empty otherwise.
+	aside string
 	// info identifies the file created (device and inode on Unix): removal
 	// skips a different file found at the token's name.
 	info os.FileInfo
@@ -363,29 +368,97 @@ func (tf *http01TokenFile) close() error {
 	return errors.Join(tf.file.Close(), tf.dir.Close())
 }
 
+// http01AfterIdentityCheck, when set (tests only), runs between the
+// identity check of the token file and its removal.
+var http01AfterIdentityCheck func()
+
+// http01AsidePrefix starts the private name a token file is moved to for
+// removal. '.' is outside the token alphabet, so it never names a token.
+const http01AsidePrefix = ".acme-cleanup-"
+
 // remove deletes the token file from the challenge directory it was created
-// in, unless the name now holds a different file, and releases the directory
-// handle.
+// in, unless the name now holds a different file, and releases the file and
+// directory handles.
 func (tf *http01TokenFile) remove(logger *slog.Logger) {
 	defer func() { _ = tf.close() }()
-	cur, err := tf.dir.Lstat(tf.token)
-	if err != nil {
-		if !os.IsNotExist(err) {
-			logger.Warn("failed to remove token file", slog.String("path", tf.path), slog.String("error", err.Error()))
-		}
-		return
-	}
-	// The name now holds another file (the token file was replaced in
-	// place): it is not the file created, so it is left alone.
-	if tf.info != nil && !os.SameFile(tf.info, cur) {
-		logger.Warn("token file was replaced; leaving the replacement in place", slog.String("path", tf.path))
-		return
-	}
-	if err := tf.dir.Remove(tf.token); err != nil && !os.IsNotExist(err) {
+	if err := tf.removeOwned(logger); err != nil {
 		logger.Warn("failed to remove token file", slog.String("path", tf.path), slog.String("error", err.Error()))
-	} else {
-		logger.Debug("HTTP-01 challenge token file removed", slog.String("path", tf.path))
 	}
+}
+
+// removeOwned removes the token file only if the entry it removes is the
+// file created. Checking the name and then removing the name would race a
+// replacement installed in between, so the entry is first moved to a private
+// name (one atomic rename), its identity is checked there, and only that
+// private name is removed: a replacement installed at the token's name at any
+// point is never touched. An entry found not to be the file created is moved
+// back to the token's name, never over a file that took the name meanwhile.
+// It returns nil once the outcome is final (removed, gone, or not the file
+// created) and an error when it could not finish.
+func (tf *http01TokenFile) removeOwned(logger *slog.Logger) error {
+	if tf.aside == "" {
+		aside := http01AsidePrefix + rand.Text()
+		if err := tf.dir.Rename(tf.token, aside); err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+		tf.aside = aside
+	}
+	cur, err := tf.dir.Lstat(tf.aside)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			tf.aside = ""
+			return nil
+		}
+		return err
+	}
+	if tf.info == nil || !os.SameFile(tf.info, cur) {
+		// The name held another file (the token file was replaced in
+		// place): it is not the file created, so it goes back untouched.
+		return tf.restoreAside(logger, cur)
+	}
+	if http01AfterIdentityCheck != nil {
+		http01AfterIdentityCheck()
+	}
+	if err := tf.dir.Remove(tf.aside); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	tf.aside = ""
+	logger.Debug("HTTP-01 challenge token file removed", slog.String("path", tf.path))
+	return nil
+}
+
+// restoreAside moves an entry removeOwned moved aside, and found not to be
+// the file created, back to the token's name without replacing a file that
+// took that name meanwhile. If one did, the entry is left at its private name.
+func (tf *http01TokenFile) restoreAside(logger *slog.Logger, cur os.FileInfo) error {
+	// A hard link never replaces an existing name.
+	if !cur.IsDir() {
+		if err := tf.dir.Link(tf.aside, tf.token); err == nil {
+			if err := tf.dir.Remove(tf.aside); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+			tf.aside = ""
+			logger.Warn("token file was replaced; leaving the replacement in place", slog.String("path", tf.path))
+			return nil
+		}
+	}
+	if _, err := tf.dir.Lstat(tf.token); err == nil {
+		logger.Warn("token file was replaced and its name taken again; leaving the replacement at its cleanup name",
+			slog.String("path", tf.path), slog.String("cleanup_name", tf.aside))
+		tf.aside = ""
+		return nil
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := tf.dir.Rename(tf.aside, tf.token); err != nil {
+		return err
+	}
+	tf.aside = ""
+	logger.Warn("token file was replaced; leaving the replacement in place", slog.String("path", tf.path))
+	return nil
 }
 
 // CleanupHTTP01TokenFile removes the challenge token file WriteHTTP01TokenFile
