@@ -77,10 +77,11 @@ func (v *Verifier) verifySNP(report []byte, chain [][]byte, nonce []byte) (*Resu
 		return nil, fmt.Errorf("%w: SNP signing key %d", ErrEvidenceSignature, signingKey)
 	}
 
-	leaf, err := v.verifyChain(chain, confidentialvm.FormatSEVSNPReport)
+	verified, err := v.verifyChain(chain, confidentialvm.FormatSEVSNPReport)
 	if err != nil {
 		return nil, err
 	}
+	leaf := verified[0]
 	if err := verifySNPSignature(leaf, report); err != nil {
 		return nil, err
 	}
@@ -97,6 +98,7 @@ func (v *Verifier) verifySNP(report []byte, chain [][]byte, nonce []byte) (*Resu
 		ReportedTCB: binary.LittleEndian.Uint64(report[snpOffReportedTCB:]),
 		ChipID:      bytes.Clone(report[snpOffChipID : snpOffChipID+snpChipIDLen]),
 		Leaf:        leaf,
+		Chain:       verified,
 	}
 	copy(res.ReportData[:], report[snpOffReportData:])
 	return res, nil
