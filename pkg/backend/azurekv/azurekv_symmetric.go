@@ -21,10 +21,13 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azsecrets"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
@@ -71,8 +74,17 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 		return nil, &errs.Wrapped{Msg: "failed to generate random key", Err: err}
 	}
 
-	// Never replace another tenant's key of this name (go-xkms#3292).
-	if err := b.checkKeyOwner(ctx, attrs, false); err != nil {
+	// Never replace another tenant's key of this name (go-xkms#3292). A key
+	// or secret of the name already in the vault with no record to say whose
+	// it is stays the system tenant's, or the tenant Config.LegacyTenantKeys
+	// assigns it to: the shared metadata record must not bind it to the
+	// caller.
+	inVault, err := b.nameInVault(ctx, attrs.CN)
+	if err != nil {
+		return nil, err
+	}
+	boundTenant, err := b.checkKeyOwner(ctx, attrs, inVault)
+	if err != nil {
 		return nil, err
 	}
 
@@ -88,7 +100,7 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 		"key_size":  keySize,
 		"symmetric": true,
 	}
-	bindTenant(metadata, attrs.TenantID)
+	bindTenant(metadata, boundTenant)
 
 	metadataBytes, err := json.Marshal(metadata)
 	if err != nil {
@@ -122,6 +134,30 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 		attrs:     attrs,
 		keyData:   keyBytes,
 	}, nil
+}
+
+// nameInVault reports whether the vault holds a key or a secret named name.
+// Only an HTTP 404 means it holds neither: any other failed lookup is
+// ErrKeyRetrievalFailed (go-xkms#3292).
+func (b *Backend) nameInVault(ctx context.Context, name string) (bool, error) {
+	if err := b.initClient(ctx); err != nil {
+		return false, err
+	}
+	if inVault, err := b.vaultHasKey(ctx, name); err != nil || inVault {
+		return inVault, err
+	}
+	if err := b.initSecretsClient(ctx); err != nil {
+		return false, err
+	}
+	_, err := b.secretsClient.GetSecret(ctx, name, "", nil)
+	if err == nil {
+		return true, nil
+	}
+	var respErr *azcore.ResponseError
+	if errors.As(err, &respErr) && respErr.StatusCode == http.StatusNotFound {
+		return false, nil
+	}
+	return false, &errs.Joined{Lead: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("failed to look up secret %q", name), Cause: err}
 }
 
 // GetSymmetricKey retrieves an existing symmetric key from Azure Key Vault.

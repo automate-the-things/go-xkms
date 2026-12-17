@@ -356,8 +356,12 @@ func (b *Backend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wra
 	// A vault key with no metadata record (created outside xkms) is the
 	// system tenant's, or the tenant Config.LegacyTenantKeys assigns it to:
 	// another tenant may not import a new version of it (go-xkms#3322).
-	inVault := attrs.TenantID != "" && b.vaultHasKey(ctx, attrs.CN)
-	if err := b.checkKeyOwner(ctx, attrs, inVault); err != nil {
+	inVault, err := b.vaultHasKey(ctx, attrs.CN)
+	if err != nil {
+		return err
+	}
+	boundTenant, err := b.checkKeyOwner(ctx, attrs, inVault)
+	if err != nil {
 		return err
 	}
 
@@ -374,7 +378,7 @@ func (b *Backend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wra
 		"import_time": time.Now().Unix(),
 		"kek_kid":     kek.kid,
 	}
-	bindTenant(metadata, attrs.TenantID)
+	bindTenant(metadata, boundTenant)
 
 	metadataBytes, err := json.Marshal(metadata)
 	if err != nil {
