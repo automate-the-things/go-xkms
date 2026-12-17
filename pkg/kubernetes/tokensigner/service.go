@@ -153,6 +153,11 @@ func (s *Service) Sign(ctx context.Context, req *externaljwtv1.SignJWTRequest) (
 	if claims == "" {
 		return nil, &Error{Code: codes.InvalidArgument, Err: ErrClaimsInvalid}
 	}
+	// The decoder skips CR and LF, so the alphabet is checked first: the
+	// claims are signed as given and must be a compact JWS segment.
+	if !base64URLAlphabet(claims) {
+		return nil, &Error{Code: codes.InvalidArgument, Err: fmt.Errorf("%w: not base64url without padding", ErrClaimsInvalid)}
+	}
 	if _, err := base64.RawURLEncoding.DecodeString(claims); err != nil {
 		return nil, &Error{Code: codes.InvalidArgument, Err: fmt.Errorf("%w: %v", ErrClaimsInvalid, err)}
 	}
@@ -275,4 +280,18 @@ func current(set *signing.PublicKeySet) (signing.PublishedKey, error) {
 		}
 	}
 	return signing.PublishedKey{}, &Error{Code: codes.FailedPrecondition, Err: fmt.Errorf("%w: %s", ErrNoCurrentVersion, set.Key)}
+}
+
+
+// base64URLAlphabet reports whether every byte of s is in the base64url
+// alphabet (RFC 4648 Section 5), with no padding and no line break.
+func base64URLAlphabet(s string) bool {
+	for i := range len(s) {
+		switch c := s[i]; {
+		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '-', c == '_':
+		default:
+			return false
+		}
+	}
+	return true
 }

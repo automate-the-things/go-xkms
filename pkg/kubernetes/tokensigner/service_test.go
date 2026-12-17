@@ -299,12 +299,29 @@ func TestSign_HeaderFields(t *testing.T) {
 	if err != nil || len(sig) != 96 {
 		t.Fatalf("ES384 signature is %d bytes (err %v), want the 96-byte r||s form", len(sig), err)
 	}
+}
 
-	for _, bad := range []string{"", "not base64!", claims(t) + "=", "a.b"} {
+// TestSign_InvalidClaimsRefused covers claims that are no compact JWS
+// segment, including line breaks the base64url decoder would skip (#3375):
+// each is refused before the backend signs.
+func TestSign_InvalidClaimsRefused(t *testing.T) {
+	inner := newKeyService(t)
+	generateECDSA(t, inner, "sa-signer", "P-256")
+	client := &rotatingClient{Client: inner, t: t}
+	svc := newSigner(t, client, "sa-signer")
+	payload := claims(t)
+	for _, bad := range []string{
+		"", "not base64!", payload + "=", "a.b",
+		"\n", "\r\n", "\n\n\n\n",
+		payload[:8] + "\n" + payload[8:], payload[:8] + "\r" + payload[8:], payload + "\n", " " + payload,
+	} {
 		_, err := svc.Sign(context.Background(), &externaljwtv1.SignJWTRequest{Claims: bad})
 		if !errors.Is(err, tokensigner.ErrClaimsInvalid) || status.Code(err) != codes.InvalidArgument {
 			t.Fatalf("claims %q: error %v (code %v), want ErrClaimsInvalid InvalidArgument", bad, err, status.Code(err))
 		}
+	}
+	if got := client.signs.Load(); got != 0 {
+		t.Fatalf("%d backend signatures for invalid claims, want none", got)
 	}
 }
 
