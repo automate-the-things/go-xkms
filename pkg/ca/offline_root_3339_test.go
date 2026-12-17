@@ -137,7 +137,6 @@ func TestOfflineRoot3339_ClaimRecoveryAuditsBeforeStoring(t *testing.T) {
 	require.Error(t, err, "nothing is stored after a failed audit write")
 }
 
-
 // cnFailingAudit fails the audit write of one identity.
 type cnFailingAudit struct {
 	failingAuditLoggerCA
