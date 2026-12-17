@@ -34,6 +34,7 @@ import (
 	"fmt"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/dice"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
 
@@ -183,6 +184,14 @@ type VerifyOptions struct {
 	// If nil, the current time is used
 	// Useful for testing and auditing
 	CurrentTime *int64
+
+	// DICELayerReferences are, for FormatDICE, the reference CoSWIDs a
+	// trusted-firmware claims set (eat_profile
+	// dice.OIDEATProfileTrustedFirmware) is appraised against with
+	// dice.AppraiseLayers. A trusted-firmware set is always appraised: with
+	// no reference for its image, Verify fails with
+	// dice.ErrLayerReferenceNotFound.
+	DICELayerReferences []refvalue.SoftwareTag
 }
 
 // Result represents the outcome of an attestation verification.
@@ -228,6 +237,13 @@ type Result struct {
 	// verified to a trust anchor. It is nil for a version-1 set, for an
 	// unanchored chain and for every other format.
 	DICEClaimsV2 *dice.ClaimsSetV2
+
+	// DICEClaimsTrustedFirmware is, for FormatDICE, what the leaf's
+	// trusted-firmware claims set states, appraised against
+	// VerifyOptions.DICELayerReferences and read only from a chain that
+	// verified to a trust anchor. It is nil for any other claims set, for an
+	// unanchored chain and for every other format.
+	DICEClaimsTrustedFirmware *dice.ClaimsSetTrustedFirmware
 }
 
 // String returns a human-readable representation of the verification result.
