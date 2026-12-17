@@ -175,6 +175,29 @@ func TestCompatibilityDoc_VersionedEnvelopes(t *testing.T) {
 		"`pkg/seal/testdata/stored-format/sealed-root-key-{tpm2,pkcs11,awskms}-v1.json`")
 }
 
+// TestCompatibilityDoc_VMEvidenceVersions holds the evidence entries to the
+// report and quote versions the vmevidence readers accept, so that the
+// platform version is not claimed for formats that carry their own.
+func TestCompatibilityDoc_VMEvidenceVersions(t *testing.T) {
+	doc := readCompatibilityDoc(t)
+	snp, err := os.ReadFile("../../pkg/attestation/vmevidence/snp.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(snp), "ver != 2 && ver != 3") {
+		t.Fatal("snp.go no longer accepts exactly SNP report versions 2 and 3: update the evidence rows of docs/release/compatibility.md and this test")
+	}
+	tdx := constInSource(t, "../../pkg/attestation/vmevidence/tdx.go", "tdxVersion")
+	requireDocSays(t, doc,
+		"| AMD SEV-SNP attestation report | report versions `2` and `3`",
+		"`TestVerifySNP_AcceptsTheReportVersionsItReads`",
+		"| Intel TDX quote | quote version `"+tdx+"` (`tdxVersion`",
+		"`TestVerifyTDX_RefusesMalformedQuotes`",
+		"| Arm CCA attestation token |",
+		"| NVIDIA GPU attestation report |",
+		"platform version (no format version of their own)")
+}
+
 // TestCompatibilityDoc_ACMEAdminAPIVersion holds the ACME admin entry to the
 // API version admin-api.yaml declares.
 func TestCompatibilityDoc_ACMEAdminAPIVersion(t *testing.T) {
