@@ -139,7 +139,7 @@ func TestIMA_AlteredRemovedOrMovedEntryIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Replay of the unaltered list: %v", err)
 	}
-	if r.Proven != len(list) || r.Unjudged != 0 || r.Unanchored {
+	if r.Proven != len(list) || r.Prefix != len(list) || r.Unjudged != 0 || r.Unanchored {
 		t.Fatalf("replay = %+v", r)
 	}
 	if got := log.Entries[2]; got.Template != "ima-sig" || got.Path != "/usr/bin/signed tool" || !bytes.Equal(got.Signature, list[2].sig) ||
@@ -158,7 +158,7 @@ func TestIMA_LongerListIsProvenToTheQuote(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Replay: %v", err)
 	}
-	if r.Proven != 2 || r.Unjudged != 2 || r.Unanchored {
+	if r.Proven != 2 || r.Prefix != 2 || r.Unjudged != 2 || r.Unanchored {
 		t.Fatalf("replay = %+v, want 2 proven and 2 unjudged", r)
 	}
 
@@ -184,8 +184,34 @@ func TestIMA_LongerListIsProvenToTheQuote(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Replay with another register: %v", err)
 	}
-	if r.Proven != 3 || r.OtherRegister != 1 {
-		t.Fatalf("replay with another register = %+v", r)
+	// The prefix reaches past the other register's entry, but that entry
+	// is not counted as proven.
+	if r.Prefix != 3 || r.Proven != 2 || r.OtherRegister != 1 || r.Unjudged != 0 {
+		t.Fatalf("replay with another register = %+v, want prefix 3, 2 proven, 1 other", r)
+	}
+}
+
+// TestIMA_ResetRegisterNeverProvesAnything: a register at its reset value
+// was never extended, so a list holding only entries of other registers is
+// unanchored too, never an empty successful replay.
+func TestIMA_ResetRegisterNeverProvesAnything(t *testing.T) {
+	other := imaFile("/opt/other-register")
+	other.pcr = 11
+	log, err := ParseIMA(encodeIMA(other, other))
+	if err != nil {
+		t.Fatalf("ParseIMA: %v", err)
+	}
+	r, err := log.Replay(crypto.SHA256, IMAPCR, make([]byte, sha256.Size))
+	if err != nil {
+		t.Fatalf("Replay: %v", err)
+	}
+	if !r.Unanchored || r.Proven != 0 || r.Prefix != 0 || r.Unjudged != 2 {
+		t.Fatalf("replay of other registers at reset = %+v, want unanchored", r)
+	}
+	// Against a register that is not at reset, a list without one of its
+	// entries reaches no point: refused.
+	if _, err := log.Replay(crypto.SHA256, IMAPCR, imaExtend(crypto.SHA256, imaFile("/x"))); !errors.Is(err, ErrIMAReplay) {
+		t.Fatalf("Replay without an entry of the register: err = %v, want ErrIMAReplay", err)
 	}
 }
 
@@ -207,13 +233,26 @@ func TestIMA_Violation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Replay: %v", err)
 	}
-	if len(r.Violations) != 1 || r.Violations[0] != v.path {
-		t.Fatalf("violations = %q, want [%q]", r.Violations, v.path)
+	if r.Violations != 1 || len(r.ViolationPaths) != 1 || r.ViolationPaths[0] != v.path {
+		t.Fatalf("violations = %d %q, want 1 [%q]", r.Violations, r.ViolationPaths, v.path)
+	}
+
+	// The occurrence is proven, the path is not: a violation extends a
+	// fixed value, so the same quote replays with another path in it.
+	renamed := append([]imaTestEntry(nil), list...)
+	renamed[2].path = "/etc/shadow"
+	log2, err := ParseIMA(encodeIMA(renamed...))
+	if err != nil {
+		t.Fatalf("ParseIMA: %v", err)
+	}
+	r2, err := log2.Replay(crypto.SHA256, IMAPCR, imaExtend(crypto.SHA256, list...))
+	if err != nil || r2.Violations != 1 || r2.ViolationPaths[0] != "/etc/shadow" {
+		t.Fatalf("renamed violation = %+v, %v; want it replayed with the list's path", r2, err)
 	}
 
 	// A violation after the quote is not judged, so not reported.
 	r, err = log.Replay(crypto.SHA256, IMAPCR, imaExtend(crypto.SHA256, list[:2]...))
-	if err != nil || len(r.Violations) != 0 {
+	if err != nil || r.Violations != 0 || len(r.ViolationPaths) != 0 {
 		t.Fatalf("replay before the violation = %+v, %v", r, err)
 	}
 }
@@ -243,7 +282,23 @@ func TestIMA_SHA256AndSHA384Banks(t *testing.T) {
 }
 
 func TestIMA_UnknownTemplateIsNamed(t *testing.T) {
-	for _, name := range []string{"ima", "ima-buf", "ima-modsig"} {
+	// The kernel's legacy ima record has no outer data length: the SHA-1
+	// file digest follows the name, then the path's length and the path
+	// without its NUL (ima_fs.c, ima_measurements_show). Digest bytes that
+	// read as an impossible length must not hide the template's name.
+	legacy := binary.LittleEndian.AppendUint32(nil, IMAPCR)
+	legacy = append(legacy, bytes.Repeat([]byte{0x11}, 20)...)
+	legacy = binary.LittleEndian.AppendUint32(legacy, 3)
+	legacy = append(legacy, "ima"...)
+	legacy = append(legacy, bytes.Repeat([]byte{0xFE}, 20)...)
+	legacy = binary.LittleEndian.AppendUint32(legacy, uint32(len("/usr/bin/bash")))
+	legacy = append(legacy, "/usr/bin/bash"...)
+	_, err := ParseIMA(append(encodeIMA(imaFile("boot_aggregate")), legacy...))
+	if !errors.Is(err, ErrIMATemplate) || !strings.Contains(err.Error(), `"ima"`) {
+		t.Fatalf("legacy ima entry: err = %v, want ErrIMATemplate naming it", err)
+	}
+
+	for _, name := range []string{"ima-buf", "ima-modsig"} {
 		e := imaFile("/usr/bin/bash")
 		e.template = name
 		_, err := ParseIMA(encodeIMA(imaFile("boot_aggregate"), e))

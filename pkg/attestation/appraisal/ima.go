@@ -75,10 +75,12 @@ type IMAMeasurements struct {
 	Unanchored bool `json:"unanchored,omitempty"`
 	// Entries is the number of entries in the list.
 	Entries int `json:"entries"`
-	// Proven is the number of entries, from the start, the quoted register
-	// proves; Unjudged the number after them, or of the whole list when it
-	// is unanchored. OtherRegister counts proven entries of another
-	// register, which register 10 proves nothing about.
+	// Proven is the number of register 10 entries the quoted value proves,
+	// from the start of the list to the point it reaches the quoted value;
+	// Unjudged the number of entries after that point, or of the whole list
+	// when it is unanchored. OtherRegister counts entries of another
+	// register before that point: register 10 proves nothing about them, so
+	// they are not judged and the list's coverage is incomplete.
 	Proven        int `json:"proven"`
 	Unjudged      int `json:"unjudged"`
 	OtherRegister int `json:"other_register,omitempty"`
@@ -89,14 +91,19 @@ type IMAMeasurements struct {
 	Excused int `json:"excused,omitempty"`
 	// Forged names files whose digest differs from the signed one, Unknown
 	// files the signed reference values do not list, Uncompared files whose
-	// digest algorithm they state no digest in, and Violations files the
-	// kernel could not measure. Each names at most 32 paths; Omitted counts
-	// the paths left out.
+	// digest algorithm they state no digest in. Each names at most 32
+	// paths; Omitted counts the paths left out.
 	Forged     []string `json:"forged,omitempty"`
 	Unknown    []string `json:"unknown,omitempty"`
 	Uncompared []string `json:"uncompared,omitempty"`
-	Violations []string `json:"violations,omitempty"`
-	Omitted    int      `json:"omitted,omitempty"`
+	// Violations counts the entries in which the kernel recorded that it
+	// could not measure a file. A violation extends a fixed value whatever
+	// its path, so the quote proves that it occurred, never which file it
+	// names: ViolationPathsListed are the paths as the list supplies them,
+	// at most 32, unauthenticated.
+	Violations           int      `json:"violations,omitempty"`
+	ViolationPathsListed []string `json:"violation_paths_listed,omitempty"`
+	Omitted              int      `json:"omitted,omitempty"`
 }
 
 // imaAppraisal carries an IMA list from its replay, before the boot
@@ -157,7 +164,9 @@ func replayIMA(list []byte, quote *evidence.Quote, proven map[int][]byte) *imaAp
 	case err != nil:
 		a.unanchored = "unanchored: " + err.Error()
 		return a
-	case r.Unanchored:
+	case r.Unanchored || r.Proven == 0:
+		// Register 10 is left out of the fixed comparison only for a list
+		// that proves at least one extension of it.
 		a.unanchored = "unanchored: register 10 is at its reset value"
 		return a
 	}
@@ -193,7 +202,7 @@ func (a *imaAppraisal) judge(manifest *refvalue.Manifest, result *AttestationRes
 
 	entries := a.log.Entries
 	if a.judged {
-		entries = entries[:a.replay.Proven]
+		entries = entries[:a.replay.Prefix]
 	}
 	c := &imaCounts{m: a.measurements}
 	var bootForged string
@@ -225,7 +234,7 @@ func (a *imaAppraisal) judge(manifest *refvalue.Manifest, result *AttestationRes
 			reason += "files differ from the signed reference values: " + namePaths(m.Forged, c.forged)
 		}
 		return AppraisalCheck{Name: AppraisalCheckIMALog, Outcome: AppraisalForged, Reason: reason}
-	case c.unknown > 0 || c.uncompared > 0 || c.violations > 0:
+	case c.unknown > 0 || c.uncompared > 0 || c.violations > 0 || m.OtherRegister > 0:
 		var parts []string
 		if c.unknown > 0 {
 			parts = append(parts, "files the signed reference values do not list: "+namePaths(m.Unknown, c.unknown))
@@ -234,7 +243,10 @@ func (a *imaAppraisal) judge(manifest *refvalue.Manifest, result *AttestationRes
 			parts = append(parts, "files without a signed digest in their algorithm: "+namePaths(m.Uncompared, c.uncompared))
 		}
 		if c.violations > 0 {
-			parts = append(parts, "files the kernel could not measure: "+namePaths(m.Violations, c.violations))
+			parts = append(parts, strconv.Itoa(c.violations)+" entries in which the kernel could not measure a file; the list, not the quote, names them: "+namePaths(m.ViolationPathsListed, c.violations))
+		}
+		if m.OtherRegister > 0 {
+			parts = append(parts, strconv.Itoa(m.OtherRegister)+" entries of another register before the quoted value, which register 10 does not prove, are not judged")
 		}
 		return absentCheck(AppraisalCheckIMALog, strings.Join(parts, "; "))
 	}
@@ -274,7 +286,8 @@ func (c *imaCounts) file(e *evidence.IMAEntry, files map[string]refvalue.File, f
 	m := c.m
 	if e.Violation {
 		c.violations++
-		c.name(&m.Violations, e.Path)
+		m.Violations++
+		c.name(&m.ViolationPathsListed, e.Path)
 		return
 	}
 	f, listed := files[e.Path]

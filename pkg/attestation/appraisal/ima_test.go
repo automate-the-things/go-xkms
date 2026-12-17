@@ -219,7 +219,7 @@ func TestAppraise_UnknownFile(t *testing.T) {
 	}
 	m := result.IMAMeasurements
 	if m == nil || !slices.Equal(m.Unknown, []string{"/var/lib/data/state.db", "/var/lib/database/x"}) ||
-		!slices.Equal(m.Violations, []string{"/var/log/app.log"}) || m.Class != string(claims.ClassMeasured) {
+		m.Violations != 1 || !slices.Equal(m.ViolationPathsListed, []string{"/var/log/app.log"}) || m.Class != string(claims.ClassMeasured) {
 		t.Fatalf("measurements = %+v, want two unknown files and one violation", m)
 	}
 	if result.IMAPolicyExceptions != nil {
@@ -236,7 +236,7 @@ func TestAppraise_UnknownFile(t *testing.T) {
 		t.Fatalf("exceptions = %v, want the two signed folders", result.IMAPolicyExceptions)
 	}
 	// A violation is never excused: its digest is not known.
-	if !slices.Equal(m.Violations, []string{"/var/log/app.log"}) || outcomeOf(result, AppraisalCheckIMALog) != AppraisalAbsent {
+	if m.Violations != 1 || !slices.Equal(m.ViolationPathsListed, []string{"/var/log/app.log"}) || outcomeOf(result, AppraisalCheckIMALog) != AppraisalAbsent {
 		t.Fatalf("measurements = %+v, checks = %+v, want the violation still reported", m, result.Checks)
 	}
 
