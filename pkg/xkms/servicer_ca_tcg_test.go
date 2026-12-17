@@ -188,7 +188,7 @@ func TestIssueEKCertificate_Success(t *testing.T) {
 	certDER := createTestCertDER(t)
 	tcg := &mockTCGCA{ekCertDER: certDER}
 	svc := setupServiceWithTCGCA(t, tcg)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.IssueEKCertificate(ctx, &transport.IssueEKCertificateRequest{
 		CommonName:   "device-ek",
@@ -270,7 +270,7 @@ func TestIssueEKCertificate_CAError(t *testing.T) {
 	caErr := errors.New("ca: ek issuance failed")
 	tcg := &mockTCGCA{ekCertErr: caErr}
 	svc := setupServiceWithTCGCA(t, tcg)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.IssueEKCertificate(ctx, &transport.IssueEKCertificateRequest{
 		CommonName:  "device-ek",
@@ -391,7 +391,7 @@ func TestSignTCGCSR_Success(t *testing.T) {
 	idevidDER := []byte("fake-idevid-der")
 	tcg := &mockTCGCA{iakDER: iakDER, idevidDER: idevidDER}
 	svc := setupServiceWithTCGCA(t, tcg)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.SignTCGCSR(ctx, &transport.SignTCGCSRRequest{
 		CommonName:   "device-001",
@@ -472,7 +472,7 @@ func TestSignTCGCSR_CAError(t *testing.T) {
 	caErr := errors.New("ca: tcg csr signing failed")
 	tcg := &mockTCGCA{signErr: caErr}
 	svc := setupServiceWithTCGCA(t, tcg)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.SignTCGCSR(ctx, &transport.SignTCGCSRRequest{
 		CommonName: "device-001",
@@ -495,7 +495,7 @@ func TestEnrollDevice_Success(t *testing.T) {
 		encSecret: []byte("enc-secret"),
 	}
 	svc := setupServiceWithTCGCA(t, tcg)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.EnrollDevice(ctx, &transport.EnrollDeviceRequest{
 		CommonName:   "device-001",
@@ -517,7 +517,7 @@ func TestCompleteDeviceEnrollment_Success(t *testing.T) {
 	}
 	svc := setupServiceWithTCGCA(t, tcg)
 
-	resp, err := svc.CompleteDeviceEnrollment(context.Background(), &transport.CompleteDeviceEnrollmentRequest{
+	resp, err := svc.CompleteDeviceEnrollment(systemCtx(), &transport.CompleteDeviceEnrollmentRequest{
 		EnrollmentID:    "enrollment-1",
 		ActivatedSecret: []byte("activated"),
 	})
@@ -555,7 +555,7 @@ func TestCompleteDeviceEnrollment_NonTCGCA(t *testing.T) {
 func TestCompleteDeviceEnrollment_CAError(t *testing.T) {
 	caErr := errors.New("ca: secret mismatch")
 	svc := setupServiceWithTCGCA(t, &mockTCGCA{completeErr: caErr})
-	resp, err := svc.CompleteDeviceEnrollment(context.Background(), &transport.CompleteDeviceEnrollmentRequest{
+	resp, err := svc.CompleteDeviceEnrollment(systemCtx(), &transport.CompleteDeviceEnrollmentRequest{
 		EnrollmentID:    "id",
 		ActivatedSecret: []byte("s"),
 	})
@@ -631,7 +631,7 @@ func TestEnrollDevice_CAError(t *testing.T) {
 	caErr := errors.New("ca: enrollment failed")
 	tcg := &mockTCGCA{enrollErr: caErr}
 	svc := setupServiceWithTCGCA(t, tcg)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.EnrollDevice(ctx, &transport.EnrollDeviceRequest{
 		CommonName: "device-001",
@@ -665,7 +665,7 @@ func TestIssueLAKCertificate_Success(t *testing.T) {
 	certDER := createTestCertDER(t)
 	tcg := &mockTCGCA{lakCertDER: certDER}
 	svc := setupServiceWithTCGCA(t, tcg)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.IssueLAKCertificate(ctx, validLAKRequest())
 	require.NoError(t, err)
@@ -773,7 +773,7 @@ func TestIssueLAKCertificate_CAError(t *testing.T) {
 	caErr := errors.New("ca: lak issuance failed")
 	tcg := &mockTCGCA{lakCertErr: caErr}
 	svc := setupServiceWithTCGCA(t, tcg)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.IssueLAKCertificate(ctx, validLAKRequest())
 	assert.Nil(t, resp)

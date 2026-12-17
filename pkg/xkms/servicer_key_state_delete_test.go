@@ -201,7 +201,7 @@ func TestPendingDeletionKey_RotateRefused(t *testing.T) {
 // key under that name is a typed conflict, never an internal error.
 func TestPendingDeletionKey_GenerateSameNameIsConflict(t *testing.T) {
 	svc := keyManagementService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	require.NoError(t, svc.DeleteKey(ctx, "software", "signer"))
 
 	_, err := svc.GenerateKey(ctx, &transport.GenerateKeyRequest{Backend: "software", KeyID: "signer", Algorithm: "ecdsa"})

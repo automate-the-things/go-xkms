@@ -75,7 +75,7 @@ func TestServiceBoundary_GenerateKey_RecordsOperation(t *testing.T) {
 	beforeSamples := histogramSampleCount(t, metrics.OperationDuration, metrics.OpGenerate, "software")
 	beforeKeys := gaugeValue(t, metrics.KeysTotal, "software")
 
-	resp, err := svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	resp, err := svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		KeyID:     "metrics-generate-key",
 		Algorithm: "ecdsa",
 		Backend:   "software",
@@ -135,7 +135,7 @@ func TestServiceBoundary_Sign_RecordsOperation(t *testing.T) {
 	require.NoError(t, err)
 	metrics.Enable()
 
-	genResp, err := svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	genResp, err := svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		KeyID:     "metrics-sign-key",
 		Algorithm: "ecdsa",
 		Backend:   "software",
@@ -146,7 +146,7 @@ func TestServiceBoundary_Sign_RecordsOperation(t *testing.T) {
 
 	beforeTotal := counterValue(t, metrics.OperationsTotal, metrics.OpSign, "software", metrics.StatusSuccess)
 
-	signResp, err := svc.Sign(context.Background(), &transport.SignRequest{
+	signResp, err := svc.Sign(systemCtx(), &transport.SignRequest{
 		Backend: "software",
 		KeyID:   "metrics-sign-key",
 		Data:    []byte("hello go-xkms#720"),
@@ -168,7 +168,7 @@ func TestServiceBoundary_DeleteKey_DecrementsKeysTotal(t *testing.T) {
 	require.NoError(t, err)
 	metrics.Enable()
 
-	_, err = svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	_, err = svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		KeyID:     "metrics-delete-key",
 		Algorithm: "ecdsa",
 		Backend:   "software",
@@ -179,7 +179,7 @@ func TestServiceBoundary_DeleteKey_DecrementsKeysTotal(t *testing.T) {
 	require.GreaterOrEqual(t, afterCreate, float64(1))
 
 	withKeyPolicyStore(t, svc)
-	err = svc.DeleteKey(context.Background(), "software", "metrics-delete-key")
+	err = svc.DeleteKey(systemCtx(), "software", "metrics-delete-key")
 	require.NoError(t, err)
 	purgeDeletedKeys(t, svc)
 
@@ -284,7 +284,7 @@ func TestServiceBoundary_GenerateKey_NoListKeysCall(t *testing.T) {
 	counting := &countingBackend{Backend: software}
 	require.NoError(t, RegisterServiceBackend("software", counting))
 
-	_, err = svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	_, err = svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		KeyID:     "metrics-no-list-key",
 		Algorithm: "ecdsa",
 		Backend:   "software",
@@ -304,7 +304,7 @@ func TestServiceBoundary_DeleteKey_OnlyExistingListKeysCall(t *testing.T) {
 	require.NoError(t, err)
 	metrics.Enable()
 
-	_, err = svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	_, err = svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		KeyID:     "metrics-delete-list-count",
 		Algorithm: "ecdsa",
 		Backend:   "software",
@@ -315,7 +315,7 @@ func TestServiceBoundary_DeleteKey_OnlyExistingListKeysCall(t *testing.T) {
 	require.NoError(t, RegisterServiceBackend("software", counting))
 
 	withKeyPolicyStore(t, svc)
-	err = svc.DeleteKey(context.Background(), "software", "metrics-delete-list-count")
+	err = svc.DeleteKey(systemCtx(), "software", "metrics-delete-list-count")
 	require.NoError(t, err)
 
 	assert.Equal(t, 1, counting.listKeysCalls, "exactly findKeyAttrs's own lookup, no metrics-only recount")

@@ -203,7 +203,11 @@ func (s *XKMSService) SignCSR(ctx context.Context, req *transport.SignCSRRequest
 	if req.TenantID != "" || issuesLoginCertificate(req.Profile) {
 		trustDomain = s.SPIFFETrustDomain()
 	}
-	cert, err := ca.SignCSRWithSPIFFE(ctx, req.CSRPEM, req.Profile, req.ValidityDays, trustDomain, callerTenant(ctx), req.SPIFFEKind, "")
+	tenant, err := callerTenant(ctx, "sign csr")
+	if err != nil {
+		return nil, err
+	}
+	cert, err := ca.SignCSRWithSPIFFE(ctx, req.CSRPEM, req.Profile, req.ValidityDays, trustDomain, tenant, req.SPIFFEKind, "")
 	if err != nil {
 		return nil, &ErrCAOperation{Operation: "sign csr", Err: err}
 	}
@@ -453,6 +457,10 @@ func (s *XKMSService) IssueCertificate(ctx context.Context, req *transport.Issue
 		return nil, err
 	}
 
+	tenant, err := callerTenant(ctx, "issue certificate")
+	if err != nil {
+		return nil, err
+	}
 	certPEM, chainPEM, keyPEM, serialHex, err := ca.IssueCertificateRaw(
 		ctx,
 		req.CommonName,
@@ -461,7 +469,7 @@ func (s *XKMSService) IssueCertificate(ctx context.Context, req *transport.Issue
 		req.ValidityDays,
 		req.Profile,
 		req.Algorithm,
-		callerTenant(ctx),
+		tenant,
 	)
 	if err != nil {
 		return nil, &ErrCAOperation{Operation: "issue certificate", Err: err}

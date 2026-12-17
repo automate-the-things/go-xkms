@@ -42,7 +42,11 @@ func (s *XKMSService) attestationAppraiser(ctx context.Context) (*appraisal.Appr
 	if appraiser == nil {
 		return nil, "", ErrNotConfigured
 	}
-	return appraiser, callerTenant(ctx), nil
+	tenant, err := callerTenant(ctx, "attestation appraisal")
+	if err != nil {
+		return nil, "", err
+	}
+	return appraiser, tenant, nil
 }
 
 // PutAttestationEndorsement stores a trust anchor (an attestation-key root or

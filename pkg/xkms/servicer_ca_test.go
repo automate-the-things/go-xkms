@@ -303,7 +303,7 @@ func TestSignCSR_Success(t *testing.T) {
 		cert:        caCert,
 	}
 	svc := setupServiceWithCA(t, ca)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.SignCSR(ctx, &transport.SignCSRRequest{
 		CSRPEM:       []byte("-----BEGIN CERTIFICATE REQUEST-----\ntest\n-----END CERTIFICATE REQUEST-----"),
@@ -340,7 +340,7 @@ func TestSignCSR_SuccessNoChain(t *testing.T) {
 		certErr:     errors.New("no ca cert"),
 	}
 	svc := setupServiceWithCA(t, ca)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.SignCSR(ctx, &transport.SignCSRRequest{
 		CSRPEM: []byte("-----BEGIN CERTIFICATE REQUEST-----\ntest\n-----END CERTIFICATE REQUEST-----"),
@@ -398,7 +398,7 @@ func TestSignCSR_CAError(t *testing.T) {
 	caErr := errors.New("ca: signing failed")
 	ca := &mockCA{signCSRErr: caErr}
 	svc := setupServiceWithCA(t, ca)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.SignCSR(ctx, &transport.SignCSRRequest{
 		CSRPEM: []byte("-----BEGIN CERTIFICATE REQUEST-----\ntest\n-----END CERTIFICATE REQUEST-----"),
@@ -425,7 +425,7 @@ func TestIssueCertificate_Success(t *testing.T) {
 		issueSerial:   "abcdef01",
 	}
 	svc := setupServiceWithCA(t, ca)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.IssueCertificate(ctx, &transport.IssueCertificateRequest{
 		CommonName:   "test.example.com",
@@ -482,7 +482,7 @@ func TestIssueCertificate_CAError(t *testing.T) {
 	caErr := errors.New("ca: issuance failed")
 	ca := &mockCA{issueErr: caErr}
 	svc := setupServiceWithCA(t, ca)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.IssueCertificate(ctx, &transport.IssueCertificateRequest{
 		CommonName: "test.example.com",
@@ -998,7 +998,7 @@ func TestSignCSR_RBAC_LocalCallAllowed(t *testing.T) {
 	svc := setupServiceWithCA(t, ca)
 
 	// No identity in context (nil) - local call should be allowed.
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.SignCSR(ctx, &transport.SignCSRRequest{
 		CSRPEM: []byte("-----BEGIN CERTIFICATE REQUEST-----\ntest\n-----END CERTIFICATE REQUEST-----"),
@@ -1137,7 +1137,7 @@ func signCSRWithAttestation(
 	key *ecdsa.PrivateKey,
 ) (*transport.SignCSRResponse, error) {
 	t.Helper()
-	return svc.SignCSR(context.Background(), &transport.SignCSRRequest{
+	return svc.SignCSR(systemCtx(), &transport.SignCSRRequest{
 		CSRPEM:            csrPEMFor(t, key),
 		AttestationFormat: format,
 		AttestationChain:  chain,
@@ -1177,7 +1177,7 @@ func TestSignCSR_Attestation_Skipped(t *testing.T) {
 		cert:        caCert,
 	}
 	svc := setupServiceWithCA(t, ca)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	// Empty AttestationFormat - attestation verification should be skipped.
 	resp, err := svc.SignCSR(ctx, &transport.SignCSRRequest{

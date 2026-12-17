@@ -102,7 +102,7 @@ func TestWrapKeyByID_FreeFunction_NotInitialized(t *testing.T) {
 // servicer_keyops_test.go; this only proves the free function reaches it.
 func TestUnwrapKeyByID_FreeFunction_Success(t *testing.T) {
 	svc := setupDeriveService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	wrappingKey := generateTestSymmetricKey(t, "unwrap-by-id-kek")
 	targetKey := generateTestSymmetricKey(t, "unwrap-by-id-target")
