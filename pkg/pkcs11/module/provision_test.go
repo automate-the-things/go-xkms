@@ -58,7 +58,7 @@ func newProvisionFixture(t *testing.T, token string) *provisionFixture {
 		t.Fatal(err)
 	}
 	svc.SetPKCS11StateStore(state)
-	client, err := embedded.New(svc)
+	client, err := embedded.NewAs(svc, systemCaller())
 	if err != nil {
 		t.Fatal(err)
 	}
