@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"math/big"
 	"reflect"
@@ -25,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/vmevidence"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // SEV-SNP report fields the appraisal reads, written out independently of
@@ -61,9 +63,22 @@ func mustP256() *ecdsa.PrivateKey {
 	return k
 }
 
-// testBinding binds testNonce, a protocol and recipientKey.
+// bindingNonce and otherBindingNonce are 32-byte verifier nonces.
+var bindingNonce, otherBindingNonce = bytes.Repeat([]byte{0x4e}, 32), bytes.Repeat([]byte{0x6f}, 32)
+
+// testSuite is the default key-encapsulation suite of the key-release
+// contract.
+const testSuite = "DHKEM-P-256/HKDF-SHA-256/AES-256-GCM"
+
+// testBinding binds bindingNonce, the default parameters with one suite
+// offered, and recipientKey.
 func testBinding() vmevidence.SNPBinding {
-	return vmevidence.SNPBinding{Challenge: testNonce, Protocol: "ek-issuance/v1", RecipientKey: &recipientKey.PublicKey}
+	return vmevidence.SNPBinding{
+		Domain:       vmevidence.BindingDomainKeyRelease,
+		Suites:       []string{testSuite},
+		Challenge:    bindingNonce,
+		RecipientKey: &recipientKey.PublicKey,
+	}
 }
 
 // boundData is the REPORT_DATA testBinding names.
@@ -74,6 +89,52 @@ func boundData(t *testing.T) []byte {
 		t.Fatalf("ReportData: %v", err)
 	}
 	return rd[:]
+}
+
+// vectorSPKI is a fixed P-256 SubjectPublicKeyInfo, made with openssl.
+const vectorSPKI = "3059301306072a8648ce3d020106082a8648ce3d0301070342000466fbab1b4be7ff853c86b015ad3f3bdd3808545ab459a4046d9288dd5a10d2d6097aa38bd6f8471b69ae4e30728bfe748f8da194f215ff9ac8343c8b87e4efda"
+
+// ReportData follows the key-release contract byte for byte: the expected
+// values were computed outside this code (Python hashlib) as
+// H(domain || P || nonce || SPKI), right-padded to 64 bytes, with P the
+// uint16-length-prefixed hash name, the uint16 suite count and each
+// uint16-length-prefixed suite, and the nonce the bytes 0x00 to 0x1f.
+func TestSNPBinding_ReportDataMatchesTheContractVectors(t *testing.T) {
+	der, err := hex.DecodeString(vectorSPKI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := x509.ParsePKIXPublicKey(der)
+	if err != nil {
+		t.Fatalf("parse SPKI: %v", err)
+	}
+	nonce := make([]byte, 32)
+	for i := range nonce {
+		nonce[i] = byte(i)
+	}
+	cases := []struct {
+		domain string
+		hash   types.HashName
+		suites []string
+		want   string
+	}{
+		{vmevidence.BindingDomainKeyRelease, types.HashSHA384, []string{testSuite},
+			"a68d5a01936e428c7261bb13db5624f7e2f70f042c4a99dbb21c800738f1400b58faa3c97ec924da6e322d751ad94a1f00000000000000000000000000000000"},
+		// No hash named is the default, SHA-512, written into P by name.
+		{vmevidence.BindingDomainVTPM, "", nil,
+			"9618755e4701a3510de87fd420b32180a75e986e6aca2852c84c143d444e62402f9d47e6033eef58217b5b86406002e0415e044a4c1a6bb1ee1969fdb17a147b"},
+		{vmevidence.BindingDomainKeyRelease, types.HashSHA256, []string{testSuite, "X25519"},
+			"2acd5c273200faf4f07f71651d6a1d887c78ad1e647588d63ee0c65242f011be0000000000000000000000000000000000000000000000000000000000000000"},
+	}
+	for _, tc := range cases {
+		got, err := vmevidence.SNPBinding{Domain: tc.domain, Hash: tc.hash, Suites: tc.suites, Challenge: nonce, RecipientKey: key}.ReportData()
+		if err != nil {
+			t.Fatalf("%s %s: %v", tc.domain, tc.hash, err)
+		}
+		if hex.EncodeToString(got[:]) != tc.want {
+			t.Errorf("%s %s %v: REPORT_DATA = %x, want %s", tc.domain, tc.hash, tc.suites, got, tc.want)
+		}
+	}
 }
 
 // crlSpec shapes a test CRL.
@@ -462,10 +523,16 @@ func TestAppraiseSNP_Refuses(t *testing.T) {
 			b.RecipientKey = &otherRecipientKey.PublicKey
 		}, want: vmevidence.ErrNonceMismatch},
 		{name: "another challenge", binding: func(b *vmevidence.SNPBinding) {
-			b.Challenge = otherNonce
+			b.Challenge = otherBindingNonce
 		}, want: vmevidence.ErrNonceMismatch},
-		{name: "another protocol", binding: func(b *vmevidence.SNPBinding) {
-			b.Protocol = "other/v1"
+		{name: "another domain", binding: func(b *vmevidence.SNPBinding) {
+			b.Domain = vmevidence.BindingDomainVTPM
+		}, want: vmevidence.ErrNonceMismatch},
+		{name: "another binding hash", binding: func(b *vmevidence.SNPBinding) {
+			b.Hash = types.HashSHA384
+		}, want: vmevidence.ErrNonceMismatch},
+		{name: "another suite offer", binding: func(b *vmevidence.SNPBinding) {
+			b.Suites = append(b.Suites, "X25519")
 		}, want: vmevidence.ErrNonceMismatch},
 		// A nonce-only REPORT_DATA, as Verify accepts, binds no key.
 		{name: "nonce-only REPORT_DATA", nonce: testNonce, want: vmevidence.ErrNonceMismatch},
@@ -473,10 +540,16 @@ func TestAppraiseSNP_Refuses(t *testing.T) {
 			b.RecipientKey = nil
 		}, want: vmevidence.ErrUnbound},
 		{name: "short challenge", binding: func(b *vmevidence.SNPBinding) {
-			b.Challenge = testNonce[:15]
+			b.Challenge = bindingNonce[:31]
 		}, want: vmevidence.ErrUnbound},
-		{name: "no protocol", binding: func(b *vmevidence.SNPBinding) {
-			b.Protocol = ""
+		{name: "no domain", binding: func(b *vmevidence.SNPBinding) {
+			b.Domain = ""
+		}, want: vmevidence.ErrUnbound},
+		{name: "unknown binding hash", binding: func(b *vmevidence.SNPBinding) {
+			b.Hash = "SHA-1"
+		}, want: vmevidence.ErrUnbound},
+		{name: "empty suite name", binding: func(b *vmevidence.SNPBinding) {
+			b.Suites = []string{""}
 		}, want: vmevidence.ErrUnbound},
 		{name: "unknown measurement", coll: func(c *fakeCollateral) {
 			c.corims["snp-guest"] = signedSNPCoRIM(t, refSignerKey, snpLaunch(swid.Sha384, bytes.Repeat([]byte{0x02}, 48)))

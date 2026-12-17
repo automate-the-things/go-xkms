@@ -4,12 +4,12 @@ import (
 	"bytes"
 	"context"
 	"crypto"
-	"crypto/sha512"
 	"crypto/subtle"
 	"crypto/x509"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -17,6 +17,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/enclaveprovider/confidentialvm"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // SEV-SNP ATTESTATION_REPORT fields the appraisal reads (AMD SEV-SNP
@@ -98,41 +99,75 @@ type SNPReference struct {
 	HostData []byte
 }
 
-// snpBindingDomain separates the REPORT_DATA digest from every other use
-// of SHA-512 over the same inputs.
-const snpBindingDomain = "go-xkms vmevidence SEV-SNP REPORT_DATA v1"
+// The binding domains of the key-release contract
+// (docs/attested-key-release/engineering.md §3): the REPORT_DATA of a
+// report that vouches for a recipient key, and of one that binds a vTPM's
+// attestation key. ASCII, with no terminator.
+const (
+	BindingDomainKeyRelease = "xkms-key-release-v1"
+	BindingDomainVTPM       = "xkms-vtpm-binding-v1"
+)
 
-// minChallengeLen is the shortest verifier challenge a binding accepts.
-const minChallengeLen = 16
+// bindingNonceSize is the size of the nonce the verifier issues
+// (ReleaseChallenge).
+const bindingNonceSize = 32
 
-// SNPBinding is what an SEV-SNP report's REPORT_DATA binds: the verifier's
-// challenge, the protocol the report is requested for, and the public key
-// of the recipient the guest presents alongside the report. A guest
-// requests its report over ReportData(); the appraisal recomputes it from
-// the challenge the verifier issued and the key presented, so a report
-// passes only for the key it was requested for.
+// bindingHashes are the binding hashes, by their canonical names (pkg/types).
+var bindingHashes = map[types.HashName]crypto.Hash{
+	types.HashSHA256: crypto.SHA256,
+	types.HashSHA384: crypto.SHA384,
+	types.HashSHA512: crypto.SHA512,
+}
+
+// SNPBinding is what an SEV-SNP report's REPORT_DATA binds, per the
+// key-release contract: the domain, the call's algorithm parameters, the
+// verifier's nonce and the public key the guest presents alongside the
+// report. A guest requests its report over ReportData(); the appraisal
+// recomputes it from the nonce the verifier issued, the parameters it
+// negotiated and the key presented, so a report passes only for the key it
+// was requested for, under the parameters it was requested with.
 type SNPBinding struct {
-	// Challenge is the verifier's fresh nonce, at least 16 bytes.
+	// Domain is BindingDomainKeyRelease, or BindingDomainVTPM when Key is
+	// a vTPM's attestation key.
+	Domain string
+	// Hash is the negotiated binding hash by its canonical name
+	// (types.HashSHA256, types.HashSHA384 or types.HashSHA512); empty is
+	// the default, SHA-512.
+	Hash types.HashName
+	// Suites is the caller's key-encapsulation suite offer, in its order;
+	// empty when the caller offered none.
+	Suites []string
+	// Challenge is the verifier's 32-byte nonce.
 	Challenge []byte
-	// Protocol names the protocol and its parameters, for example
-	// "ek-issuance/v1"; it must not be empty.
-	Protocol string
-	// RecipientKey is the public key the report vouches for.
+	// RecipientKey is the public key the report vouches for: the
+	// recipient key, or the vTPM attestation key.
 	RecipientKey crypto.PublicKey
 }
 
-// ReportData returns the 64-byte REPORT_DATA b binds: SHA-512 over the
-// domain label, then the challenge, the protocol and the recipient key's
-// PKIX DER, each preceded by its length as a big-endian uint32. A binding
-// with no challenge (or one under 16 bytes), no protocol or no recipient
-// key is refused with ErrUnbound.
+// ReportData returns the 64-byte REPORT_DATA b binds, the contract's
+// binding digest H(Domain || P || nonce || SPKI) right-padded with zeros,
+// where H is the binding hash, SPKI the key's DER SubjectPublicKeyInfo and
+// P the canonical encoding of the algorithm parameters: the hash's
+// canonical name, then the number of offered suites, then each suite in
+// offer order, every name preceded by its length and every length and the
+// count a big-endian uint16. A binding with an unknown domain or hash, a
+// nonce of other than 32 bytes, an empty or over-long name, or no key is
+// refused with ErrUnbound.
 func (b SNPBinding) ReportData() ([reportDataSize]byte, error) {
 	var out [reportDataSize]byte
-	if len(b.Challenge) < minChallengeLen {
-		return out, fmt.Errorf("%w: challenge of %d bytes, want at least %d", ErrUnbound, len(b.Challenge), minChallengeLen)
+	if b.Domain != BindingDomainKeyRelease && b.Domain != BindingDomainVTPM {
+		return out, fmt.Errorf("%w: domain %q", ErrUnbound, b.Domain)
 	}
-	if b.Protocol == "" {
-		return out, fmt.Errorf("%w: no protocol", ErrUnbound)
+	name := b.Hash
+	if name == "" {
+		name = types.HashSHA512
+	}
+	hash, ok := bindingHashes[name]
+	if !ok {
+		return out, fmt.Errorf("%w: binding hash %q", ErrUnbound, b.Hash)
+	}
+	if len(b.Challenge) != bindingNonceSize {
+		return out, fmt.Errorf("%w: nonce of %d bytes, want %d", ErrUnbound, len(b.Challenge), bindingNonceSize)
 	}
 	if b.RecipientKey == nil {
 		return out, fmt.Errorf("%w: no recipient key", ErrUnbound)
@@ -141,15 +176,37 @@ func (b SNPBinding) ReportData() ([reportDataSize]byte, error) {
 	if err != nil {
 		return out, fmt.Errorf("%w: recipient key: %w", ErrUnbound, err)
 	}
-	h := sha512.New()
-	for _, field := range [][]byte{[]byte(snpBindingDomain), b.Challenge, []byte(b.Protocol), spki} {
-		var n [4]byte
-		binary.BigEndian.PutUint32(n[:], uint32(len(field)))
-		h.Write(n[:])
-		h.Write(field)
+	params, err := bindingParams(string(name), b.Suites)
+	if err != nil {
+		return out, err
 	}
+	h := hash.New()
+	h.Write([]byte(b.Domain))
+	h.Write(params)
+	h.Write(b.Challenge)
+	h.Write(spki)
 	copy(out[:], h.Sum(nil))
 	return out, nil
+}
+
+// bindingParams is the canonical encoding P of the binding hash name and
+// the suite offer: each name length-prefixed, the suites counted, every
+// length and the count a big-endian uint16.
+func bindingParams(hash string, suites []string) ([]byte, error) {
+	if len(suites) > math.MaxUint16 {
+		return nil, fmt.Errorf("%w: %d suites offered", ErrUnbound, len(suites))
+	}
+	p := binary.BigEndian.AppendUint16(nil, uint16(len(hash)))
+	p = append(p, hash...)
+	p = binary.BigEndian.AppendUint16(p, uint16(len(suites)))
+	for _, s := range suites {
+		if s == "" || len(s) > math.MaxUint16 {
+			return nil, fmt.Errorf("%w: suite name of %d bytes", ErrUnbound, len(s))
+		}
+		p = binary.BigEndian.AppendUint16(p, uint16(len(s)))
+		p = append(p, s...)
+	}
+	return p, nil
 }
 
 // SNPCollateral is a tenant's cache of SEV-SNP appraisal collateral, filled
@@ -196,9 +253,10 @@ type SNPAppraisal struct {
 // chain, its launch measurement must be one of those the tenant's
 // reference values ref.ReferenceValues state, and its HOST_DATA must equal
 // ref.HostData when that is set. The REPORT_DATA must
-// equal binding.ReportData(): the verifier's challenge, the protocol and
-// the recipient key presented with the report, so the same report never
-// passes for another key. Every refusal wraps one of the package's
+// equal binding.ReportData(): the key-release contract's binding digest
+// of the verifier's nonce, the negotiated algorithm parameters and the key
+// presented with the report, so the same report never passes for another
+// key or under other parameters. Every refusal wraps one of the package's
 // sentinels.
 //
 // coll is the tenant's cached collateral; the appraisal makes no network
