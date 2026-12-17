@@ -13,9 +13,10 @@ import (
 
 // TestNewManager_NamesEveryExistingTenantIDThatCollides checks the startup
 // collision check: a state directory left by a tenant whose ID is now
-// refused, or one whose name the old layout used for the Manager's own
-// records or named instances, is named in an error log, and the Manager's
-// own entries and ordinary tenants are not.
+// refused is named in an error log, and the Manager's own entries and
+// ordinary tenants are not -- including a tenant whose ID is a name the old
+// layout used for the Manager's records or named instances, whose state
+// directory may be the tenant's own.
 func TestNewManager_NamesEveryExistingTenantIDThatCollides(t *testing.T) {
 	stateDir := t.TempDir()
 	for _, name := range []string{"acme", "a:b", "_generations", "_instance-vm1", instancesDir, generationsDir} {
@@ -43,5 +44,5 @@ func TestNewManager_NamesEveryExistingTenantIDThatCollides(t *testing.T) {
 			}
 		}
 	}
-	require.ElementsMatch(t, []string{"a:b", "_generations", "_instance-vm1"}, named)
+	require.ElementsMatch(t, []string{"a:b"}, named)
 }

@@ -500,9 +500,11 @@ inside its own container.
     contains `/`, `\`, `,` or `:`. `:` is new; `_instance-<name>` and
     `_generations` are ordinary tenant IDs again. At start the manager logs
     an error (`vTPM state directory collides`) naming every entry of the
-    state directory whose ID is now refused or that the old layout used
-    (`_generations`, `_instance-*`); move or remove those by hand, since the
-    manager cannot tell whose state they hold.
+    state directory whose ID is now refused; move or remove those by hand,
+    since the manager cannot tell whose state they hold. An entry the old
+    layout used (`_generations`, `_instance-*`) is not named: it is read as
+    that tenant's state, so move any the old release left before a tenant
+    takes the ID.
   - A named instance's swtpm runs with an environment of `PATH` and `TZ`
     only; a tenant vTPM runs as the manager and inherits its environment,
     as before.

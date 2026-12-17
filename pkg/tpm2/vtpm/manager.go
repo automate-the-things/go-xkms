@@ -227,11 +227,11 @@ func NewManager(cfg Config, keys StateKeyProvider) (*Manager, error) {
 }
 
 // logCollisions names, in an error log, every entry of stateDir that an
-// earlier release may have left under a tenant ID that now collides: an ID
-// validateTenant refuses (one with ':'), or a name the old layout gave the
-// Manager's own records ("_generations") or a named instance ("_instance-"),
-// which a tenant may now take. The Manager's own ":instances" and
-// ":generations" are skipped. It only logs: the operator moves or removes the
+// earlier release may have left under a tenant ID validateTenant now refuses
+// (one with ':'). The Manager's own ":instances" and ":generations" are
+// skipped. A name the old layout gave the Manager's own records
+// ("_generations") or a named instance ("_instance-") is not named: it is an
+// ordinary tenant ID, and the entry may be a tenant's own state. It only logs: the operator moves or removes the
 // entry, since the Manager cannot tell whose state it holds.
 func logCollisions(logger *slog.Logger, stateDir string) {
 	entries, err := os.ReadDir(stateDir)
@@ -246,8 +246,6 @@ func logCollisions(logger *slog.Logger, stateDir string) {
 			continue
 		case validateTenant(name) != nil:
 			reason = "tenant ID is now refused"
-		case name == legacyGenerationsDir || strings.HasPrefix(name, legacyInstancePrefix):
-			reason = "name was the Manager's own in the old layout"
 		default:
 			continue
 		}
