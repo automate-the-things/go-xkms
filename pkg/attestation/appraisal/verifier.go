@@ -951,7 +951,7 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 		AppraisedAt: now.UTC(), ReferenceValues: req.ReferenceValues,
 	}
 
-	akKey, akCheck, anchor, err := a.appraiseAKCertificate(ctx, tenant, req.AKCertificatePEM, now, result)
+	akKey, akLeaf, akCheck, anchor, err := a.appraiseAKCertificate(ctx, tenant, req.AKCertificatePEM, now, result)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -1023,7 +1023,9 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 	// Only a quote that verified carries a clock the results store can
 	// order by; a result that cannot be recorded fails the appraisal.
 	if a.results != nil && quote != nil {
-		if err := a.results.Record(ctx, tenant, req.AKCertificatePEM, result, QuoteClock{
+		// The result is recorded under the leaf the verification used, never
+		// under whatever block the caller put first.
+		if err := a.results.Record(ctx, tenant, akLeaf.Raw, result, QuoteClock{
 			ResetCount:   quote.Clock.ResetCount,
 			RestartCount: quote.Clock.RestartCount,
 			Clock:        quote.Clock.Clock,
@@ -1066,20 +1068,20 @@ func finishVerdict(result *AttestationResult) {
 
 // appraiseAKCertificate chains the AK certificate to the tenant's ak-root
 // endorsements. It returns the certified key when the check passes.
-func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, chainPEM []byte, now time.Time, result *AttestationResult) (crypto.PublicKey, AppraisalCheck, string, error) {
+func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, chainPEM []byte, now time.Time, result *AttestationResult) (crypto.PublicKey, *x509.Certificate, AppraisalCheck, string, error) {
 	if len(chainPEM) == 0 {
-		return nil, absentCheck(AppraisalCheckAKCertificate, "no attestation key certificate in evidence"), "", nil
+		return nil, nil, absentCheck(AppraisalCheckAKCertificate, "no attestation key certificate in evidence"), "", nil
 	}
 	roots, err := a.loadEndorsements(ctx, tenant, EndorsementAKRoot)
 	if err != nil {
-		return nil, AppraisalCheck{}, "", err
+		return nil, nil, AppraisalCheck{}, "", err
 	}
 	if len(roots) == 0 {
-		return nil, absentCheck(AppraisalCheckAKCertificate, "no ak-root endorsement is stored; the attestation key certificate cannot be chained"), "", nil
+		return nil, nil, absentCheck(AppraisalCheckAKCertificate, "no ak-root endorsement is stored; the attestation key certificate cannot be chained"), "", nil
 	}
 	withdrawn, positions, err := a.withdrawnPlatformRoots()
 	if err != nil {
-		return nil, AppraisalCheck{}, "", err
+		return nil, nil, AppraisalCheck{}, "", err
 	}
 	result.TrustRootLists = positions
 	pool := x509.NewCertPool()
@@ -1104,19 +1106,19 @@ func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, ch
 		anchored++
 	}
 	if anchored == 0 && skipped > 0 {
-		return nil, absentCheck(AppraisalCheckAKCertificate, "every ak-root endorsement is withdrawn: the platform trust-root store holds it in quarantine or has removed it"), "", nil
+		return nil, nil, absentCheck(AppraisalCheckAKCertificate, "every ak-root endorsement is withdrawn: the platform trust-root store holds it in quarantine or has removed it"), "", nil
 	}
 	leaf, extra, err := evidence.ParseCertificatesPEM(chainPEM)
 	if err != nil {
-		return nil, AppraisalCheck{Name: AppraisalCheckAKCertificate, Outcome: AppraisalForged, Reason: "attestation key certificate does not parse: " + err.Error()}, "", nil
+		return nil, nil, AppraisalCheck{Name: AppraisalCheckAKCertificate, Outcome: AppraisalForged, Reason: "attestation key certificate does not parse: " + err.Error()}, "", nil
 	}
 	key, root, err := akchain.Verify(leaf, extra, akchain.Options{Roots: pool, Now: now})
 	if err != nil {
-		return nil, evidenceCheck(AppraisalCheckAKCertificate, err), "", nil
+		return nil, nil, evidenceCheck(AppraisalCheckAKCertificate, err), "", nil
 	}
 	// The anchor is the root of the path that admitted the key, so the
 	// reported basis names the endorsement the verification itself used.
-	return key, AppraisalCheck{Name: AppraisalCheckAKCertificate, Outcome: AppraisalPass}, anchors[truststore.Fingerprint(root)], nil
+	return key, leaf, AppraisalCheck{Name: AppraisalCheckAKCertificate, Outcome: AppraisalPass}, anchors[truststore.Fingerprint(root)], nil
 }
 
 // withdrawnPlatformRoots returns the fingerprints the platform trust-root
