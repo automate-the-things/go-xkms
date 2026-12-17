@@ -18,6 +18,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"math/big"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -336,11 +337,17 @@ func TestGenerateCRL_ConcurrentCallsYieldDistinctIncreasingNumbers(t *testing.T)
 		assert.False(t, seen[numbers[i]], "CRL number %d issued twice", numbers[i])
 		seen[numbers[i]] = true
 	}
-	for n := int64(1); n <= calls; n++ {
+	// The sequence starts at the Unix time of the first CRL (row
+	// ca-continuity slice 5); from there it is consecutive.
+	first := numbers[0]
+	for _, n := range numbers {
+		first = min(first, n)
+	}
+	for n := first; n < first+calls; n++ {
 		assert.True(t, seen[n], "CRL number %d missing", n)
 	}
 
 	rec, err := ca.getCRLBlob(ctx, ca.getIssuingCertificate().SubjectKeyId)
 	require.NoError(t, err)
-	assert.Equal(t, "8", rec.Number)
+	assert.Equal(t, strconv.FormatInt(first+calls-1, 10), rec.Number)
 }
