@@ -568,8 +568,8 @@ func (ca *CA) buildCAPool() *x509.CertPool {
 	if ca.rootCert != nil {
 		pool.AddCert(ca.rootCert)
 	}
-	if ca.intermediateCert != nil {
-		pool.AddCert(ca.intermediateCert)
+	for _, cert := range ca.issuerChain() {
+		pool.AddCert(cert)
 	}
 	return pool
 }

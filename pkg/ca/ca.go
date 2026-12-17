@@ -307,6 +307,12 @@ type CA struct {
 	rootCert         *x509.Certificate
 	intermediateCert *x509.Certificate
 
+	// issuerAncestors are the CA certificates between intermediateCert and
+	// the root, nearest first, when the selected issuer is not a child of
+	// the root (an offline root's deeper hierarchy, go-xkms#3061). The
+	// chains served to clients carry them. Guarded by mu.
+	issuerAncestors []*x509.Certificate
+
 	// endorsementCert is the TPM endorsement intermediate's certificate,
 	// verified against the root, its own key and its constraints when Init
 	// creates it or Load reads it (verifyEndorsementIssuer). EK issuance and
@@ -1424,11 +1430,11 @@ func (ca *CA) CABundle() ([]byte, error) {
 
 	var buf bytes.Buffer
 
-	// Add intermediate certificate if present
-	if ca.intermediateCert != nil {
+	// Add the intermediate certificate and its ancestors below the root
+	for _, cert := range ca.issuerChain() {
 		if err := pem.Encode(&buf, &pem.Block{
 			Type:  "CERTIFICATE",
-			Bytes: ca.intermediateCert.Raw,
+			Bytes: cert.Raw,
 		}); err != nil {
 			return nil, &errs.Detail{Err: ErrInvalidCertificateChain, Detail: "failed to encode intermediate certificate"}
 		}
@@ -1463,6 +1469,16 @@ func (ca *CA) getIssuingCertificate() *x509.Certificate {
 		return ca.intermediateCert
 	}
 	return ca.rootCert
+}
+
+// issuerChain is the selected issuer's certificate and each of its
+// ancestors below the root, nearest first: every CA certificate a client
+// needs between a leaf and the root. Must be called with mu held.
+func (ca *CA) issuerChain() []*x509.Certificate {
+	if ca.intermediateCert == nil {
+		return nil
+	}
+	return append([]*x509.Certificate{ca.intermediateCert}, ca.issuerAncestors...)
 }
 
 // getSigner returns the crypto.Signer for the issuing CA.
@@ -3086,8 +3102,8 @@ func (ca *CA) Verify(cert *x509.Certificate, xsigner ...crypto.Signer) ([][]*x50
 	}
 
 	intermediates := x509.NewCertPool()
-	if ca.intermediateCert != nil {
-		intermediates.AddCert(ca.intermediateCert)
+	for _, c := range ca.issuerChain() {
+		intermediates.AddCert(c)
 	}
 	ca.mu.RUnlock()
 

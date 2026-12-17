@@ -360,7 +360,14 @@ func (ca *CA) resumeOfflineHierarchy(ctx context.Context) ([]string, error) {
 	if selected == nil {
 		selected = lastIssuing
 	}
+	var ancestors []*x509.Certificate
+	if selected != nil {
+		for parent := parents[selected.Subject.CommonName]; parent != "" && parent != rootCN; parent = parents[parent] {
+			ancestors = append(ancestors, ready[parent].cert)
+		}
+	}
 	ca.intermediateCert = selected
+	ca.issuerAncestors = ancestors
 	ca.endorsementCert = endorsement
 	if err := ca.loadPersistedRevocations(ctx); err != nil {
 		return nil, err
@@ -565,7 +572,11 @@ func requestedCAExtensions(identity *Identity) ([]pkix.Extension, error) {
 // whose path length leaves room for the depth CA levels configured below it.
 func readOfflineRootCertificate(root *Identity, depth int) (*x509.Certificate, error) {
 	fail := func(detail string, cause error) error {
-		return &errs.Joined{Lead: ErrOfflineRootCertificate, Detail: fmt.Sprintf("%s: %s", root.CertificateFile, detail), Cause: cause}
+		detail = fmt.Sprintf("%s: %s", root.CertificateFile, detail)
+		if cause == nil {
+			return &errs.Detail{Err: ErrOfflineRootCertificate, Detail: detail}
+		}
+		return &errs.Joined{Lead: ErrOfflineRootCertificate, Detail: detail, Cause: cause}
 	}
 	data, err := os.ReadFile(root.CertificateFile)
 	if err != nil {
