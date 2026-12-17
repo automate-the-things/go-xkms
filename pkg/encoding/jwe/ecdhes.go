@@ -14,6 +14,8 @@
 package jwe
 
 import (
+	"bytes"
+	"compress/flate"
 	"crypto"
 	"crypto/aes"
 	"crypto/cipher"
@@ -46,6 +48,13 @@ import (
 const (
 	gcmNonceSize = 12
 	gcmTagSize   = 16
+
+	// zipDeflate is the RFC 7516 §4.1.3 "zip" value for raw DEFLATE.
+	zipDeflate = "DEF"
+	// inflateMinLimit and inflateRatio bound the inflated size of a zip=DEF
+	// payload: the larger of 250 kB and ten times its compressed size.
+	inflateMinLimit = 250_000
+	inflateRatio    = 10
 )
 
 // gcmKeySize returns the CEK size of a JWE AES-GCM content encryption.
@@ -125,9 +134,6 @@ func newGCM(cek []byte) (cipher.AEAD, error) {
 	return aead, nil
 }
 
-// encryptECDHES encrypts plaintext to a compact JWE for an ECDH-ES family
-// algorithm with AES-GCM content encryption. header carries extra protected
-// header parameters (kid among them); alg, enc and epk are always set here.
 // headerPartyInfo returns the decoded value of the agreement-party member
 // name ("apu" or "apv") of a header to be issued, nil when it is absent. The
 // value must be a base64url string (RFC 7518 §4.6.1.2, §4.6.1.3).
@@ -147,6 +153,9 @@ func headerPartyInfo(header map[string]interface{}, name string) ([]byte, error)
 	return decoded, nil
 }
 
+// encryptECDHES encrypts plaintext to a compact JWE for an ECDH-ES family
+// algorithm with AES-GCM content encryption. header carries extra protected
+// header parameters (kid among them); alg, enc and epk are always set here.
 func encryptECDHES(pub *ecdsa.PublicKey, alg jose.KeyAlgorithm, enc jose.ContentEncryption, header map[string]interface{}, plaintext []byte) (string, error) {
 	kwSize, _ := ecdhesKeyWrapSize(alg)
 	cekSize, _ := gcmKeySize(enc)
@@ -226,7 +235,6 @@ func encryptECDHES(pub *ecdsa.PublicKey, alg jose.KeyAlgorithm, enc jose.Content
 	return strings.Join([]string{encodedHeader, b64(encryptedKey), b64(iv), b64(ciphertext), b64(tag)}, "."), nil
 }
 
-// ecdhesHeader is the part of a JWE protected header this path reads.
 // ecdhesHeader is the part of a JWE protected header this path reads, taken
 // from the members whose names match exactly.
 type ecdhesHeader struct {
@@ -238,9 +246,6 @@ type ecdhesHeader struct {
 	Apv json.RawMessage
 }
 
-// parseECDHESGCM reports whether a compact JWE is one decryptECDHES
-// handles: five parts, ECDH-ES family alg, AES-GCM enc, no compression and
-// no critical extensions. Anything else is left to go-jose.
 // protectedMembers splits a compact JWE and decodes its protected header
 // into members keyed by their exact names (RFC 7515 §4: names are
 // case-sensitive). ok is false unless compact has five segments and the
@@ -276,8 +281,8 @@ func stringMember(members map[string]json.RawMessage, name string) (string, bool
 }
 
 // ecdhesGCMHeader reports whether protected header members are ones
-// decryptECDHES handles: ECDH-ES family alg, AES-GCM enc, no compression and
-// no critical extensions. Anything else is left to go-jose.
+// decryptECDHES handles: ECDH-ES family alg, AES-GCM enc and no critical
+// extensions. Anything else is left to go-jose.
 func ecdhesGCMHeader(members map[string]json.RawMessage) (*ecdhesHeader, bool) {
 	alg, okAlg := stringMember(members, "alg")
 	enc, okEnc := stringMember(members, "enc")
@@ -287,12 +292,18 @@ func ecdhesGCMHeader(members map[string]json.RawMessage) (*ecdhesHeader, bool) {
 	if _, crit := members["crit"]; crit {
 		return nil, false
 	}
-	if _, zip := members["zip"]; zip {
-		return nil, false
+	zip := ""
+	if raw, hasZip := members["zip"]; hasZip {
+		// decryptECDHES refuses any value but "DEF", a non-string one too.
+		var ok bool
+		if zip, ok = stringMember(members, "zip"); !ok {
+			zip = string(raw)
+		}
 	}
 	return &ecdhesHeader{
 		Alg: jose.KeyAlgorithm(alg),
 		Enc: jose.ContentEncryption(enc),
+		Zip: zip,
 		Epk: members["epk"],
 		Apu: members["apu"],
 		Apv: members["apv"],
@@ -313,7 +324,6 @@ func parseECDHESGCM(compact string) ([]string, *ecdhesHeader, bool) {
 	return parts, h, true
 }
 
-// decryptECDHES decrypts a compact JWE parsed by parseECDHESGCM.
 // protectedPartyInfo decodes the agreement-party member name of a received
 // protected header, nil when it is absent.
 func protectedPartyInfo(raw json.RawMessage, name string) ([]byte, error) {
@@ -331,10 +341,30 @@ func protectedPartyInfo(raw json.RawMessage, name string) ([]byte, error) {
 	return decoded, nil
 }
 
+// inflateBounded inflates an authenticated zip=DEF payload (RFC 1951),
+// refusing output past max(inflateMinLimit, inflateRatio*len(compressed)).
+func inflateBounded(compressed []byte) ([]byte, error) {
+	limit := max(int64(inflateMinLimit), inflateRatio*int64(len(compressed)))
+	reader := flate.NewReader(bytes.NewReader(compressed))
+	defer func() { _ = reader.Close() }()
+	out, err := io.ReadAll(io.LimitReader(reader, limit+1))
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "failed to inflate JWE payload", Err: err}
+	}
+	if int64(len(out)) > limit {
+		return nil, &errs.Message{Msg: fmt.Sprintf("inflated JWE payload exceeds %d bytes", limit)}
+	}
+	return out, nil
+}
+
+// decryptECDHES decrypts a compact JWE parsed by parseECDHESGCM.
 func decryptECDHES(parts []string, h *ecdhesHeader, priv *ecdsa.PrivateKey) ([]byte, error) {
 	kwSize, _ := ecdhesKeyWrapSize(h.Alg)
 	cekSize, _ := gcmKeySize(h.Enc)
 
+	if h.Zip != "" && h.Zip != zipDeflate {
+		return nil, &errs.Message{Msg: fmt.Sprintf("unsupported JWE compression %q", h.Zip)}
+	}
 	if len(h.Epk) == 0 {
 		return nil, &errs.Message{Msg: "missing epk header"}
 	}
@@ -416,6 +446,9 @@ func decryptECDHES(parts []string, h *ecdhesHeader, priv *ecdsa.PrivateKey) ([]b
 	plaintext, err := aead.Open(nil, nil, sealed, []byte(parts[0]))
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "decryption failed", Err: err}
+	}
+	if h.Zip == zipDeflate {
+		return inflateBounded(plaintext)
 	}
 	return plaintext, nil
 }
