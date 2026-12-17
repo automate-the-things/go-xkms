@@ -282,6 +282,9 @@ func Constants() map[string]string {
 		"ActionToken":              auth.ActionToken,
 		"ActionRestore":            auth.ActionRestore,
 		"ActionApprove":            auth.ActionApprove,
+		"ActionConfigure":          auth.ActionConfigure,
+
+		"ResourceACMEDeviceConfigurations": auth.ResourceACMEDeviceConfigurations,
 	}
 }
 
