@@ -46,9 +46,10 @@ const (
 	// announces: the API server caps an extended token at one year.
 	MaxTokenLifetimeLimit = 365 * 24 * time.Hour
 
-	// DefaultRefreshHint is how often the API server is told to fetch the
-	// keys again when Config.RefreshHint is zero.
-	DefaultRefreshHint = time.Minute
+	// RefreshHint is how often the API server is told to fetch the keys
+	// again: a fixed, positive whole number of seconds, as the
+	// ExternalJWTSigner v1 protocol treats a zero hint as a misconfiguration.
+	RefreshHint = time.Minute
 
 	// signAttempts bounds the retries when the key rotates between the
 	// header and the signature.
@@ -88,21 +89,16 @@ type Config struct {
 	// request: whole seconds between MinTokenLifetime and
 	// MaxTokenLifetimeLimit.
 	MaxTokenLifetime time.Duration
-
-	// RefreshHint tells the API server how often to fetch the keys again;
-	// zero selects DefaultRefreshHint.
-	RefreshHint time.Duration
 }
 
 // Service implements the ExternalJWTSigner gRPC service.
 type Service struct {
 	externaljwtv1.UnimplementedExternalJWTSignerServer
 
-	client      Client
-	backend     string
-	keyID       string
-	lifetime    time.Duration
-	refreshHint time.Duration
+	client   Client
+	backend  string
+	keyID    string
+	lifetime time.Duration
 }
 
 var _ externaljwtv1.ExternalJWTSignerServer = (*Service)(nil)
@@ -124,19 +120,11 @@ func New(ctx context.Context, cfg *Config) (*Service, error) {
 		return nil, fmt.Errorf("%w: %v, want whole seconds from %v to %v",
 			ErrMaxTokenLifetime, cfg.MaxTokenLifetime, MinTokenLifetime, MaxTokenLifetimeLimit)
 	}
-	if cfg.RefreshHint < 0 {
-		return nil, ErrRefreshHint
-	}
-	refresh := cfg.RefreshHint
-	if refresh == 0 {
-		refresh = DefaultRefreshHint
-	}
 	s := &Service{
-		client:      cfg.Client,
-		backend:     cfg.Backend,
-		keyID:       cfg.KeyID,
-		lifetime:    cfg.MaxTokenLifetime,
-		refreshHint: refresh,
+		client:   cfg.Client,
+		backend:  cfg.Backend,
+		keyID:    cfg.KeyID,
+		lifetime: cfg.MaxTokenLifetime,
 	}
 	set, err := s.keySet(ctx)
 	if err != nil {
@@ -252,7 +240,7 @@ func (s *Service) FetchKeys(ctx context.Context, _ *externaljwtv1.FetchKeysReque
 	return &externaljwtv1.FetchKeysResponse{
 		Keys:               keys,
 		DataTimestamp:      read,
-		RefreshHintSeconds: int64(s.refreshHint / time.Second),
+		RefreshHintSeconds: int64(RefreshHint / time.Second),
 	}, nil
 }
 

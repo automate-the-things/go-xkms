@@ -335,8 +335,8 @@ func TestFetchKeys_DisabledVersionGone(t *testing.T) {
 	if resp.GetKeys()[0].GetExcludeFromOidcDiscovery() {
 		t.Fatal("a signing key must stay in OIDC discovery")
 	}
-	if resp.GetRefreshHintSeconds() <= 0 {
-		t.Fatalf("refresh hint %d, want > 0", resp.GetRefreshHintSeconds())
+	if got, want := resp.GetRefreshHintSeconds(), int64(tokensigner.RefreshHint/time.Second); got != want || got <= 0 {
+		t.Fatalf("refresh hint %d s, want the fixed %d s", got, want)
 	}
 	if resp.GetDataTimestamp() == nil || resp.GetDataTimestamp().AsTime().IsZero() {
 		t.Fatal("FetchKeys must report when it read the keys")
