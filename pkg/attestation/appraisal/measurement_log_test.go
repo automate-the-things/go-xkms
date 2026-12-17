@@ -41,7 +41,7 @@ func TestCheckLaunchEntry_RefusesAmbiguousFields(t *testing.T) {
 	other := "sha256:" + strings.Repeat("0d", sha256.Size)
 	cases := map[string]func(e *MeasurementLogEntry){
 		"image holds the config": func(e *MeasurementLogEntry) {
-			e.ImageDigest, e.ConfigDigest = e.ImageDigest+"\x00"+other, e.ConfigDigest
+			e.ImageDigest = e.ImageDigest + "\x00" + other
 		},
 		"config holds the image": func(e *MeasurementLogEntry) { e.ConfigDigest = other + "\x00" + e.ConfigDigest },
 		"uppercase hex":          func(e *MeasurementLogEntry) { e.ImageDigest = strings.ToUpper(e.ImageDigest) },
