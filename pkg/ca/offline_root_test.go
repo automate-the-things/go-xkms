@@ -478,3 +478,23 @@ func TestOfflineRoot_LoadRefusesAnotherRoot(t *testing.T) {
 		assert.True(t, csrPublicKey(t, csr).(*ecdsa.PublicKey).Equal(csrPublicKey(t, listed[cn])), cn)
 	}
 }
+
+// Load looks up an imported child's certificate before its key: a child
+// whose certificate is stored but whose key is gone is a partly stored CA,
+// and no new key is generated for it (one would never match the
+// certificate the offline root signed).
+func TestOfflineRoot_LoadNeverKeysAnImportedChild(t *testing.T) {
+	ctx := context.Background()
+	f := newOfflineRootFixture(t)
+	ca, requests := f.initWaiting(t)
+	_, err := ca.ImportIssuedCA(ctx, f.root.sign(t, requests[offlineIssuingCN], nil))
+	require.NoError(t, err)
+
+	f.stores.keys = storage.NewMemory()
+	err = f.newCA(t).Load(ctx)
+	require.ErrorIs(t, err, ErrCAIncomplete)
+	assert.NotErrorIs(t, err, ErrIssuedCARefused)
+	keys, err := f.stores.keys.List(ctx, "")
+	require.NoError(t, err)
+	assert.Empty(t, keys, "no key is generated for an identity that has a certificate")
+}
