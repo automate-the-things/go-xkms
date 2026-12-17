@@ -105,9 +105,12 @@ func (t *TenantTPMPolicies) TPMPolicyGet(ctx context.Context, req *transport.TPM
 }
 
 // TPMPolicyUpdate updates one named branch of a policy from signed reference
-// values (a CoRIM) and re-approves it at the scope's next epoch. A request
-// without both the branch and its reference values (an unsigned live
-// re-capture) is refused with ErrTPMPolicyBranchUpdate. No object is re-keyed.
+// values (a CoRIM) and re-approves it at the scope's next epoch. A branch
+// named without reference values is re-approved alone only when it holds no
+// pcr condition, so a revoked policy's recovery branch can be restored; a
+// pcr branch, and reference values without a branch (an unsigned live
+// re-capture), are refused with ErrTPMPolicyBranchUpdate. No object is
+// re-keyed.
 func (t *TenantTPMPolicies) TPMPolicyUpdate(ctx context.Context, req *transport.TPMPolicyUpdateRequest) (*transport.TPMPolicy, error) {
 	if req == nil {
 		return nil, ErrNilRequest
@@ -124,8 +127,15 @@ func (t *TenantTPMPolicies) TPMPolicyUpdate(ctx context.Context, req *transport.
 		if errors.Is(err, tpmpolicy.ErrPCRConditionNeedsReference) {
 			return nil, ErrTPMPolicyBranchUpdate
 		}
-	case req.Branch == "" || len(req.ReferenceValues) == 0:
+	case req.Branch == "":
 		return nil, ErrTPMPolicyBranchUpdate
+	case len(req.ReferenceValues) == 0:
+		// A branch without reference values: only one with no pcr
+		// condition is re-approved, alone.
+		p, err = t.svc.UpdateBranch(ctx, t.tenant, req.Name, req.Branch, nil)
+		if errors.Is(err, tpmpolicy.ErrPCRConditionNeedsReference) {
+			return nil, ErrTPMPolicyBranchUpdate
+		}
 	default:
 		p, err = t.svc.UpdateBranch(ctx, t.tenant, req.Name, req.Branch, req.ReferenceValues)
 	}
