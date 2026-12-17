@@ -23,10 +23,10 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/api/grpc/pbconv"
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
-	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
 	"github.com/jeremyhahn/go-xkms/pkg/staticpw"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -44,7 +44,7 @@ func (s *Service) PasswordAdd(ctx context.Context, req *pb.PasswordAddRequest) (
 		return nil, status.Error(codes.InvalidArgument, "password is required")
 	}
 
-	if err := s.authorize(ctx, auth.ResourcePasswords, auth.ActionWrite, req.Name); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionPasswordsWrite, req.Name); err != nil {
 		return nil, err
 	}
 
@@ -85,7 +85,7 @@ func (s *Service) PasswordGet(ctx context.Context, req *pb.PasswordGetRequest) (
 		return nil, status.Error(codes.InvalidArgument, "id is required")
 	}
 
-	if err := s.authorize(ctx, auth.ResourcePasswords, auth.ActionRead, req.Id); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionPasswordsRead, req.Id); err != nil {
 		return nil, err
 	}
 
@@ -112,7 +112,7 @@ func (s *Service) PasswordList(ctx context.Context, req *pb.PasswordListRequest)
 		req = &pb.PasswordListRequest{}
 	}
 
-	if err := s.authorize(ctx, auth.ResourcePasswords, auth.ActionRead, ""); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionPasswordsRead, ""); err != nil {
 		return nil, err
 	}
 
@@ -151,7 +151,7 @@ func (s *Service) PasswordUpdate(ctx context.Context, req *pb.PasswordUpdateRequ
 		return nil, status.Error(codes.InvalidArgument, "id is required")
 	}
 
-	if err := s.authorize(ctx, auth.ResourcePasswords, auth.ActionWrite, req.Id); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionPasswordsWrite, req.Id); err != nil {
 		return nil, err
 	}
 
@@ -208,7 +208,7 @@ func (s *Service) PasswordDelete(ctx context.Context, req *pb.PasswordDeleteRequ
 		return nil, status.Error(codes.InvalidArgument, "id is required")
 	}
 
-	if err := s.authorize(ctx, auth.ResourcePasswords, auth.ActionDelete, req.Id); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionPasswordsDelete, req.Id); err != nil {
 		return nil, err
 	}
 
@@ -238,7 +238,7 @@ func (s *Service) PasswordStoreUnlock(ctx context.Context, req *pb.PasswordStore
 		req = &pb.PasswordStoreUnlockRequest{}
 	}
 
-	if err := s.authorize(ctx, auth.ResourcePasswords, auth.ActionUnlock, ""); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionPasswordsUnlock, ""); err != nil {
 		return nil, err
 	}
 
@@ -285,7 +285,7 @@ func (s *Service) PasswordStoreUnlock(ctx context.Context, req *pb.PasswordStore
 
 // PasswordStoreLock locks the tenant password store session.
 func (s *Service) PasswordStoreLock(ctx context.Context, req *pb.PasswordStoreLockRequest) (*pb.PasswordStoreStatusResponse, error) {
-	if err := s.authorize(ctx, auth.ResourcePasswords, auth.ActionLock, ""); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionPasswordsLock, ""); err != nil {
 		return nil, err
 	}
 
@@ -322,7 +322,7 @@ func (s *Service) PasswordStoreLock(ctx context.Context, req *pb.PasswordStoreLo
 
 // PasswordStoreStatus returns the current status of the password store.
 func (s *Service) PasswordStoreStatus(ctx context.Context, req *pb.PasswordStoreStatusRequest) (*pb.PasswordStoreStatusResponse, error) {
-	if err := s.authorize(ctx, auth.ResourcePasswords, auth.ActionRead, "status"); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionPasswordsRead, "status"); err != nil {
 		return nil, err
 	}
 
@@ -351,7 +351,7 @@ func (s *Service) PasswordGenerate(ctx context.Context, req *pb.PasswordGenerate
 		req = &pb.PasswordGenerateRequest{}
 	}
 
-	if err := s.authorize(ctx, auth.ResourcePasswords, auth.ActionGenerate, ""); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionPasswordsGenerate, ""); err != nil {
 		return nil, err
 	}
 
@@ -391,7 +391,7 @@ func (s *Service) PasswordStoreSetAccessMode(ctx context.Context, req *pb.Passwo
 	if req == nil || req.Mode == "" {
 		return nil, status.Error(codes.InvalidArgument, "mode is required")
 	}
-	if err := s.authorize(ctx, auth.ResourcePasswords, auth.ActionWrite, ""); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionPasswordsWrite, ""); err != nil {
 		return nil, err
 	}
 
