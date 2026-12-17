@@ -59,7 +59,7 @@ var intelQEVendorID = []byte{
 type tdxFixture struct {
 	root, platformCA, pck *x509.Certificate
 	pckKey, attKey        *ecdsa.PrivateKey
-	rootKey, caKey       *ecdsa.PrivateKey
+	rootKey, caKey        *ecdsa.PrivateKey
 }
 
 // tdxPCKTCB is the TCB the fixture's PCK certificate names.

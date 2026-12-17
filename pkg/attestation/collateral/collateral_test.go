@@ -32,13 +32,12 @@ var (
 type pki struct {
 	now time.Time
 
-	ark, ask, vcek    *x509.Certificate
-	arkKey, askKey    *ecdsa.PrivateKey
-	root, pcs, pck    *x509.Certificate
-	tcbSigner         *x509.Certificate
-	rootKey, pcsKey   *ecdsa.PrivateKey
-	tcbSignerKey      *ecdsa.PrivateKey
-	intelChainAndRoot []*x509.Certificate
+	ark, ask, vcek  *x509.Certificate
+	arkKey, askKey  *ecdsa.PrivateKey
+	root, pcs, pck  *x509.Certificate
+	tcbSigner       *x509.Certificate
+	rootKey, pcsKey *ecdsa.PrivateKey
+	tcbSignerKey    *ecdsa.PrivateKey
 }
 
 func genKey(t *testing.T) *ecdsa.PrivateKey {
