@@ -541,6 +541,7 @@ func (s *XKMSService) SetKeyRotationPolicy(ctx context.Context, req *transport.S
 			IntervalSeconds: req.Policy.IntervalSeconds,
 			NextRotation:    next,
 			AutoRotate:      req.Policy.AutoRotate,
+			RetainVersions:  req.Policy.RetainVersions,
 		}
 		return nil
 	})
@@ -553,14 +554,16 @@ func (s *XKMSService) SetKeyRotationPolicy(ctx context.Context, req *transport.S
 // checkRotationPolicy refuses a rotation policy the service cannot store or
 // enforce. auto_rotate asks the rotation scheduler (RunKeyRotation) to rotate
 // the key once its next rotation time passes, so it needs an enabled policy.
-// The service disables no versions by itself yet, so retain_versions is
-// refused rather than stored and ignored.
+// retain_versions is applied only after a scheduled rotation, so without
+// auto_rotate it is refused rather than stored and ignored.
 func checkRotationPolicy(keyID string, p *transport.RotationPolicy) error {
 	switch {
 	case p.AutoRotate && !p.Enabled:
 		return &InvalidKeyPolicyError{Field: "auto_rotate", Reason: "automatic rotation needs an enabled policy"}
-	case p.RetainVersions != 0:
-		return &UnenforceablePolicyError{KeyID: keyID, Field: "retain_versions", Reason: "the service retires no versions by itself; disable them with UpdateKeyStatus"}
+	case p.RetainVersions < 0:
+		return &InvalidKeyPolicyError{Field: "retain_versions", Reason: "negative"}
+	case p.RetainVersions > 0 && !p.AutoRotate:
+		return &UnenforceablePolicyError{KeyID: keyID, Field: "retain_versions", Reason: "versions are disabled only after a scheduled rotation; set auto_rotate, or disable them with DisableKeyVersion"}
 	case p.IntervalSeconds < 0:
 		return &InvalidKeyPolicyError{Field: "interval_seconds", Reason: "negative"}
 	case p.Enabled && p.IntervalSeconds == 0:
@@ -1063,17 +1066,24 @@ func (s *XKMSService) settleRotation(ctx context.Context, k *versionedKey, now t
 // rotated the key in between, here or elsewhere, is seen and the key is not
 // rotated twice for one due date.
 func (s *XKMSService) rotateIfDue(ctx context.Context, tenant, backendName, keyID string, now time.Time) (bool, error) {
+	version, err := s.rotateVersionIfDue(ctx, tenant, backendName, keyID, now)
+	return version != 0, err
+}
+
+// rotateVersionIfDue is rotateIfDue, returning the version the rotation
+// created, 0 when it rotated nothing.
+func (s *XKMSService) rotateVersionIfDue(ctx context.Context, tenant, backendName, keyID string, now time.Time) (uint32, error) {
 	b, resolvedName, err := s.resolveTenantBackendWithName(backendName, tenant)
 	if err != nil {
-		return false, err
+		return 0, err
 	}
 	k, err := s.resolveKeyOf(ctx, b, resolvedName, keyID, recordTenant(tenant))
 	if err != nil {
-		return false, err
+		return 0, err
 	}
 	due, err := s.settleRotation(ctx, k, now)
 	if err != nil || !due {
-		return false, err
+		return 0, err
 	}
 	// A certificate stays on the version it certifies, so the rotation is
 	// reported as needing the certificate issued again, as RotateKey reports
@@ -1081,7 +1091,7 @@ func (s *XKMSService) rotateIfDue(ctx context.Context, tenant, backendName, keyI
 	// read them leaves the key unrotated.
 	certified, err := certifiedKeys(ctx, b)
 	if err != nil {
-		return false, err
+		return 0, err
 	}
 	rotated, err := s.rotateKey(ctx, b, resolvedName, keyID, func(ctx context.Context, k *versionedKey) error {
 		due, err := s.settleRotation(ctx, k, now)
@@ -1099,17 +1109,17 @@ func (s *XKMSService) rotateIfDue(ctx context.Context, tenant, backendName, keyI
 	var conflict *keyversion.VersionConflictError
 	var unavailable *keypolicy.KeyUnavailableError
 	if errors.Is(err, errRotationNotDue) || errors.As(err, &conflict) || errors.As(err, &unavailable) {
-		return false, nil
+		return 0, nil
 	}
 	if err != nil {
-		return false, err
+		return 0, err
 	}
 	if _, ok := certified[keyID]; ok {
 		slog.Default().Warn("scheduled key rotation: the key's certificate must be issued again",
 			slog.String("tenant", tenant), slog.String("backend", resolvedName),
 			slog.String("key_id", keyID), slog.Uint64("version", uint64(rotated.version)))
 	}
-	return true, nil
+	return rotated.version, nil
 }
 
 // keyMetadataOf returns the metadata of k with its record rec.
@@ -1187,6 +1197,7 @@ func rotationPolicyOf(r *keypolicy.Rotation) *transport.RotationPolicy {
 		IntervalSeconds: r.IntervalSeconds,
 		NextRotation:    r.NextRotation,
 		AutoRotate:      r.AutoRotate,
+		RetainVersions:  r.RetainVersions,
 	}
 }
 

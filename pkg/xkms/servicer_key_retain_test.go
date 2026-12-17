@@ -1,0 +1,253 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package xkms
+
+// Tests for slice 3 of row kms-rotation-scheduler (#2417): after a scheduled
+// rotation the versions older than retain_versions are disabled and never
+// deleted, every scheduled rotation and failure is audited with the actor
+// "scheduler", and the keys a tick leaves overdue are counted.
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
+	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
+	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
+)
+
+// setRetainedRotation stores an automatic rotation policy on keyID that
+// keeps retain versions and whose next rotation is at next.
+func setRetainedRotation(t *testing.T, svc *XKMSService, keyID string, retain int32, next time.Time) {
+	t.Helper()
+	ctx := context.Background()
+	k, err := svc.resolveKeyIn(ctx, "software", keyID)
+	require.NoError(t, err)
+	_, err = svc.updatePolicyRecord(ctx, k, func(rec *keypolicy.Record, _ time.Time) error {
+		rec.Rotation = &keypolicy.Rotation{Enabled: true, AutoRotate: true, IntervalSeconds: 3600, NextRotation: next.Unix(), RetainVersions: retain}
+		return nil
+	})
+	require.NoError(t, err)
+}
+
+// statesOf returns the state the store records for each version of keyID.
+func statesOf(t *testing.T, svc *XKMSService, keyID string) map[uint32]keyversion.State {
+	t.Helper()
+	store, err := svc.requireVersionStore()
+	require.NoError(t, err)
+	rec, found, err := store.Load(context.Background(), "", "software", keyID)
+	require.NoError(t, err)
+	require.True(t, found)
+	out := make(map[uint32]keyversion.State, len(rec.Versions))
+	for _, v := range rec.Versions {
+		out[v.Number] = v.State
+	}
+	return out
+}
+
+// A scheduled rotation of a key that keeps two versions disables the
+// versions older than the newest two and deletes none: every version keeps
+// its backend key. A version a person enables again stays enabled until the
+// next scheduled rotation, and retain_versions 0 keeps every version.
+func TestRetainVersions_DisablesAndNeverDeletes(t *testing.T) {
+	svc, _ := policyKVService(t)
+	genKey(t, svc, "", "keepall", "aes-256-gcm", 0)
+	for range 2 {
+		for _, keyID := range []string{"aead", "keepall"} {
+			setRetainedRotation(t, svc, keyID, 0, time.Now().Add(-time.Minute))
+		}
+		_, err := svc.RotateDueKeys(context.Background(), "", time.Now())
+		require.NoError(t, err)
+	}
+	require.Equal(t, uint32(3), currentVersion(t, svc, "aead"))
+	setRetainedRotation(t, svc, "aead", 2, time.Now().Add(-time.Minute))
+	setRetainedRotation(t, svc, "keepall", 0, time.Now().Add(-time.Minute))
+	now := time.Now()
+
+	rotated, err := svc.RotateDueKeys(context.Background(), "", now)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"aead", "keepall"}, rotated)
+	assert.Equal(t, map[uint32]keyversion.State{
+		1: keyversion.StateDisabled, 2: keyversion.StateDisabled, 3: keyversion.StateEnabled, 4: keyversion.StateEnabled,
+	}, statesOf(t, svc, "aead"))
+	assert.Equal(t, map[uint32]keyversion.State{
+		1: keyversion.StateEnabled, 2: keyversion.StateEnabled, 3: keyversion.StateEnabled, 4: keyversion.StateEnabled,
+	}, statesOf(t, svc, "keepall"), "retain_versions 0 keeps every version")
+
+	k, err := svc.resolveKeyIn(context.Background(), "software", "aead")
+	require.NoError(t, err)
+	for n := uint32(1); n <= 4; n++ {
+		assert.Contains(t, k.present, n, "version %d keeps its backend key", n)
+	}
+
+	_, err = svc.EnableKeyVersion(ctxFor(""), &transport.KeyVersionRequest{Backend: "software", KeyID: "aead", Version: 1})
+	require.NoError(t, err)
+	rotated, err = svc.RotateDueKeys(context.Background(), "", now)
+	require.NoError(t, err)
+	assert.Empty(t, rotated)
+	assert.Equal(t, keyversion.StateEnabled, statesOf(t, svc, "aead")[1], "a tick with no rotation disables nothing")
+}
+
+// Data encrypted under a version the policy retains still decrypts after a
+// scheduled rotation. Once a later rotation leaves that version out it is
+// refused, and it decrypts again when a person enables it.
+func TestRetainVersions_RetainedVersionsStillDecrypt(t *testing.T) {
+	svc, _ := policyKVService(t)
+	ctx := ctxFor("")
+	encrypt := func(plaintext string) *transport.EncryptResponse {
+		enc, err := svc.Encrypt(ctx, &transport.EncryptRequest{Backend: "software", KeyID: "aead", Plaintext: []byte(plaintext)})
+		require.NoError(t, err)
+		return enc
+	}
+	decrypt := func(enc *transport.EncryptResponse) ([]byte, error) {
+		dec, err := svc.Decrypt(ctx, &transport.DecryptRequest{
+			Backend: "software", KeyID: "aead", Ciphertext: enc.Ciphertext, Nonce: enc.Nonce, Tag: enc.Tag,
+			GCMNonceMode: enc.GCMNonceMode, KeyVersion: enc.KeyVersion,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return dec.Plaintext, nil
+	}
+	tick := func() {
+		setRetainedRotation(t, svc, "aead", 2, time.Now().Add(-time.Minute))
+		rotated, err := svc.RotateDueKeys(context.Background(), "", time.Now())
+		require.NoError(t, err)
+		require.Equal(t, []string{"aead"}, rotated)
+	}
+
+	one := encrypt("one")
+	require.Equal(t, uint32(1), one.KeyVersion)
+	tick()
+	two := encrypt("two")
+	require.Equal(t, uint32(2), two.KeyVersion)
+	got, err := decrypt(one)
+	require.NoError(t, err, "version 1 is one of the two retained")
+	assert.Equal(t, []byte("one"), got)
+
+	tick()
+	got, err = decrypt(two)
+	require.NoError(t, err, "version 2 is one of the two retained")
+	assert.Equal(t, []byte("two"), got)
+	_, err = decrypt(one)
+	require.Error(t, err, "version 1 is disabled")
+
+	_, err = svc.EnableKeyVersion(ctx, &transport.KeyVersionRequest{Backend: "software", KeyID: "aead", Version: 1})
+	require.NoError(t, err)
+	got, err = decrypt(one)
+	require.NoError(t, err, "enabling the version again makes its data readable")
+	assert.Equal(t, []byte("one"), got)
+}
+
+// schedulerEvents returns the audit events the scheduler recorded, by
+// action and key.
+func schedulerEvents(rec *audittest.Recorder) map[string]*audit.Event {
+	out := map[string]*audit.Event{}
+	for _, ev := range rec.Events() {
+		if ev.Subject == auditActorScheduler {
+			out[ev.Action+" "+ev.Details["key_id"]] = ev
+		}
+	}
+	return out
+}
+
+// Every scheduled rotation, every failure of one and every version it
+// disables is audited with the actor "scheduler", the key and its tenant.
+func TestRotation_AuditsTheScheduler(t *testing.T) {
+	shared := setupDeriveService(t).backends["software"]
+	svc := schedulerService(t, &failGenerateBackend{Backend: shared, failing: "bad"})
+	genKey(t, svc, "", "good", "ed25519", 0)
+	genKey(t, svc, "", "bad", "ed25519", 0)
+	setRetainedRotation(t, svc, "good", 1, time.Now().Add(-time.Minute))
+	setScheduledRotation(t, svc, "bad", true, time.Now().Add(-time.Minute))
+	rec := &audittest.Recorder{}
+	svc.SetAuditLogger(rec)
+
+	rotated, err := svc.RotateDueKeys(context.Background(), "", time.Now())
+	require.Error(t, err)
+	assert.Equal(t, []string{"good"}, rotated)
+
+	events := schedulerEvents(rec)
+	require.Len(t, events, 3)
+	ok := events[auditActionScheduledRotation+" good"]
+	require.NotNil(t, ok)
+	assert.Equal(t, audit.OutcomeAllow, ok.Outcome)
+	assert.Equal(t, "keys/software/good", ok.Resource)
+	assert.Equal(t, "2", ok.Details["version"])
+	assert.Equal(t, "software", ok.Details["backend"])
+	assert.Contains(t, ok.Details, "target_tenant")
+
+	failed := events[auditActionScheduledRotation+" bad"]
+	require.NotNil(t, failed)
+	assert.Equal(t, audit.OutcomeDeny, failed.Outcome)
+	assert.Contains(t, failed.Details["error"], "injected generate failure")
+
+	retained := events[auditActionRetainVersions+" good"]
+	require.NotNil(t, retained)
+	assert.Equal(t, audit.OutcomeAllow, retained.Outcome)
+	assert.Equal(t, "1", retained.Details["versions"])
+	assert.Equal(t, keyversion.StateDisabled, statesOf(t, svc, "good")[1])
+}
+
+// A key the tick could not rotate is counted as overdue; a key rotated, or
+// one another node rotated first, is not.
+func TestRotateDueKeys_CountsOverdueKeys(t *testing.T) {
+	shared := setupDeriveService(t).backends["software"]
+	svc := schedulerService(t, &failGenerateBackend{Backend: shared, failing: "bad"})
+	for _, keyID := range []string{"a", "bad"} {
+		genKey(t, svc, "", keyID, "ed25519", 0)
+		setScheduledRotation(t, svc, keyID, true, time.Now().Add(-time.Minute))
+	}
+	genKey(t, svc, "", "later", "ed25519", 0)
+	setScheduledRotation(t, svc, "later", true, time.Now().Add(time.Hour))
+
+	rotated, overdue, err := svc.rotateDueKeys(context.Background(), "", time.Now())
+	require.Error(t, err)
+	assert.Equal(t, []string{"a"}, rotated)
+	assert.Equal(t, 1, overdue)
+
+	_, overdue, err = svc.rotateDueKeys(context.Background(), "", time.Now())
+	require.Error(t, err)
+	assert.Equal(t, 1, overdue, "the failing key stays overdue")
+}
+
+// retain_versions is accepted with auto_rotate, stored and reported. It is
+// refused without auto_rotate, since only a scheduled rotation applies it,
+// and refused when negative.
+func TestKeyRotationPolicy_RetainVersionsAccepted(t *testing.T) {
+	svc := keyManagementService(t)
+	set := func(p *transport.RotationPolicy) (*transport.KeyRotationPolicyResponse, error) {
+		return svc.SetKeyRotationPolicy(ctxFor(""), &transport.SetKeyRotationPolicyRequest{Backend: "software", KeyID: "signer", Policy: p})
+	}
+	resp, err := set(&transport.RotationPolicy{Enabled: true, IntervalSeconds: 3600, AutoRotate: true, RetainVersions: 3})
+	require.NoError(t, err)
+	assert.Equal(t, int32(3), resp.Policy.RetainVersions)
+	got, err := svc.GetKeyRotationPolicy(ctxFor(""), keyRequest("signer"))
+	require.NoError(t, err)
+	assert.Equal(t, int32(3), got.Policy.RetainVersions)
+	assert.Equal(t, int32(3), rotationOf(t, svc, "signer").RetainVersions)
+
+	var unenforceable *UnenforceablePolicyError
+	_, err = set(&transport.RotationPolicy{Enabled: true, IntervalSeconds: 3600, RetainVersions: 3})
+	require.ErrorAs(t, err, &unenforceable, "retain_versions needs auto_rotate")
+	var invalid *InvalidKeyPolicyError
+	_, err = set(&transport.RotationPolicy{Enabled: true, IntervalSeconds: 3600, AutoRotate: true, RetainVersions: -1})
+	require.ErrorAs(t, err, &invalid)
+}
