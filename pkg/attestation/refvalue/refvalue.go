@@ -84,6 +84,10 @@ type Manifest struct {
 	NotBefore, NotAfter time.Time
 	// ReferenceValues lists every reference-value triple of every CoMID.
 	ReferenceValues []ReferenceValue
+	// SoftwareTags lists every CoSWID tag whose payload lists files with
+	// their digests: an image's reference values by fs-name, looked up by
+	// tag-id (docs/dice-device-identity/eat-profile.md section 7).
+	SoftwareTags []SoftwareTag
 }
 
 // ReferenceValue is one reference-value triple: an environment and the
@@ -220,6 +224,61 @@ type Component struct {
 	PCR     int
 	Ordinal int
 	Digest  []byte
+}
+
+// SoftwareTag is a CoSWID payload tag a CoRIM carries: the reference values
+// of one image, its files by fs-name.
+type SoftwareTag struct {
+	// TagID is the tag-id as its CBOR encoding, a text string or a 16-byte
+	// byte string, so a text and a UUID tag-id never compare equal.
+	TagID []byte
+	// TagVersion is the tag's tag-version.
+	TagVersion int
+	// Files are the payload's files, in the order the tag lists them.
+	Files []SoftwareFile
+}
+
+// SoftwareFile is one payload file of a SoftwareTag.
+type SoftwareFile struct {
+	// FsName is the file's fs-name.
+	FsName string
+	// Digest is the file's hash-entry; a zero Digest when the file has none.
+	Digest Digest
+}
+
+// SoftwareTagFromCoSWID decodes an untagged CoSWID into its tag-id,
+// tag-version and payload files. Files under a payload directory are not
+// read: the reference an image is appraised against lists its files at the
+// payload's top level. A CoSWID that is not well formed is ErrMalformed.
+func SoftwareTagFromCoSWID(body []byte) (tag SoftwareTag, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = &errs.Joined{Lead: ErrMalformed, Cause: fmt.Errorf("coswid decoder: %v", r)}
+		}
+	}()
+	var s swid.SoftwareIdentity
+	if err := s.FromCBOR(body); err != nil {
+		return SoftwareTag{}, &errs.Joined{Lead: ErrMalformed, Cause: err}
+	}
+	if err := checkCoSWID(&s, body); err != nil {
+		return SoftwareTag{}, &errs.Joined{Lead: ErrMalformed, Cause: err}
+	}
+	id, err := s.TagID.MarshalCBOR()
+	if err != nil {
+		return SoftwareTag{}, &errs.Joined{Lead: ErrMalformed, Cause: err}
+	}
+	tag = SoftwareTag{TagID: id, TagVersion: s.TagVersion}
+	if s.Payload == nil || s.Payload.Files == nil {
+		return tag, nil
+	}
+	for _, f := range *s.Payload.Files {
+		file := SoftwareFile{FsName: f.FsName}
+		if f.Hash != nil {
+			file.Digest = Digest{Algorithm: f.Hash.HashAlgID, Value: bytes.Clone(f.Hash.HashValue)}
+		}
+		tag.Files = append(tag.Files, file)
+	}
+	return tag, nil
 }
 
 // ComponentDigests returns every component measurement of the manifest with
@@ -429,20 +488,33 @@ func buildManifest(signed *corim.SignedCorim) (*Manifest, error) {
 	}
 
 	for _, tag := range signed.UnsignedCorim.Tags {
+		if body, ok := bytes.CutPrefix(tag, corim.CoswidTag); ok {
+			software, err := SoftwareTagFromCoSWID(body)
+			if err != nil {
+				return nil, err
+			}
+			if len(software.Files) > 0 {
+				m.SoftwareTags = append(m.SoftwareTags, software)
+			}
+			continue
+		}
 		body, ok := bytes.CutPrefix(tag, corim.ComidTag)
 		if !ok {
-			continue // a CoSWID or CoTS tag carries no reference-value triples
+			continue // a CoTS tag carries no reference values
 		}
-		c, err := decodeCoMID(body)
+		c, paths, err := decodeCoMID(body)
 		if err != nil {
 			return nil, err
 		}
 		if c.Triples.ReferenceValues == nil {
 			continue
 		}
+		var rvs []ReferenceValue
 		for _, rv := range *c.Triples.ReferenceValues {
-			m.ReferenceValues = append(m.ReferenceValues, convertReferenceValue(rv))
+			rvs = append(rvs, convertReferenceValue(rv))
 		}
+		setPathKeys(rvs, paths)
+		m.ReferenceValues = append(m.ReferenceValues, rvs...)
 	}
 	return m, nil
 }
@@ -451,20 +523,24 @@ func buildManifest(signed *corim.SignedCorim) (*Manifest, error) {
 // well-formed CBOR item with bounded container sizes first: the pinned comid
 // decoder indexes past the end of a bare tag head and panics. A panic the
 // decoder still raises on well-formed input is returned as ErrMalformed.
-func decodeCoMID(body []byte) (c *comid.Comid, err error) {
+func decodeCoMID(body []byte) (c *comid.Comid, paths [][]string, err error) {
 	if err := wellformedMode.Wellformed(body); err != nil {
-		return nil, &errs.Joined{Lead: ErrMalformed, Cause: err}
+		return nil, nil, &errs.Joined{Lead: ErrMalformed, Cause: err}
+	}
+	body, paths, err = pathKeys(body)
+	if err != nil {
+		return nil, nil, err
 	}
 	defer func() {
 		if r := recover(); r != nil {
-			c, err = nil, &errs.Joined{Lead: ErrMalformed, Cause: fmt.Errorf("comid decoder: %v", r)}
+			c, paths, err = nil, nil, &errs.Joined{Lead: ErrMalformed, Cause: fmt.Errorf("comid decoder: %v", r)}
 		}
 	}()
 	c = &comid.Comid{}
 	if err := c.FromCBOR(body); err != nil {
-		return nil, &errs.Joined{Lead: ErrMalformed, Cause: err}
+		return nil, nil, &errs.Joined{Lead: ErrMalformed, Cause: err}
 	}
-	return c, nil
+	return c, paths, nil
 }
 
 // checkTags checks every embedded tag of an unsigned CoRIM before it is
@@ -491,7 +567,7 @@ func checkTag(tag corim.Tag) (err error) {
 		}
 	}()
 	if body, ok := bytes.CutPrefix(tag, corim.ComidTag); ok {
-		c, err := decodeCoMID(body)
+		c, _, err := decodeCoMID(body)
 		if err != nil {
 			return err
 		}
