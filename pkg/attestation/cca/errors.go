@@ -28,3 +28,12 @@ var (
 	// not secured (a debug, provisioning or decommissioned platform).
 	ErrLifecycle = errors.New("cca: platform security lifecycle is not secured")
 )
+
+// Causes under ErrMalformed that tell two legacy-path refusals apart.
+var (
+	// errLegacyProfile is the cause when Verify refuses the legacy
+	// platform profile without VerifyOptions.AllowLegacyProfile.
+	errLegacyProfile = errors.New("legacy platform profile without AllowLegacyProfile")
+	// errRealmKey is the cause when the realm token's RAK does not parse.
+	errRealmKey = errors.New("realm key does not parse")
+)

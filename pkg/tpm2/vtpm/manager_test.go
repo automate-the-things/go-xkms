@@ -39,18 +39,23 @@ import (
 
 // fixedKeys is a StateKeyProvider with one key per tenant.
 type fixedKeys struct {
-	mu   sync.Mutex
-	keys map[string][]byte
-	err  error
+	mu     sync.Mutex
+	keys   map[string][]byte
+	err    error
+	issued [][]byte // every slice StateKey returned
 }
 
+// StateKey returns a copy of tenant's key, as a provider that keeps its keys
+// must: the Manager clears the slice it is given.
 func (f *fixedKeys) StateKey(tenant string) ([]byte, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.err != nil {
 		return nil, f.err
 	}
-	return f.keys[tenant], nil
+	key := bytes.Clone(f.keys[tenant])
+	f.issued = append(f.issued, key)
+	return key, nil
 }
 
 func (f *fixedKeys) set(tenant string, key []byte) {
