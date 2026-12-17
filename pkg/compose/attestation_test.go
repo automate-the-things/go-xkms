@@ -20,7 +20,9 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/hostdeps"
 	"github.com/stretchr/testify/require"
 )
@@ -41,6 +43,48 @@ func TestBuild_WiresTheAttestationAppraiser(t *testing.T) {
 	listed, err := svc.ListAttestationEndorsements(platformCtx(), &appraisal.ListEndorsementsRequest{})
 	require.NoError(t, err)
 	require.Empty(t, listed.Endorsements)
+}
+
+
+// After Wire, the composed appraiser reads only the service's trust-root
+// store: a replacement carrying a withdrawal is read, and once the service
+// holds no store every read fails with appraisal.ErrStoreUnavailable rather
+// than falling back to the store Build composed, which still holds the
+// root the replacement withdrew.
+func TestBuild_WiredAppraiserNeverFallsBackToTheComposedStore(t *testing.T) {
+	ctx := context.Background()
+	svc := hostdeps.NewService(t)
+	st, err := Build(ctx, fullDeps(t, svc))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, st.Close()) })
+	require.NotNil(t, st.AttestationAppraiser)
+	require.NotNil(t, st.appraiserServed, "Build hands the appraiser its served slot")
+	roots := activeTrustRoots{svc: svc, composed: st.TrustRoots, served: st.appraiserServed}
+
+	root, err := appraisaltest.NewAuthority("ak root")
+	require.NoError(t, err)
+	fingerprint := truststore.Fingerprint(root.Certificate)
+	require.NoError(t, st.TrustRoots.Add(ctx, root.Certificate, &truststore.AddCertificateOptions{Purpose: truststore.PurposeTPMManufacturer}))
+	st.Wire(svc)
+	require.Same(t, svc, st.appraiserServed.Load())
+
+	replacement, err := truststore.NewDAOStore(testutil.NewMemoryDAOFactory())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = replacement.Close() })
+	require.NoError(t, replacement.Add(ctx, root.Certificate, &truststore.AddCertificateOptions{Purpose: truststore.PurposeTPMManufacturer}))
+	require.NoError(t, replacement.Delete(ctx, fingerprint))
+	svc.SetTrustRootStore(replacement)
+	snap, err := roots.PlatformRootSnapshot()
+	require.NoError(t, err)
+	require.Contains(t, snap.Removed, fingerprint, "the replacement's withdrawal")
+
+	svc.SetTrustRootStore(nil)
+	_, err = roots.PlatformRootSnapshot()
+	require.ErrorIs(t, err, appraisal.ErrStoreUnavailable)
+	_, err = roots.RemovedFingerprints()
+	require.ErrorIs(t, err, appraisal.ErrStoreUnavailable)
+	_, err = roots.CertificatesByPurpose(truststore.PurposeSynced)
+	require.ErrorIs(t, err, appraisal.ErrStoreUnavailable)
 }
 
 // An appraiser that cannot read the platform trust-root store cannot tell

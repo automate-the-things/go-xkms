@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -164,14 +165,14 @@ func BuildDeviceRegistry(daos *qrdbsdk.DAOFactory) (*devicereg.Registry, error) 
 // trust-root-list-sync). While svc serves no trust-root store an appraisal
 // that reads the platform roots fails with appraisal.ErrStoreUnavailable.
 func BuildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, issuer appraisal.ResultIssuer) (*appraisal.Appraiser, error) {
-	return buildAttestationAppraiser(daos, svc, issuer, nil)
+	return buildAttestationAppraiser(daos, svc, issuer, nil, nil)
 }
 
 // buildAttestationAppraiser is BuildAttestationAppraiser whose appraiser
 // reads composed while svc serves no trust-root store: Build passes the
 // store it composed, so its appraiser judges by that store before Wire
 // hands it to svc.
-func buildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, issuer appraisal.ResultIssuer, composed *truststore.DAOStore) (*appraisal.Appraiser, error) {
+func buildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, issuer appraisal.ResultIssuer, composed *truststore.DAOStore, served *atomic.Pointer[xkms.XKMSService]) (*appraisal.Appraiser, error) {
 	if daos == nil {
 		return nil, &NilDependencyError{Feature: FeatureAttestationAppraisal, Dependency: "DAO factory"}
 	}
@@ -195,7 +196,7 @@ func buildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, 
 		opts = append(opts, appraisal.WithResultIssuer(issuer))
 	}
 	if svc != nil || composed != nil {
-		opts = append(opts, appraisal.WithPlatformRoots(activeTrustRoots{svc: svc, composed: composed}))
+		opts = append(opts, appraisal.WithPlatformRoots(activeTrustRoots{svc: svc, composed: composed, served: served}))
 	}
 	appraiser, err := appraisal.NewAppraiser(store, opts...)
 	if err != nil {
@@ -205,18 +206,25 @@ func buildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, 
 }
 
 // activeTrustRoots is the platform trust-root store an appraisal judges by,
-// resolved on each read: the store svc serves, else composed. A store wired
-// into svc in place of another is read from the next appraisal on. With
-// neither (a store unwired from svc) every read fails with
-// appraisal.ErrStoreUnavailable: an appraiser that cannot read the store
-// cannot tell whether a root was withdrawn, so it never judges as though
-// none was.
+// resolved on each read. Once Stores.Wire has handed the composed store to
+// a service (served), that service's store is the only one read: a store
+// wired in its place is read from the next appraisal on, and with none
+// wired every read fails with appraisal.ErrStoreUnavailable, never falling
+// back to the store first composed. Before that, the store svc serves is
+// read, else composed. An appraiser that cannot read the store cannot tell
+// whether a root was withdrawn, so it never judges as though none was.
 type activeTrustRoots struct {
 	svc      *xkms.XKMSService
 	composed *truststore.DAOStore
+	served   *atomic.Pointer[xkms.XKMSService]
 }
 
 func (r activeTrustRoots) store() *truststore.DAOStore {
+	if r.served != nil {
+		if svc := r.served.Load(); svc != nil {
+			return svc.TrustRootStore()
+		}
+	}
 	if r.svc != nil {
 		if store := r.svc.TrustRootStore(); store != nil {
 			return store
