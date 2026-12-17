@@ -42,6 +42,11 @@ func (m *Manager) handState(*instance) error {
 	return ErrRunAsUnsupported
 }
 
+// openStateDir refuses: this platform runs no named instance.
+func openStateDir(string) (*os.File, error) {
+	return nil, ErrRunAsUnsupported
+}
+
 // dirOwner refuses: this platform has no numeric owner to bind a name to.
 func dirOwner(string) (int, error) {
 	return 0, ErrRunAsUnsupported

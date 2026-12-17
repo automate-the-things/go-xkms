@@ -21,7 +21,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
+	"runtime"
 	"syscall"
 )
 
@@ -32,6 +32,13 @@ import (
 // runs before anything is created, so a refused start binds nothing. The
 // caller holds m.mu.
 func (m *Manager) checkRunAs(inst *instance) error {
+	if runtime.GOOS != "linux" {
+		// swtpm reaches its state through /proc/self/fd (stateFD).
+		return ErrRunAsUnsupported
+	}
+	if err := m.instanceParents(); err != nil {
+		return err
+	}
 	uid := int(inst.runAs.UID)
 	owner, err := dirOwner(inst.stateDir)
 	switch {
@@ -51,24 +58,15 @@ func (m *Manager) checkRunAs(inst *instance) error {
 	return m.refuseSharedUser(inst, uid)
 }
 
-// prepareRunAs gives inst's own user a private socket directory and parks
-// its state directory: the user gets the state directory only from spawn,
-// once its state is checked (handState). The shared parents get search
-// access only, so the user reaches its own directories but lists nothing:
-// once a named instance has started, StateDir and RunDir are 0711, and each
-// tenant's socket (0600) and state directory (0700) is what keeps it
-// private. The caller holds m.mu, has
-// checked the user with checkRunAs and has created the state directory.
+// prepareRunAs makes inst's socket directory the Manager's and parks its
+// state directory: the user gets the state directory only from spawn, once
+// its state is checked (handState). Neither StateDir nor RunDir is changed:
+// swtpm reaches its state directory through an inherited descriptor
+// (stateFD), and its sockets are bound by the Manager, so the user needs no
+// access to either parent. The caller holds m.mu, has checked the user with
+// checkRunAs and has created the state directory.
 func (m *Manager) prepareRunAs(inst *instance) error {
-	for _, parent := range []string{m.cfg.StateDir, m.cfg.RunDir} {
-		if err := allowSearch(parent); err != nil {
-			return err
-		}
-	}
-	if err := os.MkdirAll(inst.sockDir, 0o700); err != nil {
-		return err
-	}
-	if err := os.Chmod(inst.sockDir, 0o700); err != nil {
+	if err := privateDir(inst.sockDir); err != nil {
 		return err
 	}
 	// The socket directory is the Manager's: the Manager binds the sockets
@@ -106,7 +104,8 @@ func (m *Manager) handState(inst *instance) error {
 // refuseSharedUser returns ErrRunAsShared when a named instance other than
 // inst has a state directory owned by uid or a record bound to uid.
 func (m *Manager) refuseSharedUser(inst *instance, uid int) error {
-	entries, err := os.ReadDir(m.cfg.StateDir)
+	parent := filepath.Join(m.cfg.StateDir, instancesDir)
+	entries, err := os.ReadDir(parent)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
@@ -115,24 +114,23 @@ func (m *Manager) refuseSharedUser(inst *instance, uid int) error {
 	}
 	for _, e := range entries {
 		// Only a directory can be a named instance's state; a stray file
-		// with the prefix names no instance and blocks no start.
-		if !e.IsDir() || !strings.HasPrefix(e.Name(), instancePrefix) || e.Name() == inst.tenant {
+		// names no instance and blocks no start.
+		if !e.IsDir() || e.Name() == inst.name || validateTenant(e.Name()) != nil {
 			continue
 		}
-		name := strings.TrimPrefix(e.Name(), instancePrefix)
-		owner, err := dirOwner(filepath.Join(m.cfg.StateDir, e.Name()))
+		owner, err := dirOwner(filepath.Join(parent, e.Name()))
 		if err != nil {
 			return err
 		}
 		if owner == uid {
-			return fmt.Errorf("%w: uid %d runs %q", ErrRunAsShared, uid, name)
+			return fmt.Errorf("%w: uid %d runs %q", ErrRunAsShared, uid, e.Name())
 		}
-		bound, ok, err := m.boundUID(e.Name())
+		bound, ok, err := m.boundUID(InstanceID(e.Name()))
 		if err != nil {
 			return err
 		}
 		if ok && int(bound) == uid {
-			return fmt.Errorf("%w: uid %d runs %q", ErrRunAsShared, uid, name)
+			return fmt.Errorf("%w: uid %d runs %q", ErrRunAsShared, uid, e.Name())
 		}
 	}
 	return nil
@@ -154,18 +152,66 @@ func dirOwner(dir string) (int, error) {
 	return int(st.Uid), nil
 }
 
-// allowSearch adds search (execute) permission for group and others to dir,
-// and nothing else.
-func allowSearch(dir string) error {
-	info, err := os.Stat(dir)
+// instanceParents creates, or checks, the Manager's own parents of the named
+// instances' directories: <StateDir>/:instances and <RunDir>/:instances. Each
+// is a directory, not a link, owned by the Manager and writable by nobody
+// else (ErrUnsafeInstanceDir), so no instance's user can put a link or a
+// directory of its own in place of another instance's. Each is 0711: QEMU,
+// running as an instance's user, reaches the control socket through it.
+// StateDir and RunDir themselves are created 0700 if missing and are
+// otherwise left as they are.
+func (m *Manager) instanceParents() error {
+	for _, root := range []string{m.cfg.StateDir, m.cfg.RunDir} {
+		if err := os.MkdirAll(root, 0o700); err != nil {
+			return err
+		}
+		parent := filepath.Join(root, instancesDir)
+		err := os.Mkdir(parent, 0o711)
+		if err != nil && !errors.Is(err, fs.ErrExist) {
+			return err
+		}
+		info, err := os.Lstat(parent)
+		if err != nil {
+			return err
+		}
+		st, ok := info.Sys().(*syscall.Stat_t)
+		switch {
+		case !info.IsDir():
+			return fmt.Errorf("%w: %s is not a directory", ErrUnsafeInstanceDir, parent)
+		case !ok || int(st.Uid) != os.Geteuid():
+			return fmt.Errorf("%w: %s is not owned by the Manager", ErrUnsafeInstanceDir, parent)
+		case info.Mode().Perm()&0o022 != 0:
+			return fmt.Errorf("%w: %s is writable by others", ErrUnsafeInstanceDir, parent)
+		}
+		if info.Mode().Perm() != 0o711 {
+			if err := os.Chmod(parent, 0o711); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// privateDir creates dir 0700 if it is missing, and refuses it if it is not
+// a directory (a link put in its place).
+func privateDir(dir string) error {
+	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	info, err := os.Lstat(dir)
 	if err != nil {
 		return err
 	}
-	perm := info.Mode().Perm()
-	if perm&0o011 == 0o011 {
-		return nil
+	if !info.IsDir() {
+		return fmt.Errorf("vtpm: %s: %w", dir, errNotDirectory)
 	}
-	return os.Chmod(dir, perm|0o011)
+	return nil
+}
+
+// openStateDir opens the parked state directory dir for swtpm to inherit,
+// without following a link.
+func openStateDir(dir string) (*os.File, error) {
+	return os.OpenFile(filepath.Clean(dir), os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
 }
 
 // runAsAttr returns the process attributes that run swtpm as cred. Every
