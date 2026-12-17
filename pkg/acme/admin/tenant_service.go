@@ -2093,19 +2093,18 @@ func (s *TenantAwareAdminService) getTenantEABDAO(tenantID string) (qrdbsdk.Gene
 	}
 
 	// Check if storage factory supports tenant-aware operations
+	// The ACME server reads a "<tenant>:" key ID from the tenant's store
+	// only, so a binding written to a shared store is never usable for
+	// new-account: a factory that is not tenant-aware is refused.
 	tenantAwareFactory, ok := s.storageFactory.(storage.TenantAwareFactory)
-	if ok {
-		scopedFactory, err := tenantAwareFactory.ForTenant(tenantID)
-		if err != nil {
-			return nil, err
-		}
-		return scopedFactory.ExternalAccountBindingDAO()
+	if !ok {
+		return nil, caerrors.StorageFailureError("storage factory is not tenant-aware: tenant EAB bindings need a per-tenant store")
 	}
-
-	// Fall back to global EAB DAO. The ACME server reads a "<tenant>:" key
-	// ID from the tenant's store only, so a binding written here is never
-	// usable for new-account; xkmsd runs with a tenant-aware factory.
-	return s.storageFactory.ExternalAccountBindingDAO()
+	scopedFactory, err := tenantAwareFactory.ForTenant(tenantID)
+	if err != nil {
+		return nil, err
+	}
+	return scopedFactory.ExternalAccountBindingDAO()
 }
 
 // generateEABKeyID generates a unique key identifier for an EAB.
