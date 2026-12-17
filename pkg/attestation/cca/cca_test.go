@@ -121,6 +121,8 @@ type tokenParts struct {
 	legacyPlatform  bool
 	noRealmProfile  bool
 	platformProfile string
+	// emptyRealmProfile sets the realm profile claim to an empty string.
+	emptyRealmProfile bool
 	// lifecycle, when set, replaces the secured (0x3000) platform
 	// security lifecycle claim.
 	lifecycle *uint64
@@ -208,6 +210,9 @@ func (p *tokenParts) build(t *testing.T) []byte {
 	}
 	if p.noRealmProfile {
 		delete(realm, claimProfile)
+	}
+	if p.emptyRealmProfile {
+		realm[claimProfile] = ""
 	}
 	platform := map[int]any{
 		claimProfile:                  ProfilePlatform,
