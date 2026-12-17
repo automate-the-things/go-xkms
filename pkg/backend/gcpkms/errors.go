@@ -34,6 +34,17 @@ var (
 	// wrapping, matching every other backend.
 	ErrKeyNotFound = backend.ErrKeyNotFound
 
+	// ErrMetadataStorage is returned when a key's Config.KeyStorage record
+	// cannot be read, or belongs to a tenant other than the caller's
+	// (go-xkms#3322, mirroring awskms.ErrMetadataStorage).
+	ErrMetadataStorage = errors.New("gcpkms: metadata storage failed")
+
+	// ErrUnrecordedKeyImport is returned by ImportKey when a tenant caller
+	// imports into a key name that has no metadata record: a key with no
+	// record is the system tenant's (an operator or out-of-band key), so
+	// only a caller with no tenant may import into it (go-xkms#3322).
+	ErrUnrecordedKeyImport = errors.New("gcpkms: only the system tenant may import into a key with no metadata record")
+
 	// ErrKeyRetrievalFailed is returned when GetCryptoKey (or the local
 	// metadata lookup that precedes it) fails for a reason other than the
 	// key genuinely not existing -- a gRPC transport fault, throttling, or
