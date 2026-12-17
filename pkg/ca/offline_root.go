@@ -488,6 +488,22 @@ func readOfflineRootCertificate(root *Identity) (*x509.Certificate, error) {
 	return cert, nil
 }
 
+// checkStoredOfflineRoot binds the stored hierarchy to the configured
+// root: the root certificate the store holds must certify the key of the
+// certificate the root identity's file holds. Another root under the same
+// name is refused before anything below it is read or created.
+func checkStoredOfflineRoot(root *Identity, stored *x509.Certificate) error {
+	configured, err := readOfflineRootCertificate(root)
+	if err != nil {
+		return err
+	}
+	if !publicKeyEqual(configured.PublicKey, stored.PublicKey) {
+		return &errs.Detail{Err: ErrOfflineRootCertificate, Detail: fmt.Sprintf(
+			"%s: certifies another key than the stored root %q", root.CertificateFile, root.Subject.CommonName)}
+	}
+	return nil
+}
+
 // parseOneCertificate parses one certificate, PEM or DER.
 func parseOneCertificate(data []byte) (*x509.Certificate, error) {
 	if block, _ := pem.Decode(data); block != nil {

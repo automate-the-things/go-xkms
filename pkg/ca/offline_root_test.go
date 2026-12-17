@@ -451,3 +451,30 @@ func TestOfflineRoot_RetryAfterAFailedStore(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{offlineEKCN}, awaitingIssued(t, ca))
 }
+
+// The stored hierarchy belongs to the root whose key signed it: a node
+// configured with another root under the same name is refused on load,
+// before anything below the root is read, keyed or created.
+func TestOfflineRoot_LoadRefusesAnotherRoot(t *testing.T) {
+	ctx := context.Background()
+	f := newOfflineRootFixture(t)
+	_, requests := f.initWaiting(t)
+
+	other := newOfflineRoot(t, offlineRootCN)
+	f.config = offlineRootConfig(other.file)
+	ca := f.newCA(t)
+	err := ca.Load(ctx)
+	require.ErrorIs(t, err, ErrOfflineRootCertificate)
+	assert.NotErrorIs(t, err, ErrAwaitingIssuedCA)
+	_, err = ca.OfflineSigningRequests(ctx)
+	require.Error(t, err, "a refused load leaves nothing to list")
+
+	// The configured root again loads the same waiting hierarchy.
+	f.config = offlineRootConfig(f.root.file)
+	again := f.newCA(t)
+	require.ErrorIs(t, again.Load(ctx), ErrAwaitingIssuedCA)
+	listed := offlineRequests(t, again)
+	for cn, csr := range requests {
+		assert.True(t, csrPublicKey(t, csr).(*ecdsa.PublicKey).Equal(csrPublicKey(t, listed[cn])), cn)
+	}
+}
