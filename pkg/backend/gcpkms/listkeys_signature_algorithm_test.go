@@ -18,6 +18,7 @@ package gcpkms
 import (
 	"context"
 	"crypto/x509"
+	"errors"
 	"testing"
 
 	"cloud.google.com/go/kms/apiv1/kmspb"
@@ -166,5 +167,44 @@ func TestListKeys_SignatureAlgorithmFollowsThePinnedVersion(t *testing.T) {
 	}
 	if want := key.Name + "/cryptoKeyVersions/1"; asked != want {
 		t.Errorf("public key read from %q, want the pinned version %q", asked, want)
+	}
+}
+
+// A signing key whose pinned version cannot be read fails ListKeys: the
+// scheme of a fixed-scheme key is never taken from the primary or the
+// template, nor reported empty.
+func TestListKeys_PinnedVersionUnreadableFails(t *testing.T) {
+	config := &Config{
+		ProjectID:   "test-project",
+		LocationID:  "us-central1",
+		KeyRingID:   "test-keyring",
+		KeyStorage:  storage.New(),
+		CertStorage: storage.New(),
+	}
+	key := &kmspb.CryptoKey{
+		Name:    config.KeyRingName() + "/cryptoKeys/release",
+		Purpose: kmspb.CryptoKey_ASYMMETRIC_SIGN,
+		Primary: &kmspb.CryptoKeyVersion{
+			State:     kmspb.CryptoKeyVersion_ENABLED,
+			Algorithm: kmspb.CryptoKeyVersion_RSA_SIGN_PSS_2048_SHA256,
+		},
+	}
+	readErr := errors.New("permission denied")
+	mockClient := &MockKMSClient{
+		ListCryptoKeysFunc: func(ctx context.Context, req *kmspb.ListCryptoKeysRequest, opts ...interface{}) ([]*kmspb.CryptoKey, error) {
+			return []*kmspb.CryptoKey{key}, nil
+		},
+		GetPublicKeyFunc: func(ctx context.Context, req *kmspb.GetPublicKeyRequest, opts ...interface{}) (*kmspb.PublicKey, error) {
+			return nil, readErr
+		},
+	}
+	b, err := NewBackendWithClient(config, mockClient)
+	if err != nil {
+		t.Fatalf("NewBackendWithClient() error = %v", err)
+	}
+
+	listed, err := b.ListKeys(context.Background())
+	if !errors.Is(err, readErr) {
+		t.Fatalf("ListKeys() = %d keys, error %v; want the public key read error", len(listed), err)
 	}
 }
