@@ -35,8 +35,8 @@ These are the only two Go modules (`go.mod`, `sdk/go/go.mod`).
 |---|---|---|---|
 | gRPC services, package `xkms.v1` (`KeystoreService` and the other services in the file) | `v1` | `pkg/api/grpc/proto/xkmsv1/xkms.proto` | protobuf breaking-change check `internal/publicsurface/proto_surface_test.go` against `internal/publicsurface/testdata/proto-xkms.v1.golden` |
 | gRPC service `trustedca.admin.v1.AdminService` | `v1` | `api/proto/admin.proto` | same check, `internal/publicsurface/testdata/proto-trustedca.admin.v1.golden` |
-| REST routes | unversioned paths, platform version | `pkg/api/rest/` (route registration) | REST route golden `pkg/api/rest/route_surface_golden_test.go`, `pkg/api/rest/testdata/rest-routes.golden`, beside the authorization goldens `pkg/api/rest/authz_golden_test.go` |
-| ACME admin OpenAPI document | platform version | `pkg/acme/api/swagger/openapi` | `pkg/acme/api/server/openapi_admin_spec_test.go` |
+| REST routes | path-versioned: `/api/v1/...` (the key, certificate, tenant and admin API), `/xkms/v1/ssh/...` (the XKMS SSH routes, among them `/xkms/v1/ssh/keys`), `/v1/ca/bootstrap`; unversioned only the health probes `/health`, `/health/live`, `/health/ready`, `/health/startup` | `pkg/api/rest/` (route registration) | REST route golden `pkg/api/rest/route_surface_golden_test.go`, `pkg/api/rest/testdata/rest-routes.golden`, beside the authorization goldens `pkg/api/rest/authz_golden_test.go` |
+| ACME admin OpenAPI document | API version `1.0.0` (`info.version` of `admin-api.yaml`), OpenAPI 3.1.0 | `pkg/acme/api/swagger/openapi/admin-api.yaml` | `pkg/acme/api/server/openapi_admin_spec_test.go` |
 
 ### Stored formats
 
