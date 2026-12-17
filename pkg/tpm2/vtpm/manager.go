@@ -485,6 +485,31 @@ type process struct {
 	recordErr error // the failure to record the generation after the exit
 }
 
+
+// childEnvAllowlist names the only variables of the Manager's environment a
+// vTPM process receives. A daemon may hold credentials in its environment
+// (a DNS provider's API keys, a cloud SDK's secrets), and a named instance
+// runs as its own user: copying the whole environment would hand those
+// credentials across that boundary. swtpm reads no variable to run in
+// either control mode (its options, state key and sockets all come from its
+// arguments and inherited descriptors), so the list keeps only PATH, for
+// any helper the binary or its libraries look up, and TZ, so the
+// timestamps in swtpm's log match the daemon's.
+var childEnvAllowlist = []string{"PATH", "TZ"}
+
+// childEnv returns the environment of a vTPM process: the allowlisted
+// variables the Manager has set, and nothing else. It is never nil, so
+// exec.Cmd does not fall back to copying the Manager's environment.
+func childEnv() []string {
+	env := make([]string, 0, len(childEnvAllowlist))
+	for _, name := range childEnvAllowlist {
+		if v, ok := os.LookupEnv(name); ok {
+			env = append(env, name+"="+v)
+		}
+	}
+	return env
+}
+
 // spawn starts one swtpm process for inst. It does not wait for the
 // process's command socket to accept connections and does not mark inst
 // running: the swtpm binary takes some time after the process starts to
@@ -526,6 +551,7 @@ func (m *Manager) spawn(inst *instance) (*process, error) {
 	// resolveBinary in NewManager, to a regular, executable file; this is
 	// not a re-search of a tainted PATH value at every Start.
 	cmd := exec.Command(m.cfg.Binary, inst.args()...)
+	cmd.Env = childEnv()
 	cmd.ExtraFiles = []*os.File{keyRead}
 	cmd.SysProcAttr = runAsAttr(inst.runAs)
 

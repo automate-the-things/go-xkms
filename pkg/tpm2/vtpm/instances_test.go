@@ -668,6 +668,31 @@ func TestManager_CloseStopsNamedInstances(t *testing.T) {
 	assert.True(t, ok, "Close records the final generation")
 }
 
+
+// TestManager_InstancesStartWithoutTheManagersEnvironment proves a vTPM
+// process, named or tenant, does not inherit the Manager's environment: a
+// credential the daemon holds in a variable must not cross into a process
+// that runs as the instance's own user.
+func TestManager_InstancesStartWithoutTheManagersEnvironment(t *testing.T) {
+	const sentinel = "XKMS_VTPM_TEST_SENTINEL_SECRET"
+	t.Setenv(sentinel, "manager-only-credential")
+	m, _ := newStateManager(t, &fixedKeys{keys: map[string][]byte{InstanceID("a"): key(1), "acme": key(2)}})
+	require.NoError(t, startNamed(t, m, "a"))
+	require.NoError(t, m.Start(context.Background(), "acme"))
+	for name, pid := range map[string]int{"named": m.InstanceStatus("a").PID, "tenant": m.Status("acme").PID} {
+		environ, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid))
+		require.NoError(t, err, name)
+		for _, kv := range strings.Split(strings.TrimRight(string(environ), "\x00"), "\x00") {
+			if kv == "" {
+				continue
+			}
+			key, _, _ := strings.Cut(kv, "=")
+			assert.NotEqual(t, sentinel, key, "the %s instance inherits the Manager's environment", name)
+			assert.Contains(t, childEnvAllowlist, key, "the %s instance carries %q, which is not on the allowlist", name, key)
+		}
+	}
+}
+
 // blockingGenerations is a generationStore whose Save waits for release.
 type blockingGenerations struct {
 	fileGenerations
