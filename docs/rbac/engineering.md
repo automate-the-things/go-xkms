@@ -189,6 +189,7 @@ the resources below, verbatim from the constants.
 `tenant_barrier`, `tenants`, `trust`.
 
 **Resource constants go-qrdb's registry does not name:**
+`acme_device_configurations`, `acme_endorsements`,
 `attestation_endorsements`, `attestation_reference_values`,
 `attestation_signing_keys`, `attestation_verifier`, `barrier`, `bootstrap`,
 `oidc_credentials`, `peer_attestation`, `tpm_policy`, `trust_roots`.
