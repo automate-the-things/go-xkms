@@ -553,10 +553,7 @@ func checkRevocationStatus(cfg *Config, printer *Printer) {
 // Offline root (SPEC row ca-continuity): a CA whose root key never reaches
 // the node lists the signing requests of the root's children and imports
 // the certificates the offline root signs for them.
-var (
-	caRequestsDir string
-	caImportFile  string
-)
+var caImportFile string
 
 var caRequestsCmd = &cobra.Command{
 	Use:   "requests",
@@ -567,7 +564,7 @@ then bring the certificate back with 'xkmsctl ca import'.
 
 Example:
   xkmsctl ca requests
-  xkmsctl ca requests --output-dir ./requests`,
+  xkmsctl ca requests --output json`,
 	Run: func(cmd *cobra.Command, args []string) {
 		cfg := getConfig()
 		printer := NewPrinter(cfg.OutputFormat, os.Stdout)
@@ -590,8 +587,8 @@ Example:
 	},
 }
 
-// listOfflineSigningRequests prints, or writes to caRequestsDir, the
-// signing requests of the identities waiting for the offline root.
+// listOfflineSigningRequests prints the signing requests of the identities
+// waiting for the offline root.
 func listOfflineSigningRequests(cfg *Config, printer *Printer) {
 	cl, err := cfg.CreateClient()
 	if err != nil {
@@ -614,18 +611,6 @@ func listOfflineSigningRequests(cfg *Config, printer *Printer) {
 		return
 	}
 
-	written := make(map[string]string, len(resp.Requests))
-	if caRequestsDir != "" {
-		for _, req := range resp.Requests {
-			path := filepath.Join(caRequestsDir, csrFileName(req.CommonName))
-			if err := os.WriteFile(path, req.CSRPEM, 0o600); err != nil {
-				handleError(&WrappedError{Sentinel: ErrWriteSigningRequestFailed, Err: err})
-				return
-			}
-			written[req.CommonName] = path
-		}
-	}
-
 	if cfg.OutputFormat == "json" {
 		if err := printer.PrintJSON(resp); err != nil {
 			handleError(err)
@@ -637,31 +622,8 @@ func listOfflineSigningRequests(cfg *Config, printer *Printer) {
 		return
 	}
 	for _, req := range resp.Requests {
-		if path, ok := written[req.CommonName]; ok {
-			fmt.Printf("%s: signing request written to %s\n", req.CommonName, path)
-			continue
-		}
 		fmt.Printf("# %s\n%s", req.CommonName, req.CSRPEM)
 	}
-}
-
-// csrFileName names the file of one identity's signing request: the common
-// name with every character outside [A-Za-z0-9._-] replaced, so it stays
-// inside the output directory.
-func csrFileName(commonName string) string {
-	name := []byte(commonName)
-	for i, c := range name {
-		switch {
-		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '-', c == '_':
-		case c == '.' && i > 0:
-		default:
-			name[i] = '_'
-		}
-	}
-	if len(name) == 0 {
-		return "_.csr"
-	}
-	return string(name) + ".csr"
 }
 
 // importIssuedCA imports the certificate in caImportFile and says which
@@ -765,7 +727,6 @@ func init() {
 	caCmd.AddCommand(caStatusCmd)
 
 	// ca requests / ca import (offline root, SPEC row ca-continuity)
-	caRequestsCmd.Flags().StringVar(&caRequestsDir, "output-dir", "", "directory to write one <common-name>.csr file per waiting identity")
 	caImportCmd.Flags().StringVar(&caImportFile, "cert", "", "path to the CA certificate the offline root signed, PEM or DER (required)")
 	markFlagRequired(caImportCmd, "cert")
 	caCmd.AddCommand(caRequestsCmd)
