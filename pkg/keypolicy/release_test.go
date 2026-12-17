@@ -59,6 +59,35 @@ func TestReleaseConditionRoundTripsThroughStore(t *testing.T) {
 }
 
 
+// The root class fields are stored with the condition: an explicit
+// hardware-rooted minimum, and a virtual minimum with its boundaries, read
+// back as written, so a reload never lowers the effective minimum.
+func TestReleaseCondition_RootClassFieldsRoundTripThroughStore(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newTestStore(t)
+
+	hardware := validCondition()
+	hardware.MinRootClass = claims.RootHardwareRooted
+	virtual := validCondition()
+	virtual.MinRootClass = claims.RootVirtual
+	virtual.VTPMBoundaries = []string{claims.BoundaryInGuestSVSM, "paravisor:openhcl"}
+
+	for keyID, cond := range map[string]*ReleaseCondition{"hw": hardware, "vtpm": virtual} {
+		rec := Implicit(keyID, "software")
+		rec.Policy = &Policy{Version: 1, Release: cond}
+		require.NoError(t, s.Put(ctx, "acme", rec), keyID)
+
+		got, found, err := s.Load(ctx, "acme", "software", keyID)
+		require.NoError(t, err)
+		require.True(t, found)
+		require.NotNil(t, got.Policy)
+		require.NotNil(t, got.Policy.Release)
+		assert.Equal(t, cond.MinRootClass, got.Policy.Release.MinRootClass, keyID)
+		assert.Equal(t, cond.VTPMBoundaries, got.Policy.Release.VTPMBoundaries, keyID)
+		assert.Equal(t, cond.EffectiveMinRootClass(), got.Policy.Release.EffectiveMinRootClass(), keyID)
+	}
+}
+
 // A policy write refuses a release condition the release path would refuse,
 // so a stored policy never leaves its key unavailable; a refused
 // replacement leaves the stored record as it was.
