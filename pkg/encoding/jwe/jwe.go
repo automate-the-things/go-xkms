@@ -231,6 +231,10 @@ func (e *Encrypter) Encrypt(plaintext []byte) (string, error) {
 		return "", &errs.Message{Msg: "plaintext cannot be nil"}
 	}
 
+	if pub, ok := e.recipientKey.(*ecdsa.PublicKey); ok && isECDHESGCM(e.keyAlg, e.contentAlg) {
+		return encryptECDHES(pub, e.keyAlg, e.contentAlg, nil, plaintext)
+	}
+
 	// Encrypt using go-jose
 	jwe, err := e.encrypter.Encrypt(plaintext)
 	if err != nil {
@@ -268,6 +272,18 @@ func (e *Encrypter) EncryptWithHeader(plaintext []byte, header map[string]interf
 	}
 	if len(header) == 0 {
 		return e.Encrypt(plaintext)
+	}
+
+	if pub, ok := e.recipientKey.(*ecdsa.PublicKey); ok && isECDHESGCM(e.keyAlg, e.contentAlg) {
+		// Same header handling as the go-jose path: kid only as a string.
+		extra := make(map[string]interface{}, len(header))
+		for k, v := range header {
+			if _, isString := v.(string); k == "kid" && !isString {
+				continue
+			}
+			extra[k] = v
+		}
+		return encryptECDHES(pub, e.keyAlg, e.contentAlg, extra, plaintext)
 	}
 
 	// Build extra headers map
@@ -367,6 +383,17 @@ func (d *Decrypter) Decrypt(jweString string, privateKey interface{}) ([]byte, e
 	}
 	if privateKey == nil {
 		return nil, &errs.Message{Msg: "private key cannot be nil"}
+	}
+
+	// ECDH-ES with AES-GCM content decrypts without go-jose (see ecdhes.go).
+	if parts, header, ok := parseECDHESGCM(jweString); ok {
+		var key interface{} = privateKey
+		if wrapper, isWrapper := privateKey.(interface{ GetPrivateKey() *ecdsa.PrivateKey }); isWrapper {
+			key = wrapper.GetPrivateKey()
+		}
+		if priv, isECDSA := key.(*ecdsa.PrivateKey); isECDSA && priv != nil {
+			return decryptECDHES(parts, header, priv)
+		}
 	}
 
 	// Parse the compact JWE with all supported algorithms
