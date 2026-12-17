@@ -367,6 +367,15 @@ type CA struct {
 	// Using atomic for lock-free read of initialized state
 	initialized atomic.Bool
 
+	// awaiting is true while a CA under an offline root waits for a
+	// certificate the offline root signs (see offline_root.go); every
+	// operation that needs a working CA then reports ErrAwaitingIssuedCA.
+	awaiting atomic.Bool
+
+	// pendingIssued lists, in configuration order, the children of an
+	// offline root still waiting for their certificate. Guarded by mu.
+	pendingIssued []string
+
 	// Mutex for write operations that modify CA state
 	mu sync.RWMutex
 }
@@ -716,7 +725,9 @@ func NewFromMultiIdentityConfig(mp *MultiIdentityParams) (TrustedCA, error) {
 	// intermediate would make the intermediate the CA's only identity and
 	// compare the pin against its key, so a pinned hierarchy is kept whole
 	// (go-xkms#3061).
-	if mp.Config.ExpectedRootSPKI != "" && !issuingIdentity.IsRoot {
+	// An offline root's hierarchy is kept whole too: its children are
+	// awaited from the root (go-xkms#3061).
+	if (mp.Config.ExpectedRootSPKI != "" || mp.Config.RootIdentity().IsOfflineRoot()) && !issuingIdentity.IsRoot {
 		return NewHierarchicalCA(mp)
 	}
 
@@ -897,6 +908,12 @@ func (ca *CA) Init(ctx context.Context) error {
 
 	if ca.initialized.Load() {
 		return ErrAlreadyInitialized
+	}
+
+	// An offline root's key is not on this node: Init stores its
+	// certificate and waits for the children it signs (go-xkms#3061).
+	if ca.config.RootIdentity().IsOfflineRoot() {
+		return ca.initOfflineRoot(ctx)
 	}
 
 	// Init creates a new CA in an empty store only. Any stored part of this
@@ -1124,6 +1141,12 @@ func (ca *CA) Load(ctx context.Context) error {
 	// From here on the root certificate is stored: every missing part is a
 	// partly stored CA (ErrCAIncomplete), never ErrCertificateNotFound.
 
+	// An offline root has no signer here: the children it signed are
+	// loaded, or still awaited (ErrAwaitingIssuedCA), go-xkms#3061.
+	if rootIdentity.IsOfflineRoot() {
+		return ca.resumeOfflineHierarchy(ctx)
+	}
+
 	// Verify root key exists. getCAKeyAttributes (not the bare
 	// identity.ToKeyAttributes) so a root identity whose KeyConfig leaves
 	// key-type unset resolves to the same KeyTypeCA default Init used when it
@@ -1277,7 +1300,7 @@ func (ca *CA) Public() crypto.PublicKey {
 // Thread-safe: Yes
 func (ca *CA) Sign(randReader io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
 	if !ca.initialized.Load() {
-		return nil, ErrNotInitialized
+		return nil, ca.notReady()
 	}
 
 	signer, err := ca.getSigner(context.Background())
@@ -1365,7 +1388,7 @@ func (ca *CA) Identity() string {
 // Thread-safe: Yes
 func (ca *CA) CACertificate() (*x509.Certificate, error) {
 	if !ca.initialized.Load() {
-		return nil, ErrNotInitialized
+		return nil, ca.notReady()
 	}
 
 	ca.mu.RLock()
@@ -1392,7 +1415,7 @@ func (ca *CA) CACertificate() (*x509.Certificate, error) {
 // Thread-safe: Yes
 func (ca *CA) CABundle() ([]byte, error) {
 	if !ca.initialized.Load() {
-		return nil, ErrNotInitialized
+		return nil, ca.notReady()
 	}
 
 	ca.mu.RLock()
@@ -2331,7 +2354,7 @@ func (ca *CA) SignCSR(ctx context.Context, csrPEM []byte, opts *SignOptions) (*x
 // implementer of CA certificate creation in this project.
 func (ca *CA) signCSR(ctx context.Context, csrPEM []byte, opts *SignOptions, request *CertificateRequest) (*x509.Certificate, error) {
 	if !ca.initialized.Load() {
-		return nil, ErrNotInitialized
+		return nil, ca.notReady()
 	}
 
 	// Parse the CSR
@@ -2851,7 +2874,7 @@ func (ca *CA) IssueCertificate(ctx context.Context, request *CertificateRequest)
 // Thread-safe: Yes
 func (ca *CA) IssueCertificateWithProfile(ctx context.Context, request *CertificateRequest, profile string) (*IssuedCertificate, error) {
 	if !ca.initialized.Load() {
-		return nil, ErrNotInitialized
+		return nil, ca.notReady()
 	}
 	if err := refuseAKProfile(profile); err != nil {
 		return nil, err
@@ -2941,7 +2964,7 @@ func (ca *CA) IssueCertificateWithProfile(ctx context.Context, request *Certific
 // the issuance the same way.
 func (ca *CA) IssueCertificateForKey(ctx context.Context, request *CertificateRequest, publicKey crypto.PublicKey) (*IssuedCertificate, error) {
 	if !ca.initialized.Load() {
-		return nil, ErrNotInitialized
+		return nil, ca.notReady()
 	}
 	if publicKey == nil {
 		return nil, ErrPublicKeyRequired
@@ -3015,7 +3038,7 @@ func (ca *CA) IssueCertificateForKey(ctx context.Context, request *CertificateRe
 // Thread-safe: Yes
 func (ca *CA) Verify(cert *x509.Certificate, xsigner ...crypto.Signer) ([][]*x509.Certificate, error) {
 	if !ca.initialized.Load() {
-		return nil, ErrNotInitialized
+		return nil, ca.notReady()
 	}
 
 	if cert == nil {
@@ -3100,7 +3123,7 @@ func (ca *CA) Verify(cert *x509.Certificate, xsigner ...crypto.Signer) ([][]*x50
 // Thread-safe: Yes
 func (ca *CA) Revoke(ctx context.Context, serial *big.Int, reason int) error {
 	if !ca.initialized.Load() {
-		return ErrNotInitialized
+		return ca.notReady()
 	}
 
 	// recordRevocation performs the serial-nil guard, the already-revoked
@@ -3127,7 +3150,7 @@ func (ca *CA) Revoke(ctx context.Context, serial *big.Int, reason int) error {
 // Thread-safe: Yes
 func (ca *CA) GenerateCRL(ctx context.Context) ([]byte, error) {
 	if !ca.initialized.Load() {
-		return nil, ErrNotInitialized
+		return nil, ca.notReady()
 	}
 	return ca.generateAndPersistCRL(ctx)
 }
@@ -3148,7 +3171,7 @@ func (ca *CA) GenerateCRL(ctx context.Context) ([]byte, error) {
 // Thread-safe: Yes
 func (ca *CA) IsRevoked(serial *big.Int) (bool, error) {
 	if !ca.initialized.Load() {
-		return false, ErrNotInitialized
+		return false, ca.notReady()
 	}
 
 	if serial == nil {
