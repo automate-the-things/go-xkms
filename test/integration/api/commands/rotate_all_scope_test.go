@@ -5,40 +5,30 @@ import (
 	"testing"
 )
 
-// TestKeyRotateAll_ScopedToDisposableTenant: "key rotate-all" advances every
-// key of a tenant, so the matrix must never run it against the caller's own
-// (system) tenant on a shared endpoint. It names the disposable tenant that
-// tenant-create made earlier in the same pass, and runs before tenant-delete
-// removes it.
-func TestKeyRotateAll_ScopedToDisposableTenant(t *testing.T) {
+// TestKeyRotateAll_NeverRunsOnSharedTenant: "key rotate-all" advances every
+// key of the caller's own tenant and takes no --tenant flag, so the matrix
+// must never run it as the fixture's system principal. Until the fixture can
+// sign in as a principal of a disposable tenant, the cell is a named skip on
+// every transport, and it passes no flag the CLI does not accept.
+func TestKeyRotateAll_NeverRunsOnSharedTenant(t *testing.T) {
 	all := AllCommands()
-	idx := func(name string) int {
-		return slices.IndexFunc(all, func(d CommandDefinition) bool { return d.Name == name })
+	i := slices.IndexFunc(all, func(d CommandDefinition) bool { return d.Name == "key-rotate-all" })
+	if i < 0 {
+		t.Fatal("no key-rotate-all definition")
 	}
-	rotate, create, del := idx("key-rotate-all"), idx("tenant-create"), idx("tenant-delete")
-	if rotate < 0 || create < 0 || del < 0 {
-		t.Fatalf("missing definitions: key-rotate-all=%d tenant-create=%d tenant-delete=%d", rotate, create, del)
-	}
-	tenantID := ""
-	for _, a := range all[create].RequiredArgs {
-		if a.Flag == "id" {
-			tenantID = a.Value
+	def := all[i]
+	for _, a := range append(slices.Clone(def.RequiredArgs), def.OptionalArgs...) {
+		if a.Flag == "tenant" {
+			t.Errorf("key-rotate-all passes --tenant, which xkmsctl key rotate-all does not accept")
 		}
 	}
-	def := all[rotate]
-	scoped := false
-	for _, a := range def.RequiredArgs {
-		if a.Flag == "tenant" && a.Value != "" && a.Value == tenantID {
-			scoped = true
+	for _, p := range append(slices.Clone(serverCellTransports), ProtocolEmbedded) {
+		r, skip := MatrixSkipReason(def, p, nil)
+		if !skip || r == "" {
+			t.Errorf("(key, %s) key-rotate-all runs on the shared tenant", p)
 		}
-	}
-	if !scoped {
-		t.Errorf("key-rotate-all args %+v do not name the disposable tenant %q", def.RequiredArgs, tenantID)
-	}
-	if !slices.Contains(def.SetupSteps, "tenant-create") {
-		t.Errorf("key-rotate-all setup %v does not create its tenant", def.SetupSteps)
-	}
-	if create >= rotate || rotate >= del {
-		t.Errorf("order tenant-create=%d key-rotate-all=%d tenant-delete=%d; rotate must run between them", create, rotate, del)
+		if p != ProtocolEmbedded && r != ReasonRotateAllNeedsTenantPrincipal {
+			t.Errorf("(key, %s) key-rotate-all skip reason %q, want %q", p, r, ReasonRotateAllNeedsTenantPrincipal)
+		}
 	}
 }
