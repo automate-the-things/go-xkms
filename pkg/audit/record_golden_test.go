@@ -235,7 +235,6 @@ func TestAuditRecordGolden_FileLoggerReopensTheCommittedTrail(t *testing.T) {
 	}
 }
 
-
 // TestAuditRecordGolden_FileLoggerRefusesABrokenHistoricalLink copies the
 // committed trail, changes only the second record's prev_hash, and requires
 // the file logger to refuse the trail on reopen or on chain verification, so
