@@ -80,3 +80,45 @@ func TestFormats_ComeFromTheRegistry(t *testing.T) {
 	require.True(t, errors.As(err, &unknown))
 	assert.Equal(t, format.Name("apple"), unknown.Name)
 }
+
+
+// A registered format with no CSR binding is not an authorization at the
+// challenge: Verify says the key cannot be bound rather than answering valid.
+func TestVerify_FormatWithoutBindingIsRefused(t *testing.T) {
+	const name = "test-format"
+	reg, err := format.NewRegistry(format.Entry{
+		Name:  name,
+		Class: "test",
+		Verifier: format.VerifierFunc(func(context.Context, format.Evidence) (*format.Result, error) {
+			return &format.Result{Device: "device", Detail: &VerifiedAttestation{}}, nil
+		}),
+	})
+	require.NoError(t, err)
+	obj := &AttestationObject{Format: name, AttStatement: AttestationStatement{X5c: []interface{}{[]byte("leaf")}}}
+	err = Verify(context.Background(), &formatsVerifier{formats: reg}, attestationPayload(t, obj), "keyauth")
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrKeyBindingUnavailable)
+	assert.Contains(t, err.Error(), name)
+}
+
+// A format verifier that returns neither a result nor an error is refused by
+// name, not read through.
+func TestVerifyAttestation_FormatWithNoResultIsRefused(t *testing.T) {
+	const name = "test-format"
+	reg, err := format.NewRegistry(format.Entry{
+		Name:  name,
+		Class: "test",
+		Verifier: format.VerifierFunc(func(context.Context, format.Evidence) (*format.Result, error) {
+			return nil, nil
+		}),
+	})
+	require.NoError(t, err)
+	obj := &AttestationObject{Format: name, AttStatement: AttestationStatement{X5c: []interface{}{[]byte("leaf")}}}
+	var verifyErr error
+	require.NotPanics(t, func() {
+		_, verifyErr = VerifyAttestation(context.Background(), &formatsVerifier{formats: reg}, attestationPayload(t, obj), "keyauth")
+	})
+	require.Error(t, verifyErr)
+	assert.ErrorIs(t, verifyErr, ErrInvalidAttestationFormat)
+	assert.Contains(t, verifyErr.Error(), name)
+}
