@@ -1353,6 +1353,18 @@ func tenantLoginCAKeyAttrs(ctx context.Context, base xkms.Backend, tenantID stri
 			if found.TenantID == "" {
 				found.TenantID = tenantID
 			}
+			// A key another pass is storing right now can be listed before
+			// it is whole: the PKCS#8 provider stores the key, then the
+			// record that carries its tenant, and a listing between the two
+			// parses the tenant from the identifier as a partition. Those
+			// attributes name no key (#3290). Such an entry is resolved by
+			// the exact lookup below, which reads the stored key itself.
+			if _, err := xkms.NewTenantScopedBackend(base, tenantID).Signer(ctx, &found); err != nil {
+				if errors.Is(err, backend.ErrKeyNotFound) || errors.Is(err, xkms.ErrKeyNotFound) {
+					continue
+				}
+				return nil, fmt.Errorf("tenant login CA key factory: look up key of tenant %q: %w", tenantID, err)
+			}
 			return &found, nil
 		}
 	}
