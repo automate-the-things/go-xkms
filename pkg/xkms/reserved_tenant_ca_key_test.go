@@ -56,6 +56,28 @@ func TestTenantCAKey_RefusedToUserAddressableOperations(t *testing.T) {
 			err = svc.DeleteKey(ctx, "software", caKey)
 			assert.ErrorContains(t, err, "reserved for internal use", "delete")
 
+			_, err = svc.Decrypt(ctx, &transport.DecryptRequest{Backend: "software", KeyID: caKey, Ciphertext: []byte("ct")})
+			assert.ErrorContains(t, err, "reserved for internal use", "decrypt")
+
+			_, err = svc.ExportKeyMaterial(ctx, &transport.ExportKeyMaterialRequest{Backend: "software", KeyID: caKey})
+			assert.ErrorContains(t, err, "reserved for internal use", "export")
+
+			_, err = svc.WrapKeyByID(ctx, &transport.WrapKeyByIDRequest{
+				WrappingKeyID: caKey, WrappingKeyBackend: "software", TargetKeyMaterial: []byte("0123456789abcdef"), Algorithm: "RSAES_OAEP_SHA_256",
+			})
+			assert.ErrorContains(t, err, "reserved for internal use", "wrap under the CA key")
+
+			err = svc.DeleteCertificate(ctx, "software", caKey)
+			assert.ErrorContains(t, err, "reserved for internal use", "certificate delete")
+
+			err = svc.SaveCertificateChain(ctx, &transport.SaveCertificateChainRequest{Backend: "software", KeyID: caKey, ChainPEM: []string{certPEM}, TenantID: tenant})
+			assert.ErrorContains(t, err, "reserved for internal use", "certificate chain replacement")
+
+			_, err = svc.ImportKey(identityCtx("globex", role), &transport.ImportKeyRequest{
+				Backend: "software", KeyID: "tenant-ca-globex-root", KeyType: "ecdsa", Curve: "P-256", WrappedKeyMaterial: []byte("wrapped"), Algorithm: "RSAES_OAEP_SHA_256",
+			})
+			assert.ErrorContains(t, err, "reserved for internal use", "a caller may not import under the name")
+
 			_, err = svc.GenerateKey(identityCtx("globex", role), &transport.GenerateKeyRequest{
 				Backend: "software", KeyID: "tenant-ca-globex-root", KeyType: "signing", Algorithm: "ecdsa",
 			})
