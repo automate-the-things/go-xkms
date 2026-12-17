@@ -20,6 +20,7 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -93,12 +94,70 @@ func TestCompatibilityDoc_RESTRoutePrefixes(t *testing.T) {
 	if len(prefixes) == 0 {
 		t.Fatal("the route golden holds no routes")
 	}
+	spans := restRowCodeSpans(t, doc)
 	names := make([]string, 0, len(prefixes))
 	for p := range prefixes {
-		names = append(names, "`"+p)
+		names = append(names, p)
 	}
 	sort.Strings(names)
-	requireDocSays(t, doc, names...)
+	for _, p := range names {
+		if !spanNamesPrefix(spans, p) {
+			t.Errorf("the REST routes row of %s names no code span %q or %q", compatibilityDoc, p, p+"/...")
+		}
+	}
+}
+
+// codeSpan matches one inline code span of a Markdown line.
+var codeSpan = regexp.MustCompile("`([^`]+)`")
+
+// restRowCodeSpans returns the code spans of the inventory's REST routes row.
+func restRowCodeSpans(t *testing.T, doc string) []string {
+	t.Helper()
+	for _, line := range strings.Split(doc, "\n") {
+		if !strings.HasPrefix(line, "| REST routes |") {
+			continue
+		}
+		var spans []string
+		for _, m := range codeSpan.FindAllStringSubmatch(line, -1) {
+			spans = append(spans, m[1])
+		}
+		return spans
+	}
+	t.Fatalf("%s has no REST routes row", compatibilityDoc)
+	return nil
+}
+
+// spanNamesPrefix reports whether a code span is the route prefix itself or
+// a path under it: the prefix followed by a "/" segment boundary, so
+// "/api/v10/..." does not name "/api/v1".
+func spanNamesPrefix(spans []string, prefix string) bool {
+	for _, s := range spans {
+		if s == prefix || strings.HasPrefix(s, prefix+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// TestCompatibilityDoc_SpanNamesPrefixAtSegmentBoundary holds the REST check
+// to whole path segments.
+func TestCompatibilityDoc_SpanNamesPrefixAtSegmentBoundary(t *testing.T) {
+	cases := []struct {
+		spans  []string
+		prefix string
+		want   bool
+	}{
+		{[]string{"/api/v1/..."}, "/api/v1", true},
+		{[]string{"/health/live"}, "/health/live", true},
+		{[]string{"/api/v10/..."}, "/api/v1", false},
+		{[]string{"/api/v1x"}, "/api/v1", false},
+		{[]string{"x/api/v1/..."}, "/api/v1", false},
+	}
+	for _, c := range cases {
+		if got := spanNamesPrefix(c.spans, c.prefix); got != c.want {
+			t.Errorf("spanNamesPrefix(%q, %q) = %v, want %v", c.spans, c.prefix, got, c.want)
+		}
+	}
 }
 
 // TestCompatibilityDoc_GoAPIGuard holds the Go API entry to what
@@ -125,7 +184,12 @@ func TestCompatibilityDoc_GoAPIGuard(t *testing.T) {
 		"patch-growth check",
 		"a **removed** exported name (`-` lines) passes the gate",
 		"`exportsurface` records names only",
+		"struct fields and interface methods among them",
+		"a changed type, function signature or field type passes",
 		"**Gap:** there is no Go API breaking-change guard yet")
+	if strings.Contains(doc, "signatures, so a changed function signature, struct field or method set\n  passes") {
+		t.Error("the doc says a changed struct field or method set passes, though exportsurface records field and method names")
+	}
 }
 
 // constInSource returns the literal value of the package-level constant name
@@ -196,6 +260,60 @@ func TestCompatibilityDoc_VMEvidenceVersions(t *testing.T) {
 		"| Arm CCA attestation token |",
 		"| NVIDIA GPU attestation report |",
 		"platform version (no format version of their own)")
+}
+
+// TestCompatibilityDoc_EvidenceReaderVersions holds the DICE, CCA and GPU
+// evidence entries to the versions their readers enforce: the DICE claims
+// set versions, the CCA token profiles and the SPDM version of the GPU
+// report. None of them is versioned by the platform.
+func TestCompatibilityDoc_EvidenceReaderVersions(t *testing.T) {
+	doc := readCompatibilityDoc(t)
+	v1 := constInSource(t, "../../pkg/attestation/dice/eat_profile.go", "ProfileVersion1")
+	v2 := constInSource(t, "../../pkg/attestation/dice/eat_profile.go", "ProfileVersion2")
+	platform := constInSource(t, "../../pkg/attestation/cca/cca.go", "ProfilePlatform")
+	realm := constInSource(t, "../../pkg/attestation/cca/cca.go", "ProfileRealm")
+	legacy := constInSource(t, "../../pkg/attestation/cca/cca.go", "profilePlatformLegacy")
+	spdm := constInSource(t, "../../pkg/attestation/gpu/verify.go", "spdmVersion11")
+	if spdm != "0x11" {
+		t.Fatalf("the GPU reader enforces SPDM version %s, not 1.1: update the NVIDIA row of %s and this test", spdm, compatibilityDoc)
+	}
+	requireDocSays(t, doc,
+		"| DICE alias claims set | claims set versions `"+v1+"` and `"+v2+"`",
+		"| Arm CCA attestation token | platform profile `"+platform+"` with realm profile `"+realm+"`",
+		"`"+legacy+"`",
+		"`AllowLegacyProfile`",
+		"| NVIDIA GPU attestation report | SPDM version `1.1`",
+		"`TestVerifyRefusesMalformedReport`")
+	for _, stale := range []string{
+		"| Arm CCA attestation token | platform version",
+		"| NVIDIA GPU attestation report | platform version",
+		"(TPM quote and event log, DICE,",
+	} {
+		if strings.Contains(doc, stale) {
+			t.Errorf("%s still says %q: the reader enforces a version of its own", compatibilityDoc, stale)
+		}
+	}
+}
+
+// TestCompatibilityDoc_CommittedEvidence holds the inventory's list of
+// committed evidence payloads to the files the tests read.
+func TestCompatibilityDoc_CommittedEvidence(t *testing.T) {
+	doc := readCompatibilityDoc(t)
+	for _, f := range []string{
+		"pkg/attestation/cca/testdata/tf-rmm-cca-token.cbor",
+		"pkg/attestation/gpu/testdata/nvidia-h100-report.hex",
+		"test/integration/tpm2/testdata/real_eventlog.bin",
+		"test/integration/virtual-tpm-appraisal/testdata/recorded.json",
+	} {
+		if _, err := os.Stat("../../" + f); err != nil {
+			t.Fatalf("committed evidence is missing: %v", err)
+		}
+		requireDocSays(t, doc, "`"+f+"`")
+	}
+	requireDocSays(t, doc, "`TestIntegration_RealEventLog`")
+	if strings.Contains(doc, "are the only committed\n  evidence payloads") {
+		t.Error("the doc calls the CCA token and GPU report the only committed evidence payloads")
+	}
 }
 
 // TestCompatibilityDoc_ProtobufGuardScope holds the attestation entries to
