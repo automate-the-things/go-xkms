@@ -138,7 +138,7 @@ func signToken(t *testing.T, svc *tokensigner.Service, payload string) string {
 // publishes under the token's key identifier, and returns that identifier.
 func verifyWithFetchedKeys(t *testing.T, svc *tokensigner.Service, token, payload string) string {
 	t.Helper()
-	jws, err := jose.ParseSigned(token, apiServerAlgorithms)
+	jws, err := jose.ParseSignedCompact(token, apiServerAlgorithms)
 	if err != nil {
 		t.Fatalf("go-jose cannot parse the token: %v", err)
 	}
@@ -205,7 +205,7 @@ func TestSign_VerifiesWithFetchedKey(t *testing.T) {
 			if kid := verifyWithFetchedKeys(t, svc, token, payload); kid != "sa-signer/1" {
 				t.Fatalf("kid %q, want sa-signer/1", kid)
 			}
-			jws, _ := jose.ParseSigned(token, apiServerAlgorithms)
+			jws, _ := jose.ParseSignedCompact(token, apiServerAlgorithms)
 			if got := jws.Signatures[0].Header.Algorithm; got != tc.alg {
 				t.Fatalf("alg %q, want %s", got, tc.alg)
 			}
