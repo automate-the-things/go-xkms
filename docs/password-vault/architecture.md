@@ -374,6 +374,37 @@ one.
    (`vault.go:117`). A code minted on a server and one minted on the phone
    have the same format.
 
+### JSON-RPC error code ranges
+
+Every application error code the pairing protocol carries, USB vault
+traffic included, is in one registry in `pkg/pairingproto`, so no method
+family can claim a number another already means. Each range below is
+contiguous, and `TestErrorCodes_NoDuplicateNumbers`
+(`pkg/pairingproto/phone_errors_test.go`) fails when two `ErrorCode`
+constants share a number. The JSON-RPC 2.0 codes (-32700, -32600 to -32603)
+are outside these ranges, in `protocol.go`.
+
+| Start | End | Family | Defining file |
+|---|---|---|---|
+| -32000 | -32019 | Keys, biometrics, attestation, key agreement, pairing, sharing | `pkg/pairingproto/protocol.go` |
+| -32020 | -32022 | Backup and restore | `pkg/pairingproto/protocol.go` |
+| -32023 | -32025 | OATH | `pkg/pairingproto/protocol.go` |
+| -32026 | -32029 | PIV | `pkg/pairingproto/protocol.go` |
+| -32030 | -32034 | Sync | `pkg/pairingproto/protocol.go` |
+| -32035 | -32036 | Feature unavailable, not applicable | `pkg/pairingproto/protocol.go` |
+| -32037 | -32037 | Attestation protocol downgrade | `pkg/pairingproto/protocol.go` |
+| -32038 | -32039 | Sync approval | `pkg/pairingproto/protocol.go` |
+| -32040 | -32040 | Message too large (transport) | `pkg/pairingproto/protocol.go` |
+| -32041 | -32043 | `local.verifyUser` refusals | `pkg/pairingproto/verify_user.go` |
+| -32044 | -32054 | Password vault | `pkg/pairingproto/protocol.go` |
+| -32055 | -32065 | Phone-only (#2406): key store, session, rate limit, export, device attestation, PIN | `pkg/pairingproto/protocol.go` |
+
+A phone code with a desktop equivalent takes the equivalent's number:
+BiometricNotEnrolled is -32041, BiometricLockout -32042, PairingRequired
+-32043, VaultNotInitialized -32044, VaultCredentialRejected -32045 and
+PasswordStoreLocked -32054. The next new family starts at -32066. go-xkey
+lists the same numbers for the phone in its `docs/phone/protocol.md`.
+
 ## Component boundaries
 
 | Piece | Where | Owner |
