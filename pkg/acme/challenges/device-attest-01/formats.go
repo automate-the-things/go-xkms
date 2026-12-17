@@ -100,6 +100,9 @@ func verifyRegistered(ctx context.Context, formats *format.Registry, obj *Attest
 	if err != nil {
 		return nil, err
 	}
+	if result == nil {
+		return nil, &errs.Detail{Err: ErrInvalidAttestationFormat, Detail: fmt.Sprintf("format %q gives no result", obj.Format)}
+	}
 	verified, ok := result.Detail.(*VerifiedAttestation)
 	if !ok || verified == nil {
 		return nil, &errs.Detail{Err: ErrInvalidAttestationFormat, Detail: fmt.Sprintf("format %q gives no device-attest-01 result", obj.Format)}
