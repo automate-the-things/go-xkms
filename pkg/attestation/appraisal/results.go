@@ -14,19 +14,34 @@
 package appraisal
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	"github.com/jeremyhahn/go-xkms/pkg/dao"
+	"github.com/jeremyhahn/go-xkms/pkg/scope"
 )
 
 // resultSegment holds the latest appraisal of each attestation key under a
 // tenant's key prefix.
 const resultSegment = "/result/"
+
+// resultIDSegment holds every appraisal under its own identifier, under a
+// tenant's key prefix. It never shares a prefix with resultSegment.
+const resultIDSegment = "/result-id/"
+
+// resultsEntityType is the DAO entity type of a stored result record.
+const resultsEntityType = "attestation_results"
 
 // maxResultAttempts bounds the conditional-write retries of Record on an
 // AtomicResultStore.
@@ -39,6 +54,15 @@ var (
 	// ErrResultContended reports that the latest result of an attestation
 	// key changed under every conditional write attempt.
 	ErrResultContended = errors.New("attestation results: the latest result kept changing; not recorded")
+
+	// ErrResultExists reports that a result is already kept under the
+	// identifier: a kept result is never replaced.
+	ErrResultExists = errors.New("attestation results: a result is already kept under this identifier")
+
+	// ErrResultKeepNotAtomic reports that Keep was given a store without
+	// conditional writes: it cannot keep a result without risking that a
+	// second Keep of the identifier replaces it.
+	ErrResultKeepNotAtomic = errors.New("attestation results: keeping a result needs a store with conditional writes")
 )
 
 // ResultStore is the key-value store the attestation results are kept in.
@@ -113,19 +137,41 @@ func NewResults(store ResultStore) (*Results, error) {
 }
 
 // AttestationSubject returns the subject an attestation key's results are
-// recorded under: the hex SHA-256 of its leaf certificate, given as PEM or
-// DER.
+// recorded under: the hex SHA-256 of its leaf certificate's DER. Given DER,
+// that is hashed as it is. Given PEM,
+// the leaf is the first CERTIFICATE block, the one the appraisal verifies;
+// blocks of any other type before it are passed over.
 func AttestationSubject(akCertificate []byte) string {
-	der := akCertificate
-	if block, _ := pem.Decode(akCertificate); block != nil {
-		der = block.Bytes
+	// A DER certificate is hashed as it is: its extensions may carry PEM
+	// text, which is not the certificate the caller named.
+	if _, err := x509.ParseCertificate(akCertificate); err == nil {
+		return derSubject(akCertificate)
 	}
+	der := akCertificate
+	for rest := akCertificate; ; {
+		block, next := pem.Decode(rest)
+		if block == nil {
+			break
+		}
+		if block.Type == "CERTIFICATE" {
+			der = block.Bytes
+			break
+		}
+		rest = next
+	}
+	return derSubject(der)
+}
+
+// derSubject is the subject of the leaf certificate whose DER is der.
+func derSubject(der []byte) string {
 	sum := sha256.Sum256(der)
 	return hex.EncodeToString(sum[:])
 }
 
 // resultPrefix is the key prefix of tenant's results.
 func resultPrefix(tenant string) (string, error) {
+	// The empty tenant is the system tenant, as at appraisal.
+	tenant = scope.TenantName(tenant)
 	if err := ValidateName(tenant); err != nil {
 		return "", err
 	}
@@ -179,6 +225,13 @@ func (r *Results) List(ctx context.Context, tenant string) ([]ResultRecord, erro
 // result of a newer quote is kept: a replayed older quote is appraised but
 // does not replace it. A result that could not be recorded is an error.
 func (r *Results) Record(ctx context.Context, tenant string, akCertificate []byte, result *AttestationResult, quoteClock QuoteClock) error {
+	return r.recordSubject(ctx, tenant, AttestationSubject(akCertificate), result, quoteClock)
+}
+
+// recordSubject is Record for the attestation key whose subject is
+// subject. The appraisal records under the subject of the leaf DER it
+// verified, so the leaf is never read as PEM a second time.
+func (r *Results) recordSubject(ctx context.Context, tenant, subject string, result *AttestationResult, quoteClock QuoteClock) error {
 	if result == nil {
 		return ErrNilRequest
 	}
@@ -186,7 +239,6 @@ func (r *Results) Record(ctx context.Context, tenant string, akCertificate []byt
 	if err != nil {
 		return err
 	}
-	subject := AttestationSubject(akCertificate)
 	key := prefix + subject
 	data, err := json.Marshal(ResultRecord{Subject: subject, Result: *result, QuoteClock: quoteClock})
 	if err != nil {
@@ -223,4 +275,174 @@ func (r *Results) Record(ctx context.Context, tenant string, akCertificate []byt
 		}
 	}
 	return ErrResultContended
+}
+
+// resultIDKey is the key tenant's result id is kept under.
+func resultIDKey(tenant, id string) (string, error) {
+	// The empty tenant is the system tenant, as at appraisal: a result kept
+	// for "" is read back with "".
+	tenant = scope.TenantName(tenant)
+	if err := ValidateName(tenant); err != nil {
+		return "", err
+	}
+	if err := ValidateName(id); err != nil {
+		return "", err
+	}
+	return tenant + resultIDSegment + id, nil
+}
+
+// Keep stores result under its own identifier, result.ID, for the tenant.
+// Unlike Record it keeps every result, not the latest per attestation key:
+// an audit record or a relying party reads back the exact result a decision
+// used. A kept result is never replaced: an identifier already kept is
+// ErrResultExists.
+func (r *Results) Keep(ctx context.Context, tenant string, result *AttestationResult) error {
+	if result == nil {
+		return ErrNilRequest
+	}
+	key, err := resultIDKey(tenant, result.ID)
+	if err != nil {
+		return err
+	}
+	data, err := json.Marshal(result)
+	if err != nil {
+		return err
+	}
+	// Only an atomic insert keeps the promise that a kept result is never
+	// replaced: a read then a write lets two Keeps of one identifier both
+	// succeed.
+	atomic, ok := r.store.(AtomicResultStore)
+	if !ok {
+		return ErrResultKeepNotAtomic
+	}
+	stored, err := atomic.PutIfAbsent(ctx, key, data)
+	if err != nil {
+		return err
+	}
+	if !stored {
+		return ErrResultExists
+	}
+	return nil
+}
+
+// Get returns the tenant's result kept under id; found is false when none
+// is kept.
+func (r *Results) Get(ctx context.Context, tenant, id string) (*AttestationResult, bool, error) {
+	key, err := resultIDKey(tenant, id)
+	if err != nil {
+		return nil, false, err
+	}
+	data, found, err := r.store.Get(ctx, key)
+	if err != nil || !found {
+		return nil, false, err
+	}
+	var result AttestationResult
+	if err := json.Unmarshal(data, &result); err != nil {
+		return nil, false, fmt.Errorf("attestation results: decode kept result: %w", err)
+	}
+	return &result, true, nil
+}
+
+// resultEntity is the DAO entity of one stored result record.
+type resultEntity struct {
+	ID    uint64 `json:"id"`
+	Key   string `json:"key"`
+	Value []byte `json:"value"`
+}
+
+// EntityID returns the entity ID.
+func (e *resultEntity) EntityID() uint64 { return e.ID }
+
+// SetEntityID sets the entity ID.
+func (e *resultEntity) SetEntityID(id uint64) { e.ID = id }
+
+// DAOResultStore is the ResultStore of a composition: result records kept
+// through go-qrdb DAOs in the DatabaseName database, next to the
+// endorsements and reference values.
+type DAOResultStore struct {
+	records qrdbsdk.GenericDAO[*resultEntity]
+}
+
+// NewDAOResultStore opens the result-record DAO on daos. DatabaseName must
+// already be ensured on it.
+func NewDAOResultStore(daos *qrdbsdk.DAOFactory) (*DAOResultStore, error) {
+	if daos == nil {
+		return nil, &ConfigError{Field: "DAOs", Reason: "is required"}
+	}
+	records, err := dao.New(daos, DatabaseName, resultsEntityType, func() *resultEntity { return &resultEntity{} },
+		qrdbsdk.WithIDGenerator(qrdbsdk.NewCryptoFieldHashGenerator("Key")))
+	if err != nil {
+		return nil, &ConfigError{Field: "DAOs", Reason: "cannot open the " + resultsEntityType + " DAO", Cause: err}
+	}
+	return &DAOResultStore{records: records}, nil
+}
+
+// Get reads the record under key.
+func (s *DAOResultStore) Get(ctx context.Context, key string) ([]byte, bool, error) {
+	stored, err := s.records.GetByNaturalKey(ctx, key)
+	if qrdbsdk.IsDAONotFound(err) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, &StoreError{Op: "get", Key: key, Err: err}
+	}
+	return stored.Value, true, nil
+}
+
+// Put writes value under key, replacing any record there.
+func (s *DAOResultStore) Put(ctx context.Context, key string, value []byte) error {
+	if err := s.records.Save(ctx, &resultEntity{Key: key, Value: value}); err != nil {
+		return &StoreError{Op: "put", Key: key, Err: err}
+	}
+	return nil
+}
+
+// PutIfAbsent stores value under key only when no record is there,
+// reporting whether this call stored it. The check and the write are one
+// guarded store operation.
+func (s *DAOResultStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	stored, err := s.records.SaveIfAbsent(ctx, &resultEntity{Key: key, Value: value})
+	if err != nil {
+		return false, &StoreError{Op: "put-if-absent", Key: key, Err: err}
+	}
+	return stored, nil
+}
+
+// CompareAndSwap replaces the record under key with next only while it
+// still holds expected, reporting whether this call replaced it. The
+// comparison and the write are one guarded store operation.
+func (s *DAOResultStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	current, err := s.records.GetByNaturalKey(ctx, key)
+	if qrdbsdk.IsDAONotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, &StoreError{Op: "compare-and-swap", Key: key, Err: err}
+	}
+	if !bytes.Equal(current.Value, expected) {
+		return false, nil
+	}
+	swapped, err := s.records.CompareAndSwap(ctx, current, &resultEntity{ID: current.ID, Key: key, Value: next})
+	if err != nil {
+		return false, &StoreError{Op: "compare-and-swap", Key: key, Err: err}
+	}
+	return swapped, nil
+}
+
+// Scan returns every record whose key starts with prefix.
+func (s *DAOResultStore) Scan(ctx context.Context, prefix string) (map[string][]byte, error) {
+	out := make(map[string][]byte)
+	query := qrdbsdk.PageQuery{Page: 1, PageSize: listPageSize}
+	err := s.records.ForEachPage(ctx, query, func(page qrdbsdk.PageResult[*resultEntity]) error {
+		for _, e := range page.Entities {
+			if strings.HasPrefix(e.Key, prefix) {
+				out[e.Key] = e.Value
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, &StoreError{Op: "scan", Key: prefix, Err: err}
+	}
+	return out, nil
 }

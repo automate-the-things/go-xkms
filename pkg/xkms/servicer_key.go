@@ -18,6 +18,7 @@ import (
 	"crypto"
 	"crypto/elliptic"
 	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"maps"
@@ -354,15 +355,18 @@ func (s *XKMSService) appendPagedKeys(ctx context.Context, listed []pagedKey, b 
 // cannot hand out a key's handle leaves the listing without it rather than
 // failing the whole listing; the field is informational on every transport.
 func publicKeyPEMOf(ctx context.Context, b Backend, attrs *types.KeyAttributes) string {
-	privKey, err := b.GetKey(ctx, attrs)
+	// versionPublicKey falls back to the backend's signer or decrypter when
+	// GetKey returns no private key, as the cloud KMS backends do for a
+	// non-extractable key, so such a key still lists its public key.
+	pub, err := versionPublicKey(ctx, b, attrs)
 	if err != nil {
 		return ""
 	}
-	pemStr, err := pubKeyPEM(privKey)
+	der, err := x509.MarshalPKIXPublicKey(pub)
 	if err != nil {
 		return ""
 	}
-	return pemStr
+	return string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
 }
 
 // GetKey retrieves key information for a specific key in a backend.
