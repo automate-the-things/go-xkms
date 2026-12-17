@@ -1132,6 +1132,9 @@ func (b *Backend) GetSymmetricKey(ctx context.Context, attrs *types.KeyAttribute
 	if attrs == nil {
 		return nil, ErrInvalidKeyAttributes
 	}
+	if err := b.refuseReserved(attrs); err != nil {
+		return nil, err
+	}
 
 	scope, err := b.scope(ctx, attrs.TenantID)
 	if err != nil {
@@ -1179,6 +1182,11 @@ func (b *Backend) SymmetricEncrypter(ctx context.Context, attrs *types.KeyAttrib
 // getSymmetricKeyLocked is GetSymmetricKey for a caller already holding
 // b.mu.
 func (b *Backend) getSymmetricKeyLocked(ctx context.Context, attrs *types.KeyAttributes) (_ types.SymmetricKey, err error) {
+	// The policy service's own objects -- a vTPM state key among them --
+	// never serve a caller's encryption.
+	if err := b.refuseReserved(attrs); err != nil {
+		return nil, err
+	}
 	scope, err := b.scope(ctx, attrs.TenantID)
 	if err != nil {
 		return nil, err
