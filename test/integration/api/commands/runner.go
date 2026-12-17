@@ -15,6 +15,7 @@ package commands
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"fmt"
 	"os"
@@ -475,6 +476,14 @@ func (r *TestRunner) RunAllCommandsForProtocol(t *testing.T, protocol ProtocolTy
 			t.Logf("Skipping (%s, %s) %s: setup step %s did not pass", cmd.Category, protocol, cmd.Name, step)
 			continue
 		}
+		// A Prepare step that fails fails the cell: it never runs, and is
+		// never reported as a skip.
+		if msg, ok := r.runPrepare(cmd, captured); !ok {
+			t.Errorf("(%s, %s) %s: %s", cmd.Category, protocol, cmd.Name, msg)
+			results = append(results, &TestResult{Command: cmd, Protocol: protocol, Message: msg})
+			passed[cmd.Name] = false
+			continue
+		}
 		// A step that passed but captured no value is a failed setup: the
 		// cell never calls the server with the placeholder.
 		if step, ok := pendingCapture(cmd, captured); ok {
@@ -626,6 +635,30 @@ func pendingCapture(cmd CommandDefinition, captured map[string]string) (string, 
 		return arg.Value, true
 	}
 	return "", false
+}
+
+
+// runPrepare runs cmd's Prepare step, if any, and stores the values it
+// returns in captured. It reports false with the failure on an error or on
+// an empty value; a cell never runs on a value its setup did not produce.
+func (r *TestRunner) runPrepare(cmd CommandDefinition, captured map[string]string) (string, bool) {
+	if cmd.Prepare == nil {
+		return "", true
+	}
+	values, err := cmd.Prepare(context.Background(), r)
+	if err != nil {
+		return fmt.Sprintf("setup: %v", err), false
+	}
+	if len(values) == 0 {
+		return "setup: prepare returned no value", false
+	}
+	for placeholder, value := range values {
+		if value == "" {
+			return fmt.Sprintf("setup: prepare returned an empty %s", placeholder), false
+		}
+		captured[placeholder] = value
+	}
+	return "", true
 }
 
 // Helper functions

@@ -201,11 +201,11 @@ func TestMatrix_ACMEAndAdminFamilies(t *testing.T) {
 // unix and embedded (no --acme-transport for them) with ReasonACMENoTransport.
 func TestMatrix_ACMECellsRunOnACMETransports(t *testing.T) {
 	// The read cells need no identifier and run; the EAB chain runs with the
-	// key ID eab create prints; the account and certificate cells need an
-	// ACME order, which the stack does not place.
+	// key ID eab create prints; the account cells run on the account the
+	// runner registers; the certificate cells need a finalized ACME order.
 	cells := map[string]string{
 		"acme-account-list": "", "acme-cert-list": "", "acme-status": "", "acme-stats": "",
-		"acme-account-get": ReasonACMENoOrder, "acme-account-disable": ReasonACMENoOrder,
+		"acme-account-get": "", "acme-account-disable": "",
 		"acme-cert-get": ReasonACMENoOrder, "acme-cert-revoke": ReasonACMENoOrder,
 		"acme-eab-create": "", "acme-eab-get": "",
 		"acme-eab-list": "", "acme-eab-delete": "",

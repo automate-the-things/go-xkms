@@ -110,11 +110,11 @@ const (
 	// (docs/acme-issuance/api.md, "Transport adapters").
 	ReasonACMEAdminRESTOnly = "xkmsd serves the ACME admin API on its REST listener only; grpc, quic and mcp have no ACME admin server in xkmsd (docs/acme-issuance/api.md)"
 
-	// ReasonACMENoOrder: account get/disable and cert get/revoke need the
-	// account and certificate of an ACME order; the integration stack places
-	// none, so no account ID or certificate serial exists to name (the order
-	// flow runs in test/integration/acmeadmin).
-	ReasonACMENoOrder = "needs an ACME order's account and certificate; the integration stack places no ACME order, so no account ID or certificate serial exists (order flow runs in test/integration/acmeadmin)"
+	// ReasonACMENoOrder: cert get/revoke need the certificate of a finalized
+	// ACME order; the integration stack runs no challenge responder, so no
+	// order is validated and no certificate serial exists to name. (account
+	// get/disable run on an account the runner registers, prepareACMEAccount.)
+	ReasonACMENoOrder = "needs the certificate of a finalized ACME order; the integration stack runs no challenge responder, so no certificate serial exists"
 
 	ReasonEmbeddedNoTenant     = "embedded service installs no tenant store (sdk/go/embedded.go)"
 	ReasonEmbeddedNoUser       = "embedded service installs no user store (sdk/go/embedded.go)"
@@ -215,7 +215,7 @@ func MatrixSkipReason(cmd CommandDefinition, protocol ProtocolType, enabledTags 
 	if cmd.RequiresLocal && protocol != ProtocolEmbedded {
 		return ReasonLocalOnly, true
 	}
-	if cmd.RequiresSetup && cmd.Workflow == "" && len(cmd.SetupSteps) == 0 {
+	if cmd.RequiresSetup && cmd.Workflow == "" && len(cmd.SetupSteps) == 0 && cmd.Prepare == nil {
 		return skipChain, true
 	}
 	return "", false
