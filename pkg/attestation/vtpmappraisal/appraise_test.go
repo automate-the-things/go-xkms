@@ -14,217 +14,591 @@
 package vtpmappraisal
 
 import (
+	"context"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
+	"encoding/pem"
 	"errors"
+	"math/big"
+	"sort"
 	"testing"
 	"time"
 
+	"github.com/google/go-tpm/tpm2"
+
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/results"
+	"github.com/jeremyhahn/go-xkms/pkg/ca"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
-var testNow = time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+const (
+	testTenant = "acme"
+	testVMID   = "vm-1"
+	testRVName = "vm-golden"
+)
 
-func newAK(t *testing.T) *appraisaltest.AttestationKey {
+func newKey(t *testing.T) *ecdsa.PrivateKey {
 	t.Helper()
-	// local-keygen-ok: stands in for a TPM-resident attestation key.
+	// local-keygen-ok: stands in for a TPM-resident endorsement or attestation key.
 	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		t.Fatalf("generate AK: %v", err)
+		t.Fatalf("generate key: %v", err)
 	}
-	return &appraisaltest.AttestationKey{Key: k}
+	return k
 }
 
-func signQuote(t *testing.T, ak *appraisaltest.AttestationKey, qualifying []byte, pcrs ...uint32) *Quote {
+func newAuthority(t *testing.T, name string, parent *appraisaltest.Authority) *appraisaltest.Authority {
 	t.Helper()
-	q, err := appraisaltest.SignQuote(ak, appraisaltest.PCRValues(pcrs...), qualifying)
+	var (
+		a   *appraisaltest.Authority
+		err error
+	)
+	if parent == nil {
+		a, err = appraisaltest.NewAuthority(name)
+	} else {
+		a, err = appraisaltest.NewIntermediateAuthority(parent, name)
+	}
+	if err != nil {
+		t.Fatalf("authority %s: %v", name, err)
+	}
+	return a
+}
+
+// issue signs tmpl under parent for pub.
+func issue(t *testing.T, parent *appraisaltest.Authority, pub crypto.PublicKey, tmpl *x509.Certificate) *x509.Certificate {
+	t.Helper()
+	serial, err := rand.Int(rand.Reader, big.NewInt(1<<62))
+	if err != nil {
+		t.Fatalf("serial: %v", err)
+	}
+	tmpl.SerialNumber = serial
+	tmpl.NotBefore = time.Now().Add(-time.Hour)
+	tmpl.NotAfter = time.Now().Add(24 * time.Hour)
+	// local-keygen-ok: issues test EK and AK certificates carrying TCG and virtual TPM policies.
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, parent.Certificate, pub, parent.Key)
+	if err != nil {
+		t.Fatalf("create certificate: %v", err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatalf("parse certificate: %v", err)
+	}
+	return cert
+}
+
+// ekCert issues an EK certificate named cn under parent.
+func ekCert(t *testing.T, parent *appraisaltest.Authority, pub crypto.PublicKey, cn string, virtual bool) *x509.Certificate {
+	t.Helper()
+	tmpl := &x509.Certificate{
+		Subject:            pkix.Name{CommonName: cn},
+		KeyUsage:           x509.KeyUsageKeyEncipherment,
+		UnknownExtKeyUsage: []asn1.ObjectIdentifier{evidence.OIDTCGKpEKCertificate},
+	}
+	if virtual {
+		tmpl.Policies = []x509.OID{evidence.OIDVirtualTPMPolicy}
+	}
+	return issue(t, parent, pub, tmpl)
+}
+
+// akCert issues an AK certificate under parent whose permanent identifier
+// is that of ek.
+func akCert(t *testing.T, parent *appraisaltest.Authority, pub crypto.PublicKey, ek *x509.Certificate, virtual bool) *x509.Certificate {
+	t.Helper()
+	id, err := ca.EKCertificatePermanentIdentifier(ek)
+	if err != nil {
+		t.Fatalf("permanent identifier: %v", err)
+	}
+	value, err := ca.MarshalPermanentIdentifier(id, ca.OIDTCGOnEKPermIdSha256)
+	if err != nil {
+		t.Fatalf("marshal permanent identifier: %v", err)
+	}
+	subject := pkix.Name{CommonName: "attestation key"}
+	san, err := ca.BuildSubjectAltName(subject, nil, nil, nil, nil,
+		[]ca.OtherName{{TypeID: ca.OIDPermanentIdentifier, Value: value}}, nil)
+	if err != nil {
+		t.Fatalf("subjectAltName: %v", err)
+	}
+	tmpl := &x509.Certificate{
+		Subject:         subject,
+		KeyUsage:        x509.KeyUsageDigitalSignature,
+		Policies:        []x509.OID{evidence.OIDTCGVerifiedTPMRestrictedPolicy},
+		ExtraExtensions: []pkix.Extension{san},
+	}
+	if virtual {
+		tmpl.Policies = append(tmpl.Policies, evidence.OIDVirtualTPMPolicy)
+	}
+	return issue(t, parent, pub, tmpl)
+}
+
+func pcrMap(t *testing.T, ak *appraisaltest.AttestationKey, qualifying []byte, values map[uint32][]byte) *Quote {
+	t.Helper()
+	q, err := appraisaltest.SignQuote(ak, values, qualifying)
 	if err != nil {
 		t.Fatalf("sign quote: %v", err)
 	}
-	out := &Quote{Attest: q.Attest, Signature: q.Signature, PCRs: map[int][]byte{}}
-	for i, v := range q.PCRs {
+	return toQuote(q.Attest, q.Signature, values)
+}
+
+func toQuote(attest, signature []byte, values map[uint32][]byte) *Quote {
+	out := &Quote{Attest: attest, Signature: signature, PCRs: map[int][]byte{}}
+	for i, v := range values {
 		out.PCRs[int(i)] = v
 	}
 	return out
 }
 
-func hostResult(tenant string, v results.Value) results.Result {
-	tv := results.TrustVector{InstanceIdentity: v, Executables: v}
-	return results.Result{
-		Tenant: tenant, Layer: results.LayerBoot, Class: results.ClassTPM2,
-		ExpiresAt: testNow.Add(time.Hour).Unix(), TrustVector: tv, Status: tv.Status(),
+// signQuoteClock is appraisaltest.SignQuote with a chosen TPM clock.
+func signQuoteClock(t *testing.T, ak *appraisaltest.AttestationKey, qualifying []byte, clock tpm2.TPMSClockInfo, values map[uint32][]byte) *Quote {
+	t.Helper()
+	indices := make([]uint32, 0, len(values))
+	for idx := range values {
+		indices = append(indices, idx)
 	}
+	sort.Slice(indices, func(i, j int) bool { return indices[i] < indices[j] })
+	h := sha256.New()
+	selection := make([]uint, 0, len(indices))
+	for _, idx := range indices {
+		h.Write(values[idx])
+		selection = append(selection, uint(idx))
+	}
+	attest := tpm2.Marshal(tpm2.TPMSAttest{
+		Magic:           tpm2.TPMGeneratedValue,
+		Type:            tpm2.TPMSTAttestQuote,
+		QualifiedSigner: tpm2.TPM2BName{Buffer: []byte("ak")},
+		ExtraData:       tpm2.TPM2BData{Buffer: qualifying},
+		ClockInfo:       clock,
+		Attested: tpm2.NewTPMUAttest(tpm2.TPMSTAttestQuote, &tpm2.TPMSQuoteInfo{
+			PCRSelect: tpm2.TPMLPCRSelection{PCRSelections: []tpm2.TPMSPCRSelection{{
+				Hash:      tpm2.TPMAlgSHA256,
+				PCRSelect: tpm2.PCClientCompatible.PCRs(selection...),
+			}}},
+			PCRDigest: tpm2.TPM2BDigest{Buffer: h.Sum(nil)},
+		}),
+	})
+	signature, err := appraisaltest.SignAttest(ak, attest)
+	if err != nil {
+		t.Fatalf("sign attest: %v", err)
+	}
+	return toQuote(attest, signature, values)
 }
 
+// generations is a GenerationSource over a map.
+type generations map[string]uint64
+
+func (g generations) Generation(_ context.Context, vmID string) (uint64, bool, error) {
+	n, ok := g[vmID]
+	return n, ok, nil
+}
+
+// world is a host with a stored result, a VM with a vTPM on it, and the
+// tenant's anchors and reference values.
 type world struct {
-	hostAK, otherHostAK, vtpmAK *appraisaltest.AttestationKey
-	ev                          *Evidence
+	t   *testing.T
+	ctx context.Context
+	now time.Time
+
+	manufacturer, endorsementRoot, intermediate, akCA, otherIssuer *appraisaltest.Authority
+
+	hostEKKey, vtpmEKKey *ecdsa.PrivateKey
+	hostAK, otherHostAK  *appraisaltest.AttestationKey
+	vtpmAK               *appraisaltest.AttestationKey
+	quotes               *appraisal.Appraiser
+
+	// The stored host result: recorded under recordTenant for the host
+	// AK certificate when the appraisal runs, unless noRecord.
+	record       appraisal.AttestationResult
+	recordClock  appraisal.QuoteClock
+	recordTenant string
+	noRecord     bool
+
+	vmPCRs map[uint32][]byte
+	ev     *Evidence
+	app    *Appraiser
+}
+
+func passing(names ...string) []appraisal.AppraisalCheck {
+	out := make([]appraisal.AppraisalCheck, 0, len(names))
+	for _, n := range names {
+		out = append(out, appraisal.AppraisalCheck{Name: n, Outcome: appraisal.AppraisalPass})
+	}
+	return out
 }
 
 func newWorld(t *testing.T) *world {
 	t.Helper()
-	w := &world{hostAK: newAK(t), otherHostAK: newAK(t), vtpmAK: newAK(t)}
+	w := &world{t: t, ctx: context.Background(), now: time.Now().UTC().Truncate(time.Second), recordTenant: testTenant}
+	w.manufacturer = newAuthority(t, "TPM manufacturer root", nil)
+	w.endorsementRoot = newAuthority(t, "endorsement root", nil)
+	w.intermediate = newAuthority(t, "endorsement intermediate", w.endorsementRoot)
+	w.akCA = newAuthority(t, "AK CA", nil)
+	w.otherIssuer = newAuthority(t, "other EK issuer", nil)
+	rvCA := newAuthority(t, "reference value CA", nil)
+
+	store, err := appraisal.NewStore(appraisal.StoreConfig{DAOs: testutil.NewMemoryDAOFactory()})
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	if w.quotes, err = appraisal.NewAppraiser(store); err != nil {
+		t.Fatalf("appraiser: %v", err)
+	}
+	for _, e := range []appraisal.PutEndorsementRequest{
+		{Name: "tpm-manufacturer", Kind: appraisal.EndorsementEKRoot, CertificatePEM: w.manufacturer.CertificatePEM()},
+		{Name: "ak-ca", Kind: appraisal.EndorsementAKRoot, CertificatePEM: w.akCA.CertificatePEM()},
+		{Name: "rv-ca", Kind: appraisal.EndorsementReferenceSigner, CertificatePEM: rvCA.CertificatePEM()},
+	} {
+		if _, err := w.quotes.PutEndorsement(w.ctx, testTenant, &e); err != nil {
+			t.Fatalf("endorse %s: %v", e.Name, err)
+		}
+	}
+	signerCert, signerKey, err := appraisaltest.SignerUnder(rvCA)
+	if err != nil {
+		t.Fatalf("signer: %v", err)
+	}
+	w.vmPCRs = appraisaltest.PCRValues(0, 4, 7)
+	corim, err := appraisaltest.SignCoRIM(w.vmPCRs, signerKey, []*x509.Certificate{signerCert})
+	if err != nil {
+		t.Fatalf("sign CoRIM: %v", err)
+	}
+	if _, err := w.quotes.PutReferenceValues(w.ctx, testTenant, &appraisal.PutReferenceValuesRequest{Name: testRVName, SignedCoRIM: corim}); err != nil {
+		t.Fatalf("reference values: %v", err)
+	}
+
+	// The host: an EK under the manufacturer root and an AK of that EK.
+	w.hostEKKey = newKey(t)
+	hostEK := ekCert(t, w.manufacturer, &w.hostEKKey.PublicKey, "host endorsement key", false)
+	hostAKKey := newKey(t)
+	w.hostAK = &appraisaltest.AttestationKey{Key: hostAKKey, Certificate: akCert(t, w.akCA, &hostAKKey.PublicKey, hostEK, false)}
+	otherKey := newKey(t)
+	w.otherHostAK = &appraisaltest.AttestationKey{Key: otherKey, Certificate: akCert(t, w.akCA, &otherKey.PublicKey, hostEK, false)}
+
+	// The vTPM: an EK under the endorsement intermediate naming the host
+	// EK, and an AK of that EK.
+	w.vtpmEKKey = newKey(t)
+	vtpmEK := ekCert(t, w.intermediate, &w.vtpmEKKey.PublicKey, w.vtpmSubject(testVMID, &w.hostEKKey.PublicKey), true)
+	vtpmAKKey := newKey(t)
+	w.vtpmAK = &appraisaltest.AttestationKey{Key: vtpmAKKey, Certificate: akCert(t, w.akCA, &vtpmAKKey.PublicKey, vtpmEK, true)}
+
+	w.record = appraisal.AttestationResult{
+		Verified: true,
+		Checks: append(passing(appraisal.AppraisalCheckAKCertificate, appraisal.AppraisalCheckQuote),
+			appraisal.AppraisalCheck{Name: appraisal.AppraisalCheckEventLog, Outcome: appraisal.AppraisalSkipped},
+			appraisal.AppraisalCheck{Name: appraisal.AppraisalCheckBaseline, Outcome: appraisal.AppraisalPass}),
+		ReferenceValues: "host-golden",
+		AppraisedAt:     w.now.Add(-time.Minute),
+	}
+	// appraisaltest.SignQuote stamps TPM clock 1, reset 0, restart 0.
+	w.recordClock = appraisal.QuoteClock{Clock: 1}
+
 	nonce := []byte("0123456789abcdef0123456789abcdef")
 	params := []byte("SHA-512|ML-KEM-768")
-	digest, err := BindingDigest(0, params, nonce, &w.vtpmAK.Key.PublicKey)
-	if err != nil {
-		t.Fatalf("binding digest: %v", err)
-	}
 	w.ev = &Evidence{
-		Tenant:     "acme",
-		Host:       []results.Result{hostResult("acme", results.ValueAffirming)},
-		HostAK:     &w.hostAK.Key.PublicKey,
-		Binding:    signQuote(t, w.hostAK, digest, 0, 7),
-		VTPMAK:     &w.vtpmAK.Key.PublicKey,
-		Quote:      signQuote(t, w.vtpmAK, nonce, 0, 4, 7),
-		Nonce:      nonce,
-		Params:     params,
-		Boundary:   BoundaryHostProcess,
-		Generation: 3,
+		Tenant:            testTenant,
+		HostAKCertificate: w.hostAK.Certificate,
+		HostEKCertificate: hostEK,
+		VTPMEKCertificate: vtpmEK,
+		VTPMEKChain:       []*x509.Certificate{w.intermediate.Certificate},
+		VTPMAKCertificate: w.vtpmAK.Certificate,
+		Quote:             pcrMap(t, w.vtpmAK, nonce, w.vmPCRs),
+		Nonce:             nonce,
+		Params:            params,
+		ReferenceValues:   testRVName,
+	}
+	w.ev.Binding = w.bindingBy(w.hostAK)
+	w.app = &Appraiser{
+		Quotes:                  w.quotes,
+		EndorsementIntermediate: w.intermediate.Certificate,
+		Generations:             generations{testVMID: 3},
+		Now:                     func() time.Time { return w.now },
 	}
 	return w
 }
 
-func appraiser() *Appraiser { return &Appraiser{Now: func() time.Time { return testNow }} }
-
-func TestAppraise_AffirmsBoundVTPM(t *testing.T) {
-	w := newWorld(t)
-	r, err := appraiser().Appraise(w.ev)
+func (w *world) vtpmSubject(vmID string, hostEK crypto.PublicKey) string {
+	w.t.Helper()
+	digest, err := evidence.HostEKDigest(hostEK)
 	if err != nil {
-		t.Fatalf("Appraise: %v", err)
+		w.t.Fatalf("host EK digest: %v", err)
 	}
-	want := Result{
-		Tenant: "acme", AppraisedAt: testNow, Class: ClassVirtual, Status: results.TierAffirming,
-		TrustVector: results.TrustVector{InstanceIdentity: results.ValueAffirming},
-		RootClass:   ClassHardware, Boundary: BoundaryHostProcess, HostClass: ClassHardware,
-		HostResult: results.TierAffirming, Generation: 3,
+	return evidence.VirtualTPMSubject(vmID, digest)
+}
+
+// bindingBy is ak's binding quote of the vTPM AK over the evidence nonce.
+func (w *world) bindingBy(ak *appraisaltest.AttestationKey) *Quote {
+	w.t.Helper()
+	digest, err := BindingDigest(w.ev.Hash, w.ev.Params, w.ev.Nonce, &w.vtpmAK.Key.PublicKey)
+	if err != nil {
+		w.t.Fatalf("binding digest: %v", err)
 	}
-	if *r != want {
-		t.Fatalf("result = %+v, want %+v", *r, want)
+	return pcrMap(w.t, ak, digest, appraisaltest.PCRValues(0, 7))
+}
+
+// setVTPMEK replaces the vTPM EK certificate with one issued under parent.
+func (w *world) setVTPMEK(parent *appraisaltest.Authority, cn string, virtual bool) {
+	w.ev.VTPMEKCertificate = ekCert(w.t, parent, &w.vtpmEKKey.PublicKey, cn, virtual)
+}
+
+func (w *world) appraise() (*Result, error) {
+	w.t.Helper()
+	res, err := appraisal.NewResults(appraisaltest.NewMemoryStore())
+	if err != nil {
+		w.t.Fatalf("results: %v", err)
+	}
+	if !w.noRecord {
+		rec := w.record
+		if err := res.Record(w.ctx, w.recordTenant, w.hostAK.Certificate.Raw, &rec, w.recordClock); err != nil {
+			w.t.Fatalf("record host result: %v", err)
+		}
+	}
+	w.app.Results = res
+	return w.app.Appraise(w.ctx, w.ev)
+}
+
+func (w *world) refused(want error) {
+	w.t.Helper()
+	r, err := w.appraise()
+	if !errors.Is(err, want) {
+		w.t.Fatalf("err = %v, want %v", err, want)
+	}
+	if r != nil {
+		w.t.Fatalf("refused appraisal returned a result: %+v", r)
 	}
 }
 
-func TestAppraise_NeverAboveItsHost(t *testing.T) {
+func TestAppraise_AffirmsInApprovedNames(t *testing.T) {
 	w := newWorld(t)
-	w.ev.Host = append(w.ev.Host, hostResult("acme", results.ValueWarning))
-	r, err := appraiser().Appraise(w.ev)
+	r, err := w.appraise()
 	if err != nil {
 		t.Fatalf("Appraise: %v", err)
 	}
-	if r.Status != results.TierWarning || r.HostResult != results.TierWarning {
-		t.Fatalf("status %q host.result %q, want warning for both", r.Status, r.HostResult)
+	if r.RootClass != claims.RootVirtual || r.Boundary != claims.BoundaryHypervisor || r.HostClass != claims.HostClassNone {
+		t.Fatalf("root.class %q vtpm.boundary %q host.class %q, want virtual, hypervisor, none", r.RootClass, r.Boundary, r.HostClass)
 	}
-	if classRank(r.Class) > classRank(r.HostClass) {
-		t.Fatalf("class %q above host class %q", r.Class, r.HostClass)
+	if !r.RootClass.Valid() || !claims.ValidVTPMBoundary(r.Boundary) || !claims.ValidHostClass(r.HostClass) {
+		t.Fatalf("result names are not approved: %+v", r)
+	}
+	if r.Status != results.TierAffirming || r.HostResult != results.TierAffirming {
+		t.Fatalf("status %q host.result %q, want affirming", r.Status, r.HostResult)
+	}
+	if r.Tenant != testTenant || r.VMID != testVMID || r.Generation != 3 || !r.AppraisedAt.Equal(w.now) {
+		t.Fatalf("result = %+v", r)
+	}
+	if r.HostSubject != appraisal.AttestationSubject(w.hostAK.Certificate.Raw) || !r.HostAppraisedAt.Equal(w.record.AppraisedAt) {
+		t.Fatalf("result is not linked to the host result: %+v", r)
 	}
 }
 
-func TestAppraise_Refusals(t *testing.T) {
-	cases := []struct {
-		name   string
-		mutate func(t *testing.T, w *world)
-		want   error
-	}{
-		{"no evidence host", func(t *testing.T, w *world) { w.ev.Host = nil }, ErrHostResultMissing},
-		{"host of another tenant", func(t *testing.T, w *world) {
-			w.ev.Host = []results.Result{hostResult("other", results.ValueAffirming)}
-		}, ErrHostResultRefused},
-		{"no tenant", func(t *testing.T, w *world) { w.ev.Tenant = "" }, ErrHostResultRefused},
-		{"host result expired", func(t *testing.T, w *world) { w.ev.Host[0].ExpiresAt = testNow.Unix() }, ErrHostResultRefused},
-		{"host result without expiry", func(t *testing.T, w *world) { w.ev.Host[0].ExpiresAt = 0 }, ErrHostResultRefused},
-		{"host contraindicated", func(t *testing.T, w *world) {
-			w.ev.Host = []results.Result{hostResult("acme", results.ValueContraindicated)}
-		}, ErrHostResultRefused},
-		{"host makes no claim", func(t *testing.T, w *world) {
-			w.ev.Host = []results.Result{hostResult("acme", results.ValueNoClaim)}
-		}, ErrHostResultRefused},
-		{"host status not its vector's", func(t *testing.T, w *world) {
-			w.ev.Host[0].TrustVector.Hardware = results.ValueContraindicated
-		}, ErrHostResultRefused},
-		{"host class unknown", func(t *testing.T, w *world) { w.ev.Host[0].Class = "vtpm" }, ErrHostResultRefused},
-		{"host classes disagree", func(t *testing.T, w *world) {
-			r := hostResult("acme", results.ValueAffirming)
-			r.Class = results.ClassAndroidKeyAttestation
-			w.ev.Host = append(w.ev.Host, r)
-		}, ErrHostResultRefused},
-		{"no binding quote", func(t *testing.T, w *world) { w.ev.Binding = nil }, ErrBindingQuoteMissing},
-		{"another host's binding quote", func(t *testing.T, w *world) {
-			d, _ := BindingDigest(0, w.ev.Params, w.ev.Nonce, w.ev.VTPMAK)
-			w.ev.Binding = signQuote(t, w.otherHostAK, d, 0, 7)
-		}, ErrBindingQuoteRefused},
-		{"binding quote of another vTPM key", func(t *testing.T, w *world) {
-			d, _ := BindingDigest(0, w.ev.Params, w.ev.Nonce, &w.otherHostAK.Key.PublicKey)
-			w.ev.Binding = signQuote(t, w.hostAK, d, 0, 7)
-		}, ErrBindingQuoteRefused},
-		{"binding quote over the bare nonce", func(t *testing.T, w *world) {
-			w.ev.Binding = signQuote(t, w.hostAK, w.ev.Nonce, 0, 7)
-		}, ErrBindingQuoteRefused},
-		{"changed params", func(t *testing.T, w *world) { w.ev.Params = []byte("SHA-384") }, ErrBindingQuoteRefused},
-		{"no host AK", func(t *testing.T, w *world) { w.ev.HostAK = nil }, ErrBindingQuoteRefused},
-		{"no vTPM AK", func(t *testing.T, w *world) { w.ev.VTPMAK = nil }, ErrBindingQuoteRefused},
-		{"unavailable hash", func(t *testing.T, w *world) { w.ev.Hash = crypto.MD4 }, ErrBindingQuoteRefused},
-		{"no VM quote", func(t *testing.T, w *world) { w.ev.Quote = nil }, ErrVMQuoteRefused},
-		{"VM quote by another key", func(t *testing.T, w *world) {
-			w.ev.Quote = signQuote(t, w.hostAK, w.ev.Nonce, 0, 4, 7)
-		}, ErrVMQuoteRefused},
-		{"VM quote over a stale nonce", func(t *testing.T, w *world) {
-			w.ev.Quote = signQuote(t, w.vtpmAK, []byte("stale"), 0, 4, 7)
-		}, ErrVMQuoteRefused},
-		{"VM quote PCRs altered", func(t *testing.T, w *world) { w.ev.Quote.PCRs[4] = make([]byte, 32) }, ErrVMQuoteRefused},
-		{"no boundary", func(t *testing.T, w *world) { w.ev.Boundary = "" }, ErrBoundaryUnknown},
-		{"unknown boundary", func(t *testing.T, w *world) { w.ev.Boundary = "cloud" }, ErrBoundaryUnknown},
-		{"no generation", func(t *testing.T, w *world) { w.ev.Generation = 0 }, ErrGenerationMissing},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
+func TestAppraise_NoVTPMEKRefused(t *testing.T) {
+	w := newWorld(t)
+	w.ev.VTPMEKCertificate = nil
+	w.refused(ErrVTPMEKMissing)
+}
+
+func TestAppraise_EKFromAnotherIssuerRefused(t *testing.T) {
+	w := newWorld(t)
+	w.setVTPMEK(w.otherIssuer, w.ev.VTPMEKCertificate.Subject.CommonName, true)
+	w.refused(ErrVTPMEKIssuer)
+}
+
+func TestAppraise_EKFromManufacturerRootRefused(t *testing.T) {
+	w := newWorld(t)
+	w.setVTPMEK(w.manufacturer, w.ev.VTPMEKCertificate.Subject.CommonName, true)
+	w.refused(ErrVTPMEKManufacturerRooted)
+}
+
+func TestAppraise_EKWithoutVirtualOIDRefused(t *testing.T) {
+	w := newWorld(t)
+	w.setVTPMEK(w.intermediate, w.ev.VTPMEKCertificate.Subject.CommonName, false)
+	w.refused(ErrVTPMEKNotVirtual)
+}
+
+func TestAppraise_EKNamesAnotherHostRefused(t *testing.T) {
+	w := newWorld(t)
+	w.setVTPMEK(w.intermediate, w.vtpmSubject(testVMID, &newKey(t).PublicKey), true)
+	w.refused(ErrVTPMEKOtherHost)
+}
+
+func TestAppraise_EKSubjectMalformedRefused(t *testing.T) {
+	w := newWorld(t)
+	w.setVTPMEK(w.intermediate, "virtual TPM of vm-1", true)
+	w.refused(ErrVTPMEKSubject)
+}
+
+func TestAppraise_NoVTPMAKCertificateRefused(t *testing.T) {
+	w := newWorld(t)
+	w.ev.VTPMAKCertificate = nil
+	w.refused(ErrVTPMAKMissing)
+}
+
+func TestAppraise_AKWithoutVirtualOIDRefused(t *testing.T) {
+	w := newWorld(t)
+	w.ev.VTPMAKCertificate = akCert(t, w.akCA, &w.vtpmAK.Key.PublicKey, w.ev.VTPMEKCertificate, false)
+	w.refused(ErrVTPMAKNotVirtual)
+}
+
+func TestAppraise_AKOfAnotherEKRefused(t *testing.T) {
+	w := newWorld(t)
+	other := ekCert(t, w.intermediate, &newKey(t).PublicKey, w.ev.VTPMEKCertificate.Subject.CommonName, true)
+	w.ev.VTPMAKCertificate = akCert(t, w.akCA, &w.vtpmAK.Key.PublicKey, other, true)
+	w.refused(ErrVTPMAKNotOfEK)
+}
+
+func TestAppraise_NoGenerationSourceRefused(t *testing.T) {
+	w := newWorld(t)
+	w.app.Generations = nil
+	w.refused(ErrGenerationSourceMissing)
+}
+
+func TestAppraise_GenerationUnknownForVMRefused(t *testing.T) {
+	w := newWorld(t)
+	w.app.Generations = generations{"vm-2": 3}
+	w.refused(ErrGenerationUnknown)
+}
+
+func TestAppraise_VMRegisterNotInReferenceValuesRefused(t *testing.T) {
+	w := newWorld(t)
+	values := appraisaltest.PCRValues(0, 4, 7)
+	values[4] = make([]byte, sha256.Size)
+	w.ev.Quote = pcrMap(t, w.vtpmAK, w.ev.Nonce, values)
+	w.refused(ErrVMRegisterNotInReferenceValues)
+}
+
+func TestAppraise_NoReferenceValuesNamedRefused(t *testing.T) {
+	for _, name := range []string{"", "not-stored"} {
+		t.Run(name, func(t *testing.T) {
 			w := newWorld(t)
-			tc.mutate(t, w)
-			r, err := appraiser().Appraise(w.ev)
-			if !errors.Is(err, tc.want) {
-				t.Fatalf("err = %v, want %v", err, tc.want)
-			}
-			if r != nil {
-				t.Fatalf("refused appraisal returned a result: %+v", r)
-			}
+			w.ev.ReferenceValues = name
+			w.refused(ErrReferenceValuesMissing)
 		})
 	}
 }
 
-func TestAppraise_NilEvidence(t *testing.T) {
-	if _, err := appraiser().Appraise(nil); !errors.Is(err, ErrHostResultMissing) {
-		t.Fatalf("err = %v, want ErrHostResultMissing", err)
+func TestAppraise_ResultOfHostAWithQuoteOfHostBRefused(t *testing.T) {
+	w := newWorld(t)
+	w.ev.Binding = w.bindingBy(w.otherHostAK)
+	w.refused(ErrBindingQuoteRefused)
+}
+
+func TestAppraise_NoStoredHostResultRefused(t *testing.T) {
+	w := newWorld(t)
+	w.noRecord = true
+	w.refused(ErrHostResultMissing)
+}
+
+func TestAppraise_HostResultOfAnotherTenantRefused(t *testing.T) {
+	w := newWorld(t)
+	w.recordTenant = "other"
+	w.refused(ErrHostResultMissing)
+}
+
+func TestAppraise_HostResultWithoutBootChecksRefused(t *testing.T) {
+	w := newWorld(t)
+	w.record.Checks = passing(appraisal.AppraisalCheckAKCertificate, appraisal.AppraisalCheckQuote)
+	w.refused(ErrHostBootCheckMissing)
+}
+
+func TestAppraise_HostResultWithoutAKCheckRefused(t *testing.T) {
+	w := newWorld(t)
+	w.record.Checks = passing(appraisal.AppraisalCheckQuote, appraisal.AppraisalCheckBaseline)
+	w.refused(ErrHostAKCheckMissing)
+}
+
+func TestAppraise_HostNotVerifiedRefused(t *testing.T) {
+	w := newWorld(t)
+	w.record.Verified = false
+	w.refused(ErrHostNotVerified)
+}
+
+func TestAppraise_HostResultTooOldRefused(t *testing.T) {
+	w := newWorld(t)
+	w.record.AppraisedAt = w.now.Add(-DefaultMaxHostResultAge - time.Second)
+	w.refused(ErrHostResultTooOld)
+}
+
+func TestAppraise_HostRestartedSinceItsResultRefused(t *testing.T) {
+	w := newWorld(t)
+	digest, err := BindingDigest(w.ev.Hash, w.ev.Params, w.ev.Nonce, &w.vtpmAK.Key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.ev.Binding = signQuoteClock(t, w.hostAK, digest, tpm2.TPMSClockInfo{Clock: 2, RestartCount: 1, Safe: true}, appraisaltest.PCRValues(0, 7))
+	w.refused(ErrHostRestarted)
+}
+
+func TestAppraise_BindingQuoteOlderThanResultRefused(t *testing.T) {
+	w := newWorld(t)
+	w.recordClock = appraisal.QuoteClock{Clock: 100}
+	w.refused(ErrBindingQuoteStale)
+}
+
+func TestAppraise_HostIsItselfVirtualRefused(t *testing.T) {
+	w := newWorld(t)
+	w.ev.HostEKCertificate = ekCert(t, w.manufacturer, &w.hostEKKey.PublicKey, "host endorsement key", true)
+	w.hostAK.Certificate = akCert(t, w.akCA, &w.hostAK.Key.PublicKey, w.ev.HostEKCertificate, false)
+	w.ev.HostAKCertificate = w.hostAK.Certificate
+	w.refused(ErrHostIsVirtual)
+}
+
+func TestAppraise_HostEKNotOfHostAKRefused(t *testing.T) {
+	w := newWorld(t)
+	w.ev.HostEKCertificate = ekCert(t, w.manufacturer, &w.hostEKKey.PublicKey, "host endorsement key", false)
+	w.refused(ErrHostEKNotOfHostAK)
+}
+
+func TestAppraise_BindingHashSHA1Refused(t *testing.T) {
+	w := newWorld(t)
+	w.ev.Hash = crypto.SHA1
+	w.refused(ErrBindingHash)
+}
+
+// The permanent identifier the appraisal compares is the one pkg/ca
+// derives for the AK certificate's issuer.
+func TestPermanentIdentifierIsTheEKCertificates(t *testing.T) {
+	w := newWorld(t)
+	want, err := ca.EKCertificatePermanentIdentifier(w.ev.VTPMEKCertificate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := permanentIdentifier(w.ev.VTPMAKCertificate)
+	if err != nil || got != want {
+		t.Fatalf("permanentIdentifier = %q, %v; want %q", got, err, want)
+	}
+	if _, err := permanentIdentifier(w.manufacturer.Certificate); err == nil {
+		t.Fatal("a certificate without a permanent identifier was read as one")
 	}
 }
 
-func TestRequireClass(t *testing.T) {
+func TestAppraise_NilEvidenceRefused(t *testing.T) {
 	w := newWorld(t)
-	r, err := appraiser().Appraise(w.ev)
-	if err != nil {
-		t.Fatalf("Appraise: %v", err)
-	}
-	if err := RequireClass(r, ClassVirtual); err != nil {
-		t.Fatalf("virtual policy refused a virtual result: %v", err)
-	}
-	if err := RequireClass(r, ClassHardware); !errors.Is(err, ErrClassBelowPolicy) {
-		t.Fatalf("hardware policy: err = %v, want ErrClassBelowPolicy", err)
-	}
-	if err := RequireClass(r, "platinum"); !errors.Is(err, ErrClassBelowPolicy) {
-		t.Fatalf("unknown policy class: err = %v, want ErrClassBelowPolicy", err)
-	}
-	if err := RequireClass(nil, ClassVirtual); !errors.Is(err, ErrClassBelowPolicy) {
-		t.Fatalf("nil result: err = %v, want ErrClassBelowPolicy", err)
-	}
-	unknown := *r
-	unknown.Class = ""
-	if err := RequireClass(&unknown, ClassVirtual); !errors.Is(err, ErrClassBelowPolicy) {
-		t.Fatalf("unknown result class: err = %v, want ErrClassBelowPolicy", err)
-	}
-	refused := *r
-	refused.Status = results.TierContraindicated
-	if err := RequireClass(&refused, ClassVirtual); !errors.Is(err, ErrClassBelowPolicy) {
-		t.Fatalf("contraindicated result: err = %v, want ErrClassBelowPolicy", err)
+	w.ev = nil
+	w.refused(ErrHostResultMissing)
+}
+
+func TestAppraise_UnconfiguredRefused(t *testing.T) {
+	w := newWorld(t)
+	w.app.EndorsementIntermediate = nil
+	w.refused(ErrAppraiserConfig)
+}
+
+// pemChain is used by the appraiser to hand the vTPM AK to the quote
+// appraisal; it encodes the leaf first.
+func TestPEMChainLeafFirst(t *testing.T) {
+	w := newWorld(t)
+	rest := pemChain(w.vtpmAK.Certificate, []*x509.Certificate{w.akCA.Certificate})
+	for _, want := range []*x509.Certificate{w.vtpmAK.Certificate, w.akCA.Certificate} {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil || string(block.Bytes) != string(want.Raw) {
+			t.Fatalf("chain block does not match")
+		}
 	}
 }
