@@ -156,7 +156,11 @@ type imaAppraisal struct {
 	// unanchored says why the list is not anchored.
 	unanchored string
 	// failed is the check of a list that is malformed or does not replay.
-	failed       *AppraisalCheck
+	failed *AppraisalCheck
+	// unsupported is set when the list goes on past its judged prefix with
+	// an entry of a template this Verifier does not read: the check then
+	// never passes, and says why.
+	unsupported  string
 	measurements *IMAMeasurements
 	quote        *evidence.Quote
 	bank         crypto.Hash
@@ -178,16 +182,46 @@ func replayIMA(list []byte, quote *evidence.Quote, proven map[int][]byte) *imaAp
 		// A list of a template this Verifier does not read (ima-buf, for
 		// one) may be genuine: nothing in it contradicts the quote, so it
 		// is unsupported, not forged. Register 10 stays in the fixed
-		// comparison.
+		// comparison, unless the entries before it reach the quoted
+		// value: that proven prefix is judged, and the unsupported
+		// suffix is reported beside it (#3395).
 		a.measurements.UnsupportedTemplate = unsupported.Template
 		check := absentCheck(AppraisalCheckIMALog, "unsupported: "+err.Error())
 		a.failed = &check
-		return a
+		if log == nil {
+			return a
+		}
+		prefix := replayIMAPrefix(log, quote, proven)
+		if !prefix.judged {
+			return a
+		}
+		prefix.measurements.UnsupportedTemplate = unsupported.Template
+		prefix.unsupported = "unsupported: " + err.Error() + "; the entries before it reach the quoted value and are judged, the rest of the list was not read"
+		return prefix
 	case err != nil:
 		a.failed = &AppraisalCheck{Name: AppraisalCheckIMALog, Outcome: AppraisalForged, Reason: err.Error()}
 		return a
 	}
 	a.log = log
+	return a.anchor(quote, proven)
+}
+
+// replayIMAPrefix replays the entries parsed before an unsupported
+// template; its result is used only when it is judged.
+func replayIMAPrefix(log *evidence.IMALog, quote *evidence.Quote, proven map[int][]byte) *imaAppraisal {
+	a := &imaAppraisal{
+		measurements: &IMAMeasurements{Class: imaClassDeclared, Unanchored: true},
+		quote:        quote,
+		proven:       proven,
+		log:          log,
+	}
+	return a.anchor(quote, proven)
+}
+
+// anchor replays the parsed list to the quoted register 10 and records
+// whether it is judged, unanchored or forged.
+func (a *imaAppraisal) anchor(quote *evidence.Quote, proven map[int][]byte) *imaAppraisal {
+	log := a.log
 	a.measurements.Entries = len(log.Entries)
 	a.measurements.Unjudged = len(log.Entries)
 
@@ -316,7 +350,12 @@ func (a *imaAppraisal) judge(manifest *refvalue.Manifest, result *AttestationRes
 		if m.OtherRegister > 0 {
 			parts = append(parts, strconv.Itoa(m.OtherRegister)+" entries of another register before the quoted value, which register 10 does not prove, are not judged")
 		}
+		if a.unsupported != "" {
+			parts = append(parts, a.unsupported)
+		}
 		return absentCheck(AppraisalCheckIMALog, strings.Join(parts, "; "))
+	case a.unsupported != "":
+		return absentCheck(AppraisalCheckIMALog, a.unsupported+c.summary())
 	}
 	return AppraisalCheck{Name: AppraisalCheckIMALog, Outcome: AppraisalPass, Reason: c.summary()[2:]}
 }

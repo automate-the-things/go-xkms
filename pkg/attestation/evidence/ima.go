@@ -166,7 +166,9 @@ type IMAReplay struct {
 
 // ParseIMA parses the kernel's binary measurement list. It refuses a list
 // over MaxIMASize bytes or MaxIMAEntries entries, an empty list, and any
-// template but ima-ng and ima-sig.
+// template but ima-ng and ima-sig. On an entry of another template the
+// error is an *IMATemplateError and, when entries precede it, the log of
+// those entries is returned with it; on any other error the log is nil.
 func ParseIMA(data []byte) (*IMALog, error) {
 	return parseIMA(data, MaxIMASize, MaxIMAEntries)
 }
@@ -186,6 +188,13 @@ func parseIMA(data []byte, maxSize, maxEntries int) (*IMALog, error) {
 		}
 		e, err := r.entry(len(log.Entries))
 		if err != nil {
+			// An entry of a template this package does not read ends the
+			// parse; the entries before it are returned with the error, so
+			// a caller can still judge a prefix the quote proves (#3395).
+			var unsupported *IMATemplateError
+			if errors.As(err, &unsupported) && len(log.Entries) > 0 {
+				return log, err
+			}
 			return nil, err
 		}
 		log.Entries = append(log.Entries, *e)

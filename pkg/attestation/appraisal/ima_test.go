@@ -718,6 +718,55 @@ func TestAppraise_UnsupportedTemplateIsNotForged(t *testing.T) {
 	}
 }
 
+// TestAppraise_UnsupportedSuffixKeepsTheProvenPrefix: an entry of an
+// unsupported template appended after register 10 reached the quoted value
+// does not discard the proven prefix (#3395). A file of the prefix that
+// differs from its signed digest is still forged and named, and a genuine
+// prefix is reported with the unsupported suffix, never as a pass.
+func TestAppraise_UnsupportedSuffixKeepsTheProvenPrefix(t *testing.T) {
+	nonce := []byte("ima-nonce")
+	withSuffix := func(trojan bool) ([]byte, []byte) {
+		entries := []appraisaltest.IMAEntry{appraisaltest.IMABootAggregate(imaBoot())}
+		for _, path := range slices.Sorted(maps.Keys(imaTestFiles)) {
+			content := imaTestFiles[path]
+			if trojan && path == "/usr/lib/a file, spaced" {
+				content = []byte("trojan")
+			}
+			entries = append(entries, appraisaltest.IMAFile(path, content))
+		}
+		list, pcr10 := appraisaltest.IMAList(entries...)
+		list = binary.LittleEndian.AppendUint32(list, 10)
+		list = append(list, bytes.Repeat([]byte{0x22}, 20)...)
+		list = binary.LittleEndian.AppendUint32(list, uint32(len("ima-buf")))
+		list = append(list, "ima-buf"...)
+		list = binary.LittleEndian.AppendUint32(list, 4)
+		list = append(list, 0, 0, 0, 0)
+		return list, pcr10
+	}
+	w := newIMAWorld(t, imaBoot())
+
+	list, pcr10 := withSuffix(true)
+	result := w.appraiseIMA(t, withPCR(10, pcr10), list, nonce, nonce)
+	check := checkOf(result, AppraisalCheckIMALog)
+	if check.Outcome != AppraisalForged || !strings.Contains(check.Reason, `"/usr/lib/a file, spaced"`) {
+		t.Fatalf("ima-log = %+v, want forged naming the file", check)
+	}
+	m := result.IMAMeasurements
+	if m == nil || m.UnsupportedTemplate != "ima-buf" || !slices.Equal(m.Forged, []string{"/usr/lib/a file, spaced"}) || m.Class != string(claims.ClassMeasured) {
+		t.Fatalf("measurements = %+v, want the prefix judged and the suffix's template named", m)
+	}
+
+	list, pcr10 = withSuffix(false)
+	result = w.appraiseIMA(t, withPCR(10, pcr10), list, nonce, nonce)
+	check = checkOf(result, AppraisalCheckIMALog)
+	if check.Outcome != AppraisalAbsent || !strings.Contains(check.Reason, "unsupported") || !strings.Contains(check.Reason, `"ima-buf"`) {
+		t.Fatalf("ima-log = %+v, want absent naming the unsupported suffix", check)
+	}
+	if m := result.IMAMeasurements; m == nil || m.Matched == 0 || m.UnsupportedTemplate != "ima-buf" || result.Verified {
+		t.Fatalf("measurements = %+v verified=%t, want the prefix's files compared and no verified result", m, result.Verified)
+	}
+}
+
 // TestAppraise_UnsupportedTemplateKeepsTheFirmwareLogGenuine appraises a
 // list of an unsupported template beside a genuine firmware log, with
 // register 10 extended at runtime: the firmware log does not record those
