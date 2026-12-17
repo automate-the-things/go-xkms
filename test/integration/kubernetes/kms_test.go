@@ -114,6 +114,15 @@ func TestKMSPlugin_APIServerAcceptance(t *testing.T) {
 			rotatedClear := "rotated-" + randomHex(t, 16)
 			rotatedName := h.writeUntilKeyID(ctx, t, "rotated", rotatedClear, rotatedKeyID)
 
+			// The API server now seals under the rotated key_id. Restarted, it
+			// has no seed cached, so the first Secret, sealed under the previous
+			// version of the same key, reads only if the plugin decrypts that
+			// version, with its configuration unchanged.
+			h.restart(ctx, t)
+			h.mustBeReady(ctx, t)
+			h.mustReadSecret(ctx, t, "first", clear)
+			h.mustReadSecret(ctx, t, rotatedName, rotatedClear)
+
 			// A move to a second key, the first still listed to decrypt.
 			plugin.stop(t)
 			plugin = x.startPlugin(t, bin, socket, second, first)
