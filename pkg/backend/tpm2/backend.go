@@ -287,6 +287,9 @@ func (b *Backend) GenerateKey(ctx context.Context, attrs *types.KeyAttributes) (
 		if err := refusePersistentTenant(attrs); err != nil {
 			return nil, err
 		}
+		if err := refusePersistentUsage(attrs); err != nil {
+			return nil, err
+		}
 	}
 
 	scope, err := b.scope(ctx, attrs.TenantID)
@@ -306,12 +309,18 @@ func (b *Backend) GenerateKey(ctx context.Context, attrs *types.KeyAttributes) (
 	if err != nil {
 		return nil, err
 	}
+	var name tpm2.TPM2BName
 	if handle != 0 {
-		if err := persistKey(scope, bound, handle); err != nil {
+		if name, err = persistKey(scope, bound, handle); err != nil {
 			return nil, err
 		}
 	}
 	if err := b.recordKey(ctx, scope, bound); err != nil {
+		// recordKey deleted the blobs; the persisted object goes too, so
+		// an unregistered key is left neither signing nor holding the slot.
+		if handle != 0 {
+			err = errors.Join(err, evictPersistentObject(scope.tpm, bound, handle, name))
+		}
 		return nil, err
 	}
 	// Return a TPM signer that wraps the key
@@ -468,8 +477,11 @@ func (b *Backend) DeleteKey(ctx context.Context, attrs *types.KeyAttributes) (er
 	if err := b.refuseReserved(attrs); err != nil {
 		return err
 	}
-	if handle := persistentHandle(attrs); handle != 0 {
-		return b.deletePersistentKey(attrs, handle)
+	handle := persistentHandle(attrs)
+	if handle != 0 {
+		if err := refusePersistentTenant(attrs); err != nil {
+			return err
+		}
 	}
 
 	scope, err := b.scope(ctx, attrs.TenantID)
@@ -477,6 +489,24 @@ func (b *Backend) DeleteKey(ctx context.Context, attrs *types.KeyAttributes) (er
 		return err
 	}
 	defer func() { err = errors.Join(err, scope.close()) }()
+
+	// A key kept at a persistent handle is found by its record as well, so
+	// a delete by name or key ID, whose attributes carry no handle, evicts
+	// it and does not leave it signing.
+	persistent := handle != 0
+	if !persistent && isSystemTenant(attrs.TenantID) {
+		_, _, found, err := readPersistentRecord(scope.keys, attrs)
+		if err != nil {
+			return err
+		}
+		persistent = found
+	}
+	if persistent {
+		if err := b.deletePersistentKey(scope, attrs, handle); err != nil {
+			return err
+		}
+		return b.unassign(ctx, scope, scope.bind(attrs))
+	}
 
 	// Delete the key using TPM2 library
 	bound := scope.bind(attrs)
@@ -1000,6 +1030,9 @@ func (b *Backend) DeriveKeyECDH(ctx context.Context, privateKeyAttrs *types.KeyA
 
 	if privateKeyAttrs == nil {
 		return nil, ErrInvalidKeyAttributes
+	}
+	if persistentHandle(privateKeyAttrs) != 0 {
+		return nil, &errs.Detail{Err: ErrPersistentKeyECDH, Detail: privateKeyAttrs.CN}
 	}
 
 	if len(peerPublicKey) == 0 {

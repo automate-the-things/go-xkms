@@ -82,3 +82,35 @@ func TestCompositeGetKey_CloudKeyReturnsPublicKey(t *testing.T) {
 		require.True(t, pub.Equal(want), "%s returned another public key", name)
 	}
 }
+
+// TestCompositeGetKey_CloudKeyEqual checks that Equal on a key the cloud
+// composite returns ends, and compares the public keys: the key behind it is
+// another opaque key of the same composite, which must not be looked up
+// again and again.
+func TestCompositeGetKey_CloudKeyEqual(t *testing.T) {
+	ctx := context.Background()
+	provider := &cloudKeyBackend{MockBackend: backmocks.NewMockBackend()}
+	ks, err := xkms.New(&xkms.BackendConfig{Backend: provider, CertStorage: storagemocks.NewMockCertStorage()})
+	require.NoError(t, err)
+
+	newAttrs := func(cn string) *types.KeyAttributes {
+		return &types.KeyAttributes{
+			CN:            cn,
+			KeyType:       backend.KEY_TYPE_SIGNING,
+			StoreType:     backend.STORE_SW,
+			KeyAlgorithm:  x509.RSA,
+			RSAAttributes: &types.RSAAttributes{KeySize: 2048},
+		}
+	}
+	generated, err := ks.GenerateRSA(ctx, newAttrs("cloud-equal"))
+	require.NoError(t, err)
+	other, err := ks.GenerateRSA(ctx, newAttrs("cloud-other"))
+	require.NoError(t, err)
+	got, err := ks.GetKey(ctx, newAttrs("cloud-equal"))
+	require.NoError(t, err)
+
+	key, ok := got.(interface{ Equal(crypto.PrivateKey) bool })
+	require.True(t, ok, "GetKey returned %T", got)
+	require.True(t, key.Equal(generated), "the same cloud key must be equal")
+	require.False(t, key.Equal(other), "another cloud key must not be equal")
+}
