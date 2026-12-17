@@ -291,6 +291,25 @@ func TestRunKeyRotation_NoPolicyStoreIsQuiet(t *testing.T) {
 	require.ErrorIs(t, err, ErrKeyPoliciesNotConfigured)
 }
 
+// RunKeyRotation returns when the host closes its tick channel, though its
+// context is still live, rather than scanning the stores on every zero-time
+// receive (#3266).
+func TestRunKeyRotation_ClosedTicksReturn(t *testing.T) {
+	svc, _ := policyKVService(t)
+	ticks := make(chan time.Time)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		svc.RunKeyRotation(context.Background(), ticks)
+	}()
+	close(ticks)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("RunKeyRotation kept running after its tick channel closed")
+	}
+}
+
 // A scheduled rotation carries no caller identity: the version it records
 // names no creator.
 func TestRotateDueKeys_NoCallerIdentity(t *testing.T) {
