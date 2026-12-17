@@ -59,6 +59,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/results"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/keyrelease"
+	"github.com/jeremyhahn/go-xkms/pkg/scope"
 )
 
 // DefaultMaxHostResultAge is the oldest stored host result an Appraiser
@@ -174,6 +175,8 @@ func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error)
 		return nil, ErrHostResultMissing
 	}
 	now := a.now()
+	// The empty tenant is the system tenant, as on the stored host result.
+	tenant := scope.TenantName(ev.Tenant)
 
 	// 1. The stored result of exactly the host AK certificate, and the
 	// host EK behind that AK.
@@ -232,7 +235,7 @@ func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error)
 	// claim. Steps 2 to 4 affirm the instance identity, step 5 the
 	// executables and configuration.
 	hostTier := results.TierAffirming
-	signed, token, err := a.Issuer.IssueVM(ev.Tenant, appraisalID, results.Result{
+	signed, token, err := a.Issuer.IssueVM(tenant, appraisalID, results.Result{
 		AppraisedAt: now,
 		TrustVector: results.TrustVector{
 			InstanceIdentity: results.ValueAffirming,
@@ -250,7 +253,7 @@ func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error)
 		return nil, fmt.Errorf("vtpm appraisal: sign the vm result: %w", err)
 	}
 	return &Result{
-		Tenant:          ev.Tenant,
+		Tenant:          tenant,
 		AppraisedAt:     now,
 		VMID:            vmID,
 		Status:          worse(signed.Status, hostTier),
