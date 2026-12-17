@@ -1,0 +1,124 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package publicsurface
+
+import (
+	"bufio"
+	"bytes"
+	"os"
+	"sort"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+)
+
+// The public-surface inventory, docs/release/compatibility.md (SPEC row
+// public-surface-stability), states versions and guards that the code
+// defines elsewhere. These tests hold the inventory to those sources, so an
+// entry cannot drift from the code it describes.
+
+const compatibilityDoc = "../../docs/release/compatibility.md"
+
+func readCompatibilityDoc(t *testing.T) string {
+	t.Helper()
+	b, err := os.ReadFile(compatibilityDoc)
+	if err != nil {
+		t.Fatalf("read %s: %v", compatibilityDoc, err)
+	}
+	return string(b)
+}
+
+// requireDocSays fails for each phrase the inventory does not contain.
+func requireDocSays(t *testing.T, doc string, phrases ...string) {
+	t.Helper()
+	for _, p := range phrases {
+		if !strings.Contains(doc, p) {
+			t.Errorf("%s does not say %q", compatibilityDoc, p)
+		}
+	}
+}
+
+// restRoutePrefix is a route's version prefix: its first two path segments
+// when the second is a version ("/api/v1"), its first three when the first
+// is ("/v1/ca"), else the whole unversioned path ("/health/live").
+func restRoutePrefix(path string) (prefix string, versioned bool) {
+	seg := strings.Split(strings.TrimPrefix(path, "/"), "/")
+	isVersion := func(s string) bool {
+		return len(s) > 1 && s[0] == 'v' && strings.Trim(s[1:], "0123456789") == ""
+	}
+	switch {
+	case len(seg) >= 2 && isVersion(seg[1]):
+		return "/" + seg[0] + "/" + seg[1], true
+	case len(seg) >= 2 && isVersion(seg[0]):
+		return "/" + seg[0] + "/" + seg[1], true
+	default:
+		return path, false
+	}
+}
+
+// TestCompatibilityDoc_RESTRoutePrefixes holds the REST entry to the route
+// golden: every version prefix the routes use, and every unversioned route,
+// is named in the inventory.
+func TestCompatibilityDoc_RESTRoutePrefixes(t *testing.T) {
+	doc := readCompatibilityDoc(t)
+	golden, err := os.ReadFile("../../pkg/api/rest/testdata/rest-routes.golden")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefixes := map[string]bool{}
+	sc := bufio.NewScanner(bytes.NewReader(golden))
+	for sc.Scan() {
+		fields := strings.Fields(sc.Text())
+		if len(fields) < 2 || strings.HasPrefix(fields[0], "#") || !strings.HasPrefix(fields[1], "/") {
+			continue
+		}
+		prefix, _ := restRoutePrefix(fields[1])
+		prefixes[prefix] = true
+	}
+	if len(prefixes) == 0 {
+		t.Fatal("the route golden holds no routes")
+	}
+	names := make([]string, 0, len(prefixes))
+	for p := range prefixes {
+		names = append(names, "`"+p)
+	}
+	sort.Strings(names)
+	requireDocSays(t, doc, names...)
+}
+
+// TestCompatibilityDoc_ACMEAdminAPIVersion holds the ACME admin entry to the
+// API version admin-api.yaml declares.
+func TestCompatibilityDoc_ACMEAdminAPIVersion(t *testing.T) {
+	doc := readCompatibilityDoc(t)
+	b, err := os.ReadFile("../../pkg/acme/api/swagger/openapi/admin-api.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var spec struct {
+		OpenAPI string `yaml:"openapi"`
+		Info    struct {
+			Version string `yaml:"version"`
+		} `yaml:"info"`
+	}
+	if err := yaml.Unmarshal(b, &spec); err != nil {
+		t.Fatalf("decode admin-api.yaml: %v", err)
+	}
+	if spec.Info.Version == "" {
+		t.Fatal("admin-api.yaml declares no info.version")
+	}
+	requireDocSays(t, doc,
+		"API version `"+spec.Info.Version+"` (`info.version` of `admin-api.yaml`)",
+		"OpenAPI "+spec.OpenAPI)
+}
