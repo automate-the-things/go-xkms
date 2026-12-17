@@ -14,6 +14,8 @@
 package keyrelease
 
 import (
+	"crypto"
+	_ "crypto/sha256" // registers SHA-256 for the quote carrier
 	"crypto/sha512"
 	"encoding/binary"
 	"errors"
@@ -95,10 +97,40 @@ func BindingDigest(p Params, nonce, spki []byte) ([]byte, error) {
 }
 
 // VTPMBindingDigest returns H("xkms-vtpm-binding-v1" ‖ P ‖ nonce ‖ spki),
-// the report data that binds a guest's vTPM attestation key (spki), padded
-// as BindingDigest is.
+// the binding digest of a vTPM attestation key (spki, DER
+// SubjectPublicKeyInfo), right-padded with zeros to ReportDataSize. It is
+// the one vTPM binding digest and the padded 64 bytes are its only form
+// (section 3). It has two carriers: SNP and TDX report data carry the 64
+// bytes; a host TPM's binding quote carries VTPMQuoteQualifyingData of
+// them.
 func VTPMBindingDigest(p Params, nonce, spki []byte) ([]byte, error) {
 	return bindingDigest(bindingDomainVTPM, p, nonce, spki)
+}
+
+// quotedBankHashes are the register bank hashes a TPM quote may select: those
+// pkg/attestation/evidence accepts (SHA-1 is not evidence of state).
+var quotedBankHashes = map[crypto.Hash]bool{
+	crypto.SHA256: true,
+	crypto.SHA384: true,
+	crypto.SHA512: true,
+}
+
+// VTPMQuoteQualifyingData returns the qualifying data a host TPM's binding
+// quote carries: the hash, with bank, the hash of the quoted register
+// bank, of the 64-byte VTPMBindingDigest. A TPM bounds qualifying data by
+// its largest digest, so the 64 bytes may not fit; their hash in the
+// quoted bank always does. A digest that is not ReportDataSize bytes is
+// refused, and a bank a quote may not select returns ErrNoAllowedAlgorithm.
+func VTPMQuoteQualifyingData(digest []byte, bank crypto.Hash) ([]byte, error) {
+	if !quotedBankHashes[bank] {
+		return nil, fmt.Errorf("%w: register bank %v", ErrNoAllowedAlgorithm, bank)
+	}
+	if len(digest) != ReportDataSize {
+		return nil, fmt.Errorf("keyrelease: vTPM binding digest is %d bytes, want %d", len(digest), ReportDataSize)
+	}
+	h := bank.New()
+	h.Write(digest)
+	return h.Sum(nil), nil
 }
 
 func bindingDigest(domain string, p Params, nonce, spki []byte) ([]byte, error) {
