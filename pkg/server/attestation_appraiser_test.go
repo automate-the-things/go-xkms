@@ -322,7 +322,6 @@ func TestServer_ResultKeyDisabledBeforeStartupFailsClosed(t *testing.T) {
 	assert.Equal(t, keypolicy.StatusDisabled, unavailable.Status)
 }
 
-
 // restartWithResultKey starts a server, lets prepare change the results key
 // verifier-results it generates, shuts the server down and starts a fresh
 // Server.New over the same persisted state with that key configured as the
