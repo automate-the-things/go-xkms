@@ -16,7 +16,9 @@
 package fido2
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -30,10 +32,11 @@ import (
 // Absolute roots of the two kernel-exported trees this enumerator walks:
 // /dev holds the hidraw character devices themselves, and the sysfs class
 // directory holds the matching metadata (vendor, product, serial) for each.
-const (
-	devDir         = "/dev"
-	hidrawClassDir = "/sys/class/hidraw"
-)
+const devDir = "/dev"
+
+// hidrawClassDir is the sysfs class directory of hidraw devices. It is a
+// variable so tests can point enumeration at a directory that does not exist.
+var hidrawClassDir = "/sys/class/hidraw"
 
 // LinuxHIDDevice implements HIDDevice for Linux using raw HID access
 type LinuxHIDDevice struct {
@@ -66,6 +69,11 @@ func (e *LinuxHIDDeviceEnumerator) Enumerate(vendorID, productID uint16) ([]HIDD
 	// Look for hidraw devices
 	hidrawPath := hidrawClassDir
 	entries, err := os.ReadDir(hidrawPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		// No hidraw class (driver not loaded, or a container without it):
+		// the host has no HID devices, so it has no FIDO devices.
+		return nil, nil
+	}
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to read hidraw devices", Err: err}
 	}

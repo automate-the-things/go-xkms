@@ -883,11 +883,28 @@ func importKey(cfg *Config, printer *Printer, keyID string, wrapped *client.Wrap
 
 	printVerbose("Connected to xkmsd")
 
-	req := &client.ImportKeyRequest{
-		Backend:            cfg.Backend,
+	_, err = cl.ImportKey(ctx, importKeyRequest(cfg.Backend, keyID, wrapped, spec))
+	if err != nil {
+		handleError(&WrappedError{Sentinel: ErrImportKeyFailed, Err: err})
+		return
+	}
+
+	if err := printer.PrintSuccess(fmt.Sprintf("Successfully imported key: %s", keyID)); err != nil {
+		handleError(err)
+	}
+}
+
+// importKeyRequest builds the ImportKey request for a wrapped-key file. The
+// import token and metadata travel from the file: the backend selects its
+// unwrapping key by the token.
+func importKeyRequest(backend, keyID string, wrapped *client.WrappedKeyMaterial, spec importKeySpec) *client.ImportKeyRequest {
+	return &client.ImportKeyRequest{
+		Backend:            backend,
 		KeyID:              keyID,
 		WrappedKeyMaterial: wrapped.WrappedKey,
 		Algorithm:          string(wrapped.Algorithm),
+		ImportToken:        wrapped.ImportToken,
+		Metadata:           wrapped.Metadata,
 		KeyType:            spec.keyType,
 		KeySize:            spec.keySize,
 		AESKeySize:         spec.aesKeySize,
@@ -897,15 +914,17 @@ func importKey(cfg *Config, printer *Printer, keyID string, wrapped *client.Wrap
 		Exportable:         spec.exportable,
 		Sensitive:          spec.sensitive,
 	}
+}
 
-	_, err = cl.ImportKey(ctx, req)
-	if err != nil {
-		handleError(&WrappedError{Sentinel: ErrImportKeyFailed, Err: err})
-		return
-	}
-
-	if err := printer.PrintSuccess(fmt.Sprintf("Successfully imported key: %s", keyID)); err != nil {
-		handleError(err)
+// exportedWrappedMaterial is the file "key export" writes: the wrapped bytes
+// with the import token and metadata the exporting backend returned, so
+// "key import" of the same file can open it.
+func exportedWrappedMaterial(resp *client.ExportKeyResponse, algorithm client.WrappingAlgorithm) *client.WrappedKeyMaterial {
+	return &client.WrappedKeyMaterial{
+		WrappedKey:  resp.WrappedKeyMaterial,
+		Algorithm:   algorithm,
+		ImportToken: resp.ImportToken,
+		Metadata:    resp.Metadata,
 	}
 }
 
@@ -968,11 +987,7 @@ func exportKey(cfg *Config, printer *Printer, keyID, outputFile string, algorith
 
 	printVerbose("Wrapped key size: %d bytes", len(resp.WrappedKeyMaterial))
 
-	// Create WrappedKeyMaterial structure for file output
-	wrapped := &client.WrappedKeyMaterial{
-		WrappedKey: resp.WrappedKeyMaterial,
-		Algorithm:  algorithm,
-	}
+	wrapped := exportedWrappedMaterial(resp, algorithm)
 
 	// Serialize to JSON and write to file
 	wrappedData, err := json.MarshalIndent(wrapped, "", "  ")
@@ -1140,14 +1155,24 @@ func getImportParams(cfg *Config, printer *Printer, keyID, keyType, keyAlgorithm
 	}
 
 	// Convert to client.ImportParameters for output
+	// The import token binds the later unwrap or import to this ceremony;
+	// a backend that issues one refuses the material without it.
 	params := &client.ImportParameters{
 		WrappingPublicKey: resp.WrappingPublicKey,
+		ImportToken:       resp.ImportToken,
 		Algorithm:         algorithm,
+		KeySpec:           resp.KeySpec,
 	}
+	expiresAt, err := parseImportExpiry(resp.ExpiresAt)
+	if err != nil {
+		handleError(&WrappedError{Sentinel: ErrGetImportParametersFailed, Err: err})
+		return
+	}
+	params.ExpiresAt = expiresAt
 
 	// If output file is specified, save params to file
 	if outputFile != "" {
-		paramsData, err := json.MarshalIndent(params, "", "  ")
+		paramsData, err := encodeImportParams(params)
 		if err != nil {
 			handleError(&WrappedError{Sentinel: ErrSerializeImportParametersFailed, Err: err})
 			return
@@ -1202,15 +1227,15 @@ var keyWrapCmd = &cobra.Command{
 			return
 		}
 
-		var params client.ImportParameters
-		if err := json.Unmarshal(paramsData, &params); err != nil {
+		params, err := decodeImportParams(paramsData)
+		if err != nil {
 			handleError(&WrappedError{Sentinel: ErrDeserializeImportParametersFailed, Err: err})
 			return
 		}
 
 		printVerbose("Using wrapping algorithm: %s", params.Algorithm)
 
-		wrapKey(cfg, printer, keyMaterial, &params, outputFile)
+		wrapKey(cfg, printer, keyMaterial, params, outputFile)
 	},
 }
 
@@ -1232,11 +1257,9 @@ func wrapKey(cfg *Config, printer *Printer, keyMaterial []byte, params *client.I
 	printVerbose("Connected to xkmsd")
 
 	// Prepare wrap key request - params.WrappingPublicKey should already be in the right format
-	var wrappingPubKeyBytes []byte
-	if pubKey, ok := params.WrappingPublicKey.([]byte); ok {
-		wrappingPubKeyBytes = pubKey
-	} else {
-		handleError(&WrappedDetailError{Sentinel: ErrWrappingKeyUnexpectedType, Detail: fmt.Sprintf("%T", params.WrappingPublicKey)})
+	wrappingPubKeyBytes, err := wrappingKeyBytes(params)
+	if err != nil {
+		handleError(err)
 		return
 	}
 
@@ -1245,6 +1268,8 @@ func wrapKey(cfg *Config, printer *Printer, keyMaterial []byte, params *client.I
 		KeyMaterial:       keyMaterial,
 		WrappingPublicKey: wrappingPubKeyBytes,
 		Algorithm:         string(params.Algorithm),
+		ImportToken:       params.ImportToken,
+		KeySpec:           params.KeySpec,
 	}
 
 	resp, err := cl.WrapKey(ctx, req)
@@ -1257,8 +1282,9 @@ func wrapKey(cfg *Config, printer *Printer, keyMaterial []byte, params *client.I
 
 	// Create WrappedKeyMaterial structure for file output
 	wrapped := &client.WrappedKeyMaterial{
-		WrappedKey: resp.WrappedKeyMaterial,
-		Algorithm:  params.Algorithm,
+		WrappedKey:  resp.WrappedKeyMaterial,
+		Algorithm:   params.Algorithm,
+		ImportToken: params.ImportToken,
 	}
 
 	// Serialize and write wrapped key
@@ -1317,15 +1343,15 @@ var keyUnwrapCmd = &cobra.Command{
 			return
 		}
 
-		var params client.ImportParameters
-		if err := json.Unmarshal(paramsData, &params); err != nil {
+		params, err := decodeImportParams(paramsData)
+		if err != nil {
 			handleError(&WrappedError{Sentinel: ErrDeserializeImportParametersFailed, Err: err})
 			return
 		}
 
 		printVerbose("Using wrapping algorithm: %s", params.Algorithm)
 
-		unwrapKey(cfg, printer, &wrapped, &params, outputFile)
+		unwrapKey(cfg, printer, &wrapped, params, outputFile)
 	},
 }
 
@@ -1346,10 +1372,21 @@ func unwrapKey(cfg *Config, printer *Printer, wrapped *client.WrappedKeyMaterial
 
 	printVerbose("Connected to xkmsd")
 
+	importToken := wrapped.ImportToken
+	if len(importToken) == 0 {
+		importToken = params.ImportToken
+	}
+	// The wrapping public key selects the unwrapping private key; the MCP
+	// handler refuses an unwrap without it. A params file without one still
+	// reaches backends that select by import token alone.
+	wrappingPubKey, _ := params.WrappingPublicKey.([]byte)
 	req := &client.UnwrapKeyRequest{
 		Backend:            cfg.Backend,
 		WrappedKeyMaterial: wrapped.WrappedKey,
 		Algorithm:          string(params.Algorithm),
+		ImportToken:        importToken,
+		WrappingPublicKey:  wrappingPubKey,
+		KeySpec:            params.KeySpec,
 	}
 
 	resp, err := cl.UnwrapKey(ctx, req)
