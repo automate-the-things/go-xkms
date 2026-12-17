@@ -503,8 +503,9 @@ inside its own container.
     state directory whose ID is now refused or that the old layout used
     (`_generations`, `_instance-*`); move or remove those by hand, since the
     manager cannot tell whose state they hold.
-  - Every tenant vTPM, not only named instances, runs with an environment
-    of `PATH` and `TZ` only.
+  - A named instance's swtpm runs with an environment of `PATH` and `TZ`
+    only; a tenant vTPM runs as the manager and inherits its environment,
+    as before.
   - `Start` on a supervised tenant whose restart failed returns that
     failure instead of reporting success.
   - Policy: a scope named `instance:<name>` is refused with
