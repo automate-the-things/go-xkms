@@ -131,7 +131,6 @@ func TestAttestationAppraisal_NilQuoteRequestRefusedBeforeTheCall(t *testing.T) 
 	assert.True(t, appraised.Load())
 }
 
-
 // TestAttestationAppraisal_IMALogIgnoredByAnOlderServer refuses a verified
 // result from a server that dropped the request's IMA list: it carries no
 // ima-log check (#3376). A result that carries one is returned.

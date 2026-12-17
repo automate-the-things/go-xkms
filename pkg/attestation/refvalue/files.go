@@ -81,7 +81,6 @@ func (m *Manifest) oneOSEnvironment() error {
 	return nil
 }
 
-
 // scoped reports whether env names an instance or a group: a policy the
 // signer restricted to one device, or to the devices of one group. Nothing
 // in the evidence ties the attester under appraisal to either, so a file

@@ -475,7 +475,6 @@ func excused(folders map[string]bool, path string) bool {
 	return false
 }
 
-
 // folderSet indexes the signed folders for excused.
 func folderSet(folders []string) map[string]bool {
 	set := make(map[string]bool, len(folders))
