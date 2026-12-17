@@ -42,6 +42,10 @@ const (
 	// rotation, and of its failure.
 	auditActionScheduledRotation = "keys:rotate:scheduled"
 
+	// auditActionScheduledSkip is the audit action of a due key the
+	// scheduler skips, pinned or certified, with the reason.
+	auditActionScheduledSkip = "keys:rotate:scheduled:skip"
+
 	// auditActionRetainVersions is the audit action of disabling the
 	// versions a scheduled rotation leaves beyond retain_versions.
 	auditActionRetainVersions = "keys:versions:retain"
@@ -109,14 +113,18 @@ func (s *XKMSService) rotateDueKeys(ctx context.Context, tenant string, now time
 // with the actor "scheduler". It reports whether the key was rotated: a
 // rotation that succeeded is reported even when what follows it fails.
 // rotateScheduled rotates one due key (rotateIfDue), with the versions its
-// policy no longer retains disabled in the same write, and audits both, and
-// a failure, with the actor "scheduler". It reports whether the key was
+// policy no longer retains disabled in the same write, and audits both, a
+// skip and a failure, with the actor "scheduler". It reports whether the key was
 // rotated: a rotation that succeeded is reported even when an audit of it
 // fails, and what the audit records is already committed.
 func (s *XKMSService) rotateScheduled(ctx context.Context, tenant, backendName, keyID string, now time.Time) (bool, error) {
 	done, err := s.rotateVersionIfDue(ctx, tenant, backendName, keyID, now)
 	if err != nil {
 		return false, errors.Join(err, s.auditScheduler(ctx, auditActionScheduledRotation, tenant, backendName, keyID, err, nil))
+	}
+	if done.skipped != "" {
+		return false, s.auditScheduler(ctx, auditActionScheduledSkip, tenant, backendName, keyID, nil,
+			map[string]string{"reason": done.skipped})
 	}
 	if done.version == 0 {
 		return false, nil

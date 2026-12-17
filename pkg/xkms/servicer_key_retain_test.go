@@ -39,6 +39,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/metrics"
+	"github.com/jeremyhahn/go-xkms/pkg/seal"
 )
 
 // setRetainedRotation stores an automatic rotation policy on keyID that
@@ -337,6 +338,41 @@ func TestRotation_AuditsUnderTheKeysTenant(t *testing.T) {
 	require.Len(t, scheduled, 1)
 	assert.Equal(t, "acme", scheduled[0].TenantID)
 	assert.Equal(t, auditActionScheduledRotation, scheduled[0].Action)
+}
+
+// A due key that is pinned or has a certificate is skipped, as
+// RotateScopeKeys skips it: it keeps its version, so retention never
+// disables the version its certificate holds, the skip is audited with the
+// reason, and its next rotation moves on by an interval so the next tick
+// does not judge it again (#3370).
+func TestRotateDueKeys_SkipsPinnedAndCertifiedKeys(t *testing.T) {
+	svc, _ := policyKVService(t)
+	genKey(t, svc, "", "tls", "ecdsa", 0)
+	genKey(t, svc, "", seal.SealKeyCN, "ecdsa", 0)
+	saveCert(t, svc, "tls")
+	for _, keyID := range []string{"tls", seal.SealKeyCN, "aead"} {
+		setRetainedRotation(t, svc, keyID, 1, time.Now().Add(-time.Minute))
+	}
+	rec := &audittest.Recorder{}
+	svc.SetAuditLogger(rec)
+	now := time.Now()
+
+	rotated, overdue, err := svc.rotateDueKeys(context.Background(), "", now)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"aead"}, rotated)
+	assert.Zero(t, overdue, "a skipped key is not overdue")
+	for keyID, reason := range map[string]string{"tls": SkipReasonCertificate, seal.SealKeyCN: SkipReasonBarrierSealKey} {
+		assert.Equal(t, uint32(1), currentVersion(t, svc, keyID), "%s keeps its version", keyID)
+		assert.Greater(t, rotationOf(t, svc, keyID).NextRotation, now.Unix(), "%s is due again in an interval", keyID)
+		ev := schedulerEvents(rec)[auditActionScheduledSkip+" "+keyID]
+		require.NotNil(t, ev, keyID)
+		assert.Equal(t, reason, ev.Details["reason"])
+	}
+
+	rotated, err = svc.RotateDueKeys(context.Background(), "", now)
+	require.NoError(t, err)
+	assert.Empty(t, rotated)
+	assert.Len(t, schedulerEvents(rec), 4, "the next tick judges no skipped key again")
 }
 
 // A key the tick could not rotate is counted as overdue; a key rotated, or

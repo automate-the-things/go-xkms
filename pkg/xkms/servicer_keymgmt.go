@@ -22,7 +22,6 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
-	"log/slog"
 	"math"
 	"strconv"
 	"time"
@@ -1085,6 +1084,28 @@ type scheduledRotation struct {
 	// disabled are the versions the rotation's policy no longer retains,
 	// disabled in the same write that committed version.
 	disabled []uint32
+
+	// skipped is the reason the key was skipped and not rotated (see
+	// RotateScopeKeys), "" when it was not.
+	skipped string
+}
+
+// skipScheduledRotation moves the next rotation of k, a due key the
+// scheduler skips, on by one interval from now, so the key is judged again
+// at its next due date and not on every tick. It reports whether it moved
+// it: a key no longer due, skipped or rotated elsewhere, is left as it is.
+func (s *XKMSService) skipScheduledRotation(ctx context.Context, k *versionedKey, now time.Time) (bool, error) {
+	_, err := s.updatePolicyRecord(ctx, k, func(rec *keypolicy.Record, _ time.Time) error {
+		if !rotationDue(rec, now) {
+			return errRotationNotDue
+		}
+		rec.Rotation.NextRotation = now.Unix() + rec.Rotation.IntervalSeconds
+		return nil
+	})
+	if errors.Is(err, errRotationNotDue) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // rotateVersionIfDue is rotateIfDue, returning the version the rotation
@@ -1107,13 +1128,29 @@ func (s *XKMSService) rotateVersionIfDue(ctx context.Context, tenant, backendNam
 	if err != nil || !due {
 		return done, err
 	}
-	// A certificate stays on the version it certifies, so the rotation is
-	// reported as needing the certificate issued again, as RotateKey reports
-	// it. The certificates are read before the rotation, so a failure to
-	// read them leaves the key unrotated.
-	certified, err := certifiedKeys(ctx, b)
-	if err != nil {
-		return done, err
+	// A key another subsystem names exactly, or one with a certificate,
+	// which stays on the version it certifies, is skipped with the reason
+	// RotateScopeKeys gives: a new version would not be used, and retention
+	// could disable the version the certificate holds. The certificates are
+	// read before the rotation, so a failure to read them leaves the key
+	// unrotated.
+	reason, skip := pinnedKeyReason(b, keyID)
+	if !skip {
+		certified, err := certifiedKeys(ctx, b)
+		if err != nil {
+			return done, err
+		}
+		if _, ok := certified[keyID]; ok {
+			reason, skip = SkipReasonCertificate, true
+		}
+	}
+	if skip {
+		skipped, err := s.skipScheduledRotation(ctx, k, now)
+		if err != nil || !skipped {
+			return done, err
+		}
+		done.skipped = reason
+		return done, nil
 	}
 	// policy is the rotation policy the key was judged due under, while the
 	// rotation holds the key's claim; retain applies it to the record the
@@ -1150,11 +1187,6 @@ func (s *XKMSService) rotateVersionIfDue(ctx context.Context, tenant, backendNam
 	}
 	if err != nil {
 		return scheduledRotation{}, err
-	}
-	if _, ok := certified[keyID]; ok {
-		slog.Default().Warn("scheduled key rotation: the key's certificate must be issued again",
-			slog.String("tenant", tenant), slog.String("backend", resolvedName),
-			slog.String("key_id", keyID), slog.Uint64("version", uint64(rotated.version)))
 	}
 	done.version = rotated.version
 	return done, nil
