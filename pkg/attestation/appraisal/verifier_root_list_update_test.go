@@ -269,3 +269,85 @@ func (w *verifierWorld) quoteRequest(t *testing.T) *AppraiseQuoteRequest {
 		Nonce: []byte("n"), PCRs: w.pcrs, ReferenceValues: "golden",
 	}
 }
+
+// reusingRoots is a platform store read by its separate methods only. It
+// returns its list positions in one buffer it overwrites on every read,
+// and applies update just before its second position read: after the
+// appraiser took the withdrawals.
+type reusingRoots struct {
+	store  *truststore.DAOStore
+	buf    []truststore.RootListPosition
+	reads  int
+	update func()
+}
+
+func (r *reusingRoots) CertificatesByPurpose(purpose truststore.CertPurpose) ([]*x509.Certificate, error) {
+	return r.store.CertificatesByPurpose(purpose)
+}
+
+func (r *reusingRoots) RemovedFingerprints() ([]string, error) { return r.store.RemovedFingerprints() }
+
+func (r *reusingRoots) RootListPositions() ([]truststore.RootListPosition, error) {
+	r.reads++
+	if r.reads == 2 {
+		r.update()
+	}
+	held, err := r.store.RootListPositions()
+	if err != nil {
+		return nil, err
+	}
+	r.buf = append(r.buf[:0], held...)
+	return r.buf, nil
+}
+
+// A store that hands back the same buffer on every position read: a list
+// applied after the withdrawals were read is still seen as a change, so
+// the appraisal reports the list it judged by.
+func TestVerifier_ReusedPositionBufferStillSeesAChange(t *testing.T) {
+	w, store, auth := newListedWorld(t)
+	roots := &reusingRoots{store: store}
+	roots.update = func() {
+		if _, err := store.ApplyRootList(w.ctx, auth.authority(), auth.list(t, 2, w.akCA.Certificate)); err != nil {
+			t.Error(err)
+		}
+	}
+	w.withPlatformRoots(t, roots)
+	result := w.appraise(t, w.pcrs, []byte("n"), []byte("n"))
+	if len(result.TrustRootLists) != 1 {
+		t.Fatalf("appraisal reported list positions %+v, want one", result.TrustRootLists)
+	}
+	if got := result.TrustRootLists[0].Sequence; got != 2 || !result.Verified {
+		t.Fatalf("appraisal reported sequence %d, verified %v; list 2 restores the ak-root, so want sequence 2 and verified", got, result.Verified)
+	}
+}
+
+// shufflingRoots returns the same two list positions in a different order
+// on every read.
+type shufflingRoots struct {
+	platformRoots
+	reads int
+}
+
+func (s *shufflingRoots) RootListPositions() ([]truststore.RootListPosition, error) {
+	s.reads++
+	positions := []truststore.RootListPosition{
+		{Purpose: truststore.PurposeTPMManufacturer, Sequence: 3},
+		{Purpose: truststore.PurposeVMVendor, Sequence: 7},
+	}
+	if s.reads%2 == 0 {
+		positions[0], positions[1] = positions[1], positions[0]
+	}
+	return positions, nil
+}
+
+// Positions read in a different order name the same lists: the appraisal
+// does not fail as if lists kept changing.
+func TestVerifier_PositionOrderIsNotAChange(t *testing.T) {
+	w := newVerifierWorld(t)
+	w.endorse(t)
+	w.withPlatformRoots(t, &shufflingRoots{})
+	result := w.appraise(t, w.pcrs, []byte("n"), []byte("n"))
+	if len(result.TrustRootLists) != 2 {
+		t.Fatalf("appraisal reported list positions %+v, want two", result.TrustRootLists)
+	}
+}
