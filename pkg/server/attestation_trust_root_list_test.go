@@ -259,6 +259,58 @@ func TestServer_AppraisalKeepsAListWithdrawalAnotherPurposeCarries(t *testing.T)
 	assert.Contains(t, after.TrustRootLists, tpmPos, "the appraisal reports the TPM list that withdrew the root")
 }
 
+
+// The served appraisal judges a tenant's ak-root by the TPM list alone: an
+// image-signer list dropping the root withdraws nothing while the TPM list
+// carries it, and an image-signer list carrying a root an operator
+// quarantined or removed does not restore it (docs/SPEC.md
+// trust-root-list-sync: an authority's list speaks for one purpose).
+func TestServer_AppraisalIgnoresAnotherPurposeList(t *testing.T) {
+	t.Run("image list drops", func(t *testing.T) {
+		svc, akCA, appraise := servedAKAppraisal(t)
+		store := svc.TrustRootStore()
+		require.NotNil(t, store)
+		ctx := context.Background()
+		tpm, tpmKey := newListAuthority(t, truststore.PurposeTPMManufacturer)
+		images, imageKey := newListAuthority(t, truststore.PurposeImageSigner)
+		_, err := store.ApplyRootList(ctx, tpm, signedTrustRootList(t, tpmKey, tpm.Certificate, truststore.PurposeTPMManufacturer, 1, akCA.Certificate))
+		require.NoError(t, err)
+		_, err = store.ApplyRootList(ctx, images, signedTrustRootList(t, imageKey, images.Certificate, truststore.PurposeImageSigner, 1, akCA.Certificate))
+		require.NoError(t, err)
+		other, err := appraisaltest.NewAuthority("Other image root")
+		require.NoError(t, err)
+		_, err = store.ApplyRootList(ctx, images, signedTrustRootList(t, imageKey, images.Certificate, truststore.PurposeImageSigner, 2, other.Certificate))
+		require.NoError(t, err)
+		result, err := appraise()
+		require.NoError(t, err)
+		assert.True(t, result.Verified, "the image-signer list's withdrawal refused a root the TPM list grants: %+v", result)
+	})
+	for _, quarantine := range []bool{true, false} {
+		t.Run(map[bool]string{true: "quarantined", false: "removed"}[quarantine], func(t *testing.T) {
+			svc, akCA, appraise := servedAKAppraisal(t)
+			store := svc.TrustRootStore()
+			require.NotNil(t, store)
+			ctx := context.Background()
+			require.NoError(t, store.Add(ctx, akCA.Certificate, &truststore.AddCertificateOptions{Purpose: truststore.PurposeUserCA}))
+			images, imageKey := newListAuthority(t, truststore.PurposeImageSigner)
+			_, err := store.ApplyRootList(ctx, images, signedTrustRootList(t, imageKey, images.Certificate, truststore.PurposeImageSigner, 1, akCA.Certificate))
+			require.NoError(t, err)
+			before, err := appraise()
+			require.NoError(t, err)
+			require.True(t, before.Verified, "before the withdrawal: %+v", before)
+			if quarantine {
+				_, err = store.SetPurpose(ctx, truststore.Fingerprint(akCA.Certificate), truststore.PurposeSynced)
+			} else {
+				err = store.Delete(ctx, truststore.Fingerprint(akCA.Certificate))
+			}
+			require.NoError(t, err)
+			after, err := appraise()
+			require.NoError(t, err)
+			assert.False(t, after.Verified, "the image-signer list restored a withdrawn ak-root: %+v", after)
+		})
+	}
+}
+
 // An appraiser whose trust-root store is unwired from the service cannot
 // tell whether a root was withdrawn: the served appraisal fails with
 // ErrStoreUnavailable rather than verify a root a store withdrew.

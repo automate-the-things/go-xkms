@@ -57,9 +57,12 @@ type DAOStore struct {
 	// import, a removal or a reclassification has read the list records it
 	// is judged by and before it writes; listRead runs after ApplyRootList
 	// has read the held list and the purpose's records and before it
-	// writes. Both run while the write guard is held.
+	// writes. Both run while the write guard is held. snapshotRead runs
+	// after a snapshot has read the lists and before it reads the
+	// individual records.
 	ownershipChecked func()
 	listRead         func()
+	snapshotRead     func()
 }
 
 // NewDAOStore creates a DAOStore on the DatabaseName database of factory.
@@ -661,25 +664,74 @@ func (s *DAOStore) PlatformRootSnapshot() (PlatformRootSnapshot, error) {
 	return snap, nil
 }
 
-// platformWithdrawals reads the list records once and returns them with
-// the fingerprints quarantine withdraws and the fingerprints removed. A
-// withdrawal keeps its purpose (docs/SPEC.md trust-root-list-sync: an
-// authority's list replaces one purpose):
+// AttestationKeyRootPurpose is the purpose an attestation-key appraisal
+// judges the platform trust roots by: its signed list is the one authority
+// whose grants and withdrawals bind a tenant's ak-root endorsement.
+const AttestationKeyRootPurpose = PurposeTPMManufacturer
+
+// maxSnapshotReads bounds the reads platformWithdrawals makes of a store
+// whose root lists keep changing under it.
+const maxSnapshotReads = 5
+
+// platformWithdrawals returns the held lists with the fingerprints
+// quarantine withdraws and the fingerprints removed, all as of one state of
+// the lists: the list records are read again after the individual records,
+// and the whole read is repeated when a list was applied in between, so a
+// tombstone written after a newer list is never judged against the older
+// list.
+func (s *DAOStore) platformWithdrawals(ctx context.Context) ([]*TrustRootListEntity, []string, []string, error) {
+	for attempt := 0; attempt < maxSnapshotReads; attempt++ {
+		lists, quarantined, removed, err := s.platformWithdrawalsOnce(ctx)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		after, err := s.allRootLists(ctx)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		if sameLists(lists, after) {
+			return lists, quarantined, removed, nil
+		}
+	}
+	return nil, nil, nil, &SentinelCauseError{Sentinel: ErrStorageRead, Cause: errors.New("trust-root lists changed during every read")}
+}
+
+// sameLists reports whether two reads of the list records hold the same
+// lists at the same positions. Both reads are sorted by purpose.
+func sameLists(a, b []*TrustRootListEntity) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].position() != b[i].position() {
+			return false
+		}
+	}
+	return true
+}
+
+// platformWithdrawalsOnce reads the list records once and returns them
+// with the fingerprints quarantine withdraws and the fingerprints removed,
+// for an appraisal judged by AttestationKeyRootPurpose. A withdrawal keeps
+// its purpose (docs/SPEC.md trust-root-list-sync: an authority's list
+// replaces one purpose):
 //
-//   - a root a signed list of a purpose other than PurposeSynced withdrew
-//     is removed; only a newer list of that purpose carrying it again
-//     restores it, never a list of another purpose;
+//   - a root the AttestationKeyRootPurpose list withdrew is removed; only a
+//     newer list of that purpose restores it. A list of any other purpose
+//     neither withdraws nor restores a root for this judgement;
 //   - a removed record's tombstone, a root the quarantine list dropped, and
 //     a quarantined root (the quarantine list's roots, or the PurposeSynced
-//     records while no quarantine list is held) withdraw that grant alone:
-//     a root a current list of another purpose carries stays granted by
-//     that list (listCarried).
-func (s *DAOStore) platformWithdrawals(ctx context.Context) ([]*TrustRootListEntity, []string, []string, error) {
+//     records while no quarantine list is held) are withdrawn unless the
+//     current AttestationKeyRootPurpose list carries the root (listCarried).
+func (s *DAOStore) platformWithdrawalsOnce(ctx context.Context) ([]*TrustRootListEntity, []string, []string, error) {
 	lists, err := s.allRootLists(ctx)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	carried := listCarried(lists)
+	if s.snapshotRead != nil {
+		s.snapshotRead()
+	}
+	carried := listCarried(lists, AttestationKeyRootPurpose)
 	var quarantined, removed []string
 	seenQuarantined := make(map[string]struct{})
 	seenRemoved := make(map[string]struct{})
@@ -702,6 +754,10 @@ func (s *DAOStore) platformWithdrawals(ctx context.Context) ([]*TrustRootListEnt
 			for _, fingerprint := range list.Withdrawn {
 				unlessCarried(&removed, seenRemoved, fingerprint)
 			}
+			continue
+		}
+		if CertPurpose(list.Purpose) != AttestationKeyRootPurpose {
+			// Another authority's withdrawal speaks for its own purpose.
 			continue
 		}
 		for _, fingerprint := range list.Withdrawn {

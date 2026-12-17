@@ -298,15 +298,19 @@ func (s *DAOStore) listedRoots(ctx context.Context) (map[CertPurpose]*TrustRootL
 	return managed, roots, nil
 }
 
-// listCarried returns the fingerprints of the roots the held lists of every
-// purpose but PurposeSynced carry: roots a current list grants. A root one
-// of them carries is withdrawn by none of the other parts of the store: not
-// by another purpose's list dropping it, nor by the removal or quarantine
-// of a record of another purpose (docs/SPEC.md trust-root-list-sync).
-func listCarried(lists []*TrustRootListEntity) map[string]struct{} {
+// listCarried returns the fingerprints of the roots the held list of
+// purpose carries: the roots its authority currently grants. A grant speaks
+// for its own purpose only (docs/SPEC.md trust-root-list-sync): it offsets a
+// quarantine or removal of the root for a judgement made by that purpose,
+// and the list of any other purpose neither offsets nor adds a withdrawal
+// there. The quarantine purpose (PurposeSynced) grants nothing.
+func listCarried(lists []*TrustRootListEntity, purpose CertPurpose) map[string]struct{} {
 	carried := make(map[string]struct{})
+	if purpose == PurposeSynced {
+		return carried
+	}
 	for _, list := range lists {
-		if CertPurpose(list.Purpose) == PurposeSynced {
+		if CertPurpose(list.Purpose) != purpose {
 			continue
 		}
 		for _, cert := range parseRootPEMs(list.Roots) {
