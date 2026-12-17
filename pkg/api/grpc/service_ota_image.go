@@ -20,9 +20,9 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
-	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -54,7 +54,7 @@ func (s *Service) CreateOTAImageKey(ctx context.Context, req *pb.OTAImageKeyRequ
 	if err != nil {
 		return nil, err
 	}
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionCreate, keyID); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysCreate, keyID); err != nil {
 		return nil, err
 	}
 	if err := s.requireXKMSService(); err != nil {
@@ -86,7 +86,7 @@ func (s *Service) RotateOTAImageKey(ctx context.Context, req *pb.OTAImageKeyRequ
 	if err != nil {
 		return nil, err
 	}
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionRotate, keyID); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysRotate, keyID); err != nil {
 		return nil, err
 	}
 	if err := s.requireXKMSService(); err != nil {
@@ -120,7 +120,7 @@ func (s *Service) ExportOTAImagePublicKey(ctx context.Context, req *pb.OTAImageK
 	if err != nil {
 		return nil, err
 	}
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionGet, keyID); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysGet, keyID); err != nil {
 		return nil, err
 	}
 	if err := s.requireXKMSService(); err != nil {
@@ -152,7 +152,7 @@ func (s *Service) SignOTAImage(ctx context.Context, req *pb.SignOTAImageRequest)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionSign, keyID); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysSign, keyID); err != nil {
 		return nil, err
 	}
 	if err := s.requireXKMSService(); err != nil {
