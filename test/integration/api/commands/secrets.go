@@ -456,8 +456,8 @@ func PIVExportCertificate(output string) ([]byte, error) {
 // PIVOccupiedSlots returns, in the order given, each of slots that the
 // "piv list" output shows holding a certificate or a key. The PIV workflow
 // mutates its slots only when none is occupied, so it never deletes a
-// certificate the run did not create. Output that is not a slot list is an
-// error, never "all empty".
+// certificate the run did not create. Output that is not a slot list, or a
+// list that leaves out one of slots, is an error, never "empty".
 func PIVOccupiedSlots(listOutput string, slots ...string) ([]string, error) {
 	start := strings.Index(listOutput, "{")
 	if start < 0 {
@@ -481,15 +481,22 @@ func PIVOccupiedSlots(listOutput string, slots ...string) ([]string, error) {
 	}
 	busy := map[string]bool{}
 	for _, s := range *resp.Slots {
-		if s.HasCert || s.HasKey {
-			busy[norm(s.Slot)] = true
-		}
+		busy[norm(s.Slot)] = busy[norm(s.Slot)] || s.HasCert || s.HasKey
 	}
-	var occupied []string
+	var occupied, missing []string
 	for _, slot := range slots {
-		if busy[norm(slot)] {
+		held, listed := busy[norm(slot)]
+		switch {
+		case !listed:
+			missing = append(missing, slot)
+		case held:
 			occupied = append(occupied, slot)
 		}
+	}
+	// A slot the list leaves out has no known state: it is never taken as
+	// empty, or the workflow could overwrite and then delete what it holds.
+	if len(missing) > 0 {
+		return nil, fmt.Errorf("the piv list output does not list slots %v", missing)
 	}
 	return occupied, nil
 }
