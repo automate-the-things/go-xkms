@@ -759,27 +759,34 @@ func (ca *CA) deleteRevokedCertificate(cert *x509.Certificate, certKey string) e
 	return ca.certStore.DeleteCertificate(certKey)
 }
 
-// deleteRevokedKey deletes the key attrs names only while it is still the
-// revoked certificate's key: a key generated since under the same
-// attributes belongs to a reissuance and is kept. The issued-key record is
-// removed either way once the revoked key is gone. The caller holds the
-// name's issuance lock.
+// deleteRevokedKey deletes the key attrs names once no live certificate
+// still uses it, and removes the revoked certificate's issued-key record.
+// Issuance reuses a stored key for every request with the same key
+// attributes, so one key can back certificates of different subjects: each
+// carries its own issued-key record, and the key is deleted only with the
+// last unrevoked one. Ownership is read from those records, never from the
+// key itself. A key the backend can open is also compared with the revoked
+// certificate: one generated since under the same attributes is kept. A
+// key it cannot open without a password the record does not carry (an
+// encrypted PKCS#8 key) is deleted on the records' word alone.
+// The caller holds the issuance lock of attrs.CN, which every issuance
+// that reuses or generates this key holds until its record is written.
 func (ca *CA) deleteRevokedKey(ctx context.Context, cert *x509.Certificate, attrs *types.KeyAttributes) error {
-	signer, err := ca.keyStore.Signer(ctx, attrs)
+	liveSerial, err := ca.liveIssuedKeyReference(ctx, cert.SerialNumber)
+	if err != nil {
+		return err
+	}
 	switch {
-	case err == nil:
-		if !sameRevokedPublicKey(signer.Public(), cert.PublicKey) {
-			slog.Info("ca: revoke delete-keys: the stored key is not the revoked certificate's; keeping it",
-				"serial", cert.SerialNumber.Text(10), "cn", cert.Subject.CommonName)
-			break
-		}
-		if err := ca.keyStore.DeleteKey(ctx, attrs); err != nil {
+	case liveSerial != "":
+		slog.Info("ca: revoke delete-keys: an unrevoked certificate still uses the key; keeping it",
+			"serial", cert.SerialNumber.Text(10), "cn", cert.Subject.CommonName, "live_serial", liveSerial)
+	case ca.storedKeyReplaced(ctx, cert, attrs):
+		slog.Info("ca: revoke delete-keys: the stored key is not the revoked certificate's; keeping it",
+			"serial", cert.SerialNumber.Text(10), "cn", cert.Subject.CommonName)
+	default:
+		if err := ca.keyStore.DeleteKey(ctx, attrs); err != nil && !errors.Is(err, backendpkg.ErrKeyNotFound) {
 			return &errs.Wrapped{Msg: "ca: keystore delete key failed", Err: err}
 		}
-	case errors.Is(err, backendpkg.ErrKeyNotFound):
-		// Already gone: only the record is left to remove.
-	default:
-		return &errs.Wrapped{Msg: "ca: keystore read key failed", Err: err}
 	}
 	if err := ca.deleteIssuedKeyRecord(ctx, cert.SerialNumber); err != nil {
 		return &errs.Wrapped{Msg: "ca: delete issued key record failed", Err: err}
@@ -787,10 +794,83 @@ func (ca *CA) deleteRevokedKey(ctx context.Context, cert *x509.Certificate, attr
 	return nil
 }
 
-// sameRevokedPublicKey reports whether a and b are the same public key.
-func sameRevokedPublicKey(a, b crypto.PublicKey) bool {
-	eq, ok := a.(interface{ Equal(crypto.PublicKey) bool })
-	return ok && b != nil && eq.Equal(b)
+// issuedKeyIdentity is the part of an issued-key record that names the
+// stored key: two records with the same identity name the same key.
+type issuedKeyIdentity struct {
+	CN, TenantID, Partition, Backend, StoreType string
+	KeyType                                     types.KeyType
+	KeyAlgorithm                                x509.PublicKeyAlgorithm
+}
+
+// storedKeyReplaced reports whether the key attrs names is open to this
+// process and is not the revoked certificate's key: a key generated since
+// under the same attributes. A key that is gone, or that the backend cannot
+// open (a password-protected key whose password no record carries), is not
+// reported replaced: the issued-key records alone decide its deletion.
+func (ca *CA) storedKeyReplaced(ctx context.Context, cert *x509.Certificate, attrs *types.KeyAttributes) bool {
+	signer, err := ca.keyStore.Signer(ctx, attrs)
+	if err != nil {
+		if !errors.Is(err, backendpkg.ErrKeyNotFound) {
+			slog.Info("ca: revoke delete-keys: stored key cannot be opened; deleting it on its issued-key records",
+				"serial", cert.SerialNumber.Text(10), "cn", cert.Subject.CommonName, "err", err)
+		}
+		return false
+	}
+	eq, ok := signer.Public().(interface{ Equal(crypto.PublicKey) bool })
+	return !ok || !eq.Equal(cert.PublicKey)
+}
+
+func (r persistedIssuedKey) identity() issuedKeyIdentity {
+	return issuedKeyIdentity{
+		CN: r.CN, TenantID: r.TenantID, Partition: r.Partition, Backend: r.Backend,
+		StoreType: r.StoreType, KeyType: r.KeyType, KeyAlgorithm: r.KeyAlgorithm,
+	}
+}
+
+// liveIssuedKeyReference returns the serial of an unrevoked certificate
+// whose issued-key record names the same key as serial's record, or "" when
+// none does. Any record or revocation state it cannot read is an error, so
+// the caller keeps the key rather than delete one that may still be live.
+func (ca *CA) liveIssuedKeyReference(ctx context.Context, serial *big.Int) (string, error) {
+	data, err := ca.revocationStore.Get(ctx, issuedKeyStorageKey(serial))
+	if err != nil {
+		return "", &errs.Wrapped{Msg: "ca: get issued key " + serial.Text(10), Err: err}
+	}
+	var own persistedIssuedKey
+	if err := json.Unmarshal(data, &own); err != nil {
+		return "", &errs.Wrapped{Msg: "ca: unmarshal issued key " + serial.Text(10), Err: err}
+	}
+	want := own.identity()
+	self := serial.Text(10)
+
+	var others []string
+	err = ca.revocationStore.Scan(ctx, issuedKeyPrefix, func(k string, v []byte) error {
+		var rec persistedIssuedKey
+		if err := json.Unmarshal(v, &rec); err != nil {
+			return &errs.Wrapped{Msg: "ca: unmarshal issued key record " + k, Err: err}
+		}
+		if rec.Serial != self && rec.identity() == want {
+			others = append(others, rec.Serial)
+		}
+		return nil
+	})
+	if err != nil {
+		return "", &errs.Wrapped{Msg: "ca: scan issued key records", Err: err}
+	}
+	for _, s := range others {
+		other, ok := new(big.Int).SetString(s, 10)
+		if !ok {
+			return "", &errs.Detail{Err: ErrRevocationRecordCorrupt, Detail: fmt.Sprintf("issued key record serial %q", s)}
+		}
+		_, err := ca.getRevocationBlob(ctx, other)
+		switch {
+		case errors.Is(err, ErrCRLNotFound):
+			return s, nil
+		case err != nil:
+			return "", &errs.Wrapped{Msg: "ca: read revocation of " + s, Err: err}
+		}
+	}
+	return "", nil
 }
 
 // lockRevokedNames takes the issuance lock of certKey, the revoked
