@@ -413,6 +413,15 @@ func PIVSkipReason(output string) (string, bool) {
 	return "", false
 }
 
+// PINAlreadySet reports whether a "pin so-set" or "pin user-set" output is
+// the PIN service refusing the set because the PIN is already set
+// (qrdbsdk.ErrPINAlreadySet, "PIN already set, use Change instead"). The
+// PIN service has no reset verb, so a PIN an earlier transport or run set
+// stays set for the life of the stack.
+func PINAlreadySet(output string) bool {
+	return strings.Contains(strings.ToLower(output), "pin already set")
+}
+
 // PIVExportCertificate returns the PEM certificate "piv export" printed in
 // output. The block must be a CERTIFICATE that parses as X.509: a successful
 // export with malformed output is an error, never a reason to skip the cells
