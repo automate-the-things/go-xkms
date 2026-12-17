@@ -529,7 +529,9 @@ func WithClock(now func() time.Time) Option {
 
 // WithResults records the result of every appraised quote that verified as
 // the latest of its attestation key in results. A result that cannot be
-// recorded fails the appraisal.
+// recorded fails the appraisal. The results' store must be an
+// AtomicResultStore: every appraisal keeps its result by identifier, so
+// NewAppraiser refuses any other store with a *ConfigError.
 func WithResults(results *Results) Option {
 	return func(a *Appraiser) {
 		a.results = results
@@ -544,6 +546,14 @@ func NewAppraiser(store *Store, opts ...Option) (*Appraiser, error) {
 	a := &Appraiser{store: store, now: time.Now}
 	for _, opt := range opts {
 		opt(a)
+	}
+	// Every appraisal keeps its result by identifier, which only a store
+	// with conditional writes can do: a store without them is refused here,
+	// at startup, not after an appraisal (and any signing) has run.
+	if a.results != nil {
+		if _, ok := a.results.store.(AtomicResultStore); !ok {
+			return nil, &ConfigError{Field: "results", Reason: "store has no conditional writes", Cause: ErrResultKeepNotAtomic}
+		}
 	}
 	return a, nil
 }
