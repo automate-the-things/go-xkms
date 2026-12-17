@@ -304,16 +304,13 @@ func Build(ctx context.Context, d Deps) (*Stores, error) {
 			return BuildDeviceRegistry(d.DAOs)
 		})
 	}
-	if b.need(FeatureAttestationAppraisal, d.DAOs != nil, "DAO factory") {
+	// An appraiser that cannot read the platform trust-root store could not
+	// tell a withdrawn root from a current one: it is composed only over
+	// the store composed above (docs/SPEC.md trust-root-list-sync).
+	if b.need(FeatureAttestationAppraisal, d.DAOs != nil, "DAO factory") &&
+		b.need(FeatureAttestationAppraisal, st.TrustRoots != nil, "trust-root store") {
 		st.AttestationAppraiser = built(b, FeatureAttestationAppraisal, func() (*appraisal.Appraiser, error) {
-			// The trust-root store composed above is the platform store
-			// the appraiser consults; an interface holding a nil store
-			// would not read as absent, so it is passed only when built.
-			var roots truststore.PlatformRootLister
-			if st.TrustRoots != nil {
-				roots = st.TrustRoots
-			}
-			return BuildAttestationAppraiser(d.DAOs, d.Service, d.ResultIssuer, roots)
+			return buildAttestationAppraiser(d.DAOs, d.Service, d.ResultIssuer, st.TrustRoots)
 		})
 	}
 
