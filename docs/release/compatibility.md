@@ -78,11 +78,24 @@ signatures, not names.
 | Intel TDX quote | quote version `4` (`tdxVersion`; any other version is refused) | `pkg/attestation/vmevidence/tdx.go` (`verifyTDX`, `parseTDXQuote`) | `pkg/attestation/vmevidence/tdx_test.go`: `TestVerifyTDX_AcceptsAQuoteChainedToAStoredRoot` (4 accepted), `TestVerifyTDX_RefusesMalformedQuotes` (3 and 5 refused); quotes are built by the test fixture, no captured quote is committed |
 | Arm CCA attestation token | platform version | `pkg/attestation/cca/cca.go` | captured TF-RMM token `pkg/attestation/cca/testdata/tf-rmm-cca-token.cbor` (with `tf-rmm-cpak.pub`) |
 | NVIDIA GPU attestation report | platform version | `pkg/attestation/gpu/gpu.go` | captured H100 report `pkg/attestation/gpu/testdata/nvidia-h100-report.hex` (with `nvidia-h100-chain.pem`, `nvidia-device-root.pem`) |
-| Attestation result | platform version; `xkms.v1.AttestationResult` on the wire | `pkg/attestation/results/result.go` (`Result`, `Basis`), `pkg/attestation/appraisal/verifier.go` (`AttestationResult`), `pkg/api/grpc/proto/xkmsv1/xkms.proto` | golden `pkg/attestation/results/testdata/wire-format/attestation-result-v1.json` (payload and signed `ar+jwt` token per layer), test `pkg/attestation/results/result_golden_test.go`; protobuf check |
-| Reference values (CoRIM / CoSWID manifests) | platform version; `xkms.v1.AttestationReferenceValues` on the wire | `pkg/attestation/refvalue/refvalue.go` (`Manifest`, `ReferenceValue`), `pkg/attestation/appraisal/verifier.go` (`ReferenceValues`), `pkg/api/grpc/proto/xkmsv1/xkms.proto` | golden signed CoRIM `pkg/attestation/refvalue/testdata/wire-format/reference-values-v1.cbor`, test `pkg/attestation/refvalue/refvalue_golden_test.go`; protobuf check |
+| Attestation result | platform version; `xkms.v1.AttestationResult` on the wire | `pkg/attestation/results/result.go` (`Result`, `Basis`), `pkg/attestation/appraisal/verifier.go` (`AttestationResult`), `pkg/api/grpc/proto/xkmsv1/xkms.proto` | golden `pkg/attestation/results/testdata/wire-format/attestation-result-v1.json` (payload and signed `ar+jwt` token per layer), test `pkg/attestation/results/result_golden_test.go`; protobuf check for the carrying field only (see below) |
+| Reference values (CoRIM / CoSWID manifests) | platform version; `xkms.v1.AttestationReferenceValues` on the wire | `pkg/attestation/refvalue/refvalue.go` (`Manifest`, `ReferenceValue`), `pkg/attestation/appraisal/verifier.go` (`ReferenceValues`), `pkg/api/grpc/proto/xkmsv1/xkms.proto` | golden signed CoRIM `pkg/attestation/refvalue/testdata/wire-format/reference-values-v1.cbor`, test `pkg/attestation/refvalue/refvalue_golden_test.go`; protobuf check for the carrying field only (see below) |
 
-The wire forms of the result and the reference values are also covered by
-the protobuf breaking-change check.
+The protobuf breaking-change check and the payload goldens guard different
+things:
+
+- **Protobuf check** (`internal/publicsurface/proto_surface_test.go`): the
+  message and field shape only. `AttestationResult.results` is a
+  `repeated string` and `signed_corim` is `bytes`; the check sees those
+  field numbers and types, never the signed payload inside them. A claim
+  renamed inside the result token or a changed CoRIM map passes it.
+- **Payload goldens**: the signed payloads themselves. The compact JWS
+  `ar+jwt` result tokens and their claims are pinned by
+  `attestation-result-v1.json` (`TestResultGolden_VerifiesTheGoldenTokens`);
+  the COSE_Sign1 signed CoRIM, its headers and corim-meta by
+  `reference-values-v1.cbor` (`TestRefValueGolden_VerifiesTheGoldenCoRIM`).
+- **Evidence**: the captured CCA token and GPU report are the only committed
+  evidence payloads; see the evidence rows above.
 
 ### Certificate profiles
 

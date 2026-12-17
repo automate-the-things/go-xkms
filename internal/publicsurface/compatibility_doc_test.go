@@ -198,6 +198,39 @@ func TestCompatibilityDoc_VMEvidenceVersions(t *testing.T) {
 		"platform version (no format version of their own)")
 }
 
+// TestCompatibilityDoc_ProtobufGuardScope holds the attestation entries to
+// what the protobuf check can see: the signed result tokens and the signed
+// CoRIM travel as opaque string and bytes fields, so their payloads are
+// guarded by the payload goldens, not by the protobuf check.
+func TestCompatibilityDoc_ProtobufGuardScope(t *testing.T) {
+	doc := readCompatibilityDoc(t)
+	proto, err := os.ReadFile("../../pkg/api/grpc/proto/xkmsv1/xkms.proto")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"repeated string results = ", "bytes signed_corim = "} {
+		if !strings.Contains(string(proto), field) {
+			t.Fatalf("xkms.proto no longer declares %q: update the protobuf check scope in docs/release/compatibility.md and this test", field)
+		}
+	}
+	for _, golden := range []string{
+		"../../pkg/attestation/results/testdata/wire-format/attestation-result-v1.json",
+		"../../pkg/attestation/refvalue/testdata/wire-format/reference-values-v1.cbor",
+	} {
+		if _, err := os.Stat(golden); err != nil {
+			t.Fatalf("payload golden named by the doc is missing: %v", err)
+		}
+	}
+	requireDocSays(t, doc,
+		"protobuf check for the carrying field only (see below)",
+		"never the signed payload inside them",
+		"`TestResultGolden_VerifiesTheGoldenTokens`",
+		"`TestRefValueGolden_VerifiesTheGoldenCoRIM`")
+	if strings.Contains(doc, "also covered by\nthe protobuf breaking-change check") {
+		t.Fatal("the doc credits the protobuf check with the signed payloads again")
+	}
+}
+
 // TestCompatibilityDoc_ACMEAdminAPIVersion holds the ACME admin entry to the
 // API version admin-api.yaml declares.
 func TestCompatibilityDoc_ACMEAdminAPIVersion(t *testing.T) {
