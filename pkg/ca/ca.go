@@ -681,6 +681,10 @@ type MultiIdentityParams struct {
 // intermediate that signs EK certificates exists beside the issuing CA; that
 // path requires mp.BackendForStore and mp.RevocationStore.
 //
+// A configuration with ca.expected-root-spki whose issuing identity is an
+// intermediate is built by NewHierarchicalCA as well, so the pin is checked
+// against the root key and never against the intermediate (go-xkms#3061).
+//
 // Thread-safe: Yes
 func NewFromMultiIdentityConfig(mp *MultiIdentityParams) (TrustedCA, error) {
 	if mp == nil {
@@ -706,6 +710,14 @@ func NewFromMultiIdentityConfig(mp *MultiIdentityParams) (TrustedCA, error) {
 	issuingIdentity := mp.Config.IssuingIdentity()
 	if issuingIdentity == nil {
 		return nil, &errs.Detail{Err: ErrInvalidConfig, Detail: "no issuing identity found"}
+	}
+
+	// ca.expected-root-spki pins the root key. Flattening to an issuing
+	// intermediate would make the intermediate the CA's only identity and
+	// compare the pin against its key, so a pinned hierarchy is kept whole
+	// (go-xkms#3061).
+	if mp.Config.ExpectedRootSPKI != "" && !issuingIdentity.IsRoot {
+		return NewHierarchicalCA(mp)
 	}
 
 	// Derive KeyAttributes from the issuing identity
