@@ -172,8 +172,9 @@ func versionsBeyond(rec *keyversion.Record, r *keypolicy.Rotation, newest uint32
 }
 
 // auditScheduler records an audit event of the rotation scheduler on keyID:
-// allowed when failure is nil, denied with the failure otherwise. The event
-// names the key's tenant in its details, as the tick carries no identity.
+// allowed when failure is nil, denied with the failure otherwise. The tick
+// carries no identity, so the event is recorded under the key's tenant
+// explicitly, and names it in its details too.
 // A sink that fails the emit is returned.
 func (s *XKMSService) auditScheduler(ctx context.Context, action, tenant, backendName, keyID string, failure error, details map[string]string) error {
 	event := &audit.Event{
@@ -182,6 +183,7 @@ func (s *XKMSService) auditScheduler(ctx context.Context, action, tenant, backen
 		Action:    action,
 		Resource:  "keys/" + backendName + "/" + keyID,
 		Outcome:   audit.OutcomeAllow,
+		TenantID:  tenant,
 		Details: map[string]string{
 			"layer": "service", "backend": backendName, "key_id": keyID, "target_tenant": recordTenant(tenant),
 		},

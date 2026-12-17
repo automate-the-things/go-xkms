@@ -305,6 +305,36 @@ func TestRotation_AuditsTheScheduler(t *testing.T) {
 	assert.Equal(t, keyversion.StateDisabled, statesOf(t, svc, "good")[1])
 }
 
+// The scheduler's events on a tenant's key are stored under that tenant,
+// not the system tenant, though the tick carries no identity: a tenant's
+// audit query finds them and a system-tenant query does not (#3370).
+func TestRotation_AuditsUnderTheKeysTenant(t *testing.T) {
+	svc, _ := policyKVService(t)
+	genKey(t, svc, "acme", "tk", "aes-256-gcm", 0)
+	k, err := svc.resolveKeyIn(ctxFor("acme"), "software", "tk")
+	require.NoError(t, err)
+	_, err = svc.updatePolicyRecord(ctxFor("acme"), k, func(rec *keypolicy.Record, _ time.Time) error {
+		rec.Rotation = &keypolicy.Rotation{Enabled: true, AutoRotate: true, IntervalSeconds: 3600, NextRotation: time.Now().Add(-time.Minute).Unix()}
+		return nil
+	})
+	require.NoError(t, err)
+	rec := &audittest.Recorder{}
+	svc.SetAuditLogger(rec)
+
+	rotated, err := svc.RotateDueKeys(context.Background(), "acme", time.Now())
+	require.NoError(t, err)
+	require.Equal(t, []string{"tk"}, rotated)
+	var scheduled []qrdbsdk.NodeAuditEvent
+	for _, ev := range rec.Records() {
+		if ev.Actor == auditActorScheduler {
+			scheduled = append(scheduled, ev)
+		}
+	}
+	require.Len(t, scheduled, 1)
+	assert.Equal(t, "acme", scheduled[0].TenantID)
+	assert.Equal(t, auditActionScheduledRotation, scheduled[0].Action)
+}
+
 // A key the tick could not rotate is counted as overdue; a key rotated, or
 // one another node rotated first, is not.
 func TestRotateDueKeys_CountsOverdueKeys(t *testing.T) {
