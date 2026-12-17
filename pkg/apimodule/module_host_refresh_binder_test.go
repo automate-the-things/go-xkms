@@ -99,17 +99,18 @@ func refreshThroughModule(t *testing.T, opts ...Option) int {
 	return w.Code
 }
 
-// TestModule_UserCallContextBindsRefresh pins that a module host keeping its
-// storage on the request context sets the refresh-only binder through
-// WithUserCallContext: refresh runs it for the token's tenant and succeeds.
-func TestModule_UserCallContextBindsRefresh(t *testing.T) {
+// TestModule_ServiceContextBindsRefresh pins that a module host's
+// WithServiceContext binds the refresh's user re-check, with the token's
+// tenant set: refresh runs it and succeeds.
+func TestModule_ServiceContextBindsRefresh(t *testing.T) {
 	var tenants []string
-	code := refreshThroughModule(t, WithUserCallContext(func(ctx context.Context, tenantID string) (context.Context, error) {
-		tenants = append(tenants, tenantID)
-		return qrdbsdk.ContextWithTenant(ctx, tenantID), nil
+	code := refreshThroughModule(t, WithServiceContext(func(ctx context.Context) (context.Context, error) {
+		tenant, _ := qrdbsdk.TenantFromContext(ctx)
+		tenants = append(tenants, tenant)
+		return ctx, nil
 	}))
 	require.Equal(t, http.StatusOK, code)
-	require.Equal(t, []string{qrdbsdk.SystemTenantID}, tenants)
+	require.Contains(t, tenants, qrdbsdk.SystemTenantID)
 }
 
 // TestModule_NoBinderRefusesRefresh is the control: without either binder

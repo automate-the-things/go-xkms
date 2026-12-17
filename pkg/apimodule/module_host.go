@@ -117,7 +117,6 @@ func (m *Module) restServer() (*rest.Server, error) {
 	if m.serviceContext != nil {
 		hc.ServiceCallContext = webauthn.CallContext(m.serviceContext)
 	}
-	hc.UserCallContext = m.userCallContext
 	hc.CeremonyUserService = m.ceremonyUserService
 	// Tenant passkeys live in the tenant's own store behind its barrier,
 	// resolved through the host's tenant store resolver (WithTenantStores).

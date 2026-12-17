@@ -91,13 +91,6 @@ var WithServiceModuleQRDBClient = apimodule.WithQRDBClient
 // authentication refuses the module's storage without it.
 var WithServiceModuleServiceContext = apimodule.WithServiceContext
 
-// WithServiceModuleUserCallContext wires the refresh-only binder: a session
-// refresh re-checks the token's user on the context it derives for the
-// token's tenant. A host that passes WithServiceModuleServiceContext needs
-// none; a host that keeps its storage on the request context sets it, or
-// every refresh is refused.
-var WithServiceModuleUserCallContext = apimodule.WithUserCallContext
-
 // ServiceModuleWebAuthnConfig is the operator-facing WebAuthn configuration
 // shape (rp_id, rp_origins, rp_display_name, ...) -- the same section
 // xkmsd's own config file uses. Distinct from WebAuthnConfig (this SDK's

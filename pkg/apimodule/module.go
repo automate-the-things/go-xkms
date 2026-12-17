@@ -146,19 +146,6 @@ func WithServiceContext(bind qrdbstorage.CallContext) Option {
 	}
 }
 
-// WithUserCallContext wires the refresh-only binder of the self-built REST
-// surface (rest.HostConfig.UserCallContext): a session refresh re-checks the
-// token's user on the context bind derives for the token's tenant. A host
-// that sets WithServiceContext needs none (refresh binds that one to the
-// token's tenant); a host that keeps its storage on the request context
-// sets this, or every refresh is refused with
-// rest.ErrRefreshUserBinderRequired.
-func WithUserCallContext(bind func(ctx context.Context, tenantID string) (context.Context, error)) Option {
-	return func(m *Module) {
-		m.userCallContext = bind
-	}
-}
-
 // WithCeremonyUserService wires the embedded node's user service (an
 // embedded node's Node.UserService) into the self-built REST surface
 // (rest.HostConfig.CeremonyUserService): each tenant relying party, the
@@ -381,9 +368,6 @@ type Module struct {
 	// serviceContext is WithServiceContext's binder, applied to every
 	// datastore the module opens (openDatastore).
 	serviceContext qrdbstorage.CallContext
-
-	// userCallContext is WithUserCallContext's refresh-only binder.
-	userCallContext func(ctx context.Context, tenantID string) (context.Context, error)
 
 	// ceremonyUserService is WithCeremonyUserService's node user service.
 	ceremonyUserService func() auth.CeremonyUserService
