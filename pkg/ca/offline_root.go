@@ -70,7 +70,10 @@ func (ca *CA) notReady() error {
 // another node completes the import becomes ready at its next issuance,
 // without anyone calling the import endpoints on it. It never waits for
 // ca.mu: while another call holds it, the CA is reported as not ready yet.
-func (ca *CA) resumeAwaiting(ctx context.Context) bool {
+// provision is false for a read-only request (the CA certificate, the
+// bundle, a verification, a revocation lookup): it only adopts what is
+// stored, and never creates a key or issues a descendant.
+func (ca *CA) resumeAwaiting(ctx context.Context, provision bool) bool {
 	if ca.initialized.Load() {
 		return true
 	}
@@ -78,7 +81,7 @@ func (ca *CA) resumeAwaiting(ctx context.Context) bool {
 		return false
 	}
 	defer ca.mu.Unlock()
-	if _, err := ca.offlinePending(ctx, true); err != nil {
+	if _, err := ca.offlinePending(ctx, provision); err != nil {
 		return false
 	}
 	return ca.initialized.Load()
@@ -394,8 +397,15 @@ func (ca *CA) resumeOfflineHierarchy(ctx context.Context, provision bool) ([]str
 				}
 			case qrdbsdk.IsDAONotFound(err):
 				cert = nil
-				if err := ca.offlineChildKey(ctx, identity); err != nil {
-					return nil, err
+				// Only a provisioning walk makes a key; a read-only one
+				// finds the key Init made, or fails.
+				if provision {
+					if err := ca.offlineChildKey(ctx, identity); err != nil {
+						return nil, err
+					}
+				} else if _, err := ca.getSignerFor(ctx, identity); err != nil {
+					return nil, incompleteCAError(fmt.Sprintf("intermediate %q key is missing while its certificate is awaited", cn),
+						&errs.Detail{Err: ErrKeyStoreRequired, Detail: fmt.Sprintf("intermediate %q key not found: %v", cn, err)})
 				}
 				pending = append(pending, cn)
 				blocked[cn] = true
