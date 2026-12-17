@@ -1358,12 +1358,12 @@ func tenantLoginCAKeyAttrs(ctx context.Context, base xkms.Backend, tenantID stri
 			// record that carries its tenant, and a listing between the two
 			// parses the tenant from the identifier as a partition. Those
 			// attributes name no key (#3290). Such an entry is resolved by
-			// the exact lookup below, which reads the stored key itself.
-			if _, err := xkms.NewTenantScopedBackend(base, tenantID).Signer(ctx, &found); err != nil {
-				if errors.Is(err, backend.ErrKeyNotFound) || errors.Is(err, xkms.ErrKeyNotFound) {
-					continue
-				}
-				return nil, fmt.Errorf("tenant login CA key factory: look up key of tenant %q: %w", tenantID, err)
+			// the exact lookup below, which reads the stored key itself. Any
+			// other signer failure is not absence: a retained cloud KMS key
+			// with no enabled version is still the tenant's key.
+			if _, err := xkms.NewTenantScopedBackend(base, tenantID).Signer(ctx, &found); err != nil &&
+				(errors.Is(err, backend.ErrKeyNotFound) || errors.Is(err, xkms.ErrKeyNotFound)) {
+				continue
 			}
 			return &found, nil
 		}
