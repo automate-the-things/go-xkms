@@ -356,7 +356,7 @@ func TestBoostGenerateKey_Symmetric_Success(t *testing.T) {
 		SymmetricAlgorithm: types.SymmetricAES256GCM,
 	})
 
-	resp, err := svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	resp, err := svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		KeyID:     "new-sym-key",
 		Algorithm: "aes-256-gcm",
 		Backend:   "sym-backend",
@@ -370,7 +370,7 @@ func TestBoostGenerateKey_Symmetric_BackendNotSupported(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	_, err = svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		KeyID:     "sym-key",
 		Algorithm: "aes-256-gcm",
 		Backend:   "software",
@@ -388,7 +388,7 @@ func TestBoostImportKey_IEBackend_Success(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	resp, err := svc.ImportKey(context.Background(), &transport.ImportKeyRequest{
+	resp, err := svc.ImportKey(systemCtx(), &transport.ImportKeyRequest{
 		KeyID:              "imported-key",
 		Backend:            "ie-backend",
 		KeyType:            "ecdsa",
@@ -407,7 +407,7 @@ func TestBoostImportKey_IEBackend_ImportError(t *testing.T) {
 
 	ieKP.importErr = errors.New("import failed")
 
-	_, err = svc.ImportKey(context.Background(), &transport.ImportKeyRequest{
+	_, err = svc.ImportKey(systemCtx(), &transport.ImportKeyRequest{
 		KeyID:              "fail-import",
 		Backend:            "ie-backend",
 		KeyType:            "ecdsa",
@@ -657,7 +657,7 @@ func TestBoostCopyKey_IEBackend_Success(t *testing.T) {
 		KeyAlgorithm: x509.ECDSA,
 	})
 
-	resp, err := svc.CopyKey(context.Background(), &transport.CopyKeyRequest{
+	resp, err := svc.CopyKey(systemCtx(), &transport.CopyKeyRequest{
 		SourceKeyID:   "src-key",
 		SourceBackend: "ie-backend",
 		DestKeyID:     "dst-key",
@@ -799,7 +799,7 @@ func TestBoostGenerateKey_Ed25519_ViaServicer(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	resp, err := svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	resp, err := svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		KeyID:     "ed25519-boost",
 		Algorithm: "ed25519",
 		Backend:   "software",
@@ -814,7 +814,7 @@ func TestBoostGenerateKey_ECAlias(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	resp, err := svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	resp, err := svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		KeyID:     "ec-alias-boost",
 		Algorithm: "ec",
 		Backend:   "software",
@@ -828,7 +828,7 @@ func TestBoostGenerateKey_WithCurve(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	resp, err := svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	resp, err := svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		KeyID:     "p384-boost",
 		Algorithm: "ecdsa",
 		Curve:     "P-384",
@@ -843,7 +843,7 @@ func TestBoostGenerateKey_WithExportable(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	resp, err := svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	resp, err := svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		KeyID:      "exportable-boost",
 		Algorithm:  "ecdsa",
 		Backend:    "software",
@@ -858,7 +858,7 @@ func TestBoostGenerateKey_RSAWithKeySize(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	resp, err := svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	resp, err := svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		KeyID:     "rsa-4096-boost",
 		Algorithm: "rsa",
 		KeySize:   4096,
@@ -873,7 +873,7 @@ func TestBoostGenerateKey_KeyTypeOverride(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	resp, err := svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	resp, err := svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		KeyID:     "enc-boost",
 		Algorithm: "ecdsa",
 		KeyType:   "encryption",

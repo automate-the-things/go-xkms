@@ -49,7 +49,7 @@ import (
 // perfectly valid ECCAttributes value.
 func TestGenerateKeyHonoursTheRequestedCurve(t *testing.T) {
 	svc := setupDeriveService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	curves := map[string]elliptic.Curve{
 		"P-256": elliptic.P256(),
@@ -179,7 +179,7 @@ func TestGenerateKeyUsesTheCanonicalKeyTypeVocabulary(t *testing.T) {
 	for _, p := range purposes {
 		t.Run(p.keyType, func(t *testing.T) {
 			svc := setupDeriveService(t)
-			ctx := context.Background()
+			ctx := systemCtx()
 			keyID := "purpose-" + p.keyType
 
 			_, err := svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
@@ -243,7 +243,7 @@ func TestImportKeyHonoursPartition(t *testing.T) {
 // whole key list with a zero-valued PageResponse describing it as page 0 of 0.
 func TestListKeysPaginates(t *testing.T) {
 	svc := setupDeriveService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	const total = 7
 	for i := 0; i < total; i++ {
@@ -542,7 +542,7 @@ func TestImportKeyThreadsMetadata(t *testing.T) {
 
 	metadata := map[string]string{"origin": "external", "ceremony": "byok"}
 
-	_, err := svc.ImportKey(context.Background(), &transport.ImportKeyRequest{
+	_, err := svc.ImportKey(systemCtx(), &transport.ImportKeyRequest{
 		Backend:            "recording",
 		KeyID:              "imported",
 		KeyType:            "ed25519",

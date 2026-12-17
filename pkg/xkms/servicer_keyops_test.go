@@ -534,7 +534,7 @@ func TestUnwrapKeyByID_Success(t *testing.T) {
 
 	req := newUnwrapRequest()
 	req.WrappedKey = wrapped
-	resp, err := keyOpsService(t).UnwrapKeyByID(context.Background(), &req)
+	resp, err := keyOpsService(t).UnwrapKeyByID(systemCtx(), &req)
 	require.NoError(t, err)
 	assert.True(t, resp.Success)
 	assert.Equal(t, "imported-key", resp.KeyID)
@@ -584,7 +584,7 @@ func TestUnwrapKeyByID_TargetAttributesUseResolvedBackendType(t *testing.T) {
 
 	req := newUnwrapRequest()
 	req.WrappedKey = wrapped
-	resp, err := keyOpsService(t).UnwrapKeyByID(context.Background(), &req)
+	resp, err := keyOpsService(t).UnwrapKeyByID(systemCtx(), &req)
 	require.NoError(t, err)
 	require.True(t, resp.Success)
 

@@ -64,7 +64,7 @@ func TestServiceBoundary_CopyKey_RecordsOperationAndIncrementsKeysTotal(t *testi
 	beforeSamples := histogramSampleCount(t, metrics.OperationDuration, metrics.OpCopyKey, "dst-be")
 	beforeKeys := gaugeValue(t, metrics.KeysTotal, "dst-be")
 
-	resp, err := svc.CopyKey(context.Background(), &transport.CopyKeyRequest{
+	resp, err := svc.CopyKey(systemCtx(), &transport.CopyKeyRequest{
 		SourceBackend: "src-be",
 		SourceKeyID:   "src-key",
 		DestBackend:   "dst-be",
@@ -97,7 +97,7 @@ func TestServiceBoundary_CopyKey_NoListKeysCallOnDestination(t *testing.T) {
 	counting := &countingBackend{Backend: stores["dst-be"]}
 	require.NoError(t, RegisterServiceBackend("dst-be", counting))
 
-	_, err := svc.CopyKey(context.Background(), &transport.CopyKeyRequest{
+	_, err := svc.CopyKey(systemCtx(), &transport.CopyKeyRequest{
 		SourceBackend: "src-be",
 		SourceKeyID:   "src-key",
 		DestBackend:   "dst-be",
@@ -335,7 +335,7 @@ func TestServiceBoundary_UnwrapKeyByID_RecordsOperationAndIncrementsKeysTotal(t 
 
 	req := newUnwrapRequest()
 	req.WrappedKey = wrapped
-	resp, err := svc.UnwrapKeyByID(context.Background(), &req)
+	resp, err := svc.UnwrapKeyByID(systemCtx(), &req)
 	require.NoError(t, err)
 	require.True(t, resp.Success)
 
@@ -366,7 +366,7 @@ func TestServiceBoundary_UnwrapKeyByID_NoListKeysCallOnTarget(t *testing.T) {
 
 	req := newUnwrapRequest()
 	req.WrappedKey = wrapped
-	_, err = svc.UnwrapKeyByID(context.Background(), &req)
+	_, err = svc.UnwrapKeyByID(systemCtx(), &req)
 	require.NoError(t, err)
 
 	assert.Equal(t, 0, counting.listKeysCalls)
