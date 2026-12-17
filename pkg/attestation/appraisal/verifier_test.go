@@ -830,7 +830,16 @@ type rootClassWorld struct {
 	manufacturer *appraisaltest.Authority
 	intermediate *appraisaltest.Authority
 	stranger     *appraisaltest.Authority
+
+	// assigner is the permanentIdentifier assigner akNamingEK writes:
+	// nil writes tcg-on-ekPermIdSha256, and noAssigner writes none.
+	assigner   asn1.ObjectIdentifier
+	noAssigner bool
 }
+
+// testOIDTCGOnEKPermIDSha256 is tcg-on-ekPermIdSha256, the assigner of a
+// permanent identifier that is the SHA-256 of an EK certificate.
+var testOIDTCGOnEKPermIDSha256 = asn1.ObjectIdentifier{2, 23, 133, 12, 1}
 
 func newRootClassWorld(t *testing.T) *rootClassWorld {
 	t.Helper()
@@ -890,11 +899,13 @@ func issueEK(t *testing.T, ca *appraisaltest.Authority, virtual bool) *x509.Cert
 
 // permanentIdentifierSAN encodes a subjectAltName whose one otherName is
 // the permanentIdentifier id (RFC 4043).
-func permanentIdentifierSAN(t *testing.T, id string) pkix.Extension {
+func permanentIdentifierSAN(t *testing.T, id string, assigner asn1.ObjectIdentifier) pkix.Extension {
 	t.Helper()
+	// A nil assigner is left out (the field is OPTIONAL).
 	value, err := asn1.Marshal(struct {
-		IdentifierValue string `asn1:"utf8"`
-	}{id})
+		IdentifierValue string                `asn1:"utf8"`
+		Assigner        asn1.ObjectIdentifier `asn1:"optional"`
+	}{id, assigner})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -939,7 +950,14 @@ func (w *rootClassWorld) akNamingEK(t *testing.T, ek *x509.Certificate, virtual 
 	}
 	if ek != nil {
 		sum := sha256.Sum256(ek.Raw)
-		tmpl.ExtraExtensions = []pkix.Extension{permanentIdentifierSAN(t, hex.EncodeToString(sum[:]))}
+		assigner := w.assigner
+		if assigner == nil {
+			assigner = testOIDTCGOnEKPermIDSha256
+		}
+		if w.noAssigner {
+			assigner = nil
+		}
+		tmpl.ExtraExtensions = []pkix.Extension{permanentIdentifierSAN(t, hex.EncodeToString(sum[:]), assigner)}
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, w.akCA.Certificate, &key.PublicKey, w.akCA.Key)
 	if err != nil {
@@ -1036,6 +1054,31 @@ func TestRootClass_FromCertificatesOnly(t *testing.T) {
 	}
 	if got := w.rootClassOf(t, &claimed); got != "" {
 		t.Errorf("a request claiming root_class: root class = %q, want none", got)
+	}
+}
+
+// The AK names its EK only by a permanent identifier whose assigner is
+// tcg-on-ekPermIdSha256: one with no assigner, or another assigner, is not
+// the EK's SHA-256 by definition and gives no class.
+func TestRootClass_PermanentIdentifierNeedsTCGAssigner(t *testing.T) {
+	w := newRootClassWorld(t)
+	ek := issueEK(t, w.manufacturer, false)
+
+	w.akNamingEK(t, ek, false)
+	if got := w.rootClassOf(t, w.quoteRequest(t, pemOf(ek))); got != claims.RootHardwareRooted {
+		t.Fatalf("tcg-on-ekPermIdSha256 assigner: root class = %q, want %q", got, claims.RootHardwareRooted)
+	}
+
+	w.noAssigner = true
+	w.akNamingEK(t, ek, false)
+	if got := w.rootClassOf(t, w.quoteRequest(t, pemOf(ek))); got != "" {
+		t.Errorf("no assigner: root class = %q, want none", got)
+	}
+
+	w.noAssigner, w.assigner = false, asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 99999, 1}
+	w.akNamingEK(t, ek, false)
+	if got := w.rootClassOf(t, w.quoteRequest(t, pemOf(ek))); got != "" {
+		t.Errorf("another assigner: root class = %q, want none", got)
 	}
 }
 
