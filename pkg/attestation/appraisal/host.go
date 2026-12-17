@@ -21,6 +21,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/jeremyhahn/go-xkms/pkg/scope"
 )
 
 // HostEvidence is bound host TPM evidence: a quote, the PCR values bound to
@@ -165,6 +167,8 @@ func (a *Appraiser) AppraiseHost(ctx context.Context, tenant string, ev *HostEvi
 	if ev == nil {
 		return nil, ErrNilRequest
 	}
+	// The empty tenant is the system tenant, as in AppraiseQuote.
+	tenant = scope.TenantName(tenant)
 	req := &AppraiseQuoteRequest{
 		Quote:           ev.Quoted,
 		Signature:       ev.Signature,

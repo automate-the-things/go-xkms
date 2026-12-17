@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
+	"github.com/jeremyhahn/go-xkms/pkg/scope"
 )
 
 // resultsWorld is a host world whose appraiser records into a memory
@@ -66,7 +67,6 @@ func TestResults_RecordedUnderTheVerifiedLeaf(t *testing.T) {
 		}
 	}
 }
-
 
 // failingKeepStore fails every insert of a result kept by identifier.
 type failingKeepStore struct {
@@ -132,4 +132,24 @@ func TestResults_LatestOnlyAfterSignAndKeep(t *testing.T) {
 			t.Fatalf("Latest = %+v, %v, %v; want the signed result", got, found, err)
 		}
 	})
+}
+
+// The appraiser takes the empty tenant as the system tenant: what it
+// appraises for "" is kept where the system tenant reads it.
+func TestResults_SystemTenantSpelling(t *testing.T) {
+	w, results, req := resultsWorld(t)
+	result, err := w.app.AppraiseQuote(w.ctx, "", req)
+	if err != nil {
+		t.Fatalf("AppraiseQuote: %v", err)
+	}
+	ev := w.hostEvidence(t, req.PCRs, "launched")
+	host, err := w.app.AppraiseHost(w.ctx, "", ev)
+	if err != nil {
+		t.Fatalf("AppraiseHost: %v", err)
+	}
+	for _, id := range []string{result.ID, host.ResultID} {
+		if _, found, err := results.Get(w.ctx, scope.SystemTenant, id); err != nil || !found {
+			t.Fatalf("Get(system, %s) = %v, %v", id, found, err)
+		}
+	}
 }

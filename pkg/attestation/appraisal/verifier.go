@@ -37,6 +37,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/internal/akchain"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
+	"github.com/jeremyhahn/go-xkms/pkg/scope"
 )
 
 // This file is the attestation Verifier of RFC 9334 (handbook doc 00 §R:
@@ -894,6 +895,9 @@ func (a *Appraiser) DeleteReferenceValues(ctx context.Context, tenant string, re
 // evidence that fails appraisal is a successful call whose result says
 // Verified=false.
 func (a *Appraiser) AppraiseQuote(ctx context.Context, tenant string, req *AppraiseQuoteRequest) (*AttestationResult, error) {
+	// The empty tenant is the system tenant: the evidence and both result
+	// records use the one system scope.
+	tenant = scope.TenantName(tenant)
 	result, _, _, latest, err := a.appraiseQuote(ctx, tenant, req, req.launchEvidence())
 	if err != nil {
 		return nil, err
@@ -927,7 +931,6 @@ func (a *Appraiser) keep(ctx context.Context, tenant string, result *Attestation
 	}
 	return nil
 }
-
 
 // latestRecord is what the results store needs to record a result as the
 // latest of its attestation key: the verified leaf and the quote's clock.
