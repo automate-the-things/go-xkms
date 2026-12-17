@@ -28,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 )
 
 func validAccountConfig() *AccountConfig {
@@ -429,4 +430,26 @@ func TestCreateStateBackend_ForwardsCredentialFiles(t *testing.T) {
 	}
 	var ignored *qrdbstorage.ObjStoreCredentialIgnoredError
 	require.ErrorAs(t, err, &ignored)
+}
+
+// TestStateEngineConfig_ForwardsEachCredentialFile verifies the access-key
+// and secret-key paths of a loaded storage configuration each reach their own
+// engine field, so a bucket that needs the pair receives both (issue #2597).
+func TestStateEngineConfig_ForwardsEachCredentialFile(t *testing.T) {
+	const doc = `
+backend: s3
+options:
+  bucket: acme-state
+credential_files:
+  key_file: /run/secrets/acme-access-key
+  secret_file: /run/secrets/acme-secret-key
+`
+	var storageCfg StorageConfig
+	require.NoError(t, yaml.Unmarshal([]byte(doc), &storageCfg))
+
+	engineCfg := stateEngineConfig(storageCfg)
+	assert.Equal(t, "s3", engineCfg.Provider)
+	assert.Equal(t, "acme-state", engineCfg.Options["bucket"])
+	assert.Equal(t, "/run/secrets/acme-access-key", engineCfg.CredentialFiles.KeyFile)
+	assert.Equal(t, "/run/secrets/acme-secret-key", engineCfg.CredentialFiles.SecretFile)
 }
