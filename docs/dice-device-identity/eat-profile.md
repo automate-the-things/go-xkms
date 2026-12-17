@@ -279,7 +279,15 @@ others:
 | tag-version | 12 | The reference's tag-version. |
 | software-name | 1 | `"tfw"` |
 | entity | 2 | `{entity-name (31): "tfw", role (33): tag-creator (1)}` |
-| evidence | 3 | `{file (17): [ + file-entry ]}` |
+| evidence | 3 | `{file (17): file-entry}` for one layer, `{file (17): [2* file-entry]}` for two or more |
+
+`file` follows CoSWID's one-or-more rule (RFC 9393 §2.1, `one-or-more<T> = T
+/ [ 2* T ]`, as the vendored CoRIM draft reproduces it): an image with one
+layer, such as a `fw`-only image, sends that file-entry bare, and an image
+with two or more sends a definite-length array of them. A one-entry array is
+the other encoding of one file and is refused, so every claims set has one
+encoding (`evidenceFiles`, `pkg/attestation/dice/eat_profile.go`;
+`TestEATProfile_OneLayerIsABareFileEntry`).
 
 Each `file-entry` is one layer, in the order of §2's table:
 

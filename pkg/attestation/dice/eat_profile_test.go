@@ -262,13 +262,12 @@ func TestEATProfile_ClaimSetExact(t *testing.T) {
 		"hwmodel as text":       {ClaimHwmodel, coreCBOR(t, "000c04"), ErrMalformedHwmodel},
 		"ueid as text":          {ClaimUeid, coreCBOR(t, "ueid"), ErrMalformedUeid},
 		"unknown submodule":     {ClaimSubmods, v2Submods(t, map[string][]byte{"a7": v2Digest(t, record)}), ErrUnknownSubmodule},
-		"measurements of v1":    {ClaimMeasurements, measurementsClaim(t, tfwCoswid(t)), ErrMeasurementsShape},
 		"software-name not tfw": {ClaimMeasurements, measurementsClaim(t, withField(tfwProfileCoswid(tfwLayers()), 1, "other")), ErrMeasurementsShape},
 		"extra CoSWID item":     {ClaimMeasurements, measurementsClaim(t, withField(tfwProfileCoswid(tfwLayers()), 13, "1.0")), ErrMeasurementsShape},
 		"no files":              {ClaimMeasurements, measurementsClaim(t, tfwProfileCoswid([]any{})), ErrMeasurementsShape},
-		"unknown fs-name":       {ClaimMeasurements, measurementsClaim(t, tfwProfileCoswid([]any{tfwLayer("os", 1, tfwLayerDigest(1))})), ErrMeasurementsShape},
-		"sha-384 digest":        {ClaimMeasurements, measurementsClaim(t, tfwProfileCoswid([]any{tfwLayer("fw", 7, bytes.Repeat([]byte{1}, 48))})), ErrMeasurementsShape},
-		"short digest":          {ClaimMeasurements, measurementsClaim(t, tfwProfileCoswid([]any{tfwLayer("fw", 1, tfwLayerDigest(1)[:31])})), ErrMeasurementsShape},
+		"unknown fs-name":       {ClaimMeasurements, measurementsClaim(t, tfwProfileCoswid(tfwLayer("os", 1, tfwLayerDigest(1)))), ErrMeasurementsShape},
+		"sha-384 digest":        {ClaimMeasurements, measurementsClaim(t, tfwProfileCoswid(tfwLayer("fw", 7, bytes.Repeat([]byte{1}, 48)))), ErrMeasurementsShape},
+		"short digest":          {ClaimMeasurements, measurementsClaim(t, tfwProfileCoswid(tfwLayer("fw", 1, tfwLayerDigest(1)[:31]))), ErrMeasurementsShape},
 		"layers out of order": {ClaimMeasurements, measurementsClaim(t, tfwProfileCoswid([]any{
 			tfwLayer("app", 1, tfwLayerDigest(1)), tfwLayer("fw", 1, tfwLayerDigest(2)),
 		})), ErrMeasurementsShape},
@@ -403,6 +402,46 @@ func TestEATProfile_DuplicateFsNameRefused(t *testing.T) {
 		reference := tfwReference(t, tfwTagID, append(tfwLayers(), tfwLayer("app", 1, tfwLayerDigest(0x34))))
 		err := AppraiseLayers(tfwEvidence(t, tfwLayers()), []refvalue.SoftwareTag{reference})
 		assert.ErrorIs(t, err, ErrMalformedLayerReference)
+	})
+}
+
+// TestEATProfile_OneLayerIsABareFileEntry pins CoSWID's one-or-more rule for
+// the evidence's file (17), eat-profile.md §6: one layer is a bare file-entry,
+// two or more a list, and a one-entry list is refused.
+func TestEATProfile_OneLayerIsABareFileEntry(t *testing.T) {
+	fw := tfwLayer("fw", 1, tfwLayerDigest(0x22))
+
+	t.Run("one layer, bare", func(t *testing.T) {
+		evidence, err := ParseLayerEvidence(measurementsClaim(t, tfwProfileCoswid(fw)))
+		require.NoError(t, err)
+		require.Len(t, evidence.Layers, 1)
+		assert.Equal(t, "fw", evidence.Layers[0].FsName)
+
+		reference := tfwReference(t, tfwTagID, fw)
+		require.NoError(t, AppraiseLayers(evidence, []refvalue.SoftwareTag{reference}))
+	})
+
+	t.Run("one layer in a list", func(t *testing.T) {
+		_, err := ParseLayerEvidence(measurementsClaim(t, tfwProfileCoswid([]any{fw})))
+		assert.ErrorIs(t, err, ErrMeasurementsShape)
+	})
+
+	t.Run("neither a file-entry nor a list", func(t *testing.T) {
+		_, err := ParseLayerEvidence(measurementsClaim(t, tfwProfileCoswid("fw")))
+		assert.ErrorIs(t, err, ErrMeasurementsShape)
+	})
+
+	t.Run("version 1's single app file reads as one app layer", func(t *testing.T) {
+		evidence, err := ParseLayerEvidence(measurementsClaim(t, tfwCoswid(t)))
+		require.NoError(t, err)
+		require.Len(t, evidence.Layers, 1)
+		assert.Equal(t, "app", evidence.Layers[0].FsName)
+	})
+
+	t.Run("two layers in a list", func(t *testing.T) {
+		evidence, err := ParseLayerEvidence(measurementsClaim(t, tfwProfileCoswid(tfwLayers()[1:])))
+		require.NoError(t, err)
+		assert.Len(t, evidence.Layers, 2)
 	})
 }
 

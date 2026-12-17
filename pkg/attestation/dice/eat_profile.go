@@ -479,8 +479,15 @@ func evidenceFiles(coswid map[int64]cbor.RawMessage) ([]cbor.RawMessage, error) 
 	if len(rawFiles) == 0 {
 		return nil, measurementsShapeError("the evidence holds no file", nil)
 	}
-	if rawFiles[0]>>cborMajorTypeShift != cborMajorTypeArray {
-		return nil, measurementsShapeError("the evidence's files are not a list: the profile sends [ + file-entry ]", nil)
+	// CoSWID's one-or-more (RFC 9393 §2.1): one file is a bare file-entry,
+	// two or more are an array. A one-entry array is the other encoding of a
+	// single file, and the profile sends only the bare one (§6).
+	switch rawFiles[0] >> cborMajorTypeShift {
+	case cborMajorTypeMap:
+		return []cbor.RawMessage{rawFiles}, nil
+	case cborMajorTypeArray:
+	default:
+		return nil, measurementsShapeError("the evidence's files are neither a file-entry nor a list of them", nil)
 	}
 	var files []cbor.RawMessage
 	if err := measurementsDecMode.Unmarshal(rawFiles, &files); err != nil {
@@ -488,6 +495,9 @@ func evidenceFiles(coswid map[int64]cbor.RawMessage) ([]cbor.RawMessage, error) 
 	}
 	if len(files) == 0 {
 		return nil, measurementsShapeError("the evidence holds no file", nil)
+	}
+	if len(files) == 1 {
+		return nil, measurementsShapeError("the evidence's one file is a one-entry list: the profile sends a single file-entry bare", nil)
 	}
 	return files, nil
 }
