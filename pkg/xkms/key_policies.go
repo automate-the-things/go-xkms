@@ -515,7 +515,7 @@ func (s *XKMSService) meterKeyUseAt(ctx context.Context, k *versionedKey, op key
 			// keyRotated did not reconcile: its schedule moves on here. A key
 			// never used before (counted 0) is reconciled too once it is past
 			// version 1, from when that version was created.
-			rotationReconciled(rec, versionCreatedAt(k, now))
+			rotationReconciled(rec, rec.Usage.Version, versionCreatedAt(k, now))
 		}
 		for _, n := range sizes {
 			if mode == meterLate {

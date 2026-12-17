@@ -152,6 +152,14 @@ type Rotation struct {
 	NextRotation    int64 `json:"next_rotation"`
 	RetainVersions  int32 `json:"retain_versions,omitempty"`
 	AutoRotate      bool  `json:"auto_rotate,omitempty"`
+	// ScheduledVersion is the key version NextRotation was set for: the
+	// current version when the policy was installed, or the version whose
+	// rotation last moved it on. A rotation's reconciliation moves the
+	// schedule on only for a version past it, so a policy installed after
+	// a rotation whose bookkeeping had nothing to do keeps its own first
+	// due date. 0 (a record stored before it) lets any reconciliation move
+	// it on.
+	ScheduledVersion uint32 `json:"scheduled_version,omitempty"`
 }
 
 // Safety is a key's AEAD usage limits. Each limit is off at zero; at least
