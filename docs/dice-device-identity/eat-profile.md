@@ -24,11 +24,12 @@ and `.200.1` (a test CoMID class). This profile opens `.102` for EAT profiles:
 | Item | Value |
 |------|-------|
 | Arc for EAT profiles | `1.3.6.1.4.1.29377.102` |
-| This profile | **`1.3.6.1.4.1.29377.102.1`** |
-| DER content bytes (10) | `2B 06 01 04 01 81 E5 41 66 01` |
-| DER encoding (12) | `06 0A 2B 06 01 04 01 81 E5 41 66 01` |
-| CBOR in `eat_profile` (11) | `4A 2B 06 01 04 01 81 E5 41 66 01` |
-| Claim with its key (14) | `19 01 09` `4A 2B 06 01 04 01 81 E5 41 66 01` |
+| This profile (revision 2) | **`1.3.6.1.4.1.29377.102.2`** |
+| DER content bytes (10) | `2B 06 01 04 01 81 E5 41 66 02` |
+| DER encoding (12) | `06 0A 2B 06 01 04 01 81 E5 41 66 02` |
+| CBOR in `eat_profile` (11) | `4A 2B 06 01 04 01 81 E5 41 66 02` |
+| Claim with its key (14) | `19 01 09` `4A 2B 06 01 04 01 81 E5 41 66 02` |
+| Revision 1 | `1.3.6.1.4.1.29377.102.1`, CBOR `4A 2B 06 01 04 01 81 E5 41 66 01` |
 
 RFC 9711 §4.3.2 lets `eat_profile` (claim 265) be a URI or an OID, and §7.2.1
 encodes an OID as the RFC 9090 `oid` type **without the tag number**: a CBOR
@@ -39,7 +40,22 @@ CBOR row. A Verifier also accepts the same content bytes under RFC 9090 tag 111
 reads both; a device never sends the tag.
 
 A later revision of this profile that changes anything a device sends takes
-the next number (`.102.2`); this number is never reused.
+the next number; a number is never reused. `.102.1` was the first revision:
+its evidence `file` (§6) is always a list, `[+ file-entry]`, even for one
+layer. `.102.2` changes only that: one layer is a bare file-entry, two or
+more a list of at least two, as CoSWID's one-or-more rule says. Everything
+else is the same.
+
+**Dispatch.** A Verifier reads `eat_profile` first and applies the `file`
+rule of the revision it names: under `.102.1` a list of one or more, and a
+bare file-entry is refused; under `.102.2` a bare file-entry for one layer,
+and a one-entry list is refused. Each revision has exactly one encoding of
+a claims set, and go-xkms reads both (`VerifyClaimsSetTrustedFirmware`,
+`pkg/attestation/dice/eat_profile.go`;
+`TestEATProfile_SingleLayerEncodingHasItsOwnOID`), so a device that still
+sends `.102.1` keeps working, and a device moves to `.102.2` by changing its
+`eat_profile` and its single-layer `file` together. A device always sends
+`.102.2`'s bytes from the table above; `.102.1` is read, not recommended.
 
 ## 2. Measured layers (fs-names)
 
@@ -302,10 +318,10 @@ others:
 | CoSWID item | Key | Value |
 |-------------|----:|-------|
 | tag-id | 0 | The image's tag-id, equal to the tag-id of the image's reference CoSWID (§7). |
-| tag-version | 12 | The reference's tag-version. |
+| tag-version | 12 | The reference's tag-version; the Verifier refuses any other (`AppraiseLayers`, `TestEATProfile_TagVersionMustMatchReference`). |
 | software-name | 1 | `"tfw"` |
 | entity | 2 | `{entity-name (31): "tfw", role (33): tag-creator (1)}` |
-| evidence | 3 | `{file (17): file-entry}` for one layer, `{file (17): [2* file-entry]}` for two or more |
+| evidence | 3 | `{file (17): file-entry}` for one layer, `{file (17): [2* file-entry]}` for two or more (`.102.2`; under `.102.1`, `{file (17): [+ file-entry]}`, §1) |
 
 `file` follows CoSWID's one-or-more rule (RFC 9393 §2.1, `one-or-more<T> = T
 / [ 2* T ]`, as the vendored CoRIM draft reproduces it): an image with one
@@ -332,15 +348,20 @@ The image's reference values are a CoSWID whose `payload` (6) lists the same
 files by the same fs-names and digests. It is carried either as a TCG RIM or
 inside a CoRIM `corim-map` as a `concise-swid-tag`. The Verifier:
 
-1. takes as candidates only the references authorized for the authenticated
-   model: those whose signer it trusts for, and which are recorded against,
-   the evidence's (`oemid`, `hwmodel`) pair (§3), the same key §4.3's
-   endorsement uses. A reference for another model is never a candidate,
-   whatever its tag-id, and a model with no authorized reference fails
-   appraisal (`ErrLayerReferenceNotFound`);
+1. takes as candidates only the references authorized for the model the
+   device is **bound** to: the (`oemid`, `hwmodel`) its provisioning record
+   names (§4.4), never the pair the evidence claims, and only references
+   whose signer it trusts for, and which are recorded against, that model,
+   the same key §4.3's endorsement uses. The evidence's (`oemid`, `hwmodel`)
+   must equal the bound model; a device reporting another model, even one
+   whose reference its measurements match, fails appraisal
+   (`ErrLayerReferenceNotFound`), and so does a model with no authorized
+   reference. A reference for another model is never a candidate, whatever
+   its tag-id;
 2. among them, finds the one reference CoSWID whose tag-id equals the
-   evidence tag-id. The tag-id is the producer's and selects an image within
-   the model, never the model;
+   evidence tag-id, and requires its tag-version to equal the evidence's.
+   The tag-id is the producer's and selects an image within the model, never
+   the model;
 3. requires the evidence's fs-names to be exactly the reference's (the layer
    set is a per-image constant, §2);
 4. matches each evidence file-entry to the payload file-entry of the same
@@ -348,9 +369,13 @@ inside a CoRIM `corim-map` as a `concise-swid-tag`. The Verifier:
    matches (§2).
 
 `AppraiseModelLayers` (`pkg/attestation/dice/eat_profile.go`) is step 1, over
-`LayerReference`s that each carry the (`oemid`, `hwmodel`) they are authorized
-for, and `AppraiseLayers` steps 2 to 4; `Verify` runs both when
-`VerifyOptions.LayerReferences` is set (`TestEATProfile_ReferenceScopedToModel`).
+the bound model's `LayerReference`s, each carrying the (`oemid`, `hwmodel`)
+it is authorized for: the caller selects them from the registered device, a
+set naming more than one model is refused (`ErrMalformedLayerReference`), and
+the evidence must name their model. `AppraiseLayers` is steps 2 to 4;
+`Verify` runs both when `VerifyOptions.LayerReferences` is set
+(`TestEATProfile_ReferenceScopedToModel`,
+`TestEATProfile_DeviceDoesNotSelectItsModel`).
 
 **Choice: a CoSWID payload, not CoMID reference-triples.** The evidence is one
 CoSWID evidence tag, and the reference is one CoSWID payload tag for the same
@@ -414,7 +439,7 @@ Versions 1 and 2 stay accepted exactly as the `dice-device-identity` and
 |---------|--------|---------------|
 | 1 | {10, 256, 273} | none |
 | 2 | {10, 256, 265, 266, 273} | `https://github.com/jeremyhahn/trusted-firmware/uccs/2` |
-| this profile | {10, 256, 258, 259, 265, 273}, and 266 with a record | `1.3.6.1.4.1.29377.102.1` |
+| this profile | {10, 256, 258, 259, 265, 273}, and 266 with a record | `1.3.6.1.4.1.29377.102.2`, or its first revision `.102.1` (§1) |
 
 A device declares this profile by sending its OID in `eat_profile`; the
 Verifier chooses the rules by that value, and a set with no `eat_profile` is

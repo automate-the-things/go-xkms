@@ -28,7 +28,7 @@ import (
 // tfwProfileClaim is the eat_profile claim value of the trusted-firmware EAT
 // profile exactly as docs/dice-device-identity/eat-profile.md §1 gives it:
 // the OID's DER content bytes as an untagged CBOR byte string.
-var tfwProfileClaim = []byte{0x4A, 0x2B, 0x06, 0x01, 0x04, 0x01, 0x81, 0xE5, 0x41, 0x66, 0x01}
+var tfwProfileClaim = []byte{0x4A, 0x2B, 0x06, 0x01, 0x04, 0x01, 0x81, 0xE5, 0x41, 0x66, 0x02}
 
 // tfwTagID is the image's CoSWID tag-id, a 16-byte UUID.
 var tfwTagID = []byte{
@@ -191,13 +191,13 @@ func TestEATProfile_VersionChosenByProfile(t *testing.T) {
 }
 
 func TestEATProfile_UnknownProfileRefused(t *testing.T) {
-	nextOID := append(append([]byte(nil), tfwProfileClaim[:len(tfwProfileClaim)-1]...), 0x02)
+	nextOID := append(append([]byte(nil), tfwProfileClaim[:len(tfwProfileClaim)-1]...), 0x03)
 	for name, tc := range map[string]struct {
 		profile []byte
 		want    error
 	}{
 		"another URL":           {coreCBOR(t, "urn:example:another-profile"), ErrUnknownEatProfile},
-		"the next OID, .102.2":  {nextOID, ErrUnknownEatProfile},
+		"the next OID, .102.3":  {nextOID, ErrUnknownEatProfile},
 		"an empty byte string":  {coreCBOR(t, []byte{}), ErrUnknownEatProfile},
 		"an integer":            {coreCBOR(t, 1), ErrMalformedEatProfile},
 		"a map":                 {coreCBOR(t, map[int]int{1: 1}), ErrMalformedEatProfile},
