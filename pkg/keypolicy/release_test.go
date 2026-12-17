@@ -168,6 +168,34 @@ func TestReleaseCondition_OmittedMaxAgeWrites(t *testing.T) {
 	}
 }
 
+// A paravisor boundary must name its provider: a virtual condition whose
+// only boundary is the prefix with a blank or whitespace provider is refused
+// by both write paths and by Validate, and stores nothing.
+func TestReleaseCondition_BlankParavisorProviderRefusedAtWrite(t *testing.T) {
+	for _, b := range []string{"paravisor:", "paravisor: ", "paravisor:\t", "paravisor:  \n"} {
+		t.Run(b, func(t *testing.T) {
+			ctx := context.Background()
+			s, raw := newTestStore(t)
+
+			c := validCondition()
+			c.MinRootClass = claims.RootVirtual
+			c.VTPMBoundaries = []string{b}
+			requireInvalidCondition(t, c)
+			requireInvalidWrite(t, c.ValidateWrite())
+
+			rec := Implicit("k", "software")
+			rec.Policy = &Policy{Version: 1, Release: c}
+			requireInvalidWrite(t, s.Put(ctx, "acme", rec))
+			swapped, err := s.CompareAndPut(ctx, "acme", nil, rec)
+			requireInvalidWrite(t, err)
+			assert.False(t, swapped)
+			count, err := raw.Count(ctx)
+			require.NoError(t, err)
+			assert.Zero(t, count, "a refused write stores nothing")
+		})
+	}
+}
+
 // A policy with no release condition is still written: it releases nothing.
 func TestReleaseCondition_NilConditionWrites(t *testing.T) {
 	ctx := context.Background()
