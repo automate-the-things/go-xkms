@@ -70,15 +70,17 @@ func Run(t *testing.T, entry format.Entry, fixture Fixture) {
 	}
 }
 
-// Missing returns the formats in reg that never ran the conformance test in
-// this test binary.
+// Missing returns the formats in reg with a verifier that never ran the
+// conformance test in this test binary.
 func Missing(reg *format.Registry) []format.Name {
 	ranMu.Lock()
 	defer ranMu.Unlock()
 	var missing []format.Name
-	for _, name := range reg.Names() {
-		if !ran[name] {
-			missing = append(missing, name)
+	for _, entry := range reg.Entries() {
+		// A format with no verifier is appraised elsewhere: there is
+		// nothing here for the conformance test to run.
+		if entry.Verifier != nil && !ran[entry.Name] {
+			missing = append(missing, entry.Name)
 		}
 	}
 	return missing
