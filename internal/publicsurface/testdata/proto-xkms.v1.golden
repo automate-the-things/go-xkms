@@ -724,6 +724,7 @@ field xkms.v1.KeyVersionInfo 3 created_at json=createdAt singular string
 field xkms.v1.KeyVersionInfo 4 created_by json=createdBy singular string
 field xkms.v1.KeyVersionInfo 5 current json=current singular bool
 field xkms.v1.KeyVersionInfo 6 public_key_pem json=publicKeyPem singular string
+field xkms.v1.KeyVersionInfo 7 signature_algorithm json=signatureAlgorithm singular string
 field xkms.v1.ListAttestationEndorsementsRequest 1 kind json=kind singular string
 field xkms.v1.ListAttestationEndorsementsResponse 1 endorsements json=endorsements repeated xkms.v1.AttestationEndorsement
 field xkms.v1.ListAttestationReferenceValuesResponse 1 reference_values json=referenceValues repeated xkms.v1.AttestationReferenceValues
