@@ -349,8 +349,31 @@ func TestVerifyRecordedTokenRefusesReplay(t *testing.T) {
 func TestVerifyRefusesLegacyProfileByDefault(t *testing.T) {
 	roots, cpakCert := recordedVendor(t)
 	_, err := Verify(readRecordedToken(t), VerifyOptions{Roots: roots, PlatformChain: []*x509.Certificate{cpakCert}, Now: testNow, Challenge: recordedChallenge})
-	if !errors.Is(err, ErrMalformed) {
-		t.Fatalf("Verify error = %v, want ErrMalformed", err)
+	if !errors.Is(err, ErrMalformed) || !errors.Is(err, errLegacyProfile) {
+		t.Fatalf("Verify error = %v, want ErrMalformed for the legacy profile", err)
+	}
+}
+
+// TestVerifyRefusesLegacyProfileBeforeTheRealmKey shows the opt-in guard
+// runs before the RAK is parsed: a legacy pair, correctly bound, whose RAK
+// is a COSE_Key rather than the raw point the legacy token carries, is
+// refused for its profile by default and for its RAK only with the option.
+func TestVerifyRefusesLegacyProfileBeforeTheRealmKey(t *testing.T) {
+	v := newVendor(t)
+	p := newParts(v, t)
+	p.legacyPlatform, p.noRealmProfile = true, true
+	token := p.build(t)
+
+	_, err := Verify(token, v.options(testChallenge))
+	if !errors.Is(err, errLegacyProfile) || errors.Is(err, errRealmKey) {
+		t.Fatalf("default Verify error = %v, want the legacy-profile refusal", err)
+	}
+
+	opts := v.options(testChallenge)
+	opts.AllowLegacyProfile = true
+	_, err = Verify(token, opts)
+	if !errors.Is(err, ErrMalformed) || !errors.Is(err, errRealmKey) || errors.Is(err, errLegacyProfile) {
+		t.Fatalf("opt-in Verify error = %v, want the RAK parsing error", err)
 	}
 }
 
@@ -366,12 +389,18 @@ func TestVerifyRefusesMixedProfiles(t *testing.T) {
 	for name, set := range map[string]func(*tokenParts){
 		"legacy platform, current realm profile": func(p *tokenParts) { p.legacyPlatform = true },
 		"current platform, no realm profile":     func(p *tokenParts) { p.noRealmProfile = true },
+		"legacy platform, empty realm profile": func(p *tokenParts) {
+			p.legacyPlatform, p.emptyRealmProfile = true, true
+		},
+		"current platform, empty realm profile": func(p *tokenParts) { p.emptyRealmProfile = true },
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := newParts(v, t)
 			set(p)
-			if _, err := Verify(p.build(t), opts); !errors.Is(err, ErrMalformed) {
-				t.Fatalf("Verify error = %v, want ErrMalformed", err)
+			// The pairing check runs before the RAK is parsed, so the
+			// refusal is not the legacy RAK's.
+			if _, err := Verify(p.build(t), opts); !errors.Is(err, ErrMalformed) || errors.Is(err, errRealmKey) {
+				t.Fatalf("Verify error = %v, want ErrMalformed for the profile pair", err)
 			}
 		})
 	}

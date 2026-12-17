@@ -20,6 +20,7 @@ import (
 	"math/big"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/stretchr/testify/assert"
@@ -280,14 +281,46 @@ func TestGenerateCRL_CorruptRecord_FailsClosed(t *testing.T) {
 	assert.ErrorIs(t, err, ErrRevocationRecordCorrupt)
 }
 
-// TestNextCRLNumber_NotFound_StartsAtOne covers the one case allowed to
-// start the sequence: no artifact has been published.
-func TestNextCRLNumber_NotFound_StartsAtOne(t *testing.T) {
+// TestNextCRLNumber_NotFound_StartsAtUnixTime covers the one case allowed to
+// start the sequence: no artifact has been published. The sequence starts at
+// the current Unix time, not at 1 (row ca-continuity slice 5).
+func TestNextCRLNumber_NotFound_StartsAtUnixTime(t *testing.T) {
 	ca := &CA{revocationStore: storage.NewMemory()}
+	before := time.Now().Unix()
 	n, prev, err := ca.nextCRLNumber(context.Background(), []byte{0x01})
 	require.NoError(t, err)
 	assert.Nil(t, prev, "no artifact: the write must be a create")
-	assert.Equal(t, int64(1), n.Int64())
+	assert.GreaterOrEqual(t, n.Int64(), before)
+	assert.LessOrEqual(t, n.Int64(), time.Now().Unix())
+}
+
+// TestNextCRLNumber_EmptyStoreExceedsEarlierNumbers: a deployment that
+// published CRLs, then lost its data, starts again above every number it
+// published before, so a client holding an old CRL does not ignore the new
+// one as older (RFC 5280 section 5.2.3). The earlier deployment issued its
+// CRLs one per second at most from its own first start.
+func TestNextCRLNumber_EmptyStoreExceedsEarlierNumbers(t *testing.T) {
+	ctx := context.Background()
+	ski := []byte{0x01}
+
+	earlier := &CA{revocationStore: storage.NewMemory()}
+	first, _, err := earlier.nextCRLNumber(ctx, ski)
+	require.NoError(t, err)
+	stored, err := earlier.putCRLBlob(ctx, ski, &persistedCRL{Number: first.String()}, nil)
+	require.NoError(t, err)
+	require.True(t, stored)
+	last, _, err := earlier.nextCRLNumber(ctx, ski)
+	require.NoError(t, err)
+	require.Equal(t, first.Int64()+1, last.Int64())
+
+	// The data is wiped once the clock has passed the earlier numbers.
+	time.Sleep(time.Until(time.Unix(last.Int64()+1, 0)))
+	wiped := &CA{revocationStore: storage.NewMemory()}
+	n, prev, err := wiped.nextCRLNumber(ctx, ski)
+	require.NoError(t, err)
+	assert.Nil(t, prev)
+	assert.Greater(t, n.Int64(), last.Int64(), "the first CRL after a wipe must outrank every earlier one")
+	assert.Greater(t, n.Int64(), int64(1))
 }
 
 // TestNextCRLNumber_Increments covers the normal path.
