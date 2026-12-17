@@ -219,7 +219,7 @@ func WriteHTTP01TokenFile(webroot, token, keyAuth string, logger *slog.Logger) e
 	// The file is registered with the challenge directory handle it was
 	// created in, so CleanupHTTP01TokenFile removes this file through that
 	// directory, not whatever the webroot path names at cleanup time.
-	key := http01TokenKey{webroot: webroot, token: token}
+	key := newHTTP01TokenKey(webroot, token)
 	createdHTTP01TokenFiles.Lock()
 	if prev, ok := createdHTTP01TokenFiles.files[key]; ok {
 		_ = prev.close()
@@ -246,6 +246,20 @@ type http01TokenFile struct {
 type http01TokenKey struct {
 	webroot string
 	token   string
+}
+
+// newHTTP01TokenKey keys webroot and token for the registry. The webroot is
+// made absolute and cleaned, so equivalent spellings of one path ("/srv/www/",
+// "/srv/www", "/srv/./www") name one registration at write and at cleanup.
+// Symlinks are not resolved: the creation-time directory handle, not the
+// path, decides which file cleanup removes.
+func newHTTP01TokenKey(webroot, token string) http01TokenKey {
+	if abs, err := filepath.Abs(webroot); err == nil {
+		webroot = abs
+	} else {
+		webroot = filepath.Clean(webroot)
+	}
+	return http01TokenKey{webroot: webroot, token: token}
 }
 
 // createdHTTP01TokenFiles holds the token files WriteHTTP01TokenFile created
@@ -364,7 +378,7 @@ func CleanupHTTP01TokenFile(webroot, token string, logger *slog.Logger) {
 		return
 	}
 
-	key := http01TokenKey{webroot: webroot, token: token}
+	key := newHTTP01TokenKey(webroot, token)
 	createdHTTP01TokenFiles.Lock()
 	tf, ok := createdHTTP01TokenFiles.files[key]
 	delete(createdHTTP01TokenFiles.files, key)

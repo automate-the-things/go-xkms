@@ -364,6 +364,25 @@ func TestCleanupHTTP01TokenFile_NotCreatedLeftInPlace(t *testing.T) {
 	require.NoError(t, err, "cleanup must not remove a file it did not create")
 }
 
+
+// TestCleanupHTTP01TokenFile_EquivalentWebrootSpelling writes with one
+// spelling of the webroot and cleans up with another: cleanup finds the
+// registration, removes the token file and releases the directory handle.
+func TestCleanupHTTP01TokenFile_EquivalentWebrootSpelling(t *testing.T) {
+	webroot := t.TempDir()
+	const token = "spelling-token"
+	require.NoError(t, WriteHTTP01TokenFile(webroot+"/", token, "ka", testLogger()))
+
+	CleanupHTTP01TokenFile(webroot+"/./x/..", token, testLogger())
+
+	_, err := os.Stat(filepath.Join(webroot, ".well-known", "acme-challenge", token))
+	assert.True(t, os.IsNotExist(err), "cleanup under an equivalent spelling must remove the token file")
+	createdHTTP01TokenFiles.Lock()
+	defer createdHTTP01TokenFiles.Unlock()
+	_, ok := createdHTTP01TokenFiles.files[newHTTP01TokenKey(webroot, token)]
+	assert.False(t, ok, "the registration and its directory handle must be released")
+}
+
 // TestComputeDNS01Response verifies the DNS-01 response computation matches
 // RFC 8555 Section 8.4: base64url(SHA-256(keyAuthorization)).
 func TestComputeDNS01Response(t *testing.T) {
