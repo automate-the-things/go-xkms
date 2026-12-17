@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	enclave "github.com/jeremyhahn/go-enclave"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -480,6 +481,71 @@ func TestOfflineRoot_ServedChainHoldsEveryAncestor(t *testing.T) {
 			_, err = issued.Certificate.Verify(x509.VerifyOptions{Roots: roots, Intermediates: intermediates})
 			require.NoError(t, err, "the served intermediates reach the root")
 		})
+	}
+}
+
+// Every read of the waiting state opens the waiting children's keys, and an
+// import compares each waiting child's key: each of those lookups releases
+// the key passwords it allocated, so repeated loads, listings and refused
+// imports over a password-protected waiting hierarchy leave the process
+// allocator's locked bytes where they started. Not parallel: it measures
+// the process-wide allocator.
+func TestOfflineRoot_KeyPasswordsAreReleased(t *testing.T) {
+	ctx := context.Background()
+	f := newOfflineRootFixture(t)
+	for i := 1; i < len(f.config.Identity); i++ {
+		f.config.Identity[i] = passwordProtectedIdentity(t, f.config.Identity[i], "offline-child-password")
+	}
+	ca, requests := f.initWaiting(t)
+	refused := f.root.sign(t, requests[offlineIssuingCN], func(c *x509.Certificate) { c.KeyUsage = x509.KeyUsageCertSign })
+
+	alloc, err := enclave.ProcessAllocator()
+	require.NoError(t, err)
+	exercise := func() {
+		require.ErrorIs(t, f.newCA(t).Load(ctx), ErrAwaitingIssuedCA)
+		awaitingIssued(t, ca)
+		offlineRequests(t, ca)
+		_, err := ca.ImportIssuedCA(ctx, refused)
+		require.ErrorIs(t, err, ErrIssuedCARefused)
+	}
+	exercise() // warm up lazily created state
+
+	before := alloc.InUse()
+	const n = 20
+	for i := 0; i < n; i++ {
+		exercise()
+	}
+	after := alloc.InUse()
+	require.LessOrEqual(t, after, before,
+		"%d rounds over a waiting hierarchy grew locked bytes from %d to %d", n, before, after)
+}
+
+// Each signing request asks for the key usages an imported child must
+// carry: certificate and CRL signing, as a critical extension, so the
+// offline root's operator signs what the import accepts.
+func TestOfflineRoot_RequestsAskForCAKeyUsage(t *testing.T) {
+	f := newOfflineRootFixture(t)
+	_, requests := f.initWaiting(t)
+	require.Len(t, requests, 2)
+	for cn, csrPEM := range requests {
+		block, _ := pem.Decode(csrPEM)
+		require.NotNil(t, block, cn)
+		csr, err := x509.ParseCertificateRequest(block.Bytes)
+		require.NoError(t, err, cn)
+		var usage *pkix.Extension
+		for i := range csr.Extensions {
+			if csr.Extensions[i].Id.Equal(asn1.ObjectIdentifier{2, 5, 29, 15}) {
+				usage = &csr.Extensions[i]
+			}
+		}
+		require.NotNil(t, usage, "%q requests no key usage", cn)
+		assert.True(t, usage.Critical, cn)
+		var bits asn1.BitString
+		_, err = asn1.Unmarshal(usage.Value, &bits)
+		require.NoError(t, err, cn)
+		assert.Equal(t, 1, bits.At(5), "%q: keyCertSign", cn)
+		assert.Equal(t, 1, bits.At(6), "%q: cRLSign", cn)
+		assert.Equal(t, 0, bits.At(0), "%q: no digitalSignature", cn)
 	}
 }
 
