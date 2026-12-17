@@ -87,3 +87,29 @@ func TestRegistry_NamesAndRootPurposes(t *testing.T) {
 	assert.Equal(t, []string{"ak-root", "ek-root"}, reg.RootPurposes())
 	assert.Len(t, reg.Entries(), 2)
 }
+
+// A caller editing an entry it read never changes the registry: the trust
+// purposes the hardware-root check reads stay those registered (#3265).
+func TestRegistry_ReadersCannotMutateEntries(t *testing.T) {
+	e := entry("tpm", "tpm")
+	e.RootPurposes = []string{"ak-root"}
+	e.Registers = []string{"pcr"}
+	reg, err := NewRegistry(e)
+	require.NoError(t, err)
+
+	got, err := reg.Lookup("tpm")
+	require.NoError(t, err)
+	got.RootPurposes[0] = "hardware-root"
+	got.Registers[0] = "mutated"
+
+	listed := reg.Entries()
+	require.Len(t, listed, 1)
+	listed[0].RootPurposes[0] = "hardware-root"
+	listed[0].Registers[0] = "mutated"
+
+	again, err := reg.Lookup("tpm")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ak-root"}, again.RootPurposes)
+	assert.Equal(t, []string{"pcr"}, again.Registers)
+	assert.Equal(t, []string{"ak-root"}, reg.RootPurposes())
+}
