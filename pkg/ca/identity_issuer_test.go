@@ -255,6 +255,9 @@ func TestLoad_MissingNonSelectedIntermediateFails(t *testing.T) {
 	}
 	err = reloaded.Load(context.Background())
 	require.Error(t, err)
-	require.True(t, errors.Is(err, ErrCertificateNotFound))
+	// The root is stored, so a missing intermediate is a partly stored CA,
+	// never the empty store ErrCertificateNotFound means (go-xkms#3225).
+	require.True(t, errors.Is(err, ErrCAIncomplete))
+	require.False(t, errors.Is(err, ErrCertificateNotFound))
 	assert.Contains(t, err.Error(), "Test Cluster CA")
 }

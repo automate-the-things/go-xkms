@@ -163,6 +163,12 @@ var (
 	// CAErrCertificateNotFound indicates a certificate lookup missed.
 	CAErrCertificateNotFound = pkgca.ErrCertificateNotFound
 
+	// CAErrCAIncomplete indicates Load found only part of the CA stored.
+	CAErrCAIncomplete = pkgca.ErrCAIncomplete
+
+	// CAErrCAStateExists indicates Init found CA state already stored.
+	CAErrCAStateExists = pkgca.ErrCAStateExists
+
 	// CAErrInvalidSignature indicates the signature failed verification.
 	CAErrInvalidSignature = pkgca.ErrInvalidSignature
 
