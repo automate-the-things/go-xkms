@@ -15,12 +15,16 @@ package appraisal
 
 import (
 	"bytes"
+	"crypto"
 	"crypto/x509"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"maps"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -690,6 +694,75 @@ func TestIMA_NamedPathsAreBoundedInBytes(t *testing.T) {
 	reason := namePaths(m.Unknown, maxIMANamedPaths)
 	if len(reason) > maxIMAReasonPaths*(maxIMAReasonPathBytes+8)+32 {
 		t.Fatalf("reason is %d bytes, want each path cut to %d", len(reason), maxIMAReasonPathBytes)
+	}
+}
+
+// TestAppraise_IndependentVector appraises, through AppraiseQuote, a list
+// built outside this package's fixture: testdata/ima-vector holds an ima-ng
+// and ima-sig list written byte by byte to the kernel's format (with the
+// SHA-1 template digest the kernel writes) and its register values
+// computed by a separate implementation (see its README). A wire-format or
+// extension mistake shared by the fixture and the Verifier fails here.
+func TestAppraise_IndependentVector(t *testing.T) {
+	list, err := os.ReadFile("testdata/ima-vector/binary_runtime_measurements")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile("testdata/ima-vector/vector.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var vec struct {
+		PCRs  map[string]string `json:"pcrs"`
+		Files map[string]string `json:"files"`
+	}
+	if err := json.Unmarshal(raw, &vec); err != nil {
+		t.Fatal(err)
+	}
+	pcrs := make(map[uint32][]byte, len(vec.PCRs))
+	for idx, value := range vec.PCRs {
+		n, err := strconv.ParseUint(idx, 10, 32)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pcrs[uint32(n)], err = hex.DecodeString(value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	boot := maps.Clone(pcrs)
+	delete(boot, 10)
+	var files []appraisaltest.FileDigest
+	for _, path := range slices.Sorted(maps.Keys(vec.Files)) {
+		d, err := hex.DecodeString(vec.Files[path])
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, appraisaltest.FileDigest{Path: path, Hash: crypto.SHA256, Value: d})
+	}
+	w := newVerifierWorld(t)
+	w.corim, err = appraisaltest.SignCoRIMFiles(appraisaltest.SHA256Digests(boot), files, nil, w.signerKey, []*x509.Certificate{w.signerCert})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.endorse(t)
+
+	nonce := []byte("ima-nonce")
+	result := w.appraiseIMA(t, pcrs, list, nonce, nonce)
+	if check := checkOf(result, AppraisalCheckIMALog); check.Outcome != AppraisalPass || !result.Verified {
+		t.Fatalf("ima-log = %+v, verified %v; want the independent vector to pass", check, result.Verified)
+	}
+	m := result.IMAMeasurements
+	if m == nil || m.Class != string(claims.ClassMeasured) || m.Entries != 4 || m.Proven != 4 || m.Matched != 3 || m.BootAggregate != imaBootMatched {
+		t.Fatalf("measurements = %+v, want measured: 4 entries proven, 3 files matched, boot_aggregate matched", m)
+	}
+
+	// One byte of the list altered: it no longer reads, or no longer
+	// replays to the quoted register.
+	altered := bytes.Clone(list)
+	altered[len(altered)-1] ^= 0x01
+	result = w.appraiseIMA(t, pcrs, altered, nonce, nonce)
+	if outcomeOf(result, AppraisalCheckIMALog) != AppraisalForged || result.Verified {
+		t.Fatalf("altered vector: checks = %+v, want ima-log forged", result.Checks)
 	}
 }
 

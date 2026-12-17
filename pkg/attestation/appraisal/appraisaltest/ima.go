@@ -80,17 +80,21 @@ func IMAList(entries ...IMAEntry) (list, pcr10 []byte) {
 		data := imaField(append([]byte("sha256:\x00"), digest...))
 		data = append(data, imaField(append([]byte(e.Path), 0))...)
 
-		// The list's 20-byte template digest is SHA-1 in the kernel's list;
-		// the Verifier reads only whether it is zero (a violation), so the
-		// fixture writes the first 20 bytes of the SHA-256 digest.
+		// The list's 20-byte template digest is the SHA-1 of the template
+		// data, as the kernel writes it (zero for a violation); the
+		// register extends by the SHA-256 of the same data.
 		template := make([]byte, imaTemplateDigestSize)
 		extend := make([]byte, sha256.Size)
 		for i := range extend {
 			extend[i] = 0xFF
 		}
 		if !e.Violation {
+			// crypto/x509, linked into every user of this package,
+			// registers SHA-1.
+			h1 := crypto.SHA1.New()
+			h1.Write(data)
+			copy(template, h1.Sum(nil))
 			sum := sha256.Sum256(data)
-			copy(template, sum[:])
 			extend = sum[:]
 		}
 		pcr := e.PCR
