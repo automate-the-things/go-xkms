@@ -14,6 +14,8 @@
 package jwe
 
 import (
+	"bytes"
+	"compress/flate"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/fips140"
@@ -202,4 +204,102 @@ func TestECDHESHeaderNamesCaseSensitive(t *testing.T) {
 
 func TestECDHESHeaderNamesCaseSensitiveFIPS140Only(t *testing.T) {
 	runFIPS140Only(t, headerCaseSensitive)
+}
+
+func deflate(t *testing.T, data []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	w, err := flate.NewWriter(&buf, flate.BestCompression)
+	require.NoError(t, err)
+	_, err = w.Write(data)
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+	return buf.Bytes()
+}
+
+// compressedTokens checks zip=DEF tokens: they decrypt, an unknown zip or a
+// critical extension is refused, and inflation is bounded.
+func compressedTokens(t *testing.T) {
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	plaintext := bytes.Repeat([]byte("compressible key material "), 64)
+	for _, alg := range ecdhesAlgs {
+		for _, enc := range gcmEncs {
+			name := alg + "/" + enc
+			compact, err := encryptECDHES(&priv.PublicKey, jose.KeyAlgorithm(alg), jose.ContentEncryption(enc),
+				map[string]interface{}{"zip": "DEF", "kid": "k-1"}, deflate(t, plaintext))
+			require.NoError(t, err, name)
+			got, err := NewDecrypter().Decrypt(compact, priv)
+			require.NoError(t, err, name)
+			require.Equal(t, plaintext, got, name)
+		}
+	}
+
+	refused := []map[string]interface{}{
+		{"zip": "XYZ"},
+		{"zip": 1},
+		{"crit": []string{"exp"}, "exp": 1},
+		{"zip": "DEF", "crit": []string{"exp"}, "exp": 1},
+	}
+	for _, header := range refused {
+		compact, err := encryptECDHES(&priv.PublicKey, jose.ECDH_ES, jose.A256GCM, header, deflate(t, plaintext))
+		require.NoError(t, err)
+		got, err := NewDecrypter().Decrypt(compact, priv)
+		require.Error(t, err, "%v", header)
+		require.Nil(t, got, "%v", header)
+	}
+
+	// 8 MiB of zeros deflates to a few KiB: past the inflation bound.
+	bomb := deflate(t, make([]byte, 8<<20))
+	compact, err := encryptECDHES(&priv.PublicKey, jose.ECDH_ES_A256KW, jose.A256GCM,
+		map[string]interface{}{"zip": "DEF"}, bomb)
+	require.NoError(t, err)
+	got, err := NewDecrypter().Decrypt(compact, priv)
+	require.Error(t, err)
+	require.Nil(t, got)
+
+	// Not a DEFLATE stream.
+	compact, err = encryptECDHES(&priv.PublicKey, jose.ECDH_ES, jose.A128GCM,
+		map[string]interface{}{"zip": "DEF"}, []byte{0xff, 0xff, 0xff, 0xff})
+	require.NoError(t, err)
+	got, err = NewDecrypter().Decrypt(compact, priv)
+	require.Error(t, err)
+	require.Nil(t, got)
+}
+
+func TestECDHESCompressed(t *testing.T) {
+	compressedTokens(t)
+}
+
+// TestECDHESCompressedFIPS140Only: zip=DEF ECDH-ES AES-GCM tokens decrypt
+// under GODEBUG=fips140=only.
+func TestECDHESCompressedFIPS140Only(t *testing.T) {
+	runFIPS140Only(t, compressedTokens)
+}
+
+// TestECDHESCompressedInteropWithGoJose: what go-jose seals with zip=DEF
+// this package opens.
+func TestECDHESCompressedInteropWithGoJose(t *testing.T) {
+	if fips140.Enforced() {
+		t.Skip("go-jose content encryption uses cipher.NewGCM, refused under GODEBUG=fips140=only")
+	}
+	priv, err := ecdsa.GenerateKey(elliptic.P521(), rand.Reader)
+	require.NoError(t, err)
+	plaintext := bytes.Repeat([]byte("interop compressed "), 50)
+	for _, alg := range ecdhesAlgs {
+		for _, enc := range gcmEncs {
+			name := alg + "/" + enc
+			theirs, err := jose.NewEncrypter(jose.ContentEncryption(enc),
+				jose.Recipient{Algorithm: jose.KeyAlgorithm(alg), Key: &priv.PublicKey},
+				&jose.EncrypterOptions{Compression: jose.DEFLATE})
+			require.NoError(t, err, name)
+			obj, err := theirs.Encrypt(plaintext)
+			require.NoError(t, err, name)
+			compact, err := obj.CompactSerialize()
+			require.NoError(t, err, name)
+			got, err := NewDecrypter().Decrypt(compact, priv)
+			require.NoError(t, err, name)
+			require.Equal(t, plaintext, got, name)
+		}
+	}
 }
