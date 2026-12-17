@@ -60,7 +60,7 @@
 # GOLANGCI_LINT_CACHE at /cache/golangci for every stage, and, for a bridge
 # stage, GOMODCACHE at /cache/gomod (a no-network stage keeps the image's own
 # read-only module cache, so it still proves the image works offline). The
-# volumes are <CI_STACK_PREFIX>cache-locked-<class>-{gobuild,golangci,gomod}, one set
+# volumes are <CI_STACK_PREFIX>cache-<class>-locked{gobuild,golangci,gomod}, one set
 # per repo, trust class and daemon host, kept across jobs. CI_CACHE_CLASS
 # (default pr) is `main` only for a push to main, so a pull request never
 # writes a cache that main's build reads. A new volume's root is given to
@@ -235,16 +235,16 @@ if [ "$cache" = on ] && [ -n "${CI_GO_CACHE_DIR:-}" ]; then
   fi
 elif [ "$cache" = on ]; then
   # The locked generation: every stage that mounts these volumes holds their
-  # cache lock (below). Older revisions mount <prefix>cache-<class>-* without
-  # a lock, so they keep those volumes, which scripts/trim-ci-caches.sh never
+  # cache lock (below). Older revisions mount <prefix>cache-<class>-<kind>
+  # (gobuild, golangci, gomod) without a lock, so they keep those volumes, which scripts/trim-ci-caches.sh never
   # trims inside, and never share a volume a trim may clean.
-  vols="${prefix}cache-locked-${class}"
+  vols="${prefix}cache-${class}-locked"
   # The shared module cache only for a bridge stage: a no-network stage uses
   # the image's baked module cache, so it neither creates, mounts nor locks
   # the gomod volume, and never keeps it in use for the trim.
   cvols=(gobuild golangci)
   if [ "$network" = bridge ]; then cvols+=(gomod); fi
-  main="${prefix}cache-locked-main"
+  main="${prefix}cache-main-locked"
   # v8: a pr or mq volume that is empty or nearly empty (under SEED_MIN_KIB
   # and under a quarter of main's, by du -sk) starts from main's (read-only
   # here); main's is never mounted writable by another class. The seed copies
@@ -257,8 +257,8 @@ elif [ "$cache" = on ]; then
   fi
   chown_mounts=()
   for v in "${cvols[@]}"; do
-    chown_mounts+=(-v "$vols-$v:/c/$v")
-    if [ -n "$seed" ]; then chown_mounts+=(-v "$main-$v:/m/$v:ro"); fi
+    chown_mounts+=(-v "$vols$v:/c/$v")
+    if [ -n "$seed" ]; then chown_mounts+=(-v "$main$v:/m/$v:ro"); fi
   done
   docker run --rm --network none --cap-drop ALL --cap-add CHOWN \
     --security-opt no-new-privileges:true --user 0:0 \
@@ -289,7 +289,7 @@ read -r _ || :'
     state=
     if [ -n "$lockfifo" ] && mkfifo "$lockfifo/$v.in" "$lockfifo/$v.out" 2>/dev/null; then
       docker run -i --rm --network none --cap-drop ALL --security-opt no-new-privileges:true \
-        --user "$uid:$uid" -v "$vols-$v:/c" --entrypoint sh "$image" -c "$hold" ci-cache-lock /c -sn \
+        --user "$uid:$uid" -v "$vols$v:/c" --entrypoint sh "$image" -c "$hold" ci-cache-lock /c -sn \
         <"$lockfifo/$v.in" >"$lockfifo/$v.out" 2>/dev/null &
       lockpids+=("$!")
       exec {lockfd}>"$lockfifo/$v.in"
@@ -297,7 +297,7 @@ read -r _ || :'
       read -r state <"$lockfifo/$v.out" || state=
     fi
     if [ "$state" != locked ]; then
-      echo "in-toolchain-image: warn: cache lock in volume $vols-$v not taken; using private caches" >&2
+      echo "in-toolchain-image: warn: cache lock in volume $vols$v not taken; using private caches" >&2
       cache=private
     fi
   done
@@ -311,12 +311,12 @@ read -r _ || :'
     lockpids=()
   else
     args+=(
-      -v "$vols-gobuild:/cache/gobuild" --env GOCACHE=/cache/gobuild
-      -v "$vols-golangci:/cache/golangci" --env GOLANGCI_LINT_CACHE=/cache/golangci
+      -v "${vols}gobuild:/cache/gobuild" --env GOCACHE=/cache/gobuild
+      -v "${vols}golangci:/cache/golangci" --env GOLANGCI_LINT_CACHE=/cache/golangci
     )
     lockdirs="/cache/gobuild /cache/golangci"
     if [ "$network" = bridge ]; then
-      args+=(-v "$vols-gomod:/cache/gomod")
+      args+=(-v "${vols}gomod:/cache/gomod")
       modcache=/cache/gomod
       lockdirs="$lockdirs /cache/gomod"
     fi
