@@ -24,6 +24,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/jeremyhahn/go-xkms/internal/tenantca"
@@ -72,9 +73,15 @@ func NewForBackend(b xkms.Backend) *Service {
 	})
 }
 
-// KeyName is the backend name of a tenant CA's key and certificate.
+// KeyName is the backend name of a tenant CA's key and certificate:
+// tenant-ca-<length of the tenant>-<tenant>-<CA ID>. Key names admit only
+// letters, digits, '-', '_' and '.', all of which a tenant ID may hold, so no
+// separator alone keeps tenants apart; the length does. No two tenant and CA
+// ID pairs share a name, and KeyName(tenant, "") prefixes the names of that
+// tenant's CAs alone, never those of a tenant whose ID it begins.
 func KeyName(tenantID, caID string) string {
-	return keyPrefix + scope.TenantName(tenantID) + "-" + caID
+	name := scope.TenantName(tenantID)
+	return keyPrefix + strconv.Itoa(len(name)) + "-" + name + "-" + caID
 }
 
 func (s *Service) tenant(tenantID, caID string) (*xkms.TenantScopedBackend, error) {
