@@ -222,7 +222,6 @@ func TestIssuer_JudgedIMAListInBootLayer(t *testing.T) {
 	}
 }
 
-
 // TestIssuer_ResetRegister10FirmwareContradiction: the appraisal of a quote
 // whose register 10 is at reset while the firmware log extended it returns
 // event-log forged beside an unanchored list (#3395,
