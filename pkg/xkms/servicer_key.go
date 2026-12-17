@@ -350,20 +350,33 @@ func (s *XKMSService) appendPagedKeys(ctx context.Context, listed []pagedKey, b 
 }
 
 // publicKeyPEMOf returns attrs' public key, PEM-encoded, or "" when the key
-// has none to report. A symmetric key has no public half. A backend that
-// cannot hand out a key's private handle reports the public half through the
-// key's signer; one that can do neither leaves the listing without it rather
-// than failing the whole listing.
+// has none to report. A symmetric key has no public half, and a backend that
+// cannot hand out a key's handle (or fails to) leaves the response without
+// it rather than failing the whole call; the field is informational on every
+// transport.
 func publicKeyPEMOf(ctx context.Context, b Backend, attrs *types.KeyAttributes) string {
-	if privKey, err := b.GetKey(ctx, attrs); err == nil && privKey != nil {
-		if pemStr, err := pubKeyPEM(privKey); err == nil {
-			return pemStr
-		}
+	privKey, err := b.GetKey(ctx, attrs)
+	if err != nil || privKey == nil {
+		return ""
 	}
-	// A cloud KMS backend never hands out its private key: GetKey returns
-	// nothing (or an error) there, but the key's signer still carries the
-	// public half. Without this fallback such a version listed no public key,
-	// and a consumer that publishes listed keys refused it.
+	pemStr, err := pubKeyPEM(privKey)
+	if err != nil {
+		return ""
+	}
+	return pemStr
+}
+
+// versionPublicKeyPEMOf is publicKeyPEMOf for the version listing, which
+// also reports a version whose backend never hands out its private key. A
+// cloud KMS backend's GetKey returns nothing (or an error) there, but the
+// key's signer still carries the public half: without it such a version
+// listed no public key, and a consumer that publishes listed keys (the
+// Kubernetes token signer's key set) refused it. GetKey and ListKeys keep
+// publicKeyPEMOf, which reports no key when the key lookup fails.
+func versionPublicKeyPEMOf(ctx context.Context, b Backend, attrs *types.KeyAttributes) string {
+	if pemStr := publicKeyPEMOf(ctx, b, attrs); pemStr != "" {
+		return pemStr
+	}
 	signer, err := b.Signer(ctx, attrs)
 	if err != nil || signer == nil {
 		return ""
