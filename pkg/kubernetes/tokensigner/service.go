@@ -206,8 +206,14 @@ func (s *Service) signOnce(ctx context.Context, claims string) (*externaljwtv1.S
 	head := base64.RawURLEncoding.EncodeToString(encoded)
 	digest := h.New()
 	digest.Write([]byte(head + "." + claims))
+	// The backend the listing resolved: an empty Config.Backend selects the
+	// service's default, which a gRPC Sign refuses to infer.
+	backend := set.Backend
+	if backend == "" {
+		backend = s.backend
+	}
 	signed, err := s.client.Sign(ctx, &transport.SignRequest{
-		Backend: s.backend, KeyID: s.keyID, Data: digest.Sum(nil), Hash: h.String(), DataIsDigest: true,
+		Backend: backend, KeyID: s.keyID, Data: digest.Sum(nil), Hash: h.String(), DataIsDigest: true,
 	})
 	if err != nil {
 		return nil, false, withCode(codes.Internal, err)

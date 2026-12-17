@@ -58,6 +58,11 @@ type PublicKeySet struct {
 	// Key is the key's identifier as the service resolved it.
 	Key string
 
+	// Backend is the backend holding the key, as the service resolved it:
+	// the default backend when the lister was given none. A Sign of this key
+	// names it, as a transport that requires a backend refuses an empty one.
+	Backend string
+
 	// Current is the KeyID of the version Sign uses; empty when that version
 	// is not enabled.
 	Current string
@@ -113,7 +118,7 @@ func KeySet(ctx context.Context, versions KeyVersionLister, keyID string) (*Publ
 	if name == "" {
 		name = keyID
 	}
-	set := &PublicKeySet{Key: name, Keys: make([]PublishedKey, 0, len(listed.Versions))}
+	set := &PublicKeySet{Key: name, Backend: listed.Backend, Keys: make([]PublishedKey, 0, len(listed.Versions))}
 	for _, v := range listed.Versions {
 		if v.State != transport.KeyVersionEnabled {
 			continue
