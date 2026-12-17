@@ -191,7 +191,6 @@ func TestHostRefresh_UserCallContextGetsTokenTenant(t *testing.T) {
 	require.Equal(t, []string{DefaultWebAuthnTenant}, binds.tenants)
 }
 
-
 // acmeTenant is the admitted non-system tenant of the tenant refresh tests.
 const acmeTenant = "acme"
 
