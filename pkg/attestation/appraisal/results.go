@@ -241,7 +241,6 @@ func (r *Results) Record(ctx context.Context, tenant string, akCertificate []byt
 	return ErrResultContended
 }
 
-
 // resultIDKey is the key tenant's result id is kept under.
 func resultIDKey(tenant, id string) (string, error) {
 	if err := ValidateName(tenant); err != nil {
