@@ -259,7 +259,6 @@ func TestServer_AppraisalKeepsAListWithdrawalAnotherPurposeCarries(t *testing.T)
 	assert.Contains(t, after.TrustRootLists, tpmPos, "the appraisal reports the TPM list that withdrew the root")
 }
 
-
 // The served appraisal judges a tenant's ak-root by the TPM list alone: an
 // image-signer list dropping the root withdraws nothing while the TPM list
 // carries it, and an image-signer list carrying a root an operator

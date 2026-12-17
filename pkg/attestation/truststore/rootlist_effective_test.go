@@ -165,7 +165,6 @@ func TestPlatformRootSnapshot_OtherPurposeListKeepsWithdrawal(t *testing.T) {
 	}
 }
 
-
 // A snapshot is judged as of one state of the lists: a TPM list granting an
 // individually held root and the removal of that record, both committed
 // between the snapshot's list read and its record read, never leave the
