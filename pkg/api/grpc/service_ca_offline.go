@@ -49,9 +49,12 @@ func (s *Service) offlineRootCA() (grpcCAMethodOfflineRoot, error) {
 
 // offlineRootStatus maps an offline-root error to its gRPC status: a
 // certificate the CA does not wait for is the caller's error, a CA whose
-// root key is on the node has nothing to import.
+// root key is on the node has nothing to import, and a caller outside the
+// system tenant reads as not-found.
 func offlineRootStatus(err error) error {
 	switch {
+	case errors.Is(err, qrdbsdk.ErrTenantMissing):
+		return status.Error(codes.NotFound, err.Error())
 	case errors.Is(err, ca.ErrIssuedCARefused), errors.Is(err, xkms.ErrNilRequest), errors.Is(err, xkms.ErrNilData):
 		return status.Error(codes.InvalidArgument, err.Error())
 	case errors.Is(err, ca.ErrNotOfflineRoot):
