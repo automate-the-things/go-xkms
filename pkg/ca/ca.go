@@ -71,9 +71,12 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -197,6 +200,10 @@ type Params struct {
 	// which is appropriate when the storage layer provides equivalent
 	// protection. Optional.
 	RequireKeyPassword bool
+
+	// ExpectedRootSPKI mirrors MultiIdentityCAConfig.ExpectedRootSPKI: the
+	// pin of the root CA key. Optional; empty means no pin.
+	ExpectedRootSPKI string
 
 	// AuditLogger records CA lifecycle events (root/intermediate
 	// initialization, CRL generation, cross-signing) per the go-xkms audit
@@ -560,6 +567,7 @@ func New(params *Params) (TrustedCA, error) {
 	// Propagate the caller's key-password policy into the internal config so
 	// getOrGenerateCAKey can enforce it without needing a separate field on CA.
 	multiConfig.RequireKeyPassword = params.RequireKeyPassword
+	multiConfig.ExpectedRootSPKI = params.ExpectedRootSPKI
 
 	// Build the per-StoreType backend map. Prefer the caller-supplied
 	// Identity[0] (carries the full Keys slice from NewParentCA /
@@ -731,6 +739,7 @@ func NewFromMultiIdentityConfig(mp *MultiIdentityParams) (TrustedCA, error) {
 		RevocationStore:    mp.RevocationStore,
 		BackendForStore:    mp.BackendForStore,
 		RequireKeyPassword: mp.Config.RequireKeyPassword,
+		ExpectedRootSPKI:   mp.Config.ExpectedRootSPKI,
 		AuditLogger:        mp.AuditLogger,
 	})
 }
@@ -940,6 +949,9 @@ func (ca *CA) Load(ctx context.Context) error {
 	if err != nil {
 		return wrapCertLookupError("root certificate", err)
 	}
+	if err := ca.checkRootPin(rootIdentity.Subject.CommonName, rootCert.PublicKey); err != nil {
+		return err
+	}
 	ca.rootCert = rootCert
 
 	// Verify root key exists. getCAKeyAttributes (not the bare
@@ -956,8 +968,12 @@ func (ca *CA) Load(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if _, err := rootBackend.Signer(ctx, rootAttrs); err != nil {
+	rootSigner, err := rootBackend.Signer(ctx, rootAttrs)
+	if err != nil {
 		return &errs.Detail{Err: ErrKeyStoreRequired, Detail: fmt.Sprintf("root key not found: %v", err)}
+	}
+	if err := ca.checkRootPin(rootIdentity.Subject.CommonName, rootSigner.Public()); err != nil {
+		return err
 	}
 
 	if err := ca.loadEndorsementIssuer(ctx, rootIdentity); err != nil {
@@ -1389,6 +1405,79 @@ func (s *passwordScopedSigner) Sign(r io.Reader, digest []byte, opts crypto.Sign
 // getOrGenerateCAKey retrieves an existing key or generates a new one if it doesn't exist.
 // This makes key operations idempotent, allowing CA initialization to be retried
 // without failing on "key already exists" errors.
+// RootMismatchError reports a root CA key or root certificate whose public
+// key is not the one ca.expected-root-spki pins. Actual is empty when no root
+// key exists at all: a pinned root is never generated.
+type RootMismatchError struct {
+	// CN is the root identity's common name.
+	CN string
+	// Expected is the configured pin.
+	Expected string
+	// Actual is the pin of the key found, or empty when there is none.
+	Actual string
+}
+
+// Error implements error.
+func (e *RootMismatchError) Error() string {
+	if e.Actual == "" {
+		return fmt.Sprintf("ca: root %q is pinned to %s but no root key exists; a pinned root key is never generated", e.CN, e.Expected)
+	}
+	return fmt.Sprintf("ca: root %q is pinned to %s but its key is %s", e.CN, e.Expected, e.Actual)
+}
+
+// RootSPKIPin returns the ca.expected-root-spki pin of a public key: the hex
+// SHA-256 of its DER SubjectPublicKeyInfo.
+func RootSPKIPin(pub crypto.PublicKey) (string, error) {
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		return "", &errs.Wrapped{Msg: "failed to encode the root public key", Err: err}
+	}
+	sum := sha256.Sum256(der)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// checkRootPin refuses a root public key that is not the pinned one. A CA
+// with no pin accepts every key.
+func (ca *CA) checkRootPin(cn string, pub crypto.PublicKey) error {
+	expected := ca.config.ExpectedRootSPKI
+	if expected == "" {
+		return nil
+	}
+	actual, err := RootSPKIPin(pub)
+	if err != nil {
+		return err
+	}
+	if subtle.ConstantTimeCompare([]byte(strings.ToLower(expected)), []byte(actual)) != 1 {
+		return &RootMismatchError{CN: cn, Expected: expected, Actual: actual}
+	}
+	return nil
+}
+
+// getPinnedCAKey returns the existing root key under a pin and never
+// generates one: a missing key or another key is a RootMismatchError, and
+// nothing is written either way.
+func (ca *CA) getPinnedCAKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+	backend, err := ca.resolveCAKeyBackend(attrs)
+	if err != nil {
+		return nil, err
+	}
+	privateKey, err := backend.GetKey(ctx, attrs)
+	if err != nil {
+		if errors.Is(err, backendpkg.ErrKeyNotFound) {
+			return nil, &RootMismatchError{CN: attrs.CN, Expected: ca.config.ExpectedRootSPKI}
+		}
+		return nil, &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("CA identity %q: %v", attrs.CN, err)}
+	}
+	signer, ok := privateKey.(crypto.Signer)
+	if !ok {
+		return nil, &errs.Message{Msg: "root key does not implement crypto.Signer"}
+	}
+	if err := ca.checkRootPin(attrs.CN, signer.Public()); err != nil {
+		return nil, err
+	}
+	return privateKey, nil
+}
+
 func (ca *CA) getOrGenerateCAKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
 	// Route to the backend configured for this key's StoreType via the
 	// per-instance keystoreMap built from BackendForStore.
@@ -1567,8 +1656,15 @@ func (ca *CA) createRootCertificate(ctx context.Context) error {
 		return &errs.Wrapped{Msg: "failed to get root key attributes", Err: err}
 	}
 
-	// Get existing key or generate a new one (idempotent operation)
-	privateKey, err := ca.getOrGenerateCAKey(ctx, attrs)
+	// Get existing key or generate a new one (idempotent operation). A
+	// pinned root is only ever found, never generated, and is checked
+	// against the pin before anything below writes.
+	var privateKey crypto.PrivateKey
+	if ca.config.ExpectedRootSPKI != "" {
+		privateKey, err = ca.getPinnedCAKey(ctx, attrs)
+	} else {
+		privateKey, err = ca.getOrGenerateCAKey(ctx, attrs)
+	}
 	if err != nil {
 		return &errs.Wrapped{Msg: "failed to get or generate root CA key", Err: err}
 	}
