@@ -4991,6 +4991,42 @@ message AppraiseAttestationQuoteRequest {
   bytes event_log = 6;
   // reference_values names the stored reference values to compare against.
   string reference_values = 7;
+  // pcr_bank names the bank pcrs were quoted in ("sha256", ...). It is read
+  // with launch_log.
+  string pcr_bank = 8;
+  // launch_log is the node measurement log of a measured launch. Unset below
+  // the measured tier; a set log with no entries is an empty log, which is
+  // judged, never taken as absent.
+  AttestationLaunchLog launch_log = 9;
+}
+
+// AttestationLaunchLog wraps a node measurement log so that an absent log
+// and an empty one stay distinct on the wire.
+message AttestationLaunchLog {
+  repeated AttestationMeasurementLogEntry entries = 1;
+}
+
+// AttestationMeasurementLogEntry is one entry of a node measurement log, as
+// the node recorded and chained it.
+message AttestationMeasurementLogEntry {
+  uint64 sequence = 1;
+  // kind is "launch" or "anchor".
+  string kind = 2;
+  // base is an anchor's register value at the log's first use of it.
+  bytes base = 3;
+  string image = 4;
+  string image_digest = 5;
+  string config_digest = 6;
+  string policy_digest = 7;
+  string trust_label = 8;
+  string allow_unsigned = 9;
+  int64 pcr = 10;
+  string bank = 11;
+  // measurement is the exact data extended into the register.
+  bytes measurement = 12;
+  google.protobuf.Timestamp recorded_at = 13;
+  // chain is the hex chain digest over the previous entry and this one.
+  string chain = 14;
 }
 
 // AttestationAppraisalCheck is one check of an appraisal.

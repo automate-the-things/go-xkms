@@ -27,6 +27,8 @@ field xkms.v1.AppraiseAttestationQuoteRequest 4 nonce json=nonce singular bytes
 field xkms.v1.AppraiseAttestationQuoteRequest 5 pcrs json=pcrs map map<uint32,bytes>
 field xkms.v1.AppraiseAttestationQuoteRequest 6 event_log json=eventLog singular bytes
 field xkms.v1.AppraiseAttestationQuoteRequest 7 reference_values json=referenceValues singular string
+field xkms.v1.AppraiseAttestationQuoteRequest 8 pcr_bank json=pcrBank singular string
+field xkms.v1.AppraiseAttestationQuoteRequest 9 launch_log json=launchLog singular xkms.v1.AttestationLaunchLog
 field xkms.v1.AttestKeyRequest 1 backend json=backend singular string
 field xkms.v1.AttestKeyRequest 2 key_id json=keyId singular string
 field xkms.v1.AttestKeyRequest 3 nonce json=nonce singular bytes
@@ -52,6 +54,21 @@ field xkms.v1.AttestationLaunchEntry 6 trust_label json=trustLabel singular stri
 field xkms.v1.AttestationLaunchEntry 7 allow_unsigned json=allowUnsigned singular string
 field xkms.v1.AttestationLaunchEntry 8 pcr json=pcr singular int32
 field xkms.v1.AttestationLaunchEntry 9 bank json=bank singular string
+field xkms.v1.AttestationLaunchLog 1 entries json=entries repeated xkms.v1.AttestationMeasurementLogEntry
+field xkms.v1.AttestationMeasurementLogEntry 1 sequence json=sequence singular uint64
+field xkms.v1.AttestationMeasurementLogEntry 10 pcr json=pcr singular int64
+field xkms.v1.AttestationMeasurementLogEntry 11 bank json=bank singular string
+field xkms.v1.AttestationMeasurementLogEntry 12 measurement json=measurement singular bytes
+field xkms.v1.AttestationMeasurementLogEntry 13 recorded_at json=recordedAt singular google.protobuf.Timestamp
+field xkms.v1.AttestationMeasurementLogEntry 14 chain json=chain singular string
+field xkms.v1.AttestationMeasurementLogEntry 2 kind json=kind singular string
+field xkms.v1.AttestationMeasurementLogEntry 3 base json=base singular bytes
+field xkms.v1.AttestationMeasurementLogEntry 4 image json=image singular string
+field xkms.v1.AttestationMeasurementLogEntry 5 image_digest json=imageDigest singular string
+field xkms.v1.AttestationMeasurementLogEntry 6 config_digest json=configDigest singular string
+field xkms.v1.AttestationMeasurementLogEntry 7 policy_digest json=policyDigest singular string
+field xkms.v1.AttestationMeasurementLogEntry 8 trust_label json=trustLabel singular string
+field xkms.v1.AttestationMeasurementLogEntry 9 allow_unsigned json=allowUnsigned singular string
 field xkms.v1.AttestationPolicyException 2 kind json=kind singular string
 field xkms.v1.AttestationPolicyException 3 grant json=grant singular string
 field xkms.v1.AttestationPolicyException 4 image_digest json=imageDigest singular string
@@ -1533,6 +1550,8 @@ message xkms.v1.AttestKeyResponse
 message xkms.v1.AttestationAppraisalCheck
 message xkms.v1.AttestationEndorsement
 message xkms.v1.AttestationLaunchEntry
+message xkms.v1.AttestationLaunchLog
+message xkms.v1.AttestationMeasurementLogEntry
 message xkms.v1.AttestationPolicyException
 message xkms.v1.AttestationReferenceValues
 message xkms.v1.AttestationResult
