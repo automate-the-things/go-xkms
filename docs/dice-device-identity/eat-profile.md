@@ -246,7 +246,7 @@ tier is the relying party's policy.
 | §6.3.7 Algorithms | The alias certificate's: ECDSA P-256 keys, signed with ecdsa-with-SHA256 ([architecture.md](architecture.md#ecdsa-p-256-and-nothing-else)). Measurement digests are SHA-256 (§6). The security-event record's Detached Submodule Digest uses the algorithms `pkg/attestation/securityevent` accepts (SHA-256, SHA-384, SHA-512); the device sends SHA-256. |
 | §6.3.8 Detached EAT bundle | Not used. |
 | §6.3.9 Key identification | The alias key: the subject public key of the alias certificate that carries the claims set. The chain is anchored in the device's provisioning record or in a configured DICE root ([architecture.md](architecture.md#anchored-in-the-provisioning-record)). |
-| §6.3.10 Endorsement identification | By (`oemid`, `hwmodel`), matched to a CoRIM `class-map` (§4.3); reference values by the CoSWID tag-id (§7). |
+| §6.3.10 Endorsement identification | By (`oemid`, `hwmodel`), matched to a CoRIM `class-map` (§4.3); reference values by the same (`oemid`, `hwmodel`), then the CoSWID tag-id within that model (§7). |
 | §6.3.11 Freshness | `eat_nonce` (claim 10), one 32-byte byte string, the Verifier's challenge. No array of nonces. |
 | §6.3.12 Claims requirements | Listed below. A claim outside the list is refused. |
 
@@ -306,17 +306,34 @@ The image's reference values are a CoSWID whose `payload` (6) lists the same
 files by the same fs-names and digests. It is carried either as a TCG RIM or
 inside a CoRIM `corim-map` as a `concise-swid-tag`. The Verifier:
 
-1. finds the reference CoSWID whose tag-id equals the evidence tag-id;
-2. requires the evidence's fs-names to be exactly the reference's (the layer
+1. takes as candidates only the references authorized for the authenticated
+   model: those whose signer it trusts for, and which are recorded against,
+   the evidence's (`oemid`, `hwmodel`) pair (§3), the same key §4.3's
+   endorsement uses. A reference for another model is never a candidate,
+   whatever its tag-id, and a model with no authorized reference fails
+   appraisal (`ErrLayerReferenceNotFound`);
+2. among them, finds the one reference CoSWID whose tag-id equals the
+   evidence tag-id. The tag-id is the producer's and selects an image within
+   the model, never the model;
+3. requires the evidence's fs-names to be exactly the reference's (the layer
    set is a per-image constant, §2);
-3. matches each evidence file-entry to the payload file-entry of the same
+4. matches each evidence file-entry to the payload file-entry of the same
    fs-name, comparing algorithm and digest; a 32-byte zero digest never
    matches (§2).
 
+`AppraiseModelLayers` (`pkg/attestation/dice/eat_profile.go`) is step 1, over
+`LayerReference`s that each carry the (`oemid`, `hwmodel`) they are authorized
+for, and `AppraiseLayers` steps 2 to 4; `Verify` runs both when
+`VerifyOptions.LayerReferences` is set (`TestEATProfile_ReferenceScopedToModel`).
+
 **Choice: a CoSWID payload, not CoMID reference-triples.** The evidence is one
 CoSWID evidence tag, and the reference is one CoSWID payload tag for the same
-image; matching one tag against the other by tag-id and fs-name is the shape
-shipped today, for the single `app` file of versions 1 and 2. Restating the
+image, so the two are matched by model, tag-id and fs-name. This is not what
+versions 1 and 2 do: there the Verifier matches no tag-id at all. It compares
+the single `app` file's opaque 32-byte digest with the reference registered
+for that one device, and the tag-id, tag-version, software-name and entity are
+the producer's, checked only for presence and type
+([SPEC.md](../SPEC.md) row `acme-issuance`). Restating the
 layers as CoMID `reference-triples` would need a second encoding of the same
 image, kept in step with the first, and a mapping from fs-names to CoMID
 environments, for no gain in what the Verifier can conclude. The crypto tier

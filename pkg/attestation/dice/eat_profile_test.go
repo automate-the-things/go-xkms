@@ -108,6 +108,12 @@ func tfwReference(t *testing.T, tagID []byte, files any) refvalue.SoftwareTag {
 	return tag
 }
 
+// tfwModelReference authorizes a reference for tfwProfileOther's model:
+// oemid PEN 29377, hwmodel 00 0C 04.
+func tfwModelReference(tag refvalue.SoftwareTag) LayerReference {
+	return LayerReference{OEMID: OEMID{PEN: 29377}, HWModel: []byte{0x00, 0x0C, 0x04}, Tag: tag}
+}
+
 // tfwEvidence parses the measurements of the conforming set with the given
 // evidence files.
 func tfwEvidence(t *testing.T, files any) *LayerEvidence {
@@ -324,13 +330,61 @@ func TestEATProfile_LayersMatchReference(t *testing.T) {
 	t.Run("Verify appraises against the configured references", func(t *testing.T) {
 		chain := v2Chain(t, tfwProfileOther(t))
 		options := v2Options(chain)
-		options.LayerReferences = []refvalue.SoftwareTag{reference}
+		options.LayerReferences = []LayerReference{tfwModelReference(reference)}
 		_, err := Verify(chain.certs(), options)
 		require.NoError(t, err)
 
-		options.LayerReferences = []refvalue.SoftwareTag{other}
+		options.LayerReferences = []LayerReference{tfwModelReference(other)}
 		_, err = Verify(chain.certs(), options)
 		assert.ErrorIs(t, err, ErrLayerReferenceNotFound)
+	})
+}
+
+// TestEATProfile_ReferenceScopedToModel pins §7 step 1: only the references
+// authorized for the evidence's own (oemid, hwmodel) are candidates, so a
+// reference with the evidence's tag-id approved for another model does not
+// satisfy it.
+func TestEATProfile_ReferenceScopedToModel(t *testing.T) {
+	claims, err := VerifyClaimsSetTrustedFirmware(&ClaimsSet{Nonce: v2Nonce(), Other: tfwProfileOther(t)}, nil)
+	require.NoError(t, err)
+	reference := tfwReference(t, tfwTagID, tfwLayers())
+	own := tfwModelReference(reference)
+
+	t.Run("the model's own reference", func(t *testing.T) {
+		require.NoError(t, AppraiseModelLayers(claims, []LayerReference{own}))
+	})
+
+	for name, other := range map[string]LayerReference{
+		"another hwmodel":              {OEMID: own.OEMID, HWModel: []byte{0x00, 0x0E, 0x04}, Tag: reference},
+		"the same board, another tier": {OEMID: own.OEMID, HWModel: []byte{0x00, 0x0C, 0x02}, Tag: reference},
+		"another PEN":                  {OEMID: OEMID{PEN: 29378}, HWModel: own.HWModel, Tag: reference},
+		"a random oemid":               {OEMID: OEMID{Random: bytes.Repeat([]byte{0xAB}, 16)}, HWModel: own.HWModel, Tag: reference},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.ErrorIs(t, AppraiseModelLayers(claims, []LayerReference{other}), ErrLayerReferenceNotFound)
+		})
+	}
+
+	t.Run("another model's reference is no candidate beside the own one", func(t *testing.T) {
+		stale := tfwReference(t, tfwTagID, []any{
+			tfwLayer("boot", 1, tfwLayerDigest(0x11)),
+			tfwLayer("fw", 1, tfwLayerDigest(0x22)),
+			tfwLayer("app", 1, tfwLayerDigest(0x99)),
+		})
+		foreign := LayerReference{OEMID: own.OEMID, HWModel: []byte{0x00, 0x0E, 0x04}, Tag: stale}
+		require.NoError(t, AppraiseModelLayers(claims, []LayerReference{foreign, own}))
+	})
+
+	t.Run("Verify scopes the configured references to the model", func(t *testing.T) {
+		chain := v2Chain(t, tfwProfileOther(t))
+		options := v2Options(chain)
+		options.LayerReferences = []LayerReference{{OEMID: own.OEMID, HWModel: []byte{0x00, 0x0E, 0x04}, Tag: reference}}
+		_, err := Verify(chain.certs(), options)
+		assert.ErrorIs(t, err, ErrLayerReferenceNotFound)
+	})
+
+	t.Run("no claims set", func(t *testing.T) {
+		assert.ErrorIs(t, AppraiseModelLayers(nil, []LayerReference{own}), ErrNilClaimsSet)
 	})
 }
 

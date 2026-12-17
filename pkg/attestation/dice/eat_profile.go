@@ -536,8 +536,57 @@ func evidenceLayer(raw cbor.RawMessage) (Layer, error) {
 	return Layer{FsName: name, Algorithm: hashAlgSHA256, Digest: hash.Value}, nil
 }
 
+// LayerReference is an image's reference CoSWID together with the model it
+// is authorized for: the (oemid, hwmodel) pair (§3) whose devices may run the
+// image. The caller builds it only from references whose signer it trusts for
+// that model; the tag-id alone is the producer's and never selects a model.
+type LayerReference struct {
+	// OEMID and HWModel are the model the reference is authorized for,
+	// compared with the evidence's claims as values and bytes.
+	OEMID   OEMID
+	HWModel []byte
+	// Tag is the image's reference CoSWID.
+	Tag refvalue.SoftwareTag
+}
+
+// AppraiseModelLayers appraises a trusted-firmware claims set's layers
+// against the references authorized for the claims set's own (oemid,
+// hwmodel) (§7 step 1): references for any other model are not candidates,
+// so a reference approved for one model never satisfies another's evidence,
+// whatever tag-id it carries. With no reference for the model it is
+// ErrLayerReferenceNotFound; the rest is AppraiseLayers.
+func AppraiseModelLayers(claims *ClaimsSetTrustedFirmware, references []LayerReference) error {
+	if claims == nil {
+		return ErrNilClaimsSet
+	}
+	var scoped []refvalue.SoftwareTag
+	for _, reference := range references {
+		if reference.OEMID.equal(claims.OEMID) && bytes.Equal(reference.HWModel, claims.HWModel) {
+			scoped = append(scoped, reference.Tag)
+		}
+	}
+	if len(scoped) == 0 {
+		return &errs.Detail{Err: ErrLayerReferenceNotFound, Detail: "no reference is authorized for oemid " + claims.OEMID.String() + ", hwmodel " + hex.EncodeToString(claims.HWModel)}
+	}
+	return AppraiseLayers(claims.Measurements, scoped)
+}
+
+// equal reports whether two OEM IDs are the same: the same form and value.
+func (o OEMID) equal(other OEMID) bool {
+	if (o.Random != nil) != (other.Random != nil) {
+		return false
+	}
+	if o.Random != nil {
+		return bytes.Equal(o.Random, other.Random)
+	}
+	return o.PEN == other.PEN
+}
+
 // AppraiseLayers appraises the evidence's layers against the image's
-// reference values (§7): the one reference CoSWID whose tag-id equals the
+// reference values (§7 steps 2 to 4). The references must already be the
+// ones authorized for the authenticated model: AppraiseModelLayers scopes
+// them, and Verify calls it. Among them it takes the one reference CoSWID
+// whose tag-id equals the
 // evidence's, whose fs-names must be exactly the evidence's, each layer
 // matching its reference's algorithm and digest. An all-zero digest never
 // matches: in the evidence it fails its layer (ErrLayerMismatch), and in a
@@ -637,7 +686,7 @@ func verifyProfileClaims(claims *ClaimsSet, opts *VerifyOptions) (*ClaimsSetV2, 
 		return nil, nil, err
 	}
 	if opts.LayerReferences != nil {
-		if err := AppraiseLayers(claimsTFW.Measurements, opts.LayerReferences); err != nil {
+		if err := AppraiseModelLayers(claimsTFW, opts.LayerReferences); err != nil {
 			return nil, nil, err
 		}
 	}

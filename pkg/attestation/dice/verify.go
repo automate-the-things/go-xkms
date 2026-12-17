@@ -24,7 +24,6 @@ import (
 	"errors"
 	"time"
 
-	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
 
@@ -140,10 +139,11 @@ type VerifyOptions struct {
 
 	// LayerReferences are the reference CoSWIDs a trusted-firmware claims set
 	// (eat_profile OIDEATProfileTrustedFirmware) is appraised against with
-	// AppraiseLayers. When nil the set's layers are parsed and returned in
+	// AppraiseModelLayers, each with the (oemid, hwmodel) it is authorized
+	// for: only the claims set's own model's references are candidates. When nil the set's layers are parsed and returned in
 	// Evidence.ClaimsTrustedFirmware but not appraised. Ignored for version-1
 	// and version-2 sets.
-	LayerReferences []refvalue.SoftwareTag
+	LayerReferences []LayerReference
 }
 
 // Evidence is what a verified DICE chain established.
