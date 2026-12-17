@@ -108,14 +108,15 @@ func validSegment(s string) bool {
 }
 
 // validRelease refuses a record whose policy carries a release condition
-// that could never release the key: a write stores only a condition the
-// release path accepts, so a rejected write leaves the stored record as it
-// was. A nil condition is valid: it releases nothing.
+// that could never release the key (ReleaseCondition.ValidateWrite), so a
+// rejected write leaves the stored record as it was. An omitted maximum
+// evidence age is not refused: the contract defines it as the server's
+// configured maximum. A nil condition is valid: it releases nothing.
 func validRelease(rec *Record) error {
 	if rec.Policy == nil || rec.Policy.Release == nil {
 		return nil
 	}
-	return rec.Policy.Release.Validate()
+	return rec.Policy.Release.ValidateWrite()
 }
 
 // validReleaseChange is validRelease for a swap: a next record that carries

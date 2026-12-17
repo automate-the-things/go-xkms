@@ -82,6 +82,20 @@ func (c *ReleaseCondition) EffectiveMinRootClass() claims.RootClass {
 // boundary or repeats one, accepts a virtual result without a boundary, or
 // names a boundary without accepting a virtual result.
 func (c *ReleaseCondition) Validate() error {
+	return c.validate(false)
+}
+
+// ValidateWrite reports what a policy write refuses: everything Validate
+// refuses, except an omitted (zero) maximum evidence age, which the
+// attested-key-release contract (§5) defines as the server's configured
+// maximum. A negative age is still refused. Until the configured maximum is
+// resolved, the release path refuses a condition stored without an age as
+// invalid, so the omission never widens a release.
+func (c *ReleaseCondition) ValidateWrite() error {
+	return c.validate(true)
+}
+
+func (c *ReleaseCondition) validate(ageMayBeOmitted bool) error {
 	if c == nil {
 		return &InvalidReleaseConditionError{Reason: "no release condition"}
 	}
@@ -91,7 +105,7 @@ func (c *ReleaseCondition) Validate() error {
 	if reason := validNames("reference values", c.ReferenceValues); reason != "" {
 		return &InvalidReleaseConditionError{Reason: reason}
 	}
-	if c.MaxEvidenceAgeSeconds <= 0 {
+	if c.MaxEvidenceAgeSeconds < 0 || (c.MaxEvidenceAgeSeconds == 0 && !ageMayBeOmitted) {
 		return &InvalidReleaseConditionError{Reason: "maximum evidence age must be positive"}
 	}
 	if reason := c.validRootClass(); reason != "" {
