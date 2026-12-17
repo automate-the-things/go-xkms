@@ -119,17 +119,18 @@ func (s *RestService) NewAccountHandler(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 
-		// Verify the external account binding JWS
-		eabDAO, err := s.storageFactory.ExternalAccountBindingDAO()
-		if err != nil {
+		// Verify the external account binding JWS. The shared binding store
+		// must be reachable; the lookup reads the store the key ID names.
+		if _, err := s.storageFactory.ExternalAccountBindingDAO(); err != nil {
 			s.logger.Error("Failed to create external account binding DAO", "error", err)
 			writeError(w, common.ServerInternal("Failed to verify external account binding"))
 			return
 		}
 
 		newAccountURL := fmt.Sprintf("%s/acme/new-account", s.baseRESTURI)
-		verifier := NewExternalAccountBindingVerifier(eabDAO, newAccountURL)
+		verifier := newBindingVerifier(NewBindingLookup(s.storageFactory), newAccountURL)
 
+		var err error
 		verifiedBinding, err = verifier.Verify(ctx, req.ExternalAccountBinding, jwk)
 		if err != nil {
 			s.logger.Error("External account binding verification failed", "error", err)
@@ -174,10 +175,9 @@ func (s *RestService) NewAccountHandler(w http.ResponseWriter, r *http.Request) 
 	} else if req.ExternalAccountBinding != nil {
 		// External account binding provided but not required
 		// Per RFC 8555, we still try to verify it if provided
-		eabDAO, err := s.storageFactory.ExternalAccountBindingDAO()
-		if err == nil {
+		if _, err := s.storageFactory.ExternalAccountBindingDAO(); err == nil {
 			newAccountURL := fmt.Sprintf("%s/acme/new-account", s.baseRESTURI)
-			verifier := NewExternalAccountBindingVerifier(eabDAO, newAccountURL)
+			verifier := newBindingVerifier(NewBindingLookup(s.storageFactory), newAccountURL)
 			var verifyErr error
 			verifiedBinding, verifyErr = verifier.Verify(ctx, req.ExternalAccountBinding, jwk)
 			if verifyErr != nil {
@@ -219,10 +219,11 @@ func (s *RestService) NewAccountHandler(w http.ResponseWriter, r *http.Request) 
 
 	// Mark the external account binding as used if verification succeeded
 	if verifiedBinding != nil {
-		eabDAO, err := s.storageFactory.ExternalAccountBindingDAO()
-		if err == nil {
+		// Written back to the store the key ID names: a tenant's binding
+		// stays in that tenant's store.
+		if _, err := s.storageFactory.ExternalAccountBindingDAO(); err == nil {
 			verifiedBinding.MarkUsed(accountID)
-			if err := eabDAO.Save(ctx, verifiedBinding); err != nil {
+			if err := NewBindingLookup(s.storageFactory).Save(ctx, verifiedBinding); err != nil {
 				s.logger.Error("Failed to update external account binding",
 					"error", err, "kid", verifiedBinding.ID)
 				// Don't fail the request - the account was created successfully
