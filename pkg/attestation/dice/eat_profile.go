@@ -539,7 +539,8 @@ func evidenceLayer(raw cbor.RawMessage) (Layer, error) {
 // LayerReference is an image's reference CoSWID together with the model it
 // is authorized for: the (oemid, hwmodel) pair (§3) whose devices may run the
 // image. The caller builds it only from references whose signer it trusts for
-// that model; the tag-id alone is the producer's and never selects a model.
+// that model, and hands AppraiseModelLayers those of the model the device is
+// registered as; the tag-id alone is the producer's and never selects a model.
 type LayerReference struct {
 	// OEMID and HWModel are the model the reference is authorized for,
 	// compared with the evidence's claims as values and bytes.
@@ -550,23 +551,36 @@ type LayerReference struct {
 }
 
 // AppraiseModelLayers appraises a trusted-firmware claims set's layers
-// against the references authorized for the claims set's own (oemid,
-// hwmodel) (§7 step 1): references for any other model are not candidates,
-// so a reference approved for one model never satisfies another's evidence,
-// whatever tag-id it carries. With no reference for the model it is
+// against references, the references of the one model the device is bound
+// to by something other than its own claims: the (oemid, hwmodel) its
+// provisioning record names (§4.4). The caller selects them from the
+// registered device, never from the evidence, so the device's claim cannot
+// choose which model's references authorize its firmware: references naming
+// more than one model are ErrMalformedLayerReference, and a claims set whose
+// (oemid, hwmodel) is not that model is ErrLayerReferenceNotFound, whatever
+// tag-id it carries (§7 step 1). With no reference it is
 // ErrLayerReferenceNotFound; the rest is AppraiseLayers.
 func AppraiseModelLayers(claims *ClaimsSetTrustedFirmware, references []LayerReference) error {
 	if claims == nil {
 		return ErrNilClaimsSet
 	}
-	var scoped []refvalue.SoftwareTag
-	for _, reference := range references {
-		if reference.OEMID.equal(claims.OEMID) && bytes.Equal(reference.HWModel, claims.HWModel) {
-			scoped = append(scoped, reference.Tag)
-		}
+	if len(references) == 0 {
+		return &errs.Detail{Err: ErrLayerReferenceNotFound, Detail: "no reference is given for the device's model"}
 	}
-	if len(scoped) == 0 {
-		return &errs.Detail{Err: ErrLayerReferenceNotFound, Detail: "no reference is authorized for oemid " + claims.OEMID.String() + ", hwmodel " + hex.EncodeToString(claims.HWModel)}
+	bound := references[0]
+	scoped := make([]refvalue.SoftwareTag, 0, len(references))
+	for _, reference := range references {
+		if !reference.OEMID.equal(bound.OEMID) || !bytes.Equal(reference.HWModel, bound.HWModel) {
+			return &errs.Detail{Err: ErrMalformedLayerReference, Detail: "the references name more than one model: give only those of the model the device is registered as"}
+		}
+		scoped = append(scoped, reference.Tag)
+	}
+	if !bound.OEMID.equal(claims.OEMID) || !bytes.Equal(bound.HWModel, claims.HWModel) {
+		return &errs.Detail{
+			Err: ErrLayerReferenceNotFound,
+			Detail: "the device reports oemid " + claims.OEMID.String() + ", hwmodel " + hex.EncodeToString(claims.HWModel) +
+				", and is bound to oemid " + bound.OEMID.String() + ", hwmodel " + hex.EncodeToString(bound.HWModel),
+		}
 	}
 	return AppraiseLayers(claims.Measurements, scoped)
 }

@@ -139,9 +139,12 @@ type VerifyOptions struct {
 
 	// LayerReferences are the reference CoSWIDs a trusted-firmware claims set
 	// (eat_profile OIDEATProfileTrustedFirmware) is appraised against with
-	// AppraiseModelLayers, each with the (oemid, hwmodel) it is authorized
-	// for: only the claims set's own model's references are candidates. When nil the set's layers are parsed and returned in
-	// Evidence.ClaimsTrustedFirmware but not appraised. Ignored for version-1
+	// AppraiseModelLayers: those of the one (oemid, hwmodel) the device is
+	// registered as, which the caller takes from the device's registration and
+	// never from its claims. References naming more than one model are
+	// refused, and so is a claims set naming another model. When nil the
+	// set's layers are parsed and returned in Evidence.ClaimsTrustedFirmware
+	// but not appraised. Ignored for version-1
 	// and version-2 sets.
 	LayerReferences []LayerReference
 }
