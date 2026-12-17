@@ -208,7 +208,6 @@ func TestRemoteStart_DisabledUserRefreshRefused(t *testing.T) {
 	require.ErrorIs(t, err, auth.ErrUserDisabled)
 }
 
-
 // startRemoteXKMS starts xkmsd against the remote go-qrdb r with its token
 // issuer built.
 func startRemoteXKMS(t *testing.T, ds config.DatastoreConfig) *Server {
@@ -249,8 +248,8 @@ func TestRemoteStart_UnauthorizedCredentialRefused(t *testing.T) {
 
 // TestRemoteStart_TenantRefreshAdmission pins that xkmsd against a remote
 // go-qrdb admits a non-system tenant's refresh from the remote tenant
-// directory: an active tenant's user refreshes, a suspended tenant's does
-// not.
+// directory: an active tenant is admitted, a missing one is not, and a
+// suspended tenant's user does not refresh.
 func TestRemoteStart_TenantRefreshAdmission(t *testing.T) {
 	r := startRemoteQRDB(t)
 	s := startRemoteXKMS(t, r.cfg)
@@ -271,12 +270,20 @@ func TestRemoteStart_TenantRefreshAdmission(t *testing.T) {
 		Metadata: map[string]string{auth.SubjectKindMetadataKey: auth.SubjectKindUsername},
 	})
 	require.NoError(t, err)
-	pair, err = s.tokenIssuer.Refresh(context.Background(), pair.RefreshToken)
-	require.NoError(t, err, "an active tenant's user refreshes")
+	admit := s.refreshTenantExists()
+	ok, err := admit(context.Background(), "acme")
+	require.NoError(t, err, "an active tenant is read from the remote directory")
+	require.True(t, ok, "an active tenant is admitted")
+	ok, err = admit(context.Background(), "ghost")
+	require.NoError(t, err)
+	require.False(t, ok, "a missing tenant is not admitted")
 
 	suspended := qrdbtransport.TenantStatusSuspended
 	_, err = client.Tenants().UpdateTenant(sys, &qrdbtransport.UpdateTenantRequest{TenantID: "acme", Status: &suspended})
 	require.NoError(t, err)
 	_, err = s.tokenIssuer.Refresh(context.Background(), pair.RefreshToken)
 	require.ErrorIs(t, err, auth.ErrRefreshSubjectNotFound, "a suspended tenant's user must not refresh")
+	ok, err = admit(context.Background(), "acme")
+	require.NoError(t, err)
+	require.False(t, ok, "a suspended tenant is not admitted")
 }

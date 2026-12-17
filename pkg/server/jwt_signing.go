@@ -18,6 +18,9 @@ import (
 	"errors"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+
 	"github.com/jeremyhahn/go-xkms/pkg/api/rest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth/token"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -70,13 +73,7 @@ func (s *Server) initializeTokenIssuer() error {
 		SystemTenant:     webAuthnSystemTenant,
 		TenantUsers:      s.ceremonyUsers(),
 		// Refresh re-checks tenant admission (active record) as login does.
-		TenantExists: func(ctx context.Context, tenantID string) (bool, error) {
-			x := s.XKMSService()
-			if x == nil {
-				return false, xkms.ErrTenantServiceNotConfigured
-			}
-			return x.WebAuthnTenantExists(ctx, tenantID)
-		},
+		TenantExists: s.refreshTenantExists(),
 	})
 	if err != nil {
 		// A signing-key backend failure (provisioning or signer
@@ -128,4 +125,47 @@ func (s *Server) sessionTTLs() (access, refresh time.Duration) {
 		}
 	}
 	return access, refresh
+}
+
+// refreshTenantExists returns refresh's tenant admission. With an embedded
+// node it asks the composed XKMSService (go-qrdb's tenant service and the
+// local tenant record). Against a remote go-qrdb, which has no tenant
+// service in process, it reads the remote tenant directory as the dialed
+// client's credential: only a matching, active tenant is admitted.
+func (s *Server) refreshTenantExists() func(context.Context, string) (bool, error) {
+	if s.qrdbNode == nil {
+		if client := s.identityClient(); client != nil {
+			return remoteTenantExists(client.Tenants())
+		}
+	}
+	return func(ctx context.Context, tenantID string) (bool, error) {
+		x := s.XKMSService()
+		if x == nil {
+			return false, xkms.ErrTenantServiceNotConfigured
+		}
+		return x.WebAuthnTenantExists(ctx, tenantID)
+	}
+}
+
+// remoteTenantExists admits a tenant from a remote go-qrdb tenant
+// directory: a missing tenant (the remote answers not found) is not
+// admitted, any other read failure fails closed.
+func remoteTenantExists(tenants qrdbtransport.TenantClient) func(context.Context, string) (bool, error) {
+	return func(ctx context.Context, tenantID string) (bool, error) {
+		if tenantID == "" {
+			return false, nil
+		}
+		resp, err := tenants.GetTenant(ctx, tenantID)
+		if err != nil {
+			var missing *qrdbtransport.KeyNotFoundError
+			if errors.Is(err, qrdbsdk.ErrTenantMissing) || qrdbsdk.IsNotFound(err) || errors.As(err, &missing) {
+				return false, nil
+			}
+			return false, err
+		}
+		if resp == nil || resp.Tenant.ID != tenantID {
+			return false, nil
+		}
+		return resp.Tenant.Status == qrdbtransport.TenantStatusActive, nil
+	}
 }
