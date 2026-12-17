@@ -306,7 +306,11 @@ func Build(ctx context.Context, d Deps) (*Stores, error) {
 	}
 	if b.need(FeatureAttestationAppraisal, d.DAOs != nil, "DAO factory") {
 		st.AttestationAppraiser = built(b, FeatureAttestationAppraisal, func() (*appraisal.Appraiser, error) {
-			return BuildAttestationAppraiser(d.DAOs, d.Service, d.ResultIssuer)
+			var extra []appraisal.Option
+			if st.TrustRoots != nil {
+				extra = append(extra, appraisal.WithPlatformRoots(st.TrustRoots))
+			}
+			return BuildAttestationAppraiser(d.DAOs, d.Service, d.ResultIssuer, extra...)
 		})
 	}
 
