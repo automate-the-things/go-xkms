@@ -27,6 +27,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jeremyhahn/go-xkms/internal/keyslot"
 	"github.com/jeremyhahn/go-xkms/internal/tenantca"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/kms"
 	"github.com/jeremyhahn/go-xkms/pkg/scope"
@@ -41,6 +42,10 @@ const keyPrefix = tenantca.KeyPrefix
 
 // ErrBackendUnavailable is returned when no key backend is bound yet.
 var ErrBackendUnavailable = errors.New("backendkms: no key backend is available for tenant CA keys")
+
+// ErrFixedSlot is returned when the key backend puts every key it generates
+// in one fixed slot, so it cannot hold one key per tenant CA.
+var ErrFixedSlot = errors.New("backendkms: the key backend has a fixed key slot and cannot hold one key per tenant CA")
 
 // ErrUnsupported is returned by key-state operations the backend does not
 // model (a tenant CA key is either present or deleted).
@@ -97,6 +102,13 @@ func (s *Service) tenant(tenantID, caID string) (*xkms.TenantScopedBackend, erro
 	}
 	if base == nil {
 		return nil, ErrBackendUnavailable
+	}
+	// One key per CA needs a backend that stores a key per name. A backend
+	// with a fixed slot (a PIV token configured with a slot) puts every key
+	// in that slot, so an intermediate's generate would overwrite the root
+	// or another tenant's CA key; the login CA factory refuses it the same.
+	if keyslot.Fixed(base.KeyProvider()) {
+		return nil, ErrFixedSlot
 	}
 	return xkms.NewTenantScopedBackend(base, tenantID), nil
 }

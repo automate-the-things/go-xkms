@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/internal/keyslot"
 	"github.com/jeremyhahn/go-xkms/internal/tenantca"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/kms"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
@@ -69,4 +70,32 @@ func TestListSigningKeys_OwnTenantOnly(t *testing.T) {
 		ids = append(ids, k.KeyID)
 	}
 	assert.ElementsMatch(t, []string{kms.TenantRootCAID, "issuing-1"}, ids)
+}
+
+
+// A backend with a fixed key slot puts every generated key in one slot, so a
+// second CA key would overwrite the first: the service refuses to provision
+// on it, and the first key stays the only key the slot ever received.
+func TestCreateCAKey_RefusesFixedSlotBackend(t *testing.T) {
+	ctx := context.Background()
+	provider, err := software.NewBackend(&software.Config{KeyStorage: storage.New()})
+	require.NoError(t, err)
+	base, err := xkms.New(&xkms.BackendConfig{Backend: provider, CertStorage: storage.New()})
+	require.NoError(t, err)
+	unregister := keyslot.Register(func(p any) (bool, bool) {
+		if p == base.KeyProvider() {
+			return true, true
+		}
+		return false, false
+	})
+	t.Cleanup(unregister)
+	svc := NewForBackend(base)
+
+	_, err = svc.CreateCAKey(ctx, "acme", kms.TenantRootCAID, x509.ECDSA)
+	require.ErrorIs(t, err, ErrFixedSlot)
+	_, err = svc.CreateCAKey(ctx, "acme", "int-issuing-1", x509.ECDSA)
+	require.ErrorIs(t, err, ErrFixedSlot)
+	keys, err := base.ListKeys(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, keys, "a fixed-slot backend must receive no tenant CA key")
 }
