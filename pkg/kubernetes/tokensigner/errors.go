@@ -33,8 +33,7 @@ var (
 	ErrKeyIDRequired = errors.New("tokensigner: key name is required")
 
 	// ErrMaxTokenLifetime is returned by New when the maximum token lifetime
-	// is not a whole number of seconds between MinTokenLifetime and
-	// MaxTokenLifetimeLimit.
+	// is not a whole number of seconds of at least MinTokenLifetime.
 	ErrMaxTokenLifetime = errors.New("tokensigner: maximum token lifetime out of bounds")
 
 	// ErrAlgorithmUnsupported is returned when the key signs with an

@@ -359,8 +359,12 @@ func TestMetadata_LifetimeBounds(t *testing.T) {
 		{lifetime: 10*time.Minute - time.Second},
 		{lifetime: 10 * time.Minute, ok: true},
 		{lifetime: 24 * time.Hour, ok: true},
-		{lifetime: tokensigner.MaxTokenLifetimeLimit, ok: true},
-		{lifetime: tokensigner.MaxTokenLifetimeLimit + time.Second},
+		// The API server's one-year cap applies to the expiration it
+		// computes for an extended token, not to the metadata: a maximum
+		// above a year is announced as configured.
+		{lifetime: 365 * 24 * time.Hour, ok: true},
+		{lifetime: 366 * 24 * time.Hour, ok: true},
+		{lifetime: 2 * 365 * 24 * time.Hour, ok: true},
 		{lifetime: 10*time.Minute + 500*time.Millisecond},
 	} {
 		svc, err := tokensigner.New(context.Background(), &tokensigner.Config{
