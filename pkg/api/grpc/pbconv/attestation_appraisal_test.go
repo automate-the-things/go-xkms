@@ -240,13 +240,13 @@ func TestAttestationResult_RoundTripKeepsLaunchEntries(t *testing.T) {
 		FormatVersion: appraisal.ResultFormatVersion,
 		PlatformClass: appraisal.PlatformClassTPM,
 		LaunchEntries: []appraisal.LaunchEntry{
-			{Sequence: 1, Image: "registry/app", ImageDigest: "sha256:aa", ConfigDigest: "sha256:bb",
+			{ImageDigest: "sha256:aa", ConfigDigest: "sha256:bb",
 				PolicyDigest: "sha256:cc", TrustLabel: "signed", PCR: 16, Bank: "sha256"},
-			{Sequence: 2, Image: "registry/dev", ImageDigest: "sha256:dd", ConfigDigest: "sha256:ee",
+			{ImageDigest: "sha256:dd", ConfigDigest: "sha256:ee",
 				PolicyDigest: "sha256:ff", AllowUnsigned: "grant-dev", PCR: 16, Bank: "sha256"},
 		},
 		PolicyExceptions: []appraisal.PolicyException{
-			{Sequence: 2, Kind: appraisal.PolicyExceptionAllowUnsigned, Grant: "grant-dev", ImageDigest: "sha256:dd"},
+			{Kind: appraisal.PolicyExceptionAllowUnsigned, Grant: "grant-dev", ImageDigest: "sha256:dd"},
 		},
 	}
 	pbr := AttestationResultToProto(r)

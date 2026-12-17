@@ -378,11 +378,10 @@ const PlatformClassTPM = "tpm"
 const PolicyExceptionAllowUnsigned = "allow-unsigned"
 
 // LaunchEntry is one measured launch a replayed measurement log records.
+// It carries only what the launch register measures: the image reference
+// the launch asked for and the entry's place in the log are not measured,
+// so a result never states them as proven.
 type LaunchEntry struct {
-	// Sequence is the entry's position in the measurement log.
-	Sequence uint64 `json:"sequence"`
-	// Image is the reference the launch asked for.
-	Image string `json:"image"`
 	// ImageDigest is the content digest that was launched.
 	ImageDigest string `json:"image_digest"`
 	// ConfigDigest is the digest of the launch configuration.
@@ -402,8 +401,6 @@ type LaunchEntry struct {
 // PolicyException is a launch the launch policy admitted only by an
 // exception.
 type PolicyException struct {
-	// Sequence is the launch entry's position in the measurement log.
-	Sequence uint64 `json:"sequence"`
 	// Kind is the exception: PolicyExceptionAllowUnsigned.
 	Kind string `json:"kind"`
 	// Grant names the grant that made the exception.
@@ -425,13 +422,13 @@ func provenLaunches(ev *HostEvidence) ([]LaunchEntry, []PolicyException) {
 			continue
 		}
 		entries = append(entries, LaunchEntry{
-			Sequence: e.Sequence, Image: e.Image, ImageDigest: e.ImageDigest, ConfigDigest: e.ConfigDigest,
+			ImageDigest: e.ImageDigest, ConfigDigest: e.ConfigDigest,
 			PolicyDigest: e.PolicyDigest, TrustLabel: e.TrustLabel, AllowUnsigned: e.AllowUnsigned,
 			PCR: e.PCR, Bank: e.Bank,
 		})
 		if e.AllowUnsigned != "" {
 			exceptions = append(exceptions, PolicyException{
-				Sequence: e.Sequence, Kind: PolicyExceptionAllowUnsigned, Grant: e.AllowUnsigned, ImageDigest: e.ImageDigest,
+				Kind: PolicyExceptionAllowUnsigned, Grant: e.AllowUnsigned, ImageDigest: e.ImageDigest,
 			})
 		}
 	}

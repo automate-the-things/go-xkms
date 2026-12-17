@@ -271,14 +271,14 @@ func AttestationResultToProto(r *transport.AttestationResult) *pb.AttestationRes
 	}
 	for _, e := range r.LaunchEntries {
 		out.LaunchEntries = append(out.LaunchEntries, &pb.AttestationLaunchEntry{
-			Sequence: e.Sequence, Image: e.Image, ImageDigest: e.ImageDigest,
+			ImageDigest:  e.ImageDigest,
 			ConfigDigest: e.ConfigDigest, PolicyDigest: e.PolicyDigest, TrustLabel: e.TrustLabel,
 			AllowUnsigned: e.AllowUnsigned, Pcr: int32(e.PCR), Bank: e.Bank,
 		})
 	}
 	for _, x := range r.PolicyExceptions {
 		out.PolicyExceptions = append(out.PolicyExceptions, &pb.AttestationPolicyException{
-			Sequence: x.Sequence, Kind: x.Kind, Grant: x.Grant, ImageDigest: x.ImageDigest,
+			Kind: x.Kind, Grant: x.Grant, ImageDigest: x.ImageDigest,
 		})
 	}
 	for _, c := range r.Checks {
@@ -318,14 +318,14 @@ func AttestationResultFromProto(r *pb.AttestationResult) *transport.AttestationR
 	}
 	for _, e := range r.GetLaunchEntries() {
 		out.LaunchEntries = append(out.LaunchEntries, appraisal.LaunchEntry{
-			Sequence: e.GetSequence(), Image: e.GetImage(), ImageDigest: e.GetImageDigest(),
+			ImageDigest:  e.GetImageDigest(),
 			ConfigDigest: e.GetConfigDigest(), PolicyDigest: e.GetPolicyDigest(), TrustLabel: e.GetTrustLabel(),
 			AllowUnsigned: e.GetAllowUnsigned(), PCR: int(e.GetPcr()), Bank: e.GetBank(),
 		})
 	}
 	for _, x := range r.GetPolicyExceptions() {
 		out.PolicyExceptions = append(out.PolicyExceptions, appraisal.PolicyException{
-			Sequence: x.GetSequence(), Kind: x.GetKind(), Grant: x.GetGrant(), ImageDigest: x.GetImageDigest(),
+			Kind: x.GetKind(), Grant: x.GetGrant(), ImageDigest: x.GetImageDigest(),
 		})
 	}
 	for _, c := range r.GetChecks() {
