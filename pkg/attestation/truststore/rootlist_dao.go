@@ -134,7 +134,14 @@ func (s *DAOStore) ApplyRootList(ctx context.Context, authority RootListAuthorit
 		var previous []string
 		var withdrawn []string
 		if current != nil {
-			for _, cert := range parseRootPEMs(current.Roots) {
+			// Every held root must be named: a root that no longer parses
+			// would otherwise drop out of the withdrawals, so the
+			// replacement is refused instead.
+			for i, root := range current.Roots {
+				cert, parseErr := parsePEMBytes([]byte(root))
+				if parseErr != nil {
+					return RootListPosition{}, &SentinelCauseError{Sentinel: ErrStorageRead, Cause: fmt.Errorf("%s list %d root %d: %w", purpose, current.Sequence, i, parseErr)}
+				}
 				previous = append(previous, Fingerprint(cert))
 			}
 			withdrawn = current.Withdrawn
@@ -291,6 +298,7 @@ func (s *DAOStore) listedRoots(ctx context.Context) (map[CertPurpose]*TrustRootL
 		managed[purpose] = list
 		for _, cert := range parseRootPEMs(list.Roots) {
 			entity := newTrustCertEntity(cert, purpose, SourceRootList)
+			entity.SetEntityID(s.computeID(entity.Fingerprint))
 			entity.AddedAt = list.AppliedAt
 			roots = append(roots, entity)
 		}

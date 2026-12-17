@@ -254,6 +254,31 @@ func TestPlatformRootSnapshot_DamagedQuarantineRecordStaysQuarantined(t *testing
 	snap, err := store.PlatformRootSnapshot()
 	require.NoError(t, err)
 	assert.Contains(t, snap.Quarantined, Fingerprint(root))
+	// The compatibility reader cannot name it as a certificate, so it fails.
+	_, err = store.CertificatesByPurpose(PurposeSynced)
+	require.ErrorIs(t, err, ErrStorageRead)
+}
+
+// A replacement of a held list one of whose roots no longer parses is
+// refused: the damaged root would otherwise drop out of the withdrawals.
+func TestApplyRootList_DamagedHeldListIsRefused(t *testing.T) {
+	store := newTestDAOTrustStore(t)
+	ctx := context.Background()
+	auth := newTestListAuthority(t, "authority")
+	root := generateTestCert(t, "Held")
+	_, err := store.ApplyRootList(ctx, auth.authority(PurposeTPMManufacturer), auth.signedList(t, PurposeTPMManufacturer, 1, root))
+	require.NoError(t, err)
+	held, err := store.lists.Get(ctx, store.rootListID(PurposeTPMManufacturer))
+	require.NoError(t, err)
+	held.Roots[0] = "-----BEGIN CERTIFICATE-----\nZGFtYWdlZA==\n-----END CERTIFICATE-----\n"
+	require.NoError(t, store.lists.Save(ctx, held))
+
+	_, err = store.ApplyRootList(ctx, auth.authority(PurposeTPMManufacturer), auth.signedList(t, PurposeTPMManufacturer, 2))
+	require.ErrorIs(t, err, ErrStorageRead)
+	position, ok, err := store.RootListPosition(ctx, PurposeTPMManufacturer)
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, uint64(1), position.Sequence, "the replacement committed")
 }
 
 // An import writes against the effective root set: a root into a purpose a
@@ -291,7 +316,8 @@ func TestDAOStorePage_ReadsTheEffectiveSet(t *testing.T) {
 	require.NoError(t, store.Add(ctx, generateTestCert(t, "Old"), purposeOpts(PurposeTPMManufacturer)))
 	require.NoError(t, store.Add(ctx, generateTestCert(t, "Kept"), purposeOpts(PurposeUserCA)))
 	listed := generateTestCert(t, "Listed")
-	_, err := store.ApplyRootList(ctx, auth.authority(PurposeTPMManufacturer), auth.signedList(t, PurposeTPMManufacturer, 1, listed))
+	listedToo := generateTestCert(t, "Listed too")
+	_, err := store.ApplyRootList(ctx, auth.authority(PurposeTPMManufacturer), auth.signedList(t, PurposeTPMManufacturer, 1, listed, listedToo))
 	require.NoError(t, err)
 
 	_, metas, err := store.List(ctx)
@@ -300,12 +326,16 @@ func TestDAOStorePage_ReadsTheEffectiveSet(t *testing.T) {
 	for _, meta := range metas {
 		want = append(want, meta.Fingerprint)
 	}
+	ids := make(map[uint64]string)
 	for page := 1; ; page++ {
 		result, err := store.Page(ctx, qrdbsdk.PageQuery{Page: page, PageSize: 1})
 		require.NoError(t, err)
 		assert.Equal(t, len(metas), result.Total)
 		for _, entity := range result.Entities {
 			got = append(got, entity.Fingerprint)
+			// Each root, list-carried or not, has its fingerprint-derived ID.
+			assert.Equal(t, store.computeID(entity.Fingerprint), entity.EntityID(), entity.Fingerprint)
+			ids[entity.EntityID()] = entity.Fingerprint
 		}
 		if !result.HasMore {
 			break
@@ -313,6 +343,8 @@ func TestDAOStorePage_ReadsTheEffectiveSet(t *testing.T) {
 	}
 	assert.ElementsMatch(t, want, got)
 	assert.Contains(t, got, Fingerprint(listed))
+	assert.Contains(t, got, Fingerprint(listedToo))
+	assert.Len(t, ids, len(got), "two roots share an entity ID")
 }
 
 // Re-importing a root its own list already carries, with the list's
@@ -407,7 +439,7 @@ func TestDAOStorePage_OrdersTheEffectiveSet(t *testing.T) {
 	}
 
 	_, err = store.Page(ctx, qrdbsdk.PageQuery{Page: 1, PageSize: 3, SortField: "NoSuchField"})
-	require.ErrorIs(t, err, ErrInvalidSortField)
+	require.ErrorIs(t, err, errInvalidSortField)
 }
 
 // A removal or reclassification and a list another store instance applies
