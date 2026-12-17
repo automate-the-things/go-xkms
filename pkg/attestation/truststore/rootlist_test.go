@@ -219,6 +219,74 @@ func TestPlatformRootSnapshot_PositionsMatchWithdrawals(t *testing.T) {
 	require.ErrorIs(t, err, ErrStoreClosed)
 }
 
+// Administration reads the effective root set: a purpose a signed list
+// replaced lists and finds the list's roots and not the ones added one by
+// one, and a change to a list-managed root is refused rather than leaving
+// the list's root anchoring verification (#3105).
+func TestRootListAdministration_ReflectsTheEffectiveSet(t *testing.T) {
+	store := newTestDAOTrustStore(t)
+	ctx := context.Background()
+	auth := newTestListAuthority(t, "authority")
+	a := auth.authority(PurposeTPMManufacturer)
+
+	superseded := generateTestCert(t, "Added one by one")
+	both := generateTestCert(t, "In both stores")
+	other := generateTestCert(t, "Other purpose")
+	listed := generateTestCert(t, "Listed only")
+	require.NoError(t, store.Add(ctx, superseded, purposeOpts(PurposeTPMManufacturer)))
+	require.NoError(t, store.Add(ctx, both, purposeOpts(PurposeUserCA)))
+	require.NoError(t, store.Add(ctx, other, purposeOpts(PurposeUserCA)))
+	pos, err := store.ApplyRootList(ctx, a, auth.signedList(t, PurposeTPMManufacturer, 1, listed, both))
+	require.NoError(t, err)
+	held, ok, err := store.RootListPosition(ctx, PurposeTPMManufacturer)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, pos, held)
+
+	_, metas, err := store.List(ctx)
+	require.NoError(t, err)
+	byPurpose := map[string][]CertPurpose{}
+	for _, meta := range metas {
+		byPurpose[meta.Fingerprint] = append(byPurpose[meta.Fingerprint], meta.Purpose)
+		if meta.Purpose == PurposeTPMManufacturer {
+			assert.Equal(t, SourceRootList, meta.Source)
+		}
+	}
+	assert.Equal(t, []CertPurpose{PurposeTPMManufacturer}, byPurpose[Fingerprint(listed)])
+	assert.ElementsMatch(t, []CertPurpose{PurposeUserCA, PurposeTPMManufacturer}, byPurpose[Fingerprint(both)])
+	assert.Equal(t, []CertPurpose{PurposeUserCA}, byPurpose[Fingerprint(other)])
+	assert.NotContains(t, byPurpose, Fingerprint(superseded), "a superseded root is listed as current")
+
+	cert, meta, err := store.Get(ctx, Fingerprint(listed))
+	require.NoError(t, err, "a root only a list introduced is found")
+	assert.Equal(t, Fingerprint(listed), Fingerprint(cert))
+	assert.Equal(t, PurposeTPMManufacturer, meta.Purpose)
+	assert.Equal(t, SourceRootList, meta.Source)
+	_, _, err = store.Get(ctx, Fingerprint(superseded))
+	require.ErrorIs(t, err, ErrCertificateNotFound)
+
+	for name, fp := range map[string]string{"listed": Fingerprint(listed), "both": Fingerprint(both), "superseded": Fingerprint(superseded)} {
+		require.ErrorIs(t, store.Delete(ctx, fp), ErrRootListManaged, "remove %s", name)
+		_, err = store.SetPurpose(ctx, fp, PurposeSynced)
+		require.ErrorIs(t, err, ErrRootListManaged, "quarantine %s", name)
+	}
+	_, err = store.SetPurpose(ctx, Fingerprint(other), PurposeTPMManufacturer)
+	require.ErrorIs(t, err, ErrRootListManaged, "a move into a list-managed purpose")
+
+	// The refused root still anchors, and nothing was withdrawn.
+	anchors, err := store.Anchors(ctx, PurposeTPMManufacturer)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{Fingerprint(listed), Fingerprint(both)}, fingerprints(anchors))
+	removed, err := store.RemovedFingerprints()
+	require.NoError(t, err)
+	assert.NotContains(t, removed, Fingerprint(both))
+
+	// A root no list manages is still removed and quarantined as before.
+	_, err = store.SetPurpose(ctx, Fingerprint(other), PurposeSynced)
+	require.NoError(t, err)
+	require.NoError(t, store.Delete(ctx, Fingerprint(other)))
+}
+
 func TestApplyRootList_OlderOrSameListRefused(t *testing.T) {
 	store := newTestDAOTrustStore(t)
 	ctx := context.Background()

@@ -18,6 +18,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"sort"
 	"sync/atomic"
 	"time"
@@ -330,7 +331,10 @@ func (d daoImporter) AddCertificateWithOptions(cert *x509.Certificate, opts *Add
 
 // SetPurpose reclassifies the certificate fingerprint as purpose and returns
 // its updated metadata. Setting PurposeSynced quarantines it: the root stays
-// listed but Anchors no longer returns it.
+// listed but Anchors no longer returns it. A root a held signed list
+// carries, a root of a purpose a list replaced and a move into such a
+// purpose are refused with ErrRootListManaged: only a newer list changes
+// those roots (docs/SPEC.md trust-root-list-sync).
 func (s *DAOStore) SetPurpose(ctx context.Context, fingerprint string, purpose CertPurpose) (*CertMetadata, error) {
 	if s.closed.Load() {
 		return nil, ErrStoreClosed
@@ -340,6 +344,13 @@ func (s *DAOStore) SetPurpose(ctx context.Context, fingerprint string, purpose C
 	}
 	if !IsValidPurpose(purpose) {
 		return nil, ErrInvalidPurpose
+	}
+	managed, err := s.refuseListed(ctx, fingerprint)
+	if err != nil {
+		return nil, err
+	}
+	if _, replaced := managed[purpose]; replaced {
+		return nil, &DetailError{Err: ErrRootListManaged, Detail: fmt.Sprintf(": the %s roots are replaced by a signed list", purpose)}
 	}
 
 	id := s.computeID(fingerprint)
@@ -356,6 +367,9 @@ func (s *DAOStore) SetPurpose(ctx context.Context, fingerprint string, purpose C
 		}
 		if isTombstone(entity) {
 			return nil, ErrCertificateNotFound
+		}
+		if err := refuseSuperseded(managed, entity); err != nil {
+			return nil, err
 		}
 		// The change swaps against the record that passed the check: a
 		// removal written since the read wins, and the next read reports it.
@@ -384,7 +398,10 @@ func (s *DAOStore) Anchors(ctx context.Context, purpose CertPurpose) ([]*x509.Ce
 }
 
 // Get retrieves a trusted certificate by its SHA-256 fingerprint (hex-encoded).
-// Returns the parsed x509.Certificate and its metadata.
+// Returns the parsed x509.Certificate and its metadata. Like List it reads
+// the effective root set: a root a held signed list carries is found with
+// the list's purpose (Source SourceRootList), and a root added one by one
+// to a purpose a list replaced is not found.
 func (s *DAOStore) Get(ctx context.Context, fingerprint string) (*x509.Certificate, *CertMetadata, error) {
 	if s.closed.Load() {
 		return nil, nil, ErrStoreClosed
@@ -394,16 +411,33 @@ func (s *DAOStore) Get(ctx context.Context, fingerprint string) (*x509.Certifica
 		return nil, nil, err
 	}
 
+	managed, listed, err := s.listedRoots(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+
 	entityID := s.computeID(fingerprint)
 
 	entity, err := s.dao.Get(ctx, entityID)
-	if err != nil {
-		if qrdbsdk.IsDAONotFound(err) {
-			return nil, nil, ErrCertificateNotFound
-		}
+	if err != nil && !qrdbsdk.IsDAONotFound(err) {
 		return nil, nil, err
 	}
-	if isTombstone(entity) {
+	if err != nil || isTombstone(entity) {
+		entity = nil
+	} else if _, superseded := managed[CertPurpose(entity.Purpose)]; superseded {
+		entity = nil
+	}
+	// A root a held list carries is current even when no record of its
+	// own is (or a superseded one is).
+	if entity == nil {
+		for _, root := range listed {
+			if root.Fingerprint == fingerprint {
+				entity = root
+				break
+			}
+		}
+	}
+	if entity == nil {
 		return nil, nil, ErrCertificateNotFound
 	}
 
@@ -543,23 +577,39 @@ func (s *DAOStore) PlatformRootSnapshot() (PlatformRootSnapshot, error) {
 	return snap, nil
 }
 
-// List returns all trusted certificates sorted by subject name.
+// List returns all trusted certificates sorted by subject name: the
+// effective root set verification uses. The roots of a purpose a signed
+// list replaced are the list's (Source SourceRootList, AddedAt when the
+// list was applied); roots added one by one to that purpose are left out.
 func (s *DAOStore) List(ctx context.Context) ([]*x509.Certificate, []*CertMetadata, error) {
 	if s.closed.Load() {
 		return nil, nil, ErrStoreClosed
 	}
 
+	managed, listed, err := s.listedRoots(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+
 	var entities []*TrustCertEntity
 
-	err := s.dao.ForEachPage(ctx, qrdbsdk.PageQuery{Page: 1, PageSize: 1000}, func(result qrdbsdk.PageResult[*TrustCertEntity]) error {
-		entities = append(entities, result.Entities...)
+	err = s.dao.ForEachPage(ctx, qrdbsdk.PageQuery{Page: 1, PageSize: 1000}, func(result qrdbsdk.PageResult[*TrustCertEntity]) error {
+		for _, entity := range result.Entities {
+			// A root added one by one to a purpose a signed list
+			// replaced anchors nothing: the list's roots are listed.
+			if _, superseded := managed[CertPurpose(entity.Purpose)]; superseded {
+				continue
+			}
+			entities = append(entities, entity)
+		}
 		return nil
 	})
 	if err != nil {
 		return nil, nil, err
 	}
+	entities = append(entities, listed...)
 
-	sort.Slice(entities, func(i, j int) bool {
+	sort.SliceStable(entities, func(i, j int) bool {
 		return entities[i].Subject < entities[j].Subject
 	})
 
@@ -585,12 +635,20 @@ func (s *DAOStore) List(ctx context.Context) ([]*x509.Certificate, []*CertMetada
 // finds the tombstone and does not bring the withdrawn root back
 // (docs/SPEC.md trust-roots: the store is authoritative). Every reader
 // skips tombstones; an operator Add over one re-imports the root.
+//
+// A root a held signed list carries, or one of a purpose a list replaced,
+// is refused with ErrRootListManaged: removing its record would leave the
+// list's root anchoring verification, so only a newer list removes it.
 func (s *DAOStore) Delete(ctx context.Context, fingerprint string) error {
 	if s.closed.Load() {
 		return ErrStoreClosed
 	}
 
 	if err := validateFingerprint(fingerprint); err != nil {
+		return err
+	}
+	managed, err := s.refuseListed(ctx, fingerprint)
+	if err != nil {
 		return err
 	}
 
@@ -605,6 +663,9 @@ func (s *DAOStore) Delete(ctx context.Context, fingerprint string) error {
 	}
 	if isTombstone(entity) {
 		return ErrCertificateNotFound
+	}
+	if err := refuseSuperseded(managed, entity); err != nil {
+		return err
 	}
 	tomb := &TrustCertEntity{Fingerprint: entity.Fingerprint, ConfigSeeded: entity.ConfigSeeded, Removed: true, AddedAt: time.Now().UTC()}
 	tomb.SetEntityID(entityID)
