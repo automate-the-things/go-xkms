@@ -271,7 +271,7 @@ func (s *Service) createPolicy(ctx context.Context, st *scopeState, scope *Scope
 	if p.IndexName, err = s.writePolicyIndex(st, p, &scope.Authority); err != nil {
 		return nil, err
 	}
-	if p.Approvals, err = s.approve(st, scope, p, &scope.Authority, scope.Epoch); err != nil {
+	if p.Approvals, err = s.approve(st, scope, p, &scope.Authority, scope.Epoch, allBranches); err != nil {
 		return nil, err
 	}
 	if err := s.registry.CreatePolicy(ctx, st.name, p); err != nil {
@@ -299,10 +299,11 @@ func (s *Service) writePolicyIndex(st *scopeState, p *Policy, authority *Authori
 	return name.Buffer, nil
 }
 
-// approve signs, with authority, an approval of every branch of p, with
-// the values it captured, at epoch of the scope's counter. The approvals are
-// index-aligned with p.Branches.
-func (s *Service) approve(st *scopeState, scope *Scope, p *Policy, authority *Authority, epoch uint64) ([]*Approval, error) {
+// approve signs, with authority, an approval of every branch i of p that
+// sign selects, with the values it captured, at epoch of the scope's
+// counter. The approvals are index-aligned with p.Branches; a branch sign
+// does not select is left revoked (nil).
+func (s *Service) approve(st *scopeState, scope *Scope, p *Policy, authority *Authority, epoch uint64, sign func(i int) bool) ([]*Approval, error) {
 	t := st.tpm.TPM
 	counterName, err := t.NVIndexName(tpm2.TPMHandle(scope.Counter))
 	if err != nil {
@@ -319,7 +320,11 @@ func (s *Service) approve(st *scopeState, scope *Scope, p *Policy, authority *Au
 	}
 
 	approvals := make([]*Approval, 0, len(p.Branches))
-	for _, b := range p.Branches {
+	for i, b := range p.Branches {
+		if !sign(i) {
+			approvals = append(approvals, nil)
+			continue
+		}
 		branch, err := tpmBranch(b)
 		if err != nil {
 			return nil, err
@@ -347,12 +352,13 @@ func (s *Service) approve(st *scopeState, scope *Scope, p *Policy, authority *Au
 }
 
 // resignAll re-signs, at epoch and with the scope's current authority, every
-// branch of every policy of the scope that is approved, stores them, and
-// records epoch on the scope. changed, when set, replaces the stored policy
-// of its name and is approved even if it was revoked; it is returned as
-// stored. A failure releases the open scope, so its next use reconciles the
-// change. The caller holds st.mu.
-func (s *Service) resignAll(ctx context.Context, st *scopeState, scope *Scope, epoch uint64, changed *Policy) (_ *Policy, err error) {
+// approved branch of every policy of the scope, stores them, and records
+// epoch on the scope; a revoked branch stays revoked. changed, when set,
+// replaces the stored policy of its name, and the branches of it that
+// restore selects are approved too, even if they were revoked; it is
+// returned as stored. A failure releases the open scope, so its next use
+// reconciles the change. The caller holds st.mu.
+func (s *Service) resignAll(ctx context.Context, st *scopeState, scope *Scope, epoch uint64, changed *Policy, restore func(i int) bool) (_ *Policy, err error) {
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, s.release(st))
@@ -364,12 +370,14 @@ func (s *Service) resignAll(ctx context.Context, st *scopeState, scope *Scope, e
 	}
 	now := s.clock()
 	for _, p := range policies {
+		sign := p.approvedAt
 		if changed != nil && p.Name == changed.Name {
 			p = changed
+			sign = func(i int) bool { return changed.approvedAt(i) || restore(i) }
 		} else if !p.approved() {
 			continue
 		}
-		if p.Approvals, err = s.approve(st, scope, p, &scope.Authority, epoch); err != nil {
+		if p.Approvals, err = s.approve(st, scope, p, &scope.Authority, epoch, sign); err != nil {
 			return nil, err
 		}
 		p.UpdatedAt = now
@@ -448,7 +456,7 @@ func (s *Service) RevokePolicy(ctx context.Context, tenant, name string) (*Polic
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.resignAll(ctx, st, scope, epoch, nil); err != nil {
+	if _, err := s.resignAll(ctx, st, scope, epoch, nil, nil); err != nil {
 		return nil, err
 	}
 	return p, nil
@@ -648,7 +656,7 @@ func (s *Service) finishRotation(ctx context.Context, st *scopeState, scope *Sco
 			return err
 		}
 		if p.approved() {
-			if p.Approvals, err = s.approve(st, scope, p, next, scope.Epoch); err != nil {
+			if p.Approvals, err = s.approve(st, scope, p, next, scope.Epoch, p.approvedAt); err != nil {
 				return err
 			}
 		}
@@ -695,8 +703,9 @@ func (s *Service) PolicyIndex(scope, name string) (pkgtpm2.PolicyIndexInfo, erro
 }
 
 // Approvals implements pkgtpm2.PolicyBindingResolver: the current approval
-// of every branch of the named policy, in branch order, or ErrPolicyRevoked
-// when it has none. A key used through its outer password branch never asks
+// of every approved branch of the named policy, in branch order, or
+// ErrPolicyRevoked when it has none. A revoked branch is left out, so an
+// object never authorizes through it. A key used through its outer password branch never asks
 // for them.
 func (s *Service) Approvals(scope, name string) ([]*pkgtpm2.PolicyApproval, error) {
 	if err := checkPolicyName(name); err != nil {
@@ -714,11 +723,16 @@ func (s *Service) Approvals(scope, name string) ([]*pkgtpm2.PolicyApproval, erro
 	if !p.approved() {
 		return nil, ErrPolicyRevoked
 	}
-	approvals := make([]*pkgtpm2.PolicyApproval, len(p.Branches))
+	approvals := make([]*pkgtpm2.PolicyApproval, 0, len(p.Branches))
 	for i := range p.Branches {
-		if approvals[i], err = policyApproval(sc, p, i); err != nil {
+		if !p.approvedAt(i) {
+			continue
+		}
+		approval, err := policyApproval(sc, p, i)
+		if err != nil {
 			return nil, err
 		}
+		approvals = append(approvals, approval)
 	}
 	return approvals, nil
 }

@@ -31,8 +31,9 @@ import (
 // attestation.PredictPCRs predicts the platform will hold once the images
 // the CoRIM describes are booted, and the branch records the CoRIM as its
 // Reference. Like ReapprovePolicy, it then moves the scope's counter to its next
-// epoch and re-signs every approved policy of the scope at it; the policy's
-// other branches keep their values.
+// epoch and re-signs every approved branch of the scope at it, the named
+// branch included; the policy's other branches keep their values, and a
+// branch revoked with the policy stays revoked until an update names it.
 func (s *Service) UpdateBranch(ctx context.Context, tenant, name, branch string, corim []byte) (*Policy, error) {
 	if s.referenceSigner == nil {
 		return nil, ErrNoReferenceSigner
@@ -73,7 +74,9 @@ func (s *Service) UpdateBranch(ctx context.Context, tenant, name, branch string,
 	if err != nil {
 		return nil, err
 	}
-	return s.resignAll(ctx, st, scope, epoch, p)
+	// Only the named branch is restored: a sibling revoked with the policy
+	// stays revoked until an update names it.
+	return s.resignAll(ctx, st, scope, epoch, p, func(i int) bool { return p.Branches[i].Name == branch })
 }
 
 // ReapprovePolicy re-approves a policy none of whose branches holds a pcr
@@ -98,7 +101,7 @@ func (s *Service) ReapprovePolicy(ctx context.Context, tenant, name string) (*Po
 	if err != nil {
 		return nil, err
 	}
-	return s.resignAll(ctx, st, scope, epoch, p)
+	return s.resignAll(ctx, st, scope, epoch, p, allBranches)
 }
 
 // branchPCRCondition returns b's pcr condition, or nil when it has none.
