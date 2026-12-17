@@ -140,3 +140,19 @@ func TestWrapKey_KeepsKeySpecTokenAndMetadata(t *testing.T) {
 	assert.Equal(t, []byte("wrap-response-token"), resp.ImportToken)
 	assert.Equal(t, map[string]string{"duplication": "tpm2"}, resp.Metadata)
 }
+
+// ListPIVSlots returns one key-only slot so the adapter test can check that
+// has_key survives the protobuf mapping (#3282 finding 1).
+func (s *keyFieldServer) ListPIVSlots(_ context.Context, _ *pb.ListPIVSlotsRequest) (*pb.ListPIVSlotsResponse, error) {
+	return &pb.ListPIVSlotsResponse{Slots: []*pb.PIVSlotStatus{{Slot: "9d", HasKey: true}}}, nil
+}
+
+func TestListPIVSlots_KeepsKeyOnlyOccupancy(t *testing.T) {
+	tr, _ := newKeyFieldTransport(t)
+	resp, err := tr.ListPIVSlots(context.Background(), &transport.ListPIVSlotsRequest{Backend: "software"})
+	require.NoError(t, err)
+	require.Len(t, resp.Slots, 1)
+	assert.Equal(t, "9d", resp.Slots[0].Slot)
+	assert.True(t, resp.Slots[0].HasKey, "a key-only slot must report has_key")
+	assert.False(t, resp.Slots[0].HasCert)
+}
