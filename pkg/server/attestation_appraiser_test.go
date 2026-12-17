@@ -254,6 +254,74 @@ func TestServer_ResultKeyPolicyAdmitsEverySignature(t *testing.T) {
 	assert.Empty(t, tokens)
 }
 
+// TestServer_ResultKeyRotationKeepsResultsVerifiable (#2909): the results
+// key rotates in the key store between two results; the issuer signs the
+// second with the new version, each result's kid names its version, and a
+// relying party holding both versions' public keys verifies both.
+func TestServer_ResultKeyRotationKeepsResultsVerifiable(t *testing.T) {
+	svc, iss := resultKeyIssuer(t)
+	ctx := context.Background()
+	signer, err := resultKeyResolver(ctx, svc)("software", "verifier-results")
+	require.NoError(t, err)
+	oldPub := signer.Public()
+	before, err := issueOneResult(iss)
+	require.NoError(t, err)
+	require.Len(t, before, 1)
+
+	_, err = svc.RotateKey(ctx, &transport.RotateKeyRequest{Backend: "software", KeyID: "verifier-results"})
+	require.NoError(t, err)
+	newPub := signer.Public()
+	require.False(t, oldPub.(*ecdsa.PublicKey).Equal(newPub), "rotation kept the public key")
+	after, err := issueOneResult(iss)
+	require.NoError(t, err)
+	require.Len(t, after, 1)
+
+	sig := cryptoagility.Name(types.SigECDSAWithSHA256)
+	keys := []crypto.PublicKey{oldPub, newPub}
+	for _, token := range []string{before[0], after[0]} {
+		_, err := results.VerifyWithKeys(token, keys, sig, time.Now())
+		require.NoError(t, err)
+	}
+	_, err = results.Verify(after[0], newPub, sig, time.Now())
+	require.NoError(t, err)
+	_, err = results.VerifyWithKeys(after[0], []crypto.PublicKey{oldPub}, sig, time.Now())
+	require.ErrorIs(t, err, results.ErrUnknownKey)
+}
+
+// TestServer_ResultKeyDisabledBeforeStartupFailsClosed (#2910): a results
+// key disabled before the appraiser is built stops the build with the key's
+// state in the error, so xkmsd does not start with an issuer that cannot
+// sign.
+func TestServer_ResultKeyDisabledBeforeStartupFailsClosed(t *testing.T) {
+	cfg := createMinimalConfig(t)
+	cfg.CA = testFirstBootCAConfig()
+	srv, err := New(cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, srv.Shutdown()) })
+	svc := srv.XKMSService()
+	require.NotNil(t, svc)
+	ctx := context.Background()
+	_, err = svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
+		KeyID: "verifier-results", Backend: "software", KeyType: "signing", Algorithm: "ecdsa", Curve: "P-256",
+	})
+	require.NoError(t, err)
+	_, err = svc.UpdateKeyStatus(ctx, &transport.UpdateKeyStatusRequest{
+		Backend: "software", KeyID: "verifier-results", Status: transport.KeyStatusDisabled,
+	})
+	require.NoError(t, err)
+
+	srv.config.Attestation = &config.AttestationConfig{Results: &config.AttestationResultsConfig{
+		Issuer: "xkms-verifier", Backend: "software", KeyID: "verifier-results",
+		SignatureAlgorithm: string(types.SigECDSAWithSHA256),
+	}}
+	appraiser, err := srv.buildAttestationAppraiser(svc)
+	require.Nil(t, appraiser)
+	require.ErrorIs(t, err, config.ErrAttestationResults)
+	var unavailable *keypolicy.KeyUnavailableError
+	require.ErrorAs(t, err, &unavailable)
+	assert.Equal(t, keypolicy.StatusDisabled, unavailable.Status)
+}
+
 // TestServer_RepositoryCoRIMWithoutReleaseKey proves a repository-signed
 // CoRIM for a tenant without its release key is a stable failed-precondition
 // answer, not an internal error.

@@ -538,6 +538,20 @@ five minutes by default (`WithLifetime`). `results.Verify` checks the
 signature under the expected algorithm, the type, the validity window and
 that `status` matches the vector.
 
+The JWS protected header carries `kid`, the id of the key version that
+signed the result: the unpadded base64url SHA-256 of the public key's DER
+SubjectPublicKeyInfo, the same form the session signing key's JWKS
+publishes (`jwk.SPKIKeyID`; `results.KeyID(pub)` derives it). The issuer
+reads the key's current public key before each signature, so after the
+results key rotates every later result names the new version, and a
+result whose `kid` does not name the key that signed it is never issued.
+A relying party that keeps the public key of each version it trusts
+verifies with `results.VerifyWithKeys(token, keys, alg, now)`, which picks
+the key the `kid` names (`ErrUnknownKey` when none does) and runs the
+checks `Verify` runs; a result without a `kid`, issued before results
+carried one, is tried against each key. `results.Verify` with one public
+key still works and ignores the `kid`.
+
 An `Appraiser` built `WithResultIssuer(issuer)` issues the results after
 each `AppraiseQuote` and returns them in `AttestationResult.Results`,
 hardware first. A result it cannot sign fails the appraisal call rather
@@ -571,7 +585,11 @@ result.
 the section is present. A key the backend does not hold, or one that does
 not fit the algorithm (an Ed25519 key under `ECDSA-SHA256`, a P-384 key
 under `ECDSA-SHA256`), stops startup: `NewIssuer` signs and verifies one probe
-payload before it returns. Without the section the Verifier appraises as
+payload before it returns. The probe is signed through the key store as a
+result is, so a results key already disabled, revoked or outside its
+policy at startup also stops startup (fail closed), with the key's
+refusal (for a disabled key, its `keypolicy.KeyUnavailableError`) in the
+error. Without the section the Verifier appraises as
 before and issues no results.
 
 ## Claim registry
