@@ -29,6 +29,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/metrics"
@@ -79,6 +80,9 @@ func (s *XKMSService) GenerateKey(ctx context.Context, req *transport.GenerateKe
 
 	attrs, err := buildKeyAttributes(req, backendName, b.Type())
 	if err != nil {
+		return nil, err
+	}
+	if err := s.permitKeyCreation(ctx, attrs); err != nil {
 		return nil, err
 	}
 	if err := s.refuseRotatedKeyID(ctx, scopedTenantIDFromContext(ctx), backendName, req.KeyID); err != nil {
@@ -958,6 +962,9 @@ func (s *XKMSService) WrapKey(ctx context.Context, req *transport.WrapKeyRequest
 	if req == nil {
 		return nil, ErrNilConfig
 	}
+	if err := s.permitAlgorithm(ctx, cryptoagility.UseKeyServiceWrap, cryptoagility.Name(req.Algorithm)); err != nil {
+		return nil, err
+	}
 
 	backendName := req.Backend
 	if backendName == "" {
@@ -1018,6 +1025,9 @@ func (s *XKMSService) UnwrapKey(ctx context.Context, req *transport.UnwrapKeyReq
 
 	if req == nil {
 		return nil, ErrNilConfig
+	}
+	if err := s.permitVerifyAlgorithm(ctx, cryptoagility.UseKeyServiceWrap, cryptoagility.Name(req.Algorithm)); err != nil {
+		return nil, err
 	}
 
 	backendName := req.Backend
@@ -1117,6 +1127,9 @@ func (s *XKMSService) WrapKeyByID(ctx context.Context, req *transport.WrapKeyByI
 	}
 	if req.Algorithm == "" {
 		return nil, requiredField("algorithm")
+	}
+	if err := s.permitAlgorithm(ctx, cryptoagility.UseKeyServiceWrap, cryptoagility.Name(req.Algorithm)); err != nil {
+		return nil, err
 	}
 	keyMaterial, err := s.wrapTargetKeyMaterial(ctx, req)
 	if err != nil {
@@ -1304,6 +1317,9 @@ func (s *XKMSService) UnwrapKeyByID(ctx context.Context, req *transport.UnwrapKe
 	}
 	if req.TargetKeyBackend == "" {
 		return nil, requiredField("target_key_backend")
+	}
+	if err := s.permitVerifyAlgorithm(ctx, cryptoagility.UseKeyServiceWrap, cryptoagility.Name(req.Algorithm)); err != nil {
+		return nil, err
 	}
 
 	unwrappingBackend, err := s.resolveTenantBackend(req.UnwrappingKeyBackend, scopedTenantIDFromContext(ctx))

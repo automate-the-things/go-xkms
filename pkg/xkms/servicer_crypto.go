@@ -32,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	tpm2backend "github.com/jeremyhahn/go-xkms/pkg/backend/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/kdf"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/metrics"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -329,6 +330,9 @@ func (s *XKMSService) Sign(ctx context.Context, req *transport.SignRequest) (res
 			return nil, &ErrOperationWrap{Sentinel: ErrKeyStoreChanged, Err: fmt.Errorf("backend %q reports store %q, the caller checked %q", validation.SanitizeForLog(req.Backend), got, validation.SanitizeForLog(req.KeyStore))}
 		}
 	}
+	if err := s.permitSignature(ctx, k, req.Hash, req.Padding, req.Data, false); err != nil {
+		return nil, err
+	}
 	if err := s.admitKey(ctx, k, keypolicy.OpSign); err != nil {
 		return nil, err
 	}
@@ -565,6 +569,9 @@ func (s *XKMSService) Verify(ctx context.Context, req *transport.VerifyRequest) 
 	if err != nil {
 		return nil, err
 	}
+	if err := s.permitSignature(ctx, k, req.Hash, req.Padding, req.Data, true); err != nil {
+		return nil, err
+	}
 	if err := s.admitKey(ctx, k, keypolicy.OpVerify); err != nil {
 		return nil, err
 	}
@@ -741,6 +748,9 @@ func (s *XKMSService) Encrypt(ctx context.Context, req *transport.EncryptRequest
 		if nonAEADMode(req.Mode) {
 			mode = meterCheck
 		}
+	}
+	if err := s.permitAlgorithm(ctx, cryptoagility.UseStoredSecret, storedSecretName(k, req.Mode)); err != nil {
+		return nil, err
 	}
 	if err := s.meterKeyUse(ctx, k, keypolicy.OpEncrypt, mode, uint64(len(req.Plaintext))); err != nil {
 		return nil, err
@@ -937,6 +947,9 @@ func (s *XKMSService) Decrypt(ctx context.Context, req *transport.DecryptRequest
 
 	k, err := s.resolveKeyIn(ctx, req.Backend, req.KeyID)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.permitVerifyAlgorithm(ctx, cryptoagility.UseStoredSecret, storedSecretName(k, req.Mode)); err != nil {
 		return nil, err
 	}
 	if err := s.admitKey(ctx, k, keypolicy.OpDecrypt); err != nil {
