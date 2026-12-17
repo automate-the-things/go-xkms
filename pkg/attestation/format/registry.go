@@ -153,9 +153,7 @@ func (r *Registry) Register(e Entry) error {
 		}
 		return fmt.Errorf("%w: %q is registered as %q", ErrFormatConflict, string(e.Name), have.Class)
 	}
-	e.RootPurposes = slices.Clone(e.RootPurposes)
-	e.Registers = slices.Clone(e.Registers)
-	r.entries[e.Name] = e
+	r.entries[e.Name] = e.clone()
 	return nil
 }
 
@@ -167,7 +165,15 @@ func (r *Registry) Lookup(name Name) (Entry, error) {
 	if !ok {
 		return Entry{}, &UnknownFormatError{Name: name}
 	}
-	return e, nil
+	return e.clone(), nil
+}
+
+// clone returns e with its own copies of the slices, so a caller editing a
+// returned entry never changes the registry's.
+func (e Entry) clone() Entry {
+	e.RootPurposes = slices.Clone(e.RootPurposes)
+	e.Registers = slices.Clone(e.Registers)
+	return e
 }
 
 // Class returns the platform class name is registered under.
@@ -199,7 +205,7 @@ func (r *Registry) Entries() []Entry {
 	entries := make([]Entry, 0, len(names))
 	for _, name := range names {
 		if e, ok := r.entries[name]; ok {
-			entries = append(entries, e)
+			entries = append(entries, e.clone())
 		}
 	}
 	return entries

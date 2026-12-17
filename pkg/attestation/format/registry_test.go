@@ -87,3 +87,27 @@ func TestRegistry_NamesAndRootPurposes(t *testing.T) {
 	assert.Equal(t, []string{"ak-root", "ek-root"}, reg.RootPurposes())
 	assert.Len(t, reg.Entries(), 2)
 }
+
+
+// A caller editing an entry it read changes neither the registry nor what
+// the next caller reads.
+func TestRegistry_ReturnedEntriesAreCopies(t *testing.T) {
+	e := entry("tpm", "tpm")
+	e.RootPurposes = []string{"ak-root"}
+	e.Registers = []string{"pcr0"}
+	reg, err := NewRegistry(e)
+	require.NoError(t, err)
+	e.RootPurposes[0], e.Registers[0] = "edited", "edited"
+
+	got, err := reg.Lookup("tpm")
+	require.NoError(t, err)
+	got.RootPurposes[0], got.Registers[0] = "edited", "edited"
+	listed := reg.Entries()
+	listed[0].RootPurposes[0], listed[0].Registers[0] = "edited", "edited"
+
+	again, err := reg.Lookup("tpm")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ak-root"}, again.RootPurposes)
+	assert.Equal(t, []string{"pcr0"}, again.Registers)
+	assert.Equal(t, []string{"ak-root"}, reg.RootPurposes())
+}
