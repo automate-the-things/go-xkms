@@ -1,0 +1,355 @@
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package ca
+
+import (
+	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
+	"encoding/pem"
+	"math/big"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+const (
+	offlineRootCN    = "Offline Root CA"
+	offlineIssuingCN = "Offline Issuing CA"
+	offlineEKCN      = "Offline TPM Endorsement CA"
+)
+
+// offlineRoot is the root key and certificate an offline signing
+// ceremony holds; the node under test only ever sees the certificate.
+type offlineRoot struct {
+	key  *ecdsa.PrivateKey
+	cert *x509.Certificate
+	file string
+}
+
+func newOfflineRoot(t *testing.T, cn string) *offlineRoot {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: cn},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().AddDate(10, 0, 0),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		MaxPathLen:            1,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	file := filepath.Join(t.TempDir(), "root.pem")
+	require.NoError(t, os.WriteFile(file, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600))
+	return &offlineRoot{key: key, cert: cert, file: file}
+}
+
+// sign is the offline ceremony: it signs the request as a CA certificate
+// with path length 0, after edit adjusts the template.
+func (r *offlineRoot) sign(t *testing.T, csrPEM []byte, edit func(*x509.Certificate)) []byte {
+	t.Helper()
+	block, _ := pem.Decode(csrPEM)
+	require.NotNil(t, block)
+	csr, err := x509.ParseCertificateRequest(block.Bytes)
+	require.NoError(t, err)
+	require.NoError(t, csr.CheckSignature())
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(time.Now().UnixNano()),
+		Subject:               csr.Subject,
+		NotBefore:             time.Now().Add(-time.Minute),
+		NotAfter:              time.Now().AddDate(5, 0, 0),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		MaxPathLenZero:        true,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+	}
+	if csr.Subject.CommonName == offlineEKCN {
+		template.UnknownExtKeyUsage = []asn1.ObjectIdentifier{OIDTCGKpEKCertificate}
+	}
+	if edit != nil {
+		edit(template)
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, r.cert, csr.PublicKey, r.key)
+	require.NoError(t, err)
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+}
+
+func offlineRootConfig(rootFile string) *MultiIdentityCAConfig {
+	config := DefaultMultiIdentityCAConfigWithIntermediate()
+	config.Identity[0].Subject = Subject{CommonName: offlineRootCN}
+	config.Identity[0].Keys = nil
+	config.Identity[0].CertificateFile = rootFile
+	config.Identity[1].Subject.CommonName = offlineIssuingCN
+	config.Identity[2].Subject.CommonName = offlineEKCN
+	return config
+}
+
+type offlineRootFixture struct {
+	stores *pinnedRootStores
+	root   *offlineRoot
+	config *MultiIdentityCAConfig
+}
+
+func newOfflineRootFixture(t *testing.T) *offlineRootFixture {
+	t.Helper()
+	root := newOfflineRoot(t, offlineRootCN)
+	return &offlineRootFixture{stores: newPinnedRootStores(t), root: root, config: offlineRootConfig(root.file)}
+}
+
+// newCA builds a CA over the fixture's stores, as a restart would.
+func (f *offlineRootFixture) newCA(t *testing.T) *CA {
+	t.Helper()
+	swBackend, err := software.NewBackend(&software.Config{KeyStorage: f.stores.keys})
+	require.NoError(t, err)
+	backend, err := xkms.New(&xkms.BackendConfig{Backend: swBackend, CertStorage: storage.NewMemory()})
+	require.NoError(t, err)
+	config := *f.config
+	config.Identity = append([]Identity(nil), f.config.Identity...)
+	iface, err := NewFromMultiIdentityConfig(&MultiIdentityParams{
+		Config:          &config,
+		KeyStore:        backend,
+		BackendForStore: singleBackendFactory(backend),
+		RevocationStore: storage.NewMemory(),
+		CertStore:       f.stores.certs,
+	})
+	require.NoError(t, err)
+	instance, ok := iface.(*CA)
+	require.True(t, ok)
+	return instance
+}
+
+// initWaiting runs Init and returns the CA in its waiting state with the
+// signing requests it made, by common name.
+func (f *offlineRootFixture) initWaiting(t *testing.T) (*CA, map[string][]byte) {
+	t.Helper()
+	ca := f.newCA(t)
+	require.ErrorIs(t, ca.Init(context.Background()), ErrAwaitingIssuedCA)
+	return ca, offlineRequests(t, ca)
+}
+
+func offlineRequests(t *testing.T, ca *CA) map[string][]byte {
+	t.Helper()
+	requests, err := ca.OfflineSigningRequests(context.Background())
+	require.NoError(t, err)
+	byCN := make(map[string][]byte, len(requests))
+	for _, r := range requests {
+		byCN[r.CommonName] = r.CSR
+	}
+	return byCN
+}
+
+func csrPublicKey(t *testing.T, csrPEM []byte) crypto.PublicKey {
+	t.Helper()
+	block, _ := pem.Decode(csrPEM)
+	require.NotNil(t, block)
+	csr, err := x509.ParseCertificateRequest(block.Bytes)
+	require.NoError(t, err)
+	return csr.PublicKey
+}
+
+// A node holding only the root certificate makes one signing request per
+// child of the root, waits across a restart, and after one import of the
+// signed certificates is a working CA whose leaves chain to the offline root.
+func TestOfflineRoot_RequestsThenImport(t *testing.T) {
+	ctx := context.Background()
+	f := newOfflineRootFixture(t)
+	ca, requests := f.initWaiting(t)
+
+	assert.False(t, ca.IsInitialized())
+	assert.ElementsMatch(t, []string{offlineIssuingCN, offlineEKCN}, ca.AwaitingIssuedCA())
+	require.Len(t, requests, 2)
+	stored, err := f.stores.certs.GetCertificate(offlineRootCN)
+	require.NoError(t, err)
+	assert.Equal(t, f.root.cert.Raw, stored.Raw, "Init stores the offline root certificate as given")
+
+	// A restart while waiting is the same state, with the same keys.
+	restarted := f.newCA(t)
+	require.ErrorIs(t, restarted.Load(ctx), ErrAwaitingIssuedCA)
+	again := offlineRequests(t, restarted)
+	for cn, csr := range requests {
+		assert.True(t, csrPublicKey(t, csr).(*ecdsa.PublicKey).Equal(csrPublicKey(t, again[cn])), cn)
+	}
+
+	cn, err := restarted.ImportIssuedCA(ctx, f.root.sign(t, again[offlineIssuingCN], nil))
+	require.NoError(t, err)
+	assert.Equal(t, offlineIssuingCN, cn)
+	assert.False(t, restarted.IsInitialized(), "the endorsement intermediate is still awaited")
+	assert.Equal(t, []string{offlineEKCN}, restarted.AwaitingIssuedCA())
+	_, err = restarted.ImportIssuedCA(ctx, f.root.sign(t, again[offlineEKCN], nil))
+	require.NoError(t, err)
+	require.True(t, restarted.IsInitialized())
+	assert.Empty(t, restarted.AwaitingIssuedCA())
+
+	issued, err := restarted.IssueCertificate(ctx, &CertificateRequest{
+		TenantID: testTenant,
+		Subject:  Subject{CommonName: "leaf.example.com"},
+		SANS:     &SubjectAlternativeNames{DNS: []string{"leaf.example.com"}},
+		Valid:    30,
+	})
+	require.NoError(t, err)
+	issuing, err := f.stores.certs.GetCertificate(offlineIssuingCN)
+	require.NoError(t, err)
+	roots, intermediates := x509.NewCertPool(), x509.NewCertPool()
+	roots.AddCert(f.root.cert)
+	intermediates.AddCert(issuing)
+	_, err = issued.Certificate.Verify(x509.VerifyOptions{Roots: roots, Intermediates: intermediates})
+	require.NoError(t, err, "a leaf chains to the offline root")
+
+	// The finished CA loads on the next start without the root key.
+	require.NoError(t, f.newCA(t).Load(ctx))
+}
+
+func TestOfflineRoot_ImportRefusals(t *testing.T) {
+	ctx := context.Background()
+	other := newOfflineRoot(t, offlineRootCN)
+	strangerKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	strangerCSR, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
+		Subject: pkix.Name{CommonName: offlineIssuingCN},
+	}, strangerKey)
+	require.NoError(t, err)
+	strangerPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: strangerCSR})
+
+	cases := []struct {
+		name string
+		cert func(f *offlineRootFixture, csr []byte) []byte
+	}{
+		{"other key", func(f *offlineRootFixture, _ []byte) []byte {
+			return f.root.sign(t, strangerPEM, nil)
+		}},
+		{"other root", func(_ *offlineRootFixture, csr []byte) []byte {
+			return other.sign(t, csr, nil)
+		}},
+		{"not a CA", func(f *offlineRootFixture, csr []byte) []byte {
+			return f.root.sign(t, csr, func(c *x509.Certificate) {
+				c.IsCA, c.MaxPathLenZero, c.KeyUsage = false, false, x509.KeyUsageDigitalSignature
+			})
+		}},
+		{"path length too long", func(f *offlineRootFixture, csr []byte) []byte {
+			return f.root.sign(t, csr, func(c *x509.Certificate) { c.MaxPathLen, c.MaxPathLenZero = 2, false })
+		}},
+		{"expired", func(f *offlineRootFixture, csr []byte) []byte {
+			return f.root.sign(t, csr, func(c *x509.Certificate) {
+				c.NotBefore, c.NotAfter = time.Now().AddDate(-2, 0, 0), time.Now().AddDate(-1, 0, 0)
+			})
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newOfflineRootFixture(t)
+			ca, requests := f.initWaiting(t)
+			_, err := ca.ImportIssuedCA(ctx, tc.cert(f, requests[offlineIssuingCN]))
+			require.ErrorIs(t, err, ErrIssuedCARefused)
+			assert.ElementsMatch(t, []string{offlineIssuingCN, offlineEKCN}, ca.AwaitingIssuedCA())
+			_, err = f.stores.certs.GetCertificate(offlineIssuingCN)
+			require.Error(t, err, "a refused certificate is never stored")
+		})
+	}
+}
+
+func TestOfflineRoot_IssuanceRefusedWhileWaiting(t *testing.T) {
+	ctx := context.Background()
+	f := newOfflineRootFixture(t)
+	ca, _ := f.initWaiting(t)
+
+	_, err := ca.IssueCertificate(ctx, &CertificateRequest{
+		Subject: Subject{CommonName: "leaf.example.com"},
+		Valid:   30,
+	})
+	require.ErrorIs(t, err, ErrAwaitingIssuedCA)
+	require.ErrorIs(t, err, ErrNotInitialized)
+	_, err = ca.CACertificate()
+	require.ErrorIs(t, err, ErrAwaitingIssuedCA)
+
+	// A CA with a root key on the node has no requests to give.
+	plain, err := NewFromMultiIdentityConfig(newPinnedHierarchyParams(t, newPinnedRootStores(t), ""))
+	require.NoError(t, err)
+	require.NoError(t, plain.Init(ctx))
+	_, err = plain.(*CA).OfflineSigningRequests(ctx)
+	require.ErrorIs(t, err, ErrNotOfflineRoot)
+	_, err = plain.(*CA).ImportIssuedCA(ctx, f.root.sign(t, offlineRequests(t, ca)[offlineIssuingCN], nil))
+	require.ErrorIs(t, err, ErrNotOfflineRoot)
+}
+
+// The TPM endorsement intermediate is a child of the offline root too: it
+// gets its own request and is imported only as an EK-only CA at path
+// length 0.
+func TestOfflineRoot_EndorsementIntermediate(t *testing.T) {
+	ctx := context.Background()
+	f := newOfflineRootFixture(t)
+	ca, requests := f.initWaiting(t)
+	require.Contains(t, requests, offlineEKCN)
+
+	_, err := ca.ImportIssuedCA(ctx, f.root.sign(t, requests[offlineEKCN], func(c *x509.Certificate) {
+		c.UnknownExtKeyUsage = nil
+	}))
+	require.ErrorIs(t, err, ErrIssuedCARefused)
+	require.ErrorIs(t, err, ErrEndorsementIssuerInvalid)
+
+	_, err = ca.ImportIssuedCA(ctx, f.root.sign(t, requests[offlineEKCN], nil))
+	require.NoError(t, err)
+	_, err = ca.ImportIssuedCA(ctx, f.root.sign(t, requests[offlineIssuingCN], nil))
+	require.NoError(t, err)
+	require.True(t, ca.IsInitialized())
+
+	endorsement, err := ca.EndorsementIssuerCertificate()
+	require.NoError(t, err)
+	assert.Equal(t, offlineEKCN, endorsement.Subject.CommonName)
+	require.NoError(t, endorsement.CheckSignatureFrom(f.root.cert))
+}
+
+func TestOfflineRoot_ConfigValidation(t *testing.T) {
+	config := offlineRootConfig("/root.pem")
+	require.NoError(t, config.Validate())
+
+	withKeys := offlineRootConfig("/root.pem")
+	withKeys.Identity[0].Keys = DefaultKeyConfig()
+	require.ErrorIs(t, withKeys.Validate(), ErrInvalidConfig)
+
+	rootSelected := offlineRootConfig("/root.pem")
+	rootSelected.SelectedCA = 0
+	require.ErrorIs(t, rootSelected.Validate(), ErrInvalidConfig)
+
+	onIntermediate := DefaultMultiIdentityCAConfigWithIntermediate()
+	onIntermediate.Identity[1].CertificateFile = "/x.pem"
+	require.ErrorIs(t, onIntermediate.Validate(), ErrInvalidConfig)
+}
+
+// A pin set beside an offline root refuses a certificate file whose key is
+// another one.
+func TestOfflineRoot_PinRefusesAnotherRootCertificate(t *testing.T) {
+	f := newOfflineRootFixture(t)
+	f.config.ExpectedRootSPKI = otherKeyPin(t)
+	err := f.newCA(t).Init(context.Background())
+	var mismatch *RootMismatchError
+	require.ErrorAs(t, err, &mismatch)
+	_, err = f.stores.certs.GetCertificate(offlineRootCN)
+	require.Error(t, err, "nothing is stored")
+}

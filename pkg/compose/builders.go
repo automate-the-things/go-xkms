@@ -334,6 +334,13 @@ func BuildCA(ctx context.Context, p CAParams) (ca.TrustedCA, error) {
 		return nil, &CANoIdentitiesError{}
 	}
 	root := p.Config.Identity[0]
+	if root.IsOfflineRoot() {
+		// An offline root has no key here (go-xkms#3061): the CA's own
+		// keystore is the issuing identity's.
+		if issuing := p.Config.IssuingIdentity(); issuing != nil {
+			root = *issuing
+		}
+	}
 	keyStore, err := p.BackendForStore(root.Subject.CommonName, root.GetStoreType())
 	if err != nil {
 		return nil, &CAOperationError{Operation: "resolve keystore", Err: err}
@@ -381,12 +388,25 @@ func BuildCA(ctx context.Context, p CAParams) (ca.TrustedCA, error) {
 	// unreadable (go-xkms#793). Init itself refuses with ca.ErrCAStateExists
 	// over any stored certificate or root key, so a new root is never
 	// created over existing state.
+	//
+	// Under an offline root, ca.ErrAwaitingIssuedCA from Load or Init is a
+	// state, not a failed start (go-xkms#3061): the CA is returned and
+	// refuses issuance until `xkmsctl ca import` brings the certificates
+	// the offline root signed for the requests `xkmsctl ca requests` gives.
 	if err := trustedCA.Load(ctx); err != nil {
+		if errors.Is(err, ca.ErrAwaitingIssuedCA) {
+			logger.Warn("CA waits for the certificates its offline root issues", "reason", err.Error())
+			return trustedCA, nil
+		}
 		if !errors.Is(err, ca.ErrCertificateNotFound) {
 			return nil, &CAOperationError{Operation: "load existing CA", Err: err}
 		}
 		logger.Info("No existing CA found, initializing new CA", "reason", err.Error())
 		if err := trustedCA.Init(ctx); err != nil {
+			if errors.Is(err, ca.ErrAwaitingIssuedCA) {
+				logger.Warn("CA waits for the certificates its offline root issues", "reason", err.Error())
+				return trustedCA, nil
+			}
 			return nil, &CAOperationError{Operation: "initialize new CA", Err: err}
 		}
 	}
