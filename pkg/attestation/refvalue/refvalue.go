@@ -212,7 +212,6 @@ func (m *Manifest) PCRDigests(hash crypto.Hash) (map[int][][]byte, error) {
 	return out, nil
 }
 
-
 // Named registers: the measurement keys a confidential guest's reference
 // values use for registers that have a name and no TPM index. A signed CoRIM
 // states one as a text-string mkey, which Veraison decodes as
