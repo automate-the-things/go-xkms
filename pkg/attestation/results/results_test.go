@@ -338,7 +338,6 @@ func TestNewIssuer_RefusesKeyThatMisfitsAlgorithm(t *testing.T) {
 	}
 }
 
-
 // vmResult is the unsigned vm layer result of a vTPM on a hypervisor whose
 // host's stored result affirms.
 func vmResult() Result {
@@ -426,16 +425,16 @@ func TestVM_NoHardwareLayer(t *testing.T) {
 func TestVM_HostResultRequired(t *testing.T) {
 	iss, _ := newIssuer(t)
 	cases := map[string]func(*Result){
-		"no host result":                func(r *Result) { r.HostResult = "" },
-		"no host appraisal":             func(r *Result) { r.Basis.HostAppraisal = "" },
-		"unknown host result":           func(r *Result) { r.HostResult = "trusted" },
-		"no root class":                 func(r *Result) { r.RootClass = "" },
-		"root class above virtual":      func(r *Result) { r.RootClass = claims.RootHardwareRooted },
-		"unknown boundary":              func(r *Result) { r.VTPMBoundary = "cloud" },
-		"no boundary":                   func(r *Result) { r.VTPMBoundary = "" },
-		"unknown host class":            func(r *Result) { r.HostClass = "sgx" },
-		"no generation":                 func(r *Result) { r.VTPMGeneration = 0 },
-		"another layer":                 func(r *Result) { r.Layer = LayerHardware },
+		"no host result":           func(r *Result) { r.HostResult = "" },
+		"no host appraisal":        func(r *Result) { r.Basis.HostAppraisal = "" },
+		"unknown host result":      func(r *Result) { r.HostResult = "trusted" },
+		"no root class":            func(r *Result) { r.RootClass = "" },
+		"root class above virtual": func(r *Result) { r.RootClass = claims.RootHardwareRooted },
+		"unknown boundary":         func(r *Result) { r.VTPMBoundary = "cloud" },
+		"no boundary":              func(r *Result) { r.VTPMBoundary = "" },
+		"unknown host class":       func(r *Result) { r.HostClass = "sgx" },
+		"no generation":            func(r *Result) { r.VTPMGeneration = 0 },
+		"another layer":            func(r *Result) { r.Layer = LayerHardware },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
