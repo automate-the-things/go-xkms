@@ -39,6 +39,58 @@ func recordBind(ctx context.Context) (context.Context, error) {
 
 var errUserReadOnRecordContext = errors.New("user read on the record binder's context")
 
+// userBoundKey marks a context userBinds.bind derived, with the tenant it
+// was bound for; no other context carries it.
+type userBoundKey struct{}
+
+// callerKey marks the refresh caller's context in the tenant tests.
+type callerKey struct{}
+
+// errUnboundUserLookup is returned by boundOnlyUsers for a lookup made on
+// a context the user binder did not derive for the user's tenant.
+var errUnboundUserLookup = errors.New("tenant user lookup on a context the binder did not derive")
+
+// boundOnlyUsers is a tenant's own user client, distinct from the system
+// resolver's: it refuses every lookup on a context userBinds.bind did not
+// derive for its tenant.
+type boundOnlyUsers struct {
+	qrdbtransport.UserClient
+	tenant string
+}
+
+func (u boundOnlyUsers) bound(ctx context.Context) error {
+	if ctx.Value(userBoundKey{}) != u.tenant {
+		return errUnboundUserLookup
+	}
+	return nil
+}
+
+func (u boundOnlyUsers) GetUser(ctx context.Context, id uint64) (*qrdbtransport.User, error) {
+	if err := u.bound(ctx); err != nil {
+		return nil, err
+	}
+	return u.UserClient.GetUser(ctx, id)
+}
+
+func (u boundOnlyUsers) GetUserByUsername(ctx context.Context, tenantID, username string) (*qrdbtransport.User, error) {
+	if err := u.bound(ctx); err != nil {
+		return nil, err
+	}
+	return u.UserClient.GetUserByUsername(ctx, tenantID, username)
+}
+
+func (u boundOnlyUsers) GetUserByEmail(ctx context.Context, tenantID, email string) (*qrdbtransport.User, error) {
+	if err := u.bound(ctx); err != nil {
+		return nil, err
+	}
+	return u.UserClient.GetUserByEmail(ctx, tenantID, email)
+}
+
+// callerContext is the refresh caller's context of the tenant tests.
+func callerContext() context.Context {
+	return context.WithValue(context.Background(), callerKey{}, "caller")
+}
+
 // userBinds records the tenants the user re-check binder ran for.
 type userBinds struct {
 	mu      sync.Mutex
@@ -52,7 +104,7 @@ func (u *userBinds) bind(ctx context.Context, tenantID string) (context.Context,
 	u.mu.Lock()
 	u.tenants = append(u.tenants, tenantID)
 	u.mu.Unlock()
-	return qrdbsdk.ContextWithTenant(ctx, tenantID), nil
+	return context.WithValue(qrdbsdk.ContextWithTenant(ctx, tenantID), userBoundKey{}, tenantID), nil
 }
 
 // newRefreshFixture builds an issuer over a fake qrdb client with one active
@@ -200,8 +252,9 @@ var errAcmeBind = errors.New("binder refuses tenant acme")
 
 // newTenantRefreshFixture builds an issuer whose acmeTenant is admitted and
 // whose users resolve through that tenant's own user client, and mints a
-// session for alice of acmeTenant. admitted records whether admission ran on
-// the caller's context (no binder value on it).
+// session for alice of acmeTenant. The tenant's user client refuses a lookup
+// not on the binder's context; admitted records whether admission ran on the
+// caller's context (the caller's value, no binder value).
 func newTenantRefreshFixture(t *testing.T, userBind func(context.Context, string) (context.Context, error)) (*token.Issuer, *token.Pair, *qrdbtransport.User, *qrdbsdk.Client, *[]bool) {
 	t.Helper()
 	client, _ := newFakeQRDBClient(t)
@@ -216,10 +269,11 @@ func newTenantRefreshFixture(t *testing.T, userBind func(context.Context, string
 		QRDBClient:       client,
 		StoreCallContext: recordBind,
 		UserCallContext:  userBind,
-		TenantUsers:      func(string) qrdbtransport.UserClient { return client.Users() },
+		TenantUsers: func(tenantID string) qrdbtransport.UserClient {
+			return boundOnlyUsers{UserClient: client.Users(), tenant: tenantID}
+		},
 		TenantExists: func(ctx context.Context, tenantID string) (bool, error) {
-			tenant, _ := qrdbsdk.TenantFromContext(ctx)
-			admitted = append(admitted, tenant != acmeTenant)
+			admitted = append(admitted, ctx.Value(callerKey{}) == "caller" && ctx.Value(userBoundKey{}) == nil)
 			return tenantID == acmeTenant, nil
 		},
 	})
@@ -244,7 +298,7 @@ func TestRefresh_TenantUserBinderErrorReachesCaller(t *testing.T) {
 		return ctx, nil
 	})
 
-	_, err := issuer.Refresh(context.Background(), pair.RefreshToken)
+	_, err := issuer.Refresh(callerContext(), pair.RefreshToken)
 	require.ErrorIs(t, err, errAcmeBind)
 }
 
@@ -256,7 +310,7 @@ func TestRefresh_TenantDisabledUserRefused(t *testing.T) {
 	issuer, pair, u, client, admitted := newTenantRefreshFixture(t, binds.bind)
 	require.NoError(t, client.Users().DisableUser(context.Background(), u.ID))
 
-	_, err := issuer.Refresh(context.Background(), pair.RefreshToken)
+	_, err := issuer.Refresh(callerContext(), pair.RefreshToken)
 	require.ErrorIs(t, err, auth.ErrUserDisabled)
 	require.Equal(t, []string{acmeTenant}, binds.tenants)
 	require.Equal(t, []bool{true}, *admitted)
@@ -268,9 +322,25 @@ func TestRefresh_TenantUserRefreshes(t *testing.T) {
 	binds := &userBinds{}
 	issuer, pair, _, _, _ := newTenantRefreshFixture(t, binds.bind)
 
-	_, err := issuer.Refresh(context.Background(), pair.RefreshToken)
+	issuer, pair, _, _, admitted := newTenantRefreshFixture(t, binds.bind)
+
+	_, err := issuer.Refresh(callerContext(), pair.RefreshToken)
 	require.NoError(t, err)
 	require.Equal(t, []string{acmeTenant}, binds.tenants)
+	require.Equal(t, []bool{true}, *admitted)
+}
+
+// TestRefresh_TenantLookupOffBinderContextRefused pins the tenant user
+// client of the fixture: a binder that hands back a context it did not
+// derive for the tenant gets the lookup refused, so the tests above prove
+// the lookup ran on the binder's context.
+func TestRefresh_TenantLookupOffBinderContextRefused(t *testing.T) {
+	issuer, pair, _, _, _ := newTenantRefreshFixture(t, func(ctx context.Context, tenantID string) (context.Context, error) {
+		return qrdbsdk.ContextWithTenant(ctx, tenantID), nil
+	})
+
+	_, err := issuer.Refresh(callerContext(), pair.RefreshToken)
+	require.ErrorIs(t, err, errUnboundUserLookup)
 }
 
 // userResolverFunc adapts a function to token.UserResolver.
