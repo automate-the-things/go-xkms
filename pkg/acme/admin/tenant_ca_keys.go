@@ -84,15 +84,10 @@ func (s *TenantAwareAdminService) discardCAKey(ctx context.Context, tenantID, ca
 	}
 }
 
-// releaseTenantCAKeys removes the key and certificate of every CA of a
-// tenant about to be deleted: the root, and each intermediate its record or
-// the cache names. A tenant made again under the same ID starts with no
-// CA key. Best-effort, as ReleaseTenant is: a failure is logged.
-func (s *TenantAwareAdminService) releaseTenantCAKeys(ctx context.Context, tenantID string) {
-	keys := s.tenantCAKeys()
-	if keys == nil {
-		return
-	}
+// tenantCAKeyInventory names every CA of tenantID whose key the backend may
+// hold: the root, and each intermediate its record or the cache names. It is
+// read before the tenant's deletion, while its record still exists.
+func (s *TenantAwareAdminService) tenantCAKeyInventory(ctx context.Context, tenantID string) []string {
 	caIDs := map[string]struct{}{kms.TenantRootCAID: {}}
 	s.mu.RLock()
 	if entry, ok := s.tenantCAs[tenantID]; ok {
@@ -119,7 +114,23 @@ func (s *TenantAwareAdminService) releaseTenantCAKeys(ctx context.Context, tenan
 			}
 		}
 	}
+	ids := make([]string, 0, len(caIDs))
 	for id := range caIDs {
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// releaseTenantCAKeys removes the key and certificate of each CA in caIDs,
+// the inventory of a tenant whose deletion has committed. A tenant made
+// again under the same ID starts with no CA key. Best-effort, as the tenant
+// release is: a failure is logged.
+func (s *TenantAwareAdminService) releaseTenantCAKeys(ctx context.Context, tenantID string, caIDs []string) {
+	keys := s.tenantCAKeys()
+	if keys == nil {
+		return
+	}
+	for _, id := range caIDs {
 		if err := keys.DeleteCA(ctx, tenantID, id); err != nil {
 			s.logger.Error("failed to delete the key of a deleted tenant's CA",
 				slog.String("tenant_id", tenantID),

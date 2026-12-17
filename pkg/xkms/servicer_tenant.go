@@ -43,9 +43,11 @@ type TenantRecords interface {
 	CreateTenantRecord(ctx context.Context, tenantID, name string, settings *transport.TenantSettingsInfo) error
 	// TenantRecord returns the tenant's record, or nil when none is kept.
 	TenantRecord(ctx context.Context, tenantID string) (*transport.TenantRecord, error)
-	// ReleaseTenant removes the CA data kept for a tenant about to be
-	// deleted (roles, CA material), best-effort.
-	ReleaseTenant(ctx context.Context, tenantID string)
+	// PrepareTenantRelease reads the inventory of the CA data kept for a
+	// tenant about to be deleted (roles, CA material) and removes nothing.
+	// The returned release removes it, best-effort, and is called only
+	// after the tenant's deletion has committed.
+	PrepareTenantRelease(ctx context.Context, tenantID string) (release func(context.Context))
 	// DeleteTenantRecord removes the record of a deleted tenant.
 	DeleteTenantRecord(ctx context.Context, tenantID string) error
 }
@@ -285,16 +287,20 @@ func (s *XKMSService) DeleteTenant(ctx context.Context, tenantID string) error {
 		return ErrTenantServiceNotConfigured
 	}
 
+	// The tenant's CA data is inventoried first and released only once the
+	// deletion has committed: a failed delete keeps a live tenant's CA keys.
 	records := s.tenantRecords.load()
+	release := func(context.Context) {}
 	if records != nil {
 		if _, err := s.tenantService.GetTenant(ctx, tenantID); err != nil {
 			return err
 		}
-		records.ReleaseTenant(ctx, tenantID)
+		release = records.PrepareTenantRelease(ctx, tenantID)
 	}
 	if err := s.tenantService.DeleteTenant(ctx, tenantID); err != nil {
 		return err
 	}
+	release(ctx)
 	if records != nil {
 		if err := records.DeleteTenantRecord(ctx, tenantID); err != nil {
 			return &TenantRecordError{Op: "delete tenant record", TenantID: tenantID, Err: err}
