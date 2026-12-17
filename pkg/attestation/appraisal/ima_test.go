@@ -726,6 +726,27 @@ func TestAppraise_UnsupportedTemplateKeepsTheFirmwareLogGenuine(t *testing.T) {
 	}
 }
 
+
+// TestAppraise_BootAggregateAloneJudgesNoFile appraises a proven list that
+// holds boot_aggregate alone against a manifest that lists files: no file
+// is judged, so the check is absent, never a pass (#3376).
+func TestAppraise_BootAggregateAloneJudgesNoFile(t *testing.T) {
+	nonce := []byte("ima-nonce")
+	w := newIMAWorld(t, imaBoot())
+	list, pcr10 := appraisaltest.IMAList(appraisaltest.IMABootAggregate(imaBoot()))
+	result := w.appraiseIMA(t, withPCR(10, pcr10), list, nonce, nonce)
+	check := checkOf(result, AppraisalCheckIMALog)
+	if check.Outcome != AppraisalAbsent || !strings.Contains(check.Reason, "no file") {
+		t.Fatalf("ima-log = %+v, want absent: no file judged", check)
+	}
+	if result.Verified {
+		t.Fatal("a list of boot_aggregate alone verified")
+	}
+	if m := result.IMAMeasurements; m == nil || m.BootAggregate != imaBootMatched || m.Matched != 0 {
+		t.Fatalf("measurements = %+v, want boot_aggregate matched and no file", m)
+	}
+}
+
 // TestAppraise_InvalidPCRSetStillAppraisesTheList: a request whose PCR set
 // no bank can hold fails its quote, and its list is still appraised with
 // no verified quote: unanchored, never missing.
