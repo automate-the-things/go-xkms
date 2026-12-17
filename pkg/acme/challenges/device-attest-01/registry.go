@@ -394,6 +394,26 @@ func verifyAliasSignature(leaf *x509.Certificate, key *ecdsa.PublicKey) error {
 }
 
 // notAuthorized reports a refusal of the device by its provisioning record.
+// refuseUnacceptedProfile refuses, under ErrEATProfileNotAccepted, an alias
+// whose claims set names the trusted-firmware EAT profile. verifyDICEAttestation
+// runs it before any registry verifier, so the refusal holds for an injected
+// RegisteredDeviceVerifier too and comes before any appraisal of the claims
+// set (a populated application reference would otherwise refuse the
+// profile's measurements for their shape). An alias with no readable claims
+// set or profile is left to the registry verifier, which refuses it on its
+// own terms; a refusal needs no anchor, so nothing here is believed.
+func refuseUnacceptedProfile(leaf *x509.Certificate) error {
+	claims, err := dice.UccsFromCertificate(leaf)
+	if err != nil {
+		return nil
+	}
+	version, err := dice.ClaimsSetProfile(claims)
+	if err != nil || version != dice.ProfileTrustedFirmware {
+		return nil
+	}
+	return &errs.Joined{Lead: ErrCertificateChainInvalid, Detail: "the eat_profile is outside ACME", Cause: ErrEATProfileNotAccepted}
+}
+
 func notAuthorized(reason error) error {
 	return &errs.Joined{Lead: ErrDeviceNotAuthorized, Cause: reason}
 }

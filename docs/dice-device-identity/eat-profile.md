@@ -457,9 +457,11 @@ parser (`dice.ApplicationEvidence`) admits only the single `app` file, so a
 multi-layer or `fw`-only image has no 32 bytes to recheck. Until a later
 revision of this document defines this profile's possession template and its
 finalize-time reference recheck, device-attest-01 refuses an alias whose
-claims set names this profile at the challenge
-(`ErrEATProfileNotAccepted`, `pkg/acme/challenges/device-attest-01/registry.go`)
-rather than validating it and reading it as version 1, and the possession
+claims set names this profile at the challenge's entry, before any appraisal
+of the claims set and whichever registry verifier is configured
+(`ErrEATProfileNotAccepted`, `refuseUnacceptedProfile`,
+`pkg/acme/challenges/device-attest-01/registry.go`;
+`TestDeviceAttestRefusesTheTrustedFirmwareProfileFirst`) rather than validating it and reading it as version 1, and the possession
 template refuses a request that carries it
 (`TestDeviceAttestRefusesTheTrustedFirmwareProfile`). A device that enrolls
 through ACME keeps sending version 1 or 2 until then.

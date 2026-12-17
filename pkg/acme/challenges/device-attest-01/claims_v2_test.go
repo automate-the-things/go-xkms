@@ -281,7 +281,6 @@ func TestDeviceAttestRefusesTheTrustedFirmwareProfile(t *testing.T) {
 	})
 }
 
-
 // acceptingRegistry is an injected RegisteredDeviceVerifier that vouches for
 // every alias: the profile refusal must not depend on the registry verifier
 // running it.
