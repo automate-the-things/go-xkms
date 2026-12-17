@@ -58,7 +58,6 @@ func TestCARequests_TextPrintsEachRequest(t *testing.T) {
 	mc := newMockCAClient()
 	mc.offlineResp = offlineRequestsResp()
 	cfg, _ := setupCATest(t, mc, "text")
-	caRequestsDir = ""
 
 	out := captureCAStdout(t, func() { listOfflineSigningRequests(cfg, NewPrinter(cfg.OutputFormat, os.Stdout)) })
 	assert.Contains(t, out, "# Example Intermediate/CA")
@@ -69,33 +68,15 @@ func TestCARequests_NoneWaiting(t *testing.T) {
 	mc := newMockCAClient()
 	mc.offlineResp = &transport.OfflineSigningRequestsResponse{Requests: []transport.OfflineSigningRequest{}, Awaiting: []string{}}
 	cfg, _ := setupCATest(t, mc, "text")
-	caRequestsDir = ""
 
 	out := captureCAStdout(t, func() { listOfflineSigningRequests(cfg, NewPrinter(cfg.OutputFormat, os.Stdout)) })
 	assert.Contains(t, out, "No CA identity waits")
-}
-
-func TestCARequests_OutputDirWritesSafeFileNames(t *testing.T) {
-	mc := newMockCAClient()
-	mc.offlineResp = offlineRequestsResp()
-	cfg, _ := setupCATest(t, mc, "text")
-	dir := t.TempDir()
-	caRequestsDir = dir
-	t.Cleanup(func() { caRequestsDir = "" })
-
-	out := captureCAStdout(t, func() { listOfflineSigningRequests(cfg, NewPrinter(cfg.OutputFormat, os.Stdout)) })
-	path := filepath.Join(dir, "Example_Intermediate_CA.csr")
-	assert.Contains(t, out, path)
-	data, err := os.ReadFile(path)
-	require.NoError(t, err)
-	assert.Equal(t, mc.offlineResp.Requests[0].CSRPEM, data)
 }
 
 func TestCARequests_JSON(t *testing.T) {
 	mc := newMockCAClient()
 	mc.offlineResp = offlineRequestsResp()
 	cfg, _ := setupCATest(t, mc, "json")
-	caRequestsDir = ""
 
 	out := captureCAStdout(t, func() { listOfflineSigningRequests(cfg, NewPrinter(cfg.OutputFormat, os.Stdout)) })
 	var got transport.OfflineSigningRequestsResponse
@@ -155,13 +136,6 @@ func TestCAImport_MissingFileAndRefusalExit(t *testing.T) {
 	assert.Equal(t, 1, captureExit(t, func() { importIssuedCA(cfg, NewPrinter(cfg.OutputFormat, os.Stdout)) }))
 }
 
-func TestCSRFileName_StaysInTheDirectory(t *testing.T) {
-	assert.Equal(t, "intermediate.csr", csrFileName("intermediate"))
-	assert.Equal(t, "_._etc_passwd.csr", csrFileName("../etc/passwd"))
-	assert.Equal(t, "_.csr", csrFileName(""))
-	assert.Equal(t, "a.b.csr", csrFileName("a.b"))
-}
-
 func TestCACommands_Registered(t *testing.T) {
 	var names []string
 	for _, c := range caCmd.Commands() {
@@ -170,5 +144,6 @@ func TestCACommands_Registered(t *testing.T) {
 	assert.Contains(t, names, "requests")
 	assert.Contains(t, names, "import")
 	assert.NotNil(t, caImportCmd.Flags().Lookup("cert"))
-	assert.NotNil(t, caRequestsCmd.Flags().Lookup("output-dir"))
+	// The requests are printed (text or JSON); the command writes no files.
+	assert.Nil(t, caRequestsCmd.Flags().Lookup("output-dir"))
 }
