@@ -23,7 +23,10 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/backend"
 )
 
 // updateKeyBlobGolden regenerates the key-blob golden fixture. The key blob
@@ -144,6 +147,95 @@ func TestKeyBlobGolden_DecodesTheGoldenBlob(t *testing.T) {
 	if !bytes.Equal(dek, keyBlobGoldenDEK) {
 		t.Fatalf("unwrapped DEK = %x, want %x", dek, keyBlobGoldenDEK)
 	}
+}
+
+// keyBlobSoftwareGoldenPath is a key blob the software backend wrote, through
+// Wrap, under the fixed test wrapping key keyBlobSoftwareWrapKey: format 1.
+// The software backend's nonce is random, so this blob is written once and
+// kept; -update rewrites it only before the release-candidate freeze.
+const keyBlobSoftwareGoldenPath = "testdata/stored-format/key-blob-v1-software.json"
+
+// keyBlobSoftwareKeyRef names the imported test wrapping key.
+const keyBlobSoftwareKeyRef = "golden-wrap"
+
+var (
+	// keyBlobSoftwareWrapKey is the AES-256 test wrapping key, imported
+	// into the software backend; a test key, it protects nothing.
+	keyBlobSoftwareWrapKey = bytes.Repeat([]byte{0x42}, 32)
+	keyBlobSoftwareDEK     = bytes.Repeat([]byte{0x5a}, 32)
+)
+
+// importGoldenWrapKey returns a provider bound to a key service whose
+// software backend holds keyMaterial, imported by BYOK as the AES-256 key
+// keyBlobSoftwareKeyRef.
+func importGoldenWrapKey(t *testing.T, keyMaterial []byte) *KeyWrapProvider {
+	t.Helper()
+	svc := setupDeriveService(t)
+	ctx := context.Background()
+
+	b, err := svc.resolveTenantBackend("software", "")
+	require.NoError(t, err)
+	importer, ok := importBackendFor(b)
+	require.True(t, ok, "the software backend imports keys")
+
+	req := &transport.ImportKeyRequest{
+		Backend:   "software",
+		KeyID:     keyBlobSoftwareKeyRef,
+		KeyType:   "aes",
+		KeySize:   256,
+		Algorithm: string(backend.WrappingAlgorithmRSA_AES_KEY_WRAP_SHA_256),
+	}
+	attrs, err := buildImportKeyAttributes(req, "software", b.Type())
+	require.NoError(t, err)
+	params, err := importer.GetImportParameters(ctx, attrs, backend.WrappingAlgorithmRSA_AES_KEY_WRAP_SHA_256)
+	require.NoError(t, err)
+	wrapped, err := importer.WrapKey(ctx, keyMaterial, params)
+	require.NoError(t, err)
+	req.WrappedKeyMaterial = wrapped.WrappedKey
+	req.ImportToken = wrapped.ImportToken
+	_, err = svc.ImportKey(ctx, req)
+	require.NoError(t, err)
+
+	p := NewKeyWrapProvider("software")
+	p.Bind(svc)
+	return p
+}
+
+// TestKeyBlobGolden_SoftwareBackendUnwrapsTheCommittedBlob unwraps the exact
+// committed bytes of a blob the software backend wrote, through the real
+// backend's decryption under the fixed test wrapping key. A change that
+// leaves existing wrapped keys unreadable fails here, which a round trip
+// through the current writer cannot show.
+func TestKeyBlobGolden_SoftwareBackendUnwrapsTheCommittedBlob(t *testing.T) {
+	p := importGoldenWrapKey(t, keyBlobSoftwareWrapKey)
+	ctx := context.Background()
+
+	if *updateKeyBlobGolden {
+		blob, err := p.Wrap(ctx, keyBlobSoftwareKeyRef, keyBlobSoftwareDEK)
+		require.NoError(t, err)
+		require.NoError(t, os.MkdirAll(filepath.Dir(keyBlobSoftwareGoldenPath), 0o750))
+		require.NoError(t, os.WriteFile(keyBlobSoftwareGoldenPath, append(blob, '\n'), 0o600))
+	}
+	golden := readStoredFormatGolden(t, keyBlobSoftwareGoldenPath)
+
+	var env keyWrapEnvelope
+	require.NoError(t, json.Unmarshal(golden, &env))
+	require.EqualValues(t, keyWrapFormat, env.Format, "format")
+
+	dek, err := p.Unwrap(ctx, keyBlobSoftwareKeyRef, golden)
+	require.NoError(t, err, "the software backend no longer unwraps a committed key blob")
+	require.Equal(t, keyBlobSoftwareDEK, dek)
+}
+
+// TestKeyBlobGolden_SoftwareBlobNeedsItsWrappingKey shows the committed blob
+// is real ciphertext: under any other wrapping key the backend refuses it.
+func TestKeyBlobGolden_SoftwareBlobNeedsItsWrappingKey(t *testing.T) {
+	p := importGoldenWrapKey(t, bytes.Repeat([]byte{0x43}, 32))
+	golden := readStoredFormatGolden(t, keyBlobSoftwareGoldenPath)
+
+	_, err := p.Unwrap(context.Background(), keyBlobSoftwareKeyRef, golden)
+	var failed *KeyWrapUnwrapFailedError
+	require.ErrorAs(t, err, &failed)
 }
 
 func readStoredFormatGolden(t *testing.T, path string) []byte {
