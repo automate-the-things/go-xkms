@@ -436,7 +436,6 @@ func TestAppraise_FirmwareAndIMALogs(t *testing.T) {
 	}
 }
 
-
 // TestAppraise_ResetRegister10KeepsTheFirmwareComparison: a quote that shows
 // register 10 at its reset value while the firmware log records an extension
 // of it is a contradiction no IMA list hides (#3395). The list, unanchored

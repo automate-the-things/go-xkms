@@ -1803,7 +1803,6 @@ type judgedRegisters struct {
 	imaAtReset bool
 }
 
-
 // atResetValue reports whether value is a register's reset value: present
 // and all zero.
 func atResetValue(value []byte) bool {
