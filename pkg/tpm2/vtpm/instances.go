@@ -58,6 +58,16 @@ const (
 	// state key is read from, and the socket the Manager bound for it.
 	keyFD    = 3
 	listenFD = 4
+
+	// stateFD is the descriptor of a named instance's state directory, which
+	// swtpm opens as /proc/self/fd/<stateFD>: it reaches its state without
+	// search access to StateDir or any directory above it.
+	stateFD = 5
+
+	// instancesDir is the Manager's own parent, under StateDir and under
+	// RunDir, of every named instance's directory. A tenant ID cannot
+	// contain its ':', so no tenant's directory is ever it.
+	instancesDir = ":instances"
 )
 
 // Credential is the user and group a named instance's swtpm runs as.
@@ -74,9 +84,9 @@ type InstanceSpec struct {
 	// Mode is ModeServer or ModeQEMU. Empty is refused.
 	Mode Mode
 
-	// RunAs is the instance's own user: its swtpm runs as this user, and its
-	// socket directory, and its state directory while its process runs, are
-	// owned by it. Required; never root, never the Manager's own user or
+	// RunAs is the instance's own user: its swtpm runs as this user, its
+	// state directory is owned by it while its process runs, and its socket
+	// (in a directory of the Manager's) is owned by it. Required; never root, never the Manager's own user or
 	// group, and never the user of another named instance. The generation
 	// record binds the name to the user across restarts.
 	RunAs *Credential
@@ -118,10 +128,11 @@ func (m *Manager) StartInstance(ctx context.Context, spec InstanceSpec) error {
 	}
 	id := InstanceID(spec.Name)
 	runAs := *spec.RunAs
-	sockDir := filepath.Join(m.cfg.RunDir, id)
+	sockDir := filepath.Join(m.cfg.RunDir, instancesDir, spec.Name)
 	inst := m.newInstance(id, spec.Mode)
 	inst.name = spec.Name
 	inst.runAs = &runAs
+	inst.stateDir = filepath.Join(m.cfg.StateDir, instancesDir, spec.Name)
 	inst.sockDir = sockDir
 	inst.socket = filepath.Join(sockDir, "tpm.sock")
 	inst.ctrl = filepath.Join(sockDir, "ctrl.sock")

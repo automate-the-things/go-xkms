@@ -560,6 +560,14 @@ func (m *Manager) spawn(inst *instance) (*process, error) {
 	cmd.SysProcAttr = runAsAttr(inst.runAs)
 
 	if inst.name != "" {
+		// swtpm, running as the instance's user, reaches its state through
+		// this descriptor (stateFD), opened while the directory is parked.
+		stateDir, err := openStateDir(inst.stateDir)
+		if err != nil {
+			return nil, &StartError{Tenant: inst.tenant, Err: errors.Join(err, keyRead.Close(), keyWrite.Close())}
+		}
+		defer func() { _ = stateDir.Close() }()
+		cmd.ExtraFiles = append(cmd.ExtraFiles, stateDir)
 		if err := m.handState(inst); err != nil {
 			return nil, &StartError{Tenant: inst.tenant, Err: errors.Join(err, keyRead.Close(), keyWrite.Close(), m.parkState(inst))}
 		}
@@ -839,9 +847,10 @@ func waitIgnoringKill(cmd *exec.Cmd) error {
 }
 
 // validateTenant refuses a tenant ID that cannot safely name a directory
-// and socket, or enter swtpm's comma-separated option strings.
+// and socket, or enter swtpm's comma-separated option strings, and one with
+// a ':', which only the Manager's own names (instancesDir) carry.
 func validateTenant(tenant string) error {
-	if tenant == "" || tenant == "." || tenant == ".." || strings.ContainsAny(tenant, `/\,`) || reservedID(tenant) {
+	if tenant == "" || tenant == "." || tenant == ".." || strings.ContainsAny(tenant, `/\,:`) || reservedID(tenant) {
 		return ErrInvalidTenant
 	}
 	return nil
@@ -852,7 +861,11 @@ func validateTenant(tenant string) error {
 // has only the control channel, over which QEMU passes the data channel and
 // initializes the TPM.
 func (i *instance) args() []string {
-	args := []string{"socket", "--tpm2", "--tpmstate", "dir=" + i.stateDir + ",mode=0600"}
+	dir := i.stateDir
+	if i.name != "" {
+		dir = "/proc/self/fd/" + strconv.Itoa(stateFD)
+	}
+	args := []string{"socket", "--tpm2", "--tpmstate", "dir=" + dir + ",mode=0600"}
 	listen := "type=unixio,fd=" + strconv.Itoa(listenFD)
 	if i.mode == ModeQEMU {
 		args = append(args, "--ctrl", listen)
