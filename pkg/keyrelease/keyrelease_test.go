@@ -46,22 +46,22 @@ type fakeAppraisal struct {
 	format       EvidenceFormat
 	verified     bool
 	refValues    string
-	measurements map[string][]byte
+	entries      [][]byte
 	exceptions   []string
 	evidenceTime time.Time
 	boundKey     []byte
 	binding      []byte
 }
 
-func (a *fakeAppraisal) ResultID() string                { return a.resultID }
-func (a *fakeAppraisal) Format() EvidenceFormat          { return a.format }
-func (a *fakeAppraisal) Verified() bool                  { return a.verified }
-func (a *fakeAppraisal) ReferenceValues() string         { return a.refValues }
-func (a *fakeAppraisal) Measurements() map[string][]byte { return a.measurements }
-func (a *fakeAppraisal) PolicyExceptions() []string      { return a.exceptions }
-func (a *fakeAppraisal) EvidenceTime() time.Time         { return a.evidenceTime }
-func (a *fakeAppraisal) BoundKey() []byte                { return a.boundKey }
-func (a *fakeAppraisal) KeyBinding() []byte              { return a.binding }
+func (a *fakeAppraisal) ResultID() string           { return a.resultID }
+func (a *fakeAppraisal) Format() EvidenceFormat     { return a.format }
+func (a *fakeAppraisal) Verified() bool             { return a.verified }
+func (a *fakeAppraisal) ReferenceValues() string    { return a.refValues }
+func (a *fakeAppraisal) LaunchEntries() [][]byte    { return a.entries }
+func (a *fakeAppraisal) PolicyExceptions() []string { return a.exceptions }
+func (a *fakeAppraisal) EvidenceTime() time.Time    { return a.evidenceTime }
+func (a *fakeAppraisal) BoundKey() []byte           { return a.boundKey }
+func (a *fakeAppraisal) KeyBinding() []byte         { return a.binding }
 
 type recordingSink struct {
 	mu     sync.Mutex
@@ -82,13 +82,12 @@ func testRecord() *keypolicy.Record {
 	rec := keypolicy.Implicit("payments-dek", "software")
 	rec.Policy = &keypolicy.Policy{
 		Version: 1,
-		Release: &keypolicy.ReleaseCondition{
-			PlatformClasses: []string{classCVM},
-			ReferenceValues: []string{refValues},
-			LaunchMeasurements: []keypolicy.LaunchMeasurement{
-				{Name: "launch", Digest: launchDigest()},
-			},
-			MaxEvidenceAgeSeconds: 300,
+		Release: &keypolicy.ReleasePolicy{
+			PlatformClasses:    []string{classCVM},
+			ReferenceValues:    []string{refValues},
+			LaunchMeasurements: [][]byte{launchDigest()},
+			ForbidExceptions:   true,
+			MaxEvidenceAge:     5 * time.Minute,
 		},
 	}
 	return rec
@@ -103,7 +102,7 @@ func boundAppraisal(t *testing.T, pub *ecdh.PublicKey) *fakeAppraisal {
 		format:       formatSNP,
 		verified:     true,
 		refValues:    refValues,
-		measurements: map[string][]byte{"launch": launchDigest(), "other": {0x01}},
+		entries:      [][]byte{{0x01}, launchDigest()},
 		evidenceTime: testNow.Add(-time.Minute),
 		boundKey:     raw,
 		binding:      sum[:],
@@ -197,6 +196,65 @@ func TestReleaseKeyAtMaximumAge(t *testing.T) {
 	assert.NotNil(t, rel)
 }
 
+// Without ForbidExceptions a policy exception in the log does not block a
+// release (section 5).
+func TestReleaseKeyExceptionsAllowedUnlessForbidden(t *testing.T) {
+	r := newTestReleaser(t, &recordingSink{})
+	priv := workloadKey(t)
+	rec := testRecord()
+	rec.Policy.Release.ForbidExceptions = false
+	a := boundAppraisal(t, priv.PublicKey())
+	a.exceptions = []string{"secure-boot-disabled"}
+
+	rel, err := r.ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: a})
+	require.NoError(t, err)
+	assert.NotNil(t, rel)
+}
+
+// A node-level key, with no launch measurements, releases whatever the log
+// holds.
+func TestReleaseKeyNoLaunchCondition(t *testing.T) {
+	r := newTestReleaser(t, &recordingSink{})
+	priv := workloadKey(t)
+	rec := testRecord()
+	rec.Policy.Release.LaunchMeasurements = nil
+	a := boundAppraisal(t, priv.PublicKey())
+	a.entries = nil
+
+	rel, err := r.ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: a})
+	require.NoError(t, err)
+	assert.NotNil(t, rel)
+}
+
+// A condition with no MaxEvidenceAge takes the server's maximum.
+func TestReleaseKeyServerMaxEvidenceAge(t *testing.T) {
+	rec := func() *keypolicy.Record {
+		r := testRecord()
+		r.Policy.Release.MaxEvidenceAge = 0
+		return r
+	}
+	priv := workloadKey(t)
+	release := func(r *Releaser, age time.Duration) error {
+		a := boundAppraisal(t, priv.PublicKey())
+		a.evidenceTime = testNow.Add(-age)
+		_, err := r.ReleaseKey(context.Background(), Request{Record: rec(), Material: keyMaterial(t), Appraisal: a})
+		return err
+	}
+
+	def := newTestReleaser(t, &recordingSink{})
+	require.NoError(t, release(def, DefaultMaxEvidenceAge))
+	var refusal *RefusalError
+	require.ErrorAs(t, release(def, DefaultMaxEvidenceAge+time.Second), &refusal)
+	assert.Equal(t, ReasonEvidenceStale, refusal.Reason)
+
+	short, err := NewReleaser(testRegistry(t), &recordingSink{},
+		WithClock(func() time.Time { return testNow }), WithMaxEvidenceAge(30*time.Second))
+	require.NoError(t, err)
+	require.NoError(t, release(short, 30*time.Second))
+	require.ErrorAs(t, release(short, 31*time.Second), &refusal)
+	assert.Equal(t, ReasonEvidenceStale, refusal.Reason)
+}
+
 // Every unmet condition is a typed refusal that carries no key material,
 // and every refusal is audited with the attestation result it judged.
 func TestReleaseKeyRefusals(t *testing.T) {
@@ -210,13 +268,15 @@ func TestReleaseKeyRefusals(t *testing.T) {
 		{name: "key disabled", reason: ReasonKeyUnavailable, record: func(r *keypolicy.Record) { r.Status = keypolicy.StatusDisabled }},
 		{name: "no policy", reason: ReasonNoCondition, record: func(r *keypolicy.Record) { r.Policy = nil }},
 		{name: "no condition", reason: ReasonNoCondition, record: func(r *keypolicy.Record) { r.Policy.Release = nil }},
-		{name: "invalid condition", reason: ReasonInvalidCondition, record: func(r *keypolicy.Record) { r.Policy.Release.MaxEvidenceAgeSeconds = 0 }},
+		{name: "invalid condition", reason: ReasonInvalidCondition, record: func(r *keypolicy.Record) { r.Policy.Release.MaxEvidenceAge = -time.Second }},
 		{name: "not verified", reason: ReasonNotVerified, apprl: func(a *fakeAppraisal) { a.verified = false }},
 		{name: "unregistered format", reason: ReasonUnknownFormat, apprl: func(a *fakeAppraisal) { a.format = "test/unknown" }},
 		{name: "class not allowed", reason: ReasonPlatformClass, apprl: func(a *fakeAppraisal) { a.format = formatTPM }},
 		{name: "reference values not named", reason: ReasonReferenceValues, apprl: func(a *fakeAppraisal) { a.refValues = "other-values" }},
-		{name: "measurement missing", reason: ReasonMeasurement, apprl: func(a *fakeAppraisal) { delete(a.measurements, "launch") }},
-		{name: "measurement differs", reason: ReasonMeasurement, apprl: func(a *fakeAppraisal) { a.measurements["launch"] = []byte{0xaa, 0xbb, 0xcd} }},
+		{name: "TCB floor set", reason: ReasonTCB, record: func(r *keypolicy.Record) { r.Policy.Release.MinTCB = []byte{0x01} }},
+		{name: "measurement missing", reason: ReasonMeasurement, apprl: func(a *fakeAppraisal) { a.entries = a.entries[:1] }},
+		{name: "measurement differs", reason: ReasonMeasurement, apprl: func(a *fakeAppraisal) { a.entries[1] = []byte{0xaa, 0xbb, 0xcd} }},
+		{name: "no log entries", reason: ReasonMeasurement, apprl: func(a *fakeAppraisal) { a.entries = nil }},
 		{name: "policy exception in log", reason: ReasonPolicyException, apprl: func(a *fakeAppraisal) { a.exceptions = []string{"secure-boot-disabled"} }},
 		{name: "evidence too old", reason: ReasonEvidenceStale, apprl: func(a *fakeAppraisal) { a.evidenceTime = testNow.Add(-5*time.Minute - time.Second) }},
 		{name: "evidence time missing", reason: ReasonEvidenceStale, apprl: func(a *fakeAppraisal) { a.evidenceTime = time.Time{} }},

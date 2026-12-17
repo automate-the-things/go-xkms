@@ -15,7 +15,7 @@
 // the key's release condition (SPEC row attested-key-release, #2822).
 //
 // ReleaseKey judges an Appraisal, the Verifier's result for the workload's
-// evidence, against the keypolicy.ReleaseCondition stored on the key's
+// evidence, against the keypolicy.ReleasePolicy stored on the key's
 // policy. A release wraps the key with HPKE (RFC 9180)
 // DHKEM(P-256)/HKDF-SHA-256/AES-256-GCM, from the Go standard library only,
 // to the public key the evidence binds by its SHA-512 digest. Every release
@@ -61,11 +61,13 @@ type Appraisal interface {
 	// ReferenceValues names the stored reference values the evidence was
 	// appraised against.
 	ReferenceValues() string
-	// Measurements are the launch measurements the evidence reports, by
-	// name.
-	Measurements() map[string][]byte
+	// LaunchEntries are the digests of the launch entries in the
+	// measurement log the evidence covers, after the log replayed to the
+	// register values in the evidence.
+	LaunchEntries() [][]byte
 	// PolicyExceptions lists the policy exceptions the appraised
-	// measurement log records; any one refuses a release.
+	// measurement log records since boot; with ForbidExceptions any one
+	// refuses a release.
 	PolicyExceptions() []string
 	// EvidenceTime is when the evidence was produced.
 	EvidenceTime() time.Time
@@ -112,11 +114,27 @@ type Release struct {
 	Ciphertext []byte
 }
 
+// DefaultMaxEvidenceAge is the oldest evidence a release condition with no
+// MaxEvidenceAge of its own admits, unless WithMaxEvidenceAge sets another.
+const DefaultMaxEvidenceAge = 5 * time.Minute
+
 // Releaser decides releases.
 type Releaser struct {
-	registry *Registry
-	audit    AuditSink
-	now      func() time.Time
+	registry       *Registry
+	audit          AuditSink
+	now            func() time.Time
+	maxEvidenceAge time.Duration
+}
+
+// WithMaxEvidenceAge sets the server's maximum evidence age, applied to a
+// release condition whose MaxEvidenceAge is zero. A non-positive age is
+// ignored.
+func WithMaxEvidenceAge(age time.Duration) Option {
+	return func(r *Releaser) {
+		if age > 0 {
+			r.maxEvidenceAge = age
+		}
+	}
 }
 
 // Option configures a Releaser.
@@ -140,7 +158,7 @@ func NewReleaser(registry *Registry, audit AuditSink, opts ...Option) (*Releaser
 	if audit == nil {
 		return nil, ErrNilAuditSink
 	}
-	r := &Releaser{registry: registry, audit: audit, now: time.Now}
+	r := &Releaser{registry: registry, audit: audit, now: time.Now, maxEvidenceAge: DefaultMaxEvidenceAge}
 	for _, opt := range opts {
 		opt(r)
 	}
@@ -220,20 +238,29 @@ func (r *Releaser) judge(rec *keypolicy.Record, a Appraisal, now time.Time) (*ec
 	if !slices.Contains(cond.ReferenceValues, a.ReferenceValues()) {
 		return nil, ReasonReferenceValues, a.ReferenceValues()
 	}
-	measured := a.Measurements()
-	for _, m := range cond.LaunchMeasurements {
-		if got, ok := measured[m.Name]; !ok || !bytes.Equal(got, m.Digest) {
-			return nil, ReasonMeasurement, m.Name
+	if len(cond.MinTCB) > 0 {
+		// No class registers a TCB comparison yet (plan slice 2b), so a
+		// floor cannot be shown to be met.
+		return nil, ReasonTCB, class
+	}
+	entries := a.LaunchEntries()
+	for i, want := range cond.LaunchMeasurements {
+		if !slices.ContainsFunc(entries, func(got []byte) bool { return bytes.Equal(got, want) }) {
+			return nil, ReasonMeasurement, fmt.Sprintf("launch measurement %d", i)
 		}
 	}
-	if n := len(a.PolicyExceptions()); n > 0 {
+	if n := len(a.PolicyExceptions()); cond.ForbidExceptions && n > 0 {
 		return nil, ReasonPolicyException, fmt.Sprintf("%d exception(s)", n)
+	}
+	maxAge := cond.MaxEvidenceAge
+	if maxAge == 0 {
+		maxAge = r.maxEvidenceAge
 	}
 	at := a.EvidenceTime()
 	if at.After(now) {
 		return nil, ReasonEvidenceFuture, ""
 	}
-	if at.IsZero() || now.Sub(at) > cond.MaxEvidenceAge() {
+	if at.IsZero() || now.Sub(at) > maxAge {
 		return nil, ReasonEvidenceStale, ""
 	}
 	pub, err := boundKey(a)

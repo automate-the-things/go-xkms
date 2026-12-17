@@ -184,7 +184,7 @@ func TestLevel(t *testing.T) {
 
 // TestOperationValid proves only the named operations are valid.
 func TestOperationValid(t *testing.T) {
-	for _, op := range []Operation{OpEncrypt, OpDecrypt, OpSign, OpVerify, OpWrapKey, OpDeriveKey, OpGenerateMAC, OpVerifyMAC} {
+	for _, op := range []Operation{OpEncrypt, OpDecrypt, OpSign, OpVerify, OpWrapKey, OpDeriveKey, OpGenerateMAC, OpVerifyMAC, OpReleaseKey} {
 		assert.True(t, op.Valid(), op)
 	}
 	assert.False(t, Operation("").Valid())

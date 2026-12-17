@@ -54,6 +54,7 @@ const (
 	ReasonUnknownFormat    Reason = "unknown-evidence-format"
 	ReasonPlatformClass    Reason = "platform-class-not-allowed"
 	ReasonReferenceValues  Reason = "reference-values-not-allowed"
+	ReasonTCB              Reason = "tcb-below-minimum"
 	ReasonMeasurement      Reason = "launch-measurement-mismatch"
 	ReasonPolicyException  Reason = "policy-exception-in-log"
 	ReasonEvidenceStale    Reason = "evidence-too-old"

@@ -19,70 +19,69 @@ import (
 	"time"
 )
 
-// ReleaseCondition is the attestation a workload must present before the
-// key is released to it (SPEC row attested-key-release, #2822). It is a
-// field of the key's Policy, stored with the record.
-//
-// A release also always requires that the appraised measurement log records
-// no policy exception; that requirement has no switch.
-type ReleaseCondition struct {
-	// PlatformClasses are the hardware classes whose evidence may release
-	// the key. A class is a name an evidence format is registered under,
-	// not a fixed list.
+// ReleasePolicy is the release condition of a key (SPEC row
+// attested-key-release, #2822; docs/attested-key-release/engineering.md
+// section 5): the attestation a workload must present before ReleaseKey
+// returns the key to it. It is a field of the key's Policy, stored with
+// the record; a key without one is never released.
+type ReleasePolicy struct {
+	// PlatformClasses are the hardware classes whose appraised evidence
+	// may release the key. A class is a name the registry of evidence
+	// formats holds, not a fixed list. At least one is required.
 	PlatformClasses []string `json:"platform_classes"`
 
-	// ReferenceValues are the names of stored reference values the evidence
-	// must have been appraised against.
+	// ReferenceValues are the names of stored reference values the
+	// evidence must have been appraised against. At least one is required.
 	ReferenceValues []string `json:"reference_values"`
 
-	// LaunchMeasurements are digests the evidence must report, by name.
-	LaunchMeasurements []LaunchMeasurement `json:"launch_measurements,omitempty"`
+	// LaunchMeasurements are digests each of which must appear as a launch
+	// entry in the measurement log the evidence covers. Empty means no
+	// launch condition (a node-level key).
+	LaunchMeasurements [][]byte `json:"launch_measurements,omitempty"`
 
-	// MaxEvidenceAgeSeconds is the oldest evidence, in seconds, that may
-	// release the key. It must be positive.
-	MaxEvidenceAgeSeconds int64 `json:"max_evidence_age_seconds"`
+	// ForbidExceptions refuses a release when the measurement log holds a
+	// policy-exception entry since boot. False means exceptions do not
+	// block.
+	ForbidExceptions bool `json:"forbid_exceptions,omitempty"`
+
+	// MinTCB is the lowest TCB the evidence may report, in its platform
+	// class's own encoding. Empty means the reference values' floor applies
+	// alone.
+	MinTCB []byte `json:"min_tcb,omitempty"`
+
+	// MaxEvidenceAge is the oldest evidence, measured from the issue of
+	// the release nonce, that may release the key. Zero means the server's
+	// configured maximum.
+	MaxEvidenceAge time.Duration `json:"max_evidence_age,omitempty"`
 }
 
-// LaunchMeasurement is one launch measurement a release requires.
-type LaunchMeasurement struct {
-	Name   string `json:"name"`
-	Digest []byte `json:"digest"`
-}
-
-// MaxEvidenceAge returns MaxEvidenceAgeSeconds as a duration.
-func (c *ReleaseCondition) MaxEvidenceAge() time.Duration {
-	return time.Duration(c.MaxEvidenceAgeSeconds) * time.Second
-}
-
-// Validate reports an *InvalidReleaseConditionError when the condition
-// could not admit any evidence safely: it is nil, names no platform class or
-// reference values, has a non-positive maximum age, or carries an unnamed,
-// empty or repeated launch measurement.
-func (c *ReleaseCondition) Validate() error {
+// Validate reports an *InvalidReleasePolicyError when the condition could
+// not admit any evidence safely: it is nil, names no platform class or
+// reference values, has a negative maximum age, or carries an empty or
+// repeated launch measurement. A policy carrying such a condition is not
+// written.
+func (c *ReleasePolicy) Validate() error {
 	if c == nil {
-		return &InvalidReleaseConditionError{Reason: "no release condition"}
+		return &InvalidReleasePolicyError{Reason: "no release condition"}
 	}
 	if reason := validNames("platform class", c.PlatformClasses); reason != "" {
-		return &InvalidReleaseConditionError{Reason: reason}
+		return &InvalidReleasePolicyError{Reason: reason}
 	}
 	if reason := validNames("reference values", c.ReferenceValues); reason != "" {
-		return &InvalidReleaseConditionError{Reason: reason}
+		return &InvalidReleasePolicyError{Reason: reason}
 	}
-	if c.MaxEvidenceAgeSeconds <= 0 {
-		return &InvalidReleaseConditionError{Reason: "maximum evidence age must be positive"}
+	if c.MaxEvidenceAge < 0 {
+		return &InvalidReleasePolicyError{Reason: "maximum evidence age must not be negative"}
 	}
 	seen := make(map[string]struct{}, len(c.LaunchMeasurements))
-	for i, m := range c.LaunchMeasurements {
-		if strings.TrimSpace(m.Name) == "" {
-			return &InvalidReleaseConditionError{Reason: fmt.Sprintf("launch measurement %d has no name", i)}
+	for i, d := range c.LaunchMeasurements {
+		if len(d) == 0 {
+			return &InvalidReleasePolicyError{Reason: fmt.Sprintf("launch measurement %d is empty", i)}
 		}
-		if len(m.Digest) == 0 {
-			return &InvalidReleaseConditionError{Reason: fmt.Sprintf("launch measurement %q has no digest", m.Name)}
+		if _, dup := seen[string(d)]; dup {
+			return &InvalidReleasePolicyError{Reason: fmt.Sprintf("launch measurement %d is repeated", i)}
 		}
-		if _, dup := seen[m.Name]; dup {
-			return &InvalidReleaseConditionError{Reason: fmt.Sprintf("launch measurement %q is repeated", m.Name)}
-		}
-		seen[m.Name] = struct{}{}
+		seen[string(d)] = struct{}{}
 	}
 	return nil
 }
@@ -99,12 +98,12 @@ func validNames(what string, names []string) string {
 	return ""
 }
 
-// InvalidReleaseConditionError reports a release condition that cannot
+// InvalidReleasePolicyError reports a release condition that cannot
 // admit evidence safely.
-type InvalidReleaseConditionError struct {
+type InvalidReleasePolicyError struct {
 	Reason string
 }
 
-func (e *InvalidReleaseConditionError) Error() string {
+func (e *InvalidReleasePolicyError) Error() string {
 	return "keypolicy: invalid release condition: " + e.Reason
 }

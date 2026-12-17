@@ -69,6 +69,11 @@ const (
 	OpGenerateMAC Operation = "generate_mac"
 	OpVerifyMAC   Operation = "verify_mac"
 
+	// OpReleaseKey returns the key, wrapped to a key its evidence binds,
+	// to a caller whose appraised evidence meets the key's release
+	// condition (Policy.Release). A release counts as one use.
+	OpReleaseKey Operation = "release_key"
+
 	// OpUnwrapKey is the inverse of OpWrapKey. A policy does not name it:
 	// the wrap_key usage allows both directions, so it is checked as
 	// OpWrapKey, and like decryption it does not count toward the safety
@@ -88,6 +93,7 @@ const (
 var validOperations = map[Operation]bool{
 	OpEncrypt: true, OpDecrypt: true, OpSign: true, OpVerify: true,
 	OpWrapKey: true, OpDeriveKey: true, OpGenerateMAC: true, OpVerifyMAC: true,
+	OpReleaseKey: true,
 }
 
 // Valid reports whether op is an Operation a policy may name.
@@ -142,7 +148,7 @@ type Policy struct {
 
 	// Release is the attestation a workload must present for the key to
 	// be released to it; nil means the key is never released.
-	Release *ReleaseCondition `json:"release,omitempty"`
+	Release *ReleasePolicy `json:"release,omitempty"`
 }
 
 // Rotation is a key's automatic rotation policy.
@@ -341,19 +347,21 @@ func (r *Record) Clone() *Record {
 	return &c
 }
 
-// cloneRelease returns a deep copy of rc, nil for nil: its lists and each
-// launch measurement's digest are copied, so the copy shares nothing with rc.
-func cloneRelease(rc *ReleaseCondition) *ReleaseCondition {
+// cloneRelease returns a deep copy of rc, nil for nil: its lists, each
+// launch measurement digest and the TCB floor are copied, so the copy
+// shares nothing with rc.
+func cloneRelease(rc *ReleasePolicy) *ReleasePolicy {
 	if rc == nil {
 		return nil
 	}
 	c := *rc
 	c.PlatformClasses = slices.Clone(rc.PlatformClasses)
 	c.ReferenceValues = slices.Clone(rc.ReferenceValues)
+	c.MinTCB = slices.Clone(rc.MinTCB)
 	if rc.LaunchMeasurements != nil {
-		c.LaunchMeasurements = make([]LaunchMeasurement, len(rc.LaunchMeasurements))
-		for i, m := range rc.LaunchMeasurements {
-			c.LaunchMeasurements[i] = LaunchMeasurement{Name: m.Name, Digest: slices.Clone(m.Digest)}
+		c.LaunchMeasurements = make([][]byte, len(rc.LaunchMeasurements))
+		for i, d := range rc.LaunchMeasurements {
+			c.LaunchMeasurements[i] = slices.Clone(d)
 		}
 	}
 	return &c
