@@ -32,7 +32,9 @@ import (
 // updateResultGolden regenerates the attestation-result golden fixture. The
 // signed attestation result (an ar+jwt compact JWS per layer) is a wire
 // format (SPEC row public-surface-stability). Before the version 1
-// release-candidate freeze it may change: regenerate with -update.
+// release-candidate freeze it may change: regenerate with -update. The
+// fixture's tokens are test JWTs signed by a public test key: their lines are
+// listed in .gitleaksignore, so a regeneration that moves them updates it.
 var updateResultGolden = flag.Bool("update", false,
 	"regenerate the attestation-result golden fixture under testdata/wire-format")
 
