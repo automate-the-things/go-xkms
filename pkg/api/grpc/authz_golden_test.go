@@ -494,6 +494,11 @@ func TestRPCPermissions_SSHGatesNameQRDBPermissions(t *testing.T) {
 func TestRPCPermissions_CertGatesNameQRDBPermissions(t *testing.T) {
 	var rpcs []string
 	for rpc, pair := range goldenRPCPermissions {
+		// A disabled RPC keeps its wire-contract row but has no Service
+		// method, so no gate to scan (owner ruling 2026, #3013).
+		if _, disabled := disabledRPCs[rpc]; disabled {
+			continue
+		}
 		if strings.HasPrefix(pair, "certs:") {
 			rpcs = append(rpcs, rpc)
 		}
