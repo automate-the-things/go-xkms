@@ -109,7 +109,7 @@ func admissionCases() []admissionCase {
 		{name: "seal", keyID: "sealer", allow: transport.KeyUsageEncrypt, prepare: func(t *testing.T, svc *XKMSService) func() error {
 			storeTenantECDSAKey(t, svc, "", "sealer")
 			return func() error {
-				_, err := svc.Seal(context.Background(), &transport.SealRequest{Backend: "software", KeyID: "sealer", Data: []byte("sealed")})
+				_, err := svc.Seal(systemCtx(), &transport.SealRequest{Backend: "software", KeyID: "sealer", Data: []byte("sealed")})
 				return err
 			}
 		}},
