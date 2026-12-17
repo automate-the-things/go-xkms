@@ -330,23 +330,27 @@ func TestTPMPolicyUpdateCmd_ReapprovesWithoutBranch(t *testing.T) {
 	assert.Equal(t, 1, code, "the server's refusal (a pcr policy needs a signed branch) fails the command")
 }
 
-// TestTPMPolicyUpdateCmd_NeedsSignedBranch proves --branch without
-// --reference-values, or the reverse, is refused before any request is
-// sent: a branch is updated only from a signed CoRIM.
+// TestTPMPolicyUpdateCmd_NeedsSignedBranch proves --reference-values
+// without --branch is refused before any request is sent: a branch's values
+// are updated only from a signed CoRIM naming the branch.
 func TestTPMPolicyUpdateCmd_NeedsSignedBranch(t *testing.T) {
 	corim := filepath.Join(t.TempDir(), "boot.corim")
 	require.NoError(t, os.WriteFile(corim, []byte{0xd2, 0x84}, 0o600))
-	for name, flags := range map[string]map[string]string{
-		"branch only":           {"branch": "next"},
-		"reference values only": {"reference-values": corim},
-	} {
-		t.Run(name, func(t *testing.T) {
-			mock := &mockTPMClient{policy: &client.TPMPolicy{Name: "boot"}}
-			_, code := runTPMCmd(t, mock, tpmPolicyUpdateCmd, []string{"boot"}, flags)
-			assert.Equal(t, 1, code)
-			assert.Empty(t, mock.requests)
-		})
-	}
+	mock := &mockTPMClient{policy: &client.TPMPolicy{Name: "boot"}}
+	_, code := runTPMCmd(t, mock, tpmPolicyUpdateCmd, []string{"boot"}, map[string]string{"reference-values": corim})
+	assert.Equal(t, 1, code)
+	assert.Empty(t, mock.requests)
+}
+
+// TestTPMPolicyUpdateCmd_ReapprovesOneBranch proves --branch alone sends a
+// request naming the branch without reference values, so the server
+// re-approves a revoked policy's non-pcr recovery branch; it refuses a pcr
+// branch.
+func TestTPMPolicyUpdateCmd_ReapprovesOneBranch(t *testing.T) {
+	mock := &mockTPMClient{policy: &client.TPMPolicy{Name: "boot"}}
+	_, code := runTPMCmd(t, mock, tpmPolicyUpdateCmd, []string{"boot"}, map[string]string{"branch": "recovery"})
+	assert.Equal(t, -1, code)
+	assert.Equal(t, &client.TPMPolicyUpdateRequest{Name: "boot", Branch: "recovery"}, mock.requests["update"])
 }
 
 // TestTPMPolicyVerifyCmd reports each branch and succeeds only when every

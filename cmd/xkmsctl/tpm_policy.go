@@ -237,6 +237,10 @@ With neither --branch nor --reference-values, a policy without a pcr
 condition (auth_value or locality only) is re-approved as it is, such as
 after a revoke; the server refuses this for a policy with a pcr condition.
 
+With --branch <name> alone, that branch is re-approved as it is when it has
+no pcr condition, such as the recovery branch of a revoked policy whose pcr
+branches wait for signed reference values; the server refuses a pcr branch.
+
 A pcr policy needs both --branch <name> and --reference-values: only the named
 branch is updated, to the PCR values the signed CoRIM predicts the platform will hold
 once the images it describes are booted, so the update runs before the
@@ -257,7 +261,7 @@ Example:
 			handleError(err)
 			return
 		}
-		if (branch == "") != (path == "") {
+		if branch == "" && path != "" {
 			handleError(ErrTPMPolicyUpdateNeedsSignedBranch)
 			return
 		}

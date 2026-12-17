@@ -53,6 +53,10 @@ xkmsctl tpm policy create strict --branch 'pcr=sha256:0,7;auth_value;locality=0'
   `update --branch <name> --reference-values <corim>` sets one branch's PCR
   values from a signed CoRIM. `update` with neither flag only re-approves a
   policy that has no pcr condition, and is refused for one that has.
+  `update --branch <name>` alone re-approves that branch as it is when it
+  has no pcr condition, such as the `auth_value` recovery branch of a
+  revoked policy, and is refused for a pcr branch; the policy's other
+  branches stay as they are.
 - `verify` reports every branch by name: whether its PCRs still match,
   whether it is approved, and the signed reference values it was approved for.
 
