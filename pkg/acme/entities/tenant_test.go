@@ -172,11 +172,31 @@ func TestGetSigningCA_Hierarchy(t *testing.T) {
 			DefaultIntermediateCAID: "ca-general",
 		}
 
-		// Request TPM purpose but only general is available
-		info := tenant.GetSigningCA(CAPurposeTPMEndorsement)
+		// Request server-auth purpose but only general is available
+		info := tenant.GetSigningCA(CAPurposeServerAuth)
 		require.NotNil(t, info)
 		assert.Equal(t, SigningCATypeIntermediate, info.Type)
 		assert.Equal(t, "ca-general", info.IntermediateCA.ID)
+	})
+
+	t.Run("tpm-endorsement never falls back to the tenant's general or root CA", func(t *testing.T) {
+		tenant := &Tenant{
+			ID:     "tenant-2",
+			Status: TenantStatusActive,
+			RootCA: &TenantRootCA{Status: CAStatusActive},
+			IntermediateCAs: []*TenantIntermediateCA{
+				{ID: "ca-general", Purpose: CAPurposeGeneral, Status: CAStatusActive},
+			},
+			DefaultIntermediateCAID: "ca-general",
+		}
+
+		// Only a general intermediate: the EK goes to the global TPM
+		// endorsement intermediate, never the tenant's TLS issuer.
+		info := tenant.GetSigningCA(CAPurposeTPMEndorsement)
+		require.NotNil(t, info)
+		assert.Equal(t, SigningCATypeGlobal, info.Type)
+		assert.True(t, info.UseGlobalDefault)
+		assert.Nil(t, info.IntermediateCA)
 	})
 
 	t.Run("priority 3: root CA when no intermediate available", func(t *testing.T) {
@@ -264,18 +284,21 @@ func TestGetSigningCAForEndorsement(t *testing.T) {
 		assert.Equal(t, "ca-tpm", info.IntermediateCA.ID)
 	})
 
-	t.Run("falls back when no TPM CA", func(t *testing.T) {
+	t.Run("uses the global endorsement intermediate when no TPM CA", func(t *testing.T) {
 		tenant := &Tenant{
 			ID:     "tenant-no-tpm",
 			Status: TenantStatusActive,
 			IntermediateCAs: []*TenantIntermediateCA{
 				{ID: "ca-general", Purpose: CAPurposeGeneral, Status: CAStatusActive},
 			},
+			DefaultIntermediateCAID: "ca-general",
 		}
 
 		info := tenant.GetSigningCAForEndorsement()
 		require.NotNil(t, info)
-		assert.Equal(t, "ca-general", info.IntermediateCA.ID)
+		assert.Equal(t, SigningCATypeGlobal, info.Type)
+		assert.True(t, info.UseGlobalDefault)
+		assert.Nil(t, info.IntermediateCA)
 	})
 }
 

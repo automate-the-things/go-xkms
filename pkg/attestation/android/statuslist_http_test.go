@@ -16,6 +16,7 @@ package android
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -214,6 +215,69 @@ func TestHTTPStatusList_Timeout(t *testing.T) {
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	assert.Less(t, time.Since(start), 2*time.Second, "the fetch is bounded by the timeout")
 }
+
+// A deadline that ends the fetch is reported as context.DeadlineExceeded even
+// when the transport or the body reports a bare error of its own once the
+// deadline has passed.
+func TestHTTPStatusList_TimeoutMidBody(t *testing.T) {
+	cases := map[string]http.RoundTripper{
+		// A dial, handshake or connection error that surfaces after the
+		// deadline in place of the context's own error.
+		"round trip": roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			<-r.Context().Done()
+			return nil, errors.New("connection reset by peer")
+		}),
+		// Headers arrived; the body stops and then fails with a read error.
+		"body": roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode:    http.StatusOK,
+				Status:        "200 OK",
+				Header:        http.Header{},
+				ContentLength: -1,
+				Body:          &stalledBody{ctx: r.Context(), head: []byte(googleExampleList[:10])},
+				Request:       r,
+			}, nil
+		}),
+	}
+	for name, transport := range cases {
+		t.Run(name, func(t *testing.T) {
+			source, err := NewHTTPStatusList(HTTPStatusListOptions{
+				URL:     "https://status.example/list",
+				Client:  &http.Client{Transport: transport},
+				Timeout: 50 * time.Millisecond,
+			})
+			require.NoError(t, err)
+
+			_, err = source.Current()
+
+			require.ErrorIs(t, err, ErrStatusListUnavailable)
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+		})
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// stalledBody returns head, then blocks until ctx ends and fails with a read
+// error that does not carry the context's.
+type stalledBody struct {
+	ctx  context.Context
+	head []byte
+}
+
+func (b *stalledBody) Read(p []byte) (int, error) {
+	if len(b.head) > 0 {
+		n := copy(p, b.head)
+		b.head = b.head[n:]
+		return n, nil
+	}
+	<-b.ctx.Done()
+	return 0, io.ErrUnexpectedEOF
+}
+
+func (b *stalledBody) Close() error { return nil }
 
 func TestHTTPStatusList_ConcurrentStaleCallersFetchOnce(t *testing.T) {
 	e := newStatusEndpoint(t, googleExampleList, map[string]string{"Cache-Control": "max-age=600"})

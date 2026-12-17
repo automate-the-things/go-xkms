@@ -252,19 +252,21 @@ func xkmsPermissions() map[string]qrdbsdk.Permission {
 // pin the constant a call site names *and* the string that constant carries.
 func Constants() map[string]string {
 	return map[string]string{
-		"ResourceBackends":        auth.ResourceBackends,
-		"ResourceTenants":         auth.ResourceTenants,
-		"ResourceAdmin":           auth.ResourceAdmin,
-		"ResourceSeal":            auth.ResourceSeal,
-		"ResourceBarrier":         auth.ResourceBarrier,
-		"ResourceTenantBarrier":   auth.ResourceTenantBarrier,
-		"ResourceCeremony":        auth.ResourceCeremony,
-		"ResourceCredentials":     auth.ResourceCredentials,
-		"ResourceBootstrap":       auth.ResourceBootstrap,
-		"ResourceTPMPolicy":       auth.ResourceTPMPolicy,
-		"ResourcePeerAttestation": auth.ResourcePeerAttestation,
-		"ResourceOIDCCredentials": auth.ResourceOIDCCredentials,
-		"ResourceTrustRoots":      auth.ResourceTrustRoots,
+		"ResourceBackends":         auth.ResourceBackends,
+		"ResourceTenants":          auth.ResourceTenants,
+		"ResourceAdmin":            auth.ResourceAdmin,
+		"ResourceSeal":             auth.ResourceSeal,
+		"ResourceBarrier":          auth.ResourceBarrier,
+		"ResourceTenantBarrier":    auth.ResourceTenantBarrier,
+		"ResourceCeremony":         auth.ResourceCeremony,
+		"ResourceCredentials":      auth.ResourceCredentials,
+		"ResourceBootstrap":        auth.ResourceBootstrap,
+		"ResourceTPMPolicy":        auth.ResourceTPMPolicy,
+		"ResourcePeerAttestation":  auth.ResourcePeerAttestation,
+		"ResourceOIDCCredentials":  auth.ResourceOIDCCredentials,
+		"ResourceTrustRoots":       auth.ResourceTrustRoots,
+		"ResourceDevice":           auth.ResourceDevice,
+		"ResourceACMEEndorsements": auth.ResourceACMEEndorsements,
 
 		"ResourceAttestationEndorsements":    auth.ResourceAttestationEndorsements,
 		"ResourceAttestationReferenceValues": auth.ResourceAttestationReferenceValues,
@@ -280,6 +282,9 @@ func Constants() map[string]string {
 		"ActionGet":                auth.ActionGet,
 		"ActionImport":             auth.ActionImport,
 		"ActionRevoke":             auth.ActionRevoke,
+		"ActionPair":               auth.ActionPair,
+		"ActionShare":              auth.ActionShare,
+		"ActionSync":               auth.ActionSync,
 		"ActionRead":               auth.ActionRead,
 		"ActionUpdate":             auth.ActionUpdate,
 		"ActionSetEntitlements":    auth.ActionSetEntitlements,
@@ -308,6 +313,10 @@ func Constants() map[string]string {
 		"ActionStrategy":           auth.ActionStrategy,
 		"ActionChallenge":          auth.ActionChallenge,
 		"ActionToken":              auth.ActionToken,
+		"ActionApprove":            auth.ActionApprove,
+		"ActionConfigure":          auth.ActionConfigure,
+
+		"ResourceACMEDeviceConfigurations": auth.ResourceACMEDeviceConfigurations,
 	}
 }
 

@@ -63,8 +63,10 @@ func TestHandleCreateUser_InviteDeniedIsForbidden(t *testing.T) {
 // not 500 (SPEC row hsm-device-protocol, #1573: found by the device node's
 // second-tenant case).
 func TestHandleCreateUser_CrossTenantDeniedIsForbidden(t *testing.T) {
+	calls := 0
 	users := &restMockUserClient{
 		createUser: func(_ context.Context, req *qrdbtransport.CreateUserRequest) (*qrdbtransport.User, error) {
+			calls++
 			return nil, fmt.Errorf("keystore: failed to create user: %w", &qrdbsdk.CrossTenantDeniedError{
 				IdentityTenantID:  qrdbsdk.SystemTenantID,
 				RequestedTenantID: req.TenantID,
@@ -73,6 +75,11 @@ func TestHandleCreateUser_CrossTenantDeniedIsForbidden(t *testing.T) {
 		},
 	}
 	r := setupUserHandlerTest(t, users, &restMockRoleClient{})
+	// The target authorizer admits the create, so the users client's
+	// refusal is the one the handler maps.
+	svc, err := xkms.Get()
+	require.NoError(t, err)
+	svc.SetTenantTargetAuthorizer(restAdmitTargetAuthorizer{})
 
 	req := httptest.NewRequest(http.MethodPost, "/users/",
 		bytes.NewBufferString(`{"username":"device-b","without_email_login_key":true,"tenant_id":"tenant-b"}`))
@@ -81,5 +88,14 @@ func TestHandleCreateUser_CrossTenantDeniedIsForbidden(t *testing.T) {
 	rr := httptest.NewRecorder()
 	r.ServeHTTP(rr, req)
 
+	require.Equal(t, 1, calls, "the users client must receive the create")
 	assert.Equal(t, http.StatusForbidden, rr.Code, "body: %s", rr.Body.String())
+	assert.NotContains(t, rr.Body.String(), "tenant-b", "the qrdb detail stays out of the response")
+}
+
+// restAdmitTargetAuthorizer admits every target-tenant decision.
+type restAdmitTargetAuthorizer struct{}
+
+func (restAdmitTargetAuthorizer) AuthorizeTenantTarget(context.Context, string, qrdbsdk.Permission) error {
+	return nil
 }

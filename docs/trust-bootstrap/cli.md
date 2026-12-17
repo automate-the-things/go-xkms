@@ -12,7 +12,7 @@ Subgroups: `bootstrap auto`, `bootstrap show-keys`, `bootstrap dane`,
 [`../key-management/cli.md`](../key-management/cli.md).
 
 The client-side companion `xkey trust bootstrap|fetch|import-platform` is
-documented in [`../../xkey/docs/platform-trust/cli.md`](../../xkey/docs/platform-trust/cli.md).
+documented in [`go-xkey/docs/platform-trust/cli.md`](https://github.com/automate-the-things/go-xkey/blob/main/docs/platform-trust/cli.md).
 
 ## `xkmsctl bootstrap auto`
 

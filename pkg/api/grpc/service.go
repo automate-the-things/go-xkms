@@ -545,6 +545,7 @@ func (s *Service) Sign(ctx context.Context, req *pb.SignRequest) (*pb.SignRespon
 		Padding:      req.Padding,
 		SaltLength:   int(req.SaltLength),
 		DataIsDigest: req.DataIsDigest,
+		KeyStore:     req.KeyStore,
 	})
 	if err != nil {
 		return nil, mapKeyOpError(ctx, s.xkmsService, err)

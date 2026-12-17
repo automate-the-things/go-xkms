@@ -214,6 +214,13 @@ func Routes() []RouteSpec {
 	permQRDB("POST", "/ota-image-keys/{board}/rotate", qrdbsdk.PermissionKeysRotate, func(s *Server) http.HandlerFunc { return s.handlers.RotateOTAImageKeyHandler })
 	permQRDB("GET", "/ota-image-keys/{board}/public-key", qrdbsdk.PermissionKeysGet, func(s *Server) http.HandlerFunc { return s.handlers.ExportOTAImagePublicKeyHandler })
 	permQRDBBulk("POST", "/ota-image-keys/{board}/sign", qrdbsdk.PermissionKeysSign, func(s *Server) http.HandlerFunc { return s.handlers.SignOTAImageHandler })
+	// Paired devices (device-registry) in the caller's tenant: the device:*
+	// family, which go-qrdb grants to the tenant Admin and Owner roles.
+	perm("POST", "/devices", auth.ResourceDevice, auth.ActionPair, func(s *Server) http.HandlerFunc { return s.handlers.PairDeviceHandler })
+	perm("POST", "/devices/{id}/revoke", auth.ResourceDevice, auth.ActionRevoke, func(s *Server) http.HandlerFunc { return s.handlers.RevokeDeviceHandler })
+	perm("POST", "/devices/{id}/share", auth.ResourceDevice, auth.ActionShare, func(s *Server) http.HandlerFunc { return s.handlers.ShareDeviceHandler })
+	perm("POST", "/devices/{id}/unshare", auth.ResourceDevice, auth.ActionShare, func(s *Server) http.HandlerFunc { return s.handlers.UnshareDeviceHandler })
+	perm("GET", "/devices", auth.ResourceDevice, auth.ActionSync, func(s *Server) http.HandlerFunc { return s.handlers.SyncDevicesHandler })
 	// Key versions: listing reads like listing keys; enabling and disabling
 	// versions is rotation lifecycle management; retiring destroys a
 	// version's key material, as deleting a key does.
@@ -362,9 +369,11 @@ func Routes() []RouteSpec {
 	session("GET", "/ca/crl", hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleGetCRL })
 	permQRDBIf("GET", "/ca/revoked/{serial}", qrdbsdk.PermissionCertsRead, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleIsRevoked })
 	permQRDBIf("POST", "/ca/tcg/ek", qrdbsdk.PermissionCertsIssue, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleIssueEKCertificate })
-	permQRDBIf("POST", "/ca/tcg/ak", qrdbsdk.PermissionCertsIssue, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleIssueAKCertificate })
+	// Disabled by owner ruling 2026: the standalone AK certificate command issues without TPM-residency proof (#3013).
+	// permQRDBIf("POST", "/ca/tcg/ak", qrdbsdk.PermissionCertsIssue, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleIssueAKCertificate })
 	permQRDBIf("POST", "/ca/tcg/sign-csr", qrdbsdk.PermissionCertsIssue, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleSignTCGCSR })
 	permQRDBIf("POST", "/ca/tcg/enroll", qrdbsdk.PermissionCertsIssue, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleEnrollDevice })
+	permQRDBIf("POST", "/ca/tcg/enroll/complete", qrdbsdk.PermissionCertsIssue, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleCompleteDeviceEnrollment })
 	permQRDBIf("POST", "/ca/tcg/lak", qrdbsdk.PermissionCertsIssue, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleIssueLAKCertificate })
 	permQRDBIf("GET", "/ca/bundle", qrdbsdk.PermissionCertsRead, noCA, func(s *Server) http.HandlerFunc { return s.handlers.GetCABundleHandler })
 

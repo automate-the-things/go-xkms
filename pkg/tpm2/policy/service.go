@@ -423,28 +423,6 @@ func (s *Service) lockPolicy(ctx context.Context, tenant, name string) (*scopeSt
 	return st, scope, p, unlock, nil
 }
 
-// UpdatePolicy re-captures the PCR values of every pcr condition of the
-// policy from the scope's TPM, moves the scope's counter to its next epoch,
-// and re-signs every branch of every policy of the scope at it: the others
-// keep their values, a revoked one stays revoked, and this one is approved
-// again even if it was revoked. The policy's branches never change, and no
-// object is re-keyed.
-func (s *Service) UpdatePolicy(ctx context.Context, tenant, name string) (*Policy, error) {
-	st, scope, p, unlock, err := s.lockPolicy(ctx, tenant, name)
-	if err != nil {
-		return nil, err
-	}
-	defer unlock()
-	if err := capture(st.tpm.TPM, st.name, p); err != nil {
-		return nil, err
-	}
-	epoch, err := s.incrementCounter(st, scope)
-	if err != nil {
-		return nil, err
-	}
-	return s.resignAll(ctx, st, scope, epoch, p)
-}
-
 // RevokePolicy withdraws the approval of every branch of the policy: the
 // scope's counter moves to its next epoch and every other policy is
 // re-signed at it. The policy's objects then answer only to their outer

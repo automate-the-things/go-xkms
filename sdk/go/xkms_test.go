@@ -1039,6 +1039,10 @@ func (m *mockXKMSService) EnrollDevice(ctx context.Context, req *transport.Enrol
 	return nil, nil
 }
 
+func (m *mockXKMSService) CompleteDeviceEnrollment(ctx context.Context, req *transport.CompleteDeviceEnrollmentRequest) (*transport.CompleteDeviceEnrollmentResponse, error) {
+	return nil, nil
+}
+
 func (m *mockXKMSService) IssueLAKCertificate(ctx context.Context, req *transport.IssueLAKCertificateRequest) (*transport.IssueLAKCertificateResponse, error) {
 	return nil, nil
 }
@@ -1387,6 +1391,23 @@ func (m *mockXKMSService) ListTenants(ctx context.Context) (*transport.ListTenan
 
 func (m *mockXKMSService) DeleteTenant(ctx context.Context, tenantID string) error {
 	return nil
+}
+
+func (m *mockXKMSService) PairDevice(_ context.Context, _ *transport.PairDeviceRequest) (*transport.PairDeviceResponse, error) {
+	return nil, nil
+}
+
+func (m *mockXKMSService) RevokeDevice(_ context.Context, _ string) error {
+	return nil
+}
+func (m *mockXKMSService) ShareDevice(_ context.Context, _, _ string) error {
+	return nil
+}
+func (m *mockXKMSService) UnshareDevice(_ context.Context, _, _ string) error {
+	return nil
+}
+func (m *mockXKMSService) SyncDevices(_ context.Context) (*transport.SyncDevicesResponse, error) {
+	return nil, nil
 }
 
 func (m *mockXKMSService) UpdateTenantEntitlements(_ context.Context, _ *transport.UpdateTenantEntitlementsRequest) (*transport.UpdateTenantEntitlementsResponse, error) {

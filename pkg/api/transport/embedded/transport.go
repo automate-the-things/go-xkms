@@ -637,6 +637,15 @@ func (t *Transport) EnrollDevice(ctx context.Context, req *transport.EnrollDevic
 	return t.service.EnrollDevice(ctx, req)
 }
 
+// CompleteDeviceEnrollment presents the activated secret for a pending
+// enrollment and returns the IAK and IDevID certificates.
+func (t *Transport) CompleteDeviceEnrollment(ctx context.Context, req *transport.CompleteDeviceEnrollmentRequest) (*transport.CompleteDeviceEnrollmentResponse, error) {
+	if !t.connected {
+		return nil, ErrNotConnected
+	}
+	return t.service.CompleteDeviceEnrollment(ctx, req)
+}
+
 // IssueLAKCertificate issues a Local Attestation Key certificate in the
 // WebAuthn Level 2 §8.3.1 profile (go-xkms#715).
 func (t *Transport) IssueLAKCertificate(ctx context.Context, req *transport.IssueLAKCertificateRequest) (*transport.IssueLAKCertificateResponse, error) {
@@ -1325,6 +1334,51 @@ func (t *Transport) DeleteTenant(ctx context.Context, tenantID string) error {
 		return ErrNotConnected
 	}
 	return t.service.DeleteTenant(ctx, tenantID)
+}
+
+// PairDevice pairs req's device into the caller's tenant device registry
+// through the in-process service, gated on device:pair.
+func (t *Transport) PairDevice(ctx context.Context, req *transport.PairDeviceRequest) (*transport.PairDeviceResponse, error) {
+	if !t.connected {
+		return nil, ErrNotConnected
+	}
+	return t.service.PairDevice(ctx, req)
+}
+
+// RevokeDevice revokes the caller's tenant's device deviceID through the
+// in-process service, gated on device:revoke.
+func (t *Transport) RevokeDevice(ctx context.Context, deviceID string) error {
+	if !t.connected {
+		return ErrNotConnected
+	}
+	return t.service.RevokeDevice(ctx, deviceID)
+}
+
+// ShareDevice grants subject use of the caller's tenant's device deviceID
+// through the in-process service, gated on device:share.
+func (t *Transport) ShareDevice(ctx context.Context, deviceID, subject string) error {
+	if !t.connected {
+		return ErrNotConnected
+	}
+	return t.service.ShareDevice(ctx, deviceID, subject)
+}
+
+// UnshareDevice withdraws subject's use of the caller's tenant's device
+// deviceID through the in-process service, gated on device:share.
+func (t *Transport) UnshareDevice(ctx context.Context, deviceID, subject string) error {
+	if !t.connected {
+		return ErrNotConnected
+	}
+	return t.service.UnshareDevice(ctx, deviceID, subject)
+}
+
+// SyncDevices returns the caller's tenant's device records with their shares
+// through the in-process service, gated on device:sync.
+func (t *Transport) SyncDevices(ctx context.Context) (*transport.SyncDevicesResponse, error) {
+	if !t.connected {
+		return nil, ErrNotConnected
+	}
+	return t.service.SyncDevices(ctx)
 }
 
 // UpdateTenantEntitlements updates a tenant's feature entitlements.

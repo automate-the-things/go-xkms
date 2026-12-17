@@ -107,6 +107,28 @@ type Identity struct {
 	// whether Keystores is set; a nil (or nil sub-field) entry here just
 	// means that backend uses its zero-value settings. Optional.
 	Keystores *CAKeystoresConfig `yaml:"keystores,omitempty" json:"keystores,omitempty" mapstructure:"keystores"`
+
+	// Purpose restricts what this identity issues. Empty is a general
+	// issuing CA. IdentityPurposeTPMEndorsement makes it the TPM endorsement
+	// intermediate: a direct child of the root (an empty ParentCA means the
+	// root here, never the previous identity), pathLen 0, carrying the
+	// tcg-kp-EKCertificate extended key usage (TCG EK Credential Profile
+	// v2.6 §3.2.16), and issuing EK certificates only. It is the default
+	// issuer of every platform EK certificate and is never the selected
+	// issuing CA.
+	Purpose string `yaml:"purpose,omitempty" json:"purpose,omitempty" mapstructure:"purpose"`
+}
+
+// IdentityPurposeTPMEndorsement is the Identity.Purpose of the TPM
+// endorsement intermediate, the CA that issues EK certificates and nothing
+// else. The value matches the tenant intermediate purpose of the same role
+// (entities.CAPurposeTPMEndorsement).
+const IdentityPurposeTPMEndorsement = "tpm-endorsement"
+
+// IsEndorsementIssuer reports whether this identity is the TPM endorsement
+// intermediate.
+func (i *Identity) IsEndorsementIssuer() bool {
+	return i != nil && i.Purpose == IdentityPurposeTPMEndorsement
 }
 
 // =============================================================================
@@ -317,6 +339,71 @@ func (c *MultiIdentityCAConfig) Validate() error {
 		return &errs.Detail{Err: ErrInvalidConfig, Detail: fmt.Sprintf("selected CA index %d is out of range", c.SelectedCA)}
 	}
 
+	return c.validateEndorsementIdentity()
+}
+
+// validateEndorsementIdentity checks the TPM endorsement intermediate's
+// place in the hierarchy: at most one, never the root, never the selected
+// issuing CA, pathLen 0, signed by the root, and parent to no other identity.
+func (c *MultiIdentityCAConfig) validateEndorsementIdentity() error {
+	endorsementCN, found := "", false
+	for i := range c.Identity {
+		id := &c.Identity[i]
+		switch id.Purpose {
+		case "":
+			continue
+		case IdentityPurposeTPMEndorsement:
+		default:
+			return &errs.Detail{Err: ErrInvalidConfig, Detail: fmt.Sprintf("identity[%d] has unknown purpose %q", i, id.Purpose)}
+		}
+		if id.IsRoot || i == 0 {
+			return &errs.Detail{Err: ErrInvalidConfig, Detail: "the root identity cannot be the tpm endorsement intermediate"}
+		}
+		if found {
+			return &errs.Detail{Err: ErrInvalidConfig, Detail: "at most one tpm endorsement intermediate is allowed"}
+		}
+		if i == c.SelectedCA {
+			return &errs.Detail{Err: ErrInvalidConfig, Detail: "the tpm endorsement intermediate issues EK certificates only and cannot be the selected issuing CA"}
+		}
+		if id.MaxPathLength != 0 {
+			return &errs.Detail{Err: ErrInvalidConfig, Detail: "the tpm endorsement intermediate must have path length 0"}
+		}
+		if id.ParentCA != "" && id.ParentCA != c.Identity[0].Subject.CommonName {
+			return &errs.Detail{Err: ErrInvalidConfig, Detail: "the tpm endorsement intermediate must be signed by the root"}
+		}
+		endorsementCN, found = id.Subject.CommonName, true
+	}
+	if !found {
+		return nil
+	}
+	// Keys, certificates and parents are all looked up by common name: an
+	// identity sharing the endorsement intermediate's would share its key
+	// and overwrite its certificate.
+	seen := 0
+	for i := range c.Identity {
+		if c.Identity[i].Subject.CommonName == endorsementCN {
+			seen++
+		}
+	}
+	if endorsementCN == "" || seen > 1 {
+		return &errs.Detail{Err: ErrInvalidConfig, Detail: fmt.Sprintf("the tpm endorsement intermediate's common name %q must be unique among the identities", endorsementCN)}
+	}
+	for i := range c.Identity {
+		if c.Identity[i].ParentCA == endorsementCN {
+			return &errs.Detail{Err: ErrInvalidConfig, Detail: fmt.Sprintf("identity[%d] cannot be signed by the tpm endorsement intermediate", i)}
+		}
+	}
+	return nil
+}
+
+// EndorsementIdentity returns the TPM endorsement intermediate identity, or
+// nil when the hierarchy has none.
+func (c *MultiIdentityCAConfig) EndorsementIdentity() *Identity {
+	for i := range c.Identity {
+		if c.Identity[i].IsEndorsementIssuer() {
+			return &c.Identity[i]
+		}
+	}
 	return nil
 }
 
@@ -389,7 +476,8 @@ func DefaultMultiIdentityCAConfig() *MultiIdentityCAConfig {
 }
 
 // DefaultMultiIdentityCAConfigWithIntermediate returns a default configuration
-// with a root CA and one intermediate CA. RequireKeyPassword defaults to false.
+// with a root CA, one issuing intermediate CA and the TPM endorsement
+// intermediate beside it. RequireKeyPassword defaults to false.
 func DefaultMultiIdentityCAConfigWithIntermediate() *MultiIdentityCAConfig {
 	return &MultiIdentityCAConfig{
 		Identity: []Identity{
@@ -419,6 +507,22 @@ func DefaultMultiIdentityCAConfigWithIntermediate() *MultiIdentityCAConfig {
 				// here would go stale the moment a caller renames the root's
 				// CommonName. Multi-intermediate (sibling) hierarchies set
 				// ParentCA explicitly per identity.
+				MaxPathLengthZero: true,
+			},
+			{
+				// The TPM endorsement intermediate, a sibling of the
+				// issuing intermediate under the root (Purpose makes an
+				// empty ParentCA mean the root). It issues EK
+				// certificates only (TCG EK Credential Profile v2.6
+				// §2.2, §3.2.16).
+				Subject: Subject{
+					CommonName:   "TPM Endorsement CA",
+					Organization: "Organization",
+					Country:      "US",
+				},
+				Valid:             DefaultIntermediateValidityYears,
+				Keys:              DefaultKeyConfig(),
+				Purpose:           IdentityPurposeTPMEndorsement,
 				MaxPathLengthZero: true,
 			},
 		},

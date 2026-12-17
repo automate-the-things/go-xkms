@@ -86,9 +86,16 @@ var tenantRouteCases = []routeCase{
 	permRouteCase("get EAB", http.MethodGet, "/api/v1/tenants/t1/eab/kid1", qrdbsdk.PermissionACMEEABRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser),
 	permRouteCase("delete EAB", http.MethodDelete, "/api/v1/tenants/t1/eab/kid1", qrdbsdk.PermissionACMEEABDelete, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator),
 
-	// Approving a device's endorsement request is the endorser authority
-	// (acme_eab:create) until go-qrdb ships the endorse permission (#2616).
-	permRouteCase("approve endorsement", http.MethodPost, "/api/v1/tenants/t1/endorsements", qrdbsdk.PermissionACMEEABCreate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator),
+	// Approving a device's endorsement request is the endorse permission
+	// (#2616), which xkms registers and grants to Admin
+	// (endorse_permission_test.go registers it here the same way).
+	{"approve endorsement", http.MethodPost, "/api/v1/tenants/t1/endorsements", auth.ResourceACMEEndorsements, auth.ActionApprove, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},
+
+	// Defining or deleting a device configuration is the configure-devices
+	// permission (#2615), which xkms registers and grants to Admin
+	// (device_configuration_permission_test.go registers it here the same way).
+	{"define device configuration", http.MethodPost, "/api/v1/tenants/t1/device-configurations", auth.ResourceACMEDeviceConfigurations, auth.ActionConfigure, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},
+	{"delete device configuration", http.MethodDelete, "/api/v1/tenants/t1/device-configurations/42", auth.ResourceACMEDeviceConfigurations, auth.ActionConfigure, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},
 
 	{"list roles", http.MethodGet, "/api/v1/tenants/t1/roles", "roles", auth.ActionList, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameUser},
 	{"create role", http.MethodPost, "/api/v1/tenants/t1/roles", "roles", auth.ActionCreate, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameUser},
