@@ -497,9 +497,10 @@ type Appraiser struct {
 	// issuer signs the per-layer results of each appraisal; nil issues
 	// none.
 	issuer ResultIssuer
-	// kinds are the endorsement kinds PutEndorsement takes; nil takes
+	// formats is the attestation format registry whose entries name the
+	// endorsement kinds PutEndorsement takes, read at each call; nil takes
 	// endorsementKinds.
-	kinds map[EndorsementKind]bool
+	formats *format.Registry
 	// launchRegisters are the registers a container runtime extends at
 	// launch; a quote appraisal with a launch log replays every one of
 	// them, whatever registers the submitted log records. Empty proves no
@@ -509,11 +510,11 @@ type Appraiser struct {
 
 // WithFormats takes the endorsement kinds from the attestation format
 // registry: the trust-root purposes its entries name, with reference-signer.
+// The registry is read at each PutEndorsement, so a format registered later
+// counts at once.
 func WithFormats(formats *format.Registry) Option {
 	return func(a *Appraiser) {
-		if formats != nil {
-			a.kinds = kindsOf(formats)
-		}
+		a.formats = formats
 	}
 }
 
@@ -592,9 +593,9 @@ func (a *Appraiser) PutEndorsement(ctx context.Context, tenant string, req *PutE
 	if err := ValidateName(req.Name); err != nil {
 		return nil, err
 	}
-	kinds := a.kinds
-	if kinds == nil {
-		kinds = endorsementKinds
+	kinds := endorsementKinds
+	if a.formats != nil {
+		kinds = kindsOf(a.formats)
 	}
 	certPEM, keyPEM, err := canonicalEndorsementOf(kinds, req)
 	if err != nil {
