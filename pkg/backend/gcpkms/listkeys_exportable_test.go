@@ -81,6 +81,7 @@ func TestListKeys_ReportsExportableFalseAndSensitiveTrue(t *testing.T) {
 		return []*kmspb.CryptoKey{
 			{
 				Name:    config.KeyRingName() + "/cryptoKeys/" + attrs.CN,
+				Labels:  ownerLabels(nil, ""),
 				Purpose: kmspb.CryptoKey_ASYMMETRIC_SIGN,
 				Primary: &kmspb.CryptoKeyVersion{
 					State:     kmspb.CryptoKeyVersion_ENABLED,
