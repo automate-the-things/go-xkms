@@ -72,6 +72,8 @@ type mockKey struct {
 	privateKey crypto.PrivateKey
 	enabled    bool
 	version    string
+	// tags are the tags the key was created or imported with.
+	tags map[string]*string
 	// versions stores all key versions (version -> key pair)
 	// This is needed to verify signatures created with old versions after rotation
 	versions map[string]*keyVersion
@@ -173,6 +175,7 @@ func (m *MockKeyVaultClient) CreateKey(ctx context.Context, name string, params 
 		keyType:  *params.Kty,
 		enabled:  true,
 		version:  "1",
+		tags:     params.Tags,
 		versions: make(map[string]*keyVersion),
 	}
 
@@ -315,6 +318,7 @@ func (m *MockKeyVaultClient) GetKey(ctx context.Context, name, version string, o
 				Attributes: &azkeys.KeyAttributes{
 					Enabled: &enabled,
 				},
+				Tags: mock.tags,
 			},
 		}, nil
 	}
@@ -351,6 +355,7 @@ func (m *MockKeyVaultClient) GetKey(ctx context.Context, name, version string, o
 			Attributes: &azkeys.KeyAttributes{
 				Enabled: &enabled,
 			},
+			Tags: mock.tags,
 		},
 	}
 
@@ -858,6 +863,7 @@ func (m *MockKeyVaultClient) ImportKey(ctx context.Context, name string, params 
 		keyType:  *jwk.Kty,
 		enabled:  true,
 		version:  "1",
+		tags:     params.Tags,
 		versions: make(map[string]*keyVersion),
 	}
 
@@ -948,6 +954,7 @@ func (m *MockKeyVaultClient) ImportKey(ctx context.Context, name string, params 
 // exactly as MockKeyVaultClient already is.
 type MockSecretsClient struct {
 	secrets  map[string]*string // name -> stored value; a present key with a nil value simulates a secret Azure reports with no Value
+	tags     map[string]map[string]*string // name -> tags the secret was set with
 	setCalls int
 	setErr   error
 	getErr   error
@@ -1014,10 +1021,14 @@ func (m *MockSecretsClient) SetSecret(ctx context.Context, name string, params a
 	}
 
 	m.secrets[name] = params.Value
+	if m.tags == nil {
+		m.tags = make(map[string]map[string]*string)
+	}
+	m.tags[name] = params.Tags
 	m.setCalls++
 
 	return azsecrets.SetSecretResponse{
-		Secret: azsecrets.Secret{Value: params.Value},
+		Secret: azsecrets.Secret{Value: params.Value, Tags: params.Tags},
 	}, nil
 }
 
@@ -1039,6 +1050,29 @@ func (m *MockSecretsClient) GetSecret(ctx context.Context, name, version string,
 	}
 
 	return azsecrets.GetSecretResponse{
-		Secret: azsecrets.Secret{Value: value},
+		Secret: azsecrets.Secret{Value: value, Tags: m.tags[name]},
 	}, nil
+}
+
+// SetSecretTags sets the tags of a stored secret, as a secret another writer
+// created would carry.
+func (m *MockSecretsClient) SetSecretTags(name string, tags map[string]*string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.tags == nil {
+		m.tags = make(map[string]map[string]*string)
+	}
+	m.tags[name] = tags
+}
+
+// DeleteSecret deletes a secret; a missing one is a 404, as Key Vault answers.
+func (m *MockSecretsClient) DeleteSecret(ctx context.Context, name string, options *azsecrets.DeleteSecretOptions) (azsecrets.DeleteSecretResponse, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, exists := m.secrets[name]; !exists {
+		return azsecrets.DeleteSecretResponse{}, &azcore.ResponseError{StatusCode: http.StatusNotFound, ErrorCode: "SecretNotFound"}
+	}
+	delete(m.secrets, name)
+	delete(m.tags, name)
+	return azsecrets.DeleteSecretResponse{}, nil
 }
