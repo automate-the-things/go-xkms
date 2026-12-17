@@ -799,7 +799,8 @@ func (t *Transport) GetImportParameters(ctx context.Context, req *transport.GetI
 
 	expiresAt := ""
 	if resp.ExpiresAt != nil {
-		expiresAt = resp.ExpiresAt.AsTime().String()
+		// RFC 3339 in UTC: the format every transport writes and the CLI parses.
+		expiresAt = resp.ExpiresAt.AsTime().UTC().Format(time.RFC3339Nano)
 	}
 
 	return &transport.GetImportParametersResponse{
@@ -807,6 +808,7 @@ func (t *Transport) GetImportParameters(ctx context.Context, req *transport.GetI
 		ImportToken:       resp.ImportToken,
 		Algorithm:         resp.Algorithm,
 		ExpiresAt:         expiresAt,
+		KeySpec:           resp.KeySpec,
 	}, nil
 }
 
@@ -842,10 +844,13 @@ func (t *Transport) UnwrapKey(ctx context.Context, req *transport.UnwrapKeyReque
 	}
 
 	pbReq := &pb.UnwrapKeyRequest{
-		Backend:     req.Backend,
-		WrappedKey:  req.WrappedKeyMaterial,
-		Algorithm:   req.Algorithm,
-		ImportToken: req.ImportToken,
+		Backend:           req.Backend,
+		WrappedKey:        req.WrappedKeyMaterial,
+		Algorithm:         req.Algorithm,
+		ImportToken:       req.ImportToken,
+		WrappingPublicKey: req.WrappingPublicKey,
+		KeySpec:           req.KeySpec,
+		Metadata:          req.Metadata,
 	}
 
 	resp, err := t.client.UnwrapKey(ctx, pbReq)
