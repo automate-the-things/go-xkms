@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -23,7 +24,10 @@ func envWithoutGoTestPkgs() []string {
 		// A parent make (make test-go GO_TEST_PKGS=...) hands its command-line
 		// variables to the child make through MAKEFLAGS, not the plain
 		// environment: drop them too, or the unset cases see the selection.
-		case "GO_TEST_PKGS", "GO_LINT_PKGS", "MAKEFLAGS", "MFLAGS", "MAKEOVERRIDES", "MAKELEVEL":
+		// RACE_TAGS and UNIT_TEST_PKGS_TAGS change the tags unit-test-pkgs
+		// lists under; batch.yml's race job exports the first.
+		case "GO_TEST_PKGS", "GO_LINT_PKGS", "MAKEFLAGS", "MFLAGS", "MAKEOVERRIDES", "MAKELEVEL",
+			"RACE_TAGS", "UNIT_TEST_PKGS_TAGS":
 			continue
 		}
 		env = append(env, kv)
@@ -79,7 +83,14 @@ func unitTestExclude(t *testing.T) *regexp.Regexp {
 // goListPkgs runs go list -e on the patterns in the repository root.
 func goListPkgs(t *testing.T, patterns ...string) []string {
 	t.Helper()
-	cmd := exec.Command("go", append([]string{"list", "-e"}, patterns...)...)
+	return goListPkgsTagged(t, "", patterns...)
+}
+
+// goListPkgsTagged runs go list -e under the build tags on the patterns in
+// the repository root.
+func goListPkgsTagged(t *testing.T, tags string, patterns ...string) []string {
+	t.Helper()
+	cmd := exec.Command("go", append([]string{"list", "-e", "-tags=" + tags}, patterns...)...)
 	cmd.Dir = repoRoot
 	cmd.Env = envWithoutGoTestPkgs()
 	out, err := cmd.Output()
@@ -89,10 +100,49 @@ func goListPkgs(t *testing.T, patterns ...string) []string {
 	return nonEmptyLines(string(out))
 }
 
+// unitPkgsUnder is go list of UNIT_TEST_SCOPE under tags, less
+// UNIT_TEST_EXCLUDE.
+func unitPkgsUnder(t *testing.T, tags string) []string {
+	t.Helper()
+	exclude := unitTestExclude(t)
+	var want []string
+	for _, p := range goListPkgsTagged(t, tags, "./pkg/...", "./cmd/...", "./sdk/...") {
+		if !exclude.MatchString(p) {
+			want = append(want, p)
+		}
+	}
+	return want
+}
+
+// TestUnitTestPkgsListUnderTheTestTags pins that discovery takes the tags the
+// tests run with: pkg/kubernetes/tokensigner, whose every file carries the
+// kubernetes tag, is listed under TEST_TAGS, and the race job's list follows
+// RACE_TAGS so it never names a package those tags exclude (#3260).
+func TestUnitTestPkgsListUnderTheTestTags(t *testing.T) {
+	const tagged = "github.com/jeremyhahn/go-xkms/pkg/kubernetes/tokensigner"
+	testTags := makefileAssignment(t, "TEST_TAGS")
+	got := nonEmptyLines(runGoTestPkgsMake(t, "unit-test-pkgs"))
+	if want := unitPkgsUnder(t, testTags); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("make unit-test-pkgs listed %d packages, want the %d of go list -tags=%q", len(got), len(want), testTags)
+	}
+	if !containsField(got, tagged) {
+		t.Fatalf("make unit-test-pkgs leaves out %s, which builds only under the kubernetes tag", tagged)
+	}
+
+	raceTags := strings.Join(slices.DeleteFunc(strings.Fields(testTags), func(s string) bool { return s == "kubernetes" }), " ")
+	got = nonEmptyLines(runGoTestPkgsMake(t, "unit-test-pkgs", "RACE_TAGS="+raceTags))
+	if containsField(got, tagged) {
+		t.Fatalf("make unit-test-pkgs RACE_TAGS=%q lists %s, which those tags exclude", raceTags, tagged)
+	}
+	if want := unitPkgsUnder(t, raceTags); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("make unit-test-pkgs RACE_TAGS=%q listed %d packages, want %d", raceTags, len(got), len(want))
+	}
+}
+
 func TestGoTestPkgsUnsetListsEveryUnitPackage(t *testing.T) {
 	exclude := unitTestExclude(t)
 	var want []string
-	for _, p := range goListPkgs(t, "./pkg/...", "./cmd/...", "./sdk/...") {
+	for _, p := range goListPkgsTagged(t, makefileAssignment(t, "TEST_TAGS"), "./pkg/...", "./cmd/...", "./sdk/...") {
 		if !exclude.MatchString(p) {
 			want = append(want, p)
 		}

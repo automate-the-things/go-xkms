@@ -952,16 +952,28 @@ UNIT_TEST_EXCLUDE := (pkg/tpm2$$|/mocks|/testutil|/proto|pkcs11test|yubikey|smar
 # honour it: they always measure every package and judge COVERAGE_THRESHOLD.
 GO_TEST_PKGS ?=
 # unit_test_list is the shell pipeline printing the unit-test packages of the
-# patterns $(1), less UNIT_TEST_EXCLUDE.
-unit_test_list = go list -e $(1) 2>/dev/null | grep -v -E "$(UNIT_TEST_EXCLUDE)"
+# patterns $(1) under the build tags $(2), less UNIT_TEST_EXCLUDE. Discovery
+# takes the tags the tests then run with: an untagged go list leaves out a
+# package whose every file carries a tag (pkg/kubernetes/tokensigner, tag
+# kubernetes), so it never reached the test command at all.
+unit_test_list = go list -e -tags="$(call go_tags,$(2))" $(1) 2>/dev/null | grep -v -E "$(UNIT_TEST_EXCLUDE)"
+unit_test_pkg_patterns = $(if $(strip $(GO_TEST_PKGS)),$(GO_TEST_PKGS),$(UNIT_TEST_SCOPE))
 # unit_test_pkg_list prints test-go's package list (GO_TEST_PKGS narrows it);
 # unit_test_full_pkg_list prints the full list the coverage gates measure.
-unit_test_pkg_list = $(call unit_test_list,$(if $(strip $(GO_TEST_PKGS)),$(GO_TEST_PKGS),$(UNIT_TEST_SCOPE)))
-unit_test_full_pkg_list = $(call unit_test_list,$(UNIT_TEST_SCOPE))
+# Both list under TEST_TAGS, the tags of TEST_FLAGS.
+unit_test_pkg_list = $(call unit_test_list,$(unit_test_pkg_patterns),$(TEST_TAGS))
+unit_test_full_pkg_list = $(call unit_test_list,$(UNIT_TEST_SCOPE),$(TEST_TAGS))
 
-## unit-test-pkgs: Print test-go's package list (batch.yml's race scope; GO_TEST_PKGS narrows it)
+# UNIT_TEST_PKGS_TAGS are the tags unit-test-pkgs lists under. batch.yml's
+# race job exports RACE_TAGS and runs `go test -tags="$$RACE_TAGS"` over this
+# list, so the list follows RACE_TAGS when it is set: a package the race
+# job's tags exclude entirely is never handed to it. Elsewhere it is
+# test-go's list, under TEST_TAGS.
+UNIT_TEST_PKGS_TAGS ?= $(if $(strip $(RACE_TAGS)),$(RACE_TAGS),$(TEST_TAGS))
+
+## unit-test-pkgs: Print the unit-test package list under UNIT_TEST_PKGS_TAGS (batch.yml's race scope; GO_TEST_PKGS narrows it)
 unit-test-pkgs:
-	@$(unit_test_pkg_list)
+	@$(call unit_test_list,$(unit_test_pkg_patterns),$(UNIT_TEST_PKGS_TAGS))
 
 test-go: check-insecure-tls
 	@echo "$(CYAN)$(BOLD)→ Running unit tests...$(RESET)"
@@ -1177,7 +1189,7 @@ coverage-full:
 	@mkdir -p $(COVERAGE_DIR)
 	@echo "$(CYAN)→ Step 1: Running unit tests with coverage...$(RESET)"
 	@$(GO) test $(TEST_FLAGS) -coverprofile=$(COVERAGE_DIR)/unit.out -covermode=atomic \
-		$$(go list -e ./pkg/... 2>/dev/null | grep -v -E "$(UNIT_TEST_EXCLUDE)") \
+		$$($(call unit_test_list,./pkg/...,$(TEST_TAGS))) \
 		2>&1 | tee $(COVERAGE_DIR)/unit.log; \
 		unit_exit=$$?; \
 		if [ ! -f "$(COVERAGE_DIR)/unit.out" ] || [ ! -s "$(COVERAGE_DIR)/unit.out" ]; then \
