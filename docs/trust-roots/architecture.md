@@ -119,13 +119,22 @@ The appraiser still anchors on the tenant's `ak-root` endorsements; the store
 only withdraws them (`PlatformRootSnapshot`, `dao_store.go`). A root is
 withdrawn when:
 
-- a signed root list drops it. The withdrawal keeps its purpose: another
-  purpose's list carrying the same root does not cancel it, and only a newer
-  list of the dropping purpose restores it;
-- it is quarantined or removed (a tombstone) and no root list carries it.
+- the `tpm-manufacturer` list (`AttestationKeyRootPurpose`) drops it; only a
+  newer list of that purpose restores it. A list of another purpose (for
+  example `image-signer`) neither withdraws nor restores a root for this
+  judgement: an authority's list speaks for its own purpose;
+- it is quarantined, removed (a tombstone) or dropped by the quarantine list,
+  and the current `tpm-manufacturer` list does not carry it.
+
+The snapshot reads the lists again after the individual records and repeats
+the whole read when a list was applied in between, so an older list is never
+paired with a newer removal. A held list one of whose roots no longer parses
+cannot be replaced (storage-read error), and the compatibility quarantine
+reader fails when a quarantined record's certificate no longer parses.
 
 An appraisal with no store wired fails with store-unavailable rather than
-reading no withdrawals. Writes to the store (add, reclassify, remove, seed,
+reading no withdrawals; once a composed appraiser is served, it reads only the
+service's store and never falls back to the store first composed. Writes to the store (add, reclassify, remove, seed,
 list apply) hold one store-wide write guard, so an ownership check and a
 racing list apply cannot interleave.
 
