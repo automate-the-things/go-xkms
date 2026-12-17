@@ -184,6 +184,65 @@ func TestMatrix_ACMEAndAdminFamilies(t *testing.T) {
 	}
 }
 
+// TestMatrix_ACMECellsRunOnACMETransports: the acme admin cells run on the
+// transports --acme-transport takes (rest, grpc, quic, mcp) and pass that
+// transport to the CLI; unix and embedded skip with ReasonACMENoTransport.
+func TestMatrix_ACMECellsRunOnACMETransports(t *testing.T) {
+	acmeTransports := map[ProtocolType]string{
+		ProtocolREST: "rest", ProtocolGRPC: "grpc", ProtocolQUIC: "quic", ProtocolMCP: "mcp",
+	}
+	cells := map[string]bool{
+		"acme-account-list": false, "acme-account-get": false, "acme-account-disable": false,
+		"acme-cert-list": false, "acme-cert-get": false, "acme-cert-revoke": false,
+		"acme-eab-create": false, "acme-eab-get": false, "acme-eab-list": false, "acme-eab-delete": false,
+		"acme-status": false, "acme-stats": false,
+	}
+	for _, cmd := range ACMECommands() {
+		if _, ok := cells[cmd.Name]; !ok {
+			continue
+		}
+		cells[cmd.Name] = true
+		for _, p := range CLIProtocols() {
+			r, skip := SkipReason(cmd, p, nil)
+			name, served := acmeTransports[p]
+			if !served {
+				if !skip || r != ReasonACMENoTransport {
+					t.Errorf("%s on %s: skip=%v reason=%q, want %q", cmd.Name, p, skip, r, ReasonACMENoTransport)
+				}
+				continue
+			}
+			if skip {
+				t.Errorf("%s skipped on %s: %s", cmd.Name, p, r)
+				continue
+			}
+			got := ""
+			for _, arg := range CellRequiredArgs(cmd, p) {
+				if arg.Flag == "acme-transport" {
+					got = arg.Value
+				}
+			}
+			if got != name {
+				t.Errorf("%s on %s: --acme-transport %q, want %q", cmd.Name, p, got, name)
+			}
+		}
+	}
+	for name, found := range cells {
+		if !found {
+			t.Errorf("%s has no ACMECommands entry", name)
+		}
+	}
+	for _, cmd := range ACMECommands() {
+		if cmd.Name != "acme-gui" {
+			continue
+		}
+		for _, p := range CLIProtocols() {
+			if r, skip := SkipReason(cmd, p, nil); !skip || r == ReasonACMENoTransport || r == "" {
+				t.Errorf("acme-gui on %s: skip=%v reason=%q, want its own reason", p, skip, r)
+			}
+		}
+	}
+}
+
 // TestMatrix_AccountFamilies checks that every tenant, user, auth, credential
 // and oidc subcommand of row #2321 slice (c) has a definition, that each
 // family is a matrix row, and that every cell of it runs or names a reason.
