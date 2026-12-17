@@ -142,6 +142,15 @@ func (b *Backend) GetSymmetricKey(ctx context.Context, attrs *types.KeyAttribute
 		return nil, &errs.Wrapped{Msg: "failed to unmarshal metadata", Err: err}
 	}
 
+	// Only the owner's tenant uses a key (go-xkms#3322).
+	owner, err := b.recordOwner(attrs.CN, metadata)
+	if err != nil {
+		return nil, err
+	}
+	if err := owner.check(attrs); err != nil {
+		return nil, err
+	}
+
 	keySizeFloat, _ := metadata["key_size"].(float64)
 	keySize := int(keySizeFloat)
 

@@ -353,7 +353,11 @@ func (b *Backend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wra
 	}
 
 	// Never import over another tenant's key of this name (go-xkms#3292).
-	if err := b.checkKeyOwner(ctx, attrs, false); err != nil {
+	// A vault key with no metadata record (created outside xkms) is the
+	// system tenant's, or the tenant Config.LegacyTenantKeys assigns it to:
+	// another tenant may not import a new version of it (go-xkms#3322).
+	inVault := attrs.TenantID != "" && b.vaultHasKey(ctx, attrs.CN)
+	if err := b.checkKeyOwner(ctx, attrs, inVault); err != nil {
 		return err
 	}
 
