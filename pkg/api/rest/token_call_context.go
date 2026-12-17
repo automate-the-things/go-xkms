@@ -82,7 +82,25 @@ func (b *boundRefreshStore) RevokeBySubject(ctx context.Context, tenant, subject
 // client but no user re-check binder: the re-check never falls back to the
 // request's context. Set TokenIssuerParams.UserCallContext (on a REST host,
 // HostConfig.UserCallContext or HostConfig.ServiceCallContext).
-var ErrRefreshUserBinderRequired = errors.New("rest: refresh refused: no user re-check binder; set UserCallContext")
+var ErrRefreshUserBinderRequired = errors.New("rest: refresh refused: no user re-check binder; set HostConfig.UserCallContext (TokenIssuerParams.UserCallContext for BuildTokenIssuer)")
+
+// callerContextKey carries a refresh caller's context on the context the user
+// binder derived from it, so tenant admission still runs on the caller's.
+type callerContextKey struct{}
+
+// admitOnCallerContext runs admit on the refresh caller's context when the
+// context it is given was derived by a user binder; nil admit returns nil.
+func admitOnCallerContext(admit func(context.Context, string) (bool, error)) func(context.Context, string) (bool, error) {
+	if admit == nil {
+		return nil
+	}
+	return func(ctx context.Context, tenantID string) (bool, error) {
+		if caller, ok := ctx.Value(callerContextKey{}).(context.Context); ok {
+			ctx = caller
+		}
+		return admit(ctx, tenantID)
+	}
+}
 
 // boundUserResolver runs every lookup of the wrapped resolver on the context
 // bind derives for the refresh token's own tenant.
@@ -110,5 +128,5 @@ func (b *boundUserResolver) ResolveUser(ctx context.Context, id *auth.Identity) 
 	if err != nil {
 		return nil, err
 	}
-	return b.inner.ResolveUser(c, id)
+	return b.inner.ResolveUser(context.WithValue(c, callerContextKey{}, ctx), id)
 }

@@ -233,16 +233,17 @@ func BuildTokenIssuer(ctx context.Context, p TokenIssuerParams) (*token.Issuer, 
 		if systemTenant == "" {
 			systemTenant = DefaultWebAuthnTenant
 		}
-		userResolver = bindUserResolver(auth.NewQRDBUserResolver(p.QRDBClient.Users()), p.UserCallContext, systemTenant)
+		// The binder wraps the complete resolver, so a tenant's own user
+		// client (TenantUsers) runs on the bound context too; tenant
+		// admission keeps the caller's context. With no binder every
+		// refresh is refused, the tenant path included.
+		var inner token.UserResolver = auth.NewQRDBUserResolver(p.QRDBClient.Users())
 		if p.TenantUsers != nil || p.TenantExists != nil {
-			userResolver = auth.NewTenantUserResolver(systemTenant, userResolver, p.TenantUsers).
-				WithTenantAdmission(p.TenantExists).
+			inner = auth.NewTenantUserResolver(systemTenant, inner, p.TenantUsers).
+				WithTenantAdmission(admitOnCallerContext(p.TenantExists)).
 				WithSystemAdmission(p.TenantExists != nil && systemTenant != DefaultWebAuthnTenant)
 		}
-		if p.UserCallContext == nil {
-			// No re-check binder: refuse every refresh, the tenant path too.
-			userResolver = bindUserResolver(userResolver, nil, systemTenant)
-		}
+		userResolver = bindUserResolver(inner, p.UserCallContext, systemTenant)
 	} else {
 		refreshStore = token.NewMemoryRefreshStore()
 	}
