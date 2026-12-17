@@ -995,6 +995,87 @@ func versionCreatedAt(k *versionedKey, now time.Time) time.Time {
 	return v.CreatedAt
 }
 
+// errRotationNotDue refuses a scheduled rotation of a key that is no longer
+// due when it is judged under the key's claim.
+var errRotationNotDue = errors.New("keystore: key rotation not due")
+
+// rotationDue reports whether rec asks the rotation scheduler to rotate its
+// key at now: an enabled key whose enabled policy sets auto_rotate and whose
+// next rotation time has passed. A policy without auto_rotate, as every
+// policy stored before the scheduler, is never rotated by it.
+func rotationDue(rec *keypolicy.Record, now time.Time) bool {
+	r := rec.Rotation
+	return r != nil && r.Enabled && r.AutoRotate && r.NextRotation <= now.Unix() &&
+		rec.EffectiveStatus() == keypolicy.StatusEnabled
+}
+
+// rotationBookkeepingOpen reports whether the bookkeeping of k's last
+// rotation is still to do: the usage counters, and with them the rotation
+// schedule, have not moved to the current version. keyRotated logs such a
+// failure and leaves it to the next use (admitKey); a key never used is
+// open only once it is past version 1, as admitKey judges it.
+func rotationBookkeepingOpen(rec *keypolicy.Record, k *versionedKey) bool {
+	counted := rec.Usage.Version
+	return counted < k.record.Current && (counted != 0 || k.record.Current > 1)
+}
+
+// settleRotation finishes the bookkeeping k's last rotation left open, then
+// reports whether k is due for a scheduled rotation at now. Without the
+// first step a rotation whose bookkeeping failed would leave the next
+// rotation time in the past, and every tick would rotate the key again.
+// keyRotated is safe to repeat: it moves nothing a use or another node has
+// already moved.
+func (s *XKMSService) settleRotation(ctx context.Context, k *versionedKey, now time.Time) (bool, error) {
+	rec, err := s.loadPolicyRecord(ctx, k)
+	if err != nil {
+		return false, err
+	}
+	if rotationBookkeepingOpen(rec, k) {
+		if err := s.keyRotated(ctx, k); err != nil {
+			return false, err
+		}
+		if rec, err = s.loadPolicyRecord(ctx, k); err != nil {
+			return false, err
+		}
+	}
+	return rotationDue(rec, now), nil
+}
+
+// rotateIfDue rotates keyID in tenant on backendName if its policy asks for a
+// scheduled rotation at now, and reports whether it did. It reads the key
+// again, finishes any open bookkeeping and judges the key; then rotateKey
+// judges it once more while it holds the key's claim, so a node that
+// rotated the key in between, here or elsewhere, is seen and the key is not
+// rotated twice for one due date.
+func (s *XKMSService) rotateIfDue(ctx context.Context, tenant, backendName, keyID string, now time.Time) (bool, error) {
+	b, resolvedName, err := s.resolveTenantBackendWithName(backendName, tenant)
+	if err != nil {
+		return false, err
+	}
+	k, err := s.resolveKeyOf(ctx, b, resolvedName, keyID, recordTenant(tenant))
+	if err != nil {
+		return false, err
+	}
+	due, err := s.settleRotation(ctx, k, now)
+	if err != nil || !due {
+		return false, err
+	}
+	_, err = s.rotateKey(ctx, b, resolvedName, keyID, func(ctx context.Context, k *versionedKey) error {
+		due, err := s.settleRotation(ctx, k, now)
+		if err != nil {
+			return err
+		}
+		if !due {
+			return errRotationNotDue
+		}
+		return nil
+	})
+	if errors.Is(err, errRotationNotDue) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 // keyMetadataOf returns the metadata of k with its record rec.
 func keyMetadataOf(k *versionedKey, rec *keypolicy.Record) *transport.KeyMetadata {
 	attrs := k.representative()
