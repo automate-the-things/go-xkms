@@ -276,10 +276,12 @@ func (s *Service) Algorithms(ctx context.Context, _ *pb.AlgorithmsRequest) (*pb.
 		return nil, mapKeyOpError(ctx, s.xkmsService, err)
 	}
 
-	return &pb.AlgorithmsResponse{
+	out := &pb.AlgorithmsResponse{
 		Signing:          algorithmInfosToProto(resp.Signing),
 		KeyEncapsulation: algorithmInfosToProto(resp.KeyEncapsulation),
-	}, nil
+	}
+	pbconv.AlgorithmListsToProto(resp, out)
+	return out, nil
 }
 
 // algorithmInfosToProto converts discovery entries to their proto form.
