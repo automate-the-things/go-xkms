@@ -1132,6 +1132,14 @@ func (m *mockBackendsClient) DeleteTenant(_ context.Context, _ string) error {
 	return nil
 }
 
+func (m *mockBackendsClient) PairDevice(_ context.Context, _ *transport.PairDeviceRequest) (*transport.PairDeviceResponse, error) {
+	return nil, nil
+}
+
+func (m *mockBackendsClient) RevokeDevice(_ context.Context, _ string) error {
+	return nil
+}
+
 func (m *mockBackendsClient) UpdateTenantEntitlements(_ context.Context, _ *transport.UpdateTenantEntitlementsRequest) (*transport.UpdateTenantEntitlementsResponse, error) {
 	return nil, nil
 }

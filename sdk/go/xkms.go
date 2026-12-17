@@ -657,6 +657,10 @@ type (
 	UpdateTenantQuotasRequest        = transport.UpdateTenantQuotasRequest
 	UpdateTenantQuotasResponse       = transport.UpdateTenantQuotasResponse
 
+	// Device Operations (SPEC row device-share-policy)
+	PairDeviceRequest  = transport.PairDeviceRequest
+	PairDeviceResponse = transport.PairDeviceResponse
+
 	// Init Ceremony Operations
 	CredentialSubmitRequest    = transport.CredentialSubmitRequest
 	CredentialSubmitResponse   = transport.CredentialSubmitResponse

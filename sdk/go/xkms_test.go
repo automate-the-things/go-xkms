@@ -1393,6 +1393,14 @@ func (m *mockXKMSService) DeleteTenant(ctx context.Context, tenantID string) err
 	return nil
 }
 
+func (m *mockXKMSService) PairDevice(_ context.Context, _ *transport.PairDeviceRequest) (*transport.PairDeviceResponse, error) {
+	return nil, nil
+}
+
+func (m *mockXKMSService) RevokeDevice(_ context.Context, _ string) error {
+	return nil
+}
+
 func (m *mockXKMSService) UpdateTenantEntitlements(_ context.Context, _ *transport.UpdateTenantEntitlementsRequest) (*transport.UpdateTenantEntitlementsResponse, error) {
 	return nil, nil
 }

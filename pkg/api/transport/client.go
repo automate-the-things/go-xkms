@@ -734,6 +734,7 @@ type Client interface {
 	CredentialManagementService
 	BootstrapService
 	InviteService
+	DeviceService
 }
 
 // InviteService redeems administrator-issued account-activation
@@ -744,4 +745,11 @@ type InviteService interface {
 	BeginInviteRegistration(ctx context.Context, req *BeginInviteRegistrationRequest) (*BeginInviteRegistrationResponse, error)
 	FinishInviteRegistration(ctx context.Context, req *FinishInviteRegistrationRequest) (*FinishInviteRegistrationResponse, error)
 	ActivateInvitePIV(ctx context.Context, req *ActivateInvitePIVRequest) (*ActivateInvitePIVResponse, error)
+}
+
+// DeviceService is the client side of DeviceServicer: pair a device into,
+// and revoke one from, the caller's tenant device registry.
+type DeviceService interface {
+	PairDevice(ctx context.Context, req *PairDeviceRequest) (*PairDeviceResponse, error)
+	RevokeDevice(ctx context.Context, deviceID string) error
 }

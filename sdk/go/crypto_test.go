@@ -996,6 +996,14 @@ func (n *noopClient) ListTenants(context.Context) (*transport.ListTenantsRespons
 	return nil, nil
 }
 func (n *noopClient) DeleteTenant(context.Context, string) error { return nil }
+
+func (n *noopClient) PairDevice(_ context.Context, _ *transport.PairDeviceRequest) (*transport.PairDeviceResponse, error) {
+	return nil, nil
+}
+
+func (n *noopClient) RevokeDevice(_ context.Context, _ string) error {
+	return nil
+}
 func (n *noopClient) UpdateTenantEntitlements(_ context.Context, _ *transport.UpdateTenantEntitlementsRequest) (*transport.UpdateTenantEntitlementsResponse, error) {
 	return nil, nil
 }

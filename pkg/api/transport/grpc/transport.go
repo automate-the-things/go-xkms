@@ -1930,6 +1930,43 @@ func (t *Transport) DeleteTenant(ctx context.Context, tenantID string) error {
 	return nil
 }
 
+// PairDevice pairs req's device into the caller's tenant device registry
+// (KeystoreService.PairDevice), gated on device:pair.
+func (t *Transport) PairDevice(ctx context.Context, req *transport.PairDeviceRequest) (*transport.PairDeviceResponse, error) {
+	if t.client == nil {
+		return nil, ErrNotConnected
+	}
+	if req == nil {
+		return nil, transport.ErrInvalidRequest
+	}
+	version, err := req.ProtocolVersionInt32()
+	if err != nil {
+		return nil, err
+	}
+	resp, err := t.client.PairDevice(ctx, &pb.PairDeviceRequest{
+		Id:                         req.ID,
+		Name:                       req.Name,
+		IdentityKey:                req.IdentityKey,
+		AttestationProtocolVersion: version,
+	})
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "pair device failed", Err: err}
+	}
+	return &transport.PairDeviceResponse{ID: resp.GetId()}, nil
+}
+
+// RevokeDevice revokes the caller's tenant's device deviceID
+// (KeystoreService.RevokeDevice), gated on device:revoke.
+func (t *Transport) RevokeDevice(ctx context.Context, deviceID string) error {
+	if t.client == nil {
+		return ErrNotConnected
+	}
+	if _, err := t.client.RevokeDevice(ctx, &pb.RevokeDeviceRequest{Id: deviceID}); err != nil {
+		return &errs.Wrapped{Msg: "revoke device failed", Err: err}
+	}
+	return nil
+}
+
 // UpdateTenantEntitlements updates a tenant's feature entitlements.
 func (t *Transport) UpdateTenantEntitlements(ctx context.Context, req *transport.UpdateTenantEntitlementsRequest) (*transport.UpdateTenantEntitlementsResponse, error) {
 	if t.client == nil {

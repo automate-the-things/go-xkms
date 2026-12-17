@@ -59,6 +59,7 @@ type XKMSServicer interface {
 	CredentialManagementServicer
 	BootstrapServicer
 	InviteServicer
+	DeviceServicer
 }
 
 // InviteServicer redeems administrator-issued account-activation
@@ -84,6 +85,21 @@ type InviteServicer interface {
 	// ActivateInvitePIV activates the account by verifying a presented PIV
 	// certificate instead of a WebAuthn ceremony.
 	ActivateInvitePIV(ctx context.Context, req *ActivateInvitePIVRequest) (*ActivateInvitePIVResponse, error)
+}
+
+// DeviceServicer pairs devices into, and revokes them from, the caller's
+// tenant device registry (SPEC row device-share-policy). Each verb is gated
+// on its device:* permission through the Authorizer and acts on the caller's
+// own tenant only.
+type DeviceServicer interface {
+	// PairDevice pairs req's device into the caller's tenant, gated on
+	// device:pair.
+	PairDevice(ctx context.Context, req *PairDeviceRequest) (*PairDeviceResponse, error)
+
+	// RevokeDevice revokes the caller's tenant's device deviceID, gated on
+	// device:revoke. A device already revoked keeps its first revocation
+	// time and the call succeeds.
+	RevokeDevice(ctx context.Context, deviceID string) error
 }
 
 // HealthServicer handles health checks.

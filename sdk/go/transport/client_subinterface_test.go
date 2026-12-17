@@ -466,6 +466,11 @@ func (s *stubClient) GetTenant(context.Context, string) (*GetTenantResponse, err
 }
 func (s *stubClient) ListTenants(context.Context) (*ListTenantsResponse, error) { panic("stub") }
 func (s *stubClient) DeleteTenant(context.Context, string) error                { panic("stub") }
+
+func (s *stubClient) PairDevice(context.Context, *PairDeviceRequest) (*PairDeviceResponse, error) {
+	panic("stub")
+}
+func (s *stubClient) RevokeDevice(context.Context, string) error { panic("stub") }
 func (s *stubClient) UpdateTenantEntitlements(_ context.Context, _ *UpdateTenantEntitlementsRequest) (*UpdateTenantEntitlementsResponse, error) {
 	return nil, nil
 }
@@ -563,6 +568,7 @@ var (
 	_ TenantService               = (*stubClient)(nil)
 	_ CredentialManagementService = (*stubClient)(nil)
 	_ AttestationAppraisalService = (*stubClient)(nil)
+	_ DeviceService               = (*stubClient)(nil)
 )
 
 // TestClientComposesAllSubInterfaces verifies that a value satisfying the
@@ -598,6 +604,7 @@ func TestClientComposesAllSubInterfaces(t *testing.T) {
 			var v AttestationAppraisalService = c
 			return v != nil
 		}},
+		{"DeviceService", func() bool { var v DeviceService = c; return v != nil }},
 	}
 
 	for _, si := range subinterfaces {

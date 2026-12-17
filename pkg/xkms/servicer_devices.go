@@ -17,6 +17,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/devicereg"
 )
@@ -73,4 +74,30 @@ func (s *XKMSService) DeviceRevoke(ctx context.Context, id string) error {
 		return err
 	}
 	return reg.Revoke(ctx, callerTenant(ctx), id, time.Now().UTC())
+}
+
+// PairDevice is DevicePair on the transport wire shape: it pairs req's
+// device into the caller's tenant, gated on device:pair. Implements
+// transport.DeviceServicer.
+func (s *XKMSService) PairDevice(ctx context.Context, req *transport.PairDeviceRequest) (*transport.PairDeviceResponse, error) {
+	if req == nil {
+		// DevicePair decides device:pair before it refuses the nil device.
+		return nil, s.DevicePair(ctx, nil)
+	}
+	err := s.DevicePair(ctx, &devicereg.Device{
+		ID:                         req.ID,
+		Name:                       req.Name,
+		IdentityKey:                req.IdentityKey,
+		AttestationProtocolVersion: req.AttestationProtocolVersion,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &transport.PairDeviceResponse{ID: req.ID}, nil
+}
+
+// RevokeDevice is DeviceRevoke: it revokes the caller's tenant's device
+// deviceID, gated on device:revoke. Implements transport.DeviceServicer.
+func (s *XKMSService) RevokeDevice(ctx context.Context, deviceID string) error {
+	return s.DeviceRevoke(ctx, deviceID)
 }

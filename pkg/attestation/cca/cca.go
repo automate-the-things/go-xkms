@@ -17,7 +17,8 @@
 // configured, and the platform identifiers are identity.
 //
 // Verify accepts the current profiles (ProfilePlatform with ProfileRealm)
-// and the RMM 1.0 beta token TF-RMM emits on the Arm FVP (platform profile
+// and, only with VerifyOptions.AllowLegacyProfile set, the RMM 1.0 beta
+// token TF-RMM emits on the Arm FVP (platform profile
 // "http://arm.com/CCA-SSD/1.0.0", no realm profile, the RAK as a raw
 // P-384 point), each only as a pair.
 package cca
@@ -157,6 +158,11 @@ type VerifyOptions struct {
 	Now time.Time
 	// Challenge, when set, must equal the realm token's challenge.
 	Challenge []byte
+	// AllowLegacyProfile admits the RMM 1.0 beta token TF-RMM emits on
+	// the Arm FVP (platform profile "http://arm.com/CCA-SSD/1.0.0", no
+	// realm profile, the RAK as a raw P-384 point). Off by default: Verify
+	// then refuses a token with the legacy platform profile.
+	AllowLegacyProfile bool
 }
 
 var decMode = func() cbor.DecMode {
@@ -264,6 +270,9 @@ func Verify(token []byte, opts VerifyOptions) (*Evidence, error) {
 		return nil, err
 	}
 	legacy := platform.Profile == profilePlatformLegacy
+	if legacy && !opts.AllowLegacyProfile {
+		return nil, malformed("legacy platform profile %q without AllowLegacyProfile", platform.Profile)
+	}
 	if err := realm.check(legacy); err != nil {
 		return nil, err
 	}
