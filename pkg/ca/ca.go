@@ -82,6 +82,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -295,6 +296,18 @@ type CA struct {
 	// Revocation tracking
 	revocations      map[string]*RevocationInfo
 	revocationsMutex sync.RWMutex
+
+	// pendingEnrollments holds TCG enrollments whose credential challenge
+	// has been issued but whose activation secret has not yet returned.
+	// The zero value is ready to use.
+	pendingEnrollments pendingEnrollmentStore
+
+	// pendingAKActivations holds AK certificate requests whose credential
+	// challenge has been issued by BeginAKActivation but whose activation
+	// secret has not yet returned. Kept apart from pendingEnrollments so an
+	// id from one ceremony never completes the other. The zero value is
+	// ready to use.
+	pendingAKActivations pendingEnrollmentStore
 
 	// clock is the time source CRL generation and staleness detection use
 	// (see now() in crl_persistence.go). nil in production, which falls
@@ -1838,6 +1851,19 @@ func (ca *CA) signCSR(ctx context.Context, csrPEM []byte, opts *SignOptions, req
 	return ca.signVerifiedCSR(ctx, csr, opts, request)
 }
 
+// refuseAKProfile returns ErrAKProfileRefused when name selects the tcg-ak or
+// tcg-iak profile. Generic issuance takes a public key without proof that it
+// is resident in a TPM, so attestation key certificates are issued only by
+// device enrollment, which loads those profiles itself and never reaches the
+// generic paths (owner ruling 2026, #3013).
+func refuseAKProfile(name string) error {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case ProfileNameTCGAttestationKey, ProfileNameTCGInitialAK:
+		return ErrAKProfileRefused
+	}
+	return nil
+}
+
 // signVerifiedCSR issues a certificate for a certificate request whose key
 // the caller has already established: a parsed CSR whose signature
 // checked, or a request IssueCertificateForKey assembled for a public key
@@ -1847,6 +1873,11 @@ func (ca *CA) signVerifiedCSR(ctx context.Context, csr *x509.CertificateRequest,
 	// for the issuer's fleet agent claim is refused.
 	if err := checkCSRFleetAgentClaim(csr); err != nil {
 		return nil, err
+	}
+	if opts != nil {
+		if err := refuseAKProfile(opts.Profile); err != nil {
+			return nil, err
+		}
 	}
 
 	// Determine the signing key and issuer certificate. When the caller
@@ -2319,6 +2350,9 @@ func (ca *CA) IssueCertificate(ctx context.Context, request *CertificateRequest)
 func (ca *CA) IssueCertificateWithProfile(ctx context.Context, request *CertificateRequest, profile string) (*IssuedCertificate, error) {
 	if !ca.initialized.Load() {
 		return nil, ErrNotInitialized
+	}
+	if err := refuseAKProfile(profile); err != nil {
+		return nil, err
 	}
 
 	if err := request.Validate(); err != nil {

@@ -1,4 +1,9 @@
-# toolchain-image: v2 (ci-template v1.81, 2026-12-04, Tenant Agent order
+# toolchain-image: v2.1 -- the image's final stage carries no npm unless a
+# job step runs npm. npm bundles its own node-tar, whose fixed HIGH findings
+# fail the trivy scan with no npm release to move to. A scanner finding is
+# fixed or the scan fails: never a .trivyignore entry, never a tar swapped
+# inside npm's vendored tree.
+# v2 (ci-template v1.81, 2026-12-04, Tenant Agent order
 # 12:40Z): every publish run on main calls failure-issue.yml v1 from the new
 # `failure-issue` job: a failed publish opens or updates the workflow's ONE
 # issue, labelled `main-fix` and `task:ready`, on the milestone "Dev
@@ -53,7 +58,7 @@ jobs:
       contents: read
       packages: write         # the push to ghcr.io, with GITHUB_TOKEN alone
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 

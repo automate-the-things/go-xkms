@@ -64,8 +64,8 @@ permissions:
   contents: read
 
 env:
-  # In lockstep with ci.yml's GO_VERSION (go.mod declares go 1.27.4).
-  GO_VERSION: '1.27.4'
+  # In lockstep with ci.yml's GO_VERSION (go.mod declares go 1.27.5).
+  GO_VERSION: '1.27.5'
   # The Fuzz* targets (pkg/oidc, pkg/ssh/keys, pkg/tpm2) carry no build tags.
   FUZZ_TAGS: ''
   # The Makefile's TEST_TAGS, which test-go (ci.yml's Unit Tests) runs under.
@@ -133,9 +133,9 @@ jobs:
       matrix:
         shard: [0, 1, 2, 3, 4, 5, 6, 7]
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
 
@@ -195,7 +195,7 @@ jobs:
 
       - name: Upload fuzz findings (Gitea)
         if: failure() && github.server_url != 'https://github.com'
-        uses: actions/upload-artifact@c6a366c94c3e0affe28c06c8df20a878f24da3cf # v3.2.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fuzz-findings-${{ matrix.shard }}
           path: |
@@ -205,7 +205,7 @@ jobs:
 
       - name: Upload fuzz findings (GitHub)
         if: failure() && github.server_url == 'https://github.com'
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fuzz-findings-${{ matrix.shard }}
           path: |
@@ -226,9 +226,9 @@ jobs:
       GOMAXPROCS: 8
       GOFLAGS: -p=2
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
 
@@ -267,9 +267,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
 
@@ -305,7 +305,7 @@ jobs:
 
       - name: Upload soak logs (Gitea)
         if: failure() && github.server_url != 'https://github.com'
-        uses: actions/upload-artifact@c6a366c94c3e0affe28c06c8df20a878f24da3cf # v3.2.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: soak-logs
           path: soak-logs/
@@ -313,7 +313,7 @@ jobs:
 
       - name: Upload soak logs (GitHub)
         if: failure() && github.server_url == 'https://github.com'
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: soak-logs
           path: soak-logs/
@@ -327,9 +327,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
 
@@ -355,7 +355,7 @@ jobs:
 
       - name: Upload the results (Gitea)
         if: always() && github.server_url != 'https://github.com'
-        uses: actions/upload-artifact@c6a366c94c3e0affe28c06c8df20a878f24da3cf # v3.2.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bench-${{ github.sha }}
           path: bench-${{ github.sha }}.txt
@@ -363,7 +363,7 @@ jobs:
 
       - name: Upload the results (GitHub)
         if: always() && github.server_url == 'https://github.com'
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bench-${{ github.sha }}
           path: bench-${{ github.sha }}.txt

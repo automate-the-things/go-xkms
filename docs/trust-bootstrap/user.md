@@ -212,4 +212,4 @@ never work around by clearing state. That failure is the feature doing its job.
 
 - Serving the bundle: [`../certificate-authority/user.md`](../certificate-authority/user.md)
 - Getting a certificate once you trust the CA: [`../acme-issuance/user.md`](../acme-issuance/user.md)
-- The client-side companion on the desktop: [`../../xkey/docs/platform-trust/user.md`](../../xkey/docs/platform-trust/user.md)
+- The client-side companion on the desktop: [`go-xkey/docs/platform-trust/user.md`](https://github.com/automate-the-things/go-xkey/blob/main/docs/platform-trust/user.md)

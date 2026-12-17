@@ -29,6 +29,7 @@ import (
 	"golang.org/x/crypto/acme"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/client"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/client/internal/chainreq"
 )
 
 // Compile-time interface check.
@@ -137,13 +138,22 @@ func (cm *certificateManager) Request(ctx context.Context, name string) (*CertRe
 		ChallengeType: challengeType,
 		CSR:           csrDER,
 	}
+	if challengeType == "http-01" {
+		cm.serveHTTP01(certReq)
+	}
 
-	cert, err := acmeClient.RequestCertificate(ctx, certReq)
+	chain, err := chainreq.Request(ctx, acmeClient, certReq)
 	if err != nil {
 		return nil, err
 	}
+	cert := chain[0]
 
-	certPEM := encodeCertPEM(cert)
+	// The deployed PEM carries the intermediates after the leaf, so a
+	// relying party that trusts only the root can still build the path.
+	var certPEM []byte
+	for _, c := range chain {
+		certPEM = append(certPEM, encodeCertPEM(c)...)
+	}
 
 	keyPEM, err := encodeKeyPEM(certKey)
 	if err != nil {
@@ -178,6 +188,41 @@ func (cm *certificateManager) Request(ctx context.Context, name string) (*CertRe
 		CertPEM:     certPEM,
 		KeyPEM:      keyPEM,
 	}, nil
+}
+
+// serveHTTP01 wires the configured http-01 solver into req, so the server's
+// fetch of /.well-known/acme-challenge/<token> (RFC 8555 §8.3) finds the key
+// authorization: challenge.http01.webRoot writes the token file for a web
+// server that already owns the port; otherwise challenge.http01.host and
+// port start the client's own responder for the length of the validation.
+// With neither port nor webRoot configured the solver is left to the caller.
+func (cm *certificateManager) serveHTTP01(req *client.CertificateRequest) {
+	h := cm.config.Challenge.HTTP01
+	if h.WebRoot != "" {
+		// tf is set only once this request has created the file, so cleanup
+		// never removes a file the request did not write; it holds the
+		// challenge directory the file was created in, so cleanup removes
+		// that file even if the webroot path is switched meanwhile.
+		var tf *http01TokenFile
+		req.ChallengeSetup = func(_, tok, keyAuth string) error {
+			f, err := createHTTP01TokenFile(h.WebRoot, tok, keyAuth, cm.logger)
+			if err != nil {
+				return err
+			}
+			tf = f
+			return nil
+		}
+		req.ChallengeCleanup = func(string) {
+			if tf != nil {
+				tf.remove(cm.logger)
+				tf = nil
+			}
+		}
+		return
+	}
+	if h.Port != "" {
+		req.HTTP01Addr = net.JoinHostPort(h.Host, h.Port)
+	}
 }
 
 // Renew renews the certificate for the named spec by performing a new request.

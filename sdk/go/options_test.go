@@ -266,6 +266,10 @@ func (m *mockService) EnrollDevice(ctx context.Context, req *EnrollDeviceRequest
 	return nil, nil
 }
 
+func (m *mockService) CompleteDeviceEnrollment(ctx context.Context, req *CompleteDeviceEnrollmentRequest) (*CompleteDeviceEnrollmentResponse, error) {
+	return nil, nil
+}
+
 func (m *mockService) IssueLAKCertificate(ctx context.Context, req *IssueLAKCertificateRequest) (*IssueLAKCertificateResponse, error) {
 	return nil, nil
 }
@@ -1487,6 +1491,14 @@ func (m *mockService) DeleteTenant(ctx context.Context, tenantID string) error {
 	return nil
 }
 
+func (m *mockService) PairDevice(_ context.Context, _ *PairDeviceRequest) (*PairDeviceResponse, error) {
+	return nil, nil
+}
+
+func (m *mockService) RevokeDevice(_ context.Context, _ string) error {
+	return nil
+}
+
 func (m *mockService) UpdateTenantEntitlements(_ context.Context, _ *UpdateTenantEntitlementsRequest) (*UpdateTenantEntitlementsResponse, error) {
 	return nil, nil
 }
@@ -1552,5 +1564,9 @@ func (*mockService) DeleteSigningKeyBinding(context.Context, *DeleteAttestationS
 	return nil
 }
 func (*mockService) ResolveSigningKey(context.Context, *ResolveAttestationSigningKeyRequest) (*AttestationSigningKeyResolution, error) {
+	return nil, nil
+}
+
+func (*mockService) SignReleaseCoRIM(context.Context, *SignReleaseCoRIMRequest) (*SignReleaseCoRIMResponse, error) {
 	return nil, nil
 }

@@ -59,6 +59,10 @@ type mockCAClient struct {
 	enrollResp  *transport.EnrollDeviceResponse
 	enrollErr   error
 
+	completeReq  *transport.CompleteDeviceEnrollmentRequest
+	completeResp *transport.CompleteDeviceEnrollmentResponse
+	completeErr  error
+
 	issueLAKResp *transport.IssueLAKCertificateResponse
 	issueLAKErr  error
 	gotLAKReq    *transport.IssueLAKCertificateRequest
@@ -291,6 +295,14 @@ func (m *mockCAClient) EnrollDevice(_ context.Context, _ *transport.EnrollDevice
 		return nil, m.enrollErr
 	}
 	return m.enrollResp, nil
+}
+
+func (m *mockCAClient) CompleteDeviceEnrollment(_ context.Context, req *transport.CompleteDeviceEnrollmentRequest) (*transport.CompleteDeviceEnrollmentResponse, error) {
+	m.completeReq = req
+	if m.completeErr != nil {
+		return nil, m.completeErr
+	}
+	return m.completeResp, nil
 }
 
 func (m *mockCAClient) IssueLAKCertificate(_ context.Context, req *transport.IssueLAKCertificateRequest) (*transport.IssueLAKCertificateResponse, error) {
@@ -608,6 +620,14 @@ func (m *mockCAClient) ListTenants(_ context.Context) (*transport.ListTenantsRes
 	return nil, nil
 }
 func (m *mockCAClient) DeleteTenant(_ context.Context, _ string) error { return nil }
+
+func (m *mockCAClient) PairDevice(_ context.Context, _ *transport.PairDeviceRequest) (*transport.PairDeviceResponse, error) {
+	return nil, nil
+}
+
+func (m *mockCAClient) RevokeDevice(_ context.Context, _ string) error {
+	return nil
+}
 
 func (m *mockCAClient) UpdateTenantEntitlements(_ context.Context, _ *transport.UpdateTenantEntitlementsRequest) (*transport.UpdateTenantEntitlementsResponse, error) {
 	return nil, nil
@@ -1859,5 +1879,9 @@ func (*mockCAClient) DeleteAttestationReferenceValues(context.Context, *transpor
 	return nil
 }
 func (*mockCAClient) AppraiseAttestationQuote(context.Context, *transport.AppraiseAttestationQuoteRequest) (*transport.AttestationResult, error) {
+	return nil, nil
+}
+
+func (*mockCAClient) SignReleaseCoRIM(context.Context, *transport.SignReleaseCoRIMRequest) (*transport.SignReleaseCoRIMResponse, error) {
 	return nil, nil
 }

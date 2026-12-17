@@ -1,6 +1,6 @@
 # go-xkms
 
-[![Go Version](https://img.shields.io/badge/Go-1.27.4-blue.svg)](https://golang.org)
+[![Go Version](https://img.shields.io/badge/Go-1.27.5-blue.svg)](https://golang.org)
 [![AGPL-3.0 License](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
 [![Commercial License](https://img.shields.io/badge/license-Commercial-green.svg)](LICENSE-COMMERCIAL.md)
 
@@ -613,7 +613,7 @@ func main() {
 }
 ```
 
-For more examples, see the [examples/](examples/) directory and [xkey/docs/usage/getting-started.md](xkey/docs/usage/getting-started.md).
+For more examples, see the [examples/](examples/) directory and [go-xkey/docs/usage/getting-started.md](https://github.com/automate-the-things/go-xkey/blob/main/docs/usage/getting-started.md).
 
 ---
 
@@ -942,7 +942,7 @@ go doc github.com/jeremyhahn/go-xkms/pkg/certstore
 
 Comprehensive documentation is available in the [docs/](docs/) directory:
 
-- [Getting Started Guide](xkey/docs/usage/getting-started.md) - Step-by-step guide to using go-xkms
+- [Getting Started Guide](https://github.com/automate-the-things/go-xkey/blob/main/docs/usage/getting-started.md) - Step-by-step guide to using go-xkms
 - [Certificate Authority](docs/certificate-authority/architecture.md) - CA module, certificate lifecycle, and ACME
 - [Hardware Certificate Storage](docs/certificate-authority/engineering.md#hardware-certificate-storage--pkgstoragehardware) - Storing certificates in PKCS#11 and TPM2 modules
 - [Backend Guide](docs/crypto-backends/) - Backend-specific configuration and usage

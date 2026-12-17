@@ -86,6 +86,11 @@ var tenantRouteCases = []routeCase{
 	{"get EAB", http.MethodGet, "/api/v1/tenants/t1/eab/kid1", auth.ResourceACMEEAB, auth.ActionRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
 	{"delete EAB", http.MethodDelete, "/api/v1/tenants/t1/eab/kid1", auth.ResourceACMEEAB, auth.ActionDelete, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},
 
+	// Approving a device's endorsement request is the endorse permission
+	// (#2616), which xkms registers and grants to Admin
+	// (endorse_permission_test.go registers it here the same way).
+	{"approve endorsement", http.MethodPost, "/api/v1/tenants/t1/endorsements", auth.ResourceACMEEndorsements, auth.ActionApprove, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},
+
 	{"list roles", http.MethodGet, "/api/v1/tenants/t1/roles", auth.ResourceRoles, auth.ActionList, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameUser},
 	{"create role", http.MethodPost, "/api/v1/tenants/t1/roles", auth.ResourceRoles, auth.ActionCreate, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameUser},
 	{"get role", http.MethodGet, "/api/v1/tenants/t1/roles/r1", auth.ResourceRoles, auth.ActionRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},

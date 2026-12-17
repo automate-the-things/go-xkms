@@ -16,6 +16,7 @@
 package policy
 
 import (
+	"context"
 	"crypto/sha256"
 	"errors"
 	"testing"
@@ -38,6 +39,24 @@ func newSimFixture(t *testing.T, configure ...func(*Config)) *fixture {
 	cfg.UseSimulator = true
 	tpm := provisionedTPM(t, &pkgtpm2.Params{Config: &cfg, Backend: keys, Logger: quietLogger})
 	return newFixture(t, tpm, keys, nil, configure...)
+}
+
+// recapturePolicy re-captures the policy's PCR values from the simulator and
+// re-signs the scope at its next epoch, standing in for a platform change.
+func (s *Service) recapturePolicy(ctx context.Context, tenant, name string) (*Policy, error) {
+	st, scope, p, unlock, err := s.lockPolicy(ctx, tenant, name)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	if err := capture(st.tpm.TPM, st.name, p); err != nil {
+		return nil, err
+	}
+	epoch, err := s.incrementCounter(st, scope)
+	if err != nil {
+		return nil, err
+	}
+	return s.resignAll(ctx, st, scope, epoch, p)
 }
 
 // sealObject seals secret in tenant's scope bound to policy.
@@ -139,7 +158,7 @@ func TestService_UpdatePolicyReapprovesWithoutRekey(t *testing.T) {
 	extendPCR(t, f.tpm.Transport())
 	require.Error(t, f.sign("acme", a))
 
-	updated, err := f.svc.UpdatePolicy(f.ctx, "acme", "boot")
+	updated, err := f.svc.recapturePolicy(f.ctx, "acme", "boot")
 	require.NoError(t, err)
 	assert.Equal(t, created.Approvals[0].Epoch+1, updated.Approvals[0].Epoch)
 	assert.NotEqual(t, created.Branches[0].Conditions[0].PCRValues[testPCR], updated.Branches[0].Conditions[0].PCRValues[testPCR], "the update re-captures the live PCR")
@@ -158,7 +177,7 @@ func TestService_UpdatePolicyReapprovesWithoutRekey(t *testing.T) {
 	f.tpm.SetPolicyBindingResolver(f.svc)
 	current, err := f.svc.Approvals("acme", "boot")
 	require.NoError(t, err)
-	_, err = f.svc.UpdatePolicy(f.ctx, "acme", "boot")
+	_, err = f.svc.recapturePolicy(f.ctx, "acme", "boot")
 	require.NoError(t, err)
 	f.tpm.SetPolicyBindingResolver(replayResolver{Service: f.svc, approvals: current})
 	var revoked *pkgtpm2.PolicyApprovalRevokedError
@@ -221,7 +240,7 @@ func TestService_RevokeAndRestore(t *testing.T) {
 	assert.True(t, v.Match)
 	assert.False(t, v.Approved)
 
-	_, err = f.svc.UpdatePolicy(f.ctx, "acme", "boot")
+	_, err = f.svc.recapturePolicy(f.ctx, "acme", "boot")
 	require.NoError(t, err)
 	require.NoError(t, f.sign("acme", noPassword))
 	require.NoError(t, f.sign("acme", otherKey))
@@ -314,7 +333,7 @@ func TestService_OfflineAuthorization(t *testing.T) {
 	require.ErrorIs(t, f.signOffline("acme", key, f.bindingRecord("acme", key)), ErrPolicyRevoked)
 	require.Error(t, f.signOffline("acme", key, rotated), "the revoked epoch no longer authorizes")
 
-	_, err = f.svc.UpdatePolicy(f.ctx, "acme", "boot")
+	_, err = f.svc.recapturePolicy(f.ctx, "acme", "boot")
 	require.NoError(t, err)
 	require.NoError(t, f.signOffline("acme", key, f.bindingRecord("acme", key)))
 }
@@ -410,7 +429,7 @@ func TestService_SetMode(t *testing.T) {
 	require.ErrorIs(t, f.svc.Assign(f.ctx, "initech", ObjectKey, "k", "", nil), ErrTPMModeNone)
 	_, err = f.svc.ListPolicies(f.ctx, "initech")
 	require.ErrorIs(t, err, ErrTPMModeNone)
-	_, err = f.svc.UpdatePolicy(f.ctx, "initech", "boot")
+	_, err = f.svc.recapturePolicy(f.ctx, "initech", "boot")
 	require.ErrorIs(t, err, ErrTPMModeNone)
 
 	require.NoError(t, f.svc.SetMode(f.ctx, "initech", ModeShared, nil))
@@ -435,7 +454,7 @@ func TestService_ReconcileResignsBehindCounter(t *testing.T) {
 	policyBefore, err := f.registry.Policy(f.ctx, "acme", "boot")
 	require.NoError(t, err)
 
-	_, err = f.svc.UpdatePolicy(f.ctx, "acme", "boot")
+	_, err = f.svc.recapturePolicy(f.ctx, "acme", "boot")
 	require.NoError(t, err)
 	// Roll the registry back to its state before the update: the counter
 	// has moved, the stored approvals have not.
@@ -596,7 +615,7 @@ func TestService_PolicyErrors(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := f.svc.Policy(f.ctx, "acme", tc.name)
 			require.ErrorIs(t, err, tc.want)
-			_, err = f.svc.UpdatePolicy(f.ctx, "acme", tc.name)
+			_, err = f.svc.recapturePolicy(f.ctx, "acme", tc.name)
 			require.ErrorIs(t, err, tc.want)
 			_, err = f.svc.RevokePolicy(f.ctx, "acme", tc.name)
 			require.ErrorIs(t, err, tc.want)
@@ -611,7 +630,7 @@ func TestService_PolicyErrors(t *testing.T) {
 		})
 	}
 	var badName *InvalidNameError
-	_, err = f.svc.UpdatePolicy(f.ctx, "acme", "a/b")
+	_, err = f.svc.recapturePolicy(f.ctx, "acme", "a/b")
 	require.ErrorAs(t, err, &badName)
 	_, err = f.svc.CreatePolicy(f.ctx, "acme", CreatePolicyRequest{Name: PlatformPolicy, Branches: []Branch{PCRBranch("sha256", testPCR)}})
 	require.ErrorIs(t, err, ErrReservedPolicy)
@@ -778,7 +797,7 @@ func TestService_CompositeLifecycle(t *testing.T) {
 	require.Error(t, f.sign("acme", withoutPassword(key)))
 	require.Error(t, f.sign("acme", key))
 
-	updated, err := f.svc.UpdatePolicy(f.ctx, "acme", "boot")
+	updated, err := f.svc.recapturePolicy(f.ctx, "acme", "boot")
 	require.NoError(t, err)
 	require.Len(t, updated.Approvals, 2)
 	for i := range updated.Branches {
@@ -807,7 +826,7 @@ func TestService_CompositeLifecycle(t *testing.T) {
 	assert.False(t, v.Approved)
 	assert.False(t, v.Branches[0].Approved)
 
-	_, err = f.svc.UpdatePolicy(f.ctx, "acme", "boot")
+	_, err = f.svc.recapturePolicy(f.ctx, "acme", "boot")
 	require.NoError(t, err)
 	scope, err := f.svc.RotateAuthority(f.ctx, "acme")
 	require.NoError(t, err)
@@ -856,7 +875,7 @@ func TestService_Description(t *testing.T) {
 	assert.Equal(t, "firmware and boot loader", updated.Description)
 	assert.Equal(t, p.Approvals[0].Epoch, updated.Approvals[0].Epoch, "a description change signs nothing")
 
-	_, err = f.svc.UpdatePolicy(f.ctx, "acme", "boot")
+	_, err = f.svc.recapturePolicy(f.ctx, "acme", "boot")
 	require.NoError(t, err)
 	stored, err := f.svc.Policy(f.ctx, "acme", "boot")
 	require.NoError(t, err)

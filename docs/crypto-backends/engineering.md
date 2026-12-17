@@ -138,7 +138,7 @@ key encryption; cloud KMS → envelope encryption; PKCS#8 → HKDF + AES-GCM.
 | azurekv | `azurekv` | provider HSM | **no** | provider | envelope | supports `Import`, deliberately not `Export` |
 | vault | `vault` | no | policy | no | transit | HashiCorp Vault transit engine |
 | frost | `frost` | n/a | n/a | no | — | threshold signing; see `../frost-threshold/` |
-| phone | — | **yes** (TEE/StrongBox) | no | yes | — | xkey-android as HSM; see `../../xkey/docs/phone-hsm/` |
+| phone | — | **yes** (TEE/StrongBox) | no | yes | — | xkey-android as HSM; see `go-xkey/docs/phone-hsm/` |
 
 Never assume a capability from this table at a call site — read
 `Capabilities` from the backend, because a deployment's token or provider policy
@@ -502,11 +502,11 @@ toggles do not reach `TEST_TAGS` (`Makefile:408`), and a plain `go build`
 outside `make` passes no tags at all. `make show-backends` (`Makefile:4701`)
 prints the key-backend toggles and the resulting `BUILD_TAGS`.
 
-`xkey/Makefile` has its own, smaller set: `WITH_PKCS11` (`xkey/Makefile:35`)
-and the same six object-store toggles (`xkey/Makefile:44-49`), listed in its
-`FEATURE_TOGGLES` (`xkey/Makefile:50`), the same three umbrellas over the
-object-store family only (`xkey/Makefile:53-57`), and its own `build-full` /
-`build-minimal` (`xkey/Makefile:237`, `:242`).
+`go-xkey/Makefile` has its own, smaller set: `WITH_PKCS11` (`go-xkey/Makefile:35`)
+and the same six object-store toggles (`go-xkey/Makefile:44-49`), listed in its
+`FEATURE_TOGGLES` (`go-xkey/Makefile:50`), the same three umbrellas over the
+object-store family only (`go-xkey/Makefile:53-57`), and its own `build-full` /
+`build-minimal` (`go-xkey/Makefile:237`, `:242`).
 
 ### A configured backend that is not compiled in
 
@@ -538,12 +538,18 @@ What happens depends on the entry point:
   (`TestAutoInitialize_DefaultBackendFactoryFailureFails`,
   `TestAutoInitialize_DefaultBackendKeystoreFailureFails`,
   `TestAutoInitialize_NonDefaultKeystoreFailureIsSkippedAndClosed`).
-- **`xkmsd`** builds backends in `pkg/server`. For `pkcs11`, `awskms`,
-  `gcpkms`, `azurekv` and `vault`, an enabled config section in a binary
-  without the tag logs a warning and the server starts without that backend
-  (`pkg/server/backend_vault_stub.go:19-24` and its siblings). `frost` fails
-  closed with `*server.ErrNotCompiledIn`
-  (`pkg/server/backend_frost_stub.go:25-30`). A configured
+- **`xkmsd`** builds backends in `pkg/server`. For `awskms`, `gcpkms`,
+  `azurekv` and `vault`, an enabled config section in a binary without the
+  tag logs a warning and the server starts without that backend
+  (`pkg/server/backend_vault_stub.go:19-24` and its siblings). `pkcs11` and
+  `frost` fail closed with `*server.ErrNotCompiledIn`, which matches
+  `server.ErrBackendNotCompiled` with `errors.Is`
+  (`pkg/server/backend_pkcs11_stub.go`,
+  `pkg/server/backend_frost_stub.go:25-30`). The PKCS#11 refusal also
+  covers `rng.mode` or `rng.fallback_mode` `pkcs11` in any case, and comes
+  first in `server.New`, before node seal resolution and the backend-PIN
+  step, so the daemon exits without waiting for an unseal; a restart with
+  such a configuration leaves the daemon down. A configured
   `default_backend` that did not load stops startup with an error matching
   `xkms.ErrDefaultBackendNotFound` instead of resolving to software
   (`pkg/server/server.go:1245-1254`). Tests:
