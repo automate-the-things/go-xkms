@@ -119,7 +119,7 @@ func TestSymmetricEncrypter_NilAttributes(t *testing.T) {
 // GetSymmetricKey's ErrKeyNotFound for a key that was never generated,
 // wrapped rather than swallowed.
 func TestSymmetricEncrypter_KeyNotFound(t *testing.T) {
-	b, _ := testBackend(t)
+	b, _ := testBackendWithSecrets(t)
 	defer func() { _ = b.Close() }()
 
 	attrs := &types.KeyAttributes{CN: "symmetric-encrypter-not-found", StoreType: backend.STORE_AZUREKV}
