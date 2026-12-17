@@ -240,3 +240,33 @@ func TestIssueAKCertificate_RefusedAtBoundary(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, direct)
 }
+
+
+// TestIssueAKCertificate_RefusedWhenNotConnectedOrClosed pins the same
+// answer through the transport's lifecycle: before a service is attached and
+// after Close the disabled command is still ErrMethodNotFound, not
+// ErrNotConnected, so callers see one response for the absent method.
+func TestIssueAKCertificate_RefusedWhenNotConnectedOrClosed(t *testing.T) {
+	req := &transport.IssueAKCertificateRequest{CommonName: "ak", PublicKey: []byte("key")}
+
+	t.Run("not connected", func(t *testing.T) {
+		tr, err := NewWithConfig(nil)
+		require.NoError(t, err)
+		resp, err := tr.IssueAKCertificate(context.Background(), req)
+		assert.ErrorIs(t, err, transport.ErrMethodNotFound)
+		assert.NotErrorIs(t, err, ErrNotConnected)
+		assert.Nil(t, resp)
+	})
+
+	t.Run("closed", func(t *testing.T) {
+		svc := &akIssuingService{}
+		tr, err := New(svc)
+		require.NoError(t, err)
+		require.NoError(t, tr.Close())
+		resp, err := tr.IssueAKCertificate(context.Background(), req)
+		assert.ErrorIs(t, err, transport.ErrMethodNotFound)
+		assert.NotErrorIs(t, err, ErrNotConnected)
+		assert.Nil(t, resp)
+		assert.False(t, svc.called, "the disabled command reached the servicer")
+	})
+}
