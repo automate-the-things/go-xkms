@@ -112,6 +112,9 @@ func (s *DAOStore) ApplyRootList(ctx context.Context, authority RootListAuthorit
 		if err != nil {
 			return RootListPosition{}, err
 		}
+		if s.listRead != nil {
+			s.listRead()
+		}
 		if current != nil && verified.list.Sequence <= current.Sequence {
 			return RootListPosition{}, &DetailError{Err: ErrRootListStale, Detail: fmt.Sprintf(": %s list %d offered, %d held", purpose, verified.list.Sequence, current.Sequence)}
 		}

@@ -122,8 +122,8 @@ type RootListPositioner interface {
 // same read of the list records, so the positions name exactly the lists
 // whose withdrawals the snapshot carries.
 type PlatformRootSnapshot struct {
-	// Quarantined are the roots held as PurposeSynced.
-	Quarantined []*x509.Certificate
+	// Quarantined are the fingerprints of the roots held as PurposeSynced.
+	Quarantined []string
 	// Removed are the fingerprints of the roots removed one by one and of
 	// the roots the held lists withdrew.
 	Removed []string

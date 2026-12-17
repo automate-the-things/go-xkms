@@ -47,6 +47,13 @@ type DAOStore struct {
 	// (docs/SPEC.md trust-root-list-sync).
 	lists     qrdbsdk.GenericDAO[*TrustRootListEntity]
 	listIDGen *qrdbsdk.FieldHashGenerator
+
+	// Test hooks, nil outside tests: ownershipChecked runs after a removal
+	// or reclassification has read the list records it is judged by and
+	// before it writes; listRead runs after ApplyRootList has read the held
+	// list and before it writes.
+	ownershipChecked func()
+	listRead         func()
 }
 
 // NewDAOStore creates a DAOStore on the DatabaseName database of factory.
@@ -352,6 +359,9 @@ func (s *DAOStore) SetPurpose(ctx context.Context, fingerprint string, purpose C
 	if _, replaced := managed[purpose]; replaced {
 		return nil, &DetailError{Err: ErrRootListManaged, Detail: fmt.Sprintf(": the %s roots are replaced by a signed list", purpose)}
 	}
+	if s.ownershipChecked != nil {
+		s.ownershipChecked()
+	}
 
 	id := s.computeID(fingerprint)
 	for attempt := 0; attempt < maxConfigSeedAttempts; attempt++ {
@@ -552,7 +562,9 @@ func (s *DAOStore) PlatformRootSnapshot() (PlatformRootSnapshot, error) {
 		}
 	}
 	if syncedList != nil {
-		snap.Quarantined = parseRootPEMs(syncedList.Roots)
+		for _, cert := range parseRootPEMs(syncedList.Roots) {
+			snap.Quarantined = append(snap.Quarantined, Fingerprint(cert))
+		}
 	}
 	err = s.dao.ForEachPage(ctx, qrdbsdk.PageQuery{Page: 1, PageSize: 1000}, func(result qrdbsdk.PageResult[*TrustCertEntity]) error {
 		for _, entity := range result.Entities {
@@ -567,7 +579,7 @@ func (s *DAOStore) PlatformRootSnapshot() (PlatformRootSnapshot, error) {
 			if parseErr != nil {
 				continue
 			}
-			snap.Quarantined = append(snap.Quarantined, cert)
+			snap.Quarantined = append(snap.Quarantined, Fingerprint(cert))
 		}
 		return nil
 	})
@@ -650,6 +662,9 @@ func (s *DAOStore) Delete(ctx context.Context, fingerprint string) error {
 	managed, err := s.refuseListed(ctx, fingerprint)
 	if err != nil {
 		return err
+	}
+	if s.ownershipChecked != nil {
+		s.ownershipChecked()
 	}
 
 	entityID := s.computeID(fingerprint)
