@@ -4,7 +4,16 @@
 #   usage: scripts/in-toolchain-image.sh <image> <command...>
 #   e.g.   scripts/in-toolchain-image.sh go-enclave-toolchain:abc make build
 #
-# in-toolchain-template: v8 (ci-template v1.85.3; v7 was v1.85.0; v6 was v1.36; v5 was v1.34.1).
+# in-toolchain-template: v9 (go-xkms #3336; v8 was ci-template v1.85.3; v7 was v1.85.0; v6 was v1.36; v5 was v1.34.1).
+# v9: a `pr` or `mq` volume is seeded safely (go-xkms #3336). v8's
+#   `cp -a ... 2>/dev/null || true` hid a copy cut off partway, which left
+#   root directories of mode 700 that the root-only chown check skipped, so
+#   every later job on the volume failed with "permission denied". Now each
+#   kind is copied into a temporary directory in its volume, given to
+#   IN_IMAGE_UID, moved into place, and a completion marker is written last.
+#   A volume with no marker is emptied and seeded again under a lock (flock
+#   in the volume); v8's nearly-empty rule applies only to a marked one. A
+#   failed copy, chown or move fails the job by name. `main` is unchanged.
 # v8: a `pr` or `mq` volume that is nearly empty is seeded too, not only an
 #   empty one: each kind (gobuild, golangci, gomod) is copied from main's
 #   when the class's holds less than SEED_MIN_KIB (512 MiB) and less than a
@@ -111,6 +120,46 @@ set -euo pipefail
 
 # v8: the size under which a pr or mq cache volume counts as nearly empty.
 SEED_MIN_KIB=524288
+# v9: seeds the pr or mq volumes from main's, in a root container:
+#   sh -c "$SEED_SH" seed <uid> <SEED_MIN_KIB> <volume dir> <main dir>
+# Each kind holds its lock (flock on .ci-seed.lock in the volume) throughout.
+# A volume without .ci-seed-complete is not trusted: it is emptied and seeded
+# again. One with the marker is seeded again only when nearly empty (v8).
+# The copy goes into .ci-seed-tmp in the volume (the volume root is a mount
+# point, so it cannot be renamed), is given to <uid>, then its entries are
+# moved into place; the marker is written last. Any failure exits non-zero
+# with a message and leaves no marker.
+# shellcheck disable=SC2016 # expands in the seed container, not here
+SEED_SH='set -eu
+uid=$1 min=$2 c=$3 m=$4
+die() { echo "in-toolchain-image: cache seed: $*" >&2; exit 1; }
+for k in gobuild golangci gomod; do
+  [ -d "$m/$k" ] || continue
+  cd "$c/$k" || die "cannot enter $c/$k"
+  exec 9>>.ci-seed.lock || die "cannot open $c/$k/.ci-seed.lock"
+  flock 9 || die "cannot lock $c/$k/.ci-seed.lock"
+  if [ -e .ci-seed-complete ]; then
+    cur=$(du -sk .) || die "cannot size $c/$k"
+    src=$(cd "$m/$k" && du -sk .) || die "cannot size $m/$k"
+    cur=${cur%%[!0-9]*} src=${src%%[!0-9]*}
+    if [ "$cur" -ge "$min" ] || [ $((cur * 4)) -ge "$src" ]; then
+      exec 9>&-
+      continue
+    fi
+  fi
+  rm -f .ci-seed-complete || die "cannot remove the marker in $c/$k"
+  find . -mindepth 1 -maxdepth 1 ! -name .ci-seed.lock -exec rm -rf {} + || die "cannot empty $c/$k"
+  mkdir .ci-seed-tmp || die "cannot create $c/$k/.ci-seed-tmp"
+  cp -a "$m/$k/." .ci-seed-tmp/ || die "copy of $m/$k into $c/$k failed"
+  chown -R "$uid:$uid" .ci-seed-tmp || die "chown of $c/$k/.ci-seed-tmp failed"
+  find .ci-seed-tmp -mindepth 1 -maxdepth 1 -exec mv -t . {} + || die "moving the seed into $c/$k failed"
+  rmdir .ci-seed-tmp || die "cannot remove $c/$k/.ci-seed-tmp"
+  chown "$uid:$uid" . .ci-seed.lock || die "chown of $c/$k failed"
+  : >.ci-seed-complete.new || die "cannot write the marker in $c/$k"
+  chown "$uid:$uid" .ci-seed-complete.new || die "chown of the marker in $c/$k failed"
+  mv -f .ci-seed-complete.new .ci-seed-complete || die "cannot place the marker in $c/$k"
+  exec 9>&-
+done'
 
 if [ "$#" -lt 2 ]; then
   echo "usage: $0 <image> <command...>" >&2
@@ -236,21 +285,23 @@ if [ "$cache" = on ] && [ -n "${CI_GO_CACHE_DIR:-}" ]; then
 elif [ "$cache" = on ]; then
   vols="${prefix}cache-${class}"
   main="${prefix}cache-main"
-  # v8: a pr or mq volume that is empty or nearly empty (under SEED_MIN_KIB
-  # and under a quarter of main's, by du -sk) starts from main's (read-only
-  # here); main's is never mounted writable by another class.
-  seed=
-  if [ "$class" != main ]; then
-    seed="for k in gobuild golangci gomod; do [ -d /m/\$k ] || continue; c=\$(du -sk /c/\$k 2>/dev/null | cut -f1); m=\$(du -sk /m/\$k 2>/dev/null | cut -f1); c=\${c:-0}; m=\${m:-0}; if [ -n \"\$(ls -A /c/\$k 2>/dev/null)\" ]; then [ \"\$c\" -lt $SEED_MIN_KIB ] && [ \$((c * 4)) -lt \"\$m\" ] || continue; fi; cp -a /m/\$k/. /c/\$k/ 2>/dev/null || true; done; "
+  vargs=(-v "$vols-gobuild:/c/gobuild" -v "$vols-golangci:/c/golangci" -v "$vols-gomod:/c/gomod")
+  if [ "$class" = main ]; then
+    docker run --rm --network none --cap-drop ALL --cap-add CHOWN \
+      --security-opt no-new-privileges:true --user 0:0 "${vargs[@]}" \
+      "$image" sh -c "for d in /c/*; do [ \"\$(stat -c %u:%g \"\$d\")\" = $uid:$uid ] || chown -R $uid:$uid \"\$d\"; done" >/dev/null
+  else
+    # v9: a pr or mq volume starts from main's (read-only here; main's is
+    # never mounted writable by another class) under a lock, through a
+    # temporary directory, with the completion marker written last.
+    if ! docker run --rm --network none --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE \
+      --cap-add FOWNER --security-opt no-new-privileges:true --user 0:0 "${vargs[@]}" \
+      -v "$main-gobuild:/m/gobuild:ro" -v "$main-golangci:/m/golangci:ro" -v "$main-gomod:/m/gomod:ro" \
+      "$image" sh -c "$SEED_SH" seed "$uid" "$SEED_MIN_KIB" /c /m >/dev/null; then
+      echo "in-toolchain-image: seeding the $class cache volumes ($vols-*) from main's failed; no job runs on a half seed" >&2
+      exit 1
+    fi
   fi
-  margs=()
-  if [ -n "$seed" ]; then
-    margs=(-v "$main-gobuild:/m/gobuild:ro" -v "$main-golangci:/m/golangci:ro" -v "$main-gomod:/m/gomod:ro")
-  fi
-  docker run --rm --network none --cap-drop ALL --cap-add CHOWN \
-    --security-opt no-new-privileges:true --user 0:0 \
-    -v "$vols-gobuild:/c/gobuild" -v "$vols-golangci:/c/golangci" -v "$vols-gomod:/c/gomod" "${margs[@]}" \
-    "$image" sh -c "${seed}for d in /c/*; do [ \"\$(stat -c %u:%g \"\$d\")\" = $uid:$uid ] || chown -R $uid:$uid \"\$d\"; done" >/dev/null
   args+=(
     -v "$vols-gobuild:/cache/gobuild" --env GOCACHE=/cache/gobuild
     -v "$vols-golangci:/cache/golangci" --env GOLANGCI_LINT_CACHE=/cache/golangci
