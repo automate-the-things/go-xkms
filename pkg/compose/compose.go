@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync/atomic"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
@@ -174,6 +175,9 @@ type Stores struct {
 
 	// TrustRoots is the platform trust-root store.
 	TrustRoots *truststore.DAOStore
+	// appraiserServed is the service Wire handed TrustRoots to: from then
+	// on AttestationAppraiser reads only that service's trust-root store.
+	appraiserServed *atomic.Pointer[xkms.XKMSService]
 
 	// Devices is the tenant-scoped paired-device registry.
 	Devices *devicereg.Registry
@@ -310,7 +314,8 @@ func Build(ctx context.Context, d Deps) (*Stores, error) {
 	if b.need(FeatureAttestationAppraisal, d.DAOs != nil, "DAO factory") &&
 		b.need(FeatureAttestationAppraisal, st.TrustRoots != nil, "trust-root store") {
 		st.AttestationAppraiser = built(b, FeatureAttestationAppraisal, func() (*appraisal.Appraiser, error) {
-			return buildAttestationAppraiser(d.DAOs, d.Service, d.ResultIssuer, st.TrustRoots)
+			st.appraiserServed = new(atomic.Pointer[xkms.XKMSService])
+			return buildAttestationAppraiser(d.DAOs, d.Service, d.ResultIssuer, st.TrustRoots, st.appraiserServed)
 		})
 	}
 
@@ -365,6 +370,9 @@ func (st *Stores) Wire(svc *xkms.XKMSService) {
 	}
 	if st.TrustRoots != nil {
 		svc.SetTrustRootStore(st.TrustRoots)
+		if st.appraiserServed != nil {
+			st.appraiserServed.Store(svc)
+		}
 	}
 	if st.Devices != nil {
 		svc.SetDeviceRegistry(st.Devices)
