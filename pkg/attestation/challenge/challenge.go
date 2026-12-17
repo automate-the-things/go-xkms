@@ -31,6 +31,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // NonceSize is the length of an issued nonce in bytes.
@@ -50,8 +51,11 @@ var (
 	// ErrInvalidTenant reports a tenant name that cannot be a key prefix.
 	ErrInvalidTenant = errors.New("attestation challenge: invalid tenant name")
 
-	// ErrInvalidBinding reports a binding without a caller.
-	ErrInvalidBinding = errors.New("attestation challenge: the nonce must be bound to a caller")
+	// ErrInvalidBinding reports a binding without a caller, or with a
+	// caller or resource that is not valid UTF-8: the stored record
+	// would hold a different string than the one the nonce was issued
+	// for.
+	ErrInvalidBinding = errors.New("attestation challenge: the nonce must be bound to a caller, in valid UTF-8")
 
 	// ErrUnknownNonce reports a nonce that was not issued to this tenant
 	// and binding. A nonce issued to another caller gets the same error,
@@ -226,6 +230,11 @@ func validate(tenant string, binding Binding) error {
 		return ErrInvalidTenant
 	}
 	if binding.Caller == "" {
+		return ErrInvalidBinding
+	}
+	// encoding/json replaces invalid UTF-8 with U+FFFD, so such a
+	// binding would be stored as another string.
+	if !utf8.ValidString(binding.Caller) || !utf8.ValidString(binding.Resource) {
 		return ErrInvalidBinding
 	}
 	return nil

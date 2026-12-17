@@ -16,6 +16,7 @@ package challenge
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 )
@@ -145,5 +146,48 @@ func TestNonce_UseRefusesMalformedInput(t *testing.T) {
 	// None of the refusals spent the nonce.
 	if _, err := issuer.Use(ctx, "tenant-a", caller, nonce.Value); err != nil {
 		t.Fatalf("Use by its caller: %v", err)
+	}
+}
+
+
+func TestNonce_BindingRoundTripsExactly(t *testing.T) {
+	ctx := context.Background()
+	store := newMemStore()
+	issuer := newIssuer(t, store)
+
+	// A binding JSON escapes, with characters outside ASCII, is stored
+	// and matched as the very string it was issued for.
+	accepted := Binding{Caller: "spiffe://ex.test/n\u00f6de<1>&\u2028", Resource: "key \"\\ \U0001F511"}
+	nonce, err := issuer.Issue(ctx, "tenant-a", accepted)
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+	data, found, err := store.Get(ctx, nonceKey("tenant-a", nonce.Value))
+	if err != nil || !found {
+		t.Fatalf("stored record: found = %v, err = %v", found, err)
+	}
+	var rec record
+	if err := json.Unmarshal(data, &rec); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if rec.Binding != accepted {
+		t.Fatalf("stored binding = %+v, want %+v", rec.Binding, accepted)
+	}
+	if _, err := issuer.Use(ctx, "tenant-a", accepted, nonce.Value); err != nil {
+		t.Fatalf("Use with the issued binding: %v", err)
+	}
+
+	// Invalid UTF-8 would be stored as U+FFFD: it is refused, on Issue
+	// and on Use.
+	for name, b := range map[string]Binding{
+		"caller":   {Caller: "node-\xff"},
+		"resource": {Caller: "node-1", Resource: "key-\xc3"},
+	} {
+		if _, err := issuer.Issue(ctx, "tenant-a", b); !errors.Is(err, ErrInvalidBinding) {
+			t.Fatalf("Issue with invalid UTF-8 in the %s: err = %v, want ErrInvalidBinding", name, err)
+		}
+		if _, err := issuer.Use(ctx, "tenant-a", b, nonce.Value); !errors.Is(err, ErrInvalidBinding) {
+			t.Fatalf("Use with invalid UTF-8 in the %s: err = %v, want ErrInvalidBinding", name, err)
+		}
 	}
 }
