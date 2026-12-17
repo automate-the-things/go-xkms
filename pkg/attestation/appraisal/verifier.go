@@ -966,6 +966,29 @@ func finishVerdict(result *AttestationResult) {
 	}
 }
 
+
+// ErrIMALogIgnored reports a response that carries no ima-log check to a
+// request that carried an IMA measurement list: the server did not
+// appraise the list (a server that predates it ignores the member), so
+// its verdict says nothing about the os layer.
+var ErrIMALogIgnored = errors.New("appraisal: the response carries no ima-log check; the server did not appraise the IMA measurement list")
+
+// CheckIMALogAcknowledged returns ErrIMALogIgnored when req carries an IMA
+// list and result has no ima-log check. A client calls it on every
+// response before it accepts a verdict: during a rolling upgrade an older
+// server returns a verified result that never read the list.
+func CheckIMALogAcknowledged(req *AppraiseQuoteRequest, result *AttestationResult) error {
+	if req == nil || req.IMALog == nil || result == nil {
+		return nil
+	}
+	for _, check := range result.Checks {
+		if check.Name == AppraisalCheckIMALog {
+			return nil
+		}
+	}
+	return ErrIMALogIgnored
+}
+
 // appraiseAKCertificate chains the AK certificate to the tenant's ak-root
 // endorsements. It returns the certified key when the check passes.
 func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, chainPEM []byte, now time.Time, result *AttestationResult) (crypto.PublicKey, AppraisalCheck, string, error) {
