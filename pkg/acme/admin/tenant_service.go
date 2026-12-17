@@ -317,7 +317,7 @@ func (s *TenantAwareAdminService) saveTenantEntity(ctx context.Context, tenant *
 
 // CreateTenantRecord saves the CA record of a tenant the core tenant service
 // has just created in go-qrdb: active, with the given issuance settings.
-// With CreateTenantRecord, TenantRecord, ReleaseTenant and DeleteTenantRecord
+// With CreateTenantRecord, TenantRecord, PrepareTenantRelease and DeleteTenantRecord
 // the service is the xkms.TenantRecords the core /api/v1/tenants routes
 // compose.
 func (s *TenantAwareAdminService) CreateTenantRecord(ctx context.Context, id, name string, settings *TenantSettingsInfo) error {
@@ -349,32 +349,57 @@ func (s *TenantAwareAdminService) TenantRecord(ctx context.Context, tenantID str
 	}, nil
 }
 
-// ReleaseTenant removes what the CA keeps for tenantID outside its record,
-// ahead of the tenant's deletion: the tenant's non-system RBAC roles, its
-// cached CAs and the CA data in KV storage. Each removal is best-effort and
-// logged when it fails, so one stuck key does not keep the tenant alive.
-func (s *TenantAwareAdminService) ReleaseTenant(ctx context.Context, tenantID string) {
-	// Clean up RBAC roles for the tenant, within the tenant: qrdb resolves a
+// PrepareTenantRelease reads, ahead of tenantID's deletion, the inventory of
+// what the CA keeps for the tenant outside its record: its non-system RBAC
+// roles and the CAs whose keys the backend holds. It removes nothing. The
+// returned release removes them, with the cached CAs and the CA data in KV
+// storage, and is called only once the tenant's deletion has committed, so a
+// deletion that fails leaves a live tenant its roles and CA keys. Each
+// removal is best-effort and logged when it fails, so one stuck key does not
+// keep the tenant alive.
+func (s *TenantAwareAdminService) PrepareTenantRelease(ctx context.Context, tenantID string) (release func(context.Context)) {
+	// List RBAC roles for the tenant, within the tenant: qrdb resolves a
 	// role within the context's tenant.
+	var roleIDs []string
 	if s.qrdbService != nil && s.qrdbService.Roles() != nil {
 		tenantCtx := qrdbsdk.ContextWithTenant(ctx, tenantID)
 		roles, err := s.qrdbService.Roles().ListRoles(tenantCtx, &db.ListRolesRequest{TenantID: tenantID})
 		if err == nil && roles != nil {
 			for _, role := range roles.Roles {
 				if !role.System {
-					if err := s.qrdbService.Roles().DeleteRole(tenantCtx, role.ID); err != nil {
-						s.logger.Warn("failed to delete tenant RBAC role",
-							slog.String("tenant_id", tenantID),
-							slog.String("role_id", role.ID),
-							slog.String("error", err.Error()))
-					}
+					roleIDs = append(roleIDs, role.ID)
 				}
 			}
 		}
 	}
+	caIDs := s.tenantCAKeyInventory(ctx, tenantID)
+	return func(ctx context.Context) {
+		s.releaseTenant(ctx, tenantID, roleIDs, caIDs)
+	}
+}
+
+// releaseTenant removes the roles and CA keys of the inventory
+// PrepareTenantRelease read, then the cached CAs and the CA data in KV
+// storage, of a tenant whose deletion has committed.
+func (s *TenantAwareAdminService) releaseTenant(ctx context.Context, tenantID string, roleIDs, caIDs []string) {
+	if len(roleIDs) > 0 && s.qrdbService != nil && s.qrdbService.Roles() != nil {
+		tenantCtx := qrdbsdk.ContextWithTenant(ctx, tenantID)
+		for _, id := range roleIDs {
+			if err := s.qrdbService.Roles().DeleteRole(tenantCtx, id); err != nil {
+				s.logger.Warn("failed to delete tenant RBAC role",
+					slog.String("tenant_id", tenantID),
+					slog.String("role_id", id),
+					slog.String("error", err.Error()))
+			}
+		}
+	}
+
+	// A tenant made again under the same ID must not inherit the deleted
+	// tenant's ACME accounts or its external account binding records.
+	s.releaseTenantACME(ctx, tenantID)
 
 	// Remove the tenant's CA keys from the backend, then the cache.
-	s.releaseTenantCAKeys(ctx, tenantID)
+	s.releaseTenantCAKeys(ctx, tenantID, caIDs)
 	s.mu.Lock()
 	delete(s.tenantCAs, tenantID)
 	s.mu.Unlock()
@@ -403,6 +428,73 @@ func (s *TenantAwareAdminService) ReleaseTenant(ctx context.Context, tenantID st
 				slog.String("error", err.Error()))
 		}
 	}
+}
+
+
+// releaseTenantACME removes the ACME accounts and the external account
+// binding records of a tenant whose deletion has committed: those in the
+// tenant's own store, and the accounts of the shared store bound to the
+// tenant by ID. A tenant ID is reusable, so without this a tenant made again
+// under the ID would inherit them. Best-effort: a failure is logged.
+func (s *TenantAwareAdminService) releaseTenantACME(ctx context.Context, tenantID string) {
+	if s.AdminService == nil || s.storageFactory == nil {
+		return
+	}
+	logFail := func(what string, err error) {
+		s.logger.Error("failed to remove a deleted tenant's ACME "+what,
+			slog.String("tenant_id", tenantID),
+			slog.String("error", err.Error()))
+	}
+	if shared, err := s.storageFactory.AccountDAO(); err != nil {
+		logFail("accounts", err)
+	} else if err := deleteEach(ctx, shared, func(a *entities.ACMEAccount) bool {
+		return a != nil && a.TenantID == tenantID
+	}); err != nil {
+		logFail("accounts", err)
+	}
+	tenantAware, ok := s.storageFactory.(storage.TenantAwareFactory)
+	if !ok {
+		return
+	}
+	scoped, err := tenantAware.ForTenant(tenantID)
+	if err != nil {
+		logFail("store", err)
+		return
+	}
+	if accounts, err := scoped.AccountDAO(); err != nil {
+		logFail("accounts", err)
+	} else if err := deleteEach(ctx, accounts, func(a *entities.ACMEAccount) bool { return a != nil }); err != nil {
+		logFail("accounts", err)
+	}
+	if bindings, err := scoped.ExternalAccountBindingDAO(); err != nil {
+		logFail("external account bindings", err)
+	} else if err := deleteEach(ctx, bindings, func(b *entities.ExternalAccountBinding) bool { return b != nil }); err != nil {
+		logFail("external account bindings", err)
+	}
+}
+
+// deleteEach deletes every entity of d that match selects. It lists first and
+// deletes after, so no page is read while it is being changed; it goes on
+// past a failed delete and returns the failures joined.
+func deleteEach[T qrdbsdk.Entity](ctx context.Context, d qrdbsdk.GenericDAO[T], match func(T) bool) error {
+	var doomed []T
+	if err := d.ForEachPage(ctx, qrdbsdk.PageQuery{PageSize: 1000}, func(page qrdbsdk.PageResult[T]) error {
+		for _, e := range page.Entities {
+			if match(e) {
+				doomed = append(doomed, e)
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	var errs []error
+	for _, e := range doomed {
+		if err := d.Delete(ctx, e); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // DeleteTenantRecord removes the CA record of a tenant already deleted from
@@ -613,7 +705,10 @@ func (s *TenantAwareAdminService) DeleteTenant(ctx context.Context, tenantID str
 		return caerrors.StorageFailureError("admin: failed to check tenant existence: %s", err)
 	}
 
-	s.ReleaseTenant(ctx, tenantID)
+	// Read what the tenant holds first, while its record exists; release it
+	// only once go-qrdb has committed the deletion, so a failed delete
+	// leaves a live tenant its CA keys.
+	release := s.PrepareTenantRelease(ctx, tenantID)
 
 	// Canonical deletion: hard delete of the tenant's identity record in qrdb.
 	if err := s.tenantSvc.DeleteTenant(ctx, tenantID); err != nil {
@@ -622,6 +717,7 @@ func (s *TenantAwareAdminService) DeleteTenant(ctx context.Context, tenantID str
 		}
 		return caerrors.StorageFailureError("admin: failed to delete tenant: %s", err)
 	}
+	release(ctx)
 
 	// Remove the local linkage row (best-effort: the tenant is already gone
 	// from qrdb at this point regardless of whether this succeeds).
@@ -974,6 +1070,12 @@ func (s *TenantAwareAdminService) CreateTenantIntermediateCA(ctx context.Context
 	}
 	if req.ValidityYears < 1 {
 		req.ValidityYears = 5 // Default 5 years for intermediate CA
+	}
+
+	// The purpose becomes part of the CA ID, and so of the backend key name:
+	// it admits no separator a key reference splits on.
+	if req.Purpose != "" && !isValidCAPurpose(req.Purpose) {
+		return nil, wrapInputError("purpose", "purpose must be 1 to 64 letters, digits, '-' or '_'")
 	}
 
 	// Generate a unique ID for this intermediate CA
@@ -2163,6 +2265,28 @@ func isValidEABPurpose(purpose string) bool {
 	default:
 		return false
 	}
+}
+
+
+// maxCAPurposeLen bounds an intermediate CA purpose, which names its key.
+const maxCAPurposeLen = 64
+
+// isValidCAPurpose reports whether purpose may name an intermediate CA: 1 to
+// maxCAPurposeLen ASCII letters, digits, '-' or '_'. It holds no '/', ':' or
+// '.', so the key name it becomes part of has no component a key reference
+// could split off from the reserved tenant CA key prefix.
+func isValidCAPurpose(purpose string) bool {
+	if purpose == "" || len(purpose) > maxCAPurposeLen {
+		return false
+	}
+	for _, c := range purpose {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '-', c == '_':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // eabEntityToInfo converts an EAB entity to an EABInfo DTO.

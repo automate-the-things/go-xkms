@@ -21,11 +21,13 @@ import (
 	"crypto/x509"
 	"errors"
 	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/kms"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/kms/backendkms"
 	acmeobjstore "github.com/jeremyhahn/go-xkms/pkg/acme/storage/objstore"
@@ -336,4 +338,81 @@ func TestTenantCA_DeleteTenantRemovesKeys(t *testing.T) {
 	require.NoError(t, err)
 	_, err = svc2.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Again Root", KeyAlgorithm: "ECDSA"})
 	require.NoError(t, err)
+}
+
+
+// refusingDeleteTenants is a tenant service whose deletion fails, as a
+// go-qrdb delete that does not commit.
+type refusingDeleteTenants struct {
+	*fakeTenantServicer
+}
+
+var errTenantDeleteDown = errors.New("tenant delete did not commit")
+
+func (r refusingDeleteTenants) DeleteTenant(context.Context, string) error {
+	return errTenantDeleteDown
+}
+
+// A tenant whose deletion fails in go-qrdb is still live: its CA keys and
+// certificates survive, and its CAs still sign.
+func TestTenantCA_FailedDeleteKeepsKeys(t *testing.T) {
+	ctx := context.Background()
+	f := newTenantCARestartFixture(t)
+	const tenantID = "tenant-kept"
+
+	tenants := newFakeTenantServicer()
+	svc, keys := f.lifetime(t)
+	svc.SetTenantService(tenants)
+	_, err := svc.CreateTenant(ctx, CreateTenantRequest{ID: tenantID, Name: "Kept"})
+	require.NoError(t, err)
+	_, err = svc.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Kept Root", KeyAlgorithm: "ECDSA"})
+	require.NoError(t, err)
+	intCA, err := svc.CreateTenantIntermediateCA(ctx, tenantID, CreateTenantIntermediateCARequest{
+		CommonName: "Kept Issuing", ParentType: "tenant", KeyAlgorithm: "ECDSA",
+	})
+	require.NoError(t, err)
+
+	svc.SetTenantService(refusingDeleteTenants{tenants})
+	require.Error(t, svc.DeleteTenant(ctx, tenantID))
+	for _, caID := range []string{kms.TenantRootCAID, intCA.ID} {
+		_, err = keys.CASigner(ctx, tenantID, caID)
+		assert.NoError(t, err, "CA %s key released by a delete that failed", caID)
+		_, err = keys.CACertificate(ctx, tenantID, caID)
+		assert.NoError(t, err, "CA %s certificate released by a delete that failed", caID)
+	}
+	_, err = svc.GetTenantIntermediateCA(ctx, tenantID, intCA.ID)
+	assert.NoError(t, err, "a live tenant's intermediate CA must stay readable")
+}
+
+
+// An intermediate CA's purpose becomes part of its backend key name, so a
+// purpose with a separator, or any character outside the strict set, is
+// refused before a key is made; a purpose of the set is accepted.
+func TestTenantCA_IntermediatePurposeStrictCharset(t *testing.T) {
+	ctx := context.Background()
+	f := newTenantCARestartFixture(t)
+	const tenantID = "tenant-purpose"
+
+	svc, keys := f.lifetime(t)
+	svc.SetTenantService(newFakeTenantServicer())
+	_, err := svc.CreateTenant(ctx, CreateTenantRequest{ID: tenantID, Name: "Purpose"})
+	require.NoError(t, err)
+	_, err = svc.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Purpose Root", KeyAlgorithm: "ECDSA"})
+	require.NoError(t, err)
+
+	for _, purpose := range []string{"x/tenant-ca-1-a-root", "a:b", "a.b", "a b", "../root", strings.Repeat("a", 65)} {
+		_, err := svc.CreateTenantIntermediateCA(ctx, tenantID, CreateTenantIntermediateCARequest{
+			CommonName: "Bad Purpose", ParentType: "tenant", KeyAlgorithm: "ECDSA", Purpose: purpose,
+		})
+		require.ErrorContains(t, err, "invalid input - purpose", "purpose %q", purpose)
+	}
+	listed, err := keys.ListSigningKeys(ctx, tenantID)
+	require.NoError(t, err)
+	assert.Len(t, listed, 1, "a refused purpose must make no key")
+
+	intCA, err := svc.CreateTenantIntermediateCA(ctx, tenantID, CreateTenantIntermediateCARequest{
+		CommonName: "Good Purpose", ParentType: "tenant", KeyAlgorithm: "ECDSA", Purpose: entities.CAPurposeServerAuth,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, entities.CAPurposeServerAuth, intCA.Purpose)
 }
