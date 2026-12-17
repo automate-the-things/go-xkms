@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	backendpkg "github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/certstore"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
@@ -127,4 +128,27 @@ func TestRevokeCert_DeletesAPasswordProtectedKey(t *testing.T) {
 	rec, err := ca.resolveIssuedKeyAttributes(context.Background(), cert.SerialNumber)
 	require.NoError(t, err)
 	assert.Nil(t, rec, "the issued-key record is removed with the key")
+}
+
+// unguardedCertStore is a certificate store with no conditional delete.
+type unguardedCertStore struct {
+	certstore.CertStore
+}
+
+// TestRevokeCert_KeepsTheCertificateOfAStoreWithoutAGuardedDelete: the
+// cleanup never deletes a certificate unconditionally; on a store that
+// cannot delete conditionally it keeps it and reports the cleanup error.
+func TestRevokeCert_KeepsTheCertificateOfAStoreWithoutAGuardedDelete(t *testing.T) {
+	ca := setupTestCA(t)
+	const cn = "unguarded-store.example.com"
+	cert, _ := issueServerKeyedCert(t, ca, cn)
+	ca.certStore = unguardedCertStore{ca.certStore}
+
+	err := ca.RevokeCert(context.Background(), cert, RevokeOptions{DeleteKeys: true})
+	require.ErrorIs(t, err, errCertCleanupUnguarded)
+	revoked, rerr := ca.IsRevoked(cert.SerialNumber)
+	require.NoError(t, rerr)
+	assert.True(t, revoked, "the revocation is durable despite the cleanup error")
+	_, err = ca.certStore.GetCertificate(cn)
+	require.NoError(t, err, "the certificate is kept, not deleted unguarded")
 }

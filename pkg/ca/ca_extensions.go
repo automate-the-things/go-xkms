@@ -744,19 +744,36 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 	return nil
 }
 
+// conditionalCertDeleter is the certificate store's guarded delete: it
+// removes the certificate stored under certstore.CertificateKey(cert) only
+// while that entry is still cert byte for byte, in one store operation.
+// Kept internal to the CA: certstore exports no contract for it.
+type conditionalCertDeleter interface {
+	DeleteCertificateIfMatch(cert *x509.Certificate) (bool, error)
+}
+
+// errCertCleanupUnguarded reports a revoked certificate the cleanup kept
+// because its store cannot delete it conditionally.
+var errCertCleanupUnguarded = &errs.Message{Msg: "ca: certificate store cannot delete conditionally; revoked certificate kept"}
+
 // deleteRevokedCertificate removes the revoked certificate from the
 // certificate store. The issuance lock RevokeCert holds orders it against
-// this process's issuance only; another node sharing the store can store a
-// replacement under the same name after the read that chose to delete. A
-// store that can delete conditionally does so only while the entry is
-// still the revoked certificate, so that replacement survives. A store
-// that cannot is not shareable, and the lock is guard enough.
+// this process's issuance only; another node, or another store instance on
+// the same backing store, can store a replacement under the same name after
+// the read that chose to delete. The delete is therefore made only through
+// the store's conditional delete, which keeps such a replacement; a store
+// without one, or one whose backing store cannot write atomically, keeps
+// the revoked certificate and the cleanup reports the error. The
+// revocation itself is already durable.
 func (ca *CA) deleteRevokedCertificate(cert *x509.Certificate, certKey string) error {
-	if cd, ok := ca.certStore.(certstore.ConditionalDeleter); ok {
-		_, err := cd.DeleteCertificateIfMatch(cert)
-		return err
+	cd, ok := ca.certStore.(conditionalCertDeleter)
+	if !ok {
+		return &errs.Detail{Err: errCertCleanupUnguarded, Detail: fmt.Sprintf("certificate %q", certKey)}
 	}
-	return ca.certStore.DeleteCertificate(certKey)
+	if _, err := cd.DeleteCertificateIfMatch(cert); err != nil {
+		return &errs.Wrapped{Msg: fmt.Sprintf("ca: conditional delete of certificate %q", certKey), Err: err}
+	}
+	return nil
 }
 
 // deleteRevokedKey deletes the key attrs names once no live certificate

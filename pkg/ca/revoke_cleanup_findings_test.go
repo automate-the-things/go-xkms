@@ -189,7 +189,7 @@ func (s *otherNodeReplacesCertStore) GetCertificate(cn string) (*x509.Certificat
 }
 
 func (s *otherNodeReplacesCertStore) DeleteCertificateIfMatch(cert *x509.Certificate) (bool, error) {
-	return s.CertStore.(certstore.ConditionalDeleter).DeleteCertificateIfMatch(cert)
+	return s.CertStore.(conditionalCertDeleter).DeleteCertificateIfMatch(cert)
 }
 
 // TestRevokeCert_KeepsAReplacementAnotherNodeStores is #3367 finding 1: the

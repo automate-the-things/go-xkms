@@ -132,15 +132,3 @@ type CertStore interface {
 	// Close releases all resources held by the cert store.
 	Close() error
 }
-
-// ConditionalDeleter is implemented by a CertStore that can delete a
-// certificate only while the stored entry is still that certificate, in
-// one guarded store operation. A caller that decided to delete after a
-// read uses it so a replacement stored in between -- by another process
-// sharing the store -- is never the one removed.
-type ConditionalDeleter interface {
-	// DeleteCertificateIfMatch removes the certificate stored under
-	// CertificateKey(cert) only while it is cert byte for byte, and
-	// reports whether it did. Nothing stored there is not an error.
-	DeleteCertificateIfMatch(cert *x509.Certificate) (bool, error)
-}

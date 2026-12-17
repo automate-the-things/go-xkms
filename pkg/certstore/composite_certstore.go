@@ -220,8 +220,10 @@ func (cs *compositeCertStore) DeleteCertificate(cn string) error {
 // operation (GenericDAO.DeleteIfMatch), so a replacement another process
 // stores under the same key between a caller's read and this delete
 // survives it: the per-process locks a caller holds do not reach another
-// node sharing the store. A store without atomic writes cannot be shared,
-// so for it the read and an ordinary delete under cs.mu are the guard.
+// node sharing the store. A store without atomic writes cannot guard the
+// delete: its qrdbsdk.ErrKVAtomicWriteUnsupported is returned, wrapped, and
+// nothing is deleted, since another instance on the same backing store
+// holds its own cs.mu and can store a replacement in between.
 func (cs *compositeCertStore) DeleteCertificateIfMatch(cert *x509.Certificate) (bool, error) {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
@@ -249,12 +251,6 @@ func (cs *compositeCertStore) DeleteCertificateIfMatch(cert *x509.Certificate) (
 		return false, nil
 	}
 	deleted, err := cs.certs.DeleteIfMatch(ctx, entity)
-	if errors.Is(err, qrdbsdk.ErrKVAtomicWriteUnsupported) {
-		if err := cs.certs.Delete(ctx, entity); err != nil {
-			return false, &StoreError{Op: "delete", Key: key, Err: err}
-		}
-		return true, nil
-	}
 	if err != nil {
 		return false, &StoreError{Op: "delete", Key: key, Err: err}
 	}

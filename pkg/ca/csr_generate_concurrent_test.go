@@ -16,7 +16,10 @@ package ca
 import (
 	"context"
 	"crypto"
+	"crypto/elliptic"
+	"crypto/x509"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -44,6 +47,10 @@ type barrierMissKeyStore struct {
 }
 
 func (s *barrierMissKeyStore) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypto.Signer, error) {
+	if !strings.HasPrefix(attrs.CN, concurrentNamePrefix) {
+		// The CA's own key, and anything else not under test.
+		return s.Backend.Signer(ctx, attrs)
+	}
 	s.mu.Lock()
 	first := !s.seen[attrs.CN]
 	if first {
@@ -64,11 +71,16 @@ func (s *barrierMissKeyStore) Signer(ctx context.Context, attrs *types.KeyAttrib
 	return nil, backend.ErrKeyNotFound
 }
 
-// TestGetOrGenerateKey_ConcurrentNamesDoNotBlockEachOther proves concurrent
-// get-or-generate callers for different names never wait on one another:
-// each caller's key lookup overlaps the others', and all of them finish
-// well inside the deadline.
-func TestGetOrGenerateKey_ConcurrentNamesDoNotBlockEachOther(t *testing.T) {
+// concurrentNamePrefix prefixes the names whose key lookups the barrier holds.
+const concurrentNamePrefix = "concurrent-"
+
+// TestIssueCertificateWithProfile_ConcurrentNamesDoNotBlockEachOther proves
+// concurrent issuances for different names never wait on one another: each
+// issuance takes its name's issuance lock and then reaches its key lookup,
+// and the barrier there releases only once every name has reached it. One
+// lock shared by all names would let a single issuance reach the lookup at
+// a time, and the barrier would never release.
+func TestIssueCertificateWithProfile_ConcurrentNamesDoNotBlockEachOther(t *testing.T) {
 	t.Parallel()
 	const callers = 4
 	ca := setupTestCA(t)
@@ -85,11 +97,20 @@ func TestGetOrGenerateKey_ConcurrentNamesDoNotBlockEachOther(t *testing.T) {
 	start := time.Now()
 	for i := range callers {
 		go func() {
+			cn := fmt.Sprintf("%s%d.example.com", concurrentNamePrefix, i)
 			req := &CertificateRequest{
 				TenantID: testTenant,
-				Subject:  Subject{CommonName: fmt.Sprintf("concurrent-%d.example.com", i)},
+				Subject:  Subject{CommonName: cn},
+				Valid:    365,
+				KeyAttributes: &types.KeyAttributes{
+					CN:            cn,
+					StoreType:     types.StoreSoftware,
+					KeyType:       types.KeyTypeTLS,
+					KeyAlgorithm:  x509.ECDSA,
+					ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
+				},
 			}
-			_, err := ca.getOrGenerateKey(context.Background(), req)
+			_, err := ca.IssueCertificateWithProfile(context.Background(), req, "")
 			done <- err
 		}()
 	}
@@ -99,13 +120,13 @@ func TestGetOrGenerateKey_ConcurrentNamesDoNotBlockEachOther(t *testing.T) {
 		case err := <-done:
 			require.NoError(t, err)
 		case <-deadline:
-			t.Fatal("get-or-generate callers for different names blocked each other")
+			t.Fatal("issuances for different names blocked each other")
 		}
 	}
 	select {
 	case <-store.release:
 	default:
-		t.Fatal("get-or-generate callers for different names were serialized: their key lookups never overlapped")
+		t.Fatal("issuances for different names were serialized: their key lookups never overlapped")
 	}
 	require.Less(t, time.Since(start), 3*time.Second, "callers waited for the barrier timeout")
 }
