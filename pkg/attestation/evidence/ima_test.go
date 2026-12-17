@@ -312,6 +312,25 @@ func TestIMA_UnknownTemplateIsNamed(t *testing.T) {
 	}
 }
 
+// TestIMA_UnknownTemplateReturnsThePrefix: the entries parsed before an
+// unsupported template are returned with the error (#3395); a list whose
+// first entry is unsupported returns none.
+func TestIMA_UnknownTemplateReturnsThePrefix(t *testing.T) {
+	e := imaFile("/usr/bin/bash")
+	e.template = "ima-buf"
+	log, err := ParseIMA(encodeIMA(imaFile("boot_aggregate"), imaFile("/usr/bin/ls"), e))
+	var unsupported *IMATemplateError
+	if !errors.As(err, &unsupported) || unsupported.Entry != 2 {
+		t.Fatalf("err = %v, want the template error of entry 2", err)
+	}
+	if log == nil || len(log.Entries) != 2 || log.Entries[1].Path != "/usr/bin/ls" {
+		t.Fatalf("log = %+v, want the two entries before it", log)
+	}
+	if log, err := ParseIMA(encodeIMA(e)); !errors.Is(err, ErrIMATemplate) || log != nil {
+		t.Fatalf("first entry unsupported: log = %+v, err = %v", log, err)
+	}
+}
+
 // TestIMA_PathLengthIsBounded: a path of PATH_MAX bytes, its NUL included,
 // is read; one byte more is malformed, so a single path never holds the
 // list's whole size budget.
