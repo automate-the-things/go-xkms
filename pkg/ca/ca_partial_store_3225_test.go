@@ -102,10 +102,9 @@ func snapshotStore(t *testing.T, c *CA, backend xkms.Backend, cs certstore.CertS
 	for _, identity := range c.config.Identity {
 		cn := identity.Subject.CommonName
 		cert, err := cs.GetCertificate(cn)
-		switch {
-		case err == nil:
+		if err == nil {
 			snap.certs[cn] = cert.Raw
-		default:
+		} else {
 			require.True(t, qrdbsdk.IsDAONotFound(err), "certificate %q: %v", cn, err)
 			snap.certs[cn] = nil
 		}
