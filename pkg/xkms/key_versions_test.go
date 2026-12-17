@@ -1012,7 +1012,7 @@ func TestRotateKey_StaleRecordFailsWithVersionConflict(t *testing.T) {
 		}
 	}}
 
-	_, err = svc.rotateKey(ctx, b, "software", "k")
+	_, err = svc.rotateKey(ctx, b, "software", "k", nil)
 	require.ErrorIs(t, err, keyversion.ErrVersionConflict)
 	var conflict *keyversion.VersionConflictError
 	require.ErrorAs(t, err, &conflict)
@@ -1095,7 +1095,7 @@ func TestRotateKey_OrphanCleanupKeepsAVersionNewerThanTheRecordRead(t *testing.T
 		}
 	}}
 
-	_, err = svc.rotateKey(ctx, b, "software", "k")
+	_, err = svc.rotateKey(ctx, b, "software", "k", nil)
 	require.ErrorIs(t, err, keyversion.ErrVersionConflict)
 
 	stored, found, err := store.Load(ctx, "", "software", "k")
@@ -1184,9 +1184,9 @@ func TestRotateKey_OrphanRemovalNeverDeletesAVersionRecordedElsewhere(t *testing
 	var other *rotation
 	var otherErr error
 	b := &deleteHookBackend{Backend: shared, beforeDelete: func(ctx context.Context) {
-		other, otherErr = elsewhere.rotateKey(ctx, shared, "software", "k")
+		other, otherErr = elsewhere.rotateKey(ctx, shared, "software", "k", nil)
 	}}
-	mine, err := here.rotateKey(ctx, b, "software", "k")
+	mine, err := here.rotateKey(ctx, b, "software", "k", nil)
 	requireRecordedVersionKeepsItsKey(t, here, mine, err, other, otherErr)
 }
 
@@ -1200,8 +1200,8 @@ func TestRotateKey_ConflictCleanupNeverDeletesAVersionRecordedElsewhere(t *testi
 	var other *rotation
 	var otherErr error
 	b := &generateHookBackend{Backend: shared, afterGenerate: func(ctx context.Context) {
-		other, otherErr = elsewhere.rotateKey(ctx, shared, "software", "k")
+		other, otherErr = elsewhere.rotateKey(ctx, shared, "software", "k", nil)
 	}}
-	mine, err := here.rotateKey(ctx, b, "software", "k")
+	mine, err := here.rotateKey(ctx, b, "software", "k", nil)
 	requireRecordedVersionKeepsItsKey(t, here, mine, err, other, otherErr)
 }
