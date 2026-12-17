@@ -116,11 +116,14 @@ EOF
 chmod +x "$WORK/bin/docker" "$WORK/bin/trivy"
 
 # run [VAR=value...] -- runs the script on a trivy scan from an empty
-# checkout, with a fresh fake-docker state; sets OUT and RC.
+# checkout, with a fresh fake-docker state; sets OUT and RC. The CI job's
+# own cache and stack settings (CI_STACK_PREFIX, CI_CACHE_CLASS, ...) are
+# unset so the expected volume names hold inside the coverage job too.
 run() {
 	rm -rf "$FAKE_STATE"
 	mkdir -p "$FAKE_STATE"
 	OUT=$(cd "$WORK/src" && env -u GOPRIVATE -u RELEASABILITY_PATTERNS -u PUBLIC_LITERALS_SKIP -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
+		-u CI_STACK_PREFIX -u CI_CACHE -u CI_CACHE_CLASS -u CI_GO_CACHE_DIR -u CI_CACHE_LOCK_DIRS \
 		PATH="$WORK/bin:$PATH" IN_IMAGE_CPUS=2 IN_IMAGE_NETWORK=bridge \
 		FAKE_ROOT="$WORK/vols" "$@" \
 		"$SCRIPT" toolchain:test trivy image --input it-image.tar --exit-code 1 2>&1)
