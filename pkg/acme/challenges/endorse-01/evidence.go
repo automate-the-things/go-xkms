@@ -47,11 +47,21 @@ func ParseEvidence(payload []byte) (ev Evidence, present bool, err error) {
 	if len(trimmed) == 0 {
 		return Evidence{}, false, nil
 	}
-	if err := json.Unmarshal(trimmed, &ev); err != nil {
-		return Evidence{}, false, fmt.Errorf("%w: %v", ErrMalformedEvidence, err)
+	// Only the empty answer and the empty object are the legacy answer;
+	// anything else claims to carry evidence, so a payload that does not
+	// decode, or names a field Evidence has not, is malformed evidence and
+	// never passes for an empty answer.
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &fields); err != nil {
+		return Evidence{}, true, fmt.Errorf("%w: %v", ErrMalformedEvidence, err)
 	}
-	if ev == (Evidence{}) {
+	if len(fields) == 0 {
 		return Evidence{}, false, nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&ev); err != nil {
+		return Evidence{}, true, fmt.Errorf("%w: %v", ErrMalformedEvidence, err)
 	}
 	if ev.Format == "" || ev.Evidence == "" || ev.Key == "" {
 		return Evidence{}, true, fmt.Errorf("%w: format, evidence and key are all required", ErrMalformedEvidence)
