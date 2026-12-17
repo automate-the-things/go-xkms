@@ -70,7 +70,6 @@ func TestListKeys_ReportsTheTenantEachKeyWasCreatedFor(t *testing.T) {
 	}
 }
 
-
 // TestCreateKey_RefusesANameAnotherTenantOwns: Azure Key Vault has one
 // namespace of key names per vault, so a create of a name another tenant's
 // key already has must be refused, never answered with that tenant's key

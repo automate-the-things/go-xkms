@@ -1042,7 +1042,6 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 	return allKeys, nil
 }
 
-
 // The metadata fields that bind a key to its tenant, as pkg/backend/awskms
 // writes them (go-xkms#2636): tenant_id names the tenant a key was created
 // for (absent: the unscoped caller, the operator), and tenant_bound marks a
