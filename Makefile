@@ -576,7 +576,9 @@ build-profile:
 ## builder-image: Build the Docker builder image for CGO builds (lib, server)
 builder-image:
 	@echo "$(CYAN)$(BOLD)→ Building builder image...$(RESET)"
-	@DOCKER_BUILDKIT=0 docker build -t $(BUILDER_IMAGE) -f Dockerfile.builder . >/dev/null 2>&1
+	@DOCKER_BUILDKIT=1 docker buildx build --load \
+		--secret id=apt_proxy,env=DEVCACHE_APT_PROXY \
+		-t $(BUILDER_IMAGE) -f Dockerfile.builder . >/dev/null 2>&1
 
 .PHONY: build-cli
 ## build-cli: Build the xkmsctl CLI binary (pure Go, no CGO)
@@ -1654,7 +1656,7 @@ test-enclaveprovider-swtpm:
 # the module at runtime), which the `test` CI job already installs as an
 # unconditional cgo dependency of the module graph.
 PKCS11_TAGGED_TAGS := $(TEST_TAGS) pkcs11
-PKCS11_TAGGED_PKGS := ./pkg/backend/pkcs11/... ./pkg/pkcs11strategy/... ./pkg/embeddednode/... ./pkg/factor/pkcs11/... ./pkg/pivcert/pkcs11/... ./pkg/crypto/rand/... ./pkg/storage/hardware/...
+PKCS11_TAGGED_PKGS := ./pkg/backend/pkcs11/... ./pkg/keyprovider/dispersal/... ./pkg/pkcs11strategy/... ./pkg/embeddednode/... ./pkg/factor/pkcs11/... ./pkg/pivcert/pkcs11/... ./pkg/crypto/rand/... ./pkg/storage/hardware/...
 
 .PHONY: test-pkcs11-tagged
 ## test-pkcs11-tagged: Run the pkcs11-tag-gated unit suites against SoftHSM2
@@ -3029,16 +3031,31 @@ INTEGRATION_DEV_IMAGE = go-xkms-dev:$(XKMS_IMAGE_TAG)
 # <image>=<digest ref> pairs `ci-registry.sh handoff find` printed, makes
 # integration-images pull those images instead of building them. An image
 # with no pair (a miss, or any local run) is built, as before.
-INTEGRATION_DEV_INPUTS = $(TOOLCHAIN_INPUTS) $(DEVCONTAINER_COMPOSE) $(DEVCONTAINER_DIR)/compose.ci.yaml
-INTEGRATION_DEV_TAG = $(shell { cat $(INTEGRATION_DEV_INPUTS); printf 'GO_IMAGE=%s\n' '$(GO_IMAGE)'; } | sha256sum | cut -c1-16)
+# it-compose-part prints the part of compose.yaml that defines one service:
+# everything above `services:` (the project name and the shared anchors a
+# service merges) and that service's own block. A content tag hashes this and
+# not the whole file, so a change to another service's definition does not
+# rename, and rebuild, an image it does not touch: until this, every edit of
+# compose.yaml renamed all three images, and each merge queue run rebuilt them
+# (20 minutes and more) until a push to main published the new names.
+# scripts/compose-service-part.sh reads the file; it also keeps the top-level
+# sections below services: (the volumes, networks and secrets a service names).
+# A layout it does not accept (a service key it cannot place, an alias to an
+# anchor in another service) it refuses, and the tag then hashes the whole
+# file, as before: such a file renames all three images on any edit, but never
+# leaves a change out of a tag. Its input is closed, so nothing waits on the
+# terminal.
+it-compose-part = { scripts/compose-service-part.sh '$(DEVCONTAINER_COMPOSE)' '$(1)' || { echo "$(DEVCONTAINER_COMPOSE): the $(1) content tag hashes the whole file" >&2; cat '$(DEVCONTAINER_COMPOSE)'; }; } </dev/null
+INTEGRATION_DEV_INPUTS = $(TOOLCHAIN_INPUTS) $(DEVCONTAINER_DIR)/compose.ci.yaml
+INTEGRATION_DEV_TAG = $(shell { cat $(INTEGRATION_DEV_INPUTS); $(call it-compose-part,devcontainer); printf 'GO_IMAGE=%s\n' '$(GO_IMAGE)'; } | sha256sum | cut -c1-16)
 INTEGRATION_DEV_CI_IMAGE = go-xkms-ci-dev:$(INTEGRATION_DEV_TAG)
 INTEGRATION_SOFTHSM_APK_SUM ?=
 INTEGRATION_SWTPM_APK_SUM ?=
-INTEGRATION_SOFTHSM_INPUTS = test/docker/softhsm/Dockerfile test/docker/softhsm/softhsm2.conf scripts/apk-mirror.sh scripts/build-softhsm.sh $(DEVCONTAINER_COMPOSE)
-INTEGRATION_SWTPM_INPUTS = test/docker/swtpm/Dockerfile scripts/apk-mirror.sh $(DEVCONTAINER_COMPOSE)
-INTEGRATION_SOFTHSM_CI_IMAGE = go-xkms-ci-softhsm:$(shell { cat $(INTEGRATION_SOFTHSM_INPUTS); \
+INTEGRATION_SOFTHSM_INPUTS = test/docker/softhsm/Dockerfile test/docker/softhsm/softhsm2.conf scripts/apk-mirror.sh scripts/build-softhsm.sh
+INTEGRATION_SWTPM_INPUTS = test/docker/swtpm/Dockerfile scripts/apk-mirror.sh
+INTEGRATION_SOFTHSM_CI_IMAGE = go-xkms-ci-softhsm:$(shell { cat $(INTEGRATION_SOFTHSM_INPUTS); $(call it-compose-part,softhsm); \
 	$(if $(INTEGRATION_SOFTHSM_APK_SUM),printf 'APK_INDEX_SUM=%s\n' '$(INTEGRATION_SOFTHSM_APK_SUM)';) } | sha256sum | cut -c1-16)
-INTEGRATION_SWTPM_CI_IMAGE = go-xkms-ci-swtpm:$(shell { cat $(INTEGRATION_SWTPM_INPUTS); \
+INTEGRATION_SWTPM_CI_IMAGE = go-xkms-ci-swtpm:$(shell { cat $(INTEGRATION_SWTPM_INPUTS); $(call it-compose-part,swtpm); \
 	$(if $(INTEGRATION_SWTPM_APK_SUM),printf 'APK_INDEX_SUM=%s\n' '$(INTEGRATION_SWTPM_APK_SUM)';) } | sha256sum | cut -c1-16)
 INTEGRATION_CONTENT_TAGS = $(INTEGRATION_DEV_CI_IMAGE) $(INTEGRATION_SOFTHSM_CI_IMAGE) $(INTEGRATION_SWTPM_CI_IMAGE)
 INTEGRATION_CONTENT_REFS ?=
@@ -3084,7 +3101,7 @@ integration-images:
 # a failed publish fails the target before any later push.
 # stdout is the <image>=<digest ref> lines handoff publish prints, and nothing
 # else; the build and check logs go to stderr.
-integration-images-push: export INTEGRATION_CONTENT_TAGS := $(INTEGRATION_CONTENT_TAGS)
+# Its recipe exports INTEGRATION_CONTENT_TAGS, set below TOOLCHAIN_INPUTS.
 .PHONY: integration-images-push
 ## integration-images-push: CI only: build the integration-images set, check it (Ruling 888), then push it to the run's handoff repository
 integration-images-push:
@@ -3327,6 +3344,13 @@ integration-test-fido2-multiprotocol:
 integration-test-oidc-credentials: stage-gomodauth
 	$(call run_in_devcontainer,if [ -s build/docker/devcontainer/gomodauth.env ]; then . build/docker/devcontainer/gomodauth.env; fi; $(GO) test -v -count=1 -tags='$(call go_tags,integration codec_cbor codec_json codec_msgpack)' ./test/integration/oidccredentials/... -timeout 20m,integration-test-oidc-credentials)
 
+.PHONY: integration-test-public-surface-stability
+## integration-test-public-surface-stability: public-surface-stability guards (REST route golden, protobuf surface goldens, golden certificate per profile, sealed-blob goldens) and the REST golden against a running xkmsd
+# The suite builds xkmsd inside the devcontainer, so it resolves the private
+# first-party modules through the staged gomodauth env.
+integration-test-public-surface-stability: stage-gomodauth
+	$(call run_in_devcontainer,if [ -s build/docker/devcontainer/gomodauth.env ]; then . build/docker/devcontainer/gomodauth.env; fi; $(GO) test -count=1 -run 'TestRESTRoutes_' ./pkg/api/rest/ && $(GO) test -count=1 -run 'TestProfileGolden_' ./pkg/ca/ && $(GO) test -count=1 -run 'TestEnvelopeGolden_' ./pkg/enclaveprovider/ && $(GO) test -count=1 ./internal/publicsurface/... && $(GO) test -v -count=1 -tags='$(call go_tags,integration publicsurface codec_cbor codec_json codec_msgpack)' ./test/integration/publicsurface/... -timeout 20m,integration-test-public-surface-stability)
+
 .PHONY: coverage-fido2
 ## coverage-fido2: Generate FIDO2 integration test coverage report
 coverage-fido2:
@@ -3426,6 +3450,11 @@ integration-test-clusterca:
 ## integration-test-trust-roots: Run the trust-root store suite: import/list/get, quarantine, removal across a restart, tenant refusal (runs in devcontainer)
 integration-test-trust-roots:
 	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration $(BUILD_TAGS))' ./test/integration/trust-roots/... -timeout 10m,integration-test-trust-roots)
+
+.PHONY: integration-test-luks-key-release
+## integration-test-luks-key-release: Run the LUKS key-release suite: format, unlock, rotate and refusal of a volume whose keyslot credential attested-key-release releases (runs in devcontainer)
+integration-test-luks-key-release:
+	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration $(BUILD_TAGS))' ./test/integration/luks-key-release/... -timeout 10m,integration-test-luks-key-release)
 
 .PHONY: integration-test-utils
 ## integration-test-utils: Run all utility package integration tests
@@ -3864,6 +3893,11 @@ DEVCONTAINER_COMPOSE := $(DEVCONTAINER_DIR)/compose.yaml
 TOOLCHAIN_INPUTS := $(DEVCONTAINER_DIR)/Dockerfile $(DEVCONTAINER_DIR)/openssl-pkcs11.cnf \
 	$(TOOL_PINS) scripts/build-softhsm.sh \
 	go.mod go.sum sdk/go/go.mod sdk/go/go.sum
+# integration-images-push hands its recipe the content tags, hashed once.
+# A := is expanded where make reads it, so it stands here, below every input
+# the tags read (DEVCONTAINER_DIR, DEVCONTAINER_COMPOSE, TOOLCHAIN_INPUTS):
+# above them it hashed the wrong files, on every make run, whatever the target.
+integration-images-push: export INTEGRATION_CONTENT_TAGS := $(INTEGRATION_CONTENT_TAGS)
 TOOLCHAIN_TAG = $(shell cat $(TOOLCHAIN_INPUTS) | sha256sum | cut -c1-16)
 TOOLCHAIN_IMAGE = go-xkms-toolchain:$(TOOLCHAIN_TAG)
 IT_IMAGE ?= go-xkms-it:local
@@ -3900,6 +3934,7 @@ DEVCONTAINER_BUILD = DOCKER_BUILDKIT=1 docker buildx build --load \
 	--build-arg GO_IMAGE=$(GO_IMAGE) \
 	--secret id=goproxy,src="$$goproxy_secret" \
 	--secret id=apt_proxy,env=DEVCACHE_APT_PROXY \
+	--secret id=npm_registry,env=NPM_CONFIG_REGISTRY \
 	--secret id=gomodauth,src=$(MODULE_ENV_FILE) \
 	-f $(DEVCONTAINER_DIR)/Dockerfile
 REQUIRE_BUILDX = @docker buildx version >/dev/null 2>&1 || { echo "docker buildx is required to build $(DEVCONTAINER_DIR)/Dockerfile" >&2; exit 1; }
@@ -3940,6 +3975,7 @@ docker-build-node-ci:
 		--build-arg GO_IMAGE=$(GO_IMAGE) \
 		--build-arg NODE_CI_BASE="$(NODE_CI_IMAGE)-base" \
 		--secret id=apt_proxy,env=DEVCACHE_APT_PROXY \
+		--secret id=npm_registry,env=NPM_CONFIG_REGISTRY \
 		-f $(DEVCONTAINER_DIR)/Dockerfile --target node-ci -t "$(NODE_CI_IMAGE)" .; \
 	rc=$$?; docker image rm "$(NODE_CI_IMAGE)-base" >/dev/null; exit $$rc
 
@@ -3989,6 +4025,7 @@ docker-build-server: stage-gomodauth
 	@echo "$(CYAN)$(BOLD)→ Building unified server Docker image...$(RESET)"
 	@DOCKER_BUILDKIT=1 docker buildx build --load \
 		--secret id=gomodauth,src=$(GOMODAUTH_FILE) \
+		--secret id=apt_proxy,env=DEVCACHE_APT_PROXY \
 		--build-arg VERSION=$(VERSION) \
 		--build-arg GIT_COMMIT=$(GIT_COMMIT) \
 		--build-arg BUILD_DATE=$(BUILD_DATE) \
@@ -4003,6 +4040,7 @@ docker-build-rest: stage-gomodauth
 	@echo "$(CYAN)$(BOLD)→ Building REST server Docker image...$(RESET)"
 	@DOCKER_BUILDKIT=1 docker buildx build --load \
 		--secret id=gomodauth,src=$(GOMODAUTH_FILE) \
+		--secret id=apt_proxy,env=DEVCACHE_APT_PROXY \
 		--build-arg VERSION=$(VERSION) \
 		--build-arg GIT_COMMIT=$(GIT_COMMIT) \
 		--build-arg BUILD_DATE=$(BUILD_DATE) \
@@ -4017,6 +4055,7 @@ docker-build-grpc: stage-gomodauth
 	@echo "$(CYAN)$(BOLD)→ Building gRPC server Docker image...$(RESET)"
 	@DOCKER_BUILDKIT=1 docker buildx build --load \
 		--secret id=gomodauth,src=$(GOMODAUTH_FILE) \
+		--secret id=apt_proxy,env=DEVCACHE_APT_PROXY \
 		--build-arg VERSION=$(VERSION) \
 		--build-arg GIT_COMMIT=$(GIT_COMMIT) \
 		--build-arg BUILD_DATE=$(BUILD_DATE) \
@@ -4031,6 +4070,7 @@ docker-build-quic: stage-gomodauth
 	@echo "$(CYAN)$(BOLD)→ Building QUIC server Docker image...$(RESET)"
 	@DOCKER_BUILDKIT=1 docker buildx build --load \
 		--secret id=gomodauth,src=$(GOMODAUTH_FILE) \
+		--secret id=apt_proxy,env=DEVCACHE_APT_PROXY \
 		--build-arg VERSION=$(VERSION) \
 		--build-arg GIT_COMMIT=$(GIT_COMMIT) \
 		--build-arg BUILD_DATE=$(BUILD_DATE) \
@@ -4045,6 +4085,7 @@ docker-build-mcp: stage-gomodauth
 	@echo "$(CYAN)$(BOLD)→ Building MCP server Docker image...$(RESET)"
 	@DOCKER_BUILDKIT=1 docker buildx build --load \
 		--secret id=gomodauth,src=$(GOMODAUTH_FILE) \
+		--secret id=apt_proxy,env=DEVCACHE_APT_PROXY \
 		--build-arg VERSION=$(VERSION) \
 		--build-arg GIT_COMMIT=$(GIT_COMMIT) \
 		--build-arg BUILD_DATE=$(BUILD_DATE) \
@@ -4059,6 +4100,7 @@ docker-build-cli: stage-gomodauth
 	@echo "$(CYAN)$(BOLD)→ Building CLI Docker image...$(RESET)"
 	@DOCKER_BUILDKIT=1 docker buildx build --load \
 		--secret id=gomodauth,src=$(GOMODAUTH_FILE) \
+		--secret id=apt_proxy,env=DEVCACHE_APT_PROXY \
 		--build-arg VERSION=$(VERSION) \
 		--build-arg GIT_COMMIT=$(GIT_COMMIT) \
 		--build-arg BUILD_DATE=$(BUILD_DATE) \
@@ -4926,7 +4968,9 @@ CI_IMAGE_NAME := go-xkms-ci
 ## docker-ci-build: Build the CI Docker image with all tools
 docker-ci-build:
 	@echo "$(CYAN)$(BOLD)→ Building CI Docker image...$(RESET)"
-	@DOCKER_BUILDKIT=0 docker build -t $(CI_IMAGE_NAME):latest -f Dockerfile.ci .
+	@DOCKER_BUILDKIT=1 docker buildx build --load \
+		--secret id=apt_proxy,env=DEVCACHE_APT_PROXY \
+		-t $(CI_IMAGE_NAME):latest -f Dockerfile.ci .
 	@echo "$(GREEN)✓ CI Docker image built$(RESET)"
 
 .PHONY: docker-ci
