@@ -9,10 +9,10 @@ go-xkms appraises it. It is a **full** profile (RFC 9711 §6.2): a Verifier
 that follows it can decode, verify and check the freshness of every claims
 set a conforming device sends, so it may be named in `eat_profile`.
 
-This is the document; the Verifier code that accepts the profile is a later
-slice of the same row. Until it lands, go-xkms accepts only the version-1 and
-version-2 claims sets (see [Migration](#migration)) and refuses a claims set
-naming this profile as an unknown profile.
+`pkg/attestation/dice` reads and appraises claims sets of this profile
+(`VerifyClaimsSetTrustedFirmware`, `AppraiseModelLayers`); the tier
+endorsement (§4.4) is a later slice of the same row. ACME's device-attest-01
+does not accept this profile yet (see [Migration](#migration)).
 
 ## 1. Identifier
 
@@ -420,6 +420,24 @@ A device declares this profile by sending its OID in `eat_profile`; the
 Verifier chooses the rules by that value, and a set with no `eat_profile` is
 read as version 1. Nothing changes for a device that keeps sending version 1
 or 2.
+
+**This profile is initially outside ACME.** device-attest-01's ceremony
+needs more than the alias evidence: at finalize the device sends a possession
+request whose claims set is assembled from the alias's
+(`AssemblePossessionCSR`), and the server rechecks the application evidence
+against the device's registered reference ([SPEC.md](../SPEC.md) row
+`acme-issuance`). Both are defined for versions 1 and 2 only: the possession
+template (`possessionSet`) admits no claim 258 or 259, and its measurements
+parser (`dice.ApplicationEvidence`) admits only the single `app` file, so a
+multi-layer or `fw`-only image has no 32 bytes to recheck. Until a later
+revision of this document defines this profile's possession template and its
+finalize-time reference recheck, device-attest-01 refuses an alias whose
+claims set names this profile at the challenge
+(`ErrEATProfileNotAccepted`, `pkg/acme/challenges/device-attest-01/registry.go`)
+rather than validating it and reading it as version 1, and the possession
+template refuses a request that carries it
+(`TestDeviceAttestRefusesTheTrustedFirmwareProfile`). A device that enrolls
+through ACME keeps sending version 1 or 2 until then.
 
 ## Open
 

@@ -224,6 +224,62 @@ func TestVerifyAttestationRawKeyClaimsSetV2(t *testing.T) {
 	})
 }
 
+// trustedFirmwareProfileClaims turns the vector's claims set into one that
+// names the trusted-firmware EAT profile (docs/dice-device-identity/
+// eat-profile.md): oemid, hwmodel, the profile's OID untagged, and one fw
+// layer, bare, as the profile's measurements.
+func trustedFirmwareProfileClaims(t *testing.T) func(other map[int64][]byte) {
+	t.Helper()
+	digest := make([]byte, 32)
+	for i := range digest {
+		digest[i] = 0x22
+	}
+	coswid := v2CBOR(t, map[int64]any{
+		0:  make([]byte, 16),
+		1:  "tfw",
+		2:  map[int64]any{31: "tfw", 33: 1},
+		3:  map[int64]any{17: map[int64]any{7: []any{1, digest}, 24: "fw"}},
+		12: 0,
+	})
+	return func(other map[int64][]byte) {
+		other[dice.ClaimOemid] = v2CBOR(t, 29377)
+		other[dice.ClaimHwmodel] = v2CBOR(t, []byte{0x00, 0x0C, 0x04})
+		// 1.3.6.1.4.1.29377.102.1, its DER content bytes (eat-profile.md §1).
+		other[dice.ClaimEatProfile] = v2CBOR(t, []byte{0x2B, 0x06, 0x01, 0x04, 0x01, 0x81, 0xE5, 0x41, 0x66, 0x01})
+		other[dice.ClaimMeasurements] = v2CBOR(t, []any{[]any{258, coswid}})
+	}
+}
+
+// The trusted-firmware EAT profile is outside ACME until device-attest-01
+// has a possession template and a finalize-time reference recheck for it
+// (eat-profile.md, Migration): an alias naming it is refused at the
+// challenge, not read as version 1, and a possession request carrying it is
+// refused by the template.
+func TestDeviceAttestRefusesTheTrustedFirmwareProfile(t *testing.T) {
+	ctx := context.Background()
+	key := newP256Key(t)
+	verifier := provisionedFor(t, key)
+	claims := vectorClaimsWith(t, trustedFirmwareProfileClaims(t))
+
+	t.Run("dice reads the claims set as the trusted-firmware profile", func(t *testing.T) {
+		got, err := dice.ClaimsSetProfile(claims)
+		require.NoError(t, err)
+		assert.Equal(t, dice.ProfileTrustedFirmware, got)
+	})
+
+	t.Run("the challenge refuses the alias", func(t *testing.T) {
+		leaf := mintRawKeyAliasWithClaims(t, key, claims)
+		verified, err := VerifyAttestation(ctx, verifier, attestationPayload(t, diceLeafObject(leaf)), diceKeyAuth)
+		assert.ErrorIs(t, err, ErrEATProfileNotAccepted)
+		assert.Nil(t, verified)
+	})
+
+	t.Run("the possession template refuses the claims set", func(t *testing.T) {
+		_, err := BuildPossessionCRI(vectorPublicKey(t), claims, mustHex(t, vectorNonce))
+		assert.ErrorIs(t, err, ErrPossessionCSRMalformed)
+	})
+}
+
 // THE ROW'S MALFORMED CLAIMS SET (dice-verification). The alias is signed by
 // the provisioned key and carries the right UEID; only its UCCS claims set
 // does not decode. pkg/attestation/dice is the one verifier on this path, so

@@ -88,6 +88,14 @@ var (
 	// certificate does not endorse the alias certificate: it names another
 	// UEID, or [alias, DeviceID certificate] does not anchor in the DICE roots.
 	ErrDeviceEndorsementInvalid = errors.New("device-attest-01: the DeviceID certificate does not endorse the alias certificate")
+
+	// ErrEATProfileNotAccepted is returned when the alias certificate's claims
+	// set names the trusted-firmware EAT profile
+	// (docs/dice-device-identity/eat-profile.md). device-attest-01 has no
+	// possession template and no finalize-time reference recheck for that
+	// claims set yet, so the profile is outside ACME: the challenge refuses
+	// it rather than reading it as version 1.
+	ErrEATProfileNotAccepted = errors.New("device-attest-01: the alias claims set names the trusted-firmware EAT profile, which device-attest-01 does not accept")
 )
 
 // RegisteredDeviceVerifier is the half of an AttestationVerifier that anchors
@@ -339,6 +347,9 @@ func (v *TrustAnchorVerifier) verifyDICEClaims(chain []*x509.Certificate, roots 
 	})
 	if err != nil {
 		return dice.RootTypeUnreported, nil, &errs.Joined{Lead: ErrCertificateChainInvalid, Detail: "the dice evidence does not satisfy the configured DICE policy", Cause: err}
+	}
+	if evidence.ClaimsTrustedFirmware != nil {
+		return dice.RootTypeUnreported, nil, &errs.Joined{Lead: ErrCertificateChainInvalid, Detail: "the eat_profile is outside ACME", Cause: ErrEATProfileNotAccepted}
 	}
 	return evidence.RootType, evidence.ClaimsV2, nil
 }
