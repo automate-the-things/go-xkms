@@ -74,6 +74,18 @@ type Config struct {
 	// If nil, a default memory-based tracker will be created.
 	// For production systems, provide a persistent tracker.
 	Tracker types.AEADSafetyTracker `yaml:"-" json:"-" mapstructure:"-"`
+
+	// LegacyTenantKeys assigns keys that carry no xkms tenant to the xkms
+	// tenant that owns them (go-xkms#3322): key name -> tenant. It covers a
+	// vault key with no metadata record (created outside xkms) and a
+	// metadata record written before keys were bound to their tenant (no
+	// tenant_bound). Such a key is otherwise reachable only by the system
+	// tenant (the unscoped caller); an entry here grants its tenant get,
+	// sign, rotate and delete of it too, as Config.LegacyTenantKeys does in
+	// pkg/backend/awskms. The system tenant keeps its access. A record
+	// bound to a tenant is never reassigned by this map. Not the Azure AD
+	// TenantID above.
+	LegacyTenantKeys map[string]string `yaml:"legacy_tenant_keys,omitempty" json:"legacy_tenant_keys,omitempty" mapstructure:"legacy_tenant_keys"`
 }
 
 // Validate checks if the configuration is valid and returns an error if not.
@@ -117,6 +129,15 @@ func (c *Config) Validate() error {
 	}
 	if c.CertStorage == nil {
 		return &errs.Detail{Err: ErrInvalidConfig, Detail: "cert storage is required"}
+	}
+
+	for cn, tenant := range c.LegacyTenantKeys {
+		if cn == "" {
+			return &errs.Detail{Err: ErrInvalidConfig, Detail: "legacy_tenant_keys: an entry names no key"}
+		}
+		if tenant == "" {
+			return &errs.Detail{Err: ErrInvalidConfig, Detail: fmt.Sprintf("legacy_tenant_keys: key %q names no tenant", cn)}
+		}
 	}
 
 	return nil
