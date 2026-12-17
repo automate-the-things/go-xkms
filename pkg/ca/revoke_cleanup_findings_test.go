@@ -101,7 +101,7 @@ type keyDeletedAfterCheckStore struct {
 
 func (s *keyDeletedAfterCheckStore) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
 	key, err := s.Backend.GetKey(ctx, attrs)
-	s.once.Do(func() { _ = s.Backend.DeleteKey(ctx, attrs) })
+	s.once.Do(func() { _ = s.DeleteKey(ctx, attrs) })
 	return key, err
 }
 
@@ -181,7 +181,7 @@ type otherNodeReplacesCertStore struct {
 func (s *otherNodeReplacesCertStore) GetCertificate(cn string) (*x509.Certificate, error) {
 	cert, err := s.CertStore.GetCertificate(cn)
 	s.once.Do(func() {
-		if storeErr := s.CertStore.StoreCertificate(s.replacement); storeErr != nil {
+		if storeErr := s.StoreCertificate(s.replacement); storeErr != nil {
 			panic(storeErr)
 		}
 	})
