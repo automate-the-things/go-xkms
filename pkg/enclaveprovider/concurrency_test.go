@@ -116,7 +116,6 @@ func TestRootUnsealer_SerialisesSealerCalls(t *testing.T) {
 	require.False(t, s.overlap.Load(), "calls into the sealer overlapped")
 }
 
-
 // gateSealer holds the first call into it until release is closed, so a
 // second caller queues behind a slow backend call.
 type gateSealer struct {
