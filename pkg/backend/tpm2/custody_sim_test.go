@@ -194,8 +194,8 @@ func TestKeyCustodyFollowsTheTenantScopeTPM(t *testing.T) {
 	tenant := *attrs
 	tenant.TenantID = "tenant-custody"
 	got, err := backend.KeyCustody(ctx, &tenant)
-	if !errors.Is(err, ErrCustodyProvenance) {
-		t.Fatalf("KeyCustody in the tenant scope = %v, %v; want ErrCustodyProvenance", got, err)
+	if !errors.Is(err, errCustodyProvenance) {
+		t.Fatalf("KeyCustody in the tenant scope = %v, %v; want errCustodyProvenance", got, err)
 	}
 	if got != types.KeyCustodyUnknown {
 		t.Fatalf("KeyCustody in the tenant scope = %v, want %v", got, types.KeyCustodyUnknown)

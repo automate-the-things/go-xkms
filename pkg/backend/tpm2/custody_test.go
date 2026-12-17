@@ -77,8 +77,8 @@ func TestKeyCustodyRefusesPersistentHandle(t *testing.T) {
 		},
 	}
 	got, err := b.KeyCustody(context.Background(), attrs)
-	if !errors.Is(err, ErrCustodyPersistentHandle) {
-		t.Fatalf("KeyCustody err = %v, want ErrCustodyPersistentHandle", err)
+	if !errors.Is(err, errCustodyPersistentHandle) {
+		t.Fatalf("KeyCustody err = %v, want errCustodyPersistentHandle", err)
 	}
 	if got != types.KeyCustodyUnknown {
 		t.Fatalf("KeyCustody = %v, want %v", got, types.KeyCustodyUnknown)
@@ -92,16 +92,6 @@ type configTPM struct {
 }
 
 func (c configTPM) Config() *pkgtpm2.Config { return c.config }
-
-// transportTPM is a TPM that also states its transport, as *pkgtpm2.TPM2
-// does.
-type transportTPM struct {
-	configTPM
-	onDevice, simulated bool
-}
-
-func (t transportTPM) OnDevice() bool  { return t.onDevice }
-func (t transportTPM) Simulated() bool { return t.simulated }
 
 // TestLoadedInSoftware: custody follows the TPM that loaded the key, never
 // the outer backend's config; a simulator is software, and any other TPM,
@@ -117,13 +107,11 @@ func TestLoadedInSoftware(t *testing.T) {
 	}{
 		// A TPM device file is no evidence of hardware: a VM on a software
 		// TPM exposes an ordinary /dev/tpmrm0 (#3216).
-		{"opened on a device", transportTPM{configTPM: configTPM{config: device}, onDevice: true}, false, ErrCustodyProvenance},
-		{"on the simulator", transportTPM{configTPM: configTPM{config: device}, simulated: true}, true, nil},
-		{"simulator reused without a backend config", transportTPM{configTPM: configTPM{config: &pkgtpm2.Config{UseSimulator: true}}}, true, nil},
+		{"device config", configTPM{config: device}, false, errCustodyProvenance},
+		{"Unix socket config", configTPM{config: &pkgtpm2.Config{Device: "/run/swtpm/tpm.sock"}}, false, errCustodyProvenance},
+		{"simulator", configTPM{config: &pkgtpm2.Config{UseSimulator: true}}, true, nil},
 		{"TCP simulator", configTPM{config: &pkgtpm2.Config{CommandAddress: "127.0.0.1:2321"}}, true, nil},
-		{"vTPM transport with a copied device config", transportTPM{configTPM: configTPM{config: device}}, false, ErrCustodyProvenance},
-		{"device config without transport evidence", configTPM{config: device}, false, ErrCustodyProvenance},
-		{"no config", configTPM{}, false, ErrCustodyProvenance},
+		{"no config", configTPM{}, false, errCustodyProvenance},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			software, err := loadedInSoftware(tc.tpm)

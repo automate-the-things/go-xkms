@@ -1202,19 +1202,6 @@ func (tpm *TPM2) Config() *Config {
 	return tpm.config
 }
 
-// OnDevice reports whether the TPM reaches its TPM through a character
-// device it opened itself from Config.Device: not a Unix socket, a TCP
-// address, the simulator or a transport the caller supplied (a tenant vTPM's
-// connection, whose Config is a copy of the physical TPM's).
-func (tpm *TPM2) OnDevice() bool {
-	return tpm.device != nil && tpm.simulator == nil
-}
-
-// Simulated reports whether the TPM runs on the in-process TPM simulator.
-func (tpm *TPM2) Simulated() bool {
-	return tpm.simulator != nil
-}
-
 // SSRK returns the Storage Root Key configuration from the TPM config.
 func (tpm *TPM2) SSRK() *SRKConfig {
 	if tpm.config == nil {
