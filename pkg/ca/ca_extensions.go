@@ -664,21 +664,24 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 	// issued before this recording existed -- has no such record: the CA
 	// never held that key, so deletion is correctly a no-op rather than a
 	// failure.
-	attrs, err := ca.resolveIssuedKeyAttributes(ctx, cert.SerialNumber)
+	//
+	// The record is read under the issuance lock of the names it and the
+	// certificate are stored under: issuance publishes the certificate
+	// before it records the key, and holds those locks across both, so a
+	// read taken under them never sees the certificate without its record.
+	// The key and the certificate are stored under names a reissuance
+	// reuses, so the checks below and the deletes they guard run under the
+	// same lock: no issuance can store a replacement between them.
+	//
+	// The certificate is stored, locked and deleted under its
+	// certstore.CertificateKey: its common name, or for an empty subject
+	// (the LAK certificate) its SPKI thumbprint.
+	certKey := certstore.CertificateKey(cert)
+	attrs, unlock, err := ca.lockRevokedNames(ctx, cert.SerialNumber, certKey)
+	defer unlock()
 	if err != nil {
 		cleanupErrs = append(cleanupErrs, &errs.Wrapped{Msg: "ca: resolve issued key attributes failed", Err: err})
 	}
-	keyCN := ""
-	if attrs != nil {
-		keyCN = attrs.CN
-	}
-
-	// The key and the certificate are stored under names a reissuance
-	// reuses, so the checks below and the deletes they guard run under the
-	// names' issuance lock: no issuance can store a replacement between
-	// them.
-	unlock := issuanceLocks.lock(cert.Subject.CommonName, keyCN)
-	defer unlock()
 
 	// certStore is the authoritative certificate store for every issuance
 	// and import path (both IssueCertificateWithProfile/signCSR and
@@ -693,8 +696,8 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 	// cleanup deletes nothing a stored certificate other than the revoked
 	// one still names.
 	deleteCert, replaced := false, false
-	if ca.certStore != nil && cert.Subject.CommonName != "" {
-		stored, getErr := ca.certStore.GetCertificate(cert.Subject.CommonName)
+	if ca.certStore != nil && certKey != "" {
+		stored, getErr := ca.certStore.GetCertificate(certKey)
 		switch {
 		case getErr == nil && stored != nil:
 			// Serials are unique only within an issuer: an imported
@@ -730,7 +733,7 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 	}
 
 	if deleteCert {
-		if err := ca.certStore.DeleteCertificate(cert.Subject.CommonName); err != nil {
+		if err := ca.certStore.DeleteCertificate(certKey); err != nil {
 			cleanupErrs = append(cleanupErrs, &errs.Wrapped{Msg: "ca: certstore delete certificate failed", Err: err})
 		}
 	}
@@ -775,6 +778,32 @@ func sameRevokedPublicKey(a, b crypto.PublicKey) bool {
 	return ok && b != nil && eq.Equal(b)
 }
 
+// lockRevokedNames takes the issuance lock of certKey, the revoked
+// certificate's store key, reads the certificate's issued-key record under
+// it, and returns that record with the lock of both certKey and the
+// record's key name held. Issuance holds the lock of both names from its
+// existence check until the record is written, so the record read here is
+// the one that issuance left, never a read taken before it was written.
+// When the record names a key under another name, the locks are retaken
+// together (sorted, so no deadlock) and the record read again; a record is
+// written once per serial, so the second read settles it.
+func (ca *CA) lockRevokedNames(ctx context.Context, serial *big.Int, certKey string) (*types.KeyAttributes, func(), error) {
+	keyCN := ""
+	for {
+		unlock := issuanceLocks.lock(certKey, keyCN)
+		attrs, err := ca.resolveIssuedKeyAttributes(ctx, serial)
+		cn := ""
+		if attrs != nil {
+			cn = attrs.CN
+		}
+		if err != nil || cn == "" || cn == keyCN || cn == certKey {
+			return attrs, unlock, err
+		}
+		unlock()
+		keyCN = cn
+	}
+}
+
 // storeIssuedCertificate stores cert, keyed by its common name, while
 // holding that name's issuance lock. RevokeCert's cleanup reads the stored
 // certificate and deletes it only while it is the revoked one, under the
@@ -782,7 +811,7 @@ func sameRevokedPublicKey(a, b crypto.PublicKey) bool {
 // and that delete. The caller must not already hold the lock for cert's
 // common name (the lock is not reentrant).
 func (ca *CA) storeIssuedCertificate(cert *x509.Certificate) error {
-	defer issuanceLocks.lock(cert.Subject.CommonName)()
+	defer issuanceLocks.lock(certstore.CertificateKey(cert))()
 	return ca.certStore.StoreCertificate(cert)
 }
 
