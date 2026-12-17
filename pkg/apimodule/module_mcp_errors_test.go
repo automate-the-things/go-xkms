@@ -186,7 +186,7 @@ func TestMCPToolHandler_ErrorCodesReachCaller(t *testing.T) {
 	})
 
 	t.Run("validation failure reaches caller as InvalidArgument (-32602 locally)", func(t *testing.T) {
-		ctx := context.Background()
+		ctx := systemCallerCtx()
 		genRes := callXKMSTool(t, client, ctx, "xkms_generateKey", map[string]any{
 			"key_id":    "mcp-error-codes-rsa",
 			"backend":   "software",
