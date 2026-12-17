@@ -783,10 +783,11 @@ func (s *XKMSService) CopyKey(ctx context.Context, req *transport.CopyKeyRequest
 	// legitimate copy outright (go-xkms#1220). A key generated before the
 	// floor existed, or copied in from a backend that never enforced it, is
 	// refused here rather than propagated to a new backend under a new name.
-	// A stored size of zero is not a pass: several backends list a key
-	// without its size, so the real modulus is read from the source key's
-	// public key and checked instead (go-xkms#2510).
-	if err := checkCopySourceRSAKeySize(ctx, srcB, srcAttrs); err != nil {
+	// The listed size is not trusted: the real modulus is read from the
+	// source key's public key and checked, and the measured size is what the
+	// destination is told (go-xkms#2510).
+	measuredBits, err := checkCopySourceRSAKeySize(ctx, srcB, srcAttrs)
+	if err != nil {
 		return nil, err
 	}
 
@@ -808,6 +809,7 @@ func (s *XKMSService) CopyKey(ctx context.Context, req *transport.CopyKeyRequest
 		ECCAttributes:      srcAttrs.ECCAttributes,
 		SymmetricAlgorithm: srcAttrs.SymmetricAlgorithm,
 	}
+	dstAttrs = withMeasuredRSAKeySize(dstAttrs, measuredBits)
 	algorithm := backend.WrappingAlgorithmRSAES_OAEP_SHA_256
 	if req.Algorithm != "" {
 		algorithm = backend.WrappingAlgorithm(req.Algorithm)
@@ -855,35 +857,71 @@ func (s *XKMSService) CopyKey(ctx context.Context, req *transport.CopyKeyRequest
 	}, nil
 }
 
-// checkCopySourceRSAKeySize refuses, with a client-facing *ErrValidation, a
-// CopyKey source RSA key whose modulus is outside the project's RSA bounds
-// (types.ValidateRSAKeySize). The stored size is checked when the source's
-// attributes carry one; when they carry 0 -- or an RSA algorithm with no RSA
-// attributes at all -- the size is read from the key's own public key, so a
-// key listed without its size cannot skip the floor (go-xkms#2510). A source
-// whose public key cannot be read is refused: its size cannot be proven.
-func checkCopySourceRSAKeySize(ctx context.Context, b Backend, attrs *types.KeyAttributes) error {
-	if attrs.RSAAttributes != nil && attrs.RSAAttributes.KeySize != 0 {
-		if err := types.ValidateRSAKeySize(attrs.RSAAttributes.KeySize); err != nil {
-			return &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: err.Error()}
-		}
-		return nil
-	}
+// checkCopySourceRSAKeySize measures a CopyKey source RSA key's modulus from
+// the public key its backend reports and refuses, with a client-facing
+// *ErrValidation that keeps the typed *types.RSAKeySizeError, a modulus
+// outside the project's RSA bounds (types.ValidateRSAKeySize). The listed
+// size is never taken as the measured one: several backends list a key with
+// no size, and the software backend lists every RSA key as 2048 bits
+// (go-xkms#2510). A source whose public key cannot be read, or is not a
+// usable RSA public key, is refused: its size cannot be proven. It returns
+// the measured size, or 0 for a source that is not RSA.
+func checkCopySourceRSAKeySize(ctx context.Context, b Backend, attrs *types.KeyAttributes) (int, error) {
 	if attrs.RSAAttributes == nil && attrs.KeyAlgorithm != x509.RSA {
-		return nil
+		return 0, nil
 	}
 	pub, err := backendPublicKey(ctx, b, attrs)
 	if err != nil {
-		return &ErrKeyOperation{Operation: "read source key size", KeyID: attrs.CN, Err: err}
+		return 0, &ErrKeyOperation{Operation: "read source key size", KeyID: attrs.CN, Err: err}
 	}
 	rsaPub, ok := pub.(*rsa.PublicKey)
-	if !ok {
-		return nil
+	if !ok || rsaPub == nil {
+		return 0, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: fmt.Sprintf(
+			"source key %q is listed as RSA but its backend reports a %T public key", attrs.CN, pub)}
 	}
-	if err := types.ValidateRSAKeySize(rsaPub.N.BitLen()); err != nil {
-		return &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: err.Error()}
+	bits := 0
+	if rsaPub.N != nil {
+		bits = rsaPub.N.BitLen()
 	}
-	return nil
+	if err := types.ValidateRSAKeySize(bits); err != nil {
+		return 0, &rsaKeySizeRefusal{
+			validation: &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: err.Error()},
+			size:       err,
+		}
+	}
+	return bits, nil
+}
+
+// rsaKeySizeRefusal is a client-facing *ErrValidation that keeps the typed
+// *types.RSAKeySizeError in its chain, so a transport classifies it as a
+// validation failure and an embedded caller can still read the refused size
+// with errors.As.
+type rsaKeySizeRefusal struct {
+	validation *ErrValidation
+	size       error
+}
+
+// Error returns the validation error's message.
+func (e *rsaKeySizeRefusal) Error() string { return e.validation.Error() }
+
+// Unwrap exposes both the validation error and the typed size error.
+func (e *rsaKeySizeRefusal) Unwrap() []error { return []error{e.validation, e.size} }
+
+// withMeasuredRSAKeySize returns attrs with its RSA size set to bits, copying
+// attrs and its RSA attributes rather than changing the caller's. attrs is
+// returned unchanged when bits is 0 (not an RSA key) or attrs is nil.
+func withMeasuredRSAKeySize(attrs *types.KeyAttributes, bits int) *types.KeyAttributes {
+	if attrs == nil || bits == 0 {
+		return attrs
+	}
+	out := *attrs
+	rsaAttrs := types.RSAAttributes{}
+	if attrs.RSAAttributes != nil {
+		rsaAttrs = *attrs.RSAAttributes
+	}
+	rsaAttrs.KeySize = bits
+	out.RSAAttributes = &rsaAttrs
+	return &out
 }
 
 // ExportKeyMaterial exports raw symmetric key bytes for extractable keys: the
