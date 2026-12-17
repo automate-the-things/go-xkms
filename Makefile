@@ -972,16 +972,13 @@ unit_test_pkg_patterns = $(if $(strip $(GO_TEST_PKGS)),$(GO_TEST_PKGS),$(UNIT_TE
 unit_test_pkg_list = $(call unit_test_list,$(unit_test_pkg_patterns),$(TEST_TAGS))
 unit_test_full_pkg_list = $(call unit_test_list,$(UNIT_TEST_SCOPE),$(TEST_TAGS))
 
-# UNIT_TEST_PKGS_TAGS are the tags unit-test-pkgs lists under. batch.yml's
-# race job exports RACE_TAGS and runs `go test -tags="$$RACE_TAGS"` over this
-# list, so the list follows RACE_TAGS when it is set: a package the race
-# job's tags exclude entirely is never handed to it. Elsewhere it is
-# test-go's list, under TEST_TAGS.
-UNIT_TEST_PKGS_TAGS ?= $(if $(strip $(RACE_TAGS)),$(RACE_TAGS),$(TEST_TAGS))
-
-## unit-test-pkgs: Print the unit-test package list under UNIT_TEST_PKGS_TAGS (batch.yml's race scope; GO_TEST_PKGS narrows it)
+# unit-test-pkgs lists the packages batch.yml's race job runs `go test
+# -tags="$$RACE_TAGS"` over, so it lists under RACE_TAGS when that is set:
+# discovery and execution take the one tag set. Elsewhere it is test-go's
+# list, under TEST_TAGS.
+## unit-test-pkgs: Print the unit-test package list under RACE_TAGS, else TEST_TAGS (batch.yml's race scope; GO_TEST_PKGS narrows it)
 unit-test-pkgs:
-	@$(call unit_test_list,$(unit_test_pkg_patterns),$(UNIT_TEST_PKGS_TAGS))
+	@$(call unit_test_list,$(unit_test_pkg_patterns),$(if $(strip $(RACE_TAGS)),$(RACE_TAGS),$(TEST_TAGS)))
 
 test-go: check-insecure-tls
 	@echo "$(CYAN)$(BOLD)→ Running unit tests...$(RESET)"
