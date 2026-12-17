@@ -104,6 +104,22 @@ func (s *RestService) endorseEvidenceRequired(ctx context.Context, account *enti
 	return tenant != nil && tenant.Settings != nil && tenant.Settings.RequireEndorseEvidence, nil
 }
 
+// endorseEvidenceBinding resolves the External Account Binding of account
+// for an evidence-carrying endorse-01 answer when the operator waived EAB.
+// The binding is validated exactly as a required one would be: in use, bound
+// to this account, of purpose endorse-01 and naming identifier.
+func (s *RestService) endorseEvidenceBinding(ctx context.Context, account *entities.ACMEAccount, identifier string) (*entities.ExternalAccountBinding, error) {
+	eabDAO, err := s.storageFactory.ExternalAccountBindingDAO()
+	if err != nil {
+		return nil, fmt.Errorf("external account bindings: %w", err)
+	}
+	auth, err := NewEndorseEABValidator(eabDAO, true, s.endorseDeviceIDMetaKey).ValidateEndorseAuthorization(ctx, account, identifier)
+	if err != nil {
+		return nil, err
+	}
+	return auth.Binding, nil
+}
+
 // checkEndorseEvidence applies go-xkms#2819 to an endorse-01 answer. With no
 // evidence it refuses only when the tenant requires evidence; otherwise
 // endorse-01 is unchanged. Evidence, when present, spends the challenge
@@ -149,6 +165,15 @@ func (s *RestService) checkEndorseEvidence(
 	}
 	if subtle.ConstantTimeCompare([]byte(answer.Key), []byte(identifier)) != 1 {
 		return nil, evidenceRefused("the evidence vouches for another key", nil)
+	}
+	if binding == nil {
+		// EAB was waived (Params.EndorseEABOptional), so the handler
+		// resolved no binding. Evidence is still matched against a factory
+		// record: the account's own, validated as if EAB were required.
+		binding, err = s.endorseEvidenceBinding(ctx, account, identifier)
+		if err != nil {
+			return nil, evidenceRefused("no factory record is bound to this account", err)
+		}
 	}
 	if binding == nil || binding.DeviceInfo == nil || binding.DeviceInfo.HardwareID == "" || binding.DeviceInfo.EKPublicKeyHash == "" {
 		return nil, evidenceRefused("no factory record names this device", nil)
