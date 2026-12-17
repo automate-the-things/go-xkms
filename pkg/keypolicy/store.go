@@ -132,6 +132,9 @@ func (s *Store) Put(ctx context.Context, tenant string, rec *Record) error {
 	if err != nil {
 		return err
 	}
+	if err := validRelease(rec); err != nil {
+		return err
+	}
 	if err := s.records.Save(ctx, &Entity{Name: name, Record: *rec}); err != nil {
 		return &StoreError{Op: "put", Key: name, Err: err}
 	}
@@ -149,6 +152,9 @@ func (s *Store) CompareAndPut(ctx context.Context, tenant string, expected, next
 	}
 	name, err := recordName(tenant, next.Backend, next.KeyID)
 	if err != nil {
+		return false, err
+	}
+	if err := validRelease(next); err != nil {
 		return false, err
 	}
 	if expected == nil {
@@ -174,6 +180,16 @@ func (s *Store) CompareAndPut(ctx context.Context, tenant string, expected, next
 		return false, &StoreError{Op: "put", Key: name, Err: err}
 	}
 	return swapped, nil
+}
+
+// validRelease refuses a record whose release condition does not
+// validate, so every write path stores only a condition the releaser can
+// judge. A record without a release condition is not checked.
+func validRelease(rec *Record) error {
+	if rec.Policy == nil || rec.Policy.Release == nil {
+		return nil
+	}
+	return rec.Policy.Release.Validate()
 }
 
 // Delete removes the record of keyID in backend for tenant. An absent record
