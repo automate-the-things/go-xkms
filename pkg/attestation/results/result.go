@@ -161,11 +161,26 @@ func layerResults(ar *appraisal.AttestationResult) []Result {
 	if checks := layerChecks(ar, LayerBoot); len(checks) > 0 {
 		// The firmware stages rest on the boot layer's evidence, so they
 		// have a result of their own only when the appraisal made them:
-		// an appraisal without stage claims keeps its two results.
+		// an appraisal without stage claims keeps its two results. Their
+		// basis is the quote, the event log and the baseline: a container
+		// launch log judges what ran after the firmware, so its failure
+		// stays in the boot result.
 		if len(ar.FirmwareStages) > 0 {
-			out = append(out, measuredResult(ar, LayerFirmware, class, checks, ar.FirmwareStages))
+			out = append(out, measuredResult(ar, LayerFirmware, class, firmwareChecks(checks), ar.FirmwareStages))
 		}
 		out = append(out, measuredResult(ar, LayerBoot, class, checks, ar.BootStages))
+	}
+	return out
+}
+
+// firmwareChecks is the basis of the firmware result: the boot layer's
+// checks without the launch-log check, which judges runtime launches.
+func firmwareChecks(checks []appraisal.AppraisalCheck) []appraisal.AppraisalCheck {
+	var out []appraisal.AppraisalCheck
+	for _, c := range checks {
+		if c.Name != appraisal.AppraisalCheckLaunchLog {
+			out = append(out, c)
+		}
 	}
 	return out
 }
