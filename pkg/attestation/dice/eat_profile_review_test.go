@@ -289,9 +289,9 @@ func TestEATProfileReview_AppraiseLayersConsumesEachReferenceName(t *testing.T) 
 
 func TestEATProfileReview_UeidLength(t *testing.T) {
 	for name, ueid := range map[string][]byte{
-		"one byte":    {0x01},
-		"six bytes":   bytes.Repeat([]byte{0x01}, 6),
-		"34 bytes":    bytes.Repeat([]byte{0x01}, 34),
+		"one byte":  {0x01},
+		"six bytes": bytes.Repeat([]byte{0x01}, 6),
+		"34 bytes":  bytes.Repeat([]byte{0x01}, 34),
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := VerifyClaimsSetTrustedFirmware(tfwProfileClaims(t, ClaimUeid, coreCBOR(t, ueid)), nil)
