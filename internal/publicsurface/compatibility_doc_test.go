@@ -98,6 +98,33 @@ func TestCompatibilityDoc_RESTRoutePrefixes(t *testing.T) {
 	requireDocSays(t, doc, names...)
 }
 
+// TestCompatibilityDoc_GoAPIGuard holds the Go API entry to what
+// scripts/release-alpha.sh enforces: a patch-only refusal of added exported
+// names. While the script checks neither removals nor other bump levels, the
+// inventory states the check and the breaking-change gap; when the script
+// gains that guard this test fails, so the entry is rewritten with it.
+func TestCompatibilityDoc_GoAPIGuard(t *testing.T) {
+	doc := readCompatibilityDoc(t)
+	b, err := os.ReadFile("../../scripts/release-alpha.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := string(b)
+	for _, want := range []string{`[ "$LEVEL" = patch ]`, `scripts/exportsurface`, `grep '^+ '`} {
+		if !strings.Contains(script, want) {
+			t.Errorf("release-alpha.sh no longer has %q: rewrite the Go API guard section of %s", want, compatibilityDoc)
+		}
+	}
+	if strings.Contains(script, `'^- '`) {
+		t.Errorf("release-alpha.sh now checks removed exported names: rewrite the Go API guard section of %s", compatibilityDoc)
+	}
+	requireDocSays(t, doc,
+		"patch-growth check",
+		"a **removed** exported name (`-` lines) passes the gate",
+		"`exportsurface` records names only",
+		"**Gap:** there is no Go API breaking-change guard yet")
+}
+
 // TestCompatibilityDoc_ACMEAdminAPIVersion holds the ACME admin entry to the
 // API version admin-api.yaml declares.
 func TestCompatibilityDoc_ACMEAdminAPIVersion(t *testing.T) {

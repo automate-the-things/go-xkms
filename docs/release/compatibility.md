@@ -24,10 +24,30 @@ Platform version: `0.67.0-alpha` (`VERSION`).
 
 | Surface | Version | Defined in | Guard |
 |---|---|---|---|
-| `sdk/go` exported API (module `github.com/jeremyhahn/go-xkms/sdk/go`) | `0.67.0-alpha` (lockstep with the root module) | `sdk/go/go.mod`, `sdk/go/` | exported-API diff `scripts/exportsurface` (run at release) |
-| Root module `github.com/jeremyhahn/go-xkms` exported API (`pkg/`) | `0.67.0-alpha` | `go.mod`, `pkg/` | exported-API diff `scripts/exportsurface` (run at release) |
+| `sdk/go` exported API (module `github.com/jeremyhahn/go-xkms/sdk/go`) | `0.67.0-alpha` (lockstep with the root module) | `sdk/go/go.mod`, `sdk/go/` | patch-growth check only (see [Go API guard](#go-api-guard)) |
+| Root module `github.com/jeremyhahn/go-xkms` exported API (`pkg/`) | `0.67.0-alpha` | `go.mod`, `pkg/` | patch-growth check only (see [Go API guard](#go-api-guard)) |
 
 These are the only two Go modules (`go.mod`, `sdk/go/go.mod`).
+
+#### Go API guard
+
+What `scripts/release-alpha.sh` enforces today is a **patch-growth check**:
+when the release is a patch bump and the current tag exists, it builds
+`scripts/exportsurface`, lists the exported names of both modules at that
+tag and at the release tree, and refuses the release if any name was
+**added** (`+` lines). Nothing else is checked:
+
+- a **removed** exported name (`-` lines) passes the gate;
+- a minor or major bump, or a release with no baseline tag, skips the
+  comparison entirely;
+- `exportsurface` records names only (`<module>:<pkg>.<name>`), not
+  signatures, so a changed function signature, struct field or method set
+  passes.
+
+**Gap:** there is no Go API breaking-change guard yet. The row's
+"no removal and no incompatible change within a major version" needs a
+check that refuses removals on every non-major bump and compares
+signatures, not names.
 
 ### Wire APIs
 
