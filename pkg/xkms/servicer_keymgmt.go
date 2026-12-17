@@ -1133,14 +1133,11 @@ func (s *XKMSService) rotateIfDue(ctx context.Context, tenant, backendName, keyI
 	})
 	// Not due under the claim, a rotation elsewhere holding the claim or
 	// recording first, or a key disabled since it was judged: another node
-	// or a person has acted, which is not a failure of this one.
-	var conflict *keyversion.VersionConflictError
-	var unavailable *keypolicy.KeyUnavailableError
-	if errors.Is(err, errRotationNotDue) || errors.As(err, &conflict) || errors.As(err, &unavailable) {
-		return false, nil
-	}
+	// or a person has acted, which is not a failure of this one. rotateKey
+	// joins such a refusal with any failure to release the claim or remove
+	// an unrecorded key, which is still reported.
 	if err != nil {
-		return false, err
+		return false, withoutRotationSkips(err)
 	}
 	if _, ok := certified[keyID]; ok {
 		slog.Default().Warn("scheduled key rotation: the key's certificate must be issued again",
@@ -1148,6 +1145,42 @@ func (s *XKMSService) rotateIfDue(ctx context.Context, tenant, backendName, keyI
 			slog.String("key_id", keyID), slog.Uint64("version", uint64(rotated.version)))
 	}
 	return true, nil
+}
+
+// withoutRotationSkips returns err without the members that only report a
+// scheduled rotation skipped because another node or a person acted
+// (rotationSkip), or nil when nothing else is left. errors.Is and errors.As
+// match any member of a joined error, so err is taken apart rather than
+// judged whole: a skip joined with a failed claim release or key removal
+// keeps the failure.
+func withoutRotationSkips(err error) error {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		var rest []error
+		for _, member := range joined.Unwrap() {
+			if member = withoutRotationSkips(member); member != nil {
+				rest = append(rest, member)
+			}
+		}
+		return errors.Join(rest...)
+	}
+	if err == nil || rotationSkip(err) {
+		return nil
+	}
+	return err
+}
+
+// rotationSkip reports whether err, an error that joins no others along its
+// chain, is a skip: the key not due under its claim, a rotation elsewhere
+// holding the claim or recording first, or the key no longer enabled.
+func rotationSkip(err error) bool {
+	for e := err; e != nil; e = errors.Unwrap(e) {
+		if _, ok := e.(interface{ Unwrap() []error }); ok {
+			return false
+		}
+	}
+	var conflict *keyversion.VersionConflictError
+	var unavailable *keypolicy.KeyUnavailableError
+	return errors.Is(err, errRotationNotDue) || errors.As(err, &conflict) || errors.As(err, &unavailable)
 }
 
 // keyMetadataOf returns the metadata of k with its record rec.

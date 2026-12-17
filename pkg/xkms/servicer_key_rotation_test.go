@@ -21,6 +21,7 @@ import (
 	"context"
 	"crypto"
 	"errors"
+	"fmt"
 	"math"
 	"strings"
 	"testing"
@@ -280,6 +281,36 @@ func TestRotateDueKeys_BookkeepingFailureDoesNotRotateAgain(t *testing.T) {
 	}
 	assert.Equal(t, []uint32{1, 2}, versionsOf(t, svc, "aead"))
 	assert.Greater(t, rotationOf(t, svc, "aead").NextRotation, now.Unix(), "the schedule moved on")
+}
+
+// A skip alone is no failure, but a skip rotateKey joins with a failure to
+// release the claim, or a version conflict joined with a failure to remove
+// the unrecorded key, keeps the failure: only the benign member is dropped
+// (#3266).
+func TestWithoutRotationSkips_KeepsOperationalFailures(t *testing.T) {
+	conflict := &keyversion.VersionConflictError{KeyID: "k", Backend: "software"}
+	unavailable := &keypolicy.KeyUnavailableError{KeyID: "k", Status: keypolicy.StatusDisabled}
+	release := errors.New("release claim: store offline")
+	removal := &ErrKeyOperation{Operation: "remove unrecorded rotation", KeyID: "k--v2", Err: errors.New("backend offline")}
+
+	for _, skip := range []error{errRotationNotDue, conflict, unavailable, fmt.Errorf("claim: %w", conflict)} {
+		assert.NoError(t, withoutRotationSkips(skip), "%v", skip)
+		assert.NoError(t, withoutRotationSkips(errors.Join(skip, nil)), "%v", skip)
+	}
+	assert.NoError(t, withoutRotationSkips(nil))
+
+	err := withoutRotationSkips(errors.Join(errRotationNotDue, release))
+	require.ErrorIs(t, err, release, "a claim left held is reported")
+	assert.NotErrorIs(t, err, errRotationNotDue)
+
+	err = withoutRotationSkips(errors.Join(errors.Join(conflict, removal), release))
+	var op *ErrKeyOperation
+	require.ErrorAs(t, err, &op, "a failed removal is reported")
+	require.ErrorIs(t, err, release)
+	assert.NotErrorIs(t, err, keyversion.ErrVersionConflict)
+
+	other := errors.New("generate failed")
+	assert.Equal(t, other, withoutRotationSkips(other))
 }
 
 // RotateAllDueKeys rotates the due keys of every tenant, and RunKeyRotation
