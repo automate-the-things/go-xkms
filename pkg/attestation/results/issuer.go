@@ -272,11 +272,19 @@ func VerifyWithKeys(token string, keys []crypto.PublicKey, sig cryptoagility.Nam
 	if err != nil {
 		return nil, err
 	}
-	present, err := hasProtectedKeyID(token)
-	if err != nil {
-		return nil, err
-	}
-	if !present {
+	kid := obj.Signatures[0].Protected.KeyID
+	if kid == "" {
+		// The parsed header does not tell an absent kid from an empty one:
+		// read the protected header only for a token without a kid value.
+		present, err := hasProtectedKeyID(token)
+		if err != nil {
+			return nil, err
+		}
+		if present {
+			// No SPKI key id is empty: a present, empty kid names no key
+			// and never falls back to trying every trusted key.
+			return nil, fmt.Errorf("%w: empty %q header", ErrInvalidResult, headerKeyID)
+		}
 		lastErr := fmt.Errorf("%w: %w", ErrInvalidResult, ErrUnknownKey)
 		for _, pub := range keys {
 			r, err := verifyResult(obj, pub, now)
@@ -286,12 +294,6 @@ func VerifyWithKeys(token string, keys []crypto.PublicKey, sig cryptoagility.Nam
 			lastErr = err
 		}
 		return nil, lastErr
-	}
-	kid := obj.Signatures[0].Protected.KeyID
-	if kid == "" {
-		// No SPKI key id is empty: a present, empty kid names no key and
-		// never falls back to trying every trusted key.
-		return nil, fmt.Errorf("%w: empty %q header", ErrInvalidResult, headerKeyID)
 	}
 	var keyErr error
 	for _, pub := range keys {
