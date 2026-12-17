@@ -36,6 +36,7 @@ import (
 	externaljwtv1 "k8s.io/externaljwt/apis/v1"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/encoding/jwt"
 	"github.com/jeremyhahn/go-xkms/pkg/signing"
 )
@@ -92,6 +93,14 @@ type Config struct {
 	// MaxTokenLifetime is the longest token lifetime the API server may
 	// request: whole seconds, at least MinTokenLifetime.
 	MaxTokenLifetime time.Duration
+
+	// OperatorPolicy and TenantPolicy are the cryptographic agility
+	// policies (docs/SPEC.md, contract §4) of the operator and of the key's
+	// tenant. Before every signature the current version's algorithm must
+	// be in their allowed set for cryptoagility.UseServiceAccountToken; a
+	// nil policy limits nothing.
+	OperatorPolicy *cryptoagility.Policy
+	TenantPolicy   *cryptoagility.Policy
 }
 
 // Service implements the ExternalJWTSigner gRPC service.
@@ -102,6 +111,8 @@ type Service struct {
 	backend  string // resolved once by New; every listing and Sign names it
 	keyID    string
 	lifetime time.Duration
+	operator *cryptoagility.Policy
+	tenant   *cryptoagility.Policy
 }
 
 var _ externaljwtv1.ExternalJWTSignerServer = (*Service)(nil)
@@ -123,6 +134,12 @@ func New(ctx context.Context, cfg *Config) (*Service, error) {
 		return nil, fmt.Errorf("%w: %v, want whole seconds, at least %v",
 			ErrMaxTokenLifetime, cfg.MaxTokenLifetime, MinTokenLifetime)
 	}
+	if err := cfg.OperatorPolicy.Validate(); err != nil {
+		return nil, fmt.Errorf("operator policy: %w", err)
+	}
+	if err := cfg.TenantPolicy.Validate(); err != nil {
+		return nil, fmt.Errorf("tenant policy: %w", err)
+	}
 	backend := cfg.Backend
 	if backend == "" {
 		listed, err := cfg.Client.ListKeyVersions(ctx, &transport.ListKeyVersionsRequest{KeyID: cfg.KeyID})
@@ -138,6 +155,8 @@ func New(ctx context.Context, cfg *Config) (*Service, error) {
 		backend:  backend,
 		keyID:    cfg.KeyID,
 		lifetime: cfg.MaxTokenLifetime,
+		operator: cfg.OperatorPolicy,
+		tenant:   cfg.TenantPolicy,
 	}
 	set, err := s.keySet(ctx)
 	if err != nil {
@@ -210,6 +229,9 @@ func (s *Service) signOnce(ctx context.Context, claims string) (*externaljwtv1.S
 		return nil, false, &Error{Code: codes.FailedPrecondition,
 			Err: fmt.Errorf("%w: %s signs with %s", ErrAlgorithmUnsupported, key.KeyID, key.Algorithm)}
 	}
+	if err := s.allowed(key); err != nil {
+		return nil, false, err
+	}
 	encoded, err := json.Marshal(header{Alg: key.Algorithm, Kid: key.KeyID, Typ: "JWT"})
 	if err != nil {
 		return nil, false, withCode(codes.Internal, err)
@@ -264,6 +286,24 @@ func (s *Service) FetchKeys(ctx context.Context, _ *externaljwtv1.FetchKeysReque
 // Metadata announces the maximum token lifetime.
 func (s *Service) Metadata(context.Context, *externaljwtv1.MetadataRequest) (*externaljwtv1.MetadataResponse, error) {
 	return &externaljwtv1.MetadataResponse{MaxTokenExpirationSeconds: int64(s.lifetime / time.Second)}, nil
+}
+
+// allowed checks the version's algorithm against the operator and tenant
+// policies for service-account tokens before anything is signed: a name
+// the policies retire or leave out signs nothing.
+func (s *Service) allowed(key signing.PublishedKey) error {
+	name, err := cryptoagility.FromRegistry(cryptoagility.RegistryJOSE, cryptoagility.KindSignature, key.Algorithm)
+	if err != nil {
+		return &Error{Code: codes.FailedPrecondition, Err: fmt.Errorf("%w: %s signs with %s: %v", ErrAlgorithmUnsupported, key.KeyID, key.Algorithm, err)}
+	}
+	set, err := cryptoagility.Allowed(cryptoagility.UseServiceAccountToken, cryptoagility.NewSet(name), s.operator, s.tenant, nil)
+	if err != nil {
+		return withCode(codes.Internal, err)
+	}
+	if !set.Contains(name) {
+		return &Error{Code: codes.FailedPrecondition, Err: fmt.Errorf("%w: %s signs with %s", ErrAlgorithmNotAllowed, key.KeyID, name)}
+	}
+	return nil
 }
 
 // keySet reads the enabled versions of the key in the backend New resolved.

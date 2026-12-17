@@ -45,6 +45,11 @@ var (
 	// algorithm the API server does not accept for service-account tokens.
 	ErrAlgorithmUnsupported = errors.New("tokensigner: key algorithm is not accepted by the API server")
 
+	// ErrAlgorithmNotAllowed is returned by Sign when the operator or tenant
+	// cryptographic agility policy does not allow the current version's
+	// algorithm for service-account tokens.
+	ErrAlgorithmNotAllowed = errors.New("tokensigner: the algorithm policy does not allow the key's algorithm for service-account tokens")
+
 	// ErrNoCurrentVersion is returned when the key's current version is not
 	// enabled, so no version may sign.
 	ErrNoCurrentVersion = errors.New("tokensigner: the key has no enabled current version")
