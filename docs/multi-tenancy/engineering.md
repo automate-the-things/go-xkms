@@ -250,6 +250,16 @@ Tenant barrier strategies are the same set as the system barrier —
 `azurekv`, `vault` — see
 [`../sealing-and-barrier/engineering.md`](../sealing-and-barrier/engineering.md).
 
+A session refresh re-checks the token's user in the token's own tenant, on
+the context a user binder derives for that tenant; with no binder the refresh
+is refused. A REST host sets it with `rest.HostConfig.UserCallContext` (or
+`ServiceCallContext`, bound to the token's tenant); a module host with
+`apimodule.WithUserCallContext`, which the SDK exposes as
+`WithServiceModuleUserCallContext`. Refresh of a non-system tenant's token
+first admits the tenant: xkmsd with an embedded node reads its tenant service,
+xkmsd against a remote go-qrdb reads the remote tenant directory, and only an
+active tenant is admitted.
+
 ## Persistence
 
 Tenant records, entitlements and quotas persist through go-qrdb. Per-tenant
