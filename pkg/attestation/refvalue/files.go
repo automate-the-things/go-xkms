@@ -1,0 +1,225 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package refvalue
+
+import (
+	"bytes"
+	"crypto"
+	"errors"
+	"strconv"
+	"strings"
+
+	"github.com/fxamacker/cbor/v2"
+
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
+)
+
+// File entries. A measurement whose key is a text string (the CoRIM
+// measured-element-type tstr) names a file by its absolute path, and its
+// digests are the file's expected SHA-256, SHA-384 or SHA-512 digests: the
+// files an operating system's integrity measurement list (IMA) may list,
+// signed in the same CoRIM as the registers. A path key is never a register:
+// PCRDigests and ComponentDigests read uint keys only.
+//
+// The Veraison decoder reads only tagged and uint measurement keys, so a
+// CoMID's text keys are taken out of its encoding before that decoder sees
+// it and set again on the decoded measurements (pathKeys).
+
+// KeyKindPath is the kind of a measurement key that names a file by path.
+const KeyKindPath = "path"
+
+// ErrFileEntry reports a file entry that is not usable: a path that is not
+// absolute or is listed twice, or no SHA-256, SHA-384 or SHA-512 digest (or
+// two different digests of one algorithm).
+var ErrFileEntry = errors.New("refvalue: file entry is not usable")
+
+// File is the expected content of one file.
+type File struct {
+	// Path is the file's absolute path, exactly as signed.
+	Path    string
+	digests map[crypto.Hash][]byte
+}
+
+// Digest returns the file's expected digest under hash, or false when the
+// document states none.
+func (f File) Digest(hash crypto.Hash) ([]byte, bool) {
+	d, ok := f.digests[hash]
+	return bytes.Clone(d), ok
+}
+
+// Files returns the manifest's file entries by path. Paths are compared
+// exactly. A path listed twice, in one reference value or in two, is
+// refused, as is an entry without a SHA-256, SHA-384 or SHA-512 digest.
+func (m *Manifest) Files() (map[string]File, error) {
+	out := make(map[string]File)
+	for _, rv := range m.ReferenceValues {
+		for _, meas := range rv.Measurements {
+			if meas.Key.Kind != KeyKindPath {
+				continue
+			}
+			f, err := fileEntry(meas)
+			if err != nil {
+				return nil, err
+			}
+			if _, dup := out[f.Path]; dup {
+				return nil, &errs.Detail{Err: ErrFileEntry, Detail: strconv.Quote(f.Path) + " is listed twice"}
+			}
+			out[f.Path] = f
+		}
+	}
+	return out, nil
+}
+
+// fileEntry converts one path-keyed measurement.
+func fileEntry(meas Measurement) (File, error) {
+	path := meas.Key.String
+	if !strings.HasPrefix(path, "/") {
+		return File{}, &errs.Detail{Err: ErrFileEntry, Detail: strconv.Quote(path) + " is not an absolute path"}
+	}
+	f := File{Path: path, digests: make(map[crypto.Hash][]byte)}
+	for _, d := range meas.Digests {
+		h, ok := d.Hash()
+		if !ok {
+			continue
+		}
+		if len(d.Value) != h.Size() {
+			return File{}, &errs.Detail{Err: ErrDigestLength, Detail: "file " + strconv.Quote(path)}
+		}
+		if prev, seen := f.digests[h]; seen && !bytes.Equal(prev, d.Value) {
+			return File{}, &errs.Detail{Err: ErrFileEntry, Detail: strconv.Quote(path) + " has two " + h.String() + " digests"}
+		}
+		f.digests[h] = bytes.Clone(d.Value)
+	}
+	if len(f.digests) == 0 {
+		return File{}, &errs.Detail{Err: ErrFileEntry, Detail: strconv.Quote(path) + " has no SHA-256, SHA-384 or SHA-512 digest"}
+	}
+	return f, nil
+}
+
+// CoMID map keys (draft-ietf-rats-corim) the path keys are found under.
+const (
+	comidKeyTriples         = 4
+	triplesKeyReferenceVals = 0
+	measurementKeyMkey      = 0
+	cborMajorText           = 3
+)
+
+// pathKeyMode decodes the parts of a CoMID that can carry path keys, with
+// the bounds of wellformedMode and duplicate map keys refused.
+var pathKeyMode = func() cbor.DecMode {
+	dm, err := cbor.DecOptions{
+		MaxArrayElements: maxCBORItems,
+		MaxMapPairs:      maxCBORItems,
+		MaxNestedLevels:  32,
+		DupMapKey:        cbor.DupMapKeyEnforcedAPF,
+	}.DecMode()
+	if err != nil {
+		panic(err)
+	}
+	return dm
+}()
+
+// pathKeys takes the text measurement keys out of a CoMID's reference-value
+// triples. It returns the CoMID without them and, per triple, the path of
+// each measurement ("" for one without a path key). A CoMID with no path key
+// is returned unchanged with nil paths; one whose shape it cannot follow is
+// too, and the Veraison decoder judges it.
+func pathKeys(body []byte) ([]byte, [][]string, error) {
+	var top map[int64]cbor.RawMessage
+	if pathKeyMode.Unmarshal(body, &top) != nil {
+		return body, nil, nil
+	}
+	var triples map[int64]cbor.RawMessage
+	if pathKeyMode.Unmarshal(top[comidKeyTriples], &triples) != nil {
+		return body, nil, nil
+	}
+	var rts []cbor.RawMessage
+	if pathKeyMode.Unmarshal(triples[triplesKeyReferenceVals], &rts) != nil {
+		return body, nil, nil
+	}
+
+	paths := make([][]string, len(rts))
+	found := false
+	for i, rt := range rts {
+		var triple []cbor.RawMessage
+		if pathKeyMode.Unmarshal(rt, &triple) != nil || len(triple) != 2 {
+			return body, nil, nil
+		}
+		var measurements []map[int64]cbor.RawMessage
+		if pathKeyMode.Unmarshal(triple[1], &measurements) != nil {
+			return body, nil, nil
+		}
+		paths[i] = make([]string, len(measurements))
+		changed := false
+		for j, meas := range measurements {
+			key, ok := meas[measurementKeyMkey]
+			if !ok || len(key) == 0 || key[0]>>5 != cborMajorText {
+				continue
+			}
+			var path string
+			if err := pathKeyMode.Unmarshal(key, &path); err != nil {
+				return nil, nil, &errs.Joined{Lead: ErrMalformed, Cause: err}
+			}
+			if path == "" {
+				return nil, nil, &errs.Detail{Err: ErrFileEntry, Detail: "empty path key"}
+			}
+			delete(meas, measurementKeyMkey)
+			paths[i][j] = path
+			changed = true
+		}
+		if !changed {
+			continue
+		}
+		found = true
+		enc, err := cbor.Marshal(measurements)
+		if err != nil {
+			return nil, nil, &errs.Joined{Lead: ErrMalformed, Cause: err}
+		}
+		triple[1] = enc
+		if rts[i], err = cbor.Marshal(triple); err != nil {
+			return nil, nil, &errs.Joined{Lead: ErrMalformed, Cause: err}
+		}
+	}
+	if !found {
+		return body, nil, nil
+	}
+
+	var err error
+	if triples[triplesKeyReferenceVals], err = cbor.Marshal(rts); err != nil {
+		return nil, nil, &errs.Joined{Lead: ErrMalformed, Cause: err}
+	}
+	if top[comidKeyTriples], err = cbor.Marshal(triples); err != nil {
+		return nil, nil, &errs.Joined{Lead: ErrMalformed, Cause: err}
+	}
+	out, err := cbor.Marshal(top)
+	if err != nil {
+		return nil, nil, &errs.Joined{Lead: ErrMalformed, Cause: err}
+	}
+	return out, paths, nil
+}
+
+// setPathKeys sets the path keys pathKeys took out on the decoded reference
+// values of one CoMID.
+func setPathKeys(rvs []ReferenceValue, paths [][]string) {
+	for i := range rvs {
+		if i >= len(paths) {
+			return
+		}
+		for j := range rvs[i].Measurements {
+			if j < len(paths[i]) && paths[i][j] != "" {
+				rvs[i].Measurements[j].Key = MeasurementKey{Kind: KeyKindPath, String: paths[i][j]}
+			}
+		}
+	}
+}
