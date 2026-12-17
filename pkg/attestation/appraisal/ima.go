@@ -125,7 +125,9 @@ type IMAMeasurements struct {
 	// Forged names files whose digest differs from the signed one, Unknown
 	// files the signed reference values do not list, Uncompared files whose
 	// digest algorithm they state no digest in. Each names at most 32
-	// paths; Omitted counts the paths left out.
+	// paths; Omitted counts the paths left out. Every path an appraisal
+	// names is in its imaPath form: each '%' and each byte that is not
+	// valid UTF-8 written %XX, which url.PathUnescape reverses.
 	Forged     []string `json:"forged,omitempty"`
 	Unknown    []string `json:"unknown,omitempty"`
 	Uncompared []string `json:"uncompared,omitempty"`
@@ -431,6 +433,7 @@ func (c *imaCounts) file(e *evidence.IMAEntry, files map[string]refvalue.File, f
 
 // name adds path to list, or counts it as omitted when list is full.
 func (c *imaCounts) name(list *[]string, path string) {
+	path = imaPath(path)
 	if len(*list) < maxIMANamedPaths && c.named+len(path) <= maxIMANamedBytes {
 		c.named += len(path)
 		*list = append(*list, path)
