@@ -569,6 +569,10 @@ func TestVTPMEK_CompleteRefusesNoSecretExpiryAndAnotherTenant(t *testing.T) {
 	if _, err := f.issuer.Complete(ctx, ch.ChallengeID, f.activated(), "tenant-b"); !errors.Is(err, ErrTCGEnrollmentNotFound) {
 		t.Errorf("Complete by another tenant = %v, want ErrTCGEnrollmentNotFound", err)
 	}
+	// Another tenant's attempt does not spend the owner's challenge.
+	if cert, err := f.issuer.Complete(ctx, ch.ChallengeID, f.activated(), vtpmTestTenant); err != nil || cert == nil {
+		t.Errorf("Complete by the owner after another tenant's attempt = %v, %v; want a certificate", cert, err)
+	}
 
 	f = newVTPMFixture(t, generateTestECDSAKey(t).Public())
 	f.issuer.cfg.MaxResultAge = time.Hour

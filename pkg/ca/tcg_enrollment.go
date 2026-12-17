@@ -279,3 +279,18 @@ func (s *pendingEnrollmentStore) take(id string) *pendingEnrollment {
 	delete(s.pending, id)
 	return p
 }
+
+
+// takeForTenant removes and returns the pending enrollment id only when it
+// belongs to tenantID. Another tenant's attempt gets nil and leaves the
+// entry for its owner.
+func (s *pendingEnrollmentStore) takeForTenant(id, tenantID string) *pendingEnrollment {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p := s.pending[id]
+	if p == nil || p.tenantID != tenantID {
+		return nil
+	}
+	delete(s.pending, id)
+	return p
+}
