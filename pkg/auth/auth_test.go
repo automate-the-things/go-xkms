@@ -133,6 +133,17 @@ func TestIsCrossTenant_ScopedTenant(t *testing.T) {
 		"a tenant-scoped identity is bound to its own tenant only")
 }
 
+// TestIsPlatformScoped_NilIdentityIsNot is #2664: the strict predicate the
+// service-layer tenant binding uses never grants platform scope to a missing
+// identity; it grants it only to an identity in the reserved system tenant.
+func TestIsPlatformScoped_NilIdentityIsNot(t *testing.T) {
+	assert.False(t, IsPlatformScoped(nil), "a missing identity is a wiring bug, never platform scope")
+	assert.True(t, IsPlatformScoped(&Identity{Subject: "so", TenantID: qrdbsdk.SystemTenantID}))
+	assert.True(t, IsPlatformScoped(&Identity{Subject: "bootstrap"}),
+		"an empty TenantID names the system tenant")
+	assert.False(t, IsPlatformScoped(&Identity{Subject: "u", TenantID: "tenant-abc"}))
+}
+
 // TestOwnTenant_ResolvesTheIdentityTenant proves an empty or matching request
 // resolves to the identity's tenant, and that a context without an identity is
 // the system tenant.
