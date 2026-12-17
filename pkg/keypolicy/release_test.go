@@ -160,6 +160,18 @@ func TestReleaseCondition_UnknownNamesRefused(t *testing.T) {
 	}
 }
 
+func TestReleaseCondition_RepeatedBoundaryRefused(t *testing.T) {
+	for _, b := range []string{claims.BoundaryHypervisor, claims.BoundaryInGuestSVSM, "paravisor:openhcl"} {
+		c := validCondition()
+		c.MinRootClass = claims.RootVirtual
+		c.VTPMBoundaries = []string{b, claims.BoundaryInGuestSoftware, b}
+		requireInvalidCondition(t, c)
+
+		c.VTPMBoundaries = []string{b, claims.BoundaryInGuestSoftware}
+		require.NoError(t, c.Validate())
+	}
+}
+
 // A condition stored before the root class fields existed still reads,
 // validates and means platform-rooted or better; written back, it carries
 // no new field.

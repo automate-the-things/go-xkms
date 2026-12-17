@@ -79,8 +79,8 @@ func (c *ReleaseCondition) EffectiveMinRootClass() claims.RootClass {
 // could not admit any evidence safely: it is nil, names no platform class or
 // reference values, has a non-positive maximum age, or carries an unnamed,
 // empty or repeated launch measurement, names an unknown root class or vTPM
-// boundary, accepts a virtual result without a boundary, or names a boundary
-// without accepting a virtual result.
+// boundary or repeats one, accepts a virtual result without a boundary, or
+// names a boundary without accepting a virtual result.
 func (c *ReleaseCondition) Validate() error {
 	if c == nil {
 		return &InvalidReleaseConditionError{Reason: "no release condition"}
@@ -127,10 +127,15 @@ func (c *ReleaseCondition) validRootClass() string {
 	if !virtual && len(c.VTPMBoundaries) > 0 {
 		return "vTPM boundaries named but a virtual root class is not accepted"
 	}
+	seen := make(map[string]struct{}, len(c.VTPMBoundaries))
 	for _, b := range c.VTPMBoundaries {
 		if !claims.ValidVTPMBoundary(b) {
 			return fmt.Sprintf("unknown vTPM boundary %q", b)
 		}
+		if _, dup := seen[b]; dup {
+			return fmt.Sprintf("vTPM boundary %q is repeated", b)
+		}
+		seen[b] = struct{}{}
 	}
 	return ""
 }
