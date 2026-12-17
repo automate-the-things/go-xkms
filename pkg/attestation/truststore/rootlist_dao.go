@@ -85,8 +85,11 @@ func (s *DAOStore) rootList(ctx context.Context, purpose CertPurpose) (*TrustRoo
 // list must be signed by the authority's key (ErrRootListUnsigned,
 // ErrRootListAuthority) and carry a sequence above the list held for the
 // purpose (ErrRootListStale). The replacement is one compare-and-swap of
-// the purpose's list record: a concurrent apply that wrote first wins and
-// this one re-reads and is judged against it.
+// the purpose's list record, made under the store's write guard
+// (lockWrites): no import, seed, removal or reclassification commits
+// between the read of the purpose's records a first list withdraws and the
+// list's commit, and a concurrent apply is judged against the list it
+// wrote.
 func (s *DAOStore) ApplyRootList(ctx context.Context, authority RootListAuthority, signed []byte) (RootListPosition, error) {
 	if s.closed.Load() {
 		return RootListPosition{}, ErrStoreClosed
@@ -104,6 +107,11 @@ func (s *DAOStore) ApplyRootList(ctx context.Context, authority RootListAuthorit
 		carried[Fingerprint(cert)] = struct{}{}
 	}
 
+	ctx, unlock, err := s.lockWrites(ctx)
+	if err != nil {
+		return RootListPosition{}, err
+	}
+	defer unlock()
 	for attempt := 0; attempt < maxConfigSeedAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return RootListPosition{}, err
@@ -121,13 +129,17 @@ func (s *DAOStore) ApplyRootList(ctx context.Context, authority RootListAuthorit
 
 		// The roots this list replaces: the held list's, or the purpose's
 		// individually added roots when no list was held before.
-		var previous []*x509.Certificate
+		// A record is named by its stored fingerprint, so a record whose
+		// certificate no longer parses is withdrawn as well.
+		var previous []string
 		var withdrawn []string
 		if current != nil {
-			previous = parseRootPEMs(current.Roots)
+			for _, cert := range parseRootPEMs(current.Roots) {
+				previous = append(previous, Fingerprint(cert))
+			}
 			withdrawn = current.Withdrawn
 		} else {
-			previous, err = s.storedByPurpose(ctx, purpose)
+			previous, err = s.storedFingerprints(ctx, purpose)
 			if err != nil {
 				return RootListPosition{}, err
 			}
@@ -163,13 +175,13 @@ func (s *DAOStore) ApplyRootList(ctx context.Context, authority RootListAuthorit
 // mergeWithdrawn returns the withdrawn fingerprints after a list carrying
 // the carried roots replaces previous: every earlier root no longer
 // carried, sorted, without duplicates.
-func mergeWithdrawn(withdrawn []string, previous []*x509.Certificate, carried map[string]struct{}) []string {
+func mergeWithdrawn(withdrawn, previous []string, carried map[string]struct{}) []string {
 	set := make(map[string]struct{}, len(withdrawn)+len(previous))
 	for _, fp := range withdrawn {
 		set[fp] = struct{}{}
 	}
-	for _, cert := range previous {
-		set[Fingerprint(cert)] = struct{}{}
+	for _, fp := range previous {
+		set[fp] = struct{}{}
 	}
 	out := make([]string, 0, len(set))
 	for fp := range set {
@@ -182,6 +194,24 @@ func mergeWithdrawn(withdrawn []string, previous []*x509.Certificate, carried ma
 		return nil
 	}
 	return out
+}
+
+// storedFingerprints returns the stored fingerprints of the live records of
+// purpose.
+func (s *DAOStore) storedFingerprints(ctx context.Context, purpose CertPurpose) ([]string, error) {
+	var fingerprints []string
+	err := s.dao.ForEachPage(ctx, qrdbsdk.PageQuery{Page: 1, PageSize: 1000}, func(result qrdbsdk.PageResult[*TrustCertEntity]) error {
+		for _, entity := range result.Entities {
+			if !isTombstone(entity) && entity.Purpose == string(purpose) {
+				fingerprints = append(fingerprints, entity.Fingerprint)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, &SentinelCauseError{Sentinel: ErrStorageRead, Cause: fmt.Errorf("%s roots: %w", purpose, err)}
+	}
+	return fingerprints, nil
 }
 
 // parseRootPEMs parses the PEM roots of a list record. Apply stores only

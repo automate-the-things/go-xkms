@@ -122,19 +122,15 @@ type RootListPositioner interface {
 // same read of the list records, so the positions name exactly the lists
 // whose withdrawals the snapshot carries.
 type PlatformRootSnapshot struct {
-	// Quarantined are the fingerprints of the roots held as PurposeSynced.
+	// Quarantined are the fingerprints of the roots held as PurposeSynced
+	// that no current list of another purpose grants.
 	Quarantined []string
-	// Removed are the fingerprints of the roots removed one by one and of
-	// the roots the held lists withdrew.
+	// Removed are the fingerprints of the roots the held lists withdrew
+	// from their own purpose, and of the roots removed one by one that no
+	// current list of another purpose grants.
 	Removed []string
 	// Positions are the positions of the held lists, sorted by purpose.
 	Positions []RootListPosition
-}
-
-// PlatformRootSnapshotter is a trust-root store that reads its quarantined
-// roots, withdrawals and list positions together (PlatformRootSnapshot).
-type PlatformRootSnapshotter interface {
-	PlatformRootSnapshot() (PlatformRootSnapshot, error)
 }
 
 // RootListPAE is the DSSE pre-authentication encoding an authority signs:

@@ -16,12 +16,19 @@ func seedErr(_ *TrustCertEntity, err error) error { return err }
 
 // racingStore returns a second DAOStore over store's records whose first
 // Get runs race right after its read: the other writer wins in between.
-func racingStore(store *DAOStore, race func()) *DAOStore {
+// The second store holds a write guard of its own, so race writes as a
+// writer outside its guard would: these tests cover the record swaps that
+// stand behind the guard.
+func racingStore(t *testing.T, store *DAOStore, race func()) *DAOStore {
+	t.Helper()
+	apart := newTestDAOTrustStore(t)
 	return &DAOStore{
-		dao:       &withdrawAfterGetDAO{GenericDAO: store.dao, withdraw: race},
-		idGen:     store.idGen,
-		lists:     store.lists,
-		listIDGen: store.listIDGen,
+		dao:        &withdrawAfterGetDAO{GenericDAO: store.dao, withdraw: race},
+		idGen:      store.idGen,
+		lists:      store.lists,
+		listIDGen:  store.listIDGen,
+		guard:      apart.guard,
+		guardIDGen: apart.guardIDGen,
 	}
 }
 
@@ -35,7 +42,7 @@ func TestDAOStore_Add_ConcurrentRestoreKeepsQuarantine(t *testing.T) {
 	require.NoError(t, store.Add(ctx, cert, purposeOpts(PurposeIDevIDIssuer)))
 	require.NoError(t, store.Delete(ctx, fp))
 
-	loser := racingStore(store, func() {
+	loser := racingStore(t, store, func() {
 		require.NoError(t, store.Add(ctx, cert, purposeOpts(PurposeIDevIDIssuer)))
 		_, err := store.SetPurpose(ctx, fp, PurposeSynced)
 		require.NoError(t, err)
@@ -58,7 +65,7 @@ func TestDAOStore_Add_ConcurrentCreateKeepsWinner(t *testing.T) {
 	cert := generateTestCert(t, "New CA")
 	fp := Fingerprint(cert)
 
-	loser := racingStore(store, func() {
+	loser := racingStore(t, store, func() {
 		require.NoError(t, store.Add(ctx, cert, purposeOpts(PurposeIDevIDIssuer)))
 		_, err := store.SetPurpose(ctx, fp, PurposeSynced)
 		require.NoError(t, err)
@@ -80,7 +87,7 @@ func TestDAOStore_SetPurpose_ConcurrentDeleteWins(t *testing.T) {
 	fp := Fingerprint(cert)
 	require.NoError(t, store.Add(ctx, cert, purposeOpts(PurposeIDevIDIssuer)))
 
-	stale := racingStore(store, func() {
+	stale := racingStore(t, store, func() {
 		require.NoError(t, store.Delete(ctx, fp))
 	})
 	_, err := stale.SetPurpose(ctx, fp, PurposeSynced)
@@ -160,7 +167,7 @@ func TestDAOStore_SeedConfig_FailureRollsBack(t *testing.T) {
 	second := generateTestCert(t, "Second CA")
 	require.NoError(t, store.Add(ctx, stored, purposeOpts(PurposeIDevIDIssuer)))
 
-	seeder := &DAOStore{dao: &failNthSaveDAO{GenericDAO: store.dao, n: 2}, idGen: store.idGen}
+	seeder := &DAOStore{dao: &failNthSaveDAO{GenericDAO: store.dao, n: 2}, idGen: store.idGen, guard: store.guard, guardIDGen: store.guardIDGen}
 	err := seeder.SeedConfig(ctx, []ConfigRoot{
 		{Cert: stored, Purpose: PurposeIDevIDIssuer},
 		{Cert: first, Purpose: PurposeIDevIDIssuer},

@@ -1197,7 +1197,7 @@ func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, ch
 // The positions must name the lists the withdrawals were taken from: a
 // newer list may restore a root an older one withdrew, so a position read
 // apart from the withdrawals could report a list the verdict was not
-// judged by. A store that reads both together (PlatformRootSnapshotter)
+// judged by. A store that reads both together (platformRootSnapshotter)
 // is read once; any other store has its positions read before and after
 // the withdrawals, and the read is repeated until no list was applied in
 // between.
@@ -1205,7 +1205,7 @@ func (a *Appraiser) withdrawnPlatformRoots() (map[string]struct{}, []truststore.
 	if a.platformRoots == nil {
 		return nil, nil, nil
 	}
-	if snapshotter, ok := a.platformRoots.(truststore.PlatformRootSnapshotter); ok {
+	if snapshotter, ok := a.platformRoots.(platformRootSnapshotter); ok {
 		snap, err := snapshotter.PlatformRootSnapshot()
 		if err != nil {
 			return nil, nil, &StoreError{Op: "list", Key: "platform trust roots", Err: err}
@@ -1253,6 +1253,13 @@ func (a *Appraiser) withdrawnPlatformRoots() (map[string]struct{}, []truststore.
 		}
 		positions = after
 	}
+}
+
+// platformRootSnapshotter is a platform trust-root store that reads its
+// quarantined roots, withdrawals and list positions together
+// (truststore.DAOStore.PlatformRootSnapshot).
+type platformRootSnapshotter interface {
+	PlatformRootSnapshot() (truststore.PlatformRootSnapshot, error)
 }
 
 // maxPlatformRootReads bounds the reads withdrawnPlatformRoots makes of a

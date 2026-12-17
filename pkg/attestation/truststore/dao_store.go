@@ -19,6 +19,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"reflect"
 	"sort"
 	"sync/atomic"
 	"time"
@@ -47,11 +48,16 @@ type DAOStore struct {
 	// (docs/SPEC.md trust-root-list-sync).
 	lists     qrdbsdk.GenericDAO[*TrustRootListEntity]
 	listIDGen *qrdbsdk.FieldHashGenerator
+	// guard holds the one write guard every writer of the store takes
+	// (lockWrites).
+	guard      qrdbsdk.GenericDAO[*writeGuardEntity]
+	guardIDGen *qrdbsdk.FieldHashGenerator
 
-	// Test hooks, nil outside tests: ownershipChecked runs after a removal
-	// or reclassification has read the list records it is judged by and
-	// before it writes; listRead runs after ApplyRootList has read the held
-	// list and before it writes.
+	// Test hooks, nil outside tests: ownershipChecked runs after an
+	// import, a removal or a reclassification has read the list records it
+	// is judged by and before it writes; listRead runs after ApplyRootList
+	// has read the held list and the purpose's records and before it
+	// writes. Both run while the write guard is held.
 	ownershipChecked func()
 	listRead         func()
 }
@@ -77,11 +83,22 @@ func NewDAOStore(factory *qrdbsdk.DAOFactory) (*DAOStore, error) {
 		return nil, ErrDAOCreation{Cause: err}
 	}
 
+	guardIDGen := qrdbsdk.NewFieldHashGenerator("Name")
+	guardDAO, err := dao.New(factory, DatabaseName, writeGuardEntityType,
+		func() *writeGuardEntity { return &writeGuardEntity{} },
+		qrdbsdk.WithIDGenerator(guardIDGen),
+	)
+	if err != nil {
+		return nil, ErrDAOCreation{Cause: err}
+	}
+
 	return &DAOStore{
-		dao:       trustDAO,
-		idGen:     idGen,
-		lists:     listDAO,
-		listIDGen: listIDGen,
+		dao:        trustDAO,
+		idGen:      idGen,
+		lists:      listDAO,
+		listIDGen:  listIDGen,
+		guard:      guardDAO,
+		guardIDGen: guardIDGen,
 	}, nil
 }
 
@@ -93,12 +110,19 @@ func (s *DAOStore) computeID(fingerprint string) uint64 {
 
 // Add persists a trusted certificate. A nil opts, or an empty opts.Purpose,
 // classifies the certificate from its contents (ClassifyCertificate); an
-// unknown purpose is refused with ErrInvalidPurpose. A certificate the store
-// already holds is refused with ErrCertificateExists: reclassify it with
-// SetPurpose instead. A root a held signed list carries is held too
-// (ErrCertificateExists), and a root of a purpose a list replaced is
-// refused with ErrRootListManaged: only a newer list adds to that purpose
-// (docs/SPEC.md trust-root-list-sync).
+// unknown purpose is refused with ErrInvalidPurpose.
+//
+// The import writes against the effective root set, under the store's
+// write guard (lockWrites), so the list records it is judged by cannot
+// change before it commits. A certificate the effective set already holds,
+// as a live record of its own or as a root a held signed list carries, is
+// refused with ErrCertificateExists whatever purpose the import names:
+// reclassify it with SetPurpose instead. Only an import that would add a
+// root to a purpose a list replaced is refused with ErrRootListManaged:
+// only a newer list adds to that purpose (docs/SPEC.md
+// trust-root-list-sync). A record a list superseded (one of a purpose the
+// list replaced) is not held: an import into an unmanaged purpose replaces
+// it, and the list's withdrawal of the root from its own purpose stays.
 func (s *DAOStore) Add(ctx context.Context, cert *x509.Certificate, opts *AddCertificateOptions) error {
 	if s.closed.Load() {
 		return ErrStoreClosed
@@ -122,15 +146,15 @@ func (s *DAOStore) Add(ctx context.Context, cert *x509.Certificate, opts *AddCer
 		return ErrInvalidPurpose
 	}
 
-	// The import writes against the effective root set: a root into a
-	// purpose a signed list replaced would anchor nothing, and a root a
-	// list holds is held, so it is skipped and keeps its purpose.
-	managed, listed, err := s.listedRoots(ctx)
+	ctx, unlock, err := s.lockWrites(ctx)
 	if err != nil {
 		return err
 	}
-	if list, replaced := managed[purpose]; replaced {
-		return &DetailError{Err: ErrRootListManaged, Detail: fmt.Sprintf(": the %s roots are replaced by list %d", purpose, list.Sequence)}
+	defer unlock()
+
+	managed, listed, err := s.listedRoots(ctx)
+	if err != nil {
+		return err
 	}
 	fingerprint := Fingerprint(cert)
 	for _, root := range listed {
@@ -138,10 +162,27 @@ func (s *DAOStore) Add(ctx context.Context, cert *x509.Certificate, opts *AddCer
 			return ErrCertificateExists
 		}
 	}
-
 	entity := newTrustCertEntity(cert, purpose, source)
 	entity.SetEntityID(s.computeID(entity.Fingerprint))
+	if list, replaced := managed[purpose]; replaced {
+		// Refused only once the record shows the import would add a root:
+		// a held root is skipped below whatever purpose it names.
+		existing, err := s.dao.Get(ctx, entity.EntityID())
+		switch {
+		case qrdbsdk.IsDAONotFound(err):
+		case err != nil:
+			return &SentinelCauseError{Sentinel: ErrStorageRead, Cause: fmt.Errorf("trust root %s: %w", fingerprint, err)}
+		case !isTombstone(existing) && refuseSuperseded(managed, existing) == nil:
+			return ErrCertificateExists
+		}
+		return &DetailError{Err: ErrRootListManaged, Detail: fmt.Sprintf(": the %s roots are replaced by list %d", purpose, list.Sequence)}
+	}
+	if s.ownershipChecked != nil {
+		s.ownershipChecked()
+	}
 
+	// A write that lost to a writer outside the guard re-reads the record
+	// and is judged again.
 	for attempt := 0; attempt < maxConfigSeedAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -151,29 +192,28 @@ func (s *DAOStore) Add(ctx context.Context, cert *x509.Certificate, opts *AddCer
 		case qrdbsdk.IsDAONotFound(err):
 			stored, err := s.dao.SaveIfAbsent(ctx, entity)
 			if err != nil {
-				return err
+				return &SentinelCauseError{Sentinel: ErrStorageWrite, Cause: fmt.Errorf("trust root %s: %w", fingerprint, err)}
 			}
 			if stored {
 				return nil
 			}
-			// Another writer created the record since the read: re-read it.
 			continue
 		case err != nil:
-			return err
-		case !isTombstone(existing):
+			return &SentinelCauseError{Sentinel: ErrStorageRead, Cause: fmt.Errorf("trust root %s: %w", fingerprint, err)}
+		case !isTombstone(existing) && refuseSuperseded(managed, existing) == nil:
 			return ErrCertificateExists
 		}
 
-		// An operator adding back a removed root restores it. A removed
-		// config root stays a config root: removing it again leaves a
-		// tombstone. The restore swaps against the tombstone read, so a
-		// concurrent import or removal that wrote first wins and this one
-		// re-reads.
+		// An operator adding back a removed root restores it, and an
+		// import into an unmanaged purpose replaces a record a list
+		// superseded. A removed config root stays a config root: removing
+		// it again leaves a tombstone. The write swaps against the record
+		// judged.
 		next := *entity
 		next.ConfigSeeded = existing.ConfigSeeded
 		swapped, err := s.dao.CompareAndSwap(ctx, existing, &next)
 		if err != nil {
-			return err
+			return &SentinelCauseError{Sentinel: ErrStorageWrite, Cause: fmt.Errorf("trust root %s: %w", fingerprint, err)}
 		}
 		if swapped {
 			return nil
@@ -225,6 +265,13 @@ func (s *DAOStore) SeedConfig(ctx context.Context, roots []ConfigRoot) error {
 			return ErrNotAnchorPurpose
 		}
 	}
+	// The seed runs under the write guard, so a first signed list of a
+	// purpose reads every record the seed creates in it.
+	ctx, unlock, err := s.lockWrites(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	var created []*TrustCertEntity
 	for _, root := range roots {
 		entity, err := s.seedConfigRoot(ctx, root.Cert, root.Purpose)
@@ -388,11 +435,18 @@ func (s *DAOStore) SetPurpose(ctx context.Context, fingerprint string, purpose C
 // changeRecord swaps the live record of fingerprint for the one next builds
 // from it, judged by the held lists: a record of a purpose a list replaced,
 // a move into such a purpose (into, when set) and a root only a list holds
-// are refused with ErrRootListManaged. The storage offers no transaction
-// over a record and a list, so the lists are read again after the swap: a
-// list applied meanwhile to the record's purpose or to into undoes the
-// swap and the change is refused, whichever store instance applied it.
+// are refused with ErrRootListManaged. The check and the swap run under
+// the store's write guard (lockWrites), so no list is applied, by any store
+// instance, between the check and the commit: a change that passes is
+// committed and stays, and one that fails, or whose check cannot be read,
+// writes nothing.
 func (s *DAOStore) changeRecord(ctx context.Context, fingerprint string, into CertPurpose, next func(*TrustCertEntity) *TrustCertEntity) (*TrustCertEntity, error) {
+	ctx, unlock, err := s.lockWrites(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
 	managed, listed, err := s.listedRoots(ctx)
 	if err != nil {
 		return nil, err
@@ -400,18 +454,20 @@ func (s *DAOStore) changeRecord(ctx context.Context, fingerprint string, into Ce
 	if _, replaced := managed[into]; into != "" && replaced {
 		return nil, &DetailError{Err: ErrRootListManaged, Detail: fmt.Sprintf(": the %s roots are replaced by a signed list", into)}
 	}
+
 	if s.ownershipChecked != nil {
 		s.ownershipChecked()
 	}
-
 	id := s.computeID(fingerprint)
+	// A swap that lost to a writer outside the guard (a config seed's
+	// mark) re-reads the record and is judged again.
 	for attempt := 0; attempt < maxConfigSeedAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		entity, err := s.dao.Get(ctx, id)
 		if err != nil && !qrdbsdk.IsDAONotFound(err) {
-			return nil, err
+			return nil, &SentinelCauseError{Sentinel: ErrStorageRead, Cause: fmt.Errorf("trust root %s: %w", fingerprint, err)}
 		}
 		if err != nil || isTombstone(entity) {
 			for _, root := range listed {
@@ -425,53 +481,16 @@ func (s *DAOStore) changeRecord(ctx context.Context, fingerprint string, into Ce
 		if err := refuseSuperseded(managed, entity); err != nil {
 			return nil, err
 		}
-		// The change swaps against the record that passed the check: a
-		// write since the read wins, and the next read is judged.
 		replacement := next(entity)
 		swapped, err := s.dao.CompareAndSwap(ctx, entity, replacement)
 		if err != nil {
-			return nil, err
+			return nil, &SentinelCauseError{Sentinel: ErrStorageWrite, Cause: fmt.Errorf("trust root %s: %w", fingerprint, err)}
 		}
-		if !swapped {
-			continue
+		if swapped {
+			return replacement, nil
 		}
-		purposes := []CertPurpose{CertPurpose(entity.Purpose)}
-		if into != "" {
-			purposes = append(purposes, into)
-		}
-		list, err := s.listTookOver(ctx, managed, purposes)
-		if err != nil {
-			return nil, err
-		}
-		if list != nil {
-			// Undo against the record written: a writer that changed it
-			// since keeps its change.
-			if _, err := s.dao.CompareAndSwap(ctx, replacement, entity); err != nil {
-				return nil, err
-			}
-			return nil, &DetailError{Err: ErrRootListManaged, Detail: fmt.Sprintf(": the %s list %d was applied during the change", list.Purpose, list.Sequence)}
-		}
-		return replacement, nil
 	}
 	return nil, ErrStoreConflict
-}
-
-// listTookOver returns a list now held for one of purposes that managed,
-// read before a change, did not hold, or nil.
-func (s *DAOStore) listTookOver(ctx context.Context, managed map[CertPurpose]*TrustRootListEntity, purposes []CertPurpose) (*TrustRootListEntity, error) {
-	for _, purpose := range purposes {
-		if _, held := managed[purpose]; held {
-			continue
-		}
-		list, err := s.rootList(ctx, purpose)
-		if err != nil {
-			return nil, err
-		}
-		if list != nil {
-			return list, nil
-		}
-	}
-	return nil, nil
 }
 
 // Anchors returns the certificates of purpose for use as verification
@@ -580,48 +599,45 @@ func (s *DAOStore) storedByPurpose(ctx context.Context, purpose CertPurpose) ([]
 }
 
 // CertificatesByPurpose is GetByPurpose for the context-free PurposeLister
-// read path the attestation and image verifiers appraise over.
+// read path the attestation and image verifiers appraise over. For
+// PurposeSynced it returns the roots quarantine withdraws by the rule
+// PlatformRootSnapshot applies (platformWithdrawals): a reader of this
+// method and RemovedFingerprints judges the same stored state as a reader
+// of the snapshot.
 func (s *DAOStore) CertificatesByPurpose(purpose CertPurpose) ([]*x509.Certificate, error) {
-	return s.GetByPurpose(context.Background(), purpose)
+	ctx := context.Background()
+	certs, err := s.GetByPurpose(ctx, purpose)
+	if err != nil || purpose != PurposeSynced {
+		return certs, err
+	}
+	_, quarantined, _, err := s.platformWithdrawals(ctx)
+	if err != nil {
+		return nil, err
+	}
+	withdrawn := make(map[string]struct{}, len(quarantined))
+	for _, fingerprint := range quarantined {
+		withdrawn[fingerprint] = struct{}{}
+	}
+	kept := certs[:0:0]
+	for _, cert := range certs {
+		if _, ok := withdrawn[Fingerprint(cert)]; ok {
+			kept = append(kept, cert)
+		}
+	}
+	return kept, nil
 }
 
 // RemovedFingerprints returns the fingerprints of the roots removed from
-// the store: Delete keeps each as a tombstone, so a reader that holds the
+// the store, by the rule PlatformRootSnapshot applies
+// (platformWithdrawals): Delete keeps each removed root as a tombstone and
+// a signed list records the roots it withdrew, so a reader that holds the
 // root from another source (a tenant endorsement) can see it is withdrawn.
 func (s *DAOStore) RemovedFingerprints() ([]string, error) {
 	if s.closed.Load() {
 		return nil, ErrStoreClosed
 	}
-	// The roots a signed list replaced are withdrawn as well. A root a
-	// current list carries is withdrawn by neither (listCarried).
-	lists, err := s.allRootLists(context.Background())
-	if err != nil {
-		return nil, err
-	}
-	carried := listCarried(lists)
-	var removed []string
-	withdraw := func(fingerprint string) {
-		if _, current := carried[fingerprint]; !current {
-			removed = append(removed, fingerprint)
-		}
-	}
-	err = s.dao.ForEachPage(context.Background(), qrdbsdk.PageQuery{Page: 1, PageSize: 1000}, func(result qrdbsdk.PageResult[*TrustCertEntity]) error {
-		for _, entity := range result.Entities {
-			if isTombstone(entity) {
-				withdraw(entity.Fingerprint)
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	for _, list := range lists {
-		for _, fingerprint := range list.Withdrawn {
-			withdraw(fingerprint)
-		}
-	}
-	return removed, nil
+	_, _, removed, err := s.platformWithdrawals(context.Background())
+	return removed, err
 }
 
 // PlatformRootSnapshot reads the quarantined roots, the withdrawn
@@ -634,58 +650,94 @@ func (s *DAOStore) PlatformRootSnapshot() (PlatformRootSnapshot, error) {
 	if s.closed.Load() {
 		return PlatformRootSnapshot{}, ErrStoreClosed
 	}
-	ctx := context.Background()
-	lists, err := s.allRootLists(ctx)
+	lists, quarantined, removed, err := s.platformWithdrawals(context.Background())
 	if err != nil {
 		return PlatformRootSnapshot{}, err
 	}
-	carried := listCarried(lists)
-	withdraw := func(into *[]string, fingerprint string) {
-		if _, current := carried[fingerprint]; !current {
-			*into = append(*into, fingerprint)
-		}
-	}
-	var snap PlatformRootSnapshot
-	var syncedList *TrustRootListEntity
+	snap := PlatformRootSnapshot{Quarantined: quarantined, Removed: removed}
 	for _, list := range lists {
 		snap.Positions = append(snap.Positions, list.position())
-		for _, fingerprint := range list.Withdrawn {
-			withdraw(&snap.Removed, fingerprint)
+	}
+	return snap, nil
+}
+
+// platformWithdrawals reads the list records once and returns them with
+// the fingerprints quarantine withdraws and the fingerprints removed. A
+// withdrawal keeps its purpose (docs/SPEC.md trust-root-list-sync: an
+// authority's list replaces one purpose):
+//
+//   - a root a signed list of a purpose other than PurposeSynced withdrew
+//     is removed; only a newer list of that purpose carrying it again
+//     restores it, never a list of another purpose;
+//   - a removed record's tombstone, a root the quarantine list dropped, and
+//     a quarantined root (the quarantine list's roots, or the PurposeSynced
+//     records while no quarantine list is held) withdraw that grant alone:
+//     a root a current list of another purpose carries stays granted by
+//     that list (listCarried).
+func (s *DAOStore) platformWithdrawals(ctx context.Context) ([]*TrustRootListEntity, []string, []string, error) {
+	lists, err := s.allRootLists(ctx)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	carried := listCarried(lists)
+	var quarantined, removed []string
+	seenQuarantined := make(map[string]struct{})
+	seenRemoved := make(map[string]struct{})
+	add := func(into *[]string, seen map[string]struct{}, fingerprint string) {
+		if _, dup := seen[fingerprint]; dup {
+			return
 		}
+		seen[fingerprint] = struct{}{}
+		*into = append(*into, fingerprint)
+	}
+	unlessCarried := func(into *[]string, seen map[string]struct{}, fingerprint string) {
+		if _, current := carried[fingerprint]; !current {
+			add(into, seen, fingerprint)
+		}
+	}
+	var syncedList *TrustRootListEntity
+	for _, list := range lists {
 		if CertPurpose(list.Purpose) == PurposeSynced {
 			syncedList = list
+			for _, fingerprint := range list.Withdrawn {
+				unlessCarried(&removed, seenRemoved, fingerprint)
+			}
+			continue
+		}
+		for _, fingerprint := range list.Withdrawn {
+			add(&removed, seenRemoved, fingerprint)
 		}
 	}
 	if syncedList != nil {
 		// A quarantine list root that no longer parses cannot be named:
-		// the snapshot fails rather than leave it trusted.
+		// the read fails rather than leave it trusted.
 		for i, root := range syncedList.Roots {
 			cert, parseErr := parsePEMBytes([]byte(root))
 			if parseErr != nil {
-				return PlatformRootSnapshot{}, &SentinelCauseError{Sentinel: ErrStorageRead, Cause: fmt.Errorf("%s list %d root %d: %w", syncedList.Purpose, syncedList.Sequence, i, parseErr)}
+				return nil, nil, nil, &SentinelCauseError{Sentinel: ErrStorageRead, Cause: fmt.Errorf("%s list %d root %d: %w", syncedList.Purpose, syncedList.Sequence, i, parseErr)}
 			}
-			withdraw(&snap.Quarantined, Fingerprint(cert))
+			unlessCarried(&quarantined, seenQuarantined, Fingerprint(cert))
 		}
 	}
 	err = s.dao.ForEachPage(ctx, qrdbsdk.PageQuery{Page: 1, PageSize: 1000}, func(result qrdbsdk.PageResult[*TrustCertEntity]) error {
 		for _, entity := range result.Entities {
 			if isTombstone(entity) {
-				withdraw(&snap.Removed, entity.Fingerprint)
+				unlessCarried(&removed, seenRemoved, entity.Fingerprint)
 				continue
 			}
 			// A quarantine record is named by its stored fingerprint, so
 			// a record whose certificate no longer parses stays
 			// quarantined.
 			if syncedList == nil && entity.Purpose == string(PurposeSynced) {
-				withdraw(&snap.Quarantined, entity.Fingerprint)
+				unlessCarried(&quarantined, seenQuarantined, entity.Fingerprint)
 			}
 		}
 		return nil
 	})
 	if err != nil {
-		return PlatformRootSnapshot{}, err
+		return nil, nil, nil, &SentinelCauseError{Sentinel: ErrStorageRead, Cause: fmt.Errorf("trust roots: %w", err)}
 	}
-	return snap, nil
+	return lists, quarantined, removed, nil
 }
 
 // List returns all trusted certificates sorted by subject name: the
@@ -780,7 +832,11 @@ func (s *DAOStore) Delete(ctx context.Context, fingerprint string) error {
 	return err
 }
 
-// Page retrieves a paginated set of trust certificate entities.
+// Page retrieves a paginated set of trust certificate entities, ordered by
+// query.SortField (a TrustCertEntity field name; Subject when empty) and
+// query.SortOrder, the fingerprint breaking ties. A field the entity does
+// not have, or one that cannot be ordered, is refused with
+// ErrInvalidSortField.
 func (s *DAOStore) Page(ctx context.Context, query qrdbsdk.PageQuery) (qrdbsdk.PageResult[*TrustCertEntity], error) {
 	if s.closed.Load() {
 		return qrdbsdk.PageResult[*TrustCertEntity]{}, ErrStoreClosed
@@ -796,9 +852,13 @@ func (s *DAOStore) Page(ctx context.Context, query qrdbsdk.PageQuery) (qrdbsdk.P
 	// tombstone and a root a signed list superseded are neither on a page
 	// nor in Total, and a root a held list carries is, so a page is empty
 	// only past the last current root.
-	scan := qrdbsdk.PageQuery{Page: 1, PageSize: 1000, SortOrder: query.SortOrder, SortField: query.SortField}
-	live, err := s.effectiveEntities(ctx, scan)
+	// The order applies to that whole set, the roots the lists carry
+	// included, before it is cut into pages.
+	live, err := s.effectiveEntities(ctx, qrdbsdk.PageQuery{Page: 1, PageSize: 1000})
 	if err != nil {
+		return qrdbsdk.PageResult[*TrustCertEntity]{}, err
+	}
+	if err := sortEntities(live, query.SortField, query.SortOrder == qrdbsdk.DAOSortDescending); err != nil {
 		return qrdbsdk.PageResult[*TrustCertEntity]{}, err
 	}
 
@@ -815,6 +875,50 @@ func (s *DAOStore) Page(ctx context.Context, query qrdbsdk.PageQuery) (qrdbsdk.P
 		result.HasMore = end < len(live)
 	}
 	return result, nil
+}
+
+// ErrInvalidSortField reports a Page query whose SortField names no
+// orderable TrustCertEntity field.
+var ErrInvalidSortField = errors.New("truststore: invalid sort field")
+
+// sortEntities orders entities by the TrustCertEntity field named field
+// (Subject when empty), descending when descending is set, the fingerprint
+// breaking ties.
+func sortEntities(entities []*TrustCertEntity, field string, descending bool) error {
+	if field == "" {
+		field = "Subject"
+	}
+	sf, ok := reflect.TypeOf(TrustCertEntity{}).FieldByName(field)
+	if !ok || !sf.IsExported() {
+		return &DetailError{Err: ErrInvalidSortField, Detail: fmt.Sprintf(": %q", field)}
+	}
+	var less func(a, b reflect.Value) bool
+	switch {
+	case sf.Type == reflect.TypeOf(time.Time{}):
+		less = func(a, b reflect.Value) bool { return a.Interface().(time.Time).Before(b.Interface().(time.Time)) }
+	case sf.Type.Kind() == reflect.String:
+		less = func(a, b reflect.Value) bool { return a.String() < b.String() }
+	case sf.Type.Kind() == reflect.Bool:
+		less = func(a, b reflect.Value) bool { return !a.Bool() && b.Bool() }
+	case sf.Type.Kind() >= reflect.Int && sf.Type.Kind() <= reflect.Int64:
+		less = func(a, b reflect.Value) bool { return a.Int() < b.Int() }
+	case sf.Type.Kind() >= reflect.Uint && sf.Type.Kind() <= reflect.Uint64:
+		less = func(a, b reflect.Value) bool { return a.Uint() < b.Uint() }
+	default:
+		return &DetailError{Err: ErrInvalidSortField, Detail: fmt.Sprintf(": %q cannot be ordered", field)}
+	}
+	sort.SliceStable(entities, func(i, j int) bool {
+		a := reflect.ValueOf(entities[i]).Elem().FieldByIndex(sf.Index)
+		b := reflect.ValueOf(entities[j]).Elem().FieldByIndex(sf.Index)
+		if less(a, b) {
+			return !descending
+		}
+		if less(b, a) {
+			return descending
+		}
+		return entities[i].Fingerprint < entities[j].Fingerprint
+	})
+	return nil
 }
 
 // SourceConfig marks a root imported from the attestation config file.

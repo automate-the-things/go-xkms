@@ -16,8 +16,11 @@ package truststore
 import (
 	"context"
 	"crypto/x509"
+	"encoding/pem"
+	"sort"
 	"sync"
 	"testing"
+	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
@@ -85,27 +88,77 @@ func TestRootList_IndividualGrantBesideAListIsWithdrawable(t *testing.T) {
 	assert.Equal(t, PurposeTPMManufacturer, meta.Purpose)
 }
 
-// A list that drops a root withdraws it from its own purpose: a root the
-// current TPM list carries stays trusted when the image-signer list drops
-// it.
+// A list that drops a root withdraws it from its own purpose, and a list of
+// another purpose that still carries the root does not cancel that
+// withdrawal: an authority's list speaks for its own purpose only
+// (docs/SPEC.md trust-root-list-sync). Both directions are withdrawn, and
+// the snapshot and the compatibility readers agree.
 func TestPlatformRootSnapshot_ListWithdrawalKeepsItsPurpose(t *testing.T) {
+	for _, tc := range []struct{ drops, keeps CertPurpose }{
+		{drops: PurposeTPMManufacturer, keeps: PurposeImageSigner},
+		{drops: PurposeImageSigner, keeps: PurposeTPMManufacturer},
+	} {
+		t.Run(string(tc.drops), func(t *testing.T) {
+			store := newTestDAOTrustStore(t)
+			ctx := context.Background()
+			auth := newTestListAuthority(t, "authority")
+			shared := generateTestCert(t, "Shared root")
+			_, err := store.ApplyRootList(ctx, auth.authority(tc.keeps), auth.signedList(t, tc.keeps, 1, shared))
+			require.NoError(t, err)
+			_, err = store.ApplyRootList(ctx, auth.authority(tc.drops), auth.signedList(t, tc.drops, 1, shared))
+			require.NoError(t, err)
+			snap, err := store.PlatformRootSnapshot()
+			require.NoError(t, err)
+			require.NotContains(t, snap.Removed, Fingerprint(shared), "both lists carry the root")
+
+			_, err = store.ApplyRootList(ctx, auth.authority(tc.drops), auth.signedList(t, tc.drops, 2))
+			require.NoError(t, err)
+			snap, err = store.PlatformRootSnapshot()
+			require.NoError(t, err)
+			assert.Contains(t, snap.Removed, Fingerprint(shared), "the %s list's grant cancelled the %s list's withdrawal", tc.keeps, tc.drops)
+			removed, err := store.RemovedFingerprints()
+			require.NoError(t, err)
+			assert.Contains(t, removed, Fingerprint(shared))
+
+			_, err = store.ApplyRootList(ctx, auth.authority(tc.drops), auth.signedList(t, tc.drops, 3, shared))
+			require.NoError(t, err)
+			snap, err = store.PlatformRootSnapshot()
+			require.NoError(t, err)
+			assert.NotContains(t, snap.Removed, Fingerprint(shared), "a newer list of the purpose that withdrew the root restores it")
+		})
+	}
+}
+
+// The compatibility readers (CertificatesByPurpose(PurposeSynced) and
+// RemovedFingerprints) judge the stored state by the snapshot's rules: a
+// quarantined individual grant beside a current TPM list grant is withdrawn
+// by neither, and a quarantine no list grant offsets is withdrawn by both.
+func TestPlatformRootSnapshot_CompatibilityReadersAgree(t *testing.T) {
 	store := newTestDAOTrustStore(t)
 	ctx := context.Background()
 	auth := newTestListAuthority(t, "authority")
-	shared := generateTestCert(t, "Shared root")
-	_, err := store.ApplyRootList(ctx, auth.authority(PurposeTPMManufacturer), auth.signedList(t, PurposeTPMManufacturer, 1, shared))
+	both := generateTestCert(t, "Quarantined beside a list grant")
+	alone := generateTestCert(t, "Quarantined alone")
+	removedRoot := generateTestCert(t, "Removed")
+	require.NoError(t, store.Add(ctx, both, purposeOpts(PurposeUserCA)))
+	require.NoError(t, store.Add(ctx, alone, purposeOpts(PurposeSynced)))
+	require.NoError(t, store.Add(ctx, removedRoot, purposeOpts(PurposeUserCA)))
+	require.NoError(t, store.Delete(ctx, Fingerprint(removedRoot)))
+	_, err := store.ApplyRootList(ctx, auth.authority(PurposeTPMManufacturer), auth.signedList(t, PurposeTPMManufacturer, 1, both))
 	require.NoError(t, err)
-	_, err = store.ApplyRootList(ctx, auth.authority(PurposeImageSigner), auth.signedList(t, PurposeImageSigner, 1, shared))
-	require.NoError(t, err)
-	_, err = store.ApplyRootList(ctx, auth.authority(PurposeImageSigner), auth.signedList(t, PurposeImageSigner, 2))
+	_, err = store.SetPurpose(ctx, Fingerprint(both), PurposeSynced)
 	require.NoError(t, err)
 
 	snap, err := store.PlatformRootSnapshot()
 	require.NoError(t, err)
-	assert.NotContains(t, snap.Removed, Fingerprint(shared), "the current TPM list carries the root")
+	synced, err := store.CertificatesByPurpose(PurposeSynced)
+	require.NoError(t, err)
 	removed, err := store.RemovedFingerprints()
 	require.NoError(t, err)
-	assert.NotContains(t, removed, Fingerprint(shared))
+	assert.ElementsMatch(t, snap.Quarantined, fingerprints(synced))
+	assert.ElementsMatch(t, snap.Removed, removed)
+	assert.Equal(t, []string{Fingerprint(alone)}, snap.Quarantined)
+	assert.Equal(t, []string{Fingerprint(removedRoot)}, snap.Removed)
 }
 
 // A quarantine record whose certificate no longer parses still names the
@@ -185,10 +238,107 @@ func TestDAOStorePage_ReadsTheEffectiveSet(t *testing.T) {
 	assert.Contains(t, got, Fingerprint(listed))
 }
 
-// A removal or reclassification judged before a list took over the root's
-// purpose does not report success: a list another store instance applies
-// between the ownership read and the write leaves the record as it was and
-// the change refused.
+// Re-importing a root its own list already carries, with the list's
+// purpose, is a duplicate: ImportPEM counts it as skipped and goes on with
+// the rest of the bundle (docs/trust-roots/api.md), and only a root the
+// import would add to the list's purpose is refused.
+func TestRootListImport_ListedRootWithItsOwnPurposeIsSkipped(t *testing.T) {
+	store := newTestDAOTrustStore(t)
+	ctx := context.Background()
+	auth := newTestListAuthority(t, "authority")
+	listed := generateTestCert(t, "Listed")
+	_, err := store.ApplyRootList(ctx, auth.authority(PurposeTPMManufacturer), auth.signedList(t, PurposeTPMManufacturer, 1, listed))
+	require.NoError(t, err)
+	require.ErrorIs(t, store.Add(ctx, listed, purposeOpts(PurposeTPMManufacturer)), ErrCertificateExists)
+
+	other := generateTestCert(t, "Other")
+	bundle := append(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: listed.Raw}), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: other.Raw})...)
+	result, err := store.ImportPEM(ctx, bundle, purposeOpts(PurposeUserCA))
+	require.NoError(t, err, "a listed duplicate stopped the bundle")
+	assert.Equal(t, 1, result.Skipped)
+	assert.Equal(t, 1, result.Added)
+	_, meta, err := store.Get(ctx, Fingerprint(other))
+	require.NoError(t, err)
+	assert.Equal(t, PurposeUserCA, meta.Purpose)
+
+	_, err = store.ImportPEM(ctx, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: listed.Raw}), purposeOpts(PurposeTPMManufacturer))
+	require.NoError(t, err, "a listed duplicate with its own purpose stopped the bundle")
+}
+
+// A record a list superseded is not an effective grant: importing its
+// certificate into an unmanaged purpose replaces the hidden record and the
+// grant exists, while the list's withdrawal of the root from its own
+// purpose stays.
+func TestRootListImport_SupersededRecordIntoAnotherPurpose(t *testing.T) {
+	store := newTestDAOTrustStore(t)
+	ctx := context.Background()
+	auth := newTestListAuthority(t, "authority")
+	old := generateTestCert(t, "Superseded")
+	require.NoError(t, store.Add(ctx, old, purposeOpts(PurposeTPMManufacturer)))
+	_, err := store.ApplyRootList(ctx, auth.authority(PurposeTPMManufacturer), auth.signedList(t, PurposeTPMManufacturer, 1, generateTestCert(t, "Listed")))
+	require.NoError(t, err)
+	_, _, err = store.Get(ctx, Fingerprint(old))
+	require.ErrorIs(t, err, ErrCertificateNotFound)
+
+	require.ErrorIs(t, store.Add(ctx, old, purposeOpts(PurposeTPMManufacturer)), ErrRootListManaged, "the managed purpose takes no import")
+	require.NoError(t, store.Add(ctx, old, purposeOpts(PurposeUserCA)), "the superseded record held off the import")
+	_, meta, err := store.Get(ctx, Fingerprint(old))
+	require.NoError(t, err)
+	assert.Equal(t, PurposeUserCA, meta.Purpose)
+	userCA, err := store.GetByPurpose(ctx, PurposeUserCA)
+	require.NoError(t, err)
+	assert.Equal(t, []string{Fingerprint(old)}, fingerprints(userCA))
+	snap, err := store.PlatformRootSnapshot()
+	require.NoError(t, err)
+	assert.Contains(t, snap.Removed, Fingerprint(old), "the TPM list's withdrawal was lost")
+	require.ErrorIs(t, store.Add(ctx, old, purposeOpts(PurposeUserCA)), ErrCertificateExists, "the grant is now held")
+}
+
+// Page orders the whole effective set, the roots a list carries included,
+// by the requested field and order before it cuts pages: a listed root
+// sorts among the individual records across a page boundary, and a field
+// the records do not have is refused.
+func TestDAOStorePage_OrdersTheEffectiveSet(t *testing.T) {
+	store := newTestDAOTrustStore(t)
+	ctx := context.Background()
+	auth := newTestListAuthority(t, "authority")
+	require.NoError(t, store.Add(ctx, generateTestCert(t, "B individual"), purposeOpts(PurposeUserCA)))
+	require.NoError(t, store.Add(ctx, generateTestCert(t, "Z individual"), purposeOpts(PurposeUserCA)))
+	_, err := store.ApplyRootList(ctx, auth.authority(PurposeTPMManufacturer), auth.signedList(t, PurposeTPMManufacturer, 1, generateTestCert(t, "A listed"), generateTestCert(t, "M listed")))
+	require.NoError(t, err)
+
+	subjects := func(order int) []string {
+		var got []string
+		for page := 1; ; page++ {
+			result, err := store.Page(ctx, qrdbsdk.PageQuery{Page: page, PageSize: 3, SortField: "Subject", SortOrder: order})
+			require.NoError(t, err)
+			for _, entity := range result.Entities {
+				got = append(got, entity.Subject)
+			}
+			if !result.HasMore {
+				return got
+			}
+		}
+	}
+	asc := subjects(qrdbsdk.DAOSortAscending)
+	require.Len(t, asc, 4)
+	assert.True(t, sort.StringsAreSorted(asc), "ascending pages: %v", asc)
+	desc := subjects(qrdbsdk.DAOSortDescending)
+	require.Len(t, desc, 4)
+	for i := range asc {
+		assert.Equal(t, asc[len(asc)-1-i], desc[i], "descending pages: %v", desc)
+	}
+
+	_, err = store.Page(ctx, qrdbsdk.PageQuery{Page: 1, PageSize: 3, SortField: "NoSuchField"})
+	require.ErrorIs(t, err, ErrInvalidSortField)
+}
+
+// A removal or reclassification and a list another store instance applies
+// to the root's purpose are serialized by the write guard: the list waits
+// for the change judged before it, so the change commits and stays (it is
+// never refused after it was written), and the first list then reads the
+// changed record: a removed root stays withdrawn, a quarantined one leaves
+// the purpose.
 func TestRootListOwnership_ChangeRacingAnApply(t *testing.T) {
 	for _, op := range []string{"quarantine", "remove"} {
 		t.Run(op, func(t *testing.T) {
@@ -196,11 +346,20 @@ func TestRootListOwnership_ChangeRacingAnApply(t *testing.T) {
 			ctx := context.Background()
 			auth := newTestListAuthority(t, "authority")
 			root := generateTestCert(t, "Root")
+			kept := generateTestCert(t, "Kept")
 			require.NoError(t, store.Add(ctx, root, purposeOpts(PurposeTPMManufacturer)))
+			applied := make(chan error, 1)
 			store.ownershipChecked = func() {
 				store.ownershipChecked = nil
-				_, err := other.ApplyRootList(ctx, auth.authority(PurposeTPMManufacturer), auth.signedList(t, PurposeTPMManufacturer, 1, root))
-				require.NoError(t, err)
+				go func() {
+					_, err := other.ApplyRootList(ctx, auth.authority(PurposeTPMManufacturer), auth.signedList(t, PurposeTPMManufacturer, 1, kept))
+					applied <- err
+				}()
+				select {
+				case err := <-applied:
+					t.Errorf("a list was applied inside a judged change: %v", err)
+				case <-time.After(50 * time.Millisecond):
+				}
 			}
 
 			var err error
@@ -209,17 +368,89 @@ func TestRootListOwnership_ChangeRacingAnApply(t *testing.T) {
 			} else {
 				err = store.Delete(ctx, Fingerprint(root))
 			}
-			require.ErrorIs(t, err, ErrRootListManaged, "the change reported success after a list took over the purpose")
+			require.NoError(t, err, "the change judged before the list")
+			require.NoError(t, <-applied)
+
 			entity, err := store.dao.Get(ctx, store.computeID(Fingerprint(root)))
 			require.NoError(t, err)
-			assert.False(t, entity.Removed, "the removal was left in place")
-			assert.Equal(t, string(PurposeTPMManufacturer), entity.Purpose, "the reclassification was left in place")
+			snap, err := store.PlatformRootSnapshot()
+			require.NoError(t, err)
+			if op == "quarantine" {
+				assert.Equal(t, string(PurposeSynced), entity.Purpose)
+				assert.Contains(t, snap.Quarantined, Fingerprint(root))
+			} else {
+				assert.True(t, entity.Removed, "the removal was undone")
+				assert.Contains(t, snap.Removed, Fingerprint(root), "the removal's withdrawal was lost")
+			}
 		})
 	}
 }
 
-// Two writers that both read the held list replace it with equal-sequence
-// lists: exactly one succeeds, the other is judged against the winner and
+// A first list and a removal racing it in another store instance: the
+// removal waits for the list, which read the root's record and withdrew it,
+// and is then refused as the list's to change; the root stays withdrawn.
+func TestRootListOwnership_RemovalRacingAFirstList(t *testing.T) {
+	store, other := newSharedTrustStores(t)
+	ctx := context.Background()
+	auth := newTestListAuthority(t, "authority")
+	root := generateTestCert(t, "Root")
+	kept := generateTestCert(t, "Kept")
+	require.NoError(t, store.Add(ctx, root, purposeOpts(PurposeTPMManufacturer)))
+	removed := make(chan error, 1)
+	store.listRead = func() {
+		store.listRead = nil
+		go func() { removed <- other.Delete(ctx, Fingerprint(root)) }()
+		select {
+		case err := <-removed:
+			t.Errorf("a removal committed inside a list apply: %v", err)
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	_, err := store.ApplyRootList(ctx, auth.authority(PurposeTPMManufacturer), auth.signedList(t, PurposeTPMManufacturer, 1, kept))
+	require.NoError(t, err)
+	require.ErrorIs(t, <-removed, ErrRootListManaged)
+
+	snap, err := store.PlatformRootSnapshot()
+	require.NoError(t, err)
+	assert.Contains(t, snap.Removed, Fingerprint(root))
+}
+
+// An import that restores a tombstoned root and a first list of its
+// purpose in another store instance are serialized: the list, applied
+// after the import committed, reads the restored record and withdraws it,
+// so the root is never left with neither its tombstone nor a withdrawal.
+func TestRootListImport_RacingAFirstList(t *testing.T) {
+	store, other := newSharedTrustStores(t)
+	ctx := context.Background()
+	auth := newTestListAuthority(t, "authority")
+	root := generateTestCert(t, "Root")
+	kept := generateTestCert(t, "Kept")
+	require.NoError(t, store.Add(ctx, root, purposeOpts(PurposeTPMManufacturer)))
+	require.NoError(t, store.Delete(ctx, Fingerprint(root)))
+	applied := make(chan error, 1)
+	store.ownershipChecked = func() {
+		store.ownershipChecked = nil
+		go func() {
+			_, err := other.ApplyRootList(ctx, auth.authority(PurposeTPMManufacturer), auth.signedList(t, PurposeTPMManufacturer, 1, kept))
+			applied <- err
+		}()
+		select {
+		case err := <-applied:
+			t.Errorf("a list was applied inside a judged import: %v", err)
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	require.NoError(t, store.Add(ctx, root, purposeOpts(PurposeTPMManufacturer)))
+	require.NoError(t, <-applied)
+
+	snap, err := store.PlatformRootSnapshot()
+	require.NoError(t, err)
+	assert.Contains(t, snap.Removed, Fingerprint(root), "the imported root escaped the first list's withdrawal")
+	_, _, err = store.Get(ctx, Fingerprint(root))
+	assert.ErrorIs(t, err, ErrCertificateNotFound)
+}
+
+// Two writers replace a held list with equal-sequence lists at once: exactly one succeeds, the other is judged against the winner and
 // refused as stale, and the held position, roots and withdrawals are the
 // winner's together.
 func TestApplyRootList_CompetingReplacementsOfAHeldList(t *testing.T) {
@@ -230,14 +461,6 @@ func TestApplyRootList_CompetingReplacementsOfAHeldList(t *testing.T) {
 	first := generateTestCert(t, "First")
 	_, err := store.ApplyRootList(ctx, a, auth.signedList(t, PurposeTPMManufacturer, 1, first))
 	require.NoError(t, err)
-
-	var read sync.WaitGroup
-	read.Add(2)
-	barrier := func() func() {
-		var once sync.Once
-		return func() { once.Do(func() { read.Done(); read.Wait() }) }
-	}
-	store.listRead, other.listRead = barrier(), barrier()
 
 	roots := []*x509.Certificate{generateTestCert(t, "Root A"), generateTestCert(t, "Root B")}
 	type outcome struct {
