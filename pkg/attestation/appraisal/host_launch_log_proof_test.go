@@ -261,6 +261,11 @@ func TestAppraiseHost_QuotedRegisterNotSelectedForReplayIsNotUnquoted(t *testing
 	if got := launchLogScope(ev, []int{16}); got != want {
 		t.Fatalf("launch-log basis %q, want %q", got, want)
 	}
+	// A partial replay proves no launches: PCR 17 is logged and quoted but
+	// not replayed, so the result states none.
+	if host.LaunchEntries != nil || host.PolicyExceptions != nil {
+		t.Fatalf("a partial replay yielded entries %+v, exceptions %+v", host.LaunchEntries, host.PolicyExceptions)
+	}
 }
 
 // Without a verified quote the supplied registers are unauthenticated: a
