@@ -108,7 +108,6 @@ func TestAttestationAppraisalClient_Routes(t *testing.T) {
 	}
 }
 
-
 // TestAttestationAppraisalClient_RequiresIMALogAcknowledged: a client that
 // sent an IMA list refuses a response with no ima-log check, as an older
 // server that ignored the member returns, even a verified one; a response

@@ -966,7 +966,6 @@ func finishVerdict(result *AttestationResult) {
 	}
 }
 
-
 // ErrIMALogIgnored reports a response that carries no ima-log check to a
 // request that carried an IMA measurement list: the server did not
 // appraise the list (a server that predates it ignores the member), so
