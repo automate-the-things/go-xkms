@@ -154,7 +154,6 @@ func TestRefresh_NoUserBinderRefused(t *testing.T) {
 	require.ErrorIs(t, err, ErrRefreshUserBinderRequired)
 }
 
-
 // TestRefresh_NoClientNoBinderRefused pins that an issuer with neither a
 // qrdb client nor a user re-check binder refuses refresh instead of minting
 // on the token's own claims, and still mints at login; with a binder it
