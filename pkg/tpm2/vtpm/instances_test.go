@@ -45,6 +45,9 @@ func newStateManager(t *testing.T, keys *fixedKeys) (*Manager, string) {
 	runDir, err := os.MkdirTemp("", "vtpm")
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, os.RemoveAll(runDir)) })
+	// Searchable, as a RunDir the Manager creates is: a qemu-mode instance's
+	// user reaches its socket below it, also when that is not the test's.
+	require.NoError(t, os.Chmod(runDir, 0o711))
 	stateDir := t.TempDir()
 	m, err := NewManager(Config{StateDir: stateDir, RunDir: runDir}, keys)
 	require.NoError(t, err)
@@ -59,8 +62,14 @@ func startNamed(t *testing.T, m *Manager, name string) error {
 	return m.StartInstance(context.Background(), InstanceSpec{Name: name, Mode: ModeServer, RunAs: self()})
 }
 
-// self is the test process's own user, the only user it can run swtpm as.
+// self is the user the tests run named instances as: the test process's
+// own, the only user it can run swtpm as -- or, when the tests run as root,
+// which a named instance never runs as (ErrRunAsRoot), nobody (65534), whom
+// root can switch to.
 func self() *Credential {
+	if os.Geteuid() == 0 {
+		return &Credential{UID: 65534, GID: 65534}
+	}
 	return &Credential{UID: uint32(os.Getuid()), GID: uint32(os.Getgid())}
 }
 
@@ -236,7 +245,7 @@ func TestManager_ForgedGenerationRecordIsRefused(t *testing.T) {
 	rec, ok, err := m.generations.Load(id)
 	require.NoError(t, err)
 	require.True(t, ok)
-	assert.Equal(t, uint32(os.Getuid()), rec.UID, "the record binds the name to its user")
+	assert.Equal(t, self().UID, rec.UID, "the record binds the name to its user")
 	assert.True(t, rec.authentic(recordKey(key(1), id), id), "the Manager seals what it records")
 
 	writeStateFiles(t, dir, older)
@@ -307,14 +316,14 @@ func TestManager_GenerationRecordBindsTheNameToItsUser(t *testing.T) {
 	rec, ok, err := m.generations.Load(id)
 	require.NoError(t, err)
 	require.True(t, ok)
-	other := uint32(os.Getuid()) + 1
+	other := self().UID + 1
 	rec.UID = other
 	rec.seal(recordKey(key(1), id), id)
 	require.NoError(t, m.generations.Save(id, rec))
 
 	assert.ErrorIs(t, startNamed(t, m, "acme"), ErrRunAsShared, "acme is bound to another user")
 	err = m.StartInstance(context.Background(), InstanceSpec{Name: "beta", Mode: ModeServer,
-		RunAs: &Credential{UID: other, GID: uint32(os.Getgid())}})
+		RunAs: &Credential{UID: other, GID: self().GID}})
 	assert.ErrorIs(t, err, ErrRunAsShared, "acme's user runs nothing else")
 	assert.False(t, m.InstanceStatus("beta").Running)
 }
@@ -341,7 +350,7 @@ func TestManager_StartAsAnotherUserOfARunningInstanceIsRefused(t *testing.T) {
 	require.NoError(t, startNamed(t, m, "acme"))
 	pid := m.InstanceStatus("acme").PID
 	err := m.StartInstance(context.Background(), InstanceSpec{Name: "acme", Mode: ModeServer,
-		RunAs: &Credential{UID: uint32(os.Getuid()), GID: uint32(os.Getgid()) + 1}})
+		RunAs: &Credential{UID: self().UID, GID: self().GID + 1}})
 	assert.ErrorIs(t, err, ErrRunAsConflict)
 	require.NoError(t, startNamed(t, m, "acme"), "the same user and mode is a no-op")
 	assert.Equal(t, pid, m.InstanceStatus("acme").PID)
@@ -473,7 +482,7 @@ func TestManager_NamedServerInstanceRunsBesideTheTenantAsItsOwnUser(t *testing.T
 	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm(), "the socket is 0600")
 	procStatus, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", st.PID))
 	require.NoError(t, err)
-	assert.Contains(t, string(procStatus), fmt.Sprintf("Uid:\t%d\t", os.Getuid()))
+	assert.Contains(t, string(procStatus), fmt.Sprintf("Uid:\t%d\t", self().UID))
 
 	tpm, err := m.InstanceTransport("web")
 	require.NoError(t, err)
@@ -696,7 +705,13 @@ func TestManager_CommaNeverEntersSwtpmOptions(t *testing.T) {
 func TestManager_NamedInstanceUserIsItsOwn(t *testing.T) {
 	m, _ := newStateManager(t, &fixedKeys{keys: map[string][]byte{InstanceID("a"): key(1), InstanceID("b"): key(2)}})
 	m.ownUserAllowed = false
-	assert.ErrorIs(t, startNamed(t, m, "a"), ErrRunAsShared, "the Manager's own user is refused")
+	own := &Credential{UID: uint32(os.Geteuid()), GID: uint32(os.Getegid())}
+	refused := ErrRunAsShared
+	if os.Geteuid() == 0 {
+		refused = ErrRunAsRoot // root's own user is refused as root
+	}
+	assert.ErrorIs(t, m.StartInstance(context.Background(), InstanceSpec{Name: "a", Mode: ModeServer, RunAs: own}),
+		refused, "the Manager's own user is refused")
 	m.ownUserAllowed = true
 
 	require.NoError(t, startNamed(t, m, "a"))
