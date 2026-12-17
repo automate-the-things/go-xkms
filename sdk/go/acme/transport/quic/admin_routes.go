@@ -16,6 +16,7 @@ package quic
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/jeremyhahn/go-xkms/sdk/go/acme/transport"
@@ -244,7 +245,9 @@ func resolveAdminURL(baseURL string, key routeKey, req interface{}) string {
 		if id == "" {
 			return ""
 		}
-		path = strings.Replace(path, "{"+field+"}", id, 1)
+		// Each value is one path segment: a "/", "?" or "#" in it cannot
+		// change the route the request reaches.
+		path = strings.Replace(path, "{"+field+"}", url.PathEscape(id), 1)
 	}
 	query, err := transport.EncodeQuery(req, info.query)
 	if err != nil {

@@ -13,48 +13,104 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// Package virtualtpmappraisal_test appraises recorded host and VM evidence
-// (testdata/recorded.json) through pkg/attestation/vtpmappraisal: the
-// recorded evidence affirms, and a VM quote with another host's binding
-// quote, or with no binding quote, is refused (SPEC row
-// virtual-tpm-appraisal). VTPM_RECORD=1 records the evidence again.
+// Package virtualtpmappraisal_test appraises the recorded evidence of
+// testdata/recorded.json through pkg/attestation/vtpmappraisal at the
+// recording's fixed clock: the evidence affirms, and a VM quote with
+// another host's binding quote, or with no binding quote, is refused (SPEC
+// row virtual-tpm-appraisal). The recording is of software keys standing
+// in for a host TPM, a second host's TPM and a vTPM (testdata/README.md).
+// VTPM_RECORD=1 records the evidence again.
 package virtualtpmappraisal_test
 
 import (
+	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
+	"math/big"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/results"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/vtpmappraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/ca"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
 const recordedPath = "testdata/recorded.json"
 
-// recorded is the recorded host and VM evidence. Keys are PKIX DER.
+// recordedClock is the fixed clock the evidence was recorded at and is
+// appraised at.
+var recordedClock = time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)
+
+// recorded is the recorded evidence. Certificates are DER.
 type recorded struct {
-	Tenant       string                 `json:"tenant"`
-	Nonce        []byte                 `json:"nonce"`
-	Params       []byte                 `json:"params"`
-	Host         []results.Result       `json:"host"`
-	HostAK       []byte                 `json:"host-ak"`
-	Binding      *vtpmappraisal.Quote   `json:"binding"`
-	OtherBinding *vtpmappraisal.Quote   `json:"other-host-binding"`
-	VTPMAK       []byte                 `json:"vtpm-ak"`
-	Quote        *vtpmappraisal.Quote   `json:"quote"`
-	Boundary     vtpmappraisal.Boundary `json:"boundary"`
-	Generation   uint64                 `json:"generation"`
+	Tenant string    `json:"tenant"`
+	VMID   string    `json:"vm-id"`
+	Clock  time.Time `json:"clock"`
+	Nonce  []byte    `json:"nonce"`
+	Params []byte    `json:"params"`
+
+	// The tenant's anchors: the TPM manufacturer root (ek-root), the AK
+	// CA (ak-root), the reference value CA and the endorsement
+	// intermediate that issues vTPM EK certificates.
+	ManufacturerRoot        []byte `json:"manufacturer-root"`
+	AKRoot                  []byte `json:"ak-root"`
+	ReferenceValueRoot      []byte `json:"reference-value-root"`
+	EndorsementIntermediate []byte `json:"endorsement-intermediate"`
+
+	ReferenceValuesName string `json:"reference-values-name"`
+	ReferenceValues     []byte `json:"reference-values"`
+
+	HostEK     []byte                      `json:"host-ek"`
+	HostAK     []byte                      `json:"host-ak"`
+	HostResult appraisal.AttestationResult `json:"host-result"`
+	HostClock  appraisal.QuoteClock        `json:"host-quote-clock"`
+	VTPMEK     []byte                      `json:"vtpm-ek"`
+	VTPMAK     []byte                      `json:"vtpm-ak"`
+	Binding    *vtpmappraisal.Quote        `json:"binding"`
+	Other      *vtpmappraisal.Quote        `json:"other-host-binding"`
+	Quote      *vtpmappraisal.Quote        `json:"quote"`
+	Generation uint64                      `json:"generation"`
 }
 
-func load(t *testing.T) (*recorded, *vtpmappraisal.Evidence) {
+type generations map[string]uint64
+
+func (g generations) Generation(_ context.Context, vmID string) (uint64, bool, error) {
+	n, ok := g[vmID]
+	return n, ok, nil
+}
+
+func parse(t *testing.T, der []byte) *x509.Certificate {
+	t.Helper()
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatalf("parse recorded certificate: %v", err)
+	}
+	return cert
+}
+
+func pemOf(der []byte) []byte {
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+}
+
+// load reads the recording into a tenant's appraisal store and stored
+// results, and returns the recording, its evidence and an appraiser at
+// the recorded clock.
+func load(t *testing.T) (*recorded, *vtpmappraisal.Evidence, *vtpmappraisal.Appraiser) {
 	t.Helper()
 	raw, err := os.ReadFile(recordedPath)
 	if err != nil {
@@ -64,32 +120,71 @@ func load(t *testing.T) (*recorded, *vtpmappraisal.Evidence) {
 	if err := json.Unmarshal(raw, &rec); err != nil {
 		t.Fatalf("decode recorded evidence: %v", err)
 	}
-	hostAK, err := x509.ParsePKIXPublicKey(rec.HostAK)
+	ctx := context.Background()
+	now := func() time.Time { return rec.Clock }
+	store, err := appraisal.NewStore(appraisal.StoreConfig{DAOs: testutil.NewMemoryDAOFactory()})
 	if err != nil {
-		t.Fatalf("parse host AK: %v", err)
+		t.Fatalf("store: %v", err)
 	}
-	vtpmAK, err := x509.ParsePKIXPublicKey(rec.VTPMAK)
+	quotes, err := appraisal.NewAppraiser(store, appraisal.WithClock(now))
 	if err != nil {
-		t.Fatalf("parse vTPM AK: %v", err)
+		t.Fatalf("appraiser: %v", err)
 	}
-	return &rec, &vtpmappraisal.Evidence{
-		Tenant: rec.Tenant, Host: rec.Host, HostAK: hostAK, Binding: rec.Binding,
-		VTPMAK: vtpmAK, Quote: rec.Quote, Nonce: rec.Nonce, Params: rec.Params,
-		Boundary: rec.Boundary, Generation: rec.Generation,
+	for _, e := range []appraisal.PutEndorsementRequest{
+		{Name: "tpm-manufacturer", Kind: appraisal.EndorsementEKRoot, CertificatePEM: pemOf(rec.ManufacturerRoot)},
+		{Name: "ak-ca", Kind: appraisal.EndorsementAKRoot, CertificatePEM: pemOf(rec.AKRoot)},
+		{Name: "rv-ca", Kind: appraisal.EndorsementReferenceSigner, CertificatePEM: pemOf(rec.ReferenceValueRoot)},
+	} {
+		if _, err := quotes.PutEndorsement(ctx, rec.Tenant, &e); err != nil {
+			t.Fatalf("endorse %s: %v", e.Name, err)
+		}
 	}
+	if _, err := quotes.PutReferenceValues(ctx, rec.Tenant, &appraisal.PutReferenceValuesRequest{Name: rec.ReferenceValuesName, SignedCoRIM: rec.ReferenceValues}); err != nil {
+		t.Fatalf("reference values: %v", err)
+	}
+	stored, err := appraisal.NewResults(appraisaltest.NewMemoryStore())
+	if err != nil {
+		t.Fatalf("results: %v", err)
+	}
+	hostResult := rec.HostResult
+	if err := stored.Record(ctx, rec.Tenant, rec.HostAK, &hostResult, rec.HostClock); err != nil {
+		t.Fatalf("record host result: %v", err)
+	}
+	intermediate := parse(t, rec.EndorsementIntermediate)
+	ev := &vtpmappraisal.Evidence{
+		Tenant:            rec.Tenant,
+		HostAKCertificate: parse(t, rec.HostAK),
+		HostEKCertificate: parse(t, rec.HostEK),
+		Binding:           rec.Binding,
+		VTPMEKCertificate: parse(t, rec.VTPMEK),
+		VTPMEKChain:       []*x509.Certificate{intermediate},
+		VTPMAKCertificate: parse(t, rec.VTPMAK),
+		Quote:             rec.Quote,
+		Nonce:             rec.Nonce,
+		Params:            rec.Params,
+		ReferenceValues:   rec.ReferenceValuesName,
+	}
+	app := &vtpmappraisal.Appraiser{
+		Results:                 stored,
+		Quotes:                  quotes,
+		EndorsementIntermediate: intermediate,
+		Generations:             generations{rec.VMID: rec.Generation},
+		Now:                     now,
+	}
+	return &rec, ev, app
 }
 
 func TestVirtualTPMAppraisal_RecordedEvidenceAffirms(t *testing.T) {
-	_, ev := load(t)
-	r, err := (&vtpmappraisal.Appraiser{}).Appraise(ev)
+	rec, ev, app := load(t)
+	r, err := app.Appraise(context.Background(), ev)
 	if err != nil {
 		t.Fatalf("Appraise recorded evidence: %v", err)
 	}
 	if r.Status != results.TierAffirming || r.HostResult != results.TierAffirming {
 		t.Fatalf("status %q host.result %q, want affirming", r.Status, r.HostResult)
 	}
-	if r.RootClass != vtpmappraisal.ClassHardware || r.HostClass != vtpmappraisal.ClassHardware ||
-		r.Class != vtpmappraisal.ClassVirtual || r.Boundary != vtpmappraisal.BoundaryHostProcess || r.Generation == 0 {
+	if r.RootClass != claims.RootVirtual || r.Boundary != claims.BoundaryHypervisor ||
+		r.HostClass != claims.HostClassNone || r.VMID != rec.VMID || r.Generation != rec.Generation {
 		t.Fatalf("result fields = %+v", r)
 	}
 	raw, err := json.Marshal(r)
@@ -105,25 +200,121 @@ func TestVirtualTPMAppraisal_RecordedEvidenceAffirms(t *testing.T) {
 			t.Errorf("result carries no %q", k)
 		}
 	}
-	if err := vtpmappraisal.RequireClass(r, vtpmappraisal.ClassHardware); !errors.Is(err, vtpmappraisal.ErrClassBelowPolicy) {
-		t.Fatalf("hardware-class release of a vTPM result: err = %v, want ErrClassBelowPolicy", err)
-	}
 }
 
 func TestVirtualTPMAppraisal_OtherHostBindingQuoteRefused(t *testing.T) {
-	rec, ev := load(t)
-	ev.Binding = rec.OtherBinding
-	if _, err := (&vtpmappraisal.Appraiser{}).Appraise(ev); !errors.Is(err, vtpmappraisal.ErrBindingQuoteRefused) {
+	rec, ev, app := load(t)
+	ev.Binding = rec.Other
+	if _, err := app.Appraise(context.Background(), ev); !errors.Is(err, vtpmappraisal.ErrBindingQuoteRefused) {
 		t.Fatalf("err = %v, want ErrBindingQuoteRefused", err)
 	}
 }
 
 func TestVirtualTPMAppraisal_NoBindingQuoteRefused(t *testing.T) {
-	_, ev := load(t)
+	_, ev, app := load(t)
 	ev.Binding = nil
-	if _, err := (&vtpmappraisal.Appraiser{}).Appraise(ev); !errors.Is(err, vtpmappraisal.ErrBindingQuoteMissing) {
+	if _, err := app.Appraise(context.Background(), ev); !errors.Is(err, vtpmappraisal.ErrBindingQuoteMissing) {
 		t.Fatalf("err = %v, want ErrBindingQuoteMissing", err)
 	}
+}
+
+// recorder issues the recording's certificates, valid around the fixed
+// clock.
+type recorder struct {
+	t      *testing.T
+	serial int64
+}
+
+func (r *recorder) key() *ecdsa.PrivateKey {
+	// local-keygen-ok: stands in for a software TPM's endorsement or attestation key, or a CA key of the recording.
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		r.t.Fatalf("generate key: %v", err)
+	}
+	return k
+}
+
+func (r *recorder) issue(tmpl *x509.Certificate, parent *appraisaltest.Authority, pub crypto.PublicKey, signer *ecdsa.PrivateKey) *x509.Certificate {
+	r.serial++
+	tmpl.SerialNumber = big.NewInt(r.serial)
+	tmpl.NotBefore = recordedClock.AddDate(-1, 0, 0)
+	tmpl.NotAfter = recordedClock.AddDate(10, 0, 0)
+	parentCert := tmpl
+	if parent != nil {
+		parentCert, signer = parent.Certificate, parent.Key
+	}
+	// local-keygen-ok: issues the recording's CA, EK and AK certificates.
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, parentCert, pub, signer)
+	if err != nil {
+		r.t.Fatalf("create certificate: %v", err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		r.t.Fatalf("parse certificate: %v", err)
+	}
+	return cert
+}
+
+func (r *recorder) authority(cn string, parent *appraisaltest.Authority) *appraisaltest.Authority {
+	k := r.key()
+	cert := r.issue(&x509.Certificate{
+		Subject:               pkix.Name{CommonName: cn},
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}, parent, &k.PublicKey, k)
+	return &appraisaltest.Authority{Certificate: cert, Key: k}
+}
+
+func (r *recorder) ek(parent *appraisaltest.Authority, pub crypto.PublicKey, cn string, virtual bool) *x509.Certificate {
+	tmpl := &x509.Certificate{
+		Subject:            pkix.Name{CommonName: cn},
+		KeyUsage:           x509.KeyUsageKeyEncipherment,
+		UnknownExtKeyUsage: []asn1.ObjectIdentifier{evidence.OIDTCGKpEKCertificate},
+	}
+	if virtual {
+		tmpl.Policies = []x509.OID{evidence.OIDVirtualTPMPolicy}
+	}
+	return r.issue(tmpl, parent, pub, nil)
+}
+
+func (r *recorder) ak(parent *appraisaltest.Authority, pub crypto.PublicKey, ek *x509.Certificate, virtual bool) *x509.Certificate {
+	id, err := ca.EKCertificatePermanentIdentifier(ek)
+	if err != nil {
+		r.t.Fatalf("permanent identifier: %v", err)
+	}
+	value, err := ca.MarshalPermanentIdentifier(id, ca.OIDTCGOnEKPermIdSha256)
+	if err != nil {
+		r.t.Fatalf("marshal permanent identifier: %v", err)
+	}
+	subject := pkix.Name{CommonName: "attestation key"}
+	san, err := ca.BuildSubjectAltName(subject, nil, nil, nil, nil,
+		[]ca.OtherName{{TypeID: ca.OIDPermanentIdentifier, Value: value}}, nil)
+	if err != nil {
+		r.t.Fatalf("subjectAltName: %v", err)
+	}
+	tmpl := &x509.Certificate{
+		Subject:         subject,
+		KeyUsage:        x509.KeyUsageDigitalSignature,
+		Policies:        []x509.OID{evidence.OIDTCGVerifiedTPMRestrictedPolicy},
+		ExtraExtensions: []pkix.Extension{san},
+	}
+	if virtual {
+		tmpl.Policies = append(tmpl.Policies, evidence.OIDVirtualTPMPolicy)
+	}
+	return r.issue(tmpl, parent, pub, nil)
+}
+
+func (r *recorder) quote(ak *appraisaltest.AttestationKey, qualifying []byte, pcrs map[uint32][]byte) *vtpmappraisal.Quote {
+	q, err := appraisaltest.SignQuote(ak, pcrs, qualifying)
+	if err != nil {
+		r.t.Fatalf("sign quote: %v", err)
+	}
+	out := &vtpmappraisal.Quote{Attest: q.Attest, Signature: q.Signature, PCRs: map[int][]byte{}}
+	for i, v := range pcrs {
+		out.PCRs[int(i)] = v
+	}
+	return out
 }
 
 // TestVirtualTPMAppraisal_Record writes testdata/recorded.json again when
@@ -132,53 +323,79 @@ func TestVirtualTPMAppraisal_Record(t *testing.T) {
 	if os.Getenv("VTPM_RECORD") != "1" {
 		t.Skip("VTPM_RECORD=1 records the evidence")
 	}
-	newAK := func() *appraisaltest.AttestationKey {
-		// local-keygen-ok: stands in for a TPM-resident attestation key.
-		k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-		if err != nil {
-			t.Fatalf("generate AK: %v", err)
-		}
-		return &appraisaltest.AttestationKey{Key: k}
+	r := &recorder{t: t}
+	manufacturer := r.authority("TPM manufacturer root", nil)
+	endorsementRoot := r.authority("endorsement root", nil)
+	intermediate := r.authority("endorsement intermediate", endorsementRoot)
+	akCA := r.authority("AK CA", nil)
+	rvCA := r.authority("reference value CA", nil)
+	signerKey := r.key()
+	signer := r.issue(&x509.Certificate{
+		Subject:  pkix.Name{CommonName: "reference value signer"},
+		KeyUsage: x509.KeyUsageDigitalSignature,
+	}, rvCA, &signerKey.PublicKey, nil)
+	vmPCRs := appraisaltest.PCRValues(0, 4, 7)
+	corim, err := appraisaltest.SignCoRIM(vmPCRs, signerKey, []*x509.Certificate{signer})
+	if err != nil {
+		t.Fatalf("sign CoRIM: %v", err)
 	}
-	der := func(ak *appraisaltest.AttestationKey) []byte {
-		b, err := x509.MarshalPKIXPublicKey(&ak.Key.PublicKey)
-		if err != nil {
-			t.Fatalf("encode AK: %v", err)
-		}
-		return b
+
+	// The host's software TPM and a second host's software TPM.
+	hostEKKey, hostAKKey, otherAKKey := r.key(), r.key(), r.key()
+	hostEK := r.ek(manufacturer, &hostEKKey.PublicKey, "host endorsement key", false)
+	hostAK := &appraisaltest.AttestationKey{Key: hostAKKey, Certificate: r.ak(akCA, &hostAKKey.PublicKey, hostEK, false)}
+	otherEKKey := r.key()
+	otherEK := r.ek(manufacturer, &otherEKKey.PublicKey, "other host endorsement key", false)
+	otherAK := &appraisaltest.AttestationKey{Key: otherAKKey, Certificate: r.ak(akCA, &otherAKKey.PublicKey, otherEK, false)}
+
+	// The vTPM of VM vm-1 on the host.
+	const vmID = "vm-1"
+	hostDigest, err := evidence.HostEKDigest(hostEK.PublicKey)
+	if err != nil {
+		t.Fatalf("host EK digest: %v", err)
 	}
-	quote := func(ak *appraisaltest.AttestationKey, qualifying []byte, pcrs ...uint32) *vtpmappraisal.Quote {
-		q, err := appraisaltest.SignQuote(ak, appraisaltest.PCRValues(pcrs...), qualifying)
-		if err != nil {
-			t.Fatalf("sign quote: %v", err)
-		}
-		out := &vtpmappraisal.Quote{Attest: q.Attest, Signature: q.Signature, PCRs: map[int][]byte{}}
-		for i, v := range q.PCRs {
-			out.PCRs[int(i)] = v
-		}
-		return out
-	}
-	host, other, vtpm := newAK(), newAK(), newAK()
+	vtpmEKKey, vtpmAKKey := r.key(), r.key()
+	vtpmEK := r.ek(intermediate, &vtpmEKKey.PublicKey, evidence.VirtualTPMSubject(vmID, hostDigest), true)
+	vtpmAK := &appraisaltest.AttestationKey{Key: vtpmAKKey, Certificate: r.ak(akCA, &vtpmAKKey.PublicKey, vtpmEK, true)}
+
 	nonce := make([]byte, 32)
 	if _, err := rand.Read(nonce); err != nil {
 		t.Fatalf("nonce: %v", err)
 	}
 	params := []byte("SHA-512|ML-KEM-768")
-	digest, err := vtpmappraisal.BindingDigest(0, params, nonce, &vtpm.Key.PublicKey)
+	digest, err := vtpmappraisal.BindingDigest(0, params, nonce, &vtpmAKKey.PublicKey)
 	if err != nil {
 		t.Fatalf("binding digest: %v", err)
 	}
-	tv := results.TrustVector{InstanceIdentity: results.ValueAffirming, Executables: results.ValueAffirming}
 	rec := recorded{
-		Tenant: "acme", Nonce: nonce, Params: params,
-		Host: []results.Result{{
-			Tenant: "acme", Layer: results.LayerBoot, Class: results.ClassTPM2,
-			IssuedAt: time.Now().Unix(), ExpiresAt: time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC).Unix(),
-			TrustVector: tv, Status: tv.Status(),
-		}},
-		HostAK: der(host), Binding: quote(host, digest, 0, 7), OtherBinding: quote(other, digest, 0, 7),
-		VTPMAK: der(vtpm), Quote: quote(vtpm, nonce, 0, 4, 7),
-		Boundary: vtpmappraisal.BoundaryHostProcess, Generation: 1,
+		Tenant: "acme", VMID: vmID, Clock: recordedClock, Nonce: nonce, Params: params,
+		ManufacturerRoot:        manufacturer.Certificate.Raw,
+		AKRoot:                  akCA.Certificate.Raw,
+		ReferenceValueRoot:      rvCA.Certificate.Raw,
+		EndorsementIntermediate: intermediate.Certificate.Raw,
+		ReferenceValuesName:     "vm-golden",
+		ReferenceValues:         corim,
+		HostEK:                  hostEK.Raw,
+		HostAK:                  hostAK.Certificate.Raw,
+		HostResult: appraisal.AttestationResult{
+			Verified: true,
+			Checks: []appraisal.AppraisalCheck{
+				{Name: appraisal.AppraisalCheckAKCertificate, Outcome: appraisal.AppraisalPass},
+				{Name: appraisal.AppraisalCheckQuote, Outcome: appraisal.AppraisalPass},
+				{Name: appraisal.AppraisalCheckEventLog, Outcome: appraisal.AppraisalSkipped},
+				{Name: appraisal.AppraisalCheckBaseline, Outcome: appraisal.AppraisalPass},
+			},
+			ReferenceValues: "host-golden",
+			AppraisedAt:     recordedClock.Add(-time.Minute),
+		},
+		// appraisaltest.SignQuote stamps TPM clock 1, reset 0, restart 0.
+		HostClock:  appraisal.QuoteClock{Clock: 1},
+		VTPMEK:     vtpmEK.Raw,
+		VTPMAK:     vtpmAK.Certificate.Raw,
+		Binding:    r.quote(hostAK, digest, appraisaltest.PCRValues(0, 7)),
+		Other:      r.quote(otherAK, digest, appraisaltest.PCRValues(0, 7)),
+		Quote:      r.quote(vtpmAK, nonce, vmPCRs),
+		Generation: 1,
 	}
 	raw, err := json.MarshalIndent(rec, "", "  ")
 	if err != nil {
