@@ -17,15 +17,24 @@ import (
 	"context"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/ca/provider"
 	"github.com/jeremyhahn/go-xkms/pkg/metrics"
 )
 
 // getOfflineRootCA returns the CA as a provider.OfflineRootCA (SPEC row
-// ca-continuity). Returns ErrNotConfigured if no CA is wired, or
-// ErrNotSupported if the CA cannot stand under an offline root.
-func (s *XKMSService) getOfflineRootCA() (provider.OfflineRootCA, error) {
+// ca-continuity). The CA is the deployment's one CA, so only the system
+// tenant may list or import for it: any other caller is refused with a
+// *TenantBindingError that reads as not-found, before the CA is asked.
+// Returns ErrNotConfigured if no CA is wired, or ErrNotSupported if the CA
+// cannot stand under an offline root.
+func (s *XKMSService) getOfflineRootCA(ctx context.Context, op string) (provider.OfflineRootCA, error) {
+	if !qrdbsdk.IdentityIsSystemTenant(auth.GetIdentity(ctx)) {
+		return nil, refuseTenant(ctx, op, "")
+	}
 	c := s.ca.load()
 	if c == nil {
 		return nil, ErrNotConfigured
@@ -48,7 +57,7 @@ func (s *XKMSService) OfflineSigningRequests(ctx context.Context, req *transport
 	if req == nil {
 		return nil, ErrNilRequest
 	}
-	offline, err := s.getOfflineRootCA()
+	offline, err := s.getOfflineRootCA(ctx, "offline signing requests")
 	if err != nil {
 		return nil, err
 	}
@@ -83,7 +92,7 @@ func (s *XKMSService) ImportIssuedCA(ctx context.Context, req *transport.ImportI
 	if len(req.CertificatePEM) == 0 {
 		return nil, ErrNilData
 	}
-	offline, err := s.getOfflineRootCA()
+	offline, err := s.getOfflineRootCA(ctx, "import issued ca")
 	if err != nil {
 		return nil, err
 	}
