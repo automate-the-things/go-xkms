@@ -1325,7 +1325,11 @@ func AuthCommands() []CommandDefinition {
 			ArgDefinition{Flag: "label", Value: "it-factor", Description: "Factor label"},
 			credential("00ff")),
 		def("auth-factor-list", []string{"auth", "factor", "list"}, "List a user's factors", user),
+		// rotate builds the replacement from the add flag set, so it names the
+		// new factor's type and label as add does.
 		def("auth-factor-rotate", []string{"auth", "factor", "rotate"}, "Rotate a factor", factor, user,
+			ArgDefinition{Flag: "type", Value: "fido2", Description: "Replacement factor type"},
+			ArgDefinition{Flag: "label", Value: "it-factor-rotated", Description: "Replacement factor label"},
 			credential("ff00")),
 		def("auth-factor-relabel", []string{"auth", "factor", "relabel"}, "Relabel a factor", factor,
 			ArgDefinition{Flag: "label", Value: "it-factor-2", Description: "New label"}),
