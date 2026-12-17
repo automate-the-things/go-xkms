@@ -340,7 +340,6 @@ func TestTenantCA_DeleteTenantRemovesKeys(t *testing.T) {
 	require.NoError(t, err)
 }
 
-
 // refusingDeleteTenants is a tenant service whose deletion fails, as a
 // go-qrdb delete that does not commit.
 type refusingDeleteTenants struct {
@@ -383,7 +382,6 @@ func TestTenantCA_FailedDeleteKeepsKeys(t *testing.T) {
 	_, err = svc.GetTenantIntermediateCA(ctx, tenantID, intCA.ID)
 	assert.NoError(t, err, "a live tenant's intermediate CA must stay readable")
 }
-
 
 // An intermediate CA's purpose becomes part of its backend key name, so a
 // purpose with a separator, or any character outside the strict set, is

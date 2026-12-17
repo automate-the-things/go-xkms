@@ -72,7 +72,6 @@ func TestListSigningKeys_OwnTenantOnly(t *testing.T) {
 	assert.ElementsMatch(t, []string{kms.TenantRootCAID, "issuing-1"}, ids)
 }
 
-
 // A backend with a fixed key slot puts every generated key in one slot, so a
 // second CA key would overwrite the first: the service refuses to provision
 // on it, and the first key stays the only key the slot ever received.

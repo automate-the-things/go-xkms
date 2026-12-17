@@ -430,7 +430,6 @@ func (s *TenantAwareAdminService) releaseTenant(ctx context.Context, tenantID st
 	}
 }
 
-
 // releaseTenantACME removes the ACME accounts and the external account
 // binding records of a tenant whose deletion has committed: those in the
 // tenant's own store, and the accounts of the shared store bound to the
@@ -2266,7 +2265,6 @@ func isValidEABPurpose(purpose string) bool {
 		return false
 	}
 }
-
 
 // maxCAPurposeLen bounds an intermediate CA purpose, which names its key.
 const maxCAPurposeLen = 64
