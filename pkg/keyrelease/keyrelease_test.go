@@ -576,6 +576,60 @@ func TestJudge_ClassBeforeTCBAndReferenceValues(t *testing.T) {
 	requireJudged(t, r, testRecord(), a, ReasonReferenceValues)
 }
 
+
+// The binding is judged before the class policy (steps 6 and 7 of the
+// decision): evidence that binds another recipient key and is also below the
+// minimum root class, or outside the accepted boundaries, is refused and
+// audited as a binding mismatch through ReleaseKey.
+func TestReleaseKey_BindingBeforeClass(t *testing.T) {
+	other := workloadKey(t)
+	cases := []struct {
+		name string
+		rec  *keypolicy.Record
+		a    func(*testing.T) *fakeAppraisal
+	}{
+		{"root class below minimum", testRecord(), func(t *testing.T) *fakeAppraisal {
+			a := boundAppraisal(t, workloadKey(t).PublicKey())
+			a.rootClass = string(claims.RootVirtual)
+			return a
+		}},
+		{"root class missing", testRecord(), func(t *testing.T) *fakeAppraisal {
+			a := boundAppraisal(t, workloadKey(t).PublicKey())
+			a.rootClass = ""
+			return a
+		}},
+		{"platform class not allowed", testRecord(), func(t *testing.T) *fakeAppraisal {
+			a := boundAppraisal(t, workloadKey(t).PublicKey())
+			a.format = formatTPM
+			return a
+		}},
+		{"boundary not accepted", virtualRecord(claims.BoundaryInGuestSVSM), func(t *testing.T) *fakeAppraisal {
+			return virtualAppraisal(t, claims.BoundaryInGuestSoftware)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sink := &recordingSink{}
+			r := newTestReleaser(t, sink)
+			a := tc.a(t)
+			a.boundKey = other.PublicKey().Bytes()
+
+			rel, err := r.ReleaseKey(context.Background(), Request{Record: tc.rec, Material: keyMaterial(t), Appraisal: a})
+			assert.Nil(t, rel, "a refusal returns no key material")
+			var refusal *RefusalError
+			require.True(t, errors.As(err, &refusal), "got %v", err)
+			assert.Equal(t, ReasonKeyBinding, refusal.Reason)
+			assert.Equal(t, resultName, refusal.ResultID)
+
+			require.Len(t, sink.events, 1)
+			ev := sink.events[0]
+			assert.False(t, ev.Released)
+			assert.Equal(t, ReasonKeyBinding, ev.Reason)
+			assert.Equal(t, resultName, ev.ResultID)
+		})
+	}
+}
+
 // A release the audit sink cannot record is withheld.
 func TestReleaseKeyAuditFailureWithholdsKey(t *testing.T) {
 	sinkErr := errors.New("audit store down")

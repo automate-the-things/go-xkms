@@ -244,6 +244,13 @@ func (r *Releaser) judge(rec *keypolicy.Record, a Appraisal, now time.Time) (*ec
 	if !ok {
 		return nil, ReasonUnknownFormat, string(a.Format())
 	}
+	// The binding is step 6 of the decision and the class policy step 7:
+	// a result that binds the wrong recipient key is refused as such, never
+	// masked by a class refusal.
+	pub, err := boundKey(a)
+	if err != nil {
+		return nil, ReasonKeyBinding, err.Error()
+	}
 	if !slices.Contains(cond.PlatformClasses, class) {
 		return nil, ReasonPlatformClass, class
 	}
@@ -268,10 +275,6 @@ func (r *Releaser) judge(rec *keypolicy.Record, a Appraisal, now time.Time) (*ec
 	}
 	if at.IsZero() || now.Sub(at) > cond.MaxEvidenceAge() {
 		return nil, ReasonEvidenceStale, ""
-	}
-	pub, err := boundKey(a)
-	if err != nil {
-		return nil, ReasonKeyBinding, err.Error()
 	}
 	return pub, "", ""
 }
