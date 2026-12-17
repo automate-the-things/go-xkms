@@ -49,7 +49,7 @@ func TestPermissionGate_WrapLogsDenialCause(t *testing.T) {
 	gate, _ := bufferedGate(&buf)
 
 	served := false
-	h := gate.Wrap(auth.ResourceACMEEAB, auth.ActionCreate, func(w http.ResponseWriter, r *http.Request) {
+	h := gate.WrapPermission(qrdbsdk.PermissionACMEEABCreate, func(w http.ResponseWriter, r *http.Request) {
 		served = true
 	})
 
@@ -66,8 +66,8 @@ func TestPermissionGate_WrapLogsDenialCause(t *testing.T) {
 	assert.Contains(t, logs, "ACME admin authorization denied")
 	assert.Contains(t, logs, "subject=test-subject")
 	assert.Contains(t, logs, "tenant=tenant-a")
-	assert.Contains(t, logs, "resource="+auth.ResourceACMEEAB)
-	assert.Contains(t, logs, "action="+auth.ActionCreate)
+	assert.Contains(t, logs, "resource="+qrdbsdk.PermissionResource(qrdbsdk.PermissionACMEEABCreate))
+	assert.Contains(t, logs, "action="+qrdbsdk.PermissionAction(qrdbsdk.PermissionACMEEABCreate))
 	assert.Contains(t, logs, "method=POST")
 	assert.Contains(t, logs, "path=/api/v1/tenants/tenant-a/eab")
 	assert.Contains(t, logs, "error=\""+errTestDenied.Error()+"\"")
@@ -85,7 +85,7 @@ func TestPermissionGate_WrapAllowedDoesNotLogDenial(t *testing.T) {
 	gate, _ := bufferedGate(&buf)
 
 	served := false
-	h := gate.Wrap(auth.ResourceACMEEAB, auth.ActionCreate, func(w http.ResponseWriter, r *http.Request) {
+	h := gate.WrapPermission(qrdbsdk.PermissionACMEEABCreate, func(w http.ResponseWriter, r *http.Request) {
 		served = true
 		w.WriteHeader(http.StatusOK)
 	})
@@ -109,7 +109,7 @@ func TestPermissionGate_AuthorizeLogsUnauthenticatedCause(t *testing.T) {
 	var buf bytes.Buffer
 	gate, _ := bufferedGate(&buf)
 
-	err := gate.Authorize(context.Background(), auth.ResourceCerts, auth.ActionList,
+	err := gate.Authorize(context.Background(), "certs", auth.ActionList,
 		slog.String("method", "GET"), slog.String("path", "/api/v1/certificates"))
 	require.ErrorIs(t, err, auth.ErrUnauthenticated)
 

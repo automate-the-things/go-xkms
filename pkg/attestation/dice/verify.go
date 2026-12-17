@@ -24,6 +24,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
 
@@ -136,6 +137,13 @@ type VerifyOptions struct {
 	// and returned decoded in Evidence.ClaimsV2. When it is nil, only the
 	// digest's shape is checked.
 	SecurityEventRecord []byte
+
+	// LayerReferences are the reference CoSWIDs a trusted-firmware claims set
+	// (eat_profile OIDEATProfileTrustedFirmware) is appraised against with
+	// AppraiseLayers. When nil the set's layers are parsed and returned in
+	// Evidence.ClaimsTrustedFirmware but not appraised. Ignored for version-1
+	// and version-2 sets.
+	LayerReferences []refvalue.SoftwareTag
 }
 
 // Evidence is what a verified DICE chain established.
@@ -170,6 +178,11 @@ type Evidence struct {
 	// eat_profile and its verified submodules (VerifyClaimsSetV2), or nil
 	// when the leaf carried a version-1 set.
 	ClaimsV2 *ClaimsSetV2
+
+	// ClaimsTrustedFirmware is what a trusted-firmware claims set states
+	// (VerifyClaimsSetTrustedFirmware), or nil when the leaf carried a
+	// version-1 or version-2 set.
+	ClaimsTrustedFirmware *ClaimsSetTrustedFirmware
 }
 
 // Verify checks a DICE certificate chain and returns what it established.
@@ -192,6 +205,10 @@ type Evidence struct {
 //     or from a leaf signed by LeafSignerKey (ErrClaimsSetV2Unanchored
 //     otherwise), and its profile and submodules
 //     must pass VerifyClaimsSetV2, with SecurityEventRecord when one is set.
+//     4b. A set whose eat_profile is an OID is read by its profile's rules
+//     instead (ClaimsSetProfile): the trusted-firmware OID by
+//     VerifyClaimsSetTrustedFirmware, appraised with AppraiseLayers when
+//     LayerReferences is set; any other OID is ErrUnknownEatProfile.
 //  5. The device reports no operational state the verifier refuses: neither
 //     in the leaf's flags nor as a software root of trust -- notSecure or a
 //     software vendorInfo -- on any certificate of the verified path.
@@ -285,6 +302,7 @@ func Verify(chain []*x509.Certificate, opts *VerifyOptions) (*Evidence, error) {
 		return nil, err
 	}
 	var claimsV2 *ClaimsSetV2
+	var claimsTFW *ClaimsSetTrustedFirmware
 	if IsClaimsSetV2(claims) {
 		// The profile and submodules mean something only once the leaf
 		// that carries them descends from a root the operator configured,
@@ -292,7 +310,7 @@ func Verify(chain []*x509.Certificate, opts *VerifyOptions) (*Evidence, error) {
 		if paths == nil && !signerVerified {
 			return nil, ErrClaimsSetV2Unanchored
 		}
-		claimsV2, err = VerifyClaimsSetV2(claims, opts.SecurityEventRecord)
+		claimsV2, claimsTFW, err = verifyProfileClaims(claims, opts)
 		if err != nil {
 			return nil, err
 		}
@@ -323,7 +341,7 @@ func Verify(chain []*x509.Certificate, opts *VerifyOptions) (*Evidence, error) {
 		return nil, err
 	}
 
-	return &Evidence{TcbInfo: info, Claims: claims, Ueid: ueid, Flags: flags, RootType: rootType, ClaimsV2: claimsV2}, nil
+	return &Evidence{TcbInfo: info, Claims: claims, Ueid: ueid, Flags: flags, RootType: rootType, ClaimsV2: claimsV2, ClaimsTrustedFirmware: claimsTFW}, nil
 }
 
 // VerifyApplicationReference holds a leaf's measurements claim to the

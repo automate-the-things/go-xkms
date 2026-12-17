@@ -608,7 +608,7 @@ func (s *XKMSService) RotateKey(ctx context.Context, req *transport.RotateKeyReq
 	if err != nil {
 		return nil, err
 	}
-	rotated, err := s.rotateKey(ctx, b, backendName, req.KeyID)
+	rotated, err := s.rotateKey(ctx, b, backendName, req.KeyID, nil)
 	if err != nil {
 		return nil, err
 	}
