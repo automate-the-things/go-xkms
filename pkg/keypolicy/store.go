@@ -107,7 +107,6 @@ func validSegment(s string) bool {
 	return s != "" && s != "." && s != ".." && !strings.ContainsAny(s, "/\x00")
 }
 
-
 // validRelease refuses a record whose policy carries a release condition
 // that could never release the key: a write stores only a condition the
 // release path accepts, so a rejected write leaves the stored record as it
@@ -118,7 +117,6 @@ func validRelease(rec *Record) error {
 	}
 	return rec.Policy.Release.Validate()
 }
-
 
 // validReleaseChange is validRelease for a swap: a next record that carries
 // the expected record's condition unchanged is not refused, so a write that
