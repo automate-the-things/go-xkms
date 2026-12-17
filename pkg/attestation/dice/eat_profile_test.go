@@ -148,7 +148,9 @@ func TestEATProfile_VersionChosenByProfile(t *testing.T) {
 
 	t.Run("Verify reads each version by its own rules", func(t *testing.T) {
 		chain := v2Chain(t, tfwProfileOther(t))
-		evidence, err := Verify(chain.certs(), v2Options(chain))
+		opts := v2Options(chain)
+		opts.LayerReferences = tfwImageReference(t)
+		evidence, err := Verify(chain.certs(), opts)
 		require.NoError(t, err)
 		assert.Nil(t, evidence.ClaimsV2)
 		require.NotNil(t, evidence.ClaimsTrustedFirmware)

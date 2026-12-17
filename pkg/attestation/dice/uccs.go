@@ -257,6 +257,16 @@ func (c *ClaimsSet) Ueid() ([]byte, error) {
 // which of the two is the evidence undecidable -- and silently decided by
 // position.
 func ParseUccsEvidence(der []byte) (*ClaimsSet, error) {
+	uccs, err := uccsOctets(der)
+	if err != nil {
+		return nil, err
+	}
+	return ParseClaimsSet(uccs)
+}
+
+// uccsOctets returns the claims set an encoded UccsEvidence carries, as the
+// bytes that were signed.
+func uccsOctets(der []byte) ([]byte, error) {
 	elements, err := sequenceElements(der, ErrMalformedUccsEvidence)
 	if err != nil {
 		return nil, err
@@ -275,7 +285,17 @@ func ParseUccsEvidence(der []byte) (*ClaimsSet, error) {
 	if len(uccs.Bytes) == 0 {
 		return nil, &errs.Detail{Err: ErrMalformedUccsEvidence, Detail: "the uccs octet string is empty"}
 	}
-	return ParseClaimsSet(uccs.Bytes)
+	return uccs.Bytes, nil
+}
+
+// uccsBytesFromCertificate returns the claims set a certificate's
+// UccsEvidence extension carries, as the bytes that were signed.
+func uccsBytesFromCertificate(cert *x509.Certificate) ([]byte, error) {
+	value, err := extensionValue(cert, OIDUccsEvidence, ErrUccsEvidenceNotFound)
+	if err != nil {
+		return nil, err
+	}
+	return uccsOctets(value)
 }
 
 // MarshalUccsEvidence encodes a tcg-dice-UCCS-evidence extension value.
@@ -332,12 +352,17 @@ func ParseClaimsSet(uccs []byte) (*ClaimsSet, error) {
 	}
 
 	raw := make(map[int64]cbor.RawMessage)
-	decoder := uccsDecMode.NewDecoder(bytes.NewReader(uccs))
+	decoder := profileDecMode.NewDecoder(bytes.NewReader(uccs))
 	if err := decoder.Decode(&raw); err != nil {
 		return nil, claimsSetDecodeError(err)
 	}
 	if decoder.NumBytesRead() != len(uccs) {
 		return nil, &errs.Detail{Err: ErrMalformedClaimsSet, Detail: "trailing data after the claims set map"}
+	}
+	for key, value := range raw {
+		if err := checkClaimTags(key, value); err != nil {
+			return nil, err
+		}
 	}
 	if len(raw) == 0 {
 		return nil, &errs.Detail{Err: ErrMalformedClaimsSet, Detail: "the claims set is empty, so it states nothing"}
@@ -363,6 +388,32 @@ func ParseClaimsSet(uccs []byte) (*ClaimsSet, error) {
 		claims.Other[key] = bytes.Clone(value)
 	}
 	return claims, nil
+}
+
+// checkClaimTags refuses a CBOR tag anywhere in a claim but one: RFC 9090's
+// tag 111 at the head of eat_profile (265), whose content then carries no tag
+// (§1). The map is read with tags allowed only so that one tag reaches
+// ClaimsSetProfile.
+func checkClaimTags(key int64, value cbor.RawMessage) error {
+	content := value
+	if key == ClaimEatProfile && len(value) > 0 && value[0]>>cborMajorTypeShift == cborMajorTypeTag {
+		var tag cbor.RawTag
+		if err := profileDecMode.Unmarshal(value, &tag); err != nil {
+			return claimsSetDecodeError(err)
+		}
+		if tag.Number != cborTagOID {
+			return &errs.Detail{
+				Err:    ErrMalformedClaimsSet,
+				Detail: "eat_profile carries CBOR tag " + strconv.FormatUint(tag.Number, 10) + ", and only tag 111 is read",
+			}
+		}
+		content = tag.Content
+	}
+	var check cbor.RawMessage
+	if err := uccsDecMode.Unmarshal(content, &check); err != nil {
+		return &errs.Joined{Lead: ErrMalformedClaimsSet, Detail: "claim " + strconv.FormatInt(key, 10) + " carries a CBOR tag", Cause: err}
+	}
+	return nil
 }
 
 // MarshalClaimsSet encodes a claims set as the CBOR the uccs octet string

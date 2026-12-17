@@ -140,9 +140,9 @@ type VerifyOptions struct {
 
 	// LayerReferences are the reference CoSWIDs a trusted-firmware claims set
 	// (eat_profile OIDEATProfileTrustedFirmware) is appraised against with
-	// AppraiseLayers. When nil the set's layers are parsed and returned in
-	// Evidence.ClaimsTrustedFirmware but not appraised. Ignored for version-1
-	// and version-2 sets.
+	// AppraiseLayers. A trusted-firmware set is always appraised: when no
+	// reference names the evidence's tag-id, Verify fails with
+	// ErrLayerReferenceNotFound. Ignored for version-1 and version-2 sets.
 	LayerReferences []refvalue.SoftwareTag
 }
 
@@ -310,7 +310,7 @@ func Verify(chain []*x509.Certificate, opts *VerifyOptions) (*Evidence, error) {
 		if paths == nil && !signerVerified {
 			return nil, ErrClaimsSetV2Unanchored
 		}
-		claimsV2, claimsTFW, err = verifyProfileClaims(claims, opts)
+		claimsV2, claimsTFW, err = verifyProfileClaims(leaf, claims, opts.SecurityEventRecord, opts.LayerReferences)
 		if err != nil {
 			return nil, err
 		}
