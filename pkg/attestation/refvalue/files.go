@@ -55,6 +55,49 @@ func inOSLayer(rv ReferenceValue) bool {
 	return rv.Environment.Layer != nil && *rv.Environment.Layer == LayerOS
 }
 
+// oneOSEnvironment refuses a manifest whose os-layer file and folder
+// entries are signed for two distinct environments (another class,
+// vendor, model, index or instance). The Verifier cannot yet tell which
+// environment a measurement list belongs to, so pooling them would let a
+// folder signed for one excuse an unknown file of the other.
+func (m *Manifest) oneOSEnvironment() error {
+	var first *Environment
+	for i := range m.ReferenceValues {
+		rv := &m.ReferenceValues[i]
+		if !inOSLayer(*rv) || !hasPathKey(rv.Measurements) {
+			continue
+		}
+		if first == nil {
+			first = &rv.Environment
+			continue
+		}
+		if !sameEnvironment(*first, rv.Environment) {
+			return &errs.Detail{Err: ErrFileEntry, Detail: "file entries are signed for two distinct os environments; one manifest may name files of one os environment only"}
+		}
+	}
+	return nil
+}
+
+// hasPathKey reports whether any of ms names a file or folder.
+func hasPathKey(ms []Measurement) bool {
+	for _, meas := range ms {
+		if meas.Key.Kind == KeyKindPath {
+			return true
+		}
+	}
+	return false
+}
+
+// sameEnvironment reports whether a and b identify one environment.
+func sameEnvironment(a, b Environment) bool {
+	same := func(x, y *uint64) bool { return (x == nil) == (y == nil) && (x == nil || *x == *y) }
+	return a.ClassID == b.ClassID && a.ClassIDType == b.ClassIDType &&
+		a.Vendor == b.Vendor && a.Model == b.Model &&
+		same(a.Layer, b.Layer) && same(a.Index, b.Index) &&
+		a.Instance == b.Instance && a.InstanceType == b.InstanceType &&
+		bytes.Equal(a.InstanceBytes, b.InstanceBytes)
+}
+
 // ErrFileEntry reports a file entry that is not usable: a path that is not
 // absolute or is listed twice, or no SHA-256, SHA-384 or SHA-512 digest (or
 // two different digests of one algorithm).
@@ -77,8 +120,12 @@ func (f File) Digest(hash crypto.Hash) ([]byte, bool) {
 // Files returns the manifest's file entries of the os layer (LayerOS) by
 // path. Paths are compared exactly. A path listed twice, in one reference
 // value or in two, is refused, as is an entry without a SHA-256, SHA-384 or
-// SHA-512 digest. Path keys of another layer are not read.
+// SHA-512 digest. Path keys of another layer are not read, and path keys
+// signed for two distinct os-layer environments are refused.
 func (m *Manifest) Files() (map[string]File, error) {
+	if err := m.oneOSEnvironment(); err != nil {
+		return nil, err
+	}
 	out := make(map[string]File)
 	for _, rv := range m.ReferenceValues {
 		if !inOSLayer(rv) {
@@ -136,6 +183,9 @@ func fileEntry(meas Measurement) (File, error) {
 // or is listed twice is refused. Like Files, it reads the os layer (LayerOS)
 // only: a folder signed for another layer excuses nothing.
 func (m *Manifest) Folders() ([]string, error) {
+	if err := m.oneOSEnvironment(); err != nil {
+		return nil, err
+	}
 	seen := make(map[string]bool)
 	var out []string
 	for _, rv := range m.ReferenceValues {
