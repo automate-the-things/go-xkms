@@ -521,6 +521,7 @@ func TestVerifyAppraisesLifecycle(t *testing.T) {
 		{"CCA platform RoT provisioning", 0x2000, ErrLifecycle},
 		{"secured", 0x3000, nil},
 		{"secured, implementation-defined low byte", 0x30ff, nil},
+		{"first value above the secured range", 0x3100, ErrLifecycle},
 		{"non-CCA platform RoT debug", 0x4000, ErrLifecycle},
 		{"recoverable CCA platform RoT debug", 0x5003, ErrLifecycle},
 		{"decommissioned", 0x6000, ErrLifecycle},
