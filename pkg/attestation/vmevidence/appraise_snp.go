@@ -212,10 +212,12 @@ func bindingParams(hash string, suites []string) ([]byte, error) {
 // SNPCollateral is a tenant's cache of SEV-SNP appraisal collateral, filled
 // ahead of appraisal: AppraiseSNP reads it and makes no network call.
 type SNPCollateral interface {
-	// AMDCRL returns the DER certificate revocation list AMD's KDS
-	// publishes for product ("Milan", "Genoa"), signed by that product's
-	// ARK, as the tenant's cache holds it: nil when none is cached.
-	AMDCRL(ctx context.Context, product string) ([]byte, error)
+	// AMDCRLs returns every DER certificate revocation list the tenant's
+	// cache holds for product ("Milan", "Genoa"): the one the product's ARK
+	// signs, which covers the ASK and ASVK, and the ones an ASK or ASVK
+	// signs, which cover the VCEKs and VLEKs it issued. Nil when none is
+	// cached.
+	AMDCRLs(ctx context.Context, product string) ([][]byte, error)
 	// ReferenceValues returns the signed CoRIM (COSE_Sign1) the tenant
 	// stores under name: nil when none is stored.
 	ReferenceValues(ctx context.Context, name string) ([]byte, error)
@@ -260,11 +262,12 @@ type SNPAppraisal struct {
 // sentinels.
 //
 // coll is the tenant's cached collateral; the appraisal makes no network
-// call. The AMD CRL coll holds for the report's product must be signed by
-// the product's ARK that anchors the chain, current at the time of the
-// appraisal, and must list no certificate of the chain: missing, stale or
-// unauthenticated collateral is refused with ErrCollateral, a revoked chain
-// member with ErrRevoked.
+// call. Every certificate of the chain below the ARK, the report-signing
+// VCEK or VLEK included, must be covered by a CRL coll holds for the
+// report's product, issued and signed by that certificate's issuer in the
+// chain and current at the time of the appraisal, that does not list it:
+// missing, stale or unauthenticated collateral is refused with
+// ErrCollateral, a revoked chain member with ErrRevoked.
 func (v *Verifier) AppraiseSNP(ctx context.Context, coll SNPCollateral, report []byte, chain [][]byte, binding SNPBinding, ref SNPReference) (*SNPAppraisal, error) {
 	if err := checkSNPReference(ref); err != nil {
 		return nil, err
@@ -355,42 +358,53 @@ func snpProduct(chain []*x509.Certificate) (string, error) {
 	return product, nil
 }
 
-// checkSNPRevocation refuses a verified SEV-SNP chain unless coll holds a
-// CRL for product that the chain's ARK signed, that is current at now, and
-// that lists no member of the chain the ARK issued (the ASK or ASVK).
+// checkSNPRevocation refuses a verified SEV-SNP chain unless every member
+// below its root (the report-signing VCEK or VLEK, and the ASK or ASVK that
+// issued it) is covered by a CRL coll holds for product: one issued and
+// signed by the member's issuer in the chain, current at now, that does not
+// list the member. A cached CRL naming a chain member's issuer that does
+// not authenticate, or is not current, is refused rather than skipped.
 func checkSNPRevocation(ctx context.Context, coll SNPCollateral, product string, chain []*x509.Certificate, now time.Time) error {
-	der, err := coll.AMDCRL(ctx, product)
+	ders, err := coll.AMDCRLs(ctx, product)
 	if err != nil {
-		return fmt.Errorf("%w: read the %s CRL: %w", ErrCollateral, product, err)
+		return fmt.Errorf("%w: read the %s CRLs: %w", ErrCollateral, product, err)
 	}
-	if len(der) == 0 {
+	if len(ders) == 0 {
 		return fmt.Errorf("%w: no %s CRL is cached", ErrCollateral, product)
 	}
-	crl, err := x509.ParseRevocationList(der)
-	if err != nil {
-		return fmt.Errorf("%w: %s CRL: %w", ErrCollateral, product, err)
-	}
-	ark := chain[len(chain)-1]
-	if !bytes.Equal(crl.RawIssuer, ark.RawSubject) {
-		return fmt.Errorf("%w: %s CRL issued by %q, not the chain's %q", ErrCollateral, product, crl.Issuer, ark.Subject)
-	}
-	if err := crl.CheckSignatureFrom(ark); err != nil {
-		return fmt.Errorf("%w: %s CRL signature: %w", ErrCollateral, product, err)
-	}
-	if now.Before(crl.ThisUpdate) {
-		return fmt.Errorf("%w: %s CRL not valid before %s", ErrCollateral, product, crl.ThisUpdate.UTC().Format(time.RFC3339))
-	}
-	if crl.NextUpdate.IsZero() || !now.Before(crl.NextUpdate) {
-		return fmt.Errorf("%w: %s CRL stale since %s", ErrCollateral, product, crl.NextUpdate.UTC().Format(time.RFC3339))
-	}
-	for _, cert := range chain[:len(chain)-1] {
-		if !bytes.Equal(cert.RawIssuer, crl.RawIssuer) {
-			continue
+	crls := make([]*x509.RevocationList, 0, len(ders))
+	for _, der := range ders {
+		crl, err := x509.ParseRevocationList(der)
+		if err != nil {
+			return fmt.Errorf("%w: %s CRL: %w", ErrCollateral, product, err)
 		}
-		for _, entry := range crl.RevokedCertificateEntries {
-			if entry.SerialNumber != nil && entry.SerialNumber.Cmp(cert.SerialNumber) == 0 {
-				return fmt.Errorf("%w: %q serial %s is on the %s CRL", ErrRevoked, cert.Subject.CommonName, cert.SerialNumber, product)
+		crls = append(crls, crl)
+	}
+	for i, cert := range chain[:len(chain)-1] {
+		issuer := chain[i+1]
+		covered := false
+		for _, crl := range crls {
+			if !bytes.Equal(crl.RawIssuer, issuer.RawSubject) {
+				continue
 			}
+			if err := crl.CheckSignatureFrom(issuer); err != nil {
+				return fmt.Errorf("%w: %s CRL of %q: signature: %w", ErrCollateral, product, issuer.Subject.CommonName, err)
+			}
+			if now.Before(crl.ThisUpdate) {
+				return fmt.Errorf("%w: %s CRL of %q not valid before %s", ErrCollateral, product, issuer.Subject.CommonName, crl.ThisUpdate.UTC().Format(time.RFC3339))
+			}
+			if crl.NextUpdate.IsZero() || !now.Before(crl.NextUpdate) {
+				return fmt.Errorf("%w: %s CRL of %q stale since %s", ErrCollateral, product, issuer.Subject.CommonName, crl.NextUpdate.UTC().Format(time.RFC3339))
+			}
+			for _, entry := range crl.RevokedCertificateEntries {
+				if entry.SerialNumber != nil && entry.SerialNumber.Cmp(cert.SerialNumber) == 0 {
+					return fmt.Errorf("%w: %q serial %s is on the %s CRL of %q", ErrRevoked, cert.Subject.CommonName, cert.SerialNumber, product, issuer.Subject.CommonName)
+				}
+			}
+			covered = true
+		}
+		if !covered {
+			return fmt.Errorf("%w: no current %s CRL of %q covers %q", ErrCollateral, product, issuer.Subject.CommonName, cert.Subject.CommonName)
 		}
 	}
 	return nil

@@ -175,17 +175,24 @@ func arkCRL(t *testing.T, f *snpFixture, spec crlSpec) []byte {
 	return signCRL(t, spec, f.ark, ark)
 }
 
+// askCRL is spec issued by f's ASK, covering the VCEKs it issued.
+func askCRL(t *testing.T, f *snpFixture, spec crlSpec) []byte {
+	t.Helper()
+	_, ask := amdKeys(t)
+	return signCRL(t, spec, f.ask, ask)
+}
+
 // fakeCollateral is a tenant's collateral cache: a CRL per product, signed
 // CoRIMs by name and the reference signers' pinned keys.
 type fakeCollateral struct {
-	crls    map[string][]byte
+	crls    map[string][][]byte
 	err     error
 	corims  map[string][]byte
 	signers []crypto.PublicKey
 	refErr  error
 }
 
-func (c fakeCollateral) AMDCRL(_ context.Context, product string) ([]byte, error) {
+func (c fakeCollateral) AMDCRLs(_ context.Context, product string) ([][]byte, error) {
 	return c.crls[product], c.err
 }
 
@@ -255,18 +262,18 @@ func signedSNPCoRIM(t *testing.T, key *ecdsa.PrivateKey, rvs ...comid.ReferenceV
 	return signed
 }
 
-// collateralFor caches a current, empty CRL from each fixture's ARK under
-// the product its ARK names, and reference values "snp-guest" naming the
+// collateralFor caches a current, empty CRL from each fixture's ARK and
+// one from its ASK under the product its ARK names, and reference values "snp-guest" naming the
 // fixture's measurement and another, signed by refSignerKey.
 func collateralFor(t *testing.T, fs ...*snpFixture) fakeCollateral {
 	t.Helper()
 	c := fakeCollateral{
-		crls:    map[string][]byte{},
+		crls:    map[string][][]byte{},
 		corims:  map[string][]byte{"snp-guest": signedSNPCoRIM(t, refSignerKey, snpLaunch(swid.Sha384, bytes.Repeat([]byte{0x01}, 48)), snpLaunch(swid.Sha384, measurement()))},
 		signers: []crypto.PublicKey{&refSignerKey.PublicKey},
 	}
 	for _, f := range fs {
-		c.crls[strings.TrimPrefix(f.ark.Subject.CommonName, "ARK-")] = arkCRL(t, f, currentCRL())
+		c.crls[strings.TrimPrefix(f.ark.Subject.CommonName, "ARK-")] = [][]byte{arkCRL(t, f, currentCRL()), askCRL(t, f, currentCRL())}
 	}
 	return c
 }
@@ -276,12 +283,18 @@ func TestAppraiseSNP_RefusesWithoutCurrentRevocationCollateral(t *testing.T) {
 	genoa := newSNPFixture(t, genoaLeaf())
 	v := newVerifier(t, newRoots(truststore.PurposeVMVendor, f.ark))
 	report := snpReportWith(t, f, boundData(t), withHostData)
-	_, askKey := amdKeys(t)
+	arkKey, askKey := amdKeys(t)
 	now := time.Now()
-	milan := func(der []byte) fakeCollateral {
+	milan := func(ders ...[]byte) fakeCollateral {
 		c := collateralFor(t, f)
-		c.crls = map[string][]byte{"Milan": der}
+		c.crls = map[string][][]byte{"Milan": ders}
 		return c
+	}
+	current := func() []byte { return askCRL(t, f, currentCRL()) }
+	stale := crlSpec{thisUpdate: now.Add(-48 * time.Hour), nextUpdate: now.Add(-time.Minute)}
+	early := crlSpec{thisUpdate: now.Add(time.Hour), nextUpdate: now.Add(48 * time.Hour)}
+	revoking := func(serial *big.Int) crlSpec {
+		return crlSpec{revoked: []*big.Int{big.NewInt(7), serial}, thisUpdate: now.Add(-time.Hour), nextUpdate: now.Add(time.Hour)}
 	}
 
 	cases := []struct {
@@ -291,14 +304,21 @@ func TestAppraiseSNP_RefusesWithoutCurrentRevocationCollateral(t *testing.T) {
 	}{
 		{name: "no collateral", coll: nil, want: vmevidence.ErrCollateral},
 		{name: "no CRL cached", coll: fakeCollateral{}, want: vmevidence.ErrCollateral},
-		{name: "only another product's CRL", coll: fakeCollateral{crls: map[string][]byte{"Genoa": arkCRL(t, genoa, currentCRL())}}, want: vmevidence.ErrCollateral},
+		{name: "only another product's CRL", coll: fakeCollateral{crls: map[string][][]byte{"Genoa": {arkCRL(t, genoa, currentCRL())}}}, want: vmevidence.ErrCollateral},
 		{name: "cache error", coll: fakeCollateral{err: errors.New("cache down")}, want: vmevidence.ErrCollateral},
-		{name: "malformed CRL", coll: milan([]byte{0x30, 0x03, 0x02, 0x01, 0x01}), want: vmevidence.ErrCollateral},
-		{name: "stale CRL", coll: milan(arkCRL(t, f, crlSpec{thisUpdate: now.Add(-48 * time.Hour), nextUpdate: now.Add(-time.Minute)})), want: vmevidence.ErrCollateral},
-		{name: "CRL not yet valid", coll: milan(arkCRL(t, f, crlSpec{thisUpdate: now.Add(time.Hour), nextUpdate: now.Add(48 * time.Hour)})), want: vmevidence.ErrCollateral},
-		{name: "CRL from another issuer", coll: milan(signCRL(t, currentCRL(), f.ask, askKey)), want: vmevidence.ErrCollateral},
-		{name: "CRL forged under the ARK's name", coll: milan(signCRL(t, currentCRL(), f.ark, askKey)), want: vmevidence.ErrCollateral},
-		{name: "ASK revoked", coll: milan(arkCRL(t, f, crlSpec{revoked: []*big.Int{big.NewInt(7), f.ask.SerialNumber}, thisUpdate: now.Add(-time.Hour), nextUpdate: now.Add(time.Hour)})), want: vmevidence.ErrRevoked},
+		{name: "malformed CRL", coll: milan([]byte{0x30, 0x03, 0x02, 0x01, 0x01}, current()), want: vmevidence.ErrCollateral},
+		{name: "stale CRL", coll: milan(arkCRL(t, f, stale), current()), want: vmevidence.ErrCollateral},
+		{name: "CRL not yet valid", coll: milan(arkCRL(t, f, early), current()), want: vmevidence.ErrCollateral},
+		{name: "only the ASK's CRL", coll: milan(current()), want: vmevidence.ErrCollateral},
+		{name: "CRL forged under the ARK's name", coll: milan(signCRL(t, currentCRL(), f.ark, askKey), current()), want: vmevidence.ErrCollateral},
+		{name: "ASK revoked", coll: milan(arkCRL(t, f, revoking(f.ask.SerialNumber)), current()), want: vmevidence.ErrRevoked},
+		// The report-signing VCEK needs its own coverage: the ARK's CRL
+		// covers only the ASK.
+		{name: "only the ARK's CRL", coll: milan(arkCRL(t, f, currentCRL())), want: vmevidence.ErrCollateral},
+		{name: "ASK's CRL stale", coll: milan(arkCRL(t, f, currentCRL()), askCRL(t, f, stale)), want: vmevidence.ErrCollateral},
+		{name: "ASK's CRL not yet valid", coll: milan(arkCRL(t, f, currentCRL()), askCRL(t, f, early)), want: vmevidence.ErrCollateral},
+		{name: "CRL forged under the ASK's name", coll: milan(arkCRL(t, f, currentCRL()), signCRL(t, currentCRL(), f.ask, arkKey)), want: vmevidence.ErrCollateral},
+		{name: "ASK current, signing key revoked", coll: milan(arkCRL(t, f, currentCRL()), askCRL(t, f, revoking(f.leaf.SerialNumber))), want: vmevidence.ErrRevoked},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -312,8 +332,8 @@ func TestAppraiseSNP_RefusesWithoutCurrentRevocationCollateral(t *testing.T) {
 		})
 	}
 
-	// A CRL revoking only serials of no chain member affirms.
-	coll := milan(arkCRL(t, f, crlSpec{revoked: []*big.Int{big.NewInt(7)}, thisUpdate: now.Add(-time.Hour), nextUpdate: now.Add(time.Hour)}))
+	// CRLs revoking only serials of no chain member affirm.
+	coll := milan(arkCRL(t, f, revoking(big.NewInt(8))), askCRL(t, f, revoking(big.NewInt(9))))
 	if _, err := v.AppraiseSNP(context.Background(), coll, report, f.chain(), testBinding(), snpReference()); err != nil {
 		t.Fatalf("AppraiseSNP with an unrelated revocation: %v", err)
 	}
