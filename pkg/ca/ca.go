@@ -619,16 +619,16 @@ func New(params *Params) (TrustedCA, error) {
 	}
 
 	ca := &CA{
-		config:          multiConfig,
-		caConfig:        params.Config,
-		keyAttrs:        params.KeyAttributes,
-		keyStore:        params.KeyStore,
-		certStore:       params.CertStore,
-		keystoreMap:     keystoreMap,
-		objectStore:     params.ObjectStore,
-		revocationStore: params.RevocationStore,
-		revocations:     make(map[string]*RevocationInfo),
-		auditLogger:     params.AuditLogger,
+		config:           multiConfig,
+		caConfig:         params.Config,
+		keyAttrs:         params.KeyAttributes,
+		keyStore:         params.KeyStore,
+		certStore:        params.CertStore,
+		keystoreMap:      keystoreMap,
+		objectStore:      params.ObjectStore,
+		revocationStore:  params.RevocationStore,
+		revocations:      make(map[string]*RevocationInfo),
+		auditLogger:      params.AuditLogger,
 		issuanceLog:      params.IssuanceLog,
 		unloggedIssuance: params.UnloggedIssuance,
 	}
@@ -799,8 +799,8 @@ func NewFromMultiIdentityConfig(mp *MultiIdentityParams) (TrustedCA, error) {
 		RequireKeyPassword: mp.Config.RequireKeyPassword,
 		ExpectedRootSPKI:   mp.Config.ExpectedRootSPKI,
 		AuditLogger:        mp.AuditLogger,
-		IssuanceLog:      mp.IssuanceLog,
-		UnloggedIssuance: mp.UnloggedIssuance,
+		IssuanceLog:        mp.IssuanceLog,
+		UnloggedIssuance:   mp.UnloggedIssuance,
 	})
 }
 
@@ -863,14 +863,14 @@ func NewHierarchicalCA(mp *MultiIdentityParams) (TrustedCA, error) {
 	}
 
 	instance := &CA{
-		config:          config,
-		keyStore:        mp.KeyStore,
-		certStore:       mp.CertStore,
-		keystoreMap:     keystoreMap,
-		objectStore:     mp.ObjectStore,
-		revocationStore: mp.RevocationStore,
-		revocations:     make(map[string]*RevocationInfo),
-		auditLogger:     mp.AuditLogger,
+		config:           config,
+		keyStore:         mp.KeyStore,
+		certStore:        mp.CertStore,
+		keystoreMap:      keystoreMap,
+		objectStore:      mp.ObjectStore,
+		revocationStore:  mp.RevocationStore,
+		revocations:      make(map[string]*RevocationInfo),
+		auditLogger:      mp.AuditLogger,
 		issuanceLog:      mp.IssuanceLog,
 		unloggedIssuance: mp.UnloggedIssuance,
 

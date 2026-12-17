@@ -333,8 +333,8 @@ func NewIntermediateCA(ctx context.Context, params *Params, parent TrustedCA) (T
 		BackendForStore:    params.BackendForStore,
 		RequireKeyPassword: params.RequireKeyPassword,
 		AuditLogger:        params.AuditLogger,
-		IssuanceLog:      params.IssuanceLog,
-		UnloggedIssuance: params.UnloggedIssuance,
+		IssuanceLog:        params.IssuanceLog,
+		UnloggedIssuance:   params.UnloggedIssuance,
 		// Pass the intermediate Identity as index 0 so New() builds the
 		// keystoreMap from its full multi-key slice.
 		Identity: []Identity{intermediateID},
