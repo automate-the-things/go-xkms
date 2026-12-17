@@ -18,8 +18,10 @@ import "testing"
 // cannot change which route the request reaches.
 func TestSubstitutePathParams_TenantIDIsOnePathSegment(t *testing.T) {
 	for name, req := range map[string]interface{}{
-		"map":    map[string]interface{}{"tenantId": "a/../b?x=1#f"},
-		"struct": struct{ TenantID string `json:"tenantId"` }{"a/../b?x=1#f"},
+		"map": map[string]interface{}{"tenantId": "a/../b?x=1#f"},
+		"struct": struct {
+			TenantID string `json:"tenantId"`
+		}{"a/../b?x=1#f"},
 	} {
 		got := substitutePathParams("/api/v1/tenants/{tenantId}/status", req)
 		if want := "/api/v1/tenants/a%2F..%2Fb%3Fx=1%23f/status"; got != want {

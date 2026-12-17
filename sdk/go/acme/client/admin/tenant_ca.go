@@ -254,7 +254,6 @@ func (c *tenantCAClient) UpdateTenantStatus(ctx context.Context, tenantID string
 	return err
 }
 
-
 // checkTenantIDSegment refuses a tenant ID that cannot stand as one URL path
 // segment of a tenant route: one that is "." or "..", or carries a path
 // separator, a query or fragment delimiter, a percent sign, whitespace or a
