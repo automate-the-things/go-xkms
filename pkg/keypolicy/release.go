@@ -14,50 +14,82 @@
 package keypolicy
 
 import (
+	"bytes"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
 
+// OpReleaseKey is the operation a release is governed by
+// (docs/attested-key-release/engineering.md section 5). A policy cannot
+// name it yet, so only a key that restricts no operation is released; the
+// release_key verb makes it nameable.
+const OpReleaseKey Operation = "release_key"
+
 // ReleaseCondition is the attestation a workload must present before the
-// key is released to it (SPEC row attested-key-release, #2822). It is a
-// field of the key's Policy, stored with the record.
-//
-// A release also always requires that the appraised measurement log records
-// no policy exception; that requirement has no switch.
+// key is released to it (SPEC row attested-key-release, #2822;
+// docs/attested-key-release/engineering.md section 5). It is a field of the
+// key's Policy, stored with the record.
 type ReleaseCondition struct {
 	// PlatformClasses are the hardware classes whose evidence may release
 	// the key. A class is a name an evidence format is registered under,
-	// not a fixed list.
+	// not a fixed list. At least one is required.
 	PlatformClasses []string `json:"platform_classes"`
 
 	// ReferenceValues are the names of stored reference values the evidence
-	// must have been appraised against.
+	// must have been appraised against. At least one is required.
 	ReferenceValues []string `json:"reference_values"`
 
-	// LaunchMeasurements are digests the evidence must report, by name.
-	LaunchMeasurements []LaunchMeasurement `json:"launch_measurements,omitempty"`
+	// LaunchMeasurements are digests each of which must appear as a launch
+	// entry in the measurement log the evidence covers. Empty means no
+	// launch condition: a node-level key.
+	LaunchMeasurements [][]byte `json:"launch_measurements,omitempty"`
 
-	// MaxEvidenceAgeSeconds is the oldest evidence, in seconds, that may
-	// release the key. It must be positive.
-	MaxEvidenceAgeSeconds int64 `json:"max_evidence_age_seconds"`
+	// ForbidExceptions refuses a release when the measurement log holds a
+	// policy-exception entry since boot. False: exceptions do not block.
+	ForbidExceptions bool `json:"forbid_exceptions,omitempty"`
+
+	// MinTCB is the lowest trusted computing base a class's evidence may
+	// report, by platform class. A class it does not name has no floor
+	// beyond its reference values'.
+	MinTCB map[string]TCB `json:"min_tcb,omitempty"`
+
+	// MaxEvidenceAgeSeconds is the oldest evidence, in seconds from the
+	// release nonce's issue, that may release the key. Zero means the
+	// server's configured maximum; a negative value is refused.
+	MaxEvidenceAgeSeconds int64 `json:"max_evidence_age_seconds,omitempty"`
 }
 
-// LaunchMeasurement is one launch measurement a release requires.
-type LaunchMeasurement struct {
-	Name   string `json:"name"`
-	Digest []byte `json:"digest"`
+// TCB is a class-specific trusted computing base level: the security
+// version number of each of its components, by component name. One TCB
+// meets another when it reports every component the other names at the
+// same or a higher version.
+type TCB map[string]uint64
+
+// Meets reports whether t is at or above floor: every component floor
+// names is in t at a version no lower.
+func (t TCB) Meets(floor TCB) bool {
+	for name, want := range floor {
+		got, ok := t[name]
+		if !ok || got < want {
+			return false
+		}
+	}
+	return true
 }
 
-// MaxEvidenceAge returns MaxEvidenceAgeSeconds as a duration.
+// MaxEvidenceAge returns MaxEvidenceAgeSeconds as a duration; zero means
+// the server's configured maximum.
 func (c *ReleaseCondition) MaxEvidenceAge() time.Duration {
 	return time.Duration(c.MaxEvidenceAgeSeconds) * time.Second
 }
 
 // Validate reports an *InvalidReleaseConditionError when the condition
 // could not admit any evidence safely: it is nil, names no platform class or
-// reference values, has a non-positive maximum age, or carries an unnamed,
-// empty or repeated launch measurement.
+// reference values, has a negative maximum age, carries an empty or
+// repeated launch measurement, or a TCB floor for a class it does not
+// admit or with an unnamed or no component.
 func (c *ReleaseCondition) Validate() error {
 	if c == nil {
 		return &InvalidReleaseConditionError{Reason: "no release condition"}
@@ -68,21 +100,29 @@ func (c *ReleaseCondition) Validate() error {
 	if reason := validNames("reference values", c.ReferenceValues); reason != "" {
 		return &InvalidReleaseConditionError{Reason: reason}
 	}
-	if c.MaxEvidenceAgeSeconds <= 0 {
-		return &InvalidReleaseConditionError{Reason: "maximum evidence age must be positive"}
+	if c.MaxEvidenceAgeSeconds < 0 {
+		return &InvalidReleaseConditionError{Reason: "maximum evidence age is negative"}
 	}
-	seen := make(map[string]struct{}, len(c.LaunchMeasurements))
-	for i, m := range c.LaunchMeasurements {
-		if strings.TrimSpace(m.Name) == "" {
-			return &InvalidReleaseConditionError{Reason: fmt.Sprintf("launch measurement %d has no name", i)}
+	for i, d := range c.LaunchMeasurements {
+		if len(d) == 0 {
+			return &InvalidReleaseConditionError{Reason: fmt.Sprintf("launch measurement %d is empty", i)}
 		}
-		if len(m.Digest) == 0 {
-			return &InvalidReleaseConditionError{Reason: fmt.Sprintf("launch measurement %q has no digest", m.Name)}
+		if slices.IndexFunc(c.LaunchMeasurements[:i], func(o []byte) bool { return bytes.Equal(o, d) }) >= 0 {
+			return &InvalidReleaseConditionError{Reason: fmt.Sprintf("launch measurement %d is repeated", i)}
 		}
-		if _, dup := seen[m.Name]; dup {
-			return &InvalidReleaseConditionError{Reason: fmt.Sprintf("launch measurement %q is repeated", m.Name)}
+	}
+	for class, floor := range c.MinTCB {
+		if !slices.Contains(c.PlatformClasses, class) {
+			return &InvalidReleaseConditionError{Reason: fmt.Sprintf("minimum TCB for class %q the condition does not admit", class)}
 		}
-		seen[m.Name] = struct{}{}
+		if len(floor) == 0 {
+			return &InvalidReleaseConditionError{Reason: fmt.Sprintf("minimum TCB for class %q names no component", class)}
+		}
+		for name := range floor {
+			if strings.TrimSpace(name) == "" {
+				return &InvalidReleaseConditionError{Reason: fmt.Sprintf("minimum TCB for class %q has an unnamed component", class)}
+			}
+		}
 	}
 	return nil
 }
