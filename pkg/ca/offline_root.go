@@ -51,6 +51,7 @@ type OfflineRootCA = provider.OfflineRootCA
 var _ OfflineRootCA = (*CA)(nil)
 
 var (
+	oidExtKeyUsage         = asn1.ObjectIdentifier{2, 5, 29, 15}
 	oidExtBasicConstraints = asn1.ObjectIdentifier{2, 5, 29, 19}
 	oidExtExtendedKeyUsage = asn1.ObjectIdentifier{2, 5, 29, 37}
 )
@@ -578,8 +579,9 @@ func checkIssuedCA(identity *Identity, depth int, root, cert *x509.Certificate, 
 }
 
 // requestedCAExtensions are the extensions a child of the offline root asks
-// for in its signing request: a CA at its path length and, for the TPM
-// endorsement intermediate, the tcg-kp-EKCertificate usage.
+// for in its signing request: certificate and CRL signing, which an import
+// requires; a CA at its path length; and, for the TPM endorsement
+// intermediate, the tcg-kp-EKCertificate usage.
 func requestedCAExtensions(identity *Identity) ([]pkix.Extension, error) {
 	limit, _ := configuredPathLength(identity) // -1 (omitted) when unset
 	constraints, err := asn1.Marshal(struct {
@@ -589,13 +591,21 @@ func requestedCAExtensions(identity *Identity) ([]pkix.Extension, error) {
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to encode basic constraints", Err: err}
 	}
-	extensions := []pkix.Extension{{Id: oidExtBasicConstraints, Critical: true, Value: constraints}}
+	// keyCertSign (bit 5) and cRLSign (bit 6), as x509 encodes KeyUsage.
+	usage, err := asn1.Marshal(asn1.BitString{Bytes: []byte{0x06}, BitLength: 7})
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "failed to encode key usage", Err: err}
+	}
+	extensions := []pkix.Extension{
+		{Id: oidExtKeyUsage, Critical: true, Value: usage},
+		{Id: oidExtBasicConstraints, Critical: true, Value: constraints},
+	}
 	if identity.IsEndorsementIssuer() {
-		usage, err := asn1.Marshal([]asn1.ObjectIdentifier{OIDTCGKpEKCertificate})
+		ekUsage, err := asn1.Marshal([]asn1.ObjectIdentifier{OIDTCGKpEKCertificate})
 		if err != nil {
 			return nil, &errs.Wrapped{Msg: "failed to encode extended key usage", Err: err}
 		}
-		extensions = append(extensions, pkix.Extension{Id: oidExtExtendedKeyUsage, Value: usage})
+		extensions = append(extensions, pkix.Extension{Id: oidExtExtendedKeyUsage, Value: ekUsage})
 	}
 	return extensions, nil
 }
