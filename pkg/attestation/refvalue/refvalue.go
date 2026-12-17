@@ -228,11 +228,16 @@ type Component struct {
 // its digest computed with hash. A component measurement must carry exactly
 // one digest of that hash; none, or more than one, is refused with
 // ErrComponentDigest, because the event it replaces could not be predicted.
+// A component measurement keyed by anything but a register (or by nothing,
+// a stage no event measures) is refused with ErrComponentKey, and two that
+// name the same register and position with ErrComponentDuplicate: an entry
+// the verifier cannot place, or one event under two names, is never judged.
 func (m *Manifest) ComponentDigests(hash crypto.Hash) ([]Component, error) {
 	if !selectableHash(hash) {
 		return nil, &errs.Detail{Err: ErrUnsupportedHash, Detail: hash.String()}
 	}
 	var out []Component
+	seen := map[[2]int]bool{}
 	for _, rv := range m.ReferenceValues {
 		if rv.Environment.Index == nil {
 			continue
@@ -242,13 +247,23 @@ func (m *Manifest) ComponentDigests(hash crypto.Hash) ([]Component, error) {
 		}
 		ordinal := int(*rv.Environment.Index)
 		for _, meas := range rv.Measurements {
-			if meas.Key.Kind != KeyKindUint {
+			switch meas.Key.Kind {
+			case KeyKindUint:
+			case KeyKindNone:
+				// A stage only the hardware root vouches for: no event.
 				continue
+			default:
+				return nil, &errs.Detail{Err: ErrComponentKey, Detail: "component " + strconv.Quote(rv.Environment.Model) + ": key kind " + strconv.Quote(meas.Key.Kind)}
 			}
 			idx, err := pcrIndex(meas.Key)
 			if err != nil {
 				return nil, err
 			}
+			place := [2]int{idx, ordinal}
+			if seen[place] {
+				return nil, &errs.Detail{Err: ErrComponentDuplicate, Detail: "PCR " + meas.Key.String + " event " + strconv.Itoa(ordinal)}
+			}
+			seen[place] = true
 			var digest []byte
 			for _, d := range meas.Digests {
 				if h, ok := d.Hash(); !ok || h != hash {
