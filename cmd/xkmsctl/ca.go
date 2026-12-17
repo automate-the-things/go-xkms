@@ -17,6 +17,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	client "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -549,6 +550,164 @@ func checkRevocationStatus(cfg *Config, printer *Printer) {
 	}
 }
 
+// Offline root (SPEC row ca-continuity): a CA whose root key never reaches
+// the node lists the signing requests of the root's children and imports
+// the certificates the offline root signs for them.
+var (
+	caRequestsDir string
+	caImportFile  string
+)
+
+var caRequestsCmd = &cobra.Command{
+	Use:   "requests",
+	Short: "List the signing requests an offline root must sign",
+	Long: `List the signing requests of the CA identities that wait for a
+certificate from an offline root. Sign each request with the offline root,
+then bring the certificate back with 'xkmsctl ca import'.
+
+Example:
+  xkmsctl ca requests
+  xkmsctl ca requests --output-dir ./requests`,
+	Run: func(cmd *cobra.Command, args []string) {
+		cfg := getConfig()
+		printer := NewPrinter(cfg.OutputFormat, os.Stdout)
+		listOfflineSigningRequests(cfg, printer)
+	},
+}
+
+var caImportCmd = &cobra.Command{
+	Use:   "import",
+	Short: "Import a CA certificate an offline root signed",
+	Long: `Import one CA certificate the offline root signed for a waiting CA
+identity. The CA works once every waiting identity has its certificate.
+
+Example:
+  xkmsctl ca import --cert intermediate.pem`,
+	Run: func(cmd *cobra.Command, args []string) {
+		cfg := getConfig()
+		printer := NewPrinter(cfg.OutputFormat, os.Stdout)
+		importIssuedCA(cfg, printer)
+	},
+}
+
+// listOfflineSigningRequests prints, or writes to caRequestsDir, the
+// signing requests of the identities waiting for the offline root.
+func listOfflineSigningRequests(cfg *Config, printer *Printer) {
+	cl, err := cfg.CreateClient()
+	if err != nil {
+		handleError(&WrappedError{Sentinel: ErrCreateClientFailed, Err: err})
+		return
+	}
+	defer closeQuietly(cl)
+
+	ctx := context.Background()
+	if err := cl.Connect(ctx); err != nil {
+		handleError(&WrappedError{Sentinel: ErrConnectFailed, Err: err})
+		return
+	}
+
+	printVerbose("Connected to xkms service")
+
+	resp, err := cl.OfflineSigningRequests(ctx, &client.OfflineSigningRequestsRequest{})
+	if err != nil {
+		handleError(&WrappedError{Sentinel: ErrOfflineSigningRequestsFailed, Err: err})
+		return
+	}
+
+	written := make(map[string]string, len(resp.Requests))
+	if caRequestsDir != "" {
+		for _, req := range resp.Requests {
+			path := filepath.Join(caRequestsDir, csrFileName(req.CommonName))
+			if err := os.WriteFile(path, req.CSRPEM, 0o600); err != nil {
+				handleError(&WrappedError{Sentinel: ErrWriteSigningRequestFailed, Err: err})
+				return
+			}
+			written[req.CommonName] = path
+		}
+	}
+
+	if cfg.OutputFormat == "json" {
+		if err := printer.PrintJSON(resp); err != nil {
+			handleError(err)
+		}
+		return
+	}
+	if len(resp.Requests) == 0 {
+		fmt.Println("No CA identity waits for the offline root.")
+		return
+	}
+	for _, req := range resp.Requests {
+		if path, ok := written[req.CommonName]; ok {
+			fmt.Printf("%s: signing request written to %s\n", req.CommonName, path)
+			continue
+		}
+		fmt.Printf("# %s\n%s", req.CommonName, req.CSRPEM)
+	}
+}
+
+// csrFileName names the file of one identity's signing request: the common
+// name with every character outside [A-Za-z0-9._-] replaced, so it stays
+// inside the output directory.
+func csrFileName(commonName string) string {
+	name := []byte(commonName)
+	for i, c := range name {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '-', c == '_':
+		case c == '.' && i > 0:
+		default:
+			name[i] = '_'
+		}
+	}
+	if len(name) == 0 {
+		return "_.csr"
+	}
+	return string(name) + ".csr"
+}
+
+// importIssuedCA imports the certificate in caImportFile and says which
+// identities still wait.
+func importIssuedCA(cfg *Config, printer *Printer) {
+	certPEM, err := os.ReadFile(filepath.Clean(caImportFile))
+	if err != nil {
+		handleError(&WrappedError{Sentinel: ErrReadIssuedCAFileFailed, Err: err})
+		return
+	}
+
+	cl, err := cfg.CreateClient()
+	if err != nil {
+		handleError(&WrappedError{Sentinel: ErrCreateClientFailed, Err: err})
+		return
+	}
+	defer closeQuietly(cl)
+
+	ctx := context.Background()
+	if err := cl.Connect(ctx); err != nil {
+		handleError(&WrappedError{Sentinel: ErrConnectFailed, Err: err})
+		return
+	}
+
+	printVerbose("Connected to xkms service")
+
+	resp, err := cl.ImportIssuedCA(ctx, &client.ImportIssuedCARequest{CertificatePEM: certPEM})
+	if err != nil {
+		handleError(&WrappedError{Sentinel: ErrImportIssuedCAFailed, Err: err})
+		return
+	}
+
+	if cfg.OutputFormat == "json" {
+		if err := printer.PrintJSON(resp); err != nil {
+			handleError(err)
+		}
+		return
+	}
+	fmt.Printf("Imported the CA certificate of %s\n", resp.CommonName)
+	if len(resp.Awaiting) == 0 {
+		fmt.Println("The CA is ready.")
+		return
+	}
+	fmt.Printf("Still waiting: %s\n", strings.Join(resp.Awaiting, ", "))
+}
+
 // splitAndTrimCA splits a comma-separated string and trims whitespace.
 // This is a local copy to avoid name collision with the function in cert.go.
 func splitAndTrimCA(s string) []string {
@@ -604,4 +763,11 @@ func init() {
 	caCmd.AddCommand(caRevokeCmd)
 	caCmd.AddCommand(caCRLCmd)
 	caCmd.AddCommand(caStatusCmd)
+
+	// ca requests / ca import (offline root, SPEC row ca-continuity)
+	caRequestsCmd.Flags().StringVar(&caRequestsDir, "output-dir", "", "directory to write one <common-name>.csr file per waiting identity")
+	caImportCmd.Flags().StringVar(&caImportFile, "cert", "", "path to the CA certificate the offline root signed, PEM or DER (required)")
+	markFlagRequired(caImportCmd, "cert")
+	caCmd.AddCommand(caRequestsCmd)
+	caCmd.AddCommand(caImportCmd)
 }
