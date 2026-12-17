@@ -497,8 +497,9 @@ func KeyCommands() []CommandDefinition {
 
 // importCeremonySteps need the import token an earlier step minted in the
 // same backend, which an embedded CLI call (a fresh SoftwareBackend each
-// time) never has.
-var importCeremonySteps = []string{"key-unwrap", "key-get-import-params-for-import", "key-wrap-for-import", "key-import"}
+// time) never has. key-import-exported opens the file key-export wrote
+// under that call's wrapping key, so it is one of them.
+var importCeremonySteps = []string{"key-unwrap", "key-get-import-params-for-import", "key-wrap-for-import", "key-import", "key-import-exported"}
 
 // keyVersionCommands are the lifecycle verbs (#2321 slice f). They run
 // between key-verify and key-delete, so test-key still exists and the

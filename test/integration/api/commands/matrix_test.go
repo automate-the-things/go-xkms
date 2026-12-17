@@ -696,7 +696,7 @@ func TestMatrix_EmbeddedCellsNameMissingSubsystem(t *testing.T) {
 // the server transports only: each embedded CLI call starts a fresh
 // SoftwareBackend, so the import token one step mints is gone by the next.
 func TestMatrix_EmbeddedImportCeremonySkipped(t *testing.T) {
-	for _, name := range []string{"key-unwrap", "key-get-import-params-for-import", "key-wrap-for-import", "key-import"} {
+	for _, name := range []string{"key-unwrap", "key-get-import-params-for-import", "key-wrap-for-import", "key-import", "key-import-exported"} {
 		def := matrixCommand(t, name)
 		if r, skip := MatrixSkipReason(def, ProtocolEmbedded, nil); !skip || r != ReasonEmbeddedImportCeremony {
 			t.Errorf("(key, embedded) %s: skip=%v reason=%q, want %q", name, skip, r, ReasonEmbeddedImportCeremony)
