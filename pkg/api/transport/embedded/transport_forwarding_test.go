@@ -83,7 +83,6 @@ func forwardingCalls(ctx context.Context, tr *Transport) map[string]func() error
 		"GenerateCRL":        func() error { return errOf(tr.GenerateCRL(ctx, &transport.GenerateCRLRequest{})) },
 		"IsRevoked":          func() error { return errOf(tr.IsRevoked(ctx, &transport.IsRevokedRequest{})) },
 		"IssueEKCertificate": func() error { return errOf(tr.IssueEKCertificate(ctx, &transport.IssueEKCertificateRequest{})) },
-		"IssueAKCertificate": func() error { return errOf(tr.IssueAKCertificate(ctx, &transport.IssueAKCertificateRequest{})) },
 		"SignTCGCSR":         func() error { return errOf(tr.SignTCGCSR(ctx, &transport.SignTCGCSRRequest{})) },
 		"EnrollDevice":       func() error { return errOf(tr.EnrollDevice(ctx, &transport.EnrollDeviceRequest{})) },
 		"CompleteDeviceEnrollment": func() error {
@@ -206,4 +205,38 @@ func TestForwarding_AfterClose(t *testing.T) {
 			assert.ErrorIs(t, call(), ErrNotConnected)
 		})
 	}
+}
+
+// akIssuingService is a servicer whose IssueAKCertificate would succeed and
+// records whether it was reached.
+type akIssuingService struct {
+	mockService
+	called bool
+}
+
+func (s *akIssuingService) IssueAKCertificate(_ context.Context, _ *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error) {
+	s.called = true
+	return &transport.IssueAKCertificateResponse{CertificatePEM: []byte("pem"), SerialNumber: "1"}, nil
+}
+
+// TestIssueAKCertificate_RefusedAtBoundary pins owner ruling 2026 (#3013,
+// #3140): the embedded transport answers ErrMethodNotFound for the disabled
+// standalone AK command without calling the servicer, even one that would
+// issue a certificate.
+func TestIssueAKCertificate_RefusedAtBoundary(t *testing.T) {
+	svc := &akIssuingService{}
+	tr, err := New(svc)
+	require.NoError(t, err)
+
+	resp, err := tr.IssueAKCertificate(context.Background(), &transport.IssueAKCertificateRequest{
+		CommonName: "ak", PublicKey: []byte("key"),
+	})
+	assert.ErrorIs(t, err, transport.ErrMethodNotFound)
+	assert.Nil(t, resp)
+	assert.False(t, svc.called, "the disabled command reached the servicer")
+
+	// The servicer itself would have issued: the refusal is the boundary's.
+	direct, err := svc.IssueAKCertificate(context.Background(), &transport.IssueAKCertificateRequest{})
+	require.NoError(t, err)
+	require.NotNil(t, direct)
 }
