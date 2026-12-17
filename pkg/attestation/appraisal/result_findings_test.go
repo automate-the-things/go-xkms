@@ -25,6 +25,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 
@@ -100,6 +101,35 @@ func TestAppraiseHost_SignsBeforeItStores(t *testing.T) {
 			t.Fatalf("latest host result = %+v, %v, %v; want the signed result", latest, found, err)
 		}
 	})
+}
+
+// An invalid reference-values name is refused before a result exists: no
+// record is kept at request size, and the refusal quotes a bounded name.
+func TestAppraise_RefusesAnInvalidReferenceValuesName(t *testing.T) {
+	w, results, req := resultsWorld(t)
+	store := results.store
+	for name, rv := range map[string]string{
+		"oversized": strings.Repeat("n", 1<<20),
+		"slash":     "a/b",
+	} {
+		req.ReferenceValues = rv
+		if _, err := w.app.AppraiseQuote(w.ctx, w.tenant, req); !errors.Is(err, ErrInvalidName) {
+			t.Fatalf("%s: AppraiseQuote = %v, want ErrInvalidName", name, err)
+		} else if len(err.Error()) > 2*maxNameLen {
+			t.Fatalf("%s: the refusal is %d bytes", name, len(err.Error()))
+		}
+		ev := w.hostEvidence(t, req.PCRs, rv)
+		if _, err := w.app.AppraiseHost(w.ctx, w.tenant, ev); !errors.Is(err, ErrInvalidName) {
+			t.Fatalf("%s: AppraiseHost = %v, want ErrInvalidName", name, err)
+		}
+	}
+	stored, err := store.Scan(w.ctx, w.tenant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stored) != 0 {
+		t.Fatalf("refused appraisals stored %d records", len(stored))
+	}
 }
 
 // pemExtensionAK issues an attestation key under ca whose certificate
