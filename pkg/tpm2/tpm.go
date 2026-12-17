@@ -1733,6 +1733,14 @@ func (tpm *TPM2) Sign(
 
 	default:
 
+		// A key kept at a persistent handle (PersistKey) is already resident
+		// in the TPM: it is addressed by that handle, never loaded from blobs
+		// and never flushed, so it still signs after its blobs are gone.
+		if keyAttrs.TPMAttributes != nil && keyAttrs.TPMAttributes.PersistentHandle != 0 {
+			handle = keyAttrs.TPMAttributes.PersistentHandle
+			break
+		}
+
 		// Load the keyed hash from saved context file and priv, pub keys
 		key, err := tpm.LoadKeyPair(keyAttrs, &session, backend)
 		if err != nil {

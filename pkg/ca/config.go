@@ -16,7 +16,9 @@ package ca
 import (
 	"context"
 	"crypto/elliptic"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
 	"fmt"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
@@ -288,6 +290,26 @@ type MultiIdentityCAConfig struct {
 	// per-identity. Optional for a CA that never issues TCG credentials;
 	// required (and enforced with no fallback) for one that does.
 	TCGConfig *TCGConfig `yaml:"tcg-config,omitempty" json:"tcg_config,omitempty" mapstructure:"tcg-config"`
+
+	// ExpectedRootSPKI pins the root CA key: the hex SHA-256 of the root's
+	// DER SubjectPublicKeyInfo (see RootSPKIPin). When set, Init never
+	// generates a root key and Load and Init refuse any root key or root
+	// certificate whose public key does not match, with a RootMismatchError,
+	// before anything is written. This tells a first start apart from a
+	// re-created deployment whose root key went missing. Empty: no pin.
+	ExpectedRootSPKI string `yaml:"expected-root-spki,omitempty" json:"expected_root_spki,omitempty" mapstructure:"expected-root-spki"`
+}
+
+// ValidateExpectedRootSPKI checks the form of a ca.expected-root-spki pin:
+// empty, or 64 hexadecimal characters (a SHA-256 digest).
+func ValidateExpectedRootSPKI(pin string) error {
+	if pin == "" {
+		return nil
+	}
+	if raw, err := hex.DecodeString(pin); err != nil || len(raw) != sha256.Size {
+		return &errs.Detail{Err: ErrInvalidConfig, Detail: "expected-root-spki must be the hex SHA-256 of the root's SubjectPublicKeyInfo (64 hex characters)"}
+	}
+	return nil
 }
 
 // Validate checks that the configuration is valid.
@@ -332,6 +354,10 @@ func (c *MultiIdentityCAConfig) Validate() error {
 				ParentCA: parent,
 			}}
 		}
+	}
+
+	if err := ValidateExpectedRootSPKI(c.ExpectedRootSPKI); err != nil {
+		return err
 	}
 
 	// SelectedCA must be valid

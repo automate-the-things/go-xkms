@@ -28,6 +28,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 )
 
@@ -148,6 +149,17 @@ func openRelease(t *testing.T, priv *ecdh.PrivateKey, rel *Release) ([]byte, err
 	k, err := hpke.NewDHKEMPrivateKey(priv)
 	require.NoError(t, err)
 	return hpke.Open(k, hpke.HKDFSHA256(), hpke.AES256GCM(), rel.Info, rel.Ciphertext)
+}
+
+// The release suite is a suite name of the cryptographic agility contract
+// (§1): ParseSuite accepts it and prints it back unchanged, and it is the
+// contract's default for the key release wrap (§3).
+func TestReleaseSuite_ParsesAsAContractName(t *testing.T) {
+	suite, err := cryptoagility.ParseSuite(string(SuiteDHKEMP256HKDFSHA256AES256GCM))
+	require.NoError(t, err)
+	assert.Equal(t, string(SuiteDHKEMP256HKDFSHA256AES256GCM), suite.String())
+	assert.Equal(t, "DHKEM-P-256/HKDF-SHA-256/AES-256-GCM", string(SuiteDHKEMP256HKDFSHA256AES256GCM))
+	assert.Equal(t, []cryptoagility.Name{suite.Name()}, cryptoagility.UseKeyReleaseWrap.Defaults())
 }
 
 // A release wraps the key with HPKE DHKEM(P-256)/HKDF-SHA-256/AES-256-GCM
