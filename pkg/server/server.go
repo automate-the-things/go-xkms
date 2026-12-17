@@ -4174,10 +4174,16 @@ func (s *Server) shutdown() error {
 	return nil
 }
 
-// closeBackends closes all key provider connections and, when in use, the
-// shared qrdb storage backend. closeQRDBStorage is idempotent, so callers may
-// invoke closeBackends on any error path without double-close concerns.
+// closeBackends detaches the AEAD nonce guard's store and closes all key
+// provider connections and, when in use, the shared qrdb storage backend.
+// Both are idempotent, so callers may invoke closeBackends on any error path
+// without double-close concerns.
 func (s *Server) closeBackends() {
+	// Detach this server's store from the process-wide AEAD nonce guard
+	// before the storage it is built over closes: a construction that fails
+	// after initializeAEADNonceStore would otherwise leave every later claim
+	// in this process on closed storage.
+	s.detachAEADNonceStore()
 	s.closeOIDCCredentials()
 	s.closeTPMPolicies()
 	// Zeroize the held backend PIN first (#2262). Under manual this also
