@@ -131,7 +131,7 @@ type EnrollmentConfig struct {
 	// (go-xkms#2819): it is called with the challenge's one-time nonce and
 	// returns the evidence format name and the evidence that binds the
 	// nonce. Nil answers endorse-01 without evidence, as before.
-	Evidence EvidenceFunc
+	Evidence EvidenceFunc `yaml:"-" json:"-" mapstructure:"-"`
 }
 
 // Validate validates the enrollment configuration
