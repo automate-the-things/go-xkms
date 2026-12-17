@@ -26,23 +26,30 @@ import (
 )
 
 // TestObjectCustody: only a TPM-generated object fixed to its TPM is sealed,
-// and a simulated TPM holds even that in software.
+// a simulated TPM holds even that in software, and only a sealed object
+// needs the TPM's provenance.
 func TestObjectCustody(t *testing.T) {
+	sealed := tpm2.TPMAObject{FixedTPM: true, SensitiveDataOrigin: true}
+	device := configTPM{config: &pkgtpm2.Config{Device: "/dev/tpmrm0"}}
+	sim := configTPM{config: &pkgtpm2.Config{UseSimulator: true}}
 	for _, tc := range []struct {
-		name      string
-		attrs     tpm2.TPMAObject
-		simulated bool
-		want      types.KeyCustody
+		name  string
+		attrs tpm2.TPMAObject
+		tpm   pkgtpm2.TrustedPlatformModule
+		want  types.KeyCustody
+		err   error
 	}{
-		{"generated and fixed", tpm2.TPMAObject{FixedTPM: true, SensitiveDataOrigin: true}, false, types.KeyCustodyNonExportable},
-		{"generated and fixed on a simulator", tpm2.TPMAObject{FixedTPM: true, SensitiveDataOrigin: true}, true, types.KeyCustodySoftwareNonExportable},
-		{"imported", tpm2.TPMAObject{FixedTPM: true}, false, types.KeyCustodyExportable},
-		{"duplicable", tpm2.TPMAObject{SensitiveDataOrigin: true}, false, types.KeyCustodyExportable},
-		{"duplicable on a simulator", tpm2.TPMAObject{SensitiveDataOrigin: true}, true, types.KeyCustodyExportable},
+		{"generated and fixed on a device", sealed, device, types.KeyCustodyUnknown, errCustodyProvenance},
+		{"generated and fixed on a simulator", sealed, sim, types.KeyCustodySoftwareNonExportable, nil},
+		{"imported on a device", tpm2.TPMAObject{FixedTPM: true}, device, types.KeyCustodyExportable, nil},
+		{"duplicable on a device", tpm2.TPMAObject{SensitiveDataOrigin: true}, device, types.KeyCustodyExportable, nil},
+		{"duplicable on a simulator", tpm2.TPMAObject{SensitiveDataOrigin: true}, sim, types.KeyCustodyExportable, nil},
+		{"duplicable without a config", tpm2.TPMAObject{SensitiveDataOrigin: true}, configTPM{}, types.KeyCustodyExportable, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := objectCustody(tc.attrs, tc.simulated); got != tc.want {
-				t.Fatalf("objectCustody = %v, want %v", got, tc.want)
+			got, err := objectCustody(tc.attrs, tc.tpm)
+			if !errors.Is(err, tc.err) || got != tc.want {
+				t.Fatalf("objectCustody = %v, %v; want %v, %v", got, err, tc.want, tc.err)
 			}
 		})
 	}
@@ -130,29 +137,33 @@ func TestLoadedInSoftware(t *testing.T) {
 // the object's destruction down the branch that destroys it (#3216).
 func TestDeletesAs(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		alg  x509.PublicKeyAlgorithm
-		typ  tpm2.TPMAlgID
-		want bool
+		name  string
+		alg   x509.PublicKeyAlgorithm
+		typ   tpm2.TPMAlgID
+		attrs tpm2.TPMAObject
+		want  bool
 	}{
-		{"EC key named ECDSA", x509.ECDSA, tpm2.TPMAlgECC, true},
-		{"EC key with no algorithm", x509.UnknownPublicKeyAlgorithm, tpm2.TPMAlgECC, false},
-		{"EC key named RSA", x509.RSA, tpm2.TPMAlgECC, false},
-		{"EC key named Ed25519", x509.Ed25519, tpm2.TPMAlgECC, false},
-		{"RSA key named RSA", x509.RSA, tpm2.TPMAlgRSA, true},
-		{"RSA key with no algorithm", x509.UnknownPublicKeyAlgorithm, tpm2.TPMAlgRSA, false},
-		{"RSA key named ECDSA", x509.ECDSA, tpm2.TPMAlgRSA, false},
-		{"sealed object with no algorithm", x509.UnknownPublicKeyAlgorithm, tpm2.TPMAlgKeyedHash, true},
-		{"sealed object named ECDSA", x509.ECDSA, tpm2.TPMAlgKeyedHash, false},
+		{"EC key named ECDSA", x509.ECDSA, tpm2.TPMAlgECC, tpm2.TPMAObject{}, true},
+		{"EC key with no algorithm", x509.UnknownPublicKeyAlgorithm, tpm2.TPMAlgECC, tpm2.TPMAObject{}, false},
+		{"EC key named RSA", x509.RSA, tpm2.TPMAlgECC, tpm2.TPMAObject{}, false},
+		{"EC key named Ed25519", x509.Ed25519, tpm2.TPMAlgECC, tpm2.TPMAObject{}, false},
+		{"RSA key named RSA", x509.RSA, tpm2.TPMAlgRSA, tpm2.TPMAObject{}, true},
+		{"RSA key with no algorithm", x509.UnknownPublicKeyAlgorithm, tpm2.TPMAlgRSA, tpm2.TPMAObject{}, false},
+		{"RSA key named ECDSA", x509.ECDSA, tpm2.TPMAlgRSA, tpm2.TPMAObject{}, false},
+		{"sealed object with no algorithm", x509.UnknownPublicKeyAlgorithm, tpm2.TPMAlgKeyedHash, tpm2.TPMAObject{}, true},
+		{"sealed object named ECDSA", x509.ECDSA, tpm2.TPMAlgKeyedHash, tpm2.TPMAObject{}, false},
+		{"HMAC key", x509.UnknownPublicKeyAlgorithm, tpm2.TPMAlgKeyedHash, tpm2.TPMAObject{SignEncrypt: true}, false},
+		{"keyedHash decryption key", x509.UnknownPublicKeyAlgorithm, tpm2.TPMAlgKeyedHash, tpm2.TPMAObject{Decrypt: true}, false},
+		{"restricted keyedHash", x509.UnknownPublicKeyAlgorithm, tpm2.TPMAlgKeyedHash, tpm2.TPMAObject{Restricted: true}, false},
+		{"symmetric cipher key", x509.UnknownPublicKeyAlgorithm, tpm2.TPMAlgSymCipher, tpm2.TPMAObject{Decrypt: true, SignEncrypt: true}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := deletesAs(tc.alg, tc.typ); got != tc.want {
+			if got := deletesAs(tc.alg, tpm2.TPMTPublic{Type: tc.typ, ObjectAttributes: tc.attrs}); got != tc.want {
 				t.Fatalf("deletesAs(%v, 0x%04x) = %v, want %v", tc.alg, uint16(tc.typ), got, tc.want)
 			}
 		})
 	}
 }
-
 
 // objectTPM is a TPM that states its Config and answers TPM2_ReadPublic
 // for the loaded key with pub.

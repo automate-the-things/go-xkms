@@ -46,12 +46,6 @@ var (
 )
 
 // loadedInSoftware reports whether the TPM t, which loaded a key, holds it
-// in software. A TPM that opened a TPM character device itself holds it in
-// hardware; one on the simulator, or configured for the simulator or a TCP
-// simulator address, holds it in software. Any other TPM (a caller-supplied
-// transport such as a tenant vTPM's, whose Config copies the physical TPM's,
-// or one without a Config) has no known provenance and is refused.
-// loadedInSoftware reports whether the TPM t, which loaded a key, holds it
 // in software. A TPM configured for the simulator or a TCP simulator
 // address holds it in software. Any other TPM has no known
 // provenance and is refused with errCustodyProvenance: a TPM character
@@ -80,15 +74,22 @@ func namesPersistentHandle(attrs *types.KeyAttributes) bool {
 // alg, destroys an object of type typ: it loads the object for RSA and
 // ECDSA attributes and unseals it for any other, and unsealing an RSA or
 // ECC object fails before the blobs are deleted, leaving the key usable.
-// An asymmetric object must be named by its own algorithm.
-func deletesAs(alg x509.PublicKeyAlgorithm, typ tpm2.TPMAlgID) bool {
-	switch typ {
+// An asymmetric object must be named by its own algorithm, and any other
+// attributes must name an object TPM2_Unseal accepts: a keyedHash data
+// object that is neither a signing, a decryption nor a restricted key. A
+// symmetric cipher or HMAC key fails the unseal and would outlive DeleteKey.
+func deletesAs(alg x509.PublicKeyAlgorithm, pub tpm2.TPMTPublic) bool {
+	switch pub.Type {
 	case tpm2.TPMAlgECC:
 		return alg == x509.ECDSA
 	case tpm2.TPMAlgRSA:
 		return alg == x509.RSA
 	}
-	return alg != x509.RSA && alg != x509.ECDSA
+	if alg == x509.RSA || alg == x509.ECDSA {
+		return false
+	}
+	a := pub.ObjectAttributes
+	return pub.Type == tpm2.TPMAlgKeyedHash && !a.SignEncrypt && !a.Decrypt && !a.Restricted
 }
 
 // KeyCustody reports the custody of the key attrs names, read from the TPM
@@ -150,11 +151,6 @@ func (b *Backend) KeyCustody(ctx context.Context, attrs *types.KeyAttributes) (_
 	call.StoreType = types.StoreTPM2
 	bound := scope.bind(&call)
 
-	software, err := loadedInSoftware(scope.tpm)
-	if err != nil {
-		return types.KeyCustodyUnknown, err
-	}
-
 	loaded, err := scope.tpm.LoadKeyPair(bound, nil, scope.keys)
 	if err != nil {
 		return types.KeyCustodyUnknown, &errs.Wrapped{Msg: "tpm2: load key for custody", Err: err}
@@ -168,20 +164,27 @@ func (b *Backend) KeyCustody(ctx context.Context, attrs *types.KeyAttributes) (_
 	// DeleteKey branches on attrs' KeyAlgorithm, not on the object: no
 	// custody is reported for attributes that would send the destruction of
 	// this object down the wrong branch.
-	if !deletesAs(attrs.KeyAlgorithm, pub.Type) {
+	if !deletesAs(attrs.KeyAlgorithm, pub) {
 		return types.KeyCustodyUnknown, &errs.Detail{Err: errCustodyKeyAlgorithm, Detail: fmt.Sprintf("key algorithm %v for a TPM object of type 0x%04x", attrs.KeyAlgorithm, uint16(pub.Type))}
 	}
-	return objectCustody(pub.ObjectAttributes, software), nil
+	return objectCustody(pub.ObjectAttributes, scope.tpm)
 }
 
-// objectCustody judges a TPM object's custody from its attributes; a sealed
-// object on a simulated TPM is held in software.
-func objectCustody(a tpm2.TPMAObject, simulated bool) types.KeyCustody {
+// objectCustody judges the custody of a TPM object loaded by t from its
+// attributes. An object without fixedTPM and sensitiveDataOrigin had a copy
+// outside the TPM and is exportable whatever t is; only a sealed object
+// needs t's provenance (see loadedInSoftware), and one on a simulated TPM
+// is held in software.
+func objectCustody(a tpm2.TPMAObject, t pkgtpm2.TrustedPlatformModule) (types.KeyCustody, error) {
 	if !a.FixedTPM || !a.SensitiveDataOrigin {
-		return types.KeyCustodyExportable
+		return types.KeyCustodyExportable, nil
 	}
-	if simulated {
-		return types.KeyCustodySoftwareNonExportable
+	software, err := loadedInSoftware(t)
+	if err != nil {
+		return types.KeyCustodyUnknown, err
 	}
-	return types.KeyCustodyNonExportable
+	if software {
+		return types.KeyCustodySoftwareNonExportable, nil
+	}
+	return types.KeyCustodyNonExportable, nil
 }
