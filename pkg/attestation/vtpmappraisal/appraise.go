@@ -43,13 +43,16 @@ import (
 	"context"
 	"crypto"
 	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/results"
+	"github.com/jeremyhahn/go-xkms/pkg/ca"
 )
 
 // BindingDomain is the domain string of the vTPM binding digest.
@@ -173,17 +176,381 @@ func (a *Appraiser) now() time.Time {
 
 // Appraise runs the appraisal order on ev and returns the vTPM result, or
 // the typed error of the first step that fails.
+// Appraise runs the appraisal order on ev and returns the vTPM result, or
+// the typed error of the first step that fails.
 func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error) {
-	return nil, errors.New("vtpm appraisal: not implemented")
+	if a == nil || a.Results == nil || a.Quotes == nil || a.EndorsementIntermediate == nil {
+		return nil, ErrAppraiserConfig
+	}
+	if ev == nil || ev.HostAKCertificate == nil {
+		return nil, ErrHostResultMissing
+	}
+	now := a.now()
+
+	// 1. The stored result of exactly the host AK certificate, and the
+	// host EK behind that AK.
+	record, err := a.hostResult(ctx, ev, now)
+	if err != nil {
+		return nil, err
+	}
+	ekRoots, err := a.anchors(ctx, ev.Tenant, appraisal.EndorsementEKRoot)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkHostEK(ev, ekRoots, now); err != nil {
+		return nil, err
+	}
+
+	// 2. The vTPM EK certificate.
+	vmID, err := a.checkVTPMEK(ev, ekRoots, now)
+	if err != nil {
+		return nil, err
+	}
+
+	// 3. The vTPM AK certificate.
+	akRoots, err := a.anchors(ctx, ev.Tenant, appraisal.EndorsementAKRoot)
+	if err != nil {
+		return nil, err
+	}
+	vtpmAK, err := checkVTPMAK(ev, akRoots, now)
+	if err != nil {
+		return nil, err
+	}
+
+	// 4. The binding quote under the host AK certificate's key.
+	if err := checkBinding(ev, vtpmAK, record.QuoteClock); err != nil {
+		return nil, err
+	}
+
+	// 5. The VM quote against the named reference values, then the
+	// generation.
+	if err := a.appraiseVMQuote(ctx, ev); err != nil {
+		return nil, err
+	}
+	if a.Generations == nil {
+		return nil, ErrGenerationSourceMissing
+	}
+	generation, found, err := a.Generations.Generation(ctx, vmID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrGenerationUnknown, err)
+	}
+	if !found || generation == 0 {
+		return nil, ErrGenerationUnknown
+	}
+
+	// 6. The result, never above the host's.
+	vector := results.TrustVector{
+		InstanceIdentity: results.ValueAffirming,
+		Configuration:    results.ValueAffirming,
+	}
+	hostTier := results.TierAffirming
+	return &Result{
+		Tenant:          ev.Tenant,
+		AppraisedAt:     now,
+		VMID:            vmID,
+		Status:          worse(vector.Status(), hostTier),
+		TrustVector:     vector,
+		RootClass:       claims.RootVirtual,
+		Boundary:        claims.BoundaryHypervisor,
+		HostClass:       claims.HostClassNone,
+		HostResult:      hostTier,
+		HostSubject:     record.Subject,
+		HostAppraisedAt: record.Result.AppraisedAt,
+		Generation:      generation,
+	}, nil
 }
 
 // permanentIdentifier reads the permanent identifier an AK certificate
 // carries in its subjectAltName.
+// permanentIdentifier reads the permanent identifier an AK certificate
+// carries in its subjectAltName: exactly one, with a value.
 func permanentIdentifier(cert *x509.Certificate) (string, error) {
-	return "", errors.New("vtpm appraisal: not implemented")
+	others, err := ca.ParseOtherNames(cert.Extensions)
+	if err != nil {
+		return "", fmt.Errorf("decode the subjectAltName: %w", err)
+	}
+	id := ""
+	for _, other := range others {
+		if !other.TypeID.Equal(ca.OIDPermanentIdentifier) {
+			continue
+		}
+		if id != "" {
+			return "", errors.New("more than one permanentIdentifier")
+		}
+		parsed, err := ca.ParsePermanentIdentifierExtension(other.Value)
+		if err != nil {
+			return "", fmt.Errorf("decode the permanentIdentifier: %w", err)
+		}
+		if parsed.IdentifierValue == "" {
+			return "", errors.New("permanentIdentifier without a value")
+		}
+		id = parsed.IdentifierValue
+	}
+	if id == "" {
+		return "", errors.New("no permanentIdentifier")
+	}
+	return id, nil
 }
 
 // pemChain encodes leaf and then chain as PEM.
+// pemChain encodes leaf and then chain as PEM.
 func pemChain(leaf *x509.Certificate, chain []*x509.Certificate) []byte {
+	out := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf.Raw})
+	for _, c := range chain {
+		out = append(out, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})...)
+	}
+	return out
+}
+
+// hostResult is step 1's stored host result.
+func (a *Appraiser) hostResult(ctx context.Context, ev *Evidence, now time.Time) (*appraisal.ResultRecord, error) {
+	record, found, err := a.Results.Latest(ctx, ev.Tenant, ev.HostAKCertificate.Raw)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrHostResultMissing, err)
+	}
+	if !found || record == nil {
+		return nil, ErrHostResultMissing
+	}
+	result := record.Result
+	if !result.Verified {
+		return nil, ErrHostNotVerified
+	}
+	for _, step := range []struct {
+		name string
+		err  error
+	}{
+		{appraisal.AppraisalCheckAKCertificate, ErrHostAKCheckMissing},
+		{appraisal.AppraisalCheckQuote, ErrHostQuoteCheckMissing},
+		{appraisal.AppraisalCheckBaseline, ErrHostBootCheckMissing},
+	} {
+		if !passed(result.Checks, step.name) {
+			return nil, step.err
+		}
+	}
+	if result.CryptographicFailure {
+		return nil, ErrHostNotAffirming
+	}
+	for _, c := range result.Checks {
+		if c.Outcome == appraisal.AppraisalAbsent || c.Outcome == appraisal.AppraisalForged {
+			return nil, fmt.Errorf("%w: check %s is %s", ErrHostNotAffirming, c.Name, c.Outcome)
+		}
+	}
+	limit := a.MaxHostResultAge
+	if limit <= 0 {
+		limit = DefaultMaxHostResultAge
+	}
+	at := result.AppraisedAt
+	if at.IsZero() || at.After(now) || now.Sub(at) > limit {
+		return nil, ErrHostResultTooOld
+	}
+	return record, nil
+}
+
+func passed(checks []appraisal.AppraisalCheck, name string) bool {
+	for _, c := range checks {
+		if c.Name == name {
+			return c.Outcome == appraisal.AppraisalPass
+		}
+	}
+	return false
+}
+
+// anchors is a pool of the tenant's endorsements of kind.
+func (a *Appraiser) anchors(ctx context.Context, tenant string, kind appraisal.EndorsementKind) (*x509.CertPool, error) {
+	list, err := a.Quotes.ListEndorsements(ctx, tenant, &appraisal.ListEndorsementsRequest{Kind: kind})
+	if err != nil {
+		return nil, fmt.Errorf("%w: read the %s endorsements: %v", ErrAppraiserConfig, kind, err)
+	}
+	pool := x509.NewCertPool()
+	for _, e := range list.Endorsements {
+		leaf, rest, err := evidence.ParseCertificatesPEM([]byte(e.CertificatePEM))
+		if err != nil {
+			return nil, fmt.Errorf("%w: parse a %s endorsement: %v", ErrAppraiserConfig, kind, err)
+		}
+		pool.AddCert(leaf)
+		for _, c := range rest {
+			pool.AddCert(c)
+		}
+	}
+	return pool, nil
+}
+
+// checkHostEK is the host EK part of step 1.
+func checkHostEK(ev *Evidence, roots *x509.CertPool, now time.Time) error {
+	if ev.HostEKCertificate == nil {
+		return ErrHostEKMissing
+	}
+	if err := evidence.VerifyEKCertificate(ev.HostEKCertificate, ev.HostEKChain, evidence.EKCertificateOptions{Roots: roots, Now: now}); err != nil {
+		return fmt.Errorf("%w: %v", ErrHostEKRefused, err)
+	}
+	if evidence.HasVirtualTPMPolicy(ev.HostEKCertificate) {
+		return ErrHostIsVirtual
+	}
+	return ofEK(ev.HostAKCertificate, ev.HostEKCertificate, ErrHostEKNotOfHostAK)
+}
+
+// ofEK refuses with mismatch unless the AK certificate's permanent
+// identifier is the EK certificate's.
+func ofEK(ak, ek *x509.Certificate, mismatch error) error {
+	want, err := ca.EKCertificatePermanentIdentifier(ek)
+	if err != nil {
+		return fmt.Errorf("%w: %v", mismatch, err)
+	}
+	got, err := permanentIdentifier(ak)
+	if err != nil {
+		return fmt.Errorf("%w: %v", mismatch, err)
+	}
+	if got != want {
+		return mismatch
+	}
 	return nil
+}
+
+// checkVTPMEK is step 2; it returns the VM ID the subject names.
+func (a *Appraiser) checkVTPMEK(ev *Evidence, ekRoots *x509.CertPool, now time.Time) (string, error) {
+	ek := ev.VTPMEKCertificate
+	if ek == nil {
+		return "", ErrVTPMEKMissing
+	}
+	intermediate := x509.NewCertPool()
+	intermediate.AddCert(a.EndorsementIntermediate)
+	if err := evidence.VerifyEKCertificate(ek, ev.VTPMEKChain, evidence.EKCertificateOptions{Roots: intermediate, Now: now}); err != nil {
+		if evidence.VerifyEKCertificate(ek, ev.VTPMEKChain, evidence.EKCertificateOptions{Roots: ekRoots, Now: now}) == nil {
+			return "", ErrVTPMEKManufacturerRooted
+		}
+		return "", fmt.Errorf("%w: %v", ErrVTPMEKIssuer, err)
+	}
+	if !evidence.HasVirtualTPMPolicy(ek) {
+		return "", ErrVTPMEKNotVirtual
+	}
+	vmID, named, err := evidence.ParseVirtualTPMSubject(ek.Subject.CommonName)
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", ErrVTPMEKSubject, err)
+	}
+	host, err := evidence.HostEKDigest(ev.HostEKCertificate.PublicKey)
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", ErrVTPMEKOtherHost, err)
+	}
+	if named != host {
+		return "", ErrVTPMEKOtherHost
+	}
+	return vmID, nil
+}
+
+// checkVTPMAK is step 3; it returns the vTPM attestation key.
+func checkVTPMAK(ev *Evidence, akRoots *x509.CertPool, now time.Time) (crypto.PublicKey, error) {
+	if ev.VTPMAKCertificate == nil {
+		return nil, ErrVTPMAKMissing
+	}
+	key, err := evidence.VerifyAKCertificate(ev.VTPMAKCertificate, ev.VTPMAKChain, evidence.AKCertificateOptions{Roots: akRoots, Now: now})
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrVTPMAKRefused, err)
+	}
+	if !evidence.HasVirtualTPMPolicy(ev.VTPMAKCertificate) {
+		return nil, ErrVTPMAKNotVirtual
+	}
+	if err := ofEK(ev.VTPMAKCertificate, ev.VTPMEKCertificate, ErrVTPMAKNotOfEK); err != nil {
+		return nil, err
+	}
+	return key, nil
+}
+
+// checkBinding is step 4.
+func checkBinding(ev *Evidence, vtpmAK crypto.PublicKey, stored appraisal.QuoteClock) error {
+	switch ev.Hash {
+	case 0, crypto.SHA256, crypto.SHA384, crypto.SHA512:
+	default:
+		return fmt.Errorf("%w: %v", ErrBindingHash, ev.Hash)
+	}
+	if ev.Binding == nil {
+		return ErrBindingQuoteMissing
+	}
+	digest, err := BindingDigest(ev.Hash, ev.Params, ev.Nonce, vtpmAK)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrBindingQuoteRefused, err)
+	}
+	quote, err := evidence.VerifyQuote(evidence.QuoteInput{
+		Attest:         ev.Binding.Attest,
+		Signature:      ev.Binding.Signature,
+		Key:            ev.HostAKCertificate.PublicKey,
+		QualifyingData: digest,
+		PCRs:           ev.Binding.PCRs,
+	})
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrBindingQuoteRefused, err)
+	}
+	if quote.Clock.ResetCount != stored.ResetCount || quote.Clock.RestartCount != stored.RestartCount {
+		return ErrHostRestarted
+	}
+	if quote.Clock.Clock < stored.Clock {
+		return ErrBindingQuoteStale
+	}
+	return nil
+}
+
+// appraiseVMQuote is the VM quote part of step 5.
+func (a *Appraiser) appraiseVMQuote(ctx context.Context, ev *Evidence) error {
+	if ev.ReferenceValues == "" {
+		return ErrReferenceValuesMissing
+	}
+	if _, err := a.Quotes.GetReferenceValues(ctx, ev.Tenant, &appraisal.GetReferenceValuesRequest{Name: ev.ReferenceValues}); err != nil {
+		var missing *appraisal.RecordNotFoundError
+		if errors.As(err, &missing) {
+			return ErrReferenceValuesMissing
+		}
+		return fmt.Errorf("%w: %v", ErrReferenceValuesMissing, err)
+	}
+	if ev.Quote == nil {
+		return ErrVMQuoteRefused
+	}
+	pcrs := make(map[uint32][]byte, len(ev.Quote.PCRs))
+	for i, v := range ev.Quote.PCRs {
+		if i < 0 {
+			return fmt.Errorf("%w: register %d", ErrVMQuoteRefused, i)
+		}
+		pcrs[uint32(i)] = v
+	}
+	result, err := a.Quotes.AppraiseQuote(ctx, ev.Tenant, &appraisal.AppraiseQuoteRequest{
+		AKCertificatePEM: pemChain(ev.VTPMAKCertificate, ev.VTPMAKChain),
+		Quote:            ev.Quote.Attest,
+		Signature:        ev.Quote.Signature,
+		Nonce:            ev.Nonce,
+		PCRs:             pcrs,
+		ReferenceValues:  ev.ReferenceValues,
+	})
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrVMQuoteRefused, err)
+	}
+	if !passed(result.Checks, appraisal.AppraisalCheckAKCertificate) || !passed(result.Checks, appraisal.AppraisalCheckQuote) {
+		return ErrVMQuoteRefused
+	}
+	if !passed(result.Checks, appraisal.AppraisalCheckBaseline) {
+		return ErrVMRegisterNotInReferenceValues
+	}
+	if !result.Verified || result.CryptographicFailure {
+		return ErrVMQuoteRefused
+	}
+	return nil
+}
+
+// tierRank orders tiers from best to worst.
+func tierRank(t results.Tier) int {
+	switch t {
+	case results.TierAffirming:
+		return 0
+	case results.TierWarning:
+		return 1
+	case results.TierContraindicated:
+		return 2
+	default:
+		return 3
+	}
+}
+
+// worse is the lower of two tiers.
+func worse(a, b results.Tier) results.Tier {
+	if tierRank(a) >= tierRank(b) {
+		return a
+	}
+	return b
 }
