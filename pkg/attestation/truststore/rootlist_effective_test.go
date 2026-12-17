@@ -88,15 +88,19 @@ func TestRootList_IndividualGrantBesideAListIsWithdrawable(t *testing.T) {
 	assert.Equal(t, PurposeTPMManufacturer, meta.Purpose)
 }
 
-// A list that drops a root withdraws it from its own purpose, and a list of
-// another purpose that still carries the root does not cancel that
-// withdrawal: an authority's list speaks for its own purpose only
-// (docs/SPEC.md trust-root-list-sync). Both directions are withdrawn, and
-// the snapshot and the compatibility readers agree.
+// An attestation-key appraisal judges by the AttestationKeyRootPurpose
+// list alone: that list dropping a root withdraws it even while an
+// image-signer list carries the root, and an image-signer list dropping a
+// root withdraws nothing while the TPM list carries it (docs/SPEC.md
+// trust-root-list-sync: an authority's list speaks for one purpose). The
+// snapshot and the compatibility readers agree.
 func TestPlatformRootSnapshot_ListWithdrawalKeepsItsPurpose(t *testing.T) {
-	for _, tc := range []struct{ drops, keeps CertPurpose }{
-		{drops: PurposeTPMManufacturer, keeps: PurposeImageSigner},
-		{drops: PurposeImageSigner, keeps: PurposeTPMManufacturer},
+	for _, tc := range []struct {
+		drops, keeps CertPurpose
+		withdrawn    bool
+	}{
+		{drops: PurposeTPMManufacturer, keeps: PurposeImageSigner, withdrawn: true},
+		{drops: PurposeImageSigner, keeps: PurposeTPMManufacturer, withdrawn: false},
 	} {
 		t.Run(string(tc.drops), func(t *testing.T) {
 			store := newTestDAOTrustStore(t)
@@ -115,10 +119,15 @@ func TestPlatformRootSnapshot_ListWithdrawalKeepsItsPurpose(t *testing.T) {
 			require.NoError(t, err)
 			snap, err = store.PlatformRootSnapshot()
 			require.NoError(t, err)
-			assert.Contains(t, snap.Removed, Fingerprint(shared), "the %s list's grant cancelled the %s list's withdrawal", tc.keeps, tc.drops)
 			removed, err := store.RemovedFingerprints()
 			require.NoError(t, err)
-			assert.Contains(t, removed, Fingerprint(shared))
+			if tc.withdrawn {
+				assert.Contains(t, snap.Removed, Fingerprint(shared), "the image-signer grant cancelled the TPM list's withdrawal")
+				assert.Contains(t, removed, Fingerprint(shared))
+			} else {
+				assert.NotContains(t, snap.Removed, Fingerprint(shared), "the image-signer withdrawal reached the TPM judgement")
+				assert.NotContains(t, removed, Fingerprint(shared))
+			}
 
 			_, err = store.ApplyRootList(ctx, auth.authority(tc.drops), auth.signedList(t, tc.drops, 3, shared))
 			require.NoError(t, err)
@@ -127,6 +136,75 @@ func TestPlatformRootSnapshot_ListWithdrawalKeepsItsPurpose(t *testing.T) {
 			assert.NotContains(t, snap.Removed, Fingerprint(shared), "a newer list of the purpose that withdrew the root restores it")
 		})
 	}
+}
+
+// A quarantine or a removal of a root is offset only by the
+// AttestationKeyRootPurpose list: an image-signer list carrying the same
+// certificate leaves it withdrawn.
+func TestPlatformRootSnapshot_OtherPurposeListKeepsWithdrawal(t *testing.T) {
+	for _, quarantine := range []bool{true, false} {
+		t.Run(map[bool]string{true: "quarantine", false: "removal"}[quarantine], func(t *testing.T) {
+			store := newTestDAOTrustStore(t)
+			ctx := context.Background()
+			auth := newTestListAuthority(t, "authority")
+			root := generateTestCert(t, "AK root")
+			require.NoError(t, store.Add(ctx, root, purposeOpts(PurposeUserCA)))
+			_, err := store.ApplyRootList(ctx, auth.authority(PurposeImageSigner), auth.signedList(t, PurposeImageSigner, 1, root))
+			require.NoError(t, err)
+			if quarantine {
+				_, err = store.SetPurpose(ctx, Fingerprint(root), PurposeSynced)
+			} else {
+				err = store.Delete(ctx, Fingerprint(root))
+			}
+			require.NoError(t, err)
+			snap, err := store.PlatformRootSnapshot()
+			require.NoError(t, err)
+			withdrawn := append(append([]string(nil), snap.Quarantined...), snap.Removed...)
+			assert.Contains(t, withdrawn, Fingerprint(root))
+		})
+	}
+}
+
+
+// A snapshot is judged as of one state of the lists: a TPM list granting an
+// individually held root and the removal of that record, both committed
+// between the snapshot's list read and its record read, never leave the
+// snapshot pairing the older list with the newer tombstone.
+func TestPlatformRootSnapshot_ListAndTombstoneBetweenReads(t *testing.T) {
+	store := newTestDAOTrustStore(t)
+	ctx := context.Background()
+	auth := newTestListAuthority(t, "authority")
+	root := generateTestCert(t, "Tenant-endorsed root")
+	require.NoError(t, store.Add(ctx, root, purposeOpts(PurposeUserCA)))
+	var once sync.Once
+	store.snapshotRead = func() {
+		once.Do(func() {
+			_, err := store.ApplyRootList(ctx, auth.authority(PurposeTPMManufacturer), auth.signedList(t, PurposeTPMManufacturer, 1, root))
+			require.NoError(t, err)
+			require.NoError(t, store.Delete(ctx, Fingerprint(root)))
+		})
+	}
+	snap, err := store.PlatformRootSnapshot()
+	require.NoError(t, err)
+	assert.NotContains(t, snap.Removed, Fingerprint(root), "the snapshot paired the older list with the newer tombstone")
+	require.Len(t, snap.Positions, 1)
+	assert.Equal(t, uint64(1), snap.Positions[0].Sequence)
+}
+
+// A store whose lists change during every read fails the snapshot rather
+// than report a state it never held.
+func TestPlatformRootSnapshot_ListsChangingEveryRead(t *testing.T) {
+	store := newTestDAOTrustStore(t)
+	ctx := context.Background()
+	auth := newTestListAuthority(t, "authority")
+	sequence := uint64(0)
+	store.snapshotRead = func() {
+		sequence++
+		_, err := store.ApplyRootList(ctx, auth.authority(PurposeTPMManufacturer), auth.signedList(t, PurposeTPMManufacturer, sequence))
+		require.NoError(t, err)
+	}
+	_, err := store.PlatformRootSnapshot()
+	require.ErrorIs(t, err, ErrStorageRead)
 }
 
 // The compatibility readers (CertificatesByPurpose(PurposeSynced) and

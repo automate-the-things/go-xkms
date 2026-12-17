@@ -116,18 +116,21 @@ type RootListPositioner interface {
 	RootListPositions() ([]RootListPosition, error)
 }
 
-// PlatformRootSnapshot is the platform trust-root store as one appraisal
-// judges by: the quarantined roots, the withdrawn fingerprints and the
-// positions of the lists held, the list-derived parts all taken from the
-// same read of the list records, so the positions name exactly the lists
-// whose withdrawals the snapshot carries.
+// PlatformRootSnapshot is the platform trust-root store as one
+// attestation-key appraisal judges by: the quarantined roots, the withdrawn
+// fingerprints and the positions of the lists held, all taken as of one
+// state of the list records, so the positions name exactly the lists whose
+// withdrawals the snapshot carries. The withdrawals are those that bind
+// AttestationKeyRootPurpose: a list of another purpose neither adds nor
+// cancels one.
 type PlatformRootSnapshot struct {
 	// Quarantined are the fingerprints of the roots held as PurposeSynced
-	// that no current list of another purpose grants.
+	// that the current AttestationKeyRootPurpose list does not grant.
 	Quarantined []string
-	// Removed are the fingerprints of the roots the held lists withdrew
-	// from their own purpose, and of the roots removed one by one that no
-	// current list of another purpose grants.
+	// Removed are the fingerprints of the roots the AttestationKeyRootPurpose
+	// list withdrew, and of the roots removed one by one or dropped by the
+	// quarantine list that the current AttestationKeyRootPurpose list does
+	// not grant.
 	Removed []string
 	// Positions are the positions of the held lists, sorted by purpose.
 	Positions []RootListPosition
