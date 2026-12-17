@@ -265,6 +265,21 @@ func AttestationResultToProto(r *transport.AttestationResult) *pb.AttestationRes
 		KeyOrigin:            r.KeyOrigin,
 		AppraisedAt:          timeToProto(r.AppraisedAt),
 		Results:              r.Results,
+		Id:                   r.ID,
+		FormatVersion:        int32(r.FormatVersion),
+		PlatformClass:        r.PlatformClass,
+	}
+	for _, e := range r.LaunchEntries {
+		out.LaunchEntries = append(out.LaunchEntries, &pb.AttestationLaunchEntry{
+			Sequence: e.Sequence, Image: e.Image, ImageDigest: e.ImageDigest,
+			ConfigDigest: e.ConfigDigest, PolicyDigest: e.PolicyDigest, TrustLabel: e.TrustLabel,
+			AllowUnsigned: e.AllowUnsigned, Pcr: int32(e.PCR), Bank: e.Bank,
+		})
+	}
+	for _, x := range r.PolicyExceptions {
+		out.PolicyExceptions = append(out.PolicyExceptions, &pb.AttestationPolicyException{
+			Sequence: x.Sequence, Kind: x.Kind, Grant: x.Grant, ImageDigest: x.ImageDigest,
+		})
 	}
 	for _, c := range r.Checks {
 		out.Checks = append(out.Checks, &pb.AttestationAppraisalCheck{
@@ -297,6 +312,21 @@ func AttestationResultFromProto(r *pb.AttestationResult) *transport.AttestationR
 		KeyOrigin:            r.GetKeyOrigin(),
 		AppraisedAt:          timeFromProto(r.GetAppraisedAt()),
 		Results:              r.GetResults(),
+		ID:                   r.GetId(),
+		FormatVersion:        int(r.GetFormatVersion()),
+		PlatformClass:        r.GetPlatformClass(),
+	}
+	for _, e := range r.GetLaunchEntries() {
+		out.LaunchEntries = append(out.LaunchEntries, appraisal.LaunchEntry{
+			Sequence: e.GetSequence(), Image: e.GetImage(), ImageDigest: e.GetImageDigest(),
+			ConfigDigest: e.GetConfigDigest(), PolicyDigest: e.GetPolicyDigest(), TrustLabel: e.GetTrustLabel(),
+			AllowUnsigned: e.GetAllowUnsigned(), PCR: int(e.GetPcr()), Bank: e.GetBank(),
+		})
+	}
+	for _, x := range r.GetPolicyExceptions() {
+		out.PolicyExceptions = append(out.PolicyExceptions, appraisal.PolicyException{
+			Sequence: x.GetSequence(), Kind: x.GetKind(), Grant: x.GetGrant(), ImageDigest: x.GetImageDigest(),
+		})
 	}
 	for _, c := range r.GetChecks() {
 		out.Checks = append(out.Checks, appraisal.AppraisalCheck{
