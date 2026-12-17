@@ -39,6 +39,9 @@ const (
 	KeystoreService_SignOTAImage_FullMethodName                     = "/xkms.v1.KeystoreService/SignOTAImage"
 	KeystoreService_PairDevice_FullMethodName                       = "/xkms.v1.KeystoreService/PairDevice"
 	KeystoreService_RevokeDevice_FullMethodName                     = "/xkms.v1.KeystoreService/RevokeDevice"
+	KeystoreService_ShareDevice_FullMethodName                      = "/xkms.v1.KeystoreService/ShareDevice"
+	KeystoreService_UnshareDevice_FullMethodName                    = "/xkms.v1.KeystoreService/UnshareDevice"
+	KeystoreService_SyncDevices_FullMethodName                      = "/xkms.v1.KeystoreService/SyncDevices"
 	KeystoreService_ListKeyVersions_FullMethodName                  = "/xkms.v1.KeystoreService/ListKeyVersions"
 	KeystoreService_EnableKeyVersion_FullMethodName                 = "/xkms.v1.KeystoreService/EnableKeyVersion"
 	KeystoreService_DisableKeyVersion_FullMethodName                = "/xkms.v1.KeystoreService/DisableKeyVersion"
@@ -302,6 +305,18 @@ type KeystoreServiceClient interface {
 	// RevokeDevice revokes the caller's tenant's device. A device already
 	// revoked keeps its first revocation time and the call succeeds.
 	RevokeDevice(ctx context.Context, in *RevokeDeviceRequest, opts ...grpc.CallOption) (*RevokeDeviceResponse, error)
+	// ShareDevice grants a subject use of the caller's tenant's device. The
+	// service stamps when and by whom; a revoked device cannot be shared, and
+	// a subject the device is already shared with keeps its first share.
+	ShareDevice(ctx context.Context, in *ShareDeviceRequest, opts ...grpc.CallOption) (*ShareDeviceResponse, error)
+	// UnshareDevice withdraws a subject's use of the caller's tenant's device,
+	// gated on the permission that grants it. A subject the device is not
+	// shared with is a success.
+	UnshareDevice(ctx context.Context, in *UnshareDeviceRequest, opts ...grpc.CallOption) (*UnshareDeviceResponse, error)
+	// SyncDevices returns the caller's tenant's device records, active and
+	// revoked, with their shares, ordered by id: the read a host syncs its
+	// paired devices from.
+	SyncDevices(ctx context.Context, in *SyncDevicesRequest, opts ...grpc.CallOption) (*SyncDevicesResponse, error)
 	// ListKeyVersions lists every version of a key and marks the current one.
 	// A key that was never rotated lists version 1 alone.
 	ListKeyVersions(ctx context.Context, in *ListKeyVersionsRequest, opts ...grpc.CallOption) (*ListKeyVersionsResponse, error)
@@ -980,6 +995,36 @@ func (c *keystoreServiceClient) RevokeDevice(ctx context.Context, in *RevokeDevi
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(RevokeDeviceResponse)
 	err := c.cc.Invoke(ctx, KeystoreService_RevokeDevice_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) ShareDevice(ctx context.Context, in *ShareDeviceRequest, opts ...grpc.CallOption) (*ShareDeviceResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ShareDeviceResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_ShareDevice_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) UnshareDevice(ctx context.Context, in *UnshareDeviceRequest, opts ...grpc.CallOption) (*UnshareDeviceResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UnshareDeviceResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_UnshareDevice_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) SyncDevices(ctx context.Context, in *SyncDevicesRequest, opts ...grpc.CallOption) (*SyncDevicesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SyncDevicesResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_SyncDevices_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -3200,6 +3245,18 @@ type KeystoreServiceServer interface {
 	// RevokeDevice revokes the caller's tenant's device. A device already
 	// revoked keeps its first revocation time and the call succeeds.
 	RevokeDevice(context.Context, *RevokeDeviceRequest) (*RevokeDeviceResponse, error)
+	// ShareDevice grants a subject use of the caller's tenant's device. The
+	// service stamps when and by whom; a revoked device cannot be shared, and
+	// a subject the device is already shared with keeps its first share.
+	ShareDevice(context.Context, *ShareDeviceRequest) (*ShareDeviceResponse, error)
+	// UnshareDevice withdraws a subject's use of the caller's tenant's device,
+	// gated on the permission that grants it. A subject the device is not
+	// shared with is a success.
+	UnshareDevice(context.Context, *UnshareDeviceRequest) (*UnshareDeviceResponse, error)
+	// SyncDevices returns the caller's tenant's device records, active and
+	// revoked, with their shares, ordered by id: the read a host syncs its
+	// paired devices from.
+	SyncDevices(context.Context, *SyncDevicesRequest) (*SyncDevicesResponse, error)
 	// ListKeyVersions lists every version of a key and marks the current one.
 	// A key that was never rotated lists version 1 alone.
 	ListKeyVersions(context.Context, *ListKeyVersionsRequest) (*ListKeyVersionsResponse, error)
@@ -3771,6 +3828,15 @@ func (UnimplementedKeystoreServiceServer) PairDevice(context.Context, *PairDevic
 }
 func (UnimplementedKeystoreServiceServer) RevokeDevice(context.Context, *RevokeDeviceRequest) (*RevokeDeviceResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method RevokeDevice not implemented")
+}
+func (UnimplementedKeystoreServiceServer) ShareDevice(context.Context, *ShareDeviceRequest) (*ShareDeviceResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ShareDevice not implemented")
+}
+func (UnimplementedKeystoreServiceServer) UnshareDevice(context.Context, *UnshareDeviceRequest) (*UnshareDeviceResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method UnshareDevice not implemented")
+}
+func (UnimplementedKeystoreServiceServer) SyncDevices(context.Context, *SyncDevicesRequest) (*SyncDevicesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SyncDevices not implemented")
 }
 func (UnimplementedKeystoreServiceServer) ListKeyVersions(context.Context, *ListKeyVersionsRequest) (*ListKeyVersionsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListKeyVersions not implemented")
@@ -4728,6 +4794,60 @@ func _KeystoreService_RevokeDevice_Handler(srv interface{}, ctx context.Context,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(KeystoreServiceServer).RevokeDevice(ctx, req.(*RevokeDeviceRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_ShareDevice_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ShareDeviceRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).ShareDevice(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_ShareDevice_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).ShareDevice(ctx, req.(*ShareDeviceRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_UnshareDevice_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UnshareDeviceRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).UnshareDevice(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_UnshareDevice_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).UnshareDevice(ctx, req.(*UnshareDeviceRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_SyncDevices_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SyncDevicesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).SyncDevices(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_SyncDevices_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).SyncDevices(ctx, req.(*SyncDevicesRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -8708,6 +8828,18 @@ var KeystoreService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "RevokeDevice",
 			Handler:    _KeystoreService_RevokeDevice_Handler,
+		},
+		{
+			MethodName: "ShareDevice",
+			Handler:    _KeystoreService_ShareDevice_Handler,
+		},
+		{
+			MethodName: "UnshareDevice",
+			Handler:    _KeystoreService_UnshareDevice_Handler,
+		},
+		{
+			MethodName: "SyncDevices",
+			Handler:    _KeystoreService_SyncDevices_Handler,
 		},
 		{
 			MethodName: "ListKeyVersions",

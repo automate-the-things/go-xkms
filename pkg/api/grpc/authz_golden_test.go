@@ -116,17 +116,20 @@ var goldenRPCPermissions = map[string]string{
 	"GetCertChain":             "certs:read",
 	// The credential strategy status (#2262), the same credentials:strategy
 	// pair REST's GET /api/v1/credentials/strategy route carries.
-	"GetCredentialStrategy":      "credentials:strategy",
-	"GetImportParameters":        "keys:import",
-	"GetKey":                     "keys:get",
-	"GetLockoutStatus":           "pin:read",
-	"GetPIVCertificate":          "piv:read",
-	"GetTLSCertificate":          "certs:read",
-	"GetTenant":                  "tenants:read",
-	"GetUser":                    "users:read",
-	"ImportKey":                  "keys:import",
-	"ImportPIVCertificate":       "piv:write",
-	"IsRevoked":                  "certs:read",
+	"GetCredentialStrategy": "credentials:strategy",
+	"GetImportParameters":   "keys:import",
+	"GetKey":                "keys:get",
+	"GetLockoutStatus":      "pin:read",
+	"GetPIVCertificate":     "piv:read",
+	"GetTLSCertificate":     "certs:read",
+	"GetTenant":             "tenants:read",
+	"GetUser":               "users:read",
+	"ImportKey":             "keys:import",
+	"ImportPIVCertificate":  "piv:write",
+	"IsRevoked":             "certs:read",
+	// The proto keeps IssueAKCertificate's permission option, so the wire
+	// contract keeps its row; the Service no longer implements the RPC (see
+	// disabledRPCs).
 	"IssueAKCertificate":         "certs:issue",
 	"IssueCertificate":           "certs:issue",
 	"IssueEKCertificate":         "certs:issue",
@@ -263,6 +266,9 @@ var goldenRPCPermissions = map[string]string{
 	"SignOTAImage":             "keys:sign",
 	"PairDevice":               "device:pair",
 	"RevokeDevice":             "device:revoke",
+	"ShareDevice":              "device:share",
+	"UnshareDevice":            "device:share",
+	"SyncDevices":              "device:sync",
 	"ListKeyVersions":          "keys:list",
 	"EnableKeyVersion":         "keys:rotate",
 	"DisableKeyVersion":        "keys:rotate",
@@ -306,6 +312,15 @@ var goldenRPCPermissions = map[string]string{
 	"SSHSign":                  "ssh:write",
 }
 
+// disabledRPCs names the wire-contract RPCs this package no longer implements:
+// the proto still declares them with their permission option, but the
+// Service leaves them to the embedded Unimplemented server, so they hold no
+// authorization gate here.
+var disabledRPCs = map[string]struct{}{
+	// Disabled by owner ruling 2026: the standalone AK certificate command issues without TPM-residency proof (#3013).
+	"IssueAKCertificate": {},
+}
+
 // TestRPCPermissions_MatchWireContract pins the resource:action pair of EVERY
 // authorized RPC against the literal wire contract. The scan reads this
 // package's own source, so a gate that is added, removed, or repointed fails
@@ -315,24 +330,37 @@ func TestRPCPermissions_MatchWireContract(t *testing.T) {
 	sites, err := authzscan.Scan(".", authzSeams)
 	require.NoError(t, err, "scanning this package for authorization gates must succeed")
 
-	require.Len(t, sites, len(goldenRPCPermissions),
+	gated := make(map[string]string, len(goldenRPCPermissions))
+	for method, want := range goldenRPCPermissions {
+		if _, disabled := disabledRPCs[method]; !disabled {
+			gated[method] = want
+		}
+	}
+	for method := range disabledRPCs {
+		_, ok := goldenRPCPermissions[method]
+		require.True(t, ok, "disabled RPC %q has no wire-contract entry", method)
+	}
+
+	require.Len(t, sites, len(gated),
 		"an authorization gate was added to or removed from this package without updating the wire contract")
 
 	found := make(map[string]string, len(sites))
 	for _, site := range sites {
 		_, dup := found[site.Key]
 		require.False(t, dup, "duplicate gate key %q at %s", site.Key, site.Pos)
+		_, disabled := disabledRPCs[site.Key]
+		require.False(t, disabled, "disabled RPC %q holds an authorization gate at %s", site.Key, site.Pos)
 		found[site.Key] = site.Pair()
 	}
 
-	for method, want := range goldenRPCPermissions {
+	for method, want := range gated {
 		got, ok := found[method]
 		require.True(t, ok, "method %q lost its authorization gate", method)
 		assert.Equal(t, want, got, "method %q", method)
 	}
 
 	for method, got := range found {
-		want, ok := goldenRPCPermissions[method]
+		want, ok := gated[method]
 		require.True(t, ok, "method %q gained an authorization gate without a wire-contract entry", method)
 		assert.Equal(t, want, got, "method %q", method)
 	}

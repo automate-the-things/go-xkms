@@ -281,6 +281,11 @@ var rpcMethods = map[string]rpcMethod{
 	// family, which go-qrdb grants to the tenant Admin and Owner roles.
 	"device.pair":   handle(auth.ResourceDevice, auth.ActionPair, (*Server).handlePairDevice),
 	"device.revoke": handle(auth.ResourceDevice, auth.ActionRevoke, (*Server).handleRevokeDevice),
+	// Unsharing withdraws what device:share granted, so it needs the same
+	// permission.
+	"device.share":   handle(auth.ResourceDevice, auth.ActionShare, (*Server).handleShareDevice),
+	"device.unshare": handle(auth.ResourceDevice, auth.ActionShare, (*Server).handleUnshareDevice),
+	"device.sync":    handle(auth.ResourceDevice, auth.ActionSync, (*Server).handleSyncDevices),
 
 	// Key versions: listing reads like listing keys; enabling and disabling
 	// versions is rotation lifecycle management; retiring destroys a
@@ -391,8 +396,9 @@ var rpcMethods = map[string]rpcMethod{
 	"xkms.ca.is-revoked":  handle(auth.ResourceCerts, auth.ActionRead, (*Server).handleIsRevoked),
 
 	// TCG certificate authority -- pkg/api/grpc/service_ca_tcg.go.
-	"xkms.ca.tcg.issue-ek":        handle(auth.ResourceCerts, auth.ActionIssue, (*Server).handleIssueEKCertificate),
-	"xkms.ca.tcg.issue-ak":        handle(auth.ResourceCerts, auth.ActionIssue, (*Server).handleIssueAKCertificate),
+	"xkms.ca.tcg.issue-ek": handle(auth.ResourceCerts, auth.ActionIssue, (*Server).handleIssueEKCertificate),
+	// Disabled by owner ruling 2026: the standalone AK certificate command issues without TPM-residency proof (#3013).
+	// "xkms.ca.tcg.issue-ak":        handle(auth.ResourceCerts, auth.ActionIssue, (*Server).handleIssueAKCertificate),
 	"xkms.ca.tcg.sign-csr":        handle(auth.ResourceCerts, auth.ActionIssue, (*Server).handleSignTCGCSR),
 	"xkms.ca.tcg.enroll":          handle(auth.ResourceCerts, auth.ActionIssue, (*Server).handleEnrollDevice),
 	"xkms.ca.tcg.enroll-complete": handle(auth.ResourceCerts, auth.ActionIssue, (*Server).handleCompleteDeviceEnrollment),

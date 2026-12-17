@@ -102,6 +102,21 @@ RUN --mount=type=secret,id=goproxy \
     done && \
     go install -ldflags "-X main.version=v${GRPCURL_VERSION}" github.com/fullstorydev/grpcurl/cmd/grpcurl && \
     rm -rf /tmp/grpcurl
+# trivy is built from source the same way, with this image's Go and
+# XNET_VERSION: the v0.77.0 release binary (Go 1.27.4, x/net v0.62.0) failed
+# the trivy publish gate (#3176). The ldflag is the release build's version stamp.
+RUN --mount=type=secret,id=goproxy \
+    . /tmp/tool-pins.sh && \
+    GO_BUILD_PROXY="$(cat /run/secrets/goproxy 2>/dev/null || :)" && \
+    GOPROXY="${GO_BUILD_PROXY:-https://proxy.golang.org}" && export GOPROXY && \
+    mkdir /tmp/trivy && cd /tmp/trivy && go mod init trivy-build && \
+    for attempt in 1 2 3; do \
+        go get github.com/aquasecurity/trivy/cmd/trivy@${TRIVY_VERSION} golang.org/x/net@${XNET_VERSION} && break; \
+        [ "$attempt" -lt 3 ] || exit 1; \
+        echo "trivy: go get attempt ${attempt} failed; retrying" >&2; sleep 10; \
+    done && \
+    go install -ldflags "-s -w -X github.com/aquasecurity/trivy/pkg/version/app.ver=${TRIVY_VERSION#v}" github.com/aquasecurity/trivy/cmd/trivy && \
+    rm -rf /tmp/trivy
 # Interactive conveniences, kept out of /out so only the devcontainer carries them.
 RUN --mount=type=secret,id=goproxy \
     . /tmp/tool-pins.sh && \
@@ -116,22 +131,16 @@ RUN --mount=type=secret,id=goproxy \
 # Release archives, each checked against its pinned SHA-256 before unpacking.
 RUN . /tmp/tool-pins.sh && \
     case "${TARGETARCH}" in \
-        amd64) trivy_arch=64bit; trivy_sum=${TRIVY_SHA256_LINUX_AMD64}; \
-               shellcheck_arch=x86_64; shellcheck_sum=${SHELLCHECK_SHA256_LINUX_AMD64} ;; \
-        arm64) trivy_arch=ARM64; trivy_sum=${TRIVY_SHA256_LINUX_ARM64}; \
-               shellcheck_arch=aarch64; shellcheck_sum=${SHELLCHECK_SHA256_LINUX_ARM64} ;; \
+        amd64) shellcheck_arch=x86_64; shellcheck_sum=${SHELLCHECK_SHA256_LINUX_AMD64} ;; \
+        arm64) shellcheck_arch=aarch64; shellcheck_sum=${SHELLCHECK_SHA256_LINUX_ARM64} ;; \
         *) echo "no tool pins for architecture ${TARGETARCH}" >&2; exit 1 ;; \
     esac && \
     cd /tmp && \
-    trivy_tgz="trivy_${TRIVY_VERSION#v}_Linux-${trivy_arch}.tar.gz" && \
-    curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "${trivy_tgz}" "https://github.com/aquasecurity/trivy/releases/download/${TRIVY_VERSION}/${trivy_tgz}" && \
-    echo "${trivy_sum}  ${trivy_tgz}" | sha256sum -c - && \
-    tar -xzf "${trivy_tgz}" -C /out trivy && \
     shellcheck_txz="shellcheck-${SHELLCHECK_VERSION}.linux.${shellcheck_arch}.tar.xz" && \
     curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "${shellcheck_txz}" "https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/${shellcheck_txz}" && \
     echo "${shellcheck_sum}  ${shellcheck_txz}" | sha256sum -c - && \
     tar -xJf "${shellcheck_txz}" -C /out --strip-components=1 "shellcheck-${SHELLCHECK_VERSION}/shellcheck" && \
-    rm -f "${trivy_tgz}" "${shellcheck_txz}"
+    rm -f "${shellcheck_txz}"
 
 # ---------------------------------------------------------------------------
 # node: Node.js and npm under /opt/node, for the devcontainer and the
@@ -147,7 +156,11 @@ RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
     rm -rf /var/lib/apt/lists/*
 COPY scripts/tool-pins.sh /tmp/tool-pins.sh
 # The archives are checked against their pinned SHA-256 before unpacking.
-RUN . /tmp/tool-pins.sh && \
+# The npm tarball comes through the pool's npm cache (the npm_registry build
+# secret, from the runner's NPM_CONFIG_REGISTRY) when it is set, and from
+# registry.npmjs.org when it is not, is down, or serves bytes off the pin.
+RUN --mount=type=secret,id=npm_registry,env=NPM_CONFIG_REGISTRY \
+    . /tmp/tool-pins.sh && \
     case "${TARGETARCH}" in \
         amd64) node_arch=linux-x64; node_sum=${NODE_SHA256_LINUX_AMD64} ;; \
         arm64) node_arch=linux-arm64; node_sum=${NODE_SHA256_LINUX_ARM64} ;; \
@@ -158,8 +171,8 @@ RUN . /tmp/tool-pins.sh && \
     curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "${node_txz}" "https://nodejs.org/dist/${NODE_VERSION}/${node_txz}" && \
     echo "${node_sum}  ${node_txz}" | sha256sum -c - && \
     mkdir -p /opt/node && tar -xJf "${node_txz}" -C /opt/node --strip-components=1 && \
-    curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "npm-${NPM_VERSION}.tgz" "https://registry.npmjs.org/npm/-/npm-${NPM_VERSION}.tgz" && \
-    echo "${NPM_SHA256}  npm-${NPM_VERSION}.tgz" | sha256sum -c - && \
+    npmget() { curl -fsSL --connect-timeout 30 --retry 5 --retry-all-errors --retry-delay 5 -o "npm-${NPM_VERSION}.tgz" "$1/npm/-/npm-${NPM_VERSION}.tgz" && echo "${NPM_SHA256}  npm-${NPM_VERSION}.tgz" | sha256sum -c -; } && \
+    { { [ -n "${NPM_CONFIG_REGISTRY:-}" ] && npmget "${NPM_CONFIG_REGISTRY%/}"; } || { [ -z "${NPM_CONFIG_REGISTRY:-}" ] || echo 'npm: the registry cache failed, retrying upstream' >&2; npmget https://registry.npmjs.org; }; } && \
     PATH="/opt/node/bin:${PATH}" /opt/node/bin/npm install -g --no-fund --no-audit "./npm-${NPM_VERSION}.tgz" && \
     PATH="/opt/node/bin:${PATH}" /opt/node/bin/npm cache clean --force && \
     rm -f "${node_txz}" "npm-${NPM_VERSION}.tgz"

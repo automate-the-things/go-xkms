@@ -43,6 +43,20 @@ type PairDeviceResponse struct {
 	ID string `json:"id"`
 }
 
+// ShareDeviceRequest names the subject a share grants, or an unshare
+// withdraws, use of the device in the path.
+type ShareDeviceRequest struct {
+	// Subject is the identity granted use of the device: 1 to 256 bytes of
+	// UTF-8 with no control character.
+	Subject string `json:"subject"`
+}
+
+// SyncDevicesResponse carries the caller's tenant's device records, active
+// and revoked, with their shares, ordered by ID.
+type SyncDevicesResponse struct {
+	Devices []*devicereg.Device `json:"devices"`
+}
+
 // writeDeviceError writes a device verb's error: a follower's not-leader
 // redirect, else the status of its apierrors.DeviceClassOf class (500 when
 // unclassified).
@@ -93,4 +107,73 @@ func (h *HandlerContext) RevokeDeviceHandler(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// decodeShareRequest reads a share or unshare body, writing 400 and
+// returning false when it is not one.
+func decodeShareRequest(w http.ResponseWriter, r *http.Request) (ShareDeviceRequest, bool) {
+	var req ShareDeviceRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, ErrInvalidRequest, http.StatusBadRequest)
+		return req, false
+	}
+	return req, true
+}
+
+// ShareDeviceHandler handles POST /api/v1/devices/{id}/share: it grants the
+// body's subject use of the caller's tenant's device {id}, gated on
+// device:share. The service stamps when and by whom; a revoked device cannot
+// be shared, and a subject already shared keeps its first share.
+func (h *HandlerContext) ShareDeviceHandler(w http.ResponseWriter, r *http.Request) {
+	if h.xkmsService == nil {
+		writeError(w, xkms.ErrNotInitialized, http.StatusServiceUnavailable)
+		return
+	}
+	req, ok := decodeShareRequest(w, r)
+	if !ok {
+		return
+	}
+	if err := h.xkmsService.DeviceShare(r.Context(), chi.URLParam(r, "id"), req.Subject); err != nil {
+		writeDeviceError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// UnshareDeviceHandler handles POST /api/v1/devices/{id}/unshare: it
+// withdraws the body's subject's use of the caller's tenant's device {id},
+// gated on device:share. A subject the device is not shared with is a
+// success.
+func (h *HandlerContext) UnshareDeviceHandler(w http.ResponseWriter, r *http.Request) {
+	if h.xkmsService == nil {
+		writeError(w, xkms.ErrNotInitialized, http.StatusServiceUnavailable)
+		return
+	}
+	req, ok := decodeShareRequest(w, r)
+	if !ok {
+		return
+	}
+	if err := h.xkmsService.DeviceUnshare(r.Context(), chi.URLParam(r, "id"), req.Subject); err != nil {
+		writeDeviceError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// SyncDevicesHandler handles GET /api/v1/devices: the caller's tenant's
+// device records with their shares, gated on device:sync.
+func (h *HandlerContext) SyncDevicesHandler(w http.ResponseWriter, r *http.Request) {
+	if h.xkmsService == nil {
+		writeError(w, xkms.ErrNotInitialized, http.StatusServiceUnavailable)
+		return
+	}
+	devices, err := h.xkmsService.DeviceSync(r.Context())
+	if err != nil {
+		writeDeviceError(w, err)
+		return
+	}
+	if devices == nil {
+		devices = []*devicereg.Device{}
+	}
+	writeJSON(w, SyncDevicesResponse{Devices: devices}, http.StatusOK)
 }

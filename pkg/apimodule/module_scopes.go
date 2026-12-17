@@ -180,6 +180,22 @@ func selfScopedPermissions() []qrdbsdk.Permission {
 		// like qrdb's own passwords:* verbs. qrdb does not declare this
 		// name; xkms owns it.
 		qrdbsdk.Permission(auth.ResourcePasswords + ":" + auth.ActionAdministerShared),
+
+		// acme_endorsements:approve is the endorse permission (go-xkms#2616):
+		// approving a device's endorse-01 request in the tenant the approve
+		// route reaches. The handler refuses a tenant other than the
+		// caller's own unless the caller is a system-tenant identity, like
+		// qrdb's own acme_eab:create, which is ScopeSelf. qrdb does not
+		// declare this name; xkms owns it.
+		qrdbsdk.Permission(auth.ResourceACMEEndorsements + ":" + auth.ActionApprove),
+
+		// acme_device_configurations:configure is the configure-devices
+		// permission (go-xkms#2615): defining or deleting a device
+		// configuration in the tenant the route reaches. The handler refuses a
+		// tenant other than the caller's own unless the caller is a
+		// system-tenant identity, like acme_endorsements:approve. qrdb does
+		// not declare this name; xkms owns it.
+		qrdbsdk.Permission(auth.ResourceACMEDeviceConfigurations + ":" + auth.ActionConfigure),
 	}
 }
 
