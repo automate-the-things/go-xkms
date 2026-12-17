@@ -1140,6 +1140,10 @@ func (ca *CA) Load(ctx context.Context) error {
 	// An offline root has no signer here: the children it signed are
 	// loaded, or still awaited (ErrAwaitingIssuedCA), go-xkms#3061.
 	if rootIdentity.IsOfflineRoot() {
+		if err := checkStoredOfflineRoot(rootIdentity, rootCert); err != nil {
+			ca.rootCert = nil
+			return err
+		}
 		_, err := ca.resumeOfflineHierarchy(ctx)
 		return err
 	}
