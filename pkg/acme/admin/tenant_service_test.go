@@ -239,6 +239,46 @@ func TestTenantAwareAdminService_UpdateTenant_PartialUpdate(t *testing.T) {
 	assert.Equal(t, "New Name Only", updated.Name)
 }
 
+// The endorse-01 evidence requirement travels through the settings API both
+// ways, and an update of another setting that leaves it out keeps it
+// (#3265).
+func TestTenantAwareAdminService_UpdateTenant_KeepsEvidenceRequirement(t *testing.T) {
+	service := newTenantAwareTestService(t)
+	ctx := context.Background()
+	required := true
+
+	_, err := service.CreateTenant(ctx, CreateTenantRequest{
+		ID:       "tenant-evidence-setting",
+		Name:     "Evidence",
+		Settings: &TenantSettingsInfo{RequireEndorseEvidence: &required},
+	})
+	require.NoError(t, err)
+	got, err := service.GetTenant(ctx, "tenant-evidence-setting")
+	require.NoError(t, err)
+	require.NotNil(t, got.Settings)
+	require.NotNil(t, got.Settings.RequireEndorseEvidence)
+	assert.True(t, *got.Settings.RequireEndorseEvidence)
+
+	updated, err := service.UpdateTenant(ctx, "tenant-evidence-setting", UpdateTenantRequest{
+		Name:     "Evidence",
+		Settings: &TenantSettingsInfo{MaxCertificates: 10},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, updated.Settings)
+	assert.Equal(t, 10, updated.Settings.MaxCertificates)
+	require.NotNil(t, updated.Settings.RequireEndorseEvidence)
+	assert.True(t, *updated.Settings.RequireEndorseEvidence, "an unrelated settings update cleared the evidence requirement")
+
+	off := false
+	updated, err = service.UpdateTenant(ctx, "tenant-evidence-setting", UpdateTenantRequest{
+		Name:     "Evidence",
+		Settings: &TenantSettingsInfo{RequireEndorseEvidence: &off},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, updated.Settings.RequireEndorseEvidence)
+	assert.False(t, *updated.Settings.RequireEndorseEvidence)
+}
+
 // ============================================================================
 // DeleteTenant Tests
 // ============================================================================

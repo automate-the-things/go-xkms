@@ -88,6 +88,11 @@ type TenantSettingsInfo struct {
 	AllowEndorse01          bool                  `json:"allow_endorse_01,omitempty"`
 	AllowEnroll01           bool                  `json:"allow_enroll_01,omitempty"`
 	ComplianceConfig        *ComplianceConfigInfo `json:"compliance_config,omitempty"`
+	// RequireEndorseEvidence makes endorse-01 refuse an answer without
+	// hardware evidence (go-xkms#2819). It is a pointer so an update that
+	// leaves it out keeps the stored value: a settings update never clears
+	// the requirement by omission.
+	RequireEndorseEvidence *bool `json:"require_endorse_evidence,omitempty"`
 }
 
 // ComplianceConfigInfo is the compliance configuration for certificate

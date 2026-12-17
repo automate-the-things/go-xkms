@@ -515,7 +515,7 @@ func (s *TenantAwareAdminService) updateTenantQRDB(ctx context.Context, tenantID
 		}
 		local.Name = qt.Name
 		if req.Settings != nil {
-			local.Settings = tenantSettingsInfoToEntity(req.Settings)
+			local.Settings = mergeTenantSettings(local.Settings, req.Settings)
 		}
 		local.UpdatedAt = time.Now()
 		if err := s.tenantDAO.Save(ctx, local); err != nil {
@@ -2197,6 +2197,7 @@ func tenantSettingsEntityToInfo(settings *entities.TenantSettings) *TenantSettin
 	if settings == nil {
 		return nil
 	}
+	requireEvidence := settings.RequireEndorseEvidence
 	return &TenantSettingsInfo{
 		MaxCertificates:         settings.MaxCertificates,
 		MaxAccounts:             settings.MaxAccounts,
@@ -2206,6 +2207,7 @@ func tenantSettingsEntityToInfo(settings *entities.TenantSettings) *TenantSettin
 		RequireEAB:              settings.RequireEAB,
 		AllowEndorse01:          settings.AllowEndorse01,
 		AllowEnroll01:           settings.AllowEnroll01,
+		RequireEndorseEvidence:  &requireEvidence,
 	}
 }
 
@@ -2223,7 +2225,18 @@ func tenantSettingsInfoToEntity(info *TenantSettingsInfo) *entities.TenantSettin
 		RequireEAB:              info.RequireEAB,
 		AllowEndorse01:          info.AllowEndorse01,
 		AllowEnroll01:           info.AllowEnroll01,
+		RequireEndorseEvidence:  info.RequireEndorseEvidence != nil && *info.RequireEndorseEvidence,
 	}
+}
+
+// mergeTenantSettings is the settings an update stores: those of info, with
+// the evidence requirement kept from stored when info leaves it out.
+func mergeTenantSettings(stored *entities.TenantSettings, info *TenantSettingsInfo) *entities.TenantSettings {
+	settings := tenantSettingsInfoToEntity(info)
+	if settings != nil && info.RequireEndorseEvidence == nil && stored != nil {
+		settings.RequireEndorseEvidence = stored.RequireEndorseEvidence
+	}
+	return settings
 }
 
 // Ensure TenantAwareAdminService implements TenantAwareService interface.
