@@ -17,6 +17,7 @@ import (
 	"context"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/validation"
 )
@@ -92,7 +93,27 @@ func capabilitiesToTransport(caps types.Capabilities) transport.BackendCapabilit
 // Algorithms reports the cryptographic algorithms this build supports and
 // which backends provide each one. The inventory is derived from the
 // compiled-in backend registry, so it needs no service state and is safe to
-// serve before a caller has authenticated.
-func (s *XKMSService) Algorithms(_ context.Context) (*transport.AlgorithmsResponse, error) {
-	return DiscoverAlgorithms(), nil
+// serve before a caller has authenticated. Besides the key algorithms it
+// lists signatures, hashes, AEADs, key wraps and key-encapsulation suites
+// (crypto-agility contract §1). An authenticated caller also gets the set
+// its tenant may use (§4): the supported names filtered by the operator
+// policy and its tenant's; an anonymous caller gets none.
+func (s *XKMSService) Algorithms(ctx context.Context) (*transport.AlgorithmsResponse, error) {
+	resp := DiscoverAlgorithms()
+	if auth.GetIdentity(ctx) == nil {
+		return resp, nil
+	}
+	tenant, err := policyTenant(ctx, "discover algorithms", "")
+	if err != nil {
+		return nil, err
+	}
+	operator, tenantPolicy, err := s.CryptoPolicies(ctx)
+	if err != nil {
+		return nil, err
+	}
+	resp.Allowed, err = allowedAlgorithms(resp, tenant, operator, tenantPolicy)
+	if err != nil {
+		return nil, err
+	}
+	return resp, nil
 }
