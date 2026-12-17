@@ -98,13 +98,17 @@ type TokenIssuerParams struct {
 	// restart).
 	QRDBClient *qrdbsdk.Client
 
-	// CallContext binds the refresh store's and user resolver's qrdb calls; nil uses the caller's context.
-	CallContext CallContextFunc
-
-	// StoreCallContext, when set, binds the refresh store's calls instead of
-	// CallContext: the records are system-owned storage, so a revocation run
-	// from a tenant administrator's request must still reach them.
+	// StoreCallContext binds the refresh store's calls; nil uses the caller's
+	// context. The records are system-owned storage, so a revocation run from
+	// a tenant administrator's request must still reach them. It never binds
+	// a user read.
 	StoreCallContext CallContextFunc
+
+	// UserCallContext binds the refresh re-check of the token's user to
+	// tenantID, the tenant on the refresh token (empty selects SystemTenant),
+	// never the request's. Required with QRDBClient: without it every
+	// refresh is refused.
+	UserCallContext func(ctx context.Context, tenantID string) (context.Context, error)
 
 	// Logger receives provisioning diagnostics. Nil selects slog.Default().
 	Logger *slog.Logger
@@ -223,20 +227,20 @@ func BuildTokenIssuer(ctx context.Context, p TokenIssuerParams) (*token.Issuer, 
 		if storeErr != nil {
 			return nil, &TokenIssuerConfigError{Err: storeErr}
 		}
-		storeCtx := p.CallContext
-		if p.StoreCallContext != nil {
-			storeCtx = p.StoreCallContext
+		refreshStore = bindRefreshStore(qs, p.StoreCallContext)
+		systemTenant := p.SystemTenant
+		if systemTenant == "" {
+			systemTenant = DefaultWebAuthnTenant
 		}
-		refreshStore = bindRefreshStore(qs, storeCtx)
-		userResolver = bindUserResolver(auth.NewQRDBUserResolver(p.QRDBClient.Users()), p.CallContext)
+		userResolver = bindUserResolver(auth.NewQRDBUserResolver(p.QRDBClient.Users()), p.UserCallContext, systemTenant)
 		if p.TenantUsers != nil || p.TenantExists != nil {
-			systemTenant := p.SystemTenant
-			if systemTenant == "" {
-				systemTenant = DefaultWebAuthnTenant
-			}
 			userResolver = auth.NewTenantUserResolver(systemTenant, userResolver, p.TenantUsers).
 				WithTenantAdmission(p.TenantExists).
 				WithSystemAdmission(p.TenantExists != nil && systemTenant != DefaultWebAuthnTenant)
+		}
+		if p.UserCallContext == nil {
+			// No re-check binder: refuse every refresh, the tenant path too.
+			userResolver = bindUserResolver(userResolver, nil, systemTenant)
 		}
 	} else {
 		refreshStore = token.NewMemoryRefreshStore()
@@ -613,6 +617,19 @@ func systemStoreCallContext(bind webauthn.CallContext) CallContextFunc {
 	}
 }
 
+// tenantUserCallContext binds a refresh's user re-check to the token's
+// tenant on bind's context (the request's context when bind is nil, with
+// its tenant replaced by the token's).
+func tenantUserCallContext(bind webauthn.CallContext) func(context.Context, string) (context.Context, error) {
+	return func(ctx context.Context, tenantID string) (context.Context, error) {
+		ctx = qrdbsdk.ContextWithTenant(ctx, tenantID)
+		if bind == nil {
+			return ctx, nil
+		}
+		return bind(ctx)
+	}
+}
+
 func hostCeremonyUsers(hc *HostConfig) func(tenantID string) qrdbtransport.UserClient {
 	if hc.CeremonyUserService == nil || hc.QRDBClient == nil {
 		return nil
@@ -948,11 +965,12 @@ func NewHostServer(ctx context.Context, hc *HostConfig) (*Server, error) {
 			AccessTTL:    session.AccessTTL,
 			RefreshTTL:   session.RefreshTTL,
 			QRDBClient:   hc.QRDBClient,
-			CallContext:  CallContextFunc(hc.ServiceCallContext),
 			// Refresh records are system-owned whatever tenant the
 			// request targets (a tenant administrator's revocation), as
-			// xkmsd binds them (refreshStoreCallContext).
+			// xkmsd binds them (refreshStoreCallContext); the user
+			// re-check binds the token's tenant.
 			StoreCallContext: systemStoreCallContext(hc.ServiceCallContext),
+			UserCallContext:  tenantUserCallContext(hc.ServiceCallContext),
 			Logger:           logger,
 			SystemTenant:     hc.WebAuthnTenantID,
 			TenantUsers:      hostCeremonyUsers(hc),
