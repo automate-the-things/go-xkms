@@ -251,14 +251,6 @@ type Policy struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-// branch returns the branch of p named name, or nil when p has none.
-func (p *Policy) branch(name string) *Branch {
-	if i := p.branchIndex(name); i >= 0 {
-		return &p.Branches[i]
-	}
-	return nil
-}
-
 // branchIndex returns the position of p's branch named name, or -1 when p
 // has none.
 func (p *Policy) branchIndex(name string) int {
