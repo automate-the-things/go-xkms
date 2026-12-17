@@ -140,9 +140,19 @@ func (up *UsePolicy) permits(kind Kind, name Name) bool {
 // algorithm. supported is what the build and its backends report. key is
 // the set of names the call's key can be used with, or nil for a call
 // that names no key. A nil policy limits nothing.
+//
+// Both policies are validated first (Policy.Validate): a policy a store
+// would refuse at write, such as a negative minimum or a use listed twice,
+// is refused here too, never read as a narrower or wider set.
 func Allowed(use Use, supported Set, operator, tenant *Policy, key Set) (Set, error) {
 	if _, err := ParseUse(string(use)); err != nil {
 		return nil, err
+	}
+	if err := operator.Validate(); err != nil {
+		return nil, fmt.Errorf("operator policy: %w", err)
+	}
+	if err := tenant.Validate(); err != nil {
+		return nil, fmt.Errorf("tenant policy: %w", err)
 	}
 	op, tn := operator.forUse(use), tenant.forUse(use)
 	out := make(Set)

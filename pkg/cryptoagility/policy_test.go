@@ -161,6 +161,35 @@ func TestAllowed_UnknownUse(t *testing.T) {
 	}
 }
 
+
+// TestAllowed_RefusesMalformedPolicy: a policy Validate refuses is refused
+// by Allowed, whether it is the operator's or the tenant's, so a decoded
+// document handed straight to Allowed cannot drop a limit.
+func TestAllowed_RefusesMalformedPolicy(t *testing.T) {
+	strict := UsePolicy{Use: UseKeyReleaseWrap, Allowed: []Name{suiteP384}}
+	for _, tc := range []struct {
+		desc string
+		p    *Policy
+		want error
+	}{
+		{"negative minimum strength", &Policy{Uses: []UsePolicy{{Use: UseKeyReleaseWrap, MinStrength: -1}}}, ErrInvalidPolicy},
+		{"use listed twice", &Policy{Uses: []UsePolicy{{Use: UseKeyReleaseWrap}, strict}}, ErrInvalidPolicy},
+		{"unknown class", &Policy{Uses: []UsePolicy{{Use: UseKeyReleaseWrap, RequiredClass: Class(9)}}}, ErrInvalidPolicy},
+		{"unknown use", &Policy{Uses: []UsePolicy{{Use: "no-such-use"}}}, ErrUnknownUse},
+		{"name of another kind", &Policy{Uses: []UsePolicy{{Use: UseKeyReleaseWrap,
+			Allowed: []Name{Name(types.HashSHA256)}}}}, ErrMalformedName},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			if got, err := Allowed(UseKeyReleaseWrap, supportedAll(), tc.p, nil, nil); !errors.Is(err, tc.want) || got != nil {
+				t.Errorf("operator: Allowed = %v, %v; want %v", sortedNames(got), err, tc.want)
+			}
+			if got, err := Allowed(UseKeyReleaseWrap, supportedAll(), nil, tc.p, nil); !errors.Is(err, tc.want) || got != nil {
+				t.Errorf("tenant: Allowed = %v, %v; want %v", sortedNames(got), err, tc.want)
+			}
+		})
+	}
+}
+
 func TestChoose_DefaultWhenAllowed(t *testing.T) {
 	got, err := Choose(UseKeyReleaseWrap, mustAllowed(t, UseKeyReleaseWrap, supportedAll(), nil, nil, nil))
 	if err != nil || got != suiteP256 {
