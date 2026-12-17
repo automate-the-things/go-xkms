@@ -14,9 +14,13 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -36,59 +40,13 @@ import (
 	xkmsmocks "github.com/jeremyhahn/go-xkms/pkg/xkms/mocks"
 )
 
-// TestRefreshUserCallContext_RemoteClientBindsTokenTenant pins that xkmsd
-// with a remote qrdb client (no embedded node) sets the refresh re-check
-// binder itself, so a refresh is not refused, and that the re-check runs in
-// the token's tenant, not the request's.
-func TestRefreshUserCallContext_RemoteClientBindsTokenTenant(t *testing.T) {
+// TestRefreshUserCallContext_NoNodeNoBinder pins that without an embedded
+// node xkmsd builds no re-check binder, a qrdb client or not.
+func TestRefreshUserCallContext_NoNodeNoBinder(t *testing.T) {
+	require.Nil(t, (&Server{}).refreshUserCallContext())
 	client, _, err := testutil.NewQRDBFakeClient()
 	require.NoError(t, err)
-	s := &Server{qrdbClient: client}
-
-	bind := s.refreshUserCallContext()
-	require.NotNil(t, bind, "a remote client must set the re-check binder")
-
-	reqCtx := qrdbsdk.ContextWithTenant(context.Background(), "other")
-	bound, err := bind(reqCtx, "acme")
-	require.NoError(t, err)
-	tenant, ok := qrdbsdk.TenantFromContext(bound)
-	require.True(t, ok)
-	require.Equal(t, "acme", tenant)
-
-	// The refresh of an "acme" user re-checks through that binder and passes.
-	_, err = client.Users().CreateUser(context.Background(), &qrdbtransport.CreateUserRequest{
-		Username: "alice", Email: "alice@example.com", TenantID: "acme",
-	})
-	require.NoError(t, err)
-	var tenants []string
-	issuer, err := rest.BuildTokenIssuer(context.Background(), rest.TokenIssuerParams{
-		Backend:     xkmsmocks.NewMockKeyStore(),
-		BackendName: "test",
-		QRDBClient:  client,
-		UserCallContext: func(ctx context.Context, tenantID string) (context.Context, error) {
-			c, bindErr := bind(ctx, tenantID)
-			if got, _ := qrdbsdk.TenantFromContext(c); bindErr == nil {
-				tenants = append(tenants, got)
-			}
-			return c, bindErr
-		},
-	})
-	require.NoError(t, err)
-	pair, err := issuer.Mint(context.Background(), &auth.Identity{
-		Subject:  "alice",
-		TenantID: "acme",
-		Metadata: map[string]string{auth.SubjectKindMetadataKey: auth.SubjectKindUsername},
-	})
-	require.NoError(t, err)
-	_, err = issuer.Refresh(reqCtx, pair.RefreshToken)
-	require.NoError(t, err)
-	require.Equal(t, []string{"acme"}, tenants)
-}
-
-// TestRefreshUserCallContext_NoClientNoBinder pins that without a qrdb client
-// no binder is built.
-func TestRefreshUserCallContext_NoClientNoBinder(t *testing.T) {
-	require.Nil(t, (&Server{}).refreshUserCallContext())
+	require.Nil(t, (&Server{qrdbClient: client}).refreshUserCallContext())
 }
 
 // remoteQRDB is a go-qrdb node serving gRPC over mutual TLS with
@@ -176,36 +134,42 @@ func (r *remoteQRDB) datastoreAs(t *testing.T, cn string) config.DatastoreConfig
 	}
 }
 
-// TestRemoteStart_DisabledUserRefreshRefused pins that xkmsd started against
-// a remote go-qrdb builds its token issuer on the dialed client: refresh
-// re-checks the user in go-qrdb, so a user disabled there cannot refresh.
-func TestRemoteStart_DisabledUserRefreshRefused(t *testing.T) {
-	s := newMinimalServer(t, &config.Config{Datastore: startRemoteQRDB(t).cfg})
-	require.NoError(t, s.initializeQRDBStorage())
-	t.Cleanup(func() { assert.NoError(t, s.closeQRDBStorage()) })
-	s.defaultBackendName = "test"
-	s.backends = map[string]xkms.Backend{"test": xkmsmocks.NewMockKeyStore()}
-	require.NoError(t, s.initializeTokenIssuer())
-	require.NotNil(t, s.tokenIssuer)
-
-	users := s.datastore.Load().Client().Users()
+// TestRemoteStart_RefreshRefused pins that xkmsd started against a remote
+// go-qrdb (authentication on, xkmsd presenting its client certificate)
+// refuses every refresh with rest.ErrRefreshUserBinderRequired, through the
+// issuer and through the refresh handler, while login still mints.
+func TestRemoteStart_RefreshRefused(t *testing.T) {
+	s := startRemoteXKMS(t, startRemoteQRDB(t).cfg)
 	ctx := qrdbsdk.ContextWithTenant(context.Background(), webAuthnSystemTenant)
-	u, err := users.CreateUser(ctx, &qrdbtransport.CreateUserRequest{
+	_, err := s.datastore.Load().Client().Users().CreateUser(ctx, &qrdbtransport.CreateUserRequest{
 		Username: "alice", Email: "alice@example.com", TenantID: webAuthnSystemTenant,
 	})
 	require.NoError(t, err)
-	pair, err := s.tokenIssuer.Mint(context.Background(), &auth.Identity{
-		Subject:  "alice",
-		TenantID: webAuthnSystemTenant,
-		Metadata: map[string]string{auth.SubjectKindMetadataKey: auth.SubjectKindUsername},
-	})
-	require.NoError(t, err)
-	pair, err = s.tokenIssuer.Refresh(context.Background(), pair.RefreshToken)
-	require.NoError(t, err, "an enabled user refreshes")
+	mint := func() string {
+		pair, err := s.tokenIssuer.Mint(context.Background(), &auth.Identity{
+			Subject:  "alice",
+			TenantID: webAuthnSystemTenant,
+			Metadata: map[string]string{auth.SubjectKindMetadataKey: auth.SubjectKindUsername},
+		})
+		require.NoError(t, err, "login still mints")
+		return pair.RefreshToken
+	}
 
-	require.NoError(t, users.DisableUser(ctx, u.ID))
-	_, err = s.tokenIssuer.Refresh(context.Background(), pair.RefreshToken)
-	require.ErrorIs(t, err, auth.ErrUserDisabled)
+	_, err = s.tokenIssuer.Refresh(ctx, mint())
+	require.ErrorIs(t, err, rest.ErrRefreshUserBinderRequired)
+
+	restCfg, err := s.buildRESTConfig()
+	require.NoError(t, err)
+	srv, err := rest.NewServer(restCfg)
+	require.NoError(t, err)
+	h := srv.Handler()
+	body, err := json.Marshal(map[string]string{"refresh_token": mint()})
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	require.Equal(t, http.StatusUnauthorized, w.Code)
 }
 
 // startRemoteXKMS starts xkmsd against the remote go-qrdb r with its token
@@ -244,46 +208,4 @@ func TestRemoteStart_UnauthorizedCredentialRefused(t *testing.T) {
 	t.Cleanup(func() { assert.NoError(t, s.closeQRDBStorage()) })
 	_, err = s.datastore.Load().Client().Users().GetUserByUsername(ctx, webAuthnSystemTenant, "alice")
 	require.Error(t, err, "an unauthorized credential must be refused")
-}
-
-// TestRemoteStart_TenantRefreshAdmission pins that xkmsd against a remote
-// go-qrdb admits a non-system tenant's refresh from the remote tenant
-// directory: an active tenant is admitted, a missing one is not, and a
-// suspended tenant's user does not refresh.
-func TestRemoteStart_TenantRefreshAdmission(t *testing.T) {
-	r := startRemoteQRDB(t)
-	s := startRemoteXKMS(t, r.cfg)
-	client := s.datastore.Load().Client()
-	sys := qrdbsdk.ContextWithTenant(context.Background(), webAuthnSystemTenant)
-
-	_, err := r.node.Services().Tenant.CreateTenant(context.Background(), "acme", "Acme", "")
-	require.NoError(t, err)
-	acme := qrdbsdk.ContextWithTenant(context.Background(), "acme")
-	_, err = r.node.Services().User.CreateUser(acme, &qrdbsdk.CreateUserRequest{
-		Username: "alice", Email: "alice@example.com", TenantID: "acme",
-	})
-	require.NoError(t, err)
-
-	pair, err := s.tokenIssuer.Mint(context.Background(), &auth.Identity{
-		Subject:  "alice",
-		TenantID: "acme",
-		Metadata: map[string]string{auth.SubjectKindMetadataKey: auth.SubjectKindUsername},
-	})
-	require.NoError(t, err)
-	admit := s.refreshTenantExists()
-	ok, err := admit(context.Background(), "acme")
-	require.NoError(t, err, "an active tenant is read from the remote directory")
-	require.True(t, ok, "an active tenant is admitted")
-	ok, err = admit(context.Background(), "ghost")
-	require.NoError(t, err)
-	require.False(t, ok, "a missing tenant is not admitted")
-
-	suspended := qrdbtransport.TenantStatusSuspended
-	_, err = client.Tenants().UpdateTenant(sys, &qrdbtransport.UpdateTenantRequest{TenantID: "acme", Status: &suspended})
-	require.NoError(t, err)
-	_, err = s.tokenIssuer.Refresh(context.Background(), pair.RefreshToken)
-	require.ErrorIs(t, err, auth.ErrRefreshSubjectNotFound, "a suspended tenant's user must not refresh")
-	ok, err = admit(context.Background(), "acme")
-	require.NoError(t, err)
-	require.False(t, ok, "a suspended tenant is not admitted")
 }
