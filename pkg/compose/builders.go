@@ -151,7 +151,9 @@ func BuildDeviceRegistry(daos *qrdbsdk.DAOFactory) (*devicereg.Registry, error) 
 // wired into (SetAttestationAppraiser), is its repository signing-key
 // source: without it every repository-signed CoRIM fails as a ConfigError.
 // issuer, when non-nil, signs the per-layer attestation results each
-// appraisal issues; nil issues none.
+// appraisal issues; nil issues none. Every result is kept in the same
+// database under its own identifier, and the latest result of each
+// attestation key is recorded beside it (appraisal.Results).
 func BuildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, issuer appraisal.ResultIssuer) (*appraisal.Appraiser, error) {
 	if daos == nil {
 		return nil, &NilDependencyError{Feature: FeatureAttestationAppraisal, Dependency: "DAO factory"}
@@ -160,7 +162,15 @@ func BuildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, 
 	if err != nil {
 		return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
 	}
-	var opts []appraisal.Option
+	resultStore, err := appraisal.NewDAOResultStore(daos)
+	if err != nil {
+		return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
+	}
+	results, err := appraisal.NewResults(resultStore)
+	if err != nil {
+		return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
+	}
+	opts := []appraisal.Option{appraisal.WithResults(results)}
 	if svc != nil {
 		opts = append(opts, appraisal.WithSigningKeySource(svc))
 	}
