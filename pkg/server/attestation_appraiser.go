@@ -70,22 +70,14 @@ func (s *Server) buildAttestationAppraiser(svc *xkms.XKMSService) (*appraisal.Ap
 	// attestation.results, when set, names by reference the key store key
 	// the Verifier signs its per-layer attestation results with; a key it
 	// cannot resolve stops startup rather than failing every appraisal.
-	// The key-version and key-policy stores are wired into svc before the
-	// results key is resolved and probed: without them key admission skips
-	// the persisted policy and state, and resolution assumes version 1, so
-	// a restart would sign the probe with a disabled key or refuse a
-	// rotated key whose first version is retired. stores.Wire sets them
-	// again later in New; the setters are idempotent.
-	if svc != nil {
-		if s.keyVersions != nil {
-			svc.SetKeyVersionStore(s.keyVersions)
-		}
-		if s.keyPolicies != nil {
-			svc.SetKeyPolicyStore(s.keyPolicies)
-		}
+	// The results key resolves in resultKeyService's service, which carries
+	// this server's key-version and key-policy stores.
+	keySvc, err := s.resultKeyService(svc)
+	if err != nil {
+		return nil, &ErrServiceInit{Service: "attestation result issuer", Err: err}
 	}
 	var issuer appraisal.ResultIssuer
-	resultIssuer, err := s.config.Attestation.ResultIssuer(resultKeyResolver(context.Background(), svc))
+	resultIssuer, err := s.config.Attestation.ResultIssuer(resultKeyResolver(context.Background(), keySvc))
 	if err != nil {
 		return nil, &ErrServiceInit{Service: "attestation result issuer", Err: err}
 	}
@@ -97,4 +89,41 @@ func (s *Server) buildAttestationAppraiser(svc *xkms.XKMSService) (*appraisal.Ap
 		return nil, &ErrStorageCreate{Resource: "attestation appraisal storage", Err: err}
 	}
 	return appraiser, nil
+}
+
+
+// resultKeyService returns the service attestation.results' key resolves
+// and signs in, with this server's key-version and key-policy stores wired:
+// without them key admission skips the persisted policy and state, and
+// resolution assumes version 1, so a restart would sign the probe with a
+// disabled key or refuse a rotated key whose first version is retired.
+//
+// When this server built svc (initializeKeyStore made it the process-wide
+// service) the stores are wired into svc itself; stores.Wire sets them again
+// later in New and the setters are idempotent. A service the server found
+// already there is not changed: the key resolves in a service scoped to this
+// server's own backends instead, so the probe neither pairs another
+// service's backends with this server's records nor leaves that service on
+// storage a failed construction closes. nil svc (no key store) stays nil.
+func (s *Server) resultKeyService(svc *xkms.XKMSService) (*xkms.XKMSService, error) {
+	if svc == nil {
+		return nil, nil
+	}
+	if svc != s.initializedService {
+		scoped, err := xkms.NewService(&xkms.ServiceConfig{
+			Backends:       s.backends,
+			DefaultBackend: s.defaultBackendName,
+		})
+		if err != nil {
+			return nil, err
+		}
+		svc = scoped
+	}
+	if s.keyVersions != nil {
+		svc.SetKeyVersionStore(s.keyVersions)
+	}
+	if s.keyPolicies != nil {
+		svc.SetKeyPolicyStore(s.keyPolicies)
+	}
+	return svc, nil
 }
