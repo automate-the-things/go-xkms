@@ -43,10 +43,11 @@ func (s *Service) UpdateBranch(ctx context.Context, tenant, name, branch string,
 		return nil, err
 	}
 	defer unlock()
-	b := p.branch(branch)
-	if b == nil {
+	idx := p.branchIndex(branch)
+	if idx < 0 {
 		return nil, &InvalidBranchError{Branch: branch, Err: ErrNoSuchBranch}
 	}
+	b := &p.Branches[idx]
 	c := branchPCRCondition(b)
 	if c == nil {
 		return nil, &InvalidBranchError{Branch: branch, Err: ErrNoPCRCondition}
@@ -76,7 +77,7 @@ func (s *Service) UpdateBranch(ctx context.Context, tenant, name, branch string,
 	}
 	// Only the named branch is restored: a sibling revoked with the policy
 	// stays revoked until an update names it.
-	return s.resignAll(ctx, st, scope, epoch, p, func(i int) bool { return p.Branches[i].Name == branch })
+	return s.resignAll(ctx, st, scope, epoch, p, func(i int) bool { return i == idx })
 }
 
 // ReapprovePolicy re-approves a policy none of whose branches holds a pcr

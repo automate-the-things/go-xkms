@@ -253,12 +253,32 @@ type Policy struct {
 
 // branch returns the branch of p named name, or nil when p has none.
 func (p *Policy) branch(name string) *Branch {
-	for i := range p.Branches {
-		if p.Branches[i].Name == name {
-			return &p.Branches[i]
-		}
+	if i := p.branchIndex(name); i >= 0 {
+		return &p.Branches[i]
 	}
 	return nil
+}
+
+// branchIndex returns the position of p's branch named name, or -1 when p
+// has none.
+func (p *Policy) branchIndex(name string) int {
+	for i := range p.Branches {
+		if p.Branches[i].Name == name {
+			return i
+		}
+	}
+	return -1
+}
+
+// nameBranches gives each unnamed branch of p, as records written before
+// branches had names hold, the default name validateBranches gives it:
+// "branch-<n>" by position, counted from 1.
+func (p *Policy) nameBranches() {
+	for i := range p.Branches {
+		if p.Branches[i].Name == "" {
+			p.Branches[i].Name = defaultBranchName(i)
+		}
+	}
 }
 
 // approved reports whether any branch holds an approval. A revoke clears
