@@ -14,22 +14,27 @@
 package xkms
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/x509"
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	"github.com/jeremyhahn/go-xkms/pkg/dao"
 	"github.com/jeremyhahn/go-xkms/pkg/devicereg"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 var testPinnedDigest = strings.Repeat("0f", 32)
@@ -49,6 +54,9 @@ func policyAuthzService(t *testing.T, perms ...string) (*XKMSService, context.Co
 	require.NoError(t, err)
 	svc.SetDeviceRegistry(reg)
 	t.Cleanup(func() { svc.SetDeviceRegistry(nil) })
+	// A policy write needs an audit sink.
+	svc.SetAuditLogger(&audittest.Recorder{})
+	t.Cleanup(func() { svc.SetAuditLogger(nil) })
 	return svc, auth.WithIdentity(context.Background(), &auth.Identity{Subject: "admin", TenantID: "tenant-1"})
 }
 
@@ -208,13 +216,28 @@ func TestDeviceSharePolicy_KeyIsReserved(t *testing.T) {
 	_, err := svc.SetDeviceSharePolicy(ctx, setPolicyRequest("a"))
 	require.NoError(t, err)
 
-	for _, ref := range []string{DeviceSharePolicyKeyID, strings.ToUpper(DeviceSharePolicyKeyID), "tenant-1/" + DeviceSharePolicyKeyID} {
+	for _, ref := range []string{deviceSharePolicyKeyID, strings.ToUpper(deviceSharePolicyKeyID), "tenant-1/" + deviceSharePolicyKeyID} {
 		assert.ErrorIs(t, refuseReservedKey(ref), errReservedKey, ref)
 	}
-	_, err = svc.Sign(ctx, &transport.SignRequest{KeyID: DeviceSharePolicyKeyID, Data: []byte("x")})
+	_, err = svc.Sign(ctx, &transport.SignRequest{KeyID: deviceSharePolicyKeyID, Data: []byte("x")})
 	assert.ErrorIs(t, err, errReservedKey)
-	_, err = svc.GenerateKey(ctx, &transport.GenerateKeyRequest{KeyID: DeviceSharePolicyKeyID, Algorithm: "ed25519"})
+	_, err = svc.GenerateKey(ctx, &transport.GenerateKeyRequest{KeyID: deviceSharePolicyKeyID, Algorithm: "ed25519"})
 	assert.ErrorIs(t, err, errReservedKey)
+	_, err = svc.ImportKey(ctx, &transport.ImportKeyRequest{KeyID: deviceSharePolicyKeyID, KeyType: "ed25519"})
+	assert.ErrorIs(t, err, errReservedKey, "import to the reserved name")
+	_, err = svc.UnwrapKeyByID(ctx, &transport.UnwrapKeyByIDRequest{
+		UnwrappingKeyID:      "kek",
+		UnwrappingKeyBackend: "software",
+		Algorithm:            "RSAES_OAEP_SHA_256",
+		TargetKeyID:          deviceSharePolicyKeyID,
+		TargetKeyBackend:     "software",
+		WrappedKey:           []byte("x"),
+	})
+	assert.ErrorIs(t, err, errReservedKey, "unwrap to the reserved name")
+	_, err = svc.CopyKey(ctx, &transport.CopyKeyRequest{SourceKeyID: "src", DestKeyID: deviceSharePolicyKeyID})
+	assert.ErrorIs(t, err, errReservedKey, "copy to the reserved name")
+	assert.ErrorIs(t, refuseReservedDestination(&types.KeyAttributes{CN: deviceSharePolicyKeyID}), errReservedKey)
+	assert.NoError(t, refuseReservedDestination(nil))
 }
 
 // TestDeviceSharePolicy_ConcurrentWritersLeaveOne holds that writers at once
@@ -251,4 +274,208 @@ func TestDeviceSharePolicy_ConcurrentWritersLeaveOne(t *testing.T) {
 	st, err := devicereg.VerifyPolicy(policyKeyOf(t, svc, ctx), asSigned(got), "tenant-1", 0)
 	require.NoError(t, err)
 	assert.Equal(t, uint64(wins), st.Serial)
+}
+
+
+// plantKey creates the Ed25519 key name in the caller's tenant's view of
+// the default backend directly, as a key the policy service did not
+// provision.
+func plantKey(t *testing.T, svc *XKMSService, ctx context.Context, name string) (Backend, *types.KeyAttributes) {
+	t.Helper()
+	b, backendName, err := svc.resolveTenantBackendWithName("", scopedTenantIDFromContext(ctx))
+	require.NoError(t, err)
+	attrs, err := buildKeyAttributes(&transport.GenerateKeyRequest{KeyID: name, KeyType: "signing", Algorithm: "ed25519"}, backendName, b.Type())
+	require.NoError(t, err)
+	_, err = generateKeyWithAttributes(ctx, b, backendName, attrs)
+	require.NoError(t, err)
+	stored, err := findKeyAttrs(ctx, b, name)
+	require.NoError(t, err)
+	return b, stored
+}
+
+// currentPolicySerial returns the serial of the caller's tenant's policy.
+func currentPolicySerial(t *testing.T, svc *XKMSService, ctx context.Context) uint64 {
+	t.Helper()
+	got, err := svc.FetchDeviceSharePolicy(ctx)
+	require.NoError(t, err)
+	st, err := devicereg.DecodeStatement(got.Statement)
+	require.NoError(t, err)
+	return st.Serial
+}
+
+// TestDeviceSharePolicy_UnexplainedKeyIsRefused holds that a key already
+// under the policy key's name, which no provisioning record names, is
+// refused and not adopted: nothing is published.
+func TestDeviceSharePolicy_UnexplainedKeyIsRefused(t *testing.T) {
+	svc, ctx := policyAuthzService(t, permDeviceShare)
+	plantKey(t, svc, ctx, deviceSharePolicyKeyID)
+
+	_, err := svc.SetDeviceSharePolicy(ctx, setPolicyRequest("a"))
+	assert.ErrorIs(t, err, devicereg.ErrPolicyKeyMismatch)
+	_, err = svc.FetchDeviceSharePolicy(ctx)
+	assert.ErrorIs(t, err, devicereg.ErrPolicyNotFound)
+	_, err = svc.DeviceSharePolicyKey(ctx)
+	assert.ErrorIs(t, err, devicereg.ErrPolicyNotFound)
+	_, err = svc.devices.load().ProvisionedPolicyKey(ctx, "tenant-1")
+	assert.ErrorIs(t, err, devicereg.ErrPolicyKeyNotProvisioned, "the planted key is not recorded")
+}
+
+// TestDeviceSharePolicy_RecordedKeyGoneFailsClosed holds that a write after
+// the recorded key is gone fails, creates no other key, and leaves the
+// policy and its pin unchanged.
+func TestDeviceSharePolicy_RecordedKeyGoneFailsClosed(t *testing.T) {
+	svc, ctx := policyAuthzService(t, permDeviceShare)
+	_, err := svc.SetDeviceSharePolicy(ctx, setPolicyRequest("a"))
+	require.NoError(t, err)
+	pin := policyKeyOf(t, svc, ctx)
+
+	b, _, err := svc.resolveTenantBackendWithName("", scopedTenantIDFromContext(ctx))
+	require.NoError(t, err)
+	attrs, err := findKeyAttrs(ctx, b, deviceSharePolicyKeyID)
+	require.NoError(t, err)
+	require.NoError(t, b.DeleteKey(ctx, attrs))
+
+	_, err = svc.SetDeviceSharePolicy(ctx, setPolicyRequest("b"))
+	assert.ErrorIs(t, err, devicereg.ErrPolicyKeyMismatch)
+	assert.Equal(t, uint64(1), currentPolicySerial(t, svc, ctx), "the policy is unchanged")
+	assert.Equal(t, pin, policyKeyOf(t, svc, ctx), "the pin is unchanged")
+	_, err = findKeyAttrs(ctx, b, deviceSharePolicyKeyID)
+	assert.ErrorIs(t, err, ErrKeyNotFound, "no replacement key is created")
+
+	// A different key planted under the name is not the recorded key.
+	plantKey(t, svc, ctx, deviceSharePolicyKeyID)
+	_, err = svc.SetDeviceSharePolicy(ctx, setPolicyRequest("b"))
+	assert.ErrorIs(t, err, devicereg.ErrPolicyKeyMismatch)
+	assert.Equal(t, uint64(1), currentPolicySerial(t, svc, ctx))
+}
+
+// policyFailingSink takes every audit event but a policy write's.
+type policyFailingSink struct {
+	audittest.Recorder
+}
+
+func (f *policyFailingSink) Emit(ctx context.Context, ev qrdbsdk.NodeAuditEvent) error {
+	if ev.Action == auditActionSetDeviceSharePolicy {
+		return errors.New("policy audit down")
+	}
+	return f.Recorder.Emit(ctx, ev)
+}
+
+// TestDeviceSharePolicy_AuditBeforeCommit holds that a write whose policy
+// audit event fails, or that has no audit sink, publishes nothing.
+func TestDeviceSharePolicy_AuditBeforeCommit(t *testing.T) {
+	svc, ctx := policyAuthzService(t, permDeviceShare)
+	_, err := svc.SetDeviceSharePolicy(ctx, setPolicyRequest("a"))
+	require.NoError(t, err)
+
+	sink := &policyFailingSink{}
+	svc.SetAuditLogger(sink)
+	_, err = svc.SetDeviceSharePolicy(ctx, setPolicyRequest("b"))
+	require.Error(t, err)
+	for _, ev := range sink.Events() {
+		assert.NotEqual(t, auditActionSetDeviceSharePolicy, ev.Action)
+	}
+	assert.Equal(t, uint64(1), currentPolicySerial(t, svc, ctx), "a failed policy audit leaves the old policy")
+
+	svc.SetAuditLogger(nil)
+	_, err = svc.SetDeviceSharePolicy(ctx, setPolicyRequest("b"))
+	assert.ErrorIs(t, err, errDeviceSharePolicyUnaudited)
+	assert.Equal(t, uint64(1), currentPolicySerial(t, svc, ctx), "an unaudited write is refused")
+}
+
+// policyWriteFaultKV is a memory KV store that refuses, on demand, every
+// write of a policy statement.
+type policyWriteFaultKV struct {
+	*qrdbsdk.MemoryKVStore
+	fail atomic.Bool
+}
+
+func (f *policyWriteFaultKV) refuse(value []byte) bool {
+	return f.fail.Load() && bytes.Contains(value, []byte(`"statement"`))
+}
+
+var errPolicyWriteFault = errors.New("policy write down")
+
+func (f *policyWriteFaultKV) Put(ctx context.Context, key string, value []byte) error {
+	if f.refuse(value) {
+		return errPolicyWriteFault
+	}
+	return f.MemoryKVStore.Put(ctx, key, value)
+}
+
+func (f *policyWriteFaultKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	if f.refuse(value) {
+		return false, errPolicyWriteFault
+	}
+	return f.MemoryKVStore.PutIfAbsent(ctx, key, value)
+}
+
+func (f *policyWriteFaultKV) PutIfAllAbsent(ctx context.Context, key string, value []byte, fences ...string) (bool, error) {
+	if f.refuse(value) {
+		return false, errPolicyWriteFault
+	}
+	return f.MemoryKVStore.PutIfAllAbsent(ctx, key, value, fences...)
+}
+
+func (f *policyWriteFaultKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	if f.refuse(next) {
+		return false, errPolicyWriteFault
+	}
+	return f.MemoryKVStore.CompareAndSwap(ctx, key, expected, next)
+}
+
+// TestDeviceSharePolicy_FailedFirstWritePublishesNoKey holds that a first
+// write whose registry write fails publishes neither a policy nor a key, and
+// that the next write uses the key provisioned for the first.
+func TestDeviceSharePolicy_FailedFirstWritePublishesNoKey(t *testing.T) {
+	svc, ctx := policyAuthzService(t, permDeviceShare)
+	kv := &policyWriteFaultKV{MemoryKVStore: qrdbsdk.NewMemoryKVStore()}
+	reg, err := devicereg.NewRegistry(dao.NewStoreFactory(kv))
+	require.NoError(t, err)
+	svc.SetDeviceRegistry(reg)
+
+	kv.fail.Store(true)
+	_, err = svc.SetDeviceSharePolicy(ctx, setPolicyRequest("a"))
+	require.ErrorIs(t, err, errPolicyWriteFault)
+	_, err = svc.FetchDeviceSharePolicy(ctx)
+	assert.ErrorIs(t, err, devicereg.ErrPolicyNotFound)
+	_, err = svc.DeviceSharePolicyKey(ctx)
+	assert.ErrorIs(t, err, devicereg.ErrPolicyNotFound, "no key is published before a policy commits")
+
+	kv.fail.Store(false)
+	_, err = svc.SetDeviceSharePolicy(ctx, setPolicyRequest("a"))
+	require.NoError(t, err)
+	rec, err := reg.ProvisionedPolicyKey(ctx, "tenant-1")
+	require.NoError(t, err)
+	resp, err := svc.DeviceSharePolicyKey(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, rec.PublicKey, resp.PublicKey, "the pin is the recorded key")
+	assert.Equal(t, uint64(1), currentPolicySerial(t, svc, ctx))
+}
+
+// TestDeviceSharePolicy_KeyQuota holds that provisioning the policy key
+// takes a slot of the tenant's MaxKeys: a tenant at the limit cannot
+// provision one, and a tenant at the limit with a key updates its policy.
+func TestDeviceSharePolicy_KeyQuota(t *testing.T) {
+	svc, ctx := policyAuthzService(t, permDeviceShare)
+	plantKey(t, svc, ctx, "quota-filler")
+	q := &qrdbsdk.Quotas{MaxKeys: keyUsage(t, svc, "tenant-1")}
+	require.Positive(t, q.MaxKeys)
+	svc.SetTenantService(&fakeTenantServicer{getReturn: &qrdbsdk.ServiceTenantInfo{ID: "tenant-1", Name: "tenant-1", Quotas: q}})
+	t.Cleanup(func() { svc.SetTenantService(nil) })
+
+	_, err := svc.SetDeviceSharePolicy(ctx, setPolicyRequest("a"))
+	requireKeyQuotaRefusal(t, err)
+	_, err = svc.devices.load().ProvisionedPolicyKey(ctx, "tenant-1")
+	assert.ErrorIs(t, err, devicereg.ErrPolicyKeyNotProvisioned)
+	_, err = svc.FetchDeviceSharePolicy(ctx)
+	assert.ErrorIs(t, err, devicereg.ErrPolicyNotFound)
+
+	q.MaxKeys++
+	_, err = svc.SetDeviceSharePolicy(ctx, setPolicyRequest("a"))
+	require.NoError(t, err)
+	require.Equal(t, q.MaxKeys, keyUsage(t, svc, "tenant-1"), "the tenant is at its limit")
+	_, err = svc.SetDeviceSharePolicy(ctx, setPolicyRequest("b"))
+	require.NoError(t, err, "an existing policy is updated at the limit")
+	assert.Equal(t, uint64(2), currentPolicySerial(t, svc, ctx))
 }

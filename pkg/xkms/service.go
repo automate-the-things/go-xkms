@@ -1187,6 +1187,9 @@ func GenerateKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.Privat
 	if err := validateTenantAccess(attrs); err != nil {
 		return nil, err
 	}
+	if err := refuseReservedDestination(attrs); err != nil {
+		return nil, err
+	}
 	stampKeyOrigin(attrs, types.KeyOriginGenerated)
 
 	b, err := BackendFor(attrs)
@@ -1798,6 +1801,9 @@ func GenerateKeyWithBackend(ctx context.Context, backendName string, attrs *type
 	if err := validateTenantAccess(attrs); err != nil {
 		return nil, err
 	}
+	if err := refuseReservedDestination(attrs); err != nil {
+		return nil, err
+	}
 	stampKeyOrigin(attrs, types.KeyOriginGenerated)
 
 	if err := validation.ValidateBackendName(backendName); err != nil {
@@ -2239,6 +2245,9 @@ func ImportKey(ctx context.Context, backendName string, attrs *types.KeyAttribut
 	if err := validateTenantAccess(attrs); err != nil {
 		return err
 	}
+	if err := refuseReservedDestination(attrs); err != nil {
+		return err
+	}
 	// Whatever the caller claimed, this is the import path.
 	stampKeyOrigin(attrs, types.KeyOriginImported)
 
@@ -2307,6 +2316,12 @@ func CopyKey(ctx context.Context, sourceKID string, destBackend string, destAttr
 	}
 
 	if err := validateTenantAccess(destAttrs); err != nil {
+		return err
+	}
+	if err := refuseReservedKey(sourceKID); err != nil {
+		return err
+	}
+	if err := refuseReservedDestination(destAttrs); err != nil {
 		return err
 	}
 
@@ -2382,6 +2397,9 @@ func CopyKey(ctx context.Context, sourceKID string, destBackend string, destAttr
 // GenerateSymmetricKey generates a new symmetric key.
 func GenerateSymmetricKey(ctx context.Context, backendName string, attrs *types.KeyAttributes) (types.SymmetricKey, error) {
 	if err := validateTenantAccess(attrs); err != nil {
+		return nil, err
+	}
+	if err := refuseReservedDestination(attrs); err != nil {
 		return nil, err
 	}
 
