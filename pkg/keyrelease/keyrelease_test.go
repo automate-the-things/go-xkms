@@ -541,10 +541,16 @@ func TestReleaseKey_VirtualAudited(t *testing.T) {
 		boundary string
 		host     *HostAppraisal
 		accepted []string
+		format   EvidenceFormat // the appraisal's format; empty keeps formatSNP
+		classes  []string       // the condition's platform classes; empty keeps classCVM
 	}{
-		{"in-guest svsm", claims.BoundaryInGuestSVSM, nil, []string{claims.BoundaryInGuestSVSM}},
-		{"paravisor", "paravisor:openhcl", nil, []string{claims.BoundaryInGuestSVSM, "paravisor:openhcl"}},
-		{"hypervisor with host result", claims.BoundaryHypervisor, affirmingHost(), []string{claims.BoundaryHypervisor}},
+		{"in-guest svsm", claims.BoundaryInGuestSVSM, nil, []string{claims.BoundaryInGuestSVSM}, "", nil},
+		{"paravisor", "paravisor:openhcl", nil, []string{claims.BoundaryInGuestSVSM, "paravisor:openhcl"}, "", nil},
+		{"hypervisor with host result", claims.BoundaryHypervisor, affirmingHost(), []string{claims.BoundaryHypervisor}, "", nil},
+		// The hypervisor vTPM path of SPEC virtual-tpm-appraisal: a TPM quote
+		// of the guest's vTPM, a tpm platform class, a listed hypervisor
+		// boundary and a verified host result.
+		{"hypervisor tpm quote", claims.BoundaryHypervisor, affirmingHost(), []string{claims.BoundaryHypervisor}, formatTPM, []string{classTPM}},
 	}
 	for _, tc := range released {
 		t.Run("released/"+tc.name, func(t *testing.T) {
@@ -556,8 +562,15 @@ func TestReleaseKey_VirtualAudited(t *testing.T) {
 			a.rootClass = string(claims.RootVirtual)
 			a.boundary = tc.boundary
 			a.hostResult = tc.host
+			if tc.format != "" {
+				a.format = tc.format
+			}
+			rec := virtualRecord(tc.accepted...)
+			if tc.classes != nil {
+				rec.Policy.Release.PlatformClasses = tc.classes
+			}
 
-			rel, err := r.ReleaseKey(context.Background(), Request{Record: virtualRecord(tc.accepted...), Material: material, Appraisal: a})
+			rel, err := r.ReleaseKey(context.Background(), Request{Record: rec, Material: material, Appraisal: a})
 			require.NoError(t, err)
 			require.NotNil(t, rel)
 			assert.Equal(t, resultName, rel.ResultID)
@@ -570,6 +583,7 @@ func TestReleaseKey_VirtualAudited(t *testing.T) {
 			assert.True(t, ev.Released)
 			assert.Equal(t, resultName, ev.ResultID)
 			assert.Equal(t, "payments-dek", ev.KeyID)
+			assert.Equal(t, a.format, ev.Format)
 			assert.Empty(t, ev.Reason)
 		})
 	}
