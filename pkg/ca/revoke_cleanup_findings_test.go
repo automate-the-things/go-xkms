@@ -167,3 +167,47 @@ func TestRevokeCert_WaitsForTheIssuedKeyRecord(t *testing.T) {
 	_, err := ca.keyStore.Signer(context.Background(), attrs)
 	assert.ErrorIs(t, err, backendpkg.ErrKeyNotFound, "the revoked certificate's key must be deleted")
 }
+
+// otherNodeReplacesCertStore stands in for a second node sharing the
+// certificate store: right after the cleanup reads the revoked certificate,
+// the other node stores a replacement under the same name, outside every
+// lock this process holds.
+type otherNodeReplacesCertStore struct {
+	certstore.CertStore
+	replacement *x509.Certificate
+	once        sync.Once
+}
+
+func (s *otherNodeReplacesCertStore) GetCertificate(cn string) (*x509.Certificate, error) {
+	cert, err := s.CertStore.GetCertificate(cn)
+	s.once.Do(func() {
+		if storeErr := s.CertStore.StoreCertificate(s.replacement); storeErr != nil {
+			panic(storeErr)
+		}
+	})
+	return cert, err
+}
+
+func (s *otherNodeReplacesCertStore) DeleteCertificateIfMatch(cert *x509.Certificate) (bool, error) {
+	return s.CertStore.(certstore.ConditionalDeleter).DeleteCertificateIfMatch(cert)
+}
+
+// TestRevokeCert_KeepsAReplacementAnotherNodeStores is #3367 finding 1: the
+// certificate delete is conditional on the stored entry still being the
+// revoked certificate, so a replacement another node stores between the
+// cleanup's read and its delete survives.
+func TestRevokeCert_KeepsAReplacementAnotherNodeStores(t *testing.T) {
+	ca := setupTestCA(t)
+	const cn = "other-node.example.com"
+	cert, _ := issueServerKeyedCert(t, ca, cn)
+
+	replacement := foreignCertWithSerial(t, cn, big.NewInt(0).Add(cert.SerialNumber, big.NewInt(1)))
+	inner := ca.certStore
+	ca.certStore = &otherNodeReplacesCertStore{CertStore: inner, replacement: replacement}
+
+	require.NoError(t, ca.RevokeCert(context.Background(), cert, RevokeOptions{DeleteKeys: true}))
+
+	stored, err := inner.GetCertificate(cn)
+	require.NoError(t, err, "the other node's replacement must survive the cleanup")
+	assert.True(t, stored.Equal(replacement))
+}
