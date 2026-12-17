@@ -372,10 +372,6 @@ type CA struct {
 	// operation that needs a working CA then reports ErrAwaitingIssuedCA.
 	awaiting atomic.Bool
 
-	// pendingIssued lists, in configuration order, the children of an
-	// offline root still waiting for their certificate. Guarded by mu.
-	pendingIssued []string
-
 	// Mutex for write operations that modify CA state
 	mu sync.RWMutex
 }
@@ -1144,7 +1140,8 @@ func (ca *CA) Load(ctx context.Context) error {
 	// An offline root has no signer here: the children it signed are
 	// loaded, or still awaited (ErrAwaitingIssuedCA), go-xkms#3061.
 	if rootIdentity.IsOfflineRoot() {
-		return ca.resumeOfflineHierarchy(ctx)
+		_, err := ca.resumeOfflineHierarchy(ctx)
+		return err
 	}
 
 	// Verify root key exists. getCAKeyAttributes (not the bare

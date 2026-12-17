@@ -43,14 +43,15 @@ type OfflineSigningRequest struct {
 // satisfies it.
 type OfflineRootCA interface {
 	// OfflineSigningRequests returns a request for each child of the root
-	// that still waits for its certificate (empty when none waits).
+	// that still waits for its certificate (empty when none waits): one
+	// snapshot of what is awaited, read from the stored hierarchy.
 	OfflineSigningRequests(ctx context.Context) ([]OfflineSigningRequest, error)
 	// ImportIssuedCA takes one certificate the offline root signed, PEM or
 	// DER, and returns the common name of the identity it completes.
 	ImportIssuedCA(ctx context.Context, cert []byte) (string, error)
 	// AwaitingIssuedCA lists the identities still waiting for their
-	// certificate.
-	AwaitingIssuedCA() []string
+	// certificate, as the stored hierarchy has them.
+	AwaitingIssuedCA(ctx context.Context) ([]string, error)
 }
 
 // CA defines the Certificate Authority operations that the XKMSService

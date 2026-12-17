@@ -65,15 +65,18 @@ func (s *XKMSService) OfflineSigningRequests(ctx context.Context, req *transport
 	if err != nil {
 		return nil, &ErrCAOperation{Operation: "offline signing requests", Err: err}
 	}
+	// One snapshot: the awaited identities are those the one call returned
+	// a request for, never a second read that may disagree with it.
 	resp = &transport.OfflineSigningRequestsResponse{
 		Requests: make([]transport.OfflineSigningRequest, 0, len(requests)),
-		Awaiting: awaitingOrEmpty(offline),
+		Awaiting: make([]string, 0, len(requests)),
 	}
 	for _, r := range requests {
 		resp.Requests = append(resp.Requests, transport.OfflineSigningRequest{
 			CommonName: r.CommonName,
 			CSRPEM:     r.CSR,
 		})
+		resp.Awaiting = append(resp.Awaiting, r.CommonName)
 	}
 	return resp, nil
 }
@@ -100,18 +103,13 @@ func (s *XKMSService) ImportIssuedCA(ctx context.Context, req *transport.ImportI
 	if err != nil {
 		return nil, &ErrCAOperation{Operation: "import issued ca", Err: err}
 	}
-	return &transport.ImportIssuedCAResponse{
-		CommonName: cn,
-		Awaiting:   awaitingOrEmpty(offline),
-	}, nil
-}
-
-// awaitingOrEmpty lists the identities still waiting, never nil, so every
-// transport renders the same empty list.
-func awaitingOrEmpty(offline provider.OfflineRootCA) []string {
-	awaiting := offline.AwaitingIssuedCA()
-	if awaiting == nil {
-		return []string{}
+	awaiting, err := offline.AwaitingIssuedCA(ctx)
+	if err != nil {
+		return nil, &ErrCAOperation{Operation: "import issued ca", Err: err}
 	}
-	return awaiting
+	if awaiting == nil {
+		// Never nil, so every transport renders the same empty list.
+		awaiting = []string{}
+	}
+	return &transport.ImportIssuedCAResponse{CommonName: cn, Awaiting: awaiting}, nil
 }

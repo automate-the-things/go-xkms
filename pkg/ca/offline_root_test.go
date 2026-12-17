@@ -111,16 +111,24 @@ func offlineRootConfig(rootFile string) *MultiIdentityCAConfig {
 	return config
 }
 
+// offlineRootFixture is the replicated state the nodes of one deployment
+// share: the key, certificate and revocation stores.
 type offlineRootFixture struct {
-	stores *pinnedRootStores
-	root   *offlineRoot
-	config *MultiIdentityCAConfig
+	stores      *pinnedRootStores
+	revocations storage.Backend
+	root        *offlineRoot
+	config      *MultiIdentityCAConfig
 }
 
 func newOfflineRootFixture(t *testing.T) *offlineRootFixture {
 	t.Helper()
 	root := newOfflineRoot(t, offlineRootCN)
-	return &offlineRootFixture{stores: newPinnedRootStores(t), root: root, config: offlineRootConfig(root.file)}
+	return &offlineRootFixture{
+		stores:      newPinnedRootStores(t),
+		revocations: storage.NewMemory(),
+		root:        root,
+		config:      offlineRootConfig(root.file),
+	}
 }
 
 // newCA builds a CA over the fixture's stores, as a restart would.
@@ -136,7 +144,7 @@ func (f *offlineRootFixture) newCA(t *testing.T) *CA {
 		Config:          &config,
 		KeyStore:        backend,
 		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
+		RevocationStore: f.revocations,
 		CertStore:       f.stores.certs,
 	})
 	require.NoError(t, err)
@@ -165,6 +173,14 @@ func offlineRequests(t *testing.T, ca *CA) map[string][]byte {
 	return byCN
 }
 
+// awaitingIssued lists what ca reads as still awaited.
+func awaitingIssued(t *testing.T, ca *CA) []string {
+	t.Helper()
+	awaiting, err := ca.AwaitingIssuedCA(context.Background())
+	require.NoError(t, err)
+	return awaiting
+}
+
 func csrPublicKey(t *testing.T, csrPEM []byte) crypto.PublicKey {
 	t.Helper()
 	block, _ := pem.Decode(csrPEM)
@@ -183,7 +199,7 @@ func TestOfflineRoot_RequestsThenImport(t *testing.T) {
 	ca, requests := f.initWaiting(t)
 
 	assert.False(t, ca.IsInitialized())
-	assert.ElementsMatch(t, []string{offlineIssuingCN, offlineEKCN}, ca.AwaitingIssuedCA())
+	assert.ElementsMatch(t, []string{offlineIssuingCN, offlineEKCN}, awaitingIssued(t, ca))
 	require.Len(t, requests, 2)
 	stored, err := f.stores.certs.GetCertificate(offlineRootCN)
 	require.NoError(t, err)
@@ -201,11 +217,11 @@ func TestOfflineRoot_RequestsThenImport(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, offlineIssuingCN, cn)
 	assert.False(t, restarted.IsInitialized(), "the endorsement intermediate is still awaited")
-	assert.Equal(t, []string{offlineEKCN}, restarted.AwaitingIssuedCA())
+	assert.Equal(t, []string{offlineEKCN}, awaitingIssued(t, restarted))
 	_, err = restarted.ImportIssuedCA(ctx, f.root.sign(t, again[offlineEKCN], nil))
 	require.NoError(t, err)
 	require.True(t, restarted.IsInitialized())
-	assert.Empty(t, restarted.AwaitingIssuedCA())
+	assert.Empty(t, awaitingIssued(t, restarted))
 
 	issued, err := restarted.IssueCertificate(ctx, &CertificateRequest{
 		TenantID: testTenant,
@@ -267,7 +283,7 @@ func TestOfflineRoot_ImportRefusals(t *testing.T) {
 			ca, requests := f.initWaiting(t)
 			_, err := ca.ImportIssuedCA(ctx, tc.cert(f, requests[offlineIssuingCN]))
 			require.ErrorIs(t, err, ErrIssuedCARefused)
-			assert.ElementsMatch(t, []string{offlineIssuingCN, offlineEKCN}, ca.AwaitingIssuedCA())
+			assert.ElementsMatch(t, []string{offlineIssuingCN, offlineEKCN}, awaitingIssued(t, ca))
 			_, err = f.stores.certs.GetCertificate(offlineIssuingCN)
 			require.Error(t, err, "a refused certificate is never stored")
 		})
@@ -352,4 +368,86 @@ func TestOfflineRoot_PinRefusesAnotherRootCertificate(t *testing.T) {
 	require.ErrorAs(t, err, &mismatch)
 	_, err = f.stores.certs.GetCertificate(offlineRootCN)
 	require.Error(t, err, "nothing is stored")
+}
+
+// The state of the hierarchy is the stored one, not a node's memory: a
+// second node that loaded while both children waited sees the import the
+// first node made, lists only what is still awaited, and refuses another
+// certificate for the identity already imported.
+func TestOfflineRoot_SecondNodeReadsTheStoredState(t *testing.T) {
+	ctx := context.Background()
+	f := newOfflineRootFixture(t)
+	nodeA, requests := f.initWaiting(t)
+	nodeB := f.newCA(t)
+	require.ErrorIs(t, nodeB.Load(ctx), ErrAwaitingIssuedCA)
+
+	_, err := nodeA.ImportIssuedCA(ctx, f.root.sign(t, requests[offlineIssuingCN], nil))
+	require.NoError(t, err)
+	stored, err := f.stores.certs.GetCertificate(offlineIssuingCN)
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{offlineEKCN}, awaitingIssued(t, nodeB))
+	listed, err := nodeB.OfflineSigningRequests(ctx)
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	assert.Equal(t, offlineEKCN, listed[0].CommonName)
+
+	_, err = nodeB.ImportIssuedCA(ctx, f.root.sign(t, requests[offlineIssuingCN], nil))
+	require.ErrorIs(t, err, ErrIssuedCARefused, "the identity is no longer awaited")
+	again, err := f.stores.certs.GetCertificate(offlineIssuingCN)
+	require.NoError(t, err)
+	assert.Equal(t, stored.Raw, again.Raw, "the imported certificate is never replaced")
+
+	_, err = nodeB.ImportIssuedCA(ctx, f.root.sign(t, requests[offlineEKCN], nil))
+	require.NoError(t, err)
+	assert.True(t, nodeB.IsInitialized())
+	assert.Empty(t, awaitingIssued(t, nodeA), "node A reads the stored state too")
+}
+
+// An import is conditional on the identity still being awaited in the
+// store. A node that claimed an identity and stopped before its
+// certificate was stored leaves the identity awaited, but only for that
+// certificate: a retry with it succeeds, another certificate is refused.
+func TestOfflineRoot_ImportIsClaimedOnce(t *testing.T) {
+	ctx := context.Background()
+	f := newOfflineRootFixture(t)
+	ca, requests := f.initWaiting(t)
+	first := f.root.sign(t, requests[offlineIssuingCN], nil)
+	block, _ := pem.Decode(first)
+	require.NotNil(t, block)
+	claimed, err := f.revocations.PutIfAbsent(ctx, offlineImportKey(offlineIssuingCN), block.Bytes)
+	require.NoError(t, err)
+	require.True(t, claimed)
+
+	assert.ElementsMatch(t, []string{offlineIssuingCN, offlineEKCN}, awaitingIssued(t, ca))
+	_, err = ca.ImportIssuedCA(ctx, f.root.sign(t, requests[offlineIssuingCN], nil))
+	require.ErrorIs(t, err, ErrIssuedCARefused, "another certificate holds the claim")
+	_, err = f.stores.certs.GetCertificate(offlineIssuingCN)
+	require.Error(t, err)
+
+	cn, err := ca.ImportIssuedCA(ctx, first)
+	require.NoError(t, err, "the claimed certificate completes the import")
+	assert.Equal(t, offlineIssuingCN, cn)
+	assert.Equal(t, []string{offlineEKCN}, awaitingIssued(t, ca))
+}
+
+// A failed activation leaves no in-process state behind: when the store
+// write of the import fails, the identity is still awaited and a retry
+// with the same certificate completes it.
+func TestOfflineRoot_RetryAfterAFailedStore(t *testing.T) {
+	ctx := context.Background()
+	f := newOfflineRootFixture(t)
+	ca, requests := f.initWaiting(t)
+	issued := f.root.sign(t, requests[offlineIssuingCN], nil)
+
+	certs := ca.certStore
+	ca.certStore = &failingCertStore{CertStore: certs, failStore: assert.AnError}
+	_, err := ca.ImportIssuedCA(ctx, issued)
+	require.ErrorIs(t, err, assert.AnError)
+	ca.certStore = certs
+
+	assert.ElementsMatch(t, []string{offlineIssuingCN, offlineEKCN}, awaitingIssued(t, ca))
+	_, err = ca.ImportIssuedCA(ctx, issued)
+	require.NoError(t, err)
+	assert.Equal(t, []string{offlineEKCN}, awaitingIssued(t, ca))
 }
