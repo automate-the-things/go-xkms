@@ -32,6 +32,8 @@ type faultyStore struct {
 	putErr     error
 	putRefused bool
 	casErr     error
+	listErr    error
+	delErr     error
 	// duringCAS runs before the swap is applied, as a store that stalls
 	// in the write.
 	duringCAS func()
@@ -62,6 +64,21 @@ func (f *faultyStore) CompareAndSwap(ctx context.Context, key string, expected, 
 		f.duringCAS()
 	}
 	return f.memStore.CompareAndSwap(ctx, key, expected, next)
+}
+
+
+func (f *faultyStore) List(ctx context.Context, prefix string) ([]string, error) {
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	return f.memStore.List(ctx, prefix)
+}
+
+func (f *faultyStore) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	if f.delErr != nil {
+		return false, f.delErr
+	}
+	return f.memStore.CompareAndDelete(ctx, key, expected)
 }
 
 func TestNonce_IssueRefusedWhenNotStored(t *testing.T) {
@@ -232,5 +249,115 @@ func TestNonce_WriteCompletingAfterExpiryIsRefused(t *testing.T) {
 	store.duringCAS = func() { clk.Advance(lifetime - 2*time.Nanosecond) }
 	if _, err := issuer.Use(ctx, "tenant-a", caller, fresh.Value); err != nil {
 		t.Fatalf("Use whose write completed in the lifetime: %v", err)
+	}
+}
+
+
+func TestNonce_ExpiredRecordsAreReclaimed(t *testing.T) {
+	ctx := context.Background()
+	clk := &clock{now: time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)}
+	const lifetime = 30 * time.Second
+	store := newMemStore()
+	issuer := newIssuer(t, store, WithLifetime(lifetime), WithClock(clk.Now))
+	caller := Binding{Caller: "node-1"}
+
+	// One nonce is used, two are never presented, one in another tenant.
+	used, err := issuer.Issue(ctx, "tenant-a", caller)
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+	if _, err := issuer.Use(ctx, "tenant-a", caller, used.Value); err != nil {
+		t.Fatalf("Use: %v", err)
+	}
+	for _, tenant := range []string{"tenant-a", "tenant-a", "tenant-b"} {
+		if _, err := issuer.Issue(ctx, tenant, caller); err != nil {
+			t.Fatalf("Issue: %v", err)
+		}
+	}
+	// Nothing is removed before it expires.
+	if removed, err := issuer.Sweep(ctx, "tenant-a"); err != nil || removed != 0 {
+		t.Fatalf("Sweep before expiry = (%d, %v), want (0, nil)", removed, err)
+	}
+	clk.Advance(lifetime)
+	live, err := issuer.Issue(ctx, "tenant-a", caller)
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+	if _, err := issuer.Sweep(ctx, "tenant-a"); err != nil {
+		t.Fatalf("Sweep: %v", err)
+	}
+	// Only the live nonce of tenant-a and tenant-b's record remain.
+	if n := store.len(); n != 2 {
+		t.Fatalf("%d records remain, want 2", n)
+	}
+	if _, err := issuer.Use(ctx, "tenant-a", caller, used.Value); !errors.Is(err, ErrUnknownNonce) {
+		t.Fatalf("Use of a reclaimed nonce: err = %v, want ErrUnknownNonce", err)
+	}
+	if _, err := issuer.Use(ctx, "tenant-a", caller, live.Value); err != nil {
+		t.Fatalf("Use of the live nonce: %v", err)
+	}
+	if _, err := issuer.Sweep(ctx, "../x"); !errors.Is(err, ErrInvalidTenant) {
+		t.Fatalf("Sweep with a bad tenant: err = %v, want ErrInvalidTenant", err)
+	}
+}
+
+func TestNonce_IssueKeepsTheStoreBounded(t *testing.T) {
+	ctx := context.Background()
+	clk := &clock{now: time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)}
+	const lifetime = 30 * time.Second
+	store := newMemStore()
+	issuer := newIssuer(t, store, WithLifetime(lifetime), WithClock(clk.Now))
+
+	// Ten nonces live at a time and none is ever presented. Without
+	// cleanup, 1000 records would remain.
+	for range 1000 {
+		if _, err := issuer.Issue(ctx, "tenant-a", Binding{Caller: "node-1"}); err != nil {
+			t.Fatalf("Issue: %v", err)
+		}
+		clk.Advance(lifetime / 10)
+	}
+	if n := store.len(); n > 40 {
+		t.Fatalf("%d records remain after 1000 issues with 10 live, want at most 40", n)
+	}
+}
+
+func TestNonce_SweepStoreFaults(t *testing.T) {
+	ctx := context.Background()
+	clk := &clock{now: time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)}
+	store := &faultyStore{memStore: newMemStore()}
+	issuer := newIssuer(t, store, WithClock(clk.Now))
+	caller := Binding{Caller: "node-1"}
+	if _, err := issuer.Issue(ctx, "tenant-a", caller); err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+	// A record that does not decode is not judged expired.
+	if _, err := store.PutIfAbsent(ctx, nonceKey("tenant-a", bytes.Repeat([]byte{1}, NonceSize)), []byte("not json")); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	clk.Advance(DefaultLifetime)
+
+	for name, set := range map[string]func(){
+		"list":   func() { store.listErr = errStore },
+		"read":   func() { store.getErr = errStore },
+		"remove": func() { store.delErr = errStore },
+	} {
+		set()
+		if _, err := issuer.Sweep(ctx, "tenant-a"); !errors.Is(err, errStore) {
+			t.Fatalf("Sweep when %s fails: err = %v, want the store's error", name, err)
+		}
+		store.listErr, store.getErr, store.delErr = nil, nil, nil
+	}
+
+	// Cleanup failing does not fail issuance.
+	store.listErr = errStore
+	if _, err := issuer.Issue(ctx, "tenant-a", caller); err != nil {
+		t.Fatalf("Issue while cleanup fails: %v", err)
+	}
+	store.listErr = nil
+	if removed, err := issuer.Sweep(ctx, "tenant-a"); err != nil || removed != 1 {
+		t.Fatalf("Sweep = (%d, %v), want (1, nil)", removed, err)
+	}
+	if n := store.len(); n != 2 {
+		t.Fatalf("%d records remain, want the live one and the undecodable one", n)
 	}
 }

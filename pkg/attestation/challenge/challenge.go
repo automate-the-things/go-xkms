@@ -25,6 +25,7 @@ package challenge
 import (
 	"context"
 	"crypto/rand"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -42,6 +43,12 @@ const DefaultLifetime = 2 * time.Minute
 
 // nonceSegment holds the issued nonces under a tenant's key prefix.
 const nonceSegment = "/challenge/nonce/"
+
+// sweepPerIssue is how many of the tenant's records Issue examines for
+// expiry each time it stores a nonce. Each issue adds one record and
+// examines this many from a random place, so expired records stay a
+// fraction of about 1/(sweepPerIssue-1) of the live ones.
+const sweepPerIssue = 8
 
 var (
 	// ErrConfig is returned by New without a store or with a lifetime
@@ -80,6 +87,11 @@ type Store interface {
 	// CompareAndSwap replaces key's value with next only when it still
 	// equals expected.
 	CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error)
+	// CompareAndDelete removes key only when its value still equals
+	// expected.
+	CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error)
+	// List returns the keys that start with prefix.
+	List(ctx context.Context, prefix string) ([]string, error)
 }
 
 // Binding is what a nonce is bound to. Only a use with the same binding,
@@ -174,6 +186,9 @@ func (i *Issuer) Issue(ctx context.Context, tenant string, binding Binding) (*No
 		// random source is broken.
 		return nil, errors.New("attestation challenge: the drawn nonce is already stored")
 	}
+	// Reclaim expired records, used or abandoned. Cleanup is best
+	// effort: the nonce is stored, and the next issue sweeps again.
+	_, _ = i.sweep(ctx, tenant, int(binary.BigEndian.Uint16(value)), sweepPerIssue)
 	return &Nonce{Value: value, IssuedAt: rec.IssuedAt, ExpiresAt: rec.ExpiresAt}, nil
 }
 
@@ -233,10 +248,67 @@ func (i *Issuer) Use(ctx context.Context, tenant string, binding Binding, value 
 	return &Nonce{Value: value, IssuedAt: rec.IssuedAt, ExpiresAt: rec.ExpiresAt}, nil
 }
 
+
+// Sweep removes every record of the tenant's nonces that has expired,
+// used or never presented, and returns how many it removed. Issue
+// reclaims a few on each call; Sweep reclaims them all, for a periodic
+// task. A removed nonce is still refused: Use reports it unknown.
+func (i *Issuer) Sweep(ctx context.Context, tenant string) (int, error) {
+	return i.sweep(ctx, tenant, 0, -1)
+}
+
+// sweep examines up to examine records of the tenant (all when
+// negative), from position start of the listing on, and removes the
+// expired ones. A record is removed only while it still holds the value
+// it was read with, and a record that does not decode is left alone.
+func (i *Issuer) sweep(ctx context.Context, tenant string, start, examine int) (int, error) {
+	if err := validateTenant(tenant); err != nil {
+		return 0, err
+	}
+	keys, err := i.store.List(ctx, tenant+nonceSegment)
+	if err != nil {
+		return 0, fmt.Errorf("attestation challenge: list nonces: %w", err)
+	}
+	if examine < 0 || examine > len(keys) {
+		examine = len(keys)
+	}
+	removed := 0
+	for n := range examine {
+		key := keys[(start%len(keys)+n)%len(keys)]
+		data, found, err := i.store.Get(ctx, key)
+		if err != nil {
+			return removed, fmt.Errorf("attestation challenge: read nonce: %w", err)
+		}
+		if !found {
+			continue
+		}
+		var rec record
+		if json.Unmarshal(data, &rec) != nil || i.now().Before(rec.ExpiresAt) {
+			continue
+		}
+		deleted, err := i.store.CompareAndDelete(ctx, key, data)
+		if err != nil {
+			return removed, fmt.Errorf("attestation challenge: remove expired nonce: %w", err)
+		}
+		if deleted {
+			removed++
+		}
+	}
+	return removed, nil
+}
+
 // validate checks the tenant name and the binding.
-func validate(tenant string, binding Binding) error {
+// validateTenant checks that tenant can be a key prefix.
+func validateTenant(tenant string) error {
 	if tenant == "" || strings.ContainsAny(tenant, "/\x00") || tenant == "." || tenant == ".." {
 		return ErrInvalidTenant
+	}
+	return nil
+}
+
+func validate(tenant string, binding Binding) error {
+	if err := validateTenant(tenant); err != nil {
+		return err
 	}
 	if binding.Caller == "" {
 		return ErrInvalidBinding
