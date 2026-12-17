@@ -1,5 +1,5 @@
-// Copyright (c) 2025 Jeremy Hahn
-// Copyright (c) 2025 Automate The Things, LLC
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
 // This file is part of go-xkms.
 //
@@ -31,20 +31,31 @@ import (
 )
 
 // tenantCheckBackend returns a backend on a mock vault whose
-// Config.LegacyTenantKeys is legacy.
+// Config.LegacyTenantKeys is legacy, with a mock secrets client for
+// symmetric keys.
 func tenantCheckBackend(t *testing.T, legacy map[string]string) (*Backend, *MockKeyVaultClient) {
 	t.Helper()
 	mock := NewMockKeyVaultClient()
-	b, err := NewBackendWithClient(&Config{
+	b, err := NewBackendWithClients(&Config{
 		VaultURL:         "https://test-vault.vault.azure.net/",
 		KeyStorage:       storage.New(),
 		CertStorage:      storage.New(),
 		LegacyTenantKeys: legacy,
-	}, mock)
+	}, mock, NewMockSecretsClient())
 	if err != nil {
-		t.Fatalf("NewBackendWithClient() error = %v", err)
+		t.Fatalf("NewBackendWithClients() error = %v", err)
 	}
 	return b, mock
+}
+
+func symmetricTenantAttrs(cn, tenant string) *types.KeyAttributes {
+	return &types.KeyAttributes{
+		CN:                 cn,
+		TenantID:           tenant,
+		KeyType:            backend.KEY_TYPE_SECRET,
+		StoreType:          backend.STORE_AZUREKV,
+		SymmetricAlgorithm: types.SymmetricAES256GCM,
+	}
 }
 
 func tenantAttrs(cn, tenant string) *types.KeyAttributes {
@@ -115,7 +126,7 @@ func refusedEverywhere(t *testing.T, b *Backend, mock *MockKeyVaultClient, attrs
 			t.Errorf("%s(%q) by tenant %q error = %v, want ErrKeyTenantMismatch", name, attrs.CN, attrs.TenantID, err)
 		}
 	}
-	if !b.vaultHasKey(ctx, attrs.CN) {
+	if inVault, err := b.vaultHasKey(ctx, attrs.CN); err != nil || !inVault {
 		t.Errorf("key %q was deleted by tenant %q", attrs.CN, attrs.TenantID)
 	}
 }
@@ -140,7 +151,7 @@ func TestTenantCheck_AnotherTenantIsRefused(t *testing.T) {
 	if err := b.DeleteKey(context.Background(), owner); err != nil {
 		t.Fatalf("DeleteKey by the owner error = %v", err)
 	}
-	if b.vaultHasKey(context.Background(), "a-key") {
+	if inVault, err := b.vaultHasKey(context.Background(), "a-key"); err != nil || inVault {
 		t.Error("the owner's DeleteKey left the key in the vault")
 	}
 }
@@ -184,6 +195,16 @@ func TestTenantCheck_KeyWithNoRecord(t *testing.T) {
 	ctx := context.Background()
 
 	refusedEverywhere(t, b, mock, tenantAttrs("outside", "tenant-a"))
+	// A symmetric key of the name would bind the vault key's name to the
+	// caller: the generate is refused and writes no record.
+	for _, attrs := range []*types.KeyAttributes{symmetricTenantAttrs("outside", "tenant-b"), symmetricTenantAttrs("assigned", "tenant-b")} {
+		if _, err := b.GenerateSymmetricKey(ctx, attrs); !errors.Is(err, ErrKeyAlreadyExists) {
+			t.Errorf("GenerateSymmetricKey(%s) by %q error = %v, want ErrKeyAlreadyExists", attrs.CN, attrs.TenantID, err)
+		}
+		if ok, _ := storage.KeyExists(ctx, b.config.KeyStorage, attrs.CN); ok {
+			t.Errorf("refused GenerateSymmetricKey(%s) by %q wrote a metadata record", attrs.CN, attrs.TenantID)
+		}
+	}
 	if _, err := b.Signer(ctx, tenantAttrs("outside", "")); err != nil {
 		t.Errorf("Signer(outside) by the system tenant error = %v", err)
 	}

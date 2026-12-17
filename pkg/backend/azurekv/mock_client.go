@@ -285,7 +285,8 @@ func (m *MockKeyVaultClient) GetKey(ctx context.Context, name, version string, o
 
 	mock, exists := m.keys[name]
 	if !exists {
-		return azkeys.GetKeyResponse{}, &errs.Message{Msg: fmt.Sprintf("key not found: %s", name)}
+		// Key Vault answers a lookup of a missing key with a 404.
+		return azkeys.GetKeyResponse{}, &azcore.ResponseError{StatusCode: http.StatusNotFound, ErrorCode: "KeyNotFound"}
 	}
 
 	resolvedVersion := mock.version
@@ -1033,7 +1034,8 @@ func (m *MockSecretsClient) GetSecret(ctx context.Context, name, version string,
 
 	value, exists := m.secrets[name]
 	if !exists {
-		return azsecrets.GetSecretResponse{}, &errs.Message{Msg: fmt.Sprintf("secret not found: %s", name)}
+		// Key Vault answers a lookup of a missing secret with a 404.
+		return azsecrets.GetSecretResponse{}, &azcore.ResponseError{StatusCode: http.StatusNotFound, ErrorCode: "SecretNotFound"}
 	}
 
 	return azsecrets.GetSecretResponse{
