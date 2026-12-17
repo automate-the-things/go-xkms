@@ -380,7 +380,7 @@ v0.49.0-alpha, which predates the move).
   `attestation_reference_values` and `attestation_verifier`
   (`pkg/auth/permissions.go:156`, `:161`, `:166`). The SDK re-exports the
   package in `sdk/go/attestation_appraisal.go` (`NewAttestationAppraiser`,
-  `NewAttestationAppraisalStore`, `:48`, `:80`).
+  `NewAttestationAppraisalStore`, `:48`, `:85`).
 - **Transports.** The eight endorsement, reference-value and quote verbs are
   `transport.AttestationAppraisalService`
   (`pkg/api/transport/types_attestation_appraisal.go:27`), part of the
