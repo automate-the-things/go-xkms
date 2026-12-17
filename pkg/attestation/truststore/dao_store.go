@@ -493,6 +493,56 @@ func (s *DAOStore) RemovedFingerprints() ([]string, error) {
 	return removed, nil
 }
 
+// PlatformRootSnapshot reads the quarantined roots, the withdrawn
+// fingerprints and the list positions an appraisal judges by. The list
+// records are read once and both the positions and the list withdrawals
+// come from that read: a list applied during the call is either wholly in
+// the snapshot or wholly absent, never reported by one part and judged by
+// the other (docs/SPEC.md trust-root-list-sync, #3105).
+func (s *DAOStore) PlatformRootSnapshot() (PlatformRootSnapshot, error) {
+	if s.closed.Load() {
+		return PlatformRootSnapshot{}, ErrStoreClosed
+	}
+	ctx := context.Background()
+	lists, err := s.allRootLists(ctx)
+	if err != nil {
+		return PlatformRootSnapshot{}, err
+	}
+	var snap PlatformRootSnapshot
+	var syncedList *TrustRootListEntity
+	for _, list := range lists {
+		snap.Positions = append(snap.Positions, list.position())
+		snap.Removed = append(snap.Removed, list.Withdrawn...)
+		if CertPurpose(list.Purpose) == PurposeSynced {
+			syncedList = list
+		}
+	}
+	if syncedList != nil {
+		snap.Quarantined = parseRootPEMs(syncedList.Roots)
+	}
+	err = s.dao.ForEachPage(ctx, qrdbsdk.PageQuery{Page: 1, PageSize: 1000}, func(result qrdbsdk.PageResult[*TrustCertEntity]) error {
+		for _, entity := range result.Entities {
+			if isTombstone(entity) {
+				snap.Removed = append(snap.Removed, entity.Fingerprint)
+				continue
+			}
+			if syncedList != nil || entity.Purpose != string(PurposeSynced) {
+				continue
+			}
+			cert, parseErr := parsePEMBytes([]byte(entity.PEM))
+			if parseErr != nil {
+				continue
+			}
+			snap.Quarantined = append(snap.Quarantined, cert)
+		}
+		return nil
+	})
+	if err != nil {
+		return PlatformRootSnapshot{}, err
+	}
+	return snap, nil
+}
+
 // List returns all trusted certificates sorted by subject name.
 func (s *DAOStore) List(ctx context.Context) ([]*x509.Certificate, []*CertMetadata, error) {
 	if s.closed.Load() {

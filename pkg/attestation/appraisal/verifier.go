@@ -1190,39 +1190,101 @@ func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, ch
 
 // withdrawnPlatformRoots returns the fingerprints the platform trust-root
 // store holds in quarantine or has removed, read afresh on each appraisal
-// so a withdrawal takes effect at once. With no store configured it
-// returns none.
+// so a withdrawal takes effect at once, and the positions of the root
+// lists those withdrawals come from. With no store configured it returns
+// none.
+//
+// The positions must name the lists the withdrawals were taken from: a
+// newer list may restore a root an older one withdrew, so a position read
+// apart from the withdrawals could report a list the verdict was not
+// judged by. A store that reads both together (PlatformRootSnapshotter)
+// is read once; any other store has its positions read before and after
+// the withdrawals, and the read is repeated until no list was applied in
+// between.
 func (a *Appraiser) withdrawnPlatformRoots() (map[string]struct{}, []truststore.RootListPosition, error) {
 	if a.platformRoots == nil {
 		return nil, nil, nil
 	}
-	// The list positions are read first: a list applied after this read
-	// only withdraws more, so the appraisal never reports a position newer
-	// than the withdrawals it judged by.
-	var positions []truststore.RootListPosition
-	if positioner, ok := a.platformRoots.(truststore.RootListPositioner); ok {
+	if snapshotter, ok := a.platformRoots.(truststore.PlatformRootSnapshotter); ok {
+		snap, err := snapshotter.PlatformRootSnapshot()
+		if err != nil {
+			return nil, nil, &StoreError{Op: "list", Key: "platform trust roots", Err: err}
+		}
+		return withdrawnSet(snap.Quarantined, snap.Removed), snap.Positions, nil
+	}
+	positioner, positioned := a.platformRoots.(truststore.RootListPositioner)
+	readPositions := func() ([]truststore.RootListPosition, error) {
+		if !positioned {
+			return nil, nil
+		}
 		held, err := positioner.RootListPositions()
 		if err != nil {
-			return nil, nil, &StoreError{Op: "list", Key: "platform trust-root list positions", Err: err}
+			return nil, &StoreError{Op: "list", Key: "platform trust-root list positions", Err: err}
 		}
-		positions = held
+		return held, nil
 	}
-	certs, err := a.platformRoots.CertificatesByPurpose(truststore.PurposeSynced)
+	positions, err := readPositions()
 	if err != nil {
-		return nil, nil, &StoreError{Op: "list", Key: "platform trust roots", Err: err}
+		return nil, nil, err
 	}
-	removed, err := a.platformRoots.RemovedFingerprints()
-	if err != nil {
-		return nil, nil, &StoreError{Op: "list", Key: "removed platform trust roots", Err: err}
+	for attempt := 0; ; attempt++ {
+		certs, err := a.platformRoots.CertificatesByPurpose(truststore.PurposeSynced)
+		if err != nil {
+			return nil, nil, &StoreError{Op: "list", Key: "platform trust roots", Err: err}
+		}
+		removed, err := a.platformRoots.RemovedFingerprints()
+		if err != nil {
+			return nil, nil, &StoreError{Op: "list", Key: "removed platform trust roots", Err: err}
+		}
+		after, err := readPositions()
+		if err != nil {
+			return nil, nil, err
+		}
+		if sameRootListPositions(positions, after) {
+			return withdrawnSet(certs, removed), positions, nil
+		}
+		if attempt+1 >= maxPlatformRootReads {
+			return nil, nil, &StoreError{Op: "list", Key: "platform trust roots", Err: errPlatformRootsChanging}
+		}
+		positions = after
 	}
-	withdrawn := make(map[string]struct{}, len(certs)+len(removed))
-	for _, cert := range certs {
+}
+
+// maxPlatformRootReads bounds the reads withdrawnPlatformRoots makes of a
+// store whose lists keep changing under it.
+const maxPlatformRootReads = 5
+
+// errPlatformRootsChanging is the cause of the StoreError an appraisal
+// fails with when a root list was applied during every read of the
+// platform store.
+var errPlatformRootsChanging = errors.New("root lists changed during every read")
+
+// withdrawnSet returns the fingerprints of the quarantined roots and the
+// removed fingerprints as one set.
+func withdrawnSet(quarantined []*x509.Certificate, removed []string) map[string]struct{} {
+	withdrawn := make(map[string]struct{}, len(quarantined)+len(removed))
+	for _, cert := range quarantined {
 		withdrawn[truststore.Fingerprint(cert)] = struct{}{}
 	}
 	for _, fingerprint := range removed {
 		withdrawn[fingerprint] = struct{}{}
 	}
-	return withdrawn, positions, nil
+	return withdrawn
+}
+
+// sameRootListPositions reports whether two reads of the list positions
+// name the same lists. A list's sequence only grows, so equal reads mean
+// no list was applied between them.
+func sameRootListPositions(a, b []truststore.RootListPosition) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Purpose != b[i].Purpose || a[i].Sequence != b[i].Sequence || a[i].Digest != b[i].Digest {
+			return false
+		}
+	}
+	return true
 }
 
 // appraiseEventLog replays the optional event log against the quoted boot
