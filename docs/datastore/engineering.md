@@ -211,10 +211,19 @@ mode; `datastore.Open` binds its own embedded node's `ServiceContext` the
 same way. In remote mode the dialed client already runs as xkms's own mTLS
 identity.
 
-A request-scoped call keeps the request's identity: the REST host's refresh
-store, user resolver and WebAuthn user lookups run on the request's context
-and are never bound to the principal, so the principal cannot widen what a
-caller can do. A feature DAO is xkms persisting what it has already
+A request-scoped call keeps the request's identity: the REST host's WebAuthn
+user lookups run on the request's context and are never bound to the
+principal, so the principal cannot widen what a caller can do. A session
+refresh has two binders (`TokenIssuerParams`): `StoreCallContext` for the
+refresh records, which are system-owned storage, and `UserCallContext` for
+the re-check of the token's user, bound to the tenant on the refresh token,
+never the request's. The record binder never reads a user. xkmsd binds the
+re-check to the node's service context, or with a remote client to the
+client's own credential, in the token's tenant. A REST host takes
+`HostConfig.UserCallContext`, else its `ServiceCallContext` with the token's
+tenant; with neither, and with a qrdb client, every refresh is refused with
+`rest.ErrRefreshUserBinderRequired`; it never falls back to the request's
+context. A feature DAO is xkms persisting what it has already
 authorized, exactly as the storage backend is, so it runs bound. `Node.ServiceContext` on a node built without the option
 returns `qrdbnode.ErrNoServicePrincipal`.
 

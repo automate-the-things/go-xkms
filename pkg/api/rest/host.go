@@ -107,7 +107,8 @@ type TokenIssuerParams struct {
 	// UserCallContext binds the refresh re-check of the token's user to
 	// tenantID, the tenant on the refresh token (empty selects SystemTenant),
 	// never the request's. Required with QRDBClient: without it every
-	// refresh is refused.
+	// refresh is refused with ErrRefreshUserBinderRequired. It is never
+	// built from the caller's context.
 	UserCallContext func(ctx context.Context, tenantID string) (context.Context, error)
 
 	// Logger receives provisioning diagnostics. Nil selects slog.Default().
@@ -617,16 +618,19 @@ func systemStoreCallContext(bind webauthn.CallContext) CallContextFunc {
 	}
 }
 
-// tenantUserCallContext binds a refresh's user re-check to the token's
-// tenant on bind's context (the request's context when bind is nil, with
-// its tenant replaced by the token's).
-func tenantUserCallContext(bind webauthn.CallContext) func(context.Context, string) (context.Context, error) {
+// hostUserCallContext returns a host's refresh user re-check binder:
+// HostConfig.UserCallContext, else ServiceCallContext with the token's
+// tenant set, else nil (refresh refused; never the caller's context).
+func hostUserCallContext(hc *HostConfig) func(context.Context, string) (context.Context, error) {
+	if hc.UserCallContext != nil {
+		return hc.UserCallContext
+	}
+	bind := hc.ServiceCallContext
+	if bind == nil {
+		return nil
+	}
 	return func(ctx context.Context, tenantID string) (context.Context, error) {
-		ctx = qrdbsdk.ContextWithTenant(ctx, tenantID)
-		if bind == nil {
-			return ctx, nil
-		}
-		return bind(ctx)
+		return bind(qrdbsdk.ContextWithTenant(ctx, tenantID))
 	}
 }
 
@@ -841,6 +845,12 @@ type HostConfig struct {
 	// ServiceCallContext binds the WebAuthn and token-store qrdb calls; nil uses the request context.
 	ServiceCallContext webauthn.CallContext
 
+	// UserCallContext binds a session refresh's re-check of the token's user
+	// to tenantID, the tenant on the refresh token (TokenIssuerParams).
+	// Nil derives it from ServiceCallContext with the token's tenant set;
+	// with neither, every refresh is refused with ErrRefreshUserBinderRequired.
+	UserCallContext func(ctx context.Context, tenantID string) (context.Context, error)
+
 	// TenantCredentials returns the DAO factory over a tenant's own store,
 	// behind its tenant barrier, which that tenant's relying party writes
 	// its passkeys to (go-xkms#2319), as xkmsd's tenantCredentialFactory
@@ -970,7 +980,7 @@ func NewHostServer(ctx context.Context, hc *HostConfig) (*Server, error) {
 			// xkmsd binds them (refreshStoreCallContext); the user
 			// re-check binds the token's tenant.
 			StoreCallContext: systemStoreCallContext(hc.ServiceCallContext),
-			UserCallContext:  tenantUserCallContext(hc.ServiceCallContext),
+			UserCallContext:  hostUserCallContext(hc),
 			Logger:           logger,
 			SystemTenant:     hc.WebAuthnTenantID,
 			TenantUsers:      hostCeremonyUsers(hc),
