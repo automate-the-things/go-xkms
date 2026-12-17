@@ -1061,10 +1061,11 @@ func TestManager_StartRefusesAnInstanceWhoseRestartFailed(t *testing.T) {
 	require.NoError(t, m.StopInstance("acme"))
 }
 
-// TestManager_StateKeyIsClearedOnceSwtpmHasIt proves the Manager keeps no
-// unsealed state key in its memory after a start: every key the provider
-// handed out is zero once the vTPMs run.
-func TestManager_StateKeyIsClearedOnceSwtpmHasIt(t *testing.T) {
+// TestManager_StateKeyLeavesTheProvidersSliceIntact proves the Manager
+// never writes the slice a StateKeyProvider returned: it clears only its own
+// copy, so a provider that keeps its key and returns the same slice again
+// still holds it after a start that succeeded and after one that failed.
+func TestManager_StateKeyLeavesTheProvidersSliceIntact(t *testing.T) {
 	keys := &fixedKeys{keys: map[string][]byte{InstanceID("a"): key(1), "acme": key(2)}}
 	m, _ := newStateManager(t, keys)
 	require.NoError(t, startNamed(t, m, "a"))
@@ -1074,12 +1075,49 @@ func TestManager_StateKeyIsClearedOnceSwtpmHasIt(t *testing.T) {
 	issued := keys.issued
 	keys.mu.Unlock()
 	require.Len(t, issued, 2)
-	for _, k := range issued {
-		assert.Equal(t, make([]byte, StateKeySize), k, "an unsealed key is left in memory")
-	}
+	assert.Equal(t, key(1), issued[0], "the Manager wrote the provider's slice")
+	assert.Equal(t, key(2), issued[1], "the Manager wrote the provider's slice")
 	require.NoError(t, m.StopInstance("a"))
 	require.NoError(t, startNamed(t, m, "a"), "the provider's own key is untouched")
 	require.NoError(t, m.StopInstance("a"))
+
+	// A provider that returns the same backing slice at every start, as
+	// one that keeps its key may, supplies it intact again after a start
+	// that failed and after one that succeeded.
+	stable := stableKey(key(3))
+	sm, err := NewManager(Config{StateDir: t.TempDir(), RunDir: shortRunDir(t)}, stable)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, sm.Close()) })
+	require.NoError(t, sm.Start(context.Background(), "globex"))
+	require.NoError(t, sm.Stop("globex"))
+	assert.Equal(t, key(3), []byte(stable), "a successful start cleared the provider's key")
+	require.NoError(t, sm.Start(context.Background(), "globex"), "the state written under the key opens again")
+	require.NoError(t, sm.Stop("globex"))
+
+	short := stableKey(key(4)[:StateKeySize-1])
+	fm, err := NewManager(Config{StateDir: t.TempDir(), RunDir: shortRunDir(t)}, short)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, fm.Close()) })
+	var sizeErr *StateKeySizeError
+	require.ErrorAs(t, fm.Start(context.Background(), "globex"), &sizeErr)
+	assert.Equal(t, key(4)[:StateKeySize-1], []byte(short), "a failed start cleared the provider's key")
+}
+
+// stableKey is a StateKeyProvider that keeps its key and returns the same
+// backing slice at every call.
+type stableKey []byte
+
+// StateKey returns the key itself, not a copy.
+func (k stableKey) StateKey(string) ([]byte, error) { return k, nil }
+
+// shortRunDir returns a run directory whose path leaves room for a socket
+// name.
+func shortRunDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "vtpm")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, os.RemoveAll(dir)) })
+	return dir
 }
 
 func TestManager_TenantMethodsRefuseNamedInstanceIDs(t *testing.T) {

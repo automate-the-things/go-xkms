@@ -29,6 +29,7 @@
 package vtpm
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -76,9 +77,9 @@ const (
 
 // StateKeyProvider supplies a tenant's vTPM state-encryption key. The key
 // must be StateKeySize bytes and the same on every start, or swtpm cannot
-// read the state it wrote before. The returned slice is the Manager's: it
-// clears it once the key is written to swtpm, so a provider that keeps the
-// key returns a copy.
+// read the state it wrote before. The returned slice stays the provider's:
+// the Manager copies it and clears only its own copy, once the key is
+// written to swtpm, so a provider may keep the slice and return it again.
 type StateKeyProvider interface {
 	StateKey(tenant string) ([]byte, error)
 }
@@ -587,12 +588,15 @@ func (m *Manager) spawn(inst *instance) (*process, error) {
 	// Manager's (0700, 0600, one link each), so the instance's user can open
 	// none of them; only a descriptor one of its processes opened before the
 	// park, and still holds, can write it (see checkGeneration).
-	key, err := m.keys.StateKey(inst.tenant)
+	provided, err := m.keys.StateKey(inst.tenant)
 	if err != nil {
 		return nil, &StateKeyError{Tenant: inst.tenant, Err: err}
 	}
-	// The key lives in the Manager's memory only until swtpm has it: it is
-	// cleared on every return, after the write to the pipe on success.
+	// The slice StateKey returned is the provider's, which may keep it and
+	// return it again at the next start: the Manager never writes it. Its
+	// own copy lives only until swtpm has it, and is cleared on every
+	// return, after the write to the pipe on success.
+	key := bytes.Clone(provided)
 	defer clear(key)
 	if len(key) != StateKeySize {
 		return nil, &StateKeySizeError{Tenant: inst.tenant, Size: len(key)}
