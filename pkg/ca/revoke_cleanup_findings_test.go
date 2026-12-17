@@ -15,6 +15,7 @@ package ca
 
 import (
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -32,6 +33,8 @@ import (
 	backendpkg "github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 // foreignCertWithSerial returns a self-signed certificate, from an issuer
@@ -86,6 +89,33 @@ func TestRevokeCert_DeletesEmptySubjectCertificateByThumbprint(t *testing.T) {
 
 	_, err := ca.certStore.GetCertificate(key)
 	assert.ErrorIs(t, err, certstore.ErrCertNotFound, "the revoked empty-subject certificate must be deleted")
+}
+
+// keyDeletedAfterCheckStore deletes the key right after the first GetKey
+// returns it: a revocation cleanup that lands between SignCSR's early
+// bound-key check and its issuance lock.
+type keyDeletedAfterCheckStore struct {
+	xkms.Backend
+	once sync.Once
+}
+
+func (s *keyDeletedAfterCheckStore) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+	key, err := s.Backend.GetKey(ctx, attrs)
+	s.once.Do(func() { _ = s.Backend.DeleteKey(ctx, attrs) })
+	return key, err
+}
+
+// TestSignCSR_ChecksTheBoundKeyInsideTheIssuanceLock: a bound key deleted
+// after the early check is caught by the check inside the issuance lock,
+// and no certificate is issued for it (#3367).
+func TestSignCSR_ChecksTheBoundKeyInsideTheIssuanceLock(t *testing.T) {
+	c := setupTestCA(t)
+	attrs, signer := boundSoftwareKey(t, c, "boot-signer")
+	csr := codeSigningCSR(t, signer, &x509.CertificateRequest{Subject: pkix.Name{CommonName: "boot-signer"}})
+	c.keyStore = &keyDeletedAfterCheckStore{Backend: c.keyStore}
+
+	_, err := c.SignCSR(context.Background(), csr, &SignOptions{TenantID: testTenant, Profile: ProfileNameCodeSigning, BoundKey: attrs})
+	require.Error(t, err, "a certificate must not be issued for a bound key deleted before the signature")
 }
 
 // issuedKeyRecordWindowStore delays the first issued-key record write and
