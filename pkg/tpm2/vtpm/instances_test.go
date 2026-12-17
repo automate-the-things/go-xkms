@@ -30,6 +30,7 @@ import (
 
 	"github.com/google/go-tpm/tpm2"
 	"github.com/google/go-tpm/tpm2/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -575,6 +576,21 @@ func TestInstanceArgs_SelectTheControlMode(t *testing.T) {
 	}
 }
 
+// TestValidateTenant_ReservesOnlyIDsNoTenantCanTake proves the Manager's
+// reserved names are exactly those with a ':', which storage refuses in
+// every tenant ID as well: tenant IDs the old "_instance-" and
+// "_generations" reservations refused are valid again.
+func TestValidateTenant_ReservesOnlyIDsNoTenantCanTake(t *testing.T) {
+	for _, id := range []string{"_instance-vm1", "_instance-", "_generations", "instance-vm1", "acme"} {
+		assert.NoError(t, validateTenant(id), "%q is a valid tenant ID", id)
+		assert.NoError(t, storage.ValidateTenantID(id))
+	}
+	for _, id := range []string{InstanceID("vm1"), generationsDir, instancesDir} {
+		assert.ErrorIs(t, validateTenant(id), ErrInvalidTenant, "%q is the Manager's", id)
+		assert.Error(t, storage.ValidateTenantID(id), "%q is no tenant ID storage accepts", id)
+	}
+}
+
 // countingListener accepts connections at a socket of its own and counts
 // them, answering none.
 func countingListener(t *testing.T) (string, *atomic.Int64) {
@@ -957,6 +973,57 @@ func TestStateDigest_RefusesAHardLinkedFile(t *testing.T) {
 	info, err := os.Lstat(path)
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o644), info.Mode().Perm(), "a linked file is not changed through its other link")
+}
+
+// TestManager_InstanceUserIsBoundForAsLongAsItsStateExists proves a named
+// instance's user stays its own from the start that created its state --
+// before any exit is recorded -- until that state is gone: another instance
+// cannot take the user, nor the instance another user.
+func TestManager_InstanceUserIsBoundForAsLongAsItsStateExists(t *testing.T) {
+	m, stateDir := newStateManager(t, &fixedKeys{})
+	named := func(name string, uid uint32) *instance {
+		inst := m.newInstance(InstanceID(name), ModeServer)
+		inst.name = name
+		inst.runAs = &Credential{UID: uid, GID: uid}
+		inst.stateDir = filepath.Join(stateDir, instancesDir, name)
+		return inst
+	}
+	check := func(inst *instance) error {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return m.checkRunAs(inst)
+	}
+
+	// a's first start passed its checks and created its state; no exit of
+	// it was ever recorded, and the parked directory is the Manager's.
+	require.NoError(t, check(named("a", 4242)))
+	require.NoError(t, os.Mkdir(filepath.Join(stateDir, instancesDir, "a"), 0o700))
+
+	assert.ErrorIs(t, check(named("b", 4242)), ErrRunAsShared, "another instance cannot take a's user")
+	assert.ErrorIs(t, check(named("a", 4243)), ErrRunAsShared, "a cannot move to another user")
+	require.NoError(t, check(named("a", 4242)), "a keeps its own user")
+
+	require.NoError(t, os.RemoveAll(filepath.Join(stateDir, instancesDir, "a")))
+	assert.NoError(t, check(named("b", 4242)), "once a's state is gone its user is free")
+}
+
+// TestManager_SecondManagerOnTheSameStateDirIsRefused proves only one
+// Manager starts named instances under a StateDir at a time.
+func TestManager_SecondManagerOnTheSameStateDirIsRefused(t *testing.T) {
+	keys := &fixedKeys{keys: map[string][]byte{InstanceID("a"): key(1)}}
+	first, stateDir := newStateManager(t, keys)
+	require.NoError(t, startNamed(t, first, "a"))
+
+	second, err := NewManager(Config{StateDir: stateDir, RunDir: first.cfg.RunDir}, keys)
+	require.NoError(t, err)
+	second.ownUserAllowed = true
+	t.Cleanup(func() { require.NoError(t, second.Close()) })
+	assert.ErrorIs(t, startNamed(t, second, "a"), ErrManagerLocked)
+	assert.True(t, first.InstanceStatus("a").Running, "the first Manager's instance is untouched")
+
+	require.NoError(t, first.Close())
+	require.NoError(t, startNamed(t, second, "a"), "the lock is released by Close")
+	require.NoError(t, second.StopInstance("a"))
 }
 
 func TestManager_LinkInStateDirectoryRefusesTheStart(t *testing.T) {

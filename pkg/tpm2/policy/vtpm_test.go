@@ -207,7 +207,7 @@ func TestService_InstanceStateKeyIsSealedUnderVTPMState(t *testing.T) {
 	require.NoError(t, f.svc.EnsureInstanceStateKey(f.ctx, "vm1", nil), "an existing key is kept")
 	objects, err := f.svc.ObjectsOf(f.ctx, "", VTPMStatePolicy)
 	require.NoError(t, err)
-	assert.Contains(t, objects, "sealed/vtpm-state-"+vtpm.InstanceID("vm1"))
+	assert.Contains(t, objects, "sealed/vtpm-instance-state-vm1")
 
 	f.restart()
 	unsealed, err := f.svc.StateKey(vtpm.InstanceID("vm1"))
@@ -253,17 +253,17 @@ func TestService_InstanceStateKeyIsUnsealedAtEveryStart(t *testing.T) {
 
 // TestService_InstanceStateKeyRetryReconcilesAPartialKey proves a retried
 // EnsureInstanceStateKey restores a missing assignment without replacing the
-// key, and replaces a key whose blobs are missing.
+// key, and seals a fresh key when no blob of it exists.
 func TestService_InstanceStateKeyRetryReconcilesAPartialKey(t *testing.T) {
 	f := newSWTPMFixture(t)
 	id := vtpm.InstanceID("vm1")
-	object := "sealed/vtpm-state-" + id
+	object := "sealed/vtpm-instance-state-vm1"
 	require.NoError(t, f.svc.EnsureInstanceStateKey(f.ctx, "vm1", nil))
 	key, err := f.svc.StateKey(id)
 	require.NoError(t, err)
 
 	// The assignment was never written.
-	require.NoError(t, f.svc.registry.Unassign(f.ctx, "", ObjectID(ObjectSealed, stateKeyCNPrefix+id)))
+	require.NoError(t, f.svc.registry.Unassign(f.ctx, "", ObjectID(ObjectSealed, f.svc.stateKeyAttrs(id, nil).CN)))
 	objects, err := f.svc.ObjectsOf(f.ctx, "", VTPMStatePolicy)
 	require.NoError(t, err)
 	require.NotContains(t, objects, object)
@@ -275,7 +275,7 @@ func TestService_InstanceStateKeyRetryReconcilesAPartialKey(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, key, kept, "the key that encrypts the saved state is kept")
 
-	// The sealed object's parts were never all written.
+	// No part of the sealed object exists.
 	require.NoError(t, f.svc.keys.Delete(f.svc.stateKeyAttrs(id, nil)))
 	_, err = f.svc.StateKey(id)
 	require.Error(t, err)
@@ -332,5 +332,39 @@ func TestService_InstanceIDIsNotATenantScope(t *testing.T) {
 	}
 	objects, err := f.svc.ObjectsOf(f.ctx, "", VTPMStatePolicy)
 	require.NoError(t, err)
-	assert.Contains(t, objects, "sealed/vtpm-state-"+vtpm.InstanceID("vm1"), "the instance's key is untouched")
+	assert.Contains(t, objects, "sealed/vtpm-instance-state-vm1", "the instance's key is untouched")
+
+	for _, tenant := range []string{"_instance-vm1", "_generations", "instance-vm1"} {
+		name, err := scopeName(tenant)
+		require.NoError(t, err, "%q is a valid tenant scope; only IDs no tenant can take are reserved", tenant)
+		assert.Equal(t, tenant, name)
+	}
+}
+
+// TestService_InstanceStateKeyWithSomeBlobsIsNeverReplaced proves a sealed
+// key only part of whose blobs exist is refused with ErrStateKeyIncomplete,
+// and nothing is sealed over what is left: the missing part may have been
+// lost, and state may be encrypted under the key.
+func TestService_InstanceStateKeyWithSomeBlobsIsNeverReplaced(t *testing.T) {
+	f := newSWTPMFixture(t)
+	id := vtpm.InstanceID("vm1")
+	require.NoError(t, f.svc.EnsureInstanceStateKey(f.ctx, "vm1", nil))
+	attrs := f.svc.stateKeyAttrs(id, nil)
+	private, err := f.svc.keys.Get(attrs, store.FSEXT_PRIVATE_BLOB)
+	require.NoError(t, err)
+
+	// Only the private blob survives.
+	require.NoError(t, f.svc.keys.Delete(attrs))
+	require.NoError(t, f.svc.keys.Save(attrs, private, store.FSEXT_PRIVATE_BLOB, false))
+
+	err = f.svc.EnsureInstanceStateKey(f.ctx, "vm1", nil)
+	require.ErrorIs(t, err, ErrStateKeyIncomplete)
+	var secretsErr *SecretsError
+	require.ErrorAs(t, err, &secretsErr)
+	assert.Equal(t, id, secretsErr.Scope)
+	kept, err := f.svc.keys.Get(attrs, store.FSEXT_PRIVATE_BLOB)
+	require.NoError(t, err)
+	assert.Equal(t, private, kept, "the surviving blob is not replaced")
+	_, err = f.svc.keys.Get(attrs, store.FSEXT_PUBLIC_BLOB)
+	assert.ErrorIs(t, err, store.ErrBlobNotFound, "nothing is sealed over it")
 }

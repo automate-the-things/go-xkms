@@ -132,13 +132,14 @@ func (st *scopeState) ownerAuth(physical []byte) []byte {
 // scopeName validates tenant and returns its scope name.
 func scopeName(tenant string) (string, error) {
 	name := xscope.TenantName(tenant)
-	if err := storage.ValidateTenantID(name); err != nil {
-		return "", &InvalidTenantError{Tenant: tenant, Err: err}
-	}
-	// A named instance's state key is sealed as vtpm-state-<InstanceID>, the
-	// namespace of tenant state keys: a tenant may never take that ID.
+	// A named instance's ID (vtpm.InstanceID) names its state key to the
+	// Manager; it is never a tenant scope. It carries a ':', which no valid
+	// tenant ID does, so this refuses no tenant ID ValidateTenantID accepts.
 	if isInstanceID(name) {
 		return "", &InvalidTenantError{Tenant: tenant, Err: ErrReservedScope}
+	}
+	if err := storage.ValidateTenantID(name); err != nil {
+		return "", &InvalidTenantError{Tenant: tenant, Err: err}
 	}
 	return name, nil
 }

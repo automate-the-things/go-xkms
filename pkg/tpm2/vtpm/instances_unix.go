@@ -18,19 +18,24 @@ package vtpm
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"syscall"
 )
 
-// checkRunAs refuses inst's user unless it is the instance's alone: the
-// user its last generation record names (or the owner of a state directory
-// not parked) is the user the name is bound to, and no other named instance
-// may be bound to the user. It
-// runs before anything is created, so a refused start binds nothing. The
-// caller holds m.mu.
+// checkRunAs refuses inst's user unless it is the instance's alone: while
+// the instance's state directory exists, the user bindUID recorded for it,
+// the user its last generation record names, and the owner of the directory
+// when it is not parked are the user the name is bound to, and no other
+// named instance with state may be bound to the user. It first takes this
+// Manager's lock on StateDir (ErrManagerLocked when another Manager holds
+// it). Once every check passes it binds the name to the user; a refused
+// start binds nothing and creates no instance directory. The caller holds
+// m.mu.
 func (m *Manager) checkRunAs(inst *instance) error {
 	if runtime.GOOS != "linux" {
 		// swtpm reaches its state through /proc/self/fd (stateFD).
@@ -39,14 +44,27 @@ func (m *Manager) checkRunAs(inst *instance) error {
 	if err := m.instanceParents(); err != nil {
 		return err
 	}
+	if err := m.lockInstances(); err != nil {
+		return err
+	}
 	uid := int(inst.runAs.UID)
 	owner, err := dirOwner(inst.stateDir)
+	exists := err == nil
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 	case err != nil:
 		return err
 	case owner != uid && owner != os.Geteuid():
 		return fmt.Errorf("%w: %q is bound to uid %d", ErrRunAsShared, inst.name, owner)
+	}
+	if exists {
+		bound, ok, err := m.uidBinding(inst.tenant)
+		if err != nil {
+			return err
+		}
+		if ok && int(bound) != uid {
+			return fmt.Errorf("%w: %q is bound to uid %d", ErrRunAsShared, inst.name, bound)
+		}
 	}
 	bound, ok, err := m.boundUID(inst.tenant)
 	if err != nil {
@@ -55,7 +73,86 @@ func (m *Manager) checkRunAs(inst *instance) error {
 	if ok && int(bound) != uid {
 		return fmt.Errorf("%w: %q is bound to uid %d", ErrRunAsShared, inst.name, bound)
 	}
-	return m.refuseSharedUser(inst, uid)
+	if err := m.refuseSharedUser(inst, uid); err != nil {
+		return err
+	}
+	return m.bindUID(inst.tenant, inst.runAs.UID)
+}
+
+// lockInstances takes, once, the exclusive flock on StateDir's named-instance
+// lock file, which this Manager then holds until Close. A second Manager on
+// the same StateDir is refused with ErrManagerLocked: it would park, hand
+// over and record the same instances' state. The caller holds m.mu.
+func (m *Manager) lockInstances() error {
+	if m.instancesLock != nil {
+		return nil
+	}
+	path := filepath.Join(m.cfg.StateDir, instancesDir, managerLockFile)
+	f, err := os.OpenFile(filepath.Clean(path), os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		closeErr := f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return errors.Join(ErrManagerLocked, closeErr)
+		}
+		return errors.Join(err, closeErr)
+	}
+	m.instancesLock = f
+	return nil
+}
+
+// bindUID records, in the Manager's generations directory, that the named
+// instance id runs as uid. checkRunAs writes it once every check has passed
+// and before the state directory is created, so an instance whose state
+// exists is always bound, also before its first exit is recorded and after
+// a record failed. The binding counts only while the state directory
+// exists: a name whose state was removed may be taken by another user.
+func (m *Manager) bindUID(id string, uid uint32) error {
+	dir := filepath.Join(m.cfg.StateDir, generationsDir)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, id+".*.uid.tmp")
+	if err != nil {
+		return err
+	}
+	_, writeErr := tmp.WriteString(strconv.FormatUint(uint64(uid), 10))
+	if err := errors.Join(writeErr, tmp.Sync(), tmp.Close()); err != nil {
+		return errors.Join(err, os.Remove(tmp.Name()))
+	}
+	if err := os.Rename(tmp.Name(), m.uidBindingPath(id)); err != nil {
+		return errors.Join(err, os.Remove(tmp.Name()))
+	}
+	return nil
+}
+
+// uidBinding returns the uid bindUID last bound the named instance id to,
+// and false when it has none.
+func (m *Manager) uidBinding(id string) (uint32, bool, error) {
+	f, err := openNoFollow(m.uidBindingPath(id))
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, 16))
+	if err != nil {
+		return 0, false, err
+	}
+	uid, err := strconv.ParseUint(string(data), 10, 32)
+	if err != nil {
+		return 0, false, fmt.Errorf("vtpm: uid binding of %q: %w", id, err)
+	}
+	return uint32(uid), true, nil
+}
+
+// uidBindingPath is the file bindUID writes for the named instance id.
+func (m *Manager) uidBindingPath(id string) string {
+	return filepath.Join(m.cfg.StateDir, generationsDir, id+".uid")
 }
 
 // prepareRunAs makes inst's socket directory the Manager's and parks its
@@ -113,7 +210,8 @@ func (m *Manager) handState(inst *instance) error {
 }
 
 // refuseSharedUser returns ErrRunAsShared when a named instance other than
-// inst has a state directory owned by uid or a record bound to uid.
+// inst, whose state directory exists, has that directory owned by uid, a
+// uid binding (bindUID) to uid, or a record bound to uid.
 func (m *Manager) refuseSharedUser(inst *instance, uid int) error {
 	parent := filepath.Join(m.cfg.StateDir, instancesDir)
 	entries, err := os.ReadDir(parent)
@@ -136,18 +234,19 @@ func (m *Manager) refuseSharedUser(inst *instance, uid int) error {
 		if owner == uid {
 			return fmt.Errorf("%w: uid %d runs %q", ErrRunAsShared, uid, e.Name())
 		}
-		bound, ok, err := m.boundUID(InstanceID(e.Name()))
-		if err != nil {
-			return err
-		}
-		if ok && int(bound) == uid {
-			return fmt.Errorf("%w: uid %d runs %q", ErrRunAsShared, uid, e.Name())
+		for _, binding := range []func(string) (uint32, bool, error){m.uidBinding, m.boundUID} {
+			bound, ok, err := binding(InstanceID(e.Name()))
+			if err != nil {
+				return err
+			}
+			if ok && int(bound) == uid {
+				return fmt.Errorf("%w: uid %d runs %q", ErrRunAsShared, uid, e.Name())
+			}
 		}
 	}
 	return nil
 }
 
-// dirOwner returns the owner of the directory dir, which must not be a link.
 // ownStateFiles gives every regular file of the state directory dir to uid
 // and gid, mode 0600. Each file is changed through a descriptor opened
 // without following a link; one with more than one link is left alone.
@@ -196,6 +295,7 @@ func singleLink(info os.FileInfo) bool {
 	return ok && st.Nlink == 1
 }
 
+// dirOwner returns the owner of the directory dir, which must not be a link.
 func dirOwner(dir string) (int, error) {
 	info, err := os.Lstat(dir)
 	if err != nil {
