@@ -1,0 +1,54 @@
+{
+  "tenant": "acme",
+  "nonce": "SN9rY7CssWpoogmBV/oLKqrcFfQkupS8JX+/aoPnE/k=",
+  "params": "U0hBLTUxMnxNTC1LRU0tNzY4",
+  "host": [
+    {
+      "jti": "",
+      "iss": "",
+      "tenant": "acme",
+      "iat": 1797427767,
+      "exp": 4102444800,
+      "appraised-at": "0001-01-01T00:00:00Z",
+      "layer": "boot",
+      "class": "tpm2",
+      "status": "affirming",
+      "trust-vector": {
+        "instance-identity": 2,
+        "executables": 2
+      },
+      "basis": {
+        "checks": null
+      }
+    }
+  ],
+  "host-ak": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeJ7jwzfm4haBf4NdZTXPLdhsjI1qwHmLixl3xsqmNQitm9NfjXOG2N2Bx4koq+rw1lTZ5jDNvaNXOyocxnvitA==",
+  "binding": {
+    "attest": "/1RDR4AYAAJhawBAVWvwHf0BhW9z15W9w6eYFfZhlNMizXcPNYplhi+HOrxGMQVv2zF1PfoMl6RblmCH4m5HmeelQdDsPojrrswnEQAAAAAAAAABAAAAAAAAAAABAAAAAAAAAAAAAAABAAsDgQAAACBlRGC2eFv357pR4WAwjozOABaewi8Otv76yH5FYT5HOA==",
+    "signature": "MEUCIQCDkRl98LIFF8scP9IYdJXNK3qHlRJ39iMM2JyCq2W4hwIgDVYYFQ/95tDUnjJ+qX71ql9WyDd/3xvcNJaxpSBUULA=",
+    "pcrs": {
+      "0": "0jcxqT2QvgUOiJXESGrGkGw6ixHltrWQkl1pRYgNFss=",
+      "7": "wdXWEHHxGyTr8tWmUK56+oXXOUFWGcv4mdfrOaGBYn8="
+    }
+  },
+  "other-host-binding": {
+    "attest": "/1RDR4AYAAJhawBAVWvwHf0BhW9z15W9w6eYFfZhlNMizXcPNYplhi+HOrxGMQVv2zF1PfoMl6RblmCH4m5HmeelQdDsPojrrswnEQAAAAAAAAABAAAAAAAAAAABAAAAAAAAAAAAAAABAAsDgQAAACBlRGC2eFv357pR4WAwjozOABaewi8Otv76yH5FYT5HOA==",
+    "signature": "MEYCIQDyams99PWn7B7nwO07U6S+gZkgh/o2p+bsX2XcZC1h1wIhAMyqwLUty0lp86Ofl0Q2bQPGgVTSPcbnu3B5TEfrsqmI",
+    "pcrs": {
+      "0": "0jcxqT2QvgUOiJXESGrGkGw6ixHltrWQkl1pRYgNFss=",
+      "7": "wdXWEHHxGyTr8tWmUK56+oXXOUFWGcv4mdfrOaGBYn8="
+    }
+  },
+  "vtpm-ak": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEPJt/vAXfXFccnKmlaLgDcL+2MpQg/lif4f2TCez/gMncbyZKN4P9EpZNsc29z0CKNFJj8BEqDheh852oAQslNA==",
+  "quote": {
+    "attest": "/1RDR4AYAAJhawAgSN9rY7CssWpoogmBV/oLKqrcFfQkupS8JX+/aoPnE/kAAAAAAAAAAQAAAAAAAAAAAQAAAAAAAAAAAAAAAQALA5EAAAAgBaF7w2IcPwXMHA7hBB+0CxChGvp/935xzQ1ahHWWAF0=",
+    "signature": "MEUCIDhgtnoxqPgB2/R4sgUWxydJUAJFYm938Ns4muelGSA+AiEA3QAnNvYydAIzCMNo21j+Uz+QvUYoPeweOOBq11PHQME=",
+    "pcrs": {
+      "0": "0jcxqT2QvgUOiJXESGrGkGw6ixHltrWQkl1pRYgNFss=",
+      "4": "fhQx30G62cyQpUtS+Ak2TBHK0qMBacmugZTSmBAc6kU=",
+      "7": "wdXWEHHxGyTr8tWmUK56+oXXOUFWGcv4mdfrOaGBYn8="
+    }
+  },
+  "boundary": "host-process",
+  "generation": 1
+}
