@@ -723,3 +723,16 @@ func TestMatrix_FIDO2ListNoHidrawIsNamedSkip(t *testing.T) {
 		t.Errorf("other failure skipped with %q", r)
 	}
 }
+
+// TestMatrix_AuthRotateNamesReplacement checks auth factor rotate passes the
+// replacement factor's --type and --label, which the CLI requires.
+func TestMatrix_AuthRotateNamesReplacement(t *testing.T) {
+	def := matrixCommand(t, "auth-factor-rotate")
+	argv := (&TestRunner{}).BuildCommandArgs(def, nil)
+	for _, flag := range []string{"--type", "--label", "--user", "--credential-hex"} {
+		i := slices.Index(argv, flag)
+		if i < 0 || i+1 >= len(argv) || argv[i+1] == "" {
+			t.Errorf("auth-factor-rotate argv %v has no %s value", argv, flag)
+		}
+	}
+}

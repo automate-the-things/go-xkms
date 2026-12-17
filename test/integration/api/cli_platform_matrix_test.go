@@ -198,6 +198,19 @@ func TestCLIAuthMatrix(t *testing.T) {
 			cred := fmt.Sprintf("%016x01", base)
 			rotated := fmt.Sprintf("%016x02", base)
 			factorID := ""
+			removed := false
+			// A step that fails between add and remove leaves the factor
+			// bound: remove whatever factor the run holds last.
+			t.Cleanup(func() {
+				if factorID == "" || removed {
+					return
+				}
+				remove := authCommand(t, "auth-factor-remove")
+				if _, stderr, err := runner.ExecuteCommandWithProtocol(t, protocol, remove,
+					map[string]string{"Factor ID": factorID}); err != nil {
+					t.Errorf("cleanup: remove factor %s: %v: %s", factorID, err, commands.RedactOutput(stderr))
+				}
+			})
 
 			step := func(t *testing.T, cmd commands.CommandDefinition) (map[string]string, string) {
 				switch cmd.Name {
@@ -225,6 +238,8 @@ func TestCLIAuthMatrix(t *testing.T) {
 						t.Fatalf("%s kept factor ID %s", res.Command.Name, factorID)
 					}
 					factorID = m[1]
+				case "auth-factor-remove":
+					removed = true
 				case "auth-factor-list", "auth-factor-relabel":
 					if !strings.Contains(res.Stdout, factorID) {
 						t.Fatalf("%s does not show factor %s: %s", res.Command.Name, factorID, commands.RedactOutput(res.Stdout))
@@ -242,6 +257,18 @@ func TestCLIAuthMatrix(t *testing.T) {
 			runWorkflowCell(t, runner, protocol, commands.CategoryAuth, step, check)
 		})
 	}
+}
+
+// authCommand returns the auth family definition named name.
+func authCommand(t *testing.T, name string) commands.CommandDefinition {
+	t.Helper()
+	for _, cmd := range commands.CommandsByCategory(commands.CategoryAuth) {
+		if cmd.Name == name {
+			return cmd
+		}
+	}
+	t.Fatalf("no auth command %s", name)
+	return commands.CommandDefinition{}
 }
 
 // TestCLIBootstrapMatrix runs bootstrap show-keys on every transport and
