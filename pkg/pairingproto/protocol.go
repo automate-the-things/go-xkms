@@ -167,7 +167,8 @@ const (
 	ErrorCodeVaultFactorNotFound = -32047
 
 	// ErrorCodeVaultLastFactor means removing the factor would leave the
-	// vault with no passphrase or passkey.
+	// vault with no non-recovery unlock factor: every remaining factor other
+	// than the recovery code counts (passphrase, passkey or key factor).
 	ErrorCodeVaultLastFactor = -32048
 
 	// ErrorCodeVaultRecoveryFactor means the recovery code was named where a
