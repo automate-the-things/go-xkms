@@ -189,18 +189,20 @@ type collection struct {
 }
 
 type realmClaims struct {
-	// Profile is nil when the claim is absent or null, so a present empty
-	// profile is told from no profile. profilePresent records whether the
-	// map carries the claim's key at all, whatever its value: a null
-	// profile is present.
-	Profile                *string  `cbor:"265,keyasint"`
-	Challenge              []byte   `cbor:"10,keyasint"`
-	Personalization        []byte   `cbor:"44235,keyasint"`
-	HashAlgorithm          string   `cbor:"44236,keyasint"`
-	PublicKey              []byte   `cbor:"44237,keyasint"`
-	InitialMeasurement     []byte   `cbor:"44238,keyasint"`
-	ExtensibleMeasurements [][]byte `cbor:"44239,keyasint"`
-	PublicKeyHashAlgorithm string   `cbor:"44240,keyasint"`
+	// RawProfile is claim 265 as it was encoded, nil only when the claim
+	// is absent: a null profile is present. Profile is its text value,
+	// nil when the claim is absent or null, so a present empty profile is
+	// told from no profile. resolveProfile fills Profile and
+	// profilePresent from RawProfile.
+	RawProfile             cbor.RawMessage `cbor:"265,keyasint"`
+	Profile                *string         `cbor:"-"`
+	Challenge              []byte          `cbor:"10,keyasint"`
+	Personalization        []byte          `cbor:"44235,keyasint"`
+	HashAlgorithm          string          `cbor:"44236,keyasint"`
+	PublicKey              []byte          `cbor:"44237,keyasint"`
+	InitialMeasurement     []byte          `cbor:"44238,keyasint"`
+	ExtensibleMeasurements [][]byte        `cbor:"44239,keyasint"`
+	PublicKeyHashAlgorithm string          `cbor:"44240,keyasint"`
 
 	profilePresent bool
 }
@@ -288,7 +290,7 @@ func Verify(token []byte, opts VerifyOptions) (*Evidence, error) {
 	if err := decodeClaims(realmMsg.Payload, &realm, "realm claims"); err != nil {
 		return nil, err
 	}
-	if realm.profilePresent, err = hasClaim(realmMsg.Payload, claimProfile, "realm claims"); err != nil {
+	if err := realm.resolveProfile(); err != nil {
 		return nil, err
 	}
 	legacy := platform.Profile == profilePlatformLegacy
@@ -394,17 +396,18 @@ func decodeClaims(payload []byte, v any, what string) error {
 	return nil
 }
 
-// hasClaim reports whether the claims map in payload carries key, whatever
-// its value. Decoding into a struct leaves a pointer field nil both when
-// the key is absent and when its value is null, so presence is read from
-// the map itself.
-func hasClaim(payload []byte, key int64, what string) (bool, error) {
-	var m map[int64]cbor.RawMessage
-	if err := decMode.Unmarshal(payload, &m); err != nil {
-		return false, &errs.Joined{Lead: ErrMalformed, Detail: what, Cause: err}
+// resolveProfile reads the realm profile from the raw claim 265 the
+// claims decode kept: the claim is present whenever its key is, whatever
+// its value, and a present value is text or null.
+func (r *realmClaims) resolveProfile() error {
+	r.profilePresent = r.RawProfile != nil
+	if !r.profilePresent {
+		return nil
 	}
-	_, ok := m[key]
-	return ok, nil
+	if err := decMode.Unmarshal(r.RawProfile, &r.Profile); err != nil {
+		return &errs.Joined{Lead: ErrMalformed, Detail: "realm profile", Cause: err}
+	}
+	return nil
 }
 
 func malformed(format string, args ...any) error {
