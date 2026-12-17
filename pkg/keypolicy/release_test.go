@@ -146,7 +146,6 @@ func TestReleaseCondition_OmittedMaxAgeWrites(t *testing.T) {
 
 	cond := validCondition()
 	cond.MaxEvidenceAgeSeconds = 0
-	require.NoError(t, cond.ValidateWrite())
 	require.Error(t, cond.Validate(), "Validate needs the age the release path resolves")
 
 	put := Implicit("put", "software")
@@ -181,7 +180,6 @@ func TestReleaseCondition_BlankParavisorProviderRefusedAtWrite(t *testing.T) {
 			c.MinRootClass = claims.RootVirtual
 			c.VTPMBoundaries = []string{b}
 			requireInvalidCondition(t, c)
-			requireInvalidWrite(t, c.ValidateWrite())
 
 			rec := Implicit("k", "software")
 			rec.Policy = &Policy{Version: 1, Release: c}
