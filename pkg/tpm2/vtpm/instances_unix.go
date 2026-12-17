@@ -21,6 +21,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -46,6 +47,14 @@ func (m *Manager) checkRunAs(inst *instance) error {
 	}
 	if err := m.lockInstances(); err != nil {
 		return err
+	}
+	if inst.mode == ModeQEMU {
+		// The socket directory itself is opened to the user once the
+		// socket is bound (ownSocket); every directory above it must
+		// already be searchable by the user.
+		if err := searchableBy(filepath.Dir(inst.sockDir), *inst.runAs); err != nil {
+			return err
+		}
 	}
 	uid := int(inst.runAs.UID)
 	owner, err := dirOwner(inst.stateDir)
@@ -79,28 +88,48 @@ func (m *Manager) checkRunAs(inst *instance) error {
 	return m.bindUID(inst.tenant, inst.runAs.UID)
 }
 
-// lockInstances takes, once, the exclusive flock on StateDir's named-instance
-// lock file, which this Manager then holds until Close. A second Manager on
+// lockInstances takes, once, the exclusive flocks on StateDir's and RunDir's
+// named-instance lock files, which this Manager then holds until Close and
+// every named instance's process holds while it runs. A second Manager on
 // the same StateDir is refused with ErrManagerLocked: it would park, hand
-// over and record the same instances' state. The caller holds m.mu.
+// over and record the same instances' state. So is one on the same RunDir:
+// it would bind and remove the same instances' sockets. The caller holds
+// m.mu.
 func (m *Manager) lockInstances() error {
-	if m.instancesLock != nil {
+	if m.instancesLocks != nil {
 		return nil
 	}
-	path := filepath.Join(m.cfg.StateDir, instancesDir, managerLockFile)
-	f, err := os.OpenFile(filepath.Clean(path), os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
+	var locks []*os.File
+	for _, root := range []string{m.cfg.StateDir, m.cfg.RunDir} {
+		f, err := lockFile(filepath.Join(root, instancesDir, managerLockFile))
+		if err != nil {
+			for _, l := range locks {
+				err = errors.Join(err, l.Close())
+			}
+			return err
+		}
+		locks = append(locks, f)
+	}
+	m.instancesLocks = locks
+	return nil
+}
+
+// lockFile opens path, read-only (a named instance's process inherits it,
+// and must not write it), and takes an exclusive flock on it:
+// ErrManagerLocked when another open of it holds one.
+func lockFile(path string) (*os.File, error) {
+	f, err := os.OpenFile(filepath.Clean(path), os.O_RDONLY|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		closeErr := f.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return errors.Join(ErrManagerLocked, closeErr)
+			return nil, errors.Join(ErrManagerLocked, closeErr)
 		}
-		return errors.Join(err, closeErr)
+		return nil, errors.Join(err, closeErr)
 	}
-	m.instancesLock = f
-	return nil
+	return f, nil
 }
 
 // bindUID records, in the Manager's generations directory, that the named
@@ -108,8 +137,12 @@ func (m *Manager) lockInstances() error {
 // and before the state directory is created, so an instance whose state
 // exists is always bound, also before its first exit is recorded and after
 // a record failed. The binding counts only while the state directory
-// exists: a name whose state was removed may be taken by another user.
+// exists: a name whose state was removed may be taken by another user. A
+// binding already to uid is left as it is.
 func (m *Manager) bindUID(id string, uid uint32) error {
+	if bound, ok, err := m.uidBinding(id); err == nil && ok && bound == uid {
+		return nil
+	}
 	dir := filepath.Join(m.cfg.StateDir, generationsDir)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -153,6 +186,23 @@ func (m *Manager) uidBinding(id string) (uint32, bool, error) {
 // uidBindingPath is the file bindUID writes for the named instance id.
 func (m *Manager) uidBindingPath(id string) string {
 	return filepath.Join(m.cfg.StateDir, generationsDir, id+".uid")
+}
+
+// unreserve undoes what a failed first start of inst reserved: its state
+// directory, if still empty, and with it the uid binding checkRunAs wrote. A
+// directory the instance wrote state into is kept, and with it the binding,
+// since that state is the user's. The caller holds m.mu.
+func (m *Manager) unreserve(inst *instance) error {
+	if err := os.Remove(inst.stateDir); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if errors.Is(err, syscall.ENOTEMPTY) || errors.Is(err, syscall.EEXIST) {
+			return nil
+		}
+		return err
+	}
+	if err := os.Remove(m.uidBindingPath(inst.tenant)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 // prepareRunAs makes inst's socket directory the Manager's and parks its
@@ -321,7 +371,13 @@ func dirOwner(dir string) (int, error) {
 // otherwise left as they are.
 func (m *Manager) instanceParents() error {
 	for _, root := range []string{m.cfg.StateDir, m.cfg.RunDir} {
-		if err := os.MkdirAll(root, 0o700); err != nil {
+		// A RunDir the Manager creates is searchable (0711): QEMU, running
+		// as a ModeQEMU instance's user, connects to a socket below it.
+		perm := os.FileMode(0o700)
+		if root == m.cfg.RunDir {
+			perm = 0o711
+		}
+		if err := os.MkdirAll(root, perm); err != nil {
 			return err
 		}
 		parent := filepath.Join(root, instancesDir)
@@ -349,6 +405,56 @@ func (m *Manager) instanceParents() error {
 		}
 	}
 	return nil
+}
+
+// searchableBy refuses, with ErrSocketUnreachable, a dir that cred cannot
+// reach: one of the directories from / down to dir, links resolved, grants
+// cred no search (x) permission by its owner, group or other bits. cred's
+// groups are its GID and, where the user database lists them, the user's
+// supplementary groups. Root reaches every directory.
+func searchableBy(dir string, cred Credential) error {
+	if cred.UID == 0 {
+		return nil
+	}
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return err
+	}
+	groups := map[uint32]bool{cred.GID: true}
+	if u, err := user.LookupId(strconv.FormatUint(uint64(cred.UID), 10)); err == nil {
+		if ids, err := u.GroupIds(); err == nil {
+			for _, id := range ids {
+				if gid, err := strconv.ParseUint(id, 10, 32); err == nil {
+					groups[uint32(gid)] = true
+				}
+			}
+		}
+	}
+	for p := resolved; ; p = filepath.Dir(p) {
+		info, err := os.Stat(p)
+		if err != nil {
+			return err
+		}
+		st, ok := info.Sys().(*syscall.Stat_t)
+		if !ok {
+			return fmt.Errorf("%w: %s has no owner", ErrSocketUnreachable, p)
+		}
+		var bit os.FileMode
+		switch {
+		case st.Uid == cred.UID:
+			bit = 0o100
+		case groups[st.Gid]:
+			bit = 0o010
+		default:
+			bit = 0o001
+		}
+		if info.Mode().Perm()&bit == 0 {
+			return fmt.Errorf("%w: uid %d cannot search %s", ErrSocketUnreachable, cred.UID, p)
+		}
+		if p == filepath.Dir(p) {
+			return nil
+		}
+	}
 }
 
 // privateDir creates dir 0700 if it is missing, and refuses it if it is not
