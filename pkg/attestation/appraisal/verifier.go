@@ -1192,17 +1192,40 @@ func finishVerdict(result *AttestationResult) {
 // its verdict says nothing about the os layer.
 var ErrIMALogIgnored = errors.New("appraisal: the response carries no ima-log check; the server did not appraise the IMA measurement list")
 
+// ErrIMALogVerdictContradicted reports a verified response whose ima-log
+// check did not pass: a verdict that affirms an os layer the server could not
+// judge, or judged forged, is never accepted (#3395).
+var ErrIMALogVerdictContradicted = errors.New("appraisal: the response is verified but its ima-log check did not pass")
+
 // CheckIMALogAcknowledged returns ErrIMALogIgnored when req carries an IMA
-// list and result has no ima-log check. A client calls it on every
+// list and result is nil, has no ima-log check, or has one whose outcome is
+// skipped or unknown; it returns ErrIMALogVerdictContradicted when result is
+// verified and its ima-log check is not a pass. A client calls it on every
 // response before it accepts a verdict: during a rolling upgrade an older
 // server returns a verified result that never read the list.
 func CheckIMALogAcknowledged(req *AppraiseQuoteRequest, result *AttestationResult) error {
-	if req == nil || req.IMALog == nil || result == nil {
+	if req == nil || req.IMALog == nil {
 		return nil
 	}
+	if result == nil {
+		return ErrIMALogIgnored
+	}
 	for _, check := range result.Checks {
-		if check.Name == AppraisalCheckIMALog {
+		if check.Name != AppraisalCheckIMALog {
+			continue
+		}
+		switch check.Outcome {
+		case AppraisalPass:
 			return nil
+		case AppraisalForged, AppraisalAbsent:
+			if result.Verified {
+				return ErrIMALogVerdictContradicted
+			}
+			return nil
+		default:
+			// Skipped or an outcome this client does not know: the
+			// server did not judge the list.
+			return ErrIMALogIgnored
 		}
 	}
 	return ErrIMALogIgnored
