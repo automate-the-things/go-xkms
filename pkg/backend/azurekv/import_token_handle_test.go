@@ -125,8 +125,8 @@ func TestGetImportParameters_DistinctHandlesPerCeremony(t *testing.T) {
 		if err := b.ImportKey(context.Background(), attrs, wrapped); err != nil {
 			t.Fatalf("ceremony %d: ImportKey() error = %v", i, err)
 		}
-		if _, exists := mockClient.keys[tc.cn]; !exists {
-			t.Errorf("ceremony %d: ImportKey() did not create key %q", i, tc.cn)
+		if _, exists := mockClient.keys[vaultName(attrs)]; !exists {
+			t.Errorf("ceremony %d: ImportKey() did not create key %q", i, vaultName(attrs))
 		}
 	}
 }
