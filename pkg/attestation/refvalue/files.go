@@ -56,7 +56,7 @@ func inOSLayer(rv ReferenceValue) bool {
 }
 
 // oneOSEnvironment refuses a manifest whose os-layer file and folder
-// entries are signed for two distinct environments (another class,
+// entries are scoped to one instance or group (scoped), or are signed for two distinct environments (another class,
 // vendor, model, index, instance or group). The Verifier cannot yet tell which
 // environment a measurement list belongs to, so pooling them would let a
 // folder signed for one excuse an unknown file of the other.
@@ -67,6 +67,9 @@ func (m *Manifest) oneOSEnvironment() error {
 		if !inOSLayer(*rv) || !hasPathKey(rv.Measurements) {
 			continue
 		}
+		if scoped(rv.Environment) {
+			return &errs.Detail{Err: ErrFileEntry, Detail: "file entries are signed for one instance or group of the os environment; the Verifier cannot yet match an instance or group to the attester under appraisal, so it refuses them rather than apply them to every attester"}
+		}
 		if first == nil {
 			first = &rv.Environment
 			continue
@@ -76,6 +79,16 @@ func (m *Manifest) oneOSEnvironment() error {
 		}
 	}
 	return nil
+}
+
+
+// scoped reports whether env names an instance or a group: a policy the
+// signer restricted to one device, or to the devices of one group. Nothing
+// in the evidence ties the attester under appraisal to either, so a file
+// policy of such an environment would authorize files on any attester of
+// the tenant.
+func scoped(env Environment) bool {
+	return env.Instance != "" || len(env.InstanceBytes) > 0 || env.Group != "" || len(env.GroupBytes) > 0
 }
 
 // hasPathKey reports whether any of ms names a file or folder.
