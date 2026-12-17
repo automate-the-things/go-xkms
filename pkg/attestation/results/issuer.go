@@ -16,11 +16,13 @@ package results
 import (
 	"crypto"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	jose "github.com/go-jose/go-jose/v4"
@@ -259,7 +261,8 @@ func Verify(token string, pub crypto.PublicKey, sig cryptoagility.Name, now time
 // the public keys of every version of the Verifier's results key verifies
 // results signed before and after a rotation. A kid no key carries is
 // ErrUnknownKey. A token without a kid, signed before results carried one,
-// is checked against each key in turn.
+// is checked against each key in turn; a present but empty kid is
+// ErrInvalidResult.
 func VerifyWithKeys(token string, keys []crypto.PublicKey, sig cryptoagility.Name, now time.Time) (*Result, error) {
 	alg, err := joseAlgorithm(sig)
 	if err != nil {
@@ -269,8 +272,11 @@ func VerifyWithKeys(token string, keys []crypto.PublicKey, sig cryptoagility.Nam
 	if err != nil {
 		return nil, err
 	}
-	kid := obj.Signatures[0].Protected.KeyID
-	if kid == "" {
+	present, err := hasProtectedKeyID(token)
+	if err != nil {
+		return nil, err
+	}
+	if !present {
 		lastErr := fmt.Errorf("%w: %w", ErrInvalidResult, ErrUnknownKey)
 		for _, pub := range keys {
 			r, err := verifyResult(obj, pub, now)
@@ -280,6 +286,12 @@ func VerifyWithKeys(token string, keys []crypto.PublicKey, sig cryptoagility.Nam
 			lastErr = err
 		}
 		return nil, lastErr
+	}
+	kid := obj.Signatures[0].Protected.KeyID
+	if kid == "" {
+		// No SPKI key id is empty: a present, empty kid names no key and
+		// never falls back to trying every trusted key.
+		return nil, fmt.Errorf("%w: empty %q header", ErrInvalidResult, headerKeyID)
 	}
 	for _, pub := range keys {
 		id, err := KeyID(pub)
@@ -291,6 +303,26 @@ func VerifyWithKeys(token string, keys []crypto.PublicKey, sig cryptoagility.Nam
 		}
 	}
 	return nil, fmt.Errorf("%w: %w: %q", ErrInvalidResult, ErrUnknownKey, kid)
+}
+
+// hasProtectedKeyID reports whether the protected header of the compact
+// JWS token carries a "kid" member at all, which the parsed header's
+// KeyID, empty for both, does not tell apart from an empty one.
+func hasProtectedKeyID(token string) (bool, error) {
+	protected, _, ok := strings.Cut(token, ".")
+	if !ok {
+		return false, fmt.Errorf("%w: not a compact JWS", ErrInvalidResult)
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(protected)
+	if err != nil {
+		return false, fmt.Errorf("%w: protected header: %v", ErrInvalidResult, err)
+	}
+	var header map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &header); err != nil {
+		return false, fmt.Errorf("%w: protected header: %v", ErrInvalidResult, err)
+	}
+	_, present := header[headerKeyID]
+	return present, nil
 }
 
 // parseResult parses token as a compact JWS of one signature under alg and

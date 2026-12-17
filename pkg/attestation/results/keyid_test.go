@@ -244,3 +244,105 @@ func TestVerifyWithKeys_TokenWithoutKeyID(t *testing.T) {
 		t.Fatalf("VerifyWithKeys(no kid, wrong key) = %v, want ErrInvalidResult", err)
 	}
 }
+
+
+// signResultWithKID signs a valid result with signing and, when kid is
+// not nil, puts *kid (which may name another key or be empty) in its
+// protected "kid" header.
+func signResultWithKID(t *testing.T, signing *ecdsa.PrivateKey, kid *string) string {
+	t.Helper()
+	iss, err := NewIssuer("xkms-verifier", signing, es256, WithIssuerClock(func() time.Time { return fixedAt }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs, err := iss.Results("acme", tpmAppraisal())
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(rs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := (&jose.SignerOptions{}).WithType(MediaType)
+	if kid != nil {
+		opts = opts.WithHeader(headerKeyID, *kid)
+	}
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: signing}, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	obj, err := signer.Sign(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := obj.CompactSerialize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return token
+}
+
+func newP256(t *testing.T) *ecdsa.PrivateKey {
+	t.Helper()
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
+func TestVerifyWithKeys_EmptyKeyIDRejected(t *testing.T) {
+	signing, other := newP256(t), newP256(t)
+	keys := []crypto.PublicKey{other.Public(), signing.Public()}
+	at := fixedAt.Add(time.Minute)
+
+	empty := ""
+	token := signResultWithKID(t, signing, &empty)
+	if present, err := hasProtectedKeyID(token); err != nil || !present {
+		t.Fatalf("hasProtectedKeyID(empty kid) = %v, %v, want true", present, err)
+	}
+	_, err := VerifyWithKeys(token, keys, es256, at)
+	if !errors.Is(err, ErrInvalidResult) {
+		t.Fatalf("VerifyWithKeys(empty kid) = %v, want ErrInvalidResult", err)
+	}
+
+	// The same result without the header is the legacy, absent-kid case:
+	// it is checked against each trusted key and verifies.
+	absent := signResultWithKID(t, signing, nil)
+	if present, err := hasProtectedKeyID(absent); err != nil || present {
+		t.Fatalf("hasProtectedKeyID(no kid) = %v, %v, want false", present, err)
+	}
+	if _, err := VerifyWithKeys(absent, keys, es256, at); err != nil {
+		t.Fatalf("VerifyWithKeys(absent kid) = %v", err)
+	}
+}
+
+func TestVerifyWithKeys_KeyIDOfAnotherTrustedKey(t *testing.T) {
+	signing, other := newP256(t), newP256(t)
+	otherID := mustKeyID(t, other.Public())
+	token := signResultWithKID(t, signing, &otherID)
+	keys := []crypto.PublicKey{signing.Public(), other.Public()}
+	_, err := VerifyWithKeys(token, keys, es256, fixedAt.Add(time.Minute))
+	if !errors.Is(err, ErrInvalidResult) || errors.Is(err, ErrUnknownKey) {
+		t.Fatalf("VerifyWithKeys(kid of the other trusted key) = %v, want ErrInvalidResult", err)
+	}
+}
+
+// unmarshalableKey is a public key x509 cannot encode as SPKI.
+type unmarshalableKey struct{}
+
+func TestVerifyWithKeys_KeyIDDerivationErrorReported(t *testing.T) {
+	signing, other := newP256(t), newP256(t)
+	kid := mustKeyID(t, signing.Public())
+	token := signResultWithKID(t, signing, &kid)
+	at := fixedAt.Add(time.Minute)
+
+	_, err := VerifyWithKeys(token, []crypto.PublicKey{unmarshalableKey{}, other.Public()}, es256, at)
+	if err == nil || errors.Is(err, ErrUnknownKey) || !errors.Is(err, ErrInvalidIssuer) {
+		t.Fatalf("VerifyWithKeys(underivable key, no match) = %v, want the KeyID error, not ErrUnknownKey", err)
+	}
+	// A matching key still verifies beside one whose id cannot be derived.
+	if _, err := VerifyWithKeys(token, []crypto.PublicKey{unmarshalableKey{}, signing.Public()}, es256, at); err != nil {
+		t.Fatalf("VerifyWithKeys(underivable key, match) = %v", err)
+	}
+}
