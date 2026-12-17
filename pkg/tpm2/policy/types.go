@@ -239,8 +239,8 @@ type Policy struct {
 	PolicyRef []byte `json:"policy_ref"`
 
 	// Approvals are the current approvals, index-aligned with Branches. A
-	// nil entry is a revoked branch; a revoke clears every entry until the
-	// next update.
+	// nil entry is a revoked branch; a revoke clears every entry, and an
+	// update restores only the branches it names.
 	Approvals []*Approval `json:"approvals,omitempty"`
 
 	// AutoUnseal marks the policy barrier auto-unseal uses; at most one
@@ -261,20 +261,25 @@ func (p *Policy) branch(name string) *Branch {
 	return nil
 }
 
-// approved reports whether every branch holds an approval. Approvals are
-// written and revoked for every branch at once, so a policy is either
-// approved in full or revoked.
+// approved reports whether any branch holds an approval. A revoke clears
+// every branch, and updating one branch of a revoked policy restores that
+// branch alone, so a policy may be approved in part.
 func (p *Policy) approved() bool {
-	if len(p.Branches) == 0 || len(p.Approvals) != len(p.Branches) {
-		return false
-	}
-	for _, a := range p.Approvals {
-		if a == nil {
-			return false
+	for i := range p.Branches {
+		if p.approvedAt(i) {
+			return true
 		}
 	}
-	return true
+	return false
 }
+
+// approvedAt reports whether branch i holds an approval.
+func (p *Policy) approvedAt(i int) bool {
+	return len(p.Approvals) == len(p.Branches) && i < len(p.Approvals) && p.Approvals[i] != nil
+}
+
+// allBranches selects every branch of a policy for approval.
+func allBranches(int) bool { return true }
 
 // revoke clears every branch's approval.
 func (p *Policy) revoke() {

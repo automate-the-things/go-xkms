@@ -56,7 +56,7 @@ func (s *Service) recapturePolicy(ctx context.Context, tenant, name string) (*Po
 	if err != nil {
 		return nil, err
 	}
-	return s.resignAll(ctx, st, scope, epoch, p)
+	return s.resignAll(ctx, st, scope, epoch, p, allBranches)
 }
 
 // sealObject seals secret in tenant's scope bound to policy.

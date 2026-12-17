@@ -580,7 +580,7 @@ func (s *Service) reconcile(ctx context.Context, st *scopeState, scope *Scope) (
 			slog.String("scope", st.name),
 			slog.Uint64("epoch", scope.Epoch),
 			slog.Uint64("counter", counter))
-		_, err := s.resignAll(ctx, st, scope, counter, nil)
+		_, err := s.resignAll(ctx, st, scope, counter, nil, nil)
 		return err
 	}
 	return nil
