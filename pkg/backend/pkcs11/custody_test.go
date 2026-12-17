@@ -113,31 +113,22 @@ func TestKeyCustodyRequiresDisclosure(t *testing.T) {
 	}
 }
 
-// TestKeyCustodyNeedsHardwareSlot is the second finding of #3119 and the
-// third of #3131: the four custody attributes are API restrictions a
-// software token sets too, and CKF_HW_SLOT only describes a physical slot,
-// so a sealed key is non-exportable in hardware only when the module states
-// the device performs its ECDH mechanism (CKF_HW).
-func TestKeyCustodyNeedsHardwareSlot(t *testing.T) {
-	sealed := types.KeyCustodyNonExportable
-	// The module states the device performs CKM_ECDH1_DERIVE: hardware.
-	require.Equal(t, sealed, custodyOnSlot(sealed, pkcs11.CKF_HW|pkcs11.CKF_DERIVE))
-	// CKF_HW_SLOT alone, a physical slot, is no evidence of hardware key
-	// protection (#3131): the value is a CK_SLOT_INFO flag, never a
-	// mechanism's CKF_HW, and the key is held in software.
-	require.Equal(t, types.KeyCustodySoftwareNonExportable, custodyOnSlot(sealed, pkcs11.CKF_HW_SLOT|pkcs11.CKF_DERIVE))
-	require.Equal(t, types.KeyCustodySoftwareNonExportable, custodyOnSlot(sealed, pkcs11.CKF_DERIVE))
-	require.Equal(t, types.KeyCustodySoftwareNonExportable, custodyOnSlot(sealed, 0))
-	require.Equal(t, types.KeyCustodyExportable, custodyOnSlot(types.KeyCustodyExportable, pkcs11.CKF_HW))
-	require.Equal(t, types.KeyCustodyExportable, custodyOnSlot(types.KeyCustodyExportable, 0))
+// TestKeyCustodyNeedsHardwareEvidence is the second finding of #3119, the
+// third of #3131 and the second of #3216: the four custody attributes are
+// API restrictions a software token sets too, CKF_HW_SLOT only describes a
+// physical slot, and a mechanism's CKF_HW is a slot-wide statement with no
+// key handle (a module can keep an EC key in software and offload ECDH to a
+// device). PKCS#11 gives no evidence tied to the key's hardware residency,
+// so a sealed key is never non-exportable in hardware.
+func TestKeyCustodyNeedsHardwareEvidence(t *testing.T) {
+	require.Equal(t, types.KeyCustodySoftwareNonExportable, withoutHardwareEvidence(types.KeyCustodyNonExportable))
+	require.Equal(t, types.KeyCustodyExportable, withoutHardwareEvidence(types.KeyCustodyExportable))
+	require.Equal(t, types.KeyCustodyUnknown, withoutHardwareEvidence(types.KeyCustodyUnknown))
 
-	// SoftHSM performs ECDH in software (no CKF_HW): its sealed key is
-	// software even if a module flagged its slot CKF_HW_SLOT.
+	// A sealed SoftHSM key is software, whatever the slot's or the ECDH
+	// mechanism's flags.
 	b := newProvisionedBackend(t, "custody-hw")
 	attrs := provisionDerivableECKey(t, b, "custody-hw-p256", elliptic.P256())
-	info, err := b.p11ctx.GetMechanismInfo(b.Pool().SlotID(), []*pkcs11.Mechanism{pkcs11.NewMechanism(CKM_ECDH1_DERIVE, nil)})
-	require.NoError(t, err)
-	require.Zero(t, info.Flags&pkcs11.CKF_HW)
 	custody, err := b.KeyCustody(context.Background(), attrs)
 	require.NoError(t, err)
 	require.Equal(t, types.KeyCustodySoftwareNonExportable, custody)
