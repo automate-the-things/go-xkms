@@ -18,6 +18,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"testing"
@@ -37,6 +38,9 @@ type toy struct {
 	otherNil bool
 	// otherUnnamed accepts the other device's evidence naming no device.
 	otherUnnamed bool
+	// perChallenge names the device by its evidence, so each challenge
+	// names another one.
+	perChallenge bool
 }
 
 func (v toy) Verify(_ context.Context, ev format.Evidence) (*format.Result, error) {
@@ -63,6 +67,9 @@ func (v toy) Verify(_ context.Context, ev format.Evidence) (*format.Result, erro
 	name := string(device)
 	if v.sameDevice {
 		name = "device"
+	}
+	if v.perChallenge {
+		name += hex.EncodeToString(tag[:4])
 	}
 	if name == "B" && v.otherNil {
 		return nil, nil
@@ -112,6 +119,7 @@ func TestCheck_FindsEachBrokenCheck(t *testing.T) {
 		"replay":                    {toy{ignoreNonce: true}, "replay"},
 		"untrusted root":            {toy{ignoreAnchors: true}, "untrusted root"},
 		"another device":            {toy{sameDevice: true}, "another device"},
+		"identity per challenge":    {toy{perChallenge: true}, "same device: a second challenge does not name device"},
 		"another device, no result": {toy{otherNil: true}, "another device: its evidence is accepted naming no device"},
 		"another device, no name":   {toy{otherUnnamed: true}, "another device: its evidence is accepted naming no device"},
 	}

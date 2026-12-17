@@ -184,6 +184,24 @@ func (c *checker) run() {
 		c.failf("replay: evidence accepted for one challenge is accepted for the next")
 	}
 
+	// The same device: its evidence for a second challenge verifies and
+	// names the same device, so a factory record can match it across
+	// sessions.
+	second, err := c.fixture.Evidence(fresh)
+	if err != nil {
+		c.failf("evidence: %v", err)
+		return
+	}
+	again, err := c.verify(second, fresh, c.fixture.Anchors)
+	switch {
+	case err != nil:
+		c.failf("same device: its evidence for a second challenge is refused: %v", err)
+	case again == nil:
+		c.failf("same device: a second challenge does not name device %q", accepted.Device)
+	case again.Device != accepted.Device:
+		c.failf("same device: a second challenge does not name device %q but %q", accepted.Device, again.Device)
+	}
+
 	// Another device: its evidence is refused or names its own device.
 	otherPayload, err := c.fixture.OtherDevice(issued)
 	if err != nil {

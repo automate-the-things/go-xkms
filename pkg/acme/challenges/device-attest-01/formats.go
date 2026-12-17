@@ -131,21 +131,44 @@ func entryVerifier(name AttestationFormat, check evidenceVerifier) format.Verifi
 		if err != nil {
 			return nil, err
 		}
-		return &format.Result{Format: format.Name(name), Device: deviceIdentity(verified), Detail: verified}, nil
+		if verified == nil {
+			return nil, ErrNoVerifiedAttestation
+		}
+		verified.Format = name
+		device, err := deviceIdentity(verified)
+		if err != nil {
+			return nil, err
+		}
+		return &format.Result{Format: format.Name(name), Device: device, Detail: verified}, nil
 	})
 }
 
 // deviceIdentity names the hardware identity of verified evidence: the
 // SHA-256 of its leaf certificate, else of the attested key's public area.
-func deviceIdentity(verified *VerifiedAttestation) string {
-	switch {
-	case verified.Leaf != nil:
+// deviceIdentity names the hardware identity of verified evidence, the same
+// for every challenge the device answers: the identity its leaf states (a
+// dice leaf's UEID, a tpm leaf's permanent identifier). A dice leaf without
+// one is refused, since its certificate changes with each challenge; a tpm
+// AK certificate naming none is identified by the SHA-256 of the certificate,
+// else of the attested key's public area, both fixed for the device.
+func deviceIdentity(verified *VerifiedAttestation) (string, error) {
+	if verified.Leaf != nil {
+		id, err := verified.DeviceIdentity()
+		switch {
+		case err == nil && id != "":
+			return id, nil
+		case verified.Format == FormatDICE:
+			if err == nil {
+				err = ErrDeviceIdentityUnavailable
+			}
+			return "", err
+		}
 		sum := sha256.Sum256(verified.Leaf.Raw)
-		return hex.EncodeToString(sum[:])
-	case len(verified.PubArea) > 0:
-		sum := sha256.Sum256(verified.PubArea)
-		return hex.EncodeToString(sum[:])
-	default:
-		return ""
+		return hex.EncodeToString(sum[:]), nil
 	}
+	if len(verified.PubArea) > 0 {
+		sum := sha256.Sum256(verified.PubArea)
+		return hex.EncodeToString(sum[:]), nil
+	}
+	return "", ErrDeviceIdentityUnavailable
 }

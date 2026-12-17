@@ -84,7 +84,6 @@ func TestFormats_ComeFromTheRegistry(t *testing.T) {
 	assert.Equal(t, format.Name("apple"), unknown.Name)
 }
 
-
 // A registered verifier that accepts evidence with no result is refused, not
 // dereferenced.
 func TestFormats_NilResultIsRefused(t *testing.T) {
