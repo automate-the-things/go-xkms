@@ -148,6 +148,14 @@ func TestRegistry_EveryFormatRunsConformance(t *testing.T) {
 	assert.Contains(t, rec.msg, `"never-run"`)
 }
 
+// A format with no verifier is appraised elsewhere and has nothing for the
+// conformance test to run, so it is not reported as missing it.
+func TestRegistry_AFormatWithNoVerifierIsNotMissing(t *testing.T) {
+	reg, err := format.NewRegistry(format.Entry{Name: "appraised-elsewhere", Class: "test"})
+	require.NoError(t, err)
+	assert.Empty(t, Missing(reg))
+}
+
 // recorder is a testing.TB that records a failure instead of failing.
 type recorder struct {
 	testing.TB

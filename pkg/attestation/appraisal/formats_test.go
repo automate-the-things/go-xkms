@@ -51,7 +51,6 @@ func TestEndorsementKinds_ComeFromTheRegistry(t *testing.T) {
 	assert.Equal(t, endorsementKinds, kindsOf(full), "the registered formats keep every stored kind")
 }
 
-
 // The appraiser reads its format registry when an endorsement arrives, not
 // when it was built: a format registered later makes its root purpose an
 // endorsement kind at once.
