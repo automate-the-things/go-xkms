@@ -50,3 +50,24 @@ func TestEndorsementKinds_ComeFromTheRegistry(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, endorsementKinds, kindsOf(full), "the registered formats keep every stored kind")
 }
+
+
+// The appraiser reads its format registry when an endorsement arrives, not
+// when it was built: a format registered later makes its root purpose an
+// endorsement kind at once.
+func TestEndorsementKinds_FollowTheRegistryLive(t *testing.T) {
+	w := newVerifierWorld(t)
+	reg, err := format.NewRegistry(format.Entry{Name: "tpm", Class: "tpm", RootPurposes: []string{"ak-root"}})
+	require.NoError(t, err)
+	app, err := NewAppraiser(w.app.store, WithFormats(reg))
+	require.NoError(t, err)
+
+	req := &PutEndorsementRequest{Name: "test-ca", Kind: "test-root", CertificatePEM: w.akCA.CertificatePEM()}
+	_, err = app.PutEndorsement(w.ctx, w.tenant, req)
+	var invalid *EndorsementInvalidError
+	require.ErrorAs(t, err, &invalid)
+
+	require.NoError(t, reg.Register(format.Entry{Name: "test-format", Class: "test", RootPurposes: []string{"test-root"}}))
+	_, err = app.PutEndorsement(w.ctx, w.tenant, req)
+	require.NoError(t, err)
+}
