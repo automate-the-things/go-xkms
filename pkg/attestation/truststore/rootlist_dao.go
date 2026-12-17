@@ -268,21 +268,22 @@ func (s *DAOStore) listedRoots(ctx context.Context) (map[CertPurpose]*TrustRootL
 	return managed, roots, nil
 }
 
-// refuseListed refuses with ErrRootListManaged a change to the root
-// fingerprint when a held list carries it, and otherwise returns the
-// purposes the held lists manage.
-func (s *DAOStore) refuseListed(ctx context.Context, fingerprint string) (map[CertPurpose]*TrustRootListEntity, error) {
-	managed, roots, err := s.listedRoots(ctx)
-	if err != nil {
-		return nil, err
-	}
-	for _, root := range roots {
-		if root.Fingerprint == fingerprint {
-			list := managed[CertPurpose(root.Purpose)]
-			return nil, &DetailError{Err: ErrRootListManaged, Detail: fmt.Sprintf(": %s is carried by the %s list %d", fingerprint, list.Purpose, list.Sequence)}
+// listCarried returns the fingerprints of the roots the held lists of every
+// purpose but PurposeSynced carry: roots a current list grants. A root one
+// of them carries is withdrawn by none of the other parts of the store: not
+// by another purpose's list dropping it, nor by the removal or quarantine
+// of a record of another purpose (docs/SPEC.md trust-root-list-sync).
+func listCarried(lists []*TrustRootListEntity) map[string]struct{} {
+	carried := make(map[string]struct{})
+	for _, list := range lists {
+		if CertPurpose(list.Purpose) == PurposeSynced {
+			continue
+		}
+		for _, cert := range parseRootPEMs(list.Roots) {
+			carried[Fingerprint(cert)] = struct{}{}
 		}
 	}
-	return managed, nil
+	return carried
 }
 
 // refuseSuperseded refuses with ErrRootListManaged a change to a root
