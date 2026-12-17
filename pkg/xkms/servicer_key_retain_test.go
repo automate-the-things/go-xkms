@@ -20,11 +20,14 @@ package xkms
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/internal/claimclock"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
@@ -157,7 +160,6 @@ func TestRetainVersions_RetainedVersionsStillDecrypt(t *testing.T) {
 	assert.Equal(t, []byte("one"), got)
 }
 
-
 // A rotation whose claim is taken over leaves its reserved version number
 // unused. The versions retained are counted by entry, not by number: with
 // versions 1 and 3 committed and two retained, version 1 is one of the two
@@ -194,6 +196,62 @@ func TestRetainVersions_CountsEntriesAfterAClaimTakeover(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, map[uint32]keyversion.State{
 		1: keyversion.StateDisabled, 3: keyversion.StateEnabled, 4: keyversion.StateEnabled,
+	}, statesOf(t, svc, "aead"))
+}
+
+// emitHook is an audit sink that records every event and calls onEmit with
+// it first.
+type emitHook struct {
+	*audittest.Recorder
+	onEmit func(qrdbsdk.NodeAuditEvent) error
+}
+
+func (h emitHook) Emit(ctx context.Context, ev qrdbsdk.NodeAuditEvent) error {
+	if err := h.onEmit(ev); err != nil {
+		return err
+	}
+	return h.Recorder.Emit(ctx, ev)
+}
+
+// A manual rotation that commits while the scheduler audits its own
+// rotation does not move the scheduler's retention window: retention is
+// committed with the scheduled version, by the policy it was due under. With
+// two retained, the scheduler's version 2 keeps versions 1 and 2, and the
+// manual version 3 disables nothing (#3370).
+func TestRetainVersions_BoundToTheScheduledVersion(t *testing.T) {
+	svc, _ := policyKVService(t)
+	setRetainedRotation(t, svc, "aead", 2, time.Now().Add(-time.Minute))
+	var manual error
+	svc.SetAuditLogger(emitHook{Recorder: &audittest.Recorder{}, onEmit: func(ev qrdbsdk.NodeAuditEvent) error {
+		if ev.Actor == auditActorScheduler && ev.Action == auditActionScheduledRotation {
+			_, manual = svc.RotateKey(ctxFor(""), &transport.RotateKeyRequest{Backend: "software", KeyID: "aead"})
+		}
+		return nil
+	}})
+
+	rotated, err := svc.RotateDueKeys(context.Background(), "", time.Now())
+	require.NoError(t, err)
+	require.NoError(t, manual)
+	assert.Equal(t, []string{"aead"}, rotated)
+	assert.Equal(t, map[uint32]keyversion.State{
+		1: keyversion.StateEnabled, 2: keyversion.StateEnabled, 3: keyversion.StateEnabled,
+	}, statesOf(t, svc, "aead"))
+}
+
+// Retention is committed with the scheduled version, so an audit sink that
+// fails the scheduler's events leaves it applied: the rotation and its
+// retention are reported, the audit failure is returned, and nothing is left
+// for a later tick that would see a future rotation date (#3370).
+func TestRetainVersions_AppliedWhenTheAuditFails(t *testing.T) {
+	svc, _ := policyKVService(t)
+	setRetainedRotation(t, svc, "aead", 1, time.Now().Add(-time.Minute))
+	svc.SetAuditLogger(&audittest.Failing{Err: errors.New("injected audit failure")})
+
+	rotated, err := svc.RotateDueKeys(context.Background(), "", time.Now())
+	require.ErrorContains(t, err, "injected audit failure")
+	assert.Equal(t, []string{"aead"}, rotated)
+	assert.Equal(t, map[uint32]keyversion.State{
+		1: keyversion.StateDisabled, 2: keyversion.StateEnabled,
 	}, statesOf(t, svc, "aead"))
 }
 

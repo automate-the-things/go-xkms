@@ -108,31 +108,30 @@ func (s *XKMSService) rotateDueKeys(ctx context.Context, tenant string, now time
 // its policy no longer retains, and audits both, and the failure of either,
 // with the actor "scheduler". It reports whether the key was rotated: a
 // rotation that succeeded is reported even when what follows it fails.
+// rotateScheduled rotates one due key (rotateIfDue), with the versions its
+// policy no longer retains disabled in the same write, and audits both, and
+// a failure, with the actor "scheduler". It reports whether the key was
+// rotated: a rotation that succeeded is reported even when an audit of it
+// fails, and what the audit records is already committed.
 func (s *XKMSService) rotateScheduled(ctx context.Context, tenant, backendName, keyID string, now time.Time) (bool, error) {
-	version, err := s.rotateVersionIfDue(ctx, tenant, backendName, keyID, now)
+	done, err := s.rotateVersionIfDue(ctx, tenant, backendName, keyID, now)
 	if err != nil {
 		return false, errors.Join(err, s.auditScheduler(ctx, auditActionScheduledRotation, tenant, backendName, keyID, err, nil))
 	}
-	if version == 0 {
+	if done.version == 0 {
 		return false, nil
 	}
-	if err := s.auditScheduler(ctx, auditActionScheduledRotation, tenant, backendName, keyID, nil,
-		map[string]string{"version": strconv.FormatUint(uint64(version), 10)}); err != nil {
-		return true, err
+	errs := []error{s.auditScheduler(ctx, auditActionScheduledRotation, tenant, backendName, keyID, nil,
+		map[string]string{"version": strconv.FormatUint(uint64(done.version), 10)})}
+	if len(done.disabled) > 0 {
+		versions := make([]string, len(done.disabled))
+		for i, n := range done.disabled {
+			versions[i] = strconv.FormatUint(uint64(n), 10)
+		}
+		errs = append(errs, s.auditScheduler(ctx, auditActionRetainVersions, tenant, backendName, keyID, nil,
+			map[string]string{"versions": strings.Join(versions, ",")}))
 	}
-	disabled, err := s.retainVersions(ctx, tenant, backendName, keyID)
-	if err != nil {
-		return true, errors.Join(err, s.auditScheduler(ctx, auditActionRetainVersions, tenant, backendName, keyID, err, nil))
-	}
-	if len(disabled) == 0 {
-		return true, nil
-	}
-	versions := make([]string, len(disabled))
-	for i, n := range disabled {
-		versions[i] = strconv.FormatUint(uint64(n), 10)
-	}
-	return true, s.auditScheduler(ctx, auditActionRetainVersions, tenant, backendName, keyID, nil,
-		map[string]string{"versions": strings.Join(versions, ",")})
+	return true, errors.Join(errs...)
 }
 
 // retainVersions disables the enabled versions of keyID that are older than
@@ -140,27 +139,6 @@ func (s *XKMSService) rotateScheduled(ctx context.Context, tenant, backendName, 
 // retains every version. A version is disabled, never retired: its key
 // material is kept, and a person can enable it again. The change is made
 // under the key's lock and written only while the record is the one read.
-func (s *XKMSService) retainVersions(ctx context.Context, tenant, backendName, keyID string) ([]uint32, error) {
-	var disabled []uint32
-	_, err := s.updateTenantVersionsThen(ctx, tenant, backendName, keyID, func(k *versionedKey) (bool, error) {
-		rec, err := s.loadPolicyRecord(ctx, k)
-		if err != nil {
-			return false, err
-		}
-		disabled = versionsBeyond(k.record, rec.Rotation, k.record.Current)
-		for _, n := range disabled {
-			if _, err := k.record.SetState(n, keyversion.StateDisabled); err != nil {
-				return false, err
-			}
-		}
-		return len(disabled) > 0, nil
-	}, nil)
-	if err != nil {
-		return nil, err
-	}
-	return disabled, nil
-}
-
 // versionsBeyond returns the enabled versions of rec older than the newest
 // RetainVersions of policy r, nil when r retains every version. The newest
 // versions are counted back from the current one, whatever their state.

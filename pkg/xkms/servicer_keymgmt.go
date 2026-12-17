@@ -1043,20 +1043,26 @@ func rotationBookkeepingOpen(rec *keypolicy.Record, k *versionedKey) bool {
 // rotation time in the past, and every tick would rotate the key again.
 // keyRotated is safe to repeat: it moves nothing a use or another node has
 // already moved.
-func (s *XKMSService) settleRotation(ctx context.Context, k *versionedKey, now time.Time) (bool, error) {
+// settleRotation finishes the bookkeeping k's last rotation left open, then
+// reports whether k is due for a scheduled rotation at now, with the policy
+// record it judged. Without the first step a rotation whose bookkeeping
+// failed would leave the next rotation time in the past, and every tick
+// would rotate the key again. keyRotated is safe to repeat: it moves
+// nothing a use or another node has already moved.
+func (s *XKMSService) settleRotation(ctx context.Context, k *versionedKey, now time.Time) (*keypolicy.Record, bool, error) {
 	rec, err := s.loadPolicyRecord(ctx, k)
 	if err != nil {
-		return false, err
+		return nil, false, err
 	}
 	if rotationBookkeepingOpen(rec, k) {
 		if err := s.keyRotated(ctx, k); err != nil {
-			return false, err
+			return nil, false, err
 		}
 		if rec, err = s.loadPolicyRecord(ctx, k); err != nil {
-			return false, err
+			return nil, false, err
 		}
 	}
-	return rotationDue(rec, now), nil
+	return rec, rotationDue(rec, now), nil
 }
 
 // rotateIfDue rotates keyID in tenant on backendName if its policy asks for a
@@ -1066,24 +1072,40 @@ func (s *XKMSService) settleRotation(ctx context.Context, k *versionedKey, now t
 // rotated the key in between, here or elsewhere, is seen and the key is not
 // rotated twice for one due date.
 func (s *XKMSService) rotateIfDue(ctx context.Context, tenant, backendName, keyID string, now time.Time) (bool, error) {
-	version, err := s.rotateVersionIfDue(ctx, tenant, backendName, keyID, now)
-	return version != 0, err
+	done, err := s.rotateVersionIfDue(ctx, tenant, backendName, keyID, now)
+	return done.version != 0, err
+}
+
+// scheduledRotation is the outcome of one due key's scheduled rotation.
+type scheduledRotation struct {
+	// version is the version the rotation created, 0 when it rotated
+	// nothing.
+	version uint32
+
+	// disabled are the versions the rotation's policy no longer retains,
+	// disabled in the same write that committed version.
+	disabled []uint32
 }
 
 // rotateVersionIfDue is rotateIfDue, returning the version the rotation
-// created, 0 when it rotated nothing.
-func (s *XKMSService) rotateVersionIfDue(ctx context.Context, tenant, backendName, keyID string, now time.Time) (uint32, error) {
+// created and the versions it disabled. The versions beyond the policy's
+// retain_versions are disabled in the write that commits the new version,
+// by the policy the key was judged due under: the window is the one this
+// rotation made, whatever rotation follows, and it is never left half
+// applied.
+func (s *XKMSService) rotateVersionIfDue(ctx context.Context, tenant, backendName, keyID string, now time.Time) (scheduledRotation, error) {
+	var done scheduledRotation
 	b, resolvedName, err := s.resolveTenantBackendWithName(backendName, tenant)
 	if err != nil {
-		return 0, err
+		return done, err
 	}
 	k, err := s.resolveKeyOf(ctx, b, resolvedName, keyID, recordTenant(tenant))
 	if err != nil {
-		return 0, err
+		return done, err
 	}
-	due, err := s.settleRotation(ctx, k, now)
+	_, due, err := s.settleRotation(ctx, k, now)
 	if err != nil || !due {
-		return 0, err
+		return done, err
 	}
 	// A certificate stays on the version it certifies, so the rotation is
 	// reported as needing the certificate issued again, as RotateKey reports
@@ -1091,35 +1113,51 @@ func (s *XKMSService) rotateVersionIfDue(ctx context.Context, tenant, backendNam
 	// read them leaves the key unrotated.
 	certified, err := certifiedKeys(ctx, b)
 	if err != nil {
-		return 0, err
+		return done, err
 	}
-	rotated, err := s.rotateKey(ctx, b, resolvedName, keyID, func(ctx context.Context, k *versionedKey) error {
-		due, err := s.settleRotation(ctx, k, now)
+	// policy is the rotation policy the key was judged due under, while the
+	// rotation holds the key's claim; retain applies it to the record the
+	// rotation commits.
+	var policy *keypolicy.Rotation
+	when := func(ctx context.Context, k *versionedKey) error {
+		rec, due, err := s.settleRotation(ctx, k, now)
 		if err != nil {
 			return err
 		}
 		if !due {
 			return errRotationNotDue
 		}
+		policy = rec.Rotation
 		return nil
-	})
+	}
+	retain := func(rec *keyversion.Record, next uint32) error {
+		done.disabled = versionsBeyond(rec, policy, next)
+		for _, n := range done.disabled {
+			if _, err := rec.SetState(n, keyversion.StateDisabled); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	rotated, err := s.rotateKeyAmending(ctx, b, resolvedName, keyID, when, retain)
 	// Not due under the claim, a rotation elsewhere holding the claim or
 	// recording first, or a key disabled since it was judged: another node
 	// or a person has acted, which is not a failure of this one.
 	var conflict *keyversion.VersionConflictError
 	var unavailable *keypolicy.KeyUnavailableError
 	if errors.Is(err, errRotationNotDue) || errors.As(err, &conflict) || errors.As(err, &unavailable) {
-		return 0, nil
+		return scheduledRotation{}, nil
 	}
 	if err != nil {
-		return 0, err
+		return scheduledRotation{}, err
 	}
 	if _, ok := certified[keyID]; ok {
 		slog.Default().Warn("scheduled key rotation: the key's certificate must be issued again",
 			slog.String("tenant", tenant), slog.String("backend", resolvedName),
 			slog.String("key_id", keyID), slog.Uint64("version", uint64(rotated.version)))
 	}
-	return rotated.version, nil
+	done.version = rotated.version
+	return done, nil
 }
 
 // keyMetadataOf returns the metadata of k with its record rec.
