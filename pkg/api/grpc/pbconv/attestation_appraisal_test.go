@@ -114,6 +114,12 @@ func TestAttestationAppraisalClient_RefusesLaunchLog(t *testing.T) {
 		// caller matches it without importing pbconv.
 		require.ErrorIs(t, err, errors.ErrUnsupported)
 	}
+	// Nor an IMA measurement list, empty or not.
+	for _, list := range [][]byte{{}, {0x0a, 0, 0, 0}} {
+		_, err := client.AppraiseAttestationQuote(ctx, &transport.AppraiseAttestationQuoteRequest{IMALog: list})
+		require.ErrorIs(t, err, errors.ErrUnsupported)
+		assert.ErrorContains(t, err, "IMA")
+	}
 	assert.Zero(t, server.calls.Load(), "a refused request must not reach the server")
 
 	result, err := client.AppraiseAttestationQuote(ctx, &transport.AppraiseAttestationQuoteRequest{})

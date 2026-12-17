@@ -409,6 +409,9 @@ func (c AttestationAppraisalClient) AppraiseAttestationQuote(ctx context.Context
 	if req.LaunchLog != nil {
 		return nil, errLaunchLogNotCarried
 	}
+	if req.IMALog != nil {
+		return nil, errIMALogNotCarried
+	}
 	resp, err := c.Client.AppraiseAttestationQuote(ctx, AppraiseAttestationQuoteRequestToProto(req))
 	if err != nil {
 		return nil, EvidenceRefusalFromStatus(err)
@@ -421,6 +424,11 @@ func (c AttestationAppraisalClient) AppraiseAttestationQuote(ctx context.Context
 // read with would be judged on different evidence than the caller holds.
 // Callers match the standard errors.ErrUnsupported it wraps.
 var errLaunchLogNotCarried = fmt.Errorf("pbconv: the gRPC transport does not carry a launch log; appraise it over REST or QUIC: %w", errors.ErrUnsupported)
+
+// errIMALogNotCarried refuses a request carrying an IMA measurement list,
+// empty or not, for the same reason: the gRPC request has no field for it,
+// and the server would judge the quote without the list.
+var errIMALogNotCarried = fmt.Errorf("pbconv: the gRPC transport does not carry an IMA measurement list; appraise it over REST or QUIC: %w", errors.ErrUnsupported)
 
 // EvidenceRefusalStatus returns the gRPC status of a classified appraisal
 // error, with appraisal.EvidenceRefusedCode in its details when err is a

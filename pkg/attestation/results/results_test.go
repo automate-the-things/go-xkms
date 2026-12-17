@@ -185,6 +185,42 @@ func TestIssuer_LaunchLogJudgedInBootLayer(t *testing.T) {
 	}
 }
 
+// TestIssuer_JudgedIMAListInBootLayer: once a judged IMA list replaces the
+// fixed comparison of register 10, its check is part of the boot layer's
+// basis, so a forged file contraindicates the signed boot result and a
+// list that does not pass never leaves it affirming. An unanchored list,
+// which left register 10 in the fixed comparison, does not change it.
+func TestIssuer_JudgedIMAListInBootLayer(t *testing.T) {
+	iss, _ := newIssuer(t)
+	for name, tc := range map[string]struct {
+		m       *appraisal.IMAMeasurements
+		outcome appraisal.AppraisalOutcome
+		want    Value
+	}{
+		"judged, forged file":   {&appraisal.IMAMeasurements{Class: "measured"}, appraisal.AppraisalForged, ValueContraindicated},
+		"judged, unknown file":  {&appraisal.IMAMeasurements{Class: "measured"}, appraisal.AppraisalAbsent, ValueWarning},
+		"judged, pass":          {&appraisal.IMAMeasurements{Class: "measured"}, appraisal.AppraisalPass, ValueAffirming},
+		"unanchored":            {&appraisal.IMAMeasurements{Class: "declared", Unanchored: true}, appraisal.AppraisalAbsent, ValueAffirming},
+		"unanchored, malformed": {&appraisal.IMAMeasurements{Class: "declared", Unanchored: true}, appraisal.AppraisalForged, ValueContraindicated},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ar := tpmAppraisal()
+			ar.IMAMeasurements = tc.m
+			ar.Checks = append(ar.Checks, check(appraisal.AppraisalCheckIMALog, tc.outcome))
+			rs, err := iss.Results("acme", ar)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(rs) != 2 || rs[1].Layer != LayerBoot {
+				t.Fatalf("results = %+v, want hardware and boot layers", rs)
+			}
+			if got := rs[1].TrustVector.Executables; got != tc.want {
+				t.Fatalf("boot executables = %v, want %v (basis %+v)", got, tc.want, rs[1].Basis.Checks)
+			}
+		})
+	}
+}
+
 func TestIssuer_AndroidClassAndHardwareOnly(t *testing.T) {
 	iss, _ := newIssuer(t)
 	ar := &appraisal.AttestationResult{

@@ -70,12 +70,31 @@ type Result struct {
 func layerChecks(ar *appraisal.AttestationResult, layer Layer) []appraisal.AppraisalCheck {
 	var out []appraisal.AppraisalCheck
 	for _, c := range ar.Checks {
-		if c.Outcome == appraisal.AppraisalSkipped || checkLayer(c.Name) != layer {
+		l := checkLayer(c.Name)
+		if c.Name == appraisal.AppraisalCheckIMALog && imaInBootLayer(ar, c) {
+			l = LayerBoot
+		}
+		if c.Outcome == appraisal.AppraisalSkipped || l != layer {
 			continue
 		}
 		out = append(out, c)
 	}
 	return out
+}
+
+// imaInBootLayer reports whether the ima-log check c is judged with the
+// boot layer's measurements. Until the os layer has a signed result of its
+// own, a list that was judged (anchored: register 10 was then left out of
+// the fixed comparison, and the list replaced it) or that is forged is
+// never left out of a signed result: it is part of the boot layer, like the
+// launch log. An unanchored list leaves register 10 in the fixed
+// comparison, so the boot layer does not depend on it.
+func imaInBootLayer(ar *appraisal.AttestationResult, c appraisal.AppraisalCheck) bool {
+	if c.Outcome == appraisal.AppraisalForged {
+		return true
+	}
+	m := ar.IMAMeasurements
+	return m != nil && !m.Unanchored
 }
 
 func checkLayer(name string) Layer {
@@ -156,7 +175,8 @@ func layerResults(ar *appraisal.AttestationResult) []Result {
 		v := TrustVector{
 			InstanceIdentity: judge(checks, appraisal.AppraisalCheckQuote),
 			Executables: judge(checks, appraisal.AppraisalCheckEventLog,
-				appraisal.AppraisalCheckBaseline, appraisal.AppraisalCheckLaunchLog),
+				appraisal.AppraisalCheckBaseline, appraisal.AppraisalCheckLaunchLog,
+				appraisal.AppraisalCheckIMALog),
 			Configuration: judge(checks, appraisal.AppraisalCheckBaseline),
 		}
 		out = append(out, Result{
