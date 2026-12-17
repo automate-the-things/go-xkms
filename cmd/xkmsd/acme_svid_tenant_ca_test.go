@@ -96,6 +96,9 @@ func startSVIDLifetime(t *testing.T, cfg *config.Config, logger *slog.Logger) *s
 func svidE2EConfig(t *testing.T) *config.Config {
 	t.Helper()
 	cfg := embeddedQRDBConfig(t)
+	// The node barrier engages the node's tenant service, which the admin
+	// service creates the tenant through.
+	cfg.Barrier = config.BarrierConfig{Enabled: true, Strategy: "none"}
 	cfg.CA = &nativeca.MultiIdentityCAConfig{
 		SelectedCA:          0,
 		DefaultValidityDays: 365,

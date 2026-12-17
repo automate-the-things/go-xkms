@@ -35,6 +35,7 @@ import (
 	http01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/http-01"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/endorsement"
+	acmekms "github.com/jeremyhahn/go-xkms/pkg/acme/kms"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/linter"
 	acmenonce "github.com/jeremyhahn/go-xkms/pkg/acme/nonce"
 	acmesdk "github.com/jeremyhahn/go-xkms/sdk/go/acme"
@@ -381,6 +382,7 @@ func startACMEServer(srv *server.Server, cfg *config.Config, logger *slog.Logger
 		AllowLoopbackIdentifier:     acmeCfg.Enrollment.AllowLoopbackIdentifier,
 		AttestingVerifiers:          attestingVerifiers,
 		AuditLogger:                 auditLogger,
+		KMSService:                  acmeKMSService(srv),
 		BaseRESTURI:                 acmeCfg.ExternalURL,
 		CA:                          tcgCA,
 		CAAIdentities:               acmeCfg.CAAIdentities,
@@ -478,6 +480,16 @@ func startACMEServer(srv *server.Server, cfg *config.Config, logger *slog.Logger
 	}()
 
 	return as, nil
+}
+
+// acmeKMSService is the server's tenant CA key service, the one the tenant
+// admin service makes tenant CA keys in, so a tenant-bound order signs with
+// the tenant's own CA. Nil (no tenant-bound issuance) without a server.
+func acmeKMSService(srv *server.Server) acmekms.KMSService {
+	if srv == nil {
+		return nil
+	}
+	return srv.TenantCAKeys()
 }
 
 // CA returns the TCG-capable certificate authority the ACME server issues

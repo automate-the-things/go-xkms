@@ -2010,9 +2010,14 @@ func (s *TenantAwareAdminService) storeKeyAndCert(ctx context.Context, tenantID,
 		return caerrors.SerializationFailureError("failed to marshal CA data: %s", err)
 	}
 
+	// The KV entry is a copy for operators: nothing reads it back. The CA is
+	// loaded from the tenant record and the tenant CA key service, whose
+	// saves fail the call, so a refused copy is logged and not fatal.
 	if s.qrdbService != nil && s.qrdbService.KV() != nil {
 		if err := s.qrdbService.KV().Put(ctx, kvKey, data); err != nil {
-			return caerrors.StorageFailureError("failed to store CA metadata in KV: %s", err)
+			s.logger.Warn("failed to copy CA metadata to KV",
+				slog.String("tenant_id", tenantID),
+				slog.String("error", err.Error()))
 		}
 	}
 
