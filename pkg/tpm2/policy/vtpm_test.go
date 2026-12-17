@@ -213,11 +213,73 @@ func TestService_InstanceStateKeyIsSealedUnderVTPMState(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, stateKey, unsealed, "the key survives a restart, so the instance's state still opens")
 
+	if os.Geteuid() != 0 {
+		t.Log("an instance runs as its own user, which only root can switch to: the start is not exercised")
+		return
+	}
 	manager, err := vtpm.NewManager(vtpm.Config{StateDir: t.TempDir(), RunDir: shortDir(t), Logger: quietLogger}, f.svc)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, manager.Close()) })
-	self := &vtpm.Credential{UID: uint32(os.Getuid()), GID: uint32(os.Getgid())}
-	require.NoError(t, manager.StartInstance(f.ctx, vtpm.InstanceSpec{Name: "vm1", Mode: vtpm.ModeServer, RunAs: self}))
+	nobody := &vtpm.Credential{UID: 65534, GID: 65534}
+	require.NoError(t, manager.StartInstance(f.ctx, vtpm.InstanceSpec{Name: "vm1", Mode: vtpm.ModeServer, RunAs: nobody}))
 	assert.True(t, manager.InstanceStatus("vm1").Running)
 	require.NoError(t, manager.StopInstance("vm1"))
+}
+
+// TestService_InstanceStateKeyIsUnsealedAtEveryStart proves a named
+// instance's key is never served from a cache: once the host leaves the
+// vtpm-state policy, the same running service refuses the key.
+func TestService_InstanceStateKeyIsUnsealedAtEveryStart(t *testing.T) {
+	f := newSWTPMFixture(t)
+	require.NoError(t, f.svc.EnsureInstanceStateKey(f.ctx, "vm1", nil))
+	_, err := f.svc.StateKey(vtpm.InstanceID("vm1"))
+	require.NoError(t, err)
+
+	pcr := pkgtpm2.DefaultPlatformPCRs()[0]
+	_, err = tpm2.PCRExtend{
+		PCRHandle: tpm2.AuthHandle{Handle: tpm2.TPMHandle(pcr), Auth: tpm2.PasswordAuth(nil)},
+		Digests: tpm2.TPMLDigestValues{Digests: []tpm2.TPMTHA{{
+			HashAlg: tpm2.TPMAlgSHA256,
+			Digest:  bytes.Repeat([]byte{0xb1}, 32),
+		}}},
+	}.Execute(f.tpm.Transport())
+	require.NoError(t, err)
+
+	_, err = f.svc.StateKey(vtpm.InstanceID("vm1"))
+	var secretsErr *SecretsError
+	require.ErrorAs(t, err, &secretsErr, "a key unsealed before the policy failed must not be served again")
+}
+
+// TestService_InstanceStateKeyRetryReconcilesAPartialKey proves a retried
+// EnsureInstanceStateKey restores a missing assignment without replacing the
+// key, and replaces a key whose blobs are missing.
+func TestService_InstanceStateKeyRetryReconcilesAPartialKey(t *testing.T) {
+	f := newSWTPMFixture(t)
+	id := vtpm.InstanceID("vm1")
+	object := "sealed/vtpm-state-" + id
+	require.NoError(t, f.svc.EnsureInstanceStateKey(f.ctx, "vm1", nil))
+	key, err := f.svc.StateKey(id)
+	require.NoError(t, err)
+
+	// The assignment was never written.
+	require.NoError(t, f.svc.registry.Unassign(f.ctx, "", ObjectID(ObjectSealed, stateKeyCNPrefix+id)))
+	objects, err := f.svc.ObjectsOf(f.ctx, "", VTPMStatePolicy)
+	require.NoError(t, err)
+	require.NotContains(t, objects, object)
+	require.NoError(t, f.svc.EnsureInstanceStateKey(f.ctx, "vm1", nil))
+	objects, err = f.svc.ObjectsOf(f.ctx, "", VTPMStatePolicy)
+	require.NoError(t, err)
+	assert.Contains(t, objects, object, "the retry restores the assignment")
+	kept, err := f.svc.StateKey(id)
+	require.NoError(t, err)
+	assert.Equal(t, key, kept, "the key that encrypts the saved state is kept")
+
+	// The sealed object's parts were never all written.
+	require.NoError(t, f.svc.keys.Delete(f.svc.stateKeyAttrs(id, nil)))
+	_, err = f.svc.StateKey(id)
+	require.Error(t, err)
+	require.NoError(t, f.svc.EnsureInstanceStateKey(f.ctx, "vm1", nil))
+	resealed, err := f.svc.StateKey(id)
+	require.NoError(t, err, "the retry leaves a usable key")
+	assert.Len(t, resealed, vtpm.StateKeySize)
 }
