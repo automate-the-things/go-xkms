@@ -97,6 +97,12 @@ var (
 	// awskms.ErrMetadataStorage from go-xkms#839).
 	ErrMetadataStorage = errors.New("azurekv: metadata storage failed")
 
+	// ErrUnrecordedKeyImport is returned by ImportKey when a tenant caller
+	// imports into a key name that has no metadata record: a key with no
+	// record is the system tenant's (an operator or out-of-band key), so
+	// only a caller with no tenant may import into it (go-xkms#3322).
+	ErrUnrecordedKeyImport = errors.New("azurekv: only the system tenant may import into a key with no metadata record")
+
 	// ErrCiphertextRejected is returned, joined with the AEAD's own error
 	// where it produced one, when an AES-GCM ciphertext does not authenticate
 	// under the key: its tag or nonce is not the length the construction
