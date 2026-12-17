@@ -1496,11 +1496,14 @@ func (s *TenantAwareAdminService) CreateTenantEAB(ctx context.Context, tenantID 
 		return nil, caerrors.StorageFailureError("failed to get EAB storage: %s", err)
 	}
 
-	// Generate unique key identifier (kid)
-	kid, err := generateEABKeyID()
+	// Generate unique key identifier (kid). A tenant's key identifier is
+	// "<tenant>:<random>": the ACME server reads the binding from this
+	// tenant's store only, because the key ID is all it knows at new-account.
+	random, err := generateEABKeyID()
 	if err != nil {
 		return nil, caerrors.KeyGenerationFailureError("failed to generate key ID: %s", err)
 	}
+	kid := entities.TenantBindingKeyID(tenantID, random)
 
 	// Generate MAC key (256 bits for HS256)
 	macKey, err := generateMACKey(32)
@@ -2099,7 +2102,9 @@ func (s *TenantAwareAdminService) getTenantEABDAO(tenantID string) (qrdbsdk.Gene
 		return scopedFactory.ExternalAccountBindingDAO()
 	}
 
-	// Fall back to global EAB DAO
+	// Fall back to global EAB DAO. The ACME server reads a "<tenant>:" key
+	// ID from the tenant's store only, so a binding written here is never
+	// usable for new-account; xkmsd runs with a tenant-aware factory.
 	return s.storageFactory.ExternalAccountBindingDAO()
 }
 

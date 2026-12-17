@@ -1610,13 +1610,12 @@ func (s *RestService) endorse01TPMManufacturer(
 		return "", common.BadCSR(err.Error())
 	}
 
-	eabDAO, err := s.storageFactory.ExternalAccountBindingDAO()
-	if err != nil {
+	if _, err := s.storageFactory.ExternalAccountBindingDAO(); err != nil {
 		s.logger.Error("Failed to create EAB DAO for endorse-01 manufacturer binding",
 			"error", err.Error(), "account_id", account.ID)
 		return "", common.ServerInternal("Failed to resolve external account binding")
 	}
-	validator := NewEndorseEABValidator(eabDAO, s.endorseEABRequired, s.endorseDeviceIDMetaKey)
+	validator := newEndorseValidator(NewBindingLookup(s.storageFactory), s.endorseEABRequired, s.endorseDeviceIDMetaKey)
 	bound, err := validator.BoundTPMManufacturer(ctx, account)
 	if err != nil {
 		s.logger.Error("Failed to resolve the TPM manufacturer bound by the external account binding",

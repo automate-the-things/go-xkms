@@ -55,17 +55,23 @@ var (
 
 // ExternalAccountBindingVerifier verifies external account binding JWS per RFC 8555 Section 7.3.4.
 type ExternalAccountBindingVerifier struct {
-	eabDAO        qrdbsdk.GenericDAO[*entities.ExternalAccountBinding]
+	bindings      *BindingLookup
 	newAccountURL string
 }
 
-// NewExternalAccountBindingVerifier creates a new verifier instance.
+// NewExternalAccountBindingVerifier creates a verifier over the shared binding
+// store alone: a tenant key identifier is not found.
 func NewExternalAccountBindingVerifier(
 	eabDAO qrdbsdk.GenericDAO[*entities.ExternalAccountBinding],
 	newAccountURL string,
 ) *ExternalAccountBindingVerifier {
+	return newBindingVerifier(sharedBindingLookup(eabDAO), newAccountURL)
+}
+
+// newBindingVerifier creates a verifier that reads bindings through lookup.
+func newBindingVerifier(lookup *BindingLookup, newAccountURL string) *ExternalAccountBindingVerifier {
 	return &ExternalAccountBindingVerifier{
-		eabDAO:        eabDAO,
+		bindings:      lookup,
 		newAccountURL: newAccountURL,
 	}
 }
@@ -122,9 +128,9 @@ func (v *ExternalAccountBindingVerifier) Verify(
 	}
 
 	// Step 3: Look up the binding by key identifier
-	binding, err := v.eabDAO.Get(ctx, entities.StringToEntityID(header.KID))
+	binding, err := v.bindings.Get(ctx, header.KID)
 	if err != nil {
-		if qrdbsdk.IsDAONotFound(err) {
+		if errors.Is(err, ErrBindingNotFound) {
 			return nil, caerrors.NotFoundError("EAB key identifier %s not found", header.KID)
 		}
 		return nil, caerrors.StorageFailureError("failed to retrieve binding: %v", err)
