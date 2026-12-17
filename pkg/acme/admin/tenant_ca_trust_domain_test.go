@@ -16,7 +16,6 @@
 package admin
 
 import (
-	"context"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -46,7 +45,7 @@ func tenantCAService(t *testing.T) *TenantAwareAdminService {
 
 func createTenantRoot(t *testing.T, svc *TenantAwareAdminService, tenantID string) *x509.Certificate {
 	t.Helper()
-	_, err := svc.CreateTenantRootCA(context.Background(), tenantID, CreateTenantRootCARequest{
+	_, err := svc.CreateTenantRootCA(platformCtx(), tenantID, CreateTenantRootCARequest{
 		CommonName:   tenantID + " Root CA",
 		KeyAlgorithm: "ECDSA",
 	})
@@ -58,7 +57,7 @@ func createTenantRoot(t *testing.T, svc *TenantAwareAdminService, tenantID strin
 
 func createTenantIntermediate(t *testing.T, svc *TenantAwareAdminService, tenantID, parentType string) (*x509.Certificate, crypto.Signer) {
 	t.Helper()
-	info, err := svc.CreateTenantIntermediateCA(context.Background(), tenantID, CreateTenantIntermediateCARequest{
+	info, err := svc.CreateTenantIntermediateCA(platformCtx(), tenantID, CreateTenantIntermediateCARequest{
 		CommonName:   tenantID + " Intermediate CA",
 		ParentType:   parentType,
 		KeyAlgorithm: "ECDSA",
@@ -239,13 +238,13 @@ var tenantCACreators = []struct {
 	create createTenantCA
 }{
 	{"root", func(svc *TenantAwareAdminService, tenantID string) error {
-		_, err := svc.CreateTenantRootCA(context.Background(), tenantID, CreateTenantRootCARequest{
+		_, err := svc.CreateTenantRootCA(platformCtx(), tenantID, CreateTenantRootCARequest{
 			CommonName: "Root CA", KeyAlgorithm: "ECDSA",
 		})
 		return err
 	}},
 	{"intermediate", func(svc *TenantAwareAdminService, tenantID string) error {
-		_, err := svc.CreateTenantIntermediateCA(context.Background(), tenantID, CreateTenantIntermediateCARequest{
+		_, err := svc.CreateTenantIntermediateCA(platformCtx(), tenantID, CreateTenantIntermediateCARequest{
 			CommonName: "Intermediate CA", ParentType: "tenant", KeyAlgorithm: "ECDSA",
 		})
 		return err
