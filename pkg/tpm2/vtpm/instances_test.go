@@ -898,7 +898,7 @@ func TestManager_CloseWaitsForAStopInFlight(t *testing.T) {
 	close(gens.release)
 	require.NoError(t, <-closed)
 	require.NoError(t, <-stopped)
-	_, ok, err := gens.fileGenerations.Load(InstanceID("a"))
+	_, ok, err := gens.Load(InstanceID("a"))
 	require.NoError(t, err)
 	assert.True(t, ok, "the last exit is recorded by the time Close returns")
 }
