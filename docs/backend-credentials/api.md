@@ -45,7 +45,7 @@ request itself (`cmd/xkmsctl/credential.go:239`).
 |---|---|---|---|
 | Submit | `credentials:submit` (`routes.go:415`) | `credentials:submit` (`pkg/api/mcp/server.go:380`) | platform only |
 | Strategy | `credentials:strategy` (`routes.go:416`) | `credentials:strategy` (`authz.go:264`) | any |
-| List | authenticated session, no permission pair (`routes.go:407-417`) | — | platform only |
+| List | `credentials:strategy` (`routes.go`, #2451: the names are the ceremony status the strategy route reports, so no new pair) | — | platform only |
 
 The constants are `auth.ResourceCredentials`, `auth.ActionSubmit` and
 `auth.ActionStrategy` (`pkg/auth/permissions.go:93`, `:247-248`). The
