@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 )
 
 var errStore = errors.New("store unavailable")
@@ -31,6 +32,9 @@ type faultyStore struct {
 	putErr     error
 	putRefused bool
 	casErr     error
+	// duringCAS runs before the swap is applied, as a store that stalls
+	// in the write.
+	duringCAS func()
 }
 
 func (f *faultyStore) Get(ctx context.Context, key string) ([]byte, bool, error) {
@@ -53,6 +57,9 @@ func (f *faultyStore) PutIfAbsent(ctx context.Context, key string, value []byte)
 func (f *faultyStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
 	if f.casErr != nil {
 		return false, f.casErr
+	}
+	if f.duringCAS != nil {
+		f.duringCAS()
 	}
 	return f.memStore.CompareAndSwap(ctx, key, expected, next)
 }
@@ -189,5 +196,41 @@ func TestNonce_BindingRoundTripsExactly(t *testing.T) {
 		if _, err := issuer.Use(ctx, "tenant-a", b, nonce.Value); !errors.Is(err, ErrInvalidBinding) {
 			t.Fatalf("Use with invalid UTF-8 in the %s: err = %v, want ErrInvalidBinding", name, err)
 		}
+	}
+}
+
+
+func TestNonce_WriteCompletingAfterExpiryIsRefused(t *testing.T) {
+	ctx := context.Background()
+	clk := &clock{now: time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)}
+	const lifetime = 30 * time.Second
+	store := &faultyStore{memStore: newMemStore()}
+	issuer := newIssuer(t, store, WithLifetime(lifetime), WithClock(clk.Now))
+	caller := Binding{Caller: "node-1"}
+
+	nonce, err := issuer.Issue(ctx, "tenant-a", caller)
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+	// The write starts a nanosecond before the expiry and the store
+	// stalls past it.
+	clk.Advance(lifetime - time.Nanosecond)
+	store.duringCAS = func() { clk.Advance(time.Second) }
+	if _, err := issuer.Use(ctx, "tenant-a", caller, nonce.Value); !errors.Is(err, ErrNonceExpired) {
+		t.Fatalf("Use whose write completed after expiry: err = %v, want ErrNonceExpired", err)
+	}
+	store.duringCAS = nil
+	if _, err := issuer.Use(ctx, "tenant-a", caller, nonce.Value); err == nil {
+		t.Fatal("the nonce was accepted after its expiry")
+	}
+
+	// A write that completes in the lifetime is accepted.
+	fresh, err := issuer.Issue(ctx, "tenant-a", caller)
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+	store.duringCAS = func() { clk.Advance(lifetime - 2*time.Nanosecond) }
+	if _, err := issuer.Use(ctx, "tenant-a", caller, fresh.Value); err != nil {
+		t.Fatalf("Use whose write completed in the lifetime: %v", err)
 	}
 }

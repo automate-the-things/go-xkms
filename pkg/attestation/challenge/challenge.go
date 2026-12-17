@@ -178,8 +178,10 @@ func (i *Issuer) Issue(ctx context.Context, tenant string, binding Binding) (*No
 }
 
 // Use accepts value once, when it was issued to the tenant and binding
-// and has not expired, and returns the nonce as issued. A refused use
-// does not spend the nonce.
+// and its use is recorded before it expires, and returns the nonce as
+// issued. A refused use does not spend the nonce, except one whose
+// record was written only as the nonce expired: that nonce is spent and
+// refused.
 func (i *Issuer) Use(ctx context.Context, tenant string, binding Binding, value []byte) (*Nonce, error) {
 	if err := validate(tenant, binding); err != nil {
 		return nil, err
@@ -220,6 +222,13 @@ func (i *Issuer) Use(ctx context.Context, tenant string, binding Binding, value 
 	if !swapped {
 		// The only change a stored nonce sees is its use.
 		return nil, ErrNonceUsed
+	}
+	// The swap committed at some instant before it returned. Read the
+	// clock again: only when it is still before the expiry did the
+	// commit happen in the nonce's lifetime. A store that stalled past
+	// the expiry spent the nonce, but the use is not granted.
+	if !i.now().Before(rec.ExpiresAt) {
+		return nil, ErrNonceExpired
 	}
 	return &Nonce{Value: value, IssuedAt: rec.IssuedAt, ExpiresAt: rec.ExpiresAt}, nil
 }
