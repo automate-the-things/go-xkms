@@ -70,12 +70,13 @@ func TestListKeys_ReportsTheTenantEachKeyWasCreatedFor(t *testing.T) {
 	}
 }
 
-// TestCreateKey_RefusesANameAnotherTenantOwns: Azure Key Vault has one
-// namespace of key names per vault, so a create of a name another tenant's
-// key already has must be refused, never answered with that tenant's key
-// (go-xkms#3292). The operator (no tenant) is refused the same way, and a
-// tenant cannot take over a key whose record names no tenant.
-func TestCreateKey_RefusesANameAnotherTenantOwns(t *testing.T) {
+// TestCreateKey_SameNameGivesEachTenantItsOwnKey: Azure Key Vault has one
+// namespace of key names per vault, so the backend names each key in the
+// vault after its owner (vaultName). A create of a name another tenant (or
+// the operator) already uses makes a separate key for the caller, never
+// answers with the other owner's key, and a second create by the same owner
+// is refused (go-xkms#3292).
+func TestCreateKey_SameNameGivesEachTenantItsOwnKey(t *testing.T) {
 	b, err := NewBackendWithClient(&Config{
 		VaultURL:    "https://test-vault.vault.azure.net/",
 		KeyStorage:  storage.New(),
@@ -94,36 +95,39 @@ func TestCreateKey_RefusesANameAnotherTenantOwns(t *testing.T) {
 		}
 	}
 
-	ownerID, err := b.CreateKey(attrs("shared", "tenant-a"))
-	if err != nil {
-		t.Fatalf("CreateKey(tenant-a) error = %v", err)
-	}
-	if again, err := b.CreateKey(attrs("shared", "tenant-a")); err != nil || again != ownerID {
-		t.Fatalf("CreateKey(tenant-a) again = %q, %v; want its own key %q", again, err, ownerID)
-	}
-	for _, caller := range []string{"tenant-b", ""} {
-		if id, err := b.CreateKey(attrs("shared", caller)); !errors.Is(err, ErrKeyAlreadyExists) || id != "" {
-			t.Errorf("CreateKey(%q) of tenant-a's key = %q, %v; want ErrKeyAlreadyExists and no key", caller, id, err)
+	owners := []string{"tenant-a", "tenant-b", ""}
+	ids := map[string]string{}
+	for _, owner := range owners {
+		id, err := b.CreateKey(attrs("shared", owner))
+		if err != nil {
+			t.Fatalf("CreateKey(%q) error = %v", owner, err)
 		}
-		if id, err := b.CreateSecretKey(attrs("shared", caller), 32); !errors.Is(err, ErrKeyAlreadyExists) || id != "" {
-			t.Errorf("CreateSecretKey(%q) of tenant-a's key = %q, %v; want ErrKeyAlreadyExists and no key", caller, id, err)
+		for other, otherID := range ids {
+			if id == otherID {
+				t.Errorf("CreateKey(%q) answered with the key of %q: %q", owner, other, id)
+			}
 		}
+		ids[owner] = id
 	}
-
-	if _, err := b.CreateKey(attrs("operator-key", "")); err != nil {
-		t.Fatalf("CreateKey(operator) error = %v", err)
-	}
-	if id, err := b.CreateKey(attrs("operator-key", "tenant-b")); !errors.Is(err, ErrKeyAlreadyExists) || id != "" {
-		t.Errorf("CreateKey(tenant-b) of the operator's key = %q, %v; want ErrKeyAlreadyExists and no key", id, err)
+	for _, owner := range owners {
+		if again, err := b.CreateKey(attrs("shared", owner)); !errors.Is(err, ErrKeyAlreadyExists) || again != "" {
+			t.Errorf("CreateKey(%q) again = %q, %v; want ErrKeyAlreadyExists, its key %q kept", owner, again, err, ids[owner])
+		}
 	}
 
 	listed, err := b.ListKeys(context.Background())
 	if err != nil {
 		t.Fatalf("ListKeys() error = %v", err)
 	}
+	seen := map[string]int{}
 	for _, ka := range listed {
-		if ka.CN == "shared" && ka.TenantID != "tenant-a" {
-			t.Errorf("after the refused creates, ListKeys reports %q under tenant %q, want tenant-a", ka.CN, ka.TenantID)
+		if ka.CN == "shared" {
+			seen[ka.TenantID]++
+		}
+	}
+	for _, owner := range owners {
+		if seen[owner] != 1 {
+			t.Errorf("ListKeys reports %d keys named \"shared\" under tenant %q, want 1", seen[owner], owner)
 		}
 	}
 }
