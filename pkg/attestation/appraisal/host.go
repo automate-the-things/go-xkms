@@ -21,6 +21,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/jeremyhahn/go-xkms/pkg/scope"
 )
 
 // HostEvidence is bound host TPM evidence: a quote, the PCR values bound to
@@ -67,6 +69,12 @@ type HostEvidence struct {
 	// LaunchPCRs register in PCRBank and refuses evidence whose quoted
 	// value the log does not reproduce. Nil below the measured tier.
 	LaunchLog []MeasurementLogEntry
+
+	// launchPCRsFromLog is set when LaunchPCRs were read off the submitted
+	// launch log rather than named by a trusted caller or the Appraiser's
+	// launch registers: a quoted launch register the log omits is then
+	// never examined, so the log proves no launches.
+	launchPCRsFromLog bool
 }
 
 // HostAppraisal is the Verifier's verdict on a HostEvidence.
@@ -80,6 +88,15 @@ type HostAppraisal struct {
 
 	// Failures lists the checks that did not pass, in evaluation order.
 	Failures []HostAppraisalFailure
+
+	// ResultID identifies the attestation result of the appraisal, kept
+	// under it when the Appraiser has a results store.
+	ResultID string
+
+	// LaunchEntries and PolicyExceptions are the result's: the launches
+	// a replayed launch log proves, and those admitted by an exception.
+	LaunchEntries    []LaunchEntry
+	PolicyExceptions []PolicyException
 }
 
 // HostAppraisalFailure is one appraisal check that did not pass.
@@ -156,6 +173,8 @@ func (a *Appraiser) AppraiseHost(ctx context.Context, tenant string, ev *HostEvi
 	if ev == nil {
 		return nil, ErrNilRequest
 	}
+	// The empty tenant is the system tenant, as in AppraiseQuote.
+	tenant = scope.TenantName(tenant)
 	req := &AppraiseQuoteRequest{
 		Quote:           ev.Quoted,
 		Signature:       ev.Signature,
@@ -170,14 +189,20 @@ func (a *Appraiser) AppraiseHost(ctx context.Context, tenant string, ev *HostEvi
 	}
 	req.AKCertificatePEM = chainPEM
 	req.PCRBank, req.LaunchLog = ev.PCRBank, ev.LaunchLog
-	result, divergences, launchDivergences, err := a.appraiseQuote(ctx, tenant, req, ev)
+	result, divergences, launchDivergences, latest, err := a.appraiseQuote(ctx, tenant, req, ev)
 	if err != nil {
+		return nil, err
+	}
+	if err := a.finish(ctx, tenant, result, latest); err != nil {
 		return nil, err
 	}
 
 	appraisal := &HostAppraisal{
 		Verified:             result.Verified,
 		CryptographicFailure: result.CryptographicFailure,
+		ResultID:             result.ID,
+		LaunchEntries:        result.LaunchEntries,
+		PolicyExceptions:     result.PolicyExceptions,
 	}
 	for _, check := range result.Checks {
 		if check.Outcome != AppraisalForged && check.Outcome != AppraisalAbsent {
