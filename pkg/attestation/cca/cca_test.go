@@ -121,8 +121,16 @@ type tokenParts struct {
 	legacyPlatform  bool
 	noRealmProfile  bool
 	platformProfile string
-	// emptyRealmProfile sets the realm profile claim to an empty string.
+	// emptyRealmProfile sets the realm profile claim to an empty string;
+	// nullRealmProfile sets it to CBOR null.
 	emptyRealmProfile bool
+	nullRealmProfile  bool
+	// rawRAK carries the RAK as the raw uncompressed P-384 point the
+	// legacy realm token carries, not as a COSE_Key.
+	rawRAK bool
+	// textLabels adds a claim with a text label to both claims maps, as
+	// a token may carry claims this package does not read.
+	textLabels bool
 	// lifecycle, when set, replaces the secured (0x3000) platform
 	// security lifecycle claim.
 	lifecycle *uint64
@@ -190,6 +198,13 @@ func sign1(t *testing.T, key *ecdsa.PrivateKey, payload any) []byte {
 func (p *tokenParts) build(t *testing.T) []byte {
 	t.Helper()
 	rakPub := coseKey(t, &p.rak.PublicKey)
+	if p.rawRAK {
+		raw, err := p.rak.PublicKey.Bytes()
+		if err != nil {
+			t.Fatal(err)
+		}
+		rakPub = raw
+	}
 	bindPub := rakPub
 	if p.bindKey != nil {
 		bindPub = coseKey(t, p.bindKey)
@@ -213,6 +228,9 @@ func (p *tokenParts) build(t *testing.T) []byte {
 	}
 	if p.emptyRealmProfile {
 		realm[claimProfile] = ""
+	}
+	if p.nullRealmProfile {
+		realm[claimProfile] = nil
 	}
 	platform := map[int]any{
 		claimProfile:                  ProfilePlatform,
@@ -239,17 +257,33 @@ func (p *tokenParts) build(t *testing.T) []byte {
 	if p.lifecycle != nil {
 		platform[claimPlatformLifecycle] = *p.lifecycle
 	}
+	var platformPayload, realmPayload any = platform, realm
+	if p.textLabels {
+		platformPayload = withTextLabel(platform, "vendor-note", "platform")
+		realmPayload = withTextLabel(realm, "vendor-note", "realm")
+	}
 	token, err := cbor.Marshal(cbor.Tag{
 		Number: tagCCAToken,
 		Content: map[int][]byte{
-			collectionPlatform: sign1(t, p.cpak, platform),
-			collectionRealm:    sign1(t, realmSigner, realm),
+			collectionPlatform: sign1(t, p.cpak, platformPayload),
+			collectionRealm:    sign1(t, realmSigner, realmPayload),
 		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return token
+}
+
+// withTextLabel copies claims into a map that also carries a claim under
+// the text label label.
+func withTextLabel(claims map[int]any, label string, value any) map[any]any {
+	out := make(map[any]any, len(claims)+1)
+	for k, v := range claims {
+		out[k] = v
+	}
+	out[label] = value
+	return out
 }
 
 // TestVerifyYieldsRealmMeasurementAsMeasured is the row's acceptance: a CCA
