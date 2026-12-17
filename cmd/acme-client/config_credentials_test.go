@@ -61,3 +61,24 @@ func TestCreateService_MalformedCredentialFilesRefused(t *testing.T) {
 		t.Fatalf("expected the error to name credential_files, got: %v", err)
 	}
 }
+
+// TestBuildServiceConfig_DecodesEachCredentialFile verifies the key_file and
+// secret_file settings each decode into their own storage field.
+func TestBuildServiceConfig_DecodesEachCredentialFile(t *testing.T) {
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	setDefaults()
+	viper.Set("storage.credential_files.key_file", "/run/secrets/acme-access-key")
+	viper.Set("storage.credential_files.secret_file", "/run/secrets/acme-secret-key")
+
+	cfg, err := buildServiceConfig()
+	if err != nil {
+		t.Fatalf("buildServiceConfig: %v", err)
+	}
+	if got := cfg.Storage.CredentialFiles.KeyFile; got != "/run/secrets/acme-access-key" {
+		t.Errorf("KeyFile = %q", got)
+	}
+	if got := cfg.Storage.CredentialFiles.SecretFile; got != "/run/secrets/acme-secret-key" {
+		t.Errorf("SecretFile = %q", got)
+	}
+}
