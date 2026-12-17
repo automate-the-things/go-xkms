@@ -350,6 +350,25 @@ func TestKeyRotationPolicy_AutoRotateAccepted(t *testing.T) {
 	require.ErrorAs(t, err, &unenforceable)
 }
 
+// A service with a key-policy store and no key-version store, as
+// NewEmbeddedService allows, refuses auto_rotate rather than storing a
+// schedule every tick of which would fail; a policy without it is still
+// stored (#3266).
+func TestKeyRotationPolicy_AutoRotateNeedsVersionStore(t *testing.T) {
+	svc, _ := policyKVService(t)
+	svc.SetKeyVersionStore(nil)
+	set := func(auto bool) error {
+		_, err := svc.SetKeyRotationPolicy(ctxFor(""), &transport.SetKeyRotationPolicyRequest{Backend: "software", KeyID: "aead",
+			Policy: &transport.RotationPolicy{Enabled: true, IntervalSeconds: 3600, AutoRotate: auto}})
+		return err
+	}
+	require.ErrorIs(t, set(true), ErrKeyVersionsNotConfigured)
+	got, err := svc.GetKeyRotationPolicy(ctxFor(""), keyRequest("aead"))
+	require.NoError(t, err)
+	assert.Nil(t, got.Policy, "nothing was stored")
+	require.NoError(t, set(false))
+}
+
 // A key type that cannot be rotated is refused when an automatic rotation
 // is asked of it, not at every tick.
 func TestCheckRotatable_RefusesWhatCannotBeRotated(t *testing.T) {

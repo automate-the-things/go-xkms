@@ -520,8 +520,11 @@ func (s *XKMSService) SetKeyRotationPolicy(ctx context.Context, req *transport.S
 		return nil, err
 	}
 	// A key the scheduler could never rotate is refused now, not at every
-	// tick.
+	// tick: a service without a version store records no rotation.
 	if req.Policy.AutoRotate {
+		if _, err := s.requireVersionStore(); err != nil {
+			return nil, err
+		}
 		if err := checkRotatable(k.representative()); err != nil {
 			return nil, err
 		}
