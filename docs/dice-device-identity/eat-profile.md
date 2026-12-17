@@ -225,11 +225,37 @@ what makes key -1 mean the tier.
 
 ### 4.4 Reporting
 
+The evidence's (`oemid`, `hwmodel`) is the device's own statement: the alias
+key signs whatever the firmware puts there, and the root type of §4.2 is too
+coarse to tell the tiers apart (tiers 2 to 5 all read `RootTypeHardware`). So
+neither the claim nor the root type establishes that the authenticated device
+is of the endorsed model, and the Verifier affirms a tier only when all of
+these hold:
+
+1. **An authorized endorsement.** The CoRIM carrying the tier verifies under
+   a signer the Verifier is configured to trust for endorsements of that
+   (`oemid`, `hwmodel`). A CoRIM from any other signer, or from a signer
+   trusted only for other models, is not an endorsement of this model.
+2. **A trusted device-to-model binding.** The device is bound to the model by
+   something other than its own claims, recorded when it was provisioned and
+   anchored the same way the chain is (§5, key identification):
+   - the device's provisioning record names the (`oemid`, `hwmodel`) the
+     device was provisioned as, or
+   - on the DeviceID certificate path, the DeviceID certificate's issuer is a
+     model-scoped issuer: a configured DICE root or intermediate the Verifier
+     trusts to issue DeviceID certificates only for that (`oemid`,
+     `hwmodel`).
+3. **The claims agree.** The evidence's (`oemid`, `hwmodel`) equals the
+   bound model, byte for byte, and the chain's root type agrees with the
+   endorsed tier (§4.2).
+
 go-xkms reports the outcome in EAR, in the trustworthiness vector's
-`hardware` claim (draft-ietf-rats-ar4si): affirming when the evidence names an
-(`oemid`, `hwmodel`) that an endorsement covers and the chain's root type
-agrees with the endorsed tier (§4.2); contraindicated when they disagree; no
-claim when no endorsement covers the model. The endorsed tier itself travels
+`hardware` claim (draft-ietf-rats-ar4si): affirming when all three hold;
+contraindicated when the device is bound to a model and its claims or root
+type disagree with it or with that model's endorsed tier; no claim when no
+authorized endorsement covers the model or no binding names the device's
+model. A device with no binding is never affirmed on the strength of the
+model it claims. The endorsed tier itself travels
 beside it in the EAR as the appraised tier. Whether a fleet accepts a given
 tier is the relying party's policy.
 
@@ -403,5 +429,7 @@ or 2.
   adds rows.
 - **Writer cap** — widening trusted-firmware's 255-byte length (§9) is
   trusted-firmware's, and an owner question there.
-- **Verifier** — the code that accepts this profile, reads the tier
-  endorsement and reports EAR `hardware` is the next slice.
+- **Verifier** — the code that reads the tier endorsement, checks the
+  endorser's authorization and the device-to-model binding (§4.4), and
+  reports EAR `hardware` is the next slice; the provisioning record gains its
+  (`oemid`, `hwmodel`) field there.
