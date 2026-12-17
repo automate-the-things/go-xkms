@@ -119,20 +119,11 @@ func diceConformanceFixture(t *testing.T) formattest.Fixture {
 	}
 }
 
-// Every format this package registers runs the conformance test.
-func TestFormats_RunConformance(t *testing.T) {
-	fixtures := map[format.Name]func(*testing.T) formattest.Fixture{
-		format.Name(FormatTPM):  tpmConformanceFixture,
-		format.Name(FormatDICE): diceConformanceFixture,
-	}
-	reg, err := format.NewRegistry(Formats()...)
-	require.NoError(t, err)
-	for _, entry := range reg.Entries() {
-		t.Run(string(entry.Name), func(t *testing.T) {
-			fixture, ok := fixtures[entry.Name]
-			require.True(t, ok, "format %q has no conformance fixture", entry.Name)
-			formattest.Run(t, entry, fixture(t))
-		})
-	}
-	formattest.RequireEvery(t, reg)
+// ConformanceFixtures are the conformance fixtures of the formats this
+// package registers, by format. The conformance gate
+// (conformance_compose_simulator_test.go) runs every entry the server
+// composes against its fixture, so a composed format without one fails.
+var ConformanceFixtures = map[format.Name]func(*testing.T) formattest.Fixture{
+	format.Name(FormatTPM):  tpmConformanceFixture,
+	format.Name(FormatDICE): diceConformanceFixture,
 }
