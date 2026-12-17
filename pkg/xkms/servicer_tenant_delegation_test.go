@@ -204,7 +204,6 @@ func TestDeleteTenant_Delegates(t *testing.T) {
 	assert.Equal(t, "acme", fake.deletedID)
 }
 
-
 // failingDeleteTenants is a tenant service whose deletion does not commit.
 type failingDeleteTenants struct {
 	*fakeTenantServicer
