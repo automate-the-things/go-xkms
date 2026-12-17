@@ -26,20 +26,16 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
 
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/results"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/tpm2"
 )
-
-// OIDVTPMEKPolicy is the virtual TPM certificate policy: an EK certificate
-// that carries it certifies the endorsement key of a vTPM, a software TPM a
-// host runs for one VM, not the EK of a discrete or firmware TPM. A relying
-// party that accepts only hardware TPMs refuses a certificate carrying it.
-var OIDVTPMEKPolicy = mustParseOID("1.3.6.1.4.1.29377.101.30")
 
 // vTPM EK issuance errors.
 var (
@@ -68,6 +64,12 @@ var (
 	// ErrVTPMHostResultNotAffirming is returned when the host's result is
 	// not an affirming boot-layer result.
 	ErrVTPMHostResultNotAffirming = errors.New("ca: vTPM host attestation result is not affirming")
+
+	// ErrVTPMEKVirtualPolicyMissing is returned when a vTPM EK certificate
+	// would lack the virtual TPM policy (evidence.OIDVirtualTPMPolicy): such
+	// a certificate could pass for a platform TPM's, so it is never signed
+	// or returned.
+	ErrVTPMEKVirtualPolicyMissing = errors.New("ca: vTPM EK certificate lacks the virtual TPM policy")
 )
 
 // DefaultVTPMHostResultMaxAge is how long after its appraisal a host result
@@ -246,9 +248,9 @@ func (v *VTPMEKIssuer) Complete(ctx context.Context, challengeID string, activat
 
 	// The host result is judged again at issuance: a host whose result went
 	// stale or was withdrawn while the challenge was out gets nothing.
-	hostDigest, err := vtpmHostEKDigest(p.vtpmEK.HostEKPublic)
+	hostDigest, err := evidence.HostEKDigest(p.vtpmEK.HostEKPublic)
 	if err != nil {
-		return nil, err
+		return nil, &errs.Joined{Lead: ErrVTPMEKInvalidRequest, Detail: "host EK", Cause: err}
 	}
 	if err := v.checkHostResult(ctx, tenantID, hostDigest, now); err != nil {
 		return nil, err
@@ -281,6 +283,15 @@ func (v *VTPMEKIssuer) checkHostResult(ctx context.Context, tenantID string, hos
 
 // issue signs the vTPM EK certificate per TCG EK Credential Profile §3.2.
 func (v *VTPMEKIssuer) issue(ctx context.Context, req *VTPMEKRequest, hostDigest [sha256.Size]byte, now time.Time) (*x509.Certificate, error) {
+	spec, err := v.spec(ctx, req, hostDigest, now)
+	if err != nil {
+		return nil, err
+	}
+	return v.sign(ctx, spec)
+}
+
+// spec describes the vTPM EK certificate per TCG EK Credential Profile §3.2.
+func (v *VTPMEKIssuer) spec(ctx context.Context, req *VTPMEKRequest, hostDigest [sha256.Size]byte, now time.Time) (*CertificateSpec, error) {
 	// §3.2 Key Usage: keyEncipherment for an RSA EK, keyAgreement for an
 	// ECC EK. Extended Key Usage: tcg-kp-EKCertificate alone.
 	keyUsage := x509.KeyUsageKeyEncipherment
@@ -291,7 +302,7 @@ func (v *VTPMEKIssuer) issue(ctx context.Context, req *VTPMEKRequest, hostDigest
 		name:                  ProfileNameTCGEndorsementKey,
 		keyUsage:              keyUsage,
 		basicConstraintsValid: true,
-		policies:              []x509.OID{OIDVTPMEKPolicy},
+		policies:              []x509.OID{evidence.OIDVirtualTPMPolicy},
 		unknownExtKeyUsage:    tcgEKCertificateExtKeyUsage(),
 		defaultValidity:       tcgValidityDays,
 	}
@@ -306,7 +317,7 @@ func (v *VTPMEKIssuer) issue(ctx context.Context, req *VTPMEKRequest, hostDigest
 		return nil, &errs.Detail{Err: ErrSerialGenerationFailed, Detail: fmt.Sprintf("%v", err)}
 	}
 
-	subject := pkix.Name{CommonName: VTPMEKSubject(req.VMID, hostDigest)}
+	subject := pkix.Name{CommonName: evidence.VirtualTPMSubject(req.VMID, hostDigest)}
 	subject, _, err = StampTenant(req.TenantID, subject, nil)
 	if err != nil {
 		return nil, err
@@ -317,7 +328,7 @@ func (v *VTPMEKIssuer) issue(ctx context.Context, req *VTPMEKRequest, hostDigest
 		Signer:     v.cfg.Signer,
 		IssuerCert: v.cfg.Certificate,
 	}
-	cert, err := v.ca.issueTCGCertificate(ctx, v.cfg.Signer, v.cfg.Certificate, &CertificateSpec{
+	return &CertificateSpec{
 		Serial:             serial,
 		Subject:            subject,
 		NotBefore:          now.Add(-1 * time.Minute),
@@ -332,34 +343,32 @@ func (v *VTPMEKIssuer) issue(ctx context.Context, req *VTPMEKRequest, hostDigest
 			{Type: OIDTCGAttributeTPMModel, Value: req.TPMModel},
 			{Type: OIDTCGAttributeTPMVersion, Value: req.TPMVersion},
 		}}},
-	})
+	}, nil
+}
+
+// sign signs spec with the endorsement intermediate and stores the result.
+// It refuses, before the signer is used, a template without the virtual TPM
+// policy, and checks the signed certificate for it again before storing or
+// returning it.
+func (v *VTPMEKIssuer) sign(ctx context.Context, spec *CertificateSpec) (*x509.Certificate, error) {
+	template, err := (&Issuer{Signer: v.cfg.Signer, Certificate: v.cfg.Certificate}).Template(spec)
 	if err != nil {
 		return nil, err
+	}
+	if !slices.ContainsFunc(template.Policies, evidence.OIDVirtualTPMPolicy.Equal) {
+		return nil, &errs.Detail{Err: ErrVTPMEKVirtualPolicyMissing, Detail: "template " + template.Subject.CommonName}
+	}
+	cert, err := v.ca.issueTCGCertificate(ctx, v.cfg.Signer, v.cfg.Certificate, spec)
+	if err != nil {
+		return nil, err
+	}
+	if !evidence.HasVirtualTPMPolicy(cert) {
+		return nil, &errs.Detail{Err: ErrVTPMEKVirtualPolicyMissing, Detail: "certificate " + cert.Subject.CommonName}
 	}
 	if err := v.ca.certStore.StoreCertificate(cert); err != nil {
 		return nil, &errs.Detail{Err: ErrStorageError, Detail: fmt.Sprintf("store vTPM EK certificate %s: %v", cert.Subject.CommonName, err)}
 	}
 	return cert, nil
-}
-
-// VTPMEKSubject is the common name of a vTPM EK certificate:
-// vm:<id>@host:<hex SHA-256 of the host EK's SubjectPublicKeyInfo>.
-func VTPMEKSubject(vmID string, hostEKDigest [sha256.Size]byte) string {
-	return "vm:" + vmID + "@host:" + hex.EncodeToString(hostEKDigest[:])
-}
-
-// vtpmHostEKDigest is the SHA-256 of the host EK's SubjectPublicKeyInfo.
-func vtpmHostEKDigest(pub crypto.PublicKey) ([sha256.Size]byte, error) {
-	switch pub.(type) {
-	case *rsa.PublicKey, *ecdsa.PublicKey:
-	default:
-		return [sha256.Size]byte{}, &errs.Detail{Err: ErrVTPMEKInvalidRequest, Detail: "host EK must be an RSA or ECC key"}
-	}
-	spki, err := x509.MarshalPKIXPublicKey(pub)
-	if err != nil {
-		return [sha256.Size]byte{}, &errs.Joined{Lead: ErrVTPMEKInvalidRequest, Detail: "host EK", Cause: err}
-	}
-	return sha256.Sum256(spki), nil
 }
 
 // validateVTPMEKRequest refuses an incomplete request and returns the host
@@ -387,7 +396,16 @@ func validateVTPMEKRequest(req *VTPMEKRequest) ([sha256.Size]byte, error) {
 	if req.TPMModel == "" || req.TPMVersion == "" || req.TPMSpecRevision <= 0 || req.TPMSpecLevel < 0 {
 		return zero, &errs.Detail{Err: ErrVTPMEKInvalidRequest, Detail: "TPM model, version and specification"}
 	}
-	return vtpmHostEKDigest(req.HostEKPublic)
+	switch req.HostEKPublic.(type) {
+	case *rsa.PublicKey, *ecdsa.PublicKey:
+	default:
+		return zero, &errs.Detail{Err: ErrVTPMEKInvalidRequest, Detail: "host EK must be an RSA or ECC key"}
+	}
+	digest, err := evidence.HostEKDigest(req.HostEKPublic)
+	if err != nil {
+		return zero, &errs.Joined{Lead: ErrVTPMEKInvalidRequest, Detail: "host EK", Cause: err}
+	}
+	return digest, nil
 }
 
 // vtpmSubjectDirectoryAttributes encodes the subjectDirectoryAttributes
