@@ -289,6 +289,11 @@ const AttestationAppraisalCheckLaunchLog = appraisal.AppraisalCheckLaunchLog
 // AttestationAppraisalCheckIMALog names the IMA list appraisal check.
 const AttestationAppraisalCheckIMALog = appraisal.AppraisalCheckIMALog
 
+// ErrAttestationIMALogIgnored is returned to a client that sent an IMA list
+// when the server's response carries no ima-log check: the server did not
+// appraise the list, so its verdict is not accepted.
+var ErrAttestationIMALogIgnored = appraisal.ErrIMALogIgnored
+
 // AttestationIMAMeasurements is what the appraisal learned from the
 // kernel's IMA list: its class, the boot_aggregate status and the files
 // it judged.
