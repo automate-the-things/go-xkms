@@ -1035,6 +1035,13 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 	// verdicts in the result.
 	if reason := invalidPCRSet(req.PCRs); reason != "" {
 		result.Checks = append(result.Checks, AppraisalCheck{Name: AppraisalCheckQuote, Outcome: AppraisalForged, Reason: reason})
+		// A submitted launch log is reported as not evaluated, so every
+		// result of a quote sent with one carries its launch-log check.
+		if host != nil && host.LaunchLog != nil {
+			result.Checks = append(result.Checks, AppraisalCheck{
+				Name: AppraisalCheckLaunchLog, Outcome: AppraisalAbsent, Reason: "not evaluated: the quoted PCR set is invalid",
+			})
+		}
 		finishVerdict(result)
 		return result, nil, nil, nil, nil
 	}

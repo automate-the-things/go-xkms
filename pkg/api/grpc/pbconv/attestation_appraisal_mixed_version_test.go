@@ -65,4 +65,15 @@ func TestAttestationAppraisalClient_RefusesAResultThatIgnoredTheLaunchLog(t *tes
 	result, err = current.AppraiseAttestationQuote(ctx, withLog)
 	require.NoError(t, err)
 	assert.False(t, result.Verified)
+
+	// A current server's forged-quote verdict that ended before any
+	// launch-log check keeps its classification and its identifier.
+	forged := AttestationAppraisalClient{Client: answeringClient{resp: &pb.AttestationResult{
+		Id: "r1", FormatVersion: 1, CryptographicFailure: true,
+		Checks: []*pb.AttestationAppraisalCheck{{Name: appraisal.AppraisalCheckQuote, Outcome: string(appraisal.AppraisalForged)}},
+	}}}
+	result, err = forged.AppraiseAttestationQuote(ctx, withLog)
+	require.NoError(t, err)
+	assert.True(t, result.CryptographicFailure)
+	assert.Equal(t, "r1", result.ID)
 }
