@@ -92,7 +92,6 @@ func TestWrapKey_ValidationErrors(t *testing.T) {
 	})
 }
 
-
 // TestWrapKey_RefusesOutOfRangeWrappingKey proves WrapKey measures the
 // wrapping public key's modulus before wrapping the ephemeral key: a modulus
 // below or above the project's RSA bounds, or none at all, is refused with

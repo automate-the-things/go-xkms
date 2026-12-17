@@ -65,7 +65,6 @@ func TestWrapRSA_RefusesWrappingKeyBelowMinimum(t *testing.T) {
 	}
 }
 
-
 // publicKeyOfBits returns an RSA public value whose modulus is exactly bits
 // long. It is not a usable key; it stands in for one where only the size of
 // the modulus is checked.

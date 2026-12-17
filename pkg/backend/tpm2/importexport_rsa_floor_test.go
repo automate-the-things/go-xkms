@@ -108,7 +108,6 @@ func TestImportDuplicate_AcceptsRSAAtMinimum(t *testing.T) {
 	}
 }
 
-
 // TestImportDuplicate_MeasuresTheModulus proves the size check reads the
 // modulus the blob carries, not only the size it declares: a blob declaring
 // 2048 bits whose modulus is empty, all zero or 1024 bits long is refused with

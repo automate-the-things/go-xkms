@@ -1584,7 +1584,6 @@ func TestExportKey_WithoutAWrappingKey(t *testing.T) {
 	assert.Contains(t, err.Error(), "wrapping key not found in HSM")
 }
 
-
 // TestExportKey_RefusesAnOutOfRangeWrappingKey proves ExportKey measures the
 // token's wrapping key before C_WrapKey: a wrapping public key on the token
 // whose modulus is below the project's RSA floor is refused with the typed

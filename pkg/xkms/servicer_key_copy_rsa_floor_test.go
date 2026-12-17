@@ -70,7 +70,7 @@ func copyRSASource(t *testing.T, key crypto.PrivateKey, listedBits int) (*XKMSSe
 
 	require.NoError(t, Initialize(&ServiceConfig{
 		Backends: map[string]Backend{
-			"pkcs11":     srcStore,
+			"pkcs11":   srcStore,
 			"software": dstStore,
 		},
 		DefaultBackend: "software",
@@ -179,9 +179,9 @@ func TestCopyKeyRefusesRSASourceWithoutUsableRSAPublicKey(t *testing.T) {
 	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	cases := map[string]crypto.PublicKey{
-		"nil public key":         nil,
-		"non-RSA public key":     &ecKey.PublicKey,
-		"typed nil RSA key":      (*rsa.PublicKey)(nil),
+		"nil public key":          nil,
+		"non-RSA public key":      &ecKey.PublicKey,
+		"typed nil RSA key":       (*rsa.PublicKey)(nil),
 		"RSA key without modulus": &rsa.PublicKey{E: 65537},
 	}
 	negotiated := errors.New("destination import parameters were requested")
@@ -225,7 +225,6 @@ func TestCopyKeyByKIDCarriesMeasuredSize(t *testing.T) {
 	require.NotNil(t, dstAttrs.RSAAttributes)
 	assert.Equal(t, types.RSAKeySize2048, dstAttrs.RSAAttributes.KeySize)
 }
-
 
 // TestWrapKeyByIDRefusesOutOfRangeRSAWrappingKey proves the WrapKeyByID
 // RSA-OAEP path (which the PKCS#11 module's C_WrapKey reaches) measures the
