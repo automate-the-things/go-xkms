@@ -555,7 +555,32 @@ func buildManifest(signed *corim.SignedCorim) (*Manifest, error) {
 			m.ReferenceValues = append(m.ReferenceValues, convertReferenceValue(rv))
 		}
 	}
+	if err := checkRegisterKeys(m); err != nil {
+		return nil, err
+	}
 	return m, nil
+}
+
+// checkRegisterKeys refuses, at admission, a manifest whose text-string
+// measurement key (the named-register form) is not one of Registers, or that
+// states a named register in a component reference value, where no register
+// is read: either would otherwise survive VerifySigned and storage and be
+// skipped by the readers.
+func checkRegisterKeys(m *Manifest) error {
+	for _, rv := range m.ReferenceValues {
+		for _, meas := range rv.Measurements {
+			if meas.Key.Kind != KeyKindCCAPlatformConfigID {
+				continue
+			}
+			if err := checkRegisterName(meas.Key.String); err != nil {
+				return err
+			}
+			if rv.Environment.Index != nil {
+				return &errs.Detail{Err: ErrRegisterName, Detail: strconv.Quote(meas.Key.String) + " in a component reference value"}
+			}
+		}
+	}
+	return nil
 }
 
 // decodeCoMID decodes the body of an embedded CoMID tag. The body must be one

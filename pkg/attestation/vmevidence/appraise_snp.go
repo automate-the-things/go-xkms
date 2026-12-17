@@ -380,7 +380,13 @@ func (v *Verifier) snpMeasurements(ctx context.Context, coll SNPCollateral, name
 		}
 	}
 	if manifest == nil {
-		return nil, fmt.Errorf("%w: reference values %q: %w", ErrReferenceSigner, name, errors.Join(failures...))
+		joined := errors.Join(failures...)
+		if errors.Is(joined, refvalue.ErrRegisterName) {
+			// A signed document naming an unknown register is refused at
+			// admission: the reference, not its signer, is wrong.
+			return nil, fmt.Errorf("%w: reference values %q: %w", ErrReference, name, joined)
+		}
+		return nil, fmt.Errorf("%w: reference values %q: %w", ErrReferenceSigner, name, joined)
 	}
 	snp := &refvalue.Manifest{}
 	for _, rv := range manifest.ReferenceValues {
