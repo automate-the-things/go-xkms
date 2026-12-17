@@ -83,13 +83,14 @@ var (
 	// not the vTPM EK certificate's.
 	ErrVTPMAKNotOfEK = errors.New("vtpm appraisal: vTPM attestation key certificate is not the vTPM EK's")
 
-	// ErrBindingHash: the binding digest hash is not SHA-256, SHA-384 or
-	// SHA-512.
+	// ErrBindingHash: the evidence parameters name a binding hash the
+	// binding digest (keyrelease.VTPMBindingDigest) does not compute.
 	ErrBindingHash = errors.New("vtpm appraisal: binding hash refused")
 	// ErrBindingQuoteMissing: the VM evidence carries no binding quote.
 	ErrBindingQuoteMissing = errors.New("vtpm appraisal: no binding quote")
 	// ErrBindingQuoteRefused: the binding quote does not verify under the
-	// key of the host AK certificate over the binding digest.
+	// key of the host AK certificate with the binding digest's qualifying
+	// data (keyrelease.VTPMQuoteQualifyingData) in its bank.
 	ErrBindingQuoteRefused = errors.New("vtpm appraisal: binding quote refused")
 	// ErrHostRestarted: the binding quote's reset or restart counter is
 	// not the stored host result's: the host TPM was reset or restarted
