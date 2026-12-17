@@ -31,6 +31,9 @@ const imaTemplateDigestSize = 20
 // IMAEntry is one entry of a test IMA measurement list, template ima-ng
 // with a SHA-256 file digest, extended into register 10.
 type IMAEntry struct {
+	// PCR is the register the entry names; 0 means register 10. Only
+	// register 10's entries extend the returned register value.
+	PCR    uint32
 	Path   string
 	Digest []byte
 	// Violation writes the entry the kernel writes for a file it could not
@@ -90,9 +93,15 @@ func IMAList(entries ...IMAEntry) (list, pcr10 []byte) {
 			copy(template, sum[:])
 			extend = sum[:]
 		}
-		pcr10 = ExtendSHA256(pcr10, extend)
+		pcr := e.PCR
+		if pcr == 0 {
+			pcr = 10
+		}
+		if pcr == 10 {
+			pcr10 = ExtendSHA256(pcr10, extend)
+		}
 
-		list = binary.LittleEndian.AppendUint32(list, 10)
+		list = binary.LittleEndian.AppendUint32(list, pcr)
 		list = append(list, template...)
 		list = append(list, imaField([]byte("ima-ng"))...)
 		list = append(list, imaField(data)...)
