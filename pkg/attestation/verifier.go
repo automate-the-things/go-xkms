@@ -26,6 +26,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/android"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/dice"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
@@ -137,12 +138,13 @@ func (v *Verifier) Verify(stmt *AttestationStatement, opts *VerifyOptions) (*Res
 		// A version-2 alias claims set (eat_profile 265, submods 266) is
 		// read, like the root type, only from an anchored chain.
 		if paths != nil {
-			claimsV2, err := verifyDICEClaimsV2(stmt.CertificateChain)
+			claimsV2, claimsTFW, err := verifyDICEClaimsV2(stmt.CertificateChain, opts.DICELayerReferences)
 			if err != nil {
 				result.Error = err
 				return result, &errs.Wrapped{Msg: "attestation: dice claims set", Err: err}
 			}
 			result.DICEClaimsV2 = claimsV2
+			result.DICEClaimsTrustedFirmware = claimsTFW
 		}
 	}
 
@@ -597,24 +599,21 @@ func bytesEqual(a, b []byte) bool {
 }
 
 // verifyDICEClaimsV2 reads the leaf's tcg-dice-UCCS-evidence claims set and,
-// when it is a version-2 set (eat_profile 265 or submods 266), checks it with
-// dice.VerifyClaimsSetV2. A leaf with no claims set, or with a version-1 set,
-// yields nil. The caller has verified the chain to a trust anchor.
-func verifyDICEClaimsV2(chain []*x509.Certificate) (*dice.ClaimsSetV2, error) {
+// when it carries eat_profile 265 or submods 266, checks it by the rules its
+// profile chooses with dice.VerifyLeafProfileClaims: a version-2 set with
+// dice.VerifyClaimsSetV2, a trusted-firmware set with its own rules and
+// dice.AppraiseLayers against references. A leaf with no claims set, or with
+// a version-1 set, yields nil. The caller has verified the chain to a trust
+// anchor.
+func verifyDICEClaimsV2(chain []*x509.Certificate, references []refvalue.SoftwareTag) (*dice.ClaimsSetV2, *dice.ClaimsSetTrustedFirmware, error) {
 	if len(chain) == 0 || chain[0] == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
-	claims, err := dice.UccsFromCertificate(chain[0])
+	claimsV2, claimsTFW, err := dice.VerifyLeafProfileClaims(chain[0], nil, references)
 	if errors.Is(err, dice.ErrUccsEvidenceNotFound) {
-		return nil, nil
+		return nil, nil, nil
 	}
-	if err != nil {
-		return nil, err
-	}
-	if !dice.IsClaimsSetV2(claims) {
-		return nil, nil
-	}
-	return dice.VerifyClaimsSetV2(claims, nil)
+	return claimsV2, claimsTFW, err
 }
 
 // Hash returns a SHA-256 hash of the attested public key.

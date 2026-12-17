@@ -359,4 +359,35 @@ var (
 	// ErrDICEMeasurementsShape reports a measurements claim (273) that is not
 	// the application evidence shape DICEApplicationEvidence reads.
 	ErrDICEMeasurementsShape = dice.ErrMeasurementsShape
+
+	// ErrDICEEATProfileClaims reports a trusted-firmware claims set that
+	// lacks a claim the profile requires or carries one it does not list.
+	ErrDICEEATProfileClaims = dice.ErrEATProfileClaims
+
+	// ErrDICEMalformedOemid reports an oemid claim (258) that is neither an
+	// IANA Private Enterprise Number nor a random 16-byte OEM ID.
+	ErrDICEMalformedOemid = dice.ErrMalformedOemid
+
+	// ErrDICEMalformedHwmodel reports a hwmodel claim (259) that is not a
+	// 3-byte byte string.
+	ErrDICEMalformedHwmodel = dice.ErrMalformedHwmodel
+
+	// ErrDICEDuplicateLayer reports evidence that names one layer twice.
+	ErrDICEDuplicateLayer = dice.ErrDuplicateLayer
+
+	// ErrDICELayerReferenceNotFound reports that no reference CoSWID has the
+	// evidence's tag-id, including when no reference was given.
+	ErrDICELayerReferenceNotFound = dice.ErrLayerReferenceNotFound
+
+	// ErrDICELayerSetMismatch reports evidence whose layers are not exactly
+	// the reference's.
+	ErrDICELayerSetMismatch = dice.ErrLayerSetMismatch
+
+	// ErrDICELayerMismatch reports a layer whose digest, or evidence whose
+	// tag-version, differs from the reference.
+	ErrDICELayerMismatch = dice.ErrLayerMismatch
+
+	// ErrDICEMalformedLayerReference reports a reference CoSWID that cannot
+	// be appraised against.
+	ErrDICEMalformedLayerReference = dice.ErrMalformedLayerReference
 )
