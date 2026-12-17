@@ -346,7 +346,6 @@ func (s *Server) initEmbeddedQRDBNode() error {
 	return nil
 }
 
-
 // tlogHeadSignerOptions passes the node a head signer over the CA key, so the
 // heads of the transparency log go-xkms keeps on go-qrdb's verifiable-log
 // type are signed by the CA. The node is built before the CA: the provider
