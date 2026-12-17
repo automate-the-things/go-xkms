@@ -19,8 +19,10 @@ import (
 	"crypto/fips140"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"os"
 	"os/exec"
+	"strings"
 	"testing"
 
 	"github.com/go-jose/go-jose/v4"
@@ -125,4 +127,79 @@ func TestECDHESPartyInfoRefusesMalformed(t *testing.T) {
 		require.Error(t, err, "%v", header)
 		require.Empty(t, compact, "%v", header)
 	}
+}
+
+// rewriteHeader returns compact with its protected header replaced by the
+// JSON object edit makes of it; the other four segments are unchanged.
+func rewriteHeader(t *testing.T, compact string, edit func(map[string]json.RawMessage)) string {
+	t.Helper()
+	parts := strings.Split(compact, ".")
+	require.Len(t, parts, 5)
+	raw, err := base64.RawURLEncoding.DecodeString(parts[0])
+	require.NoError(t, err)
+	var h map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(raw, &h))
+	edit(h)
+	raw, err = json.Marshal(h)
+	require.NoError(t, err)
+	parts[0] = base64.RawURLEncoding.EncodeToString(raw)
+	return strings.Join(parts, ".")
+}
+
+func renameMember(h map[string]json.RawMessage, from, to string) {
+	h[to] = h[from]
+	delete(h, from)
+}
+
+// headerCaseSensitive checks that protected header member names match
+// exactly (RFC 7515 §4, RFC 7516 §4).
+func headerCaseSensitive(t *testing.T) {
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	plaintext := []byte("case payload")
+	e, err := NewEncrypter("ECDH-ES", "A256GCM", &priv.PublicKey)
+	require.NoError(t, err)
+	compact, err := e.Encrypt(plaintext)
+	require.NoError(t, err)
+
+	// A header without the lowercase alg or enc member is not this path's.
+	for _, variant := range []func(map[string]json.RawMessage){
+		func(h map[string]json.RawMessage) { renameMember(h, "alg", "ALG") },
+		func(h map[string]json.RawMessage) { renameMember(h, "enc", "Enc") },
+	} {
+		variantCompact := rewriteHeader(t, compact, variant)
+		_, _, ok := parseECDHESGCM(variantCompact)
+		require.False(t, ok)
+		got, err := NewDecrypter().Decrypt(variantCompact, priv)
+		require.Error(t, err)
+		require.Nil(t, got)
+	}
+	missingEpk := rewriteHeader(t, compact, func(h map[string]json.RawMessage) { renameMember(h, "epk", "EPK") })
+	got, err := NewDecrypter().Decrypt(missingEpk, priv)
+	require.Error(t, err)
+	require.Nil(t, got)
+
+	// Case-variant extensions are not apu or apv: they take no part in the
+	// key derivation on either side.
+	for _, ext := range []map[string]interface{}{
+		{"APU": b64url("Mallory")},
+		{"Apv": b64url("Mallory")},
+		{"kid": "k-1", "APU": b64url("Mallory"), "aPv": b64url("Mallory")},
+	} {
+		for _, alg := range []jose.KeyAlgorithm{jose.ECDH_ES, jose.ECDH_ES_A128KW} {
+			compact, err := encryptECDHES(&priv.PublicKey, alg, jose.A256GCM, ext, plaintext)
+			require.NoError(t, err)
+			got, err := NewDecrypter().Decrypt(compact, priv)
+			require.NoError(t, err, "%s %v", alg, ext)
+			require.Equal(t, plaintext, got)
+		}
+	}
+}
+
+func TestECDHESHeaderNamesCaseSensitive(t *testing.T) {
+	headerCaseSensitive(t)
+}
+
+func TestECDHESHeaderNamesCaseSensitiveFIPS140Only(t *testing.T) {
+	runFIPS140Only(t, headerCaseSensitive)
 }
