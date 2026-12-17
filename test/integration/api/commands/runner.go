@@ -649,7 +649,6 @@ func pendingCapture(cmd CommandDefinition, captured map[string]string) (string, 
 	return "", false
 }
 
-
 // runPrepare runs cmd's Prepare step, if any, and stores the values it
 // returns in captured. It reports false with the failure on an error or on
 // an empty value; a cell never runs on a value its setup did not produce.
