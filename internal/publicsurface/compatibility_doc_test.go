@@ -16,6 +16,9 @@ package publicsurface
 import (
 	"bufio"
 	"bytes"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"sort"
 	"strings"
@@ -123,6 +126,53 @@ func TestCompatibilityDoc_GoAPIGuard(t *testing.T) {
 		"a **removed** exported name (`-` lines) passes the gate",
 		"`exportsurface` records names only",
 		"**Gap:** there is no Go API breaking-change guard yet")
+}
+
+// constInSource returns the literal value of the package-level constant name
+// declared in the Go file at path.
+func constInSource(t *testing.T, path, name string) string {
+	t.Helper()
+	f, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatalf("parse %s: %v", path, err)
+	}
+	for _, decl := range f.Decls {
+		gd, ok := decl.(*ast.GenDecl)
+		if !ok || gd.Tok != token.CONST {
+			continue
+		}
+		for _, spec := range gd.Specs {
+			vs := spec.(*ast.ValueSpec)
+			for i, n := range vs.Names {
+				if n.Name != name || i >= len(vs.Values) {
+					continue
+				}
+				if lit, ok := vs.Values[i].(*ast.BasicLit); ok {
+					return strings.Trim(lit.Value, `"`)
+				}
+			}
+		}
+	}
+	t.Fatalf("%s declares no literal constant %s", path, name)
+	return ""
+}
+
+// TestCompatibilityDoc_VersionedEnvelopes holds the stored-format entries of
+// the versioned envelopes to the constants that version them: the enclave
+// provider's XKEP envelope and the seal strategies' SealedRootKey.
+func TestCompatibilityDoc_VersionedEnvelopes(t *testing.T) {
+	doc := readCompatibilityDoc(t)
+	magic := constInSource(t, "../../pkg/enclaveprovider/envelope.go", "envelopeMagic")
+	xkep := constInSource(t, "../../pkg/enclaveprovider/envelope.go", "envelopeVersion")
+	root := constInSource(t, "../../pkg/seal/strategy.go", "sealedRootKeyVersion")
+	requireDocSays(t, doc,
+		"Enclave provider envelope `"+magic+"`",
+		"| version `"+xkep+"` (`envelopeVersion`) |",
+		"`enclaveprovider.KeyProtector.Protect` and `ProvisionRoot`",
+		"`pkg/enclaveprovider/testdata/envelope-golden/protected-key.hex` and `sealed-root.hex`",
+		"Sealed root key: `seal.SealedRootKey`",
+		"| version `"+root+"` (`sealedRootKeyVersion`)",
+		"`pkg/seal/testdata/stored-format/sealed-root-key-{tpm2,pkcs11,awskms}-v1.json`")
 }
 
 // TestCompatibilityDoc_ACMEAdminAPIVersion holds the ACME admin entry to the
