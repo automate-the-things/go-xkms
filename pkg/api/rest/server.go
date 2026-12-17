@@ -64,6 +64,7 @@ type Server struct {
 	platformHandlers       *SealStoreHandlers
 	tpmPolicyHandlers      *TPMPolicyHandlers
 	trustRootHandlers      *TrustRootHandlers
+	cryptoPolicyHandlers   *CryptoPolicyHandlers
 	oidcCredentialHandlers *OIDCCredentialHandlers
 	signingKeyHandlers     *SigningKeyHandlers
 	// attestationAppraisalHandlers serves the attestation Verifier.
@@ -470,6 +471,7 @@ func NewServer(cfg *Config) (*Server, error) {
 		server.platformHandlers = NewSealStoreHandlers(cfg.XKMSService)
 		server.tpmPolicyHandlers = NewTPMPolicyHandlers(cfg.XKMSService)
 		server.trustRootHandlers = NewTrustRootHandlers(cfg.XKMSService)
+		server.cryptoPolicyHandlers = NewCryptoPolicyHandlers(cfg.XKMSService)
 		server.oidcCredentialHandlers = NewOIDCCredentialHandlers(cfg.XKMSService)
 		server.signingKeyHandlers = NewSigningKeyHandlers(cfg.XKMSService)
 		server.attestationAppraisalHandlers = NewAttestationAppraisalHandlers(cfg.XKMSService)

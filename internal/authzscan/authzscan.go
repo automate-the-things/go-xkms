@@ -216,6 +216,7 @@ func Constants() map[string]string {
 		"ResourceOIDCCredentials":  auth.ResourceOIDCCredentials,
 		"ResourceBackup":           auth.ResourceBackup,
 		"ResourceTrustRoots":       auth.ResourceTrustRoots,
+		"ResourceCryptoPolicy":     auth.ResourceCryptoPolicy,
 		"ResourceDevice":           auth.ResourceDevice,
 
 		"ResourceAttestationEndorsements":    auth.ResourceAttestationEndorsements,
