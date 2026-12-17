@@ -295,26 +295,24 @@ func (ca *CA) resumeOfflineHierarchy(ctx context.Context) ([]string, error) {
 		var signer crypto.Signer
 		switch {
 		case parent == rootCN:
-			attrs, err := ca.getCAKeyAttributes(ctx, identity)
-			if err != nil {
-				return nil, &errs.Wrapped{Msg: fmt.Sprintf("failed to get %q key attributes", cn), Err: err}
-			}
-			key, err := ca.getOrGenerateCAKey(ctx, attrs)
-			if err != nil {
-				return nil, &errs.Wrapped{Msg: fmt.Sprintf("failed to get or generate the key of %q", cn), Err: err}
-			}
-			var ok bool
-			if signer, ok = key.(crypto.Signer); !ok {
-				return nil, &errs.Message{Msg: fmt.Sprintf("key of %q does not implement crypto.Signer", cn)}
-			}
+			// The certificate first: a child the root has certified keeps
+			// the key it was certified for, and is never given a new one.
+			var err error
 			cert, err = ca.certStore.GetCertificate(cn)
 			switch {
 			case err == nil:
+				if signer, err = ca.getSignerFor(ctx, identity); err != nil {
+					return nil, incompleteCAError(fmt.Sprintf("intermediate %q key is missing while its certificate is stored", cn),
+						&errs.Detail{Err: ErrKeyStoreRequired, Detail: fmt.Sprintf("intermediate %q key not found: %v", cn, err)})
+				}
 				if err := checkIssuedCA(identity, ca.rootCert, cert, signer.Public()); err != nil {
 					return nil, err
 				}
 			case qrdbsdk.IsDAONotFound(err):
 				cert = nil
+				if _, err := ca.offlineChildKey(ctx, identity); err != nil {
+					return nil, err
+				}
 				pending = append(pending, cn)
 				blocked[cn] = true
 			default:
@@ -388,6 +386,25 @@ func (ca *CA) identityByCN(cn string) *Identity {
 		}
 	}
 	return nil
+}
+
+// offlineChildKey returns the signer of a child of the offline root that
+// waits for its certificate, generating its key on the first start.
+func (ca *CA) offlineChildKey(ctx context.Context, identity *Identity) (crypto.Signer, error) {
+	cn := identity.Subject.CommonName
+	attrs, err := ca.getCAKeyAttributes(ctx, identity)
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: fmt.Sprintf("failed to get %q key attributes", cn), Err: err}
+	}
+	key, err := ca.getOrGenerateCAKey(ctx, attrs)
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: fmt.Sprintf("failed to get or generate the key of %q", cn), Err: err}
+	}
+	signer, ok := key.(crypto.Signer)
+	if !ok {
+		return nil, &errs.Message{Msg: fmt.Sprintf("key of %q does not implement crypto.Signer", cn)}
+	}
+	return signer, nil
 }
 
 // pathLengthLimit is the longest path length a child of the offline root
