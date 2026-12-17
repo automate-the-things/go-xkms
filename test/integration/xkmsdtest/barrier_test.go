@@ -115,6 +115,23 @@ func TestOpenBarrier_UnsealsASealedWindow(t *testing.T) {
 	require.EqualValues(t, 1, node.unseals.Load())
 }
 
+// TestBarrierState_ReadsXkmsdSealedWindowStatus decodes the status body
+// xkmsd's sealed window serves, which reports "initialized" and no
+// "initialized_at": an initialized node unseals, an uninitialized one does not.
+func TestBarrierState_ReadsXkmsdSealedWindowStatus(t *testing.T) {
+	for body, want := range map[string]bool{
+		`{"cluster_seal":{"active":false,"sealed":false,"epoch":0},"hardware_backed":false,"initialized":true,"sealed":true,"strategy":""}`:  true,
+		`{"cluster_seal":{"active":false,"sealed":false,"epoch":0},"hardware_backed":false,"initialized":false,"sealed":true,"strategy":""}`: false,
+		`{"sealed":true,"initialized_at":"2026-10-25T00:00:00Z"}`:                                                                            true,
+		`{"sealed":true}`: false,
+	} {
+		var state BarrierState
+		require.NoError(t, json.Unmarshal([]byte(body), &state))
+		require.True(t, state.Sealed, body)
+		require.Equal(t, want, state.Initialized(), body)
+	}
+}
+
 func TestOpenBarrier_UninitializedBarrierIsNeverUnsealed(t *testing.T) {
 	bootstrap := servingCert(t, nil)
 	node := newBarrierNode(t, bootstrap, true, BarrierState{Sealed: true})

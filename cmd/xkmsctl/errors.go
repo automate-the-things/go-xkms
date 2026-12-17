@@ -847,6 +847,10 @@ var (
 	// OTA image key".
 	ErrRotateOTAImageKeyFailed = errors.New("failed to rotate the OTA image key")
 
+	// ErrStateKeyProviderFailed is the sentinel error "the OpenTofu state key
+	// provider refused".
+	ErrStateKeyProviderFailed = errors.New("the OpenTofu state key provider refused")
+
 	// ErrExportOTAImagePublicKeyFailed is the sentinel error "failed to
 	// export the OTA image public key".
 	ErrExportOTAImagePublicKeyFailed = errors.New("failed to export the OTA image public key")
