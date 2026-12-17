@@ -78,6 +78,8 @@ A field of the key's policy record (`keypolicy.Policy`), **new**: `Release *Rele
 | `LaunchMeasurements` | list of digests | Each must appear as a launch entry in the measurement log the evidence covers | no launch condition (a node-level key) |
 | `ForbidExceptions` | bool | The log holds no policy-exception entry since boot | exceptions do not block |
 | `MinTCB` | class-specific TCB value | The reported TCB is at or above it | the reference values' floor applies alone |
+| `MinRootClass` (`min_root_class`) | root class name: `hardware-rooted`, `platform-rooted` or `virtual`, strongest first | The result's root class is at or above it; a result that names no root class releases nothing | `platform-rooted`: never `virtual`, so a condition written before the field existed does not release to a virtual TPM |
+| `VTPMBoundaries` (`vtpm_boundaries`) | list of boundary names: `hypervisor`, `in-guest-svsm`, `in-guest-software`, `paravisor:<provider>` | A `virtual` result's boundary is one of these; a `hypervisor` result must also carry its host's result | refused at policy write when `MinRootClass` is `virtual`; named only when it is |
 | `MaxEvidenceAge` | duration | Section 3 | the server's configured maximum |
 
 The existing policy fields still apply: `AllowedPrincipals` and `DeniedPrincipals` are checked against the caller's mTLS identity, `ExpiresAt` and `MaxUsageCount` as for any use. A release counts as one use. `ReleaseKey` is governed by a **new** operation name `release_key` in `AllowedOperations`; `export_key` stays unnameable.
@@ -124,7 +126,7 @@ In this order; the first failure ends the call with the error named in section 1
 4. The envelope's format is a release-target class.
 5. The Verifier appraises the Evidence against the tenant's endorsements, collateral and the reference values the condition names. Every check must pass; an absent check is a failure.
 6. The evidence binds the nonce, the algorithm parameters and the recipient key (section 3), and a suite of the offer is in the allowed set.
-7. The result's platform class is in `PlatformClasses`, and its TCB meets `MinTCB`.
+7. The result's platform class is in `PlatformClasses`; its root class is at or above `MinRootClass`; for a `virtual` result, its boundary is in `VTPMBoundaries`; then its TCB meets `MinTCB`.
 8. The measurement log replays to the register values in the evidence, and holds every digest in `LaunchMeasurements`.
 9. With `ForbidExceptions`, the log holds no policy-exception entry.
 10. The result is stored with its identifier, the key is wrapped (section 8), and a release record is written.
@@ -153,7 +155,7 @@ All **new**, typed, mapped on every transport. A refusal never says which refere
 | `ErrEvidenceRefused` (existing) | Step 5: a check failed or was absent |
 | `ErrCollateralUnavailable` | Step 5: vendor collateral is missing or expired |
 | `ErrEvidenceNotBound` | Step 6: the evidence does not bind the nonce or the recipient key |
-| `ErrReleaseClassRefused` | Step 7: the class or TCB does not meet the condition |
+| `ErrReleaseClassRefused` | Step 7: the platform class or TCB does not meet the condition; the result names no root class (`root-class-missing`), its root class is below `MinRootClass` (`root-class-below-minimum`), or its vTPM boundary is not in `VTPMBoundaries` (`vtpm-boundary-not-allowed`) |
 | `ErrLaunchMeasurementAbsent` | Step 8: the log does not replay, or a required digest is not in it |
 | `ErrPolicyExceptionPresent` | Step 9 |
 | `ErrEvidenceStale` | The evidence is older than `MaxEvidenceAge` |
