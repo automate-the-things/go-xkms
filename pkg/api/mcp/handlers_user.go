@@ -131,6 +131,12 @@ func mapUserError(err error) error {
 	if errors.As(err, &denied) {
 		return &KeyOpError{Code: ErrCodeForbidden, Err: ErrPermissionDenied}
 	}
+	// go-qrdb holds every caller, the system tenant included, to its own
+	// tenant's users: naming another tenant is the caller's refusal.
+	var crossTenant *qrdbsdk.CrossTenantDeniedError
+	if errors.As(err, &crossTenant) {
+		return &KeyOpError{Code: ErrCodeForbidden, Err: ErrPermissionDenied}
+	}
 
 	var notFound *qrdbsdk.UserNotFoundError
 	if errors.As(err, &notFound) {

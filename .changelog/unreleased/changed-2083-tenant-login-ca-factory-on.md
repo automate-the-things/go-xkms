@@ -1,0 +1,1 @@
+- The embedded qrdb node signs each tenant's login CA with that tenant's backend key whenever the trusted CA is the cluster CA; the software login CAs qrdb stored before are replaced, so login certificates issued before the upgrade must be re-issued.

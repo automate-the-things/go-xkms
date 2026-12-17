@@ -26,6 +26,12 @@ func (r nodeRBAC) Authorize(ctx context.Context, _ *qrdbtransport.Identity, reso
 	return r.node.Authorize(ctx, identity, resource, action)
 }
 
+// CallerScopedListing reports whether the wrapped SDK client lists the
+// caller on ctx (auth.IsCallerScoped): the node's embedded client does.
+func (r nodeRBAC) CallerScopedListing() bool {
+	return auth.IsCallerScoped(r.RBACClient)
+}
+
 // newNodeAuthorizer returns the server's authorizer: rbac lists permissions
 // and sets the posture (nil disables authorization), and node, when set,
 // makes every decision on the caller's full identity.

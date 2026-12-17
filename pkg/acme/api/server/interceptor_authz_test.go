@@ -47,9 +47,12 @@ const unprivilegedRole = "unprivileged"
 // for qrdb's PermissionDeniedError.
 var errTestDenied = errors.New("test: permission denied")
 
-// qrdbRoleRBAC resolves authorization exactly as go-qrdb's canonical built-in
-// roles define it. Using the real role definitions means these tests fail if a
-// grant is ever dropped from qrdb's admin, operator, or auditor role.
+// qrdbRoleRBAC resolves authorization against go-qrdb's canonical built-in
+// roles. Using the real role definitions means these tests fail if a grant is
+// ever dropped from qrdb's admin, operator, or auditor role. A held role
+// matches a built-in role by its ID (qrdbsdk.SystemRoleID for the identity's
+// tenant) only, as go-qrdb's RBAC resolves Identity.Roles: a role name on the
+// identity confers nothing.
 type qrdbRoleRBAC struct {
 	requested []string
 }
@@ -66,7 +69,7 @@ func (q *qrdbRoleRBAC) Authorize(_ context.Context, id *qrdbtransport.Identity, 
 		held[r] = struct{}{}
 	}
 	for _, r := range qrdbsdk.BuiltInRoles(id.TenantID) {
-		if _, ok := held[r.Name]; !ok {
+		if _, ok := held[r.ID]; !ok {
 			continue
 		}
 		for _, p := range r.Permissions {
@@ -254,7 +257,7 @@ func TestUnaryAuthorizationInterceptor_RequestsExactPermission(t *testing.T) {
 			interceptor := UnaryAuthorizationInterceptor(DefaultRoleMapping(), gate, testLogger())
 
 			ctx := auth.WithIdentity(context.Background(), &auth.Identity{
-				Subject: "tester", TenantID: "t1", Roles: []string{tc.allowedRole},
+				Subject: "tester", TenantID: "t1", Roles: []string{qrdbsdk.SystemRoleID("t1", tc.allowedRole)},
 			})
 
 			ran := false
@@ -277,7 +280,7 @@ func TestUnaryAuthorizationInterceptor_DeniesWithoutGrant(t *testing.T) {
 			interceptor := UnaryAuthorizationInterceptor(DefaultRoleMapping(), gate, testLogger())
 
 			ctx := auth.WithIdentity(context.Background(), &auth.Identity{
-				Subject: "tester", TenantID: "t1", Roles: []string{tc.deniedRole},
+				Subject: "tester", TenantID: "t1", Roles: []string{qrdbsdk.SystemRoleID("t1", tc.deniedRole)},
 			})
 
 			ran := false
@@ -363,7 +366,7 @@ func TestUnaryAuthorizationInterceptor_UnmappedMethodIsDenied(t *testing.T) {
 	interceptor := UnaryAuthorizationInterceptor(DefaultRoleMapping(), gate, testLogger())
 
 	ctx := auth.WithIdentity(context.Background(), &auth.Identity{
-		Subject: "root", TenantID: "", Roles: []string{qrdbsdk.RoleNameAdmin},
+		Subject: "root", TenantID: "", Roles: []string{qrdbsdk.SystemRoleID("", qrdbsdk.RoleNameAdmin)},
 	})
 
 	ran := false
@@ -395,7 +398,7 @@ func TestUnaryAuthorizationInterceptor_RealFullMethodIsAuthorized(t *testing.T) 
 	interceptor := UnaryAuthorizationInterceptor(DefaultRoleMapping(), gate, testLogger())
 
 	ctx := auth.WithIdentity(context.Background(), &auth.Identity{
-		Subject: "tester", TenantID: "t1", Roles: []string{qrdbsdk.RoleNameAdmin},
+		Subject: "tester", TenantID: "t1", Roles: []string{qrdbsdk.SystemRoleID("t1", qrdbsdk.RoleNameAdmin)},
 	})
 
 	ran := false
@@ -416,7 +419,7 @@ func TestUnaryAuthorizationInterceptor_RealServiceUnknownMethodIsDenied(t *testi
 	interceptor := UnaryAuthorizationInterceptor(DefaultRoleMapping(), gate, testLogger())
 
 	ctx := auth.WithIdentity(context.Background(), &auth.Identity{
-		Subject: "root", TenantID: "", Roles: []string{qrdbsdk.RoleNameAdmin},
+		Subject: "root", TenantID: "", Roles: []string{qrdbsdk.SystemRoleID("", qrdbsdk.RoleNameAdmin)},
 	})
 
 	ran := false
@@ -454,7 +457,7 @@ func TestUnaryAuthorizationInterceptor_NilGateDenies(t *testing.T) {
 	interceptor := UnaryAuthorizationInterceptor(DefaultRoleMapping(), nil, testLogger())
 
 	ctx := auth.WithIdentity(context.Background(), &auth.Identity{
-		Subject: "root", Roles: []string{qrdbsdk.RoleNameAdmin},
+		Subject: "root", Roles: []string{qrdbsdk.SystemRoleID("", qrdbsdk.RoleNameAdmin)},
 	})
 
 	ran := false
@@ -473,7 +476,7 @@ func TestUnaryAuthorizationInterceptor_HandlerErrorPropagates(t *testing.T) {
 	interceptor := UnaryAuthorizationInterceptor(DefaultRoleMapping(), gate, testLogger())
 
 	ctx := auth.WithIdentity(context.Background(), &auth.Identity{
-		Subject: "root", TenantID: "t1", Roles: []string{qrdbsdk.RoleNameAdmin},
+		Subject: "root", TenantID: "t1", Roles: []string{qrdbsdk.SystemRoleID("t1", qrdbsdk.RoleNameAdmin)},
 	})
 
 	sentinel := errors.New("handler failed")
@@ -505,7 +508,7 @@ func TestUnaryAuthorizationInterceptor_QRDBAdminReachesGRPCSurface(t *testing.T)
 			interceptor := UnaryAuthorizationInterceptor(DefaultRoleMapping(), gate, testLogger())
 
 			granted := auth.WithIdentity(context.Background(), &auth.Identity{
-				Subject: "someone", TenantID: "t1", Roles: []string{qrdbsdk.RoleNameAdmin},
+				Subject: "someone", TenantID: "t1", Roles: []string{qrdbsdk.SystemRoleID("t1", qrdbsdk.RoleNameAdmin)},
 			})
 			ran := false
 			_, err := interceptor(granted, nil, &grpc.UnaryServerInfo{FullMethod: method}, okHandler(&ran))
