@@ -269,6 +269,13 @@ func unsupportedOnBackend(cmd CommandDefinition, result *TestResult) (string, bo
 	return "", false
 }
 
+// WorkflowSkipReason is unsupportedOnBackend for workflow cells: a failed
+// result whose output names a capability the backend or fixture lacks is a
+// named skip, not a failure.
+func WorkflowSkipReason(cmd CommandDefinition, result *TestResult) (string, bool) {
+	return unsupportedOnBackend(cmd, result)
+}
+
 // MatrixCellFor computes the cell of family on protocol.
 func MatrixCellFor(family CommandCategory, protocol ProtocolType, enabledTags []string) MatrixCell {
 	cell := MatrixCell{Family: family, Protocol: protocol}

@@ -77,6 +77,9 @@ func runWorkflowCell(t *testing.T, runner *commands.TestRunner, protocol command
 				t.Skipf("(%s, %s): %s", family, protocol, reason)
 			}
 			result := runner.RunCommandTest(t, protocol, cmd, overrides)
+			if reason, skip := commands.WorkflowSkipReason(cmd, result); skip {
+				t.Skipf("(%s, %s): %s", family, protocol, reason)
+			}
 			if !result.Passed {
 				t.Fatalf("%s on %s: %s\nstdout: %s\nstderr: %s",
 					cmd.Name, protocol, result.Message, commands.RedactOutput(result.Stdout), commands.RedactOutput(result.Stderr))
@@ -141,6 +144,10 @@ func TestCLIClusterMatrix(t *testing.T) {
 			step := func(t *testing.T, cmd commands.CommandDefinition) (map[string]string, string) {
 				switch cmd.Name {
 				case "cluster-add", "cluster-remove":
+					if members < 0 {
+						// cluster status skipped: the node has no shard.
+						return nil, commands.ReasonFixtureNoShard
+					}
 					if members < 2 {
 						return nil, fmt.Sprintf("%s (members=%d)", oneNodeReason, members)
 					}
@@ -150,6 +157,9 @@ func TestCLIClusterMatrix(t *testing.T) {
 					}
 					return map[string]string{"replica-id": id, "raft-address": addr}, ""
 				case "rebalance-execute":
+					if members < 0 {
+						return nil, commands.ReasonFixtureNoShard
+					}
 					if members < 2 {
 						return nil, fmt.Sprintf("%s (members=%d)", oneNodeReason, members)
 					}
