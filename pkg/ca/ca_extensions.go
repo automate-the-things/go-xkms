@@ -565,7 +565,7 @@ func (ca *CA) CABundleFiltered(storeType types.StoreType, keyAlgorithm x509.Publ
 
 	ca.mu.RLock()
 	rootCert := ca.rootCert
-	intermediateCert := ca.intermediateCert
+	chain := ca.issuerChain()
 	ca.mu.RUnlock()
 
 	var buf bytes.Buffer
@@ -602,7 +602,9 @@ func (ca *CA) CABundleFiltered(storeType types.StoreType, keyAlgorithm x509.Publ
 		}
 	}
 
-	appendFiltered(intermediateCert)
+	for _, cert := range chain {
+		appendFiltered(cert)
+	}
 	appendFiltered(rootCert)
 	if encodeErr != nil {
 		return nil, &errs.Detail{Err: ErrCertificateEncoding, Detail: fmt.Sprintf("%v", encodeErr)}

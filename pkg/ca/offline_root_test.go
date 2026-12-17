@@ -414,8 +414,73 @@ func TestOfflineRoot_RootPathLengthTooShort(t *testing.T) {
 	f.config = offlineRootConfig(f.root.file)
 	err := f.newCA(t).Init(context.Background())
 	require.ErrorIs(t, err, ErrOfflineRootCertificate)
+	assert.Contains(t, err.Error(), "shorter")
 	_, err = f.stores.certs.GetCertificate(offlineRootCN)
 	require.Error(t, err, "a refused root is never stored")
+}
+
+// With a policy CA between the offline root and the selected issuer, the
+// chain served to clients carries the issuer and the policy CA, and a leaf
+// verifies to the root with only what the CA serves.
+func TestOfflineRoot_ServedChainHoldsEveryAncestor(t *testing.T) {
+	ctx := context.Background()
+	const policyCN = "Offline Policy CA"
+	f := newOfflineRootFixture(t)
+	f.root = newEditedOfflineRoot(t, offlineRootCN, func(c *x509.Certificate) { c.MaxPathLen = 2 })
+	f.config = offlineRootConfig(f.root.file)
+	f.config.Identity[0].MaxPathLength = 2
+	policy := f.config.Identity[1]
+	policy.Subject.CommonName = policyCN
+	policy.MaxPathLength, policy.MaxPathLengthZero = 1, false
+	identities := []Identity{f.config.Identity[0], policy}
+	f.config.Identity = append(identities, f.config.Identity[1:]...)
+	f.config.SelectedCA = 2
+	require.NoError(t, f.config.Validate())
+
+	ca, requests := f.initWaiting(t)
+	require.ElementsMatch(t, []string{policyCN, offlineEKCN}, awaitingIssued(t, ca))
+	_, err := ca.ImportIssuedCA(ctx, f.root.sign(t, requests[policyCN], func(c *x509.Certificate) {
+		c.MaxPathLen, c.MaxPathLenZero = 1, false
+	}))
+	require.NoError(t, err)
+	_, err = ca.ImportIssuedCA(ctx, f.root.sign(t, requests[offlineEKCN], nil))
+	require.NoError(t, err)
+	require.True(t, ca.IsInitialized())
+
+	for _, node := range []struct {
+		name, leaf string
+		served     *CA
+	}{{"importing node", "leaf.example.com", ca}, {"restarted node", "leaf2.example.com", f.newCA(t)}} {
+		served, leaf := node.served, node.leaf
+		t.Run(node.name, func(t *testing.T) {
+			if !served.IsInitialized() {
+				require.NoError(t, served.Load(ctx))
+			}
+			bundle, err := served.CABundle()
+			require.NoError(t, err)
+			certs, err := served.ParseBundle(bundle)
+			require.NoError(t, err)
+			var names []string
+			for _, c := range certs {
+				names = append(names, c.Subject.CommonName)
+			}
+			assert.Equal(t, []string{offlineIssuingCN, policyCN, offlineRootCN}, names)
+
+			issued, err := served.IssueCertificate(ctx, &CertificateRequest{
+				TenantID: testTenant,
+				Subject:  Subject{CommonName: leaf},
+				SANS:     &SubjectAlternativeNames{DNS: []string{leaf}},
+				Valid:    30,
+			})
+			require.NoError(t, err)
+			intermediates, err := served.TrustedIntermediateCertPool(issued.Certificate)
+			require.NoError(t, err)
+			roots := x509.NewCertPool()
+			roots.AddCert(f.root.cert)
+			_, err = issued.Certificate.Verify(x509.VerifyOptions{Roots: roots, Intermediates: intermediates})
+			require.NoError(t, err, "the served intermediates reach the root")
+		})
+	}
 }
 
 func TestOfflineRoot_ConfigValidation(t *testing.T) {
