@@ -14,16 +14,20 @@
 package xkms
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
+
+	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 )
 
 // maxRotationsPerTick bounds the keys one tenant has rotated in one tick. A
 // clock that jumps forward makes many keys due at once; the rest are rotated
-// on the next ticks.
+// on the next ticks, oldest due date first.
 const maxRotationsPerTick = 100
 
 // RotateDueKeys rotates the keys of tenant whose rotation policy sets
@@ -49,14 +53,19 @@ func (s *XKMSService) RotateDueKeys(ctx context.Context, tenant string, now time
 	if err != nil {
 		return nil, err
 	}
+	// The oldest due dates go first: List orders by backend and key ID, so
+	// a limited tick taken in that order would rotate the same leading keys
+	// on every tick when their interval is shorter than the tick and never
+	// reach the last ones.
+	due := slices.DeleteFunc(records, func(rec *keypolicy.Record) bool { return !rotationDue(rec, now) })
+	slices.SortStableFunc(due, func(a, b *keypolicy.Record) int {
+		return cmp.Compare(a.Rotation.NextRotation, b.Rotation.NextRotation)
+	})
 	var rotated []string
 	var errs []error
-	for _, listed := range records {
+	for _, listed := range due {
 		if len(rotated) == maxRotationsPerTick {
 			break
-		}
-		if !rotationDue(listed, now) {
-			continue
 		}
 		done, err := s.rotateIfDue(tick, tenant, listed.Backend, listed.KeyID, now)
 		if err != nil {
