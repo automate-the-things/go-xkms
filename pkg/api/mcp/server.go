@@ -387,13 +387,15 @@ var rpcMethods = map[string]rpcMethod{
 	"xkms.generatePIVCSR":       handlePermission(qrdbsdk.PermissionPIVUse, (*Server).handleGeneratePIVCSR),
 
 	// Certificate authority -- pkg/api/grpc/service_ca.go.
-	"xkms.ca.bundle":      handlePermission(qrdbsdk.PermissionCertsRead, (*Server).handleGetCABundle),
-	"xkms.ca.certificate": handlePermission(qrdbsdk.PermissionCertsRead, (*Server).handleGetCACertificate),
-	"xkms.ca.sign-csr":    handlePermission(qrdbsdk.PermissionCertsIssue, (*Server).handleSignCSR),
-	"xkms.ca.issue":       handlePermission(qrdbsdk.PermissionCertsIssue, (*Server).handleIssueCertificate),
-	"xkms.ca.revoke":      handlePermission(qrdbsdk.PermissionCertsRevoke, (*Server).handleRevokeCertificate),
-	"xkms.ca.crl":         handlePermission(qrdbsdk.PermissionCertsRead, (*Server).handleGenerateCRL),
-	"xkms.ca.is-revoked":  handlePermission(qrdbsdk.PermissionCertsRead, (*Server).handleIsRevoked),
+	"xkms.ca.bundle":           handlePermission(qrdbsdk.PermissionCertsRead, (*Server).handleGetCABundle),
+	"xkms.ca.certificate":      handlePermission(qrdbsdk.PermissionCertsRead, (*Server).handleGetCACertificate),
+	"xkms.ca.sign-csr":         handlePermission(qrdbsdk.PermissionCertsIssue, (*Server).handleSignCSR),
+	"xkms.ca.issue":            handlePermission(qrdbsdk.PermissionCertsIssue, (*Server).handleIssueCertificate),
+	"xkms.ca.revoke":           handlePermission(qrdbsdk.PermissionCertsRevoke, (*Server).handleRevokeCertificate),
+	"xkms.ca.crl":              handlePermission(qrdbsdk.PermissionCertsRead, (*Server).handleGenerateCRL),
+	"xkms.ca.offline-requests": handlePermission(qrdbsdk.PermissionCertsRead, (*Server).handleOfflineSigningRequests),
+	"xkms.ca.offline-import":   handlePermission(qrdbsdk.PermissionCertsIssue, (*Server).handleImportIssuedCA),
+	"xkms.ca.is-revoked":       handlePermission(qrdbsdk.PermissionCertsRead, (*Server).handleIsRevoked),
 
 	// TCG certificate authority -- pkg/api/grpc/service_ca_tcg.go.
 	"xkms.ca.tcg.issue-ek": handlePermission(qrdbsdk.PermissionCertsIssue, (*Server).handleIssueEKCertificate),

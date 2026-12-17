@@ -26,6 +26,7 @@ import (
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-xkms/pkg/ca/provider"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
 
@@ -38,28 +39,13 @@ import (
 // is imported. Nothing here ever needs the root key.
 
 // OfflineSigningRequest is the signing request of one child of an offline
-// root.
-type OfflineSigningRequest struct {
-	// CommonName names the identity the request is for.
-	CommonName string
-	// CSR is the PEM-encoded PKCS#10 request, signed by the identity's key.
-	// It asks for a CA certificate at the identity's path length and, for
-	// the TPM endorsement intermediate, the tcg-kp-EKCertificate usage.
-	CSR []byte
-}
+// root. It is provider.OfflineSigningRequest, so pkg/xkms reads it without
+// importing pkg/ca.
+type OfflineSigningRequest = provider.OfflineSigningRequest
 
-// OfflineRootCA is the part of a CA that works under an offline root.
-type OfflineRootCA interface {
-	// OfflineSigningRequests returns a request for each child of the root
-	// that still waits for its certificate (empty when none waits).
-	OfflineSigningRequests(ctx context.Context) ([]OfflineSigningRequest, error)
-	// ImportIssuedCA takes one certificate the offline root signed, PEM or
-	// DER, and returns the common name of the identity it completes.
-	ImportIssuedCA(ctx context.Context, cert []byte) (string, error)
-	// AwaitingIssuedCA lists the identities still waiting for their
-	// certificate.
-	AwaitingIssuedCA() []string
-}
+// OfflineRootCA is the part of a CA that works under an offline root
+// (provider.OfflineRootCA).
+type OfflineRootCA = provider.OfflineRootCA
 
 var _ OfflineRootCA = (*CA)(nil)
 
