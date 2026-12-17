@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"crypto"
 	"errors"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -34,7 +35,9 @@ import (
 //
 // The Veraison decoder reads only tagged and uint measurement keys, so a
 // CoMID's text keys are taken out of its encoding before that decoder sees
-// it and set again on the decoded measurements (pathKeys).
+// it and set again on the decoded measurements (pathKeys). A path key that
+// ends in "/" names a folder in which files the document does not list are
+// allowed (Folders), not a file.
 
 // KeyKindPath is the kind of a measurement key that names a file by path.
 const KeyKindPath = "path"
@@ -65,7 +68,7 @@ func (m *Manifest) Files() (map[string]File, error) {
 	out := make(map[string]File)
 	for _, rv := range m.ReferenceValues {
 		for _, meas := range rv.Measurements {
-			if meas.Key.Kind != KeyKindPath {
+			if meas.Key.Kind != KeyKindPath || strings.HasSuffix(meas.Key.String, "/") {
 				continue
 			}
 			f, err := fileEntry(meas)
@@ -105,6 +108,36 @@ func fileEntry(meas Measurement) (File, error) {
 		return File{}, &errs.Detail{Err: ErrFileEntry, Detail: strconv.Quote(path) + " has no SHA-256, SHA-384 or SHA-512 digest"}
 	}
 	return f, nil
+}
+
+// Folders returns, sorted, the folders the manifest names in which files it
+// does not list are allowed: path keys that end in "/". A folder carries no
+// digest (a CoRIM measurement needs a value, so it carries one the Verifier
+// does not read). A folder that is not absolute, carries a digest or is
+// listed twice is refused.
+func (m *Manifest) Folders() ([]string, error) {
+	seen := make(map[string]bool)
+	var out []string
+	for _, rv := range m.ReferenceValues {
+		for _, meas := range rv.Measurements {
+			path := meas.Key.String
+			if meas.Key.Kind != KeyKindPath || !strings.HasSuffix(path, "/") {
+				continue
+			}
+			switch {
+			case !strings.HasPrefix(path, "/"):
+				return nil, &errs.Detail{Err: ErrFileEntry, Detail: "folder " + strconv.Quote(path) + " is not an absolute path"}
+			case len(meas.Digests) > 0:
+				return nil, &errs.Detail{Err: ErrFileEntry, Detail: "folder " + strconv.Quote(path) + " carries a digest"}
+			case seen[path]:
+				return nil, &errs.Detail{Err: ErrFileEntry, Detail: "folder " + strconv.Quote(path) + " is listed twice"}
+			}
+			seen[path] = true
+			out = append(out, path)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
 }
 
 // CoMID map keys (draft-ietf-rats-corim) the path keys are found under.

@@ -120,7 +120,7 @@ func TestAppraise_NoListMeansNoOSClaim(t *testing.T) {
 		t.Fatalf("genuine list: checks = %+v, want ima-log pass and verified", result.Checks)
 	}
 	m := result.IMAMeasurements
-	if m == nil || m.Class != claims.ClassMeasured || m.Unanchored || m.Proven != 3 || m.Matched != 3 {
+	if m == nil || m.Class != string(claims.ClassMeasured) || m.Unanchored || m.Proven != 3 || m.Matched != 3 {
 		t.Fatalf("genuine list: measurements = %+v, want measured, 3 proven and matched", m)
 	}
 
@@ -148,7 +148,7 @@ func TestAppraise_UnanchoredNeverAffirms(t *testing.T) {
 		t.Fatalf("ima-log = %+v, want absent and unanchored", check)
 	}
 	m := result.IMAMeasurements
-	if m == nil || m.Class != claims.ClassDeclared || !m.Unanchored || m.Proven != 0 || m.Unjudged != 3 {
+	if m == nil || m.Class != string(claims.ClassDeclared) || !m.Unanchored || m.Proven != 0 || m.Unjudged != 3 {
 		t.Fatalf("measurements = %+v, want declared, unanchored, 3 unjudged", m)
 	}
 	// Register 10 was not judged by the list, so the fixed comparison keeps
@@ -163,7 +163,7 @@ func TestAppraise_UnanchoredNeverAffirms(t *testing.T) {
 	if outcomeOf(result, AppraisalCheckQuote) != AppraisalForged {
 		t.Fatalf("quote = %s, want forged", outcomeOf(result, AppraisalCheckQuote))
 	}
-	if m := result.IMAMeasurements; m == nil || m.Class == claims.ClassMeasured {
+	if m := result.IMAMeasurements; m == nil || m.Class == string(claims.ClassMeasured) {
 		t.Fatalf("measurements = %+v, want declared without a verified quote", m)
 	}
 	if outcomeOf(result, AppraisalCheckIMALog) == AppraisalPass {
@@ -194,7 +194,7 @@ func TestAppraise_WrongFileIsNamed(t *testing.T) {
 		t.Fatalf("result verified=%t failure=%t, want a cryptographic failure", result.Verified, result.CryptographicFailure)
 	}
 	m := result.IMAMeasurements
-	if m == nil || m.Class != claims.ClassMeasured || !slices.Equal(m.Forged, []string{"/usr/lib/a file, spaced"}) || m.Matched != 2 {
+	if m == nil || m.Class != string(claims.ClassMeasured) || !slices.Equal(m.Forged, []string{"/usr/lib/a file, spaced"}) || m.Matched != 2 {
 		t.Fatalf("measurements = %+v, want the spaced file forged and 2 matched", m)
 	}
 }
@@ -219,7 +219,7 @@ func TestAppraise_UnknownFile(t *testing.T) {
 	}
 	m := result.IMAMeasurements
 	if m == nil || !slices.Equal(m.Unknown, []string{"/var/lib/data/state.db", "/var/lib/database/x"}) ||
-		!slices.Equal(m.Violations, []string{"/var/log/app.log"}) || m.Class != claims.ClassMeasured {
+		!slices.Equal(m.Violations, []string{"/var/log/app.log"}) || m.Class != string(claims.ClassMeasured) {
 		t.Fatalf("measurements = %+v, want two unknown files and one violation", m)
 	}
 	if result.IMAPolicyExceptions != nil {
@@ -262,7 +262,7 @@ func TestAppraise_QuoteWithoutRegister10IsUnanchored(t *testing.T) {
 		t.Fatalf("ima-log = %+v, want absent naming register 10", check)
 	}
 	m := result.IMAMeasurements
-	if m == nil || m.Class != claims.ClassDeclared || !m.Unanchored {
+	if m == nil || m.Class != string(claims.ClassDeclared) || !m.Unanchored {
 		t.Fatalf("measurements = %+v, want declared and unanchored", m)
 	}
 	if outcomeOf(result, AppraisalCheckBaseline) != AppraisalPass || outcomeOf(result, AppraisalCheckQuote) != AppraisalPass {
