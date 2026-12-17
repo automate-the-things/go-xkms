@@ -12,6 +12,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/results"
 )
 
 // decodeAs decodes a producer's JSON value into the Go shape a consumer
@@ -136,6 +137,7 @@ func TestAttestationResultClaimsRegistered(t *testing.T) {
 		BootState:            "verified",
 		KeyOrigin:            "generated",
 		AppraisedAt:          time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
+		RootClass:            claims.RootHardwareRooted,
 	}
 	fields := producerFields(t, result)
 	for name, raw := range fields {
@@ -160,6 +162,63 @@ func TestAttestationResultClaimsRegistered(t *testing.T) {
 		v, err := decodeAs(c.Type, fields["cryptographic_failure"])
 		if err != nil || !*v.(*bool) {
 			t.Errorf("cryptographic_failure = %v, %v; want true", v, err)
+		}
+	}
+}
+
+// The root class of a quote appraisal describes the attesting TPM: it is a
+// hardware-layer claim the Verifier establishes.
+func TestRootClassClaimIsHardwareLayer(t *testing.T) {
+	c, ok := claims.Lookup("root_class")
+	if !ok {
+		t.Fatal("root_class is not registered")
+	}
+	if c.Layer != claims.LayerHardware {
+		t.Errorf("root_class layer = %q, want %q", c.Layer, claims.LayerHardware)
+	}
+	if err := claims.Check("root_class", claims.ClassVerified); err != nil {
+		t.Errorf("Check(root_class, verified) = %v, want nil", err)
+	}
+}
+
+// Every claim the signed vm layer result carries about the virtual TPM and
+// its host is registered under the name the result emits, as a vm-layer
+// claim the Verifier establishes.
+func TestVMResultClaimsRegistered(t *testing.T) {
+	vm := results.Result{
+		Layer:          results.LayerVM,
+		RootClass:      claims.RootVirtual,
+		VTPMBoundary:   claims.BoundaryHypervisor,
+		VTPMGeneration: 3,
+		HostClass:      claims.HostClassNone,
+		HostResult:     results.TierAffirming,
+	}
+	fields := producerFields(t, vm)
+	for _, name := range []string{"root.class", "vtpm.boundary", "vtpm.generation", "host.class", "host.result"} {
+		raw, ok := fields[name]
+		if !ok {
+			t.Errorf("the vm result carries no %s", name)
+			continue
+		}
+		c, ok := claims.Lookup(name)
+		if !ok {
+			t.Errorf("vm result claim %s is not registered", name)
+			continue
+		}
+		if c.Layer != claims.LayerVM {
+			t.Errorf("%s layer = %q, want %q", name, c.Layer, claims.LayerVM)
+		}
+		if _, err := decodeAs(c.Type, raw); err != nil {
+			t.Errorf("vm result claim %s as registered type %q: %v", name, c.Type, err)
+		}
+		if err := claims.Check(name, claims.ClassVerified); err != nil {
+			t.Errorf("Check(%s, verified) = %v, want nil", name, err)
+		}
+	}
+	// No name is registered that no producer emits.
+	for _, name := range []string{"vtpm_boundary", "vtpm_generation", "host_class", "host_result"} {
+		if _, ok := claims.Lookup(name); ok {
+			t.Errorf("%s is registered but no producer emits it", name)
 		}
 	}
 }
