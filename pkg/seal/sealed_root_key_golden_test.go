@@ -22,7 +22,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
-	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
@@ -36,10 +35,6 @@ import (
 // UnsealRootKey, and the sealer it reaches refuses the payload unless every
 // backend field arrived. A renamed JSON field leaves the field empty and
 // fails here. They are regenerated with -update (updateSealedBlobGolden).
-
-var sealedRootKeyGoldenTime = time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
-
-var sealedRootKeyGoldenRootKey = bytes.Repeat([]byte{0x3c}, 32)
 
 // sealedRootKeyGoldenCase is one strategy's historical sealed root key.
 type sealedRootKeyGoldenCase struct {
