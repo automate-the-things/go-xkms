@@ -20,17 +20,22 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-tpm/tpm2"
+
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 )
 
 // bootStage is one event of a test boot: the stage it is, the layer the
 // stage table puts it in, the register it extends and the byte its digest
-// repeats.
+// repeats. text is the text the event carries, when it is not the default.
 type bootStage struct {
 	name  string
 	layer uint64
 	pcr   uint32
 	fill  byte
+	text  string
 }
 
 // genuineBoot is the boot the stage tables describe, in the order the
@@ -52,7 +57,7 @@ func stageDigest(hash crypto.Hash, fill byte) []byte {
 func bootLog(hash crypto.Hash, stages []bootStage) ([]byte, map[uint32][]byte) {
 	events := make([]appraisaltest.LogEvent, len(stages))
 	for i, stage := range stages {
-		events[i] = appraisaltest.LogEvent{PCR: stage.pcr, Digest: stageDigest(hash, stage.fill)}
+		events[i] = appraisaltest.LogEvent{PCR: stage.pcr, Digest: stageDigest(hash, stage.fill), Data: []byte(stage.text)}
 	}
 	return appraisaltest.BootEventLogBank(hash, events)
 }
@@ -79,9 +84,15 @@ func stageEntries(banks []crypto.Hash, stages []bootStage) []appraisaltest.Stage
 // endorsed reference signer.
 func (w *verifierWorld) putStageTable(t *testing.T, name string, banks []crypto.Hash, entries []appraisaltest.StageEntry) {
 	t.Helper()
+	w.putStageTableOf(t, name, banks, genuineBoot, entries)
+}
+
+// putStageTableOf is putStageTable with the final registers of boot.
+func (w *verifierWorld) putStageTableOf(t *testing.T, name string, banks []crypto.Hash, boot []bootStage, entries []appraisaltest.StageEntry) {
+	t.Helper()
 	var finals []appraisaltest.PCRDigest
 	for _, hash := range banks {
-		_, pcrs := bootLog(hash, genuineBoot)
+		_, pcrs := bootLog(hash, boot)
 		for idx, value := range pcrs {
 			finals = append(finals, appraisaltest.PCRDigest{Index: idx, Hash: hash, Value: value})
 		}
@@ -262,5 +273,186 @@ func TestComponents_BothBanks(t *testing.T) {
 		if baseline := checkOf(t, result, AppraisalCheckBaseline); result.Verified || baseline.Outcome != AppraisalAbsent {
 			t.Fatalf("baseline = %+v, want absent: the table holds no SHA-384 values", baseline)
 		}
+	})
+}
+
+
+// u32 returns a pointer to v.
+func u32(v uint32) *uint32 { return &v }
+
+// measuredStage is the claim a stage of the boot makes once its event
+// matches the table: measured, at its register and position, with the
+// digest the log holds.
+func measuredStage(hash crypto.Hash, stage bootStage, position uint32) StageClaim {
+	return StageClaim{
+		Stage: stage.name, Class: StageMeasured, Register: u32(stage.pcr), Position: u32(position),
+		Algorithm: stageAlgorithm(hash), Digest: stageDigest(hash, stage.fill),
+	}
+}
+
+// assertStages fails unless got holds want, in order.
+func assertStages(t *testing.T, layer string, got, want StageList) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("%s stages = %+v, want %+v", layer, got, want)
+	}
+	for i := range want {
+		g, w := got[i], want[i]
+		if g.Stage != w.Stage || g.Class != w.Class || g.Algorithm != w.Algorithm || g.Report != w.Report ||
+			!bytes.Equal(g.Digest, w.Digest) || !sameU32(g.Register, w.Register) || !sameU32(g.Position, w.Position) {
+			t.Fatalf("%s stage %d = %+v, want %+v", layer, i, g, w)
+		}
+	}
+}
+
+func sameU32(a, b *uint32) bool {
+	return (a == nil) == (b == nil) && (a == nil || *a == *b)
+}
+
+// stageAlgorithm is the name a stage claim gives the bank of hash.
+func stageAlgorithm(hash crypto.Hash) string {
+	if hash == crypto.SHA384 {
+		return "sha384"
+	}
+	return "sha256"
+}
+
+// Every stage the table names makes one claim, in the layer the table puts
+// it in, once the quote, the replay and the baseline pass. A document
+// without a stage table, and a boot whose stage is altered, make none.
+func TestStages_OneClaimPerStage(t *testing.T) {
+	both := []crypto.Hash{crypto.SHA256, crypto.SHA384}
+	w := newHostWorld(t)
+	w.putStageTable(t, "stages", both, stageEntries(both, genuineBoot))
+	w.putStageTable(t, "registers-only", both, nil)
+
+	for _, hash := range both {
+		t.Run(hash.String(), func(t *testing.T) {
+			result := w.appraiseBoot(t, hash, genuineBoot, "stages")
+			assertVerifiedBoot(t, result)
+			assertStages(t, "firmware", result.FirmwareStages, StageList{
+				measuredStage(hash, genuineBoot[0], 0),
+				measuredStage(hash, genuineBoot[1], 1),
+				measuredStage(hash, genuineBoot[2], 0),
+			})
+			assertStages(t, "boot", result.BootStages, StageList{measuredStage(hash, genuineBoot[3], 0)})
+			if !result.FirmwareStages.Affirms() || !result.BootStages.Affirms() {
+				t.Fatalf("stages of a boot the table names in full do not affirm: %+v %+v", result.FirmwareStages, result.BootStages)
+			}
+		})
+	}
+	t.Run("RegistersOnly", func(t *testing.T) {
+		result := w.appraiseBoot(t, crypto.SHA256, genuineBoot, "registers-only")
+		assertVerifiedBoot(t, result)
+		if result.FirmwareStages != nil || result.BootStages != nil {
+			t.Fatalf("a document without a stage table made stage claims: %+v %+v", result.FirmwareStages, result.BootStages)
+		}
+	})
+	t.Run("AlteredStageMakesNoClaim", func(t *testing.T) {
+		altered := withStage(genuineBoot, "kernel", &bootStage{name: "kernel", layer: 1, pcr: 4, fill: 0xEE})
+		result := w.appraiseBoot(t, crypto.SHA256, altered, "stages")
+		assertStageRefused(t, result, "kernel")
+		if result.FirmwareStages != nil || result.BootStages != nil {
+			t.Fatalf("a refused boot made stage claims: %+v %+v", result.FirmwareStages, result.BootStages)
+		}
+	})
+}
+
+// An event no entry names, in a boot whose registers the document still
+// signs, is reported by its register and position, never by a stage name,
+// and its layer does not affirm. That is a different answer from an
+// altered stage, which refuses the boot by the stage's name.
+func TestStages_UnlistedEventDoesNotAffirm(t *testing.T) {
+	unexpected := bootStage{name: "unexpected", pcr: 0, fill: 0x0E}
+	boot := append(append([]bootStage{}, genuineBoot[:2]...), append([]bootStage{unexpected}, genuineBoot[2:]...)...)
+	w := newHostWorld(t)
+	w.putStageTableOf(t, "stages", sha256Only, boot, stageEntries(sha256Only, genuineBoot))
+
+	result := w.appraiseBoot(t, crypto.SHA256, boot, "stages")
+	assertVerifiedBoot(t, result)
+	assertStages(t, "firmware", result.FirmwareStages, StageList{
+		measuredStage(crypto.SHA256, genuineBoot[0], 0),
+		measuredStage(crypto.SHA256, genuineBoot[1], 1),
+		{Class: StageUnlisted, Register: u32(0), Position: u32(2), Algorithm: "sha256", Digest: stageDigest(crypto.SHA256, unexpected.fill)},
+		measuredStage(crypto.SHA256, genuineBoot[2], 0),
+	})
+	if result.FirmwareStages.Affirms() {
+		t.Fatalf("firmware stages with an unlisted event affirm: %+v", result.FirmwareStages)
+	}
+	if !result.BootStages.Affirms() {
+		t.Fatalf("boot stages affirm no more for an unlisted firmware event: %+v", result.BootStages)
+	}
+
+	t.Run("AlteredIsAnotherAnswer", func(t *testing.T) {
+		altered := withStage(boot, "trusted-firmware", &bootStage{name: "trusted-firmware", pcr: 0, fill: 0xEE})
+		result := w.appraiseBoot(t, crypto.SHA256, altered, "stages")
+		assertStageRefused(t, result, "trusted-firmware")
+		if reason := checkOf(t, result, AppraisalCheckBaseline).Reason; strings.Contains(reason, "event 2") {
+			t.Fatalf("altered stage reported with the unlisted event: %q", reason)
+		}
+	})
+}
+
+// A stage only the hardware root vouches for is an entry with no register.
+// Its claim is endorsed and names the report that vouches for it, never
+// measured; with no verified report it is absent.
+func TestStages_CoveredByReportIsNeverMeasured(t *testing.T) {
+	rom := appraisaltest.StageEntry{Stage: "boot-rom", Layer: 0, Digests: map[crypto.Hash][]byte{crypto.SHA256: stageDigest(crypto.SHA256, 0xB0)}}
+	w := newHostWorld(t)
+	w.putStageTable(t, "stages", sha256Only, append([]appraisaltest.StageEntry{rom}, stageEntries(sha256Only, genuineBoot)...))
+
+	result := w.appraiseBoot(t, crypto.SHA256, genuineBoot, "stages")
+	assertVerifiedBoot(t, result)
+	assertStages(t, "firmware", result.FirmwareStages, StageList{
+		{Stage: "boot-rom", Class: StageEndorsed, Algorithm: "sha256", Digest: stageDigest(crypto.SHA256, 0xB0), Report: AppraisalCheckAKCertificate},
+		measuredStage(crypto.SHA256, genuineBoot[0], 0),
+		measuredStage(crypto.SHA256, genuineBoot[1], 1),
+		measuredStage(crypto.SHA256, genuineBoot[2], 0),
+	})
+
+	t.Run("NoVerifiedReport", func(t *testing.T) {
+		zero := uint64(0)
+		manifest := &refvalue.Manifest{ReferenceValues: []refvalue.ReferenceValue{{
+			Environment:  refvalue.Environment{Model: "boot-rom", Layer: &zero, Index: &zero},
+			Measurements: []refvalue.Measurement{{Digests: []refvalue.Digest{{Algorithm: 1, Value: stageDigest(crypto.SHA256, 0xB0)}}}},
+		}}}
+		replay := &bootReplay{log: &evidence.EventLog{}, bank: tpm2.TPMAlgSHA256, registers: map[int][]byte{}}
+		firmware, boot := judgeStages(manifest, crypto.SHA256, replay, "")
+		assertStages(t, "firmware", firmware, StageList{{Stage: "boot-rom", Class: StageAbsent}})
+		if boot != nil || firmware.Affirms() {
+			t.Fatalf("stages = %+v %+v, want an absent firmware stage that does not affirm", firmware, boot)
+		}
+	})
+}
+
+// The text an event carries proves nothing, so it never decides which
+// stage the event is: events whose text names other stages make the same
+// claims, and an unlisted event whose text names a stage is still unlisted.
+func TestStages_TextOfTheEventIsIgnored(t *testing.T) {
+	w := newHostWorld(t)
+	w.putStageTable(t, "stages", sha256Only, stageEntries(sha256Only, genuineBoot))
+	want := StageList{
+		measuredStage(crypto.SHA256, genuineBoot[0], 0),
+		measuredStage(crypto.SHA256, genuineBoot[1], 1),
+		measuredStage(crypto.SHA256, genuineBoot[2], 0),
+	}
+
+	t.Run("MisleadingText", func(t *testing.T) {
+		misled := append([]bootStage{}, genuineBoot...)
+		for i := range misled {
+			misled[i].text = genuineBoot[len(genuineBoot)-1-i].name
+		}
+		result := w.appraiseBoot(t, crypto.SHA256, misled, "stages")
+		assertVerifiedBoot(t, result)
+		assertStages(t, "firmware", result.FirmwareStages, want)
+	})
+	t.Run("UnlistedEventNamingAStage", func(t *testing.T) {
+		impostor := bootStage{name: "impostor", pcr: 7, fill: 0x7E, text: "secure-boot-policy"}
+		boot := append(append([]bootStage{}, genuineBoot...), impostor)
+		w.putStageTableOf(t, "impostor", sha256Only, boot, stageEntries(sha256Only, genuineBoot))
+		result := w.appraiseBoot(t, crypto.SHA256, boot, "impostor")
+		assertVerifiedBoot(t, result)
+		assertStages(t, "firmware", result.FirmwareStages, append(want,
+			StageClaim{Class: StageUnlisted, Register: u32(7), Position: u32(1), Algorithm: "sha256", Digest: stageDigest(crypto.SHA256, impostor.fill)}))
 	})
 }
