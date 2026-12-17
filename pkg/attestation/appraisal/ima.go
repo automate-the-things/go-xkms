@@ -285,10 +285,15 @@ func (a *imaAppraisal) judge(manifest *refvalue.Manifest, result *AttestationRes
 			reason += "files differ from the signed reference values: " + namePaths(m.Forged, c.forged)
 		}
 		return AppraisalCheck{Name: AppraisalCheckIMALog, Outcome: AppraisalForged, Reason: reason}
-	case refs != "" || m.BootAggregate != imaBootMatched || c.unknown > 0 || c.uncompared > 0 || c.violations > 0 || m.OtherRegister > 0:
+	case refs != "" || m.BootAggregate != imaBootMatched || c.files == 0 || c.unknown > 0 || c.uncompared > 0 || c.violations > 0 || m.OtherRegister > 0:
 		var parts []string
 		if refs != "" {
 			parts = append(parts, refs)
+		}
+		if refs == "" && c.files == 0 {
+			// boot_aggregate alone ties the list to the boot; it judges
+			// no file, so nothing affirms the os executables.
+			parts = append(parts, "the proven list names no file after boot_aggregate, so no file was judged")
 		}
 		switch m.BootAggregate {
 		case imaBootMissing:
@@ -374,6 +379,8 @@ func (a *imaAppraisal) bootAggregate(e *evidence.IMAEntry) string {
 type imaCounts struct {
 	m                                       *IMAMeasurements
 	forged, unknown, uncompared, violations int
+	// files is the number of entries compared after boot_aggregate.
+	files int
 	// named is the bytes of the paths m names.
 	named int
 }
@@ -383,6 +390,7 @@ type imaCounts struct {
 // the violations, which the quote proves, are counted.
 func (c *imaCounts) file(e *evidence.IMAEntry, files map[string]refvalue.File, folders []string, compare bool) {
 	m := c.m
+	c.files++
 	if e.Violation {
 		c.violations++
 		m.Violations++
