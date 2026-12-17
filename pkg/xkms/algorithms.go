@@ -15,9 +15,12 @@ package xkms
 
 import (
 	"cmp"
+	"crypto/fips140"
 	"slices"
 	"sort"
 
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
+	"github.com/jeremyhahn/go-xkms/pkg/keyrelease"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -44,6 +47,12 @@ func BuildAlgorithmsResponse(
 	// signingMap and kemMap accumulate per-algorithm backend lists.
 	signingMap := make(map[string]*types.AlgorithmInfo)
 	kemMap := make(map[string]*types.AlgorithmInfo)
+	signatures := make(map[types.SignatureAlgorithmName]struct{})
+	addSignatures := func(names ...types.SignatureAlgorithmName) {
+		for _, n := range names {
+			signatures[n] = struct{}{}
+		}
+	}
 
 	for _, bt := range backends {
 		name := string(bt)
@@ -59,23 +68,29 @@ func BuildAlgorithmsResponse(
 				Algorithm: types.AlgorithmECDSA.String(),
 				Curves:    declared.ECDSACurves,
 			}, name)
+			addSignatures(types.SigECDSAWithSHA256, types.SigECDSAWithSHA384, types.SigECDSAWithSHA512)
 		}
 		if len(declared.RSAKeySizes) > 0 {
 			mergeAlgorithm(signingMap, types.AlgorithmInfo{
 				Algorithm: types.AlgorithmRSA.String(),
 				KeySizes:  declared.RSAKeySizes,
 			}, name)
+			addSignatures(types.SigSHA256WithRSAPSS, types.SigSHA384WithRSAPSS, types.SigSHA512WithRSAPSS,
+				types.SigSHA256WithRSA, types.SigSHA384WithRSA, types.SigSHA512WithRSA)
 		}
 		if declared.Ed25519 {
 			mergeAlgorithm(signingMap, types.AlgorithmInfo{
 				Algorithm: types.AlgorithmEd25519.String(),
 			}, name)
+			addSignatures(types.SigEd25519)
 		}
 		for _, parameterSet := range declared.MLDSA {
 			mergeAlgorithm(signingMap, types.AlgorithmInfo{
 				Algorithm:   string(parameterSet),
 				PostQuantum: true,
 			}, name)
+			// A post-quantum signature is named by its key algorithm.
+			addSignatures(types.SignatureAlgorithmName(parameterSet))
 		}
 		for _, parameterSet := range declared.MLKEM {
 			mergeAlgorithm(kemMap, types.AlgorithmInfo{
@@ -85,10 +100,93 @@ func BuildAlgorithmsResponse(
 		}
 	}
 
+	sigNames := make([]string, 0, len(signatures))
+	for n := range signatures {
+		sigNames = append(sigNames, string(n))
+	}
+	slices.Sort(sigNames)
+
 	return &types.AlgorithmsResponse{
 		Signing:          sortedAlgorithms(signingMap),
 		KeyEncapsulation: sortedAlgorithms(kemMap),
+		Signatures:       sigNames,
+		Hashes:           buildNames(cryptoagility.KindHash),
+		AEADs:            buildNames(cryptoagility.KindAEAD),
+		KeyWraps:         buildNames(cryptoagility.KindKeyWrap),
+		Suites:           implementedSuites(),
 	}
+}
+
+// buildNames returns the sorted names of a kind the build supports: every
+// name of the identifier registry, less one implemented outside the Go
+// Cryptographic Module when FIPS mode is on (contract §4). go-xkms keeps
+// no approved list of its own.
+func buildNames(kind cryptoagility.Kind) []string {
+	var out []string
+	for _, id := range cryptoagility.Identifiers() {
+		if id.Kind != kind || (id.OutsideFIPSModule && fips140.Enabled()) {
+			continue
+		}
+		out = append(out, string(id.Name))
+	}
+	slices.Sort(out)
+	return out
+}
+
+// implementedSuites returns the key-encapsulation suites go-xkms
+// implements: the key release wrap's. Post-quantum and hybrid suites arrive
+// with the rows that add them (contract §2).
+func implementedSuites() []string {
+	return []string{string(keyrelease.SuiteDHKEMP256HKDFSHA256AES256GCM)}
+}
+
+
+// supportedSet returns every name a discovery response lists, the
+// supported set of contract §4.
+func supportedSet(resp *types.AlgorithmsResponse) cryptoagility.Set {
+	set := make(cryptoagility.Set)
+	add := func(names ...string) {
+		for _, n := range names {
+			set[cryptoagility.Name(n)] = struct{}{}
+		}
+	}
+	for _, infos := range [][]types.AlgorithmInfo{resp.Signing, resp.KeyEncapsulation} {
+		for _, info := range infos {
+			add(info.Algorithm)
+			add(info.Curves...)
+		}
+	}
+	add(resp.Signatures...)
+	add(resp.Hashes...)
+	add(resp.AEADs...)
+	add(resp.KeyWraps...)
+	add(resp.Suites...)
+	return set
+}
+
+// allowedAlgorithms returns, per use, the supported names of resp that the
+// operator and tenant policies allow, and the name each use would choose.
+// A nil policy limits nothing.
+func allowedAlgorithms(resp *types.AlgorithmsResponse, tenant string, operator, tenantPolicy *cryptoagility.Policy) (*types.AllowedAlgorithms, error) {
+	supported := supportedSet(resp)
+	out := &types.AllowedAlgorithms{Tenant: tenant}
+	for _, use := range cryptoagility.Uses() {
+		allowed, err := cryptoagility.Allowed(use, supported, operator, tenantPolicy, nil)
+		if err != nil {
+			return nil, err
+		}
+		names := make([]string, 0, len(allowed))
+		for n := range allowed {
+			names = append(names, string(n))
+		}
+		slices.Sort(names)
+		au := types.AllowedUse{Use: string(use), Allowed: names}
+		if chosen, err := cryptoagility.Choose(use, allowed); err == nil {
+			au.Default = string(chosen)
+		}
+		out.Uses = append(out.Uses, au)
+	}
+	return out, nil
 }
 
 // mergeAlgorithm adds the backend name, curves and key sizes to an existing
