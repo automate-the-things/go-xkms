@@ -252,6 +252,22 @@ func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error)
 	if err != nil {
 		return nil, fmt.Errorf("vtpm appraisal: sign the vm result: %w", err)
 	}
+	// The signed vm layer is kept under its own identifier, as the
+	// Appraiser keeps a quote appraisal, so an audit record or a key
+	// release that names it reads back the exact result. A result that
+	// cannot be kept is not returned.
+	if err := a.Results.Keep(ctx, tenant, &appraisal.AttestationResult{
+		ID:              signed.ID,
+		FormatVersion:   appraisal.ResultFormatVersion,
+		PlatformClass:   appraisal.PlatformClassTPM,
+		RootClass:       signed.RootClass,
+		Verified:        true,
+		ReferenceValues: ev.ReferenceValues,
+		AppraisedAt:     now,
+		Results:         []string{token},
+	}); err != nil {
+		return nil, fmt.Errorf("vtpm appraisal: keep the vm result: %w", err)
+	}
 	return &Result{
 		Tenant:          tenant,
 		AppraisedAt:     now,
