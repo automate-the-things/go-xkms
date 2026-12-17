@@ -420,6 +420,37 @@ func TestWriteHTTP01TokenFile_RefusesOverlappingSetup(t *testing.T) {
 	assert.True(t, os.IsNotExist(err))
 }
 
+
+// TestHTTP01TokenFile_HoldsFileOpenUntilRemoval: the token file stays open
+// from creation to removal, so after the original is unlinked its inode
+// cannot be reused by a new file at the token's name; removal leaves that new
+// file in place and then releases the handle.
+func TestHTTP01TokenFile_HoldsFileOpenUntilRemoval(t *testing.T) {
+	webroot := t.TempDir()
+	const token = "reuse-token"
+	tf, err := createHTTP01TokenFile(webroot, token, "ka", testLogger())
+	require.NoError(t, err)
+	require.NotNil(t, tf.file)
+	held, err := tf.file.Stat()
+	require.NoError(t, err, "the token file must be open after creation")
+	require.True(t, os.SameFile(tf.info, held))
+
+	tokenPath := filepath.Join(webroot, ".well-known", "acme-challenge", token)
+	require.NoError(t, os.Remove(tokenPath))
+	require.NoError(t, os.WriteFile(tokenPath, []byte("keep"), 0o600))
+	fresh, err := os.Lstat(tokenPath)
+	require.NoError(t, err)
+	require.False(t, os.SameFile(tf.info, fresh), "the open original's inode must not be reused")
+
+	tf.remove(testLogger())
+
+	got, err := os.ReadFile(tokenPath) //nolint:gosec // test temp dir
+	require.NoError(t, err, "removal must leave a new file at the token name")
+	assert.Equal(t, "keep", string(got))
+	_, err = tf.file.Stat()
+	assert.ErrorIs(t, err, os.ErrClosed, "removal must release the token file handle")
+}
+
 // TestComputeDNS01Response verifies the DNS-01 response computation matches
 // RFC 8555 Section 8.4: base64url(SHA-256(keyAuthorization)).
 func TestComputeDNS01Response(t *testing.T) {
