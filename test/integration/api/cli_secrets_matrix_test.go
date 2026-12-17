@@ -142,7 +142,7 @@ func (w *secretsWorkflow) exec(t *testing.T, cmd commands.CommandDefinition, ove
 	t.Helper()
 	result := w.runner.RunCommandTest(t, w.protocol, cmd, overrides)
 	if !result.Passed {
-		t.Logf("[%s] %s: %s\nstdout: %s\nstderr: %s", w.protocol, cmd.Name, result.Message, result.Stdout, result.Stderr)
+		t.Logf("[%s] %s: %s\nstdout: %s\nstderr: %s", w.protocol, cmd.Name, result.Message, commands.RedactOutput(result.Stdout), commands.RedactOutput(result.Stderr))
 	}
 	return result
 }
@@ -173,7 +173,7 @@ func (w *secretsWorkflow) cell(t *testing.T, name string, variants ...map[string
 		}
 		w.skipKnown(t, cmd, last)
 		t.Fatalf("[%s] %s failed: %s\nstdout: %s\nstderr: %s",
-			w.protocol, name, last.Message, last.Stdout, last.Stderr)
+			w.protocol, name, last.Message, commands.RedactOutput(last.Stdout), commands.RedactOutput(last.Stderr))
 	})
 	return stdout, passed
 }
@@ -227,7 +227,7 @@ func (w *secretsWorkflow) setupField(t setupFailer, name, field, out string, pas
 	value := jsonValue(out, field)
 	if value == "" {
 		t.Fatalf("[%s] %s exited zero without a JSON response carrying a nonempty %s\nstdout: %s",
-			w.protocol, name, field, out)
+			w.protocol, name, field, commands.RedactOutput(out))
 	}
 	return value
 }
