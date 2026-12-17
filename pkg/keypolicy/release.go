@@ -17,6 +17,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 )
 
 // ReleaseCondition is the attestation a workload must present before the
@@ -41,6 +43,16 @@ type ReleaseCondition struct {
 	// MaxEvidenceAgeSeconds is the oldest evidence, in seconds, that may
 	// release the key. It must be positive.
 	MaxEvidenceAgeSeconds int64 `json:"max_evidence_age_seconds"`
+
+	// MinRootClass is the lowest root class whose result may release the
+	// key. Empty means platform-rooted, never virtual, so a record stored
+	// before the field existed releases nothing to a virtual TPM.
+	MinRootClass claims.RootClass `json:"min_root_class,omitempty"`
+
+	// VTPMBoundaries are the virtual TPM boundaries accepted for a virtual
+	// result. They are named only when MinRootClass accepts virtual, and
+	// then at least one is required.
+	VTPMBoundaries []string `json:"vtpm_boundaries,omitempty"`
 }
 
 // LaunchMeasurement is one launch measurement a release requires.
@@ -54,10 +66,21 @@ func (c *ReleaseCondition) MaxEvidenceAge() time.Duration {
 	return time.Duration(c.MaxEvidenceAgeSeconds) * time.Second
 }
 
+// EffectiveMinRootClass returns MinRootClass, or platform-rooted when it is
+// empty.
+func (c *ReleaseCondition) EffectiveMinRootClass() claims.RootClass {
+	if c.MinRootClass == "" {
+		return claims.RootPlatformRooted
+	}
+	return c.MinRootClass
+}
+
 // Validate reports an *InvalidReleaseConditionError when the condition
 // could not admit any evidence safely: it is nil, names no platform class or
 // reference values, has a non-positive maximum age, or carries an unnamed,
-// empty or repeated launch measurement.
+// empty or repeated launch measurement, names an unknown root class or vTPM
+// boundary, accepts a virtual result without a boundary, or names a boundary
+// without accepting a virtual result.
 func (c *ReleaseCondition) Validate() error {
 	if c == nil {
 		return &InvalidReleaseConditionError{Reason: "no release condition"}
@@ -70,6 +93,9 @@ func (c *ReleaseCondition) Validate() error {
 	}
 	if c.MaxEvidenceAgeSeconds <= 0 {
 		return &InvalidReleaseConditionError{Reason: "maximum evidence age must be positive"}
+	}
+	if reason := c.validRootClass(); reason != "" {
+		return &InvalidReleaseConditionError{Reason: reason}
 	}
 	seen := make(map[string]struct{}, len(c.LaunchMeasurements))
 	for i, m := range c.LaunchMeasurements {
@@ -85,6 +111,28 @@ func (c *ReleaseCondition) Validate() error {
 		seen[m.Name] = struct{}{}
 	}
 	return nil
+}
+
+// validRootClass checks MinRootClass and VTPMBoundaries: a known class, and
+// boundaries named exactly when a virtual result is accepted, each of them
+// known.
+func (c *ReleaseCondition) validRootClass() string {
+	if c.MinRootClass != "" && !c.MinRootClass.Valid() {
+		return fmt.Sprintf("unknown root class %q", c.MinRootClass)
+	}
+	virtual := c.EffectiveMinRootClass() == claims.RootVirtual
+	if virtual && len(c.VTPMBoundaries) == 0 {
+		return "a virtual root class needs at least one vTPM boundary"
+	}
+	if !virtual && len(c.VTPMBoundaries) > 0 {
+		return "vTPM boundaries named but a virtual root class is not accepted"
+	}
+	for _, b := range c.VTPMBoundaries {
+		if !claims.ValidVTPMBoundary(b) {
+			return fmt.Sprintf("unknown vTPM boundary %q", b)
+		}
+	}
+	return ""
 }
 
 func validNames(what string, names []string) string {
