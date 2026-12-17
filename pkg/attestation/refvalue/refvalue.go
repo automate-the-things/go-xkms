@@ -27,6 +27,8 @@
 // class carries no index states final PCR values (PCRDigests); one whose class
 // carries an index states the digest of one event a component image extends
 // into that PCR, the index being the event's position (ComponentDigests).
+// A text-string measurement key names a register a confidential guest's
+// evidence states by name (Registers, RegisterDigests).
 //
 // Decoding, CoRIM validation and the COSE signature check are delegated to
 // the Veraison reference implementation (github.com/veraison/corim and
@@ -41,6 +43,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -208,6 +211,114 @@ func (m *Manifest) PCRDigests(hash crypto.Hash) (map[int][][]byte, error) {
 				}
 				out[idx] = append(out[idx], bytes.Clone(d.Value))
 			}
+		}
+	}
+	return out, nil
+}
+
+// Named registers: the measurement keys a confidential guest's reference
+// values use for registers that have a name and no TPM index. A signed CoRIM
+// states one as a text-string mkey, which Veraison decodes as
+// KeyKindCCAPlatformConfigID; Registers and RegisterDigests read such a key
+// as a register name and refuse any name outside this list.
+const (
+	// RegisterSNPMeasurement is an SEV-SNP report's launch MEASUREMENT.
+	RegisterSNPMeasurement = "snp-measurement"
+	// RegisterSNPHostData is an SEV-SNP report's HOST_DATA, stated as a
+	// raw value.
+	RegisterSNPHostData = "snp-host-data"
+	// RegisterTDXMRTD is a TDX quote's build-time measurement (MRTD).
+	RegisterTDXMRTD = "tdx-mrtd"
+	// RegisterTDXRTMR0 to RegisterTDXRTMR3 are a TDX quote's runtime
+	// measurement registers.
+	RegisterTDXRTMR0 = "tdx-rtmr0"
+	RegisterTDXRTMR1 = "tdx-rtmr1"
+	RegisterTDXRTMR2 = "tdx-rtmr2"
+	RegisterTDXRTMR3 = "tdx-rtmr3"
+)
+
+// registerNames lists the named registers in the order Registers returns.
+var registerNames = []string{
+	RegisterSNPMeasurement, RegisterSNPHostData, RegisterTDXMRTD,
+	RegisterTDXRTMR0, RegisterTDXRTMR1, RegisterTDXRTMR2, RegisterTDXRTMR3,
+}
+
+// Registers returns every register name this package reads.
+func Registers() []string {
+	return slices.Clone(registerNames)
+}
+
+// checkRegisterName refuses a name that is not one of Registers.
+func checkRegisterName(name string) error {
+	if !slices.Contains(registerNames, name) {
+		return &errs.Detail{Err: ErrRegisterName, Detail: strconv.Quote(name)}
+	}
+	return nil
+}
+
+// NewRegisterMeasurement returns a CoRIM measurement keyed by the named
+// register name, for a reference-value author to add digests or a raw value
+// to. A name that is not one of Registers is refused with ErrRegisterName.
+func NewRegisterMeasurement(name string) (*comid.Measurement, error) {
+	if err := checkRegisterName(name); err != nil {
+		return nil, err
+	}
+	m, err := comid.NewMeasurement(name, comid.CCAPlatformConfigIDType)
+	if err != nil {
+		return nil, &errs.Detail{Err: ErrRegisterName, Detail: err.Error()}
+	}
+	return m, nil
+}
+
+// Registers collects every measurement keyed by a register name, grouped by
+// name, from reference values that are not components. A text-string key
+// that is not one of the package's Registers is refused with
+// ErrRegisterName, so a misspelt register never silently drops its
+// reference value.
+func (m *Manifest) Registers() (map[string][]Measurement, error) {
+	out := make(map[string][]Measurement)
+	for _, rv := range m.ReferenceValues {
+		if rv.Environment.Index != nil {
+			continue // a component's digests; see ComponentDigests
+		}
+		for _, meas := range rv.Measurements {
+			if meas.Key.Kind != KeyKindCCAPlatformConfigID {
+				continue
+			}
+			if err := checkRegisterName(meas.Key.String); err != nil {
+				return nil, err
+			}
+			out[meas.Key.String] = append(out[meas.Key.String], meas)
+		}
+	}
+	return out, nil
+}
+
+// RegisterDigests returns every acceptable value of the named register
+// computed with hash. A name that is not one of Registers, or a manifest
+// that names an unknown register, is refused with ErrRegisterName; a digest
+// of the wrong length with ErrDigestLength.
+func (m *Manifest) RegisterDigests(name string, hash crypto.Hash) ([][]byte, error) {
+	if !selectableHash(hash) {
+		return nil, &errs.Detail{Err: ErrUnsupportedHash, Detail: hash.String()}
+	}
+	if err := checkRegisterName(name); err != nil {
+		return nil, err
+	}
+	regs, err := m.Registers()
+	if err != nil {
+		return nil, err
+	}
+	var out [][]byte
+	for _, meas := range regs[name] {
+		for _, d := range meas.Digests {
+			if h, ok := d.Hash(); !ok || h != hash {
+				continue
+			}
+			if len(d.Value) != hash.Size() {
+				return nil, &errs.Detail{Err: ErrDigestLength, Detail: "register " + name}
+			}
+			out = append(out, bytes.Clone(d.Value))
 		}
 	}
 	return out, nil

@@ -103,9 +103,6 @@ func New(cfg Config) (*Service, error) {
 // Encrypt seals data under the current version of the encryption key and
 // returns the ciphertext with the key_id of the version that sealed it. It
 // sends no annotations.
-// Encrypt seals data under the current version of the encryption key and
-// returns the ciphertext with the key_id of the version that sealed it. It
-// sends no annotations.
 //
 // The additional data binds the nonce mode, which go-xkms reports only
 // after it seals. Encrypt seals with the mode go-xkms last reported; when
