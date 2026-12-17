@@ -241,6 +241,64 @@ func (p *Params) Validate() error {
 	return nil
 }
 
+// issuanceLocks serializes, per name, the steps that create, sign or store
+// a name's key and certificate (issuance and import) against the revocation
+// cleanup that deletes them. Package-level, so every issuer sharing a
+// keystore or certificate store -- a root and its intermediates -- takes
+// the same lock for a name; distinct names never wait on one another.
+var issuanceLocks = &nameLocks{held: map[string]*nameLock{}}
+
+// nameLocks is a set of mutexes keyed by name, each dropped from the map
+// once nobody holds or waits on it.
+type nameLocks struct {
+	mu   sync.Mutex
+	held map[string]*nameLock
+}
+
+type nameLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// lock takes the lock of every distinct non-empty name, in sorted order so
+// two callers naming the same set cannot deadlock, and returns the function
+// that releases them all.
+func (l *nameLocks) lock(names ...string) func() {
+	sorted := make([]string, 0, len(names))
+	for _, n := range names {
+		if n != "" && !slices.Contains(sorted, n) {
+			sorted = append(sorted, n)
+		}
+	}
+	slices.Sort(sorted)
+
+	taken := make([]*nameLock, 0, len(sorted))
+	for _, n := range sorted {
+		l.mu.Lock()
+		nl := l.held[n]
+		if nl == nil {
+			nl = &nameLock{}
+			l.held[n] = nl
+		}
+		nl.refs++
+		l.mu.Unlock()
+		nl.mu.Lock()
+		taken = append(taken, nl)
+	}
+	return func() {
+		for i := len(taken) - 1; i >= 0; i-- {
+			nl := taken[i]
+			nl.mu.Unlock()
+			l.mu.Lock()
+			nl.refs--
+			if nl.refs == 0 {
+				delete(l.held, sorted[i])
+			}
+			l.mu.Unlock()
+		}
+	}
+}
+
 // CA implements the TrustedCA interface for certificate authority operations.
 //
 // CA is designed to be embedded by higher-level CA implementations such as
@@ -2350,6 +2408,12 @@ func (ca *CA) signCSR(ctx context.Context, csrPEM []byte, opts *SignOptions, req
 		return nil, &errs.Detail{Err: ErrInvalidCSR, Detail: fmt.Sprintf("invalid CSR signature: %v", err)}
 	}
 
+	// Direct CSR signing (no originating request) takes the name's issuance
+	// lock here; IssueCertificateWithProfile already holds it.
+	if request == nil {
+		defer issuanceLocks.lock(csr.Subject.CommonName)()
+	}
+
 	return ca.signVerifiedCSR(ctx, csr, opts, request)
 }
 
@@ -2861,6 +2925,15 @@ func (ca *CA) IssueCertificateWithProfile(ctx context.Context, request *Certific
 		return nil, err
 	}
 
+	// Hold the name's issuance lock from the existence check to the
+	// issued-key record, so a revocation cleanup for the same name cannot
+	// delete the key this issuance reuses or the certificate it stores.
+	keyCN := ""
+	if request.KeyAttributes != nil {
+		keyCN = request.KeyAttributes.CN
+	}
+	defer issuanceLocks.lock(request.Subject.CommonName, keyCN)()
+
 	// Check if certificate already exists
 	exists, err := ca.certStore.GetCertificate(request.Subject.CommonName)
 	if err == nil && exists != nil {
@@ -2949,6 +3022,7 @@ func (ca *CA) IssueCertificateForKey(ctx context.Context, request *CertificateRe
 	if err := request.Validate(); err != nil {
 		return nil, err
 	}
+	defer issuanceLocks.lock(request.Subject.CommonName)()
 
 	// The SANs travel on the sign options alone: signVerifiedCSR appends them
 	// to the request's own, so naming them on both would list each twice.
