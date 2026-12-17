@@ -26,6 +26,33 @@ import (
 	"math/big"
 )
 
+// OfflineSigningRequest is the signing request of one child of an offline
+// root (SPEC row ca-continuity).
+type OfflineSigningRequest struct {
+	// CommonName names the identity the request is for.
+	CommonName string
+	// CSR is the PEM-encoded PKCS#10 request, signed by the identity's key.
+	// It asks for a CA certificate at the identity's path length and, for
+	// the TPM endorsement intermediate, the tcg-kp-EKCertificate usage.
+	CSR []byte
+}
+
+// OfflineRootCA is the part of a CA that works under an offline root: its
+// key never reaches the node, and the CA waits for the certificates the
+// offline root signs for the root's children. The concrete ca.CA type
+// satisfies it.
+type OfflineRootCA interface {
+	// OfflineSigningRequests returns a request for each child of the root
+	// that still waits for its certificate (empty when none waits).
+	OfflineSigningRequests(ctx context.Context) ([]OfflineSigningRequest, error)
+	// ImportIssuedCA takes one certificate the offline root signed, PEM or
+	// DER, and returns the common name of the identity it completes.
+	ImportIssuedCA(ctx context.Context, cert []byte) (string, error)
+	// AwaitingIssuedCA lists the identities still waiting for their
+	// certificate.
+	AwaitingIssuedCA() []string
+}
+
 // CA defines the Certificate Authority operations that the XKMSService
 // needs. All methods use only stdlib types to avoid import cycles.
 //
