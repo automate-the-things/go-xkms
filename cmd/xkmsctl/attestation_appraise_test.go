@@ -152,6 +152,39 @@ func TestAttestationAppraiseCmd_Verified(t *testing.T) {
 	assert.Len(t, got.Checks, 2)
 }
 
+func TestAttestationAppraiseCmd_Stages(t *testing.T) {
+	ev := writeAppraiseEvidence(t)
+	var result client.AttestationAppraisalResult
+	require.NoError(t, json.Unmarshal([]byte(`{
+		"verified": true,
+		"reference_values": "rv1",
+		"firmware_stages": [
+			{"stage": "boot-rom", "class": "endorsed", "algorithm": "sha256", "digest": "sLCw", "report": "ak-certificate"},
+			{"stage": "trusted-firmware", "class": "measured", "register": 0, "position": 1, "algorithm": "sha256", "digest": "AgIC"},
+			{"class": "unlisted", "register": 0, "position": 2, "algorithm": "sha256", "digest": "Dg4O"}
+		],
+		"boot_stages": [
+			{"stage": "kernel", "class": "measured", "register": 4, "position": 0, "algorithm": "sha256", "digest": "BAQE"}
+		]
+	}`), &result))
+
+	mock := &mockAppraiseClient{result: &result}
+	out, _, code := runEndorsementCmd(t, mock, attestationAppraiseCmd, "text", nil, appraiseFlags(ev))
+	assert.Equal(t, -1, code)
+	assert.Contains(t, out, "Firmware stage boot-rom: endorsed by ak-certificate (sha256 b0b0b0)")
+	assert.Contains(t, out, "Firmware stage trusted-firmware: measured at PCR 0 event 1 (sha256 020202)")
+	assert.Contains(t, out, "Firmware event at PCR 0 event 2: unlisted (sha256 0e0e0e)")
+	assert.Contains(t, out, "Boot stage kernel: measured at PCR 4 event 0 (sha256 040404)")
+
+	mock = &mockAppraiseClient{result: &result}
+	out, _, code = runEndorsementCmd(t, mock, attestationAppraiseCmd, "json", nil, appraiseFlags(ev))
+	assert.Equal(t, -1, code)
+	var got client.AttestationAppraisalResult
+	require.NoError(t, json.Unmarshal([]byte(out), &got))
+	assert.Len(t, got.FirmwareStages, 3)
+	assert.Len(t, got.BootStages, 1)
+}
+
 func TestAttestationAppraiseCmd_NotVerified(t *testing.T) {
 	ev := writeAppraiseEvidence(t)
 
