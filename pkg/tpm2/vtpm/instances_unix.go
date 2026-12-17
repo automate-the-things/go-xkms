@@ -78,10 +78,13 @@ func (m *Manager) prepareRunAs(inst *instance) error {
 	return m.parkState(inst)
 }
 
-// parkState gives inst's state directory to the Manager while no process of
-// inst runs: from the exit of one process until the next start has checked
-// the state and handed it over, the instance's user can neither read nor
-// change it.
+// parkState gives inst's state directory, and every regular file in it, to
+// the Manager (each file 0600) while no process of inst runs: from the exit
+// of one process until the next start has checked the state and handed it
+// over, the instance's user can open nothing in it. A file with another
+// link is left as it is (the link may be anyone's file) and refused by the
+// next digest. What parking cannot take back is a descriptor a process of
+// the user opened before the park: it keeps the access it was opened with.
 func (m *Manager) parkState(inst *instance) error {
 	if err := os.Lchown(inst.stateDir, os.Geteuid(), os.Getegid()); err != nil {
 		return fmt.Errorf("vtpm: park %s: %w", inst.stateDir, err)
@@ -89,13 +92,21 @@ func (m *Manager) parkState(inst *instance) error {
 	if err := os.Chmod(inst.stateDir, 0o700); err != nil {
 		return fmt.Errorf("vtpm: park %s: %w", inst.stateDir, err)
 	}
+	if err := ownStateFiles(inst.stateDir, os.Geteuid(), os.Getegid()); err != nil {
+		return fmt.Errorf("vtpm: park %s: %w", inst.stateDir, err)
+	}
 	return nil
 }
 
-// handState gives inst's checked state directory to its user, just before
-// its swtpm starts.
+// handState gives inst's checked state directory and its files to its user,
+// just before its swtpm starts: the files first, while the directory is
+// still the Manager's.
 func (m *Manager) handState(inst *instance) error {
-	if err := os.Lchown(inst.stateDir, int(inst.runAs.UID), int(inst.runAs.GID)); err != nil {
+	uid, gid := int(inst.runAs.UID), int(inst.runAs.GID)
+	if err := ownStateFiles(inst.stateDir, uid, gid); err != nil {
+		return fmt.Errorf("vtpm: hand over %s: %w", inst.stateDir, err)
+	}
+	if err := os.Lchown(inst.stateDir, uid, gid); err != nil {
 		return fmt.Errorf("vtpm: hand over %s: %w", inst.stateDir, err)
 	}
 	return nil
@@ -137,6 +148,54 @@ func (m *Manager) refuseSharedUser(inst *instance, uid int) error {
 }
 
 // dirOwner returns the owner of the directory dir, which must not be a link.
+// ownStateFiles gives every regular file of the state directory dir to uid
+// and gid, mode 0600. Each file is changed through a descriptor opened
+// without following a link; one with more than one link is left alone.
+// Entries that are not regular files are left for stateDigest to refuse.
+func ownStateFiles(dir string, uid, gid int) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if !e.Type().IsRegular() {
+			continue
+		}
+		if err := ownStateFile(filepath.Join(dir, e.Name()), uid, gid); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ownStateFile gives the state file at path to uid and gid, mode 0600,
+// unless it is not a regular file or has another link.
+func ownStateFile(path string, uid, gid int) error {
+	f, err := openNoFollow(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || !singleLink(info) {
+		return nil
+	}
+	if err := f.Chown(uid, gid); err != nil {
+		return err
+	}
+	return f.Chmod(0o600)
+}
+
+// singleLink reports whether the file info describes has exactly one link.
+// When the link count cannot be read the answer is false.
+func singleLink(info os.FileInfo) bool {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	return ok && st.Nlink == 1
+}
+
 func dirOwner(dir string) (int, error) {
 	info, err := os.Lstat(dir)
 	if err != nil {

@@ -62,3 +62,9 @@ func runAsAttr(*Credential) *syscall.SysProcAttr {
 func openNoFollow(string) (*os.File, error) {
 	return nil, ErrRunAsUnsupported
 }
+
+// singleLink reports true: named instances, whose state is digested, do not
+// run on this platform.
+func singleLink(os.FileInfo) bool {
+	return true
+}
