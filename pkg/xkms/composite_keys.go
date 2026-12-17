@@ -63,7 +63,7 @@ func (c *compositeBackend) GenerateRSA(ctx context.Context, attrs *types.KeyAttr
 	}
 
 	// Wrap in OpaqueKey for safe operations
-	pub := publicKey(key)
+	pub := c.generatedPublicKey(ctx, attrs, key)
 	if pub == nil {
 		return nil, &ErrPublicKeyExtraction{Algorithm: "RSA"}
 	}
@@ -110,7 +110,7 @@ func (c *compositeBackend) GenerateECDSA(ctx context.Context, attrs *types.KeyAt
 }
 
 // generatedPublicKey returns the public half of a key the provider has just
-// generated. The AWS KMS, Azure Key Vault and GCP KMS providers create the
+// generated or returned from GetKey. The AWS KMS, Azure Key Vault and GCP KMS providers create the
 // remote key and return none, so the public key is read back through the
 // provider's signer for that key.
 func (c *compositeBackend) generatedPublicKey(ctx context.Context, attrs *types.KeyAttributes, key crypto.PrivateKey) crypto.PublicKey {
@@ -178,8 +178,9 @@ func (c *compositeBackend) GetKey(ctx context.Context, attrs *types.KeyAttribute
 		return nil, &ErrKeyOperation{Operation: "get key", Err: err}
 	}
 
-	// Wrap in OpaqueKey for safe operations
-	pub := publicKey(key)
+	// Wrap in OpaqueKey for safe operations. A cloud provider returns no
+	// key for a key it holds, so its public key is read through the signer.
+	pub := c.generatedPublicKey(ctx, attrs, key)
 	if pub == nil {
 		return nil, &ErrPublicKeyExtraction{Algorithm: "retrieved"}
 	}
