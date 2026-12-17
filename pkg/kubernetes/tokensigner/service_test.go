@@ -1,0 +1,409 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+//go:build kubernetes
+
+package tokensigner_test
+
+import (
+	"context"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"sort"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	jose "github.com/go-jose/go-jose/v4"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	externaljwtv1 "k8s.io/externaljwt/apis/v1"
+
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport/embedded"
+	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
+	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
+	"github.com/jeremyhahn/go-xkms/pkg/kubernetes/tokensigner"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
+)
+
+// The API server's accepted token algorithms. The tokens are verified by
+// go-jose, a JWT library that shares no code with this repository's signer.
+var apiServerAlgorithms = []jose.SignatureAlgorithm{jose.RS256, jose.ES256, jose.ES384, jose.ES512}
+
+// newKeyService is a real in-process key service over a software backend,
+// reached through the embedded transport, with a key-version store so Sign
+// reports the version that signed.
+func newKeyService(t *testing.T) transport.Client {
+	t.Helper()
+	provider, err := software.NewBackend(&software.Config{KeyStorage: storage.NewMemory()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend, err := xkms.New(&xkms.BackendConfig{Backend: provider, CertStorage: storage.NewMemory()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = backend.Close() })
+	svc, err := xkms.NewService(&xkms.ServiceConfig{Backends: map[string]xkms.Backend{"software": backend}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	versions, err := keyversion.NewStore(testutil.NewMemoryDAOFactory())
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.SetKeyVersionStore(versions)
+	client, err := embedded.New(svc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client
+}
+
+func generateKey(t *testing.T, client transport.Client, req *transport.GenerateKeyRequest) {
+	t.Helper()
+	req.Backend = "software"
+	if _, err := client.GenerateKey(context.Background(), req); err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+}
+
+func generateECDSA(t *testing.T, client transport.Client, keyID, curve string) {
+	t.Helper()
+	generateKey(t, client, &transport.GenerateKeyRequest{KeyID: keyID, KeyType: "ECDSA", Algorithm: "ECDSA", Curve: curve})
+}
+
+func rotateKey(t *testing.T, client transport.Client, keyID string) {
+	t.Helper()
+	if _, err := client.RotateKey(context.Background(), &transport.RotateKeyRequest{Backend: "software", KeyID: keyID}); err != nil {
+		t.Fatalf("RotateKey: %v", err)
+	}
+}
+
+func newSigner(t *testing.T, client tokensigner.Client, keyID string) *tokensigner.Service {
+	t.Helper()
+	svc, err := tokensigner.New(context.Background(), &tokensigner.Config{
+		Client: client, Backend: "software", KeyID: keyID, MaxTokenLifetime: time.Hour,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	return svc
+}
+
+// claims is a service-account token payload as the API server sends it:
+// base64url without padding.
+func claims(t *testing.T) string {
+	t.Helper()
+	raw, err := json.Marshal(map[string]any{
+		"iss": "https://kubernetes.default.svc.cluster.local",
+		"sub": "system:serviceaccount:default:builder",
+		"aud": []string{"https://kubernetes.default.svc.cluster.local"},
+		"iat": 1765929600,
+		"exp": 1765933200,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return base64.RawURLEncoding.EncodeToString(raw)
+}
+
+// signToken signs payload through the service and assembles the JWT.
+func signToken(t *testing.T, svc *tokensigner.Service, payload string) string {
+	t.Helper()
+	resp, err := svc.Sign(context.Background(), &externaljwtv1.SignJWTRequest{Claims: payload})
+	if err != nil {
+		t.Fatalf("Sign: %v", err)
+	}
+	return resp.GetHeader() + "." + payload + "." + resp.GetSignature()
+}
+
+// verifyWithFetchedKeys verifies token with go-jose against the key FetchKeys
+// publishes under the token's key identifier, and returns that identifier.
+func verifyWithFetchedKeys(t *testing.T, svc *tokensigner.Service, token, payload string) string {
+	t.Helper()
+	jws, err := jose.ParseSigned(token, apiServerAlgorithms)
+	if err != nil {
+		t.Fatalf("go-jose cannot parse the token: %v", err)
+	}
+	kid := jws.Signatures[0].Header.KeyID
+	keys, err := svc.FetchKeys(context.Background(), &externaljwtv1.FetchKeysRequest{})
+	if err != nil {
+		t.Fatalf("FetchKeys: %v", err)
+	}
+	for _, k := range keys.GetKeys() {
+		if k.GetKeyId() != kid {
+			continue
+		}
+		pub, err := x509.ParsePKIXPublicKey(k.GetKey())
+		if err != nil {
+			t.Fatalf("fetched key %s is not PKIX: %v", kid, err)
+		}
+		got, err := jws.Verify(pub)
+		if err != nil {
+			t.Fatalf("go-jose refuses the token signed by %s: %v", kid, err)
+		}
+		want, _ := base64.RawURLEncoding.DecodeString(payload)
+		if string(got) != string(want) {
+			t.Fatalf("verified payload %q, want %q", got, want)
+		}
+		return kid
+	}
+	t.Fatalf("FetchKeys publishes no key %q", kid)
+	return ""
+}
+
+func fetchedKeyIDs(t *testing.T, svc *tokensigner.Service) []string {
+	t.Helper()
+	keys, err := svc.FetchKeys(context.Background(), &externaljwtv1.FetchKeysRequest{})
+	if err != nil {
+		t.Fatalf("FetchKeys: %v", err)
+	}
+	ids := make([]string, 0, len(keys.GetKeys()))
+	for _, k := range keys.GetKeys() {
+		ids = append(ids, k.GetKeyId())
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+func TestSign_VerifiesWithFetchedKey(t *testing.T) {
+	for _, tc := range []struct {
+		alg string
+		req transport.GenerateKeyRequest
+	}{
+		{alg: "ES256", req: transport.GenerateKeyRequest{KeyType: "ECDSA", Algorithm: "ECDSA", Curve: "P-256"}},
+		{alg: "ES384", req: transport.GenerateKeyRequest{KeyType: "ECDSA", Algorithm: "ECDSA", Curve: "P-384"}},
+		{alg: "ES512", req: transport.GenerateKeyRequest{KeyType: "ECDSA", Algorithm: "ECDSA", Curve: "P-521"}},
+		{alg: "RS256", req: transport.GenerateKeyRequest{KeyType: "signing", Algorithm: "rsa", KeySize: 2048}},
+	} {
+		t.Run(tc.alg, func(t *testing.T) {
+			client := newKeyService(t)
+			req := tc.req
+			req.KeyID = "sa-signer"
+			generateKey(t, client, &req)
+			svc := newSigner(t, client, "sa-signer")
+
+			payload := claims(t)
+			token := signToken(t, svc, payload)
+			if kid := verifyWithFetchedKeys(t, svc, token, payload); kid != "sa-signer/1" {
+				t.Fatalf("kid %q, want sa-signer/1", kid)
+			}
+			jws, _ := jose.ParseSigned(token, apiServerAlgorithms)
+			if got := jws.Signatures[0].Header.Algorithm; got != tc.alg {
+				t.Fatalf("alg %q, want %s", got, tc.alg)
+			}
+		})
+	}
+}
+
+// rotatingClient rotates the key inside Sign, after the signer has read the
+// current version for the header and before the service signs.
+type rotatingClient struct {
+	transport.Client
+	t         *testing.T
+	rotations atomic.Int32
+	signs     atomic.Int32
+}
+
+func (c *rotatingClient) Sign(ctx context.Context, req *transport.SignRequest) (*transport.SignResponse, error) {
+	c.signs.Add(1)
+	if c.rotations.Add(-1) >= 0 {
+		rotateKey(c.t, c.Client, req.KeyID)
+	}
+	return c.Client.Sign(ctx, req)
+}
+
+func TestSign_RotationBetweenHeaderAndSignature(t *testing.T) {
+	t.Run("one rotation: the header names the version that signed", func(t *testing.T) {
+		client := &rotatingClient{Client: newKeyService(t), t: t}
+		generateECDSA(t, client.Client, "sa-signer", "P-256")
+		svc := newSigner(t, client, "sa-signer")
+
+		client.rotations.Store(1)
+		payload := claims(t)
+		token := signToken(t, svc, payload)
+		if kid := verifyWithFetchedKeys(t, svc, token, payload); kid != "sa-signer/2" {
+			t.Fatalf("kid %q, want sa-signer/2: the version the rotation made current signed", kid)
+		}
+		if got := client.signs.Load(); got != 2 {
+			t.Fatalf("%d signatures, want 2: one refused for naming the old version, one kept", got)
+		}
+	})
+
+	t.Run("rotation on every attempt fails after three", func(t *testing.T) {
+		client := &rotatingClient{Client: newKeyService(t), t: t}
+		generateECDSA(t, client.Client, "sa-signer", "P-256")
+		svc := newSigner(t, client, "sa-signer")
+
+		client.rotations.Store(100)
+		_, err := svc.Sign(context.Background(), &externaljwtv1.SignJWTRequest{Claims: claims(t)})
+		if !errors.Is(err, tokensigner.ErrKeyRotating) {
+			t.Fatalf("Sign error %v, want ErrKeyRotating", err)
+		}
+		if status.Code(err) != codes.Unavailable {
+			t.Fatalf("code %v, want Unavailable", status.Code(err))
+		}
+		if got := client.signs.Load(); got != 3 {
+			t.Fatalf("%d attempts, want 3", got)
+		}
+	})
+}
+
+func TestSign_HeaderFields(t *testing.T) {
+	client := newKeyService(t)
+	generateECDSA(t, client, "sa-signer", "P-384")
+	svc := newSigner(t, client, "sa-signer")
+
+	resp, err := svc.Sign(context.Background(), &externaljwtv1.SignJWTRequest{Claims: claims(t)})
+	if err != nil {
+		t.Fatalf("Sign: %v", err)
+	}
+	if strings.ContainsAny(resp.GetHeader(), "=+/") || strings.ContainsAny(resp.GetSignature(), "=+/") {
+		t.Fatalf("header and signature must be base64url without padding: %q %q", resp.GetHeader(), resp.GetSignature())
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(resp.GetHeader())
+	if err != nil {
+		t.Fatalf("header is not base64url: %v", err)
+	}
+	var header map[string]any
+	if err := json.Unmarshal(raw, &header); err != nil {
+		t.Fatalf("header is not JSON: %v", err)
+	}
+	want := map[string]any{"alg": "ES384", "kid": "sa-signer/1", "typ": "JWT"}
+	if len(header) != len(want) {
+		t.Fatalf("header %v carries fields beyond alg, kid and typ", header)
+	}
+	for k, v := range want {
+		if header[k] != v {
+			t.Fatalf("header %s = %v, want %v", k, header[k], v)
+		}
+	}
+	sig, err := base64.RawURLEncoding.DecodeString(resp.GetSignature())
+	if err != nil || len(sig) != 96 {
+		t.Fatalf("ES384 signature is %d bytes (err %v), want the 96-byte r||s form", len(sig), err)
+	}
+
+	for _, bad := range []string{"", "not base64!", claims(t) + "=", "a.b"} {
+		_, err := svc.Sign(context.Background(), &externaljwtv1.SignJWTRequest{Claims: bad})
+		if !errors.Is(err, tokensigner.ErrClaimsInvalid) || status.Code(err) != codes.InvalidArgument {
+			t.Fatalf("claims %q: error %v (code %v), want ErrClaimsInvalid InvalidArgument", bad, err, status.Code(err))
+		}
+	}
+}
+
+func TestFetchKeys_DisabledVersionGone(t *testing.T) {
+	ctx := context.Background()
+	client := newKeyService(t)
+	generateECDSA(t, client, "sa-signer", "P-256")
+	svc := newSigner(t, client, "sa-signer")
+	payload := claims(t)
+	oldToken := signToken(t, svc, payload)
+
+	rotateKey(t, client, "sa-signer")
+	if got := fetchedKeyIDs(t, svc); strings.Join(got, ",") != "sa-signer/1,sa-signer/2" {
+		t.Fatalf("after rotation FetchKeys %v, want both versions", got)
+	}
+	verifyWithFetchedKeys(t, svc, oldToken, payload)
+
+	if _, err := client.DisableKeyVersion(ctx, &transport.KeyVersionRequest{Backend: "software", KeyID: "sa-signer", Version: 1}); err != nil {
+		t.Fatalf("DisableKeyVersion: %v", err)
+	}
+	resp, err := svc.FetchKeys(ctx, &externaljwtv1.FetchKeysRequest{})
+	if err != nil {
+		t.Fatalf("FetchKeys: %v", err)
+	}
+	if len(resp.GetKeys()) != 1 || resp.GetKeys()[0].GetKeyId() != "sa-signer/2" {
+		t.Fatalf("FetchKeys %v, want only sa-signer/2 once version 1 is disabled", fetchedKeyIDs(t, svc))
+	}
+	if resp.GetKeys()[0].GetExcludeFromOidcDiscovery() {
+		t.Fatal("a signing key must stay in OIDC discovery")
+	}
+	if resp.GetRefreshHintSeconds() <= 0 {
+		t.Fatalf("refresh hint %d, want > 0", resp.GetRefreshHintSeconds())
+	}
+	if resp.GetDataTimestamp() == nil || resp.GetDataTimestamp().AsTime().IsZero() {
+		t.Fatal("FetchKeys must report when it read the keys")
+	}
+	newToken := signToken(t, svc, payload)
+	if kid := verifyWithFetchedKeys(t, svc, newToken, payload); kid != "sa-signer/2" {
+		t.Fatalf("kid %q, want sa-signer/2", kid)
+	}
+}
+
+func TestMetadata_LifetimeBounds(t *testing.T) {
+	client := newKeyService(t)
+	generateECDSA(t, client, "sa-signer", "P-256")
+	for _, tc := range []struct {
+		lifetime time.Duration
+		ok       bool
+	}{
+		{lifetime: 0},
+		{lifetime: -time.Hour},
+		{lifetime: 10*time.Minute - time.Second},
+		{lifetime: 10 * time.Minute, ok: true},
+		{lifetime: 24 * time.Hour, ok: true},
+		{lifetime: tokensigner.MaxTokenLifetimeLimit, ok: true},
+		{lifetime: tokensigner.MaxTokenLifetimeLimit + time.Second},
+		{lifetime: 10*time.Minute + 500*time.Millisecond},
+	} {
+		svc, err := tokensigner.New(context.Background(), &tokensigner.Config{
+			Client: client, Backend: "software", KeyID: "sa-signer", MaxTokenLifetime: tc.lifetime,
+		})
+		if !tc.ok {
+			if !errors.Is(err, tokensigner.ErrMaxTokenLifetime) {
+				t.Fatalf("lifetime %v: error %v, want ErrMaxTokenLifetime", tc.lifetime, err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("lifetime %v: %v", tc.lifetime, err)
+		}
+		meta, err := svc.Metadata(context.Background(), &externaljwtv1.MetadataRequest{})
+		if err != nil {
+			t.Fatalf("Metadata: %v", err)
+		}
+		if got, want := meta.GetMaxTokenExpirationSeconds(), int64(tc.lifetime/time.Second); got != want {
+			t.Fatalf("max token expiration %d s, want %d", got, want)
+		}
+	}
+}
+
+func TestNew_UnsupportedAlgorithmRefused(t *testing.T) {
+	ctx := context.Background()
+	client := newKeyService(t)
+	generateKey(t, client, &transport.GenerateKeyRequest{KeyID: "ed", KeyType: "signing", Algorithm: "ed25519"})
+	_, err := tokensigner.New(ctx, &tokensigner.Config{Client: client, Backend: "software", KeyID: "ed", MaxTokenLifetime: time.Hour})
+	if !errors.Is(err, tokensigner.ErrAlgorithmUnsupported) {
+		t.Fatalf("Ed25519 key: error %v, want ErrAlgorithmUnsupported", err)
+	}
+
+	for name, cfg := range map[string]*tokensigner.Config{
+		"nil config": nil,
+		"no client":  {KeyID: "ed", MaxTokenLifetime: time.Hour},
+		"no key":     {Client: client, MaxTokenLifetime: time.Hour},
+	} {
+		if _, err := tokensigner.New(ctx, cfg); err == nil {
+			t.Fatalf("%s: New accepted it", name)
+		}
+	}
+	if _, err := tokensigner.New(ctx, &tokensigner.Config{Client: client, Backend: "software", KeyID: "absent", MaxTokenLifetime: time.Hour}); err == nil {
+		t.Fatal("New accepted a key the service does not hold")
+	}
+}

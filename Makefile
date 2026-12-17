@@ -466,7 +466,8 @@ XKMS_PKCS11_BACKENDS ?= software
 
 # Test configuration - include codec build tags for go-codec support
 # Include frost tag for threshold signature scheme unit tests (issue #703)
-TEST_TAGS := codec_cbor codec_json codec_msgpack tpm_simulator frost
+# Include kubernetes tag for the Kubernetes token signer (pkg/kubernetes, #3073)
+TEST_TAGS := codec_cbor codec_json codec_msgpack tpm_simulator frost kubernetes
 # Per-binary go test bound for the unit lanes CI's Unit Tests job runs through
 # `make coverage` (#1587): above that job's slowest green run, 70m, and below
 # its 140m timeout-minutes, so a hung test fails with a goroutine dump first.
