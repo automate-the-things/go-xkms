@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/internal/kmsprovenance"
 	"github.com/jeremyhahn/go-xkms/pkg/signing"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/releasesigningtest"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -130,7 +131,7 @@ func TestNewRepositorySigner_RefusesASoftwareBackedServiceKey(t *testing.T) {
 	require.NoError(t, err)
 	held, ok := resolved.(KMSSigner)
 	require.True(t, ok, "the service's repository signer names the store of the backend holding its key")
-	assert.Equal(t, types.StoreSoftware, held.KeyStore())
+	assert.Equal(t, types.StoreSoftware, held.KMSKey().Store())
 	certificate := f.pki.codeSigning(t, resolved.Public())
 
 	signer, err := NewRepositorySigner(ctx, fx.Service, releasesigningtest.Repository, &SignerConfig{Certificate: certificate, Registry: f.client})
@@ -166,6 +167,12 @@ func (s *strictCurveSigner) Sign(random io.Reader, digest []byte, opts crypto.Si
 		return nil, fmt.Errorf("strict %s signer: refuses %v over a %d-byte digest", s.key.Curve.Params().Name, opts.HashFunc(), len(digest))
 	}
 	return s.key.Sign(random, digest, opts)
+}
+
+// KMSKey returns the backend's proof of the store that holds the key,
+// with this signer as the one that signs (image.KMSSigner).
+func (s *strictCurveSigner) KMSKey() kmsprovenance.Key {
+	return kmsprovenance.New(s.KeyStore(), s)
 }
 
 func TestNewRepositorySigner_SignsImagesWithAStrictP384Key(t *testing.T) {
@@ -264,6 +271,12 @@ func (s *fixedHashSigner) KeyStore() types.StoreType { return types.StoreGCPKMS 
 
 func (s *fixedHashSigner) Sign(r io.Reader, digest []byte, _ crypto.SignerOpts) ([]byte, error) {
 	return rsa.SignPKCS1v15(r, s.key, s.hash, digest)
+}
+
+// KMSKey returns the backend's proof of the store that holds the key,
+// with this signer as the one that signs (image.KMSSigner).
+func (s *fixedHashSigner) KMSKey() kmsprovenance.Key {
+	return kmsprovenance.New(s.KeyStore(), s)
 }
 
 func (s *fixedHashSigner) SignsPKCS1v15() bool { return true }
