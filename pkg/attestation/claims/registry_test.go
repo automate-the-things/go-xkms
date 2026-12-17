@@ -195,6 +195,8 @@ func TestEmbeddedRegistryNotReplaceable(t *testing.T) {
 		}
 	}
 	slices.Sort(funcs)
+	// RootClass.AtLeast, RootClass.Valid, ValidHostClass and
+	// ValidVTPMBoundary (rootclass.go) only judge names.
 	want := []string{"ByLayer", "Check", "Claim.Allows", "ClaimError.Error", "ClaimError.Unwrap", "Lookup",
 		"RootClass.AtLeast", "RootClass.Valid", "ValidHostClass", "ValidVTPMBoundary"}
 	if !slices.Equal(funcs, want) {

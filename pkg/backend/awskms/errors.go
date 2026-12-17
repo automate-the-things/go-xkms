@@ -57,6 +57,11 @@ var (
 	// KeyMetadata.KeyId).
 	ErrMalformedResponse = errors.New("awskms: malformed AWS KMS response")
 
+	// ErrAdoptedKeyMismatch is returned by AdoptKey when the KMS key under
+	// the alias is not the key asked for: another spec, another usage, or a
+	// key that is not enabled. No record is written for it.
+	ErrAdoptedKeyMismatch = errors.New("awskms: the KMS key under the alias is not the key asked for")
+
 	// ErrUnsupportedKeyType is returned when an unsupported key type is requested.
 	ErrUnsupportedKeyType = errors.New("awskms: unsupported key type")
 
