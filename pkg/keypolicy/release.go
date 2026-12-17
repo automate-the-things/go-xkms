@@ -88,9 +88,8 @@ func (c *ReleaseCondition) Validate() error {
 // ValidateWrite reports what a policy write refuses: everything Validate
 // refuses, except an omitted (zero) maximum evidence age, which the
 // attested-key-release contract (§5) defines as the server's configured
-// maximum. A negative age is still refused. Until the configured maximum is
-// resolved, the release path refuses a condition stored without an age as
-// invalid, so the omission never widens a release.
+// maximum. A negative age is still refused. The release path resolves an
+// omitted age to the server's configured maximum before Validate.
 func (c *ReleaseCondition) ValidateWrite() error {
 	return c.validate(true)
 }

@@ -138,8 +138,8 @@ func TestReleaseCondition_InvalidConditionRefusedAtWrite(t *testing.T) {
 
 // An omitted maximum evidence age is the server's configured maximum
 // (attested-key-release contract §5), so a policy that leaves it out is
-// written by both write paths and reads back without one. Validate, the
-// release-path check, still refuses it until that maximum is resolved.
+// written by both write paths and reads back without one. Validate still
+// refuses it: the release path resolves the configured maximum first.
 func TestReleaseCondition_OmittedMaxAgeWrites(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newTestStore(t)
@@ -147,7 +147,7 @@ func TestReleaseCondition_OmittedMaxAgeWrites(t *testing.T) {
 	cond := validCondition()
 	cond.MaxEvidenceAgeSeconds = 0
 	require.NoError(t, cond.ValidateWrite())
-	require.Error(t, cond.Validate(), "the release path refuses until the configured maximum is resolved")
+	require.Error(t, cond.Validate(), "Validate needs the age the release path resolves")
 
 	put := Implicit("put", "software")
 	put.Policy = &Policy{Version: 1, Release: cond}
