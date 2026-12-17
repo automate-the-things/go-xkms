@@ -482,7 +482,28 @@ func (c AttestationAppraisalClient) AppraiseAttestationQuote(ctx context.Context
 	if err != nil {
 		return nil, EvidenceRefusalFromStatus(err)
 	}
+	// A server that predates launch logs drops the field unread and
+	// answers as though none was sent; its result never judged the log.
+	if req.LaunchLog != nil && !judgedLaunchLog(resp) {
+		return nil, ErrLaunchLogNotAppraised
+	}
 	return AttestationResultFromProto(resp), nil
+}
+
+// ErrLaunchLogNotAppraised is returned when a quote was sent with a launch
+// log and the server's result carries no launch-log check: the server does
+// not read launch logs, so its result proves nothing about the launches.
+var ErrLaunchLogNotAppraised = errors.New("pbconv: the server did not appraise the launch log; it predates launch-log appraisal")
+
+// judgedLaunchLog reports whether resp carries the launch-log check every
+// appraisal of a quote sent with a launch log reports.
+func judgedLaunchLog(resp *pb.AttestationResult) bool {
+	for _, c := range resp.GetChecks() {
+		if c.GetName() == appraisal.AppraisalCheckLaunchLog {
+			return true
+		}
+	}
+	return false
 }
 
 // EvidenceRefusalStatus returns the gRPC status of a classified appraisal

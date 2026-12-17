@@ -89,8 +89,9 @@ func TestAttestationAppraisalConversions_RoundTrip(t *testing.T) {
 	assert.Equal(t, result, AttestationResultFromProto(AttestationResultToProto(result)))
 }
 
-// verifyingServer answers every appraisal verified and keeps the requests
-// it received, converted back as the server reads them.
+// verifyingServer answers every appraisal verified, judging a launch log
+// when one was sent as a current server does, and keeps the requests it
+// received, converted back as the server reads them.
 type verifyingServer struct {
 	pb.UnimplementedKeystoreServiceServer
 	calls    atomic.Int32
@@ -99,8 +100,13 @@ type verifyingServer struct {
 
 func (s *verifyingServer) AppraiseAttestationQuote(_ context.Context, r *pb.AppraiseAttestationQuoteRequest) (*pb.AttestationResult, error) {
 	s.calls.Add(1)
-	s.received <- AppraiseAttestationQuoteRequestFromProto(r)
-	return &pb.AttestationResult{Verified: true}, nil
+	received := AppraiseAttestationQuoteRequestFromProto(r)
+	s.received <- received
+	result := &pb.AttestationResult{Verified: true}
+	if received.LaunchLog != nil {
+		result.Checks = []*pb.AttestationAppraisalCheck{{Name: appraisal.AppraisalCheckLaunchLog, Outcome: string(appraisal.AppraisalPass)}}
+	}
+	return result, nil
 }
 
 // The gRPC request carries the PCR bank and the launch log: the server
