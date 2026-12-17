@@ -27151,11 +27151,11 @@ func (x *AttestationResult) GetPolicyExceptions() []*AttestationPolicyException 
 	return nil
 }
 
-// AttestationLaunchEntry is one launch a replayed event log proves.
+// AttestationLaunchEntry is one launch a replayed event log proves. It
+// carries only measured fields: the log position and image reference are
+// not measured.
 type AttestationLaunchEntry struct {
 	state        protoimpl.MessageState `protogen:"open.v1"`
-	Sequence     uint64                 `protobuf:"varint,1,opt,name=sequence,proto3" json:"sequence,omitempty"`
-	Image        string                 `protobuf:"bytes,2,opt,name=image,proto3" json:"image,omitempty"`
 	ImageDigest  string                 `protobuf:"bytes,3,opt,name=image_digest,json=imageDigest,proto3" json:"image_digest,omitempty"`
 	ConfigDigest string                 `protobuf:"bytes,4,opt,name=config_digest,json=configDigest,proto3" json:"config_digest,omitempty"`
 	PolicyDigest string                 `protobuf:"bytes,5,opt,name=policy_digest,json=policyDigest,proto3" json:"policy_digest,omitempty"`
@@ -27196,20 +27196,6 @@ func (x *AttestationLaunchEntry) ProtoReflect() protoreflect.Message {
 // Deprecated: Use AttestationLaunchEntry.ProtoReflect.Descriptor instead.
 func (*AttestationLaunchEntry) Descriptor() ([]byte, []int) {
 	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{412}
-}
-
-func (x *AttestationLaunchEntry) GetSequence() uint64 {
-	if x != nil {
-		return x.Sequence
-	}
-	return 0
-}
-
-func (x *AttestationLaunchEntry) GetImage() string {
-	if x != nil {
-		return x.Image
-	}
-	return ""
 }
 
 func (x *AttestationLaunchEntry) GetImageDigest() string {
@@ -27264,8 +27250,7 @@ func (x *AttestationLaunchEntry) GetBank() string {
 // AttestationPolicyException is a proven launch that ran under a policy
 // exception.
 type AttestationPolicyException struct {
-	state    protoimpl.MessageState `protogen:"open.v1"`
-	Sequence uint64                 `protobuf:"varint,1,opt,name=sequence,proto3" json:"sequence,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
 	// kind is "allow-unsigned".
 	Kind          string `protobuf:"bytes,2,opt,name=kind,proto3" json:"kind,omitempty"`
 	Grant         string `protobuf:"bytes,3,opt,name=grant,proto3" json:"grant,omitempty"`
@@ -27302,13 +27287,6 @@ func (x *AttestationPolicyException) ProtoReflect() protoreflect.Message {
 // Deprecated: Use AttestationPolicyException.ProtoReflect.Descriptor instead.
 func (*AttestationPolicyException) Descriptor() ([]byte, []int) {
 	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{413}
-}
-
-func (x *AttestationPolicyException) GetSequence() uint64 {
-	if x != nil {
-		return x.Sequence
-	}
-	return 0
 }
 
 func (x *AttestationPolicyException) GetKind() string {
@@ -31882,10 +31860,8 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\x0eformat_version\x18\x0f \x01(\x05R\rformatVersion\x12%\n" +
 	"\x0eplatform_class\x18\x10 \x01(\tR\rplatformClass\x12F\n" +
 	"\x0elaunch_entries\x18\x11 \x03(\v2\x1f.xkms.v1.AttestationLaunchEntryR\rlaunchEntries\x12P\n" +
-	"\x11policy_exceptions\x18\x12 \x03(\v2#.xkms.v1.AttestationPolicyExceptionR\x10policyExceptions\"\xa5\x02\n" +
-	"\x16AttestationLaunchEntry\x12\x1a\n" +
-	"\bsequence\x18\x01 \x01(\x04R\bsequence\x12\x14\n" +
-	"\x05image\x18\x02 \x01(\tR\x05image\x12!\n" +
+	"\x11policy_exceptions\x18\x12 \x03(\v2#.xkms.v1.AttestationPolicyExceptionR\x10policyExceptions\"\x90\x02\n" +
+	"\x16AttestationLaunchEntry\x12!\n" +
 	"\fimage_digest\x18\x03 \x01(\tR\vimageDigest\x12#\n" +
 	"\rconfig_digest\x18\x04 \x01(\tR\fconfigDigest\x12#\n" +
 	"\rpolicy_digest\x18\x05 \x01(\tR\fpolicyDigest\x12\x1f\n" +
@@ -31893,12 +31869,11 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"trustLabel\x12%\n" +
 	"\x0eallow_unsigned\x18\a \x01(\tR\rallowUnsigned\x12\x10\n" +
 	"\x03pcr\x18\b \x01(\x05R\x03pcr\x12\x12\n" +
-	"\x04bank\x18\t \x01(\tR\x04bank\"\x85\x01\n" +
-	"\x1aAttestationPolicyException\x12\x1a\n" +
-	"\bsequence\x18\x01 \x01(\x04R\bsequence\x12\x12\n" +
+	"\x04bank\x18\t \x01(\tR\x04bankJ\x04\b\x01\x10\x02J\x04\b\x02\x10\x03R\bsequenceR\x05image\"y\n" +
+	"\x1aAttestationPolicyException\x12\x12\n" +
 	"\x04kind\x18\x02 \x01(\tR\x04kind\x12\x14\n" +
 	"\x05grant\x18\x03 \x01(\tR\x05grant\x12!\n" +
-	"\fimage_digest\x18\x04 \x01(\tR\vimageDigest\"\xbc\x01\n" +
+	"\fimage_digest\x18\x04 \x01(\tR\vimageDigestJ\x04\b\x01\x10\x02R\bsequence\"\xbc\x01\n" +
 	"\x15TrustRootListPosition\x12\x18\n" +
 	"\apurpose\x18\x01 \x01(\tR\apurpose\x12\x1c\n" +
 	"\tauthority\x18\x02 \x01(\tR\tauthority\x12\x1a\n" +

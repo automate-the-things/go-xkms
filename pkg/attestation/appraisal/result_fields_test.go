@@ -18,6 +18,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
@@ -50,8 +51,69 @@ func launchedLog(t *testing.T, launches ...MeasurementLogEntry) ([]MeasurementLo
 
 func launchEntryOf(e MeasurementLogEntry) LaunchEntry {
 	return LaunchEntry{
-		Sequence: e.Sequence, Image: e.Image, ImageDigest: e.ImageDigest, ConfigDigest: e.ConfigDigest,
+		ImageDigest: e.ImageDigest, ConfigDigest: e.ConfigDigest,
 		PolicyDigest: e.PolicyDigest, TrustLabel: e.TrustLabel, AllowUnsigned: e.AllowUnsigned, PCR: e.PCR, Bank: e.Bank,
+	}
+}
+
+// The proven fields of a result come from what the launch register
+// measures. The image reference a launch asked for and the entry's place in
+// the log are not measured: changing them, with the measured bytes
+// unchanged, leaves the proven launches and exceptions as they were.
+func TestResult_ProvenFieldsIgnoreUnmeasuredMetadata(t *testing.T) {
+	launchOn := func(pcr int, digestByte, image string) MeasurementLogEntry {
+		e := workloadLaunch(digestByte, "interleaved")
+		policy := LaunchPolicy{TrustLevel: TrustLevelMeasured, MeasurementPCR: pcr, MeasurementBank: "sha256"}
+		e.PCR, e.Image, e.PolicyDigest = pcr, image, policy.Digest()
+		e.Measurement = LaunchMeasurementRecord(e.ImageDigest, e.ConfigDigest, e.PolicyDigest, e.TrustLabel)
+		return e
+	}
+	anchor := func(pcr int) MeasurementLogEntry {
+		return MeasurementLogEntry{Kind: MeasurementLogAnchor, Base: make([]byte, sha256.Size), PCR: pcr, Bank: "sha256"}
+	}
+	quotedAfter := func(e MeasurementLogEntry) []byte {
+		h := sha256.Sum256(e.Measurement)
+		return appraisaltest.ExtendSHA256(make([]byte, sha256.Size), h[:])
+	}
+	appraise := func(t *testing.T, entries ...MeasurementLogEntry) *AttestationResult {
+		t.Helper()
+		w := newHostWorld(t)
+		pcrs := map[uint32][]byte{}
+		for _, e := range entries {
+			if e.Kind == MeasurementLogLaunch {
+				pcrs[uint32(e.PCR)] = quotedAfter(e) // #nosec G115 -- test PCRs are 16 and 17
+			}
+		}
+		w.putReferenceValues(t, "launched", pcrs)
+		ev := w.hostEvidence(t, pcrs, "launched")
+		result, err := w.app.AppraiseQuote(w.ctx, w.tenant, launchQuoteRequest(ev, chainedLog(t, entries)))
+		if err != nil {
+			t.Fatalf("AppraiseQuote: %v", err)
+		}
+		if !result.Verified {
+			t.Fatalf("appraisal did not verify: %+v", result.Checks)
+		}
+		slices.SortFunc(result.LaunchEntries, func(a, b LaunchEntry) int { return a.PCR - b.PCR })
+		return result
+	}
+
+	unsigned := unsignedLaunch("01", "grant-dev")
+	unsigned.Image = "registry/dev@" + unsigned.ImageDigest
+	signed := launchOn(17, "02", "registry/app@sha256:02")
+	first := appraise(t, anchor(16), anchor(17), unsigned, signed)
+
+	unsigned.Image = "mirror/other:latest"
+	signed.Image = "mirror/app:v2"
+	second := appraise(t, anchor(17), signed, anchor(16), unsigned)
+
+	if len(first.LaunchEntries) != 2 || len(first.PolicyExceptions) != 1 {
+		t.Fatalf("proven launches %+v, exceptions %+v", first.LaunchEntries, first.PolicyExceptions)
+	}
+	if !reflect.DeepEqual(first.LaunchEntries, second.LaunchEntries) {
+		t.Fatalf("launch entries changed with unmeasured metadata:\n%+v\n%+v", first.LaunchEntries, second.LaunchEntries)
+	}
+	if !reflect.DeepEqual(first.PolicyExceptions, second.PolicyExceptions) {
+		t.Fatalf("policy exceptions changed with unmeasured metadata:\n%+v\n%+v", first.PolicyExceptions, second.PolicyExceptions)
 	}
 }
 
@@ -194,7 +256,7 @@ func TestResult_ExceptionsReported(t *testing.T) {
 		t.Fatalf("launch-log check %+v, want pass", got)
 	}
 	wantExceptions := []PolicyException{{
-		Sequence: log[2].Sequence, Kind: PolicyExceptionAllowUnsigned, Grant: "grant-dev", ImageDigest: unsigned.ImageDigest,
+		Kind: PolicyExceptionAllowUnsigned, Grant: "grant-dev", ImageDigest: unsigned.ImageDigest,
 	}}
 	if !reflect.DeepEqual(result.PolicyExceptions, wantExceptions) {
 		t.Fatalf("policy exceptions %+v, want %+v", result.PolicyExceptions, wantExceptions)

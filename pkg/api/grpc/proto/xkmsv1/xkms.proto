@@ -5039,10 +5039,12 @@ message AttestationResult {
   repeated AttestationPolicyException policy_exceptions = 18;
 }
 
-// AttestationLaunchEntry is one launch a replayed event log proves.
+// AttestationLaunchEntry is one launch a replayed event log proves. It
+// carries only measured fields: the log position and image reference are
+// not measured.
 message AttestationLaunchEntry {
-  uint64 sequence = 1;
-  string image = 2;
+  reserved 1, 2;
+  reserved "sequence", "image";
   string image_digest = 3;
   string config_digest = 4;
   string policy_digest = 5;
@@ -5056,7 +5058,8 @@ message AttestationLaunchEntry {
 // AttestationPolicyException is a proven launch that ran under a policy
 // exception.
 message AttestationPolicyException {
-  uint64 sequence = 1;
+  reserved 1;
+  reserved "sequence";
   // kind is "allow-unsigned".
   string kind = 2;
   string grant = 3;

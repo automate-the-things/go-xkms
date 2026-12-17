@@ -45,8 +45,6 @@ field xkms.v1.AttestationEndorsement 2 kind json=kind singular string
 field xkms.v1.AttestationEndorsement 3 certificate_pem json=certificatePem singular bytes
 field xkms.v1.AttestationEndorsement 4 public_key_pem json=publicKeyPem singular bytes
 field xkms.v1.AttestationEndorsement 5 created_at json=createdAt singular google.protobuf.Timestamp
-field xkms.v1.AttestationLaunchEntry 1 sequence json=sequence singular uint64
-field xkms.v1.AttestationLaunchEntry 2 image json=image singular string
 field xkms.v1.AttestationLaunchEntry 3 image_digest json=imageDigest singular string
 field xkms.v1.AttestationLaunchEntry 4 config_digest json=configDigest singular string
 field xkms.v1.AttestationLaunchEntry 5 policy_digest json=policyDigest singular string
@@ -54,7 +52,6 @@ field xkms.v1.AttestationLaunchEntry 6 trust_label json=trustLabel singular stri
 field xkms.v1.AttestationLaunchEntry 7 allow_unsigned json=allowUnsigned singular string
 field xkms.v1.AttestationLaunchEntry 8 pcr json=pcr singular int32
 field xkms.v1.AttestationLaunchEntry 9 bank json=bank singular string
-field xkms.v1.AttestationPolicyException 1 sequence json=sequence singular uint64
 field xkms.v1.AttestationPolicyException 2 kind json=kind singular string
 field xkms.v1.AttestationPolicyException 3 grant json=grant singular string
 field xkms.v1.AttestationPolicyException 4 image_digest json=imageDigest singular string
@@ -1978,6 +1975,12 @@ message xkms.v1.WrapKeyByIDRequest
 message xkms.v1.WrapKeyByIDResponse
 message xkms.v1.WrapKeyRequest
 message xkms.v1.WrapKeyResponse
+reserved xkms.v1.AttestationLaunchEntry name image
+reserved xkms.v1.AttestationLaunchEntry name sequence
+reserved xkms.v1.AttestationLaunchEntry numbers 1-1
+reserved xkms.v1.AttestationLaunchEntry numbers 2-2
+reserved xkms.v1.AttestationPolicyException name sequence
+reserved xkms.v1.AttestationPolicyException numbers 1-1
 reserved xkms.v1.EnrollDeviceResponse name iak_cert_der
 reserved xkms.v1.EnrollDeviceResponse name idevid_cert_der
 reserved xkms.v1.EnrollDeviceResponse name plain_secret
