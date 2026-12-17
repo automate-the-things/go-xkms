@@ -62,3 +62,34 @@ func TestRotateDueKeys_SkipsAKeyCertifiedOnlyByAChain(t *testing.T) {
 	assert.Equal(t, uint32(1), currentVersion(t, svc, "chained"))
 	assert.NotZero(t, rotationOf(t, svc, "chained").SkippedUntil)
 }
+
+// A tenant's certificate for a key that has the name of a system key does
+// not certify the system key: the system tenant's backend lists every
+// tenant's certificates, and the scheduler rotates the uncertified system
+// key. The tenant's own key of that name stays certified.
+func TestRotateDueKeys_ATenantsCertificateDoesNotCertifyASystemKey(t *testing.T) {
+	svc, _ := policyKVService(t)
+	genKey(t, svc, "acme", "aead", "aes-256-gcm", 0)
+	base, err := svc.LookupBackend("software")
+	require.NoError(t, err)
+	acme, err := ScopeBackendToTenant(base, "acme")
+	require.NoError(t, err)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	require.NoError(t, acme.SaveCert(context.Background(), "aead", selfSignedCertForKey(t, key, "aead", 1)))
+	require.NoError(t, svc.SaveCertificateChain(ctxFor("acme"), &transport.SaveCertificateChainRequest{
+		Backend: "software", KeyID: "software:::aead", ChainPEM: certChainPEM(t, "aead"), TenantID: "acme",
+	}))
+
+	certified, err := certifiedKeys(context.Background(), base)
+	require.NoError(t, err)
+	assert.NotContains(t, certified, "aead", "the system tenant's listing holds acme's certificates")
+	certified, err = certifiedKeys(context.Background(), acme)
+	require.NoError(t, err)
+	assert.Contains(t, certified, "aead")
+
+	setRetainedRotation(t, svc, "aead", 0, time.Now().Add(-time.Minute))
+	rotated, err := svc.RotateDueKeys(context.Background(), "", time.Now())
+	require.NoError(t, err)
+	assert.Equal(t, []string{"aead"}, rotated, "the system key has no certificate")
+}

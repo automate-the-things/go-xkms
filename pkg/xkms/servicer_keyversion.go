@@ -439,6 +439,15 @@ func certifiedKeys(ctx context.Context, b Backend) (map[string]struct{}, error) 
 	}
 	names := make(map[string]struct{}, len(ids))
 	for _, id := range ids {
+		// A tenant's certificates are stored as "<tenant>/<key reference>"
+		// and the system tenant's backend is unscoped, so its listing holds
+		// every tenant's. A key reference never contains "/" (key names,
+		// backends and tenant IDs refuse it), so an ID that does belongs to
+		// another tenant and certifies none of b's keys; a scoped backend
+		// lists its own tenant's IDs with the prefix removed (#3383).
+		if strings.Contains(id, "/") {
+			continue
+		}
 		name := id[strings.LastIndex(id, ":")+1:]
 		names[keyversion.BaseKeyID(strings.TrimSpace(name))] = struct{}{}
 	}
