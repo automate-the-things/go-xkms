@@ -14,7 +14,10 @@
 package appraisal
 
 import (
+	"bytes"
 	"crypto/x509"
+	"encoding/json"
+	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -267,6 +270,168 @@ func TestAppraise_QuoteWithoutRegister10IsUnanchored(t *testing.T) {
 	}
 	if outcomeOf(result, AppraisalCheckBaseline) != AppraisalPass || outcomeOf(result, AppraisalCheckQuote) != AppraisalPass {
 		t.Fatalf("checks = %+v, want quote and baseline pass", result.Checks)
+	}
+}
+
+// A quoted register 10 at its reset value proves no list, even one whose
+// entries all name other registers: the list is unanchored, never a judged
+// list with nothing compared, and the signed register 10 value is still
+// compared, so a mismatch stays a mismatch.
+func TestAppraise_ResetRegister10WithOtherRegistersIsUnanchored(t *testing.T) {
+	nonce := []byte("ima-nonce")
+	reset := make([]byte, 32)
+	list, _ := appraisaltest.IMAList(appraisaltest.IMAEntry{PCR: 11, Path: "/usr/bin/bash", Digest: make([]byte, 32)})
+
+	// The signed baseline holds another value of register 10.
+	w := newIMAWorld(t, withPCR(10, appraisaltest.ExtendSHA256(reset, reset)))
+	result := w.appraiseIMA(t, withPCR(10, reset), list, nonce, nonce)
+	check := checkOf(result, AppraisalCheckIMALog)
+	if check.Outcome != AppraisalAbsent || !strings.Contains(check.Reason, "unanchored") {
+		t.Fatalf("ima-log = %+v, want absent and unanchored", check)
+	}
+	if m := result.IMAMeasurements; m == nil || m.Class != string(claims.ClassDeclared) || !m.Unanchored || m.Proven != 0 {
+		t.Fatalf("measurements = %+v, want declared and unanchored", m)
+	}
+	if outcomeOf(result, AppraisalCheckBaseline) == AppraisalPass || result.Verified {
+		t.Fatalf("checks = %+v, want register 10 still compared and no verified result", result.Checks)
+	}
+}
+
+// Entries of another register inside the proven part of the list are not
+// proven by register 10: an unknown file among them is never judged, so the
+// list does not pass.
+func TestAppraise_OtherRegisterEntriesAreNotProven(t *testing.T) {
+	nonce := []byte("ima-nonce")
+	entries := imaEntries()
+	trojan := appraisaltest.IMAFile("/usr/bin/trojan", []byte("trojan"))
+	trojan.PCR = 11
+	mixed := append([]appraisaltest.IMAEntry{entries[0], trojan}, entries[1:]...)
+	list, pcr10 := appraisaltest.IMAList(mixed...)
+
+	w := newIMAWorld(t, appraisaltest.PCRValues(0, 4, 7))
+	result := w.appraiseIMA(t, withPCR(10, pcr10), list, nonce, nonce)
+	check := checkOf(result, AppraisalCheckIMALog)
+	if check.Outcome != AppraisalAbsent || !strings.Contains(check.Reason, "another register") {
+		t.Fatalf("ima-log = %+v, want absent naming the other register's entries", check)
+	}
+	m := result.IMAMeasurements
+	if m == nil || m.Proven != 3 || m.OtherRegister != 1 || m.Matched != 3 {
+		t.Fatalf("measurements = %+v, want 3 proven, 1 other register, 3 matched", m)
+	}
+	if result.Verified {
+		t.Fatal("a list with unproven entries verified")
+	}
+}
+
+// A present but empty list is malformed evidence, never no list: it is
+// parsed and refused, and JSON keeps it apart from an absent list.
+func TestAppraise_EmptyListIsMalformed(t *testing.T) {
+	nonce := []byte("ima-nonce")
+	w := newIMAWorld(t, appraisaltest.PCRValues(0, 4, 7))
+	result := w.appraiseIMA(t, appraisaltest.PCRValues(0, 4, 7), []byte{}, nonce, nonce)
+	check := checkOf(result, AppraisalCheckIMALog)
+	if check.Outcome != AppraisalForged || !strings.Contains(check.Reason, "empty") {
+		t.Fatalf("ima-log = %+v, want forged naming the empty list", check)
+	}
+	if result.Verified {
+		t.Fatal("an empty list verified")
+	}
+
+	for name, tc := range map[string]struct {
+		list    []byte
+		present bool
+	}{"absent": {nil, false}, "empty": {[]byte{}, true}} {
+		raw, err := json.Marshal(&AppraiseQuoteRequest{IMALog: tc.list})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(string(raw), `"ima_log"`); got != tc.present {
+			t.Fatalf("%s list: JSON %s, want ima_log present=%t", name, raw, tc.present)
+		}
+		var back AppraiseQuoteRequest
+		if err := json.Unmarshal(raw, &back); err != nil {
+			t.Fatal(err)
+		}
+		if (back.IMALog != nil) != tc.present {
+			t.Fatalf("%s list decodes to %#v", name, back.IMALog)
+		}
+	}
+}
+
+// A genuine firmware event log and a genuine IMA list in one appraisal both
+// pass: register 10, which the list proves, is left out of the event log's
+// replay, and the event log still judges every other quoted boot register.
+func TestAppraise_FirmwareAndIMALogs(t *testing.T) {
+	nonce := []byte("ima-nonce")
+	events := []appraisaltest.LogEvent{
+		{PCR: 0, Digest: appraisaltest.ExtendSHA256(make([]byte, 32), []byte("fw0"))[:32]},
+		{PCR: 7, Digest: appraisaltest.ExtendSHA256(make([]byte, 32), []byte("fw7"))[:32]},
+	}
+	eventLog, booted := appraisaltest.BootEventLog(events)
+	w := newIMAWorld(t, booted)
+	list, pcr10 := genuineIMAList()
+	pcrs := maps.Clone(booted)
+	pcrs[10] = pcr10
+
+	appraise := func(eventLog []byte) *AttestationResult {
+		t.Helper()
+		quote, err := appraisaltest.SignQuote(w.ak, pcrs, nonce)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := w.app.AppraiseQuote(w.ctx, w.tenant, &AppraiseQuoteRequest{
+			AKCertificatePEM: w.ak.CertificatePEM(), Quote: quote.Attest, Signature: quote.Signature,
+			Nonce: nonce, PCRs: pcrs, ReferenceValues: "golden", EventLog: eventLog, IMALog: list,
+		})
+		if err != nil {
+			t.Fatalf("AppraiseQuote: %v", err)
+		}
+		return result
+	}
+
+	result := appraise(eventLog)
+	if outcomeOf(result, AppraisalCheckEventLog) != AppraisalPass || outcomeOf(result, AppraisalCheckIMALog) != AppraisalPass || !result.Verified {
+		t.Fatalf("checks = %+v, want event-log and ima-log pass and verified", result.Checks)
+	}
+
+	// A firmware log that does not replay to register 7 is still forged.
+	forged, _ := appraisaltest.BootEventLog([]appraisaltest.LogEvent{events[0], {PCR: 7, Digest: events[0].Digest}})
+	result = appraise(forged)
+	if outcomeOf(result, AppraisalCheckEventLog) != AppraisalForged || result.Verified {
+		t.Fatalf("checks = %+v, want event-log forged", result.Checks)
+	}
+}
+
+// Reference values whose file or folder entries are unusable are refused
+// at upload, and the record they would replace stays.
+func TestPutReferenceValues_UnusableFileEntriesKeepTheRecord(t *testing.T) {
+	ref := appraisaltest.PCRValues(0, 4, 7)
+	w := newIMAWorld(t, ref)
+	bash := appraisaltest.FileFor("/usr/bin/bash", []byte("bash"))
+	for name, tc := range map[string]struct {
+		files   []appraisaltest.FileDigest
+		folders []string
+	}{
+		"same path twice": {files: []appraisaltest.FileDigest{bash, bash}},
+		"relative folder": {folders: []string{"var/lib/"}},
+		"relative file":   {files: []appraisaltest.FileDigest{appraisaltest.FileFor("usr/bin/ls", []byte("ls"))}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bad, err := appraisaltest.SignCoRIMFiles(appraisaltest.SHA256Digests(ref), tc.files, tc.folders,
+				w.signerKey, []*x509.Certificate{w.signerCert})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = w.app.PutReferenceValues(w.ctx, w.tenant, &PutReferenceValuesRequest{Name: "golden", SignedCoRIM: bad})
+			var rejected *ReferenceValuesRejectedError
+			if !errors.As(err, &rejected) {
+				t.Fatalf("PutReferenceValues err = %v, want ReferenceValuesRejectedError", err)
+			}
+			got, err := w.app.GetReferenceValues(w.ctx, w.tenant, &GetReferenceValuesRequest{Name: "golden"})
+			if err != nil || !bytes.Equal(got.SignedCoRIM, w.corim) {
+				t.Fatalf("record after a refused replacement = %v, %v; want the previous one", got, err)
+			}
+		})
 	}
 }
 

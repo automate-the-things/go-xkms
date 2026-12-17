@@ -244,8 +244,11 @@ type AppraiseQuoteRequest struct {
 	// (binary_runtime_measurements), templates ima-ng and ima-sig. When it
 	// is present the list is proven against quoted register 10 and its
 	// files compared with the signed reference values' file entries: the
-	// check ima-log and the os layer's claims. Optional.
-	IMALog []byte `json:"ima_log,omitempty"`
+	// check ima-log and the os layer's claims. Optional. A present list is
+	// always parsed, an empty one included (it is malformed evidence), so
+	// JSON keeps the difference: an absent list is omitted and an empty one
+	// is "", never dropped.
+	IMALog []byte `json:"ima_log,omitzero"`
 }
 
 // launchEvidence returns the host evidence of a request carrying a launch
@@ -732,6 +735,14 @@ func referenceValuesRecord(name string, signed []byte, manifest *refvalue.Manife
 	if len(indices) == 0 {
 		return nil, &ReferenceValuesRejectedError{Reason: "the CoRIM carries no PCR reference values"}
 	}
+	// The file and folder entries an IMA appraisal reads are judged here
+	// too: an unusable one never replaces a working record.
+	if _, err := manifest.Files(); err != nil {
+		return nil, &ReferenceValuesRejectedError{Reason: err.Error(), Cause: err}
+	}
+	if _, err := manifest.Folders(); err != nil {
+		return nil, &ReferenceValuesRejectedError{Reason: err.Error(), Cause: err}
+	}
 	pcrs := make([]uint32, 0, len(indices))
 	for idx := range indices {
 		pcrs = append(pcrs, idx)
@@ -867,14 +878,19 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 		}
 	}
 
-	result.Checks = append(result.Checks, appraiseEventLog(req.EventLog, quote, proven, launchPCRs))
-
-	// The IMA list is replayed before the baseline: register 10 is left out
-	// of the fixed comparison only when the list itself is judged.
+	// The IMA list is replayed before the firmware event log and the
+	// baseline: register 10 is left out of the event log's replay and of the
+	// fixed comparison only when the list itself is judged. A present list
+	// is always parsed, an empty one included.
 	var ima *imaAppraisal
-	if len(req.IMALog) > 0 {
+	if req.IMALog != nil {
 		ima = replayIMA(req.IMALog, quote, proven)
 	}
+	eventLogExcluded := launchPCRs
+	if ima != nil && ima.judged {
+		eventLogExcluded = append(slices.Clone(launchPCRs), evidence.IMAPCR)
+	}
+	result.Checks = append(result.Checks, appraiseEventLog(req.EventLog, quote, proven, eventLogExcluded))
 	baseline, divergences, manifest, err := a.appraiseBaseline(ctx, tenant, req.ReferenceValues, quote, proven, host, launchPCRsFromReset(host), ima != nil && ima.judged, result)
 	if err != nil {
 		return nil, nil, nil, err
