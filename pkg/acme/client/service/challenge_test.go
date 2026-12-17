@@ -328,6 +328,7 @@ func TestHTTP01TokenFile_RemoveSkipsInPlaceReplacement(t *testing.T) {
 	got, err := os.ReadFile(tokenPath) //nolint:gosec // test temp dir
 	require.NoError(t, err, "removal must not unlink a replacement at the token name")
 	assert.Equal(t, "keep", string(got))
+	assertNoAsideEntries(t, filepath.Dir(tokenPath))
 }
 
 // TestCleanupHTTP01TokenFile_InPlaceReplacement is the same replacement
@@ -347,6 +348,7 @@ func TestCleanupHTTP01TokenFile_InPlaceReplacement(t *testing.T) {
 	got, err := os.ReadFile(tokenPath) //nolint:gosec // test temp dir
 	require.NoError(t, err, "cleanup must not unlink a replacement at the token name")
 	assert.Equal(t, "keep", string(got))
+	assertNoAsideEntries(t, filepath.Dir(tokenPath))
 }
 
 // TestCleanupHTTP01TokenFile_NotCreatedLeftInPlace: cleanup of a token no
@@ -449,6 +451,56 @@ func TestHTTP01TokenFile_HoldsFileOpenUntilRemoval(t *testing.T) {
 	assert.Equal(t, "keep", string(got))
 	_, err = tf.file.Stat()
 	assert.ErrorIs(t, err, os.ErrClosed, "removal must release the token file handle")
+}
+
+
+// TestHTTP01TokenFile_ReplacementAfterIdentityCheck installs a replacement at
+// the token's name after cleanup has checked the file's identity and before
+// it removes it: the file created is removed and the replacement stays, for
+// the managed solver's removal and for the public cleanup.
+func TestHTTP01TokenFile_ReplacementAfterIdentityCheck(t *testing.T) {
+	for name, run := range map[string]func(t *testing.T, webroot, token string){
+		"managed": func(t *testing.T, webroot, token string) {
+			tf, err := createHTTP01TokenFile(webroot, token, "ka", testLogger())
+			require.NoError(t, err)
+			tf.remove(testLogger())
+		},
+		"public": func(t *testing.T, webroot, token string) {
+			require.NoError(t, WriteHTTP01TokenFile(webroot, token, "ka", testLogger()))
+			CleanupHTTP01TokenFile(webroot, token, testLogger())
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			webroot := t.TempDir()
+			token := "late-" + name
+			tokenPath := filepath.Join(webroot, ".well-known", "acme-challenge", token)
+			hooked := false
+			http01AfterIdentityCheck = func() {
+				hooked = true
+				require.NoError(t, os.WriteFile(tokenPath, []byte("keep"), 0o600))
+			}
+			t.Cleanup(func() { http01AfterIdentityCheck = nil })
+
+			run(t, webroot, token)
+
+			require.True(t, hooked, "the identity check must have passed")
+			got, err := os.ReadFile(tokenPath) //nolint:gosec // test temp dir
+			require.NoError(t, err, "a replacement installed after the identity check must stay")
+			assert.Equal(t, "keep", string(got))
+			assertNoAsideEntries(t, filepath.Dir(tokenPath))
+		})
+	}
+}
+
+// assertNoAsideEntries fails if a cleanup left an entry at a private
+// cleanup name in the challenge directory.
+func assertNoAsideEntries(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	for _, e := range entries {
+		assert.NotContains(t, e.Name(), http01AsidePrefix, "cleanup left an entry aside")
+	}
 }
 
 // TestComputeDNS01Response verifies the DNS-01 response computation matches
