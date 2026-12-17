@@ -80,6 +80,15 @@ type HostAppraisal struct {
 
 	// Failures lists the checks that did not pass, in evaluation order.
 	Failures []HostAppraisalFailure
+
+	// ResultID identifies the attestation result of the appraisal, kept
+	// under it when the Appraiser has a results store.
+	ResultID string
+
+	// LaunchEntries and PolicyExceptions are the result's: the launches
+	// a replayed launch log proves, and those admitted by an exception.
+	LaunchEntries    []LaunchEntry
+	PolicyExceptions []PolicyException
 }
 
 // HostAppraisalFailure is one appraisal check that did not pass.
@@ -174,10 +183,16 @@ func (a *Appraiser) AppraiseHost(ctx context.Context, tenant string, ev *HostEvi
 	if err != nil {
 		return nil, err
 	}
+	if err := a.keep(ctx, tenant, result); err != nil {
+		return nil, err
+	}
 
 	appraisal := &HostAppraisal{
 		Verified:             result.Verified,
 		CryptographicFailure: result.CryptographicFailure,
+		ResultID:             result.ID,
+		LaunchEntries:        result.LaunchEntries,
+		PolicyExceptions:     result.PolicyExceptions,
 	}
 	for _, check := range result.Checks {
 		if check.Outcome != AppraisalForged && check.Outcome != AppraisalAbsent {

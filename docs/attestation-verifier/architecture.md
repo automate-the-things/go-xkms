@@ -348,17 +348,23 @@ v0.49.0-alpha, which predates the move).
   must chain to) or a `reference-signer` (a CA or pinned key a signed CoRIM
   must verify under). They are managed with `PutEndorsement`,
   `ListEndorsements` and `DeleteEndorsement`
-  (`pkg/attestation/appraisal/verifier.go:424`, `:519`, `:598`).
-- **Reference values.** `PutReferenceValues` (`verifier.go:609`) stores a
+  (`pkg/attestation/appraisal/verifier.go:533`, `:628`, `:707`).
+- **Reference values.** `PutReferenceValues` (`verifier.go:718`) stores a
   signed CoRIM only if a stored reference-signer verifies it; otherwise it
   returns `ErrReferenceValuesRejected`. `GetReferenceValues`,
-  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:753`,
-  `:762`, `:775`) read and remove them.
-- **Quote appraisal.** `AppraiseQuote` (`verifier.go:787`) runs four checks:
+  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:862`,
+  `:871`, `:884`) read and remove them.
+- **Quote appraisal.** `AppraiseQuote` (`verifier.go:896`) runs four checks:
   the AK certificate, the quote, the event log and the baseline. Each check
   reports `pass`, `forged`, `absent` or `skipped`. The result is verified only
-  if every check that ran passed and none was absent.
-- **Hosts and containers.** `AppraiseHost` (`pkg/attestation/appraisal/host.go:155`)
+  if every check that ran passed and none was absent. Every result has its own
+  identifier, a format version and the platform class the Verifier judged.
+  It names the launch entries of the launch log, and those a policy exception
+  (an allow-unsigned grant) admitted, only when the log replays to every
+  launch register a verified quote vouches for: an altered log yields none.
+  An Appraiser with a results store keeps every result under its identifier
+  (`Results.Get`), besides the latest result of each attestation key.
+- **Hosts and containers.** `AppraiseHost` (`pkg/attestation/appraisal/host.go:164`)
   refuses a host whose quoted PCRs diverge from the reference values, with a
   `*HostAppraisalError` that unwraps to `ErrHostNotVerified`, and also to
   `ErrPCRMismatch` when PCRs diverged. It also refuses PCR reads that do not
