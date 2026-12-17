@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 )
 
@@ -110,11 +111,13 @@ func boundAppraisal(t *testing.T, pub *ecdh.PublicKey) *fakeAppraisal {
 	}
 }
 
-func testRegistry(t *testing.T) *Registry {
+func testRegistry(t *testing.T) *format.Registry {
 	t.Helper()
-	reg := NewRegistry()
-	require.NoError(t, reg.Register(formatSNP, classCVM))
-	require.NoError(t, reg.Register(formatTPM, classTPM))
+	reg, err := format.NewRegistry(
+		format.Entry{Name: formatSNP, Class: classCVM},
+		format.Entry{Name: formatTPM, Class: classTPM},
+	)
+	require.NoError(t, err)
 	return reg
 }
 
@@ -309,30 +312,21 @@ func TestReleaseKeyRejectsMalformedRequests(t *testing.T) {
 func TestNewReleaserRejectsNil(t *testing.T) {
 	_, err := NewReleaser(nil, &recordingSink{})
 	assert.ErrorIs(t, err, ErrNilRegistry)
-	_, err = NewReleaser(NewRegistry(), nil)
+	_, err = NewReleaser(testRegistry(t), nil)
 	assert.ErrorIs(t, err, ErrNilAuditSink)
 }
 
-// Hardware classes are a registry of evidence formats: a format registered
-// at run time is judged by the class it was registered under.
+// Hardware classes are the shared registry of evidence formats: a format
+// registered at run time is judged by the class it was registered under.
 func TestRegistry(t *testing.T) {
-	reg := NewRegistry()
-	_, ok := reg.Class(formatSNP)
+	reg := testRegistry(t)
+	added := EvidenceFormat("test/new-tee-report")
+	_, ok := reg.Class(added)
 	assert.False(t, ok)
 
-	require.NoError(t, reg.Register(formatSNP, classCVM))
-	class, ok := reg.Class(formatSNP)
-	assert.True(t, ok)
-	assert.Equal(t, classCVM, class)
-
-	require.NoError(t, reg.Register(formatSNP, classCVM), "re-registering the same class is idempotent")
-	assert.ErrorIs(t, reg.Register(formatSNP, classTPM), ErrFormatConflict)
-	assert.ErrorIs(t, reg.Register("", classCVM), ErrInvalidRegistration)
-	assert.ErrorIs(t, reg.Register(formatTPM, " "), ErrInvalidRegistration)
-
-	added := EvidenceFormat("test/new-tee-report")
-	require.NoError(t, reg.Register(added, "new-tee"))
-	class, ok = reg.Class(added)
+	require.NoError(t, reg.Register(format.Entry{Name: added, Class: "new-tee"}))
+	class, ok := reg.Class(added)
 	assert.True(t, ok)
 	assert.Equal(t, "new-tee", class)
+	assert.ErrorIs(t, reg.Register(format.Entry{Name: added, Class: classTPM}), format.ErrFormatConflict)
 }

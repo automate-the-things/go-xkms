@@ -1,0 +1,82 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package deviceattest01
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// formatsVerifier is a verifier that brings its own format registry, as the
+// server's does.
+type formatsVerifier struct {
+	mockCA
+	formats *format.Registry
+}
+
+func (v *formatsVerifier) Formats() *format.Registry { return v.formats }
+
+// The formats device-attest-01 verifies are entries of the format registry:
+// tpm and dice are entries with their class, and a verifier that carries a
+// registry without a format refuses that format by its name.
+func TestFormats_ComeFromTheRegistry(t *testing.T) {
+	entries := Formats()
+	names := make([]format.Name, 0, len(entries))
+	for _, e := range entries {
+		names = append(names, e.Name)
+		assert.NotNil(t, e.Verifier, e.Name)
+	}
+	assert.ElementsMatch(t, []format.Name{format.Name(FormatTPM), format.Name(FormatDICE)}, names)
+
+	reg, err := format.NewRegistry(entries...)
+	require.NoError(t, err)
+	class, ok := reg.Class(format.Name(FormatTPM))
+	assert.True(t, ok)
+	assert.Equal(t, "tpm", class)
+	class, ok = reg.Class(format.Name(FormatDICE))
+	assert.True(t, ok)
+	assert.Equal(t, "dice", class)
+	tpm, err := reg.Lookup(format.Name(FormatTPM))
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"ak-root", "ek-root"}, tpm.RootPurposes)
+
+	for format := range evidenceVerifiers {
+		assert.True(t, ValidateAttestationFormat(format), format)
+	}
+
+	// A registry without dice: the dice evidence is refused, and the refusal
+	// names the format.
+	onlyTPM, err := format.NewRegistry(entries[0])
+	require.NoError(t, err)
+	require.Equal(t, format.Name(FormatTPM), entries[0].Name)
+	obj := &AttestationObject{Format: string(FormatDICE), AttStatement: AttestationStatement{X5c: []interface{}{[]byte("leaf")}}}
+	_, err = VerifyAttestation(context.Background(), &formatsVerifier{formats: onlyTPM}, attestationPayload(t, obj), "keyauth")
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrInvalidAttestationFormat)
+	assert.ErrorIs(t, err, format.ErrUnknownFormat)
+	assert.Contains(t, err.Error(), `"dice"`)
+
+	// Without a registry of its own the verifier gets this package's formats,
+	// and an unknown one is still refused by name.
+	obj.Format = "apple"
+	_, err = VerifyAttestation(context.Background(), &mockCA{}, attestationPayload(t, obj), "keyauth")
+	var unknown *format.UnknownFormatError
+	require.True(t, errors.As(err, &unknown))
+	assert.Equal(t, format.Name("apple"), unknown.Name)
+}
