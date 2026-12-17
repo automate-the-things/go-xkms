@@ -486,17 +486,22 @@ func TestVerifyRefusesMissingChallenge(t *testing.T) {
 			}
 		})
 	}
-	t.Run("SkipChallenge admits a token without a challenge", func(t *testing.T) {
-		o := v.options(nil)
-		o.SkipChallenge = true
-		ev, err := Verify(token, o)
-		if err != nil {
-			t.Fatalf("Verify: %v", err)
-		}
-		if !bytes.Equal(ev.RealmChallenge, testChallenge) {
-			t.Fatalf("realm challenge = %x, want %x", ev.RealmChallenge, testChallenge)
-		}
-	})
+	for name, challenge := range map[string][]byte{"nil": nil, "empty": {}} {
+		t.Run("SkipChallenge admits a token with a "+name+" challenge", func(t *testing.T) {
+			o := v.options(challenge)
+			o.SkipChallenge = true
+			ev, err := Verify(token, o)
+			if err != nil {
+				t.Fatalf("Verify: %v", err)
+			}
+			if ev == nil {
+				t.Fatal("Verify returned no evidence")
+			}
+			if !bytes.Equal(ev.RealmChallenge, testChallenge) {
+				t.Fatalf("realm challenge = %x, want %x", ev.RealmChallenge, testChallenge)
+			}
+		})
+	}
 	t.Run("SkipChallenge still compares a challenge that is set", func(t *testing.T) {
 		o := v.options(bytes.Repeat([]byte{0x00}, 64))
 		o.SkipChallenge = true
