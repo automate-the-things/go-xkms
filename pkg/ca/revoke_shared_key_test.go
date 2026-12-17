@@ -111,23 +111,69 @@ func (k *noOpenKeyStore) GetKey(context.Context, *types.KeyAttributes) (crypto.P
 	return nil, errors.New("pkcs8: decryption password required")
 }
 
-// TestRevokeCert_DeletesAPasswordProtectedKey: the issued-key record holds
-// no password, so a key the backend cannot open is still deleted.
-func TestRevokeCert_DeletesAPasswordProtectedKey(t *testing.T) {
+// TestRevokeCert_KeepsAPasswordProtectedKey: the issued-key record holds no
+// password, so the cleanup cannot open a password-protected key to prove it
+// is the revoked certificate's (it may be a key rotated in under the same
+// attributes): it keeps the key and the record and reports the cleanup
+// inconclusive.
+func TestRevokeCert_KeepsAPasswordProtectedKey(t *testing.T) {
+	ctx := context.Background()
 	ca := setupTestCA(t)
 	attrs := sharedKeyAttrs(t, "s3cret-key-password")
 	cert := issueWithKey(t, ca, "pw-key.example.com", attrs)
 
-	real := ca.keyStore
-	ks := &noOpenKeyStore{Backend: real}
-	ca.keyStore = ks
-	require.NoError(t, ca.RevokeCert(context.Background(), cert, RevokeOptions{DeleteKeys: true}))
+	err := ca.RevokeCert(ctx, cert, RevokeOptions{DeleteKeys: true})
+	require.ErrorIs(t, err, ErrKeyCleanupInconclusive)
+	_, err = ca.keyStore.Signer(ctx, attrs)
+	require.NoError(t, err, "a key the cleanup cannot verify must be kept")
+	rec, err := ca.resolveIssuedKeyAttributes(ctx, cert.SerialNumber)
+	require.NoError(t, err)
+	require.NotNil(t, rec)
+}
 
-	_, err := real.Signer(context.Background(), attrs)
-	assert.True(t, errors.Is(err, backendpkg.ErrKeyNotFound), "the password-protected key must be deleted, got %v", err)
-	rec, err := ca.resolveIssuedKeyAttributes(context.Background(), cert.SerialNumber)
+// TestRevokeCert_KeepsAKeyItCannotVerify: a key the backend fails to open
+// is kept with its record, and the cleanup reported inconclusive; a retry
+// of the same revocation that can open the key resumes the cleanup and
+// deletes it, while the original revocation reason and time stay as
+// recorded.
+func TestRevokeCert_KeepsAKeyItCannotVerify(t *testing.T) {
+	ctx := context.Background()
+	ca := setupTestCA(t)
+	attrs := sharedKeyAttrs(t, "")
+	cert := issueWithKey(t, ca, "unopened-key.example.com", attrs)
+
+	real := ca.keyStore
+	ca.keyStore = &noOpenKeyStore{Backend: real}
+	err := ca.RevokeCert(ctx, cert, RevokeOptions{DeleteKeys: true, Reason: ReasonKeyCompromise})
+	require.ErrorIs(t, err, ErrKeyCleanupInconclusive)
+
+	_, err = real.Signer(ctx, attrs)
+	require.NoError(t, err, "a key the cleanup cannot verify must be kept")
+	rec, err := ca.resolveIssuedKeyAttributes(ctx, cert.SerialNumber)
+	require.NoError(t, err)
+	require.NotNil(t, rec, "the record is kept so a retry can resume")
+	before, err := ca.lookupRevocation(ctx, cert.SerialNumber)
+	require.NoError(t, err)
+
+	ca.keyStore = real
+	err = ca.RevokeCert(ctx, cert, RevokeOptions{DeleteKeys: true, Reason: ReasonSuperseded})
+	require.ErrorIs(t, err, ErrAlreadyRevoked, "a retry with another reason is not the same revocation")
+	_, err = real.Signer(ctx, attrs)
+	require.NoError(t, err)
+
+	require.NoError(t, ca.RevokeCert(ctx, cert, RevokeOptions{DeleteKeys: true, Reason: ReasonKeyCompromise}))
+	_, err = real.Signer(ctx, attrs)
+	assert.True(t, errors.Is(err, backendpkg.ErrKeyNotFound), "the resumed cleanup deletes the key, got %v", err)
+	rec, err = ca.resolveIssuedKeyAttributes(ctx, cert.SerialNumber)
 	require.NoError(t, err)
 	assert.Nil(t, rec, "the issued-key record is removed with the key")
+	after, err := ca.lookupRevocation(ctx, cert.SerialNumber)
+	require.NoError(t, err)
+	assert.Equal(t, before.Reason, after.Reason)
+	assert.True(t, before.RevocationTime.Equal(after.RevocationTime))
+
+	require.ErrorIs(t, ca.RevokeCert(ctx, cert, RevokeOptions{DeleteKeys: true, Reason: ReasonKeyCompromise}), ErrAlreadyRevoked,
+		"a finished cleanup is not resumed again")
 }
 
 // unguardedCertStore is a certificate store with no conditional delete.

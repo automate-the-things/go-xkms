@@ -39,6 +39,18 @@ type deleteWindowCertStore struct {
 	name     string
 	fired    atomic.Bool
 	onDelete func()
+
+	// reached is closed when a certificate is stored under name once the
+	// window has opened: the reissuance has reached the store boundary.
+	reached     chan struct{}
+	reachedOnce sync.Once
+}
+
+func (c *deleteWindowCertStore) StoreCertificate(cert *x509.Certificate) error {
+	if certstore.CertificateKey(cert) == c.name && c.fired.Load() {
+		c.reachedOnce.Do(func() { close(c.reached) })
+	}
+	return c.CertStore.StoreCertificate(cert)
 }
 
 func (c *deleteWindowCertStore) DeleteCertificate(cn string) error {
@@ -60,9 +72,11 @@ func (c *deleteWindowCertStore) DeleteCertificateIfMatch(cert *x509.Certificate)
 // requireReissueSurvivesCleanup revokes first, stored under cn, with cleanup
 // on, and runs reissue -- which stores a new certificate under cn -- inside
 // the window between the cleanup's check of the stored certificate and its
-// delete. A store that takes cn's issuance lock waits until the cleanup is
-// done, so the new certificate is the one left stored; one that does not
-// lands in the window and the cleanup deletes it.
+// delete. The reissuance is watched at the store boundary: a store that
+// takes cn's issuance lock cannot reach StoreCertificate while the cleanup
+// holds it, and the test fails if it does within the window. Once the
+// cleanup is done the reissuance stores, and its certificate is the one
+// left stored.
 func requireReissueSurvivesCleanup(t *testing.T, ca *CA, cn string, first *x509.Certificate, reissue func() (*x509.Certificate, error)) {
 	t.Helper()
 	ctx := context.Background()
@@ -75,21 +89,21 @@ func requireReissueSurvivesCleanup(t *testing.T, ca *CA, cn string, first *x509.
 		wg       sync.WaitGroup
 		again    *x509.Certificate
 		issueErr error
+		unlocked atomic.Bool
 	)
-	window := &deleteWindowCertStore{CertStore: ca.certStore, name: cn}
+	window := &deleteWindowCertStore{CertStore: ca.certStore, name: cn, reached: make(chan struct{})}
 	window.onDelete = func() {
-		done := make(chan struct{})
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			defer close(done)
 			again, issueErr = reissue()
 		}()
-		// Give the reissuance the window; a correct CA holds its store off
-		// until this cleanup has finished.
+		// The cleanup holds cn's lock here: a reissuance that reaches the
+		// store before the window closes is not serialized with it.
 		select {
-		case <-done:
-		case <-time.After(300 * time.Millisecond):
+		case <-window.reached:
+			unlocked.Store(true)
+		case <-time.After(500 * time.Millisecond):
 		}
 	}
 	ca.certStore = window
@@ -97,9 +111,15 @@ func requireReissueSurvivesCleanup(t *testing.T, ca *CA, cn string, first *x509.
 	require.NoError(t, ca.RevokeCert(ctx, first, RevokeOptions{DeleteKeys: true}))
 	wg.Wait()
 	require.True(t, window.fired.Load(), "the cleanup must reach its delete of %q", cn)
+	require.False(t, unlocked.Load(), "the reissuance stored under %q while the cleanup held its lock", cn)
 	require.NoError(t, issueErr)
 	require.NotNil(t, again)
 	require.Equal(t, cn, again.Subject.CommonName)
+	select {
+	case <-window.reached:
+	default:
+		t.Fatalf("the reissuance never stored under %q", cn)
+	}
 
 	stored, err = ca.certStore.GetCertificate(cn)
 	require.NoError(t, err, "the certificate stored during the cleanup must survive it")
