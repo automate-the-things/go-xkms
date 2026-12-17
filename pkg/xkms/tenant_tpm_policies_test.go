@@ -97,7 +97,6 @@ func TestTenantTPMPolicies_BranchUpdate(t *testing.T) {
 	require.ErrorIs(t, err, tpmpolicy.ErrNoReferenceSigner, "the branch update is the service's, which trusts no signer here")
 }
 
-
 // TestTPMPolicyToTransport_PartialApproval proves a policy restored in part
 // is not reported approved, since the flag means every branch, but carries
 // each branch's own flag and the epoch and authority generation of its

@@ -240,7 +240,6 @@ func TestService_UpdateBranchRestoresOnlyTheNamedBranch(t *testing.T) {
 	require.ErrorIs(t, f.sign("acme", key), ErrPolicyRevoked, "a partly restored policy can be revoked again")
 }
 
-
 // TestService_UpdateBranchRestoresALegacyBranchByItsDefaultName proves a
 // policy stored before branches had names is read with the names
 // docs/tpm-policies gives them, branch-1, branch-2, ..., and an update naming
