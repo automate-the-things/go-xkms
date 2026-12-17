@@ -79,7 +79,7 @@ func runWorkflowCell(t *testing.T, runner *commands.TestRunner, protocol command
 			result := runner.RunCommandTest(t, protocol, cmd, overrides)
 			if !result.Passed {
 				t.Fatalf("%s on %s: %s\nstdout: %s\nstderr: %s",
-					cmd.Name, protocol, result.Message, result.Stdout, result.Stderr)
+					cmd.Name, protocol, result.Message, commands.RedactOutput(result.Stdout), commands.RedactOutput(result.Stderr))
 			}
 			if check != nil {
 				check(t, result)
@@ -165,7 +165,7 @@ func TestCLIClusterMatrix(t *testing.T) {
 				}
 				m := clusterMembers.FindStringSubmatch(res.Stdout)
 				if m == nil {
-					t.Fatalf("cluster status printed no member count: %s", res.Stdout)
+					t.Fatalf("cluster status printed no member count: %s", commands.RedactOutput(res.Stdout))
 				}
 				members, _ = strconv.Atoi(m[1])
 			}
@@ -219,7 +219,7 @@ func TestCLIAuthMatrix(t *testing.T) {
 				case "auth-factor-add", "auth-factor-rotate":
 					m := authFactorID.FindStringSubmatch(res.Stdout)
 					if m == nil {
-						t.Fatalf("%s printed no factor ID: %s", res.Command.Name, res.Stdout)
+						t.Fatalf("%s printed no factor ID: %s", res.Command.Name, commands.RedactOutput(res.Stdout))
 					}
 					if m[1] == factorID {
 						t.Fatalf("%s kept factor ID %s", res.Command.Name, factorID)
@@ -227,15 +227,15 @@ func TestCLIAuthMatrix(t *testing.T) {
 					factorID = m[1]
 				case "auth-factor-list", "auth-factor-relabel":
 					if !strings.Contains(res.Stdout, factorID) {
-						t.Fatalf("%s does not show factor %s: %s", res.Command.Name, factorID, res.Stdout)
+						t.Fatalf("%s does not show factor %s: %s", res.Command.Name, factorID, commands.RedactOutput(res.Stdout))
 					}
 				case "auth-login":
 					m := authFactorID.FindStringSubmatch(res.Stdout)
 					if m == nil || m[1] != factorID {
-						t.Fatalf("auth login did not log in with factor %s: %s", factorID, res.Stdout)
+						t.Fatalf("auth login did not log in with factor %s: %s", factorID, commands.RedactOutput(res.Stdout))
 					}
 					if !strings.Contains(res.Stdout, "User ID:   "+user) {
-						t.Fatalf("auth login reports another user than %s: %s", user, res.Stdout)
+						t.Fatalf("auth login reports another user than %s: %s", user, commands.RedactOutput(res.Stdout))
 					}
 				}
 			}

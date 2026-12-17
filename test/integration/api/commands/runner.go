@@ -208,7 +208,10 @@ func (r *TestRunner) RunCommand(t testing.TB, args ...string) (string, string, e
 
 // secretFlags are the CLI flags whose values are credentials; verbose logs
 // show the flag name and a placeholder instead of the value.
-var secretFlags = []string{"--token", "--password", "--pin", "--so-pin", "--secret"}
+var secretFlags = []string{
+	"--token", "--password", "--pin", "--so-pin", "--secret",
+	"--new-pin", "--current-pin", "--passphrase", "--recovery-code",
+}
 
 // redactArgs returns a copy of args with every credential flag value
 // replaced, in both the "--flag value" and the "--flag=value" form.
@@ -231,14 +234,33 @@ func redactArgs(args []string) []string {
 	return out
 }
 
-// secretOutput matches the secrets a command prints (the EAB MAC key in
-// acme eab create's text and JSON output); group 1 is the label kept.
-var secretOutput = regexp.MustCompile(`(MAC Key:[ \t]*|"mac_key"[ \t]*:[ \t]*")[^\s"]+`)
+// secretOutputs match the secrets a command prints; group 1 is the label
+// kept. They cover the EAB MAC key of "acme eab create", the one-time
+// activation invitation of "user register" (token and link, which carries
+// the token), and the vault recovery code of "password vault enroll" and
+// "recover", each in its text and its JSON form (go-xkms#3282).
+var secretOutputs = []*regexp.Regexp{
+	regexp.MustCompile(`(MAC Key:[ \t]*|"mac_key"[ \t]*:[ \t]*")[^\s"]+`),
+	regexp.MustCompile(`(?m)(^[ \t]*(?:Token|Link):[ \t]*)\S+`),
+	regexp.MustCompile(`("(?:invite_token|invite_url|token|url|recovery_code|recoveryCode)"[ \t]*:[ \t]*")[^"]*`),
+	regexp.MustCompile(`(RECOVERY CODE =+\r?\n[ \t]*)\S+`),
+}
 
 // redactOutput masks the secrets in command output before it is logged.
 func redactOutput(s string) string {
-	return secretOutput.ReplaceAllString(s, "${1}[REDACTED]")
+	for _, re := range secretOutputs {
+		s = re.ReplaceAllString(s, "${1}[REDACTED]")
+	}
+	return s
 }
+
+// RedactOutput masks the credentials a command printed, for a workflow that
+// logs command output; the caller keeps the original for its own use.
+func RedactOutput(s string) string { return redactOutput(s) }
+
+// RedactArgs masks the credential flag values of a command line, for a
+// workflow that logs it.
+func RedactArgs(args []string) []string { return redactArgs(args) }
 
 // RunCommandWithProtocol executes a CLI command with a specific protocol
 func (r *TestRunner) RunCommandWithProtocol(t *testing.T, protocol ProtocolType, args ...string) (string, string, error) {
