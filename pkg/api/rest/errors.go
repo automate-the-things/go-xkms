@@ -21,6 +21,7 @@ import (
 	"strconv"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -205,6 +206,9 @@ func mapErrorToStatusCode(err error) int {
 		// Plan does not entitle the requested isolation mode / barrier mode /
 		// feature.
 		return http.StatusForbidden
+	case errors.Is(err, auth.ErrUnauthenticated):
+		// A service refuses a context with no identity (go-xkms#2664).
+		return http.StatusUnauthorized
 	case errors.Is(err, qrdbsdk.ErrTenantMissing):
 		// go-qrdb's TenantService reports an unknown tenant with its own
 		// sentinel (pkg/tenant.ErrTenantNotFound), distinct from the seal
