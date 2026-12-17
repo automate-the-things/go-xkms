@@ -25,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/results"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
+	"github.com/jeremyhahn/go-xkms/pkg/scope"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/hostdeps"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/stretchr/testify/require"
@@ -119,4 +120,22 @@ func TestBuild_ResultsAreStored(t *testing.T) {
 	_, found, err := st.AttestationAppraiser.Results().Get(ctx, "tenant-b", first.ID)
 	require.NoError(t, err)
 	require.False(t, found, "another tenant reads the result")
+}
+
+// TestBuild_ResultsSystemTenantSpelling: the composed appraiser takes the
+// empty tenant as the system tenant, as its endorsement store does, and
+// keeps the result where the system tenant reads it back.
+func TestBuild_ResultsSystemTenantSpelling(t *testing.T) {
+	svc := hostdeps.NewService(t)
+	st, err := Build(context.Background(), fullDeps(t, svc))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, st.Close()) })
+
+	ctx := context.Background()
+	result, err := st.AttestationAppraiser.AppraiseQuote(ctx, "", forgedQuote(t))
+	require.NoError(t, err)
+	got, found, err := st.AttestationAppraiser.Results().Get(ctx, scope.SystemTenant, result.ID)
+	require.NoError(t, err)
+	require.True(t, found, "the system tenant does not read the result")
+	require.Equal(t, result.ID, got.ID)
 }
