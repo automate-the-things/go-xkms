@@ -20,7 +20,6 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
-	"fmt"
 	"log/slog"
 	"net"
 	"net/url"
@@ -200,33 +199,38 @@ func (cm *certificateManager) Request(ctx context.Context, name string) (*CertRe
 func (cm *certificateManager) serveHTTP01(req *client.CertificateRequest) {
 	h := cm.config.Challenge.HTTP01
 	if h.WebRoot != "" {
-		// tf is set only once this request has created the file, so cleanup
-		// never removes a file the request did not write; it holds the
-		// challenge directory the file was created in, so cleanup removes
-		// that file even if the webroot path is switched meanwhile.
-		var tf *http01TokenFile
-		req.ChallengeSetup = func(_, tok, keyAuth string) error {
-			// A file whose earlier removal could not finish is retried
-			// first: its handle is the only way to remove it safely.
-			if tf != nil {
-				if !tf.remove(cm.logger) {
-					return fmt.Errorf("previous http-01 token file %s could not be removed", tf.path)
-				}
-				tf = nil
+		// Setup goes through the same webroot resolution and webroot/token
+		// reservation as WriteHTTP01TokenFile, so two requests (or a
+		// request and the public write) never own one pair at once. key is
+		// set only once this request has created the file, so cleanup never
+		// removes a file the request did not write. A removal that cannot
+		// finish stays registered as a pending removal that any later
+		// setup, in this request or a later one, retries.
+		var (
+			mu  sync.Mutex
+			key *http01TokenKey
+		)
+		cleanup := func() {
+			if key != nil {
+				cleanupHTTP01TokenFile(*key, cm.logger)
+				key = nil
 			}
-			f, err := createHTTP01TokenFile(h.WebRoot, tok, keyAuth, cm.logger)
+		}
+		req.ChallengeSetup = func(_, tok, keyAuth string) error {
+			mu.Lock()
+			defer mu.Unlock()
+			cleanup()
+			k, err := writeHTTP01TokenFile(h.WebRoot, tok, keyAuth, cm.logger)
 			if err != nil {
 				return err
 			}
-			tf = f
+			key = &k
 			return nil
 		}
 		req.ChallengeCleanup = func(string) {
-			// A removal that could not finish keeps tf, so the next
-			// cleanup or setup retries it.
-			if tf != nil && tf.remove(cm.logger) {
-				tf = nil
-			}
+			mu.Lock()
+			defer mu.Unlock()
+			cleanup()
 		}
 		return
 	}
