@@ -233,7 +233,7 @@ func (s *RestService) ChallengeHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		validator := newEndorseValidator(NewBindingLookup(s.storageFactory), s.endorseEABRequired, s.endorseDeviceIDMetaKey)
+		validator := newEndorseValidator(newBindingLookup(s.storageFactory), s.endorseEABRequired, s.endorseDeviceIDMetaKey)
 		eabAuth, err := validator.ValidateEndorseAuthorization(ctx, account, authz.Identifier.Value)
 		if err != nil {
 			s.logger.Warn("EAB authorization failed for endorse-01 challenge",

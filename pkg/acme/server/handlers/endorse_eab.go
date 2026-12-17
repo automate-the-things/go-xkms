@@ -96,7 +96,7 @@ type EndorseEABAuthorization struct {
 
 // EndorseEABValidator validates EAB authorization for endorse-01 challenges.
 type EndorseEABValidator struct {
-	bindings        *BindingLookup
+	bindings        *bindingLookup
 	deviceIDMetaKey string
 	requireEAB      bool
 }
@@ -113,7 +113,7 @@ func NewEndorseEABValidator(
 }
 
 // newEndorseValidator creates a validator that reads bindings through lookup.
-func newEndorseValidator(lookup *BindingLookup, requireEAB bool, deviceIDMetaKey string) *EndorseEABValidator {
+func newEndorseValidator(lookup *bindingLookup, requireEAB bool, deviceIDMetaKey string) *EndorseEABValidator {
 	return &EndorseEABValidator{
 		bindings:        lookup,
 		deviceIDMetaKey: deviceIDMetaKey,
@@ -178,9 +178,9 @@ func (v *EndorseEABValidator) ValidateEndorseAuthorization(
 	}
 
 	// Look up the full EAB binding by key identifier
-	binding, err := v.bindings.Get(ctx, eabKID)
+	binding, err := v.bindings.get(ctx, eabKID)
 	if err != nil {
-		if errors.Is(err, ErrBindingNotFound) {
+		if errors.Is(err, errBindingNotFound) {
 			return nil, ErrEndorseEABNotFound
 		}
 		return nil, caerrors.StorageFailureError("failed to retrieve EAB binding: %v", err)
@@ -295,9 +295,9 @@ func (v *EndorseEABValidator) BoundTPMManufacturer(
 		return "", nil
 	}
 
-	binding, err := v.bindings.Get(ctx, eabKID)
+	binding, err := v.bindings.get(ctx, eabKID)
 	if err != nil {
-		if errors.Is(err, ErrBindingNotFound) {
+		if errors.Is(err, errBindingNotFound) {
 			return "", ErrEndorseEABNotFound
 		}
 		return "", caerrors.StorageFailureError("failed to retrieve EAB binding: %v", err)

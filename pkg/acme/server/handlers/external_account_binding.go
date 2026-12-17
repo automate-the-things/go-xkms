@@ -55,7 +55,7 @@ var (
 
 // ExternalAccountBindingVerifier verifies external account binding JWS per RFC 8555 Section 7.3.4.
 type ExternalAccountBindingVerifier struct {
-	bindings      *BindingLookup
+	bindings      *bindingLookup
 	newAccountURL string
 }
 
@@ -69,7 +69,7 @@ func NewExternalAccountBindingVerifier(
 }
 
 // newBindingVerifier creates a verifier that reads bindings through lookup.
-func newBindingVerifier(lookup *BindingLookup, newAccountURL string) *ExternalAccountBindingVerifier {
+func newBindingVerifier(lookup *bindingLookup, newAccountURL string) *ExternalAccountBindingVerifier {
 	return &ExternalAccountBindingVerifier{
 		bindings:      lookup,
 		newAccountURL: newAccountURL,
@@ -128,9 +128,9 @@ func (v *ExternalAccountBindingVerifier) Verify(
 	}
 
 	// Step 3: Look up the binding by key identifier
-	binding, err := v.bindings.Get(ctx, header.KID)
+	binding, err := v.bindings.get(ctx, header.KID)
 	if err != nil {
-		if errors.Is(err, ErrBindingNotFound) {
+		if errors.Is(err, errBindingNotFound) {
 			return nil, caerrors.NotFoundError("EAB key identifier %s not found", header.KID)
 		}
 		return nil, caerrors.StorageFailureError("failed to retrieve binding: %v", err)
