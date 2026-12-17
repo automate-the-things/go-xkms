@@ -33,6 +33,11 @@ type ACMEChallenge struct {
 	// so finalization can bind the request to them. Nil for every other
 	// challenge type, and nil until this challenge has validated.
 	DeviceAttestation *DeviceAttestation `yaml:"device-attestation,omitempty" json:"device_attestation,omitempty"`
+
+	// Nonce is the base64url one-time nonce an endorse-01 challenge carries.
+	// Hardware evidence answering the challenge must bind it; the server
+	// clears it on the first answer, so it is never accepted twice.
+	Nonce string `yaml:"nonce,omitempty" json:"nonce,omitempty"`
 }
 
 // SetEntityID sets the unique identifier for the challenge.

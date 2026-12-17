@@ -365,10 +365,11 @@ func TestEndorse_RequiredAndMissingIsRefused(t *testing.T) {
 	t.Run("no evidence", func(t *testing.T) {
 		setup := newEndorseEvidenceSetup(t, true)
 
-		resp, challenge := setup.post(t, nil)
+		_, challenge := setup.post(t, nil)
 
-		assert.NotEqual(t, 200, resp.Code)
 		assert.Equal(t, common.StatusInvalid, challenge.Status)
+		require.NotNil(t, challenge.Error)
+		assert.Contains(t, fmt.Sprint(challenge.Error), "requires hardware evidence")
 	})
 
 	t.Run("no verifier configured", func(t *testing.T) {
