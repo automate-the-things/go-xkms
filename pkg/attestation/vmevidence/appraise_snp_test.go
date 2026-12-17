@@ -352,7 +352,6 @@ func TestAppraiseSNP_AffirmsAReportMeetingItsReference(t *testing.T) {
 	}
 }
 
-
 // The result never hands a caller the trust store's root: the verified
 // chain stays private to the appraisal, and the one certificate it exposes
 // is the evidence's signing leaf.
