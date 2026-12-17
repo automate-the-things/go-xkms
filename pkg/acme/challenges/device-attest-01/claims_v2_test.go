@@ -14,6 +14,7 @@
 package deviceattest01
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/rand"
@@ -244,8 +245,8 @@ func trustedFirmwareProfileClaims(t *testing.T) func(other map[int64][]byte) {
 	return func(other map[int64][]byte) {
 		other[dice.ClaimOemid] = v2CBOR(t, 29377)
 		other[dice.ClaimHwmodel] = v2CBOR(t, []byte{0x00, 0x0C, 0x04})
-		// 1.3.6.1.4.1.29377.102.1, its DER content bytes (eat-profile.md §1).
-		other[dice.ClaimEatProfile] = v2CBOR(t, []byte{0x2B, 0x06, 0x01, 0x04, 0x01, 0x81, 0xE5, 0x41, 0x66, 0x01})
+		// 1.3.6.1.4.1.29377.102.2, its DER content bytes (eat-profile.md §1).
+		other[dice.ClaimEatProfile] = v2CBOR(t, []byte{0x2B, 0x06, 0x01, 0x04, 0x01, 0x81, 0xE5, 0x41, 0x66, 0x02})
 		other[dice.ClaimMeasurements] = v2CBOR(t, []any{[]any{258, coswid}})
 	}
 }
@@ -277,6 +278,43 @@ func TestDeviceAttestRefusesTheTrustedFirmwareProfile(t *testing.T) {
 	t.Run("the possession template refuses the claims set", func(t *testing.T) {
 		_, err := BuildPossessionCRI(vectorPublicKey(t), claims, mustHex(t, vectorNonce))
 		assert.ErrorIs(t, err, ErrPossessionCSRMalformed)
+	})
+}
+
+
+// acceptingRegistry is an injected RegisteredDeviceVerifier that vouches for
+// every alias: the profile refusal must not depend on the registry verifier
+// running it.
+type acceptingRegistry struct {
+	*TrustAnchorVerifier
+}
+
+func (r acceptingRegistry) VerifyRegisteredDevice(_ context.Context, leaf *x509.Certificate, _ string) (*VerifiedAttestation, error) {
+	return &VerifiedAttestation{Leaf: leaf}, nil
+}
+
+// The trusted-firmware profile is refused at the challenge entry, before
+// any appraisal, whichever registry verifier runs and whatever the device's
+// record holds.
+func TestDeviceAttestRefusesTheTrustedFirmwareProfileFirst(t *testing.T) {
+	ctx := context.Background()
+	key := newP256Key(t)
+	claims := vectorClaimsWith(t, trustedFirmwareProfileClaims(t))
+	leaf := mintRawKeyAliasWithClaims(t, key, claims)
+	payload := attestationPayload(t, diceLeafObject(leaf))
+
+	t.Run("a record with an application reference", func(t *testing.T) {
+		verifier := referencedFor(t, key, bytes.Repeat([]byte{0x33}, 32))
+		verified, err := VerifyAttestation(ctx, verifier, payload, diceKeyAuth)
+		assert.ErrorIs(t, err, ErrEATProfileNotAccepted)
+		assert.Nil(t, verified)
+	})
+
+	t.Run("an injected registry verifier", func(t *testing.T) {
+		verifier := acceptingRegistry{provisionedFor(t, key)}
+		verified, err := VerifyAttestation(ctx, verifier, payload, diceKeyAuth)
+		assert.ErrorIs(t, err, ErrEATProfileNotAccepted)
+		assert.Nil(t, verified)
 	})
 }
 
