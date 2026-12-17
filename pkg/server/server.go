@@ -57,6 +57,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/auth/token"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
+	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
 	"github.com/jeremyhahn/go-xkms/pkg/compose"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
@@ -361,6 +362,11 @@ type Server struct {
 	// initializeCA once the TrustedCA exists (go-xkms#1381). nil when the
 	// TrustedCA is not the cluster CA (see trustedCAIsClusterCA).
 	clusterCAKeyProvider *clustercapkg.KeyProvider
+
+	// headSignerProvider signs verifiable-log checkpoints with the CA key;
+	// built with the node, bound to the cluster CA identity of the
+	// TrustedCA once the CA is built (bindCAProviders).
+	headSignerProvider *tlog.HeadSignerProvider
 
 	// tenantService is the node's go-qrdb TenantService, built over the
 	// node's barrier registry with the node seal strategy injected. It owns the
@@ -2538,6 +2544,27 @@ func (s *Server) initializeHealth() error {
 // If config.CA is nil, the CA is not configured and initialization is skipped.
 // On first startup (no existing CA data), Init() creates new root/intermediate certificates.
 // On subsequent startups, Load() restores the CA from stored certificates and keys.
+// transparencyLog returns the appender the CA writes its transparency-log
+// entries through: the node's verifiable logs of the system tenant, signed
+// by the key headSignerProvider binds. It is nil, and the CA appends
+// nothing, when the node has no verifiable-log service (built without
+// qrdb_vlog) or no head signer.
+func (s *Server) transparencyLog() tlog.Appender {
+	if s.qrdbClient == nil || s.qrdbNode == nil || s.headSignerProvider == nil {
+		return nil
+	}
+	if svcs := s.qrdbNode.Services(); svcs == nil || svcs.Log == nil {
+		return nil
+	}
+	return tlog.NewNodeAppender(s.qrdbClient, tlog.NodeAppenderConfig{
+		Tenant: qrdbsdk.SystemTenantID,
+		Keys:   s.headSignerProvider,
+		// The CA's log writes are xkms's own, as its storage is: they run
+		// as the node's service principal.
+		Context: s.qrdbNode.ServiceContext,
+	})
+}
+
 func (s *Server) initializeCA() error {
 	if s.config.CA == nil {
 		return nil
@@ -2607,6 +2634,7 @@ func (s *Server) initializeCA() error {
 		Storage:         s.caStorage,
 		BackendForStore: backendForStore,
 		AuditLogger:     s.auditLogger,
+		TransparencyLog: s.transparencyLog(),
 		AdoptCertStore:  s.adoptStagedClusterCACerts,
 		Logger:          s.logger,
 	})
@@ -2618,9 +2646,14 @@ func (s *Server) initializeCA() error {
 
 	// The node was built before the CA, whose stores live in it: bind the
 	// TrustedCA as go-qrdb's cluster CA (Key A) now.
-	if s.clusterCAKeyProvider != nil {
-		if err := s.clusterCAKeyProvider.Bind(trustedCA); err != nil {
-			return &ErrCAInit{Operation: "bind cluster CA", Err: err}
+	if err := s.bindCAProviders(trustedCA); err != nil {
+		return err
+	}
+	// The CA's own certificates issued before the log could sign are
+	// logged now that the head signer is bound, not at the next issuance.
+	if flusher, ok := trustedCA.(interface{ FlushDeferredIssuance(context.Context) error }); ok {
+		if err := flusher.FlushDeferredIssuance(s.ctx); err != nil {
+			s.logger.Warn("Transparency log: deferred CA issuance entries not appended yet; the next issuance retries", "error", err)
 		}
 	}
 

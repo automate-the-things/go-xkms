@@ -383,7 +383,15 @@ func (tpm *TPM2) Unseal(ctx context.Context, sealed *types.SealedData, opts *typ
 			return nil, types.SealedDataAuthenticationError("", err)
 		}
 		tpm.logger.Debug("unseal: using provided TPMPublic/TPMPrivate blobs directly")
-		secret, err := tpm.unsealFromBlobs(ctx, keyAttrs, backend, sealed.TPMPublic, sealed.TPMPrivate)
+		attrs, release, err := resolveSealAuth(keyAttrs)
+		if err != nil {
+			return nil, err
+		}
+		tpm.sealMu.Lock()
+		secret, err := tpm.unsealFromBlobs(ctx, attrs, backend, sealed.TPMPublic, sealed.TPMPrivate)
+		copySealOutputs(keyAttrs, attrs)
+		tpm.sealMu.Unlock()
+		release()
 		if err != nil {
 			return nil, err
 		}
@@ -434,10 +442,20 @@ func (tpm *TPM2) sealKey(
 	backend KeyBackend,
 	overwrite bool) (*tpm2.CreateResponse, error) {
 
-	if err := requireSealProtection(keyAttrs); err != nil {
+	// Resolve first: an unreadable TPM-backed password reports
+	// ErrPlatformPasswordUnavailable, not a seal without protection.
+	attrs, release, err := resolveSealAuth(keyAttrs)
+	if err != nil {
 		return nil, err
 	}
-	return tpm.sealKeyInternal(ctx, keyAttrs, backend, overwrite)
+	defer release()
+	if err := requireSealProtection(attrs); err != nil {
+		return nil, err
+	}
+	tpm.sealMu.Lock()
+	defer tpm.sealMu.Unlock()
+	defer copySealOutputs(keyAttrs, attrs)
+	return tpm.sealKeyInternal(ctx, attrs, backend, overwrite)
 }
 
 // UnsealKey is the internal method that returns sealed data for a keyed hash.
@@ -447,6 +465,99 @@ func (tpm *TPM2) UnsealKey(
 	keyAttrs *types.KeyAttributes,
 	backend KeyBackend) ([]byte, error) {
 
-	// Delegate to the existing implementation in seal.go
-	return tpm.unsealKeyInternal(keyAttrs, backend)
+	attrs, release, err := resolveSealAuth(keyAttrs)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	tpm.sealMu.Lock()
+	defer tpm.sealMu.Unlock()
+	defer copySealOutputs(keyAttrs, attrs)
+	return tpm.unsealKeyInternal(attrs, backend)
+}
+
+// resolveSealAuth resolves a TPM-backed password on keyAttrs and on its
+// parent before a seal operation takes sealMu. A PlatformPassword resolves
+// its bytes by unsealing through this TPM, which takes sealMu again: read
+// inside the serialized operation it would wait on itself forever. It
+// returns the attributes the operation runs with: keyAttrs itself when no
+// password needs the TPM, else a copy holding the resolved bytes, so the
+// caller's attributes never change; the returned release wipes them.
+func resolveSealAuth(keyAttrs *types.KeyAttributes) (*types.KeyAttributes, func(), error) {
+	noop := func() {}
+	if keyAttrs == nil {
+		return keyAttrs, noop, nil
+	}
+	keyPw, err := resolvedPassword(keyAttrs.Password)
+	if err != nil {
+		return keyAttrs, noop, err
+	}
+	var parentPw types.Password
+	if keyAttrs.Parent != nil {
+		parentPw, err = resolvedPassword(keyAttrs.Parent.Password)
+		if err != nil {
+			if keyPw != nil {
+				keyPw.Clear()
+			}
+			return keyAttrs, noop, err
+		}
+	}
+	if keyPw == nil && parentPw == nil {
+		return keyAttrs, noop, nil
+	}
+	// Copies: the caller's attributes, and the parent's, may be shared with
+	// other operations, which must keep reading the TPM-backed passwords and
+	// never this operation's stand-ins, wiped when it ends.
+	resolved := *keyAttrs
+	if keyPw != nil {
+		resolved.Password = keyPw
+	}
+	if parentPw != nil {
+		resolvedParent := *keyAttrs.Parent
+		resolvedParent.Password = parentPw
+		resolved.Parent = &resolvedParent
+	}
+	return &resolved, func() {
+		if keyPw != nil {
+			keyPw.Clear()
+		}
+		if parentPw != nil {
+			parentPw.Clear()
+		}
+	}, nil
+}
+
+// copySealOutputs hands the attributes a seal operation filled in on its
+// resolved copy (the TPM attributes and the sealed data) back to the
+// caller's attributes; the caller's passwords are never touched.
+func copySealOutputs(dst, src *types.KeyAttributes) {
+	if dst == nil || src == nil || dst == src {
+		return
+	}
+	dst.TPMAttributes = src.TPMAttributes
+	dst.SealData = src.SealData
+}
+
+// resolvedPassword returns the resolved bytes of a TPM-backed password as a
+// password of their own, or nil when pw needs no TPM to resolve.
+func resolvedPassword(pw types.Password) (types.Password, error) {
+	platform, ok := pw.(*PlatformPassword)
+	if !ok || platform == nil {
+		return nil, nil
+	}
+	// WithBytes fails closed with ErrPlatformPasswordUnavailable when the
+	// secret cannot be unsealed: an empty stand-in would authorize the seal
+	// with an empty credential.
+	var resolved types.Password
+	err := platform.WithBytes(func(secret []byte) error {
+		auth := append([]byte{}, secret...)
+		defer enclave.Wipe(auth)
+		var err error
+		resolved, err = store.NewPassword(auth)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return resolved, nil
 }

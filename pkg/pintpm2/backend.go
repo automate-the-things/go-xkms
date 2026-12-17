@@ -53,7 +53,7 @@ const minPINLength = 6
 // qrdbsdk.ErrPINNotSet.
 //
 // FIDO2 PIN hash verification is supported by caching SHA-256(PIN)[:16]
-// in a go-enclave MemoryEnclave (mlock'd, guard-paged memory), admitted
+// in a go-enclave ByteAccess enclave (mlock'd, guard-paged memory), admitted
 // through enclave.ProcessAllocator, when the user PIN is set, verified, or
 // changed.
 type TPM2Backend struct {

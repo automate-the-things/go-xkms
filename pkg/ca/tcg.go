@@ -812,14 +812,20 @@ func (ca *CA) issueTCGCertificate(
 	if err != nil {
 		return nil, &errs.Joined{Lead: ErrTCGCertIssuanceFailed, Cause: err}
 	}
-	if !ownSigner {
-		return cert, nil
-	}
 	tenantID := ""
 	if spec.Request != nil {
 		tenantID = spec.Request.TenantID
 	}
-	if err := ca.recordCertTenant(ctx, cert.SerialNumber, tenantID); err != nil {
+	if ownSigner {
+		if err := ca.recordCertTenant(ctx, cert.SerialNumber, tenantID); err != nil {
+			return nil, err
+		}
+	}
+	profileName := ""
+	if spec.Profile != nil {
+		profileName = spec.Profile.Name()
+	}
+	if err := ca.recordIssued(ctx, cert, profileName, tenantID); err != nil {
 		return nil, err
 	}
 	return cert, nil
