@@ -111,6 +111,11 @@ type TokenIssuerParams struct {
 	// built from the caller's context.
 	UserCallContext func(ctx context.Context, tenantID string) (context.Context, error)
 
+	// RefuseRefresh refuses every refresh with ErrRefreshUserBinderRequired,
+	// with or without QRDBClient: set by a deployment whose user re-check
+	// cannot run, such as xkmsd on a remote go-qrdb. Login still mints.
+	RefuseRefresh bool
+
 	// Logger receives provisioning diagnostics. Nil selects slog.Default().
 	Logger *slog.Logger
 
@@ -246,6 +251,10 @@ func BuildTokenIssuer(ctx context.Context, p TokenIssuerParams) (*token.Issuer, 
 		userResolver = bindUserResolver(inner, p.UserCallContext, systemTenant)
 	} else {
 		refreshStore = token.NewMemoryRefreshStore()
+	}
+	if p.RefuseRefresh {
+		// No binder: the resolver refuses before any lookup.
+		userResolver = bindUserResolver(userResolver, nil, "")
 	}
 
 	accessTTL := p.AccessTTL

@@ -1853,39 +1853,17 @@ func (s *Server) refreshStoreCallContext() rest.CallContextFunc {
 }
 
 // refreshUserCallContext binds a refresh's user re-check to the refresh
-// token's tenant, never the request's. With the embedded node it runs on the
-// node's service context; with a remote client it runs as the client's own
-// credential (the dialed mTLS identity) in the token's tenant. Without a
-// qrdb client there is no re-check, and nil is returned.
+// token's tenant, never the request's, on the embedded node's service
+// context. Without an embedded node there is no binder and nil is returned:
+// on a remote go-qrdb refresh is refused (initializeTokenIssuer).
 func (s *Server) refreshUserCallContext() func(context.Context, string) (context.Context, error) {
-	if s.qrdbNode != nil {
-		bind := s.qrdbNode.ServiceContext
-		return func(ctx context.Context, tenantID string) (context.Context, error) {
-			return bind(qrdbsdk.ContextWithTenant(ctx, tenantID))
-		}
+	if s.qrdbNode == nil {
+		return nil
 	}
-	if s.identityClient() != nil {
-		return remoteRefreshUserCallContext
+	bind := s.qrdbNode.ServiceContext
+	return func(ctx context.Context, tenantID string) (context.Context, error) {
+		return bind(qrdbsdk.ContextWithTenant(ctx, tenantID))
 	}
-	return nil
-}
-
-// identityClient is the opened go-qrdb client: the embedded node's, else the
-// remote datastore's; nil before storage is opened.
-func (s *Server) identityClient() *qrdbsdk.Client {
-	if s.qrdbClient != nil {
-		return s.qrdbClient
-	}
-	if ds := s.datastore.Load(); ds != nil {
-		return ds.Client()
-	}
-	return nil
-}
-
-// remoteRefreshUserCallContext is a remote client's refresh re-check binder:
-// the client's credential, in the token's tenant.
-func remoteRefreshUserCallContext(ctx context.Context, tenantID string) (context.Context, error) {
-	return qrdbsdk.ContextWithTenant(ctx, tenantID), nil
 }
 
 // tenantCredentialFactory returns the DAO factory over a tenant's own store

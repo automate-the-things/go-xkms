@@ -222,8 +222,9 @@ and `UserCallContext` for the re-check of the token's user, bound to the
 tenant on the refresh token, never the request's. The user binder wraps the
 whole lookup, a tenant's own user client included; tenant admission runs on
 the request's context. The record binder never reads a user. xkmsd binds the
-re-check to the node's service context, or on a remote go-qrdb to the dialed
-datastore client's own credential, in the token's tenant. A REST host takes
+re-check to the embedded node's service context in the token's tenant; on a
+remote go-qrdb it has no binder and refuses every refresh with
+`rest.ErrRefreshUserBinderRequired` (`TokenIssuerParams.RefuseRefresh`). A REST host takes
 `HostConfig.UserCallContext`, which binds only the refresh re-check, else its
 `ServiceCallContext` with the token's tenant; a host that wants only the
 re-check bound sets `UserCallContext` and leaves `ServiceCallContext` unset.
