@@ -19,6 +19,7 @@ import (
 	"context"
 	"crypto/elliptic"
 	"crypto/x509"
+	"errors"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -55,6 +56,42 @@ func TestKeyCustodyReadsTheECDHObject(t *testing.T) {
 	}
 	if got, err := backend.KeyCustody(ctx, attrs); err == nil {
 		t.Fatalf("KeyCustody after DeleteKey = %v, want an error", got)
+	}
+}
+
+// TestKeyCustodyRefusesAttributesDeleteKeyWouldUnseal: an EC key resolves by
+// its name with KeyAlgorithm unset, but DeleteKey would then unseal it and
+// fail before deleting its blobs, so custody is refused for those
+// attributes and the key stays destroyable by the ones that name it (#3216).
+func TestKeyCustodyRefusesAttributesDeleteKeyWouldUnseal(t *testing.T) {
+	backend := simSigningBackend(t)
+	ctx := context.Background()
+
+	attrs := &types.KeyAttributes{
+		CN:            "custody-unset-algorithm",
+		KeyAlgorithm:  x509.ECDSA,
+		KeyType:       types.KeyTypeEncryption,
+		StoreType:     types.StoreTPM2,
+		ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
+	}
+	if _, err := backend.GenerateKey(ctx, attrs); err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+
+	unset := *attrs
+	unset.KeyAlgorithm = x509.UnknownPublicKeyAlgorithm
+	got, err := backend.KeyCustody(ctx, &unset)
+	if !errors.Is(err, errCustodyKeyAlgorithm) {
+		t.Fatalf("KeyCustody with no key algorithm = %v, %v; want errCustodyKeyAlgorithm", got, err)
+	}
+	if got != types.KeyCustodyUnknown {
+		t.Fatalf("KeyCustody with no key algorithm = %v, want %v", got, types.KeyCustodyUnknown)
+	}
+	if got, err := backend.KeyCustody(ctx, attrs); err != nil || got != types.KeyCustodySoftwareNonExportable {
+		t.Fatalf("KeyCustody = %v, %v; want %v", got, err, types.KeyCustodySoftwareNonExportable)
+	}
+	if err := backend.DeleteKey(ctx, attrs); err != nil {
+		t.Fatalf("DeleteKey: %v", err)
 	}
 }
 

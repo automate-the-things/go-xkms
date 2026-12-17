@@ -15,7 +15,9 @@ package tpm2
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
+	"fmt"
 
 	"github.com/google/go-tpm/tpm2"
 
@@ -36,6 +38,11 @@ var (
 	// ErrCustodyProvenance is returned by KeyCustody when the TPM that
 	// loaded the key states neither a TPM device nor a simulator.
 	ErrCustodyProvenance = errors.New("tpm2: key custody refused: the TPM that loaded the key has no known provenance")
+
+	// errCustodyKeyAlgorithm is returned by KeyCustody when attrs'
+	// KeyAlgorithm does not match the TPM object they resolve to, so
+	// DeleteKey would take the wrong branch for it (see deletesAs).
+	errCustodyKeyAlgorithm = errors.New("tpm2: key custody refused: the key algorithm does not match the TPM object")
 )
 
 // transportProvenance is what a *pkgtpm2.TPM2 states about the transport it
@@ -77,6 +84,21 @@ func loadedInSoftware(t pkgtpm2.TrustedPlatformModule) (bool, error) {
 // the branch TPM2.DeleteKey takes to evict instead of deleting the blobs.
 func namesPersistentHandle(attrs *types.KeyAttributes) bool {
 	return attrs.TPMAttributes != nil && attrs.TPMAttributes.HandleType == tpm2.TPMHTPersistent
+}
+
+// deletesAs reports whether TPM2.DeleteKey, given attributes of algorithm
+// alg, destroys an object of type typ: it loads the object for RSA and
+// ECDSA attributes and unseals it for any other, and unsealing an RSA or
+// ECC object fails before the blobs are deleted, leaving the key usable.
+// An asymmetric object must be named by its own algorithm.
+func deletesAs(alg x509.PublicKeyAlgorithm, typ tpm2.TPMAlgID) bool {
+	switch typ {
+	case tpm2.TPMAlgECC:
+		return alg == x509.ECDSA
+	case tpm2.TPMAlgRSA:
+		return alg == x509.RSA
+	}
+	return alg != x509.RSA && alg != x509.ECDSA
 }
 
 // KeyCustody reports the custody of the key attrs names, read from the TPM
@@ -152,6 +174,12 @@ func (b *Backend) KeyCustody(ctx context.Context, attrs *types.KeyAttributes) (_
 	_, pub, err := scope.tpm.ReadHandle(loaded.ObjectHandle)
 	if err != nil {
 		return types.KeyCustodyUnknown, &errs.Wrapped{Msg: "tpm2: read key public area for custody", Err: err}
+	}
+	// DeleteKey branches on attrs' KeyAlgorithm, not on the object: no
+	// custody is reported for attributes that would send the destruction of
+	// this object down the wrong branch.
+	if !deletesAs(attrs.KeyAlgorithm, pub.Type) {
+		return types.KeyCustodyUnknown, &errs.Detail{Err: errCustodyKeyAlgorithm, Detail: fmt.Sprintf("key algorithm %v for a TPM object of type 0x%04x", attrs.KeyAlgorithm, uint16(pub.Type))}
 	}
 	return objectCustody(pub.ObjectAttributes, software), nil
 }
