@@ -53,9 +53,9 @@ The plugin reaches only its own tenant's keys: a key of another tenant answers a
 
 The supported minors are 1.36 and newer.
 
-### A new cluster, or one whose Secrets are all encrypted already
+### A new cluster, or one this configuration already reads in full
 
-Make the plugin the only provider for Secrets in the API server's `--encryption-provider-config`:
+Make the plugin the only provider for Secrets in the API server's `--encryption-provider-config` only on a new cluster, or on one whose every stored Secret this exact configuration already reads: each record starts with `k8s:enc:kms:v2:xkms:` and was sealed under a key the plugin's `encrypt_key` or `decrypt_keys` names (check it with the scan in step 4 below). In every other cluster follow the staged migration: a provider removed from the list can no longer read the Secrets it stored, not even to rewrite them.
 
 ```yaml
 apiVersion: apiserver.config.k8s.io/v1
@@ -73,11 +73,11 @@ resources:
 
 Secrets are stored with the prefix `k8s:enc:kms:v2:xkms:`.
 
-### A cluster with plaintext Secrets
+### A cluster with existing Secrets
 
-An API server reads a stored Secret only through a provider in its list. A list without `identity` cannot read a Secret stored in plaintext, so the Secrets could neither be read nor rewritten. Migrate in stages:
+An API server reads a stored Secret only through a provider in its list, and it writes with the first one. The providers the cluster has now (`identity` for plaintext, or `aescbc`, `secretbox` or another `kms` provider, whose name must differ from `xkms`) must stay in every list until every Secret is rewritten and verified. Migrate in stages, and finish each stage on every API server before the next one starts, so no API server writes a Secret a peer cannot read:
 
-1. Put the plugin first, so it seals every write, and `identity` after it, so plaintext Secrets still read. Restart every API server with:
+1. Add the plugin as a read fallback. Keep the current providers first, unchanged, and put the plugin after them. Restart every API server with (here `identity` stands for the current providers):
 
    ```yaml
    apiVersion: apiserver.config.k8s.io/v1
@@ -86,31 +86,59 @@ An API server reads a stored Secret only through a provider in its list. A list 
      - resources:
          - secrets
        providers:
+         - identity: {}   # the current providers, still the writer
          - kms:
              apiVersion: v2
              name: xkms
              endpoint: unix:///var/run/xkms-kms/kms.sock
              timeout: 10s
-         - identity: {}   # temporary: reads plaintext Secrets until they are rewritten
    ```
 
-2. Rewrite every Secret, so each is sealed by the plugin:
+   Every API server can now read what the plugin seals, and none writes with it yet.
+
+2. Only when every API server runs the list of step 1, put the plugin first, so it seals every write, and keep the current providers after it, so the Secrets they stored still read. Restart every API server with:
+
+   ```yaml
+       providers:
+         - kms:
+             apiVersion: v2
+             name: xkms
+             endpoint: unix:///var/run/xkms-kms/kms.sock
+             timeout: 10s
+         - identity: {}   # temporary: reads the old Secrets until they are rewritten
+   ```
+
+3. Rewrite every Secret, so each is sealed by the plugin:
 
    ```
    kubectl get secrets --all-namespaces -o json | kubectl replace -f -
    ```
 
-3. Verify the records in etcd: every key under `/registry/secrets/` must start with `k8s:enc:kms:v2:xkms:`. With `etcdctl` and the API server's etcd client certificate:
+4. Verify the records in etcd: every key under `/registry/secrets/` must start with `k8s:enc:kms:v2:xkms:`. A listing or a read that fails proves nothing, so the scan stops on any failed command and counts the records against the Secrets the API serves. Save it as `check-sealed.sh` and run it with `sh check-sealed.sh`, with `etcdctl` set up with the API server's etcd client certificate and `kubectl` as a cluster administrator:
 
-   ```
-   for k in $(etcdctl get /registry/secrets/ --prefix --keys-only); do
-     etcdctl get "$k" --print-value-only | head -c 20 | grep -q '^k8s:enc:kms:v2:xkms:' || echo "not sealed: $k"
+   ```sh
+   #!/bin/sh
+   set -u
+   scan=$(mktemp -d) || exit 1
+   trap 'rm -rf "$scan"' EXIT
+   fail() { echo "scan failed: $1: keep the fallback providers"; exit 1; }
+   etcdctl get /registry/secrets/ --prefix --keys-only > "$scan/keys" || fail "cannot list etcd"
+   kubectl get secrets --all-namespaces -o name > "$scan/names" || fail "cannot list Secrets"
+   n=0; bad=0
+   for k in $(cat "$scan/keys"); do
+     etcdctl get "$k" --print-value-only > "$scan/value" || fail "cannot read $k"
+     n=$((n + 1))
+     head -c 20 "$scan/value" | grep -q '^k8s:enc:kms:v2:xkms:' || { echo "not sealed: $k"; bad=$((bad + 1)); }
    done
+   want=$(wc -l < "$scan/names")
+   [ "$n" -eq "$want" ] || fail "$n records in etcd, $want Secrets in the API"
+   [ "$bad" -eq 0 ] || fail "$bad records not sealed"
+   echo "scan complete: all $n records sealed"
    ```
 
-   Rewrite any Secret it names, and run the check again.
+   Rewrite any Secret it names, and run it again. A count that differs can be a Secret created or deleted during the scan: run it again.
 
-4. Only when no key is named, remove the `identity` entry and restart every API server again.
+5. Only when the scan prints `scan complete`, remove the old providers and restart every API server again.
 
 An API server is not ready until the plugin answers, and the plugin answers only when go-xkms does: run go-xkms as a cluster. `Status` is unhealthy when go-xkms cannot be reached, when the key is not enabled, or when its algorithm is not an AEAD.
 
@@ -124,15 +152,27 @@ The `key_id` is `<key>/<version>`. After a rotation the plugin reports the new v
 
 ## Move to another key
 
-A key's versions share one algorithm, so a new algorithm needs a new key. Create the new key, then name it in `encrypt_key` and list the old one in `decrypt_keys`:
+A key's versions share one algorithm, so a new algorithm needs a new key. Each API server's plugin instance decrypts only with the keys its own configuration names, so with more than one API server move in two stages, and finish the first on every plugin instance before the second starts:
 
-```yaml
-encrypt_key: "cluster-kek-2"
-decrypt_keys:
-  - "cluster-kek"
-```
+1. Create the new key and list it in `decrypt_keys`, with `encrypt_key` unchanged. Restart every plugin instance:
 
-Restart the plugin. A key in neither field is refused on decrypt.
+   ```yaml
+   encrypt_key: "cluster-kek"
+   decrypt_keys:
+     - "cluster-kek-2"
+   ```
+
+   Every instance can now decrypt under the new key, and none encrypts with it yet.
+
+2. Only when every instance runs the configuration of step 1, name the new key in `encrypt_key` and list the old one in `decrypt_keys`. Restart every plugin instance:
+
+   ```yaml
+   encrypt_key: "cluster-kek-2"
+   decrypt_keys:
+     - "cluster-kek"
+   ```
+
+A key in neither field is refused on decrypt.
 
 ## Retire an old version or key
 
