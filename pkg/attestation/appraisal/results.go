@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -28,6 +29,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
+	"github.com/jeremyhahn/go-xkms/pkg/scope"
 )
 
 // resultSegment holds the latest appraisal of each attestation key under a
@@ -135,10 +137,16 @@ func NewResults(store ResultStore) (*Results, error) {
 }
 
 // AttestationSubject returns the subject an attestation key's results are
-// recorded under: the hex SHA-256 of its leaf certificate's DER. Given PEM,
+// recorded under: the hex SHA-256 of its leaf certificate's DER. Given DER,
+// that is hashed as it is. Given PEM,
 // the leaf is the first CERTIFICATE block, the one the appraisal verifies;
 // blocks of any other type before it are passed over.
 func AttestationSubject(akCertificate []byte) string {
+	// A DER certificate is hashed as it is: its extensions may carry PEM
+	// text, which is not the certificate the caller named.
+	if _, err := x509.ParseCertificate(akCertificate); err == nil {
+		return derSubject(akCertificate)
+	}
 	der := akCertificate
 	for rest := akCertificate; ; {
 		block, next := pem.Decode(rest)
@@ -151,12 +159,19 @@ func AttestationSubject(akCertificate []byte) string {
 		}
 		rest = next
 	}
+	return derSubject(der)
+}
+
+// derSubject is the subject of the leaf certificate whose DER is der.
+func derSubject(der []byte) string {
 	sum := sha256.Sum256(der)
 	return hex.EncodeToString(sum[:])
 }
 
 // resultPrefix is the key prefix of tenant's results.
 func resultPrefix(tenant string) (string, error) {
+	// The empty tenant is the system tenant, as at appraisal.
+	tenant = scope.TenantName(tenant)
 	if err := ValidateName(tenant); err != nil {
 		return "", err
 	}
@@ -210,6 +225,13 @@ func (r *Results) List(ctx context.Context, tenant string) ([]ResultRecord, erro
 // result of a newer quote is kept: a replayed older quote is appraised but
 // does not replace it. A result that could not be recorded is an error.
 func (r *Results) Record(ctx context.Context, tenant string, akCertificate []byte, result *AttestationResult, quoteClock QuoteClock) error {
+	return r.recordSubject(ctx, tenant, AttestationSubject(akCertificate), result, quoteClock)
+}
+
+// recordSubject is Record for the attestation key whose subject is
+// subject. The appraisal records under the subject of the leaf DER it
+// verified, so the leaf is never read as PEM a second time.
+func (r *Results) recordSubject(ctx context.Context, tenant, subject string, result *AttestationResult, quoteClock QuoteClock) error {
 	if result == nil {
 		return ErrNilRequest
 	}
@@ -217,7 +239,6 @@ func (r *Results) Record(ctx context.Context, tenant string, akCertificate []byt
 	if err != nil {
 		return err
 	}
-	subject := AttestationSubject(akCertificate)
 	key := prefix + subject
 	data, err := json.Marshal(ResultRecord{Subject: subject, Result: *result, QuoteClock: quoteClock})
 	if err != nil {
@@ -258,6 +279,9 @@ func (r *Results) Record(ctx context.Context, tenant string, akCertificate []byt
 
 // resultIDKey is the key tenant's result id is kept under.
 func resultIDKey(tenant, id string) (string, error) {
+	// The empty tenant is the system tenant, as at appraisal: a result kept
+	// for "" is read back with "".
+	tenant = scope.TenantName(tenant)
 	if err := ValidateName(tenant); err != nil {
 		return "", err
 	}

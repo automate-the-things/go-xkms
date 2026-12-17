@@ -899,21 +899,28 @@ func (a *Appraiser) AppraiseQuote(ctx context.Context, tenant string, req *Appra
 	if err != nil {
 		return nil, err
 	}
-	if a.issuer != nil {
-		// A result the Verifier cannot sign is not handed out unsigned.
-		if result.Results, err = a.issuer.IssueResults(tenant, result); err != nil {
-			return nil, fmt.Errorf("attestation result: %w", err)
-		}
-	}
-	// The result is final and kept by its identifier before it becomes
-	// the latest: Latest never names a result Get cannot return.
-	if err := a.keep(ctx, tenant, result); err != nil {
-		return nil, err
-	}
-	if err := a.recordLatest(ctx, tenant, result, latest); err != nil {
+	if err := a.finish(ctx, tenant, result, latest); err != nil {
 		return nil, err
 	}
 	return result, nil
+}
+
+// finish signs result when the Appraiser has a result issuer, keeps it by
+// its identifier and records it as the latest of its attestation key, in
+// that order. Every appraisal verb ends here: a result the Verifier cannot
+// sign is neither handed out nor stored, and Latest never names a result
+// Get cannot return.
+func (a *Appraiser) finish(ctx context.Context, tenant string, result *AttestationResult, latest *latestRecord) error {
+	if a.issuer != nil {
+		var err error
+		if result.Results, err = a.issuer.IssueResults(tenant, result); err != nil {
+			return fmt.Errorf("attestation result: %w", err)
+		}
+	}
+	if err := a.keep(ctx, tenant, result); err != nil {
+		return err
+	}
+	return a.recordLatest(ctx, tenant, result, latest)
 }
 
 // keep stores result under its identifier when the Appraiser has a results
@@ -930,10 +937,11 @@ func (a *Appraiser) keep(ctx context.Context, tenant string, result *Attestation
 }
 
 // latestRecord is what the results store needs to record a result as the
-// latest of its attestation key: the verified leaf and the quote's clock.
+// latest of its attestation key: the subject of the verified leaf's DER and
+// the quote's clock.
 type latestRecord struct {
-	akCertificate []byte
-	clock         QuoteClock
+	subject string
+	clock   QuoteClock
 }
 
 // recordLatest records result as the latest of its attestation key, when
@@ -944,7 +952,7 @@ func (a *Appraiser) recordLatest(ctx context.Context, tenant string, result *Att
 	if a.results == nil || latest == nil {
 		return nil
 	}
-	return a.results.Record(ctx, tenant, latest.akCertificate, result, latest.clock)
+	return a.results.recordSubject(ctx, tenant, latest.subject, result, latest.clock)
 }
 
 // Results returns the store the Appraiser records and keeps results in;
@@ -1055,7 +1063,7 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 	if quote != nil {
 		// The result is recorded under the leaf the verification used, never
 		// under whatever block the caller put first.
-		latest = &latestRecord{akCertificate: akLeaf.Raw, clock: QuoteClock{
+		latest = &latestRecord{subject: derSubject(akLeaf.Raw), clock: QuoteClock{
 			ResetCount:   quote.Clock.ResetCount,
 			RestartCount: quote.Clock.RestartCount,
 			Clock:        quote.Clock.Clock,
