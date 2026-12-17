@@ -14,6 +14,7 @@
 package server
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -254,10 +255,40 @@ func (s *Server) unifiedClientCAPool(bundle caBundleSource) (*x509.CertPool, err
 	if err != nil {
 		return nil, &ErrTLSCertOp{Operation: "load CA bundle for the unified client-CA pool", Err: err}
 	}
-	if len(bundlePEM) > 0 && !pool.AppendCertsFromPEM(bundlePEM) {
-		return nil, &ErrCertParse{}
+	if err := addBundleRoots(pool, bundlePEM); err != nil {
+		return nil, err
 	}
 	return pool, nil
+}
+
+// addBundleRoots adds the self-signed roots of the CA bundle to pool. The
+// bundle's intermediates are not trust anchors (#3061): an intermediate in
+// the pool would let a client chain end at it and skip the constraints the
+// root puts on it; a client presents its intermediates in its chain.
+func addBundleRoots(pool *x509.CertPool, bundlePEM []byte) error {
+	parsed := 0
+	for rest := bundlePEM; len(rest) > 0; {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			break
+		}
+		if block.Type != "CERTIFICATE" || len(block.Headers) != 0 {
+			continue
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			continue
+		}
+		parsed++
+		if bytes.Equal(cert.RawIssuer, cert.RawSubject) && cert.CheckSignatureFrom(cert) == nil {
+			pool.AddCert(cert)
+		}
+	}
+	if len(bundlePEM) > 0 && parsed == 0 {
+		return &ErrCertParse{}
+	}
+	return nil
 }
 
 // ensureBootstrapCert loads the persisted node-local bootstrap keypair or
