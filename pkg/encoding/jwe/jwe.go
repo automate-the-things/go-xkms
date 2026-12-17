@@ -387,7 +387,7 @@ func (d *Decrypter) Decrypt(jweString string, privateKey interface{}) ([]byte, e
 
 	// ECDH-ES with AES-GCM content decrypts without go-jose (see ecdhes.go).
 	if parts, header, ok := parseECDHESGCM(jweString); ok {
-		var key interface{} = privateKey
+		key := privateKey
 		if wrapper, isWrapper := privateKey.(interface{ GetPrivateKey() *ecdsa.PrivateKey }); isWrapper {
 			key = wrapper.GetPrivateKey()
 		}
