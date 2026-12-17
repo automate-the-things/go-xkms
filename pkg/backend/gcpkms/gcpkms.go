@@ -538,9 +538,10 @@ func (b *Backend) GenerateRSA(ctx context.Context, attrs *types.KeyAttributes) (
 	}
 
 	// Never create a name another tenant owns (go-xkms#3292).
-	if err := b.checkKeyOwner(ctx, attrs, false); err != nil {
+	boundTenant, ownerErr := b.checkKeyOwner(ctx, attrs, false)
+	if ownerErr != nil {
 		b.mu.Unlock()
-		return nil, err
+		return nil, ownerErr
 	}
 
 	cryptoKey, err := b.client.CreateCryptoKey(ctx, req)
@@ -574,7 +575,7 @@ func (b *Backend) GenerateRSA(ctx context.Context, attrs *types.KeyAttributes) (
 		"key_algorithm": attrs.KeyAlgorithm,
 		"store_type":    backend.STORE_GCPKMS,
 	}
-	bindTenant(metadata, attrs.TenantID)
+	bindTenant(metadata, boundTenant)
 
 	metadataBytes, err := json.Marshal(metadata)
 	if err != nil {
@@ -629,9 +630,10 @@ func (b *Backend) GenerateECDSA(ctx context.Context, attrs *types.KeyAttributes)
 	}
 
 	// Never create a name another tenant owns (go-xkms#3292).
-	if err := b.checkKeyOwner(ctx, attrs, false); err != nil {
+	boundTenant, ownerErr := b.checkKeyOwner(ctx, attrs, false)
+	if ownerErr != nil {
 		b.mu.Unlock()
-		return nil, err
+		return nil, ownerErr
 	}
 
 	cryptoKey, err := b.client.CreateCryptoKey(ctx, req)
@@ -666,7 +668,7 @@ func (b *Backend) GenerateECDSA(ctx context.Context, attrs *types.KeyAttributes)
 		"store_type":    backend.STORE_GCPKMS,
 		"curve":         curve.Params().Name,
 	}
-	bindTenant(metadata, attrs.TenantID)
+	bindTenant(metadata, boundTenant)
 
 	metadataBytes, err := json.Marshal(metadata)
 	if err != nil {
@@ -737,8 +739,9 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 	}
 
 	// Never create a name another tenant owns (go-xkms#3292).
-	if err := b.checkKeyOwner(ctx, attrs, false); err != nil {
-		return nil, err
+	boundTenant, ownerErr := b.checkKeyOwner(ctx, attrs, false)
+	if ownerErr != nil {
+		return nil, ownerErr
 	}
 
 	cryptoKey, err := b.client.CreateCryptoKey(ctx, req)
@@ -768,7 +771,7 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 		"key_algorithm": attrs.KeyAlgorithm,
 		"store_type":    backend.STORE_GCPKMS,
 	}
-	bindTenant(metadata, attrs.TenantID)
+	bindTenant(metadata, boundTenant)
 
 	metadataBytes, err := json.Marshal(metadata)
 	if err != nil {
@@ -1277,26 +1280,30 @@ func (b *Backend) DeleteKey(ctx context.Context, attrs *types.KeyAttributes) err
 		return backend.ErrInvalidAttributes
 	}
 
-	// Only the owner's tenant deletes a key, checked before its record is
-	// removed (go-xkms#3322).
-	if err := b.checkTenant(ctx, attrs); err != nil {
-		return err
-	}
-
-	// Remove metadata. Best-effort: the key may not have metadata stored,
-	// and Delete below is the operation that must succeed.
-	if b.config.KeyStorage != nil {
-		_ = storage.DeleteKey(ctx, b.config.KeyStorage, attrs.CN) // best-effort metadata cleanup; see comment above -- the explicit `_ =` already satisfies errcheck
-	}
-
-	// Destroy the key versions. Not through Delete: its tenant check would
-	// now find no record and judge the key a legacy one.
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.client == nil {
 		return ErrNotInitialized
 	}
-	return b.destroyKey(context.Background(), attrs)
+
+	// Only the owner's tenant deletes a key (go-xkms#3322). Checked under
+	// b.mu, with the destroy, so the record it reads is the one in force.
+	if err := b.checkTenant(ctx, attrs); err != nil {
+		return err
+	}
+
+	// Destroy the key versions. Not through Delete, which takes b.mu.
+	if err := b.destroyKey(ctx, attrs); err != nil {
+		return err
+	}
+
+	// Remove metadata only once the key is destroyed: a failed destroy
+	// leaves the key bound to its tenant. Best-effort: the key may not have
+	// metadata stored.
+	if b.config.KeyStorage != nil {
+		_ = storage.DeleteKey(ctx, b.config.KeyStorage, attrs.CN) // best-effort metadata cleanup; see comment above -- the explicit `_ =` already satisfies errcheck
+	}
+	return nil
 }
 
 // ListKeys returns attributes for all keys managed by this backend.
@@ -1337,18 +1344,24 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 
 		// Load metadata to get additional attributes and the tenant the key
 		// is bound to, so a tenant-scoped view lists only its own keys. A
-		// key with no record (one created outside go-xkms) is no tenant's;
-		// a record that cannot be read or decoded is an error, never a key
-		// with no owner (go-xkms#3292).
+		// key with no tenant recorded (no record, as for one created
+		// outside go-xkms, or a record written before keys were bound to
+		// their tenant) is the system tenant's or the tenant
+		// Config.LegacyTenantKeys assigns it to; a record that cannot be
+		// read or decoded is an error, never a key with no owner
+		// (go-xkms#3292).
+		attrs.TenantID = b.config.LegacyTenantKeys[attrs.CN]
 		if b.config.KeyStorage != nil {
 			metadata, found, err := b.readKeyRecord(ctx, attrs.CN)
 			if err != nil {
 				return nil, err
 			}
+			owner, err := b.recordKeyOwner(attrs.CN, metadata, found)
+			if err != nil {
+				return nil, err
+			}
+			attrs.TenantID = owner.tenant
 			if found {
-				if attrs.TenantID, err = recordOwner(attrs.CN, metadata); err != nil {
-					return nil, err
-				}
 				// Extract key type
 				if keyTypeStr, ok := metadata["key_type"].(string); ok {
 					attrs.KeyType = types.ParseKeyType(keyTypeStr)
@@ -1481,21 +1494,24 @@ func recordOwner(cn string, metadata map[string]interface{}) (string, error) {
 // to that tenant (go-xkms#3322). existing reports that the crypto key must
 // already exist (an import): with no record to say whose it is, it is the
 // system tenant's or the assigned tenant's, and any other caller is refused.
-func (b *Backend) checkKeyOwner(ctx context.Context, attrs *types.KeyAttributes, existing bool) error {
+// It returns the tenant the key's record is to name: the owner's.
+func (b *Backend) checkKeyOwner(ctx context.Context, attrs *types.KeyAttributes, existing bool) (string, error) {
 	owner, err := b.ownerOf(ctx, attrs.CN)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if !owner.recorded && !existing {
-		return nil // A new name: whoever creates it owns it
+		return attrs.TenantID, nil // A new name: whoever creates it owns it
 	}
 	if owner.allows(attrs.TenantID) {
-		return nil
+		// The system tenant writing a key Config.LegacyTenantKeys assigns to
+		// a tenant keeps the assignment.
+		return owner.tenant, nil
 	}
 	if !owner.recorded {
-		return &errs.Detail{Err: ErrKeyAlreadyExists, Detail: fmt.Sprintf("key %q exists with no tenant recorded", attrs.CN)}
+		return "", &errs.Detail{Err: ErrKeyAlreadyExists, Detail: fmt.Sprintf("key %q exists with no tenant recorded", attrs.CN)}
 	}
-	return &errs.Detail{Err: ErrKeyAlreadyExists, Detail: fmt.Sprintf("key %q belongs to another tenant", attrs.CN)}
+	return "", &errs.Detail{Err: ErrKeyAlreadyExists, Detail: fmt.Sprintf("key %q belongs to another tenant", attrs.CN)}
 }
 
 // keyOwner is whose key a name is (go-xkms#3322).
@@ -1528,18 +1544,24 @@ func (o keyOwner) check(attrs *types.KeyAttributes) error {
 // ownerOf reads cn's metadata record and returns whose key it is: the
 // tenant the record is bound to or, for a key with no record (created
 // outside xkms) or a record written before keys were bound to their tenant
-// (no tenant_id, no tenant_bound), the system tenant or the tenant
+// (no tenant_id, tenant_bound not true), the system tenant or the tenant
 // Config.LegacyTenantKeys assigns it to. A record that cannot be read or
 // decoded is ErrKeyRetrievalFailed.
 func (b *Backend) ownerOf(ctx context.Context, cn string) (keyOwner, error) {
-	legacy := keyOwner{tenant: b.config.LegacyTenantKeys[cn], unbound: true}
 	if b.config.KeyStorage == nil {
-		return legacy, nil
+		return b.recordKeyOwner(cn, nil, false)
 	}
 	metadata, found, err := b.readKeyRecord(ctx, cn)
 	if err != nil {
 		return keyOwner{}, err
 	}
+	return b.recordKeyOwner(cn, metadata, found)
+}
+
+// recordKeyOwner returns whose key cn is from its decoded metadata record
+// (found is false when it has none), as ownerOf describes.
+func (b *Backend) recordKeyOwner(cn string, metadata map[string]interface{}, found bool) (keyOwner, error) {
+	legacy := keyOwner{tenant: b.config.LegacyTenantKeys[cn], unbound: true}
 	if !found {
 		return legacy, nil
 	}
@@ -1547,7 +1569,7 @@ func (b *Backend) ownerOf(ctx context.Context, cn string) (keyOwner, error) {
 	if err != nil {
 		return keyOwner{}, err
 	}
-	if _, bound := metadata[tenantBoundField]; tenant == "" && !bound {
+	if bound, _ := metadata[tenantBoundField].(bool); tenant == "" && !bound {
 		legacy.recorded = true
 		return legacy, nil
 	}
