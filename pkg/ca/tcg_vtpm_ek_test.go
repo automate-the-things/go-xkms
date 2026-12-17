@@ -23,7 +23,6 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/asn1"
 	"encoding/hex"
 	"errors"
@@ -377,15 +376,19 @@ func checkVTPMEKDirectoryName(t *testing.T, san []byte) {
 		if n.Class != asn1.ClassContextSpecific || n.Tag != 4 {
 			continue
 		}
-		var rdns pkix.RDNSequence
+		var rdns []vtpmTestRDNSET
 		if _, err := asn1.Unmarshal(n.Bytes, &rdns); err != nil {
 			t.Fatalf("parse directoryName: %v", err)
 		}
 		for _, rdn := range rdns {
 			for _, atv := range rdn {
-				if s, ok := atv.Value.(string); ok {
-					got[atv.Type.String()] = s
+				// EK Credential Profile §3.2 and the TCG attribute
+				// definitions type these values UTF8String.
+				if atv.Value.Class != asn1.ClassUniversal || atv.Value.Tag != asn1.TagUTF8String {
+					t.Errorf("directoryName %s has ASN.1 tag %d, want UTF8String (%d)", atv.Type, atv.Value.Tag, asn1.TagUTF8String)
+					continue
 				}
+				got[atv.Type.String()] = string(atv.Value.Bytes)
 			}
 		}
 	}
@@ -395,6 +398,15 @@ func checkVTPMEKDirectoryName(t *testing.T, san []byte) {
 		}
 	}
 }
+
+// vtpmTestATV keeps an attribute value raw so its ASN.1 tag can be checked.
+type vtpmTestATV struct {
+	Type  asn1.ObjectIdentifier
+	Value asn1.RawValue
+}
+
+// vtpmTestRDNSET is a relative distinguished name of raw attribute values.
+type vtpmTestRDNSET []vtpmTestATV
 
 // checkVTPMEKSpecification checks subjectDirectoryAttributes holds
 // tcg-at-tpmSpecification 2.0, level 0, revision 164.
