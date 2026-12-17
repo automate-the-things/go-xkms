@@ -33,12 +33,12 @@ import (
 // stored only in part, and the start-up path answers that error with Init,
 // which then created the root again over the stored material. Load now
 // reports ErrCAIncomplete for a partial store, and Init refuses with
-// ErrCAExists when any configured certificate or the root key is stored.
+// ErrCAStateExists when any configured certificate or the root key is stored.
 
 const (
-	partialRootCN     = "Test Root CA"
-	partialIssuingCN  = "Test Platform CA"
-	partialClusterCN  = "Test Cluster CA"
+	storeRootCN       = "Test Root CA"
+	storeIssuingCN    = "Test Platform CA"
+	storeClusterCN    = "Test Cluster CA"
 	partialStoreLabel = "go-xkms#3225"
 )
 
@@ -88,14 +88,14 @@ func TestCA_PartialStore_LoadAndInit_3225(t *testing.T) {
 		{
 			name: "root certificate without its key",
 			damage: func(t *testing.T, c *CA, backend xkms.Backend, cs certstore.CertStore) {
-				deleteCAKey(t, c, backend, partialRootCN)
+				deleteCAKey(t, c, backend, storeRootCN)
 			},
 			wantLoad: ErrKeyStoreRequired,
 		},
 		{
 			name: "root key without any certificate",
 			damage: func(t *testing.T, c *CA, backend xkms.Backend, cs certstore.CertStore) {
-				for _, cn := range []string{partialRootCN, partialIssuingCN, partialClusterCN} {
+				for _, cn := range []string{storeRootCN, storeIssuingCN, storeClusterCN} {
 					require.NoError(t, cs.DeleteCertificate(cn))
 				}
 			},
@@ -104,29 +104,29 @@ func TestCA_PartialStore_LoadAndInit_3225(t *testing.T) {
 		{
 			name: "intermediates without the root certificate",
 			damage: func(t *testing.T, c *CA, backend xkms.Backend, cs certstore.CertStore) {
-				require.NoError(t, cs.DeleteCertificate(partialRootCN))
-				deleteCAKey(t, c, backend, partialRootCN)
+				require.NoError(t, cs.DeleteCertificate(storeRootCN))
+				deleteCAKey(t, c, backend, storeRootCN)
 			},
 			wantLoad: ErrCAIncomplete,
 		},
 		{
 			name: "root without the issuing intermediate",
 			damage: func(t *testing.T, c *CA, backend xkms.Backend, cs certstore.CertStore) {
-				require.NoError(t, cs.DeleteCertificate(partialIssuingCN))
+				require.NoError(t, cs.DeleteCertificate(storeIssuingCN))
 			},
 			wantLoad: ErrCAIncomplete,
 		},
 		{
 			name: "root and issuing intermediate without another configured intermediate",
 			damage: func(t *testing.T, c *CA, backend xkms.Backend, cs certstore.CertStore) {
-				require.NoError(t, cs.DeleteCertificate(partialClusterCN))
+				require.NoError(t, cs.DeleteCertificate(storeClusterCN))
 			},
 			wantLoad: ErrCAIncomplete,
 		},
 		{
 			name: "an intermediate key missing",
 			damage: func(t *testing.T, c *CA, backend xkms.Backend, cs certstore.CertStore) {
-				deleteCAKey(t, c, backend, partialClusterCN)
+				deleteCAKey(t, c, backend, storeClusterCN)
 			},
 			wantLoad: ErrKeyStoreRequired,
 		},
@@ -139,7 +139,7 @@ func TestCA_PartialStore_LoadAndInit_3225(t *testing.T) {
 
 			first := newPartialStoreCA(t, backend, cs)
 			require.NoError(t, first.Init(ctx))
-			firstRoot, err := cs.GetCertificate(partialRootCN)
+			firstRoot, err := cs.GetCertificate(storeRootCN)
 			require.NoError(t, err)
 
 			tc.damage(t, first, backend, cs)
@@ -153,12 +153,12 @@ func TestCA_PartialStore_LoadAndInit_3225(t *testing.T) {
 
 			err = restarted.Init(ctx)
 			require.Error(t, err)
-			assert.ErrorIs(t, err, ErrCAExists, "%s: Init must refuse over stored CA material", partialStoreLabel)
+			assert.ErrorIs(t, err, ErrCAStateExists, "%s: Init must refuse over stored CA material", partialStoreLabel)
 			assert.False(t, restarted.IsInitialized())
 
 			// Init wrote nothing: a stored root certificate is the one it
 			// found, and an absent one stays absent.
-			root, err := cs.GetCertificate(partialRootCN)
+			root, err := cs.GetCertificate(storeRootCN)
 			if err == nil {
 				assert.Equal(t, firstRoot.Raw, root.Raw, "Init must not replace the stored root certificate")
 			} else {
@@ -195,13 +195,13 @@ func TestCA_Init_RefusesOverCompleteStore_3225(t *testing.T) {
 	backend, cs := newB9Backend(t)
 
 	require.NoError(t, newPartialStoreCA(t, backend, cs).Init(ctx))
-	before, err := cs.GetCertificate(partialRootCN)
+	before, err := cs.GetCertificate(storeRootCN)
 	require.NoError(t, err)
 
 	err = newPartialStoreCA(t, backend, cs).Init(ctx)
-	require.ErrorIs(t, err, ErrCAExists)
+	require.ErrorIs(t, err, ErrCAStateExists)
 
-	after, err := cs.GetCertificate(partialRootCN)
+	after, err := cs.GetCertificate(storeRootCN)
 	require.NoError(t, err)
 	assert.Equal(t, before.Raw, after.Raw)
 }

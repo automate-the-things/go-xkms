@@ -102,10 +102,10 @@ func TestLoad_IntermediateCertNotFound_B15(t *testing.T) {
 	rootCA.config.Identity = append(rootCA.config.Identity, intermediateIdentity)
 	rootCA.config.SelectedCA = 1
 
-	// The root is stored, so the missing intermediate makes the CA
-	// incomplete, never an empty store Init may answer (go-xkms#3225).
 	err := rootCA.Load(context.Background())
 	assert.Error(t, err)
+	// The root is stored: a missing intermediate is a partly stored CA
+	// (go-xkms#3225), not ErrCertificateNotFound.
 	assert.ErrorIs(t, err, ErrCAIncomplete)
 	assert.NotErrorIs(t, err, ErrCertificateNotFound)
 }

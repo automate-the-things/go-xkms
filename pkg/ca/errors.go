@@ -19,18 +19,21 @@ var (
 	// ErrAlreadyInitialized indicates the CA has already been initialized.
 	ErrAlreadyInitialized = errors.New("ca: already initialized")
 
-	// ErrCAExists indicates Init found CA material already stored: a
-	// certificate of a configured identity or the root key. Init refuses
-	// rather than create a root over it; the stored CA is loaded with Load,
-	// or repaired or removed by an operator.
-	ErrCAExists = errors.New("ca: stored CA material already exists")
+	// ErrCAIncomplete is returned by Load when the store holds only part of
+	// the configured CA: the root certificate is stored but a later part
+	// (the root key, an intermediate certificate or an intermediate key) is
+	// missing, or the root certificate is missing while another configured
+	// certificate is stored. The accompanying detail names the missing part.
+	// It never satisfies errors.Is(_, ErrCertificateNotFound): a partly
+	// stored CA is not an empty store, and Init must not run over it.
+	ErrCAIncomplete = errors.New("ca: the stored certificate authority is incomplete")
 
-	// ErrCAIncomplete indicates Load found part of a CA in storage but not
-	// all of it: a configured certificate is missing while other CA material
-	// (a certificate of another identity or the root key) is stored. Unlike
-	// ErrCertificateNotFound, which means the store holds no CA at all, it
-	// must never be answered with Init.
-	ErrCAIncomplete = errors.New("ca: stored CA is incomplete")
+	// ErrCAStateExists is returned by Init when the store already holds a
+	// certificate of a configured identity (the root or any intermediate) or
+	// the root key. Init checks this before it writes anything, so it never
+	// creates a root over existing state. The accompanying detail names what
+	// is stored.
+	ErrCAStateExists = errors.New("ca: certificate authority state is already stored")
 )
 
 // CSR errors indicate issues with certificate signing requests.

@@ -40,6 +40,10 @@ func TestSDK_CryptoAgilityAliases(t *testing.T) {
 		{"Hybrid", reflect.TypeOf(Hybrid{}), reflect.TypeOf(pkgca.Hybrid{})},
 		{"Registry", reflect.TypeOf(Registry("")), reflect.TypeOf(pkgca.Registry(""))},
 		{"RegistryEntry", reflect.TypeOf(RegistryEntry{}), reflect.TypeOf(pkgca.RegistryEntry{})},
+		{"Use", reflect.TypeOf(Use("")), reflect.TypeOf(pkgca.Use(""))},
+		{"Policy", reflect.TypeOf(Policy{}), reflect.TypeOf(pkgca.Policy{})},
+		{"UsePolicy", reflect.TypeOf(UsePolicy{}), reflect.TypeOf(pkgca.UsePolicy{})},
+		{"Retirement", reflect.TypeOf(Retirement{}), reflect.TypeOf(pkgca.Retirement{})},
 	} {
 		if tc.sdk != tc.src {
 			t.Errorf("%s: sdk type %v is not %v", tc.name, tc.sdk, tc.src)
@@ -61,6 +65,11 @@ func TestSDK_CryptoAgilityAliases(t *testing.T) {
 		{"RegistryEntries", RegistryEntries, pkgca.RegistryEntries},
 		{"ToRegistry", ToRegistry, pkgca.ToRegistry},
 		{"FromRegistry", FromRegistry, pkgca.FromRegistry},
+		{"Uses", Uses, pkgca.Uses},
+		{"ParseUse", ParseUse, pkgca.ParseUse},
+		{"Allowed", Allowed, pkgca.Allowed},
+		{"Choose", Choose, pkgca.Choose},
+		{"Strength", Strength, pkgca.Strength},
 	} {
 		if reflect.TypeOf(tc.sdk) != reflect.TypeOf(tc.src) ||
 			reflect.ValueOf(tc.sdk).Pointer() != reflect.ValueOf(tc.src).Pointer() {
@@ -77,6 +86,8 @@ func TestSDK_CryptoAgilityAliases(t *testing.T) {
 		{"ErrUnknownAlgorithm", ErrUnknownAlgorithm, pkgca.ErrUnknownAlgorithm},
 		{"ErrMalformedName", ErrMalformedName, pkgca.ErrMalformedName},
 		{"ErrNoRegistryMapping", ErrNoRegistryMapping, pkgca.ErrNoRegistryMapping},
+		{"ErrUnknownUse", ErrUnknownUse, pkgca.ErrUnknownUse},
+		{"ErrInvalidPolicy", ErrInvalidPolicy, pkgca.ErrInvalidPolicy},
 	} {
 		if tc.sdk != tc.src {
 			t.Errorf("%s is not the pkg/cryptoagility sentinel", tc.name)
@@ -104,6 +115,16 @@ func TestSDK_CryptoAgilityAliases(t *testing.T) {
 		{"RegistryTLS", RegistryTLS, pkgca.RegistryTLS},
 		{"RegistryTPM", RegistryTPM, pkgca.RegistryTPM},
 		{"RegistryLUKS2", RegistryLUKS2, pkgca.RegistryLUKS2},
+		{"UseKeyReleaseWrap", UseKeyReleaseWrap, pkgca.UseKeyReleaseWrap},
+		{"UseEvidenceBindingDigest", UseEvidenceBindingDigest, pkgca.UseEvidenceBindingDigest},
+		{"UseMeasurementLogDigest", UseMeasurementLogDigest, pkgca.UseMeasurementLogDigest},
+		{"UseImageLayerKeyWrap", UseImageLayerKeyWrap, pkgca.UseImageLayerKeyWrap},
+		{"UseSignedDocument", UseSignedDocument, pkgca.UseSignedDocument},
+		{"UseUnitCertificateKey", UseUnitCertificateKey, pkgca.UseUnitCertificateKey},
+		{"UseUnitCertificateCurve", UseUnitCertificateCurve, pkgca.UseUnitCertificateCurve},
+		{"UseServiceAccountToken", UseServiceAccountToken, pkgca.UseServiceAccountToken},
+		{"UseStoredSecret", UseStoredSecret, pkgca.UseStoredSecret},
+		{"UseKeyServiceWrap", UseKeyServiceWrap, pkgca.UseKeyServiceWrap},
 	} {
 		if tc.sdk != tc.src || reflect.TypeOf(tc.sdk) != reflect.TypeOf(tc.src) {
 			t.Errorf("%s = %v (%T), want %v (%T)", tc.name, tc.sdk, tc.sdk, tc.src, tc.src)
