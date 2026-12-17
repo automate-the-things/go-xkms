@@ -57,7 +57,7 @@ func TestFormats_ComeFromTheRegistry(t *testing.T) {
 	assert.Equal(t, "tpm", class)
 	class, ok = reg.Class(format.Name(FormatDICE))
 	assert.True(t, ok)
-	assert.Equal(t, "dice", class)
+	assert.Equal(t, "trustzone", class, "dice is of the contract's class trustzone")
 	tpm, err := reg.Lookup(format.Name(FormatTPM))
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{"ak-root", "ek-root"}, tpm.RootPurposes)

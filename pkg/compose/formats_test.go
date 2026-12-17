@@ -29,3 +29,18 @@ func TestAttestationFormats_RegistersTPMAndDICE(t *testing.T) {
 	assert.Equal(t, []format.Name{"dice", "tpm"}, reg.Names())
 	assert.Equal(t, []string{"ak-root", "ek-root"}, reg.RootPurposes())
 }
+
+// The server's DICE entry is of class trustzone, which the attested key
+// release contract does not make a release target: registration does not make
+// it releasable, while tpm is (#3265).
+func TestAttestationFormats_DICEIsNotAReleaseTarget(t *testing.T) {
+	reg, err := BuildAttestationFormats()
+	require.NoError(t, err)
+	dice, err := reg.Lookup("dice")
+	require.NoError(t, err)
+	assert.Equal(t, "trustzone", dice.Class)
+	assert.False(t, dice.Release)
+	tpm, err := reg.Lookup("tpm")
+	require.NoError(t, err)
+	assert.True(t, tpm.Release)
+}

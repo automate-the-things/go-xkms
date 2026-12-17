@@ -34,10 +34,13 @@ import (
 const (
 	formatSNP  EvidenceFormat = "test/sev-snp-report"
 	formatTPM  EvidenceFormat = "test/tpm2-quote"
+	formatDICE EvidenceFormat = "test/dice"
 	classCVM                  = "confidential-vm"
 	classTPM                  = "tpm"
-	refValues                 = "payments-cvm-2026-12"
-	resultName                = "ar-0001"
+	// classTrustZone is registered but not a release target.
+	classTrustZone = "trustzone"
+	refValues      = "payments-cvm-2026-12"
+	resultName     = "ar-0001"
 )
 
 var testNow = time.Date(2026, 12, 10, 22, 0, 0, 0, time.UTC)
@@ -114,8 +117,9 @@ func boundAppraisal(t *testing.T, pub *ecdh.PublicKey) *fakeAppraisal {
 func testRegistry(t *testing.T) *format.Registry {
 	t.Helper()
 	reg, err := format.NewRegistry(
-		format.Entry{Name: formatSNP, Class: classCVM},
-		format.Entry{Name: formatTPM, Class: classTPM},
+		format.Entry{Name: formatSNP, Class: classCVM, Release: true},
+		format.Entry{Name: formatTPM, Class: classTPM, Release: true},
+		format.Entry{Name: formatDICE, Class: classTrustZone},
 	)
 	require.NoError(t, err)
 	return reg
@@ -217,6 +221,11 @@ func TestReleaseKeyRefusals(t *testing.T) {
 		{name: "not verified", reason: ReasonNotVerified, apprl: func(a *fakeAppraisal) { a.verified = false }},
 		{name: "unregistered format", reason: ReasonUnknownFormat, apprl: func(a *fakeAppraisal) { a.format = "test/unknown" }},
 		{name: "class not allowed", reason: ReasonPlatformClass, apprl: func(a *fakeAppraisal) { a.format = formatTPM }},
+		{name: "class not a release target", reason: ReasonClassUnsupported,
+			record: func(r *keypolicy.Record) {
+				r.Policy.Release.PlatformClasses = append(r.Policy.Release.PlatformClasses, classTrustZone)
+			},
+			apprl: func(a *fakeAppraisal) { a.format = formatDICE }},
 		{name: "reference values not named", reason: ReasonReferenceValues, apprl: func(a *fakeAppraisal) { a.refValues = "other-values" }},
 		{name: "measurement missing", reason: ReasonMeasurement, apprl: func(a *fakeAppraisal) { delete(a.measurements, "launch") }},
 		{name: "measurement differs", reason: ReasonMeasurement, apprl: func(a *fakeAppraisal) { a.measurements["launch"] = []byte{0xaa, 0xbb, 0xcd} }},

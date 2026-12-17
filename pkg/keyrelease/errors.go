@@ -46,6 +46,9 @@ const (
 	ReasonNotVerified      Reason = "evidence-not-verified"
 	ReasonUnknownFormat    Reason = "unknown-evidence-format"
 	ReasonPlatformClass    Reason = "platform-class-not-allowed"
+	// ReasonClassUnsupported: the format is registered but its class is
+	// not a release target (ErrReleaseClassUnsupported in the contract).
+	ReasonClassUnsupported Reason = "release-class-unsupported"
 	ReasonReferenceValues  Reason = "reference-values-not-allowed"
 	ReasonMeasurement      Reason = "launch-measurement-mismatch"
 	ReasonPolicyException  Reason = "policy-exception-in-log"
