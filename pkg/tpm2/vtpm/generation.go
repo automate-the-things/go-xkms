@@ -116,9 +116,11 @@ func (f *fileGenerations) path(id string) string {
 
 // stateDigest returns the SHA-256 digest of the TPM state in dir -- every
 // file but swtpm's lock, by name, length and content -- and how many files it
-// covered. An entry that is not a regular file, or a file larger than
-// maxStateFileSize, is refused: the instance's own user wrote dir while its
-// process ran, and nothing but swtpm's own files may stand in its state.
+// covered. An entry that is not a regular file, a file with more than one
+// link, or a file larger than maxStateFileSize, is refused: the instance's
+// own user wrote dir while its process ran, and nothing but swtpm's own
+// files may stand in its state. A second link would let whoever holds it
+// change the file after parkState gave it to the Manager.
 func stateDigest(dir string) (string, int, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -158,6 +160,9 @@ func digestFile(h io.Writer, dir, name string) error {
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("vtpm: state file %q: %w", name, errNotRegular)
 	}
+	if !singleLink(info) {
+		return fmt.Errorf("vtpm: state file %q: %w", name, errLinkedStateFile)
+	}
 	if info.Size() > maxStateFileSize {
 		return fmt.Errorf("vtpm: state file %q: %w", name, errStateFileTooLarge)
 	}
@@ -179,8 +184,14 @@ func digestFile(h io.Writer, dir, name string) error {
 // state, state with no record, a record whose state is gone, a record that
 // does not carry its MAC under key (recordKey of the state key just
 // unsealed), or a record bound to another user. The caller has unsealed the
-// key first and parked the state directory, so nothing but the Manager can
-// change the state between this check and swtpm's start.
+// key first and parked the state directory: the directory and each of its
+// files are the Manager's, mode 0700 and 0600, and every file has one link,
+// so the instance's user can no longer open, add, remove or rename one
+// between this check and swtpm's start. A descriptor a process of the user
+// opened before the park still writes; such a process has exited by the
+// time the start runs (the instance's previous swtpm was reaped), but one
+// the user passed the descriptor to may not have, and its writes after the
+// digest are not seen.
 // recordKeyLabel separates the record MAC key from every other use of a
 // named instance's state key.
 const recordKeyLabel = "go-xkms vtpm generation record v1"
@@ -296,6 +307,7 @@ type StateMismatchError struct {
 // entry of a named instance's state directory that is not state swtpm wrote.
 var (
 	errNotRegular        = errors.New("not a regular file")
+	errLinkedStateFile   = errors.New("has more than one link")
 	errStateFileTooLarge = errors.New("larger than any vTPM state file")
 	errStateFileChanged  = errors.New("changed size while it was read")
 )

@@ -915,6 +915,50 @@ func TestStateDigest_RefusesALinkAndAnOversizedFile(t *testing.T) {
 	assert.ErrorIs(t, err, errStateFileTooLarge)
 }
 
+// TestManager_ParkGivesEveryStateFileToTheManager proves that once a named
+// instance stops, every state file is the Manager's, mode 0600 -- also a
+// file the instance's user added, with a mode of its own, while it ran.
+func TestManager_ParkGivesEveryStateFileToTheManager(t *testing.T) {
+	m, stateDir := newStateManager(t, &fixedKeys{keys: map[string][]byte{InstanceID("acme"): key(1)}})
+	require.NoError(t, startNamed(t, m, "acme"))
+	dir := filepath.Join(stateDir, instancesDir, "acme")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "extra"), []byte("x"), 0o600))
+	require.NoError(t, os.Chmod(filepath.Join(dir, "extra"), 0o644))
+	require.NoError(t, m.StopInstance("acme"))
+
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.NotEmpty(t, entries)
+	for _, e := range entries {
+		info, err := os.Lstat(filepath.Join(dir, e.Name()))
+		require.NoError(t, err)
+		st, ok := info.Sys().(*syscall.Stat_t)
+		require.True(t, ok)
+		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm(), "%s after park", e.Name())
+		assert.Equal(t, uint32(os.Geteuid()), st.Uid, "%s after park", e.Name())
+	}
+	require.NoError(t, startNamed(t, m, "acme"), "the parked state is the state recorded")
+	require.NoError(t, m.StopInstance("acme"))
+}
+
+// TestStateDigest_RefusesAHardLinkedFile proves a state file with a second
+// link -- one its holder could write after the park -- is refused, and that
+// parking leaves such a file as it is.
+func TestStateDigest_RefusesAHardLinkedFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "tpm2-00.permall")
+	require.NoError(t, os.WriteFile(path, []byte("state"), 0o600))
+	require.NoError(t, os.Chmod(path, 0o644))
+	require.NoError(t, os.Link(path, filepath.Join(t.TempDir(), "kept")))
+	_, _, err := stateDigest(dir)
+	assert.ErrorIs(t, err, errLinkedStateFile)
+
+	require.NoError(t, ownStateFiles(dir, os.Geteuid(), os.Getegid()))
+	info, err := os.Lstat(path)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o644), info.Mode().Perm(), "a linked file is not changed through its other link")
+}
+
 func TestManager_LinkInStateDirectoryRefusesTheStart(t *testing.T) {
 	m, stateDir := newStateManager(t, &fixedKeys{keys: map[string][]byte{InstanceID("a"): key(1)}})
 	dir := filepath.Join(stateDir, instancesDir, "a")
