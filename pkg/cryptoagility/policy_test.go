@@ -161,6 +161,35 @@ func TestAllowed_UnknownUse(t *testing.T) {
 	}
 }
 
+// TestAllowed_InvalidPolicyRefused: an invalid operator or tenant policy
+// is an error, never a set computed from part of it. A use listed twice
+// with a permissive first entry must not hide the later retirement.
+func TestAllowed_InvalidPolicyRefused(t *testing.T) {
+	dup := &Policy{Uses: []UsePolicy{
+		{Use: UseStoredSecret},
+		{Use: UseStoredSecret, Retired: []Retirement{{Name: Name(types.AEADAES256GCM)}}},
+	}}
+	badClass := &Policy{Uses: []UsePolicy{{Use: UseStoredSecret, RequiredClass: Class(9)}}}
+	badName := &Policy{Uses: []UsePolicy{{Use: UseStoredSecret, Allowed: []Name{Name(types.HashSHA256)}}}}
+	for _, tc := range []struct {
+		desc             string
+		operator, tenant *Policy
+		want             error
+	}{
+		{"operator use twice", dup, nil, ErrInvalidPolicy},
+		{"tenant use twice", nil, dup, ErrInvalidPolicy},
+		{"operator unknown class", badClass, nil, ErrInvalidPolicy},
+		{"tenant name of another kind", nil, badName, ErrUnknownAlgorithm},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			got, err := Allowed(UseStoredSecret, supportedAll(), tc.operator, tc.tenant, nil)
+			if !errors.Is(err, tc.want) || got != nil {
+				t.Fatalf("Allowed = %v, %v; want nil, %v", sortedNames(got), err, tc.want)
+			}
+		})
+	}
+}
+
 func TestChoose_DefaultWhenAllowed(t *testing.T) {
 	got, err := Choose(UseKeyReleaseWrap, mustAllowed(t, UseKeyReleaseWrap, supportedAll(), nil, nil, nil))
 	if err != nil || got != suiteP256 {

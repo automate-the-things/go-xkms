@@ -139,10 +139,19 @@ func (up *UsePolicy) permits(kind Kind, name Name) bool {
 // operator policy, then by the tenant policy, then by the key's own
 // algorithm. supported is what the build and its backends report. key is
 // the set of names the call's key can be used with, or nil for a call
-// that names no key. A nil policy limits nothing.
+// that names no key. A nil policy limits nothing. Both policies are
+// validated first: an invalid one (a use listed twice, an unknown class)
+// is an error wrapping ErrInvalidPolicy or the name's parse error, never
+// a set computed from part of it.
 func Allowed(use Use, supported Set, operator, tenant *Policy, key Set) (Set, error) {
 	if _, err := ParseUse(string(use)); err != nil {
 		return nil, err
+	}
+	if err := operator.Validate(); err != nil {
+		return nil, fmt.Errorf("operator policy: %w", err)
+	}
+	if err := tenant.Validate(); err != nil {
+		return nil, fmt.Errorf("tenant policy: %w", err)
 	}
 	op, tn := operator.forUse(use), tenant.forUse(use)
 	out := make(Set)
