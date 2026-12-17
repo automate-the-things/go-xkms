@@ -1334,6 +1334,42 @@ func TestManager_ARunIsMarkedUntilItsExitIsRecorded(t *testing.T) {
 	require.NoError(t, m.StopInstance("a"))
 }
 
+// TestManager_ADescriptorOpenedBeforeTheStartWritesNothingSwtpmSees proves
+// the start check moves each state file to a fresh inode: a descriptor the
+// instance's user opened before the park writes only the old, unlinked
+// inode, never the state swtpm was handed or the next record.
+func TestManager_ADescriptorOpenedBeforeTheStartWritesNothingSwtpmSees(t *testing.T) {
+	m, stateDir := newStateManager(t, &fixedKeys{keys: map[string][]byte{InstanceID("a"): key(1)}})
+	require.NoError(t, startNamed(t, m, "a"))
+	require.NoError(t, m.StopInstance("a"))
+	state := filepath.Join(stateDir, instancesDir, "a", "tpm2-00.permall")
+	before, err := os.ReadFile(state)
+	require.NoError(t, err)
+
+	// Opened while the user still held the state, i.e. before the park.
+	require.NoError(t, os.Chmod(state, 0o600))
+	held, err := os.OpenFile(state, os.O_WRONLY, 0)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = held.Close() })
+	var oldIno uint64
+	if info, err := held.Stat(); assert.NoError(t, err) {
+		oldIno = info.Sys().(*syscall.Stat_t).Ino
+	}
+
+	require.NoError(t, startNamed(t, m, "a"))
+	info, err := os.Stat(state)
+	require.NoError(t, err)
+	assert.NotEqual(t, oldIno, info.Sys().(*syscall.Stat_t).Ino, "the start check moved the state to a fresh inode")
+	_, err = held.WriteAt(bytes.Repeat([]byte{0xA5}, len(before)), 0)
+	require.NoError(t, err)
+	require.NoError(t, m.StopInstance("a"))
+	after, err := os.ReadFile(state)
+	require.NoError(t, err)
+	assert.NotContains(t, string(after), string(bytes.Repeat([]byte{0xA5}, len(before))), "the held descriptor's write reached the state")
+	require.NoError(t, startNamed(t, m, "a"), "the state recorded at the stop opens again")
+	require.NoError(t, m.StopInstance("a"))
+}
+
 // TestManager_SecondManagerOnTheSameStateDirIsRefused proves only one
 // Manager starts named instances under a StateDir at a time.
 func TestManager_SecondManagerOnTheSameStateDirIsRefused(t *testing.T) {

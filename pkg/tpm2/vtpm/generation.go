@@ -241,6 +241,87 @@ func digestFile(h io.Writer, dir, name string) error {
 	return nil
 }
 
+// snapshotState is stateDigest for the start check: it also moves every
+// state file to a fresh inode, a copy of the bytes it hashed, so the digest
+// describes exactly the state swtpm is handed. A descriptor a process of the
+// instance's user opened before the park refers to the old inode, which is
+// no longer in the directory: what it writes after the check is never seen.
+func snapshotState(dir string) (string, int, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", 0, err
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+	h := sha256.New()
+	files := 0
+	for _, e := range entries {
+		if !e.Type().IsRegular() {
+			return "", 0, fmt.Errorf("vtpm: state file %q: %w", e.Name(), errNotRegular)
+		}
+		if e.Name() == swtpmLockFile {
+			continue
+		}
+		if err := snapshotFile(h, dir, e.Name()); err != nil {
+			return "", 0, err
+		}
+		files++
+	}
+	if files > 0 {
+		if err := (osRecordFS{}).SyncDir(dir); err != nil {
+			return "", 0, err
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil)), files, nil
+}
+
+// snapshotFile is digestFile for snapshotState: it reads the file once,
+// hashes the bytes read, and renames a durable copy of exactly those bytes
+// over it.
+func snapshotFile(h io.Writer, dir, name string) error {
+	f, err := openNoFollow(filepath.Join(dir, name))
+	if err != nil {
+		return fmt.Errorf("vtpm: state file %q: %w", name, err)
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("vtpm: state file %q: %w", name, err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("vtpm: state file %q: %w", name, errNotRegular)
+	}
+	if !singleLink(info) {
+		return fmt.Errorf("vtpm: state file %q: %w", name, errLinkedStateFile)
+	}
+	if info.Size() > maxStateFileSize {
+		return fmt.Errorf("vtpm: state file %q: %w", name, errStateFileTooLarge)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxStateFileSize+1))
+	if err != nil {
+		return fmt.Errorf("vtpm: state file %q: %w", name, err)
+	}
+	if int64(len(data)) != info.Size() {
+		return fmt.Errorf("vtpm: state file %q: %w", name, errStateFileChanged)
+	}
+	_, _ = h.Write(binary.BigEndian.AppendUint32(nil, uint32(len(name))))
+	_, _ = h.Write([]byte(name))
+	_, _ = h.Write(binary.BigEndian.AppendUint64(nil, uint64(len(data))))
+	_, _ = h.Write(data)
+
+	tmp, err := os.CreateTemp(dir, "."+name+".*.snap")
+	if err != nil {
+		return fmt.Errorf("vtpm: state file %q: %w", name, err)
+	}
+	_, writeErr := tmp.Write(data)
+	if err := errors.Join(writeErr, tmp.Sync(), tmp.Close()); err != nil {
+		return fmt.Errorf("vtpm: state file %q: %w", name, errors.Join(err, os.Remove(tmp.Name())))
+	}
+	if err := os.Rename(tmp.Name(), filepath.Join(dir, name)); err != nil {
+		return fmt.Errorf("vtpm: state file %q: %w", name, errors.Join(err, os.Remove(tmp.Name())))
+	}
+	return nil
+}
+
 // recordKeyLabel separates the record MAC key from every other use of a
 // named instance's state key.
 const recordKeyLabel = "go-xkms vtpm generation record v1"
@@ -299,10 +380,9 @@ func (g generation) authentic(key []byte, id string) bool {
 // files are the Manager's, mode 0700 and 0600, and every file has one link,
 // so the instance's user can no longer open, add, remove or rename one
 // between this check and swtpm's start. A descriptor a process of the user
-// opened before the park still writes; such a process has exited by the
-// time the start runs (the instance's previous swtpm was reaped), but one
-// the user passed the descriptor to may not have, and its writes after the
-// digest are not seen.
+// opened before the park still writes to the inode it opened, so the check
+// moves every state file to a fresh inode holding the bytes it digested
+// (snapshotState): what such a descriptor writes later is never seen.
 func (m *Manager) checkGeneration(inst *instance, key []byte) error {
 	rec, ok, err := m.generations.Load(inst.tenant)
 	if err != nil {
@@ -327,7 +407,7 @@ func (m *Manager) checkGeneration(inst *instance, key []byte) error {
 				Err: fmt.Errorf("%w: %q is bound to uid %d", ErrRunAsShared, inst.name, rec.UID)}
 		}
 	}
-	digest, files, err := stateDigest(inst.stateDir)
+	digest, files, err := snapshotState(inst.stateDir)
 	if err != nil {
 		return &GenerationError{ID: inst.tenant, Op: "digest", Err: err}
 	}
