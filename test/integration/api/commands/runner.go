@@ -598,9 +598,15 @@ func (r *TestRunner) RunAllCommandsForProtocol(t *testing.T, protocol ProtocolTy
 func commandOverrides(cmd CommandDefinition, protocol ProtocolType, runID int64, keyIDs map[string]string, workDir string, captured map[string]string) map[string]string {
 	overrides := make(map[string]string)
 	for _, arg := range cmd.RequiredArgs {
+		// BuildCommandArgs reads a positional override by description and a
+		// flagged one by flag name (ssh keys --name, frost --key-id).
 		if arg.Description == "Key ID" {
 			if uniqueID, ok := keyIDs[arg.Value]; ok {
-				overrides[arg.Description] = uniqueID
+				key := arg.Flag
+				if arg.IsPositional {
+					key = arg.Description
+				}
+				overrides[key] = uniqueID
 			}
 		}
 		// Make CA issue CN unique per protocol+run to avoid "certificate

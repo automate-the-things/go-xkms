@@ -159,3 +159,29 @@ func TestCAIssueCommonNameDiffersPerProtocol(t *testing.T) {
 	rest, grpc := cn(ProtocolREST), cn(ProtocolGRPC)
 	assert.NotEqual(t, rest, grpc, "ca-issue sends the same --cn on two protocols")
 }
+
+// TestSSHKeyNameOverrideReachesFlag checks the per-run SSH key name reaches
+// the --name flag of every ssh keys cell: the override is keyed by flag name,
+// which is how BuildCommandArgs reads a flagged argument.
+func TestSSHKeyNameOverrideReachesFlag(t *testing.T) {
+	runner := &TestRunner{}
+	runID := int64(42)
+	keyIDs := uniqueKeyIDs(runID)
+	want := keyIDs[matrixSSHKey]
+	defs := map[string]CommandDefinition{}
+	for _, cmd := range AllCommands() {
+		defs[cmd.Name] = cmd
+	}
+	for _, name := range []string{"ssh-keys-generate", "ssh-keys-get", "ssh-keys-export", "ssh-keys-delete"} {
+		def, ok := defs[name]
+		require.True(t, ok, "%s not defined", name)
+		argv := runner.BuildCommandArgs(def, commandOverrides(def, ProtocolGRPC, runID, keyIDs, t.TempDir(), nil))
+		got := ""
+		for i := 0; i+1 < len(argv); i++ {
+			if argv[i] == "--name" {
+				got = argv[i+1]
+			}
+		}
+		assert.Equal(t, want, got, "%s argv %v", name, argv)
+	}
+}
