@@ -19,6 +19,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/google/go-tpm/tpm2"
 	pkgtpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/tpm2/vtpm"
 	"github.com/stretchr/testify/assert"
@@ -147,4 +148,45 @@ func TestService_VTPMMode(t *testing.T) {
 
 	require.ErrorIs(t, f.svc.StopVTPM(f.ctx, "initech"), ErrNotVTPMMode)
 	require.ErrorIs(t, f.svc.StartVTPM(f.ctx, "initech"), ErrNotVTPMMode)
+}
+
+// TestService_VTPMStartRefusesAHostBootOutsideTheStatePolicy proves a host
+// that booted outside the vtpm-state policy cannot start a vTPM: the state
+// key does not unseal, and the start fails with a typed error.
+func TestService_VTPMStartRefusesAHostBootOutsideTheStatePolicy(t *testing.T) {
+	f := newSWTPMFixture(t)
+	require.NoError(t, f.svc.SetMode(f.ctx, "acme", ModeVTPM, nil))
+	require.NoError(t, f.svc.StopVTPM(f.ctx, "acme"))
+
+	// The host boots outside the policy: a platform PCR differs, and the
+	// node starts again with no cached state key.
+	pcr := pkgtpm2.DefaultPlatformPCRs()[0]
+	_, err := tpm2.PCRExtend{
+		PCRHandle: tpm2.AuthHandle{Handle: tpm2.TPMHandle(pcr), Auth: tpm2.PasswordAuth(nil)},
+		Digests: tpm2.TPMLDigestValues{Digests: []tpm2.TPMTHA{{
+			HashAlg: tpm2.TPMAlgSHA256,
+			Digest:  bytes.Repeat([]byte{0xb0}, 32),
+		}}},
+	}.Execute(f.tpm.Transport())
+	require.NoError(t, err)
+	f.restart()
+
+	err = f.svc.StartVTPM(f.ctx, "acme")
+	var secretsErr *SecretsError
+	require.ErrorAs(t, err, &secretsErr, "a start outside the policy must fail with a typed error")
+	assert.Equal(t, "acme", secretsErr.Scope)
+	assert.False(t, f.svc.VTPMStatus("acme").Running)
+
+	// The vTPM's own state key is refused too (the system scope's secrets
+	// and the vtpm-state policy are both bound to the boot), so the Manager
+	// can never start the vTPM on this boot.
+	_, err = f.svc.StateKey("acme")
+	require.ErrorAs(t, err, &secretsErr)
+	manager, err := vtpm.NewManager(vtpm.Config{StateDir: t.TempDir(), RunDir: shortDir(t), Logger: quietLogger}, f.svc)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, manager.Close()) })
+	var keyErr *vtpm.StateKeyError
+	require.ErrorAs(t, manager.Start(f.ctx, "acme"), &keyErr)
+	assert.Equal(t, "acme", keyErr.Tenant)
+	assert.False(t, manager.Status("acme").Running)
 }
