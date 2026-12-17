@@ -155,11 +155,23 @@ type (
 	QuoteClock        = xkmsappraisal.QuoteClock
 	ResultStore       = xkmsappraisal.ResultStore
 	AtomicResultStore = xkmsappraisal.AtomicResultStore
+	DAOResultStore    = xkmsappraisal.DAOResultStore
+	LaunchEntry       = xkmsappraisal.LaunchEntry
+	PolicyException   = xkmsappraisal.PolicyException
 )
 
 var (
 	NewResults         = xkmsappraisal.NewResults
+	NewDAOResultStore  = xkmsappraisal.NewDAOResultStore
 	AttestationSubject = xkmsappraisal.AttestationSubject
+)
+
+// The result format this code writes, the platform class of a TPM quote
+// appraisal and the policy exception of an allow-unsigned launch.
+const (
+	ResultFormatVersion          = xkmsappraisal.ResultFormatVersion
+	PlatformClassTPM             = xkmsappraisal.PlatformClassTPM
+	PolicyExceptionAllowUnsigned = xkmsappraisal.PolicyExceptionAllowUnsigned
 )
 
 // Typed errors.
@@ -210,4 +222,6 @@ var (
 	ErrResultsConfig               = xkmsappraisal.ErrResultsConfig
 	ErrResultContended             = xkmsappraisal.ErrResultContended
 	ErrMeasurementRegisterNotReset = xkmsappraisal.ErrMeasurementRegisterNotReset
+	ErrResultExists                = xkmsappraisal.ErrResultExists
+	ErrResultKeepNotAtomic         = xkmsappraisal.ErrResultKeepNotAtomic
 )
