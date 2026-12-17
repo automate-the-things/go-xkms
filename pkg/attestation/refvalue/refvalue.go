@@ -398,8 +398,10 @@ func SoftwareTagFromCoSWID(body []byte) (tag SoftwareTag, err error) {
 // its digest computed with hash. A component measurement must carry exactly
 // one digest of that hash; none, or more than one, is refused with
 // ErrComponentDigest, because the event it replaces could not be predicted.
-// A component measurement keyed by anything but a register (or by nothing,
-// a stage no event measures) is refused with ErrComponentKey, and two that
+// A component measurement keyed by a file path is a file's reference value
+// (Files), not an event, and is skipped. One keyed by anything else but a
+// register (or by nothing, a stage no event measures) is refused with
+// ErrComponentKey, and two that
 // name the same register and position with ErrComponentDuplicate: an entry
 // the verifier cannot place, or one event under two names, is never judged.
 func (m *Manifest) ComponentDigests(hash crypto.Hash) ([]Component, error) {
@@ -421,6 +423,9 @@ func (m *Manifest) ComponentDigests(hash crypto.Hash) ([]Component, error) {
 			case KeyKindUint:
 			case KeyKindNone:
 				// A stage only the hardware root vouches for: no event.
+				continue
+			case KeyKindPath:
+				// A file's reference value (Files): no boot event.
 				continue
 			default:
 				return nil, &errs.Detail{Err: ErrComponentKey, Detail: "component " + strconv.Quote(rv.Environment.Model) + ": key kind " + strconv.Quote(meas.Key.Kind)}
