@@ -177,16 +177,33 @@ A key in neither field is refused on decrypt.
 
 ## Retire an old version or key
 
-Disabling or deleting a version or a key that still seals a Secret makes that Secret unreadable. Always in this order:
+Disabling or deleting a version or a key that still seals a Secret makes that Secret unreadable. During a rotation or a key move each API server picks up the new `key_id` at its own status check, so for a while a peer can still write under the old one, during the rewrite or after it. Always in this order, with the new `key_id` (`<key>/<version>`) as `$NEW`:
 
-1. Rotate (or move to the new key) and wait until the API server seals under the new `key_id`.
-2. Rewrite every Secret, so each is sealed under the new `key_id`:
+1. Rotate (or move to the new key).
+2. Confirm that every API server writes under `$NEW`. Through each API server in turn, and only through it, create a probe Secret, read its record from etcd and check it with the plugin configuration that instance runs:
+
+   ```sh
+   kubectl --server "https://$APISERVER:6443" -n default create secret generic "kms-probe-$APISERVER" --from-literal=probe=1
+   etcdctl get "/registry/secrets/default/kms-probe-$APISERVER" -w json > probe.json
+   xkms-kubernetes-kms -config /etc/xkms-kms/config.yaml -check-stored probe.json -want-key-id "$NEW"
+   kubectl --server "https://$APISERVER:6443" -n default delete secret "kms-probe-$APISERVER"
+   ```
+
+   The check must print `check complete: 1 records`; any other count means the probe was not created or not found. A check that names `old key_id` means that API server has not seen the new key yet: wait a minute and probe it again. Go on only when the probe of every API server passes.
+3. Rewrite every Secret, so each is sealed under `$NEW`:
 
    ```
    kubectl get secrets --all-namespaces -o json | kubectl replace -f -
    ```
 
-3. Only then disable the old version, or drop the old key from `decrypt_keys`.
+4. Verify every stored record with the scan of [Configure the API server](#a-cluster-with-existing-secrets), step 4, given `$NEW` and the plugin configuration that will remain (for a key move, the one without the old key in `decrypt_keys`):
+
+   ```
+   sh check-sealed.sh /etc/xkms-kms/config-next.yaml "$NEW"
+   ```
+
+   It names each record still under another `key_id`. Rewrite those Secrets and run it again.
+5. Only when it prints `scan complete`, disable the old version, or drop the old key from `decrypt_keys`.
 
 ## Not supported
 
