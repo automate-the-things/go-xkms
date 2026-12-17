@@ -15,11 +15,16 @@ package ca
 
 import (
 	"context"
+	"crypto"
+	"crypto/x509"
+	"errors"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	backendpkg "github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -31,9 +36,11 @@ import (
 //
 // Load reported ErrCertificateNotFound both for an empty store and for a CA
 // stored only in part, and the start-up path answers that error with Init,
-// which then created the root again over the stored material. Load now
-// reports ErrCAIncomplete for a partial store, and Init refuses with
-// ErrCAStateExists when any configured certificate or the root key is stored.
+// which then created the root again over the stored material. Load reports
+// ErrCAIncomplete for a partial store (a missing key as well, which also
+// satisfies ErrKeyStoreRequired), and Init refuses with ErrCAStateExists
+// when any configured certificate or the root key is stored. A store Init
+// cannot read refuses it too, and a refused Init writes nothing.
 
 const (
 	storeRootCN       = "Test Root CA"
@@ -60,21 +67,61 @@ func newPartialStoreCA(t *testing.T, backend xkms.Backend, cs certstore.CertStor
 	return concrete
 }
 
-// deleteCAKey removes the stored key of the configured identity cn.
-func deleteCAKey(t *testing.T, c *CA, backend xkms.Backend, cn string) {
+// caKeyAttrs returns the key attributes of the configured identity cn.
+func caKeyAttrs(t *testing.T, c *CA, cn string) *types.KeyAttributes {
 	t.Helper()
-	ctx := context.Background()
 	for i := range c.config.Identity {
 		id := &c.config.Identity[i]
 		if id.Subject.CommonName != cn {
 			continue
 		}
-		attrs, err := c.getCAKeyAttributes(ctx, id)
+		attrs, err := c.getCAKeyAttributes(context.Background(), id)
 		require.NoError(t, err)
-		require.NoError(t, backend.DeleteKey(ctx, attrs))
-		return
+		return attrs
 	}
 	t.Fatalf("no configured identity %q", cn)
+	return nil
+}
+
+// deleteCAKey removes the stored key of the configured identity cn.
+func deleteCAKey(t *testing.T, c *CA, backend xkms.Backend, cn string) {
+	t.Helper()
+	require.NoError(t, backend.DeleteKey(context.Background(), caKeyAttrs(t, c, cn)))
+}
+
+// storeSnapshot records, for every configured identity, its stored
+// certificate (nil when absent) and its stored public key (nil when absent).
+type storeSnapshot struct {
+	certs map[string][]byte
+	keys  map[string][]byte
+}
+
+func snapshotStore(t *testing.T, c *CA, backend xkms.Backend, cs certstore.CertStore) storeSnapshot {
+	t.Helper()
+	snap := storeSnapshot{certs: map[string][]byte{}, keys: map[string][]byte{}}
+	for _, identity := range c.config.Identity {
+		cn := identity.Subject.CommonName
+		cert, err := cs.GetCertificate(cn)
+		switch {
+		case err == nil:
+			snap.certs[cn] = cert.Raw
+		default:
+			require.True(t, qrdbsdk.IsDAONotFound(err), "certificate %q: %v", cn, err)
+			snap.certs[cn] = nil
+		}
+		key, err := backend.GetKey(context.Background(), caKeyAttrs(t, c, cn))
+		if err != nil {
+			require.ErrorIs(t, err, backendpkg.ErrKeyNotFound, "key %q", cn)
+			snap.keys[cn] = nil
+			continue
+		}
+		signer, ok := key.(crypto.Signer)
+		require.True(t, ok, "key %q is not a crypto.Signer", cn)
+		pub, err := x509.MarshalPKIXPublicKey(signer.Public())
+		require.NoError(t, err)
+		snap.keys[cn] = pub
+	}
+	return snap
 }
 
 func TestCA_PartialStore_LoadAndInit_3225(t *testing.T) {
@@ -82,24 +129,24 @@ func TestCA_PartialStore_LoadAndInit_3225(t *testing.T) {
 		name string
 		// damage removes part of a fully initialized CA from the stores.
 		damage func(t *testing.T, c *CA, backend xkms.Backend, cs certstore.CertStore)
-		// wantLoad is the sentinel Load must report for the damaged store.
-		wantLoad error
+		// keyMissing marks a state whose missing part is a key: Load's
+		// ErrCAIncomplete then also satisfies ErrKeyStoreRequired.
+		keyMissing bool
 	}{
 		{
 			name: "root certificate without its key",
 			damage: func(t *testing.T, c *CA, backend xkms.Backend, cs certstore.CertStore) {
 				deleteCAKey(t, c, backend, storeRootCN)
 			},
-			wantLoad: ErrKeyStoreRequired,
+			keyMissing: true,
 		},
 		{
-			name: "root key without any certificate",
+			name: "root key without the root and intermediate certificates",
 			damage: func(t *testing.T, c *CA, backend xkms.Backend, cs certstore.CertStore) {
 				for _, cn := range []string{storeRootCN, storeIssuingCN, storeClusterCN} {
 					require.NoError(t, cs.DeleteCertificate(cn))
 				}
 			},
-			wantLoad: ErrCAIncomplete,
 		},
 		{
 			name: "intermediates without the root certificate",
@@ -107,28 +154,32 @@ func TestCA_PartialStore_LoadAndInit_3225(t *testing.T) {
 				require.NoError(t, cs.DeleteCertificate(storeRootCN))
 				deleteCAKey(t, c, backend, storeRootCN)
 			},
-			wantLoad: ErrCAIncomplete,
 		},
 		{
 			name: "root without the issuing intermediate",
 			damage: func(t *testing.T, c *CA, backend xkms.Backend, cs certstore.CertStore) {
 				require.NoError(t, cs.DeleteCertificate(storeIssuingCN))
 			},
-			wantLoad: ErrCAIncomplete,
 		},
 		{
 			name: "root and issuing intermediate without another configured intermediate",
 			damage: func(t *testing.T, c *CA, backend xkms.Backend, cs certstore.CertStore) {
 				require.NoError(t, cs.DeleteCertificate(storeClusterCN))
 			},
-			wantLoad: ErrCAIncomplete,
 		},
 		{
-			name: "an intermediate key missing",
+			name: "the issuing intermediate key missing",
+			damage: func(t *testing.T, c *CA, backend xkms.Backend, cs certstore.CertStore) {
+				deleteCAKey(t, c, backend, storeIssuingCN)
+			},
+			keyMissing: true,
+		},
+		{
+			name: "another intermediate key missing",
 			damage: func(t *testing.T, c *CA, backend xkms.Backend, cs certstore.CertStore) {
 				deleteCAKey(t, c, backend, storeClusterCN)
 			},
-			wantLoad: ErrKeyStoreRequired,
+			keyMissing: true,
 		},
 	}
 
@@ -139,33 +190,150 @@ func TestCA_PartialStore_LoadAndInit_3225(t *testing.T) {
 
 			first := newPartialStoreCA(t, backend, cs)
 			require.NoError(t, first.Init(ctx))
-			firstRoot, err := cs.GetCertificate(storeRootCN)
-			require.NoError(t, err)
 
 			tc.damage(t, first, backend, cs)
 
 			restarted := newPartialStoreCA(t, backend, cs)
-			err = restarted.Load(ctx)
+			err := restarted.Load(ctx)
 			require.Error(t, err)
-			assert.ErrorIs(t, err, tc.wantLoad, "%s: Load must name the partial state", partialStoreLabel)
+			assert.ErrorIs(t, err, ErrCAIncomplete, "%s: Load must name the partial state", partialStoreLabel)
+			if tc.keyMissing {
+				assert.ErrorIs(t, err, ErrKeyStoreRequired, "%s: a missing key keeps its cause", partialStoreLabel)
+			}
 			assert.NotErrorIs(t, err, ErrCertificateNotFound,
 				"%s: a CA stored in part must not read as an empty store", partialStoreLabel)
 
+			before := snapshotStore(t, restarted, backend, cs)
 			err = restarted.Init(ctx)
 			require.Error(t, err)
 			assert.ErrorIs(t, err, ErrCAStateExists, "%s: Init must refuse over stored CA material", partialStoreLabel)
 			assert.False(t, restarted.IsInitialized())
 
-			// Init wrote nothing: a stored root certificate is the one it
-			// found, and an absent one stays absent.
-			root, err := cs.GetCertificate(storeRootCN)
-			if err == nil {
-				assert.Equal(t, firstRoot.Raw, root.Raw, "Init must not replace the stored root certificate")
-			} else {
-				assert.True(t, qrdbsdk.IsDAONotFound(err), "Init must not store a new root certificate, got %v", err)
-			}
+			// Init wrote nothing: every configured certificate and key is
+			// the one it found, and an absent one stays absent.
+			after := snapshotStore(t, restarted, backend, cs)
+			assert.Equal(t, before.certs, after.certs, "Init must write no certificate over a partly stored CA")
+			assert.Equal(t, before.keys, after.keys, "Init must create or replace no key over a partly stored CA")
 		})
 	}
+}
+
+// TestCA_PartialStore_IntermediateKeysOnly_3225 covers a store holding only
+// intermediate keys: no certificate and no root key. Load reads it as an
+// empty store (no configured certificate is stored), and Init then builds
+// the CA: it reuses each stored intermediate key, never replacing it, and a
+// later Load reads the CA back whole.
+func TestCA_PartialStore_IntermediateKeysOnly_3225(t *testing.T) {
+	ctx := context.Background()
+	backend, cs := newB9Backend(t)
+
+	first := newPartialStoreCA(t, backend, cs)
+	require.NoError(t, first.Init(ctx))
+	for _, identity := range first.config.Identity {
+		require.NoError(t, cs.DeleteCertificate(identity.Subject.CommonName))
+	}
+	deleteCAKey(t, first, backend, storeRootCN)
+
+	restarted := newPartialStoreCA(t, backend, cs)
+	before := snapshotStore(t, restarted, backend, cs)
+	require.Nil(t, before.keys[storeRootCN])
+	require.NotNil(t, before.keys[storeIssuingCN])
+	require.NotNil(t, before.keys[storeClusterCN])
+
+	err := restarted.Load(ctx)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrCertificateNotFound)
+
+	require.NoError(t, restarted.Init(ctx))
+	after := snapshotStore(t, restarted, backend, cs)
+	assert.Equal(t, before.keys[storeIssuingCN], after.keys[storeIssuingCN], "Init must not replace a stored intermediate key")
+	assert.Equal(t, before.keys[storeClusterCN], after.keys[storeClusterCN], "Init must not replace a stored intermediate key")
+	for _, cn := range []string{storeIssuingCN, storeClusterCN} {
+		cert, err := cs.GetCertificate(cn)
+		require.NoError(t, err)
+		pub, err := x509.MarshalPKIXPublicKey(cert.PublicKey)
+		require.NoError(t, err)
+		assert.Equal(t, after.keys[cn], pub, "the %q certificate must certify its stored key", cn)
+	}
+
+	require.NoError(t, newPartialStoreCA(t, backend, cs).Load(ctx))
+}
+
+// unreadableCertStore fails every certificate lookup with err: the store
+// cannot tell whether a certificate exists.
+type unreadableCertStore struct {
+	certstore.CertStore
+	err error
+}
+
+func (u *unreadableCertStore) GetCertificate(string) (*x509.Certificate, error) {
+	return nil, u.err
+}
+
+// unreadableKeyBackend fails every key lookup with err: the backend cannot
+// tell whether a key exists.
+type unreadableKeyBackend struct {
+	xkms.Backend
+	err error
+}
+
+func (u *unreadableKeyBackend) GetKey(context.Context, *types.KeyAttributes) (crypto.PrivateKey, error) {
+	return nil, u.err
+}
+
+// TestCA_PartialStore_UnreadableStoreFailsClosed_3225 proves Init and Load
+// fail closed when a store cannot be read: a lookup failure other than "not
+// found" is never taken for an absent certificate or key, so Init refuses
+// and writes nothing, and Load does not report an empty store.
+func TestCA_PartialStore_UnreadableStoreFailsClosed_3225(t *testing.T) {
+	injected := errors.New("injected store read failure")
+
+	t.Run("certificate store", func(t *testing.T) {
+		ctx := context.Background()
+		backend, cs := newB9Backend(t)
+		broken := &unreadableCertStore{CertStore: cs, err: injected}
+
+		c := newPartialStoreCA(t, backend, broken)
+		err := c.Load(ctx)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, injected)
+		assert.NotErrorIs(t, err, ErrCertificateNotFound, "an unreadable store must not read as an empty store")
+
+		err = c.Init(ctx)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, injected)
+		assert.NotErrorIs(t, err, ErrCertificateNotFound)
+		assert.False(t, c.IsInitialized())
+
+		after := snapshotStore(t, c, backend, cs)
+		for cn, cert := range after.certs {
+			assert.Nil(t, cert, "Init must store no certificate %q over an unreadable store", cn)
+		}
+		for cn, key := range after.keys {
+			assert.Nil(t, key, "Init must create no key %q over an unreadable store", cn)
+		}
+	})
+
+	t.Run("key backend", func(t *testing.T) {
+		ctx := context.Background()
+		backend, cs := newB9Backend(t)
+		broken := &unreadableKeyBackend{Backend: backend, err: injected}
+
+		c := newPartialStoreCA(t, broken, cs)
+		err := c.Init(ctx)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, ErrKeyRetrievalFailed)
+		assert.Contains(t, err.Error(), injected.Error())
+		assert.False(t, c.IsInitialized())
+
+		after := snapshotStore(t, c, backend, cs)
+		for cn, cert := range after.certs {
+			assert.Nil(t, cert, "Init must store no certificate %q when the key backend cannot be read", cn)
+		}
+		for cn, key := range after.keys {
+			assert.Nil(t, key, "Init must create no key %q when the key backend cannot be read", cn)
+		}
+	})
 }
 
 // TestCA_EmptyStore_LoadNotFoundThenInit_3225 is the unchanged case: an
@@ -189,19 +357,19 @@ func TestCA_EmptyStore_LoadNotFoundThenInit_3225(t *testing.T) {
 }
 
 // TestCA_Init_RefusesOverCompleteStore_3225 proves Init on a second
-// instance over a fully stored CA refuses rather than minting a new root.
+// instance over a fully stored CA refuses rather than minting a new root,
+// and leaves every certificate and key as it was.
 func TestCA_Init_RefusesOverCompleteStore_3225(t *testing.T) {
 	ctx := context.Background()
 	backend, cs := newB9Backend(t)
 
 	require.NoError(t, newPartialStoreCA(t, backend, cs).Init(ctx))
-	before, err := cs.GetCertificate(storeRootCN)
-	require.NoError(t, err)
 
-	err = newPartialStoreCA(t, backend, cs).Init(ctx)
+	second := newPartialStoreCA(t, backend, cs)
+	before := snapshotStore(t, second, backend, cs)
+	err := second.Init(ctx)
 	require.ErrorIs(t, err, ErrCAStateExists)
 
-	after, err := cs.GetCertificate(storeRootCN)
-	require.NoError(t, err)
-	assert.Equal(t, before.Raw, after.Raw)
+	after := snapshotStore(t, second, backend, cs)
+	assert.Equal(t, before, after)
 }
