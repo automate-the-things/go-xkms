@@ -90,7 +90,7 @@ case $1 in
     # (FAKE_STAGE_ROOT overrides, to make the stage's own locks fail).
     for i in "${!envs[@]}"; do
       case ${envs[$i]} in
-        CI_CACHE_LOCK_DIRS=*) envs[$i]=${envs[$i]//\/cache\//${FAKE_STAGE_ROOT:-$FAKE_ROOT}/src-ci-cache-locked-pr-} ;;
+        CI_CACHE_LOCK_DIRS=*) envs[$i]=${envs[$i]//\/cache\//${FAKE_STAGE_ROOT:-$FAKE_ROOT}/src-ci-cache-pr-locked} ;;
       esac
     done
     # The caller's Go caches, each only when set, before the container's -e
@@ -136,10 +136,10 @@ has "TMPDIR is the scratch volume" "$FAKE_STATE/create.args" "TMPDIR=/var/tmp"
 has "GOTMPDIR is the scratch volume" "$FAKE_STATE/create.args" "GOTMPDIR=/var/tmp"
 has "TRIVY_CACHE_DIR is on the scratch volume" "$FAKE_STATE/create.args" "TRIVY_CACHE_DIR=/var/tmp/trivy"
 # The lock protocol has its own volume generation: a trim never trims inside
-# <prefix>cache-<class>-*, which pre-lock revisions mount without a lock.
-has "GOCACHE is the locked-generation volume" "$FAKE_STATE/create.args" "src-ci-cache-locked-pr-gobuild:/cache/gobuild"
+# <prefix>cache-<class>-<kind>, which pre-lock revisions mount without a lock.
+has "GOCACHE is the locked-generation volume" "$FAKE_STATE/create.args" "src-ci-cache-pr-lockedgobuild:/cache/gobuild"
 eq "no pre-lock generation volume is mounted" "no" \
-	"$(grep -q 'src-ci-cache-pr-' "$FAKE_STATE/create.args" && echo yes || echo no)"
+	"$(grep -Eq 'src-ci-cache-pr-(gobuild|golangci|gomod):' "$FAKE_STATE/create.args" && echo yes || echo no)"
 has "trivy ran with TMPDIR on the scratch volume" "$FAKE_STATE/trivy.out" "TMPDIR=/var/tmp"
 has "trivy ran with its cache on the scratch volume" "$FAKE_STATE/trivy.out" "TRIVY_CACHE_DIR=/var/tmp/trivy"
 has "trivy got the step's arguments unchanged" "$FAKE_STATE/trivy.out" "args=image --input it-image.tar --exit-code 1"
@@ -184,28 +184,28 @@ eq "no container was created" "no" "$([ -e "$FAKE_STATE/create.args" ] && echo y
 # trim in another job container sees it.
 section "cache volume locks"
 for v in gobuild golangci gomod; do
-	run FAKE_LOCK="$WORK/vols/src-ci-cache-locked-pr-$v/.ci-cache.lock"
+	run FAKE_LOCK="$WORK/vols/src-ci-cache-pr-locked$v/.ci-cache.lock"
 	eq "the stage exits 0 ($v)" "0" "$RC"
 	eq "the $v volume's lock is held while the stage runs" "held" "$(cat "$FAKE_STATE/lock" 2>/dev/null)"
 done
-run FAKE_LOCK="$WORK/vols/src-ci-cache-locked-pr-gobuild/.ci-cache.lock"
+run FAKE_LOCK="$WORK/vols/src-ci-cache-pr-lockedgobuild/.ci-cache.lock"
 eq "the lock is released when the script exits" "free" \
-	"$(if flock -n -x "$WORK/vols/src-ci-cache-locked-pr-gobuild/.ci-cache.lock" true; then echo free; else echo held; fi)"
+	"$(if flock -n -x "$WORK/vols/src-ci-cache-pr-lockedgobuild/.ci-cache.lock" true; then echo free; else echo held; fi)"
 run FAKE_ROOT=/proc/no-such-volume-root
 eq "a lock that cannot be taken never blocks the build" "0" "$RC"
 eq "it warns and falls back to private caches" "yes" \
-	"$(case $OUT in *"in-toolchain-image: warn: cache lock in volume src-ci-cache-locked-pr-gobuild not taken; using private caches"*) echo yes ;; *) echo no ;; esac)"
+	"$(case $OUT in *"in-toolchain-image: warn: cache lock in volume src-ci-cache-pr-lockedgobuild not taken; using private caches"*) echo yes ;; *) echo no ;; esac)"
 
 # --- a trim holding a volume's lock at startup -------------------------------
 # A trim holds the exclusive lock while it cleans: the holder must not wait
 # for it (through the eviction and remeasure), but fall back to private caches
 # at once (Codex P2 on #2322). The trim here holds it for 15 s.
 section "trim holds the lock at startup"
-mkdir -p "$WORK/vols/src-ci-cache-locked-pr-gobuild"
-flock -x "$WORK/vols/src-ci-cache-locked-pr-gobuild/.ci-cache.lock" sleep 15 &
+mkdir -p "$WORK/vols/src-ci-cache-pr-lockedgobuild"
+flock -x "$WORK/vols/src-ci-cache-pr-lockedgobuild/.ci-cache.lock" sleep 15 &
 trim=$!
 for _ in $(seq 50); do
-	flock -n -s "$WORK/vols/src-ci-cache-locked-pr-gobuild/.ci-cache.lock" true || break
+	flock -n -s "$WORK/vols/src-ci-cache-pr-lockedgobuild/.ci-cache.lock" true || break
 	sleep 0.1
 done
 started=$SECONDS
@@ -216,7 +216,7 @@ wait "$trim" 2>/dev/null
 eq "the stage exits 0 while a trim holds the lock" "0" "$RC"
 eq "the stage starts without waiting for the trim" "yes" "$([ "$took" -lt 10 ] && echo yes || echo "no (${took}s)")"
 eq "it warns and falls back to private caches" "yes" \
-	"$(case $OUT in *"in-toolchain-image: warn: cache lock in volume src-ci-cache-locked-pr-gobuild not taken; using private caches"*) echo yes ;; *) echo no ;; esac)"
+	"$(case $OUT in *"in-toolchain-image: warn: cache lock in volume src-ci-cache-pr-lockedgobuild not taken; using private caches"*) echo yes ;; *) echo no ;; esac)"
 eq "the command never runs on the shared gobuild volume" "no" \
 	"$(grep -q '^GOCACHE=/cache/' "$FAKE_STATE/trivy.out" && echo yes || echo no)"
 
@@ -226,7 +226,7 @@ eq "the command never runs on the shared gobuild volume" "no" \
 # #2322): the stage container holds the same shared locks itself.
 section "holder loss after startup"
 for v in gobuild golangci gomod; do
-	run FAKE_KILL_HOLDERS=1 FAKE_LOCK="$WORK/vols/src-ci-cache-locked-pr-$v/.ci-cache.lock"
+	run FAKE_KILL_HOLDERS=1 FAKE_LOCK="$WORK/vols/src-ci-cache-pr-locked$v/.ci-cache.lock"
 	eq "the stage exits 0 with its holders gone ($v)" "0" "$RC"
 	eq "the $v lock is still held by the stage's command" "held" "$(cat "$FAKE_STATE/stage-lock" 2>/dev/null)"
 done
@@ -245,12 +245,12 @@ rm -rf "$WORK/vols"
 run IN_IMAGE_NETWORK=none
 eq "the offline stage exits 0" "0" "$RC"
 eq "no container mounts the gomod volume" "no" \
-	"$(cat "$FAKE_STATE/run.log" "$FAKE_STATE/create.args" | grep -q 'cache-locked-pr-gomod' && echo yes || echo no)"
-eq "no gomod lock is taken" "no" "$([ -e "$WORK/vols/src-ci-cache-locked-pr-gomod" ] && echo yes || echo no)"
-has "the build cache is still shared" "$FAKE_STATE/create.args" "src-ci-cache-locked-pr-gobuild:/cache/gobuild"
+	"$(cat "$FAKE_STATE/run.log" "$FAKE_STATE/create.args" | grep -q 'cache-pr-lockedgomod' && echo yes || echo no)"
+eq "no gomod lock is taken" "no" "$([ -e "$WORK/vols/src-ci-cache-pr-lockedgomod" ] && echo yes || echo no)"
+has "the build cache is still shared" "$FAKE_STATE/create.args" "src-ci-cache-pr-lockedgobuild:/cache/gobuild"
 run
 eq "a bridge stage mounts the gomod volume" "yes" \
-	"$(grep -q 'src-ci-cache-locked-pr-gomod:/cache/gomod' "$FAKE_STATE/create.args" && echo yes || echo no)"
+	"$(grep -q 'src-ci-cache-pr-lockedgomod:/cache/gomod' "$FAKE_STATE/create.args" && echo yes || echo no)"
 
 # --- a stage without its cache lock never mounts the shared caches ------------
 # A job-local mktemp or mkfifo failure leaves no shared lock: a trim in another
@@ -262,7 +262,7 @@ for tool in mktemp mkfifo; do
 	rm -f "$WORK/failbin/"*
 	printf '#!/bin/sh\nexit 1\n' >"$WORK/failbin/$tool"
 	chmod +x "$WORK/failbin/$tool"
-	run PATH="$WORK/failbin:$WORK/bin:$PATH" FAKE_TRIM="$WORK/vols/src-ci-cache-locked-pr-gobuild/.ci-cache.lock"
+	run PATH="$WORK/failbin:$WORK/bin:$PATH" FAKE_TRIM="$WORK/vols/src-ci-cache-pr-lockedgobuild/.ci-cache.lock"
 	eq "the stage exits 0 when $tool fails" "0" "$RC"
 	eq "a concurrent trim never evicts under the stage when $tool fails" "private" \
 		"$(cat "$FAKE_STATE/trim" 2>/dev/null)"

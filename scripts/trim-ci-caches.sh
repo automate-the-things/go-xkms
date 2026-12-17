@@ -6,8 +6,8 @@
 #
 # v1 (ci-template v1.22, Tenant Agent m616 item 2). in-toolchain-image.sh v2
 # keeps the build, golangci-lint and module caches in named volumes,
-# <prefix>cache-locked-<class>-{gobuild,golangci,gomod} (pre-lock revisions:
-# <prefix>cache-<class>-*), on the Docker host the job
+# <prefix>cache-<class>-locked{gobuild,golangci,gomod} (pre-lock revisions:
+# <prefix>cache-<class>-{gobuild,golangci,gomod}), on the Docker host the job
 # talks to (ci-standard.md §6). Go trims its build cache of entries unused for
 # five days, but nothing trims the module cache, so the volumes would grow
 # without bound. This measures them and, while their total is over <max-gib>,
@@ -165,8 +165,8 @@ in_volume() {
 # its size in the total. A lock that cannot be taken (no flock in the image,
 # an unwritable volume) means nothing in use is trimmed inside. A dry run only
 # reports and takes no lock. Only the locked generation,
-# <prefix>cache-locked-<class>-*, is trimmed inside: the pre-lock volumes,
-# <prefix>cache-<class>-*, are mounted by older revisions' stages without the
+# <prefix>cache-<class>-locked*, is trimmed inside: the pre-lock volumes,
+# <prefix>cache-<class>-{gobuild,golangci,gomod}, are mounted by older revisions' stages without the
 # lock, so in use they are only reported, and they go whole once no container
 # uses them.
 # Any job in the same trust class can replace .ci-cache.lock: the lock only orders cooperating jobs.
@@ -207,11 +207,11 @@ while read -r kib vol; do
   [ "$total" -gt "$max_kib" ] || break
   need=$((total - max_kib))
   # Only the locked generation is trimmed inside: older revisions mount
-  # <prefix>cache-<class>-* without taking the lock, so a free lock there
+  # <prefix>cache-<class>-<kind> without taking the lock, so a free lock there
   # proves nothing about a build compiling or linking from the volume.
   case $vol in
-    "${prefix}cache-locked-${class}-"*) ;;
-    "${prefix}cache-locked-"*)
+    "${prefix}cache-${class}-locked"*) ;;
+    "${prefix}cache-"*-locked*)
       echo "keep  $vol ($((kib / 1024)) MiB, in use; another trust class's cache, never mounted writable by this job's image)"
       continue
       ;;
@@ -221,7 +221,7 @@ while read -r kib vol; do
       ;;
   esac
   case $vol in
-    *-gobuild)
+    *-lockedgobuild)
       if [ "$kib" -gt "$max_kib" ]; then
         if [ "$dry" = 1 ]; then
           echo "dry   go clean -cache in $vol ($((kib / 1024)) MiB, in use)"
@@ -248,7 +248,7 @@ while read -r kib vol; do
         echo "trim  oldest entries in $vol ($((freed / 1024)) MiB freed, in use)"
       fi
       ;;
-    *-golangci)
+    *-lockedgolangci)
       if [ "$dry" = 1 ]; then
         echo "dry   golangci-lint cache clean in $vol ($((kib / 1024)) MiB, in use)"
       else
