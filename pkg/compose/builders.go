@@ -26,6 +26,7 @@ import (
 	tpm2backend "github.com/jeremyhahn/go-xkms/pkg/backend/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
 	"github.com/jeremyhahn/go-xkms/pkg/devicereg"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
@@ -128,6 +129,20 @@ func BuildTrustRootStore(daos *qrdbsdk.DAOFactory) (*truststore.DAOStore, error)
 	store, err := truststore.NewDAOStore(daos)
 	if err != nil {
 		return nil, &FeatureBuildError{Feature: FeatureTrustRoots, Err: err}
+	}
+	return store, nil
+}
+
+// BuildCryptoPolicyStore builds the cryptographic agility policy store over
+// the policystore.DatabaseName database daos serves. The XKMSService it is
+// wired into (SetCryptoPolicyStore) serves it as the crypto_policy verbs.
+func BuildCryptoPolicyStore(daos *qrdbsdk.DAOFactory) (*policystore.Store, error) {
+	if daos == nil {
+		return nil, &NilDependencyError{Feature: FeatureCryptoPolicies, Dependency: "DAO factory"}
+	}
+	store, err := policystore.New(daos)
+	if err != nil {
+		return nil, &FeatureBuildError{Feature: FeatureCryptoPolicies, Err: err}
 	}
 	return store, nil
 }

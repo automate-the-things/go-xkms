@@ -40,7 +40,7 @@ func newCryptoPolicyService(t *testing.T) *XKMSService {
 
 // digestPolicy is a wire policy allowing names for the measurement-log
 // digest use.
-func digestPolicy(names ...types.Hash) *transport.CryptoPolicyDocument {
+func digestPolicy(names ...types.HashName) *transport.CryptoPolicyDocument {
 	allowed := make([]string, len(names))
 	for i, n := range names {
 		allowed[i] = string(n)
