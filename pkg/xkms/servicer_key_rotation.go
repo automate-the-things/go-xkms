@@ -147,7 +147,7 @@ func (s *XKMSService) retainVersions(ctx context.Context, tenant, backendName, k
 		if err != nil {
 			return false, err
 		}
-		disabled = versionsBeyond(k.record, rec.Rotation)
+		disabled = versionsBeyond(k.record, rec.Rotation, k.record.Current)
 		for _, n := range disabled {
 			if _, err := k.record.SetState(n, keyversion.StateDisabled); err != nil {
 				return false, err
@@ -164,14 +164,29 @@ func (s *XKMSService) retainVersions(ctx context.Context, tenant, backendName, k
 // versionsBeyond returns the enabled versions of rec older than the newest
 // RetainVersions of policy r, nil when r retains every version. The newest
 // versions are counted back from the current one, whatever their state.
-func versionsBeyond(rec *keyversion.Record, r *keypolicy.Rotation) []uint32 {
+// versionsBeyond returns the enabled versions of rec that policy r no longer
+// retains once version newest is committed, nil when r retains every
+// version. The retained versions are the newest RetainVersions entries of
+// the record numbered at or below newest, whatever their state; versions
+// above newest are newer still and never disabled. The entries are counted,
+// not the numbers between them: a rotation whose claim was taken over leaves
+// its reserved number unused, and that gap does not shrink the window.
+func versionsBeyond(rec *keyversion.Record, r *keypolicy.Rotation, newest uint32) []uint32 {
 	if r == nil || r.RetainVersions <= 0 {
 		return nil
 	}
-	retain := uint64(r.RetainVersions)
-	var out []uint32
+	var older []keyversion.Version
 	for _, v := range rec.Versions {
-		if v.State == keyversion.StateEnabled && uint64(v.Number)+retain <= uint64(rec.Current) {
+		if v.Number <= newest {
+			older = append(older, v)
+		}
+	}
+	if len(older) <= int(r.RetainVersions) {
+		return nil
+	}
+	var out []uint32
+	for _, v := range older[:len(older)-int(r.RetainVersions)] {
+		if v.State == keyversion.StateEnabled {
 			out = append(out, v.Number)
 		}
 	}

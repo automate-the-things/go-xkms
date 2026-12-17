@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/internal/claimclock"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
@@ -154,6 +155,46 @@ func TestRetainVersions_RetainedVersionsStillDecrypt(t *testing.T) {
 	got, err = decrypt(one)
 	require.NoError(t, err, "enabling the version again makes its data readable")
 	assert.Equal(t, []byte("one"), got)
+}
+
+
+// A rotation whose claim is taken over leaves its reserved version number
+// unused. The versions retained are counted by entry, not by number: with
+// versions 1 and 3 committed and two retained, version 1 is one of the two
+// newest and stays enabled (#3370).
+func TestRetainVersions_CountsEntriesAfterAClaimTakeover(t *testing.T) {
+	svc, _ := policyKVService(t)
+	ctx := context.Background()
+	store, err := svc.requireVersionStore()
+	require.NoError(t, err)
+	read, found, err := store.Load(ctx, "", "software", "aead")
+	require.NoError(t, err)
+	if !found {
+		read = nil
+	}
+	_, reserved, err := store.Claim(ctx, "", "software", "aead", read)
+	require.NoError(t, err)
+	require.Equal(t, uint32(2), reserved)
+
+	// The rotation that reserved version 2 stalls past ClaimTTL; the tick
+	// takes its claim over and reserves version 3.
+	setRetainedRotation(t, svc, "aead", 2, time.Now().Add(-time.Minute))
+	claimclock.Now = func() time.Time { return time.Now().Add(keyversion.ClaimTTL + time.Minute) }
+	t.Cleanup(func() { claimclock.Now = time.Now })
+	rotated, err := svc.RotateDueKeys(ctx, "", time.Now())
+	claimclock.Now = time.Now
+	require.NoError(t, err)
+	require.Equal(t, []string{"aead"}, rotated)
+	assert.Equal(t, map[uint32]keyversion.State{
+		1: keyversion.StateEnabled, 3: keyversion.StateEnabled,
+	}, statesOf(t, svc, "aead"), "version 2 was never committed; 1 and 3 are the two newest")
+
+	setRetainedRotation(t, svc, "aead", 2, time.Now().Add(-time.Minute))
+	_, err = svc.RotateDueKeys(ctx, "", time.Now())
+	require.NoError(t, err)
+	assert.Equal(t, map[uint32]keyversion.State{
+		1: keyversion.StateDisabled, 3: keyversion.StateEnabled, 4: keyversion.StateEnabled,
+	}, statesOf(t, svc, "aead"))
 }
 
 // schedulerEvents returns the audit events the scheduler recorded, by
