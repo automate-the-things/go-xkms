@@ -9,6 +9,7 @@ import (
 
 	"github.com/jeremyhahn/go-enclave"
 
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/collateral"
 	"github.com/jeremyhahn/go-xkms/pkg/enclaveprovider/confidentialvm"
 )
 
@@ -96,8 +97,11 @@ type SNPAppraisal struct {
 // every SPL, its launch measurement must be one of ref.Measurements, and
 // its HOST_DATA must equal ref.HostData when that is set. The REPORT_DATA
 // must equal nonce, zero-padded: a caller binding a key passes the digest
-// of its nonce and the key's public bytes. Every refusal wraps one of the
-// package's sentinels.
+// of its nonce and the key's public bytes. The Verifier must hold the
+// tenant's collateral (WithCollateral): without it, or with collateral
+// missing or expired, the refusal wraps collateral.ErrCollateralUnavailable,
+// and a revoked ASK or ASVK wraps collateral.ErrRevoked. Every other
+// refusal wraps one of the package's sentinels.
 func (v *Verifier) AppraiseSNP(ctx context.Context, report []byte, chain [][]byte, nonce []byte, ref SNPReference) (*SNPAppraisal, error) {
 	if err := checkSNPReference(ref); err != nil {
 		return nil, err
@@ -105,6 +109,11 @@ func (v *Verifier) AppraiseSNP(ctx context.Context, report []byte, chain [][]byt
 	res, err := v.Verify(ctx, enclave.Evidence{Format: confidentialvm.FormatSEVSNPReport, Data: report}, chain, nonce)
 	if err != nil {
 		return nil, err
+	}
+	if !res.CollateralChecked {
+		// No verdict before the collateral is checked: a Verifier without
+		// a tenant's collateral cannot know the ASK is not revoked.
+		return nil, fmt.Errorf("%w: the verifier has no collateral cache", collateral.ErrCollateralUnavailable)
 	}
 	// Verify refused any report not of snpReportSize bytes.
 	policy := binary.LittleEndian.Uint64(report[snpOffPolicy:])
