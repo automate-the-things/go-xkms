@@ -46,9 +46,16 @@ type fakeHostResults struct {
 	mu      sync.Mutex
 	results map[[sha256.Size]byte]*results.Result
 	err     error
+
+	// onLookup runs at each lookup, before the result is read; a test
+	// uses it to make the lookup slow.
+	onLookup func()
 }
 
 func (f *fakeHostResults) HostResult(_ context.Context, _ string, digest [sha256.Size]byte) (*results.Result, error) {
+	if f.onLookup != nil {
+		f.onLookup()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.err != nil {
@@ -583,6 +590,37 @@ func TestVTPMEK_CompleteRefusesNoSecretExpiryAndAnotherTenant(t *testing.T) {
 	f.now = f.now.Add(pendingEnrollmentTTL)
 	if _, err := f.issuer.Complete(ctx, ch.ChallengeID, f.activated(), vtpmTestTenant); !errors.Is(err, ErrTCGEnrollmentExpired) {
 		t.Errorf("Complete after the challenge expired = %v, want ErrTCGEnrollmentExpired", err)
+	}
+}
+
+
+// A slow host lookup in Complete must not authorize issuance on the clock
+// read before it: the challenge expiry and the result's freshness are
+// judged at the time the lookup returns.
+func TestVTPMEK_CompleteJudgesExpiryAfterSlowHostLookup(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		maxResultAge time.Duration
+		delay        time.Duration
+		want         error
+	}{
+		{"challenge expires during lookup", time.Hour, pendingEnrollmentTTL, ErrTCGEnrollmentExpired},
+		{"result goes stale during lookup", time.Minute, 2 * time.Minute, ErrVTPMHostResultStale},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newVTPMFixture(t, generateTestECDSAKey(t).Public())
+			f.issuer.cfg.MaxResultAge = tc.maxResultAge
+			ctx := context.Background()
+			ch, err := f.issuer.Begin(ctx, f.req)
+			if err != nil {
+				t.Fatalf("Begin: %v", err)
+			}
+			f.results.onLookup = func() { f.now = f.now.Add(tc.delay) }
+			cert, err := f.issuer.Complete(ctx, ch.ChallengeID, f.activated(), vtpmTestTenant)
+			if !errors.Is(err, tc.want) || cert != nil {
+				t.Fatalf("Complete issued %v, error %v; want %v", cert != nil, err, tc.want)
+			}
+		})
 	}
 }
 
