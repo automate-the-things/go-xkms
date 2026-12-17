@@ -118,6 +118,12 @@ type Environment struct {
 	InstanceType string
 	// InstanceBytes is the instance identifier's raw bytes.
 	InstanceBytes []byte
+	// Group is the group identifier in its string form, GroupType names
+	// its type ("uuid", "bytes"), and GroupBytes are its raw bytes: empty
+	// when the environment names no group.
+	Group      string
+	GroupType  string
+	GroupBytes []byte
 }
 
 // Measurement is one expected measurement.
@@ -840,6 +846,11 @@ func convertEnvironment(env comid.Environment) Environment {
 		out.Instance = inst.String()
 		out.InstanceType = inst.Type()
 		out.InstanceBytes = bytes.Clone(inst.Bytes())
+	}
+	if g := env.Group; g != nil && g.Value != nil {
+		out.Group = g.String()
+		out.GroupType = g.Type()
+		out.GroupBytes = bytes.Clone(g.Bytes())
 	}
 	return out
 }
