@@ -212,6 +212,26 @@ func (s *RestService) getTenantCASigner(ctx context.Context, signingCAInfo *enti
 		return nil, nil
 	}
 
+	// The tenant CA key service finds the key by CA identifier, so the order
+	// is signed by the very intermediate the tenant resolved, not by whichever
+	// key holds the purpose.
+	if caID, ok := tenantCAID(signingCAInfo); ok && s.tenantCAKeys != nil {
+		var signer crypto.Signer
+		err := s.withKMSBreaker(ctx, func() error {
+			var innerErr error
+			signer, innerErr = s.tenantCAKeys.CASigner(ctx, signingCAInfo.TenantID, caID)
+			return innerErr
+		})
+		if err != nil {
+			s.logger.Error("Failed to get tenant CA signer, refusing tenant-bound issuance",
+				"error", err,
+				"tenant_id", signingCAInfo.TenantID,
+				"ca_id", caID)
+			return nil, ErrTenantSignerUnavailable
+		}
+		return signer, nil
+	}
+
 	// A tenant-bound signing CA with no KMS service configured cannot be
 	// resolved: fail closed rather than silently using the global CA.
 	if s.kmsService == nil {
@@ -252,6 +272,31 @@ func (s *RestService) getTenantCASigner(ctx context.Context, signingCAInfo *enti
 	return signer, nil
 }
 
+// tenantCAID names the tenant CA that signingCAInfo resolved: the
+// intermediate's identifier, or kms.TenantRootCAID for the tenant root. ok is
+// false when the info names no CA by identifier.
+func tenantCAID(signingCAInfo *entities.SigningCAInfo) (string, bool) {
+	switch signingCAInfo.Type {
+	case entities.SigningCATypeIntermediate:
+		if signingCAInfo.IntermediateCA == nil || signingCAInfo.IntermediateCA.ID == "" {
+			return "", false
+		}
+		return signingCAInfo.IntermediateCA.ID, true
+	case entities.SigningCATypeRoot:
+		return kms.TenantRootCAID, true
+	default:
+		return "", false
+	}
+}
+
+// withKMSBreaker runs fn through the KMS circuit breaker when one is set.
+func (s *RestService) withKMSBreaker(ctx context.Context, fn func() error) error {
+	if s.kmsBreaker == nil {
+		return fn()
+	}
+	return s.kmsBreaker.ExecuteContext(ctx, fn)
+}
+
 // tenantIssuerCertificate retrieves and parses the tenant's own issuing
 // certificate from KMS for the CA type described by signingCAInfo. It never
 // falls back to the global CA's certificates: a tenant-specific signer must
@@ -261,6 +306,23 @@ func (s *RestService) getTenantCASigner(ctx context.Context, signingCAInfo *enti
 // a different CA's certificate produces a certificate whose signature does
 // not verify against its stated issuer.
 func (s *RestService) tenantIssuerCertificate(ctx context.Context, signingCAInfo *entities.SigningCAInfo) (*x509.Certificate, error) {
+	if caID, ok := tenantCAID(signingCAInfo); ok && s.tenantCAKeys != nil {
+		var cert *x509.Certificate
+		err := s.withKMSBreaker(ctx, func() error {
+			var innerErr error
+			cert, innerErr = s.tenantCAKeys.CACertificate(ctx, signingCAInfo.TenantID, caID)
+			return innerErr
+		})
+		if err != nil || cert == nil {
+			s.logger.Error("Failed to get tenant CA certificate, refusing tenant-bound issuance",
+				"error", err,
+				"tenant_id", signingCAInfo.TenantID,
+				"ca_id", caID)
+			return nil, ErrTenantIssuerCertUnavailable
+		}
+		return cert, nil
+	}
+
 	if s.kmsService == nil {
 		return nil, ErrTenantIssuerCertUnavailable
 	}

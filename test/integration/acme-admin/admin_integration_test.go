@@ -107,6 +107,7 @@ func setupTestContext(tb testing.TB) *TestContext {
 	adminSvc, err := admin.NewTenantAwareAdminService(nil, storageFactory, srv.QRDBClient(), logger, "1.0.0-test")
 	require.NoError(tb, err)
 	adminSvc.SetTenantService(srv.TenantService())
+	adminSvc.SetTenantCAKeys(srv.TenantCAKeys())
 
 	return &TestContext{
 		logger:         logger,
