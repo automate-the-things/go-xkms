@@ -268,7 +268,7 @@ func TestTenantAwareAdminService_ListTenants_DelegatesToQRDB(t *testing.T) {
 	_, err = fake.CreateTenant(context.Background(), "b", "B", "")
 	require.NoError(t, err)
 
-	list, pagination, err := svc.ListTenants(context.Background(), ListTenantsRequest{})
+	list, pagination, err := svc.ListTenants(platformCtx(), ListTenantsRequest{})
 	require.NoError(t, err)
 	assert.Equal(t, 2, pagination.Total)
 	assert.Len(t, list, 2)
@@ -281,7 +281,7 @@ func TestTenantAwareAdminService_ListTenants_MaxPerPage(t *testing.T) {
 	service.SetTenantService(newFakeTenantServicer())
 
 	// Test with too high perPage
-	_, pagination, err := service.ListTenants(context.Background(), ListTenantsRequest{
+	_, pagination, err := service.ListTenants(platformCtx(), ListTenantsRequest{
 		Page:    1,
 		PerPage: 200, // Should be capped at 100
 	})
@@ -300,7 +300,7 @@ func TestTenantAwareAdminService_UpdateTenant_DelegatesToQRDB(t *testing.T) {
 	_, err := fake.CreateTenant(context.Background(), "t1", "Old Name", "")
 	require.NoError(t, err)
 
-	info, err := svc.UpdateTenant(context.Background(), "t1", UpdateTenantRequest{Name: "New Name"})
+	info, err := svc.UpdateTenant(platformCtx(), "t1", UpdateTenantRequest{Name: "New Name"})
 	require.NoError(t, err)
 	assert.Equal(t, "New Name", info.Name)
 
