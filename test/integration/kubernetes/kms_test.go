@@ -462,32 +462,89 @@ func (h *Harness) mustBeReady(ctx context.Context, t *testing.T) {
 
 // mustFailKMSReadiness requires that, for notReadyWindow, the API server is
 // never ready and that its readiness fails because of the KMS provider: a
-// verbose /readyz must name a failed KMS check, and the last answer before
-// the window ends must still name it. A slow start for another reason, with
-// no answer or with only other checks failing, does not pass.
+// verbose /readyz must name a failed KMS check, and a final probe after the
+// window, bounded by finalProbeWindow, must answer and still name it. A slow
+// start for another reason, with no answer or with only other checks
+// failing, does not pass, nor does an old KMS failure followed by errors.
 func (h *Harness) mustFailKMSReadiness(ctx context.Context, t *testing.T, minor string) {
 	t.Helper()
-	var sawKMS, lastKMS bool
-	var last string
+	var o outageCheck
 	deadline := time.Now().Add(notReadyWindow)
 	for time.Now().Before(deadline) {
-		code, body, err := h.get(ctx, "/readyz?verbose")
-		switch {
-		case err != nil:
-			last = err.Error()
-		case code == http.StatusOK:
+		o.observe(h.probeReadyz(ctx))
+		if o.ready {
 			t.Fatalf("API server %s became ready with its only KMS plugin stopped", minor)
-		default:
-			last = fmt.Sprintf("%d %s", code, strings.TrimSpace(string(body)))
-			lastKMS = kmsFailed(body)
-			sawKMS = sawKMS || lastKMS
 		}
 		time.Sleep(time.Second)
 	}
-	if !sawKMS || !lastKMS {
-		t.Fatalf("API server %s: /readyz never failed on its KMS check with the plugin stopped (last: %s)\n%s",
-			minor, last, h.Logs(context.Background()))
+	// The window's last answer may be an error: a final probe, bounded,
+	// must still answer and name the failed KMS check.
+	final := time.Now().Add(finalProbeWindow)
+	for {
+		p := h.probeReadyz(ctx)
+		o.observe(p)
+		if p.err == nil || !time.Now().Before(final) {
+			break
+		}
+		time.Sleep(time.Second)
 	}
+	if err := o.verdict(); err != nil {
+		t.Fatalf("API server %s with the plugin stopped: %v\n%s", minor, err, h.Logs(context.Background()))
+	}
+}
+
+// finalProbeWindow bounds the final /readyz probe of the outage check.
+const finalProbeWindow = 15 * time.Second
+
+// readyzProbe is one answer to GET /readyz?verbose, or the error instead.
+type readyzProbe struct {
+	code int
+	body []byte
+	err  error
+}
+
+// probeReadyz asks /readyz?verbose once, bounded to 5 seconds.
+func (h *Harness) probeReadyz(ctx context.Context) readyzProbe {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	code, body, err := h.get(ctx, "/readyz?verbose")
+	return readyzProbe{code: code, body: body, err: err}
+}
+
+// outageCheck folds the /readyz answers of an outage window. lastKMS is
+// true only while the latest probe answered and named a failed KMS check:
+// an error clears it, so failures to answer never extend an old one.
+type outageCheck struct {
+	ready, sawKMS, lastKMS bool
+	last                   string
+}
+
+func (o *outageCheck) observe(p readyzProbe) {
+	switch {
+	case p.err != nil:
+		o.lastKMS = false
+		o.last = p.err.Error()
+	case p.code == http.StatusOK:
+		o.ready = true
+		o.lastKMS = false
+		o.last = "200 ready"
+	default:
+		o.lastKMS = kmsFailed(p.body)
+		o.sawKMS = o.sawKMS || o.lastKMS
+		o.last = fmt.Sprintf("%d %s", p.code, strings.TrimSpace(string(p.body)))
+	}
+}
+
+// verdict is nil when the API server was never ready and the last probe
+// answered with a failed KMS check.
+func (o *outageCheck) verdict() error {
+	switch {
+	case o.ready:
+		return errors.New("became ready")
+	case !o.lastKMS:
+		return fmt.Errorf("the final /readyz probe did not name a failed KMS check (KMS failure seen in the window: %v; last: %s)", o.sawKMS, o.last)
+	}
+	return nil
 }
 
 // kmsFailed reports whether a verbose /readyz body names a failed KMS check.
@@ -517,6 +574,36 @@ func TestKMSFailed_OnlyAKMSCheck(t *testing.T) {
 	} {
 		if got := kmsFailed([]byte(c.body)); got != c.want {
 			t.Errorf("%s: kmsFailed = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// TestOutageCheck_FinalProbeMustNameKMS holds the outage check to its last
+// answer: a KMS failure followed only by errors, an answer naming another
+// check, or a ready answer anywhere fails it.
+func TestOutageCheck_FinalProbeMustNameKMS(t *testing.T) {
+	kms := readyzProbe{code: http.StatusInternalServerError, body: []byte("[-]kms-provider-0 failed: reason withheld\n")}
+	other := readyzProbe{code: http.StatusInternalServerError, body: []byte("[-]etcd failed: reason withheld\n")}
+	timeout := readyzProbe{err: context.DeadlineExceeded}
+	ready := readyzProbe{code: http.StatusOK, body: []byte("ok")}
+	for _, c := range []struct {
+		name   string
+		probes []readyzProbe
+		pass   bool
+	}{
+		{"kms failed throughout", []readyzProbe{kms, kms, kms}, true},
+		{"errors, then kms", []readyzProbe{timeout, kms, timeout, kms}, true},
+		{"kms, then only errors", []readyzProbe{kms, timeout, timeout}, false},
+		{"kms, then another check", []readyzProbe{kms, other}, false},
+		{"only errors", []readyzProbe{timeout, timeout}, false},
+		{"ready once", []readyzProbe{kms, ready, kms}, false},
+	} {
+		var o outageCheck
+		for _, p := range c.probes {
+			o.observe(p)
+		}
+		if err := o.verdict(); (err == nil) != c.pass {
+			t.Errorf("%s: verdict = %v, want pass %v", c.name, err, c.pass)
 		}
 	}
 }
