@@ -55,7 +55,7 @@ The supported minors are 1.36 and newer.
 
 ### A new cluster, or one this configuration already reads in full
 
-Make the plugin the only provider for Secrets in the API server's `--encryption-provider-config` only on a new cluster, or on one whose every stored Secret this exact configuration already reads: each record starts with `k8s:enc:kms:v2:xkms:` and was sealed under a key the plugin's `encrypt_key` or `decrypt_keys` names (check it with the scan in step 4 below). In every other cluster follow the staged migration: a provider removed from the list can no longer read the Secrets it stored, not even to rewrite them.
+Make the plugin the only provider for Secrets in the API server's `--encryption-provider-config` only on a new cluster, or on one whose every stored Secret this exact configuration already reads: each record starts with `k8s:enc:kms:v2:xkms:` and opens under the plugin configuration you will run (check it with the scan in step 4 below, given that configuration: it decrypts the sealed seed of every record in go-xkms, since a record under a key the configuration no longer names carries the same prefix). In every other cluster follow the staged migration: a provider removed from the list can no longer read the Secrets it stored, not even to rewrite them.
 
 ```yaml
 apiVersion: apiserver.config.k8s.io/v1
@@ -114,26 +114,27 @@ An API server reads a stored Secret only through a provider in its list, and it 
    kubectl get secrets --all-namespaces -o json | kubectl replace -f -
    ```
 
-4. Verify the records in etcd: every key under `/registry/secrets/` must start with `k8s:enc:kms:v2:xkms:`. A listing or a read that fails proves nothing, so the scan stops on any failed command and counts the records against the Secrets the API serves. Save it as `check-sealed.sh` and run it with `sh check-sealed.sh`, with `etcdctl` set up with the API server's etcd client certificate and `kubectl` as a cluster administrator:
+4. Verify the records in etcd: every key under `/registry/secrets/` must start with `k8s:enc:kms:v2:xkms:` and its sealed seed must open under the plugin configuration you will keep. The prefix alone proves neither: a record sealed under a key the configuration does not name carries the same prefix. `xkms-kubernetes-kms -check-stored` reads the listing, decrypts every record's seed in go-xkms under the configuration it is given, names each record that fails, and serves nothing. A listing or a read that fails proves nothing, so the scan stops on any failed command and counts the records against the Secrets the API serves. Save it as `check-sealed.sh` and run it as `sh check-sealed.sh <plugin config>`, with `etcdctl` set up with the API server's etcd client certificate, `kubectl` as a cluster administrator, and the plugin configuration the API servers will run (its `encrypt_key` and `decrypt_keys`). A second argument, a `key_id`, also requires every record to be sealed under it:
 
    ```sh
    #!/bin/sh
    set -u
+   config=${1:?usage: sh check-sealed.sh <plugin config> [key_id]}
+   want=${2:-}
    scan=$(mktemp -d) || exit 1
    trap 'rm -rf "$scan"' EXIT
-   fail() { echo "scan failed: $1: keep the fallback providers"; exit 1; }
-   etcdctl get /registry/secrets/ --prefix --keys-only > "$scan/keys" || fail "cannot list etcd"
+   fail() { echo "scan failed: $1: keep the fallback providers and keys"; exit 1; }
+   etcdctl get /registry/secrets/ --prefix -w json > "$scan/records" || fail "cannot list etcd"
    kubectl get secrets --all-namespaces -o name > "$scan/names" || fail "cannot list Secrets"
-   n=0; bad=0
-   for k in $(cat "$scan/keys"); do
-     etcdctl get "$k" --print-value-only > "$scan/value" || fail "cannot read $k"
-     n=$((n + 1))
-     head -c 20 "$scan/value" | grep -q '^k8s:enc:kms:v2:xkms:' || { echo "not sealed: $k"; bad=$((bad + 1)); }
-   done
-   want=$(wc -l < "$scan/names")
-   [ "$n" -eq "$want" ] || fail "$n records in etcd, $want Secrets in the API"
-   [ "$bad" -eq 0 ] || fail "$bad records not sealed"
-   echo "scan complete: all $n records sealed"
+   xkms-kubernetes-kms -config "$config" -check-stored "$scan/records" ${want:+-want-key-id "$want"} 2> "$scan/check"
+   rc=$?
+   cat "$scan/check"
+   [ "$rc" -eq 0 ] || fail "records this configuration cannot read, or not under $want"
+   n=$(sed -n 's/^check complete: \([0-9]*\) records.*/\1/p' "$scan/check")
+   [ -n "$n" ] || fail "no check result"
+   want_n=$(wc -l < "$scan/names")
+   [ "$n" -eq "$want_n" ] || fail "$n records in etcd, $want_n Secrets in the API"
+   echo "scan complete: all $n records sealed and readable"
    ```
 
    Rewrite any Secret it names, and run it again. A count that differs can be a Secret created or deleted during the scan: run it again.
