@@ -196,12 +196,15 @@ func TestAdminRPCPermissions_MatchesServiceDescriptorExactly(t *testing.T) {
 }
 
 // TestAdminRPCPermissions_DescriptorGatesEveryListener proves the standalone
-// ACME admin gRPC interceptor and MCP dispatcher authorize each AdminService
-// method with exactly the permission the unified xkmsd listener does: the
-// qrdb.v1.permission option of api/proto/admin.proto, which qrdb's chain
-// reads for the unified gRPC service and apimodule.AdminModule reports for
-// the unified MCP tools. A method gated differently on one listener than on
-// the other would let a grant reach it on one and not the other.
+// ACME admin gRPC interceptor and MCP dispatcher declare for each
+// AdminService method exactly the permission the unified xkmsd listener
+// declares: the qrdb.v1.permission option of api/proto/admin.proto, which
+// qrdb's chain reads for the unified gRPC service and
+// apimodule.AdminModule reports for the unified MCP tools. It proves
+// descriptor agreement only, not the same effective decision: for a
+// system-tenant caller, ListTenants is gated at dispatch by
+// callerPermission on the standalone listeners and by the descriptor on the
+// unified one (TestAdminRPCPermissions_OnlyListTenantsDepartsFromDescriptor).
 func TestAdminRPCPermissions_DescriptorGatesEveryListener(t *testing.T) {
 	declared := descriptorPermissions(adminv1.File_api_proto_admin_proto)
 	require.Len(t, declared, len(adminv1.AdminService_ServiceDesc.Methods))
@@ -219,6 +222,46 @@ func TestAdminRPCPermissions_DescriptorGatesEveryListener(t *testing.T) {
 		tool := mcptool.ToolName("admin." + strings.ToLower(md.MethodName[:1]) + md.MethodName[1:])
 		assert.Equal(t, adminRPCPermissions[full], unifiedMCP[tool], "%s is gated differently on the unified MCP surface", md.MethodName)
 	}
+}
+
+
+// TestAdminRPCPermissions_OnlyListTenantsDepartsFromDescriptor bounds the
+// descriptor agreement above to what it proves. callerPermission, which the
+// standalone gRPC interceptor and MCP dispatcher authorize with, asks every
+// caller for the declared permission except a system-tenant caller of
+// ListTenants, which it asks for tenants:list:cross alone. The unified
+// listener asks that caller for the declared tenants:list first and the
+// service then checks tenants:list:cross, so a role holding only
+// tenants:list:cross is admitted on the standalone listeners and refused on
+// the unified one: the listeners are not at parity for that method.
+func TestAdminRPCPermissions_OnlyListTenantsDepartsFromDescriptor(t *testing.T) {
+	listTenants := adminv1.AdminService_ListTenants_FullMethodName
+	system := listTenantsIdentity(qrdbsdk.SystemTenantID)
+	confined := listTenantsIdentity("tenant-a")
+	for full, declared := range adminRPCPermissions {
+		got, mapped := callerPermission(confined, full)
+		require.True(t, mapped, full)
+		assert.Equal(t, declared, got, "%s: a confined caller is gated by the descriptor", full)
+
+		got, mapped = callerPermission(system, full)
+		require.True(t, mapped, full)
+		if full == listTenants {
+			assert.Equal(t, qrdbsdk.PermissionTenantsListCross, got)
+			assert.NotEqual(t, declared, got, "ListTenants departs from its descriptor for a system-tenant caller")
+			continue
+		}
+		assert.Equal(t, declared, got, "%s: a system-tenant caller is gated by the descriptor", full)
+	}
+
+	t.Run("a cross-only role differs between the listeners", func(t *testing.T) {
+		gate, _ := grantsGate(qrdbsdk.PermissionTenantsListCross)
+		declared := adminRPCPermissions[listTenants]
+		standalone, _ := callerPermission(system, listTenants)
+		assert.NoError(t, gate.Authorize(system, qrdbsdk.PermissionResource(standalone), qrdbsdk.PermissionAction(standalone)),
+			"the standalone listeners admit the cross-only role")
+		assert.Error(t, gate.Authorize(system, qrdbsdk.PermissionResource(declared), qrdbsdk.PermissionAction(declared)),
+			"the unified listener's descriptor gate refuses the cross-only role")
+	})
 }
 
 // TestAdminRPCVocabulary_OptionsNameTheSDKConstant validates
