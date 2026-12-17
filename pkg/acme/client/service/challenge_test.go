@@ -612,8 +612,8 @@ func TestHTTP01TokenFile_ManagedRemoveRetries(t *testing.T) {
 }
 
 // TestHTTP01TokenFile_DirectoryReplacementRestored replaces the token file
-// with a directory: removal moves it aside, finds it is not the file created
-// and renames it back to the token's name.
+// with a directory: removal finds it is not the file created and leaves it at
+// the token's name without moving it.
 func TestHTTP01TokenFile_DirectoryReplacementRestored(t *testing.T) {
 	webroot := t.TempDir()
 	const token = "dir-token"
