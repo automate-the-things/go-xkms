@@ -53,6 +53,7 @@ func TestAPIAllRunsProtocolMatrix(t *testing.T) {
 	for _, name := range []string{
 		"TestAllCommandsAllProtocols",
 		"TestCLIPlatformMatrix",
+		"TestCLIAuthMatrix",
 		"TestCLISecretsMatrix",
 		"TestCLIClusterMatrix",
 		"TestCLIBootstrapMatrix",
