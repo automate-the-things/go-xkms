@@ -363,7 +363,6 @@ func TestOfflineRoot_EndorsementIntermediate(t *testing.T) {
 	require.NoError(t, endorsement.CheckSignatureFrom(f.root.cert))
 }
 
-
 // The path length of every issuer is checked against the configured
 // hierarchy: an issuer with a CA configured below it needs a path length
 // of at least 1, an absent constraint is unlimited (never read as 0), and a
