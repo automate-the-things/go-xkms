@@ -538,7 +538,6 @@ func WithPlatformRoots(roots truststore.PlatformRootLister) Option {
 	}
 }
 
-
 // WithEndorsementIntermediate sets the endorsement intermediate, the CA
 // that issues the EK certificates of platform (firmware) and virtual TPMs.
 // A quote whose tied EK certificate chains to it, without the virtual TPM
@@ -1226,7 +1225,6 @@ func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, ch
 	// reported basis names the endorsement the verification itself used.
 	return key, leaf, AppraisalCheck{Name: AppraisalCheckAKCertificate, Outcome: AppraisalPass}, anchors[truststore.Fingerprint(root)], nil
 }
-
 
 // rootClass reads the root class of the verified attestation key ak from
 // certificates only: ak itself and the EK certificate chain ekPEM, which
