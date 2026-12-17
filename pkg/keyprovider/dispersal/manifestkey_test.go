@@ -1,0 +1,285 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package dispersal
+
+import (
+	"context"
+	"crypto/elliptic"
+	"crypto/hpke"
+	"crypto/x509"
+	"reflect"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/pkg/types"
+)
+
+const suiteMLKEM768 = "ML-KEM-768/HKDF-SHA-256/AES-256-GCM"
+
+// listingBackend is a hardware backend whose key listing a test controls:
+// it reports keys exportable, fails, or omits them, whatever the caller's
+// attributes say.
+type listingBackend struct {
+	types.KeyAgreementProvider
+	exportable bool
+	fail       bool
+	omit       bool
+}
+
+func (b listingBackend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) {
+	if b.fail {
+		return nil, errBroken
+	}
+	listed, err := b.KeyAgreementProvider.ListKeys(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*types.KeyAttributes, 0, len(listed))
+	for _, l := range listed {
+		if b.omit {
+			continue
+		}
+		c := *l
+		c.Exportable = b.exportable
+		out = append(out, &c)
+	}
+	return out, nil
+}
+
+// TestCustodyFromBackend is finding 1 of #3067: the constructor takes the
+// backend's record of the key's exportability, not the caller's, and fails
+// closed when the backend gives none.
+func TestCustodyFromBackend(t *testing.T) {
+	soft, attrs, pub := softwareKey(t, elliptic.P256())
+	require.False(t, attrs.Exportable, "the caller's attributes say the key is sealed")
+
+	for _, tc := range []struct {
+		name string
+		ka   listingBackend
+		want error
+	}{
+		{"backend reports the key exportable", listingBackend{KeyAgreementProvider: hardwareBackend{soft}, exportable: true}, ErrManifestKeyExportable},
+		{"backend cannot list its keys", listingBackend{KeyAgreementProvider: hardwareBackend{soft}, fail: true}, ErrCustodyUnknown},
+		{"backend does not list the key", listingBackend{KeyAgreementProvider: hardwareBackend{soft}, omit: true}, ErrCustodyUnknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mk, err := NewBackendManifestKey(t.Context(), tc.ka, attrs, pub)
+			require.ErrorIs(t, err, tc.want)
+			require.Nil(t, mk)
+		})
+	}
+
+	mk, err := NewBackendManifestKey(t.Context(), listingBackend{KeyAgreementProvider: hardwareBackend{soft}}, attrs, pub)
+	require.NoError(t, err, "a key the backend lists as not exportable is accepted")
+	require.NotNil(t, mk)
+}
+
+// storeTypeWriter is a hardware backend that writes to the attributes each
+// call is given, as the TPM backend's DeriveKeyECDH writes StoreType.
+type storeTypeWriter struct{ types.KeyAgreementProvider }
+
+func (b storeTypeWriter) DeriveKeyECDH(ctx context.Context, attrs *types.KeyAttributes, peer []byte, params *types.KDFParams) ([]byte, error) {
+	attrs.StoreType = types.ParseStoreType(string(attrs.StoreType))
+	out, err := b.KeyAgreementProvider.DeriveKeyECDH(ctx, attrs, peer, params)
+	return out, err
+}
+
+// TestManifestKeyBoundToItsBackendKey is finding 2 of #3067: reusing the
+// caller's attributes for another key after construction does not redirect
+// unwraps or Shred, and concurrent unwraps do not share the attributes the
+// backend writes to.
+func TestManifestKeyBoundToItsBackendKey(t *testing.T) {
+	soft, attrs, pub := softwareKey(t, elliptic.P256())
+	other := &types.KeyAttributes{
+		CN:            "other-key",
+		StoreType:     attrs.StoreType,
+		KeyType:       types.KeyTypeSigning,
+		KeyAlgorithm:  x509.ECDSA,
+		ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
+	}
+	_, err := soft.GenerateKey(t.Context(), other)
+	require.NoError(t, err)
+
+	bk := &testBackend{KeyAgreementProvider: storeTypeWriter{hardwareBackend{soft}}}
+	mk, err := NewBackendManifestKey(t.Context(), bk, attrs, pub)
+	require.NoError(t, err)
+	p, err := New(t.Context(), Config{Suite: suiteP256, ManifestKey: mk})
+	require.NoError(t, err)
+	m := disperse(t, p, objectIDTest, []byte("bound object"))
+
+	// The caller reuses its attributes for the other key.
+	attrs.CN = other.CN
+	attrs.ECCAttributes.Curve = elliptic.P384()
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			_, err := reassemble(t.Context(), p, m)
+			require.NoError(t, err, "unwraps still use the manifest key")
+		})
+	}
+	wg.Wait()
+
+	require.NoError(t, p.Shred(t.Context()))
+	_, err = reassemble(t.Context(), p, m)
+	require.ErrorIs(t, err, ErrShredded)
+	_, err = soft.Signer(t.Context(), other)
+	require.NoError(t, err, "Shred did not delete the key the caller's attributes now name")
+	sealedAttrs := mk.callAttrs()
+	_, err = soft.Signer(t.Context(), sealedAttrs)
+	require.Error(t, err, "Shred deleted the manifest key")
+}
+
+// TestConcurrentHybridClaims is finding 3 of #3067: constructors racing for
+// one ML-KEM key, some of which fail to claim their classical half, never
+// give the key to two hybrid manifest keys.
+func TestConcurrentHybridClaims(t *testing.T) {
+	for range 20 {
+		pq := newPQKey(t)
+		taken, _, _ := backendKey(t, elliptic.P256())
+		_, err := New(t.Context(), Config{Suite: suiteP256, ManifestKey: taken})
+		require.NoError(t, err, "taken is a classical manifest key: a hybrid claim of it fails")
+
+		var (
+			wg   sync.WaitGroup
+			wins atomic.Int32
+		)
+		for i := range 16 {
+			classical := taken
+			if i%2 == 0 {
+				classical, _, _ = backendKey(t, elliptic.P256())
+			}
+			wg.Go(func() {
+				if _, err := NewHybridManifestKey(pq, classical); err == nil {
+					wins.Add(1)
+				}
+			})
+		}
+		wg.Wait()
+		require.Equal(t, int32(1), wins.Load(), "exactly one hybrid key holds the ML-KEM key")
+	}
+}
+
+// blockingDelete is a hardware backend whose DeleteKey blocks until
+// released.
+type blockingDelete struct {
+	types.KeyAgreementProvider
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (b blockingDelete) DeleteKey(ctx context.Context, attrs *types.KeyAttributes) error {
+	b.entered <- struct{}{}
+	<-b.release
+	return b.KeyAgreementProvider.DeleteKey(ctx, attrs)
+}
+
+// TestSecondShredHonoursContext is finding 6 of #3067: a Shred that waits
+// for another's blocked backend deletion returns at its own deadline.
+func TestSecondShredHonoursContext(t *testing.T) {
+	soft, attrs, pub := softwareKey(t, elliptic.P256())
+	bk := blockingDelete{KeyAgreementProvider: hardwareBackend{soft}, entered: make(chan struct{}), release: make(chan struct{})}
+	mk, err := NewBackendManifestKey(t.Context(), bk, attrs, pub)
+	require.NoError(t, err)
+	p, err := New(t.Context(), Config{Suite: suiteP256, ManifestKey: mk})
+	require.NoError(t, err)
+
+	first := make(chan error, 1)
+	go func() { first <- p.Shred(t.Context()) }()
+	<-bk.entered
+
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err = p.Shred(ctx)
+	require.ErrorIs(t, err, ErrShredInterrupted)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Less(t, time.Since(start), 5*time.Second, "the second Shred returned at its deadline")
+
+	close(bk.release)
+	require.NoError(t, <-first, "the first Shred destroys the key")
+	require.NoError(t, p.Shred(t.Context()), "a later Shred sees the key destroyed")
+}
+
+// TestNoExportedDecapsulation is finding 7 of #3067: no manifest key type
+// hands callers a decapsulation handle outside a Provider's lifecycle.
+func TestNoExportedDecapsulation(t *testing.T) {
+	for _, k := range []any{&BackendManifestKey{}, &HybridManifestKey{}, &PostQuantumManifestKey{}} {
+		typ := reflect.TypeOf(k)
+		for i := range typ.NumMethod() {
+			m := typ.Method(i)
+			require.NotEqual(t, "PrivateKey", m.Name, "%v exports PrivateKey", typ)
+			require.False(t, m.Type.NumOut() > 0 && m.Type.Out(0).Implements(reflect.TypeFor[hpke.PrivateKey]()),
+				"%v.%s hands out an HPKE private key", typ, m.Name)
+		}
+	}
+}
+
+// TestPostQuantumManifestKey is finding 5 of #3067: a pure ML-KEM suite of
+// the configured set wraps under a lone hardware ML-KEM key, opens through
+// it, and is unreadable after Shred destroys it.
+func TestPostQuantumManifestKey(t *testing.T) {
+	pq := newPQKey(t)
+	mk, err := NewPostQuantumManifestKey(pq)
+	require.NoError(t, err)
+	p, err := New(t.Context(), Config{Suite: suiteMLKEM768, ManifestKey: mk})
+	require.NoError(t, err)
+	require.Equal(t, suiteMLKEM768, p.Suite().String())
+
+	data := []byte("post-quantum dispersed object")
+	m := disperse(t, p, objectIDTest, data)
+	got, err := reassemble(t.Context(), p, m)
+	require.NoError(t, err)
+	require.Equal(t, data, got)
+
+	_, err = New(t.Context(), Config{Suite: "ML-KEM-1024/HKDF-SHA-256/AES-256-GCM", ManifestKey: mk})
+	require.ErrorIs(t, err, ErrSuiteMismatch, "an ML-KEM-768 key under an ML-KEM-1024 suite")
+	_, err = New(t.Context(), Config{Suite: suiteMLKEM768, RequireHybrid: true, ManifestKey: mk})
+	require.ErrorIs(t, err, ErrHybridRequired)
+
+	_, err = NewPostQuantumManifestKey(pq)
+	require.ErrorIs(t, err, ErrManifestKeyShared, "one ML-KEM key backs one manifest key")
+	classical, _, _ := backendKey(t, elliptic.P256())
+	_, err = NewHybridManifestKey(pq, classical)
+	require.ErrorIs(t, err, ErrManifestKeyShared, "nor is it a hybrid half")
+
+	require.NoError(t, p.Shred(t.Context()))
+	require.Equal(t, 1, pq.destroyed)
+	_, err = reassemble(t.Context(), p, m)
+	require.ErrorIs(t, err, ErrShredded)
+	_, err = hpke.Open(mustMLKEMPriv(t, pq), hpke.HKDFSHA256(), hpke.AES256GCM(), p.info(purposeObjectKey, objectIDTest, 0), m.wrappedKey)
+	require.Error(t, err, "the destroyed key opens nothing")
+
+	soft := newPQKey(t)
+	soft.software = true
+	_, err = NewPostQuantumManifestKey(soft)
+	require.ErrorIs(t, err, ErrNotHardwareBacked)
+
+	half := newPQKey(t)
+	_, err = NewHybridManifestKey(half, classical)
+	require.NoError(t, err)
+	_, err = NewPostQuantumManifestKey(half)
+	require.ErrorIs(t, err, ErrManifestKeyShared, "a hybrid half is not a lone manifest key")
+}
+
+func mustMLKEMPriv(t *testing.T, pq *pqKey) hpke.PrivateKey {
+	t.Helper()
+	priv, err := hpke.NewMLKEMPrivateKey(pq)
+	require.NoError(t, err)
+	return priv
+}
