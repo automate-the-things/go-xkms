@@ -17,8 +17,10 @@ import (
 	"bytes"
 	"context"
 	"crypto"
+	"crypto/rand"
 	"crypto/subtle"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -290,6 +292,21 @@ type AppraisalCheck struct {
 
 // AttestationResult is the Verifier's attestation result for one appraisal.
 type AttestationResult struct {
+	// ID identifies the result: every appraisal has its own, and the
+	// Appraiser keeps the result under it when it has a results store
+	// (Results.Get). An audit record or a key release names it.
+	ID string `json:"id,omitempty"`
+
+	// FormatVersion is the version of this result's stored form,
+	// ResultFormatVersion when it was written, so a kept result is read by
+	// later code.
+	FormatVersion int `json:"format_version,omitempty"`
+
+	// PlatformClass is the platform class of the evidence appraised, as
+	// the Verifier judged it (PlatformClassTPM for a TPM quote); a caller
+	// never states its own class.
+	PlatformClass string `json:"platform_class,omitempty"`
+
 	// Verified is true only when every check that ran passed and none was
 	// absent.
 	Verified bool `json:"verified"`
@@ -335,6 +352,98 @@ type AttestationResult struct {
 	// issued for this appraisal (one compact JWS per layer), when the
 	// Appraiser has a ResultIssuer.
 	Results []string `json:"results,omitempty"`
+
+	// LaunchEntries are the launches of the measurement log a verified
+	// quote proves: set only when the launch log replays to every quoted
+	// launch register (the launch-log check passed), and only for entries
+	// of those registers in the quoted bank. A log that does not replay
+	// yields none.
+	LaunchEntries []LaunchEntry `json:"launch_entries,omitempty"`
+
+	// PolicyExceptions are the launches among LaunchEntries the launch
+	// policy admitted only by an exception (an allow-unsigned grant). Like
+	// LaunchEntries they come only from a log that replays.
+	PolicyExceptions []PolicyException `json:"policy_exceptions,omitempty"`
+}
+
+// ResultFormatVersion is the AttestationResult format this code writes.
+const ResultFormatVersion = 1
+
+// PlatformClassTPM is the platform class of a TPM quote appraisal.
+const PlatformClassTPM = "tpm"
+
+// PolicyExceptionAllowUnsigned is the policy exception of a launch an
+// allow-unsigned grant admitted.
+const PolicyExceptionAllowUnsigned = "allow-unsigned"
+
+// LaunchEntry is one measured launch a replayed measurement log records.
+type LaunchEntry struct {
+	// Sequence is the entry's position in the measurement log.
+	Sequence uint64 `json:"sequence"`
+	// Image is the reference the launch asked for.
+	Image string `json:"image"`
+	// ImageDigest is the content digest that was launched.
+	ImageDigest string `json:"image_digest"`
+	// ConfigDigest is the digest of the launch configuration.
+	ConfigDigest string `json:"config_digest"`
+	// PolicyDigest is the digest of the launch policy the launch ran under.
+	PolicyDigest string `json:"policy_digest"`
+	// TrustLabel is the operator-assigned workload identity.
+	TrustLabel string `json:"trust_label,omitempty"`
+	// AllowUnsigned names the allow-unsigned grant that admitted an
+	// unsigned image; empty for a signed launch.
+	AllowUnsigned string `json:"allow_unsigned,omitempty"`
+	// PCR and Bank name the register the launch was extended into.
+	PCR  int    `json:"pcr"`
+	Bank string `json:"bank"`
+}
+
+// PolicyException is a launch the launch policy admitted only by an
+// exception.
+type PolicyException struct {
+	// Sequence is the launch entry's position in the measurement log.
+	Sequence uint64 `json:"sequence"`
+	// Kind is the exception: PolicyExceptionAllowUnsigned.
+	Kind string `json:"kind"`
+	// Grant names the grant that made the exception.
+	Grant string `json:"grant"`
+	// ImageDigest is the content digest that was launched.
+	ImageDigest string `json:"image_digest"`
+}
+
+// provenLaunches returns the launch entries and policy exceptions of ev's
+// launch log on its launch registers in the quoted bank. Call it only once
+// the log replayed to every one of those registers.
+func provenLaunches(ev *HostEvidence) ([]LaunchEntry, []PolicyException) {
+	var entries []LaunchEntry
+	var exceptions []PolicyException
+	for i := range ev.LaunchLog {
+		e := &ev.LaunchLog[i]
+		if e.Kind != MeasurementLogLaunch || e.Bank != ev.PCRBank ||
+			!slices.ContainsFunc(ev.LaunchPCRs, func(index uint32) bool { return int(index) == e.PCR }) {
+			continue
+		}
+		entries = append(entries, LaunchEntry{
+			Sequence: e.Sequence, Image: e.Image, ImageDigest: e.ImageDigest, ConfigDigest: e.ConfigDigest,
+			PolicyDigest: e.PolicyDigest, TrustLabel: e.TrustLabel, AllowUnsigned: e.AllowUnsigned,
+			PCR: e.PCR, Bank: e.Bank,
+		})
+		if e.AllowUnsigned != "" {
+			exceptions = append(exceptions, PolicyException{
+				Sequence: e.Sequence, Kind: PolicyExceptionAllowUnsigned, Grant: e.AllowUnsigned, ImageDigest: e.ImageDigest,
+			})
+		}
+	}
+	return entries, exceptions
+}
+
+// newResultID returns a fresh result identifier: 128 random bits in hex.
+func newResultID() (string, error) {
+	var id [16]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return "", fmt.Errorf("attestation result: identifier: %w", err)
+	}
+	return hex.EncodeToString(id[:]), nil
 }
 
 // ResultIssuer signs the per-layer attestation results of an appraisal
@@ -786,14 +895,38 @@ func (a *Appraiser) DeleteReferenceValues(ctx context.Context, tenant string, re
 // Verified=false.
 func (a *Appraiser) AppraiseQuote(ctx context.Context, tenant string, req *AppraiseQuoteRequest) (*AttestationResult, error) {
 	result, _, _, err := a.appraiseQuote(ctx, tenant, req, req.launchEvidence())
-	if err != nil || a.issuer == nil {
-		return result, err
+	if err != nil {
+		return nil, err
 	}
-	// A result the Verifier cannot sign is not handed out unsigned.
-	if result.Results, err = a.issuer.IssueResults(tenant, result); err != nil {
-		return nil, fmt.Errorf("attestation result: %w", err)
+	if a.issuer != nil {
+		// A result the Verifier cannot sign is not handed out unsigned.
+		if result.Results, err = a.issuer.IssueResults(tenant, result); err != nil {
+			return nil, fmt.Errorf("attestation result: %w", err)
+		}
+	}
+	if err := a.keep(ctx, tenant, result); err != nil {
+		return nil, err
 	}
 	return result, nil
+}
+
+// keep stores result under its identifier when the Appraiser has a results
+// store. A result that cannot be kept is not handed out: a decision could
+// not name it.
+func (a *Appraiser) keep(ctx context.Context, tenant string, result *AttestationResult) error {
+	if a.results == nil {
+		return nil
+	}
+	if err := a.results.Keep(ctx, tenant, result); err != nil {
+		return fmt.Errorf("attestation result: keep: %w", err)
+	}
+	return nil
+}
+
+// Results returns the store the Appraiser records and keeps results in;
+// nil when it has none.
+func (a *Appraiser) Results() *Results {
+	return a.results
 }
 
 // appraiseQuote is AppraiseQuote, also returning the PCRs the baseline found
@@ -809,7 +942,14 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 		launchPCRs = host.LaunchPCRs
 	}
 	now := a.now()
-	result := &AttestationResult{AppraisedAt: now.UTC(), ReferenceValues: req.ReferenceValues}
+	id, err := newResultID()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	result := &AttestationResult{
+		ID: id, FormatVersion: ResultFormatVersion, PlatformClass: PlatformClassTPM,
+		AppraisedAt: now.UTC(), ReferenceValues: req.ReferenceValues,
+	}
 
 	akKey, akCheck, anchor, err := a.appraiseAKCertificate(ctx, tenant, req.AKCertificatePEM, now, result)
 	if err != nil {
@@ -872,6 +1012,9 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 			launchDivergences = failure.PCRs
 		} else {
 			launchCheck.Reason = launchLogScope(host, quote.Selected)
+			// Only a log that replays to the registers a verified quote
+			// vouches for proves its launches.
+			result.LaunchEntries, result.PolicyExceptions = provenLaunches(host)
 		}
 		result.Checks = append(result.Checks, launchCheck)
 	}
