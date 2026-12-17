@@ -627,7 +627,7 @@ func TestSealHandler_InvalidBackendName(t *testing.T) {
 	setupTestService(t, "test-backend")
 	ctx := newTestHandlerContext()
 	body, _ := json.Marshal(SealRequest{Backend: "../../evil", Data: []byte("data")})
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/seal", strings.NewReader(string(body)))
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/seal", strings.NewReader(string(body))).WithContext(systemCallerCtx())
 	w := httptest.NewRecorder()
 	ctx.SealHandler(w, req)
 	assert.Equal(t, http.StatusBadRequest, w.Code)

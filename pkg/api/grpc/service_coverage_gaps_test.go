@@ -972,7 +972,7 @@ func TestSeal_WithKeyID_KeyNotFoundError(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.Seal(context.Background(), &pb.SealRequest{
+	_, err := svc.Seal(systemCallerCtx(), &pb.SealRequest{
 		Backend: "software",
 		Data:    []byte("data"),
 		KeyId:   "nonexistent-seal-key",
@@ -1122,7 +1122,7 @@ func TestSeal_WithRSAKey_SuccessPath(t *testing.T) {
 	require.NoError(t, err)
 
 	plaintext := []byte("sensitive data to seal")
-	sealResp, err := svc.Seal(context.Background(), &pb.SealRequest{
+	sealResp, err := svc.Seal(systemCallerCtx(), &pb.SealRequest{
 		Backend: "software",
 		Data:    plaintext,
 		KeyId:   "seal-rsa-key",
@@ -1144,7 +1144,7 @@ func TestUnseal_InvalidCiphertext(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = svc.Unseal(context.Background(), &pb.UnsealRequest{
+	_, err = svc.Unseal(systemCallerCtx(), &pb.UnsealRequest{
 		Backend:    "software",
 		Ciphertext: []byte("invalid-ciphertext-data"),
 		KeyId:      "unseal-key",
@@ -2630,7 +2630,7 @@ func TestSeal_BackendNotFound(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.Seal(context.Background(), &pb.SealRequest{
+	_, err := svc.Seal(systemCallerCtx(), &pb.SealRequest{
 		Backend: "nonexistent",
 		Data:    []byte("data"),
 	})
@@ -2641,7 +2641,7 @@ func TestUnseal_BackendNotFound(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.Unseal(context.Background(), &pb.UnsealRequest{
+	_, err := svc.Unseal(systemCallerCtx(), &pb.UnsealRequest{
 		Backend:    "nonexistent",
 		Ciphertext: []byte("data"),
 	})
@@ -3036,7 +3036,7 @@ func TestSeal_NoBackendsAvailable(t *testing.T) {
 	xkms.Reset()
 	svc := NewService(nil, nil, nil)
 
-	_, err := svc.Seal(context.Background(), &pb.SealRequest{
+	_, err := svc.Seal(systemCallerCtx(), &pb.SealRequest{
 		Backend: "software",
 		Data:    []byte("data"),
 	})
@@ -3047,7 +3047,7 @@ func TestUnseal_NoBackendsAvailable(t *testing.T) {
 	xkms.Reset()
 	svc := NewService(nil, nil, nil)
 
-	_, err := svc.Unseal(context.Background(), &pb.UnsealRequest{
+	_, err := svc.Unseal(systemCallerCtx(), &pb.UnsealRequest{
 		Backend:    "software",
 		Ciphertext: []byte("data"),
 	})

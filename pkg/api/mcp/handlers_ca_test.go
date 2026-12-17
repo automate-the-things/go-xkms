@@ -30,7 +30,7 @@ func TestHandleGetCABundle(t *testing.T) {
 	server := createTestServer(t)
 	defer cleanupXKMS()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	t.Run("fails with invalid JSON params", func(t *testing.T) {
 		req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.ca.bundle", Params: json.RawMessage(`{bad`), ID: 1}
@@ -51,7 +51,7 @@ func TestHandleGetCACertificate(t *testing.T) {
 	server := createTestServer(t)
 	defer cleanupXKMS()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	t.Run("fails with invalid JSON params", func(t *testing.T) {
 		req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.ca.certificate", Params: json.RawMessage(`{bad`), ID: 1}
@@ -72,7 +72,7 @@ func TestHandleSignCSR(t *testing.T) {
 	server := createTestServer(t)
 	defer cleanupXKMS()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	t.Run("fails with invalid JSON params", func(t *testing.T) {
 		req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.ca.sign-csr", Params: json.RawMessage(`{bad`), ID: 1}
@@ -105,7 +105,7 @@ func TestHandleIssueCertificate(t *testing.T) {
 	server := createTestServer(t)
 	defer cleanupXKMS()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	t.Run("fails with invalid JSON params", func(t *testing.T) {
 		req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.ca.issue", Params: json.RawMessage(`{bad`), ID: 1}
@@ -126,7 +126,7 @@ func TestHandleRevokeCertificate(t *testing.T) {
 	server := createTestServer(t)
 	defer cleanupXKMS()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	t.Run("fails with invalid JSON params", func(t *testing.T) {
 		req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.ca.revoke", Params: json.RawMessage(`{bad`), ID: 1}
@@ -147,7 +147,7 @@ func TestHandleGenerateCRL(t *testing.T) {
 	server := createTestServer(t)
 	defer cleanupXKMS()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	t.Run("fails with invalid JSON params", func(t *testing.T) {
 		req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.ca.crl", Params: json.RawMessage(`{bad`), ID: 1}
@@ -168,7 +168,7 @@ func TestHandleIsRevoked(t *testing.T) {
 	server := createTestServer(t)
 	defer cleanupXKMS()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	t.Run("fails with invalid JSON params", func(t *testing.T) {
 		req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.ca.is-revoked", Params: json.RawMessage(`{bad`), ID: 1}
@@ -189,7 +189,7 @@ func TestHandleIssueEKCertificate(t *testing.T) {
 	server := createTestServer(t)
 	defer cleanupXKMS()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	t.Run("fails with invalid JSON params", func(t *testing.T) {
 		req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.ca.tcg.issue-ek", Params: json.RawMessage(`{bad`), ID: 1}
@@ -214,7 +214,7 @@ func TestHandleIssueAKCertificate(t *testing.T) {
 	server := createTestServer(t)
 	defer cleanupXKMS()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	t.Run("invalid JSON params answer method not found", func(t *testing.T) {
 		req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.ca.tcg.issue-ak", Params: json.RawMessage(`{bad`), ID: 1}
@@ -239,7 +239,7 @@ func TestHandleSignTCGCSR(t *testing.T) {
 	server := createTestServer(t)
 	defer cleanupXKMS()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	t.Run("fails with invalid JSON params", func(t *testing.T) {
 		req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.ca.tcg.sign-csr", Params: json.RawMessage(`{bad`), ID: 1}
@@ -260,7 +260,7 @@ func TestHandleEnrollDevice(t *testing.T) {
 	server := createTestServer(t)
 	defer cleanupXKMS()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	t.Run("fails with invalid JSON params", func(t *testing.T) {
 		req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.ca.tcg.enroll", Params: json.RawMessage(`{bad`), ID: 1}
@@ -281,7 +281,7 @@ func TestHandleCompleteDeviceEnrollment(t *testing.T) {
 	server := createTestServer(t)
 	defer cleanupXKMS()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	t.Run("fails with invalid JSON params", func(t *testing.T) {
 		req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.ca.tcg.enroll-complete", Params: json.RawMessage(`{bad`), ID: 1}
@@ -332,7 +332,7 @@ func TestHandleUnseal_AdditionalPaths(t *testing.T) {
 	server := createTestServer(t)
 	defer cleanupXKMS()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	t.Run("fails with empty ciphertext", func(t *testing.T) {
 		params := UnsealParams{

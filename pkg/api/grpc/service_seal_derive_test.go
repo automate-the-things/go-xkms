@@ -31,7 +31,7 @@ func TestSeal_KeyNotFoundInBackend(t *testing.T) {
 	defer xkms.Reset()
 
 	// Seal with key_id pointing to a nonexistent key in a valid backend
-	_, err := svc.Seal(context.Background(), &pb.SealRequest{
+	_, err := svc.Seal(systemCallerCtx(), &pb.SealRequest{
 		Backend: "software",
 		Data:    []byte("secret data"),
 		KeyId:   "nonexistent-key",
@@ -47,7 +47,7 @@ func TestUnseal_KeyNotFoundInBackend(t *testing.T) {
 	defer xkms.Reset()
 
 	// Unseal with key_id pointing to a nonexistent key
-	_, err := svc.Unseal(context.Background(), &pb.UnsealRequest{
+	_, err := svc.Unseal(systemCallerCtx(), &pb.UnsealRequest{
 		Backend:    "software",
 		Ciphertext: []byte("encrypted"),
 		KeyId:      "nonexistent-key",
