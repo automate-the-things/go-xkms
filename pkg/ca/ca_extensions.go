@@ -697,7 +697,11 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 		stored, getErr := ca.certStore.GetCertificate(cert.Subject.CommonName)
 		switch {
 		case getErr == nil && stored != nil:
-			if stored.SerialNumber != nil && stored.SerialNumber.Cmp(cert.SerialNumber) == 0 {
+			// Serials are unique only within an issuer: an imported
+			// certificate from another issuer can share the revoked one's
+			// name and serial. Only the revoked certificate itself, byte
+			// for byte, is deleted.
+			if stored.Equal(cert) {
 				deleteCert = true
 			} else {
 				replaced = true
