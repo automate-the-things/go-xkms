@@ -15,7 +15,6 @@ package pbconv
 
 import (
 	"context"
-	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -90,36 +89,52 @@ func TestAttestationAppraisalConversions_RoundTrip(t *testing.T) {
 	assert.Equal(t, result, AttestationResultFromProto(AttestationResultToProto(result)))
 }
 
-// verifyingServer answers every appraisal verified and counts the calls.
+// verifyingServer answers every appraisal verified and keeps the requests
+// it received, converted back as the server reads them.
 type verifyingServer struct {
 	pb.UnimplementedKeystoreServiceServer
-	calls atomic.Int32
+	calls    atomic.Int32
+	received chan *transport.AppraiseAttestationQuoteRequest
 }
 
-func (s *verifyingServer) AppraiseAttestationQuote(context.Context, *pb.AppraiseAttestationQuoteRequest) (*pb.AttestationResult, error) {
+func (s *verifyingServer) AppraiseAttestationQuote(_ context.Context, r *pb.AppraiseAttestationQuoteRequest) (*pb.AttestationResult, error) {
 	s.calls.Add(1)
+	s.received <- AppraiseAttestationQuoteRequestFromProto(r)
 	return &pb.AttestationResult{Verified: true}, nil
 }
 
-// The gRPC request carries no launch log, so the client refuses a request
-// holding one, empty or not, before the server can judge the quote alone.
-func TestAttestationAppraisalClient_RefusesLaunchLog(t *testing.T) {
+// The gRPC request carries the PCR bank and the launch log: the server
+// reads the log the caller sent, and an absent log and an empty one stay
+// distinct across the wire.
+func TestAttestationAppraisalClient_CarriesLaunchLog(t *testing.T) {
 	ctx := context.Background()
-	server := &verifyingServer{}
+	server := &verifyingServer{received: make(chan *transport.AppraiseAttestationQuoteRequest, 1)}
 	client := AttestationAppraisalClient{Client: serveOIDC(t, server).Client}
 
-	for _, log := range [][]appraisal.MeasurementLogEntry{{}, {{PCR: 16, Bank: "sha256"}}} {
-		_, err := client.AppraiseAttestationQuote(ctx, &transport.AppraiseAttestationQuoteRequest{LaunchLog: log})
-		// The refusal is the standard unsupported-operation error, so a
-		// caller matches it without importing pbconv.
-		require.ErrorIs(t, err, errors.ErrUnsupported)
+	recorded := time.Date(2026, 12, 17, 3, 0, 0, 0, time.UTC)
+	logs := map[string][]appraisal.MeasurementLogEntry{
+		"absent": nil,
+		"empty":  {},
+		"entries": {
+			{Sequence: 0, Kind: appraisal.MeasurementLogAnchor, Base: make([]byte, 32), PCR: 16, Bank: "sha256", RecordedAt: recorded, Chain: "aa"},
+			{Sequence: 1, Kind: appraisal.MeasurementLogLaunch, Image: "registry/app", ImageDigest: "sha256:aa",
+				ConfigDigest: "sha256:bb", PolicyDigest: "sha256:cc", TrustLabel: "signed", AllowUnsigned: "grant-dev",
+				PCR: 16, Bank: "sha256", Measurement: []byte("measured"), RecordedAt: recorded, Chain: "bb"},
+		},
 	}
-	assert.Zero(t, server.calls.Load(), "a refused request must not reach the server")
-
-	result, err := client.AppraiseAttestationQuote(ctx, &transport.AppraiseAttestationQuoteRequest{})
-	require.NoError(t, err)
-	assert.True(t, result.Verified)
-	assert.Equal(t, int32(1), server.calls.Load())
+	for name, log := range logs {
+		t.Run(name, func(t *testing.T) {
+			sent := &transport.AppraiseAttestationQuoteRequest{ReferenceValues: "golden", PCRBank: "sha256", LaunchLog: log}
+			result, err := client.AppraiseAttestationQuote(ctx, sent)
+			require.NoError(t, err)
+			assert.True(t, result.Verified)
+			got := <-server.received
+			assert.Equal(t, "sha256", got.PCRBank)
+			assert.Equal(t, log == nil, got.LaunchLog == nil, "absent and empty logs must stay distinct")
+			assert.Equal(t, sent.LaunchLog, got.LaunchLog)
+		})
+	}
+	assert.Equal(t, int32(len(logs)), server.calls.Load())
 }
 
 // TestAttestationAppraisalConversions_NilMessages proves an absent message
