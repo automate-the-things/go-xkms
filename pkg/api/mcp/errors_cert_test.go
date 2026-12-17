@@ -43,6 +43,8 @@ func TestMapCAError_DomainSentinels(t *testing.T) {
 		{"tenant binding refusal", &xkms.TenantBindingError{Op: "sign csr", CallerTenantID: "a", TargetTenantID: "b"}, sdkssh.JSONRPCCodeNotFound},
 		{"spiffe kind refusal", &xkms.ErrValidation{Sentinel: xkms.ErrSPIFFEKindWithoutTenant}, ErrCodeInvalidParams},
 		{"svc kind without permission", &xkms.SPIFFEKindPermissionError{Kind: "svc", Permission: "certs:issue_service", Err: errors.New("denied")}, ErrCodeForbidden},
+		{"ak profile refused on sign csr", &xkms.ErrCAOperation{Operation: "sign csr", Err: ca.ErrAKProfileRefused}, ErrCodeForbidden},
+		{"ak profile refused on issue", &xkms.ErrCAOperation{Operation: "issue certificate", Err: ca.ErrAKProfileRefused}, ErrCodeForbidden},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
