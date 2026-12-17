@@ -190,8 +190,7 @@ func TestNewModule_UserRoleStoresPasswords(t *testing.T) {
 	_, err := NewModule(func() *xkms.XKMSService { return nil })
 	require.NoError(t, err)
 
-	for _, action := range []string{auth.ActionWrite, auth.ActionDelete} {
-		perm := qrdbsdk.Permission(auth.ResourcePasswords + ":" + action)
+	for _, perm := range []qrdbsdk.Permission{qrdbsdk.PermissionPasswordsWrite, qrdbsdk.PermissionPasswordsDelete} {
 		assert.True(t, qrdbsdk.HasPermissionRoleGrant(qrdbsdk.PermissionRoleUser, perm), "user must hold %s", perm)
 	}
 	assert.False(t, qrdbsdk.HasPermissionRoleGrant(qrdbsdk.PermissionRoleUser,
