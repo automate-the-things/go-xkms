@@ -80,9 +80,44 @@ func TestECDSASignatureToP1363_MalformedDERRefused(t *testing.T) {
 func TestECDSASignatureToP1363_RawPassesThrough(t *testing.T) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	raw := make([]byte, 64)
-	raw[0] = 0xff // not a DER SEQUENCE tag
+	digest := sha256.Sum256([]byte("raw"))
+	var raw []byte
+	for raw == nil || raw[0] == 0x30 { // a leading SEQUENCE tag could parse as DER
+		r, s, err := ecdsa.Sign(rand.Reader, key, digest[:])
+		require.NoError(t, err)
+		raw = make([]byte, 64)
+		r.FillBytes(raw[:32])
+		s.FillBytes(raw[32:])
+	}
 	out, err := ECDSASignatureToP1363(raw, key.Public())
 	require.NoError(t, err)
 	require.Equal(t, raw, out)
+	require.True(t, ecdsa.Verify(&key.PublicKey, digest[:],
+		new(big.Int).SetBytes(out[:32]), new(big.Int).SetBytes(out[32:])))
+}
+
+// TestECDSASignatureToP1363_RawScalarOutOfRange pins that a raw r||s reply is
+// held to the range a DER one is: a zero half, or one at or above the curve
+// order, is refused rather than published as a signature no verifier accepts
+// (#3375).
+func TestECDSASignatureToP1363_RawScalarOutOfRange(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	n := elliptic.P256().Params().N
+	one := big.NewInt(1)
+	for name, halves := range map[string][2]*big.Int{
+		"zero s":    {one, big.NewInt(0)},
+		"zero r":    {big.NewInt(0), one},
+		"r is N":    {n, one},
+		"s above N": {one, new(big.Int).Add(n, one)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			raw := make([]byte, 64)
+			raw[0] = 0xff // not a DER SEQUENCE tag
+			halves[0].FillBytes(raw[:32])
+			halves[1].FillBytes(raw[32:])
+			_, err := ECDSASignatureToP1363(raw, key.Public())
+			require.ErrorIs(t, err, ErrMalformedECDSASignature)
+		})
+	}
 }

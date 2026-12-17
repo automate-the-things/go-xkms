@@ -205,14 +205,17 @@ func ECDSASignatureToP1363(sig []byte, pub crypto.PublicKey) ([]byte, error) {
 		err = fmt.Errorf("%w: %d bytes after the DER sequence", ErrMalformedECDSASignature, len(rest))
 	}
 	if err != nil {
-		if len(sig) == 2*byteLen {
-			// Already raw r||s (some cloud KMS signers).
-			return sig, nil
+		if len(sig) != 2*byteLen {
+			return nil, &errs.Wrapped{Msg: "jwt: ECDSA signature is neither DER nor raw r||s", Err: err}
 		}
-		return nil, &errs.Wrapped{Msg: "jwt: ECDSA signature is neither DER nor raw r||s", Err: err}
+		// Already raw r||s (some cloud KMS signers): its halves are the
+		// scalars, held to the same range as a DER reply's.
+		parsed.R = new(big.Int).SetBytes(sig[:byteLen])
+		parsed.S = new(big.Int).SetBytes(sig[byteLen:])
 	}
-	// A backend's DER reply is not trusted: FillBytes panics on a scalar
-	// wider than the curve, so r and s must lie in [1, N-1] first.
+	// A backend's reply is not trusted: FillBytes panics on a scalar wider
+	// than the curve, and a scalar outside [1, N-1] makes a signature every
+	// verifier rejects, so r and s must lie in that range first.
 	n := ecPub.Curve.Params().N
 	for _, v := range []*big.Int{parsed.R, parsed.S} {
 		if v == nil || v.Sign() <= 0 || v.Cmp(n) >= 0 {
