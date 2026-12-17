@@ -36,6 +36,7 @@ func TestIsReservedObject(t *testing.T) {
 		{authorityCN(1), true},
 		{secretsCNPrefix + "acme", true},
 		{stateKeyCNPrefix + "acme", true},
+		{instanceStateKeyCNPrefix + "vm1", true},
 		{"signer", false},
 		{"tpm-storage", false},
 		{"", false},
