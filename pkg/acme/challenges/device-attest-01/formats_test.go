@@ -15,6 +15,7 @@ package deviceattest01
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"testing"
 
@@ -120,4 +121,38 @@ func TestVerifyAttestation_FormatWithNoResultIsRefused(t *testing.T) {
 	require.Error(t, verifyErr)
 	assert.ErrorIs(t, verifyErr, ErrInvalidAttestationFormat)
 	assert.Contains(t, verifyErr.Error(), name)
+}
+
+
+// A TrustAnchorVerifier built with the server's format registry dispatches
+// through it, and reads it at each attestation: a format the registry lacks
+// is refused by name, and one registered after construction is taken.
+func TestTrustAnchorVerifier_FormatsFromTheRegistry(t *testing.T) {
+	onlyDICE, err := format.NewRegistry(Formats()[1])
+	require.NoError(t, err)
+	require.Equal(t, format.Name(FormatDICE), Formats()[1].Name)
+	verifier, err := NewTrustAnchorVerifier(TrustAnchors{
+		TPMRoots: []*x509.Certificate{newAIKIssuer(t, "root").cert},
+		Formats:  onlyDICE,
+	})
+	require.NoError(t, err)
+	require.Same(t, onlyDICE, verifier.Formats())
+
+	obj := &AttestationObject{Format: string(FormatTPM), AttStatement: AttestationStatement{X5c: []interface{}{[]byte("leaf")}}}
+	_, err = VerifyAttestation(context.Background(), verifier, attestationPayload(t, obj), "keyauth")
+	assert.ErrorIs(t, err, format.ErrUnknownFormat)
+	assert.Contains(t, err.Error(), `"tpm"`)
+
+	const name = "test-format"
+	require.NoError(t, onlyDICE.Register(format.Entry{
+		Name:  name,
+		Class: "test",
+		Verifier: format.VerifierFunc(func(context.Context, format.Evidence) (*format.Result, error) {
+			return &format.Result{Device: "device", Detail: &VerifiedAttestation{}}, nil
+		}),
+	}))
+	obj.Format = name
+	verified, err := VerifyAttestation(context.Background(), verifier, attestationPayload(t, obj), "keyauth")
+	require.NoError(t, err)
+	assert.Equal(t, AttestationFormat(name), verified.Format)
 }
