@@ -22,6 +22,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"strconv"
 	"time"
@@ -518,6 +519,13 @@ func (s *XKMSService) SetKeyRotationPolicy(ctx context.Context, req *transport.S
 	if err != nil {
 		return nil, err
 	}
+	// A key the scheduler could never rotate is refused now, not at every
+	// tick.
+	if req.Policy.AutoRotate {
+		if err := checkRotatable(k.representative()); err != nil {
+			return nil, err
+		}
+	}
 	rec, err := s.updatePolicyRecord(ctx, k, func(rec *keypolicy.Record, now time.Time) error {
 		next := req.Policy.NextRotation
 		if req.Policy.Enabled && next == 0 {
@@ -527,6 +535,7 @@ func (s *XKMSService) SetKeyRotationPolicy(ctx context.Context, req *transport.S
 			Enabled:         req.Policy.Enabled,
 			IntervalSeconds: req.Policy.IntervalSeconds,
 			NextRotation:    next,
+			AutoRotate:      req.Policy.AutoRotate,
 		}
 		return nil
 	})
@@ -537,13 +546,14 @@ func (s *XKMSService) SetKeyRotationPolicy(ctx context.Context, req *transport.S
 }
 
 // checkRotationPolicy refuses a rotation policy the service cannot store or
-// enforce. Rotation happens through RotateKey: the service runs no rotation
-// scheduler and retires no versions by itself, so a policy asking for
-// either is refused rather than stored and ignored.
+// enforce. auto_rotate asks the rotation scheduler (RunKeyRotation) to rotate
+// the key once its next rotation time passes, so it needs an enabled policy.
+// The service disables no versions by itself yet, so retain_versions is
+// refused rather than stored and ignored.
 func checkRotationPolicy(keyID string, p *transport.RotationPolicy) error {
 	switch {
-	case p.AutoRotate:
-		return &UnenforceablePolicyError{KeyID: keyID, Field: "auto_rotate", Reason: "the service runs no rotation scheduler; rotate with RotateKey"}
+	case p.AutoRotate && !p.Enabled:
+		return &InvalidKeyPolicyError{Field: "auto_rotate", Reason: "automatic rotation needs an enabled policy"}
 	case p.RetainVersions != 0:
 		return &UnenforceablePolicyError{KeyID: keyID, Field: "retain_versions", Reason: "the service retires no versions by itself; disable them with UpdateKeyStatus"}
 	case p.IntervalSeconds < 0:
@@ -1060,7 +1070,15 @@ func (s *XKMSService) rotateIfDue(ctx context.Context, tenant, backendName, keyI
 	if err != nil || !due {
 		return false, err
 	}
-	_, err = s.rotateKey(ctx, b, resolvedName, keyID, func(ctx context.Context, k *versionedKey) error {
+	// A certificate stays on the version it certifies, so the rotation is
+	// reported as needing the certificate issued again, as RotateKey reports
+	// it. The certificates are read before the rotation, so a failure to
+	// read them leaves the key unrotated.
+	certified, err := certifiedKeys(ctx, b)
+	if err != nil {
+		return false, err
+	}
+	rotated, err := s.rotateKey(ctx, b, resolvedName, keyID, func(ctx context.Context, k *versionedKey) error {
 		due, err := s.settleRotation(ctx, k, now)
 		if err != nil {
 			return err
@@ -1070,10 +1088,23 @@ func (s *XKMSService) rotateIfDue(ctx context.Context, tenant, backendName, keyI
 		}
 		return nil
 	})
-	if errors.Is(err, errRotationNotDue) {
+	// Not due under the claim, a rotation elsewhere holding the claim or
+	// recording first, or a key disabled since it was judged: another node
+	// or a person has acted, which is not a failure of this one.
+	var conflict *keyversion.VersionConflictError
+	var unavailable *keypolicy.KeyUnavailableError
+	if errors.Is(err, errRotationNotDue) || errors.As(err, &conflict) || errors.As(err, &unavailable) {
 		return false, nil
 	}
-	return err == nil, err
+	if err != nil {
+		return false, err
+	}
+	if _, ok := certified[keyID]; ok {
+		slog.Default().Warn("scheduled key rotation: the key's certificate must be issued again",
+			slog.String("tenant", tenant), slog.String("backend", resolvedName),
+			slog.String("key_id", keyID), slog.Uint64("version", uint64(rotated.version)))
+	}
+	return true, nil
 }
 
 // keyMetadataOf returns the metadata of k with its record rec.
@@ -1150,6 +1181,7 @@ func rotationPolicyOf(r *keypolicy.Rotation) *transport.RotationPolicy {
 		Enabled:         r.Enabled,
 		IntervalSeconds: r.IntervalSeconds,
 		NextRotation:    r.NextRotation,
+		AutoRotate:      r.AutoRotate,
 	}
 }
 
