@@ -51,6 +51,11 @@ var NewAttestationAppraiser = appraisal.NewAppraiser
 // and results with.
 var WithAttestationAppraiserClock = appraisal.WithClock
 
+// WithAttestationFormats takes the Appraiser's endorsement kinds from an
+// attestation evidence format registry: the trust-root purposes its entries
+// name, with reference-signer and android-root.
+var WithAttestationFormats = appraisal.WithFormats
+
 // WithAttestationSigningKeySource sets the source of the public keys that
 // verify a repository's signatures; an XKMSService is one.
 var WithAttestationSigningKeySource = appraisal.WithSigningKeySource
