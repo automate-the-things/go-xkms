@@ -56,6 +56,11 @@ const keyIDChangeWait = 3 * time.Minute
 // must stay not ready.
 const notReadyWindow = 45 * time.Second
 
+// kmsCheckFailed marks a failed KMS health check in a verbose /readyz body:
+// "[-]kms-provider-0 failed" for one provider, "[-]kms-providers failed"
+// when the encryption configuration reloads.
+const kmsCheckFailed = "[-]kms-provider"
+
 // TestKMSPlugin_APIServerAcceptance runs the xkms-kubernetes-kms binary as
 // the only encryption provider of a stock API server of each supported minor,
 // against xkmsd over mutual TLS: a Secret is sealed at rest, survives an API
@@ -142,13 +147,7 @@ func TestKMSPlugin_APIServerAcceptance(t *testing.T) {
 			// become ready.
 			plugin.stop(t)
 			h.restart(ctx, t)
-			deadline := time.Now().Add(notReadyWindow)
-			for time.Now().Before(deadline) {
-				if code, _, err := h.get(ctx, "/readyz"); err == nil && code == http.StatusOK {
-					t.Fatalf("API server %s became ready with its only KMS plugin stopped", m.Name)
-				}
-				time.Sleep(time.Second)
-			}
+			h.mustFailKMSReadiness(ctx, t, m.Name)
 
 			// The same plugin back: the API server becomes ready and reads
 			// the first Secret, so the wait above was the plugin's absence.
@@ -458,6 +457,67 @@ func (h *Harness) mustBeReady(ctx context.Context, t *testing.T) {
 	defer cancel()
 	if err := h.WaitReady(wait); err != nil {
 		t.Fatalf("API server not ready: %v\n%s", err, h.Logs(context.Background()))
+	}
+}
+
+// mustFailKMSReadiness requires that, for notReadyWindow, the API server is
+// never ready and that its readiness fails because of the KMS provider: a
+// verbose /readyz must name a failed KMS check, and the last answer before
+// the window ends must still name it. A slow start for another reason, with
+// no answer or with only other checks failing, does not pass.
+func (h *Harness) mustFailKMSReadiness(ctx context.Context, t *testing.T, minor string) {
+	t.Helper()
+	var sawKMS, lastKMS bool
+	var last string
+	deadline := time.Now().Add(notReadyWindow)
+	for time.Now().Before(deadline) {
+		code, body, err := h.get(ctx, "/readyz?verbose")
+		switch {
+		case err != nil:
+			last = err.Error()
+		case code == http.StatusOK:
+			t.Fatalf("API server %s became ready with its only KMS plugin stopped", minor)
+		default:
+			last = fmt.Sprintf("%d %s", code, strings.TrimSpace(string(body)))
+			lastKMS = kmsFailed(body)
+			sawKMS = sawKMS || lastKMS
+		}
+		time.Sleep(time.Second)
+	}
+	if !sawKMS || !lastKMS {
+		t.Fatalf("API server %s: /readyz never failed on its KMS check with the plugin stopped (last: %s)\n%s",
+			minor, last, h.Logs(context.Background()))
+	}
+}
+
+// kmsFailed reports whether a verbose /readyz body names a failed KMS check.
+func kmsFailed(body []byte) bool {
+	for _, line := range strings.Split(string(body), "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), kmsCheckFailed) {
+			return true
+		}
+	}
+	return false
+}
+
+// TestKMSFailed_OnlyAKMSCheck holds the outage check to a failure of the KMS
+// provider: another failing check, a passing KMS check or an empty answer
+// does not count.
+func TestKMSFailed_OnlyAKMSCheck(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		body string
+		want bool
+	}{
+		{"one provider", "[+]ping ok\n[-]kms-provider-0 failed: reason withheld\nreadyz check failed", true},
+		{"reloading providers", "[+]etcd ok\n[-]kms-providers failed: reason withheld\n", true},
+		{"kms ok, etcd failing", "[-]etcd failed: reason withheld\n[+]kms-provider-0 ok\n", false},
+		{"other check failing", "[-]poststarthook/rbac/bootstrap-roles failed: not finished\n", false},
+		{"empty", "", false},
+	} {
+		if got := kmsFailed([]byte(c.body)); got != c.want {
+			t.Errorf("%s: kmsFailed = %v, want %v", c.name, got, c.want)
+		}
 	}
 }
 
