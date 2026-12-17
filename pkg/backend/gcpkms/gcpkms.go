@@ -523,6 +523,12 @@ func (b *Backend) GenerateRSA(ctx context.Context, attrs *types.KeyAttributes) (
 		},
 	}
 
+	// Never create a name another tenant owns (go-xkms#3292).
+	if err := b.checkKeyOwner(ctx, attrs); err != nil {
+		b.mu.Unlock()
+		return nil, err
+	}
+
 	cryptoKey, err := b.client.CreateCryptoKey(ctx, req)
 	if err != nil {
 		b.mu.Unlock()
@@ -554,6 +560,7 @@ func (b *Backend) GenerateRSA(ctx context.Context, attrs *types.KeyAttributes) (
 		"key_algorithm": attrs.KeyAlgorithm,
 		"store_type":    backend.STORE_GCPKMS,
 	}
+	bindTenant(metadata, attrs.TenantID)
 
 	metadataBytes, err := json.Marshal(metadata)
 	if err != nil {
@@ -607,6 +614,12 @@ func (b *Backend) GenerateECDSA(ctx context.Context, attrs *types.KeyAttributes)
 		},
 	}
 
+	// Never create a name another tenant owns (go-xkms#3292).
+	if err := b.checkKeyOwner(ctx, attrs); err != nil {
+		b.mu.Unlock()
+		return nil, err
+	}
+
 	cryptoKey, err := b.client.CreateCryptoKey(ctx, req)
 	if err != nil {
 		b.mu.Unlock()
@@ -639,6 +652,7 @@ func (b *Backend) GenerateECDSA(ctx context.Context, attrs *types.KeyAttributes)
 		"store_type":    backend.STORE_GCPKMS,
 		"curve":         curve.Params().Name,
 	}
+	bindTenant(metadata, attrs.TenantID)
 
 	metadataBytes, err := json.Marshal(metadata)
 	if err != nil {
@@ -708,6 +722,11 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 		},
 	}
 
+	// Never create a name another tenant owns (go-xkms#3292).
+	if err := b.checkKeyOwner(ctx, attrs); err != nil {
+		return nil, err
+	}
+
 	cryptoKey, err := b.client.CreateCryptoKey(ctx, req)
 	if err != nil {
 		if status.Code(err) == codes.AlreadyExists {
@@ -735,6 +754,7 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 		"key_algorithm": attrs.KeyAlgorithm,
 		"store_type":    backend.STORE_GCPKMS,
 	}
+	bindTenant(metadata, attrs.TenantID)
 
 	metadataBytes, err := json.Marshal(metadata)
 	if err != nil {
@@ -1171,20 +1191,27 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 			StoreType: backend.STORE_GCPKMS,
 		}
 
-		// Try to load metadata to get additional attributes
+		// Load metadata to get additional attributes and the tenant the key
+		// is bound to, so a tenant-scoped view lists only its own keys. A
+		// key with no record (one created outside go-xkms) is no tenant's;
+		// a record that cannot be read or decoded is an error, never a key
+		// with no owner (go-xkms#3292).
 		if b.config.KeyStorage != nil {
-			metadataBytes, err := storage.GetKey(ctx, b.config.KeyStorage, attrs.CN)
-			if err == nil {
-				var metadata map[string]interface{}
-				if err := json.Unmarshal(metadataBytes, &metadata); err == nil {
-					// Extract key type
-					if keyTypeStr, ok := metadata["key_type"].(string); ok {
-						attrs.KeyType = types.ParseKeyType(keyTypeStr)
-					}
-					// Extract key algorithm - stored as x509.PublicKeyAlgorithm int
-					if keyAlgFloat, ok := metadata["key_algorithm"].(float64); ok {
-						attrs.KeyAlgorithm = x509.PublicKeyAlgorithm(keyAlgFloat)
-					}
+			metadata, found, err := b.readKeyRecord(ctx, attrs.CN)
+			if err != nil {
+				return nil, err
+			}
+			if found {
+				if attrs.TenantID, err = recordOwner(attrs.CN, metadata); err != nil {
+					return nil, err
+				}
+				// Extract key type
+				if keyTypeStr, ok := metadata["key_type"].(string); ok {
+					attrs.KeyType = types.ParseKeyType(keyTypeStr)
+				}
+				// Extract key algorithm - stored as x509.PublicKeyAlgorithm int
+				if keyAlgFloat, ok := metadata["key_algorithm"].(float64); ok {
+					attrs.KeyAlgorithm = x509.PublicKeyAlgorithm(keyAlgFloat)
 				}
 			}
 		}
@@ -1248,6 +1275,81 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 	}
 
 	return allKeys, nil
+}
+
+// The metadata fields that bind a key to its tenant, as pkg/backend/awskms
+// writes them (go-xkms#2636): tenant_id names the tenant a key was created
+// for (absent: the unscoped caller, the operator), and tenant_bound marks a
+// record written after keys were bound to their tenant.
+const (
+	tenantIDField    = "tenant_id"
+	tenantBoundField = "tenant_bound"
+)
+
+// bindTenant records in a new key's metadata the tenant it is created for.
+func bindTenant(metadata map[string]interface{}, tenant string) {
+	metadata[tenantBoundField] = true
+	if tenant != "" {
+		metadata[tenantIDField] = tenant
+	}
+}
+
+// readKeyRecord reads and decodes the metadata record of the key named cn;
+// found is false when there is none. A record that cannot be read or decoded
+// is ErrKeyRetrievalFailed: the key's owner is unknown, so it is never
+// treated as no tenant's key.
+func (b *Backend) readKeyRecord(ctx context.Context, cn string) (metadata map[string]interface{}, found bool, err error) {
+	data, err := storage.GetKey(ctx, b.config.KeyStorage, cn)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			return nil, false, nil
+		}
+		return nil, false, &errs.Joined{Lead: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("failed to read key metadata for %q", cn), Cause: err}
+	}
+	if err := json.Unmarshal(data, &metadata); err != nil {
+		return nil, true, &errs.Joined{Lead: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("corrupt metadata record for %q", cn), Cause: err}
+	}
+	return metadata, true, nil
+}
+
+// recordOwner returns the tenant the metadata record of the key named cn is
+// bound to: its tenant_id, or "" when it has none. A non-string tenant_id is
+// ErrKeyRetrievalFailed.
+func recordOwner(cn string, metadata map[string]interface{}) (string, error) {
+	v, present := metadata[tenantIDField]
+	if !present {
+		return "", nil
+	}
+	owner, ok := v.(string)
+	if !ok {
+		return "", &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("metadata record for %q has a non-string tenant_id", cn)}
+	}
+	return owner, nil
+}
+
+// checkKeyOwner refuses a create or import of attrs.CN by a caller who does
+// not own that name. A key ring has one namespace of crypto key names, so a
+// name is the key of the tenant recorded in its metadata (go-xkms#3292): a
+// caller of any other tenant, the operator included, gets
+// ErrKeyAlreadyExists. A record with no tenant_id is the operator's or was
+// written before keys were bound to their tenant; as in pkg/backend/awskms,
+// it never becomes a tenant's key.
+func (b *Backend) checkKeyOwner(ctx context.Context, attrs *types.KeyAttributes) error {
+	if b.config.KeyStorage == nil {
+		return nil
+	}
+	metadata, found, err := b.readKeyRecord(ctx, attrs.CN)
+	if err != nil || !found {
+		return err
+	}
+	owner, err := recordOwner(attrs.CN, metadata)
+	if err != nil {
+		return err
+	}
+	if owner != attrs.TenantID {
+		return &errs.Detail{Err: ErrKeyAlreadyExists, Detail: fmt.Sprintf("key %q belongs to another tenant", attrs.CN)}
+	}
+	return nil
 }
 
 // Decrypter returns a crypto.Decrypter for the key identified by attrs.
