@@ -18,6 +18,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -387,6 +388,7 @@ func startACMEServer(srv *server.Server, cfg *config.Config, logger *slog.Logger
 		AttestingVerifiers:          attestingVerifiers,
 		AuditLogger:                 auditLogger,
 		KMSService:                  acmeKMSService(srv),
+		TenantStatus:                acmeTenantStatus(srv),
 		BaseRESTURI:                 acmeCfg.ExternalURL,
 		CA:                          tcgCA,
 		CAAIdentities:               acmeCfg.CAAIdentities,
@@ -494,6 +496,30 @@ func acmeKMSService(srv *server.Server) acmekms.KMSService {
 		return nil
 	}
 	return srv.TenantCAKeys()
+}
+
+// acmeTenantStatus reads a tenant's status from go-qrdb's tenant service, the
+// status UpdateTenantStatus moves, so an account of a suspended or disabled
+// tenant neither orders nor finalizes. Nil without a server or tenant
+// service.
+func acmeTenantStatus(srv *server.Server) handlers.TenantStatusFunc {
+	if srv == nil {
+		return nil
+	}
+	tenants := srv.TenantService()
+	if tenants == nil {
+		return nil
+	}
+	return func(ctx context.Context, tenantID string) (bool, error) {
+		t, err := tenants.GetTenant(ctx, tenantID)
+		if err != nil {
+			return false, fmt.Errorf("read tenant %s status: %w", tenantID, err)
+		}
+		if t == nil {
+			return false, fmt.Errorf("read tenant %s status: no tenant returned", tenantID)
+		}
+		return t.Status == qrdbsdk.TenantStatusActive, nil
+	}
 }
 
 // CA returns the TCG-capable certificate authority the ACME server issues

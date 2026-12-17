@@ -350,6 +350,13 @@ type Params struct {
 	// If nil, all certificates are signed by the global CA.
 	KMSService kms.KMSService
 
+	// TenantStatus reads a tenant's authoritative operational status (in
+	// xkmsd, go-qrdb's tenant service, which UpdateTenantStatus moves). When
+	// set, a tenant-bound new-order and every tenant signing CA resolution
+	// refuse a tenant it does not report active, and refuse when it fails.
+	// Nil leaves the ACME tenant record's own status as the only check.
+	TenantStatus TenantStatusFunc
+
 	// OrderPreSignHooks is the registry of hooks to execute immediately before the CA
 	// signs the certificate. Hooks return additional X.509 extensions (e.g. the SDN
 	// network-zone extension OIDTPNetworkZone) that are appended to ExtraExtensions in
@@ -543,6 +550,7 @@ type RestService struct {
 	// so a tenant may hold several intermediates; nil when KMSService does
 	// not implement kms.TenantCAKeys. kmsBreaker, when set, guards its calls.
 	tenantCAKeys   kms.TenantCAKeys
+	tenantStatus   TenantStatusFunc
 	kmsBreaker     *circuitbreaker.CircuitBreaker
 	logger         *slog.Logger
 	nonceGenerator NonceGeneratorFunc
@@ -937,6 +945,7 @@ func NewRestService(params *Params) (RestServicer, error) {
 		globalComplianceConfig:  params.GlobalComplianceConfig,
 		kmsService:              kmsService,
 		tenantCAKeys:            tenantCAKeys,
+		tenantStatus:            params.TenantStatus,
 		kmsBreaker:              kmsBreaker,
 		logger:                  params.Logger,
 		nonceGenerator:          params.NonceGenerator,
