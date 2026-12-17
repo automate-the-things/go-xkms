@@ -146,7 +146,6 @@ func WithServiceContext(bind qrdbstorage.CallContext) Option {
 	}
 }
 
-
 // WithUserCallContext wires the refresh-only binder of the self-built REST
 // surface (rest.HostConfig.UserCallContext): a session refresh re-checks the
 // token's user on the context bind derives for the token's tenant. A host
