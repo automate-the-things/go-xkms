@@ -124,10 +124,12 @@ type scheduledOutcome struct {
 
 // rotateScheduled rotates one due key (rotateIfDue), with the versions its
 // policy no longer retains disabled in the same write, and audits both, a
-// skip and a failure, with the actor "scheduler". Its outcome reports what
-// was done to the key whatever became of the audit: a rotation or a skip
-// that succeeded is reported even when an audit of it fails, and the
-// error then is the audit's.
+// skip and a failure, with the actor "scheduler". A rotation and its
+// disables are audited before they are committed, and an audit that fails
+// leaves the key unrotated and due (#3383); a skip is audited after it. Its
+// outcome reports what was done to the key whatever became of the audit: a
+// skip that succeeded is reported even when its audit fails, and the error
+// then is the audit's.
 func (s *XKMSService) rotateScheduled(ctx context.Context, tenant, backendName, keyID string, now time.Time) (scheduledOutcome, error) {
 	done, err := s.rotateVersionIfDue(ctx, tenant, backendName, keyID, now)
 	if err != nil {
@@ -140,17 +142,28 @@ func (s *XKMSService) rotateScheduled(ctx context.Context, tenant, backendName, 
 	if done.version == 0 {
 		return scheduledOutcome{settled: true}, nil
 	}
-	errs := []error{s.auditScheduler(ctx, auditActionScheduledRotation, tenant, backendName, keyID, nil,
-		map[string]string{"version": strconv.FormatUint(uint64(done.version), 10)})}
-	if len(done.disabled) > 0 {
-		versions := make([]string, len(done.disabled))
-		for i, n := range done.disabled {
-			versions[i] = strconv.FormatUint(uint64(n), 10)
-		}
-		errs = append(errs, s.auditScheduler(ctx, auditActionRetainVersions, tenant, backendName, keyID, nil,
-			map[string]string{"versions": strings.Join(versions, ",")}))
+	// The rotation and its disables were audited before they were
+	// committed (rotateVersionIfDue).
+	return scheduledOutcome{rotated: true, settled: true}, nil
+}
+
+// auditScheduledRotation records the scheduler's rotation of keyID to
+// version and the versions it disables, before the write that commits
+// them: a failure to record either is returned, and the write is not made.
+func (s *XKMSService) auditScheduledRotation(ctx context.Context, tenant, backendName, keyID string, version uint32, disabled []uint32) error {
+	if err := s.auditScheduler(ctx, auditActionScheduledRotation, tenant, backendName, keyID, nil,
+		map[string]string{"version": strconv.FormatUint(uint64(version), 10)}); err != nil {
+		return err
 	}
-	return scheduledOutcome{rotated: true, settled: true}, errors.Join(errs...)
+	if len(disabled) == 0 {
+		return nil
+	}
+	versions := make([]string, len(disabled))
+	for i, n := range disabled {
+		versions[i] = strconv.FormatUint(uint64(n), 10)
+	}
+	return s.auditScheduler(ctx, auditActionRetainVersions, tenant, backendName, keyID, nil,
+		map[string]string{"versions": strings.Join(versions, ",")})
 }
 
 // retainVersions disables the enabled versions of keyID that are older than

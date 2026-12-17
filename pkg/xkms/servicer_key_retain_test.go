@@ -218,46 +218,91 @@ func (h emitHook) Emit(ctx context.Context, ev qrdbsdk.NodeAuditEvent) error {
 	return h.Recorder.Emit(ctx, ev)
 }
 
-// A manual rotation that commits while the scheduler audits its own
-// rotation does not move the scheduler's retention window: retention is
-// committed with the scheduled version, by the policy it was due under. With
-// two retained, the scheduler's version 2 keeps versions 1 and 2, and the
-// manual version 3 disables nothing (#3370).
+// A manual rotation started while the scheduler audits its own rotation
+// does not move the scheduler's retention window: retention is committed
+// with the scheduled version, by the policy it was due under, and the
+// manual rotation waits for the key until it is. With two retained, the
+// scheduler's version 2 keeps versions 1 and 2, and the manual version 3
+// disables nothing (#3370).
 func TestRetainVersions_BoundToTheScheduledVersion(t *testing.T) {
 	svc, _ := policyKVService(t)
 	setRetainedRotation(t, svc, "aead", 2, time.Now().Add(-time.Minute))
-	var manual error
+	manual := make(chan error, 1)
+	var started atomic.Bool
 	svc.SetAuditLogger(emitHook{Recorder: &audittest.Recorder{}, onEmit: func(ev qrdbsdk.NodeAuditEvent) error {
-		if ev.Actor == auditActorScheduler && ev.Action == auditActionScheduledRotation {
-			_, manual = svc.RotateKey(ctxFor(""), &transport.RotateKeyRequest{Backend: "software", KeyID: "aead"})
+		if ev.Actor == auditActorScheduler && ev.Action == auditActionScheduledRotation && started.CompareAndSwap(false, true) {
+			go func() {
+				_, err := svc.RotateKey(ctxFor(""), &transport.RotateKeyRequest{Backend: "software", KeyID: "aead"})
+				manual <- err
+			}()
 		}
 		return nil
 	}})
 
 	rotated, err := svc.RotateDueKeys(context.Background(), "", time.Now())
 	require.NoError(t, err)
-	require.NoError(t, manual)
+	require.NoError(t, <-manual)
 	assert.Equal(t, []string{"aead"}, rotated)
 	assert.Equal(t, map[uint32]keyversion.State{
 		1: keyversion.StateEnabled, 2: keyversion.StateEnabled, 3: keyversion.StateEnabled,
 	}, statesOf(t, svc, "aead"))
 }
 
-// Retention is committed with the scheduled version, so an audit sink that
-// fails the scheduler's events leaves it applied: the rotation and its
-// retention are reported, the audit failure is returned, and nothing is left
-// for a later tick that would see a future rotation date (#3370).
-func TestRetainVersions_AppliedWhenTheAuditFails(t *testing.T) {
+// A scheduled rotation and its retention are audited before the write that
+// commits them, so an audit sink that fails the scheduler's events leaves
+// the key unrotated, nothing disabled and the key still due and overdue:
+// no committed change is left without its audit event (#3383). The next
+// tick with a working sink rotates it and records both events.
+func TestRetainVersions_NotCommittedWhenTheAuditFails(t *testing.T) {
 	svc, _ := policyKVService(t)
 	setRetainedRotation(t, svc, "aead", 1, time.Now().Add(-time.Minute))
 	svc.SetAuditLogger(&audittest.Failing{Err: errors.New("injected audit failure")})
 
-	rotated, err := svc.RotateDueKeys(context.Background(), "", time.Now())
+	rotated, overdue, err := svc.rotateDueKeys(context.Background(), "", time.Now())
 	require.ErrorContains(t, err, "injected audit failure")
+	assert.Empty(t, rotated)
+	assert.Equal(t, 1, overdue, "the key is still due")
+	assert.Equal(t, map[uint32]keyversion.State{1: keyversion.StateEnabled}, statesOf(t, svc, "aead"))
+	assert.LessOrEqual(t, rotationOf(t, svc, "aead").NextRotation, time.Now().Unix())
+
+	rec := &audittest.Recorder{}
+	svc.SetAuditLogger(rec)
+	rotated, err = svc.RotateDueKeys(context.Background(), "", time.Now())
+	require.NoError(t, err)
 	assert.Equal(t, []string{"aead"}, rotated)
 	assert.Equal(t, map[uint32]keyversion.State{
 		1: keyversion.StateDisabled, 2: keyversion.StateEnabled,
 	}, statesOf(t, svc, "aead"))
+	events := schedulerEvents(rec)
+	require.NotNil(t, events[auditActionScheduledRotation+" aead"])
+	require.NotNil(t, events[auditActionRetainVersions+" aead"])
+}
+
+// A rotation whose retention event fails to record is not committed, though
+// its rotation event was: the rotation is then recorded as failed, so the
+// trail never shows a change that was not made without its failure.
+func TestRetainVersions_AFailedRetentionAuditAbortsTheRotation(t *testing.T) {
+	svc, _ := policyKVService(t)
+	setRetainedRotation(t, svc, "aead", 1, time.Now().Add(-time.Minute))
+	rec := &audittest.Recorder{}
+	svc.SetAuditLogger(emitHook{Recorder: rec, onEmit: func(ev qrdbsdk.NodeAuditEvent) error {
+		if ev.Action == auditActionRetainVersions {
+			return errors.New("injected retention audit failure")
+		}
+		return nil
+	}})
+
+	rotated, err := svc.RotateDueKeys(context.Background(), "", time.Now())
+	require.ErrorContains(t, err, "injected retention audit failure")
+	assert.Empty(t, rotated)
+	assert.Equal(t, map[uint32]keyversion.State{1: keyversion.StateEnabled}, statesOf(t, svc, "aead"))
+	var outcomes []string
+	for _, ev := range rec.Events() {
+		if ev.Subject == auditActorScheduler && ev.Action == auditActionScheduledRotation {
+			outcomes = append(outcomes, string(ev.Outcome))
+		}
+	}
+	assert.Equal(t, []string{string(audit.OutcomeAllow), string(audit.OutcomeDeny)}, outcomes)
 }
 
 // schedulerEvents returns the audit events the scheduler recorded, by

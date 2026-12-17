@@ -1173,6 +1173,16 @@ func (s *XKMSService) rotateVersionIfDue(ctx context.Context, tenant, backendNam
 		policy = rec.Rotation
 		return nil
 	}
+	//
+	// The rotation and the versions it disables are audited before the
+	// write that commits them, and a failure to record either aborts the
+	// write: the change is made only once its audit is recorded, so no
+	// committed rotation or disable is left without one for a later tick
+	// that would see the moved schedule and nothing to retry (#3383). A
+	// write that then fails is recorded too: by rotateScheduled's failure
+	// event, or, when another rotation recorded first, by a failure event
+	// here.
+	gated := false
 	retain := func(rec *keyversion.Record, next uint32) error {
 		done.disabled = versionsBeyond(rec, policy, next)
 		for _, n := range done.disabled {
@@ -1180,6 +1190,10 @@ func (s *XKMSService) rotateVersionIfDue(ctx context.Context, tenant, backendNam
 				return err
 			}
 		}
+		if err := s.auditScheduledRotation(ctx, tenant, backendName, keyID, next, done.disabled); err != nil {
+			return err
+		}
+		gated = true
 		return nil
 	}
 	rotated, err := s.rotateKeyAmending(ctx, b, resolvedName, keyID, when, retain)
@@ -1189,6 +1203,9 @@ func (s *XKMSService) rotateVersionIfDue(ctx context.Context, tenant, backendNam
 	var conflict *keyversion.VersionConflictError
 	var unavailable *keypolicy.KeyUnavailableError
 	if errors.Is(err, errRotationNotDue) || errors.As(err, &conflict) || errors.As(err, &unavailable) {
+		if gated {
+			return scheduledRotation{}, s.auditScheduler(ctx, auditActionScheduledRotation, tenant, backendName, keyID, err, nil)
+		}
 		return scheduledRotation{}, nil
 	}
 	if err != nil {
