@@ -14,6 +14,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -165,10 +166,12 @@ func initConfig() error {
 }
 
 // buildServiceConfig constructs a service.Config from the current viper state.
-func buildServiceConfig() *service.Config {
+// A setting that cannot be decoded is an error: a partially decoded
+// configuration could open storage without the credentials it names.
+func buildServiceConfig() (*service.Config, error) {
 	cfg := service.DefaultConfig()
 	if err := viper.Unmarshal(cfg); err != nil {
-		return cfg
+		return nil, fmt.Errorf("decode configuration: %w", err)
 	}
 	if cfg.Accounts == nil {
 		cfg.Accounts = make(map[string]*service.AccountConfig)
@@ -179,12 +182,15 @@ func buildServiceConfig() *service.Config {
 	if cfg.Devices == nil {
 		cfg.Devices = make(map[string]*service.DeviceSpec)
 	}
-	return cfg
+	return cfg, nil
 }
 
 // createService constructs a new Service from the current configuration.
 func createService() (*service.Service, error) {
-	cfg := buildServiceConfig()
+	cfg, err := buildServiceConfig()
+	if err != nil {
+		return nil, err
+	}
 	logger := service.InitLogger(cfg.Logging)
 	return service.NewService(cfg, logger)
 }

@@ -849,16 +849,19 @@ func TestInitConfig_ValidationFailure(t *testing.T) {
 // buildServiceConfig — Unmarshal error / nil map recovery
 // =============================================================================
 
-func TestBuildServiceConfig_UnmarshalError_ReturnsUsableDefault(t *testing.T) {
+func TestBuildServiceConfig_UnmarshalError_Refused(t *testing.T) {
 	viper.Reset()
 	setDefaults()
 	// "accounts" must decode into map[string]*AccountConfig; a scalar string
 	// cannot be decoded into that type and forces viper.Unmarshal to fail.
 	viper.Set("accounts", "not-a-map")
 
-	cfg := buildServiceConfig()
-	if cfg == nil {
-		t.Fatal("expected non-nil config even when Unmarshal fails")
+	cfg, err := buildServiceConfig()
+	if err == nil {
+		t.Fatal("expected an error when the configuration cannot be decoded")
+	}
+	if cfg != nil {
+		t.Fatal("expected no configuration when decoding fails")
 	}
 }
 
@@ -876,7 +879,10 @@ func TestBuildServiceConfig_NilAccountsAndCertificates(t *testing.T) {
 		t.Fatalf("failed to read config: %v", err)
 	}
 
-	cfg := buildServiceConfig()
+	cfg, err := buildServiceConfig()
+	if err != nil {
+		t.Fatalf("buildServiceConfig: %v", err)
+	}
 	if cfg.Accounts == nil {
 		t.Error("expected Accounts map to be initialized when config value is null")
 	}
