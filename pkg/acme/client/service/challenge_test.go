@@ -383,6 +383,43 @@ func TestCleanupHTTP01TokenFile_EquivalentWebrootSpelling(t *testing.T) {
 	assert.False(t, ok, "the registration and its directory handle must be released")
 }
 
+
+// TestWriteHTTP01TokenFile_RefusesOverlappingSetup switches the webroot
+// while a challenge is outstanding and sets up the same token again: the
+// second setup is refused, so the first setup's cleanup still removes its own
+// file and nothing in the switched-in webroot. Once cleanup completes the
+// pair can be set up again.
+func TestWriteHTTP01TokenFile_RefusesOverlappingSetup(t *testing.T) {
+	base := t.TempDir()
+	first := filepath.Join(base, "first")
+	second := filepath.Join(base, "second")
+	require.NoError(t, os.MkdirAll(first, 0o750))
+	require.NoError(t, os.MkdirAll(second, 0o750))
+	link := filepath.Join(base, "webroot")
+	require.NoError(t, os.Symlink(first, link))
+
+	const token = "overlap-token"
+	require.NoError(t, WriteHTTP01TokenFile(link, token, "first", testLogger()))
+	require.NoError(t, os.Remove(link))
+	require.NoError(t, os.Symlink(second, link))
+
+	err := WriteHTTP01TokenFile(link, token, "second", testLogger())
+	require.Error(t, err, "an overlapping setup of the same webroot/token must be refused")
+	secondPath := filepath.Join(second, ".well-known", "acme-challenge", token)
+	_, err = os.Stat(secondPath)
+	assert.True(t, os.IsNotExist(err), "the refused setup must create nothing")
+
+	CleanupHTTP01TokenFile(link, token, testLogger())
+	_, err = os.Stat(filepath.Join(first, ".well-known", "acme-challenge", token))
+	assert.True(t, os.IsNotExist(err), "cleanup must remove the first setup's file")
+
+	require.NoError(t, WriteHTTP01TokenFile(link, token, "second", testLogger()),
+		"after cleanup the pair can be set up again")
+	CleanupHTTP01TokenFile(link, token, testLogger())
+	_, err = os.Stat(secondPath)
+	assert.True(t, os.IsNotExist(err))
+}
+
 // TestComputeDNS01Response verifies the DNS-01 response computation matches
 // RFC 8555 Section 8.4: base64url(SHA-256(keyAuthorization)).
 func TestComputeDNS01Response(t *testing.T) {

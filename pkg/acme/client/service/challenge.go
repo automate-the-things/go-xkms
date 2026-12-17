@@ -212,20 +212,35 @@ func SetupHTTP01Challenge(config *Config, logger *slog.Logger, token, keyAuth st
 // WriteHTTP01TokenFile writes the key authorization to a webroot directory
 // for HTTP-01 challenge validation when using an existing web server.
 func WriteHTTP01TokenFile(webroot, token, keyAuth string, logger *slog.Logger) error {
+	if err := validateHTTP01Token(token); err != nil {
+		return err
+	}
+	// The webroot/token pair is reserved before the file is created and
+	// stays reserved until cleanup removes it: an overlapping setup (a retry
+	// after the webroot switched, whose exclusive create would succeed in the
+	// new directory) is refused, so it can never take over the first
+	// setup's cleanup registration.
+	key := newHTTP01TokenKey(webroot, token)
+	createdHTTP01TokenFiles.Lock()
+	if _, ok := createdHTTP01TokenFiles.files[key]; ok {
+		createdHTTP01TokenFiles.Unlock()
+		return caerrors.StorageFailureError("http-01 challenge token %q is already set up under %s; clean it up first", token, key.webroot)
+	}
+	createdHTTP01TokenFiles.files[key] = nil // reserved, file not yet created
+	createdHTTP01TokenFiles.Unlock()
+
 	tf, err := createHTTP01TokenFile(webroot, token, keyAuth, logger)
+
+	createdHTTP01TokenFiles.Lock()
+	defer createdHTTP01TokenFiles.Unlock()
 	if err != nil {
+		delete(createdHTTP01TokenFiles.files, key)
 		return err
 	}
 	// The file is registered with the challenge directory handle it was
 	// created in, so CleanupHTTP01TokenFile removes this file through that
 	// directory, not whatever the webroot path names at cleanup time.
-	key := newHTTP01TokenKey(webroot, token)
-	createdHTTP01TokenFiles.Lock()
-	if prev, ok := createdHTTP01TokenFiles.files[key]; ok {
-		_ = prev.close()
-	}
 	createdHTTP01TokenFiles.files[key] = tf
-	createdHTTP01TokenFiles.Unlock()
 	return nil
 }
 
@@ -380,10 +395,12 @@ func CleanupHTTP01TokenFile(webroot, token string, logger *slog.Logger) {
 
 	key := newHTTP01TokenKey(webroot, token)
 	createdHTTP01TokenFiles.Lock()
-	tf, ok := createdHTTP01TokenFiles.files[key]
-	delete(createdHTTP01TokenFiles.files, key)
+	tf := createdHTTP01TokenFiles.files[key]
+	if tf != nil {
+		delete(createdHTTP01TokenFiles.files, key)
+	}
 	createdHTTP01TokenFiles.Unlock()
-	if !ok {
+	if tf == nil {
 		// Only a file WriteHTTP01TokenFile created is removed: a file of
 		// that name this process did not write is left in place.
 		logger.Debug("no HTTP-01 challenge token file written for cleanup",
