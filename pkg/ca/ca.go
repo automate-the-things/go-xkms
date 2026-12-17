@@ -709,6 +709,11 @@ func NewFromMultiIdentityConfig(mp *MultiIdentityParams) (TrustedCA, error) {
 	if err := mp.Config.Validate(); err != nil {
 		return nil, err
 	}
+	// Before flattening: a second root selected as the issuer would be
+	// served in place of the configured offline root.
+	if err := checkSingleOfflineRoot(mp.Config); err != nil {
+		return nil, err
+	}
 
 	// A TPM endorsement intermediate is a sibling of the issuing identity
 	// that flattening would drop, leaving EK issuance without its issuer;
@@ -796,6 +801,9 @@ func NewHierarchicalCA(mp *MultiIdentityParams) (TrustedCA, error) {
 		return nil, ErrInvalidConfig
 	}
 	if err := mp.Config.Validate(); err != nil {
+		return nil, err
+	}
+	if err := checkSingleOfflineRoot(mp.Config); err != nil {
 		return nil, err
 	}
 	if mp.KeyStore == nil {
