@@ -86,8 +86,9 @@ type Appraisal interface {
 	// name), or "" for a TPM that is not virtual.
 	VTPMBoundary() string
 	// HostResult names the appraisal result of the host a virtual TPM runs
-	// on, or "" when there is none.
-	HostResult() string
+	// on (id "" when there is none) and whether that result affirms the
+	// host. A hypervisor vTPM is verified only on an affirming host result.
+	HostResult() (id string, affirming bool)
 }
 
 // AuditEvent records one release decision.
@@ -279,8 +280,14 @@ func judgeRootClass(cond *keypolicy.ReleaseCondition, a Appraisal) (Reason, stri
 	if !slices.Contains(cond.VTPMBoundaries, boundary) {
 		return ReasonVTPMBoundary, boundary
 	}
-	if boundary == claims.BoundaryHypervisor && a.HostResult() == "" {
-		return ReasonNotVerified, "hypervisor vTPM without a host result"
+	if boundary == claims.BoundaryHypervisor {
+		id, affirming := a.HostResult()
+		if id == "" {
+			return ReasonNotVerified, "hypervisor vTPM without a host result"
+		}
+		if !affirming {
+			return ReasonNotVerified, "hypervisor vTPM on a host result that does not affirm"
+		}
 	}
 	return "", ""
 }
