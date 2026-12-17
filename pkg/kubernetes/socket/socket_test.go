@@ -101,14 +101,7 @@ func TestListen_StaleSocketRemoved(t *testing.T) {
 	path := socketPath(t)
 
 	// A server that died leaves its socket behind: nobody listens on it.
-	stale, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	stale.SetUnlinkOnClose(false)
-	if err := stale.Close(); err != nil {
-		t.Fatal(err)
-	}
+	staleSocket(t, path)
 	if _, err := os.Lstat(path); err != nil {
 		t.Fatalf("the stale socket is missing: %v", err)
 	}
@@ -175,5 +168,96 @@ func TestListen_CloseLeavesAReplacementAlone(t *testing.T) {
 	}
 	if err := dial(path); err != nil {
 		t.Fatalf("closing the first listener removed the second's socket: %v", err)
+	}
+}
+
+// staleSocket leaves a socket at path that nobody listens on, as a server
+// that died does.
+func staleSocket(t *testing.T, path string) {
+	t.Helper()
+	stale, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale.SetUnlinkOnClose(false)
+	if err := stale.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestListen_UndeterminedProbeKeepsSocket: a dial error other than a
+// refused connection (here a permission error on a live socket) is no proof
+// the socket is stale, so Listen fails and the live socket stays.
+func TestListen_UndeterminedProbeKeepsSocket(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root connects whatever the socket's mode")
+	}
+	path := socketPath(t)
+	live := listen(t, path)
+	serve(live)
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	l, err := Listen(path)
+	if err == nil {
+		_ = l.Close()
+		t.Fatal("Listen took over a socket it could not probe")
+	}
+	if !errors.Is(err, ErrUndetermined) {
+		t.Fatalf("Listen: %v, want ErrUndetermined", err)
+	}
+	if err := os.Chmod(path, Mode); err != nil {
+		t.Fatalf("the live socket was removed: %v", err)
+	}
+	if err := dial(path); err != nil {
+		t.Fatalf("the live socket stopped answering: %v", err)
+	}
+}
+
+// TestListen_ConcurrentStartupsOneWins: startups racing on one stale socket
+// are serialized: one reclaims it, the rest find it live, and none removes
+// the socket the winner published.
+func TestListen_ConcurrentStartupsOneWins(t *testing.T) {
+	for round := 0; round < 20; round++ {
+		path := socketPath(t)
+		staleSocket(t, path)
+
+		const n = 8
+		type result struct {
+			l   net.Listener
+			err error
+		}
+		results := make(chan result, n)
+		start := make(chan struct{})
+		for i := 0; i < n; i++ {
+			go func() {
+				<-start
+				l, err := Listen(path)
+				results <- result{l, err}
+			}()
+		}
+		close(start)
+
+		var winners []net.Listener
+		for i := 0; i < n; i++ {
+			r := <-results
+			switch {
+			case r.err == nil:
+				winners = append(winners, r.l)
+				serve(r.l)
+			case !errors.Is(r.err, ErrInUse):
+				t.Errorf("round %d: Listen: %v, want ErrInUse for every loser", round, r.err)
+			}
+		}
+		if len(winners) != 1 {
+			t.Fatalf("round %d: %d startups listen, want exactly one", round, len(winners))
+		}
+		if err := dial(path); err != nil {
+			t.Fatalf("round %d: the winner's socket does not answer: %v", round, err)
+		}
+		if err := winners[0].Close(); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
