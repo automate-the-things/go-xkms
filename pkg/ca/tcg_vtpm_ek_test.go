@@ -659,6 +659,52 @@ func TestVTPMEK_BeginSnapshotsRequestKeys(t *testing.T) {
 	}
 }
 
+
+// A vTPM EK certificate signed with this CA's endorsement intermediate
+// records its tenant, so the tenant can find and revoke it.
+func TestVTPMEK_RecordsTenantOfIssuedCertificate(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, f *vtpmFixture)
+	}{
+		{"default endorsement intermediate", func(*testing.T, *vtpmFixture) {}},
+		{"explicit own endorsement intermediate", func(_ *testing.T, f *vtpmFixture) {
+			f.issuer.cfg.Signer = f.interKey
+			f.issuer.cfg.Certificate = f.interCert
+		}},
+		{"external endorsement intermediate", func(t *testing.T, f *vtpmFixture) {
+			other, _, _ := newClusterTestCA(t, defaultEndorsementTestConfig())
+			key, cert, _, err := other.resolveEndorsementSigner(context.Background())
+			if err != nil {
+				t.Fatalf("resolveEndorsementSigner: %v", err)
+			}
+			f.issuer.cfg.Signer = key
+			f.issuer.cfg.Certificate = cert
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newVTPMFixture(t, generateTestECDSAKey(t).Public())
+			tc.setup(t, f)
+			ctx := context.Background()
+			ch, err := f.issuer.Begin(ctx, f.req)
+			if err != nil {
+				t.Fatalf("Begin: %v", err)
+			}
+			cert, err := f.issuer.Complete(ctx, ch.ChallengeID, f.activated(), vtpmTestTenant)
+			if err != nil {
+				t.Fatalf("Complete: %v", err)
+			}
+			tenant, err := f.ca.CertificateTenant(ctx, cert.SerialNumber)
+			if err != nil {
+				t.Fatalf("CertificateTenant: %v", err)
+			}
+			if tenant != vtpmTestTenant {
+				t.Errorf("CertificateTenant = %q, want %q", tenant, vtpmTestTenant)
+			}
+		})
+	}
+}
+
 func TestVTPMEK_BeginRefusesInvalidRequests(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
