@@ -853,6 +853,11 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 	// verdicts in the result.
 	if reason := invalidPCRSet(req.PCRs); reason != "" {
 		result.Checks = append(result.Checks, AppraisalCheck{Name: AppraisalCheckQuote, Outcome: AppraisalForged, Reason: reason})
+		// A supplied IMA list is still appraised, with no verified quote:
+		// the result tells a list that could not be anchored from no list.
+		if req.IMALog != nil {
+			result.Checks = append(result.Checks, replayIMA(req.IMALog, nil, nil).judge(nil, result))
+		}
 		finishVerdict(result)
 		return result, nil, nil, nil
 	}
@@ -1169,6 +1174,13 @@ func (a *Appraiser) appraiseBaseline(ctx context.Context, tenant, name string, q
 					[]pcrDivergence{{Index: idx, Expected: listed, Quoted: value}}, manifest, nil
 			}
 		}
+	}
+	// A list that replays to the quote replaces register 10's signed value
+	// only when the same signed reference values carry an os file policy
+	// to judge it with: a PCR-only manifest keeps its signed register 10,
+	// whatever the list (an aggregate-only one included).
+	if judged.ima && !hasOSFilePolicy(manifest) {
+		judged.ima = false
 	}
 	if judged.any() {
 		boot := make(map[int][][]byte, len(reference))

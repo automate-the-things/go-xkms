@@ -49,6 +49,10 @@ const (
 	MaxIMASize = 64 << 20
 	// MaxIMAEntries bounds the number of entries in a measurement list.
 	MaxIMAEntries = 1_000_000
+	// MaxIMAPath bounds an entry's path (its n-ng field) in bytes, its
+	// terminating NUL included: the kernel's PATH_MAX. A longer one is
+	// malformed, so no single path can hold the list's whole size budget.
+	MaxIMAPath = 4096
 
 	imaTemplateDigestSize = 20
 	imaMaxTemplateName    = 255
@@ -78,6 +82,23 @@ var (
 	// value of the wrong length for its bank.
 	ErrIMABank = errors.New("evidence: IMA replay needs a SHA-256, SHA-384 or SHA-512 register value")
 )
+
+// IMATemplateError is the ErrIMATemplate of one entry: it names the entry
+// and its template, so a caller can report a genuine list of an
+// unsupported template (ima-buf, for one) as unsupported, not as forged.
+type IMATemplateError struct {
+	// Entry is the entry's position in the list, from 0.
+	Entry int
+	// Template is the entry's template name, as the list supplies it.
+	Template string
+}
+
+func (e *IMATemplateError) Error() string {
+	return ErrIMATemplate.Error() + ": entry " + strconv.Itoa(e.Entry) + ": template " + strconv.Quote(e.Template)
+}
+
+// Unwrap makes errors.Is(err, ErrIMATemplate) hold.
+func (e *IMATemplateError) Unwrap() error { return ErrIMATemplate }
 
 // imaFileHash names the file digest algorithms of a d-ng field.
 var imaFileHash = map[string]crypto.Hash{
@@ -241,7 +262,7 @@ func (r *imaReader) entry(n int) (*IMAEntry, error) {
 	case IMATemplateSig:
 		fields = 3
 	default:
-		return nil, &errs.Detail{Err: ErrIMATemplate, Detail: "entry " + strconv.Itoa(n) + ": template " + strconv.Quote(string(name))}
+		return nil, &IMATemplateError{Entry: n, Template: string(name)}
 	}
 	dataLen, err := r.u32(n, "template data length")
 	if err != nil {
@@ -295,6 +316,9 @@ func (e *IMAEntry) parseFields(data []byte, fields, start, n int) error {
 	}
 	e.FileDigest = digest
 
+	if len(values[1]) > MaxIMAPath {
+		return imaFail(start, n, "n-ng field is over "+strconv.Itoa(MaxIMAPath)+" bytes")
+	}
 	path, ok := bytes.CutSuffix(values[1], []byte{0})
 	if !ok || len(path) == 0 || bytes.IndexByte(path, 0) >= 0 {
 		return imaFail(start, n, "n-ng field is not a NUL-terminated name")
