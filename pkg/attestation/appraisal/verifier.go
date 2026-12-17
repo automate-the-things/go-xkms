@@ -1037,8 +1037,12 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 		} else {
 			launchCheck.Reason = launchLogScope(host, quote.Selected)
 			// Only a log that replays to the registers a verified quote
-			// vouches for proves its launches.
-			result.LaunchEntries, result.PolicyExceptions = provenLaunches(host)
+			// vouches for proves its launches, and only when every logged
+			// launch register the quote selects is replayed: a partial
+			// replay leaves the launches unset.
+			if launchLogFullyReplayed(host, quote.Selected) {
+				result.LaunchEntries, result.PolicyExceptions = provenLaunches(host)
+			}
 		}
 		result.Checks = append(result.Checks, launchCheck)
 	}
@@ -1542,6 +1546,22 @@ func launchLogScope(ev *HostEvidence, selected []int) string {
 		scope += "; logged registers outside the bank are unproven"
 	}
 	return scope
+}
+
+// launchLogFullyReplayed reports whether every register of the quote's
+// verified selection that holds a launch of ev's log in ev.PCRBank is among
+// the registers ev replays (ev.LaunchPCRs).
+func launchLogFullyReplayed(ev *HostEvidence, selected []int) bool {
+	for i := range ev.LaunchLog {
+		e := &ev.LaunchLog[i]
+		if e.Kind != MeasurementLogLaunch || e.Bank != ev.PCRBank || !slices.Contains(selected, e.PCR) {
+			continue
+		}
+		if !slices.ContainsFunc(ev.LaunchPCRs, func(index uint32) bool { return int(index) == e.PCR }) {
+			return false
+		}
+	}
+	return true
 }
 
 // pcrList renders PCR indices as a comma-separated list.
