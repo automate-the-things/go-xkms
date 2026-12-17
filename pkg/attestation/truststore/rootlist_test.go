@@ -179,6 +179,46 @@ func TestApplyRootList_ReaddedRootLeavesWithdrawal(t *testing.T) {
 	assert.NotContains(t, removed, Fingerprint(root))
 }
 
+// PlatformRootSnapshot takes the positions and the list withdrawals from
+// one read of the list records: the snapshot names the list whose
+// withdrawals it carries, beside the roots removed or quarantined one by
+// one.
+func TestPlatformRootSnapshot_PositionsMatchWithdrawals(t *testing.T) {
+	store := newTestDAOTrustStore(t)
+	ctx := context.Background()
+	auth := newTestListAuthority(t, "authority")
+	a := auth.authority(PurposeTPMManufacturer)
+	root := generateTestCert(t, "Root")
+	removed := generateTestCert(t, "Removed")
+	quarantined := generateTestCert(t, "Quarantined")
+	require.NoError(t, store.Add(ctx, removed, purposeOpts(PurposeUserCA)))
+	require.NoError(t, store.Delete(ctx, Fingerprint(removed)))
+	require.NoError(t, store.Add(ctx, quarantined, purposeOpts(PurposeSynced)))
+
+	_, err := store.ApplyRootList(ctx, a, auth.signedList(t, PurposeTPMManufacturer, 1, root))
+	require.NoError(t, err)
+	pos, err := store.ApplyRootList(ctx, a, auth.signedList(t, PurposeTPMManufacturer, 2))
+	require.NoError(t, err)
+	snap, err := store.PlatformRootSnapshot()
+	require.NoError(t, err)
+	assert.Equal(t, []RootListPosition{pos}, snap.Positions)
+	assert.ElementsMatch(t, []string{Fingerprint(root), Fingerprint(removed)}, snap.Removed)
+	assert.Equal(t, []string{Fingerprint(quarantined)}, fingerprints(snap.Quarantined))
+
+	// A newer list restores the root: the snapshot reports that list and
+	// no longer withdraws it.
+	pos, err = store.ApplyRootList(ctx, a, auth.signedList(t, PurposeTPMManufacturer, 3, root))
+	require.NoError(t, err)
+	snap, err = store.PlatformRootSnapshot()
+	require.NoError(t, err)
+	assert.Equal(t, []RootListPosition{pos}, snap.Positions)
+	assert.Equal(t, []string{Fingerprint(removed)}, snap.Removed)
+
+	require.NoError(t, store.Close())
+	_, err = store.PlatformRootSnapshot()
+	require.ErrorIs(t, err, ErrStoreClosed)
+}
+
 func TestApplyRootList_OlderOrSameListRefused(t *testing.T) {
 	store := newTestDAOTrustStore(t)
 	ctx := context.Background()
