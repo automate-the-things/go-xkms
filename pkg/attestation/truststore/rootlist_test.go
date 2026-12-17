@@ -265,7 +265,9 @@ func TestRootListAdministration_ReflectsTheEffectiveSet(t *testing.T) {
 	_, _, err = store.Get(ctx, Fingerprint(superseded))
 	require.ErrorIs(t, err, ErrCertificateNotFound)
 
-	for name, fp := range map[string]string{"listed": Fingerprint(listed), "both": Fingerprint(both), "superseded": Fingerprint(superseded)} {
+	// A root held one by one beside a list keeps a grant of its own: see
+	// TestRootList_IndividualGrantBesideAListIsWithdrawable.
+	for name, fp := range map[string]string{"listed": Fingerprint(listed), "superseded": Fingerprint(superseded)} {
 		require.ErrorIs(t, store.Delete(ctx, fp), ErrRootListManaged, "remove %s", name)
 		_, err = store.SetPurpose(ctx, fp, PurposeSynced)
 		require.ErrorIs(t, err, ErrRootListManaged, "quarantine %s", name)
