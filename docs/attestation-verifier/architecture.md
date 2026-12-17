@@ -348,17 +348,23 @@ v0.49.0-alpha, which predates the move).
   must chain to) or a `reference-signer` (a CA or pinned key a signed CoRIM
   must verify under). They are managed with `PutEndorsement`,
   `ListEndorsements` and `DeleteEndorsement`
-  (`pkg/attestation/appraisal/verifier.go:430`, `:525`, `:604`).
-- **Reference values.** `PutReferenceValues` (`verifier.go:615`) stores a
+  (`pkg/attestation/appraisal/verifier.go:557`, `:651`, `:730`).
+- **Reference values.** `PutReferenceValues` (`verifier.go:739`) stores a
   signed CoRIM only if a stored reference-signer verifies it; otherwise it
   returns `ErrReferenceValuesRejected`. `GetReferenceValues`,
-  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:756`,
-  `:765`, `:778`) read and remove them.
-- **Quote appraisal.** `AppraiseQuote` (`verifier.go:790`) runs four checks:
+  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:882`,
+  `:891`, `:904`) read and remove them.
+- **Quote appraisal.** `AppraiseQuote` (`verifier.go:913`) runs four checks:
   the AK certificate, the quote, the event log and the baseline. Each check
   reports `pass`, `forged`, `absent` or `skipped`. The result is verified only
-  if every check that ran passed and none was absent.
-- **Hosts and containers.** `AppraiseHost` (`pkg/attestation/appraisal/host.go:155`)
+  if every check that ran passed and none was absent. Every result has its own
+  identifier, a format version and the platform class the Verifier judged.
+  It names the launch entries of the launch log, and those a policy exception
+  (an allow-unsigned grant) admitted, only when the log replays to every
+  launch register a verified quote vouches for: an altered log yields none.
+  An Appraiser with a results store keeps every result under its identifier
+  (`Results.Get`), besides the latest result of each attestation key.
+- **Hosts and containers.** `AppraiseHost` (`pkg/attestation/appraisal/host.go:172`)
   refuses a host whose quoted PCRs diverge from the reference values, with a
   `*HostAppraisalError` that unwraps to `ErrHostNotVerified`, and also to
   `ErrPCRMismatch` when PCRs diverged. It also refuses PCR reads that do not
@@ -372,16 +378,16 @@ v0.49.0-alpha, which predates the move).
   (`callerTenant`), so one tenant cannot read or appraise against another's
   records. Each verb names its permission: `attestation_endorsements`,
   `attestation_reference_values` and `attestation_verifier`
-  (`pkg/auth/permissions.go:156`, `:161`, `:166`). The SDK re-exports the
+  (`pkg/auth/permissions.go:137`, `:142`, `:147`). The SDK re-exports the
   package in `sdk/go/attestation_appraisal.go` (`NewAttestationAppraiser`,
-  `NewAttestationAppraisalStore`, `:48`, `:80`).
+  `NewAttestationAppraisalStore`, `:48`, `:85`).
 - **Transports.** The eight endorsement, reference-value and quote verbs are
   `transport.AttestationAppraisalService`
   (`pkg/api/transport/types_attestation_appraisal.go:27`), part of the
   transport `Client` (`pkg/api/transport/client.go:730`). The server routes
-  are REST (`pkg/api/rest/routes.go:505`), gRPC
+  are REST (`pkg/api/rest/routes.go:522`), gRPC
   (`pkg/api/grpc/service_attestation_appraisal.go:84`) and MCP
-  (`pkg/api/mcp/server.go:563`). Each gates on the verb's permission and maps
+  (`pkg/api/mcp/server.go:565`). Each gates on the verb's permission and maps
   the Verifier's errors through `apierrors.AttestationAppraisalClassOf`
   (`pkg/api/apierrors/tables.go:409`). A server with no
   Appraiser answers unavailable. The client transports carry the verbs over
@@ -594,8 +600,8 @@ SPEC row `attestation-results` (#2820) names the claim registry as one of
 the pieces that come first. `pkg/attestation/claims` (#2793) is that
 registry: the one list of claim names evidence, appraisal results and
 manifests may carry. `registry.json`, embedded and versioned, gives each
-claim its value type, its layer, the classes it may carry and its
-disclosure levels, and marks the claims a result must carry.
+claim its value type, its layer, the classes it may carry, its
+disclosure levels and whether it is mandatory.
 
 - **Classes.** `measured` (recorded by a measuring root), `verified`
   (checked by the appraiser), `endorsed` (vouched for by a signer) or
@@ -606,7 +612,12 @@ disclosure levels, and marks the claims a result must carry.
   level policy may open it to, from the widest to the narrowest: `public`,
   `member`, `customer`, `party`. The floor never sits above the default.
 - **Mandatory claims.** Every claim states `mandatory` as an explicit
-  boolean; an omitted or null member is refused at load.
+  boolean; an omitted or null member is refused at load. `mandatory` is
+  registry metadata about the evidence claim. It does not define the fields
+  of the signed result payload: `pkg/attestation/results.Result` carries a
+  trust vector, a class and its basis, not the claims marked mandatory
+  (`ak_certificate_pem`, `quote`, `pcrs`, `nonce`), and a consumer must not
+  refuse a signed per-layer result for lacking them.
 - **Names follow the producers.** A claim is registered under the name its
   producer serializes: the AK chain is `ak_certificate_pem`, as the
   appraisal request and the peer evidence transport carry it; the nonce is

@@ -28,8 +28,8 @@ import (
 )
 
 // TestAdminRequest_UnservedRPCIsRefusedLocally sends the admin operations
-// AdminService does not define -- the tenant CA operations and the tenant
-// status update, which the REST API alone serves -- to an address nothing
+// AdminService does not define -- the tenant CA operations, which the REST
+// API alone serves -- to an address nothing
 // listens on. The transport must refuse them as unimplemented before it
 // dials, rather than send a call no xkmsd can answer.
 func TestAdminRequest_UnservedRPCIsRefusedLocally(t *testing.T) {
@@ -52,7 +52,6 @@ func TestAdminRequest_UnservedRPCIsRefusedLocally(t *testing.T) {
 		{"admin.tenant.ca", "caStatus"},
 		{"admin.tenant.ca", "status"},
 		{"admin.tenant.ca", "updateIntermediateCAStatus"},
-		{"admin.tenant", "updateStatus"},
 	}
 	for _, c := range calls {
 		t.Run(c.service+"/"+c.method, func(t *testing.T) {
