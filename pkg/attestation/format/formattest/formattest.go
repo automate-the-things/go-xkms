@@ -190,7 +190,27 @@ func (c *checker) run() {
 		c.failf("other device evidence: %v", err)
 		return
 	}
-	if other, err := c.verify(otherPayload, issued, c.fixture.Anchors); err == nil && other != nil && other.Device == accepted.Device {
+	other, err := c.verify(otherPayload, issued, c.fixture.Anchors)
+	switch {
+	case err != nil:
+	case other == nil || other.Device == "":
+		c.failf("another device: its evidence is accepted and names no device")
+	case other.Device == accepted.Device:
 		c.failf("another device: its evidence passes as device %q", accepted.Device)
+	}
+
+	// Same device: its evidence for a new challenge names the device it
+	// named before, so one device is one identity across challenges.
+	again, err := c.fixture.Evidence(fresh)
+	if err != nil {
+		c.failf("evidence: %v", err)
+		return
+	}
+	repeat, err := c.verify(again, fresh, c.fixture.Anchors)
+	switch {
+	case err != nil:
+		c.failf("same device: its evidence for a new challenge is refused: %v", err)
+	case repeat == nil || repeat.Device != accepted.Device:
+		c.failf("same device: its evidence for a new challenge does not name device %q", accepted.Device)
 	}
 }
