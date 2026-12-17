@@ -18,9 +18,11 @@ import (
 	"crypto"
 	"crypto/rsa"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -415,6 +417,57 @@ func TestDeleteKey_MetadataDeleteFailurePropagates(t *testing.T) {
 
 	if err := be.DeleteKey(ctx, attrs); err == nil {
 		t.Fatal("DeleteKey must report a failure to remove the metadata record")
+	}
+}
+
+
+// TestDeleteKey_RetryAfterMetadataDeleteFailureLeavesNoRecord: a DeleteKey
+// whose metadata removal fails must be completable by a retry. The record must
+// not survive the retry, or a later key stored under the same identifier
+// without a record of its own is listed with the deleted key's tenant and
+// Exportable flag.
+func TestDeleteKey_RetryAfterMetadataDeleteFailureLeavesNoRecord(t *testing.T) {
+	keyStorage := storage.New()
+	real, err := NewBackend(&Config{KeyStorage: keyStorage, AllowPlaintextKeys: true})
+	if err != nil {
+		t.Fatalf("NewBackend failed: %v", err)
+	}
+	be := real.(*PKCS8Backend)
+	defer func() { _ = be.Close() }()
+
+	ctx := context.Background()
+	attrs := tenantRSAAttrs("tenant-a", "orphan.com")
+	attrs.Exportable = true
+	if _, err := be.GenerateKey(ctx, attrs); err != nil {
+		t.Fatalf("GenerateKey failed: %v", err)
+	}
+
+	be.storage = &metaDeleteFailStorage{Backend: keyStorage}
+	if err := be.DeleteKey(ctx, attrs); err == nil {
+		t.Fatal("DeleteKey must report a failure to remove the metadata record")
+	}
+
+	// The store recovers; the caller retries the delete.
+	be.storage = keyStorage
+	if err := be.DeleteKey(ctx, attrs); err != nil && !errors.Is(err, backend.ErrKeyNotFound) {
+		t.Fatalf("retried DeleteKey failed: %v", err)
+	}
+	if _, err := keyStorage.Get(ctx, metadataPath(attrs.ID())); err == nil {
+		t.Fatal("the metadata record outlived a retried delete of its key")
+	}
+
+	// A key stored under the same identifier with no record of its own (the
+	// state of a key written before records existed) must not be listed with
+	// the deleted key's attributes.
+	if err := storage.SaveKey(ctx, keyStorage, attrs.ID(), []byte("key material")); err != nil {
+		t.Fatalf("SaveKey failed: %v", err)
+	}
+	listed, err := be.ListKeys(ctx)
+	if err != nil {
+		t.Fatalf("ListKeys failed: %v", err)
+	}
+	if findByCN(t, listed, "orphan.com").Exportable {
+		t.Error("a later key under the same identifier inherited the deleted key's exportable flag")
 	}
 }
 
