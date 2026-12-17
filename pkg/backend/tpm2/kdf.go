@@ -58,6 +58,11 @@ func (b *Backend) DeriveFromSymmetricKey(ctx context.Context, attrs *types.KeyAt
 	if attrs == nil {
 		return nil, ErrInvalidKeyAttributes
 	}
+	// A reserved object, such as a vTPM's state key, derives nothing for a
+	// caller.
+	if err := b.refuseReserved(attrs); err != nil {
+		return nil, err
+	}
 	if params == nil {
 		return nil, &errs.Detail{Err: types.ErrUnsupportedKDFAlgorithm, Detail: "nil KDF parameters"}
 	}
