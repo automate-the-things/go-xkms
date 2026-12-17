@@ -22,10 +22,14 @@ import (
 )
 
 // The server registers tpm and dice, whose root purposes are the stored
-// endorsement kinds ak-root and ek-root.
+// endorsement kinds ak-root and ek-root, and Android key attestation, which
+// the appraiser checks itself under android-root.
 func TestAttestationFormats_RegistersTPMAndDICE(t *testing.T) {
 	reg, err := BuildAttestationFormats()
 	require.NoError(t, err)
-	assert.Equal(t, []format.Name{"dice", "tpm"}, reg.Names())
-	assert.Equal(t, []string{"ak-root", "ek-root"}, reg.RootPurposes())
+	assert.Equal(t, []format.Name{"android-key-attestation", "dice", "tpm"}, reg.Names())
+	assert.Equal(t, []string{"ak-root", "android-root", "ek-root"}, reg.RootPurposes())
+	class, ok := reg.Class("android-key-attestation")
+	assert.True(t, ok)
+	assert.Equal(t, "trustzone", class)
 }
