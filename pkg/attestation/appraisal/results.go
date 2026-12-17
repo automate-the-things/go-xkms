@@ -14,6 +14,7 @@
 package appraisal
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -55,6 +56,11 @@ var (
 	// ErrResultExists reports that a result is already kept under the
 	// identifier: a kept result is never replaced.
 	ErrResultExists = errors.New("attestation results: a result is already kept under this identifier")
+
+	// ErrResultKeepNotAtomic reports that Keep was given a store without
+	// conditional writes: it cannot keep a result without risking that a
+	// second Keep of the identifier replaces it.
+	ErrResultKeepNotAtomic = errors.New("attestation results: keeping a result needs a store with conditional writes")
 )
 
 // ResultStore is the key-value store the attestation results are kept in.
@@ -278,22 +284,21 @@ func (r *Results) Keep(ctx context.Context, tenant string, result *AttestationRe
 	if err != nil {
 		return err
 	}
-	if atomic, ok := r.store.(AtomicResultStore); ok {
-		stored, err := atomic.PutIfAbsent(ctx, key, data)
-		if err != nil {
-			return err
-		}
-		if !stored {
-			return ErrResultExists
-		}
-		return nil
+	// Only an atomic insert keeps the promise that a kept result is never
+	// replaced: a read then a write lets two Keeps of one identifier both
+	// succeed.
+	atomic, ok := r.store.(AtomicResultStore)
+	if !ok {
+		return ErrResultKeepNotAtomic
 	}
-	if _, found, err := r.store.Get(ctx, key); err != nil {
+	stored, err := atomic.PutIfAbsent(ctx, key, data)
+	if err != nil {
 		return err
-	} else if found {
+	}
+	if !stored {
 		return ErrResultExists
 	}
-	return r.store.Put(ctx, key, data)
+	return nil
 }
 
 // Get returns the tenant's result kept under id; found is false when none
@@ -366,6 +371,38 @@ func (s *DAOResultStore) Put(ctx context.Context, key string, value []byte) erro
 		return &StoreError{Op: "put", Key: key, Err: err}
 	}
 	return nil
+}
+
+// PutIfAbsent stores value under key only when no record is there,
+// reporting whether this call stored it. The check and the write are one
+// guarded store operation.
+func (s *DAOResultStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	stored, err := s.records.SaveIfAbsent(ctx, &resultEntity{Key: key, Value: value})
+	if err != nil {
+		return false, &StoreError{Op: "put-if-absent", Key: key, Err: err}
+	}
+	return stored, nil
+}
+
+// CompareAndSwap replaces the record under key with next only while it
+// still holds expected, reporting whether this call replaced it. The
+// comparison and the write are one guarded store operation.
+func (s *DAOResultStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	current, err := s.records.GetByNaturalKey(ctx, key)
+	if qrdbsdk.IsDAONotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, &StoreError{Op: "compare-and-swap", Key: key, Err: err}
+	}
+	if !bytes.Equal(current.Value, expected) {
+		return false, nil
+	}
+	swapped, err := s.records.CompareAndSwap(ctx, current, &resultEntity{ID: current.ID, Key: key, Value: next})
+	if err != nil {
+		return false, &StoreError{Op: "compare-and-swap", Key: key, Err: err}
+	}
+	return swapped, nil
 }
 
 // Scan returns every record whose key starts with prefix.
