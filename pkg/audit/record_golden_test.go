@@ -41,13 +41,9 @@ const auditRecordGoldenPath = "testdata/stored-format/audit-record-v1.json"
 
 var auditRecordGoldenTime = time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
 
-// emitGoldenAuditRecord emits a fixed event through audit.Emit and returns
-// the record the node sink stored.
-func emitGoldenAuditRecord(t *testing.T) qrdbsdk.NodeAuditEvent {
-	t.Helper()
-	sink := qrdbsdk.NewAuditRingBuffer(4)
-	ctx := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "alice", TenantID: "acme"})
-	err := audit.Emit(ctx, sink, &audit.Event{
+// goldenAuditEvent is the fixed event the audit goldens record.
+func goldenAuditEvent() *audit.Event {
+	return &audit.Event{
 		Timestamp:  auditRecordGoldenTime,
 		Subject:    "alice",
 		Action:     "sign",
@@ -55,7 +51,25 @@ func emitGoldenAuditRecord(t *testing.T) qrdbsdk.NodeAuditEvent {
 		ResourceID: "key-1",
 		Outcome:    audit.OutcomeAllow,
 		Details:    map[string]string{"transport": "grpc", "remote_addr": "10.0.0.7", "role": "operator"},
-	})
+	}
+}
+
+// chainedAuditEvent is the golden event's n-th successor in a trail, n
+// minutes later; its record carries the hash of the one before it.
+func chainedAuditEvent(n int) *audit.Event {
+	ev := goldenAuditEvent()
+	ev.Timestamp = auditRecordGoldenTime.Add(time.Duration(n) * time.Minute)
+	ev.Action = "verify"
+	return ev
+}
+
+// emitGoldenAuditRecord emits a fixed event through audit.Emit and returns
+// the record the node sink stored.
+func emitGoldenAuditRecord(t *testing.T) qrdbsdk.NodeAuditEvent {
+	t.Helper()
+	sink := qrdbsdk.NewAuditRingBuffer(4)
+	ctx := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "alice", TenantID: "acme"})
+	err := audit.Emit(ctx, sink, goldenAuditEvent())
 	if err != nil {
 		t.Fatalf("Emit: %v", err)
 	}
@@ -97,6 +111,12 @@ func TestAuditRecordGolden_DecodesTheGoldenRecord(t *testing.T) {
 	if err := json.Unmarshal(readAuditRecordGolden(t), &ev); err != nil {
 		t.Fatalf("decode audit record: %v", err)
 	}
+	checkGoldenAuditEvent(t, ev)
+}
+
+// checkGoldenAuditEvent checks each field of a recorded golden event.
+func checkGoldenAuditEvent(t *testing.T, ev qrdbsdk.NodeAuditEvent) {
+	t.Helper()
 	checks := []struct{ name, got, want string }{
 		{"actor", ev.Actor, "alice"},
 		{"tenant", ev.TenantID, "acme"},
@@ -119,6 +139,99 @@ func TestAuditRecordGolden_DecodesTheGoldenRecord(t *testing.T) {
 	}
 	if !ev.Timestamp.Equal(auditRecordGoldenTime) {
 		t.Errorf("timestamp = %v, want %v", ev.Timestamp, auditRecordGoldenTime)
+	}
+}
+
+// auditTrailGoldenPath is a durable audit trail: the hash-chained NDJSON
+// file the node's file logger (qrdbsdk.NewAuditFileLogger) wrote for the
+// golden event and one chained successor, emitted through audit.Emit; the
+// second record carries prev_hash. A trail an earlier release wrote
+// must reopen, verify and answer queries after an upgrade.
+const auditTrailGoldenPath = "testdata/stored-format/audit-trail-v1.ndjson"
+
+// chainVerifier is the chain check the file logger offers beyond
+// NodeAuditLogger.
+type chainVerifier interface {
+	VerifyChain(ctx context.Context) error
+}
+
+// TestAuditRecordGolden_FileLoggerReopensTheCommittedTrail reopens a copy of
+// the committed trail with the durable file logger, verifies its hash chain,
+// reads the golden event back through the logger's Query, and appends a new
+// event that continues the chain.
+func TestAuditRecordGolden_FileLoggerReopensTheCommittedTrail(t *testing.T) {
+	ctx := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "alice", TenantID: "acme"})
+
+	if *updateAuditRecordGolden {
+		path := filepath.Join(t.TempDir(), "audit.ndjson")
+		sink, err := qrdbsdk.NewAuditFileLogger(path)
+		if err != nil {
+			t.Fatalf("NewAuditFileLogger: %v", err)
+		}
+		for _, ev := range []*audit.Event{goldenAuditEvent(), chainedAuditEvent(1)} {
+			if err := audit.Emit(ctx, sink, ev); err != nil {
+				t.Fatalf("Emit: %v", err)
+			}
+		}
+		if err := sink.Close(); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(auditTrailGoldenPath, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	committed, err := os.ReadFile(auditTrailGoldenPath)
+	if err != nil {
+		t.Fatalf("read golden %s (generate with -update): %v", auditTrailGoldenPath, err)
+	}
+	path := filepath.Join(t.TempDir(), "audit.ndjson")
+	if err := os.WriteFile(path, committed, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	sink, err := qrdbsdk.NewAuditFileLogger(path)
+	if err != nil {
+		t.Fatalf("the file logger does not reopen the committed trail: %v", err)
+	}
+	t.Cleanup(func() { _ = sink.Close() })
+	verifier, ok := sink.(chainVerifier)
+	if !ok {
+		t.Fatalf("the file logger %T offers no chain verification", sink)
+	}
+	if err := verifier.VerifyChain(ctx); err != nil {
+		t.Fatalf("the committed trail does not verify: %v", err)
+	}
+
+	page, err := sink.Query(ctx, qrdbsdk.NodeAuditFilter{Actor: "alice"})
+	if err != nil {
+		t.Fatalf("Query: %v", err)
+	}
+	if len(page.Events) != 2 {
+		t.Fatalf("the committed trail answers %d events for alice, want 2", len(page.Events))
+	}
+	checkGoldenAuditEvent(t, page.Events[0])
+	if page.Events[1].Action != "verify" || !page.Events[1].Timestamp.Equal(chainedAuditEvent(1).Timestamp) {
+		t.Errorf("second record = %s at %v, want the chained verify event", page.Events[1].Action, page.Events[1].Timestamp)
+	}
+
+	// The reopened trail continues: a new event appends to the old chain.
+	if err := audit.Emit(ctx, sink, chainedAuditEvent(2)); err != nil {
+		t.Fatalf("Emit onto the reopened trail: %v", err)
+	}
+	if err := verifier.VerifyChain(ctx); err != nil {
+		t.Fatalf("the chain does not verify after an append to the committed trail: %v", err)
+	}
+	page, err = sink.Query(ctx, qrdbsdk.NodeAuditFilter{Actor: "alice"})
+	if err != nil {
+		t.Fatalf("Query: %v", err)
+	}
+	if len(page.Events) != 3 {
+		t.Fatalf("the trail answers %d events for alice after the append, want 3", len(page.Events))
 	}
 }
 
