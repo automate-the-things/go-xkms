@@ -53,9 +53,9 @@ var (
 	ErrUnknownKey = errors.New("results: no key for the result's key id")
 )
 
-// HeaderKeyID is the JWS protected header that carries the key id of the
+// headerKeyID is the JWS protected header that carries the key id of the
 // key a result is signed with (RFC 7515 §4.1.4).
-const HeaderKeyID = "kid"
+const headerKeyID = "kid"
 
 // KeyID returns the key id a result signed by pub's private key carries in
 // its "kid" header: the unpadded base64url SHA-256 of pub's DER
@@ -165,7 +165,7 @@ func signToken(key crypto.Signer, alg jose.SignatureAlgorithm, payload []byte) (
 		}
 		signer, err := jose.NewSigner(
 			jose.SigningKey{Algorithm: alg, Key: cryptosigner.Opaque(key)},
-			(&jose.SignerOptions{}).WithType(MediaType).WithHeader(HeaderKeyID, kid),
+			(&jose.SignerOptions{}).WithType(MediaType).WithHeader(headerKeyID, kid),
 		)
 		if err != nil {
 			return "", fmt.Errorf("%w: %w", ErrInvalidIssuer, err)
