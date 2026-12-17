@@ -78,6 +78,9 @@ type tenantCAEntry struct {
 	rootSigner      crypto.Signer
 	intermediateCAs map[string]*tenantIntermediateCAEntry
 	defaultIntCA    string
+	// missingCAs names the CAs the tenant record holds whose key or
+	// certificate is not in the key service; see loadTenantCAs.
+	missingCAs map[string]struct{}
 }
 
 // tenantIntermediateCAEntry represents a cached tenant intermediate CA.
@@ -370,7 +373,8 @@ func (s *TenantAwareAdminService) ReleaseTenant(ctx context.Context, tenantID st
 		}
 	}
 
-	// Clean up tenant CAs from cache
+	// Remove the tenant's CA keys from the backend, then the cache.
+	s.releaseTenantCAKeys(ctx, tenantID)
 	s.mu.Lock()
 	delete(s.tenantCAs, tenantID)
 	s.mu.Unlock()
@@ -804,16 +808,28 @@ func (s *TenantAwareAdminService) CreateTenantRootCA(ctx context.Context, tenant
 	}
 
 	if err := s.loadTenantCAs(ctx, tenantID); err != nil {
-		return nil, caerrors.StorageFailureError("admin: %s", err)
+		return nil, caerrors.Wrap(caerrors.StorageFailure, err, "admin: %s", err)
 	}
 
 	// Check if tenant already has a root CA
 	s.mu.RLock()
-	if entry, exists := s.tenantCAs[tenantID]; exists && entry.rootCA != nil {
+	entry, exists := s.tenantCAs[tenantID]
+	if exists && entry.rootCA != nil {
 		s.mu.RUnlock()
 		return nil, ErrTenantRootCAExists
 	}
+	replacesMissing := exists && entry.isMissing(kms.TenantRootCAID)
 	s.mu.RUnlock()
+	if replacesMissing {
+		// The record names a root whose key is not in the key service: what
+		// is left of it there (a key without its certificate, or the
+		// reverse) is removed so the root is created again in its place.
+		if keys := s.tenantCAKeys(); keys != nil {
+			if err := keys.DeleteCA(ctx, tenantID, kms.TenantRootCAID); err != nil {
+				return nil, caerrors.Wrap(caerrors.StorageFailure, err, "admin: failed to remove the remains of the missing root CA: %s", err)
+			}
+		}
+	}
 
 	// Parse key algorithm
 	keyAlgo, err := parseKeyAlgorithm(req.KeyAlgorithm)
@@ -898,6 +914,7 @@ func (s *TenantAwareAdminService) CreateTenantRootCA(ctx context.Context, tenant
 	}
 	s.tenantCAs[tenantID].rootCA = cert
 	s.tenantCAs[tenantID].rootSigner = signer
+	delete(s.tenantCAs[tenantID].missingCAs, kms.TenantRootCAID)
 	s.mu.Unlock()
 
 	// Update tenant entity with root CA info
@@ -971,7 +988,7 @@ func (s *TenantAwareAdminService) CreateTenantIntermediateCA(ctx context.Context
 
 	if req.ParentType == "tenant" {
 		if err := s.loadTenantCAs(ctx, tenantID); err != nil {
-			return nil, caerrors.StorageFailureError("admin: %s", err)
+			return nil, caerrors.Wrap(caerrors.StorageFailure, err, "admin: %s", err)
 		}
 		// Use tenant's root CA as parent
 		s.mu.RLock()
@@ -1165,7 +1182,7 @@ func (s *TenantAwareAdminService) GetTenantIntermediateCA(ctx context.Context, t
 	}
 
 	if err := s.loadTenantCAs(ctx, tenantID); err != nil {
-		return nil, caerrors.StorageFailureError("admin: %s", err)
+		return nil, caerrors.Wrap(caerrors.StorageFailure, err, "admin: %s", err)
 	}
 	s.mu.RLock()
 	entry, exists := s.tenantCAs[tenantID]
@@ -1207,7 +1224,7 @@ func (s *TenantAwareAdminService) ListTenantIntermediateCAs(ctx context.Context,
 	}
 
 	if err := s.loadTenantCAs(ctx, tenantID); err != nil {
-		return nil, caerrors.StorageFailureError("admin: %s", err)
+		return nil, caerrors.Wrap(caerrors.StorageFailure, err, "admin: %s", err)
 	}
 	s.mu.RLock()
 	entry, exists := s.tenantCAs[tenantID]
@@ -1260,7 +1277,7 @@ func (s *TenantAwareAdminService) UpdateTenantIntermediateCAStatus(ctx context.C
 	}
 
 	if err := s.loadTenantCAs(ctx, tenantID); err != nil {
-		return caerrors.StorageFailureError("admin: %s", err)
+		return caerrors.Wrap(caerrors.StorageFailure, err, "admin: %s", err)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1336,7 +1353,7 @@ func (s *TenantAwareAdminService) SetTenantDefaultIntermediateCA(ctx context.Con
 	}
 
 	if err := s.loadTenantCAs(ctx, tenantID); err != nil {
-		return caerrors.StorageFailureError("admin: %s", err)
+		return caerrors.Wrap(caerrors.StorageFailure, err, "admin: %s", err)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1392,10 +1409,11 @@ func (s *TenantAwareAdminService) GetTenantCAStatus(ctx context.Context, tenantI
 	}
 
 	if err := s.loadTenantCAs(ctx, tenantID); err != nil {
-		return nil, caerrors.StorageFailureError("admin: %s", err)
+		return nil, caerrors.Wrap(caerrors.StorageFailure, err, "admin: %s", err)
 	}
 	s.mu.RLock()
 	entry, exists := s.tenantCAs[tenantID]
+	missingCAs := exists && len(entry.missingCAs) > 0
 	s.mu.RUnlock()
 
 	result := &TenantCAStatusInfo{
@@ -1460,9 +1478,10 @@ func (s *TenantAwareAdminService) GetTenantCAStatus(ctx context.Context, tenantI
 
 	result.DefaultIntermediateCAID = entry.defaultIntCA
 
-	// Can issue certs if any CA is active or global CA is available
+	// Can issue certs if any CA is active or global CA is available; a
+	// tenant whose CAs have no key never issues under the global CA.
 	result.CanIssueCerts = result.ActiveCACount > 0
-	if !result.CanIssueCerts && s.AdminService != nil && s.ca != nil {
+	if !result.CanIssueCerts && !missingCAs && s.AdminService != nil && s.ca != nil {
 		root, err := s.ca.TrustedRoot()
 		if err == nil && root != nil {
 			result.CanIssueCerts = true
@@ -2034,10 +2053,11 @@ func (s *TenantAwareAdminService) storeKeyAndCert(ctx context.Context, tenantID,
 // 3. Global default intermediate CA
 func (s *TenantAwareAdminService) GetTenantSigningCA(ctx context.Context, tenantID string) (crypto.Signer, *x509.Certificate, error) {
 	if err := s.loadTenantCAs(ctx, tenantID); err != nil {
-		return nil, nil, caerrors.StorageFailureError("admin: %s", err)
+		return nil, nil, caerrors.Wrap(caerrors.StorageFailure, err, "admin: %s", err)
 	}
 	s.mu.RLock()
 	entry, exists := s.tenantCAs[tenantID]
+	missingCAs := exists && len(entry.missingCAs) > 0
 	s.mu.RUnlock()
 
 	if exists {
@@ -2058,6 +2078,12 @@ func (s *TenantAwareAdminService) GetTenantSigningCA(ctx context.Context, tenant
 		// Priority 3: Tenant's root CA (sign directly)
 		if entry.rootSigner != nil && entry.rootCA != nil {
 			return entry.rootSigner, entry.rootCA, nil
+		}
+
+		// A tenant whose CAs have no key in the key service has CAs of its
+		// own: it never signs under the global CA in their place.
+		if missingCAs {
+			return nil, nil, ErrTenantCAKeyMissing
 		}
 	}
 
