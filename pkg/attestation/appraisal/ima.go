@@ -79,6 +79,16 @@ const maxIMANamedPaths = 32
 // maxIMAReasonPaths is the number of paths a check's reason names.
 const maxIMAReasonPaths = 5
 
+// maxIMANamedBytes bounds the bytes of all the paths one appraisal names,
+// whatever their number: a path is up to evidence.MaxIMAPath bytes, and a
+// result is stored, returned and signed. A path over the budget is counted
+// in Omitted, never named.
+const maxIMANamedBytes = 16 << 10
+
+// maxIMAReasonPathBytes bounds each path a check's reason quotes; a longer
+// one is cut and marked with "...".
+const maxIMAReasonPathBytes = 256
+
 // IMAMeasurements is the os layer's evidence, the claim ima_measurements:
 // what the appraisal of an IMA measurement list found. It holds counts and
 // the paths of the files that did not affirm, never the list itself.
@@ -127,6 +137,10 @@ type IMAMeasurements struct {
 	Violations           int      `json:"violations,omitempty"`
 	ViolationPathsListed []string `json:"violation_paths_listed,omitempty"`
 	Omitted              int      `json:"omitted,omitempty"`
+	// UnsupportedTemplate names the first template the Verifier does not
+	// read (it reads ima-ng and ima-sig) when the list holds one: the list
+	// is then not judged, and its check is absent, not forged.
+	UnsupportedTemplate string `json:"unsupported_template,omitempty"`
 }
 
 // imaAppraisal carries an IMA list from its replay, before the boot
@@ -156,7 +170,18 @@ func replayIMA(list []byte, quote *evidence.Quote, proven map[int][]byte) *imaAp
 		proven:       proven,
 	}
 	log, err := evidence.ParseIMA(list)
-	if err != nil {
+	var unsupported *evidence.IMATemplateError
+	switch {
+	case errors.As(err, &unsupported):
+		// A list of a template this Verifier does not read (ima-buf, for
+		// one) may be genuine: nothing in it contradicts the quote, so it
+		// is unsupported, not forged. Register 10 stays in the fixed
+		// comparison.
+		a.measurements.UnsupportedTemplate = unsupported.Template
+		check := absentCheck(AppraisalCheckIMALog, "unsupported: "+err.Error())
+		a.failed = &check
+		return a
+	case err != nil:
 		a.failed = &AppraisalCheck{Name: AppraisalCheckIMALog, Outcome: AppraisalForged, Reason: err.Error()}
 		return a
 	}
@@ -208,17 +233,10 @@ func (a *imaAppraisal) judge(manifest *refvalue.Manifest, result *AttestationRes
 	if a.failed != nil {
 		return *a.failed
 	}
-	if manifest == nil {
-		return absentCheck(AppraisalCheckIMALog, "not evaluated: no signed reference values")
-	}
-	files, err := manifest.Files()
-	if err != nil {
-		return absentCheck(AppraisalCheckIMALog, "reference values: "+err.Error())
-	}
-	folders, err := manifest.Folders()
-	if err != nil {
-		return absentCheck(AppraisalCheckIMALog, "reference values: "+err.Error())
-	}
+	// What the quote establishes (the list's boot_aggregate against the
+	// quoted registers, and the violations it proves) is judged whatever
+	// the reference values: only the file comparisons need them.
+	files, folders, refs := osFilePolicy(manifest)
 	if len(folders) > 0 {
 		result.IMAPolicyExceptions = folders
 	}
@@ -246,11 +264,14 @@ func (a *imaAppraisal) judge(manifest *refvalue.Manifest, result *AttestationRes
 			continue
 		}
 		first = false
-		c.file(e, files, folders)
+		c.file(e, files, folders, refs == "")
 	}
 
 	switch {
 	case !a.judged:
+		if refs != "" {
+			return absentCheck(AppraisalCheckIMALog, a.unanchored+"; "+refs)
+		}
 		return absentCheck(AppraisalCheckIMALog, a.unanchored+c.summary())
 	case m.BootAggregate == imaBootDiffers || c.forged > 0:
 		var reason string
@@ -264,8 +285,11 @@ func (a *imaAppraisal) judge(manifest *refvalue.Manifest, result *AttestationRes
 			reason += "files differ from the signed reference values: " + namePaths(m.Forged, c.forged)
 		}
 		return AppraisalCheck{Name: AppraisalCheckIMALog, Outcome: AppraisalForged, Reason: reason}
-	case m.BootAggregate != imaBootMatched || c.unknown > 0 || c.uncompared > 0 || c.violations > 0 || m.OtherRegister > 0:
+	case refs != "" || m.BootAggregate != imaBootMatched || c.unknown > 0 || c.uncompared > 0 || c.violations > 0 || m.OtherRegister > 0:
 		var parts []string
+		if refs != "" {
+			parts = append(parts, refs)
+		}
 		switch m.BootAggregate {
 		case imaBootMissing:
 			parts = append(parts, "the list's first register 10 entry is not boot_aggregate, so nothing ties it to the quoted boot")
@@ -287,6 +311,41 @@ func (a *imaAppraisal) judge(manifest *refvalue.Manifest, result *AttestationRes
 		return absentCheck(AppraisalCheckIMALog, strings.Join(parts, "; "))
 	}
 	return AppraisalCheck{Name: AppraisalCheckIMALog, Outcome: AppraisalPass, Reason: c.summary()[2:]}
+}
+
+// osFilePolicy returns the signed os file policy of manifest (nil when
+// none verified): its files and folders, or why there is none to compare
+// a list with. A manifest without os-layer file or folder entries carries
+// no file policy, so it never authorizes a list to replace register 10's
+// signed value (verifier.go keeps the register in the fixed comparison).
+func osFilePolicy(manifest *refvalue.Manifest) (map[string]refvalue.File, []string, string) {
+	if manifest == nil {
+		return nil, nil, "not evaluated: no signed reference values"
+	}
+	files, err := manifest.Files()
+	if err != nil {
+		return nil, nil, "reference values: " + err.Error()
+	}
+	folders, err := manifest.Folders()
+	if err != nil {
+		return nil, nil, "reference values: " + err.Error()
+	}
+	if len(files) == 0 && len(folders) == 0 {
+		return nil, nil, reasonNoFilePolicy
+	}
+	return files, folders, ""
+}
+
+// reasonNoFilePolicy is the ima-log check's reason when the signed
+// reference values name no os file or folder.
+const reasonNoFilePolicy = "not evaluated: the signed reference values carry no os file policy, so register 10 is compared with its signed value"
+
+// hasOSFilePolicy reports whether manifest carries a usable os file
+// policy, the one thing that lets a judged list replace register 10's
+// signed value in the fixed comparison.
+func hasOSFilePolicy(manifest *refvalue.Manifest) bool {
+	_, _, why := osFilePolicy(manifest)
+	return why == ""
 }
 
 // bootAggregate compares the judged list's boot_aggregate with the quoted
@@ -315,15 +374,22 @@ func (a *imaAppraisal) bootAggregate(e *evidence.IMAEntry) string {
 type imaCounts struct {
 	m                                       *IMAMeasurements
 	forged, unknown, uncompared, violations int
+	// named is the bytes of the paths m names.
+	named int
 }
 
 // file compares one entry with the signed files and folders.
-func (c *imaCounts) file(e *evidence.IMAEntry, files map[string]refvalue.File, folders []string) {
+// compare is false when there are no signed files to compare with: only
+// the violations, which the quote proves, are counted.
+func (c *imaCounts) file(e *evidence.IMAEntry, files map[string]refvalue.File, folders []string, compare bool) {
 	m := c.m
 	if e.Violation {
 		c.violations++
 		m.Violations++
 		c.name(&m.ViolationPathsListed, e.Path)
+		return
+	}
+	if !compare {
 		return
 	}
 	f, listed := files[e.Path]
@@ -356,7 +422,8 @@ func (c *imaCounts) file(e *evidence.IMAEntry, files map[string]refvalue.File, f
 
 // name adds path to list, or counts it as omitted when list is full.
 func (c *imaCounts) name(list *[]string, path string) {
-	if len(*list) < maxIMANamedPaths {
+	if len(*list) < maxIMANamedPaths && c.named+len(path) <= maxIMANamedBytes {
+		c.named += len(path)
 		*list = append(*list, path)
 		return
 	}
@@ -395,6 +462,9 @@ func namePaths(named []string, total int) string {
 	n := min(len(named), maxIMAReasonPaths)
 	quoted := make([]string, n)
 	for i, p := range named[:n] {
+		if len(p) > maxIMAReasonPathBytes {
+			p = p[:maxIMAReasonPathBytes] + "..."
+		}
 		quoted[i] = strconv.Quote(p)
 	}
 	s := strings.Join(quoted, ", ")

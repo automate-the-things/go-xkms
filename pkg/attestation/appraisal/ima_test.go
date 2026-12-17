@@ -16,6 +16,7 @@ package appraisal
 import (
 	"bytes"
 	"crypto/x509"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -69,6 +70,12 @@ func imaBoot() map[uint32][]byte {
 // appraiseIMA appraises a quote over pcrs with the IMA list (nil: none).
 func (w *verifierWorld) appraiseIMA(t *testing.T, pcrs map[uint32][]byte, list []byte, nonce, signNonce []byte) *AttestationResult {
 	t.Helper()
+	return w.appraiseIMANamed(t, pcrs, list, nonce, signNonce, "golden")
+}
+
+// appraiseIMANamed is appraiseIMA against the reference values name.
+func (w *verifierWorld) appraiseIMANamed(t *testing.T, pcrs map[uint32][]byte, list []byte, nonce, signNonce []byte, name string) *AttestationResult {
+	t.Helper()
 	quote, err := appraisaltest.SignQuote(w.ak, pcrs, signNonce)
 	if err != nil {
 		t.Fatal(err)
@@ -79,7 +86,7 @@ func (w *verifierWorld) appraiseIMA(t *testing.T, pcrs map[uint32][]byte, list [
 		Signature:        quote.Signature,
 		Nonce:            nonce,
 		PCRs:             pcrs,
-		ReferenceValues:  "golden",
+		ReferenceValues:  name,
 		IMALog:           list,
 	})
 	if err != nil {
@@ -309,21 +316,30 @@ func TestAppraise_ResetRegister10WithOtherRegistersIsUnanchored(t *testing.T) {
 // list does not pass.
 func TestAppraise_OtherRegisterEntriesAreNotProven(t *testing.T) {
 	nonce := []byte("ima-nonce")
+	w := newIMAWorld(t, imaBoot())
+
+	// The list without the other register's entry passes: its
+	// boot_aggregate matches and every file is signed.
+	list, pcr10 := genuineIMAList()
+	result := w.appraiseIMA(t, withPCR(10, pcr10), list, nonce, nonce)
+	if check := checkOf(result, AppraisalCheckIMALog); check.Outcome != AppraisalPass || !result.Verified {
+		t.Fatalf("ima-log = %+v, verified %v; want the list without the other register's entry to pass", check, result.Verified)
+	}
+
+	// Inserting that one entry alone changes the verdict.
 	entries := imaEntries()
 	trojan := appraisaltest.IMAFile("/usr/bin/trojan", []byte("trojan"))
 	trojan.PCR = 11
-	mixed := append([]appraisaltest.IMAEntry{entries[0], trojan}, entries[1:]...)
-	list, pcr10 := appraisaltest.IMAList(mixed...)
-
-	w := newIMAWorld(t, imaBoot())
-	result := w.appraiseIMA(t, withPCR(10, pcr10), list, nonce, nonce)
+	mixed := append([]appraisaltest.IMAEntry{appraisaltest.IMABootAggregate(imaBoot()), entries[0], trojan}, entries[1:]...)
+	list, pcr10 = appraisaltest.IMAList(mixed...)
+	result = w.appraiseIMA(t, withPCR(10, pcr10), list, nonce, nonce)
 	check := checkOf(result, AppraisalCheckIMALog)
-	if check.Outcome != AppraisalAbsent || !strings.Contains(check.Reason, "another register") {
-		t.Fatalf("ima-log = %+v, want absent naming the other register's entries", check)
+	if check.Outcome != AppraisalAbsent || !strings.Contains(check.Reason, "another register") || strings.Contains(check.Reason, "boot_aggregate") {
+		t.Fatalf("ima-log = %+v, want absent naming only the other register's entries", check)
 	}
 	m := result.IMAMeasurements
-	if m == nil || m.Proven != 3 || m.OtherRegister != 1 || m.Matched != 3 {
-		t.Fatalf("measurements = %+v, want 3 proven, 1 other register, 3 matched", m)
+	if m == nil || m.BootAggregate != imaBootMatched || m.Proven != 4 || m.OtherRegister != 1 || m.Matched != 3 {
+		t.Fatalf("measurements = %+v, want boot_aggregate matched, 4 proven, 1 other register, 3 matched", m)
 	}
 	if result.Verified {
 		t.Fatal("a list with unproven entries verified")
@@ -524,6 +540,156 @@ func TestAppraise_BaselineOfRegister10AloneIsAbsent(t *testing.T) {
 	result = w.appraiseIMA(t, only10, nil, nonce, nonce)
 	if outcomeOf(result, AppraisalCheckBaseline) != AppraisalPass {
 		t.Fatalf("checks = %+v, want baseline pass without a list", result.Checks)
+	}
+}
+
+// TestAppraise_PCROnlyManifestKeepsRegister10: signed reference values
+// that pin register 10 and carry no os file policy keep the register in
+// the fixed comparison: a list holding only a matching boot_aggregate
+// never replaces the signed value.
+func TestAppraise_PCROnlyManifestKeepsRegister10(t *testing.T) {
+	nonce := []byte("ima-nonce")
+	list, pcr10 := appraisaltest.IMAList(appraisaltest.IMABootAggregate(imaBoot()))
+	for name, tc := range map[string]struct {
+		signed10 []byte
+		baseline AppraisalOutcome
+	}{
+		"register 10 differs from its signed value": {bytes.Repeat([]byte{0x10}, 32), AppraisalForged},
+		"register 10 is its signed value":           {pcr10, AppraisalPass},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newVerifierWorld(t)
+			var err error
+			w.corim, err = appraisaltest.SignCoRIMFiles(appraisaltest.SHA256Digests(withPCR(10, tc.signed10)), nil, nil,
+				w.signerKey, []*x509.Certificate{w.signerCert})
+			if err != nil {
+				t.Fatal(err)
+			}
+			w.endorse(t)
+			result := w.appraiseIMA(t, withPCR(10, pcr10), list, nonce, nonce)
+			if got := outcomeOf(result, AppraisalCheckBaseline); got != tc.baseline {
+				t.Fatalf("baseline = %s, want %s: register 10 stays in the fixed comparison", got, tc.baseline)
+			}
+			check := checkOf(result, AppraisalCheckIMALog)
+			if check.Outcome != AppraisalAbsent || !strings.Contains(check.Reason, reasonNoFilePolicy) {
+				t.Fatalf("ima-log = %+v, want absent: no os file policy", check)
+			}
+			if m := result.IMAMeasurements; m == nil || m.BootAggregate != imaBootMatched {
+				t.Fatalf("measurements = %+v, want the boot_aggregate judged", m)
+			}
+			if result.Verified {
+				t.Fatal("an aggregate-only list verified against a PCR-only manifest")
+			}
+		})
+	}
+}
+
+// TestAppraise_QuoteFactsWithoutReferenceValues: with no signed reference
+// values, what the quote proves is still judged: a boot_aggregate that
+// contradicts the quoted registers is forged, and proven violations stay
+// in the measured claim.
+func TestAppraise_QuoteFactsWithoutReferenceValues(t *testing.T) {
+	nonce := []byte("ima-nonce")
+	w := newIMAWorld(t, imaBoot())
+	violation := appraisaltest.IMAEntry{Path: "/var/log/open", Violation: true}
+
+	other := appraisaltest.IMABootAggregate(withPCR(0, bytes.Repeat([]byte{0xAA}, 32)))
+	list, pcr10 := appraisaltest.IMAList(other, imaEntries()[0], violation)
+	result := w.appraiseIMANamed(t, withPCR(10, pcr10), list, nonce, nonce, "missing")
+	check := checkOf(result, AppraisalCheckIMALog)
+	if check.Outcome != AppraisalForged || !strings.Contains(check.Reason, "boot_aggregate does not match") {
+		t.Fatalf("ima-log = %+v, want forged: the boot_aggregate contradicts the quote", check)
+	}
+	if m := result.IMAMeasurements; m == nil || m.BootAggregate != imaBootDiffers || m.Violations != 1 || m.Class != string(claims.ClassMeasured) {
+		t.Fatalf("measurements = %+v, want boot_aggregate differs and 1 violation, measured", m)
+	}
+
+	list, pcr10 = appraisaltest.IMAList(appraisaltest.IMABootAggregate(imaBoot()), imaEntries()[0], violation)
+	result = w.appraiseIMANamed(t, withPCR(10, pcr10), list, nonce, nonce, "missing")
+	check = checkOf(result, AppraisalCheckIMALog)
+	if check.Outcome != AppraisalAbsent || !strings.Contains(check.Reason, "no signed reference values") || !strings.Contains(check.Reason, "could not measure") {
+		t.Fatalf("ima-log = %+v, want absent naming the missing reference values and the violation", check)
+	}
+	if m := result.IMAMeasurements; m == nil || m.BootAggregate != imaBootMatched || m.Violations != 1 || len(m.ViolationPathsListed) != 1 {
+		t.Fatalf("measurements = %+v, want boot_aggregate matched and the violation listed", m)
+	}
+}
+
+// TestAppraise_UnsupportedTemplateIsNotForged: a list holding a template
+// the Verifier does not read (ima-buf) is unsupported: the check is
+// absent, the claim names the template, and nothing is a cryptographic
+// failure.
+func TestAppraise_UnsupportedTemplateIsNotForged(t *testing.T) {
+	nonce := []byte("ima-nonce")
+	list, _ := appraisaltest.IMAList(appraisaltest.IMABootAggregate(imaBoot()))
+	list = binary.LittleEndian.AppendUint32(list, 10)
+	list = append(list, bytes.Repeat([]byte{0x22}, 20)...)
+	list = binary.LittleEndian.AppendUint32(list, uint32(len("ima-buf")))
+	list = append(list, "ima-buf"...)
+	list = binary.LittleEndian.AppendUint32(list, 4)
+	list = append(list, 0, 0, 0, 0)
+
+	w := newIMAWorld(t, imaBoot())
+	result := w.appraiseIMA(t, imaBoot(), list, nonce, nonce)
+	check := checkOf(result, AppraisalCheckIMALog)
+	if check.Outcome != AppraisalAbsent || !strings.Contains(check.Reason, "unsupported") || !strings.Contains(check.Reason, `"ima-buf"`) {
+		t.Fatalf("ima-log = %+v, want absent: unsupported template ima-buf", check)
+	}
+	if m := result.IMAMeasurements; m == nil || m.UnsupportedTemplate != "ima-buf" {
+		t.Fatalf("measurements = %+v, want the template named", m)
+	}
+	if result.CryptographicFailure || result.Verified {
+		t.Fatalf("verified %v, cryptographic failure %v; want neither", result.Verified, result.CryptographicFailure)
+	}
+}
+
+// TestAppraise_InvalidPCRSetStillAppraisesTheList: a request whose PCR set
+// no bank can hold fails its quote, and its list is still appraised with
+// no verified quote: unanchored, never missing.
+func TestAppraise_InvalidPCRSetStillAppraisesTheList(t *testing.T) {
+	w := newIMAWorld(t, imaBoot())
+	list, _ := genuineIMAList()
+	result, err := w.app.AppraiseQuote(w.ctx, w.tenant, &AppraiseQuoteRequest{
+		AKCertificatePEM: w.ak.CertificatePEM(),
+		PCRs:             map[uint32][]byte{99: make([]byte, 32)},
+		ReferenceValues:  "golden",
+		IMALog:           list,
+	})
+	if err != nil {
+		t.Fatalf("AppraiseQuote: %v", err)
+	}
+	if outcomeOf(result, AppraisalCheckQuote) != AppraisalForged {
+		t.Fatalf("checks = %+v, want the quote forged", result.Checks)
+	}
+	check := checkOf(result, AppraisalCheckIMALog)
+	if check.Outcome != AppraisalAbsent || !strings.Contains(check.Reason, "unanchored") {
+		t.Fatalf("ima-log = %+v, want absent: unanchored", check)
+	}
+	if m := result.IMAMeasurements; m == nil || !m.Unanchored || m.Entries != 4 {
+		t.Fatalf("measurements = %+v, want the unanchored list's claim", m)
+	}
+}
+
+// TestIMA_NamedPathsAreBoundedInBytes: the paths an appraisal names stay
+// within maxIMANamedBytes whatever their length, the rest are counted, and
+// a reason quotes each path cut to maxIMAReasonPathBytes.
+func TestIMA_NamedPathsAreBoundedInBytes(t *testing.T) {
+	m := &IMAMeasurements{}
+	c := &imaCounts{m: m}
+	long := "/" + strings.Repeat("x", 4000)
+	for range maxIMANamedPaths {
+		c.name(&m.Unknown, long)
+	}
+	total := 0
+	for _, p := range m.Unknown {
+		total += len(p)
+	}
+	if total > maxIMANamedBytes || len(m.Unknown)+m.Omitted != maxIMANamedPaths || m.Omitted == 0 {
+		t.Fatalf("named %d paths of %d bytes, omitted %d; want at most %d bytes and every path counted", len(m.Unknown), total, m.Omitted, maxIMANamedBytes)
+	}
+	reason := namePaths(m.Unknown, maxIMANamedPaths)
+	if len(reason) > maxIMAReasonPaths*(maxIMAReasonPathBytes+8)+32 {
+		t.Fatalf("reason is %d bytes, want each path cut to %d", len(reason), maxIMAReasonPathBytes)
 	}
 }
 

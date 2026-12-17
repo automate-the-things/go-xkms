@@ -305,6 +305,24 @@ func TestIMA_UnknownTemplateIsNamed(t *testing.T) {
 		if !errors.Is(err, ErrIMATemplate) || !strings.Contains(err.Error(), `"`+name+`"`) {
 			t.Fatalf("template %s: err = %v, want ErrIMATemplate naming it", name, err)
 		}
+		var te *IMATemplateError
+		if !errors.As(err, &te) || te.Template != name || te.Entry != 1 {
+			t.Fatalf("template %s: err = %#v, want IMATemplateError of entry 1", name, err)
+		}
+	}
+}
+
+// TestIMA_PathLengthIsBounded: a path of PATH_MAX bytes, its NUL included,
+// is read; one byte more is malformed, so a single path never holds the
+// list's whole size budget.
+func TestIMA_PathLengthIsBounded(t *testing.T) {
+	longest := "/" + strings.Repeat("a", MaxIMAPath-2)
+	log, err := ParseIMA(encodeIMA(imaFile("boot_aggregate"), imaFile(longest)))
+	if err != nil || log.Entries[1].Path != longest {
+		t.Fatalf("path of %d bytes: err = %v", MaxIMAPath-1, err)
+	}
+	if _, err := ParseIMA(encodeIMA(imaFile("boot_aggregate"), imaFile(longest+"a"))); !errors.Is(err, ErrIMAMalformed) {
+		t.Fatalf("path of %d bytes: err = %v, want ErrIMAMalformed", MaxIMAPath, err)
 	}
 }
 
