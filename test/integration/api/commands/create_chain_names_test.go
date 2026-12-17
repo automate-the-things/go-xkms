@@ -9,7 +9,7 @@ import (
 
 // chainIdentifiers are the literal names the create chains share; the
 // runner derives a per-transport value from each.
-var chainIdentifiers = []string{"it-tenant", "it-user", "it-user@example.com", "it-oidc", "it-credential"}
+var chainIdentifiers = []string{"it-tenant", "it-user", "it-user@example.com", "it-oidc", "it-credential", "it-admin"}
 
 // expectedChainName is the per-transport form of a chain identifier.
 func expectedChainName(base string, p ProtocolType, runID int64) string {
@@ -40,8 +40,8 @@ func resolvedChainNames(cmd CommandDefinition, overrides map[string]string) map[
 	return out
 }
 
-// TestCreateChains_PerTransportNames pins that the tenant, user, oidc and
-// credential create chains run on every server transport: each transport
+// TestCreateChains_PerTransportNames pins that the tenant, user, oidc,
+// credential and admin create chains run on every server transport: each transport
 // creates its own name, every verb of a chain acts on its create verb's
 // name, and embedded names the subsystem it lacks.
 func TestCreateChains_PerTransportNames(t *testing.T) {
@@ -54,6 +54,7 @@ func TestCreateChains_PerTransportNames(t *testing.T) {
 		{"user-register", []string{"user-get", "user-update", "user-disable", "user-enable", "user-credentials", "user-bind-cert", "user-delete"}, ReasonEmbeddedNoUser},
 		{"oidc-create", []string{"oidc-import", "oidc-get", "oidc-token", "oidc-delete"}, ReasonEmbeddedNoOIDC},
 		{"credential-submit", nil, ReasonEmbeddedNoCredential},
+		{"admin-create", []string{"admin-get", "admin-disable", "admin-enable", "admin-delete"}, ReasonEmbeddedNoAdmin},
 	}
 	all := AllCommands()
 	index := map[string]int{}

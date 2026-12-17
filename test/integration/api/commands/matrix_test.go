@@ -158,12 +158,18 @@ func TestMatrix_ACMEAndAdminFamilies(t *testing.T) {
 		}
 	}
 
-	// Read-only admin cells run on every server transport and skip only
+	// Every admin cell, the create/get/disable/enable/delete chain and the
+	// read-only list/status, runs on every server transport and skips only
 	// embedded, which installs no admin store.
+	adminCells := map[string]bool{
+		"admin-create": false, "admin-get": false, "admin-disable": false, "admin-enable": false,
+		"admin-delete": false, "admin-list": false, "admin-status": false,
+	}
 	for _, cmd := range AdminCommands() {
-		if cmd.Name != "admin-list" && cmd.Name != "admin-status" {
+		if _, ok := adminCells[cmd.Name]; !ok {
 			continue
 		}
+		adminCells[cmd.Name] = true
 		for _, p := range CLIProtocols() {
 			r, skip := SkipReason(cmd, p, nil)
 			if p == ProtocolEmbedded {
@@ -175,6 +181,11 @@ func TestMatrix_ACMEAndAdminFamilies(t *testing.T) {
 			if skip {
 				t.Errorf("%s skipped on %s: %s", cmd.Name, p, r)
 			}
+		}
+	}
+	for name, found := range adminCells {
+		if !found {
+			t.Errorf("%s is not an admin cell", name)
 		}
 	}
 
