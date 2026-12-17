@@ -1241,7 +1241,11 @@ func (a *Appraiser) withdrawnPlatformRoots() (map[string]struct{}, []truststore.
 			return nil, nil, err
 		}
 		if sameRootListPositions(positions, after) {
-			return withdrawnSet(certs, removed), positions, nil
+			quarantined := make([]string, 0, len(certs))
+			for _, cert := range certs {
+				quarantined = append(quarantined, truststore.Fingerprint(cert))
+			}
+			return withdrawnSet(quarantined, removed), positions, nil
 		}
 		if attempt+1 >= maxPlatformRootReads {
 			return nil, nil, &StoreError{Op: "list", Key: "platform trust roots", Err: errPlatformRootsChanging}
@@ -1259,12 +1263,12 @@ const maxPlatformRootReads = 5
 // platform store.
 var errPlatformRootsChanging = errors.New("root lists changed during every read")
 
-// withdrawnSet returns the fingerprints of the quarantined roots and the
-// removed fingerprints as one set.
-func withdrawnSet(quarantined []*x509.Certificate, removed []string) map[string]struct{} {
+// withdrawnSet returns the quarantined and the removed fingerprints as one
+// set.
+func withdrawnSet(quarantined, removed []string) map[string]struct{} {
 	withdrawn := make(map[string]struct{}, len(quarantined)+len(removed))
-	for _, cert := range quarantined {
-		withdrawn[truststore.Fingerprint(cert)] = struct{}{}
+	for _, fingerprint := range quarantined {
+		withdrawn[fingerprint] = struct{}{}
 	}
 	for _, fingerprint := range removed {
 		withdrawn[fingerprint] = struct{}{}

@@ -203,7 +203,7 @@ func TestPlatformRootSnapshot_PositionsMatchWithdrawals(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []RootListPosition{pos}, snap.Positions)
 	assert.ElementsMatch(t, []string{Fingerprint(root), Fingerprint(removed)}, snap.Removed)
-	assert.Equal(t, []string{Fingerprint(quarantined)}, fingerprints(snap.Quarantined))
+	assert.Equal(t, []string{Fingerprint(quarantined)}, snap.Quarantined)
 
 	// A newer list restores the root: the snapshot reports that list and
 	// no longer withdraws it.
