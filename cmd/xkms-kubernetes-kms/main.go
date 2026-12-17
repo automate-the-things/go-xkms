@@ -48,9 +48,9 @@ import (
 	sdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
-// defaultTimeout bounds one call to go-xkms when the configuration sets
-// none.
-const defaultTimeout = 10 * time.Second
+// callTimeout bounds one call to go-xkms. It is fixed, not an operator
+// setting.
+const callTimeout = 10 * time.Second
 
 // shutdownGrace is how long in-flight calls may finish after a stop signal.
 const shutdownGrace = 5 * time.Second
@@ -64,8 +64,10 @@ type Config struct {
 	// the server's certificate. The certificate decides the tenant.
 	TLS TLSConfig `yaml:"tls"`
 
-	// Backend names the go-xkms backend holding the keys; empty selects
-	// the server's only backend, and is refused when it has several.
+	// Backend names the go-xkms backend holding the keys: xkmsd's gRPC API
+	// takes one on every call. Empty selects the server's only backend at
+	// startup, which needs the backends:list permission, and is refused when
+	// it has several.
 	Backend string `yaml:"backend,omitempty"`
 
 	// EncryptKey names the key that encrypts (and decrypts).
@@ -76,9 +78,6 @@ type Config struct {
 
 	// Socket is the path of the KMS v2 Unix socket.
 	Socket string `yaml:"socket"`
-
-	// Timeout bounds one call to go-xkms (a Go duration); empty is 10s.
-	Timeout string `yaml:"timeout,omitempty"`
 }
 
 // TLSConfig names the files of the mutual TLS client.
@@ -113,12 +112,6 @@ func run(ctx context.Context, args []string, logOut io.Writer) error {
 	cfg, err := loadConfig(*path)
 	if err != nil {
 		return err
-	}
-	timeout := defaultTimeout
-	if cfg.Timeout != "" {
-		if timeout, err = time.ParseDuration(cfg.Timeout); err != nil || timeout <= 0 {
-			return fmt.Errorf("config: timeout %q is not a positive duration", cfg.Timeout)
-		}
 	}
 	logger := slog.New(slog.NewTextHandler(logOut, nil))
 
@@ -157,7 +150,7 @@ func run(ctx context.Context, args []string, logOut io.Writer) error {
 		return err
 	}
 	srv := grpc.NewServer()
-	kmsapi.RegisterKeyManagementServiceServer(srv, service.NewGRPCService(cfg.Socket, timeout, svc))
+	kmsapi.RegisterKeyManagementServiceServer(srv, service.NewGRPCService(cfg.Socket, callTimeout, svc))
 
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(l) }()
@@ -193,13 +186,12 @@ func resolveBackend(ctx context.Context, client sdk.Client, name string) (string
 	}
 	resp, err := client.ListBackends(ctx)
 	if err != nil {
-		return "", fmt.Errorf("list the go-xkms backends: %w", err)
+		return "", fmt.Errorf("list the go-xkms backends (needs backends:list; or set backend): %w", err)
 	}
-	backends := resp.Backends
-	if len(backends) != 1 {
-		return "", fmt.Errorf("config: backend is required: go-xkms has %d backends", len(backends))
+	if len(resp.Backends) != 1 {
+		return "", fmt.Errorf("config: backend is required: go-xkms has %d backends", len(resp.Backends))
 	}
-	return backends[0].ID, nil
+	return resp.Backends[0].ID, nil
 }
 
 func loadConfig(path string) (*Config, error) {

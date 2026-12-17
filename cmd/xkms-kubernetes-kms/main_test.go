@@ -365,3 +365,28 @@ func isNotFound(msg string) bool {
 	m := strings.ToLower(msg)
 	return strings.Contains(m, "not found") || strings.Contains(m, "notfound")
 }
+
+// TestLoadConfig_OnlyDocumentedKeys holds the configuration to what
+// docs/plans/3071.md names: the server address, the certificate, the
+// backend, the key names and the socket path. Any other key, a timeout
+// among them, is refused.
+func TestLoadConfig_OnlyDocumentedKeys(t *testing.T) {
+	base := "server: \"127.0.0.1:1\"\ntls:\n  cert: c.pem\n  key: k.pem\n  ca: ca.pem\nencrypt_key: kek\ndecrypt_keys: [old]\nsocket: /tmp/kms.sock\n"
+	write := func(body string) string {
+		p := filepath.Join(t.TempDir(), "c.yaml")
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	for _, ok := range []string{"", "backend: software\n"} {
+		if _, err := loadConfig(write(base + ok)); err != nil {
+			t.Fatalf("the documented configuration with %q: %v", ok, err)
+		}
+	}
+	for _, extra := range []string{"timeout: 5s\n", "call_timeout: 5s\n"} {
+		if _, err := loadConfig(write(base + extra)); err == nil {
+			t.Errorf("loadConfig accepted %q", extra)
+		}
+	}
+}
