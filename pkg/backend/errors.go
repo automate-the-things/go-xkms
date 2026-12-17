@@ -33,6 +33,16 @@ var (
 	// ErrKeyAlreadyExists is returned when attempting to generate a key that already exists.
 	ErrKeyAlreadyExists = errors.New("backend: key already exists")
 
+	// ErrKeyNotAdopted is returned when a cloud key or secret of the name
+	// exists but carries no go-xkms owner, such as one made before owner
+	// tags or labels were written (go-xkms#3292). The object is neither
+	// absent nor the caller's: it does not satisfy errors.Is(err,
+	// ErrKeyNotFound), so a get-or-create caller never makes a second
+	// object of the name. A system administrator takes the object under
+	// go-xkms with AdoptKey (types.KeyAdopter), naming its tenant; adoption
+	// keeps the object's name and material.
+	ErrKeyNotAdopted = errors.New("backend: key exists but is not adopted; a system administrator must adopt it with AdoptKey")
+
 	// ErrInvalidKeyType is returned when an invalid or unsupported key type is provided.
 	ErrInvalidKeyType = errors.New("backend: invalid key type")
 

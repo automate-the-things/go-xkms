@@ -1082,6 +1082,21 @@ func (m *MockSecretsClient) SetSecretTags(name string, tags map[string]*string) 
 	m.tags[name] = tags
 }
 
+// UpdateSecretProperties replaces the tags of a stored secret and leaves its
+// value as it is; a missing secret is a 404, as Key Vault answers.
+func (m *MockSecretsClient) UpdateSecretProperties(ctx context.Context, name, version string, params azsecrets.UpdateSecretPropertiesParameters, options *azsecrets.UpdateSecretPropertiesOptions) (azsecrets.UpdateSecretPropertiesResponse, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, exists := m.secrets[name]; !exists {
+		return azsecrets.UpdateSecretPropertiesResponse{}, &azcore.ResponseError{StatusCode: http.StatusNotFound, ErrorCode: "SecretNotFound"}
+	}
+	if m.tags == nil {
+		m.tags = make(map[string]map[string]*string)
+	}
+	m.tags[name] = params.Tags
+	return azsecrets.UpdateSecretPropertiesResponse{Secret: azsecrets.Secret{Value: m.secrets[name], Tags: params.Tags}}, nil
+}
+
 // DeleteSecret deletes a secret; a missing one is a 404, as Key Vault answers.
 func (m *MockSecretsClient) DeleteSecret(ctx context.Context, name string, options *azsecrets.DeleteSecretOptions) (azsecrets.DeleteSecretResponse, error) {
 	m.mu.Lock()

@@ -107,4 +107,10 @@ var (
 	// errors.Is(err, backend.ErrKeyNotFound): a get-or-create caller must
 	// not go on to create a key of a name another tenant holds.
 	ErrKeyTenantMismatch = errors.New("gcpkms: key belongs to another tenant")
+
+	// ErrKeyNotAdopted is returned when an object of the name exists but
+	// carries no go-xkms owner (backend.ErrKeyNotAdopted). The error also
+	// satisfies errors.Is(err, ErrKeyTenantMismatch): the object is not the
+	// caller's until a system administrator adopts it with AdoptKey.
+	ErrKeyNotAdopted = backend.ErrKeyNotAdopted
 )

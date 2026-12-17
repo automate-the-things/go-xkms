@@ -356,12 +356,19 @@ func (b *Backend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wra
 
 	// Import is create-only, under the name with the owner hash
 	// (go-xkms#3292): Key Vault's ImportKey adds a version to an existing
-	// key, so the name is checked first.
+	// key, so the name is reserved in the metadata store, then checked in
+	// the vault.
+	release, err := b.reserveName(ctx, attrs)
+	if err != nil {
+		return err
+	}
 	if err := b.checkKeyFree(ctx, attrs); err != nil {
+		release()
 		return err
 	}
 
 	if _, err := b.client.ImportKey(ctx, vaultName(attrs), params, nil); err != nil {
+		release()
 		return &errs.Wrapped{Msg: "failed to import key into Azure Key Vault", Err: err}
 	}
 
