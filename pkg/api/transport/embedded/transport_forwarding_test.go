@@ -241,7 +241,6 @@ func TestIssueAKCertificate_RefusedAtBoundary(t *testing.T) {
 	require.NotNil(t, direct)
 }
 
-
 // TestIssueAKCertificate_RefusedWhenNotConnectedOrClosed pins the same
 // answer through the transport's lifecycle: before a service is attached and
 // after Close the disabled command is still ErrMethodNotFound, not
