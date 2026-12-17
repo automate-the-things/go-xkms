@@ -47,8 +47,10 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/results"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/vtpmappraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/keyrelease"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 const recordedPath = "testdata/recorded.json"
@@ -165,7 +167,17 @@ func load(t *testing.T) (*recorded, *vtpmappraisal.Evidence, *vtpmappraisal.Appr
 		Params:            rec.Params,
 		ReferenceValues:   rec.ReferenceValuesName,
 	}
+	// local-keygen-ok: the verifier's result signing key, made per run.
+	resultKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("result key: %v", err)
+	}
+	issuer, err := results.NewIssuer("xkms-verifier", resultKey, cryptoagility.Name(types.SigECDSAWithSHA256), results.WithIssuerClock(now))
+	if err != nil {
+		t.Fatalf("result issuer: %v", err)
+	}
 	app := &vtpmappraisal.Appraiser{
+		Issuer:                  issuer,
 		Results:                 stored,
 		Quotes:                  quotes,
 		EndorsementIntermediate: intermediate,
@@ -389,6 +401,7 @@ func TestVirtualTPMAppraisal_Record(t *testing.T) {
 		HostEK:                  hostEK.Raw,
 		HostAK:                  hostAK.Certificate.Raw,
 		HostResult: appraisal.AttestationResult{
+			ID:       "host-appraisal-1",
 			Verified: true,
 			Checks: []appraisal.AppraisalCheck{
 				{Name: appraisal.AppraisalCheckAKCertificate, Outcome: appraisal.AppraisalPass},
