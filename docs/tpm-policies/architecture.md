@@ -419,17 +419,29 @@ inside its own container.
   - **Named instances** run beside the tenant vTPMs (`StartInstance`,
     `StopInstance`, `InstanceStatus`, `InstanceTransport`). Each has its own
     ID `_instance-<name>` (a tenant ID with that prefix, or `_generations`,
-    is refused), its own state directory and state key, and its own
-    non-root user (`InstanceSpec.RunAs`; root is refused), who owns its
-    state directory and a private 0700 socket directory. It runs in one of
+    is refused; the tenant methods refuse the prefix too), its own state
+    directory and state key, and its own user (`InstanceSpec.RunAs`): not
+    root, not the manager's own user (`ErrRunAsShared`), and not a user
+    another instance's state directory belongs to. The state directory's
+    owner binds the name to its user, so a later start as a different user
+    is refused before anything is created. The user owns its 0700 state
+    directory and a private 0700 socket directory; their parents get search
+    access only. A state or run directory or ID containing a comma is
+    refused, since it would split swtpm's options. Named instances are not
+    supported on Windows (`ErrRunAsUnsupported`). It runs in one of
     two modes: `server` (a command socket; swtpm initializes the TPM) or
     `qemu` (only the `--ctrl` control socket, which a QEMU `tpm-emulator`
     chardev connects to; QEMU initializes the TPM). Starting a running
     instance in the other mode is refused with `ErrModeConflict`.
   - State files and sockets are created 0600.
-  - **Generations:** every exit of a vTPM's process, a stop or a crash,
-    records the next generation and the SHA-256 digest of the state it left
-    (`GenerationStore`; by default `<data>/vtpm/_generations/<id>.json`).
+  - **Generations (named instances):** every exit of a named instance's
+    process, a stop or a crash, records the next generation and the SHA-256
+    digest of the state it left (a private store,
+    `<data>/vtpm/_generations/<id>.json`). The instance ID stays held until
+    that record is written, and a start after a failed restart reports the
+    failure. The digest refuses a link or other non-regular entry in the
+    state directory and a state file over 16 MiB. Tenant vTPMs keep no
+    record, so state written before records existed still starts.
     A start over state whose digest differs from the record (a swapped
     older state file), over state with no record, or with a record whose
     state is gone is refused with `*StateMismatchError`; a record that
