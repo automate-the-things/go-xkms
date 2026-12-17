@@ -153,8 +153,13 @@ func BuildDeviceRegistry(daos *qrdbsdk.DAOFactory) (*devicereg.Registry, error) 
 // issuer, when non-nil, signs the per-layer attestation results each
 // appraisal issues; nil issues none. Every result is kept in the same
 // database under its own identifier, and the latest result of each
-// attestation key is recorded beside it (appraisal.Results).
-func BuildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, issuer appraisal.ResultIssuer) (*appraisal.Appraiser, error) {
+// attestation key is recorded beside it (appraisal.Results). roots, when
+// non-nil, is the platform trust-root store (the store the trust-root verbs
+// and signed root lists act on): a root it quarantines, removes or a signed
+// list withdraws chains no attestation key, and each appraisal reports the
+// list positions it judged by (docs/SPEC.md trust-root-list-sync). nil
+// consults no platform store.
+func BuildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, issuer appraisal.ResultIssuer, roots truststore.PlatformRootLister) (*appraisal.Appraiser, error) {
 	if daos == nil {
 		return nil, &NilDependencyError{Feature: FeatureAttestationAppraisal, Dependency: "DAO factory"}
 	}
@@ -176,6 +181,9 @@ func BuildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, 
 	}
 	if issuer != nil {
 		opts = append(opts, appraisal.WithResultIssuer(issuer))
+	}
+	if roots != nil {
+		opts = append(opts, appraisal.WithPlatformRoots(roots))
 	}
 	appraiser, err := appraisal.NewAppraiser(store, opts...)
 	if err != nil {
