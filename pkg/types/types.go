@@ -1289,6 +1289,11 @@ type KeyAttributes struct {
 	// absence of a claim, not a claim that the key is software-backed.
 	AttestLevel AttestLevel `json:"attest_level,omitempty" yaml:"attest_level,omitempty"`
 
+	// Custody says where the private half is held; see KeyCustodyMode. A
+	// backend that holds keys remotely refuses to create a key in external
+	// custody it could not find again by name.
+	Custody KeyCustodyMode `json:"custody,omitempty" yaml:"custody,omitempty"`
+
 	// WrapAttributes specifies key wrapping configuration
 	WrapAttributes *KeyAttributes
 
@@ -2532,6 +2537,35 @@ type KeyCustodyReporter interface {
 	KeyCustody(ctx context.Context, attrs *KeyAttributes) (KeyCustody, error)
 }
 
+// KeyCustodyMode says where a key's private half is held, and so what a
+// lost metadata record means. A key in local custody (the default) lives
+// in the node's own store: losing its record loses the key. A key in
+// external custody lives in a remote service (a cloud KMS) under a fixed
+// name, and outlives its record: it is adopted again, never replaced.
+type KeyCustodyMode string
+
+const (
+	// KeyCustodyModeLocal is a key held by the node; the empty value means
+	// the same.
+	KeyCustodyModeLocal KeyCustodyMode = "local"
+	// KeyCustodyModeExternal is a key held by a remote service under a
+	// fixed name, found again by that name after its record is lost.
+	KeyCustodyModeExternal KeyCustodyMode = "external"
+)
+
+// IsExternal reports whether the key is held by a remote service.
+func (m KeyCustodyMode) IsExternal() bool { return m == KeyCustodyModeExternal }
+
+// KeyAdopter is a backend whose keys outlive their metadata records. After
+// the record of attrs is lost, AdoptKey looks the key up by its fixed
+// remote name, checks it has the algorithm and usage attrs ask for, and
+// writes the record back; it never creates a key. It returns an error
+// matching ErrKeyNotFound when no such remote key exists, and an error
+// when the remote key is not the one attrs describe.
+type KeyAdopter interface {
+	AdoptKey(ctx context.Context, attrs *KeyAttributes) error
+}
+
 // =============================================================================
 // Secure ECDH Key Derivation Types
 // =============================================================================
@@ -3770,6 +3804,9 @@ type KeyConfig struct {
 	TPMPolicy string       `yaml:"tpm-policy,omitempty" json:"tpm_policy,omitempty" mapstructure:"tpm-policy"`
 	Debug     bool         `yaml:"debug,omitempty" json:"debug,omitempty" mapstructure:"debug"`
 	Default   bool         `yaml:"default,omitempty" json:"default,omitempty" mapstructure:"default"`
+	// Custody is "local" (the default) or "external": a key held by a
+	// remote service, adopted again by name after its record is lost.
+	Custody KeyCustodyMode `yaml:"custody,omitempty" json:"custody,omitempty" mapstructure:"custody"`
 }
 
 // KeySerializer provides key serialization capabilities
@@ -3785,6 +3822,12 @@ type KeySerializer interface {
 func KeyAttributesFromConfig(ctx context.Context, config *KeyConfig) (*KeyAttributes, error) {
 	if config == nil {
 		return nil, &errs.Message{Msg: "config is nil"}
+	}
+
+	switch config.Custody {
+	case "", KeyCustodyModeLocal, KeyCustodyModeExternal:
+	default:
+		return nil, &errs.Message{Msg: fmt.Sprintf("key custody %q is neither %q nor %q", config.Custody, KeyCustodyModeLocal, KeyCustodyModeExternal)}
 	}
 
 	keyAlgo, err := ParseKeyAlgorithm(string(config.KeyAlgorithm))
@@ -3816,6 +3859,7 @@ func KeyAttributesFromConfig(ctx context.Context, config *KeyConfig) (*KeyAttrib
 		SignatureAlgorithm: sigAlgo,
 		StoreType:          storeType,
 		KeyType:            ParseKeyType(string(config.KeyType)),
+		Custody:            config.Custody,
 	}
 
 	// Wire password from config so software (PKCS#8) backends write
