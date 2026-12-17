@@ -193,9 +193,18 @@ func TestBindingApprovals(t *testing.T) {
 	assert.Equal(t, tpm2.Marshal(first.AuthorityPublic), authority)
 	assert.Len(t, approvals, 2)
 
+	// A revoked branch keeps its position as an empty entry.
+	authority, approvals, err = bindingApprovals(recordResolver{approvals: []*PolicyApproval{nil, second}}, recordScope, recordPolicy)
+	require.NoError(t, err)
+	assert.Equal(t, tpm2.Marshal(second.AuthorityPublic), authority)
+	require.Len(t, approvals, 2)
+	assert.Empty(t, approvals[0])
+	assert.NotEmpty(t, approvals[1])
+
 	for name, r := range map[string]recordResolver{
 		"revoked":           {err: &errs.Detail{Err: ErrPolicyRevoked, Detail: recordPolicy}},
 		"no approvals":      {},
+		"only revoked":      {approvals: []*PolicyApproval{nil, nil}},
 		"mixed authorities": {approvals: []*PolicyApproval{first, recordApproval(recordAuthority(2))}},
 	} {
 		authority, approvals, err := bindingApprovals(r, recordScope, recordPolicy)
@@ -207,8 +216,6 @@ func TestBindingApprovals(t *testing.T) {
 	failure := errors.New("registry down")
 	_, _, err = bindingApprovals(recordResolver{err: failure}, recordScope, recordPolicy)
 	assert.ErrorIs(t, err, failure)
-	_, _, err = bindingApprovals(recordResolver{approvals: []*PolicyApproval{nil}}, recordScope, recordPolicy)
-	assert.ErrorIs(t, err, ErrInvalidPolicyApproval)
 	long := recordApproval(recordAuthority(1))
 	long.PolicyRef = make([]byte, maxApprovalField+1)
 	_, _, err = bindingApprovals(recordResolver{approvals: []*PolicyApproval{long}}, recordScope, recordPolicy)

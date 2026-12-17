@@ -339,8 +339,9 @@ func TestService_ResolverReadsTheRegistry(t *testing.T) {
 	require.NoError(t, registry.UpdatePolicy(ctx, "acme", policy))
 	approvals, err = svc.Approvals("acme", "boot")
 	require.NoError(t, err)
-	require.Len(t, approvals, 1, "a revoked branch is left out")
+	require.Len(t, approvals, 2, "a revoked branch keeps its position")
 	assert.Equal(t, pkgtpm2.PolicyConditionPCR, approvals[0].Branch.Conditions[0].Type)
+	assert.Nil(t, approvals[1], "a revoked branch is never tried")
 
 	policy.revoke()
 	require.NoError(t, registry.UpdatePolicy(ctx, "acme", policy))

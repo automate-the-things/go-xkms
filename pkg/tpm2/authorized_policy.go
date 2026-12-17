@@ -295,8 +295,10 @@ type PolicyBindingResolver interface {
 	PolicyIndex(scope, name string) (PolicyIndexInfo, error)
 
 	// Approvals returns the current approval of every branch of a named
-	// policy, in branch order, or an error wrapping ErrPolicyRevoked for a
-	// policy whose approval has been revoked.
+	// policy, index-aligned with its branches, or an error wrapping
+	// ErrPolicyRevoked for a policy whose approval has been revoked. A nil
+	// entry is a revoked branch, which is never tried; the others keep the
+	// branch positions refusals report.
 	Approvals(scope, name string) ([]*PolicyApproval, error)
 }
 
