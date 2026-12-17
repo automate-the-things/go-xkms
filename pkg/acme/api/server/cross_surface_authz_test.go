@@ -97,23 +97,23 @@ func TestCrossSurface_SameOperationSamePermission(t *testing.T) {
 // exact failure mode this unification removed.
 func TestCrossSurface_UsesCanonicalVocabulary(t *testing.T) {
 	canonicalResources := map[string]bool{
-		auth.ResourceCerts:        true,
-		auth.ResourceTenants:      true,
-		auth.ResourceRoles:        true,
-		auth.ResourceUsers:        true,
-		auth.ResourceAdmin:        true,
-		auth.ResourceAudit:        true,
-		auth.ResourceSeal:         true,
-		auth.ResourceBarrier:      true,
-		auth.ResourceCA:           true,
-		auth.ResourceACMEAccounts: true,
-		auth.ResourceACMEOrders:   true,
-		auth.ResourceACMEEAB:      true,
+		"certs":              true,
+		auth.ResourceTenants: true,
+		"roles":              true,
+		"users":              true,
+		auth.ResourceAdmin:   true,
+		"audit":              true,
+		auth.ResourceSeal:    true,
+		auth.ResourceBarrier: true,
+		qrdbsdk.PermissionResource(qrdbsdk.PermissionCAList):           true,
+		qrdbsdk.PermissionResource(qrdbsdk.PermissionACMEAccountsList): true,
+		qrdbsdk.PermissionResource(qrdbsdk.PermissionACMEOrdersList):   true,
+		qrdbsdk.PermissionResource(qrdbsdk.PermissionACMEEABList):      true,
 	}
 	canonicalActions := map[string]bool{
 		auth.ActionCreate: true, auth.ActionRead: true, auth.ActionUpdate: true,
 		auth.ActionDelete: true, auth.ActionList: true, auth.ActionRevoke: true,
-		auth.ActionDisable: true, auth.ActionStatus: true, auth.ActionCapabilities: true,
+		qrdbsdk.PermissionAction(qrdbsdk.PermissionACMEAccountsDisable): true, "status": true, auth.ActionCapabilities: true,
 	}
 
 	assertCanonical := func(surface, method string, perm qrdbsdk.Permission) {
