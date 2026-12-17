@@ -2834,8 +2834,23 @@ func (ca *CA) issueSignedSpec(
 	// common name -- so two requests issuing under one name exclude each
 	// other and a revocation cleanup of that name. A caller with a request
 	// (IssueCertificateWithProfile, IssueCertificateForKey) already holds it.
+	//
+	// A caller-bound key is locked with the issued name and checked again
+	// inside the lock: the check signCSR made earlier ran outside it, and a
+	// revocation cleanup may have deleted the bound key since. Holding the
+	// key name's lock from this check to the signature keeps the cleanup
+	// from deleting the key the certificate is issued for.
 	if request == nil {
-		defer issuanceLocks.lock(spec.Subject.CommonName)()
+		boundCN := ""
+		if opts != nil && opts.BoundKey != nil {
+			boundCN = opts.BoundKey.CN
+		}
+		defer issuanceLocks.lock(spec.Subject.CommonName, boundCN)()
+		if opts != nil && opts.BoundKey != nil {
+			if err := ca.checkBoundKey(ctx, csr, opts.BoundKey); err != nil {
+				return nil, err
+			}
+		}
 	}
 
 	// Certificates signed with a caller-supplied Signer belong to a different
