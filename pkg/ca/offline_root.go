@@ -28,6 +28,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/ca/provider"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
 )
 
 // An offline root (go-xkms#3061) is a root identity held as a certificate
@@ -158,6 +159,13 @@ func (ca *CA) ImportIssuedCA(ctx context.Context, data []byte) (string, error) {
 		return "", &errs.Joined{Lead: ErrIssuedCARefused, Detail: "not a certificate", Cause: err}
 	}
 	if len(pending) == 0 {
+		// A retry of an import whose certificate was stored but whose
+		// activation failed: offlinePending has just completed the
+		// activation from the stored hierarchy, so the same certificate
+		// again reports the identity it was imported for.
+		if cn, err := ca.importedFor(ctx, cert.Raw); err != nil || cn != "" {
+			return cn, err
+		}
 		return "", refuse("no certificate is awaited")
 	}
 
@@ -200,6 +208,28 @@ func (ca *CA) ImportIssuedCA(ctx context.Context, data []byte) (string, error) {
 		return cn, err
 	}
 	return cn, nil
+}
+
+// importedFor is the child of the offline root whose import claim holds
+// der, or "" when none does.
+func (ca *CA) importedFor(ctx context.Context, der []byte) (string, error) {
+	rootCN := ca.config.RootIdentity().Subject.CommonName
+	for cn, parent := range offlineIssuerParents(ca.config) {
+		if parent != rootCN {
+			continue
+		}
+		held, err := ca.revocationStore.Get(ctx, offlineImportKey(cn))
+		if err != nil {
+			if errors.Is(err, storage.ErrNotFound) {
+				continue
+			}
+			return "", &errs.Joined{Lead: ErrStorageError, Detail: "read the import claim of " + cn, Cause: err}
+		}
+		if bytes.Equal(held, der) {
+			return cn, nil
+		}
+	}
+	return "", nil
 }
 
 // claimOfflineImport makes the import of der for the child of the root
@@ -302,7 +332,7 @@ func (ca *CA) resumeOfflineHierarchy(ctx context.Context) ([]string, error) {
 				}
 			case qrdbsdk.IsDAONotFound(err):
 				cert = nil
-				if _, err := ca.offlineChildKey(ctx, identity); err != nil {
+				if err := ca.offlineChildKey(ctx, identity); err != nil {
 					return nil, err
 				}
 				pending = append(pending, cn)
@@ -387,23 +417,26 @@ func (ca *CA) identityByCN(cn string) *Identity {
 	return nil
 }
 
-// offlineChildKey returns the signer of a child of the offline root that
-// waits for its certificate, generating its key on the first start.
-func (ca *CA) offlineChildKey(ctx context.Context, identity *Identity) (crypto.Signer, error) {
+// offlineChildKey makes sure a child of the offline root that waits for its
+// certificate has its key, generating it on the first start.
+func (ca *CA) offlineChildKey(ctx context.Context, identity *Identity) error {
 	cn := identity.Subject.CommonName
-	attrs, err := ca.getCAKeyAttributes(ctx, identity)
+	// The lookup allocates the identity's key passwords and those of its
+	// configured key parents; the key is only made or found here, so they
+	// are released before returning, on every path.
+	attrs, owned, err := ca.openCAKeyAttributes(ctx, identity)
 	if err != nil {
-		return nil, &errs.Wrapped{Msg: fmt.Sprintf("failed to get %q key attributes", cn), Err: err}
+		return &errs.Wrapped{Msg: fmt.Sprintf("failed to get %q key attributes", cn), Err: err}
 	}
+	defer owned.clear()
 	key, err := ca.getOrGenerateCAKey(ctx, attrs)
 	if err != nil {
-		return nil, &errs.Wrapped{Msg: fmt.Sprintf("failed to get or generate the key of %q", cn), Err: err}
+		return &errs.Wrapped{Msg: fmt.Sprintf("failed to get or generate the key of %q", cn), Err: err}
 	}
-	signer, ok := key.(crypto.Signer)
-	if !ok {
-		return nil, &errs.Message{Msg: fmt.Sprintf("key of %q does not implement crypto.Signer", cn)}
+	if _, ok := key.(crypto.Signer); !ok {
+		return &errs.Message{Msg: fmt.Sprintf("key of %q does not implement crypto.Signer", cn)}
 	}
-	return signer, nil
+	return nil
 }
 
 // offlineIssuerParents maps each intermediate identity's common name to
