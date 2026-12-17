@@ -1064,8 +1064,16 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 		result.Checks = append(result.Checks, AppraisalCheck{Name: AppraisalCheckQuote, Outcome: AppraisalForged, Reason: reason})
 		// A supplied IMA list is still appraised, with no verified quote:
 		// the result tells a list that could not be anchored from no list.
+		// The named reference values are looked up as for any other quote
+		// failure, so the list's files are still compared with them and a
+		// mismatch is named (#3395).
 		if req.IMALog != nil {
-			result.Checks = append(result.Checks, replayIMA(req.IMALog, nil, nil).judge(nil, result))
+			baseline, _, manifest, err := a.appraiseBaseline(ctx, tenant, req.ReferenceValues, nil, map[int][]byte{}, host, judgedRegisters{imaList: true}, result)
+			if err != nil {
+				return nil, nil, nil, nil, err
+			}
+			result.Checks = append(result.Checks, baseline)
+			result.Checks = append(result.Checks, replayIMA(req.IMALog, nil, nil).judge(manifest, result))
 		}
 		finishVerdict(result)
 		return result, nil, nil, nil, nil

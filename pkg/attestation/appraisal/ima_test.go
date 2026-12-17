@@ -803,6 +803,33 @@ func TestAppraise_InvalidPCRSetStillAppraisesTheList(t *testing.T) {
 	if m := result.IMAMeasurements; m == nil || !m.Unanchored || m.Entries != 4 {
 		t.Fatalf("measurements = %+v, want the unanchored list's claim", m)
 	}
+	if result.ManifestID == "" {
+		t.Fatalf("result names no manifest: the signed reference values were not looked up")
+	}
+
+	// A file that differs from the signed references is still named
+	// (#3395): the invalid PCR set does not hide the comparison.
+	var entries []appraisaltest.IMAEntry
+	for _, path := range slices.Sorted(maps.Keys(imaTestFiles)) {
+		content := imaTestFiles[path]
+		if path == "/usr/lib/a file, spaced" {
+			content = []byte("trojan")
+		}
+		entries = append(entries, appraisaltest.IMAFile(path, content))
+	}
+	trojan, _ := appraisaltest.IMAList(entries...)
+	result, err = w.app.AppraiseQuote(w.ctx, w.tenant, &AppraiseQuoteRequest{
+		AKCertificatePEM: w.ak.CertificatePEM(),
+		PCRs:             map[uint32][]byte{99: make([]byte, 32)},
+		ReferenceValues:  "golden",
+		IMALog:           trojan,
+	})
+	if err != nil {
+		t.Fatalf("AppraiseQuote: %v", err)
+	}
+	if m := result.IMAMeasurements; m == nil || !slices.Equal(m.Forged, []string{"/usr/lib/a file, spaced"}) {
+		t.Fatalf("measurements = %+v, want the differing file named", m)
+	}
 }
 
 // TestIMA_NamedPathsAreBoundedInBytes: the paths an appraisal names stay
