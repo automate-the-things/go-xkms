@@ -701,8 +701,7 @@ func (s *TenantAwareAdminService) listTenantsQRDB(ctx context.Context, req ListT
 	})
 
 	total := len(infos)
-	start := (req.Page - 1) * req.PerPage
-	end := start + req.PerPage
+	start, end := pageBounds(req.Page, req.PerPage, total)
 	if start > total {
 		start = total
 	}
@@ -745,6 +744,18 @@ func (s *TenantAwareAdminService) caProfile() ca.ProfileProvider {
 		}
 	}
 	return ca.NewCAProfile()
+}
+
+// intermediateCAProfile returns the profile a tenant intermediate CA of the
+// given purpose is issued with: a tpm-endorsement CA takes the EK-only
+// endorsement CA profile (tcg-kp-EKCertificate extended key usage), so
+// Issuer.Sign refuses every non-EK certificate under it; any other purpose
+// takes the CA profile.
+func (s *TenantAwareAdminService) intermediateCAProfile(purpose string) ca.ProfileProvider {
+	if purpose == entities.CAPurposeTPMEndorsement {
+		return ca.NewTPMEndorsementCAProfile()
+	}
+	return s.caProfile()
 }
 
 // parentIdentity returns the issuing identity whose revocation and Authority
@@ -1008,7 +1019,7 @@ func (s *TenantAwareAdminService) CreateTenantIntermediateCA(ctx context.Context
 		NotBefore: now,
 		NotAfter:  now.AddDate(req.ValidityYears, 0, 0),
 		PublicKey: publicKey,
-		Profile:   s.caProfile(),
+		Profile:   s.intermediateCAProfile(req.Purpose),
 		Request: &ca.CertificateRequest{
 			Subject:        ca.Subject{CommonName: req.CommonName, Organization: tenantID, OrganizationalUnit: tenantID},
 			TenantID:       tenantID,
@@ -1640,8 +1651,7 @@ func (s *TenantAwareAdminService) ListTenantEABs(ctx context.Context, tenantID s
 	}
 
 	total := len(filtered)
-	start := (page - 1) * perPage
-	end := start + perPage
+	start, end := pageBounds(page, perPage, total)
 	if start > total {
 		start = total
 	}

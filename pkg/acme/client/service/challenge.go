@@ -212,41 +212,148 @@ func SetupHTTP01Challenge(config *Config, logger *slog.Logger, token, keyAuth st
 // WriteHTTP01TokenFile writes the key authorization to a webroot directory
 // for HTTP-01 challenge validation when using an existing web server.
 func WriteHTTP01TokenFile(webroot, token, keyAuth string, logger *slog.Logger) error {
-	if err := validateHTTP01Token(token); err != nil {
+	tf, err := createHTTP01TokenFile(webroot, token, keyAuth, logger)
+	if err != nil {
 		return err
 	}
+	// The file is registered with the challenge directory handle it was
+	// created in, so CleanupHTTP01TokenFile removes this file through that
+	// directory, not whatever the webroot path names at cleanup time.
+	key := http01TokenKey{webroot: webroot, token: token}
+	createdHTTP01TokenFiles.Lock()
+	if prev, ok := createdHTTP01TokenFiles.files[key]; ok {
+		_ = prev.close()
+	}
+	createdHTTP01TokenFiles.files[key] = tf
+	createdHTTP01TokenFiles.Unlock()
+	return nil
+}
 
-	challengeDir := filepath.Join(webroot, ".well-known", "acme-challenge")
-	if err := os.MkdirAll(challengeDir, 0750); err != nil { // #nosec G301 - directory needs group read for web server
-		return caerrors.StorageFailureError("failed to create challenge directory: %v", err)
+// http01TokenFile is a token file created beneath a webroot. It keeps the
+// handle of the challenge directory it was created in, so removal acts on
+// that directory: a webroot symlink or an ancestor directory switched after
+// creation cannot redirect the cleanup to another file.
+type http01TokenFile struct {
+	dir   *os.Root
+	token string
+	path  string
+	// info identifies the file created (device and inode on Unix): removal
+	// skips a different file found at the token's name.
+	info os.FileInfo
+}
+
+// http01TokenKey names a token file written by WriteHTTP01TokenFile.
+type http01TokenKey struct {
+	webroot string
+	token   string
+}
+
+// createdHTTP01TokenFiles holds the token files WriteHTTP01TokenFile created
+// and CleanupHTTP01TokenFile has not yet removed, each with the challenge
+// directory handle it was created in.
+var createdHTTP01TokenFiles = struct {
+	sync.Mutex
+	files map[http01TokenKey]*http01TokenFile
+}{files: map[http01TokenKey]*http01TokenFile{}}
+
+// createHTTP01TokenFile writes keyAuth to
+// <webroot>/.well-known/acme-challenge/<token>. Every path step below the
+// webroot is resolved inside an os.Root opened on the webroot, so a symlinked
+// or swapped .well-known or acme-challenge cannot place the file outside it;
+// the token file itself is created exclusively. The caller removes the file
+// with remove, which also releases the directory handle.
+func createHTTP01TokenFile(webroot, token, keyAuth string, logger *slog.Logger) (*http01TokenFile, error) {
+	if err := validateHTTP01Token(token); err != nil {
+		return nil, err
 	}
 
-	tokenPath := filepath.Join(challengeDir, token)
+	if err := os.MkdirAll(webroot, 0750); err != nil { // #nosec G301 - directory needs group read for web server
+		return nil, caerrors.StorageFailureError("failed to create challenge directory: %v", err)
+	}
+	root, err := os.OpenRoot(webroot)
+	if err != nil {
+		return nil, caerrors.StorageFailureError("failed to open webroot: %v", err)
+	}
+	defer func() { _ = root.Close() }()
+
+	const challengeRel = ".well-known/acme-challenge"
+	if err := root.MkdirAll(challengeRel, 0750); err != nil { // #nosec G301 - directory needs group read for web server
+		return nil, caerrors.StorageFailureError("failed to create challenge directory: %v", err)
+	}
+	dir, err := root.OpenRoot(challengeRel)
+	if err != nil {
+		return nil, caerrors.StorageFailureError("failed to open challenge directory: %v", err)
+	}
+
+	tokenPath := filepath.Join(webroot, ".well-known", "acme-challenge", token)
 	// The token is chosen by the server: the file is created exclusively, so
 	// an existing file of that name (or a symlink, which O_EXCL refuses to
 	// follow) is never truncated, redirected or later removed by cleanup.
-	// #nosec G302 G304 - HTTP-01 challenge token needs to be readable by web server (group permissions); token validated above
-	f, err := os.OpenFile(tokenPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0640)
+	// #nosec G302 - HTTP-01 challenge token needs to be readable by web server (group permissions); token validated above
+	f, err := dir.OpenFile(token, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0640)
 	if err != nil {
-		return caerrors.StorageFailureError("failed to create token file: %v", err)
+		_ = dir.Close()
+		return nil, caerrors.StorageFailureError("failed to create token file: %v", err)
 	}
 	if _, err := f.WriteString(keyAuth); err != nil {
 		_ = f.Close()
-		_ = os.Remove(tokenPath)
-		return caerrors.StorageFailureError("failed to write token file: %v", err)
+		_ = dir.Remove(token)
+		_ = dir.Close()
+		return nil, caerrors.StorageFailureError("failed to write token file: %v", err)
+	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		_ = dir.Remove(token)
+		_ = dir.Close()
+		return nil, caerrors.StorageFailureError("failed to stat token file: %v", err)
 	}
 	if err := f.Close(); err != nil {
-		_ = os.Remove(tokenPath)
-		return caerrors.StorageFailureError("failed to write token file: %v", err)
+		_ = dir.Remove(token)
+		_ = dir.Close()
+		return nil, caerrors.StorageFailureError("failed to write token file: %v", err)
 	}
 
 	logger.Info("HTTP-01 challenge token file written",
 		slog.String("path", tokenPath))
 
-	return nil
+	return &http01TokenFile{dir: dir, token: token, path: tokenPath, info: info}, nil
 }
 
-// CleanupHTTP01TokenFile removes the challenge token file from webroot.
+// close releases the challenge directory handle without removing the file.
+func (tf *http01TokenFile) close() error {
+	return tf.dir.Close()
+}
+
+// remove deletes the token file from the challenge directory it was created
+// in, unless the name now holds a different file, and releases the directory
+// handle.
+func (tf *http01TokenFile) remove(logger *slog.Logger) {
+	defer func() { _ = tf.dir.Close() }()
+	cur, err := tf.dir.Lstat(tf.token)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			logger.Warn("failed to remove token file", slog.String("path", tf.path), slog.String("error", err.Error()))
+		}
+		return
+	}
+	// The name now holds another file (the token file was replaced in
+	// place): it is not the file created, so it is left alone.
+	if tf.info != nil && !os.SameFile(tf.info, cur) {
+		logger.Warn("token file was replaced; leaving the replacement in place", slog.String("path", tf.path))
+		return
+	}
+	if err := tf.dir.Remove(tf.token); err != nil && !os.IsNotExist(err) {
+		logger.Warn("failed to remove token file", slog.String("path", tf.path), slog.String("error", err.Error()))
+	} else {
+		logger.Debug("HTTP-01 challenge token file removed", slog.String("path", tf.path))
+	}
+}
+
+// CleanupHTTP01TokenFile removes the challenge token file WriteHTTP01TokenFile
+// (or SetupHTTP01Challenge in webroot mode) created for webroot and token. It
+// removes it through the challenge directory it was created in, and only while
+// that name still holds the file created; it removes nothing it did not create.
 func CleanupHTTP01TokenFile(webroot, token string, logger *slog.Logger) {
 	if webroot == "" {
 		return
@@ -257,12 +364,21 @@ func CleanupHTTP01TokenFile(webroot, token string, logger *slog.Logger) {
 		return
 	}
 
-	tokenPath := filepath.Join(webroot, ".well-known", "acme-challenge", token)
-	if err := os.Remove(tokenPath); err != nil && !os.IsNotExist(err) {
-		logger.Warn("failed to remove token file", slog.String("path", tokenPath), slog.String("error", err.Error()))
-	} else {
-		logger.Debug("HTTP-01 challenge token file removed", slog.String("path", tokenPath))
+	key := http01TokenKey{webroot: webroot, token: token}
+	createdHTTP01TokenFiles.Lock()
+	tf, ok := createdHTTP01TokenFiles.files[key]
+	delete(createdHTTP01TokenFiles.files, key)
+	createdHTTP01TokenFiles.Unlock()
+	if !ok {
+		// Only a file WriteHTTP01TokenFile created is removed: a file of
+		// that name this process did not write is left in place.
+		logger.Debug("no HTTP-01 challenge token file written for cleanup",
+			slog.String("path", filepath.Join(webroot, ".well-known", "acme-challenge", token)))
+		return
 	}
+	// Removal acts on the challenge directory the file was created in, so a
+	// webroot switched since setup cannot direct it to another deployment.
+	tf.remove(logger)
 }
 
 // ComputeDNS01Response computes the DNS-01 challenge response value.

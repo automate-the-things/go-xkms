@@ -584,8 +584,8 @@ func TestCleanupHTTP01TokenFile_WarnPath(t *testing.T) {
 	// Put a file inside so RemoveAll would be needed, but Remove refuses ENOTEMPTY.
 	require.NoError(t, os.WriteFile(tokenAsDir+"/stub", []byte("x"), 0600))
 
-	// Must not panic; must log a warning (cannot assert the log here, but the
-	// code path is exercised and covered).
+	// Must not panic; cleanup created nothing here, so it leaves the
+	// directory at the token's name in place.
 	CleanupHTTP01TokenFile(webroot, token, testLogger())
 }
 

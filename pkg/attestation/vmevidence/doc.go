@@ -15,8 +15,18 @@
 //
 // A verified signature is not an appraisal: a report from a debug guest, at
 // an old TCB or with an unexpected measurement verifies here, and so does a
-// quote whose Quoting Enclave ISVSVN or PCK TCB is out of date. No AMD or
-// Intel CRL is read, so a revoked VCEK, VLEK or PCK verifies too. Appraising
-// the returned Result against reference values and TCB floors is the
+// quote whose Quoting Enclave ISVSVN or PCK TCB is out of date. Only a
+// Verifier built WithCollateral reads the tenant's collateral cache (never
+// the network): AMD's and Intel's revocation lists, and for a quote Intel's
+// TCB info and TD QE identity, where a Revoked level is refused. Without
+// it a revoked VCEK, VLEK or PCK verifies too, and Result.CollateralChecked
+// is false.
+//
+// AppraiseSNP appraises an SEV-SNP report after verifying it: the guest
+// policy must not allow debugging, the report must come from the reference
+// VMPL, its REPORTED_TCB must be at or above the reference floor in every
+// SPL, its launch measurement must be a reference one and its HOST_DATA the
+// reference's when that is named. Appraising TDX quotes (RTMR and CCEL
+// replay) and SVSM vTPM service attestation is the rest of the
 // confidential-vm-appraisal row's work (#2892).
 package vmevidence

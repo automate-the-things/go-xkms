@@ -312,6 +312,9 @@ jobs:
           - \`xkmsctl-${{ steps.get_version.outputs.version }}-linux-{amd64,arm64}-fips\` - FIPS 140-3 compliant CLI
           - \`xkmsd-${{ steps.get_version.outputs.version }}-linux-{amd64,arm64}-fips\` - FIPS 140-3 compliant Server
 
+          ### TypeScript SDK
+          \`go-xkms-sdk-${{ steps.get_version.outputs.version }}.tgz\` - the built \`@go-xkms/sdk\` package at this version, with its \`.sha256\`. Install it by its release URL; it is not published to an npm registry.
+
           **Quick Start**:
           \`\`\`bash
           # Download and run CLI directly (Linux amd64 example)
@@ -451,13 +454,13 @@ jobs:
             # CGO_ENABLED=0 -- this is a required tag whenever cgo is off,
             # not merely an optional one (matches the Makefile's own
             # CLI_BUILD_TAGS).
-            BUILD_FLAGS="-tags=pkcs8,awskms,gcpkms,azurekv,vault,gms_pure_go,qrdb_vlog"
+            BUILD_FLAGS="-tags=pkcs8,awskms,gcpkms,azurekv,vault,gms_pure_go"
             echo "Building FIPS 140-3 compliant binary with GOFIPS140=v1.0.0"
             echo "Note: FIPS builds exclude TPM2/PKCS11 backends (require CGO)"
             echo "Note: CGO_ENABLED=0 needs no C toolchain on either arch -- GOARCH=${GOARCH} cross-compiles natively, no QEMU (go-xkms#1026)"
           else
             # Standard build with all backends
-            BUILD_FLAGS="-tags=pkcs8,tpm2,pkcs11,awskms,gcpkms,azurekv,vault,frost,qrdb_vlog"
+            BUILD_FLAGS="-tags=pkcs8,tpm2,pkcs11,awskms,gcpkms,azurekv,vault,frost"
             echo "Building standard binary with all backends"
           fi
 
@@ -773,10 +776,15 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_SERVER }}
+          # value= names the release tag: on a workflow_dispatch repair the
+          # ref is a branch, and semver read from it gives no tag at all, so
+          # the push had nothing to push. On a tag push it is the same tag.
+          # {{version}} keeps the pre-release suffix, so an alpha tag pushes
+          # <version>; {{major}}.{{minor}} and {{major}} skip pre-releases.
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}}
+            type=semver,pattern={{version}},value=${{ env.RELEASE_TAG }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ env.RELEASE_TAG }}
+            type=semver,pattern={{major}},value=${{ env.RELEASE_TAG }}
             type=raw,value=latest,enable={{is_default_branch}}
 
       - name: Create Dockerfile for server
@@ -839,7 +847,7 @@ jobs:
 
           RUN CGO_ENABLED=1 GOOS=linux go build \
               -buildvcs=false \
-              -tags="pkcs8,tpm2,pkcs11,awskms,gcpkms,azurekv,vault,frost,qrdb_vlog" \
+              -tags="pkcs8,tpm2,pkcs11,awskms,gcpkms,azurekv,vault,frost" \
               -ldflags="-X main.Version=${VERSION} -X main.GitCommit=${COMMIT} -X main.BuildDate=${DATE} -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.date=${DATE} -s -w" \
               -o /build/xkmsd \
               ./cmd/xkmsd
@@ -1048,10 +1056,15 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_CLI }}
+          # value= names the release tag: on a workflow_dispatch repair the
+          # ref is a branch, and semver read from it gives no tag at all, so
+          # the push had nothing to push. On a tag push it is the same tag.
+          # {{version}} keeps the pre-release suffix, so an alpha tag pushes
+          # <version>; {{major}}.{{minor}} and {{major}} skip pre-releases.
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}}
+            type=semver,pattern={{version}},value=${{ env.RELEASE_TAG }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ env.RELEASE_TAG }}
+            type=semver,pattern={{major}},value=${{ env.RELEASE_TAG }}
             type=raw,value=latest,enable={{is_default_branch}}
 
       # docker build does NOT inherit the job environment
@@ -1148,9 +1161,106 @@ jobs:
   # even though the other legs were uploaded by the previous attempt. The
   # `gh` CLI it used before does not speak to Gitea, so the download was
   # silently empty on every release cut here.
+  # The TypeScript SDK (sdk/ts, @go-xkms/sdk) as a release asset (go-xkms#2993;
+  # handbook gui-projects.md §3/§4). The console project's package.json pins
+  # the SDK by this release URL and its lockfile by the tarball's integrity,
+  # so every tag, alpha included, must carry it. The package `version` is set
+  # to the release version in the job's checkout only -- nothing is committed
+  # back -- and the package is built (dist/ is in its `files`) and packed.
+  # Nothing here publishes to an npm registry: the tarball goes to the
+  # release, through the same idempotent uploader as the binaries.
+  pack-sdk:
+    name: Pack TypeScript SDK
+    needs: create-release
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      RELEASE_API: ${{ github.api_url }}
+      RELEASE_REPO: ${{ github.repository }}
+      RELEASE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      VERSION: ${{ needs.create-release.outputs.version }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ env.RELEASE_TAG }}
+
+      # See build-docker: the tooling comes from the workflow's own commit.
+      - name: Checkout release tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          path: .release-tools
+          sparse-checkout: scripts
+
+      # The repo's one Node pin: scripts/tool-pins.sh, the same NODE_VERSION,
+      # npm and SHA-256 values the devcontainer's node stage installs, each
+      # archive checked against its pin before it is unpacked. No setup
+      # action and no runner-provided Node, so the SDK is packed by the Node
+      # the SDK is developed and tested with.
+      - name: Install the pinned Node and npm
+        run: |
+          set -euo pipefail
+          . .release-tools/scripts/tool-pins.sh
+          if [ "$(uname -m)" != x86_64 ]; then
+            echo "::error::pack-sdk installs the linux-x64 Node pin; this runner is $(uname -m)"
+            exit 1
+          fi
+          cd "$RUNNER_TEMP"
+          node_txz="node-${NODE_VERSION}-linux-x64.tar.xz"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$node_txz" "https://nodejs.org/dist/${NODE_VERSION}/${node_txz}"
+          echo "${NODE_SHA256_LINUX_AMD64}  ${node_txz}" | sha256sum -c -
+          mkdir -p node && tar -xJf "$node_txz" -C node --strip-components=1
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "npm-${NPM_VERSION}.tgz" "https://registry.npmjs.org/npm/-/npm-${NPM_VERSION}.tgz"
+          echo "${NPM_SHA256}  npm-${NPM_VERSION}.tgz" | sha256sum -c -
+          PATH="$RUNNER_TEMP/node/bin:$PATH" npm install -g --no-fund --no-audit "./npm-${NPM_VERSION}.tgz"
+          rm -f "$node_txz" "npm-${NPM_VERSION}.tgz"
+          echo "$RUNNER_TEMP/node/bin" >> "$GITHUB_PATH"
+
+      # npm ci installs exactly the committed lockfile; --ignore-scripts keeps
+      # dependency install scripts out of a release job. `npm pkg set` edits
+      # only this checkout's package.json. The tarball must carry dist/, and
+      # its name must be the one release-assets.sh `sdk` states.
+      - name: Build and pack the SDK at the release version
+        working-directory: sdk/ts
+        run: |
+          set -euo pipefail
+          node --version
+          npm --version
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm pkg set "version=${VERSION}"
+          npm run build
+          tgz="$("$GITHUB_WORKSPACE/.release-tools/scripts/release-assets.sh" sdk "$VERSION" | head -n 1)"
+          npm pack --pack-destination "$GITHUB_WORKSPACE"
+          cd "$GITHUB_WORKSPACE"
+          if [ ! -f "$tgz" ]; then
+            echo "::error::npm pack did not produce ${tgz}"
+            exit 1
+          fi
+          if ! tar -tzf "$tgz" | grep -qx 'package/dist/index.js'; then
+            echo "::error::${tgz} carries no dist/index.js"
+            exit 1
+          fi
+          packed="$(tar -xzOf "$tgz" package/package.json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).version))')"
+          if [ "$packed" != "$VERSION" ]; then
+            echo "::error::${tgz} has version ${packed}, want ${VERSION}"
+            exit 1
+          fi
+          sha256sum "$tgz" > "${tgz}.sha256"
+          cat "${tgz}.sha256"
+
+      # Idempotent on purpose (#447), as build-binaries' upload.
+      - name: Upload the SDK tarball
+        run: |
+          set -euo pipefail
+          mapfile -t files < <(.release-tools/scripts/release-assets.sh sdk "$VERSION")
+          .release-tools/scripts/release-assets.sh upload "${files[@]}"
+
   create-checksums:
     name: Create Master Checksums
-    needs: [create-release, build-binaries]
+    needs: [create-release, build-binaries, pack-sdk]
     # This is the run's terminal state: it runs whatever happened to the
     # build matrix and FAILS naming every expected asset the release lacks,
     # so a release with a missing leg is a red run, never a green-looking
@@ -1200,8 +1310,13 @@ jobs:
       # verify exits 1 naming each absent asset, and only when every asset
       # is present are the master checksums built, so a partial release
       # never publishes a checksums.txt that vouches for less than the set.
-      - name: Verify the release carries every matrix asset
-        run: .release-tools/scripts/release-assets.sh verify "${{ needs.create-release.outputs.version }}"
+      # The SDK tarball pair (pack-sdk) is expected on top of the matrix.
+      - name: Verify the release carries every matrix and SDK asset
+        run: |
+          set -euo pipefail
+          V="${{ needs.create-release.outputs.version }}"
+          mapfile -t sdk < <(.release-tools/scripts/release-assets.sh sdk "$V")
+          .release-tools/scripts/release-assets.sh verify "$V" "${sdk[@]}"
 
       - name: Download the per-asset checksums
         run: .release-tools/scripts/release-assets.sh download checksums '*.sha256'
@@ -1317,6 +1432,7 @@ jobs:
         build-binaries,
         build-docker,
         build-docker-cli,
+        pack-sdk,
         create-checksums,
         announce-release,
       ]
@@ -1362,4 +1478,15 @@ jobs:
       # release is actually complete, independent of which individual jobs
       # in THIS run happened to succeed.
       - name: Verify the published release is complete
-        run: .release-tools/scripts/release-assets.sh verify-complete "${{ needs.create-release.outputs.version }}"
+        run: |
+          set -euo pipefail
+          V="${{ needs.create-release.outputs.version }}"
+          mapfile -t sdk < <(.release-tools/scripts/release-assets.sh sdk "$V")
+          .release-tools/scripts/release-assets.sh verify-complete "$V" "${sdk[@]}"
+
+      # What the console project pins by SHA-256 (handbook gui-projects.md
+      # §3/§4): the SDK tarball and the linux-amd64 xkmsd and xkmsctl. Each
+      # is downloaded from the release as published and checked against its
+      # .sha256 asset; a missing, malformed or mismatched one fails the run.
+      - name: Verify the pinned assets against their .sha256
+        run: .release-tools/scripts/release-assets.sh verify-hashes "${{ needs.create-release.outputs.version }}"

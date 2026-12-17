@@ -534,7 +534,7 @@ func (ca *CA) IssuerForIdentity(ctx context.Context, cn string) (crypto.Signer, 
 	if err != nil {
 		return nil, nil, err
 	}
-	backend, err := ca.resolveKeyBackend(attrs.StoreType)
+	backend, err := ca.resolveCAKeyBackend(attrs)
 	if err != nil {
 		owned.clear()
 		return nil, nil, err

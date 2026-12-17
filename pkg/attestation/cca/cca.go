@@ -17,7 +17,8 @@
 // configured, and the platform identifiers are identity.
 //
 // Verify accepts the current profiles (ProfilePlatform with ProfileRealm)
-// and the RMM 1.0 beta token TF-RMM emits on the Arm FVP (platform profile
+// and, only with VerifyOptions.AllowLegacyProfile set, the RMM 1.0 beta
+// token TF-RMM emits on the Arm FVP (platform profile
 // "http://arm.com/CCA-SSD/1.0.0", no realm profile, the RAK as a raw
 // P-384 point), each only as a pair.
 package cca
@@ -155,8 +156,19 @@ type VerifyOptions struct {
 	PlatformChain []*x509.Certificate
 	// Now is the verification time; the current time when zero.
 	Now time.Time
-	// Challenge, when set, must equal the realm token's challenge.
+	// Challenge must equal the realm token's challenge: the nonce the
+	// verifier sent, so a recorded token does not replay. Verify refuses
+	// options with no Challenge unless SkipChallenge is set.
 	Challenge []byte
+	// SkipChallenge admits a token without comparing its realm challenge,
+	// for a caller that establishes freshness another way. Off by default.
+	// A Challenge that is set is compared even when SkipChallenge is set.
+	SkipChallenge bool
+	// AllowLegacyProfile admits the RMM 1.0 beta token TF-RMM emits on
+	// the Arm FVP (platform profile "http://arm.com/CCA-SSD/1.0.0", no
+	// realm profile, the RAK as a raw P-384 point). Off by default: Verify
+	// then refuses a token with the legacy platform profile.
+	AllowLegacyProfile bool
 }
 
 var decMode = func() cbor.DecMode {
@@ -226,6 +238,9 @@ func Verify(token []byte, opts VerifyOptions) (*Evidence, error) {
 	if len(opts.PlatformChain) == 0 || opts.PlatformChain[0] == nil {
 		return nil, &errs.Detail{Err: ErrTrustSource, Detail: "no CPAK certificate"}
 	}
+	if len(opts.Challenge) == 0 && !opts.SkipChallenge {
+		return nil, ErrNoChallenge
+	}
 	now := opts.Now
 	if now.IsZero() {
 		now = time.Now()
@@ -254,6 +269,9 @@ func Verify(token []byte, opts VerifyOptions) (*Evidence, error) {
 	if err := platform.check(); err != nil {
 		return nil, err
 	}
+	if err := appraiseLifecycle(*platform.Lifecycle); err != nil {
+		return nil, err
+	}
 
 	realmMsg, err := parseSign1(coll.Realm, "realm token")
 	if err != nil {
@@ -264,6 +282,9 @@ func Verify(token []byte, opts VerifyOptions) (*Evidence, error) {
 		return nil, err
 	}
 	legacy := platform.Profile == profilePlatformLegacy
+	if legacy && !opts.AllowLegacyProfile {
+		return nil, malformed("legacy platform profile %q without AllowLegacyProfile", platform.Profile)
+	}
 	if err := realm.check(legacy); err != nil {
 		return nil, err
 	}
@@ -278,7 +299,7 @@ func Verify(token []byte, opts VerifyOptions) (*Evidence, error) {
 		return nil, err
 	}
 
-	if opts.Challenge != nil && subtle.ConstantTimeCompare(opts.Challenge, realm.Challenge) != 1 {
+	if len(opts.Challenge) != 0 && subtle.ConstantTimeCompare(opts.Challenge, realm.Challenge) != 1 {
 		return nil, ErrChallenge
 	}
 
@@ -440,6 +461,45 @@ func (p *platformClaims) check() error {
 		}
 	}
 	return nil
+}
+
+// The CCA platform security lifecycle states (Arm CCA platform token
+// profile; RMM specification, "CCA platform lifecycle"): the high byte
+// names the state, the low byte is IMPLEMENTATION DEFINED.
+const (
+	lifecycleUnknown                     = 0x0000
+	lifecycleAssemblyAndTest             = 0x1000
+	lifecyclePlatformRoTProvisioning     = 0x2000
+	lifecycleSecured                     = 0x3000
+	lifecycleNonPlatformRoTDebug         = 0x4000
+	lifecycleRecoverablePlatformRoTDebug = 0x5000
+	lifecycleDecommissioned              = 0x6000
+)
+
+// appraiseLifecycle admits only the secured state (0x3000 to 0x30ff). A
+// platform in any other state (unknown, assembly and test, RoT
+// provisioning, either debug state, decommissioned, or a value the
+// profile does not define) does not vouch for its measurements.
+func appraiseLifecycle(state uint64) error {
+	if state&^0xff == lifecycleSecured {
+		return nil
+	}
+	name := "undefined"
+	switch state &^ 0xff {
+	case lifecycleUnknown:
+		name = "unknown"
+	case lifecycleAssemblyAndTest:
+		name = "assembly and test"
+	case lifecyclePlatformRoTProvisioning:
+		name = "CCA platform RoT provisioning"
+	case lifecycleNonPlatformRoTDebug:
+		name = "non-CCA platform RoT debug"
+	case lifecycleRecoverablePlatformRoTDebug:
+		name = "recoverable CCA platform RoT debug"
+	case lifecycleDecommissioned:
+		name = "decommissioned"
+	}
+	return &errs.Detail{Err: ErrLifecycle, Detail: fmt.Sprintf("lifecycle 0x%04x (%s)", state, name)}
 }
 
 // bindRealmKey checks the platform challenge is the hash of the realm

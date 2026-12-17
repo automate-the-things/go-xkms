@@ -40,6 +40,7 @@ const (
 type (
 	Authenticator             = authenticator.Authenticator
 	CTAPHIDHandler            = authenticator.CTAPHIDHandler
+	HIDDispatcher             = authenticator.HIDDispatcher
 	Config                    = authenticator.Config
 	CredentialDescriptor      = authenticator.CredentialDescriptor
 	GetAssertionOptions       = authenticator.GetAssertionOptions
@@ -69,6 +70,7 @@ var (
 	NewBackendRPPolicyStore     = authenticator.NewBackendRPPolicyStore
 	NewBackendStorage           = authenticator.NewBackendStorage
 	NewCTAPHIDHandler           = authenticator.NewCTAPHIDHandler
+	NewHIDDispatcher            = authenticator.NewHIDDispatcher
 	NewInteractiveHandler       = authenticator.NewInteractiveHandler
 	NewInteractiveHandlerWithIO = authenticator.NewInteractiveHandlerWithIO
 	NewMemoryRPPolicyStore      = authenticator.NewMemoryRPPolicyStore
