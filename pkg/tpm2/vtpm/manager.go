@@ -20,7 +20,12 @@
 // system scope's "vtpm-state" TPM policy on the physical TPM -- and reaches
 // swtpm through an inherited pipe, never a file. The Manager restarts a vTPM
 // that exits unexpectedly, and the Transport it hands out reconnects to the
-// restarted process. See docs/tpm-policies/architecture.md.
+// restarted process.
+//
+// Named instances run beside the tenant vTPMs, each as its own user, in
+// server or QEMU control mode. Every exit of a vTPM records its generation
+// and state digest, and a start over state that does not match the record
+// is refused. See docs/tpm-policies/architecture.md.
 package vtpm
 
 import (

@@ -416,11 +416,34 @@ inside its own container.
     running until the replacement's command socket actually accepts
     connections -- the same readiness wait the first `Start` performs --
     so a client never dials a socket swtpm has not created yet.
+  - **Named instances** run beside the tenant vTPMs (`StartInstance`,
+    `StopInstance`, `InstanceStatus`, `InstanceTransport`). Each has its own
+    ID `_instance-<name>` (a tenant ID with that prefix, or `_generations`,
+    is refused), its own state directory and state key, and its own
+    non-root user (`InstanceSpec.RunAs`; root is refused), who owns its
+    state directory and a private 0700 socket directory. It runs in one of
+    two modes: `server` (a command socket; swtpm initializes the TPM) or
+    `qemu` (only the `--ctrl` control socket, which a QEMU `tpm-emulator`
+    chardev connects to; QEMU initializes the TPM). Starting a running
+    instance in the other mode is refused with `ErrModeConflict`.
+  - State files and sockets are created 0600.
+  - **Generations:** every exit of a vTPM's process, a stop or a crash,
+    records the next generation and the SHA-256 digest of the state it left
+    (`GenerationStore`; by default `<data>/vtpm/_generations/<id>.json`).
+    A start over state whose digest differs from the record (a swapped
+    older state file), over state with no record, or with a record whose
+    state is gone is refused with `*StateMismatchError`; a record that
+    cannot be read refuses the start with `*GenerationError`.
 - **State key:** a random 32 bytes created when the tenant's scope is created,
   and sealed under `vtpm-state`, a named policy in the system scope. It is
   stored in the system scope's storage and unsealed by the node at start. A
   vTPM's state cannot be read on a different platform, and a firmware change is
-  handled by updating `vtpm-state` rather than by losing the vTPMs.
+  handled by updating `vtpm-state` rather than by losing the vTPMs. A named
+  instance's key is sealed the same way by
+  `Service.EnsureInstanceStateKey(name)`, under the ID `_instance-<name>`.
+  On a host boot outside the policy the key does not unseal, and the start
+  fails with a typed error (`*SecretsError`, or `*vtpm.StateKeyError` from
+  the Manager).
 - **First start:** `swtpm_setup` with an EK, then xkms provisions the vTPM's
   SRK, the tenant's authority and the counter.
 - **Tests:**
