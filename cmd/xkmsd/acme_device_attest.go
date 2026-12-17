@@ -18,6 +18,7 @@ import (
 	"errors"
 	"os"
 
+	"github.com/jeremyhahn/go-xkms/pkg/compose"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	acmesdk "github.com/jeremyhahn/go-xkms/sdk/go/acme"
 	evidencesdk "github.com/jeremyhahn/go-xkms/sdk/go/evidence"
@@ -70,9 +71,16 @@ func buildDeviceAttestVerifier(cfg config.ACMEChallengesConfig) (acmesdk.ACMEDev
 	if err != nil {
 		return nil, err
 	}
+	// The verifier dispatches through the start-up format registry, the one
+	// the appraiser reads, so both take the same formats.
+	formats, err := compose.BuildAttestationFormats()
+	if err != nil {
+		return nil, err
+	}
 	verifier, err := acmesdk.ACMENewTrustAnchorVerifier(acmesdk.ACMETrustAnchors{
 		TPMRoots:  tpmRoots,
 		DICERoots: diceRoots,
+		Formats:   formats,
 		DICE: acmesdk.ACMEDICEPolicy{
 			RequireDeviceSignedLeaf: cfg.DeviceAttest.DICERequireDeviceSignedLeaf,
 			RequireMeasurement:      cfg.DeviceAttest.DICERequireMeasurement,

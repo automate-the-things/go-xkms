@@ -123,7 +123,6 @@ func TestVerifyAttestation_FormatWithNoResultIsRefused(t *testing.T) {
 	assert.Contains(t, verifyErr.Error(), name)
 }
 
-
 // A TrustAnchorVerifier built with the server's format registry dispatches
 // through it, and reads it at each attestation: a format the registry lacks
 // is refused by name, and one registered after construction is taken.
