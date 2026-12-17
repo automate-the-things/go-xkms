@@ -62,11 +62,20 @@ var (
 	// in another mode.
 	ErrModeConflict = errors.New("vtpm: the instance is running in another mode")
 
+	// ErrRunAsConflict is returned when a running instance is started again
+	// as another user.
+	ErrRunAsConflict = errors.New("vtpm: the instance is running as another user")
+
+	// ErrRecordNotAuthentic is the cause of a GenerationError whose record
+	// does not carry the MAC of the instance's sealed state key: it was
+	// written or edited by something other than the Manager.
+	ErrRecordNotAuthentic = errors.New("vtpm: the generation record is not authentic")
+
 	// ErrRunAsRequired is returned for a named instance with no own user.
 	ErrRunAsRequired = errors.New("vtpm: a named instance needs its own user")
 
 	// ErrRunAsRoot is returned for a named instance whose user or group is
-	// root.
+	// root. A group shared with the Manager is refused with ErrRunAsShared.
 	ErrRunAsRoot = errors.New("vtpm: a named instance never runs as root")
 
 	// ErrRunAsShared is returned for a named instance whose user is not its

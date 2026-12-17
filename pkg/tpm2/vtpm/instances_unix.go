@@ -26,8 +26,9 @@ import (
 )
 
 // checkRunAs refuses inst's user unless it is the instance's alone: the
-// owner of an existing state directory is the user the name is bound to,
-// and no other named instance's state directory may belong to the user. It
+// user its last generation record names (or the owner of a state directory
+// not parked) is the user the name is bound to, and no other named instance
+// may be bound to the user. It
 // runs before anything is created, so a refused start binds nothing. The
 // caller holds m.mu.
 func (m *Manager) checkRunAs(inst *instance) error {
@@ -40,12 +41,23 @@ func (m *Manager) checkRunAs(inst *instance) error {
 	case owner != uid && owner != os.Geteuid():
 		return fmt.Errorf("%w: %q is bound to uid %d", ErrRunAsShared, inst.name, owner)
 	}
+	bound, ok, err := m.boundUID(inst.tenant)
+	if err != nil {
+		return err
+	}
+	if ok && int(bound) != uid {
+		return fmt.Errorf("%w: %q is bound to uid %d", ErrRunAsShared, inst.name, bound)
+	}
 	return m.refuseSharedUser(inst, uid)
 }
 
-// prepareRunAs gives inst's own user its state directory and a private
-// socket directory. The shared parents get search access only, so the user
-// reaches its own directories but lists nothing. The caller holds m.mu, has
+// prepareRunAs gives inst's own user a private socket directory and parks
+// its state directory: the user gets the state directory only from spawn,
+// once its state is checked (handState). The shared parents get search
+// access only, so the user reaches its own directories but lists nothing:
+// once a named instance has started, StateDir and RunDir are 0711, and each
+// tenant's socket (0600) and state directory (0700) is what keeps it
+// private. The caller holds m.mu, has
 // checked the user with checkRunAs and has created the state directory.
 func (m *Manager) prepareRunAs(inst *instance) error {
 	uid, gid := int(inst.runAs.UID), int(inst.runAs.GID)
@@ -57,19 +69,41 @@ func (m *Manager) prepareRunAs(inst *instance) error {
 	if err := os.MkdirAll(inst.sockDir, 0o700); err != nil {
 		return err
 	}
-	for _, dir := range []string{inst.stateDir, inst.sockDir} {
-		if err := os.Chmod(dir, 0o700); err != nil {
-			return err
-		}
-		if err := os.Lchown(dir, uid, gid); err != nil {
-			return err
-		}
+	if err := os.Chmod(inst.sockDir, 0o700); err != nil {
+		return err
+	}
+	if err := os.Lchown(inst.sockDir, uid, gid); err != nil {
+		return err
+	}
+	return m.parkState(inst)
+}
+
+
+// parkState gives inst's state directory to the Manager while no process of
+// inst runs: from the exit of one process until the next start has checked
+// the state and handed it over, the instance's user can neither read nor
+// change it.
+func (m *Manager) parkState(inst *instance) error {
+	if err := os.Lchown(inst.stateDir, os.Geteuid(), os.Getegid()); err != nil {
+		return fmt.Errorf("vtpm: park %s: %w", inst.stateDir, err)
+	}
+	if err := os.Chmod(inst.stateDir, 0o700); err != nil {
+		return fmt.Errorf("vtpm: park %s: %w", inst.stateDir, err)
+	}
+	return nil
+}
+
+// handState gives inst's checked state directory to its user, just before
+// its swtpm starts.
+func (m *Manager) handState(inst *instance) error {
+	if err := os.Lchown(inst.stateDir, int(inst.runAs.UID), int(inst.runAs.GID)); err != nil {
+		return fmt.Errorf("vtpm: hand over %s: %w", inst.stateDir, err)
 	}
 	return nil
 }
 
 // refuseSharedUser returns ErrRunAsShared when a named instance other than
-// inst has a state directory owned by uid.
+// inst has a state directory owned by uid or a record bound to uid.
 func (m *Manager) refuseSharedUser(inst *instance, uid int) error {
 	entries, err := os.ReadDir(m.cfg.StateDir)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -79,15 +113,25 @@ func (m *Manager) refuseSharedUser(inst *instance, uid int) error {
 		return err
 	}
 	for _, e := range entries {
-		if !strings.HasPrefix(e.Name(), instancePrefix) || e.Name() == inst.tenant {
+		// Only a directory can be a named instance's state; a stray file
+		// with the prefix names no instance and blocks no start.
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), instancePrefix) || e.Name() == inst.tenant {
 			continue
 		}
+		name := strings.TrimPrefix(e.Name(), instancePrefix)
 		owner, err := dirOwner(filepath.Join(m.cfg.StateDir, e.Name()))
 		if err != nil {
 			return err
 		}
 		if owner == uid {
-			return fmt.Errorf("%w: uid %d runs %q", ErrRunAsShared, uid, strings.TrimPrefix(e.Name(), instancePrefix))
+			return fmt.Errorf("%w: uid %d runs %q", ErrRunAsShared, uid, name)
+		}
+		bound, ok, err := m.boundUID(e.Name())
+		if err != nil {
+			return err
+		}
+		if ok && int(bound) == uid {
+			return fmt.Errorf("%w: uid %d runs %q", ErrRunAsShared, uid, name)
 		}
 	}
 	return nil

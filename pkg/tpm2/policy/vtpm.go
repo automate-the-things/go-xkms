@@ -290,9 +290,10 @@ func (s *Service) EnsureInstanceStateKey(ctx context.Context, name string, owner
 			return err
 		}
 	} else {
-		// A key whose blobs or policy binding are missing was never
+		// A key whose sealed blobs are not both written was never
 		// unsealable, so no state was ever encrypted under it: a fresh key
-		// replaces whatever part of it was written.
+		// replaces whatever part of it was written. A key whose blobs are
+		// whole but whose policy binding is gone was refused above.
 		key, err := randomSecret()
 		if err != nil {
 			return &SecretsError{Scope: id, Op: "generate vTPM state key", Err: err}
@@ -319,16 +320,26 @@ func isInstanceID(id string) bool {
 // an unseal needs: its private and public blobs and its policy binding. A
 // part that cannot be read is an error.
 func (s *Service) stateKeyComplete(id string, attrs *types.KeyAttributes) (bool, error) {
+	present := make(map[store.FSExtension]bool, 3)
 	for _, ext := range []store.FSExtension{store.FSEXT_PRIVATE_BLOB, store.FSEXT_PUBLIC_BLOB, store.FSEXT_TPM_POLICY} {
 		_, err := s.keys.Get(attrs, ext)
-		if errors.Is(err, store.ErrBlobNotFound) {
-			return false, nil
-		}
-		if err != nil {
+		switch {
+		case err == nil:
+			present[ext] = true
+		case !errors.Is(err, store.ErrBlobNotFound):
 			return false, &SecretsError{Scope: id, Op: "read vTPM state key", Err: err}
 		}
 	}
-	return true, nil
+	switch {
+	case len(present) == 3:
+		return true, nil
+	case present[store.FSEXT_PRIVATE_BLOB] && present[store.FSEXT_PUBLIC_BLOB]:
+		// The sealed key itself survives; only its policy binding is gone.
+		// State may be encrypted under it, so it is never replaced.
+		return false, &SecretsError{Scope: id, Op: "read vTPM state key", Err: ErrStateKeyUnbound}
+	default:
+		return false, nil
+	}
 }
 
 // stateKeyAuthPolicy returns the authPolicy of id's sealed state key, read

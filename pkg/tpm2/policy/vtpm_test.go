@@ -21,6 +21,7 @@ import (
 
 	"github.com/google/go-tpm/tpm2"
 	pkgtpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
+	"github.com/jeremyhahn/go-xkms/pkg/tpm2/store"
 	"github.com/jeremyhahn/go-xkms/pkg/tpm2/vtpm"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -282,4 +283,54 @@ func TestService_InstanceStateKeyRetryReconcilesAPartialKey(t *testing.T) {
 	resealed, err := f.svc.StateKey(id)
 	require.NoError(t, err, "the retry leaves a usable key")
 	assert.Len(t, resealed, vtpm.StateKeySize)
+}
+
+// TestService_InstanceStateKeyWithoutItsBindingIsNeverReplaced proves a
+// sealed key whose blobs survive but whose policy binding is lost is refused,
+// not replaced: state may be encrypted under it.
+func TestService_InstanceStateKeyWithoutItsBindingIsNeverReplaced(t *testing.T) {
+	f := newSWTPMFixture(t)
+	id := vtpm.InstanceID("vm1")
+	require.NoError(t, f.svc.EnsureInstanceStateKey(f.ctx, "vm1", nil))
+	attrs := f.svc.stateKeyAttrs(id, nil)
+	private, err := f.svc.keys.Get(attrs, store.FSEXT_PRIVATE_BLOB)
+	require.NoError(t, err)
+	public, err := f.svc.keys.Get(attrs, store.FSEXT_PUBLIC_BLOB)
+	require.NoError(t, err)
+
+	// Only the policy file is lost.
+	require.NoError(t, f.svc.keys.Delete(attrs))
+	require.NoError(t, f.svc.keys.Save(attrs, private, store.FSEXT_PRIVATE_BLOB, false))
+	require.NoError(t, f.svc.keys.Save(attrs, public, store.FSEXT_PUBLIC_BLOB, false))
+
+	err = f.svc.EnsureInstanceStateKey(f.ctx, "vm1", nil)
+	require.ErrorIs(t, err, ErrStateKeyUnbound)
+	var secretsErr *SecretsError
+	require.ErrorAs(t, err, &secretsErr)
+	assert.Equal(t, id, secretsErr.Scope)
+	kept, err := f.svc.keys.Get(attrs, store.FSEXT_PRIVATE_BLOB)
+	require.NoError(t, err)
+	assert.Equal(t, private, kept, "the sealed key is not replaced")
+	_, err = f.svc.keys.Get(attrs, store.FSEXT_TPM_POLICY)
+	assert.ErrorIs(t, err, store.ErrBlobNotFound, "nothing is resealed over it")
+}
+
+// TestService_InstanceIDIsNotATenantScope proves no tenant scope can take a
+// named instance's ID, whose state key shares the tenant key namespace.
+func TestService_InstanceIDIsNotATenantScope(t *testing.T) {
+	f := newSWTPMFixture(t)
+	require.NoError(t, f.svc.EnsureInstanceStateKey(f.ctx, "vm1", nil))
+	for _, call := range map[string]func() error{
+		"EnsureScope": func() error { _, err := f.svc.EnsureScope(f.ctx, vtpm.InstanceID("vm1"), nil); return err },
+		"Mode":        func() error { _, err := f.svc.Mode(f.ctx, vtpm.InstanceID("vm1")); return err },
+		"StartVTPM":   func() error { return f.svc.StartVTPM(f.ctx, vtpm.InstanceID("vm1")) },
+	} {
+		err := call()
+		require.ErrorIs(t, err, ErrReservedScope)
+		var invalid *InvalidTenantError
+		require.ErrorAs(t, err, &invalid)
+	}
+	objects, err := f.svc.ObjectsOf(f.ctx, "", VTPMStatePolicy)
+	require.NoError(t, err)
+	assert.Contains(t, objects, "sealed/vtpm-state-"+vtpm.InstanceID("vm1"), "the instance's key is untouched")
 }

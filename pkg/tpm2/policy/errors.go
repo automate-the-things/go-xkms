@@ -58,6 +58,16 @@ var (
 	// tenant whose TPM mode is none.
 	ErrTPMModeNone = errors.New("tpmpolicy: the tenant's TPM mode is none")
 
+	// ErrStateKeyUnbound is returned when a named vTPM instance's sealed
+	// state key is whole but its policy binding is gone. State may be
+	// encrypted under the key, so it is never replaced: the binding must be
+	// restored.
+	ErrStateKeyUnbound = errors.New("tpmpolicy: the vTPM state key's policy binding is missing")
+
+	// ErrReservedScope is returned for a tenant scope name reserved for a
+	// named vTPM instance's state key.
+	ErrReservedScope = errors.New("tpmpolicy: the scope name is reserved for a named vTPM instance")
+
 	// ErrVTPMUnavailable is returned when a tenant needs a vTPM and the
 	// service was configured without one.
 	ErrVTPMUnavailable = errors.New("tpmpolicy: vTPM mode is not available on this node")
