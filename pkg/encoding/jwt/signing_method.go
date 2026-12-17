@@ -128,7 +128,7 @@ func (sm *SigningMethodSigner) Sign(signingString string, key interface{}) ([]by
 	// KMS backends); normalize to raw so every standards-compliant verifier
 	// — including golang-jwt's ES methods — accepts the token.
 	if sm.keyAttributes.KeyAlgorithm == x509.ECDSA {
-		return ecdsaSigToP1363(sig, signer.Public())
+		return ECDSASignatureToP1363(sig, signer.Public())
 	}
 	return sig, nil
 }
@@ -185,10 +185,10 @@ func (sm *SigningMethodSigner) Verify(signingString string, signature []byte, ke
 	}
 }
 
-// ecdsaSigToP1363 converts an ECDSA signature to the RFC 7518 raw r||s form.
-// DER input (the crypto.Signer norm) is parsed and re-encoded; input that is
+// ECDSASignatureToP1363 converts an ECDSA signature to the RFC 7518 raw r||s
+// form a JWS carries (RFC 7518 Section 3.4). DER input (the crypto.Signer norm) is parsed and re-encoded; input that is
 // already exactly two curve-widths long is passed through untouched.
-func ecdsaSigToP1363(sig []byte, pub crypto.PublicKey) ([]byte, error) {
+func ECDSASignatureToP1363(sig []byte, pub crypto.PublicKey) ([]byte, error) {
 	ecPub, ok := pub.(*ecdsa.PublicKey)
 	if !ok {
 		return nil, ErrInvalidKey
