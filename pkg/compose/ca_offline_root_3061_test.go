@@ -73,7 +73,9 @@ func TestBuildCA_OfflineRootWaitsIsNotAFailedStart(t *testing.T) {
 		assert.False(t, built.IsInitialized(), start)
 		offline, ok := built.(ca.OfflineRootCA)
 		require.True(t, ok, start)
-		assert.Len(t, offline.AwaitingIssuedCA(), 2, start)
+		awaiting, err := offline.AwaitingIssuedCA(ctx)
+		require.NoError(t, err, start)
+		assert.Len(t, awaiting, 2, start)
 		_, err = built.CACertificate()
 		assert.ErrorIs(t, err, ca.ErrAwaitingIssuedCA, start)
 	}

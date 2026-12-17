@@ -53,7 +53,7 @@ func (m *offlineMockCA) ImportIssuedCA(_ context.Context, cert []byte) (string, 
 	return m.importCN, nil
 }
 
-func (m *offlineMockCA) AwaitingIssuedCA() []string { return m.awaiting }
+func (m *offlineMockCA) AwaitingIssuedCA(context.Context) ([]string, error) { return m.awaiting, nil }
 
 func TestOfflineSigningRequests_ListsWaitingChildren(t *testing.T) {
 	ca := &offlineMockCA{
