@@ -34,6 +34,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
+	pkgtpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
 )
 
 // referenceImages are the digests of the image a platform boots into the
@@ -237,6 +238,146 @@ func TestService_UpdateBranchRestoresOnlyTheNamedBranch(t *testing.T) {
 	_, err = f.svc.RevokePolicy(f.ctx, "acme", "boot")
 	require.NoError(t, err)
 	require.ErrorIs(t, f.sign("acme", key), ErrPolicyRevoked, "a partly restored policy can be revoked again")
+}
+
+
+// TestService_UpdateBranchRestoresALegacyBranchByItsDefaultName proves a
+// policy stored before branches had names is read with the names
+// docs/tpm-policies gives them, branch-1, branch-2, ..., and an update naming
+// one restores that branch alone.
+func TestService_UpdateBranchRestoresALegacyBranchByItsDefaultName(t *testing.T) {
+	signer := newSigner(t)
+	f := referenceFixture(t, signer)
+	f.createComposite("acme", "boot", pcrBranch(), pcrBranch())
+	key := f.createKey("acme", "signer", "boot", nil)
+	_, err := f.svc.RevokePolicy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+
+	stored, err := f.registry.Policy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	for i := range stored.Branches {
+		stored.Branches[i].Name = ""
+	}
+	require.NoError(t, f.registry.UpdatePolicy(f.ctx, "acme", stored))
+
+	legacy, err := f.registry.Policy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	assert.Equal(t, "branch-1", legacy.Branches[0].Name)
+	assert.Equal(t, "branch-2", legacy.Branches[1].Name)
+	listed, err := f.registry.ListPolicies(f.ctx, "acme")
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	assert.Equal(t, "branch-2", listed[0].Branches[1].Name)
+
+	updated, err := f.svc.UpdateBranch(f.ctx, "acme", "boot", "branch-2", signedReference(t, signer, registeredImage[:]))
+	require.NoError(t, err)
+	require.Len(t, updated.Approvals, 2)
+	assert.Nil(t, updated.Approvals[0], "branch-1 stays revoked")
+	assert.NotNil(t, updated.Approvals[1], "branch-2 is re-signed")
+
+	require.Error(t, f.sign("acme", key), "branch-1 still refuses the image it was revoked for")
+	boot(t, f.tpm.Transport(), registeredImage[:])
+	require.NoError(t, f.sign("acme", key), "branch-2 releases the registered image")
+}
+
+// TestService_UpdateBranchRestoresARecoveryBranch proves a revoked policy's
+// branch without a pcr condition, such as a password recovery branch, is
+// restored alone by an update naming it with no reference values, while a
+// pcr branch still needs signed reference values.
+func TestService_UpdateBranchRestoresARecoveryBranch(t *testing.T) {
+	signer := newSigner(t)
+	f := referenceFixture(t, signer)
+	f.createComposite("acme", "boot", named(pcrBranch(), "current"), named(authValueBranch(), "recovery"))
+	key := f.createKey("acme", "signer", "boot", []byte("recovery-pin"))
+	_, err := f.svc.RevokePolicy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+
+	_, err = f.svc.UpdateBranch(f.ctx, "acme", "boot", "current", signedReference(t, signer, registeredImage[:]))
+	require.NoError(t, err)
+	require.Error(t, f.sign("acme", key), "recovery stays revoked after the pcr update")
+
+	_, err = f.svc.UpdateBranch(f.ctx, "acme", "boot", "current", nil)
+	require.ErrorIs(t, err, ErrPCRConditionNeedsReference, "a pcr branch needs signed reference values")
+
+	updated, err := f.svc.UpdateBranch(f.ctx, "acme", "boot", "recovery", nil)
+	require.NoError(t, err)
+	assert.NotNil(t, updated.Approvals[0], "current keeps its approval")
+	assert.NotNil(t, updated.Approvals[1], "recovery is restored")
+	require.NoError(t, f.sign("acme", key), "the password releases the key through recovery")
+	require.Error(t, f.sign("acme", withoutPassword(key)), "the booted image is not the registered one")
+}
+
+// TestService_PartialApprovalReportsTheTPMBranchIndex proves a refusal names
+// a branch by its position in the policy while an earlier branch is
+// revoked, through the registry and through the key's offline record.
+func TestService_PartialApprovalReportsTheTPMBranchIndex(t *testing.T) {
+	signer := newSigner(t)
+	f := referenceFixture(t, signer)
+	f.createComposite("acme", "boot", pcrBranch(), pcrBranch())
+	key := f.createKey("acme", "signer", "boot", nil)
+	_, err := f.svc.RevokePolicy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	_, err = f.svc.UpdateBranch(f.ctx, "acme", "boot", "branch-2", signedReference(t, signer, registeredImage[:]))
+	require.NoError(t, err)
+
+	approvals, err := f.svc.Approvals("acme", "boot")
+	require.NoError(t, err)
+	require.Len(t, approvals, 2, "the approvals stay index-aligned with the branches")
+	assert.Nil(t, approvals[0])
+	assert.NotNil(t, approvals[1])
+
+	record := f.bindingRecord("acme", key)
+	for name, sign := range map[string]func() error{
+		"registry": func() error { return f.sign("acme", key) },
+		"offline":  func() error { return f.signOffline("acme", key, record) },
+	} {
+		var mismatch *pkgtpm2.PolicyPCRMismatchError
+		require.ErrorAs(t, sign(), &mismatch, name)
+		assert.Equal(t, 1, mismatch.Branch, "%s: the refusal names branch-2 by its position", name)
+	}
+	boot(t, f.tpm.Transport(), registeredImage[:])
+	require.NoError(t, f.signOffline("acme", key, record), "the offline record authorizes through branch-2")
+}
+
+// TestService_PartialApprovalSurvivesRotationAndEpochChanges proves rotating
+// the scope's authority and moving its counter for another policy re-sign
+// only the restored branch of a partly restored policy: the restored image
+// still authorizes and the revoked sibling's image does not, through the
+// registry and through the refreshed offline record.
+func TestService_PartialApprovalSurvivesRotationAndEpochChanges(t *testing.T) {
+	signer := newSigner(t)
+	f := referenceFixture(t, signer)
+	f.createComposite("acme", "boot", pcrBranch(), pcrBranch())
+	f.createComposite("acme", "other", pcrBranch())
+	key := f.createKey("acme", "signer", "boot", nil)
+	_, err := f.svc.RevokePolicy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	_, err = f.svc.UpdateBranch(f.ctx, "acme", "boot", "branch-1", signedReference(t, signer, registeredImage[:]))
+	require.NoError(t, err)
+
+	check := func(step string) {
+		t.Helper()
+		p, err := f.svc.Policy(f.ctx, "acme", "boot")
+		require.NoError(t, err)
+		require.Len(t, p.Approvals, 2, step)
+		assert.NotNil(t, p.Approvals[0], "%s: the restored branch is re-signed", step)
+		assert.Nil(t, p.Approvals[1], "%s: the revoked sibling stays revoked", step)
+
+		record := f.bindingRecord("acme", key)
+		boot(t, f.tpm.Transport(), bootedImage[:])
+		require.Error(t, f.sign("acme", key), "%s: the revoked sibling's image", step)
+		require.Error(t, f.signOffline("acme", key, record), "%s: the revoked sibling's image, offline", step)
+		boot(t, f.tpm.Transport(), registeredImage[:])
+		require.NoError(t, f.sign("acme", key), "%s: the restored image", step)
+		require.NoError(t, f.signOffline("acme", key, record), "%s: the restored image, offline", step)
+	}
+	check("restore")
+	_, err = f.svc.RotateAuthority(f.ctx, "acme")
+	require.NoError(t, err)
+	check("rotation")
+	_, err = f.svc.RevokePolicy(f.ctx, "acme", "other")
+	require.NoError(t, err)
+	check("another policy's revoke")
 }
 
 func TestService_UpdateBranchRefusals(t *testing.T) {
