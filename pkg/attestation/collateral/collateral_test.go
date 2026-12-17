@@ -312,12 +312,40 @@ func TestMissingOrExpiredIsNeverAPass(t *testing.T) {
 			t.Fatalf("appraise after the lists' end = %v, want ErrCollateralUnavailable", err)
 		}
 	})
-	t.Run("a QE or platform matching no level", func(t *testing.T) {
-		c := newCache(t, p, tenantA, p.bundle(t))
-		id := p.qeReport(4)
-		id.MRSigner = [32]byte{1}
-		if _, err := c.Tenant(tenantA).CheckTDQE(id, p.root, p.now); err == nil {
-			t.Fatal("CheckTDQE passed a QE of another signer")
+}
+
+// A QE or platform below every level the vendor offers meets no level: the
+// TCB floor of the TD QE identity and of the TCB info refuses it.
+func TestBelowEveryLevelIsRefused(t *testing.T) {
+	p := newPKI(t)
+	from, to := p.now.Add(-time.Hour), p.now.Add(24*time.Hour)
+
+	t.Run("the QE's ISVSVN is below every level", func(t *testing.T) {
+		b := p.bundle(t)
+		id := p.qeIdentity()
+		id.Levels = []collateraltest.QELevel{{ISVSVN: 4, Status: "UpToDate"}, {ISVSVN: 2, Status: "OutOfDate"}}
+		b.QEIdentity[0].Document = collateraltest.QEIdentityDocument(t, p.tcbSignerKey, from, to, id)
+		c := newCache(t, p, tenantA, b)
+		// The QE is the TD QE the identity names; only its ISVSVN is low.
+		if _, err := c.Tenant(tenantA).CheckTDQE(p.qeReport(2), p.root, p.now); err != nil {
+			t.Fatalf("CheckTDQE(isvsvn 2) = %v, want the OutOfDate level", err)
+		}
+		_, err := c.Tenant(tenantA).CheckTDQE(p.qeReport(1), p.root, p.now)
+		if !errors.Is(err, collateral.ErrTCBStatus) {
+			t.Fatalf("CheckTDQE(isvsvn 1) = %v, want ErrTCBStatus", err)
+		}
+	})
+	t.Run("a platform component is below every level", func(t *testing.T) {
+		b := p.bundle(t)
+		above := pckTCB.SGX
+		above[2]++ // one SGX component above the PCK's
+		b.TCBInfo[0].Document = collateraltest.TCBInfo(t, p.tcbSignerKey, fmspc, from, to,
+			collateraltest.TCBLevel{SGX: above, PCESVN: pckTCB.PCESVN, TDX: teeSVN, Status: "UpToDate"},
+			collateraltest.TCBLevel{SGX: above, PCESVN: pckTCB.PCESVN, Status: "OutOfDate"})
+		c := newCache(t, p, tenantA, b)
+		_, err := c.Tenant(tenantA).CheckTDXPlatform(p.pck, teeSVN, p.root, p.now)
+		if !errors.Is(err, collateral.ErrTCBStatus) {
+			t.Fatalf("CheckTDXPlatform = %v, want ErrTCBStatus", err)
 		}
 	})
 }
