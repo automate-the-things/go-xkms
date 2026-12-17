@@ -57,14 +57,15 @@ func newMemoryTestCertStore(t *testing.T) certstore.CertStore {
 func reloadClusterTestCA(t *testing.T, cfg *MultiIdentityCAConfig, backend xkms.Backend, cs certstore.CertStore) (*CA, error) {
 	t.Helper()
 	reloaded := &CA{
-		config:          cfg,
-		keyStore:        backend,
-		keystoreMap:     map[types.StoreType]xkms.Backend{types.StoreSoftware: backend},
-		certStore:       cs,
-		revocationStore: storage.NewMemory(),
-		revocations:     make(map[string]*RevocationInfo),
-		serialGen:       NewSerialGenerator(NewMemoryStorage()),
-		profiles:        NewDefaultProfileRegistry(),
+		config:           cfg,
+		keyStore:         backend,
+		keystoreMap:      map[types.StoreType]xkms.Backend{types.StoreSoftware: backend},
+		certStore:        cs,
+		revocationStore:  storage.NewMemory(),
+		unloggedIssuance: true,
+		revocations:      make(map[string]*RevocationInfo),
+		serialGen:        NewSerialGenerator(NewMemoryStorage()),
+		profiles:         NewDefaultProfileRegistry(),
 	}
 	return reloaded, reloaded.Load(context.Background())
 }
