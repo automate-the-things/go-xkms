@@ -222,7 +222,8 @@ func TestAppraiseQuote_PartialCoverageNamesTheVerifiedScope(t *testing.T) {
 		t.Fatalf("appraisal did not verify: %+v", result.Checks)
 	}
 	got := launchLogCheck(t, issuer.seen.Checks)
-	want := "replayed launch PCR 16 in bank sha256; logged but not quoted, unproven: PCR 17"
+	want := "replayed launch PCR 16 in bank sha256; logged but not quoted, unproven: PCR 17" +
+		"; a launch register is resettable, so launches before its last reset are unproven"
 	if got.Outcome != AppraisalPass || got.Reason != want {
 		t.Fatalf("signed launch-log check %+v, want pass with reason %q", got, want)
 	}

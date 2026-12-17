@@ -27212,8 +27212,13 @@ type AttestationResult struct {
 	// policy_exceptions are the proven launches that ran under a policy
 	// exception.
 	PolicyExceptions []*AttestationPolicyException `protobuf:"bytes,18,rep,name=policy_exceptions,json=policyExceptions,proto3" json:"policy_exceptions,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// launch_coverage says how much launch history a submitted launch log
+	// proves: "" without a log, "unproven", "since-reset" or "since-boot".
+	// An empty policy_exceptions proves no exception since boot only when it
+	// is "since-boot".
+	LaunchCoverage string `protobuf:"bytes,19,opt,name=launch_coverage,json=launchCoverage,proto3" json:"launch_coverage,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *AttestationResult) Reset() {
@@ -27370,6 +27375,13 @@ func (x *AttestationResult) GetPolicyExceptions() []*AttestationPolicyException 
 		return x.PolicyExceptions
 	}
 	return nil
+}
+
+func (x *AttestationResult) GetLaunchCoverage() string {
+	if x != nil {
+		return x.LaunchCoverage
+	}
+	return ""
 }
 
 // AttestationLaunchEntry is one launch a replayed event log proves. It
@@ -32081,7 +32093,7 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\x19AttestationAppraisalCheck\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
 	"\aoutcome\x18\x02 \x01(\tR\aoutcome\x12\x16\n" +
-	"\x06reason\x18\x03 \x01(\tR\x06reason\"\xa9\x06\n" +
+	"\x06reason\x18\x03 \x01(\tR\x06reason\"\xd2\x06\n" +
 	"\x11AttestationResult\x12\x1a\n" +
 	"\bverified\x18\x01 \x01(\bR\bverified\x123\n" +
 	"\x15cryptographic_failure\x18\x02 \x01(\bR\x14cryptographicFailure\x12:\n" +
@@ -32104,7 +32116,8 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\x0eformat_version\x18\x0f \x01(\x05R\rformatVersion\x12%\n" +
 	"\x0eplatform_class\x18\x10 \x01(\tR\rplatformClass\x12F\n" +
 	"\x0elaunch_entries\x18\x11 \x03(\v2\x1f.xkms.v1.AttestationLaunchEntryR\rlaunchEntries\x12P\n" +
-	"\x11policy_exceptions\x18\x12 \x03(\v2#.xkms.v1.AttestationPolicyExceptionR\x10policyExceptions\"\x90\x02\n" +
+	"\x11policy_exceptions\x18\x12 \x03(\v2#.xkms.v1.AttestationPolicyExceptionR\x10policyExceptions\x12'\n" +
+	"\x0flaunch_coverage\x18\x13 \x01(\tR\x0elaunchCoverage\"\x90\x02\n" +
 	"\x16AttestationLaunchEntry\x12!\n" +
 	"\fimage_digest\x18\x03 \x01(\tR\vimageDigest\x12#\n" +
 	"\rconfig_digest\x18\x04 \x01(\tR\fconfigDigest\x12#\n" +

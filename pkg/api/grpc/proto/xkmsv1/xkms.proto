@@ -5073,6 +5073,11 @@ message AttestationResult {
   // policy_exceptions are the proven launches that ran under a policy
   // exception.
   repeated AttestationPolicyException policy_exceptions = 18;
+  // launch_coverage says how much launch history a submitted launch log
+  // proves: "" without a log, "unproven", "since-reset" or "since-boot".
+  // An empty policy_exceptions proves no exception since boot only when it
+  // is "since-boot".
+  string launch_coverage = 19;
 }
 
 // AttestationLaunchEntry is one launch a replayed event log proves. It

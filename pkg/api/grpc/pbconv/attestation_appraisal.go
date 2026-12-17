@@ -323,6 +323,7 @@ func AttestationResultToProto(r *transport.AttestationResult) *pb.AttestationRes
 			Kind: x.Kind, Grant: x.Grant, ImageDigest: x.ImageDigest,
 		})
 	}
+	out.LaunchCoverage = r.LaunchCoverage
 	for _, c := range r.Checks {
 		out.Checks = append(out.Checks, &pb.AttestationAppraisalCheck{
 			Name: c.Name, Outcome: string(c.Outcome), Reason: c.Reason,
@@ -370,6 +371,7 @@ func AttestationResultFromProto(r *pb.AttestationResult) *transport.AttestationR
 			Kind: x.GetKind(), Grant: x.GetGrant(), ImageDigest: x.GetImageDigest(),
 		})
 	}
+	out.LaunchCoverage = r.GetLaunchCoverage()
 	for _, c := range r.GetChecks() {
 		out.Checks = append(out.Checks, appraisal.AppraisalCheck{
 			Name: c.GetName(), Outcome: appraisal.AppraisalOutcome(c.GetOutcome()), Reason: c.GetReason(),

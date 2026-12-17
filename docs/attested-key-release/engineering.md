@@ -126,7 +126,7 @@ In this order; the first failure ends the call with the error named in section 1
 6. The evidence binds the nonce, the algorithm parameters and the recipient key (section 3), and a suite of the offer is in the allowed set.
 7. The result's platform class is in `PlatformClasses`, and its TCB meets `MinTCB`.
 8. The measurement log replays to the register values in the evidence, and holds every digest in `LaunchMeasurements`.
-9. With `ForbidExceptions`, the log holds no policy-exception entry.
+9. With `ForbidExceptions`, the log holds no policy-exception entry, and the result's launch coverage is `since-boot` (the log replays to launch registers no process can reset during a boot); a result of coverage `since-reset` or `unproven` does not meet it.
 10. The result is stored with its identifier, the key is wrapped (section 8), and a release record is written.
 
 A stored result is affirming for later relying-party decisions until the earliest of: the maximum result age configured for the tenant, a newer result for the same node that is not affirming, or the revocation of the node's identity. A relying party that needs fresher state asks for new Evidence.
