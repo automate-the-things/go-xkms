@@ -33,6 +33,7 @@ type (
 var (
 	NewAppraiser         = xkmsappraisal.NewAppraiser
 	WithClock            = xkmsappraisal.WithClock
+	WithFormats          = xkmsappraisal.WithFormats
 	WithPlatformRoots    = xkmsappraisal.WithPlatformRoots
 	WithResultIssuer     = xkmsappraisal.WithResultIssuer
 	WithResults          = xkmsappraisal.WithResults
@@ -82,6 +83,7 @@ const (
 	EndorsementReferenceSigner = xkmsappraisal.EndorsementReferenceSigner
 	EndorsementAndroidRoot     = xkmsappraisal.EndorsementAndroidRoot
 	EndorsementEKRoot          = xkmsappraisal.EndorsementEKRoot
+	QuoteFormat                = xkmsappraisal.QuoteFormat
 )
 
 // Quote, host and container appraisal.
