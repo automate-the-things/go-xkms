@@ -60,6 +60,8 @@ field xkms.v1.AttestationResult 10 boot_state json=bootState singular string
 field xkms.v1.AttestationResult 11 key_origin json=keyOrigin singular string
 field xkms.v1.AttestationResult 12 results json=results repeated string
 field xkms.v1.AttestationResult 13 trust_root_lists json=trustRootLists repeated xkms.v1.TrustRootListPosition
+field xkms.v1.AttestationResult 14 firmware_stages json=firmwareStages repeated xkms.v1.AttestationStageClaim
+field xkms.v1.AttestationResult 15 boot_stages json=bootStages repeated xkms.v1.AttestationStageClaim
 field xkms.v1.AttestationResult 2 cryptographic_failure json=cryptographicFailure singular bool
 field xkms.v1.AttestationResult 3 checks json=checks repeated xkms.v1.AttestationAppraisalCheck
 field xkms.v1.AttestationResult 4 reference_values json=referenceValues singular string
@@ -68,6 +70,13 @@ field xkms.v1.AttestationResult 6 signer json=signer singular string
 field xkms.v1.AttestationResult 7 baseline_source json=baselineSource singular string
 field xkms.v1.AttestationResult 8 appraised_at json=appraisedAt singular google.protobuf.Timestamp
 field xkms.v1.AttestationResult 9 trust_anchor json=trustAnchor singular string
+field xkms.v1.AttestationStageClaim 1 stage json=stage singular string
+field xkms.v1.AttestationStageClaim 2 class json=class singular string
+field xkms.v1.AttestationStageClaim 3 register json=register optional uint32
+field xkms.v1.AttestationStageClaim 4 position json=position optional uint32
+field xkms.v1.AttestationStageClaim 5 algorithm json=algorithm singular string
+field xkms.v1.AttestationStageClaim 6 digest json=digest singular bytes
+field xkms.v1.AttestationStageClaim 7 report json=report singular string
 field xkms.v1.BackendInfo 1 name json=name singular string
 field xkms.v1.BackendInfo 2 type json=type singular string
 field xkms.v1.BackendInfo 3 description json=description singular string
@@ -1519,6 +1528,7 @@ message xkms.v1.AttestationAppraisalCheck
 message xkms.v1.AttestationEndorsement
 message xkms.v1.AttestationReferenceValues
 message xkms.v1.AttestationResult
+message xkms.v1.AttestationStageClaim
 message xkms.v1.BackendInfo
 message xkms.v1.BackendStatusRequest
 message xkms.v1.BackendStatusResponse
