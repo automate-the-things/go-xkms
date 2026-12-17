@@ -14,7 +14,10 @@
 package appraisal
 
 import (
+	"context"
 	"encoding/pem"
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
@@ -62,4 +65,71 @@ func TestResults_RecordedUnderTheVerifiedLeaf(t *testing.T) {
 			t.Fatalf("Latest by %s = %+v, %v, %v; want result %s", name, got, found, err, result.ID)
 		}
 	}
+}
+
+
+// failingKeepStore fails every insert of a result kept by identifier.
+type failingKeepStore struct {
+	*appraisaltest.MemoryStore
+}
+
+var errKeepFailed = errors.New("keep failed")
+
+func (s failingKeepStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	if strings.Contains(key, resultIDSegment) {
+		return false, errKeepFailed
+	}
+	return s.MemoryStore.PutIfAbsent(ctx, key, value)
+}
+
+// The latest result is recorded only after the result is signed and kept
+// by its identifier: a signing or a keep failure leaves Latest as it was.
+func TestResults_LatestOnlyAfterSignAndKeep(t *testing.T) {
+	t.Run("SigningFails", func(t *testing.T) {
+		w, results, req := resultsWorld(t)
+		WithResultIssuer(&fakeResultIssuer{err: errors.New("no signing key")})(w.app)
+		if _, err := w.app.AppraiseQuote(w.ctx, w.tenant, req); err == nil {
+			t.Fatal("AppraiseQuote succeeded without a signature")
+		}
+		if got, found, err := results.Latest(w.ctx, w.tenant, req.AKCertificatePEM); err != nil || found {
+			t.Fatalf("an unsigned result became the latest: %+v, %v", got, err)
+		}
+	})
+	t.Run("KeepFails", func(t *testing.T) {
+		w := newHostWorld(t)
+		results, err := NewResults(failingKeepStore{appraisaltest.NewMemoryStore()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		WithResults(results)(w.app)
+		log, quoted := launchedLog(t, workloadLaunch("01", "kept"))
+		w.putReferenceValues(t, "launched", map[uint32][]byte{16: quoted})
+		ev := w.hostEvidence(t, map[uint32][]byte{16: quoted}, "launched")
+		req := launchQuoteRequest(ev, log)
+		if _, err := w.app.AppraiseQuote(w.ctx, w.tenant, req); !errors.Is(err, errKeepFailed) {
+			t.Fatalf("AppraiseQuote = %v, want the keep failure", err)
+		}
+		if got, found, err := results.Latest(w.ctx, w.tenant, req.AKCertificatePEM); err != nil || found {
+			t.Fatalf("a result not kept became the latest: %+v, %v", got, err)
+		}
+		ev.LaunchPCRs = []uint32{16}
+		if _, err := w.app.AppraiseHost(w.ctx, w.tenant, withLaunchLog(ev, log)); !errors.Is(err, errKeepFailed) {
+			t.Fatalf("AppraiseHost = %v, want the keep failure", err)
+		}
+		if got, found, err := results.Latest(w.ctx, w.tenant, req.AKCertificatePEM); err != nil || found {
+			t.Fatalf("a host result not kept became the latest: %+v, %v", got, err)
+		}
+	})
+	t.Run("LatestCarriesTheSignedResult", func(t *testing.T) {
+		w, results, req := resultsWorld(t)
+		WithResultIssuer(&fakeResultIssuer{})(w.app)
+		result, err := w.app.AppraiseQuote(w.ctx, w.tenant, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, found, err := results.Latest(w.ctx, w.tenant, req.AKCertificatePEM)
+		if err != nil || !found || len(got.Result.Results) == 0 || got.Result.Results[0] != result.Results[0] {
+			t.Fatalf("Latest = %+v, %v, %v; want the signed result", got, found, err)
+		}
+	})
 }
