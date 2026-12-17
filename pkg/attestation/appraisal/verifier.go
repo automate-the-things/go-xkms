@@ -391,15 +391,25 @@ type Appraiser struct {
 	// kinds are the endorsement kinds PutEndorsement takes; nil takes
 	// endorsementKinds.
 	kinds map[EndorsementKind]bool
+	// formats is the attestation format registry (WithFormats); a quote
+	// is appraised only while it holds QuoteFormat. Nil checks nothing.
+	formats *format.Registry
 }
+
+// QuoteFormat is the registry name of the evidence format AppraiseQuote
+// appraises: the TPM quote.
+const QuoteFormat format.Name = "tpm"
 
 // WithFormats takes the endorsement kinds from the attestation format
 // registry: the trust-root purposes its entries name, with reference-signer
-// and android-root.
+// and android-root. The registry also decides at appraisal time: a quote is
+// refused by its format's name while the registry lacks QuoteFormat, even
+// against ak-root endorsements stored before it was removed.
 func WithFormats(formats *format.Registry) Option {
 	return func(a *Appraiser) {
 		if formats != nil {
 			a.kinds = kindsOf(formats)
+			a.formats = formats
 		}
 	}
 }
@@ -855,6 +865,14 @@ func (a *Appraiser) AppraiseQuote(ctx context.Context, tenant string, req *Appra
 func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *AppraiseQuoteRequest, host *HostEvidence) (*AttestationResult, []pcrDivergence, []PCRDivergence, error) {
 	if req == nil {
 		return nil, nil, nil, ErrNilRequest
+	}
+	// The registry decides what this build appraises: with tpm removed, a
+	// quote is refused by the format's name, whatever ak-root endorsements
+	// were stored while it was registered.
+	if a.formats != nil {
+		if _, err := a.formats.Lookup(QuoteFormat); err != nil {
+			return nil, nil, nil, err
+		}
 	}
 	var launchPCRs []uint32
 	if host != nil {
