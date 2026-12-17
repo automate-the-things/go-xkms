@@ -33,6 +33,10 @@ type toy struct {
 	ignoreNonce   bool
 	ignoreAnchors bool
 	sameDevice    bool
+	// emptyOther accepts another device's evidence with no result.
+	emptyOther bool
+	// nonceDevice names the device by the nonce, a new name per challenge.
+	nonceDevice bool
 }
 
 func (v toy) Verify(_ context.Context, ev format.Evidence) (*format.Result, error) {
@@ -57,6 +61,12 @@ func (v toy) Verify(_ context.Context, ev format.Evidence) (*format.Result, erro
 		return nil, errors.New("evidence does not verify")
 	}
 	name := string(device)
+	if v.emptyOther && name == "B" {
+		return nil, nil
+	}
+	if v.nonceDevice {
+		name += string(ev.Nonce)
+	}
 	if v.sameDevice {
 		name = "device"
 	}
@@ -102,6 +112,8 @@ func TestCheck_FindsEachBrokenCheck(t *testing.T) {
 		"replay":         {toy{ignoreNonce: true}, "replay"},
 		"untrusted root": {toy{ignoreAnchors: true}, "untrusted root"},
 		"another device": {toy{sameDevice: true}, "another device"},
+		"empty result":   {toy{emptyOther: true}, "another device"},
+		"fresh identity": {toy{nonceDevice: true}, "same device"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
