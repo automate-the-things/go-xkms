@@ -520,8 +520,12 @@ func childEnv() []string {
 // itself once that succeeds -- as Start and supervise's restart both do.
 func (m *Manager) spawn(inst *instance) (*process, error) {
 	// The key is unsealed before a named instance's state is checked: the
-	// unseal is slow, and nothing may run between the check and swtpm's
-	// start but the hand-over of the parked state directory.
+	// unseal is slow, and the Manager does nothing between the check and
+	// swtpm's start but bind the socket, open the state directory and hand
+	// it over. While the state is parked its directory and files are the
+	// Manager's (0700, 0600, one link each), so the instance's user can open
+	// none of them; only a descriptor one of its processes opened before the
+	// park, and still holds, can write it (see checkGeneration).
 	key, err := m.keys.StateKey(inst.tenant)
 	if err != nil {
 		return nil, &StateKeyError{Tenant: inst.tenant, Err: err}
