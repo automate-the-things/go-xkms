@@ -21,13 +21,10 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"net/http"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
-	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azsecrets"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
@@ -76,13 +73,23 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 
 	// Create is create-only (go-xkms#3292): a key or a secret already under
 	// the name is refused, whoever owns it. SetSecret has no create-only
-	// form; the name carries the owner hash, so two tenants never share one.
+	// form, so the name is first reserved in the metadata store (one record
+	// for a key and a secret of the name), then checked in the vault.
+	if err := b.initClient(ctx); err != nil {
+		return nil, err
+	}
+	release, err := b.reserveName(ctx, attrs)
+	if err != nil {
+		return nil, err
+	}
 	if err := b.nameInVault(ctx, attrs); err != nil {
+		release()
 		return nil, err
 	}
 
 	// Store the key as a secret in Azure Key Vault
 	if err := b.storeSymmetricKeySecret(ctx, vaultName(attrs), keyBytes, attrs); err != nil {
+		release()
 		return nil, &errs.Wrapped{Msg: "failed to store symmetric key", Err: err}
 	}
 
@@ -130,7 +137,8 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 }
 
 // nameInVault refuses with ErrKeyAlreadyExists a name the vault already
-// holds as a key or as a secret, whoever owns it.
+// holds as a key or as a secret, whoever owns it, and with ErrKeyNotAdopted
+// one it holds without any go-xkms tag.
 // Only an HTTP 404 means it holds neither: any other failed lookup is
 // ErrKeyRetrievalFailed (go-xkms#3292).
 func (b *Backend) nameInVault(ctx context.Context, attrs *types.KeyAttributes) error {
@@ -140,35 +148,44 @@ func (b *Backend) nameInVault(ctx context.Context, attrs *types.KeyAttributes) e
 	if err := b.checkKeyFree(ctx, attrs); err != nil {
 		return err
 	}
-	if err := b.initSecretsClient(ctx); err != nil {
+	name, resp, found, err := b.findSecret(ctx, attrs)
+	if err != nil {
 		return err
 	}
-	name := vaultName(attrs)
-	_, err := b.secretsClient.GetSecret(ctx, name, "", nil)
-	if err == nil {
-		return &errs.Detail{Err: ErrKeyAlreadyExists, Detail: attrs.CN}
+	if found {
+		return existsError("secret", name, resp.Tags, attrs)
 	}
-	if isNotFound(err) {
-		return nil
+	return nil
+}
+
+// findSecret looks up the secret attrs names: the name with the caller's
+// owner hash, else the bare CN, the name of a secret made before names
+// carried the owner hash or of one AdoptKey tagged under its own name.
+// found is false when neither exists; only an HTTP 404 means a name is
+// absent.
+func (b *Backend) findSecret(ctx context.Context, attrs *types.KeyAttributes) (string, azsecrets.GetSecretResponse, bool, error) {
+	if err := b.initSecretsClient(ctx); err != nil {
+		return "", azsecrets.GetSecretResponse{}, false, err
 	}
-	return &errs.Joined{Lead: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("failed to look up secret %q", name), Cause: err}
+	for _, name := range []string{vaultName(attrs), attrs.CN} {
+		resp, err := b.secretsClient.GetSecret(ctx, name, "", nil)
+		if err == nil {
+			return name, resp, true, nil
+		}
+		if !isNotFound(err) {
+			return name, resp, false, &errs.Joined{Lead: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("failed to look up secret %q", name), Cause: err}
+		}
+	}
+	return "", azsecrets.GetSecretResponse{}, false, nil
 }
 
 // ownedSecret reads the secret attrs names and checks the owner on the
 // secret's own tags, as ownedKey does for a key. found is false when no
 // secret of the name exists.
 func (b *Backend) ownedSecret(ctx context.Context, attrs *types.KeyAttributes) (azsecrets.GetSecretResponse, bool, error) {
-	if err := b.initSecretsClient(ctx); err != nil {
-		return azsecrets.GetSecretResponse{}, false, err
-	}
-	name := vaultName(attrs)
-	resp, err := b.secretsClient.GetSecret(ctx, name, "", nil)
-	if err != nil {
-		var respErr *azcore.ResponseError
-		if errors.As(err, &respErr) && respErr.StatusCode == http.StatusNotFound {
-			return resp, false, nil
-		}
-		return resp, false, &errs.Joined{Lead: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("failed to look up secret %q", name), Cause: err}
+	name, resp, found, err := b.findSecret(ctx, attrs)
+	if err != nil || !found {
+		return resp, found, err
 	}
 	return resp, true, checkOwnerTags("secret", name, resp.Tags, attrs)
 }
@@ -231,6 +248,9 @@ type SecretsClient interface {
 	SetSecret(ctx context.Context, name string, parameters azsecrets.SetSecretParameters, options *azsecrets.SetSecretOptions) (azsecrets.SetSecretResponse, error)
 	GetSecret(ctx context.Context, name string, version string, options *azsecrets.GetSecretOptions) (azsecrets.GetSecretResponse, error)
 	DeleteSecret(ctx context.Context, name string, options *azsecrets.DeleteSecretOptions) (azsecrets.DeleteSecretResponse, error)
+	// UpdateSecretProperties writes the owner tags on a secret AdoptKey
+	// takes under go-xkms; it never changes the secret's value.
+	UpdateSecretProperties(ctx context.Context, name string, version string, parameters azsecrets.UpdateSecretPropertiesParameters, options *azsecrets.UpdateSecretPropertiesOptions) (azsecrets.UpdateSecretPropertiesResponse, error)
 }
 
 // initSecretsClient initializes the Azure Key Vault secrets client if not

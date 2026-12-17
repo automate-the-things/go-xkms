@@ -249,8 +249,14 @@ func TestOwner_ForeignSecretOfTheName(t *testing.T) {
 		if _, err := secrets.GetSecret(ctx, vaultName(attrs), "", nil); err != nil {
 			t.Errorf("the foreign secret was deleted: %v", err)
 		}
-		if _, err := b.GenerateSymmetricKey(ctx, attrs); !errors.Is(err, ErrKeyAlreadyExists) {
-			t.Errorf("GenerateSymmetricKey over it error = %v, want ErrKeyAlreadyExists", err)
+		// A secret without any go-xkms tag is not adopted; one of another
+		// tenant's is an existing name (go-xkms#3292).
+		want := ErrKeyAlreadyExists
+		if tags == nil {
+			want = ErrKeyNotAdopted
+		}
+		if _, err := b.GenerateSymmetricKey(ctx, attrs); !errors.Is(err, want) {
+			t.Errorf("GenerateSymmetricKey over it error = %v, want %v", err, want)
 		}
 	}
 }

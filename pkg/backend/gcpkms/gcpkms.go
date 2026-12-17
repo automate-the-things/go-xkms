@@ -1511,15 +1511,15 @@ func hasOurLabel(labels map[string]string) bool {
 }
 
 // checkOwnerLabels refuses with ErrKeyTenantMismatch a caller whose tenant
-// the labels of the CryptoKey named cn do not name as owner, and every
-// caller, the system tenant included, when the key carries no go-xkms
-// labels.
+// the labels of the CryptoKey named cn do not name as owner. A key with no
+// go-xkms label at all is ErrKeyNotAdopted for every caller, the system
+// tenant included, until a system administrator adopts it (go-xkms#3292).
 func checkOwnerLabels(cn string, labels map[string]string, tenant string) error {
-	owner, ok := labels[ownerLabel]
-	if labels[managedLabel] != managedLabelValue || !ok {
-		return &errs.Detail{Err: ErrKeyTenantMismatch, Detail: fmt.Sprintf("key %q carries no go-xkms owner label", cn)}
+	if !hasOurLabel(labels) {
+		return &errs.Joined{Lead: ErrKeyNotAdopted, Detail: fmt.Sprintf("key %q carries no go-xkms owner label", cn), Cause: ErrKeyTenantMismatch}
 	}
-	if owner != ownerHash(tenant) {
+	owner, ok := labels[ownerLabel]
+	if labels[managedLabel] != managedLabelValue || !ok || owner != ownerHash(tenant) {
 		return &errs.Detail{Err: ErrKeyTenantMismatch, Detail: fmt.Sprintf("key %q", cn)}
 	}
 	return nil

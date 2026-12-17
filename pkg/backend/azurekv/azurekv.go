@@ -561,13 +561,6 @@ func (b *Backend) CreateKey(attrs *types.KeyAttributes) (string, error) {
 		return "", err
 	}
 
-	// Create is create-only, under the name with the owner hash
-	// (go-xkms#3292). Key Vault's CreateKey adds a version to an existing
-	// key, so the name is checked first.
-	if err := b.checkKeyFree(ctx, attrs); err != nil {
-		return "", err
-	}
-
 	// Create key parameters based on algorithm
 	params, err := b.getKeyParameters(attrs)
 	if err != nil {
@@ -576,9 +569,23 @@ func (b *Backend) CreateKey(attrs *types.KeyAttributes) (string, error) {
 	// The owner is written on the key in the call that creates it.
 	params.Tags = withOwnerTags(params.Tags, attrs.TenantID)
 
+	// Create is create-only, under the name with the owner hash
+	// (go-xkms#3292). Key Vault's CreateKey adds a version to an existing
+	// key, so the name is reserved in the metadata store, then checked in
+	// the vault.
+	release, err := b.reserveName(ctx, attrs)
+	if err != nil {
+		return "", err
+	}
+	if err := b.checkKeyFree(ctx, attrs); err != nil {
+		release()
+		return "", err
+	}
+
 	// Create the key
 	resp, err := b.client.CreateKey(ctx, vaultName(attrs), params, nil)
 	if err != nil {
+		release()
 		return "", &errs.Wrapped{Msg: "failed to create Azure Key Vault key", Err: err}
 	}
 
@@ -884,8 +891,14 @@ func (b *Backend) CreateSecretKey(attrs *types.KeyAttributes, keySize int) (stri
 
 	// Create is create-only, under the name with the owner hash
 	// (go-xkms#3292). Key Vault's CreateKey adds a version to an existing
-	// key, so the name is checked first.
+	// key, so the name is reserved in the metadata store, then checked in
+	// the vault.
+	release, err := b.reserveName(ctx, attrs)
+	if err != nil {
+		return "", err
+	}
 	if err := b.checkKeyFree(ctx, attrs); err != nil {
+		release()
 		return "", err
 	}
 
@@ -909,6 +922,7 @@ func (b *Backend) CreateSecretKey(attrs *types.KeyAttributes, keySize int) (stri
 	// Create the key
 	resp, err := b.client.CreateKey(ctx, vaultName(attrs), params, nil)
 	if err != nil {
+		release()
 		return "", &errs.Wrapped{Msg: "failed to create symmetric key in Azure Key Vault", Err: err}
 	}
 
@@ -1189,16 +1203,56 @@ func (b *Backend) ownedKey(ctx context.Context, attrs *types.KeyAttributes) (str
 }
 
 // checkKeyFree refuses a key name already in the vault, whoever owns it:
-// creating a key is create-only (go-xkms#3292).
+// creating a key is create-only (go-xkms#3292). A key of the name without
+// any go-xkms tag is ErrKeyNotAdopted, so the caller learns it must be
+// adopted, not replaced.
 func (b *Backend) checkKeyFree(ctx context.Context, attrs *types.KeyAttributes) error {
-	_, _, found, err := b.findKey(ctx, attrs)
+	name, resp, found, err := b.findKey(ctx, attrs)
 	if err != nil {
 		return err
 	}
 	if found {
-		return &errs.Detail{Err: ErrKeyAlreadyExists, Detail: attrs.CN}
+		return existsError("key", name, resp.Tags, attrs)
 	}
 	return nil
+}
+
+// existsError is the error for a create that finds an object of the name:
+// ErrKeyNotAdopted when it carries no go-xkms tag, else ErrKeyAlreadyExists.
+func existsError(kind, name string, tags map[string]*string, attrs *types.KeyAttributes) error {
+	if tags[managedTag] == nil && tags[ownerTag] == nil {
+		return notAdopted(kind, name)
+	}
+	return &errs.Detail{Err: ErrKeyAlreadyExists, Detail: attrs.CN}
+}
+
+// reserveName takes the logical name of attrs in the metadata store before
+// any create or import reaches the vault: a guarded create-if-absent of the
+// record at vaultName(attrs), the one record a key and a secret of the name
+// share (go-xkms#3292). A name already reserved or recorded is
+// ErrKeyAlreadyExists and the caller makes no cloud call, so two concurrent
+// creates of one name never both reach Key Vault, whose CreateKey and
+// SetSecret add a version to an existing object. The caller calls release
+// when its cloud call fails; on success it overwrites the reservation with
+// the object's record.
+func (b *Backend) reserveName(ctx context.Context, attrs *types.KeyAttributes) (release func(), err error) {
+	record := map[string]interface{}{"cn": attrs.CN, "reserved": true}
+	bindTenant(record, attrs.TenantID)
+	data, err := json.Marshal(record)
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "failed to marshal name reservation", Err: err}
+	}
+	name := vaultName(attrs)
+	stored, err := storage.SaveKeyIfAbsent(ctx, b.config.KeyStorage, name, data)
+	if err != nil {
+		return nil, &errs.Joined{Lead: ErrMetadataStorage, Detail: fmt.Sprintf("failed to reserve name %q", attrs.CN), Cause: err}
+	}
+	if !stored {
+		return nil, &errs.Detail{Err: ErrKeyAlreadyExists, Detail: attrs.CN}
+	}
+	return func() {
+		_ = storage.DeleteKey(context.WithoutCancel(ctx), b.config.KeyStorage, name)
+	}, nil
 }
 
 // checkTenant returns the vault name of the caller's key after checking its
@@ -1219,7 +1273,8 @@ func (b *Backend) checkTenant(ctx context.Context, attrs *types.KeyAttributes) (
 // vault holds that key. Only an HTTP 404 means it does not: any other
 // failure (throttling, a 403, the network) is ErrKeyRetrievalFailed, so an
 // unrecorded name is never judged free and bound to the caller
-// (go-xkms#3292).
+// (go-xkms#3292). An answer without a key or a key identifier is
+// ErrKeyRetrievalFailed too.
 func vaultKeyFound(name string, resp azkeys.GetKeyResponse, err error) (bool, error) {
 	if err != nil {
 		var respErr *azcore.ResponseError
@@ -1228,7 +1283,12 @@ func vaultKeyFound(name string, resp azkeys.GetKeyResponse, err error) (bool, er
 		}
 		return false, &errs.Joined{Lead: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("failed to look up key %q", name), Cause: err}
 	}
-	return resp.Key != nil && resp.Key.KID != nil, nil
+	if resp.Key == nil || resp.Key.KID == nil {
+		// An answer that names no key is not an answer that the key is
+		// absent: only an HTTP 404 is (go-xkms#3292).
+		return false, &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("lookup of key %q returned no key identifier", name)}
+	}
+	return true, nil
 }
 
 // The tags every Key Vault key and secret this backend creates carries, set
@@ -1259,15 +1319,22 @@ func withOwnerTags(tags map[string]*string, tenant string) map[string]*string {
 	return out
 }
 
+// notAdopted is the error for an object of the name that exists without a
+// go-xkms owner: ErrKeyNotAdopted, which also satisfies
+// errors.Is(err, ErrKeyTenantMismatch) and never ErrKeyNotFound.
+func notAdopted(kind, name string) error {
+	return &errs.Joined{Lead: ErrKeyNotAdopted, Detail: fmt.Sprintf("%s %q carries no go-xkms owner tag", kind, name), Cause: ErrKeyTenantMismatch}
+}
+
 // checkOwnerTags refuses with ErrKeyTenantMismatch a caller whose tenant
-// the tags of the named object do not name as owner, and every caller when
-// the object carries no go-xkms tags.
+// the tags of the named object do not name as owner, and with
+// ErrKeyNotAdopted every caller when the object carries no go-xkms tags.
 func checkOwnerTags(kind, name string, tags map[string]*string, attrs *types.KeyAttributes) error {
 	managed, owner := tags[managedTag], tags[ownerTag]
-	if managed == nil || *managed != managedTagValue || owner == nil {
-		return &errs.Detail{Err: ErrKeyTenantMismatch, Detail: fmt.Sprintf("%s %q carries no go-xkms owner tag", kind, name)}
+	if managed == nil && owner == nil {
+		return notAdopted(kind, name)
 	}
-	if *owner != ownerHash(attrs.TenantID) {
+	if managed == nil || *managed != managedTagValue || owner == nil || *owner != ownerHash(attrs.TenantID) {
 		return &errs.Detail{Err: ErrKeyTenantMismatch, Detail: fmt.Sprintf("%s %q", kind, name)}
 	}
 	return nil
@@ -1751,6 +1818,9 @@ func parsePublicKey(pubKeyBytes []byte) (crypto.PublicKey, error) {
 // name it returns backend.ErrKeyNotFound, a key of another algorithm, size or
 // curve is refused with ErrAdoptedKeyMismatch, and a key that already
 // carries a tag of ours with ErrKeyTenantMismatch (go-xkms#3292).
+// Symmetric attributes adopt a secret, else an oct key, of the bare name
+// (adoptSymmetric). Every kind keeps its name and its material; the record
+// names the vault name it is under.
 func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) error {
 	if attrs == nil {
 		return &errs.Detail{Err: backend.ErrInvalidAttributes, Detail: "attributes cannot be nil"}
@@ -1760,6 +1830,9 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) erro
 	}
 	if err := b.initClient(ctx); err != nil {
 		return err
+	}
+	if attrs.IsSymmetric() {
+		return b.adoptSymmetric(ctx, attrs)
 	}
 
 	params, err := b.getKeyParameters(attrs)
@@ -1827,19 +1900,13 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) erro
 		return &errs.Wrapped{Msg: "failed to tag the adopted key", Err: err}
 	}
 
+	// The key keeps its own name; the record says which name it is under.
 	metadata := map[string]interface{}{
-		"key_id":    *resp.Key.KID,
-		"key_type":  attrs.KeyType.String(),
-		"cn":        attrs.CN,
-		"algorithm": attrs.KeyAlgorithm.String(),
+		"key_id":       *resp.Key.KID,
+		"key_type":     attrs.KeyType.String(),
+		"cn":           attrs.CN,
+		"algorithm":    attrs.KeyAlgorithm.String(),
+		cloudNameField: attrs.CN,
 	}
-	bindTenant(metadata, attrs.TenantID)
-	metadataBytes, err := json.Marshal(metadata)
-	if err != nil {
-		return &errs.Wrapped{Msg: "failed to marshal metadata", Err: err}
-	}
-	if err := storage.SaveKey(ctx, b.config.KeyStorage, vaultName(attrs), metadataBytes); err != nil {
-		return &errs.Wrapped{Msg: "failed to store metadata", Err: err}
-	}
-	return nil
+	return b.saveAdoptedRecord(ctx, attrs, metadata)
 }
