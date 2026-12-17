@@ -241,26 +241,10 @@ func digestFile(h io.Writer, dir, name string) error {
 	return nil
 }
 
-// checkGeneration refuses to start the named instance inst over state that
-// is not the state its last exit recorded: a different (older, swapped)
-// state, state with no record, a record whose state is gone, a record that
-// does not carry its MAC under key (recordKey of the state key just
-// unsealed), or a record bound to another user. The caller has unsealed the
-// key first and parked the state directory: the directory and each of its
-// files are the Manager's, mode 0700 and 0600, and every file has one link,
-// so the instance's user can no longer open, add, remove or rename one
-// between this check and swtpm's start. A descriptor a process of the user
-// opened before the park still writes; such a process has exited by the
-// time the start runs (the instance's previous swtpm was reaped), but one
-// the user passed the descriptor to may not have, and its writes after the
-// digest are not seen.
 // recordKeyLabel separates the record MAC key from every other use of a
 // named instance's state key.
 const recordKeyLabel = "go-xkms vtpm generation record v1"
 
-// recordKey derives the key that authenticates id's generation records from
-// its state key, which is sealed under the vtpm-state policy and never
-// stored in the clear.
 // boundUID returns the user id's last record binds its name to, and false
 // when it has no record. The record is authenticated only once the start
 // unseals the state key (checkGeneration); a forged binding refuses there.
@@ -272,6 +256,9 @@ func (m *Manager) boundUID(id string) (uint32, bool, error) {
 	return rec.UID, ok, nil
 }
 
+// recordKey derives the key that authenticates id's generation records from
+// its state key, which is sealed under the vtpm-state policy and never
+// stored in the clear.
 func recordKey(stateKey []byte, id string) []byte {
 	mac := hmac.New(sha256.New, stateKey)
 	_, _ = mac.Write([]byte(recordKeyLabel))
@@ -302,6 +289,20 @@ func (g generation) authentic(key []byte, id string) bool {
 	return err == nil && hmac.Equal(got, g.sum(key, id))
 }
 
+// checkGeneration refuses to start the named instance inst over state that
+// is not the state its last exit recorded: an exit that was never recorded
+// (markUnrecorded), a different (older, swapped)
+// state, state with no record, a record whose state is gone, a record that
+// does not carry its MAC under key (recordKey of the state key just
+// unsealed), or a record bound to another user. The caller has unsealed the
+// key first and parked the state directory: the directory and each of its
+// files are the Manager's, mode 0700 and 0600, and every file has one link,
+// so the instance's user can no longer open, add, remove or rename one
+// between this check and swtpm's start. A descriptor a process of the user
+// opened before the park still writes; such a process has exited by the
+// time the start runs (the instance's previous swtpm was reaped), but one
+// the user passed the descriptor to may not have, and its writes after the
+// digest are not seen.
 func (m *Manager) checkGeneration(inst *instance, key []byte) error {
 	rec, ok, err := m.generations.Load(inst.tenant)
 	if err != nil {
