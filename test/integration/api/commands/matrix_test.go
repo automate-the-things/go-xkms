@@ -735,3 +735,37 @@ func TestMatrix_AuthRotateNamesReplacement(t *testing.T) {
 		}
 	}
 }
+
+// TestMatrix_AttestationIsDisposableChain checks the attestation family runs
+// as one ordered chain in its workflow: the endorsement put first, the
+// reference values put, read and delete under it, the endorsement delete last.
+func TestMatrix_AttestationIsDisposableChain(t *testing.T) {
+	var names []string
+	for _, cmd := range CommandsByCategory(CategoryAttestation) {
+		if cmd.Workflow != WorkflowAttestation {
+			t.Errorf("%s runs outside %s", cmd.Name, WorkflowAttestation)
+		}
+		names = append(names, cmd.Name)
+	}
+	order := []string{
+		"attestation-endorsement-put",
+		"attestation-reference-values-put",
+		"attestation-reference-values-get",
+		"attestation-reference-values-delete",
+		"attestation-endorsement-delete",
+	}
+	last := -1
+	for _, name := range order {
+		i := slices.Index(names, name)
+		if i < 0 {
+			t.Fatalf("attestation family %v has no %s", names, name)
+		}
+		if i < last {
+			t.Errorf("%s at %d runs before the step it follows (at %d)", name, i, last)
+		}
+		last = i
+	}
+	if names[len(names)-1] != "attestation-endorsement-delete" {
+		t.Errorf("attestation family ends with %s, want the endorsement delete", names[len(names)-1])
+	}
+}
