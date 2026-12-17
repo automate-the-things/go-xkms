@@ -19,6 +19,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"log/slog"
+	"math"
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -791,17 +792,30 @@ func convertToOrderInfo(order *entities.ACMEOrder) *OrderInfo {
 // later than days whole days after now. It judges the signed leaf's
 // NotAfter: the stored ExpiresAt is the issuance time plus 90 days for every
 // certificate, whatever its real lifetime (a one-hour X.509-SVID among
-// them). Only a record without a parseable leaf falls back to ExpiresAt.
+// them). A record without a parseable leaf never matches: the list could
+// not render it.
 func expiresWithin(cert *entities.ACMECertificate, now time.Time, days int) bool {
-	notAfter := cert.ExpiresAt
-	if leaf, err := parsePEMCertificate(cert.PEM); err == nil {
-		notAfter = leaf.NotAfter
-	}
-	if !notAfter.After(now) {
+	leaf, err := parsePEMCertificate(cert.PEM)
+	if err != nil {
+		// A record without a parseable leaf cannot be listed (the list
+		// renders the leaf), so it never matches: counting it would give
+		// it a page slot that convertToCertificateInfo then empties.
 		return false
 	}
-	return !notAfter.After(now.Add(time.Duration(days) * 24 * time.Hour))
+	if !leaf.NotAfter.After(now) {
+		return false
+	}
+	if days >= maxExpiresDays {
+		// days*24h would overflow time.Duration; every still-valid
+		// certificate expires within such a window.
+		return true
+	}
+	return leaf.NotAfter.Sub(now) <= time.Duration(days)*24*time.Hour
 }
+
+// maxExpiresDays is the first day count whose window overflows
+// time.Duration (106752 days).
+const maxExpiresDays = int(math.MaxInt64/int64(24*time.Hour)) + 1
 
 func parsePEMCertificate(pemData string) (*x509.Certificate, error) {
 	block, _ := pem.Decode([]byte(pemData))
