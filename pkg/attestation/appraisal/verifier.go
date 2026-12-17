@@ -973,6 +973,14 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 	if host != nil {
 		launchPCRs = host.LaunchPCRs
 	}
+	// A reference-values name that can never name a record is refused
+	// before any result exists: the result, kept by its identifier, would
+	// otherwise carry the caller's name at request size.
+	if req.ReferenceValues != "" {
+		if err := ValidateName(req.ReferenceValues); err != nil {
+			return nil, nil, nil, nil, err
+		}
+	}
 	now := a.now()
 	id, err := newResultID()
 	if err != nil {
