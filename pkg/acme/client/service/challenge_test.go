@@ -366,7 +366,6 @@ func TestCleanupHTTP01TokenFile_NotCreatedLeftInPlace(t *testing.T) {
 	require.NoError(t, err, "cleanup must not remove a file it did not create")
 }
 
-
 // TestCleanupHTTP01TokenFile_EquivalentWebrootSpelling writes with one
 // spelling of the webroot and cleans up with another: cleanup finds the
 // registration, removes the token file and releases the directory handle.
@@ -384,7 +383,6 @@ func TestCleanupHTTP01TokenFile_EquivalentWebrootSpelling(t *testing.T) {
 	_, ok := createdHTTP01TokenFiles.files[newHTTP01TokenKey(webroot, token)]
 	assert.False(t, ok, "the registration and its directory handle must be released")
 }
-
 
 // TestWriteHTTP01TokenFile_RefusesOverlappingSetup switches the webroot
 // while a challenge is outstanding and sets up the same token again: the
@@ -422,7 +420,6 @@ func TestWriteHTTP01TokenFile_RefusesOverlappingSetup(t *testing.T) {
 	assert.True(t, os.IsNotExist(err))
 }
 
-
 // TestHTTP01TokenFile_HoldsFileOpenUntilRemoval: the token file stays open
 // from creation to removal, so after the original is unlinked its inode
 // cannot be reused by a new file at the token's name; removal leaves that new
@@ -452,7 +449,6 @@ func TestHTTP01TokenFile_HoldsFileOpenUntilRemoval(t *testing.T) {
 	_, err = tf.file.Stat()
 	assert.ErrorIs(t, err, os.ErrClosed, "removal must release the token file handle")
 }
-
 
 // TestHTTP01TokenFile_ReplacementAfterIdentityCheck installs a replacement at
 // the token's name after cleanup has checked the file's identity and before
@@ -502,7 +498,6 @@ func assertNoAsideEntries(t *testing.T, dir string) {
 		assert.NotContains(t, e.Name(), http01AsidePrefix, "cleanup left an entry aside")
 	}
 }
-
 
 // TestCreateHTTP01TokenFile_RollbackOwnership fails setup after the
 // exclusive create and checks the rollback applies the ownership rule: with
@@ -562,7 +557,6 @@ func TestCreateHTTP01TokenFile_RollbackOwnership(t *testing.T) {
 		})
 	}
 }
-
 
 // TestCleanupHTTP01TokenFile_RetriesTransientFailure fails the first
 // cleanup's removal: the file stays, and the registration and its handles
