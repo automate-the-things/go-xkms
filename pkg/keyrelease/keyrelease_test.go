@@ -576,7 +576,6 @@ func TestJudge_ClassBeforeTCBAndReferenceValues(t *testing.T) {
 	requireJudged(t, r, testRecord(), a, ReasonReferenceValues)
 }
 
-
 // The binding is judged before the class policy (steps 6 and 7 of the
 // decision): evidence that binds another recipient key and is also below the
 // minimum root class, or outside the accepted boundaries, is refused and
