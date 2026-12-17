@@ -14,7 +14,6 @@
 package grpc
 
 import (
-	"context"
 	"errors"
 	"testing"
 
@@ -31,14 +30,14 @@ import (
 func TestDeleteTenant(t *testing.T) {
 	t.Run("returns unavailable when xkms service not wired", func(t *testing.T) {
 		svc := NewService(nil, nil, nil)
-		_, err := svc.DeleteTenant(context.Background(), &pb.DeleteTenantRequest{TenantId: "t1"})
+		_, err := svc.DeleteTenant(systemCallerCtx(), &pb.DeleteTenantRequest{TenantId: "t1"})
 		require.Error(t, err)
 		assert.Equal(t, codes.Unavailable, status.Code(err))
 	})
 
 	t.Run("returns error when tenant_id is empty", func(t *testing.T) {
 		svc := NewService(nil, nil, newTenantServiceWiredXKMS(t))
-		_, err := svc.DeleteTenant(context.Background(), &pb.DeleteTenantRequest{})
+		_, err := svc.DeleteTenant(systemCallerCtx(), &pb.DeleteTenantRequest{})
 		require.Error(t, err)
 		assert.Equal(t, codes.InvalidArgument, status.Code(err))
 	})
@@ -50,7 +49,7 @@ func TestDeleteTenant(t *testing.T) {
 	// pkg/xkms's TestDeleteTenant_Delegates.
 	t.Run("returns not found when tenant does not exist", func(t *testing.T) {
 		svc := NewService(nil, nil, newTenantServiceWiredXKMS(t))
-		_, err := svc.DeleteTenant(context.Background(), &pb.DeleteTenantRequest{TenantId: "nonexistent"})
+		_, err := svc.DeleteTenant(systemCallerCtx(), &pb.DeleteTenantRequest{TenantId: "nonexistent"})
 		require.Error(t, err)
 		assert.Equal(t, codes.NotFound, status.Code(err))
 	})
@@ -59,31 +58,31 @@ func TestDeleteTenant(t *testing.T) {
 func TestGetTenant(t *testing.T) {
 	t.Run("returns unavailable when xkms service not wired", func(t *testing.T) {
 		svc := NewService(nil, nil, nil)
-		_, err := svc.GetTenant(context.Background(), &pb.GetTenantRequest{TenantId: "t1"})
+		_, err := svc.GetTenant(systemCallerCtx(), &pb.GetTenantRequest{TenantId: "t1"})
 		require.Error(t, err)
 		assert.Equal(t, codes.Unavailable, status.Code(err))
 	})
 
 	t.Run("returns error when tenant_id is empty", func(t *testing.T) {
 		svc := NewService(nil, nil, newTenantServiceWiredXKMS(t))
-		_, err := svc.GetTenant(context.Background(), &pb.GetTenantRequest{})
+		_, err := svc.GetTenant(systemCallerCtx(), &pb.GetTenantRequest{})
 		require.Error(t, err)
 		assert.Equal(t, codes.InvalidArgument, status.Code(err))
 	})
 
 	t.Run("returns not found when tenant does not exist", func(t *testing.T) {
 		svc := NewService(nil, nil, newTenantServiceWiredXKMS(t))
-		_, err := svc.GetTenant(context.Background(), &pb.GetTenantRequest{TenantId: "nonexistent"})
+		_, err := svc.GetTenant(systemCallerCtx(), &pb.GetTenantRequest{TenantId: "nonexistent"})
 		require.Error(t, err)
 		assert.Equal(t, codes.NotFound, status.Code(err))
 	})
 
 	t.Run("returns tenant on success", func(t *testing.T) {
 		svc := NewService(nil, nil, newTenantServiceWiredXKMS(t))
-		_, err := svc.CreateTenant(context.Background(), &pb.CreateTenantRequest{Id: "my-tenant", Name: "Mine"})
+		_, err := svc.CreateTenant(systemCallerCtx(), &pb.CreateTenantRequest{Id: "my-tenant", Name: "Mine"})
 		require.NoError(t, err)
 
-		resp, err := svc.GetTenant(context.Background(), &pb.GetTenantRequest{TenantId: "my-tenant"})
+		resp, err := svc.GetTenant(systemCallerCtx(), &pb.GetTenantRequest{TenantId: "my-tenant"})
 		require.NoError(t, err)
 		assert.Equal(t, "my-tenant", resp.Tenant.Id)
 	})
@@ -92,14 +91,14 @@ func TestGetTenant(t *testing.T) {
 func TestListTenants(t *testing.T) {
 	t.Run("returns unavailable when xkms service not wired", func(t *testing.T) {
 		svc := NewService(nil, nil, nil)
-		_, err := svc.ListTenants(context.Background(), &pb.ListTenantsRequest{})
+		_, err := svc.ListTenants(systemCallerCtx(), &pb.ListTenantsRequest{})
 		require.Error(t, err)
 		assert.Equal(t, codes.Unavailable, status.Code(err))
 	})
 
 	t.Run("returns empty list", func(t *testing.T) {
 		svc := NewService(nil, nil, newTenantServiceWiredXKMS(t))
-		resp, err := svc.ListTenants(context.Background(), &pb.ListTenantsRequest{})
+		resp, err := svc.ListTenants(systemCallerCtx(), &pb.ListTenantsRequest{})
 		require.NoError(t, err)
 		assert.Empty(t, resp.Tenants)
 	})
@@ -107,11 +106,11 @@ func TestListTenants(t *testing.T) {
 	t.Run("returns populated list", func(t *testing.T) {
 		svc := NewService(nil, nil, newTenantServiceWiredXKMS(t))
 		for _, id := range []string{"tenant-a", "tenant-b"} {
-			_, err := svc.CreateTenant(context.Background(), &pb.CreateTenantRequest{Id: id, Name: id})
+			_, err := svc.CreateTenant(systemCallerCtx(), &pb.CreateTenantRequest{Id: id, Name: id})
 			require.NoError(t, err)
 		}
 
-		resp, err := svc.ListTenants(context.Background(), &pb.ListTenantsRequest{})
+		resp, err := svc.ListTenants(systemCallerCtx(), &pb.ListTenantsRequest{})
 		require.NoError(t, err)
 		assert.Len(t, resp.Tenants, 2)
 	})

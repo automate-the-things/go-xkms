@@ -14,7 +14,6 @@
 package mcp
 
 import (
-	"context"
 	"encoding/json"
 	"testing"
 
@@ -28,13 +27,13 @@ import (
 )
 
 // invokeAs runs method through the server's dispatcher as a caller of
-// tenant ("" for no identity) and returns the result re-encoded as JSON, so
+// tenant ("" for the system tenant) and returns the result re-encoded as JSON, so
 // a test can decode it into the transport type a client would.
 func invokeAs(t *testing.T, server *Server, tenant, method string, params any) (json.RawMessage, error) {
 	t.Helper()
 	raw, err := json.Marshal(params)
 	require.NoError(t, err)
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	if tenant != "" {
 		ctx = auth.WithIdentity(ctx, &auth.Identity{Subject: "u@" + tenant, TenantID: tenant})
 	}
