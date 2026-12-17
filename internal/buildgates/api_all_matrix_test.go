@@ -54,6 +54,7 @@ func TestAPIAllRunsProtocolMatrix(t *testing.T) {
 		"TestAllCommandsAllProtocols",
 		"TestCLIPlatformMatrix",
 		"TestCLIAuthMatrix",
+		"TestCLIAttestationMatrix",
 		"TestCLISecretsMatrix",
 		"TestCLIClusterMatrix",
 		"TestCLIBootstrapMatrix",
