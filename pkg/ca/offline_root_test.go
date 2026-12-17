@@ -615,7 +615,8 @@ func TestOfflineRoot_SecondNodeReadsTheStoredState(t *testing.T) {
 // An import is conditional on the identity still being awaited in the
 // store. A node that claimed an identity and stopped before its
 // certificate was stored leaves the identity awaited, but only for that
-// certificate: a retry with it succeeds, another certificate is refused.
+// certificate: another certificate is refused, and the claimed one, still
+// acceptable, is stored then (#3400); a retry with it succeeds.
 func TestOfflineRoot_ImportIsClaimedOnce(t *testing.T) {
 	ctx := context.Background()
 	f := newOfflineRootFixture(t)
@@ -630,8 +631,9 @@ func TestOfflineRoot_ImportIsClaimedOnce(t *testing.T) {
 	assert.ElementsMatch(t, []string{offlineIssuingCN, offlineEKCN}, awaitingIssued(t, ca))
 	_, err = ca.ImportIssuedCA(ctx, f.root.sign(t, requests[offlineIssuingCN], nil))
 	require.ErrorIs(t, err, ErrIssuedCARefused, "another certificate holds the claim")
-	_, err = f.stores.certs.GetCertificate(offlineIssuingCN)
-	require.Error(t, err)
+	stored, err := f.stores.certs.GetCertificate(offlineIssuingCN)
+	require.NoError(t, err)
+	assert.Equal(t, block.Bytes, stored.Raw, "the claimed certificate is stored")
 
 	cn, err := ca.ImportIssuedCA(ctx, first)
 	require.NoError(t, err, "the claimed certificate completes the import")
