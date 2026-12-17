@@ -587,18 +587,23 @@ func NewTPM2(params *Params) (TrustedPlatformModule, error) {
 // instantiated.
 func (tpm *TPM2) Open() error {
 
-	var t transport.TPM
+	var (
+		t      transport.TPM
+		sim    SimulatorInterface
+		conn   io.Closer
+		device *os.File
+	)
 
 	switch {
 	case tpm.config.UseSimulator:
 		tpm.logger.Info(infoOpeningSimulator)
-		sim, err := simulatorOpener()
+		opened, err := simulatorOpener()
 		if err != nil {
 			tpm.logger.Error("failed to open simulator", slog.String("error", err.Error()))
 			return err
 		}
-		tpm.simulator = sim
-		t = sim.Transport()
+		sim = opened
+		t = opened.Transport()
 	case tpm.config.Device != "":
 		if strings.HasSuffix(tpm.config.Device, ".sock") {
 			udsTransport, udsErr := openUnixSocket(tpm.config.Device)
@@ -606,7 +611,7 @@ func (tpm *TPM2) Open() error {
 				tpm.logger.Error("failed to open unix socket", slog.String("error", udsErr.Error()))
 				return udsErr
 			}
-			tpm.conn = udsTransport
+			conn = udsTransport
 			t = udsTransport
 		} else {
 			f, err := tpmdev.Open(tpm.config.Device)
@@ -614,15 +619,41 @@ func (tpm *TPM2) Open() error {
 				tpm.logger.Error("failed to open device", slog.String("error", err.Error()))
 				return openDeviceError(err)
 			}
-			tpm.device = f
+			device = f
 			t = transport.FromReadWriter(f)
 		}
 	default:
 		return ErrInvalidTPMTransport
 	}
 
+	// The transport and what states its provenance (the simulator, the
+	// socket connection or the device file) are replaced together: a TPM
+	// reopened on a socket must not keep the device or simulator of the
+	// transport it replaces, nor leave them open.
+	tpm.releaseReplaced(sim, conn, device)
+	tpm.simulator, tpm.conn, tpm.device = sim, conn, device
 	tpm.transport = t
 	return nil
+}
+
+// releaseReplaced closes the simulator, connection and device of the
+// transport Open replaces, other than the ones the new transport uses.
+func (tpm *TPM2) releaseReplaced(sim SimulatorInterface, conn io.Closer, device *os.File) {
+	if tpm.device != nil && tpm.device != device {
+		if err := tpm.device.Close(); err != nil {
+			tpm.logger.Error("failed to close replaced device", slog.String("error", err.Error()))
+		}
+	}
+	if tpm.conn != nil && tpm.conn != conn {
+		if err := tpm.conn.Close(); err != nil {
+			tpm.logger.Error("failed to close replaced TPM connection", slog.String("error", err.Error()))
+		}
+	}
+	if tpm.simulator != nil && tpm.simulator != sim {
+		if err := tpm.simulator.Close(); err != nil {
+			tpm.logger.Error("failed to close replaced simulator", slog.String("error", err.Error()))
+		}
+	}
 }
 
 // OpenUnixSocketTransport opens a connection to a TPM via Unix domain socket.
