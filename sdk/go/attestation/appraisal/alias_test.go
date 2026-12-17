@@ -114,6 +114,7 @@ var aliasFuncs = []struct {
 	want   any
 }{
 	{"AttestationSubject", AttestationSubject, xkmsappraisal.AttestationSubject},
+	{"CheckIMALogAcknowledged", CheckIMALogAcknowledged, xkmsappraisal.CheckIMALogAcknowledged},
 	{"LaunchMeasurementRecord", LaunchMeasurementRecord, xkmsappraisal.LaunchMeasurementRecord},
 	{"NewAppraiser", NewAppraiser, xkmsappraisal.NewAppraiser},
 	{"NewMeasurementLog", NewMeasurementLog, xkmsappraisal.NewMeasurementLog},
@@ -165,6 +166,7 @@ var aliasValues = []struct {
 	{"ErrInvalidSigningKey", ErrInvalidSigningKey, xkmsappraisal.ErrInvalidSigningKey},
 	{"ErrInvalidTenant", ErrInvalidTenant, xkmsappraisal.ErrInvalidTenant},
 	{"ErrMeasurementRegisterNotReset", ErrMeasurementRegisterNotReset, xkmsappraisal.ErrMeasurementRegisterNotReset},
+	{"ErrIMALogIgnored", ErrIMALogIgnored, xkmsappraisal.ErrIMALogIgnored},
 	{"ErrNilRequest", ErrNilRequest, xkmsappraisal.ErrNilRequest},
 	{"ErrPCRBankUnavailable", ErrPCRBankUnavailable, xkmsappraisal.ErrPCRBankUnavailable},
 	{"ErrPCRMismatch", ErrPCRMismatch, xkmsappraisal.ErrPCRMismatch},

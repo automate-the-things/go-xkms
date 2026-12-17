@@ -148,6 +148,7 @@ var (
 	ReplayMeasurementLog    = xkmsappraisal.ReplayMeasurementLog
 	VerifyMeasurementLog    = xkmsappraisal.VerifyMeasurementLog
 	LaunchMeasurementRecord = xkmsappraisal.LaunchMeasurementRecord
+	CheckIMALogAcknowledged = xkmsappraisal.CheckIMALogAcknowledged
 )
 
 // Attestation results recording.
@@ -212,4 +213,5 @@ var (
 	ErrResultsConfig               = xkmsappraisal.ErrResultsConfig
 	ErrResultContended             = xkmsappraisal.ErrResultContended
 	ErrMeasurementRegisterNotReset = xkmsappraisal.ErrMeasurementRegisterNotReset
+	ErrIMALogIgnored               = xkmsappraisal.ErrIMALogIgnored
 )
