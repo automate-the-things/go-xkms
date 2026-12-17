@@ -182,6 +182,17 @@ func (b *Backend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wra
 		return backend.ErrInvalidAttributes
 	}
 
+	// A key with no metadata record is the system tenant's: a tenant
+	// caller imports only into a key it has a record for, and a record of
+	// another tenant is refused (readRecord).
+	_, _, found, err := b.readRecord(ctx, attrs)
+	if err != nil {
+		return err
+	}
+	if !found && attrs.TenantID != "" {
+		return &errs.Detail{Err: ErrUnrecordedKeyImport, Detail: attrs.CN}
+	}
+
 	// The import token contains the import job name
 	importJobName := string(wrapped.ImportToken)
 
@@ -238,6 +249,7 @@ func (b *Backend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wra
 		"import_job":    importJobName,
 		"imported":      true,
 	}
+	bindTenant(metadata, attrs)
 
 	metadataBytes, err := json.Marshal(metadata)
 	if err != nil {

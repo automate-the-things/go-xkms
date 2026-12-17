@@ -355,8 +355,16 @@ func (b *Backend) Get(attrs *types.KeyAttributes, extension types.FSExtension) (
 
 	// For metadata/blob extensions, return stored metadata
 	if extension == backend.FSEXT_PRIVATE_BLOB || extension == backend.FSEXT_PUBLIC_BLOB {
-		data, err := storage.GetKey(ctx, b.config.KeyStorage, attrs.CN)
+		// readRecord applies the tenant's ownership check, as every
+		// other lookup does.
+		data, _, found, err := b.readRecord(ctx, attrs)
 		if err != nil {
+			// The caller cannot read this blob: a storage failure or a
+			// record of another tenant is ErrFileNotFound, as a missing
+			// record is, and keeps readRecord's error.
+			return nil, &errs.Joined{Lead: backend.ErrFileNotFound, Detail: attrs.CN, Cause: err}
+		}
+		if !found {
 			return nil, &errs.Detail{Err: backend.ErrFileNotFound, Detail: attrs.CN}
 		}
 		return data, nil
@@ -364,6 +372,9 @@ func (b *Backend) Get(attrs *types.KeyAttributes, extension types.FSExtension) (
 
 	// For public key extensions, retrieve from Azure Key Vault
 	if extension == backend.FSEXT_PUBLIC_PKCS1 || extension == backend.FSEXT_PUBLIC_PEM {
+		if err := b.resolveKey(ctx, attrs); err != nil {
+			return nil, err
+		}
 		pubKey, err := b.client.GetPublicKey(ctx, attrs.CN, "")
 		if err != nil {
 			return nil, &errs.Detail{Err: backend.ErrFileNotFound, Detail: fmt.Sprintf("failed to get public key: %v", err)}
@@ -420,6 +431,17 @@ func (b *Backend) Delete(attrs *types.KeyAttributes) error {
 		return err
 	}
 
+	// A caller from another tenant is refused; a tenant caller has
+	// nothing to delete under a CN with no record (the system tenant's),
+	// so Delete stays idempotent for it without touching that key.
+	_, _, found, err := b.readRecord(ctx, attrs)
+	if err != nil {
+		return err
+	}
+	if !found && attrs.TenantID != "" {
+		return nil
+	}
+
 	if _, err := b.client.DeleteKey(ctx, attrs.CN, nil); err != nil {
 		var respErr *azcore.ResponseError
 		if !errors.As(err, &respErr) || respErr.StatusCode != http.StatusNotFound {
@@ -433,6 +455,80 @@ func (b *Backend) Delete(attrs *types.KeyAttributes) error {
 		return &errs.Wrapped{Msg: "failed to remove key metadata", Err: err}
 	}
 
+	return nil
+}
+
+// tenantField is the metadata record field naming the tenant that owns the
+// key, written on every record a tenant caller creates (bindTenant) and
+// checked on every lookup (checkOwner), as the AWS KMS backend does.
+const tenantField = "tenant_id"
+
+// bindTenant records the caller's tenant in a key's metadata record. A
+// caller with no tenant (the system tenant) writes no tenant_id.
+func bindTenant(metadata map[string]interface{}, attrs *types.KeyAttributes) {
+	if attrs.TenantID != "" {
+		metadata[tenantField] = attrs.TenantID
+	}
+}
+
+// checkOwner refuses a metadata record that does not belong to the
+// caller's tenant with ErrMetadataStorage, the error the AWS KMS backend
+// returns. A record with no tenant_id is the system tenant's, and also the
+// tenant's that Config.LegacyTenantKeys assigns its CN to. A record that is
+// not a JSON object carries no tenant_id.
+func (b *Backend) checkOwner(attrs *types.KeyAttributes, metadata map[string]interface{}) error {
+	owner := ""
+	if v, present := metadata[tenantField]; present {
+		s, ok := v.(string)
+		if !ok {
+			return &errs.Detail{Err: ErrMetadataStorage, Detail: fmt.Sprintf("metadata record for %s has a non-string tenant_id", attrs.CN)}
+		}
+		owner = s
+	}
+	if owner == attrs.TenantID {
+		return nil
+	}
+	if owner == "" && b.config.LegacyTenantKeys[attrs.CN] == attrs.TenantID {
+		return nil
+	}
+	return &errs.Detail{Err: ErrMetadataStorage, Detail: fmt.Sprintf("metadata record for %s is bound to tenant %q", attrs.CN, owner)}
+}
+
+// readRecord reads the metadata record of attrs.CN and applies the caller's
+// tenant ownership check (checkOwner), as every lookup does. found is false
+// when the CN has no record.
+func (b *Backend) readRecord(ctx context.Context, attrs *types.KeyAttributes) ([]byte, map[string]interface{}, bool, error) {
+	if err := storage.ValidateTenantID(attrs.TenantID); err != nil {
+		return nil, nil, false, &errs.Joined{Lead: backend.ErrInvalidAttributes, Detail: fmt.Sprintf("tenant of key %s", attrs.CN), Cause: err}
+	}
+	data, err := storage.GetKey(ctx, b.config.KeyStorage, attrs.CN)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			return nil, nil, false, nil
+		}
+		return nil, nil, false, &errs.Joined{Lead: ErrMetadataStorage, Detail: fmt.Sprintf("failed to read key metadata for %s", attrs.CN), Cause: err}
+	}
+	var metadata map[string]interface{}
+	if err := json.Unmarshal(data, &metadata); err != nil {
+		metadata = nil
+	}
+	if err := b.checkOwner(attrs, metadata); err != nil {
+		return nil, nil, false, err
+	}
+	return data, metadata, true, nil
+}
+
+// resolveKey is readRecord for an operation on the key itself (get, sign,
+// decrypt, rotate): a tenant caller never reaches a key with no metadata
+// record, which is the system tenant's, and gets backend.ErrKeyNotFound.
+func (b *Backend) resolveKey(ctx context.Context, attrs *types.KeyAttributes) error {
+	_, _, found, err := b.readRecord(ctx, attrs)
+	if err != nil {
+		return err
+	}
+	if !found && attrs.TenantID != "" {
+		return &errs.Detail{Err: backend.ErrKeyNotFound, Detail: attrs.CN}
+	}
 	return nil
 }
 
@@ -513,6 +609,7 @@ func (b *Backend) CreateKey(attrs *types.KeyAttributes) (string, error) {
 		"cn":        attrs.CN,
 		"algorithm": attrs.KeyAlgorithm.String(),
 	}
+	bindTenant(metadata, attrs)
 
 	metadataBytes, err := json.Marshal(metadata)
 	if err != nil {
@@ -535,6 +632,9 @@ func (b *Backend) Sign(attrs *types.KeyAttributes, digest []byte) ([]byte, error
 
 	ctx := context.Background()
 	if err := b.initClient(ctx); err != nil {
+		return nil, err
+	}
+	if err := b.resolveKey(ctx, attrs); err != nil {
 		return nil, err
 	}
 
@@ -828,6 +928,7 @@ func (b *Backend) CreateSecretKey(attrs *types.KeyAttributes, keySize int) (stri
 		"key_size":  keySize,
 		"symmetric": true,
 	}
+	bindTenant(metadata, attrs)
 
 	metadataBytes, err := json.Marshal(metadata)
 	if err != nil {
@@ -880,10 +981,10 @@ func (b *Backend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypt
 		return nil, err
 	}
 
-	// Check if metadata exists
-	exists, err := storage.KeyExists(ctx, b.config.KeyStorage, attrs.CN)
+	// Check if metadata exists in the caller's tenant
+	_, _, exists, err := b.readRecord(ctx, attrs)
 	if err != nil {
-		return nil, &errs.Wrapped{Msg: "failed to check key existence", Err: err}
+		return nil, err
 	}
 	if !exists {
 		return nil, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: attrs.CN}
@@ -980,6 +1081,11 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 
 		attrs := &types.KeyAttributes{
 			CN: cn,
+		}
+		// A key reports the tenant that owns it, so its attributes resolve
+		// it again through readRecord's ownership check.
+		if tenant, ok := metadata[tenantField].(string); ok {
+			attrs.TenantID = tenant
 		}
 
 		// Extract key type
@@ -1102,6 +1208,10 @@ func (b *Backend) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypt
 		return nil, err
 	}
 
+	if err := b.resolveKey(ctx, attrs); err != nil {
+		return nil, err
+	}
+
 	// Resolve the current key version and pin the signer to it, so Public()
 	// always matches the exact version Sign() uses even if the key is
 	// rotated later.
@@ -1145,6 +1255,10 @@ func (b *Backend) Decrypter(ctx context.Context, attrs *types.KeyAttributes) (cr
 		return nil, err
 	}
 
+	if err := b.resolveKey(ctx, attrs); err != nil {
+		return nil, err
+	}
+
 	// Resolve the current key version and pin the decrypter to it, so
 	// Public() always matches the exact version Decrypt() uses even if the
 	// key is rotated later.
@@ -1181,6 +1295,10 @@ func (b *Backend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) err
 	}
 
 	if err := b.initClient(ctx); err != nil {
+		return err
+	}
+
+	if err := b.resolveKey(ctx, attrs); err != nil {
 		return err
 	}
 
@@ -1464,9 +1582,9 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) erro
 		return err
 	}
 
-	exists, err := storage.KeyExists(ctx, b.config.KeyStorage, attrs.CN)
+	_, _, exists, err := b.readRecord(ctx, attrs)
 	if err != nil {
-		return &errs.Wrapped{Msg: "failed to check key existence", Err: err}
+		return err
 	}
 	if exists {
 		return nil
@@ -1519,6 +1637,7 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) erro
 		"cn":        attrs.CN,
 		"algorithm": attrs.KeyAlgorithm.String(),
 	}
+	bindTenant(metadata, attrs)
 	metadataBytes, err := json.Marshal(metadata)
 	if err != nil {
 		return &errs.Wrapped{Msg: "failed to marshal metadata", Err: err}
