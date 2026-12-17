@@ -32,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/signing"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -312,6 +313,9 @@ func TestKeySet_AlgorithmFollowsTheRecordedScheme(t *testing.T) {
 		{key: "ec", scheme: "ECDSA-SHA384"},
 		{key: "ec", scheme: "SHA256-RSA"},
 		{key: "ed", scheme: "ECDSA-SHA256"},
+		// A backend that cannot use the key's fixed scheme reports it as
+		// unsupported, which is refused, never treated as "no scheme".
+		{key: "rsa", scheme: string(types.SigUnsupported)},
 	} {
 		t.Run(tc.key+"/"+tc.scheme, func(t *testing.T) {
 			set, err := signing.KeySet(ctx, schemeSetter{client, tc.scheme}, "software", tc.key)
