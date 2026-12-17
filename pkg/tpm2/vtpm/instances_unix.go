@@ -155,6 +155,23 @@ func (m *Manager) uidBindingPath(id string) string {
 	return filepath.Join(m.cfg.StateDir, generationsDir, id+".uid")
 }
 
+// unreserve undoes what a failed first start of inst reserved: its state
+// directory, if still empty, and with it the uid binding checkRunAs wrote. A
+// directory the instance wrote state into is kept, and with it the binding,
+// since that state is the user's. The caller holds m.mu.
+func (m *Manager) unreserve(inst *instance) error {
+	if err := os.Remove(inst.stateDir); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if errors.Is(err, syscall.ENOTEMPTY) || errors.Is(err, syscall.EEXIST) {
+			return nil
+		}
+		return err
+	}
+	if err := os.Remove(m.uidBindingPath(inst.tenant)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
 // prepareRunAs makes inst's socket directory the Manager's and parks its
 // state directory: the user gets the state directory only from spawn, once
 // its state is checked (handState). Neither StateDir nor RunDir is changed:

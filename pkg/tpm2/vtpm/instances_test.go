@@ -1270,6 +1270,35 @@ func TestManager_InstanceUserIsBoundForAsLongAsItsStateExists(t *testing.T) {
 	assert.NoError(t, check(named("b", 4242)), "once a's state is gone its user is free")
 }
 
+// TestManager_AFailedFirstStartReservesNothing proves a named instance's
+// first start that fails before any state is written -- here for want of its
+// state key -- leaves no state directory and no uid binding: the name is not
+// kept bound to a user it never ran as.
+func TestManager_AFailedFirstStartReservesNothing(t *testing.T) {
+	keys := &fixedKeys{err: errors.New("unseal refused")}
+	m, stateDir := newStateManager(t, keys)
+	require.Error(t, startNamed(t, m, "a"))
+	assert.NoDirExists(t, filepath.Join(stateDir, instancesDir, "a"), "the failed start leaves no state directory")
+	assert.NoFileExists(t, m.uidBindingPath(InstanceID("a")), "the failed start leaves no uid binding")
+
+	// Once the key is there, the first start that succeeds keeps both.
+	keys.mu.Lock()
+	keys.err, keys.keys = nil, map[string][]byte{InstanceID("a"): key(1)}
+	keys.mu.Unlock()
+	require.NoError(t, startNamed(t, m, "a"))
+	require.NoError(t, m.StopInstance("a"))
+	assert.DirExists(t, filepath.Join(stateDir, instancesDir, "a"))
+	assert.FileExists(t, m.uidBindingPath(InstanceID("a")))
+
+	// A later start that fails keeps the state and the binding.
+	keys.mu.Lock()
+	keys.err = errors.New("unseal refused")
+	keys.mu.Unlock()
+	require.Error(t, startNamed(t, m, "a"))
+	assert.DirExists(t, filepath.Join(stateDir, instancesDir, "a"))
+	assert.FileExists(t, m.uidBindingPath(InstanceID("a")))
+}
+
 // TestManager_SecondManagerOnTheSameStateDirIsRefused proves only one
 // Manager starts named instances under a StateDir at a time.
 func TestManager_SecondManagerOnTheSameStateDirIsRefused(t *testing.T) {

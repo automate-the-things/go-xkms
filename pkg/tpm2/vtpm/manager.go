@@ -33,6 +33,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net"
 	"os"
@@ -305,7 +306,7 @@ func (m *Manager) newInstance(id string, mode Mode) *instance {
 }
 
 // start starts inst unless a vTPM with its ID is running.
-func (m *Manager) start(ctx context.Context, inst *instance) error {
+func (m *Manager) start(ctx context.Context, inst *instance) (err error) {
 	if m.closed.Load() {
 		return ErrManagerClosed
 	}
@@ -353,6 +354,21 @@ func (m *Manager) start(ctx context.Context, inst *instance) error {
 	}
 
 	if inst.runAs != nil {
+		// A first start reserves the name for its user (bindUID) and
+		// creates its state directory. If it fails before any state is
+		// written, the reservation is undone: a start refused, for example
+		// for want of its state key, must not keep the name bound to a
+		// user it never ran as.
+		_, statErr := os.Lstat(inst.stateDir)
+		if errors.Is(statErr, fs.ErrNotExist) {
+			defer func() {
+				if err != nil {
+					if undoErr := m.unreserve(inst); undoErr != nil {
+						err = errors.Join(err, undoErr)
+					}
+				}
+			}()
+		}
 		if err := m.checkRunAs(inst); err != nil {
 			return &StartError{Tenant: inst.tenant, Err: err}
 		}
