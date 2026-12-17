@@ -1009,6 +1009,22 @@ func (m *MockSecretsClient) SetSecretValue(name string, value *string) {
 	m.secrets[name] = value
 }
 
+// MoveToBareName moves every stored secret to bare and drops its tags,
+// simulating a secret made before vault names carried the owner hash and
+// before secrets carried owner tags (go-xkms#3292). It reports how many
+// secrets it moved; a test expects exactly one.
+func (m *MockSecretsClient) MoveToBareName(bare string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	old := m.secrets
+	m.secrets = make(map[string]*string, 1)
+	for name, value := range old {
+		delete(m.tags, name)
+		m.secrets[bare] = value
+	}
+	return len(old)
+}
+
 // DeleteSecretValue removes name, simulating a secret deleted directly in
 // Key Vault out of band from this backend's in-memory metadata (which
 // still records the key from an earlier GenerateSymmetricKey call).

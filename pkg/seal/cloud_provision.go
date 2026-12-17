@@ -123,6 +123,29 @@ func (e *ErrOperatorSealKeyNotFound) Unwrap() error {
 	return e.Err
 }
 
+// ErrSealKeyNotAdopted indicates the seal key exists on the cloud backend
+// but carries no go-xkms owner, as a seal key made before owner tags and
+// labels does. EnsureSealKey never replaces it and provisions nothing; a
+// system administrator adopts the existing key with AdoptKey, which keeps
+// its name and material, so data sealed under it opens again.
+type ErrSealKeyNotAdopted struct {
+	Strategy string
+	CN       string
+	Err      error
+}
+
+// Error returns the error message.
+func (e *ErrSealKeyNotAdopted) Error() string {
+	return fmt.Sprintf("seal: %s seal key %q exists but is not adopted; a system administrator must adopt it with AdoptKey before the seal opens: %v",
+		e.Strategy, e.CN, e.Err)
+}
+
+// Unwrap returns the backend error, so errors.Is(err,
+// backend.ErrKeyNotAdopted) matches through this type.
+func (e *ErrSealKeyNotAdopted) Unwrap() error {
+	return e.Err
+}
+
 // IsCloudSealStrategy reports whether id is one of the cloud KMS strategies
 // BuildCloudKMSStrategy composes (StrategyAWSKMS, StrategyGCPKMS,
 // StrategyAzureKV, StrategyVault).
@@ -202,6 +225,11 @@ func EnsureSealKey(
 
 	if _, err := symProvider.GetSymmetricKey(ctx, keyAttrs); err == nil {
 		return nil
+	} else if errors.Is(err, backend.ErrKeyNotAdopted) {
+		// A seal key made before owner tags and labels exists without our
+		// owner. It is never replaced: data sealed under it must stay
+		// readable, so nothing is provisioned until it is adopted.
+		return &ErrSealKeyNotAdopted{Strategy: string(id), CN: keyAttrs.CN, Err: err}
 	} else if !errors.Is(err, backend.ErrKeyNotFound) &&
 		!errors.Is(err, backend.ErrKeyAlreadyExists) {
 		return err
@@ -213,8 +241,9 @@ func EnsureSealKey(
 		return &ErrOperatorSealKeyNotFound{Strategy: string(id), KeyID: operatorKeyID, Err: err}
 	}
 
-	if _, err := symProvider.GenerateSymmetricKey(ctx, keyAttrs); err != nil &&
-		!errors.Is(err, backend.ErrKeyAlreadyExists) {
+	if _, err := symProvider.GenerateSymmetricKey(ctx, keyAttrs); errors.Is(err, backend.ErrKeyNotAdopted) {
+		return &ErrSealKeyNotAdopted{Strategy: string(id), CN: keyAttrs.CN, Err: err}
+	} else if err != nil && !errors.Is(err, backend.ErrKeyAlreadyExists) {
 		return err
 	}
 	return nil
