@@ -175,7 +175,7 @@
 # seconds (default 300) have passed. A container it cannot inspect in time
 # is kept; it always exits 0. No workflow change: copy the reaper.
 # go-xkms (v1.84.0 port): CODE_PATTERN is narrowed (see its CUSTOMIZE
-# note); INTEGRATION_PATTERN stays `.` (internal/buildgates pins it); the
+# note); INTEGRATION_PATTERN is narrowed (#2700; internal/buildgates pins it); the
 # integration job reads the code scope through integration_paths, which the
 # diff step sets false on a PR that misses CODE_PATTERN, so its pinned `if:`
 # is unchanged, and CI Gate's INTEGRATION_PATTERN skip line keeps its
@@ -1303,11 +1303,15 @@ env:
   LINT_GATES_PATTERN: '.'
   # v1.76 (Tenant Agent order 17:34Z, item 412): a ci:full pull request runs
   # the Integration job only when a changed file matches this extended
-  # regex. CUSTOMIZE: narrow it to the paths the integration tests exercise
-  # (the packages they import, their compose files, the image inputs). The
-  # default matches every file, so every ci:full PR runs Integration. The
-  # merge_group run and main never read it: they are always the full tier.
-  INTEGRATION_PATTERN: '.'
+  # regex. The merge_group run and main never read it: they are always the
+  # full tier. go-xkms (issue #2700, hosted CI cut 2): narrowed to what the
+  # integration tests exercise: the suites and their fixtures
+  # (test/integration, test/docker, test/mocks), the packages and commands
+  # they build (api, cmd, internal, pkg, sdk/go, web), their configs, the
+  # image and compose inputs (build, Dockerfile*, docker-compose*,
+  # .dockerignore, scripts, Makefile, go.mod, go.sum) and this workflow.
+  # internal/buildgates pins the cases.
+  INTEGRATION_PATTERN: '^(\.dockerignore$|\.github/workflows/ci\.yml$|Dockerfile[^/]*$|docker-compose[^/]*$|Makefile$|go\.(mod|sum)$|api/|build/|cmd/|configs/|internal/|pkg/|scripts/|sdk/go/|test/(docker|integration|mocks)/|web/)'
   # v1.84.0 (Tenant Agent order, ruling 1894: pull requests held hosted slots
   # for diffs no code job reads): under the merge queue (CI_MERGE_QUEUE
   # `true`) a pull request runs the `code` jobs (image, coverage,
@@ -4505,19 +4509,25 @@ jobs:
 
       # >>> CUSTOMIZE (go-xkms)
       # DS-11365 / DS-11374: the run's one integration-images build (#2525)
-      # runs on a per-job docker-container builder on a self-hosted runner,
-      # as the Integration shards' fallback build does (see the integration
-      # job for the driver-opts). default-load=true loads the images into the
-      # daemon, so integration-images-list and the handoff find them.
-      - name: Set up the image builder (self-hosted)
+      # runs on a per-job docker-container builder, as the Integration
+      # shards' fallback build does (see the integration job for the
+      # driver-opts). default-load=true loads the images into the daemon, so
+      # integration-images-list and the handoff find them. #3011: the builder
+      # is set up on a GitHub-hosted runner too, so the registry layer cache
+      # (Makefile it-cache) and the Go build cache (scripts/ci-registry.sh
+      # buildcache) are read on every run and written on a push to main;
+      # without it a hosted run built every layer cold and wrote no cache.
+      # cgroup-parent=ci.slice exists only on the self-hosted hosts; on a
+      # hosted runner the expression gives an empty line, which the action
+      # drops.
+      - name: Set up the image builder
         id: buildx
-        if: ${{ runner.environment == 'self-hosted' }}
         timeout-minutes: 10
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           driver: docker-container
           driver-opts: |
-            cgroup-parent=ci.slice
+            ${{ runner.environment == 'self-hosted' && 'cgroup-parent=ci.slice' || '' }}
             default-load=true
             network=host
             image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
@@ -4547,8 +4557,11 @@ jobs:
       # below, which pushes them from the builder straight to the run's
       # handoff repository (no image export into the daemon); the step after
       # it pulls exactly those digests, as a shard does, and runs the Ruling
-      # 888 check on them. Any other run (a hosted runner, a fork's pull
-      # request, off github.com) builds and checks here, as before.
+      # 888 check on them. Any other run (a fork's pull request, off
+      # github.com) builds and checks here, as before. #3011: a GitHub-hosted
+      # runner has the builder too, so it hands over from it, and
+      # integration-images-push checks its images before the publish on
+      # every runner, with or without a cache write.
       - name: make integration-images
         if: ${{ steps.buildx.outputs.name == '' || env.IT_HANDOFF != '1' }}
         timeout-minutes: 90
@@ -4668,7 +4681,32 @@ jobs:
         env:
           IT_BUILDER: ${{ steps.buildx.outputs.name || format('xkms-img-{0}-{1}-{2}', github.run_id, github.run_attempt, strategy.job-index) }}
         run: |
-          [ -z "${IT_BUILDER:-}" ] || docker buildx rm --force "$IT_BUILDER" || true
+          # #2772: buildx finds the builder through its record under the Docker
+          # config and removes the state volume only through a live container, so
+          # the container and volume go by name too. "Not found" is the one error
+          # this ignores; every other failure fails the step.
+          [ -n "${IT_BUILDER:-}" ] || exit 0
+          node="buildx_buildkit_${IT_BUILDER}0"
+          rc=0
+          if ! out=$(docker buildx rm --force "$IT_BUILDER" 2>&1); then
+            case $out in
+              *"no builder"*"found"*) echo "no buildx record of $IT_BUILDER; removing $node by name" ;;
+              *) echo "::error::docker buildx rm --force $IT_BUILDER failed: $out"; rc=1 ;;
+            esac
+          fi
+          if ! out=$(docker rm --force --volumes "$node" 2>&1); then
+            case $out in
+              *[Nn]"o such container"*) ;;
+              *) echo "::error::docker rm --force --volumes $node failed: $out"; rc=1 ;;
+            esac
+          fi
+          if ! out=$(docker volume rm "${node}_state" 2>&1); then
+            case $out in
+              *[Nn]"o such volume"*) ;;
+              *) echo "::error::docker volume rm ${node}_state failed: $out"; rc=1 ;;
+            esac
+          fi
+          exit "$rc"
       # <<< CUSTOMIZE
   # <<< CUSTOMIZE
 
@@ -4942,17 +4980,10 @@ jobs:
       - name: Tear down
         timeout-minutes: 10
         if: always()
-        # >>> CUSTOMIZE (go-xkms): DS-11365, the job's image builder. DS-11378:
-        # fall back to the builder's fixed name when the setup step failed
-        # before it set its output (rm of a missing builder is harmless).
-        env:
-          IT_BUILDER: ${{ steps.buildx.outputs.name || format('xkms-it-{0}-{1}-{2}', github.run_id, github.run_attempt, strategy.job-index) }}
-        # <<< CUSTOMIZE
         run: |
           rm -f "$RUNNER_TEMP/gomodauth.env"
           GO_QUICRAFT_IT_IMAGE="$IT_IMAGE" docker compose -f build/docker/devcontainer/compose.yaml -p "$IT_PROJECT" down --volumes || true
           [ -z "${IT_LEASE:-}" ] || docker rm "$IT_LEASE" >/dev/null || true
-          [ -z "${IT_BUILDER:-}" ] || docker buildx rm --force "$IT_BUILDER" || true
       # >>> CUSTOMIZE (go-xkms)
       # The suite's stacks are <IT_PROJECT>-<suite> projects, so the
       # template's `down -p "$IT_PROJECT"` matches none of them.
@@ -4967,6 +4998,43 @@ jobs:
         timeout-minutes: 10
         if: always()
         run: make devcontainer-clean IT_PROJECT="$IT_PROJECT"
+
+      # DS-11365, the job's image builder. DS-11378: fall back to the
+      # builder's fixed name when the setup step failed before it set its
+      # output. #2772: its own always() step, so neither a failed stack
+      # tear-down skips it nor its own failure hides behind `|| true`.
+      - name: Remove the image builder
+        timeout-minutes: 5
+        if: always()
+        env:
+          IT_BUILDER: ${{ steps.buildx.outputs.name || format('xkms-it-{0}-{1}-{2}', github.run_id, github.run_attempt, strategy.job-index) }}
+        run: |
+          # #2772: buildx finds the builder through its record under the Docker
+          # config and removes the state volume only through a live container, so
+          # the container and volume go by name too. "Not found" is the one error
+          # this ignores; every other failure fails the step.
+          [ -n "${IT_BUILDER:-}" ] || exit 0
+          node="buildx_buildkit_${IT_BUILDER}0"
+          rc=0
+          if ! out=$(docker buildx rm --force "$IT_BUILDER" 2>&1); then
+            case $out in
+              *"no builder"*"found"*) echo "no buildx record of $IT_BUILDER; removing $node by name" ;;
+              *) echo "::error::docker buildx rm --force $IT_BUILDER failed: $out"; rc=1 ;;
+            esac
+          fi
+          if ! out=$(docker rm --force --volumes "$node" 2>&1); then
+            case $out in
+              *[Nn]"o such container"*) ;;
+              *) echo "::error::docker rm --force --volumes $node failed: $out"; rc=1 ;;
+            esac
+          fi
+          if ! out=$(docker volume rm "${node}_state" 2>&1); then
+            case $out in
+              *[Nn]"o such volume"*) ;;
+              *) echo "::error::docker volume rm ${node}_state failed: $out"; rc=1 ;;
+            esac
+          fi
+          exit "$rc"
       # <<< CUSTOMIZE
 
   # Soak (v1.23, owner item 101): the integration suite looped in the
@@ -6439,12 +6507,17 @@ jobs:
   # and tests every second one, part 1 the odd lines and part 2 the even, so
   # together they test exactly the packages one job did, each once, with the
   # same flags. CI Gate reads the matrix's one result, unchanged.
+  # Four parts (owner order 2026-12-15: every job under 30 minutes): part 2
+  # of 2 ran 28 minutes and set the queue run's wall time. #2837: the four
+  # parts split the listed packages by measured race seconds
+  # (scripts/ci/race-shard.sh), not by line number, so the four together
+  # test exactly the packages two did, each once, with the same flags.
   race:
-    name: Race Detector (${{ matrix.part }} of 2)
+    name: Race Detector (${{ matrix.part }} of 4)
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2]
+        part: [1, 2, 3, 4]
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'bigdisk' }}   # v1.48
     # v1.26: never on a draft PR, ci:full or not.
     # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
@@ -6598,6 +6671,11 @@ jobs:
       # headroom over the healthy cost.
       #
       # bridge network, as make coverage has.
+      #
+      # #2837: four parts, packages assigned by measured race seconds
+      # (scripts/ci/race-weights.txt, greedy longest-processing-time in
+      # scripts/ci/race-shard.sh), not by list position: every package runs
+      # in exactly one part. The shard script's own test runs first.
       - name: Race detector, all backends including FROST (toolchain image)
         if: runner.environment == 'github-hosted'
         env:
@@ -6614,7 +6692,8 @@ jobs:
             export SOFTHSM2_CONF=/tmp/softhsm2.conf
             softhsm2-util --init-token --slot 0 --label test-token --so-pin 1234 --pin 1234
             tags=pkcs8,awskms,gcpkms,azurekv,pkcs11,vault,codec_cbor,codec_json,codec_msgpack,frost
-            pkgs=$(go list -tags="$tags" ./... | awk -v p="$RACE_PART" "NR % 2 == p % 2")
+            bash scripts/ci/race-shard.test.sh
+            pkgs=$(go list -tags="$tags" ./... | scripts/ci/race-shard.sh "$RACE_PART" 4)
             [ -n "$pkgs" ] || { echo "race part $RACE_PART: no packages listed"; exit 1; }
             GOMEMLIMIT=10GiB GOMAXPROCS=8 go test -race -p 2 -timeout 75m -tags="$tags" $pkgs
           '
@@ -6631,7 +6710,7 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
 
       # v1.80: the SoftHSM token store is under RUNNER_TEMP, not /tmp, so
-      # the two parts never share one token when a host runs both.
+      # the parts never share one token when a host runs several.
       - name: Race detector, all backends including FROST (native)
         if: ${{ runner.environment == 'self-hosted' }}
         env:
@@ -6648,7 +6727,8 @@ jobs:
           export SOFTHSM2_CONF="$hsm/softhsm2.conf"
           softhsm2-util --init-token --slot 0 --label test-token --so-pin 1234 --pin 1234
           tags=pkcs8,awskms,gcpkms,azurekv,pkcs11,vault,codec_cbor,codec_json,codec_msgpack,frost
-          pkgs=$(go list -tags="$tags" ./... | awk -v p="$RACE_PART" 'NR % 2 == p % 2')
+          bash scripts/ci/race-shard.test.sh
+          pkgs=$(go list -tags="$tags" ./... | scripts/ci/race-shard.sh "$RACE_PART" 4)
           [ -n "$pkgs" ] || { echo "race part $RACE_PART: no packages listed"; exit 1; }
           # shellcheck disable=SC2086
           GOMEMLIMIT=10GiB GOMAXPROCS=8 go test -race -p 2 -timeout 75m -tags="$tags" $pkgs

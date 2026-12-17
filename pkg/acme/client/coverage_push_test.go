@@ -79,6 +79,9 @@ func (m *coveragePushTPMModule) EKAttributes() (*KeyAttributes, error) {
 }
 
 func (m *coveragePushTPMModule) TPMManufacturer() (string, error) { return testTPMManufacturer, nil }
+func (m *coveragePushTPMModule) TPMDescription() (*TPMDescription, error) {
+	return testTPMDescription(), nil
+}
 
 func (m *coveragePushTPMModule) IAKAttributes() (*KeyAttributes, error) {
 	if m.iakAttrsError != nil {

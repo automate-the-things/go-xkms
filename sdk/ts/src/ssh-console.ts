@@ -11,9 +11,34 @@
 //  2. Commercial License
 //     Contact licensing@automatethethings.com for commercial licensing options.
 
-import { Terminal, type ITheme } from '@xterm/xterm';
-import { FitAddon } from '@xterm/addon-fit';
+import * as xtermModule from '@xterm/xterm';
+import type { ITheme } from '@xterm/xterm';
+import * as fitModule from '@xterm/addon-fit';
 import { parseControl, encodeResize, encodeHostKeyResponse } from './protocol.js';
+
+/**
+ * named returns a module's named export whether the module loaded as an ES
+ * module or as CommonJS. A bundler reads xterm's "module" field, an ES
+ * module with named exports; Node reads its "main", a CommonJS bundle whose
+ * exports Node cannot detect, so an ES import of it in Node (a server-side
+ * render, a test runner) sees module.exports only as the default export.
+ * A module with the export in neither place throws here, when this module
+ * loads, rather than as "not a constructor" at the first open().
+ */
+function named<M extends object, K extends keyof M>(mod: M, name: K, from: string): M[K] {
+  const direct = mod[name];
+  if (direct !== undefined) return direct;
+  const viaDefault = (mod as { default?: M }).default?.[name];
+  if (viaDefault === undefined) {
+    throw new Error(`ssh-console: ${from} exports no ${String(name)}, as a named export or on its default export`);
+  }
+  return viaDefault;
+}
+
+const Terminal = named(xtermModule, 'Terminal', '@xterm/xterm');
+type Terminal = xtermModule.Terminal;
+const FitAddon = named(fitModule, 'FitAddon', '@xterm/addon-fit');
+type FitAddon = fitModule.FitAddon;
 
 /** Connection details for SSHConsoleClient.open. */
 export interface ConsoleConnection {

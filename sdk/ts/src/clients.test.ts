@@ -350,4 +350,44 @@ describe('SshClient', () => {
     expect(sig.format).toBe('ssh-ed25519');
   });
 
+  it('judges the response against the algorithm sent, not the reused request', async () => {
+    const fake = newFakeFetch({ body: { format: 'rsa-sha2-512', blob: 'AQ==' } });
+    const c = make(fake);
+    const req: { digest: string; algorithm?: string } = { digest: 'ZGln', algorithm: 'rsa-sha2-512' };
+    const pending = c.ssh.sign('user', 'alice', 'id1', req);
+    // The caller reuses its request object for the next signature while the
+    // first is still in flight.
+    req.algorithm = 'rsa-sha2-256';
+    const sig = await pending;
+    expect(sig.format).toBe('rsa-sha2-512');
+    expect(fake.calls[0]?.body).toEqual({ digest: 'ZGln', algorithm: 'rsa-sha2-512' });
+
+    // Clearing the field in flight still validates the algorithm that was sent.
+    fake.respond({ body: { format: 'ssh-rsa', blob: 'AQ==' } });
+    const cleared: { digest: string; algorithm?: string } = { digest: 'ZGln', algorithm: 'rsa-sha2-512' };
+    const refused = c.ssh.sign('user', 'alice', 'id1', cleared).catch((e: unknown) => e);
+    delete cleared.algorithm;
+    const err = await refused;
+    expect(err).toBeInstanceOf(UnsupportedSignatureAlgorithmError);
+    expect((err as UnsupportedSignatureAlgorithmError).algorithm).toBe('rsa-sha2-512');
+    expect(fake.calls[1]?.body).toEqual({ digest: 'ZGln', algorithm: 'rsa-sha2-512' });
+  });
+
+  it('sends an algorithm the request carries as a prototype getter', async () => {
+    // A class instance satisfies SSHSignRequest with an own digest field and
+    // an accessor for algorithm; object spread copies own fields only.
+    class SignRequest {
+      constructor(readonly digest: string) {}
+      get algorithm(): string {
+        return 'rsa-sha2-512';
+      }
+    }
+    const fake = newFakeFetch({ body: { format: 'ssh-rsa', blob: 'AQ==' } });
+    const c = make(fake);
+    const err = await c.ssh.sign('user', 'alice', 'id1', new SignRequest('ZGln')).catch((e: unknown) => e);
+    expect(fake.calls[0]?.body).toEqual({ digest: 'ZGln', algorithm: 'rsa-sha2-512' });
+    expect(err).toBeInstanceOf(UnsupportedSignatureAlgorithmError);
+    expect((err as UnsupportedSignatureAlgorithmError).algorithm).toBe('rsa-sha2-512');
+  });
+
 });

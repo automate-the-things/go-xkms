@@ -192,6 +192,12 @@ type RestServicer interface {
 	// OrderFinalizeHandler finalizes an order with a CSR
 	OrderFinalizeHandler(w http.ResponseWriter, r *http.Request)
 
+	// OrderDeviceConfigurationHandler answers an enroll-01 device's request
+	// for the configuration its tenant defined for it (non-RFC 8555): 204 to
+	// a ready order when one exists, the template to a finalized one, the
+	// noDeviceConfiguration problem (endorse-01) when there is none.
+	OrderDeviceConfigurationHandler(w http.ResponseWriter, r *http.Request)
+
 	// RevokeCertHandler revokes a certificate
 	RevokeCertHandler(w http.ResponseWriter, r *http.Request)
 
@@ -554,6 +560,10 @@ type RestService struct {
 	// all observe an expired epoch do not each construct and register a
 	// separate replacement.
 	nonceRotateMu sync.Mutex
+	// replacesMu serializes, within this node, the check that no other
+	// order already replaces an order's predecessor with the save that
+	// moves the order to "processing" (moveToProcessing).
+	replacesMu    sync.Mutex
 	nonceKey      []byte
 	noncePrefix   string
 	nonceLifetime time.Duration
@@ -1213,6 +1223,7 @@ func (s *RestService) orderResponse(w http.ResponseWriter, order *entities.ACMEO
 		Finalize       string                    `json:"finalize"`
 		Certificate    string                    `json:"certificate,omitempty"`
 		Profile        string                    `json:"profile,omitempty"`
+		Replaces       string                    `json:"replaces,omitempty"`
 	}{
 		Status:         order.Status,
 		Expires:        order.Expires,
@@ -1224,6 +1235,7 @@ func (s *RestService) orderResponse(w http.ResponseWriter, order *entities.ACMEO
 		Finalize:       order.Finalize,
 		Certificate:    order.Certificate,
 		Profile:        order.Profile,
+		Replaces:       order.Replaces,
 	}
 
 	w.Header().Set("Content-Type", "application/json")
