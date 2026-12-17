@@ -129,12 +129,21 @@ func NewResults(store ResultStore) (*Results, error) {
 }
 
 // AttestationSubject returns the subject an attestation key's results are
-// recorded under: the hex SHA-256 of its leaf certificate, given as PEM or
-// DER.
+// recorded under: the hex SHA-256 of its leaf certificate's DER. Given PEM,
+// the leaf is the first CERTIFICATE block, the one the appraisal verifies;
+// blocks of any other type before it are passed over.
 func AttestationSubject(akCertificate []byte) string {
 	der := akCertificate
-	if block, _ := pem.Decode(akCertificate); block != nil {
-		der = block.Bytes
+	for rest := akCertificate; ; {
+		block, next := pem.Decode(rest)
+		if block == nil {
+			break
+		}
+		if block.Type == "CERTIFICATE" {
+			der = block.Bytes
+			break
+		}
+		rest = next
 	}
 	sum := sha256.Sum256(der)
 	return hex.EncodeToString(sum[:])
