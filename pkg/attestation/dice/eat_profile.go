@@ -600,9 +600,9 @@ func (o OEMID) equal(other OEMID) bool {
 // reference values (§7 steps 2 to 4). The references must already be the
 // ones authorized for the authenticated model: AppraiseModelLayers scopes
 // them, and Verify calls it. Among them it takes the one reference CoSWID
-// whose tag-id equals the
-// evidence's, whose fs-names must be exactly the evidence's, each layer
-// matching its reference's algorithm and digest. An all-zero digest never
+// whose tag-id equals the evidence's; its tag-version must be the
+// evidence's, its fs-names exactly the evidence's, and each layer must match
+// its reference's algorithm and digest. An all-zero digest never
 // matches: in the evidence it fails its layer (ErrLayerMismatch), and in a
 // reference it makes the reference malformed (ErrMalformedLayerReference).
 func AppraiseLayers(evidence *LayerEvidence, references []refvalue.SoftwareTag) error {
@@ -621,6 +621,14 @@ func AppraiseLayers(evidence *LayerEvidence, references []refvalue.SoftwareTag) 
 	}
 	if reference == nil {
 		return &errs.Detail{Err: ErrLayerReferenceNotFound, Detail: "tag-id " + hex.EncodeToString(evidence.TagID)}
+	}
+	// The evidence carries the reference's tag-version (§6): the same tag-id
+	// at another version is another release of the image.
+	if int64(reference.TagVersion) != evidence.TagVersion {
+		return &errs.Detail{
+			Err:    ErrLayerMismatch,
+			Detail: "the evidence's tag-version is " + strconv.FormatInt(evidence.TagVersion, 10) + ", and the reference's " + strconv.Itoa(reference.TagVersion),
+		}
 	}
 
 	want := make(map[string]refvalue.Digest, len(reference.Files))
