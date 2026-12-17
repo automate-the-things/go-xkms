@@ -348,6 +348,9 @@ func (b *Backend) importDuplicate(encoded []byte) (*tpm2.TPMTPublic, tpm2.TPM2BP
 	if err != nil {
 		return nil, tpm2.TPM2BPrivate{}, &errs.Detail{Err: ErrInvalidKeyAttributes, Detail: fmt.Sprintf("failed to parse duplicated public: %v", err)}
 	}
+	if err := checkDuplicateRSAKeySize(public); err != nil {
+		return nil, tpm2.TPM2BPrivate{}, err
+	}
 
 	srkName, _, err := b.srkPublicContents()
 	if err != nil {
@@ -386,6 +389,23 @@ func (b *Backend) importDuplicate(encoded []byte) (*tpm2.TPMTPublic, tpm2.TPM2BP
 	}
 
 	return public, imp.OutPrivate, nil
+}
+
+// checkDuplicateRSAKeySize refuses a duplicated RSA object whose modulus is
+// outside the project's RSA bounds, with types.ValidateRSAKeySize's own
+// error, before TPM2_Import ever runs (go-xkms#2498). WrapKey only produces
+// sealed keyedhash objects, but a duplication blob is caller input: an RSA
+// object below the floor must not enter the TPM's key hierarchy through it.
+// Non-RSA objects are left to TPM2_Import.
+func checkDuplicateRSAKeySize(public *tpm2.TPMTPublic) error {
+	if public.Type != tpm2.TPMAlgRSA {
+		return nil
+	}
+	detail, err := public.Parameters.RSADetail()
+	if err != nil {
+		return &errs.Detail{Err: ErrInvalidKeyAttributes, Detail: fmt.Sprintf("failed to read duplicated RSA parameters: %v", err)}
+	}
+	return types.ValidateRSAKeySize(int(detail.KeyBits))
 }
 
 // loadAndUnseal loads an imported keyedhash object under the SRK and unseals it,
