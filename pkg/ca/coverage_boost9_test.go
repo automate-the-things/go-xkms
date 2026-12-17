@@ -205,27 +205,29 @@ func TestLoad_WithIntermediate_B9(t *testing.T) {
 
 	// Init: persists root + intermediate certs to cs.
 	initCA := &CA{
-		config:          config,
-		keyStore:        backend,
-		keystoreMap:     map[types.StoreType]xkms.Backend{types.StoreSoftware: backend},
-		certStore:       cs,
-		revocationStore: storage.NewMemory(),
-		revocations:     make(map[string]*RevocationInfo),
-		serialGen:       NewSerialGenerator(NewMemoryStorage()),
-		profiles:        NewDefaultProfileRegistry(),
+		config:           config,
+		keyStore:         backend,
+		keystoreMap:      map[types.StoreType]xkms.Backend{types.StoreSoftware: backend},
+		certStore:        cs,
+		revocationStore:  storage.NewMemory(),
+		unloggedIssuance: true,
+		revocations:      make(map[string]*RevocationInfo),
+		serialGen:        NewSerialGenerator(NewMemoryStorage()),
+		profiles:         NewDefaultProfileRegistry(),
 	}
 	require.NoError(t, initCA.Init(context.Background()))
 
 	// Load: re-open using same backend/certstore (keys already exist).
 	loadCA := &CA{
-		config:          config,
-		keyStore:        backend,
-		keystoreMap:     map[types.StoreType]xkms.Backend{types.StoreSoftware: backend},
-		certStore:       cs,
-		revocationStore: storage.NewMemory(),
-		revocations:     make(map[string]*RevocationInfo),
-		serialGen:       NewSerialGenerator(NewMemoryStorage()),
-		profiles:        NewDefaultProfileRegistry(),
+		config:           config,
+		keyStore:         backend,
+		keystoreMap:      map[types.StoreType]xkms.Backend{types.StoreSoftware: backend},
+		certStore:        cs,
+		revocationStore:  storage.NewMemory(),
+		unloggedIssuance: true,
+		revocations:      make(map[string]*RevocationInfo),
+		serialGen:        NewSerialGenerator(NewMemoryStorage()),
+		profiles:         NewDefaultProfileRegistry(),
 	}
 	err := loadCA.Load(context.Background())
 	require.NoError(t, err)
@@ -1019,8 +1021,9 @@ func TestLoadPersistedRevocations_InvalidSerial_B9(t *testing.T) {
 	t.Parallel()
 	backend := storage.NewMemory()
 	ca := &CA{
-		revocationStore: backend,
-		revocations:     make(map[string]*RevocationInfo),
+		revocationStore:  backend,
+		unloggedIssuance: true,
+		revocations:      make(map[string]*RevocationInfo),
 	}
 	// Store a record with a non-numeric serial that SetString will reject.
 	badJSON := []byte(`{"serial":"not-a-number","reason":0,"revoked_at":"2024-01-01T00:00:00Z"}`)

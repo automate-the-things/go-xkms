@@ -451,8 +451,9 @@ func TestListRevocationBlobs_RevocationStorePath_B10(t *testing.T) {
 	t.Parallel()
 	backend := storage.NewMemory()
 	ca := &CA{
-		revocationStore: backend,
-		revocations:     make(map[string]*RevocationInfo),
+		revocationStore:  backend,
+		unloggedIssuance: true,
+		revocations:      make(map[string]*RevocationInfo),
 	}
 	// Store a valid revocation record.
 	validJSON := []byte(`{"serial":"99001","reason":1,"revoked_at":"2024-01-01T00:00:00Z"}`)

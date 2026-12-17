@@ -90,12 +90,13 @@ func newClusterPeer(t *testing.T, node *CA) *CA {
 // over the given revocation store, without calling Load.
 func newUnloadedPeer(node *CA, revocationStore storage.Backend) *CA {
 	return &CA{
-		keyStore:        node.keyStore,
-		keystoreMap:     node.keystoreMap,
-		certStore:       node.certStore,
-		config:          node.config,
-		revocationStore: revocationStore,
-		revocations:     make(map[string]*RevocationInfo),
+		keyStore:         node.keyStore,
+		keystoreMap:      node.keystoreMap,
+		certStore:        node.certStore,
+		config:           node.config,
+		revocationStore:  revocationStore,
+		unloggedIssuance: true,
+		revocations:      make(map[string]*RevocationInfo),
 	}
 }
 

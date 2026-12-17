@@ -77,14 +77,15 @@ func setupTestCAWithRealIntermediate(t *testing.T) *CA {
 	// Directly construct CA with the full multi-identity config
 	// so that createIntermediateCertificates is exercised during Init.
 	ca := &CA{
-		config:          config,
-		keyStore:        backend,
-		keystoreMap:     map[types.StoreType]xkms.Backend{types.StoreSoftware: backend},
-		certStore:       cs,
-		revocationStore: storage.NewMemory(),
-		revocations:     make(map[string]*RevocationInfo),
-		serialGen:       NewSerialGenerator(NewMemoryStorage()),
-		profiles:        NewDefaultProfileRegistry(),
+		config:           config,
+		keyStore:         backend,
+		keystoreMap:      map[types.StoreType]xkms.Backend{types.StoreSoftware: backend},
+		certStore:        cs,
+		revocationStore:  storage.NewMemory(),
+		unloggedIssuance: true,
+		revocations:      make(map[string]*RevocationInfo),
+		serialGen:        NewSerialGenerator(NewMemoryStorage()),
+		profiles:         NewDefaultProfileRegistry(),
 	}
 
 	err = ca.Init(context.Background())
@@ -229,14 +230,15 @@ func TestCA_Load_WithIntermediate(t *testing.T) {
 	ca1 := setupTestCAWithRealIntermediate(t)
 
 	ca2 := &CA{
-		keyStore:        ca1.keyStore,
-		keystoreMap:     ca1.keystoreMap,
-		certStore:       ca1.certStore,
-		config:          ca1.config,
-		revocationStore: ca1.revocationStore,
-		revocations:     make(map[string]*RevocationInfo),
-		serialGen:       NewSerialGenerator(NewMemoryStorage()),
-		profiles:        NewDefaultProfileRegistry(),
+		keyStore:         ca1.keyStore,
+		keystoreMap:      ca1.keystoreMap,
+		certStore:        ca1.certStore,
+		config:           ca1.config,
+		revocationStore:  ca1.revocationStore,
+		unloggedIssuance: true,
+		revocations:      make(map[string]*RevocationInfo),
+		serialGen:        NewSerialGenerator(NewMemoryStorage()),
+		profiles:         NewDefaultProfileRegistry(),
 	}
 
 	err := ca2.Load(context.Background())
