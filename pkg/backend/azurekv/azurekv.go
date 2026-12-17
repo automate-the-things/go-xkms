@@ -28,6 +28,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"crypto/sha256"
+	"encoding/hex"
 	"maps"
 	"math/big"
 	"net/http"
@@ -1301,6 +1303,49 @@ func vaultKeyFound(name string, resp azkeys.GetKeyResponse, err error) (bool, er
 		return false, &errs.Joined{Lead: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("failed to look up key %q", name), Cause: err}
 	}
 	return resp.Key != nil && resp.Key.KID != nil, nil
+}
+
+
+// The tags every Key Vault key and secret this backend creates carries, set
+// in the call that creates it (go-xkms#3292): ownerTag names the owning
+// tenant by ownerHash, and managedTag says the object is go-xkms's. Every
+// use reads them from the object it is about to use; an object without them
+// is refused for every caller.
+const (
+	ownerTag        = "xkms-owner"
+	managedTag      = "xkms-managed"
+	managedTagValue = "go-xkms"
+)
+
+// ownerHash returns the fixed-length lower-case owner value of tenant ("" is
+// the system tenant): 32 hex digits of a SHA-256 of the tenant ID.
+func ownerHash(tenant string) string {
+	sum := sha256.Sum256([]byte("go-xkms-tenant\x00" + tenant))
+	return hex.EncodeToString(sum[:16])
+}
+
+// withOwnerTags returns tags with the owner and managed tags of tenant added.
+func withOwnerTags(tags map[string]*string, tenant string) map[string]*string {
+	out := make(map[string]*string, len(tags)+2)
+	maps.Copy(out, tags)
+	owner, managed := ownerHash(tenant), managedTagValue
+	out[ownerTag] = &owner
+	out[managedTag] = &managed
+	return out
+}
+
+// checkOwnerTags refuses with ErrKeyTenantMismatch a caller whose tenant
+// the tags of the named object do not name as owner, and every caller when
+// the object carries no go-xkms tags.
+func checkOwnerTags(kind, name string, tags map[string]*string, attrs *types.KeyAttributes) error {
+	managed, owner := tags[managedTag], tags[ownerTag]
+	if managed == nil || *managed != managedTagValue || owner == nil {
+		return &errs.Detail{Err: ErrKeyTenantMismatch, Detail: fmt.Sprintf("%s %q carries no go-xkms owner tag", kind, name)}
+	}
+	if *owner != ownerHash(attrs.TenantID) {
+		return &errs.Detail{Err: ErrKeyTenantMismatch, Detail: fmt.Sprintf("%s %q", kind, name)}
+	}
+	return nil
 }
 
 // azurekvSigner implements crypto.Signer using Azure Key Vault. It pins the
