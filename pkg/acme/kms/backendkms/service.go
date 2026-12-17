@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/jeremyhahn/go-xkms/internal/tenantca"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/kms"
 	"github.com/jeremyhahn/go-xkms/pkg/scope"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -34,7 +35,8 @@ import (
 
 // keyPrefix begins the name of every tenant CA key and certificate. Some
 // backends treat a key's CN as global, so the name carries the tenant too.
-const keyPrefix = "tenant-ca-"
+// XKMSService refuses user-addressable operations on names with this prefix.
+const keyPrefix = tenantca.KeyPrefix
 
 // ErrBackendUnavailable is returned when no key backend is bound yet.
 var ErrBackendUnavailable = errors.New("backendkms: no key backend is available for tenant CA keys")
