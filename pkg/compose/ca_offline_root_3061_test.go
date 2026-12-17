@@ -47,6 +47,7 @@ func TestBuildCA_OfflineRootWaitsIsNotAFailedStart(t *testing.T) {
 		NotAfter:              time.Now().AddDate(1, 0, 0),
 		IsCA:                  true,
 		BasicConstraintsValid: true,
+		MaxPathLen:            1,
 		KeyUsage:              x509.KeyUsageCertSign,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
