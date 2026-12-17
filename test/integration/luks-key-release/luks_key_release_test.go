@@ -37,6 +37,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyrelease"
 	"github.com/jeremyhahn/go-xkms/pkg/luks"
@@ -65,6 +66,9 @@ func (a appraisal) PolicyExceptions() []string        { return nil }
 func (a appraisal) EvidenceTime() time.Time           { return now.Add(-10 * time.Second) }
 func (a appraisal) BoundKey() []byte                  { return a.pub }
 func (a appraisal) KeyBinding() []byte                { s := sha512.Sum512(a.pub); return s[:] }
+func (a appraisal) RootClass() string                 { return string(claims.RootHardwareRooted) }
+func (a appraisal) VTPMBoundary() string              { return "" }
+func (a appraisal) HostResult() string                { return "" }
 
 type auditLog struct{ events []keyrelease.AuditEvent }
 
