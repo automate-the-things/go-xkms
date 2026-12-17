@@ -294,6 +294,46 @@ func TestVerifyRegisteredDeviceEndorsed(t *testing.T) {
 	})
 }
 
+// On the DeviceID certificate path the registered DeviceID certificate must
+// be the alias's issuer: an alias the configured root signed directly
+// anchors in the roots without it, so verifying the path alone does not show
+// that the registered DeviceID key signed the alias (eat-profile.md §6.3.9).
+func TestVerifyRegisteredDeviceEndorsedAliasIssuedByTheDeviceID(t *testing.T) {
+	ctx := context.Background()
+	fixture := newDICEFixture(t, DICENonce(diceKeyAuth), true, true, true)
+
+	ueidExtension, err := dice.CreateUeidExtension(diceUeid)
+	require.NoError(t, err)
+	uccsExtension, err := dice.CreateUccsEvidenceExtension(&dice.ClaimsSet{Nonce: DICENonce(diceKeyAuth)})
+	require.NoError(t, err)
+	template := &x509.Certificate{
+		SerialNumber:       big.NewInt(4),
+		Subject:            pkix.Name{CommonName: "Test DICE Alias"},
+		NotBefore:          time.Now().Add(-time.Hour),
+		NotAfter:           time.Now().Add(time.Hour),
+		SignatureAlgorithm: x509.ECDSAWithSHA256,
+		ExtraExtensions:    []pkix.Extension{ueidExtension, uccsExtension},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, fixture.root, fixture.key.Public(), fixture.rootKey)
+	require.NoError(t, err)
+	byRoot, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+
+	t.Run("an alias the root signed is refused", func(t *testing.T) {
+		attested, err := fixture.verifier(t, DICEPolicy{}).VerifyRegisteredDevice(ctx, byRoot, diceKeyAuth)
+		assert.ErrorIs(t, err, ErrDeviceNotAuthorized)
+		assert.ErrorIs(t, err, ErrDeviceEndorsementInvalid)
+		assert.Nil(t, attested)
+	})
+
+	t.Run("an alias the registered DeviceID signed is accepted", func(t *testing.T) {
+		leaf, err := x509.ParseCertificate(fixture.leafDER)
+		require.NoError(t, err)
+		_, err = fixture.verifier(t, DICEPolicy{}).VerifyRegisteredDevice(ctx, leaf, diceKeyAuth)
+		require.NoError(t, err)
+	})
+}
+
 func TestVerifyRegisteredDeviceRegistryFailures(t *testing.T) {
 	ctx := context.Background()
 	deviceKey := newP256Key(t)
