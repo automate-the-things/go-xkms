@@ -790,7 +790,6 @@ func TestTenantCAKeyFactory_FactoriesMakeOneKey(t *testing.T) {
 	}
 }
 
-
 // A key another pass is storing is listed before its metadata record is
 // written: the listing then parses the tenant as a partition, attributes that
 // name no key. The lookup resolves the stored key instead, so a losing
