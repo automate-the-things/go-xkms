@@ -47,6 +47,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/results"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/vtpmappraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
+	"github.com/jeremyhahn/go-xkms/pkg/keyrelease"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
@@ -58,11 +59,11 @@ var recordedClock = time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)
 
 // recorded is the recorded evidence. Certificates are DER.
 type recorded struct {
-	Tenant string    `json:"tenant"`
-	VMID   string    `json:"vm-id"`
-	Clock  time.Time `json:"clock"`
-	Nonce  []byte    `json:"nonce"`
-	Params []byte    `json:"params"`
+	Tenant string            `json:"tenant"`
+	VMID   string            `json:"vm-id"`
+	Clock  time.Time         `json:"clock"`
+	Nonce  []byte            `json:"nonce"`
+	Params keyrelease.Params `json:"params"`
 
 	// The tenant's anchors: the TPM manufacturer root (ek-root), the AK
 	// CA (ak-root), the reference value CA and the endorsement
@@ -362,10 +363,20 @@ func TestVirtualTPMAppraisal_Record(t *testing.T) {
 	if _, err := rand.Read(nonce); err != nil {
 		t.Fatalf("nonce: %v", err)
 	}
-	params := []byte("SHA-512|ML-KEM-768")
-	digest, err := vtpmappraisal.BindingDigest(0, params, nonce, &vtpmAKKey.PublicKey)
+	params := keyrelease.Params{BindingHash: "SHA-512", Suites: []keyrelease.Suite{keyrelease.SuiteDHKEMP256HKDFSHA256AES256GCM}}
+	spki, err := x509.MarshalPKIXPublicKey(&vtpmAKKey.PublicKey)
+	if err != nil {
+		t.Fatalf("encode vTPM attestation key: %v", err)
+	}
+	// The binding quote carries the hash of the 64-byte binding digest
+	// in the quoted bank (SHA-256, as appraisaltest.SignQuote selects).
+	digest, err := keyrelease.VTPMBindingDigest(params, nonce, spki)
 	if err != nil {
 		t.Fatalf("binding digest: %v", err)
+	}
+	qualifying, err := keyrelease.VTPMQuoteQualifyingData(digest, crypto.SHA256)
+	if err != nil {
+		t.Fatalf("binding qualifying data: %v", err)
 	}
 	rec := recorded{
 		Tenant: "acme", VMID: vmID, Clock: recordedClock, Nonce: nonce, Params: params,
@@ -392,8 +403,8 @@ func TestVirtualTPMAppraisal_Record(t *testing.T) {
 		HostClock:  appraisal.QuoteClock{Clock: 1},
 		VTPMEK:     vtpmEK.Raw,
 		VTPMAK:     vtpmAK.Certificate.Raw,
-		Binding:    r.quote(hostAK, digest, appraisaltest.PCRValues(0, 7)),
-		Other:      r.quote(otherAK, digest, appraisaltest.PCRValues(0, 7)),
+		Binding:    r.quote(hostAK, qualifying, appraisaltest.PCRValues(0, 7)),
+		Other:      r.quote(otherAK, qualifying, appraisaltest.PCRValues(0, 7)),
 		Quote:      r.quote(vtpmAK, nonce, vmPCRs),
 		Generation: 1,
 	}
