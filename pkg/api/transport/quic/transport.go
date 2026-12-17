@@ -2118,12 +2118,16 @@ func (t *Transport) ResetLockout(ctx context.Context, req *transport.ResetLockou
 // Password Store Operations
 
 // PasswordAdd adds a new static password.
+//
+// The trailing slash matters: pkg/api/rest/routes.go registers the entries
+// collection root as "/passwords/" (POST add, GET list), the path the REST
+// transport sends. "/api/v1/passwords" matches no route.
 func (t *Transport) PasswordAdd(ctx context.Context, req *transport.PasswordAddRequest) (*transport.PasswordAddResponse, error) {
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
 
-	data, err := t.doRawRequest(ctx, http.MethodPost, "/api/v1/passwords", req)
+	data, err := t.doRawRequest(ctx, http.MethodPost, "/api/v1/passwords/", req)
 	if err != nil {
 		return nil, err
 	}
@@ -2170,7 +2174,7 @@ func (t *Transport) PasswordList(ctx context.Context, req *transport.PasswordLis
 		return nil, ErrNotConnected
 	}
 
-	path := "/api/v1/passwords"
+	path := "/api/v1/passwords/"
 	params := url.Values{}
 	if req != nil {
 		if req.FolderPath != "" {
