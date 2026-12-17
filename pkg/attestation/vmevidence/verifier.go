@@ -11,6 +11,7 @@ import (
 
 	"github.com/jeremyhahn/go-enclave"
 
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/collateral"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/enclaveprovider/confidentialvm"
 )
@@ -23,23 +24,41 @@ const reportDataSize = 64
 // vm-vendor roots. It keeps no roots between calls.
 type Verifier struct {
 	roots truststore.PurposeLister
+	coll  *collateral.View
 	now   func() time.Time
+}
+
+// Option configures a Verifier.
+type Option func(*Verifier)
+
+// WithCollateral makes the Verifier check evidence against a tenant's
+// collateral cache view: revocation lists for both vendors, and for a TDX
+// quote the TCB info and the TD QE identity. The view never fetches, so
+// verifying never uses the network. Without it, a Result says the
+// collateral was not checked, and no appraisal affirms it.
+func WithCollateral(view *collateral.View) Option {
+	return func(v *Verifier) { v.coll = view }
 }
 
 // NewVerifier returns a Verifier that reads its roots from roots, under
 // truststore.PurposeVMVendor, on every call.
-func NewVerifier(roots truststore.PurposeLister) (*Verifier, error) {
+func NewVerifier(roots truststore.PurposeLister, opts ...Option) (*Verifier, error) {
 	if roots == nil {
 		return nil, errors.New("vmevidence: nil trust-root lister")
 	}
-	return &Verifier{roots: roots, now: time.Now}, nil
+	v := &Verifier{roots: roots, now: time.Now}
+	for _, opt := range opts {
+		opt(v)
+	}
+	return v, nil
 }
 
 // Result holds the fields of evidence that Verify verified. It is not an
-// appraisal: see the package documentation. No AMD or Intel revocation list
-// is read and no TCB level is checked, so a revoked VCEK, VLEK or PCK still
-// yields a Result: no caller may trust one before it is appraised
-// (AppraiseSNP for an SEV-SNP report).
+// appraisal: see the package documentation. A Verifier built without
+// WithCollateral reads no AMD or Intel revocation list and no TCB info, so
+// a revoked VCEK, VLEK or PCK still yields a Result whose
+// CollateralChecked is false: no caller may trust one before it is
+// appraised (AppraiseSNP for an SEV-SNP report, which refuses it).
 type Result struct {
 	// Format is the evidence format, one of confidentialvm's Format
 	// constants.
@@ -59,6 +78,16 @@ type Result struct {
 	// VLEK, or for a TDX quote the PCK certificate, whose key signed the
 	// Quoting Enclave's report.
 	Leaf *x509.Certificate
+	// Chain is the verified certificate chain, leaf first, ending at the
+	// trust-root store's vm-vendor root it anchors on: for an SEV-SNP
+	// report the VCEK or VLEK, the ASK or ASVK, then the product's ARK.
+	Chain []*x509.Certificate
+	// CollateralChecked is true when the tenant's collateral was read and
+	// found current, and revokes no certificate of the chain.
+	CollateralChecked bool
+	// TCBStatus is the status Intel's TCB info gives the platform's TCB
+	// level, for a TDX quote whose collateral was checked; empty otherwise.
+	TCBStatus string
 }
 
 // Verify verifies ev against chain and nonce. chain is the DER certificate
@@ -82,11 +111,12 @@ func (v *Verifier) Verify(ctx context.Context, ev enclave.Evidence, chain [][]by
 	}
 }
 
-// verifyChain parses chain and verifies its leaf through the intermediates
+// verifyChain parses chain and returns the verified path, leaf first and
+// the store's root last. It verifies the leaf through the intermediates
 // to a vm-vendor root read from the store now that is named as format's
 // vendor root (rootFitsFormat): one purpose holds both vendors' roots, so an
 // SNP chain never anchors on Intel's root nor a TDX chain on an AMD ARK.
-func (v *Verifier) verifyChain(chain [][]byte, format string) (*x509.Certificate, error) {
+func (v *Verifier) verifyChain(chain [][]byte, format string) ([]*x509.Certificate, error) {
 	if len(chain) < 2 {
 		return nil, fmt.Errorf("%w: want the leaf and its intermediates, got %d certificates", ErrChain, len(chain))
 	}
@@ -119,7 +149,7 @@ func (v *Verifier) verifyChain(chain [][]byte, format string) (*x509.Certificate
 	for _, c := range certs[1:] {
 		inter.AddCert(c)
 	}
-	_, err = certs[0].Verify(x509.VerifyOptions{
+	paths, err := certs[0].Verify(x509.VerifyOptions{
 		Roots:         rootPool,
 		Intermediates: inter,
 		CurrentTime:   v.now(),
@@ -128,7 +158,7 @@ func (v *Verifier) verifyChain(chain [][]byte, format string) (*x509.Certificate
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrChain, err)
 	}
-	return certs[0], nil
+	return paths[0], nil
 }
 
 // checkNonce compares the evidence's report data with the nonce,

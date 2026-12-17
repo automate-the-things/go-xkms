@@ -182,7 +182,12 @@ func (ca *CA) nextCRLNumber(ctx context.Context, ski []byte) (*big.Int, []byte, 
 	prev, raw, err := ca.readCRLBlob(ctx, ski)
 	if err != nil {
 		if errors.Is(err, ErrCRLNotFound) {
-			return big.NewInt(1), nil, nil
+			// No CRL stored: the sequence starts at the current Unix
+			// time, not at 1. A deployment whose data was wiped would
+			// otherwise publish numbers its clients already saw, and a
+			// client holding a CRL with a higher number ignores the new
+			// one as older (RFC 5280 section 5.2.3).
+			return big.NewInt(time.Now().Unix()), nil, nil
 		}
 		return nil, nil, err
 	}
