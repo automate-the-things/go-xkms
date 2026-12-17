@@ -20,6 +20,8 @@ import (
 	"fmt"
 	"hash"
 	"math"
+
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 )
 
 // Domain strings of the binding digests (section 3), ASCII with no
@@ -39,7 +41,9 @@ const DefaultBindingHash = "SHA-512"
 
 // ErrNoAllowedAlgorithm is returned when no offered suite, or the binding
 // hash, is in the allowed set (section 10, decision step 6).
-var ErrNoAllowedAlgorithm = errors.New("keyrelease: no allowed algorithm")
+// It is the cryptographic agility package's error, so negotiation and
+// release report one name.
+var ErrNoAllowedAlgorithm = cryptoagility.ErrNoAllowedAlgorithm
 
 // bindingHashes are the binding hashes this build computes, by their
 // canonical names (docs/crypto-agility/engineering.md).
@@ -123,5 +127,26 @@ func bindingDigest(domain string, p Params, nonce, spki []byte) ([]byte, error) 
 	h.Write(spki)
 	out := make([]byte, ReportDataSize)
 	copy(out, h.Sum(nil))
+	return out, nil
+}
+
+// ErrInvalidInfo is returned by Info for a blank or over-long suite, result
+// identifier or key identifier.
+var ErrInvalidInfo = errors.New("keyrelease: invalid release info")
+
+// Info returns the HPKE info a release is sealed with (section 8):
+// "xkms-key-release-v1" ‖ suite ‖ resultID ‖ keyID, each name preceded by
+// its 16-bit big-endian length as in the parameters' encoding P, so no two
+// releases share an info. The domain string is ASCII with no terminator. A
+// release opened with another suite, result or key fails to decrypt.
+func Info(suite Suite, resultID, keyID string) ([]byte, error) {
+	out := []byte(bindingDomainRelease)
+	for _, f := range []struct{ what, v string }{{"suite", string(suite)}, {"result identifier", resultID}, {"key identifier", keyID}} {
+		if f.v == "" || len(f.v) > math.MaxUint16 {
+			return nil, fmt.Errorf("%w: %s of %d bytes", ErrInvalidInfo, f.what, len(f.v))
+		}
+		out = binary.BigEndian.AppendUint16(out, uint16(len(f.v)))
+		out = append(out, f.v...)
+	}
 	return out, nil
 }

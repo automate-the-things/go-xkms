@@ -12,32 +12,39 @@
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package keyrelease releases a key to a workload whose attestation meets
-// the key's release condition (SPEC row attested-key-release, #2822).
+// the key's release condition (SPEC row attested-key-release, #2822;
+// docs/attested-key-release/engineering.md).
 //
-// ReleaseKey judges an Appraisal, the Verifier's result for the workload's
-// evidence, against the keypolicy.ReleaseCondition stored on the key's
-// policy. A release wraps the key with HPKE (RFC 9180)
-// DHKEM(P-256)/HKDF-SHA-256/AES-256-GCM, from the Go standard library only,
-// to the public key the evidence binds by its SHA-512 digest. Every release
-// and refusal goes to an AuditSink naming the attestation result.
+// ReleaseKey takes the decision of section 7 in its order: the caller's
+// permission, the key's release condition, the release nonce, the evidence
+// format's class, the Verifier's appraisal, the binding of the nonce, the
+// algorithm parameters and the recipient key, the class and TCB, the
+// launch measurements, and the policy exceptions. The first failure ends
+// the call with its section 10 error. A release wraps the key with HPKE
+// (RFC 9180, base mode) to the recipient key, with an info that binds the
+// suite, the attestation result and the key (section 8). Every release and
+// refusal goes to an AuditSink naming the attestation result.
 package keyrelease
 
 import (
-	"bytes"
 	"context"
 	"crypto/ecdh"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/hpke"
-	"crypto/sha512"
 	"crypto/subtle"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"slices"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 )
 
-// Suite names an HPKE cipher suite a release is wrapped with.
+// Suite names an HPKE cipher suite a release is wrapped with, by its name
+// in the cryptographic agility contract.
 type Suite string
 
 // SuiteDHKEMP256HKDFSHA256AES256GCM is HPKE base mode with
@@ -46,48 +53,65 @@ type Suite string
 // release wrap (§3).
 const SuiteDHKEMP256HKDFSHA256AES256GCM Suite = "DHKEM-P-256/HKDF-SHA-256/AES-256-GCM"
 
-// infoLabel prefixes the HPKE info of every release, so a ciphertext is
-// bound to this protocol and to the released key's ID.
-const infoLabel = "go-xkms attested-key-release v1"
+// DefaultMaxEvidenceAge is the server's maximum evidence age when no
+// WithMaxEvidenceAge is given; a condition with no age of its own uses it.
+const DefaultMaxEvidenceAge = 5 * time.Minute
+
+// VerdictReleased is the audit verdict of a release; a refusal's verdict
+// is its section 10 error name.
+const VerdictReleased = "released"
 
 // Appraisal is the Verifier's result for one workload's evidence. The
 // caller adapts its appraisal result to it; ReleaseKey trusts only what an
 // Appraisal reports, so an adapter must report the appraised evidence.
 type Appraisal interface {
-	// ResultID names the attestation result, for audit.
+	// ResultID names the attestation result; the release info binds it.
 	ResultID() string
 	// Format is the evidence format appraised.
 	Format() EvidenceFormat
-	// Verified is true only when the appraisal passed every check.
-	Verified() bool
+	// Failure is nil only when the appraisal passed every check. Missing
+	// or expired vendor collateral wraps ErrCollateralUnavailable; any
+	// other failure, or an absent check, is any other error.
+	Failure() error
 	// ReferenceValues names the stored reference values the evidence was
 	// appraised against.
 	ReferenceValues() string
-	// Measurements are the launch measurements the evidence reports, by
-	// name.
-	Measurements() map[string][]byte
-	// PolicyExceptions lists the policy exceptions the appraised
-	// measurement log records; any one refuses a release.
-	PolicyExceptions() []string
-	// EvidenceTime is when the evidence was produced.
-	EvidenceTime() time.Time
-	// BoundKey is the uncompressed SEC 1 P-256 public key the evidence
-	// binds; a release is wrapped to it.
-	BoundKey() []byte
-	// KeyBinding is the value the evidence carries for BoundKey: its
-	// SHA-512 digest.
+	// TCB is the trusted computing base the evidence reports, by
+	// component; nil when the class reports none.
+	TCB() keypolicy.TCB
+	// KeyBinding is the value the evidence carries to bind the release:
+	// the report data, which must equal BindingDigest of the request's
+	// algorithm parameters, nonce and recipient key (section 3).
 	KeyBinding() []byte
+	// LogReplayed is true only when the measurement log replays to the
+	// register values in the evidence.
+	LogReplayed() bool
+	// LaunchEntries are the launch digests of the replayed measurement
+	// log.
+	LaunchEntries() [][]byte
+	// PolicyExceptions lists the policy-exception entries the replayed
+	// log records since boot.
+	PolicyExceptions() []string
+}
+
+// Nonces consumes release nonces (section 3). ChallengeStore is one.
+type Nonces interface {
+	// Consume takes nonce for one release by caller of tenant's keyID and
+	// returns when it was issued; an unknown, used, expired or differently
+	// bound nonce wraps ErrReleaseNonceInvalid.
+	Consume(tenant, caller, keyID string, nonce []byte) (time.Time, error)
 }
 
 // AuditEvent records one release decision.
 type AuditEvent struct {
+	Tenant   string
+	Caller   string
 	KeyID    string
 	ResultID string
 	Format   EvidenceFormat
-	Released bool
-	// Reason is empty on a release.
-	Reason Reason
-	At     time.Time
+	// Verdict is VerdictReleased or the refusal's section 10 error name.
+	Verdict string
+	At      time.Time
 }
 
 // AuditSink records release decisions.
@@ -96,11 +120,25 @@ type AuditSink interface {
 }
 
 // Request asks for the key Record describes, whose Material is the key
-// to release, against Appraisal.
+// to release, on Appraisal, the Verifier's result for the caller's
+// evidence.
 type Request struct {
-	Record    *keypolicy.Record
-	Material  []byte
-	Appraisal Appraisal
+	Record   *keypolicy.Record
+	Material []byte
+	// Tenant and Caller are the caller's authenticated tenant and identity.
+	Tenant string
+	Caller string
+	// Nonce is the release nonce the caller was issued for this key.
+	Nonce []byte
+	// BindingHash names the hash of the binding digest; empty means
+	// DefaultBindingHash.
+	BindingHash string
+	// Suites is the caller's ordered offer; empty means the default suite.
+	Suites []Suite
+	// RecipientPublicKey is the DER SubjectPublicKeyInfo the release is
+	// wrapped to, of the type the chosen suite needs.
+	RecipientPublicKey []byte
+	Appraisal          Appraisal
 }
 
 // Release is a key wrapped to the attested workload. Ciphertext is the
@@ -117,8 +155,12 @@ type Release struct {
 // Releaser decides releases.
 type Releaser struct {
 	registry *Registry
+	nonces   Nonces
 	audit    AuditSink
 	now      func() time.Time
+	maxAge   time.Duration
+	suites   cryptoagility.Set
+	hashes   cryptoagility.Set
 }
 
 // Option configures a Releaser.
@@ -133,35 +175,64 @@ func WithClock(now func() time.Time) Option {
 	}
 }
 
-// NewReleaser returns a Releaser judging formats by registry and recording
-// every decision to audit.
-func NewReleaser(registry *Registry, audit AuditSink, opts ...Option) (*Releaser, error) {
-	if registry == nil {
-		return nil, ErrNilRegistry
+// WithMaxEvidenceAge sets the server's maximum evidence age, which applies
+// to a condition with no age of its own. A non-positive d is ignored.
+func WithMaxEvidenceAge(d time.Duration) Option {
+	return func(r *Releaser) {
+		if d > 0 {
+			r.maxAge = d
+		}
 	}
-	if audit == nil {
+}
+
+// WithAllowed sets the allowed sets of the cryptographic agility contract
+// for the key release wrap (suites) and the evidence binding digest
+// (hashes). Only names this build implements are ever used; a nil set
+// keeps the use's defaults.
+func WithAllowed(suites, hashes cryptoagility.Set) Option {
+	return func(r *Releaser) {
+		if suites != nil {
+			r.suites = suites
+		}
+		if hashes != nil {
+			r.hashes = hashes
+		}
+	}
+}
+
+// NewReleaser returns a Releaser judging formats by registry, consuming
+// nonces from nonces and recording every decision to audit. The allowed
+// sets default to the contract's defaults for the key release wrap and the
+// evidence binding digest.
+func NewReleaser(registry *Registry, nonces Nonces, audit AuditSink, opts ...Option) (*Releaser, error) {
+	switch {
+	case registry == nil:
+		return nil, ErrNilRegistry
+	case nonces == nil:
+		return nil, ErrNilNonces
+	case audit == nil:
 		return nil, ErrNilAuditSink
 	}
-	r := &Releaser{registry: registry, audit: audit, now: time.Now}
+	r := &Releaser{
+		registry: registry,
+		nonces:   nonces,
+		audit:    audit,
+		now:      time.Now,
+		maxAge:   DefaultMaxEvidenceAge,
+		suites:   cryptoagility.NewSet(cryptoagility.UseKeyReleaseWrap.Defaults()...),
+		hashes:   cryptoagility.NewSet(cryptoagility.UseEvidenceBindingDigest.Defaults()...),
+	}
 	for _, opt := range opts {
 		opt(r)
 	}
 	return r, nil
 }
 
-// Info returns the HPKE info a release of keyID is sealed with.
-func Info(keyID string) []byte {
-	info := make([]byte, 0, len(infoLabel)+1+len(keyID))
-	info = append(info, infoLabel...)
-	info = append(info, 0)
-	return append(info, keyID...)
-}
-
-// ReleaseKey releases req.Material wrapped to the key req.Appraisal binds
-// when the appraisal meets the release condition on req.Record's policy.
-// An unmet condition returns a *RefusalError and no Release. Every decision
-// is recorded to the audit sink first; a release the sink cannot record is
-// withheld with an *AuditError.
+// ReleaseKey releases req.Material wrapped to req.RecipientPublicKey when
+// the decision of section 7 passes. A refusal returns a *RefusalError
+// wrapping its section 10 error and no Release. Every decision is recorded
+// to the audit sink first; a release the sink cannot record is withheld
+// with an *AuditError.
 func (r *Releaser) ReleaseKey(ctx context.Context, req Request) (*Release, error) {
 	switch {
 	case req.Record == nil:
@@ -173,107 +244,244 @@ func (r *Releaser) ReleaseKey(ctx context.Context, req Request) (*Release, error
 	}
 	now := r.now()
 	a := req.Appraisal
-	ev := AuditEvent{KeyID: req.Record.KeyID, ResultID: a.ResultID(), Format: a.Format(), At: now}
+	ev := AuditEvent{
+		Tenant: req.Tenant, Caller: req.Caller,
+		KeyID: req.Record.KeyID, ResultID: a.ResultID(), Format: a.Format(), At: now,
+	}
 
-	pub, reason, detail := r.judge(req.Record, a, now)
-	if reason != "" {
-		refusal := &RefusalError{KeyID: ev.KeyID, ResultID: ev.ResultID, Reason: reason, Detail: detail}
-		ev.Reason = reason
-		if err := r.audit.RecordRelease(ctx, ev); err != nil {
-			return nil, errors.Join(refusal, &AuditError{Err: err})
+	d, err := r.judge(req, now)
+	if err != nil {
+		var refusal *RefusalError
+		if !errors.As(err, &refusal) {
+			return nil, err
+		}
+		refusal.KeyID, refusal.ResultID = ev.KeyID, ev.ResultID
+		ev.Verdict = ErrorName(refusal.Err)
+		if aerr := r.audit.RecordRelease(ctx, ev); aerr != nil {
+			return nil, errors.Join(refusal, &AuditError{Err: aerr})
 		}
 		return nil, refusal
 	}
 
-	rel, err := seal(pub, req.Record.KeyID, ev.ResultID, req.Material)
+	rel, err := seal(d, req.Record.KeyID, ev.ResultID, req.Material)
 	if err != nil {
 		return nil, err
 	}
-	ev.Released = true
+	ev.Verdict = VerdictReleased
 	if err := r.audit.RecordRelease(ctx, ev); err != nil {
 		return nil, &AuditError{Err: err}
 	}
 	return rel, nil
 }
 
-// judge returns the bound public key when a meets rec's release
-// condition at now, or the refusal reason and detail.
-func (r *Releaser) judge(rec *keypolicy.Record, a Appraisal, now time.Time) (*ecdh.PublicKey, Reason, string) {
-	if status := rec.EffectiveStatus(); status != keypolicy.StatusEnabled {
-		return nil, ReasonKeyUnavailable, fmt.Sprintf("key status %s", status)
+// decision is what a passed judgement seals with.
+type decision struct {
+	suite Suite
+	pub   hpke.PublicKey
+}
+
+func refuse(err error, detail string) error {
+	return &RefusalError{Err: err, Detail: detail}
+}
+
+// judge takes the steps of section 7 in order and returns the first
+// refusal, or the suite and recipient key a release is sealed with. A
+// nonce store failure that is not a refusal is returned as is.
+func (r *Releaser) judge(req Request, now time.Time) (decision, error) {
+	rec, a := req.Record, req.Appraisal
+
+	// 1. The caller is authenticated, and the key's policy allows it the
+	// release_key operation.
+	if req.Caller == "" {
+		return decision{}, refuse(ErrReleaseNotPermitted, "caller not authenticated")
 	}
+	if err := rec.CheckMetered(req.Caller, keypolicy.OpReleaseKey, false, 0, now); err != nil {
+		return decision{}, refuse(ErrReleaseNotPermitted, err.Error())
+	}
+
+	// 2. The key has a release condition.
 	if rec.Policy == nil || rec.Policy.Release == nil {
-		return nil, ReasonNoCondition, ""
+		return decision{}, refuse(ErrNoReleasePolicy, "")
 	}
 	cond := rec.Policy.Release
 	if err := cond.Validate(); err != nil {
-		return nil, ReasonInvalidCondition, err.Error()
+		return decision{}, refuse(ErrNoReleasePolicy, err.Error())
 	}
-	if !a.Verified() {
-		return nil, ReasonNotVerified, ""
+
+	// 3. The nonce was issued to this caller for this key, is unused and
+	// unexpired; it is consumed now. Evidence age runs from its issue.
+	issued, err := r.nonces.Consume(req.Tenant, req.Caller, rec.KeyID, req.Nonce)
+	if err != nil {
+		if errors.Is(err, ErrReleaseNonceInvalid) {
+			return decision{}, refuse(ErrReleaseNonceInvalid, "")
+		}
+		return decision{}, fmt.Errorf("keyrelease: consume release nonce for key %q: %w", rec.KeyID, err)
 	}
+	maxAge := cond.MaxEvidenceAge()
+	if maxAge == 0 {
+		maxAge = r.maxAge
+	}
+	if now.Sub(issued) > maxAge {
+		return decision{}, refuse(ErrEvidenceStale, "")
+	}
+
+	// 4. The evidence format is a release-target class of this build.
 	class, ok := r.registry.Class(a.Format())
 	if !ok {
-		return nil, ReasonUnknownFormat, string(a.Format())
+		return decision{}, refuse(ErrReleaseClassUnsupported, string(a.Format()))
 	}
-	if !slices.Contains(cond.PlatformClasses, class) {
-		return nil, ReasonPlatformClass, class
+
+	// 5. The appraisal passed every check, against reference values the
+	// condition names.
+	if err := a.Failure(); err != nil {
+		if errors.Is(err, ErrCollateralUnavailable) {
+			return decision{}, refuse(ErrCollateralUnavailable, "")
+		}
+		return decision{}, refuse(ErrEvidenceRefused, "appraisal")
+	}
+	if a.ResultID() == "" {
+		return decision{}, refuse(ErrEvidenceRefused, "result identifier")
 	}
 	if !slices.Contains(cond.ReferenceValues, a.ReferenceValues()) {
-		return nil, ReasonReferenceValues, a.ReferenceValues()
+		return decision{}, refuse(ErrEvidenceRefused, "reference values")
 	}
-	measured := a.Measurements()
-	for _, m := range cond.LaunchMeasurements {
-		if got, ok := measured[m.Name]; !ok || !bytes.Equal(got, m.Digest) {
-			return nil, ReasonMeasurement, m.Name
+
+	// 6. The binding hash and a suite of the offer are allowed, and the
+	// evidence binds the nonce, the algorithm parameters and the
+	// recipient key.
+	d, err := r.negotiate(req)
+	if err != nil {
+		return decision{}, err
+	}
+	hash := req.BindingHash
+	if hash == "" {
+		hash = DefaultBindingHash
+	}
+	want, err := BindingDigest(Params{BindingHash: hash, Suites: req.Suites}, req.Nonce, req.RecipientPublicKey)
+	if err != nil {
+		return decision{}, refuse(ErrEvidenceNotBound, "binding digest")
+	}
+	if subtle.ConstantTimeCompare(want, a.KeyBinding()) != 1 {
+		return decision{}, refuse(ErrEvidenceNotBound, "")
+	}
+
+	// 7. The platform class is allowed and its TCB meets the floor.
+	if !slices.Contains(cond.PlatformClasses, class) {
+		return decision{}, refuse(ErrReleaseClassRefused, "platform class")
+	}
+	if floor, ok := cond.MinTCB[class]; ok && !a.TCB().Meets(floor) {
+		return decision{}, refuse(ErrReleaseClassRefused, "TCB")
+	}
+
+	// 8. The log replays and holds every required launch digest. A
+	// condition that forbids exceptions needs a replayed log too.
+	if len(cond.LaunchMeasurements) > 0 || cond.ForbidExceptions {
+		if !a.LogReplayed() {
+			return decision{}, refuse(ErrLaunchMeasurementAbsent, "log does not replay")
 		}
 	}
-	if n := len(a.PolicyExceptions()); n > 0 {
-		return nil, ReasonPolicyException, fmt.Sprintf("%d exception(s)", n)
+	entries := a.LaunchEntries()
+	for i, want := range cond.LaunchMeasurements {
+		if !slices.ContainsFunc(entries, func(e []byte) bool { return subtle.ConstantTimeCompare(e, want) == 1 }) {
+			return decision{}, refuse(ErrLaunchMeasurementAbsent, fmt.Sprintf("launch measurement %d", i))
+		}
 	}
-	at := a.EvidenceTime()
-	if at.After(now) {
-		return nil, ReasonEvidenceFuture, ""
+
+	// 9. With ForbidExceptions, the log holds no policy exception.
+	if cond.ForbidExceptions && len(a.PolicyExceptions()) > 0 {
+		return decision{}, refuse(ErrPolicyExceptionPresent, "")
 	}
-	if at.IsZero() || now.Sub(at) > cond.MaxEvidenceAge() {
-		return nil, ReasonEvidenceStale, ""
-	}
-	pub, err := boundKey(a)
-	if err != nil {
-		return nil, ReasonKeyBinding, err.Error()
-	}
-	return pub, "", ""
+	return d, nil
 }
 
-// boundKey checks that the evidence's binding is the SHA-512 digest of
-// its bound key and parses that key as P-256.
-func boundKey(a Appraisal) (*ecdh.PublicKey, error) {
-	raw := a.BoundKey()
-	sum := sha512.Sum512(raw)
-	if subtle.ConstantTimeCompare(sum[:], a.KeyBinding()) != 1 {
-		return nil, errors.New("binding is not the SHA-512 digest of the bound key")
+// negotiate checks the binding hash, chooses the first offered suite in
+// the allowed set this build seals, and parses the recipient key for it.
+func (r *Releaser) negotiate(req Request) (decision, error) {
+	hash := req.BindingHash
+	if hash == "" {
+		hash = DefaultBindingHash
 	}
-	pub, err := ecdh.P256().NewPublicKey(raw)
+	if _, ok := bindingHashes[hash]; !ok || !r.hashes.Contains(cryptoagility.Name(hash)) {
+		return decision{}, refuse(ErrNoAllowedAlgorithm, "binding hash")
+	}
+	offer := req.Suites
+	if len(offer) == 0 {
+		offer = []Suite{SuiteDHKEMP256HKDFSHA256AES256GCM}
+	}
+	allowed := make(cryptoagility.Set)
+	for name := range r.suites {
+		if _, ok := sealers[Suite(name)]; ok {
+			allowed[name] = struct{}{}
+		}
+	}
+	names := make([]cryptoagility.Name, len(offer))
+	for i, s := range offer {
+		names[i] = cryptoagility.Name(s)
+	}
+	chosen, err := cryptoagility.Negotiate(names, allowed)
 	if err != nil {
-		return nil, errors.New("bound key is not a P-256 public key")
+		return decision{}, refuse(ErrNoAllowedAlgorithm, "suite")
 	}
-	return pub, nil
+	suite := Suite(chosen)
+	pub, err := sealers[suite].publicKey(req.RecipientPublicKey)
+	if err != nil {
+		return decision{}, refuse(ErrNoAllowedAlgorithm, "recipient key is not of the suite's type")
+	}
+	return decision{suite: suite, pub: pub}, nil
 }
 
-func seal(pub *ecdh.PublicKey, keyID, resultID string, material []byte) (*Release, error) {
-	pk, err := hpke.NewDHKEMPublicKey(pub)
+// sealer is one HPKE suite this build seals with.
+type sealer struct {
+	publicKey func(spki []byte) (hpke.PublicKey, error)
+	kdf       hpke.KDF
+	aead      hpke.AEAD
+}
+
+// sealers are the suites this build seals with, by name.
+var sealers = map[Suite]sealer{
+	SuiteDHKEMP256HKDFSHA256AES256GCM: {publicKey: p256PublicKey, kdf: hpke.HKDFSHA256(), aead: hpke.AES256GCM()},
+}
+
+// p256PublicKey parses spki as a P-256 public key for DHKEM(P-256).
+func p256PublicKey(spki []byte) (hpke.PublicKey, error) {
+	parsed, err := x509.ParsePKIXPublicKey(spki)
 	if err != nil {
-		return nil, fmt.Errorf("keyrelease: hpke public key: %w", err)
+		return nil, err
 	}
-	info := Info(keyID)
-	ct, err := hpke.Seal(pk, hpke.HKDFSHA256(), hpke.AES256GCM(), info, material)
+	var pub *ecdh.PublicKey
+	switch k := parsed.(type) {
+	case *ecdsa.PublicKey:
+		if k.Curve != elliptic.P256() {
+			return nil, errors.New("not a P-256 key")
+		}
+		if pub, err = k.ECDH(); err != nil {
+			return nil, err
+		}
+	case *ecdh.PublicKey:
+		if k.Curve() != ecdh.P256() {
+			return nil, errors.New("not a P-256 key")
+		}
+		pub = k
+	default:
+		return nil, errors.New("not an elliptic-curve key")
+	}
+	return hpke.NewDHKEMPublicKey(pub)
+}
+
+func seal(d decision, keyID, resultID string, material []byte) (*Release, error) {
+	info, err := Info(d.suite, resultID, keyID)
+	if err != nil {
+		return nil, err
+	}
+	s := sealers[d.suite]
+	ct, err := hpke.Seal(d.pub, s.kdf, s.aead, info, material)
 	if err != nil {
 		return nil, fmt.Errorf("keyrelease: hpke seal: %w", err)
 	}
 	return &Release{
 		KeyID:      keyID,
 		ResultID:   resultID,
-		Suite:      SuiteDHKEMP256HKDFSHA256AES256GCM,
+		Suite:      d.suite,
 		Info:       info,
 		Ciphertext: ct,
 	}, nil

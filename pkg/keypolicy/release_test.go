@@ -25,11 +25,11 @@ import (
 
 func validCondition() *ReleaseCondition {
 	return &ReleaseCondition{
-		PlatformClasses: []string{"confidential-vm"},
-		ReferenceValues: []string{"payments-cvm-2026-12"},
-		LaunchMeasurements: []LaunchMeasurement{
-			{Name: "launch", Digest: []byte{0x01, 0x02, 0x03}},
-		},
+		PlatformClasses:       []string{"confidential-vm"},
+		ReferenceValues:       []string{"payments-cvm-2026-12"},
+		LaunchMeasurements:    [][]byte{{0x01, 0x02, 0x03}},
+		ForbidExceptions:      true,
+		MinTCB:                map[string]TCB{"confidential-vm": {"snp": 22, "microcode": 213}},
 		MaxEvidenceAgeSeconds: 300,
 	}
 }
@@ -57,22 +57,53 @@ func TestReleaseConditionRoundTripsThroughStore(t *testing.T) {
 
 func TestReleaseConditionMaxEvidenceAge(t *testing.T) {
 	assert.Equal(t, 5*time.Minute, validCondition().MaxEvidenceAge())
+	c := validCondition()
+	c.MaxEvidenceAgeSeconds = 0
+	assert.Zero(t, c.MaxEvidenceAge(), "zero leaves the server's maximum to apply")
 }
 
-func TestReleaseConditionValidate(t *testing.T) {
+// A TCB meets a floor when it reports every component the floor names at
+// the same or a higher version; a missing component never meets it.
+func TestTCB_Meets(t *testing.T) {
+	floor := TCB{"snp": 22, "microcode": 213}
+	assert.True(t, TCB{"snp": 22, "microcode": 213}.Meets(floor))
+	assert.True(t, TCB{"snp": 23, "microcode": 214, "tee": 1}.Meets(floor))
+	assert.False(t, TCB{"snp": 21, "microcode": 250}.Meets(floor))
+	assert.False(t, TCB{"snp": 30}.Meets(floor), "a missing component is below the floor")
+	assert.True(t, TCB(nil).Meets(nil))
+}
+
+func TestReleaseCondition_Validate(t *testing.T) {
 	require.NoError(t, validCondition().Validate())
+
+	valid := map[string]func(c *ReleaseCondition){
+		"zero max age is the server maximum": func(c *ReleaseCondition) { c.MaxEvidenceAgeSeconds = 0 },
+		"no launch condition":                func(c *ReleaseCondition) { c.LaunchMeasurements = nil },
+		"exceptions do not block":            func(c *ReleaseCondition) { c.ForbidExceptions = false },
+		"no TCB floor":                       func(c *ReleaseCondition) { c.MinTCB = nil },
+	}
+	for name, mutate := range valid {
+		t.Run(name, func(t *testing.T) {
+			c := validCondition()
+			mutate(c)
+			require.NoError(t, c.Validate())
+		})
+	}
 
 	cases := map[string]func(c *ReleaseCondition){
 		"no platform class":      func(c *ReleaseCondition) { c.PlatformClasses = nil },
 		"blank platform class":   func(c *ReleaseCondition) { c.PlatformClasses = []string{""} },
 		"no reference values":    func(c *ReleaseCondition) { c.ReferenceValues = nil },
 		"blank reference values": func(c *ReleaseCondition) { c.ReferenceValues = []string{" "} },
-		"zero max age":           func(c *ReleaseCondition) { c.MaxEvidenceAgeSeconds = 0 },
 		"negative max age":       func(c *ReleaseCondition) { c.MaxEvidenceAgeSeconds = -1 },
-		"unnamed measurement":    func(c *ReleaseCondition) { c.LaunchMeasurements[0].Name = "" },
-		"empty digest":           func(c *ReleaseCondition) { c.LaunchMeasurements[0].Digest = nil },
+		"empty digest":           func(c *ReleaseCondition) { c.LaunchMeasurements[0] = nil },
 		"duplicate measurement": func(c *ReleaseCondition) {
-			c.LaunchMeasurements = append(c.LaunchMeasurements, c.LaunchMeasurements[0])
+			c.LaunchMeasurements = append(c.LaunchMeasurements, []byte{0x01, 0x02, 0x03})
+		},
+		"TCB floor for a class not admitted": func(c *ReleaseCondition) { c.MinTCB["tdx"] = TCB{"tee": 1} },
+		"TCB floor with no component":        func(c *ReleaseCondition) { c.MinTCB["confidential-vm"] = TCB{} },
+		"TCB floor with an unnamed component": func(c *ReleaseCondition) {
+			c.MinTCB["confidential-vm"] = TCB{" ": 1}
 		},
 	}
 	for name, mutate := range cases {

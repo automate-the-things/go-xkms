@@ -14,12 +14,16 @@
 package keyrelease
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdh"
 	"crypto/hpke"
 	"crypto/rand"
-	"crypto/sha512"
+	"crypto/x509"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -32,37 +36,41 @@ import (
 )
 
 const (
-	formatSNP  EvidenceFormat = "test/sev-snp-report"
-	formatTPM  EvidenceFormat = "test/tpm2-quote"
-	classCVM                  = "confidential-vm"
-	classTPM                  = "tpm"
-	refValues                 = "payments-cvm-2026-12"
-	resultName                = "ar-0001"
+	formatSNP   EvidenceFormat = "test/sev-snp-report"
+	formatTPM   EvidenceFormat = "test/tpm2-quote"
+	classCVM                   = "confidential-vm"
+	classTPM                   = "tpm"
+	refValues                  = "payments-cvm-2026-12"
+	resultName                 = "ar-0001"
+	testTenant                 = "acme"
+	testCaller                 = "spiffe://acme/payments"
+	testKeyID                  = "payments-dek"
+	suiteX25519                = Suite("DHKEM-X25519/HKDF-SHA-256/AES-256-GCM")
 )
 
 var testNow = time.Date(2026, 12, 10, 22, 0, 0, 0, time.UTC)
 
 type fakeAppraisal struct {
-	resultID     string
-	format       EvidenceFormat
-	verified     bool
-	refValues    string
-	measurements map[string][]byte
-	exceptions   []string
-	evidenceTime time.Time
-	boundKey     []byte
-	binding      []byte
+	resultID   string
+	format     EvidenceFormat
+	failure    error
+	refValues  string
+	tcb        keypolicy.TCB
+	binding    []byte
+	replayed   bool
+	entries    [][]byte
+	exceptions []string
 }
 
-func (a *fakeAppraisal) ResultID() string                { return a.resultID }
-func (a *fakeAppraisal) Format() EvidenceFormat          { return a.format }
-func (a *fakeAppraisal) Verified() bool                  { return a.verified }
-func (a *fakeAppraisal) ReferenceValues() string         { return a.refValues }
-func (a *fakeAppraisal) Measurements() map[string][]byte { return a.measurements }
-func (a *fakeAppraisal) PolicyExceptions() []string      { return a.exceptions }
-func (a *fakeAppraisal) EvidenceTime() time.Time         { return a.evidenceTime }
-func (a *fakeAppraisal) BoundKey() []byte                { return a.boundKey }
-func (a *fakeAppraisal) KeyBinding() []byte              { return a.binding }
+func (a *fakeAppraisal) ResultID() string           { return a.resultID }
+func (a *fakeAppraisal) Format() EvidenceFormat     { return a.format }
+func (a *fakeAppraisal) Failure() error             { return a.failure }
+func (a *fakeAppraisal) ReferenceValues() string    { return a.refValues }
+func (a *fakeAppraisal) TCB() keypolicy.TCB         { return a.tcb }
+func (a *fakeAppraisal) KeyBinding() []byte         { return a.binding }
+func (a *fakeAppraisal) LogReplayed() bool          { return a.replayed }
+func (a *fakeAppraisal) LaunchEntries() [][]byte    { return a.entries }
+func (a *fakeAppraisal) PolicyExceptions() []string { return a.exceptions }
 
 type recordingSink struct {
 	mu     sync.Mutex
@@ -77,38 +85,22 @@ func (s *recordingSink) RecordRelease(_ context.Context, ev AuditEvent) error {
 	return s.err
 }
 
-func launchDigest() []byte { return []byte{0xaa, 0xbb, 0xcc} }
+func launchDigest() []byte { return bytes.Repeat([]byte{0xaa}, 48) }
 
 func testRecord() *keypolicy.Record {
-	rec := keypolicy.Implicit("payments-dek", "software")
+	rec := keypolicy.Implicit(testKeyID, "software")
 	rec.Policy = &keypolicy.Policy{
 		Version: 1,
 		Release: &keypolicy.ReleaseCondition{
-			PlatformClasses: []string{classCVM},
-			ReferenceValues: []string{refValues},
-			LaunchMeasurements: []keypolicy.LaunchMeasurement{
-				{Name: "launch", Digest: launchDigest()},
-			},
+			PlatformClasses:       []string{classCVM},
+			ReferenceValues:       []string{refValues},
+			LaunchMeasurements:    [][]byte{launchDigest()},
+			ForbidExceptions:      true,
+			MinTCB:                map[string]keypolicy.TCB{classCVM: {"snp": 22}},
 			MaxEvidenceAgeSeconds: 300,
 		},
 	}
 	return rec
-}
-
-func boundAppraisal(t *testing.T, pub *ecdh.PublicKey) *fakeAppraisal {
-	t.Helper()
-	raw := pub.Bytes()
-	sum := sha512.Sum512(raw)
-	return &fakeAppraisal{
-		resultID:     resultName,
-		format:       formatSNP,
-		verified:     true,
-		refValues:    refValues,
-		measurements: map[string][]byte{"launch": launchDigest(), "other": {0x01}},
-		evidenceTime: testNow.Add(-time.Minute),
-		boundKey:     raw,
-		binding:      sum[:],
-	}
 }
 
 func testRegistry(t *testing.T) *Registry {
@@ -119,11 +111,83 @@ func testRegistry(t *testing.T) *Registry {
 	return reg
 }
 
-func newTestReleaser(t *testing.T, sink AuditSink) *Releaser {
+// fixture is a Releaser over a real ChallengeStore on a settable clock,
+// and the workload's recipient key.
+type fixture struct {
+	r      *Releaser
+	sink   *recordingSink
+	nonces *ChallengeStore
+	mu     sync.Mutex
+	clock  time.Time
+	priv   *ecdh.PrivateKey
+	spki   []byte
+
+	// lastNonce is the nonce of the request the order test starts from.
+	lastNonce []byte
+}
+
+func newFixture(t *testing.T, opts ...Option) *fixture {
 	t.Helper()
-	r, err := NewReleaser(testRegistry(t), sink, WithClock(func() time.Time { return testNow }))
+	f := &fixture{sink: &recordingSink{}, clock: testNow}
+	now := func() time.Time { f.mu.Lock(); defer f.mu.Unlock(); return f.clock }
+	f.nonces = NewChallengeStore(time.Hour, now)
+	r, err := NewReleaser(testRegistry(t), f.nonces, f.sink, append([]Option{WithClock(now)}, opts...)...)
 	require.NoError(t, err)
-	return r
+	f.r = r
+	f.priv = workloadKey(t)
+	f.spki = spkiOf(t, f.priv.PublicKey())
+	return f
+}
+
+// issue returns a nonce issued at at to the test caller for keyID.
+func (f *fixture) issue(t *testing.T, keyID string, at time.Time) []byte {
+	t.Helper()
+	f.mu.Lock()
+	f.clock = at
+	f.mu.Unlock()
+	c, err := f.nonces.Issue(testTenant, testCaller, keyID)
+	require.NoError(t, err)
+	f.mu.Lock()
+	f.clock = testNow
+	f.mu.Unlock()
+	return c.Nonce
+}
+
+// request returns a request every step of the decision passes, with its
+// appraisal.
+func (f *fixture) request(t *testing.T) (Request, *fakeAppraisal) {
+	t.Helper()
+	a := &fakeAppraisal{
+		resultID:  resultName,
+		format:    formatSNP,
+		refValues: refValues,
+		tcb:       keypolicy.TCB{"snp": 22, "microcode": 213},
+		replayed:  true,
+		entries:   [][]byte{{0x01}, launchDigest()},
+	}
+	req := Request{
+		Record:             testRecord(),
+		Material:           keyMaterial(t),
+		Tenant:             testTenant,
+		Caller:             testCaller,
+		Nonce:              f.issue(t, testKeyID, testNow.Add(-time.Minute)),
+		RecipientPublicKey: f.spki,
+		Appraisal:          a,
+	}
+	bind(t, req, a)
+	return req, a
+}
+
+// bind sets a's report data to the binding digest of req.
+func bind(t *testing.T, req Request, a *fakeAppraisal) {
+	t.Helper()
+	hash := req.BindingHash
+	if hash == "" {
+		hash = DefaultBindingHash
+	}
+	d, err := BindingDigest(Params{BindingHash: hash, Suites: req.Suites}, req.Nonce, req.RecipientPublicKey)
+	require.NoError(t, err)
+	a.binding = d
 }
 
 func workloadKey(t *testing.T) *ecdh.PrivateKey {
@@ -131,6 +195,13 @@ func workloadKey(t *testing.T) *ecdh.PrivateKey {
 	priv, err := ecdh.P256().GenerateKey(rand.Reader)
 	require.NoError(t, err)
 	return priv
+}
+
+func spkiOf(t *testing.T, pub any) []byte {
+	t.Helper()
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	require.NoError(t, err)
+	return der
 }
 
 func keyMaterial(t *testing.T) []byte {
@@ -141,11 +212,18 @@ func keyMaterial(t *testing.T) []byte {
 	return m
 }
 
-func openRelease(t *testing.T, priv *ecdh.PrivateKey, rel *Release) ([]byte, error) {
+func openRelease(t *testing.T, priv *ecdh.PrivateKey, info []byte, rel *Release) ([]byte, error) {
 	t.Helper()
 	k, err := hpke.NewDHKEMPrivateKey(priv)
 	require.NoError(t, err)
-	return hpke.Open(k, hpke.HKDFSHA256(), hpke.AES256GCM(), rel.Info, rel.Ciphertext)
+	return hpke.Open(k, hpke.HKDFSHA256(), hpke.AES256GCM(), info, rel.Ciphertext)
+}
+
+func mustInfo(t *testing.T, suite Suite, resultID, keyID string) []byte {
+	t.Helper()
+	info, err := Info(suite, resultID, keyID)
+	require.NoError(t, err)
+	return info
 }
 
 // The release suite is a suite name of the cryptographic agility contract
@@ -157,131 +235,430 @@ func TestReleaseSuite_ParsesAsAContractName(t *testing.T) {
 	assert.Equal(t, string(SuiteDHKEMP256HKDFSHA256AES256GCM), suite.String())
 	assert.Equal(t, "DHKEM-P-256/HKDF-SHA-256/AES-256-GCM", string(SuiteDHKEMP256HKDFSHA256AES256GCM))
 	assert.Equal(t, []cryptoagility.Name{suite.Name()}, cryptoagility.UseKeyReleaseWrap.Defaults())
+	assert.Equal(t, []cryptoagility.Name{DefaultBindingHash}, cryptoagility.UseEvidenceBindingDigest.Defaults())
 }
 
-// A release wraps the key with HPKE DHKEM(P-256)/HKDF-SHA-256/AES-256-GCM
-// to the public key the evidence binds; only that key's holder opens it.
-func TestReleaseKeyWrapsToBoundKey(t *testing.T) {
-	sink := &recordingSink{}
-	r := newTestReleaser(t, sink)
-	priv := workloadKey(t)
-	material := keyMaterial(t)
+// A release wraps the key with HPKE to the recipient key of the request;
+// only that key's holder opens it, and the release is audited.
+func TestReleaseKeyWrapsToRecipientKey(t *testing.T) {
+	f := newFixture(t)
+	req, _ := f.request(t)
 
-	rel, err := r.ReleaseKey(context.Background(), Request{
-		Record:    testRecord(),
-		Material:  material,
-		Appraisal: boundAppraisal(t, priv.PublicKey()),
-	})
+	rel, err := f.r.ReleaseKey(context.Background(), req)
 	require.NoError(t, err)
 	require.NotNil(t, rel)
-	assert.Equal(t, "payments-dek", rel.KeyID)
+	assert.Equal(t, testKeyID, rel.KeyID)
 	assert.Equal(t, resultName, rel.ResultID)
 	assert.Equal(t, SuiteDHKEMP256HKDFSHA256AES256GCM, rel.Suite)
-	assert.Equal(t, Info("payments-dek"), rel.Info)
-	assert.NotContains(t, string(rel.Ciphertext), string(material))
+	assert.Equal(t, mustInfo(t, rel.Suite, resultName, testKeyID), rel.Info)
+	assert.NotContains(t, string(rel.Ciphertext), string(req.Material))
 
-	opened, err := openRelease(t, priv, rel)
+	opened, err := openRelease(t, f.priv, rel.Info, rel)
 	require.NoError(t, err)
-	assert.Equal(t, material, opened)
+	assert.Equal(t, req.Material, opened)
 
-	_, err = openRelease(t, workloadKey(t), rel)
-	assert.Error(t, err, "a key the evidence did not bind cannot open the release")
+	_, err = openRelease(t, workloadKey(t), rel.Info, rel)
+	assert.Error(t, err, "another key cannot open the release")
 
-	require.Len(t, sink.events, 1)
-	ev := sink.events[0]
-	assert.True(t, ev.Released)
-	assert.Equal(t, "payments-dek", ev.KeyID)
+	require.Len(t, f.sink.events, 1)
+	ev := f.sink.events[0]
+	assert.Equal(t, VerdictReleased, ev.Verdict)
+	assert.Equal(t, testTenant, ev.Tenant)
+	assert.Equal(t, testCaller, ev.Caller)
+	assert.Equal(t, testKeyID, ev.KeyID)
 	assert.Equal(t, resultName, ev.ResultID)
 	assert.Equal(t, formatSNP, ev.Format)
-	assert.Empty(t, ev.Reason)
 	assert.Equal(t, testNow, ev.At)
 }
 
-// Evidence exactly at the maximum age still releases.
-func TestReleaseKeyAtMaximumAge(t *testing.T) {
-	r := newTestReleaser(t, &recordingSink{})
-	priv := workloadKey(t)
-	a := boundAppraisal(t, priv.PublicKey())
-	a.evidenceTime = testNow.Add(-5 * time.Minute)
+// The chosen suite is the first offered name in the allowed set.
+func TestReleaseKeyChoosesFirstAllowedOffer(t *testing.T) {
+	f := newFixture(t)
+	req, a := f.request(t)
+	req.Suites = []Suite{suiteX25519, SuiteDHKEMP256HKDFSHA256AES256GCM}
+	bind(t, req, a)
 
-	rel, err := r.ReleaseKey(context.Background(), Request{Record: testRecord(), Material: keyMaterial(t), Appraisal: a})
+	rel, err := f.r.ReleaseKey(context.Background(), req)
 	require.NoError(t, err)
-	assert.NotNil(t, rel)
+	assert.Equal(t, SuiteDHKEMP256HKDFSHA256AES256GCM, rel.Suite)
 }
 
-// Every unmet condition is a typed refusal that carries no key material,
-// and every refusal is audited with the attestation result it judged.
-func TestReleaseKeyRefusals(t *testing.T) {
+// Evidence age runs from the nonce's issue: a nonce issued exactly the
+// maximum age ago still releases, and a condition with no age of its own
+// takes the server's maximum.
+func TestReleaseKeyEvidenceAgeFromNonceIssue(t *testing.T) {
+	f := newFixture(t)
+	req, a := f.request(t)
+	req.Nonce = f.issue(t, testKeyID, testNow.Add(-5*time.Minute))
+	bind(t, req, a)
+	_, err := f.r.ReleaseKey(context.Background(), req)
+	require.NoError(t, err)
+
+	f = newFixture(t, WithMaxEvidenceAge(10*time.Minute))
+	req, a = f.request(t)
+	req.Record.Policy.Release.MaxEvidenceAgeSeconds = 0
+	req.Nonce = f.issue(t, testKeyID, testNow.Add(-9*time.Minute))
+	bind(t, req, a)
+	_, err = f.r.ReleaseKey(context.Background(), req)
+	require.NoError(t, err, "the server maximum applies")
+
+	req, a = f.request(t)
+	req.Record.Policy.Release.MaxEvidenceAgeSeconds = 0
+	req.Nonce = f.issue(t, testKeyID, testNow.Add(-11*time.Minute))
+	bind(t, req, a)
+	_, err = f.r.ReleaseKey(context.Background(), req)
+	assert.ErrorIs(t, err, ErrEvidenceStale)
+}
+
+// TestBindingDigest_Vectors pins the binding digest of fixed inputs and
+// shows that the release is refused when the evidence binds another offer,
+// hash name, nonce or key than the request presents.
+func TestBindingDigest_Vectors(t *testing.T) {
+	nonce := bytes.Repeat([]byte{0x07}, NonceSize)
+	spki := []byte("spki-der")
+	got, err := BindingDigest(Params{BindingHash: "SHA-512", Suites: []Suite{SuiteDHKEMP256HKDFSHA256AES256GCM}}, nonce, spki)
+	require.NoError(t, err)
+	assert.Equal(t, bindingVector, hex.EncodeToString(got))
+
 	other := workloadKey(t)
-	cases := []struct {
-		name   string
-		reason Reason
-		record func(*keypolicy.Record)
-		apprl  func(*fakeAppraisal)
-	}{
-		{name: "key disabled", reason: ReasonKeyUnavailable, record: func(r *keypolicy.Record) { r.Status = keypolicy.StatusDisabled }},
-		{name: "no policy", reason: ReasonNoCondition, record: func(r *keypolicy.Record) { r.Policy = nil }},
-		{name: "no condition", reason: ReasonNoCondition, record: func(r *keypolicy.Record) { r.Policy.Release = nil }},
-		{name: "invalid condition", reason: ReasonInvalidCondition, record: func(r *keypolicy.Record) { r.Policy.Release.MaxEvidenceAgeSeconds = 0 }},
-		{name: "not verified", reason: ReasonNotVerified, apprl: func(a *fakeAppraisal) { a.verified = false }},
-		{name: "unregistered format", reason: ReasonUnknownFormat, apprl: func(a *fakeAppraisal) { a.format = "test/unknown" }},
-		{name: "class not allowed", reason: ReasonPlatformClass, apprl: func(a *fakeAppraisal) { a.format = formatTPM }},
-		{name: "reference values not named", reason: ReasonReferenceValues, apprl: func(a *fakeAppraisal) { a.refValues = "other-values" }},
-		{name: "measurement missing", reason: ReasonMeasurement, apprl: func(a *fakeAppraisal) { delete(a.measurements, "launch") }},
-		{name: "measurement differs", reason: ReasonMeasurement, apprl: func(a *fakeAppraisal) { a.measurements["launch"] = []byte{0xaa, 0xbb, 0xcd} }},
-		{name: "policy exception in log", reason: ReasonPolicyException, apprl: func(a *fakeAppraisal) { a.exceptions = []string{"secure-boot-disabled"} }},
-		{name: "evidence too old", reason: ReasonEvidenceStale, apprl: func(a *fakeAppraisal) { a.evidenceTime = testNow.Add(-5*time.Minute - time.Second) }},
-		{name: "evidence time missing", reason: ReasonEvidenceStale, apprl: func(a *fakeAppraisal) { a.evidenceTime = time.Time{} }},
-		{name: "evidence from the future", reason: ReasonEvidenceFuture, apprl: func(a *fakeAppraisal) { a.evidenceTime = testNow.Add(time.Second) }},
-		{name: "binding mismatch", reason: ReasonKeyBinding, apprl: func(a *fakeAppraisal) { a.boundKey = other.PublicKey().Bytes() }},
-		{name: "binding not SHA-512", reason: ReasonKeyBinding, apprl: func(a *fakeAppraisal) { a.binding = a.binding[:32] }},
-		{name: "bound key not P-256", reason: ReasonKeyBinding, apprl: func(a *fakeAppraisal) {
-			a.boundKey = []byte("not a key")
-			sum := sha512.Sum512(a.boundKey)
-			a.binding = sum[:]
-		}},
+	cases := map[string]func(t *testing.T, f *fixture, p *Params, nonce, spki *[]byte){
+		"offer": func(_ *testing.T, _ *fixture, p *Params, _, _ *[]byte) {
+			p.Suites = []Suite{SuiteDHKEMP256HKDFSHA256AES256GCM}
+		},
+		"hash name": func(_ *testing.T, _ *fixture, p *Params, _, _ *[]byte) { p.BindingHash = "SHA-384" },
+		"nonce": func(t *testing.T, f *fixture, _ *Params, nonce, _ *[]byte) {
+			*nonce = f.issue(t, testKeyID, testNow)
+		},
+		"key": func(t *testing.T, _ *fixture, _ *Params, _, spki *[]byte) { *spki = spkiOf(t, other.PublicKey()) },
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			sink := &recordingSink{}
-			r := newTestReleaser(t, sink)
-			priv := workloadKey(t)
-			rec := testRecord()
-			if tc.record != nil {
-				tc.record(rec)
-			}
-			a := boundAppraisal(t, priv.PublicKey())
-			if tc.apprl != nil {
-				tc.apprl(a)
-			}
+	for name, change := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, WithAllowed(nil, cryptoagility.NewSet("SHA-384", "SHA-512")))
+			req, a := f.request(t)
+			p := Params{BindingHash: DefaultBindingHash}
+			n, k := req.Nonce, req.RecipientPublicKey
+			change(t, f, &p, &n, &k)
+			d, err := BindingDigest(p, n, k)
+			require.NoError(t, err)
+			a.binding = d
 
-			rel, err := r.ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: a})
-			assert.Nil(t, rel, "a refusal returns no key material")
-			var refusal *RefusalError
-			require.True(t, errors.As(err, &refusal), "got %v", err)
-			assert.Equal(t, tc.reason, refusal.Reason)
-			assert.Equal(t, "payments-dek", refusal.KeyID)
-			assert.Equal(t, resultName, refusal.ResultID)
-			assert.Contains(t, refusal.Error(), string(tc.reason))
-
-			require.Len(t, sink.events, 1)
-			ev := sink.events[0]
-			assert.False(t, ev.Released)
-			assert.Equal(t, tc.reason, ev.Reason)
-			assert.Equal(t, resultName, ev.ResultID)
-			assert.Equal(t, "payments-dek", ev.KeyID)
+			_, err = f.r.ReleaseKey(context.Background(), req)
+			assert.ErrorIs(t, err, ErrEvidenceNotBound)
 		})
 	}
 }
 
+// bindingVector is SHA-512("xkms-key-release-v1" ‖ P ‖ nonce ‖ spki) for
+// P = SHA-512 and the default suite, 32 bytes of 0x07 and "spki-der",
+// computed apart from this package.
+const bindingVector = "0d853a85aaa2b0b802da0aec15469f060ec331c899a8eab2453e7303a5f6959b07d4aa3c3ef5ba7f6fa9b7cfdfa38dfec365530dae7f4f57a22331469399985d"
+
+// TestInfo_BindsSuiteResultAndKey pins the info's encoding and shows that
+// a release opens only with the info of its own suite, result and key.
+func TestInfo_BindsSuiteResultAndKey(t *testing.T) {
+	info := mustInfo(t, SuiteDHKEMP256HKDFSHA256AES256GCM, resultName, testKeyID)
+	want := []byte("xkms-key-release-v1")
+	for _, v := range []string{string(SuiteDHKEMP256HKDFSHA256AES256GCM), resultName, testKeyID} {
+		want = binary.BigEndian.AppendUint16(want, uint16(len(v)))
+		want = append(want, v...)
+	}
+	assert.Equal(t, want, info)
+
+	assert.NotEqual(t, mustInfo(t, "ab", "c", "k"), mustInfo(t, "a", "bc", "k"), "lengths keep the fields apart")
+
+	f := newFixture(t)
+	req, _ := f.request(t)
+	rel, err := f.r.ReleaseKey(context.Background(), req)
+	require.NoError(t, err)
+	assert.Equal(t, info, rel.Info)
+	for name, other := range map[string][]byte{
+		"suite":  mustInfo(t, suiteX25519, resultName, testKeyID),
+		"result": mustInfo(t, SuiteDHKEMP256HKDFSHA256AES256GCM, "ar-0002", testKeyID),
+		"key":    mustInfo(t, SuiteDHKEMP256HKDFSHA256AES256GCM, resultName, "other-dek"),
+	} {
+		_, err := openRelease(t, f.priv, other, rel)
+		assert.Error(t, err, "another %s does not open the release", name)
+	}
+
+	for _, bad := range [][3]string{{"", resultName, testKeyID}, {string(SuiteDHKEMP256HKDFSHA256AES256GCM), "", testKeyID}, {string(SuiteDHKEMP256HKDFSHA256AES256GCM), resultName, ""}} {
+		_, err := Info(Suite(bad[0]), bad[1], bad[2])
+		assert.ErrorIs(t, err, ErrInvalidInfo)
+	}
+}
+
+// TestJudge_OrderOfRefusals breaks every step of section 7 at once, then
+// mends them one by one: each call is refused with the error of the first
+// step still broken, and the call with every step mended releases.
+func TestJudge_OrderOfRefusals(t *testing.T) {
+	steps := []struct {
+		err    error
+		break_ func(t *testing.T, f *fixture, req *Request, a *fakeAppraisal)
+	}{
+		{ErrReleaseNotPermitted, func(_ *testing.T, _ *fixture, req *Request, _ *fakeAppraisal) { req.Caller = "" }},
+		{ErrNoReleasePolicy, func(_ *testing.T, _ *fixture, req *Request, _ *fakeAppraisal) { req.Record.Policy.Release = nil }},
+		{ErrReleaseNonceInvalid, func(t *testing.T, f *fixture, req *Request, _ *fakeAppraisal) {
+			req.Nonce = f.issue(t, "other-dek", testNow)
+		}},
+		{ErrEvidenceStale, func(t *testing.T, f *fixture, req *Request, _ *fakeAppraisal) {
+			if bytes.Equal(req.Nonce, f.lastNonce) { // the nonce step is mended
+				req.Nonce = f.issue(t, testKeyID, testNow.Add(-time.Hour+time.Second))
+			}
+		}},
+		{ErrReleaseClassUnsupported, func(_ *testing.T, _ *fixture, _ *Request, a *fakeAppraisal) { a.format = "test/unknown" }},
+		{ErrCollateralUnavailable, func(_ *testing.T, _ *fixture, _ *Request, a *fakeAppraisal) {
+			a.failure = fmt.Errorf("vcek: %w", ErrCollateralUnavailable)
+		}},
+		{ErrEvidenceRefused, func(_ *testing.T, _ *fixture, _ *Request, a *fakeAppraisal) { a.refValues = "other-values" }},
+		{ErrNoAllowedAlgorithm, func(_ *testing.T, _ *fixture, req *Request, _ *fakeAppraisal) { req.Suites = []Suite{suiteX25519} }},
+		{ErrEvidenceNotBound, func(_ *testing.T, _ *fixture, _ *Request, a *fakeAppraisal) { a.binding = make([]byte, ReportDataSize) }},
+		{ErrReleaseClassRefused, func(_ *testing.T, _ *fixture, _ *Request, a *fakeAppraisal) { a.tcb = keypolicy.TCB{"snp": 21} }},
+		{ErrLaunchMeasurementAbsent, func(_ *testing.T, _ *fixture, _ *Request, a *fakeAppraisal) { a.entries = [][]byte{{0x01}} }},
+		{ErrPolicyExceptionPresent, func(_ *testing.T, _ *fixture, _ *Request, a *fakeAppraisal) {
+			a.exceptions = []string{"secure-boot-disabled"}
+		}},
+	}
+	for mended := 0; mended <= len(steps); mended++ {
+		f := newFixture(t)
+		req, a := f.request(t)
+		f.lastNonce = req.Nonce
+		for _, s := range steps[mended:] {
+			s.break_(t, f, &req, a)
+		}
+		if mended <= 7 { // the binding step is mended or broken on its own
+			bind(t, req, a)
+		}
+		rel, err := f.r.ReleaseKey(context.Background(), req)
+		if mended == len(steps) {
+			require.NoError(t, err, "every step mended")
+			assert.NotNil(t, rel)
+			continue
+		}
+		require.ErrorIs(t, err, steps[mended].err, "steps before %d mended", mended)
+		assert.Nil(t, rel)
+		require.Len(t, f.sink.events, 1)
+		assert.Equal(t, ErrorName(steps[mended].err), f.sink.events[0].Verdict)
+	}
+}
+
+// TestJudge_ExceptionsRefusedWhenForbidden: policy exceptions in the log
+// block a release only when the condition sets ForbidExceptions, and then
+// the log must replay to prove there are none.
+func TestJudge_ExceptionsRefusedWhenForbidden(t *testing.T) {
+	f := newFixture(t)
+	req, a := f.request(t)
+	req.Record.Policy.Release.ForbidExceptions = false
+	a.exceptions = []string{"secure-boot-disabled"}
+	_, err := f.r.ReleaseKey(context.Background(), req)
+	require.NoError(t, err, "exceptions do not block without ForbidExceptions")
+
+	req, a = f.request(t)
+	a.exceptions = []string{"secure-boot-disabled"}
+	_, err = f.r.ReleaseKey(context.Background(), req)
+	assert.ErrorIs(t, err, ErrPolicyExceptionPresent)
+
+	req, a = f.request(t)
+	req.Record.Policy.Release.LaunchMeasurements = nil
+	a.replayed = false
+	_, err = f.r.ReleaseKey(context.Background(), req)
+	assert.ErrorIs(t, err, ErrLaunchMeasurementAbsent, "no exception is proven without a replayed log")
+
+	req, a = f.request(t)
+	req.Record.Policy.Release.LaunchMeasurements = nil
+	req.Record.Policy.Release.ForbidExceptions = false
+	a.replayed, a.entries = false, nil
+	_, err = f.r.ReleaseKey(context.Background(), req)
+	assert.NoError(t, err, "a node-level key without ForbidExceptions needs no log")
+}
+
+// assertRefused runs a passing request changed by change and checks that
+// it is refused with want, audited under want's section 10 name, and
+// carries no key material.
+func assertRefused(t *testing.T, want error, change func(t *testing.T, f *fixture, req *Request, a *fakeAppraisal)) {
+	t.Helper()
+	f := newFixture(t)
+	req, a := f.request(t)
+	change(t, f, &req, a)
+	rel, err := f.r.ReleaseKey(context.Background(), req)
+	assert.Nil(t, rel, "a refusal returns no key material")
+	var refusal *RefusalError
+	require.True(t, errors.As(err, &refusal), "got %v", err)
+	require.ErrorIs(t, err, want)
+	assert.Equal(t, testKeyID, refusal.KeyID)
+	assert.Equal(t, resultName, refusal.ResultID)
+	assert.Contains(t, refusal.Error(), ErrorName(want))
+	assert.NotContains(t, refusal.Error(), string(req.Material))
+	require.Len(t, f.sink.events, 1)
+	assert.Equal(t, ErrorName(want), f.sink.events[0].Verdict)
+	assert.Equal(t, resultName, f.sink.events[0].ResultID)
+}
+
+func TestReleaseKey_ErrReleaseNotPermitted(t *testing.T) {
+	for name, change := range map[string]func(*Request){
+		"unauthenticated":  func(req *Request) { req.Caller = "" },
+		"denied principal": func(req *Request) { req.Record.Policy.DeniedPrincipals = []string{testCaller} },
+		"not allowed":      func(req *Request) { req.Record.Policy.AllowedPrincipals = []string{"spiffe://acme/other"} },
+		"operation":        func(req *Request) { req.Record.Policy.AllowedOperations = []keypolicy.Operation{keypolicy.OpDecrypt} },
+		"key disabled":     func(req *Request) { req.Record.Status = keypolicy.StatusDisabled },
+		"policy expired":   func(req *Request) { req.Record.Policy.ExpiresAt = testNow.Unix() },
+		"uses exhausted":   func(req *Request) { req.Record.Policy.MaxUsageCount, req.Record.Usage.Uses = 1, 1 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			assertRefused(t, ErrReleaseNotPermitted, func(_ *testing.T, _ *fixture, req *Request, _ *fakeAppraisal) { change(req) })
+		})
+	}
+}
+
+func TestReleaseKey_ErrNoReleasePolicy(t *testing.T) {
+	assertRefused(t, ErrNoReleasePolicy, func(_ *testing.T, _ *fixture, req *Request, _ *fakeAppraisal) {
+		req.Record.Policy.Release = nil
+	})
+	assertRefused(t, ErrNoReleasePolicy, func(_ *testing.T, _ *fixture, req *Request, _ *fakeAppraisal) {
+		req.Record.Policy = nil
+	})
+	assertRefused(t, ErrNoReleasePolicy, func(_ *testing.T, _ *fixture, req *Request, _ *fakeAppraisal) {
+		req.Record.Policy.Release.PlatformClasses = nil
+	})
+}
+
+func TestReleaseKey_ErrReleaseNonceInvalid(t *testing.T) {
+	assertRefused(t, ErrReleaseNonceInvalid, func(t *testing.T, f *fixture, req *Request, _ *fakeAppraisal) {
+		req.Nonce = f.issue(t, "other-dek", testNow)
+	})
+	assertRefused(t, ErrReleaseNonceInvalid, func(_ *testing.T, _ *fixture, req *Request, _ *fakeAppraisal) {
+		req.Nonce = bytes.Repeat([]byte{1}, NonceSize)
+	})
+
+	// A nonce is single use: a second call with it is refused.
+	f := newFixture(t)
+	req, _ := f.request(t)
+	_, err := f.r.ReleaseKey(context.Background(), req)
+	require.NoError(t, err)
+	_, err = f.r.ReleaseKey(context.Background(), req)
+	assert.ErrorIs(t, err, ErrReleaseNonceInvalid)
+}
+
+func TestReleaseKey_ErrEvidenceStale(t *testing.T) {
+	assertRefused(t, ErrEvidenceStale, func(t *testing.T, f *fixture, req *Request, a *fakeAppraisal) {
+		req.Nonce = f.issue(t, testKeyID, testNow.Add(-5*time.Minute-time.Second))
+		bind(t, *req, a)
+	})
+}
+
+func TestReleaseKey_ErrReleaseClassUnsupported(t *testing.T) {
+	assertRefused(t, ErrReleaseClassUnsupported, func(_ *testing.T, _ *fixture, _ *Request, a *fakeAppraisal) {
+		a.format = "test/unknown"
+	})
+}
+
+func TestReleaseKey_ErrEvidenceRefused(t *testing.T) {
+	assertRefused(t, ErrEvidenceRefused, func(_ *testing.T, _ *fixture, _ *Request, a *fakeAppraisal) {
+		a.failure = errors.New("signature")
+	})
+	assertRefused(t, ErrEvidenceRefused, func(_ *testing.T, _ *fixture, _ *Request, a *fakeAppraisal) {
+		a.refValues = "other-values"
+	})
+	f := newFixture(t)
+	req, a := f.request(t)
+	a.refValues = "secret-golden-values"
+	_, err := f.r.ReleaseKey(context.Background(), req)
+	require.ErrorIs(t, err, ErrEvidenceRefused)
+	assert.NotContains(t, err.Error(), "secret-golden-values", "a refusal names the check, not the value")
+}
+
+func TestReleaseKey_ErrCollateralUnavailable(t *testing.T) {
+	assertRefused(t, ErrCollateralUnavailable, func(_ *testing.T, _ *fixture, _ *Request, a *fakeAppraisal) {
+		a.failure = fmt.Errorf("vcek: %w", ErrCollateralUnavailable)
+	})
+}
+
+func TestReleaseKey_ErrNoAllowedAlgorithm(t *testing.T) {
+	assertRefused(t, ErrNoAllowedAlgorithm, func(t *testing.T, _ *fixture, req *Request, a *fakeAppraisal) {
+		req.Suites = []Suite{suiteX25519}
+		bind(t, *req, a)
+	})
+	assertRefused(t, ErrNoAllowedAlgorithm, func(t *testing.T, _ *fixture, req *Request, a *fakeAppraisal) {
+		req.BindingHash = "SHA-384" // computed, but not in the default allowed set
+		bind(t, *req, a)
+	})
+	assertRefused(t, ErrNoAllowedAlgorithm, func(t *testing.T, _ *fixture, req *Request, a *fakeAppraisal) {
+		x, err := ecdh.X25519().GenerateKey(rand.Reader)
+		require.NoError(t, err)
+		req.RecipientPublicKey = spkiOf(t, x.PublicKey())
+		bind(t, *req, a)
+	})
+}
+
+func TestReleaseKey_ErrEvidenceNotBound(t *testing.T) {
+	assertRefused(t, ErrEvidenceNotBound, func(_ *testing.T, _ *fixture, _ *Request, a *fakeAppraisal) {
+		a.binding = a.binding[:32]
+	})
+}
+
+func TestReleaseKey_ErrReleaseClassRefused(t *testing.T) {
+	assertRefused(t, ErrReleaseClassRefused, func(t *testing.T, _ *fixture, req *Request, a *fakeAppraisal) {
+		a.format = formatTPM
+	})
+	assertRefused(t, ErrReleaseClassRefused, func(_ *testing.T, _ *fixture, _ *Request, a *fakeAppraisal) {
+		a.tcb = keypolicy.TCB{"snp": 21, "microcode": 250}
+	})
+	assertRefused(t, ErrReleaseClassRefused, func(_ *testing.T, _ *fixture, _ *Request, a *fakeAppraisal) {
+		a.tcb = nil
+	})
+}
+
+func TestReleaseKey_ErrLaunchMeasurementAbsent(t *testing.T) {
+	assertRefused(t, ErrLaunchMeasurementAbsent, func(_ *testing.T, _ *fixture, _ *Request, a *fakeAppraisal) {
+		a.entries = [][]byte{{0x01}}
+	})
+	assertRefused(t, ErrLaunchMeasurementAbsent, func(_ *testing.T, _ *fixture, _ *Request, a *fakeAppraisal) {
+		a.replayed = false
+	})
+}
+
+func TestReleaseKey_ErrPolicyExceptionPresent(t *testing.T) {
+	assertRefused(t, ErrPolicyExceptionPresent, func(_ *testing.T, _ *fixture, _ *Request, a *fakeAppraisal) {
+		a.exceptions = []string{"secure-boot-disabled"}
+	})
+}
+
+// Every section 10 error has its name; an error outside the set has none.
+func TestErrorName(t *testing.T) {
+	for _, n := range refusalNames {
+		assert.Equal(t, n.name, ErrorName(fmt.Errorf("wrapped: %w", n.err)))
+	}
+	assert.Empty(t, ErrorName(errors.New("other")))
+}
+
+// A nonce store failure that is not a refusal is returned as is and not
+// recorded as a refusal.
+func TestReleaseKeyNonceStoreFailure(t *testing.T) {
+	storeErr := errors.New("store down")
+	sink := &recordingSink{}
+	r, err := NewReleaser(testRegistry(t), failingNonces{storeErr}, sink, WithClock(func() time.Time { return testNow }))
+	require.NoError(t, err)
+	f := newFixture(t)
+	req, _ := f.request(t)
+	_, err = r.ReleaseKey(context.Background(), req)
+	assert.ErrorIs(t, err, storeErr)
+	var refusal *RefusalError
+	assert.False(t, errors.As(err, &refusal))
+	assert.Empty(t, sink.events)
+}
+
+type failingNonces struct{ err error }
+
+func (n failingNonces) Consume(string, string, string, []byte) (time.Time, error) {
+	return time.Time{}, n.err
+}
+
 // A release the audit sink cannot record is withheld.
 func TestReleaseKeyAuditFailureWithholdsKey(t *testing.T) {
+	f := newFixture(t)
 	sinkErr := errors.New("audit store down")
-	sink := &recordingSink{err: sinkErr}
-	r := newTestReleaser(t, sink)
-	priv := workloadKey(t)
+	f.sink.err = sinkErr
+	req, _ := f.request(t)
 
-	rel, err := r.ReleaseKey(context.Background(), Request{Record: testRecord(), Material: keyMaterial(t), Appraisal: boundAppraisal(t, priv.PublicKey())})
+	rel, err := f.r.ReleaseKey(context.Background(), req)
 	assert.Nil(t, rel)
 	var auditErr *AuditError
 	require.True(t, errors.As(err, &auditErr))
@@ -290,38 +667,47 @@ func TestReleaseKeyAuditFailureWithholdsKey(t *testing.T) {
 
 // A refusal the audit sink cannot record still refuses, and reports both.
 func TestReleaseKeyRefusalAuditFailure(t *testing.T) {
+	f := newFixture(t)
 	sinkErr := errors.New("audit store down")
-	r := newTestReleaser(t, &recordingSink{err: sinkErr})
-	priv := workloadKey(t)
-	a := boundAppraisal(t, priv.PublicKey())
-	a.verified = false
+	f.sink.err = sinkErr
+	req, a := f.request(t)
+	a.failure = errors.New("signature")
 
-	rel, err := r.ReleaseKey(context.Background(), Request{Record: testRecord(), Material: keyMaterial(t), Appraisal: a})
+	rel, err := f.r.ReleaseKey(context.Background(), req)
 	assert.Nil(t, rel)
 	var refusal *RefusalError
 	assert.True(t, errors.As(err, &refusal))
 	assert.ErrorIs(t, err, sinkErr)
+	assert.ErrorIs(t, err, ErrEvidenceRefused)
 }
 
 func TestReleaseKeyRejectsMalformedRequests(t *testing.T) {
-	sink := &recordingSink{}
-	r := newTestReleaser(t, sink)
-	priv := workloadKey(t)
+	f := newFixture(t)
 	ctx := context.Background()
+	req, _ := f.request(t)
 
-	_, err := r.ReleaseKey(ctx, Request{Material: keyMaterial(t), Appraisal: boundAppraisal(t, priv.PublicKey())})
+	r := req
+	r.Record = nil
+	_, err := f.r.ReleaseKey(ctx, r)
 	assert.ErrorIs(t, err, ErrNilRecord)
-	_, err = r.ReleaseKey(ctx, Request{Record: testRecord(), Material: keyMaterial(t)})
+	r = req
+	r.Appraisal = nil
+	_, err = f.r.ReleaseKey(ctx, r)
 	assert.ErrorIs(t, err, ErrNilAppraisal)
-	_, err = r.ReleaseKey(ctx, Request{Record: testRecord(), Appraisal: boundAppraisal(t, priv.PublicKey())})
+	r = req
+	r.Material = nil
+	_, err = f.r.ReleaseKey(ctx, r)
 	assert.ErrorIs(t, err, ErrNoMaterial)
-	assert.Empty(t, sink.events, "a malformed request is not a release decision")
+	assert.Empty(t, f.sink.events, "a malformed request is not a release decision")
 }
 
 func TestNewReleaserRejectsNil(t *testing.T) {
-	_, err := NewReleaser(nil, &recordingSink{})
+	nonces := NewChallengeStore(0, nil)
+	_, err := NewReleaser(nil, nonces, &recordingSink{})
 	assert.ErrorIs(t, err, ErrNilRegistry)
-	_, err = NewReleaser(NewRegistry(), nil)
+	_, err = NewReleaser(NewRegistry(), nil, &recordingSink{})
+	assert.ErrorIs(t, err, ErrNilNonces)
+	_, err = NewReleaser(NewRegistry(), nonces, nil)
 	assert.ErrorIs(t, err, ErrNilAuditSink)
 }
 
