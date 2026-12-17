@@ -815,28 +815,34 @@ func TestManager_CloseStopsNamedInstances(t *testing.T) {
 	assert.True(t, ok, "Close records the final generation")
 }
 
-// TestManager_InstancesStartWithoutTheManagersEnvironment proves a vTPM
-// process, named or tenant, does not inherit the Manager's environment: a
+// TestManager_InstancesStartWithoutTheManagersEnvironment proves a named
+// instance's process does not inherit the Manager's environment -- a
 // credential the daemon holds in a variable must not cross into a process
-// that runs as the instance's own user.
+// that runs as the instance's own user -- while a tenant vTPM, which runs as
+// the Manager, keeps it as it did before named instances.
 func TestManager_InstancesStartWithoutTheManagersEnvironment(t *testing.T) {
 	const sentinel = "XKMS_VTPM_TEST_SENTINEL_SECRET"
 	t.Setenv(sentinel, "manager-only-credential")
 	m, _ := newStateManager(t, &fixedKeys{keys: map[string][]byte{InstanceID("a"): key(1), "acme": key(2)}})
 	require.NoError(t, startNamed(t, m, "a"))
 	require.NoError(t, m.Start(context.Background(), "acme"))
-	for name, pid := range map[string]int{"named": m.InstanceStatus("a").PID, "tenant": m.Status("acme").PID} {
+	environOf := func(pid int) map[string]bool {
 		environ, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid))
-		require.NoError(t, err, name)
+		require.NoError(t, err)
+		keys := map[string]bool{}
 		for _, kv := range strings.Split(strings.TrimRight(string(environ), "\x00"), "\x00") {
-			if kv == "" {
-				continue
+			if kv != "" {
+				name, _, _ := strings.Cut(kv, "=")
+				keys[name] = true
 			}
-			key, _, _ := strings.Cut(kv, "=")
-			assert.NotEqual(t, sentinel, key, "the %s instance inherits the Manager's environment", name)
-			assert.Contains(t, childEnvAllowlist, key, "the %s instance carries %q, which is not on the allowlist", name, key)
 		}
+		return keys
 	}
+	for name := range environOf(m.InstanceStatus("a").PID) {
+		assert.NotEqual(t, sentinel, name, "the named instance inherits the Manager's environment")
+		assert.Contains(t, childEnvAllowlist, name, "the named instance carries %q, which is not on the allowlist", name)
+	}
+	assert.True(t, environOf(m.Status("acme").PID)[sentinel], "a tenant vTPM keeps the Manager's environment, as before named instances")
 }
 
 // blockingGenerations is a generationStore whose Save waits for release.

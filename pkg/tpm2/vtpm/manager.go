@@ -550,10 +550,11 @@ type process struct {
 }
 
 // childEnvAllowlist names the only variables of the Manager's environment a
-// vTPM process receives. A daemon may hold credentials in its environment
-// (a DNS provider's API keys, a cloud SDK's secrets), and a named instance
-// runs as its own user: copying the whole environment would hand those
-// credentials across that boundary. swtpm reads no variable to run in
+// named instance's process receives (a tenant vTPM, which runs as the
+// Manager, inherits the whole environment). A daemon may hold credentials
+// in its environment (a DNS provider's API keys, a cloud SDK's secrets),
+// and a named instance runs as its own user: copying the whole environment
+// would hand those credentials across that boundary. swtpm reads no variable to run in
 // either control mode (its options, state key and sockets all come from its
 // arguments and inherited descriptors), so the list keeps only PATH, for
 // any helper the binary or its libraries look up, and TZ, so the
@@ -627,7 +628,12 @@ func (m *Manager) spawn(inst *instance) (*process, error) {
 	// resolveBinary in NewManager, to a regular, executable file; this is
 	// not a re-search of a tainted PATH value at every Start.
 	cmd := exec.Command(m.cfg.Binary, inst.args()...)
-	cmd.Env = childEnv()
+	if inst.name != "" {
+		// Only a named instance crosses to another user; a tenant vTPM
+		// runs as the Manager and inherits its environment as it always
+		// has, which a configured Binary wrapper may depend on.
+		cmd.Env = childEnv()
+	}
 	cmd.ExtraFiles = []*os.File{keyRead, listener} // keyFD, listenFD
 	cmd.SysProcAttr = runAsAttr(inst.runAs)
 
