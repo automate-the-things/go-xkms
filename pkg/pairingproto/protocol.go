@@ -193,6 +193,55 @@ const (
 	// ErrorCodeVaultLocked means a personal operation came while the
 	// caller's password session is locked.
 	ErrorCodeVaultLocked = -32054
+
+	// Phone-only error codes (#2406): refusals the phone's own key store,
+	// session and PIN gate raise, with no desktop equivalent. The phone
+	// names with a desktop equivalent take its number instead:
+	// BiometricNotEnrolled -32041, BiometricLockout -32042, PairingRequired
+	// -32043, VaultNotInitialized -32044, VaultCredentialRejected -32045 and
+	// PasswordStoreLocked -32054.
+
+	// ErrorCodeKeyGenerationFailed means the phone's key store failed to
+	// generate the requested key.
+	ErrorCodeKeyGenerationFailed = -32055
+
+	// ErrorCodeSigningFailed means the phone's key store failed to sign.
+	ErrorCodeSigningFailed = -32056
+
+	// ErrorCodeEncryptionFailed means the phone's key store failed to
+	// encrypt.
+	ErrorCodeEncryptionFailed = -32057
+
+	// ErrorCodeStrongBoxUnavailable means the request asked for a key in a
+	// dedicated secure element (Android StrongBox) the phone does not have.
+	ErrorCodeStrongBoxUnavailable = -32058
+
+	// ErrorCodeSessionExpired means the phone's session with the desktop has
+	// expired; the desktop renegotiates it.
+	ErrorCodeSessionExpired = -32059
+
+	// ErrorCodeRateLimited means the phone refused the request because the
+	// desktop sent too many; the desktop retries later.
+	ErrorCodeRateLimited = -32060
+
+	// ErrorCodeExportFailed means the phone failed to export the key or
+	// data asked for. Distinct from ErrorCodeShareNotExportable, which says
+	// policy forbids the export.
+	ErrorCodeExportFailed = -32061
+
+	// ErrorCodeDeviceAttestationRequired means the phone requires the
+	// desktop to pass device attestation before it serves the method.
+	ErrorCodeDeviceAttestationRequired = -32062
+
+	// ErrorCodePINRequired means the method needs a PIN and none was given.
+	ErrorCodePINRequired = -32063
+
+	// ErrorCodePINIncorrect means the PIN given was wrong.
+	ErrorCodePINIncorrect = -32064
+
+	// ErrorCodePINLocked means the PIN is blocked after too many wrong
+	// attempts.
+	ErrorCodePINLocked = -32065
 )
 
 // requestIDCounter provides unique request IDs.
@@ -434,6 +483,18 @@ var rpcErrorMap = map[int]error{
 	ErrorCodeVaultRelyingPartyMismatch: ErrVaultRelyingPartyMismatch,
 	ErrorCodeVaultPasskeyUnavailable:   ErrVaultPasskeyUnavailable,
 	ErrorCodeVaultLocked:               ErrVaultLocked,
+	// Phone-only error codes.
+	ErrorCodeKeyGenerationFailed:       ErrKeyGenerationFailed,
+	ErrorCodeSigningFailed:             ErrSigningFailed,
+	ErrorCodeEncryptionFailed:          ErrEncryptionFailed,
+	ErrorCodeStrongBoxUnavailable:      ErrStrongBoxUnavailable,
+	ErrorCodeSessionExpired:            ErrSessionExpired,
+	ErrorCodeRateLimited:               ErrRateLimited,
+	ErrorCodeExportFailed:              ErrExportFailed,
+	ErrorCodeDeviceAttestationRequired: ErrDeviceAttestationRequired,
+	ErrorCodePINRequired:               ErrPINRequired,
+	ErrorCodePINIncorrect:              ErrPINIncorrect,
+	ErrorCodePINLocked:                 ErrPINLocked,
 }
 
 // MapRPCError maps JSON-RPC error codes to package errors.

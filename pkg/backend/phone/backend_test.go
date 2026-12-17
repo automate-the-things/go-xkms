@@ -1369,6 +1369,17 @@ func TestMapRPCError_AllMappedCodes(t *testing.T) {
 		{"OperationDenied", pairingproto.ErrorCodeOperationDenied, ErrProtocolError},
 		{"InvalidPublicKey", pairingproto.ErrorCodeInvalidPublicKey, ErrInvalidPublicKey},
 		{"DecryptFailed", pairingproto.ErrorCodeDecryptFailed, ErrProtocolError},
+		{"KeyGenerationFailed", pairingproto.ErrorCodeKeyGenerationFailed, pairingproto.ErrKeyGenerationFailed},
+		{"SigningFailed", pairingproto.ErrorCodeSigningFailed, pairingproto.ErrSigningFailed},
+		{"EncryptionFailed", pairingproto.ErrorCodeEncryptionFailed, pairingproto.ErrEncryptionFailed},
+		{"StrongBoxUnavailable", pairingproto.ErrorCodeStrongBoxUnavailable, pairingproto.ErrStrongBoxUnavailable},
+		{"SessionExpired", pairingproto.ErrorCodeSessionExpired, pairingproto.ErrSessionExpired},
+		{"RateLimited", pairingproto.ErrorCodeRateLimited, pairingproto.ErrRateLimited},
+		{"ExportFailed", pairingproto.ErrorCodeExportFailed, pairingproto.ErrExportFailed},
+		{"DeviceAttestationRequired", pairingproto.ErrorCodeDeviceAttestationRequired, pairingproto.ErrDeviceAttestationRequired},
+		{"PINRequired", pairingproto.ErrorCodePINRequired, pairingproto.ErrPINRequired},
+		{"PINIncorrect", pairingproto.ErrorCodePINIncorrect, pairingproto.ErrPINIncorrect},
+		{"PINLocked", pairingproto.ErrorCodePINLocked, pairingproto.ErrPINLocked},
 	}
 
 	for _, tc := range tests {

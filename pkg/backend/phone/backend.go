@@ -104,6 +104,19 @@ var rpcErrorMapping = map[int]error{
 	pairingproto.ErrorCodeOperationDenied:   ErrProtocolError,
 	pairingproto.ErrorCodeInvalidPublicKey:  ErrInvalidPublicKey,
 	pairingproto.ErrorCodeDecryptFailed:     ErrProtocolError,
+	// Phone-only codes (#2406) keep pairingproto's sentinel, so errors.Is
+	// tells them apart.
+	pairingproto.ErrorCodeKeyGenerationFailed:       pairingproto.ErrKeyGenerationFailed,
+	pairingproto.ErrorCodeSigningFailed:             pairingproto.ErrSigningFailed,
+	pairingproto.ErrorCodeEncryptionFailed:          pairingproto.ErrEncryptionFailed,
+	pairingproto.ErrorCodeStrongBoxUnavailable:      pairingproto.ErrStrongBoxUnavailable,
+	pairingproto.ErrorCodeSessionExpired:            pairingproto.ErrSessionExpired,
+	pairingproto.ErrorCodeRateLimited:               pairingproto.ErrRateLimited,
+	pairingproto.ErrorCodeExportFailed:              pairingproto.ErrExportFailed,
+	pairingproto.ErrorCodeDeviceAttestationRequired: pairingproto.ErrDeviceAttestationRequired,
+	pairingproto.ErrorCodePINRequired:               pairingproto.ErrPINRequired,
+	pairingproto.ErrorCodePINIncorrect:              pairingproto.ErrPINIncorrect,
+	pairingproto.ErrorCodePINLocked:                 pairingproto.ErrPINLocked,
 }
 
 // Compile-time interface satisfaction checks.
