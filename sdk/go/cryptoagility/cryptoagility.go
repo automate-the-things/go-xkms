@@ -94,6 +94,8 @@ var (
 	ParseName = pkgca.ParseName
 	// ClassOf returns the class of a name of a kind.
 	ClassOf = pkgca.ClassOf
+	// ParseClass returns the class a String form names; "" is ClassNone.
+	ParseClass = pkgca.ParseClass
 	// ParseSuite parses a key-encapsulation suite name.
 	ParseSuite = pkgca.ParseSuite
 	// ParseHybrid parses a hybrid signature name.
