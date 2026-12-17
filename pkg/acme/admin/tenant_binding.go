@@ -16,6 +16,7 @@ package admin
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	db "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -78,17 +79,21 @@ func (e *PlatformScopeError) Unwrap() error {
 }
 
 // callerTenant reports the tenant a tenant-scoped caller is confined to, and
-// whether the caller is confined at all. A cross-tenant identity
-// (auth.IsCrossTenant: no identity, an empty tenant, or the reserved system
-// tenant) is not confined. No identity means an in-process caller that did
-// not come through a transport: every admin transport authenticates before
-// it reaches the service and publishes the identity it resolved.
-func callerTenant(ctx context.Context) (string, bool) {
+// whether the caller is confined at all. A platform-scoped identity
+// (auth.IsPlatformScoped: an empty tenant or the reserved system tenant) is
+// not confined. A context with no identity is refused with
+// auth.ErrUnauthenticated: every admin transport authenticates before it
+// reaches the service and publishes the identity it resolved, and an
+// in-process caller binds its own.
+func callerTenant(ctx context.Context) (string, bool, error) {
 	identity := auth.GetIdentity(ctx)
-	if auth.IsCrossTenant(identity) {
-		return "", false
+	if identity == nil {
+		return "", false, auth.ErrUnauthenticated
 	}
-	return identity.TenantID, true
+	if auth.IsPlatformScoped(identity) {
+		return "", false, nil
+	}
+	return identity.TenantID, true, nil
 }
 
 // admitTenant enforces the tenant binding for an operation that addresses
@@ -102,8 +107,12 @@ func callerTenant(ctx context.Context) (string, bool) {
 // The rule is auth.AdmitTenant's: a cross-tenant caller may address any
 // tenant, a tenant-scoped caller only its own (qrdbsdk.OwnTenant). Its
 // *qrdbsdk.CrossTenantDeniedError is answered with a *TenantBindingError,
-// which reads as not-found.
+// which reads as not-found. A context with no identity is refused with
+// auth.ErrUnauthenticated.
 func admitTenant(ctx context.Context, op, target string) error {
+	if auth.GetIdentity(ctx) == nil {
+		return fmt.Errorf("%s: %w", op, auth.ErrUnauthenticated)
+	}
 	err := auth.AdmitTenant(ctx, op, target)
 	var denied *qrdbsdk.CrossTenantDeniedError
 	if errors.As(err, &denied) {

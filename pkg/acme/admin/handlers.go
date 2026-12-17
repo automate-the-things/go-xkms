@@ -22,7 +22,6 @@ import (
 	"time"
 
 	"github.com/gorilla/mux"
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/audit"
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
@@ -414,10 +413,15 @@ func (h *Handlers) GetStats(w http.ResponseWriter, r *http.Request) {
 //
 // The trail records no tenant for its events, so it cannot be confined to one:
 // reading it is a platform operation, and a caller outside the system tenant
-// (qrdbsdk.IdentityIsSystemTenant) is answered exactly as a caller lacking
-// audit:read is.
+// (auth.IsPlatformScoped) is answered exactly as a caller lacking audit:read
+// is. A request with no identity is answered 401.
 func (h *Handlers) ListAuditLogs(w http.ResponseWriter, r *http.Request) {
-	if !qrdbsdk.IdentityIsSystemTenant(auth.GetIdentity(r.Context())) {
+	identity := auth.GetIdentity(r.Context())
+	if identity == nil {
+		writeProblem(w, http.StatusUnauthorized, problemUnauthorized, "Authentication required")
+		return
+	}
+	if !auth.IsPlatformScoped(identity) {
 		writePermissionDenied(w)
 		return
 	}
