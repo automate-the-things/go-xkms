@@ -176,7 +176,7 @@ func TestHostRefresh_NoBinderRefused(t *testing.T) {
 
 	_, err := srv.tokenIssuer.Refresh(context.Background(), pair.RefreshToken)
 	require.ErrorIs(t, err, ErrRefreshUserBinderRequired)
-	require.Contains(t, ErrRefreshUserBinderRequired.Error(), "UserCallContext")
+	require.Contains(t, ErrRefreshUserBinderRequired.Error(), "HostConfig.UserCallContext")
 }
 
 // TestHostRefresh_UserCallContextGetsTokenTenant pins that a host's
@@ -189,6 +189,89 @@ func TestHostRefresh_UserCallContextGetsTokenTenant(t *testing.T) {
 	_, err := srv.tokenIssuer.Refresh(qrdbsdk.ContextWithTenant(context.Background(), "other"), pair.RefreshToken)
 	require.NoError(t, err)
 	require.Equal(t, []string{DefaultWebAuthnTenant}, binds.tenants)
+}
+
+
+// acmeTenant is the admitted non-system tenant of the tenant refresh tests.
+const acmeTenant = "acme"
+
+// errAcmeBind is the binder error the tenant refresh tests expect a refresh to
+// return.
+var errAcmeBind = errors.New("binder refuses tenant acme")
+
+// newTenantRefreshFixture builds an issuer whose acmeTenant is admitted and
+// whose users resolve through that tenant's own user client, and mints a
+// session for alice of acmeTenant. admitted records whether admission ran on
+// the caller's context (no binder value on it).
+func newTenantRefreshFixture(t *testing.T, userBind func(context.Context, string) (context.Context, error)) (*token.Issuer, *token.Pair, *qrdbtransport.User, *qrdbsdk.Client, *[]bool) {
+	t.Helper()
+	client, _ := newFakeQRDBClient(t)
+	u, err := client.Users().CreateUser(context.Background(), &qrdbtransport.CreateUserRequest{
+		Username: "alice", Email: "alice@example.com", TenantID: acmeTenant,
+	})
+	require.NoError(t, err)
+	var admitted []bool
+	issuer, err := BuildTokenIssuer(context.Background(), TokenIssuerParams{
+		Backend:          xkmsmocks.NewMockKeyStore(),
+		BackendName:      "test",
+		QRDBClient:       client,
+		StoreCallContext: recordBind,
+		UserCallContext:  userBind,
+		TenantUsers:      func(string) qrdbtransport.UserClient { return client.Users() },
+		TenantExists: func(ctx context.Context, tenantID string) (bool, error) {
+			tenant, _ := qrdbsdk.TenantFromContext(ctx)
+			admitted = append(admitted, tenant != acmeTenant)
+			return tenantID == acmeTenant, nil
+		},
+	})
+	require.NoError(t, err)
+	pair, err := issuer.Mint(context.Background(), &auth.Identity{
+		Subject:  "alice",
+		TenantID: acmeTenant,
+		Metadata: map[string]string{auth.SubjectKindMetadataKey: auth.SubjectKindUsername},
+	})
+	require.NoError(t, err)
+	return issuer, pair, u, client, &admitted
+}
+
+// TestRefresh_TenantUserBinderErrorReachesCaller pins that the user re-check
+// binder runs for a token of an admitted non-system tenant too: its error is
+// the refresh's.
+func TestRefresh_TenantUserBinderErrorReachesCaller(t *testing.T) {
+	issuer, pair, _, _, _ := newTenantRefreshFixture(t, func(ctx context.Context, tenantID string) (context.Context, error) {
+		if tenantID == acmeTenant {
+			return nil, errAcmeBind
+		}
+		return ctx, nil
+	})
+
+	_, err := issuer.Refresh(context.Background(), pair.RefreshToken)
+	require.ErrorIs(t, err, errAcmeBind)
+}
+
+// TestRefresh_TenantDisabledUserRefused pins that a disabled user of an
+// admitted non-system tenant cannot refresh, that the re-check ran through
+// the binder for that tenant, and that admission ran on the caller's context.
+func TestRefresh_TenantDisabledUserRefused(t *testing.T) {
+	binds := &userBinds{}
+	issuer, pair, u, client, admitted := newTenantRefreshFixture(t, binds.bind)
+	require.NoError(t, client.Users().DisableUser(context.Background(), u.ID))
+
+	_, err := issuer.Refresh(context.Background(), pair.RefreshToken)
+	require.ErrorIs(t, err, auth.ErrUserDisabled)
+	require.Equal(t, []string{acmeTenant}, binds.tenants)
+	require.Equal(t, []bool{true}, *admitted)
+}
+
+// TestRefresh_TenantUserRefreshes pins that an enabled user of an admitted
+// non-system tenant still refreshes through the binder.
+func TestRefresh_TenantUserRefreshes(t *testing.T) {
+	binds := &userBinds{}
+	issuer, pair, _, _, _ := newTenantRefreshFixture(t, binds.bind)
+
+	_, err := issuer.Refresh(context.Background(), pair.RefreshToken)
+	require.NoError(t, err)
+	require.Equal(t, []string{acmeTenant}, binds.tenants)
 }
 
 // userResolverFunc adapts a function to token.UserResolver.
