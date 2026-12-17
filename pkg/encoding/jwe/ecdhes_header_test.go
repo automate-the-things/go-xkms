@@ -303,3 +303,61 @@ func TestECDHESCompressedInteropWithGoJose(t *testing.T) {
 		}
 	}
 }
+
+// tamperedProtectedHeader checks that the protected segment, exactly as
+// written, is the AAD: a changed kid or a re-encoding of the same header
+// JSON fails authentication and releases no plaintext.
+func tamperedProtectedHeader(t *testing.T) {
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	plaintext := []byte("tamper payload")
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+	for _, alg := range ecdhesAlgs {
+		e, err := NewEncrypter(alg, "A256GCM", &priv.PublicKey)
+		require.NoError(t, err)
+		reencoded := false
+		for _, kid := range []string{"k-1", "k-12", "k-123"} {
+			compact, err := e.EncryptWithHeader(plaintext, map[string]interface{}{"kid": kid})
+			require.NoError(t, err)
+			got, err := NewDecrypter().Decrypt(compact, priv)
+			require.NoError(t, err, alg)
+			require.Equal(t, plaintext, got, alg)
+
+			changed := rewriteHeader(t, compact, func(h map[string]json.RawMessage) {
+				h["kid"] = json.RawMessage(`"k-other"`)
+			})
+			got, err = NewDecrypter().Decrypt(changed, priv)
+			require.Error(t, err, alg)
+			require.Nil(t, got, alg)
+
+			// Flip a padding bit of the last base64url character: the
+			// decoded header is the same, the segment is not.
+			parts := strings.Split(compact, ".")
+			if len(parts[0])%4 == 0 {
+				continue
+			}
+			last := parts[0][len(parts[0])-1]
+			idx := strings.IndexByte(alphabet, last)
+			require.GreaterOrEqual(t, idx, 0)
+			parts[0] = parts[0][:len(parts[0])-1] + string(alphabet[idx^1])
+			original, err := base64.RawURLEncoding.DecodeString(strings.Split(compact, ".")[0])
+			require.NoError(t, err)
+			decoded, err := base64.RawURLEncoding.DecodeString(parts[0])
+			require.NoError(t, err)
+			require.Equal(t, original, decoded)
+			got, err = NewDecrypter().Decrypt(strings.Join(parts, "."), priv)
+			require.Error(t, err, alg)
+			require.Nil(t, got, alg)
+			reencoded = true
+		}
+		require.True(t, reencoded, alg)
+	}
+}
+
+func TestECDHESTamperedProtectedHeader(t *testing.T) {
+	tamperedProtectedHeader(t)
+}
+
+func TestECDHESTamperedProtectedHeaderFIPS140Only(t *testing.T) {
+	runFIPS140Only(t, tamperedProtectedHeader)
+}
