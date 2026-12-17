@@ -317,7 +317,81 @@ var (
 	// ErrorCodeFeatureUnavailable: the peer understood the method but its
 	// collaborator was not wired in on that host.
 	ErrFeatureNotConfigured = errors.New("pairing: feature not configured on peer")
+
+	// The password-vault refusals, one per vault error code (see
+	// ErrorCodeVaultNotInitialized and the codes after it). The USB
+	// transport also matches each to the vault's own typed error.
+
+	// ErrVaultNotInitialized: the vault has no enrolled factor.
+	ErrVaultNotInitialized = errors.New("pairing: personal vault has no enrolled factor")
+
+	// ErrVaultCredentialRejected: the credential unwrapped no factor.
+	ErrVaultCredentialRejected = errors.New("pairing: vault credential rejected")
+
+	// ErrVaultInvalidCredential: the credential was malformed.
+	ErrVaultInvalidCredential = errors.New("pairing: invalid vault credential")
+
+	// ErrVaultFactorNotFound: the factor ID named no factor.
+	ErrVaultFactorNotFound = errors.New("pairing: vault factor not found")
+
+	// ErrVaultLastFactor: removing the factor would leave no unlock factor.
+	ErrVaultLastFactor = errors.New("pairing: cannot remove the last vault unlock factor")
+
+	// ErrVaultRecoveryFactor: the recovery code is not a removable,
+	// rotatable or unlocking factor.
+	ErrVaultRecoveryFactor = errors.New("pairing: the recovery code is not a removable, rotatable or unlocking factor")
+
+	// ErrVaultPasskeyExists: the passkey is already enrolled.
+	ErrVaultPasskeyExists = errors.New("pairing: passkey already enrolled")
+
+	// ErrVaultKeyExists: the key factor's key is already enrolled.
+	ErrVaultKeyExists = errors.New("pairing: vault key already enrolled")
+
+	// ErrVaultRelyingPartyMismatch: the passkey was created for another
+	// relying party.
+	ErrVaultRelyingPartyMismatch = errors.New("pairing: the passkey was created for another relying party")
+
+	// ErrVaultPasskeyUnavailable: no WebAuthn relying party is configured,
+	// so passkeys cannot be enrolled.
+	ErrVaultPasskeyUnavailable = errors.New("pairing: passkeys need a WebAuthn relying party configured")
+
+	// ErrVaultLocked: the caller's password session is locked.
+	ErrVaultLocked = errors.New("pairing: password session is locked")
 )
+
+// vaultErrorCodes lists the vault error codes with their sentinels, the
+// inverse of their rpcErrorMap entries.
+var vaultErrorCodes = []struct {
+	code int
+	err  error
+}{
+	{ErrorCodeVaultNotInitialized, ErrVaultNotInitialized},
+	{ErrorCodeVaultCredentialRejected, ErrVaultCredentialRejected},
+	{ErrorCodeVaultInvalidCredential, ErrVaultInvalidCredential},
+	{ErrorCodeVaultFactorNotFound, ErrVaultFactorNotFound},
+	{ErrorCodeVaultLastFactor, ErrVaultLastFactor},
+	{ErrorCodeVaultRecoveryFactor, ErrVaultRecoveryFactor},
+	{ErrorCodeVaultPasskeyExists, ErrVaultPasskeyExists},
+	{ErrorCodeVaultKeyExists, ErrVaultKeyExists},
+	{ErrorCodeVaultRelyingPartyMismatch, ErrVaultRelyingPartyMismatch},
+	{ErrorCodeVaultPasskeyUnavailable, ErrVaultPasskeyUnavailable},
+	{ErrorCodeVaultLocked, ErrVaultLocked},
+}
+
+// VaultErrorCode returns the vault error code of err: the code whose
+// sentinel err matches with errors.Is. ok is false for any other error,
+// which a phone answers with its generic code.
+func VaultErrorCode(err error) (code int, ok bool) {
+	if err == nil {
+		return 0, false
+	}
+	for _, v := range vaultErrorCodes {
+		if errors.Is(err, v.err) {
+			return v.code, true
+		}
+	}
+	return 0, false
+}
 
 // DetailError appends detail text directly after a wrapped error while
 // preserving errors.Is / errors.As matching of the wrapped error through
