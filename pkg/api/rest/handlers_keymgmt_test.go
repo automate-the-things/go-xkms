@@ -143,7 +143,7 @@ func TestKeyManagementREST_MapsErrors(t *testing.T) {
 		{"public key version not a number", http.MethodGet, "/api/v1/keys/signer/public-key?backend=software&version=x", "", http.StatusBadRequest},
 		{"missing key", http.MethodGet, "/api/v1/keys/ghost/metadata?backend=software", "", http.StatusNotFound},
 		{"require mfa", http.MethodPut, "/api/v1/keys/signer/policy", `{"backend":"software","policy":{"require_mfa":true}}`, http.StatusNotImplemented},
-		{"auto rotate", http.MethodPut, "/api/v1/keys/signer/rotation-policy", `{"backend":"software","policy":{"auto_rotate":true}}`, http.StatusNotImplemented},
+		{"auto rotate without an enabled policy", http.MethodPut, "/api/v1/keys/signer/rotation-policy", `{"backend":"software","policy":{"auto_rotate":true}}`, http.StatusBadRequest},
 		{"gcm limit", http.MethodPut, "/api/v1/keys/aead/safety", `{"backend":"software","max_operations":4294967297}`, http.StatusBadRequest},
 		{"report format", http.MethodGet, "/api/v1/safety/report?format=xml", "", http.StatusBadRequest},
 		{"malformed body", http.MethodPost, "/api/v1/keys/signer/status", `{`, http.StatusBadRequest},
@@ -155,7 +155,12 @@ func TestKeyManagementREST_MapsErrors(t *testing.T) {
 		})
 	}
 
-	w := f.serve(http.MethodPost, "/api/v1/keys/signer/revoke", `{"backend":"software"}`)
+	w := f.serve(http.MethodPut, "/api/v1/keys/signer/rotation-policy", `{"backend":"software","policy":{"auto_rotate":true}}`)
+	assert.Contains(t, w.Body.String(), "automatic rotation needs an enabled policy")
+	w = f.serve(http.MethodPut, "/api/v1/keys/signer/rotation-policy", `{"backend":"software","policy":{"enabled":true,"interval_seconds":3600,"auto_rotate":true}}`)
+	require.Equal(t, http.StatusOK, w.Code, "auto_rotate on an enabled policy is accepted: %s", w.Body.String())
+
+	w = f.serve(http.MethodPost, "/api/v1/keys/signer/revoke", `{"backend":"software"}`)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	w = f.serve(http.MethodPost, "/api/v1/keys/signer/status", `{"backend":"software","status":"enabled"}`)
 	assert.Equal(t, http.StatusConflict, w.Code, "a revoked key stays revoked: %s", w.Body.String())
