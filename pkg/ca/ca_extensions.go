@@ -771,6 +771,17 @@ func sameRevokedPublicKey(a, b crypto.PublicKey) bool {
 	return ok && b != nil && eq.Equal(b)
 }
 
+// storeIssuedCertificate stores cert, keyed by its common name, while
+// holding that name's issuance lock. RevokeCert's cleanup reads the stored
+// certificate and deletes it only while it is the revoked one, under the
+// same lock: a certificate stored here can never fall between that check
+// and that delete. The caller must not already hold the lock for cert's
+// common name (the lock is not reentrant).
+func (ca *CA) storeIssuedCertificate(cert *x509.Certificate) error {
+	defer issuanceLocks.lock(cert.Subject.CommonName)()
+	return ca.certStore.StoreCertificate(cert)
+}
+
 // =============================================================================
 // Revocation Persistence Helpers
 // =============================================================================

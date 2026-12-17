@@ -2408,12 +2408,6 @@ func (ca *CA) signCSR(ctx context.Context, csrPEM []byte, opts *SignOptions, req
 		return nil, &errs.Detail{Err: ErrInvalidCSR, Detail: fmt.Sprintf("invalid CSR signature: %v", err)}
 	}
 
-	// Direct CSR signing (no originating request) takes the name's issuance
-	// lock here; IssueCertificateWithProfile already holds it.
-	if request == nil {
-		defer issuanceLocks.lock(csr.Subject.CommonName)()
-	}
-
 	return ca.signVerifiedCSR(ctx, csr, opts, request)
 }
 
@@ -2833,6 +2827,16 @@ func (ca *CA) issueSignedSpec(
 		return nil, err
 	}
 	spec.Subject, spec.RawSubject = subject, rawSubject
+
+	// Direct CSR signing (no originating request) takes the issuance lock of
+	// the name the certificate is issued and stored under -- the subject
+	// after the caller's overrides and the tenant stamp, not the CSR's own
+	// common name -- so two requests issuing under one name exclude each
+	// other and a revocation cleanup of that name. A caller with a request
+	// (IssueCertificateWithProfile, IssueCertificateForKey) already holds it.
+	if request == nil {
+		defer issuanceLocks.lock(spec.Subject.CommonName)()
+	}
 
 	// Certificates signed with a caller-supplied Signer belong to a different
 	// issuer whose CRL and OCSP services this CA cannot speak for, so that
