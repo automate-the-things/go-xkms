@@ -113,6 +113,8 @@ func TestAdoptKey_ExternalKey(t *testing.T) {
 	b := newAdoptBackend(t, client)
 	_, err := b.GetKey(ctx, attrs)
 	require.ErrorIs(t, err, ErrKeyTenantMismatch, "a key without our labels is nobody's")
+	require.ErrorIs(t, err, ErrKeyNotAdopted, "a key without our labels is reported as not adopted")
+	require.False(t, errors.Is(err, backend.ErrKeyNotFound), "an existing key is never reported absent")
 
 	require.NoError(t, b.AdoptKey(ctx, attrs))
 	_, err = b.GetKey(ctx, attrs)
@@ -121,6 +123,53 @@ func TestAdoptKey_ExternalKey(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, client.keys, 1, "adoption creates no KMS key")
 	require.Equal(t, "pki", client.keys[b.cryptoKeyName(attrs.CN)].Labels["team"], "adoption keeps the key's other labels")
+}
+
+// TestAdoptKey_SymmetricKey: a symmetric CryptoKey made before go-xkms wrote
+// owner labels is ErrKeyNotAdopted until adopted, and AdoptKey takes it
+// under go-xkms without creating a key or a version (go-xkms#3292).
+func TestAdoptKey_SymmetricKey(t *testing.T) {
+	ctx := context.Background()
+	client := newAdoptKMS()
+	attrs := &types.KeyAttributes{
+		CN:                 "seal-key",
+		KeyType:            backend.KEY_TYPE_ENCRYPTION,
+		StoreType:          backend.STORE_GCPKMS,
+		SymmetricAlgorithm: types.SymmetricAES256GCM,
+	}
+	client.PutCryptoKey(&kmspb.CryptoKey{
+		Name:            "projects/test-project/locations/us-central1/keyRings/test-keyring/cryptoKeys/" + attrs.CN,
+		Purpose:         kmspb.CryptoKey_ENCRYPT_DECRYPT,
+		VersionTemplate: &kmspb.CryptoKeyVersionTemplate{Algorithm: kmspb.CryptoKeyVersion_GOOGLE_SYMMETRIC_ENCRYPTION},
+		Primary: &kmspb.CryptoKeyVersion{
+			Name:      "projects/test-project/locations/us-central1/keyRings/test-keyring/cryptoKeys/" + attrs.CN + "/cryptoKeyVersions/1",
+			State:     kmspb.CryptoKeyVersion_ENABLED,
+			Algorithm: kmspb.CryptoKeyVersion_GOOGLE_SYMMETRIC_ENCRYPTION,
+		},
+	})
+
+	b := newAdoptBackend(t, client)
+	_, err := b.GetSymmetricKey(ctx, attrs)
+	require.ErrorIs(t, err, ErrKeyNotAdopted)
+	_, err = b.GenerateSymmetricKey(ctx, attrs)
+	require.Error(t, err, "an existing key of the name is never replaced")
+	require.Len(t, client.keys, 1)
+
+	require.NoError(t, b.AdoptKey(ctx, attrs))
+	_, err = b.GetSymmetricKey(ctx, attrs)
+	require.NoError(t, err)
+	require.Len(t, client.keys, 1, "adoption creates no KMS key")
+	require.ErrorIs(t, b.AdoptKey(ctx, attrs), ErrKeyTenantMismatch, "an adopted key is never adopted again")
+
+	// A symmetric key is not adopted as a signing key.
+	signing := adoptRSAAttrs("seal-key")
+	other := newAdoptKMS()
+	other.PutCryptoKey(&kmspb.CryptoKey{
+		Name:            "projects/test-project/locations/us-central1/keyRings/test-keyring/cryptoKeys/seal-key",
+		Purpose:         kmspb.CryptoKey_ENCRYPT_DECRYPT,
+		VersionTemplate: &kmspb.CryptoKeyVersionTemplate{Algorithm: kmspb.CryptoKeyVersion_GOOGLE_SYMMETRIC_ENCRYPTION},
+	})
+	require.ErrorIs(t, newAdoptBackend(t, other).AdoptKey(ctx, signing), ErrAdoptedKeyMismatch)
 }
 
 func TestAdoptKey_WrongAlgorithmRefused(t *testing.T) {
