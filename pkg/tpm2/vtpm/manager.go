@@ -674,7 +674,6 @@ func validateTenant(tenant string) error {
 	return nil
 }
 
-
 // args returns the swtpm arguments of inst. A ModeServer vTPM serves
 // commands on its socket and is initialized by swtpm itself; a ModeQEMU vTPM
 // has only the control channel, over which QEMU passes the data channel and
