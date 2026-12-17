@@ -7,6 +7,7 @@
 
 import { getApiBaseUrl } from './transport';
 import type { ApiResponse, ApiError } from './types';
+import { parseJSONLossless } from './lossless-json';
 
 // ---------------------------------------------------------------------------
 // Error type
@@ -132,7 +133,8 @@ export class ApiClient {
 
     let json: ApiResponse<T>;
     try {
-      json = (await res.json()) as ApiResponse<T>;
+      // Not res.json(): 64-bit IDs beyond 2^53 would round (lossless-json.ts).
+      json = parseJSONLossless(await res.text()) as ApiResponse<T>;
     } catch (_e) {
       throw new ApiClientError(
         res.status,

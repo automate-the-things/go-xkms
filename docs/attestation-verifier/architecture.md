@@ -372,16 +372,16 @@ v0.49.0-alpha, which predates the move).
   (`callerTenant`), so one tenant cannot read or appraise against another's
   records. Each verb names its permission: `attestation_endorsements`,
   `attestation_reference_values` and `attestation_verifier`
-  (`pkg/auth/permissions.go:156`, `:161`, `:166`). The SDK re-exports the
+  (`pkg/auth/permissions.go:137`, `:142`, `:147`). The SDK re-exports the
   package in `sdk/go/attestation_appraisal.go` (`NewAttestationAppraiser`,
   `NewAttestationAppraisalStore`, `:48`, `:80`).
 - **Transports.** The eight endorsement, reference-value and quote verbs are
   `transport.AttestationAppraisalService`
   (`pkg/api/transport/types_attestation_appraisal.go:27`), part of the
   transport `Client` (`pkg/api/transport/client.go:730`). The server routes
-  are REST (`pkg/api/rest/routes.go:505`), gRPC
+  are REST (`pkg/api/rest/routes.go:522`), gRPC
   (`pkg/api/grpc/service_attestation_appraisal.go:84`) and MCP
-  (`pkg/api/mcp/server.go:563`). Each gates on the verb's permission and maps
+  (`pkg/api/mcp/server.go:565`). Each gates on the verb's permission and maps
   the Verifier's errors through `apierrors.AttestationAppraisalClassOf`
   (`pkg/api/apierrors/tables.go:409`). A server with no
   Appraiser answers unavailable. The client transports carry the verbs over
@@ -534,6 +534,20 @@ five minutes by default (`WithLifetime`). `results.Verify` checks the
 signature under the expected algorithm, the type, the validity window and
 that `status` matches the vector.
 
+The JWS protected header carries `kid`, the id of the key version that
+signed the result: the unpadded base64url SHA-256 of the public key's DER
+SubjectPublicKeyInfo, the same form the session signing key's JWKS
+publishes (`jwk.SPKIKeyID`; `results.KeyID(pub)` derives it). The issuer
+reads the key's current public key before each signature, so after the
+results key rotates every later result names the new version, and a
+result whose `kid` does not name the key that signed it is never issued.
+A relying party that keeps the public key of each version it trusts
+verifies with `results.VerifyWithKeys(token, keys, alg, now)`, which picks
+the key the `kid` names (`ErrUnknownKey` when none does) and runs the
+checks `Verify` runs; a result without a `kid`, issued before results
+carried one, is tried against each key. `results.Verify` with one public
+key still works and ignores the `kid`.
+
 An `Appraiser` built `WithResultIssuer(issuer)` issues the results after
 each `AppraiseQuote` and returns them in `AttestationResult.Results`,
 hardware first. A result it cannot sign fails the appraisal call rather
@@ -567,7 +581,11 @@ result.
 the section is present. A key the backend does not hold, or one that does
 not fit the algorithm (an Ed25519 key under `ECDSA-SHA256`, a P-384 key
 under `ECDSA-SHA256`), stops startup: `NewIssuer` signs and verifies one probe
-payload before it returns. Without the section the Verifier appraises as
+payload before it returns. The probe is signed through the key store as a
+result is, so a results key already disabled, revoked or outside its
+policy at startup also stops startup (fail closed), with the key's
+refusal (for a disabled key, its `keypolicy.KeyUnavailableError`) in the
+error. Without the section the Verifier appraises as
 before and issues no results.
 
 ## Claim registry
