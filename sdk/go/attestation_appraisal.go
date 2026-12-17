@@ -286,6 +286,14 @@ const AttestationEvidenceRefusedCode = appraisal.EvidenceRefusedCode
 // AttestationAppraisalCheckLaunchLog names the launch-log appraisal check.
 const AttestationAppraisalCheckLaunchLog = appraisal.AppraisalCheckLaunchLog
 
+// AttestationAppraisalCheckIMALog names the IMA list appraisal check.
+const AttestationAppraisalCheckIMALog = appraisal.AppraisalCheckIMALog
+
+// AttestationIMAMeasurements is what the appraisal learned from the
+// kernel's IMA list: its class, the boot_aggregate status and the files
+// it judged.
+type AttestationIMAMeasurements = appraisal.IMAMeasurements
+
 // Container launch: the trust level a launch runs under, its launch policy
 // and the launch-approval refusal. AttestationContainerTrustLevel is the
 // container launch tier, distinct from AttestationTrustLevel (key trust).
