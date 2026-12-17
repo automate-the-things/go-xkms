@@ -20,6 +20,17 @@ field xkms.v1.AlgorithmInfo 4 backends json=backends repeated string
 field xkms.v1.AlgorithmInfo 5 post_quantum json=postQuantum singular bool
 field xkms.v1.AlgorithmsResponse 1 signing json=signing repeated xkms.v1.AlgorithmInfo
 field xkms.v1.AlgorithmsResponse 2 key_encapsulation json=keyEncapsulation repeated xkms.v1.AlgorithmInfo
+field xkms.v1.AlgorithmsResponse 3 signatures json=signatures repeated string
+field xkms.v1.AlgorithmsResponse 4 hashes json=hashes repeated string
+field xkms.v1.AlgorithmsResponse 5 aeads json=aeads repeated string
+field xkms.v1.AlgorithmsResponse 6 key_wraps json=keyWraps repeated string
+field xkms.v1.AlgorithmsResponse 7 suites json=suites repeated string
+field xkms.v1.AlgorithmsResponse 8 allowed json=allowed singular xkms.v1.AllowedAlgorithms
+field xkms.v1.AllowedAlgorithms 1 tenant json=tenant singular string
+field xkms.v1.AllowedAlgorithms 2 uses json=uses repeated xkms.v1.AllowedUse
+field xkms.v1.AllowedUse 1 use json=use singular string
+field xkms.v1.AllowedUse 2 allowed json=allowed repeated string
+field xkms.v1.AllowedUse 3 default_name json=defaultName singular string
 field xkms.v1.AppraiseAttestationQuoteRequest 1 ak_certificate_pem json=akCertificatePem singular bytes
 field xkms.v1.AppraiseAttestationQuoteRequest 2 quote json=quote singular bytes
 field xkms.v1.AppraiseAttestationQuoteRequest 3 signature json=signature singular bytes
@@ -1564,6 +1575,8 @@ message xkms.v1.ActivateInvitePIVResponse
 message xkms.v1.AlgorithmInfo
 message xkms.v1.AlgorithmsRequest
 message xkms.v1.AlgorithmsResponse
+message xkms.v1.AllowedAlgorithms
+message xkms.v1.AllowedUse
 message xkms.v1.AppraiseAttestationQuoteRequest
 message xkms.v1.AttestKeyRequest
 message xkms.v1.AttestKeyResponse
