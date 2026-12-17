@@ -328,6 +328,12 @@ type AttestationResult struct {
 	// KeyOriginGenerated for a key that affirms.
 	KeyOrigin string `json:"key_origin,omitempty"`
 
+	// FirmwareStages and BootStages are the stages a stage table names, one
+	// claim per stage, in the layer the table puts it in (see StageList).
+	// They are made only when the quote, the replay and the baseline pass.
+	FirmwareStages StageList `json:"firmware_stages,omitempty"`
+	BootStages     StageList `json:"boot_stages,omitempty"`
+
 	// AppraisedAt is when the appraisal ran.
 	AppraisedAt time.Time `json:"appraised_at"`
 
@@ -853,6 +859,9 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	if baseline.Outcome != AppraisalPass {
+		result.FirmwareStages, result.BootStages = nil, nil
+	}
 	result.Checks = append(result.Checks, baseline)
 
 	// The launch-log verdict is part of the result before it is recorded:
@@ -1100,6 +1109,7 @@ func (a *Appraiser) appraiseBaseline(ctx context.Context, tenant, name string, q
 		if check := compareComponents(components, replay); check.Outcome != AppraisalPass {
 			return check, nil, nil
 		}
+		result.FirmwareStages, result.BootStages = judgeStages(manifest, bankHash, replay, hardwareReport(result.Checks))
 	}
 	reference, err := manifest.PCRDigests(bankHash)
 	if err != nil {

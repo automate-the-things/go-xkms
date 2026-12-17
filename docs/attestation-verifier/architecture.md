@@ -348,13 +348,13 @@ v0.49.0-alpha, which predates the move).
   must chain to) or a `reference-signer` (a CA or pinned key a signed CoRIM
   must verify under). They are managed with `PutEndorsement`,
   `ListEndorsements` and `DeleteEndorsement`
-  (`pkg/attestation/appraisal/verifier.go:424`, `:519`, `:598`).
-- **Reference values.** `PutReferenceValues` (`verifier.go:609`) stores a
+  (`pkg/attestation/appraisal/verifier.go:430`, `:525`, `:604`).
+- **Reference values.** `PutReferenceValues` (`verifier.go:615`) stores a
   signed CoRIM only if a stored reference-signer verifies it; otherwise it
   returns `ErrReferenceValuesRejected`. `GetReferenceValues`,
-  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:750`,
-  `:759`, `:772`) read and remove them.
-- **Quote appraisal.** `AppraiseQuote` (`verifier.go:784`) runs four checks:
+  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:756`,
+  `:765`, `:778`) read and remove them.
+- **Quote appraisal.** `AppraiseQuote` (`verifier.go:790`) runs four checks:
   the AK certificate, the quote, the event log and the baseline. Each check
   reports `pass`, `forged`, `absent` or `skipped`. The result is verified only
   if every check that ran passed and none was absent.

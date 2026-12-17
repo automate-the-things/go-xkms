@@ -14,7 +14,10 @@
 package appraisal
 
 import (
+	"bytes"
+	"crypto"
 	"crypto/subtle"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -143,4 +146,221 @@ func judgeableComponents(manifest *refvalue.Manifest) error {
 		}
 	}
 	return first
+}
+
+// The classes of a stage claim.
+const (
+	// StageMeasured is a stage whose event the replayed log holds, at the
+	// register and position the stage table names, with the signed digest.
+	StageMeasured = "measured"
+	// StageEndorsed is a stage only the hardware root vouches for: the
+	// table names it with no register, and the claim names the verified
+	// report that covers it. It is never measured.
+	StageEndorsed = "endorsed"
+	// StageAbsent is a stage only the hardware root vouches for, in an
+	// appraisal that holds no verified report of that root.
+	StageAbsent = "absent"
+	// StageUnlisted is an event the replayed log holds that no entry of the
+	// stage table names. It is reported by register and position only.
+	StageUnlisted = "unlisted"
+)
+
+// StageClaim is one stage of a boot. Register and Position place a
+// measured or unlisted event; a stage the hardware root vouches for has
+// neither. Algorithm names the bank of Digest ("sha256", "sha384", ...).
+// Report names the check whose verified report vouches for an endorsed
+// stage.
+type StageClaim struct {
+	Stage     string  `json:"stage,omitempty"`
+	Class     string  `json:"class"`
+	Register  *uint32 `json:"register,omitempty"`
+	Position  *uint32 `json:"position,omitempty"`
+	Algorithm string  `json:"algorithm,omitempty"`
+	Digest    []byte  `json:"digest,omitempty"`
+	Report    string  `json:"report,omitempty"`
+}
+
+// StageList is the stages of one layer: the ones the hardware root vouches
+// for first, in table order, then every event by register and position.
+type StageList []StageClaim
+
+// Affirms reports whether every stage of the list is measured or endorsed:
+// an unlisted event or an absent stage leaves its layer unaffirmed.
+func (l StageList) Affirms() bool {
+	for _, c := range l {
+		if c.Class != StageMeasured && c.Class != StageEndorsed {
+			return false
+		}
+	}
+	return true
+}
+
+// stageLayerFirmware is the stage table layer (the class layer of an entry)
+// whose stages are firmware stages. Every other layer, and an entry with no
+// layer, is a boot stage.
+const stageLayerFirmware = 0
+
+// placedStage is a stage claim with the table layer and place it sorts by.
+type placedStage struct {
+	claim    StageClaim
+	firmware bool
+	root     bool
+	pcr, pos int
+}
+
+// judgeStages turns a stage table whose components compareComponents passed
+// against replay into the claims of the firmware and the boot layer. Every
+// event of every replayed register makes one claim: a named one is measured
+// under its stage, any other is unlisted, in the layer of the named event
+// before it on its register (or after it, or the firmware layer when the
+// register has none). An entry with no register is endorsed by report, or
+// absent when report is empty. Stages are found by register and position,
+// never by event text.
+func judgeStages(manifest *refvalue.Manifest, bank crypto.Hash, replay *bootReplay, report string) (firmware, boot StageList) {
+	if replay == nil {
+		return nil, nil
+	}
+	algorithm := bankName(bank)
+	events := replay.eventDigests()
+	named := map[[2]int]bool{}
+	var placed []placedStage
+	for _, rv := range manifest.ReferenceValues {
+		env := rv.Environment
+		if env.Index == nil {
+			continue
+		}
+		inFirmware := env.Layer != nil && *env.Layer == stageLayerFirmware
+		for _, meas := range rv.Measurements {
+			switch meas.Key.Kind {
+			case refvalue.KeyKindNone:
+				claim := StageClaim{Stage: env.Model, Class: StageAbsent}
+				if report != "" {
+					claim.Class, claim.Report = StageEndorsed, report
+					if digest := signedDigest(meas, bank); digest != nil {
+						claim.Algorithm, claim.Digest = algorithm, digest
+					}
+				}
+				placed = append(placed, placedStage{claim: claim, firmware: inFirmware, root: true})
+			case refvalue.KeyKindUint:
+				// compareComponents passed, so the log holds this event.
+				pcr, pos, ok := eventPlace(meas.Key.Uint, *env.Index)
+				if !ok || pos >= len(events[pcr]) {
+					continue
+				}
+				named[[2]int{pcr, pos}] = inFirmware
+				placed = append(placed, placedStage{
+					claim:    measuredClaim(env.Model, StageMeasured, pcr, pos, algorithm, events[pcr][pos]),
+					firmware: inFirmware, pcr: pcr, pos: pos,
+				})
+			}
+		}
+	}
+	placed = append(placed, unlistedStages(events, named, algorithm)...)
+	sort.SliceStable(placed, func(i, j int) bool {
+		a, b := placed[i], placed[j]
+		if a.root != b.root {
+			return a.root
+		}
+		if a.pcr != b.pcr {
+			return a.pcr < b.pcr
+		}
+		return a.pos < b.pos
+	})
+	for _, p := range placed {
+		if p.firmware {
+			firmware = append(firmware, p.claim)
+		} else {
+			boot = append(boot, p.claim)
+		}
+	}
+	return firmware, boot
+}
+
+// unlistedStages returns the events no entry names, each in the layer of
+// the named event nearest before it on its register, or of the first named
+// one after it, or the firmware layer on a register with none.
+func unlistedStages(events map[int][][]byte, named map[[2]int]bool, algorithm string) []placedStage {
+	var out []placedStage
+	for pcr, recorded := range events {
+		inFirmware := true
+		for pos := range recorded {
+			if layer, ok := named[[2]int{pcr, pos}]; ok {
+				inFirmware = layer
+				break
+			}
+		}
+		for pos, digest := range recorded {
+			if layer, ok := named[[2]int{pcr, pos}]; ok {
+				inFirmware = layer
+				continue
+			}
+			out = append(out, placedStage{
+				claim:    measuredClaim("", StageUnlisted, pcr, pos, algorithm, digest),
+				firmware: inFirmware, pcr: pcr, pos: pos,
+			})
+		}
+	}
+	return out
+}
+
+// measuredClaim is the claim of the event at position pos of register pcr.
+func measuredClaim(stage, class string, pcr, pos int, algorithm string, digest []byte) StageClaim {
+	var register, position uint32
+	if pcr >= 0 && pcr <= math.MaxInt32 {
+		register = uint32(pcr)
+	}
+	if pos >= 0 && pos <= math.MaxInt32 {
+		position = uint32(pos)
+	}
+	return StageClaim{
+		Stage: stage, Class: class, Register: &register, Position: &position,
+		Algorithm: algorithm, Digest: bytes.Clone(digest),
+	}
+}
+
+// eventPlace converts an entry's register and position to indices of the
+// replayed events, reporting false for any a bank or log cannot hold.
+func eventPlace(register, position uint64) (int, int, bool) {
+	if register >= maxQuotedPCRs || position > math.MaxInt32 {
+		return 0, 0, false
+	}
+	return int(register), int(position), true
+}
+
+// signedDigest returns meas's digest in bank, or nil when it holds none.
+func signedDigest(meas refvalue.Measurement, bank crypto.Hash) []byte {
+	for _, d := range meas.Digests {
+		if h, ok := d.Hash(); ok && h == bank && len(d.Value) == bank.Size() {
+			return bytes.Clone(d.Value)
+		}
+	}
+	return nil
+}
+
+// bankName names a PCR bank's hash as a stage claim's algorithm.
+func bankName(bank crypto.Hash) string {
+	switch bank {
+	case crypto.SHA256:
+		return "sha256"
+	case crypto.SHA384:
+		return "sha384"
+	case crypto.SHA512:
+		return "sha512"
+	}
+	return bank.String()
+}
+
+// hardwareReport names the passing check whose verified report vouches for
+// the hardware root of the appraised device, or "" when none passed: an
+// endorsement-key chain, an Android key attestation, or the attestation-key
+// chain to the tenant's ak-root endorsements.
+func hardwareReport(checks []AppraisalCheck) string {
+	for _, name := range []string{AppraisalCheckEKCertificate, AppraisalCheckAndroidKey, AppraisalCheckAKCertificate} {
+		for _, c := range checks {
+			if c.Name == name && c.Outcome == AppraisalPass {
+				return name
+			}
+		}
+	}
+	return ""
 }
