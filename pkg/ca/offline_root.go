@@ -297,9 +297,15 @@ func (ca *CA) recoverOfflineClaim(ctx context.Context, identity *Identity, pub c
 		now := time.Now()
 		depth := issuerDepths(offlineIssuerParents(ca.config))[cn]
 		if checkIssuedCA(identity, depth, ca.rootCert, prior, pub) == nil &&
-			!now.Before(prior.NotBefore) && !now.After(prior.NotAfter) &&
-			ca.certStore.StoreCertificate(prior) == nil {
-			return refused
+			!now.Before(prior.NotBefore) && !now.After(prior.NotAfter) {
+			// The mandatory audit record precedes the store here as on
+			// the import path: a failed write stores nothing.
+			if err := ca.emitAudit(ctx, auditActionCAInit, auditResourceCA, cn); err != nil {
+				return err
+			}
+			if ca.certStore.StoreCertificate(prior) == nil {
+				return refused
+			}
 		}
 	}
 	swapper, ok := ca.revocationStore.(storage.CompareAndSwapper)
@@ -525,7 +531,11 @@ func (ca *CA) provisionOfflineDescendant(ctx context.Context, identity *Identity
 		if cert, err = x509.ParseCertificate(held); err != nil {
 			return nil, &errs.Joined{Lead: ErrStorageError, Detail: "parse the certificate claim of " + cn, Cause: err}
 		}
-	} else if err := ca.emitAudit(ctx, auditActionCAInit, auditResourceCA, cn); err != nil {
+	}
+	// The audit record precedes the store on every path: a retry finding
+	// its own claim (its earlier audit write failed) writes it again, and a
+	// failed write stores nothing.
+	if err := ca.emitAudit(ctx, auditActionCAInit, auditResourceCA, cn); err != nil {
 		return nil, err
 	}
 	if err := ca.certStore.StoreCertificate(cert); err != nil {
