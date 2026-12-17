@@ -29,6 +29,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/jeremyhahn/go-xkms/internal/devicepolicykey"
 	"github.com/jeremyhahn/go-xkms/internal/keyslot"
 	"github.com/jeremyhahn/go-xkms/internal/kmsprovenance"
 	"github.com/jeremyhahn/go-xkms/internal/loginca"
@@ -2021,18 +2022,26 @@ func createKeyID(attrs *types.KeyAttributes) string {
 	} else {
 		id = fmt.Sprintf("%s.%s", attrs.CN, strings.ToLower(attrs.KeyAlgorithm.String()))
 	}
-	// Every tenant's login CA key has one CN, so its token ID carries its
-	// tenant: two tenants' login CA keys are two objects. Only that key
-	// takes the scoped ID; every other key keeps the unscoped ID. System
+	// Every tenant's login CA key and device-share policy key has one CN,
+	// so its token ID carries its tenant: two tenants' keys are two
+	// objects, and deleting one never destroys the other. Only those keys
+	// take the scoped ID; every other key keeps the unscoped ID. System
 	// keys are never scoped.
-	if loginca.IsKeyName(attrs.CN) && !scope.IsSystem(attrs.TenantID) {
+	if isTenantScopedKeyName(attrs.CN) && !scope.IsSystem(attrs.TenantID) {
 		id = tenantKeyIDPrefix + attrs.TenantID + "/" + id
 	}
 	return id
 }
 
+// isTenantScopedKeyName reports whether a key named cn takes a
+// tenant-scoped token ID: a login CA key or a device-share policy key, each
+// of which every tenant holds under the same name.
+func isTenantScopedKeyName(cn string) bool {
+	return loginca.IsKeyName(cn) || devicepolicykey.IsKeyName(cn)
+}
+
 // tenantKeyIDPrefix opens the token ID (CKA_ID and CKA_LABEL) of a tenant's
-// login CA key: "tenant=<tenant>/<CN>.<algorithm>".
+// login CA key or device-share policy key: "tenant=<tenant>/<CN>.<algorithm>".
 const tenantKeyIDPrefix = "tenant="
 
 // decodeListedLabel fills ka from a listed key's CKA_KEY_TYPE and CKA_LABEL,
