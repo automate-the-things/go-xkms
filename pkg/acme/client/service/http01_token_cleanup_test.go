@@ -15,6 +15,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 
 	"github.com/jeremyhahn/go-xkms/internal/acmetestutil"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/client"
@@ -29,10 +30,10 @@ func http01ChallengePath(webroot, token string) string {
 func restoreHTTP01Seams(t *testing.T) {
 	t.Helper()
 	rename, restore, unlink := http01RenameAside, http01RestoreAside, http01UnlinkAside
-	write, stat := http01WriteTokenFile, http01StatTokenFile
+	write, stat, lockWait := http01WriteTokenFile, http01StatTokenFile, http01StagingLockWait
 	t.Cleanup(func() {
 		http01RenameAside, http01RestoreAside, http01UnlinkAside = rename, restore, unlink
-		http01WriteTokenFile, http01StatTokenFile = write, stat
+		http01WriteTokenFile, http01StatTokenFile, http01StagingLockWait = write, stat, lockWait
 		http01AfterIdentityCheck, http01BeforeRestore = nil, nil
 	})
 }
@@ -692,4 +693,133 @@ func TestHTTP01TokenFile_ManagedRemoveRetries(t *testing.T) {
 	require.True(t, tf.cleanup(testLogger()))
 	_, err = os.Lstat(filepath.Join(webroot, ".well-known", "acme-challenge", token))
 	assert.True(t, os.IsNotExist(err))
+}
+
+// lockStagingDir opens the staging directory as another writer would and
+// takes its exclusive lock, waiting for it; the returned func releases it.
+func lockStagingDir(t *testing.T, staging string) func() {
+	t.Helper()
+	fd, err := unix.Open(staging, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	require.NoError(t, err)
+	require.NoError(t, unix.Flock(fd, unix.LOCK_EX))
+	return func() {
+		_ = unix.Flock(fd, unix.LOCK_UN)
+		_ = unix.Close(fd)
+	}
+}
+
+// TestHTTP01TokenFile_StagedEntryChangedByLockingWriter has another writer
+// of the same user replace the entry inside the held staging directory
+// after the identity check and before the removal: a writer that takes the
+// staging directory's lock waits until the removal has settled, so its
+// replacement is never removed and the file created is.
+func TestHTTP01TokenFile_StagedEntryChangedByLockingWriter(t *testing.T) {
+	for name, run := range map[string]func(t *testing.T, webroot, token string){
+		"managed": func(t *testing.T, webroot, token string) {
+			tf, err := writeHTTP01TokenFile(webroot, token, "ka", true, testLogger())
+			require.NoError(t, err)
+			require.True(t, tf.cleanup(testLogger()))
+		},
+		"public": func(t *testing.T, webroot, token string) {
+			require.NoError(t, WriteHTTP01TokenFile(webroot, token, "ka", testLogger()))
+			CleanupHTTP01TokenFile(webroot, token, testLogger())
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			restoreHTTP01Seams(t)
+			webroot := t.TempDir()
+			token := "staged-" + name
+			dir := filepath.Dir(http01ChallengePath(webroot, token))
+			staging := filepath.Join(dir, http01StagingDir)
+			replacement := filepath.Join(webroot, "replacement")
+			require.NoError(t, os.WriteFile(replacement, []byte("writer"), 0o600))
+
+			locked := make(chan struct{})
+			done := make(chan struct{})
+			http01AfterIdentityCheck = func() {
+				go func() {
+					defer close(done)
+					unlock := lockStagingDir(t, staging)
+					defer unlock()
+					close(locked)
+					entries, err := os.ReadDir(staging)
+					if err != nil || len(entries) == 0 {
+						_ = os.Rename(replacement, filepath.Join(staging, "writer"))
+						return
+					}
+					// Replace the staged entry, as a same-user writer could.
+					_ = os.Rename(replacement, filepath.Join(staging, entries[0].Name()))
+				}()
+				select {
+				case <-locked:
+					t.Error("a writer taking the staging lock must wait until the removal settles")
+				case <-time.After(100 * time.Millisecond):
+				}
+			}
+
+			run(t, webroot, token)
+			<-done
+
+			assert.True(t, findContent(t, staging, "writer"), "the writer's replacement in the staging directory must not be removed")
+			assert.False(t, findContent(t, dir, "ka"), "the file created must be removed")
+			assert.False(t, http01Registered(webroot, token))
+		})
+	}
+}
+
+// TestCleanupHTTP01TokenFile_StagingLockHeldRetried holds the staging
+// directory's lock as another writer: the removal does not move the file
+// while the lock is held, stays pending, and a cleanup after the lock is
+// released removes the file.
+func TestCleanupHTTP01TokenFile_StagingLockHeldRetried(t *testing.T) {
+	restoreHTTP01Seams(t)
+	http01StagingLockWait = 50 * time.Millisecond
+	webroot := t.TempDir()
+	const token = "lock-held"
+	tokenPath := http01ChallengePath(webroot, token)
+	staging := filepath.Join(filepath.Dir(tokenPath), http01StagingDir)
+	require.NoError(t, WriteHTTP01TokenFile(webroot, token, "ka", testLogger()))
+	require.NoError(t, os.Mkdir(staging, 0o700))
+	unlock := lockStagingDir(t, staging)
+
+	CleanupHTTP01TokenFile(webroot, token, testLogger())
+	got, err := os.ReadFile(tokenPath) //nolint:gosec // test temp dir
+	require.NoError(t, err, "the file must stay at its name while another writer holds the staging lock")
+	assert.Equal(t, "ka", string(got))
+	assert.True(t, http01Registered(webroot, token), "the removal must stay pending")
+
+	unlock()
+	CleanupHTTP01TokenFile(webroot, token, testLogger())
+	_, err = os.Lstat(tokenPath)
+	assert.True(t, os.IsNotExist(err), "the retried cleanup must remove the file")
+	assert.False(t, http01Registered(webroot, token))
+	assertNoAsideEntries(t, filepath.Dir(tokenPath))
+}
+
+// TestHTTP01TokenFile_StagingLockReleased fails the removal after the entry
+// was moved into the staging directory: the pending removal keeps the
+// staging handle but releases its lock, so another writer can take it at
+// once, and the retry takes it again and removes the file.
+func TestHTTP01TokenFile_StagingLockReleased(t *testing.T) {
+	restoreHTTP01Seams(t)
+	webroot := t.TempDir()
+	const token = "lock-released"
+	tokenPath := http01ChallengePath(webroot, token)
+	tf, err := writeHTTP01TokenFile(webroot, token, "ka", true, testLogger())
+	require.NoError(t, err)
+	realUnlink := http01UnlinkAside
+	http01UnlinkAside = func(int, string) error { return unix.EIO }
+	require.False(t, tf.cleanup(testLogger()))
+	require.NotNil(t, tf.staging, "a pending removal keeps the staging handle")
+
+	fd, err := unix.Open(filepath.Join(filepath.Dir(tokenPath), http01StagingDir), unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	require.NoError(t, err)
+	defer func() { _ = unix.Close(fd) }()
+	require.NoError(t, unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB), "a pending removal must not keep the staging lock")
+	require.NoError(t, unix.Flock(fd, unix.LOCK_UN))
+
+	http01UnlinkAside = realUnlink
+	require.True(t, tf.cleanup(testLogger()))
+	assert.False(t, findContent(t, filepath.Dir(tokenPath), "ka"))
+	assertNoAsideEntries(t, filepath.Dir(tokenPath))
 }
