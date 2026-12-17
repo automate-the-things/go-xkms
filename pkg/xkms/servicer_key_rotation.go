@@ -95,39 +95,50 @@ func (s *XKMSService) rotateDueKeys(ctx context.Context, tenant string, now time
 			continue
 		}
 		done, err := s.rotateScheduled(tick, tenant, listed.Backend, listed.KeyID, now)
-		if done {
+		if done.rotated {
 			rotated = append(rotated, listed.KeyID)
 		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("rotate %s/%s: %w", listed.Backend, listed.KeyID, err))
-			if !done {
-				overdue++
-			}
+		}
+		// The gauge counts the rotation backlog: a key left due. A key
+		// rotated or skipped whose audit failed is no longer due (#3383).
+		if !done.settled {
+			overdue++
 		}
 	}
 	return rotated, overdue, errors.Join(errs...)
 }
 
-// rotateScheduled rotates one due key (rotateIfDue), disables the versions
-// its policy no longer retains, and audits both, and the failure of either,
-// with the actor "scheduler". It reports whether the key was rotated: a
-// rotation that succeeded is reported even when what follows it fails.
+// scheduledOutcome is what one due key's scheduled rotation did, apart from
+// the delivery of its audit events.
+type scheduledOutcome struct {
+	// rotated is whether the key was rotated.
+	rotated bool
+
+	// settled is whether the key is no longer due: rotated, skipped, or
+	// found rotated or not due by the time it was judged. A key whose
+	// rotation failed is not settled, and stays overdue.
+	settled bool
+}
+
 // rotateScheduled rotates one due key (rotateIfDue), with the versions its
 // policy no longer retains disabled in the same write, and audits both, a
-// skip and a failure, with the actor "scheduler". It reports whether the key was
-// rotated: a rotation that succeeded is reported even when an audit of it
-// fails, and what the audit records is already committed.
-func (s *XKMSService) rotateScheduled(ctx context.Context, tenant, backendName, keyID string, now time.Time) (bool, error) {
+// skip and a failure, with the actor "scheduler". Its outcome reports what
+// was done to the key whatever became of the audit: a rotation or a skip
+// that succeeded is reported even when an audit of it fails, and the
+// error then is the audit's.
+func (s *XKMSService) rotateScheduled(ctx context.Context, tenant, backendName, keyID string, now time.Time) (scheduledOutcome, error) {
 	done, err := s.rotateVersionIfDue(ctx, tenant, backendName, keyID, now)
 	if err != nil {
-		return false, errors.Join(err, s.auditScheduler(ctx, auditActionScheduledRotation, tenant, backendName, keyID, err, nil))
+		return scheduledOutcome{}, errors.Join(err, s.auditScheduler(ctx, auditActionScheduledRotation, tenant, backendName, keyID, err, nil))
 	}
 	if done.skipped != "" {
-		return false, s.auditScheduler(ctx, auditActionScheduledSkip, tenant, backendName, keyID, nil,
+		return scheduledOutcome{settled: true}, s.auditScheduler(ctx, auditActionScheduledSkip, tenant, backendName, keyID, nil,
 			map[string]string{"reason": done.skipped})
 	}
 	if done.version == 0 {
-		return false, nil
+		return scheduledOutcome{settled: true}, nil
 	}
 	errs := []error{s.auditScheduler(ctx, auditActionScheduledRotation, tenant, backendName, keyID, nil,
 		map[string]string{"version": strconv.FormatUint(uint64(done.version), 10)})}
@@ -139,7 +150,7 @@ func (s *XKMSService) rotateScheduled(ctx context.Context, tenant, backendName, 
 		errs = append(errs, s.auditScheduler(ctx, auditActionRetainVersions, tenant, backendName, keyID, nil,
 			map[string]string{"versions": strings.Join(versions, ",")}))
 	}
-	return true, errors.Join(errs...)
+	return scheduledOutcome{rotated: true, settled: true}, errors.Join(errs...)
 }
 
 // retainVersions disables the enabled versions of keyID that are older than

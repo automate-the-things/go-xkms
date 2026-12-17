@@ -21,6 +21,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/pem"
+	"errors"
 	"testing"
 	"time"
 
@@ -28,6 +29,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 )
 
 // certChainPEM returns a one-certificate PEM chain for cn.
@@ -61,6 +63,22 @@ func TestRotateDueKeys_SkipsAKeyCertifiedOnlyByAChain(t *testing.T) {
 	assert.Zero(t, overdue)
 	assert.Equal(t, uint32(1), currentVersion(t, svc, "chained"))
 	assert.NotZero(t, rotationOf(t, svc, "chained").SkippedUntil)
+}
+
+// A skip whose audit fails is still a skip: the key is no longer due, so
+// the tick returns the audit failure and does not count the key overdue.
+func TestRotateDueKeys_AFailedSkipAuditIsNotOverdue(t *testing.T) {
+	svc, _ := policyKVService(t)
+	genKey(t, svc, "", "tls", "ecdsa", 0)
+	saveCert(t, svc, "tls")
+	setRetainedRotation(t, svc, "tls", 1, time.Now().Add(-time.Minute))
+	svc.SetAuditLogger(&audittest.Failing{Err: errors.New("injected audit failure")})
+
+	rotated, overdue, err := svc.rotateDueKeys(context.Background(), "", time.Now())
+	require.ErrorContains(t, err, "injected audit failure")
+	assert.Empty(t, rotated)
+	assert.Zero(t, overdue, "the skipped key is not due")
+	assert.NotZero(t, rotationOf(t, svc, "tls").SkippedUntil)
 }
 
 // A tenant's certificate for a key that has the name of a system key does
