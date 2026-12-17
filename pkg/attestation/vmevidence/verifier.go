@@ -78,6 +78,10 @@ type Result struct {
 	// VLEK, or for a TDX quote the PCK certificate, whose key signed the
 	// Quoting Enclave's report.
 	Leaf *x509.Certificate
+	// Chain is the verified certificate chain, leaf first, ending at the
+	// trust-root store's vm-vendor root it anchors on: for an SEV-SNP
+	// report the VCEK or VLEK, the ASK or ASVK, then the product's ARK.
+	Chain []*x509.Certificate
 	// CollateralChecked is true when the tenant's collateral was read and
 	// found current, and revokes no certificate of the chain.
 	CollateralChecked bool
