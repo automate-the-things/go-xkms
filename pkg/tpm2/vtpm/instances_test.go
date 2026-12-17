@@ -164,7 +164,7 @@ func writeStateFiles(t *testing.T, dir string, files map[string][]byte) {
 
 func TestManager_SwappedOlderStateFileIsRefused(t *testing.T) {
 	m, stateDir := newStateManager(t, &fixedKeys{keys: map[string][]byte{InstanceID("acme"): key(1)}})
-	dir := filepath.Join(stateDir, InstanceID("acme"))
+	dir := filepath.Join(stateDir, instancesDir, "acme")
 
 	require.NoError(t, startNamed(t, m, "acme"))
 	tpm, err := m.InstanceTransport("acme")
@@ -229,7 +229,7 @@ func twoGenerations(t *testing.T, m *Manager, dir string) (older, current map[st
 // state cannot seal the record without the instance's sealed state key.
 func TestManager_ForgedGenerationRecordIsRefused(t *testing.T) {
 	m, stateDir := newStateManager(t, &fixedKeys{keys: map[string][]byte{InstanceID("acme"): key(1)}})
-	dir := filepath.Join(stateDir, InstanceID("acme"))
+	dir := filepath.Join(stateDir, instancesDir, "acme")
 	id := InstanceID("acme")
 	older, current := twoGenerations(t, m, dir)
 	rec, ok, err := m.generations.Load(id)
@@ -281,7 +281,7 @@ func TestManager_StateSwappedDuringTheUnsealIsRefused(t *testing.T) {
 	keys := &swapKeys{fixedKeys: &fixedKeys{keys: map[string][]byte{InstanceID("acme"): key(1)}}}
 	m, stateDir := newStateManager(t, keys.fixedKeys)
 	m.keys = keys
-	dir := filepath.Join(stateDir, InstanceID("acme"))
+	dir := filepath.Join(stateDir, instancesDir, "acme")
 	older, current := twoGenerations(t, m, dir)
 
 	swap := func() { writeStateFiles(t, dir, older) }
@@ -351,7 +351,8 @@ func TestManager_StartAsAnotherUserOfARunningInstanceIsRefused(t *testing.T) {
 // under StateDir whose name has the instance prefix names no instance.
 func TestManager_StrayFileWithTheInstancePrefixBlocksNoStart(t *testing.T) {
 	m, stateDir := newStateManager(t, &fixedKeys{keys: map[string][]byte{InstanceID("acme"): key(1)}})
-	require.NoError(t, os.WriteFile(filepath.Join(stateDir, InstanceID("stray")), []byte("x"), 0o600))
+	require.NoError(t, os.MkdirAll(filepath.Join(stateDir, instancesDir), 0o711))
+	require.NoError(t, os.WriteFile(filepath.Join(stateDir, instancesDir, "stray"), []byte("x"), 0o600))
 	require.NoError(t, startNamed(t, m, "acme"))
 	require.NoError(t, m.StopInstance("acme"))
 }
@@ -371,7 +372,7 @@ func TestManager_StateWithoutItsRecordOrRecordWithoutStateIsRefused(t *testing.T
 	m, stateDir = newStateManager(t, &fixedKeys{keys: map[string][]byte{InstanceID("globex"): key(2)}})
 	require.NoError(t, startNamed(t, m, "globex"))
 	require.NoError(t, m.StopInstance("globex"))
-	dir := filepath.Join(stateDir, InstanceID("globex"))
+	dir := filepath.Join(stateDir, instancesDir, "globex")
 	for name := range stateFiles(t, dir) {
 		require.NoError(t, os.Remove(filepath.Join(dir, name)))
 	}
@@ -490,8 +491,8 @@ func TestManager_NamedServerInstanceRunsBesideTheTenantAsItsOwnUser(t *testing.T
 	require.NoError(t, err)
 	require.True(t, ok)
 	assert.Equal(t, uint64(1), rec.Generation)
-	for name := range stateFiles(t, filepath.Join(stateDir, InstanceID("web"))) {
-		info, err := os.Stat(filepath.Join(stateDir, InstanceID("web"), name))
+	for name := range stateFiles(t, filepath.Join(stateDir, instancesDir, "web")) {
+		info, err := os.Stat(filepath.Join(stateDir, instancesDir, "web", name))
 		require.NoError(t, err)
 		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm(), "%s", name)
 	}
@@ -523,7 +524,7 @@ func TestManager_QEMUInstanceExposesOnlyItsControlChannel(t *testing.T) {
 	_, ok, err := m.generations.Load(InstanceID("vm1"))
 	require.NoError(t, err)
 	assert.True(t, ok, "a qemu-mode stop records its generation")
-	_, err = os.Stat(filepath.Join(stateDir, InstanceID("vm1")))
+	_, err = os.Stat(filepath.Join(stateDir, instancesDir, "vm1"))
 	require.NoError(t, err)
 }
 
@@ -643,7 +644,7 @@ func TestInstanceProbe_RefusesALinkedSocket(t *testing.T) {
 func TestManager_StartBindsTheInstanceSocketItself(t *testing.T) {
 	m, _ := newStateManager(t, &fixedKeys{keys: map[string][]byte{InstanceID("a"): key(1)}})
 	other, accepted := countingListener(t)
-	sock := filepath.Join(m.cfg.RunDir, InstanceID("a"), "tpm.sock")
+	sock := filepath.Join(m.cfg.RunDir, instancesDir, "a", "tpm.sock")
 	require.NoError(t, os.MkdirAll(filepath.Dir(sock), 0o700))
 	require.NoError(t, os.Symlink(other, sock))
 
@@ -690,18 +691,25 @@ func TestManager_NamedInstanceUserIsItsOwn(t *testing.T) {
 	require.NoError(t, m.StopInstance("a"))
 }
 
-func TestManager_NamedInstanceDirectoriesArePrivateBehindSearchableParents(t *testing.T) {
+func TestManager_NamedInstancesLeaveStateDirAndRunDirAsTheyAre(t *testing.T) {
 	m, stateDir := newStateManager(t, &fixedKeys{keys: map[string][]byte{InstanceID("a"): key(1)}})
 	require.NoError(t, os.Chmod(stateDir, 0o700))
 	require.NoError(t, os.Chmod(m.cfg.RunDir, 0o700))
-	require.NoError(t, startNamed(t, m, "a"))
+	require.NoError(t, startNamed(t, m, "a"), "the default layout starts")
 	defer func() { require.NoError(t, m.StopInstance("a")) }()
-	for _, parent := range []string{stateDir, m.cfg.RunDir} {
-		info, err := os.Stat(parent)
+	for _, root := range []string{stateDir, m.cfg.RunDir} {
+		info, err := os.Stat(root)
 		require.NoError(t, err)
-		assert.Equal(t, os.FileMode(0o711), info.Mode().Perm(), "%s: search only for the instance's user", parent)
+		assert.Equal(t, os.FileMode(0o700), info.Mode().Perm(), "%s is never opened up", root)
+		parent := filepath.Join(root, instancesDir)
+		info, err = os.Lstat(parent)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o711), info.Mode().Perm(), "%s: search only", parent)
+		owner, err := dirOwner(parent)
+		require.NoError(t, err)
+		assert.Equal(t, os.Geteuid(), owner, "%s is the Manager's", parent)
 	}
-	for _, dir := range []string{filepath.Join(stateDir, InstanceID("a")), filepath.Join(m.cfg.RunDir, InstanceID("a"))} {
+	for _, dir := range []string{filepath.Join(stateDir, instancesDir, "a"), filepath.Join(m.cfg.RunDir, instancesDir, "a")} {
 		info, err := os.Stat(dir)
 		require.NoError(t, err)
 		assert.Equal(t, os.FileMode(0o700), info.Mode().Perm(), "%s", dir)
@@ -710,6 +718,38 @@ func TestManager_NamedInstanceDirectoriesArePrivateBehindSearchableParents(t *te
 	if err == nil {
 		assert.Equal(t, os.FileMode(0o700), info.Mode().Perm(), "the records stay the Manager's")
 	}
+}
+
+func TestManager_InstanceParentWritableByOthersIsRefused(t *testing.T) {
+	for _, root := range []string{"state", "run"} {
+		t.Run(root, func(t *testing.T) {
+			m, stateDir := newStateManager(t, &fixedKeys{keys: map[string][]byte{InstanceID("a"): key(1)}})
+			dir := stateDir
+			if root == "run" {
+				dir = m.cfg.RunDir
+			}
+			parent := filepath.Join(dir, instancesDir)
+			require.NoError(t, os.Mkdir(parent, 0o700))
+			require.NoError(t, os.Chmod(parent, 0o733))
+			assert.ErrorIs(t, startNamed(t, m, "a"), ErrUnsafeInstanceDir)
+
+			require.NoError(t, os.Remove(parent))
+			require.NoError(t, os.Symlink(t.TempDir(), parent))
+			assert.ErrorIs(t, startNamed(t, m, "a"), ErrUnsafeInstanceDir, "a link in place of the parent is refused")
+			assert.False(t, m.InstanceStatus("a").Running)
+		})
+	}
+}
+
+func TestManager_InstanceReachesItsStateThroughAnInheritedDescriptor(t *testing.T) {
+	m, stateDir := newStateManager(t, &fixedKeys{keys: map[string][]byte{InstanceID("a"): key(1)}})
+	require.NoError(t, startNamed(t, m, "a"))
+	cmdline, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", m.InstanceStatus("a").PID))
+	require.NoError(t, err)
+	assert.Contains(t, string(cmdline), "dir=/proc/self/fd/5,", "swtpm gets no path under StateDir")
+	assert.NotContains(t, string(cmdline), stateDir)
+	require.NoError(t, m.StopInstance("a"))
+	stateFiles(t, filepath.Join(stateDir, instancesDir, "a"))
 }
 
 // TestManager_NamedInstanceRunsAsADistinctUser runs an instance as another
@@ -725,7 +765,7 @@ func TestManager_NamedInstanceRunsAsADistinctUser(t *testing.T) {
 	nobody := &Credential{UID: 65534, GID: 65534}
 	ctx := context.Background()
 	require.NoError(t, m.StartInstance(ctx, InstanceSpec{Name: "a", Mode: ModeServer, RunAs: nobody}))
-	dir := filepath.Join(stateDir, InstanceID("a"))
+	dir := filepath.Join(stateDir, instancesDir, "a")
 	owner, err := dirOwner(dir)
 	require.NoError(t, err)
 	assert.Equal(t, 65534, owner, "the running instance's user holds its state")
@@ -877,7 +917,7 @@ func TestStateDigest_RefusesALinkAndAnOversizedFile(t *testing.T) {
 
 func TestManager_LinkInStateDirectoryRefusesTheStart(t *testing.T) {
 	m, stateDir := newStateManager(t, &fixedKeys{keys: map[string][]byte{InstanceID("a"): key(1)}})
-	dir := filepath.Join(stateDir, InstanceID("a"))
+	dir := filepath.Join(stateDir, instancesDir, "a")
 	require.NoError(t, os.MkdirAll(dir, 0o700))
 	target := filepath.Join(t.TempDir(), "elsewhere")
 	require.NoError(t, os.WriteFile(target, []byte("other"), 0o600))

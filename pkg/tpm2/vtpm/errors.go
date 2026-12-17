@@ -100,6 +100,11 @@ var (
 	// link or another socket in its place.
 	ErrSocketNotManaged = errors.New("vtpm: the socket is not the one the Manager bound")
 
+	// ErrUnsafeInstanceDir refuses named instances while a parent of their
+	// directories is not a directory owned by the Manager and writable by
+	// it alone.
+	ErrUnsafeInstanceDir = errors.New("vtpm: the named-instance parent directory is not the Manager's alone")
+
 	// errBinaryNotExecutable is BinaryError's sentinel cause when the
 	// resolved path exists but is not a regular, executable file (a
 	// directory, a socket, a file with no execute bit).
