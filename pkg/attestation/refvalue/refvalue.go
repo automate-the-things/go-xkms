@@ -379,6 +379,11 @@ func SoftwareTagFromCoSWID(body []byte) (tag SoftwareTag, err error) {
 		return SoftwareTag{}, &errs.Joined{Lead: ErrMalformed, Cause: err}
 	}
 	tag = SoftwareTag{TagID: id, TagVersion: s.TagVersion}
+	if s.Payload != nil && directoriesHoldFiles(s.Payload.Directories) {
+		// The reference names only top-level files: a file under a directory
+		// would otherwise be dropped silently and its digest never compared.
+		return SoftwareTag{}, &errs.Detail{Err: ErrMalformed, Detail: "the payload holds a file inside a directory, and a reference names only top-level files"}
+	}
 	if s.Payload == nil || s.Payload.Files == nil {
 		return tag, nil
 	}
@@ -390,6 +395,27 @@ func SoftwareTagFromCoSWID(body []byte) (tag SoftwareTag, err error) {
 		tag.Files = append(tag.Files, file)
 	}
 	return tag, nil
+}
+
+// directoriesHoldFiles reports whether any directory, at any depth, holds a
+// file.
+func directoriesHoldFiles(directories *swid.Directories) bool {
+	if directories == nil {
+		return false
+	}
+	for _, directory := range *directories {
+		elements := directory.PathElements
+		if elements == nil {
+			continue
+		}
+		if elements.Files != nil && len(*elements.Files) > 0 {
+			return true
+		}
+		if directoriesHoldFiles(elements.Directories) {
+			return true
+		}
+	}
+	return false
 }
 
 // ComponentDigests returns every component measurement of the manifest with
