@@ -14,7 +14,6 @@
 package mcp
 
 import (
-	"context"
 	"encoding/json"
 	"testing"
 
@@ -44,7 +43,7 @@ func TestInvokeMethod_Credentials_NotConfigured(t *testing.T) {
 			server := createTestServer(t)
 			defer cleanupXKMS()
 
-			_, err := server.InvokeMethod(context.Background(), tc.method, json.RawMessage(tc.params))
+			_, err := server.InvokeMethod(systemCallerCtx(), tc.method, json.RawMessage(tc.params))
 			require.Error(t, err)
 
 			var keyErr *KeyOpError
@@ -75,7 +74,7 @@ func TestInvokeMethod_Credentials_DomainSentinels(t *testing.T) {
 		server := newManualCredentialServer(t)
 		defer cleanupXKMS()
 
-		_, err := server.InvokeMethod(context.Background(), "credentials.submit", json.RawMessage(`{"name":"","value":"c2VjcmV0"}`))
+		_, err := server.InvokeMethod(systemCallerCtx(), "credentials.submit", json.RawMessage(`{"name":"","value":"c2VjcmV0"}`))
 		require.Error(t, err)
 
 		var keyErr *KeyOpError
@@ -88,7 +87,7 @@ func TestInvokeMethod_Credentials_DomainSentinels(t *testing.T) {
 		server := newManualCredentialServer(t)
 		defer cleanupXKMS()
 
-		_, err := server.InvokeMethod(context.Background(), "credentials.submit", json.RawMessage(`{"name":"test-cred","value":""}`))
+		_, err := server.InvokeMethod(systemCallerCtx(), "credentials.submit", json.RawMessage(`{"name":"test-cred","value":""}`))
 		require.Error(t, err)
 
 		var keyErr *KeyOpError
@@ -101,7 +100,7 @@ func TestInvokeMethod_Credentials_DomainSentinels(t *testing.T) {
 		server := newManualCredentialServer(t)
 		defer cleanupXKMS()
 
-		_, err := server.InvokeMethod(context.Background(), "credentials.submit", json.RawMessage(`{"name":"test-cred","value":"not-base64!!"}`))
+		_, err := server.InvokeMethod(systemCallerCtx(), "credentials.submit", json.RawMessage(`{"name":"test-cred","value":"not-base64!!"}`))
 		require.Error(t, err)
 
 		var keyErr *KeyOpError
@@ -115,10 +114,10 @@ func TestInvokeMethod_Credentials_DomainSentinels(t *testing.T) {
 		defer cleanupXKMS()
 
 		params := json.RawMessage(`{"name":"test-cred","value":"c2VjcmV0"}`)
-		_, firstErr := server.InvokeMethod(context.Background(), "credentials.submit", params)
+		_, firstErr := server.InvokeMethod(systemCallerCtx(), "credentials.submit", params)
 		require.NoError(t, firstErr)
 
-		_, err := server.InvokeMethod(context.Background(), "credentials.submit", params)
+		_, err := server.InvokeMethod(systemCallerCtx(), "credentials.submit", params)
 		require.Error(t, err)
 
 		var keyErr *KeyOpError
@@ -139,7 +138,7 @@ func TestInvokeMethod_Credentials_Success(t *testing.T) {
 	server.xkmsService.SetCredentialService(svc)
 
 	t.Run("submit", func(t *testing.T) {
-		result, err := server.InvokeMethod(context.Background(), "credentials.submit", json.RawMessage(`{"name":"test-cred","value":"c2VjcmV0"}`))
+		result, err := server.InvokeMethod(systemCallerCtx(), "credentials.submit", json.RawMessage(`{"name":"test-cred","value":"c2VjcmV0"}`))
 		require.NoError(t, err)
 		resp, ok := result.(*transport.CredentialSubmitResponse)
 		require.True(t, ok)
@@ -147,7 +146,7 @@ func TestInvokeMethod_Credentials_Success(t *testing.T) {
 	})
 
 	t.Run("strategy", func(t *testing.T) {
-		result, err := server.InvokeMethod(context.Background(), "credentials.strategy", json.RawMessage(`{}`))
+		result, err := server.InvokeMethod(systemCallerCtx(), "credentials.strategy", json.RawMessage(`{}`))
 		require.NoError(t, err)
 		resp, ok := result.(*transport.CredentialStrategyResponse)
 		require.True(t, ok)

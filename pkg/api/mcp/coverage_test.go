@@ -222,7 +222,7 @@ func TestHandler_RotateKey_InvalidBackend(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 
 	t.Run("fails with invalid backend", func(t *testing.T) {
@@ -239,7 +239,7 @@ func TestHandler_RotateKey_InvalidBackend(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleRotateKey(context.Background(), req)
+		_, err := server.handleRotateKey(systemCallerCtx(), req)
 		require.Error(t, err)
 		// The wording is the service layer's, shared with sign/verify/encrypt
 		// in this package. It used to be a local "invalid backend: <name>"
@@ -265,7 +265,7 @@ func TestHandler_AsymmetricEncrypt_InvalidBackend(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 
 	t.Run("fails with invalid backend", func(t *testing.T) {
@@ -283,7 +283,7 @@ func TestHandler_AsymmetricEncrypt_InvalidBackend(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleAsymmetricEncrypt(context.Background(), req)
+		_, err := server.handleAsymmetricEncrypt(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid backend")
 	})
@@ -303,7 +303,7 @@ func TestHandler_AsymmetricDecrypt_InvalidBackend(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 
 	t.Run("fails with invalid backend", func(t *testing.T) {
@@ -321,7 +321,7 @@ func TestHandler_AsymmetricDecrypt_InvalidBackend(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleAsymmetricDecrypt(context.Background(), req)
+		_, err := server.handleAsymmetricDecrypt(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid backend")
 	})
@@ -481,7 +481,7 @@ func TestHandler_DeleteKey_SearchSymmetricBackend(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 	withKeyPolicyStore(t)
 
@@ -499,7 +499,7 @@ func TestHandler_DeleteKey_SearchSymmetricBackend(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleDeleteKey(context.Background(), req)
+		result, err := server.handleDeleteKey(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		deleteResult, ok := result.(map[string]interface{})
@@ -522,7 +522,7 @@ func TestHandler_Decrypt_SearchSymmetricBackend(t *testing.T) {
 	}
 	genParamsJSON, _ := json.Marshal(genParams)
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-	_, err := server.handleGenerateKey(context.Background(), genReq)
+	_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 	require.NoError(t, err)
 
 	// Encrypt data
@@ -533,7 +533,7 @@ func TestHandler_Decrypt_SearchSymmetricBackend(t *testing.T) {
 	}
 	encryptParamsJSON, _ := json.Marshal(encryptParams)
 	encryptReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.encrypt", Params: encryptParamsJSON, ID: 1}
-	encryptResult, err := server.handleEncrypt(context.Background(), encryptReq)
+	encryptResult, err := server.handleEncrypt(systemCallerCtx(), encryptReq)
 	require.NoError(t, err)
 
 	encResult := encryptResult.(EncryptResult)
@@ -556,7 +556,7 @@ func TestHandler_Decrypt_SearchSymmetricBackend(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleDecrypt(context.Background(), req)
+		result, err := server.handleDecrypt(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		decResult, ok := result.(DecryptResult)

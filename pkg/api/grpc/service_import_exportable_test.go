@@ -4,7 +4,6 @@
 package grpc
 
 import (
-	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -24,7 +23,7 @@ import (
 // 32 bytes of material under keyID with the given exportability choice.
 func grpcImportSymmetric(t *testing.T, service *Service, keyID string, exportable *bool, sensitive bool) []byte {
 	t.Helper()
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	material := make([]byte, 32)
 	_, err := rand.Read(material)
 	require.NoError(t, err)
@@ -54,7 +53,7 @@ func grpcImportSymmetric(t *testing.T, service *Service, keyID string, exportabl
 func TestImportKeySymmetricNonExportableRefusesMaterialExport(t *testing.T) {
 	service := setupFinalGapsTest(t)
 	defer xkms.Reset()
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	exportable := false
 	grpcImportSymmetric(t, service, "grpc-non-exportable", &exportable, false)
@@ -76,6 +75,6 @@ func TestImportKeySymmetricSensitiveRefusesMaterialExport(t *testing.T) {
 	defer xkms.Reset()
 
 	grpcImportSymmetric(t, service, "grpc-sensitive", nil, true)
-	_, err := service.ExportKeyMaterial(context.Background(), &pb.ExportKeyMaterialRequest{Backend: "software", KeyId: "grpc-sensitive"})
+	_, err := service.ExportKeyMaterial(systemCallerCtx(), &pb.ExportKeyMaterialRequest{Backend: "software", KeyId: "grpc-sensitive"})
 	require.Error(t, err)
 }

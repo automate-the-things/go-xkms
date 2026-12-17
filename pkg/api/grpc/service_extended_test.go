@@ -72,7 +72,7 @@ func TestSymmetricEncryptDecrypt(t *testing.T) {
 
 	t.Run("encrypts and decrypts with symmetric key", func(t *testing.T) {
 		// Generate symmetric key
-		_, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+		_, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 			KeyId:     "encrypt-decrypt-key",
 			Backend:   "software",
 			KeyType:   "symmetric",
@@ -85,7 +85,7 @@ func TestSymmetricEncryptDecrypt(t *testing.T) {
 
 		// Encrypt data
 		plaintext := []byte("Hello, World! This is a test message.")
-		encResp, err := service.Encrypt(context.Background(), &pb.EncryptRequest{
+		encResp, err := service.Encrypt(systemCallerCtx(), &pb.EncryptRequest{
 			KeyId:     "encrypt-decrypt-key",
 			Backend:   "software",
 			Plaintext: plaintext,
@@ -104,7 +104,7 @@ func TestSymmetricEncryptDecrypt(t *testing.T) {
 		// Decrypt data. GCMNonceMode must be echoed back unchanged so
 		// Decrypt can reconstruct the AEAD construction Encrypt used under
 		// GODEBUG=fips140=only (go-xkms#23).
-		decResp, err := service.Decrypt(context.Background(), &pb.DecryptRequest{
+		decResp, err := service.Decrypt(systemCallerCtx(), &pb.DecryptRequest{
 			KeyId:        "encrypt-decrypt-key",
 			Backend:      "software",
 			Ciphertext:   encResp.Ciphertext,
@@ -123,7 +123,7 @@ func TestSymmetricEncryptDecrypt(t *testing.T) {
 
 	t.Run("encrypts with additional data", func(t *testing.T) {
 		// Generate symmetric key
-		_, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+		_, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 			KeyId:     "aad-encrypt-key",
 			Backend:   "software",
 			KeyType:   "symmetric",
@@ -137,7 +137,7 @@ func TestSymmetricEncryptDecrypt(t *testing.T) {
 		// Encrypt with AAD
 		plaintext := []byte("Secret message")
 		aad := []byte("additional authenticated data")
-		encResp, err := service.Encrypt(context.Background(), &pb.EncryptRequest{
+		encResp, err := service.Encrypt(systemCallerCtx(), &pb.EncryptRequest{
 			KeyId:          "aad-encrypt-key",
 			Backend:        "software",
 			Plaintext:      plaintext,
@@ -150,7 +150,7 @@ func TestSymmetricEncryptDecrypt(t *testing.T) {
 		// Decrypt with AAD. GCMNonceMode must be echoed back unchanged so
 		// Decrypt can reconstruct the AEAD construction Encrypt used under
 		// GODEBUG=fips140=only (go-xkms#23).
-		decResp, err := service.Decrypt(context.Background(), &pb.DecryptRequest{
+		decResp, err := service.Decrypt(systemCallerCtx(), &pb.DecryptRequest{
 			KeyId:          "aad-encrypt-key",
 			Backend:        "software",
 			Ciphertext:     encResp.Ciphertext,
@@ -170,7 +170,7 @@ func TestSymmetricEncryptDecrypt(t *testing.T) {
 
 	t.Run("decrypt fails with wrong AAD", func(t *testing.T) {
 		// Generate symmetric key
-		_, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+		_, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 			KeyId:     "wrong-aad-key",
 			Backend:   "software",
 			KeyType:   "symmetric",
@@ -184,7 +184,7 @@ func TestSymmetricEncryptDecrypt(t *testing.T) {
 		// Encrypt with AAD
 		plaintext := []byte("Secret message")
 		aad := []byte("correct aad")
-		encResp, err := service.Encrypt(context.Background(), &pb.EncryptRequest{
+		encResp, err := service.Encrypt(systemCallerCtx(), &pb.EncryptRequest{
 			KeyId:          "wrong-aad-key",
 			Backend:        "software",
 			Plaintext:      plaintext,
@@ -195,7 +195,7 @@ func TestSymmetricEncryptDecrypt(t *testing.T) {
 		}
 
 		// Decrypt with wrong AAD should fail
-		_, err = service.Decrypt(context.Background(), &pb.DecryptRequest{
+		_, err = service.Decrypt(systemCallerCtx(), &pb.DecryptRequest{
 			KeyId:          "wrong-aad-key",
 			Backend:        "software",
 			Ciphertext:     encResp.Ciphertext,
@@ -302,7 +302,7 @@ func TestExportKeyWithValidBackend(t *testing.T) {
 
 	t.Run("exports key from backend", func(t *testing.T) {
 		// Generate an exportable key
-		_, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+		_, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 			KeyId:   "export-test-key",
 			Backend: "software",
 			KeyType: "ecdsa", Algorithm: "ecdsa",
@@ -314,7 +314,7 @@ func TestExportKeyWithValidBackend(t *testing.T) {
 		}
 
 		// Export the key
-		exportResp, err := service.ExportKey(context.Background(), &pb.ExportKeyRequest{
+		exportResp, err := service.ExportKey(systemCallerCtx(), &pb.ExportKeyRequest{
 			KeyId:             "export-test-key",
 			Backend:           "software",
 			WrappingAlgorithm: "RSAES_OAEP_SHA_256",
@@ -329,7 +329,7 @@ func TestExportKeyWithValidBackend(t *testing.T) {
 	})
 
 	t.Run("returns error for nonexistent key", func(t *testing.T) {
-		_, err := service.ExportKey(context.Background(), &pb.ExportKeyRequest{
+		_, err := service.ExportKey(systemCallerCtx(), &pb.ExportKeyRequest{
 			KeyId:             "nonexistent-export-key",
 			Backend:           "software",
 			WrappingAlgorithm: "RSAES_OAEP_SHA_256",
@@ -355,7 +355,7 @@ func TestCopyKeyWithValidBackend(t *testing.T) {
 
 	t.Run("copies key within same backend", func(t *testing.T) {
 		// Generate an exportable source key
-		_, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+		_, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 			KeyId:   "copy-source-key",
 			Backend: "software",
 			KeyType: "ecdsa", Algorithm: "ecdsa",
@@ -367,7 +367,7 @@ func TestCopyKeyWithValidBackend(t *testing.T) {
 		}
 
 		// Copy the key
-		copyResp, err := service.CopyKey(context.Background(), &pb.CopyKeyRequest{
+		copyResp, err := service.CopyKey(systemCallerCtx(), &pb.CopyKeyRequest{
 			SourceBackend:     "software",
 			SourceKeyId:       "copy-source-key",
 			DestBackend:       "software",
@@ -386,7 +386,7 @@ func TestCopyKeyWithValidBackend(t *testing.T) {
 		}
 
 		// Verify copied key exists
-		_, err = service.GetKey(context.Background(), &pb.GetKeyRequest{
+		_, err = service.GetKey(systemCallerCtx(), &pb.GetKeyRequest{
 			KeyId:   "copy-dest-key",
 			Backend: "software",
 		})
@@ -396,7 +396,7 @@ func TestCopyKeyWithValidBackend(t *testing.T) {
 	})
 
 	t.Run("returns error for nonexistent source key", func(t *testing.T) {
-		_, err := service.CopyKey(context.Background(), &pb.CopyKeyRequest{
+		_, err := service.CopyKey(systemCallerCtx(), &pb.CopyKeyRequest{
 			SourceBackend:     "software",
 			SourceKeyId:       "nonexistent-source",
 			DestBackend:       "software",
@@ -423,7 +423,7 @@ func TestSignWithDifferentHashes(t *testing.T) {
 	defer xkms.Reset()
 
 	// Generate key for testing
-	_, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "hash-test-key",
 		Backend: "software",
 		KeyType: "rsa", Algorithm: "rsa",
@@ -436,7 +436,7 @@ func TestSignWithDifferentHashes(t *testing.T) {
 	testData := []byte("test data")
 
 	t.Run("signs with SHA384", func(t *testing.T) {
-		resp, err := service.Sign(context.Background(), &pb.SignRequest{
+		resp, err := service.Sign(systemCallerCtx(), &pb.SignRequest{
 			KeyId:   "hash-test-key",
 			Backend: "software",
 			Data:    testData,
@@ -452,7 +452,7 @@ func TestSignWithDifferentHashes(t *testing.T) {
 	})
 
 	t.Run("signs with SHA512", func(t *testing.T) {
-		resp, err := service.Sign(context.Background(), &pb.SignRequest{
+		resp, err := service.Sign(systemCallerCtx(), &pb.SignRequest{
 			KeyId:   "hash-test-key",
 			Backend: "software",
 			Data:    testData,
@@ -468,7 +468,7 @@ func TestSignWithDifferentHashes(t *testing.T) {
 	})
 
 	t.Run("signs with default hash (empty)", func(t *testing.T) {
-		resp, err := service.Sign(context.Background(), &pb.SignRequest{
+		resp, err := service.Sign(systemCallerCtx(), &pb.SignRequest{
 			KeyId:   "hash-test-key",
 			Backend: "software",
 			Data:    testData,
@@ -487,7 +487,7 @@ func TestSignWithDifferentHashes(t *testing.T) {
 	// signature over a digest the caller never chose, and nothing in the
 	// response distinguishes it from the signature that was asked for.
 	t.Run("unknown hash is refused and yields no signature", func(t *testing.T) {
-		resp, err := service.Sign(context.Background(), &pb.SignRequest{
+		resp, err := service.Sign(systemCallerCtx(), &pb.SignRequest{
 			KeyId:   "hash-test-key",
 			Backend: "software",
 			Data:    testData,
@@ -511,7 +511,7 @@ func TestVerifyWithDifferentHashes(t *testing.T) {
 	defer xkms.Reset()
 
 	// Generate key
-	_, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "verify-hash-key",
 		Backend: "software",
 		KeyType: "rsa", Algorithm: "rsa",
@@ -524,7 +524,7 @@ func TestVerifyWithDifferentHashes(t *testing.T) {
 	testData := []byte("test data")
 
 	t.Run("verifies with SHA384", func(t *testing.T) {
-		signResp, err := service.Sign(context.Background(), &pb.SignRequest{
+		signResp, err := service.Sign(systemCallerCtx(), &pb.SignRequest{
 			KeyId:   "verify-hash-key",
 			Backend: "software",
 			Data:    testData,
@@ -534,7 +534,7 @@ func TestVerifyWithDifferentHashes(t *testing.T) {
 			t.Fatalf("Sign failed: %v", err)
 		}
 
-		verifyResp, err := service.Verify(context.Background(), &pb.VerifyRequest{
+		verifyResp, err := service.Verify(systemCallerCtx(), &pb.VerifyRequest{
 			KeyId:     "verify-hash-key",
 			Backend:   "software",
 			Data:      testData,
@@ -551,7 +551,7 @@ func TestVerifyWithDifferentHashes(t *testing.T) {
 	})
 
 	t.Run("verifies with SHA512", func(t *testing.T) {
-		signResp, err := service.Sign(context.Background(), &pb.SignRequest{
+		signResp, err := service.Sign(systemCallerCtx(), &pb.SignRequest{
 			KeyId:   "verify-hash-key",
 			Backend: "software",
 			Data:    testData,
@@ -561,7 +561,7 @@ func TestVerifyWithDifferentHashes(t *testing.T) {
 			t.Fatalf("Sign failed: %v", err)
 		}
 
-		verifyResp, err := service.Verify(context.Background(), &pb.VerifyRequest{
+		verifyResp, err := service.Verify(systemCallerCtx(), &pb.VerifyRequest{
 			KeyId:     "verify-hash-key",
 			Backend:   "software",
 			Data:      testData,
@@ -677,7 +677,7 @@ func TestGenerateKeyWithAlgorithmField(t *testing.T) {
 	defer xkms.Reset()
 
 	t.Run("uses Algorithm field when provided", func(t *testing.T) {
-		resp, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+		resp, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 			KeyId:     "algo-test-key",
 			Backend:   "software",
 			KeyType:   "signing", // Generic key type
@@ -694,7 +694,7 @@ func TestGenerateKeyWithAlgorithmField(t *testing.T) {
 	})
 
 	t.Run("falls back to KeyType when Algorithm not provided", func(t *testing.T) {
-		resp, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+		resp, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 			KeyId:   "keytype-test-key",
 			Backend: "software",
 			KeyType: "ecdsa", Algorithm: "ecdsa", // Used as algorithm

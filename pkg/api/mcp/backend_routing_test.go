@@ -185,29 +185,29 @@ func TestGetTLSCertificate_LooksTheKeyUpInTheNamedBackend(t *testing.T) {
 // "key not found".
 func TestAsymmetricCrypto_ChecksTheKeyInTheNamedBackend(t *testing.T) {
 	server, _ := createTwoBackendServer(t)
-	_, err := server.handleGenerateKey(context.Background(),
+	_, err := server.handleGenerateKey(systemCallerCtx(),
 		rpc(t, "xkms.generateKey", GenerateKeyParams{KeyID: "routed-rsa", Backend: "second", Algorithm: "RSA", KeySize: 2048}))
 	require.NoError(t, err)
 
-	result, err := server.handleAsymmetricEncrypt(context.Background(),
+	result, err := server.handleAsymmetricEncrypt(systemCallerCtx(),
 		rpc(t, "xkms.asymmetricEncrypt", AsymmetricEncryptParams{KeyID: "routed-rsa", Backend: "second", Plaintext: []byte("routed")}))
 	require.NoError(t, err, "the named backend holds the key")
 	encrypted, ok := result.(AsymmetricEncryptResult)
 	require.True(t, ok)
 
-	result, err = server.handleAsymmetricDecrypt(context.Background(),
+	result, err = server.handleAsymmetricDecrypt(systemCallerCtx(),
 		rpc(t, "xkms.asymmetricDecrypt", AsymmetricDecryptParams{KeyID: "routed-rsa", Backend: "second", Ciphertext: encrypted.Ciphertext}))
 	require.NoError(t, err, "the named backend holds the key")
 	decrypted, ok := result.(AsymmetricDecryptResult)
 	require.True(t, ok)
 	assert.Equal(t, []byte("routed"), decrypted.Plaintext)
 
-	_, err = server.handleAsymmetricEncrypt(context.Background(),
+	_, err = server.handleAsymmetricEncrypt(systemCallerCtx(),
 		rpc(t, "xkms.asymmetricEncrypt", AsymmetricEncryptParams{KeyID: "routed-rsa", Plaintext: []byte("routed")}))
 	require.Error(t, err, "the default backend does not hold the key")
 	assert.Contains(t, err.Error(), "key not found")
 
-	_, err = server.handleAsymmetricDecrypt(context.Background(),
+	_, err = server.handleAsymmetricDecrypt(systemCallerCtx(),
 		rpc(t, "xkms.asymmetricDecrypt", AsymmetricDecryptParams{KeyID: "routed-rsa", Ciphertext: encrypted.Ciphertext}))
 	require.Error(t, err, "the default backend does not hold the key")
 	assert.Contains(t, err.Error(), "key not found")
