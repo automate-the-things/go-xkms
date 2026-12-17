@@ -14,6 +14,8 @@
 package compose
 
 import (
+	"sync"
+
 	deviceattest01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/device-attest-01"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
@@ -42,12 +44,25 @@ func androidKeyAttestation() format.Entry {
 	}
 }
 
-// BuildAttestationFormats returns the attestation format registry holding
-// AttestationFormats.
+var (
+	startupFormatsOnce sync.Once
+	startupFormats     *format.Registry
+	startupFormatsErr  error
+)
+
+// BuildAttestationFormats returns the process's attestation format registry,
+// holding AttestationFormats. It is built once, at the first call, and every
+// later call returns the same registry: the ACME device-attest-01 verifier and
+// the appraiser read it live, so a format registered at run time is taken by
+// both at once.
 func BuildAttestationFormats() (*format.Registry, error) {
-	reg, err := format.NewRegistry(AttestationFormats()...)
-	if err != nil {
-		return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
-	}
-	return reg, nil
+	startupFormatsOnce.Do(func() {
+		reg, err := format.NewRegistry(AttestationFormats()...)
+		if err != nil {
+			startupFormatsErr = &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
+			return
+		}
+		startupFormats = reg
+	})
+	return startupFormats, startupFormatsErr
 }

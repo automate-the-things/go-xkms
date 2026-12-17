@@ -14,6 +14,7 @@
 package xkms
 
 import (
+	"github.com/jeremyhahn/go-xkms/pkg/compose"
 	pkgxkms "github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -130,7 +131,12 @@ func NewEmbeddedService(cfg EmbeddedServiceConfig) (XKMSServicer, error) {
 	if cfg.DEKs != nil {
 		svc.SetDEKStatusSource(cfg.DEKs)
 	}
-	appraiser, err := NewAttestationAppraiser(appraisalStore, WithAttestationSigningKeySource(svc), WithAttestationResults(appraisalResults))
+	formats, err := compose.BuildAttestationFormats()
+	if err != nil {
+		pkgxkms.Reset()
+		return nil, err
+	}
+	appraiser, err := NewAttestationAppraiser(appraisalStore, WithAttestationSigningKeySource(svc), WithAttestationResults(appraisalResults), WithAttestationFormats(formats))
 	if err != nil {
 		pkgxkms.Reset()
 		return nil, err
