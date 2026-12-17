@@ -85,9 +85,26 @@ type Appraisal interface {
 	// VTPMBoundary is the boundary of a virtual TPM (a claims boundary
 	// name), or "" for a TPM that is not virtual.
 	VTPMBoundary() string
-	// HostResult names the appraisal result of the host a virtual TPM runs
-	// on, or "" when there is none.
-	HostResult() string
+	// HostResult is the appraisal result of the host a virtual TPM runs on,
+	// as the virtual TPM's signed result carries it, or nil when there is
+	// none.
+	HostResult() *HostAppraisal
+}
+
+// HostAppraisal is the host's appraisal result that a virtual TPM's signed
+// result carries. A hypervisor vTPM releases only when it is verified, names
+// an approved host class and is rooted no lower than the host minimum.
+type HostAppraisal struct {
+	// ResultID names the host's appraisal result.
+	ResultID string
+	// Verified is true only when the host's appraisal passed every check.
+	Verified bool
+	// HostClass is how the host protects guest memory (a claims host
+	// class name).
+	HostClass string
+	// RootClass is the root class of the host's own TPM (a claims.RootClass
+	// name).
+	RootClass string
 }
 
 // AuditEvent records one release decision.
@@ -279,8 +296,35 @@ func judgeRootClass(cond *keypolicy.ReleaseCondition, a Appraisal) (Reason, stri
 	if !slices.Contains(cond.VTPMBoundaries, boundary) {
 		return ReasonVTPMBoundary, boundary
 	}
-	if boundary == claims.BoundaryHypervisor && a.HostResult() == "" {
+	if boundary == claims.BoundaryHypervisor {
+		return judgeHost(minimum, a.HostResult())
+	}
+	return "", ""
+}
+
+// judgeHost judges the host result of a hypervisor vTPM, failing closed: the
+// result must be present and verified, name an approved host class, and be
+// rooted no lower than the condition's minimum, and never lower than
+// platform-rooted, since a host is never virtual.
+func judgeHost(minimum claims.RootClass, host *HostAppraisal) (Reason, string) {
+	if host == nil || host.ResultID == "" {
 		return ReasonNotVerified, "hypervisor vTPM without a host result"
+	}
+	if !host.Verified {
+		return ReasonNotVerified, fmt.Sprintf("host result %s not verified", host.ResultID)
+	}
+	if !claims.ValidHostClass(host.HostClass) {
+		return ReasonNotVerified, fmt.Sprintf("host result %s: unknown host class %q", host.ResultID, host.HostClass)
+	}
+	if !minimum.AtLeast(claims.RootPlatformRooted) {
+		minimum = claims.RootPlatformRooted
+	}
+	root := claims.RootClass(host.RootClass)
+	if root == "" {
+		return ReasonRootClassMissing, fmt.Sprintf("host result %s", host.ResultID)
+	}
+	if !root.AtLeast(minimum) {
+		return ReasonRootClassBelowMinimum, fmt.Sprintf("host result %s: %s below %s", host.ResultID, root, minimum)
 	}
 	return "", ""
 }
