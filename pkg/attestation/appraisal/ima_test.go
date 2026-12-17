@@ -747,6 +747,41 @@ func TestAppraise_BootAggregateAloneJudgesNoFile(t *testing.T) {
 	}
 }
 
+
+// TestExcused_LooksUpTheDirectoryPrefixes excuses a path inside a signed
+// folder through the folder index: a path is excused exactly when one of
+// its directory prefixes is a signed folder, among any number of them
+// (#3376).
+func TestExcused_LooksUpTheDirectoryPrefixes(t *testing.T) {
+	folders := []string{"/opt/", "/var/lib/app/"}
+	for i := range 5000 {
+		folders = append(folders, "/srv/"+strconv.Itoa(i)+"/")
+	}
+	set := folderSet(folders)
+	for path, want := range map[string]bool{
+		"/opt/tool":              true,
+		"/opt/a/b/c":             true,
+		"/opt//x":                true,
+		"/opt":                   false,
+		"/optx/tool":             false,
+		"/var/lib/app/data":      true,
+		"/var/lib/apps/data":     false,
+		"/var/lib/x":             false,
+		"/srv/4999/bin":          true,
+		"/srv/5000/bin":          false,
+		"relative/opt/tool":      false,
+		"/usr/bin/bash":          false,
+		"/srv/12/sub/dir/f\x00": true,
+	} {
+		if got := excused(set, path); got != want {
+			t.Errorf("excused(%q) = %t, want %t", path, got, want)
+		}
+	}
+	if excused(folderSet(nil), "/opt/tool") {
+		t.Error("no signed folder excuses a file")
+	}
+}
+
 // TestAppraise_InvalidPCRSetStillAppraisesTheList: a request whose PCR set
 // no bank can hold fails its quote, and its list is still appraised with
 // no verified quote: unanchored, never missing.
