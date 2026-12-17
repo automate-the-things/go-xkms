@@ -53,6 +53,11 @@ const (
 
 	// ctrlCapabilitySize is the size of CMD_GET_CAPABILITY's answer.
 	ctrlCapabilitySize = 8
+
+	// keyFD and listenFD are the descriptors swtpm inherits: the pipe its
+	// state key is read from, and the socket the Manager bound for it.
+	keyFD    = 3
+	listenFD = 4
 )
 
 // Credential is the user and group a named instance's swtpm runs as.
@@ -157,7 +162,11 @@ func (m *Manager) InstanceTransport(name string) (transport.TPMCloser, error) {
 // probeCtrl reports whether swtpm's control channel at socket answers
 // CMD_GET_CAPABILITY.
 func probeCtrl(socket string) error {
-	conn, err := net.DialTimeout("unix", socket, readyProbeTimeout)
+	return probeCtrlOn(net.DialTimeout("unix", socket, readyProbeTimeout))
+}
+
+// probeCtrlOn is probeCtrl over the connection conn, or the dial error err.
+func probeCtrlOn(conn net.Conn, err error) error {
 	if err != nil {
 		return err
 	}

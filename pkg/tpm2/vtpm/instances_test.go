@@ -560,15 +560,105 @@ func TestInstanceArgs_SelectTheControlMode(t *testing.T) {
 	server := (&instance{mode: ModeServer, stateDir: "/s", socket: "/r/tpm.sock", ctrl: "/r/ctrl.sock"}).args()
 	qemu := (&instance{mode: ModeQEMU, stateDir: "/s", socket: "/r/tpm.sock", ctrl: "/r/ctrl.sock"}).args()
 	joined := func(a []string) string { return strings.Join(a, " ") }
-	assert.Contains(t, joined(server), "--server type=unixio,path=/r/tpm.sock,mode=0600")
+	assert.Contains(t, joined(server), "--server type=unixio,fd=4")
 	assert.NotContains(t, joined(server), "--ctrl")
-	assert.Contains(t, joined(qemu), "--ctrl type=unixio,path=/r/ctrl.sock,mode=0600")
+	assert.Contains(t, joined(qemu), "--ctrl type=unixio,fd=4")
+	for _, a := range [][]string{server, qemu} {
+		assert.NotContains(t, joined(a), "path=", "swtpm binds no socket: it inherits the Manager's")
+	}
 	assert.NotContains(t, joined(qemu), "--server")
 	assert.NotContains(t, joined(qemu), "startup-clear", "QEMU initializes the TPM itself")
 	for _, a := range [][]string{server, qemu} {
 		assert.Contains(t, joined(a), "--key fd=3,mode=aes-256-cbc,format=binary")
 		assert.Contains(t, joined(a), "dir=/s,mode=0600")
 	}
+}
+
+// countingListener accepts connections at a socket of its own and counts
+// them, answering none.
+func countingListener(t *testing.T) (string, *atomic.Int64) {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "other")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, os.RemoveAll(dir)) })
+	path := filepath.Join(dir, "s")
+	l, err := net.Listen("unix", path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = l.Close() })
+	var accepted atomic.Int64
+	go func() {
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			accepted.Add(1)
+			_ = conn.Close()
+		}
+	}()
+	return path, &accepted
+}
+
+// plantLink replaces the socket at path with a link to target, as a user
+// who could write the socket's directory would.
+func plantLink(t *testing.T, path, target string) {
+	t.Helper()
+	require.NoError(t, os.Remove(path))
+	require.NoError(t, os.Symlink(target, path))
+}
+
+func TestManager_InstanceTransportNeverReachesALinkedSocket(t *testing.T) {
+	keys := &fixedKeys{keys: map[string][]byte{"other": key(1), InstanceID("a"): key(2)}}
+	m, _ := newStateManager(t, keys)
+	ctx := context.Background()
+	require.NoError(t, m.Start(ctx, "other"))
+	require.NoError(t, startNamed(t, m, "a"))
+	defer func() { require.NoError(t, m.StopInstance("a")) }()
+
+	plantLink(t, m.InstanceStatus("a").Socket, m.Status("other").Socket)
+	tpm, err := m.InstanceTransport("a")
+	require.NoError(t, err)
+	_, err = tpm2.GetRandom{BytesRequested: 1}.Execute(tpm)
+	assert.ErrorIs(t, err, ErrSocketNotManaged, "a command must never reach another tenant's vTPM")
+	require.NoError(t, tpm.Close())
+}
+
+func TestInstanceProbe_RefusesALinkedSocket(t *testing.T) {
+	m, _ := newStateManager(t, &fixedKeys{keys: map[string][]byte{"other": key(1)}})
+	require.NoError(t, m.Start(context.Background(), "other"))
+	other := m.Status("other").Socket
+	dir, err := os.MkdirTemp("", "probe")
+	require.NoError(t, err)
+	defer func() { require.NoError(t, os.RemoveAll(dir)) }()
+	link := filepath.Join(dir, "tpm.sock")
+	require.NoError(t, os.Symlink(other, link))
+	require.NoError(t, probeReady(link), "control: the linked TPM answers a plain probe")
+
+	inst := &instance{mode: ModeServer, socket: link}
+	assert.ErrorIs(t, inst.probe(), ErrSocketNotManaged, "readiness must never be another TPM's answer")
+	ctrlInst := &instance{mode: ModeQEMU, ctrl: link}
+	assert.ErrorIs(t, ctrlInst.probe(), ErrSocketNotManaged)
+}
+
+func TestManager_StartBindsTheInstanceSocketItself(t *testing.T) {
+	m, _ := newStateManager(t, &fixedKeys{keys: map[string][]byte{InstanceID("a"): key(1)}})
+	other, accepted := countingListener(t)
+	sock := filepath.Join(m.cfg.RunDir, InstanceID("a"), "tpm.sock")
+	require.NoError(t, os.MkdirAll(filepath.Dir(sock), 0o700))
+	require.NoError(t, os.Symlink(other, sock))
+
+	require.NoError(t, startNamed(t, m, "a"))
+	defer func() { require.NoError(t, m.StopInstance("a")) }()
+	info, err := os.Lstat(m.InstanceStatus("a").Socket)
+	require.NoError(t, err)
+	assert.Equal(t, os.ModeSocket, info.Mode().Type(), "the planted link is replaced by the Manager's socket")
+	assert.Zero(t, accepted.Load(), "neither the probe nor a command reaches the planted link's target")
+	conn, err := dialManaged(m.InstanceStatus("a").Socket, time.Second)
+	require.NoError(t, err)
+	require.NoError(t, conn.Close())
+	owner, err := dirOwner(filepath.Dir(m.InstanceStatus("a").Socket))
+	require.NoError(t, err)
+	assert.Equal(t, os.Geteuid(), owner, "the socket directory is the Manager's")
 }
 
 func TestProbeCtrl_NoSocketIsNotReady(t *testing.T) {

@@ -60,7 +60,6 @@ func (m *Manager) checkRunAs(inst *instance) error {
 // private. The caller holds m.mu, has
 // checked the user with checkRunAs and has created the state directory.
 func (m *Manager) prepareRunAs(inst *instance) error {
-	uid, gid := int(inst.runAs.UID), int(inst.runAs.GID)
 	for _, parent := range []string{m.cfg.StateDir, m.cfg.RunDir} {
 		if err := allowSearch(parent); err != nil {
 			return err
@@ -72,7 +71,10 @@ func (m *Manager) prepareRunAs(inst *instance) error {
 	if err := os.Chmod(inst.sockDir, 0o700); err != nil {
 		return err
 	}
-	if err := os.Lchown(inst.sockDir, uid, gid); err != nil {
+	// The socket directory is the Manager's: the Manager binds the sockets
+	// in it (listen), and a user who could write it could replace a socket
+	// with a link to another tenant's.
+	if err := os.Lchown(inst.sockDir, os.Geteuid(), os.Getegid()); err != nil {
 		return err
 	}
 	return m.parkState(inst)
