@@ -51,7 +51,11 @@ The plugin reaches only its own tenant's keys: a key of another tenant answers a
 
 ## Configure the API server
 
-Make the plugin the provider for Secrets in the API server's `--encryption-provider-config`:
+The supported minors are 1.36 and newer.
+
+### A new cluster, or one whose Secrets are all encrypted already
+
+Make the plugin the only provider for Secrets in the API server's `--encryption-provider-config`:
 
 ```yaml
 apiVersion: apiserver.config.k8s.io/v1
@@ -67,7 +71,46 @@ resources:
           timeout: 10s
 ```
 
-The supported minors are 1.36 and newer. Secrets written after the change are stored with the prefix `k8s:enc:kms:v2:xkms:`; rewrite the existing ones (below) to encrypt them.
+Secrets are stored with the prefix `k8s:enc:kms:v2:xkms:`.
+
+### A cluster with plaintext Secrets
+
+An API server reads a stored Secret only through a provider in its list. A list without `identity` cannot read a Secret stored in plaintext, so the Secrets could neither be read nor rewritten. Migrate in stages:
+
+1. Put the plugin first, so it seals every write, and `identity` after it, so plaintext Secrets still read. Restart every API server with:
+
+   ```yaml
+   apiVersion: apiserver.config.k8s.io/v1
+   kind: EncryptionConfiguration
+   resources:
+     - resources:
+         - secrets
+       providers:
+         - kms:
+             apiVersion: v2
+             name: xkms
+             endpoint: unix:///var/run/xkms-kms/kms.sock
+             timeout: 10s
+         - identity: {}   # temporary: reads plaintext Secrets until they are rewritten
+   ```
+
+2. Rewrite every Secret, so each is sealed by the plugin:
+
+   ```
+   kubectl get secrets --all-namespaces -o json | kubectl replace -f -
+   ```
+
+3. Verify the records in etcd: every key under `/registry/secrets/` must start with `k8s:enc:kms:v2:xkms:`. With `etcdctl` and the API server's etcd client certificate:
+
+   ```
+   for k in $(etcdctl get /registry/secrets/ --prefix --keys-only); do
+     etcdctl get "$k" --print-value-only | head -c 20 | grep -q '^k8s:enc:kms:v2:xkms:' || echo "not sealed: $k"
+   done
+   ```
+
+   Rewrite any Secret it names, and run the check again.
+
+4. Only when no key is named, remove the `identity` entry and restart every API server again.
 
 An API server is not ready until the plugin answers, and the plugin answers only when go-xkms does: run go-xkms as a cluster. `Status` is unhealthy when go-xkms cannot be reached, when the key is not enabled, or when its algorithm is not an AEAD.
 
