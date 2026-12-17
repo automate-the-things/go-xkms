@@ -277,7 +277,43 @@ func AttestationResultToProto(r *transport.AttestationResult) *pb.AttestationRes
 			Digest: p.Digest, IssuedAt: timeToProto(p.IssuedAt),
 		})
 	}
+	out.FirmwareStages = stagesToProto(r.FirmwareStages)
+	out.BootStages = stagesToProto(r.BootStages)
 	return out
+}
+
+// stagesToProto converts a stage list; an unset register or position stays
+// unset, apart from position 0.
+func stagesToProto(stages appraisal.StageList) []*pb.AttestationStageClaim {
+	var out []*pb.AttestationStageClaim
+	for _, c := range stages {
+		out = append(out, &pb.AttestationStageClaim{
+			Stage: c.Stage, Class: c.Class, Register: cloneU32(c.Register), Position: cloneU32(c.Position),
+			Algorithm: c.Algorithm, Digest: c.Digest, Report: c.Report,
+		})
+	}
+	return out
+}
+
+// stagesFromProto converts a proto stage list.
+func stagesFromProto(stages []*pb.AttestationStageClaim) appraisal.StageList {
+	var out appraisal.StageList
+	for _, c := range stages {
+		out = append(out, appraisal.StageClaim{
+			Stage: c.GetStage(), Class: c.GetClass(), Register: cloneU32(c.Register), Position: cloneU32(c.Position),
+			Algorithm: c.GetAlgorithm(), Digest: c.GetDigest(), Report: c.GetReport(),
+		})
+	}
+	return out
+}
+
+// cloneU32 copies an optional value, keeping nil apart from zero.
+func cloneU32(v *uint32) *uint32 {
+	if v == nil {
+		return nil
+	}
+	c := *v
+	return &c
 }
 
 // AttestationResultFromProto converts a proto attestation result.
@@ -309,6 +345,8 @@ func AttestationResultFromProto(r *pb.AttestationResult) *transport.AttestationR
 			Digest: p.GetDigest(), IssuedAt: timeFromProto(p.GetIssuedAt()),
 		})
 	}
+	out.FirmwareStages = stagesFromProto(r.GetFirmwareStages())
+	out.BootStages = stagesFromProto(r.GetBootStages())
 	return out
 }
 

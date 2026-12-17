@@ -5025,6 +5025,24 @@ message AttestationResult {
   // platform trust-root store held when the appraisal judged withdrawn
   // roots (docs/SPEC.md trust-root-list-sync).
   repeated TrustRootListPosition trust_root_lists = 13;
+  // firmware_stages and boot_stages are the claims of the stages a stage
+  // table names, one per stage, in the firmware and the boot layer.
+  repeated AttestationStageClaim firmware_stages = 14;
+  repeated AttestationStageClaim boot_stages = 15;
+}
+
+// AttestationStageClaim is one boot stage: measured or unlisted at a
+// register and position, or endorsed or absent with neither.
+message AttestationStageClaim {
+  string stage = 1;
+  string class = 2;
+  // register and position place an event; unset for a stage no event
+  // measures, so position 0 is told apart from no position.
+  optional uint32 register = 3;
+  optional uint32 position = 4;
+  string algorithm = 5;
+  bytes digest = 6;
+  string report = 7;
 }
 
 // TrustRootListPosition records which signed list a purpose's trust roots
