@@ -385,14 +385,24 @@ func (d *Decrypter) Decrypt(jweString string, privateKey interface{}) ([]byte, e
 		return nil, &errs.Message{Msg: "private key cannot be nil"}
 	}
 
-	// ECDH-ES with AES-GCM content decrypts without go-jose (see ecdhes.go).
-	if parts, header, ok := parseECDHESGCM(jweString); ok {
-		key := privateKey
-		if wrapper, isWrapper := privateKey.(interface{ GetPrivateKey() *ecdsa.PrivateKey }); isWrapper {
-			key = wrapper.GetPrivateKey()
+	if parts, members, ok := protectedMembers(jweString); ok {
+		// Header member names are case-sensitive (RFC 7515 §4); go-jose
+		// would also take differently cased alg and enc members.
+		if _, hasAlg := stringMember(members, "alg"); !hasAlg {
+			return nil, &errs.Message{Msg: "failed to parse JWE: protected header has no alg member"}
 		}
-		if priv, isECDSA := key.(*ecdsa.PrivateKey); isECDSA && priv != nil {
-			return decryptECDHES(parts, header, priv)
+		if _, hasEnc := stringMember(members, "enc"); !hasEnc {
+			return nil, &errs.Message{Msg: "failed to parse JWE: protected header has no enc member"}
+		}
+		// ECDH-ES with AES-GCM content decrypts without go-jose (see ecdhes.go).
+		if header, isECDHES := ecdhesGCMHeader(members); isECDHES {
+			key := privateKey
+			if wrapper, isWrapper := privateKey.(interface{ GetPrivateKey() *ecdsa.PrivateKey }); isWrapper {
+				key = wrapper.GetPrivateKey()
+			}
+			if priv, isECDSA := key.(*ecdsa.PrivateKey); isECDSA && priv != nil {
+				return decryptECDHES(parts, header, priv)
+			}
 		}
 	}
 

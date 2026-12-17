@@ -227,20 +227,25 @@ func encryptECDHES(pub *ecdsa.PublicKey, alg jose.KeyAlgorithm, enc jose.Content
 }
 
 // ecdhesHeader is the part of a JWE protected header this path reads.
+// ecdhesHeader is the part of a JWE protected header this path reads, taken
+// from the members whose names match exactly.
 type ecdhesHeader struct {
-	Alg  jose.KeyAlgorithm      `json:"alg"`
-	Enc  jose.ContentEncryption `json:"enc"`
-	Epk  *jose.JSONWebKey       `json:"epk"`
-	Apu  string                 `json:"apu"`
-	Apv  string                 `json:"apv"`
-	Zip  string                 `json:"zip"`
-	Crit json.RawMessage        `json:"crit"`
+	Alg jose.KeyAlgorithm
+	Enc jose.ContentEncryption
+	Zip string
+	Epk json.RawMessage
+	Apu json.RawMessage
+	Apv json.RawMessage
 }
 
 // parseECDHESGCM reports whether a compact JWE is one decryptECDHES
 // handles: five parts, ECDH-ES family alg, AES-GCM enc, no compression and
 // no critical extensions. Anything else is left to go-jose.
-func parseECDHESGCM(compact string) ([]string, *ecdhesHeader, bool) {
+// protectedMembers splits a compact JWE and decodes its protected header
+// into members keyed by their exact names (RFC 7515 §4: names are
+// case-sensitive). ok is false unless compact has five segments and the
+// header is a JSON object.
+func protectedMembers(compact string) ([]string, map[string]json.RawMessage, bool) {
 	parts := strings.Split(compact, ".")
 	if len(parts) != 5 {
 		return nil, nil, false
@@ -249,25 +254,95 @@ func parseECDHESGCM(compact string) ([]string, *ecdhesHeader, bool) {
 	if err != nil {
 		return nil, nil, false
 	}
-	var h ecdhesHeader
-	if err := json.Unmarshal(headerJSON, &h); err != nil {
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(headerJSON, &members); err != nil || members == nil {
 		return nil, nil, false
 	}
-	if !isECDHESGCM(h.Alg, h.Enc) || h.Zip != "" || len(h.Crit) != 0 {
+	return parts, members, true
+}
+
+// stringMember returns the header member name when it is present and a
+// JSON string.
+func stringMember(members map[string]json.RawMessage, name string) (string, bool) {
+	raw, ok := members[name]
+	if !ok {
+		return "", false
+	}
+	var value string
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return "", false
+	}
+	return value, true
+}
+
+// ecdhesGCMHeader reports whether protected header members are ones
+// decryptECDHES handles: ECDH-ES family alg, AES-GCM enc, no compression and
+// no critical extensions. Anything else is left to go-jose.
+func ecdhesGCMHeader(members map[string]json.RawMessage) (*ecdhesHeader, bool) {
+	alg, okAlg := stringMember(members, "alg")
+	enc, okEnc := stringMember(members, "enc")
+	if !okAlg || !okEnc || !isECDHESGCM(jose.KeyAlgorithm(alg), jose.ContentEncryption(enc)) {
+		return nil, false
+	}
+	if _, crit := members["crit"]; crit {
+		return nil, false
+	}
+	if _, zip := members["zip"]; zip {
+		return nil, false
+	}
+	return &ecdhesHeader{
+		Alg: jose.KeyAlgorithm(alg),
+		Enc: jose.ContentEncryption(enc),
+		Epk: members["epk"],
+		Apu: members["apu"],
+		Apv: members["apv"],
+	}, true
+}
+
+// parseECDHESGCM reports whether a compact JWE is one decryptECDHES
+// handles (see ecdhesGCMHeader).
+func parseECDHESGCM(compact string) ([]string, *ecdhesHeader, bool) {
+	parts, members, ok := protectedMembers(compact)
+	if !ok {
 		return nil, nil, false
 	}
-	return parts, &h, true
+	h, ok := ecdhesGCMHeader(members)
+	if !ok {
+		return nil, nil, false
+	}
+	return parts, h, true
 }
 
 // decryptECDHES decrypts a compact JWE parsed by parseECDHESGCM.
+// protectedPartyInfo decodes the agreement-party member name of a received
+// protected header, nil when it is absent.
+func protectedPartyInfo(raw json.RawMessage, name string) ([]byte, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	var str string
+	if err := json.Unmarshal(raw, &str); err != nil {
+		return nil, &errs.Wrapped{Msg: fmt.Sprintf("invalid %s header", name), Err: err}
+	}
+	decoded, err := base64.RawURLEncoding.DecodeString(str)
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: fmt.Sprintf("invalid %s header", name), Err: err}
+	}
+	return decoded, nil
+}
+
 func decryptECDHES(parts []string, h *ecdhesHeader, priv *ecdsa.PrivateKey) ([]byte, error) {
 	kwSize, _ := ecdhesKeyWrapSize(h.Alg)
 	cekSize, _ := gcmKeySize(h.Enc)
 
-	if h.Epk == nil {
+	if len(h.Epk) == 0 {
 		return nil, &errs.Message{Msg: "missing epk header"}
 	}
-	epk, ok := h.Epk.Key.(*ecdsa.PublicKey)
+	var jwk jose.JSONWebKey
+	if err := json.Unmarshal(h.Epk, &jwk); err != nil {
+		return nil, &errs.Wrapped{Msg: "invalid epk header", Err: err}
+	}
+	epk, ok := jwk.Key.(*ecdsa.PublicKey)
 	if !ok || epk == nil {
 		return nil, &errs.Message{Msg: "invalid epk header"}
 	}
@@ -279,13 +354,13 @@ func decryptECDHES(parts []string, h *ecdhesHeader, priv *ecdsa.PrivateKey) ([]b
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "unsupported private key for ECDH-ES", Err: err}
 	}
-	apu, err := base64.RawURLEncoding.DecodeString(h.Apu)
+	apu, err := protectedPartyInfo(h.Apu, "apu")
 	if err != nil {
-		return nil, &errs.Wrapped{Msg: "invalid apu header", Err: err}
+		return nil, err
 	}
-	apv, err := base64.RawURLEncoding.DecodeString(h.Apv)
+	apv, err := protectedPartyInfo(h.Apv, "apv")
 	if err != nil {
-		return nil, &errs.Wrapped{Msg: "invalid apv header", Err: err}
+		return nil, err
 	}
 
 	decode := base64.RawURLEncoding.DecodeString
