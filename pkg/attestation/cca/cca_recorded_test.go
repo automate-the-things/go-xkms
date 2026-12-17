@@ -441,3 +441,33 @@ func TestVerifyRefusesNullRealmProfileOnLegacyPair(t *testing.T) {
 		t.Fatalf("refused token yielded evidence %+v", ev)
 	}
 }
+
+// TestVerifyAcceptsTextLabelsOnLegacyPair: claims under text labels, which
+// this package does not read, do not stop a legacy pair whose platform
+// token carries its profile in claim 265 from verifying, and a null realm
+// profile beside them is still refused.
+func TestVerifyAcceptsTextLabelsOnLegacyPair(t *testing.T) {
+	v := newVendor(t)
+	opts := v.options(testChallenge)
+	opts.AllowLegacyProfile = true
+
+	p := newParts(v, t)
+	p.legacyPlatform, p.noRealmProfile, p.rawRAK, p.textLabels = true, true, true, true
+	ev, err := Verify(p.build(t), opts)
+	if err != nil {
+		t.Fatalf("legacy pair with text-labelled claims: Verify: %v", err)
+	}
+	if ev.PlatformProfile != profilePlatformLegacy || ev.RealmProfile != "" {
+		t.Fatalf("profiles = %q, %q, want %q and none", ev.PlatformProfile, ev.RealmProfile, profilePlatformLegacy)
+	}
+
+	p = newParts(v, t)
+	p.legacyPlatform, p.nullRealmProfile, p.rawRAK, p.textLabels = true, true, true, true
+	ev, err = Verify(p.build(t), opts)
+	if !errors.Is(err, ErrMalformed) || errors.Is(err, errRealmKey) {
+		t.Fatalf("Verify error = %v, want ErrMalformed for the null realm profile", err)
+	}
+	if ev != nil {
+		t.Fatalf("refused token yielded evidence %+v", ev)
+	}
+}
