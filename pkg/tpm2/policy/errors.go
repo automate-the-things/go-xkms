@@ -64,6 +64,13 @@ var (
 	// restored.
 	ErrStateKeyUnbound = errors.New("tpmpolicy: the vTPM state key's policy binding is missing")
 
+	// ErrStateKeyIncomplete is returned when some, but not all, of a named
+	// vTPM instance's sealed state key blobs exist. The missing part may be
+	// a read or restore failure, not a write that never finished, so the key
+	// is never replaced: its blobs must be restored, or removed by hand
+	// once no state is encrypted under it.
+	ErrStateKeyIncomplete = errors.New("tpmpolicy: the vTPM state key's sealed blobs are incomplete")
+
 	// ErrReservedScope is returned for a tenant scope name reserved for a
 	// named vTPM instance's state key.
 	ErrReservedScope = errors.New("tpmpolicy: the scope name is reserved for a named vTPM instance")
