@@ -850,6 +850,10 @@ func (ca *CA) SecondaryKeyInitError() error {
 //
 // Returns:
 //   - ErrAlreadyInitialized if the CA has already been initialized
+//   - ErrCAExists if a certificate of any configured identity, or the root
+//     key, is already stored: Init never creates a CA over stored material
+//   - ErrKeyRetrievalFailed or a wrapped storage error if that check cannot
+//     read the stores
 //   - ErrInvalidConfig if the configuration is invalid
 //   - Storage errors if key generation or certificate storage fails
 //
@@ -860,6 +864,17 @@ func (ca *CA) Init(ctx context.Context) error {
 
 	if ca.initialized.Load() {
 		return ErrAlreadyInitialized
+	}
+
+	// Refuse to create a CA over one already stored, whole or in part
+	// (go-xkms#3225): a stored certificate of any configured identity, or
+	// the root key, means the CA exists and is loaded, not created again.
+	stored, err := ca.storedCAMaterial(ctx)
+	if err != nil {
+		return err
+	}
+	if stored != "" {
+		return &errs.Detail{Err: ErrCAExists, Detail: stored}
 	}
 
 	// Create root CA certificate
@@ -890,10 +905,11 @@ func (ca *CA) Init(ctx context.Context) error {
 }
 
 // wrapCertLookupError classifies a certStore.GetCertificate failure inside
-// Load. The certificate store's DAO reporting the entity not found (no
-// certificate was ever stored under this CN) becomes ErrCertificateNotFound:
-// the one condition callers -- in particular pkg/server's initializeCA -- may
-// treat as "never initialized" and safely retry through Init. Any other cause (a corrupt or unparseable
+// Load. The certificate store's DAO reporting the entity not found becomes
+// ErrCertificateNotFound; Load uses it only once it has found no CA material
+// stored at all, the one condition callers -- in particular pkg/server's
+// initializeCA -- may treat as "never initialized" and answer with Init. A
+// CA stored in part is ErrCAIncomplete (wrapPartialCertLookupError). Any other cause (a corrupt or unparseable
 // persisted certificate, a backend I/O failure) is returned as a distinct
 // error that does not satisfy errors.Is(_, ErrCertificateNotFound), so
 // damaged existing state can never be mistaken for an empty store and
@@ -905,6 +921,54 @@ func wrapCertLookupError(label string, err error) error {
 	return &errs.Wrapped{Msg: fmt.Sprintf("failed to load %s", label), Err: err}
 }
 
+// wrapPartialCertLookupError classifies a certStore.GetCertificate failure
+// inside Load once other CA material is known to be stored: a certificate
+// absent from the store then means the CA is stored only in part, and is
+// ErrCAIncomplete, never ErrCertificateNotFound, so a caller never answers
+// it with Init (go-xkms#3225). Any other cause is wrapped as in
+// wrapCertLookupError.
+func wrapPartialCertLookupError(label string, err error) error {
+	if qrdbsdk.IsDAONotFound(err) {
+		return &errs.Detail{Err: ErrCAIncomplete, Detail: fmt.Sprintf("%s missing: %v", label, err)}
+	}
+	return &errs.Wrapped{Msg: fmt.Sprintf("failed to load %s", label), Err: err}
+}
+
+// storedCAMaterial reports the first CA material found in storage: a
+// certificate of any configured identity, then the root key. It returns ""
+// when the store holds none of it. A lookup that fails for any reason other
+// than the item being absent is returned as an error, so an unreadable store
+// is never reported as empty.
+func (ca *CA) storedCAMaterial(ctx context.Context) (string, error) {
+	for i := range ca.config.Identity {
+		cn := ca.config.Identity[i].Subject.CommonName
+		if _, err := ca.certStore.GetCertificate(cn); err == nil {
+			return fmt.Sprintf("certificate of identity %q is stored", cn), nil
+		} else if !qrdbsdk.IsDAONotFound(err) {
+			return "", &errs.Wrapped{Msg: fmt.Sprintf("failed to look up the stored certificate of identity %q", cn), Err: err}
+		}
+	}
+
+	rootIdentity := ca.config.RootIdentity()
+	if rootIdentity == nil {
+		return "", ErrInvalidConfig
+	}
+	attrs, err := ca.getCAKeyAttributes(ctx, rootIdentity)
+	if err != nil {
+		return "", &errs.Wrapped{Msg: "failed to get root key attributes", Err: err}
+	}
+	backend, err := ca.resolveCAKeyBackend(attrs)
+	if err != nil {
+		return "", err
+	}
+	if _, err := backend.GetKey(ctx, attrs); err == nil {
+		return fmt.Sprintf("root key of identity %q is stored", rootIdentity.Subject.CommonName), nil
+	} else if !errors.Is(err, backendpkg.ErrKeyNotFound) {
+		return "", &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("CA identity %q: %v", attrs.CN, err)}
+	}
+	return "", nil
+}
+
 // Load loads an existing Certificate Authority from storage.
 //
 // This retrieves the CA's certificate chain from the certificate store and
@@ -913,8 +977,10 @@ func wrapCertLookupError(label string, err error) error {
 //
 // Returns:
 //   - ErrAlreadyInitialized if the CA has already been initialized
-//   - ErrCertificateNotFound if the CA certificate genuinely does not exist
-//     (the store has no record under this CN)
+//   - ErrCertificateNotFound if the store holds no CA at all: no
+//     certificate of any configured identity and no root key
+//   - ErrCAIncomplete if part of the CA is stored and a configured
+//     certificate is missing -- callers must not answer this with Init
 //   - A distinct, non-ErrCertificateNotFound error if the certificate
 //     record exists but is corrupt or unreadable, or the store failed for
 //     any other reason -- callers must not treat this as "not initialized"
@@ -938,6 +1004,20 @@ func (ca *CA) Load(ctx context.Context) error {
 
 	rootCert, err := ca.certStore.GetCertificate(rootIdentity.Subject.CommonName)
 	if err != nil {
+		if !qrdbsdk.IsDAONotFound(err) {
+			return wrapCertLookupError("root certificate", err)
+		}
+		// The root certificate is absent. The store is empty only if no
+		// other CA material is stored either; otherwise the CA is stored
+		// in part, which Init must never be asked to paper over
+		// (go-xkms#3225).
+		stored, lookupErr := ca.storedCAMaterial(ctx)
+		if lookupErr != nil {
+			return lookupErr
+		}
+		if stored != "" {
+			return &errs.Detail{Err: ErrCAIncomplete, Detail: fmt.Sprintf("root certificate missing while %s", stored)}
+		}
 		return wrapCertLookupError("root certificate", err)
 	}
 	ca.rootCert = rootCert
@@ -973,7 +1053,7 @@ func (ca *CA) Load(ctx context.Context) error {
 
 		intermediateCert, err := ca.certStore.GetCertificate(issuingIdentity.Subject.CommonName)
 		if err != nil {
-			return wrapCertLookupError("intermediate certificate", err)
+			return wrapPartialCertLookupError("intermediate certificate", err)
 		}
 		ca.intermediateCert = intermediateCert
 
@@ -1003,7 +1083,7 @@ func (ca *CA) Load(ctx context.Context) error {
 				continue
 			}
 			if _, err := ca.certStore.GetCertificate(cn); err != nil {
-				return wrapCertLookupError(fmt.Sprintf("intermediate %q certificate", cn), err)
+				return wrapPartialCertLookupError(fmt.Sprintf("intermediate %q certificate", cn), err)
 			}
 			// Same getCAKeyAttributes default-filling as above (go-xkms#793).
 			attrs, err := ca.getCAKeyAttributes(ctx, &intermediate)
