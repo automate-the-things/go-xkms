@@ -235,6 +235,61 @@ func TestAuditRecordGolden_FileLoggerReopensTheCommittedTrail(t *testing.T) {
 	}
 }
 
+
+// TestAuditRecordGolden_FileLoggerRefusesABrokenHistoricalLink copies the
+// committed trail, changes only the second record's prev_hash, and requires
+// the file logger to refuse the trail on reopen or on chain verification, so
+// the reopen test above holds only while the logger checks the committed
+// chain link.
+func TestAuditRecordGolden_FileLoggerRefusesABrokenHistoricalLink(t *testing.T) {
+	ctx := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "alice", TenantID: "acme"})
+	committed, err := os.ReadFile(auditTrailGoldenPath)
+	if err != nil {
+		t.Fatalf("read golden %s (generate with -update): %v", auditTrailGoldenPath, err)
+	}
+	lines := bytes.SplitAfter(committed, []byte("\n"))
+	if len(lines) < 2 {
+		t.Fatalf("the committed trail holds %d lines, want at least 2", len(lines))
+	}
+	var second struct {
+		PrevHash string `json:"prev_hash"`
+	}
+	if err := json.Unmarshal(lines[1], &second); err != nil {
+		t.Fatalf("decode the second record: %v", err)
+	}
+	if second.PrevHash == "" {
+		t.Fatal("the second record of the committed trail carries no prev_hash")
+	}
+	flipped := []byte(second.PrevHash)
+	if flipped[0] == '0' {
+		flipped[0] = '1'
+	} else {
+		flipped[0] = '0'
+	}
+	field := []byte(`"prev_hash":"` + second.PrevHash + `"`)
+	if bytes.Count(lines[1], field) != 1 {
+		t.Fatalf("the second record does not hold %s exactly once", field)
+	}
+	lines[1] = bytes.Replace(lines[1], field, []byte(`"prev_hash":"`+string(flipped)+`"`), 1)
+
+	path := filepath.Join(t.TempDir(), "audit.ndjson")
+	if err := os.WriteFile(path, bytes.Join(lines, nil), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sink, err := qrdbsdk.NewAuditFileLogger(path)
+	if err != nil {
+		return // refused on reopen
+	}
+	t.Cleanup(func() { _ = sink.Close() })
+	verifier, ok := sink.(chainVerifier)
+	if !ok {
+		t.Fatalf("the file logger %T offers no chain verification", sink)
+	}
+	if err := verifier.VerifyChain(ctx); err == nil {
+		t.Fatal("the file logger accepts the committed trail with the second record's prev_hash changed")
+	}
+}
+
 func readAuditRecordGolden(t *testing.T) []byte {
 	t.Helper()
 	b, err := os.ReadFile(auditRecordGoldenPath)
