@@ -126,13 +126,25 @@ func entryVerifier(name AttestationFormat, check evidenceVerifier) format.Verifi
 		if err != nil {
 			return nil, err
 		}
-		return &format.Result{Format: format.Name(name), Device: deviceIdentity(verified), Detail: verified}, nil
+		return &format.Result{Format: format.Name(name), Device: deviceIdentity(name, verified), Detail: verified}, nil
 	})
 }
 
 // deviceIdentity names the hardware identity of verified evidence: the
-// SHA-256 of its leaf certificate, else of the attested key's public area.
-func deviceIdentity(verified *VerifiedAttestation) string {
+// verified UEID of a DICE alias, else the SHA-256 of the leaf certificate,
+// else of the attested key's public area.
+func deviceIdentity(name AttestationFormat, verified *VerifiedAttestation) string {
+	if name == FormatDICE {
+		// The alias certificate is minted for each challenge and carries
+		// its nonce, so its bytes differ on every answer: the device is
+		// named by the verified UEID it carries, which stays the same. An
+		// alias without one names no device, which matches no record.
+		ueid, err := DeviceIdentityFromCertificate(FormatDICE, verified.Leaf)
+		if err != nil {
+			return ""
+		}
+		return ueid
+	}
 	switch {
 	case verified.Leaf != nil:
 		sum := sha256.Sum256(verified.Leaf.Raw)
