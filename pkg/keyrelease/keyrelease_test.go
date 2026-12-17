@@ -342,3 +342,29 @@ func TestRegistry(t *testing.T) {
 	assert.Equal(t, "new-tee", class)
 	assert.ErrorIs(t, reg.Register(format.Entry{Name: added, Class: classTPM}), format.ErrFormatConflict)
 }
+
+
+// The trustzone class (dice, Android key attestation) is not a release
+// target: its evidence is refused even under a condition that names it.
+func TestReleaseKeyRefusesTrustZoneEvidence(t *testing.T) {
+	const formatDICE = EvidenceFormat("dice")
+	reg := testRegistry(t)
+	require.NoError(t, reg.Register(format.Entry{Name: formatDICE, Class: "trustzone"}))
+	sink := &recordingSink{}
+	r, err := NewReleaser(reg, sink, WithClock(func() time.Time { return testNow }))
+	require.NoError(t, err)
+
+	rec := testRecord()
+	rec.Policy.Release.PlatformClasses = []string{classCVM, "trustzone"}
+	a := boundAppraisal(t, workloadKey(t).PublicKey())
+	a.format = formatDICE
+
+	rel, err := r.ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: a})
+	assert.Nil(t, rel)
+	var refusal *RefusalError
+	require.True(t, errors.As(err, &refusal), "got %v", err)
+	assert.Equal(t, ReasonPlatformClass, refusal.Reason)
+	assert.Contains(t, refusal.Error(), "not a release target")
+	require.Len(t, sink.events, 1)
+	assert.False(t, sink.events[0].Released)
+}
