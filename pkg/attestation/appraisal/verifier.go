@@ -1221,7 +1221,8 @@ func (a *Appraiser) withdrawnPlatformRoots() (map[string]struct{}, []truststore.
 		if err != nil {
 			return nil, &StoreError{Op: "list", Key: "platform trust-root list positions", Err: err}
 		}
-		return held, nil
+		// The store may reuse its result: keep a copy of this read.
+		return append([]truststore.RootListPosition(nil), held...), nil
 	}
 	positions, err := readPositions()
 	if err != nil {
@@ -1277,18 +1278,28 @@ func withdrawnSet(quarantined, removed []string) map[string]struct{} {
 }
 
 // sameRootListPositions reports whether two reads of the list positions
-// name the same lists. A list's sequence only grows, so equal reads mean
-// no list was applied between them.
+// name the same lists, in whatever order each read lists them. A list's
+// sequence only grows, so equal reads mean no list was applied between
+// them.
 func sameRootListPositions(a, b []truststore.RootListPosition) bool {
 	if len(a) != len(b) {
 		return false
 	}
-	for i := range a {
-		if a[i].Purpose != b[i].Purpose || a[i].Sequence != b[i].Sequence || a[i].Digest != b[i].Digest {
+	held := make(map[truststore.CertPurpose]truststore.RootListPosition, len(a))
+	for _, position := range a {
+		held[position.Purpose] = position
+	}
+	if len(held) != len(a) {
+		return false
+	}
+	for _, position := range b {
+		was, ok := held[position.Purpose]
+		if !ok || was.Sequence != position.Sequence || was.Digest != position.Digest {
 			return false
 		}
+		delete(held, position.Purpose)
 	}
-	return true
+	return len(held) == 0
 }
 
 // appraiseEventLog replays the optional event log against the quoted boot
