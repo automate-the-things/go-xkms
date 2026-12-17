@@ -58,6 +58,46 @@ func TestReleaseConditionRoundTripsThroughStore(t *testing.T) {
 	assert.Equal(t, 1, count, "the condition adds no second record")
 }
 
+// A record whose release condition does not validate is refused by Put and
+// CompareAndPut, and the stored record stays as it was.
+func TestStoreRefusesInvalidReleaseCondition(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newTestStore(t)
+
+	bad := validCondition()
+	bad.MinRootClass = claims.RootVirtual // no boundary named
+
+	rec := Implicit("k", "software")
+	rec.Policy = &Policy{Version: 1, Release: bad}
+	var invalid *InvalidReleaseConditionError
+	require.ErrorAs(t, s.Put(ctx, "acme", rec), &invalid)
+	_, found, err := s.Load(ctx, "acme", "software", "k")
+	require.NoError(t, err)
+	assert.False(t, found, "a refused Put stores nothing")
+
+	swapped, err := s.CompareAndPut(ctx, "acme", nil, rec)
+	require.ErrorAs(t, err, &invalid)
+	assert.False(t, swapped)
+
+	good := Implicit("k", "software")
+	good.Policy = &Policy{Version: 1, Release: validCondition()}
+	require.NoError(t, s.Put(ctx, "acme", good))
+	stored, found, err := s.Load(ctx, "acme", "software", "k")
+	require.NoError(t, err)
+	require.True(t, found)
+
+	next := stored.Clone()
+	next.Policy.Release = bad
+	swapped, err = s.CompareAndPut(ctx, "acme", stored, next)
+	require.ErrorAs(t, err, &invalid)
+	assert.False(t, swapped)
+	require.ErrorAs(t, s.Put(ctx, "acme", next), &invalid)
+
+	after, _, err := s.Load(ctx, "acme", "software", "k")
+	require.NoError(t, err)
+	assert.Equal(t, validCondition(), after.Policy.Release, "the refused update leaves the stored condition")
+}
+
 func TestReleaseConditionMaxEvidenceAge(t *testing.T) {
 	assert.Equal(t, 5*time.Minute, validCondition().MaxEvidenceAge())
 }
