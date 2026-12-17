@@ -13,6 +13,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -132,6 +134,44 @@ func TestOfflineRoot3339_ClaimRecoveryAuditsBeforeStoring(t *testing.T) {
 	_, err = ca.ImportIssuedCA(ctx, f.root.sign(t, requests[offlineIssuingCN], nil))
 	require.ErrorIs(t, err, auditErr)
 	_, err = certs.GetCertificate(offlineIssuingCN)
+	require.Error(t, err, "nothing is stored after a failed audit write")
+}
+
+
+// cnFailingAudit fails the audit write of one identity.
+type cnFailingAudit struct {
+	failingAuditLoggerCA
+	cn string
+}
+
+func (a *cnFailingAudit) Emit(ctx context.Context, ev qrdbsdk.NodeAuditEvent) error {
+	if ev.Attributes["resource_id"] == a.cn {
+		return a.Err
+	}
+	return nil
+}
+
+// A descendant whose audit write failed after its claim was placed is not
+// stored by the retry either while the audit write still fails.
+func TestOfflineRoot3339_DescendantRetryAuditsBeforeStoring(t *testing.T) {
+	ctx := context.Background()
+	f := newPolicyFixture(t)
+	ca, requests := f.initWaiting(t)
+	auditErr := errors.New("audit sink down")
+	ca.auditLogger = &cnFailingAudit{failingAuditLoggerCA: failingAuditLoggerCA{Err: auditErr}, cn: offlineIssuingCN}
+
+	_, err := ca.ImportIssuedCA(ctx, f.root.sign(t, requests[offlineEKCN], nil))
+	require.NoError(t, err)
+	_, err = ca.ImportIssuedCA(ctx, signPolicy(t, f, requests))
+	require.ErrorIs(t, err, auditErr)
+	_, err = f.revocations.Get(ctx, offlineImportKey(offlineIssuingCN))
+	require.NoError(t, err, "the descendant's claim was placed before its audit write")
+
+	nodeB := f.newCA(t)
+	nodeB.auditLogger = &cnFailingAudit{failingAuditLoggerCA: failingAuditLoggerCA{Err: auditErr}, cn: offlineIssuingCN}
+	require.ErrorIs(t, nodeB.Load(ctx), auditErr)
+	assert.False(t, nodeB.IsInitialized())
+	_, err = f.stores.certs.GetCertificate(offlineIssuingCN)
 	require.Error(t, err, "nothing is stored after a failed audit write")
 }
 
