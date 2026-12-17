@@ -323,3 +323,38 @@ func TestFiles_Folders(t *testing.T) {
 		})
 	}
 }
+
+// TestFiles_TwoOSEnvironmentsAreRefused: file and folder entries signed for
+// two os-layer environments that differ in model, class or instance are
+// refused, by Files and by Folders, so a folder signed for one never
+// excuses a file of the other. Two reference values of one environment
+// are pooled.
+func TestFiles_TwoOSEnvironmentsAreRefused(t *testing.T) {
+	bash := sha256File("/usr/bin/bash")
+	folder := testFile{path: "/opt/"}
+	same := signFiles(t, []string{bash.path, folder.path},
+		fileReferenceValue(t, nil, bash), fileReferenceValue(t, nil, folder))
+	if _, err := same.Files(); err != nil {
+		t.Fatalf("Files of one environment: %v", err)
+	}
+	if _, err := same.Folders(); err != nil {
+		t.Fatalf("Folders of one environment: %v", err)
+	}
+	for name, change := range map[string]func(*comid.ReferenceValue){
+		"model":    func(rv *comid.ReferenceValue) { rv.Environment.Class.SetModel("Other OS") },
+		"class id": func(rv *comid.ReferenceValue) { rv.Environment.Class.ClassID = comid.NewClassOID("1.3.6.1.4.1.29377.200.2").ClassID },
+		"index":    func(rv *comid.ReferenceValue) { rv.Environment.Class.SetIndex(1) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			other := fileReferenceValue(t, nil, folder)
+			change(&other)
+			m := signFiles(t, []string{bash.path, folder.path}, fileReferenceValue(t, nil, bash), other)
+			if _, err := m.Files(); !errors.Is(err, ErrFileEntry) {
+				t.Fatalf("Files err = %v, want ErrFileEntry", err)
+			}
+			if _, err := m.Folders(); !errors.Is(err, ErrFileEntry) {
+				t.Fatalf("Folders err = %v, want ErrFileEntry", err)
+			}
+		})
+	}
+}
