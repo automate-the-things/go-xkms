@@ -245,7 +245,6 @@ func TestVerifyWithKeys_TokenWithoutKeyID(t *testing.T) {
 	}
 }
 
-
 // signResultWithKID signs a valid result with signing and, when kid is
 // not nil, puts *kid (which may name another key or be empty) in its
 // protected "kid" header.

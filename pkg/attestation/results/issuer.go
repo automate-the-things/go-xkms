@@ -262,7 +262,7 @@ func Verify(token string, pub crypto.PublicKey, sig cryptoagility.Name, now time
 // results signed before and after a rotation. A kid no key carries is
 // ErrUnknownKey. A token without a kid, signed before results carried one,
 // is checked against each key in turn; a present but empty kid is
-// ErrInvalidResult.
+// ErrInvalidResult. A key whose KeyID fails is reported when no key matches.
 func VerifyWithKeys(token string, keys []crypto.PublicKey, sig cryptoagility.Name, now time.Time) (*Result, error) {
 	alg, err := joseAlgorithm(sig)
 	if err != nil {
@@ -293,14 +293,21 @@ func VerifyWithKeys(token string, keys []crypto.PublicKey, sig cryptoagility.Nam
 		// never falls back to trying every trusted key.
 		return nil, fmt.Errorf("%w: empty %q header", ErrInvalidResult, headerKeyID)
 	}
+	var keyErr error
 	for _, pub := range keys {
 		id, err := KeyID(pub)
 		if err != nil {
+			keyErr = errors.Join(keyErr, err)
 			continue
 		}
 		if id == kid {
 			return verifyResult(obj, pub, now)
 		}
+	}
+	if keyErr != nil {
+		// A key whose id cannot be derived is a verifier configuration
+		// error, not the unknown key a caller refreshes its keys for.
+		return nil, keyErr
 	}
 	return nil, fmt.Errorf("%w: %w: %q", ErrInvalidResult, ErrUnknownKey, kid)
 }
