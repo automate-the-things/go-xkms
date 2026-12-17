@@ -140,7 +140,6 @@ func implementedSuites() []string {
 	return []string{string(keyrelease.SuiteDHKEMP256HKDFSHA256AES256GCM)}
 }
 
-
 // supportedSet returns every name a discovery response lists, the
 // supported set of contract §4.
 func supportedSet(resp *types.AlgorithmsResponse) cryptoagility.Set {
