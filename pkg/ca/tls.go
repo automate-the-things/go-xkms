@@ -58,6 +58,7 @@
 package ca
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -296,6 +297,7 @@ func (ca *CA) TLSConfigWithOptions(ctx context.Context, attrs *types.KeyAttribut
 	if err != nil {
 		return nil, err
 	}
+	tlsCert = ca.withIssuerChain(tlsCert)
 
 	// Build CA pools for verification
 	caPool := ca.buildCAPool()
@@ -564,14 +566,46 @@ func (ca *CA) buildCAPool() *x509.CertPool {
 	ca.mu.RLock()
 	defer ca.mu.RUnlock()
 
+	// Only the root is a trust anchor (#3400): an intermediate in the pool
+	// would let verification end at it and skip the constraints the root
+	// imposes on it. The intermediates travel in the peer's chain instead.
 	pool := x509.NewCertPool()
 	if ca.rootCert != nil {
 		pool.AddCert(ca.rootCert)
 	}
-	for _, cert := range ca.issuerChain() {
-		pool.AddCert(cert)
-	}
 	return pool
+}
+
+// withIssuerChain completes a TLS certificate that holds only its leaf with
+// the CA's intermediates, issuer first, when the leaf is issued by the
+// CA's issuing certificate, so a peer holding only the root verifies it.
+func (ca *CA) withIssuerChain(cert tls.Certificate) tls.Certificate {
+	if len(cert.Certificate) != 1 {
+		return cert
+	}
+	ca.mu.RLock()
+	chain := ca.issuerChain()
+	ca.mu.RUnlock()
+	if len(chain) == 0 {
+		return cert
+	}
+	leaf := cert.Leaf
+	if leaf == nil {
+		parsed, err := x509.ParseCertificate(cert.Certificate[0])
+		if err != nil {
+			return cert
+		}
+		leaf = parsed
+	}
+	if !bytes.Equal(leaf.RawIssuer, chain[0].RawSubject) || leaf.CheckSignatureFrom(chain[0]) != nil {
+		return cert
+	}
+	full := append([][]byte(nil), cert.Certificate...)
+	for _, c := range chain {
+		full = append(full, c.Raw)
+	}
+	cert.Certificate = full
+	return cert
 }
 
 // =============================================================================
