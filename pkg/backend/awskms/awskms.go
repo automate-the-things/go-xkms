@@ -1395,6 +1395,14 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 				attrs.KeyAlgorithm = x509.RSA
 			case awstypes.KeySpecEccNistP256, awstypes.KeySpecEccNistP384, awstypes.KeySpecEccNistP521:
 				attrs.KeyAlgorithm = x509.ECDSA
+			case awstypes.KeySpecSymmetricDefault:
+				// The algorithm GenerateSymmetricKey persisted; without it
+				// the key reads as asymmetric, and a rotation would look
+				// for a public key it has none of (go-xkms#3266).
+				attrs.SymmetricAlgorithm = types.SymmetricAES256GCM
+				if algorithm, ok := metadata["algorithm"].(string); ok && algorithm != "" {
+					attrs.SymmetricAlgorithm = types.SymmetricAlgorithm(algorithm)
+				}
 			}
 		}
 
