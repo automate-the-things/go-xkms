@@ -1,4 +1,4 @@
-package claims
+package claims_test
 
 import (
 	"bytes"
@@ -11,25 +11,26 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 )
 
 // decodeAs decodes a producer's JSON value into the Go shape a consumer
 // following the registered type would use, so a registered type that cannot
 // hold what a producer emits fails to decode or loses data.
-func decodeAs(typ Type, raw json.RawMessage) (any, error) {
+func decodeAs(typ claims.Type, raw json.RawMessage) (any, error) {
 	var v any
 	switch typ {
-	case TypeString:
+	case claims.TypeString:
 		v = new(string)
-	case TypeInt:
+	case claims.TypeInt:
 		v = new(int64)
-	case TypeBool:
+	case claims.TypeBool:
 		v = new(bool)
-	case TypeDigest, TypeBytes:
+	case claims.TypeDigest, claims.TypeBytes:
 		v = new([]byte)
-	case TypeTime:
+	case claims.TypeTime:
 		v = new(time.Time)
-	case TypeIndexedDigest:
+	case claims.TypeIndexedDigest:
 		v = new(map[uint32][]byte)
 	default:
 		return nil, fmt.Errorf("no consumer shape for type %q", typ)
@@ -63,7 +64,7 @@ func TestPCRsTypeHoldsMultiRegisterQuote(t *testing.T) {
 		7:  bytes.Repeat([]byte{0xa7}, 32),
 		14: bytes.Repeat([]byte{0xae}, 32),
 	}}
-	c, ok := Lookup("pcrs")
+	c, ok := claims.Lookup("pcrs")
 	if !ok {
 		t.Fatal("pcrs is not registered")
 	}
@@ -96,7 +97,7 @@ func TestAKCertificateUnderProducerName(t *testing.T) {
 		if !ok {
 			t.Fatalf("%s carries no ak_certificate_pem", producer)
 		}
-		c, ok := Lookup("ak_certificate_pem")
+		c, ok := claims.Lookup("ak_certificate_pem")
 		if !ok {
 			t.Fatal("ak_certificate_pem is not registered")
 		}
@@ -108,12 +109,12 @@ func TestAKCertificateUnderProducerName(t *testing.T) {
 			t.Fatalf("%s ak_certificate_pem = %v, want the chain", producer, got)
 		}
 	}
-	for _, class := range []Class{ClassEndorsed, ClassVerified} {
-		if err := Check("ak_certificate_pem", class); err != nil {
+	for _, class := range []claims.Class{claims.ClassEndorsed, claims.ClassVerified} {
+		if err := claims.Check("ak_certificate_pem", class); err != nil {
 			t.Fatalf("Check(ak_certificate_pem, %s) = %v, want nil", class, err)
 		}
 	}
-	if _, ok := Lookup("ak_certificate"); ok {
+	if _, ok := claims.Lookup("ak_certificate"); ok {
 		t.Fatal("ak_certificate is registered under a name no producer carries")
 	}
 }
@@ -141,7 +142,7 @@ func TestAttestationResultClaimsRegistered(t *testing.T) {
 		if name == "checks" {
 			continue
 		}
-		c, ok := Lookup(name)
+		c, ok := claims.Lookup(name)
 		if !ok {
 			t.Errorf("result claim %s is not registered", name)
 			continue
@@ -151,11 +152,11 @@ func TestAttestationResultClaimsRegistered(t *testing.T) {
 		}
 	}
 	for _, name := range []string{"verified", "cryptographic_failure"} {
-		if err := Check(name, ClassVerified); err != nil {
+		if err := claims.Check(name, claims.ClassVerified); err != nil {
 			t.Errorf("Check(%s, verified) = %v, want nil", name, err)
 		}
 	}
-	if c, ok := Lookup("cryptographic_failure"); ok {
+	if c, ok := claims.Lookup("cryptographic_failure"); ok {
 		v, err := decodeAs(c.Type, fields["cryptographic_failure"])
 		if err != nil || !*v.(*bool) {
 			t.Errorf("cryptographic_failure = %v, %v; want true", v, err)
@@ -185,7 +186,7 @@ func TestSignedManifestClaimsEndorsed(t *testing.T) {
 		if !ok {
 			t.Fatalf("the signed manifest record carries no %s", name)
 		}
-		c, ok := Lookup(name)
+		c, ok := claims.Lookup(name)
 		if !ok {
 			t.Fatalf("signed manifest claim %s is not registered", name)
 		}
@@ -193,11 +194,11 @@ func TestSignedManifestClaimsEndorsed(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s as registered type %q: %v", name, c.Type, err)
 		}
-		if err := Check(name, ClassEndorsed); err != nil {
+		if err := claims.Check(name, claims.ClassEndorsed); err != nil {
 			t.Fatalf("Check(%s, endorsed) = %v, want nil", name, err)
 		}
-		if err := Check(name, ClassDeclared); !errors.Is(err, ErrClassNotAllowed) {
-			t.Fatalf("Check(%s, declared) = %v, want ErrClassNotAllowed", name, err)
+		if err := claims.Check(name, claims.ClassDeclared); !errors.Is(err, claims.ErrClassNotAllowed) {
+			t.Fatalf("Check(%s, declared) = %v, want claims.ErrClassNotAllowed", name, err)
 		}
 		if name == "not_after" {
 			if got, ok := v.(*time.Time); !ok || !got.Equal(notAfter) {

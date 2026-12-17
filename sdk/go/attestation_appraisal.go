@@ -60,6 +60,10 @@ var WithAttestationSigningKeySource = appraisal.WithSigningKeySource
 // anchors no attestation key. Pass the service's TrustRootStore.
 var WithAttestationPlatformRoots = appraisal.WithPlatformRoots
 
+// WithAttestationEndorsementIntermediate sets the endorsement intermediate:
+// an EK certificate under it makes the result root.class platform-rooted.
+var WithAttestationEndorsementIntermediate = appraisal.WithEndorsementIntermediate
+
 // AttestationResultIssuer signs the per-layer attestation results of an
 // appraisal.
 type AttestationResultIssuer = appraisal.ResultIssuer

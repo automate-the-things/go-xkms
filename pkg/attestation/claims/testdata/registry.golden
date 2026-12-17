@@ -25,6 +25,11 @@ layer node
   not_after type=time classes=[endorsed] default=member floor=public mandatory=false
   baseline_source type=string classes=[verified] default=member floor=public mandatory=false
 layer vm
+  root_class type=string classes=[verified] default=member floor=public mandatory=false
+  vtpm_boundary type=string classes=[verified] default=member floor=public mandatory=false
+  vtpm_generation type=int classes=[verified] default=member floor=public mandatory=false
+  host_class type=string classes=[verified] default=member floor=public mandatory=false
+  host_result type=string classes=[verified] default=member floor=public mandatory=false
 layer unit
 layer application
 layer properties
