@@ -185,3 +185,28 @@ func TestValidateExpectedRootSPKI(t *testing.T) {
 		assert.ErrorIs(t, err, ErrInvalidConfig, "pin %q", bad)
 	}
 }
+
+// A pin does not open Init over a stored certificate: with the root
+// certificate still stored, Init refuses with ErrCAStateExists even when the
+// stored root key is the pinned one, and writes nothing (go-xkms#3225).
+func TestInit_PinnedRootWithStoredCertificateRefused(t *testing.T) {
+	stores := newPinnedRootStores(t)
+	first := newPinnedRootCA(t, stores, "")
+	require.NoError(t, first.Init(context.Background()))
+	firstRoot, err := first.CACertificate()
+	require.NoError(t, err)
+	keysBefore := stores.keyNames(t)
+
+	rightPin, err := RootSPKIPin(firstRoot.PublicKey)
+	require.NoError(t, err)
+	again := newPinnedRootCA(t, stores, rightPin)
+	err = again.Init(context.Background())
+	require.ErrorIs(t, err, ErrCAStateExists)
+	var mismatch *RootMismatchError
+	assert.False(t, errors.As(err, &mismatch), "a stored certificate is refused as stored state, not as a pin mismatch")
+	assert.False(t, again.IsInitialized())
+	assert.ElementsMatch(t, keysBefore, stores.keyNames(t), "the key store must be unchanged")
+	stored, err := stores.certs.GetCertificate("Pinned Root CA")
+	require.NoError(t, err)
+	assert.Equal(t, firstRoot.Raw, stored.Raw, "the stored root certificate must be unchanged")
+}

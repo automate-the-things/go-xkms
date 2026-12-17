@@ -865,6 +865,9 @@ func (ca *CA) SecondaryKeyInitError() error {
 // that no certificate of a configured identity (the root or any
 // intermediate) and no root key is stored; if one is, Init returns
 // ErrCAStateExists naming what is stored and writes nothing (go-xkms#3225).
+// Under ca.expected-root-spki a root key stored with no certificate is
+// re-signed when it matches the pin and refused with a RootMismatchError
+// when it does not (go-xkms#3061).
 //
 // Returns:
 //   - ErrAlreadyInitialized if the CA has already been initialized
@@ -990,6 +993,11 @@ func (ca *CA) storedCertificates(identities []Identity) ([]string, error) {
 // cannot tell whether a certificate or the root key exists fails as well:
 // a certificate lookup through wrapCertLookupError, the root key lookup as
 // ErrKeyRetrievalFailed.
+//
+// One stored part is not refused: under ca.expected-root-spki, a root key
+// stored with no configured certificate is the pinned key Init re-signs
+// (go-xkms#3061). It must match the pin, or Init returns a
+// RootMismatchError and writes nothing.
 func (ca *CA) refuseStoredState(ctx context.Context) error {
 	rootIdentity := ca.config.RootIdentity()
 	if rootIdentity == nil {
@@ -1012,9 +1020,23 @@ func (ca *CA) refuseStoredState(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	_, err = backend.GetKey(ctx, attrs)
+	rootKey, err := backend.GetKey(ctx, attrs)
 	switch {
 	case err == nil:
+		if len(stored) == 0 && ca.config.ExpectedRootSPKI != "" {
+			// A pinned root key with no stored certificate is the
+			// continuity case (go-xkms#3061): Init re-signs the pinned key
+			// rather than refusing it. A key that is not the pinned one is
+			// refused here, before anything is written.
+			signer, ok := rootKey.(crypto.Signer)
+			if !ok {
+				return &errs.Message{Msg: fmt.Sprintf("root key %q does not implement crypto.Signer", attrs.CN)}
+			}
+			if err := ca.checkRootPin(attrs.CN, signer.Public()); err != nil {
+				return err
+			}
+			break
+		}
 		found = append(found, fmt.Sprintf("root key %q", attrs.CN))
 	case !errors.Is(err, backendpkg.ErrKeyNotFound):
 		return &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("CA identity %q: %v", attrs.CN, err)}
