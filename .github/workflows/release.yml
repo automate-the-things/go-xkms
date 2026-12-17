@@ -532,9 +532,11 @@ jobs:
             ./cmd/xkmsd
 
           # Build the Kubernetes KMS v2 plugin: pure Go, only the kubernetes
-          # tag (the default build links no k8s.io package)
+          # tag (the default build links no k8s.io package). It takes the
+          # version stamps of LDFLAGS above, without the cgo build's external
+          # static link flags, which a CGO_ENABLED=0 build cannot use.
           echo "Building xkms-kubernetes-kms..."
-          CGO_ENABLED=0 go build -buildvcs=false -ldflags="-X main.Version=${VERSION} -X main.GitCommit=${COMMIT} -X main.BuildDate=${DATE} -s -w" -tags=kubernetes \
+          CGO_ENABLED=0 go build -buildvcs=false -ldflags="${LDFLAGS% -linkmode external*}" -tags=kubernetes \
             -o /src/dist/xkms-kubernetes-kms \
             ./cmd/xkms-kubernetes-kms
 
