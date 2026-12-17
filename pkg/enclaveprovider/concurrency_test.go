@@ -237,7 +237,6 @@ func TestKeyProtector_Unprotect_QueuedCallHonoursContext(t *testing.T) {
 		ErrUnprotectFailed)
 }
 
-
 // endsWhileWaitingCtx is live until a caller asks for its Done channel and
 // cancelled from then on, though Done never closes: the context ends while
 // the caller waits for the sealer slot, after the slot is already free, so
