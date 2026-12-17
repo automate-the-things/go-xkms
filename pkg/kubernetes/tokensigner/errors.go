@@ -37,9 +37,6 @@ var (
 	// MaxTokenLifetimeLimit.
 	ErrMaxTokenLifetime = errors.New("tokensigner: maximum token lifetime out of bounds")
 
-	// ErrRefreshHint is returned by New for a negative key refresh hint.
-	ErrRefreshHint = errors.New("tokensigner: key refresh hint must not be negative")
-
 	// ErrAlgorithmUnsupported is returned when the key signs with an
 	// algorithm the API server does not accept for service-account tokens.
 	ErrAlgorithmUnsupported = errors.New("tokensigner: key algorithm is not accepted by the API server")
