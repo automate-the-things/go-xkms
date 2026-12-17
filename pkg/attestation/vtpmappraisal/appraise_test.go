@@ -38,6 +38,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/results"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
+	"github.com/jeremyhahn/go-xkms/pkg/keyrelease"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
@@ -300,7 +301,7 @@ func newWorld(t *testing.T) *world {
 	w.recordClock = appraisal.QuoteClock{Clock: 1}
 
 	nonce := []byte("0123456789abcdef0123456789abcdef")
-	params := []byte("SHA-512|ML-KEM-768")
+	params := keyrelease.Params{BindingHash: "SHA-512", Suites: []keyrelease.Suite{keyrelease.SuiteDHKEMP256HKDFSHA256AES256GCM}}
 	w.ev = &Evidence{
 		Tenant:            testTenant,
 		HostAKCertificate: w.hostAK.Certificate,
@@ -332,14 +333,31 @@ func (w *world) vtpmSubject(vmID string, hostEK crypto.PublicKey) string {
 	return evidence.VirtualTPMSubject(vmID, digest)
 }
 
-// bindingBy is ak's binding quote of the vTPM AK over the evidence nonce.
-func (w *world) bindingBy(ak *appraisaltest.AttestationKey) *Quote {
+// bindingQualifying is the qualifying data of a host's binding quote of the
+// vTPM attestation key vtpmAK over nonce with the evidence parameters, in a
+// SHA-256 bank: keyrelease.VTPMQuoteQualifyingData over
+// keyrelease.VTPMBindingDigest.
+func (w *world) bindingQualifying(nonce []byte, vtpmAK crypto.PublicKey) []byte {
 	w.t.Helper()
-	digest, err := BindingDigest(w.ev.Hash, w.ev.Params, w.ev.Nonce, &w.vtpmAK.Key.PublicKey)
+	spki, err := x509.MarshalPKIXPublicKey(vtpmAK)
+	if err != nil {
+		w.t.Fatalf("encode vTPM attestation key: %v", err)
+	}
+	digest, err := keyrelease.VTPMBindingDigest(w.ev.Params, nonce, spki)
 	if err != nil {
 		w.t.Fatalf("binding digest: %v", err)
 	}
-	return pcrMap(w.t, ak, digest, appraisaltest.PCRValues(0, 7))
+	qualifying, err := keyrelease.VTPMQuoteQualifyingData(digest, crypto.SHA256)
+	if err != nil {
+		w.t.Fatalf("binding qualifying data: %v", err)
+	}
+	return qualifying
+}
+
+// bindingBy is ak's binding quote of the vTPM AK over the evidence nonce.
+func (w *world) bindingBy(ak *appraisaltest.AttestationKey) *Quote {
+	w.t.Helper()
+	return pcrMap(w.t, ak, w.bindingQualifying(w.ev.Nonce, &w.vtpmAK.Key.PublicKey), appraisaltest.PCRValues(0, 7))
 }
 
 // setVTPMEK replaces the vTPM EK certificate with one issued under parent.
@@ -526,10 +544,7 @@ func TestAppraise_HostResultTooOldRefused(t *testing.T) {
 
 func TestAppraise_HostRestartedSinceItsResultRefused(t *testing.T) {
 	w := newWorld(t)
-	digest, err := BindingDigest(w.ev.Hash, w.ev.Params, w.ev.Nonce, &w.vtpmAK.Key.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
+	digest := w.bindingQualifying(w.ev.Nonce, &w.vtpmAK.Key.PublicKey)
 	w.ev.Binding = signQuoteClock(t, w.hostAK, digest, tpm2.TPMSClockInfo{Clock: 2, RestartCount: 1, Safe: true}, appraisaltest.PCRValues(0, 7))
 	w.refused(ErrHostRestarted)
 }
@@ -556,7 +571,7 @@ func TestAppraise_HostEKNotOfHostAKRefused(t *testing.T) {
 
 func TestAppraise_BindingHashSHA1Refused(t *testing.T) {
 	w := newWorld(t)
-	w.ev.Hash = crypto.SHA1
+	w.ev.Params.BindingHash = "SHA-1"
 	w.refused(ErrBindingHash)
 }
 

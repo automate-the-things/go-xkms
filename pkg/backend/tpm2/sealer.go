@@ -66,6 +66,11 @@ func (b *Backend) Seal(ctx context.Context, data []byte, opts *types.SealOptions
 	if opts == nil || opts.KeyAttributes == nil {
 		return b.sealed(b.tpm.Seal(ctx, data, opts))
 	}
+	// A policy service object, such as a vTPM state key, is sealed by the
+	// service alone: sealing under its name would overwrite it.
+	if err := b.refuseReserved(opts.KeyAttributes); err != nil {
+		return nil, err
+	}
 
 	scope, err := b.scope(ctx, opts.KeyAttributes.TenantID)
 	if err != nil {
@@ -148,8 +153,17 @@ func (b *Backend) Unseal(ctx context.Context, sealed *types.SealedData, opts *ty
 		return nil, err
 	}
 
+	// A policy service object, such as a vTPM state key, is unsealed by the
+	// service alone. Without KeyAttributes the TPM reads the object the
+	// sealed data's KeyID names, so that name is checked too.
 	if opts == nil || opts.KeyAttributes == nil {
+		if err := b.refuseReserved(&types.KeyAttributes{CN: sealed.KeyID}); err != nil {
+			return nil, err
+		}
 		return b.tpm.Unseal(ctx, sealed, opts)
+	}
+	if err := b.refuseReserved(opts.KeyAttributes); err != nil {
+		return nil, err
 	}
 
 	scope, err := b.scope(ctx, opts.KeyAttributes.TenantID)

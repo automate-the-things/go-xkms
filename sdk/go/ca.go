@@ -541,6 +541,7 @@ var (
 	NewCAProfile                     = pkgca.NewCAProfile
 	NewClientProfile                 = pkgca.NewClientProfile
 	NewServerProfile                 = pkgca.NewServerProfile
+	NewTLSPeerProfile                = pkgca.NewTLSPeerProfile
 	NewEmailProfile                  = pkgca.NewEmailProfile
 	NewCodeSigningProfile            = pkgca.NewCodeSigningProfile
 	NewOCSPResponderProfile          = pkgca.NewOCSPResponderProfile
@@ -693,6 +694,11 @@ const (
 	// CSR: a CN-only subject, no SANs, not a CA, digitalSignature and
 	// codeSigning only, 365-day default and 460-day maximum lifetime.
 	ProfileNameCodeSigning = pkgca.ProfileNameCodeSigning
+
+	// ProfileNameTLSPeer issues one certificate for a peer that both serves
+	// and dials mutual TLS: serverAuth+clientAuth, names from the request,
+	// never a CA, the client profile's tenant checks and default lifetime.
+	ProfileNameTLSPeer = pkgca.ProfileNameTLSPeer
 )
 
 // DefaultSubordinateLifetime is the lifetime of a subordinate CA whose request
