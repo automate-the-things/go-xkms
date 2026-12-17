@@ -2089,7 +2089,9 @@ func (t *Transport) VerifySOPIN(ctx context.Context, req *transport.VerifySOPINR
 	if !t.connected {
 		return ErrNotConnected
 	}
-	_, err := t.DoRawRequest(ctx, http.MethodPost, "/api/v1/pin/so/verify", req)
+	// The handler reads the PIN from "pin" (rest.VerifyPINRequest), not
+	// from the request type's so_pin.
+	_, err := t.DoRawRequest(ctx, http.MethodPost, "/api/v1/pin/so/verify", verifyPINBody{PIN: req.SOPIN})
 	return err
 }
 
@@ -2098,8 +2100,14 @@ func (t *Transport) VerifyUserPIN(ctx context.Context, req *transport.VerifyUser
 	if !t.connected {
 		return ErrNotConnected
 	}
-	_, err := t.DoRawRequest(ctx, http.MethodPost, "/api/v1/pin/user/verify", req)
+	_, err := t.DoRawRequest(ctx, http.MethodPost, "/api/v1/pin/user/verify", verifyPINBody{PIN: req.UserPIN})
 	return err
+}
+
+// verifyPINBody is the body of the REST PIN verify routes
+// (rest.VerifyPINRequest): one "pin" field for the SO and user PIN alike.
+type verifyPINBody struct {
+	PIN string `json:"pin"`
 }
 
 // GetLockoutStatus returns the current PIN lockout status.
