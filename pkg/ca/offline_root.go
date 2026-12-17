@@ -698,6 +698,13 @@ func checkIssuedCA(identity *Identity, depth int, root, cert *x509.Certificate, 
 	if cert.Subject.CommonName != cn {
 		return refuse(fmt.Sprintf("the certificate names %q", cert.Subject.CommonName))
 	}
+	// Only the critical extensions checked here are accepted: any other
+	// would bind the CA to a rule nothing enforces.
+	for _, ext := range cert.Extensions {
+		if ext.Critical && !ext.Id.Equal(oidExtKeyUsage) && !ext.Id.Equal(oidExtBasicConstraints) && !ext.Id.Equal(oidExtExtendedKeyUsage) {
+			return refuse(fmt.Sprintf("critical extension %s is not handled", ext.Id))
+		}
+	}
 	if !cert.BasicConstraintsValid || !cert.IsCA || cert.KeyUsage&x509.KeyUsageCertSign == 0 {
 		return refuse("not a CA certificate with certificate signing")
 	}
