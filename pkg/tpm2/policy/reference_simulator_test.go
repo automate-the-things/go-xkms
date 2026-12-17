@@ -204,7 +204,6 @@ func TestService_RevokeReachesEveryBoundObject(t *testing.T) {
 	require.Error(t, err, "revocation refuses the sealed object too")
 }
 
-
 // TestService_UpdateBranchRestoresOnlyTheNamedBranch proves that updating
 // one branch of a revoked legacy policy, whose branches carry the default
 // names, re-signs that branch alone: the revoked sibling still refuses the
