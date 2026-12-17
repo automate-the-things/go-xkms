@@ -61,6 +61,8 @@ func tpmAppraisal() *appraisal.AttestationResult {
 		BaselineSource:  appraisal.BaselineSourceSigned,
 		TrustAnchor:     "ak-ca",
 		AppraisedAt:     fixedAt,
+		// The appraisal tied the AK to an EK under a TPM manufacturer.
+		RootClass: claims.RootHardwareRooted,
 	}
 }
 

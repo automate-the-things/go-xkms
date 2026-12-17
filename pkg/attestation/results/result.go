@@ -167,6 +167,14 @@ func layerResults(ar *appraisal.AttestationResult) []Result {
 			InstanceIdentity: judge(checks, appraisal.AppraisalCheckAKCertificate,
 				appraisal.AppraisalCheckAndroidKey),
 		}
+		// A TPM's hardware claim affirms only when the appraisal tied the
+		// attestation key to an EK certificate under a TPM manufacturer or
+		// the endorsement intermediate; a verified AK alone says nothing
+		// about the hardware behind it.
+		if class == ClassTPM2 && v.Hardware == ValueAffirming &&
+			ar.RootClass != claims.RootHardwareRooted && ar.RootClass != claims.RootPlatformRooted {
+			v.Hardware = ValueWarning
+		}
 		out = append(out, Result{
 			Layer: LayerHardware, Class: class, TrustVector: v, Status: v.Status(), RootClass: ar.RootClass,
 			Basis: Basis{Checks: checks, TrustAnchor: ar.TrustAnchor, BootState: ar.BootState},
