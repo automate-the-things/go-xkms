@@ -231,6 +231,40 @@ func TestCompatibilityDoc_ProtobufGuardScope(t *testing.T) {
 	}
 }
 
+// TestCompatibilityDoc_AlgorithmIdentifiers holds the algorithm entry to the
+// canonical table it cites and to the tests that guard the names and the
+// registry code points.
+func TestCompatibilityDoc_AlgorithmIdentifiers(t *testing.T) {
+	doc := readCompatibilityDoc(t)
+	contract, err := os.ReadFile("../../docs/crypto-agility/engineering.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(contract), "\n## 1. Identifiers\n") {
+		t.Fatal("docs/crypto-agility/engineering.md has no \"## 1. Identifiers\" section: fix the link in docs/release/compatibility.md")
+	}
+	requireDocSays(t, doc,
+		"(../crypto-agility/engineering.md#1-identifiers)",
+		"`TestNames_MatchTheCanonicalTable`",
+		"`TestNames_ExactMatch`",
+		"`TestRegistryMap_RoundTrip`",
+		"`TestRegistryMap_UnknownRefused`")
+	for _, test := range []struct{ file, name string }{
+		{"../../pkg/cryptoagility/names_doc_test.go", "TestNames_MatchTheCanonicalTable"},
+		{"../../pkg/cryptoagility/names_test.go", "TestNames_ExactMatch"},
+		{"../../pkg/cryptoagility/registry_test.go", "TestRegistryMap_RoundTrip"},
+		{"../../pkg/cryptoagility/registry_test.go", "TestRegistryMap_UnknownRefused"},
+	} {
+		b, err := os.ReadFile(test.file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(b), "func "+test.name+"(") {
+			t.Errorf("%s has no %s, which the algorithm entry cites", test.file, test.name)
+		}
+	}
+}
+
 // TestCompatibilityDoc_ACMEAdminAPIVersion holds the ACME admin entry to the
 // API version admin-api.yaml declares.
 func TestCompatibilityDoc_ACMEAdminAPIVersion(t *testing.T) {

@@ -107,7 +107,7 @@ things:
 
 | Surface | Version | Defined in | Guard |
 |---|---|---|---|
-| `crypto-agility` algorithm identifiers, their registry code points (JOSE, COSE, X.509, TLS, TPM, LUKS2), and the composed suite (`<KEM>/<KDF>/<AEAD>`) and hybrid signature (`<classical>+<ML-DSA>`) names | platform version | `pkg/cryptoagility/names.go`, `pkg/cryptoagility/registry.go`, `pkg/cryptoagility/suite.go` | golden `pkg/cryptoagility/testdata/algorithm-identifiers.golden` (every identifier and code point; representative suite and hybrid names, among them the key-release suite, parsed and re-encoded), test `pkg/cryptoagility/identifiers_golden_test.go` |
+| `crypto-agility` algorithm identifiers, their registry code points (JOSE, COSE, X.509, TLS, TPM, LUKS2), and the composed suite (`<KEM>/<KDF>/<AEAD>`) and hybrid signature (`<classical>+<ML-DSA>`) names | platform version | canonical table: [section 1 of the crypto-agility contract](../crypto-agility/engineering.md#1-identifiers); code: `pkg/cryptoagility/names.go`, `pkg/cryptoagility/registry.go`, `pkg/cryptoagility/suite.go` | golden `pkg/cryptoagility/testdata/algorithm-identifiers.golden` (every identifier and code point; representative suite and hybrid names, among them the key-release suite, parsed and re-encoded), test `pkg/cryptoagility/identifiers_golden_test.go`; names: `pkg/cryptoagility/names_test.go` (`TestNames_ExactMatch`, `TestClasses`, `TestFIPS_OutsideModule`) and `pkg/cryptoagility/names_doc_test.go` (`TestNames_MatchTheCanonicalTable`: the names of every kind equal the canonical table); registry code points: `pkg/cryptoagility/registry_test.go` (`TestRegistryMap_RoundTrip`, `TestRegistryMap_KnownValues`, `TestRegistryMap_UnknownRefused`) |
 
 ## Not yet in the code
 
