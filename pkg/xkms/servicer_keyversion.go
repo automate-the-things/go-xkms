@@ -306,7 +306,7 @@ func (s *XKMSService) rotateScopeKey(ctx context.Context, b Backend, backendName
 		result.State, result.Reason = transport.KeyRotationSkipped, SkipReasonCertificate
 		return result
 	}
-	rotated, err := s.rotateKey(ctx, b, backendName, keyID)
+	rotated, err := s.rotateKey(ctx, b, backendName, keyID, nil)
 	if err != nil {
 		result.State, result.Error = transport.KeyRotationFailed, err.Error()
 		return result
