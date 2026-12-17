@@ -69,7 +69,7 @@ A reference value is used only if its signature verifies at appraisal time. No g
 
 ## 5. The release condition
 
-A field of the key's policy record (`keypolicy.Policy`), **new**: `Release *ReleasePolicy`. A key with no release condition is never returned by `ReleaseKey`.
+A field of the key's policy record (`keypolicy.Policy`), **new**: `Release *ReleaseCondition`. A key with no release condition is never returned by `ReleaseKey`.
 
 | Field | Type | Meaning | Empty means |
 |---|---|---|---|
@@ -77,10 +77,10 @@ A field of the key's policy record (`keypolicy.Policy`), **new**: `Release *Rele
 | `ReferenceValues` | list of names | The result must have been appraised against one of these stored reference values | refused at policy write |
 | `LaunchMeasurements` | list of digests | Each must appear as a launch entry in the measurement log the evidence covers | no launch condition (a node-level key) |
 | `ForbidExceptions` | bool | The log holds no policy-exception entry since boot | exceptions do not block |
-| `MinTCB` | class-specific TCB value | The reported TCB is at or above it | the reference values' floor applies alone |
-| `MaxEvidenceAge` | duration | Section 3 | the server's configured maximum |
+| `MinTCB` | per class name, a map of TCB component name to minimum version | The result's class is a key of the map: every component it names is in the reported TCB and at or above its minimum. A component the result does not report fails | the reference values' floor applies alone |
+| `MaxEvidenceAge` | duration (`max_evidence_age_seconds`) | Section 3: measured from the issue of the nonce the evidence binds, not from a time the evidence states | the server's configured maximum; a negative age is refused at policy write |
 
-The existing policy fields still apply: `AllowedPrincipals` and `DeniedPrincipals` are checked against the caller's mTLS identity, `ExpiresAt` and `MaxUsageCount` as for any use. A release counts as one use. `ReleaseKey` is governed by a **new** operation name `release_key` in `AllowedOperations`; `export_key` stays unnameable.
+The existing policy fields still apply: `AllowedPrincipals` and `DeniedPrincipals` are checked against the caller's mTLS identity, `ExpiresAt` and `MaxUsageCount` as for any use. A release counts as one use. `ReleaseKey` is governed by a **new** operation name `release_key` in `AllowedOperations`; `export_key` stays unnameable. Until `release_key` is nameable in a policy record, a key whose `AllowedOperations` is not empty is refused at step 1.
 
 ## 6. Verbs
 
@@ -120,12 +120,12 @@ In this order; the first failure ends the call with the error named in section 1
 
 1. The caller is authenticated and its identity passes the key policy's principal lists and the `release_key` operation.
 2. The key has a release condition.
-3. The nonce was issued to this caller for this key, is unused and unexpired. It is consumed now.
+3. The nonce was issued to this caller for this key, is unused and unexpired. It is consumed now. The evidence is older than the condition's `MaxEvidenceAge` when the time since the nonce's issue exceeds it.
 4. The envelope's format is a release-target class.
 5. The Verifier appraises the Evidence against the tenant's endorsements, collateral and the reference values the condition names. Every check must pass; an absent check is a failure.
-6. The evidence binds the nonce, the algorithm parameters and the recipient key (section 3), and a suite of the offer is in the allowed set.
+6. The binding hash and a suite of the offer are in the allowed set, and the recipient key is of the type the chosen suite needs. Then the evidence binds the nonce, the algorithm parameters as the caller sent them and the recipient key (section 3).
 7. The result's platform class is in `PlatformClasses`, and its TCB meets `MinTCB`.
-8. The measurement log replays to the register values in the evidence, and holds every digest in `LaunchMeasurements`.
+8. With `LaunchMeasurements` or `ForbidExceptions`, the measurement log replays to the register values in the evidence, and holds every digest in `LaunchMeasurements`.
 9. With `ForbidExceptions`, the log holds no policy-exception entry.
 10. The result is stored with its identifier, the key is wrapped (section 8), and a release record is written.
 
@@ -141,22 +141,22 @@ One record per call, release or refusal (**new**, appended to the audit log): a 
 
 ## 10. Errors
 
-All **new**, typed, mapped on every transport. A refusal never says which reference value differed beyond the failing check's name.
+All **new**, typed, mapped on every transport. A refusal never says which reference value differed beyond the failing check's name. The error's name, as in this table, is the verdict of the refusal's audit record (section 9).
 
 | Error | Returned when |
 |---|---|
 | `ErrReleaseNotPermitted` | Step 1: the principal or operation is not allowed |
 | `ErrNoReleasePolicy` | Step 2: the key has no release condition |
 | `ErrReleaseNonceInvalid` | Step 3: unknown, used, expired, or issued to another caller or key |
+| `ErrEvidenceStale` | Step 3: more than `MaxEvidenceAge` has passed since the nonce was issued |
 | `ErrReleaseClassUnsupported` | Step 4: the format is not registered in this build, or is not a release target |
-| `ErrNoAllowedAlgorithm` | Step 6: no offered suite, or the binding hash, is in the allowed set |
 | `ErrEvidenceRefused` (existing) | Step 5: a check failed or was absent |
-| `ErrCollateralUnavailable` | Step 5: vendor collateral is missing or expired |
+| `ErrCollateralUnavailable` (existing) | Step 5: vendor collateral is missing or expired |
+| `ErrNoAllowedAlgorithm` (existing) | Step 6: no offered suite, or the binding hash, is in the allowed set, or the recipient key is not of the type the suite needs |
 | `ErrEvidenceNotBound` | Step 6: the evidence does not bind the nonce or the recipient key |
 | `ErrReleaseClassRefused` | Step 7: the class or TCB does not meet the condition |
 | `ErrLaunchMeasurementAbsent` | Step 8: the log does not replay, or a required digest is not in it |
 | `ErrPolicyExceptionPresent` | Step 9 |
-| `ErrEvidenceStale` | The evidence is older than `MaxEvidenceAge` |
 
 ## 11. What each caller sends
 
