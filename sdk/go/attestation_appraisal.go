@@ -68,6 +68,11 @@ type AttestationResultIssuer = appraisal.ResultIssuer
 // attestation results after each quote appraisal.
 var WithAttestationResultIssuer = appraisal.WithResultIssuer
 
+// WithAttestationLaunchRegisters names the registers a container runtime
+// extends at launch; a quote appraisal replays a submitted launch log to
+// each, and without them a submitted log proves no launch.
+var WithAttestationLaunchRegisters = appraisal.WithLaunchRegisters
+
 // AttestationAppraisalStore persists endorsements and reference values per
 // tenant through a qrdb DAO.
 type AttestationAppraisalStore = appraisal.Store

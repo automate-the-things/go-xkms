@@ -259,6 +259,8 @@ func (req *AppraiseQuoteRequest) launchEvidence() *HostEvidence {
 		EventLog:        req.EventLog,
 		PCRBank:         req.PCRBank,
 		LaunchLog:       req.LaunchLog,
+		// The submitter chose which registers its log records.
+		launchPCRsFromLog: true,
 	}
 	// An out-of-bounds PCR set is refused by appraiseQuote; it derives no
 	// launch registers, so its size never drives the work done here.
@@ -472,6 +474,25 @@ type Appraiser struct {
 	// issuer signs the per-layer results of each appraisal; nil issues
 	// none.
 	issuer ResultIssuer
+	// launchRegisters are the registers a container runtime extends at
+	// launch; a quote appraisal with a launch log replays every one of
+	// them, whatever registers the submitted log records. Empty proves no
+	// launch from a submitted log.
+	launchRegisters []uint32
+}
+
+// WithLaunchRegisters names the registers a container runtime extends at
+// launch. AppraiseQuote replays a submitted launch log to each of them: one
+// the log records nothing for, or the quote does not cover, leaves the
+// appraisal absent, so an omitted register never yields launches stated as
+// proven. Without it a submitted log is still replayed but proves no
+// launches (AttestationResult.LaunchEntries and PolicyExceptions stay unset).
+func WithLaunchRegisters(indices ...uint32) Option {
+	return func(a *Appraiser) {
+		registers := slices.Clone(indices)
+		slices.Sort(registers)
+		a.launchRegisters = slices.Compact(registers)
+	}
 }
 
 // WithResultIssuer makes the Appraiser issue signed per-layer attestation
@@ -895,7 +916,7 @@ func (a *Appraiser) AppraiseQuote(ctx context.Context, tenant string, req *Appra
 	// The empty tenant is the system tenant: the evidence and both result
 	// records use the one system scope.
 	tenant = scope.TenantName(tenant)
-	result, _, _, latest, err := a.appraiseQuote(ctx, tenant, req, req.launchEvidence())
+	result, _, _, latest, err := a.appraiseQuote(ctx, tenant, req, a.withLaunchRegisters(req.launchEvidence()))
 	if err != nil {
 		return nil, err
 	}
@@ -1056,7 +1077,9 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 			// vouches for proves its launches, and only when every logged
 			// launch register the quote selects is replayed: a partial
 			// replay leaves the launches unset.
-			if launchLogFullyReplayed(host, quote.Selected) {
+			if host.launchPCRsFromLog {
+				launchCheck.Reason += "; no launch register is configured, so the log proves no launch"
+			} else if launchLogFullyReplayed(host, quote.Selected) {
 				result.LaunchEntries, result.PolicyExceptions = provenLaunches(host)
 			}
 		}
@@ -1578,6 +1601,21 @@ func launchLogFullyReplayed(ev *HostEvidence, selected []int) bool {
 		}
 	}
 	return true
+}
+
+// withLaunchRegisters adds the Appraiser's launch registers to the ones ev
+// read off its log, so the replay judges each configured register whether
+// or not the submitted log records it. Without configured registers ev
+// keeps only what its log names, and proves no launch.
+func (a *Appraiser) withLaunchRegisters(ev *HostEvidence) *HostEvidence {
+	if ev == nil || len(a.launchRegisters) == 0 {
+		return ev
+	}
+	registers := append(slices.Clone(ev.LaunchPCRs), a.launchRegisters...)
+	slices.Sort(registers)
+	ev.LaunchPCRs = slices.Compact(registers)
+	ev.launchPCRsFromLog = false
+	return ev
 }
 
 // pcrList renders PCR indices as a comma-separated list.

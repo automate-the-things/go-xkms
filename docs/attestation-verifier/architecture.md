@@ -348,13 +348,13 @@ v0.49.0-alpha, which predates the move).
   must chain to) or a `reference-signer` (a CA or pinned key a signed CoRIM
   must verify under). They are managed with `PutEndorsement`,
   `ListEndorsements` and `DeleteEndorsement`
-  (`pkg/attestation/appraisal/verifier.go:531`, `:626`, `:705`).
-- **Reference values.** `PutReferenceValues` (`verifier.go:716`) stores a
+  (`pkg/attestation/appraisal/verifier.go:552`, `:647`, `:726`).
+- **Reference values.** `PutReferenceValues` (`verifier.go:737`) stores a
   signed CoRIM only if a stored reference-signer verifies it; otherwise it
   returns `ErrReferenceValuesRejected`. `GetReferenceValues`,
-  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:860`,
-  `:869`, `:882`) read and remove them.
-- **Quote appraisal.** `AppraiseQuote` (`verifier.go:894`) runs four checks:
+  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:881`,
+  `:890`, `:903`) read and remove them.
+- **Quote appraisal.** `AppraiseQuote` (`verifier.go:915`) runs four checks:
   the AK certificate, the quote, the event log and the baseline. Each check
   reports `pass`, `forged`, `absent` or `skipped`. The result is verified only
   if every check that ran passed and none was absent. Every result has its own
@@ -364,7 +364,7 @@ v0.49.0-alpha, which predates the move).
   launch register a verified quote vouches for: an altered log yields none.
   An Appraiser with a results store keeps every result under its identifier
   (`Results.Get`), besides the latest result of each attestation key.
-- **Hosts and containers.** `AppraiseHost` (`pkg/attestation/appraisal/host.go:166`)
+- **Hosts and containers.** `AppraiseHost` (`pkg/attestation/appraisal/host.go:172`)
   refuses a host whose quoted PCRs diverge from the reference values, with a
   `*HostAppraisalError` that unwraps to `ErrHostNotVerified`, and also to
   `ErrPCRMismatch` when PCRs diverged. It also refuses PCR reads that do not

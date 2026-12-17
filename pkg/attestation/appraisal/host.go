@@ -69,6 +69,12 @@ type HostEvidence struct {
 	// LaunchPCRs register in PCRBank and refuses evidence whose quoted
 	// value the log does not reproduce. Nil below the measured tier.
 	LaunchLog []MeasurementLogEntry
+
+	// launchPCRsFromLog is set when LaunchPCRs were read off the submitted
+	// launch log rather than named by a trusted caller or the Appraiser's
+	// launch registers: a quoted launch register the log omits is then
+	// never examined, so the log proves no launches.
+	launchPCRsFromLog bool
 }
 
 // HostAppraisal is the Verifier's verdict on a HostEvidence.

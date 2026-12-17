@@ -77,7 +77,7 @@ func TestResult_ProvenFieldsIgnoreUnmeasuredMetadata(t *testing.T) {
 	}
 	appraise := func(t *testing.T, entries ...MeasurementLogEntry) *AttestationResult {
 		t.Helper()
-		w := newHostWorld(t)
+		w := newLaunchWorld(t)
 		pcrs := map[uint32][]byte{}
 		for _, e := range entries {
 			if e.Kind == MeasurementLogLaunch {
@@ -123,7 +123,7 @@ func TestResult_LaunchEntriesOnlyFromAReplayedLog(t *testing.T) {
 	launch := workloadLaunch("01", "launch-log")
 
 	t.Run("ReplayedLogYieldsItsLaunches", func(t *testing.T) {
-		w := newHostWorld(t)
+		w := newLaunchWorld(t)
 		log, quoted := launchedLog(t, launch)
 		w.putReferenceValues(t, "launched", map[uint32][]byte{16: quoted})
 		ev := w.hostEvidence(t, map[uint32][]byte{16: quoted}, "launched")
@@ -176,7 +176,7 @@ func TestResult_LaunchEntriesOnlyFromAReplayedLog(t *testing.T) {
 	}
 	for name, alter := range altered {
 		t.Run(name, func(t *testing.T) {
-			w := newHostWorld(t)
+			w := newLaunchWorld(t)
 			log, quoted := launchedLog(t, launch)
 			w.putReferenceValues(t, "launched", map[uint32][]byte{16: quoted})
 			ev := w.hostEvidence(t, map[uint32][]byte{16: quoted}, "launched")
@@ -194,7 +194,7 @@ func TestResult_LaunchEntriesOnlyFromAReplayedLog(t *testing.T) {
 	}
 
 	t.Run("UnverifiedQuoteYieldsNone", func(t *testing.T) {
-		w := newHostWorld(t)
+		w := newLaunchWorld(t)
 		log, quoted := launchedLog(t, launch)
 		w.putReferenceValues(t, "launched", map[uint32][]byte{16: quoted})
 		ev := w.hostEvidence(t, map[uint32][]byte{16: quoted}, "launched")
@@ -211,7 +211,7 @@ func TestResult_LaunchEntriesOnlyFromAReplayedLog(t *testing.T) {
 	})
 
 	t.Run("UnquotedRegisterYieldsNone", func(t *testing.T) {
-		w := newHostWorld(t)
+		w := newLaunchWorld(t)
 		elsewhere := workloadLaunch("04", "elsewhere")
 		policy := LaunchPolicy{TrustLevel: TrustLevelMeasured, MeasurementPCR: 17, MeasurementBank: "sha256"}
 		elsewhere.PCR, elsewhere.PolicyDigest = 17, policy.Digest()
@@ -244,7 +244,7 @@ func TestResult_ExceptionsReported(t *testing.T) {
 	signed := workloadLaunch("01", "signed")
 	unsigned := unsignedLaunch("05", "grant-dev")
 
-	w := newHostWorld(t)
+	w := newLaunchWorld(t)
 	log, quoted := launchedLog(t, signed, unsigned)
 	w.putReferenceValues(t, "launched", map[uint32][]byte{16: quoted})
 	ev := w.hostEvidence(t, map[uint32][]byte{16: quoted}, "launched")
@@ -275,7 +275,7 @@ func TestResult_ExceptionsReported(t *testing.T) {
 	}
 
 	t.Run("SignedLaunchesOnlyReportNone", func(t *testing.T) {
-		w := newHostWorld(t)
+		w := newLaunchWorld(t)
 		log, quoted := launchedLog(t, signed)
 		w.putReferenceValues(t, "launched", map[uint32][]byte{16: quoted})
 		ev := w.hostEvidence(t, map[uint32][]byte{16: quoted}, "launched")
@@ -337,7 +337,7 @@ func TestResults_ByIdentifier(t *testing.T) {
 	})
 
 	t.Run("AppraiserKeepsEveryResult", func(t *testing.T) {
-		w := newHostWorld(t)
+		w := newLaunchWorld(t)
 		results, err := NewResults(appraisaltest.NewMemoryStore())
 		if err != nil {
 			t.Fatal(err)
@@ -384,7 +384,7 @@ func TestResults_ByIdentifier(t *testing.T) {
 	})
 
 	t.Run("NoResultsStore", func(t *testing.T) {
-		w := newHostWorld(t)
+		w := newLaunchWorld(t)
 		if w.app.Results() != nil {
 			t.Fatal("an appraiser without a results store reports one")
 		}
