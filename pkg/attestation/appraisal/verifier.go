@@ -1108,7 +1108,7 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 		ima = replayIMA(req.IMALog, quote, proven)
 	}
 	judged := judgedRegisters{launch: launchPCRsFromReset(host), ima: ima != nil && ima.judged, imaList: ima != nil, imaAtReset: atResetValue(proven[evidence.IMAPCR])}
-	result.Checks = append(result.Checks, appraiseEventLog(req.EventLog, quote, proven, judged.eventLogExcluded(launchPCRs), judged.ima))
+	result.Checks = append(result.Checks, appraiseEventLog(req.EventLog, quote, proven, judged.eventLogExcluded(launchPCRs), judged.ima, judged.imaUnjudged(launchPCRs)))
 	baseline, divergences, manifest, err := a.appraiseBaseline(ctx, tenant, req.ReferenceValues, quote, proven, host, judged, result)
 	if err != nil {
 		return nil, nil, nil, nil, err
@@ -1337,8 +1337,12 @@ func (a *Appraiser) withdrawnPlatformRoots() (map[string]struct{}, []truststore.
 }
 
 // appraiseEventLog replays the optional event log against the quoted boot
-// PCRs: every quoted register except launchPCRs.
-func appraiseEventLog(eventLog []byte, quote *evidence.Quote, proven map[int][]byte, launchPCRs []uint32, imaJudged bool) AppraisalCheck {
+// PCRs: every quoted register except launchPCRs. imaUnjudged is set when
+// register 10 is among launchPCRs only because the request carries an IMA
+// list that was not judged: an extension of register 10 the log records is
+// then an unverified history, and the check is not evaluated unless the
+// log's own replay of register 10 reproduces the quoted value (#3471).
+func appraiseEventLog(eventLog []byte, quote *evidence.Quote, proven map[int][]byte, launchPCRs []uint32, imaJudged, imaUnjudged bool) AppraisalCheck {
 	if len(eventLog) == 0 {
 		return AppraisalCheck{Name: AppraisalCheckEventLog, Outcome: AppraisalSkipped, Reason: "no event log in evidence"}
 	}
@@ -1357,10 +1361,30 @@ func appraiseEventLog(eventLog []byte, quote *evidence.Quote, proven map[int][]b
 		return AppraisalCheck{Name: AppraisalCheckEventLog, Outcome: AppraisalForged, Reason: "the event log records an extension of register 10, whose quoted value the IMA measurement list replays from its reset value"}
 	}
 	boot := bootPCRs(proven, launchPCRs)
+	gap := false
+	if imaUnjudged && extendsRegister(log, evidence.IMAPCR) {
+		// The firmware log records an extension of register 10 that no
+		// judged list replaces: only a replay that reaches the quoted
+		// value establishes that history; anything else is a gap the boot
+		// verdict carries.
+		if value, ok := proven[evidence.IMAPCR]; ok && evidence.VerifyEventLog(log, quote.Bank, map[int][]byte{evidence.IMAPCR: value}) == nil {
+			boot[evidence.IMAPCR] = value
+		} else {
+			gap = true
+		}
+	}
+	const gapReason = "not evaluated: the event log records an extension of register 10, and neither a judged IMA measurement list nor the log's own replay establishes the quoted value of it"
 	if len(boot) == 0 {
+		if gap {
+			return absentCheck(AppraisalCheckEventLog, gapReason)
+		}
 		return AppraisalCheck{Name: AppraisalCheckEventLog, Outcome: AppraisalSkipped, Reason: "no quoted register is one the boot event log records"}
 	}
-	return evidenceCheck(AppraisalCheckEventLog, evidence.VerifyEventLog(log, quote.Bank, boot))
+	check := evidenceCheck(AppraisalCheckEventLog, evidence.VerifyEventLog(log, quote.Bank, boot))
+	if gap && check.Outcome == AppraisalPass {
+		return absentCheck(AppraisalCheckEventLog, gapReason)
+	}
+	return check
 }
 
 // extendsRegister reports whether log records an event that extends
@@ -1868,6 +1892,14 @@ func (j judgedRegisters) eventLogExcluded(launchPCRs []uint32) []uint32 {
 		out = append(out, evidence.IMAPCR)
 	}
 	return out
+}
+
+// imaUnjudged reports whether the firmware log's replay leaves register 10
+// out only because the request carries an IMA list that was not judged:
+// the quote shows it extended, no launch log replays it, and no list
+// replay established its history.
+func (j judgedRegisters) imaUnjudged(launchPCRs []uint32) bool {
+	return j.imaList && !j.ima && !j.imaAtReset && !slices.Contains(launchPCRs, evidence.IMAPCR)
 }
 
 // pcrDivergence is one PCR whose proven value the reference values do not
