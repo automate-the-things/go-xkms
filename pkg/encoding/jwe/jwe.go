@@ -273,6 +273,11 @@ func (e *Encrypter) EncryptWithHeader(plaintext []byte, header map[string]interf
 	if len(header) == 0 {
 		return e.Encrypt(plaintext)
 	}
+	// The plaintext is sealed as given: a "zip" member would advertise a
+	// compression the content does not have.
+	if _, hasZip := header["zip"]; hasZip {
+		return "", &errs.Message{Msg: "JWE header zip is not supported: EncryptWithHeader does not compress"}
+	}
 
 	if pub, ok := e.recipientKey.(*ecdsa.PublicKey); ok && isECDHESGCM(e.keyAlg, e.contentAlg) {
 		// Same header handling as the go-jose path: kid only as a string.
