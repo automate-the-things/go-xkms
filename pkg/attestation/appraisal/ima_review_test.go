@@ -198,6 +198,24 @@ func TestAppraise_FirmwareLogExtendingRegister10BesideAnUnjudgedList(t *testing.
 	}
 }
 
+// TestAppraise_AlteredTemplateDigestFails: a list whose only change is one
+// entry's recorded SHA-1 template digest still replays to the quoted
+// register, and is refused as altered (docs/SPEC.md ima-evidence, #3471).
+func TestAppraise_AlteredTemplateDigestFails(t *testing.T) {
+	nonce := []byte("ima-nonce")
+	w := newIMAWorld(t, imaBoot())
+	list, pcr10 := genuineIMAList()
+	if result := w.appraiseIMA(t, withPCR(10, pcr10), list, nonce, nonce); outcomeOf(result, AppraisalCheckIMALog) != AppraisalPass {
+		t.Fatalf("checks = %+v, want the genuine list passing", result.Checks)
+	}
+	altered := bytes.Clone(list)
+	altered[4] ^= 0x01 // the first entry's template digest
+	result := w.appraiseIMA(t, withPCR(10, pcr10), altered, nonce, nonce)
+	if outcomeOf(result, AppraisalCheckIMALog) != AppraisalForged || result.Verified {
+		t.Fatalf("checks = %+v verified=%t, want ima-log forged", result.Checks, result.Verified)
+	}
+}
+
 // TestAppraise_UnsupportedSuffixCountsItsFirstEntry: the entry of an
 // unsupported template is part of the list and is not judged, so the
 // signed claim counts it in entries and unjudged.

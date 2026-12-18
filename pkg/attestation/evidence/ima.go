@@ -37,9 +37,10 @@ import (
 // digest), n-ng (the path with its terminating NUL) and, for ima-sig, sig.
 // The kernel extends each bank with the bank's hash of the template data;
 // a violation entry carries an all-zero template digest and is extended as
-// all 0xFF bytes. The SHA-1 template digest in the list is never used here
-// except to recognise a violation: every digest is computed again in the
-// bank that was quoted.
+// all 0xFF bytes. The SHA-1 template digest in the list is checked against
+// the template data of every other entry (a list whose recorded digest
+// was altered is malformed), and recognises a violation; the replay never
+// reads it: every digest is computed again in the bank that was quoted.
 
 // Limits on a measurement list.
 const (
@@ -294,7 +295,22 @@ func (r *imaReader) entry(n int) (*IMAEntry, error) {
 	if err := e.parseFields(data, fields, start, n); err != nil {
 		return nil, err
 	}
+	if !e.Violation && !bytes.Equal(digest, imaTemplateDigest(data)) {
+		// The kernel writes the SHA-1 of the template data: a recorded
+		// digest that differs from it was altered, even when the replay
+		// in the quoted bank, which never reads it, still passes (#3471).
+		return nil, imaFail(start, n, "template digest is not the SHA-1 of the template data")
+	}
 	return e, nil
+}
+
+// imaTemplateDigest is the SHA-1 of template data, the digest the kernel
+// records for an entry that is not a violation. crypto/x509, which this
+// package imports, registers SHA-1.
+func imaTemplateDigest(data []byte) []byte {
+	h := crypto.SHA1.New()
+	h.Write(data)
+	return h.Sum(nil)
 }
 
 // parseFields reads the d-ng, n-ng and, for ima-sig, sig fields of data.
