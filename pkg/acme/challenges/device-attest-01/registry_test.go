@@ -393,6 +393,38 @@ func TestVerifyRegisteredDeviceEndorsedDistinctAliasKey(t *testing.T) {
 		assert.ErrorIs(t, err, ErrDeviceEndorsementInvalid)
 	})
 
+	t.Run("a replacement DeviceID certificate declaring a software root is held to the root-type policy", func(t *testing.T) {
+		// The device's subject, key and UEID under the configured root, now
+		// declaring notSecure: a software root, which the challenge's
+		// policy refuses unless it permits notSecure.
+		notSecure, err := dice.CreateTcbInfoExtension(&dice.TcbInfo{Vendor: "Automate The Things", Model: "AVR-DICE", Flags: &dice.OperationalFlags{NotSecure: true}})
+		require.NoError(t, err)
+		softTemplate := &x509.Certificate{
+			SerialNumber:          big.NewInt(6),
+			Subject:               fixture.deviceID.Subject,
+			NotBefore:             time.Now().Add(-time.Hour),
+			NotAfter:              time.Now().Add(time.Hour),
+			KeyUsage:              x509.KeyUsageCertSign,
+			BasicConstraintsValid: true,
+			IsCA:                  true,
+			ExtraExtensions:       []pkix.Extension{ueid, notSecure},
+		}
+		der, err := x509.CreateCertificate(rand.Reader, softTemplate, fixture.root, fixture.key.Public(), fixture.rootKey)
+		require.NoError(t, err)
+		record := &ProvisionedDevice{DeviceIDCertificate: der}
+
+		err = confirmWith(t, record)
+		assert.ErrorIs(t, err, ErrDeviceNotAuthorized)
+		assert.ErrorIs(t, err, dice.ErrOperationalStateNotPermitted)
+
+		permissive := registryVerifier(t, TrustAnchors{
+			DICERoots: []*x509.Certificate{fixture.root},
+			Devices:   testRegistry{ueidHex: record},
+			DICE:      DICEPolicy{PermittedFlags: dice.OperationalFlags{NotSecure: true}},
+		})
+		require.NoError(t, verified.ConfirmRegistration(ctx, permissive, nil), "a policy permitting notSecure accepts it")
+	})
+
 	t.Run("a raw-key record for the alias key holds the alias to its signature", func(t *testing.T) {
 		// The DeviceID key signed the alias, not the alias key the record
 		// now registers, so the raw-key path's anchor is missing.
