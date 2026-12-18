@@ -249,7 +249,7 @@ func TestRootListAdministration_ReflectsTheEffectiveSet(t *testing.T) {
 	for _, meta := range metas {
 		byPurpose[meta.Fingerprint] = append(byPurpose[meta.Fingerprint], meta.Purpose)
 		if meta.Purpose == PurposeTPMManufacturer {
-			assert.Equal(t, SourceRootList, meta.Source)
+			assert.Equal(t, sourceRootList, meta.Source)
 		}
 	}
 	assert.Equal(t, []CertPurpose{PurposeTPMManufacturer}, byPurpose[Fingerprint(listed)])
@@ -261,7 +261,7 @@ func TestRootListAdministration_ReflectsTheEffectiveSet(t *testing.T) {
 	require.NoError(t, err, "a root only a list introduced is found")
 	assert.Equal(t, Fingerprint(listed), Fingerprint(cert))
 	assert.Equal(t, PurposeTPMManufacturer, meta.Purpose)
-	assert.Equal(t, SourceRootList, meta.Source)
+	assert.Equal(t, sourceRootList, meta.Source)
 	_, _, err = store.Get(ctx, Fingerprint(superseded))
 	require.ErrorIs(t, err, ErrCertificateNotFound)
 

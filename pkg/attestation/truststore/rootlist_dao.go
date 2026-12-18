@@ -280,8 +280,8 @@ func (s *DAOStore) allRootLists(ctx context.Context) ([]*TrustRootListEntity, er
 	return entities, nil
 }
 
-// SourceRootList is the Source of a root a held signed list carries.
-const SourceRootList = "root-list"
+// sourceRootList is the Source of a root a held signed list carries.
+const sourceRootList = "root-list"
 
 // listedRoots returns the purposes a held list replaced the roots of and
 // the roots those lists carry, each as a record of its list's purpose
@@ -307,7 +307,7 @@ func (s *DAOStore) listedRoots(ctx context.Context) (map[CertPurpose]*TrustRootL
 }
 
 // rootsOfLists returns lists by purpose and the records of the roots they
-// carry (Source SourceRootList, AddedAt when the list was applied).
+// carry (Source "root-list", AddedAt when the list was applied).
 func (s *DAOStore) rootsOfLists(lists []*TrustRootListEntity) (map[CertPurpose]*TrustRootListEntity, []*TrustCertEntity) {
 	managed := make(map[CertPurpose]*TrustRootListEntity, len(lists))
 	var roots []*TrustCertEntity
@@ -315,7 +315,7 @@ func (s *DAOStore) rootsOfLists(lists []*TrustRootListEntity) (map[CertPurpose]*
 		purpose := CertPurpose(list.Purpose)
 		managed[purpose] = list
 		for _, cert := range parseRootPEMs(list.Roots) {
-			entity := newTrustCertEntity(cert, purpose, SourceRootList)
+			entity := newTrustCertEntity(cert, purpose, sourceRootList)
 			entity.SetEntityID(s.computeID(entity.Fingerprint))
 			entity.AddedAt = list.AppliedAt
 			roots = append(roots, entity)

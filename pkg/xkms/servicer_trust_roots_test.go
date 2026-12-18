@@ -255,7 +255,7 @@ func TestTrustRoot_SignedListManagesItsPurpose(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, list.Roots, 1)
 	assert.Equal(t, truststore.Fingerprint(listed), list.Roots[0].Fingerprint)
-	assert.Equal(t, truststore.SourceRootList, list.Roots[0].Source)
+	assert.Equal(t, "root-list", list.Roots[0].Source)
 
 	root, err := svc.TrustRootGet(ctx, &transport.TrustRootRequest{Fingerprint: truststore.Fingerprint(listed)})
 	require.NoError(t, err)
