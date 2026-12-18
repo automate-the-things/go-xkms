@@ -14,6 +14,7 @@
 package keypolicy
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,7 +26,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
+	"github.com/jeremyhahn/go-xkms/pkg/dao"
 )
 
 func validCondition() *ReleaseCondition {
@@ -362,29 +366,123 @@ func TestReleaseCondition_RepeatedBoundaryRefused(t *testing.T) {
 	}
 }
 
-// A condition stored before the root class fields existed still reads,
-// validates and means platform-rooted or better; written back, it carries
-// no new field.
+// A condition an earlier version stored reads back through the Store: it
+// means platform-rooted or better, a stored zero age still releases nothing,
+// and a swap that keeps the condition succeeds against the stored bytes and
+// writes it back unchanged, with no new field.
 func TestReleaseCondition_OldRecordReads(t *testing.T) {
-	stored := []byte(`{"platform_classes":["tpm"],"reference_values":["golden"],"max_evidence_age_seconds":60}`)
-	var c ReleaseCondition
-	require.NoError(t, json.Unmarshal(stored, &c))
-	require.NoError(t, c.Validate())
-	assert.Empty(t, c.MinRootClass)
-	assert.Empty(t, c.VTPMBoundaries)
-	assert.Equal(t, claims.RootPlatformRooted, c.EffectiveMinRootClass())
+	for name, tc := range map[string]struct {
+		release string
+		valid   bool
+		seconds int64
+	}{
+		// A record written before the root class fields existed, with an age.
+		"age given": {
+			release: `{"platform_classes":["tpm"],"reference_values":["golden"],"max_evidence_age_seconds":60}`,
+			valid:   true, seconds: 60,
+		},
+		// Before the age could be omitted, a condition that set none was
+		// stored with a zero age and released nothing; it still does not.
+		"age stored as zero": {
+			release: `{"platform_classes":["tpm"],"reference_values":["golden"],"max_evidence_age_seconds":0}`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			s, kv := storeWithStoredRelease(t, json.RawMessage(tc.release))
 
-	out, err := json.Marshal(&c)
+			got, found, err := s.Load(ctx, "acme", "software", "k")
+			require.NoError(t, err)
+			require.True(t, found)
+			c := got.Policy.Release
+			require.NotNil(t, c)
+			assert.Empty(t, c.MinRootClass)
+			assert.Empty(t, c.VTPMBoundaries)
+			assert.Equal(t, claims.RootPlatformRooted, c.EffectiveMinRootClass())
+			assert.Equal(t, tc.seconds, c.MaxEvidenceAgeSeconds)
+			if !tc.valid {
+				requireInvalidCondition(t, c)
+			} else {
+				require.NoError(t, c.Validate())
+			}
+
+			// A swap that leaves the condition unchanged writes it back as
+			// it was stored.
+			next := got.Clone()
+			next.Policy.Version++
+			swapped, err := s.CompareAndPut(ctx, "acme", got, next)
+			require.NoError(t, err)
+			require.True(t, swapped)
+			assert.JSONEq(t, tc.release, string(storedRelease(t, kv)))
+		})
+	}
+
+	// The root class fields read back through the store too.
+	withFields := `{"platform_classes":["tpm"],"reference_values":["golden"],"max_evidence_age_seconds":60,` +
+		`"min_root_class":"virtual","vtpm_boundaries":["in-guest-svsm"]}`
+	s, _ := storeWithStoredRelease(t, json.RawMessage(withFields))
+	got, found, err := s.Load(context.Background(), "acme", "software", "k")
 	require.NoError(t, err)
-	assert.JSONEq(t, string(stored), string(out))
+	require.True(t, found)
+	require.NoError(t, got.Policy.Release.Validate())
+	assert.Equal(t, claims.RootVirtual, got.Policy.Release.MinRootClass)
+	assert.Equal(t, []string{claims.BoundaryInGuestSVSM}, got.Policy.Release.VTPMBoundaries)
+}
 
-	withFields := []byte(`{"platform_classes":["tpm"],"reference_values":["golden"],"max_evidence_age_seconds":60,` +
-		`"min_root_class":"virtual","vtpm_boundaries":["in-guest-svsm"]}`)
-	var v ReleaseCondition
-	require.NoError(t, json.Unmarshal(withFields, &v))
-	require.NoError(t, v.Validate())
-	assert.Equal(t, claims.RootVirtual, v.MinRootClass)
-	assert.Equal(t, []string{claims.BoundaryInGuestSVSM}, v.VTPMBoundaries)
+// storeWithStoredRelease returns a store holding the record of key k whose
+// stored release condition is exactly release, as an earlier version wrote
+// it, and the key-value store under it.
+func storeWithStoredRelease(t *testing.T, release json.RawMessage) (*Store, qrdbsdk.KVStore) {
+	t.Helper()
+	ctx := context.Background()
+	kv := qrdbsdk.NewMemoryKVStore()
+	s, err := NewStore(dao.NewStoreFactory(kv))
+	require.NoError(t, err)
+	rec := Implicit("k", "software")
+	rec.Policy = &Policy{Version: 1, Release: validCondition()}
+	require.NoError(t, s.Put(ctx, "acme", rec))
+
+	// The condition is replaced in the stored bytes themselves, so the
+	// record is laid out as the store wrote it and only the condition is
+	// the earlier version's.
+	key, _ := storedEntity(t, kv)
+	stored, err := kv.Get(ctx, key)
+	require.NoError(t, err)
+	current, err := json.Marshal(validCondition())
+	require.NoError(t, err)
+	require.Equal(t, 1, bytes.Count(stored, current), "the stored record holds the condition once")
+	require.NoError(t, kv.Put(ctx, key, bytes.Replace(stored, current, release, 1)))
+	return s, kv
+}
+
+// storedEntity returns the key and decoded value of the one stored policy
+// record in kv.
+func storedEntity(t *testing.T, kv qrdbsdk.KVStore) (string, map[string]any) {
+	t.Helper()
+	var key string
+	var entity map[string]any
+	require.NoError(t, kv.Scan(context.Background(), "", func(k string, v []byte) error {
+		var m map[string]any
+		if json.Unmarshal(v, &m) != nil {
+			return nil
+		}
+		if p, ok := m["policy"].(map[string]any); ok && p["release"] != nil {
+			require.Empty(t, key, "one stored record")
+			key, entity = k, m
+		}
+		return nil
+	}))
+	require.NotEmpty(t, key, "the record is stored")
+	return key, entity
+}
+
+// storedRelease returns the release condition as stored in kv.
+func storedRelease(t *testing.T, kv qrdbsdk.KVStore) []byte {
+	t.Helper()
+	_, entity := storedEntity(t, kv)
+	out, err := json.Marshal(entity["policy"].(map[string]any)["release"])
+	require.NoError(t, err)
+	return out
 }
 
 // A stored record keeps whether its maximum evidence age was given: an
