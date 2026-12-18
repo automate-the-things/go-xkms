@@ -19,6 +19,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/results"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
@@ -185,14 +186,51 @@ func TestServer_AppraiserEndorsementIntermediateIsTheCAs(t *testing.T) {
 		srv, err := New(cfg)
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, srv.Shutdown()) })
-		want, err := srv.ca.(interface {
-			EndorsementIssuerCertificate() (*x509.Certificate, error)
-		}).EndorsementIssuerCertificate()
+		// A quote by an AK tied to an EK the CA issued, through the served
+		// appraiser: only an appraiser given the CA's intermediate at
+		// startup classes it platform-rooted.
+		svc := srv.XKMSService()
+		require.NotNil(t, svc)
+		ctx := context.Background()
+		issuer, ok := srv.ca.(interface {
+			IssueEKCertificate(ctx context.Context, request *ca.CertificateRequest, ekPubKey crypto.PublicKey) (*x509.Certificate, error)
+		})
+		require.True(t, ok, "the server's CA issues EK certificates")
+		ekKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 		require.NoError(t, err)
-		got, err := srv.endorsementIntermediate()
+		ek, err := issuer.IssueEKCertificate(ctx, &ca.CertificateRequest{
+			TenantID:           "system",
+			Subject:            ca.Subject{CommonName: "tpm-ek", Organization: "Test Organization"},
+			ProdModel:          "model-1",
+			ProdSerial:         "serial-1",
+			PermanentID:        "perm-1",
+			TPMManufacturer:    "id:49424D00",
+			TPMModel:           "SW   TPM",
+			TPMFirmwareVersion: "8217.4131",
+			TPMSpecification:   &ca.TCGTPMSpecification{Family: "2.0", Level: 0, Revision: 138},
+		}, &ekKey.PublicKey)
 		require.NoError(t, err)
-		require.NotNil(t, got)
-		assert.Equal(t, want.Raw, got.Raw)
+		akCA, err := appraisaltest.NewAuthority("served ak-root")
+		require.NoError(t, err)
+		_, err = svc.PutAttestationEndorsement(ctx, &appraisal.PutEndorsementRequest{
+			Name: "ak-ca", Kind: appraisal.EndorsementAKRoot, CertificatePEM: akCA.CertificatePEM(),
+		})
+		require.NoError(t, err)
+		ak, err := appraisaltest.IssueAttestationKeyNamingEK(akCA, ek)
+		require.NoError(t, err)
+		pcrs := appraisaltest.PCRValues(0, 7)
+		quote, err := appraisaltest.SignQuote(ak, pcrs, []byte("n"))
+		require.NoError(t, err)
+		result, err := svc.AppraiseAttestationQuote(ctx, &appraisal.AppraiseQuoteRequest{
+			AKCertificatePEM: ak.CertificatePEM(),
+			EKCertificatePEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ek.Raw}),
+			Quote:            quote.Attest,
+			Signature:        quote.Signature,
+			Nonce:            []byte("n"),
+			PCRs:             pcrs,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, claims.RootPlatformRooted, result.RootClass)
 	})
 	t.Run("none", func(t *testing.T) {
 		cfg := createMinimalConfig(t)
