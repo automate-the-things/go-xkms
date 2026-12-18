@@ -62,6 +62,17 @@ func TestDICEVerifyOptionsFieldsAreSettableFromTheSDK(t *testing.T) {
 	}
 }
 
+
+// DICEVerifyOptions exports only the fields docs/SPEC.md lists: the
+// trusted-firmware model's layer references are no SDK field until a SPEC
+// row names them.
+func TestDICEVerifyOptionsHasNoLayerReferences(t *testing.T) {
+	field, present := reflect.TypeOf(xkms.DICEVerifyOptions{}).FieldByName("LayerReferences")
+	if present && field.IsExported() {
+		t.Errorf("DICEVerifyOptions exports LayerReferences, which no SPEC row lists")
+	}
+}
+
 // The SDK surface must reach the real implementation, not a copy of its shape.
 // This builds an extension through the SDK alias and reads it back through the
 // canonical package; if the two ever diverge the round trip stops working.
