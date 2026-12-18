@@ -229,7 +229,13 @@ func (t *TenantScopedBackend) parseKeyID(keyID string) (*types.KeyAttributes, er
 }
 
 // GetKeyByID retrieves a key of this tenant using the unified Key ID format.
+// Over a composite backend it shares the composite's by-ID lookup with this
+// tenant applied, so it returns the same key type as the composite's
+// GetKeyByID (a software key keeps its concrete private key).
 func (t *TenantScopedBackend) GetKeyByID(ctx context.Context, keyID string) (crypto.PrivateKey, error) {
+	if cb, ok := t.base.(*compositeBackend); ok {
+		return cb.getKeyByID(ctx, keyID, t.scopeAttrs)
+	}
 	attrs, err := t.parseKeyID(keyID)
 	if err != nil {
 		return nil, err
