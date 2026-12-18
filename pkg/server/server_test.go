@@ -2653,6 +2653,76 @@ func TestServer_Start_MetricsEnabledMultipleTimes(t *testing.T) {
 	assert.Zero(t, metricsStatus(url), "shutdown must stop serving %s", url)
 }
 
+// blockingListBackend wraps a backend so that its first ListKeys call (the
+// one initializeMetrics makes while Start sets the server up) waits until
+// release is closed. Later calls go straight through.
+type blockingListBackend struct {
+	xkms.Backend
+	once    sync.Once
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (b *blockingListBackend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) {
+	b.once.Do(func() {
+		close(b.entered)
+		<-b.release
+	})
+	return b.Backend.ListKeys(ctx)
+}
+
+// A Start that runs while another Start is still setting the server up waits
+// for that setup to finish and returns the same result; it does not report
+// success for a server that is not started yet.
+func TestServer_Start_ConcurrentWaitsForFirst(t *testing.T) {
+	xkms.Reset()
+	defer xkms.Reset()
+
+	server, _, url := metricsTestServer(t)
+	require.NotEmpty(t, server.backends)
+	slow := &blockingListBackend{entered: make(chan struct{}), release: make(chan struct{})}
+	for name, b := range server.backends {
+		slow.Backend = b
+		server.backends[name] = slow
+		break
+	}
+	release := sync.OnceFunc(func() { close(slow.release) })
+	t.Cleanup(release)
+
+	first := make(chan error, 1)
+	go func() { first <- server.Start() }()
+	select {
+	case <-slow.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("first Start never reached its metrics setup")
+	}
+
+	second := make(chan error, 1)
+	go func() { second <- server.Start() }()
+	select {
+	case err := <-second:
+		t.Fatalf("second Start returned (%v) while the first was still setting up", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	release()
+	var errFirst, errSecond error
+	select {
+	case errFirst = <-first:
+	case <-time.After(10 * time.Second):
+		t.Fatal("first Start did not return after its setup was released")
+	}
+	select {
+	case errSecond = <-second:
+	case <-time.After(10 * time.Second):
+		t.Fatal("second Start did not return after the first finished")
+	}
+	assert.Equal(t, errFirst, errSecond, "second Start must return the first call's result")
+	require.NoError(t, errFirst)
+	require.Eventually(t, func() bool { return metricsStatus(url) == http.StatusOK },
+		5*time.Second, 50*time.Millisecond, "the started server must serve %s", url)
+}
+
 // Two servers with metrics enabled start and shut down one after the other in
 // the same process: each initialises its own resource collector (no state left
 // by the first stands in for the second's) and serves metrics on its own
