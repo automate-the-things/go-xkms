@@ -64,6 +64,15 @@ var WithAttestationPlatformRoots = appraisal.WithPlatformRoots
 // an EK certificate under it makes the result root.class platform-rooted.
 var WithAttestationEndorsementIntermediate = appraisal.WithEndorsementIntermediate
 
+// AttestationTenantEndorsementIntermediates finds the endorsement
+// intermediates of a tenant's own CA: an EK certificate under one is
+// platform-rooted, never hardware-rooted.
+type AttestationTenantEndorsementIntermediates = appraisal.TenantEndorsementIntermediates
+
+// WithAttestationTenantEndorsementIntermediates sets the source of the
+// tenant endorsement intermediates.
+var WithAttestationTenantEndorsementIntermediates = appraisal.WithTenantEndorsementIntermediates
+
 // AttestationResultIssuer signs the per-layer attestation results of an
 // appraisal.
 type AttestationResultIssuer = appraisal.ResultIssuer
