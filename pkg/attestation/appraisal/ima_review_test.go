@@ -135,6 +135,69 @@ func TestAppraise_FirmwareLogExtendingRegister10BesideAJudgedList(t *testing.T) 
 	}
 }
 
+// TestAppraise_FirmwareLogExtendingRegister10BesideAnUnjudgedList: a list
+// that is not judged leaves register 10 out of the firmware log's replay,
+// so an extension of it the log records is an unverified history: the
+// event-log check carries the gap unless the log's own replay reaches the
+// quoted value (#3471).
+func TestAppraise_FirmwareLogExtendingRegister10BesideAnUnjudgedList(t *testing.T) {
+	nonce := []byte("ima-nonce")
+	events := []appraisaltest.LogEvent{
+		{PCR: 0, Digest: appraisaltest.ExtendSHA256(make([]byte, 32), []byte("fw0"))[:32]},
+		{PCR: 10, Digest: appraisaltest.ExtendSHA256(make([]byte, 32), []byte("fw10"))[:32]},
+	}
+	eventLog, booted := appraisaltest.BootEventLog(events)
+	firmware10 := booted[10]
+	delete(booted, 10)
+	for idx := range uint32(10) {
+		if _, ok := booted[idx]; !ok {
+			booted[idx] = make([]byte, 32)
+		}
+	}
+	// One entry of a template the Verifier does not read: the list is
+	// never judged.
+	var list []byte
+	list = binary.LittleEndian.AppendUint32(list, 10)
+	list = append(list, bytes.Repeat([]byte{0x22}, 20)...)
+	list = binary.LittleEndian.AppendUint32(list, uint32(len("ima-buf")))
+	list = append(list, "ima-buf"...)
+	list = binary.LittleEndian.AppendUint32(list, 4)
+	list = append(list, 0, 0, 0, 0)
+
+	w := newIMAWorld(t, booted)
+	appraise := func(pcr10 []byte) *AttestationResult {
+		t.Helper()
+		pcrs := maps.Clone(booted)
+		pcrs[10] = pcr10
+		quote, err := appraisaltest.SignQuote(w.ak, pcrs, nonce)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := w.app.AppraiseQuote(w.ctx, w.tenant, &AppraiseQuoteRequest{
+			AKCertificatePEM: w.ak.CertificatePEM(), Quote: quote.Attest, Signature: quote.Signature,
+			Nonce: nonce, PCRs: pcrs, ReferenceValues: "golden", EventLog: eventLog, IMALog: list,
+		})
+		if err != nil {
+			t.Fatalf("AppraiseQuote: %v", err)
+		}
+		if outcomeOf(result, AppraisalCheckIMALog) == AppraisalPass {
+			t.Fatalf("checks = %+v, want the list not judged", result.Checks)
+		}
+		return result
+	}
+
+	runtime := appraisaltest.ExtendSHA256(firmware10, []byte("runtime"))[:32]
+	result := appraise(runtime)
+	if check := checkOf(result, AppraisalCheckEventLog); check.Outcome != AppraisalAbsent || !strings.Contains(check.Reason, "register 10") {
+		t.Fatalf("event-log = %+v, want absent naming register 10's unverified history", check)
+	}
+
+	result = appraise(firmware10)
+	if outcomeOf(result, AppraisalCheckEventLog) != AppraisalPass {
+		t.Fatalf("checks = %+v, want event-log passing when the log's replay reaches register 10", result.Checks)
+	}
+}
+
 // TestAppraise_UnsupportedSuffixCountsItsFirstEntry: the entry of an
 // unsupported template is part of the list and is not judged, so the
 // signed claim counts it in entries and unjudged.
