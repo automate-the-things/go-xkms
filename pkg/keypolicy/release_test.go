@@ -20,6 +20,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -624,6 +626,52 @@ func TestReleaseCondition_PartialDecodeKeepsOmittedFields(t *testing.T) {
 	require.NoError(t, c.Validate())
 	require.NoError(t, json.Unmarshal([]byte(`{"max_evidence_age_seconds":null}`), c))
 	requireInvalidCondition(t, c)
+}
+
+
+// An update decoded onto a copy of a condition, then refused, leaves the
+// condition it copied as it was: decoding a launch digest given as a list of
+// numbers never writes into the digest the copy shares with it.
+func TestReleaseCondition_RefusedUpdateKeepsLaunchDigest(t *testing.T) {
+	stored := validCondition()
+	want := slices.Clone(stored.LaunchMeasurements[0].Digest)
+	name := stored.LaunchMeasurements[0].Name
+
+	update := *stored
+	body := fmt.Sprintf(`{"launch_measurements":[{"name":%q,"digest":[9,9,9]}],"max_evidence_age_seconds":-1}`, name)
+	require.NoError(t, json.Unmarshal([]byte(body), &update))
+	requireInvalidCondition(t, &update)
+	assert.Equal(t, []byte{9, 9, 9}, update.LaunchMeasurements[0].Digest)
+	assert.Equal(t, want, stored.LaunchMeasurements[0].Digest, "the refused update changed the stored digest")
+}
+
+// Release restrictions decode strictly: a field the condition or a launch
+// measurement does not define is refused, whether or not the caller's
+// decoder refuses unknown fields, so no restriction is silently dropped.
+func TestReleaseCondition_UnknownFieldRefused(t *testing.T) {
+	for name, body := range map[string]string{
+		"unknown restriction":         `{"platform_classes":["tpm"],"reference_values":["golden"],"max_evidence_age_seconds":60,"min_tcb_version":7}`,
+		"misspelled restriction":      `{"platform_classes":["tpm"],"reference_values":["golden"],"max_evidence_age":60}`,
+		"unknown measurement field":   `{"platform_classes":["tpm"],"reference_values":["golden"],"launch_measurements":[{"name":"m","digest":"AQI=","pcr":7}]}`,
+		"unexported field name given": `{"platform_classes":["tpm"],"reference_values":["golden"],"emptyAgeGiven":true}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var c ReleaseCondition
+			assert.Error(t, json.Unmarshal([]byte(body), &c), "json.Unmarshal")
+
+			var rec Record
+			dec := json.NewDecoder(strings.NewReader(`{"key_id":"k","policy":{"release":` + body + `}}`))
+			dec.DisallowUnknownFields()
+			assert.Error(t, dec.Decode(&rec), "strict decoder")
+		})
+	}
+
+	// Every known field still decodes.
+	var c ReleaseCondition
+	require.NoError(t, json.Unmarshal([]byte(`{"platform_classes":["tpm"],"reference_values":["golden"],`+
+		`"launch_measurements":[{"name":"m","digest":"AQI="}],"max_evidence_age_seconds":60,`+
+		`"min_root_class":"virtual","vtpm_boundaries":["in-guest-svsm"]}`), &c))
+	require.NoError(t, c.Validate())
 }
 
 // A maximum evidence age too large to be a time.Duration is refused by
