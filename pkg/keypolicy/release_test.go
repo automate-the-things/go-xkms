@@ -565,9 +565,11 @@ func TestReleaseCondition_OverflowingMaxAgeRefused(t *testing.T) {
 // zero when the condition omits the age.
 func TestReleaseCondition_MaxAgeGoTypesKept(t *testing.T) {
 	c := ReleaseCondition{MaxEvidenceAgeSeconds: 300}
-	var seconds int64 = c.MaxEvidenceAgeSeconds
-	var age time.Duration = c.MaxEvidenceAge()
-	assert.Equal(t, int64(300), seconds)
-	assert.Equal(t, 5*time.Minute, age)
+	// Typed parameters, so the test compiles only with the callers' types.
+	check := func(seconds int64, age time.Duration) {
+		assert.Equal(t, int64(300), seconds)
+		assert.Equal(t, 5*time.Minute, age)
+	}
+	check(c.MaxEvidenceAgeSeconds, c.MaxEvidenceAge())
 	assert.Zero(t, (&ReleaseCondition{}).MaxEvidenceAge())
 }
