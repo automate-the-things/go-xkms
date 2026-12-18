@@ -82,7 +82,6 @@ func TestSoftwareTagFromCoSWID_NestedFilesRefused(t *testing.T) {
 	})
 }
 
-
 // Sign refuses a CoRIM whose CoSWID reference measures a file inside a
 // directory, the reference VerifySigned's reader refuses: a signer must not
 // produce a CoRIM its own verifier cannot read (#3268).

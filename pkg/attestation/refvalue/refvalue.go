@@ -379,11 +379,6 @@ func SoftwareTagFromCoSWID(body []byte) (tag SoftwareTag, err error) {
 		return SoftwareTag{}, &errs.Joined{Lead: ErrMalformed, Cause: err}
 	}
 	tag = SoftwareTag{TagID: id, TagVersion: s.TagVersion}
-	if s.Payload != nil && directoriesHoldFiles(s.Payload.Directories) {
-		// The reference names only top-level files: a file under a directory
-		// would otherwise be dropped silently and its digest never compared.
-		return SoftwareTag{}, &errs.Detail{Err: ErrMalformed, Detail: "the payload holds a file inside a directory, and a reference names only top-level files"}
-	}
 	if s.Payload == nil || s.Payload.Files == nil {
 		return tag, nil
 	}
@@ -760,6 +755,12 @@ func checkCoSWID(s *swid.SoftwareIdentity, body []byte) error {
 		if err := e.Roles.Check(); err != nil {
 			return fmt.Errorf("coswid: entity %d: %w", i, err)
 		}
+	}
+	if s.Payload != nil && directoriesHoldFiles(s.Payload.Directories) {
+		// A reference names only top-level files: a file under a directory
+		// would be dropped silently and its digest never compared, so Sign
+		// refuses the tag SoftwareTagFromCoSWID could not read.
+		return errors.New("coswid: the payload holds a file inside a directory, and a reference names only top-level files")
 	}
 	var tag map[any]cbor.RawMessage
 	if err := cbor.Unmarshal(body, &tag); err != nil {
