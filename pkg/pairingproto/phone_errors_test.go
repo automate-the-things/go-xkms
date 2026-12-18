@@ -106,25 +106,58 @@ func TestMapRPCError_ReusedCodes(t *testing.T) {
 // asserts that no two ErrorCode constants share a number, so a constant added
 // anywhere in the package is checked without editing a list.
 func TestErrorCodes_NoDuplicateNumbers(t *testing.T) {
-	codes := errorCodeConstants(t)
-	require.NotEmpty(t, codes)
+	builds := errorCodeConstantsByBuild(t)
+	require.NotEmpty(t, builds)
 
-	byNumber := make(map[int64][]string, len(codes))
-	for name, number := range codes {
-		byNumber[number] = append(byNumber[number], name)
-	}
-	for number, names := range byNumber {
-		sort.Strings(names)
-		assert.Len(t, names, 1, "error code %d is claimed by %v", number, names)
-	}
+	// Each build configuration (every combination of the package's build
+	// tags) is checked on its own: a constant under a tag collides with the
+	// constants compiled beside it.
+	for build, codes := range builds {
+		byNumber := make(map[int64][]string, len(codes))
+		for name, number := range codes {
+			byNumber[number] = append(byNumber[number], name)
+		}
+		for number, names := range byNumber {
+			sort.Strings(names)
+			assert.Len(t, names, 1, "build %q: error code %d is claimed by %v", build, number, names)
+		}
 
-	// The scan must see the codes of every family, or it proves nothing.
-	for _, name := range []string{
-		"ErrorCodeParseError", "ErrorCodeKeyNotFound", "ErrorCodeVerifyUserNotEnrolled",
-		"ErrorCodeVaultLocked", "ErrorCodePINLocked",
-	} {
-		assert.Contains(t, codes, name)
+		// The scan must see the codes of every family, or it proves nothing.
+		for _, name := range []string{
+			"ErrorCodeParseError", "ErrorCodeKeyNotFound", "ErrorCodeVerifyUserNotEnrolled",
+			"ErrorCodeVaultLocked", "ErrorCodePINLocked",
+		} {
+			assert.Contains(t, codes, name, "build %q", build)
+		}
 	}
+}
+
+// TestErrorCodeScan_SeesEveryBuild proves the duplicate scan reads the
+// constants of every build configuration: a number declared under a build
+// tag is compared with the constants compiled beside it, even when a file
+// of the other configuration declares the same name.
+func TestErrorCodeScan_SeesEveryBuild(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{
+		"tagged.go":   "//go:build usb\n\npackage fixture\n\nconst ErrorCodeFixtureA = -32900\n",
+		"untagged.go": "//go:build !usb\n\npackage fixture\n\nconst ErrorCodeFixtureA = -32901\n",
+		"common.go":   "package fixture\n\nconst ErrorCodeFixtureB = -32901\n",
+	}
+	for name, src := range files {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(src), 0o600))
+	}
+	t.Chdir(dir)
+
+	assert.Equal(t, map[string]map[string]int64{
+		"": {
+			"ErrorCodeFixtureA": -32901,
+			"ErrorCodeFixtureB": -32901,
+		},
+		"usb": {
+			"ErrorCodeFixtureA": -32900,
+			"ErrorCodeFixtureB": -32901,
+		},
+	}, errorCodeConstantsByBuild(t))
 }
 
 // TestErrorCodeScan_SeesEveryConstant proves the duplicate scan reads every
@@ -151,7 +184,7 @@ const (
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "fixture.go"), []byte(src), 0o600))
 	t.Chdir(dir)
 
-	codes := errorCodeConstants(t)
+	codes := errorCodeConstantsByBuild(t)[""]
 	assert.Equal(t, map[string]int64{
 		"ErrorCodeFixtureA": -32900,
 		"ErrorCodeFixtureB": -32900,
@@ -163,6 +196,13 @@ const (
 
 // errorCodeConstants returns every ErrorCode* constant declared in the
 // package's non-test Go files, by name, with its value.
+// errorCodeConstantsByBuild returns the ErrorCode constants of each build
+// configuration, keyed by its enabled tags joined with commas.
+func errorCodeConstantsByBuild(t *testing.T) map[string]map[string]int64 {
+	t.Helper()
+	return map[string]map[string]int64{"": errorCodeConstants(t)}
+}
+
 func errorCodeConstants(t *testing.T) map[string]int64 {
 	t.Helper()
 	files, err := filepath.Glob("*.go")
