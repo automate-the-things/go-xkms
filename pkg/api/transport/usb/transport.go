@@ -640,12 +640,17 @@ func (e *rpcRefusal) Unwrap() []error {
 	return e.causes
 }
 
-// rpcError converts a phone's JSON-RPC error: a code pairingproto maps to a
-// sentinel becomes an rpcRefusal carrying that sentinel (and the vault's
-// typed error for a vault code), any other code a generic ErrRequestFailed
-// carrying the code and message.
+// rpcError converts a phone's JSON-RPC error: a code of the verify-user,
+// vault or phone-only blocks (ErrorCodeVerifyUserNotEnrolled down to
+// ErrorCodePINLocked) becomes an rpcRefusal carrying its pairingproto
+// sentinel (and the vault's typed error for a vault code); any other code,
+// known to pairingproto or not, stays a generic ErrRequestFailed carrying
+// the code and message, as it always has on this transport.
 func rpcError(rpcErr *pairingproto.RPCError) error {
-	mapped := pairingproto.MapRPCError(rpcErr)
+	mapped := pairingproto.ErrProtocolError
+	if rpcErr.Code <= pairingproto.ErrorCodeVerifyUserNotEnrolled && rpcErr.Code >= pairingproto.ErrorCodePINLocked {
+		mapped = pairingproto.MapRPCError(rpcErr)
+	}
 	if mapped == pairingproto.ErrProtocolError {
 		return &errs.Detail{
 			Err:    ErrRequestFailed,
