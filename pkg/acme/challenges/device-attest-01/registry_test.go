@@ -321,10 +321,11 @@ func TestVerifyRegisteredDeviceEndorsedDistinctAliasKey(t *testing.T) {
 	require.NoError(t, err)
 	ueid, err := dice.CreateUeidExtension(vectorUeid)
 	require.NoError(t, err)
-	uccs, err := dice.CreateUccsEvidenceExtension(&dice.ClaimsSet{
-		Nonce: DICENonce(diceKeyAuth),
-		Other: map[int64][]byte{dice.ClaimMeasurements: applicationMeasurements(t, registered)},
-	})
+	// The one claims set the alias carries and the possession request
+	// repeats.
+	claims := claimsWithEvidence(t, registered)
+	claims.Nonce = DICENonce(diceKeyAuth)
+	uccs, err := dice.CreateUccsEvidenceExtension(claims)
 	require.NoError(t, err)
 	template := &x509.Certificate{
 		SerialNumber:    big.NewInt(4),
@@ -348,7 +349,10 @@ func TestVerifyRegisteredDeviceEndorsedDistinctAliasKey(t *testing.T) {
 	// request under the alias key binds, is the possession template for the
 	// registered application, and the record still endorses the alias.
 	verified := &VerifiedAttestation{Format: FormatDICE, KeyAuthorization: diceKeyAuth, LeafDER: leafDER, AttestedSPKI: attested.AttestedSPKI}
-	csr := possessionRequest(t, aliasKey, claimsWithEvidence(t, registered), diceKeyAuth)
+	csr := possessionRequest(t, aliasKey, claims, diceKeyAuth)
+	aliasClaims, err := dice.UccsFromCertificate(leaf)
+	require.NoError(t, err)
+	require.Equal(t, claims.Other, aliasClaims.Other, "the possession request carries the alias's own claims")
 	require.NoError(t, verified.BindCSRKey(csr), "finalization binds the alias key")
 	record, err := verified.RegistrySnapshot(ctx, verifier)
 	require.NoError(t, err)
