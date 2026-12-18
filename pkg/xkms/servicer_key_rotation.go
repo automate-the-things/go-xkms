@@ -19,6 +19,10 @@ import (
 	"fmt"
 	"log/slog"
 	"time"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 )
 
 // maxRotationsPerTick bounds the keys one tenant has rotated in one tick. A
@@ -97,6 +101,20 @@ func (s *XKMSService) RotateAllDueKeys(ctx context.Context, now time.Time) (int,
 	return total, errors.Join(errs...)
 }
 
+// sweepSubject names the identity the scheduled key sweeps run as.
+const sweepSubject = "xkms-key-scheduler"
+
+// sweepContext binds the platform identity the scheduled key sweeps run as:
+// the sweeps act for the platform over every tenant, and each per-tenant
+// call checks its caller like any other. An identity already on ctx is
+// kept.
+func sweepContext(ctx context.Context) context.Context {
+	if auth.GetIdentity(ctx) != nil {
+		return ctx
+	}
+	return auth.WithIdentity(ctx, &auth.Identity{Subject: sweepSubject, TenantID: qrdbsdk.SystemTenantID})
+}
+
 // RunKeyRotation rotates the due keys of every tenant on each tick until ctx
 // is done. A service without a key-policy store has no rotation policies, so
 // its ticks do nothing.
@@ -106,7 +124,7 @@ func (s *XKMSService) RunKeyRotation(ctx context.Context, ticks <-chan time.Time
 		case <-ctx.Done():
 			return
 		case now := <-ticks:
-			rotated, err := s.RotateAllDueKeys(ctx, now)
+			rotated, err := s.RotateAllDueKeys(sweepContext(ctx), now)
 			if errors.Is(err, ErrKeyPoliciesNotConfigured) {
 				continue
 			}
