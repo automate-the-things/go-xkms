@@ -250,6 +250,45 @@ func TestPhoneSigner_Sign_BackendClosed(t *testing.T) {
 	}
 }
 
+// TestPhoneSigner_Sign_NoReplyStaysSigningFailed proves a failure before
+// any phone reply (a dropped link, a timeout, a closed backend) answers
+// ErrSigningFailed alone, as it did before phone refusals were kept: only
+// a refusal the phone sent rides beside it.
+func TestPhoneSigner_Sign_NoReplyStaysSigningFailed(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("failed to generate key: %v", err)
+	}
+
+	for _, cause := range []error{context.DeadlineExceeded, pairingproto.ErrSessionExpired} {
+		t.Run(cause.Error(), func(t *testing.T) {
+			sender := &mockSender{
+				sendFunc: func(ctx context.Context, req *pairingproto.Request) (*pairingproto.Response, error) {
+					return nil, cause
+				},
+			}
+			b := newTestBackend(t, sender)
+			signer := newPhoneSigner(b, "test-key", "ES256", &key.PublicKey)
+
+			_, err := signer.Sign(rand.Reader, []byte("digest"), crypto.SHA256)
+			if err != ErrSigningFailed {
+				t.Errorf("expected bare ErrSigningFailed, got %v", err)
+			}
+		})
+	}
+
+	t.Run("backend closed", func(t *testing.T) {
+		b := newTestBackend(t, &mockSender{})
+		signer := newPhoneSigner(b, "test-key", "ES256", &key.PublicKey)
+		_ = b.Close()
+
+		_, err := signer.Sign(rand.Reader, []byte("digest"), crypto.SHA256)
+		if err != ErrSigningFailed {
+			t.Errorf("expected bare ErrSigningFailed, got %v", err)
+		}
+	})
+}
+
 func TestPhoneSigner_ImplementsCryptoSigner(t *testing.T) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
