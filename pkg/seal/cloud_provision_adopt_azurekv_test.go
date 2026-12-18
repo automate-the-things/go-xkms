@@ -51,11 +51,13 @@ func (s *namingSecrets) moveToBareName(t *testing.T, bare string) {
 	s.SetSecretValue(bare, resp.Value)
 }
 
-// TestEnsureSealKey_AzureKV_UnownedSealKeyNeedsAdopt (go-xkms#3292): a seal
-// key made before owner tags lives under its bare name with no tags. The
-// next start fails with ErrKeyNotAdopted naming AdoptKey and writes no new
-// secret; after AdoptKey the root key sealed under the old secret opens.
-func TestEnsureSealKey_AzureKV_UnownedSealKeyNeedsAdopt(t *testing.T) {
+// TestBuildCloudKMSStrategy_AzureKV_PreUpgradeSealKeyAdopted (go-xkms#3292):
+// a seal key made before owner tags lives under its bare name with no tags,
+// and the root key was sealed under it. EnsureSealKey alone provisions
+// nothing over it (ErrSealKeyNotAdopted naming AdoptKey); the start-up path,
+// BuildCloudKMSStrategy, adopts the node's own seal key and the root key
+// sealed under the old secret opens. No secret is written.
+func TestBuildCloudKMSStrategy_AzureKV_PreUpgradeSealKeyAdopted(t *testing.T) {
 	ctx := context.Background()
 	secrets := &namingSecrets{MockSecretsClient: azurekv.NewMockSecretsClient()}
 	newBackend := func() *azurekv.Backend {
@@ -77,18 +79,37 @@ func TestEnsureSealKey_AzureKV_UnownedSealKeyNeedsAdopt(t *testing.T) {
 	secrets.moveToBareName(t, SealKeyCN)
 
 	upgraded := newBackend()
-	_, err = BuildCloudKMSStrategy(ctx, StrategyAzureKV, types.StoreAzureKV, upgraded)
+	err = EnsureSealKey(ctx, StrategyAzureKV, upgraded, SealKeyAttributes(types.StoreAzureKV))
 	require.ErrorIs(t, err, backend.ErrKeyNotAdopted)
 	var notAdopted *ErrSealKeyNotAdopted
 	require.ErrorAs(t, err, &notAdopted)
 	require.Contains(t, err.Error(), "AdoptKey")
 	require.Equal(t, 1, secrets.SetSecretCallCount(), "no new seal key material")
 
-	require.NoError(t, upgraded.AdoptKey(ctx, SealKeyAttributes(types.StoreAzureKV)))
 	strategy, err := BuildCloudKMSStrategy(ctx, StrategyAzureKV, types.StoreAzureKV, upgraded)
-	require.NoError(t, err)
+	require.NoError(t, err, "start-up adopts the node's own seal key")
 	require.Equal(t, 1, secrets.SetSecretCallCount(), "adoption writes no secret")
 	unsealed, err := strategy.UnsealRootKey(ctx, sealed, Credentials{})
 	require.NoError(t, err)
 	require.Equal(t, rootKey, unsealed)
+
+	require.NoError(t, EnsureSealKey(ctx, StrategyAzureKV, upgraded, SealKeyAttributes(types.StoreAzureKV)), "the adopted key is ours")
+}
+
+// TestAdoptNodeSealKey_OnlyTheNodeSealKey (go-xkms#3292): start-up adopts
+// only the system tenant's seal key; an ErrSealKeyNotAdopted for any other
+// name or tenant is returned unchanged and nothing is adopted.
+func TestAdoptNodeSealKey_OnlyTheNodeSealKey(t *testing.T) {
+	attrs := SealKeyAttributes(types.StoreAzureKV)
+	other := *attrs
+	other.CN = "other-seal"
+	notAdopted := &ErrSealKeyNotAdopted{Strategy: string(StrategyAzureKV), CN: other.CN, Err: backend.ErrKeyNotAdopted}
+	err := adoptNodeSealKey(context.Background(), nil, &other, notAdopted)
+	require.Same(t, notAdopted, err)
+
+	tenant := *attrs
+	tenant.TenantID = "tenant-a"
+	notAdopted.CN = tenant.CN
+	err = adoptNodeSealKey(context.Background(), nil, &tenant, notAdopted)
+	require.Same(t, notAdopted, err)
 }

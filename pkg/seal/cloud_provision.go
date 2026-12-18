@@ -21,6 +21,7 @@ import (
 	"fmt"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -293,6 +294,11 @@ func EnsurePrivateSealKey(
 // StrategyAWSKMS, StrategyGCPKMS, StrategyAzureKV, or StrategyVault; store is
 // the matching types.StoreType (types.StoreAWSKMS, etc.).
 //
+// A seal key made before cloud keys carried their owner (EnsureSealKey's
+// ErrSealKeyNotAdopted) is adopted here for the system tenant, because it is
+// the seal key this node's own configuration names, and the barrier opens
+// under it; EnsureSealKey itself never provisions over it (go-xkms#3292).
+//
 // Sharing this path keeps seal-key provisioning identical between xkmsd
 // (pkg/server/seal_strategies.go) and xkey (which has no backend/provider
 // registry of its own and constructs the backend directly from its own
@@ -314,8 +320,42 @@ func BuildCloudKMSStrategy(
 
 	keyAttrs := SealKeyAttributes(store)
 	if err := EnsureSealKey(ctx, id, provider, keyAttrs); err != nil {
-		return nil, err
+		var notAdopted *ErrSealKeyNotAdopted
+		if !errors.As(err, &notAdopted) {
+			return nil, err
+		}
+		if err := adoptNodeSealKey(ctx, provider, keyAttrs, notAdopted); err != nil {
+			return nil, err
+		}
 	}
 
 	return NewCloudKMSStrategy(id, sealer, keyAttrs, nil), nil
+}
+
+// adoptNodeSealKey answers EnsureSealKey's ErrSealKeyNotAdopted (notAdopted)
+// at start-up. A node upgraded from a release whose cloud keys carried no
+// owner holds its seal key that way, and the root key is sealed under it.
+// The seal key this node's own seal configuration names (keyAttrs, the
+// system tenant's SealKeyCN) is adopted through types.KeyAdopter, keeping its
+// name and material, and must then resolve; any other name, or a backend that
+// cannot adopt, keeps notAdopted. Nothing is provisioned (go-xkms#3292).
+func adoptNodeSealKey(ctx context.Context, provider types.KeyProvider, keyAttrs *types.KeyAttributes, notAdopted *ErrSealKeyNotAdopted) error {
+	if keyAttrs.TenantID != "" || keyAttrs.CN != SealKeyCN || notAdopted.CN != keyAttrs.CN {
+		return notAdopted
+	}
+	adopter, ok := provider.(types.KeyAdopter)
+	if !ok {
+		return notAdopted
+	}
+	if err := adopter.AdoptKey(ctx, keyAttrs); err != nil {
+		return &errs.Joined{Lead: notAdopted, Detail: "adopting the node's seal key at start-up failed", Cause: err}
+	}
+	symProvider, ok := provider.(types.SymmetricKeyProvider)
+	if !ok {
+		return notAdopted
+	}
+	if _, err := symProvider.GetSymmetricKey(ctx, keyAttrs); err != nil {
+		return &errs.Joined{Lead: notAdopted, Detail: "the adopted seal key does not resolve", Cause: err}
+	}
+	return nil
 }
