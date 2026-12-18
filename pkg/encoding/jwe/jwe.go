@@ -385,7 +385,7 @@ func (d *Decrypter) Decrypt(jweString string, privateKey interface{}) ([]byte, e
 		return nil, &errs.Message{Msg: "private key cannot be nil"}
 	}
 
-	if parts, members, ok := protectedMembers(jweString); ok {
+	if _, members, ok := protectedMembers(jweString); ok {
 		// Header member names are case-sensitive (RFC 7515 §4); go-jose
 		// would also take differently cased alg and enc members.
 		if _, hasAlg := stringMember(members, "alg"); !hasAlg {
@@ -394,19 +394,11 @@ func (d *Decrypter) Decrypt(jweString string, privateKey interface{}) ([]byte, e
 		if _, hasEnc := stringMember(members, "enc"); !hasEnc {
 			return nil, &errs.Message{Msg: "failed to parse JWE: protected header has no enc member"}
 		}
-		// ECDH-ES with AES-GCM content decrypts without go-jose (see ecdhes.go).
-		if header, isECDHES := ecdhesGCMHeader(members); isECDHES {
-			key := privateKey
-			if wrapper, isWrapper := privateKey.(interface{ GetPrivateKey() *ecdsa.PrivateKey }); isWrapper {
-				key = wrapper.GetPrivateKey()
-			}
-			if priv, isECDSA := key.(*ecdsa.PrivateKey); isECDSA && priv != nil {
-				return decryptECDHES(parts, header, priv)
-			}
-		}
 	}
 
-	// Parse the compact JWE with all supported algorithms
+	// Parse the compact JWE with all supported algorithms. Parsing validates
+	// the registered protected header members (kid, nonce, jwk, x5c) on
+	// every path, the ECDH-ES AES-GCM one below too.
 	jwe, err := jose.ParseEncryptedCompact(jweString, []jose.KeyAlgorithm{
 		jose.RSA_OAEP,
 		jose.RSA_OAEP_256,
@@ -431,6 +423,19 @@ func (d *Decrypter) Decrypt(jweString string, privateKey interface{}) ([]byte, e
 	})
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to parse JWE", Err: err}
+	}
+
+	// ECDH-ES with AES-GCM content decrypts without go-jose (see ecdhes.go).
+	if parts, members, ok := protectedMembers(jweString); ok {
+		if header, isECDHES := ecdhesGCMHeader(members); isECDHES {
+			key := privateKey
+			if wrapper, isWrapper := privateKey.(interface{ GetPrivateKey() *ecdsa.PrivateKey }); isWrapper {
+				key = wrapper.GetPrivateKey()
+			}
+			if priv, isECDSA := key.(*ecdsa.PrivateKey); isECDSA && priv != nil {
+				return decryptECDHES(parts, header, priv)
+			}
+		}
 	}
 
 	// Handle ECDSA wrapper (unwrap for go-jose)
