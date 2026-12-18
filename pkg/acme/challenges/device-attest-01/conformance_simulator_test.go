@@ -102,7 +102,6 @@ func TestTPMEntry_DeviceIsTheACMEDeviceIdentity(t *testing.T) {
 	require.Equal(t, want, result.Device, "the tpm entry and ACME name the device differently")
 }
 
-
 // TestTPMEntry_RefusesEvidenceThatNamesNoDevice: otherwise valid TPM evidence
 // whose AIK certificate names no device unambiguously (no permanentIdentifier,
 // or two) is refused by the registry entry itself, never a result without a
@@ -211,7 +210,7 @@ func diceConformanceFixture(t *testing.T) formattest.Fixture {
 		Device:          hex.EncodeToString(diceUeid),
 		OtherDeviceName: hex.EncodeToString(otherUeid),
 		Anchors:         provisioned(map[string]*ecdsa.PrivateKey{string(diceUeid): device, string(otherUeid): other}),
-		Untrusted:   provisioned(map[string]*ecdsa.PrivateKey{string(diceUeid): stranger, string(otherUeid): stranger}),
+		Untrusted:       provisioned(map[string]*ecdsa.PrivateKey{string(diceUeid): stranger, string(otherUeid): stranger}),
 	}
 }
 

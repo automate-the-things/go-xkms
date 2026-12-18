@@ -110,7 +110,7 @@ func toyFixture() Fixture {
 		}
 	}
 	return Fixture{
-		Evidence:    mint('A'),
+		Evidence:        mint('A'),
 		OtherDevice:     mint('B'),
 		Device:          "A",
 		OtherDeviceName: "B",

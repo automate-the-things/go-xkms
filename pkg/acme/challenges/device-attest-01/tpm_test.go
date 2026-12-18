@@ -93,7 +93,6 @@ func tcgSubjectAltName(t *testing.T, manufacturer, model, version string) pkix.E
 	return pkix.Extension{Id: oidSubjectAltName, Critical: true, Value: value}
 }
 
-
 // aikSubjectAltName is the TCG directoryName of the simulator's TPM with an
 // RFC 4043 permanentIdentifier otherName naming the device, the identity
 // ACME reads from the AIK certificate.
