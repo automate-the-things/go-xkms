@@ -15,6 +15,7 @@ package keypolicy
 
 import (
 	"context"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -132,8 +133,18 @@ func (s *Store) Put(ctx context.Context, tenant string, rec *Record) error {
 	if err != nil {
 		return err
 	}
-	if err := validRelease(rec); err != nil {
-		return err
+	// Only a new or changed condition is validated: a write that keeps the
+	// stored one, such as a revocation, is never refused for it.
+	if rec.Policy != nil && rec.Policy.Release != nil {
+		var prev *Record
+		if stored, err := s.records.GetByNaturalKey(ctx, name); err == nil {
+			prev = &stored.Record
+		} else if !qrdbsdk.IsDAONotFound(err) {
+			return &StoreError{Op: "get", Key: name, Err: err}
+		}
+		if err := validRelease(prev, rec); err != nil {
+			return err
+		}
 	}
 	if err := s.records.Save(ctx, &Entity{Name: name, Record: *rec}); err != nil {
 		return &StoreError{Op: "put", Key: name, Err: err}
@@ -154,7 +165,7 @@ func (s *Store) CompareAndPut(ctx context.Context, tenant string, expected, next
 	if err != nil {
 		return false, err
 	}
-	if err := validRelease(next); err != nil {
+	if err := validRelease(expected, next); err != nil {
 		return false, err
 	}
 	if expected == nil {
@@ -185,11 +196,20 @@ func (s *Store) CompareAndPut(ctx context.Context, tenant string, expected, next
 // validRelease refuses a record whose release condition does not
 // validate, so every write path stores only a condition the releaser can
 // judge. A record without a release condition is not checked.
-func validRelease(rec *Record) error {
-	if rec.Policy == nil || rec.Policy.Release == nil {
+// validRelease refuses next when its release condition does not validate
+// and differs from the condition of prev, the record it replaces (nil when
+// none is stored), so every write path stores only a condition the
+// releaser can judge, while a write that keeps the stored condition, such
+// as disabling or revoking the key, is never refused for it. A record
+// without a release condition is not checked.
+func validRelease(prev, next *Record) error {
+	if next.Policy == nil || next.Policy.Release == nil {
 		return nil
 	}
-	return rec.Policy.Release.Validate()
+	if prev != nil && prev.Policy != nil && reflect.DeepEqual(prev.Policy.Release, next.Policy.Release) {
+		return nil
+	}
+	return next.Policy.Release.Validate()
 }
 
 // Delete removes the record of keyID in backend for tenant. An absent record
