@@ -152,6 +152,33 @@ func TestVerifier_ReportsTrustRootListPosition(t *testing.T) {
 	}
 }
 
+// A store read through its separate methods does not say which of its lists
+// a withdrawal came from, so the appraisal reports every list it holds: a
+// root withdrawn by a list of another purpose is refused with that list in
+// the basis.
+func TestVerifier_CompatibilityReaderReportsEveryListItHolds(t *testing.T) {
+	w := newVerifierWorld(t)
+	w.endorse(t)
+	held := []truststore.RootListPosition{
+		{Purpose: truststore.PurposeImageSigner, Authority: "ef", Sequence: 3, Digest: "01"},
+		{Purpose: truststore.PurposeTPMManufacturer, Authority: "ab", Sequence: 7, Digest: "cd"},
+	}
+	w.withPlatformRoots(t, &positionedRoots{
+		platformRoots: platformRoots{removed: []string{truststore.Fingerprint(w.akCA.Certificate)}},
+		positions:     held,
+	})
+	result, err := w.app.AppraiseQuote(w.ctx, w.tenant, w.quoteRequest(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Verified {
+		t.Fatalf("a withdrawn ak-root was admitted: %+v", result)
+	}
+	if !reflect.DeepEqual(result.TrustRootLists, held) {
+		t.Fatalf("appraisal reported list positions %+v, want every list the store holds %+v", result.TrustRootLists, held)
+	}
+}
+
 func TestVerifier_TrustRootListPositionErrorFailsAppraisal(t *testing.T) {
 	w := newVerifierWorld(t)
 	w.endorse(t)
