@@ -55,8 +55,10 @@ func swapKeyAttrs(cn string) *types.KeyAttributes {
 }
 
 // An alias that turns into an AK profile while the request is in flight is
-// either issued under the profile checked first or refused, and a refusal
-// leaves no key behind: the profile is resolved once, before any key exists.
+// issued under the profile it resolved to first: the profile is resolved
+// once, before any key exists, so the server profile the first lookup
+// returns is valid and its request must succeed. A refusal would mean a
+// second lookup saw the swapped AK profile.
 func TestIssueCertificateWithProfile_AliasSwappedToAKLeavesNoKey(t *testing.T) {
 	c := setupTestCA(t)
 	server, err := c.Profiles().Get("server")
@@ -74,23 +76,14 @@ func TestIssueCertificateWithProfile_AliasSwappedToAKLeavesNoKey(t *testing.T) {
 		Valid:         365,
 		KeyAttributes: attrs,
 	}, swapAliasName)
-	if errors.Is(err, ErrAKProfileRefused) {
-		if issued != nil {
-			t.Fatalf("issued = %v, want nil", issued)
-		}
-		if n := counting.generated.Load(); n != 0 {
-			t.Fatalf("a refused AK request generated %d key(s) before refusing", n)
-		}
-		if _, keyErr := c.keyStore.Signer(context.Background(), attrs); keyErr == nil {
-			t.Fatal("a refused AK request left a generated key in the keystore")
-		}
-		return
-	}
-	if err != nil {
-		t.Fatalf("IssueCertificateWithProfile: %v", err)
-	}
 	if reg.calls != 1 {
 		t.Fatalf("profile looked up %d times, want once", reg.calls)
+	}
+	if err != nil {
+		t.Fatalf("IssueCertificateWithProfile: %v, want issuance under the server profile resolved first", err)
+	}
+	if issued == nil || issued.Certificate == nil {
+		t.Fatal("IssueCertificateWithProfile returned no certificate")
 	}
 	if n := counting.generated.Load(); n != 1 {
 		t.Fatalf("issuance generated %d key(s), want 1: the count must see generation", n)
