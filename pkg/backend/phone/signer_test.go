@@ -107,6 +107,50 @@ func TestPhoneSigner_Sign_RPCError(t *testing.T) {
 	}
 }
 
+// TestPhoneSigner_Sign_KeepsPhoneRefusal proves a phone's PIN, session and
+// rate-limit refusals of a signing request reach the caller: the error still
+// matches ErrSigningFailed, and also the refusal's own sentinel, so the
+// caller can ask for a PIN, renegotiate the session or retry later.
+func TestPhoneSigner_Sign_KeepsPhoneRefusal(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("failed to generate key: %v", err)
+	}
+
+	cases := []struct {
+		name string
+		code int
+		want error
+	}{
+		{"pin required", pairingproto.ErrorCodePINRequired, pairingproto.ErrPINRequired},
+		{"pin incorrect", pairingproto.ErrorCodePINIncorrect, pairingproto.ErrPINIncorrect},
+		{"pin locked", pairingproto.ErrorCodePINLocked, pairingproto.ErrPINLocked},
+		{"session expired", pairingproto.ErrorCodeSessionExpired, pairingproto.ErrSessionExpired},
+		{"rate limited", pairingproto.ErrorCodeRateLimited, pairingproto.ErrRateLimited},
+		{"signing failed", pairingproto.ErrorCodeSigningFailed, pairingproto.ErrSigningFailed},
+		{"biometric failed", pairingproto.ErrorCodeBiometricFailed, ErrBiometricFailed},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sender := &mockSender{
+				sendFunc: func(ctx context.Context, req *pairingproto.Request) (*pairingproto.Response, error) {
+					return mockErrorResponse(tc.code, tc.name), nil
+				},
+			}
+			b := newTestBackend(t, sender)
+			signer := newPhoneSigner(b, "test-key", "ES256", &key.PublicKey)
+
+			_, err := signer.Sign(rand.Reader, []byte("digest"), crypto.SHA256)
+			if !errors.Is(err, ErrSigningFailed) {
+				t.Errorf("expected ErrSigningFailed, got %v", err)
+			}
+			if !errors.Is(err, tc.want) {
+				t.Errorf("expected %v, got %v", tc.want, err)
+			}
+		})
+	}
+}
+
 // TestPhoneSigner_Sign_AlgorithmMismatch checks that a phone answering an
 // RS512 request with an RS256 signature is refused as an algorithm refusal,
 // rather than returned for the caller to label with the algorithm it asked

@@ -18,6 +18,7 @@ import (
 	"go/constant"
 	"go/parser"
 	"go/token"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -77,6 +78,29 @@ func TestPhoneErrorCodes_EquivalentsKeepTheirNumber(t *testing.T) {
 	assert.Equal(t, -32054, ErrorCodeVaultLocked, "PasswordStoreLocked")
 }
 
+// TestMapRPCError_ReusedCodes proves the general mapper keeps the codes the
+// phone reuses from local.verifyUser on every method: a biometric lockout or
+// a missing pairing on any request is its own sentinel, not ErrProtocolError.
+func TestMapRPCError_ReusedCodes(t *testing.T) {
+	cases := []struct {
+		name string
+		code int
+		want error
+	}{
+		{"BiometricNotEnrolled", ErrorCodeVerifyUserNotEnrolled, ErrUserVerificationNotEnrolled},
+		{"BiometricLockout", ErrorCodeVerifyUserLockout, ErrUserVerificationLockout},
+		{"PairingRequired", ErrorCodeNotPaired, ErrNotPaired},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := MapRPCError(&RPCError{Code: tc.code, Message: tc.name})
+			require.ErrorIs(t, err, tc.want)
+			// local.verifyUser keeps the same answer.
+			require.ErrorIs(t, MapVerifyUserRPCError(&RPCError{Code: tc.code}), tc.want)
+		})
+	}
+}
+
 // TestErrorCodes_NoDuplicateNumbers parses the package's non-test sources and
 // asserts that no two ErrorCode constants share a number, so a constant added
 // anywhere in the package is checked without editing a list.
@@ -100,6 +124,40 @@ func TestErrorCodes_NoDuplicateNumbers(t *testing.T) {
 	} {
 		assert.Contains(t, codes, name)
 	}
+}
+
+// TestErrorCodeScan_SeesEveryConstant proves the duplicate scan reads every
+// ErrorCode constant, whatever form its value takes: a constant that
+// inherits its group's previous value, one named after another constant and
+// one counted with iota. A scan that skipped any of them would let a
+// duplicate through.
+func TestErrorCodeScan_SeesEveryConstant(t *testing.T) {
+	dir := t.TempDir()
+	src := `package fixture
+
+const (
+	ErrorCodeFixtureA = -32900
+	ErrorCodeFixtureB
+)
+
+const ErrorCodeFixtureC = ErrorCodeFixtureA - 1
+
+const (
+	ErrorCodeFixtureD = -32910 - iota
+	ErrorCodeFixtureE
+)
+`
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "fixture.go"), []byte(src), 0o600))
+	t.Chdir(dir)
+
+	codes := errorCodeConstants(t)
+	assert.Equal(t, map[string]int64{
+		"ErrorCodeFixtureA": -32900,
+		"ErrorCodeFixtureB": -32900,
+		"ErrorCodeFixtureC": -32901,
+		"ErrorCodeFixtureD": -32910,
+		"ErrorCodeFixtureE": -32911,
+	}, codes)
 }
 
 // errorCodeConstants returns every ErrorCode* constant declared in the
