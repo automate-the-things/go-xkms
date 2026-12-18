@@ -79,7 +79,6 @@ func TestECDHESPartyInfoFIPS140Only(t *testing.T) {
 	runFIPS140Only(t, partyInfoRoundTrip)
 }
 
-
 // samePartyInfo checks that apu and apv must differ when both are present
 // (RFC 7518 §4.6.2): EncryptWithHeader issues no token with equal values and
 // Decrypt refuses an authenticated token carrying them, while omitting

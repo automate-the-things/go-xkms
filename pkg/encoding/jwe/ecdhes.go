@@ -153,7 +153,6 @@ func headerPartyInfo(header map[string]interface{}, name string) ([]byte, error)
 	return decoded, nil
 }
 
-
 // distinctPartyInfo enforces RFC 7518 §4.6.2: when apu and apv are both
 // used their values must be distinct. Omitting either or both stays
 // allowed.
