@@ -201,31 +201,28 @@ func (cm *certificateManager) serveHTTP01(req *client.CertificateRequest) {
 	if h.WebRoot != "" {
 		// Setup goes through the same webroot resolution and webroot/token
 		// reservation as WriteHTTP01TokenFile, so two requests (or a
-		// request and the public write) never own one pair at once. key is
-		// set only once this request has created the file, so cleanup never
-		// removes a file the request did not write. A removal that cannot
-		// finish stays registered as a pending removal that any later
-		// setup, in this request or a later one, retries.
+		// request and the public write) never own one pair at once. tf is
+		// the registration this request's own setup returned, and cleanup
+		// acts on that registration only, never on another request's (or
+		// the public write's) registration of the same pair. A removal that
+		// cannot finish stays registered as pending: this request's next
+		// cleanup, or a later setup of the same pair, retries it.
 		var (
-			mu  sync.Mutex
-			key *http01TokenKey
+			mu sync.Mutex
+			tf *http01TokenFile
 		)
 		cleanup := func() {
-			if key != nil {
-				cleanupHTTP01TokenFile(*key, cm.logger)
-				key = nil
+			if tf != nil && tf.cleanup(cm.logger) {
+				tf = nil
 			}
 		}
 		req.ChallengeSetup = func(_, tok, keyAuth string) error {
 			mu.Lock()
 			defer mu.Unlock()
 			cleanup()
-			k, err := writeHTTP01TokenFile(h.WebRoot, tok, keyAuth, cm.logger)
-			if err != nil {
-				return err
-			}
-			key = &k
-			return nil
+			t, err := writeHTTP01TokenFile(h.WebRoot, tok, keyAuth, true, cm.logger)
+			tf = t
+			return err
 		}
 		req.ChallengeCleanup = func(string) {
 			mu.Lock()

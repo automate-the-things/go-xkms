@@ -15,12 +15,10 @@ package service
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -215,61 +213,63 @@ func SetupHTTP01Challenge(config *Config, logger *slog.Logger, token, keyAuth st
 // WriteHTTP01TokenFile writes the key authorization to a webroot directory
 // for HTTP-01 challenge validation when using an existing web server.
 func WriteHTTP01TokenFile(webroot, token, keyAuth string, logger *slog.Logger) error {
-	_, err := writeHTTP01TokenFile(webroot, token, keyAuth, logger)
+	_, err := writeHTTP01TokenFile(webroot, token, keyAuth, false, logger)
 	return err
 }
 
 // writeHTTP01TokenFile is the webroot setup every path goes through: the
-// public write and managed certificate requests alike. It resolves the
-// webroot once (see newHTTP01TokenKey) and uses that one path for the
-// reservation and the creation; it first retries every pending removal; it
-// reserves the webroot/token pair before the file is created, and the pair
-// stays reserved until cleanup removes the file. An overlapping setup (a
-// retry after the webroot switched, whose exclusive create would succeed in
-// the new directory) is refused, so it can never take over the first setup's
-// registration. It returns the key cleanupHTTP01TokenFile takes.
-func writeHTTP01TokenFile(webroot, token, keyAuth string, logger *slog.Logger) (http01TokenKey, error) {
+// public write (managed false) and managed certificate requests (managed
+// true). It refuses an empty webroot and a webroot with a ".." element (see
+// newHTTP01TokenKey). It reserves the webroot/token pair before the file is
+// created, and the pair stays reserved until cleanup removes the file: an
+// overlapping setup is refused, so it can never take over the first setup's
+// registration. A pair whose earlier removal is pending has that one removal
+// retried first; no other registration is touched. It returns the
+// registration cleanup takes, or nil when nothing was left registered.
+func writeHTTP01TokenFile(webroot, token, keyAuth string, managed bool, logger *slog.Logger) (*http01TokenFile, error) {
 	if err := validateHTTP01Token(token); err != nil {
-		return http01TokenKey{}, err
+		return nil, err
 	}
-	key := newHTTP01TokenKey(webroot, token)
-	createdHTTP01TokenFiles.Lock()
-	retryPendingHTTP01Removals(logger)
-	if _, ok := createdHTTP01TokenFiles.files[key]; ok {
-		createdHTTP01TokenFiles.Unlock()
-		return key, caerrors.StorageFailureError("http-01 challenge token %q is already set up under %s; clean it up first", token, key.webroot)
-	}
-	createdHTTP01TokenFiles.files[key] = nil // reserved, file not yet created
-	createdHTTP01TokenFiles.Unlock()
-
-	tf, err := createHTTP01TokenFile(key.webroot, token, keyAuth, logger)
-
-	createdHTTP01TokenFiles.Lock()
-	defer createdHTTP01TokenFiles.Unlock()
-	if tf == nil {
-		delete(createdHTTP01TokenFiles.files, key)
-		return key, err
-	}
+	key, err := newHTTP01TokenKey(webroot, token)
 	if err != nil {
-		// The setup failed and its rollback could not finish: the file is
-		// known to be this setup's, so it stays registered as a pending
-		// removal that cleanup, or the next setup, retries.
-		tf.pending = true
+		return nil, err
 	}
-	// The file is registered with the challenge directory handle it was
-	// created in, so cleanup removes this file through that directory, not
-	// whatever the webroot path names at cleanup time.
-	createdHTTP01TokenFiles.files[key] = tf
-	return key, err
+	tf, err := reserveHTTP01TokenFile(key, managed, logger)
+	if err != nil {
+		return nil, err
+	}
+	// tf.mu is held from the reservation on: a cleanup of this
+	// registration waits until the setup has finished.
+	defer tf.mu.Unlock()
+	if err := tf.create(keyAuth, logger); err != nil {
+		if tf.pending {
+			// The rollback could not finish: the file is this setup's, so
+			// it stays registered for cleanup to retry.
+			return tf, err
+		}
+		tf.release()
+		return nil, err
+	}
+	return tf, nil
 }
 
-// retryPendingHTTP01Removals retries every registered removal that could not
-// finish earlier and releases the registrations that now have. The caller
-// holds the registry lock.
-func retryPendingHTTP01Removals(logger *slog.Logger) {
-	for key, tf := range createdHTTP01TokenFiles.files {
-		if tf != nil && tf.pending && tf.remove(logger) {
-			delete(createdHTTP01TokenFiles.files, key)
+// reserveHTTP01TokenFile registers a new registration for key and returns
+// it with its mutex held. An existing registration of key is retried if its
+// removal is pending; one that is live refuses the reservation.
+func reserveHTTP01TokenFile(key http01TokenKey, managed bool, logger *slog.Logger) (*http01TokenFile, error) {
+	for {
+		createdHTTP01TokenFiles.Lock()
+		old, ok := createdHTTP01TokenFiles.files[key]
+		if !ok {
+			tf := &http01TokenFile{key: key, managed: managed}
+			tf.mu.Lock()
+			createdHTTP01TokenFiles.files[key] = tf
+			createdHTTP01TokenFiles.Unlock()
+			return tf, nil
+		}
+		createdHTTP01TokenFiles.Unlock()
+		if !old.retryPending(logger) {
+			return nil, caerrors.StorageFailureError("http-01 challenge token %q is already set up under %s; clean it up first", key.token, key.webroot)
 		}
 	}
 }
@@ -280,45 +280,47 @@ type http01RemovalStage int
 const (
 	// http01NothingMoved: no entry has been moved.
 	http01NothingMoved http01RemovalStage = iota
-	// http01Moved: the entry at the token's name is in the private
-	// directory, its identity not yet settled.
+	// http01Moved: the entry at the token's name is in the staging
+	// directory under the name aside, its identity not yet settled.
 	http01Moved
-	// http01LinkedBack: a replacement moved with the token's name has been
-	// linked back to it; its private name is still to be removed.
-	http01LinkedBack
-	// http01Settled: the entry's outcome is final; the private directory
-	// is still to be removed.
+	// http01Settled: the entry's outcome is final.
 	http01Settled
 )
 
-// http01TokenFile is a token file created beneath a webroot. It keeps the
-// handle of the challenge directory it was created in, so removal acts on
-// that directory: a webroot symlink or an ancestor directory switched after
-// creation cannot redirect the cleanup to another file.
+// http01TokenFile is the registration of a token file created beneath a
+// webroot. It keeps the handle of the challenge directory the file was
+// created in, so removal acts on that directory: a webroot symlink or an
+// ancestor directory switched after creation cannot redirect the cleanup to
+// another file. mu serialises the registration's filesystem work; the
+// registry lock is held only to look registrations up, add and delete them.
 type http01TokenFile struct {
-	dir   *os.Root
+	mu      sync.Mutex
+	key     http01TokenKey
+	managed bool
+	// dir is the challenge directory the file was created in.
+	dir   *os.File
 	token string
 	path  string
 	// file is the token file created, held open until removal: while it
 	// is open its inode stays allocated, so no file created at the token's
 	// name meanwhile can reuse it and pass the identity check.
 	file *os.File
-	// info identifies the file created (device and inode on Unix): removal
-	// skips a different file found at the token's name.
+	// info identifies the file created (device and inode); nil until the
+	// stat of file has succeeded, which removal retries.
 	info os.FileInfo
-	// priv is the private directory (mode 0700, created in the challenge
-	// directory) the entry is moved into for its removal, privName its name
-	// and privInfo its identity; priv is nil when no removal is under way.
-	priv     *os.Root
-	privName string
-	privInfo os.FileInfo
-	stage    http01RemovalStage
+	// staging is the held handle of the private staging directory the
+	// entry is moved into for its removal, aside its name there.
+	staging *os.File
+	aside   string
+	stage   http01RemovalStage
 	// kept is set when a replacement could not be put back without
-	// replacing a newer entry: it stays in the private directory.
+	// replacing a newer entry: it stays in the staging directory.
 	kept bool
-	// pending marks a registered removal that could not finish; every
-	// later setup retries it.
+	// pending marks a removal that could not finish; cleanup of this
+	// registration, or a later setup of its pair, retries it.
 	pending bool
+	// released is set once the outcome is final and the handles closed.
+	released bool
 }
 
 // http01TokenKey names a token file written by writeHTTP01TokenFile.
@@ -327,26 +329,33 @@ type http01TokenKey struct {
 	token   string
 }
 
-// newHTTP01TokenKey keys webroot and token for the registry. The webroot is
-// made absolute and cleaned once, so equivalent spellings of one path
-// ("/srv/www/", "/srv/www", "/srv/./www") name one registration, and the file
-// is created in exactly the directory the key names: writeHTTP01TokenFile
-// creates it under key.webroot, never under the original spelling (whose
-// symlink-then-".." or relative form could resolve elsewhere). Symlinks are
-// not resolved: the creation-time directory handle, not the path, decides
-// which file cleanup removes.
-func newHTTP01TokenKey(webroot, token string) http01TokenKey {
-	if abs, err := filepath.Abs(webroot); err == nil {
-		webroot = abs
-	} else {
-		webroot = filepath.Clean(webroot)
+// newHTTP01TokenKey keys webroot and token for the registry. An empty
+// webroot is refused (it would name the working directory), and so is one
+// with a ".." element: after a symlink, ".." names the parent of the link's
+// target, which lexical cleaning would replace by the link's parent. Without
+// "..", making the path absolute and cleaning it only drops "." elements and
+// repeated or trailing separators, which never change the directory the
+// path names: equivalent spellings ("/srv/www/", "/srv/www", "/srv/./www")
+// name one registration, and the file is created in the directory the
+// configured path names.
+func newHTTP01TokenKey(webroot, token string) (http01TokenKey, error) {
+	if webroot == "" {
+		return http01TokenKey{}, caerrors.StorageFailureError("http-01 webroot is empty")
 	}
-	return http01TokenKey{webroot: webroot, token: token}
+	for _, el := range strings.Split(filepath.ToSlash(webroot), "/") {
+		if el == ".." {
+			return http01TokenKey{}, caerrors.StorageFailureError("http-01 webroot %q has a \"..\" element, whose directory depends on symlinks; configure the resolved path", webroot)
+		}
+	}
+	abs, err := filepath.Abs(webroot)
+	if err != nil {
+		return http01TokenKey{}, caerrors.StorageFailureError("failed to resolve http-01 webroot %q: %v", webroot, err)
+	}
+	return http01TokenKey{webroot: abs, token: token}, nil
 }
 
-// createdHTTP01TokenFiles holds the token files writeHTTP01TokenFile created
-// and cleanup has not yet removed, each with the challenge directory handle
-// it was created in.
+// createdHTTP01TokenFiles holds the registrations of the token files
+// writeHTTP01TokenFile reserved or created and cleanup has not yet released.
 var createdHTTP01TokenFiles = struct {
 	sync.Mutex
 	files map[http01TokenKey]*http01TokenFile
@@ -362,320 +371,161 @@ var (
 	}
 )
 
-// createHTTP01TokenFile writes keyAuth to
-// <webroot>/.well-known/acme-challenge/<token>. Every path step below the
-// webroot is resolved inside an os.Root opened on the webroot, so a symlinked
-// or swapped .well-known or acme-challenge cannot place the file outside it;
-// the token file itself is created exclusively. The caller removes the file
-// with remove, which also releases the directory handle. When setup fails
-// after the file was created and its rollback cannot finish, it returns the
-// file with the error, so the caller keeps it for a retried removal.
-func createHTTP01TokenFile(webroot, token, keyAuth string, logger *slog.Logger) (*http01TokenFile, error) {
-	if err := validateHTTP01Token(token); err != nil {
-		return nil, err
-	}
+// http01StagingDir is the private directory, inside the challenge
+// directory, a token file is moved into for its removal. '.' is outside
+// the token alphabet, so it never names a token. It is created with mode
+// 0700 and never removed: removing a directory by name could remove another
+// writer's directory put at that name.
+const http01StagingDir = ".acme-cleanup"
 
+// create writes keyAuth to <webroot>/.well-known/acme-challenge/<token>.
+// Every path step below the webroot is resolved inside an os.Root opened on
+// the webroot, so a symlinked or swapped .well-known or acme-challenge
+// cannot place the file outside it; the token file itself is created
+// exclusively. Once the file exists, a failure rolls it back through
+// removeOwned; a rollback that cannot finish sets pending and keeps every
+// handle. The caller holds tf.mu.
+func (tf *http01TokenFile) create(keyAuth string, logger *slog.Logger) error {
+	webroot, token := tf.key.webroot, tf.key.token
 	if err := os.MkdirAll(webroot, 0750); err != nil { // #nosec G301 - directory needs group read for web server
-		return nil, caerrors.StorageFailureError("failed to create challenge directory: %v", err)
+		return caerrors.StorageFailureError("failed to create challenge directory: %v", err)
 	}
 	root, err := os.OpenRoot(webroot)
 	if err != nil {
-		return nil, caerrors.StorageFailureError("failed to open webroot: %v", err)
+		return caerrors.StorageFailureError("failed to open webroot: %v", err)
 	}
 	defer func() { _ = root.Close() }()
 
 	const challengeRel = ".well-known/acme-challenge"
 	if err := root.MkdirAll(challengeRel, 0750); err != nil { // #nosec G301 - directory needs group read for web server
-		return nil, caerrors.StorageFailureError("failed to create challenge directory: %v", err)
+		return caerrors.StorageFailureError("failed to create challenge directory: %v", err)
 	}
-	dir, err := root.OpenRoot(challengeRel)
+	dirRoot, err := root.OpenRoot(challengeRel)
 	if err != nil {
-		return nil, caerrors.StorageFailureError("failed to open challenge directory: %v", err)
+		return caerrors.StorageFailureError("failed to open challenge directory: %v", err)
+	}
+	defer func() { _ = dirRoot.Close() }()
+	dir, err := dirRoot.Open(".")
+	if err != nil {
+		return caerrors.StorageFailureError("failed to open challenge directory: %v", err)
 	}
 
-	tokenPath := filepath.Join(webroot, ".well-known", "acme-challenge", token)
+	tf.token = token
+	tf.path = filepath.Join(webroot, ".well-known", "acme-challenge", token)
 	// The token is chosen by the server: the file is created exclusively, so
 	// an existing file of that name (or a symlink, which O_EXCL refuses to
 	// follow) is never truncated, redirected or later removed by cleanup.
 	// #nosec G302 - HTTP-01 challenge token needs to be readable by web server (group permissions); token validated above
-	f, err := dir.OpenFile(token, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0640)
+	f, err := dirRoot.OpenFile(token, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0640)
 	if err != nil {
 		_ = dir.Close()
-		return nil, caerrors.StorageFailureError("failed to create token file: %v", err)
+		return caerrors.StorageFailureError("failed to create token file: %v", err)
 	}
-	// The file's identity is taken before anything else can fail: every
-	// later failure rolls back through removeOwned, which removes the name
-	// only while it holds this file. Without an identity the entry cannot be
-	// proved to be this file, so it is left in place.
+	tf.dir, tf.file = dir, f
+	// Without an identity the entry cannot be proved to be this file: a
+	// failed stat rolls back through removeOwned, which retries the stat
+	// on the held file before it touches the name.
 	info, err := http01StatTokenFile(f)
 	if err != nil {
-		_ = f.Close()
-		_ = dir.Close()
-		return nil, caerrors.StorageFailureError("failed to stat token file %s (left in place): %v", tokenPath, err)
+		return tf.rollback(logger, caerrors.StorageFailureError("failed to stat token file %s: %v", tf.path, err))
 	}
-	tf := &http01TokenFile{dir: dir, token: token, path: tokenPath, file: f, info: info}
+	tf.info = info
 	if err := http01WriteTokenFile(f, keyAuth); err != nil {
-		return tf.rollback(logger, caerrors.StorageFailureError("failed to write token file: %v", err))
+		return tf.rollback(logger, caerrors.StorageFailureError("failed to write token file %s: %v", tf.path, err))
 	}
 	// The file stays open until removal (see http01TokenFile.file); Sync
 	// reports the write errors a close would.
 	if err := f.Sync(); err != nil {
-		return tf.rollback(logger, caerrors.StorageFailureError("failed to write token file: %v", err))
+		return tf.rollback(logger, caerrors.StorageFailureError("failed to write token file %s: %v", tf.path, err))
 	}
 
 	logger.Info("HTTP-01 challenge token file written",
-		slog.String("path", tokenPath))
+		slog.String("path", tf.path))
 
-	return tf, nil
+	return nil
 }
 
-// rollback removes the token file of a failed setup through removeOwned.
-// Once the removal is final it releases the handles and returns cause alone;
-// if it could not finish it keeps the file, with its handles, and returns it
-// with cause joined to the rollback failure.
-func (tf *http01TokenFile) rollback(logger *slog.Logger, cause error) (*http01TokenFile, error) {
+// rollback removes the token file of a failed setup through removeOwned and
+// returns cause; if the removal could not finish it marks the registration
+// pending and joins the rollback failure to cause.
+func (tf *http01TokenFile) rollback(logger *slog.Logger, cause error) error {
 	if err := tf.removeOwned(logger); err != nil {
+		tf.pending = true
 		logger.Warn("failed to roll back token file; kept for a retry", slog.String("path", tf.path), slog.String("error", err.Error()))
-		return tf, errors.Join(cause, fmt.Errorf("rollback of token file %s could not finish (kept for a retry): %w", tf.path, err))
+		return errors.Join(cause, fmt.Errorf("rollback of token file %s could not finish (kept for a retry): %w", tf.path, err))
 	}
-	_ = tf.close()
-	return nil, cause
+	return cause
 }
 
-// close releases the token file, challenge directory and private directory
-// handles without removing anything.
-func (tf *http01TokenFile) close() error {
-	err := errors.Join(tf.file.Close(), tf.dir.Close())
-	if tf.priv != nil {
-		err = errors.Join(err, tf.priv.Close())
-		tf.priv = nil
+// retryPending resumes this registration's removal if it is pending, and
+// reports whether the registration is released.
+// A registration whose setup or removal is running is not waited for: it
+// is live, and a stalled filesystem must not block this setup.
+func (tf *http01TokenFile) retryPending(logger *slog.Logger) bool {
+	if !tf.mu.TryLock() {
+		return false
 	}
-	return err
+	defer tf.mu.Unlock()
+	if tf.released {
+		return true
+	}
+	if !tf.pending {
+		return false
+	}
+	return tf.removeAndRelease(logger)
 }
 
-// http01AfterIdentityCheck, when set (tests only), runs between the
-// identity check of the token file and its removal.
-var http01AfterIdentityCheck func()
+// cleanup removes this registration's token file. Callers act only on a
+// registration their own setup returned (or, for the public cleanup, one the
+// public write created), so a cleanup never consumes another request's
+// registration. A removal that cannot finish stays pending. It reports
+// whether the registration is released.
+func (tf *http01TokenFile) cleanup(logger *slog.Logger) bool {
+	tf.mu.Lock()
+	defer tf.mu.Unlock()
+	if tf.released {
+		return true
+	}
+	return tf.removeAndRelease(logger)
+}
 
-// http01AsidePrefix starts the name of the private directory a token file is
-// moved into for removal. '.' is outside the token alphabet, so it never
-// names a token.
-const http01AsidePrefix = ".acme-cleanup-"
-
-// http01RenameAside moves the token file into its private directory (aside
-// is the path relative to the challenge directory); tests replace it to make
-// removal fail.
-var http01RenameAside = func(dir *os.Root, token, aside string) error { return dir.Rename(token, aside) }
-
-// http01LinkBack, http01BeforeRestore and http01RemoveAside are the
-// restoring link, the point just before an entry is put back at the token's
-// name, and the removal of an entry in the private directory; tests replace
-// them to fail or race each step.
-var (
-	http01LinkBack      = func(dir *os.Root, from, to string) error { return dir.Link(from, to) }
-	http01BeforeRestore func()
-	http01RemoveAside   = func(dir *os.Root, name string) error { return dir.Remove(name) }
-)
-
-// remove deletes the token file from the challenge directory it was created
-// in, unless the name now holds a different file. Once the outcome is final
-// it releases the handles and returns true; if removal could not finish (a
-// transient failure such as a permission error) it keeps every handle and
-// the stage reached, and returns false, so a later call can resume it.
-func (tf *http01TokenFile) remove(logger *slog.Logger) bool {
+// removeAndRelease runs the removal; once its outcome is final it releases
+// the registration and returns true, otherwise it marks it pending, keeping
+// every handle and the stage reached, and returns false. The caller holds
+// tf.mu.
+func (tf *http01TokenFile) removeAndRelease(logger *slog.Logger) bool {
 	if err := tf.removeOwned(logger); err != nil {
+		tf.pending = true
 		logger.Warn("failed to remove token file; kept for a retry", slog.String("path", tf.path), slog.String("error", err.Error()))
 		return false
 	}
-	_ = tf.close()
+	tf.release()
 	return true
 }
 
-// removeOwned removes the token file only if the entry it removes is the
-// file created, and never touches an entry it did not create:
-//
-//   - an entry at the token's name that is not the file created is left
-//     where it is, still served, without being moved;
-//   - the file created is moved by one atomic rename into a private
-//     directory (mode 0700, created for this removal and held open), and its
-//     identity is checked and its name removed there, through the held
-//     handle: other webroot writers cannot create, replace or remove entries
-//     in it, and renaming it away does not redirect the removal;
-//   - an entry swapped in at the token's name during the move is linked
-//     back, which never replaces an entry that took the name meanwhile; if
-//     the link is refused it stays in the private directory.
-//
-// Each stage is recorded, so a retry after a transient failure resumes where
-// the last call stopped. It returns nil once the outcome is final and an
-// error when it could not finish.
-func (tf *http01TokenFile) removeOwned(logger *slog.Logger) error {
-	if tf.stage == http01NothingMoved {
-		moved, err := tf.moveIntoPrivateDir(logger)
-		if err != nil || !moved {
-			return err
+// release closes the registration's handles and removes it from the
+// registry. The caller holds tf.mu.
+func (tf *http01TokenFile) release() {
+	for _, f := range []**os.File{&tf.file, &tf.staging, &tf.dir} {
+		if *f != nil {
+			_ = (*f).Close()
+			*f = nil
 		}
 	}
-	if tf.stage == http01Moved {
-		if err := tf.settleMoved(logger); err != nil {
-			return err
-		}
+	tf.released = true
+	tf.pending = false
+	createdHTTP01TokenFiles.Lock()
+	if createdHTTP01TokenFiles.files[tf.key] == tf {
+		delete(createdHTTP01TokenFiles.files, tf.key)
 	}
-	if tf.stage == http01LinkedBack {
-		if err := http01RemoveAside(tf.priv, tf.token); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
-		logger.Warn("token file was replaced; leaving the replacement in place", slog.String("path", tf.path))
-		tf.stage = http01Settled
-	}
-	return tf.removePrivateDir()
-}
-
-// moveIntoPrivateDir moves the token file into a new private directory if
-// the token's name still holds it. It reports whether it moved the entry; a
-// final outcome without a move (gone, or another file at the name) returns
-// false and nil.
-func (tf *http01TokenFile) moveIntoPrivateDir(logger *slog.Logger) (bool, error) {
-	if tf.info == nil {
-		return false, nil
-	}
-	cur, err := tf.dir.Lstat(tf.token)
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if !os.SameFile(tf.info, cur) {
-		logger.Warn("token file was replaced; leaving the replacement in place", slog.String("path", tf.path))
-		return false, nil
-	}
-	if err := tf.openPrivateDir(); err != nil {
-		return false, err
-	}
-	if err := http01RenameAside(tf.dir, tf.token, filepath.Join(tf.privName, tf.token)); err != nil {
-		tf.discardPrivateDir()
-		if _, lerr := tf.dir.Lstat(tf.token); errors.Is(lerr, fs.ErrNotExist) {
-			return false, nil
-		}
-		return false, err
-	}
-	tf.stage = http01Moved
-	return true, nil
-}
-
-// settleMoved checks the identity of the entry moved into the private
-// directory: the file created is removed there; a replacement swapped in
-// during the move is linked back to the token's name.
-func (tf *http01TokenFile) settleMoved(logger *slog.Logger) error {
-	cur, err := tf.priv.Lstat(tf.token)
-	if errors.Is(err, fs.ErrNotExist) {
-		tf.stage = http01Settled
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if os.SameFile(tf.info, cur) {
-		if http01AfterIdentityCheck != nil {
-			http01AfterIdentityCheck()
-		}
-		if err := http01RemoveAside(tf.priv, tf.token); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
-		tf.stage = http01Settled
-		logger.Debug("HTTP-01 challenge token file removed", slog.String("path", tf.path))
-		return nil
-	}
-	if http01BeforeRestore != nil {
-		http01BeforeRestore()
-	}
-	// A directory cannot be linked back; a refused link means the name was
-	// taken again or the filesystem cannot link. Either way putting the
-	// replacement back could replace another entry, so it is kept.
-	if !cur.IsDir() {
-		err := http01LinkBack(tf.dir, filepath.Join(tf.privName, tf.token), tf.token)
-		switch {
-		case err == nil:
-			tf.stage = http01LinkedBack
-			return nil
-		case errors.Is(err, fs.ErrExist), errors.Is(err, fs.ErrPermission), errors.Is(err, errors.ErrUnsupported):
-		default:
-			return err
-		}
-	}
-	tf.kept = true
-	tf.stage = http01Settled
-	logger.Warn("token file was replaced during cleanup and could not be put back without replacing another entry; kept in the private cleanup directory",
-		slog.String("path", tf.path), slog.String("kept_at", filepath.Join(filepath.Dir(tf.path), tf.privName, tf.token)))
-	return nil
-}
-
-// openPrivateDir creates the private directory a removal moves the token
-// file into and holds it open, checking the name still names the directory
-// created.
-func (tf *http01TokenFile) openPrivateDir() error {
-	name := http01AsidePrefix + rand.Text()
-	if err := tf.dir.Mkdir(name, 0o700); err != nil {
-		return err
-	}
-	priv, err := tf.dir.OpenRoot(name)
-	if err != nil {
-		_ = tf.dir.Remove(name)
-		return err
-	}
-	info, err := priv.Stat(".")
-	if err == nil {
-		var byName os.FileInfo
-		byName, err = tf.dir.Lstat(name)
-		if err == nil && !os.SameFile(info, byName) {
-			err = fmt.Errorf("private cleanup directory %s was replaced", name)
-		}
-	}
-	if err != nil {
-		_ = priv.Close()
-		return err
-	}
-	tf.priv, tf.privName, tf.privInfo = priv, name, info
-	return nil
-}
-
-// discardPrivateDir removes the private directory after a move that did not
-// happen and releases its handle.
-func (tf *http01TokenFile) discardPrivateDir() {
-	_ = tf.removePrivateDir()
-	if tf.priv != nil {
-		_ = tf.priv.Close()
-		tf.priv = nil
-	}
-}
-
-// removePrivateDir removes the private directory once the entry's outcome is
-// final, unless it keeps a replacement. Only the directory created is
-// removed: a directory another writer put at its name is left alone.
-func (tf *http01TokenFile) removePrivateDir() error {
-	if tf.priv == nil || tf.kept {
-		return nil
-	}
-	cur, err := tf.dir.Lstat(tf.privName)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if !os.SameFile(tf.privInfo, cur) {
-		return nil
-	}
-	if err := tf.dir.Remove(tf.privName); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	return nil
+	createdHTTP01TokenFiles.Unlock()
 }
 
 // CleanupHTTP01TokenFile removes the challenge token file WriteHTTP01TokenFile
 // (or SetupHTTP01Challenge in webroot mode) created for webroot and token. It
 // removes it through the challenge directory it was created in, and only while
-// that name still holds the file created; it removes nothing it did not create.
+// that name still holds the file created; it removes nothing it did not
+// create, and never a token file a managed certificate request created.
 func CleanupHTTP01TokenFile(webroot, token string, logger *slog.Logger) {
 	if webroot == "" {
 		return
@@ -685,32 +535,23 @@ func CleanupHTTP01TokenFile(webroot, token string, logger *slog.Logger) {
 		logger.Warn("refusing to clean up invalid http-01 challenge token", slog.String("error", err.Error()))
 		return
 	}
+	key, err := newHTTP01TokenKey(webroot, token)
+	if err != nil {
+		logger.Warn("refusing to clean up http-01 challenge token", slog.String("error", err.Error()))
+		return
+	}
 
-	cleanupHTTP01TokenFile(newHTTP01TokenKey(webroot, token), logger)
-}
-
-// cleanupHTTP01TokenFile removes the token file registered under key. A
-// removal that could not finish keeps the registration (and with it the
-// reservation and every handle) as a pending removal, which a later cleanup
-// of key, or any later setup, retries.
-func cleanupHTTP01TokenFile(key http01TokenKey, logger *slog.Logger) {
-	// The registry stays locked through the removal, so two cleanups of one
-	// registration never run it at once.
 	createdHTTP01TokenFiles.Lock()
-	defer createdHTTP01TokenFiles.Unlock()
 	tf := createdHTTP01TokenFiles.files[key]
-	if tf == nil {
-		// Only a file writeHTTP01TokenFile created is removed: a file of
-		// that name this process did not write is left in place.
+	createdHTTP01TokenFiles.Unlock()
+	if tf == nil || tf.managed {
+		// Only a file WriteHTTP01TokenFile created is removed: a file of
+		// that name it did not write is left in place.
 		logger.Debug("no HTTP-01 challenge token file written for cleanup",
 			slog.String("path", filepath.Join(key.webroot, ".well-known", "acme-challenge", key.token)))
 		return
 	}
-	if tf.remove(logger) {
-		delete(createdHTTP01TokenFiles.files, key)
-		return
-	}
-	tf.pending = true
+	tf.cleanup(logger)
 }
 
 // ComputeDNS01Response computes the DNS-01 challenge response value.
