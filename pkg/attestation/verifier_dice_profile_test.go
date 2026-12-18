@@ -265,6 +265,39 @@ func TestVerifyRefusesAnUnanchoredTrustedFirmwareSetWithoutReferences(t *testing
 	assert.False(t, result.Valid)
 }
 
+
+// A claims set that does not read could name the trusted-firmware profile, so
+// an unanchored chain carrying one is refused, not passed.
+func TestVerifyRefusesAnUnanchoredUnreadableClaimsSet(t *testing.T) {
+	stmt, _ := tfwLeafStatement(t, elliptic.P256())
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(2),
+		Subject:               pkix.Name{CommonName: "Test DICE Alias"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+		SignatureAlgorithm:    x509.ECDSAWithSHA256,
+		// An OCTET STRING where the UccsEvidence SEQUENCE belongs.
+		ExtraExtensions: []pkix.Extension{{Id: dice.OIDUccsEvidence, Critical: true, Value: []byte{0x04, 0x01, 0xFF}}},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	stmt.CertificateChain = []*x509.Certificate{cert}
+	stmt.AttestedKeyPublic = key.Public()
+	signStatement(t, stmt, key)
+
+	result, err := NewVerifier(nil).Verify(stmt, &VerifyOptions{AllowSelfSigned: true})
+	assert.ErrorIs(t, err, dice.ErrMalformedUccsEvidence)
+	require.NotNil(t, result)
+	assert.False(t, result.Valid)
+}
+
 // The default options check freshness: a trusted-firmware statement whose
 // signed claims set answers the challenge is fresh, though the statement
 // carries no unsigned nonce or creation time (#3268).

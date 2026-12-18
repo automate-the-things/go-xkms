@@ -70,3 +70,20 @@ func TestMarshalClaimsSetKeepsATag111Profile(t *testing.T) {
 		assert.ErrorIs(t, err, ErrMalformedClaimsSet)
 	})
 }
+
+
+// A claim value is checked as it is emitted: the self-described tag the
+// decoder drops before it keeps a value's bytes is refused, not encoded.
+func TestMarshalClaimsSetRefusesASelfDescribedClaimValue(t *testing.T) {
+	selfDescribed := []byte{0xD9, 0xD9, 0xF7}
+	ueid := []byte{0x47, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07}
+	for name, other := range map[string]map[int64][]byte{
+		"on the ueid":        {ClaimUeid: append(bytes.Clone(selfDescribed), ueid...)},
+		"on the eat_profile": {ClaimEatProfile: append(bytes.Clone(selfDescribed), taggedProfileClaim...)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := MarshalClaimsSet(&ClaimsSet{Nonce: bytes.Repeat([]byte{0x07}, 32), Other: other})
+			assert.ErrorIs(t, err, ErrMalformedClaimsSet)
+		})
+	}
+}

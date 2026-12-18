@@ -262,6 +262,18 @@ func TestEATProfileReview_ParsedSetEncodingIsDeterministic(t *testing.T) {
 	})
 }
 
+
+// A copy of a parsed set is held to the encoding the set was read from.
+func TestEATProfileReview_CopiedSetEncodingIsDeterministic(t *testing.T) {
+	claims := tfwCanonicalClaims(t, tfwProfileClaim)
+	claims[0], claims[5] = claims[5], claims[0]
+	parsed, err := ParseClaimsSet(rawClaimsSet(t, nil, claims...))
+	require.NoError(t, err)
+	copied := *parsed
+	_, err = VerifyClaimsSetTrustedFirmware(&copied, nil)
+	assert.ErrorIs(t, err, ErrMalformedClaimsSet)
+}
+
 // intArray is data as a CBOR array of unsigned integers, which a typed
 // decoder accepts into a []byte.
 func intArray(data []byte) []any {
