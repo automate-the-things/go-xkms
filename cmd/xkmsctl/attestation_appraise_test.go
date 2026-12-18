@@ -116,6 +116,25 @@ func TestAttestationAppraiseCmd_SendsEvidence(t *testing.T) {
 	assert.Nil(t, mock.last.EventLog)
 }
 
+// --ek-cert sends the EK certificate the appraisal ties the attestation key
+// to, so a TPM host's hardware claim can affirm; without it none is sent.
+func TestAttestationAppraiseCmd_SendsEKCertificate(t *testing.T) {
+	ev := writeAppraiseEvidence(t)
+	flags := appraiseFlags(ev)
+	flags["ek-cert"] = writeAppraiseFile(t, t.TempDir(), "ek.pem", []byte("ek-cert-pem"))
+	mock := &mockAppraiseClient{}
+	_, _, code := runEndorsementCmd(t, mock, attestationAppraiseCmd, "text", nil, flags)
+	assert.Equal(t, -1, code)
+	require.Equal(t, 1, mock.calls)
+	assert.Equal(t, []byte("ek-cert-pem"), mock.last.EKCertificatePEM)
+
+	mock = &mockAppraiseClient{}
+	_, _, code = runEndorsementCmd(t, mock, attestationAppraiseCmd, "text", nil, appraiseFlags(ev))
+	assert.Equal(t, -1, code)
+	require.Equal(t, 1, mock.calls)
+	assert.Nil(t, mock.last.EKCertificatePEM)
+}
+
 func TestAttestationAppraiseCmd_Verified(t *testing.T) {
 	ev := writeAppraiseEvidence(t)
 	result := &client.AttestationAppraisalResult{
