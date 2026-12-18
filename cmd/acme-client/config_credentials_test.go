@@ -285,6 +285,26 @@ func TestBuildServiceConfig_UnknownCredentialFilesEnvironmentRefused(t *testing.
 	}
 }
 
+
+// TestBuildServiceConfig_SiblingEnvironmentNameIgnored verifies an
+// environment variable that only shares the ACME_CLIENT_STORAGE_CREDENTIAL_FILES
+// text, without a "_" boundary, is not a credential setting and does not stop
+// the configuration.
+func TestBuildServiceConfig_SiblingEnvironmentNameIgnored(t *testing.T) {
+	for _, name := range []string{
+		"ACME_CLIENT_STORAGE_CREDENTIAL_FILESET",
+		"ACME_CLIENT_STORAGE_CREDENTIAL_FILES2_KEY_FILE",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(name, "unrelated")
+			loadConfigWithEnv(t, "")
+			if _, err := buildServiceConfig(); err != nil {
+				t.Fatalf("expected %s to be ignored, got: %v", name, err)
+			}
+		})
+	}
+}
+
 // TestBuildServiceConfig_UnrelatedDecodeErrorKeepsStartup verifies a setting
 // outside storage.credential_files that cannot be decoded keeps the earlier
 // behaviour: the configuration is still built, credential files included.
