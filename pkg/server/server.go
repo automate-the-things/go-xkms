@@ -1188,7 +1188,7 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		// tenant as a SPIFFE SAN in the deployment's trust domain, the
 		// form qrdb's certificate-to-tenant rule reads (go-xkms#1240).
 		svc.SetSPIFFETrustDomain(s.TrustDomain())
-		stores.Wire(svc)
+		wireComposedStores(stores, svc)
 		if s.tokenIssuer != nil {
 			// So DisableUser/DeleteUser can revoke every refresh-token
 			// session an affected account holds the moment the lifecycle
@@ -1530,13 +1530,12 @@ func (s *Server) initializeKeyStore() error {
 		Backends:       s.backends,
 		DefaultBackend: defaultBackend,
 	}
-	_, noService := xkms.Get()
-	if err := xkms.Initialize(serviceConfig); err != nil {
+	svc, owned, err := claimXKMSService(serviceConfig)
+	if err != nil {
 		return &ErrServiceInit{Service: "xkms service", Err: err}
 	}
-	if noService != nil {
-		// No service before this call: the one Initialize built is ours.
-		s.initializedService, _ = xkms.Get()
+	if owned {
+		s.initializedService = svc
 	}
 
 	s.logger.Info("xKMS service initialized",
@@ -1544,6 +1543,29 @@ func (s *Server) initializeKeyStore() error {
 		"backends", len(s.backends))
 
 	return nil
+}
+
+// initializeXKMSService is xkms.Initialize. A test replaces it to hold
+// constructors between their check for a service and the build.
+var initializeXKMSService = xkms.Initialize
+
+// wireComposedStores is compose.Stores.Wire. A test replaces it to see the
+// service as New publishes the composed stores into it.
+var wireComposedStores = (*compose.Stores).Wire
+
+// claimXKMSService initializes the process-wide xkms service from cfg and
+// returns it, owned when this call built it rather than found one there.
+func claimXKMSService(cfg *xkms.ServiceConfig) (*xkms.XKMSService, bool, error) {
+	_, noService := xkms.Get()
+	if err := initializeXKMSService(cfg); err != nil {
+		return nil, false, err
+	}
+	svc, err := xkms.Get()
+	if err != nil {
+		return nil, false, err
+	}
+	// No service before this call: the one Initialize built is ours.
+	return svc, noService != nil, nil
 }
 
 // initializeAuthentication sets up the authentication subsystem.
