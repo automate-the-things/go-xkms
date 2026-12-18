@@ -124,7 +124,8 @@ func pkcs11ModuleRecipeProblems(recipe, expanded string, groups []string) []stri
 
 // pkcs11ModuleInvocationProblems lists the ways cmd is not one go test of the
 // module suite, built with the integration tag, under the gate's
-// PKCS11_TEST_TIMEOUT, selecting exactly group.
+// PKCS11_TEST_TIMEOUT, with every tag of pkcs11ModuleGateExtraTags, running
+// each test once, selecting exactly group.
 func pkcs11ModuleInvocationProblems(cmd, group string) []string {
 	if strings.ContainsAny(unquoted(cmd), ";|&`<>") {
 		return []string{"holds a shell operator: want a single go test"}
@@ -140,12 +141,14 @@ func pkcs11ModuleInvocationProblems(cmd, group string) []string {
 			problems = append(problems, fmt.Sprintf("%q before go test is not an environment assignment", env))
 		}
 	}
-	var tags, timeouts, runs, pkgs []string
+	var tags, timeouts, runs, pkgs, counts []string
 	args := fields[at+1:]
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
-		case a == "-v" || strings.HasPrefix(a, "-count="):
+		case a == "-v":
+		case strings.HasPrefix(a, "-count="):
+			counts = append(counts, strings.TrimPrefix(a, "-count="))
 		case strings.HasPrefix(a, "-tags="):
 			tags = append(tags, strings.Trim(strings.TrimPrefix(a, "-tags="), "'\""))
 		case a == "-timeout" || a == "-run":
@@ -165,8 +168,21 @@ func pkcs11ModuleInvocationProblems(cmd, group string) []string {
 			pkgs = append(pkgs, a)
 		}
 	}
-	if len(tags) != 1 || !slices.Contains(strings.Split(tags[0], ","), "integration") {
-		problems = append(problems, fmt.Sprintf("-tags %q: want one -tags holding integration", tags))
+	// -count=0 runs no test and -count=2 runs each twice: the gate counts
+	// every test as run once, so only -count=1 (or none) is allowed.
+	if len(counts) > 1 || (len(counts) == 1 && counts[0] != "1") {
+		problems = append(problems, fmt.Sprintf("-count %q: want none or one -count=1, so each test runs exactly once", counts))
+	}
+	wantTags := append([]string{"integration"}, strings.Fields(pkcs11ModuleGateExtraTags)...)
+	if len(tags) != 1 {
+		problems = append(problems, fmt.Sprintf("-tags %q: want one -tags holding %s", tags, strings.Join(wantTags, ",")))
+	} else {
+		got := strings.Split(tags[0], ",")
+		for _, w := range wantTags {
+			if !slices.Contains(got, w) {
+				problems = append(problems, fmt.Sprintf("-tags %q: lacks %s, want every tag of integration and GO_BUILD_TAGS %q", tags[0], w, pkcs11ModuleGateExtraTags))
+			}
+		}
 	}
 	if len(timeouts) != 1 || timeouts[0] != pkcs11ModuleGateTimeout {
 		problems = append(problems, fmt.Sprintf("-timeout %q: want one -timeout $(PKCS11_TEST_TIMEOUT)", timeouts))
@@ -197,13 +213,13 @@ func unquoted(cmd string) string {
 	return b.String()
 }
 
-// pkcs11ModuleTestCmds expands PKCS11_MODULE_TEST_CMDS through make, with no
-// GO_BUILD_TAGS and the gate's PKCS11_TEST_TIMEOUT.
+// pkcs11ModuleTestCmds expands PKCS11_MODULE_TEST_CMDS through make, with the
+// gate's GO_BUILD_TAGS and PKCS11_TEST_TIMEOUT.
 func pkcs11ModuleTestCmds(t *testing.T) string {
 	t.Helper()
 	const marker = "PKCS11_MODULE_TEST_CMDS="
 	cmd := exec.Command("make", "-s", "--no-print-directory", "-C", repoRoot,
-		"GO_BUILD_TAGS=", "PKCS11_TEST_TIMEOUT="+pkcs11ModuleGateTimeout,
+		"GO_BUILD_TAGS="+pkcs11ModuleGateExtraTags, "PKCS11_TEST_TIMEOUT="+pkcs11ModuleGateTimeout,
 		"--eval", "pkcs11-module-gate-print: ; $(info "+marker+"$(PKCS11_MODULE_TEST_CMDS))@:",
 		"pkcs11-module-gate-print")
 	out, err := cmd.Output()
