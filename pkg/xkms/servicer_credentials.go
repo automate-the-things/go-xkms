@@ -55,8 +55,12 @@ func (s *XKMSService) SubmitCredential(ctx context.Context, req *transport.Crede
 }
 
 // GetCredentialStrategy returns the configured credential strategy.
-// Returns ErrNotConfigured if the credential service is not wired.
+// Returns ErrNotConfigured if the credential service is not wired. A ctx
+// with no caller identity is refused with auth.ErrUnauthenticated.
 func (s *XKMSService) GetCredentialStrategy(ctx context.Context) (*transport.CredentialStrategyResponse, error) {
+	if err := requireIdentity(ctx, "get credential strategy"); err != nil {
+		return nil, err
+	}
 	credentialService := s.credentialService.load()
 	if credentialService == nil {
 		return nil, ErrNotConfigured

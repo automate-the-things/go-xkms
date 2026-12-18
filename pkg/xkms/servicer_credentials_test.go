@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	credentialspkg "github.com/jeremyhahn/go-xkms/pkg/server/credentials"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -33,7 +34,7 @@ func TestGetCredentialStrategy_NotConfigured(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.GetCredentialStrategy(context.Background())
+	_, err = svc.GetCredentialStrategy(systemCtx())
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNotConfigured))
 }
@@ -84,10 +85,18 @@ func TestSubmitCredential_InvalidEncoding(t *testing.T) {
 func TestGetCredentialStrategy_Success(t *testing.T) {
 	svc := setupServiceWithCredentials(t)
 
-	resp, err := svc.GetCredentialStrategy(context.Background())
+	resp, err := svc.GetCredentialStrategy(systemCtx())
 	require.NoError(t, err)
 	assert.Equal(t, "manual", resp.Strategy)
 	assert.False(t, resp.AutoUnseal)
+}
+
+func TestGetCredentialStrategy_NoIdentityRefused(t *testing.T) {
+	svc := setupServiceWithCredentials(t)
+
+	resp, err := svc.GetCredentialStrategy(context.Background())
+	require.ErrorIs(t, err, auth.ErrUnauthenticated)
+	assert.Nil(t, resp)
 }
 
 // The credential strategy status carries the backend PIN strategy from the
@@ -95,12 +104,12 @@ func TestGetCredentialStrategy_Success(t *testing.T) {
 func TestGetCredentialStrategy_BackendPINStrategy(t *testing.T) {
 	svc := setupServiceWithCredentials(t)
 
-	resp, err := svc.GetCredentialStrategy(context.Background())
+	resp, err := svc.GetCredentialStrategy(systemCtx())
 	require.NoError(t, err)
 	assert.Empty(t, resp.BackendPINStrategy)
 
 	svc.SetBackendPINStrategy(func() string { return "sealed" })
-	resp, err = svc.GetCredentialStrategy(context.Background())
+	resp, err = svc.GetCredentialStrategy(systemCtx())
 	require.NoError(t, err)
 	assert.Equal(t, "sealed", resp.BackendPINStrategy)
 }
