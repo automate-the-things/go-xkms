@@ -21,12 +21,13 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	jose "github.com/go-jose/go-jose/v4"
+
+	"github.com/jeremyhahn/go-xkms/pkg/encoding/jwk"
 )
 
 // rotatingKey is a crypto.Signer that, like xkms.SystemKeySigner, signs
@@ -347,8 +348,18 @@ func TestVerifyWithKeys_KeyIDDerivationErrorReported(t *testing.T) {
 	if err == nil || errors.Is(err, ErrUnknownKey) || !errors.Is(err, ErrInvalidIssuer) {
 		t.Fatalf("VerifyWithKeys(underivable key, no match) = %v, want the KeyID error, not ErrUnknownKey", err)
 	}
-	if !strings.Contains(err.Error(), wantErr.Error()) {
-		t.Fatalf("VerifyWithKeys(underivable key, no match) = %v, want it to carry the KeyID error %q", err, wantErr)
+	// The cause is checked by type, not by its text: a verifier that
+	// kept the message but dropped the wrapped error must fail here.
+	var want *jwk.KeyIDError
+	if !errors.As(wantErr, &want) {
+		t.Fatalf("KeyID(unmarshalableKey) = %v, want a wrapped *jwk.KeyIDError", wantErr)
+	}
+	var got *jwk.KeyIDError
+	if !errors.As(err, &got) {
+		t.Fatalf("VerifyWithKeys(underivable key, no match) = %v, want it to wrap the KeyID error's *jwk.KeyIDError", err)
+	}
+	if got.KeyType != want.KeyType || got.Err == nil {
+		t.Fatalf("VerifyWithKeys(underivable key, no match) cause = %+v, want key type %q with its encoding error", got, want.KeyType)
 	}
 	// A matching key still verifies beside one whose id cannot be derived.
 	if _, err := VerifyWithKeys(token, []crypto.PublicKey{unmarshalableKey{}, signing.Public()}, es256, at); err != nil {
