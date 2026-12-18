@@ -29,5 +29,5 @@ func TestAuthorizeCaller_Unauthenticated(t *testing.T) {
 	require.ErrorIs(t, svc.AuthorizeCaller(context.Background(), "ssh", "service"), auth.ErrUnauthenticated)
 
 	disabled := &XKMSService{}
-	require.NoError(t, disabled.AuthorizeCaller(context.Background(), "ssh", "service"))
+	require.NoError(t, disabled.AuthorizeCaller(systemCtx(), "ssh", "service"))
 }
