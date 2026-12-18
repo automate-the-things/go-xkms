@@ -62,13 +62,11 @@ func Formats() []format.Entry {
 	}
 }
 
-// entriesByFormat indexes entries by their format.
-func entriesByFormat(entries []format.Entry) map[AttestationFormat]format.Entry {
-	byFormat := make(map[AttestationFormat]format.Entry, len(entries))
-	for _, e := range entries {
-		byFormat[AttestationFormat(e.Name)] = e
-	}
-	return byFormat
+// verifiesFormat reports whether formats has an entry with a verifier for
+// name.
+func verifiesFormat(formats *format.Registry, name AttestationFormat) bool {
+	entry, err := formats.Lookup(format.Name(name))
+	return err == nil && entry.Verifier != nil
 }
 
 // formatsOf returns the verifier's registry, or one holding Formats.
