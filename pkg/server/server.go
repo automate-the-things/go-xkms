@@ -1860,19 +1860,16 @@ func (s *Server) refreshStoreCallContext() rest.CallContextFunc {
 }
 
 // refreshUserCallContext binds a refresh's user re-check to the refresh
-// token's tenant, never the request's: on the embedded node's service
-// context, or with a remote client on the caller's context.
+// token's tenant, never the request's, on the embedded node's service
+// context. Without an embedded node there is no binder and nil is returned:
+// on a remote go-qrdb refresh is refused (initializeTokenIssuer).
 func (s *Server) refreshUserCallContext() func(context.Context, string) (context.Context, error) {
-	var bind webauthn.CallContext
-	if s.qrdbNode != nil {
-		bind = s.qrdbNode.ServiceContext
+	if s.qrdbNode == nil {
+		return nil
 	}
+	bind := s.qrdbNode.ServiceContext
 	return func(ctx context.Context, tenantID string) (context.Context, error) {
-		ctx = qrdbsdk.ContextWithTenant(ctx, tenantID)
-		if bind == nil {
-			return ctx, nil
-		}
-		return bind(ctx)
+		return bind(qrdbsdk.ContextWithTenant(ctx, tenantID))
 	}
 }
 
