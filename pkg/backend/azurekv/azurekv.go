@@ -199,7 +199,10 @@ type Backend struct {
 	// to grow this state without limit.
 	importTokens *importtoken.Store[*kekBinding]
 	tracker      types.AEADSafetyTracker
-	mu           sync.RWMutex // guards client/secretsClient initialization
+	// keysOnly marks a backend built over an injected keys client alone
+	// (NewBackendWithClient): it has no secrets namespace to consult.
+	keysOnly bool
+	mu       sync.RWMutex // guards client/secretsClient initialization
 }
 
 // NewBackend creates a new Azure Key Vault backend instance.
@@ -242,6 +245,7 @@ func NewBackendWithClient(config *Config, client KeyVaultClient) (*Backend, erro
 		client:       client,
 		importTokens: importtoken.New[*kekBinding](0, 0, nil),
 		tracker:      tracker,
+		keysOnly:     true,
 	}
 
 	return b, nil
@@ -627,7 +631,7 @@ func (b *Backend) CreateKey(attrs *types.KeyAttributes) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := b.checkKeyFree(ctx, attrs); err != nil {
+	if err := b.nameInVault(ctx, attrs); err != nil {
 		release()
 		return "", err
 	}
@@ -947,7 +951,7 @@ func (b *Backend) CreateSecretKey(attrs *types.KeyAttributes, keySize int) (stri
 	if err != nil {
 		return "", err
 	}
-	if err := b.checkKeyFree(ctx, attrs); err != nil {
+	if err := b.nameInVault(ctx, attrs); err != nil {
 		release()
 		return "", err
 	}

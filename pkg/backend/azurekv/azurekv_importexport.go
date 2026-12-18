@@ -362,7 +362,7 @@ func (b *Backend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wra
 	if err != nil {
 		return err
 	}
-	if err := b.checkKeyFree(ctx, attrs); err != nil {
+	if err := b.nameInVault(ctx, attrs); err != nil {
 		release()
 		return err
 	}
