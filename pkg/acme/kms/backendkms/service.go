@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/jeremyhahn/go-xkms/internal/keyslot"
 	"github.com/jeremyhahn/go-xkms/internal/tenantca"
@@ -55,6 +56,45 @@ var ErrUnsupported = errors.New("backendkms: operation not supported")
 // backend.
 type Service struct {
 	resolve func() (xkms.Backend, error)
+	// creating serialises CreateCAKey per key name, so concurrent creations
+	// of one CA cannot both pass the existing-key check and generate.
+	creating nameLocks
+}
+
+// nameLocks is a mutex per key name, held only while a name is in use.
+type nameLocks struct {
+	mu    sync.Mutex
+	names map[string]*nameLock
+}
+
+type nameLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// lock takes name's mutex and returns its release.
+func (l *nameLocks) lock(name string) func() {
+	l.mu.Lock()
+	if l.names == nil {
+		l.names = make(map[string]*nameLock)
+	}
+	nl := l.names[name]
+	if nl == nil {
+		nl = &nameLock{}
+		l.names[name] = nl
+	}
+	nl.refs++
+	l.mu.Unlock()
+	nl.mu.Lock()
+	return func() {
+		nl.mu.Unlock()
+		l.mu.Lock()
+		nl.refs--
+		if nl.refs == 0 {
+			delete(l.names, name)
+		}
+		l.mu.Unlock()
+	}
 }
 
 var (
@@ -162,6 +202,8 @@ func (s *Service) createKey(ctx context.Context, tenantID, caID string, spec key
 		return nil, err
 	}
 	name := KeyName(tenantID, caID)
+	unlock := s.creating.lock(name)
+	defer unlock()
 	if existing, err := findKey(ctx, b, name); err != nil {
 		return nil, err
 	} else if existing != nil {
