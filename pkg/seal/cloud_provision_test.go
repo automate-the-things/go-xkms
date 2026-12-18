@@ -38,6 +38,9 @@ type cloudProvisionProvider struct {
 	// genKeyErr is returned by GenerateSymmetricKey.
 	genKeyErr    error
 	genKeyCalled bool
+	// raced, when genKeyErr is ErrKeyAlreadyExists, is the key a
+	// concurrent creator made: GetSymmetricKey answers it after the create.
+	raced types.SymmetricKey
 	// loginErr, when the test double embeds loginSupport, is returned by Login.
 	loginErr    error
 	loginCalled bool
@@ -87,12 +90,22 @@ func (p *cloudProvisionProvider) GetSymmetricKey(_ context.Context, _ *types.Key
 	if p.getKeyErr != nil {
 		return nil, p.getKeyErr
 	}
-	return nil, nil
+	return p.raced, nil
 }
 func (p *cloudProvisionProvider) GenerateSymmetricKey(_ context.Context, _ *types.KeyAttributes) (types.SymmetricKey, error) {
 	p.genKeyCalled = true
+	if p.raced != nil && errors.Is(p.genKeyErr, backend.ErrKeyAlreadyExists) {
+		p.getKeyErr = nil
+	}
 	return nil, p.genKeyErr
 }
+
+// sizedKey is a symmetric key of a given size in bits.
+type sizedKey int
+
+func (k sizedKey) Algorithm() string    { return "aes-gcm" }
+func (k sizedKey) KeySize() int         { return int(k) }
+func (k sizedKey) Raw() ([]byte, error) { return nil, errors.ErrUnsupported }
 func (p *cloudProvisionProvider) SymmetricEncrypter(_ context.Context, _ *types.KeyAttributes) (types.SymmetricEncrypter, error) {
 	return nil, nil
 }
@@ -191,10 +204,21 @@ func TestEnsureSealKey_GenerateAlreadyExistsIsIdempotent(t *testing.T) {
 	prov := &cloudProvisionProvider{
 		getKeyErr: backend.ErrKeyNotFound,
 		genKeyErr: backend.ErrKeyAlreadyExists,
+		raced:     sizedKey(256),
 	}
 	keyAttrs := SealKeyAttributes(types.StoreAzureKV)
 	err := EnsureSealKey(context.Background(), StrategyAzureKV, prov, keyAttrs)
 	require.NoError(t, err)
+
+	// A key of another size on the name is not the seal key, nor is a
+	// name that still cannot be read (go-xkms#3292).
+	for _, prov := range []*cloudProvisionProvider{
+		{getKeyErr: backend.ErrKeyNotFound, genKeyErr: backend.ErrKeyAlreadyExists, raced: sizedKey(128)},
+		{getKeyErr: backend.ErrKeyNotFound, genKeyErr: backend.ErrKeyAlreadyExists},
+	} {
+		err := EnsureSealKey(context.Background(), StrategyAzureKV, prov, SealKeyAttributes(types.StoreAzureKV))
+		require.ErrorIs(t, err, backend.ErrKeyAlreadyExists)
+	}
 }
 
 func TestEnsureSealKey_GetKeyGenuineErrorPropagates(t *testing.T) {
