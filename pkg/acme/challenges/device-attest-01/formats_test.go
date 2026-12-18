@@ -82,6 +82,36 @@ func TestFormats_ComeFromTheRegistry(t *testing.T) {
 	assert.Equal(t, format.Name("apple"), unknown.Name)
 }
 
+// ValidateAttestationFormat answers for the registry the verifier carries:
+// a format it leaves out is not supported, a format it adds with a verifier
+// is, and an entry without a verifier is not.
+func TestValidateAttestationFormat_AnswersForTheVerifiersRegistry(t *testing.T) {
+	var tpmEntry format.Entry
+	for _, e := range Formats() {
+		if e.Name == format.Name(FormatTPM) {
+			tpmEntry = e
+		}
+	}
+	tpmOnly, err := format.NewRegistry(tpmEntry)
+	require.NoError(t, err)
+	v := &formatsVerifier{formats: tpmOnly}
+	assert.True(t, ValidateAttestationFormat(FormatTPM, v))
+	assert.False(t, ValidateAttestationFormat(FormatDICE, v), "dice is not in the verifier's registry")
+
+	extra, err := format.NewRegistry(append(Formats(),
+		format.Entry{Name: "apple", Class: "trustzone", Verifier: format.VerifierFunc(func(context.Context, format.Evidence) (*format.Result, error) {
+			return nil, errors.New("not used")
+		})},
+		format.Entry{Name: "appraised-elsewhere", Class: "trustzone"},
+	)...)
+	require.NoError(t, err)
+	v = &formatsVerifier{formats: extra}
+	assert.True(t, ValidateAttestationFormat("apple", v), "apple is in the verifier's registry")
+	assert.False(t, ValidateAttestationFormat("appraised-elsewhere", v), "an entry without a verifier cannot be verified here")
+
+	assert.True(t, ValidateAttestationFormat(FormatDICE, &mockCA{}), "a verifier without a registry answers for the built-in formats")
+}
+
 // A registered format with no CSR binding is not an authorization at the
 // challenge: Verify says the key cannot be bound rather than answering valid.
 func TestVerify_FormatWithoutBindingIsRefused(t *testing.T) {
