@@ -14,6 +14,7 @@
 package pairingproto
 
 import (
+	"fmt"
 	"go/ast"
 	"go/build/constraint"
 	"go/constant"
@@ -312,6 +313,59 @@ func errorCodeConstantsByBuild(t *testing.T) map[string]map[string]int64 {
 		builds[strings.Join(names, ",")] = errorCodeConstants(t, fset, files)
 	}
 	return builds
+}
+
+// errorCodeConflicts returns, sorted, every way the ErrorCode constants of
+// builds give a code more than one wire meaning: a number two names share
+// within one build, a name with different numbers in different builds, and
+// a number different builds give to different names. A code's meaning on
+// the wire may not depend on the build tags a peer was compiled with.
+func errorCodeConflicts(builds map[string]map[string]int64) []string {
+	var conflicts []string
+	numbersOf := make(map[string]map[int64]bool)
+	namesOf := make(map[int64]map[string]bool)
+	for build, codes := range builds {
+		byNumber := make(map[int64][]string, len(codes))
+		for name, number := range codes {
+			byNumber[number] = append(byNumber[number], name)
+			if numbersOf[name] == nil {
+				numbersOf[name] = make(map[int64]bool)
+			}
+			numbersOf[name][number] = true
+			if namesOf[number] == nil {
+				namesOf[number] = make(map[string]bool)
+			}
+			namesOf[number][name] = true
+		}
+		for number, names := range byNumber {
+			if len(names) > 1 {
+				sort.Strings(names)
+				conflicts = append(conflicts, fmt.Sprintf("build %q: error code %d is claimed by %v", build, number, names))
+			}
+		}
+	}
+	for name, numbers := range numbersOf {
+		if len(numbers) > 1 {
+			list := make([]int64, 0, len(numbers))
+			for number := range numbers {
+				list = append(list, number)
+			}
+			sort.Slice(list, func(i, j int) bool { return list[i] < list[j] })
+			conflicts = append(conflicts, fmt.Sprintf("%s has numbers %v across builds", name, list))
+		}
+	}
+	for number, names := range namesOf {
+		if len(names) > 1 {
+			list := make([]string, 0, len(names))
+			for name := range names {
+				list = append(list, name)
+			}
+			sort.Strings(list)
+			conflicts = append(conflicts, fmt.Sprintf("error code %d means %v across builds", number, list))
+		}
+	}
+	sort.Strings(conflicts)
+	return conflicts
 }
 
 // errorCodeConstants type-checks the constant declarations of one build
