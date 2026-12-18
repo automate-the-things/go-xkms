@@ -52,6 +52,29 @@ func TestOfflineRoot3413_CRLActivatesAWaitingReplica(t *testing.T) {
 	assert.True(t, nodeB.IsInitialized())
 }
 
+// An offline root whose extended key usage excludes TLS authentication is
+// refused before anything is stored; a TLS-capable one is accepted (#3413).
+func TestOfflineRoot3413_RootMustAdmitTLSUsage(t *testing.T) {
+	ctx := context.Background()
+	f := newOfflineRootFixture(t)
+	f.root = newEditedOfflineRoot(t, offlineRootCN, func(c *x509.Certificate) {
+		c.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning}
+	})
+	f.config = offlineRootConfig(f.root.file)
+	err := f.newCA(t).Init(ctx)
+	require.ErrorIs(t, err, ErrOfflineRootCertificate)
+	assert.ErrorContains(t, err, "extended key usage")
+	_, err = f.stores.certs.GetCertificate(offlineRootCN)
+	require.Error(t, err, "a refused root is never stored")
+
+	g := newOfflineRootFixture(t)
+	g.root = newEditedOfflineRoot(t, offlineRootCN, func(c *x509.Certificate) {
+		c.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}
+	})
+	g.config = offlineRootConfig(g.root.file)
+	g.initWaiting(t)
+}
+
 // Each issuer is held to the expiry of its own chain (#3413): an expired
 // TPM endorsement sibling refuses EK issuance and its named issuer, while
 // the selected TLS issuer, valid longer, still issues.
