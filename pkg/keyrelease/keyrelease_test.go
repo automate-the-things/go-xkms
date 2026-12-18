@@ -46,6 +46,10 @@ const (
 
 var testNow = time.Date(2026, 12, 10, 22, 0, 0, 0, time.UTC)
 
+// testIssuedAt is when a test's release nonce was issued: just before its
+// evidence was produced.
+var testIssuedAt = testNow.Add(-time.Minute - time.Second)
+
 type fakeAppraisal struct {
 	resultID     string
 	format       EvidenceFormat
@@ -179,9 +183,10 @@ func TestReleaseKeyWrapsToBoundKey(t *testing.T) {
 	material := keyMaterial(t)
 
 	rel, err := r.ReleaseKey(context.Background(), Request{
-		Record:    testRecord(),
-		Material:  material,
-		Appraisal: boundAppraisal(t, priv.PublicKey()),
+		NonceIssuedAt: testIssuedAt,
+		Record:        testRecord(),
+		Material:      material,
+		Appraisal:     boundAppraisal(t, priv.PublicKey()),
 	})
 	require.NoError(t, err)
 	require.NotNil(t, rel)
@@ -215,7 +220,7 @@ func TestReleaseKeyAtMaximumAge(t *testing.T) {
 	a := boundAppraisal(t, priv.PublicKey())
 	a.evidenceTime = testNow.Add(-5 * time.Minute)
 
-	rel, err := r.ReleaseKey(context.Background(), Request{Record: testRecord(), Material: keyMaterial(t), Appraisal: a})
+	rel, err := r.ReleaseKey(context.Background(), Request{NonceIssuedAt: testIssuedAt, Record: testRecord(), Material: keyMaterial(t), Appraisal: a})
 	require.NoError(t, err)
 	assert.NotNil(t, rel)
 }
@@ -257,7 +262,7 @@ func TestReleaseKey_OmittedMaxAgeUsesConfiguredMaximum(t *testing.T) {
 			a := boundAppraisal(t, priv.PublicKey())
 			a.evidenceTime = testNow.Add(-tc.age)
 
-			rel, err := r.ReleaseKey(ctx, Request{Record: stored, Material: keyMaterial(t), Appraisal: a})
+			rel, err := r.ReleaseKey(ctx, Request{NonceIssuedAt: testIssuedAt, Record: stored, Material: keyMaterial(t), Appraisal: a})
 			if tc.reason == "" {
 				require.NoError(t, err)
 				require.NotNil(t, rel)
@@ -289,7 +294,7 @@ func TestReleaseKey_StoredExplicitZeroMaxAgeRefused(t *testing.T) {
 		r, err := NewReleaser(testRegistry(t), sink, append([]Option{WithClock(func() time.Time { return testNow })}, opts...)...)
 		require.NoError(t, err)
 		priv := workloadKey(t)
-		rel, err := r.ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: boundAppraisal(t, priv.PublicKey())})
+		rel, err := r.ReleaseKey(context.Background(), Request{NonceIssuedAt: testIssuedAt, Record: rec, Material: keyMaterial(t), Appraisal: boundAppraisal(t, priv.PublicKey())})
 		assert.Nil(t, rel)
 		var refusal *RefusalError
 		require.True(t, errors.As(err, &refusal), "got %v", err)
@@ -325,7 +330,7 @@ func TestReleaseKey_OmittedMaxAgeComparedExactly(t *testing.T) {
 			a := boundAppraisal(t, priv.PublicKey())
 			a.evidenceTime = testNow.Add(-tc.age)
 
-			rel, err := r.ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: a})
+			rel, err := r.ReleaseKey(context.Background(), Request{NonceIssuedAt: a.evidenceTime, Record: rec, Material: keyMaterial(t), Appraisal: a})
 			if tc.reason == "" {
 				require.NoError(t, err)
 				require.NotNil(t, rel)
@@ -335,6 +340,79 @@ func TestReleaseKey_OmittedMaxAgeComparedExactly(t *testing.T) {
 			var refusal *RefusalError
 			require.True(t, errors.As(err, &refusal), "got %v", err)
 			assert.Equal(t, tc.reason, refusal.Reason)
+		})
+	}
+}
+
+// Evidence age is measured from the nonce's issue, the server timestamp
+// ChallengeStore.Consume returns (contract §3, #3402): with a two-minute
+// maximum, a nonce issued three minutes ago and still unexpired refuses the
+// release even though the evidence claims it was produced five seconds ago,
+// and the same evidence on a nonce issued a minute ago releases. Both an
+// omitted age (the configured maximum) and a stored one are judged so.
+func TestReleaseKey_AgeMeasuredFromNonceIssue(t *testing.T) {
+	omitted := testRecord()
+	omitted.Policy.Release.MaxEvidenceAgeSeconds = nil
+	given := testRecord()
+	given.Policy.Release.MaxEvidenceAgeSeconds = keypolicy.EvidenceAgeSeconds(120)
+	records := map[string]*keypolicy.Record{"omitted age": omitted, "stored age": given}
+
+	cases := []struct {
+		name      string
+		nonceAge  time.Duration
+		reason    Reason
+		evidenceT time.Duration
+	}{
+		{"nonce older than the maximum", 3 * time.Minute, ReasonEvidenceStale, 5 * time.Second},
+		{"nonce at the maximum", 2 * time.Minute, "", 5 * time.Second},
+		{"nonce within the maximum", time.Minute, "", 5 * time.Second},
+	}
+	for recName, rec := range records {
+		for _, tc := range cases {
+			t.Run(recName+"/"+tc.name, func(t *testing.T) {
+				clock := newClock()
+				challenges := NewChallengeStore(5*time.Minute, clock.now)
+				ch, err := challenges.Issue("acme", "workload", "payments-dek")
+				require.NoError(t, err)
+				clock.add(tc.nonceAge)
+				issued, err := challenges.Consume("acme", "workload", "payments-dek", ch.Nonce)
+				require.NoError(t, err, "the nonce is still valid")
+				require.Equal(t, ch.IssuedAt, issued)
+
+				r, err := NewReleaser(testRegistry(t), &recordingSink{},
+					WithClock(clock.now), WithMaxEvidenceAge(2*time.Minute))
+				require.NoError(t, err)
+				priv := workloadKey(t)
+				a := boundAppraisal(t, priv.PublicKey())
+				a.evidenceTime = clock.now().Add(-tc.evidenceT)
+
+				rel, err := r.ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: a, NonceIssuedAt: issued})
+				if tc.reason == "" {
+					require.NoError(t, err)
+					require.NotNil(t, rel)
+					return
+				}
+				assert.Nil(t, rel)
+				var refusal *RefusalError
+				require.True(t, errors.As(err, &refusal), "got %v", err)
+				assert.Equal(t, tc.reason, refusal.Reason)
+			})
+		}
+	}
+}
+
+// A request without the server's nonce issue time, or with one later than
+// the clock, releases nothing.
+func TestReleaseKey_NoNonceIssueTimeRefused(t *testing.T) {
+	for name, issued := range map[string]time.Time{"zero": {}, "future": testNow.Add(time.Second)} {
+		t.Run(name, func(t *testing.T) {
+			r := newTestReleaser(t, &recordingSink{})
+			priv := workloadKey(t)
+			rel, err := r.ReleaseKey(context.Background(), Request{Record: testRecord(), Material: keyMaterial(t), Appraisal: boundAppraisal(t, priv.PublicKey()), NonceIssuedAt: issued})
+			assert.Nil(t, rel)
+			var refusal *RefusalError
+			require.True(t, errors.As(err, &refusal), "got %v", err)
+			assert.Equal(t, ReasonEvidenceStale, refusal.Reason)
 		})
 	}
 }
@@ -387,7 +465,7 @@ func TestReleaseKeyRefusals(t *testing.T) {
 				tc.apprl(a)
 			}
 
-			rel, err := r.ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: a})
+			rel, err := r.ReleaseKey(context.Background(), Request{NonceIssuedAt: testIssuedAt, Record: rec, Material: keyMaterial(t), Appraisal: a})
 			assert.Nil(t, rel, "a refusal returns no key material")
 			var refusal *RefusalError
 			require.True(t, errors.As(err, &refusal), "got %v", err)
@@ -425,7 +503,7 @@ func virtualRecord(boundaries ...string) *keypolicy.Record {
 
 func requireJudged(t *testing.T, r *Releaser, rec *keypolicy.Record, a *fakeAppraisal, want Reason) {
 	t.Helper()
-	pub, reason, detail := r.judge(rec, a, testNow)
+	pub, reason, detail := r.judge(rec, a, testIssuedAt, testNow)
 	require.Equal(t, want, reason, "detail %q", detail)
 	if want == "" {
 		assert.NotNil(t, pub)
@@ -450,7 +528,7 @@ func TestJudge_OldTPMConditionRefusesVirtual(t *testing.T) {
 	a.hostResult = affirmingHost()
 	requireJudged(t, r, rec, a, ReasonRootClassBelowMinimum)
 
-	rel, err := r.ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: a})
+	rel, err := r.ReleaseKey(context.Background(), Request{NonceIssuedAt: testIssuedAt, Record: rec, Material: keyMaterial(t), Appraisal: a})
 	assert.Nil(t, rel)
 	assert.ErrorIs(t, err, ErrReleaseClassRefused)
 
@@ -502,7 +580,7 @@ func TestJudge_MissingClassRefused(t *testing.T) {
 		a.rootClass = ""
 		requireJudged(t, r, rec, a, ReasonRootClassMissing)
 
-		rel, err := r.ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: a})
+		rel, err := r.ReleaseKey(context.Background(), Request{NonceIssuedAt: testIssuedAt, Record: rec, Material: keyMaterial(t), Appraisal: a})
 		assert.Nil(t, rel)
 		assert.ErrorIs(t, err, ErrReleaseClassRefused)
 
@@ -522,7 +600,7 @@ func TestJudge_BoundaryNotListed(t *testing.T) {
 		requireJudged(t, r, rec, virtualAppraisal(t, b), ReasonVTPMBoundary)
 	}
 
-	rel, err := r.ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: virtualAppraisal(t, claims.BoundaryInGuestSoftware)})
+	rel, err := r.ReleaseKey(context.Background(), Request{NonceIssuedAt: testIssuedAt, Record: rec, Material: keyMaterial(t), Appraisal: virtualAppraisal(t, claims.BoundaryInGuestSoftware)})
 	assert.Nil(t, rel)
 	var refusal *RefusalError
 	require.True(t, errors.As(err, &refusal))
@@ -539,7 +617,7 @@ func TestJudge_HypervisorWithoutHostResult(t *testing.T) {
 	a := virtualAppraisal(t, claims.BoundaryHypervisor)
 	requireJudged(t, r, rec, a, ReasonNotVerified)
 
-	rel, err := r.ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: a})
+	rel, err := r.ReleaseKey(context.Background(), Request{NonceIssuedAt: testIssuedAt, Record: rec, Material: keyMaterial(t), Appraisal: a})
 	assert.Nil(t, rel)
 	var refusal *RefusalError
 	require.True(t, errors.As(err, &refusal))
@@ -588,7 +666,7 @@ func TestJudge_HostResultJudged(t *testing.T) {
 			if tc.want == "" {
 				return
 			}
-			rel, err := r.ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: a})
+			rel, err := r.ReleaseKey(context.Background(), Request{NonceIssuedAt: testIssuedAt, Record: rec, Material: keyMaterial(t), Appraisal: a})
 			assert.Nil(t, rel)
 			var refusal *RefusalError
 			require.True(t, errors.As(err, &refusal))
@@ -637,7 +715,7 @@ func TestReleaseKey_VirtualAudited(t *testing.T) {
 				rec.Policy.Release.PlatformClasses = tc.classes
 			}
 
-			rel, err := r.ReleaseKey(context.Background(), Request{Record: rec, Material: material, Appraisal: a})
+			rel, err := r.ReleaseKey(context.Background(), Request{NonceIssuedAt: testIssuedAt, Record: rec, Material: material, Appraisal: a})
 			require.NoError(t, err)
 			require.NotNil(t, rel)
 			assert.Equal(t, resultName, rel.ResultID)
@@ -661,7 +739,7 @@ func TestReleaseKey_VirtualAudited(t *testing.T) {
 			r := newTestReleaser(t, sink)
 			rec := virtualRecord(claims.BoundaryInGuestSVSM, "paravisor:openhcl")
 
-			rel, err := r.ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: virtualAppraisal(t, b)})
+			rel, err := r.ReleaseKey(context.Background(), Request{NonceIssuedAt: testIssuedAt, Record: rec, Material: keyMaterial(t), Appraisal: virtualAppraisal(t, b)})
 			assert.Nil(t, rel, "a refusal returns no key material")
 			var refusal *RefusalError
 			require.True(t, errors.As(err, &refusal), "got %v", err)
@@ -747,7 +825,7 @@ func TestReleaseKey_BindingBeforeClass(t *testing.T) {
 			a := tc.a(t)
 			a.boundKey = other.PublicKey().Bytes()
 
-			rel, err := r.ReleaseKey(context.Background(), Request{Record: tc.rec, Material: keyMaterial(t), Appraisal: a})
+			rel, err := r.ReleaseKey(context.Background(), Request{NonceIssuedAt: testIssuedAt, Record: tc.rec, Material: keyMaterial(t), Appraisal: a})
 			assert.Nil(t, rel, "a refusal returns no key material")
 			var refusal *RefusalError
 			require.True(t, errors.As(err, &refusal), "got %v", err)
@@ -770,7 +848,7 @@ func TestReleaseKeyAuditFailureWithholdsKey(t *testing.T) {
 	r := newTestReleaser(t, sink)
 	priv := workloadKey(t)
 
-	rel, err := r.ReleaseKey(context.Background(), Request{Record: testRecord(), Material: keyMaterial(t), Appraisal: boundAppraisal(t, priv.PublicKey())})
+	rel, err := r.ReleaseKey(context.Background(), Request{NonceIssuedAt: testIssuedAt, Record: testRecord(), Material: keyMaterial(t), Appraisal: boundAppraisal(t, priv.PublicKey())})
 	assert.Nil(t, rel)
 	var auditErr *AuditError
 	require.True(t, errors.As(err, &auditErr))
@@ -785,7 +863,7 @@ func TestReleaseKeyRefusalAuditFailure(t *testing.T) {
 	a := boundAppraisal(t, priv.PublicKey())
 	a.verified = false
 
-	rel, err := r.ReleaseKey(context.Background(), Request{Record: testRecord(), Material: keyMaterial(t), Appraisal: a})
+	rel, err := r.ReleaseKey(context.Background(), Request{NonceIssuedAt: testIssuedAt, Record: testRecord(), Material: keyMaterial(t), Appraisal: a})
 	assert.Nil(t, rel)
 	var refusal *RefusalError
 	assert.True(t, errors.As(err, &refusal))
@@ -800,9 +878,9 @@ func TestReleaseKeyRejectsMalformedRequests(t *testing.T) {
 
 	_, err := r.ReleaseKey(ctx, Request{Material: keyMaterial(t), Appraisal: boundAppraisal(t, priv.PublicKey())})
 	assert.ErrorIs(t, err, ErrNilRecord)
-	_, err = r.ReleaseKey(ctx, Request{Record: testRecord(), Material: keyMaterial(t)})
+	_, err = r.ReleaseKey(ctx, Request{NonceIssuedAt: testIssuedAt, Record: testRecord(), Material: keyMaterial(t)})
 	assert.ErrorIs(t, err, ErrNilAppraisal)
-	_, err = r.ReleaseKey(ctx, Request{Record: testRecord(), Appraisal: boundAppraisal(t, priv.PublicKey())})
+	_, err = r.ReleaseKey(ctx, Request{NonceIssuedAt: testIssuedAt, Record: testRecord(), Appraisal: boundAppraisal(t, priv.PublicKey())})
 	assert.ErrorIs(t, err, ErrNoMaterial)
 	assert.Empty(t, sink.events, "a malformed request is not a release decision")
 }

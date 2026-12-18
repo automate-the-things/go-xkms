@@ -114,7 +114,7 @@ func (s *keyService) node(a keyrelease.Appraisal) luks.ReleaseFunc {
 			LaunchMeasurements:    []keypolicy.LaunchMeasurement{{Name: "pcr7", Digest: []byte{0x07}}},
 			MaxEvidenceAgeSeconds: keypolicy.EvidenceAgeSeconds(60),
 		}}
-		return s.releaser.ReleaseKey(ctx, keyrelease.Request{Record: rec, Material: bytes.Clone(m), Appraisal: a})
+		return s.releaser.ReleaseKey(ctx, keyrelease.Request{NonceIssuedAt: now.Add(-20 * time.Second), Record: rec, Material: bytes.Clone(m), Appraisal: a})
 	}
 }
 

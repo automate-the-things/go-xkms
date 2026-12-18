@@ -124,7 +124,7 @@ func (s *krService) releaseFor(a keyrelease.Appraisal) ReleaseFunc {
 		if req.ReleasePolicy != krPolicy {
 			return nil, fmt.Errorf("key %q is not under policy %q", req.KeyID, req.ReleasePolicy)
 		}
-		return s.releaser.ReleaseKey(ctx, keyrelease.Request{Record: krRecord(req.KeyID), Material: bytes.Clone(m), Appraisal: a})
+		return s.releaser.ReleaseKey(ctx, keyrelease.Request{NonceIssuedAt: krNow.Add(-2 * time.Minute), Record: krRecord(req.KeyID), Material: bytes.Clone(m), Appraisal: a})
 	}
 }
 
