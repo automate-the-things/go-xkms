@@ -734,6 +734,11 @@ func DeletePIVCertificate(_ context.Context, req *transport.DeletePIVCertificate
 //   - "csr": generate key + CSR, return CSR PEM
 //   - "ca-signed": generate key + CSR, sign with CA, store CA-signed cert
 func GeneratePIVKey(ctx context.Context, req *transport.GeneratePIVKeyRequest) (*transport.GeneratePIVKeyResponse, error) {
+	// The caller is checked before any slot key material is generated or
+	// replaced: an identity-free call changes nothing.
+	if err := requireIdentity(ctx, "generate PIV key"); err != nil {
+		return nil, err
+	}
 	slot, err := pivcert.ParseSlot(req.Slot)
 	if err != nil {
 		return nil, ErrPIVInvalidSlot
