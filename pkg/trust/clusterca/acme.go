@@ -23,9 +23,11 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
@@ -365,13 +367,18 @@ func (p *Provisioner) stageBootstrapCA(ctx context.Context) (CAIssuer, error) {
 
 	// Guard against forking a second root: identity keys already present with
 	// no cached node certificate is the grown-from-standalone shape, which
-	// must fail closed (see ErrExistingCAWithoutStagedCerts).
-	rootAttrs, err := rootIdentity.ToKeyAttributes(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := keystoreBackend.Signer(ctx, rootAttrs); err == nil {
-		return nil, &ErrExistingCAWithoutStagedCerts{Identity: rootIdentity.Subject.CommonName}
+	// must fail closed (see ErrExistingCAWithoutStagedCerts). An offline
+	// root has no key on the node, so there is none to fork: its children's
+	// keys surviving a restart are its waiting state.
+	offlineRoot := rootIdentity.IsOfflineRoot()
+	if !offlineRoot {
+		rootAttrs, err := rootIdentity.ToKeyAttributes(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := keystoreBackend.Signer(ctx, rootAttrs); err == nil {
+			return nil, &ErrExistingCAWithoutStagedCerts{Identity: rootIdentity.Subject.CommonName}
+		}
 	}
 
 	stagingCertStore, err := certstore.New(&certstore.Config{
@@ -399,12 +406,82 @@ func (p *Provisioner) stageBootstrapCA(ctx context.Context) (CAIssuer, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := bootstrapCA.Init(ctx); err != nil {
+	err = bootstrapCA.Init(ctx)
+	if offlineRoot && errors.Is(err, ca.ErrAwaitingIssuedCA) {
+		err = p.resumeOfflineImport(ctx, bootstrapCA)
+	}
+	if err != nil {
 		return nil, &errs.Wrapped{Msg: "clusterca: pre-stage CA init", Err: err}
 	}
 	p.logger.Info("bootstrap CA pre-staged (keys in final keystores, certs cached for adoption)",
 		"identities", len(p.opts.CAConfig.Identity))
 	return bootstrapCA, nil
+}
+
+
+// resumeOfflineImport completes a pre-staged CA under an offline root from
+// the waiting state the data directory keeps: it imports every certificate
+// in offlineIssuedDir, then writes the signing request of each child still
+// waiting to offlineRequestsDir and reports ca.ErrAwaitingIssuedCA, so the
+// start after the offline signing resumes here. The children's keys are in
+// their final keystores, so each start asks for the same keys.
+func (p *Provisioner) resumeOfflineImport(ctx context.Context, issuer CAIssuer) error {
+	offline, ok := issuer.(ca.OfflineRootCA)
+	if !ok {
+		return ca.ErrAwaitingIssuedCA
+	}
+	issuedDir := filepath.Join(p.opts.DataDir, offlineIssuedDir)
+	issued, err := filepath.Glob(filepath.Join(issuedDir, "*.pem"))
+	if err != nil {
+		return err
+	}
+	for _, path := range issued {
+		certPEM, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if _, err := offline.ImportIssuedCA(ctx, certPEM); err != nil {
+			return &errs.Wrapped{Msg: fmt.Sprintf("clusterca: import offline-signed certificate %s", path), Err: err}
+		}
+	}
+	requests, err := offline.OfflineSigningRequests(ctx)
+	if err != nil {
+		return err
+	}
+	if len(requests) == 0 {
+		return nil
+	}
+	requestsDir := filepath.Join(p.opts.DataDir, offlineRequestsDir)
+	if err := os.MkdirAll(requestsDir, 0o700); err != nil {
+		return err
+	}
+	for _, r := range requests {
+		path := filepath.Join(requestsDir, offlineRequestFileName(r.CommonName))
+		if err := os.WriteFile(path, r.CSR, 0o600); err != nil {
+			return err
+		}
+	}
+	p.logger.Warn("cluster CA waits for its offline-signed certificates: sign each request and place the certificates in the issued directory, then start again",
+		"requests", requestsDir, "issued", issuedDir, "waiting", len(requests))
+	return &errs.Wrapped{
+		Msg: fmt.Sprintf("clusterca: %d signing requests in %s wait for the offline root; place the signed certificates in %s", len(requests), requestsDir, issuedDir),
+		Err: ca.ErrAwaitingIssuedCA,
+	}
+}
+
+// offlineRequestFileName names the request file of an identity: its common
+// name with every character other than a letter, a digit, '-' or '.'
+// replaced by '_'.
+func offlineRequestFileName(cn string) string {
+	name := []rune(cn)
+	for i, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '.':
+		default:
+			name[i] = '_'
+		}
+	}
+	return string(name) + ".csr.pem"
 }
 
 // persistStagedCACerts writes the full CA certificate set (root + every
@@ -419,6 +496,15 @@ func (p *Provisioner) persistStagedCACerts(ctx context.Context, issuer CAIssuer)
 	var certs []*x509.Certificate
 	for i := range p.opts.CAConfig.Identity {
 		cn := p.opts.CAConfig.Identity[i].Subject.CommonName
+		if p.opts.CAConfig.Identity[i].IsOfflineRoot() {
+			// No signer on the node: the certificate is the bundle's root.
+			cert, err := bundleRoot(issuer, cn)
+			if err != nil {
+				return err
+			}
+			certs = append(certs, cert)
+			continue
+		}
 		_, cert, err := identityIssuer.IssuerForIdentity(ctx, cn)
 		if err != nil {
 			return &errs.Wrapped{Msg: fmt.Sprintf("clusterca: collect staged CA cert %q", cn), Err: err}
@@ -430,6 +516,32 @@ func (p *Provisioner) persistStagedCACerts(ctx context.Context, issuer CAIssuer)
 	}
 	// CA certificates are public — the private keys stay in the keystore.
 	return os.WriteFile(StagedCACertsPath(p.opts.DataDir), certsToPEM(certs...), 0o644) // #nosec G306 - CA certificates are public
+}
+
+
+// bundleRoot returns the self-signed certificate named cn from the issuer's
+// CA bundle: the certificate of an offline root, whose identity has no
+// signer on the node.
+func bundleRoot(issuer CAIssuer, cn string) (*x509.Certificate, error) {
+	bundle, err := issuer.CABundle()
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: fmt.Sprintf("clusterca: collect staged CA cert %q", cn), Err: err}
+	}
+	for rest := bundle; ; {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			break
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			continue
+		}
+		if cert.Subject.CommonName == cn && cert.CheckSignatureFrom(cert) == nil {
+			return cert, nil
+		}
+	}
+	return nil, &errs.Message{Msg: fmt.Sprintf("clusterca: collect staged CA cert %q: not in the CA bundle", cn)}
 }
 
 // ---------------------------------------------------------------------------
