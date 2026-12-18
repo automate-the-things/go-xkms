@@ -1,6 +1,7 @@
 package appraisal
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"encoding/pem"
@@ -344,3 +345,43 @@ func TestAppraiseQuote_TrustAnchorNamesTheVerifiedEndorsement(t *testing.T) {
 		t.Fatalf("an unverified certificate named trust anchor %q", unanchored.TrustAnchor)
 	}
 }
+
+// bankSize is the digest size of a measurement-log bank name.
+func bankSize(t *testing.T, bank string) int {
+	t.Helper()
+	switch bank {
+	case "sha256":
+		return sha256.Size
+	case "sha384":
+		return 48
+	}
+	t.Fatalf("fixture: unknown bank %q", bank)
+	return 0
+}
+
+// A launch register the quote does not cover, logged in another bank, is
+// missing evidence: the quote makes no claim about it, so the bank check
+// never calls it forged.
+func TestAppraiseHost_UnquotedLaunchRegisterInOtherBankIsAbsent(t *testing.T) {
+	w := newHostWorld(t)
+	log, _ := realLaunchLog(t)
+	other := append([]MeasurementLogEntry(nil), log...)
+	for i := range other {
+		other[i].Bank = "sha384"
+		if other[i].Kind == MeasurementLogAnchor {
+			other[i].Base = make([]byte, bankSize(t, "sha384"))
+		}
+	}
+	other = chainedLog(t, other)
+	boot := bytes.Repeat([]byte{7}, sha256.Size)
+	w.putReferenceValues(t, "boot-7", map[uint32][]byte{7: boot})
+	ev := w.hostEvidence(t, map[uint32][]byte{7: boot}, "boot-7")
+	ev.PCRBank = "sha256"
+	ev.LaunchPCRs = []uint32{16}
+	ev.LaunchLog = other
+
+	assertHostLaunchLogAbsent(t, w, ev)
+}
+
+// Without a verified quote a present log is still judged on its chain: a
+// broken chain is forged, a sound one is absent.
