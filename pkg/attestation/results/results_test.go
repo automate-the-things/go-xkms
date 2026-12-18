@@ -454,6 +454,27 @@ func TestVM_HostResultRequired(t *testing.T) {
 	if _, _, err := iss.IssueVM("acme", "appraisal-1", in); err != nil {
 		t.Fatalf("in-guest-svsm result without a host result: %v", err)
 	}
+	// Without a host result nothing supports a hardware claim: a caller's
+	// own, affirming or not, is cleared before the result is signed.
+	for _, hardware := range []Value{ValueAffirming, ValueWarning, ValueContraindicated} {
+		in := vmResult()
+		in.VTPMBoundary, in.HostResult, in.Basis.HostAppraisal = claims.BoundaryInGuestSVSM, "", ""
+		in.TrustVector = TrustVector{Hardware: hardware}
+		r, token, err := iss.IssueVM("acme", "appraisal-1", in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.TrustVector.Hardware != ValueNoClaim || r.Status != TierNone {
+			t.Fatalf("hardware %d with no host result: signed hardware %d, status %s; want no claim, none", hardware, r.TrustVector.Hardware, r.Status)
+		}
+		got, err := Verify(token, iss.key.Public(), es256, fixedAt.Add(time.Minute))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.TrustVector.Hardware != ValueNoClaim {
+			t.Fatalf("signed token carries hardware %d with no host result", got.TrustVector.Hardware)
+		}
+	}
 }
 
 func TestResults_LayersShareTheAppraisalID(t *testing.T) {
