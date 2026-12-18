@@ -14,6 +14,9 @@ package backendkms
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rsa"
 	"crypto/x509"
 	"strings"
 	"testing"
@@ -97,4 +100,41 @@ func TestCreateCAKey_RefusesFixedSlotBackend(t *testing.T) {
 	keys, err := base.ListKeys(ctx)
 	require.NoError(t, err)
 	assert.Empty(t, keys, "a fixed-slot backend must receive no tenant CA key")
+}
+
+
+// A signing key request names its size or curve: the key made has that size
+// or curve, and a request the service cannot honour is refused, never served
+// with a weaker key.
+func TestCreateSigningKey_HonoursOrRefusesTheRequestedAlgorithm(t *testing.T) {
+	ctx := context.Background()
+	provider, err := software.NewBackend(&software.Config{KeyStorage: storage.New()})
+	require.NoError(t, err)
+	base, err := xkms.New(&xkms.BackendConfig{Backend: provider, CertStorage: storage.New()})
+	require.NoError(t, err)
+	svc := NewForBackend(base)
+
+	_, err = svc.CreateSigningKey(ctx, "rsa", kms.KeyPurposeTenantRootCA, "RSA-4096")
+	require.NoError(t, err)
+	signer, err := svc.CASigner(ctx, "rsa", kms.TenantRootCAID)
+	require.NoError(t, err)
+	rsaPub, ok := signer.Public().(*rsa.PublicKey)
+	require.True(t, ok, "RSA-4096 must make an RSA key")
+	assert.Equal(t, 4096, rsaPub.N.BitLen())
+
+	_, err = svc.CreateSigningKey(ctx, "ec", kms.KeyPurposeTenantRootCA, "ECDSA-P384")
+	require.NoError(t, err)
+	signer, err = svc.CASigner(ctx, "ec", kms.TenantRootCAID)
+	require.NoError(t, err)
+	ecPub, ok := signer.Public().(*ecdsa.PublicKey)
+	require.True(t, ok, "ECDSA-P384 must make an ECDSA key")
+	assert.Equal(t, elliptic.P384(), ecPub.Curve)
+
+	for _, weak := range []string{"RSA-1024", "ECDSA-P192", "RSA-4097", "ECX"} {
+		_, err = svc.CreateSigningKey(ctx, "weak", kms.KeyPurposeTenantRootCA, weak)
+		require.ErrorIs(t, err, kms.ErrInvalidInput, weak)
+	}
+	keys, err := svc.ListSigningKeys(ctx, "weak")
+	require.NoError(t, err)
+	assert.Empty(t, keys, "a refused algorithm must make no key")
 }
