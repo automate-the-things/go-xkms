@@ -978,6 +978,29 @@ func loadCAKeyError(missing, label string, err error) error {
 	return &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("%s: %v", label, err)}
 }
 
+// loadCAKeyPublic resolves the signing key of a CA identity during Load,
+// once the root certificate is stored, and returns its public key. A failed
+// lookup is classified by loadCAKeyError with missing and label. The
+// attributes come from openCAKeyAttributes (the same KeyTypeCA default Init
+// wrote the key under, go-xkms#793), and the locked password buffers they
+// carry for a password-protected identity are cleared before it returns.
+func (ca *CA) loadCAKeyPublic(ctx context.Context, identity *Identity, missing, label string) (crypto.PublicKey, error) {
+	attrs, owned, err := ca.openCAKeyAttributes(ctx, identity)
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: fmt.Sprintf("failed to get %s attributes", label), Err: err}
+	}
+	defer owned.clear()
+	backend, err := ca.resolveCAKeyBackend(attrs)
+	if err != nil {
+		return nil, err
+	}
+	signer, err := backend.Signer(ctx, attrs)
+	if err != nil {
+		return nil, loadCAKeyError(missing, label, err)
+	}
+	return signer.Public(), nil
+}
+
 // loadStoredCertificate looks up a configured CA certificate once Load has
 // found the root certificate. A certificate never stored under cn makes the
 // CA partly stored (ErrCAIncomplete); any other failure is classified by
@@ -1038,10 +1061,14 @@ func (ca *CA) refuseStoredState(ctx context.Context) error {
 		found = append(found, fmt.Sprintf("certificate %q", cn))
 	}
 
-	attrs, err := ca.getCAKeyAttributes(ctx, rootIdentity)
+	// openCAKeyAttributes, not getCAKeyAttributes: the attributes carry
+	// freshly allocated locked password buffers for a password-protected
+	// identity, which this lookup must release whatever it finds.
+	attrs, owned, err := ca.openCAKeyAttributes(ctx, rootIdentity)
 	if err != nil {
 		return &errs.Wrapped{Msg: "failed to get root key attributes", Err: err}
 	}
+	defer owned.clear()
 	backend, err := ca.resolveCAKeyBackend(attrs)
 	if err != nil {
 		return err
@@ -1147,20 +1174,12 @@ func (ca *CA) Load(ctx context.Context) error {
 	// generated and stored this same key (go-xkms#793): Load must attempt the
 	// lookup with the identical attributes Init wrote under, or the lookup
 	// fails KeyAttributes.Validate() before it ever reaches the keystore.
-	rootAttrs, err := ca.getCAKeyAttributes(ctx, rootIdentity)
-	if err != nil {
-		return &errs.Wrapped{Msg: "failed to get root key attributes", Err: err}
-	}
-	rootBackend, err := ca.resolveCAKeyBackend(rootAttrs)
+	rootPublic, err := ca.loadCAKeyPublic(ctx, rootIdentity,
+		fmt.Sprintf("root key %q is missing while the root certificate is stored", rootCN), "root key")
 	if err != nil {
 		return err
 	}
-	rootSigner, err := rootBackend.Signer(ctx, rootAttrs)
-	if err != nil {
-		return loadCAKeyError(fmt.Sprintf("root key %q is missing while the root certificate is stored", rootCN),
-			"root key", err)
-	}
-	if err := ca.checkRootPin(rootIdentity.Subject.CommonName, rootSigner.Public()); err != nil {
+	if err := ca.checkRootPin(rootIdentity.Subject.CommonName, rootPublic); err != nil {
 		return err
 	}
 
@@ -1179,17 +1198,11 @@ func (ca *CA) Load(ctx context.Context) error {
 
 		// Verify intermediate key exists. Same getCAKeyAttributes default-filling
 		// as the root key above (go-xkms#793).
-		intermediateAttrs, err := ca.getCAKeyAttributes(ctx, issuingIdentity)
-		if err != nil {
-			return &errs.Wrapped{Msg: "failed to get intermediate key attributes", Err: err}
-		}
-		intermediateBackend, err := ca.resolveCAKeyBackend(intermediateAttrs)
-		if err != nil {
+		issuingCN := issuingIdentity.Subject.CommonName
+		if _, err := ca.loadCAKeyPublic(ctx, issuingIdentity,
+			fmt.Sprintf("intermediate %q key is missing while the root certificate is stored", issuingCN),
+			fmt.Sprintf("intermediate %q key", issuingCN)); err != nil {
 			return err
-		}
-		if _, err := intermediateBackend.Signer(ctx, intermediateAttrs); err != nil {
-			return loadCAKeyError(fmt.Sprintf("intermediate %q key is missing while the root certificate is stored", issuingIdentity.Subject.CommonName),
-				fmt.Sprintf("intermediate %q key", issuingIdentity.Subject.CommonName), err)
 		}
 
 		// Verify EVERY other configured intermediate (certificate present and
@@ -1207,17 +1220,10 @@ func (ca *CA) Load(ctx context.Context) error {
 				return err
 			}
 			// Same getCAKeyAttributes default-filling as above (go-xkms#793).
-			attrs, err := ca.getCAKeyAttributes(ctx, &intermediate)
-			if err != nil {
-				return &errs.Wrapped{Msg: fmt.Sprintf("failed to get intermediate %q key attributes", cn), Err: err}
-			}
-			backend, err := ca.resolveCAKeyBackend(attrs)
-			if err != nil {
+			if _, err := ca.loadCAKeyPublic(ctx, &intermediate,
+				fmt.Sprintf("intermediate %q key is missing while the root certificate is stored", cn),
+				fmt.Sprintf("intermediate %q key", cn)); err != nil {
 				return err
-			}
-			if _, err := backend.Signer(ctx, attrs); err != nil {
-				return loadCAKeyError(fmt.Sprintf("intermediate %q key is missing while the root certificate is stored", cn),
-					fmt.Sprintf("intermediate %q key", cn), err)
 			}
 		}
 	}
