@@ -154,7 +154,9 @@ type VerifyOptions struct {
 	TrustedRoots []*x509.Certificate
 
 	// CheckFreshness enables nonce-based freshness verification
-	// Verifies that the attestation was created recently
+	// Verifies that the attestation was created recently. For a DICE
+	// trusted-firmware claims set the freshness is the set's signed nonce,
+	// held to ExpectedNonce, and the statement's Nonce and CreatedAt are not read
 	CheckFreshness bool
 
 	// ExpectedNonce is the nonce value expected in the attestation
@@ -193,8 +195,10 @@ type VerifyOptions struct {
 	// no reference for its image, Verify fails with
 	// dice.ErrLayerReferenceNotFound. It is read by dice.Verify, so it also
 	// requires ExpectedNonce, whatever CheckFreshness says, and refuses a
-	// software root of trust. References set for a chain that verifies to
-	// no trust anchor are refused with dice.ErrClaimsSetV2Unanchored.
+	// software root of trust, and the statement's attested key must be the
+	// leaf's key (ErrKeyNotBound). References set, or a trusted-firmware
+	// set carried, by a chain that verifies to no trust anchor are refused
+	// with dice.ErrClaimsSetV2Unanchored.
 	DICELayerReferences []refvalue.SoftwareTag
 }
 
