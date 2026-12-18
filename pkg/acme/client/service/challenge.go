@@ -223,9 +223,11 @@ func WriteHTTP01TokenFile(webroot, token, keyAuth string, logger *slog.Logger) e
 // newHTTP01TokenKey). It reserves the webroot/token pair before the file is
 // created, and the pair stays reserved until cleanup removes the file: an
 // overlapping setup is refused, so it can never take over the first setup's
-// registration. A pair whose earlier removal is pending has that one removal
-// retried first; no other registration is touched. It returns the
-// registration cleanup takes, or nil when nothing was left registered.
+// registration. Pending removals in the same webroot are retried first
+// (ACME tokens are not reused, so a retry that waited for a setup of the
+// same pair would never come); registrations of other webroots are not
+// touched. It returns the registration cleanup takes, or nil when nothing
+// was left registered.
 func writeHTTP01TokenFile(webroot, token, keyAuth string, managed bool, logger *slog.Logger) (*http01TokenFile, error) {
 	if err := validateHTTP01Token(token); err != nil {
 		return nil, err
@@ -234,6 +236,7 @@ func writeHTTP01TokenFile(webroot, token, keyAuth string, managed bool, logger *
 	if err != nil {
 		return nil, err
 	}
+	retryPendingInWebroot(key.webroot, logger)
 	tf, err := reserveHTTP01TokenFile(key, managed, logger)
 	if err != nil {
 		return nil, err
@@ -256,6 +259,23 @@ func writeHTTP01TokenFile(webroot, token, keyAuth string, managed bool, logger *
 // reserveHTTP01TokenFile registers a new registration for key and returns
 // it with its mutex held. An existing registration of key is retried if its
 // removal is pending; one that is live refuses the reservation.
+// retryPendingInWebroot resumes the pending removals registered under
+// webroot. Each acts only on its own registration's file (see removeOwned),
+// and one whose setup or removal is running is skipped (see retryPending).
+func retryPendingInWebroot(webroot string, logger *slog.Logger) {
+	createdHTTP01TokenFiles.Lock()
+	var regs []*http01TokenFile
+	for key, tf := range createdHTTP01TokenFiles.files {
+		if key.webroot == webroot {
+			regs = append(regs, tf)
+		}
+	}
+	createdHTTP01TokenFiles.Unlock()
+	for _, tf := range regs {
+		tf.retryPending(logger)
+	}
+}
+
 func reserveHTTP01TokenFile(key http01TokenKey, managed bool, logger *slog.Logger) (*http01TokenFile, error) {
 	for {
 		createdHTTP01TokenFiles.Lock()
