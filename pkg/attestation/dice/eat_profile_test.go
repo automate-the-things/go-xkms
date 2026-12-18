@@ -147,10 +147,9 @@ func TestEATProfile_VersionChosenByProfile(t *testing.T) {
 		})
 	}
 
-	t.Run("the OID under tag 111 is the same profile", func(t *testing.T) {
-		got, err := profileFromClaim(append([]byte{0xD8, 0x6F}, tfwProfileClaim...))
-		require.NoError(t, err)
-		assert.Equal(t, ProfileTrustedFirmware, got)
+	t.Run("the OID under tag 111 is refused: one encoding per revision", func(t *testing.T) {
+		_, err := profileFromClaim(append([]byte{0xD8, 0x6F}, tfwProfileClaim...))
+		require.ErrorIs(t, err, ErrMalformedEatProfile)
 	})
 
 	t.Run("Verify reads each version by its own rules", func(t *testing.T) {

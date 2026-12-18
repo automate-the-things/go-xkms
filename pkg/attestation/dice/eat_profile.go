@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"crypto/subtle"
+	"crypto/x509"
 	"encoding/asn1"
 	"encoding/hex"
 	"slices"
@@ -66,10 +67,6 @@ var oidEATProfileTrustedFirmwareListed = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1,
 var profileTrustedFirmwareListedContent = []byte{0x2B, 0x06, 0x01, 0x04, 0x01, 0x81, 0xE5, 0x41, 0x66, 0x01}
 
 const (
-	// cborTagOID is RFC 9090's tag for an OID. A device never sends it, and
-	// the Verifier reads the same content bytes under it (§1).
-	cborTagOID = 111
-
 	// tfwNonceLen is the profile's eat_nonce length, the Verifier's 32-byte
 	// challenge.
 	tfwNonceLen = 32
@@ -93,17 +90,6 @@ var tfwLayerNames = []string{"boot", "fw", "app", "s", "m7", "ta"}
 // beside the nonce. submods (266) is allowed only for the security-event
 // record.
 var tfwRequiredClaims = []int64{ClaimUeid, ClaimOemid, ClaimHwmodel, ClaimEatProfile, ClaimMeasurements}
-
-// profileDecMode reads a tagged eat_profile. It is uccsDecMode with tags
-// allowed, used only to read the tag number before the content is decoded
-// under uccsDecMode.
-var profileDecMode = mustUccsDecMode(cbor.DecOptions{
-	DupMapKey:       cbor.DupMapKeyEnforcedAPF,
-	IndefLength:     cbor.IndefLengthForbidden,
-	TagsMd:          cbor.TagsAllowed,
-	UTF8:            cbor.UTF8RejectInvalid,
-	MaxNestedLevels: cborMaxNestedLevels,
-})
 
 // ProfileVersion names the rules a claims set is read by.
 type ProfileVersion int
@@ -158,25 +144,14 @@ func profileFromClaim(raw []byte) (ProfileVersion, error) {
 	case cborMajorTypeByteString:
 		return profileFromOID(raw)
 	case cborMajorTypeTag:
-		var tag cbor.RawTag
-		if err := profileDecMode.Unmarshal(raw, &tag); err != nil {
-			return 0, &errs.Joined{Lead: ErrMalformedEatProfile, Detail: "the tagged eat_profile could not be decoded", Cause: err}
-		}
-		if tag.Number != cborTagOID {
-			return 0, &errs.Detail{
-				Err:    ErrMalformedEatProfile,
-				Detail: "eat_profile carries CBOR tag " + strconv.FormatUint(tag.Number, 10) + ", and only tag 111 on an OID is read",
-			}
-		}
-		return profileFromOID(tag.Content)
+		// One encoding per OID: RFC 9711 §7.2.1 sends it without RFC 9090's
+		// tag 111, and the certificate path refuses any tag in a claims set.
+		return 0, &errs.Detail{Err: ErrMalformedEatProfile, Detail: "eat_profile is tagged, and an OID is sent untagged"}
 	default:
 		return 0, &errs.Detail{Err: ErrMalformedEatProfile, Detail: "eat_profile is neither a text URI nor an OID"}
 	}
 }
 
-// profileFromOID reads an eat_profile OID, a byte string of DER content
-// bytes. Both revisions of the trusted-firmware profile are that profile;
-// VerifyClaimsSetTrustedFirmware reads each by its own rule.
 // oidContent decodes an eat_profile OID, a CBOR byte string, to its DER
 // content bytes.
 func oidContent(raw []byte) ([]byte, error) {
@@ -192,15 +167,8 @@ func oidContent(raw []byte) ([]byte, error) {
 
 // trustedFirmwareRevisionListed reports whether a claims set that
 // ClaimsSetProfile read as ProfileTrustedFirmware names the first revision,
-// .102.1, tagged (RFC 9090 tag 111) or not.
+// .102.1.
 func trustedFirmwareRevisionListed(raw []byte) (bool, error) {
-	if len(raw) > 0 && raw[0]>>cborMajorTypeShift == cborMajorTypeTag {
-		var tag cbor.RawTag
-		if err := profileDecMode.Unmarshal(raw, &tag); err != nil {
-			return false, &errs.Joined{Lead: ErrMalformedEatProfile, Detail: "the tagged eat_profile could not be decoded", Cause: err}
-		}
-		raw = tag.Content
-	}
 	content, err := oidContent(raw)
 	if err != nil {
 		return false, err
@@ -208,6 +176,9 @@ func trustedFirmwareRevisionListed(raw []byte) (bool, error) {
 	return bytes.Equal(content, profileTrustedFirmwareListedContent), nil
 }
 
+// profileFromOID reads an eat_profile OID, a byte string of DER content
+// bytes. Both revisions of the trusted-firmware profile are that profile;
+// VerifyClaimsSetTrustedFirmware reads each by its own rule.
 func profileFromOID(raw []byte) (ProfileVersion, error) {
 	content, err := oidContent(raw)
 	if err != nil {
@@ -314,6 +285,42 @@ type LayerEvidence struct {
 //
 // Like VerifyClaimsSetV2 it does not authenticate the set: the caller reads
 // it only from an anchored leaf, as Verify does.
+// canonicalClaimsCBOR refuses a claim, or a whole claims set, that is not in
+// core deterministic encoding (RFC 8949 §4.2.1), so a trusted-firmware claims
+// set has exactly one encoding (§5).
+func canonicalClaimsCBOR(raw []byte, what string) error {
+	var decoded any
+	if err := uccsDecMode.Unmarshal(raw, &decoded); err != nil {
+		return &errs.Joined{Lead: ErrMalformedClaimsSet, Detail: what + " is not one CBOR item", Cause: err}
+	}
+	encoded, err := uccsEncMode.Marshal(decoded)
+	if err != nil {
+		return &errs.Joined{Lead: ErrMalformedClaimsSet, Detail: what + " could not be re-encoded", Cause: err}
+	}
+	if !bytes.Equal(encoded, raw) {
+		return &errs.Detail{Err: ErrMalformedClaimsSet, Detail: what + " is not in core deterministic encoding"}
+	}
+	return nil
+}
+
+// verifyClaimsSetEncoding refuses a trusted-firmware claims set whose map,
+// as the leaf carries it, is not in core deterministic encoding: claims out
+// of key order, or a header longer than it needs.
+func verifyClaimsSetEncoding(leaf *x509.Certificate) error {
+	value, err := extensionValue(leaf, OIDUccsEvidence, ErrUccsEvidenceNotFound)
+	if err != nil {
+		return err
+	}
+	elements, err := sequenceElements(value, ErrMalformedUccsEvidence)
+	if err != nil {
+		return err
+	}
+	if len(elements) == 0 {
+		return &errs.Detail{Err: ErrMalformedUccsEvidence, Detail: "the UCCS evidence carries no claims set"}
+	}
+	return canonicalClaimsCBOR(elements[0].Bytes, "the claims set")
+}
+
 func VerifyClaimsSetTrustedFirmware(claims *ClaimsSet, securityEventRecord []byte) (*ClaimsSetTrustedFirmware, error) {
 	if claims == nil {
 		return nil, ErrNilClaimsSet
@@ -339,6 +346,16 @@ func VerifyClaimsSetTrustedFirmware(claims *ClaimsSet, securityEventRecord []byt
 	for key := range claims.Other {
 		if key != ClaimSubmods && !slices.Contains(tfwRequiredClaims, key) {
 			return nil, &errs.Detail{Err: ErrEATProfileClaims, Detail: "claim " + strconv.FormatInt(key, 10) + " is not one the profile lists"}
+		}
+	}
+	keys := make([]int64, 0, len(claims.Other))
+	for key := range claims.Other {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	for _, key := range keys {
+		if err := canonicalClaimsCBOR(claims.Other[key], "claim "+strconv.FormatInt(key, 10)); err != nil {
+			return nil, err
 		}
 	}
 

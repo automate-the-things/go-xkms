@@ -319,6 +319,11 @@ func Verify(chain []*x509.Certificate, opts *VerifyOptions) (*Evidence, error) {
 		if err != nil {
 			return nil, err
 		}
+		if claimsTFW != nil {
+			if err := verifyClaimsSetEncoding(chain[0]); err != nil {
+				return nil, err
+			}
+		}
 	}
 	if err := VerifyApplicationReference(claims, opts.ApplicationReference); err != nil {
 		return nil, err

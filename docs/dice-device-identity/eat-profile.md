@@ -35,9 +35,9 @@ RFC 9711 §4.3.2 lets `eat_profile` (claim 265) be a URI or an OID, and §7.2.1
 encodes an OID as the RFC 9090 `oid` type **without the tag number**: a CBOR
 byte string (major type 2) holding the DER content bytes, no `06` identifier
 and no length octet of its own. The device sends the 11 bytes in the table's
-CBOR row. A Verifier also accepts the same content bytes under RFC 9090 tag 111
-(`D8 6F 4A ...`, 13 bytes), since a CBOR decoder that reads `~oid` loosely
-reads both; a device never sends the tag.
+CBOR row. A Verifier refuses the same content bytes under RFC 9090 tag 111
+(`D8 6F 4A ...`, 13 bytes), as it refuses any tag in a claims set: each
+revision has one encoding.
 
 A later revision of this profile that changes anything a device sends takes
 the next number; a number is never reused. `.102.1` was the first revision:
@@ -50,7 +50,8 @@ else is the same.
 rule of the revision it names: under `.102.1` a list of one or more, and a
 bare file-entry is refused; under `.102.2` a bare file-entry for one layer,
 and a one-entry list is refused. Each revision has exactly one encoding of
-a claims set, and go-xkms reads both (`VerifyClaimsSetTrustedFirmware`,
+a claims set: the whole set and each claim in core deterministic encoding
+(§5), and any other encoding is refused. go-xkms reads both (`VerifyClaimsSetTrustedFirmware`,
 `pkg/attestation/dice/eat_profile.go`;
 `TestEATProfile_SingleLayerEncodingHasItsOwnOID`), so a device that still
 sends `.102.1` keeps working, and a device moves to `.102.2` by changing its
