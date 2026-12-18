@@ -120,6 +120,12 @@ func TestDaemon_OfflineRootEmptyStoreServesImportThenTLS(t *testing.T) {
 	adminCert := filepath.Join(cfg.Datastore.Path, adminCertFilename)
 	require.NoFileExists(t, adminCert, "first-boot waits for the import")
 
+	// The unified listener's module handlers bind while the CA waits: no
+	// server certificate is needed to serve the exchange (#3426).
+	require.Nil(t, s.restServer)
+	moduleREST := s.ModuleRESTServer()
+	require.NotNil(t, moduleREST, "the module REST surface binds before the import")
+
 	// The exchange goes through the servicer every listener hands its
 	// requests to, as the system tenant's security officer.
 	require.NotNil(t, s.xkmsService)
@@ -166,6 +172,8 @@ func TestDaemon_OfflineRootEmptyStoreServesImportThenTLS(t *testing.T) {
 		})
 		return err == nil
 	}, 15*time.Second, 20*time.Millisecond, "the unified listener serves a certificate that chains to the offline root")
+
+	require.Same(t, moduleREST, s.ModuleRESTServer())
 
 	// First-boot ran after the import: the administrator's credential
 	// chains to the offline root.

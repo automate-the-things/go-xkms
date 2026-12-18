@@ -184,7 +184,7 @@ type Server struct {
 	// Protocol servers
 	restServer           *rest.Server
 	moduleREST           *rest.Server
-	moduleRESTOnce       sync.Once
+	moduleRESTMu         sync.Mutex
 	moduleMCP            *mcp.Server
 	moduleMCPOnce        sync.Once
 	unifiedTLS           *unifiedTLSProvider
@@ -585,6 +585,18 @@ type Server struct {
 	// certificates retries the TLS server certificate (#3405); zero is
 	// defaultCAAwaitRetryInterval.
 	caAwaitRetryInterval time.Duration
+	// ensureTLSCertFn and upgradeTLSCertFn, when a test sets them, replace
+	// ensureTLSServerCert and upgradeUnifiedTLSCert in the post-import worker
+	// (awaitIssuedTLSServerCert).
+	ensureTLSCertFn  func(tlsBootstrapCA, types.StoreType) error
+	upgradeTLSCertFn func(caBundleSource) error
+	// caReadyMu orders Start's CA-bundle publication against the post-import
+	// worker's: caBundlePending is set by Start when the CA was still waiting
+	// for its offline import, and noiseDeferred when the Noise bootstrap
+	// listener was held back for lack of a bundle (#3426).
+	caReadyMu       sync.Mutex
+	caBundlePending bool
+	noiseDeferred   bool
 	// keyRotationEvery, when a test sets it, replaces keyRotationInterval.
 	keyRotationEvery time.Duration
 	shutdownCh       chan struct{}
@@ -2683,8 +2695,11 @@ func (s *Server) initializeCA() error {
 		// Swap the CA-issued certificate into the unified API server's
 		// rotating provider; until now it served the bootstrap material.
 		if err := s.upgradeUnifiedTLSCert(trustedCA); err != nil {
-			s.logger.Warn("unified API server keeps serving the bootstrap TLS certificate",
+			// A transient failure must not leave the bootstrap certificate
+			// serving until restart (#3426): the worker retries.
+			s.logger.Warn("unified API server keeps serving the bootstrap TLS certificate; retrying",
 				slog.Any("error", err))
+			s.awaitIssuedTLSServerCert(trustedCA, keystoreType)
 		}
 	}
 
@@ -2697,42 +2712,105 @@ const defaultCAAwaitRetryInterval = 5 * time.Second
 // awaitIssuedTLSServerCert issues the CA-backed TLS server certificate once an
 // offline root's hierarchy is imported (#3405), then swaps it into the unified
 // listener, which serves its bootstrap certificate until then. It retries on
-// an interval until the issuance succeeds or the server shuts down; the
-// import itself, on this node or another, is what makes it succeed.
+// an interval until the provider has accepted the CA-issued certificate or the
+// server shuts down: a failed issuance and a failed installation are both
+// retried (#3426). The import itself, on this node or another, is what makes
+// the issuance succeed. Once installed, the CA bundle is published to its
+// consumers (GET /v1/ca/bootstrap, the Noise bootstrap listener).
 func (s *Server) awaitIssuedTLSServerCert(trustedCA ca.TrustedCA, keystoreType types.StoreType) {
 	interval := s.caAwaitRetryInterval
 	if interval <= 0 {
 		interval = defaultCAAwaitRetryInterval
+	}
+	ensure := s.ensureTLSCertFn
+	if ensure == nil {
+		ensure = s.ensureTLSServerCert
+	}
+	upgrade := s.upgradeTLSCertFn
+	if upgrade == nil {
+		upgrade = s.upgradeUnifiedTLSCert
 	}
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
+		issued := false
 		for {
 			select {
 			case <-s.ctx.Done():
 				return
 			case <-ticker.C:
 			}
-			err := s.ensureTLSServerCert(trustedCA, keystoreType)
-			if errors.Is(err, ca.ErrAwaitingIssuedCA) {
-				continue
+			if !issued {
+				err := ensure(trustedCA, keystoreType)
+				if errors.Is(err, ca.ErrAwaitingIssuedCA) {
+					continue
+				}
+				if err != nil {
+					s.logger.Warn("TLS server certificate not issued after the CA import; retrying",
+						slog.Any("error", err))
+					continue
+				}
+				issued = true
 			}
-			if err != nil {
-				s.logger.Warn("TLS server certificate not issued after the CA import; retrying",
+			var bundle caBundleSource
+			if trustedCA != nil {
+				bundle = trustedCA
+			}
+			if err := upgrade(bundle); err != nil {
+				s.logger.Warn("unified API server keeps serving the bootstrap TLS certificate; retrying",
 					slog.Any("error", err))
 				continue
 			}
-			if err := s.upgradeUnifiedTLSCert(trustedCA); err != nil {
-				s.logger.Warn("unified API server keeps serving the bootstrap TLS certificate",
-					slog.Any("error", err))
+			if !s.publishPendingCABundle() {
+				s.logger.Warn("CA bundle not yet published after the CA import; retrying")
+				continue
 			}
 			s.logger.Info("CA import complete: TLS server certificate issued",
 				slog.String("server_cn", s.config.TLS.ServerCN))
 			return
 		}
 	}()
+}
+
+// publishCAInstanceBundler publishes the CA's bundle to the REST bootstrap
+// route, the gRPC/Noise bundler and GET /v1/ca/bootstrap. It reports whether
+// a bundler was published.
+func (s *Server) publishCAInstanceBundler() bool {
+	bundler, err := newCAInstanceBundler(s.ca)
+	if err != nil {
+		s.logger.Warn("Failed to initialize CA bundler from CA instance", slog.Any("error", err))
+		return false
+	}
+	rest.SetCABundler(bundler)
+	s.grpcCABundler = bundler
+	s.bootstrapBundler.Store(bundler)
+	s.logger.Info("CA bundler initialized from CA instance")
+	return true
+}
+
+// publishPendingCABundle completes what Start deferred while the CA waited
+// for its offline import (#3426): it publishes the CA bundle and starts the
+// Noise bootstrap listener Start held back. Nothing is pending when Start
+// found the CA ready, or has not run yet (Start then publishes itself). It
+// reports false while the publication is still pending.
+func (s *Server) publishPendingCABundle() bool {
+	s.caReadyMu.Lock()
+	defer s.caReadyMu.Unlock()
+	if !s.caBundlePending {
+		return true
+	}
+	if s.ca == nil || !s.ca.IsInitialized() || !s.publishCAInstanceBundler() {
+		return false
+	}
+	s.caBundlePending = false
+	if s.noiseDeferred && s.ctx.Err() == nil {
+		s.noiseDeferred = false
+		s.wg.Add(1)
+		go s.startNoiseBootstrap()
+	}
+	return true
 }
 
 // caStorage opens the CA's named store (serials, revocations) for
@@ -3006,17 +3084,18 @@ func (s *Server) Start() error {
 			s.bootstrapBundler.Store(bundler)
 			s.logger.Info("CA bundler initialized from TLS CA file", "ca_file", s.config.TLS.CAFile)
 		}
-	} else if s.config.TLS.Enabled && s.ca != nil && s.ca.IsInitialized() {
-		// When using CA-backed TLS (no CAFile), create bundler from the CA instance
-		bundler, err := newCAInstanceBundler(s.ca)
-		if err != nil {
-			s.logger.Warn("Failed to initialize CA bundler from CA instance", slog.Any("error", err))
+	} else if s.config.TLS.Enabled && s.ca != nil {
+		// When using CA-backed TLS (no CAFile), create bundler from the CA
+		// instance. A CA still waiting for its offline import publishes its
+		// bundle, and starts a held-back Noise listener, once the import
+		// completes (publishPendingCABundle, #3426).
+		s.caReadyMu.Lock()
+		if s.ca.IsInitialized() {
+			s.publishCAInstanceBundler()
 		} else {
-			rest.SetCABundler(bundler)
-			s.grpcCABundler = bundler
-			s.bootstrapBundler.Store(bundler)
-			s.logger.Info("CA bundler initialized from CA instance")
+			s.caBundlePending = true
 		}
+		s.caReadyMu.Unlock()
 	}
 
 	// Initialize metrics if enabled
@@ -3067,8 +3146,18 @@ func (s *Server) Start() error {
 
 	// Start Noise bootstrap server if enabled
 	if s.config.Protocols.Noise {
-		s.wg.Add(1)
-		go s.startNoiseBootstrap()
+		// A CA still waiting for its offline import has no bundle to serve
+		// yet: the listener starts once publishPendingCABundle publishes it
+		// (#3426), instead of exiting now for lack of a bundler.
+		s.caReadyMu.Lock()
+		if s.caBundlePending {
+			s.noiseDeferred = true
+			s.caReadyMu.Unlock()
+		} else {
+			s.caReadyMu.Unlock()
+			s.wg.Add(1)
+			go s.startNoiseBootstrap()
+		}
 	}
 
 	// Start metrics server if enabled
@@ -3187,21 +3276,29 @@ func (s *Server) ModuleRESTServer() *rest.Server {
 		return nil
 	}
 
-	s.moduleRESTOnce.Do(func() {
-		cfg, err := s.buildRESTConfig()
+	// A failed build is retried on the next request rather than spent once:
+	// a transient failure must not leave the module surface answering 503
+	// for the life of the daemon (#3426).
+	s.moduleRESTMu.Lock()
+	defer s.moduleRESTMu.Unlock()
+	s.mu.Lock()
+	built := s.moduleREST != nil
+	s.mu.Unlock()
+	if !built {
+		cfg, err := s.buildRESTConfigTLS(false)
 		if err != nil {
-			s.logger.Error("module REST binding: config build failed", slog.Any("error", err))
-			return
+			s.logger.Error("module REST binding: config build failed; retrying on the next request", slog.Any("error", err))
+			return nil
 		}
 		srv, err := rest.NewServer(cfg)
 		if err != nil {
-			s.logger.Error("module REST binding: server construction failed", slog.Any("error", err))
-			return
+			s.logger.Error("module REST binding: server construction failed; retrying on the next request", slog.Any("error", err))
+			return nil
 		}
 		s.mu.Lock()
 		s.moduleREST = srv
 		s.mu.Unlock()
-	})
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -3216,6 +3313,15 @@ func (s *Server) ModuleRESTServer() *rest.Server {
 // (startREST) and the unified-API-server ServiceModule's lazy REST binding
 // (pkg/apimodule), so both surfaces are built from identical wiring.
 func (s *Server) buildRESTConfig() (*rest.Config, error) {
+	return s.buildRESTConfigTLS(true)
+}
+
+// buildRESTConfigTLS is buildRESTConfig with the listener TLS configuration
+// optional. The unified-API-server module binding (ModuleRESTServer) never
+// listens: the unified listener terminates TLS, so its handlers bind without
+// a server certificate, which an offline-root CA has not issued until its
+// import completes (#3426).
+func (s *Server) buildRESTConfigTLS(withTLS bool) (*rest.Config, error) {
 	restConfig := &rest.Config{
 		Host:            s.config.Server.Host,
 		Port:            s.config.Server.RESTPort,
@@ -3341,7 +3447,7 @@ func (s *Server) buildRESTConfig() (*rest.Config, error) {
 	}
 
 	// Add TLS config if enabled
-	if s.config.TLS.Enabled {
+	if withTLS && s.config.TLS.Enabled {
 		tlsConfig, err := s.buildTLSConfig()
 		if err != nil {
 			return nil, err
