@@ -687,6 +687,24 @@ func TestEATProfile_OneEncodingPerClaimsSet(t *testing.T) {
 		})
 	}
 
+	// The encoder writes only what its own reader reads: the set in its one
+	// encoding, and a refusal for a claim in another.
+	t.Run("MarshalClaimsSet, the set in its one encoding", func(t *testing.T) {
+		encoded, err := MarshalClaimsSet(set(func(map[int64][]byte) {}))
+		require.NoError(t, err)
+		claims, err := ParseClaimsSet(encoded)
+		require.NoError(t, err)
+		_, err = VerifyClaimsSetTrustedFirmware(claims, nil)
+		require.NoError(t, err)
+	})
+	t.Run("MarshalClaimsSet, a claim in a longer head than it needs", func(t *testing.T) {
+		encoded, err := MarshalClaimsSet(set(func(other map[int64][]byte) {
+			other[ClaimOemid] = []byte{0x1A, 0x00, 0x00, 0x72, 0xC1}
+		}))
+		assert.ErrorIs(t, err, ErrMalformedClaimsSet)
+		assert.Nil(t, encoded)
+	})
+
 	// encode writes the claims set with its keys in order, so a test can
 	// present them out of core deterministic order.
 	encode := func(order []int64) []byte {
