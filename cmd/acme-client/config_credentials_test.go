@@ -228,7 +228,6 @@ func TestBuildServiceConfig_CredentialFilesTypeRefused(t *testing.T) {
 	}
 }
 
-
 // TestBuildServiceConfig_NullCredentialPathRefused verifies an explicit null
 // credential file path in YAML or JSON stops the configuration, rather than
 // reaching the engine as the empty default and selecting the provider's
