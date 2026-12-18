@@ -670,7 +670,10 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 	// and import take: an issuance under the same name or key either
 	// finishes (published and recorded) before the cleanup looks, or waits
 	// until it is done.
-	lockKeys := []string{nameLockKey(cert.Subject.CommonName)}
+	// The certificate store indexes a certificate under its CertificateKey:
+	// the common name, or the SPKI thumbprint of one without.
+	name := certstore.CertificateKey(cert)
+	lockKeys := []string{nameLockKey(name)}
 	if attrs != nil {
 		lockKeys = append(lockKeys, keyLockKey(attrs.CN))
 	}
@@ -682,7 +685,7 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 	// replacement issued under the same name after the revoked one. When the
 	// store cannot be read, nothing tells the cleanup whether a replacement
 	// uses the key, so it deletes neither key nor certificate.
-	stored, err := ca.storedCertificate(cert.Subject.CommonName)
+	stored, err := ca.storedCertificate(name)
 	if err != nil {
 		return err
 	}
@@ -716,7 +719,7 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 	// name since, or another issuer's certificate that happens to share the
 	// serial, stays.
 	if stored != nil && bytes.Equal(stored.Raw, cert.Raw) {
-		if err := ca.certStore.DeleteCertificate(cert.Subject.CommonName); err != nil {
+		if err := ca.certStore.DeleteCertificate(name); err != nil {
 			cleanupErrs = append(cleanupErrs, &errs.Wrapped{Msg: "ca: certstore delete certificate failed", Err: err})
 		}
 	}
@@ -728,12 +731,13 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 }
 
 // storedCertificate returns the certificate the certificate store holds
-// under cn, or nil when it holds none (or there is no certificate store).
-func (ca *CA) storedCertificate(cn string) (*x509.Certificate, error) {
+// under name (a certstore.CertificateKey), or nil when it holds none (or
+// there is no certificate store).
+func (ca *CA) storedCertificate(name string) (*x509.Certificate, error) {
 	if ca.certStore == nil {
 		return nil, nil
 	}
-	stored, err := ca.certStore.GetCertificate(cn)
+	stored, err := ca.certStore.GetCertificate(name)
 	if err != nil {
 		if errors.Is(err, certstore.ErrCertNotFound) {
 			return nil, nil
