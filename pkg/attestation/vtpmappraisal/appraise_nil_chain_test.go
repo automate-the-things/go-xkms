@@ -52,7 +52,6 @@ func TestAppraise_HostAKChainNilEntrySkipped(t *testing.T) {
 	}
 }
 
-
 // A nil entry in a delivered guest AK chain is no certificate either: the
 // vTPM AK check and the VM quote appraisal read the same chain without
 // it, so the appraisal affirms instead of stopping on the entry (#3481).

@@ -24,6 +24,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -306,6 +307,18 @@ func (ca *CA) IssueAKCertificate(_ context.Context, _ *CertificateRequest, _ cry
 //   - NotAfter SHOULD use 99991231235959Z for indefinite validity
 //   - Key usage is limited to digital signature (attestation, quotes)
 func (ca *CA) issueAKCertificate(ctx context.Context, request *CertificateRequest, pubKey crypto.PublicKey) (*x509.Certificate, error) {
+	return ca.issueAKCertificateNamingEK(ctx, request, pubKey, nil)
+}
+
+// issueAKCertificateNamingEK issues the AK certificate as
+// issueAKCertificate does and, when ekCert is the EK certificate the CA
+// verified for this AK, names it: an RFC 4043 permanentIdentifier otherName
+// whose value is the hex SHA-256 of the EK certificate under the
+// tcg-on-ekPermIdSha256 assigner. That assigner asserts the value is an EK
+// certificate digest, so it is written only for an EK the CA itself
+// verified, never from a caller-supplied identifier. An appraiser ties the
+// AK to that EK, and so reads the EK's root class, through it.
+func (ca *CA) issueAKCertificateNamingEK(ctx context.Context, request *CertificateRequest, pubKey crypto.PublicKey, ekCert *x509.Certificate) (*x509.Certificate, error) {
 	if !ca.initialized.Load() {
 		return nil, ErrNotInitialized
 	}
@@ -353,6 +366,16 @@ func (ca *CA) issueAKCertificate(ctx context.Context, request *CertificateReques
 		return nil, err
 	}
 
+	var otherNames []OtherName
+	if ekCert != nil {
+		digest := sha256.Sum256(ekCert.Raw)
+		permID, err := MarshalPermanentIdentifier(hex.EncodeToString(digest[:]), OIDTCGOnEKPermIdSha256)
+		if err != nil {
+			return nil, &errs.Joined{Lead: ErrTCGMandatoryExtension, Detail: "EK permanent identifier", Cause: err}
+		}
+		otherNames = append(otherNames, OtherName{TypeID: OIDPermanentIdentifier, Value: permID})
+	}
+
 	cert, err := ca.issueTCGCertificate(ctx, signer, signingCert, &CertificateSpec{
 		Serial:             serial,
 		Subject:            akSubject,
@@ -363,6 +386,7 @@ func (ca *CA) issueAKCertificate(ctx context.Context, request *CertificateReques
 		Profile:            profile,
 		Request:            request,
 		SANS:               request.SANS,
+		OtherNames:         otherNames,
 	})
 	if err != nil {
 		return nil, err

@@ -1,0 +1,129 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package ca
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/asn1"
+	"encoding/hex"
+	"encoding/pem"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
+)
+
+// The AK certificate an activation issues names the EK the CA verified and
+// sealed the challenge to (finding 5 of #3481): a permanentIdentifier of the
+// EK certificate's SHA-256 under tcg-on-ekPermIdSha256. An appraisal of a
+// quote by that AK therefore ties it to the EK and reads the EK's root
+// class; without the name the AK had no class at all.
+func TestCompleteAKActivation_AKNamesTheVerifiedEK(t *testing.T) {
+	f := newAKActivationFixture(t)
+	device := buildSoftwareTCGCSR(t, softwareCSRModel, "SN-AK-EK")
+	trustSoftwareCSREKCertificate(t, f.ca, device)
+	f.akPub = device.iakKey.Public()
+	f.akArea = device.csr.CsrContents.AttestPub
+	f.ekCertDER = device.csr.CsrContents.EkCert
+	f.request.Subject.CommonName = "ak-SN-AK-EK"
+
+	challenge := f.begin(t)
+	akCert, err := f.ca.CompleteAKActivation(context.Background(), challenge.ActivationID, f.lastSecret, f.request.TenantID)
+	require.NoError(t, err)
+
+	digest := sha256.Sum256(f.ekCertDER)
+	id, assigner := akPermanentIdentifier(t, akCert)
+	assert.Equal(t, hex.EncodeToString(digest[:]), id)
+	assert.True(t, assigner.Equal(OIDTCGOnEKPermIdSha256), "assigner = %v", assigner)
+
+	// The served appraisal of a quote by that AK, with the tenant
+	// endorsing the AK's issuer and the EK's root.
+	ctx := context.Background()
+	const tenant = "acme"
+	store, err := appraisal.NewStore(appraisal.StoreConfig{DAOs: testutil.NewMemoryDAOFactory()})
+	require.NoError(t, err)
+	appraiser, err := appraisal.NewAppraiser(store)
+	require.NoError(t, err)
+	certPEM := func(c *x509.Certificate) []byte {
+		return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})
+	}
+	ekCert, err := x509.ParseCertificate(f.ekCertDER)
+	require.NoError(t, err)
+	for _, e := range []appraisal.PutEndorsementRequest{
+		{Name: "ak-ca", Kind: appraisal.EndorsementAKRoot, CertificatePEM: certPEM(f.request.IssuerCert)},
+		{Name: "tpm-manufacturer", Kind: appraisal.EndorsementEKRoot, CertificatePEM: certPEM(ekCert)},
+	} {
+		_, err := appraiser.PutEndorsement(ctx, tenant, &e)
+		require.NoError(t, err, e.Name)
+	}
+	pcrs := appraisaltest.PCRValues(0, 7)
+	ak := &appraisaltest.AttestationKey{Certificate: akCert, Key: device.iakKey}
+	quote, err := appraisaltest.SignQuote(ak, pcrs, []byte("n"))
+	require.NoError(t, err)
+	result, err := appraiser.AppraiseQuote(ctx, tenant, &appraisal.AppraiseQuoteRequest{
+		AKCertificatePEM: certPEM(akCert),
+		EKCertificatePEM: certPEM(ekCert),
+		Quote:            quote.Attest,
+		Signature:        quote.Signature,
+		Nonce:            []byte("n"),
+		PCRs:             pcrs,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, claims.RootHardwareRooted, result.RootClass, "checks: %+v", result.Checks)
+}
+
+// akPermanentIdentifier reads the one permanentIdentifier otherName of
+// cert's subjectAltName.
+func akPermanentIdentifier(t *testing.T, cert *x509.Certificate) (string, asn1.ObjectIdentifier) {
+	t.Helper()
+	for _, ext := range cert.Extensions {
+		if !ext.Id.Equal(asn1.ObjectIdentifier{2, 5, 29, 17}) {
+			continue
+		}
+		var names asn1.RawValue
+		_, err := asn1.Unmarshal(ext.Value, &names)
+		require.NoError(t, err)
+		for in := names.Bytes; len(in) > 0; {
+			var name asn1.RawValue
+			rest, err := asn1.Unmarshal(in, &name)
+			require.NoError(t, err)
+			in = rest
+			if name.Class != asn1.ClassContextSpecific || name.Tag != 0 {
+				continue
+			}
+			var typeID asn1.ObjectIdentifier
+			value, err := asn1.Unmarshal(name.Bytes, &typeID)
+			require.NoError(t, err)
+			if !typeID.Equal(OIDPermanentIdentifier) {
+				continue
+			}
+			var wrapped asn1.RawValue
+			_, err = asn1.Unmarshal(value, &wrapped)
+			require.NoError(t, err)
+			var permanent TCGPermanentIdentifier
+			_, err = asn1.Unmarshal(wrapped.Bytes, &permanent)
+			require.NoError(t, err)
+			return permanent.IdentifierValue, permanent.Assigner
+		}
+	}
+	t.Fatal("the AK certificate carries no permanentIdentifier")
+	return "", nil
+}

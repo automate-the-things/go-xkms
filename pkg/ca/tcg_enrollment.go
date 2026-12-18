@@ -19,6 +19,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"crypto/x509"
 	"encoding/base64"
 	"fmt"
 	"log/slog"
@@ -237,6 +238,9 @@ type pendingEnrollment struct {
 	// (BeginAKActivation) certifies once the secret matches. Unset for a
 	// device enrollment.
 	akPublicKey crypto.PublicKey
+	// akEKCertificate is the EK certificate BeginAKActivation verified and
+	// sealed the challenge to; the AK certificate names its digest.
+	akEKCertificate *x509.Certificate
 }
 
 // pendingEnrollmentStore holds pending enrollments by id. The zero value
