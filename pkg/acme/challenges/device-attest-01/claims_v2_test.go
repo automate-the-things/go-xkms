@@ -317,6 +317,48 @@ func TestDeviceAttestRefusesTheTrustedFirmwareProfileFirst(t *testing.T) {
 	})
 }
 
+// The profile gate refuses an alias whose claims set or eat_profile it
+// cannot read rather than handing it to the registry verifier: an injected
+// RegisteredDeviceVerifier need not read the claims set, and evidence the
+// gate could not place must not reach it.
+func TestDeviceAttestRefusesUnreadableEvidenceFirst(t *testing.T) {
+	ctx := context.Background()
+	key := newP256Key(t)
+	verifier := acceptingRegistry{provisionedFor(t, key)}
+
+	unreadableSet := func(t *testing.T) []byte {
+		template := &x509.Certificate{
+			SerialNumber:       big.NewInt(14),
+			Subject:            pkix.Name{CommonName: "Test DICE Alias"},
+			NotBefore:          time.Now().Add(-time.Hour),
+			NotAfter:           time.Now().Add(time.Hour),
+			SignatureAlgorithm: x509.ECDSAWithSHA256,
+			ExtraExtensions: []pkix.Extension{
+				{Id: dice.OIDUccsEvidence, Value: []byte{0x82, 0x01, 0x02}},
+				ueidExtension(t),
+			},
+		}
+		leaf, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+		require.NoError(t, err)
+		return leaf
+	}
+	for name, leaf := range map[string][]byte{
+		"a claims set that does not decode": unreadableSet(t),
+		"an eat_profile that is neither a URI nor an OID": mintRawKeyAliasWithClaims(t, key, vectorClaimsWith(t, func(other map[int64][]byte) {
+			other[dice.ClaimEatProfile] = v2CBOR(t, 7)
+		})),
+		"an OID eat_profile this verifier does not know": mintRawKeyAliasWithClaims(t, key, vectorClaimsWith(t, func(other map[int64][]byte) {
+			other[dice.ClaimEatProfile] = v2CBOR(t, []byte{0x2B, 0x06, 0x01, 0x04, 0x01, 0x81, 0xE5, 0x41, 0x66, 0x09})
+		})),
+	} {
+		t.Run(name, func(t *testing.T) {
+			verified, err := VerifyAttestation(ctx, verifier, attestationPayload(t, diceLeafObject(leaf)), diceKeyAuth)
+			assert.ErrorIs(t, err, ErrCertificateChainInvalid)
+			assert.Nil(t, verified)
+		})
+	}
+}
+
 // THE ROW'S MALFORMED CLAIMS SET (dice-verification). The alias is signed by
 // the provisioned key and carries the right UEID; only its UCCS claims set
 // does not decode. pkg/attestation/dice is the one verifier on this path, so
