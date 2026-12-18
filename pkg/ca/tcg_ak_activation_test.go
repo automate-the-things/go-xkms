@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/tpm2"
 )
 
@@ -136,6 +137,23 @@ func TestCompleteAKActivation_CorrectSecretIssuesWithResidencyOIDs(t *testing.T)
 	stored, err := f.ca.certStore.GetCertificate("ak-SN-AK")
 	require.NoError(t, err)
 	assert.Equal(t, 0, stored.SerialNumber.Cmp(cert.SerialNumber))
+}
+
+// An activation-issued AK certificate names the EK it was activated against:
+// a permanentIdentifier carrying the EK certificate digest under the
+// tcg-on-ekPermIdSha256 assigner, the binding the appraiser checks.
+func TestCompleteAKActivation_StampsTheVerifiedEKDigest(t *testing.T) {
+	f := newAKActivationFixture(t)
+	challenge := f.begin(t)
+
+	cert, err := f.ca.CompleteAKActivation(context.Background(), challenge.ActivationID, f.lastSecret, f.request.TenantID)
+	require.NoError(t, err)
+
+	ek, err := x509.ParseCertificate(f.ekCertDER)
+	require.NoError(t, err)
+	assert.True(t, appraisal.AKNamesEK(cert, ek), "the activation-issued AK must name its EK under the TCG assigner")
+
+	assert.False(t, appraisal.AKNamesEK(cert, cert), "the AK names only the EK it was activated against")
 }
 
 // A holder without the EK private key can only guess. A wrong secret is

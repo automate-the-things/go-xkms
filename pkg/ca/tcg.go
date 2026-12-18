@@ -306,6 +306,15 @@ func (ca *CA) IssueAKCertificate(_ context.Context, _ *CertificateRequest, _ cry
 //   - NotAfter SHOULD use 99991231235959Z for indefinite validity
 //   - Key usage is limited to digital signature (attestation, quotes)
 func (ca *CA) issueAKCertificate(ctx context.Context, request *CertificateRequest, pubKey crypto.PublicKey) (*x509.Certificate, error) {
+	return ca.issueAKCertificateOfEK(ctx, request, pubKey, "")
+}
+
+// issueAKCertificateOfEK issues an AK certificate. A non-empty
+// ekPermanentIdentifier (the hex SHA-256 of the verified EK certificate) is
+// stamped into the certificate as a permanentIdentifier otherName under the
+// tcg-on-ekPermIdSha256 assigner, binding the AK to the EK it was activated
+// against.
+func (ca *CA) issueAKCertificateOfEK(ctx context.Context, request *CertificateRequest, pubKey crypto.PublicKey, ekPermanentIdentifier string) (*x509.Certificate, error) {
 	if !ca.initialized.Load() {
 		return nil, ErrNotInitialized
 	}
@@ -353,6 +362,15 @@ func (ca *CA) issueAKCertificate(ctx context.Context, request *CertificateReques
 		return nil, err
 	}
 
+	var otherNames []OtherName
+	if ekPermanentIdentifier != "" {
+		permID, err := MarshalPermanentIdentifier(ekPermanentIdentifier, OIDTCGOnEKPermIdSha256)
+		if err != nil {
+			return nil, err
+		}
+		otherNames = []OtherName{{TypeID: OIDPermanentIdentifier, Value: permID}}
+	}
+
 	cert, err := ca.issueTCGCertificate(ctx, signer, signingCert, &CertificateSpec{
 		Serial:             serial,
 		Subject:            akSubject,
@@ -363,6 +381,7 @@ func (ca *CA) issueAKCertificate(ctx context.Context, request *CertificateReques
 		Profile:            profile,
 		Request:            request,
 		SANS:               request.SANS,
+		OtherNames:         otherNames,
 	})
 	if err != nil {
 		return nil, err

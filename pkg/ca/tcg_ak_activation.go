@@ -114,6 +114,11 @@ func (ca *CA) BeginAKActivation(ctx context.Context, request *CertificateRequest
 	secretDigest := sha256.Sum256(secret)
 	clear(secret)
 
+	ekPermID, err := EKCertificatePermanentIdentifier(ekCert)
+	if err != nil {
+		return nil, err
+	}
+
 	now := time.Now()
 	expiresAt := now.Add(pendingEnrollmentTTL)
 	activationID, err := ca.pendingAKActivations.put(&pendingEnrollment{
@@ -122,6 +127,8 @@ func (ca *CA) BeginAKActivation(ctx context.Context, request *CertificateRequest
 		secretDigest: secretDigest,
 		expiresAt:    expiresAt,
 		akPublicKey:  akPub,
+
+		ekPermanentIdentifier: ekPermID,
 	}, now)
 	if err != nil {
 		return nil, err
@@ -172,7 +179,7 @@ func (ca *CA) CompleteAKActivation(ctx context.Context, activationID string, act
 		return nil, ErrTCGActivationSecretMismatch
 	}
 
-	return ca.issueAKCertificate(ctx, pending.request, pending.akPublicKey)
+	return ca.issueAKCertificateOfEK(ctx, pending.request, pending.akPublicKey, pending.ekPermanentIdentifier)
 }
 
 // restrictedSigningAKPublicKey parses a marshaled TPMT_PUBLIC and returns its

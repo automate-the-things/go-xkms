@@ -237,6 +237,13 @@ type pendingEnrollment struct {
 	// (BeginAKActivation) certifies once the secret matches. Unset for a
 	// device enrollment.
 	akPublicKey crypto.PublicKey
+
+	// ekPermanentIdentifier is the hex SHA-256 of the EK certificate a
+	// pending AK activation verified. CompleteAKActivation stamps it into the
+	// AK certificate as a permanentIdentifier under tcg-on-ekPermIdSha256, so
+	// the AK names the EK it was activated against. Unset for a device
+	// enrollment.
+	ekPermanentIdentifier string
 }
 
 // pendingEnrollmentStore holds pending enrollments by id. The zero value
