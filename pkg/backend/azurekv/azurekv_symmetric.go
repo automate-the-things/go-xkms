@@ -208,8 +208,14 @@ func (b *Backend) GetSymmetricKey(ctx context.Context, attrs *types.KeyAttribute
 	if err != nil {
 		return nil, err
 	}
-	if !found || resp.Value == nil {
+	if !found {
 		return nil, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: attrs.CN}
+	}
+	// A secret that exists but answered no value is not absent: reporting
+	// it as not found would let a get-or-create caller take the existing
+	// name as a provisioned key it cannot read (go-xkms#3292).
+	if resp.Value == nil {
+		return nil, &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("secret %q answered no value", attrs.CN)}
 	}
 	keyBytes, err := base64.StdEncoding.DecodeString(*resp.Value)
 	if err != nil {

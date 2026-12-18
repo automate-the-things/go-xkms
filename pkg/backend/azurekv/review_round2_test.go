@@ -150,3 +150,18 @@ func TestAdopt_MigratesThePreUpgradeRecord(t *testing.T) {
 		t.Errorf("after Delete ListKeys = %v, want nothing", seen)
 	}
 }
+
+// TestGetSymmetricKey_SecretWithNoValue: an owned secret that answers no
+// value is a retrieval failure, never ErrKeyNotFound, so a get-or-create
+// caller (EnsureSealKey) never takes it as provisioned.
+func TestGetSymmetricKey_SecretWithNoValue(t *testing.T) {
+	b, _, secrets := tenantCheckBackend(t)
+	attrs := symmetricTenantAttrs("seal-empty", "")
+	secrets.SetSecretValue(vaultName(attrs), nil)
+	secrets.SetSecretTags(vaultName(attrs), withOwnerTags(nil, attrs.TenantID))
+
+	_, err := b.GetSymmetricKey(context.Background(), attrs)
+	if !errors.Is(err, ErrKeyRetrievalFailed) || errors.Is(err, backend.ErrKeyNotFound) {
+		t.Errorf("GetSymmetricKey of a secret with no value error = %v, want ErrKeyRetrievalFailed and not ErrKeyNotFound", err)
+	}
+}
