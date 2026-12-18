@@ -645,9 +645,4 @@ type SignOptions struct {
 	// key's algorithm, passes it to Linter, and signs with the issuing key
 	// only when Linter returns nil.
 	Linter Linter
-
-	// issuedKey, set only by IssueCertificateWithProfile, names the
-	// CA-held key the certificate is issued for: signCSR records it by
-	// serial before it publishes the certificate.
-	issuedKey *types.KeyAttributes
 }
