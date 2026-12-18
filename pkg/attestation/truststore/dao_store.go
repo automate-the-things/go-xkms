@@ -253,7 +253,8 @@ type ConfigRoot struct {
 // distinct from Add: a root the store holds is left as stored (its current
 // purpose, a quarantine included, wins) and only marked as a config root;
 // a removed config root's tombstone refuses the seed, so the removal
-// persists across restarts. Every root is validated before any write, and
+// persists across restarts, and a root a held signed list carries is left
+// to the list. Every root is validated before any write, and
 // a write that fails rolls back the records this call created, so a
 // rejected seed publishes nothing new to the other nodes.
 func (s *DAOStore) SeedConfig(ctx context.Context, roots []ConfigRoot) error {
@@ -275,8 +276,21 @@ func (s *DAOStore) SeedConfig(ctx context.Context, roots []ConfigRoot) error {
 		return err
 	}
 	defer unlock()
+	// A root a held list carries is held by the list: seeding it would
+	// grant the certificate a second purpose, so it is left to the list.
+	_, listed, err := s.listedRoots(ctx)
+	if err != nil {
+		return err
+	}
+	carried := make(map[string]struct{}, len(listed))
+	for _, root := range listed {
+		carried[root.Fingerprint] = struct{}{}
+	}
 	var created []*TrustCertEntity
 	for _, root := range roots {
+		if _, held := carried[Fingerprint(root.Cert)]; held {
+			continue
+		}
 		entity, err := s.seedConfigRoot(ctx, root.Cert, root.Purpose)
 		if err != nil && !errors.Is(err, ErrCertificateExists) {
 			s.rollbackSeed(created)
@@ -413,7 +427,9 @@ func (d daoImporter) AddCertificateWithOptions(cert *x509.Certificate, opts *Add
 // holds are refused with ErrRootListManaged: only a newer list changes
 // those roots (docs/SPEC.md trust-root-list-sync). A record of another
 // purpose is changed even when a list of another purpose carries the same
-// certificate: that list's grant is left as it is.
+// certificate: that list's grant is left as it is. Its quarantine is
+// refused with ErrRootListManaged, since the list's grant would keep the
+// root anchoring chains.
 func (s *DAOStore) SetPurpose(ctx context.Context, fingerprint string, purpose CertPurpose) (*CertMetadata, error) {
 	if s.closed.Load() {
 		return nil, ErrStoreClosed
@@ -456,6 +472,18 @@ func (s *DAOStore) changeRecord(ctx context.Context, fingerprint string, into Ce
 	}
 	if _, replaced := managed[into]; into != "" && replaced {
 		return nil, &DetailError{Err: ErrRootListManaged, Detail: fmt.Sprintf(": the %s roots are replaced by a signed list", into)}
+	}
+	if into == PurposeSynced {
+		// A quarantine withdraws the root by its fingerprint: while a held
+		// list carries the same certificate the list's grant stands, so a
+		// quarantine of the record alone would report a withdrawal that
+		// does not take effect.
+		for _, root := range listed {
+			if root.Fingerprint == fingerprint {
+				list := managed[CertPurpose(root.Purpose)]
+				return nil, &DetailError{Err: ErrRootListManaged, Detail: fmt.Sprintf(": %s is carried by the %s list %d", fingerprint, list.Purpose, list.Sequence)}
+			}
+		}
 	}
 
 	if s.ownershipChecked != nil {
@@ -670,7 +698,11 @@ func (s *DAOStore) PlatformRootSnapshot() (PlatformRootSnapshot, error) {
 	}
 	snap := PlatformRootSnapshot{Quarantined: quarantined, Removed: removed}
 	for _, list := range lists {
-		snap.Positions = append(snap.Positions, list.position())
+		// Only the lists the judgement reads are reported: a list of
+		// another purpose neither withdraws nor restores a root for it.
+		if purpose := CertPurpose(list.Purpose); purpose == PurposeSynced || purpose == AttestationKeyRootPurpose {
+			snap.Positions = append(snap.Positions, list.position())
+		}
 	}
 	return snap, nil
 }
@@ -680,7 +712,8 @@ func (s *DAOStore) PlatformRootSnapshot() (PlatformRootSnapshot, error) {
 // whose grants and withdrawals bind a tenant's ak-root endorsement.
 const AttestationKeyRootPurpose = PurposeTPMManufacturer
 
-// maxSnapshotReads bounds the reads platformWithdrawals makes of a store
+// maxSnapshotReads bounds the reads platformWithdrawals and
+// effectiveEntities make of a store
 // whose root lists keep changing under it.
 const maxSnapshotReads = 5
 
@@ -842,35 +875,49 @@ func (s *DAOStore) List(ctx context.Context) ([]*x509.Certificate, []*CertMetada
 
 // effectiveEntities returns the records of the effective root set: the live
 // records of the purposes no held list replaced, in scan's order, then the
-// roots the held lists carry, sorted by subject.
+// roots the held lists carry, sorted by subject. The lists and the records
+// are read as of one state of the lists: the list records are read again
+// after the individual records, and the whole read is repeated when a list
+// was applied in between, so no root is reported both from a replaced list
+// and from a record its replacement allowed.
 func (s *DAOStore) effectiveEntities(ctx context.Context, scan qrdbsdk.PageQuery) ([]*TrustCertEntity, error) {
-	managed, listed, err := s.listedRoots(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if s.snapshotRead != nil {
-		s.snapshotRead()
-	}
-	var entities []*TrustCertEntity
-	err = s.dao.ForEachPage(ctx, scan, func(result qrdbsdk.PageResult[*TrustCertEntity]) error {
-		for _, entity := range result.Entities {
-			if isTombstone(entity) {
-				continue
-			}
-			// A root added one by one to a purpose a signed list
-			// replaced anchors nothing: the list's roots are listed.
-			if _, superseded := managed[CertPurpose(entity.Purpose)]; superseded {
-				continue
-			}
-			entities = append(entities, entity)
+	for attempt := 0; attempt < maxSnapshotReads; attempt++ {
+		lists, err := s.allRootLists(ctx)
+		if err != nil {
+			return nil, err
 		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
+		if s.snapshotRead != nil {
+			s.snapshotRead()
+		}
+		managed, listed := s.rootsOfLists(lists)
+		var entities []*TrustCertEntity
+		err = s.dao.ForEachPage(ctx, scan, func(result qrdbsdk.PageResult[*TrustCertEntity]) error {
+			for _, entity := range result.Entities {
+				if isTombstone(entity) {
+					continue
+				}
+				// A root added one by one to a purpose a signed list
+				// replaced anchors nothing: the list's roots are listed.
+				if _, superseded := managed[CertPurpose(entity.Purpose)]; superseded {
+					continue
+				}
+				entities = append(entities, entity)
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		after, err := s.allRootLists(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if sameLists(lists, after) {
+			sort.SliceStable(listed, func(i, j int) bool { return listed[i].Subject < listed[j].Subject })
+			return append(entities, listed...), nil
+		}
 	}
-	sort.SliceStable(listed, func(i, j int) bool { return listed[i].Subject < listed[j].Subject })
-	return append(entities, listed...), nil
+	return nil, &SentinelCauseError{Sentinel: ErrStorageRead, Cause: errors.New("trust-root lists changed during every read")}
 }
 
 // Delete removes a trusted certificate by its SHA-256 fingerprint.
