@@ -293,7 +293,7 @@ func (s *XKMSService) RunKeyPurge(ctx context.Context, ticks <-chan time.Time) {
 		case <-ctx.Done():
 			return
 		case now := <-ticks:
-			purged, err := s.PurgeAllDueKeys(ctx, now)
+			purged, err := s.PurgeAllDueKeys(sweepContext(ctx), now)
 			if errors.Is(err, ErrKeyPoliciesNotConfigured) {
 				continue
 			}
