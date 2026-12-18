@@ -77,7 +77,7 @@ A field of the key's policy record (`keypolicy.Policy`), **new**: `Release *Rele
 | `PlatformClasses` | list of class names | The result's platform class must be one of these | refused at policy write: at least one class is required |
 | `ReferenceValues` | list of names | The result must have been appraised against one of these stored reference values | refused at policy write |
 | `LaunchMeasurements` | list of digests | Each must appear as a launch entry in the measurement log the evidence covers | no launch condition (a node-level key) |
-| `ForbidExceptions` | bool | The log holds no policy-exception entry since boot | exceptions do not block |
+| `AllowExceptions` | bool | Policy-exception entries in the log since boot do not block the release | exceptions refused: the log must hold no policy-exception entry since boot |
 | `MinTCB` | class-specific TCB value | The reported TCB is at or above it | the reference values' floor applies alone |
 | `MaxEvidenceAge` | duration | Section 3 | the server's configured maximum |
 
@@ -127,7 +127,7 @@ In this order; the first failure ends the call with the error named in section 1
 6. The evidence binds the nonce, the algorithm parameters and the recipient key (section 3), and a suite of the offer is in the allowed set.
 7. The result's platform class is in `PlatformClasses`, and its TCB meets `MinTCB`.
 8. The measurement log replays to the register values in the evidence, and holds every digest in `LaunchMeasurements`.
-9. With `ForbidExceptions`, the log holds no policy-exception entry.
+9. Unless `AllowExceptions` is set, the log holds no policy-exception entry.
 10. The result is stored with its identifier, the key is wrapped (section 8), and a release record is written.
 
 A stored result is affirming for later relying-party decisions until the earliest of: the maximum result age configured for the tenant, a newer result for the same node that is not affirming, or the revocation of the node's identity. A relying party that needs fresher state asks for new Evidence.
