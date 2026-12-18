@@ -248,8 +248,46 @@ func EnsureSealKey(
 	switch {
 	case errors.Is(err, backend.ErrKeyNotAdopted):
 		return &ErrSealKeyNotAdopted{Strategy: string(id), CN: keyAttrs.CN, Err: err}
-	case err != nil && !errors.Is(err, backend.ErrKeyAlreadyExists):
+	case errors.Is(err, backend.ErrKeyAlreadyExists):
+		// Something holds the name: a key another start-up made, or a
+		// reservation an interrupted create left, or an object of another
+		// kind. Only a usable symmetric key of the configured size is the
+		// seal key (go-xkms#3292).
+		return usableSealKey(ctx, id, symProvider, keyAttrs, err)
+	case err != nil:
 		return err
+	}
+	return nil
+}
+
+// errSealKeyUnresolved reports a seal key name that is taken by something
+// other than a usable symmetric key of the configured size. It matches
+// backend.ErrKeyAlreadyExists.
+type errSealKeyUnresolved struct {
+	strategy string
+	cn       string
+	reason   string
+	err      error
+}
+
+func (e *errSealKeyUnresolved) Error() string {
+	return fmt.Sprintf("seal: %s seal key %q exists but is not a usable seal key: %s: %v", e.strategy, e.cn, e.reason, e.err)
+}
+
+func (e *errSealKeyUnresolved) Unwrap() error { return e.err }
+
+// usableSealKey re-reads the seal key after a create found its name taken,
+// and succeeds only for a symmetric key of the configured size.
+func usableSealKey(ctx context.Context, id StrategyID, provider types.SymmetricKeyProvider, keyAttrs *types.KeyAttributes, exists error) error {
+	key, err := provider.GetSymmetricKey(ctx, keyAttrs)
+	if err != nil {
+		return &errSealKeyUnresolved{strategy: string(id), cn: keyAttrs.CN, reason: "it cannot be read as a symmetric key", err: errors.Join(exists, err)}
+	}
+	if key == nil {
+		return &errSealKeyUnresolved{strategy: string(id), cn: keyAttrs.CN, reason: "no key was returned", err: exists}
+	}
+	if want := keyAttrs.SymmetricAlgorithm.KeySize(); want != 0 && key.KeySize() != want {
+		return &errSealKeyUnresolved{strategy: string(id), cn: keyAttrs.CN, reason: fmt.Sprintf("it is %d bits, want %d", key.KeySize(), want), err: exists}
 	}
 	return nil
 }
