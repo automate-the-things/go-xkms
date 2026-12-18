@@ -347,6 +347,9 @@ func TestReleaseKey_OmittedMaxAgeUsesConfiguredMaximum(t *testing.T) {
 		{"no configured maximum", nil, 0, ReasonInvalidCondition},
 		{"non-positive configures none", []Option{WithMaxEvidenceAge(0)}, 0, ReasonInvalidCondition},
 		{"negative configures none", []Option{WithMaxEvidenceAge(-time.Minute)}, 0, ReasonInvalidCondition},
+		// A later non-positive option clears an earlier maximum (#3434).
+		{"zero after positive clears", []Option{WithMaxEvidenceAge(2 * time.Minute), WithMaxEvidenceAge(0)}, 0, ReasonInvalidCondition},
+		{"negative after positive clears", []Option{WithMaxEvidenceAge(2 * time.Minute), WithMaxEvidenceAge(-time.Minute)}, 0, ReasonInvalidCondition},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
