@@ -192,3 +192,24 @@ func TestCA_Load_WrongKeyPasswordIsNotIncomplete(t *testing.T) {
 	assert.NotErrorIs(t, err, ErrCertificateNotFound)
 	assert.False(t, loaded.IsInitialized())
 }
+
+// TestCA_Load_LostEndorsementCertificateIsIncomplete: an established CA that
+// lost only its TPM endorsement intermediate's certificate keeps that
+// issuer's key, so Load reports ErrCAIncomplete and writes no new
+// certificate. Provisioning stays for a hierarchy that never had the issuer
+// (TestLoad_ProvisionsMissingEndorsementIntermediate).
+func TestCA_Load_LostEndorsementCertificateIsIncomplete(t *testing.T) {
+	f := newPartialFixture(t, true)
+	f.deleteCert(t, partialEndorseCN)
+	before := f.state(t)
+	require.Empty(t, before.serials[partialEndorseCN])
+
+	loaded := f.instance()
+	err := loaded.Load(context.Background())
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrCAIncomplete)
+	assert.NotErrorIs(t, err, ErrCertificateNotFound)
+	assert.Contains(t, err.Error(), partialEndorseCN)
+	assert.False(t, loaded.IsInitialized())
+	assert.Equal(t, before, f.state(t), "Load must not re-issue the endorsement certificate")
+}
