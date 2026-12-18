@@ -176,7 +176,7 @@ func TestMCPToolHandler_ErrorCodesReachCaller(t *testing.T) {
 		// AttestKey), so this fails fast on the KeyProvider type assertion with
 		// xkms.ErrOperationNotSupported -- errors_keyops.go's only sentinel with
 		// a code distinct from ErrCodeInternalError.
-		res := callXKMSTool(t, client, context.Background(), "xkms_attestKey", map[string]any{
+		res := callXKMSTool(t, client, systemCallerCtx(), "xkms_attestKey", map[string]any{
 			"backend": "software",
 			"key_id":  "does-not-matter",
 		})
