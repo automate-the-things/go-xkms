@@ -119,12 +119,17 @@ The appraiser still anchors on the tenant's `ak-root` endorsements; the store
 only withdraws them (`PlatformRootSnapshot`, `dao_store.go`). A root is
 withdrawn when:
 
-- the `tpm-manufacturer` list (`AttestationKeyRootPurpose`) drops it; only a
+- the `tpm-manufacturer` list drops it; only a
   newer list of that purpose restores it. A list of another purpose (for
   example `image-signer`) neither withdraws nor restores a root for this
   judgement: an authority's list speaks for its own purpose;
 - it is quarantined, removed (a tombstone) or dropped by the quarantine list,
   and the current `tpm-manufacturer` list does not carry it.
+
+A quarantine of a root a held list of any purpose carries is refused
+(`ErrRootListManaged`): the list's grant would keep the root anchoring. The
+snapshot reports the positions of the quarantine and `tpm-manufacturer` lists
+only, the lists its withdrawals are judged by.
 
 The snapshot reads the lists again after the individual records and repeats
 the whole read when a list was applied in between, so an older list is never
