@@ -263,7 +263,6 @@ func TestAppraisalServerOnlyNotReExported(t *testing.T) {
 	}
 }
 
-
 // serverOnlyMethods names methods the server's appraisers share that the
 // Appraiser alias must not carry: the SPEC row virtual-tpm-appraisal has
 // the verifier apply platform trust-root withdrawals and names no public

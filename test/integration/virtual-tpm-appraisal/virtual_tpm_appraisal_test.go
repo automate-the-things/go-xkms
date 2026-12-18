@@ -82,14 +82,14 @@ type recorded struct {
 	// HostNonce and the host's signed reference values. The host result
 	// the vm layer rests on is the one AppraiseHost stores for it at the
 	// recorded clock, never a recorded verdict.
-	HostEK                  []byte               `json:"host-ek"`
-	HostAK                  []byte               `json:"host-ak"`
-	HostNonce               []byte               `json:"host-nonce"`
-	HostQuote               *vtpmappraisal.Quote `json:"host-quote"`
+	HostEK    []byte               `json:"host-ek"`
+	HostAK    []byte               `json:"host-ak"`
+	HostNonce []byte               `json:"host-nonce"`
+	HostQuote *vtpmappraisal.Quote `json:"host-quote"`
 	// HostEventLog is the host's boot event log: replaying it gives the
 	// registers HostQuote quotes, so the host appraisal's event-log check
 	// passes, as the vm layer requires.
-	HostEventLog []byte `json:"host-event-log"`
+	HostEventLog            []byte               `json:"host-event-log"`
 	HostReferenceValuesName string               `json:"host-reference-values-name"`
 	HostReferenceValues     []byte               `json:"host-reference-values"`
 	VTPMEK                  []byte               `json:"vtpm-ek"`
