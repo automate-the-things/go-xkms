@@ -144,23 +144,22 @@ func TestCompositeRotateKey_AzureSoftDeleteSealKey(t *testing.T) {
 	require.NoError(t, err)
 	oldRaw, err := generated.Raw()
 	require.NoError(t, err)
-
-	rotated, err := ks.RotateKey(ctx, attrs)
+	sealed, err := kv.Seal(ctx, []byte("seal"), &types.SealOptions{KeyAttributes: attrs})
 	require.NoError(t, err)
+
+	// A secret-held key is not rotated: Unseal reads the latest version,
+	// so the composite neither deletes nor generates.
+	_, err = ks.RotateKey(ctx, attrs)
+	require.ErrorIs(t, err, azurekv.ErrUnsupportedOperation)
 	require.Zero(t, vault.deleteCount(), "rotation deleted the active secret")
 
-	sym, ok := rotated.(types.SymmetricKey)
-	require.True(t, ok, "rotated key is %T, want types.SymmetricKey", rotated)
-	newRaw, err := sym.Raw()
+	kept, err := kv.GetSymmetricKey(ctx, attrs)
 	require.NoError(t, err)
-	require.Len(t, newRaw, len(oldRaw))
-	require.False(t, bytes.Equal(newRaw, oldRaw), "rotation kept the old value")
+	keptRaw, err := kept.Raw()
+	require.NoError(t, err)
+	require.True(t, bytes.Equal(keptRaw, oldRaw), "a refused rotation changed the key")
 
-	enc, err := kv.SymmetricEncrypter(ctx, attrs)
-	require.NoError(t, err)
-	sealed, err := enc.Encrypt([]byte("seal"), &types.EncryptOptions{})
-	require.NoError(t, err)
-	opened, err := enc.Decrypt(sealed, &types.DecryptOptions{})
+	opened, err := kv.Unseal(ctx, sealed, &types.UnsealOptions{KeyAttributes: attrs})
 	require.NoError(t, err)
 	require.Equal(t, []byte("seal"), opened)
 }

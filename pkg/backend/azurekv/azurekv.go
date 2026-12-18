@@ -1622,10 +1622,21 @@ func (b *Backend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) err
 		return err
 	}
 
-	// A symmetric key is a secret: a new version of it is written, with
-	// the owner tags, and the old one is never deleted (go-xkms#3292).
+	// A symmetric key is held by an oct key in the Keys API (made by
+	// CreateSecretKey or adopted) or by a secret (made by
+	// GenerateSymmetricKey). The owned holder is resolved first: an oct
+	// key rotates through the Keys API below, as an asymmetric key does.
+	// A secret-held key is not rotated: Unseal reads the latest secret
+	// version, so data sealed under the old version could not be opened
+	// (go-xkms#3292).
 	if attrs.IsSymmetric() {
-		return b.rotateSecret(ctx, attrs)
+		_, found, err := b.ownedKey(ctx, attrs)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return b.refuseSecretRotation(ctx, attrs)
+		}
 	}
 
 	// Only the owner's tenant rotates a key (go-xkms#3322). A rotation of

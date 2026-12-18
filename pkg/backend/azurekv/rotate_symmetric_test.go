@@ -22,12 +22,14 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
-// TestRotateKey_SymmetricWritesNewSecretVersion checks that a symmetric key
-// is rotated by writing a new value of the same size on the existing secret,
-// with the owner tags, never by deleting the secret (go-xkms#3292).
-func TestRotateKey_SymmetricWritesNewSecretVersion(t *testing.T) {
+// TestRotateKey_SymmetricSecretIsRefused checks that a symmetric key held by
+// a secret is not rotated: Unseal reads the latest secret version, so a new
+// version would make sealed data unreadable. The refusal is typed, writes
+// nothing, and data sealed before it still unseals (go-xkms#3292).
+func TestRotateKey_SymmetricSecretIsRefused(t *testing.T) {
 	ctx := context.Background()
 	b, _, secrets := tenantCheckBackend(t)
 	attrs := symmetricTenantAttrs("seal-rotate", "tenant-a")
@@ -35,69 +37,29 @@ func TestRotateKey_SymmetricWritesNewSecretVersion(t *testing.T) {
 	if _, err := b.GenerateSymmetricKey(ctx, attrs); err != nil {
 		t.Fatalf("GenerateSymmetricKey() error = %v", err)
 	}
-	before, err := b.GetSymmetricKey(ctx, attrs)
+	sealed, err := b.Seal(ctx, []byte("sealed before rotation"), &types.SealOptions{KeyAttributes: attrs})
 	if err != nil {
-		t.Fatalf("GetSymmetricKey() error = %v", err)
-	}
-	oldRaw, _ := before.Raw()
-
-	if err := b.RotateKey(ctx, attrs); err != nil {
-		t.Fatalf("RotateKey() error = %v", err)
-	}
-	if got := secrets.SetSecretCallCount(); got != 2 {
-		t.Fatalf("SetSecret calls = %d, want 2 (create, then one new version)", got)
+		t.Fatalf("Seal() error = %v", err)
 	}
 
-	after, err := b.GetSymmetricKey(ctx, attrs)
+	if err := b.RotateKey(ctx, attrs); !errors.Is(err, ErrUnsupportedOperation) {
+		t.Fatalf("RotateKey() error = %v, want ErrUnsupportedOperation", err)
+	}
+	if got := secrets.SetSecretCallCount(); got != 1 {
+		t.Fatalf("SetSecret calls = %d, want 1 (the create only)", got)
+	}
+	plain, err := b.Unseal(ctx, sealed, &types.UnsealOptions{KeyAttributes: attrs})
 	if err != nil {
-		t.Fatalf("GetSymmetricKey() after rotation error = %v", err)
+		t.Fatalf("Unseal() after a refused rotation error = %v", err)
 	}
-	newRaw, _ := after.Raw()
-	if len(newRaw) != len(oldRaw) {
-		t.Fatalf("rotated key is %d bytes, want %d", len(newRaw), len(oldRaw))
-	}
-	if bytes.Equal(newRaw, oldRaw) {
-		t.Fatal("rotated key has the old value")
+	if !bytes.Equal(plain, []byte("sealed before rotation")) {
+		t.Fatal("Unseal() returned other data")
 	}
 
-	// The new version carries the owner: another tenant is refused it.
+	// Another tenant is not told the secret exists.
 	other := symmetricTenantAttrs("seal-rotate", "tenant-b")
-	if _, err := b.GetSymmetricKey(ctx, other); err == nil {
-		t.Fatal("GetSymmetricKey() by another tenant succeeded after rotation")
-	}
-	if err := b.RotateKey(ctx, other); err == nil {
-		t.Fatal("RotateKey() by another tenant succeeded")
-	}
-	if got := secrets.SetSecretCallCount(); got != 2 {
-		t.Fatalf("SetSecret calls = %d after a refused rotation, want 2", got)
-	}
-}
-
-// TestRotateKey_SymmetricWriteFailureKeepsOldValue checks that a failed
-// write of the new version fails the rotation and leaves the old value.
-func TestRotateKey_SymmetricWriteFailureKeepsOldValue(t *testing.T) {
-	ctx := context.Background()
-	b, _, secrets := tenantCheckBackend(t)
-	attrs := symmetricTenantAttrs("seal-rotate-fail", "tenant-a")
-
-	if _, err := b.GenerateSymmetricKey(ctx, attrs); err != nil {
-		t.Fatalf("GenerateSymmetricKey() error = %v", err)
-	}
-	before, _ := b.GetSymmetricKey(ctx, attrs)
-	oldRaw, _ := before.Raw()
-
-	secrets.SetSetError(errors.New("vault unavailable"))
-	if err := b.RotateKey(ctx, attrs); err == nil {
-		t.Fatal("RotateKey() succeeded while the secret could not be written")
-	}
-	secrets.SetSetError(nil)
-
-	after, err := b.GetSymmetricKey(ctx, attrs)
-	if err != nil {
-		t.Fatalf("GetSymmetricKey() after failed rotation error = %v", err)
-	}
-	if got, _ := after.Raw(); !bytes.Equal(got, oldRaw) {
-		t.Fatal("a failed rotation changed the key")
+	if err := b.RotateKey(ctx, other); err == nil || errors.Is(err, ErrUnsupportedOperation) {
+		t.Fatalf("RotateKey() by another tenant error = %v, want the owner refusal", err)
 	}
 }
 

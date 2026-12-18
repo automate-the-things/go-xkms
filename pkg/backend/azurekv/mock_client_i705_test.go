@@ -371,8 +371,8 @@ func TestMockKeyVaultClient_Decrypt_UnsupportedKeyType(t *testing.T) {
 }
 
 // TestMockKeyVaultClient_RotateKey_Errors proves RotateKey reports a
-// missing key and refuses to rotate a symmetric key, which this mock (like
-// real Key Vault's oct keys) doesn't support rotating.
+// missing key and rotates an oct key to a new version, as the Keys API's
+// Rotate Key operation does for a Managed HSM oct-HSM key.
 func TestMockKeyVaultClient_RotateKey_Errors(t *testing.T) {
 	m := NewMockKeyVaultClient()
 	if _, err := m.RotateKey(context.Background(), "missing", nil); err == nil {
@@ -384,8 +384,12 @@ func TestMockKeyVaultClient_RotateKey_Errors(t *testing.T) {
 	}, nil); err != nil {
 		t.Fatalf("CreateKey() error = %v", err)
 	}
-	if _, err := m.RotateKey(context.Background(), "symmetric-rotate", nil); err == nil {
-		t.Error("RotateKey() expected error rotating a symmetric key, got nil")
+	resp, err := m.RotateKey(context.Background(), "symmetric-rotate", nil)
+	if err != nil {
+		t.Fatalf("RotateKey() of an oct key error = %v", err)
+	}
+	if resp.Key == nil || resp.Key.KID == nil || *resp.Key.KID != "https://mock-vault.vault.azure.net/keys/symmetric-rotate/2" {
+		t.Errorf("RotateKey() of an oct key answered %+v, want version 2", resp.Key)
 	}
 }
 

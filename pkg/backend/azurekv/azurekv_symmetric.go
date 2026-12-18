@@ -215,49 +215,20 @@ func (b *Backend) ownedSecret(ctx context.Context, attrs *types.KeyAttributes) (
 	return name, resp, true, checkOwnerTags("secret", name, resp.Tags, attrs)
 }
 
-// rotateSecret rotates the symmetric key attrs names by writing a new
-// version of the secret that holds it: a new random value of the same size,
-// with the owner tags, set in the one call that writes it. The old version
-// stays in the vault and nothing is deleted: on a soft-delete vault a
-// deleted name stays reserved, so a delete-then-create rotation would lose
-// the active key (go-xkms#3292). Only the owner's tenant rotates the key; a
-// secret that cannot be written fails the call and leaves the old version
-// the active one.
-func (b *Backend) rotateSecret(ctx context.Context, attrs *types.KeyAttributes) error {
-	name, resp, found, err := b.ownedSecret(ctx, attrs)
+// refuseSecretRotation answers a rotation of a symmetric key held by a
+// secret. It is refused before anything is written: Unseal reads the latest
+// secret version, so a new version would make data sealed under the old one
+// unreadable (go-xkms#3292). Only the owner's tenant is told the key exists;
+// a missing secret is ErrKeyNotFound.
+func (b *Backend) refuseSecretRotation(ctx context.Context, attrs *types.KeyAttributes) error {
+	name, _, found, err := b.ownedSecret(ctx, attrs)
 	if err != nil {
 		return err
 	}
 	if !found {
 		return &errs.Detail{Err: backend.ErrKeyNotFound, Detail: attrs.CN}
 	}
-	if resp.Value == nil {
-		return &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("secret %q answered no value", name)}
-	}
-	old, err := base64.StdEncoding.DecodeString(*resp.Value)
-	if err != nil {
-		return &errs.Wrapped{Msg: "failed to decode secret", Err: err}
-	}
-	size := len(old)
-	clear(old)
-	if size != 16 && size != 24 && size != 32 {
-		return &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("secret %q holds a %d-byte value, not an AES key", name, size)}
-	}
-	keyBytes := make([]byte, size)
-	defer clear(keyBytes)
-	if _, err := rand.Read(keyBytes); err != nil {
-		return &errs.Wrapped{Msg: "failed to generate random key", Err: err}
-	}
-	if err := b.storeSymmetricKeySecret(ctx, name, keyBytes, attrs); err != nil {
-		return &errs.Wrapped{Msg: "failed to write the rotated secret", Err: err}
-	}
-	// The new value starts its own nonce and byte count.
-	if b.tracker != nil {
-		if err := b.tracker.ResetTracking(attrs.ID()); err != nil {
-			fmt.Printf("Warning: failed to reset AEAD tracking after rotation: %v\n", err)
-		}
-	}
-	return nil
+	return &errs.Detail{Err: ErrUnsupportedOperation, Detail: fmt.Sprintf("secret %q is not rotated: Unseal reads only the latest secret version, so the version that sealed earlier data could not be resolved", name)}
 }
 
 // GetSymmetricKey retrieves an existing symmetric key from Azure Key Vault.

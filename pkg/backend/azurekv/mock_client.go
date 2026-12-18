@@ -827,6 +827,17 @@ func (m *MockKeyVaultClient) RotateKey(ctx context.Context, name string, options
 		}
 		newPublicKey = &newPrivateKey.(*ecdsa.PrivateKey).PublicKey
 
+	case azkeys.KeyTypeOct, azkeys.KeyTypeOctHSM:
+		keySize := int32(256)
+		if mock.keySize != nil {
+			keySize = *mock.keySize
+		}
+		secretBytes := make([]byte, keySize/8)
+		if _, err := rand.Read(secretBytes); err != nil {
+			return azkeys.RotateKeyResponse{}, err
+		}
+		newPrivateKey = secretBytes
+
 	default:
 		return azkeys.RotateKeyResponse{}, &errs.Message{Msg: fmt.Sprintf("key rotation not supported for key type: %v", mock.keyType)}
 	}
