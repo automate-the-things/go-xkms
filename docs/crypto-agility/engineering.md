@@ -33,7 +33,7 @@ What a build supports is what the discovery verb reports (`Algorithms`, `XKMSSer
 | post-quantum | `ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87` | `ML-KEM-768`, `ML-KEM-1024` suites (`ML-KEM-512` outside FIPS mode only) |
 | hybrid | a classical signature and an `ML-DSA-*` signature over the same bytes, both required | a suite whose KEM is a `+` pair, both shared secrets feeding the KDF |
 
-Post-quantum and hybrid are offered where go-xkms implements them. Today that is key generation, signing and encapsulation with ML-DSA and ML-KEM keys and ML-DSA signatures on transparency-log heads; certificates, image signatures and key-encapsulation suites in those classes arrive with the rows that add them, and until then the discovery verb does not list them.
+Post-quantum and hybrid are offered for every use in section 3. The hybrid signature form is two signatures over the same bytes, one classical and one ML-DSA, with the signed payload naming both. Certificates of the internal PKI are pure ML-DSA, and a certificate in the ITU-T alternative-signature form is verified only (`pq-x509`); the CA issues none, and issuance in the IETF LAMPS composite form is separate work that starts once that specification is published. The hybrid key-establishment form is an HPKE suite whose KEM combines ML-KEM with an elliptic-curve DH (`DHKEM-X25519+ML-KEM-768`; in a FIPS build `DHKEM-P-256+ML-KEM-768`), and the TLS group `X25519MLKEM768` (`SecP256r1MLKEM768` in a FIPS build). A class with no implementation for a use is reported absent by the discovery verb until its row ships.
 
 ## 3. Uses and defaults
 
@@ -41,19 +41,20 @@ A default is what is used when neither side states a preference and policy allow
 
 | Use | Parameter carried | Where it is carried | Default |
 |---|---|---|---|
-| Key release wrap (`attested-key-release`) | key-encapsulation suite | `ReleaseRequest.Suites` (offer), `ReleaseResponse.Suite` (choice) | `DHKEM-P-256/HKDF-SHA-256/AES-256-GCM` |
+| Key release wrap (`attested-key-release`) | key-encapsulation suite | `ReleaseRequest.Suites` (offer), `ReleaseResponse.Suite` (choice) | the hybrid suite with KEM `DHKEM-X25519+ML-KEM-768` (FIPS build: `DHKEM-P-256+ML-KEM-768`), KDF `HKDF-SHA-256` and AEAD `AES-256-GCM` |
 | Evidence binding digest | hash | `ReleaseChallengeResponse.BindingHash`; the digest input names it | `SHA-512` |
 | Measurement log digests | hash | each log entry and the log header | `SHA-384`, or the bank the launch register provides |
 | Image layer key wrap (`image-key-wrap`) | key wrap, or a key-encapsulation suite | the ocicrypt key-provider annotation | `AES_256_KWP` under the tenant image key |
 | OpenTofu state and plan data key (`state-key-provider`) | data key algorithm | the key provider's metadata (`data_key`) | `AES-256-GCM`, wrapped under the tenant state key |
 | Image layer cipher | AEAD or the ocicrypt layer cipher | the layer's ocicrypt annotation | the ocicrypt default cipher, with an AEAD of the registry where the format allows one |
-| Signed documents: descriptors, policy documents, seeds, capability and usage records, reference values, release statements | signature algorithm (or a hybrid pair) | inside the signed payload and on each signature (section 5) | `ECDSA-SHA384` on `P-384` |
-| Unit and node certificates | key algorithm and curve; the issuer's signature algorithm | the certificate | subject key `ECDSA` on `P-256`; issuer signature as the tenant CA's key gives |
-| Kubernetes service-account tokens | signature algorithm | the token header's `alg`, mapped from the registry | `ECDSA-SHA256` on `P-256` |
-| Transparency-log heads | signature algorithm, more than one allowed | the signed note | the log key's algorithm; an `ML-DSA-*` co-signature when the tenant has such a key |
+| Signed documents: descriptors, policy documents, seeds, capability and usage records, reference values, release statements | signature algorithm (or a hybrid pair) | inside the signed payload and on each signature (section 5) | the hybrid pair `ECDSA-SHA384+ML-DSA-65` (`P-384`) |
+| Unit and node certificates | key algorithm and curve; the issuer's signature algorithm | the certificate | an `ECDSA` `P-256` certificate for the TLS handshake and an `ML-DSA-65` certificate for the session proof (`pq-tls-auth`) |
+| Kubernetes service-account tokens | signature algorithm | the token header's `alg`, mapped from the registry | `ECDSA-SHA256` on `P-256`; upstream verifiers fix the JOSE algorithms |
+| Transparency-log heads | signature algorithm, more than one allowed | the signed note | the log key's algorithm, co-signed with `ML-DSA-65` |
 | LUKS2 volumes (`luks-key-release`) | cipher, key size, key-derivation function, integrity mode | the LUKS2 header | `aes-xts-plain64`; integrity mode none unless go-luks2 `integrity` is used |
 | Stored secrets and sealed blobs | AEAD | the blob's header | `AES-256-GCM` |
-| Wrapping between keys in the key service | key wrap | the wrapped-key record | `AES_256_KWP`; `RSAES_OAEP_SHA_256` to an RSA key |
+| Wrapping between keys in the key service | key wrap | the wrapped-key record | `AES_256_KWP`; an `ML-KEM-768` encapsulation to an ML-KEM key; `RSAES_OAEP_SHA_256` to an RSA key |
+| TLS and QUIC channels | key-exchange group | the handshake | `X25519MLKEM768` first (`SecP256r1MLKEM768` in a FIPS build); a policy may require a hybrid group |
 
 A row or contract that uses one of these says "algorithms are negotiated per the cryptographic agility contract; default: X" and nothing more about algorithms.
 
@@ -83,7 +84,7 @@ Envelopes are formats, not algorithms. go-xkms supports these, each for its own 
 | COSE_Sign1 (`pkg/attestation/refvalue`) | signed CoRIM reference values, as the format requires | the COSE algorithms of the signer's key |
 | JWS | ACME requests; service-account tokens through the external signer | the JOSE algorithm of the key |
 | C2SP signed note (`pkg/ca/checkpoint`) | transparency-log heads | classical keys and `ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87` |
-| X.509 | certificates | the profile's key policy; a hybrid certificate carries an alternative `ML-DSA-*` signature |
+| X.509 | certificates | the profile's key policy; pure `ML-DSA-*` certificates; alternative-signature certificates are verified only |
 
 A use whose format is fixed by an outside standard (CoRIM, ACME, Kubernetes tokens, log checkpoints) keeps that envelope. Every other signed document of the stack uses DSSE.
 
