@@ -208,7 +208,14 @@ func importGoldenWrapKey(t *testing.T, keyMaterial []byte) *KeyWrapProvider {
 // backend's decryption under the fixed test wrapping key. A change that
 // leaves existing wrapped keys unreadable fails here, which a round trip
 // through the current writer cannot show.
+//
+// The blob carries an explicit GCM nonce, which only the arbitrary-IV GCM
+// construction opens; GODEBUG=fips140=only refuses that construction, so
+// under it the check runs in a fips140=off child.
 func TestKeyBlobGolden_SoftwareBackendUnwrapsTheCommittedBlob(t *testing.T) {
+	if !runUnderFIPS140(t, "off") {
+		return
+	}
 	p := importGoldenWrapKey(t, keyBlobSoftwareWrapKey)
 	ctx := context.Background()
 
@@ -231,7 +238,12 @@ func TestKeyBlobGolden_SoftwareBackendUnwrapsTheCommittedBlob(t *testing.T) {
 
 // TestKeyBlobGolden_SoftwareBlobNeedsItsWrappingKey shows the committed blob
 // is real ciphertext: under any other wrapping key the backend refuses it.
+// It runs outside fips140=only for the reason the unwrap test above does, so
+// the refusal comes from the wrong key and not from the regime.
 func TestKeyBlobGolden_SoftwareBlobNeedsItsWrappingKey(t *testing.T) {
+	if !runUnderFIPS140(t, "off") {
+		return
+	}
 	p := importGoldenWrapKey(t, bytes.Repeat([]byte{0x43}, 32))
 	golden := readStoredFormatGolden(t, keyBlobSoftwareGoldenPath)
 
