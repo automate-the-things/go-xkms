@@ -603,9 +603,9 @@ func evidenceLayer(raw cbor.RawMessage) (Layer, error) {
 	if !present {
 		return Layer{}, measurementsShapeError("the layer "+strconv.Quote(name)+" has no hash", nil)
 	}
-	var hash hashEntry
-	if err := measurementsDecMode.Unmarshal(rawHash, &hash); err != nil {
-		return Layer{}, measurementsShapeError("the layer "+strconv.Quote(name)+"'s hash is not a hash-entry", err)
+	hash, err := decodeHashEntry(rawHash, "the layer "+strconv.Quote(name)+"'s hash")
+	if err != nil {
+		return Layer{}, err
 	}
 	if hash.Algorithm != hashAlgSHA256 {
 		return Layer{}, measurementsShapeError("the layer "+strconv.Quote(name)+"'s hash algorithm is not sha-256", nil)
