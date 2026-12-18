@@ -69,6 +69,10 @@ func (a appraisal) KeyBinding() []byte                    { s := sha512.Sum512(a
 func (a appraisal) RootClass() string                     { return string(claims.RootHardwareRooted) }
 func (a appraisal) VTPMBoundary() string                  { return "" }
 func (a appraisal) HostResult() *keyrelease.HostAppraisal { return nil }
+func (a appraisal) Nonce() []byte                         { return itNonce }
+
+// itNonce is the release nonce the node presents and its evidence binds.
+var itNonce = bytes.Repeat([]byte{0x3c}, keyrelease.NonceSize)
 
 type auditLog struct{ events []keyrelease.AuditEvent }
 
@@ -114,7 +118,7 @@ func (s *keyService) node(a keyrelease.Appraisal) luks.ReleaseFunc {
 			LaunchMeasurements:    []keypolicy.LaunchMeasurement{{Name: "pcr7", Digest: []byte{0x07}}},
 			MaxEvidenceAgeSeconds: keypolicy.EvidenceAgeSeconds(60),
 		}}
-		return s.releaser.ReleaseKey(ctx, keyrelease.Request{NonceIssuedAt: now.Add(-20 * time.Second), Record: rec, Material: bytes.Clone(m), Appraisal: a})
+		return s.releaser.ReleaseKey(ctx, keyrelease.Request{Nonce: itNonce, NonceIssuedAt: now.Add(-20 * time.Second), Record: rec, Material: bytes.Clone(m), Appraisal: a})
 	}
 }
 

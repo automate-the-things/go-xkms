@@ -49,6 +49,9 @@ const (
 
 var krNow = time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
 
+// krNonce is the release nonce the node presents and its evidence binds.
+var krNonce = bytes.Repeat([]byte{0x3c}, keyrelease.NonceSize)
+
 // krAppraisal is a Verifier result the test controls.
 type krAppraisal struct {
 	verified bool
@@ -67,6 +70,7 @@ func (a *krAppraisal) KeyBinding() []byte                                    { s
 func (a *krAppraisal) RootClass() string                                     { return string(claims.RootPlatformRooted) }
 func (a *krAppraisal) VTPMBoundary() string                                  { return "" }
 func (a *krAppraisal) HostResult() *keyrelease.HostAppraisal                 { return nil }
+func (a *krAppraisal) Nonce() []byte                                         { return krNonce }
 func (s *krSink) RecordRelease(context.Context, keyrelease.AuditEvent) error { return nil }
 
 type krSink struct{}
@@ -124,7 +128,7 @@ func (s *krService) releaseFor(a keyrelease.Appraisal) ReleaseFunc {
 		if req.ReleasePolicy != krPolicy {
 			return nil, fmt.Errorf("key %q is not under policy %q", req.KeyID, req.ReleasePolicy)
 		}
-		return s.releaser.ReleaseKey(ctx, keyrelease.Request{NonceIssuedAt: krNow.Add(-2 * time.Minute), Record: krRecord(req.KeyID), Material: bytes.Clone(m), Appraisal: a})
+		return s.releaser.ReleaseKey(ctx, keyrelease.Request{Nonce: krNonce, NonceIssuedAt: krNow.Add(-2 * time.Minute), Record: krRecord(req.KeyID), Material: bytes.Clone(m), Appraisal: a})
 	}
 }
 
