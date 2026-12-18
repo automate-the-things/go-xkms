@@ -20,7 +20,9 @@ import (
 	"errors"
 	"flag"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -236,6 +238,31 @@ func TestKeyBlobGolden_SoftwareBlobNeedsItsWrappingKey(t *testing.T) {
 	_, err := p.Unwrap(context.Background(), keyBlobSoftwareKeyRef, golden)
 	var failed *KeyWrapUnwrapFailedError
 	require.ErrorAs(t, err, &failed)
+}
+
+// TestKeyBlobGolden_SoftwareBlobTestsPassUnderFIPSOnly runs the two
+// software-backend key-blob golden tests in a child under
+// GODEBUG=fips140=only, the setting a FIPS deployment runs with: both must
+// pass there, with the committed blob still checked.
+func TestKeyBlobGolden_SoftwareBlobTestsPassUnderFIPSOnly(t *testing.T) {
+	tests := []string{
+		"TestKeyBlobGolden_SoftwareBackendUnwrapsTheCommittedBlob",
+		"TestKeyBlobGolden_SoftwareBlobNeedsItsWrappingKey",
+	}
+	env := make([]string, 0, len(os.Environ())+1)
+	for _, kv := range os.Environ() {
+		if strings.HasPrefix(kv, "GODEBUG=") || strings.HasPrefix(kv, "XKMS_FIPS_SUBPROCESS=") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^("+strings.Join(tests, "|")+")$", "-test.v")
+	cmd.Env = append(env, "GODEBUG=fips140=only")
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "fips140=only child failed:\n%s", out)
+	for _, name := range tests {
+		require.Contains(t, string(out), "--- PASS: "+name, "fips140=only child:\n%s", out)
+	}
 }
 
 func readStoredFormatGolden(t *testing.T, path string) []byte {
