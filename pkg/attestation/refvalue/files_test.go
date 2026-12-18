@@ -21,6 +21,7 @@ import (
 	"crypto/sha256"
 	"crypto/sha512"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/fxamacker/cbor/v2"
@@ -373,6 +374,39 @@ func TestFiles_FileWithOtherValuesIsRefused(t *testing.T) {
 				t.Fatalf("Files = %v, %v; want ErrFileEntry", files, err)
 			}
 		})
+	}
+}
+
+// TestFiles_PathsNoIMAEntryNamesAreRefused: the IMA parser refuses a path
+// with a NUL byte or longer than 4095 bytes, so a file or folder signed
+// with one could never match an entry and is refused; the longest path
+// an entry names is kept (#3471).
+func TestFiles_PathsNoIMAEntryNamesAreRefused(t *testing.T) {
+	long := "/" + strings.Repeat("a", maxFilePath-1)
+	for name, tc := range map[string]testFile{
+		"file with a NUL":       sha256File("/usr/bin/ba\x00sh"),
+		"file over the bound":   sha256File(long + "b"),
+		"folder with a NUL":     {path: "/opt/a\x00b/"},
+		"folder over the bound": {path: long[:maxFolderPath] + "/"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := signFiles(t, []string{tc.path}, fileReferenceValue(t, nil, tc))
+			_, filesErr := m.Files()
+			_, foldersErr := m.Folders()
+			if !errors.Is(filesErr, ErrFileEntry) && !errors.Is(foldersErr, ErrFileEntry) {
+				t.Fatalf("Files err = %v, Folders err = %v, want ErrFileEntry", filesErr, foldersErr)
+			}
+		})
+	}
+
+	longest := sha256File(long)
+	folder := testFile{path: long[:maxFolderPath-1] + "/"}
+	m := signFiles(t, []string{longest.path, folder.path}, fileReferenceValue(t, nil, longest, folder))
+	if files, err := m.Files(); err != nil || len(files) != 1 {
+		t.Fatalf("Files of a %d-byte path = %d entries, %v; want it kept", len(long), len(files), err)
+	}
+	if folders, err := m.Folders(); err != nil || len(folders) != 1 {
+		t.Fatalf("Folders of a %d-byte folder = %q, %v; want it kept", len(folder.path), folders, err)
 	}
 }
 

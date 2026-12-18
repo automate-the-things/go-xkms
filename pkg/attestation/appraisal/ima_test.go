@@ -30,6 +30,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 )
 
@@ -494,6 +495,12 @@ func TestPutReferenceValues_UnusableFileEntriesKeepTheRecord(t *testing.T) {
 		"root folder":     {folders: []string{"/"}},
 		"dot-dot folder":  {folders: []string{"/var/lib/../"}},
 		"relative file":   {files: []appraisaltest.FileDigest{appraisaltest.FileFor("usr/bin/ls", []byte("ls"))}},
+		// No IMA entry names a path with a NUL byte or over 4095 bytes
+		// (#3471).
+		"file with a NUL":   {files: []appraisaltest.FileDigest{appraisaltest.FileFor("/usr/bin/l\x00s", []byte("ls"))}},
+		"file too long":     {files: []appraisaltest.FileDigest{appraisaltest.FileFor("/"+strings.Repeat("a", evidence.MaxIMAPath), []byte("ls"))}},
+		"folder with a NUL": {folders: []string{"/var/l\x00ib/"}},
+		"folder too long":   {folders: []string{"/" + strings.Repeat("a", evidence.MaxIMAPath-3) + "/"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			bad, err := appraisaltest.SignCoRIMFiles(appraisaltest.SHA256Digests(ref), tc.files, tc.folders,

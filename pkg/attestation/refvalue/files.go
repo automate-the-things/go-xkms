@@ -23,6 +23,7 @@ import (
 
 	"github.com/fxamacker/cbor/v2"
 
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
 
@@ -115,7 +116,8 @@ func sameEnvironment(a, b Environment) bool {
 }
 
 // ErrFileEntry reports a file entry that is not usable: a path that is not
-// absolute or is listed twice, no SHA-256, SHA-384 or SHA-512 digest (or
+// absolute, holds a NUL byte, is longer than any path an IMA entry names
+// or is listed twice, no SHA-256, SHA-384 or SHA-512 digest (or
 // two different digests of one algorithm), or a value other than its
 // digests (a security version number, a version, flags, a raw value, ...:
 // a condition no IMA entry establishes).
@@ -172,6 +174,9 @@ func fileEntry(meas Measurement) (File, error) {
 	if !strings.HasPrefix(path, "/") {
 		return File{}, &errs.Detail{Err: ErrFileEntry, Detail: strconv.Quote(path) + " is not an absolute path"}
 	}
+	if reason := unmeasurablePath(path, maxFilePath); reason != "" {
+		return File{}, &errs.Detail{Err: ErrFileEntry, Detail: "file " + reason}
+	}
 	if meas.SVN != nil || meas.MinSVN != nil || meas.RawValue != nil || meas.otherValues {
 		// An IMA entry carries a path and a digest only: a condition the
 		// signer attached to a file would never be applied, and its
@@ -202,7 +207,8 @@ func fileEntry(meas Measurement) (File, error) {
 // does not list are allowed: path keys that end in "/". A folder carries no
 // digest (a CoRIM measurement needs a value, so it carries one the Verifier
 // does not read). A folder that is not absolute, is "/" (it would excuse
-// every file), is not clean (an empty, "." or ".." element: a folder
+// every file), holds a NUL byte or is too long for any path it excuses
+// to fit an IMA entry, is not clean (an empty, "." or ".." element: a folder
 // excuses the paths that begin with it, compared exactly), carries a digest
 // or any value but its raw value (a security version number, a version,
 // flags, a raw-value mask, ...: a condition no folder applies) or is listed
@@ -228,6 +234,8 @@ func (m *Manifest) Folders() ([]string, error) {
 				return nil, &errs.Detail{Err: ErrFileEntry, Detail: "folder " + strconv.Quote(path) + " is not an absolute path"}
 			case path == "/":
 				return nil, &errs.Detail{Err: ErrFileEntry, Detail: "folder \"/\" would excuse every file"}
+			case unmeasurablePath(path, maxFolderPath) != "":
+				return nil, &errs.Detail{Err: ErrFileEntry, Detail: "folder " + unmeasurablePath(path, maxFolderPath)}
 			case !cleanFolder(path):
 				return nil, &errs.Detail{Err: ErrFileEntry, Detail: "folder " + strconv.Quote(path) + " is not a clean path (an empty, \".\" or \"..\" element)"}
 			case len(meas.Digests) > 0:
@@ -256,6 +264,28 @@ func cleanFolder(folder string) bool {
 		}
 	}
 	return true
+}
+
+// The longest file path an IMA entry names: the parser's bound on an
+// entry's n-ng field (evidence.MaxIMAPath) less its terminating NUL. A
+// folder excuses the paths that begin with it and name one more element,
+// so the longest usable folder is one byte shorter (#3471).
+const (
+	maxFilePath   = evidence.MaxIMAPath - 1
+	maxFolderPath = maxFilePath - 1
+)
+
+// unmeasurablePath returns why no IMA entry the parser accepts can name
+// path (a NUL byte, or more than limit bytes), or "" when one can. The
+// reason quotes the path's start only, so it stays bounded.
+func unmeasurablePath(path string, limit int) string {
+	switch {
+	case strings.IndexByte(path, 0) >= 0:
+		return boundedQuote(path) + " contains a NUL byte, which no IMA entry's path holds"
+	case len(path) > limit:
+		return boundedQuote(path) + " is over " + strconv.Itoa(limit) + " bytes, longer than any path an IMA entry names"
+	}
+	return ""
 }
 
 // boundedQuote quotes path, its first 64 bytes only when it is longer.
