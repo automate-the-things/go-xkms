@@ -324,7 +324,6 @@ func TestFiles_Folders(t *testing.T) {
 	}
 }
 
-
 // TestFiles_FolderWithOtherValuesIsRefused: a folder carries a raw value
 // that is not read and nothing else. A folder whose measurement also
 // states a security version number, a version, flags, a raw-value mask or
