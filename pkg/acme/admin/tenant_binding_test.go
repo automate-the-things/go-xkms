@@ -161,9 +161,11 @@ func TestTenantBinding_ForeignTenantRefusedAsNotFound(t *testing.T) {
 		})
 	}
 
-	// Tenant users and roles are go-qrdb's decision on the tenant the call
-	// names: go-xkms admits nothing of its own, and go-qrdb's self-scope
-	// rule refuses tenant-a's caller in tenant-b (SPEC row authz-tenant-iam).
+	// A tenant-scoped caller naming another tenant in a tenant user or role
+	// operation is refused by the admin service's tenant admission, before
+	// go-qrdb is asked, with the same not-found refusal as every other
+	// tenant-addressed operation. A platform caller reaches go-qrdb, whose
+	// self-scope rule decides (below).
 	iamOps := map[string]func() error{
 		"create role": func() error {
 			_, err := svc.CreateTenantRole(ctx, boundTenantB, &db.CreateRoleRequest{Name: "planted", Permissions: []string{"keys:get"}})
@@ -196,7 +198,7 @@ func TestTenantBinding_ForeignTenantRefusedAsNotFound(t *testing.T) {
 	}
 	for op, call := range iamOps {
 		t.Run(op, func(t *testing.T) {
-			requireSelfScopeDenied(t, call(), op)
+			requireTenantRefusal(t, call(), op)
 		})
 	}
 
