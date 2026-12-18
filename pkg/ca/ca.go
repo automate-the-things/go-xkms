@@ -1002,6 +1002,32 @@ func (ca *CA) loadCAKeyPublic(ctx context.Context, identity *Identity, missing, 
 	return signer.Public(), nil
 }
 
+// rootKeyStored reports whether the root identity's key is stored. A lookup
+// the backend answers with anything but backend.ErrKeyNotFound is
+// ErrKeyRetrievalFailed wrapping the backend's error: a key that cannot be
+// read is never counted as absent. The locked password buffers of a
+// password-protected identity are cleared before it returns.
+func (ca *CA) rootKeyStored(ctx context.Context, rootIdentity *Identity) (bool, error) {
+	attrs, owned, err := ca.openCAKeyAttributes(ctx, rootIdentity)
+	if err != nil {
+		return false, &errs.Wrapped{Msg: "failed to get root key attributes", Err: err}
+	}
+	defer owned.clear()
+	backend, err := ca.resolveCAKeyBackend(attrs)
+	if err != nil {
+		return false, err
+	}
+	_, err = backend.GetKey(ctx, attrs)
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, backendpkg.ErrKeyNotFound):
+		return false, nil
+	default:
+		return false, &errs.Joined{Lead: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("root key %q", attrs.CN), Cause: err}
+	}
+}
+
 // loadStoredCertificate looks up a configured CA certificate once Load has
 // found the root certificate. A certificate never stored under cn makes the
 // CA partly stored (ErrCAIncomplete); any other failure is classified by
@@ -1111,16 +1137,16 @@ func (ca *CA) refuseStoredState(ctx context.Context) error {
 // Returns:
 //   - ErrAlreadyInitialized if the CA has already been initialized
 //   - ErrCertificateNotFound if the store is empty: the root certificate is
-//     absent and no other configured certificate is stored. This is the
-//     only Load failure a caller may answer with Init.
+//     absent, no other configured certificate is stored and the root key is
+//     not stored either (unless ca.expected-root-spki pins it, go-xkms#3061).
+//     This is the only Load failure a caller may answer with Init.
 //   - ErrCAIncomplete, with detail naming the missing part, if the store
 //     holds only part of the CA: the root certificate is stored but the root
 //     key, an intermediate certificate or an intermediate key is missing, or
-//     the root certificate is missing while an intermediate certificate is
-//     stored. A missing key also satisfies errors.Is(_, ErrKeyStoreRequired).
+//     the root certificate is missing while an intermediate certificate or
+//     (with no root pin) the root key is stored. A missing key also satisfies errors.Is(_, ErrKeyStoreRequired).
 //     Callers must not answer it with Init (go-xkms#3225).
-//   - ErrKeyRetrievalFailed if the root certificate is stored and the key
-//     backend fails a CA key lookup for any reason other than "not found":
+//   - ErrKeyRetrievalFailed if the key backend fails a CA key lookup for any reason other than "not found":
 //     a key that cannot be read is never reported as missing.
 //   - A distinct, non-ErrCertificateNotFound error if a certificate record
 //     exists but is corrupt or unreadable, or the store failed for any other
@@ -1158,6 +1184,21 @@ func (ca *CA) Load(ctx context.Context) error {
 		}
 		if len(stored) > 0 {
 			return incompleteCAError(fmt.Sprintf("root certificate %q is missing while certificates %q are stored", rootCN, stored), err)
+		}
+		// Nor is a root key stored with no certificate an empty store: an
+		// Init that failed after it wrote the root key left it, and Init
+		// refuses over it (go-xkms#3264). Under ca.expected-root-spki that
+		// key is the pinned root Init re-signs (go-xkms#3061), so the store
+		// still reads as empty and the caller's Init checks it against
+		// the pin.
+		if ca.config.ExpectedRootSPKI == "" {
+			keyStored, keyErr := ca.rootKeyStored(ctx, rootIdentity)
+			if keyErr != nil {
+				return keyErr
+			}
+			if keyStored {
+				return incompleteCAError(fmt.Sprintf("root key is stored while root certificate %q is missing", rootCN), err)
+			}
 		}
 		return wrapCertLookupError("root certificate", err)
 	}
