@@ -298,6 +298,55 @@ func TestVerifyRegisteredDeviceEndorsed(t *testing.T) {
 // be the alias's issuer: an alias the configured root signed directly
 // anchors in the roots without it, so verifying the path alone does not show
 // that the registered DeviceID key signed the alias (eat-profile.md §6.3.9).
+// The documented endorsement has the DeviceID key sign an alias certificate
+// for a distinct alias key (eat-profile.md §6.3.9). The alias key is the one
+// the device proves possession of in its CSR, so it is the attested key, and
+// finalization binds and confirms it.
+func TestVerifyRegisteredDeviceEndorsedDistinctAliasKey(t *testing.T) {
+	ctx := context.Background()
+	fixture := newDICEFixture(t, nil, true, true, true)
+	aliasKey := newP256Key(t)
+
+	info := &dice.TcbInfo{Vendor: "Automate The Things", Model: "AVR-DICE", Version: "1.0.0",
+		FWIDs: []dice.FWID{{HashAlg: asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 1}, Digest: make([]byte, 32)}}}
+	tcbInfo, err := dice.CreateTcbInfoExtension(info)
+	require.NoError(t, err)
+	ueid, err := dice.CreateUeidExtension(diceUeid)
+	require.NoError(t, err)
+	uccs, err := dice.CreateUccsEvidenceExtension(&dice.ClaimsSet{Nonce: DICENonce(diceKeyAuth)})
+	require.NoError(t, err)
+	template := &x509.Certificate{
+		SerialNumber:    big.NewInt(4),
+		Subject:         pkix.Name{CommonName: "Test DICE Alias"},
+		NotBefore:       time.Now().Add(-time.Hour),
+		NotAfter:        time.Now().Add(time.Hour),
+		ExtraExtensions: []pkix.Extension{tcbInfo, ueid, uccs},
+	}
+	leafDER, err := x509.CreateCertificate(rand.Reader, template, fixture.deviceID, aliasKey.Public(), fixture.key)
+	require.NoError(t, err)
+	leaf, err := x509.ParseCertificate(leafDER)
+	require.NoError(t, err)
+
+	verifier := fixture.verifier(t, DICEPolicy{})
+	attested, err := verifier.VerifyRegisteredDevice(ctx, leaf, diceKeyAuth)
+	require.NoError(t, err)
+	assert.Equal(t, leaf.RawSubjectPublicKeyInfo, attested.AttestedSPKI, "the attested key is the alias key the CSR carries")
+
+	verified := &VerifiedAttestation{Format: FormatDICE, KeyAuthorization: diceKeyAuth, LeafDER: leafDER, AttestedSPKI: attested.AttestedSPKI}
+	csrDER, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: "device"}}, aliasKey)
+	require.NoError(t, err)
+	csr, err := x509.ParseCertificateRequest(csrDER)
+	require.NoError(t, err)
+	require.NoError(t, verified.BindCSRKey(csr), "finalization binds the alias key")
+	require.NoError(t, verified.ConfirmRegistration(ctx, verifier, nil), "the registered DeviceID certificate still endorses the alias")
+
+	t.Run("a DeviceID certificate that no longer issued the alias is refused", func(t *testing.T) {
+		other := newDICEFixture(t, nil, true, true, true)
+		err := verified.ConfirmRegistration(ctx, other.verifier(t, DICEPolicy{}), nil)
+		assert.ErrorIs(t, err, ErrDeviceNotAuthorized)
+	})
+}
+
 func TestVerifyRegisteredDeviceEndorsedAliasIssuedByTheDeviceID(t *testing.T) {
 	ctx := context.Background()
 	fixture := newDICEFixture(t, DICENonce(diceKeyAuth), true, true, true)
