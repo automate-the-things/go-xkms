@@ -339,7 +339,7 @@ func TestWrapKeyByID_Success(t *testing.T) {
 func TestWrapKeyByID_ValidationFailures(t *testing.T) {
 	setupKeyOpsService(t, nil)
 	svc := keyOpsService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	complete := transport.WrapKeyByIDRequest{
 		WrappingKeyID:      "kek",
@@ -599,7 +599,7 @@ func TestUnwrapKeyByID_TargetAttributesUseResolvedBackendType(t *testing.T) {
 func TestUnwrapKeyByID_ValidationFailures(t *testing.T) {
 	setupKeyOpsService(t, nil)
 	svc := keyOpsService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	tests := []struct {
 		name    string
@@ -693,7 +693,7 @@ func TestUnwrapKeyByID_UnwrapFailurePropagates(t *testing.T) {
 
 	req := newUnwrapRequest()
 	req.WrappedKey = []byte("not a valid rsa-oaep ciphertext for this key")
-	_, err := keyOpsService(t).UnwrapKeyByID(context.Background(), &req)
+	_, err := keyOpsService(t).UnwrapKeyByID(systemCtx(), &req)
 	require.Error(t, err)
 
 	_, imported := targetProvider.importedKeys["imported-key"]

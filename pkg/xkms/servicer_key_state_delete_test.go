@@ -14,7 +14,6 @@
 package xkms
 
 import (
-	"context"
 	"errors"
 	"testing"
 	"time"
@@ -70,7 +69,7 @@ func withKeyPolicyStore(t *testing.T, svc *XKMSService) {
 // purgeDeletedKeys purges every key whose default deletion window has run out.
 func purgeDeletedKeys(t *testing.T, svc *XKMSService) {
 	t.Helper()
-	_, err := svc.PurgeAllDueKeys(context.Background(), time.Now().Add(keypolicy.DefaultDeletionWindow+time.Minute))
+	_, err := svc.PurgeAllDueKeys(systemCtx(), time.Now().Add(keypolicy.DefaultDeletionWindow+time.Minute))
 	require.NoError(t, err)
 }
 
@@ -346,7 +345,7 @@ func TestPendingDeletionKey_RevokeThenCancelLeavesRevoked(t *testing.T) {
 // seconds in nanoseconds wraps to zero, the default window.
 func TestScheduleKeyDeletion_WindowOverflowRefused(t *testing.T) {
 	svc := keyManagementService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	_, err := svc.ScheduleKeyDeletion(ctx, &transport.ScheduleKeyDeletionRequest{Backend: "software", KeyID: "signer", WindowSeconds: int64(1) << 62})
 	var policyErr *InvalidKeyPolicyError

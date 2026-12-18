@@ -1380,6 +1380,9 @@ func (b deriveKeyBridge) params(req *transport.DeriveKeyRequest, keyLength int, 
 // (see isBackendCapabilityRefusal) is classified the same way, rather than as
 // the generic key-derivation failure deriveBaseKeyMaterial otherwise reports.
 func (s *XKMSService) DeriveKey(ctx context.Context, req *transport.DeriveKeyRequest) (resp *transport.DeriveKeyResponse, err error) {
+	if err := requireIdentity(ctx, "derive key"); err != nil {
+		return nil, err
+	}
 	start := time.Now()
 	metricsBackend := ""
 	if req != nil {
@@ -1477,6 +1480,9 @@ func (s *XKMSService) DeriveKey(ctx context.Context, req *transport.DeriveKeyReq
 // that version's public key for the two sides to agree.
 // Implements the CryptoServicer interface.
 func (s *XKMSService) DeriveKeyECDH(ctx context.Context, req *transport.DeriveKeyECDHRequest) (resp *transport.DeriveKeyECDHResponse, err error) {
+	if err := requireIdentity(ctx, "derive key ecdh"); err != nil {
+		return nil, err
+	}
 	start := time.Now()
 	metricsBackend := ""
 	if req != nil {
@@ -1585,6 +1591,9 @@ func (s *XKMSService) DeriveKeyECDH(ctx context.Context, req *transport.DeriveKe
 // disabled key's provenance still has to be provable to audit it.
 // Implements the CryptoServicer interface.
 func (s *XKMSService) AttestKey(ctx context.Context, req *transport.AttestKeyRequest) (resp *transport.AttestKeyResponse, err error) {
+	if err := requireIdentity(ctx, "attest key"); err != nil {
+		return nil, err
+	}
 	start := time.Now()
 	metricsBackend := ""
 	if req != nil {
