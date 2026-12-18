@@ -168,7 +168,11 @@ func (c *waitingCtx) Done() <-chan struct{} {
 // cancels the context and requires call to return the cancellation while
 // still queued, without reaching the sealer. The first call stays inside
 // the sealer until the assertions are done.
-func queuedCallHonoursContext(t *testing.T, s *gateSealer, first func(), call func(context.Context) error, lead error) {
+// queuedCallDeadline is how long a queued call's context lives in the
+// deadline tests; the call queues for the sealer well within it.
+const queuedCallDeadline = 500 * time.Millisecond
+
+func queuedCallHonoursContext(t *testing.T, s *gateSealer, first func(), call func(context.Context) error, lead error, expire bool) {
 	t.Helper()
 	s.hold.Store(true)
 	done := make(chan struct{})
@@ -183,7 +187,17 @@ func queuedCallHonoursContext(t *testing.T, s *gateSealer, first func(), call fu
 	}()
 	before := s.calls.Load()
 
-	inner, cancel := context.WithCancel(context.Background())
+	var (
+		inner    context.Context
+		cancel   context.CancelFunc
+		deadline time.Time
+	)
+	if expire {
+		deadline = time.Now().Add(queuedCallDeadline)
+		inner, cancel = context.WithDeadline(context.Background(), deadline)
+	} else {
+		inner, cancel = context.WithCancel(context.Background())
+	}
 	defer cancel()
 	ctx := &waitingCtx{Context: inner, waiting: make(chan struct{})}
 	errc := make(chan error, 1)
@@ -200,12 +214,19 @@ func queuedCallHonoursContext(t *testing.T, s *gateSealer, first func(), call fu
 		t.Fatalf("queued call returned with a live context: %v", err)
 	default:
 	}
-	cancel()
+	want := context.DeadlineExceeded
+	if !expire {
+		want = context.Canceled
+		cancel()
+	}
 	select {
 	case err := <-errc:
-		require.ErrorIs(t, err, context.Canceled)
+		require.ErrorIs(t, err, want)
 		require.ErrorIs(t, err, lead)
-	case <-time.After(5 * time.Second):
+		if expire {
+			require.False(t, time.Now().Before(deadline), "queued call returned before its deadline")
+		}
+	case <-time.After(queuedCallDeadline + 5*time.Second):
 		t.Fatal("queued call did not return when its context ended")
 	}
 	require.Equal(t, before, s.calls.Load(), "queued call reached the sealer")
@@ -220,7 +241,7 @@ func TestKeyProtector_Protect_QueuedCallHonoursContext(t *testing.T) {
 	queuedCallHonoursContext(t, s,
 		func() { _, _ = p.Protect(context.Background(), key) },
 		func(ctx context.Context) error { _, err := p.Protect(ctx, key); return err },
-		ErrProtectFailed)
+		ErrProtectFailed, false)
 }
 
 func TestKeyProtector_Unprotect_QueuedCallHonoursContext(t *testing.T) {
@@ -234,7 +255,33 @@ func TestKeyProtector_Unprotect_QueuedCallHonoursContext(t *testing.T) {
 	queuedCallHonoursContext(t, s,
 		func() { _ = p.Unprotect(context.Background(), blob, make([]byte, enclave.RootKeyBytes)) },
 		func(ctx context.Context) error { return p.Unprotect(ctx, blob, make([]byte, enclave.RootKeyBytes)) },
-		ErrUnprotectFailed)
+		ErrUnprotectFailed, false)
+}
+
+func TestKeyProtector_Protect_QueuedCallReturnsAtDeadline(t *testing.T) {
+	sb, attrs := newSoftwareSealer(t)
+	s := newGateSealer(sb)
+	p, err := NewKeyProtector(s, attrs)
+	require.NoError(t, err)
+	key := make([]byte, enclave.RootKeyBytes)
+	queuedCallHonoursContext(t, s,
+		func() { _, _ = p.Protect(context.Background(), key) },
+		func(ctx context.Context) error { _, err := p.Protect(ctx, key); return err },
+		ErrProtectFailed, true)
+}
+
+func TestKeyProtector_Unprotect_QueuedCallReturnsAtDeadline(t *testing.T) {
+	sb, attrs := newSoftwareSealer(t)
+	s := newGateSealer(sb)
+	p, err := NewKeyProtector(s, attrs)
+	require.NoError(t, err)
+	key := make([]byte, enclave.RootKeyBytes)
+	blob, err := p.Protect(context.Background(), key)
+	require.NoError(t, err)
+	queuedCallHonoursContext(t, s,
+		func() { _ = p.Unprotect(context.Background(), blob, make([]byte, enclave.RootKeyBytes)) },
+		func(ctx context.Context) error { return p.Unprotect(ctx, blob, make([]byte, enclave.RootKeyBytes)) },
+		ErrUnprotectFailed, true)
 }
 
 // endsWhileWaitingCtx is live until a caller asks for its Done channel and
@@ -244,6 +291,7 @@ func TestKeyProtector_Unprotect_QueuedCallHonoursContext(t *testing.T) {
 type endsWhileWaitingCtx struct {
 	context.Context
 	waited atomic.Bool
+	cause  error
 }
 
 func (c *endsWhileWaitingCtx) Done() <-chan struct{} {
@@ -253,7 +301,7 @@ func (c *endsWhileWaitingCtx) Done() <-chan struct{} {
 
 func (c *endsWhileWaitingCtx) Err() error {
 	if c.waited.Load() {
-		return context.Canceled
+		return c.cause
 	}
 	return nil
 }
@@ -262,13 +310,13 @@ func (c *endsWhileWaitingCtx) Err() error {
 // waits for a free sealer slot, and requires call to return the
 // cancellation without reaching the sealer and to free the slot, so a later
 // call with a live context reaches the sealer.
-func slotTakenAfterContextEnded(t *testing.T, s *gateSealer, call func(context.Context) error, lead error) {
+func slotTakenAfterContextEnded(t *testing.T, s *gateSealer, call func(context.Context) error, lead, cause error) {
 	t.Helper()
 	before := s.calls.Load()
-	ctx := &endsWhileWaitingCtx{Context: context.Background()}
+	ctx := &endsWhileWaitingCtx{Context: context.Background(), cause: cause}
 	err := call(ctx)
 	require.True(t, ctx.waited.Load(), "call never waited for the sealer slot")
-	require.ErrorIs(t, err, context.Canceled)
+	require.ErrorIs(t, err, cause)
 	require.ErrorIs(t, err, lead)
 	require.Equal(t, before, s.calls.Load(), "call with an ended context reached the sealer")
 
@@ -286,7 +334,7 @@ func TestKeyProtector_Protect_ContextEndsAsSlotFrees(t *testing.T) {
 	key := make([]byte, enclave.RootKeyBytes)
 	slotTakenAfterContextEnded(t, s,
 		func(ctx context.Context) error { _, err := p.Protect(ctx, key); return err },
-		ErrProtectFailed)
+		ErrProtectFailed, context.Canceled)
 }
 
 func TestKeyProtector_Unprotect_ContextEndsAsSlotFrees(t *testing.T) {
@@ -299,5 +347,29 @@ func TestKeyProtector_Unprotect_ContextEndsAsSlotFrees(t *testing.T) {
 	require.NoError(t, err)
 	slotTakenAfterContextEnded(t, s,
 		func(ctx context.Context) error { return p.Unprotect(ctx, blob, make([]byte, enclave.RootKeyBytes)) },
-		ErrUnprotectFailed)
+		ErrUnprotectFailed, context.Canceled)
+}
+
+func TestKeyProtector_Protect_DeadlinePassesAsSlotFrees(t *testing.T) {
+	sb, attrs := newSoftwareSealer(t)
+	s := newGateSealer(sb)
+	p, err := NewKeyProtector(s, attrs)
+	require.NoError(t, err)
+	key := make([]byte, enclave.RootKeyBytes)
+	slotTakenAfterContextEnded(t, s,
+		func(ctx context.Context) error { _, err := p.Protect(ctx, key); return err },
+		ErrProtectFailed, context.DeadlineExceeded)
+}
+
+func TestKeyProtector_Unprotect_DeadlinePassesAsSlotFrees(t *testing.T) {
+	sb, attrs := newSoftwareSealer(t)
+	s := newGateSealer(sb)
+	p, err := NewKeyProtector(s, attrs)
+	require.NoError(t, err)
+	key := make([]byte, enclave.RootKeyBytes)
+	blob, err := p.Protect(context.Background(), key)
+	require.NoError(t, err)
+	slotTakenAfterContextEnded(t, s,
+		func(ctx context.Context) error { return p.Unprotect(ctx, blob, make([]byte, enclave.RootKeyBytes)) },
+		ErrUnprotectFailed, context.DeadlineExceeded)
 }
