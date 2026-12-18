@@ -1072,8 +1072,7 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 			if err != nil {
 				return nil, nil, nil, nil, err
 			}
-			result.Checks = append(result.Checks, baseline)
-			result.Checks = append(result.Checks, replayIMA(req.IMALog, nil, nil).judge(manifest, result))
+			result.Checks = append(result.Checks, baseline, replayIMA(req.IMALog, nil, nil).judge(manifest, result))
 		}
 		finishVerdict(result)
 		return result, nil, nil, nil, nil
