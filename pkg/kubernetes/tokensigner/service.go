@@ -105,8 +105,8 @@ type Config struct {
 	// tenant. Before every signature the current version's algorithm must
 	// be in their allowed set for cryptoagility.UseServiceAccountToken; a
 	// nil policy limits nothing. FetchKeys publishes a version only while
-	// its algorithm stays verifiable: allowed, or retired with a
-	// Retirement.VerifyUntil still ahead in every policy that retires it.
+	// its algorithm, and RS256 for an RSA key, stays verifiable in each
+	// policy: retired with a Retirement.VerifyUntil still ahead, or allowed.
 	OperatorPolicy *cryptoagility.Policy
 	TenantPolicy   *cryptoagility.Policy
 }
@@ -383,44 +383,56 @@ func (s *Service) allowed(key signing.PublishedKey) (cryptoagility.Name, error) 
 	return name, nil
 }
 
-// verifiable reports whether the policies still let tokens signed with the
-// version's algorithm be verified at now (contract §6): the algorithm is
-// allowed for service-account tokens, or every policy that retires it does
-// so with a grace period, Retirement.VerifyUntil, not yet over. A
-// retirement without one ends verification with use.
+// verifiable reports whether the policies still let tokens be verified at
+// now (contract §6) with the version's public key. That is checked for the
+// algorithm the listing records for the version and, for an RSA key, for
+// RS256 as well: the API server verifies every token under an RSA key as
+// RS256, whatever scheme the version records. Each policy must leave each
+// of those names verifiable (verifiableUnder).
 func (s *Service) verifiable(key signing.PublishedKey, now time.Time) (bool, error) {
-	name, err := cryptoagility.FromRegistry(cryptoagility.RegistryJOSE, cryptoagility.KindSignature, key.Algorithm)
-	if err != nil {
-		return false, &Error{Code: codes.FailedPrecondition, Err: fmt.Errorf("%w: %s signs with %s: %v", ErrAlgorithmUnsupported, key.KeyID, key.Algorithm, err)}
+	algs := []string{key.Algorithm}
+	if _, ok := key.PublicKey.(*rsa.PublicKey); ok && key.Algorithm != "RS256" {
+		algs = append(algs, "RS256")
 	}
-	set, err := cryptoagility.Allowed(cryptoagility.UseServiceAccountToken, cryptoagility.NewSet(name),
-		inGrace(s.operator, name, now), inGrace(s.tenant, name, now), nil)
+	for _, alg := range algs {
+		name, err := cryptoagility.FromRegistry(cryptoagility.RegistryJOSE, cryptoagility.KindSignature, alg)
+		if err != nil {
+			return false, &Error{Code: codes.FailedPrecondition, Err: fmt.Errorf("%w: %s signs with %s: %v", ErrAlgorithmUnsupported, key.KeyID, alg, err)}
+		}
+		for _, p := range []*cryptoagility.Policy{s.operator, s.tenant} {
+			ok, err := verifiableUnder(p, name, now)
+			if err != nil || !ok {
+				return false, err
+			}
+		}
+	}
+	return true, nil
+}
+
+// verifiableUnder reports whether p leaves tokens signed with name
+// verifiable at now: p retires name for service-account tokens with a
+// grace period, Retirement.VerifyUntil, not yet over -- whatever else p
+// says of name, as the retirement is what sets its verification -- or p
+// allows name for new use. A retirement without a grace period ends
+// verification with use. A nil policy limits nothing.
+func verifiableUnder(p *cryptoagility.Policy, name cryptoagility.Name, now time.Time) (bool, error) {
+	if p != nil {
+		for _, up := range p.Uses {
+			if up.Use != cryptoagility.UseServiceAccountToken {
+				continue
+			}
+			for _, r := range up.Retired {
+				if r.Name == name && now.Before(r.VerifyUntil) {
+					return true, nil
+				}
+			}
+		}
+	}
+	set, err := cryptoagility.Allowed(cryptoagility.UseServiceAccountToken, cryptoagility.NewSet(name), p, nil, nil)
 	if err != nil {
 		return false, withCode(codes.Internal, err)
 	}
 	return set.Contains(name), nil
-}
-
-// inGrace returns p with the retirements of name whose grace period is not
-// over at now removed, for checking verification rather than new use. p is
-// not modified.
-func inGrace(p *cryptoagility.Policy, name cryptoagility.Name, now time.Time) *cryptoagility.Policy {
-	if p == nil {
-		return nil
-	}
-	out := &cryptoagility.Policy{Uses: make([]cryptoagility.UsePolicy, len(p.Uses))}
-	for i, up := range p.Uses {
-		retired := make([]cryptoagility.Retirement, 0, len(up.Retired))
-		for _, r := range up.Retired {
-			if r.Name == name && now.Before(r.VerifyUntil) {
-				continue
-			}
-			retired = append(retired, r)
-		}
-		up.Retired = retired
-		out.Uses[i] = up
-	}
-	return out
 }
 
 // keySet reads the enabled versions of the key in the backend New resolved.
