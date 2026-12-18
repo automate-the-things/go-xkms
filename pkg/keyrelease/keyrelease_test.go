@@ -45,6 +45,9 @@ const (
 
 var testNow = time.Date(2026, 12, 10, 22, 0, 0, 0, time.UTC)
 
+// testHostResultID identifies the host appraisal a hypervisor vTPM relies on.
+const testHostResultID = "ar-host-0001"
+
 type fakeAppraisal struct {
 	resultID     string
 	format       EvidenceFormat
@@ -57,9 +60,8 @@ type fakeAppraisal struct {
 	binding      []byte
 	rootClass    string
 	boundary     string
-	hostResult   string
-	// hostAffirming is the host result's verdict.
-	hostAffirming bool
+	hostID       string
+	hostAffirm   bool
 }
 
 func (a *fakeAppraisal) ResultID() string                { return a.resultID }
@@ -73,9 +75,7 @@ func (a *fakeAppraisal) BoundKey() []byte                { return a.boundKey }
 func (a *fakeAppraisal) KeyBinding() []byte              { return a.binding }
 func (a *fakeAppraisal) RootClass() string               { return a.rootClass }
 func (a *fakeAppraisal) VTPMBoundary() string            { return a.boundary }
-func (a *fakeAppraisal) HostResult() (string, bool) {
-	return a.hostResult, a.hostAffirming
-}
+func (a *fakeAppraisal) HostResult() (string, bool)      { return a.hostID, a.hostAffirm }
 
 type recordingSink struct {
 	mu     sync.Mutex
@@ -307,6 +307,50 @@ func virtualRecord(boundaries ...string) *keypolicy.Record {
 	return rec
 }
 
+// TestReleaseKey_ClassRefusalIsErrReleaseClassRefused checks that a release
+// refused for the result's root class below the condition's minimum,
+// including the empty minimum that means platform-rooted, or for its
+// platform class, unwraps to ErrReleaseClassRefused, and that a refusal for
+// any other reason does not.
+func TestReleaseKey_ClassRefusalIsErrReleaseClassRefused(t *testing.T) {
+	cases := []struct {
+		name    string
+		reason  Reason
+		minimum claims.RootClass
+		apprl   func(*fakeAppraisal)
+	}{
+		{name: "virtual below the empty minimum", reason: ReasonRootClassBelowMinimum, apprl: func(a *fakeAppraisal) { a.rootClass = string(claims.RootVirtual) }},
+		{name: "virtual below platform-rooted", reason: ReasonRootClassBelowMinimum, minimum: claims.RootPlatformRooted, apprl: func(a *fakeAppraisal) { a.rootClass = string(claims.RootVirtual) }},
+		{name: "platform-rooted below hardware-rooted", reason: ReasonRootClassBelowMinimum, minimum: claims.RootHardwareRooted, apprl: func(a *fakeAppraisal) { a.rootClass = string(claims.RootPlatformRooted) }},
+		{name: "platform class not allowed", reason: ReasonPlatformClass, apprl: func(a *fakeAppraisal) { a.format = formatTPM }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newTestReleaser(t, &recordingSink{})
+			rec := testRecord()
+			rec.Policy.Release.MinRootClass = tc.minimum
+			a := boundAppraisal(t, workloadKey(t).PublicKey())
+			tc.apprl(a)
+
+			rel, err := r.ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: a})
+			assert.Nil(t, rel)
+			require.ErrorIs(t, err, ErrReleaseClassRefused)
+			var refusal *RefusalError
+			require.True(t, errors.As(err, &refusal), "got %v", err)
+			assert.Equal(t, tc.reason, refusal.Reason)
+		})
+	}
+
+	t.Run("other refusals are not class refusals", func(t *testing.T) {
+		r := newTestReleaser(t, &recordingSink{})
+		a := boundAppraisal(t, workloadKey(t).PublicKey())
+		a.verified = false
+		_, err := r.ReleaseKey(context.Background(), Request{Record: testRecord(), Material: keyMaterial(t), Appraisal: a})
+		require.Error(t, err)
+		assert.NotErrorIs(t, err, ErrReleaseClassRefused)
+	})
+}
+
 func requireJudged(t *testing.T, r *Releaser, rec *keypolicy.Record, a *fakeAppraisal, want Reason) {
 	t.Helper()
 	pub, reason, detail := r.judge(rec, a, testNow)
@@ -316,6 +360,44 @@ func requireJudged(t *testing.T, r *Releaser, rec *keypolicy.Record, a *fakeAppr
 	} else {
 		assert.Nil(t, pub)
 	}
+	requireReleaseDecision(t, rec, a, want)
+}
+
+// requireReleaseDecision sends the case through the public ReleaseKey and
+// checks what it returns and what it audits (SPEC key release): a release
+// when want is empty, otherwise a typed refusal with reason want and no key
+// material; either way one audit event with the verdict, the reason and the
+// attestation result's ID.
+func requireReleaseDecision(t *testing.T, rec *keypolicy.Record, a *fakeAppraisal, want Reason) {
+	t.Helper()
+	sink := &recordingSink{}
+	r := newTestReleaser(t, sink)
+
+	rel, err := r.ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: a})
+	if want == "" {
+		require.NoError(t, err)
+		require.NotNil(t, rel)
+		assert.Equal(t, rec.KeyID, rel.KeyID)
+		assert.Equal(t, a.resultID, rel.ResultID)
+		assert.Equal(t, SuiteDHKEMP256HKDFSHA256AES256GCM, rel.Suite)
+		assert.NotEmpty(t, rel.Ciphertext)
+	} else {
+		assert.Nil(t, rel, "a refusal returns no key material")
+		var refusal *RefusalError
+		require.True(t, errors.As(err, &refusal), "got %v", err)
+		assert.Equal(t, want, refusal.Reason)
+		assert.Equal(t, rec.KeyID, refusal.KeyID)
+		assert.Equal(t, a.resultID, refusal.ResultID)
+	}
+
+	require.Len(t, sink.events, 1, "every release decision is audited once")
+	ev := sink.events[0]
+	assert.Equal(t, want == "", ev.Released, "audit verdict")
+	assert.Equal(t, want, ev.Reason, "audit reason")
+	assert.Equal(t, a.resultID, ev.ResultID, "audit result ID")
+	assert.Equal(t, rec.KeyID, ev.KeyID)
+	assert.Equal(t, a.format, ev.Format)
+	assert.Equal(t, testNow, ev.At)
 }
 
 // A condition written before root classes existed, for TPM evidence, does
@@ -331,7 +413,7 @@ func TestJudge_OldTPMConditionRefusesVirtual(t *testing.T) {
 
 	a := virtualAppraisal(t, claims.BoundaryHypervisor)
 	a.format = formatTPM
-	a.hostResult, a.hostAffirming = "ar-host-0001", true
+	a.hostID, a.hostAffirm = testHostResultID, true
 	requireJudged(t, r, rec, a, ReasonRootClassBelowMinimum)
 
 	rel, err := r.ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: a})
@@ -339,7 +421,7 @@ func TestJudge_OldTPMConditionRefusesVirtual(t *testing.T) {
 	assert.ErrorIs(t, err, ErrReleaseClassRefused)
 
 	a.rootClass = string(claims.RootPlatformRooted)
-	a.boundary, a.hostResult = "", ""
+	a.boundary, a.hostID, a.hostAffirm = "", "", false
 	requireJudged(t, r, rec, a, "")
 }
 
@@ -420,29 +502,43 @@ func TestJudge_HypervisorWithoutHostResult(t *testing.T) {
 	r := newTestReleaser(t, &recordingSink{})
 	rec := virtualRecord(claims.BoundaryHypervisor)
 
-	a := virtualAppraisal(t, claims.BoundaryHypervisor)
-	requireJudged(t, r, rec, a, ReasonNotVerified)
+	cases := map[string]struct {
+		id     string
+		affirm bool
+	}{
+		"no host result":            {"", false},
+		"affirming without an id":   {"", true},
+		"identified, not affirming": {testHostResultID, false},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			a := virtualAppraisal(t, claims.BoundaryHypervisor)
+			a.hostID, a.hostAffirm = tc.id, tc.affirm
+			requireJudged(t, r, rec, a, ReasonNotVerified)
 
-	rel, err := r.ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: a})
-	assert.Nil(t, rel)
-	var refusal *RefusalError
-	require.True(t, errors.As(err, &refusal))
-	assert.Equal(t, ReasonNotVerified, refusal.Reason)
-	assert.NotErrorIs(t, err, ErrReleaseClassRefused)
-
-	a.hostResult, a.hostAffirming = "ar-host-0001", true
-	requireJudged(t, r, rec, a, "")
+			rel, err := r.ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: a})
+			assert.Nil(t, rel)
+			var refusal *RefusalError
+			require.True(t, errors.As(err, &refusal))
+			assert.Equal(t, ReasonNotVerified, refusal.Reason)
+			assert.NotErrorIs(t, err, ErrReleaseClassRefused)
+		})
+	}
 }
 
-// A host result that names an appraisal but does not affirm the host is
-// no host verdict: the virtual TPM behind the hypervisor is not verified.
-func TestJudge_HypervisorHostResultNotAffirming(t *testing.T) {
+// A virtual TPM behind the hypervisor whose host result is identified and
+// affirming releases.
+func TestJudge_HypervisorIdentifiedAffirmingHostReleases(t *testing.T) {
 	r := newTestReleaser(t, &recordingSink{})
 	rec := virtualRecord(claims.BoundaryHypervisor)
 
 	a := virtualAppraisal(t, claims.BoundaryHypervisor)
-	a.hostResult, a.hostAffirming = "ar-host-0001", false
-	requireJudged(t, r, rec, a, ReasonNotVerified)
+	a.hostID, a.hostAffirm = testHostResultID, true
+	requireJudged(t, r, rec, a, "")
+
+	rel, err := r.ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: a})
+	require.NoError(t, err)
+	assert.NotNil(t, rel)
 }
 
 // The root class and boundary are judged after the platform class and

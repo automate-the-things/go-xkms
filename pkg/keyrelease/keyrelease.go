@@ -85,9 +85,10 @@ type Appraisal interface {
 	// VTPMBoundary is the boundary of a virtual TPM (a claims boundary
 	// name), or "" for a TPM that is not virtual.
 	VTPMBoundary() string
-	// HostResult names the appraisal result of the host a virtual TPM runs
-	// on (id "" when there is none) and whether that result affirms the
-	// host. A hypervisor vTPM is verified only on an affirming host result.
+	// HostResult names the signed host appraisal a virtual TPM runs on
+	// (the vm layer's host.result claim) by its identifier, "" when there
+	// is none, and reports whether that result is affirming. A hypervisor
+	// vTPM releases only on an identified, affirming host result.
 	HostResult() (id string, affirming bool)
 }
 
@@ -269,7 +270,11 @@ func judgeRootClass(cond *keypolicy.ReleaseCondition, a Appraisal) (Reason, stri
 	if root == "" {
 		return ReasonRootClassMissing, ""
 	}
-	minimum := cond.EffectiveMinRootClass()
+	// An empty minimum is platform-rooted, never virtual.
+	minimum := cond.MinRootClass
+	if minimum == "" {
+		minimum = claims.RootPlatformRooted
+	}
 	if !root.AtLeast(minimum) {
 		return ReasonRootClassBelowMinimum, fmt.Sprintf("%s below %s", root, minimum)
 	}
@@ -281,12 +286,8 @@ func judgeRootClass(cond *keypolicy.ReleaseCondition, a Appraisal) (Reason, stri
 		return ReasonVTPMBoundary, boundary
 	}
 	if boundary == claims.BoundaryHypervisor {
-		id, affirming := a.HostResult()
-		if id == "" {
-			return ReasonNotVerified, "hypervisor vTPM without a host result"
-		}
-		if !affirming {
-			return ReasonNotVerified, "hypervisor vTPM on a host result that does not affirm"
+		if id, affirming := a.HostResult(); id == "" || !affirming {
+			return ReasonNotVerified, "hypervisor vTPM without an identified, affirming host result"
 		}
 	}
 	return "", ""

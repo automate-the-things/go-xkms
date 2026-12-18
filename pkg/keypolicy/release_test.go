@@ -58,57 +58,133 @@ func TestReleaseConditionRoundTripsThroughStore(t *testing.T) {
 	assert.Equal(t, 1, count, "the condition adds no second record")
 }
 
-// A record whose release condition does not validate is refused by Put and
-// CompareAndPut, and the stored record stays as it was.
+// virtualCondition is a valid condition that releases to a virtual TPM
+// behind any of boundaries.
+func virtualCondition(boundaries ...string) *ReleaseCondition {
+	c := validCondition()
+	c.MinRootClass = claims.RootVirtual
+	c.VTPMBoundaries = boundaries
+	return c
+}
+
+// A valid condition naming a root class and accepted boundaries keeps both
+// through the store: when created by Put and by CompareAndPut, and when
+// updated by CompareAndPut.
+func TestReleaseConditionClassAndBoundariesRoundTripThroughStore(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newTestStore(t)
+
+	load := func(keyID string) *ReleaseCondition {
+		t.Helper()
+		got, found, err := s.Load(ctx, "acme", "software", keyID)
+		require.NoError(t, err)
+		require.True(t, found)
+		require.NotNil(t, got.Policy)
+		require.NotNil(t, got.Policy.Release)
+		return got.Policy.Release
+	}
+
+	put := Implicit("put", "software")
+	put.Policy = &Policy{Version: 1, Release: virtualCondition(claims.BoundaryInGuestSVSM, claims.BoundaryHypervisor)}
+	require.NoError(t, s.Put(ctx, "acme", put))
+	got := load("put")
+	assert.Equal(t, claims.RootVirtual, got.MinRootClass)
+	assert.Equal(t, []string{claims.BoundaryInGuestSVSM, claims.BoundaryHypervisor}, got.VTPMBoundaries)
+	assert.Equal(t, virtualCondition(claims.BoundaryInGuestSVSM, claims.BoundaryHypervisor), got)
+
+	created := Implicit("cas", "software")
+	created.Policy = &Policy{Version: 1, Release: virtualCondition(claims.BoundaryInGuestSVSM)}
+	swapped, err := s.CompareAndPut(ctx, "acme", nil, created)
+	require.NoError(t, err)
+	require.True(t, swapped)
+	got = load("cas")
+	assert.Equal(t, claims.RootVirtual, got.MinRootClass)
+	assert.Equal(t, []string{claims.BoundaryInGuestSVSM}, got.VTPMBoundaries)
+
+	stored, found, err := s.Load(ctx, "acme", "software", "cas")
+	require.NoError(t, err)
+	require.True(t, found)
+	updated := *stored
+	updated.Policy = &Policy{Version: 2, Release: virtualCondition(claims.BoundaryHypervisor, claims.BoundaryInGuestSVSM)}
+	swapped, err = s.CompareAndPut(ctx, "acme", stored, &updated)
+	require.NoError(t, err)
+	require.True(t, swapped)
+	got = load("cas")
+	assert.Equal(t, claims.RootVirtual, got.MinRootClass)
+	assert.Equal(t, []string{claims.BoundaryHypervisor, claims.BoundaryInGuestSVSM}, got.VTPMBoundaries)
+
+	stored, _, err = s.Load(ctx, "acme", "software", "cas")
+	require.NoError(t, err)
+	hardware := *stored
+	hc := validCondition()
+	hc.MinRootClass = claims.RootHardwareRooted
+	hardware.Policy = &Policy{Version: 3, Release: hc}
+	swapped, err = s.CompareAndPut(ctx, "acme", stored, &hardware)
+	require.NoError(t, err)
+	require.True(t, swapped)
+	got = load("cas")
+	assert.Equal(t, claims.RootHardwareRooted, got.MinRootClass)
+	assert.Empty(t, got.VTPMBoundaries, "an update that drops the boundaries drops them")
+}
+
+// An invalid release condition is refused when written, by Put and by
+// CompareAndPut alike, and the working policy it would replace stays.
 func TestStoreRefusesInvalidReleaseCondition(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newTestStore(t)
 
-	bad := validCondition()
-	bad.MinRootClass = claims.RootVirtual // no boundary named
-
 	rec := Implicit("k", "software")
-	rec.Policy = &Policy{Version: 1, Release: bad}
-	var invalid *InvalidReleaseConditionError
-	require.ErrorAs(t, s.Put(ctx, "acme", rec), &invalid)
-	_, found, err := s.Load(ctx, "acme", "software", "k")
-	require.NoError(t, err)
-	assert.False(t, found, "a refused Put stores nothing")
+	rec.Policy = &Policy{Version: 1, Release: validCondition()}
+	require.NoError(t, s.Put(ctx, "acme", rec))
 
-	swapped, err := s.CompareAndPut(ctx, "acme", nil, rec)
-	require.ErrorAs(t, err, &invalid)
-	assert.False(t, swapped)
+	invalid := Implicit("k", "software")
+	bad := validCondition()
+	bad.MinRootClass = claims.RootVirtual // a virtual minimum with no boundary
+	invalid.Policy = &Policy{Version: 2, Release: bad}
 
-	good := Implicit("k", "software")
-	good.Policy = &Policy{Version: 1, Release: validCondition()}
-	require.NoError(t, s.Put(ctx, "acme", good))
+	var refused *InvalidReleaseConditionError
+	require.True(t, errors.As(s.Put(ctx, "acme", invalid), &refused), "Put must refuse the condition")
+
 	stored, found, err := s.Load(ctx, "acme", "software", "k")
 	require.NoError(t, err)
 	require.True(t, found)
-
-	next := stored.Clone()
-	next.Policy.Release = bad
-	swapped, err = s.CompareAndPut(ctx, "acme", stored, next)
-	require.ErrorAs(t, err, &invalid)
+	swapped, err := s.CompareAndPut(ctx, "acme", stored, invalid)
+	require.True(t, errors.As(err, &refused), "CompareAndPut must refuse the condition: %v", err)
 	assert.False(t, swapped)
-	require.ErrorAs(t, s.Put(ctx, "acme", next), &invalid)
 
-	after, _, err := s.Load(ctx, "acme", "software", "k")
+	_, err = s.CompareAndPut(ctx, "acme", nil, func() *Record { r := *invalid; r.KeyID = "fresh"; return &r }())
+	require.True(t, errors.As(err, &refused), "CompareAndPut of a new record must refuse the condition: %v", err)
+
+	got, found, err := s.Load(ctx, "acme", "software", "k")
 	require.NoError(t, err)
-	assert.Equal(t, validCondition(), after.Policy.Release, "the refused update leaves the stored condition")
+	require.True(t, found)
+	require.NotNil(t, got.Policy)
+	assert.Equal(t, uint64(1), got.Policy.Version)
+	assert.Equal(t, validCondition(), got.Policy.Release, "the working policy stays")
+	_, found, err = s.Load(ctx, "acme", "software", "fresh")
+	require.NoError(t, err)
+	assert.False(t, found)
+
+	// A write that leaves the stored condition as it was (a usage count)
+	// is not judged on it.
+	swapped, err = s.CompareAndPut(ctx, "acme", got, func() *Record { r := *got; r.Usage.Uses++; return &r }())
+	require.NoError(t, err)
+	assert.True(t, swapped)
 }
 
-// A record stored with a release condition that no longer validates can
-// still be revoked or disabled: a write that keeps the stored condition
-// unchanged is not refused for it, while a write that changes it still is.
-func TestStoreKeepsUnchangedStoredReleaseCondition(t *testing.T) {
+// TestStoreCountsUsesUnderAStoredInvalidCondition: a record stored before
+// Put refused invalid release conditions still has its uses counted, so its
+// usage-count limit still refuses the use past it.
+func TestStoreCountsUsesUnderAStoredInvalidCondition(t *testing.T) {
 	ctx := context.Background()
 	s, raw := newTestStore(t)
+	now := time.Unix(1_700_000_000, 0)
 
 	bad := validCondition()
-	bad.MinRootClass = claims.RootVirtual // no boundary named
+	bad.MinRootClass = claims.RootVirtual // a virtual minimum with no boundary
+	require.Error(t, bad.Validate())
 	rec := Implicit("k", "software")
-	rec.Policy = &Policy{Version: 1, Release: bad}
+	rec.Policy = &Policy{Version: 1, MaxUsageCount: 1, Release: bad}
 	name, err := recordName("acme", rec.Backend, rec.KeyID)
 	require.NoError(t, err)
 	require.NoError(t, raw.Save(ctx, &Entity{Name: name, Record: *rec}))
@@ -116,27 +192,20 @@ func TestStoreKeepsUnchangedStoredReleaseCondition(t *testing.T) {
 	stored, found, err := s.Load(ctx, "acme", "software", "k")
 	require.NoError(t, err)
 	require.True(t, found)
-
-	disabled := stored.Clone()
-	disabled.Status = StatusDisabled
-	swapped, err := s.CompareAndPut(ctx, "acme", stored, disabled)
-	require.NoError(t, err, "disabling keeps the stored condition")
+	require.NoError(t, stored.Check("", OpSign, 0, now), "the first use is within the limit")
+	next := stored.Clone()
+	next.Use(OpSign, 0, now)
+	swapped, err := s.CompareAndPut(ctx, "acme", stored, next)
+	require.NoError(t, err, "a usage count write is not judged on the stored condition")
 	require.True(t, swapped)
 
-	revoked := disabled.Clone()
-	revoked.Status = StatusRevoked
-	require.NoError(t, s.Put(ctx, "acme", revoked), "revoking keeps the stored condition")
-	after, _, err := s.Load(ctx, "acme", "software", "k")
+	got, found, err := s.Load(ctx, "acme", "software", "k")
 	require.NoError(t, err)
-	assert.Equal(t, StatusRevoked, after.Status)
-
-	changed := after.Clone()
-	changed.Policy.Release.VTPMBoundaries = []string{"svsm"}
-	var invalid *InvalidReleaseConditionError
-	require.ErrorAs(t, s.Put(ctx, "acme", changed), &invalid)
-	swapped, err = s.CompareAndPut(ctx, "acme", after, changed)
-	require.ErrorAs(t, err, &invalid)
-	assert.False(t, swapped)
+	require.True(t, found)
+	assert.Equal(t, uint64(1), got.Usage.Uses, "the use is counted")
+	var denied *PolicyDeniedError
+	assert.True(t, errors.As(got.Check("", OpSign, 0, now), &denied), "the use past the limit is refused")
+	assert.Equal(t, bad, got.Policy.Release, "the stored condition is left as it was")
 }
 
 func TestReleaseConditionMaxEvidenceAge(t *testing.T) {
@@ -187,13 +256,13 @@ func requireInvalidCondition(t *testing.T, c *ReleaseCondition) {
 func TestReleaseCondition_EmptyMinimumIsPlatformRooted(t *testing.T) {
 	c := validCondition()
 	require.NoError(t, c.Validate())
-	assert.Equal(t, claims.RootPlatformRooted, c.EffectiveMinRootClass())
-	assert.NotEqual(t, claims.RootVirtual, c.EffectiveMinRootClass())
+	assert.Equal(t, claims.RootPlatformRooted, c.effectiveMinRootClass())
+	assert.NotEqual(t, claims.RootVirtual, c.effectiveMinRootClass())
 
 	for _, class := range []claims.RootClass{claims.RootHardwareRooted, claims.RootPlatformRooted} {
 		c.MinRootClass = class
 		require.NoError(t, c.Validate(), class)
-		assert.Equal(t, class, c.EffectiveMinRootClass())
+		assert.Equal(t, class, c.effectiveMinRootClass())
 	}
 }
 
@@ -251,7 +320,7 @@ func TestReleaseCondition_OldRecordReads(t *testing.T) {
 	require.NoError(t, c.Validate())
 	assert.Empty(t, c.MinRootClass)
 	assert.Empty(t, c.VTPMBoundaries)
-	assert.Equal(t, claims.RootPlatformRooted, c.EffectiveMinRootClass())
+	assert.Equal(t, claims.RootPlatformRooted, c.effectiveMinRootClass())
 
 	out, err := json.Marshal(&c)
 	require.NoError(t, err)
@@ -264,4 +333,45 @@ func TestReleaseCondition_OldRecordReads(t *testing.T) {
 	require.NoError(t, v.Validate())
 	assert.Equal(t, claims.RootVirtual, v.MinRootClass)
 	assert.Equal(t, []string{claims.BoundaryInGuestSVSM}, v.VTPMBoundaries)
+}
+
+// A record stored with a release condition that no longer validates can
+// still be revoked or disabled: a write that keeps the stored condition
+// unchanged is not refused for it, while a write that changes it still is.
+func TestStoreKeepsUnchangedStoredReleaseCondition(t *testing.T) {
+	ctx := context.Background()
+	s, raw := newTestStore(t)
+
+	bad := validCondition()
+	bad.MinRootClass = claims.RootVirtual // no boundary named
+	rec := Implicit("k", "software")
+	rec.Policy = &Policy{Version: 1, Release: bad}
+	name, err := recordName("acme", rec.Backend, rec.KeyID)
+	require.NoError(t, err)
+	require.NoError(t, raw.Save(ctx, &Entity{Name: name, Record: *rec}))
+
+	stored, found, err := s.Load(ctx, "acme", "software", "k")
+	require.NoError(t, err)
+	require.True(t, found)
+
+	disabled := stored.Clone()
+	disabled.Status = StatusDisabled
+	swapped, err := s.CompareAndPut(ctx, "acme", stored, disabled)
+	require.NoError(t, err, "disabling keeps the stored condition")
+	require.True(t, swapped)
+
+	revoked := disabled.Clone()
+	revoked.Status = StatusRevoked
+	require.NoError(t, s.Put(ctx, "acme", revoked), "revoking keeps the stored condition")
+	after, _, err := s.Load(ctx, "acme", "software", "k")
+	require.NoError(t, err)
+	assert.Equal(t, StatusRevoked, after.Status)
+
+	changed := after.Clone()
+	changed.Policy.Release.VTPMBoundaries = []string{"svsm"}
+	var invalid *InvalidReleaseConditionError
+	require.ErrorAs(t, s.Put(ctx, "acme", changed), &invalid)
+	swapped, err = s.CompareAndPut(ctx, "acme", after, changed)
+	require.ErrorAs(t, err, &invalid)
+	assert.False(t, swapped)
 }
