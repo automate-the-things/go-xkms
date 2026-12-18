@@ -85,6 +85,16 @@ type keyVersion struct {
 }
 
 // NewMockKeyVaultClient creates a new mock Azure Key Vault client for testing.
+// mockObjectName answers a key or secret name longer than Key Vault allows
+// as the service does, with a 400, so a test sees a name the service would
+// refuse.
+func mockObjectName(name string) error {
+	if len(name) > maxVaultObjectName {
+		return &azcore.ResponseError{StatusCode: http.StatusBadRequest, ErrorCode: "BadParameter"}
+	}
+	return nil
+}
+
 func NewMockKeyVaultClient() *MockKeyVaultClient {
 	return &MockKeyVaultClient{
 		keys:        make(map[string]*mockKey),
@@ -157,6 +167,9 @@ func (m *MockKeyVaultClient) SetRotateError(err error) {
 func (m *MockKeyVaultClient) CreateKey(ctx context.Context, name string, params azkeys.CreateKeyParameters, options *azkeys.CreateKeyOptions) (azkeys.CreateKeyResponse, error) {
 	if m.createErr != nil {
 		return azkeys.CreateKeyResponse{}, m.createErr
+	}
+	if err := mockObjectName(name); err != nil {
+		return azkeys.CreateKeyResponse{}, err
 	}
 
 	m.mu.Lock()
@@ -281,6 +294,10 @@ func (m *MockKeyVaultClient) CreateKey(ctx context.Context, name string, params 
 func (m *MockKeyVaultClient) GetKey(ctx context.Context, name, version string, options *azkeys.GetKeyOptions) (azkeys.GetKeyResponse, error) {
 	if m.getErr != nil {
 		return azkeys.GetKeyResponse{}, m.getErr
+	}
+
+	if err := mockObjectName(name); err != nil {
+		return azkeys.GetKeyResponse{}, err
 	}
 
 	m.mu.RLock()
@@ -855,6 +872,9 @@ func (m *MockKeyVaultClient) ImportKey(ctx context.Context, name string, params 
 	if m.createErr != nil {
 		return azkeys.ImportKeyResponse{}, m.createErr
 	}
+	if err := mockObjectName(name); err != nil {
+		return azkeys.ImportKeyResponse{}, err
+	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -1036,6 +1056,9 @@ func (m *MockSecretsClient) SetSecret(ctx context.Context, name string, params a
 	if m.setErr != nil {
 		return azsecrets.SetSecretResponse{}, m.setErr
 	}
+	if err := mockObjectName(name); err != nil {
+		return azsecrets.SetSecretResponse{}, err
+	}
 
 	m.secrets[name] = params.Value
 	if m.tags == nil {
@@ -1058,6 +1081,9 @@ func (m *MockSecretsClient) GetSecret(ctx context.Context, name, version string,
 
 	if m.getErr != nil {
 		return azsecrets.GetSecretResponse{}, m.getErr
+	}
+	if err := mockObjectName(name); err != nil {
+		return azsecrets.GetSecretResponse{}, err
 	}
 
 	value, exists := m.secrets[name]

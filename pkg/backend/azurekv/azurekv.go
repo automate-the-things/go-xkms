@@ -1171,11 +1171,27 @@ func recordTenant(cn string, metadata map[string]interface{}) (string, error) {
 	return owner, nil
 }
 
+// maxVaultObjectName is the longest key or secret name Key Vault accepts.
+const maxVaultObjectName = 127
+
 // vaultName is the vault name of the key or secret attrs names: the CN and
 // the caller's owner hash, so two tenants never share a name and creating
-// one never reaches another tenant's object (go-xkms#3292).
+// one never reaches another tenant's object (go-xkms#3292). The name never
+// passes the service's limit (maxVaultObjectName), so the lookup under it
+// answers 404 and a legacy object under its bare CN is still found.
 func vaultName(attrs *types.KeyAttributes) string {
-	return attrs.CN + "-" + ownerHash(attrs.TenantID)
+	suffix := "-" + ownerHash(attrs.TenantID)
+	if len(attrs.CN)+len(suffix) <= maxVaultObjectName {
+		return attrs.CN + suffix
+	}
+	// A CN too long to carry the owner suffix within the service's limit
+	// keeps a prefix and a hash of the whole CN: the name stays the same
+	// for the same CN and tenant and distinct for different CNs. The record
+	// holds the CN itself, so nothing maps the name back (go-xkms#3292).
+	sum := sha256.Sum256([]byte(attrs.CN))
+	tag := hex.EncodeToString(sum[:8])
+	keep := maxVaultObjectName - len(suffix) - len(tag) - 1
+	return attrs.CN[:keep] + "-" + tag + suffix
 }
 
 // findKey looks up the key attrs names: the name with the caller's owner

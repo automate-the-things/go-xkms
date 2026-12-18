@@ -20,6 +20,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 
@@ -85,6 +86,45 @@ func TestUpgrade_AdoptedSecretDeletedByItsName(t *testing.T) {
 	require.True(t, isNotFound(err), "the adopted secret is deleted under its bare name")
 	_, err = b.GetSymmetricKey(ctx, attrs)
 	require.Error(t, err, "a deleted secret is never read again")
+}
+
+// A legacy name of 100 characters, valid in Key Vault, stays reachable: the
+// owner-suffixed name never passes the 127-character limit, so its lookup
+// answers 404 and the bare name is found, adopted and used. A new key of a
+// long CN is created under a name within the limit (go-xkms#3292).
+func TestUpgrade_LongLegacyName(t *testing.T) {
+	ctx := context.Background()
+	b, mock, secrets := tenantCheckBackend(t)
+	long := strings.Repeat("k", 100)
+
+	plantKey(t, mock, long, nil)
+	attrs := tenantAttrs(long, "")
+	require.LessOrEqual(t, len(vaultName(attrs)), maxVaultObjectName)
+	_, err := b.GetKey(ctx, attrs)
+	require.ErrorIs(t, err, ErrKeyNotAdopted, "the legacy key is found, not refused for its suffixed name")
+	require.NoError(t, b.AdoptKey(ctx, attrs))
+	path, err := useKey(b, attrs)
+	require.NoError(t, err, path)
+
+	symmetric := symmetricTenantAttrs(strings.Repeat("s", 100), "")
+	value := base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef"))
+	secrets.SetSecretValue(symmetric.CN, &value)
+	require.NoError(t, b.AdoptKey(ctx, symmetric))
+	_, err = b.GetSymmetricKey(ctx, symmetric)
+	require.NoError(t, err)
+
+	for _, n := range []int{94, 95, 120, 127} {
+		made := tenantAttrs(strings.Repeat("n", n), "tenant-a")
+		name := vaultName(made)
+		require.LessOrEqual(t, len(name), maxVaultObjectName)
+		require.Equal(t, name, vaultName(tenantAttrs(made.CN, "tenant-a")), "the name is the same for the same CN")
+		require.NotEqual(t, name, vaultName(tenantAttrs(made.CN+"x", "tenant-a")), "another CN has another name")
+		_, err := b.CreateKey(made)
+		require.NoError(t, err, "CreateKey of a %d-character CN", n)
+		require.True(t, keyInVault(t, mock, name))
+		path, err := useKey(b, made)
+		require.NoError(t, err, path)
+	}
 }
 
 // TestUpgrade_BareSecretWrongSize: a secret of another key size is refused.
