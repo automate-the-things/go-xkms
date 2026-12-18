@@ -23,9 +23,13 @@ import type { Base64, RFC3339 } from './common.js';
  * What an endorsement anchors: "ak-root" for attestation-key certificate
  * chains, "reference-signer" for reference-value signers, "android-root"
  * for Android key attestation chains, "ek-root" for TPM endorsement key
- * certificates. Mirrors appraisal.EndorsementKind.
+ * certificates; a server's format registry adds the root purposes of its
+ * other formats (for example a test root), so any registered purpose is a
+ * kind. Mirrors appraisal.EndorsementKind.
  */
-export type EndorsementKind = 'ak-root' | 'reference-signer' | 'android-root' | 'ek-root';
+export type EndorsementKind = BuiltinEndorsementKind | (string & {});
+/** The endorsement kinds every server's registry carries. */
+export type BuiltinEndorsementKind = 'ak-root' | 'reference-signer' | 'android-root' | 'ek-root';
 
 /** Mirrors transport.AttestationEndorsement: a stored trust anchor. */
 export interface AttestationEndorsement {
