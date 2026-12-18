@@ -26,13 +26,19 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 )
 
-// failingGetTenantDAO fails every Get while getErr is set.
+// failingGetTenantDAO fails every Get while getErr is set, after the first
+// okCalls Gets.
 type failingGetTenantDAO struct {
 	qrdbsdk.GenericDAO[*entities.Tenant]
-	getErr error
+	getErr  error
+	okCalls int
 }
 
 func (d *failingGetTenantDAO) Get(ctx context.Context, id uint64) (*entities.Tenant, error) {
+	if d.okCalls > 0 {
+		d.okCalls--
+		return d.GenericDAO.Get(ctx, id)
+	}
 	if d.getErr != nil {
 		return nil, d.getErr
 	}
@@ -135,4 +141,36 @@ func TestTenantCA_GlobalParentIntermediateKeepsTenantCAs(t *testing.T) {
 	require.Equal(t, "Tenant Issuing", cert.Subject.CommonName, "the tenant's default intermediate was hidden")
 	_, err = svc2.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Second Root", KeyAlgorithm: "ECDSA"})
 	require.ErrorIs(t, err, ErrTenantRootCAExists)
+}
+
+
+// TestTenantCA_CreationNeedsTheTenantRecord: a CA whose tenant record
+// cannot be read to link it is not reported as created, and does not sign.
+func TestTenantCA_CreationNeedsTheTenantRecord(t *testing.T) {
+	ctx := context.Background()
+	f := newTenantCARestartFixture(t)
+	const tenantID = "tenant-no-linkage"
+
+	svc, _ := f.lifetime(t)
+	_, err := svc.CreateTenant(ctx, CreateTenantRequest{ID: tenantID, Name: "No Linkage"})
+	require.NoError(t, err)
+	dao := &failingGetTenantDAO{GenericDAO: svc.tenantDAO, getErr: errors.New("tenant store unavailable"), okCalls: 1}
+	svc.tenantDAO = dao
+	_, err = svc.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Unlinked Root", KeyAlgorithm: "ECDSA"})
+	require.Error(t, err, "a root without its tenant record link was reported created")
+	_, _, err = svc.GetTenantSigningCA(ctx, tenantID)
+	require.Error(t, err)
+
+	dao.getErr = nil
+	_, err = svc.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Linked Root", KeyAlgorithm: "ECDSA"})
+	require.NoError(t, err)
+
+	dao.getErr = errors.New("tenant store unavailable")
+	_, err = svc.CreateTenantIntermediateCA(ctx, tenantID, CreateTenantIntermediateCARequest{
+		CommonName: "Unlinked Issuing", ParentType: "tenant", KeyAlgorithm: "ECDSA", SetAsDefault: true,
+	})
+	require.Error(t, err, "an intermediate without its tenant record link was reported created")
+	_, cert, err := svc.GetTenantSigningCA(ctx, tenantID)
+	require.NoError(t, err)
+	require.Equal(t, "Linked Root", cert.Subject.CommonName)
 }
