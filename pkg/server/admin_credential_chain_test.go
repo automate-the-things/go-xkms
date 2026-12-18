@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/require"
 )
 
@@ -120,6 +121,43 @@ func TestCompleteAdminCredentialChain_ForeignCredentialUnchanged(t *testing.T) {
 	require.NoError(t, os.WriteFile(certPath, leafPEM, 0o644))
 	require.NoError(t, completeAdminCredentialChain(dir, rootPEM, embeddedNodeTestLogger()))
 	require.Equal(t, leafPEM, mustRead(t, certPath))
+}
+
+// TestPersistAdminCredentialChain_FirstWriteIsComplete covers the first-boot
+// race behind the offline-root daemon test: admin-cert.pem was written as a
+// bare leaf and completed with its intermediates only afterwards, so a
+// reader that found the file in between held a credential that fails a
+// root-only pool. The first write now carries the completed chain, and the
+// certificate is written last, so its presence implies the whole credential.
+func TestPersistAdminCredentialChain_FirstWriteIsComplete(t *testing.T) {
+	root, rootPEM := newChainCert(t, "root", nil, true, 1)
+	policy, policyPEM := newChainCert(t, "policy", root, true, 2)
+	issuing, issuingPEM := newChainCert(t, "issuing", policy, true, 3)
+	admin, leafPEM := newChainCert(t, "admin", issuing, false, 4)
+	keyDER, err := x509.MarshalPKCS8PrivateKey(admin.key)
+	require.NoError(t, err)
+	result := &qrdbsdk.FirstBootResult{
+		AdminCreated: true,
+		AdminCertPEM: leafPEM,
+		AdminKeyPEM:  pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}),
+	}
+
+	dir := t.TempDir()
+	bundle := append(append(append([]byte{}, issuingPEM...), policyPEM...), rootPEM...)
+	require.NoError(t, persistAdminCredentialChain(dir, result, bundle, embeddedNodeTestLogger()))
+
+	held := pemCertificates(mustRead(t, filepath.Join(dir, adminCertFilename)))
+	require.Len(t, held, 3, "the first write holds leaf, issuing CA and policy CA")
+	require.True(t, held[0].Equal(admin.cert))
+	require.True(t, held[1].Equal(issuing.cert))
+	require.True(t, held[2].Equal(policy.cert))
+	require.FileExists(t, filepath.Join(dir, adminKeyFilename))
+	require.Equal(t, leafPEM, result.AdminCertPEM, "the first-boot result is not modified")
+
+	// Without a bundle (no CA, or one still waiting) the leaf is written as issued.
+	plain := t.TempDir()
+	require.NoError(t, persistAdminCredentialChain(plain, result, nil, embeddedNodeTestLogger()))
+	require.Equal(t, leafPEM, mustRead(t, filepath.Join(plain, adminCertFilename)))
 }
 
 func mustRead(t *testing.T, path string) []byte {
