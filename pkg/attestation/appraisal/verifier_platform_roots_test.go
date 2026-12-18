@@ -82,7 +82,6 @@ func TestVerifier_PlatformQuarantinedAKRootRefused(t *testing.T) {
 	}
 }
 
-
 // An endorsement intermediate the platform trust-root store holds in
 // quarantine or has removed establishes no platform-rooted status: an EK
 // under it gets no root class.
