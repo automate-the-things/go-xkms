@@ -429,7 +429,6 @@ func TestReleaseCondition_OldRecordReads(t *testing.T) {
 	assert.Equal(t, []string{claims.BoundaryInGuestSVSM}, got.Policy.Release.VTPMBoundaries)
 }
 
-
 // A loaded record whose earlier version stored a zero age is repaired by
 // setting a positive age: the clone validates and CompareAndPut stores it,
 // with the age written as set. Setting the age back to zero is refused again.
@@ -561,7 +560,6 @@ func TestReleaseCondition_NullMaxAgeRefused(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(out), `"max_evidence_age_seconds":0`, "a given empty age stays given when written back")
 }
-
 
 // The decoder matches the age's name case-insensitively, as it matches
 // every field's: a zero or null age under any capitalisation is given and

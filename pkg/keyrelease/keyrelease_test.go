@@ -240,7 +240,6 @@ func TestReleaseKeyAtMaximumAge(t *testing.T) {
 	assert.NotNil(t, rel)
 }
 
-
 // An update decoded onto a stored condition that names only the platform
 // classes and reference values keeps the condition's launch measurements
 // and its short age: evidence missing the measurement, or older than the
@@ -270,7 +269,7 @@ func TestReleaseKey_PartialUpdateKeepsMeasurementsAndAge(t *testing.T) {
 		apprl  func(a *fakeAppraisal)
 		issued time.Time
 	}{
-		"measurement missing": {reason: ReasonMeasurement, issued: issued, apprl: func(a *fakeAppraisal) { delete(a.measurements, "launch") }},
+		"measurement missing":     {reason: ReasonMeasurement, issued: issued, apprl: func(a *fakeAppraisal) { delete(a.measurements, "launch") }},
 		"older than the kept age": {reason: ReasonEvidenceStale, issued: testNow.Add(-time.Minute), apprl: func(a *fakeAppraisal) { a.evidenceTime = testNow.Add(-time.Minute) }},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -285,7 +284,6 @@ func TestReleaseKey_PartialUpdateKeepsMeasurementsAndAge(t *testing.T) {
 		})
 	}
 }
-
 
 // A verified TPM quote carries TPM uptime, not a wall-clock production
 // time, so its appraisal gives no evidence time. Bound to a freshly
