@@ -169,6 +169,83 @@ func TestBuildServiceConfig_UnknownCredentialFilesKeyRefused(t *testing.T) {
 	}
 }
 
+
+// loadConfigFileWithEnv is loadConfigWithEnv for a configuration file of the
+// given extension, so JSON documents are read as JSON.
+func loadConfigFileWithEnv(t *testing.T, ext, body string) {
+	t.Helper()
+	loadConfigWithEnv(t, "")
+	cfgPath := filepath.Join(t.TempDir(), "config."+ext)
+	if err := os.WriteFile(cfgPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	viper.SetConfigFile(cfgPath)
+	if err := viper.ReadInConfig(); err != nil {
+		t.Fatalf("read config: %v", err)
+	}
+}
+
+// TestBuildServiceConfig_CredentialFilesTypeRefused verifies storage
+// credential files accept only a mapping of string paths: every other YAML or
+// JSON type, for the mapping or for one of its paths, stops the configuration
+// with an error that names the setting.
+func TestBuildServiceConfig_CredentialFilesTypeRefused(t *testing.T) {
+	cases := []struct {
+		name, ext, body, want string
+	}{
+		{"yaml integer path", "yaml", "storage:\n  credential_files:\n    key_file: 42\n", "storage.credential_files.key_file"},
+		{"yaml float path", "yaml", "storage:\n  credential_files:\n    key_file: 1.5\n", "storage.credential_files.key_file"},
+		{"yaml boolean path", "yaml", "storage:\n  credential_files:\n    secret_file: true\n", "storage.credential_files.secret_file"},
+		{"yaml list path", "yaml", "storage:\n  credential_files:\n    key_file: [a, b]\n", "storage.credential_files.key_file"},
+		{"yaml mapping path", "yaml", "storage:\n  credential_files:\n    key_file:\n      path: /run/secrets/k\n", "storage.credential_files.key_file"},
+		{"yaml integer mapping", "yaml", "storage:\n  credential_files: 42\n", "storage.credential_files"},
+		{"yaml boolean mapping", "yaml", "storage:\n  credential_files: true\n", "storage.credential_files"},
+		{"yaml list mapping", "yaml", "storage:\n  credential_files: [a, b]\n", "storage.credential_files"},
+		{"json number path", "json", `{"storage":{"credential_files":{"key_file":7}}}`, "storage.credential_files.key_file"},
+		{"json boolean path", "json", `{"storage":{"credential_files":{"secret_file":false}}}`, "storage.credential_files.secret_file"},
+		{"json array path", "json", `{"storage":{"credential_files":{"key_file":["a"]}}}`, "storage.credential_files.key_file"},
+		{"json object path", "json", `{"storage":{"credential_files":{"key_file":{"p":"a"}}}}`, "storage.credential_files.key_file"},
+		{"json string mapping", "json", `{"storage":{"credential_files":"/run/secrets/k"}}`, "storage.credential_files"},
+		{"json array mapping", "json", `{"storage":{"credential_files":["a"]}}`, "storage.credential_files"},
+		{"json number mapping", "json", `{"storage":{"credential_files":3}}`, "storage.credential_files"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			loadConfigFileWithEnv(t, tc.ext, tc.body)
+			_, err := buildServiceConfig()
+			if err == nil {
+				t.Fatal("expected the credential_files value to be refused")
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected the error to name %s, got: %v", tc.want, err)
+			}
+		})
+	}
+}
+
+// TestBuildServiceConfig_UnknownCredentialFilesEnvironmentRefused verifies an
+// environment variable under ACME_CLIENT_STORAGE_CREDENTIAL_FILES that names
+// no credential file stops the configuration and is named in the error.
+func TestBuildServiceConfig_UnknownCredentialFilesEnvironmentRefused(t *testing.T) {
+	for _, name := range []string{
+		"ACME_CLIENT_STORAGE_CREDENTIAL_FILES",
+		"ACME_CLIENT_STORAGE_CREDENTIAL_FILES_KEYFILE",
+		"ACME_CLIENT_STORAGE_CREDENTIAL_FILES_TOKEN_FILE",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(name, "/run/secrets/access-key")
+			loadConfigWithEnv(t, "")
+			_, err := buildServiceConfig()
+			if err == nil {
+				t.Fatalf("expected %s to be refused", name)
+			}
+			if !strings.Contains(err.Error(), name) {
+				t.Fatalf("expected the error to name %s, got: %v", name, err)
+			}
+		})
+	}
+}
+
 // TestBuildServiceConfig_UnrelatedDecodeErrorKeepsStartup verifies a setting
 // outside storage.credential_files that cannot be decoded keeps the earlier
 // behaviour: the configuration is still built, credential files included.
