@@ -227,3 +227,42 @@ func TestSave_TenantRecordWithoutAPreviousRecordCarriesTheBinding(t *testing.T) 
 		t.Fatalf("tenant Save() of its bound record error = %v", err)
 	}
 }
+
+// TestRecord_SystemTenantIsOwnerChecked: the system tenant's metadata record
+// for a name whose vault key another tenant owns is neither read nor written;
+// Get and Save apply the owner check Signer applies (go-xkms#3292).
+func TestRecord_SystemTenantIsOwnerChecked(t *testing.T) {
+	ctx := context.Background()
+	b, mock, _ := tenantCheckBackend(t)
+	plantKey(t, mock, "taken", nil)
+	if err := b.AdoptKey(ctx, tenantAttrs("taken", "tenant-b")); err != nil {
+		t.Fatalf("AdoptKey(tenant-b) error = %v", err)
+	}
+	system := tenantAttrs("taken", "")
+
+	record := []byte(`{"cn":"taken","key_type":"SIGNING","algorithm":"RSA"}`)
+	if err := b.Save(system, record, backend.FSEXT_PRIVATE_BLOB, true); !errors.Is(err, ErrKeyTenantMismatch) {
+		t.Fatalf("system Save() of a record for tenant-b's key error = %v, want ErrKeyTenantMismatch", err)
+	}
+	listed, err := b.ListKeys(ctx)
+	if err != nil {
+		t.Fatalf("ListKeys() error = %v", err)
+	}
+	for _, ka := range listed {
+		if ka.CN == "taken" && ka.TenantID == "" {
+			t.Fatal("ListKeys reports tenant-b's key under the system tenant")
+		}
+	}
+
+	// A record already in the store (written before this check) is not
+	// read back for the system tenant either.
+	if err := storage.SaveKey(ctx, b.config.KeyStorage, vaultName(system), record); err != nil {
+		t.Fatalf("SaveKey() error = %v", err)
+	}
+	if _, err := b.Get(system, backend.FSEXT_PRIVATE_BLOB); !errors.Is(err, ErrKeyTenantMismatch) {
+		t.Fatalf("system Get() of a record for tenant-b's key error = %v, want ErrKeyTenantMismatch", err)
+	}
+	if _, err := b.Get(tenantAttrs("taken", "tenant-b"), backend.FSEXT_PRIVATE_BLOB); err != nil {
+		t.Fatalf("owner Get() of its record error = %v", err)
+	}
+}

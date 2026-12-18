@@ -395,7 +395,11 @@ func (b *Backend) Get(attrs *types.KeyAttributes, extension types.FSExtension) (
 	// For metadata/blob extensions, return stored metadata
 	if extension == backend.FSEXT_PRIVATE_BLOB || extension == backend.FSEXT_PUBLIC_BLOB {
 		// The record is the caller's own: its name carries the owner hash
-		// (go-xkms#3292).
+		// (go-xkms#3292), and the vault object of the name, if any, is the
+		// caller's too; the system tenant is checked like any other.
+		if err := b.checkRecordOwner(ctx, attrs); err != nil {
+			return nil, err
+		}
 		data, err := storage.GetKey(ctx, b.config.KeyStorage, vaultName(attrs))
 		if err != nil {
 			return nil, &errs.Detail{Err: backend.ErrFileNotFound, Detail: attrs.CN}
@@ -469,6 +473,8 @@ func (b *Backend) checkSave(ctx context.Context, attrs *types.KeyAttributes, dat
 		if err := b.checkSaveOwner(ctx, attrs); err != nil {
 			return err
 		}
+	} else if err := b.checkRecordOwner(ctx, attrs); err != nil {
+		return err
 	}
 	previous := map[string]interface{}{}
 	stored, err := storage.GetKey(ctx, b.config.KeyStorage, vaultName(attrs))
@@ -520,6 +526,25 @@ func (b *Backend) checkSaveOwner(ctx context.Context, attrs *types.KeyAttributes
 		return &errs.Detail{Err: backend.ErrKeyNotFound, Detail: fmt.Sprintf("Save: no key or secret %q of the caller's", attrs.CN)}
 	}
 	return nil
+}
+
+// checkRecordOwner refuses a metadata record read or write for attrs when a
+// vault key or secret of the name is not the caller's: the owner check Signer
+// applies, for the system tenant too (go-xkms#3292). With no object of the
+// name the record stands on its name, which carries the owner hash.
+func (b *Backend) checkRecordOwner(ctx context.Context, attrs *types.KeyAttributes) error {
+	_, found, err := b.ownedKey(ctx, attrs)
+	if err != nil || found {
+		return err
+	}
+	b.mu.RLock()
+	keysOnly := b.keysOnly && b.secretsClient == nil
+	b.mu.RUnlock()
+	if keysOnly {
+		return nil
+	}
+	_, _, _, err = b.ownedSecret(ctx, attrs)
+	return err
 }
 
 // Delete removes all data associated with a key identified by its attributes.
