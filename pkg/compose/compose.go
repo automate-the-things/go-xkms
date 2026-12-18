@@ -175,8 +175,9 @@ type Stores struct {
 
 	// TrustRoots is the platform trust-root store.
 	TrustRoots *truststore.DAOStore
-	// appraiserServed is the service Wire handed TrustRoots to: from then
-	// on AttestationAppraiser reads only that service's trust-root store.
+	// appraiserServed is the first service Wire handed TrustRoots to: from
+	// then on AttestationAppraiser reads only that service's trust-root
+	// store.
 	appraiserServed *atomic.Pointer[xkms.XKMSService]
 
 	// Devices is the tenant-scoped paired-device registry.
@@ -371,8 +372,11 @@ func (st *Stores) Wire(svc *xkms.XKMSService) {
 	}
 	if st.TrustRoots != nil {
 		svc.SetTrustRootStore(st.TrustRoots)
+		// The appraiser follows the first service it is wired into:
+		// wiring a second service never redirects the first service's
+		// appraisals to the second service's store.
 		if st.appraiserServed != nil {
-			st.appraiserServed.Store(svc)
+			st.appraiserServed.CompareAndSwap(nil, svc)
 		}
 	}
 	if st.Devices != nil {
