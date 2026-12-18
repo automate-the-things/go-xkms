@@ -185,7 +185,6 @@ func TestErrorCodeScan_SeesFileNameConstraints(t *testing.T) {
 	assert.Contains(t, conflicts, "error code -32900 means [ErrorCodeFixtureA ErrorCodeFixtureB] across builds")
 }
 
-
 func TestErrorCodeScan_SeesPlusBuildConstraints(t *testing.T) {
 	fixture := func(t *testing.T, files map[string]string) string {
 		t.Helper()
@@ -347,6 +346,15 @@ const (
 // compiles, keyed by the comma-joined enabled tags.
 func errorCodeConstantsByBuild(t *testing.T, dir string) map[string]map[string]int64 {
 	t.Helper()
+	builds, _ := errorCodeScan(t, dir)
+	return builds
+}
+
+// errorCodeScan returns what errorCodeConstantsByBuild returns, and the
+// ErrorCode constants a build declares more than once: the type checker keeps
+// one declaration of a redeclared name, so its map alone cannot show them.
+func errorCodeScan(t *testing.T, dir string) (map[string]map[string]int64, []string) {
+	t.Helper()
 	paths, err := filepath.Glob(filepath.Join(dir, "*.go"))
 	require.NoError(t, err)
 
@@ -369,23 +377,40 @@ func errorCodeConstantsByBuild(t *testing.T, dir string) map[string]map[string]i
 		if src.constraint != nil {
 			src.constraint.Eval(func(tag string) bool { tagSet[tag] = true; return false })
 		}
+		// As go/build does: a //go:build line is the constraint, and only a
+		// file without one is constrained by its +build lines, ANDed.
+		var goBuild, plusBuild constraint.Expr
 		for _, group := range file.Comments {
 			if group.Pos() > file.Package {
 				break
 			}
 			for _, c := range group.List {
-				if !constraint.IsGoBuild(c.Text) {
-					continue
+				switch {
+				case constraint.IsGoBuild(c.Text):
+					expr, err := constraint.Parse(c.Text)
+					require.NoError(t, err, "%s: build constraint", path)
+					goBuild = expr
+				case constraint.IsPlusBuild(c.Text):
+					expr, err := constraint.Parse(c.Text)
+					require.NoError(t, err, "%s: build constraint", path)
+					if plusBuild != nil {
+						expr = &constraint.AndExpr{X: plusBuild, Y: expr}
+					}
+					plusBuild = expr
 				}
-				expr, err := constraint.Parse(c.Text)
-				require.NoError(t, err, "%s: build constraint", path)
-				if src.constraint != nil {
-					expr = &constraint.AndExpr{X: src.constraint, Y: expr}
-				}
-				src.constraint = expr
-				// Eval visits every tag of the expression.
-				expr.Eval(func(tag string) bool { tagSet[tag] = true; return false })
 			}
+		}
+		expr := goBuild
+		if expr == nil {
+			expr = plusBuild
+		}
+		if expr != nil {
+			if src.constraint != nil {
+				expr = &constraint.AndExpr{X: src.constraint, Y: expr}
+			}
+			src.constraint = expr
+			// Eval visits every tag of the expression.
+			expr.Eval(func(tag string) bool { tagSet[tag] = true; return false })
 		}
 		sources = append(sources, src)
 	}
@@ -397,6 +422,7 @@ func errorCodeConstantsByBuild(t *testing.T, dir string) map[string]map[string]i
 	require.LessOrEqual(t, len(tags), 10, "too many build tags to check every combination: %v", tags)
 
 	builds := make(map[string]map[string]int64)
+	var redeclared []string
 	for mask := 0; mask < 1<<len(tags); mask++ {
 		enabled := make(map[string]bool)
 		var names []string
@@ -407,14 +433,35 @@ func errorCodeConstantsByBuild(t *testing.T, dir string) map[string]map[string]i
 			}
 		}
 		var files []*ast.File
+		declared := make(map[string]int)
 		for _, src := range sources {
 			if src.constraint == nil || src.constraint.Eval(func(tag string) bool { return enabled[tag] }) {
 				files = append(files, src.file)
+				for _, decl := range src.file.Decls {
+					gen, ok := decl.(*ast.GenDecl)
+					if !ok || gen.Tok != token.CONST {
+						continue
+					}
+					for _, spec := range gen.Specs {
+						for _, ident := range spec.(*ast.ValueSpec).Names {
+							if strings.HasPrefix(ident.Name, "ErrorCode") {
+								declared[ident.Name]++
+							}
+						}
+					}
+				}
 			}
 		}
-		builds[strings.Join(names, ",")] = errorCodeConstants(t, fset, files)
+		build := strings.Join(names, ",")
+		builds[build] = errorCodeConstants(t, fset, files)
+		for name, n := range declared {
+			if n > 1 {
+				redeclared = append(redeclared, fmt.Sprintf("build %q: %s is declared %d times", build, name, n))
+			}
+		}
 	}
-	return builds
+	sort.Strings(redeclared)
+	return builds, redeclared
 }
 
 // knownOS and knownArch list the GOOS and GOARCH values a file name suffix
@@ -505,12 +552,14 @@ func errorCodeConflicts(builds map[string]map[string]int64) []string {
 	return conflicts
 }
 
-
 // errorCodeConflictsIn returns every error code conflict among the non-test
 // Go files of dir, across all of their build configurations.
 func errorCodeConflictsIn(t *testing.T, dir string) []string {
 	t.Helper()
-	return errorCodeConflicts(errorCodeConstantsByBuild(t, dir))
+	builds, redeclared := errorCodeScan(t, dir)
+	conflicts := append(errorCodeConflicts(builds), redeclared...)
+	sort.Strings(conflicts)
+	return conflicts
 }
 
 // errorCodeConstants type-checks the constant declarations of one build
