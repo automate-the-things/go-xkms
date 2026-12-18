@@ -2040,8 +2040,17 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) erro
 	}
 	// A key that already carries a tag of ours is go-xkms's, a tenant's or
 	// the system's: adopting it again would move it (go-xkms#3292).
+	// An adoption of this tenant's stopped after its tag write is finished.
+	finish := false
 	if resp.Tags[managedTag] != nil || resp.Tags[ownerTag] != nil {
-		return &errs.Detail{Err: ErrKeyTenantMismatch, Detail: fmt.Sprintf("key %q is already owned", attrs.CN)}
+		unfinished, err := b.adoptionUnfinished(ctx, attrs, "key", resp.Tags)
+		if err != nil {
+			return err
+		}
+		if !unfinished {
+			return &errs.Detail{Err: ErrKeyTenantMismatch, Detail: fmt.Sprintf("key %q is already owned", attrs.CN)}
+		}
+		finish = true
 	}
 	if resp.Attributes != nil && resp.Attributes.Enabled != nil && !*resp.Attributes.Enabled {
 		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("key %s is disabled", attrs.CN)}
@@ -2074,8 +2083,10 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) erro
 	if err != nil {
 		return err
 	}
-	if _, err := updater.UpdateKey(ctx, attrs.CN, version, azkeys.UpdateKeyParameters{Tags: withOwnerTags(resp.Tags, attrs.TenantID)}, nil); err != nil {
-		return &errs.Wrapped{Msg: "failed to tag the adopted key", Err: err}
+	if !finish {
+		if _, err := updater.UpdateKey(ctx, attrs.CN, version, azkeys.UpdateKeyParameters{Tags: withOwnerTags(resp.Tags, attrs.TenantID)}, nil); err != nil {
+			return &errs.Wrapped{Msg: "failed to tag the adopted key", Err: err}
+		}
 	}
 
 	// The key keeps its own name; the record says which name it is under.
