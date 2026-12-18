@@ -287,6 +287,30 @@ for cls in pr mq; do
 	eq "$cls: main's volume was not recreated" "no" "$([ -e "$kv/src-ci-cache-main-gobuild" ] && echo yes || echo no)"
 done
 
+# --- #3356 (3): nothing a job writes into a volume steers the helper --------
+# v8 kept its lock and completion marker in the job-writable volume root and
+# opened them following symlinks, so a stage could swap the lock or plant a
+# marker. v9 keeps no metadata: the root helper decides from the top
+# directory's owner alone, which a stage holding no CHOWN cannot give away.
+# Lock and marker names, and symlinks out of the volume, planted by a job are
+# never opened, followed or changed.
+section "planted control files are ignored (#3356)"
+victim="$WORK/victim"
+echo untouched >"$victim"
+for k in gobuild golangci gomod; do
+	ln -sfn "$victim" "$kv/src-ci-cache-pr-$k/.ci-seed.lock"
+	ln -sfn "$victim" "$kv/src-ci-cache-pr-$k/.ci-seed.done"
+	echo garbage >"$kv/src-ci-cache-pr-$k/.ci-seed.lockdata"
+done
+runjob
+eq "a job beside planted lock and marker files exits 0" "0" "$RC"
+eq "the symlink target was not opened for writing or chowned" "untouched" "$(cat "$victim")"
+eq "nothing was chowned" "no" "$([ -e "$kv.chowns" ] && echo yes || echo no)"
+eq "the planted links are left as they were" "$victim" "$(readlink "$kv/src-ci-cache-pr-gomod/.ci-seed.lock")"
+runjob
+eq "invalid lock data does not stop the next job" "0" "$RC"
+eq "the claim helper reads nothing inside a volume" "no" "$(grep -v '^ *echo ' <<<"$claim" | grep -qE '\$(c/\$k|d)/[^.]|\$d/\.[^\"]' && echo yes || echo no)"
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
 exit $?
