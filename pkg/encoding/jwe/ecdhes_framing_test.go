@@ -146,6 +146,10 @@ func segmentFraming(t *testing.T) {
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	plaintext := []byte("framing payload")
+	otherP256, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	otherP384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	require.NoError(t, err)
 	b64 := base64.RawURLEncoding.EncodeToString
 	dec := func(s string) []byte {
 		b, err := base64.RawURLEncoding.DecodeString(s)
@@ -205,6 +209,15 @@ func segmentFraming(t *testing.T) {
 			got, err := NewDecrypter().Decrypt(compact, priv)
 			require.NoError(t, err)
 			require.Equal(t, plaintext, got)
+
+			// Another recipient's key, on the same or another curve, does
+			// not decrypt the token.
+			for _, other := range []*ecdsa.PrivateKey{otherP256, otherP384} {
+				name := alg + "/" + enc + ": wrong recipient " + other.Curve.Params().Name
+				require.NotPanics(t, func() { got, err = NewDecrypter().Decrypt(compact, other) }, name)
+				require.Error(t, err, name)
+				require.Nil(t, got, name)
+			}
 
 			cases := wrapped
 			if alg == "ECDH-ES" {
