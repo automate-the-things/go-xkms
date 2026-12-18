@@ -84,3 +84,18 @@ func TestUnauthenticatedError_Table(t *testing.T) {
 	assert.NoError(t, unauthenticatedError(nil))
 	assert.Same(t, other, unauthenticatedError(other), "another error passes unchanged")
 }
+
+// TestUnauthenticatedMapsToUnauthorized is #2664: a service refusal of a
+// context with no identity is ErrCodeUnauthorized from the tenant and
+// credential mappers, never an internal error.
+func TestUnauthenticatedMapsToUnauthorized(t *testing.T) {
+	err := fmt.Errorf("op: %w", auth.ErrUnauthenticated)
+	for name, mapped := range map[string]error{
+		"tenant":     mapTenantError(err, "op"),
+		"credential": mapCredentialError(err),
+	} {
+		var opErr *KeyOpError
+		require.True(t, errors.As(mapped, &opErr), name)
+		assert.Equal(t, ErrCodeUnauthorized, opErr.Code, name)
+	}
+}
