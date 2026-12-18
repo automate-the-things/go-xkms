@@ -526,6 +526,9 @@ type EndorsementApprovals interface {
 
 // RestService implements the ACME REST service handlers.
 type RestService struct {
+	// bindingClaimMu serializes the claim of a single-use external
+	// account binding, so one binding admits one account.
+	bindingClaimMu          sync.Mutex
 	allowLoopbackIdentifier bool
 	auditLog                audit.AuditLogger
 	baseRESTURI             string
