@@ -227,6 +227,7 @@ var (
 	ErrResultContended             = xkmsappraisal.ErrResultContended
 	ErrMeasurementRegisterNotReset = xkmsappraisal.ErrMeasurementRegisterNotReset
 	ErrIMALogIgnored               = xkmsappraisal.ErrIMALogIgnored
+	ErrIMALogVerdictContradicted   = xkmsappraisal.ErrIMALogVerdictContradicted
 	ErrResultExists                = xkmsappraisal.ErrResultExists
 	ErrResultKeepNotAtomic         = xkmsappraisal.ErrResultKeepNotAtomic
 )
