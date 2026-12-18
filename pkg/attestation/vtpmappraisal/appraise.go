@@ -310,6 +310,9 @@ func permanentIdentifier(cert *x509.Certificate) (string, error) {
 		if parsed.IdentifierValue == "" {
 			return "", errors.New("permanentIdentifier without a value")
 		}
+		if !parsed.Assigner.Equal(ca.OIDTCGOnEKPermIdSha256) {
+			return "", errors.New("permanentIdentifier not assigned by tcg-on-ekPermIdSha256")
+		}
 		id = parsed.IdentifierValue
 	}
 	if id == "" {
