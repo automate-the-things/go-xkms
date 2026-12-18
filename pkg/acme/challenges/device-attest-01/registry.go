@@ -357,6 +357,18 @@ func pathsCarryDeviceID(leaf, deviceID *x509.Certificate, roots *x509.CertPool) 
 }
 
 func (v *TrustAnchorVerifier) verifyDICEClaims(chain []*x509.Certificate, roots *x509.CertPool, signer *ecdsa.PublicKey, keyAuthorization string, applicationReference []byte) (dice.RootType, *dice.ClaimsSetV2, error) {
+	// The profile is refused before dice.Verify appraises the record's
+	// application reference, so a trusted-firmware alias is reported as an
+	// unaccepted profile on every path, never as a firmware mismatch.
+	// Claims that do not decode fall through to dice.Verify, whose reason
+	// names the defect.
+	if len(chain) > 0 && chain[0] != nil {
+		if claims, err := dice.UccsFromCertificate(chain[0]); err == nil {
+			if version, err := dice.ClaimsSetProfile(claims); err == nil && (version == dice.ProfileTrustedFirmware || version == dice.ProfileTrustedFirmware2) {
+				return dice.RootTypeUnreported, nil, &errs.Joined{Lead: ErrCertificateChainInvalid, Detail: "the eat_profile is outside ACME", Cause: ErrEATProfileNotAccepted}
+			}
+		}
+	}
 	evidence, err := dice.Verify(chain, &dice.VerifyOptions{
 		// The registered application, when the record holds one.
 		ApplicationReference: applicationReference,

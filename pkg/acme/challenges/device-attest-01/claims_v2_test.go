@@ -245,8 +245,9 @@ func trustedFirmwareProfileClaims(t *testing.T) func(other map[int64][]byte) {
 	return func(other map[int64][]byte) {
 		other[dice.ClaimOemid] = v2CBOR(t, 29377)
 		other[dice.ClaimHwmodel] = v2CBOR(t, []byte{0x00, 0x0C, 0x04})
-		// 1.3.6.1.4.1.29377.102.1, its DER content bytes (eat-profile.md §1).
-		other[dice.ClaimEatProfile] = v2CBOR(t, []byte{0x2B, 0x06, 0x01, 0x04, 0x01, 0x81, 0xE5, 0x41, 0x66, 0x01})
+		// 1.3.6.1.4.1.29377.102.2, its DER content bytes (eat-profile.md §1):
+		// the revision whose one layer is a bare file-entry.
+		other[dice.ClaimEatProfile] = v2CBOR(t, []byte{0x2B, 0x06, 0x01, 0x04, 0x01, 0x81, 0xE5, 0x41, 0x66, 0x02})
 		other[dice.ClaimMeasurements] = v2CBOR(t, []any{[]any{258, coswid}})
 	}
 }
@@ -265,7 +266,7 @@ func TestDeviceAttestRefusesTheTrustedFirmwareProfile(t *testing.T) {
 	t.Run("dice reads the claims set as the trusted-firmware profile", func(t *testing.T) {
 		got, err := dice.ClaimsSetProfile(claims)
 		require.NoError(t, err)
-		assert.Equal(t, dice.ProfileTrustedFirmware, got)
+		assert.Equal(t, dice.ProfileTrustedFirmware2, got)
 	})
 
 	t.Run("the challenge refuses the alias", func(t *testing.T) {
@@ -315,6 +316,26 @@ func TestDeviceAttestRefusesTheTrustedFirmwareProfileFirst(t *testing.T) {
 		assert.ErrorIs(t, err, ErrEATProfileNotAccepted)
 		assert.Nil(t, verified)
 	})
+
+	// A caller of VerifyRegisteredDevice gets the same reason as the
+	// challenge entry: the profile is refused before the record's
+	// application reference is appraised, whether the reference's digest
+	// matches the alias's one layer or not, so an unsupported profile is
+	// never reported as a firmware mismatch.
+	for name, reference := range map[string][]byte{
+		"directly, a reference matching the layer's digest": bytes.Repeat([]byte{0x22}, 32),
+		"directly, a reference of another digest":           bytes.Repeat([]byte{0x33}, 32),
+	} {
+		t.Run(name, func(t *testing.T) {
+			cert, err := x509.ParseCertificate(leaf)
+			require.NoError(t, err)
+			verifier := referencedFor(t, key, reference)
+			verified, err := verifier.VerifyRegisteredDevice(ctx, cert, diceKeyAuth)
+			assert.ErrorIs(t, err, ErrEATProfileNotAccepted)
+			assert.NotErrorIs(t, err, dice.ErrApplicationEvidenceMismatch)
+			assert.Nil(t, verified)
+		})
+	}
 }
 
 // The profile gate refuses an alias whose claims set or eat_profile it
