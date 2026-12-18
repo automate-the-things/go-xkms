@@ -97,7 +97,7 @@ func callWithoutIdentity(recv reflect.Value, m reflect.Method) (err error) {
 			args = append(args, reflect.Zero(in))
 			continue
 		}
-		if in.Kind() == reflect.Ptr {
+		if in.Kind() == reflect.Pointer {
 			args = append(args, reflect.New(in.Elem()))
 			continue
 		}

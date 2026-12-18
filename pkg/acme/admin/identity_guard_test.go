@@ -47,7 +47,7 @@ func callAdminWithoutIdentity(recv reflect.Value, name string) (err error) {
 		switch {
 		case ft.IsVariadic() && i == ft.NumIn()-1:
 			args = append(args, reflect.Zero(in))
-		case in.Kind() == reflect.Ptr:
+		case in.Kind() == reflect.Pointer:
 			args = append(args, reflect.New(in.Elem()))
 		default:
 			args = append(args, reflect.Zero(in))
@@ -114,7 +114,7 @@ func TestTenantIAM_AnotherTenantRefused(t *testing.T) {
 		ft := fn.Type()
 		args := []reflect.Value{reflect.ValueOf(ctx), reflect.ValueOf("tenant-b")}
 		for i := 2; i < ft.NumIn(); i++ {
-			if ft.In(i).Kind() == reflect.Ptr {
+			if ft.In(i).Kind() == reflect.Pointer {
 				args = append(args, reflect.New(ft.In(i).Elem()))
 			} else {
 				args = append(args, reflect.Zero(ft.In(i)))
