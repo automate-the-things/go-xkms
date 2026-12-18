@@ -44,16 +44,16 @@ func TestAdoptKey_FinishesAMigrationOverThePreUpgradeRecord(t *testing.T) {
 
 	other := adoptRSAAttrs(cn)
 	other.TenantID = "tenant-b"
-	require.ErrorIs(t, b.AdoptKey(ctx, other), ErrKeyTenantMismatch)
+	require.ErrorIs(t, b.AdoptKey(ctx, other, nil), ErrKeyTenantMismatch)
 
 	attrs := adoptRSAAttrs(cn)
 	attrs.TenantID = "tenant-a"
-	require.NoError(t, b.AdoptKey(ctx, attrs))
+	require.NoError(t, b.AdoptKey(ctx, attrs, nil))
 	record, found, err := b.readKeyRecord(ctx, cn)
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, "tenant-a", record[tenantIDField])
 
 	// The migration is finished: a second adoption is refused.
-	require.ErrorIs(t, b.AdoptKey(ctx, attrs), ErrKeyTenantMismatch)
+	require.ErrorIs(t, b.AdoptKey(ctx, attrs, nil), ErrKeyTenantMismatch)
 }

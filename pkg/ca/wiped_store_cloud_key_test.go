@@ -91,7 +91,7 @@ func (m *cloudKeyModel) Signer(ctx context.Context, attrs *types.KeyAttributes) 
 	return m.KeyProvider.Signer(ctx, attrs)
 }
 
-func (m *cloudKeyModel) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) error {
+func (m *cloudKeyModel) AdoptKey(ctx context.Context, attrs *types.KeyAttributes, _ crypto.PublicKey) error {
 	if m.hasRecord(attrs.CN) {
 		return nil
 	}

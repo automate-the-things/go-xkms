@@ -168,7 +168,7 @@ func ensureFrostCloudSealKey(ctx context.Context, id seal.StrategyID, provider t
 	if !ok {
 		return err
 	}
-	if adoptErr := adopter.AdoptKey(ctx, attrs); adoptErr != nil {
+	if adoptErr := adopter.AdoptKey(ctx, attrs, nil); adoptErr != nil {
 		return &errs.Joined{Lead: notAdopted, Detail: "adopting the node's FROST wrapping key at start-up failed", Cause: adoptErr}
 	}
 	symProvider, ok := provider.(types.SymmetricKeyProvider)

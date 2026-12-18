@@ -136,21 +136,21 @@ func TestAdopt_RetryFinishesAfterTheRecordWriteFailed(t *testing.T) {
 			attrs := tc.attrs("tenant-a")
 
 			store.putErr = errors.New("metadata store unavailable")
-			if err := b.AdoptKey(ctx, attrs); err == nil {
+			if err := b.AdoptKey(ctx, attrs, nil); err == nil {
 				t.Fatal("AdoptKey() succeeded while the record could not be written")
 			}
 			store.putErr = nil
 
-			if err := b.AdoptKey(ctx, tc.attrs("tenant-b")); !errors.Is(err, ErrKeyTenantMismatch) {
+			if err := b.AdoptKey(ctx, tc.attrs("tenant-b"), nil); !errors.Is(err, ErrKeyTenantMismatch) {
 				t.Fatalf("AdoptKey() by another tenant error = %v, want ErrKeyTenantMismatch", err)
 			}
-			if err := b.AdoptKey(ctx, attrs); err != nil {
+			if err := b.AdoptKey(ctx, attrs, nil); err != nil {
 				t.Fatalf("AdoptKey() retry error = %v", err)
 			}
 			if _, err := storage.GetKey(ctx, b.config.KeyStorage, vaultName(attrs)); err != nil {
 				t.Fatalf("the retry wrote no record: %v", err)
 			}
-			if err := b.AdoptKey(ctx, attrs); !errors.Is(err, ErrKeyTenantMismatch) {
+			if err := b.AdoptKey(ctx, attrs, nil); !errors.Is(err, ErrKeyTenantMismatch) {
 				t.Fatalf("AdoptKey() of a finished adoption error = %v, want ErrKeyTenantMismatch", err)
 			}
 		})
@@ -172,15 +172,15 @@ func TestAdopt_RetryDropsTheBareRecordAfterTheDeleteFailed(t *testing.T) {
 	}
 
 	store.deleteErr = errors.New("metadata store unavailable")
-	if err := b.AdoptKey(ctx, attrs); err == nil {
+	if err := b.AdoptKey(ctx, attrs, nil); err == nil {
 		t.Fatal("AdoptKey() succeeded while the bare record could not be dropped")
 	}
 	store.deleteErr = nil
 
-	if err := b.AdoptKey(ctx, symmetricTenantAttrs("legacy", "tenant-b")); !errors.Is(err, ErrKeyTenantMismatch) {
+	if err := b.AdoptKey(ctx, symmetricTenantAttrs("legacy", "tenant-b"), nil); !errors.Is(err, ErrKeyTenantMismatch) {
 		t.Fatalf("AdoptKey() by another tenant error = %v, want ErrKeyTenantMismatch", err)
 	}
-	if err := b.AdoptKey(ctx, attrs); err != nil {
+	if err := b.AdoptKey(ctx, attrs, nil); err != nil {
 		t.Fatalf("AdoptKey() retry error = %v", err)
 	}
 	if _, err := storage.GetKey(ctx, b.config.KeyStorage, attrs.CN); !errors.Is(err, storage.ErrNotFound) {
@@ -235,7 +235,7 @@ func TestRecord_SystemTenantIsOwnerChecked(t *testing.T) {
 	ctx := context.Background()
 	b, mock, _ := tenantCheckBackend(t)
 	plantKey(t, mock, "taken", nil)
-	if err := b.AdoptKey(ctx, tenantAttrs("taken", "tenant-b")); err != nil {
+	if err := b.AdoptKey(ctx, tenantAttrs("taken", "tenant-b"), nil); err != nil {
 		t.Fatalf("AdoptKey(tenant-b) error = %v", err)
 	}
 	system := tenantAttrs("taken", "")

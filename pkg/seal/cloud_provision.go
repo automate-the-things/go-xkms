@@ -385,7 +385,7 @@ func adoptNodeSealKey(ctx context.Context, provider types.KeyProvider, keyAttrs 
 	if !ok {
 		return notAdopted
 	}
-	if err := adopter.AdoptKey(ctx, keyAttrs); err != nil {
+	if err := adopter.AdoptKey(ctx, keyAttrs, nil); err != nil {
 		return &errs.Joined{Lead: notAdopted, Detail: "adopting the node's seal key at start-up failed", Cause: err}
 	}
 	symProvider, ok := provider.(types.SymmetricKeyProvider)
