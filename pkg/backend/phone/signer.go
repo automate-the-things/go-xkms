@@ -112,6 +112,11 @@ func (s *phoneSigner) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) (
 
 	resp, err := s.backend.exchangeLocalRequest(ctx, pairingproto.MethodLocalSign, params)
 	if err != nil {
+		// A Sender's own algorithm refusal stays a capability refusal: keep
+		// it and add the shared sentinel, as for the phone's refusal below.
+		if errors.Is(err, ErrUnsupportedAlgorithm) {
+			return nil, &errs.Joined{Lead: err, Cause: backend.ErrInvalidAlgorithm}
+		}
 		// No reply came (a dropped link, a timeout, a closed backend): the
 		// bare signing failure, as before phone refusals were kept.
 		return nil, ErrSigningFailed
