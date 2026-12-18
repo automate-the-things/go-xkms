@@ -37,6 +37,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
+	"github.com/jeremyhahn/go-xkms/pkg/metrics"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -2577,51 +2578,103 @@ func TestServer_HealthCheck_BackendCheck(t *testing.T) {
 	assert.True(t, hasBackendCheck, "Expected to find a backend health check")
 }
 
-// Test Start returns error when metrics initialization fails
-// Note: This is hard to test without mocking, so we test the happy path more thoroughly
+// metricsTestServer returns a server with only the Unix socket and metrics
+// enabled, serving metrics on a fresh loopback listener, and that listener's
+// /metrics URL.
+func metricsTestServer(t *testing.T) (*Server, net.Listener, string) {
+	t.Helper()
+	cfg := createMinimalConfig(t)
+	cfg.Protocols.REST = false
+	cfg.Protocols.GRPC = false
+	cfg.Protocols.QUIC = false
+	cfg.Protocols.MCP = false
+	cfg.Metrics.Enabled = true
+	cfg.Metrics.Path = "/metrics"
 
+	server, err := newServerWithCleanup(t, cfg)
+	require.NoError(t, err)
+	require.NotNil(t, server)
+	ln := newTestMetricsListener(t)
+	server.SetMetricsListener(ln)
+	return server, ln, "http://" + ln.Addr().String() + "/metrics"
+}
+
+// metricsStatus is the HTTP status a GET of url answers with, or 0 when the
+// request fails.
+func metricsStatus(url string) int {
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
+	if err != nil {
+		return 0
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return 0
+	}
+	defer func() { _ = resp.Body.Close() }()
+	return resp.StatusCode
+}
+
+// publishedMetricsServer is the metrics HTTP server s has published, read
+// under the lock startMetrics publishes it with.
+func publishedMetricsServer(s *Server) *http.Server {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.metricsServer
+}
+
+// Start called twice on one server with metrics enabled initialises metrics
+// once: the second call keeps the first call's resource collector and metrics
+// server, the endpoint keeps answering on the same listener, and shutdown
+// stops it cleanly.
 func TestServer_Start_MetricsEnabledMultipleTimes(t *testing.T) {
 	xkms.Reset()
 	defer xkms.Reset()
 
-	// Two servers with metrics enabled start and shut down one after the
-	// other in the same process: the second must initialise its metrics
-	// again (no duplicate-registration failure left by the first) and serve
-	// them on its own listener.
-	for i := 1; i <= 2; i++ {
+	server, ln, url := metricsTestServer(t)
+
+	require.NoError(t, server.Start(), "first start")
+	collector := server.metricsCollector
+	require.NotNil(t, collector, "first start must initialise metrics")
+	require.Eventually(t, func() bool { return metricsStatus(url) == http.StatusOK },
+		5*time.Second, 50*time.Millisecond, "first start must serve %s", url)
+	served := publishedMetricsServer(server)
+	require.NotNil(t, served, "first start must publish its metrics server")
+
+	require.NoError(t, server.Start(), "second start")
+	assert.Same(t, collector, server.metricsCollector,
+		"second start must keep the first start's resource collector")
+	assert.Never(t, func() bool { return publishedMetricsServer(server) != served },
+		500*time.Millisecond, 20*time.Millisecond,
+		"second start must keep the first start's metrics server")
+	assert.Equal(t, ln.Addr(), server.MetricsAddr(), "metrics must stay on the same listener")
+	assert.Equal(t, http.StatusOK, metricsStatus(url), "metrics must still be served after the second start")
+
+	require.NoError(t, server.Shutdown(), "shutdown")
+	assert.Zero(t, metricsStatus(url), "shutdown must stop serving %s", url)
+}
+
+// Two servers with metrics enabled start and shut down one after the other in
+// the same process: each initialises its own resource collector (no state left
+// by the first stands in for the second's) and serves metrics on its own
+// listener.
+func TestServer_Start_MetricsEnabledTwoServers(t *testing.T) {
+	xkms.Reset()
+	defer xkms.Reset()
+
+	var collectors [2]*metrics.ResourceCollector
+	for i := range collectors {
 		xkms.Reset()
 
-		cfg := createMinimalConfig(t)
-		cfg.Protocols.REST = false
-		cfg.Protocols.GRPC = false
-		cfg.Protocols.QUIC = false
-		cfg.Protocols.MCP = false
-		cfg.Metrics.Enabled = true
-		cfg.Metrics.Path = "/metrics"
-
-		server, err := newServerWithCleanup(t, cfg)
-		require.NoError(t, err, "server %d", i)
-		require.NotNil(t, server)
-		ln := newTestMetricsListener(t)
-		server.SetMetricsListener(ln)
-		url := "http://" + ln.Addr().String() + "/metrics"
-
-		require.NoError(t, server.Start(), "start %d", i)
-		require.Eventually(t, func() bool {
-			req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
-			if err != nil {
-				return false
-			}
-			resp, err := http.DefaultClient.Do(req)
-			if err != nil {
-				return false
-			}
-			defer func() { _ = resp.Body.Close() }()
-			return resp.StatusCode == http.StatusOK
-		}, 5*time.Second, 50*time.Millisecond, "server %d must serve %s", i, url)
-
-		require.NoError(t, server.Shutdown(), "shutdown %d", i)
+		server, _, url := metricsTestServer(t)
+		require.NoError(t, server.Start(), "start server %d", i+1)
+		collectors[i] = server.metricsCollector
+		require.NotNil(t, collectors[i], "server %d must initialise its own metrics", i+1)
+		require.Eventually(t, func() bool { return metricsStatus(url) == http.StatusOK },
+			5*time.Second, 50*time.Millisecond, "server %d must serve %s", i+1, url)
+		require.NoError(t, server.Shutdown(), "shutdown server %d", i+1)
 	}
+	assert.NotSame(t, collectors[0], collectors[1],
+		"each server must have its own resource collector")
 }
 
 // Test server with nil health checker during Start
