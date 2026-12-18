@@ -29,7 +29,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -52,7 +51,6 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/mcp"
 	"github.com/jeremyhahn/go-xkms/pkg/api/rest"
 	"github.com/jeremyhahn/go-xkms/pkg/apimodule"
-	"github.com/jeremyhahn/go-xkms/pkg/attestation"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/peergate"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
@@ -1131,54 +1129,6 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		// s.passwordManager) never observes it half-composed.
 		stores := s.composedStores()
 
-		// Every step that can fail runs before svc is changed: svc may be a
-		// service another server built and is serving through, and a start
-		// that fails after publishing this server's stores into it would
-		// leave it on storage closeBackends closes.
-		var inviteCfg xkms.InviteConfig
-		if s.config.Invite != nil {
-			var inviteErr error
-			if inviteCfg, inviteErr = xkmsInviteConfigFromOperator(s.config.Invite); inviteErr != nil {
-				cancel()
-				s.closeBackends()
-				return nil, inviteErr
-			}
-		}
-		// The hardware-attestation trust anchors. Without them,
-		// attestation-gated CSR signing fails closed, so a broken anchor
-		// configuration is fatal at startup rather than silently permissive.
-		// The set is validated here, on a scratch service, and set on svc
-		// only once this server's CA is in it: svc may serve another
-		// server's CA, which must never check attestations against this
-		// server's anchors.
-		var attestationVerifiers map[string]*attestation.Verifier
-		if s.config.Attestation != nil {
-			var roots truststore.PurposeLister
-			if s.trustRoots != nil {
-				roots = s.trustRoots
-			}
-			verifiers, attErr := s.config.Attestation.Verifiers(roots)
-			if attErr != nil {
-				cancel()
-				s.closeBackends()
-				return nil, attErr
-			}
-			if s.trustRoots != nil {
-				// A store-backed format with no roots stays registered and refuses attestations until a root is imported.
-				for format, verifier := range verifiers {
-					if verifier != nil && verifier.TrustAnchorCount() == 0 {
-						s.logger.Warn("Attestation format has no trusted roots; its attestations are refused", "format", format)
-					}
-				}
-			}
-			if attErr := new(xkms.XKMSService).SetAttestationVerifiers(verifiers); attErr != nil {
-				cancel()
-				s.closeBackends()
-				return nil, attErr
-			}
-			attestationVerifiers = verifiers
-		}
-
 		// Published under the lock: with the unified API server enabled the
 		// embedded node serves module RPCs concurrently with this
 		// composition, and the module resolver reads the reference through
@@ -1193,19 +1143,7 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		// tenant as a SPIFFE SAN in the deployment's trust domain, the
 		// form qrdb's certificate-to-tenant rule reads (go-xkms#1240).
 		svc.SetSPIFFETrustDomain(s.TrustDomain())
-		if svc != s.initializedService {
-			// A service another server built keeps the key-version and
-			// key-policy stores it carries: they hold the admission
-			// records of its key material, the ones the results-key probe
-			// resolved under (pairResultKeyStores).
-			if svc.KeyVersionStore() != nil {
-				stores.KeyVersions = nil
-			}
-			if svc.KeyPolicyStore() != nil {
-				stores.KeyPolicies = nil
-			}
-		}
-		wireComposedStores(stores, svc)
+		stores.Wire(svc)
 		if s.tokenIssuer != nil {
 			// So DisableUser/DeleteUser can revoke every refresh-token
 			// session an affected account holds the moment the lifecycle
@@ -1253,18 +1191,44 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		// host takes — see composedStores' doc comment. Only the operator
 		// TTL/link config, which is not a store, is wired here.
 		if s.config.Invite != nil {
+			inviteCfg, inviteErr := xkmsInviteConfigFromOperator(s.config.Invite)
+			if inviteErr != nil {
+				cancel()
+				s.closeBackends()
+				return nil, inviteErr
+			}
 			svc.SetInviteConfig(inviteCfg)
 		}
 		// The attestation Verifier (endorsements, reference values,
 		// appraise), built with the other record stores above, so a
 		// normally started xkmsd serves it.
 		svc.SetAttestationAppraiser(attestationAppraiser)
-		// The hardware-attestation trust anchors, validated before svc was
-		// published to, go in with this server's CA (wired above). The
-		// set already passed SetAttestationVerifiers on a scratch service.
+		// Wire the hardware-attestation trust anchors. Without them,
+		// attestation-gated CSR signing fails closed, so a broken anchor
+		// configuration is fatal at startup rather than silently permissive.
 		if s.config.Attestation != nil {
-			if attErr := svc.SetAttestationVerifiers(attestationVerifiers); attErr != nil {
-				s.logger.Error("Hardware attestation trust anchors not wired", "error", attErr)
+			var roots truststore.PurposeLister
+			if s.trustRoots != nil {
+				roots = s.trustRoots
+			}
+			verifiers, attErr := s.config.Attestation.Verifiers(roots)
+			if attErr != nil {
+				cancel()
+				s.closeBackends()
+				return nil, attErr
+			}
+			if s.trustRoots != nil {
+				// A store-backed format with no roots stays registered and refuses attestations until a root is imported.
+				for format, verifier := range verifiers {
+					if verifier != nil && verifier.TrustAnchorCount() == 0 {
+						s.logger.Warn("Attestation format has no trusted roots; its attestations are refused", "format", format)
+					}
+				}
+			}
+			if attErr := svc.SetAttestationVerifiers(verifiers); attErr != nil {
+				cancel()
+				s.closeBackends()
+				return nil, attErr
 			}
 			s.logger.Info("Hardware attestation trust anchors wired",
 				"formats", svc.AttestationFormats())
@@ -1551,12 +1515,13 @@ func (s *Server) initializeKeyStore() error {
 		Backends:       s.backends,
 		DefaultBackend: defaultBackend,
 	}
-	svc, owned, err := claimXKMSService(serviceConfig)
-	if err != nil {
+	_, noService := xkms.Get()
+	if err := xkms.Initialize(serviceConfig); err != nil {
 		return &ErrServiceInit{Service: "xkms service", Err: err}
 	}
-	if owned {
-		s.initializedService = svc
+	if noService != nil {
+		// No service before this call: the one Initialize built is ours.
+		s.initializedService, _ = xkms.Get()
 	}
 
 	s.logger.Info("xKMS service initialized",
@@ -1564,36 +1529,6 @@ func (s *Server) initializeKeyStore() error {
 		"backends", len(s.backends))
 
 	return nil
-}
-
-// initializeXKMSService is xkms.Initialize. A test replaces it to hold
-// constructors between their check for a service and the build.
-var initializeXKMSService = xkms.Initialize
-
-// wireComposedStores is compose.Stores.Wire. A test replaces it to see the
-// service as New publishes the composed stores into it.
-var wireComposedStores = (*compose.Stores).Wire
-
-// xkmsServiceClaim serializes claiming and releasing the process-wide xkms
-// service, so two servers constructed at once never both find no service
-// and both take the one built as their own.
-var xkmsServiceClaim sync.Mutex
-
-// claimXKMSService initializes the process-wide xkms service from cfg and
-// returns it, owned when this call built it rather than found one there.
-func claimXKMSService(cfg *xkms.ServiceConfig) (*xkms.XKMSService, bool, error) {
-	xkmsServiceClaim.Lock()
-	defer xkmsServiceClaim.Unlock()
-	_, noService := xkms.Get()
-	if err := initializeXKMSService(cfg); err != nil {
-		return nil, false, err
-	}
-	svc, err := xkms.Get()
-	if err != nil {
-		return nil, false, err
-	}
-	// No service before this call: the one Initialize built is ours.
-	return svc, noService != nil, nil
 }
 
 // initializeAuthentication sets up the authentication subsystem.
@@ -2244,7 +2179,7 @@ func (s *Server) initializeAEADNonceStore() error {
 	if err != nil {
 		return &ErrStorageCreate{Resource: "AEAD nonce guard storage", Err: err}
 	}
-	attachAEADNonceStore(guard, s, store)
+	guard.SetPersistentStore(store)
 	s.aeadNonceStoreAttached = true
 	s.logger.Info("AEAD nonce guard persistence initialized")
 	return nil
@@ -2266,74 +2201,9 @@ func (s *Server) detachAEADNonceStore() {
 		return
 	}
 	if guard, err := aead.SharedAEADNonceGuard(); err == nil {
-		detachAEADNonceStoreOf(guard, s)
+		guard.SetPersistentStore(nil)
 	}
 	s.aeadNonceStoreAttached = false
-}
-
-// aeadNonceAttachments lists, in attach order, the nonce store each server
-// in this process attached to the shared AEAD nonce guard. The guard claims
-// through the store attached last: one store per claim, so an encryption
-// depends on one datastore, and two servers over one nonce database never
-// claim a pair twice in it. A server that detaches is removed from the
-// list, and the guard returns to the store attached last of those still
-// listed, so a server whose construction fails never leaves a server still
-// running without its durable claims.
-var aeadNonceAttachments struct {
-	mu      sync.Mutex
-	entries []aeadNonceAttachment
-}
-
-// aeadNonceAttachment is one server's store on the shared nonce guard.
-type aeadNonceAttachment struct {
-	owner *Server
-	store aead.PersistentNonceStore
-}
-
-// attachAEADNonceStore adds store, owned by owner, to the stores guard
-// claims through, replacing any earlier store owner attached.
-func attachAEADNonceStore(guard *aead.KeyNonceGuard, owner *Server, store aead.PersistentNonceStore) {
-	aeadNonceAttachments.mu.Lock()
-	defer aeadNonceAttachments.mu.Unlock()
-	removeAEADNonceAttachment(owner)
-	aeadNonceAttachments.entries = append(aeadNonceAttachments.entries, aeadNonceAttachment{owner: owner, store: store})
-	guard.SetPersistentStore(attachedAEADNonceStore())
-}
-
-// detachAEADNonceStoreOf removes owner's store from guard. guard then
-// claims through the stores of the servers still attached, or through none
-// when there is no such server.
-func detachAEADNonceStoreOf(guard *aead.KeyNonceGuard, owner *Server) {
-	aeadNonceAttachments.mu.Lock()
-	defer aeadNonceAttachments.mu.Unlock()
-	if !removeAEADNonceAttachment(owner) {
-		return
-	}
-	guard.SetPersistentStore(attachedAEADNonceStore())
-}
-
-// attachedAEADNonceStore is the store the guard claims through: the one
-// attached last, nil when none is attached. The caller holds
-// aeadNonceAttachments.mu.
-func attachedAEADNonceStore() aead.PersistentNonceStore {
-	entries := aeadNonceAttachments.entries
-	if len(entries) == 0 {
-		return nil
-	}
-	return entries[len(entries)-1].store
-}
-
-// removeAEADNonceAttachment drops owner's entry and reports whether it had
-// one. slices.Delete clears the vacated slot, so the list's backing array
-// keeps no reference to a detached server. The caller holds
-// aeadNonceAttachments.mu.
-func removeAEADNonceAttachment(owner *Server) bool {
-	i := slices.IndexFunc(aeadNonceAttachments.entries, func(entry aeadNonceAttachment) bool { return entry.owner == owner })
-	if i < 0 {
-		return false
-	}
-	aeadNonceAttachments.entries = slices.Delete(aeadNonceAttachments.entries, i, i+1)
-	return true
 }
 
 // nodeCredentialService returns the embedded go-qrdb node's credential
@@ -4268,8 +4138,11 @@ func (s *Server) shutdown() error {
 		}
 	}
 
-	// Close all key providers; closeBackends detaches this server's store
-	// from the process-wide AEAD nonce guard once its storage has drained.
+	// Detach this server's store from the process-wide AEAD nonce guard
+	// before closing the storage it is built over.
+	s.detachAEADNonceStore()
+
+	// Close all key providers
 	s.closeBackends()
 
 	// A key retained by startNoiseBootstrap's own teardown happens in a
@@ -4299,9 +4172,8 @@ func (s *Server) shutdown() error {
 }
 
 // closeBackends closes all key provider connections and, when in use, the
-// shared qrdb storage backend, then detaches the AEAD nonce guard's store.
-// Both are idempotent, so callers may invoke closeBackends on any error path
-// without double-close concerns.
+// shared qrdb storage backend. closeQRDBStorage is idempotent, so callers may
+// invoke closeBackends on any error path without double-close concerns.
 func (s *Server) closeBackends() {
 	s.closeOIDCCredentials()
 	s.closeTPMPolicies()
@@ -4321,19 +4193,11 @@ func (s *Server) closeBackends() {
 	if err := s.closeQRDBStorage(); err != nil {
 		s.logger.Error("Error closing qrdb storage", slog.Any("error", err))
 	}
-	// Detach this server's store from the process-wide AEAD nonce guard only
-	// now: closeQRDBStorage stopped the node and drained its requests in
-	// flight, which claimed through the store until the end. Until here a
-	// claim on the closed storage fails rather than skipping the durable
-	// check. The guard returns to the store of a server still attached.
-	s.detachAEADNonceStore()
 	// The singleton this server initialized serves the backends closed
 	// above: release it, so a failed New or a shutdown leaves no service
 	// pointing at closed backends.
 	if s.initializedService != nil {
-		xkmsServiceClaim.Lock()
 		xkms.Release(s.initializedService)
-		xkmsServiceClaim.Unlock()
 		s.initializedService = nil
 	}
 }

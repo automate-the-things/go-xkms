@@ -16,7 +16,6 @@ package server
 import (
 	"context"
 	"errors"
-	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -25,7 +24,6 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/aead"
 	"github.com/jeremyhahn/go-xkms/pkg/datastore"
-	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
@@ -138,112 +136,5 @@ func TestDetachAEADNonceStore_IsIdempotent(t *testing.T) {
 func TestDetachAEADNonceStore_NoopWhenNeverAttached(t *testing.T) {
 	s := newMinimalServer(t, &config.Config{})
 	assert.NotPanics(t, s.detachAEADNonceStore)
-	assert.False(t, s.aeadNonceStoreAttached)
-}
-
-// TestDetachAEADNonceStore_FailedStartKeepsRunningServersStore proves a
-// second server whose construction fails after attaching its own store
-// leaves the store of a server still running attached: a pair that store
-// holds is still refused once the in-memory tracker forgets it.
-func TestDetachAEADNonceStore_FailedStartKeepsRunningServersStore(t *testing.T) {
-	running := newAEADNonceTestServer(t)
-	require.NoError(t, running.initializeAEADNonceStore())
-	t.Cleanup(running.detachAEADNonceStore)
-
-	failed := newAEADNonceTestServer(t)
-	require.NoError(t, failed.initializeAEADNonceStore())
-	failed.closeBackends()
-	assert.False(t, failed.aeadNonceStoreAttached)
-
-	guard, err := aead.SharedAEADNonceGuard()
-	require.NoError(t, err)
-	key := []byte("aeadnonce-failed-start-key")
-	nonce := []byte("aeadnonce-failed-start-nonce")
-	require.NoError(t, guard.UseContext(context.Background(), key, nonce))
-	guard.Reset()
-	err = guard.UseContext(context.Background(), key, nonce)
-	require.Error(t, err, "the running server's store must still refuse the pair")
-	assert.ErrorIs(t, err, aead.ErrNonceReuse)
-}
-
-// TestDetachAEADNonceStore_LaterDetachLeavesActiveStore proves detaching a
-// server that attached before the one now active leaves the active store
-// in place.
-func TestDetachAEADNonceStore_LaterDetachLeavesActiveStore(t *testing.T) {
-	first := newAEADNonceTestServer(t)
-	require.NoError(t, first.initializeAEADNonceStore())
-	t.Cleanup(first.detachAEADNonceStore)
-	second := newAEADNonceTestServer(t)
-	require.NoError(t, second.initializeAEADNonceStore())
-	t.Cleanup(second.detachAEADNonceStore)
-
-	first.detachAEADNonceStore()
-
-	guard, err := aead.SharedAEADNonceGuard()
-	require.NoError(t, err)
-	key := []byte("aeadnonce-later-detach-key")
-	nonce := []byte("aeadnonce-later-detach-nonce")
-	require.NoError(t, guard.UseContext(context.Background(), key, nonce))
-	guard.Reset()
-	assert.ErrorIs(t, guard.UseContext(context.Background(), key, nonce), aead.ErrNonceReuse,
-		"the second server's store must stay attached")
-}
-
-// TestDetachAEADNonceStore_ClearsTheVacatedSlot proves detaching the server
-// attached last leaves no reference to it in the attachment list's backing
-// array, so a long-lived process does not retain a shut-down server.
-func TestDetachAEADNonceStore_ClearsTheVacatedSlot(t *testing.T) {
-	first := newAEADNonceTestServer(t)
-	require.NoError(t, first.initializeAEADNonceStore())
-	t.Cleanup(first.detachAEADNonceStore)
-	second := newAEADNonceTestServer(t)
-	require.NoError(t, second.initializeAEADNonceStore())
-	t.Cleanup(second.detachAEADNonceStore)
-
-	aeadNonceAttachments.mu.Lock()
-	backing := aeadNonceAttachments.entries[:cap(aeadNonceAttachments.entries)]
-	aeadNonceAttachments.mu.Unlock()
-	last := slices.IndexFunc(backing, func(entry aeadNonceAttachment) bool { return entry.owner == second })
-	require.GreaterOrEqual(t, last, 0)
-
-	second.detachAEADNonceStore()
-
-	aeadNonceAttachments.mu.Lock()
-	defer aeadNonceAttachments.mu.Unlock()
-	assert.Nil(t, backing[last].owner, "the backing array still references a detached server")
-	assert.Nil(t, backing[last].store)
-	assert.False(t, slices.ContainsFunc(aeadNonceAttachments.entries, func(entry aeadNonceAttachment) bool { return entry.owner == second }))
-}
-
-// drainProbeBackend is a storage backend whose Close records whether the
-// server still had its nonce store attached while its storage drained.
-type drainProbeBackend struct {
-	storage.Backend
-	srv             *Server
-	attachedAtClose bool
-	closed          bool
-}
-
-func (b *drainProbeBackend) Close() error {
-	b.closed = true
-	b.attachedAtClose = b.srv.aeadNonceStoreAttached
-	return b.Backend.Close()
-}
-
-// TestCloseBackends_DetachesNonceStoreAfterStorageDrains proves a failed
-// start keeps the nonce store attached until the storage, and the requests
-// in flight on it, have closed.
-func TestCloseBackends_DetachesNonceStoreAfterStorageDrains(t *testing.T) {
-	s := newAEADNonceTestServer(t)
-	require.NoError(t, s.initializeAEADNonceStore())
-	t.Cleanup(s.detachAEADNonceStore)
-
-	probe := &drainProbeBackend{Backend: *s.qrdbStorage.Load(), srv: s}
-	var backend storage.Backend = probe
-	s.qrdbStorage.Store(&backend)
-
-	s.closeBackends()
-	require.True(t, probe.closed)
-	assert.True(t, probe.attachedAtClose, "the nonce store must stay attached while storage drains")
 	assert.False(t, s.aeadNonceStoreAttached)
 }
