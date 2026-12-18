@@ -291,6 +291,13 @@ func (s *DAOStore) listedRoots(ctx context.Context) (map[CertPurpose]*TrustRootL
 	if err != nil {
 		return nil, nil, err
 	}
+	managed, roots := s.rootsOfLists(lists)
+	return managed, roots, nil
+}
+
+// rootsOfLists returns lists by purpose and the records of the roots they
+// carry (Source SourceRootList, AddedAt when the list was applied).
+func (s *DAOStore) rootsOfLists(lists []*TrustRootListEntity) (map[CertPurpose]*TrustRootListEntity, []*TrustCertEntity) {
 	managed := make(map[CertPurpose]*TrustRootListEntity, len(lists))
 	var roots []*TrustCertEntity
 	for _, list := range lists {
@@ -303,7 +310,7 @@ func (s *DAOStore) listedRoots(ctx context.Context) (map[CertPurpose]*TrustRootL
 			roots = append(roots, entity)
 		}
 	}
-	return managed, roots, nil
+	return managed, roots
 }
 
 // listCarried returns the fingerprints of the roots the held list of

@@ -132,7 +132,9 @@ type PlatformRootSnapshot struct {
 	// quarantine list that the current AttestationKeyRootPurpose list does
 	// not grant.
 	Removed []string
-	// Positions are the positions of the held lists, sorted by purpose.
+	// Positions are the positions of the held quarantine list and
+	// attestation-key root list, the lists the withdrawals are judged by,
+	// sorted by purpose.
 	Positions []RootListPosition
 }
 

@@ -52,9 +52,10 @@ func newSharedTrustStores(t *testing.T) (*DAOStore, *DAOStore) {
 
 // A list replaces the roots of its own purpose only: a root held one by one
 // as user-ca and also carried by the TPM list can lose its user-ca grant
-// while the TPM list keeps carrying it, and that withdrawal of the user-ca
+// while the TPM list keeps carrying it, and that removal of the user-ca
 // grant withdraws nothing the TPM list grants (docs/SPEC.md
-// trust-root-list-sync).
+// trust-root-list-sync). Its quarantine is refused: the TPM list's grant
+// would keep the root anchoring chains.
 func TestRootList_IndividualGrantBesideAListIsWithdrawable(t *testing.T) {
 	store := newTestDAOTrustStore(t)
 	ctx := context.Background()
@@ -65,7 +66,7 @@ func TestRootList_IndividualGrantBesideAListIsWithdrawable(t *testing.T) {
 	require.NoError(t, err)
 
 	_, err = store.SetPurpose(ctx, Fingerprint(both), PurposeSynced)
-	require.NoError(t, err, "quarantine of the user-ca grant")
+	require.ErrorIs(t, err, ErrRootListManaged, "quarantine of a root the TPM list carries")
 	snap, err := store.PlatformRootSnapshot()
 	require.NoError(t, err)
 	assert.NotContains(t, snap.Quarantined, Fingerprint(both), "the TPM list still carries it")
@@ -148,15 +149,18 @@ func TestPlatformRootSnapshot_OtherPurposeListKeepsWithdrawal(t *testing.T) {
 			ctx := context.Background()
 			auth := newTestListAuthority(t, "authority")
 			root := generateTestCert(t, "AK root")
-			require.NoError(t, store.Add(ctx, root, purposeOpts(PurposeUserCA)))
+			// The quarantine is held before the list is applied: a
+			// quarantine of a root a list carries is refused.
+			held := PurposeUserCA
+			if quarantine {
+				held = PurposeSynced
+			}
+			require.NoError(t, store.Add(ctx, root, purposeOpts(held)))
 			_, err := store.ApplyRootList(ctx, auth.authority(PurposeImageSigner), auth.signedList(t, PurposeImageSigner, 1, root))
 			require.NoError(t, err)
-			if quarantine {
-				_, err = store.SetPurpose(ctx, Fingerprint(root), PurposeSynced)
-			} else {
-				err = store.Delete(ctx, Fingerprint(root))
+			if !quarantine {
+				require.NoError(t, store.Delete(ctx, Fingerprint(root)))
 			}
-			require.NoError(t, err)
 			snap, err := store.PlatformRootSnapshot()
 			require.NoError(t, err)
 			withdrawn := append(append([]string(nil), snap.Quarantined...), snap.Removed...)
@@ -217,13 +221,11 @@ func TestPlatformRootSnapshot_CompatibilityReadersAgree(t *testing.T) {
 	both := generateTestCert(t, "Quarantined beside a list grant")
 	alone := generateTestCert(t, "Quarantined alone")
 	removedRoot := generateTestCert(t, "Removed")
-	require.NoError(t, store.Add(ctx, both, purposeOpts(PurposeUserCA)))
+	require.NoError(t, store.Add(ctx, both, purposeOpts(PurposeSynced)))
 	require.NoError(t, store.Add(ctx, alone, purposeOpts(PurposeSynced)))
 	require.NoError(t, store.Add(ctx, removedRoot, purposeOpts(PurposeUserCA)))
 	require.NoError(t, store.Delete(ctx, Fingerprint(removedRoot)))
 	_, err := store.ApplyRootList(ctx, auth.authority(PurposeTPMManufacturer), auth.signedList(t, PurposeTPMManufacturer, 1, both))
-	require.NoError(t, err)
-	_, err = store.SetPurpose(ctx, Fingerprint(both), PurposeSynced)
 	require.NoError(t, err)
 
 	snap, err := store.PlatformRootSnapshot()

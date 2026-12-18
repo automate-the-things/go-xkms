@@ -167,7 +167,7 @@ func TestDAOStore_SeedConfig_FailureRollsBack(t *testing.T) {
 	second := generateTestCert(t, "Second CA")
 	require.NoError(t, store.Add(ctx, stored, purposeOpts(PurposeIDevIDIssuer)))
 
-	seeder := &DAOStore{dao: &failNthSaveDAO{GenericDAO: store.dao, n: 2}, idGen: store.idGen, guard: store.guard, guardIDGen: store.guardIDGen}
+	seeder := &DAOStore{dao: &failNthSaveDAO{GenericDAO: store.dao, n: 2}, idGen: store.idGen, lists: store.lists, listIDGen: store.listIDGen, guard: store.guard, guardIDGen: store.guardIDGen}
 	err := seeder.SeedConfig(ctx, []ConfigRoot{
 		{Cert: stored, Purpose: PurposeIDevIDIssuer},
 		{Cert: first, Purpose: PurposeIDevIDIssuer},
