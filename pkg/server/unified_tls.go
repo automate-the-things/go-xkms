@@ -266,7 +266,7 @@ func (s *Server) unifiedClientCAPool(bundle caBundleSource) (*x509.CertPool, err
 // the pool would let a client chain end at it and skip the constraints the
 // root puts on it; a client presents its intermediates in its chain.
 func addBundleRoots(pool *x509.CertPool, bundlePEM []byte) error {
-	parsed := 0
+	added := 0
 	for rest := bundlePEM; len(rest) > 0; {
 		var block *pem.Block
 		block, rest = pem.Decode(rest)
@@ -280,12 +280,15 @@ func addBundleRoots(pool *x509.CertPool, bundlePEM []byte) error {
 		if err != nil {
 			continue
 		}
-		parsed++
 		if bytes.Equal(cert.RawIssuer, cert.RawSubject) && cert.CheckSignatureFrom(cert) == nil {
 			pool.AddCert(cert)
+			added++
 		}
 	}
-	if len(bundlePEM) > 0 && parsed == 0 {
+	// A nonempty bundle that yields no root is refused, so the caller keeps
+	// the pool it has instead of swapping in one that trusts no CA client
+	// (#3405).
+	if len(bytes.TrimSpace(bundlePEM)) > 0 && added == 0 {
 		return &ErrCertParse{}
 	}
 	return nil
