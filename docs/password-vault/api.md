@@ -150,7 +150,8 @@ flat, with `factor_id` on rotate and remove and `recovery_code` on recover.
 The errors are the phone's answers to the conditions in the vault table
 above, each with its own JSON-RPC code (`ErrorCodeVaultNotInitialized`
 -32044 to `ErrorCodeVaultLocked` -32054, `pkg/pairingproto/protocol.go`). The
-USB transport turns a vault code into an error that matches, with
+USB transport turns a vault code into a `*usb.VaultError`, which
+`errors.As` reads the phone's code and message from, and which matches, with
 `errors.Is`, the vault's typed error (`staticpw.ErrVault*`,
 `staticpw.ErrStoreLocked` for a locked session), the `pairingproto.ErrVault*`
 sentinel and `ErrRequestFailed`. A phone-only code (-32055 to -32065) or a

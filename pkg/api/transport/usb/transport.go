@@ -617,15 +617,14 @@ var vaultErrors = map[int]error{
 	pairingproto.ErrorCodeVaultLocked:               staticpw.ErrStoreLocked,
 }
 
-// rpcRefusal is a phone's refusal with a code pairingproto knows. It
-// matches ErrRequestFailed, the pairingproto sentinel of its code and, for a
-// vault code, the vault's typed error. The type is not exported: callers
-// match the refusal with errors.Is on those sentinels.
+// rpcRefusal is a phone's refusal with a verify-user or phone-only code. It
+// matches ErrRequestFailed and the pairingproto sentinel of its code. The
+// type is not exported: callers match the refusal with errors.Is on those
+// sentinels. A vault code is a VaultError instead.
 type rpcRefusal struct {
 	code    int
 	message string
-	// causes holds ErrRequestFailed, then the pairingproto sentinel, then
-	// the vault's typed error when the code has one.
+	// causes holds ErrRequestFailed, then the pairingproto sentinel.
 	causes []error
 }
 
@@ -634,16 +633,15 @@ func (e *rpcRefusal) Error() string {
 	return fmt.Sprintf("%s: %s: [%d] %s", ErrRequestFailed, e.causes[len(e.causes)-1], e.code, e.message)
 }
 
-// Unwrap returns ErrRequestFailed, the pairingproto sentinel and, for a vault
-// code, the vault's typed error.
+// Unwrap returns ErrRequestFailed and the pairingproto sentinel.
 func (e *rpcRefusal) Unwrap() []error {
 	return e.causes
 }
 
 // rpcError converts a phone's JSON-RPC error: a code of the verify-user,
 // vault or phone-only blocks (ErrorCodeVerifyUserNotEnrolled down to
-// ErrorCodePINLocked) becomes an rpcRefusal carrying its pairingproto
-// sentinel (and the vault's typed error for a vault code); any other code,
+// ErrorCodePINLocked) becomes a VaultError for a vault code, else an
+// rpcRefusal carrying its pairingproto sentinel; any other code,
 // known to pairingproto or not, stays a generic ErrRequestFailed carrying
 // the code and message, as it always has on this transport.
 func rpcError(rpcErr *pairingproto.RPCError) error {
@@ -657,11 +655,33 @@ func rpcError(rpcErr *pairingproto.RPCError) error {
 			Detail: fmt.Sprintf("[%d] %s", rpcErr.Code, rpcErr.Message),
 		}
 	}
-	causes := []error{ErrRequestFailed, mapped}
-	if vault, ok := vaultErrors[rpcErr.Code]; ok {
-		causes = append(causes, vault)
+	if _, ok := vaultErrors[rpcErr.Code]; ok {
+		return &VaultError{Code: rpcErr.Code, Message: rpcErr.Message}
 	}
-	return &rpcRefusal{code: rpcErr.Code, message: rpcErr.Message, causes: causes}
+	return &rpcRefusal{code: rpcErr.Code, message: rpcErr.Message, causes: []error{ErrRequestFailed, mapped}}
+}
+
+// VaultError is a phone's password-vault refusal (a code of the vault block,
+// ErrorCodeVaultNotInitialized to ErrorCodeVaultLocked): match it with
+// errors.As to read the phone's code and message. It also matches
+// ErrRequestFailed, the pairingproto sentinel of its code and the vault's
+// typed error.
+type VaultError struct {
+	// Code is the phone's JSON-RPC error code.
+	Code int
+	// Message is the phone's error message.
+	Message string
+}
+
+// Error implements the error interface.
+func (e *VaultError) Error() string {
+	return fmt.Sprintf("%s: %s: [%d] %s", ErrRequestFailed, vaultErrors[e.Code], e.Code, e.Message)
+}
+
+// Unwrap returns ErrRequestFailed, the pairingproto sentinel and the vault's
+// typed error.
+func (e *VaultError) Unwrap() []error {
+	return []error{ErrRequestFailed, pairingproto.MapRPCError(&pairingproto.RPCError{Code: e.Code}), vaultErrors[e.Code]}
 }
 
 // Config returns the transport configuration.
