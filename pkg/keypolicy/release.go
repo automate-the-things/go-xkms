@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
 	"reflect"
 	"strings"
 	"time"
@@ -151,7 +152,8 @@ func (c *ReleaseCondition) EffectiveMinRootClass() claims.RootClass {
 // reference values, has a non-positive maximum age, carries an unnamed,
 // empty or repeated launch measurement, names an unknown root class or vTPM
 // boundary or repeats one, accepts a virtual result without a boundary, or
-// names a boundary without accepting a virtual result.
+// names a boundary without accepting a virtual result. A maximum age too
+// large to be a time.Duration is refused too.
 func (c *ReleaseCondition) Validate() error {
 	if c == nil {
 		return &InvalidReleaseConditionError{Reason: "no release condition"}
@@ -164,6 +166,9 @@ func (c *ReleaseCondition) Validate() error {
 	}
 	if c.MaxEvidenceAgeSeconds <= 0 {
 		return &InvalidReleaseConditionError{Reason: "maximum evidence age must be positive"}
+	}
+	if reason := c.validAge(); reason != "" {
+		return &InvalidReleaseConditionError{Reason: reason}
 	}
 	if reason := c.validRootClass(); reason != "" {
 		return &InvalidReleaseConditionError{Reason: reason}
@@ -182,6 +187,19 @@ func (c *ReleaseCondition) Validate() error {
 		seen[m.Name] = struct{}{}
 	}
 	return nil
+}
+
+// maxEvidenceAgeSeconds is the largest whole-second maximum evidence age a
+// time.Duration holds; MaxEvidenceAge of a larger one would overflow to a
+// negative duration and refuse every release as stale.
+const maxEvidenceAgeSeconds = int64(math.MaxInt64 / time.Second)
+
+// validAge refuses a maximum evidence age above maxEvidenceAgeSeconds.
+func (c *ReleaseCondition) validAge() string {
+	if c.MaxEvidenceAgeSeconds > maxEvidenceAgeSeconds {
+		return fmt.Sprintf("maximum evidence age %d seconds exceeds %d", c.MaxEvidenceAgeSeconds, maxEvidenceAgeSeconds)
+	}
+	return ""
 }
 
 // validRootClass checks MinRootClass and VTPMBoundaries: a known class, and

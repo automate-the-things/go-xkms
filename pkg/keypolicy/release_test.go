@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -223,6 +224,38 @@ func requireInvalidWrite(t *testing.T, err error) {
 
 func TestReleaseConditionMaxEvidenceAge(t *testing.T) {
 	assert.Equal(t, 5*time.Minute, validCondition().MaxEvidenceAge())
+}
+
+// A maximum evidence age too large to be a time.Duration is refused by
+// Validate and by both write paths, which store nothing; the largest
+// whole-second age that fits is accepted and stays a positive duration.
+func TestReleaseCondition_AgeOverflowRefused(t *testing.T) {
+	const largest = int64(9223372036)
+	require.Equal(t, int64(math.MaxInt64/time.Second), largest)
+
+	fits := validCondition()
+	fits.MaxEvidenceAgeSeconds = largest
+	require.NoError(t, fits.Validate())
+	assert.Positive(t, fits.MaxEvidenceAge())
+
+	ctx := context.Background()
+	s, raw := newTestStore(t)
+	rec := Implicit("k", "software")
+	rec.Policy = &Policy{Version: 1, Release: fits}
+	require.NoError(t, s.Put(ctx, "acme", rec))
+
+	over := validCondition()
+	over.MaxEvidenceAgeSeconds = largest + 1
+	requireInvalidCondition(t, over)
+	overRec := Implicit("k2", "software")
+	overRec.Policy = &Policy{Version: 1, Release: over}
+	requireInvalidWrite(t, s.Put(ctx, "acme", overRec))
+	swapped, err := s.CompareAndPut(ctx, "acme", nil, overRec)
+	requireInvalidWrite(t, err)
+	assert.False(t, swapped)
+	count, err := raw.Count(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, int(count), "the overflowing condition is not stored")
 }
 
 func TestReleaseConditionValidate(t *testing.T) {
