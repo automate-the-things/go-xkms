@@ -17,8 +17,13 @@ package gcpkms
 
 import (
 	"context"
+	"maps"
+	"slices"
+	"strconv"
 
 	"cloud.google.com/go/kms/apiv1/kmspb"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
@@ -26,6 +31,7 @@ import (
 type MockKMSClient struct {
 	CreateCryptoKeyFunc               func(ctx context.Context, req *kmspb.CreateCryptoKeyRequest, opts ...interface{}) (*kmspb.CryptoKey, error)
 	GetCryptoKeyFunc                  func(ctx context.Context, req *kmspb.GetCryptoKeyRequest, opts ...interface{}) (*kmspb.CryptoKey, error)
+	UpdateCryptoKeyFunc               func(ctx context.Context, req *kmspb.UpdateCryptoKeyRequest, opts ...interface{}) (*kmspb.CryptoKey, error)
 	GetCryptoKeyVersionFunc           func(ctx context.Context, req *kmspb.GetCryptoKeyVersionRequest, opts ...interface{}) (*kmspb.CryptoKeyVersion, error)
 	ListCryptoKeysFunc                func(ctx context.Context, req *kmspb.ListCryptoKeysRequest, opts ...interface{}) ([]*kmspb.CryptoKey, error)
 	AsymmetricSignFunc                func(ctx context.Context, req *kmspb.AsymmetricSignRequest, opts ...interface{}) (*kmspb.AsymmetricSignResponse, error)
@@ -56,6 +62,17 @@ func (m *MockKMSClient) CreateCryptoKey(ctx context.Context, req *kmspb.CreateCr
 	// ENCRYPT_DECRYPT key reports it as its primary; asymmetric keys have no
 	// primary.
 	name := req.Parent + "/cryptoKeys/" + req.CryptoKeyId
+	// Like Cloud KMS, a label value of anything but lowercase letters,
+	// digits, '_' and '-' (at most 63 characters) is refused.
+	for k, v := range req.GetCryptoKey().GetLabels() {
+		if !validLabelValue(v) {
+			return nil, status.Errorf(codes.InvalidArgument, "label %q has an invalid value %q", k, v)
+		}
+	}
+	if _, exists := m.keys[name]; exists {
+		// Like Cloud KMS, a CryptoKey name is never created twice.
+		return nil, status.Errorf(codes.AlreadyExists, "CryptoKey %s already exists", name)
+	}
 	version := &kmspb.CryptoKeyVersion{
 		Name:      name + "/cryptoKeyVersions/1",
 		State:     kmspb.CryptoKeyVersion_ENABLED,
@@ -65,6 +82,7 @@ func (m *MockKMSClient) CreateCryptoKey(ctx context.Context, req *kmspb.CreateCr
 		Name:            name,
 		Purpose:         req.CryptoKey.Purpose,
 		VersionTemplate: req.CryptoKey.VersionTemplate,
+		Labels:          maps.Clone(req.CryptoKey.Labels),
 	}
 	if key.Purpose == kmspb.CryptoKey_ENCRYPT_DECRYPT {
 		key.Primary = version
@@ -83,6 +101,20 @@ func (m *MockKMSClient) CreateCryptoKey(ctx context.Context, req *kmspb.CreateCr
 	return key, nil
 }
 
+// validLabelValue reports whether v is a value Cloud KMS accepts for a
+// label.
+func validLabelValue(v string) bool {
+	if len(v) > 63 {
+		return false
+	}
+	for _, c := range v {
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
 // GetCryptoKey mocks retrieving a crypto key from GCP KMS.
 func (m *MockKMSClient) GetCryptoKey(ctx context.Context, req *kmspb.GetCryptoKeyRequest, opts ...interface{}) (*kmspb.CryptoKey, error) {
 	if m.GetCryptoKeyFunc != nil {
@@ -97,14 +129,54 @@ func (m *MockKMSClient) GetCryptoKey(ctx context.Context, req *kmspb.GetCryptoKe
 	}
 
 	// Default fallback for keys not tracked: an RSA signing key, which, like
-	// every asymmetric Cloud KMS key, has no primary version.
+	// every asymmetric Cloud KMS key, has no primary version. It carries the
+	// system tenant's owner labels, as a key the unscoped caller created
+	// would; a test of an unlabelled key plants one with PutCryptoKey.
 	return &kmspb.CryptoKey{
 		Name:    req.Name,
 		Purpose: kmspb.CryptoKey_ASYMMETRIC_SIGN,
 		VersionTemplate: &kmspb.CryptoKeyVersionTemplate{
 			Algorithm: kmspb.CryptoKeyVersion_RSA_SIGN_PKCS1_2048_SHA256,
 		},
+		Labels: ownerLabels(nil, ""),
 	}, nil
+}
+
+// UpdateCryptoKey mocks updating a tracked crypto key. Like Cloud KMS, it
+// writes only the fields the update mask names; this fake supports the
+// labels field alone.
+func (m *MockKMSClient) UpdateCryptoKey(ctx context.Context, req *kmspb.UpdateCryptoKeyRequest, opts ...interface{}) (*kmspb.CryptoKey, error) {
+	if m.UpdateCryptoKeyFunc != nil {
+		return m.UpdateCryptoKeyFunc(ctx, req, opts...)
+	}
+	key, exists := m.keys[req.GetCryptoKey().GetName()]
+	if !exists {
+		return nil, status.Errorf(codes.NotFound, "CryptoKey %s not found", req.GetCryptoKey().GetName())
+	}
+	for _, path := range req.GetUpdateMask().GetPaths() {
+		if path != "labels" {
+			return nil, status.Errorf(codes.InvalidArgument, "update mask path %q is not supported", path)
+		}
+		key.Labels = maps.Clone(req.CryptoKey.Labels)
+	}
+	return key, nil
+}
+
+// PutCryptoKey plants a crypto key with one ENABLED version, as one made
+// outside go-xkms would be, under its full name.
+func (m *MockKMSClient) PutCryptoKey(key *kmspb.CryptoKey) {
+	if m.keys == nil {
+		m.keys = make(map[string]*kmspb.CryptoKey)
+	}
+	if m.versions == nil {
+		m.versions = make(map[string][]*kmspb.CryptoKeyVersion)
+	}
+	m.keys[key.Name] = key
+	m.versions[key.Name] = []*kmspb.CryptoKeyVersion{{
+		Name:      key.Name + "/cryptoKeyVersions/1",
+		State:     kmspb.CryptoKeyVersion_ENABLED,
+		Algorithm: key.GetVersionTemplate().GetAlgorithm(),
+	}}
 }
 
 // ListCryptoKeyVersions mocks listing the versions of a crypto key.
@@ -128,6 +200,13 @@ func (m *MockKMSClient) ListCryptoKeyVersions(ctx context.Context, req *kmspb.Li
 func (m *MockKMSClient) GetCryptoKeyVersion(ctx context.Context, req *kmspb.GetCryptoKeyVersionRequest, opts ...interface{}) (*kmspb.CryptoKeyVersion, error) {
 	if m.GetCryptoKeyVersionFunc != nil {
 		return m.GetCryptoKeyVersionFunc(ctx, req, opts...)
+	}
+	for _, versions := range m.versions {
+		for _, version := range versions {
+			if version.Name == req.Name {
+				return version, nil
+			}
+		}
 	}
 	return &kmspb.CryptoKeyVersion{
 		Name:      req.Name,
@@ -182,6 +261,16 @@ func (m *MockKMSClient) DestroyCryptoKeyVersion(ctx context.Context, req *kmspb.
 	if m.DestroyCryptoKeyVersionFunc != nil {
 		return m.DestroyCryptoKeyVersionFunc(ctx, req, opts...)
 	}
+	// A tracked version is scheduled for destruction; its CryptoKey, and
+	// the key's labels, stay, as in Cloud KMS.
+	for _, versions := range m.versions {
+		for _, version := range versions {
+			if version.Name == req.Name {
+				version.State = kmspb.CryptoKeyVersion_DESTROY_SCHEDULED
+				return version, nil
+			}
+		}
+	}
 	return &kmspb.CryptoKeyVersion{
 		Name:  req.Name,
 		State: kmspb.CryptoKeyVersion_DESTROY_SCHEDULED,
@@ -193,8 +282,12 @@ func (m *MockKMSClient) ListCryptoKeys(ctx context.Context, req *kmspb.ListCrypt
 	if m.ListCryptoKeysFunc != nil {
 		return m.ListCryptoKeysFunc(ctx, req, opts...)
 	}
-	// Return empty list by default
-	return []*kmspb.CryptoKey{}, nil
+	// The tracked keys, in name order; none by default.
+	keys := make([]*kmspb.CryptoKey, 0, len(m.keys))
+	for _, name := range slices.Sorted(maps.Keys(m.keys)) {
+		keys = append(keys, m.keys[name])
+	}
+	return keys, nil
 }
 
 // AsymmetricDecrypt mocks decrypting with GCP KMS.
@@ -216,6 +309,17 @@ func (m *MockKMSClient) AsymmetricDecrypt(ctx context.Context, req *kmspb.Asymme
 func (m *MockKMSClient) CreateCryptoKeyVersion(ctx context.Context, req *kmspb.CreateCryptoKeyVersionRequest, opts ...interface{}) (*kmspb.CryptoKeyVersion, error) {
 	if m.CreateCryptoKeyVersionFunc != nil {
 		return m.CreateCryptoKeyVersionFunc(ctx, req, opts...)
+	}
+	if key, exists := m.keys[req.Parent]; exists {
+		// A new version belongs to the tracked key; the key's labels are
+		// left as they are.
+		version := &kmspb.CryptoKeyVersion{
+			Name:      req.Parent + "/cryptoKeyVersions/" + strconv.Itoa(len(m.versions[req.Parent])+1),
+			State:     kmspb.CryptoKeyVersion_ENABLED,
+			Algorithm: key.GetVersionTemplate().GetAlgorithm(),
+		}
+		m.versions[req.Parent] = append(m.versions[req.Parent], version)
+		return version, nil
 	}
 	return &kmspb.CryptoKeyVersion{
 		Name:      req.Parent + "/cryptoKeyVersions/2",

@@ -107,6 +107,20 @@ var (
 	// refuses) are not this error.
 	ErrCiphertextRejected = errors.New("azurekv: AES-GCM ciphertext failed authentication")
 
+	// ErrKeyTenantMismatch is returned when a caller uses a key or secret
+	// whose owner tag names another tenant, or that carries no go-xkms owner
+	// tag (go-xkms#3292). The owner is read from the vault object itself. It
+	// does not satisfy errors.Is(err, backend.ErrKeyNotFound): a
+	// get-or-create caller must not go on to create a key of a name another
+	// tenant holds.
+	ErrKeyTenantMismatch = errors.New("azurekv: key belongs to another tenant")
+
+	// ErrKeyNotAdopted is returned when an object of the name exists but
+	// carries no go-xkms owner (backend.ErrKeyNotAdopted). The error also
+	// satisfies errors.Is(err, ErrKeyTenantMismatch): the object is not the
+	// caller's until a system administrator adopts it with AdoptKey.
+	ErrKeyNotAdopted = backend.ErrKeyNotAdopted
+
 	// ErrAdoptedKeyMismatch is returned by AdoptKey when the Key Vault key
 	// found under the name is disabled or is not of the algorithm, size or
 	// curve the attributes ask for.

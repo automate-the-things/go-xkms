@@ -26,6 +26,7 @@ import (
 	"cloud.google.com/go/kms/apiv1/kmspb"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/gcpkms"
 	"github.com/jeremyhahn/go-xkms/pkg/image"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -44,17 +45,6 @@ func TestSigner_IsAnImageKMSSigner(t *testing.T) {
 	pubPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
 
 	client := &gcpkms.MockKMSClient{
-		GetCryptoKeyFunc: func(_ context.Context, req *kmspb.GetCryptoKeyRequest, _ ...interface{}) (*kmspb.CryptoKey, error) {
-			return &kmspb.CryptoKey{
-				Name:    req.Name,
-				Purpose: kmspb.CryptoKey_ASYMMETRIC_SIGN,
-				Primary: &kmspb.CryptoKeyVersion{
-					Name:      req.Name + "/cryptoKeyVersions/1",
-					State:     kmspb.CryptoKeyVersion_ENABLED,
-					Algorithm: kmspb.CryptoKeyVersion_EC_SIGN_P256_SHA256,
-				},
-			}, nil
-		},
 		GetPublicKeyFunc: func(context.Context, *kmspb.GetPublicKeyRequest, ...interface{}) (*kmspb.PublicKey, error) {
 			return &kmspb.PublicKey{Pem: pubPEM, Algorithm: kmspb.CryptoKeyVersion_EC_SIGN_P256_SHA256}, nil
 		},
@@ -68,7 +58,13 @@ func TestSigner_IsAnImageKMSSigner(t *testing.T) {
 	}, client)
 	require.NoError(t, err)
 
-	signer, err := b.Signer(context.Background(), &types.KeyAttributes{CN: "image-signer", KeyAlgorithm: x509.ECDSA})
+	// The key is created through the backend, so the CryptoKey carries
+	// the owner labels every use checks.
+	attrs := &types.KeyAttributes{CN: "image-signer", KeyType: backend.KEY_TYPE_SIGNING, StoreType: backend.STORE_GCPKMS, KeyAlgorithm: x509.ECDSA, ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()}}
+	_, err = b.GenerateECDSA(context.Background(), attrs)
+	require.NoError(t, err)
+
+	signer, err := b.Signer(context.Background(), attrs)
 	require.NoError(t, err)
 
 	held, ok := signer.(image.KMSSigner)

@@ -211,17 +211,13 @@ func TestCreateSecretKey(t *testing.T) {
 	if keyID1 == "" {
 		t.Fatal("CreateSecretKey() returned empty key ID")
 	}
-	if _, exists := mockClient.keys[attrs.CN]; !exists {
+	if _, exists := mockClient.keys[vaultName(attrs)]; !exists {
 		t.Error("CreateSecretKey() did not create key in mock vault")
 	}
 
-	// Idempotent: second call returns the same key ID without erroring.
-	keyID2, err := b.CreateSecretKey(attrs, 32)
-	if err != nil {
-		t.Fatalf("CreateSecretKey() second call error = %v", err)
-	}
-	if keyID1 != keyID2 {
-		t.Errorf("CreateSecretKey() not idempotent: got %s and %s", keyID1, keyID2)
+	// Create-only: a second call is refused (go-xkms#3292).
+	if _, err := b.CreateSecretKey(attrs, 32); !errors.Is(err, ErrKeyAlreadyExists) {
+		t.Fatalf("CreateSecretKey() second call error = %v, want ErrKeyAlreadyExists", err)
 	}
 
 	if _, err := b.CreateSecretKey(nil, 32); err == nil {
@@ -577,7 +573,7 @@ func TestSignerAndDecrypter_RSAOAEPBranches(t *testing.T) {
 		t.Error("Decrypter().Public() returned nil")
 	}
 
-	mockKey := mockClient.keys[attrs.CN]
+	mockKey := mockClient.keys[vaultName(attrs)]
 	rsaPub := mockKey.publicKey.(*rsa.PublicKey)
 
 	encrypt := func(hash crypto.Hash) []byte {

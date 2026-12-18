@@ -62,6 +62,7 @@ func TestListKeys_ReportsSignatureAlgorithm(t *testing.T) {
 			}
 			key := &kmspb.CryptoKey{
 				Name:    config.KeyRingName() + "/cryptoKeys/" + tt.name,
+				Labels:  ownerLabels(nil, ""),
 				Purpose: tt.purpose,
 				VersionTemplate: &kmspb.CryptoKeyVersionTemplate{
 					Algorithm: tt.algorithm,
@@ -124,6 +125,7 @@ func TestListKeys_SignatureAlgorithmFollowsThePinnedVersion(t *testing.T) {
 	}
 	key := &kmspb.CryptoKey{
 		Name:    config.KeyRingName() + "/cryptoKeys/release",
+		Labels:  ownerLabels(nil, ""),
 		Purpose: kmspb.CryptoKey_ASYMMETRIC_SIGN,
 		VersionTemplate: &kmspb.CryptoKeyVersionTemplate{
 			Algorithm: kmspb.CryptoKeyVersion_RSA_SIGN_PSS_2048_SHA256,
