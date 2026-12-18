@@ -108,7 +108,6 @@ func TestTenantStatus_AuthoritativeStatusGatesOrderAndFinalize(t *testing.T) {
 	}
 }
 
-
 // A TCG-CSR-IDEVID finalize (enroll-01) is refused for an account of a
 // tenant that is not active, as an x509 finalize is: the order is failed
 // before the CSR is bound to any activation.
