@@ -327,7 +327,7 @@ func TestJudge_OldTPMConditionRefusesVirtual(t *testing.T) {
 
 	a := virtualAppraisal(t, claims.BoundaryHypervisor)
 	a.format = formatTPM
-	a.hostResult = "ar-host-0001"
+	a.hostResult = "affirming"
 	requireJudged(t, r, rec, a, ReasonRootClassBelowMinimum)
 
 	rel, err := r.ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: a})
@@ -426,8 +426,21 @@ func TestJudge_HypervisorWithoutHostResult(t *testing.T) {
 	assert.Equal(t, ReasonNotVerified, refusal.Reason)
 	assert.NotErrorIs(t, err, ErrReleaseClassRefused)
 
-	a.hostResult = "ar-host-0001"
+	a.hostResult = "affirming"
 	requireJudged(t, r, rec, a, "")
+}
+
+// A virtual TPM behind the hypervisor releases only when its host result is
+// affirming: a warning, contraindicated or unknown host tier is not
+// verified.
+func TestJudge_HypervisorHostResultNotAffirming(t *testing.T) {
+	r := newTestReleaser(t, &recordingSink{})
+	rec := virtualRecord(claims.BoundaryHypervisor)
+	for _, tier := range []string{"warning", "contraindicated", "ar-host-0001", "Affirming"} {
+		a := virtualAppraisal(t, claims.BoundaryHypervisor)
+		a.hostResult = tier
+		requireJudged(t, r, rec, a, ReasonNotVerified)
+	}
 }
 
 // The root class and boundary are judged after the platform class and
