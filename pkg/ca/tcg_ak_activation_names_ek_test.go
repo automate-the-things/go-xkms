@@ -100,7 +100,6 @@ func TestCompleteAKActivation_AKNamesTheVerifiedEK(t *testing.T) {
 	assert.Equal(t, claims.RootHardwareRooted, result.RootClass, "checks: %+v", result.Checks)
 }
 
-
 // A caller that reuses its EK certificate buffer after BeginAKActivation
 // returns cannot change the EK the issued AK certificate names: the
 // permanent identifier is that of the EK Begin verified (#3523).
