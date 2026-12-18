@@ -58,6 +58,76 @@ func TestReleaseConditionRoundTripsThroughStore(t *testing.T) {
 	assert.Equal(t, 1, count, "the condition adds no second record")
 }
 
+
+// virtualCondition is a valid condition that releases to a virtual TPM
+// behind any of boundaries.
+func virtualCondition(boundaries ...string) *ReleaseCondition {
+	c := validCondition()
+	c.MinRootClass = claims.RootVirtual
+	c.VTPMBoundaries = boundaries
+	return c
+}
+
+// A valid condition naming a root class and accepted boundaries keeps both
+// through the store: when created by Put and by CompareAndPut, and when
+// updated by CompareAndPut.
+func TestReleaseConditionClassAndBoundariesRoundTripThroughStore(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newTestStore(t)
+
+	load := func(keyID string) *ReleaseCondition {
+		t.Helper()
+		got, found, err := s.Load(ctx, "acme", "software", keyID)
+		require.NoError(t, err)
+		require.True(t, found)
+		require.NotNil(t, got.Policy)
+		require.NotNil(t, got.Policy.Release)
+		return got.Policy.Release
+	}
+
+	put := Implicit("put", "software")
+	put.Policy = &Policy{Version: 1, Release: virtualCondition(claims.BoundaryInGuestSVSM, claims.BoundaryHypervisor)}
+	require.NoError(t, s.Put(ctx, "acme", put))
+	got := load("put")
+	assert.Equal(t, claims.RootVirtual, got.MinRootClass)
+	assert.Equal(t, []string{claims.BoundaryInGuestSVSM, claims.BoundaryHypervisor}, got.VTPMBoundaries)
+	assert.Equal(t, virtualCondition(claims.BoundaryInGuestSVSM, claims.BoundaryHypervisor), got)
+
+	created := Implicit("cas", "software")
+	created.Policy = &Policy{Version: 1, Release: virtualCondition(claims.BoundaryInGuestSVSM)}
+	swapped, err := s.CompareAndPut(ctx, "acme", nil, created)
+	require.NoError(t, err)
+	require.True(t, swapped)
+	got = load("cas")
+	assert.Equal(t, claims.RootVirtual, got.MinRootClass)
+	assert.Equal(t, []string{claims.BoundaryInGuestSVSM}, got.VTPMBoundaries)
+
+	stored, found, err := s.Load(ctx, "acme", "software", "cas")
+	require.NoError(t, err)
+	require.True(t, found)
+	updated := *stored
+	updated.Policy = &Policy{Version: 2, Release: virtualCondition(claims.BoundaryHypervisor, claims.BoundaryInGuestSVSM)}
+	swapped, err = s.CompareAndPut(ctx, "acme", stored, &updated)
+	require.NoError(t, err)
+	require.True(t, swapped)
+	got = load("cas")
+	assert.Equal(t, claims.RootVirtual, got.MinRootClass)
+	assert.Equal(t, []string{claims.BoundaryHypervisor, claims.BoundaryInGuestSVSM}, got.VTPMBoundaries)
+
+	stored, _, err = s.Load(ctx, "acme", "software", "cas")
+	require.NoError(t, err)
+	hardware := *stored
+	hc := validCondition()
+	hc.MinRootClass = claims.RootHardwareRooted
+	hardware.Policy = &Policy{Version: 3, Release: hc}
+	swapped, err = s.CompareAndPut(ctx, "acme", stored, &hardware)
+	require.NoError(t, err)
+	require.True(t, swapped)
+	got = load("cas")
+	assert.Equal(t, claims.RootHardwareRooted, got.MinRootClass)
+	assert.Empty(t, got.VTPMBoundaries, "an update that drops the boundaries drops them")
+}
+
 // An invalid release condition is refused when written, by Put and by
 // CompareAndPut alike, and the working policy it would replace stays.
 func TestStoreRefusesInvalidReleaseCondition(t *testing.T) {
