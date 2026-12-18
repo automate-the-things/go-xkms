@@ -28,8 +28,11 @@ import (
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
@@ -114,15 +117,22 @@ func TestDaemon_OfflineRootEmptyStoreServesImportThenTLS(t *testing.T) {
 	defer func() { _ = s.Shutdown() }()
 	require.NotNil(t, s.ca)
 	require.False(t, s.ca.IsInitialized())
+	adminCert := filepath.Join(cfg.Datastore.Path, adminCertFilename)
+	require.NoFileExists(t, adminCert, "first-boot waits for the import")
 
-	offline, ok := s.ca.(ca.OfflineRootCA)
-	require.True(t, ok)
-	ctx := context.Background()
-	requests, err := offline.OfflineSigningRequests(ctx)
+	// The exchange goes through the servicer every listener hands its
+	// requests to, as the system tenant's security officer.
+	require.NotNil(t, s.xkmsService)
+	ctx := auth.WithIdentity(context.Background(), &auth.Identity{
+		Subject: "so@example.com", TenantID: qrdbsdk.SystemTenantID,
+	})
+	list, err := s.xkmsService.OfflineSigningRequests(ctx, &transport.OfflineSigningRequestsRequest{})
 	require.NoError(t, err)
-	require.NotEmpty(t, requests)
-	for _, req := range requests {
-		_, err := offline.ImportIssuedCA(ctx, root.sign(t, req.CSR, endorsementCN))
+	require.NotEmpty(t, list.Requests)
+	for _, req := range list.Requests {
+		_, err := s.xkmsService.ImportIssuedCA(ctx, &transport.ImportIssuedCARequest{
+			CertificatePEM: root.sign(t, req.CSRPEM, endorsementCN),
+		})
 		require.NoError(t, err, req.CommonName)
 	}
 
@@ -155,5 +165,36 @@ func TestDaemon_OfflineRootEmptyStoreServesImportThenTLS(t *testing.T) {
 			KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		})
 		return err == nil
-	}, 10*time.Second, 20*time.Millisecond, "the unified listener serves a certificate that chains to the offline root")
+	}, 15*time.Second, 20*time.Millisecond, "the unified listener serves a certificate that chains to the offline root")
+
+	// First-boot ran after the import: the administrator's credential
+	// chains to the offline root.
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(adminCert)
+		return err == nil
+	}, 15*time.Second, 20*time.Millisecond, "first-boot writes the administrator's certificate after the import")
+	data, err := os.ReadFile(adminCert)
+	require.NoError(t, err)
+	var chain []*x509.Certificate
+	for rest := data; ; {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			break
+		}
+		c, err := x509.ParseCertificate(block.Bytes)
+		require.NoError(t, err)
+		chain = append(chain, c)
+	}
+	require.NotEmpty(t, chain)
+	intermediates := x509.NewCertPool()
+	for _, c := range chain[1:] {
+		intermediates.AddCert(c)
+	}
+	_, err = chain[0].Verify(x509.VerifyOptions{
+		Roots:         roots,
+		Intermediates: intermediates,
+		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
+	})
+	require.NoError(t, err)
 }

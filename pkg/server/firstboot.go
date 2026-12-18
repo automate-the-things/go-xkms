@@ -20,11 +20,13 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
 
 	"github.com/jeremyhahn/go-xkms/pkg/apimodule"
+	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/embeddednode"
 	initialize "github.com/jeremyhahn/go-xkms/pkg/init"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fsutil"
@@ -95,6 +97,14 @@ func (s *Server) runFirstBoot(ctx context.Context) error {
 		// no first-boot of its own to run.
 		return nil
 	}
+	if s.caAwaitsOfflineImport(ctx) {
+		// The administrator's certificate is issued by the CA, which waits
+		// for the certificates its offline root signs: first-boot runs once
+		// the import completes, so it never stops half done (#3061).
+		s.logger.Warn("first-boot waits for the CA's offline-signed certificates to be imported")
+		s.runFirstBootAfterOfflineImport()
+		return nil
+	}
 
 	deps, err := BuildFirstBootDependencies(s.qrdbNode, FirstBootParams{
 		CA:          s.ca,
@@ -133,6 +143,55 @@ func (s *Server) runFirstBoot(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+
+// caAwaitsOfflineImport reports whether the server's CA is an offline root's
+// hierarchy that still waits for certificates the offline root signs. An
+// error reading the stored hierarchy reads as not waiting, so the caller's
+// own CA call reports it.
+func (s *Server) caAwaitsOfflineImport(ctx context.Context) bool {
+	if s.ca == nil || s.ca.IsInitialized() {
+		return false
+	}
+	offline, ok := s.ca.(ca.OfflineRootCA)
+	if !ok {
+		return false
+	}
+	awaiting, err := offline.AwaitingIssuedCA(ctx)
+	return err == nil && len(awaiting) > 0
+}
+
+// runFirstBootAfterOfflineImport runs first-boot once the CA's offline
+// import completes, on this node or another, checking on the CA-await
+// retry interval until then or until the server shuts down.
+func (s *Server) runFirstBootAfterOfflineImport() {
+	interval := s.caAwaitRetryInterval
+	if interval <= 0 {
+		interval = defaultCAAwaitRetryInterval
+	}
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-s.ctx.Done():
+				return
+			case <-ticker.C:
+			}
+			if s.caAwaitsOfflineImport(s.ctx) {
+				continue
+			}
+			if err := s.runFirstBoot(s.ctx); err != nil {
+				s.logger.Warn("first-boot after the CA import failed; retrying", slog.Any("error", err))
+				continue
+			}
+			s.logger.Info("CA import complete: first-boot ran")
+			return
+		}
+	}()
 }
 
 // FirstBootParams bundles what BuildFirstBootDependencies / RunFirstBoot need
