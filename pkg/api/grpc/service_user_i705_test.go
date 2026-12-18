@@ -257,7 +257,7 @@ func newUserGRPCService(t *testing.T) (*Service, *grpcFakeUserClient) {
 
 func TestServiceCreateUser_Success(t *testing.T) {
 	svc, _ := newUserGRPCService(t)
-	resp, err := svc.CreateUser(context.Background(), &pb.CreateUserRequest{
+	resp, err := svc.CreateUser(systemCallerCtx(), &pb.CreateUserRequest{
 		Username: "alice", Email: "alice@example.com", Role: "operator", DisplayName: "Alice",
 	})
 	require.NoError(t, err)
@@ -274,7 +274,7 @@ func TestServiceCreateUser_Success(t *testing.T) {
 
 func TestServiceCreateUser_MissingUsername(t *testing.T) {
 	svc, _ := newUserGRPCService(t)
-	_, err := svc.CreateUser(context.Background(), &pb.CreateUserRequest{Email: "a@example.com"})
+	_, err := svc.CreateUser(systemCallerCtx(), &pb.CreateUserRequest{Email: "a@example.com"})
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))
 }
 
@@ -282,13 +282,13 @@ func TestServiceCreateUser_MissingEmailIsInvalidArgumentNotInternal(t *testing.T
 	// Pins createUserErrorCode's classification end to end: a missing login
 	// key is malformed client input, not a server failure.
 	svc, _ := newUserGRPCService(t)
-	_, err := svc.CreateUser(context.Background(), &pb.CreateUserRequest{Username: "bob"})
+	_, err := svc.CreateUser(systemCallerCtx(), &pb.CreateUserRequest{Username: "bob"})
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))
 }
 
 func TestServiceCreateUser_Unavailable(t *testing.T) {
 	svc := NewService(nil, nil, nil)
-	_, err := svc.CreateUser(context.Background(), &pb.CreateUserRequest{Username: "x", Email: "x@example.com"})
+	_, err := svc.CreateUser(systemCallerCtx(), &pb.CreateUserRequest{Username: "x", Email: "x@example.com"})
 	assert.Equal(t, codes.Unavailable, status.Code(err))
 }
 
@@ -296,10 +296,10 @@ func TestServiceCreateUser_Unavailable(t *testing.T) {
 
 func TestServiceListUsers_Success(t *testing.T) {
 	svc, _ := newUserGRPCService(t)
-	_, err := svc.CreateUser(context.Background(), &pb.CreateUserRequest{Username: "alice", Email: "a@example.com"})
+	_, err := svc.CreateUser(systemCallerCtx(), &pb.CreateUserRequest{Username: "alice", Email: "a@example.com"})
 	require.NoError(t, err)
 
-	resp, err := svc.ListUsers(context.Background(), &pb.ListUsersRequest{})
+	resp, err := svc.ListUsers(systemCallerCtx(), &pb.ListUsersRequest{})
 	require.NoError(t, err)
 	require.Len(t, resp.Users, 1)
 	assert.Equal(t, "alice", resp.Users[0].Username)
@@ -307,7 +307,7 @@ func TestServiceListUsers_Success(t *testing.T) {
 
 func TestServiceListUsers_Unavailable(t *testing.T) {
 	svc := NewService(nil, nil, nil)
-	_, err := svc.ListUsers(context.Background(), &pb.ListUsersRequest{})
+	_, err := svc.ListUsers(systemCallerCtx(), &pb.ListUsersRequest{})
 	assert.Equal(t, codes.Unavailable, status.Code(err))
 }
 
@@ -315,29 +315,29 @@ func TestServiceListUsers_Unavailable(t *testing.T) {
 
 func TestServiceGetUser_Success(t *testing.T) {
 	svc, _ := newUserGRPCService(t)
-	_, err := svc.CreateUser(context.Background(), &pb.CreateUserRequest{Username: "alice", Email: "a@example.com"})
+	_, err := svc.CreateUser(systemCallerCtx(), &pb.CreateUserRequest{Username: "alice", Email: "a@example.com"})
 	require.NoError(t, err)
 
-	resp, err := svc.GetUser(context.Background(), &pb.GetUserRequest{Username: "alice"})
+	resp, err := svc.GetUser(systemCallerCtx(), &pb.GetUserRequest{Username: "alice"})
 	require.NoError(t, err)
 	assert.Equal(t, "alice", resp.User.Username)
 }
 
 func TestServiceGetUser_MissingUsername(t *testing.T) {
 	svc, _ := newUserGRPCService(t)
-	_, err := svc.GetUser(context.Background(), &pb.GetUserRequest{})
+	_, err := svc.GetUser(systemCallerCtx(), &pb.GetUserRequest{})
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))
 }
 
 func TestServiceGetUser_NotFound(t *testing.T) {
 	svc, _ := newUserGRPCService(t)
-	_, err := svc.GetUser(context.Background(), &pb.GetUserRequest{Username: "ghost"})
+	_, err := svc.GetUser(systemCallerCtx(), &pb.GetUserRequest{Username: "ghost"})
 	assert.Equal(t, codes.NotFound, status.Code(err))
 }
 
 func TestServiceGetUser_Unavailable(t *testing.T) {
 	svc := NewService(nil, nil, nil)
-	_, err := svc.GetUser(context.Background(), &pb.GetUserRequest{Username: "alice"})
+	_, err := svc.GetUser(systemCallerCtx(), &pb.GetUserRequest{Username: "alice"})
 	assert.Equal(t, codes.Unavailable, status.Code(err))
 }
 
@@ -345,10 +345,10 @@ func TestServiceGetUser_Unavailable(t *testing.T) {
 
 func TestServiceDeleteUser_Success(t *testing.T) {
 	svc, users := newUserGRPCService(t)
-	_, err := svc.CreateUser(context.Background(), &pb.CreateUserRequest{Username: "alice", Email: "a@example.com"})
+	_, err := svc.CreateUser(systemCallerCtx(), &pb.CreateUserRequest{Username: "alice", Email: "a@example.com"})
 	require.NoError(t, err)
 
-	resp, err := svc.DeleteUser(context.Background(), &pb.DeleteUserRequest{Username: "alice"})
+	resp, err := svc.DeleteUser(systemCallerCtx(), &pb.DeleteUserRequest{Username: "alice"})
 	require.NoError(t, err)
 	assert.True(t, resp.Deleted)
 	assert.Empty(t, users.byUsername)
@@ -356,13 +356,13 @@ func TestServiceDeleteUser_Success(t *testing.T) {
 
 func TestServiceDeleteUser_MissingUsername(t *testing.T) {
 	svc, _ := newUserGRPCService(t)
-	_, err := svc.DeleteUser(context.Background(), &pb.DeleteUserRequest{})
+	_, err := svc.DeleteUser(systemCallerCtx(), &pb.DeleteUserRequest{})
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))
 }
 
 func TestServiceDeleteUser_Unavailable(t *testing.T) {
 	svc := NewService(nil, nil, nil)
-	_, err := svc.DeleteUser(context.Background(), &pb.DeleteUserRequest{Username: "alice"})
+	_, err := svc.DeleteUser(systemCallerCtx(), &pb.DeleteUserRequest{Username: "alice"})
 	assert.Equal(t, codes.Unavailable, status.Code(err))
 }
 
@@ -370,41 +370,41 @@ func TestServiceDeleteUser_Unavailable(t *testing.T) {
 
 func TestServiceEnableUser_Success(t *testing.T) {
 	svc, _ := newUserGRPCService(t)
-	_, err := svc.CreateUser(context.Background(), &pb.CreateUserRequest{Username: "alice", Email: "a@example.com"})
+	_, err := svc.CreateUser(systemCallerCtx(), &pb.CreateUserRequest{Username: "alice", Email: "a@example.com"})
 	require.NoError(t, err)
-	_, err = svc.DisableUser(context.Background(), &pb.DisableUserRequest{Username: "alice"})
+	_, err = svc.DisableUser(systemCallerCtx(), &pb.DisableUserRequest{Username: "alice"})
 	require.NoError(t, err)
 
-	resp, err := svc.EnableUser(context.Background(), &pb.EnableUserRequest{Username: "alice"})
+	resp, err := svc.EnableUser(systemCallerCtx(), &pb.EnableUserRequest{Username: "alice"})
 	require.NoError(t, err)
 	assert.True(t, resp.User.Enabled)
 }
 
 func TestServiceDisableUser_Success(t *testing.T) {
 	svc, _ := newUserGRPCService(t)
-	_, err := svc.CreateUser(context.Background(), &pb.CreateUserRequest{Username: "alice", Email: "a@example.com"})
+	_, err := svc.CreateUser(systemCallerCtx(), &pb.CreateUserRequest{Username: "alice", Email: "a@example.com"})
 	require.NoError(t, err)
 
-	resp, err := svc.DisableUser(context.Background(), &pb.DisableUserRequest{Username: "alice"})
+	resp, err := svc.DisableUser(systemCallerCtx(), &pb.DisableUserRequest{Username: "alice"})
 	require.NoError(t, err)
 	assert.False(t, resp.User.Enabled)
 }
 
 func TestServiceSetUserEnabled_MissingUsername(t *testing.T) {
 	svc, _ := newUserGRPCService(t)
-	_, err := svc.EnableUser(context.Background(), &pb.EnableUserRequest{})
+	_, err := svc.EnableUser(systemCallerCtx(), &pb.EnableUserRequest{})
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))
 }
 
 func TestServiceSetUserEnabled_Unavailable(t *testing.T) {
 	svc := NewService(nil, nil, nil)
-	_, err := svc.EnableUser(context.Background(), &pb.EnableUserRequest{Username: "alice"})
+	_, err := svc.EnableUser(systemCallerCtx(), &pb.EnableUserRequest{Username: "alice"})
 	assert.Equal(t, codes.Unavailable, status.Code(err))
 }
 
 func TestServiceSetUserEnabled_UnknownUser(t *testing.T) {
 	svc, _ := newUserGRPCService(t)
-	_, err := svc.EnableUser(context.Background(), &pb.EnableUserRequest{Username: "ghost"})
+	_, err := svc.EnableUser(systemCallerCtx(), &pb.EnableUserRequest{Username: "ghost"})
 	assert.Equal(t, codes.Internal, status.Code(err))
 }
 
@@ -412,10 +412,10 @@ func TestServiceSetUserEnabled_UnknownUser(t *testing.T) {
 
 func TestServiceBindUserCert_Success(t *testing.T) {
 	svc, _ := newUserGRPCService(t)
-	_, err := svc.CreateUser(context.Background(), &pb.CreateUserRequest{Username: "alice", Email: "a@example.com"})
+	_, err := svc.CreateUser(systemCallerCtx(), &pb.CreateUserRequest{Username: "alice", Email: "a@example.com"})
 	require.NoError(t, err)
 
-	resp, err := svc.BindUserCert(context.Background(), &pb.BindUserCertRequest{
+	resp, err := svc.BindUserCert(systemCallerCtx(), &pb.BindUserCertRequest{
 		Username: "alice", Thumbprint: "abc123", NotAfterUnix: 999999,
 	})
 	require.NoError(t, err)
@@ -424,19 +424,19 @@ func TestServiceBindUserCert_Success(t *testing.T) {
 
 func TestServiceBindUserCert_MissingUsername(t *testing.T) {
 	svc, _ := newUserGRPCService(t)
-	_, err := svc.BindUserCert(context.Background(), &pb.BindUserCertRequest{Thumbprint: "abc"})
+	_, err := svc.BindUserCert(systemCallerCtx(), &pb.BindUserCertRequest{Thumbprint: "abc"})
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))
 }
 
 func TestServiceBindUserCert_MissingThumbprint(t *testing.T) {
 	svc, _ := newUserGRPCService(t)
-	_, err := svc.BindUserCert(context.Background(), &pb.BindUserCertRequest{Username: "alice"})
+	_, err := svc.BindUserCert(systemCallerCtx(), &pb.BindUserCertRequest{Username: "alice"})
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))
 }
 
 func TestServiceBindUserCert_Unavailable(t *testing.T) {
 	svc := NewService(nil, nil, nil)
-	_, err := svc.BindUserCert(context.Background(), &pb.BindUserCertRequest{Username: "alice", Thumbprint: "abc"})
+	_, err := svc.BindUserCert(systemCallerCtx(), &pb.BindUserCertRequest{Username: "alice", Thumbprint: "abc"})
 	assert.Equal(t, codes.Unavailable, status.Code(err))
 }
 
@@ -444,28 +444,28 @@ func TestServiceBindUserCert_Unavailable(t *testing.T) {
 
 func TestServiceListUserCredentials_Success(t *testing.T) {
 	svc, _ := newUserGRPCService(t)
-	_, err := svc.CreateUser(context.Background(), &pb.CreateUserRequest{Username: "alice", Email: "a@example.com"})
+	_, err := svc.CreateUser(systemCallerCtx(), &pb.CreateUserRequest{Username: "alice", Email: "a@example.com"})
 	require.NoError(t, err)
 
-	resp, err := svc.ListUserCredentials(context.Background(), &pb.ListUserCredentialsRequest{Username: "alice"})
+	resp, err := svc.ListUserCredentials(systemCallerCtx(), &pb.ListUserCredentialsRequest{Username: "alice"})
 	require.NoError(t, err)
 	assert.Empty(t, resp.Credentials)
 }
 
 func TestServiceListUserCredentials_MissingUsername(t *testing.T) {
 	svc, _ := newUserGRPCService(t)
-	_, err := svc.ListUserCredentials(context.Background(), &pb.ListUserCredentialsRequest{})
+	_, err := svc.ListUserCredentials(systemCallerCtx(), &pb.ListUserCredentialsRequest{})
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))
 }
 
 func TestServiceListUserCredentials_NotFound(t *testing.T) {
 	svc, _ := newUserGRPCService(t)
-	_, err := svc.ListUserCredentials(context.Background(), &pb.ListUserCredentialsRequest{Username: "ghost"})
+	_, err := svc.ListUserCredentials(systemCallerCtx(), &pb.ListUserCredentialsRequest{Username: "ghost"})
 	assert.Equal(t, codes.NotFound, status.Code(err))
 }
 
 func TestServiceListUserCredentials_Unavailable(t *testing.T) {
 	svc := NewService(nil, nil, nil)
-	_, err := svc.ListUserCredentials(context.Background(), &pb.ListUserCredentialsRequest{Username: "alice"})
+	_, err := svc.ListUserCredentials(systemCallerCtx(), &pb.ListUserCredentialsRequest{Username: "alice"})
 	assert.Equal(t, codes.Unavailable, status.Code(err))
 }
