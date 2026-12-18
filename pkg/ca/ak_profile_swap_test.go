@@ -5,6 +5,7 @@ import (
 	"crypto/elliptic"
 	"crypto/x509"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -87,10 +88,30 @@ func TestIssueCertificateWithProfile_AliasSwappedToAKLeavesNoKey(t *testing.T) {
 	if reg.calls != 1 {
 		t.Fatalf("profile looked up %d times, want once", reg.calls)
 	}
-	for _, eku := range issued.Certificate.ExtKeyUsage {
-		if eku != x509.ExtKeyUsageServerAuth && eku != x509.ExtKeyUsageClientAuth {
-			t.Fatalf("certificate carries EKU %v outside the checked profile", eku)
+	assertNotAKUsages(t, issued.Certificate, server)
+}
+
+// assertNotAKUsages fails unless cert carries want's key usages and none of
+// the AK profile's: the AK profile shares ClientAuth and ServerAuth with the
+// TLS profiles, so only its AIK certificate purpose, its key usage and its
+// extended key usage set as a whole tell the two apart.
+func assertNotAKUsages(t *testing.T, cert *x509.Certificate, want ProfileProvider) {
+	t.Helper()
+	ak := NewTCGAttestationKeyProfile()
+	for _, oid := range cert.UnknownExtKeyUsage {
+		for _, akOID := range tcgAIKCertificateExtKeyUsage() {
+			if oid.Equal(akOID) {
+				t.Fatalf("certificate carries the AK profile's extended key usage %v", oid)
+			}
 		}
+	}
+	if cert.KeyUsage == ak.KeyUsage() && want.KeyUsage() != ak.KeyUsage() {
+		t.Fatalf("certificate key usage %v is the AK profile's, want %v of profile %s",
+			cert.KeyUsage, want.KeyUsage(), want.Name())
+	}
+	if !slices.Equal(cert.ExtKeyUsage, want.ExtKeyUsage()) {
+		t.Fatalf("certificate extended key usage %v, want %v of profile %s",
+			cert.ExtKeyUsage, want.ExtKeyUsage(), want.Name())
 	}
 }
 
