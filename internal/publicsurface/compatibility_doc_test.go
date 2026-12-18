@@ -21,6 +21,7 @@ import (
 	"go/token"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -111,7 +112,10 @@ func TestCompatibilityDoc_RESTRoutePrefixes(t *testing.T) {
 // at path: a versioned route by its version prefix or a path under it, an
 // unversioned route by its own path.
 func restRouteListed(spans []string, path string) bool {
-	prefix, _ := restRoutePrefix(path)
+	prefix, versioned := restRoutePrefix(path)
+	if !versioned {
+		return slices.Contains(spans, path)
+	}
 	return spanNamesPrefix(spans, prefix)
 }
 
