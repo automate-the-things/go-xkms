@@ -153,6 +153,17 @@ func headerPartyInfo(header map[string]interface{}, name string) ([]byte, error)
 	return decoded, nil
 }
 
+
+// distinctPartyInfo enforces RFC 7518 §4.6.2: when apu and apv are both
+// used their values must be distinct. Omitting either or both stays
+// allowed.
+func distinctPartyInfo(apu, apv []byte, apuSet, apvSet bool) error {
+	if apuSet && apvSet && bytes.Equal(apu, apv) {
+		return &errs.Message{Msg: "apu and apv headers must have distinct values (RFC 7518 section 4.6.2)"}
+	}
+	return nil
+}
+
 // encryptECDHES encrypts plaintext to a compact JWE for an ECDH-ES family
 // algorithm with AES-GCM content encryption. header carries extra protected
 // header parameters (kid among them); alg, enc and epk are always set here.
@@ -178,6 +189,11 @@ func encryptECDHES(pub *ecdsa.PublicKey, alg jose.KeyAlgorithm, enc jose.Content
 	}
 	apv, err := headerPartyInfo(header, "apv")
 	if err != nil {
+		return "", err
+	}
+	_, apuSet := header["apu"]
+	_, apvSet := header["apv"]
+	if err = distinctPartyInfo(apu, apv, apuSet, apvSet); err != nil {
 		return "", err
 	}
 
@@ -394,6 +410,9 @@ func decryptECDHES(parts []string, h *ecdhesHeader, priv *ecdsa.PrivateKey) ([]b
 	}
 	apv, err := protectedPartyInfo(h.Apv, "apv")
 	if err != nil {
+		return nil, err
+	}
+	if err = distinctPartyInfo(apu, apv, h.Apu != nil, h.Apv != nil); err != nil {
 		return nil, err
 	}
 
