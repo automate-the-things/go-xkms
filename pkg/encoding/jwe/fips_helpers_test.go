@@ -42,15 +42,30 @@ import (
 func requireJWE(t *testing.T, encrypt func() (string, error)) (string, bool) {
 	t.Helper()
 	jweString, err := encrypt()
+	return checkJWE(t, fips140.Enforced(), "", "", jweString, err)
+}
+
+// jweTB is the part of *testing.T that checkJWE uses, so its decisions can
+// be tested in either FIPS state from a single process.
+type jweTB interface {
+	require.TestingT
+	Helper()
+}
+
+// checkJWE is requireJWE's decision on the result of one encrypt operation
+// for the declared alg/enc combination, with the FIPS 140-only state passed
+// in.
+func checkJWE(t jweTB, enforced bool, alg, enc, jweString string, err error) (string, bool) {
+	t.Helper()
 	if err != nil {
-		if fips140.Enforced() {
+		if enforced {
 			require.Error(t, err, "JWE encryption must be refused under GODEBUG=fips140=only")
 			return "", false
 		}
 		require.NoError(t, err)
 		return "", false
 	}
-	if fips140.Enforced() {
+	if enforced {
 		_, members, ok := protectedMembers(jweString)
 		require.True(t, ok, "issued JWE has no readable protected header")
 		alg, _ := stringMember(members, "alg")
