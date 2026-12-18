@@ -1607,7 +1607,9 @@ func (b *Backend) Decrypter(ctx context.Context, attrs *types.KeyAttributes) (cr
 }
 
 // RotateKey rotates/updates a key identified by attrs.
-// For Azure Key Vault, this uses the RotateKey API to create a new key version.
+// For Azure Key Vault, this uses the RotateKey API to create a new key version;
+// a symmetric key, held in a secret, gets a new secret version. Neither
+// deletes the key being rotated.
 func (b *Backend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) error {
 	if attrs == nil {
 		return &errs.Message{Msg: "attributes cannot be nil"}
@@ -1615,6 +1617,12 @@ func (b *Backend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) err
 
 	if err := b.initClient(ctx); err != nil {
 		return err
+	}
+
+	// A symmetric key is a secret: a new version of it is written, with
+	// the owner tags, and the old one is never deleted (go-xkms#3292).
+	if attrs.IsSymmetric() {
+		return b.rotateSecret(ctx, attrs)
 	}
 
 	// Only the owner's tenant rotates a key (go-xkms#3322). A rotation of
