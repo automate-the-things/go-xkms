@@ -655,6 +655,16 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 			if order.Identifiers[0].Type == common.AuthzTypeIP ||
 				order.Identifiers[0].Type == common.AuthzTypePermanentIdentifier {
 
+				// The tenant is checked as for an x509 finalize: an account
+				// of a tenant that is not active, or whose status cannot be
+				// read, fails its order here.
+				if _, err := s.resolveTenantSigningCA(ctx, account, entities.CAPurposeGeneral); err != nil {
+					s.logger.Error("Failed to resolve tenant for a TCG-CSR finalize",
+						"error", err, "account_id", account.ID, "tenant_id", account.TenantID)
+					s.failOrder(ctx, orderDAO, order, account, start, w, tenantSigningCAProblem(err))
+					return
+				}
+
 				authzDAO, daoErr := s.storageFactory.AuthorizationDAO(account.ID)
 				if daoErr != nil {
 					writeError(w, common.ServerInternal("Failed to create authorization DAO"))
