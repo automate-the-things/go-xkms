@@ -369,7 +369,16 @@ const (
 // they are left alone, so a restart never overwrites the credential an operator
 // has already taken delivery of.
 func (s *Server) persistAdminCredential(result *qrdbsdk.FirstBootResult) error {
-	return PersistAdminCredential(s.config.Datastore.Path, result, s.logger)
+	// The credential is written with its intermediates already in place, so
+	// no reader ever finds a leaf-only admin-cert.pem that fails a root-only
+	// pool (#3426).
+	var bundle []byte
+	if src, ok := s.ca.(caBundleSource); ok && src != nil {
+		if b, err := src.CABundle(); err == nil {
+			bundle = b
+		}
+	}
+	return persistAdminCredentialChain(s.config.Datastore.Path, result, bundle, s.logger)
 }
 
 // PersistAdminCredential writes the administrator's certificate and private
@@ -390,6 +399,15 @@ func (s *Server) persistAdminCredential(result *qrdbsdk.FirstBootResult) error {
 // they are left alone, so a restart never overwrites the credential an operator
 // has already taken delivery of.
 func PersistAdminCredential(dataDir string, result *qrdbsdk.FirstBootResult, logger *slog.Logger) error {
+	return persistAdminCredentialChain(dataDir, result, nil, logger)
+}
+
+// persistAdminCredentialChain is PersistAdminCredential with the
+// certificate completed against caBundlePEM before it is written (see
+// completedCredentialPEM). The key is written first and the certificate
+// last, each atomically, so an admin-cert.pem that exists is the whole
+// credential.
+func persistAdminCredentialChain(dataDir string, result *qrdbsdk.FirstBootResult, caBundlePEM []byte, logger *slog.Logger) error {
 	if result == nil || len(result.AdminCertPEM) == 0 || len(result.AdminKeyPEM) == 0 {
 		// No credential was issued — first-boot ran without a CA, the admin
 		// already existed on an earlier boot, or Path B left the key with the
@@ -423,13 +441,14 @@ func PersistAdminCredential(dataDir string, result *qrdbsdk.FirstBootResult, log
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return &AdminCredentialError{Path: dataDir, Err: err}
 	}
-	if err := os.WriteFile(certPath, result.AdminCertPEM, 0o644); err != nil { // #nosec G306 -- a certificate is public
-		return &AdminCredentialError{Path: certPath, Err: err}
-	}
 	// The private key is owner-read-only: it authenticates as the highest
 	// privilege account on the daemon.
 	if err := fsutil.WriteFileAtomic(keyPath, result.AdminKeyPEM, 0o600); err != nil {
 		return &AdminCredentialError{Path: keyPath, Err: err}
+	}
+	certPEM, _, _ := completedCredentialPEM(result.AdminCertPEM, caBundlePEM, certPath, logger)
+	if err := fsutil.WriteFileAtomic(certPath, certPEM, 0o644); err != nil { // #nosec G306 -- a certificate is public
+		return &AdminCredentialError{Path: certPath, Err: err}
 	}
 
 	logger.Info("first-boot: admin credential written",
