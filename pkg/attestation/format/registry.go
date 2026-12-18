@@ -30,6 +30,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"unicode/utf8"
 )
 
 // Name names an evidence format, for example "tpm" or "dice".
@@ -54,11 +55,62 @@ type UnknownFormatError struct {
 }
 
 func (e *UnknownFormatError) Error() string {
-	return fmt.Sprintf("attestation format %q is not registered", string(e.Name))
+	return fmt.Sprintf("attestation format %q is not registered", e.Name.Bounded())
+}
+
+// MaxDiagnosticName bounds the bytes of a format name a diagnostic repeats.
+// The name comes from the client, so every rendering of it (the problem
+// document, the log, the audit record) is bounded the same way.
+const MaxDiagnosticName = 64
+
+// Bounded returns n cut to MaxDiagnosticName bytes, marked with "..." when
+// it was cut. The cut never splits a UTF-8 sequence.
+func (n Name) Bounded() string {
+	s := string(n)
+	if len(s) <= MaxDiagnosticName {
+		return s
+	}
+	cut := MaxDiagnosticName
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "..."
 }
 
 // Is reports ErrUnknownFormat.
 func (e *UnknownFormatError) Is(target error) bool { return target == ErrUnknownFormat }
+
+// ErrNoVerifier is returned for a registered format whose entry has no
+// verifier: it contributes its class and is appraised elsewhere. It is always
+// wrapped in a *NoVerifierError naming the format.
+var ErrNoVerifier = errors.New("attestation format has no verifier")
+
+// NoVerifierError is a registered format a caller cannot verify because its
+// entry has no verifier.
+type NoVerifierError struct {
+	Name Name
+}
+
+func (e *NoVerifierError) Error() string {
+	return fmt.Sprintf("attestation format %q has no verifier", e.Name.Bounded())
+}
+
+// Is reports ErrNoVerifier.
+func (e *NoVerifierError) Is(target error) bool { return target == ErrNoVerifier }
+
+// UnsupportedName returns the format err refuses by its name: the format of
+// an *UnknownFormatError or a *NoVerifierError in err's chain.
+func UnsupportedName(err error) (Name, bool) {
+	var unknown *UnknownFormatError
+	if errors.As(err, &unknown) {
+		return unknown.Name, true
+	}
+	var unverified *NoVerifierError
+	if errors.As(err, &unverified) {
+		return unverified.Name, true
+	}
+	return "", false
+}
 
 // Evidence is what a verifier checks.
 type Evidence struct {

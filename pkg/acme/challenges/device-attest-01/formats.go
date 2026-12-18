@@ -15,7 +15,6 @@ package deviceattest01
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
@@ -93,7 +92,7 @@ func verifyRegistered(ctx context.Context, formats *format.Registry, obj *Attest
 		return nil, &errs.Joined{Lead: ErrInvalidAttestationFormat, Cause: err}
 	}
 	if entry.Verifier == nil {
-		return nil, &errs.Detail{Err: ErrInvalidAttestationFormat, Detail: fmt.Sprintf("format %q has no verifier", obj.Format)}
+		return nil, &errs.Joined{Lead: ErrInvalidAttestationFormat, Cause: &format.NoVerifierError{Name: format.Name(obj.Format)}}
 	}
 	result, err := entry.Verifier.Verify(ctx, format.Evidence{Payload: payload, Nonce: []byte(expectedKeyAuth), Anchors: verifier})
 	if err != nil {
@@ -139,13 +138,10 @@ func entryVerifier(name AttestationFormat, check evidenceVerifier) format.Verifi
 // deviceIdentity names the hardware identity of verified evidence the way
 // ACME does (VerifiedAttestation.DeviceIdentity): for tpm the RFC 4043
 // permanentIdentifier of the AIK certificate, for dice the UEID its leaf
-// states. TPM evidence whose AIK certificate carries no permanentIdentifier
-// names no device, as ACME then has none to read; DICE evidence without a
-// UEID is refused.
+// states. Evidence that names no device unambiguously (no
+// identifier, a malformed one, or two) is refused with
+// ErrDeviceIdentityUnavailable: a result names the device it came from, or
+// there is no result (#3425).
 func deviceIdentity(name AttestationFormat, verified *VerifiedAttestation) (string, error) {
-	device, err := DeviceIdentityFromCertificate(name, verified.Leaf)
-	if err != nil && name == FormatTPM && errors.Is(err, ErrDeviceIdentityUnavailable) {
-		return "", nil
-	}
-	return device, err
+	return DeviceIdentityFromCertificate(name, verified.Leaf)
 }

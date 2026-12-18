@@ -31,6 +31,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
 )
 
@@ -92,6 +93,27 @@ func tcgSubjectAltName(t *testing.T, manufacturer, model, version string) pkix.E
 	return pkix.Extension{Id: oidSubjectAltName, Critical: true, Value: value}
 }
 
+
+// aikSubjectAltName is the TCG directoryName of the simulator's TPM with an
+// RFC 4043 permanentIdentifier otherName naming the device, the identity
+// ACME reads from the AIK certificate.
+func aikSubjectAltName(t *testing.T, permanentID string) pkix.Extension {
+	t.Helper()
+	encoded, err := ca.MarshalPermanentIdentifier(permanentID, nil)
+	require.NoError(t, err)
+	tpmName := pkix.Name{ExtraNames: []pkix.AttributeTypeAndValue{
+		{Type: certstore.OIDTCGAttributeTPMManufacturer, Value: "id:53494D00"},
+		{Type: certstore.OIDTCGAttributeTPMModel, Value: "SIM"},
+		{Type: certstore.OIDTCGAttributeTPMVersion, Value: "id:00020000"},
+	}}
+	ext, err := ca.BuildSubjectAltName(pkix.Name{}, nil, nil, nil, nil,
+		[]ca.OtherName{{TypeID: ca.OIDPermanentIdentifier, Value: encoded}},
+		[]pkix.Name{tpmName})
+	require.NoError(t, err)
+	ext.Critical = true
+	return ext
+}
+
 // aikTemplate is a certificate meeting WebAuthn Level 2 section 8.3.1.
 func aikTemplate(t *testing.T) *x509.Certificate {
 	t.Helper()
@@ -102,7 +124,7 @@ func aikTemplate(t *testing.T) *x509.Certificate {
 		KeyUsage:              x509.KeyUsageDigitalSignature,
 		UnknownExtKeyUsage:    []asn1.ObjectIdentifier{certstore.OIDTCGKpAIKCertificate},
 		BasicConstraintsValid: true,
-		ExtraExtensions:       []pkix.Extension{tcgSubjectAltName(t, "id:53494D00", "SIM", "id:00020000")},
+		ExtraExtensions:       []pkix.Extension{aikSubjectAltName(t, "urn:test:aik")},
 	}
 }
 

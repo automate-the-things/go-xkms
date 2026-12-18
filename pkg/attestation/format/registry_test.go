@@ -16,7 +16,9 @@ package format
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -50,6 +52,22 @@ func TestRegistry_UnknownFormatIsNamed(t *testing.T) {
 	got, err := reg.Lookup("tpm")
 	require.NoError(t, err)
 	assert.Equal(t, "tpm", got.Class)
+}
+
+
+// A client-sent format name is bounded in the error itself, so the log line
+// and the audit record that repeat err.Error() are bounded as the problem
+// document is (#3425).
+func TestUnknownFormatError_BoundsTheName(t *testing.T) {
+	long := Name(strings.Repeat("x", 1<<16))
+	msg := (&UnknownFormatError{Name: long}).Error()
+	assert.Less(t, len(msg), MaxDiagnosticName+64)
+	assert.Contains(t, msg, strings.Repeat("x", MaxDiagnosticName)+"...")
+
+	// A multi-byte name is never cut inside a UTF-8 sequence.
+	wide := Name(strings.Repeat("é", MaxDiagnosticName))
+	assert.True(t, utf8.ValidString(wide.Bounded()))
+	assert.Equal(t, "tpm", Name("tpm").Bounded())
 }
 
 // A format belongs to one platform class: a second class for it is refused,
