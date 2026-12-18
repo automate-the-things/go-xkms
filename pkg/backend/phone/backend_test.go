@@ -1380,6 +1380,13 @@ func TestMapRPCError_AllMappedCodes(t *testing.T) {
 		{"PINRequired", pairingproto.ErrorCodePINRequired, pairingproto.ErrPINRequired},
 		{"PINIncorrect", pairingproto.ErrorCodePINIncorrect, pairingproto.ErrPINIncorrect},
 		{"PINLocked", pairingproto.ErrorCodePINLocked, pairingproto.ErrPINLocked},
+		// Codes the phone reuses from local.verifyUser and the vault.
+		{"BiometricNotEnrolled", pairingproto.ErrorCodeVerifyUserNotEnrolled, pairingproto.ErrUserVerificationNotEnrolled},
+		{"BiometricLockout", pairingproto.ErrorCodeVerifyUserLockout, pairingproto.ErrUserVerificationLockout},
+		{"PairingRequired", pairingproto.ErrorCodeNotPaired, pairingproto.ErrNotPaired},
+		{"VaultNotInitialized", pairingproto.ErrorCodeVaultNotInitialized, pairingproto.ErrVaultNotInitialized},
+		{"VaultCredentialRejected", pairingproto.ErrorCodeVaultCredentialRejected, pairingproto.ErrVaultCredentialRejected},
+		{"PasswordStoreLocked", pairingproto.ErrorCodeVaultLocked, pairingproto.ErrVaultLocked},
 	}
 
 	for _, tc := range tests {

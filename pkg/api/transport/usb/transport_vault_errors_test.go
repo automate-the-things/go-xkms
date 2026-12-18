@@ -7,6 +7,8 @@ package usb
 
 import (
 	"context"
+	"go/token"
+	"reflect"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/pairingproto"
@@ -86,4 +88,72 @@ func TestRequestUnknownCodeStaysGeneric(t *testing.T) {
 	assert.NotErrorIs(t, err, staticpw.ErrStoreLocked)
 	_, isVault := pairingproto.VaultErrorCode(err)
 	assert.False(t, isVault)
+}
+
+// TestRequestMapsPhoneErrorCodes proves each phone-only code, and each code
+// the phone reuses from local.verifyUser, reaches the caller as its
+// pairingproto sentinel and still as ErrRequestFailed, not as a bare
+// ErrRequestFailed.
+func TestRequestMapsPhoneErrorCodes(t *testing.T) {
+	cases := []struct {
+		code  int
+		proto error
+	}{
+		{pairingproto.ErrorCodeKeyGenerationFailed, pairingproto.ErrKeyGenerationFailed},
+		{pairingproto.ErrorCodeSigningFailed, pairingproto.ErrSigningFailed},
+		{pairingproto.ErrorCodeEncryptionFailed, pairingproto.ErrEncryptionFailed},
+		{pairingproto.ErrorCodeStrongBoxUnavailable, pairingproto.ErrStrongBoxUnavailable},
+		{pairingproto.ErrorCodeSessionExpired, pairingproto.ErrSessionExpired},
+		{pairingproto.ErrorCodeRateLimited, pairingproto.ErrRateLimited},
+		{pairingproto.ErrorCodeExportFailed, pairingproto.ErrExportFailed},
+		{pairingproto.ErrorCodeDeviceAttestationRequired, pairingproto.ErrDeviceAttestationRequired},
+		{pairingproto.ErrorCodePINRequired, pairingproto.ErrPINRequired},
+		{pairingproto.ErrorCodePINIncorrect, pairingproto.ErrPINIncorrect},
+		{pairingproto.ErrorCodePINLocked, pairingproto.ErrPINLocked},
+		{pairingproto.ErrorCodeVerifyUserNotEnrolled, pairingproto.ErrUserVerificationNotEnrolled},
+		{pairingproto.ErrorCodeVerifyUserLockout, pairingproto.ErrUserVerificationLockout},
+		{pairingproto.ErrorCodeNotPaired, pairingproto.ErrNotPaired},
+	}
+	for _, tc := range cases {
+		t.Run(tc.proto.Error(), func(t *testing.T) {
+			tr, ok := newPairedTransport(t, phoneAnswering(tc.code))
+			if !ok {
+				return
+			}
+
+			err := tr.Request(context.Background(), "local.sign", nil, nil)
+			require.Error(t, err)
+			assert.ErrorIs(t, err, tc.proto)
+			assert.ErrorIs(t, err, ErrRequestFailed)
+			assert.Contains(t, err.Error(), "refused by the phone")
+			_, isVault := pairingproto.VaultErrorCode(err)
+			assert.False(t, isVault)
+		})
+	}
+}
+
+// TestRequestRefusalTypeIsNotAPI proves a phone's refusal reaches the caller
+// as a value of no exported type of this package: callers match it with
+// errors.Is on the sentinels, the only API the SPEC row lists.
+func TestRequestRefusalTypeIsNotAPI(t *testing.T) {
+	for _, code := range []int{
+		pairingproto.ErrorCodeVaultLocked,
+		pairingproto.ErrorCodePINRequired,
+		-32999,
+	} {
+		tr, ok := newPairedTransport(t, phoneAnswering(code))
+		if !ok {
+			return
+		}
+		err := tr.Request(context.Background(), "local.sign", nil, nil)
+		require.Error(t, err)
+
+		typ := reflect.TypeOf(err)
+		for typ.Kind() == reflect.Pointer {
+			typ = typ.Elem()
+		}
+		if typ.PkgPath() == reflect.TypeOf((*Transport)(nil)).Elem().PkgPath() {
+			assert.False(t, token.IsExported(typ.Name()), "code %d: refusal type %s is exported", code, typ.Name())
+		}
+	}
 }
