@@ -18,6 +18,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -430,6 +433,58 @@ func storedRelease(t *testing.T, kv qrdbsdk.KVStore) []byte {
 	out, err := json.Marshal(entity["policy"].(map[string]any)["release"])
 	require.NoError(t, err)
 	return out
+}
+
+func TestReleaseCondition_RefusedUpdateKeepsLaunchDigest(t *testing.T) {
+	stored := validCondition()
+	stored.MinRootClass = claims.RootVirtual
+	stored.VTPMBoundaries = []string{claims.BoundaryInGuestSVSM}
+	want := slices.Clone(stored.LaunchMeasurements[0].Digest)
+	name := stored.LaunchMeasurements[0].Name
+
+	// The update is decoded onto a copy that shares the stored condition's
+	// lists, then refused.
+	update := *stored
+	body := fmt.Sprintf(`{"platform_classes":["confidential-vm"],"reference_values":["payments-cvm-2026-12"],`+
+		`"launch_measurements":[{"name":%q,"digest":[9,9,9]}],"max_evidence_age_seconds":-1}`, name)
+	require.NoError(t, json.Unmarshal([]byte(body), &update))
+	requireInvalidCondition(t, &update)
+	assert.Equal(t, []byte{9, 9, 9}, update.LaunchMeasurements[0].Digest)
+	assert.Equal(t, want, stored.LaunchMeasurements[0].Digest, "the refused update changed the stored digest")
+
+	// An update replaces the whole condition: a field it omits is not kept.
+	assert.Empty(t, update.MinRootClass)
+	assert.Empty(t, update.VTPMBoundaries)
+	assert.Equal(t, claims.RootVirtual, stored.MinRootClass)
+	assert.Equal(t, []string{claims.BoundaryInGuestSVSM}, stored.VTPMBoundaries)
+}
+
+func TestReleaseCondition_UnknownFieldRefused(t *testing.T) {
+	for name, body := range map[string]string{
+		"unknown restriction":       `{"platform_classes":["tpm"],"reference_values":["golden"],"max_evidence_age_seconds":60,"min_tcb_version":7}`,
+		"misspelled restriction":    `{"platform_classes":["tpm"],"reference_values":["golden"],"max_evidence_age":60}`,
+		"unknown measurement field": `{"platform_classes":["tpm"],"reference_values":["golden"],"max_evidence_age_seconds":60,"launch_measurements":[{"name":"m","digest":"AQI=","pcr":7}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var c ReleaseCondition
+			assert.Error(t, json.Unmarshal([]byte(body), &c), "json.Unmarshal")
+
+			var rec Record
+			assert.Error(t, json.Unmarshal([]byte(`{"key_id":"k","policy":{"release":`+body+`}}`), &rec), "record")
+
+			strict := json.NewDecoder(strings.NewReader(`{"key_id":"k","policy":{"release":` + body + `}}`))
+			strict.DisallowUnknownFields()
+			assert.Error(t, strict.Decode(&rec), "strict decoder")
+		})
+	}
+
+	// Every known field still decodes.
+	var c ReleaseCondition
+	require.NoError(t, json.Unmarshal([]byte(`{"platform_classes":["tpm"],"reference_values":["golden"],`+
+		`"launch_measurements":[{"name":"m","digest":"AQI="}],"max_evidence_age_seconds":60,`+
+		`"min_root_class":"virtual","vtpm_boundaries":["in-guest-svsm"]}`), &c))
+	require.NoError(t, c.Validate())
+	assert.Equal(t, []byte{1, 2}, c.LaunchMeasurements[0].Digest)
 }
 
 // A stored record keeps whether its maximum evidence age was given: an
