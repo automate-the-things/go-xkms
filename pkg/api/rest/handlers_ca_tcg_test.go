@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	transport "github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	"github.com/stretchr/testify/assert"
@@ -457,6 +458,7 @@ func TestHandleCompleteDeviceEnrollment_ErrorStatus(t *testing.T) {
 		"unknown id":   {wrap(ca.ErrTCGEnrollmentNotFound), http.StatusNotFound},
 		"expired":      {wrap(ca.ErrTCGEnrollmentExpired), http.StatusNotFound},
 		"store full":   {wrap(ca.ErrTCGEnrollmentLimit), http.StatusServiceUnavailable},
+		"no caller":    {auth.ErrUnauthenticated, http.StatusUnauthorized},
 		"other":        {errors.New("boom"), http.StatusInternalServerError},
 	} {
 		t.Run(name, func(t *testing.T) {
