@@ -1765,6 +1765,11 @@ message KeyVersionInfo {
   // public_key_pem is the version's public key, for an asymmetric version
   // that has not been retired.
   string public_key_pem = 6;
+  // signature_algorithm is the signing scheme the version's key records,
+  // as a cryptographic agility signature name (for example
+  // "SHA384-RSA-PSS"); empty when the key fixes none and the signer
+  // chooses it per operation.
+  string signature_algorithm = 7;
 }
 
 // ListKeyVersionsRequest requests listing of key versions
@@ -1781,6 +1786,10 @@ message ListKeyVersionsResponse {
   string backend = 4;
   // current_version is the version sign and encrypt use.
   int32 current_version = 5;
+  // key_status is the status of the key as a whole: "enabled",
+  // "disabled", "revoked" or "pending_deletion". No version of a key that
+  // is not enabled signs or verifies, whatever its own state.
+  string key_status = 6;
 }
 
 // EnableKeyVersionRequest requests enabling of a key version

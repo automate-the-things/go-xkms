@@ -211,10 +211,26 @@ mode; `datastore.Open` binds its own embedded node's `ServiceContext` the
 same way. In remote mode the dialed client already runs as xkms's own mTLS
 identity.
 
-A request-scoped call keeps the request's identity: the REST host's refresh
-store, user resolver and WebAuthn user lookups run on the request's context
-and are never bound to the principal, so the principal cannot widen what a
-caller can do. A feature DAO is xkms persisting what it has already
+A request-scoped call keeps the request's identity unless the embedder binds
+it. A REST host that sets `HostConfig.ServiceCallContext` binds more than the
+refresh: the system relying party's WebAuthn user calls run on it, and so do
+a tenant relying party's when the host has no `CeremonyUserService`. A host
+without `ServiceCallContext` keeps the request's context for those WebAuthn
+lookups. A session refresh has two binders (`TokenIssuerParams`):
+`StoreCallContext` for the refresh records, which are system-owned storage,
+and `UserCallContext` for the re-check of the token's user, bound to the
+tenant on the refresh token, never the request's. The user binder wraps the
+whole lookup, a tenant's own user client included; tenant admission runs on
+the request's context. The record binder never reads a user. xkmsd binds the
+re-check to the embedded node's service context in the token's tenant; on a
+remote go-qrdb it has no binder and refuses every refresh with
+`rest.ErrRefreshUserBinderRequired`. A REST host takes
+`HostConfig.UserCallContext`, which binds only the refresh re-check, else its
+`ServiceCallContext` with the token's tenant; a host that wants only the
+re-check bound sets `UserCallContext` and leaves `ServiceCallContext` unset.
+With neither, with or without a qrdb client, every refresh is refused with
+`rest.ErrRefreshUserBinderRequired`; it never falls back to the request's
+context. A feature DAO is xkms persisting what it has already
 authorized, exactly as the storage backend is, so it runs bound. `Node.ServiceContext` on a node built without the option
 returns `qrdbnode.ErrNoServicePrincipal`.
 

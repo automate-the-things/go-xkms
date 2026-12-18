@@ -78,9 +78,9 @@ var (
 	// the algorithm parameters or the recipient key.
 	ErrEvidenceNotBound = errors.New("keyrelease: evidence does not bind the release")
 
-	// ErrReleaseClassRefused: step 7, the platform class or its TCB does
-	// not meet the condition.
-	ErrReleaseClassRefused = errors.New("keyrelease: platform class or TCB refused")
+	// ErrReleaseClassRefused: step 7, the result's platform class, TCB,
+	// root class or vTPM boundary does not meet the condition.
+	ErrReleaseClassRefused = errors.New("keyrelease: release class refused")
 
 	// ErrLaunchMeasurementAbsent: step 8, the measurement log does not
 	// replay, or a required launch digest is not in it.
@@ -144,7 +144,9 @@ func (e *RefusalError) Error() string {
 	return msg
 }
 
-// Unwrap returns the section 10 error, so errors.Is matches it.
+// Unwrap returns the section 10 error, so errors.Is matches it. A refusal
+// of the result's platform class, TCB, root class or vTPM boundary
+// unwraps to ErrReleaseClassRefused.
 func (e *RefusalError) Unwrap() error { return e.Err }
 
 // AuditError is an audit sink failure. A release the sink could not
