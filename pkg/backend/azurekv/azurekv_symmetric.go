@@ -182,12 +182,12 @@ func (b *Backend) findSecret(ctx context.Context, attrs *types.KeyAttributes) (s
 // ownedSecret reads the secret attrs names and checks the owner on the
 // secret's own tags, as ownedKey does for a key. found is false when no
 // secret of the name exists.
-func (b *Backend) ownedSecret(ctx context.Context, attrs *types.KeyAttributes) (azsecrets.GetSecretResponse, bool, error) {
+func (b *Backend) ownedSecret(ctx context.Context, attrs *types.KeyAttributes) (string, azsecrets.GetSecretResponse, bool, error) {
 	name, resp, found, err := b.findSecret(ctx, attrs)
 	if err != nil || !found {
-		return resp, found, err
+		return name, resp, found, err
 	}
-	return resp, true, checkOwnerTags("secret", name, resp.Tags, attrs)
+	return name, resp, true, checkOwnerTags("secret", name, resp.Tags, attrs)
 }
 
 // GetSymmetricKey retrieves an existing symmetric key from Azure Key Vault.
@@ -198,7 +198,7 @@ func (b *Backend) GetSymmetricKey(ctx context.Context, attrs *types.KeyAttribute
 
 	// The owner is read from the secret that holds the key, never from a
 	// key or a record (go-xkms#3292).
-	resp, found, err := b.ownedSecret(ctx, attrs)
+	_, resp, found, err := b.ownedSecret(ctx, attrs)
 	if err != nil {
 		return nil, err
 	}
