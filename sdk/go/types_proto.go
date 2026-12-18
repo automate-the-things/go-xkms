@@ -26,8 +26,37 @@ import (
 // gRPC Service Registration
 // ==========================================================================
 
-// ProtoRegisterKeystoreServiceServer registers a KeystoreServiceServer with a gRPC server.
-var ProtoRegisterKeystoreServiceServer = xkmspb.RegisterKeystoreServiceServer
+// ProtoRegisterKeystoreServiceServer registers a KeystoreServiceServer with a
+// gRPC server under the KeystoreService descriptor every xkmsd listener
+// registers: the disabled IssueAKCertificate RPC is left out, so it is
+// answered Unimplemented as an unknown RPC is.
+var ProtoRegisterKeystoreServiceServer = registerKeystoreService
+
+// disabledKeystoreMethods names the KeystoreService RPCs the xkms.v1 contract
+// still declares but no server registers (#3140).
+var disabledKeystoreMethods = map[string]struct{}{
+	"IssueAKCertificate": {},
+}
+
+// keystoreServiceDesc returns a copy of the generated KeystoreService
+// descriptor without the disabled methods.
+func keystoreServiceDesc() *grpc.ServiceDesc {
+	src := &xkmspb.KeystoreService_ServiceDesc
+	desc := *src
+	desc.Methods = make([]grpc.MethodDesc, 0, len(src.Methods))
+	for _, md := range src.Methods {
+		if _, off := disabledKeystoreMethods[md.MethodName]; off {
+			continue
+		}
+		desc.Methods = append(desc.Methods, md)
+	}
+	desc.Streams = append([]grpc.StreamDesc(nil), src.Streams...)
+	return &desc
+}
+
+func registerKeystoreService(s grpc.ServiceRegistrar, srv ProtoKeystoreServiceServer) {
+	s.RegisterService(keystoreServiceDesc(), srv)
+}
 
 // ProtoUnimplementedKeystoreServiceServer is the embedded type for
 // forward-compatible gRPC server implementations.
@@ -252,10 +281,11 @@ type ProtoListPIVSlotsResponse = xkmspb.ListPIVSlotsResponse
 type ProtoPIVSlotStatus = xkmspb.PIVSlotStatus
 
 // ==========================================================================
-// Convenience: ProtoRegister wraps RegisterKeystoreServiceServer for shorter calls.
+// Convenience: ProtoRegister wraps ProtoRegisterKeystoreServiceServer for shorter calls.
 // ==========================================================================
 
-// ProtoRegister registers a KeystoreServiceServer with the given gRPC server.
+// ProtoRegister registers a KeystoreServiceServer with the given gRPC server,
+// leaving out the disabled IssueAKCertificate RPC.
 func ProtoRegister(server *grpc.Server, impl ProtoKeystoreServiceServer) {
-	xkmspb.RegisterKeystoreServiceServer(server, impl)
+	registerKeystoreService(server, impl)
 }
