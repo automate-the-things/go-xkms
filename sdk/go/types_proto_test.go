@@ -39,3 +39,37 @@ func TestProtoRegister(t *testing.T) {
 		t.Fatalf("KeystoreService not registered; got services: %v", info)
 	}
 }
+
+// TestProtoRegister_LeavesOutDisabledIssueAKCertificate pins that both SDK
+// registration helpers register the KeystoreService without the disabled
+// IssueAKCertificate RPC, as every xkmsd listener does, while the other
+// RPCs stay registered (#3140).
+func TestProtoRegister_LeavesOutDisabledIssueAKCertificate(t *testing.T) {
+	register := map[string]func(*grpc.Server, ProtoKeystoreServiceServer){
+		"ProtoRegister": ProtoRegister,
+		"ProtoRegisterKeystoreServiceServer": func(s *grpc.Server, impl ProtoKeystoreServiceServer) {
+			ProtoRegisterKeystoreServiceServer(s, impl)
+		},
+	}
+	for name, reg := range register {
+		t.Run(name, func(t *testing.T) {
+			server := grpc.NewServer()
+			reg(server, &stubKeystoreServiceServer{})
+
+			info, ok := server.GetServiceInfo()["xkms.v1.KeystoreService"]
+			if !ok {
+				t.Fatal("KeystoreService not registered")
+			}
+			methods := make(map[string]bool, len(info.Methods))
+			for _, m := range info.Methods {
+				methods[m.Name] = true
+			}
+			if methods["IssueAKCertificate"] {
+				t.Fatal("IssueAKCertificate is registered; the disabled RPC must be left out")
+			}
+			if !methods["IssueEKCertificate"] || !methods["GenerateKey"] {
+				t.Fatalf("registered methods %v lack IssueEKCertificate or GenerateKey", methods)
+			}
+		})
+	}
+}
