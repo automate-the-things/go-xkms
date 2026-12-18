@@ -228,6 +228,38 @@ func TestBuildServiceConfig_CredentialFilesTypeRefused(t *testing.T) {
 	}
 }
 
+
+// TestBuildServiceConfig_NullCredentialPathRefused verifies an explicit null
+// credential file path in YAML or JSON stops the configuration, rather than
+// reaching the engine as the empty default and selecting the provider's
+// default credentials.
+func TestBuildServiceConfig_NullCredentialPathRefused(t *testing.T) {
+	cases := []struct {
+		name, ext, body, want string
+	}{
+		{"yaml null key_file", "yaml", "storage:\n  credential_files:\n    key_file: null\n", "storage.credential_files.key_file"},
+		{"yaml tilde secret_file", "yaml", "storage:\n  credential_files:\n    key_file: /run/secrets/k\n    secret_file: ~\n", "storage.credential_files.secret_file"},
+		{"yaml empty key_file", "yaml", "storage:\n  credential_files:\n    key_file:\n", "storage.credential_files.key_file"},
+		{"json null key_file", "json", `{"storage":{"credential_files":{"key_file":null}}}`, "storage.credential_files.key_file"},
+		{"json null secret_file", "json", `{"storage":{"credential_files":{"key_file":"/run/secrets/k","secret_file":null}}}`, "storage.credential_files.secret_file"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			loadConfigFileWithEnv(t, tc.ext, tc.body)
+			_, err := buildServiceConfig()
+			if err == nil {
+				t.Fatal("expected an explicit null credential path to be refused")
+			}
+			if !errors.Is(err, errCredentialFilesType) {
+				t.Fatalf("expected errCredentialFilesType, got: %v", err)
+			}
+			if !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "null") {
+				t.Fatalf("expected the error to name %s as null, got: %v", tc.want, err)
+			}
+		})
+	}
+}
+
 // TestBuildServiceConfig_UnknownCredentialFilesEnvironmentRefused verifies an
 // environment variable under ACME_CLIENT_STORAGE_CREDENTIAL_FILES that names
 // no credential file stops the configuration and is named in the error.
