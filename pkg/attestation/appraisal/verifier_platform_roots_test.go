@@ -14,6 +14,7 @@
 package appraisal
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -47,6 +48,24 @@ func (p *platformRoots) RemovedFingerprints() ([]string, error) {
 		return nil, p.removedErr
 	}
 	return p.removed, nil
+}
+
+// PlatformRootSnapshot reads the quarantine and the removals together, as
+// the appraiser requires of a platform store.
+func (p *platformRoots) PlatformRootSnapshot(context.Context) (truststore.PlatformRootSnapshot, error) {
+	certs, err := p.CertificatesByPurpose(truststore.PurposeSynced)
+	if err != nil {
+		return truststore.PlatformRootSnapshot{}, err
+	}
+	removed, err := p.RemovedFingerprints()
+	if err != nil {
+		return truststore.PlatformRootSnapshot{}, err
+	}
+	snap := truststore.PlatformRootSnapshot{Removed: removed}
+	for _, cert := range certs {
+		snap.Quarantined = append(snap.Quarantined, truststore.Fingerprint(cert))
+	}
+	return snap, nil
 }
 
 func (p *platformRoots) CertificatesByPurpose(purpose truststore.CertPurpose) ([]*x509.Certificate, error) {
@@ -138,6 +157,19 @@ func (p *positionedRoots) RootListPositions() ([]truststore.RootListPosition, er
 	return p.positions, p.positionsErr
 }
 
+// PlatformRootSnapshot reads the withdrawals and the positions together.
+func (p *positionedRoots) PlatformRootSnapshot(ctx context.Context) (truststore.PlatformRootSnapshot, error) {
+	snap, err := p.platformRoots.PlatformRootSnapshot(ctx)
+	if err != nil {
+		return truststore.PlatformRootSnapshot{}, err
+	}
+	if p.positionsErr != nil {
+		return truststore.PlatformRootSnapshot{}, p.positionsErr
+	}
+	snap.Positions = p.positions
+	return snap, nil
+}
+
 func TestVerifier_ReportsTrustRootListPosition(t *testing.T) {
 	w := newVerifierWorld(t)
 	w.endorse(t)
@@ -152,11 +184,10 @@ func TestVerifier_ReportsTrustRootListPosition(t *testing.T) {
 	}
 }
 
-// A store read through its separate methods does not say which of its lists
-// a withdrawal came from, so the appraisal reports every list it holds: a
+// The appraisal reports every list position the store's snapshot names: a
 // root withdrawn by a list of another purpose is refused with that list in
 // the basis.
-func TestVerifier_CompatibilityReaderReportsEveryListItHolds(t *testing.T) {
+func TestVerifier_SnapshotReportsEveryListItNames(t *testing.T) {
 	w := newVerifierWorld(t)
 	w.endorse(t)
 	held := []truststore.RootListPosition{

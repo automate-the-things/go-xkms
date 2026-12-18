@@ -77,7 +77,7 @@ func TestPlatformRootSnapshot_PositionsNameOnlyTheListsJudgedBy(t *testing.T) {
 	_, err = store.ApplyRootList(ctx, auth.authority(PurposeImageSigner), auth.signedList(t, PurposeImageSigner, 1, generateTestCert(t, "Image")))
 	require.NoError(t, err)
 
-	snap, err := store.PlatformRootSnapshot(context.Background())
+	snap, err := store.platformRootSnapshot(context.Background())
 	require.NoError(t, err)
 	assert.Equal(t, []RootListPosition{tpm}, snap.Positions)
 }

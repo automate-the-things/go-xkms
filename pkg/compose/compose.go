@@ -179,6 +179,10 @@ type Stores struct {
 	// then on AttestationAppraiser reads only that service's trust-root
 	// store.
 	appraiserServed *atomic.Pointer[xkms.XKMSService]
+	// buildAppraiser builds an appraiser that reads the trust-root store
+	// of the service served holds: Wire builds one for each service after
+	// the first.
+	buildAppraiser func(svc *xkms.XKMSService, served *atomic.Pointer[xkms.XKMSService]) (*appraisal.Appraiser, error)
 
 	// Devices is the tenant-scoped paired-device registry.
 	Devices *devicereg.Registry
@@ -317,7 +321,10 @@ func Build(ctx context.Context, d Deps) (*Stores, error) {
 	if b.need(FeatureAttestationAppraisal, d.DAOs != nil, "DAO factory") {
 		st.AttestationAppraiser = built(b, FeatureAttestationAppraisal, func() (*appraisal.Appraiser, error) {
 			st.appraiserServed = new(atomic.Pointer[xkms.XKMSService])
-			return buildAttestationAppraiser(d.DAOs, d.Service, d.ResultIssuer, st.TrustRoots, st.appraiserServed)
+			st.buildAppraiser = func(svc *xkms.XKMSService, served *atomic.Pointer[xkms.XKMSService]) (*appraisal.Appraiser, error) {
+				return buildAttestationAppraiser(d.DAOs, svc, d.ResultIssuer, st.TrustRoots, served)
+			}
+			return st.buildAppraiser(d.Service, st.appraiserServed)
 		})
 	}
 
@@ -370,13 +377,18 @@ func (st *Stores) Wire(svc *xkms.XKMSService) {
 	if st.KeyPolicies != nil {
 		svc.SetKeyPolicyStore(st.KeyPolicies)
 	}
+	appraiser := st.AttestationAppraiser
 	if st.TrustRoots != nil {
 		svc.SetTrustRootStore(st.TrustRoots)
-		// The appraiser follows the first service it is wired into:
-		// wiring a second service never redirects the first service's
-		// appraisals to the second service's store.
-		if st.appraiserServed != nil {
-			st.appraiserServed.CompareAndSwap(nil, svc)
+		// The composed appraiser follows the first service it is wired
+		// into: wiring a second service never redirects the first
+		// service's appraisals to the second service's store. A later
+		// service gets an appraiser of its own that reads its own store,
+		// so a root its store withdrew is refused on its appraisals and
+		// they report its list positions (docs/SPEC.md
+		// trust-root-list-sync).
+		if st.appraiserServed != nil && !st.appraiserServed.CompareAndSwap(nil, svc) && st.appraiserServed.Load() != svc {
+			appraiser = st.appraiserFor(svc)
 		}
 	}
 	if st.Devices != nil {
@@ -384,8 +396,8 @@ func (st *Stores) Wire(svc *xkms.XKMSService) {
 	}
 	// An appraiser the host installed itself (SetAttestationAppraiser)
 	// holds bindings the composed one has never seen: keep it.
-	if st.AttestationAppraiser != nil && svc.AttestationAppraiser() == nil {
-		svc.SetAttestationAppraiser(st.AttestationAppraiser)
+	if appraiser != nil && svc.AttestationAppraiser() == nil {
+		svc.SetAttestationAppraiser(appraiser)
 	}
 	if st.OIDCCredentials != nil {
 		svc.SetOIDCCredentialService(st.OIDCCredentials)
@@ -399,6 +411,23 @@ func (st *Stores) Wire(svc *xkms.XKMSService) {
 	if st.Invite != nil {
 		svc.SetInviteStore(st.Invite)
 	}
+}
+
+// appraiserFor builds the appraiser a service wired after the first one
+// serves: it reads svc's trust-root store only. When it cannot be built
+// the service is left without an appraiser (its "not configured" error)
+// rather than one that judges by another service's store.
+func (st *Stores) appraiserFor(svc *xkms.XKMSService) *appraisal.Appraiser {
+	if st.buildAppraiser == nil {
+		return nil
+	}
+	served := new(atomic.Pointer[xkms.XKMSService])
+	served.Store(svc)
+	appraiser, err := st.buildAppraiser(svc, served)
+	if err != nil {
+		return nil
+	}
+	return appraiser
 }
 
 // builder accumulates the stores and the reasons features are off.

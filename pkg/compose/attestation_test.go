@@ -55,6 +55,14 @@ func TestBuild_WiresTheAttestationAppraiser(t *testing.T) {
 // quote its attestation key signs, answered by the appraiser svc serves.
 func composedAKAppraisal(t *testing.T, svc *xkms.XKMSService) (*appraisaltest.Authority, func() (*appraisal.AttestationResult, error)) {
 	t.Helper()
+	akCA, appraiseOn := composedAKAppraisalOn(t, svc)
+	return akCA, func() (*appraisal.AttestationResult, error) { return appraiseOn(svc) }
+}
+
+// composedAKAppraisalOn is composedAKAppraisal whose appraisal is answered
+// by the appraiser of the service it is given.
+func composedAKAppraisalOn(t *testing.T, svc *xkms.XKMSService) (*appraisaltest.Authority, func(*xkms.XKMSService) (*appraisal.AttestationResult, error)) {
+	t.Helper()
 	ctx := platformCtx()
 	akCA, err := appraisaltest.NewAuthority("AK CA")
 	require.NoError(t, err)
@@ -73,10 +81,10 @@ func composedAKAppraisal(t *testing.T, svc *xkms.XKMSService) (*appraisaltest.Au
 	require.NoError(t, err)
 	_, err = svc.PutAttestationReferenceValues(ctx, &appraisal.PutReferenceValuesRequest{Name: "golden", SignedCoRIM: corim})
 	require.NoError(t, err)
-	return akCA, func() (*appraisal.AttestationResult, error) {
+	return akCA, func(on *xkms.XKMSService) (*appraisal.AttestationResult, error) {
 		quote, err := appraisaltest.SignQuote(ak, pcrs, []byte("n"))
 		require.NoError(t, err)
-		return svc.AppraiseAttestationQuote(ctx, &appraisal.AppraiseQuoteRequest{
+		return on.AppraiseAttestationQuote(ctx, &appraisal.AppraiseQuoteRequest{
 			AKCertificatePEM: ak.CertificatePEM(), Quote: quote.Attest, Signature: quote.Signature,
 			Nonce: []byte("n"), PCRs: pcrs, ReferenceValues: "golden",
 		})
@@ -120,9 +128,10 @@ func TestBuild_WiredAppraiserNeverFallsBackToTheComposedStore(t *testing.T) {
 }
 
 // Wiring the same stores into a second service leaves the first service's
-// appraiser reading the first service's trust-root store: a withdrawal the
-// second service's store holds does not reach an appraisal the first
-// service answers.
+// appraiser reading the first service's trust-root store, and gives the
+// second service an appraiser of its own that reads the second service's
+// store: a withdrawal the second service's store holds is refused on the
+// second service's appraisals and does not reach the first service's.
 func TestStores_WireSecondServiceKeepsTheFirstAppraiser(t *testing.T) {
 	ctx := context.Background()
 	first := hostdeps.NewService(t)
@@ -130,11 +139,17 @@ func TestStores_WireSecondServiceKeepsTheFirstAppraiser(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, st.Close()) })
 	st.Wire(first)
-	akCA, appraise := composedAKAppraisal(t, first)
+	akCA, appraiseOn := composedAKAppraisalOn(t, first)
 	require.NoError(t, st.TrustRoots.Add(ctx, akCA.Certificate, &truststore.AddCertificateOptions{Purpose: truststore.PurposeTPMManufacturer}))
 
 	second := hostdeps.NewService(t)
 	st.Wire(second)
+	require.NotNil(t, second.AttestationAppraiser())
+	require.NotSame(t, first.AttestationAppraiser(), second.AttestationAppraiser(), "both services share one appraiser bound to the first service's store")
+	result, err := appraiseOn(second)
+	require.NoError(t, err)
+	require.True(t, result.Verified, "the second service does not verify a root its store holds: %+v", result.Checks)
+
 	replacement, err := truststore.NewDAOStore(testutil.NewMemoryDAOFactory())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = replacement.Close() })
@@ -142,9 +157,12 @@ func TestStores_WireSecondServiceKeepsTheFirstAppraiser(t *testing.T) {
 	require.NoError(t, replacement.Delete(ctx, truststore.Fingerprint(akCA.Certificate)))
 	second.SetTrustRootStore(replacement)
 
-	result, err := appraise()
+	result, err = appraiseOn(first)
 	require.NoError(t, err)
 	require.True(t, result.Verified, "the second service's store judged the first service's appraisal: %+v", result.Checks)
+	result, err = appraiseOn(second)
+	require.NoError(t, err)
+	require.False(t, result.Verified, "the second service accepted a root its own store withdrew")
 }
 
 // A trust-root database that fails to build turns off the trust-root store

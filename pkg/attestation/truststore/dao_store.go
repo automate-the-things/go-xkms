@@ -685,9 +685,7 @@ func (s *DAOStore) storedByPurpose(ctx context.Context, purpose CertPurpose) ([]
 // CertificatesByPurpose is GetByPurpose for the context-free PurposeLister
 // read path the attestation and image verifiers appraise over. For
 // PurposeSynced it returns the roots quarantine withdraws by the rule
-// PlatformRootSnapshot applies (platformWithdrawals): a reader of this
-// method and RemovedFingerprints judges the same stored state as a reader
-// of the snapshot.
+// ReadPlatformRootSnapshot applies (platformWithdrawals).
 func (s *DAOStore) CertificatesByPurpose(purpose CertPurpose) ([]*x509.Certificate, error) {
 	ctx := context.Background()
 	certs, err := s.GetByPurpose(ctx, purpose)
@@ -733,25 +731,97 @@ func (s *DAOStore) CertificatesByPurpose(purpose CertPurpose) ([]*x509.Certifica
 }
 
 // RemovedFingerprints returns the fingerprints of the roots removed from
-// the store, by the rule PlatformRootSnapshot applies
-// (platformWithdrawals): Delete keeps each removed root as a tombstone and
+// the store, across every purpose (removedAcross): Delete keeps each removed root as a tombstone and
 // a signed list records the roots it withdrew, so a reader that holds the
 // root from another source (a tenant endorsement) can see it is withdrawn.
 func (s *DAOStore) RemovedFingerprints() ([]string, error) {
 	if s.closed.Load() {
 		return nil, ErrStoreClosed
 	}
-	_, _, removed, err := s.platformWithdrawals(context.Background())
-	return removed, err
+	ctx := context.Background()
+	for attempt := 0; attempt < maxSnapshotReads; attempt++ {
+		lists, err := s.allRootLists(ctx)
+		if err != nil {
+			return nil, err
+		}
+		removed, err := s.removedAcross(ctx, lists)
+		if err != nil {
+			return nil, err
+		}
+		after, err := s.allRootLists(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if sameLists(lists, after) {
+			return removed, nil
+		}
+	}
+	return nil, &SentinelCauseError{Sentinel: ErrStorageRead, Cause: errors.New("trust-root lists changed during every read")}
 }
 
-// PlatformRootSnapshot reads the quarantined roots, the withdrawn
+// removedAcross is the store-wide removal read RemovedFingerprints
+// returns: the withdrawals of every signed list, whatever its purpose, and
+// the tombstones of the roots no held list carries. Unlike the
+// attestation-key judgement (platformWithdrawals), a list of one purpose
+// dropping a root is reported though a list of another purpose carries it:
+// a caller holding its own copy of the root learns it was withdrawn.
+func (s *DAOStore) removedAcross(ctx context.Context, lists []*TrustRootListEntity) ([]string, error) {
+	carried := make(map[string]struct{})
+	for _, list := range lists {
+		for fingerprint := range listCarried(lists, CertPurpose(list.Purpose)) {
+			carried[fingerprint] = struct{}{}
+		}
+	}
+	var removed []string
+	seen := make(map[string]struct{})
+	add := func(fingerprint string) {
+		if _, dup := seen[fingerprint]; dup {
+			return
+		}
+		seen[fingerprint] = struct{}{}
+		removed = append(removed, fingerprint)
+	}
+	for _, list := range lists {
+		for _, fingerprint := range list.Withdrawn {
+			add(fingerprint)
+		}
+	}
+	err := s.dao.ForEachPage(ctx, qrdbsdk.PageQuery{Page: 1, PageSize: 1000}, func(result qrdbsdk.PageResult[*TrustCertEntity]) error {
+		for _, entity := range result.Entities {
+			if !isTombstone(entity) {
+				continue
+			}
+			if _, current := carried[entity.Fingerprint]; !current {
+				add(entity.Fingerprint)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, &SentinelCauseError{Sentinel: ErrStorageRead, Cause: fmt.Errorf("trust roots: %w", err)}
+	}
+	return removed, nil
+}
+
+// ReadPlatformRootSnapshot reads the quarantined roots, the withdrawn
 // fingerprints and the list positions an appraisal judges by. The list
 // records are read once and both the positions and the list withdrawals
 // come from that read: a list applied during the call is either wholly in
 // the snapshot or wholly absent, never reported by one part and judged by
 // the other (docs/SPEC.md trust-root-list-sync, #3105).
-func (s *DAOStore) PlatformRootSnapshot(ctx context.Context) (PlatformRootSnapshot, error) {
+//
+// The snapshot is the appraisal's integration surface, not a DAOStore
+// method: sdk/go re-exports DAOStore by alias, and the quarantine and
+// removal state the appraisal reads is no client operation.
+func ReadPlatformRootSnapshot(ctx context.Context, store *DAOStore) (PlatformRootSnapshot, error) {
+	if store == nil {
+		return PlatformRootSnapshot{}, ErrStoreClosed
+	}
+	return store.platformRootSnapshot(ctx)
+}
+
+// platformRootSnapshot is ReadPlatformRootSnapshot of s.
+func (s *DAOStore) platformRootSnapshot(ctx context.Context) (PlatformRootSnapshot, error) {
 	if s.closed.Load() {
 		return PlatformRootSnapshot{}, ErrStoreClosed
 	}

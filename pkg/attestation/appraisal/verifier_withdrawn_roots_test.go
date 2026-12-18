@@ -16,6 +16,7 @@ package appraisal
 import (
 	"context"
 	"crypto/x509"
+	"errors"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
@@ -46,19 +47,20 @@ func (m *movingWithdrawalRoots) RootListPositions() ([]truststore.RootListPositi
 }
 
 // A root withdrawn throughout the read, first removed and then quarantined
-// again, is withdrawn: the compatibility path never judges by one read in
-// which each part missed it.
-func TestWithdrawnPlatformRoots_RootMovingBetweenWithdrawalsStaysWithdrawn(t *testing.T) {
+// again, is missed by a read of the quarantine and a read of the removals
+// apart: the appraiser refuses a store that cannot read them together
+// rather than judge the root trusted.
+func TestWithdrawnPlatformRoots_StoreWithoutSnapshotIsRefused(t *testing.T) {
 	authority, err := appraisaltest.NewAuthority("moving root")
 	if err != nil {
 		t.Fatal(err)
 	}
 	a := &Appraiser{platformRoots: &movingWithdrawalRoots{root: authority.Certificate}}
 	withdrawn, _, err := a.withdrawnPlatformRoots(context.Background())
-	if err != nil {
-		t.Fatal(err)
+	if !errors.Is(err, errPlatformRootsNoSnapshot) {
+		t.Fatalf("withdrawnPlatformRoots error %v, want %v", err, errPlatformRootsNoSnapshot)
 	}
-	if _, ok := withdrawn[truststore.Fingerprint(authority.Certificate)]; !ok {
-		t.Fatalf("a root withdrawn throughout the read was judged trusted: %v", withdrawn)
+	if withdrawn != nil {
+		t.Fatalf("a refused store returned withdrawals %v", withdrawn)
 	}
 }

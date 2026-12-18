@@ -67,7 +67,7 @@ func TestRootList_IndividualGrantBesideAListIsWithdrawable(t *testing.T) {
 
 	_, err = store.SetPurpose(ctx, Fingerprint(both), PurposeSynced)
 	require.ErrorIs(t, err, ErrRootListManaged, "quarantine of a root the TPM list carries")
-	snap, err := store.PlatformRootSnapshot(context.Background())
+	snap, err := store.platformRootSnapshot(context.Background())
 	require.NoError(t, err)
 	assert.NotContains(t, snap.Quarantined, Fingerprint(both), "the TPM list still carries it")
 	require.NoError(t, store.Delete(ctx, Fingerprint(both)), "removal of the individual grant")
@@ -81,7 +81,7 @@ func TestRootList_IndividualGrantBesideAListIsWithdrawable(t *testing.T) {
 	removed, err := store.RemovedFingerprints()
 	require.NoError(t, err)
 	assert.NotContains(t, removed, Fingerprint(both))
-	snap, err = store.PlatformRootSnapshot(context.Background())
+	snap, err = store.platformRootSnapshot(context.Background())
 	require.NoError(t, err)
 	assert.NotContains(t, snap.Removed, Fingerprint(both))
 	_, meta, err := store.Get(ctx, Fingerprint(both))
@@ -94,7 +94,8 @@ func TestRootList_IndividualGrantBesideAListIsWithdrawable(t *testing.T) {
 // image-signer list carries the root, and an image-signer list dropping a
 // root withdraws nothing while the TPM list carries it (docs/SPEC.md
 // trust-root-list-sync: an authority's list speaks for one purpose). The
-// snapshot and the compatibility readers agree.
+// snapshot judges by the TPM list; RemovedFingerprints reports either list's
+// withdrawal.
 func TestPlatformRootSnapshot_ListWithdrawalKeepsItsPurpose(t *testing.T) {
 	for _, tc := range []struct {
 		drops, keeps CertPurpose
@@ -112,13 +113,13 @@ func TestPlatformRootSnapshot_ListWithdrawalKeepsItsPurpose(t *testing.T) {
 			require.NoError(t, err)
 			_, err = store.ApplyRootList(ctx, auth.authority(tc.drops), auth.signedList(t, tc.drops, 1, shared))
 			require.NoError(t, err)
-			snap, err := store.PlatformRootSnapshot(context.Background())
+			snap, err := store.platformRootSnapshot(context.Background())
 			require.NoError(t, err)
 			require.NotContains(t, snap.Removed, Fingerprint(shared), "both lists carry the root")
 
 			_, err = store.ApplyRootList(ctx, auth.authority(tc.drops), auth.signedList(t, tc.drops, 2))
 			require.NoError(t, err)
-			snap, err = store.PlatformRootSnapshot(context.Background())
+			snap, err = store.platformRootSnapshot(context.Background())
 			require.NoError(t, err)
 			removed, err := store.RemovedFingerprints()
 			require.NoError(t, err)
@@ -127,12 +128,15 @@ func TestPlatformRootSnapshot_ListWithdrawalKeepsItsPurpose(t *testing.T) {
 				assert.Contains(t, removed, Fingerprint(shared))
 			} else {
 				assert.NotContains(t, snap.Removed, Fingerprint(shared), "the image-signer withdrawal reached the TPM judgement")
-				assert.NotContains(t, removed, Fingerprint(shared))
+				// RemovedFingerprints is store-wide: a caller holding its
+				// own copy of an image-signing root learns the image-signer
+				// list dropped it, though the TPM list still carries it.
+				assert.Contains(t, removed, Fingerprint(shared), "RemovedFingerprints dropped a withdrawal outside the TPM purpose")
 			}
 
 			_, err = store.ApplyRootList(ctx, auth.authority(tc.drops), auth.signedList(t, tc.drops, 3, shared))
 			require.NoError(t, err)
-			snap, err = store.PlatformRootSnapshot(context.Background())
+			snap, err = store.platformRootSnapshot(context.Background())
 			require.NoError(t, err)
 			assert.NotContains(t, snap.Removed, Fingerprint(shared), "a newer list of the purpose that withdrew the root restores it")
 		})
@@ -161,7 +165,7 @@ func TestPlatformRootSnapshot_OtherPurposeListKeepsWithdrawal(t *testing.T) {
 			if !quarantine {
 				require.NoError(t, store.Delete(ctx, Fingerprint(root)))
 			}
-			snap, err := store.PlatformRootSnapshot(context.Background())
+			snap, err := store.platformRootSnapshot(context.Background())
 			require.NoError(t, err)
 			withdrawn := append(append([]string(nil), snap.Quarantined...), snap.Removed...)
 			assert.Contains(t, withdrawn, Fingerprint(root))
@@ -187,7 +191,7 @@ func TestPlatformRootSnapshot_ListAndTombstoneBetweenReads(t *testing.T) {
 			require.NoError(t, store.Delete(ctx, Fingerprint(root)))
 		})
 	}
-	snap, err := store.PlatformRootSnapshot(context.Background())
+	snap, err := store.platformRootSnapshot(context.Background())
 	require.NoError(t, err)
 	assert.NotContains(t, snap.Removed, Fingerprint(root), "the snapshot paired the older list with the newer tombstone")
 	require.Len(t, snap.Positions, 1)
@@ -206,7 +210,7 @@ func TestPlatformRootSnapshot_ListsChangingEveryRead(t *testing.T) {
 		_, err := store.ApplyRootList(ctx, auth.authority(PurposeTPMManufacturer), auth.signedList(t, PurposeTPMManufacturer, sequence))
 		require.NoError(t, err)
 	}
-	_, err := store.PlatformRootSnapshot(context.Background())
+	_, err := store.platformRootSnapshot(context.Background())
 	require.ErrorIs(t, err, ErrStorageRead)
 }
 
@@ -228,7 +232,7 @@ func TestPlatformRootSnapshot_CompatibilityReadersAgree(t *testing.T) {
 	_, err := store.ApplyRootList(ctx, auth.authority(PurposeTPMManufacturer), auth.signedList(t, PurposeTPMManufacturer, 1, both))
 	require.NoError(t, err)
 
-	snap, err := store.PlatformRootSnapshot(context.Background())
+	snap, err := store.platformRootSnapshot(context.Background())
 	require.NoError(t, err)
 	synced, err := store.CertificatesByPurpose(PurposeSynced)
 	require.NoError(t, err)
@@ -254,7 +258,7 @@ func TestPlatformRootSnapshot_DamagedQuarantineRecordStaysQuarantined(t *testing
 	entity.PEM = "-----BEGIN CERTIFICATE-----\nZGFtYWdlZA==\n-----END CERTIFICATE-----\n"
 	require.NoError(t, store.dao.Save(ctx, entity))
 
-	snap, err := store.PlatformRootSnapshot(context.Background())
+	snap, err := store.platformRootSnapshot(context.Background())
 	require.NoError(t, err)
 	assert.Contains(t, snap.Quarantined, Fingerprint(root))
 	// The compatibility reader cannot name it as a certificate, so it fails.
@@ -400,7 +404,7 @@ func TestRootListImport_SupersededRecordIntoAnotherPurpose(t *testing.T) {
 	userCA, err := store.GetByPurpose(ctx, PurposeUserCA)
 	require.NoError(t, err)
 	assert.Equal(t, []string{Fingerprint(old)}, fingerprints(userCA))
-	snap, err := store.PlatformRootSnapshot(context.Background())
+	snap, err := store.platformRootSnapshot(context.Background())
 	require.NoError(t, err)
 	assert.Contains(t, snap.Removed, Fingerprint(old), "the TPM list's withdrawal was lost")
 	require.ErrorIs(t, store.Add(ctx, old, purposeOpts(PurposeUserCA)), ErrCertificateExists, "the grant is now held")
@@ -485,7 +489,7 @@ func TestRootListOwnership_ChangeRacingAnApply(t *testing.T) {
 
 			entity, err := store.dao.Get(ctx, store.computeID(Fingerprint(root)))
 			require.NoError(t, err)
-			snap, err := store.PlatformRootSnapshot(context.Background())
+			snap, err := store.platformRootSnapshot(context.Background())
 			require.NoError(t, err)
 			if op == "quarantine" {
 				assert.Equal(t, string(PurposeSynced), entity.Purpose)
@@ -522,7 +526,7 @@ func TestRootListOwnership_RemovalRacingAFirstList(t *testing.T) {
 	require.NoError(t, err)
 	require.ErrorIs(t, <-removed, ErrRootListManaged)
 
-	snap, err := store.PlatformRootSnapshot(context.Background())
+	snap, err := store.platformRootSnapshot(context.Background())
 	require.NoError(t, err)
 	assert.Contains(t, snap.Removed, Fingerprint(root))
 }
@@ -555,7 +559,7 @@ func TestRootListImport_RacingAFirstList(t *testing.T) {
 	require.NoError(t, store.Add(ctx, root, purposeOpts(PurposeTPMManufacturer)))
 	require.NoError(t, <-applied)
 
-	snap, err := store.PlatformRootSnapshot(context.Background())
+	snap, err := store.platformRootSnapshot(context.Background())
 	require.NoError(t, err)
 	assert.Contains(t, snap.Removed, Fingerprint(root), "the imported root escaped the first list's withdrawal")
 	_, _, err = store.Get(ctx, Fingerprint(root))
@@ -607,7 +611,7 @@ func TestApplyRootList_CompetingReplacementsOfAHeldList(t *testing.T) {
 	anchors, err := store.Anchors(ctx, PurposeTPMManufacturer)
 	require.NoError(t, err)
 	assert.Equal(t, []string{Fingerprint(roots[winner])}, fingerprints(anchors))
-	snap, err := store.PlatformRootSnapshot(context.Background())
+	snap, err := store.platformRootSnapshot(context.Background())
 	require.NoError(t, err)
 	assert.Equal(t, []RootListPosition{held}, snap.Positions)
 	assert.Equal(t, []string{Fingerprint(first)}, snap.Removed)
