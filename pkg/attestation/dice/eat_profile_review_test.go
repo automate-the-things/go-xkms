@@ -262,7 +262,6 @@ func TestEATProfileReview_ParsedSetEncodingIsDeterministic(t *testing.T) {
 	})
 }
 
-
 // A copy of a parsed set is held to the encoding the set was read from.
 func TestEATProfileReview_CopiedSetEncodingIsDeterministic(t *testing.T) {
 	claims := tfwCanonicalClaims(t, tfwProfileClaim)
