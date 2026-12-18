@@ -22,6 +22,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math/big"
 	"testing"
 	"time"
@@ -155,35 +156,80 @@ func TestVerifier_ConcurrentListUpdatesReportTheListUsed(t *testing.T) {
 			signed = append(signed, auth.list(t, seq, other))
 		}
 	}
-	done := make(chan struct{})
+	// The writer reports its one outcome on applied; the test goroutine
+	// receives it before it returns, so the writer never outlives the test
+	// and only the test goroutine reports a failure.
+	applied := make(chan error, 1)
 	go func() {
-		defer close(done)
 		for _, list := range signed {
 			if _, err := store.ApplyRootList(w.ctx, auth.authority(), list); err != nil {
-				t.Error(err)
+				applied <- err
 				return
 			}
 		}
+		applied <- nil
 	}()
-	check := func() {
-		result := w.appraise(t, w.pcrs, []byte("n"), []byte("n"))
+	quote, err := appraisaltest.SignQuote(w.ak, w.pcrs, []byte("n"))
+	if err != nil {
+		<-applied
+		t.Fatal(err)
+	}
+	appraise := func() (*AttestationResult, error) {
+		return w.app.AppraiseQuote(w.ctx, w.tenant, &AppraiseQuoteRequest{
+			AKCertificatePEM: w.ak.CertificatePEM(),
+			Quote:            quote.Attest,
+			Signature:        quote.Signature,
+			Nonce:            []byte("n"),
+			PCRs:             w.pcrs,
+			ReferenceValues:  "golden",
+		})
+	}
+	// check returns the list sequence an appraisal reported, or a failure.
+	// A store whose lists change under every bounded read fails the
+	// appraisal closed with ErrStorageRead: that is no list reported, not
+	// a mismatch.
+	check := func() (uint64, bool, error) {
+		result, err := appraise()
+		if err != nil {
+			if errors.Is(err, truststore.ErrStorageRead) {
+				return 0, false, nil
+			}
+			return 0, false, fmt.Errorf("AppraiseQuote: %w", err)
+		}
 		if len(result.TrustRootLists) != 1 {
-			t.Fatalf("appraisal reported list positions %+v, want one", result.TrustRootLists)
+			return 0, false, fmt.Errorf("appraisal reported list positions %+v, want one", result.TrustRootLists)
 		}
 		seq := result.TrustRootLists[0].Sequence
 		if result.Verified != (seq%2 == 0) {
-			t.Fatalf("appraisal reported list %d but verified=%v", seq, result.Verified)
+			return 0, false, fmt.Errorf("appraisal reported list %d but verified=%v", seq, result.Verified)
 		}
+		return seq, true, nil
 	}
+	var failure error
+	var writerErr error
 	for running := true; running; {
 		select {
-		case <-done:
+		case writerErr = <-applied:
 			running = false
 		default:
 		}
-		check()
+		if _, _, err := check(); err != nil && failure == nil {
+			failure = err
+		}
 	}
-	check()
+	if writerErr != nil {
+		t.Fatalf("ApplyRootList: %v", writerErr)
+	}
+	if failure != nil {
+		t.Fatal(failure)
+	}
+	seq, ok, err := check()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ok || seq != 1+lists {
+		t.Fatalf("appraisal after the last list reported list %d (read=%v), want %d", seq, ok, 1+lists)
+	}
 }
 
 // quoteRequest returns a quote appraisal request over the world's PCRs.
