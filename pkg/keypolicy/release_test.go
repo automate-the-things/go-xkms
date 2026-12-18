@@ -58,7 +58,6 @@ func TestReleaseConditionRoundTripsThroughStore(t *testing.T) {
 	assert.Equal(t, 1, count, "the condition adds no second record")
 }
 
-
 // virtualCondition is a valid condition that releases to a virtual TPM
 // behind any of boundaries.
 func virtualCondition(boundaries ...string) *ReleaseCondition {
