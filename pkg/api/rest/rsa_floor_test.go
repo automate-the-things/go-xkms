@@ -28,7 +28,7 @@ func TestGenerateKeyHandler_RSAFloor(t *testing.T) {
 	ctx := newTestHandlerContext()
 
 	body := `{"key_id": "rsa-1024", "backend": "test-backend", "key_type": "rsa", "algorithm": "rsa", "key_size": 1024}`
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys", strings.NewReader(body))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys", strings.NewReader(body))
 	w := httptest.NewRecorder()
 
 	ctx.GenerateKeyHandler(w, req)
@@ -53,7 +53,7 @@ func TestImportKeyHandler_RSAFloor(t *testing.T) {
 
 	body := `{"backend":"test-backend","key_id":"rsa-1024-import","key_type":"rsa","key_size":1024,"wrapped_key":"` +
 		base64.StdEncoding.EncodeToString([]byte("wrapped")) + `","algorithm":"RSAES_OAEP_SHA_256"}`
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/import", strings.NewReader(body))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/import", strings.NewReader(body))
 	w := httptest.NewRecorder()
 
 	ctx.ImportKeyHandler(w, req)
@@ -71,7 +71,7 @@ func TestGetImportParametersHandler_RSAFloor(t *testing.T) {
 	ctx := newTestHandlerContext()
 
 	body := `{"backend": "test-backend", "key_id": "rsa-1024-params", "key_type": "rsa", "key_size": 1024, "algorithm": "RSAES_OAEP_SHA_256"}`
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/import-params", strings.NewReader(body))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/import-params", strings.NewReader(body))
 	w := httptest.NewRecorder()
 
 	ctx.GetImportParametersHandler(w, req)
@@ -97,7 +97,7 @@ func TestGenerateKeyHandler_InvalidAttributesRefused(t *testing.T) {
 		Algorithm: "quantum-resistant-mystery-cipher",
 	})
 	require.NoError(t, err)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys", strings.NewReader(string(body)))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys", strings.NewReader(string(body)))
 	w := httptest.NewRecorder()
 
 	ctx.GenerateKeyHandler(w, req)

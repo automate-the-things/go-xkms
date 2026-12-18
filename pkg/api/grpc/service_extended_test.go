@@ -14,7 +14,6 @@
 package grpc
 
 import (
-	"context"
 	"testing"
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
@@ -216,7 +215,7 @@ func TestWrapKeyWithValidBackend(t *testing.T) {
 
 	t.Run("wraps key material with valid parameters", func(t *testing.T) {
 		// Get import parameters to get a wrapping key
-		paramsResp, err := service.GetImportParameters(context.Background(), &pb.GetImportParametersRequest{
+		paramsResp, err := service.GetImportParameters(systemCallerCtx(), &pb.GetImportParametersRequest{
 			KeyId:             "wrap-test-key",
 			Backend:           "software",
 			WrappingAlgorithm: "RSAES_OAEP_SHA_256",
@@ -229,7 +228,7 @@ func TestWrapKeyWithValidBackend(t *testing.T) {
 
 		// Wrap some key material
 		keyMaterial := []byte("this-is-a-32-byte-key-material!!")
-		wrapResp, err := service.WrapKey(context.Background(), &pb.WrapKeyRequest{
+		wrapResp, err := service.WrapKey(systemCallerCtx(), &pb.WrapKeyRequest{
 			Backend:           "software",
 			KeyMaterial:       keyMaterial,
 			WrappingPublicKey: paramsResp.WrappingPublicKey,
@@ -253,7 +252,7 @@ func TestUnwrapKeyWithValidBackend(t *testing.T) {
 
 	t.Run("unwraps key material with valid parameters", func(t *testing.T) {
 		// Get import parameters
-		paramsResp, err := service.GetImportParameters(context.Background(), &pb.GetImportParametersRequest{
+		paramsResp, err := service.GetImportParameters(systemCallerCtx(), &pb.GetImportParametersRequest{
 			KeyId:             "unwrap-test-key",
 			Backend:           "software",
 			WrappingAlgorithm: "RSAES_OAEP_SHA_256",
@@ -266,7 +265,7 @@ func TestUnwrapKeyWithValidBackend(t *testing.T) {
 
 		// Wrap key material first
 		originalKeyMaterial := []byte("this-is-a-32-byte-key-material!!")
-		wrapResp, err := service.WrapKey(context.Background(), &pb.WrapKeyRequest{
+		wrapResp, err := service.WrapKey(systemCallerCtx(), &pb.WrapKeyRequest{
 			Backend:           "software",
 			KeyMaterial:       originalKeyMaterial,
 			WrappingPublicKey: paramsResp.WrappingPublicKey,
@@ -278,7 +277,7 @@ func TestUnwrapKeyWithValidBackend(t *testing.T) {
 		}
 
 		// Unwrap key material
-		unwrapResp, err := service.UnwrapKey(context.Background(), &pb.UnwrapKeyRequest{
+		unwrapResp, err := service.UnwrapKey(systemCallerCtx(), &pb.UnwrapKeyRequest{
 			Backend:           "software",
 			WrappedKey:        wrapResp.WrappedKey,
 			Algorithm:         wrapResp.Algorithm,
@@ -584,7 +583,7 @@ func TestListBackendsEdgeCases(t *testing.T) {
 	defer xkms.Reset()
 
 	t.Run("returns backend capabilities", func(t *testing.T) {
-		resp, err := service.ListBackends(context.Background(), &pb.ListBackendsRequest{})
+		resp, err := service.ListBackends(systemCallerCtx(), &pb.ListBackendsRequest{})
 		if err != nil {
 			t.Fatalf("ListBackends failed: %v", err)
 		}
@@ -615,7 +614,7 @@ func TestDeleteCertEdgeCases(t *testing.T) {
 	defer xkms.Reset()
 
 	t.Run("returns error for nonexistent cert", func(t *testing.T) {
-		_, err := service.DeleteCert(context.Background(), &pb.DeleteCertRequest{
+		_, err := service.DeleteCert(systemCallerCtx(), &pb.DeleteCertRequest{
 			KeyId: "nonexistent-cert",
 		})
 		if err == nil {
@@ -640,7 +639,7 @@ func TestListCertsEdgeCases(t *testing.T) {
 	defer xkms.Reset()
 
 	t.Run("returns empty list when no certs", func(t *testing.T) {
-		resp, err := service.ListCerts(context.Background(), &pb.ListCertsRequest{})
+		resp, err := service.ListCerts(systemCallerCtx(), &pb.ListCertsRequest{})
 		if err != nil {
 			t.Fatalf("ListCerts failed: %v", err)
 		}
@@ -658,7 +657,7 @@ func TestCertExistsEdgeCases(t *testing.T) {
 	defer xkms.Reset()
 
 	t.Run("returns false for nonexistent certificate", func(t *testing.T) {
-		resp, err := service.CertExists(context.Background(), &pb.CertExistsRequest{
+		resp, err := service.CertExists(systemCallerCtx(), &pb.CertExistsRequest{
 			KeyId: "definitely-not-a-real-cert",
 		})
 		if err != nil {
