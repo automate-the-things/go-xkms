@@ -831,7 +831,6 @@ func TestReleaseKey_BindingBeforeClass(t *testing.T) {
 	}
 }
 
-
 // protocolAppraisal is a confidential-VM appraisal whose report data is the
 // protocol's binding (contract §3), not the SHA-512 digest of the raw key.
 type protocolAppraisal struct {
