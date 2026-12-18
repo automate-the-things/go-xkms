@@ -222,6 +222,30 @@ func TestIssuer_JudgedIMAListInBootLayer(t *testing.T) {
 	}
 }
 
+// TestIssuer_ResultsNameTheirAppraisal: every signed result, the os
+// result included, names the appraisal it was issued for, so a relying
+// party ties the os result to the quote and boot results of the same
+// appraisal and an audit finds the stored result.
+func TestIssuer_ResultsNameTheirAppraisal(t *testing.T) {
+	iss, _ := newIssuer(t)
+	ar := tpmAppraisal()
+	ar.ID = "appraisal-1"
+	ar.IMAMeasurements = &appraisal.IMAMeasurements{Class: "measured"}
+	ar.Checks = append(ar.Checks, check(appraisal.AppraisalCheckIMALog, appraisal.AppraisalPass))
+	rs, err := iss.Results("acme", ar)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rs) != 3 || rs[2].Layer != LayerOS {
+		t.Fatalf("results = %+v, want hardware, boot and os layers", rs)
+	}
+	for _, r := range rs {
+		if r.Appraisal != "appraisal-1" {
+			t.Fatalf("%s result names appraisal %q, want %q", r.Layer, r.Appraisal, "appraisal-1")
+		}
+	}
+}
+
 // TestIssuer_ResetRegister10FirmwareContradiction: the appraisal of a quote
 // whose register 10 is at reset while the firmware log extended it returns
 // event-log forged beside an unanchored list (#3395,
