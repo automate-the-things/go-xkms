@@ -89,3 +89,21 @@ func TestListAuditLogs_NoIdentityUnauthenticated(t *testing.T) {
 	h.ListAuditLogs(w, httptest.NewRequest(http.MethodGet, "/api/v1/audit-logs", nil))
 	assert.Equal(t, http.StatusUnauthorized, w.Code)
 }
+
+// TestListCertificates_NoIdentityUnauthenticated proves the certificate list
+// handler, over a real admin service holding certificates, answers a request
+// with no identity 401 and lists nothing.
+func TestListCertificates_NoIdentityUnauthenticated(t *testing.T) {
+	f := newACMEScopeFixture(t)
+	h := NewHandlers(f.svc, discardLogger())
+
+	w := httptest.NewRecorder()
+	h.ListCertificates(w, httptest.NewRequest(http.MethodGet, "/admin/certificates", nil))
+	assert.Equal(t, http.StatusUnauthorized, w.Code, w.Body.String())
+	assert.NotContains(t, w.Body.String(), "a.example.com")
+	assert.NotContains(t, w.Body.String(), "b.example.com")
+
+	w = httptest.NewRecorder()
+	h.ListCertificates(w, httptest.NewRequest(http.MethodGet, "/admin/certificates", nil).WithContext(platformCtx()))
+	assert.Equal(t, http.StatusOK, w.Code, "the platform caller must still list certificates: %s", w.Body.String())
+}
