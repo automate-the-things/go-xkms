@@ -175,6 +175,12 @@ func measurementsCoSWID(measurements []byte) (map[int64]cbor.RawMessage, error) 
 	if err := measurementsDecMode.Unmarshal(entries[0], &format); err != nil {
 		return nil, measurementsShapeError("the entry is not a content-type and a byte string", err)
 	}
+	// An array of integers decodes to the same bytes as the byte string, and
+	// is another encoding of the entry, which the shape does not have.
+	var pair []cbor.RawMessage
+	if err := measurementsDecMode.Unmarshal(entries[0], &pair); err != nil || len(pair) != 2 || len(pair[1]) == 0 || pair[1][0]>>cborMajorTypeShift != cborMajorTypeByteString {
+		return nil, measurementsShapeError("the payload is not a byte string", err)
+	}
 	if format.ContentType != coapContentFormatCoSWID {
 		return nil, measurementsShapeError("the content-type is "+strconv.FormatUint(format.ContentType, 10)+", not CoSWID's 258", nil)
 	}
