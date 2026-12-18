@@ -33,6 +33,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -132,6 +133,11 @@ type TrustedCA struct {
 	// publish), so a Shutdown that runs during Serve's setup is never
 	// followed by Serve storing, or starting, something nobody will close.
 	shutdownGen uint64
+
+	// serveStopHook, when set (tests only), runs in Serve's ctx.Done branch
+	// before that run's shutdown, so a test can hold a cancelled run there
+	// while a replacement run starts.
+	serveStopHook func()
 }
 
 // New creates a new TrustedCA instance with the provided options.
@@ -163,6 +169,19 @@ func New(opts ...Option) (*TrustedCA, error) {
 	// (go-xkms#938, go-xkms#929).
 	if err := tca.config.Validate(); err != nil {
 		return nil, err
+	}
+
+	// Make the enabled trail's path absolute here, once: the audit logger
+	// resolves a relative path against the working directory each time a
+	// Serve run opens it, so a relative LogPath (or DataDir) would move the
+	// trail if the working directory changed between runs. Each run copies
+	// this absolute value.
+	if tca.config.Audit.Enabled {
+		absLogPath, err := filepath.Abs(tca.config.Audit.LogPath)
+		if err != nil {
+			return nil, caerrors.InternalServerError("failed to resolve audit log path: %v", err)
+		}
+		tca.config.Audit.LogPath = absLogPath
 	}
 
 	// Initialize components
@@ -339,13 +358,12 @@ func (tca *TrustedCA) Serve(ctx context.Context) error {
 	// Enforce TLS 1.3 on this run's own copy: a CA may hand every caller the
 	// same config, and a replacement Serve starting while this one is still
 	// in setup must not write the struct this run (or the CA) holds.
-	tlsConfig = tlsConfig.Clone()
-	tlsConfig.MinVersion = tls.VersionTLS13
-	tlsConfig.MaxVersion = tls.VersionTLS13
+	tlsConfig = boundTLS13(tlsConfig)
 
 	// Audit.LogPath was already resolved against config.DataDir by
-	// TrustedCAConfig.Validate() in New() (go-xkms#938, go-xkms#929): Serve
-	// never repeats or diverges from that resolution.
+	// TrustedCAConfig.Validate() in New() (go-xkms#938, go-xkms#929), and
+	// made absolute there (#3118): Serve never repeats or diverges from that
+	// resolution, whatever the working directory is now.
 
 	// Open the audit trail before the CA can sign anything. A disabled trail
 	// yields the no-op logger; an enabled trail whose file cannot be created
@@ -669,6 +687,9 @@ func (tca *TrustedCA) Serve(ctx context.Context) error {
 	case <-ctx.Done():
 		// Shut down only this run: if an external Shutdown already ended it
 		// and a replacement Serve has started, that run is not ours to stop.
+		if tca.serveStopHook != nil {
+			tca.serveStopHook()
+		}
 		return tca.shutdownGeneration(context.Background(), gen)
 	case err := <-errCh:
 		if err != nil {
@@ -790,4 +811,30 @@ func (tca *TrustedCA) adminAuthMiddleware() admin.AuthHandler {
 		mtlsConfig.UserStore = xkmsauth.NewQRDBUserStore(tca.qrdbClient.Users())
 	}
 	return admin.NewMTLSAuthHandler(xkmsauth.NewMTLSAuthenticator(mtlsConfig), "")
+}
+
+// boundTLS13 returns a private clone of cfg limited to TLS 1.3. A
+// GetConfigForClient callback cfg carries stays in use, but each non-nil
+// configuration it returns for a connection is replaced by a private clone
+// limited to TLS 1.3 too: the callback's configuration is the one a
+// handshake then uses, so bounding only the outer clone would let a CA's own
+// per-connection configuration negotiate TLS 1.2. Nothing the CA holds is
+// written.
+func boundTLS13(cfg *tls.Config) *tls.Config {
+	bounded := cfg.Clone()
+	bounded.MinVersion = tls.VersionTLS13
+	bounded.MaxVersion = tls.VersionTLS13
+	if getConfig := bounded.GetConfigForClient; getConfig != nil {
+		bounded.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			perConn, err := getConfig(hello)
+			if err != nil || perConn == nil {
+				return perConn, err
+			}
+			perConn = perConn.Clone()
+			perConn.MinVersion = tls.VersionTLS13
+			perConn.MaxVersion = tls.VersionTLS13
+			return perConn, nil
+		}
+	}
+	return bounded
 }

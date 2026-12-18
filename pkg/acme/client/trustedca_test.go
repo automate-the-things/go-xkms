@@ -33,6 +33,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -2138,6 +2140,148 @@ func getAdminAudit(t *testing.T, addr string, serverCert tls.Certificate) (int, 
 	return resp.StatusCode, actors
 }
 
+// TestTrustedCA_Serve_EnforcesTLS13OnPerClientConfig proves the TLS 1.3
+// bounds Serve sets reach every connection on both listeners (#3118): a CA
+// whose GetConfigForClient returns its own configuration allowing TLS 1.2
+// must still refuse a TLS 1.2 handshake. The callback stays in use (a TLS
+// 1.3 client still connects through it), and Serve bounds a private clone of
+// what it returns, never the CA's own configuration.
+func TestTrustedCA_Serve_EnforcesTLS13OnPerClientConfig(t *testing.T) {
+	acmePort, adminPort := getTwoDifferentPorts(t)
+
+	serverCert, err := generateSelfSignedCert()
+	require.NoError(t, err)
+	perClient := &tls.Config{
+		MinVersion:   tls.VersionTLS12,
+		Certificates: []tls.Certificate{serverCert},
+	}
+	var calls atomic.Int32
+	caTLS := &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		MaxVersion:   tls.VersionTLS13,
+		Certificates: []tls.Certificate{serverCert},
+		GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
+			calls.Add(1)
+			return perClient, nil
+		},
+	}
+
+	cfg := validConfig()
+	cfg.ACME.HTTPSAddr = fmt.Sprintf("127.0.0.1:%d", acmePort)
+	cfg.Admin.Enabled = true
+	cfg.Admin.HTTPSAddr = fmt.Sprintf("127.0.0.1:%d", adminPort)
+
+	tca, err := New(
+		WithCA(newMockCAWithTLSConfig(caTLS)),
+		WithStorageFactory(newMockStorageFactory()),
+		WithConfig(cfg),
+	)
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- tca.Serve(ctx)
+	}()
+	waitForListener(t, cfg.ACME.HTTPSAddr)
+	waitForListener(t, cfg.Admin.HTTPSAddr)
+
+	leaf, err := x509.ParseCertificate(serverCert.Certificate[0])
+	require.NoError(t, err)
+	roots := x509.NewCertPool()
+	roots.AddCert(leaf)
+	dial := func(addr string, version uint16) (uint16, error) {
+		dialer := &net.Dialer{Timeout: 5 * time.Second}
+		conn, err := tls.DialWithDialer(dialer, "tcp", addr, &tls.Config{
+			RootCAs:    roots,
+			ServerName: "localhost",
+			MinVersion: version,
+			MaxVersion: version,
+		})
+		if err != nil {
+			return 0, err
+		}
+		defer func() { _ = conn.Close() }()
+		return conn.ConnectionState().Version, nil
+	}
+
+	for name, addr := range map[string]string{"ACME": cfg.ACME.HTTPSAddr, "admin": cfg.Admin.HTTPSAddr} {
+		before := calls.Load()
+		_, err := dial(addr, tls.VersionTLS12)
+		assert.Error(t, err, "%s listener completed a TLS 1.2 handshake", name)
+
+		version, err := dial(addr, tls.VersionTLS13)
+		require.NoError(t, err, "%s listener refused a TLS 1.3 handshake", name)
+		assert.Equal(t, uint16(tls.VersionTLS13), version, "%s listener", name)
+		assert.Greater(t, calls.Load(), before, "%s listener did not consult the CA's GetConfigForClient", name)
+	}
+	assert.Equal(t, uint16(tls.VersionTLS12), perClient.MinVersion, "Serve wrote the CA's own per-client configuration")
+	assert.Zero(t, perClient.MaxVersion, "Serve wrote the CA's own per-client configuration")
+
+	cancel()
+	select {
+	case err := <-done:
+		assert.NoError(t, err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("Serve did not return after context cancellation")
+	}
+}
+
+// TestTrustedCA_Serve_RelativeAuditPathSurvivesChdir proves a relative audit
+// LogPath is resolved once, when the TrustedCA is built (#3118): after the
+// working directory changes between two Serve runs, the second run still
+// writes to, and GET /admin/audit still reads, the trail the first run used.
+func TestTrustedCA_Serve_RelativeAuditPathSurvivesChdir(t *testing.T) {
+	first, second := t.TempDir(), t.TempDir()
+	t.Chdir(first)
+	trail := filepath.Join(first, "audit.log")
+	seeded := seedAuditTrail(t, trail)
+
+	acmePort, adminPort := getTwoDifferentPorts(t)
+	cfg := validConfig()
+	cfg.ACME.HTTPSAddr = fmt.Sprintf("127.0.0.1:%d", acmePort)
+	cfg.Admin.Enabled = true
+	cfg.Admin.HTTPSAddr = fmt.Sprintf("127.0.0.1:%d", adminPort)
+	cfg.Audit.Enabled = true
+	cfg.Audit.LogPath = "audit.log"
+
+	serverCert, err := generateSelfSignedCert()
+	require.NoError(t, err)
+	tca, err := New(
+		WithCA(newMockCAWithTLSConfig(clientCertTLSConfig(serverCert))),
+		WithStorageFactory(newMockStorageFactory()),
+		WithConfig(cfg),
+	)
+	require.NoError(t, err)
+
+	run := func(name string) {
+		t.Helper()
+		done := make(chan error, 1)
+		go func() {
+			done <- tca.Serve(context.Background())
+		}()
+		waitForListener(t, cfg.Admin.HTTPSAddr)
+		status, actors := getAdminAudit(t, cfg.Admin.HTTPSAddr, serverCert)
+		assert.Equal(t, http.StatusOK, status, "%s: GET /admin/audit", name)
+		assert.Contains(t, actors, seeded.Actor, "%s: GET /admin/audit did not read the original trail", name)
+		require.NoError(t, tca.Shutdown(context.Background()))
+		select {
+		case err := <-done:
+			require.NoError(t, err, name)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: Serve did not return after Shutdown", name)
+		}
+	}
+
+	run("run one")
+	t.Chdir(second)
+	run("run two")
+
+	_, err = os.Stat(filepath.Join(second, "audit.log"))
+	assert.ErrorIs(t, err, os.ErrNotExist, "run two opened a trail under the new working directory")
+}
+
 // TestTrustedCA_Serve_LeavesSharedAuditConfigUnwritten proves each Serve run
 // builds its audit trail from its own copy of config.Audit (#3118): audit
 // validation fills in Format and the size defaults, and the logger rewrites
@@ -2241,12 +2385,13 @@ func TestTrustedCA_Serve_RestartWithAdminAndAudit(t *testing.T) {
 	}
 }
 
-// TestTrustedCA_ShutdownGeneration_SparesReplacementRun proves the
-// context-triggered shutdown of a Serve run checks, under tca.mu, the
-// generation that run recorded (#3118). After an external Shutdown ends run
-// one and run two is serving, run one's late cancellation path -- a shutdown
-// for generation 0 -- must leave run two's listener up and its generation
-// unchanged; run two's own cancellation still stops it.
+// TestTrustedCA_ShutdownGeneration_SparesReplacementRun proves Serve's
+// context-triggered shutdown checks, under tca.mu, the generation its run
+// recorded (#3118). Run one's context ends and its ctx.Done branch is held at
+// a sync point while an external Shutdown ends run one and run two starts
+// listening; when run one's shutdown then completes it must leave run two's
+// listener up and its generation unchanged. Run two's own cancellation still
+// stops it.
 func TestTrustedCA_ShutdownGeneration_SparesReplacementRun(t *testing.T) {
 	acmePort := getAvailablePort(t)
 
@@ -2259,6 +2404,18 @@ func TestTrustedCA_ShutdownGeneration_SparesReplacementRun(t *testing.T) {
 		WithConfig(cfg),
 	)
 	require.NoError(t, err)
+
+	// The sync point: run one's cancellation, once inside Serve's ctx.Done
+	// branch, waits here until run two is listening. Later runs pass.
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var first sync.Once
+	tca.serveStopHook = func() {
+		first.Do(func() {
+			close(entered)
+			<-release
+		})
+	}
 
 	serve := func(ctx context.Context) chan error {
 		done := make(chan error, 1)
@@ -2277,22 +2434,30 @@ func TestTrustedCA_ShutdownGeneration_SparesReplacementRun(t *testing.T) {
 		}
 	}
 
-	// Run one: generation 0, ended by an external Shutdown.
+	// Run one: generation 0. Its context ends, and its cancellation path
+	// stops at the sync point.
 	ctx1, cancel1 := context.WithCancel(context.Background())
 	defer cancel1()
 	done1 := serve(ctx1)
 	waitForListener(t, cfg.ACME.HTTPSAddr)
-	require.NoError(t, tca.Shutdown(context.Background()))
-	wait("run one", done1)
+	cancel1()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("run one never reached its context-cancellation shutdown")
+	}
 
-	// Run two: generation 1.
+	// An external Shutdown ends run one meanwhile, and run two (generation
+	// 1) starts and listens.
+	require.NoError(t, tca.Shutdown(context.Background()))
 	ctx2, cancel2 := context.WithCancel(context.Background())
 	defer cancel2()
 	done2 := serve(ctx2)
 	waitForListener(t, cfg.ACME.HTTPSAddr)
 
-	// Run one's cancellation arriving now must not touch run two.
-	require.NoError(t, tca.shutdownGeneration(context.Background(), 0))
+	// Run one's late cancellation now completes: it must not touch run two.
+	close(release)
+	wait("run one", done1)
 
 	tca.mu.RLock()
 	gen, started := tca.shutdownGen, tca.started
