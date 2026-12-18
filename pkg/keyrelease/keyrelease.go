@@ -35,6 +35,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/results"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 )
 
@@ -85,8 +86,9 @@ type Appraisal interface {
 	// VTPMBoundary is the boundary of a virtual TPM (a claims boundary
 	// name), or "" for a TPM that is not virtual.
 	VTPMBoundary() string
-	// HostResult names the appraisal result of the host a virtual TPM runs
-	// on, or "" when there is none.
+	// HostResult is the tier of the signed host result a virtual TPM runs
+	// on (the vm layer's host.result claim), or "" when there is none. A
+	// hypervisor vTPM releases only when it is affirming.
 	HostResult() string
 }
 
@@ -279,8 +281,8 @@ func judgeRootClass(cond *keypolicy.ReleaseCondition, a Appraisal) (Reason, stri
 	if !slices.Contains(cond.VTPMBoundaries, boundary) {
 		return ReasonVTPMBoundary, boundary
 	}
-	if boundary == claims.BoundaryHypervisor && a.HostResult() == "" {
-		return ReasonNotVerified, "hypervisor vTPM without a host result"
+	if boundary == claims.BoundaryHypervisor && a.HostResult() != string(results.TierAffirming) {
+		return ReasonNotVerified, "hypervisor vTPM without an affirming host result"
 	}
 	return "", ""
 }
