@@ -315,9 +315,15 @@ func Build(ctx context.Context, d Deps) (*Stores, error) {
 			extra := []appraisal.Option{appraisal.WithPlatformRoots(st.TrustRoots)}
 			// The composed CA's TPM endorsement intermediate, as xkmsd
 			// gives its own: an EK issued under it is platform-rooted.
+			// A CA configuration naming an endorsement identity whose
+			// intermediate did not load keeps the appraisal off with its
+			// error: it never runs without that intermediate.
 			intermediate, err := CAEndorsementIntermediate(st.CA, d.CA)
 			if err != nil {
 				return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
+			}
+			if intermediate == nil && d.CA != nil && d.CA.EndorsementIdentity() != nil {
+				return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: errEndorsementIntermediateNotLoaded}
 			}
 			if intermediate != nil {
 				extra = append(extra, appraisal.WithEndorsementIntermediate(intermediate))
@@ -460,6 +466,11 @@ func built[T any](b *builder, feature Feature, build func() (T, error)) T {
 	b.logger.Info("xkms feature on", "feature", feature)
 	return v
 }
+
+// errEndorsementIntermediateNotLoaded is the composed appraisal's error when
+// the CA configuration names a TPM endorsement identity and the CA holds no
+// endorsement intermediate.
+var errEndorsementIntermediateNotLoaded = errors.New("the configured TPM endorsement intermediate did not load")
 
 // endorsementIssuerSource is a CA holding a TPM endorsement intermediate.
 type endorsementIssuerSource interface {
