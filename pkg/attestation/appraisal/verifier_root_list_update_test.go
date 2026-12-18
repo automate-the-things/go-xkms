@@ -224,20 +224,17 @@ func (u *unrelatedChurningRoots) RootListPositions() ([]truststore.RootListPosit
 	}, nil
 }
 
-// The compatibility reader judges by the quarantine and tpm-manufacturer
-// lists only, as the snapshot does: a list of another purpose changing
-// during every read neither fails the appraisal nor appears in its basis.
-func TestVerifier_UnrelatedListPositionsNeitherFailNorReport(t *testing.T) {
+// The compatibility reader cannot tell which list a withdrawal came from,
+// so it reports every list it holds: a list of another purpose changing
+// during every read fails the appraisal, as a changing judged list does,
+// rather than report a position the verdict may not have been judged by.
+func TestVerifier_ChangingListOfAnotherPurposeFailsTheCompatibilityReader(t *testing.T) {
 	w := newVerifierWorld(t)
 	w.endorse(t)
 	w.withPlatformRoots(t, &unrelatedChurningRoots{})
-	result, err := w.app.AppraiseQuote(w.ctx, w.tenant, w.quoteRequest(t))
-	if err != nil {
-		t.Fatalf("an image-signer list failed the appraisal: %v", err)
-	}
-	want := []truststore.RootListPosition{{Purpose: truststore.PurposeTPMManufacturer, Sequence: 1}}
-	if len(result.TrustRootLists) != 1 || result.TrustRootLists[0] != want[0] {
-		t.Fatalf("appraisal reported list positions %+v, want %+v", result.TrustRootLists, want)
+	_, err := w.app.AppraiseQuote(w.ctx, w.tenant, w.quoteRequest(t))
+	if !errors.Is(err, errPlatformRootsChanging) {
+		t.Fatalf("AppraiseQuote error %v, want %v", err, errPlatformRootsChanging)
 	}
 }
 
