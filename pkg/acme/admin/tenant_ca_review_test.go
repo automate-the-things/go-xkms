@@ -174,3 +174,40 @@ func TestTenantCA_CreationNeedsTheTenantRecord(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "Linked Root", cert.Subject.CommonName)
 }
+
+
+// TestTenantCA_ReplacedPurposeIntermediateIsSelected: once a purpose
+// intermediate whose key is missing is created again, the tenant record
+// selects the new one for that purpose.
+func TestTenantCA_ReplacedPurposeIntermediateIsSelected(t *testing.T) {
+	ctx := context.Background()
+	f := newTenantCARestartFixture(t)
+	const tenantID = "tenant-purpose-replace"
+	const purpose = "server-auth"
+
+	svc, keys := f.lifetime(t)
+	_, err := svc.CreateTenant(ctx, CreateTenantRequest{ID: tenantID, Name: "Purpose"})
+	require.NoError(t, err)
+	_, err = svc.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Purpose Root", KeyAlgorithm: "ECDSA"})
+	require.NoError(t, err)
+	oldInt, err := svc.CreateTenantIntermediateCA(ctx, tenantID, CreateTenantIntermediateCARequest{
+		CommonName: "Old Server", ParentType: "tenant", KeyAlgorithm: "ECDSA", Purpose: purpose, SetAsDefault: true,
+	})
+	require.NoError(t, err)
+	require.NoError(t, keys.DeleteCA(ctx, tenantID, oldInt.ID))
+
+	svc2, _ := f.lifetime(t)
+	newInt, err := svc2.CreateTenantIntermediateCA(ctx, tenantID, CreateTenantIntermediateCARequest{
+		CommonName: "New Server", ParentType: "tenant", KeyAlgorithm: "ECDSA", Purpose: purpose,
+	})
+	require.NoError(t, err)
+
+	tenant, err := svc2.tenantDAO.Get(ctx, entities.StringToEntityID(tenantID))
+	require.NoError(t, err)
+	info := tenant.GetSigningCA(purpose)
+	require.NotNil(t, info.IntermediateCA)
+	require.Equal(t, newInt.ID, info.IntermediateCA.ID, "the CA with no key is still selected for its purpose")
+	def := tenant.GetDefaultIntermediateCA()
+	require.NotNil(t, def)
+	require.Equal(t, newInt.ID, def.ID, "the default still names the CA with no key")
+}
