@@ -112,6 +112,42 @@ func TestOfflineRoot3413_PublicationIsConditionalOnTheClaim(t *testing.T) {
 	assert.Equal(t, [][]byte{winner}, written, "only the claim's certificate is written")
 }
 
+// A running CA accepts through the import API a certificate the offline
+// root renewed for an issuer's key, refreshes its active chain and expiry,
+// and refuses one that does not outlast the active certificate (#3413).
+func TestOfflineRoot3413_RunningCARenewsAnIssuer(t *testing.T) {
+	ctx := context.Background()
+	f := newOfflineRootFixture(t)
+	ca, requests := f.initWaiting(t)
+	first := time.Now().Add(48 * time.Hour).Truncate(time.Second)
+	_, err := ca.ImportIssuedCA(ctx, f.root.sign(t, requests[offlineEKCN], nil))
+	require.NoError(t, err)
+	_, err = ca.ImportIssuedCA(ctx, f.root.sign(t, requests[offlineIssuingCN], func(c *x509.Certificate) { c.NotAfter = first }))
+	require.NoError(t, err)
+	require.True(t, ca.IsInitialized())
+
+	_, err = ca.ImportIssuedCA(ctx, f.root.sign(t, requests[offlineIssuingCN], func(c *x509.Certificate) { c.NotAfter = first }))
+	require.ErrorIs(t, err, ErrIssuedCARefused, "a certificate that does not outlast the active one is no renewal")
+
+	later := first.Add(48 * time.Hour)
+	renewed := f.root.sign(t, requests[offlineIssuingCN], func(c *x509.Certificate) { c.NotAfter = later })
+	cn, err := ca.ImportIssuedCA(ctx, renewed)
+	require.NoError(t, err)
+	assert.Equal(t, offlineIssuingCN, cn)
+	active, err := ca.CACertificate()
+	require.NoError(t, err)
+	assert.Equal(t, pemDER(t, renewed), active.Raw)
+	assert.Equal(t, later.Unix(), ca.offlineChainNotAfter.Load())
+	held, err := f.revocations.Get(ctx, offlineImportKey(offlineIssuingCN))
+	require.NoError(t, err)
+	assert.Equal(t, pemDER(t, renewed), held, "the claim names the renewal")
+	require.NoError(t, issueLeaf(ctx, ca, "svc.example.com"))
+
+	cn, err = ca.ImportIssuedCA(ctx, renewed)
+	require.NoError(t, err, "a retry of the renewal is acknowledged")
+	assert.Equal(t, offlineIssuingCN, cn)
+}
+
 // An offline root whose extended key usage excludes TLS authentication is
 // refused before anything is stored; a TLS-capable one is accepted (#3413).
 func TestOfflineRoot3413_RootMustAdmitTLSUsage(t *testing.T) {
