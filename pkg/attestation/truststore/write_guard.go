@@ -33,7 +33,8 @@ const writeGuardName = "writes"
 // writeGuardLease is how long a holder keeps the guard. A holder that
 // stops (a crashed process) leaves a record a later writer takes over once
 // the lease has passed; the holder's own writes are bound to the lease, so
-// it cannot write after the guard has passed to another writer.
+// it stops writing writeGuardMargin before the lease ends, so it cannot
+// write after the guard has passed to another writer.
 const writeGuardLease = 30 * time.Second
 
 // writeGuardMargin is how long before its lease ends a holder stops
@@ -109,7 +110,10 @@ func (s *DAOStore) lockWrites(ctx context.Context) (context.Context, func(), err
 			}
 		}
 		if taken {
-			guarded, cancel := context.WithDeadline(ctx, mine.Expires)
+			// The holder's writes stop writeGuardMargin before the lease
+			// ends, so none of them commits after another writer may take
+			// the guard over.
+			guarded, cancel := context.WithDeadline(ctx, mine.Expires.Add(-writeGuardMargin))
 			release := func() {
 				cancel()
 				releaseCtx, done := context.WithTimeout(context.Background(), writeGuardRelease)
