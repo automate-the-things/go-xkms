@@ -327,16 +327,13 @@ func TestEATProfile_LayersMatchReference(t *testing.T) {
 		assert.ErrorIs(t, AppraiseLayers(evidence, []refvalue.SoftwareTag{changed}), ErrLayerMismatch)
 	})
 
-	t.Run("Verify appraises against the configured references", func(t *testing.T) {
+	t.Run("Verify returns the layers for the caller to appraise", func(t *testing.T) {
 		chain := v2Chain(t, tfwProfileOther(t))
-		options := v2Options(chain)
-		options.LayerReferences = []LayerReference{tfwModelReference(reference)}
-		_, err := Verify(chain.certs(), options)
+		got, err := Verify(chain.certs(), v2Options(chain))
 		require.NoError(t, err)
-
-		options.LayerReferences = []LayerReference{tfwModelReference(other)}
-		_, err = Verify(chain.certs(), options)
-		assert.ErrorIs(t, err, ErrLayerReferenceNotFound)
+		require.NotNil(t, got.ClaimsTrustedFirmware)
+		require.NoError(t, AppraiseModelLayers(got.ClaimsTrustedFirmware, []LayerReference{tfwModelReference(reference)}))
+		assert.ErrorIs(t, AppraiseModelLayers(got.ClaimsTrustedFirmware, []LayerReference{tfwModelReference(other)}), ErrLayerReferenceNotFound)
 	})
 }
 
@@ -375,12 +372,12 @@ func TestEATProfile_ReferenceScopedToModel(t *testing.T) {
 		assert.ErrorIs(t, AppraiseModelLayers(claims, []LayerReference{foreign, own}), ErrMalformedLayerReference)
 	})
 
-	t.Run("Verify scopes the configured references to the model", func(t *testing.T) {
+	t.Run("on the claims Verify returns", func(t *testing.T) {
 		chain := v2Chain(t, tfwProfileOther(t))
-		options := v2Options(chain)
-		options.LayerReferences = []LayerReference{{OEMID: own.OEMID, HWModel: []byte{0x00, 0x0E, 0x04}, Tag: reference}}
-		_, err := Verify(chain.certs(), options)
-		assert.ErrorIs(t, err, ErrLayerReferenceNotFound)
+		got, err := Verify(chain.certs(), v2Options(chain))
+		require.NoError(t, err)
+		references := []LayerReference{{OEMID: own.OEMID, HWModel: []byte{0x00, 0x0E, 0x04}, Tag: reference}}
+		assert.ErrorIs(t, AppraiseModelLayers(got.ClaimsTrustedFirmware, references), ErrLayerReferenceNotFound)
 	})
 
 	t.Run("no claims set", func(t *testing.T) {
@@ -559,10 +556,10 @@ func TestEATProfile_DeviceDoesNotSelectItsModel(t *testing.T) {
 		otherSet := tfwProfileOther(t)
 		otherSet[ClaimHwmodel] = coreCBOR(t, []byte{0x00, 0x0E, 0x04})
 		chain := v2Chain(t, otherSet)
-		options := v2Options(chain)
-		options.LayerReferences = []LayerReference{own, other}
-		_, err := Verify(chain.certs(), options)
-		assert.ErrorIs(t, err, ErrMalformedLayerReference)
+		got, err := Verify(chain.certs(), v2Options(chain))
+		require.NoError(t, err)
+		assert.ErrorIs(t, AppraiseModelLayers(got.ClaimsTrustedFirmware, []LayerReference{own, other}), ErrMalformedLayerReference)
+		assert.ErrorIs(t, AppraiseModelLayers(got.ClaimsTrustedFirmware, []LayerReference{own}), ErrLayerReferenceNotFound)
 	})
 }
 

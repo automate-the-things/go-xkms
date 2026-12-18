@@ -68,7 +68,7 @@ type VerifyOptions struct {
 	// ErrApplicationEvidenceMismatch. Nil leaves the claim unchecked; any
 	// length other than 32 is ErrInvalidApplicationReference. A
 	// trusted-firmware claims set is refused when it is set: that profile is
-	// appraised with LayerReferences, never an application reference.
+	// appraised with AppraiseModelLayers, never an application reference.
 	ApplicationReference []byte
 
 	// RequireMeasurement demands that the leaf's DiceTcbInfo carry at least
@@ -138,17 +138,6 @@ type VerifyOptions struct {
 	// and returned decoded in Evidence.ClaimsV2. When it is nil, only the
 	// digest's shape is checked.
 	SecurityEventRecord []byte
-
-	// LayerReferences are the reference CoSWIDs a trusted-firmware claims set
-	// (eat_profile OIDEATProfileTrustedFirmware) is appraised against with
-	// AppraiseModelLayers: those of the one (oemid, hwmodel) the device is
-	// registered as, which the caller takes from the device's registration and
-	// never from its claims. References naming more than one model are
-	// refused, and so is a claims set naming another model. When nil the
-	// set's layers are parsed and returned in Evidence.ClaimsTrustedFirmware
-	// but not appraised. Ignored for version-1
-	// and version-2 sets.
-	LayerReferences []LayerReference
 }
 
 // Evidence is what a verified DICE chain established.
@@ -212,8 +201,9 @@ type Evidence struct {
 //     must pass VerifyClaimsSetV2, with SecurityEventRecord when one is set.
 //     4b. A set whose eat_profile is an OID is read by its profile's rules
 //     instead (ClaimsSetProfile): the trusted-firmware OID by
-//     VerifyClaimsSetTrustedFirmware, appraised with AppraiseLayers when
-//     LayerReferences is set; any other OID is ErrUnknownEatProfile.
+//     VerifyClaimsSetTrustedFirmware, its layers returned in
+//     Evidence.ClaimsTrustedFirmware for the caller to appraise with
+//     AppraiseModelLayers; any other OID is ErrUnknownEatProfile.
 //  5. The device reports no operational state the verifier refuses: neither
 //     in the leaf's flags nor as a software root of trust -- notSecure or a
 //     software vendorInfo -- on any certificate of the verified path.

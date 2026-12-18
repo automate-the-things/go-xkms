@@ -704,9 +704,9 @@ func fileNames(files []refvalue.SoftwareFile) string {
 
 // verifyProfileClaims checks a claims set that carries eat_profile or
 // submods by the rules its profile chooses. A set naming an OID is read by
-// the trusted-firmware rules, and appraised against opts.LayerReferences when
-// the caller set them; every other set is read by VerifyClaimsSetV2 exactly
-// as before.
+// the trusted-firmware rules, its layers left to the caller's appraisal
+// (AppraiseModelLayers); every other set is read by VerifyClaimsSetV2
+// exactly as before.
 func verifyProfileClaims(claims *ClaimsSet, opts *VerifyOptions) (*ClaimsSetV2, *ClaimsSetTrustedFirmware, error) {
 	if !isOIDProfile(claims) {
 		claimsV2, err := VerifyClaimsSetV2(claims, opts.SecurityEventRecord)
@@ -715,11 +715,6 @@ func verifyProfileClaims(claims *ClaimsSet, opts *VerifyOptions) (*ClaimsSetV2, 
 	claimsTFW, err := VerifyClaimsSetTrustedFirmware(claims, opts.SecurityEventRecord)
 	if err != nil {
 		return nil, nil, err
-	}
-	if opts.LayerReferences != nil {
-		if err := AppraiseModelLayers(claimsTFW, opts.LayerReferences); err != nil {
-			return nil, nil, err
-		}
 	}
 	return nil, claimsTFW, nil
 }
