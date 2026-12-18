@@ -716,4 +716,66 @@ func TestEATProfile_OneEncodingPerClaimsSet(t *testing.T) {
 		assert.ErrorIs(t, err, ErrMalformedClaimsSet)
 		assert.Nil(t, evidence)
 	})
+	// The order is the claims set's own, so every reader of the set holds
+	// it, not only Verify.
+	t.Run("ParseUccsEvidence, the claims in key order", func(t *testing.T) {
+		claims, err := ParseUccsEvidence(encode([]int64{ClaimEatNonce, ClaimUeid, ClaimOemid, ClaimHwmodel, ClaimEatProfile, ClaimMeasurements}))
+		require.NoError(t, err)
+		_, err = VerifyClaimsSetTrustedFirmware(claims, nil)
+		require.NoError(t, err)
+	})
+	t.Run("ParseUccsEvidence and UccsFromCertificate, the claims out of key order", func(t *testing.T) {
+		value := encode([]int64{ClaimMeasurements, ClaimEatNonce, ClaimUeid, ClaimOemid, ClaimHwmodel, ClaimEatProfile})
+		claims, err := ParseUccsEvidence(value)
+		assert.ErrorIs(t, err, ErrMalformedClaimsSet)
+		assert.Nil(t, claims)
+		chain := newTestChain(t, withRawUccs(value))
+		claims, err = UccsFromCertificate(chain.certs()[0])
+		assert.ErrorIs(t, err, ErrMalformedClaimsSet)
+		assert.Nil(t, claims)
+	})
+}
+
+// A hash-entry's digest is a byte string (RFC 9393 hash-entry): the same
+// 32 bytes sent as an array of integers is another encoding, refused for a
+// bare file-entry and for a listed one.
+func TestEATProfile_DigestIsAByteString(t *testing.T) {
+	digest := tfwLayerDigest(0x22)
+	asIntegers := make([]any, len(digest))
+	for i, b := range digest {
+		asIntegers[i] = uint64(b)
+	}
+	set := func(profile []byte, files any) *ClaimsSet {
+		other := tfwProfileOther(t)
+		other[ClaimEatProfile] = profile
+		other[ClaimMeasurements] = measurementsClaim(t, tfwProfileCoswid(files))
+		return &ClaimsSet{Nonce: v2Nonce(), Other: other}
+	}
+
+	t.Run("a bare file-entry", func(t *testing.T) {
+		_, err := VerifyClaimsSetTrustedFirmware(set(tfwProfileClaim, tfwLayer("fw", 1, digest)), nil)
+		require.NoError(t, err)
+		_, err = VerifyClaimsSetTrustedFirmware(set(tfwProfileClaim, map[int64]any{7: []any{1, asIntegers}, 24: "fw"}), nil)
+		assert.ErrorIs(t, err, ErrMeasurementsShape)
+	})
+	t.Run("a listed file-entry", func(t *testing.T) {
+		_, err := VerifyClaimsSetTrustedFirmware(set(tfwProfileClaimListed, []any{map[int64]any{7: []any{1, asIntegers}, 24: "fw"}}), nil)
+		assert.ErrorIs(t, err, ErrMeasurementsShape)
+	})
+	t.Run("the application evidence's file", func(t *testing.T) {
+		app := func(value any) []byte {
+			return measurementsClaim(t, map[int64]any{
+				0:  bytes.Repeat([]byte{0x5a}, 16),
+				1:  "app-fw",
+				2:  map[int64]any{31: "vendor", 33: 1},
+				3:  map[int64]any{17: map[int64]any{24: "app", 7: []any{1, value}}},
+				12: 0,
+			})
+		}
+		evidence, err := ApplicationEvidence(app(digest))
+		require.NoError(t, err)
+		assert.Equal(t, digest, evidence)
+		_, err = ApplicationEvidence(app(asIntegers))
+		assert.ErrorIs(t, err, ErrMeasurementsShape)
+	})
 }
