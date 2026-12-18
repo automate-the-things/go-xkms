@@ -1386,6 +1386,14 @@ func TestMapRPCError_AllMappedCodes(t *testing.T) {
 		{"PairingRequired", pairingproto.ErrorCodeNotPaired, pairingproto.ErrNotPaired},
 		{"VaultNotInitialized", pairingproto.ErrorCodeVaultNotInitialized, pairingproto.ErrVaultNotInitialized},
 		{"VaultCredentialRejected", pairingproto.ErrorCodeVaultCredentialRejected, pairingproto.ErrVaultCredentialRejected},
+		{"VaultInvalidCredential", pairingproto.ErrorCodeVaultInvalidCredential, pairingproto.ErrVaultInvalidCredential},
+		{"VaultFactorNotFound", pairingproto.ErrorCodeVaultFactorNotFound, pairingproto.ErrVaultFactorNotFound},
+		{"VaultLastFactor", pairingproto.ErrorCodeVaultLastFactor, pairingproto.ErrVaultLastFactor},
+		{"VaultRecoveryFactor", pairingproto.ErrorCodeVaultRecoveryFactor, pairingproto.ErrVaultRecoveryFactor},
+		{"VaultPasskeyExists", pairingproto.ErrorCodeVaultPasskeyExists, pairingproto.ErrVaultPasskeyExists},
+		{"VaultKeyExists", pairingproto.ErrorCodeVaultKeyExists, pairingproto.ErrVaultKeyExists},
+		{"VaultRelyingPartyMismatch", pairingproto.ErrorCodeVaultRelyingPartyMismatch, pairingproto.ErrVaultRelyingPartyMismatch},
+		{"VaultPasskeyUnavailable", pairingproto.ErrorCodeVaultPasskeyUnavailable, pairingproto.ErrVaultPasskeyUnavailable},
 		{"PasswordStoreLocked", pairingproto.ErrorCodeVaultLocked, pairingproto.ErrVaultLocked},
 	}
 
