@@ -1009,7 +1009,9 @@ func (ca *CA) storedCertificates(identities []Identity) ([]string, error) {
 // One stored part is not refused: under ca.expected-root-spki, a root key
 // stored with no configured certificate is the pinned key Init re-signs
 // (go-xkms#3061). It must match the pin, or Init returns a
-// RootMismatchError and writes nothing.
+// RootMismatchError and writes nothing. A cloud root key made before keys
+// carried their owner (ErrKeyNotAdopted) is adopted for that case first,
+// when it is the key this CA's configuration names (go-xkms#3292).
 func (ca *CA) refuseStoredState(ctx context.Context) error {
 	rootIdentity := ca.config.RootIdentity()
 	if rootIdentity == nil {
@@ -1050,6 +1052,23 @@ func (ca *CA) refuseStoredState(ctx context.Context) error {
 			break
 		}
 		found = append(found, fmt.Sprintf("root key %q", attrs.CN))
+	case errors.Is(err, backendpkg.ErrKeyNotAdopted):
+		// A cloud root key made before keys carried their owner. Under a
+		// pin with no stored certificate it is the continuity case above:
+		// the key this CA's configuration names is adopted for the system
+		// tenant and must match the pin (adoptConfiguredCASigner refuses
+		// any other name). Otherwise it is stored state like any root key.
+		if len(stored) == 0 && ca.config.ExpectedRootSPKI != "" {
+			signer, adoptErr := ca.adoptConfiguredCASigner(ctx, backend, attrs, err)
+			if adoptErr != nil {
+				return adoptErr
+			}
+			if err := ca.checkRootPin(attrs.CN, signer.Public()); err != nil {
+				return err
+			}
+			break
+		}
+		found = append(found, fmt.Sprintf("root key %q", attrs.CN))
 	case !errors.Is(err, backendpkg.ErrKeyNotFound):
 		return &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("CA identity %q: %v", attrs.CN, err)}
 	}
@@ -1077,6 +1096,10 @@ func (ca *CA) refuseStoredState(ctx context.Context) error {
 //     the root certificate is missing while an intermediate certificate is
 //     stored. A missing key also satisfies errors.Is(_, ErrKeyStoreRequired).
 //     Callers must not answer it with Init (go-xkms#3225).
+//   - ErrKeyCertMismatch if a configured cloud key made before keys carried
+//     their owner (ErrKeyNotAdopted) is adopted for the system tenant but
+//     does not hold its stored certificate's public key; a key the
+//     configuration does not name keeps ErrKeyNotAdopted (go-xkms#3292)
 //   - A distinct, non-ErrCertificateNotFound error if a certificate record
 //     exists but is corrupt or unreadable, or the store failed for any other
 //     reason -- callers must not treat this as "not initialized"
@@ -1139,6 +1162,11 @@ func (ca *CA) Load(ctx context.Context) error {
 		return err
 	}
 	rootSigner, err := rootBackend.Signer(ctx, rootAttrs)
+	if errors.Is(err, backendpkg.ErrKeyNotAdopted) {
+		if rootSigner, err = ca.adoptStoredCAKey(ctx, rootBackend, rootAttrs, err, rootCert); err != nil {
+			return err
+		}
+	}
 	if err != nil {
 		return incompleteCAError(fmt.Sprintf("root key %q is missing while the root certificate is stored", rootCN),
 			&errs.Detail{Err: ErrKeyStoreRequired, Detail: fmt.Sprintf("root key not found: %v", err)})
@@ -1170,7 +1198,13 @@ func (ca *CA) Load(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if _, err := intermediateBackend.Signer(ctx, intermediateAttrs); err != nil {
+		_, err = intermediateBackend.Signer(ctx, intermediateAttrs)
+		if errors.Is(err, backendpkg.ErrKeyNotAdopted) {
+			if _, err = ca.adoptStoredCAKey(ctx, intermediateBackend, intermediateAttrs, err, intermediateCert); err != nil {
+				return err
+			}
+		}
+		if err != nil {
 			return incompleteCAError(fmt.Sprintf("intermediate %q key is missing while the root certificate is stored", issuingIdentity.Subject.CommonName),
 				&errs.Detail{Err: ErrKeyStoreRequired, Detail: fmt.Sprintf("intermediate key not found: %v", err)})
 		}
@@ -1186,7 +1220,8 @@ func (ca *CA) Load(ctx context.Context) error {
 				// endorsement intermediate below.
 				continue
 			}
-			if _, err := ca.loadStoredCertificate("intermediate certificate", cn); err != nil {
+			cert, err := ca.loadStoredCertificate("intermediate certificate", cn)
+			if err != nil {
 				return err
 			}
 			// Same getCAKeyAttributes default-filling as above (go-xkms#793).
@@ -1198,7 +1233,13 @@ func (ca *CA) Load(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			if _, err := backend.Signer(ctx, attrs); err != nil {
+			_, err = backend.Signer(ctx, attrs)
+			if errors.Is(err, backendpkg.ErrKeyNotAdopted) {
+				if _, err = ca.adoptStoredCAKey(ctx, backend, attrs, err, cert); err != nil {
+					return err
+				}
+			}
+			if err != nil {
 				return incompleteCAError(fmt.Sprintf("intermediate %q key is missing while the root certificate is stored", cn),
 					&errs.Detail{Err: ErrKeyStoreRequired, Detail: fmt.Sprintf("intermediate %q key not found: %v", cn, err)})
 			}
@@ -1686,6 +1727,40 @@ func (ca *CA) adoptConfiguredCAKey(ctx context.Context, backend xkms.Backend, at
 		return nil, &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("CA identity %q: adopted key: %v", attrs.CN, err)}
 	}
 	return key, nil
+}
+
+// adoptConfiguredCASigner adopts, through adoptConfiguredCAKey, a CA key that
+// answered ErrKeyNotAdopted (notAdopted) and returns its signer. Only the key
+// this CA's configuration names is adopted, for the system tenant; any other
+// key keeps notAdopted. The caller checks the signer's public key before the
+// CA uses it.
+func (ca *CA) adoptConfiguredCASigner(ctx context.Context, backend xkms.Backend, attrs *types.KeyAttributes, notAdopted error) (crypto.Signer, error) {
+	if _, err := ca.adoptConfiguredCAKey(ctx, backend, attrs, notAdopted); err != nil {
+		return nil, err
+	}
+	signer, err := backend.Signer(ctx, attrs)
+	if err != nil {
+		return nil, &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("CA identity %q: adopted key signer: %v", attrs.CN, err)}
+	}
+	return signer, nil
+}
+
+// adoptStoredCAKey answers ErrKeyNotAdopted (notAdopted) from the key of a CA
+// certificate Load found stored (cert). A node upgraded from a release whose
+// cloud keys carried no owner holds its CA keys that way: the key this CA's
+// configuration names is adopted for the system tenant and must hold the
+// public key of cert, else Load fails with ErrKeyCertMismatch. Any other key
+// keeps notAdopted, and nothing is generated.
+func (ca *CA) adoptStoredCAKey(ctx context.Context, backend xkms.Backend, attrs *types.KeyAttributes, notAdopted error, cert *x509.Certificate) (crypto.Signer, error) {
+	signer, err := ca.adoptConfiguredCASigner(ctx, backend, attrs, notAdopted)
+	if err != nil {
+		return nil, err
+	}
+	pub, ok := signer.Public().(interface{ Equal(crypto.PublicKey) bool })
+	if !ok || !pub.Equal(cert.PublicKey) {
+		return nil, &errs.Detail{Err: ErrKeyCertMismatch, Detail: fmt.Sprintf("CA identity %q: the key does not hold the public key of certificate %q", attrs.CN, cert.Subject.CommonName)}
+	}
+	return signer, nil
 }
 
 // configuresKey reports whether cn is the common name of an identity in
