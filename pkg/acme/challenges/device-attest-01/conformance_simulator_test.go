@@ -23,6 +23,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"encoding/hex"
 	"math/big"
 	"testing"
 	"time"
@@ -119,14 +120,17 @@ func TestTPMEntry_DeviceIsTheACMEDeviceIdentity(t *testing.T) {
 	require.Equal(t, want, result.Device, "the tpm entry and ACME name the device differently")
 }
 
-// diceAlias is an alias certificate signed by key, echoing DICENonce(nonce).
-func diceAlias(t *testing.T, key *ecdsa.PrivateKey, nonce []byte) []byte {
+// diceAlias is an alias certificate signed by key, stating ueid and echoing
+// DICENonce(nonce).
+func diceAlias(t *testing.T, key *ecdsa.PrivateKey, ueid, nonce []byte) []byte {
 	t.Helper()
 	info := &dice.TcbInfo{
 		Vendor: "Automate The Things", Model: "AVR-DICE", Version: "1.0.0",
 		FWIDs: []dice.FWID{{HashAlg: asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 1}, Digest: make([]byte, 32)}},
 	}
 	tcb, err := dice.CreateTcbInfoExtension(info)
+	require.NoError(t, err)
+	ueidExt, err := dice.CreateUeidExtension(ueid)
 	require.NoError(t, err)
 	uccs, err := dice.CreateUccsEvidenceExtension(&dice.ClaimsSet{Nonce: DICENonce(string(nonce))})
 	require.NoError(t, err)
@@ -135,15 +139,16 @@ func diceAlias(t *testing.T, key *ecdsa.PrivateKey, nonce []byte) []byte {
 		Subject:         pkix.Name{CommonName: "Conformance DICE Alias"},
 		NotBefore:       time.Now().Add(-time.Hour),
 		NotAfter:        time.Now().Add(time.Hour),
-		ExtraExtensions: []pkix.Extension{tcb, ueidExtension(t), uccs},
+		ExtraExtensions: []pkix.Extension{tcb, ueidExt, uccs},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
 	require.NoError(t, err)
 	return der
 }
 
-// diceConformanceFixture is a provisioned DICE device and another with the
-// same UEID and its own key, anchored by the device registry's record.
+// diceConformanceFixture is two provisioned DICE devices, each with its own
+// UEID and key, anchored by the device registry's records of both; the
+// untrusted registry records another key for each.
 func diceConformanceFixture(t *testing.T) formattest.Fixture {
 	t.Helper()
 	newKey := func() *ecdsa.PrivateKey {
@@ -151,17 +156,26 @@ func diceConformanceFixture(t *testing.T) formattest.Fixture {
 		require.NoError(t, err)
 		return key
 	}
+	otherUeid := append([]byte{}, diceUeid...)
+	otherUeid[len(otherUeid)-1] ^= 0xff
 	device, other, stranger := newKey(), newKey(), newKey()
-	evidence := func(key *ecdsa.PrivateKey) func([]byte) ([]byte, error) {
+	evidence := func(key *ecdsa.PrivateKey, ueid []byte) func([]byte) ([]byte, error) {
 		return func(nonce []byte) ([]byte, error) {
-			return EncodeAttestationRequest(diceLeafObject(diceAlias(t, key, nonce)))
+			return EncodeAttestationRequest(diceLeafObject(diceAlias(t, key, ueid, nonce)))
 		}
 	}
+	provisioned := func(byUeid map[string]*ecdsa.PrivateKey) *TrustAnchorVerifier {
+		devices := testRegistry{}
+		for ueid, key := range byUeid {
+			devices[hex.EncodeToString([]byte(ueid))] = &ProvisionedDevice{DeviceIDKey: spkiOf(t, key)}
+		}
+		return registryVerifier(t, TrustAnchors{Devices: devices})
+	}
 	return formattest.Fixture{
-		Evidence:    evidence(device),
-		OtherDevice: evidence(other),
-		Anchors:     provisionedFor(t, device),
-		Untrusted:   provisionedFor(t, stranger),
+		Evidence:    evidence(device, diceUeid),
+		OtherDevice: evidence(other, otherUeid),
+		Anchors:     provisioned(map[string]*ecdsa.PrivateKey{string(diceUeid): device, string(otherUeid): other}),
+		Untrusted:   provisioned(map[string]*ecdsa.PrivateKey{string(diceUeid): stranger, string(otherUeid): stranger}),
 	}
 }
 
