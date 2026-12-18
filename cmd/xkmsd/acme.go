@@ -502,7 +502,7 @@ func acmeKMSService(srv *server.Server) acmekms.KMSService {
 // status UpdateTenantStatus moves, so an account of a suspended or disabled
 // tenant neither orders nor finalizes. Nil without a server or tenant
 // service.
-func acmeTenantStatus(srv *server.Server) handlers.TenantStatusFunc {
+func acmeTenantStatus(srv *server.Server) func(context.Context, string) (bool, error) {
 	if srv == nil {
 		return nil
 	}
