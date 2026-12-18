@@ -15,7 +15,6 @@ package grpc
 
 import (
 	"bytes"
-	"context"
 	"math"
 	"testing"
 
@@ -35,7 +34,7 @@ func TestService_DeriveKey_HKDF(t *testing.T) {
 		salt := []byte("test-salt-value")
 		info := []byte("test-info-value")
 
-		resp, err := service.DeriveKey(context.Background(), &pb.DeriveKeyRequest{
+		resp, err := service.DeriveKey(systemCallerCtx(), &pb.DeriveKeyRequest{
 			Algorithm:        "HKDF",
 			InputKeyMaterial: ikm,
 			Salt:             salt,
@@ -63,7 +62,7 @@ func TestService_DeriveKey_HKDF(t *testing.T) {
 		salt := []byte("test-salt-value")
 		info := []byte("test-info-value")
 
-		resp1, err := service.DeriveKey(context.Background(), &pb.DeriveKeyRequest{
+		resp1, err := service.DeriveKey(systemCallerCtx(), &pb.DeriveKeyRequest{
 			Algorithm:        "HKDF",
 			InputKeyMaterial: ikm,
 			Salt:             salt,
@@ -75,7 +74,7 @@ func TestService_DeriveKey_HKDF(t *testing.T) {
 			t.Fatalf("First DeriveKey failed: %v", err)
 		}
 
-		resp2, err := service.DeriveKey(context.Background(), &pb.DeriveKeyRequest{
+		resp2, err := service.DeriveKey(systemCallerCtx(), &pb.DeriveKeyRequest{
 			Algorithm:        "HKDF",
 			InputKeyMaterial: ikm,
 			Salt:             salt,
@@ -95,7 +94,7 @@ func TestService_DeriveKey_HKDF(t *testing.T) {
 	t.Run("different inputs produce different keys", func(t *testing.T) {
 		ikm := []byte("test-input-key-material-32bytes!")
 
-		resp1, err := service.DeriveKey(context.Background(), &pb.DeriveKeyRequest{
+		resp1, err := service.DeriveKey(systemCallerCtx(), &pb.DeriveKeyRequest{
 			Algorithm:        "HKDF",
 			InputKeyMaterial: ikm,
 			Salt:             []byte("salt-1"),
@@ -107,7 +106,7 @@ func TestService_DeriveKey_HKDF(t *testing.T) {
 			t.Fatalf("First DeriveKey failed: %v", err)
 		}
 
-		resp2, err := service.DeriveKey(context.Background(), &pb.DeriveKeyRequest{
+		resp2, err := service.DeriveKey(systemCallerCtx(), &pb.DeriveKeyRequest{
 			Algorithm:        "HKDF",
 			InputKeyMaterial: ikm,
 			Salt:             []byte("salt-2"),
@@ -132,7 +131,7 @@ func TestService_DeriveKey_SP800108Counter(t *testing.T) {
 	t.Run("valid SP800-108 Counter derivation", func(t *testing.T) {
 		kdk := []byte("test-key-derivation-key-32bytes!")
 
-		resp, err := service.DeriveKey(context.Background(), &pb.DeriveKeyRequest{
+		resp, err := service.DeriveKey(systemCallerCtx(), &pb.DeriveKeyRequest{
 			Algorithm:        "SP800-108-Counter",
 			InputKeyMaterial: kdk,
 			Label:            []byte("test-label"),
@@ -155,7 +154,7 @@ func TestService_DeriveKey_SP800108Counter(t *testing.T) {
 	t.Run("SP800-108 Counter is deterministic", func(t *testing.T) {
 		kdk := []byte("test-key-derivation-key-32bytes!")
 
-		resp1, err := service.DeriveKey(context.Background(), &pb.DeriveKeyRequest{
+		resp1, err := service.DeriveKey(systemCallerCtx(), &pb.DeriveKeyRequest{
 			Algorithm:        "SP800-108-Counter",
 			InputKeyMaterial: kdk,
 			Label:            []byte("test-label"),
@@ -167,7 +166,7 @@ func TestService_DeriveKey_SP800108Counter(t *testing.T) {
 			t.Fatalf("First DeriveKey failed: %v", err)
 		}
 
-		resp2, err := service.DeriveKey(context.Background(), &pb.DeriveKeyRequest{
+		resp2, err := service.DeriveKey(systemCallerCtx(), &pb.DeriveKeyRequest{
 			Algorithm:        "SP800-108-Counter",
 			InputKeyMaterial: kdk,
 			Label:            []byte("test-label"),
@@ -192,7 +191,7 @@ func TestService_DeriveKey_SP800108Feedback(t *testing.T) {
 	t.Run("valid SP800-108 Feedback derivation", func(t *testing.T) {
 		kdk := []byte("test-key-derivation-key-32bytes!")
 
-		resp, err := service.DeriveKey(context.Background(), &pb.DeriveKeyRequest{
+		resp, err := service.DeriveKey(systemCallerCtx(), &pb.DeriveKeyRequest{
 			Algorithm:        "SP800-108-Feedback",
 			InputKeyMaterial: kdk,
 			Label:            []byte("test-label"),
@@ -213,7 +212,7 @@ func TestService_DeriveKey_SP800108Feedback(t *testing.T) {
 		kdk := []byte("test-key-derivation-key-32bytes!")
 
 		// Without IV
-		resp1, err := service.DeriveKey(context.Background(), &pb.DeriveKeyRequest{
+		resp1, err := service.DeriveKey(systemCallerCtx(), &pb.DeriveKeyRequest{
 			Algorithm:        "SP800-108-Feedback",
 			InputKeyMaterial: kdk,
 			Label:            []byte("test-label"),
@@ -226,7 +225,7 @@ func TestService_DeriveKey_SP800108Feedback(t *testing.T) {
 		}
 
 		// With IV (passed via Salt)
-		resp2, err := service.DeriveKey(context.Background(), &pb.DeriveKeyRequest{
+		resp2, err := service.DeriveKey(systemCallerCtx(), &pb.DeriveKeyRequest{
 			Algorithm:        "SP800-108-Feedback",
 			InputKeyMaterial: kdk,
 			Label:            []byte("test-label"),
@@ -252,7 +251,7 @@ func TestService_DeriveKey_SP800108DoublePipeline(t *testing.T) {
 	t.Run("valid SP800-108 Double-Pipeline derivation", func(t *testing.T) {
 		kdk := []byte("test-key-derivation-key-32bytes!")
 
-		resp, err := service.DeriveKey(context.Background(), &pb.DeriveKeyRequest{
+		resp, err := service.DeriveKey(systemCallerCtx(), &pb.DeriveKeyRequest{
 			Algorithm:        "SP800-108-Double-Pipeline",
 			InputKeyMaterial: kdk,
 			Label:            []byte("test-label"),
@@ -279,7 +278,7 @@ func TestService_DeriveKey_DifferentModes(t *testing.T) {
 	// Use 64-byte output to require multiple iterations
 	// This ensures modes produce different results
 	t.Run("different modes produce different keys", func(t *testing.T) {
-		respCounter, err := service.DeriveKey(context.Background(), &pb.DeriveKeyRequest{
+		respCounter, err := service.DeriveKey(systemCallerCtx(), &pb.DeriveKeyRequest{
 			Algorithm:        "SP800-108-Counter",
 			InputKeyMaterial: kdk,
 			Label:            []byte("test-label"),
@@ -291,7 +290,7 @@ func TestService_DeriveKey_DifferentModes(t *testing.T) {
 			t.Fatalf("Counter DeriveKey failed: %v", err)
 		}
 
-		respFeedback, err := service.DeriveKey(context.Background(), &pb.DeriveKeyRequest{
+		respFeedback, err := service.DeriveKey(systemCallerCtx(), &pb.DeriveKeyRequest{
 			Algorithm:        "SP800-108-Feedback",
 			InputKeyMaterial: kdk,
 			Label:            []byte("test-label"),
@@ -303,7 +302,7 @@ func TestService_DeriveKey_DifferentModes(t *testing.T) {
 			t.Fatalf("Feedback DeriveKey failed: %v", err)
 		}
 
-		respDoublePipeline, err := service.DeriveKey(context.Background(), &pb.DeriveKeyRequest{
+		respDoublePipeline, err := service.DeriveKey(systemCallerCtx(), &pb.DeriveKeyRequest{
 			Algorithm:        "SP800-108-Double-Pipeline",
 			InputKeyMaterial: kdk,
 			Label:            []byte("test-label"),
@@ -332,7 +331,7 @@ func TestService_DeriveKey_Errors(t *testing.T) {
 	defer xkms.Reset()
 
 	t.Run("missing algorithm", func(t *testing.T) {
-		_, err := service.DeriveKey(context.Background(), &pb.DeriveKeyRequest{
+		_, err := service.DeriveKey(systemCallerCtx(), &pb.DeriveKeyRequest{
 			InputKeyMaterial: []byte("test-ikm"),
 			KeyLength:        32,
 		})
@@ -347,7 +346,7 @@ func TestService_DeriveKey_Errors(t *testing.T) {
 	})
 
 	t.Run("unsupported algorithm", func(t *testing.T) {
-		_, err := service.DeriveKey(context.Background(), &pb.DeriveKeyRequest{
+		_, err := service.DeriveKey(systemCallerCtx(), &pb.DeriveKeyRequest{
 			Algorithm:        "unsupported-algorithm",
 			InputKeyMaterial: []byte("test-ikm"),
 			KeyLength:        32,
@@ -363,7 +362,7 @@ func TestService_DeriveKey_Errors(t *testing.T) {
 	})
 
 	t.Run("missing input key material", func(t *testing.T) {
-		_, err := service.DeriveKey(context.Background(), &pb.DeriveKeyRequest{
+		_, err := service.DeriveKey(systemCallerCtx(), &pb.DeriveKeyRequest{
 			Algorithm: "HKDF",
 			KeyLength: 32,
 		})
@@ -378,7 +377,7 @@ func TestService_DeriveKey_Errors(t *testing.T) {
 	})
 
 	t.Run("key_length exceeds maximum", func(t *testing.T) {
-		_, err := service.DeriveKey(context.Background(), &pb.DeriveKeyRequest{
+		_, err := service.DeriveKey(systemCallerCtx(), &pb.DeriveKeyRequest{
 			Algorithm:        "HKDF",
 			InputKeyMaterial: []byte("test-ikm-32-bytes-long-enough!!"),
 			KeyLength:        int32(types.MaxDerivedKeyLength) + 1,
@@ -403,7 +402,7 @@ func TestService_DeriveKey_Errors(t *testing.T) {
 	// DeriveKey through a wider transport (REST's JSON, or the SDK used
 	// in-process) was not bounded by the gRPC field width either.
 	t.Run("key_length at the wire's own limit", func(t *testing.T) {
-		_, err := service.DeriveKey(context.Background(), &pb.DeriveKeyRequest{
+		_, err := service.DeriveKey(systemCallerCtx(), &pb.DeriveKeyRequest{
 			Algorithm:        "HKDF",
 			InputKeyMaterial: []byte("test-ikm-32-bytes-long-enough!!"),
 			KeyLength:        math.MaxInt32,
@@ -421,7 +420,7 @@ func TestService_DeriveKey_Errors(t *testing.T) {
 	})
 
 	t.Run("store result not supported", func(t *testing.T) {
-		_, err := service.DeriveKey(context.Background(), &pb.DeriveKeyRequest{
+		_, err := service.DeriveKey(systemCallerCtx(), &pb.DeriveKeyRequest{
 			Algorithm:        "HKDF",
 			InputKeyMaterial: []byte("test-ikm-32-bytes-long-enough!!"),
 			KeyLength:        32,
@@ -446,7 +445,7 @@ func TestService_DeriveKey_Errors(t *testing.T) {
 		// succeed here. What matters is that it is refused for a reason about
 		// this key or this backend, and not with the blanket "the operation
 		// does not do that" the old code returned for every such request.
-		_, err := service.DeriveKey(context.Background(), &pb.DeriveKeyRequest{
+		_, err := service.DeriveKey(systemCallerCtx(), &pb.DeriveKeyRequest{
 			Algorithm: "HKDF",
 			Backend:   "software",
 			KeyId:     "test-key",
@@ -468,7 +467,7 @@ func TestService_DeriveKey_Errors(t *testing.T) {
 		// The two name different base keys. Answering the request means
 		// choosing one and returning a key derived from material the caller
 		// did not select, in a response identical to the one they wanted.
-		_, err := service.DeriveKey(context.Background(), &pb.DeriveKeyRequest{
+		_, err := service.DeriveKey(systemCallerCtx(), &pb.DeriveKeyRequest{
 			Algorithm:        "HKDF",
 			Backend:          "software",
 			KeyId:            "test-key",
@@ -492,7 +491,7 @@ func TestService_DeriveKey_CaseInsensitive(t *testing.T) {
 
 		var firstKey []byte
 		for i, alg := range algorithms {
-			resp, err := service.DeriveKey(context.Background(), &pb.DeriveKeyRequest{
+			resp, err := service.DeriveKey(systemCallerCtx(), &pb.DeriveKeyRequest{
 				Algorithm:        alg,
 				InputKeyMaterial: ikm,
 				Salt:             []byte("test-salt"),
@@ -518,7 +517,7 @@ func TestService_DeriveKey_DefaultKeyLength(t *testing.T) {
 	defer xkms.Reset()
 
 	t.Run("default key length is 32", func(t *testing.T) {
-		resp, err := service.DeriveKey(context.Background(), &pb.DeriveKeyRequest{
+		resp, err := service.DeriveKey(systemCallerCtx(), &pb.DeriveKeyRequest{
 			Algorithm:        "HKDF",
 			InputKeyMaterial: []byte("test-input-key-material-32bytes!"),
 			Salt:             []byte("test-salt"),
@@ -544,7 +543,7 @@ func TestService_DeriveKey_DifferentKeyLengths(t *testing.T) {
 
 	for _, keyLen := range keyLengths {
 		t.Run("key length %d", func(t *testing.T) {
-			resp, err := service.DeriveKey(context.Background(), &pb.DeriveKeyRequest{
+			resp, err := service.DeriveKey(systemCallerCtx(), &pb.DeriveKeyRequest{
 				Algorithm:        "SP800-108-Counter",
 				InputKeyMaterial: ikm,
 				Label:            []byte("test-label"),

@@ -83,6 +83,9 @@ func GetBarrierRegistry() *seal.BarrierRegistry {
 // status error. If the error is a known tenant error, it maps to the
 // corresponding gRPC code. Otherwise, it returns an Internal error.
 func mapTenantError(err error, operation string) error {
+	if st := unauthenticatedStatus(err); st != nil {
+		return st
+	}
 	if err == nil {
 		return nil
 	}

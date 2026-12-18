@@ -145,6 +145,9 @@ func (s *Service) SealStoreStatus(ctx context.Context, _ *pb.SealStoreStatusRequ
 // capability refusal never surfaces as an opaque Internal error. Anything
 // not in that table is an internal fault.
 func mapSealStoreError(err error) error {
+	if st := unauthenticatedStatus(err); st != nil {
+		return st
+	}
 	if err == nil {
 		return nil
 	}

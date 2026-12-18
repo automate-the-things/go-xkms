@@ -52,6 +52,9 @@ func tpmPolicyCall[R any](s *Service, call func(*xkms.XKMSService) (R, error)) (
 // through apierrors.TPMPolicyClassOf, which the MCP and REST handlers of the
 // same API read too. Anything it does not classify is an internal fault.
 func mapTPMPolicyError(err error) error {
+	if st := unauthenticatedStatus(err); st != nil {
+		return st
+	}
 	if class, ok := apierrors.TPMPolicyClassOf(err); ok {
 		return status.Error(grpcCodeForClass(class), err.Error())
 	}

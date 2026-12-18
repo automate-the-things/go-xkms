@@ -417,6 +417,9 @@ func (s *Service) PasswordStoreSetAccessMode(ctx context.Context, req *pb.Passwo
 // store, not a malformed request, so it maps to FailedPrecondition rather
 // than InvalidArgument -- mirroring the REST handler's 501.
 func mapAccessModeError(err error) error {
+	if st := unauthenticatedStatus(err); st != nil {
+		return st
+	}
 	if err == nil {
 		return nil
 	}
@@ -434,6 +437,9 @@ func mapAccessModeError(err error) error {
 
 // mapPasswordError converts staticpw and xkms errors to appropriate gRPC status codes.
 func mapPasswordError(err error) error {
+	if st := unauthenticatedStatus(err); st != nil {
+		return st
+	}
 	if err == nil {
 		return nil
 	}

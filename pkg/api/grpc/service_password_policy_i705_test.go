@@ -61,7 +61,7 @@ func newTestPasswordStore(t *testing.T) *staticpw.DAOStore {
 
 func TestServicePasswordAdd_Success(t *testing.T) {
 	svc := newPasswordGRPCService(t)
-	resp, err := svc.PasswordAdd(context.Background(), &pb.PasswordAddRequest{
+	resp, err := svc.PasswordAdd(systemCallerCtx(), &pb.PasswordAddRequest{
 		Name:     "db-prod",
 		Username: "admin",
 		Password: "hunter2",
@@ -77,16 +77,16 @@ func TestServicePasswordAdd_Success(t *testing.T) {
 func TestServicePasswordAdd_Conflict(t *testing.T) {
 	svc := newPasswordGRPCService(t)
 	req := &pb.PasswordAddRequest{Name: "db-prod", Password: "hunter2"}
-	_, err := svc.PasswordAdd(context.Background(), req)
+	_, err := svc.PasswordAdd(systemCallerCtx(), req)
 	require.NoError(t, err)
 
-	_, err = svc.PasswordAdd(context.Background(), req)
+	_, err = svc.PasswordAdd(systemCallerCtx(), req)
 	assert.Equal(t, codes.AlreadyExists, status.Code(err))
 }
 
 func TestServicePasswordAdd_InvalidExpiresAt(t *testing.T) {
 	svc := newPasswordGRPCService(t)
-	_, err := svc.PasswordAdd(context.Background(), &pb.PasswordAddRequest{
+	_, err := svc.PasswordAdd(systemCallerCtx(), &pb.PasswordAddRequest{
 		Name:      "db-prod",
 		Password:  "hunter2",
 		ExpiresAt: "not-a-timestamp",
@@ -96,10 +96,10 @@ func TestServicePasswordAdd_InvalidExpiresAt(t *testing.T) {
 
 func TestServicePasswordGet_Success(t *testing.T) {
 	svc := newPasswordGRPCService(t)
-	_, err := svc.PasswordAdd(context.Background(), &pb.PasswordAddRequest{Name: "db-prod", Password: "hunter2"})
+	_, err := svc.PasswordAdd(systemCallerCtx(), &pb.PasswordAddRequest{Name: "db-prod", Password: "hunter2"})
 	require.NoError(t, err)
 
-	resp, err := svc.PasswordGet(context.Background(), &pb.PasswordGetRequest{Id: "db-prod"})
+	resp, err := svc.PasswordGet(systemCallerCtx(), &pb.PasswordGetRequest{Id: "db-prod"})
 	require.NoError(t, err)
 	assert.Equal(t, "db-prod", resp.Entry.Name)
 	assert.Equal(t, "hunter2", resp.Entry.Password)
@@ -107,38 +107,38 @@ func TestServicePasswordGet_Success(t *testing.T) {
 
 func TestServicePasswordGet_NotFound(t *testing.T) {
 	svc := newPasswordGRPCService(t)
-	_, err := svc.PasswordGet(context.Background(), &pb.PasswordGetRequest{Id: "missing"})
+	_, err := svc.PasswordGet(systemCallerCtx(), &pb.PasswordGetRequest{Id: "missing"})
 	assert.Equal(t, codes.NotFound, status.Code(err))
 }
 
 func TestServicePasswordList_Success(t *testing.T) {
 	svc := newPasswordGRPCService(t)
-	_, err := svc.PasswordAdd(context.Background(), &pb.PasswordAddRequest{Name: "a", Password: "1"})
+	_, err := svc.PasswordAdd(systemCallerCtx(), &pb.PasswordAddRequest{Name: "a", Password: "1"})
 	require.NoError(t, err)
-	_, err = svc.PasswordAdd(context.Background(), &pb.PasswordAddRequest{Name: "b", Password: "2", FolderPath: "team"})
+	_, err = svc.PasswordAdd(systemCallerCtx(), &pb.PasswordAddRequest{Name: "b", Password: "2", FolderPath: "team"})
 	require.NoError(t, err)
 
-	resp, err := svc.PasswordList(context.Background(), &pb.PasswordListRequest{})
+	resp, err := svc.PasswordList(systemCallerCtx(), &pb.PasswordListRequest{})
 	require.NoError(t, err)
 	assert.Equal(t, int32(2), resp.Total)
 	assert.Len(t, resp.Passwords, 2)
 
-	byFolder, err := svc.PasswordList(context.Background(), &pb.PasswordListRequest{FolderPath: "team"})
+	byFolder, err := svc.PasswordList(systemCallerCtx(), &pb.PasswordListRequest{FolderPath: "team"})
 	require.NoError(t, err)
 	assert.Equal(t, int32(1), byFolder.Total)
 }
 
 func TestServicePasswordUpdate_Success(t *testing.T) {
 	svc := newPasswordGRPCService(t)
-	_, err := svc.PasswordAdd(context.Background(), &pb.PasswordAddRequest{Name: "db-prod", Password: "hunter2"})
+	_, err := svc.PasswordAdd(systemCallerCtx(), &pb.PasswordAddRequest{Name: "db-prod", Password: "hunter2"})
 	require.NoError(t, err)
 
 	newUsername := "root"
-	resp, err := svc.PasswordUpdate(context.Background(), &pb.PasswordUpdateRequest{Id: "db-prod", Username: &newUsername})
+	resp, err := svc.PasswordUpdate(systemCallerCtx(), &pb.PasswordUpdateRequest{Id: "db-prod", Username: &newUsername})
 	require.NoError(t, err)
 	assert.Equal(t, staticpw.GenerateID("db-prod", ""), resp.Id, "the response names the entry's ID, not the name the request used")
 
-	got, err := svc.PasswordGet(context.Background(), &pb.PasswordGetRequest{Id: "db-prod"})
+	got, err := svc.PasswordGet(systemCallerCtx(), &pb.PasswordGetRequest{Id: "db-prod"})
 	require.NoError(t, err)
 	assert.Equal(t, "root", got.Entry.Username)
 }
@@ -148,61 +148,61 @@ func TestServicePasswordUpdate_Success(t *testing.T) {
 // re-keys the entry, and the old ID no longer resolves.
 func TestServicePasswordUpdate_RenameReturnsNewID(t *testing.T) {
 	svc := newPasswordGRPCService(t)
-	added, err := svc.PasswordAdd(context.Background(), &pb.PasswordAddRequest{Name: "db-prod", Password: "hunter2"})
+	added, err := svc.PasswordAdd(systemCallerCtx(), &pb.PasswordAddRequest{Name: "db-prod", Password: "hunter2"})
 	require.NoError(t, err)
 
 	newName, newFolder := "db-primary", "ops"
-	resp, err := svc.PasswordUpdate(context.Background(), &pb.PasswordUpdateRequest{Id: added.Id, Name: &newName, FolderPath: &newFolder})
+	resp, err := svc.PasswordUpdate(systemCallerCtx(), &pb.PasswordUpdateRequest{Id: added.Id, Name: &newName, FolderPath: &newFolder})
 	require.NoError(t, err)
 	assert.Equal(t, staticpw.GenerateID(newName, newFolder), resp.Id)
 	assert.NotEqual(t, added.Id, resp.Id)
 
-	got, err := svc.PasswordGet(context.Background(), &pb.PasswordGetRequest{Id: resp.Id})
+	got, err := svc.PasswordGet(systemCallerCtx(), &pb.PasswordGetRequest{Id: resp.Id})
 	require.NoError(t, err)
 	assert.Equal(t, newName, got.Entry.Name)
-	_, err = svc.PasswordGet(context.Background(), &pb.PasswordGetRequest{Id: added.Id})
+	_, err = svc.PasswordGet(systemCallerCtx(), &pb.PasswordGetRequest{Id: added.Id})
 	assert.Equal(t, codes.NotFound, status.Code(err))
 }
 
 func TestServicePasswordUpdate_NotFound(t *testing.T) {
 	svc := newPasswordGRPCService(t)
 	newUsername := "root"
-	_, err := svc.PasswordUpdate(context.Background(), &pb.PasswordUpdateRequest{Id: "missing", Username: &newUsername})
+	_, err := svc.PasswordUpdate(systemCallerCtx(), &pb.PasswordUpdateRequest{Id: "missing", Username: &newUsername})
 	assert.Equal(t, codes.NotFound, status.Code(err))
 }
 
 func TestServicePasswordUpdate_InvalidExpiresAt(t *testing.T) {
 	svc := newPasswordGRPCService(t)
-	_, err := svc.PasswordAdd(context.Background(), &pb.PasswordAddRequest{Name: "db-prod", Password: "hunter2"})
+	_, err := svc.PasswordAdd(systemCallerCtx(), &pb.PasswordAddRequest{Name: "db-prod", Password: "hunter2"})
 	require.NoError(t, err)
 
 	bad := "not-a-timestamp"
-	_, err = svc.PasswordUpdate(context.Background(), &pb.PasswordUpdateRequest{Id: "db-prod", ExpiresAt: &bad})
+	_, err = svc.PasswordUpdate(systemCallerCtx(), &pb.PasswordUpdateRequest{Id: "db-prod", ExpiresAt: &bad})
 	assert.Equal(t, codes.Internal, status.Code(err))
 }
 
 func TestServicePasswordDelete_Success(t *testing.T) {
 	svc := newPasswordGRPCService(t)
-	_, err := svc.PasswordAdd(context.Background(), &pb.PasswordAddRequest{Name: "db-prod", Password: "hunter2"})
+	_, err := svc.PasswordAdd(systemCallerCtx(), &pb.PasswordAddRequest{Name: "db-prod", Password: "hunter2"})
 	require.NoError(t, err)
 
-	resp, err := svc.PasswordDelete(context.Background(), &pb.PasswordDeleteRequest{Id: "db-prod"})
+	resp, err := svc.PasswordDelete(systemCallerCtx(), &pb.PasswordDeleteRequest{Id: "db-prod"})
 	require.NoError(t, err)
 	assert.True(t, resp.Success)
 
-	_, err = svc.PasswordGet(context.Background(), &pb.PasswordGetRequest{Id: "db-prod"})
+	_, err = svc.PasswordGet(systemCallerCtx(), &pb.PasswordGetRequest{Id: "db-prod"})
 	assert.Equal(t, codes.NotFound, status.Code(err))
 }
 
 func TestServicePasswordDelete_NotFound(t *testing.T) {
 	svc := newPasswordGRPCService(t)
-	_, err := svc.PasswordDelete(context.Background(), &pb.PasswordDeleteRequest{Id: "missing"})
+	_, err := svc.PasswordDelete(systemCallerCtx(), &pb.PasswordDeleteRequest{Id: "missing"})
 	assert.Equal(t, codes.NotFound, status.Code(err))
 }
 
 func TestServicePasswordGenerate_Success(t *testing.T) {
 	svc := newPasswordGRPCService(t)
-	resp, err := svc.PasswordGenerate(context.Background(), &pb.PasswordGenerateRequest{
+	resp, err := svc.PasswordGenerate(systemCallerCtx(), &pb.PasswordGenerateRequest{
 		Length: 16, Upper: true, Lower: true, Digits: true, Symbols: true,
 	})
 	require.NoError(t, err)
@@ -212,16 +212,16 @@ func TestServicePasswordGenerate_Success(t *testing.T) {
 
 func TestServicePasswordGenerate_InvalidLength(t *testing.T) {
 	svc := newPasswordGRPCService(t)
-	_, err := svc.PasswordGenerate(context.Background(), &pb.PasswordGenerateRequest{Length: 2})
+	_, err := svc.PasswordGenerate(systemCallerCtx(), &pb.PasswordGenerateRequest{Length: 2})
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))
 }
 
 func TestServicePasswordStoreStatus_Success(t *testing.T) {
 	svc := newPasswordGRPCService(t)
-	_, err := svc.PasswordAdd(context.Background(), &pb.PasswordAddRequest{Name: "db-prod", Password: "hunter2"})
+	_, err := svc.PasswordAdd(systemCallerCtx(), &pb.PasswordAddRequest{Name: "db-prod", Password: "hunter2"})
 	require.NoError(t, err)
 
-	resp, err := svc.PasswordStoreStatus(context.Background(), &pb.PasswordStoreStatusRequest{})
+	resp, err := svc.PasswordStoreStatus(systemCallerCtx(), &pb.PasswordStoreStatusRequest{})
 	require.NoError(t, err)
 	assert.Equal(t, "direct", resp.AccessMode)
 	assert.False(t, resp.IsLocked)
@@ -233,13 +233,13 @@ func TestServicePasswordStoreLock_OperationNotSupportedOnSystemStore(t *testing.
 	// The system-level store has no session, so lock/unlock report
 	// Unimplemented (xkms.ErrOperationNotSupported) rather than succeeding
 	// silently or panicking.
-	_, err := svc.PasswordStoreLock(context.Background(), &pb.PasswordStoreLockRequest{})
+	_, err := svc.PasswordStoreLock(systemCallerCtx(), &pb.PasswordStoreLockRequest{})
 	assert.Equal(t, codes.Unimplemented, status.Code(err))
 }
 
 func TestServicePasswordStoreUnlock_OperationNotSupportedOnSystemStore(t *testing.T) {
 	svc := newPasswordGRPCService(t)
-	_, err := svc.PasswordStoreUnlock(context.Background(), &pb.PasswordStoreUnlockRequest{
+	_, err := svc.PasswordStoreUnlock(systemCallerCtx(), &pb.PasswordStoreUnlockRequest{
 		Credential: &pb.PasswordVaultCredential{Factor: "passphrase", Passphrase: "correct horse battery"},
 	})
 	assert.Equal(t, codes.Unimplemented, status.Code(err))
@@ -247,7 +247,7 @@ func TestServicePasswordStoreUnlock_OperationNotSupportedOnSystemStore(t *testin
 
 func TestServicePasswordStoreSetAccessMode_InvalidMode(t *testing.T) {
 	svc := newPasswordGRPCService(t)
-	_, err := svc.PasswordStoreSetAccessMode(context.Background(), &pb.PasswordStoreSetAccessModeRequest{Mode: "bogus"})
+	_, err := svc.PasswordStoreSetAccessMode(systemCallerCtx(), &pb.PasswordStoreSetAccessModeRequest{Mode: "bogus"})
 	assert.Equal(t, codes.FailedPrecondition, status.Code(err))
 }
 
@@ -256,7 +256,7 @@ func TestServicePasswordStoreSetAccessMode_UnsupportedOnSystemStore(t *testing.T
 	// The system store enforces no access-control strategy of its own
 	// (PasswordAccessMode returns ""), so any well-formed mode differs from
 	// the effective one and is reported as unsupported rather than applied.
-	_, err := svc.PasswordStoreSetAccessMode(context.Background(), &pb.PasswordStoreSetAccessModeRequest{Mode: string(staticpw.AccessSessionBased)})
+	_, err := svc.PasswordStoreSetAccessMode(systemCallerCtx(), &pb.PasswordStoreSetAccessModeRequest{Mode: string(staticpw.AccessSessionBased)})
 	assert.Equal(t, codes.Unimplemented, status.Code(err))
 }
 
@@ -372,7 +372,7 @@ func TestServicePasswordStoreSetAccessMode_TenantUnsupportedMode(t *testing.T) {
 
 func TestServicePasswordGenerate_CharsetPassesThrough(t *testing.T) {
 	svc := newPasswordGRPCService(t)
-	resp, err := svc.PasswordGenerate(context.Background(), &pb.PasswordGenerateRequest{Length: 32, Charset: "0123456789"})
+	resp, err := svc.PasswordGenerate(systemCallerCtx(), &pb.PasswordGenerateRequest{Length: 32, Charset: "0123456789"})
 	require.NoError(t, err)
 	require.Len(t, resp.Password, 32)
 	for _, r := range resp.Password {
@@ -382,6 +382,6 @@ func TestServicePasswordGenerate_CharsetPassesThrough(t *testing.T) {
 
 func TestServicePasswordGenerate_InvalidCharset(t *testing.T) {
 	svc := newPasswordGRPCService(t)
-	_, err := svc.PasswordGenerate(context.Background(), &pb.PasswordGenerateRequest{Length: 16, Charset: "a", Upper: true})
+	_, err := svc.PasswordGenerate(systemCallerCtx(), &pb.PasswordGenerateRequest{Length: 16, Charset: "a", Upper: true})
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))
 }
