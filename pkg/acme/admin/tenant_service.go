@@ -1022,7 +1022,29 @@ func (s *TenantAwareAdminService) CreateTenantRootCA(ctx context.Context, tenant
 		return nil, caerrors.StorageFailureError("admin: failed to store root CA: %s", err)
 	}
 
-	// Cache the tenant CA entry
+	// Link the root in the tenant record, then cache it: a root the record
+	// does not name is not loaded after a restart, so it is not created.
+	if s.tenantDAO != nil {
+		tenant, err := s.tenantDAO.Get(ctx, entities.StringToEntityID(tenantID))
+		if err != nil || tenant == nil {
+			return nil, caerrors.StorageFailureError("admin: failed to read the tenant record for the root CA: %v", err)
+		}
+		tenant.RootCA = &entities.TenantRootCA{
+			CommonName:     cert.Subject.CommonName,
+			SerialNumber:   serialNumber.String(),
+			KeyAlgorithm:   req.KeyAlgorithm,
+			NotBefore:      cert.NotBefore,
+			NotAfter:       cert.NotAfter,
+			Status:         entities.CAStatusActive,
+			CertificatePEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})),
+			CreatedAt:      now,
+		}
+		tenant.UpdatedAt = now
+		if err := s.tenantDAO.Save(ctx, tenant); err != nil {
+			return nil, caerrors.StorageFailureError("admin: failed to update tenant with root CA info: %s", err)
+		}
+	}
+
 	s.mu.Lock()
 	if s.tenantCAs[tenantID] == nil {
 		s.tenantCAs[tenantID] = &tenantCAEntry{
@@ -1033,30 +1055,6 @@ func (s *TenantAwareAdminService) CreateTenantRootCA(ctx context.Context, tenant
 	s.tenantCAs[tenantID].rootSigner = signer
 	delete(s.tenantCAs[tenantID].missingCAs, kms.TenantRootCAID)
 	s.mu.Unlock()
-
-	// Update tenant entity with root CA info
-	if s.tenantDAO != nil {
-		tenant, err := s.tenantDAO.Get(ctx, entities.StringToEntityID(tenantID))
-		if err == nil {
-			tenant.RootCA = &entities.TenantRootCA{
-				CommonName:     cert.Subject.CommonName,
-				SerialNumber:   serialNumber.String(),
-				KeyAlgorithm:   req.KeyAlgorithm,
-				NotBefore:      cert.NotBefore,
-				NotAfter:       cert.NotAfter,
-				Status:         entities.CAStatusActive,
-				CertificatePEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})),
-				CreatedAt:      now,
-			}
-			tenant.UpdatedAt = now
-			if err := s.tenantDAO.Save(ctx, tenant); err != nil {
-				s.mu.Lock()
-				s.tenantCAs[tenantID].rootCA, s.tenantCAs[tenantID].rootSigner = nil, nil
-				s.mu.Unlock()
-				return nil, caerrors.StorageFailureError("admin: failed to update tenant with root CA info: %s", err)
-			}
-		}
-	}
 	created = true
 
 	s.logger.Info("tenant root CA created",
@@ -1226,7 +1224,37 @@ func (s *TenantAwareAdminService) CreateTenantIntermediateCA(ctx context.Context
 		return nil, caerrors.StorageFailureError("admin: failed to store intermediate CA: %s", err)
 	}
 
-	// Cache the intermediate CA entry
+	// Link the intermediate in the tenant record, then cache it: an
+	// intermediate the record does not name is not loaded after a restart,
+	// so it is not created.
+	if s.tenantDAO != nil {
+		tenant, err := s.tenantDAO.Get(ctx, entities.StringToEntityID(tenantID))
+		if err != nil || tenant == nil {
+			return nil, caerrors.StorageFailureError("admin: failed to read the tenant record for the intermediate CA: %v", err)
+		}
+		intCA := &entities.TenantIntermediateCA{
+			ID:             caID,
+			CommonName:     cert.Subject.CommonName,
+			SerialNumber:   serialNumber.String(),
+			ParentType:     req.ParentType,
+			Purpose:        req.Purpose,
+			KeyAlgorithm:   req.KeyAlgorithm,
+			NotBefore:      cert.NotBefore,
+			NotAfter:       cert.NotAfter,
+			Status:         entities.CAStatusActive,
+			CertificatePEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})),
+			CreatedAt:      now,
+		}
+		tenant.IntermediateCAs = append(tenant.IntermediateCAs, intCA)
+		if req.SetAsDefault || tenant.DefaultIntermediateCAID == "" {
+			tenant.DefaultIntermediateCAID = caID
+		}
+		tenant.UpdatedAt = now
+		if err := s.tenantDAO.Save(ctx, tenant); err != nil {
+			return nil, caerrors.StorageFailureError("admin: failed to update tenant with intermediate CA info: %s", err)
+		}
+	}
+
 	s.mu.Lock()
 	if s.tenantCAs[tenantID] == nil {
 		s.tenantCAs[tenantID] = &tenantCAEntry{
@@ -1241,40 +1269,6 @@ func (s *TenantAwareAdminService) CreateTenantIntermediateCA(ctx context.Context
 		s.tenantCAs[tenantID].defaultIntCA = caID
 	}
 	s.mu.Unlock()
-
-	// Update tenant entity with intermediate CA info
-	if s.tenantDAO != nil {
-		tenant, err := s.tenantDAO.Get(ctx, entities.StringToEntityID(tenantID))
-		if err == nil {
-			intCA := &entities.TenantIntermediateCA{
-				ID:             caID,
-				CommonName:     cert.Subject.CommonName,
-				SerialNumber:   serialNumber.String(),
-				ParentType:     req.ParentType,
-				Purpose:        req.Purpose,
-				KeyAlgorithm:   req.KeyAlgorithm,
-				NotBefore:      cert.NotBefore,
-				NotAfter:       cert.NotAfter,
-				Status:         entities.CAStatusActive,
-				CertificatePEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})),
-				CreatedAt:      now,
-			}
-			tenant.IntermediateCAs = append(tenant.IntermediateCAs, intCA)
-			if req.SetAsDefault || tenant.DefaultIntermediateCAID == "" {
-				tenant.DefaultIntermediateCAID = caID
-			}
-			tenant.UpdatedAt = now
-			if err := s.tenantDAO.Save(ctx, tenant); err != nil {
-				s.mu.Lock()
-				delete(s.tenantCAs[tenantID].intermediateCAs, caID)
-				if s.tenantCAs[tenantID].defaultIntCA == caID {
-					s.tenantCAs[tenantID].defaultIntCA = ""
-				}
-				s.mu.Unlock()
-				return nil, caerrors.StorageFailureError("admin: failed to update tenant with intermediate CA info: %s", err)
-			}
-		}
-	}
 	created = true
 
 	s.logger.Info("tenant intermediate CA created",
