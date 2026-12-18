@@ -116,26 +116,41 @@ Not readers of this store:
   file truststore from the CA's own `trust-anchors` configuration.
 
 The appraiser still anchors on the tenant's `ak-root` endorsements; the store
-only withdraws them (`PlatformRootSnapshot`, `dao_store.go`). A root is
-withdrawn when:
+only withdraws them (`ReadPlatformRootSnapshot`, `dao_store.go`). The appraiser
+judges only by a store that reads its quarantine, removals and list positions
+as one snapshot; a store that answers them apart fails the appraisal, since a
+root moving between quarantine and removal on every read would be missed by
+each pair of reads. A root is withdrawn when:
 
 - the `tpm-manufacturer` list drops it; only a
   newer list of that purpose restores it. A list of another purpose (for
   example `image-signer`) neither withdraws nor restores a root for this
   judgement: an authority's list speaks for its own purpose;
-- it is quarantined, removed (a tombstone) or dropped by the quarantine list,
-  and the current `tpm-manufacturer` list does not carry it.
+- it is quarantined (a `synced` record or a root of the quarantine list),
+  whatever list carries it: a list grant never lifts a quarantine, only the
+  operator does;
+- it is removed (a tombstone) or dropped by the quarantine list, and the
+  current `tpm-manufacturer` list does not carry it.
 
 A quarantine of a root a held list of any purpose carries is refused
-(`ErrRootListManaged`): the list's grant would keep the root anchoring. The
+(`ErrRootListManaged`): the list's grant would keep the root anchoring. So is
+the removal of a quarantined root the `tpm-manufacturer` list carries: its
+tombstone would not withdraw a root that list carries, so the removal would
+lift the quarantine. The
 snapshot reports the positions of the quarantine and `tpm-manufacturer` lists
 only, the lists its withdrawals are judged by.
 
 The snapshot reads the lists again after the individual records and repeats
 the whole read when a list was applied in between, so an older list is never
 paired with a newer removal. A held list one of whose roots no longer parses
-cannot be replaced (storage-read error), and the compatibility quarantine
-reader fails when a quarantined record's certificate no longer parses.
+cannot be replaced (storage-read error), and the quarantine read fails when a
+quarantined record's certificate no longer parses.
+
+`RemovedFingerprints` stays store-wide: it reports every signed list's
+withdrawals, whatever the purpose, and the tombstones of roots no held list
+carries, so a caller holding its own copy of a root learns it was withdrawn.
+Each service the composed stores are wired into appraises against its own
+trust-root store.
 
 An appraisal with no store wired fails with store-unavailable rather than
 reading no withdrawals; once a composed appraiser is served, it reads only the
