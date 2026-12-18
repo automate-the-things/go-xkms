@@ -62,8 +62,9 @@ func runCheckJWE(enforced bool, alg, enc, jweString string, err error) (failed, 
 }
 
 // TestCheckJWE_ErrorFailsUnlessFIPSRefusesTheCombination checks that an
-// encrypt error is accepted only under FIPS 140-only and only for a
-// combination FIPS 140-only refuses: every ECDH-ES A*GCM combination this
+// encrypt error is accepted only under FIPS 140-only, only for a
+// combination FIPS 140-only refuses and only when it is that refusal
+// (fipstest.IsRefusal): every ECDH-ES A*GCM combination this
 // package supports there fails the test when its encryption fails.
 func TestCheckJWE_ErrorFailsUnlessFIPSRefusesTheCombination(t *testing.T) {
 	encErr := errors.New("encryption failed")
@@ -78,13 +79,25 @@ func TestCheckJWE_ErrorFailsUnlessFIPSRefusesTheCombination(t *testing.T) {
 	failed, _, _ := runCheckJWE(true, "RSA-OAEP-256", "A256CBC-HS512", "", encErr)
 	require.True(t, failed, "RSA-OAEP-256/A256CBC-HS512: an encryption error under FIPS 140-only must fail the test")
 
+	refusal := fmt.Errorf("failed to encrypt: %w",
+		errors.New("crypto/cipher: use of GCM with arbitrary IVs is not allowed in FIPS 140-only mode"))
 	for _, combo := range [][2]string{{"RSA-OAEP", "A256GCM"}, {"RSA-OAEP-256", "A128GCM"}, {"A128GCMKW", "A128CBC-HS256"}} {
-		failed, ok, msgs := runCheckJWE(true, combo[0], combo[1], "", encErr)
+		failed, ok, msgs := runCheckJWE(true, combo[0], combo[1], "", refusal)
 		require.False(t, failed, "%s/%s: refusal under FIPS 140-only is expected: %v", combo[0], combo[1], msgs)
+		require.False(t, ok, "%s/%s", combo[0], combo[1])
+
+		// An unrelated error for a combination FIPS 140-only refuses is
+		// not the refusal and fails the test.
+		failed, ok, _ = runCheckJWE(true, combo[0], combo[1], "", encErr)
+		require.True(t, failed, "%s/%s: an error other than the FIPS 140-only refusal must fail the test", combo[0], combo[1])
 		require.False(t, ok, "%s/%s", combo[0], combo[1])
 	}
 
-	failed, ok, _ := runCheckJWE(false, "RSA-OAEP", "A256GCM", "", encErr)
+	failed, ok, _ := runCheckJWE(false, "RSA-OAEP", "A256GCM", "", refusal)
+	require.True(t, failed, "a refusal outside FIPS 140-only must fail the test")
+	require.False(t, ok)
+
+	failed, ok, _ = runCheckJWE(false, "RSA-OAEP", "A256GCM", "", encErr)
 	require.True(t, failed, "an encryption error outside FIPS 140-only must fail the test")
 	require.False(t, ok)
 }

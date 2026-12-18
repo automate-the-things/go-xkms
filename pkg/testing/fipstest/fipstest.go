@@ -60,7 +60,7 @@ func OutsideFIPSAfterRefusal(t testing.TB, err, want error) bool {
 	if !fips140.Enforced() {
 		return true
 	}
-	if !isRefusal(err, want) {
+	if !IsRefusal(err, want) {
 		t.Fatalf("%s under GODEBUG=fips140=only: got error %v, want the refusal of a non-approved algorithm (%v)", t.Name(), err, want)
 		return false
 	}
@@ -68,10 +68,12 @@ func OutsideFIPSAfterRefusal(t testing.TB, err, want error) bool {
 	return false
 }
 
-// isRefusal reports whether err is the refusal OutsideFIPSAfterRefusal
-// expects: want anywhere in its chain, or the module's own refusal when want
-// is nil.
-func isRefusal(err, want error) bool {
+// IsRefusal reports whether err is the refusal of a non-approved algorithm
+// under GODEBUG=fips140=only, as OutsideFIPSAfterRefusal expects it: want
+// anywhere in its chain, or the module's own refusal when want is nil. A
+// test that asserts a refusal checks the error with it, so an unrelated
+// failure never passes for FIPS 140-only enforcement.
+func IsRefusal(err, want error) bool {
 	if err == nil {
 		return false
 	}
