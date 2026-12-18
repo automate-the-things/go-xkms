@@ -19,7 +19,10 @@ import (
 	"crypto/x509/pkix"
 	"encoding/asn1"
 	"errors"
+	"runtime"
 	"strconv"
+	"sync"
+	"weak"
 
 	"github.com/fxamacker/cbor/v2"
 
@@ -125,6 +128,8 @@ const nonceMinLen = 8
 // decoder's failure to fit it into a Go map.
 const (
 	cborMajorTypeShift      = 5
+	cborMajorTypeUnsigned   = 0
+	cborMajorTypeNegative   = 1
 	cborMajorTypeByteString = 2
 	cborMajorTypeArray      = 4
 	cborMajorTypeMap        = 5
@@ -132,6 +137,12 @@ const (
 
 	// cborHeadIndefiniteMap is 0xBF, a map of indefinite length.
 	cborHeadIndefiniteMap = 0xBF
+
+	// cborAdditionalInfoMask selects a head's additional information, whose
+	// values 24 to 27 say the argument follows in 1, 2, 4 or 8 bytes.
+	cborAdditionalInfoMask = 0x1F
+	cborInfoOneByte        = 24
+	cborInfoEightBytes     = 27
 
 	// cborMaxNestedLevels bounds how deep a claim value may nest. A claims set
 	// arrives inside a certificate an unauthenticated peer supplies, so the
@@ -381,6 +392,7 @@ func ParseClaimsSet(uccs []byte) (*ClaimsSet, error) {
 	}
 
 	claims := &ClaimsSet{Nonce: nonce}
+	rememberEncoding(claims, uccs)
 	for key, value := range raw {
 		if key == ClaimEatNonce {
 			continue
@@ -393,31 +405,76 @@ func ParseClaimsSet(uccs []byte) (*ClaimsSet, error) {
 	return claims, nil
 }
 
-// checkClaimTags refuses a CBOR tag anywhere in a claim but one: RFC 9090's
-// tag 111 at the head of eat_profile (265), whose content then carries no tag
-// (§1). The map is read with tags allowed only so that one tag reaches
-// ClaimsSetProfile.
-// checkClaimKeys refuses a claim key that is not a bare CBOR integer on the
-// wire. The map ParseClaimsSet reads is keyed by int64, and a decoder that
-// reads tags passes a tagged key through as the integer inside, so the keys
-// are read again as any: a tagged key reads as a tag, never as an integer.
-func checkClaimKeys(uccs []byte) error {
-	var keys map[any]cbor.RawMessage
-	if err := profileDecMode.Unmarshal(uccs, &keys); err != nil {
-		return claimsSetDecodeError(err)
+// parsedEncodings holds, for each claims set ParseClaimsSet returned, the
+// CBOR it was read from, so that a profile that requires core deterministic
+// encoding can hold a parsed set to it. It is keyed weakly, so an entry goes
+// with its set, and it is not a ClaimsSet field, so two sets holding the same
+// claims stay equal whatever order they arrived in.
+var parsedEncodings sync.Map // weak.Pointer[ClaimsSet] -> []byte
+
+// rememberEncoding records encoding as the CBOR claims was read from.
+func rememberEncoding(claims *ClaimsSet, encoding []byte) {
+	key := weak.Make(claims)
+	parsedEncodings.Store(key, bytes.Clone(encoding))
+	runtime.AddCleanup(claims, func(key weak.Pointer[ClaimsSet]) { parsedEncodings.Delete(key) }, key)
+}
+
+// parsedEncoding is the CBOR ParseClaimsSet read claims from, or nil for a
+// set built in memory, which MarshalClaimsSet encodes deterministically.
+func parsedEncoding(claims *ClaimsSet) []byte {
+	encoding, ok := parsedEncodings.Load(weak.Make(claims))
+	if !ok {
+		return nil
 	}
-	for key := range keys {
-		switch key.(type) {
-		case int64, uint64:
-		default:
+	return encoding.([]byte)
+}
+
+// checkClaimKeys refuses a claim key that is not a bare CBOR integer on the
+// wire, and a claim value under the self-described CBOR tag. The map ParseClaimsSet reads is keyed by int64, and a decoder that
+// reads tags passes a tagged key through as the integer inside -- the
+// self-described CBOR tag (55799) is dropped whatever the decode mode -- so
+// the keys are read from the encoding itself by cborItem.
+func checkClaimKeys(uccs []byte) error {
+	major, count, n, err := cborHead(uccs)
+	if err != nil {
+		return err
+	}
+	if major != cborMajorTypeMap {
+		return &errs.Detail{Err: ErrMalformedClaimsSet, Detail: "the claims set is not a CBOR map"}
+	}
+	for i := uint64(0); i < count; i++ {
+		if n >= len(uccs) {
+			return errCBORTruncated
+		}
+		if kind := uccs[n] >> cborMajorTypeShift; kind != cborMajorTypeUnsigned && kind != cborMajorTypeNegative {
 			return &errs.Detail{Err: ErrMalformedClaimsSet, Detail: "a claim key is not a bare CBOR integer"}
 		}
+		size, _, err := cborItem(uccs[n:], 1)
+		if err != nil {
+			return err
+		}
+		n += size
+		// The decoder drops a self-described tag at the head of a value
+		// before it keeps the value's bytes, so checkClaimTags never sees it.
+		if major, number, _, err := cborHead(uccs[n:]); err == nil && major == cborMajorTypeTag && number == cborTagSelfDescribed {
+			return &errs.Detail{Err: ErrMalformedClaimsSet, Detail: "a claim value carries the self-described CBOR tag"}
+		}
+		size, _, err = cborItem(uccs[n:], 1)
+		if err != nil {
+			return err
+		}
+		n += size
 	}
 	return nil
 }
 
+// checkClaimTags refuses a CBOR tag anywhere in a claim but one: RFC 9090's
+// tag 111, in its two-byte head, at the head of eat_profile (265), whose
+// content then carries no tag (§1). The map is read with tags allowed only so
+// that one tag reaches ClaimsSetProfile; the claim is then read from its
+// encoding by cborItem, which sees the self-described tag the decoder drops.
 func checkClaimTags(key int64, value cbor.RawMessage) error {
-	content := value
+	content := []byte(value)
 	if key == ClaimEatProfile && len(value) > 0 && value[0]>>cborMajorTypeShift == cborMajorTypeTag {
 		var tag cbor.RawTag
 		if err := profileDecMode.Unmarshal(value, &tag); err != nil {
@@ -429,13 +486,109 @@ func checkClaimTags(key int64, value cbor.RawMessage) error {
 				Detail: "eat_profile carries CBOR tag " + strconv.FormatUint(tag.Number, 10) + ", and only tag 111 is read",
 			}
 		}
-		content = tag.Content
+		if !bytes.HasPrefix(value, cborHeadTagOID) {
+			return &errs.Detail{Err: ErrMalformedClaimsSet, Detail: "eat_profile carries tag 111 in another head than 0xD8 0x6F"}
+		}
+		content = value[len(cborHeadTagOID):]
 	}
 	var check cbor.RawMessage
 	if err := uccsDecMode.Unmarshal(content, &check); err != nil {
 		return &errs.Joined{Lead: ErrMalformedClaimsSet, Detail: "claim " + strconv.FormatInt(key, 10) + " carries a CBOR tag", Cause: err}
 	}
+	_, tagged, err := cborItem(content, 1)
+	if err != nil {
+		return err
+	}
+	if tagged {
+		return &errs.Detail{Err: ErrMalformedClaimsSet, Detail: "claim " + strconv.FormatInt(key, 10) + " carries a CBOR tag"}
+	}
 	return nil
+}
+
+// cborTagSelfDescribed is the self-described CBOR tag (RFC 8949 §3.4.6).
+const cborTagSelfDescribed = 55799
+
+// cborHeadTagOID is tag 111's head in core deterministic encoding.
+var cborHeadTagOID = []byte{0xD8, cborTagOID}
+
+// errCBORTruncated is an item whose head promises more bytes than follow.
+var errCBORTruncated = &errs.Detail{Err: ErrMalformedClaimsSet, Detail: "a CBOR item is truncated"}
+
+// cborHead reads the head of the CBOR item at the start of data: its major
+// type, its argument and the head's length. An indefinite length or a
+// reserved additional-information value is refused (RFC 8949 §3).
+func cborHead(data []byte) (major byte, arg uint64, n int, err error) {
+	if len(data) == 0 {
+		return 0, 0, 0, errCBORTruncated
+	}
+	major = data[0] >> cborMajorTypeShift
+	info := data[0] & cborAdditionalInfoMask
+	switch {
+	case info < cborInfoOneByte:
+		return major, uint64(info), 1, nil
+	case info <= cborInfoEightBytes:
+		size := 1 << (info - cborInfoOneByte)
+		if len(data) < 1+size {
+			return 0, 0, 0, errCBORTruncated
+		}
+		for _, b := range data[1 : 1+size] {
+			arg = arg<<8 | uint64(b)
+		}
+		return major, arg, 1 + size, nil
+	default:
+		return 0, 0, 0, &errs.Detail{Err: ErrMalformedClaimsSet, Detail: "a CBOR item has an indefinite length or a reserved head"}
+	}
+}
+
+// cborItem returns the length of the one CBOR item at the start of data and
+// whether a tag stands anywhere in it. It walks the encoding itself, so a
+// self-described CBOR tag (55799), which the decoder drops wherever it
+// stands, counts like any other tag. depth is the item's nesting level,
+// bounded by cborMaxNestedLevels.
+func cborItem(data []byte, depth int) (int, bool, error) {
+	if depth > cborMaxNestedLevels {
+		return 0, false, &errs.Detail{Err: ErrMalformedClaimsSet, Detail: "a claim nests deeper than " + strconv.Itoa(cborMaxNestedLevels) + " levels"}
+	}
+	major, arg, n, err := cborHead(data)
+	if err != nil {
+		return 0, false, err
+	}
+	switch major {
+	case cborMajorTypeByteString, cborMajorTypeText:
+		if arg > uint64(len(data)-n) {
+			return 0, false, errCBORTruncated
+		}
+		return n + int(arg), false, nil
+	case cborMajorTypeArray, cborMajorTypeMap:
+		// Each item is at least one byte, so a count beyond the data is
+		// truncated before it is multiplied or walked.
+		if arg > uint64(len(data)) {
+			return 0, false, errCBORTruncated
+		}
+		count := arg
+		if major == cborMajorTypeMap {
+			count *= 2
+		}
+		tagged := false
+		for i := uint64(0); i < count; i++ {
+			size, inner, err := cborItem(data[n:], depth+1)
+			if err != nil {
+				return 0, false, err
+			}
+			n += size
+			tagged = tagged || inner
+		}
+		return n, tagged, nil
+	case cborMajorTypeTag:
+		size, _, err := cborItem(data[n:], depth+1)
+		if err != nil {
+			return 0, false, err
+		}
+		return n + size, true, nil
+	default:
+		// Integers and simple values: the head is the whole item.
+		return n, false, nil
+	}
 }
 
 // MarshalClaimsSet encodes a claims set as the CBOR the uccs octet string
