@@ -600,8 +600,8 @@ func (ca *CA) withIssuerChain(cert tls.Certificate) tls.Certificate {
 	ca.mu.RLock()
 	chain := ca.issuerChain()
 	ca.mu.RUnlock()
-	// Already complete, or longer than the CA's own chain: kept as is.
-	if len(chain) == 0 || len(cert.Certificate) > len(chain) {
+	// Longer than the leaf and the CA's own chain: kept as is.
+	if len(chain) == 0 || len(cert.Certificate) > len(chain)+1 {
 		return cert
 	}
 	leaf := cert.Leaf
@@ -616,14 +616,20 @@ func (ca *CA) withIssuerChain(cert tls.Certificate) tls.Certificate {
 		return cert
 	}
 	// The certificates after the leaf must be the CA's chain in order; a
-	// verified prefix of it is completed with the rest (#3403, #3405).
+	// verified prefix of it is completed with the rest (#3403, #3405). A
+	// CA certificate a same-key renewal replaced (same name, same key) is
+	// served as the active one (#3339).
 	for i := 1; i < len(cert.Certificate); i++ {
-		if !bytes.Equal(cert.Certificate[i], chain[i-1].Raw) {
+		if bytes.Equal(cert.Certificate[i], chain[i-1].Raw) {
+			continue
+		}
+		prior, err := x509.ParseCertificate(cert.Certificate[i])
+		if err != nil || !bytes.Equal(prior.RawSubject, chain[i-1].RawSubject) || !publicKeyEqual(prior.PublicKey, chain[i-1].PublicKey) {
 			return cert
 		}
 	}
-	full := append([][]byte(nil), cert.Certificate...)
-	for _, c := range chain[len(cert.Certificate)-1:] {
+	full := [][]byte{cert.Certificate[0]}
+	for _, c := range chain {
 		full = append(full, c.Raw)
 	}
 	cert.Certificate = full

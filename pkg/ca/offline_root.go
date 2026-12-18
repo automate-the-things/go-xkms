@@ -108,12 +108,9 @@ func (ca *CA) resumeAwaitingFor(ctx context.Context, provision bool, issuerCN st
 	if !provision {
 		return nil
 	}
-	notAfter := ca.offlineChainNotAfter.Load()
-	if issuerCN != "" {
-		notAfter = 0
-		if chains := ca.offlineIssuerNotAfter.Load(); chains != nil {
-			notAfter = (*chains)[issuerCN]
-		}
+	notAfter := ca.offlineNotAfter(issuerCN)
+	if notAfter != 0 && time.Now().Unix() > notAfter && ca.adoptOfflineRenewal(ctx) {
+		notAfter = ca.offlineNotAfter(issuerCN)
 	}
 	if notAfter != 0 && time.Now().Unix() > notAfter {
 		return &errs.Detail{Err: ErrCertificateExpired, Detail: fmt.Sprintf(
@@ -121,6 +118,51 @@ func (ca *CA) resumeAwaitingFor(ctx context.Context, provision bool, issuerCN st
 			cmp.Or(issuerCN, "the selected issuer"), time.Unix(notAfter, 0).UTC().Format(time.RFC3339))}
 	}
 	return nil
+}
+
+
+// offlineNotAfter is the earliest expiry, in Unix seconds, of the offline
+// chain of the issuer named issuerCN ("" for the selected issuer), 0 when
+// none is tracked.
+func (ca *CA) offlineNotAfter(issuerCN string) int64 {
+	if issuerCN == "" {
+		return ca.offlineChainNotAfter.Load()
+	}
+	if chains := ca.offlineIssuerNotAfter.Load(); chains != nil {
+		return (*chains)[issuerCN]
+	}
+	return 0
+}
+
+// adoptOfflineRenewal rebuilds, on a working CA whose offline chain has
+// expired, the active chain from the stored hierarchy (#3339): a renewal
+// another node imported is adopted at the first issuing request that needs
+// it. It reports whether the chain was rebuilt; it never waits for ca.mu.
+func (ca *CA) adoptOfflineRenewal(ctx context.Context) bool {
+	if !ca.config.RootIdentity().IsOfflineRoot() || !ca.mu.TryLock() {
+		return false
+	}
+	defer ca.mu.Unlock()
+	active := ca.offlineActive.Load()
+	if active == nil {
+		return false
+	}
+	renewed := false
+	for cn, der := range *active {
+		held, err := ca.revocationStore.Get(ctx, offlineImportKey(cn))
+		if err == nil && !bytes.Equal(held, der) {
+			renewed = true
+			break
+		}
+	}
+	if !renewed {
+		return false
+	}
+	_, err := ca.resumeOfflineHierarchy(ctx, true)
+	// A child still waiting for its renewal leaves the working CA as it
+	// is: its requests stay refused by the expiry check.
+	ca.awaiting.Store(false)
+	return err == nil
 }
 
 // offlineImportKeyPrefix keys, in the replicated revocation store, the
@@ -228,9 +270,12 @@ func (ca *CA) ImportIssuedCA(ctx context.Context, data []byte) (string, error) {
 	// or its activation failed) reports the identity it was imported for,
 	// however many siblings are still awaited (#3400).
 	if cn, err := ca.importedFor(ctx, cert.Raw); err != nil || (cn != "" && !slices.Contains(pending, cn)) {
-		if err != nil || ca.initialized.Load() {
+		if err != nil {
 			return cn, err
 		}
+		// On a working CA the walk completes a renewal whose audit record
+		// or certificate write failed (#3339): reconcileOfflineClaim stores
+		// the claim's certificate after the audit record and activates it.
 		if _, err := ca.resumeOfflineHierarchy(ctx, true); err != nil && !errors.Is(err, ErrAwaitingIssuedCA) {
 			return cn, err
 		}
@@ -330,17 +375,41 @@ func (ca *CA) renewIssuedCA(ctx context.Context, cert *x509.Certificate) (string
 			cert.NotAfter.UTC().Format(time.RFC3339), active.NotAfter.UTC().Format(time.RFC3339)))
 	}
 
+	// A stored descendant that would not chain to the renewal refuses it
+	// before anything is replaced (#3339).
+	if err := ca.checkRenewalDescendants(ctx, cn, parents, cert); err != nil {
+		return "", err
+	}
+
+	// An issuer adopted from cluster staging has no import claim yet: the
+	// renewal claims it through a guarded write (#3339).
 	key := offlineImportKey(cn)
-	swapper, ok := ca.revocationStore.(storage.CompareAndSwapper)
-	if !ok {
-		return "", refuse("the revocation store cannot replace an import claim")
-	}
-	swapped, _, err := swapper.CompareAndSwap(ctx, key, active.Raw, cert.Raw)
-	if err != nil {
-		return "", &errs.Joined{Lead: ErrStorageError, Detail: "replace the import claim of " + cn, Cause: err}
-	}
-	if !swapped {
+	held, err := ca.revocationStore.Get(ctx, key)
+	switch {
+	case errors.Is(err, storage.ErrNotFound):
+		claimed, err := ca.revocationStore.PutIfAbsent(ctx, key, cert.Raw)
+		if err != nil {
+			return "", &errs.Joined{Lead: ErrStorageError, Detail: "claim the import of " + cn, Cause: err}
+		}
+		if !claimed {
+			return "", refuse(fmt.Sprintf("%q: another certificate claimed it meanwhile", cn))
+		}
+	case err != nil:
+		return "", &errs.Joined{Lead: ErrStorageError, Detail: "read the import claim of " + cn, Cause: err}
+	case !bytes.Equal(held, active.Raw):
 		return "", refuse(fmt.Sprintf("%q: another certificate replaced the active certificate's claim", cn))
+	default:
+		swapper, ok := ca.revocationStore.(storage.CompareAndSwapper)
+		if !ok {
+			return "", refuse("the revocation store cannot replace an import claim")
+		}
+		swapped, _, err := swapper.CompareAndSwap(ctx, key, active.Raw, cert.Raw)
+		if err != nil {
+			return "", &errs.Joined{Lead: ErrStorageError, Detail: "replace the import claim of " + cn, Cause: err}
+		}
+		if !swapped {
+			return "", refuse(fmt.Sprintf("%q: another certificate replaced the active certificate's claim", cn))
+		}
 	}
 	if err := ca.emitAudit(ctx, auditActionCAInit, auditResourceCA, cn); err != nil {
 		return "", err
@@ -352,6 +421,37 @@ func (ca *CA) renewIssuedCA(ctx context.Context, cert *x509.Certificate) (string
 		return cn, err
 	}
 	return cn, nil
+}
+
+
+// checkRenewalDescendants refuses a renewal of the root's child cn that a
+// stored descendant would no longer chain to (#3339): its name, its CA
+// constraints or its key usage break the descendant's chain. It runs
+// before the claim is replaced, so a refused renewal changes nothing.
+func (ca *CA) checkRenewalDescendants(ctx context.Context, cn string, parents map[string]string, renewal *x509.Certificate) error {
+	depths := issuerDepths(parents)
+	for _, identity := range ca.config.IntermediateIdentities() {
+		child := identity.Subject.CommonName
+		if parents[child] != cn {
+			continue
+		}
+		stored, err := ca.certStore.GetCertificate(child)
+		if err != nil {
+			if qrdbsdk.IsDAONotFound(err) {
+				continue
+			}
+			return wrapCertLookupError(fmt.Sprintf("intermediate certificate %q", child), err)
+		}
+		signer, err := ca.getSignerFor(ctx, &identity)
+		if err != nil {
+			return &errs.Wrapped{Msg: fmt.Sprintf("failed to get the key of %q", child), Err: err}
+		}
+		if err := checkOfflineDescendant(&identity, depths[child], renewal, stored, signer.Public()); err != nil {
+			return &errs.Detail{Err: ErrIssuedCARefused, Detail: fmt.Sprintf(
+				"%q: the stored certificate of %q would not chain to the renewal: %v", cn, child, err)}
+		}
+	}
+	return nil
 }
 
 // importedFor is the child of the offline root whose import claim holds
@@ -744,6 +844,13 @@ func (ca *CA) resumeOfflineHierarchy(ctx context.Context, provision bool) ([]str
 		chainNotAfter[cn] = earliest.Unix()
 	}
 	ca.offlineIssuerNotAfter.Store(&chainNotAfter)
+	active := make(map[string][]byte, len(ready))
+	for cn, r := range ready {
+		if parents[cn] == rootCN && r.cert != nil {
+			active[cn] = r.cert.Raw
+		}
+	}
+	ca.offlineActive.Store(&active)
 	if err := ca.loadPersistedRevocations(ctx); err != nil {
 		return nil, err
 	}
