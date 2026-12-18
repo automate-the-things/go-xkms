@@ -148,9 +148,9 @@ func testRegistry(t *testing.T) *Registry {
 	return reg
 }
 
-func newTestReleaser(t *testing.T, sink AuditSink) *Releaser {
+func newTestReleaser(t *testing.T, sink AuditSink, opts ...Option) *Releaser {
 	t.Helper()
-	r, err := NewReleaser(testRegistry(t), sink, WithClock(func() time.Time { return testNow }))
+	r, err := NewReleaser(testRegistry(t), sink, append([]Option{WithClock(func() time.Time { return testNow })}, opts...)...)
 	require.NoError(t, err)
 	return r
 }
@@ -257,10 +257,14 @@ func TestReleaseKey_PartialUpdateKeepsMeasurementsAndAge(t *testing.T) {
 	}
 	priv := workloadKey(t)
 	issued := testNow.Add(-10 * time.Second)
+	// The server's maximum is longer than the kept 30-second age, so a
+	// refusal of the one-minute-old evidence is the kept age's, not the
+	// server's (#3434).
+	serverMax := WithMaxEvidenceAge(2 * time.Minute)
 
 	a := boundAppraisal(t, priv.PublicKey())
 	a.evidenceTime = testNow.Add(-5 * time.Second)
-	rel, err := newTestReleaser(t, &recordingSink{}).ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: issued, Record: updated(t), Material: keyMaterial(t), Appraisal: a})
+	rel, err := newTestReleaser(t, &recordingSink{}, serverMax).ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: issued, Record: updated(t), Material: keyMaterial(t), Appraisal: a})
 	require.NoError(t, err)
 	require.NotNil(t, rel)
 
@@ -276,13 +280,24 @@ func TestReleaseKey_PartialUpdateKeepsMeasurementsAndAge(t *testing.T) {
 			a := boundAppraisal(t, priv.PublicKey())
 			a.evidenceTime = testNow.Add(-5 * time.Second)
 			tc.apprl(a)
-			rel, err := newTestReleaser(t, &recordingSink{}).ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: tc.issued, Record: updated(t), Material: keyMaterial(t), Appraisal: a})
+			rel, err := newTestReleaser(t, &recordingSink{}, serverMax).ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: tc.issued, Record: updated(t), Material: keyMaterial(t), Appraisal: a})
 			require.Nil(t, rel)
 			var refusal *RefusalError
 			require.ErrorAs(t, err, &refusal)
 			assert.Equal(t, tc.reason, refusal.Reason)
 		})
 	}
+
+	// Without the kept age the server's longer maximum admits the same
+	// one-minute-old nonce and evidence, so the refusal above is the
+	// policy's 30 seconds taking precedence.
+	rec := updated(t)
+	rec.Policy.Release.MaxEvidenceAgeSeconds = 0
+	a = boundAppraisal(t, priv.PublicKey())
+	a.evidenceTime = testNow.Add(-time.Minute)
+	rel, err = newTestReleaser(t, &recordingSink{}, serverMax).ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: testNow.Add(-time.Minute), Record: rec, Material: keyMaterial(t), Appraisal: a})
+	require.NoError(t, err)
+	require.NotNil(t, rel)
 }
 
 // A verified TPM quote carries TPM uptime, not a wall-clock production
