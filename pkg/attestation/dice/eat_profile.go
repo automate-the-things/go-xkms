@@ -656,10 +656,10 @@ func fileNames(files []refvalue.SoftwareFile) string {
 
 // verifyProfileClaims checks a claims set that carries eat_profile or
 // submods by the rules its profile chooses. A set naming an OID is read by
-// the trusted-firmware rules: the leaf must be signed with ecdsa-with-SHA256
-// (§5, §6.3.7), the claims set's encoding in the leaf must be core
-// deterministic (§6.3.4), and its layers are appraised against references,
-// which must hold the image's reference (§7): none is
+// the trusted-firmware rules: the leaf must carry a P-256 key and be signed
+// with ecdsa-with-SHA256 (§5, §6.3.7), the claims set's encoding in the leaf
+// must be core deterministic (§6.3.4), and its layers are appraised against
+// references, which must hold the image's reference (§7): none is
 // ErrLayerReferenceNotFound. Every other set is read by VerifyClaimsSetV2
 // exactly as before.
 func verifyProfileClaims(leaf *x509.Certificate, claims *ClaimsSet, securityEventRecord []byte, references []refvalue.SoftwareTag) (*ClaimsSetV2, *ClaimsSetTrustedFirmware, error) {
@@ -669,6 +669,9 @@ func verifyProfileClaims(leaf *x509.Certificate, claims *ClaimsSet, securityEven
 	}
 	claimsTFW, err := VerifyClaimsSetTrustedFirmware(claims, securityEventRecord)
 	if err != nil {
+		return nil, nil, err
+	}
+	if err := verifyDeviceKey(leaf); err != nil {
 		return nil, nil, err
 	}
 	if err := verifyDeviceSignature(leaf); err != nil {
@@ -697,20 +700,6 @@ func verifyProfileClaims(leaf *x509.Certificate, claims *ClaimsSet, securityEven
 //
 // It does not anchor the leaf: the caller has verified it to a trust anchor
 // or to the key it holds for the leaf's issuer.
-func VerifyLeafProfileClaims(leaf *x509.Certificate, securityEventRecord []byte, references []refvalue.SoftwareTag) (*ClaimsSetV2, *ClaimsSetTrustedFirmware, error) {
-	if leaf == nil {
-		return nil, nil, ErrNilCertificate
-	}
-	claims, err := UccsFromCertificate(leaf)
-	if err != nil {
-		return nil, nil, err
-	}
-	if !IsClaimsSetV2(claims) {
-		return nil, nil, nil
-	}
-	return verifyProfileClaims(leaf, claims, securityEventRecord, references)
-}
-
 // deterministicClaim refuses data that is not one CBOR item in core
 // deterministic encoding (RFC 8949 §4.2.1), the only encoding the profile
 // accepts (§5, §6.3.4). Tags are read so the tagged eat_profile re-encodes as
