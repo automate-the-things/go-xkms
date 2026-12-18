@@ -286,6 +286,40 @@ func TestReleaseKey_PartialUpdateKeepsMeasurementsAndAge(t *testing.T) {
 	}
 }
 
+
+// A verified TPM quote carries TPM uptime, not a wall-clock production
+// time, so its appraisal gives no evidence time. Bound to a freshly
+// consumed nonce it releases: the age is the nonce's (contract §3). The same
+// quote on a nonce older than the maximum is refused as stale.
+func TestReleaseKey_TPMQuoteWithoutProductionTime(t *testing.T) {
+	challenges := NewChallengeStore(time.Minute, func() time.Time { return testNow.Add(-10 * time.Second) })
+	ch, err := challenges.Issue("acme", "workload", "payments-dek")
+	require.NoError(t, err)
+	issued, err := challenges.Consume("acme", "workload", "payments-dek", ch.Nonce)
+	require.NoError(t, err)
+
+	rec := testRecord()
+	rec.Policy.Release.PlatformClasses = []string{classTPM}
+	priv := workloadKey(t)
+	quote := func() *fakeAppraisal {
+		a := boundAppraisal(t, priv.PublicKey())
+		a.format = formatTPM
+		a.evidenceTime = time.Time{}
+		a.nonce = ch.Nonce
+		return a
+	}
+
+	rel, err := newTestReleaser(t, &recordingSink{}).ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: quote(), Nonce: ch.Nonce, NonceIssuedAt: issued})
+	require.NoError(t, err)
+	require.NotNil(t, rel)
+
+	rel, err = newTestReleaser(t, &recordingSink{}).ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: quote(), Nonce: ch.Nonce, NonceIssuedAt: testNow.Add(-5*time.Minute - time.Second)})
+	assert.Nil(t, rel)
+	var refusal *RefusalError
+	require.ErrorAs(t, err, &refusal)
+	assert.Equal(t, ReasonEvidenceStale, refusal.Reason)
+}
+
 // A policy stored without a maximum evidence age is judged against the
 // server's configured maximum (contract §5): evidence at that age releases,
 // evidence a second beyond it is refused as stale, and with no configured
@@ -541,7 +575,6 @@ func TestReleaseKeyRefusals(t *testing.T) {
 		{name: "measurement differs", reason: ReasonMeasurement, apprl: func(a *fakeAppraisal) { a.measurements["launch"] = []byte{0xaa, 0xbb, 0xcd} }},
 		{name: "policy exception in log", reason: ReasonPolicyException, apprl: func(a *fakeAppraisal) { a.exceptions = []string{"secure-boot-disabled"} }},
 		{name: "evidence too old", reason: ReasonEvidenceStale, apprl: func(a *fakeAppraisal) { a.evidenceTime = testNow.Add(-5*time.Minute - time.Second) }},
-		{name: "evidence time missing", reason: ReasonEvidenceStale, apprl: func(a *fakeAppraisal) { a.evidenceTime = time.Time{} }},
 		{name: "evidence from the future", reason: ReasonEvidenceFuture, apprl: func(a *fakeAppraisal) { a.evidenceTime = testNow.Add(time.Second) }},
 		{name: "binding mismatch", reason: ReasonKeyBinding, apprl: func(a *fakeAppraisal) { a.boundKey = other.PublicKey().Bytes() }},
 		{name: "binding not SHA-512", reason: ReasonKeyBinding, apprl: func(a *fakeAppraisal) { a.binding = a.binding[:32] }},
