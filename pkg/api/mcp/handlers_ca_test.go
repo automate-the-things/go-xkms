@@ -152,7 +152,7 @@ func TestHandleRevokeCertificate(t *testing.T) {
 			require.NoError(t, err)
 			req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.ca.revoke", Params: paramsJSON, ID: 1}
 			_, err = server.handleRevokeCertificate(ctx, req)
-			require.ErrorIs(t, err, xkms.ErrInvalidRevocationReason)
+			require.ErrorContains(t, err, "unassigned revocation reason")
 			var opErr *KeyOpError
 			require.ErrorAs(t, err, &opErr)
 			assert.Equal(t, ErrCodeInvalidParams, opErr.Code)
