@@ -86,7 +86,6 @@ func TestSign_ReplacedKeyRefused(t *testing.T) {
 	}
 }
 
-
 // replacingClient signs with the key to names once it is set, as a backend
 // does once the key was purged and recreated under the same name, and counts
 // the signatures that replacement made.

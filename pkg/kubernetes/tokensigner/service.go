@@ -28,6 +28,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -38,6 +39,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/encoding/jwt"
+	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/signing"
 )
 
@@ -218,7 +220,8 @@ func (s *Service) signOnce(ctx context.Context, claims string) (*externaljwtv1.S
 	if err != nil {
 		return nil, false, err
 	}
-	if err := s.allowed(key); err != nil {
+	scheme, err := s.allowed(key)
+	if err != nil {
 		return nil, false, err
 	}
 	encoded, err := json.Marshal(header{Alg: key.Algorithm, Kid: key.KeyID, Typ: "JWT"})
@@ -228,7 +231,7 @@ func (s *Service) signOnce(ctx context.Context, claims string) (*externaljwtv1.S
 	head := base64.RawURLEncoding.EncodeToString(encoded)
 	digest := h.New()
 	digest.Write([]byte(head + "." + claims))
-	sig, rotated, err := s.signBound(ctx, key, h, digest.Sum(nil))
+	sig, rotated, err := s.signBound(ctx, key, scheme, h, digest.Sum(nil))
 	if err != nil || rotated {
 		return nil, rotated, err
 	}
@@ -262,17 +265,38 @@ func (s *Service) signingVersion(ctx context.Context) (*signing.PublicKeySet, si
 	return set, key, h, nil
 }
 
-// signBound has the key service sign digest with the current version and
-// binds the signature to key, the version read for the header: the service
-// must report that version, and the signature must verify as key.Algorithm
-// under key.PublicKey. A key purged and recreated under the same name and
+// signBound has the key service sign digest with key, the version read for
+// the header, under scheme, the name allowed checked against the policies.
+// The request names both, so the service refuses another version or scheme
+// before it signs (keyversion.ErrVersionConflict, taken as a rotation): a
+// version the policies were not checked against never signs. The signature
+// is then bound to key: the service must report that version, and the
+// signature must verify as key.Algorithm under key.PublicKey. A key purged and recreated under the same name and
 // version signs under another public key, so its signature is refused with
 // ErrSignatureMismatch, whatever its algorithm. The signature is returned in
 // its JWS form. It reports rotated when another version signed.
-func (s *Service) signBound(ctx context.Context, key signing.PublishedKey, h crypto.Hash, digest []byte) ([]byte, bool, error) {
+func (s *Service) signBound(ctx context.Context, key signing.PublishedKey, scheme cryptoagility.Name, h crypto.Hash, digest []byte) ([]byte, bool, error) {
 	signed, err := s.client.Sign(ctx, &transport.SignRequest{
 		Backend: s.backend, KeyID: s.keyID, Data: digest, Hash: h.String(), DataIsDigest: true,
+		KeyVersion: key.Version, SignatureAlgorithm: string(scheme),
 	})
+	mismatch := func(cause error) error {
+		return &Error{Code: codes.FailedPrecondition, Err: &signing.KeyVersionError{KeyID: s.keyID, Version: key.Version,
+			Err: fmt.Errorf("%w: %s: %w", ErrSignatureMismatch, key.Algorithm, cause)}}
+	}
+	if errors.Is(err, keyversion.ErrVersionConflict) {
+		// A rotation lists another version or algorithm: the header is built
+		// again for it. A listing that still shows key means the key behind
+		// the version is not the one listed.
+		_, now, _, lerr := s.signingVersion(ctx)
+		if lerr != nil {
+			return nil, false, lerr
+		}
+		if now.Version == key.Version && now.Algorithm == key.Algorithm {
+			return nil, false, mismatch(err)
+		}
+		return nil, true, nil
+	}
 	if err != nil {
 		return nil, false, withCode(codes.Internal, err)
 	}
@@ -282,10 +306,6 @@ func (s *Service) signBound(ctx context.Context, key signing.PublishedKey, h cry
 	case key.Version:
 	default:
 		return nil, true, nil
-	}
-	mismatch := func(cause error) error {
-		return &Error{Code: codes.FailedPrecondition, Err: &signing.KeyVersionError{KeyID: s.keyID, Version: key.Version,
-			Err: fmt.Errorf("%w: %s: %w", ErrSignatureMismatch, key.Algorithm, cause)}}
 	}
 	switch pub := key.PublicKey.(type) {
 	case *rsa.PublicKey:
@@ -345,21 +365,22 @@ func (s *Service) Metadata(context.Context, *externaljwtv1.MetadataRequest) (*ex
 
 // allowed checks the version's algorithm against the operator and tenant
 // policies for service-account tokens before anything is signed: a name
-// the policies retire or leave out signs nothing.
-func (s *Service) allowed(key signing.PublishedKey) error {
+// the policies retire or leave out signs nothing. It returns the name it
+// checked, the scheme the sign request then names.
+func (s *Service) allowed(key signing.PublishedKey) (cryptoagility.Name, error) {
 	name, err := cryptoagility.FromRegistry(cryptoagility.RegistryJOSE, cryptoagility.KindSignature, key.Algorithm)
 	if err != nil {
-		return &Error{Code: codes.FailedPrecondition, Err: fmt.Errorf("%w: %s signs with %s: %v", ErrAlgorithmUnsupported, key.KeyID, key.Algorithm, err)}
+		return "", &Error{Code: codes.FailedPrecondition, Err: fmt.Errorf("%w: %s signs with %s: %v", ErrAlgorithmUnsupported, key.KeyID, key.Algorithm, err)}
 	}
 	set, err := cryptoagility.Allowed(cryptoagility.UseServiceAccountToken, cryptoagility.NewSet(name), s.operator, s.tenant, nil)
 	if err != nil {
-		return withCode(codes.Internal, err)
+		return "", withCode(codes.Internal, err)
 	}
 	if !set.Contains(name) {
-		return &Error{Code: codes.FailedPrecondition,
+		return "", &Error{Code: codes.FailedPrecondition,
 			Err: fmt.Errorf("%w: %w: %s signs with %s", ErrAlgorithmNotAllowed, cryptoagility.ErrNoAllowedAlgorithm, key.KeyID, name)}
 	}
-	return nil
+	return name, nil
 }
 
 // verifiable reports whether the policies still let tokens signed with the

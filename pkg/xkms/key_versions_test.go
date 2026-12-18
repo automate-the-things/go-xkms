@@ -140,7 +140,6 @@ func TestRotateKey_SignVerifyAcrossVersions(t *testing.T) {
 	assert.ErrorAs(t, err, new(*keyversion.VersionNotFoundError))
 }
 
-
 // TestSign_RefusesAVersionOrSchemeTheCallerDidNotCheck checks
 // SignRequest.KeyVersion and SignRequest.SignatureAlgorithm: a caller that
 // checked one version and scheme (a token signer against its algorithm

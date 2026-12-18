@@ -33,6 +33,7 @@ import (
 	tpm2backend "github.com/jeremyhahn/go-xkms/pkg/backend/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/kdf"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
+	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/metrics"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/validation"
@@ -329,7 +330,16 @@ func (s *XKMSService) Sign(ctx context.Context, req *transport.SignRequest) (res
 			return nil, &ErrOperationWrap{Sentinel: ErrKeyStoreChanged, Err: fmt.Errorf("backend %q reports store %q, the caller checked %q", validation.SanitizeForLog(req.Backend), got, validation.SanitizeForLog(req.KeyStore))}
 		}
 	}
+	// The version and scheme the caller checked are checked before the use
+	// is counted, and again after admitKey, which may resolve k to a newer
+	// version: the version that signs is the one checked last.
+	if err := checkSignPins(req, k); err != nil {
+		return nil, err
+	}
 	if err := s.admitKey(ctx, k, keypolicy.OpSign); err != nil {
+		return nil, err
+	}
+	if err := checkSignPins(req, k); err != nil {
 		return nil, err
 	}
 	cur, err := k.current()
@@ -364,6 +374,91 @@ func reportedStoreType(b Backend) string {
 		return string(kp.Type())
 	}
 	return string(b.Type())
+}
+
+// checkSignPins refuses req, with keyversion.ErrVersionConflict, when it
+// names a version (SignRequest.KeyVersion) other than k's current one, or a
+// scheme (SignRequest.SignatureAlgorithm) other than the one it selects on
+// that version or the one the version records: the caller checked those, and
+// no other version or scheme signs for it. A request that names neither is
+// not checked.
+func checkSignPins(req *transport.SignRequest, k *versionedKey) error {
+	if req.KeyVersion == 0 && req.SignatureAlgorithm == "" {
+		return nil
+	}
+	cur, err := k.current()
+	if err != nil {
+		return err
+	}
+	conflict := func(format string, args ...any) error {
+		return &ErrOperationWrap{Sentinel: keyversion.ErrVersionConflict, Detail: fmt.Sprintf(format, args...)}
+	}
+	if req.KeyVersion != 0 && req.KeyVersion != cur.number {
+		return conflict("the caller checked version %d, version %d is current", req.KeyVersion, cur.number)
+	}
+	if req.SignatureAlgorithm == "" {
+		return nil
+	}
+	pinned := validation.SanitizeForLog(req.SignatureAlgorithm)
+	selected, err := selectedSignScheme(req, cur.attrs)
+	if err != nil {
+		return err
+	}
+	if selected != req.SignatureAlgorithm {
+		return conflict("the caller checked scheme %q, the request selects %q on version %d", pinned, selected, cur.number)
+	}
+	if cur.attrs.SignatureAlgorithm != x509.UnknownSignatureAlgorithm {
+		if recorded := signatureSchemeName(cur.attrs.SignatureAlgorithm); recorded != req.SignatureAlgorithm {
+			return conflict("the caller checked scheme %q, version %d records %q", pinned, cur.number, recorded)
+		}
+	}
+	return nil
+}
+
+// selectedSignScheme is the cryptographic agility name of the scheme req
+// selects on the key version attrs describes: its padding and hash, as
+// signWith applies them. It is "" when the request selects no named scheme
+// (raw PKCS #1 v1.5 under hash "NONE", a hash no scheme pairs with the key).
+func selectedSignScheme(req *transport.SignRequest, attrs *types.KeyAttributes) (string, error) {
+	switch attrs.KeyAlgorithm {
+	case x509.Ed25519:
+		return signatureSchemeName(x509.PureEd25519), nil
+	case x509.RSA, x509.ECDSA:
+	default:
+		return "", nil
+	}
+	isPSS, err := parseSignaturePadding(req.Padding, attrs.KeyAlgorithm)
+	if err != nil {
+		return "", err
+	}
+	h, err := ResolveHash(req.Hash)
+	if err != nil {
+		return "", err
+	}
+	var schemes map[crypto.Hash]x509.SignatureAlgorithm
+	switch {
+	case attrs.KeyAlgorithm == x509.ECDSA:
+		if h == 0 {
+			// signWith names the hash of a caller-built digest by its length.
+			h = ecdsaDigestHashes[len(req.Data)]
+		}
+		schemes = map[crypto.Hash]x509.SignatureAlgorithm{
+			crypto.SHA256: x509.ECDSAWithSHA256, crypto.SHA384: x509.ECDSAWithSHA384, crypto.SHA512: x509.ECDSAWithSHA512,
+		}
+	case isPSS:
+		schemes = map[crypto.Hash]x509.SignatureAlgorithm{
+			crypto.SHA256: x509.SHA256WithRSAPSS, crypto.SHA384: x509.SHA384WithRSAPSS, crypto.SHA512: x509.SHA512WithRSAPSS,
+		}
+	default:
+		schemes = map[crypto.Hash]x509.SignatureAlgorithm{
+			crypto.SHA256: x509.SHA256WithRSA, crypto.SHA384: x509.SHA384WithRSA, crypto.SHA512: x509.SHA512WithRSA,
+		}
+	}
+	alg, ok := schemes[h]
+	if !ok {
+		return "", nil
+	}
+	return signatureSchemeName(alg), nil
 }
 
 func signWith(ctx context.Context, b Backend, attrs *types.KeyAttributes, req *transport.SignRequest) (*transport.SignResponse, error) {
