@@ -26,6 +26,11 @@ const pkcs11ModuleSuiteDir = "test/integration/pkcs11/module"
 // target's command list with, so it can tell each group's budget is that one.
 const pkcs11ModuleGateTimeout = "17m"
 
+// pkcs11ModuleGateExtraTags is the GO_BUILD_TAGS the gate expands the target's
+// command list with, so it can tell each group's -tags carries the tags a
+// caller adds on top of integration.
+const pkcs11ModuleGateExtraTags = "pkcs11gate_extra_a pkcs11gate_extra_b"
+
 // pkcs11ModuleGroupsAssign finds the PKCS11_MODULE_TEST_GROUPS assignment.
 var pkcs11ModuleGroupsAssign = regexp.MustCompile(`(?m)^PKCS11_MODULE_TEST_GROUPS\s*:?=\s*(.*)$`)
 

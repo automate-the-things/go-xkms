@@ -21,12 +21,17 @@ func pkcs11GateInvocation(tags, pkg, timeout, run string) string {
 func TestPKCS11ModuleRecipeProblemsCatchesARecipeThatDoesNotRunTheGroups(t *testing.T) {
 	groups := []string{"^TestA", "^TestB"}
 	pkg := "./" + pkcs11ModuleSuiteDir + "/..."
-	tags := "codec_cbor,codec_json,integration"
+	tags := "codec_cbor,codec_json,integration," + strings.ReplaceAll(pkcs11ModuleGateExtraTags, " ", ",")
 	good := pkcs11GateInvocation(tags, pkg, pkcs11ModuleGateTimeout, "^TestA") + " && " +
 		pkcs11GateInvocation(tags, pkg, pkcs11ModuleGateTimeout, "^TestB") + " && true"
 
 	if problems := pkcs11ModuleRecipeProblems(pkcs11GateGoodRecipe, good, groups); len(problems) != 0 {
 		t.Errorf("a recipe that runs each group as its own go test was refused: %q", problems)
+	}
+	once := pkcs11GateInvocation(tags, pkg, pkcs11ModuleGateTimeout, "^TestA") + " -count=1 && " +
+		pkcs11GateInvocation(tags, pkg, pkcs11ModuleGateTimeout, "^TestB") + " && true"
+	if problems := pkcs11ModuleRecipeProblems(pkcs11GateGoodRecipe, once, groups); len(problems) != 0 {
+		t.Errorf("a recipe whose group runs each test once with -count=1 was refused: %q", problems)
 	}
 
 	bad := map[string]struct{ recipe, expanded string }{
@@ -67,6 +72,31 @@ func TestPKCS11ModuleRecipeProblemsCatchesARecipeThatDoesNotRunTheGroups(t *test
 			recipe: pkcs11GateGoodRecipe,
 			expanded: pkcs11GateInvocation(tags, pkg, pkcs11ModuleGateTimeout, "^TestA") + " && " +
 				pkcs11GateInvocation("codec_cbor", pkg, pkcs11ModuleGateTimeout, "^TestB") + " && true",
+		},
+		"a group built without the extra GO_BUILD_TAGS": {
+			recipe: pkcs11GateGoodRecipe,
+			expanded: pkcs11GateInvocation(tags, pkg, pkcs11ModuleGateTimeout, "^TestA") + " && " +
+				pkcs11GateInvocation("codec_cbor,codec_json,integration", pkg, pkcs11ModuleGateTimeout, "^TestB") + " && true",
+		},
+		"a group built with only one of the extra GO_BUILD_TAGS": {
+			recipe: pkcs11GateGoodRecipe,
+			expanded: pkcs11GateInvocation(tags, pkg, pkcs11ModuleGateTimeout, "^TestA") + " && " +
+				pkcs11GateInvocation("integration,pkcs11gate_extra_a", pkg, pkcs11ModuleGateTimeout, "^TestB") + " && true",
+		},
+		"a group runs no test (-count=0)": {
+			recipe: pkcs11GateGoodRecipe,
+			expanded: pkcs11GateInvocation(tags, pkg, pkcs11ModuleGateTimeout, "^TestA") + " && " +
+				pkcs11GateInvocation(tags, pkg, pkcs11ModuleGateTimeout, "^TestB") + " -count=0 && true",
+		},
+		"a group runs each test twice (-count=2)": {
+			recipe: pkcs11GateGoodRecipe,
+			expanded: pkcs11GateInvocation(tags, pkg, pkcs11ModuleGateTimeout, "^TestA") + " -count=2 && " +
+				pkcs11GateInvocation(tags, pkg, pkcs11ModuleGateTimeout, "^TestB") + " && true",
+		},
+		"a group sets -count twice": {
+			recipe: pkcs11GateGoodRecipe,
+			expanded: pkcs11GateInvocation(tags, pkg, pkcs11ModuleGateTimeout, "^TestA") + " -count=1 -count=3 && " +
+				pkcs11GateInvocation(tags, pkg, pkcs11ModuleGateTimeout, "^TestB") + " && true",
 		},
 		"a group skips tests": {
 			recipe: pkcs11GateGoodRecipe,
