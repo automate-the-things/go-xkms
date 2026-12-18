@@ -19,8 +19,11 @@ import (
 	"testing"
 
 	deviceattest01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/device-attest-01"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/format/formattest"
 	"github.com/jeremyhahn/go-xkms/pkg/compose"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -42,4 +45,15 @@ func TestStartupFormats_RunConformance(t *testing.T) {
 		})
 	}
 	formattest.RequireEvery(t, reg)
+}
+
+// A registered format with no verifier and no named test that appraises it
+// elsewhere fails the conformance test by name; it is never skipped.
+func TestStartupFormats_AFormatWithoutAVerifierIsNamed(t *testing.T) {
+	reg, err := format.NewRegistry(
+		format.Entry{Name: "new-format", Class: "trustzone"},
+		format.Entry{Name: format.Name(attestation.FormatAndroidKey), Class: "trustzone"},
+	)
+	require.NoError(t, err)
+	assert.Equal(t, []format.Name{"new-format"}, unconformed(reg))
 }
