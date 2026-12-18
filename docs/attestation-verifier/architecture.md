@@ -639,8 +639,8 @@ Tokens signed before `root.class` existed still verify.
 the quote Appraiser (`Quotes`, whose tenant `ek-root` and `ak-root`
 endorsements are the anchors), the `EndorsementIntermediate`, the result
 `Issuer` and a `GenerationSource`; without the first four it returns
-`ErrAppraiserConfig`. `Evidence` carries the tenant, the host's AK and EK
-certificates, the host's binding quote (`Binding`), the vTPM's EK and AK
+`ErrAppraiserConfig`. `Evidence` carries the tenant, the host's AK certificate with its
+intermediates (`HostAKChain`), the host's EK certificate, the host's binding quote (`Binding`), the vTPM's EK and AK
 certificates with their chains, the VM quote (`Quote`), the verifier's
 nonce, the call's `keyrelease.Params` and the name of the VM's reference
 values.
@@ -653,7 +653,7 @@ with its cause.
 
 | # | Check | Refused with |
 |---|---|---|
-| 1 | The host's own result: the latest stored result of exactly the host AK certificate (`Results.Latest`) is verified, has passing `ak-certificate`, `quote` and `baseline` checks, no absent or forged check and no cryptographic failure, and is at most `MaxHostResultAge` old (`DefaultMaxHostResultAge`, 10 minutes). The host EK certificate chains to the tenant's `ek-root` anchors, has no virtual policy, and is the one the host AK names | `ErrHostResultMissing`, `ErrHostNotVerified`, `ErrHostAKCheckMissing`, `ErrHostQuoteCheckMissing`, `ErrHostBootCheckMissing`, `ErrHostNotAffirming`, `ErrHostResultTooOld`, `ErrHostEKMissing`, `ErrHostEKRefused`, `ErrHostIsVirtual`, `ErrHostEKNotOfHostAK` |
+| 1 | The host's own result: the latest stored result of exactly the host AK certificate (`Results.Latest`) is verified, has passing `ak-certificate`, `quote` and `baseline` checks, no absent or forged check and no cryptographic failure, and is at most `MaxHostResultAge` old (`DefaultMaxHostResultAge`, 10 minutes). The host AK certificate chains again at this appraisal, through the delivered intermediates the platform trust-root store has not withdrawn, to the tenant's `ak-root` anchors it has not withdrawn, so a withdrawal after the host's appraisal stops the next VM result. The host EK certificate chains to the tenant's `ek-root` anchors, has no virtual policy, and is the one the host AK names | `ErrHostResultMissing`, `ErrHostNotVerified`, `ErrHostAKCheckMissing`, `ErrHostQuoteCheckMissing`, `ErrHostBootCheckMissing`, `ErrHostNotAffirming`, `ErrHostResultTooOld`, `ErrHostAKRefused`, `ErrHostEKMissing`, `ErrHostEKRefused`, `ErrHostIsVirtual`, `ErrHostEKNotOfHostAK` |
 | 2 | The vTPM's EK certificate chains to the endorsement intermediate, carries the virtual policy, and its subject `vm:<id>@host:<digest>` names the host of step 1: the digest is the SHA-256 of the host EK's SubjectPublicKeyInfo (`evidence.HostEKDigest`) | `ErrVTPMEKMissing`, `ErrVTPMEKIssuer`, `ErrVTPMEKManufacturerRooted`, `ErrVTPMEKNotVirtual`, `ErrVTPMEKSubject`, `ErrVTPMEKOtherHost` |
 | 3 | The vTPM's AK certificate chains to the tenant's `ak-root` anchors, carries the virtual policy, and names the vTPM EK certificate as its permanent identifier | `ErrVTPMAKMissing`, `ErrVTPMAKRefused`, `ErrVTPMAKNotVirtual`, `ErrVTPMAKNotOfEK` |
 | 4 | The host's binding quote verifies under the key of the host AK certificate whose stored result step 1 read, over the binding digest of the nonce and the vTPM AK; the host TPM has not been reset or restarted since its stored result, and the quote's clock is not older than it | `ErrBindingHash`, `ErrBindingQuoteMissing`, `ErrBindingQuoteRefused`, `ErrHostRestarted`, `ErrBindingQuoteStale` |
