@@ -618,9 +618,8 @@ func TestEATProfile_SingleLayerEncodingHasItsOwnOID(t *testing.T) {
 	})
 	t.Run(".102.1, tagged, three layers", func(t *testing.T) {
 		tagged := append([]byte{0xD8, 0x6F}, tfwProfileClaimListed...)
-		got, err := VerifyClaimsSetTrustedFirmware(set(tagged, tfwLayers()), nil)
-		require.NoError(t, err)
-		assert.Equal(t, listedOID, got.Profile)
+		_, err := VerifyClaimsSetTrustedFirmware(set(tagged, tfwLayers()), nil)
+		assert.ErrorIs(t, err, ErrMalformedEatProfile)
 	})
 }
 
@@ -652,5 +651,70 @@ func TestEATProfile_ApplicationReferenceRefusesTrustedFirmware(t *testing.T) {
 		evidence, err := Verify(chain.certs(), v2Options(chain))
 		require.NoError(t, err)
 		require.NotNil(t, evidence.ClaimsTrustedFirmware)
+	})
+}
+
+// A trusted-firmware claims set has one encoding (§1, §5): the OID untagged,
+// every claim in preferred serialization and the claims in core
+// deterministic key order. The certificate path already refuses a tag
+// anywhere in the claims set, so the tagged OID is refused on every path.
+func TestEATProfile_OneEncodingPerClaimsSet(t *testing.T) {
+	set := func(edit func(map[int64][]byte)) *ClaimsSet {
+		other := tfwProfileOther(t)
+		edit(other)
+		return &ClaimsSet{Nonce: v2Nonce(), Other: other}
+	}
+
+	t.Run("the tagged OID", func(t *testing.T) {
+		tagged := set(func(other map[int64][]byte) {
+			other[ClaimEatProfile] = append([]byte{0xD8, 0x6F}, tfwProfileClaim...)
+		})
+		_, err := ClaimsSetProfile(tagged)
+		assert.ErrorIs(t, err, ErrMalformedEatProfile)
+		_, err = VerifyClaimsSetTrustedFirmware(tagged, nil)
+		assert.ErrorIs(t, err, ErrMalformedEatProfile)
+	})
+	for name, edit := range map[string]func(map[int64][]byte){
+		"an oemid in a longer head than it needs": func(other map[int64][]byte) {
+			other[ClaimOemid] = []byte{0x1A, 0x00, 0x00, 0x72, 0xC1}
+		},
+		"a hwmodel length in a longer head than it needs": func(other map[int64][]byte) {
+			other[ClaimHwmodel] = []byte{0x58, 0x03, 0x00, 0x0C, 0x04}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := VerifyClaimsSetTrustedFirmware(set(edit), nil)
+			assert.ErrorIs(t, err, ErrMalformedClaimsSet)
+		})
+	}
+
+	// encode writes the claims set with its keys in order, so a test can
+	// present them out of core deterministic order.
+	encode := func(order []int64) []byte {
+		other := tfwProfileOther(t)
+		uccs := []byte{0xA0 | byte(len(order))}
+		for _, key := range order {
+			uccs = append(uccs, coreCBOR(t, key)...)
+			if key == ClaimEatNonce {
+				uccs = append(uccs, coreCBOR(t, v2Nonce())...)
+				continue
+			}
+			uccs = append(uccs, other[key]...)
+		}
+		value, err := asn1.Marshal(uccsEvidence{Uccs: uccs})
+		require.NoError(t, err)
+		return value
+	}
+	t.Run("Verify, the claims in key order", func(t *testing.T) {
+		chain := newTestChain(t, withRawUccs(encode([]int64{ClaimEatNonce, ClaimUeid, ClaimOemid, ClaimHwmodel, ClaimEatProfile, ClaimMeasurements})))
+		evidence, err := Verify(chain.certs(), v2Options(chain))
+		require.NoError(t, err)
+		require.NotNil(t, evidence.ClaimsTrustedFirmware)
+	})
+	t.Run("Verify, the claims out of key order", func(t *testing.T) {
+		chain := newTestChain(t, withRawUccs(encode([]int64{ClaimMeasurements, ClaimEatNonce, ClaimUeid, ClaimOemid, ClaimHwmodel, ClaimEatProfile})))
+		evidence, err := Verify(chain.certs(), v2Options(chain))
+		assert.ErrorIs(t, err, ErrMalformedClaimsSet)
+		assert.Nil(t, evidence)
 	})
 }
