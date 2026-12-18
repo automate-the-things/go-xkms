@@ -243,7 +243,6 @@ func platformCaller() *auth.Identity {
 	}
 }
 
-
 // platformState is the sign server's token-state client: it calls the key
 // service's token-state store as the platform caller, the account Refresh and
 // CreateKey read and write the slots' token records on. The storage layer
