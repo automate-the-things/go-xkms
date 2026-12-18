@@ -569,6 +569,31 @@ func TestAppraise_GenerationUnknownForVMRefused(t *testing.T) {
 	w.refused(ErrGenerationUnknown)
 }
 
+// An unknown generation never masks the VM quote's or the reference
+// values' refusal: the generation is read only once both pass.
+func TestAppraise_QuoteRefusalBeforeGenerationUnknown(t *testing.T) {
+	t.Run("vm quote", func(t *testing.T) {
+		w := newWorld(t)
+		w.app.Generations = generations{"vm-2": 3}
+		values := appraisaltest.PCRValues(0, 4, 7)
+		values[4] = make([]byte, sha256.Size)
+		w.ev.Quote = pcrMap(t, w.vtpmAK, w.ev.Nonce, values)
+		w.refused(ErrVMRegisterNotInReferenceValues)
+	})
+	t.Run("reference values", func(t *testing.T) {
+		w := newWorld(t)
+		w.app.Generations = generations{"vm-2": 3}
+		w.ev.ReferenceValues = "not-stored"
+		w.refused(ErrReferenceValuesMissing)
+	})
+	t.Run("no quote", func(t *testing.T) {
+		w := newWorld(t)
+		w.app.Generations = generations{"vm-2": 3}
+		w.ev.Quote = nil
+		w.refused(ErrVMQuoteRefused)
+	})
+}
+
 func TestAppraise_VMRegisterNotInReferenceValuesRefused(t *testing.T) {
 	w := newWorld(t)
 	values := appraisaltest.PCRValues(0, 4, 7)

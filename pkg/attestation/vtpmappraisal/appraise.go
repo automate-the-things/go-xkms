@@ -227,16 +227,10 @@ func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error)
 	}
 
 	// 5. The VM quote against the named reference values, then the
-	// generation.
+	// generation: it is read only once the quote and its reference values
+	// pass, so an unknown generation never masks their refusal.
 	if a.Generations == nil {
 		return nil, ErrGenerationSourceMissing
-	}
-	generation, found, err := a.Generations.Generation(ctx, vmID)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrGenerationUnknown, err)
-	}
-	if !found || generation == 0 {
-		return nil, ErrGenerationUnknown
 	}
 
 	// 6. The result, never above the host's: the issuer gives the
@@ -256,13 +250,20 @@ func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error)
 		Basis:          results.Basis{ReferenceValues: ev.ReferenceValues, HostAppraisal: record.Result.ID},
 		RootClass:      claims.RootVirtual,
 		VTPMBoundary:   claims.BoundaryHypervisor,
-		VTPMGeneration: generation,
 		HostClass:      claims.HostClassNone,
 		HostResult:     hostTier,
 	}
 	var signed *results.Result
 	var token string
 	err = a.appraiseVMQuote(ctx, ev, func(appraisalID string) (string, error) {
+		generation, found, err := a.Generations.Generation(ctx, vmID)
+		if err != nil {
+			return "", fmt.Errorf("%w: %v", ErrGenerationUnknown, err)
+		}
+		if !found || generation == 0 {
+			return "", ErrGenerationUnknown
+		}
+		vm.VTPMGeneration = generation
 		s, t, err := a.Issuer.IssueVM(ev.Tenant, appraisalID, vm)
 		if err != nil {
 			return "", fmt.Errorf("vtpm appraisal: sign the vm result: %w", err)
