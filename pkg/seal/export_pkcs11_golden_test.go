@@ -45,6 +45,12 @@ func ReadSealedRootKeyGolden(t *testing.T, path string, id StrategyID, fields, m
 	return readSealedRootKeyGolden(t, path, id, fields, metadata)
 }
 
+// RequireSealerWritesFields is requireSealerWritesFields.
+func RequireSealerWritesFields(t *testing.T, strategy GoldenRootKeyStrategy, id StrategyID, fields, metadata []string) {
+	t.Helper()
+	requireSealerWritesFields(t, strategy, id, fields, metadata)
+}
+
 // RenamePayloadField is renamePayloadField.
 func RenamePayloadField(t *testing.T, sealed *SealedRootKey, field, to string) *SealedRootKey {
 	t.Helper()
