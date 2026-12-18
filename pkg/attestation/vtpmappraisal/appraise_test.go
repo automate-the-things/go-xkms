@@ -38,6 +38,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/results"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/keyrelease"
@@ -469,6 +470,50 @@ func TestAppraise_WarningHostRefused(t *testing.T) {
 	w := newWorld(t)
 	w.record.RootClass = ""
 	w.refused(ErrHostNotAffirming)
+}
+
+// removedRoots is a platform trust-root store that has removed the
+// certificates of the given fingerprints and quarantines none.
+type removedRoots []string
+
+func (r removedRoots) RemovedFingerprints() ([]string, error) { return r, nil }
+
+func (removedRoots) CertificatesByPurpose(truststore.CertPurpose) ([]*x509.Certificate, error) {
+	return nil, nil
+}
+
+// A vTPM endorsement intermediate the platform trust-root store has
+// withdrawn issues no vTPM EK: no vm result is signed on it.
+func TestAppraise_WithdrawnEndorsementIntermediateRefused(t *testing.T) {
+	w := newWorld(t)
+	appraisal.WithPlatformRoots(removedRoots{truststore.Fingerprint(w.intermediate.Certificate)})(w.quotes)
+	w.refused(ErrVTPMEKIssuer)
+}
+
+// A host EK authority the platform trust-root store has withdrawn anchors
+// no host EK, though the tenant still endorses it and the stored host
+// result is fresh.
+func TestAppraise_WithdrawnHostEKAuthorityRefused(t *testing.T) {
+	w := newWorld(t)
+	appraisal.WithPlatformRoots(removedRoots{truststore.Fingerprint(w.manufacturer.Certificate)})(w.quotes)
+	w.refused(ErrHostEKRefused)
+}
+
+// A failing platform trust-root store refuses the appraisal: its
+// withdrawals are never taken as none.
+func TestAppraise_PlatformRootsErrorRefused(t *testing.T) {
+	w := newWorld(t)
+	appraisal.WithPlatformRoots(failingRoots{})(w.quotes)
+	w.refused(ErrAppraiserConfig)
+}
+
+// failingRoots is a platform trust-root store that cannot be read.
+type failingRoots struct{}
+
+func (failingRoots) RemovedFingerprints() ([]string, error) { return nil, errors.New("store down") }
+
+func (failingRoots) CertificatesByPurpose(truststore.CertPurpose) ([]*x509.Certificate, error) {
+	return nil, errors.New("store down")
 }
 
 func TestAppraise_NoIssuerRefused(t *testing.T) {
