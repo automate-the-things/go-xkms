@@ -20,7 +20,6 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -32,7 +31,6 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
-	"google.golang.org/protobuf/encoding/protowire"
 	kmsapi "k8s.io/kms/apis/v2"
 
 	apigrpc "github.com/jeremyhahn/go-xkms/pkg/api/grpc"
@@ -370,71 +368,19 @@ func TestRun_OtherTenantsKeyNotFound(t *testing.T) {
 	}
 }
 
+// TestRun_NoStoredRecordFlags: the binary only serves the socket; it has
+// no stored-record check, which no SPEC row names.
+func TestRun_NoStoredRecordFlags(t *testing.T) {
+	for _, flag := range []string{"-check-stored", "-want-key-id", "-provider"} {
+		var out bytes.Buffer
+		err := run(context.Background(), []string{"-config", "/nonexistent/config.yaml", flag, "x"}, &out)
+		if err == nil || !strings.Contains(err.Error(), "flag provided but not defined: "+flag) {
+			t.Errorf("run %s = %v; want the flag refused as undefined", flag, err)
+		}
+	}
+}
+
 // isNotFound reports whether msg says the key was not found.
-func TestRun_CheckStored(t *testing.T) {
-	x := startXkmsd(t)
-	admin := x.client(t, tenantA)
-	newKey(t, admin, "old-kek")
-	newKey(t, admin, "new-kek")
-	ctx := rpcContext(t)
-	enc, err := startPlugin(t, x, tenantA, "old-kek").Encrypt(ctx, &kmsapi.EncryptRequest{Uid: "1", Plaintext: []byte("0123456789abcdef0123456789abcdef")})
-	if err != nil {
-		t.Fatalf("Encrypt: %v", err)
-	}
-	// The record as the API server stores it: the provider prefix, then
-	// an EncryptedObject (data 1, key_id 2, sealed seed 3).
-	var obj []byte
-	obj = protowire.AppendTag(obj, 1, protowire.BytesType)
-	obj = protowire.AppendBytes(obj, []byte("sealed Secret"))
-	obj = protowire.AppendTag(obj, 2, protowire.BytesType)
-	obj = protowire.AppendString(obj, enc.KeyId)
-	obj = protowire.AppendTag(obj, 3, protowire.BytesType)
-	obj = protowire.AppendBytes(obj, enc.Ciphertext)
-	listing, err := json.Marshal(map[string]any{
-		"kvs":   []map[string][]byte{{"key": []byte("/registry/secrets/default/s"), "value": append([]byte("k8s:enc:kms:v2:xkms:"), obj...)}},
-		"count": 1,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(t.TempDir(), "records.json")
-	if err := os.WriteFile(path, listing, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	for _, tc := range []struct {
-		name    string
-		keys    []string
-		want    string
-		wantErr bool
-	}{
-		{"old key still listed", []string{"new-kek", "old-kek"}, "check complete: 1 records", false},
-		{"old key dropped", []string{"new-kek"}, "unreadable: /registry/secrets/default/s", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			config, socket := writeConfig(t, x, tenantA, tc.keys[0], tc.keys[1:]...)
-			var out bytes.Buffer
-			err := run(ctx, []string{"-config", config, "-check-stored", path}, &out)
-			if (err != nil) != tc.wantErr || !strings.Contains(out.String(), tc.want) {
-				t.Fatalf("run -check-stored = %v\n%s\nwant %q", err, out.String(), tc.want)
-			}
-			if _, err := os.Stat(socket); err == nil {
-				t.Fatal("-check-stored opened the socket")
-			}
-		})
-	}
-	var out bytes.Buffer
-	if err := run(ctx, []string{"-config", writeConfigPath(t, x), "-check-stored", path, "-want-key-id", "new-kek/1"}, &out); err == nil || !strings.Contains(out.String(), "old key_id") {
-		t.Fatalf("run -want-key-id new-kek/1 = %v\n%s; want the old record named", err, out.String())
-	}
-}
-
-// writeConfigPath is writeConfig for tenantA with both test keys listed.
-func writeConfigPath(t *testing.T, x *xkmsd) string {
-	config, _ := writeConfig(t, x, tenantA, "new-kek", "old-kek")
-	return config
-}
-
 func isNotFound(msg string) bool {
 	m := strings.ToLower(msg)
 	return strings.Contains(m, "not found") || strings.Contains(m, "notfound")
