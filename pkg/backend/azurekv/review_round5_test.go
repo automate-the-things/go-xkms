@@ -23,6 +23,7 @@ import (
 
 	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azkeys"
 
+	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
@@ -184,5 +185,45 @@ func TestAdopt_RetryDropsTheBareRecordAfterTheDeleteFailed(t *testing.T) {
 	}
 	if _, err := storage.GetKey(ctx, b.config.KeyStorage, attrs.CN); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("the bare record is still there after the retry: %v", err)
+	}
+}
+
+// TestSave_TenantRecordWithoutAPreviousRecordCarriesTheBinding: when a
+// tenant's record is missing, the record it saves must carry the binding the
+// vault object's owner tags verify; one with neither ownership field would
+// list under the system tenant (go-xkms#3292).
+func TestSave_TenantRecordWithoutAPreviousRecordCarriesTheBinding(t *testing.T) {
+	ctx := context.Background()
+	b, _, _ := tenantCheckBackend(t)
+	attrs := tenantAttrs("lost-record", "tenant-a")
+	if _, err := b.CreateKey(attrs); err != nil {
+		t.Fatalf("CreateKey() error = %v", err)
+	}
+	if err := storage.DeleteKey(ctx, b.config.KeyStorage, vaultName(attrs)); err != nil {
+		t.Fatalf("DeleteKey(record) error = %v", err)
+	}
+
+	unbound := []byte(`{"cn":"lost-record","key_type":"SIGNING","algorithm":"RSA"}`)
+	if err := b.Save(attrs, unbound, backend.FSEXT_PRIVATE_BLOB, true); !errors.Is(err, ErrKeyTenantMismatch) {
+		t.Fatalf("tenant Save() of a record with no binding error = %v, want ErrKeyTenantMismatch", err)
+	}
+	other := []byte(`{"cn":"lost-record","key_type":"SIGNING","algorithm":"RSA","tenant_id":"tenant-b","tenant_bound":true}`)
+	if err := b.Save(attrs, other, backend.FSEXT_PRIVATE_BLOB, true); !errors.Is(err, ErrKeyTenantMismatch) {
+		t.Fatalf("tenant Save() of a record bound to another tenant error = %v, want ErrKeyTenantMismatch", err)
+	}
+
+	listed, err := b.ListKeys(ctx)
+	if err != nil {
+		t.Fatalf("ListKeys() error = %v", err)
+	}
+	for _, ka := range listed {
+		if ka.CN == "lost-record" {
+			t.Fatalf("ListKeys reports lost-record under tenant %q after refused saves", ka.TenantID)
+		}
+	}
+
+	bound := []byte(`{"cn":"lost-record","key_type":"SIGNING","algorithm":"RSA","tenant_id":"tenant-a","tenant_bound":true}`)
+	if err := b.Save(attrs, bound, backend.FSEXT_PRIVATE_BLOB, true); err != nil {
+		t.Fatalf("tenant Save() of its bound record error = %v", err)
 	}
 }

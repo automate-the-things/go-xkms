@@ -480,6 +480,11 @@ func (b *Backend) checkSave(ctx context.Context, attrs *types.KeyAttributes, dat
 		}
 	case !errors.Is(err, storage.ErrNotFound):
 		return &errs.Joined{Lead: ErrMetadataStorage, Detail: fmt.Sprintf("failed to read key metadata for %q", attrs.CN), Cause: err}
+	case attrs.TenantID != "":
+		// No record yet: the binding a tenant's record must carry is the
+		// one the vault object's owner tags just verified, so the record
+		// is never listed under another tenant or the system tenant.
+		bindTenant(previous, attrs.TenantID)
 	}
 
 	var next map[string]interface{}
