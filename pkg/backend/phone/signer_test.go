@@ -102,7 +102,7 @@ func TestPhoneSigner_Sign_RPCError(t *testing.T) {
 	signer := newPhoneSigner(b, "test-key", "ES256", &key.PublicKey)
 
 	_, err = signer.Sign(rand.Reader, []byte("digest"), crypto.SHA256)
-	if err != ErrSigningFailed {
+	if !errors.Is(err, ErrSigningFailed) {
 		t.Errorf("expected ErrSigningFailed, got %v", err)
 	}
 }
@@ -227,7 +227,7 @@ func TestPhoneSigner_Sign_TransportError(t *testing.T) {
 	signer := newPhoneSigner(b, "test-key", "ES256", &key.PublicKey)
 
 	_, err = signer.Sign(rand.Reader, []byte("digest"), crypto.SHA256)
-	if err != ErrSigningFailed {
+	if !errors.Is(err, ErrSigningFailed) {
 		t.Errorf("expected ErrSigningFailed, got %v", err)
 	}
 }
@@ -245,7 +245,7 @@ func TestPhoneSigner_Sign_BackendClosed(t *testing.T) {
 	_ = b.Close()
 
 	_, err = signer.Sign(rand.Reader, []byte("digest"), crypto.SHA256)
-	if err != ErrSigningFailed {
+	if !errors.Is(err, ErrSigningFailed) {
 		t.Errorf("expected ErrSigningFailed (wrapping ErrBackendClosed), got %v", err)
 	}
 }
