@@ -143,7 +143,7 @@ func TestApplyRootList_LostCompareAndSwapIsJudgedAgainstTheWinner(t *testing.T) 
 	require.ErrorIs(t, err, ErrRootListStale)
 	require.Equal(t, 2, reads, "the lost compare-and-swap was not read again")
 
-	held, ok, err := store.RootListPosition(ctx, PurposeTPMManufacturer)
+	held, ok, err := store.rootListPosition(ctx, PurposeTPMManufacturer)
 	require.NoError(t, err)
 	require.True(t, ok)
 	assert.Equal(t, uint64(2), held.Sequence)
