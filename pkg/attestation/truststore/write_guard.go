@@ -36,6 +36,12 @@ const writeGuardName = "writes"
 // it cannot write after the guard has passed to another writer.
 const writeGuardLease = 30 * time.Second
 
+// writeGuardMargin is how long before its lease ends a holder stops
+// writing: a write it starts in time commits before another writer may
+// take the guard over, whatever the storage's latency or the writers'
+// clock skew up to the margin.
+const writeGuardMargin = writeGuardLease / 3
+
 // writeGuardPoll is how long a writer waits before reading a held guard
 // again.
 const writeGuardPoll = 5 * time.Millisecond
