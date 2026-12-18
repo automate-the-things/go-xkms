@@ -14,6 +14,8 @@
 package xkms
 
 import (
+	"crypto/x509"
+
 	pkgxkms "github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -55,6 +57,13 @@ type EmbeddedServiceConfig struct {
 	// caller's live DEK versions through (a go-qrdb Client's DEK()). Nil
 	// reports no DEKs.
 	DEKs DEKClient
+
+	// EndorsementIntermediate is the TPM endorsement intermediate of the
+	// host's CA (TrustedCA EndorsementIssuerCertificate), the issuer of its
+	// EK certificates. The attestation Verifier classifies an EK it issued
+	// as platform-rooted. Nil leaves only the tenants' ek-root endorsements
+	// to classify an EK.
+	EndorsementIntermediate *x509.Certificate
 }
 
 // NewEmbeddedService builds and initializes the in-process XKMS service with a
@@ -130,7 +139,11 @@ func NewEmbeddedService(cfg EmbeddedServiceConfig) (XKMSServicer, error) {
 	if cfg.DEKs != nil {
 		svc.SetDEKStatusSource(cfg.DEKs)
 	}
-	appraiser, err := NewAttestationAppraiser(appraisalStore, WithAttestationSigningKeySource(svc), WithAttestationResults(appraisalResults))
+	appraiserOpts := []AttestationAppraiserOption{WithAttestationSigningKeySource(svc), WithAttestationResults(appraisalResults)}
+	if cfg.EndorsementIntermediate != nil {
+		appraiserOpts = append(appraiserOpts, WithAttestationEndorsementIntermediate(cfg.EndorsementIntermediate))
+	}
+	appraiser, err := NewAttestationAppraiser(appraisalStore, appraiserOpts...)
 	if err != nil {
 		pkgxkms.Reset()
 		return nil, err
