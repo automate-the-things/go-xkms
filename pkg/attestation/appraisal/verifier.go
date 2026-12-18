@@ -500,6 +500,27 @@ type Appraiser struct {
 	// endorsementIntermediate is the issuer of platform and virtual TPM EK
 	// certificates; nil classes no EK as platform-rooted.
 	endorsementIntermediate *x509.Certificate
+	// tenantEndorsementIntermediates resolves the TPM endorsement
+	// intermediates of a tenant's own CA hierarchy; an EK issued under one
+	// is platform-rooted. Nil resolves none.
+	tenantEndorsementIntermediates TenantEndorsementIntermediates
+}
+
+// TenantEndorsementIntermediates returns the TPM endorsement intermediates
+// a tenant's own CA hierarchy issues EK certificates under (ACME endorse-01
+// through a tenant tpm-endorsement CA), whatever their status: an EK issued
+// under one was issued by the platform, not by a TPM manufacturer.
+type TenantEndorsementIntermediates func(ctx context.Context, tenant string) ([]*x509.Certificate, error)
+
+// WithTenantEndorsementIntermediates sets the source of each tenant's own
+// TPM endorsement intermediates. A quote whose tied EK certificate chains to
+// one of them is platform-rooted, even when the tenant also endorses that
+// issuer, or a CA above it, as an ek-root: a platform-issued EK never
+// satisfies a hardware-only policy. A source error fails the appraisal.
+func WithTenantEndorsementIntermediates(source TenantEndorsementIntermediates) Option {
+	return func(a *Appraiser) {
+		a.tenantEndorsementIntermediates = source
+	}
 }
 
 // WithLaunchRegisters names the registers a container runtime extends at
@@ -1236,8 +1257,9 @@ func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, ch
 // certificates only: ak itself and the EK certificate chain ekPEM, which
 // counts only when ak names it. The virtual TPM policy is read first: a
 // certificate that carries it is a virtual TPM's whatever it chains to.
-// An EK under the endorsement intermediate is platform-rooted, one under a
-// tenant's ek-root (a TPM manufacturer's CA) hardware-rooted. Anything else,
+// An EK under the endorsement intermediate or one of the tenant's own
+// endorsement intermediates is platform-rooted, read before any ek-root;
+// one under a tenant's ek-root (a TPM manufacturer's CA) hardware-rooted. Anything else,
 // and an AK with no EK tied to it, has no class.
 func (a *Appraiser) rootClass(ctx context.Context, tenant string, ak *x509.Certificate, ekPEM []byte, now time.Time) (claims.RootClass, error) {
 	if evidence.HasVirtualTPMPolicy(ak) {
@@ -1263,13 +1285,32 @@ func (a *Appraiser) rootClass(ctx context.Context, tenant string, ak *x509.Certi
 	// Nor does one establish anything as a supplied intermediate: a path
 	// through a withdrawn certificate is no path, whichever root it ends at.
 	chain = withoutWithdrawn(chain, withdrawn)
+	// The platform's issuers are read before any manufacturer root: the
+	// CA's endorsement intermediate and the tenant's own, so an EK the
+	// platform issued is platform-rooted even when the tenant endorses its
+	// issuer as an ek-root.
+	issuers := make([]*x509.Certificate, 0, 1)
 	if a.endorsementIntermediate != nil {
-		if _, isWithdrawn := withdrawn[truststore.Fingerprint(a.endorsementIntermediate)]; !isWithdrawn {
-			pool := x509.NewCertPool()
-			pool.AddCert(a.endorsementIntermediate)
-			if evidence.VerifyEKCertificate(ek, chain, evidence.EKCertificateOptions{Roots: pool, Now: now}) == nil {
-				return claims.RootPlatformRooted, nil
+		issuers = append(issuers, a.endorsementIntermediate)
+	}
+	if a.tenantEndorsementIntermediates != nil {
+		own, err := a.tenantEndorsementIntermediates(ctx, tenant)
+		if err != nil {
+			return "", fmt.Errorf("resolve the tenant's endorsement intermediates: %w", err)
+		}
+		for _, issuer := range own {
+			if issuer != nil {
+				issuers = append(issuers, issuer)
 			}
+		}
+	}
+	if issuers = withoutWithdrawn(issuers, withdrawn); len(issuers) > 0 {
+		pool := x509.NewCertPool()
+		for _, issuer := range issuers {
+			pool.AddCert(issuer)
+		}
+		if evidence.VerifyEKCertificate(ek, chain, evidence.EKCertificateOptions{Roots: pool, Now: now}) == nil {
+			return claims.RootPlatformRooted, nil
 		}
 	}
 	roots, err := a.loadEndorsements(ctx, tenant, EndorsementEKRoot)
