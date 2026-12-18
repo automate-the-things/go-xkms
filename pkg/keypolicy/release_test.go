@@ -98,6 +98,48 @@ func TestStoreRefusesInvalidReleaseCondition(t *testing.T) {
 	assert.Equal(t, validCondition(), after.Policy.Release, "the refused update leaves the stored condition")
 }
 
+
+// A record stored with a release condition that no longer validates can
+// still be revoked or disabled: a write that keeps the stored condition
+// unchanged is not refused for it, while a write that changes it still is.
+func TestStoreKeepsUnchangedStoredReleaseCondition(t *testing.T) {
+	ctx := context.Background()
+	s, raw := newTestStore(t)
+
+	bad := validCondition()
+	bad.MinRootClass = claims.RootVirtual // no boundary named
+	rec := Implicit("k", "software")
+	rec.Policy = &Policy{Version: 1, Release: bad}
+	name, err := recordName("acme", rec.Backend, rec.KeyID)
+	require.NoError(t, err)
+	require.NoError(t, raw.Save(ctx, &Entity{Name: name, Record: *rec}))
+
+	stored, found, err := s.Load(ctx, "acme", "software", "k")
+	require.NoError(t, err)
+	require.True(t, found)
+
+	disabled := stored.Clone()
+	disabled.Status = StatusDisabled
+	swapped, err := s.CompareAndPut(ctx, "acme", stored, disabled)
+	require.NoError(t, err, "disabling keeps the stored condition")
+	require.True(t, swapped)
+
+	revoked := disabled.Clone()
+	revoked.Status = StatusRevoked
+	require.NoError(t, s.Put(ctx, "acme", revoked), "revoking keeps the stored condition")
+	after, _, err := s.Load(ctx, "acme", "software", "k")
+	require.NoError(t, err)
+	assert.Equal(t, StatusRevoked, after.Status)
+
+	changed := after.Clone()
+	changed.Policy.Release.VTPMBoundaries = []string{"svsm"}
+	var invalid *InvalidReleaseConditionError
+	require.ErrorAs(t, s.Put(ctx, "acme", changed), &invalid)
+	swapped, err = s.CompareAndPut(ctx, "acme", after, changed)
+	require.ErrorAs(t, err, &invalid)
+	assert.False(t, swapped)
+}
+
 func TestReleaseConditionMaxEvidenceAge(t *testing.T) {
 	assert.Equal(t, 5*time.Minute, validCondition().MaxEvidenceAge())
 }
