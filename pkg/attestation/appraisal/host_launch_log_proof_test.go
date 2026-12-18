@@ -254,6 +254,13 @@ func TestAppraiseHost_QuotedRegisterNotSelectedForReplayIsNotUnquoted(t *testing
 			bank: "sha256",
 			want: "replayed launch PCR 16 in bank sha256; logged and quoted but not selected for replay: PCR 17",
 		},
+		{
+			// The quote signed the SHA-256 PCR 17, not the SHA-384 one
+			// the log records: that entry is unquoted.
+			name: "OtherBank",
+			bank: "sha384",
+			want: "replayed launch PCR 16 in bank sha256; logged in bank sha384, not quoted, unproven: PCR 17",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			spanning := append([]MeasurementLogEntry(nil), log...)
@@ -440,6 +447,3 @@ func TestAppraiseHost_BrokenChainWithoutVerifiedQuoteIsForged(t *testing.T) {
 	ev.LaunchLog = log
 	assertHostLaunchLogAbsent(t, w, ev)
 }
-
-// Without a verified quote a present log is still judged on its chain: a
-// broken chain is forged, a sound one is absent.
