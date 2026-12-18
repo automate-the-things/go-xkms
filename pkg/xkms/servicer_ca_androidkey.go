@@ -14,8 +14,12 @@
 package xkms
 
 import (
+	"bytes"
+	"context"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -25,6 +29,8 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation"
 	android "github.com/jeremyhahn/go-xkms/pkg/attestation/android"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
 
 // AttestationFormatAndroidKey is the wire tag for Android key attestation
@@ -210,6 +216,73 @@ func (s *XKMSService) verifyAndroidCSRAttestation(req *transport.SignCSRRequest)
 		"security_level", level,
 		"device_locked", rot != nil && rot.DeviceLocked)
 	return nil
+}
+
+// AndroidKeyFormatVerifier returns the format-registry verifier of Android
+// key attestation (androidKeyVerifier).
+func AndroidKeyFormatVerifier() format.Verifier { return androidKeyVerifier{} }
+
+// androidKeyVerifier is the format-registry verifier of Android key
+// attestation. Its evidence is a SignCSR request (JSON) carrying the CSR and
+// the attestation chain, its nonce the attestation challenge, and its anchors
+// the server (*XKMSService) whose attestation anchors and Android enrollment
+// policy judge it. It runs the SignCSR gate, verifyCSRAttestation: the chain
+// anchored at the server's android-key-attestation anchors, the challenge and
+// the CSR's key as the attested key, and the Android policy. Evidence given
+// with anchors that are not a server's, such as device-attest-01's, is
+// refused naming the format as one that carrier has no verifier for
+// (*format.NoVerifierError).
+type androidKeyVerifier struct{}
+
+// Verify implements format.Verifier.
+func (androidKeyVerifier) Verify(_ context.Context, ev format.Evidence) (*format.Result, error) {
+	svc, ok := ev.Anchors.(*XKMSService)
+	if !ok || svc == nil {
+		return nil, &errs.Joined{
+			Lead:   ErrAttestationNotConfigured,
+			Detail: "android key attestation is verified against a server's attestation anchors",
+			Cause:  &format.NoVerifierError{Name: format.Name(AttestationFormatAndroidKey)},
+		}
+	}
+	var req transport.SignCSRRequest
+	if err := json.Unmarshal(ev.Payload, &req); err != nil {
+		return nil, &ErrOperationWrap{Sentinel: ErrAttestationVerificationFailed, Detail: "the evidence is not a SignCSR request", Err: err}
+	}
+	if req.AttestationFormat != "" && normalizeAttestationFormat(req.AttestationFormat) != AttestationFormatAndroidKey {
+		return nil, &ErrOperationWrap{
+			Sentinel: ErrAttestationVerificationFailed,
+			Detail:   fmt.Sprintf("format %q evidence given to the android key attestation verifier", format.Name(req.AttestationFormat).Bounded()),
+		}
+	}
+	req.AttestationFormat = AttestationFormatAndroidKey
+	req.AttestationNonce = ev.Nonce
+	if err := svc.verifyCSRAttestation(&req); err != nil {
+		return nil, err
+	}
+	device, err := androidAttestingDevice(req.AttestationChain)
+	if err != nil {
+		return nil, err
+	}
+	return &format.Result{Format: format.Name(AttestationFormatAndroidKey), Device: device}, nil
+}
+
+// androidAttestingDevice names the device of an anchored Android attestation
+// chain by the attestation key that certified its leaf, chain[1]: the hex
+// SHA-256 of that key's SubjectPublicKeyInfo. A leaf a root certified
+// directly names no device.
+func androidAttestingDevice(chain [][]byte) (string, error) {
+	if len(chain) < 2 {
+		return "", &ErrOperationWrap{Sentinel: ErrAttestationVerificationFailed, Detail: "no attestation key certified the attested key"}
+	}
+	attester, err := x509.ParseCertificate(chain[1])
+	if err != nil {
+		return "", &ErrOperationWrap{Sentinel: ErrAttestationVerificationFailed, Detail: "the attestation key certificate does not parse", Err: err}
+	}
+	if bytes.Equal(attester.RawSubject, attester.RawIssuer) {
+		return "", &ErrOperationWrap{Sentinel: ErrAttestationVerificationFailed, Detail: "a root, not a device's attestation key, certified the attested key"}
+	}
+	sum := sha256.Sum256(attester.RawSubjectPublicKeyInfo)
+	return hex.EncodeToString(sum[:]), nil
 }
 
 // matchApplication checks the attested application against the allow-list.
