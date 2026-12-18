@@ -119,6 +119,34 @@ func TestBuild_WiredAppraiserNeverFallsBackToTheComposedStore(t *testing.T) {
 	require.ErrorIs(t, err, appraisal.ErrStoreUnavailable)
 }
 
+// Wiring the same stores into a second service leaves the first service's
+// appraiser reading the first service's trust-root store: a withdrawal the
+// second service's store holds does not reach an appraisal the first
+// service answers.
+func TestStores_WireSecondServiceKeepsTheFirstAppraiser(t *testing.T) {
+	ctx := context.Background()
+	first := hostdeps.NewService(t)
+	st, err := Build(ctx, fullDeps(t, first))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, st.Close()) })
+	st.Wire(first)
+	akCA, appraise := composedAKAppraisal(t, first)
+	require.NoError(t, st.TrustRoots.Add(ctx, akCA.Certificate, &truststore.AddCertificateOptions{Purpose: truststore.PurposeTPMManufacturer}))
+
+	second := hostdeps.NewService(t)
+	st.Wire(second)
+	replacement, err := truststore.NewDAOStore(testutil.NewMemoryDAOFactory())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = replacement.Close() })
+	require.NoError(t, replacement.Add(ctx, akCA.Certificate, &truststore.AddCertificateOptions{Purpose: truststore.PurposeTPMManufacturer}))
+	require.NoError(t, replacement.Delete(ctx, truststore.Fingerprint(akCA.Certificate)))
+	second.SetTrustRootStore(replacement)
+
+	result, err := appraise()
+	require.NoError(t, err)
+	require.True(t, result.Verified, "the second service's store judged the first service's appraisal: %+v", result.Checks)
+}
+
 // A trust-root database that fails to build turns off the trust-root store
 // only: the appraiser is still composed, so endorsement and reference-value
 // administration is served, and an appraisal, which cannot tell a withdrawn
