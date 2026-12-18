@@ -364,7 +364,7 @@ v0.49.0-alpha, which predates the move).
   launch register a verified quote vouches for: an altered log yields none.
   An Appraiser with a results store keeps every result under its identifier
   (`Results.Get`), besides the latest result of each attestation key.
-- **Hosts and containers.** `AppraiseHost` (`pkg/attestation/appraisal/host.go:172`)
+- **Hosts and containers.** `AppraiseHost` (`pkg/attestation/appraisal/host.go:181`)
   refuses a host whose quoted PCRs diverge from the reference values, with a
   `*HostAppraisalError` that unwraps to `ErrHostNotVerified`, and also to
   `ErrPCRMismatch` when PCRs diverged. It also refuses PCR reads that do not
