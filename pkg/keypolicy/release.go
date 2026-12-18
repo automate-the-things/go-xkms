@@ -53,7 +53,8 @@ type ReleaseCondition struct {
 	MaxEvidenceAgeSeconds int64 `json:"max_evidence_age_seconds,omitempty"`
 
 	// emptyAgeGiven records that a decoded record gave the age as zero or
-	// null, so Validate refuses it and encoding writes it back as given.
+	// null, so Validate refuses it and encoding writes it back as given
+	// while the age is still zero. Setting a positive age repairs it.
 	emptyAgeGiven bool
 
 	// MinRootClass is the lowest root class whose result may release the
@@ -173,7 +174,7 @@ func (c *ReleaseCondition) Validate() error {
 	if reason := validNames("reference values", c.ReferenceValues); reason != "" {
 		return &InvalidReleaseConditionError{Reason: reason}
 	}
-	if c.MaxEvidenceAgeSeconds < 0 || c.emptyAgeGiven {
+	if c.MaxEvidenceAgeSeconds < 0 || (c.MaxEvidenceAgeSeconds == 0 && c.emptyAgeGiven) {
 		return &InvalidReleaseConditionError{Reason: "maximum evidence age must be positive"}
 	}
 	if c.MaxEvidenceAgeSeconds > maxEvidenceAgeSecondsLimit {

@@ -429,6 +429,40 @@ func TestReleaseCondition_OldRecordReads(t *testing.T) {
 	assert.Equal(t, []string{claims.BoundaryInGuestSVSM}, got.Policy.Release.VTPMBoundaries)
 }
 
+
+// A loaded record whose earlier version stored a zero age is repaired by
+// setting a positive age: the clone validates and CompareAndPut stores it,
+// with the age written as set. Setting the age back to zero is refused again.
+func TestReleaseCondition_LegacyZeroAgeRepaired(t *testing.T) {
+	ctx := context.Background()
+	s, kv := storeWithStoredRelease(t, json.RawMessage(`{"platform_classes":["tpm"],"reference_values":["golden"],"max_evidence_age_seconds":0}`))
+	got, found, err := s.Load(ctx, "acme", "software", "k")
+	require.NoError(t, err)
+	require.True(t, found)
+	requireInvalidCondition(t, got.Policy.Release)
+
+	next := got.Clone()
+	next.Policy.Version++
+	next.Policy.Release.MaxEvidenceAgeSeconds = 120
+	require.NoError(t, next.Policy.Release.Validate())
+	swapped, err := s.CompareAndPut(ctx, "acme", got, next)
+	require.NoError(t, err)
+	require.True(t, swapped)
+	assert.JSONEq(t, `{"platform_classes":["tpm"],"reference_values":["golden"],"max_evidence_age_seconds":120}`, string(storedRelease(t, kv)))
+
+	repaired, found, err := s.Load(ctx, "acme", "software", "k")
+	require.NoError(t, err)
+	require.True(t, found)
+	require.NoError(t, repaired.Policy.Release.Validate())
+	assert.Equal(t, 2*time.Minute, repaired.Policy.Release.MaxEvidenceAge())
+
+	// The flag is consulted only while the age is zero: zeroing the age on
+	// the loaded legacy clone refuses it again.
+	again := got.Clone()
+	again.Policy.Release.MaxEvidenceAgeSeconds = 0
+	requireInvalidCondition(t, again.Policy.Release)
+}
+
 // storeWithStoredRelease returns a store holding the record of key k whose
 // stored release condition is exactly release, as an earlier version wrote
 // it, and the key-value store under it.
