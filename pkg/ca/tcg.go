@@ -64,8 +64,8 @@ var tcgNotAfter = func() time.Time {
 // the CA's TPM endorsement intermediate signs it, never the TLS issuer: a CA
 // without one refuses with ErrEndorsementIssuerNotConfigured.
 func (ca *CA) IssueEKCertificate(ctx context.Context, request *CertificateRequest, ekPubKey crypto.PublicKey) (*x509.Certificate, error) {
-	if !ca.initialized.Load() {
-		return nil, ErrNotInitialized
+	if err := ca.resumeAwaiting(ctx, true); err != nil {
+		return nil, err
 	}
 	if ekPubKey == nil {
 		return nil, ErrTCGInvalidPublicKey
