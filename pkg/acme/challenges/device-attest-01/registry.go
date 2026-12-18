@@ -300,6 +300,9 @@ func (v *TrustAnchorVerifier) verifyRawKeyDevice(leaf *x509.Certificate, record 
 func (v *TrustAnchorVerifier) verifyEndorsedDevice(leaf *x509.Certificate, record *ProvisionedDevice, ueid, keyAuthorization string) (*VerifiedAttestation, error) {
 	deviceID, _, err := v.endorsingDeviceID(record.DeviceIDCertificate, ueid, leaf)
 	if err != nil {
+		if errors.Is(err, ErrCertificateChainInvalid) {
+			return nil, err
+		}
 		return nil, notAuthorized(err)
 	}
 	rootType, claimsV2, err := v.verifyDICEClaims([]*x509.Certificate{leaf, deviceID}, v.dicePool, nil, keyAuthorization, record.ApplicationReference)
@@ -335,6 +338,14 @@ func (v *TrustAnchorVerifier) verifyEndorsedDevice(leaf *x509.Certificate, recor
 func pathsCarryDeviceID(leaf, deviceID *x509.Certificate, roots *x509.CertPool) ([][]*x509.Certificate, error) {
 	paths, err := dice.VerifyChain([]*x509.Certificate{leaf, deviceID}, roots, time.Time{})
 	if err != nil {
+		// The alias's own critical DICE evidence that does not decode is a
+		// malformed attestation, not a fault in the registration. VerifyChain
+		// decodes the leaf first, so a leaf read alone tells the two apart.
+		if errors.Is(err, dice.ErrCriticalEvidenceUnreadable) {
+			if _, leafErr := dice.VerifyChain([]*x509.Certificate{leaf}, x509.NewCertPool(), time.Time{}); errors.Is(leafErr, dice.ErrCriticalEvidenceUnreadable) {
+				return nil, &errs.Joined{Lead: ErrCertificateChainInvalid, Detail: "the alias certificate's critical DICE evidence does not decode", Cause: leafErr}
+			}
+		}
 		return nil, &errs.Joined{Lead: ErrDeviceEndorsementInvalid, Cause: err}
 	}
 	for _, path := range paths {

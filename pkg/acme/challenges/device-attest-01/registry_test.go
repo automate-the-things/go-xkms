@@ -529,7 +529,6 @@ func TestVerifyRegisteredDeviceEndorsedPathCarriesTheDeviceID(t *testing.T) {
 	assert.Nil(t, attested)
 }
 
-
 // TestVerifyRegisteredDeviceEndorsedMalformedEvidence: an alias whose critical
 // DICE evidence does not decode is a malformed attestation, not a fault in
 // the device's registration, on the endorsed path as on the raw-key path.
