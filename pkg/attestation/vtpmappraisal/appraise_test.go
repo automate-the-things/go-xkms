@@ -596,6 +596,23 @@ func TestAppraise_HostIsItselfVirtualRefused(t *testing.T) {
 	w.refused(ErrHostIsVirtual)
 }
 
+
+// A host AK certificate carrying the virtual TPM policy is a vTPM AK,
+// whatever EK it names, and never vouches as the host.
+func TestAppraise_HostAKIsVirtualRefused(t *testing.T) {
+	w := newWorld(t)
+	w.ev.HostAKCertificate = akCert(t, w.akCA, &w.hostAK.Key.PublicKey, w.ev.HostEKCertificate, true)
+	w.refused(ErrHostIsVirtual)
+}
+
+// A host appraisal classed virtual is the appraisal of a vTPM and
+// never vouches as the host.
+func TestAppraise_HostResultClassedVirtualRefused(t *testing.T) {
+	w := newWorld(t)
+	w.record.RootClass = claims.RootVirtual
+	w.refused(ErrHostIsVirtual)
+}
+
 func TestAppraise_HostEKNotOfHostAKRefused(t *testing.T) {
 	w := newWorld(t)
 	w.ev.HostEKCertificate = ekCert(t, w.manufacturer, &w.hostEKKey.PublicKey, "host endorsement key", false)
