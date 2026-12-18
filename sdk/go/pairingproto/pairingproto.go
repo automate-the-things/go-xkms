@@ -182,6 +182,32 @@ const (
 	ErrorCodeSyncVersionMismatch   = pairingproto.ErrorCodeSyncVersionMismatch
 	ErrorCodeUnsupportedAlg        = pairingproto.ErrorCodeUnsupportedAlg
 	ErrorCodeUserCancelled         = pairingproto.ErrorCodeUserCancelled
+
+	// Password-vault refusals, -32044 down.
+	ErrorCodeVaultNotInitialized       = pairingproto.ErrorCodeVaultNotInitialized
+	ErrorCodeVaultCredentialRejected   = pairingproto.ErrorCodeVaultCredentialRejected
+	ErrorCodeVaultInvalidCredential    = pairingproto.ErrorCodeVaultInvalidCredential
+	ErrorCodeVaultFactorNotFound       = pairingproto.ErrorCodeVaultFactorNotFound
+	ErrorCodeVaultLastFactor           = pairingproto.ErrorCodeVaultLastFactor
+	ErrorCodeVaultRecoveryFactor       = pairingproto.ErrorCodeVaultRecoveryFactor
+	ErrorCodeVaultPasskeyExists        = pairingproto.ErrorCodeVaultPasskeyExists
+	ErrorCodeVaultKeyExists            = pairingproto.ErrorCodeVaultKeyExists
+	ErrorCodeVaultRelyingPartyMismatch = pairingproto.ErrorCodeVaultRelyingPartyMismatch
+	ErrorCodeVaultPasskeyUnavailable   = pairingproto.ErrorCodeVaultPasskeyUnavailable
+	ErrorCodeVaultLocked               = pairingproto.ErrorCodeVaultLocked
+
+	// Phone-only refusals (#2406), -32055 down.
+	ErrorCodeKeyGenerationFailed       = pairingproto.ErrorCodeKeyGenerationFailed
+	ErrorCodeSigningFailed             = pairingproto.ErrorCodeSigningFailed
+	ErrorCodeEncryptionFailed          = pairingproto.ErrorCodeEncryptionFailed
+	ErrorCodeStrongBoxUnavailable      = pairingproto.ErrorCodeStrongBoxUnavailable
+	ErrorCodeSessionExpired            = pairingproto.ErrorCodeSessionExpired
+	ErrorCodeRateLimited               = pairingproto.ErrorCodeRateLimited
+	ErrorCodeExportFailed              = pairingproto.ErrorCodeExportFailed
+	ErrorCodeDeviceAttestationRequired = pairingproto.ErrorCodeDeviceAttestationRequired
+	ErrorCodePINRequired               = pairingproto.ErrorCodePINRequired
+	ErrorCodePINIncorrect              = pairingproto.ErrorCodePINIncorrect
+	ErrorCodePINLocked                 = pairingproto.ErrorCodePINLocked
 )
 
 // Envelope, transport, framing and error types.
@@ -457,4 +483,30 @@ var (
 	ErrUnsupportedAlgorithm             = pairingproto.ErrUnsupportedAlgorithm
 	ErrUntrustedDevice                  = pairingproto.ErrUntrustedDevice
 	ErrUserCancelled                    = pairingproto.ErrUserCancelled
+
+	// Password-vault refusals.
+	ErrVaultNotInitialized       = pairingproto.ErrVaultNotInitialized
+	ErrVaultCredentialRejected   = pairingproto.ErrVaultCredentialRejected
+	ErrVaultInvalidCredential    = pairingproto.ErrVaultInvalidCredential
+	ErrVaultFactorNotFound       = pairingproto.ErrVaultFactorNotFound
+	ErrVaultLastFactor           = pairingproto.ErrVaultLastFactor
+	ErrVaultRecoveryFactor       = pairingproto.ErrVaultRecoveryFactor
+	ErrVaultPasskeyExists        = pairingproto.ErrVaultPasskeyExists
+	ErrVaultKeyExists            = pairingproto.ErrVaultKeyExists
+	ErrVaultRelyingPartyMismatch = pairingproto.ErrVaultRelyingPartyMismatch
+	ErrVaultPasskeyUnavailable   = pairingproto.ErrVaultPasskeyUnavailable
+	ErrVaultLocked               = pairingproto.ErrVaultLocked
+
+	// Phone-only refusals (#2406). ErrSessionExpired, above, answers
+	// ErrorCodeSessionExpired.
+	ErrKeyGenerationFailed       = pairingproto.ErrKeyGenerationFailed
+	ErrSigningFailed             = pairingproto.ErrSigningFailed
+	ErrEncryptionFailed          = pairingproto.ErrEncryptionFailed
+	ErrStrongBoxUnavailable      = pairingproto.ErrStrongBoxUnavailable
+	ErrRateLimited               = pairingproto.ErrRateLimited
+	ErrExportFailed              = pairingproto.ErrExportFailed
+	ErrDeviceAttestationRequired = pairingproto.ErrDeviceAttestationRequired
+	ErrPINRequired               = pairingproto.ErrPINRequired
+	ErrPINIncorrect              = pairingproto.ErrPINIncorrect
+	ErrPINLocked                 = pairingproto.ErrPINLocked
 )
