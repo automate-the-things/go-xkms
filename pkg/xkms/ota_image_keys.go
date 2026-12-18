@@ -66,6 +66,9 @@ func otaImageKeyID(req *transport.OTAImageKeyRequest) (string, error) {
 // CreateOTAImageKey creates the ES256 OTA image-signing key of req's board.
 // A board that already has one is refused with ErrKeyAlreadyExists.
 func (s *XKMSService) CreateOTAImageKey(ctx context.Context, req *transport.OTAImageKeyRequest) (*transport.GenerateKeyResponse, error) {
+	if err := requireIdentity(ctx, "create ota image key"); err != nil {
+		return nil, err
+	}
 	keyID, err := otaImageKeyID(req)
 	if err != nil {
 		return nil, err
@@ -82,6 +85,9 @@ func (s *XKMSService) CreateOTAImageKey(ctx context.Context, req *transport.OTAI
 // RotateOTAImageKey creates the next version of req's board key and makes it
 // current. Earlier versions keep verifying the images they signed.
 func (s *XKMSService) RotateOTAImageKey(ctx context.Context, req *transport.OTAImageKeyRequest) (*transport.RotateKeyResponse, error) {
+	if err := requireIdentity(ctx, "rotate ota image key"); err != nil {
+		return nil, err
+	}
 	keyID, err := otaImageKeyID(req)
 	if err != nil {
 		return nil, err
@@ -100,6 +106,9 @@ func (s *XKMSService) RotateOTAImageKey(ctx context.Context, req *transport.OTAI
 // encoding of ruling 136: RFC 9053 §2.1 fixed-width r || s, 64 bytes for
 // ES256. Every other signature the service returns stays ASN.1 DER.
 func (s *XKMSService) SignOTAImage(ctx context.Context, req *transport.OTAImageSignRequest) (*transport.SignResponse, error) {
+	if err := requireIdentity(ctx, "sign ota image"); err != nil {
+		return nil, err
+	}
 	if req == nil {
 		return nil, ErrNilConfig
 	}
@@ -178,6 +187,9 @@ const (
 // a board's OTA image-signing key, as raw X || Y and as a COSE_Key whose kid
 // is the board's key id (OTAImageKeyID). No private parameter is exported.
 func (s *XKMSService) ExportOTAImagePublicKey(ctx context.Context, req *transport.OTAImageKeyRequest) (*transport.OTAImagePublicKeyResponse, error) {
+	if err := requireIdentity(ctx, "export ota image public key"); err != nil {
+		return nil, err
+	}
 	keyID, err := otaImageKeyID(req)
 	if err != nil {
 		return nil, err

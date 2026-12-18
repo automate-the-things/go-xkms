@@ -206,7 +206,7 @@ func sealableStore(t *testing.T, name string) *mockKeyStore {
 // a seal or unseal naming it resolves.
 func storeSealingKey(t *testing.T, name, cn string) {
 	t.Helper()
-	_, err := sealableStore(t, name).GenerateECDSA(context.Background(), &types.KeyAttributes{
+	_, err := sealableStore(t, name).GenerateECDSA(systemCtx(), &types.KeyAttributes{
 		CN:            cn,
 		KeyType:       types.KeyTypeEncryption,
 		StoreType:     types.StoreSoftware,
@@ -311,7 +311,7 @@ func TestCanSeal_DefaultBackend(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	resp, err := svc.CanSeal(context.Background(), "")
+	resp, err := svc.CanSeal(systemCtx(), "")
 	require.NoError(t, err)
 	// Mock backend has no sealer, so CanSeal should be false
 	assert.False(t, resp.CanSeal)
@@ -323,7 +323,7 @@ func TestCanSeal_SpecificBackend(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	resp, err := svc.CanSeal(context.Background(), "pkcs11")
+	resp, err := svc.CanSeal(systemCtx(), "pkcs11")
 	require.NoError(t, err)
 	assert.False(t, resp.CanSeal)
 	assert.Equal(t, "pkcs11", resp.Backend)
@@ -334,7 +334,7 @@ func TestCanSeal_NonExistentBackend(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.CanSeal(context.Background(), "nonexistent")
+	_, err = svc.CanSeal(systemCtx(), "nonexistent")
 	require.Error(t, err)
 }
 
@@ -398,7 +398,7 @@ func TestCanSeal_DefaultBackendEmpty(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	resp, err := svc.CanSeal(context.Background(), "")
+	resp, err := svc.CanSeal(systemCtx(), "")
 	require.NoError(t, err)
 	assert.False(t, resp.CanSeal)
 	assert.Equal(t, "software", resp.Backend)
@@ -840,7 +840,7 @@ func TestCanSeal_SealableBackend(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	resp, err := svc.CanSeal(context.Background(), "software")
+	resp, err := svc.CanSeal(systemCtx(), "software")
 	require.NoError(t, err)
 	assert.True(t, resp.CanSeal)
 	assert.Equal(t, "software", resp.Backend)
@@ -875,7 +875,7 @@ func TestSeal_SoftwareBackend_AutoGeneratesKey(t *testing.T) {
 	assert.Equal(t, types.StoreSoftware, sealer.lastSealOpts.KeyAttributes.StoreType)
 
 	// Verify the sealing key was persisted in the backend's key store.
-	_, keyErr := sealableStore(t, "software").GetKey(context.Background(), &types.KeyAttributes{CN: expectedCN})
+	_, keyErr := sealableStore(t, "software").GetKey(systemCtx(), &types.KeyAttributes{CN: expectedCN})
 	assert.NoError(t, keyErr)
 }
 
@@ -941,7 +941,7 @@ func TestSeal_WithExplicitKeyID_SkipsAutoGenerate(t *testing.T) {
 	assert.Equal(t, "my-explicit-key", sealer.lastSealOpts.KeyAttributes.CN)
 
 	// Verify no auto-generated key was created.
-	_, keyErr := sealableStore(t, "software").GetKey(context.Background(), &types.KeyAttributes{CN: "xkms-sealing-key-software"})
+	_, keyErr := sealableStore(t, "software").GetKey(systemCtx(), &types.KeyAttributes{CN: "xkms-sealing-key-software"})
 	assert.Error(t, keyErr)
 }
 
@@ -1078,13 +1078,13 @@ func TestEnsureSealingKey_KeyAlreadyExists(t *testing.T) {
 	attrs := defaultSealingKeyAttributes(types.BackendTypeSoftware)
 
 	// Pre-populate the key.
-	_, err := store.GenerateECDSA(context.Background(), attrs)
+	_, err := store.GenerateECDSA(systemCtx(), attrs)
 	require.NoError(t, err)
 
 	keyCountBefore := len(store.keys)
 
 	// ensureSealingKey should succeed without generating a new key.
-	err = ensureSealingKey(context.Background(), store, attrs)
+	err = ensureSealingKey(systemCtx(), store, attrs)
 	require.NoError(t, err)
 	assert.Equal(t, keyCountBefore, len(store.keys))
 }
@@ -1093,11 +1093,11 @@ func TestEnsureSealingKey_GeneratesNewKey(t *testing.T) {
 	store := newMockKeyStore("software")
 	attrs := defaultSealingKeyAttributes(types.BackendTypeSoftware)
 
-	err := ensureSealingKey(context.Background(), store, attrs)
+	err := ensureSealingKey(systemCtx(), store, attrs)
 	require.NoError(t, err)
 
 	// Verify the key was generated.
-	_, keyErr := store.GetKey(context.Background(), attrs)
+	_, keyErr := store.GetKey(systemCtx(), attrs)
 	assert.NoError(t, keyErr)
 }
 
@@ -1106,7 +1106,7 @@ func TestEnsureSealingKey_GenerateFailure(t *testing.T) {
 	store.generateErr = errors.New("hardware not available")
 	attrs := defaultSealingKeyAttributes(types.BackendTypeSoftware)
 
-	err := ensureSealingKey(context.Background(), store, attrs)
+	err := ensureSealingKey(systemCtx(), store, attrs)
 	require.Error(t, err)
 
 	var sealErr *ErrSealOperation
