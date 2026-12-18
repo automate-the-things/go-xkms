@@ -38,7 +38,7 @@ import (
 func TestTenantStatus_AuthoritativeStatusGatesOrderAndFinalize(t *testing.T) {
 	cases := []struct {
 		name       string
-		status     TenantStatusFunc
+		status     tenantStatusFunc
 		wantErr    error
 		wantCode   int
 		wantOrders bool
@@ -52,7 +52,7 @@ func TestTenantStatus_AuthoritativeStatusGatesOrderAndFinalize(t *testing.T) {
 		{
 			name:     "status read fails",
 			status:   func(context.Context, string) (bool, error) { return false, errors.New("tenant service down") },
-			wantErr:  ErrTenantStatusUnavailable,
+			wantErr:  errTenantStatusUnavailable,
 			wantCode: http.StatusInternalServerError,
 		},
 		{

@@ -355,7 +355,7 @@ type Params struct {
 	// set, a tenant-bound new-order and every tenant signing CA resolution
 	// refuse a tenant it does not report active, and refuse when it fails.
 	// Nil leaves the ACME tenant record's own status as the only check.
-	TenantStatus TenantStatusFunc
+	TenantStatus func(ctx context.Context, tenantID string) (active bool, err error)
 
 	// OrderPreSignHooks is the registry of hooks to execute immediately before the CA
 	// signs the certificate. Hooks return additional X.509 extensions (e.g. the SDN
@@ -553,7 +553,7 @@ type RestService struct {
 	// so a tenant may hold several intermediates; nil when KMSService does
 	// not implement kms.TenantCAKeys. kmsBreaker, when set, guards its calls.
 	tenantCAKeys   kms.TenantCAKeys
-	tenantStatus   TenantStatusFunc
+	tenantStatus   tenantStatusFunc
 	kmsBreaker     *circuitbreaker.CircuitBreaker
 	logger         *slog.Logger
 	nonceGenerator NonceGeneratorFunc

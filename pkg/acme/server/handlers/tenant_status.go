@@ -18,13 +18,13 @@ import (
 	"fmt"
 )
 
-// TenantStatusFunc reports whether a tenant is active in the authority that
+// tenantStatusFunc reports whether a tenant is active in the authority that
 // owns tenant status. A non-nil error means the status could not be read.
-type TenantStatusFunc func(ctx context.Context, tenantID string) (active bool, err error)
+type tenantStatusFunc func(ctx context.Context, tenantID string) (active bool, err error)
 
-// ErrTenantStatusUnavailable is returned when a tenant's authoritative status
+// errTenantStatusUnavailable is returned when a tenant's authoritative status
 // cannot be read: issuance for the tenant is refused, never let through.
-var ErrTenantStatusUnavailable = errors.New("handlers: tenant status could not be read")
+var errTenantStatusUnavailable = errors.New("handlers: tenant status could not be read")
 
 // checkTenantOperational refuses a tenant the authoritative status source
 // does not report active (ErrTenantInactive) or cannot read
@@ -38,7 +38,7 @@ func (s *RestService) checkTenantOperational(ctx context.Context, tenantID strin
 	if err != nil {
 		s.logger.Error("Failed to read tenant status, refusing tenant-bound issuance",
 			"error", err, "tenant_id", tenantID)
-		return fmt.Errorf("%w: tenant %s: %w", ErrTenantStatusUnavailable, tenantID, err)
+		return fmt.Errorf("%w: tenant %s: %w", errTenantStatusUnavailable, tenantID, err)
 	}
 	if !active {
 		s.logger.Error("Tenant is not active, refusing tenant-bound issuance", "tenant_id", tenantID)
