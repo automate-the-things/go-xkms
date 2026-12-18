@@ -75,7 +75,6 @@ type LaunchMeasurement struct {
 	Digest []byte `json:"digest"`
 }
 
-
 // launchMeasurementFields is a LaunchMeasurement without its methods.
 type launchMeasurementFields LaunchMeasurement
 
