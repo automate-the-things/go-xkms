@@ -14,7 +14,16 @@ package attestation
 
 import (
 	"bytes"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"math/big"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -68,14 +77,72 @@ func tfwStatementReference(t *testing.T) refvalue.SoftwareTag {
 	return tag
 }
 
+// tfwLeafStatement is a statement over a self-signed alias leaf on curve
+// that carries the trusted-firmware claims set beside extensions, signed by
+// the leaf's own key, with the nonce the claims set holds.
+func tfwLeafStatement(t *testing.T, curve elliptic.Curve, extensions ...pkix.Extension) (*AttestationStatement, []byte) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(curve, rand.Reader)
+	require.NoError(t, err)
+	nonce := make([]byte, 32)
+	_, err = rand.Read(nonce)
+	require.NoError(t, err)
+	uccs, err := dice.CreateUccsEvidenceExtension(&dice.ClaimsSet{Nonce: nonce, Other: tfwStatementOther(t)})
+	require.NoError(t, err)
+
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "Test DICE Alias"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+		SignatureAlgorithm:    x509.ECDSAWithSHA256,
+		ExtraExtensions:       append([]pkix.Extension{uccs}, extensions...),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+
+	stmt := &AttestationStatement{
+		Format:                FormatDICE,
+		AttestingKeyAlgorithm: x509.ECDSA,
+		SignatureAlgorithm:    x509.ECDSAWithSHA256,
+		CertificateChain:      []*x509.Certificate{cert},
+		AttestedKeyPublic:     key.Public(),
+		AttestationData:       []byte("dice attestation data"),
+	}
+	signStatement(t, stmt, key)
+	return stmt, nonce
+}
+
+// signStatement signs the statement's data with key and names key as the
+// attesting key.
+func signStatement(t *testing.T, stmt *AttestationStatement, key *ecdsa.PrivateKey) {
+	t.Helper()
+	digest := sha256.Sum256(stmt.AttestationData)
+	signature, err := key.Sign(rand.Reader, digest[:], crypto.SHA256)
+	require.NoError(t, err)
+	stmt.AttestingKeyPublic = key.Public()
+	stmt.Signature = signature
+}
+
+// tfwOptions are the options that appraise a trusted-firmware statement:
+// its challenge and the image's reference.
+func tfwOptions(t *testing.T, nonce []byte) *VerifyOptions {
+	t.Helper()
+	return &VerifyOptions{ExpectedNonce: nonce, DICELayerReferences: []refvalue.SoftwareTag{tfwStatementReference(t)}}
+}
+
 // An anchored DICE statement naming the trusted-firmware profile is read by
 // the profile's rules and appraised against the caller's references, as
 // dice.Verify reads it (#3268).
 func TestVerifyReadsTheTrustedFirmwareProfile(t *testing.T) {
 	t.Run("appraised against the image's reference", func(t *testing.T) {
-		stmt := claimsStatement(t, tfwStatementOther(t))
-		opts := &VerifyOptions{DICELayerReferences: []refvalue.SoftwareTag{tfwStatementReference(t)}}
-		result, err := NewVerifier(stmt.CertificateChain).Verify(stmt, opts)
+		stmt, nonce := tfwLeafStatement(t, elliptic.P256())
+		result, err := NewVerifier(stmt.CertificateChain).Verify(stmt, tfwOptions(t, nonce))
 		require.NoError(t, err)
 		assert.True(t, result.Valid)
 		assert.Nil(t, result.DICEClaimsV2)
@@ -84,11 +151,89 @@ func TestVerifyReadsTheTrustedFirmwareProfile(t *testing.T) {
 	})
 
 	t.Run("no reference for the image", func(t *testing.T) {
-		stmt := claimsStatement(t, tfwStatementOther(t))
-		result, err := NewVerifier(stmt.CertificateChain).Verify(stmt, &VerifyOptions{})
+		stmt, nonce := tfwLeafStatement(t, elliptic.P256())
+		result, err := NewVerifier(stmt.CertificateChain).Verify(stmt, &VerifyOptions{ExpectedNonce: nonce})
 		assert.ErrorIs(t, err, dice.ErrLayerReferenceNotFound)
 		require.NotNil(t, result)
 		assert.False(t, result.Valid)
 		assert.Nil(t, result.DICEClaimsTrustedFirmware)
 	})
+}
+
+// The statement is signed by the alias key whose certificate carries the
+// claims the result reports: another key's signature does not take the
+// leaf's claims (#3268).
+func TestVerifyBindsTheTrustedFirmwareSignerToTheLeaf(t *testing.T) {
+	stmt, nonce := tfwLeafStatement(t, elliptic.P256())
+	other, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	signStatement(t, stmt, other)
+
+	result, err := NewVerifier(stmt.CertificateChain).Verify(stmt, tfwOptions(t, nonce))
+	assert.ErrorIs(t, err, ErrKeyNotBound)
+	require.NotNil(t, result)
+	assert.False(t, result.Valid)
+	assert.Nil(t, result.DICEClaimsTrustedFirmware)
+}
+
+// The challenge is read from the signed claims set: a statement nonce that
+// matches while the claims set answers another challenge is refused (#3268).
+func TestVerifyHoldsTheTrustedFirmwareNonceToTheChallenge(t *testing.T) {
+	stmt, _ := tfwLeafStatement(t, elliptic.P256())
+	challenge := bytes.Repeat([]byte{0xC3}, 32)
+	stmt.Nonce = challenge
+	stmt.CreatedAt = time.Now().UTC().Format(time.RFC3339)
+
+	opts := tfwOptions(t, challenge)
+	opts.CheckFreshness = true
+	_, err := NewVerifier(stmt.CertificateChain).Verify(stmt, opts)
+	assert.ErrorIs(t, err, dice.ErrNonceMismatch)
+
+	t.Run("no challenge", func(t *testing.T) {
+		stmt, _ := tfwLeafStatement(t, elliptic.P256())
+		opts := tfwOptions(t, nil)
+		_, err := NewVerifier(stmt.CertificateChain).Verify(stmt, opts)
+		assert.ErrorIs(t, err, dice.ErrNonceRequired)
+	})
+}
+
+// Layer references the caller set are a policy: a chain that verifies to no
+// trust anchor cannot be appraised, so it is refused, not passed (#3268).
+func TestVerifyRefusesLayerReferencesWithoutATrustAnchor(t *testing.T) {
+	stmt, nonce := tfwLeafStatement(t, elliptic.P256())
+	opts := tfwOptions(t, nonce)
+	opts.AllowSelfSigned = true
+	result, err := NewVerifier(nil).Verify(stmt, opts)
+	assert.ErrorIs(t, err, dice.ErrClaimsSetV2Unanchored)
+	require.NotNil(t, result)
+	assert.False(t, result.Valid)
+}
+
+// The profile's alias key is a P-256 key (§5): a leaf on another curve,
+// signed with ecdsa-with-SHA256, is refused (#3268).
+func TestVerifyRefusesATrustedFirmwareAliasKeyOffP256(t *testing.T) {
+	stmt, nonce := tfwLeafStatement(t, elliptic.P384())
+	_, err := NewVerifier(stmt.CertificateChain).Verify(stmt, tfwOptions(t, nonce))
+	assert.ErrorIs(t, err, dice.ErrUnsupportedKeyType)
+}
+
+// A trusted-firmware chain that declares a software root of trust is
+// refused: Verify has no option that permits one (#3268).
+func TestVerifyRefusesASoftwareRootedTrustedFirmwareChain(t *testing.T) {
+	extension, err := dice.CreateTcbInfoExtension(rootTypeInfo(t, dice.RootTypeSoftware, false))
+	require.NoError(t, err)
+	extension.Critical = true
+	stmt, nonce := tfwLeafStatement(t, elliptic.P256(), extension)
+	_, err = NewVerifier(stmt.CertificateChain).Verify(stmt, tfwOptions(t, nonce))
+	assert.ErrorIs(t, err, dice.ErrOperationalStateNotPermitted)
+}
+
+// The UEID the result reports is the device's one UEID: a leaf whose UEID
+// extension names another device than its claims set is refused (#3268).
+func TestVerifyRefusesATrustedFirmwareUeidConflict(t *testing.T) {
+	extension, err := dice.CreateUeidExtension([]byte{0x01, 0x09, 0x09, 0x09, 0x09, 0x09, 0x09, 0x09})
+	require.NoError(t, err)
+	stmt, nonce := tfwLeafStatement(t, elliptic.P256(), extension)
+	_, err = NewVerifier(stmt.CertificateChain).Verify(stmt, tfwOptions(t, nonce))
+	assert.ErrorIs(t, err, dice.ErrUeidConflict)
 }

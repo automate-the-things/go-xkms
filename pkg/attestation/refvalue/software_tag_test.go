@@ -81,3 +81,30 @@ func TestSoftwareTagFromCoSWID_NestedFilesRefused(t *testing.T) {
 		}
 	})
 }
+
+
+// Sign refuses a CoRIM whose CoSWID reference measures a file inside a
+// directory, the reference VerifySigned's reader refuses: a signer must not
+// produce a CoRIM its own verifier cannot read (#3268).
+func TestSignRefusesNestedFilesInACoSWIDPayload(t *testing.T) {
+	wrap := func(body []byte) []byte {
+		t.Helper()
+		embedded := append([]byte{0xd9, 0x01, 0xf9}, body...)
+		out, err := cbor.Marshal(map[int]any{0: "x", 1: []any{embedded}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	nested := payloadTag(t, map[int]any{
+		17: []any{payloadFile("fw", 0x22)},
+		16: []any{map[int]any{24: "lib", 26: map[int]any{17: []any{payloadFile("app", 0x33)}}}},
+	})
+	if err := signCoSWID(t, wrap(nested)); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("Sign with a nested file: error = %v, want ErrMalformed", err)
+	}
+	flat := payloadTag(t, map[int]any{17: []any{payloadFile("fw", 0x22), payloadFile("app", 0x33)}})
+	if err := signCoSWID(t, wrap(flat)); err != nil {
+		t.Fatalf("Sign with top-level files: %v", err)
+	}
+}
