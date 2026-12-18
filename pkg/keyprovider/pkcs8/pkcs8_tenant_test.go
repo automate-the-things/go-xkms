@@ -648,6 +648,9 @@ func (s *raceStorage) CompareAndDelete(ctx context.Context, key string, expected
 		return false, storage.ErrCompareAndDeleteUnsupported
 	}
 	s.beforeMetaDelete(key)
+	if s.failBlobDelete && strings.HasPrefix(key, "keys/") {
+		return false, &errs.Message{Msg: "injected key blob delete failure"}
+	}
 	return s.Backend.(storage.CompareAndDeleter).CompareAndDelete(ctx, key, expected)
 }
 
@@ -967,10 +970,10 @@ func TestGenerateKey_DeleteBetweenBlobAndRecordLeavesNoRecord(t *testing.T) {
 	requireKeyPurgeable(t, keyStorage, attrs)
 }
 
-// TestDeleteKey_FailedBlobRemovalKeepsReplacementsRecord: after a failed
-// key blob removal, nothing the deleter does may remove the record of a key
-// another instance creates under the same identifier meanwhile, even when that
-// record has the same contents as the one the deleter read.
+// TestDeleteKey_FailedBlobRemovalKeepsReplacementsRecord: when the deleter's
+// key blob removal fails while another instance removes the key and a third
+// creates a replacement under the same identifier, nothing the deleter does
+// may remove the replacement's blob or record.
 func TestDeleteKey_FailedBlobRemovalKeepsReplacementsRecord(t *testing.T) {
 	keyStorage := storage.New()
 	bes := sharedBackends(t, keyStorage, 2)
@@ -981,28 +984,35 @@ func TestDeleteKey_FailedBlobRemovalKeepsReplacementsRecord(t *testing.T) {
 		t.Fatalf("GenerateKey failed: %v", err)
 	}
 
-	deleter.storage = &restoreRaceStorage{
+	created := false
+	deleter.storage = &replaceOnBlobRemovalStorage{
 		Backend: keyStorage,
-		// Another instance removes the key while the record is put back...
-		onRestore: func() {
+		// While the deleter removes the key blob, another instance removes
+		// the key and a third creates a replacement under the same
+		// identifier; then the deleter's own removal fails.
+		hook: func() {
 			if err := storage.DeleteKey(ctx, keyStorage, attrs.ID()); err != nil {
 				t.Errorf("removing the key blob: %v", err)
 			}
-		},
-		// ...and a third creates a replacement before the deleter tidies up.
-		onCleanup: func() {
-			if _, err := creator.GenerateKey(ctx, attrs); err != nil {
-				t.Errorf("GenerateKey (replacement) failed: %v", err)
-			}
+			_, err := creator.GenerateKey(ctx, attrs)
+			created = err == nil
 		},
 	}
 	if err := deleter.DeleteKey(ctx, attrs); err == nil {
 		t.Fatal("DeleteKey must report a failure to remove the key blob")
 	}
+	if !created {
+		t.Fatal("the replacement key was not created")
+	}
 
+	if _, err := storage.GetKey(ctx, keyStorage, attrs.ID()); err != nil {
+		t.Fatalf("the replacement's key blob was removed: %v", err)
+	}
+	if _, err := keyStorage.Get(ctx, metadataPath(attrs.ID())); err != nil {
+		t.Fatalf("the replacement's metadata record was removed: %v", err)
+	}
 	requireKeyPurgeable(t, keyStorage, attrs)
 }
-
 
 // markerDeleteFailStorage fails every removal of a delete-intent marker, as a
 // store does when the process removing a key dies after its key blob went.
@@ -1230,43 +1240,39 @@ func (s *beforeRecordPutStorage) CompareAndDelete(ctx context.Context, key strin
 	return s.Backend.(storage.CompareAndDeleter).CompareAndDelete(ctx, key, expected)
 }
 
-// restoreRaceStorage fails every key blob delete. It runs onRestore once, just
-// after a metadata record is written back with PutIfAbsent, and onCleanup
-// once, just before the next guarded removal of a metadata record.
-type restoreRaceStorage struct {
+// replaceOnBlobRemovalStorage fails every removal of a key blob, guarded or
+// not, and runs hook once, just before the first of them fails.
+type replaceOnBlobRemovalStorage struct {
 	storage.Backend
-	onRestore func()
-	onCleanup func()
-	restored  bool
+	hook func()
 }
 
-// Delete fails key blob deletes and delegates the rest.
-func (s *restoreRaceStorage) Delete(ctx context.Context, key string) error {
-	if strings.HasPrefix(key, "keys/") {
+// failBlobRemoval runs the hook the first time and reports whether key is a
+// key blob, whose removal fails.
+func (s *replaceOnBlobRemovalStorage) failBlobRemoval(key string) bool {
+	if !strings.HasPrefix(key, "keys/") {
+		return false
+	}
+	if s.hook != nil {
+		hook := s.hook
+		s.hook = nil
+		hook()
+	}
+	return true
+}
+
+// Delete fails key blob removals and delegates the rest.
+func (s *replaceOnBlobRemovalStorage) Delete(ctx context.Context, key string) error {
+	if s.failBlobRemoval(key) {
 		return errors.New("injected key blob delete failure")
 	}
 	return s.Backend.Delete(ctx, key)
 }
 
-// PutIfAbsent delegates, then runs onRestore after the first record write.
-func (s *restoreRaceStorage) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
-	stored, err := s.Backend.PutIfAbsent(ctx, key, value)
-	if stored && strings.HasPrefix(key, "meta/") && s.onRestore != nil {
-		hook := s.onRestore
-		s.onRestore = nil
-		s.restored = true
-		hook()
-	}
-	return stored, err
-}
-
-// CompareAndDelete runs onCleanup before the first record removal that
-// follows a restore, then delegates.
-func (s *restoreRaceStorage) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
-	if s.restored && strings.HasPrefix(key, "meta/") && s.onCleanup != nil {
-		hook := s.onCleanup
-		s.onCleanup = nil
-		hook()
+// CompareAndDelete fails key blob removals and delegates the rest.
+func (s *replaceOnBlobRemovalStorage) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	if s.failBlobRemoval(key) {
+		return false, errors.New("injected key blob delete failure")
 	}
 	return s.Backend.(storage.CompareAndDeleter).CompareAndDelete(ctx, key, expected)
 }
