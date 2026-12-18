@@ -15,12 +15,20 @@ package ca
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/asn1"
 	"encoding/hex"
 	"encoding/pem"
+	"math/big"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -28,6 +36,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
@@ -38,8 +47,9 @@ import (
 // class; without the name the AK had no class at all.
 func TestCompleteAKActivation_AKNamesTheVerifiedEK(t *testing.T) {
 	f := newAKActivationFixture(t)
-	device := buildSoftwareTCGCSR(t, softwareCSRModel, "SN-AK-EK")
-	trustSoftwareCSREKCertificate(t, f.ca, device)
+	ekRoot, ekDER := issueSoftwareEKUnderRoot(t, "SN-AK-EK")
+	device := buildSoftwareTCGCSRWithEKCert(t, softwareCSRModel, "SN-AK-EK", ekDER)
+	trustEKRoot(t, f.ca, ekRoot)
 	f.akPub = device.iakKey.Public()
 	f.akArea = device.csr.CsrContents.AttestPub
 	f.ekCertDER = device.csr.CsrContents.EkCert
@@ -69,7 +79,7 @@ func TestCompleteAKActivation_AKNamesTheVerifiedEK(t *testing.T) {
 	require.NoError(t, err)
 	for _, e := range []appraisal.PutEndorsementRequest{
 		{Name: "ak-ca", Kind: appraisal.EndorsementAKRoot, CertificatePEM: certPEM(f.request.IssuerCert)},
-		{Name: "tpm-manufacturer", Kind: appraisal.EndorsementEKRoot, CertificatePEM: certPEM(ekCert)},
+		{Name: "tpm-manufacturer", Kind: appraisal.EndorsementEKRoot, CertificatePEM: certPEM(ekRoot)},
 	} {
 		_, err := appraiser.PutEndorsement(ctx, tenant, &e)
 		require.NoError(t, err, e.Name)
@@ -88,6 +98,57 @@ func TestCompleteAKActivation_AKNamesTheVerifiedEK(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, claims.RootHardwareRooted, result.RootClass, "checks: %+v", result.Checks)
+}
+
+// issueSoftwareEKUnderRoot returns a test TPM manufacturer root and the DER
+// of an EK certificate for serial it issues, so the root, not the EK, is
+// the endorsed ek-root.
+func issueSoftwareEKUnderRoot(t *testing.T, serial string) (*x509.Certificate, []byte) {
+	t.Helper()
+	rootKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	rootTemplate := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "test TPM manufacturer root"},
+		SubjectKeyId:          softwareCSREKAuthorityKeyID,
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	rootDER, err := x509.CreateCertificate(rand.Reader, rootTemplate, rootTemplate, &rootKey.PublicKey, rootKey)
+	require.NoError(t, err)
+	root, err := x509.ParseCertificate(rootDER)
+	require.NoError(t, err)
+
+	ekKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	ekTemplate := &x509.Certificate{
+		SerialNumber: big.NewInt(0x0102030405),
+		Subject: pkix.Name{
+			CommonName: "ek-" + serial,
+			ExtraNames: []pkix.AttributeTypeAndValue{
+				{Type: OIDTCGAttributeTPMManufacturer, Value: softwareCSRManufacturer},
+			},
+		},
+		NotBefore:   time.Now().Add(-time.Hour),
+		NotAfter:    time.Now().Add(time.Hour),
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
+	}
+	ekDER, err := x509.CreateCertificate(rand.Reader, ekTemplate, root, &ekKey.PublicKey, rootKey)
+	require.NoError(t, err)
+	return root, ekDER
+}
+
+// trustEKRoot makes root the CA's one EK trust anchor.
+func trustEKRoot(t *testing.T, ca *CA, root *x509.Certificate) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "ek-roots.pem")
+	require.NoError(t, os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: root.Raw}), 0o600))
+	ca.config = &MultiIdentityCAConfig{TCGConfig: &TCGConfig{
+		TrustAnchors: &truststore.Config{ExternalRootPaths: []string{path}},
+	}}
 }
 
 // akPermanentIdentifier reads the one permanentIdentifier otherName of
