@@ -95,7 +95,6 @@ func TestServiceDesc_GeneratedDescriptorReachesGate(t *testing.T) {
 	}
 }
 
-
 // recordingDenyAuthenticator refuses every call it sees and records the full
 // method of each: it stands for the first gate a resolved RPC meets on the
 // TCP listener NewServer builds.
