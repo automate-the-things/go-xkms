@@ -28,7 +28,6 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"time"
 
@@ -58,6 +57,10 @@ const (
 	// signAttempts bounds the retries when the key rotates between the
 	// header and the signature.
 	signAttempts = 3
+
+	// minRSABits is the smallest RSA modulus a version may have: RFC 7518
+	// Section 3.3 requires 2048 bits or more for RS256.
+	minRSABits = 2048
 )
 
 // hashOf is the digest of each algorithm the API server accepts for
@@ -124,10 +127,10 @@ var _ externaljwtv1.ExternalJWTSignerServer = (*Service)(nil)
 // New returns a signer for the key cfg names. It refuses a key whose current
 // version signs with an algorithm the API server does not accept, and a key
 // any enabled version of which has a public key the API server cannot
-// verify with. When the policies allow the current algorithm, New signs one
-// probe digest and verifies it under the published key, so a key the
-// service will not sign with, or that signs another scheme than it lists,
-// is refused at startup; the probe counts as one use of the key.
+// verify with. New signs nothing: every signature the key service meters is
+// one a token request asked for, and Sign binds each one to the published
+// key, so a key that will not sign, or signs another scheme than it lists,
+// is refused at the first token request.
 func New(ctx context.Context, cfg *Config) (*Service, error) {
 	if cfg == nil {
 		return nil, ErrConfigRequired
@@ -167,40 +170,10 @@ func New(ctx context.Context, cfg *Config) (*Service, error) {
 		tenant:   cfg.TenantPolicy,
 		now:      time.Now,
 	}
-	if err := s.probe(ctx); err != nil {
+	if _, _, _, err := s.signingVersion(ctx); err != nil {
 		return nil, err
 	}
 	return s, nil
-}
-
-// probe checks the key as New must: the current version's scheme is one the
-// API server accepts in a token header, every enabled version's key type is
-// one it verifies with, and, unless the policies deny the algorithm (Sign
-// then signs nothing), a probe signature by the current version verifies
-// under its published key.
-func (s *Service) probe(ctx context.Context) error {
-	for range signAttempts {
-		set, key, h, err := s.signingVersion(ctx)
-		if err != nil {
-			return err
-		}
-		if s.allowed(key) != nil {
-			return nil
-		}
-		digest := h.New()
-		digest.Write([]byte("tokensigner probe " + set.Key))
-		_, rotated, err := s.signBound(ctx, key, h, digest.Sum(nil))
-		if err != nil {
-			if errors.Is(err, ErrSignatureMismatch) || errors.Is(err, ErrSigningVersionUnreported) {
-				return err
-			}
-			return &Error{Code: codes.FailedPrecondition, Err: fmt.Errorf("%w: %s: %w", ErrKeyCannotSign, key.KeyID, err)}
-		}
-		if !rotated {
-			return nil
-		}
-	}
-	return &Error{Code: codes.Unavailable, Err: ErrKeyRotating}
 }
 
 // header is the JWT header the API server accepts: alg, kid and typ only.
@@ -449,8 +422,8 @@ func current(set *signing.PublicKeySet) (signing.PublishedKey, error) {
 }
 
 // publicKeyDER is the PKIX form of a version's public key, refused unless it
-// is a type the API server verifies service-account tokens with: RSA, or
-// ECDSA on P-256, P-384 or P-521. Every FetchKeys read checks it, as a
+// is a type the API server verifies service-account tokens with: RSA of at
+// least 2048 bits, or ECDSA on P-256, P-384 or P-521. Every FetchKeys read checks it, as a
 // version enabled after startup is published too.
 func publicKeyDER(key string, k signing.PublishedKey) ([]byte, error) {
 	fail := func(err error) error {
@@ -458,6 +431,9 @@ func publicKeyDER(key string, k signing.PublishedKey) ([]byte, error) {
 	}
 	switch pub := k.PublicKey.(type) {
 	case *rsa.PublicKey:
+		if bits := pub.N.BitLen(); bits < minRSABits {
+			return nil, fail(fmt.Errorf("%w: RSA modulus of %d bits, want at least %d", ErrAlgorithmUnsupported, bits, minRSABits))
+		}
 	case *ecdsa.PublicKey:
 		switch pub.Curve {
 		case elliptic.P256(), elliptic.P384(), elliptic.P521():

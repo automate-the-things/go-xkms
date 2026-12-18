@@ -67,11 +67,6 @@ var (
 	// wrong key.
 	ErrSigningVersionUnreported = errors.New("tokensigner: the key service did not report the signing version")
 
-	// ErrKeyCannotSign is returned by New when the key service refuses to
-	// sign with the current version: the key's usage is not signing (an
-	// AWS ENCRYPT_DECRYPT RSA key, for example).
-	ErrKeyCannotSign = errors.New("tokensigner: the key service does not sign with the key")
-
 	// ErrSignatureMismatch is returned when a signature from the key service
 	// does not verify, as the header's algorithm, under the public key read
 	// with the version: the key was replaced under the same name and

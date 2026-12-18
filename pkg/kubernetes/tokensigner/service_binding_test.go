@@ -152,7 +152,6 @@ func TestSign_KeyThatCannotSignRefused(t *testing.T) {
 	}
 }
 
-
 // An RSA version under 2048 bits is a key the API server does not verify
 // RS256 tokens with: New refuses it as current, and FetchKeys and Sign
 // refuse a key set that lists one.
