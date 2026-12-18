@@ -970,12 +970,13 @@ func incompleteCAError(detail string, cause error) error {
 // missing as its detail, also satisfying ErrKeyStoreRequired. Any other
 // failure means the backend cannot tell whether the key exists, and is
 // ErrKeyRetrievalFailed: state that cannot be read is never counted as
-// absent (go-xkms#3225).
+// absent (go-xkms#3225). Both wrap err itself, not its text, so a caller can
+// still match the backend's error by errors.Is or errors.As (go-xkms#3264).
 func loadCAKeyError(missing, label string, err error) error {
 	if errors.Is(err, backendpkg.ErrKeyNotFound) {
-		return incompleteCAError(missing, &errs.Detail{Err: ErrKeyStoreRequired, Detail: fmt.Sprintf("%s not found: %v", label, err)})
+		return incompleteCAError(missing, &errs.Joined{Lead: ErrKeyStoreRequired, Detail: label + " not found", Cause: err})
 	}
-	return &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("%s: %v", label, err)}
+	return &errs.Joined{Lead: ErrKeyRetrievalFailed, Detail: label, Cause: err}
 }
 
 // loadCAKeyPublic resolves the signing key of a CA identity during Load,

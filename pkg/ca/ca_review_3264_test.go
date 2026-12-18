@@ -15,13 +15,18 @@ package ca
 
 import (
 	"context"
+	"crypto"
 	"testing"
 
 	enclave "github.com/jeremyhahn/go-enclave"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	backendpkg "github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -98,4 +103,92 @@ func TestCA_InitPreflightAndLoadReleaseKeyPasswords(t *testing.T) {
 		"%d refused Init calls grew locked bytes from %d to %d", n, before, afterInit)
 	require.LessOrEqual(t, afterLoad, afterInit,
 		"%d Load calls grew locked bytes from %d to %d", n, afterInit, afterLoad)
+}
+
+// keyAccessError is a typed backend failure: Load must hand it back through
+// errors.As, not only its text.
+type keyAccessError struct{ cn string }
+
+func (e *keyAccessError) Error() string { return "keystore unavailable for " + e.cn }
+
+// cnFailingBackend fails Signer and GetKey for one key CN with err and
+// delegates every other call.
+type cnFailingBackend struct {
+	xkms.Backend
+	cn  string
+	err error
+}
+
+func (b *cnFailingBackend) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypto.Signer, error) {
+	if attrs.CN == b.cn {
+		return nil, b.err
+	}
+	return b.Backend.Signer(ctx, attrs)
+}
+
+func (b *cnFailingBackend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+	if attrs.CN == b.cn {
+		return nil, b.err
+	}
+	return b.Backend.GetKey(ctx, attrs)
+}
+
+// TestCA_Load_KeyAccessFailureIsNotIncomplete: at each of Load's four CA key
+// checks (root, issuing intermediate, other intermediate, TPM endorsement
+// intermediate) a key the backend cannot read is ErrKeyRetrievalFailed
+// carrying the backend's own error, never ErrCAIncomplete; a key the backend
+// reports as not stored is ErrCAIncomplete and still carries its cause.
+func TestCA_Load_KeyAccessFailureIsNotIncomplete(t *testing.T) {
+	for _, cn := range []string{partialRootCN, partialIssuingCN, partialClusterCN, partialEndorseCN} {
+		t.Run(cn, func(t *testing.T) {
+			f := newPartialFixture(t, true)
+
+			access := &keyAccessError{cn: cn}
+			loaded := f.instance()
+			failing := &cnFailingBackend{Backend: f.backend, cn: f.keyAttrs(t, cn).CN, err: access}
+			loaded.keyStore = failing
+			loaded.keystoreMap = map[types.StoreType]xkms.Backend{types.StoreSoftware: failing}
+			err := loaded.Load(context.Background())
+			require.Error(t, err)
+			assert.ErrorIs(t, err, ErrKeyRetrievalFailed)
+			assert.NotErrorIs(t, err, ErrCAIncomplete)
+			assert.NotErrorIs(t, err, ErrCertificateNotFound)
+			var got *keyAccessError
+			require.ErrorAs(t, err, &got, "the backend's error must be wrapped, not formatted")
+			assert.Same(t, access, got)
+			assert.False(t, loaded.IsInitialized())
+
+			notFound := &errs.Detail{Err: backendpkg.ErrKeyNotFound, Detail: cn}
+			missing := f.instance()
+			failing = &cnFailingBackend{Backend: f.backend, cn: f.keyAttrs(t, cn).CN, err: notFound}
+			missing.keyStore = failing
+			missing.keystoreMap = map[types.StoreType]xkms.Backend{types.StoreSoftware: failing}
+			err = missing.Load(context.Background())
+			require.Error(t, err)
+			assert.ErrorIs(t, err, ErrCAIncomplete)
+			assert.ErrorIs(t, err, ErrKeyStoreRequired)
+			assert.ErrorIs(t, err, backendpkg.ErrKeyNotFound)
+			var detail *errs.Detail
+			require.ErrorAs(t, err, &detail)
+			assert.Same(t, notFound, detail)
+		})
+	}
+}
+
+// TestCA_Load_WrongKeyPasswordIsNotIncomplete: an intact CA opened with the
+// wrong key password fails Load as a key access failure, never as a missing
+// key.
+func TestCA_Load_WrongKeyPasswordIsNotIncomplete(t *testing.T) {
+	ctx := context.Background()
+	stores := newPasswordRootStores(t, "PW Wrong Password CA", "right-key-password")
+	require.NoError(t, stores.instance(t).Init(ctx))
+
+	stores.identity = passwordProtectedIdentity(t, rootIdentity("PW Wrong Password CA"), "wrong-key-password")
+	loaded := stores.instance(t)
+	err := loaded.Load(ctx)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrKeyRetrievalFailed)
+	assert.NotErrorIs(t, err, ErrCAIncomplete)
+	assert.NotErrorIs(t, err, ErrCertificateNotFound)
+	assert.False(t, loaded.IsInitialized())
 }
