@@ -463,24 +463,12 @@ func TestAppraise_AffirmsInApprovedNames(t *testing.T) {
 }
 
 // A stored host result whose own tier is warning, here one with no
-// established root class, gives the vm layer a warning host tier.
-func TestAppraise_HostTierFromStoredResult(t *testing.T) {
+// established root class, refuses the appraisal at the host step: no vm
+// layer is signed or kept on a host that does not affirm.
+func TestAppraise_WarningHostRefused(t *testing.T) {
 	w := newWorld(t)
 	w.record.RootClass = ""
-	r, err := w.appraise()
-	if err != nil {
-		t.Fatalf("Appraise: %v", err)
-	}
-	if r.HostResult != results.TierWarning || r.Status == results.TierAffirming {
-		t.Fatalf("status %q host.result %q, want host.result warning and status not affirming", r.Status, r.HostResult)
-	}
-	signed, err := results.Verify(r.Token, &w.resultKey.PublicKey, cryptoagility.Name(types.SigECDSAWithSHA256), w.now)
-	if err != nil {
-		t.Fatalf("vm result token: %v", err)
-	}
-	if signed.HostResult != results.TierWarning || signed.TrustVector.Hardware == results.ValueAffirming {
-		t.Fatalf("signed host.result %q hardware %d, want warning", signed.HostResult, signed.TrustVector.Hardware)
-	}
+	w.refused(ErrHostNotAffirming)
 }
 
 func TestAppraise_NoIssuerRefused(t *testing.T) {

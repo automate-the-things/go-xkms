@@ -184,6 +184,16 @@ func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error)
 	if err != nil {
 		return nil, err
 	}
+	// The host's own tier comes before anything of the VM's: a host
+	// result that does not affirm refuses the appraisal here, so no vm
+	// layer is signed or stored on it.
+	hostTier, err := a.hostTier(tenant, &record.Result)
+	if err != nil {
+		return nil, err
+	}
+	if hostTier != results.TierAffirming {
+		return nil, fmt.Errorf("%w: the stored host result is %s", ErrHostNotAffirming, hostTier)
+	}
 	ekRoots, err := a.anchors(ctx, ev.Tenant, appraisal.EndorsementEKRoot)
 	if err != nil {
 		return nil, err
@@ -234,10 +244,6 @@ func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error)
 	// vector's hardware claim the host's tier and the status the worst
 	// claim. Steps 2 to 4 affirm the instance identity, step 5 the
 	// executables and configuration.
-	hostTier, err := a.hostTier(tenant, &record.Result)
-	if err != nil {
-		return nil, err
-	}
 	signed, token, err := a.Issuer.IssueVM(tenant, appraisalID, results.Result{
 		AppraisedAt: now,
 		TrustVector: results.TrustVector{
