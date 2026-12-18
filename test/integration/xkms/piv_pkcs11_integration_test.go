@@ -16,7 +16,6 @@
 package xkms
 
 import (
-	"context"
 	"crypto/ecdsa"
 	"crypto/rsa"
 	"crypto/x509"
@@ -102,7 +101,7 @@ func TestIntegration_PIV_PKCS11_GenerateECDSA(t *testing.T) {
 	cleanup := requirePKCS11PIV(t)
 	defer cleanup()
 
-	ctx := context.Background()
+	ctx := pivSystemCtx()
 
 	resp, err := xkms.GeneratePIVKey(ctx, &transport.GeneratePIVKeyRequest{
 		Backend:   pivBackendPKCS11,
@@ -128,7 +127,7 @@ func TestIntegration_PIV_PKCS11_GenerateRSA(t *testing.T) {
 	cleanup := requirePKCS11PIV(t)
 	defer cleanup()
 
-	ctx := context.Background()
+	ctx := pivSystemCtx()
 
 	resp, err := xkms.GeneratePIVKey(ctx, &transport.GeneratePIVKeyRequest{
 		Backend:   pivBackendPKCS11,
@@ -155,7 +154,7 @@ func TestIntegration_PIV_PKCS11_CSR(t *testing.T) {
 	cleanup := requirePKCS11PIV(t)
 	defer cleanup()
 
-	ctx := context.Background()
+	ctx := pivSystemCtx()
 	slot := "9d"
 
 	// Generate key
