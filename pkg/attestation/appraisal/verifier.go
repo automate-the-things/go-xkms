@@ -1066,7 +1066,13 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 		// a replay that differs from them is not evidence of forgery.
 		launchCheck := AppraisalCheck{Name: AppraisalCheckLaunchLog, Outcome: AppraisalPass}
 		if quote == nil {
-			launchCheck.Outcome, launchCheck.Reason = AppraisalAbsent, "not evaluated: no verified quote"
+			// A present log's sequence and hash chain are judged without
+			// any quote: a broken chain is forged whatever the registers.
+			if err := VerifyMeasurementLog(host.LaunchLog); err != nil {
+				launchCheck.Outcome, launchCheck.Reason = AppraisalForged, err.Error()
+			} else {
+				launchCheck.Outcome, launchCheck.Reason = AppraisalAbsent, "not evaluated: no verified quote"
+			}
 		} else if failure := appraiseLaunchLog(host, quote.Selected); failure != nil {
 			launchCheck.Outcome = AppraisalOutcome(failure.Outcome)
 			launchCheck.Reason = failure.Reason

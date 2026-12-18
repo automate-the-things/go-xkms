@@ -383,5 +383,40 @@ func TestAppraiseHost_UnquotedLaunchRegisterInOtherBankIsAbsent(t *testing.T) {
 	assertHostLaunchLogAbsent(t, w, ev)
 }
 
+
+// Without a verified quote a present log is still judged on its chain: a
+// broken chain is forged, a sound one is absent.
+func TestAppraiseHost_BrokenChainWithoutVerifiedQuoteIsForged(t *testing.T) {
+	w := newHostWorld(t)
+	log, launched, _ := twoIdenticalLaunches(t)
+	w.putReferenceValues(t, "launch-pair", map[uint32][]byte{16: launched})
+	if err := w.app.DeleteEndorsement(w.ctx, w.tenant, &DeleteEndorsementRequest{Name: "ak-ca"}); err != nil {
+		t.Fatalf("DeleteEndorsement: %v", err)
+	}
+	broken := append([]MeasurementLogEntry(nil), log...)
+	broken[1].TrustLabel = "someone-else"
+	if VerifyMeasurementLog(broken) == nil {
+		t.Fatal("fixture: editing an entry without re-chaining must break the chain")
+	}
+	ev := w.hostEvidence(t, map[uint32][]byte{16: launched}, "launch-pair")
+	ev.PCRBank = "sha256"
+	ev.LaunchPCRs = []uint32{16}
+
+	ev.LaunchLog = broken
+	host, err := w.app.AppraiseHost(w.ctx, w.tenant, ev)
+	if err != nil {
+		t.Fatalf("AppraiseHost: %v", err)
+	}
+	if host.Verified || !host.CryptographicFailure {
+		t.Fatalf("verified=%v cryptographic=%v, want a forged log: %+v", host.Verified, host.CryptographicFailure, host.Failures)
+	}
+	if f := failureOf(host, AppraisalCheckLaunchLog); f == nil || f.Outcome != string(AppraisalForged) {
+		t.Fatalf("launch-log failure %+v, want forged", f)
+	}
+
+	ev.LaunchLog = log
+	assertHostLaunchLogAbsent(t, w, ev)
+}
+
 // Without a verified quote a present log is still judged on its chain: a
 // broken chain is forged, a sound one is absent.
