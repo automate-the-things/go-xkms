@@ -16,9 +16,11 @@ import (
 	"context"
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rsa"
 	"crypto/x509"
+	"errors"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -201,4 +203,106 @@ func TestCreateCAKey_ConcurrentCreationsMakeOneKey(t *testing.T) {
 	wg.Wait()
 	assert.Equal(t, int32(1), ok.Load(), "exactly one concurrent creation must succeed")
 	assert.Equal(t, int32(1), gated.generated.Load(), "the backend must receive one generate for one CA key")
+}
+
+
+// newSoftwareBase is an xkms backend over the in-memory software provider.
+func newSoftwareBase(t *testing.T) xkms.Backend {
+	t.Helper()
+	provider, err := software.NewBackend(&software.Config{KeyStorage: storage.New()})
+	require.NoError(t, err)
+	base, err := xkms.New(&xkms.BackendConfig{Backend: provider, CertStorage: storage.New()})
+	require.NoError(t, err)
+	return base
+}
+
+// The tenant CA signers the service hands out sign and show their public
+// key; none is the private key itself, which a caller could read or copy.
+func TestCASigner_NeverHandsOutThePrivateKey(t *testing.T) {
+	ctx := context.Background()
+	svc := NewForBackend(newSoftwareBase(t))
+	for _, alg := range []x509.PublicKeyAlgorithm{x509.ECDSA, x509.RSA, x509.Ed25519} {
+		tenant := "t-" + alg.String()
+		created, err := svc.CreateCAKey(ctx, tenant, kms.TenantRootCAID, alg)
+		require.NoError(t, err)
+		found, err := svc.CASigner(ctx, tenant, kms.TenantRootCAID)
+		require.NoError(t, err)
+		for _, signer := range []crypto.Signer{created, found} {
+			switch signer.(type) {
+			case *ecdsa.PrivateKey, *rsa.PrivateKey, ed25519.PrivateKey, *ed25519.PrivateKey:
+				t.Fatalf("%s: the signer is the private key %T", alg, signer)
+			}
+			_, isDecrypter := signer.(crypto.Decrypter)
+			assert.False(t, isDecrypter, "%s: the signer must expose only Public and Sign", alg)
+		}
+	}
+}
+
+// failSignerBackend refuses to hand out a signer while fail is set.
+type failSignerBackend struct {
+	xkms.Backend
+	fail atomic.Bool
+}
+
+func (f *failSignerBackend) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypto.Signer, error) {
+	if f.fail.Load() {
+		return nil, errors.New("signer unavailable")
+	}
+	return f.Backend.Signer(ctx, attrs)
+}
+
+// A key generated for a tenant CA whose signer cannot then be had is
+// deleted, so the CA is not left with a key no one holds and a retry
+// can create it.
+func TestCreateCAKey_SignerFailureLeavesNoKey(t *testing.T) {
+	ctx := context.Background()
+	base := newSoftwareBase(t)
+	b := &failSignerBackend{Backend: base}
+	b.fail.Store(true)
+	svc := NewForBackend(b)
+
+	_, err := svc.CreateCAKey(ctx, "acme", kms.TenantRootCAID, x509.ECDSA)
+	require.Error(t, err)
+	keys, err := base.ListKeys(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, keys, "a key whose signer failed must not be left behind")
+
+	b.fail.Store(false)
+	_, err = svc.CreateCAKey(ctx, "acme", kms.TenantRootCAID, x509.ECDSA)
+	require.NoError(t, err, "a retry after a signer failure must create the key")
+}
+
+// untaggedListBackend lists keys without their tenant, as the GCP KMS
+// backend does.
+type untaggedListBackend struct {
+	xkms.Backend
+}
+
+func (u *untaggedListBackend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) {
+	keys, err := u.Backend.ListKeys(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*types.KeyAttributes, 0, len(keys))
+	for _, k := range keys {
+		c := *k
+		c.TenantID = ""
+		out = append(out, &c)
+	}
+	return out, nil
+}
+
+// A tenant CA key on a backend that lists keys without their tenant is still
+// found by its name, which carries the tenant, and is not made twice.
+func TestCASigner_FindsKeyListedWithoutTenant(t *testing.T) {
+	ctx := context.Background()
+	svc := NewForBackend(&untaggedListBackend{Backend: newSoftwareBase(t)})
+	_, err := svc.CreateCAKey(ctx, "acme", kms.TenantRootCAID, x509.ECDSA)
+	require.NoError(t, err)
+	_, err = svc.CASigner(ctx, "acme", kms.TenantRootCAID)
+	require.NoError(t, err)
+	_, err = svc.CreateCAKey(ctx, "acme", kms.TenantRootCAID, x509.ECDSA)
+	require.Error(t, err, "an existing key must be found and the creation refused")
+	_, err = svc.CASigner(ctx, "other", kms.TenantRootCAID)
+	require.ErrorIs(t, err, kms.ErrKeyNotFound, "another tenant must not find the key")
 }
