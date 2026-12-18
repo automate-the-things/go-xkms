@@ -559,9 +559,12 @@ func TestRootListImport_RacingAFirstList(t *testing.T) {
 	assert.ErrorIs(t, err, ErrCertificateNotFound)
 }
 
-// Two writers replace a held list with equal-sequence lists at once: exactly one succeeds, the other is judged against the winner and
-// refused as stale, and the held position, roots and withdrawals are the
-// winner's together.
+// Two writers replace a held list with equal-sequence lists: the second
+// offers its list after the first has read the held list and before it
+// writes. The second waits for the first to commit, is judged against the
+// first's list and refused as stale, and the held position, roots and
+// withdrawals are the first's together. A replacement that wrote without
+// the guard, or overwrote the record it judged, lets the second through.
 func TestApplyRootList_CompetingReplacementsOfAHeldList(t *testing.T) {
 	store, other := newSharedTrustStores(t)
 	ctx := context.Background()
@@ -572,33 +575,27 @@ func TestApplyRootList_CompetingReplacementsOfAHeldList(t *testing.T) {
 	require.NoError(t, err)
 
 	roots := []*x509.Certificate{generateTestCert(t, "Root A"), generateTestCert(t, "Root B")}
-	type outcome struct {
-		pos RootListPosition
-		err error
-	}
-	results := make([]outcome, 2)
-	var wg sync.WaitGroup
-	for i, writer := range []*DAOStore{store, other} {
-		signed := auth.signedList(t, PurposeTPMManufacturer, 2, roots[i])
-		wg.Add(1)
+	mine := auth.signedList(t, PurposeTPMManufacturer, 2, roots[0])
+	theirs := auth.signedList(t, PurposeTPMManufacturer, 2, roots[1])
+	competing := make(chan error, 1)
+	store.listRead = func() {
+		store.listRead = nil
 		go func() {
-			defer wg.Done()
-			pos, err := writer.ApplyRootList(ctx, a, signed)
-			results[i] = outcome{pos: pos, err: err}
+			_, err := other.ApplyRootList(ctx, a, theirs)
+			competing <- err
 		}()
-	}
-	wg.Wait()
-
-	winner := -1
-	for i, r := range results {
-		if r.err == nil {
-			require.Equal(t, -1, winner, "both equal-sequence replacements succeeded")
-			winner = i
-			continue
+		select {
+		case err := <-competing:
+			t.Errorf("a competing list was applied between the held list's read and its replacement: %v", err)
+			competing <- err
+		case <-time.After(50 * time.Millisecond):
 		}
-		require.ErrorIs(t, r.err, ErrRootListStale)
 	}
-	require.NotEqual(t, -1, winner, "neither replacement succeeded")
+	pos, err := store.ApplyRootList(ctx, a, mine)
+	require.NoError(t, err)
+	require.ErrorIs(t, <-competing, ErrRootListStale)
+	winner := 0
+	results := []struct{ pos RootListPosition }{{pos: pos}}
 
 	held, ok, err := store.RootListPosition(ctx, PurposeTPMManufacturer)
 	require.NoError(t, err)

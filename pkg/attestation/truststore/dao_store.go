@@ -848,6 +848,9 @@ func (s *DAOStore) effectiveEntities(ctx context.Context, scan qrdbsdk.PageQuery
 	if err != nil {
 		return nil, err
 	}
+	if s.snapshotRead != nil {
+		s.snapshotRead()
+	}
 	var entities []*TrustCertEntity
 	err = s.dao.ForEachPage(ctx, scan, func(result qrdbsdk.PageResult[*TrustCertEntity]) error {
 		for _, entity := range result.Entities {
