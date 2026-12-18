@@ -14,6 +14,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -209,27 +210,39 @@ func (s *RestService) NewAccountHandler(w http.ResponseWriter, r *http.Request) 
 		newAccount.TenantID = verifiedBinding.TenantID
 	}
 
+	// A verified binding is claimed before the account is saved: it is read
+	// again under the claim lock, refused if another request has used it,
+	// and marked used in the store the key ID names. Its account is saved
+	// only once the claim is stored.
+	var release func()
+	if verifiedBinding != nil {
+		claimed, unlock, err := s.claimBinding(ctx, verifiedBinding.ID, accountID)
+		if err != nil {
+			s.logger.Error("Failed to claim external account binding", "error", err, "kid", verifiedBinding.ID)
+			if errors.Is(err, errBindingAlreadyUsed) {
+				writeError(w, common.Unauthorized("External account binding has already been used"))
+			} else {
+				writeError(w, common.ServerInternal("Failed to claim external account binding"))
+			}
+			return
+		}
+		verifiedBinding, release = claimed, unlock
+	}
+
 	// Save account
 	if err := accountDAO.Save(ctx, newAccount); err != nil {
 		s.logger.Error("Failed to save account", "error", err, "account_id", accountID)
+		if verifiedBinding != nil {
+			s.unclaimBinding(ctx, verifiedBinding)
+			release()
+		}
 		writeError(w, common.ServerInternal("Failed to save account"))
 		return
 	}
-	s.logger.Info("ACMEAccount persisted via DAO", "account_id", accountID, "key_pem_len", len(newAccount.Key))
-
-	// Mark the external account binding as used if verification succeeded
-	if verifiedBinding != nil {
-		// Written back to the store the key ID names: a tenant's binding
-		// stays in that tenant's store.
-		if _, err := s.storageFactory.ExternalAccountBindingDAO(); err == nil {
-			verifiedBinding.MarkUsed(accountID)
-			if err := newBindingLookup(s.storageFactory).save(ctx, verifiedBinding); err != nil {
-				s.logger.Error("Failed to update external account binding",
-					"error", err, "kid", verifiedBinding.ID)
-				// Don't fail the request - the account was created successfully
-			}
-		}
+	if release != nil {
+		release()
 	}
+	s.logger.Info("ACMEAccount persisted via DAO", "account_id", accountID, "key_pem_len", len(newAccount.Key))
 
 	s.logger.Info("Account created", "id", accountID, "contacts", req.Contact,
 		"external_account_bound", verifiedBinding != nil, "tenant_id", newAccount.TenantID)
@@ -243,4 +256,42 @@ func (s *RestService) NewAccountHandler(w http.ResponseWriter, r *http.Request) 
 		metrics.IncTenantActiveAccounts(newAccount.TenantID)
 	}
 	s.respondWithAccount(w, newAccount, http.StatusCreated)
+}
+
+// errBindingAlreadyUsed reports a binding another account has claimed.
+var errBindingAlreadyUsed = errors.New("external account binding already used")
+
+// claimBinding reads the binding kid names under the claim lock, refuses it
+// unless it can still be used, and stores it marked used by accountID. On
+// success the lock is still held: the caller calls unlock once the account
+// is saved, or after unclaimBinding when it is not.
+func (s *RestService) claimBinding(ctx context.Context, kid string, accountID uint64) (*entities.ExternalAccountBinding, func(), error) {
+	s.bindingClaimMu.Lock()
+	lookup := newBindingLookup(s.storageFactory)
+	current, err := lookup.get(ctx, kid)
+	if err != nil {
+		s.bindingClaimMu.Unlock()
+		return nil, nil, err
+	}
+	if current == nil || !current.CanBeUsed() {
+		s.bindingClaimMu.Unlock()
+		return nil, nil, errBindingAlreadyUsed
+	}
+	current.MarkUsed(accountID)
+	if err := lookup.save(ctx, current); err != nil {
+		s.bindingClaimMu.Unlock()
+		return nil, nil, err
+	}
+	return current, s.bindingClaimMu.Unlock, nil
+}
+
+// unclaimBinding returns a claimed binding to use when its account could not
+// be saved.
+func (s *RestService) unclaimBinding(ctx context.Context, binding *entities.ExternalAccountBinding) {
+	binding.Status = entities.EABStatusActive
+	binding.AccountID = 0
+	binding.UsedAt = nil
+	if err := newBindingLookup(s.storageFactory).save(ctx, binding); err != nil {
+		s.logger.Error("Failed to return an unused external account binding", "error", err, "kid", binding.ID)
+	}
 }
