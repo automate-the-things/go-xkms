@@ -228,6 +228,40 @@ func TestEATProfileReview_ClaimsSetEncodingIsDeterministic(t *testing.T) {
 	})
 }
 
+// A claim key under the self-described CBOR tag (55799) is a tagged key, not
+// a bare integer: the parser refuses it (#3268).
+func TestEATProfileReview_SelfDescribedClaimKeyRefused(t *testing.T) {
+	keys := map[int64][]byte{ClaimEatNonce: {0xD9, 0xD9, 0xF7, 0x0A}}
+	_, err := ParseClaimsSet(rawClaimsSet(t, keys, tfwCanonicalClaims(t, tfwProfileClaim)...))
+	assert.ErrorIs(t, err, ErrMalformedClaimsSet)
+
+	t.Run("a self-described claim value", func(t *testing.T) {
+		claims := tfwCanonicalClaims(t, tfwProfileClaim)
+		claims[2].value = append([]byte{0xD9, 0xD9, 0xF7}, claims[2].value...)
+		_, err := ParseClaimsSet(rawClaimsSet(t, nil, claims...))
+		assert.ErrorIs(t, err, ErrMalformedClaimsSet)
+	})
+}
+
+// VerifyClaimsSetTrustedFirmware holds a parsed set to the encoding it was
+// read from: a set whose map is not in core deterministic order is refused
+// there too, not only through Verify (#3268).
+func TestEATProfileReview_ParsedSetEncodingIsDeterministic(t *testing.T) {
+	claims := tfwCanonicalClaims(t, tfwProfileClaim)
+	claims[0], claims[5] = claims[5], claims[0]
+	parsed, err := ParseClaimsSet(rawClaimsSet(t, nil, claims...))
+	require.NoError(t, err)
+	_, err = VerifyClaimsSetTrustedFirmware(parsed, nil)
+	assert.ErrorIs(t, err, ErrMalformedClaimsSet)
+
+	t.Run("the canonical encoding", func(t *testing.T) {
+		parsed, err := ParseClaimsSet(rawClaimsSet(t, nil, tfwCanonicalClaims(t, tfwProfileClaim)...))
+		require.NoError(t, err)
+		_, err = VerifyClaimsSetTrustedFirmware(parsed, nil)
+		require.NoError(t, err)
+	})
+}
+
 // intArray is data as a CBOR array of unsigned integers, which a typed
 // decoder accepts into a []byte.
 func intArray(data []byte) []any {

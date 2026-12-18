@@ -237,3 +237,45 @@ func TestVerifyRefusesATrustedFirmwareUeidConflict(t *testing.T) {
 	_, err = NewVerifier(stmt.CertificateChain).Verify(stmt, tfwOptions(t, nonce))
 	assert.ErrorIs(t, err, dice.ErrUeidConflict)
 }
+
+// The claims set vouches for the alias key it sits in: a statement that
+// names another key as the attested key is refused (#3268).
+func TestVerifyBindsTheTrustedFirmwareAttestedKeyToTheLeaf(t *testing.T) {
+	stmt, nonce := tfwLeafStatement(t, elliptic.P256())
+	other, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	stmt.AttestedKeyPublic = other.Public()
+
+	result, err := NewVerifier(stmt.CertificateChain).Verify(stmt, tfwOptions(t, nonce))
+	assert.ErrorIs(t, err, ErrKeyNotBound)
+	require.NotNil(t, result)
+	assert.False(t, result.Valid)
+	assert.Nil(t, result.DICEClaimsTrustedFirmware)
+}
+
+// A trusted-firmware set is always appraised: a chain that verifies to no
+// trust anchor is refused with no references set too, not passed unread
+// (#3268).
+func TestVerifyRefusesAnUnanchoredTrustedFirmwareSetWithoutReferences(t *testing.T) {
+	stmt, nonce := tfwLeafStatement(t, elliptic.P256())
+	opts := &VerifyOptions{ExpectedNonce: nonce, AllowSelfSigned: true}
+	result, err := NewVerifier(nil).Verify(stmt, opts)
+	assert.ErrorIs(t, err, dice.ErrClaimsSetV2Unanchored)
+	require.NotNil(t, result)
+	assert.False(t, result.Valid)
+}
+
+// The default options check freshness: a trusted-firmware statement whose
+// signed claims set answers the challenge is fresh, though the statement
+// carries no unsigned nonce or creation time (#3268).
+func TestVerifyDefaultFreshnessReadsTheTrustedFirmwareChallenge(t *testing.T) {
+	stmt, nonce := tfwLeafStatement(t, elliptic.P256())
+	opts := DefaultVerifyOptions()
+	opts.ExpectedNonce = nonce
+	opts.DICELayerReferences = []refvalue.SoftwareTag{tfwStatementReference(t)}
+
+	result, err := NewVerifier(stmt.CertificateChain).Verify(stmt, opts)
+	require.NoError(t, err)
+	assert.True(t, result.Valid)
+	assert.True(t, result.FreshnessValid)
+}
