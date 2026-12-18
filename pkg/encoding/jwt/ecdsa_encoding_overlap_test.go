@@ -16,6 +16,7 @@ import (
 	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/asn1"
 	"errors"
@@ -185,5 +186,37 @@ func TestECDSASignatureToP1363_AmbiguousRefused(t *testing.T) {
 				t.Fatalf("err %v, want ErrAmbiguousECDSASignature", err)
 			}
 		})
+	}
+}
+
+
+// A DER ECDSA-Sig-Value carrying a field after s is not the encoding RFC
+// 3279 defines: it is refused, though r and s verify.
+func TestECDSASignature_DERWithExtraFieldRefused(t *testing.T) {
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256([]byte("extra field"))
+	r, s, err := ecdsa.Sign(rand.Reader, priv, digest[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	extra, err := asn1.Marshal(struct{ R, S, X *big.Int }{r, s, big.NewInt(1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ECDSASignatureForDigest(extra, &priv.PublicKey, digest[:]); !errors.Is(err, ErrMalformedECDSASignature) {
+		t.Fatalf("ECDSASignatureForDigest: err %v, want ErrMalformedECDSASignature", err)
+	}
+	if _, err := ECDSASignatureToP1363(extra, &priv.PublicKey); !errors.Is(err, ErrMalformedECDSASignature) {
+		t.Fatalf("ECDSASignatureToP1363: err %v, want ErrMalformedECDSASignature", err)
+	}
+	plain, err := asn1.Marshal(struct{ R, S *big.Int }{r, s})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ECDSASignatureForDigest(plain, &priv.PublicKey, digest[:]); err != nil {
+		t.Fatalf("the same r and s without the extra field: %v", err)
 	}
 }

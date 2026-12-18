@@ -19,10 +19,12 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -102,27 +104,91 @@ func (p pssSigner) Sign(ctx context.Context, req *transport.SignRequest) (*trans
 	return p.Client.Sign(ctx, &pss)
 }
 
-// New proves the current version signs what it publishes before serving:
-// a key the service will not sign with, or one whose signature does not
-// verify as the published algorithm, is refused at startup.
-func TestNew_KeyThatCannotSignRefused(t *testing.T) {
+// countingSigner counts the signatures it is asked for.
+type countingSigner struct {
+	transport.Client
+	signs atomic.Int32
+}
+
+func (c *countingSigner) Sign(ctx context.Context, req *transport.SignRequest) (*transport.SignResponse, error) {
+	c.signs.Add(1)
+	return c.Client.Sign(ctx, req)
+}
+
+// New signs nothing: every signature the key service meters is one a token
+// request asked for.
+func TestNew_SignsNothing(t *testing.T) {
+	inner := newKeyService(t)
+	generateKey(t, inner, &transport.GenerateKeyRequest{KeyID: "rsa", KeyType: "signing", Algorithm: "rsa", KeySize: 2048})
+	client := &countingSigner{Client: inner}
+	svc := newSigner(t, client, "rsa")
+	if n := client.signs.Load(); n != 0 {
+		t.Fatalf("New asked the key service for %d signatures, want none", n)
+	}
+	payload := claims(t)
+	verifyWithFetchedKeys(t, svc, signToken(t, svc, payload), payload)
+	if n := client.signs.Load(); n != 1 {
+		t.Fatalf("one token cost %d signatures, want 1", n)
+	}
+}
+
+// A key the service will not sign with, or one whose signature does not
+// verify as the published algorithm, signs no token.
+func TestSign_KeyThatCannotSignRefused(t *testing.T) {
 	ctx := context.Background()
 	inner := newKeyService(t)
 	generateKey(t, inner, &transport.GenerateKeyRequest{KeyID: "rsa", KeyType: "signing", Algorithm: "rsa", KeySize: 2048})
+	payload := claims(t)
 
-	_, err := tokensigner.New(ctx, &tokensigner.Config{Client: failingSigner{inner}, Backend: "software", KeyID: "rsa", MaxTokenLifetime: time.Hour})
-	if !errors.Is(err, tokensigner.ErrKeyCannotSign) || status.Code(err) != codes.FailedPrecondition {
-		t.Fatalf("encrypt-only key: %v (code %v), want ErrKeyCannotSign FailedPrecondition", err, status.Code(err))
+	svc := newSigner(t, failingSigner{inner}, "rsa")
+	if resp, err := svc.Sign(ctx, &externaljwtv1.SignJWTRequest{Claims: payload}); err == nil || resp != nil {
+		t.Fatalf("encrypt-only key: token %v, error %v, want an error and no token", resp, err)
 	}
 
-	_, err = tokensigner.New(ctx, &tokensigner.Config{Client: pssSigner{inner}, Backend: "software", KeyID: "rsa", MaxTokenLifetime: time.Hour})
-	if !errors.Is(err, tokensigner.ErrSignatureMismatch) || status.Code(err) != codes.FailedPrecondition {
-		t.Fatalf("PSS key listed without a scheme: %v (code %v), want ErrSignatureMismatch FailedPrecondition", err, status.Code(err))
+	svc = newSigner(t, pssSigner{inner}, "rsa")
+	resp, err := svc.Sign(ctx, &externaljwtv1.SignJWTRequest{Claims: payload})
+	if !errors.Is(err, tokensigner.ErrSignatureMismatch) || status.Code(err) != codes.FailedPrecondition || resp != nil {
+		t.Fatalf("PSS key listed without a scheme: token %v, error %v (code %v), want ErrSignatureMismatch FailedPrecondition", resp, err, status.Code(err))
 	}
+}
 
-	if _, err := tokensigner.New(ctx, &tokensigner.Config{Client: inner, Backend: "software", KeyID: "rsa", MaxTokenLifetime: time.Hour}); err != nil {
-		t.Fatalf("a signing RSA key: %v", err)
+
+// An RSA version under 2048 bits is a key the API server does not verify
+// RS256 tokens with: New refuses it as current, and FetchKeys and Sign
+// refuse a key set that lists one.
+func TestRSAModulusUnder2048Refused(t *testing.T) {
+	ctx := context.Background()
+	inner := newKeyService(t)
+	generateKey(t, inner, &transport.GenerateKeyRequest{KeyID: "rsa", KeyType: "signing", Algorithm: "rsa", KeySize: 2048})
+	client := &editLister{Client: inner}
+	svc := newSigner(t, client, "rsa")
+
+	short, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatal(err)
 	}
+	der, err := x509.MarshalPKIXPublicKey(&short.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shortPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
+	client.edit = func(resp *transport.ListKeyVersionsResponse) {
+		for i := range resp.Versions {
+			resp.Versions[i].PublicKeyPEM = shortPEM
+		}
+	}
+	want := func(op string, err error) {
+		t.Helper()
+		if !errors.Is(err, tokensigner.ErrAlgorithmUnsupported) || status.Code(err) != codes.FailedPrecondition {
+			t.Fatalf("%s with a 1024-bit RSA version: %v (code %v), want ErrAlgorithmUnsupported FailedPrecondition", op, err, status.Code(err))
+		}
+	}
+	_, err = svc.FetchKeys(ctx, &externaljwtv1.FetchKeysRequest{})
+	want("FetchKeys", err)
+	_, err = svc.Sign(ctx, &externaljwtv1.SignJWTRequest{Claims: claims(t)})
+	want("Sign", err)
+	_, err = tokensigner.New(ctx, &tokensigner.Config{Client: client, Backend: "software", KeyID: "rsa", MaxTokenLifetime: time.Hour})
+	want("New", err)
 }
 
 func ed25519PEM(t *testing.T) string {
