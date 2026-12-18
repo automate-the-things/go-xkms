@@ -889,12 +889,22 @@ func issueEK(t *testing.T, ca *appraisaltest.Authority, virtual bool) *x509.Cert
 }
 
 // permanentIdentifierSAN encodes a subjectAltName whose one otherName is
-// the permanentIdentifier id (RFC 4043).
-func permanentIdentifierSAN(t *testing.T, id string) pkix.Extension {
+// the permanentIdentifier id assigned by assigner (RFC 4043); a nil
+// assigner leaves the assigner out.
+func permanentIdentifierSAN(t *testing.T, id string, assigner asn1.ObjectIdentifier) pkix.Extension {
 	t.Helper()
-	value, err := asn1.Marshal(struct {
-		IdentifierValue string `asn1:"utf8"`
-	}{id})
+	var value []byte
+	var err error
+	if assigner == nil {
+		value, err = asn1.Marshal(struct {
+			IdentifierValue string `asn1:"utf8"`
+		}{id})
+	} else {
+		value, err = asn1.Marshal(struct {
+			IdentifierValue string `asn1:"utf8"`
+			Assigner        asn1.ObjectIdentifier
+		}{id, assigner})
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -919,8 +929,16 @@ func permanentIdentifierSAN(t *testing.T, id string) pkix.Extension {
 
 // akNamingEK issues a restricted AK under the tenant's ak-root whose
 // permanentIdentifier names ek (the hex SHA-256 of its DER); a nil ek
-// names nothing. virtual adds the virtual TPM policy to the AK.
+// names nothing. virtual adds the virtual TPM policy to the AK. The
+// identifier's assigner is tcg-on-ekPermIdSha256.
 func (w *rootClassWorld) akNamingEK(t *testing.T, ek *x509.Certificate, virtual bool) {
+	t.Helper()
+	w.akNamingEKUnder(t, ek, virtual, oidTCGOnEKPermIdSha256)
+}
+
+// akNamingEKUnder is akNamingEK with the identifier assigned by assigner
+// (nil: no assigner).
+func (w *rootClassWorld) akNamingEKUnder(t *testing.T, ek *x509.Certificate, virtual bool, assigner asn1.ObjectIdentifier) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -939,7 +957,7 @@ func (w *rootClassWorld) akNamingEK(t *testing.T, ek *x509.Certificate, virtual 
 	}
 	if ek != nil {
 		sum := sha256.Sum256(ek.Raw)
-		tmpl.ExtraExtensions = []pkix.Extension{permanentIdentifierSAN(t, hex.EncodeToString(sum[:]))}
+		tmpl.ExtraExtensions = []pkix.Extension{permanentIdentifierSAN(t, hex.EncodeToString(sum[:]), assigner)}
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, w.akCA.Certificate, &key.PublicKey, w.akCA.Key)
 	if err != nil {
@@ -1007,6 +1025,16 @@ func TestRootClass_FromCertificatesOnly(t *testing.T) {
 		w.akNamingEK(t, ek, false)
 		if got := w.rootClassOf(t, w.quoteRequest(t, pemOf(ek))); got != row.want {
 			t.Errorf("%s: root class = %q, want %q", row.name, got, row.want)
+		}
+	}
+
+	// The EK's digest under any assigner but tcg-on-ekPermIdSha256, or
+	// under none, names nothing: it gives no class.
+	for _, assigner := range []asn1.ObjectIdentifier{{1, 2, 3, 4}, nil} {
+		ek := issueEK(t, w.manufacturer, false)
+		w.akNamingEKUnder(t, ek, false, assigner)
+		if got := w.rootClassOf(t, w.quoteRequest(t, pemOf(ek))); got != "" {
+			t.Errorf("the EK digest under assigner %v: root class = %q, want none", assigner, got)
 		}
 	}
 

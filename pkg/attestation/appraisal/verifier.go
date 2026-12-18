@@ -1299,14 +1299,18 @@ var (
 	oidSubjectAltName = asn1.ObjectIdentifier{2, 5, 29, 17}
 	// oidPermanentIdentifier is id-on-permanentIdentifier (RFC 4043).
 	oidPermanentIdentifier = asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 8, 3}
+	// oidTCGOnEKPermIdSha256 is tcg-on-ekPermIdSha256, the TCG assigner of
+	// a permanentIdentifier that is the SHA-256 of an EK certificate.
+	oidTCGOnEKPermIdSha256 = asn1.ObjectIdentifier{2, 23, 133, 12, 1}
 )
 
 // akNamesEK reports whether the AK certificate ak names the EK certificate
-// ek: its one permanentIdentifier is the hex SHA-256 of ek's DER (TCG
-// permanent identifier of the EK certificate).
+// ek: its one permanentIdentifier, assigned by tcg-on-ekPermIdSha256, is
+// the hex SHA-256 of ek's DER (TCG permanent identifier of the EK
+// certificate). The same text under any other assigner names nothing.
 func akNamesEK(ak, ek *x509.Certificate) bool {
-	id, ok := permanentIdentifier(ak)
-	if !ok {
+	id, assigner, ok := permanentIdentifier(ak)
+	if !ok || !assigner.Equal(oidTCGOnEKPermIdSha256) {
 		return false
 	}
 	want := sha256.Sum256(ek.Raw)
@@ -1316,20 +1320,20 @@ func akNamesEK(ak, ek *x509.Certificate) bool {
 // permanentIdentifier returns the value of the one permanentIdentifier
 // otherName in cert's subjectAltName; ok is false when there is none, more
 // than one, or the extension does not parse.
-func permanentIdentifier(cert *x509.Certificate) (id string, ok bool) {
+func permanentIdentifier(cert *x509.Certificate) (id string, assigner asn1.ObjectIdentifier, ok bool) {
 	for _, ext := range cert.Extensions {
 		if !ext.Id.Equal(oidSubjectAltName) {
 			continue
 		}
 		var names asn1.RawValue
 		if rest, err := asn1.Unmarshal(ext.Value, &names); err != nil || len(rest) > 0 {
-			return "", false
+			return "", nil, false
 		}
 		for in := names.Bytes; len(in) > 0; {
 			var name asn1.RawValue
 			rest, err := asn1.Unmarshal(in, &name)
 			if err != nil {
-				return "", false
+				return "", nil, false
 			}
 			in = rest
 			// otherName is GeneralName CHOICE [0].
@@ -1339,26 +1343,26 @@ func permanentIdentifier(cert *x509.Certificate) (id string, ok bool) {
 			var typeID asn1.ObjectIdentifier
 			value, err := asn1.Unmarshal(name.Bytes, &typeID)
 			if err != nil {
-				return "", false
+				return "", nil, false
 			}
 			if !typeID.Equal(oidPermanentIdentifier) {
 				continue
 			}
 			var wrapped asn1.RawValue
 			if _, err := asn1.Unmarshal(value, &wrapped); err != nil {
-				return "", false
+				return "", nil, false
 			}
 			var permanent struct {
 				IdentifierValue string                `asn1:"optional,utf8"`
 				Assigner        asn1.ObjectIdentifier `asn1:"optional"`
 			}
 			if _, err := asn1.Unmarshal(wrapped.Bytes, &permanent); err != nil || permanent.IdentifierValue == "" || id != "" {
-				return "", false
+				return "", nil, false
 			}
-			id = permanent.IdentifierValue
+			id, assigner = permanent.IdentifierValue, permanent.Assigner
 		}
 	}
-	return id, id != ""
+	return id, assigner, id != ""
 }
 
 // withdrawnPlatformRoots returns the fingerprints the platform trust-root
