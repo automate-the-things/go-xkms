@@ -15,6 +15,7 @@ package admin
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -99,4 +100,39 @@ func TestTenantCA_StaleMissingRootKeepsNewRoot(t *testing.T) {
 	cert, err := keys3.CACertificate(ctx, tenantID, kms.TenantRootCAID)
 	require.NoError(t, err)
 	require.Equal(t, "Replica Root", cert.Subject.CommonName)
+}
+
+
+// TestTenantCA_GlobalParentIntermediateKeepsTenantCAs: after a restart, an
+// intermediate under the global CA is added to the tenant's CAs loaded from
+// the record, and does not hide them.
+func TestTenantCA_GlobalParentIntermediateKeepsTenantCAs(t *testing.T) {
+	ctx := context.Background()
+	f := newTenantCARestartFixture(t)
+	globalCA := createRootOnlyTestCA(t)
+	const tenantID = "tenant-global-parent"
+
+	svc, _ := f.lifetime(t)
+	_, err := svc.CreateTenant(ctx, CreateTenantRequest{ID: tenantID, Name: "Global Parent"})
+	require.NoError(t, err)
+	_, err = svc.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Tenant Root", KeyAlgorithm: "ECDSA"})
+	require.NoError(t, err)
+	_, err = svc.CreateTenantIntermediateCA(ctx, tenantID, CreateTenantIntermediateCARequest{
+		CommonName: "Tenant Issuing", ParentType: "tenant", KeyAlgorithm: "ECDSA", SetAsDefault: true,
+	})
+	require.NoError(t, err)
+
+	// Restart with a global CA, then add an intermediate under it.
+	svc2, _ := f.lifetime(t)
+	svc2.AdminService = mustTenantAwareAdminService(t, globalCA, f.factory, f.qrdb, slog.Default(), "1.0.0").AdminService
+	_, err = svc2.CreateTenantIntermediateCA(ctx, tenantID, CreateTenantIntermediateCARequest{
+		CommonName: "Global Issuing", ParentType: "global", KeyAlgorithm: "ECDSA",
+	})
+	require.NoError(t, err)
+
+	_, cert, err := svc2.GetTenantSigningCA(ctx, tenantID)
+	require.NoError(t, err)
+	require.Equal(t, "Tenant Issuing", cert.Subject.CommonName, "the tenant's default intermediate was hidden")
+	_, err = svc2.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Second Root", KeyAlgorithm: "ECDSA"})
+	require.ErrorIs(t, err, ErrTenantRootCAExists)
 }
