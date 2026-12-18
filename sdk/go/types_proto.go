@@ -38,10 +38,8 @@ var disabledKeystoreMethods = map[string]struct{}{
 	"IssueAKCertificate": {},
 }
 
-// keystoreServiceDesc returns a copy of the generated KeystoreService
-// descriptor without the disabled methods.
-func keystoreServiceDesc() *grpc.ServiceDesc {
-	src := &xkmspb.KeystoreService_ServiceDesc
+// keystoreServiceDesc returns a copy of src without the disabled methods.
+func keystoreServiceDesc(src *grpc.ServiceDesc) *grpc.ServiceDesc {
 	desc := *src
 	desc.Methods = make([]grpc.MethodDesc, 0, len(src.Methods))
 	for _, md := range src.Methods {
@@ -54,8 +52,22 @@ func keystoreServiceDesc() *grpc.ServiceDesc {
 	return &desc
 }
 
+// disabledMethodsRegistrar registers every service it is given on the wrapped
+// registrar without the disabled KeystoreService methods.
+type disabledMethodsRegistrar struct {
+	grpc.ServiceRegistrar
+}
+
+func (r disabledMethodsRegistrar) RegisterService(desc *grpc.ServiceDesc, impl any) {
+	r.ServiceRegistrar.RegisterService(keystoreServiceDesc(desc), impl)
+}
+
+// registerKeystoreService goes through the generated
+// RegisterKeystoreServiceServer, so srv meets the generated registration
+// checks (a nil-embedded Unimplemented type is refused), and registers the
+// descriptor without the disabled methods.
 func registerKeystoreService(s grpc.ServiceRegistrar, srv ProtoKeystoreServiceServer) {
-	s.RegisterService(keystoreServiceDesc(), srv)
+	xkmspb.RegisterKeystoreServiceServer(disabledMethodsRegistrar{s}, srv)
 }
 
 // ProtoUnimplementedKeystoreServiceServer is the embedded type for
