@@ -52,7 +52,6 @@ func requireKeyQuotaRefusal(t *testing.T, err error) {
 	assert.True(t, qrdbsdk.IsQuotaExceeded(err), "the SDK's quota check must match the refusal")
 }
 
-
 // requireKeySlotReleased asserts that the platform's last free key slot can
 // be reserved again, so a failed operation released its reservation.
 func requireKeySlotReleased(t *testing.T, svc *XKMSService) {
