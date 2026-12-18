@@ -223,17 +223,19 @@ func EnsureSealKey(
 		}
 	}
 
-	if _, err := symProvider.GetSymmetricKey(ctx, keyAttrs); err == nil {
+	_, err := symProvider.GetSymmetricKey(ctx, keyAttrs)
+	switch {
+	case err == nil:
 		return nil
-	} else if errors.Is(err, backend.ErrKeyNotAdopted) {
+	case errors.Is(err, backend.ErrKeyNotAdopted):
 		// A seal key made before owner tags and labels exists without our
 		// owner. It is never replaced: data sealed under it must stay
 		// readable, so nothing is provisioned until it is adopted.
 		return &ErrSealKeyNotAdopted{Strategy: string(id), CN: keyAttrs.CN, Err: err}
-	} else if !errors.Is(err, backend.ErrKeyNotFound) &&
-		!errors.Is(err, backend.ErrKeyAlreadyExists) {
+	case !errors.Is(err, backend.ErrKeyNotFound) &&
+		!errors.Is(err, backend.ErrKeyAlreadyExists):
 		return err
-	} else if operatorKeyID != "" && errors.Is(err, backend.ErrKeyNotFound) {
+	case operatorKeyID != "" && errors.Is(err, backend.ErrKeyNotFound):
 		// The operator named a specific, already-existing key. A not-found
 		// here means that key does not exist (never created, deleted, wrong
 		// account/region) -- not "first init" -- so it must fail closed
@@ -241,9 +243,11 @@ func EnsureSealKey(
 		return &ErrOperatorSealKeyNotFound{Strategy: string(id), KeyID: operatorKeyID, Err: err}
 	}
 
-	if _, err := symProvider.GenerateSymmetricKey(ctx, keyAttrs); errors.Is(err, backend.ErrKeyNotAdopted) {
+	_, err = symProvider.GenerateSymmetricKey(ctx, keyAttrs)
+	switch {
+	case errors.Is(err, backend.ErrKeyNotAdopted):
 		return &ErrSealKeyNotAdopted{Strategy: string(id), CN: keyAttrs.CN, Err: err}
-	} else if err != nil && !errors.Is(err, backend.ErrKeyAlreadyExists) {
+	case err != nil && !errors.Is(err, backend.ErrKeyAlreadyExists):
 		return err
 	}
 	return nil
