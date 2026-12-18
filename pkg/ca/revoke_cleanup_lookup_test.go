@@ -34,8 +34,9 @@ var errCertLookup = errors.New("certificate lookup failed")
 type cleanupCertStore struct {
 	certstore.CertStore
 	failGet atomic.Bool
-	// storing, when set, receives once when StoreCertificate is entered and
-	// StoreCertificate then waits on release before publishing.
+	// pause, when set, makes the next StoreCertificate send on storing and
+	// then wait on release before publishing.
+	pause   atomic.Bool
 	storing chan struct{}
 	release chan struct{}
 }
@@ -48,7 +49,7 @@ func (c *cleanupCertStore) GetCertificate(cn string) (*x509.Certificate, error) 
 }
 
 func (c *cleanupCertStore) StoreCertificate(cert *x509.Certificate) error {
-	if c.storing != nil {
+	if c.pause.CompareAndSwap(true, false) {
 		c.storing <- struct{}{}
 		<-c.release
 	}
