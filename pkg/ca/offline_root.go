@@ -236,6 +236,9 @@ func (ca *CA) ImportIssuedCA(ctx context.Context, data []byte) (string, error) {
 		}
 		return cn, nil
 	}
+	if ca.initialized.Load() {
+		return ca.renewIssuedCA(ctx, cert)
+	}
 	if len(pending) == 0 {
 		return "", refuse("no certificate is awaited")
 	}
@@ -276,6 +279,76 @@ func (ca *CA) ImportIssuedCA(ctx context.Context, data []byte) (string, error) {
 		return "", err
 	}
 	if _, err := ca.resumeOfflineHierarchy(ctx, true); err != nil && !errors.Is(err, ErrAwaitingIssuedCA) {
+		return cn, err
+	}
+	return cn, nil
+}
+
+// renewIssuedCA imports, on a working CA, a certificate the offline root
+// renewed for one of its children (#3413). The renewal certifies the key
+// the child already holds, passes the import checks against the configured
+// root, and outlasts the active certificate; it replaces the import claim
+// through a guarded swap, is stored after the audit record, and the active
+// chain is rebuilt from it. An expired child on a restarted node waits as
+// an ordinary pending import instead (resumeOfflineHierarchy). Called with
+// ca.mu held.
+func (ca *CA) renewIssuedCA(ctx context.Context, cert *x509.Certificate) (string, error) {
+	refuse := func(detail string) error {
+		return &errs.Detail{Err: ErrIssuedCARefused, Detail: detail}
+	}
+	rootCN := ca.config.RootIdentity().Subject.CommonName
+	parents := offlineIssuerParents(ca.config)
+	var identity *Identity
+	var pub crypto.PublicKey
+	for _, candidate := range ca.config.IntermediateIdentities() {
+		if parents[candidate.Subject.CommonName] != rootCN {
+			continue
+		}
+		signer, err := ca.getSignerFor(ctx, &candidate)
+		if err != nil {
+			return "", &errs.Wrapped{Msg: fmt.Sprintf("failed to get the key of %q", candidate.Subject.CommonName), Err: err}
+		}
+		if publicKeyEqual(signer.Public(), cert.PublicKey) {
+			identity, pub = ca.identityByCN(candidate.Subject.CommonName), signer.Public()
+			break
+		}
+	}
+	if identity == nil {
+		return "", refuse(fmt.Sprintf("%q certifies none of the offline root's children's keys", cert.Subject.CommonName))
+	}
+	cn := identity.Subject.CommonName
+	// checkIssuedCA includes the validity window.
+	if err := checkIssuedCA(identity, issuerDepths(parents)[cn], ca.rootCert, cert, pub); err != nil {
+		return "", err
+	}
+	active, err := ca.certStore.GetCertificate(cn)
+	if err != nil {
+		return "", wrapCertLookupError(fmt.Sprintf("intermediate certificate %q", cn), err)
+	}
+	if !cert.NotAfter.After(active.NotAfter) {
+		return "", refuse(fmt.Sprintf("%q expires at %s, not after the active certificate (%s): it is no renewal", cn,
+			cert.NotAfter.UTC().Format(time.RFC3339), active.NotAfter.UTC().Format(time.RFC3339)))
+	}
+
+	key := offlineImportKey(cn)
+	swapper, ok := ca.revocationStore.(storage.CompareAndSwapper)
+	if !ok {
+		return "", refuse("the revocation store cannot replace an import claim")
+	}
+	swapped, _, err := swapper.CompareAndSwap(ctx, key, active.Raw, cert.Raw)
+	if err != nil {
+		return "", &errs.Joined{Lead: ErrStorageError, Detail: "replace the import claim of " + cn, Cause: err}
+	}
+	if !swapped {
+		return "", refuse(fmt.Sprintf("%q: another certificate replaced the active certificate's claim", cn))
+	}
+	if err := ca.emitAudit(ctx, auditActionCAInit, auditResourceCA, cn); err != nil {
+		return "", err
+	}
+	if err := ca.publishOfflineClaim(ctx, cn, cert); err != nil {
+		return "", err
+	}
+	if _, err := ca.resumeOfflineHierarchy(ctx, true); err != nil {
 		return cn, err
 	}
 	return cn, nil
@@ -549,6 +622,17 @@ func (ca *CA) resumeOfflineHierarchy(ctx context.Context, provision bool) ([]str
 			var err error
 			cert, err = ca.certStore.GetCertificate(cn)
 			switch {
+			case err == nil && time.Now().After(cert.NotAfter):
+				// An expired import waits for its renewal (#3413): the
+				// node starts and the import API accepts a certificate the
+				// offline root renewed for the same key.
+				cert = nil
+				if _, err := ca.getSignerFor(ctx, identity); err != nil {
+					return nil, incompleteCAError(fmt.Sprintf("intermediate %q key is missing while its renewal is awaited", cn),
+						&errs.Detail{Err: ErrKeyStoreRequired, Detail: fmt.Sprintf("intermediate %q key not found: %v", cn, err)})
+				}
+				pending = append(pending, cn)
+				blocked[cn] = true
 			case err == nil:
 				if signer, err = ca.getSignerFor(ctx, identity); err != nil {
 					return nil, incompleteCAError(fmt.Sprintf("intermediate %q key is missing while its certificate is stored", cn),

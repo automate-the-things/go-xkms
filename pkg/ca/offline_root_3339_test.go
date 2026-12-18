@@ -175,7 +175,8 @@ func TestOfflineRoot3339_DescendantRetryAuditsBeforeStoring(t *testing.T) {
 }
 
 // A stored issuing certificate outside its validity window leaves the CA
-// not ready.
+// not ready: it waits for the renewal, which the import API accepts
+// (#3413).
 func TestOfflineRoot3339_ExpiredIssuerIsNotReady(t *testing.T) {
 	ctx := context.Background()
 	f := newOfflineRootFixture(t)
@@ -192,8 +193,18 @@ func TestOfflineRoot3339_ExpiredIssuerIsNotReady(t *testing.T) {
 
 	nodeB := f.newCA(t)
 	err = nodeB.Load(ctx)
-	require.ErrorIs(t, err, ErrIssuedCARefused)
+	require.ErrorIs(t, err, ErrAwaitingIssuedCA)
 	assert.False(t, nodeB.IsInitialized())
 	_, err = nodeB.CACertificate()
 	require.Error(t, err)
+	assert.Contains(t, offlineRequests(t, nodeB), offlineIssuingCN, "the expired issuer's renewal is requested")
+
+	renewed := f.root.sign(t, requests[offlineIssuingCN], nil)
+	cn, err := nodeB.ImportIssuedCA(ctx, renewed)
+	require.NoError(t, err)
+	assert.Equal(t, offlineIssuingCN, cn)
+	require.True(t, nodeB.IsInitialized())
+	active, err := nodeB.CACertificate()
+	require.NoError(t, err)
+	assert.Equal(t, pemDER(t, renewed), active.Raw)
 }
