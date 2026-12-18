@@ -14,9 +14,11 @@
 package xkmsv1
 
 import (
-	"github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
-var (
-	RegisterKeystoreServiceServer = xkmsv1.RegisterKeystoreServiceServer
-)
+// RegisterKeystoreServiceServer registers a KeystoreServiceServer under the
+// KeystoreService descriptor every xkmsd listener registers: the disabled
+// IssueAKCertificate RPC is left out, so it is answered Unimplemented as an
+// unknown RPC is. It keeps the generated registration checks.
+var RegisterKeystoreServiceServer = xkms.ProtoRegisterKeystoreServiceServer
