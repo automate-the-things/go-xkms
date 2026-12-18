@@ -32,7 +32,7 @@
       },
       {
         "name": "event-log",
-        "outcome": "skipped"
+        "outcome": "pass"
       },
       {
         "name": "baseline",

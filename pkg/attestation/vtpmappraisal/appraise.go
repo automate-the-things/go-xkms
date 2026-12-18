@@ -354,6 +354,7 @@ func (a *Appraiser) hostResult(ctx context.Context, ev *Evidence, now time.Time)
 	}{
 		{appraisal.AppraisalCheckAKCertificate, ErrHostAKCheckMissing},
 		{appraisal.AppraisalCheckQuote, ErrHostQuoteCheckMissing},
+		{appraisal.AppraisalCheckEventLog, ErrHostEventLogCheckMissing},
 		{appraisal.AppraisalCheckBaseline, ErrHostBootCheckMissing},
 	} {
 		if !passed(result.Checks, step.name) {

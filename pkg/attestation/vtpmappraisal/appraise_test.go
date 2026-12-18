@@ -308,9 +308,8 @@ func newWorld(t *testing.T) *world {
 	w.record = appraisal.AttestationResult{
 		ID:       "host-appraisal-1",
 		Verified: true,
-		Checks: append(passing(appraisal.AppraisalCheckAKCertificate, appraisal.AppraisalCheckQuote),
-			appraisal.AppraisalCheck{Name: appraisal.AppraisalCheckEventLog, Outcome: appraisal.AppraisalSkipped},
-			appraisal.AppraisalCheck{Name: appraisal.AppraisalCheckBaseline, Outcome: appraisal.AppraisalPass}),
+		Checks: passing(appraisal.AppraisalCheckAKCertificate, appraisal.AppraisalCheckQuote,
+			appraisal.AppraisalCheckEventLog, appraisal.AppraisalCheckBaseline),
 		ReferenceValues: "host-golden",
 		AppraisedAt:     w.now.Add(-time.Minute),
 	}
@@ -646,8 +645,24 @@ func TestAppraise_HostResultOfAnotherTenantRefused(t *testing.T) {
 
 func TestAppraise_HostResultWithoutBootChecksRefused(t *testing.T) {
 	w := newWorld(t)
-	w.record.Checks = passing(appraisal.AppraisalCheckAKCertificate, appraisal.AppraisalCheckQuote)
+	w.record.Checks = passing(appraisal.AppraisalCheckAKCertificate, appraisal.AppraisalCheckQuote, appraisal.AppraisalCheckEventLog)
 	w.refused(ErrHostBootCheckMissing)
+}
+
+// A skipped, absent or missing host event-log check never yields a signed vm
+// result: the host's step 1 includes its event log.
+func TestAppraise_HostEventLogNotPassedRefused(t *testing.T) {
+	for _, outcome := range []appraisal.AppraisalOutcome{appraisal.AppraisalSkipped, appraisal.AppraisalAbsent, ""} {
+		t.Run("event log "+string(outcome), func(t *testing.T) {
+			w := newWorld(t)
+			checks := passing(appraisal.AppraisalCheckAKCertificate, appraisal.AppraisalCheckQuote, appraisal.AppraisalCheckBaseline)
+			if outcome != "" {
+				checks = append(checks, appraisal.AppraisalCheck{Name: appraisal.AppraisalCheckEventLog, Outcome: outcome})
+			}
+			w.record.Checks = checks
+			w.refused(ErrHostEventLogCheckMissing)
+		})
+	}
 }
 
 func TestAppraise_HostResultWithoutAKCheckRefused(t *testing.T) {

@@ -406,7 +406,7 @@ func TestVirtualTPMAppraisal_Record(t *testing.T) {
 			Checks: []appraisal.AppraisalCheck{
 				{Name: appraisal.AppraisalCheckAKCertificate, Outcome: appraisal.AppraisalPass},
 				{Name: appraisal.AppraisalCheckQuote, Outcome: appraisal.AppraisalPass},
-				{Name: appraisal.AppraisalCheckEventLog, Outcome: appraisal.AppraisalSkipped},
+				{Name: appraisal.AppraisalCheckEventLog, Outcome: appraisal.AppraisalPass},
 				{Name: appraisal.AppraisalCheckBaseline, Outcome: appraisal.AppraisalPass},
 			},
 			ReferenceValues: "host-golden",
