@@ -111,6 +111,48 @@ func TestRootClass_WithdrawnEndorsementIntermediateNotPlatformRooted(t *testing.
 	}
 }
 
+// A withdrawn endorsement intermediate supplied in the EK chain does not
+// carry the EK to a tenant ek-root that endorses its parent: withdrawal
+// never raises an EK from platform-rooted to hardware-rooted.
+func TestRootClass_WithdrawnIntermediateUnderEndorsedParentNoClass(t *testing.T) {
+	for name, roots := range map[string]func(intermediate *x509.Certificate) *platformRoots{
+		"quarantined": func(intermediate *x509.Certificate) *platformRoots {
+			return &platformRoots{byPurpose: map[truststore.CertPurpose][]*x509.Certificate{
+				truststore.PurposeSynced: {intermediate},
+			}}
+		},
+		"removed": func(intermediate *x509.Certificate) *platformRoots {
+			return &platformRoots{removed: []string{truststore.Fingerprint(intermediate)}}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newRootClassWorld(t)
+			parent, err := appraisaltest.NewAuthority("Endorsed Platform Root")
+			if err != nil {
+				t.Fatal(err)
+			}
+			intermediate, err := appraisaltest.NewIntermediateAuthority(parent, "Endorsement Intermediate Under Endorsed Root")
+			if err != nil {
+				t.Fatal(err)
+			}
+			WithEndorsementIntermediate(intermediate.Certificate)(w.app)
+			if _, err := w.app.PutEndorsement(w.ctx, w.tenant, &PutEndorsementRequest{Name: "platform-parent", Kind: EndorsementEKRoot, CertificatePEM: parent.CertificatePEM()}); err != nil {
+				t.Fatalf("PutEndorsement ek-root: %v", err)
+			}
+			ek := issueEK(t, intermediate, false)
+			w.akNamingEK(t, ek, false)
+			chainPEM := append(pemOf(ek), pemOf(intermediate.Certificate)...)
+			if got := w.rootClassOf(t, w.quoteRequest(t, chainPEM)); got != claims.RootPlatformRooted {
+				t.Fatalf("before the withdrawal: root class = %q, want %q", got, claims.RootPlatformRooted)
+			}
+			WithPlatformRoots(roots(intermediate.Certificate))(w.app)
+			if got := w.rootClassOf(t, w.quoteRequest(t, chainPEM)); got != "" {
+				t.Fatalf("a withdrawn intermediate under an endorsed parent: root class = %q, want none", got)
+			}
+		})
+	}
+}
+
 func TestVerifier_PlatformRemovedAKRootRefused(t *testing.T) {
 	w := newVerifierWorld(t)
 	w.endorse(t)
