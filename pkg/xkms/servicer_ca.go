@@ -489,13 +489,6 @@ func (s *XKMSService) IssueCertificate(ctx context.Context, req *transport.Issue
 // tenant's own, never another tenant's. This closes go-xkms#1229: previously
 // any authenticated caller holding certs:revoke could revoke any certificate
 // regardless of which tenant it was issued for.
-// validRevocationReason reports whether reason is a CRLReason RFC 5280
-// §5.3.1 assigns: 0-6 and 8-10. It mirrors ca.IsValidRevocationReason, which
-// this package cannot import (pkg/ca imports pkg/xkms).
-func validRevocationReason(reason int) bool {
-	return reason >= 0 && reason <= 10 && reason != 7
-}
-
 func (s *XKMSService) RevokeCertificate(ctx context.Context, req *transport.RevokeCertificateRequest) (resp *transport.RevokeCertificateResponse, err error) {
 	start := time.Now()
 	defer func() { recordServiceOp(metrics.OpRevokeCert, caMetricsBackend, start, err) }()
@@ -510,7 +503,7 @@ func (s *XKMSService) RevokeCertificate(ctx context.Context, req *transport.Revo
 	// every transport, MCP included, which calls this method directly: it is
 	// refused here as a validation failure before anything is read.
 	if !validRevocationReason(req.Reason) {
-		return nil, &ErrValidation{Sentinel: ErrInvalidRevocationReason, Detail: fmt.Sprintf("unassigned revocation reason %d", req.Reason)}
+		return nil, &ErrValidation{Sentinel: errInvalidRevocationReason, Detail: fmt.Sprintf("unassigned revocation reason %d", req.Reason)}
 	}
 
 	ca, err := s.getCA()
@@ -540,6 +533,13 @@ func (s *XKMSService) RevokeCertificate(ctx context.Context, req *transport.Revo
 		Success: true,
 		Message: fmt.Sprintf("certificate %s revoked", req.SerialNumber),
 	}, nil
+}
+
+// validRevocationReason reports whether reason is a CRLReason RFC 5280
+// §5.3.1 assigns: 0-6 and 8-10. It mirrors ca.IsValidRevocationReason, which
+// this package cannot import (pkg/ca imports pkg/xkms).
+func validRevocationReason(reason int) bool {
+	return reason >= 0 && reason <= 10 && reason != 7
 }
 
 // GenerateCRL generates a certificate revocation list.

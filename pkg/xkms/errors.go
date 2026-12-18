@@ -85,9 +85,9 @@ var (
 	// ErrInvalidKeyAttributes indicates the key attributes are invalid or incomplete.
 	ErrInvalidKeyAttributes = errors.New("keystore: invalid key attributes")
 
-	// ErrInvalidRevocationReason reports a revocation reason RFC 5280
+	// errInvalidRevocationReason reports a revocation reason RFC 5280
 	// §5.3.1 leaves unassigned (7, or anything outside 0-10).
-	ErrInvalidRevocationReason = errors.New("keystore: unassigned revocation reason")
+	errInvalidRevocationReason = errors.New("keystore: unassigned revocation reason")
 
 	// ErrInvalidParentAttributes indicates the parent key attributes are invalid.
 	ErrInvalidParentAttributes = errors.New("keystore: invalid parent key attributes")
