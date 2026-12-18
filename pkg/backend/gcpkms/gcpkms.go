@@ -1515,17 +1515,26 @@ func bindTenant(metadata map[string]interface{}, tenant string) {
 
 // adoptionInterrupted reports whether a labelled CryptoKey is an adoption by
 // the caller that stopped before its record was written: the labels name the
-// caller as owner and no record of the key exists. Without a key store there
+// caller as owner and no record of the key exists, or only the pre-upgrade
+// record bound to no tenant (go-xkms#3292). Without a key store there
 // is no record to finish.
 func (b *Backend) adoptionInterrupted(ctx context.Context, labels map[string]string, attrs *types.KeyAttributes) (bool, error) {
 	if b.config.KeyStorage == nil || checkOwnerLabels(attrs.CN, labels, attrs.TenantID) != nil {
 		return false, nil
 	}
-	_, found, err := b.readKeyRecord(ctx, attrs.CN)
+	record, found, err := b.readKeyRecord(ctx, attrs.CN)
 	if err != nil {
 		return false, err
 	}
-	return !found, nil
+	if !found {
+		return true, nil
+	}
+	// The pre-upgrade record, bound to no tenant, is still at the CN: the
+	// labels were written and the record was not yet replaced. That is an
+	// incomplete migration, finished for the owner the labels name.
+	_, bound := record[tenantBoundField]
+	_, owned := record[tenantIDField]
+	return !bound && !owned, nil
 }
 
 // readKeyRecord reads and decodes the metadata record of the key named cn;
