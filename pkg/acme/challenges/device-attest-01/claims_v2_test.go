@@ -239,7 +239,7 @@ func trustedFirmwareProfileClaims(t *testing.T) func(other map[int64][]byte) {
 		0:  make([]byte, 16),
 		1:  "tfw",
 		2:  map[int64]any{31: "tfw", 33: 1},
-		3:  map[int64]any{17: []any{map[int64]any{7: []any{1, digest}, 24: "fw"}}},
+		3:  map[int64]any{17: map[int64]any{7: []any{1, digest}, 24: "fw"}},
 		12: 0,
 	})
 	return func(other map[int64][]byte) {

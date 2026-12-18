@@ -310,12 +310,14 @@ others:
 | tag-version | 12 | The reference's tag-version; the Verifier refuses any other (`AppraiseLayers`, `TestEATProfile_TagVersionMustMatchReference`). |
 | software-name | 1 | `"tfw"` |
 | entity | 2 | `{entity-name (31): "tfw", role (33): tag-creator (1)}` |
-| evidence | 3 | `{file (17): [+ file-entry]}`, a list of one or more, one layer included |
+| evidence | 3 | `{file (17): file-entry / [2* file-entry]}`: one layer is a bare file-entry, two or more are a list (RFC 9393's one-or-more rule) |
 
-`file` is always a definite-length array, even for an image with one
-layer, such as a `fw`-only image. A bare file-entry is refused, so every
-claims set has one encoding (`evidenceFiles`,
-`pkg/attestation/dice/eat_profile.go`; `TestEATProfile_EvidenceFilesAreAList`).
+`file` follows CoSWID's one-or-more rule (RFC 9393 §2.3): an image with
+one layer, such as a `fw`-only image, carries that layer as a bare
+file-entry, and an image with two or more carries a definite-length array of
+them. An array of one is refused, so every claims set has one encoding
+(`evidenceFiles`, `pkg/attestation/dice/eat_profile.go`;
+`TestEATProfile_EvidenceFilesOneOrMore`).
 
 Each `file-entry` is one layer, in the order of §2's table:
 

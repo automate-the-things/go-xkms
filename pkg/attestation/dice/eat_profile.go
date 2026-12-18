@@ -412,8 +412,9 @@ func decodeHwmodel(raw []byte) ([]byte, error) {
 // ParseLayerEvidence reads the trusted-firmware profile's measurements claim
 // (273, §6): exactly one [258, bstr .cbor concise-swid-tag] entry whose
 // CoSWID holds only tag-id, tag-version, software-name "tfw", the entity
-// {entity-name "tfw", role tag-creator} and evidence {file: [+ file-entry]},
-// a list of one or more, one layer included; a bare file-entry is refused.
+// {entity-name "tfw", role tag-creator} and evidence {file: one-or-more
+// file-entry}: one layer is a bare file-entry, two or more are a list, and a
+// list of one is refused (RFC 9393's one-or-more rule).
 // Each file-entry is a hash [1, 32-byte digest] and one of the profile's
 // fs-names, each at most once (ErrDuplicateLayer) and in the order of §2. A
 // claim that is not this shape is ErrMeasurementsShape.
@@ -480,8 +481,10 @@ func tfwProducer(coswid map[int64]cbor.RawMessage) error {
 	return nil
 }
 
-// evidenceFiles returns the evidence's file-entries, a list of one or more
-// (§6: [+ file-entry]); a bare file-entry is refused.
+// evidenceFiles returns the evidence's file-entries under RFC 9393's
+// one-or-more rule (§6: file-entry / [2* file-entry]): one layer is a bare
+// file-entry and two or more are a list. A list of one is refused, so every
+// claims set has one encoding.
 func evidenceFiles(coswid map[int64]cbor.RawMessage) ([]cbor.RawMessage, error) {
 	rawEvidence, present := coswid[coswidEvidence]
 	if !present {
@@ -498,15 +501,22 @@ func evidenceFiles(coswid map[int64]cbor.RawMessage) ([]cbor.RawMessage, error) 
 	if len(rawFiles) == 0 {
 		return nil, measurementsShapeError("the evidence holds no file", nil)
 	}
-	if rawFiles[0]>>cborMajorTypeShift != cborMajorTypeArray {
-		return nil, measurementsShapeError("the evidence's files are not a list of file-entries", nil)
+	switch rawFiles[0] >> cborMajorTypeShift {
+	case cborMajorTypeMap:
+		return []cbor.RawMessage{rawFiles}, nil
+	case cborMajorTypeArray:
+	default:
+		return nil, measurementsShapeError("the evidence's files are neither a file-entry nor a list", nil)
 	}
 	var files []cbor.RawMessage
 	if err := measurementsDecMode.Unmarshal(rawFiles, &files); err != nil {
-		return nil, measurementsShapeError("the evidence's files are neither a list nor a file-entry", err)
+		return nil, measurementsShapeError("the evidence's files are not a list of file-entries", err)
 	}
-	if len(files) == 0 {
+	switch len(files) {
+	case 0:
 		return nil, measurementsShapeError("the evidence holds no file", nil)
+	case 1:
+		return nil, measurementsShapeError("the evidence's one file is a list, not a bare file-entry", nil)
 	}
 	return files, nil
 }

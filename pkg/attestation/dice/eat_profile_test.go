@@ -536,7 +536,7 @@ func itoa(n int64) string {
 // the evidence carries the reference's tag-version).
 func TestEATProfile_TagVersionMustMatchReference(t *testing.T) {
 	fw := tfwLayer("fw", 1, tfwLayerDigest(0x22))
-	evidence := tfwEvidence(t, []any{fw})
+	evidence := tfwEvidence(t, fw)
 	require.Equal(t, int64(0), evidence.TagVersion)
 
 	body := coreCBOR(t, map[int64]any{
