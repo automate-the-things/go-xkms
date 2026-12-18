@@ -65,6 +65,7 @@ func TestIssueCertificateWithProfile_AliasSwappedToAKLeavesNoKey(t *testing.T) {
 	}
 	reg := &swapRegistry{ProfileRegistry: c.Profiles(), before: server, after: NewTCGAttestationKeyProfile()}
 	c.profiles = reg
+	counting := countKeyGenerations(c)
 
 	attrs := swapKeyAttrs("ak-alias-swapped")
 	issued, err := c.IssueCertificateWithProfile(context.Background(), &CertificateRequest{
@@ -77,6 +78,9 @@ func TestIssueCertificateWithProfile_AliasSwappedToAKLeavesNoKey(t *testing.T) {
 		if issued != nil {
 			t.Fatalf("issued = %v, want nil", issued)
 		}
+		if n := counting.generated.Load(); n != 0 {
+			t.Fatalf("a refused AK request generated %d key(s) before refusing", n)
+		}
 		if _, keyErr := c.keyStore.Signer(context.Background(), attrs); keyErr == nil {
 			t.Fatal("a refused AK request left a generated key in the keystore")
 		}
@@ -87,6 +91,9 @@ func TestIssueCertificateWithProfile_AliasSwappedToAKLeavesNoKey(t *testing.T) {
 	}
 	if reg.calls != 1 {
 		t.Fatalf("profile looked up %d times, want once", reg.calls)
+	}
+	if n := counting.generated.Load(); n != 1 {
+		t.Fatalf("issuance generated %d key(s), want 1: the count must see generation", n)
 	}
 	assertNotAKUsages(t, issued.Certificate, server)
 }
@@ -121,6 +128,7 @@ func TestIssueCertificateWithProfile_ProfileLookupErrorLeavesNoKey(t *testing.T)
 	c := setupTestCA(t)
 	lookupErr := errors.New("registry unavailable")
 	c.profiles = &swapRegistry{ProfileRegistry: c.Profiles(), err: lookupErr}
+	counting := countKeyGenerations(c)
 
 	attrs := swapKeyAttrs("ak-alias-lookup-error")
 	issued, err := c.IssueCertificateWithProfile(context.Background(), &CertificateRequest{
@@ -134,6 +142,9 @@ func TestIssueCertificateWithProfile_ProfileLookupErrorLeavesNoKey(t *testing.T)
 	}
 	if issued != nil {
 		t.Fatalf("issued = %v, want nil", issued)
+	}
+	if n := counting.generated.Load(); n != 0 {
+		t.Fatalf("a failed profile lookup generated %d key(s) before refusing", n)
 	}
 	if _, keyErr := c.keyStore.Signer(context.Background(), attrs); keyErr == nil {
 		t.Fatal("a failed profile lookup left a generated key in the keystore")
