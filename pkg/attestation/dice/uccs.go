@@ -233,11 +233,11 @@ type ClaimsSet struct {
 	// set carried nothing else.
 	Other map[int64][]byte
 
-	// nonDeterministic is set by ParseClaimsSet when the set was read from
-	// an encoding that is not core deterministic, so that a profile that
-	// requires that encoding refuses the set and every copy of it. A set
-	// built in memory is encoded deterministically by MarshalClaimsSet and
-	// leaves it false, so it equals a set read from that encoding.
+	// nonDeterministic is set by ParseClaimsSet when a set naming an OID
+	// profile was read from an encoding that is not core deterministic, so
+	// that the trusted-firmware rules refuse the set and every copy of it. A
+	// set built in memory is encoded deterministically by MarshalClaimsSet
+	// and leaves it false.
 	nonDeterministic bool
 }
 
@@ -395,7 +395,7 @@ func ParseClaimsSet(uccs []byte) (*ClaimsSet, error) {
 		return nil, err
 	}
 
-	claims := &ClaimsSet{Nonce: nonce, nonDeterministic: deterministicClaim(uccs, "the claims set") != nil}
+	claims := &ClaimsSet{Nonce: nonce}
 	for key, value := range raw {
 		if key == ClaimEatNonce {
 			continue
@@ -404,6 +404,12 @@ func ParseClaimsSet(uccs []byte) (*ClaimsSet, error) {
 			claims.Other = make(map[int64][]byte, len(raw)-1)
 		}
 		claims.Other[key] = bytes.Clone(value)
+	}
+	// Only the trusted-firmware rules read the flag, so it is computed for
+	// a set naming an OID profile, and a set read by other rules equals the
+	// same set built in memory whatever encoding it arrived in.
+	if isOIDProfile(claims) {
+		claims.nonDeterministic = deterministicClaim(uccs, "the claims set") != nil
 	}
 	return claims, nil
 }
