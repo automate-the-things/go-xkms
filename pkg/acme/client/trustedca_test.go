@@ -2044,6 +2044,78 @@ func TestTrustedCA_Serve_RestartWithAdminAndAudit(t *testing.T) {
 	}
 }
 
+
+// TestTrustedCA_ShutdownGeneration_SparesReplacementRun proves the
+// context-triggered shutdown of a Serve run checks, under tca.mu, the
+// generation that run recorded (#3118). After an external Shutdown ends run
+// one and run two is serving, run one's late cancellation path -- a shutdown
+// for generation 0 -- must leave run two's listener up and its generation
+// unchanged; run two's own cancellation still stops it.
+func TestTrustedCA_ShutdownGeneration_SparesReplacementRun(t *testing.T) {
+	acmePort := getAvailablePort(t)
+
+	cfg := validConfig()
+	cfg.ACME.HTTPSAddr = fmt.Sprintf("127.0.0.1:%d", acmePort)
+
+	tca, err := New(
+		WithCA(newMockCA()),
+		WithStorageFactory(newMockStorageFactory()),
+		WithConfig(cfg),
+	)
+	require.NoError(t, err)
+
+	serve := func(ctx context.Context) chan error {
+		done := make(chan error, 1)
+		go func() {
+			done <- tca.Serve(ctx)
+		}()
+		return done
+	}
+	wait := func(what string, done chan error) {
+		t.Helper()
+		select {
+		case err := <-done:
+			require.NoError(t, err, what)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: Serve did not return", what)
+		}
+	}
+
+	// Run one: generation 0, ended by an external Shutdown.
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	defer cancel1()
+	done1 := serve(ctx1)
+	waitForListener(t, cfg.ACME.HTTPSAddr)
+	require.NoError(t, tca.Shutdown(context.Background()))
+	wait("run one", done1)
+
+	// Run two: generation 1.
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	done2 := serve(ctx2)
+	waitForListener(t, cfg.ACME.HTTPSAddr)
+
+	// Run one's cancellation arriving now must not touch run two.
+	require.NoError(t, tca.shutdownGeneration(context.Background(), 0))
+
+	tca.mu.RLock()
+	gen, started := tca.shutdownGen, tca.started
+	tca.mu.RUnlock()
+	assert.Equal(t, uint64(1), gen, "a stale shutdown started a new generation")
+	assert.True(t, started, "a stale shutdown marked the replacement run stopped")
+	conn, err := net.DialTimeout("tcp", cfg.ACME.HTTPSAddr, time.Second)
+	require.NoError(t, err, "a stale shutdown closed the replacement run's listener")
+	_ = conn.Close()
+
+	// Run two's own cancellation stops it.
+	cancel2()
+	wait("run two", done2)
+	tca.mu.RLock()
+	assert.False(t, tca.started)
+	assert.Equal(t, uint64(2), tca.shutdownGen)
+	tca.mu.RUnlock()
+}
+
 // TestTrustedCA_Serve_MultiTenantRateLimiterMiddlewareInvoked proves that a
 // positive WithTenantRateLimit quota in multi-tenant mode actually mounts
 // server.NewTenantRateLimiter's middleware on the ACME router -- not merely

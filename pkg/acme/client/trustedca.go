@@ -667,7 +667,9 @@ func (tca *TrustedCA) Serve(ctx context.Context) error {
 	// Wait for context cancellation or error
 	select {
 	case <-ctx.Done():
-		return tca.Shutdown(context.Background())
+		// Shut down only this run: if an external Shutdown already ended it
+		// and a replacement Serve has started, that run is not ours to stop.
+		return tca.shutdownGeneration(context.Background(), gen)
 	case err := <-errCh:
 		if err != nil {
 			return err
@@ -697,7 +699,30 @@ func (tca *TrustedCA) publish(gen uint64, store func()) bool {
 func (tca *TrustedCA) Shutdown(ctx context.Context) error {
 	tca.mu.Lock()
 	defer tca.mu.Unlock()
+	return tca.shutdownLocked(ctx)
+}
 
+
+// shutdownGeneration shuts the TrustedCA down only while gen, the
+// generation a Serve run recorded when it started, is still current. A run
+// whose context is cancelled after an external Shutdown already ended it
+// returns nil without touching the replacement run (#3118): a second
+// shutdown would stop the replacement's servers, or bump shutdownGen so its
+// next publish fails and it returns without serving. The check and the
+// shutdown happen under one hold of tca.mu.
+func (tca *TrustedCA) shutdownGeneration(ctx context.Context, gen uint64) error {
+	tca.mu.Lock()
+	defer tca.mu.Unlock()
+	if tca.shutdownGen != gen {
+		return nil
+	}
+	return tca.shutdownLocked(ctx)
+}
+
+// shutdownLocked stops the servers, the tenant rate limiter and the audit
+// trail Serve published, and starts a new generation. The caller holds
+// tca.mu.
+func (tca *TrustedCA) shutdownLocked(ctx context.Context) error {
 	var errs []error
 
 	if tca.acmeServer != nil {
