@@ -700,17 +700,17 @@ func (s *DAOStore) PlatformRootSnapshot() (PlatformRootSnapshot, error) {
 	for _, list := range lists {
 		// Only the lists the judgement reads are reported: a list of
 		// another purpose neither withdraws nor restores a root for it.
-		if purpose := CertPurpose(list.Purpose); purpose == PurposeSynced || purpose == AttestationKeyRootPurpose {
+		if purpose := CertPurpose(list.Purpose); purpose == PurposeSynced || purpose == attestationKeyRootPurpose {
 			snap.Positions = append(snap.Positions, list.position())
 		}
 	}
 	return snap, nil
 }
 
-// AttestationKeyRootPurpose is the purpose an attestation-key appraisal
+// attestationKeyRootPurpose is the purpose an attestation-key appraisal
 // judges the platform trust roots by: its signed list is the one authority
 // whose grants and withdrawals bind a tenant's ak-root endorsement.
-const AttestationKeyRootPurpose = PurposeTPMManufacturer
+const attestationKeyRootPurpose = PurposeTPMManufacturer
 
 // maxSnapshotReads bounds the reads platformWithdrawals and
 // effectiveEntities make of a store
@@ -756,17 +756,17 @@ func sameLists(a, b []*TrustRootListEntity) bool {
 
 // platformWithdrawalsOnce reads the list records once and returns them
 // with the fingerprints quarantine withdraws and the fingerprints removed,
-// for an appraisal judged by AttestationKeyRootPurpose. A withdrawal keeps
+// for an appraisal judged by attestationKeyRootPurpose. A withdrawal keeps
 // its purpose (docs/SPEC.md trust-root-list-sync: an authority's list
 // replaces one purpose):
 //
-//   - a root the AttestationKeyRootPurpose list withdrew is removed; only a
+//   - a root the attestationKeyRootPurpose list withdrew is removed; only a
 //     newer list of that purpose restores it. A list of any other purpose
 //     neither withdraws nor restores a root for this judgement;
 //   - a removed record's tombstone, a root the quarantine list dropped, and
 //     a quarantined root (the quarantine list's roots, or the PurposeSynced
 //     records while no quarantine list is held) are withdrawn unless the
-//     current AttestationKeyRootPurpose list carries the root (listCarried).
+//     current attestationKeyRootPurpose list carries the root (listCarried).
 func (s *DAOStore) platformWithdrawalsOnce(ctx context.Context) ([]*TrustRootListEntity, []string, []string, error) {
 	lists, err := s.allRootLists(ctx)
 	if err != nil {
@@ -775,7 +775,7 @@ func (s *DAOStore) platformWithdrawalsOnce(ctx context.Context) ([]*TrustRootLis
 	if s.snapshotRead != nil {
 		s.snapshotRead()
 	}
-	carried := listCarried(lists, AttestationKeyRootPurpose)
+	carried := listCarried(lists, attestationKeyRootPurpose)
 	var quarantined, removed []string
 	seenQuarantined := make(map[string]struct{})
 	seenRemoved := make(map[string]struct{})
@@ -800,7 +800,7 @@ func (s *DAOStore) platformWithdrawalsOnce(ctx context.Context) ([]*TrustRootLis
 			}
 			continue
 		}
-		if CertPurpose(list.Purpose) != AttestationKeyRootPurpose {
+		if CertPurpose(list.Purpose) != attestationKeyRootPurpose {
 			// Another authority's withdrawal speaks for its own purpose.
 			continue
 		}

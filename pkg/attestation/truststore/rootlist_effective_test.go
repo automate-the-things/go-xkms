@@ -89,7 +89,7 @@ func TestRootList_IndividualGrantBesideAListIsWithdrawable(t *testing.T) {
 	assert.Equal(t, PurposeTPMManufacturer, meta.Purpose)
 }
 
-// An attestation-key appraisal judges by the AttestationKeyRootPurpose
+// An attestation-key appraisal judges by the PurposeTPMManufacturer
 // list alone: that list dropping a root withdraws it even while an
 // image-signer list carries the root, and an image-signer list dropping a
 // root withdraws nothing while the TPM list carries it (docs/SPEC.md
@@ -140,7 +140,7 @@ func TestPlatformRootSnapshot_ListWithdrawalKeepsItsPurpose(t *testing.T) {
 }
 
 // A quarantine or a removal of a root is offset only by the
-// AttestationKeyRootPurpose list: an image-signer list carrying the same
+// PurposeTPMManufacturer list: an image-signer list carrying the same
 // certificate leaves it withdrawn.
 func TestPlatformRootSnapshot_OtherPurposeListKeepsWithdrawal(t *testing.T) {
 	for _, quarantine := range []bool{true, false} {

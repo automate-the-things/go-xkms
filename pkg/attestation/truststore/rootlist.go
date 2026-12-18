@@ -121,15 +121,15 @@ type RootListPositioner interface {
 // fingerprints and the positions of the lists held, all taken as of one
 // state of the list records, so the positions name exactly the lists whose
 // withdrawals the snapshot carries. The withdrawals are those that bind
-// AttestationKeyRootPurpose: a list of another purpose neither adds nor
+// PurposeTPMManufacturer: a list of another purpose neither adds nor
 // cancels one.
 type PlatformRootSnapshot struct {
 	// Quarantined are the fingerprints of the roots held as PurposeSynced
-	// that the current AttestationKeyRootPurpose list does not grant.
+	// that the current PurposeTPMManufacturer list does not grant.
 	Quarantined []string
-	// Removed are the fingerprints of the roots the AttestationKeyRootPurpose
+	// Removed are the fingerprints of the roots the PurposeTPMManufacturer
 	// list withdrew, and of the roots removed one by one or dropped by the
-	// quarantine list that the current AttestationKeyRootPurpose list does
+	// quarantine list that the current PurposeTPMManufacturer list does
 	// not grant.
 	Removed []string
 	// Positions are the positions of the held quarantine list and
