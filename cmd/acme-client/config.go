@@ -14,7 +14,6 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -33,10 +32,10 @@ const envPrefix = "ACME_CLIENT"
 var (
 	// errCredentialFilesType reports a storage.credential_files value that is
 	// not a mapping of string paths.
-	errCredentialFilesType = errors.New("storage credential files: unsupported value type")
+	errCredentialFilesType = service.ErrStorageCredentialFilesType
 	// errCredentialFilesUnknownKey reports a storage.credential_files key, or
 	// environment variable, that names no credential file.
-	errCredentialFilesUnknownKey = errors.New("storage credential files: unknown key")
+	errCredentialFilesUnknownKey = service.ErrStorageCredentialFilesUnknownKey
 )
 
 var configSearchPaths = []string{
@@ -236,7 +235,7 @@ func storageCredentialFiles() (service.StorageCredentialFiles, error) {
 	if storage, ok := viper.AllSettings()["storage"].(map[string]interface{}); ok {
 		raw = storage["credential_files"]
 	}
-	return decodeCredentialFiles(raw)
+	return service.DecodeStorageCredentialFiles(raw)
 }
 
 // checkConfigFileCredentialFiles decodes storage.credential_files as the
@@ -251,41 +250,8 @@ func checkConfigFileCredentialFiles() error {
 	if err := fileOnly.ReadInConfig(); err != nil {
 		return ErrConfigRead{Path: path, Err: err}
 	}
-	_, err := decodeCredentialFiles(fileOnly.Get("storage.credential_files"))
+	_, err := service.DecodeStorageCredentialFiles(fileOnly.Get("storage.credential_files"))
 	return err
-}
-
-// decodeCredentialFiles decodes a storage.credential_files value: absent or
-// a mapping of key_file and secret_file string paths. An explicit null path,
-// an unknown key or any other type is refused.
-func decodeCredentialFiles(raw interface{}) (service.StorageCredentialFiles, error) {
-	var files service.StorageCredentialFiles
-	if raw == nil {
-		return files, nil
-	}
-	entries, ok := raw.(map[string]interface{})
-	if !ok {
-		return files, fmt.Errorf("%w: storage.credential_files is %s, want a mapping of key_file and secret_file paths",
-			errCredentialFilesType, credentialValueKind(raw))
-	}
-	for key, value := range entries {
-		var field *string
-		switch key {
-		case "key_file":
-			field = &files.KeyFile
-		case "secret_file":
-			field = &files.SecretFile
-		default:
-			return files, fmt.Errorf("%w: storage.credential_files.%s", errCredentialFilesUnknownKey, key)
-		}
-		path, ok := value.(string)
-		if !ok {
-			return files, fmt.Errorf("%w: storage.credential_files.%s is %s, want a string path",
-				errCredentialFilesType, key, credentialValueKind(value))
-		}
-		*field = path
-	}
-	return files, nil
 }
 
 // checkCredentialFilesEnvironment refuses an environment variable under the
@@ -307,27 +273,6 @@ func checkCredentialFilesEnvironment() error {
 		}
 	}
 	return nil
-}
-
-// credentialValueKind names the type of a decoded configuration value for an
-// error message.
-func credentialValueKind(v interface{}) string {
-	switch v.(type) {
-	case nil:
-		return "null"
-	case string:
-		return "a string"
-	case bool:
-		return "a boolean"
-	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
-		return "a number"
-	case []interface{}:
-		return "a list"
-	case map[string]interface{}:
-		return "a mapping"
-	default:
-		return fmt.Sprintf("%T", v)
-	}
 }
 
 // createService constructs a new Service from the current configuration.
