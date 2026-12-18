@@ -1553,9 +1553,16 @@ var initializeXKMSService = xkms.Initialize
 // service as New publishes the composed stores into it.
 var wireComposedStores = (*compose.Stores).Wire
 
+// xkmsServiceClaim serializes claiming and releasing the process-wide xkms
+// service, so two servers constructed at once never both find no service
+// and both take the one built as their own.
+var xkmsServiceClaim sync.Mutex
+
 // claimXKMSService initializes the process-wide xkms service from cfg and
 // returns it, owned when this call built it rather than found one there.
 func claimXKMSService(cfg *xkms.ServiceConfig) (*xkms.XKMSService, bool, error) {
+	xkmsServiceClaim.Lock()
+	defer xkmsServiceClaim.Unlock()
 	_, noService := xkms.Get()
 	if err := initializeXKMSService(cfg); err != nil {
 		return nil, false, err
@@ -4329,7 +4336,9 @@ func (s *Server) closeBackends() {
 	// above: release it, so a failed New or a shutdown leaves no service
 	// pointing at closed backends.
 	if s.initializedService != nil {
+		xkmsServiceClaim.Lock()
 		xkms.Release(s.initializedService)
+		xkmsServiceClaim.Unlock()
 		s.initializedService = nil
 	}
 }
