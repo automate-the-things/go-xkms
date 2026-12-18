@@ -508,11 +508,13 @@ func (b *Backend) deleteHolder(ctx context.Context, attrs *types.KeyAttributes) 
 		}
 		return nil
 	}
-	_, found, err = b.ownedSecret(ctx, attrs)
+	// The secret is deleted under the name it was found and authorized
+	// under: an adopted secret keeps its bare name (go-xkms#3292).
+	secretName, _, found, err := b.ownedSecret(ctx, attrs)
 	if err != nil || !found {
 		return err
 	}
-	if _, err := b.secretsClient.DeleteSecret(ctx, vaultName(attrs), nil); err != nil && !isNotFound(err) {
+	if _, err := b.secretsClient.DeleteSecret(ctx, secretName, nil); err != nil && !isNotFound(err) {
 		return &errs.Wrapped{Msg: "failed to delete secret", Err: err}
 	}
 	return nil

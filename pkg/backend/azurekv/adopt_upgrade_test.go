@@ -70,6 +70,24 @@ func TestUpgrade_BareSecretNotAdopted(t *testing.T) {
 	require.ErrorIs(t, b.AdoptKey(ctx, attrs), ErrKeyTenantMismatch, "a secret that carries our owner is never adopted again")
 }
 
+
+// An adopted secret keeps its bare name, and Delete removes it under that
+// name: the secret is gone from the vault, not only its record (go-xkms#3292).
+func TestUpgrade_AdoptedSecretDeletedByItsName(t *testing.T) {
+	ctx := context.Background()
+	b, _, secrets := tenantCheckBackend(t)
+	attrs := symmetricTenantAttrs("legacy-delete", "")
+	value := base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef"))
+	secrets.SetSecretValue(attrs.CN, &value)
+	require.NoError(t, b.AdoptKey(ctx, attrs))
+
+	require.NoError(t, b.Delete(attrs))
+	_, err := secrets.GetSecret(ctx, attrs.CN, "", nil)
+	require.True(t, isNotFound(err), "the adopted secret is deleted under its bare name")
+	_, err = b.GetSymmetricKey(ctx, attrs)
+	require.Error(t, err, "a deleted secret is never read again")
+}
+
 // TestUpgrade_BareSecretWrongSize: a secret of another key size is refused.
 func TestUpgrade_BareSecretWrongSize(t *testing.T) {
 	b, _, secrets := tenantCheckBackend(t)
