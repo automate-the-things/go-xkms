@@ -24,7 +24,6 @@ package admin
 // *acmeServer).
 
 import (
-	"context"
 	"errors"
 	"io"
 	"log/slog"
@@ -40,7 +39,7 @@ func newNilDepsAdminService() *AdminService {
 
 func TestAdminService_ListCertificates_NilStorageNotConfigured(t *testing.T) {
 	svc := newNilDepsAdminService()
-	certs, pagination, err := svc.ListCertificates(context.Background(), ListCertificatesRequest{})
+	certs, pagination, err := svc.ListCertificates(platformCtx(), ListCertificatesRequest{})
 	if !errors.Is(err, ErrStorageNotConfigured) {
 		t.Fatalf("ListCertificates() err = %v, want ErrStorageNotConfigured", err)
 	}
@@ -54,7 +53,7 @@ func TestAdminService_ListCertificates_NilStorageNotConfigured(t *testing.T) {
 
 func TestAdminService_GetCertificate_NilStorageNotConfigured(t *testing.T) {
 	svc := newNilDepsAdminService()
-	cert, err := svc.GetCertificate(context.Background(), "123456")
+	cert, err := svc.GetCertificate(platformCtx(), "123456")
 	if !errors.Is(err, ErrStorageNotConfigured) {
 		t.Fatalf("GetCertificate() err = %v, want ErrStorageNotConfigured", err)
 	}
@@ -65,7 +64,7 @@ func TestAdminService_GetCertificate_NilStorageNotConfigured(t *testing.T) {
 
 func TestAdminService_RevokeCertificate_NilStorageNotConfigured(t *testing.T) {
 	svc := newNilDepsAdminService()
-	err := svc.RevokeCertificate(context.Background(), "123456", "keyCompromise")
+	err := svc.RevokeCertificate(platformCtx(), "123456", "keyCompromise")
 	if !errors.Is(err, ErrStorageNotConfigured) {
 		t.Fatalf("RevokeCertificate() err = %v, want ErrStorageNotConfigured", err)
 	}
@@ -81,7 +80,7 @@ func TestAdminService_RevokeCertificate_NilCANotConfigured(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	svc := NewAdminService(nil, mockStorage, logger, "test-version")
 
-	err := svc.RevokeCertificate(context.Background(), "123456", "keyCompromise")
+	err := svc.RevokeCertificate(platformCtx(), "123456", "keyCompromise")
 	if !errors.Is(err, ErrCertificateNotFound) && !errors.Is(err, ErrCANotConfigured) {
 		t.Fatalf("RevokeCertificate() err = %v, want ErrCertificateNotFound (no matching cert) or ErrCANotConfigured", err)
 	}
@@ -89,7 +88,7 @@ func TestAdminService_RevokeCertificate_NilCANotConfigured(t *testing.T) {
 
 func TestAdminService_ListExpiringCertificates_NilStorageNotConfigured(t *testing.T) {
 	svc := newNilDepsAdminService()
-	certs, pagination, err := svc.ListExpiringCertificates(context.Background(), 30, 1, 20)
+	certs, pagination, err := svc.ListExpiringCertificates(platformCtx(), 30, 1, 20)
 	if !errors.Is(err, ErrStorageNotConfigured) {
 		t.Fatalf("ListExpiringCertificates() err = %v, want ErrStorageNotConfigured", err)
 	}
@@ -103,7 +102,7 @@ func TestAdminService_ListExpiringCertificates_NilStorageNotConfigured(t *testin
 
 func TestAdminService_ListAccounts_NilStorageNotConfigured(t *testing.T) {
 	svc := newNilDepsAdminService()
-	accounts, pagination, err := svc.ListAccounts(context.Background(), ListAccountsRequest{})
+	accounts, pagination, err := svc.ListAccounts(platformCtx(), ListAccountsRequest{})
 	if !errors.Is(err, ErrStorageNotConfigured) {
 		t.Fatalf("ListAccounts() err = %v, want ErrStorageNotConfigured", err)
 	}
@@ -117,7 +116,7 @@ func TestAdminService_ListAccounts_NilStorageNotConfigured(t *testing.T) {
 
 func TestAdminService_GetAccount_NilStorageNotConfigured(t *testing.T) {
 	svc := newNilDepsAdminService()
-	account, err := svc.GetAccount(context.Background(), 1)
+	account, err := svc.GetAccount(platformCtx(), 1)
 	if !errors.Is(err, ErrStorageNotConfigured) {
 		t.Fatalf("GetAccount() err = %v, want ErrStorageNotConfigured", err)
 	}
@@ -128,7 +127,7 @@ func TestAdminService_GetAccount_NilStorageNotConfigured(t *testing.T) {
 
 func TestAdminService_DisableAccount_NilStorageNotConfigured(t *testing.T) {
 	svc := newNilDepsAdminService()
-	err := svc.DisableAccount(context.Background(), 1)
+	err := svc.DisableAccount(platformCtx(), 1)
 	if !errors.Is(err, ErrStorageNotConfigured) {
 		t.Fatalf("DisableAccount() err = %v, want ErrStorageNotConfigured", err)
 	}
@@ -136,7 +135,7 @@ func TestAdminService_DisableAccount_NilStorageNotConfigured(t *testing.T) {
 
 func TestAdminService_ListOrders_NilStorageNotConfigured(t *testing.T) {
 	svc := newNilDepsAdminService()
-	orders, pagination, err := svc.ListOrders(context.Background(), ListOrdersRequest{})
+	orders, pagination, err := svc.ListOrders(platformCtx(), ListOrdersRequest{})
 	if !errors.Is(err, ErrStorageNotConfigured) {
 		t.Fatalf("ListOrders() err = %v, want ErrStorageNotConfigured", err)
 	}
@@ -150,7 +149,7 @@ func TestAdminService_ListOrders_NilStorageNotConfigured(t *testing.T) {
 
 func TestAdminService_GetOrder_NilStorageNotConfigured(t *testing.T) {
 	svc := newNilDepsAdminService()
-	order, err := svc.GetOrder(context.Background(), 1, 1)
+	order, err := svc.GetOrder(platformCtx(), 1, 1)
 	if !errors.Is(err, ErrStorageNotConfigured) {
 		t.Fatalf("GetOrder() err = %v, want ErrStorageNotConfigured", err)
 	}
@@ -161,7 +160,7 @@ func TestAdminService_GetOrder_NilStorageNotConfigured(t *testing.T) {
 
 func TestAdminService_GetStatus_NilCANotConfigured(t *testing.T) {
 	svc := newNilDepsAdminService()
-	status, err := svc.GetStatus(context.Background())
+	status, err := svc.GetStatus(platformCtx())
 	if !errors.Is(err, ErrCANotConfigured) {
 		t.Fatalf("GetStatus() err = %v, want ErrCANotConfigured", err)
 	}
@@ -172,7 +171,7 @@ func TestAdminService_GetStatus_NilCANotConfigured(t *testing.T) {
 
 func TestAdminService_GetStats_NilStorageNotConfigured(t *testing.T) {
 	svc := newNilDepsAdminService()
-	stats, err := svc.GetStats(context.Background())
+	stats, err := svc.GetStats(platformCtx())
 	if !errors.Is(err, ErrStorageNotConfigured) {
 		t.Fatalf("GetStats() err = %v, want ErrStorageNotConfigured", err)
 	}

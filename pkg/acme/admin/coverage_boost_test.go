@@ -556,7 +556,7 @@ func TestCoverageBoost_GetTenantCAStatus_EmptyTenantID(t *testing.T) {
 	logger := slog.Default()
 	service := mustTenantAwareAdminService(t, nil, nil, nil, logger, "1.0.0")
 
-	_, err := service.GetTenantCAStatus(context.Background(), "")
+	_, err := service.GetTenantCAStatus(platformCtx(), "")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "tenant ID is required")
 }
