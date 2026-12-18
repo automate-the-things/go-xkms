@@ -270,6 +270,13 @@ func (s *TenantAwareAdminService) createTenantQRDB(ctx context.Context, req Crea
 		return nil, caerrors.StorageFailureError("admin: failed to check tenant existence: %s", err)
 	}
 
+	// A tenant deleted earlier under this ID may have left ACME accounts,
+	// orders or bindings behind: the new tenant is not created until they
+	// are gone, so it never inherits them.
+	if err := s.purgeTenantACME(ctx, req.ID); err != nil {
+		return nil, caerrors.StorageFailureError("admin: failed to remove ACME data left under tenant ID %s: %s", req.ID, err)
+	}
+
 	qt, err := s.tenantSvc.CreateTenant(ctx, req.ID, req.Name, "")
 	if err != nil {
 		if errors.Is(err, qrdbsdk.ErrTenantExists) {
@@ -433,46 +440,77 @@ func (s *TenantAwareAdminService) releaseTenant(ctx context.Context, tenantID st
 	}
 }
 
-// releaseTenantACME removes the ACME accounts and the external account
-// binding records of a tenant whose deletion has committed: those in the
-// tenant's own store, and the accounts of the shared store bound to the
-// tenant by ID. A tenant ID is reusable, so without this a tenant made again
-// under the ID would inherit them. Best-effort: a failure is logged.
+// releaseTenantACME removes the ACME accounts, their orders and the external
+// account binding records of a tenant whose deletion has committed. A
+// failure is logged; whatever is left is removed by purgeTenantACME before
+// a tenant is created again under the ID.
 func (s *TenantAwareAdminService) releaseTenantACME(ctx context.Context, tenantID string) {
-	if s.AdminService == nil || s.storageFactory == nil {
-		return
-	}
-	logFail := func(what string, err error) {
-		s.logger.Error("failed to remove a deleted tenant's ACME "+what,
+	if err := s.purgeTenantACME(ctx, tenantID); err != nil {
+		s.logger.Error("failed to remove a deleted tenant's ACME data",
 			slog.String("tenant_id", tenantID),
 			slog.String("error", err.Error()))
 	}
-	if shared, err := s.storageFactory.AccountDAO(); err != nil {
-		logFail("accounts", err)
-	} else if err := deleteEach(ctx, shared, func(a *entities.ACMEAccount) bool {
-		return a != nil && a.TenantID == tenantID
-	}); err != nil {
-		logFail("accounts", err)
+}
+
+// purgeTenantACME removes the ACME accounts, their orders and the external
+// account binding records held under a tenant ID: those in the tenant's own
+// store, and the accounts of the shared store bound to the tenant by ID. A
+// tenant ID is reusable, so without this a tenant made again under the ID
+// would inherit them. It returns every failure joined.
+func (s *TenantAwareAdminService) purgeTenantACME(ctx context.Context, tenantID string) error {
+	if s.AdminService == nil || s.storageFactory == nil {
+		return nil
 	}
+	var errs []error
+	errs = append(errs, deleteAccountsWithOrders(ctx, s.storageFactory, func(a *entities.ACMEAccount) bool {
+		return a != nil && a.TenantID == tenantID
+	}))
 	tenantAware, ok := s.storageFactory.(storage.TenantAwareFactory)
 	if !ok {
-		return
+		return errors.Join(errs...)
 	}
 	scoped, err := tenantAware.ForTenant(tenantID)
 	if err != nil {
-		logFail("store", err)
-		return
+		return errors.Join(append(errs, fmt.Errorf("tenant store: %w", err))...)
 	}
-	if accounts, err := scoped.AccountDAO(); err != nil {
-		logFail("accounts", err)
-	} else if err := deleteEach(ctx, accounts, func(a *entities.ACMEAccount) bool { return a != nil }); err != nil {
-		logFail("accounts", err)
-	}
+	errs = append(errs, deleteAccountsWithOrders(ctx, scoped, func(a *entities.ACMEAccount) bool { return a != nil }))
 	if bindings, err := scoped.ExternalAccountBindingDAO(); err != nil {
-		logFail("external account bindings", err)
+		errs = append(errs, fmt.Errorf("external account bindings: %w", err))
 	} else if err := deleteEach(ctx, bindings, func(b *entities.ExternalAccountBinding) bool { return b != nil }); err != nil {
-		logFail("external account bindings", err)
+		errs = append(errs, fmt.Errorf("external account bindings: %w", err))
 	}
+	return errors.Join(errs...)
+}
+
+// deleteAccountsWithOrders deletes the accounts of f that match selects,
+// each after its orders: an order outliving its account could still be
+// finalized by an account registered again under the same key.
+func deleteAccountsWithOrders(ctx context.Context, f storage.Factory, match func(*entities.ACMEAccount) bool) error {
+	accounts, err := f.AccountDAO()
+	if err != nil {
+		return fmt.Errorf("accounts: %w", err)
+	}
+	var errs []error
+	err = deleteEach(ctx, accounts, func(a *entities.ACMEAccount) bool {
+		if !match(a) {
+			return false
+		}
+		orders, err := f.OrderDAO(a.ID)
+		if err == nil {
+			err = deleteEach(ctx, orders, func(o *entities.ACMEOrder) bool { return o != nil })
+		}
+		if err != nil {
+			// An account whose orders are not all removed is kept, so
+			// the next purge finds them again through it.
+			errs = append(errs, fmt.Errorf("orders of account %d: %w", a.ID, err))
+			return false
+		}
+		return true
+	})
+	if err != nil {
+		errs = append(errs, fmt.Errorf("accounts: %w", err))
+	}
+	return errors.Join(errs...)
 }
 
 // deleteEach deletes every entity of d that match selects. It lists first and
