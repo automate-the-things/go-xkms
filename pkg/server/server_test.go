@@ -14,6 +14,7 @@
 package server
 
 import (
+	"bufio"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -23,6 +24,8 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
@@ -2649,7 +2652,34 @@ func TestServer_Start_MetricsEnabledMultipleTimes(t *testing.T) {
 	assert.Equal(t, ln.Addr(), server.MetricsAddr(), "metrics must stay on the same listener")
 	assert.Equal(t, http.StatusOK, metricsStatus(url), "metrics must still be served after the second start")
 
+	// A connection already served stays open between keep-alive requests:
+	// Shutdown must close it as well as the listener, so no metrics server is
+	// left answering on a connection it holds.
+	conn, err := net.DialTimeout("tcp", ln.Addr().String(), 5*time.Second)
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	connReader := bufio.NewReader(conn)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
+	require.NoError(t, err)
+	require.NoError(t, req.Write(conn))
+	resp, err := http.ReadResponse(connReader, req)
+	require.NoError(t, err)
+	_, err = io.Copy(io.Discard, resp.Body)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.False(t, resp.Close, "the metrics server must keep the connection open")
+
 	require.NoError(t, server.Shutdown(), "shutdown")
+
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+	_, err = connReader.ReadByte()
+	require.Error(t, err, "shutdown must close the open keep-alive connection")
+	var netErr net.Error
+	assert.False(t, errors.As(err, &netErr) && netErr.Timeout(),
+		"shutdown must close the open keep-alive connection; the read timed out instead: %v", err)
+	_, err = net.DialTimeout("tcp", ln.Addr().String(), time.Second)
+	assert.Error(t, err, "shutdown must stop accepting connections on %s", ln.Addr())
 	assert.Zero(t, metricsStatus(url), "shutdown must stop serving %s", url)
 }
 
