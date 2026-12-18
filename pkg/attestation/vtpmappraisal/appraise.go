@@ -21,7 +21,7 @@
 // The appraisal order:
 //
 //  1. the stored result of exactly the host AK certificate: verified, its
-//     AK, quote and boot checks passed, affirming, not older than the
+//     AK, quote, event-log and boot checks passed, affirming, not older than the
 //     limit; the host AK certificate chains now to the tenant's AK
 //     anchors; the host EK certificate chains to the tenant's EK anchors, is
 //     not a virtual TPM's, and is the host AK's;
@@ -61,6 +61,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/internal/withdrawals"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/results"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
@@ -227,7 +228,7 @@ func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error)
 	// appraisal, apply to every certificate the steps below trust: an
 	// anchor, the endorsement intermediate or a delivered intermediate it
 	// holds in quarantine or has removed establishes nothing.
-	withdrawn, err := a.Quotes.WithdrawnPlatformRoots()
+	withdrawn, err := withdrawals.PlatformRoots(a.Quotes)
 	if err != nil {
 		return nil, fmt.Errorf("%w: read the platform trust-root withdrawals: %v", ErrAppraiserConfig, err)
 	}
@@ -410,7 +411,7 @@ func (a *Appraiser) hostTier(tenant string, host *appraisal.AttestationResult) (
 }
 
 // withoutWithdrawn returns the certificates of chain whose fingerprints
-// withdrawn (Appraiser.WithdrawnPlatformRoots) does not hold. A nil entry is
+// withdrawn (the platform trust-root withdrawals) does not hold. A nil entry is
 // no certificate and is dropped.
 func withoutWithdrawn(chain []*x509.Certificate, withdrawn map[string]struct{}) []*x509.Certificate {
 	kept := make([]*x509.Certificate, 0, len(chain))

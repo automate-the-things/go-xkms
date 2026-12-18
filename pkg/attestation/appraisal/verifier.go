@@ -38,6 +38,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/internal/akchain"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/internal/withdrawals"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/scope"
@@ -1451,14 +1452,19 @@ func permanentIdentifier(cert *x509.Certificate) (id string, ok bool) {
 	return id, id != ""
 }
 
-// WithdrawnPlatformRoots returns the fingerprints of the certificates the
-// platform trust-root store holds in quarantine or has removed, read afresh
-// on each call, for an appraisal built on this Appraiser's anchors (the
-// vTPM appraisal) to apply the same withdrawals on each check. With no
-// store configured it returns none.
-func (a *Appraiser) WithdrawnPlatformRoots() (map[string]struct{}, error) {
-	withdrawn, _, err := a.withdrawnPlatformRoots()
-	return withdrawn, err
+// The withdrawals reach an appraisal built on this Appraiser's anchors (the
+// vTPM appraisal) through the internal withdrawals package, never through
+// an exported method: the SDK aliases Appraiser, and the SPEC names no
+// public operation that enumerates the withdrawn fingerprints.
+func init() {
+	withdrawals.Register(func(appraiser any) (map[string]struct{}, error) {
+		a, ok := appraiser.(*Appraiser)
+		if !ok || a == nil {
+			return nil, fmt.Errorf("withdrawals: %T is no appraisal appraiser", appraiser)
+		}
+		withdrawn, _, err := a.withdrawnPlatformRoots()
+		return withdrawn, err
+	})
 }
 
 // withdrawnPlatformRoots returns the fingerprints the platform trust-root

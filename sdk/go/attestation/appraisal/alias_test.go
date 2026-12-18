@@ -263,6 +263,35 @@ func TestAppraisalServerOnlyNotReExported(t *testing.T) {
 	}
 }
 
+
+// serverOnlyMethods names methods the server's appraisers share that the
+// Appraiser alias must not carry: the SPEC row virtual-tpm-appraisal has
+// the verifier apply platform trust-root withdrawals and names no public
+// operation that enumerates them (#3481).
+var serverOnlyMethods = []string{"WithdrawnPlatformRoots"}
+
+// The Appraiser alias exposes no method of the server-only list, nor any
+// method returning a fingerprint set: the method set is read by
+// reflection, which the top-level declaration scan above cannot see.
+func TestAppraiserAliasExposesNoWithdrawalSet(t *testing.T) {
+	fingerprints := reflect.TypeOf(map[string]struct{}{})
+	for _, typ := range []reflect.Type{reflect.TypeOf(Appraiser{}), reflect.TypeOf(&Appraiser{})} {
+		for _, name := range serverOnlyMethods {
+			if _, ok := typ.MethodByName(name); ok {
+				t.Errorf("%s exposes server-only method %s", typ, name)
+			}
+		}
+		for i := 0; i < typ.NumMethod(); i++ {
+			m := typ.Method(i)
+			for j := 0; j < m.Type.NumOut(); j++ {
+				if m.Type.Out(j) == fingerprints {
+					t.Errorf("%s.%s returns a fingerprint set", typ, m.Name)
+				}
+			}
+		}
+	}
+}
+
 // sourceExports returns the exported top-level types, and the other exported
 // top-level names (functions, constants, variables), declared in the
 // non-test files of pkg/attestation/appraisal.
