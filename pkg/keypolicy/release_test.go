@@ -337,7 +337,8 @@ func TestReleaseCondition_OldRecordReads(t *testing.T) {
 
 // A record stored with a release condition that no longer validates can
 // still be revoked or disabled: a write that keeps the stored condition
-// unchanged is not refused for it, while a write that changes it still is.
+// unchanged is not refused for it, while one that re-enables the key or
+// changes the condition still is.
 func TestStoreKeepsUnchangedStoredReleaseCondition(t *testing.T) {
 	ctx := context.Background()
 	s, raw := newTestStore(t)
@@ -360,6 +361,19 @@ func TestStoreKeepsUnchangedStoredReleaseCondition(t *testing.T) {
 	require.NoError(t, err, "disabling keeps the stored condition")
 	require.True(t, swapped)
 
+	// Re-enabling the key under the stored condition is refused: it would
+	// make the key releasable under a condition the store would not take.
+	var invalid *InvalidReleaseConditionError
+	reenabled := disabled.Clone()
+	reenabled.Status = StatusEnabled
+	swapped, err = s.CompareAndPut(ctx, "acme", disabled, reenabled)
+	require.ErrorAs(t, err, &invalid, "re-enabling under an invalid condition")
+	assert.False(t, swapped)
+	require.ErrorAs(t, s.Put(ctx, "acme", reenabled), &invalid)
+	still, _, err := s.Load(ctx, "acme", "software", "k")
+	require.NoError(t, err)
+	assert.Equal(t, StatusDisabled, still.Status, "the refused re-enable leaves the key disabled")
+
 	revoked := disabled.Clone()
 	revoked.Status = StatusRevoked
 	require.NoError(t, s.Put(ctx, "acme", revoked), "revoking keeps the stored condition")
@@ -369,7 +383,6 @@ func TestStoreKeepsUnchangedStoredReleaseCondition(t *testing.T) {
 
 	changed := after.Clone()
 	changed.Policy.Release.VTPMBoundaries = []string{"svsm"}
-	var invalid *InvalidReleaseConditionError
 	require.ErrorAs(t, s.Put(ctx, "acme", changed), &invalid)
 	swapped, err = s.CompareAndPut(ctx, "acme", after, changed)
 	require.ErrorAs(t, err, &invalid)
