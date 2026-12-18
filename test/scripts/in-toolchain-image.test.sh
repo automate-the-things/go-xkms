@@ -32,6 +32,7 @@ cat >"$WORK/bin/docker" <<'EOF'
 case $1 in
   run)
     shift
+    printf '%s\n' "$@" >>"$FAKE_STATE/run.args"
     root="$FAKE_STATE/root.$$"
     rm -rf "$root"
     while [ "$#" -gt 0 ]; do
@@ -246,6 +247,24 @@ runjob
 eq "a volume another uid owns is refused" "1" "$RC"
 eq "the refusal names the volume and its owner" "yes" "$(grep -qF "in-toolchain-image: the pr cache volume src-ci-cache-pr-golangci is owned by 4242:4242, not the job's $juid:$juid" <<<"$OUT" && echo yes || echo no)"
 eq "the refused volume was not chowned" "4242:4242" "$(cat "$kv/src-ci-cache-pr-golangci.owner")"
+echo "$juid:$juid" >"$kv/src-ci-cache-pr-golangci.owner"
+
+# --- #3356 (1): a later job never deletes what a running stage uses ---------
+# v8 reseeded a nearly empty marked volume by deleting its entries after the
+# helper had released its lock, under a stage still running on it. v9 has no
+# reseed: the claim helper only reads the top directory's owner and chowns
+# that one directory, so a later job leaves every entry where it is.
+section "a later job keeps a live volume's entries (#3356)"
+mkdir -p "$kv/src-ci-cache-pr-gomod/cache/download/m" "$kv/src-ci-cache-pr-gobuild/0a"
+echo mod >"$kv/src-ci-cache-pr-gomod/cache/download/m/v1.zip"
+echo obj >"$kv/src-ci-cache-pr-gobuild/0a/0a-d"
+runjob
+eq "a later job on a small, used volume exits 0" "0" "$RC"
+eq "the running stage's module file is still there" "mod" "$(cat "$kv/src-ci-cache-pr-gomod/cache/download/m/v1.zip" 2>/dev/null)"
+eq "the running stage's build entry is still there" "obj" "$(cat "$kv/src-ci-cache-pr-gobuild/0a/0a-d" 2>/dev/null)"
+eq "nothing was chowned" "no" "$([ -e "$kv.chowns" ] && echo yes || echo no)"
+claim=$(sed -n "/^CLAIM_SH='/,/^done'/p" "$SCRIPT")
+eq "the claim helper removes, copies and moves nothing" "no" "$(grep -v '^ *echo ' <<<"$claim" | grep -qwE 'rm|cp|mv|find|tar|rsync' && echo yes || echo no)"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
