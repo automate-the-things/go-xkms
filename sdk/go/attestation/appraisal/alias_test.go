@@ -172,6 +172,7 @@ var aliasValues = []struct {
 	{"ErrInvalidTenant", ErrInvalidTenant, xkmsappraisal.ErrInvalidTenant},
 	{"ErrMeasurementRegisterNotReset", ErrMeasurementRegisterNotReset, xkmsappraisal.ErrMeasurementRegisterNotReset},
 	{"ErrIMALogIgnored", ErrIMALogIgnored, xkmsappraisal.ErrIMALogIgnored},
+	{"ErrIMALogVerdictContradicted", ErrIMALogVerdictContradicted, xkmsappraisal.ErrIMALogVerdictContradicted},
 	{"ErrNilRequest", ErrNilRequest, xkmsappraisal.ErrNilRequest},
 	{"ErrPCRBankUnavailable", ErrPCRBankUnavailable, xkmsappraisal.ErrPCRBankUnavailable},
 	{"ErrPCRMismatch", ErrPCRMismatch, xkmsappraisal.ErrPCRMismatch},

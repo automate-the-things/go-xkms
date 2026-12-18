@@ -299,6 +299,12 @@ const AttestationAppraisalCheckIMALog = appraisal.AppraisalCheckIMALog
 // appraise the list, so its verdict is not accepted.
 var ErrAttestationIMALogIgnored = appraisal.ErrIMALogIgnored
 
+// ErrAttestationIMALogVerdictContradicted is returned to a client that sent
+// an IMA list when the server's response is verified but its ima-log check
+// did not pass: the verdict affirms an os layer the server could not judge,
+// or judged forged, so it is not accepted.
+var ErrAttestationIMALogVerdictContradicted = appraisal.ErrIMALogVerdictContradicted
+
 // CheckAttestationIMALogAcknowledged returns ErrAttestationIMALogIgnored
 // when a request carried an IMA list and the response has no ima-log check.
 var CheckAttestationIMALogAcknowledged = appraisal.CheckIMALogAcknowledged
