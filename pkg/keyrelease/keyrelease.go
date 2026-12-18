@@ -129,6 +129,13 @@ type Request struct {
 	Record    *keypolicy.Record
 	Material  []byte
 	Appraisal Appraisal
+	// NonceIssuedAt is when the release nonce the evidence binds was
+	// issued: the server's timestamp ChallengeStore.Consume returns, never
+	// a time the caller or the evidence reports. Evidence age is measured
+	// from it (contract §3), so a release is refused once the nonce is older
+	// than the maximum evidence age, however recent the evidence claims to
+	// be. A zero time releases nothing.
+	NonceIssuedAt time.Time
 }
 
 // Release is a key wrapped to the attested workload. Ciphertext is the
@@ -220,7 +227,7 @@ func (r *Releaser) ReleaseKey(ctx context.Context, req Request) (*Release, error
 	a := req.Appraisal
 	ev := AuditEvent{KeyID: req.Record.KeyID, ResultID: a.ResultID(), Format: a.Format(), At: now}
 
-	pub, reason, detail := r.judge(req.Record, a, now)
+	pub, reason, detail := r.judge(req.Record, a, req.NonceIssuedAt, now)
 	if reason != "" {
 		refusal := &RefusalError{KeyID: ev.KeyID, ResultID: ev.ResultID, Reason: reason, Detail: detail}
 		ev.Reason = reason
@@ -243,7 +250,7 @@ func (r *Releaser) ReleaseKey(ctx context.Context, req Request) (*Release, error
 
 // judge returns the bound public key when a meets rec's release
 // condition at now, or the refusal reason and detail.
-func (r *Releaser) judge(rec *keypolicy.Record, a Appraisal, now time.Time) (*ecdh.PublicKey, Reason, string) {
+func (r *Releaser) judge(rec *keypolicy.Record, a Appraisal, issued, now time.Time) (*ecdh.PublicKey, Reason, string) {
 	if status := rec.EffectiveStatus(); status != keypolicy.StatusEnabled {
 		return nil, ReasonKeyUnavailable, fmt.Sprintf("key status %s", status)
 	}
@@ -290,8 +297,18 @@ func (r *Releaser) judge(rec *keypolicy.Record, a Appraisal, now time.Time) (*ec
 	if at.After(now) {
 		return nil, ReasonEvidenceFuture, ""
 	}
-	if at.IsZero() || now.Sub(at) > r.maxAge(cond) {
+	maxAge := r.maxAge(cond)
+	if at.IsZero() || now.Sub(at) > maxAge {
 		return nil, ReasonEvidenceStale, ""
+	}
+	// The age that decides is the nonce's (contract §3): the server issued
+	// it, so evidence that claims a recent production time is still stale
+	// once its nonce is older than the maximum.
+	if issued.IsZero() || issued.After(now) {
+		return nil, ReasonEvidenceStale, "no server nonce issue time"
+	}
+	if age := now.Sub(issued); age > maxAge {
+		return nil, ReasonEvidenceStale, fmt.Sprintf("nonce issued %s ago, maximum %s", age, maxAge)
 	}
 	return pub, "", ""
 }
