@@ -79,9 +79,13 @@ const maxIMANamedPaths = 32
 // maxIMAReasonPaths is the number of paths a check's reason names.
 const maxIMAReasonPaths = 5
 
-// maxIMANamedBytes bounds the bytes of all the paths one appraisal names,
-// whatever their number: a path is up to evidence.MaxIMAPath bytes, and a
-// result is stored, returned and signed. A path over the budget is counted
+// maxIMANamedBytes bounds the bytes of the paths each list of an appraisal
+// names (Forged, Unknown, Uncompared, ViolationPathsListed), whatever their
+// number: a path is up to evidence.MaxIMAPath bytes, and a result is
+// stored, returned and signed. Each list has its own budget, so the paths
+// one list names never leave another, Forged above all, without room for
+// its first path, which always fits: imaPath writes a path in at most
+// three times evidence.MaxIMAPath bytes. A path over the budget is counted
 // in Omitted, never named.
 const maxIMANamedBytes = 16 << 10
 
@@ -429,8 +433,8 @@ type imaCounts struct {
 	forged, unknown, uncompared, violations int
 	// files is the number of entries compared after boot_aggregate.
 	files int
-	// named is the bytes of the paths m names.
-	named int
+	// named is the bytes of the paths each list of m names.
+	named map[*[]string]int
 }
 
 // file compares one entry with the signed files and folders.
@@ -479,8 +483,11 @@ func (c *imaCounts) file(e *evidence.IMAEntry, files map[string]refvalue.File, f
 // name adds path to list, or counts it as omitted when list is full.
 func (c *imaCounts) name(list *[]string, path string) {
 	path = imaPath(path)
-	if len(*list) < maxIMANamedPaths && c.named+len(path) <= maxIMANamedBytes {
-		c.named += len(path)
+	if len(*list) < maxIMANamedPaths && c.named[list]+len(path) <= maxIMANamedBytes {
+		if c.named == nil {
+			c.named = make(map[*[]string]int, 4)
+		}
+		c.named[list] += len(path)
 		*list = append(*list, path)
 		return
 	}
