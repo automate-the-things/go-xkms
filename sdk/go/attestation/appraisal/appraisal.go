@@ -26,8 +26,9 @@ import (
 
 // The appraiser and its options.
 type (
-	Appraiser = xkmsappraisal.Appraiser
-	Option    = xkmsappraisal.Option
+	Appraiser                      = xkmsappraisal.Appraiser
+	Option                         = xkmsappraisal.Option
+	TenantEndorsementIntermediates = xkmsappraisal.TenantEndorsementIntermediates
 )
 
 var (
@@ -39,6 +40,8 @@ var (
 	WithResultIssuer            = xkmsappraisal.WithResultIssuer
 	WithResults                 = xkmsappraisal.WithResults
 	WithSigningKeySource        = xkmsappraisal.WithSigningKeySource
+
+	WithTenantEndorsementIntermediates = xkmsappraisal.WithTenantEndorsementIntermediates
 )
 
 // The appraisal store: endorsements, reference values and signing-key

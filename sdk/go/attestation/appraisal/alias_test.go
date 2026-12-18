@@ -103,6 +103,7 @@ var aliasTypes = []struct {
 	{"Store", typeOf[Store](), typeOf[xkmsappraisal.Store]()},
 	{"StoreConfig", typeOf[StoreConfig](), typeOf[xkmsappraisal.StoreConfig]()},
 	{"StoreError", typeOf[StoreError](), typeOf[xkmsappraisal.StoreError]()},
+	{"TenantEndorsementIntermediates", typeOf[TenantEndorsementIntermediates](), typeOf[xkmsappraisal.TenantEndorsementIntermediates]()},
 	{"TenantError", typeOf[TenantError](), typeOf[xkmsappraisal.TenantError]()},
 	{"TenantSigningKeys", typeOf[TenantSigningKeys](), typeOf[xkmsappraisal.TenantSigningKeys]()},
 	{"TrustLevel", typeOf[TrustLevel](), typeOf[xkmsappraisal.TrustLevel]()},
@@ -135,6 +136,7 @@ var aliasFuncs = []struct {
 	{"WithResultIssuer", WithResultIssuer, xkmsappraisal.WithResultIssuer},
 	{"WithResults", WithResults, xkmsappraisal.WithResults},
 	{"WithSigningKeySource", WithSigningKeySource, xkmsappraisal.WithSigningKeySource},
+	{"WithTenantEndorsementIntermediates", WithTenantEndorsementIntermediates, xkmsappraisal.WithTenantEndorsementIntermediates},
 }
 
 // aliasValues declares each exported appraisal constant and error variable
