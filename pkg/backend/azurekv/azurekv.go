@@ -73,10 +73,29 @@ type KeyVaultClient interface {
 	ImportKey(ctx context.Context, name string, params azkeys.ImportKeyParameters, options *azkeys.ImportKeyOptions) (azkeys.ImportKeyResponse, error)
 	GetPublicKey(ctx context.Context, name, version string) ([]byte, error)
 	RotateKey(ctx context.Context, name string, options *azkeys.RotateKeyOptions) (azkeys.RotateKeyResponse, error)
-	// UpdateKey changes a key version's attributes and tags; AdoptKey writes
-	// the owner tags with it.
-	UpdateKey(ctx context.Context, name string, version string, parameters azkeys.UpdateKeyParameters, options *azkeys.UpdateKeyOptions) (azkeys.UpdateKeyResponse, error)
 	Close() error
+}
+
+// keyTagUpdater is the optional part of a KeyVaultClient that changes a key
+// version's tags. AdoptKey writes the owner tags with it and RotateKey
+// writes them on a new version that lacks them; a client without it is
+// refused those operations with backend.ErrNotSupported before anything
+// changes, and keeps every other operation.
+type keyTagUpdater interface {
+	UpdateKey(ctx context.Context, name string, version string, parameters azkeys.UpdateKeyParameters, options *azkeys.UpdateKeyOptions) (azkeys.UpdateKeyResponse, error)
+}
+
+// The Key Vault client go-xkms builds always updates key tags.
+var _ keyTagUpdater = (*realKeyVaultClient)(nil)
+
+// keyTagUpdater returns the client's keyTagUpdater, or backend.ErrNotSupported
+// naming op when the client has none.
+func (b *Backend) keyTagUpdater(op string) (keyTagUpdater, error) {
+	u, ok := b.client.(keyTagUpdater)
+	if !ok {
+		return nil, &errs.Detail{Err: backend.ErrNotSupported, Detail: fmt.Sprintf("%s: the Key Vault client cannot update key tags", op)}
+	}
+	return u, nil
 }
 
 // realKeyVaultClient wraps the actual Azure Key Vault client to implement our interface.
@@ -514,7 +533,11 @@ func (b *Backend) deleteHolder(ctx context.Context, attrs *types.KeyAttributes) 
 	if err != nil || !found {
 		return err
 	}
-	if _, err := b.secretsClient.DeleteSecret(ctx, secretName, nil); err != nil && !isNotFound(err) {
+	deleter, ok := b.secretsClient.(secretDeleter)
+	if !ok {
+		return &errs.Detail{Err: backend.ErrNotSupported, Detail: "delete: the Key Vault secrets client cannot delete secrets"}
+	}
+	if _, err := deleter.DeleteSecret(ctx, secretName, nil); err != nil && !isNotFound(err) {
 		return &errs.Wrapped{Msg: "failed to delete secret", Err: err}
 	}
 	return nil
@@ -1546,6 +1569,13 @@ func (b *Backend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) err
 		return err
 	}
 
+	// A new version may need the owner tags written on it: a client that
+	// cannot write them is refused before the key is rotated.
+	updater, err := b.keyTagUpdater("rotate")
+	if err != nil {
+		return err
+	}
+
 	// Rotate the key using Azure Key Vault's RotateKey API. Key Vault tags
 	// belong to a key version; the Rotate Key operation
 	// (https://learn.microsoft.com/rest/api/keyvault/keys/rotate-key/rotate-key)
@@ -1566,7 +1596,7 @@ func (b *Backend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) err
 	if err != nil {
 		return err
 	}
-	if _, err := b.client.UpdateKey(ctx, name, version, azkeys.UpdateKeyParameters{Tags: withOwnerTags(resp.Tags, attrs.TenantID)}, nil); err != nil {
+	if _, err := updater.UpdateKey(ctx, name, version, azkeys.UpdateKeyParameters{Tags: withOwnerTags(resp.Tags, attrs.TenantID)}, nil); err != nil {
 		return &errs.Wrapped{Msg: "failed to tag the rotated key", Err: err}
 	}
 
@@ -1857,6 +1887,10 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) erro
 	if err != nil {
 		return err
 	}
+	updater, err := b.keyTagUpdater("adopt")
+	if err != nil {
+		return err
+	}
 
 	// The tenant already has a key of this CN under its owner-hash name.
 	ownName := vaultName(attrs)
@@ -1914,7 +1948,7 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) erro
 	if err != nil {
 		return err
 	}
-	if _, err := b.client.UpdateKey(ctx, attrs.CN, version, azkeys.UpdateKeyParameters{Tags: withOwnerTags(resp.Tags, attrs.TenantID)}, nil); err != nil {
+	if _, err := updater.UpdateKey(ctx, attrs.CN, version, azkeys.UpdateKeyParameters{Tags: withOwnerTags(resp.Tags, attrs.TenantID)}, nil); err != nil {
 		return &errs.Wrapped{Msg: "failed to tag the adopted key", Err: err}
 	}
 

@@ -66,7 +66,6 @@ import (
 type KMSClient interface {
 	CreateCryptoKey(ctx context.Context, req *kmspb.CreateCryptoKeyRequest, opts ...interface{}) (*kmspb.CryptoKey, error)
 	GetCryptoKey(ctx context.Context, req *kmspb.GetCryptoKeyRequest, opts ...interface{}) (*kmspb.CryptoKey, error)
-	UpdateCryptoKey(ctx context.Context, req *kmspb.UpdateCryptoKeyRequest, opts ...interface{}) (*kmspb.CryptoKey, error)
 	GetCryptoKeyVersion(ctx context.Context, req *kmspb.GetCryptoKeyVersionRequest, opts ...interface{}) (*kmspb.CryptoKeyVersion, error)
 	ListCryptoKeys(ctx context.Context, req *kmspb.ListCryptoKeysRequest, opts ...interface{}) ([]*kmspb.CryptoKey, error)
 	ListCryptoKeyVersions(ctx context.Context, req *kmspb.ListCryptoKeyVersionsRequest, opts ...interface{}) ([]*kmspb.CryptoKeyVersion, error)
@@ -82,6 +81,17 @@ type KMSClient interface {
 	ImportCryptoKeyVersion(ctx context.Context, req *kmspb.ImportCryptoKeyVersionRequest, opts ...interface{}) (*kmspb.CryptoKeyVersion, error)
 	Close() error
 }
+
+// cryptoKeyUpdater is the optional part of a KMSClient that updates a
+// CryptoKey. AdoptKey writes the owner labels with it; a client without it
+// is refused adoption with backend.ErrNotSupported before anything changes,
+// and keeps every other operation.
+type cryptoKeyUpdater interface {
+	UpdateCryptoKey(ctx context.Context, req *kmspb.UpdateCryptoKeyRequest, opts ...interface{}) (*kmspb.CryptoKey, error)
+}
+
+// The Cloud KMS client go-xkms builds always updates CryptoKeys.
+var _ cryptoKeyUpdater = (*realKMSClient)(nil)
 
 // realKMSClient wraps the actual GCP KMS client to implement our interface.
 type realKMSClient struct {
@@ -1172,6 +1182,11 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) erro
 		return err
 	}
 
+	updater, ok := b.client.(cryptoKeyUpdater)
+	if !ok {
+		return &errs.Detail{Err: backend.ErrNotSupported, Detail: "adopt: the Cloud KMS client cannot update a CryptoKey's labels"}
+	}
+
 	keyName := b.cryptoKeyName(attrs.CN)
 	cryptoKey, err := b.client.GetCryptoKey(ctx, &kmspb.GetCryptoKeyRequest{Name: keyName})
 	if err != nil {
@@ -1216,7 +1231,7 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) erro
 
 	// The owner is written on the CryptoKey itself: every use reads it from
 	// there (go-xkms#3292).
-	if _, err := b.client.UpdateCryptoKey(ctx, &kmspb.UpdateCryptoKeyRequest{
+	if _, err := updater.UpdateCryptoKey(ctx, &kmspb.UpdateCryptoKeyRequest{
 		CryptoKey:  &kmspb.CryptoKey{Name: keyName, Labels: ownerLabels(cryptoKey.Labels, attrs.TenantID)},
 		UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"labels"}},
 	}); err != nil {

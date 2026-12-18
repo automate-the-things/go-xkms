@@ -247,11 +247,29 @@ func (b *Backend) SymmetricEncrypter(ctx context.Context, attrs *types.KeyAttrib
 type SecretsClient interface {
 	SetSecret(ctx context.Context, name string, parameters azsecrets.SetSecretParameters, options *azsecrets.SetSecretOptions) (azsecrets.SetSecretResponse, error)
 	GetSecret(ctx context.Context, name string, version string, options *azsecrets.GetSecretOptions) (azsecrets.GetSecretResponse, error)
+}
+
+// secretDeleter is the optional part of a SecretsClient that deletes a
+// secret. Delete of a key held in a secret needs it; a client without it is
+// refused that delete with backend.ErrNotSupported before anything changes.
+type secretDeleter interface {
 	DeleteSecret(ctx context.Context, name string, options *azsecrets.DeleteSecretOptions) (azsecrets.DeleteSecretResponse, error)
-	// UpdateSecretProperties writes the owner tags on a secret AdoptKey
-	// takes under go-xkms; it never changes the secret's value.
+}
+
+// secretTagUpdater is the optional part of a SecretsClient that writes the
+// owner tags on a secret AdoptKey takes under go-xkms; it never changes the
+// secret's value. A client without it is refused that adoption with
+// backend.ErrNotSupported before anything changes.
+type secretTagUpdater interface {
 	UpdateSecretProperties(ctx context.Context, name string, version string, parameters azsecrets.UpdateSecretPropertiesParameters, options *azsecrets.UpdateSecretPropertiesOptions) (azsecrets.UpdateSecretPropertiesResponse, error)
 }
+
+// The secrets client go-xkms builds always deletes secrets and updates
+// their tags.
+var (
+	_ secretDeleter    = (*azsecrets.Client)(nil)
+	_ secretTagUpdater = (*azsecrets.Client)(nil)
+)
 
 // initSecretsClient initializes the Azure Key Vault secrets client if not
 // already initialized. Mirrors initClient's double-checked locking pattern

@@ -84,11 +84,15 @@ func (b *Backend) adoptSymmetric(ctx context.Context, attrs *types.KeyAttributes
 		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("secret %s holds a %d-bit key, want %d", attrs.CN, size, want)}
 	}
 
+	tagger, ok := b.secretsClient.(secretTagUpdater)
+	if !ok {
+		return &errs.Detail{Err: backend.ErrNotSupported, Detail: "adopt: the Key Vault secrets client cannot update secret tags"}
+	}
 	version := ""
 	if resp.ID != nil {
 		version = resp.ID.Version()
 	}
-	if _, err := b.secretsClient.UpdateSecretProperties(ctx, attrs.CN, version, azsecrets.UpdateSecretPropertiesParameters{Tags: withOwnerTags(resp.Tags, attrs.TenantID)}, nil); err != nil {
+	if _, err := tagger.UpdateSecretProperties(ctx, attrs.CN, version, azsecrets.UpdateSecretPropertiesParameters{Tags: withOwnerTags(resp.Tags, attrs.TenantID)}, nil); err != nil {
 		return &errs.Wrapped{Msg: "failed to tag the adopted secret", Err: err}
 	}
 	metadata := map[string]interface{}{
@@ -121,11 +125,15 @@ func (b *Backend) adoptOctKey(ctx context.Context, attrs *types.KeyAttributes) e
 	if resp.Key.Kty == nil || (*resp.Key.Kty != azkeys.KeyTypeOct && *resp.Key.Kty != azkeys.KeyTypeOctHSM) {
 		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("key %s is not a symmetric key", attrs.CN)}
 	}
+	updater, err := b.keyTagUpdater("adopt")
+	if err != nil {
+		return err
+	}
 	version, err := parseKeyVersion(*resp.Key.KID)
 	if err != nil {
 		return err
 	}
-	if _, err := b.client.UpdateKey(ctx, attrs.CN, version, azkeys.UpdateKeyParameters{Tags: withOwnerTags(resp.Tags, attrs.TenantID)}, nil); err != nil {
+	if _, err := updater.UpdateKey(ctx, attrs.CN, version, azkeys.UpdateKeyParameters{Tags: withOwnerTags(resp.Tags, attrs.TenantID)}, nil); err != nil {
 		return &errs.Wrapped{Msg: "failed to tag the adopted key", Err: err}
 	}
 	metadata := map[string]interface{}{
