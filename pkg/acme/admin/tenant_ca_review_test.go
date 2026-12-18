@@ -21,6 +21,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/kms"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
 )
 
 // failingGetTenantDAO fails every Get while getErr is set.
@@ -64,4 +66,38 @@ func TestTenantCA_RecordReadFailureNeverSelectsGlobalCA(t *testing.T) {
 	_, cert, err := svc2.GetTenantSigningCA(ctx, tenantID)
 	require.NoError(t, err)
 	require.Equal(t, "Read Fail Root", cert.Subject.CommonName)
+}
+
+
+// TestTenantCA_StaleMissingRootKeepsNewRoot: a service that saw the root
+// missing, while another service has since created it again, refuses to
+// create a root instead of removing the new one.
+func TestTenantCA_StaleMissingRootKeepsNewRoot(t *testing.T) {
+	ctx := context.Background()
+	f := newTenantCARestartFixture(t)
+	const tenantID = "tenant-stale-marker"
+
+	svc, _ := f.lifetime(t)
+	_, err := svc.CreateTenant(ctx, CreateTenantRequest{ID: tenantID, Name: "Stale"})
+	require.NoError(t, err)
+	_, err = svc.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Old Root", KeyAlgorithm: "ECDSA"})
+	require.NoError(t, err)
+
+	// The root key is gone; svc2 loads the tenant and marks the root missing.
+	f.keyStorage, f.certStorage = storage.New(), storage.New()
+	svc2, _ := f.lifetime(t)
+	_, _, err = svc2.GetTenantSigningCA(ctx, tenantID)
+	require.ErrorIs(t, err, ErrTenantCAKeyMissing)
+
+	// Another service creates the root again.
+	svc3, keys3 := f.lifetime(t)
+	_, err = svc3.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Replica Root", KeyAlgorithm: "ECDSA"})
+	require.NoError(t, err)
+
+	// svc2 still holds the missing marker: it must not remove the new root.
+	_, err = svc2.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Stale Root", KeyAlgorithm: "ECDSA"})
+	require.ErrorIs(t, err, ErrTenantRootCAExists)
+	cert, err := keys3.CACertificate(ctx, tenantID, kms.TenantRootCAID)
+	require.NoError(t, err)
+	require.Equal(t, "Replica Root", cert.Subject.CommonName)
 }
