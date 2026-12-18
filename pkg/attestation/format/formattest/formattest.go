@@ -15,7 +15,8 @@
 // format runs. A format's verifier must accept its own device's evidence made
 // for the server's nonce and refuse: evidence made for another nonce, evidence
 // under a root the server does not trust, the same evidence replayed for a
-// new challenge, and another device's evidence passing for the first device.
+// new challenge, and another device's evidence passing for the first device;
+// another device anchored by the same anchors must be accepted as itself.
 //
 // A format's tests call Run with its registry entry and a Fixture; RequireEvery
 // fails a test for a registered format that never ran it.
@@ -133,15 +134,36 @@ func (c *checker) verify(payload, nonce []byte, anchors any) (*format.Result, er
 	return c.entry.Verifier.Verify(context.Background(), format.Evidence{Payload: payload, Nonce: nonce, Anchors: anchors})
 }
 
-func (c *checker) run() {
-	issued, err := c.nonce()
+// freshNonce returns a new nonce, or records why there is none.
+func (c *checker) freshNonce() ([]byte, bool) {
+	nonce, err := c.nonce()
 	if err != nil {
 		c.failf("nonce: %v", err)
-		return
+		return nil, false
 	}
-	payload, err := c.fixture.Evidence(issued)
+	return nonce, true
+}
+
+// evidence returns what mint makes for nonce, or records why there is none.
+func (c *checker) evidence(mint func([]byte) ([]byte, error), nonce []byte) ([]byte, bool) {
+	payload, err := mint(nonce)
 	if err != nil {
 		c.failf("evidence: %v", err)
+		return nil, false
+	}
+	return payload, true
+}
+
+func (c *checker) run() {
+	// Each check presents evidence of its own for a nonce of its own, so a
+	// verifier that refuses evidence or a nonce it has seen before cannot
+	// pass a check by that refusal alone.
+	issued, ok := c.freshNonce()
+	if !ok {
+		return
+	}
+	payload, ok := c.evidence(c.fixture.Evidence, issued)
+	if !ok {
 		return
 	}
 
@@ -157,44 +179,59 @@ func (c *checker) run() {
 	}
 
 	// Wrong nonce: evidence made for a nonce the server never issued.
-	fresh, err := c.nonce()
-	if err != nil {
-		c.failf("nonce: %v", err)
+	challenge, ok := c.freshNonce()
+	if !ok {
 		return
 	}
-	stray, err := c.nonce()
-	if err != nil {
-		c.failf("nonce: %v", err)
+	stray, ok := c.freshNonce()
+	if !ok {
 		return
 	}
-	forged, err := c.fixture.Evidence(stray)
-	if err != nil {
-		c.failf("evidence: %v", err)
+	forged, ok := c.evidence(c.fixture.Evidence, stray)
+	if !ok {
 		return
 	}
-	if _, err := c.verify(forged, fresh, c.fixture.Anchors); err == nil {
+	if _, err := c.verify(forged, challenge, c.fixture.Anchors); err == nil {
 		c.failf("wrong nonce: evidence made for another nonce is accepted")
 	}
 
-	// Untrusted root: the same evidence under anchors that do not anchor it.
-	if _, err := c.verify(payload, issued, c.fixture.Untrusted); err == nil {
+	// Untrusted root: evidence never presented before, for its own nonce,
+	// under anchors that do not anchor it.
+	untrustedNonce, ok := c.freshNonce()
+	if !ok {
+		return
+	}
+	untrusted, ok := c.evidence(c.fixture.Evidence, untrustedNonce)
+	if !ok {
+		return
+	}
+	if _, err := c.verify(untrusted, untrustedNonce, c.fixture.Untrusted); err == nil {
 		c.failf("untrusted root: evidence is accepted under a root the server does not trust")
 	}
 
 	// Replay: evidence accepted once is presented again for a new challenge.
-	if _, err := c.verify(payload, fresh, c.fixture.Anchors); err == nil {
+	replayNonce, ok := c.freshNonce()
+	if !ok {
+		return
+	}
+	if _, err := c.verify(payload, replayNonce, c.fixture.Anchors); err == nil {
 		c.failf("replay: evidence accepted for one challenge is accepted for the next")
 	}
 
-	// Another device: its evidence is refused or names its own device.
-	otherPayload, err := c.fixture.OtherDevice(issued)
-	if err != nil {
-		c.failf("other device evidence: %v", err)
+	// Another device, anchored by the same anchors, is accepted for a
+	// challenge of its own and names its own device.
+	otherNonce, ok := c.freshNonce()
+	if !ok {
 		return
 	}
-	other, err := c.verify(otherPayload, issued, c.fixture.Anchors)
+	otherPayload, ok := c.evidence(c.fixture.OtherDevice, otherNonce)
+	if !ok {
+		return
+	}
+	other, err := c.verify(otherPayload, otherNonce, c.fixture.Anchors)
 	switch {
 	case err != nil:
+		c.failf("another device: its evidence under the same anchors is refused: %v", err)
 	case other == nil || other.Device == "":
 		c.failf("another device: its evidence is accepted and names no device")
 	case other.Device == accepted.Device:
@@ -203,12 +240,15 @@ func (c *checker) run() {
 
 	// Same device: its evidence for a new challenge names the device it
 	// named before, so one device is one identity across challenges.
-	again, err := c.fixture.Evidence(fresh)
-	if err != nil {
-		c.failf("evidence: %v", err)
+	againNonce, ok := c.freshNonce()
+	if !ok {
 		return
 	}
-	repeat, err := c.verify(again, fresh, c.fixture.Anchors)
+	again, ok := c.evidence(c.fixture.Evidence, againNonce)
+	if !ok {
+		return
+	}
+	repeat, err := c.verify(again, againNonce, c.fixture.Anchors)
 	switch {
 	case err != nil:
 		c.failf("same device: its evidence for a new challenge is refused: %v", err)
