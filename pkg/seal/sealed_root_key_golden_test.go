@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -75,34 +76,78 @@ func readSealedRootKeyGolden(t *testing.T, path string, id StrategyID, fields, m
 	if err != nil {
 		t.Fatalf("read golden %s (generate with -update): %v", path, err)
 	}
-	var sealed SealedRootKey
-	if err := json.Unmarshal(golden, &sealed); err != nil {
-		t.Fatalf("decode sealed root key: %v", err)
+	sealed, faults, err := sealedRootKeyFieldFaults(golden, id, fields, metadata)
+	if err != nil {
+		t.Fatalf("golden %s: %v", path, err)
 	}
+	for _, f := range faults {
+		t.Errorf("golden %s: %s", path, f)
+	}
+	return sealed
+}
+
+// sealedRootKeyFieldFaults decodes a stored sealed root key and reports each
+// way it differs from the envelope version, the strategy id, and exactly the
+// hardware payload fields and metadata keys given.
+func sealedRootKeyFieldFaults(raw []byte, id StrategyID, fields, metadata []string) (*SealedRootKey, []string, error) {
+	var sealed SealedRootKey
+	if err := json.Unmarshal(raw, &sealed); err != nil {
+		return nil, nil, fmt.Errorf("decode sealed root key: %w", err)
+	}
+	var faults []string
 	if sealed.Version != sealedRootKeyVersion {
-		t.Errorf("version = %d, want %d", sealed.Version, sealedRootKeyVersion)
+		faults = append(faults, fmt.Sprintf("version = %d, want %d", sealed.Version, sealedRootKeyVersion))
 	}
 	if sealed.Strategy != id {
-		t.Errorf("strategy = %q, want %q", sealed.Strategy, id)
+		faults = append(faults, fmt.Sprintf("strategy = %q, want %q", sealed.Strategy, id))
 	}
-
 	var payload map[string]json.RawMessage
 	if err := json.Unmarshal(sealed.HardwarePayload, &payload); err != nil {
-		t.Fatalf("decode hardware payload: %v", err)
+		return nil, nil, fmt.Errorf("decode hardware payload: %w", err)
 	}
 	if got, want := sortedKeys(payload), sortedCopy(fields); !equalStrings(got, want) {
-		t.Errorf("hardware payload fields = %v, want %v", got, want)
+		faults = append(faults, fmt.Sprintf("hardware payload fields = %v, want %v", got, want))
 	}
 	var meta map[string]json.RawMessage
-	if raw, ok := payload["metadata"]; ok {
-		if err := json.Unmarshal(raw, &meta); err != nil {
-			t.Fatalf("decode payload metadata: %v", err)
+	if rawMeta, ok := payload["metadata"]; ok {
+		if err := json.Unmarshal(rawMeta, &meta); err != nil {
+			return nil, nil, fmt.Errorf("decode payload metadata: %w", err)
 		}
 	}
 	if got, want := sortedKeys(meta), sortedCopy(metadata); !equalStrings(got, want) {
-		t.Errorf("payload metadata keys = %v, want %v", got, want)
+		faults = append(faults, fmt.Sprintf("payload metadata keys = %v, want %v", got, want))
 	}
-	return &sealed
+	return &sealed, faults, nil
+}
+
+// sealerFieldFaults seals the golden root key through strategy now and
+// reports each way the stored form of that fresh blob differs from the
+// golden's fields, so a sealer that stops writing them is caught without
+// regenerating the golden.
+func sealerFieldFaults(ctx context.Context, strategy rootKeyStrategy, id StrategyID, fields, metadata []string) ([]string, error) {
+	sealed, err := strategy.SealRootKey(ctx, sealedRootKeyGoldenRootKey, Credentials{})
+	if err != nil {
+		return nil, fmt.Errorf("SealRootKey: %w", err)
+	}
+	raw, err := json.Marshal(sealed)
+	if err != nil {
+		return nil, err
+	}
+	_, faults, err := sealedRootKeyFieldFaults(raw, id, fields, metadata)
+	return faults, err
+}
+
+// requireSealerWritesFields fails for each way a blob strategy seals now
+// differs from the golden's payload fields and metadata keys.
+func requireSealerWritesFields(t *testing.T, strategy rootKeyStrategy, id StrategyID, fields, metadata []string) {
+	t.Helper()
+	faults, err := sealerFieldFaults(t.Context(), strategy, id, fields, metadata)
+	if err != nil {
+		t.Fatalf("fresh %s blob: %v", id, err)
+	}
+	for _, f := range faults {
+		t.Errorf("fresh %s blob: %s", id, f)
+	}
 }
 
 // renamePayloadField returns a copy of sealed whose hardware payload carries
