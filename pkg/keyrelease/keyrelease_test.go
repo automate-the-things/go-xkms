@@ -272,7 +272,6 @@ func TestReleaseKey_OmittedMaxAgeUsesConfiguredMaximum(t *testing.T) {
 	assert.Nil(t, stored.Policy.Release.MaxEvidenceAgeSeconds, "judging does not write the configured age back")
 }
 
-
 // A condition stored with an explicit zero maximum evidence age, which an
 // older store could hold, is not an omitted age: it stays invalid and
 // releases nothing, whatever maximum the server is configured with (#3402).
@@ -297,6 +296,46 @@ func TestReleaseKey_StoredExplicitZeroMaxAgeRefused(t *testing.T) {
 		assert.Equal(t, ReasonInvalidCondition, refusal.Reason)
 		require.Len(t, sink.events, 1)
 		assert.False(t, sink.events[0].Released)
+	}
+}
+
+// A condition that omits its maximum evidence age is judged against the
+// configured duration exactly, never rounded up to whole seconds (#3402):
+// with a 500 ms maximum, evidence exactly 500 ms old releases and evidence
+// one nanosecond older, or 750 ms old, is stale.
+func TestReleaseKey_OmittedMaxAgeComparedExactly(t *testing.T) {
+	const limit = 500 * time.Millisecond
+	rec := testRecord()
+	rec.Policy.Release.MaxEvidenceAgeSeconds = nil
+	cases := []struct {
+		name   string
+		age    time.Duration
+		reason Reason
+	}{
+		{"at the limit", limit, ""},
+		{"one nanosecond beyond", limit + time.Nanosecond, ReasonEvidenceStale},
+		{"750 ms", 750 * time.Millisecond, ReasonEvidenceStale},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r, err := NewReleaser(testRegistry(t), &recordingSink{},
+				WithClock(func() time.Time { return testNow }), WithMaxEvidenceAge(limit))
+			require.NoError(t, err)
+			priv := workloadKey(t)
+			a := boundAppraisal(t, priv.PublicKey())
+			a.evidenceTime = testNow.Add(-tc.age)
+
+			rel, err := r.ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: a})
+			if tc.reason == "" {
+				require.NoError(t, err)
+				require.NotNil(t, rel)
+				return
+			}
+			assert.Nil(t, rel)
+			var refusal *RefusalError
+			require.True(t, errors.As(err, &refusal), "got %v", err)
+			assert.Equal(t, tc.reason, refusal.Reason)
+		})
 	}
 }
 
