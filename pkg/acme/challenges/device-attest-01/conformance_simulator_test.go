@@ -79,26 +79,6 @@ func tpmConformanceFixture(t *testing.T) formattest.Fixture {
 	}
 }
 
-// aikSubjectAltName is the TCG directoryName of the simulator's TPM with an
-// RFC 4043 permanentIdentifier otherName naming the device, the identity
-// ACME reads from the AIK certificate.
-func aikSubjectAltName(t *testing.T, permanentID string) pkix.Extension {
-	t.Helper()
-	encoded, err := ca.MarshalPermanentIdentifier(permanentID, nil)
-	require.NoError(t, err)
-	tpmName := pkix.Name{ExtraNames: []pkix.AttributeTypeAndValue{
-		{Type: certstore.OIDTCGAttributeTPMManufacturer, Value: "id:53494D00"},
-		{Type: certstore.OIDTCGAttributeTPMModel, Value: "SIM"},
-		{Type: certstore.OIDTCGAttributeTPMVersion, Value: "id:00020000"},
-	}}
-	ext, err := ca.BuildSubjectAltName(pkix.Name{}, nil, nil, nil, nil,
-		[]ca.OtherName{{TypeID: ca.OIDPermanentIdentifier, Value: encoded}},
-		[]pkix.Name{tpmName})
-	require.NoError(t, err)
-	ext.Critical = true
-	return ext
-}
-
 // TestTPMEntry_DeviceIsTheACMEDeviceIdentity: the tpm registry entry names
 // the device by the identity ACME reads from the same evidence.
 func TestTPMEntry_DeviceIsTheACMEDeviceIdentity(t *testing.T) {
@@ -118,6 +98,58 @@ func TestTPMEntry_DeviceIsTheACMEDeviceIdentity(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "urn:conformance:aik", want)
 	require.Equal(t, want, result.Device, "the tpm entry and ACME name the device differently")
+}
+
+
+// TestTPMEntry_RefusesEvidenceThatNamesNoDevice: otherwise valid TPM evidence
+// whose AIK certificate names no device unambiguously (no permanentIdentifier,
+// or two) is refused by the registry entry itself, never a result without a
+// device (#3425).
+func TestTPMEntry_RefusesEvidenceThatNamesNoDevice(t *testing.T) {
+	permanent := func(t *testing.T, id string) ca.OtherName {
+		encoded, err := ca.MarshalPermanentIdentifier(id, nil)
+		require.NoError(t, err)
+		return ca.OtherName{TypeID: ca.OIDPermanentIdentifier, Value: encoded}
+	}
+	for _, tc := range []struct {
+		name   string
+		others func(t *testing.T) []ca.OtherName
+	}{
+		{"no permanentIdentifier", func(*testing.T) []ca.OtherName { return nil }},
+		{"two permanentIdentifiers", func(t *testing.T) []ca.OtherName {
+			return []ca.OtherName{permanent(t, "urn:conformance:one"), permanent(t, "urn:conformance:two")}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			issuer := newAIKIssuer(t, "identity AIK CA")
+			sim := newSimulatedTPM(t)
+			tpmName := pkix.Name{ExtraNames: []pkix.AttributeTypeAndValue{
+				{Type: certstore.OIDTCGAttributeTPMManufacturer, Value: "id:53494D00"},
+				{Type: certstore.OIDTCGAttributeTPMModel, Value: "SIM"},
+				{Type: certstore.OIDTCGAttributeTPMVersion, Value: "id:00020000"},
+			}}
+			san, err := ca.BuildSubjectAltName(pkix.Name{}, nil, nil, nil, nil, tc.others(t), []pkix.Name{tpmName})
+			require.NoError(t, err)
+			san.Critical = true
+			aikDER := issuer.issue(t, sim.ak.public, func(cert *x509.Certificate) {
+				cert.ExtraExtensions = []pkix.Extension{san}
+			})
+			nonce := "identity-key-authorization"
+			extraData, err := TPMExtraData(coseES256, nonce)
+			require.NoError(t, err)
+			certInfo, sig := sim.certify(t, sim.ak, sim.device, extraData)
+			payload, err := EncodeAttestationRequest(tpmStatement(aikDER, certInfo, sig, sim.device.pubArea))
+			require.NoError(t, err)
+
+			formats, err := format.NewRegistry(Formats()...)
+			require.NoError(t, err)
+			entry, err := formats.Lookup(format.Name(FormatTPM))
+			require.NoError(t, err)
+			result, err := entry.Verifier.Verify(context.Background(), format.Evidence{Payload: payload, Nonce: []byte(nonce), Anchors: anchoredTo(issuer)})
+			require.ErrorIs(t, err, ErrDeviceIdentityUnavailable)
+			require.Nil(t, result)
+		})
+	}
 }
 
 // diceAlias is an alias certificate signed by key, stating ueid and echoing
