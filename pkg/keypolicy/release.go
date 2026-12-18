@@ -14,6 +14,7 @@
 package keypolicy
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -74,6 +75,37 @@ type LaunchMeasurement struct {
 	Digest []byte `json:"digest"`
 }
 
+
+// launchMeasurementFields is a LaunchMeasurement without its methods.
+type launchMeasurementFields LaunchMeasurement
+
+// UnmarshalJSON reads a launch measurement, refusing a field it does not
+// define.
+func (m *LaunchMeasurement) UnmarshalJSON(data []byte) error {
+	return decodeStrict(data, (*launchMeasurementFields)(m))
+}
+
+// cloneLaunchMeasurements copies ms and each digest, so decoding into the
+// copy never writes into a digest another condition holds.
+func cloneLaunchMeasurements(ms []LaunchMeasurement) []LaunchMeasurement {
+	if ms == nil {
+		return nil
+	}
+	out := make([]LaunchMeasurement, len(ms))
+	for i, m := range ms {
+		out[i] = LaunchMeasurement{Name: m.Name, Digest: slices.Clone(m.Digest)}
+	}
+	return out
+}
+
+// decodeStrict decodes the single JSON value data into v, refusing any field
+// v does not define.
+func decodeStrict(data []byte, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	return dec.Decode(v)
+}
+
 // MaxEvidenceAge returns MaxEvidenceAgeSeconds as a duration: zero when
 // the condition does not give the age, and then a release is judged against
 // the server's configured maximum.
@@ -113,7 +145,8 @@ func (c ReleaseCondition) MarshalJSON() ([]byte, error) {
 }
 
 // UnmarshalJSON reads a condition onto the receiver, keeping every field
-// the input omits, and records whether an empty age (zero or null) was given
+// the input omits and refusing a field the condition does not define, so an
+// unknown restriction is never ignored, and records whether an empty age (zero or null) was given
 // rather than omitted.
 func (c *ReleaseCondition) UnmarshalJSON(data []byte) error {
 	// Decode onto a copy of the receiver, as the decoder does for a struct
@@ -123,10 +156,10 @@ func (c *ReleaseCondition) UnmarshalJSON(data []byte) error {
 	fields := releaseConditionFields(*c)
 	fields.PlatformClasses = slices.Clone(c.PlatformClasses)
 	fields.ReferenceValues = slices.Clone(c.ReferenceValues)
-	fields.LaunchMeasurements = slices.Clone(c.LaunchMeasurements)
+	fields.LaunchMeasurements = cloneLaunchMeasurements(c.LaunchMeasurements)
 	fields.VTPMBoundaries = slices.Clone(c.VTPMBoundaries)
 	w := releaseConditionDecode{releaseConditionFields: &fields}
-	if err := json.Unmarshal(data, &w); err != nil {
+	if err := decodeStrict(data, &w); err != nil {
 		return err
 	}
 	if w.MaxEvidenceAgeSeconds != nil {
