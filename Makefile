@@ -466,7 +466,9 @@ XKMS_PKCS11_BACKENDS ?= software
 
 # Test configuration - include codec build tags for go-codec support
 # Include frost tag for threshold signature scheme unit tests (issue #703)
-TEST_TAGS := codec_cbor codec_json codec_msgpack tpm_simulator frost
+# Include kubernetes tag so the KMS v2 plugin's unit tests
+# (pkg/kubernetes/kmsplugin, cmd/xkms-kubernetes-kms) run in every race lane (#3452)
+TEST_TAGS := codec_cbor codec_json codec_msgpack tpm_simulator frost kubernetes
 # Per-binary go test bound for the unit lanes CI's Unit Tests job runs through
 # `make coverage` (#1587): above that job's slowest green run, 70m, and below
 # its 140m timeout-minutes, so a hung test fails with a goroutine dump first.
@@ -959,8 +961,10 @@ UNIT_TEST_EXCLUDE := (pkg/tpm2$$|/mocks|/testutil|/proto|pkcs11test|yubikey|smar
 # honour it: they always measure every package and judge COVERAGE_THRESHOLD.
 GO_TEST_PKGS ?=
 # unit_test_list is the shell pipeline printing the unit-test packages of the
-# patterns $(1), less UNIT_TEST_EXCLUDE.
-unit_test_list = go list -e $(1) 2>/dev/null | grep -v -E "$(UNIT_TEST_EXCLUDE)"
+# patterns $(1), less UNIT_TEST_EXCLUDE. It lists with TEST_TAGS, the tags the
+# unit lanes test with, so a package only those tags build (kubernetes) is listed;
+# comma-joined, unquoted, since recipes embed it in bash -c '...'.
+unit_test_list = go list -e -tags=$(subst $(go_tags_space),$(go_tags_comma),$(strip $(call go_tags,$(TEST_TAGS)))) $(1) 2>/dev/null | grep -v -E "$(UNIT_TEST_EXCLUDE)"
 # unit_test_pkg_list prints test-go's package list (GO_TEST_PKGS narrows it);
 # unit_test_full_pkg_list prints the full list the coverage gates measure.
 unit_test_pkg_list = $(call unit_test_list,$(if $(strip $(GO_TEST_PKGS)),$(GO_TEST_PKGS),$(UNIT_TEST_SCOPE)))
