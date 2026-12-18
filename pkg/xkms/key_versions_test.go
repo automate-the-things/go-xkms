@@ -57,8 +57,8 @@ func genKey(t *testing.T, svc *XKMSService, tenant, keyID, algorithm string, siz
 	require.NoError(t, err)
 }
 
-// ctxFor returns a context carrying tenant's identity, or none (the platform
-// scope) for the system tenant.
+// ctxFor returns a context carrying tenant's identity, or a system-tenant
+// identity (the platform scope) for the system tenant.
 func ctxFor(tenant string) context.Context {
 	if tenant == "" {
 		return systemCtx()
@@ -77,14 +77,14 @@ func rotate(t *testing.T, svc *XKMSService, tenant, keyID string) uint32 {
 // sign signs data with keyID's current version.
 func sign(t *testing.T, svc *XKMSService, keyID string, data []byte) *transport.SignResponse {
 	t.Helper()
-	resp, err := svc.Sign(context.Background(), &transport.SignRequest{Backend: "software", KeyID: keyID, Data: data})
+	resp, err := svc.Sign(systemCtx(), &transport.SignRequest{Backend: "software", KeyID: keyID, Data: data})
 	require.NoError(t, err)
 	return resp
 }
 
 // verify verifies sig over data with keyID, at version (0: any enabled).
 func verify(svc *XKMSService, keyID string, data, sig []byte, version uint32) (*transport.VerifyResponse, error) {
-	return svc.Verify(context.Background(), &transport.VerifyRequest{
+	return svc.Verify(systemCtx(), &transport.VerifyRequest{
 		Backend: "software", KeyID: keyID, Data: data, Signature: sig, KeyVersion: version,
 	})
 }
@@ -147,7 +147,7 @@ func TestRotateKey_KeepsAlgorithmAndSize(t *testing.T) {
 	genKey(t, svc, "", "rsa3k", "rsa", 3072)
 	rotate(t, svc, "", "rsa3k")
 
-	got, err := svc.GetKey(context.Background(), "software", "rsa3k")
+	got, err := svc.GetKey(systemCtx(), "software", "rsa3k")
 	require.NoError(t, err)
 	assert.Equal(t, uint32(2), got.KeyVersion)
 	assert.Equal(t, "rsa3k", got.KeyID)
@@ -158,12 +158,12 @@ func TestRotateKey_KeepsAlgorithmAndSize(t *testing.T) {
 // version store.
 func TestRotateKey_Errors(t *testing.T) {
 	svc := setupDeriveService(t)
-	_, err := svc.RotateKey(context.Background(), &transport.RotateKeyRequest{Backend: "software", KeyID: "ghost"})
+	_, err := svc.RotateKey(systemCtx(), &transport.RotateKeyRequest{Backend: "software", KeyID: "ghost"})
 	assert.ErrorIs(t, err, ErrKeyNotFound)
 
 	genKey(t, svc, "", "k", "ed25519", 0)
 	svc.keyVersions = subsystem[*keyversion.Store]{}
-	_, err = svc.RotateKey(context.Background(), &transport.RotateKeyRequest{Backend: "software", KeyID: "k"})
+	_, err = svc.RotateKey(systemCtx(), &transport.RotateKeyRequest{Backend: "software", KeyID: "k"})
 	assert.ErrorIs(t, err, ErrKeyVersionsNotConfigured)
 }
 
@@ -172,19 +172,19 @@ func TestRotateKey_Errors(t *testing.T) {
 func TestDecrypt_AEADAcrossVersions(t *testing.T) {
 	svc := setupDeriveService(t)
 	genKey(t, svc, "", "aead", "aes-256-gcm", 0)
-	enc, err := svc.Encrypt(context.Background(), &transport.EncryptRequest{Backend: "software", KeyID: "aead", Plaintext: []byte("secret")})
+	enc, err := svc.Encrypt(systemCtx(), &transport.EncryptRequest{Backend: "software", KeyID: "aead", Plaintext: []byte("secret")})
 	require.NoError(t, err)
 	assert.Equal(t, uint32(1), enc.KeyVersion)
 
 	rotate(t, svc, "", "aead")
-	dec, err := svc.Decrypt(context.Background(), &transport.DecryptRequest{
+	dec, err := svc.Decrypt(systemCtx(), &transport.DecryptRequest{
 		Backend: "software", KeyID: "aead", Ciphertext: enc.Ciphertext, Nonce: enc.Nonce, Tag: enc.Tag, GCMNonceMode: enc.GCMNonceMode,
 	})
 	require.NoError(t, err)
 	assert.Equal(t, []byte("secret"), dec.Plaintext)
 	assert.Equal(t, uint32(1), dec.KeyVersion)
 
-	enc2, err := svc.Encrypt(context.Background(), &transport.EncryptRequest{Backend: "software", KeyID: "aead", Plaintext: []byte("newer")})
+	enc2, err := svc.Encrypt(systemCtx(), &transport.EncryptRequest{Backend: "software", KeyID: "aead", Plaintext: []byte("newer")})
 	require.NoError(t, err)
 	assert.Equal(t, uint32(2), enc2.KeyVersion)
 }
@@ -196,24 +196,24 @@ func TestDecrypt_AEADAcrossVersions(t *testing.T) {
 func TestDecrypt_CBCRequiresKeyVersion(t *testing.T) {
 	svc := setupDeriveService(t)
 	genKey(t, svc, "", "cbc", "aes-256-gcm", 0)
-	enc, err := svc.Encrypt(context.Background(), &transport.EncryptRequest{
+	enc, err := svc.Encrypt(systemCtx(), &transport.EncryptRequest{
 		Backend: "software", KeyID: "cbc", Plaintext: []byte("block cipher text"), Mode: "cbc-pad",
 	})
 	require.NoError(t, err)
 
 	req := &transport.DecryptRequest{Backend: "software", KeyID: "cbc", Ciphertext: enc.Ciphertext, IV: enc.IV, Mode: "cbc-pad"}
-	dec, err := svc.Decrypt(context.Background(), req)
+	dec, err := svc.Decrypt(systemCtx(), req)
 	require.NoError(t, err, "with one enabled version the version is unambiguous")
 	assert.Equal(t, uint32(1), dec.KeyVersion)
 
 	rotate(t, svc, "", "cbc")
-	_, err = svc.Decrypt(context.Background(), req)
+	_, err = svc.Decrypt(systemCtx(), req)
 	var required *keyversion.KeyVersionRequiredError
 	require.ErrorAs(t, err, &required)
 	assert.Equal(t, []uint32{2, 1}, required.Enabled)
 
 	req.KeyVersion = enc.KeyVersion
-	dec, err = svc.Decrypt(context.Background(), req)
+	dec, err = svc.Decrypt(systemCtx(), req)
 	require.NoError(t, err)
 	assert.Equal(t, []byte("block cipher text"), dec.Plaintext)
 }
@@ -224,13 +224,13 @@ func TestDecrypt_CBCRequiresKeyVersion(t *testing.T) {
 func TestDecrypt_ExternalOAEPAcrossVersions(t *testing.T) {
 	svc := setupDeriveService(t)
 	genKey(t, svc, "", "oaep", "rsa", 2048)
-	got, err := svc.GetKey(context.Background(), "software", "oaep")
+	got, err := svc.GetKey(systemCtx(), "software", "oaep")
 	require.NoError(t, err)
 	ciphertext, err := rsa.EncryptOAEP(sha256.New(), rand.Reader, publicRSAOf(t, got.PublicKeyPEM), []byte("external"), nil)
 	require.NoError(t, err)
 
 	rotate(t, svc, "", "oaep")
-	dec, err := svc.Decrypt(context.Background(), &transport.DecryptRequest{
+	dec, err := svc.Decrypt(systemCtx(), &transport.DecryptRequest{
 		Backend: "software", KeyID: "oaep", Ciphertext: ciphertext, Padding: "oaep", Hash: "SHA-256",
 	})
 	require.NoError(t, err)
@@ -251,18 +251,18 @@ func TestDecrypt_PKCS1v15RequiresKeyVersion(t *testing.T) {
 
 	svc := setupDeriveService(t)
 	genKey(t, svc, "", "pkcs1", "rsa", 2048)
-	got, err := svc.GetKey(context.Background(), "software", "pkcs1")
+	got, err := svc.GetKey(systemCtx(), "software", "pkcs1")
 	require.NoError(t, err)
 	ciphertext, err := rsa.EncryptPKCS1v15(rand.Reader, publicRSAOf(t, got.PublicKeyPEM), []byte("legacy")) //nolint:staticcheck // SA1019: the legacy construction under test
 	require.NoError(t, err)
 
 	rotate(t, svc, "", "pkcs1")
 	req := &transport.DecryptRequest{Backend: "software", KeyID: "pkcs1", Ciphertext: ciphertext, Padding: "pkcs1v15"}
-	_, err = svc.Decrypt(context.Background(), req)
+	_, err = svc.Decrypt(systemCtx(), req)
 	assert.ErrorAs(t, err, new(*keyversion.KeyVersionRequiredError))
 
 	req.KeyVersion = 1
-	dec, err := svc.Decrypt(context.Background(), req)
+	dec, err := svc.Decrypt(systemCtx(), req)
 	require.NoError(t, err)
 	assert.Equal(t, []byte("legacy"), dec.Plaintext)
 }
@@ -276,7 +276,7 @@ func TestKeyVersion_DisableEnable(t *testing.T) {
 	old := sign(t, svc, "k", data)
 	rotate(t, svc, "", "k")
 
-	ctx := context.Background()
+	ctx := systemCtx()
 	_, err := svc.DisableKeyVersion(ctx, &transport.KeyVersionRequest{Backend: "software", KeyID: "k", Version: 2})
 	assert.ErrorAs(t, err, new(*keyversion.CurrentVersionError))
 
@@ -310,7 +310,7 @@ func TestKeyVersion_DisableEnable(t *testing.T) {
 // keeps working through its current version after its version 1 is gone.
 func TestKeyVersion_Retire(t *testing.T) {
 	svc := setupDeriveService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	genKey(t, svc, "", "k", "ecdsa", 0)
 	old := sign(t, svc, "k", []byte("d"))
 	rotate(t, svc, "", "k")
@@ -357,7 +357,7 @@ func TestKeyVersion_Retire(t *testing.T) {
 // current version.
 func TestKeyVersion_EnableAllDisableAll(t *testing.T) {
 	svc := setupDeriveService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	genKey(t, svc, "", "k", "ed25519", 0)
 	rotate(t, svc, "", "k")
 	rotate(t, svc, "", "k")
@@ -386,7 +386,7 @@ func TestKeyVersion_EnableAllDisableAll(t *testing.T) {
 func TestListKeyVersions_UnrotatedKey(t *testing.T) {
 	svc := setupDeriveService(t)
 	genKey(t, svc, "", "k", "ecdsa", 0)
-	listed, err := svc.ListKeyVersions(context.Background(), &transport.ListKeyVersionsRequest{Backend: "software", KeyID: "k"})
+	listed, err := svc.ListKeyVersions(systemCtx(), &transport.ListKeyVersionsRequest{Backend: "software", KeyID: "k"})
 	require.NoError(t, err)
 	assert.Equal(t, uint32(1), listed.CurrentVersion)
 	require.Len(t, listed.Versions, 1)
@@ -394,9 +394,9 @@ func TestListKeyVersions_UnrotatedKey(t *testing.T) {
 	assert.Equal(t, transport.KeyVersionEnabled, listed.Versions[0].State)
 	assert.Contains(t, listed.Versions[0].PublicKeyPEM, "BEGIN PUBLIC KEY")
 
-	_, err = svc.ListKeyVersions(context.Background(), nil)
+	_, err = svc.ListKeyVersions(systemCtx(), nil)
 	assert.ErrorIs(t, err, ErrNilRequest)
-	_, err = svc.ListKeyVersions(context.Background(), &transport.ListKeyVersionsRequest{Backend: "software", KeyID: "k--v2"})
+	_, err = svc.ListKeyVersions(systemCtx(), &transport.ListKeyVersionsRequest{Backend: "software", KeyID: "k--v2"})
 	assert.ErrorAs(t, err, new(*keyversion.ReservedKeyIDError), "a version is reached through its key")
 }
 
@@ -404,7 +404,7 @@ func TestListKeyVersions_UnrotatedKey(t *testing.T) {
 // backend key and the version record, so the ID is free again.
 func TestDeleteKey_DeletesEveryVersion(t *testing.T) {
 	svc := setupDeriveService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	genKey(t, svc, "", "k", "ecdsa", 0)
 	rotate(t, svc, "", "k")
 	rotate(t, svc, "", "k")
@@ -452,7 +452,7 @@ func TestReservedVersionSuffixIsRefused(t *testing.T) {
 // own ID, with its current version and that version's public key.
 func TestListKeys_HidesVersionKeys(t *testing.T) {
 	svc := setupDeriveService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	genKey(t, svc, "", "a", "ecdsa", 0)
 	genKey(t, svc, "", "b", "ecdsa", 0)
 	rotate(t, svc, "", "a")
@@ -548,7 +548,7 @@ func TestRotateScopeKeys_SkipsPinnedAndCertifiedKeys(t *testing.T) {
 	assert.Equal(t, SkipReasonCertificate, byKey["tls"].Reason)
 	assert.Equal(t, SkipReasonCertificate, byKey["web"].Reason)
 
-	got, err := svc.GetKey(context.Background(), "software", "tls")
+	got, err := svc.GetKey(systemCtx(), "software", "tls")
 	require.NoError(t, err)
 	assert.Equal(t, uint32(1), got.KeyVersion, "a skipped key keeps its version")
 }
@@ -622,19 +622,19 @@ func TestRotateKey_ReportsCertificateReissue(t *testing.T) {
 	genKey(t, svc, "", "plain", "ecdsa", 0)
 	saveCert(t, svc, "tls")
 
-	resp, err := svc.RotateKey(context.Background(), &transport.RotateKeyRequest{Backend: "software", KeyID: "tls"})
+	resp, err := svc.RotateKey(systemCtx(), &transport.RotateKeyRequest{Backend: "software", KeyID: "tls"})
 	require.NoError(t, err)
 	assert.Equal(t, uint32(2), resp.KeyVersion)
 	assert.True(t, resp.CertificateReissueRequired)
 
-	resp, err = svc.RotateKey(context.Background(), &transport.RotateKeyRequest{Backend: "software", KeyID: "plain"})
+	resp, err = svc.RotateKey(systemCtx(), &transport.RotateKeyRequest{Backend: "software", KeyID: "plain"})
 	require.NoError(t, err)
 	assert.False(t, resp.CertificateReissueRequired)
 
 	store := newMockKeyStore("mock")
 	store.listCertsErr = errors.New("certificate store offline")
 	svc.backends["mock"] = store
-	_, err = svc.RotateKey(context.Background(), &transport.RotateKeyRequest{Backend: "mock", KeyID: "k"})
+	_, err = svc.RotateKey(systemCtx(), &transport.RotateKeyRequest{Backend: "mock", KeyID: "k"})
 	assert.ErrorContains(t, err, "certificate store offline")
 }
 
@@ -669,18 +669,18 @@ func TestDeriveKey_ReproducibleUnderItsVersion(t *testing.T) {
 	keyID := storeSymmetricKey(t, svc, "kdf-base")
 	req := &transport.DeriveKeyRequest{Backend: "software", KeyID: keyID, Algorithm: "hkdf", Hash: "SHA-256", KeyLength: 32, Info: []byte("ctx")}
 
-	first, err := svc.DeriveKey(context.Background(), req)
+	first, err := svc.DeriveKey(systemCtx(), req)
 	require.NoError(t, err)
 	assert.Equal(t, uint32(1), first.KeyVersion)
 
 	rotate(t, svc, "", keyID)
-	current, err := svc.DeriveKey(context.Background(), req)
+	current, err := svc.DeriveKey(systemCtx(), req)
 	require.NoError(t, err)
 	assert.Equal(t, uint32(2), current.KeyVersion)
 	assert.False(t, bytes.Equal(first.DerivedKey, current.DerivedKey))
 
 	req.KeyVersion = 1
-	again, err := svc.DeriveKey(context.Background(), req)
+	again, err := svc.DeriveKey(systemCtx(), req)
 	require.NoError(t, err)
 	assert.Equal(t, first.DerivedKey, again.DerivedKey)
 }
@@ -720,7 +720,7 @@ func TestUnwrapKeyByID_AcrossVersions(t *testing.T) {
 // not collided with.
 func TestRotateKey_RemovesAnInterruptedRotation(t *testing.T) {
 	svc := setupDeriveService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	genKey(t, svc, "", "k", "ed25519", 0)
 	b, err := svc.LookupBackend("software")
 	require.NoError(t, err)
@@ -789,7 +789,7 @@ func TestResolveKey_RelistingFails(t *testing.T) {
 // and a version's own name is refused.
 func TestFindKeyAttributes(t *testing.T) {
 	svc := setupDeriveService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	genKey(t, svc, "", "k", "ecdsa", 0)
 	rotate(t, svc, "", "k")
 	_, err := svc.RetireKeyVersion(ctx, &transport.KeyVersionRequest{Backend: "software", KeyID: "k", Version: 1})
@@ -855,7 +855,7 @@ func TestRotateKey_TenantScoped(t *testing.T) {
 func TestOmittedTenant_CreateThenUseInCallerTenant(t *testing.T) {
 	svc := setupDeriveService(t)
 	acme := identityCtx("acme")
-	sys := context.Background()
+	sys := systemCtx()
 
 	_, err := svc.GenerateKey(acme, &transport.GenerateKeyRequest{Backend: "software", KeyID: "gen", KeyType: "signing", Algorithm: "ecdsa"})
 	require.NoError(t, err)
@@ -930,7 +930,7 @@ func TestRotateKey_ConcurrentRotationsTakeDistinctVersions(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			resp, err := svc.RotateKey(context.Background(), &transport.RotateKeyRequest{Backend: "software", KeyID: "k"})
+			resp, err := svc.RotateKey(systemCtx(), &transport.RotateKeyRequest{Backend: "software", KeyID: "k"})
 			if err != nil {
 				errs <- err
 				return
@@ -951,7 +951,7 @@ func TestRotateKey_ConcurrentRotationsTakeDistinctVersions(t *testing.T) {
 	}
 	assert.Len(t, seen, rotations)
 
-	listed, err := svc.ListKeyVersions(context.Background(), &transport.ListKeyVersionsRequest{Backend: "software", KeyID: "k"})
+	listed, err := svc.ListKeyVersions(systemCtx(), &transport.ListKeyVersionsRequest{Backend: "software", KeyID: "k"})
 	require.NoError(t, err)
 	assert.Equal(t, uint32(rotations+1), listed.CurrentVersion)
 	assert.Len(t, listed.Versions, rotations+1)
@@ -1070,7 +1070,7 @@ func (b *listHookBackend) ListKeys(ctx context.Context) ([]*types.KeyAttributes,
 
 func TestRotateKey_OrphanCleanupKeepsAVersionNewerThanTheRecordRead(t *testing.T) {
 	svc := setupDeriveService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	kv := &writeAfterReadKV{AtomicKVStore: qrdbsdk.NewMemoryKVStore()}
 	store, err := keyversion.NewStore(dao.NewStoreFactory(kv))
 	require.NoError(t, err)
@@ -1164,7 +1164,7 @@ func requireRecordedVersionKeepsItsKey(t *testing.T, svc *XKMSService, a *rotati
 	require.NoError(t, err)
 	require.True(t, found)
 	assert.Equal(t, uint32(2), stored.Current)
-	got, err := svc.GetKey(context.Background(), "software", "k")
+	got, err := svc.GetKey(systemCtx(), "software", "k")
 	require.NoError(t, err, "the recorded version's backend key exists")
 	want, err := pubKeyPEM(winner.key)
 	require.NoError(t, err)
@@ -1172,7 +1172,7 @@ func requireRecordedVersionKeepsItsKey(t *testing.T, svc *XKMSService, a *rotati
 }
 
 func TestRotateKey_OrphanRemovalNeverDeletesAVersionRecordedElsewhere(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCtx()
 	here, elsewhere, shared := twoProcesses(t)
 	genKey(t, here, "", "k", "ed25519", 0)
 	// An interrupted rotation left version 2's backend key unrecorded.
@@ -1191,7 +1191,7 @@ func TestRotateKey_OrphanRemovalNeverDeletesAVersionRecordedElsewhere(t *testing
 }
 
 func TestRotateKey_ConflictCleanupNeverDeletesAVersionRecordedElsewhere(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCtx()
 	here, elsewhere, shared := twoProcesses(t)
 	genKey(t, here, "", "k", "ed25519", 0)
 

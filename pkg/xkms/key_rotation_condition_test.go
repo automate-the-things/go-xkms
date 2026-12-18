@@ -48,7 +48,7 @@ func currentVersion(t *testing.T, svc *XKMSService, keyID string) uint32 {
 // next rotation is at next, as a scheduler-enabled policy would.
 func setScheduledRotation(t *testing.T, svc *XKMSService, keyID string, autoRotate bool, next time.Time) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := systemCtx()
 	store, err := svc.requirePolicyStore()
 	require.NoError(t, err)
 	k, err := svc.resolveKeyIn(ctx, "software", keyID)

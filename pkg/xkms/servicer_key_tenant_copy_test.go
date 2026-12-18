@@ -334,7 +334,7 @@ func TestCopyKeyRefusesSubFloorRSASource(t *testing.T) {
 	}))
 	svc, err := Get()
 	require.NoError(t, err)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	boostGenIEKey(t, srcStore, srcKP, &types.KeyAttributes{
 		CN:            "weak-rsa-key",

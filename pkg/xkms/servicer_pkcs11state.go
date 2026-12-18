@@ -105,7 +105,10 @@ func (s *XKMSService) pkcs11StateScope(ctx context.Context, suppliedTenant, toke
 	if s.pkcs11StateStore == nil {
 		return "", ErrPKCS11StateStoreUnavailable
 	}
-	tenantID := scopedTenantIDFromContext(ctx)
+	tenantID, err := scopedTenantIDFromContext(ctx)
+	if err != nil {
+		return "", err
+	}
 	if suppliedTenant == "" {
 		return tenantID, nil
 	}

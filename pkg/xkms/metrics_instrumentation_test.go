@@ -202,7 +202,7 @@ func TestServiceBoundary_SaveCertificate_IncrementsCertsTotal(t *testing.T) {
 	beforeTotal := counterValue(t, metrics.OperationsTotal, metrics.OpStore, "software", metrics.StatusSuccess)
 	beforeCerts := gaugeValue(t, metrics.CertsTotal, "software")
 
-	err = svc.SaveCertificate(context.Background(), &transport.SaveCertificateRequest{
+	err = svc.SaveCertificate(systemCtx(), &transport.SaveCertificateRequest{
 		Backend:        "software",
 		KeyID:          "metrics-cert",
 		CertificatePEM: certPEM,
@@ -215,7 +215,7 @@ func TestServiceBoundary_SaveCertificate_IncrementsCertsTotal(t *testing.T) {
 	assert.Equal(t, beforeTotal+1, afterTotal, "xkms_operations_total{operation=store,backend=software,status=success}")
 	assert.Equal(t, beforeCerts+1, afterCerts, "xkms_certs_total{backend=software}")
 
-	err = svc.DeleteCertificate(context.Background(), "software", "metrics-cert")
+	err = svc.DeleteCertificate(systemCtx(), "software", "metrics-cert")
 	require.NoError(t, err)
 
 	afterDeleteCerts := gaugeValue(t, metrics.CertsTotal, "software")
@@ -352,7 +352,7 @@ func TestServiceBoundary_DeleteCertificate_NoListCertsCall(t *testing.T) {
 	metrics.Enable()
 
 	certPEM, _ := testCertPEM(t)
-	err = svc.SaveCertificate(context.Background(), &transport.SaveCertificateRequest{
+	err = svc.SaveCertificate(systemCtx(), &transport.SaveCertificateRequest{
 		Backend:        "software",
 		KeyID:          "metrics-delete-cert-no-list",
 		CertificatePEM: certPEM,
@@ -362,7 +362,7 @@ func TestServiceBoundary_DeleteCertificate_NoListCertsCall(t *testing.T) {
 	counting := &countingBackend{Backend: software}
 	require.NoError(t, RegisterServiceBackend("software", counting))
 
-	err = svc.DeleteCertificate(context.Background(), "software", "metrics-delete-cert-no-list")
+	err = svc.DeleteCertificate(systemCtx(), "software", "metrics-delete-cert-no-list")
 	require.NoError(t, err)
 
 	assert.Equal(t, 0, counting.listCertsCalls)

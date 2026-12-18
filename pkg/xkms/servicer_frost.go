@@ -200,7 +200,10 @@ func (s *XKMSService) frostBackendNamed() (string, *frost.FrostBackend, error) {
 // ctx: its tenant, or "" -- the platform namespace -- for a platform-scoped
 // caller.
 func frostTenant(ctx context.Context) (string, error) {
-	tenantID := scopedTenantIDFromContext(ctx)
+	tenantID, err := scopedTenantIDFromContext(ctx)
+	if err != nil {
+		return "", err
+	}
 	scoped, err := tenantScopes(tenantID)
 	if err != nil {
 		return "", err
@@ -416,7 +419,10 @@ func (s *XKMSService) FrostListKeys(ctx context.Context) (keys []FrostKeyInfo, e
 	start := time.Now()
 	defer func() { recordServiceOp(metrics.OpList, frostMetricsBackend, start, err) }()
 
-	tenantID := scopedTenantIDFromContext(ctx)
+	tenantID, err := scopedTenantIDFromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
 	scoped, err := tenantScopes(tenantID)
 	if err != nil {
 		return nil, err
@@ -507,7 +513,11 @@ func (s *XKMSService) FrostDeleteKey(ctx context.Context, keyID string) (err err
 	// applies here, before the backend is touched, and the policy record
 	// goes with the key. It takes any ID FrostGenerateKey and FrostImportKey
 	// accept, a literal "group--v2" included (guarded by group's record).
-	return s.guardedDelete(ctx, name, scopedTenantIDFromContext(ctx), keyID, func() error {
+	scopedTenant, err := scopedTenantIDFromContext(ctx)
+	if err != nil {
+		return err
+	}
+	return s.guardedDelete(ctx, name, scopedTenant, keyID, func() error {
 		if err := be.DeleteKey(ctx, attrs); err != nil {
 			return frostKeyError(err)
 		}

@@ -851,18 +851,23 @@ func TestBuildCharset_AllFlags(t *testing.T) {
 
 func TestScopedTenantIDFromContext_WithTenant(t *testing.T) {
 	ctx := contextWithTenant("my-tenant")
-	assert.Equal(t, "my-tenant", scopedTenantIDFromContext(ctx))
+	tenantID, err := scopedTenantIDFromContext(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, "my-tenant", tenantID)
 }
 
-func TestScopedTenantIDFromContext_NoIdentity(t *testing.T) {
-	ctx := context.Background()
-	assert.Equal(t, "", scopedTenantIDFromContext(ctx))
+func TestScopedTenantIDFromContext_NoIdentityRefused(t *testing.T) {
+	tenantID, err := scopedTenantIDFromContext(context.Background())
+	require.ErrorIs(t, err, auth.ErrUnauthenticated)
+	assert.Empty(t, tenantID)
 }
 
 func TestScopedTenantIDFromContext_EmptyTenantID(t *testing.T) {
 	identity := &auth.Identity{Subject: "user", TenantID: ""}
 	ctx := auth.WithIdentity(context.Background(), identity)
-	assert.Equal(t, "", scopedTenantIDFromContext(ctx))
+	tenantID, err := scopedTenantIDFromContext(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, "", tenantID)
 }
 
 // A caller in the reserved system tenant is platform-scoped, so it resolves to
@@ -872,7 +877,9 @@ func TestScopedTenantIDFromContext_EmptyTenantID(t *testing.T) {
 func TestScopedTenantIDFromContext_SystemTenantIsPlatformScoped(t *testing.T) {
 	identity := &auth.Identity{Subject: "admin", TenantID: qrdbsdk.SystemTenantID}
 	ctx := auth.WithIdentity(context.Background(), identity)
-	assert.Equal(t, "", scopedTenantIDFromContext(ctx))
+	tenantID, err := scopedTenantIDFromContext(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, "", tenantID)
 }
 
 // A tenant whose name merely resembles the reserved one is an ordinary tenant
@@ -881,7 +888,9 @@ func TestScopedTenantIDFromContext_SystemLookalikeStaysScoped(t *testing.T) {
 	for _, id := range []string{"system-2", "System", "systems"} {
 		identity := &auth.Identity{Subject: "user", TenantID: id}
 		ctx := auth.WithIdentity(context.Background(), identity)
-		assert.Equal(t, id, scopedTenantIDFromContext(ctx), "tenant %q must remain scoped", id)
+		tenantID, err := scopedTenantIDFromContext(ctx)
+		require.NoError(t, err)
+		assert.Equal(t, id, tenantID, "tenant %q must remain scoped", id)
 	}
 }
 

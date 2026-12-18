@@ -1513,7 +1513,11 @@ func (s *XKMSService) DeriveKeyECDH(ctx context.Context, req *transport.DeriveKe
 		}
 	}
 
-	b, err := s.resolveTenantBackend(req.Backend, scopedTenantIDFromContext(ctx))
+	scopedTenant, err := scopedTenantIDFromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	b, err := s.resolveTenantBackend(req.Backend, scopedTenant)
 	if err != nil {
 		return nil, roleLookupError("backend", req.Backend, err)
 	}
@@ -1598,7 +1602,11 @@ func (s *XKMSService) AttestKey(ctx context.Context, req *transport.AttestKeyReq
 		return nil, requiredField("key_id")
 	}
 
-	b, err := s.resolveTenantBackend(req.Backend, scopedTenantIDFromContext(ctx))
+	scopedTenant, err := scopedTenantIDFromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	b, err := s.resolveTenantBackend(req.Backend, scopedTenant)
 	if err != nil {
 		return nil, roleLookupError("backend", req.Backend, err)
 	}
