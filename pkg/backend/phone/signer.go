@@ -110,17 +110,23 @@ func (s *phoneSigner) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) (
 	ctx, cancel := context.WithTimeout(context.Background(), s.backend.config.RequestTimeout)
 	defer cancel()
 
-	resp, err := s.backend.sendLocalRequest(ctx, pairingproto.MethodLocalSign, params)
+	resp, err := s.backend.exchangeLocalRequest(ctx, pairingproto.MethodLocalSign, params)
 	if err != nil {
+		// No reply came (a dropped link, a timeout, a closed backend): the
+		// bare signing failure, as before phone refusals were kept.
+		return nil, ErrSigningFailed
+	}
+	if resp.Error != nil {
+		refusal := mapRPCError(resp.Error)
 		// The phone's own algorithm refusal is a capability refusal, not a
 		// signing failure: keep its cause and add the shared sentinel the
 		// callers map to an unsupported-algorithm reply.
-		if errors.Is(err, ErrUnsupportedAlgorithm) {
-			return nil, &errs.Joined{Lead: err, Cause: backend.ErrInvalidAlgorithm}
+		if errors.Is(refusal, ErrUnsupportedAlgorithm) {
+			return nil, &errs.Joined{Lead: refusal, Cause: backend.ErrInvalidAlgorithm}
 		}
 		// Keep the phone's refusal (a PIN, session or rate-limit answer)
 		// beside ErrSigningFailed, so the caller can act on it.
-		return nil, &errs.Joined{Lead: ErrSigningFailed, Cause: err}
+		return nil, &errs.Joined{Lead: ErrSigningFailed, Cause: refusal}
 	}
 
 	result, err := pairingproto.DecodeResult[pairingproto.LocalSignResult](resp)
