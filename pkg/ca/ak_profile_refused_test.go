@@ -2,12 +2,15 @@ package ca
 
 import (
 	"context"
+	"crypto"
 	"crypto/elliptic"
 	"crypto/x509"
 	"errors"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/types"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 // Owner ruling 2026 (#3013): AK and IAK certificates are issued only through
@@ -43,6 +46,36 @@ func setupAKAliasCA(t *testing.T) *CA {
 	return c
 }
 
+// generationCountingBackend counts every key generation the CA asks of its
+// keystore, so a test sees a key that was generated and later removed as
+// well as one left behind.
+type generationCountingBackend struct {
+	xkms.Backend
+	generated atomic.Int32
+}
+
+func (b *generationCountingBackend) GenerateRSA(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+	b.generated.Add(1)
+	return b.Backend.GenerateRSA(ctx, attrs)
+}
+
+func (b *generationCountingBackend) GenerateECDSA(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+	b.generated.Add(1)
+	return b.Backend.GenerateECDSA(ctx, attrs)
+}
+
+func (b *generationCountingBackend) GenerateEd25519(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+	b.generated.Add(1)
+	return b.Backend.GenerateEd25519(ctx, attrs)
+}
+
+// countKeyGenerations wraps c's keystore in a generationCountingBackend.
+func countKeyGenerations(c *CA) *generationCountingBackend {
+	counting := &generationCountingBackend{Backend: c.keyStore}
+	c.keyStore = counting
+	return counting
+}
+
 func TestIssueCertificateWithProfile_RefusesAKProfiles(t *testing.T) {
 	c := setupAKAliasCA(t)
 	for _, profile := range akProfileNames {
@@ -70,6 +103,7 @@ func TestIssueCertificateWithProfile_RefusesAKProfiles(t *testing.T) {
 // certificate is left behind.
 func TestIssueCertificateWithProfile_RefusesAKProfilesBeforeKeyGeneration(t *testing.T) {
 	c := setupAKAliasCA(t)
+	counting := countKeyGenerations(c)
 	for _, profile := range akProfileNames {
 		t.Run(profile, func(t *testing.T) {
 			cn := "ak-keystore-refused"
@@ -93,6 +127,9 @@ func TestIssueCertificateWithProfile_RefusesAKProfilesBeforeKeyGeneration(t *tes
 			}
 			if issued != nil {
 				t.Fatalf("issued = %v, want nil", issued)
+			}
+			if n := counting.generated.Load(); n != 0 {
+				t.Fatalf("a refused AK request generated %d key(s) before refusing", n)
 			}
 			if _, keyErr := c.keyStore.Signer(context.Background(), attrs); keyErr == nil {
 				t.Fatal("a refused AK request left a generated key in the keystore")
@@ -122,6 +159,9 @@ func TestIssueCertificateWithProfile_RefusesAKProfilesBeforeKeyGeneration(t *tes
 	}
 	if _, err := c.keyStore.Signer(context.Background(), attrs); err != nil {
 		t.Fatalf("control issuance left no key: %v", err)
+	}
+	if n := counting.generated.Load(); n != 1 {
+		t.Fatalf("control issuance generated %d key(s), want 1: the count must see generation", n)
 	}
 }
 
