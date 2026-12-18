@@ -17,6 +17,7 @@ package azurekv
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"testing"
 
@@ -100,5 +101,52 @@ func TestCreate_SecretOfTheNameBlocksAKey(t *testing.T) {
 		if keyInVault(t, mock, name) {
 			t.Errorf("a key was created beside the secret %q", name)
 		}
+	}
+}
+
+// TestAdopt_MigratesThePreUpgradeRecord: adopting a pre-upgrade secret for
+// a tenant replaces the record stored under its bare CN, so the key lists
+// once, under its owner, and after Delete under no tenant.
+func TestAdopt_MigratesThePreUpgradeRecord(t *testing.T) {
+	ctx := context.Background()
+	b, _, secrets := tenantCheckBackend(t)
+	attrs := symmetricTenantAttrs("legacy-listed", "tenant-a")
+	value := base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef"))
+	secrets.SetSecretValue(attrs.CN, &value)
+	bare := []byte(`{"cn":"legacy-listed","algorithm":"aes256-gcm","key_size":256,"symmetric":true}`)
+	if err := storage.SaveKey(ctx, b.config.KeyStorage, attrs.CN, bare); err != nil {
+		t.Fatalf("SaveKey(bare) error = %v", err)
+	}
+
+	listedUnder := func() map[string]int {
+		t.Helper()
+		listed, err := b.ListKeys(ctx)
+		if err != nil {
+			t.Fatalf("ListKeys() error = %v", err)
+		}
+		seen := map[string]int{}
+		for _, ka := range listed {
+			if ka.CN == attrs.CN {
+				seen[ka.TenantID]++
+			}
+		}
+		return seen
+	}
+	if seen := listedUnder(); seen[""] != 1 || len(seen) != 1 {
+		t.Fatalf("before adoption ListKeys = %v, want the pre-upgrade key once under the system tenant", seen)
+	}
+
+	if err := b.AdoptKey(ctx, attrs); err != nil {
+		t.Fatalf("AdoptKey() error = %v", err)
+	}
+	if seen := listedUnder(); seen["tenant-a"] != 1 || len(seen) != 1 {
+		t.Errorf("after adoption ListKeys = %v, want the key once under tenant-a", seen)
+	}
+
+	if err := b.Delete(attrs); err != nil {
+		t.Fatalf("Delete() error = %v", err)
+	}
+	if seen := listedUnder(); len(seen) != 0 {
+		t.Errorf("after Delete ListKeys = %v, want nothing", seen)
 	}
 }

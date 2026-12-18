@@ -19,6 +19,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azkeys"
@@ -157,6 +158,35 @@ func (b *Backend) saveAdoptedRecord(ctx context.Context, attrs *types.KeyAttribu
 	}
 	if err := storage.SaveKey(ctx, b.config.KeyStorage, vaultName(attrs), data); err != nil {
 		return &errs.Wrapped{Msg: "failed to store metadata", Err: err}
+	}
+	return b.dropBareRecord(ctx, attrs)
+}
+
+// dropBareRecord removes the pre-upgrade record of an adopted object, the
+// one stored under its bare CN with no owner: the adopted record replaces
+// it, so the key lists once, under its owner, and is gone from the listing
+// when it is deleted (go-xkms#3292). A bound record is never touched.
+func (b *Backend) dropBareRecord(ctx context.Context, attrs *types.KeyAttributes) error {
+	if vaultName(attrs) == attrs.CN {
+		return nil
+	}
+	data, err := storage.GetKey(ctx, b.config.KeyStorage, attrs.CN)
+	switch {
+	case errors.Is(err, storage.ErrNotFound):
+		return nil
+	case err != nil:
+		return &errs.Joined{Lead: ErrMetadataStorage, Detail: fmt.Sprintf("failed to read the pre-upgrade record of %q", attrs.CN), Cause: err}
+	}
+	var record map[string]interface{}
+	if json.Unmarshal(data, &record) == nil {
+		_, bound := record[tenantBoundField]
+		_, owned := record[tenantIDField]
+		if bound || owned {
+			return nil
+		}
+	}
+	if err := storage.DeleteKey(ctx, b.config.KeyStorage, attrs.CN); err != nil && !errors.Is(err, storage.ErrNotFound) {
+		return &errs.Joined{Lead: ErrMetadataStorage, Detail: fmt.Sprintf("failed to remove the pre-upgrade record of %q", attrs.CN), Cause: err}
 	}
 	return nil
 }
