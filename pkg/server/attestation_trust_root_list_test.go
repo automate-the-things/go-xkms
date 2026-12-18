@@ -290,19 +290,23 @@ func TestServer_AppraisalIgnoresAnotherPurposeList(t *testing.T) {
 			store := svc.TrustRootStore()
 			require.NotNil(t, store)
 			ctx := context.Background()
-			require.NoError(t, store.Add(ctx, akCA.Certificate, &truststore.AddCertificateOptions{Purpose: truststore.PurposeUserCA}))
+			// A quarantine of a root a held list carries is refused, so
+			// the quarantine is held before the image-signer list is
+			// applied.
+			held := truststore.PurposeUserCA
+			if quarantine {
+				held = truststore.PurposeSynced
+			}
+			require.NoError(t, store.Add(ctx, akCA.Certificate, &truststore.AddCertificateOptions{Purpose: held}))
 			images, imageKey := newListAuthority(t, truststore.PurposeImageSigner)
 			_, err := store.ApplyRootList(ctx, images, signedTrustRootList(t, imageKey, images.Certificate, truststore.PurposeImageSigner, 1, akCA.Certificate))
 			require.NoError(t, err)
-			before, err := appraise()
-			require.NoError(t, err)
-			require.True(t, before.Verified, "before the withdrawal: %+v", before)
-			if quarantine {
-				_, err = store.SetPurpose(ctx, truststore.Fingerprint(akCA.Certificate), truststore.PurposeSynced)
-			} else {
-				err = store.Delete(ctx, truststore.Fingerprint(akCA.Certificate))
+			if !quarantine {
+				before, err := appraise()
+				require.NoError(t, err)
+				require.True(t, before.Verified, "before the withdrawal: %+v", before)
+				require.NoError(t, store.Delete(ctx, truststore.Fingerprint(akCA.Certificate)))
 			}
-			require.NoError(t, err)
 			after, err := appraise()
 			require.NoError(t, err)
 			assert.False(t, after.Verified, "the image-signer list restored a withdrawn ak-root: %+v", after)
