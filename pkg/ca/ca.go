@@ -391,6 +391,12 @@ type CA struct {
 	// issuer) is held to its own chain's validity (#3413).
 	offlineIssuerNotAfter atomic.Pointer[map[string]int64]
 
+	// offlineActive maps each child of the offline root, by common name, to
+	// the DER of the certificate the active chain was built from. A working
+	// CA whose chain expired compares it with the import claims to find a
+	// renewal another node imported (#3339).
+	offlineActive atomic.Pointer[map[string][]byte]
+
 	// Mutex for write operations that modify CA state
 	mu sync.RWMutex
 }
@@ -2403,7 +2409,18 @@ func (ca *CA) SignCSR(ctx context.Context, csrPEM []byte, opts *SignOptions) (*x
 // The certificate itself is built and signed by Issuer.Issue, the single
 // implementer of CA certificate creation in this project.
 func (ca *CA) signCSR(ctx context.Context, csrPEM []byte, opts *SignOptions, request *CertificateRequest) (*x509.Certificate, error) {
-	if err := ca.resumeAwaiting(ctx, true); err != nil {
+	// A named issuer (IssuerForIdentity) is held to its own offline chain,
+	// never to the selected issuer's (#3339); any other external issuer is
+	// held to the selected issuer's chain, as before.
+	issuerCN := ""
+	if opts != nil && opts.Signer != nil && opts.IssuerCert != nil {
+		if chains := ca.offlineIssuerNotAfter.Load(); chains != nil {
+			if _, ok := (*chains)[opts.IssuerCert.Subject.CommonName]; ok {
+				issuerCN = opts.IssuerCert.Subject.CommonName
+			}
+		}
+	}
+	if err := ca.resumeAwaitingFor(ctx, true, issuerCN); err != nil {
 		return nil, err
 	}
 

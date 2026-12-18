@@ -695,6 +695,11 @@ func (ca *CA) resolveTCGSigner(ctx context.Context, request *CertificateRequest,
 		return ca.resolveEndorsementSigner(ctx)
 	}
 
+	// The CA's own issuer is held to its offline chain's expiry (#3339).
+	if err := ca.resumeAwaitingFor(ctx, true, ""); err != nil {
+		return nil, nil, "", err
+	}
+
 	// Use internal CA signer
 	ca.mu.RLock()
 	signingCert := ca.getIssuingCertificate()
