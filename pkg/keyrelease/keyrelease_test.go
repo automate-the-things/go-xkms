@@ -558,7 +558,7 @@ func virtualRecord(boundaries ...string) *keypolicy.Record {
 
 func requireJudged(t *testing.T, r *Releaser, rec *keypolicy.Record, a *fakeAppraisal, want Reason) {
 	t.Helper()
-	pub, reason, detail := r.judge(rec, a, testIssuedAt, testNow)
+	pub, reason, detail := r.judge(rec, a, testNonce, testIssuedAt, testNow)
 	require.Equal(t, want, reason, "detail %q", detail)
 	if want == "" {
 		assert.NotNil(t, pub)
