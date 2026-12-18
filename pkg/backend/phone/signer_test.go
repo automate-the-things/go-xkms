@@ -21,6 +21,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
@@ -333,6 +334,37 @@ func TestPhoneSigner_Sign_NoReplyStaysSigningFailed(t *testing.T) {
 			t.Errorf("expected bare ErrSigningFailed, got %v", err)
 		}
 	})
+}
+
+
+// TestPhoneSigner_Sign_SenderUnsupportedAlgorithm proves an
+// unsupported-algorithm error a Sender returns reaches the caller as that
+// error, beside the shared backend.ErrInvalidAlgorithm, and not as a bare
+// ErrSigningFailed.
+func TestPhoneSigner_Sign_SenderUnsupportedAlgorithm(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("failed to generate key: %v", err)
+	}
+
+	sender := &mockSender{
+		sendFunc: func(ctx context.Context, req *pairingproto.Request) (*pairingproto.Response, error) {
+			return nil, fmt.Errorf("transport: %w", ErrUnsupportedAlgorithm)
+		},
+	}
+	b := newTestBackend(t, sender)
+	signer := newPhoneSigner(b, "test-key", "ES256", &key.PublicKey)
+
+	_, err = signer.Sign(rand.Reader, []byte("digest"), crypto.SHA256)
+	if !errors.Is(err, ErrUnsupportedAlgorithm) {
+		t.Errorf("expected ErrUnsupportedAlgorithm, got %v", err)
+	}
+	if !errors.Is(err, backend.ErrInvalidAlgorithm) {
+		t.Errorf("expected backend.ErrInvalidAlgorithm, got %v", err)
+	}
+	if errors.Is(err, ErrSigningFailed) {
+		t.Errorf("expected no ErrSigningFailed, got %v", err)
+	}
 }
 
 func TestPhoneSigner_ImplementsCryptoSigner(t *testing.T) {
