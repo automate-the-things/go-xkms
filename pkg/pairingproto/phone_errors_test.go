@@ -18,6 +18,7 @@ import (
 	"go/constant"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"os"
 	"path/filepath"
 	"sort"
@@ -168,49 +169,44 @@ func errorCodeConstants(t *testing.T) map[string]int64 {
 	require.NoError(t, err)
 
 	fset := token.NewFileSet()
-	codes := make(map[string]int64)
+	var consts []*ast.File
 	for _, path := range files {
 		if strings.HasSuffix(path, "_test.go") {
 			continue
 		}
 		file, err := parser.ParseFile(fset, path, nil, 0)
 		require.NoError(t, err)
-		for _, decl := range file.Decls {
-			gen, ok := decl.(*ast.GenDecl)
-			if !ok || gen.Tok != token.CONST {
-				continue
-			}
-			for _, spec := range gen.Specs {
-				vs, ok := spec.(*ast.ValueSpec)
-				if !ok {
-					continue
-				}
-				for i, ident := range vs.Names {
-					if !strings.HasPrefix(ident.Name, "ErrorCode") || i >= len(vs.Values) {
-						continue
-					}
-					codes[ident.Name] = constIntValue(t, ident.Name, vs.Values[i])
-				}
-			}
+		consts = append(consts, constDeclsOnly(file))
+	}
+
+	// The type checker evaluates every constant as the compiler does: an
+	// inherited value, iota, or another constant's name. Only the constant
+	// declarations are checked, without imports, so a constant that needs
+	// an import has no value; an ErrorCode constant without one fails below.
+	conf := types.Config{Error: func(error) {}}
+	pkg, _ := conf.Check("errorcodes", fset, consts, nil)
+
+	codes := make(map[string]int64)
+	for _, name := range pkg.Scope().Names() {
+		c, ok := pkg.Scope().Lookup(name).(*types.Const)
+		if !ok || !strings.HasPrefix(name, "ErrorCode") {
+			continue
 		}
+		require.Equal(t, constant.Int, c.Val().Kind(), "%s has no integer value", name)
+		v, exact := constant.Int64Val(c.Val())
+		require.True(t, exact, "%s does not fit int64", name)
+		codes[name] = v
 	}
 	return codes
 }
 
-// constIntValue evaluates an integer literal, optionally negated.
-func constIntValue(t *testing.T, name string, expr ast.Expr) int64 {
-	t.Helper()
-	negate := false
-	if u, ok := expr.(*ast.UnaryExpr); ok && u.Op == token.SUB {
-		negate = true
-		expr = u.X
+// constDeclsOnly returns a file of file's constant declarations alone.
+func constDeclsOnly(file *ast.File) *ast.File {
+	out := &ast.File{Name: file.Name}
+	for _, decl := range file.Decls {
+		if gen, ok := decl.(*ast.GenDecl); ok && gen.Tok == token.CONST {
+			out.Decls = append(out.Decls, gen)
+		}
 	}
-	lit, ok := expr.(*ast.BasicLit)
-	require.True(t, ok && lit.Kind == token.INT, "%s is not an integer literal", name)
-	v, ok := constant.Int64Val(constant.MakeFromLiteral(lit.Value, lit.Kind, 0))
-	require.True(t, ok, "%s does not fit int64", name)
-	if negate {
-		v = -v
-	}
-	return v
+	return out
 }
