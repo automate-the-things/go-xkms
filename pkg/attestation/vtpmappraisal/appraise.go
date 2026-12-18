@@ -194,9 +194,9 @@ func (a *Appraiser) now() time.Time {
 }
 
 // Appraise runs the appraisal order on ev and returns the vTPM result, or
-// the typed error of the first step that fails.
-// Appraise runs the appraisal order on ev and returns the vTPM result, or
-// the typed error of the first step that fails.
+// the typed error of the first step that fails. Every step reads and keeps
+// under ev's tenant normalised once (the empty tenant is the system
+// tenant); ev itself is not changed.
 func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error) {
 	if a == nil || a.Results == nil || a.Quotes == nil || a.EndorsementIntermediate == nil || a.Issuer == nil {
 		return nil, ErrAppraiserConfig
@@ -206,7 +206,11 @@ func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error)
 	}
 	now := a.now()
 	// The empty tenant is the system tenant, as on the stored host result.
-	tenant := scope.TenantName(ev.Tenant)
+	// Every step below reads the one normalised tenant.
+	normalised := *ev
+	normalised.Tenant = scope.TenantName(ev.Tenant)
+	ev = &normalised
+	tenant := ev.Tenant
 
 	// 1. The stored result of exactly the host AK certificate, and the
 	// host EK behind that AK.
@@ -232,14 +236,14 @@ func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error)
 	if err != nil {
 		return nil, fmt.Errorf("%w: read the platform trust-root withdrawals: %v", ErrAppraiserConfig, err)
 	}
-	ekRoots, err := a.anchors(ctx, ev.Tenant, appraisal.EndorsementEKRoot, withdrawn)
+	ekRoots, err := a.anchors(ctx, tenant, appraisal.EndorsementEKRoot, withdrawn)
 	if err != nil {
 		return nil, err
 	}
 	// The tenant's current revocation decision, read afresh as the root
 	// class reads it: a host EK a revoked tenant endorsement intermediate
 	// issued is refused, whatever root the tenant endorses above it.
-	revoked, err := withdrawals.RevokedTenantEndorsementIntermediates(ctx, a.Quotes, ev.Tenant)
+	revoked, err := withdrawals.RevokedTenantEndorsementIntermediates(ctx, a.Quotes, tenant)
 	if err != nil {
 		return nil, fmt.Errorf("%w: read the tenant's revoked endorsement intermediates: %v", ErrAppraiserConfig, err)
 	}
@@ -250,7 +254,7 @@ func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error)
 	// stored host result: an AK authority withdrawn after the host's
 	// appraisal anchors no binding quote (SPEC trust-roots). It completes
 	// step 1, before any certificate of the guest is read.
-	akRoots, err := a.anchors(ctx, ev.Tenant, appraisal.EndorsementAKRoot, withdrawn)
+	akRoots, err := a.anchors(ctx, tenant, appraisal.EndorsementAKRoot, withdrawn)
 	if err != nil {
 		return nil, err
 	}

@@ -22,6 +22,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
+	"github.com/jeremyhahn/go-xkms/pkg/scope"
 )
 
 // A host EK a tenant TPM endorsement intermediate issued is accepted while
@@ -68,4 +69,37 @@ func TestAppraise_TenantEndorsementResolverErrorRefused(t *testing.T) {
 		return nil, nil, errors.New("tenant records unavailable")
 	})(w.quotes)
 	w.refused(ErrAppraiserConfig)
+}
+
+// Evidence with the empty tenant is appraised as the system tenant at every
+// step: the tenant's endorsement intermediates are read for the system
+// tenant, the tenant the host result and the signed vm layer name, never
+// for the raw empty name.
+func TestAppraise_EmptyTenantReadsSystemEndorsements(t *testing.T) {
+	w := newWorldIn(t, "")
+	var mu sync.Mutex
+	var asked []string
+	appraisal.WithTenantEndorsementIntermediates(func(_ context.Context, tenant string) ([]*x509.Certificate, []*x509.Certificate, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		asked = append(asked, tenant)
+		return nil, nil, nil
+	})(w.quotes)
+
+	if _, err := w.appraise(); err != nil {
+		t.Fatalf("Appraise: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(asked) == 0 {
+		t.Fatal("the tenant's endorsement intermediates were never read")
+	}
+	for _, tenant := range asked {
+		if tenant != scope.TenantName("") {
+			t.Fatalf("endorsement intermediates read for tenant %q, want %q (asked %q)", tenant, scope.TenantName(""), asked)
+		}
+	}
+	if w.ev.Tenant != "" {
+		t.Fatalf("Appraise changed the caller's evidence tenant to %q", w.ev.Tenant)
+	}
 }
