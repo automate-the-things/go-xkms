@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/pem"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -183,4 +184,32 @@ func TestOfflineRoot3339_TPMIssuanceChecksTheChainExpiry(t *testing.T) {
 		Subject:  Subject{CommonName: "tpm-ak", Organization: "Test Organization"},
 	}, &akKey.PublicKey)
 	require.ErrorIs(t, err, ErrCertificateExpired)
+}
+
+
+// A TLS certificate stored with the intermediate a same-key renewal
+// replaced is served with the renewal.
+func TestOfflineRoot3339_TLSPresentsTheRenewedIntermediate(t *testing.T) {
+	ctx := context.Background()
+	f, ca, requests, first := renewalFixture(t)
+	issued, err := ca.IssueCertificate(ctx, &CertificateRequest{
+		TenantID: testTenant,
+		Subject:  Subject{CommonName: "tls.example"},
+		SANS:     &SubjectAlternativeNames{DNS: []string{"tls.example"}},
+		Valid:    30,
+	})
+	require.NoError(t, err)
+	stored := tls.Certificate{Certificate: [][]byte{issued.Certificate.Raw, ca.intermediateCert.Raw}}
+
+	renewed := f.root.sign(t, requests[offlineIssuingCN], func(c *x509.Certificate) { c.NotAfter = first.Add(48 * time.Hour) })
+	_, err = ca.ImportIssuedCA(ctx, renewed)
+	require.NoError(t, err)
+
+	served := ca.withIssuerChain(stored)
+	require.Len(t, served.Certificate, 2)
+	assert.Equal(t, pemDER(t, renewed), served.Certificate[1])
+
+	// A chain whose second certificate is another CA's is kept.
+	other := tls.Certificate{Certificate: [][]byte{issued.Certificate.Raw, f.root.cert.Raw}}
+	assert.Equal(t, other.Certificate, ca.withIssuerChain(other).Certificate)
 }
