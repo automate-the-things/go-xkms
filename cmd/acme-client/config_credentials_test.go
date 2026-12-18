@@ -22,6 +22,8 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
+
+	"github.com/jeremyhahn/go-xkms/pkg/acme/client/service"
 )
 
 // loadMalformedCredentialFiles loads a configuration whose
@@ -299,6 +301,37 @@ func TestBuildServiceConfig_SiblingEnvironmentNameIgnored(t *testing.T) {
 			loadConfigWithEnv(t, "")
 			if _, err := buildServiceConfig(); err != nil {
 				t.Fatalf("expected %s to be ignored, got: %v", name, err)
+			}
+		})
+	}
+}
+
+// TestBuildServiceConfig_LibraryCredentialFilesRules verifies the CLI refuses
+// the malformed credential blocks pkg/acme/client/service refuses
+// (storage_credentials_test.go), with the library's errors.
+func TestBuildServiceConfig_LibraryCredentialFilesRules(t *testing.T) {
+	cases := []struct {
+		name, ext, body, want string
+		wantErr               error
+	}{
+		{"yaml misspelled secret_file", "yaml", "storage:\n  credential_files:\n    key_file: /run/secrets/k\n    secretfile: /run/secrets/s\n", "storage.credential_files.secretfile", service.ErrStorageCredentialFilesUnknownKey},
+		{"json misspelled secret_file", "json", `{"storage":{"credential_files":{"key_file":"/run/secrets/k","secretfile":"/run/secrets/s"}}}`, "storage.credential_files.secretfile", service.ErrStorageCredentialFilesUnknownKey},
+		{"yaml null key_file", "yaml", "storage:\n  credential_files:\n    key_file: null\n", "storage.credential_files.key_file", service.ErrStorageCredentialFilesType},
+		{"json null key_file", "json", `{"storage":{"credential_files":{"key_file":null}}}`, "storage.credential_files.key_file", service.ErrStorageCredentialFilesType},
+		{"yaml number secret_file", "yaml", "storage:\n  credential_files:\n    secret_file: 42\n", "storage.credential_files.secret_file", service.ErrStorageCredentialFilesType},
+		{"json number secret_file", "json", `{"storage":{"credential_files":{"secret_file":42}}}`, "storage.credential_files.secret_file", service.ErrStorageCredentialFilesType},
+		{"yaml scalar block", "yaml", "storage:\n  credential_files: /run/secrets/k\n", "storage.credential_files", service.ErrStorageCredentialFilesType},
+		{"json scalar block", "json", `{"storage":{"credential_files":"/run/secrets/k"}}`, "storage.credential_files", service.ErrStorageCredentialFilesType},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			loadConfigFileWithEnv(t, tc.ext, tc.body)
+			_, err := buildServiceConfig()
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("expected %v, got: %v", tc.wantErr, err)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected the error to name %s, got: %v", tc.want, err)
 			}
 		})
 	}
