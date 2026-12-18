@@ -55,7 +55,6 @@ func TestWithKMSBreaker_MissingTenantKeyIsNotAFault(t *testing.T) {
 	assert.False(t, ran, "an open breaker must not run the call")
 }
 
-
 // withKMSBreaker returns only after the KMS call it wraps has returned: the
 // call writes the caller's signer or certificate, so a call still running
 // after a breaker timeout would race the caller that reads them.
