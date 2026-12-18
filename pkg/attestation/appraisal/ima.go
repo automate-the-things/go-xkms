@@ -103,7 +103,10 @@ type IMAMeasurements struct {
 	Class string `json:"class"`
 	// Unanchored is set when no verified quote proves the list.
 	Unanchored bool `json:"unanchored,omitempty"`
-	// Entries is the number of entries in the list.
+	// Entries is the number of entries in the list; when the list holds
+	// an UnsupportedTemplate, the number up to and including the first
+	// entry of it, where the parse stops (that entry is counted in
+	// Unjudged, and the rest of the list is not read).
 	Entries int `json:"entries"`
 	// Proven is the number of register 10 entries the quoted value proves,
 	// from the start of the list to the point it reaches the quoted value;
@@ -189,7 +192,11 @@ func replayIMA(list []byte, quote *evidence.Quote, proven map[int][]byte) *imaAp
 		// comparison, unless the entries before it reach the quoted
 		// value: that proven prefix is judged, and the unsupported
 		// suffix is reported beside it (#3395).
+		// The parse stops at the unsupported entry: the counts cover the
+		// entries up to it and the entry itself, which is never judged.
+		read := unsupported.Entry + 1
 		a.measurements.UnsupportedTemplate = unsupported.Template
+		a.measurements.Entries, a.measurements.Unjudged = read, read
 		check := absentCheck(AppraisalCheckIMALog, "unsupported: "+err.Error())
 		a.failed = &check
 		if log == nil {
@@ -200,6 +207,8 @@ func replayIMA(list []byte, quote *evidence.Quote, proven map[int][]byte) *imaAp
 			return a
 		}
 		prefix.measurements.UnsupportedTemplate = unsupported.Template
+		prefix.measurements.Entries = read
+		prefix.measurements.Unjudged += read - len(log.Entries)
 		prefix.unsupported = "unsupported: " + err.Error() + "; the entries before it reach the quoted value and are judged, the rest of the list was not read"
 		return prefix
 	case errors.Is(err, evidence.ErrIMALimit):
