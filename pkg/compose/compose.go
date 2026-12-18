@@ -304,13 +304,14 @@ func Build(ctx context.Context, d Deps) (*Stores, error) {
 			return BuildDeviceRegistry(d.DAOs)
 		})
 	}
-	if b.need(FeatureAttestationAppraisal, d.DAOs != nil, "DAO factory") {
+	// The platform trust-root store is authoritative over the tenant's
+	// ak-root and ek-root endorsements (SPEC trust-roots): an appraiser
+	// without it would take a withdrawn root as trusted, so a store that
+	// did not open keeps the appraisal off.
+	if b.need(FeatureAttestationAppraisal, d.DAOs != nil, "DAO factory") &&
+		b.need(FeatureAttestationAppraisal, st.TrustRoots != nil, "platform trust-root store") {
 		st.AttestationAppraiser = built(b, FeatureAttestationAppraisal, func() (*appraisal.Appraiser, error) {
-			var extra []appraisal.Option
-			if st.TrustRoots != nil {
-				extra = append(extra, appraisal.WithPlatformRoots(st.TrustRoots))
-			}
-			return BuildAttestationAppraiser(d.DAOs, d.Service, d.ResultIssuer, extra...)
+			return BuildAttestationAppraiser(d.DAOs, d.Service, d.ResultIssuer, appraisal.WithPlatformRoots(st.TrustRoots))
 		})
 	}
 
