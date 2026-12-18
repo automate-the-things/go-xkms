@@ -6,6 +6,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
+	"encoding/pem"
 	"math/big"
 	"testing"
 	"time"
@@ -50,6 +51,65 @@ func TestOfflineRoot3413_CRLActivatesAWaitingReplica(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotEmpty(t, crl)
 	assert.True(t, nodeB.IsInitialized())
+}
+
+// An interrupted import left the certificate store holding a certificate
+// other than the winning claim: activation adopts the claim's certificate,
+// on a restarted node and on an acknowledged retry (#3413).
+func TestOfflineRoot3413_ActivationAdoptsTheWinningClaim(t *testing.T) {
+	ctx := context.Background()
+	f := newOfflineRootFixture(t)
+	nodeA, requests := f.initWaiting(t)
+	_, err := nodeA.ImportIssuedCA(ctx, f.root.sign(t, requests[offlineEKCN], nil))
+	require.NoError(t, err)
+	winner := pemDER(t, f.root.sign(t, requests[offlineIssuingCN], nil))
+	loser := pemDER(t, f.root.sign(t, requests[offlineIssuingCN], nil))
+	require.NotEqual(t, winner, loser)
+	claimed, err := f.revocations.PutIfAbsent(ctx, offlineImportKey(offlineIssuingCN), winner)
+	require.NoError(t, err)
+	require.True(t, claimed)
+	loserCert, err := x509.ParseCertificate(loser)
+	require.NoError(t, err)
+	require.NoError(t, f.stores.certs.StoreCertificate(loserCert), "the loser's write landed before a crash")
+
+	nodeB := f.newCA(t)
+	require.NoError(t, nodeB.Load(ctx))
+	active, err := nodeB.CACertificate()
+	require.NoError(t, err)
+	assert.Equal(t, winner, active.Raw, "the claim's certificate is activated")
+	stored, err := f.stores.certs.GetCertificate(offlineIssuingCN)
+	require.NoError(t, err)
+	assert.Equal(t, winner, stored.Raw, "the store is reconciled with the claim")
+
+	cn, err := nodeA.ImportIssuedCA(ctx, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: winner}))
+	require.NoError(t, err)
+	assert.Equal(t, offlineIssuingCN, cn)
+	active, err = nodeA.CACertificate()
+	require.NoError(t, err)
+	assert.Equal(t, winner, active.Raw)
+}
+
+// A certificate whose claim another replica holds is never written
+// (#3413): publication stores the claim's certificate only.
+func TestOfflineRoot3413_PublicationIsConditionalOnTheClaim(t *testing.T) {
+	ctx := context.Background()
+	f := newOfflineRootFixture(t)
+	ca, requests := f.initWaiting(t)
+	winner := pemDER(t, f.root.sign(t, requests[offlineIssuingCN], nil))
+	loser, err := x509.ParseCertificate(pemDER(t, f.root.sign(t, requests[offlineIssuingCN], nil)))
+	require.NoError(t, err)
+	claimed, err := f.revocations.PutIfAbsent(ctx, offlineImportKey(offlineIssuingCN), winner)
+	require.NoError(t, err)
+	require.True(t, claimed)
+	var written [][]byte
+	ca.certStore = &cnFailingCertStore{CertStore: ca.certStore, fail: func(c *x509.Certificate) bool {
+		written = append(written, c.Raw)
+		return false
+	}}
+
+	err = ca.publishOfflineClaim(ctx, offlineIssuingCN, loser)
+	require.ErrorIs(t, err, ErrIssuedCARefused)
+	assert.Equal(t, [][]byte{winner}, written, "only the claim's certificate is written")
 }
 
 // An offline root whose extended key usage excludes TLS authentication is
