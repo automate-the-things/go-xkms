@@ -452,11 +452,45 @@ func TestReleaseCondition_RefusedUpdateKeepsLaunchDigest(t *testing.T) {
 	assert.Equal(t, []byte{9, 9, 9}, update.LaunchMeasurements[0].Digest)
 	assert.Equal(t, want, stored.LaunchMeasurements[0].Digest, "the refused update changed the stored digest")
 
-	// An update replaces the whole condition: a field it omits is not kept.
-	assert.Empty(t, update.MinRootClass)
-	assert.Empty(t, update.VTPMBoundaries)
+	// A field the update omits is kept from the condition it decoded onto.
+	assert.Equal(t, claims.RootVirtual, update.MinRootClass)
+	assert.Equal(t, []string{claims.BoundaryInGuestSVSM}, update.VTPMBoundaries)
 	assert.Equal(t, claims.RootVirtual, stored.MinRootClass)
 	assert.Equal(t, []string{claims.BoundaryInGuestSVSM}, stored.VTPMBoundaries)
+}
+
+// Decoding onto a populated condition keeps every restriction the input
+// omits: an update naming the classes, reference values and age keeps the
+// required launch measurement, so it never releases without it. A whole
+// replacement decodes into a fresh condition and keeps nothing.
+func TestReleaseCondition_PartialUpdateKeepsOmittedRestrictions(t *testing.T) {
+	stored := validCondition()
+	want := slices.Clone(stored.LaunchMeasurements)
+	body := `{"PLATFORM_CLASSES":["tpm"],"reference_values":["golden-2"],"max_evidence_age_seconds":120}`
+
+	update := *stored
+	require.NoError(t, json.Unmarshal([]byte(body), &update))
+	require.NoError(t, update.Validate())
+	assert.Equal(t, []string{"tpm"}, update.PlatformClasses, "the case-insensitive name is given")
+	assert.Equal(t, []string{"golden-2"}, update.ReferenceValues)
+	assert.Equal(t, int64(120), update.MaxEvidenceAgeSeconds)
+	assert.Equal(t, want, update.LaunchMeasurements, "the omitted launch measurement is kept")
+
+	var fresh ReleaseCondition
+	require.NoError(t, json.Unmarshal([]byte(body), &fresh))
+	assert.Empty(t, fresh.LaunchMeasurements, "a fresh decode replaces the whole condition")
+
+	// A given list replaces the stored one in fresh storage: [null] is a
+	// zero entry, refused, and the stored entry is untouched.
+	update = *stored
+	require.NoError(t, json.Unmarshal([]byte(`{"launch_measurements":[null]}`), &update))
+	requireInvalidCondition(t, &update)
+	assert.Equal(t, want, stored.LaunchMeasurements)
+
+	// A null condition leaves the populated one as it was.
+	update = *stored
+	require.NoError(t, json.Unmarshal([]byte(`null`), &update))
+	assert.Equal(t, *stored, update)
 }
 
 func TestReleaseCondition_UnknownFieldRefused(t *testing.T) {
