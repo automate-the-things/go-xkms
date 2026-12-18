@@ -628,7 +628,6 @@ func TestReleaseCondition_PartialDecodeKeepsOmittedFields(t *testing.T) {
 	requireInvalidCondition(t, c)
 }
 
-
 // An update decoded onto a copy of a condition, then refused, leaves the
 // condition it copied as it was: decoding a launch digest given as a list of
 // numbers never writes into the digest the copy shares with it.
