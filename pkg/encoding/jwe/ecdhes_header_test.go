@@ -79,6 +79,59 @@ func TestECDHESPartyInfoFIPS140Only(t *testing.T) {
 	runFIPS140Only(t, partyInfoRoundTrip)
 }
 
+
+// samePartyInfo checks that apu and apv must differ when both are present
+// (RFC 7518 §4.6.2): EncryptWithHeader issues no token with equal values and
+// Decrypt refuses an authenticated token carrying them, while omitting
+// either or both stays allowed.
+func samePartyInfo(t *testing.T) {
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	plaintext := []byte("party info payload")
+	for _, alg := range ecdhesAlgs {
+		for _, enc := range gcmEncs {
+			name := alg + "/" + enc
+			e, err := NewEncrypter(alg, enc, &priv.PublicKey)
+			require.NoError(t, err, name)
+			for _, same := range []string{b64url("Alice"), ""} {
+				compact, err := e.EncryptWithHeader(plaintext, map[string]interface{}{"apu": same, "apv": same})
+				require.Error(t, err, "%s: apu == apv == %q must be refused", name, same)
+				require.Empty(t, compact, name)
+			}
+			for _, header := range []map[string]interface{}{
+				{"apu": b64url("Alice")}, {"apv": b64url("Alice")}, {"apu": "", "apv": b64url("Bob")}, {},
+			} {
+				compact, err := e.EncryptWithHeader(plaintext, header)
+				require.NoError(t, err, "%s: %v", name, header)
+				got, err := NewDecrypter().Decrypt(compact, priv)
+				require.NoError(t, err, "%s: %v", name, header)
+				require.Equal(t, plaintext, got, name)
+			}
+
+			kalg, kenc := jose.KeyAlgorithm(alg), jose.ContentEncryption(enc)
+			cekSize, _ := gcmKeySize(kenc)
+			for _, same := range []string{"Alice", ""} {
+				members := map[string]json.RawMessage{
+					"apu": json.RawMessage(`"` + b64url(same) + `"`),
+					"apv": json.RawMessage(`"` + b64url(same) + `"`),
+				}
+				compact := craftECDHES(t, &priv.PublicKey, kalg, kenc, members, []byte(same), []byte(same), randomBytes(t, cekSize), plaintext)
+				got, err := NewDecrypter().Decrypt(compact, priv)
+				require.Error(t, err, "%s: a token with apu == apv == %q must be refused", name, same)
+				require.Nil(t, got, name)
+			}
+		}
+	}
+}
+
+func TestECDHESSamePartyInfoRefused(t *testing.T) {
+	samePartyInfo(t)
+}
+
+func TestECDHESSamePartyInfoRefusedFIPS140Only(t *testing.T) {
+	runFIPS140Only(t, samePartyInfo)
+}
+
 func TestECDHESPartyInfo(t *testing.T) {
 	partyInfoRoundTrip(t)
 }
