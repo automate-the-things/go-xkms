@@ -125,6 +125,12 @@ func (s *Server) runFirstBoot(ctx context.Context) error {
 	if err := s.persistAdminCredential(result); err != nil {
 		return &FirstBootError{Op: "persist admin credential", Cause: err}
 	}
+	// The credential carries the intermediates to the CA root, so it
+	// verifies against a root-only client pool; an earlier leaf-only file is
+	// migrated on this start (#3405).
+	if err := CompleteAdminCredentialFrom(s.config.Datastore.Path, s.ca, s.logger); err != nil {
+		return &FirstBootError{Op: "complete admin credential chain", Cause: err}
+	}
 
 	return nil
 }
