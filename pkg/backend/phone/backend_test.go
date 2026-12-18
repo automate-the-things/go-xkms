@@ -1398,6 +1398,18 @@ func TestMapRPCError_AllMappedCodes(t *testing.T) {
 			}
 		})
 	}
+
+	// Every code the backend maps is pinned above, so a mapping added
+	// without a case fails here.
+	tested := make(map[int]bool, len(tests))
+	for _, tc := range tests {
+		tested[tc.code] = true
+	}
+	for code, want := range rpcErrorMapping {
+		if !tested[code] {
+			t.Errorf("code %d (mapped to %v) has no case", code, want)
+		}
+	}
 }
 
 // --- mapKeyInfoToAttributes ---
