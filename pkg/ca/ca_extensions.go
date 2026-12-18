@@ -712,9 +712,10 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 	// keyStore certificate copy to delete here.
 	//
 	// The certificate stored under the common name is deleted only while it
-	// is the revoked one: a replacement issued under the same name since
-	// carries a different serial and stays.
-	if stored != nil && stored.SerialNumber.Cmp(cert.SerialNumber) == 0 {
+	// is the revoked one, byte for byte: a replacement issued under the same
+	// name since, or another issuer's certificate that happens to share the
+	// serial, stays.
+	if stored != nil && bytes.Equal(stored.Raw, cert.Raw) {
 		if err := ca.certStore.DeleteCertificate(cert.Subject.CommonName); err != nil {
 			cleanupErrs = append(cleanupErrs, &errs.Wrapped{Msg: "ca: certstore delete certificate failed", Err: err})
 		}
@@ -754,7 +755,7 @@ func (ca *CA) storedCertificate(cn string) (*x509.Certificate, error) {
 // the issued-key record does not keep, is deleted like any other. A key
 // already gone is not an error.
 func (ca *CA) deleteRevokedKey(ctx context.Context, cert *x509.Certificate, attrs *types.KeyAttributes, stored *x509.Certificate) error {
-	if stored != nil && stored.SerialNumber.Cmp(cert.SerialNumber) != 0 && samePublicKey(stored.PublicKey, cert.PublicKey) {
+	if stored != nil && !bytes.Equal(stored.Raw, cert.Raw) && samePublicKey(stored.PublicKey, cert.PublicKey) {
 		slog.Info("ca: revoke delete-keys: a replacement certificate uses the key; keeping it",
 			"serial", cert.SerialNumber.Text(10), "cn", cert.Subject.CommonName)
 		return nil
