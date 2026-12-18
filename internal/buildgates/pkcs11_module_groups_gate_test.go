@@ -138,10 +138,38 @@ func TestIntegrationTestNamesCountsTestsExtraTagsBuild(t *testing.T) {
 	write("testdata/data_test.go", "integration", "TestData")
 	write("_hidden/hidden_test.go", "integration", "TestHidden")
 
-	got := integrationTestNames(t, dir)
+	got, _ := integrationTestNames(t, dir)
 	slices.Sort(got)
 	want := []string{"TestPlain", "TestSub", "TestTool"}
 	if !slices.Equal(got, want) {
 		t.Errorf("integrationTestNames = %s, want %s", strings.Join(got, " "), strings.Join(want, " "))
+	}
+}
+
+// TestIntegrationTestNamesNamesTestsItCannotPlace holds the gate to failing by
+// name on a TestXxx function it cannot read as a test: go test runs a test
+// whose *T comes from a dot-imported testing package, so the gate counts it,
+// and a test whose parameter is some other type, such as an alias of
+// testing.T, is reported as unplaced, never left out of the count in silence.
+func TestIntegrationTestNamesNamesTestsItCannotPlace(t *testing.T) {
+	dir := t.TempDir()
+	write := func(rel, src string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, rel), []byte("//go:build integration\n\npackage module\n\n"+src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("plain_test.go", "import \"testing\"\n\nfunc TestPlain(t *testing.T) {}\n\nfunc helper(t *testing.T) {}\n\nfunc Testable() {}\n")
+	write("dot_test.go", "import . \"testing\"\n\nfunc TestDot(t *T) {}\n")
+	write("alias_test.go", "import \"testing\"\n\ntype TT = testing.T\n\nfunc TestAlias(t *TT) {}\n\nfunc TestValue(t testing.T) {}\n\nfunc TestNoArg() {}\n\nfunc TestTwo(a, b *testing.T) {}\n\nfunc TestResult(t *testing.T) error { return nil }\n\nfunc TestGeneric[P any](t *testing.T) {}\n")
+
+	names, unplaced := integrationTestNames(t, dir)
+	slices.Sort(names)
+	slices.Sort(unplaced)
+	if want := []string{"TestDot", "TestPlain"}; !slices.Equal(names, want) {
+		t.Errorf("integrationTestNames names = %s, want %s", strings.Join(names, " "), strings.Join(want, " "))
+	}
+	if want := []string{"TestAlias", "TestGeneric", "TestNoArg", "TestResult", "TestTwo", "TestValue"}; !slices.Equal(unplaced, want) {
+		t.Errorf("integrationTestNames unplaced = %s, want %s", strings.Join(unplaced, " "), strings.Join(want, " "))
 	}
 }

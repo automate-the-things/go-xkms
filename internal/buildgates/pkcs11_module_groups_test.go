@@ -70,7 +70,7 @@ func TestPKCS11ModuleGroupsRunEveryTestOnce(t *testing.T) {
 		t.Error(problem)
 	}
 
-	names := integrationTestNames(t, filepath.Join(repoRoot, pkcs11ModuleSuiteDir))
+	names, _ := integrationTestNames(t, filepath.Join(repoRoot, pkcs11ModuleSuiteDir))
 	if len(names) == 0 {
 		t.Fatalf("found no integration-tagged top-level tests in %s", pkcs11ModuleSuiteDir)
 	}
@@ -238,11 +238,12 @@ func pkcs11ModuleTestCmds(t *testing.T) string {
 // integrationTestNames lists the top-level tests go test ./... could run in dir
 // and its subpackages with the integration tag and any other tags: the target
 // builds with go_tags, to which GO_BUILD_TAGS adds tags, so a test in a file
-// that needs more than integration still runs in some build of it.
-func integrationTestNames(t *testing.T, dir string) []string {
+// that needs more than integration still runs in some build of it. unplaced
+// names each top-level TestXxx function whose signature the gate cannot read
+// as a test, so the gate fails on it by name instead of leaving it out.
+func integrationTestNames(t *testing.T, dir string) (names, unplaced []string) {
 	t.Helper()
 	fset := token.NewFileSet()
-	var names []string
 	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -279,7 +280,7 @@ func integrationTestNames(t *testing.T, dir string) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return names
+	return names, unplaced
 }
 
 // buildableWithIntegrationTag reports whether the file's //go:build line, if
