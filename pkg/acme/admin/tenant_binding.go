@@ -78,6 +78,18 @@ func (e *PlatformScopeError) Unwrap() error {
 	return ErrForbidden
 }
 
+// requireIdentity refuses op for a context that carries no identity with
+// auth.ErrUnauthenticated. Every admin service method calls it first, before
+// it validates its request or reaches storage, the CA or go-qrdb, so a
+// caller with no identity learns nothing, not even which parts are
+// configured.
+func requireIdentity(ctx context.Context, op string) error {
+	if ctx == nil || auth.GetIdentity(ctx) == nil {
+		return fmt.Errorf("%s: %w", op, auth.ErrUnauthenticated)
+	}
+	return nil
+}
+
 // callerTenant reports the tenant a tenant-scoped caller is confined to, and
 // whether the caller is confined at all. A platform-scoped identity
 // (auth.IsPlatformScoped: an empty tenant or the reserved system tenant) is
