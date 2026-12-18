@@ -275,7 +275,8 @@ type LayerEvidence struct {
 // the security-event record, which is checked as version 2 checks it, with
 // securityEventRecord when non-nil. A missing or extra claim is
 // ErrEATProfileClaims. Each claim must be in core deterministic encoding
-// (ErrMalformedClaimsSet). The nonce must be 32 bytes, the UEID 7 to 33 bytes
+// (ErrMalformedClaimsSet), and so must the whole set when ParseClaimsSet read
+// it: the set is held to the encoding it was read from. The nonce must be 32 bytes, the UEID 7 to 33 bytes
 // (ErrMalformedUeid), oemid a PEN or a random 16-byte OEM ID, hwmodel 3 bytes,
 // and measurements one evidence CoSWID of the profile's layers
 // (ParseLayerEvidence). A security-event record given for a set without 266
@@ -313,6 +314,11 @@ func VerifyClaimsSetTrustedFirmware(claims *ClaimsSet, securityEventRecord []byt
 
 	for key, value := range claims.Other {
 		if err := deterministicClaim(value, "claim "+strconv.FormatInt(key, 10)); err != nil {
+			return nil, err
+		}
+	}
+	if encoding := parsedEncoding(claims); encoding != nil {
+		if err := deterministicClaim(encoding, "the claims set"); err != nil {
 			return nil, err
 		}
 	}
@@ -690,16 +696,6 @@ func verifyProfileClaims(leaf *x509.Certificate, claims *ClaimsSet, securityEven
 	return nil, claimsTFW, nil
 }
 
-// VerifyLeafProfileClaims reads the claims set of an anchored leaf and, when
-// it carries eat_profile or submods, checks it by the rules its profile
-// chooses, as Verify does: a version-2 set with VerifyClaimsSetV2, a
-// trusted-firmware set with VerifyClaimsSetTrustedFirmware, the leaf's
-// signature algorithm, the set's deterministic encoding and AppraiseLayers
-// against references. A version-1 set yields nil results. A leaf with no
-// claims set is ErrUccsEvidenceNotFound.
-//
-// It does not anchor the leaf: the caller has verified it to a trust anchor
-// or to the key it holds for the leaf's issuer.
 // deterministicClaim refuses data that is not one CBOR item in core
 // deterministic encoding (RFC 8949 §4.2.1), the only encoding the profile
 // accepts (§5, §6.3.4). Tags are read so the tagged eat_profile re-encodes as
