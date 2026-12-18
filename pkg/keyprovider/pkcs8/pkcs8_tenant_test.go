@@ -1003,6 +1003,154 @@ func TestDeleteKey_FailedBlobRemovalKeepsReplacementsRecord(t *testing.T) {
 	requireKeyPurgeable(t, keyStorage, attrs)
 }
 
+
+// markerDeleteFailStorage fails every removal of a delete-intent marker, as a
+// store does when the process removing a key dies after its key blob went.
+type markerDeleteFailStorage struct {
+	storage.Backend
+	guarded bool
+}
+
+// Delete rejects marker paths and delegates everything else.
+func (s *markerDeleteFailStorage) Delete(ctx context.Context, key string) error {
+	if strings.HasPrefix(key, "deleting/") {
+		return &errs.Message{Msg: "injected marker delete failure"}
+	}
+	return s.Backend.Delete(ctx, key)
+}
+
+// CompareAndDelete rejects marker paths and delegates the rest when guarded.
+func (s *markerDeleteFailStorage) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	if !s.guarded {
+		return false, storage.ErrCompareAndDeleteUnsupported
+	}
+	if strings.HasPrefix(key, "deleting/") {
+		return false, &errs.Message{Msg: "injected marker delete failure"}
+	}
+	return s.Backend.(storage.CompareAndDeleter).CompareAndDelete(ctx, key, expected)
+}
+
+// TestDeleteKey_MarkerLeftAfterBlobRemovalStaysReachable: a DeleteKey that
+// removes the key blob and then fails to remove its delete-intent marker must
+// leave the marker where a purge of the key's tenant -- which resolves keys
+// through the listing -- finds and removes it.
+func TestDeleteKey_MarkerLeftAfterBlobRemovalStaysReachable(t *testing.T) {
+	for _, guarded := range []bool{true, false} {
+		name := "unguarded store"
+		if guarded {
+			name = "guarded store"
+		}
+		t.Run(name, func(t *testing.T) {
+			keyStorage := storage.New()
+			be := sharedBackends(t, keyStorage, 1)[0]
+			ctx := context.Background()
+			attrs := tenantRSAAttrs("tenant-a", "marker-left.com")
+			if _, err := be.GenerateKey(ctx, attrs); err != nil {
+				t.Fatalf("GenerateKey failed: %v", err)
+			}
+
+			be.storage = &markerDeleteFailStorage{Backend: keyStorage, guarded: guarded}
+			if err := be.DeleteKey(ctx, attrs); err == nil {
+				t.Fatal("DeleteKey must report the failure to remove its marker")
+			}
+			be.storage = keyStorage
+			if _, err := keyStorage.Get(ctx, deleteIntentPath(attrs.ID())); err != nil {
+				t.Fatalf("the failed delete must leave its marker: %v", err)
+			}
+
+			purgeTenant(t, be, "tenant-a")
+			requireKeyPurgeable(t, keyStorage, attrs)
+		})
+	}
+}
+
+// beforeBlobRemovalStorage runs hook once, just before the first removal of a
+// key blob, and forwards guarded deletes to the store it wraps.
+type beforeBlobRemovalStorage struct {
+	storage.Backend
+	hook func()
+}
+
+// runHook runs the hook the first time a key blob is removed.
+func (s *beforeBlobRemovalStorage) runHook(key string) {
+	if strings.HasPrefix(key, "keys/") && s.hook != nil {
+		hook := s.hook
+		s.hook = nil
+		hook()
+	}
+}
+
+// Delete runs the hook before the first key blob removal, then delegates.
+func (s *beforeBlobRemovalStorage) Delete(ctx context.Context, key string) error {
+	s.runHook(key)
+	return s.Backend.Delete(ctx, key)
+}
+
+// CompareAndDelete runs the hook before the first key blob removal, then
+// delegates.
+func (s *beforeBlobRemovalStorage) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	s.runHook(key)
+	return s.Backend.(storage.CompareAndDeleter).CompareAndDelete(ctx, key, expected)
+}
+
+// TestDeleteKey_BlobRemovalKeepsReplacementKey: when, after DeleteKey has
+// removed the metadata record (or found only a marker), another instance
+// finishes the delete and a third creates a key under the same identifier,
+// the first DeleteKey must leave that new key whole.
+func TestDeleteKey_BlobRemovalKeepsReplacementKey(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		markerOnly bool
+	}{
+		{name: "existing key", markerOnly: false},
+		{name: "marker left by an interrupted delete", markerOnly: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			keyStorage := storage.New()
+			bes := sharedBackends(t, keyStorage, 3)
+			deleter, other, creator := bes[0], bes[1], bes[2]
+			ctx := context.Background()
+			attrs := tenantRSAAttrs("tenant-a", "replaced-mid-delete.com")
+			if _, err := deleter.GenerateKey(ctx, attrs); err != nil {
+				t.Fatalf("GenerateKey failed: %v", err)
+			}
+			if tc.markerOnly {
+				record, err := keyStorage.Get(ctx, metadataPath(attrs.ID()))
+				if err != nil {
+					t.Fatalf("reading the record: %v", err)
+				}
+				if err := keyStorage.Put(ctx, deleteIntentPath(attrs.ID()), record); err != nil {
+					t.Fatalf("writing the marker: %v", err)
+				}
+				if err := keyStorage.Delete(ctx, metadataPath(attrs.ID())); err != nil {
+					t.Fatalf("removing the record: %v", err)
+				}
+			}
+
+			created := false
+			deleter.storage = &beforeBlobRemovalStorage{Backend: keyStorage, hook: func() {
+				if err := other.DeleteKey(ctx, attrs); err != nil {
+					t.Errorf("DeleteKey on the other instance failed: %v", err)
+				}
+				_, err := creator.GenerateKey(ctx, attrs)
+				created = err == nil
+			}}
+			_ = deleter.DeleteKey(ctx, attrs)
+			if !created {
+				t.Fatal("the replacement key was not created")
+			}
+
+			if _, err := storage.GetKey(ctx, keyStorage, attrs.ID()); err != nil {
+				t.Fatalf("the replacement's key blob was removed: %v", err)
+			}
+			if _, err := keyStorage.Get(ctx, metadataPath(attrs.ID())); err != nil {
+				t.Fatalf("the replacement's metadata record was removed: %v", err)
+			}
+			requireKeyPurgeable(t, keyStorage, attrs)
+		})
+	}
+}
+
 // stopAfterRecordStorage fails every operation once a metadata record has been
 // removed, as a store does when the process removing it dies right after.
 type stopAfterRecordStorage struct {
