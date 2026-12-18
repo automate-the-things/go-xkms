@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"testing"
+
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
 )
 
 // launchQuoteRequest is ev as the public quote appraisal receives it.
@@ -235,38 +237,60 @@ func TestAppraiseQuote_PartialCoverageNamesTheVerifiedScope(t *testing.T) {
 func TestAppraiseHost_QuotedRegisterNotSelectedForReplayIsNotUnquoted(t *testing.T) {
 	w := newHostWorld(t)
 	log, launched, cumulative := twoIdenticalLaunches(t)
-	spanning := append([]MeasurementLogEntry(nil), log...)
-	for _, e := range log[:2] {
-		e.PCR = 17
-		spanning = append(spanning, e)
-	}
-	spanning = chainedLog(t, spanning)
-	w.putReferenceValues(t, "launch-pair-17", map[uint32][]byte{16: launched, 17: launched})
-	ev := w.hostEvidence(t, map[uint32][]byte{16: cumulative, 17: launched}, "launch-pair-17")
-	ev.PCRBank = "sha256"
-	ev.LaunchPCRs = []uint32{16}
-	ev.LaunchLog = spanning
-
-	host, err := w.app.AppraiseHost(w.ctx, w.tenant, ev)
+	results, err := NewResults(appraisaltest.NewMemoryStore())
 	if err != nil {
-		t.Fatalf("AppraiseHost: %v", err)
+		t.Fatalf("NewResults: %v", err)
 	}
-	if !host.Verified {
-		t.Fatalf("appraisal did not verify: %+v", host.Failures)
-	}
-	want := "replayed launch PCR 16 in bank sha256; logged and quoted but not selected for replay: PCR 17"
-	if got := launchLogScope(ev, []int{16, 17}); got != want {
-		t.Fatalf("launch-log basis %q, want %q", got, want)
-	}
-	// Only a register outside the verified selection is unquoted.
-	want = "replayed launch PCR 16 in bank sha256; logged but not quoted, unproven: PCR 17"
-	if got := launchLogScope(ev, []int{16}); got != want {
-		t.Fatalf("launch-log basis %q, want %q", got, want)
-	}
-	// A partial replay proves no launches: PCR 17 is logged and quoted but
-	// not replayed, so the result states none.
-	if host.LaunchEntries != nil || host.PolicyExceptions != nil {
-		t.Fatalf("a partial replay yielded entries %+v, exceptions %+v", host.LaunchEntries, host.PolicyExceptions)
+	WithResults(results)(w.app)
+	w.putReferenceValues(t, "launch-pair-17", map[uint32][]byte{16: launched, 17: launched})
+
+	for _, tc := range []struct {
+		name string
+		bank string
+		want string
+	}{
+		{
+			name: "SameBank",
+			bank: "sha256",
+			want: "replayed launch PCR 16 in bank sha256; logged and quoted but not selected for replay: PCR 17",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spanning := append([]MeasurementLogEntry(nil), log...)
+			for _, e := range log[:2] {
+				e.PCR, e.Bank = 17, tc.bank
+				if e.Kind == MeasurementLogAnchor {
+					e.Base = make([]byte, bankSize(t, tc.bank))
+				}
+				spanning = append(spanning, e)
+			}
+			spanning = chainedLog(t, spanning)
+			ev := w.hostEvidence(t, map[uint32][]byte{16: cumulative, 17: launched}, "launch-pair-17")
+			ev.PCRBank = "sha256"
+			ev.LaunchPCRs = []uint32{16}
+			ev.LaunchLog = spanning
+
+			host, err := w.app.AppraiseHost(w.ctx, w.tenant, ev)
+			if err != nil {
+				t.Fatalf("AppraiseHost: %v", err)
+			}
+			if !host.Verified {
+				t.Fatalf("appraisal did not verify: %+v", host.Failures)
+			}
+			// The basis is read from the result appraisal recorded, so a
+			// wrong selection handed to the scope would show here.
+			rec, found, err := results.Latest(w.ctx, w.tenant, w.ak.CertificatePEM())
+			if err != nil || !found {
+				t.Fatalf("Latest: found %v, err %v", found, err)
+			}
+			if got := launchLogCheck(t, rec.Result.Checks); got.Outcome != AppraisalPass || got.Reason != tc.want {
+				t.Fatalf("recorded launch-log check %+v, want pass with reason %q", got, tc.want)
+			}
+			// A partial replay proves no launches.
+			if tc.bank == ev.PCRBank && (host.LaunchEntries != nil || host.PolicyExceptions != nil) {
+				t.Fatalf("a partial replay yielded entries %+v, exceptions %+v", host.LaunchEntries, host.PolicyExceptions)
+			}
+		})
 	}
 }
 
@@ -382,7 +406,6 @@ func TestAppraiseHost_UnquotedLaunchRegisterInOtherBankIsAbsent(t *testing.T) {
 
 	assertHostLaunchLogAbsent(t, w, ev)
 }
-
 
 // Without a verified quote a present log is still judged on its chain: a
 // broken chain is forged, a sound one is absent.
