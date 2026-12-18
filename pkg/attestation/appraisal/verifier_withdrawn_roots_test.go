@@ -14,6 +14,7 @@
 package appraisal
 
 import (
+	"context"
 	"crypto/x509"
 	"testing"
 
@@ -53,7 +54,7 @@ func TestWithdrawnPlatformRoots_RootMovingBetweenWithdrawalsStaysWithdrawn(t *te
 		t.Fatal(err)
 	}
 	a := &Appraiser{platformRoots: &movingWithdrawalRoots{root: authority.Certificate}}
-	withdrawn, _, err := a.withdrawnPlatformRoots()
+	withdrawn, _, err := a.withdrawnPlatformRoots(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
