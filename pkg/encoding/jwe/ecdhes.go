@@ -267,17 +267,18 @@ func protectedMembers(compact string) ([]string, map[string]json.RawMessage, boo
 }
 
 // stringMember returns the header member name when it is present and a
-// JSON string.
+// JSON string (not null).
 func stringMember(members map[string]json.RawMessage, name string) (string, bool) {
 	raw, ok := members[name]
 	if !ok {
 		return "", false
 	}
-	var value string
-	if err := json.Unmarshal(raw, &value); err != nil {
+	// A JSON null decodes into a *string as nil, into a string as "".
+	var value *string
+	if err := json.Unmarshal(raw, &value); err != nil || value == nil {
 		return "", false
 	}
-	return value, true
+	return *value, true
 }
 
 // ecdhesGCMHeader reports whether protected header members are ones
@@ -330,11 +331,14 @@ func protectedPartyInfo(raw json.RawMessage, name string) ([]byte, error) {
 	if raw == nil {
 		return nil, nil
 	}
-	var str string
+	var str *string
 	if err := json.Unmarshal(raw, &str); err != nil {
 		return nil, &errs.Wrapped{Msg: fmt.Sprintf("invalid %s header", name), Err: err}
 	}
-	decoded, err := base64.RawURLEncoding.DecodeString(str)
+	if str == nil {
+		return nil, &errs.Message{Msg: fmt.Sprintf("invalid %s header: null", name)}
+	}
+	decoded, err := base64.RawURLEncoding.DecodeString(*str)
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: fmt.Sprintf("invalid %s header", name), Err: err}
 	}
