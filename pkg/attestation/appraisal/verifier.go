@@ -24,6 +24,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"sort"
@@ -1563,15 +1564,28 @@ func appraiseLaunchLog(ev *HostEvidence, selected []int) *HostAppraisalFailure {
 // exactly which launches the TPM covered. The text is bounded by the bank
 // size: registers outside the bank are named once, not one by one.
 func launchLogScope(ev *HostEvidence, selected []int) string {
+	// Coverage is tracked by bank and index: the quote signs only the
+	// registers of its own bank, so an entry in another bank is unquoted
+	// whatever its index.
 	var logged [maxQuotedPCRs]bool
+	otherBanks := map[string]*[maxQuotedPCRs]bool{}
 	outside := false
 	for i := range ev.LaunchLog {
-		pcr := ev.LaunchLog[i].PCR
-		if pcr < 0 || pcr >= maxQuotedPCRs {
+		e := &ev.LaunchLog[i]
+		if e.PCR < 0 || e.PCR >= maxQuotedPCRs {
 			outside = true
 			continue
 		}
-		logged[pcr] = true
+		if e.Bank == ev.PCRBank {
+			logged[e.PCR] = true
+			continue
+		}
+		bank := otherBanks[e.Bank]
+		if bank == nil {
+			bank = new([maxQuotedPCRs]bool)
+			otherBanks[e.Bank] = bank
+		}
+		bank[e.PCR] = true
 	}
 	var unquoted, unreplayed []uint32
 	for index, ok := range logged {
@@ -1589,6 +1603,15 @@ func launchLogScope(ev *HostEvidence, selected []int) string {
 	}
 	if len(unquoted) > 0 {
 		scope += "; logged but not quoted, unproven: PCR " + pcrList(unquoted)
+	}
+	for _, name := range slices.Sorted(maps.Keys(otherBanks)) {
+		var indices []uint32
+		for index, ok := range otherBanks[name] {
+			if ok {
+				indices = append(indices, uint32(index)) // #nosec G115 -- index < maxQuotedPCRs
+			}
+		}
+		scope += "; logged in bank " + name + ", not quoted, unproven: PCR " + pcrList(indices)
 	}
 	if outside {
 		scope += "; logged registers outside the bank are unproven"
