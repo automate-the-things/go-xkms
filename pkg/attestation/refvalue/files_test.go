@@ -351,6 +351,31 @@ func TestFiles_FolderWithOtherValuesIsRefused(t *testing.T) {
 	}
 }
 
+// TestFiles_FileWithOtherValuesIsRefused: an IMA entry carries a path and
+// a digest only, so a file whose measurement also states a security
+// version number, a version, flags, a raw value or any other condition is
+// refused: its digest alone would otherwise pass (#3471).
+func TestFiles_FileWithOtherValuesIsRefused(t *testing.T) {
+	file := sha256File("/usr/bin/bash")
+	for name, set := range map[string]func(*comid.Measurement){
+		"svn":           func(m *comid.Measurement) { m.SetSVN(2) },
+		"min svn":       func(m *comid.Measurement) { m.SetMinSVN(2) },
+		"version":       func(m *comid.Measurement) { m.SetVersion("1.2.3", swid.VersionSchemeSemVer) },
+		"flags":         func(m *comid.Measurement) { m.SetFlagsTrue(comid.FlagIsConfigured) },
+		"raw value":     func(m *comid.Measurement) { m.SetRawValueBytes([]byte("content"), nil) },
+		"serial number": func(m *comid.Measurement) { m.SetSerialNumber("A1") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			rv := fileReferenceValue(t, nil, file)
+			set(&rv.Measurements[0])
+			m := signFiles(t, []string{file.path}, rv)
+			if files, err := m.Files(); !errors.Is(err, ErrFileEntry) {
+				t.Fatalf("Files = %v, %v; want ErrFileEntry", files, err)
+			}
+		})
+	}
+}
+
 // TestFiles_TwoOSEnvironmentsAreRefused: file and folder entries signed for
 // two os-layer environments that differ in model, class or instance are
 // refused, by Files and by Folders, so a folder signed for one never

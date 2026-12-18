@@ -115,8 +115,10 @@ func sameEnvironment(a, b Environment) bool {
 }
 
 // ErrFileEntry reports a file entry that is not usable: a path that is not
-// absolute or is listed twice, or no SHA-256, SHA-384 or SHA-512 digest (or
-// two different digests of one algorithm).
+// absolute or is listed twice, no SHA-256, SHA-384 or SHA-512 digest (or
+// two different digests of one algorithm), or a value other than its
+// digests (a security version number, a version, flags, a raw value, ...:
+// a condition no IMA entry establishes).
 var ErrFileEntry = errors.New("refvalue: file entry is not usable")
 
 // File is the expected content of one file.
@@ -169,6 +171,12 @@ func fileEntry(meas Measurement) (File, error) {
 	path := meas.Key.String
 	if !strings.HasPrefix(path, "/") {
 		return File{}, &errs.Detail{Err: ErrFileEntry, Detail: strconv.Quote(path) + " is not an absolute path"}
+	}
+	if meas.SVN != nil || meas.MinSVN != nil || meas.RawValue != nil || meas.otherValues {
+		// An IMA entry carries a path and a digest only: a condition the
+		// signer attached to a file would never be applied, and its
+		// digest alone would pass (#3471).
+		return File{}, &errs.Detail{Err: ErrFileEntry, Detail: "file " + boundedQuote(path) + " states a value other than its digests, which no IMA entry establishes"}
 	}
 	f := File{Path: path, digests: make(map[crypto.Hash][]byte)}
 	for _, d := range meas.Digests {
@@ -248,6 +256,15 @@ func cleanFolder(folder string) bool {
 		}
 	}
 	return true
+}
+
+// boundedQuote quotes path, its first 64 bytes only when it is longer.
+func boundedQuote(path string) string {
+	const shown = 64
+	if len(path) <= shown {
+		return strconv.Quote(path)
+	}
+	return strconv.Quote(path[:shown]) + "..."
 }
 
 // CoMID map keys (draft-ietf-rats-corim) the path keys are found under.

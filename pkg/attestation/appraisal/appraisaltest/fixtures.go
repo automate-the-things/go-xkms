@@ -236,6 +236,10 @@ type FileDigest struct {
 	Path  string
 	Hash  crypto.Hash
 	Value []byte
+	// MinSVN, when not nil, is a minimum security version number the
+	// signer attaches to the file: a condition no IMA entry establishes,
+	// which the Verifier refuses on a file.
+	MinSVN *uint64
 }
 
 // folderValue is the raw value a folder entry carries: a CoRIM measurement
