@@ -21,7 +21,6 @@
 package server
 
 import (
-	"context"
 	"encoding/hex"
 	"testing"
 	"time"
@@ -51,7 +50,7 @@ func TestStartNoiseBootstrap_FIPSPublishesP256KeyOnly(t *testing.T) {
 
 	srv.grpcCABundler = &mockCABundlerForNoise{cert: selfSignedCert(t)}
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	_, err = srv.xkmsService.BootstrapListenerKeys(ctx)
 	require.ErrorIs(t, err, xkms.ErrBootstrapListenerNotEnabled)
