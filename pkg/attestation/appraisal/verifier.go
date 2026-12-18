@@ -1205,9 +1205,9 @@ var ErrIMALogIgnored = errors.New("appraisal: the response carries no ima-log ch
 var ErrIMALogVerdictContradicted = errors.New("appraisal: the response is verified but its ima-log check did not pass")
 
 // CheckIMALogAcknowledged returns ErrIMALogIgnored when req carries an IMA
-// list and result is nil, has no ima-log check, or has one whose outcome is
+// list and result is nil, has no ima-log check, or has any whose outcome is
 // skipped or unknown; it returns ErrIMALogVerdictContradicted when result is
-// verified and its ima-log check is not a pass. A client calls it on every
+// verified and any of its ima-log checks is not a pass. A client calls it on every
 // response before it accepts a verdict: during a rolling upgrade an older
 // server returns a verified result that never read the list.
 func CheckIMALogAcknowledged(req *AppraiseQuoteRequest, result *AttestationResult) error {
@@ -1217,25 +1217,31 @@ func CheckIMALogAcknowledged(req *AppraiseQuoteRequest, result *AttestationResul
 	if result == nil {
 		return ErrIMALogIgnored
 	}
+	// Every ima-log check counts: a passing one never hides another of
+	// the same response that did not pass.
+	seen, contradicted := false, false
 	for _, check := range result.Checks {
 		if check.Name != AppraisalCheckIMALog {
 			continue
 		}
+		seen = true
 		switch check.Outcome {
 		case AppraisalPass:
-			return nil
 		case AppraisalForged, AppraisalAbsent:
-			if result.Verified {
-				return ErrIMALogVerdictContradicted
-			}
-			return nil
+			contradicted = contradicted || result.Verified
 		default:
 			// Skipped or an outcome this client does not know: the
 			// server did not judge the list.
 			return ErrIMALogIgnored
 		}
 	}
-	return ErrIMALogIgnored
+	switch {
+	case !seen:
+		return ErrIMALogIgnored
+	case contradicted:
+		return ErrIMALogVerdictContradicted
+	}
+	return nil
 }
 
 // appraiseAKCertificate chains the AK certificate to the tenant's ak-root
