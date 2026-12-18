@@ -352,6 +352,12 @@ func TestVerifyRegisteredDeviceEndorsedDistinctAliasKey(t *testing.T) {
 	reference, err := verified.ApplicationReferenceIn(ctx, verifier, record)
 	require.NoError(t, err)
 	order := []entities.ACMEIdentifier{{Type: common.AuthzTypePermanentIdentifier, Value: vectorDeviceID}}
+	request, err := ParsePossessionCSR(csr)
+	require.NoError(t, err)
+	aliasUeid, err := dice.DeviceUeid(leaf)
+	require.NoError(t, err)
+	require.Equal(t, entities.ACMEIdentifier{Type: PossessionIdentifierType, Value: hex.EncodeToString(aliasUeid)}, request.Identifier(),
+		"the possession request and the alias name one device")
 	require.NoError(t, verified.VerifyPossessionCSR(csr, order, reference), "the alias key's possession request is accepted")
 	require.NoError(t, verified.ConfirmRegistration(ctx, verifier, record), "the registered DeviceID certificate still endorses the alias")
 
