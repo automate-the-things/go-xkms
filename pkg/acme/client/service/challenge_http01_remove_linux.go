@@ -25,13 +25,9 @@ import (
 // http01BeforeRestore (tests only) run just before the removal and the
 // restore.
 var (
-	http01RenameAside = func(dirfd int, token string, stagingfd int, aside string) error {
-		return renameNoReplace(dirfd, token, stagingfd, aside)
-	}
-	http01RestoreAside = func(stagingfd int, aside string, dirfd int, token string) error {
-		return renameNoReplace(stagingfd, aside, dirfd, token)
-	}
-	http01UnlinkAside = func(stagingfd int, aside string) error {
+	http01RenameAside  = renameNoReplace
+	http01RestoreAside = renameNoReplace
+	http01UnlinkAside  = func(stagingfd int, aside string) error {
 		return unix.Unlinkat(stagingfd, aside, 0)
 	}
 	http01AfterIdentityCheck func()
@@ -96,9 +92,16 @@ func renameNoReplace(fromfd int, from string, tofd int, to string) error {
 }
 
 // sameHTTP01File reports whether st names the file info describes.
+// sameHTTP01File reports whether st names the file info describes.
 func sameHTTP01File(info os.FileInfo, st *unix.Stat_t) bool {
 	s, ok := info.Sys().(*syscall.Stat_t)
-	return ok && uint64(s.Dev) == uint64(st.Dev) && uint64(s.Ino) == uint64(st.Ino) //nolint:unconvert // widths differ by architecture
+	return ok && statWord(s.Dev) == statWord(st.Dev) && statWord(s.Ino) == statWord(st.Ino)
+}
+
+// statWord widens a device or inode number, whose width differs by
+// architecture, for comparison.
+func statWord[T ~uint32 | ~uint64 | ~int32 | ~int64](v T) uint64 {
+	return uint64(v)
 }
 
 // removeOwned removes the token file only if the entry it removes is the
