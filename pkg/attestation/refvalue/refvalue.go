@@ -137,6 +137,11 @@ type Measurement struct {
 	MinSVN *uint64
 	// RawValue is the expected raw value, nil when absent.
 	RawValue []byte
+	// otherValues is set when the measurement states a value the fields
+	// above do not carry (a version, flags, a raw-value mask, an address,
+	// a serial number, a UEID, a UUID, integrity registers or an
+	// authorizing key): a folder never carries one (Folders).
+	otherValues bool
 }
 
 // Measurement key kinds, as Veraison names them.
@@ -890,6 +895,10 @@ func convertMeasurement(meas comid.Measurement) Measurement {
 			out.RawValue = bytes.Clone(b)
 		}
 	}
+	v := meas.Val
+	out.otherValues = v.Ver != nil || v.Flags != nil || v.RawValueMask != nil || v.MACAddr != nil ||
+		v.IPAddr != nil || v.SerialNumber != nil || v.UEID != nil || v.UUID != nil ||
+		v.IntegrityRegisters != nil || meas.AuthorizedBy != nil
 	return out
 }
 
