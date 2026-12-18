@@ -1123,7 +1123,8 @@ var _ types.KeyAdopter = (*Backend)(nil)
 // attrs.TenantID ("" is the system tenant), and the service layer admits
 // only the system administrator to it. The key is found by its fixed name,
 // the key ring and attrs.CN; it must be an ASYMMETRIC_SIGN key with the
-// algorithm attrs ask for, or for symmetric attributes an ENCRYPT_DECRYPT
+// algorithm attrs ask for, an RSA ASYMMETRIC_DECRYPT key of the size attrs
+// ask for (adopted with the purpose it has, see rsaAdoptPurpose), or for symmetric attributes an ENCRYPT_DECRYPT
 // GOOGLE_SYMMETRIC_ENCRYPTION key, and have an enabled version, else
 // ErrAdoptedKeyMismatch and nothing is written. With no key of that name it
 // returns ErrKeyNotFound. A key that already carries a label of ours is
@@ -1185,10 +1186,27 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) erro
 	if hasOurLabel(cryptoKey.Labels) {
 		return &errs.Detail{Err: ErrKeyTenantMismatch, Detail: fmt.Sprintf("key %q is already owned", attrs.CN)}
 	}
+	// An RSA key is adopted with the purpose it actually has: an existing
+	// ASYMMETRIC_DECRYPT key is adopted as a decryption key of the requested
+	// size, unless the request names a signing key; a request for an
+	// encryption key accepts only a decryption key.
+	got := cryptoKey.GetVersionTemplate().GetAlgorithm()
+	if attrs.KeyAlgorithm == x509.RSA && !attrs.IsSymmetric() {
+		wantPurpose, err = rsaAdoptPurpose(attrs, cryptoKey.Purpose)
+		if err != nil {
+			return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("%s: %v", keyName, err)}
+		}
+		if wantPurpose == kmspb.CryptoKey_ASYMMETRIC_DECRYPT {
+			if !rsaDecryptAlgorithms[rsaKeySize(attrs)][got] {
+				return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("%s has algorithm %s, want an RSA-OAEP decryption algorithm of %d bits", keyName, got, rsaKeySize(attrs))}
+			}
+			want = got
+		}
+	}
 	if cryptoKey.Purpose != wantPurpose {
 		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("%s has purpose %s, want %s", keyName, cryptoKey.Purpose, wantPurpose)}
 	}
-	if got := cryptoKey.GetVersionTemplate().GetAlgorithm(); got != want {
+	if got != want {
 		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("%s has algorithm %s, want %s", keyName, got, want)}
 	}
 	versionName, err := b.versionNameFor(ctx, cryptoKey, signingVersionStates)
@@ -2062,6 +2080,43 @@ func rsaSignAlgorithm(attrs *types.KeyAttributes) (kmspb.CryptoKeyVersion_Crypto
 		return 0, &errs.Detail{Err: ErrUnsupportedKeySize, Detail: fmt.Sprintf("RSA key size %d", keySize)}
 	}
 	return algorithm, nil
+}
+
+// rsaDecryptAlgorithms are the Cloud KMS RSA decryption algorithms an
+// adopted ASYMMETRIC_DECRYPT key may have, by key size: those Decrypter
+// accepts.
+var rsaDecryptAlgorithms = map[int]map[kmspb.CryptoKeyVersion_CryptoKeyVersionAlgorithm]bool{
+	types.RSAKeySize2048: {
+		kmspb.CryptoKeyVersion_RSA_DECRYPT_OAEP_2048_SHA256: true,
+		kmspb.CryptoKeyVersion_RSA_DECRYPT_OAEP_2048_SHA1:   true,
+	},
+	types.RSAKeySize3072: {
+		kmspb.CryptoKeyVersion_RSA_DECRYPT_OAEP_3072_SHA256: true,
+		kmspb.CryptoKeyVersion_RSA_DECRYPT_OAEP_3072_SHA1:   true,
+	},
+	types.RSAKeySize4096: {
+		kmspb.CryptoKeyVersion_RSA_DECRYPT_OAEP_4096_SHA256: true,
+		kmspb.CryptoKeyVersion_RSA_DECRYPT_OAEP_4096_SHA1:   true,
+	},
+}
+
+// rsaAdoptPurpose is the purpose an RSA key named by attrs is adopted with,
+// given the purpose the existing CryptoKey has: a request for an encryption
+// key wants ASYMMETRIC_DECRYPT, a request for a signing key wants
+// ASYMMETRIC_SIGN, and any other request takes the key's own purpose when
+// it is one of those two.
+func rsaAdoptPurpose(attrs *types.KeyAttributes, has kmspb.CryptoKey_CryptoKeyPurpose) (kmspb.CryptoKey_CryptoKeyPurpose, error) {
+	switch attrs.KeyType {
+	case types.KeyTypeEncryption:
+		return kmspb.CryptoKey_ASYMMETRIC_DECRYPT, nil
+	case types.KeyTypeSigning:
+		return kmspb.CryptoKey_ASYMMETRIC_SIGN, nil
+	}
+	switch has {
+	case kmspb.CryptoKey_ASYMMETRIC_SIGN, kmspb.CryptoKey_ASYMMETRIC_DECRYPT:
+		return has, nil
+	}
+	return 0, fmt.Errorf("purpose %s is not an RSA signing or decryption purpose", has)
 }
 
 // signatureAlgorithm maps a GCP KMS key version algorithm to the x509
