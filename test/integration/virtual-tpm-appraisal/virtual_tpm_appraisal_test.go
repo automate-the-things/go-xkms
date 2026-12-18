@@ -78,16 +78,22 @@ type recorded struct {
 	ReferenceValuesName string `json:"reference-values-name"`
 	ReferenceValues     []byte `json:"reference-values"`
 
-	HostEK     []byte                      `json:"host-ek"`
-	HostAK     []byte                      `json:"host-ak"`
-	HostResult appraisal.AttestationResult `json:"host-result"`
-	HostClock  appraisal.QuoteClock        `json:"host-quote-clock"`
-	VTPMEK     []byte                      `json:"vtpm-ek"`
-	VTPMAK     []byte                      `json:"vtpm-ak"`
-	Binding    *vtpmappraisal.Quote        `json:"binding"`
-	Other      *vtpmappraisal.Quote        `json:"other-host-binding"`
-	Quote      *vtpmappraisal.Quote        `json:"quote"`
-	Generation uint64                      `json:"generation"`
+	// The host's evidence: its EK and AK certificates, its quote over
+	// HostNonce and the host's signed reference values. The host result
+	// the vm layer rests on is the one AppraiseHost stores for it at the
+	// recorded clock, never a recorded verdict.
+	HostEK                  []byte               `json:"host-ek"`
+	HostAK                  []byte               `json:"host-ak"`
+	HostNonce               []byte               `json:"host-nonce"`
+	HostQuote               *vtpmappraisal.Quote `json:"host-quote"`
+	HostReferenceValuesName string               `json:"host-reference-values-name"`
+	HostReferenceValues     []byte               `json:"host-reference-values"`
+	VTPMEK                  []byte               `json:"vtpm-ek"`
+	VTPMAK                  []byte               `json:"vtpm-ak"`
+	Binding                 *vtpmappraisal.Quote `json:"binding"`
+	Other                   *vtpmappraisal.Quote `json:"other-host-binding"`
+	Quote                   *vtpmappraisal.Quote `json:"quote"`
+	Generation              uint64               `json:"generation"`
 }
 
 // generations is a GenerationSource over a map keyed by the whole VM name.
@@ -96,6 +102,15 @@ type generations map[vtpmappraisal.VMRef]uint64
 func (g generations) Generation(_ context.Context, vm vtpmappraisal.VMRef) (uint64, bool, error) {
 	n, ok := g[vm]
 	return n, ok, nil
+}
+
+// pcrsOf is q's register values keyed as the host evidence keys them.
+func pcrsOf(q *vtpmappraisal.Quote) map[uint32][]byte {
+	out := make(map[uint32][]byte, len(q.PCRs))
+	for i, v := range q.PCRs {
+		out[uint32(i)] = v
+	}
+	return out
 }
 
 func parse(t *testing.T, der []byte) *x509.Certificate {
@@ -130,7 +145,11 @@ func load(t *testing.T) (*recorded, *vtpmappraisal.Evidence, *vtpmappraisal.Appr
 	if err != nil {
 		t.Fatalf("store: %v", err)
 	}
-	quotes, err := appraisal.NewAppraiser(store, appraisal.WithClock(now))
+	stored, err := appraisal.NewResults(appraisaltest.NewMemoryStore())
+	if err != nil {
+		t.Fatalf("results: %v", err)
+	}
+	quotes, err := appraisal.NewAppraiser(store, appraisal.WithClock(now), appraisal.WithResults(stored))
 	if err != nil {
 		t.Fatalf("appraiser: %v", err)
 	}
@@ -143,22 +162,44 @@ func load(t *testing.T) (*recorded, *vtpmappraisal.Evidence, *vtpmappraisal.Appr
 			t.Fatalf("endorse %s: %v", e.Name, err)
 		}
 	}
-	if _, err := quotes.PutReferenceValues(ctx, rec.Tenant, &appraisal.PutReferenceValuesRequest{Name: rec.ReferenceValuesName, SignedCoRIM: rec.ReferenceValues}); err != nil {
-		t.Fatalf("reference values: %v", err)
+	for name, corim := range map[string][]byte{rec.ReferenceValuesName: rec.ReferenceValues, rec.HostReferenceValuesName: rec.HostReferenceValues} {
+		if _, err := quotes.PutReferenceValues(ctx, rec.Tenant, &appraisal.PutReferenceValuesRequest{Name: name, SignedCoRIM: corim}); err != nil {
+			t.Fatalf("reference values %s: %v", name, err)
+		}
 	}
-	stored, err := appraisal.NewResults(appraisaltest.NewMemoryStore())
+	// The host appraisal itself, at the recorded clock: the result it
+	// stores, with the root class it derives from the recorded host
+	// certificates, is the host result the vm layer rests on.
+	hostAK, hostEK := parse(t, rec.HostAK), parse(t, rec.HostEK)
+	host, err := quotes.AppraiseHost(ctx, rec.Tenant, &appraisal.HostEvidence{
+		ReferenceValues: rec.HostReferenceValuesName,
+		AKCertificate:   hostAK,
+		EKCertificate:   hostEK,
+		Nonce:           rec.HostNonce,
+		Quoted:          rec.HostQuote.Attest,
+		Signature:       rec.HostQuote.Signature,
+		PCRs:            pcrsOf(rec.HostQuote),
+	})
 	if err != nil {
-		t.Fatalf("results: %v", err)
+		t.Fatalf("AppraiseHost recorded host evidence: %v", err)
 	}
-	hostResult := rec.HostResult
-	if err := stored.Record(ctx, rec.Tenant, rec.HostAK, &hostResult, rec.HostClock); err != nil {
-		t.Fatalf("record host result: %v", err)
+	if !host.Verified || len(host.Failures) != 0 {
+		t.Fatalf("host appraisal = %+v, want verified with no failures", host)
+	}
+	hostRecord, found, err := stored.Latest(ctx, rec.Tenant, rec.HostAK)
+	if err != nil || !found {
+		t.Fatalf("the host appraisal stored no result: found=%v err=%v", found, err)
+	}
+	// The host EK chains to the tenant's ek-root, the manufacturer: the
+	// host appraisal derives a hardware-rooted result from the recorded
+	// certificates.
+	if hostRecord.Result.RootClass != claims.RootHardwareRooted {
+		t.Fatalf("stored host root class = %q, want %q", hostRecord.Result.RootClass, claims.RootHardwareRooted)
 	}
 	intermediate := parse(t, rec.EndorsementIntermediate)
-	hostEK := parse(t, rec.HostEK)
 	ev := &vtpmappraisal.Evidence{
 		Tenant:            rec.Tenant,
-		HostAKCertificate: parse(t, rec.HostAK),
+		HostAKCertificate: hostAK,
 		HostEKCertificate: hostEK,
 		Binding:           rec.Binding,
 		VTPMEKCertificate: parse(t, rec.VTPMEK),
@@ -358,6 +399,15 @@ func TestVirtualTPMAppraisal_Record(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sign CoRIM: %v", err)
 	}
+	hostPCRs := appraisaltest.PCRValues(0, 7)
+	hostCoRIM, err := appraisaltest.SignCoRIM(hostPCRs, signerKey, []*x509.Certificate{signer})
+	if err != nil {
+		t.Fatalf("sign host CoRIM: %v", err)
+	}
+	hostNonce := make([]byte, 32)
+	if _, err := rand.Read(hostNonce); err != nil {
+		t.Fatalf("host nonce: %v", err)
+	}
 
 	// The host's software TPM and a second host's software TPM.
 	hostEKKey, hostAKKey, otherAKKey := r.key(), r.key(), r.key()
@@ -406,24 +456,14 @@ func TestVirtualTPMAppraisal_Record(t *testing.T) {
 		ReferenceValues:         corim,
 		HostEK:                  hostEK.Raw,
 		HostAK:                  hostAK.Certificate.Raw,
-		HostResult: appraisal.AttestationResult{
-			ID: "host-appraisal-1",
-			// The host EK chains to the tenant's ek-root, the manufacturer:
-			// the host appraisal stored a hardware-rooted, affirming result.
-			RootClass: claims.RootHardwareRooted,
-			Verified:  true,
-			Checks: []appraisal.AppraisalCheck{
-				{Name: appraisal.AppraisalCheckAKCertificate, Outcome: appraisal.AppraisalPass},
-				{Name: appraisal.AppraisalCheckQuote, Outcome: appraisal.AppraisalPass},
-				{Name: appraisal.AppraisalCheckEventLog, Outcome: appraisal.AppraisalSkipped},
-				{Name: appraisal.AppraisalCheckBaseline, Outcome: appraisal.AppraisalPass},
-			},
-			ReferenceValues: "host-golden",
-			AppraisedAt:     recordedClock.Add(-time.Minute),
-		},
-		// appraisaltest.SignQuote stamps TPM clock 1, reset 0, restart 0.
-		HostClock:  appraisal.QuoteClock{Clock: 1},
-		VTPMEK:     vtpmEK.Raw,
+		// The host's quote of its boot registers and the host's signed
+		// reference values for them: the test appraises them, so the host
+		// verdict is derived, not recorded.
+		HostNonce:               hostNonce,
+		HostQuote:               r.quote(hostAK, hostNonce, hostPCRs),
+		HostReferenceValuesName: "host-golden",
+		HostReferenceValues:     hostCoRIM,
+		VTPMEK:                  vtpmEK.Raw,
 		VTPMAK:     vtpmAK.Certificate.Raw,
 		Binding:    r.quote(hostAK, qualifying, appraisaltest.PCRValues(0, 7)),
 		Other:      r.quote(otherAK, qualifying, appraisaltest.PCRValues(0, 7)),
