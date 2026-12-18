@@ -207,7 +207,6 @@ func TestDaemon_OfflineRootEmptyStoreServesImportThenTLS(t *testing.T) {
 	require.NoError(t, err)
 }
 
-
 // TestDaemon_OfflineRootLocalImportWithoutAdministrator (#3426): a fresh
 // deployment has no administrator until first-boot runs after the import, so
 // no caller can use the protected import API. The daemon writes the signing
