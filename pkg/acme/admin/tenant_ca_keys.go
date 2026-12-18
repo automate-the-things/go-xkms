@@ -156,7 +156,12 @@ func (s *TenantAwareAdminService) loadTenantCAs(ctx context.Context, tenantID st
 		return nil
 	}
 	tenant, err := s.tenantDAO.Get(ctx, entities.StringToEntityID(tenantID))
-	if err != nil || tenant == nil {
+	if err != nil && !isNotFoundError(err) {
+		// The record may name CAs of the tenant's own: without it the
+		// tenant must not fall back to the global CA.
+		return fmt.Errorf("read tenant %s record: %w", tenantID, err)
+	}
+	if tenant == nil {
 		// A tenant without a local record has no CAs to load.
 		s.logger.Debug("no tenant record to load CAs from",
 			slog.String("tenant_id", tenantID),
