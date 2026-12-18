@@ -263,6 +263,9 @@ func frostInvalid(detail string) error {
 // stored for the caller's tenant; in dealer mode every participant's package
 // is returned and nothing is stored.
 func (s *XKMSService) FrostGenerateKey(ctx context.Context, req *FrostGenerateKeyRequest) (resp *FrostGenerateKeyResponse, err error) {
+	if err := requireIdentity(ctx, "frost generate key"); err != nil {
+		return nil, err
+	}
 	start := time.Now()
 	defer func() { recordServiceOp(metrics.OpGenerate, frostMetricsBackend, start, err) }()
 
@@ -374,6 +377,9 @@ func frostDeal(req *FrostGenerateKeyRequest, keyID string, algorithm types.Frost
 // tenant, replacing that tenant's key of the same ID if it has one. An import
 // can never reach another tenant's key.
 func (s *XKMSService) FrostImportKey(ctx context.Context, req *FrostImportKeyRequest) (err error) {
+	if err := requireIdentity(ctx, "frost import key"); err != nil {
+		return err
+	}
 	start := time.Now()
 	defer func() { recordServiceOp(metrics.OpImport, frostMetricsBackend, start, err) }()
 
@@ -463,6 +469,9 @@ func (s *XKMSService) FrostListKeys(ctx context.Context) (keys []FrostKeyInfo, e
 
 // FrostGetKey describes the caller's tenant's FROST key keyID.
 func (s *XKMSService) FrostGetKey(ctx context.Context, keyID string) (info *FrostKeyInfo, err error) {
+	if err := requireIdentity(ctx, "frost get key"); err != nil {
+		return nil, err
+	}
 	start := time.Now()
 	defer func() { recordServiceOp(metrics.OpGet, frostMetricsBackend, start, err) }()
 
@@ -497,6 +506,9 @@ func frostDescribe(ctx context.Context, be *frost.FrostBackend, attrs *types.Key
 
 // FrostDeleteKey deletes the caller's tenant's FROST key keyID.
 func (s *XKMSService) FrostDeleteKey(ctx context.Context, keyID string) (err error) {
+	if err := requireIdentity(ctx, "frost delete key"); err != nil {
+		return err
+	}
 	start := time.Now()
 	defer func() { recordServiceOp(metrics.OpDelete, frostMetricsBackend, start, err) }()
 
@@ -542,6 +554,9 @@ func (s *XKMSService) frostStorageKeyID(ctx context.Context, keyID string) (*fro
 // FrostGenerateNonces runs Round 1 for the caller's tenant's key keyID: it
 // returns this participant's secret nonces and public commitments.
 func (s *XKMSService) FrostGenerateNonces(ctx context.Context, keyID string) (nonces *frost.NoncePackage, err error) {
+	if err := requireIdentity(ctx, "frost generate nonces"); err != nil {
+		return nil, err
+	}
 	start := time.Now()
 	defer func() { recordServiceOp(metrics.OpSign, frostMetricsBackend, start, err) }()
 
@@ -559,6 +574,9 @@ func (s *XKMSService) FrostGenerateNonces(ctx context.Context, keyID string) (no
 // FrostSignRound runs Round 2 for the caller's tenant's key: it returns this
 // participant's signature share over req.Message.
 func (s *XKMSService) FrostSignRound(ctx context.Context, req *FrostSignRoundRequest) (share *frost.SignatureShare, err error) {
+	if err := requireIdentity(ctx, "frost sign round"); err != nil {
+		return nil, err
+	}
 	start := time.Now()
 	defer func() { recordServiceOp(metrics.OpSign, frostMetricsBackend, start, err) }()
 
@@ -643,6 +661,9 @@ func (s *XKMSService) admitFrostSign(ctx context.Context, req *FrostSignRoundReq
 // FrostAggregate combines signature shares into the group signature of the
 // caller's tenant's key req.KeyID, verifying it when req.Verify is set.
 func (s *XKMSService) FrostAggregate(ctx context.Context, req *FrostAggregateRequest) (resp *FrostAggregateResponse, err error) {
+	if err := requireIdentity(ctx, "frost aggregate"); err != nil {
+		return nil, err
+	}
 	start := time.Now()
 	defer func() { recordServiceOp(metrics.OpSign, frostMetricsBackend, start, err) }()
 
@@ -680,6 +701,9 @@ func (s *XKMSService) FrostAggregate(ctx context.Context, req *FrostAggregateReq
 // result, not an error; the error is reserved for a key the caller's tenant
 // does not hold and a request that cannot be served.
 func (s *XKMSService) FrostVerify(ctx context.Context, keyID string, message, signature []byte) (resp *FrostVerifyResponse, err error) {
+	if err := requireIdentity(ctx, "frost verify"); err != nil {
+		return nil, err
+	}
 	start := time.Now()
 	defer func() { recordServiceOp(metrics.OpVerify, frostMetricsBackend, start, err) }()
 
