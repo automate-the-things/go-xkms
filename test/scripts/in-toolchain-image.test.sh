@@ -29,6 +29,16 @@ cat >"$WORK/bin/docker" <<'EOF'
 # `sh -c` command; start runs that command with only those values set.
 # run maps each `-v <volume>:<path>` to $FAKE_VOLS/<volume> under a fake root
 # and runs a `sh -c` command with its /c and /m arguments moved into that root.
+# FAKE_IDENTITY=1 (the production-identity case, run as root): each
+# `sh -c` runs under setpriv as the --user it was given, holding only the
+# --cap-add capabilities (none for the stage), with no new privileges.
+priv() {
+  if [ -z "${FAKE_IDENTITY:-}" ]; then "${@:3}"; return; fi
+  b=-all
+  for c in $2; do b="$b,+$(printf '%s' "$c" | tr '[:upper:]' '[:lower:]')"; done
+  setpriv --reuid="${1%%:*}" --regid="${1#*:}" --clear-groups --bounding-set="$b" --inh-caps=-all --no-new-privs "${@:3}"
+}
+user=0:0 caps=
 case $1 in
   run)
     shift
@@ -43,7 +53,9 @@ case $1 in
           mkdir -p "$root$(dirname "${rest%%:*}")"
           ln -s "$src" "$root${rest%%:*}"
           shift 2 ;;
-        --network | --cap-drop | --cap-add | --security-opt | --user) shift 2 ;;
+        --user) user=$2; shift 2 ;;
+        --cap-add) caps="$caps $2"; shift 2 ;;
+        --network | --cap-drop | --security-opt) shift 2 ;;
         sh)
           if [ "${2:-}" = -c ]; then
             # A literal /c/ in the script (main's chown loop) moves too.
@@ -51,7 +63,7 @@ case $1 in
             shift 3
             argv=()
             for a in "$@"; do case $a in /c | /m) argv+=("$root$a") ;; *) argv+=("$a") ;; esac; done
-            sh -c "$script" "${argv[@]}"
+            priv "$user" "$caps" sh -c "$script" "${argv[@]}"
             exit $?
           fi
           shift ;;
@@ -68,6 +80,7 @@ case $1 in
     mounts=()
     while [ "$#" -gt 0 ]; do
       case $1 in
+        --user) printf '%s' "$2" >"$FAKE_STATE/user"; shift 2 ;;
         -v) case $2 in *:/cache/*) mounts+=("${2%%:*}=${2#*:}") ;; esac; shift 2 ;;
         --env)
           # A cache variable names the fake volume's directory.
@@ -89,7 +102,9 @@ case $1 in
     for v in GOMODCACHE GOPATH GOFLAGS GOPROXY GOSUMDB GOCACHE; do
       if [ -n "${!v+x}" ]; then go_env+=("$v=${!v}"); fi
     done
-    exec env -i PATH="$PATH" FAKE_STATE="$FAKE_STATE" "${go_env[@]}" "${envs[@]}" sh -c "$(cat "$FAKE_STATE/cmd")" ;;
+    cmd=$(cat "$FAKE_STATE/cmd")
+    priv "$(cat "$FAKE_STATE/user")" "" env -i PATH="$PATH" FAKE_STATE="$FAKE_STATE" "${go_env[@]}" "${envs[@]}" sh -c "$cmd"
+    exit $? ;;
 esac
 echo "fake docker: unexpected $*" >&2
 exit 99
@@ -130,6 +145,76 @@ export FAKE_VOLS="$WORK/vols"
 # non-root run can chown to it.
 juid=$(id -u)
 if [ "$juid" = 0 ]; then juid=10001; fi
+
+# --- #3356 (5): the claim helper and the stage under production identities --
+# The cases below give the fake containers this process's identity, so they
+# never show what uid 10001 with no capabilities, or root holding CHOWN
+# alone, can reach. This case runs both as in production (setpriv: the
+# --user, only the --cap-add capabilities, no new privileges) on real
+# directories with real owners, as root: in-process when the test is root,
+# else through `sudo -n` when that needs no password, else it is SKIPPED by
+# name.
+identity_case() {
+	local kv="$WORK/vols-id" ib="$WORK/bin-id" ju=10001 v o
+	chmod 755 "$WORK" "$WORK/src"
+	mkdir -p "$kv" "$ib" "$WORK/scratch-id"
+	chmod 755 "$kv"
+	chmod 1777 "$WORK/scratch-id"
+	ln -sf "$WORK/bin/docker" "$ib/docker"
+	v="$kv/src-ci-cache-pr-u$ju"
+	# idjob <stage command> -- one pr job as uid $ju; sets OUT and RC.
+	idjob() {
+		rm -rf "$FAKE_STATE"
+		mkdir -p "$FAKE_STATE"
+		chmod 755 "$FAKE_STATE"
+		OUT=$(cd "$WORK/src" && env -u GOCACHE -u GOLANGCI_LINT_CACHE -u GOMODCACHE PATH="$ib:$PATH" FAKE_IDENTITY=1 \
+			IN_IMAGE_CPUS=2 IN_IMAGE_NETWORK=bridge IN_IMAGE_SCRATCH="$WORK/scratch-id" IN_IMAGE_UID="$ju" FAKE_VOLS="$kv" \
+			"$SCRIPT" toolchain:test "$1" 2>&1)
+		RC=$?
+	}
+	# idrun <user> <caps...> -- <script>: a helper container on the golangci
+	# volume at /c/x, as <user> holding only <caps>; prints its exit status.
+	idrun() {
+		local u=$1 a=()
+		shift
+		while [ "$1" != -- ]; do a+=(--cap-add "$1"); shift; done
+		(cd "$WORK/src" && PATH="$ib:$PATH" FAKE_IDENTITY=1 FAKE_VOLS="$kv" docker run --rm --network none --cap-drop ALL "${a[@]}" \
+			--security-opt no-new-privileges:true --user "$u" -v "src-ci-cache-pr-u$ju-golangci:/c/x" toolchain:test sh -c "$2" probe /c >/dev/null 2>&1)
+		echo $?
+	}
+	# shellcheck disable=SC2016 # expands in the stage, not here
+	idjob 'id -u >"$GOCACHE/whoami"; mkdir -m 700 "$GOCACHE/d7"; echo entry >"$GOCACHE/d7/e"; touch "$GOMODCACHE/m" "$GOLANGCI_LINT_CACHE/l"'
+	eq "a stage on new volumes, as uid $ju with no capabilities, exits 0" "0" "$RC"
+	eq "the stage ran as the job uid" "$ju" "$(cat "$v-gobuild/whoami" 2>/dev/null)"
+	for k in gobuild golangci gomod; do
+		eq "$k: root holding CHOWN alone gave the new top directory to $ju" "$ju:$ju 755" "$(stat -c '%u:%g %a' "$v-$k")"
+	done
+	eq "the stage's mode-700 entry is its own" "$ju:$ju 700" "$(stat -c '%u:%g %a' "$v-gobuild/d7")"
+	# shellcheck disable=SC2016 # expands in the stage, not here
+	idjob 'cat "$GOCACHE/d7/e" >"$GOCACHE/read"'
+	eq "the next stage, as $ju, reads the mode-700 entry" "entry" "$(cat "$v-gobuild/read" 2>/dev/null)"
+	# Files with a distinct owner: a half copy, or a former job uid's.
+	rm -f "$v-golangci/l"
+	mkdir -m 700 "$v-golangci/foreign"
+	echo foreign >"$v-golangci/foreign/f"
+	chown -R 4242:4242 "$v-golangci"
+	# shellcheck disable=SC2016 # expands in the helper, not here
+	eq "root holding CHOWN alone cannot enter another uid's mode-700 directory" "1" "$(idrun 0:0 CHOWN -- 'ls "$1/x/foreign" >/dev/null && exit 0 || exit 1')"
+	# shellcheck disable=SC2016 # expands in the stage, not here
+	eq "uid $ju with no capabilities cannot read it either" "1" "$(idrun "$ju:$ju" -- 'cat "$1/x/foreign/f" >/dev/null && exit 0 || exit 1')"
+	idjob true
+	eq "so a volume another uid owns is refused, not used" "1" "$RC"
+	eq "the refusal names the volume and its owner" "yes" "$(grep -qF "the pr cache volume src-ci-cache-pr-u$ju-golangci is owned by 4242:4242, not the job's $ju:$ju" <<<"$OUT" && echo yes || echo no)"
+	eq "the refused volume keeps its owner" "4242:4242 4242:4242" "$(stat -c %u:%g "$v-golangci" "$v-golangci/foreign" | tr '\n' ' ' | sed 's/ $//')"
+	rm -rf "$kv"
+}
+if [ "${1:-}" = --identity ]; then
+	section "production identities (#3356)"
+	identity_case
+	printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
+	[ "$FAIL" -eq 0 ]
+	exit $?
+fi
 
 # run [VAR=value...] -- runs the script on a trivy scan from an empty
 # checkout, with a fresh fake-docker state; sets OUT and RC.
@@ -345,6 +430,18 @@ OUT=$(cd "$WORK/src" && PATH="$WORK/bin:$PATH" IN_IMAGE_CPUS=2 IN_IMAGE_NETWORK=
 	"$SCRIPT" toolchain:test true 2>&1)
 eq "a main job exits 0" "0" "$?"
 has "main's volume names carry no uid" "$FAKE_STATE/create.args" "src-ci-cache-main-gobuild:/cache/gobuild"
+
+section "production identities (#3356)"
+if [ "$(id -u)" = 0 ]; then
+	identity_case
+elif sudo -n true 2>/dev/null; then
+	idout=$(sudo -n bash "$ROOT/test/scripts/in-toolchain-image.test.sh" --identity 2>&1)
+	idrc=$?
+	printf '%s\n' "$idout" | sed -n 's/^  /    /p'
+	eq "the production-identity case passes as root (sudo -n)" "0" "$idrc"
+else
+	printf '  SKIP production identities: needs root or a password-free sudo -n\n'
+fi
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
