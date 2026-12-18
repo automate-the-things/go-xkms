@@ -297,16 +297,23 @@ func (s *XKMSService) DeleteTenant(ctx context.Context, tenantID string) error {
 		}
 		release = records.PrepareTenantRelease(ctx, tenantID)
 	}
-	if err := s.tenantService.DeleteTenant(ctx, tenantID); err != nil {
-		return err
+	deleteErr := s.tenantService.DeleteTenant(ctx, tenantID)
+	if deleteErr != nil {
+		// An error may come from cleanup after the deletion committed
+		// (its login keys, say): a tenant that is gone is still released,
+		// so a tenant made again under the ID inherits nothing.
+		if _, err := s.tenantService.GetTenant(ctx, tenantID); err == nil ||
+			!(errors.Is(err, qrdbsdk.ErrTenantMissing) || qrdbsdk.IsNotFound(err)) {
+			return deleteErr
+		}
 	}
 	release(ctx)
 	if records != nil {
 		if err := records.DeleteTenantRecord(ctx, tenantID); err != nil {
-			return &TenantRecordError{Op: "delete tenant record", TenantID: tenantID, Err: err}
+			return errors.Join(deleteErr, &TenantRecordError{Op: "delete tenant record", TenantID: tenantID, Err: err})
 		}
 	}
-	return nil
+	return deleteErr
 }
 
 // UpdateTenantEntitlements updates a tenant's feature entitlements (which
