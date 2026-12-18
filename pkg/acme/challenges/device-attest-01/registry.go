@@ -114,8 +114,10 @@ type RegisteredDeviceVerifier interface {
 	// ConfirmRegisteredDevice authorizes the device at finalization against
 	// record, the provisioning record the finalization read once
 	// (VerifiedAttestation.RegistrySnapshot), and refuses, under
-	// ErrDeviceNotAuthorized, a device whose key is no longer attestedSPKI or
-	// whose registered application reference the leaf's application evidence
+	// ErrDeviceNotAuthorized, a device whose record no longer vouches for
+	// attestedSPKI -- on the DeviceID certificate path, whose registered
+	// DeviceID certificate did not issue leaf -- or whose registered
+	// application reference the leaf's application evidence
 	// no longer matches. A nil record re-queries the registry for ueid.
 	ConfirmRegisteredDevice(ctx context.Context, record *ProvisionedDevice, ueid string, attestedSPKI []byte, leaf *x509.Certificate) error
 
@@ -187,11 +189,11 @@ func (v *TrustAnchorVerifier) RegisteredDevice(ctx context.Context, ueid string)
 	}, nil
 }
 
-// confirmRecord refuses a record whose key is no longer attestedSPKI, or
+// confirmRecord refuses a record that no longer vouches for attestedSPKI, or
 // whose registered application reference leaf's application evidence does
 // not match.
 func confirmRecord(record *ProvisionedDevice, attestedSPKI []byte, leaf *x509.Certificate) error {
-	current, err := record.deviceIDSPKI()
+	current, err := record.vouchedSPKI(leaf)
 	if err != nil {
 		return notAuthorized(err)
 	}
@@ -329,7 +331,9 @@ func (v *TrustAnchorVerifier) verifyEndorsedDevice(leaf *x509.Certificate, recor
 		}
 		return nil, err
 	}
-	return &VerifiedAttestation{Leaf: leaf, AttestedSPKI: bytes.Clone(deviceID.RawSubjectPublicKeyInfo), RootType: rootType, ClaimsV2: claimsV2}, nil
+	// The DeviceID key vouches for the alias key by signing the alias, and
+	// the alias key is the one the CSR carries (eat-profile.md §6.3.9).
+	return &VerifiedAttestation{Leaf: leaf, AttestedSPKI: bytes.Clone(leaf.RawSubjectPublicKeyInfo), RootType: rootType, ClaimsV2: claimsV2}, nil
 }
 
 // verifyDICEClaims runs dice.Verify over chain with the configured DICE policy
@@ -386,9 +390,10 @@ func (v *TrustAnchorVerifier) verifyDICEClaims(chain []*x509.Certificate, roots 
 	return evidence.RootType, evidence.ClaimsV2, nil
 }
 
-// deviceIDSPKI is the DER SubjectPublicKeyInfo the record vouches for: the
-// provisioned key, or the DeviceID certificate's key.
-func (d *ProvisionedDevice) deviceIDSPKI() ([]byte, error) {
+// vouchedSPKI is the DER SubjectPublicKeyInfo the record vouches for: the
+// provisioned key, or, on the DeviceID certificate path, the key of the alias
+// leaf the registered DeviceID certificate issued.
+func (d *ProvisionedDevice) vouchedSPKI(leaf *x509.Certificate) ([]byte, error) {
 	if len(d.DeviceIDKey) > 0 {
 		return d.DeviceIDKey, nil
 	}
@@ -396,7 +401,16 @@ func (d *ProvisionedDevice) deviceIDSPKI() ([]byte, error) {
 	if err != nil {
 		return nil, &errs.Joined{Lead: ErrProvisioningRecordInvalid, Detail: "the DeviceID certificate does not parse", Cause: err}
 	}
-	return deviceID.RawSubjectPublicKeyInfo, nil
+	if leaf == nil {
+		return nil, &errs.Detail{Err: ErrDeviceEndorsementInvalid, Detail: "no alias certificate to confirm the DeviceID certificate's endorsement of"}
+	}
+	if !bytes.Equal(leaf.RawIssuer, deviceID.RawSubject) {
+		return nil, &errs.Detail{Err: ErrDeviceEndorsementInvalid, Detail: "the alias certificate's issuer is not the registered DeviceID certificate's subject"}
+	}
+	if err := leaf.CheckSignatureFrom(deviceID); err != nil {
+		return nil, &errs.Joined{Lead: ErrDeviceEndorsementInvalid, Detail: "the registered DeviceID certificate did not issue the alias certificate", Cause: err}
+	}
+	return leaf.RawSubjectPublicKeyInfo, nil
 }
 
 // provisionedKey parses a provisioned DeviceID key, which must be ECDSA P-256:

@@ -252,7 +252,7 @@ func TestVerifyRegisteredDeviceEndorsed(t *testing.T) {
 	t.Run("an alias endorsed by the provisioned DeviceID certificate is accepted", func(t *testing.T) {
 		attested, err := fixture.verifier(t, DICEPolicy{}).VerifyRegisteredDevice(ctx, leaf, diceKeyAuth)
 		require.NoError(t, err)
-		assert.Equal(t, fixture.deviceID.RawSubjectPublicKeyInfo, attested.AttestedSPKI)
+		assert.Equal(t, leaf.RawSubjectPublicKeyInfo, attested.AttestedSPKI)
 		assert.Same(t, leaf, attested.Leaf)
 	})
 
@@ -498,10 +498,16 @@ func TestConfirmRegisteredDevice(t *testing.T) {
 		require.NoError(t, provisionedFor(t, deviceKey).ConfirmRegisteredDevice(ctx, nil, ueid, spki, nil))
 	})
 
-	t.Run("an unchanged DeviceID certificate confirms", func(t *testing.T) {
+	t.Run("an unchanged DeviceID certificate confirms the alias it issued", func(t *testing.T) {
 		fixture := newDICEFixture(t, nil, true, true, true)
+		leaf, err := x509.ParseCertificate(fixture.leafDER)
+		require.NoError(t, err)
 		v := fixture.verifier(t, DICEPolicy{})
-		require.NoError(t, v.ConfirmRegisteredDevice(ctx, nil, ueid, fixture.deviceID.RawSubjectPublicKeyInfo, nil))
+		require.NoError(t, v.ConfirmRegisteredDevice(ctx, nil, ueid, leaf.RawSubjectPublicKeyInfo, leaf))
+
+		err = v.ConfirmRegisteredDevice(ctx, nil, ueid, leaf.RawSubjectPublicKeyInfo, nil)
+		assert.ErrorIs(t, err, ErrDeviceNotAuthorized, "no alias to confirm the endorsement of")
+		assert.ErrorIs(t, err, ErrDeviceEndorsementInvalid)
 	})
 
 	t.Run("a withdrawn device is refused", func(t *testing.T) {
