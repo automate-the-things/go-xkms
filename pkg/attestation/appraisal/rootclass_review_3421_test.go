@@ -52,12 +52,12 @@ func TestRootClass_TenantEndorsementIntermediatePlatformRooted(t *testing.T) {
 				t.Fatalf("without the tenant's issuers: root class = %q, want %q", got, claims.RootHardwareRooted)
 			}
 			var asked []string
-			WithTenantEndorsementIntermediates(func(_ context.Context, tenant string) ([]*x509.Certificate, error) {
+			WithTenantEndorsementIntermediates(func(_ context.Context, tenant string) ([]*x509.Certificate, []*x509.Certificate, error) {
 				asked = append(asked, tenant)
 				if tenant != w.tenant {
-					return nil, nil
+					return nil, nil, nil
 				}
-				return []*x509.Certificate{nil, intermediate.Certificate}, nil
+				return []*x509.Certificate{nil, intermediate.Certificate}, nil, nil
 			})(w.app)
 			if got := w.rootClassOf(t, w.quoteRequest(t, chainPEM)); got != claims.RootPlatformRooted {
 				t.Fatalf("a tenant-issued EK: root class = %q, want %q", got, claims.RootPlatformRooted)
@@ -82,8 +82,8 @@ func TestRootClass_TenantEndorsementIntermediateSourceErrorFails(t *testing.T) {
 	ek := issueEK(t, w.manufacturer, false)
 	w.akNamingEK(t, ek, false)
 	boom := errors.New("tenant store unavailable")
-	WithTenantEndorsementIntermediates(func(context.Context, string) ([]*x509.Certificate, error) {
-		return nil, boom
+	WithTenantEndorsementIntermediates(func(context.Context, string) ([]*x509.Certificate, []*x509.Certificate, error) {
+		return nil, nil, boom
 	})(w.app)
 	if _, err := w.app.AppraiseQuote(w.ctx, w.tenant, w.quoteRequest(t, pemOf(ek))); !errors.Is(err, boom) {
 		t.Fatalf("AppraiseQuote error = %v, want %v", err, boom)
