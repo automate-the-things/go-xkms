@@ -73,3 +73,39 @@ func TestProtoRegister_LeavesOutDisabledIssueAKCertificate(t *testing.T) {
 		})
 	}
 }
+
+// nilEmbeddedKeystoreServiceServer embeds the Unimplemented type by a nil
+// pointer: any RPC it does not implement would dereference nil when called.
+type nilEmbeddedKeystoreServiceServer struct {
+	*ProtoUnimplementedKeystoreServiceServer
+}
+
+// TestProtoRegister_RefusesNilEmbeddedUnimplemented pins that both SDK
+// registration helpers run the generated registration check: a server that
+// embeds the Unimplemented type by a nil pointer is refused when it is
+// registered, as the generated RegisterKeystoreServiceServer refuses it,
+// rather than on the first RPC it does not implement (#3140).
+func TestProtoRegister_RefusesNilEmbeddedUnimplemented(t *testing.T) {
+	register := map[string]func(*grpc.Server, ProtoKeystoreServiceServer){
+		"ProtoRegister": ProtoRegister,
+		"ProtoRegisterKeystoreServiceServer": func(s *grpc.Server, impl ProtoKeystoreServiceServer) {
+			ProtoRegisterKeystoreServiceServer(s, impl)
+		},
+	}
+	for name, reg := range register {
+		t.Run(name, func(t *testing.T) {
+			server := grpc.NewServer()
+			panicked := func() (p bool) {
+				defer func() { p = recover() != nil }()
+				reg(server, &nilEmbeddedKeystoreServiceServer{})
+				return false
+			}()
+			if !panicked {
+				t.Fatal("a server embedding a nil *Unimplemented type was registered")
+			}
+			if _, ok := server.GetServiceInfo()["xkms.v1.KeystoreService"]; ok {
+				t.Fatal("KeystoreService registered for a refused server")
+			}
+		})
+	}
+}
