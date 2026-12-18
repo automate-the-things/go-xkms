@@ -14,6 +14,8 @@
 package keypolicy
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -59,6 +61,46 @@ type ReleaseCondition struct {
 type LaunchMeasurement struct {
 	Name   string `json:"name"`
 	Digest []byte `json:"digest"`
+}
+
+// releaseConditionFields and launchMeasurementFields are the decoded types
+// without their UnmarshalJSON methods.
+type (
+	releaseConditionFields  ReleaseCondition
+	launchMeasurementFields LaunchMeasurement
+)
+
+// UnmarshalJSON replaces c with the condition data gives. The condition is
+// decoded into fresh storage, so a field data omits is not kept from c and a
+// list c shares with another condition is never written into. A field the
+// condition does not define is refused, whatever decoder calls this, so an
+// unknown restriction is never ignored.
+func (c *ReleaseCondition) UnmarshalJSON(data []byte) error {
+	var f releaseConditionFields
+	if err := decodeStrict(data, &f); err != nil {
+		return err
+	}
+	*c = ReleaseCondition(f)
+	return nil
+}
+
+// UnmarshalJSON replaces m with the launch measurement data gives, refusing
+// a field it does not define.
+func (m *LaunchMeasurement) UnmarshalJSON(data []byte) error {
+	var f launchMeasurementFields
+	if err := decodeStrict(data, &f); err != nil {
+		return err
+	}
+	*m = LaunchMeasurement(f)
+	return nil
+}
+
+// decodeStrict decodes the JSON value data into v, refusing a field v does
+// not define.
+func decodeStrict(data []byte, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	return dec.Decode(v)
 }
 
 // MaxEvidenceAge returns MaxEvidenceAgeSeconds as a duration.
