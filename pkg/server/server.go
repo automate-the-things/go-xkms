@@ -2691,7 +2691,6 @@ func (s *Server) initializeCA() error {
 	return nil
 }
 
-
 // defaultCAAwaitRetryInterval is the retry interval of awaitIssuedTLSServerCert.
 const defaultCAAwaitRetryInterval = 5 * time.Second
 
