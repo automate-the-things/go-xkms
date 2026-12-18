@@ -70,7 +70,10 @@ func TestPKCS11ModuleGroupsRunEveryTestOnce(t *testing.T) {
 		t.Error(problem)
 	}
 
-	names, _ := integrationTestNames(t, filepath.Join(repoRoot, pkcs11ModuleSuiteDir))
+	names, unplaced := integrationTestNames(t, filepath.Join(repoRoot, pkcs11ModuleSuiteDir))
+	for _, name := range unplaced {
+		t.Errorf("%s in %s is named as a test but its signature is not func(*testing.T): the gate cannot place it in a PKCS11_MODULE_TEST_GROUPS group", name, pkcs11ModuleSuiteDir)
+	}
 	if len(names) == 0 {
 		t.Fatalf("found no integration-tagged top-level tests in %s", pkcs11ModuleSuiteDir)
 	}
@@ -271,8 +274,17 @@ func integrationTestNames(t *testing.T, dir string) (names, unplaced []string) {
 		}
 		for _, decl := range f.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
-			if ok && fn.Recv == nil && isTestFunc(fn) {
+			if !ok || fn.Recv != nil || !isTestName(fn.Name.Name) {
+				continue
+			}
+			if fn.Name.Name == "TestMain" && hasTestSignature(fn, "M") {
+				// go test runs TestMain(m *testing.M) as the package's main, not as a test.
+				continue
+			}
+			if hasTestSignature(fn, "T") {
 				names = append(names, fn.Name.Name)
+			} else {
+				unplaced = append(unplaced, fn.Name.Name)
 			}
 		}
 		return nil
@@ -323,10 +335,9 @@ func buildableWithIntegrationTag(t *testing.T, path string, f *ast.File) bool {
 	return true
 }
 
-// isTestFunc reports whether fn is a test go test runs: TestXxx(t *testing.T)
+// isTestName reports whether name is one go test reads as a test: TestXxx
 // where Xxx does not start with a lower-case letter.
-func isTestFunc(fn *ast.FuncDecl) bool {
-	name := fn.Name.Name
+func isTestName(name string) bool {
 	if !strings.HasPrefix(name, "Test") {
 		return false
 	}
@@ -336,6 +347,20 @@ func isTestFunc(fn *ast.FuncDecl) bool {
 			return false
 		}
 	}
+	return true
+}
+
+// hasTestSignature reports whether fn has the signature go test accepts for a
+// test (arg T) or a TestMain (arg M): one *arg or *pkg.arg parameter, no result
+// and no type parameters. go test reads the type by name only, as the testing package may be imported under any
+// name or with a dot.
+func hasTestSignature(fn *ast.FuncDecl, arg string) bool {
+	if fn.Type.TypeParams != nil && len(fn.Type.TypeParams.List) > 0 {
+		return false
+	}
+	if fn.Type.Results != nil && len(fn.Type.Results.List) > 0 {
+		return false
+	}
 	params := fn.Type.Params.List
 	if len(params) != 1 || len(params[0].Names) > 1 {
 		return false
@@ -344,6 +369,11 @@ func isTestFunc(fn *ast.FuncDecl) bool {
 	if !ok {
 		return false
 	}
-	sel, ok := star.X.(*ast.SelectorExpr)
-	return ok && sel.Sel.Name == "T"
+	switch x := star.X.(type) {
+	case *ast.Ident:
+		return x.Name == arg
+	case *ast.SelectorExpr:
+		return x.Sel.Name == arg
+	}
+	return false
 }

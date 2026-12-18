@@ -159,7 +159,7 @@ func TestIntegrationTestNamesNamesTestsItCannotPlace(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("plain_test.go", "import \"testing\"\n\nfunc TestPlain(t *testing.T) {}\n\nfunc helper(t *testing.T) {}\n\nfunc Testable() {}\n")
+	write("plain_test.go", "import \"testing\"\n\nfunc TestPlain(t *testing.T) {}\n\nfunc TestMain(m *testing.M) {}\n\nfunc helper(t *testing.T) {}\n\nfunc Testable() {}\n")
 	write("dot_test.go", "import . \"testing\"\n\nfunc TestDot(t *T) {}\n")
 	write("alias_test.go", "import \"testing\"\n\ntype TT = testing.T\n\nfunc TestAlias(t *TT) {}\n\nfunc TestValue(t testing.T) {}\n\nfunc TestNoArg() {}\n\nfunc TestTwo(a, b *testing.T) {}\n\nfunc TestResult(t *testing.T) error { return nil }\n\nfunc TestGeneric[P any](t *testing.T) {}\n")
 
