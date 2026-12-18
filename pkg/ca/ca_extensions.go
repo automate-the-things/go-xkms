@@ -742,25 +742,18 @@ func (ca *CA) storedCertificate(cn string) (*x509.Certificate, error) {
 	return stored, nil
 }
 
-// deleteRevokedKey deletes the key stored under attrs only while it is the
-// revoked certificate's key: its public key equals cert's, and no other
-// certificate stored under the same name (stored, a replacement issued
-// since) uses it. A key generated since under the same attributes, or one
-// a replacement certificate still uses, is kept. A key already gone is not
-// an error.
+// deleteRevokedKey deletes the key stored under attrs unless another
+// certificate uses it: the certificate stored under the revoked one's name
+// (stored, a replacement issued since) when it carries the same public key,
+// or any other unrevoked certificate the issued-key records name with the
+// same key. A key generated since under the same attributes was issued a
+// certificate of its own, which those records name, so it is kept too.
+//
+// The decision reads only public metadata (certificates and issued-key
+// records) and never opens the key: a password-protected key, whose password
+// the issued-key record does not keep, is deleted like any other. A key
+// already gone is not an error.
 func (ca *CA) deleteRevokedKey(ctx context.Context, cert *x509.Certificate, attrs *types.KeyAttributes, stored *x509.Certificate) error {
-	signer, err := ca.keyStore.Signer(ctx, attrs)
-	if err != nil {
-		if errors.Is(err, backendpkg.ErrKeyNotFound) {
-			return nil
-		}
-		return &errs.Wrapped{Msg: "ca: keystore read key failed", Err: err}
-	}
-	if !samePublicKey(signer.Public(), cert.PublicKey) {
-		slog.Info("ca: revoke delete-keys: the stored key is not the revoked certificate's; keeping it",
-			"serial", cert.SerialNumber.Text(10), "cn", cert.Subject.CommonName)
-		return nil
-	}
 	if stored != nil && stored.SerialNumber.Cmp(cert.SerialNumber) != 0 && samePublicKey(stored.PublicKey, cert.PublicKey) {
 		slog.Info("ca: revoke delete-keys: a replacement certificate uses the key; keeping it",
 			"serial", cert.SerialNumber.Text(10), "cn", cert.Subject.CommonName)
@@ -776,6 +769,9 @@ func (ca *CA) deleteRevokedKey(ctx context.Context, cert *x509.Certificate, attr
 		return nil
 	}
 	if err := ca.keyStore.DeleteKey(ctx, attrs); err != nil {
+		if errors.Is(err, backendpkg.ErrKeyNotFound) {
+			return nil
+		}
 		return &errs.Wrapped{Msg: "ca: keystore delete key failed", Err: err}
 	}
 	return nil
