@@ -333,7 +333,9 @@ func (r *Releaser) judge(rec *keypolicy.Record, a Appraisal, nonce []byte, issue
 // defines an omitted age. The configured maximum is compared as the duration
 // it was configured with, never rounded to whole seconds.
 func (r *Releaser) maxAge(cond *keypolicy.ReleaseCondition) time.Duration {
-	if d, given := cond.MaxEvidenceAge(); given {
+	// Validate has refused a given age that is not positive, so a zero age
+	// here is one the condition does not give.
+	if d := cond.MaxEvidenceAge(); d > 0 {
 		return d
 	}
 	return r.maxEvidenceAge
