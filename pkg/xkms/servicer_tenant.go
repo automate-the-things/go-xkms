@@ -303,7 +303,7 @@ func (s *XKMSService) DeleteTenant(ctx context.Context, tenantID string) error {
 		// (its login keys, say): a tenant that is gone is still released,
 		// so a tenant made again under the ID inherits nothing.
 		if _, err := s.tenantService.GetTenant(ctx, tenantID); err == nil ||
-			!(errors.Is(err, qrdbsdk.ErrTenantMissing) || qrdbsdk.IsNotFound(err)) {
+			(!errors.Is(err, qrdbsdk.ErrTenantMissing) && !qrdbsdk.IsNotFound(err)) {
 			return deleteErr
 		}
 	}
