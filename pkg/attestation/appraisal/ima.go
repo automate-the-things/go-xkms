@@ -501,13 +501,26 @@ func (c *imaCounts) summary() string {
 // an absolute path ending in "/". Paths are compared exactly. folders is
 // indexed once (folderSet), and only the directory prefixes of path, each
 // ending in "/", are looked up: the work is bounded by the path's length,
-// whatever the number of signed folders.
+// whatever the number of signed folders. A path with a ".." component
+// may name a file outside the folder its prefix names, so no folder
+// excuses it.
 func excused(folders map[string]bool, path string) bool {
-	if len(folders) == 0 {
+	if len(folders) == 0 || hasParentComponent(path) {
 		return false
 	}
 	for i := 0; i < len(path); i++ {
 		if path[i] == '/' && folders[path[:i+1]] {
+			return true
+		}
+	}
+	return false
+}
+
+
+// hasParentComponent reports whether path has a ".." component.
+func hasParentComponent(path string) bool {
+	for component := range strings.SplitSeq(path, "/") {
+		if component == ".." {
 			return true
 		}
 	}
