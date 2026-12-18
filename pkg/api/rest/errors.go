@@ -195,6 +195,18 @@ func clientErrorText(w http.ResponseWriter, err error, statusCode int) string {
 	return ErrInternalError.Error()
 }
 
+// writeUnauthenticated is the one place this transport answers a call the
+// service refused for carrying no caller identity: 401 Authentication
+// required, whichever group's writer sees it. It reports whether it wrote the
+// response; any other error is left to the group's writer.
+func writeUnauthenticated(w http.ResponseWriter, err error) bool {
+	if !errors.Is(err, auth.ErrUnauthenticated) {
+		return false
+	}
+	writeErrorWithMessage(w, ErrUnauthorized, "Authentication required", http.StatusUnauthorized)
+	return true
+}
+
 // mapErrorToStatusCode maps errors to HTTP status codes.
 func mapErrorToStatusCode(err error) int {
 	// Tenant entitlement / barrier-mode / quota denials propagated from the
@@ -269,6 +281,9 @@ func mapErrorToStatusCode(err error) int {
 // specially: it is surfaced as 421 Misdirected Request with the leader's Raft
 // coordinates so the client can retry against the leader.
 func handleError(w http.ResponseWriter, err error) {
+	if writeUnauthenticated(w, err) {
+		return
+	}
 	if nl, ok := xkms.AsNotLeader(err); ok {
 		writeNotLeader(w, nl)
 		return

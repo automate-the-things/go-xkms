@@ -23,7 +23,6 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
-	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
@@ -267,9 +266,7 @@ var platformStoreErrorResponses = []struct {
 // the platform-store service. Anything unclassified is a 500 carrying
 // fallback, never the error's own text.
 func platformStoreWriteServiceError(w http.ResponseWriter, err error, fallback string) {
-	// A context with no identity is refused (go-xkms#2664).
-	if errors.Is(err, auth.ErrUnauthenticated) {
-		platformStoreWriteJSONError(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
+	if writeUnauthenticated(w, err) {
 		return
 	}
 	if errors.Is(err, qrdbsdk.ErrTenantMissing) {

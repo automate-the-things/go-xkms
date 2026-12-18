@@ -108,6 +108,9 @@ var keyOpSentinelStatus = []struct {
 // operation failure, and CopyKey an existing destination key as
 // storage.ErrAlreadyExists (409). Anything that table does not know is a 500.
 func mapKeyOpError(w http.ResponseWriter, err error) {
+	if writeUnauthenticated(w, err) {
+		return
+	}
 	if nl, ok := xkms.AsNotLeader(err); ok {
 		writeNotLeader(w, nl)
 		return
