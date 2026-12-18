@@ -106,6 +106,26 @@ func kindsOf(formats *format.Registry) map[EndorsementKind]bool {
 	return kinds
 }
 
+// kinds is the set of endorsement kinds this appraiser takes: the kinds its
+// format registry names, read at the time of the call, or the fixed table
+// when it was built without one.
+func (a *Appraiser) kinds() map[EndorsementKind]bool {
+	if a.formats == nil {
+		return endorsementKinds
+	}
+	return kindsOf(a.formats)
+}
+
+// unknownKindError refuses kind by name and lists the kinds that are taken.
+func unknownKindError(kinds map[EndorsementKind]bool, kind EndorsementKind) error {
+	names := make([]string, 0, len(kinds))
+	for k := range kinds {
+		names = append(names, string(k))
+	}
+	sort.Strings(names)
+	return &EndorsementInvalidError{Reason: fmt.Sprintf("kind %q is not one of %s", string(kind), strings.Join(names, ", "))}
+}
+
 // certificateOnlyKinds are the endorsement kinds that anchor a certificate
 // chain, so a pinned public key cannot stand in for them.
 var certificateOnlyKinds = map[EndorsementKind]bool{
@@ -593,11 +613,7 @@ func (a *Appraiser) PutEndorsement(ctx context.Context, tenant string, req *PutE
 	if err := ValidateName(req.Name); err != nil {
 		return nil, err
 	}
-	kinds := endorsementKinds
-	if a.formats != nil {
-		kinds = kindsOf(a.formats)
-	}
-	certPEM, keyPEM, err := canonicalEndorsementOf(kinds, req)
+	certPEM, keyPEM, err := canonicalEndorsementOf(a.kinds(), req)
 	if err != nil {
 		return nil, err
 	}
@@ -632,12 +648,7 @@ func canonicalEndorsement(req *PutEndorsementRequest) (certPEM, keyPEM []byte, e
 // A kind outside them is refused by its name.
 func canonicalEndorsementOf(kinds map[EndorsementKind]bool, req *PutEndorsementRequest) (certPEM, keyPEM []byte, err error) {
 	if !kinds[req.Kind] {
-		names := make([]string, 0, len(kinds))
-		for kind := range kinds {
-			names = append(names, string(kind))
-		}
-		sort.Strings(names)
-		return nil, nil, &EndorsementInvalidError{Reason: fmt.Sprintf("kind %q is not one of %s", string(req.Kind), strings.Join(names, ", "))}
+		return nil, nil, unknownKindError(kinds, req.Kind)
 	}
 	hasCert, hasKey := len(req.CertificatePEM) > 0, len(req.PublicKeyPEM) > 0
 	if hasCert == hasKey {
@@ -699,6 +710,9 @@ func singlePEMBlock(data []byte) ([]byte, error) {
 func (a *Appraiser) ListEndorsements(ctx context.Context, tenant string, req *ListEndorsementsRequest) (*ListEndorsementsResponse, error) {
 	if req == nil {
 		req = &ListEndorsementsRequest{}
+	}
+	if kinds := a.kinds(); req.Kind != "" && !kinds[req.Kind] {
+		return nil, unknownKindError(kinds, req.Kind)
 	}
 	endorsements, err := a.loadEndorsements(ctx, tenant, req.Kind)
 	if err != nil {
@@ -1190,6 +1204,9 @@ func finishVerdict(result *AttestationResult) {
 func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, chainPEM []byte, now time.Time, result *AttestationResult) (crypto.PublicKey, *x509.Certificate, AppraisalCheck, string, error) {
 	if len(chainPEM) == 0 {
 		return nil, nil, absentCheck(AppraisalCheckAKCertificate, "no attestation key certificate in evidence"), "", nil
+	}
+	if !a.kinds()[EndorsementAKRoot] {
+		return nil, nil, absentCheck(AppraisalCheckAKCertificate, "no registered format takes ak-root endorsements; the attestation key certificate cannot be chained"), "", nil
 	}
 	roots, err := a.loadEndorsements(ctx, tenant, EndorsementAKRoot)
 	if err != nil {
