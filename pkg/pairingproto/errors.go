@@ -336,7 +336,8 @@ var (
 	// ErrVaultFactorNotFound: the factor ID named no factor.
 	ErrVaultFactorNotFound = errors.New("pairing: vault factor not found")
 
-	// ErrVaultLastFactor: removing the factor would leave no unlock factor.
+	// ErrVaultLastFactor: removing the factor would leave no non-recovery
+	// unlock factor.
 	ErrVaultLastFactor = errors.New("pairing: cannot remove the last vault unlock factor")
 
 	// ErrVaultRecoveryFactor: the recovery code is not a removable,
@@ -397,9 +398,8 @@ var (
 )
 
 // vaultErrorCodes lists the vault error codes with their sentinels, the
-// inverse of their rpcErrorMap entries, and with the typed error the vault
-// itself refuses with (staticpw), so the phone side encodes the refusal of
-// the vault it embeds.
+// inverse of their rpcErrorMap entries, and the error the phone's embedded
+// staticpw vault returns for the same refusal.
 var vaultErrorCodes = []struct {
 	code  int
 	err   error
@@ -419,9 +419,9 @@ var vaultErrorCodes = []struct {
 }
 
 // VaultErrorCode returns the vault error code of err: the code whose
-// sentinel, or whose vault (staticpw) typed error, err matches with
-// errors.Is. ok is false for any other error, which a phone answers with
-// its generic code.
+// pairingproto sentinel or embedded-vault (pkg/staticpw) error err matches
+// with errors.Is. ok is false for any other error, which a phone answers
+// with its generic code.
 func VaultErrorCode(err error) (code int, ok bool) {
 	if err == nil {
 		return 0, false

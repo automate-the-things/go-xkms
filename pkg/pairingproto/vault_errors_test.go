@@ -139,15 +139,3 @@ func TestVaultErrorCode_EmbeddedVaultRefusal(t *testing.T) {
 		})
 	}
 }
-
-// vaultSentinel returns the pairingproto sentinel of a vault code.
-func vaultSentinel(t *testing.T, code int) error {
-	t.Helper()
-	for _, tc := range vaultErrorCodeTable {
-		if tc.code == code {
-			return tc.sentinel
-		}
-	}
-	t.Fatalf("no vault code %d", code)
-	return nil
-}
