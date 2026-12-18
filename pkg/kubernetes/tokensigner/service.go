@@ -328,9 +328,10 @@ func (s *Service) signBound(ctx context.Context, key signing.PublishedKey, schem
 }
 
 // FetchKeys returns the public key of every enabled version of the key
-// whose algorithm the policies leave verifiable (verifiable).
+// whose algorithm the policies leave verifiable (verifiable), while the key
+// is enabled or disabled (publishedSet).
 func (s *Service) FetchKeys(ctx context.Context, _ *externaljwtv1.FetchKeysRequest) (*externaljwtv1.FetchKeysResponse, error) {
-	set, err := s.keySet(ctx)
+	set, err := s.publishedSet(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -442,6 +443,36 @@ func (s *Service) keySet(ctx context.Context) (*signing.PublicKeySet, error) {
 		return nil, withCode(codes.Unavailable, err)
 	}
 	return set, nil
+}
+
+
+// publishedSet is the set FetchKeys publishes. A disabled key is paused,
+// not revoked: its enabled versions stay published, so tokens it already
+// issued still verify, while Sign, which reads keySet, refuses it. A key in
+// any other state that is not enabled publishes nothing.
+func (s *Service) publishedSet(ctx context.Context) (*signing.PublicKeySet, error) {
+	set, err := signing.KeySet(ctx, pausedKeyLister{s.client}, s.backend, s.keyID)
+	if err != nil {
+		return nil, withCode(codes.Unavailable, err)
+	}
+	return set, nil
+}
+
+// pausedKeyLister lists a disabled key's versions as those of an enabled
+// key, so signing.KeySet derives the set a paused key still publishes.
+type pausedKeyLister struct {
+	signing.KeyVersionLister
+}
+
+// ListKeyVersions implements signing.KeyVersionLister.
+func (l pausedKeyLister) ListKeyVersions(ctx context.Context, req *transport.ListKeyVersionsRequest) (*transport.ListKeyVersionsResponse, error) {
+	resp, err := l.KeyVersionLister.ListKeyVersions(ctx, req)
+	if err != nil || resp == nil || resp.KeyStatus != string(transport.KeyStatusDisabled) {
+		return resp, err
+	}
+	paused := *resp
+	paused.KeyStatus = string(transport.KeyStatusEnabled)
+	return &paused, nil
 }
 
 // current is the version Sign uses.
