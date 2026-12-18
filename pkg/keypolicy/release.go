@@ -66,9 +66,9 @@ func (c *ReleaseCondition) MaxEvidenceAge() time.Duration {
 	return time.Duration(c.MaxEvidenceAgeSeconds) * time.Second
 }
 
-// EffectiveMinRootClass returns MinRootClass, or platform-rooted when it is
+// effectiveMinRootClass returns MinRootClass, or platform-rooted when it is
 // empty.
-func (c *ReleaseCondition) EffectiveMinRootClass() claims.RootClass {
+func (c *ReleaseCondition) effectiveMinRootClass() claims.RootClass {
 	if c.MinRootClass == "" {
 		return claims.RootPlatformRooted
 	}
@@ -120,7 +120,7 @@ func (c *ReleaseCondition) validRootClass() string {
 	if c.MinRootClass != "" && !c.MinRootClass.Valid() {
 		return fmt.Sprintf("unknown root class %q", c.MinRootClass)
 	}
-	virtual := c.EffectiveMinRootClass() == claims.RootVirtual
+	virtual := c.effectiveMinRootClass() == claims.RootVirtual
 	if virtual && len(c.VTPMBoundaries) == 0 {
 		return "a virtual root class needs at least one vTPM boundary"
 	}

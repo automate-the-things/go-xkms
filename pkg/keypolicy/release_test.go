@@ -256,13 +256,13 @@ func requireInvalidCondition(t *testing.T, c *ReleaseCondition) {
 func TestReleaseCondition_EmptyMinimumIsPlatformRooted(t *testing.T) {
 	c := validCondition()
 	require.NoError(t, c.Validate())
-	assert.Equal(t, claims.RootPlatformRooted, c.EffectiveMinRootClass())
-	assert.NotEqual(t, claims.RootVirtual, c.EffectiveMinRootClass())
+	assert.Equal(t, claims.RootPlatformRooted, c.effectiveMinRootClass())
+	assert.NotEqual(t, claims.RootVirtual, c.effectiveMinRootClass())
 
 	for _, class := range []claims.RootClass{claims.RootHardwareRooted, claims.RootPlatformRooted} {
 		c.MinRootClass = class
 		require.NoError(t, c.Validate(), class)
-		assert.Equal(t, class, c.EffectiveMinRootClass())
+		assert.Equal(t, class, c.effectiveMinRootClass())
 	}
 }
 
@@ -320,7 +320,7 @@ func TestReleaseCondition_OldRecordReads(t *testing.T) {
 	require.NoError(t, c.Validate())
 	assert.Empty(t, c.MinRootClass)
 	assert.Empty(t, c.VTPMBoundaries)
-	assert.Equal(t, claims.RootPlatformRooted, c.EffectiveMinRootClass())
+	assert.Equal(t, claims.RootPlatformRooted, c.effectiveMinRootClass())
 
 	out, err := json.Marshal(&c)
 	require.NoError(t, err)

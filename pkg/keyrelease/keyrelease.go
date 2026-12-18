@@ -270,7 +270,11 @@ func judgeRootClass(cond *keypolicy.ReleaseCondition, a Appraisal) (Reason, stri
 	if root == "" {
 		return ReasonRootClassMissing, ""
 	}
-	minimum := cond.EffectiveMinRootClass()
+	// An empty minimum is platform-rooted, never virtual.
+	minimum := cond.MinRootClass
+	if minimum == "" {
+		minimum = claims.RootPlatformRooted
+	}
 	if !root.AtLeast(minimum) {
 		return ReasonRootClassBelowMinimum, fmt.Sprintf("%s below %s", root, minimum)
 	}
