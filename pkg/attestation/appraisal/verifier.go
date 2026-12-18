@@ -1198,7 +1198,9 @@ func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, ch
 // newer list may restore a root an older one withdrew, so a position read
 // apart from the withdrawals could report a list the verdict was not
 // judged by. A store that reads both together (platformRootSnapshotter)
-// is read once; any other store has its positions read before and after
+// is read once and reports the lists its judgement reads; any other store
+// reports every list it holds, since its withdrawals do not say which list
+// they came from, and has its positions read before and after
 // the withdrawals, and the read is repeated until no list was applied in
 // between and a read of the withdrawals repeats the one before it.
 func (a *Appraiser) withdrawnPlatformRoots(ctx context.Context) (map[string]struct{}, []truststore.RootListPosition, error) {
@@ -1221,17 +1223,11 @@ func (a *Appraiser) withdrawnPlatformRoots(ctx context.Context) (map[string]stru
 		if err != nil {
 			return nil, &StoreError{Op: "list", Key: "platform trust-root list positions", Err: err}
 		}
-		// The store may reuse its result: keep a copy of this read. Only
-		// the lists the judgement reads are kept, as the snapshot keeps
-		// them: a list of another purpose neither withdraws nor restores a
-		// root for it, so its changes are neither reported nor re-read.
-		judged := make([]truststore.RootListPosition, 0, len(held))
-		for _, position := range held {
-			if position.Purpose == truststore.PurposeSynced || position.Purpose == truststore.PurposeTPMManufacturer {
-				judged = append(judged, position)
-			}
-		}
-		return judged, nil
+		// The store may reuse its result: keep a copy of this read. Every
+		// list is kept: a store read through its separate methods does not
+		// say which list a withdrawal came from, so the basis names every
+		// list it holds, and a change to any of them is read again.
+		return append([]truststore.RootListPosition(nil), held...), nil
 	}
 	positions, err := readPositions()
 	if err != nil {
