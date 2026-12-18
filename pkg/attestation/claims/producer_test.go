@@ -145,8 +145,20 @@ func TestEKCertificateUnderProducerName(t *testing.T) {
 			t.Fatalf("Check(ek_certificate_pem, %s) = %v, want nil", class, err)
 		}
 	}
-	if _, ok := claims.Lookup("ek_certificate"); ok {
-		t.Fatal("ek_certificate is registered under a name no producer carries")
+	// The registry is version 1 with no migration: the name it carried
+	// before ek_certificate_pem stays registered as it was, so a disclosure
+	// policy or stored claim set that names it still resolves.
+	old, ok := claims.Lookup("ek_certificate")
+	if !ok {
+		t.Fatal("ek_certificate is no longer registered: a rename needs the old entry or a versioned migration")
+	}
+	if old.Type != c.Type || old.Layer != c.Layer || old.Default != c.Default || old.Floor != c.Floor || old.Mandatory != c.Mandatory {
+		t.Fatalf("ek_certificate = %+v, want the entry ek_certificate_pem renamed: %+v", old, c)
+	}
+	for _, class := range []claims.Class{claims.ClassEndorsed, claims.ClassVerified} {
+		if err := claims.Check("ek_certificate", class); err != nil {
+			t.Fatalf("Check(ek_certificate, %s) = %v, want nil", class, err)
+		}
 	}
 }
 

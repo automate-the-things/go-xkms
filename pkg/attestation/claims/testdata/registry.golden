@@ -1,5 +1,6 @@
 version 1
 layer hardware
+  ek_certificate type=bytes classes=[endorsed verified] default=customer floor=member mandatory=false
   ek_certificate_pem type=bytes classes=[endorsed verified] default=customer floor=member mandatory=false
   ak_certificate_pem type=bytes classes=[endorsed verified] default=customer floor=member mandatory=true
   key_origin type=string classes=[verified] default=member floor=public mandatory=false
