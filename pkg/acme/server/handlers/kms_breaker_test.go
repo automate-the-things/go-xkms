@@ -16,6 +16,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -52,4 +53,23 @@ func TestWithKMSBreaker_MissingTenantKeyIsNotAFault(t *testing.T) {
 	err := service.withKMSBreaker(ctx, func() error { ran = true; return nil })
 	assert.Error(t, err)
 	assert.False(t, ran, "an open breaker must not run the call")
+}
+
+
+// withKMSBreaker returns only after the KMS call it wraps has returned: the
+// call writes the caller's signer or certificate, so a call still running
+// after a breaker timeout would race the caller that reads them.
+func TestWithKMSBreaker_NeverReturnsBeforeTheCall(t *testing.T) {
+	s := &RestService{kmsBreaker: circuitbreaker.New(&circuitbreaker.Config{
+		Name:    "kms-test",
+		Timeout: 10 * time.Millisecond,
+	})}
+	var done atomic.Bool
+	err := s.withKMSBreaker(context.Background(), func() error {
+		time.Sleep(100 * time.Millisecond)
+		done.Store(true)
+		return kms.ErrKeyNotFound
+	})
+	assert.True(t, done.Load(), "withKMSBreaker returned while the KMS call was still running")
+	assert.ErrorIs(t, err, kms.ErrKeyNotFound)
 }
