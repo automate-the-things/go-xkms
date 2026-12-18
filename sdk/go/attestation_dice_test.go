@@ -6,6 +6,7 @@ package xkms_test
 import (
 	"crypto/x509"
 	"encoding/hex"
+	"reflect"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/dice"
@@ -31,6 +32,35 @@ var (
 	_ dice.Ueid             = xkms.DICEUeid{}
 	_ dice.ClaimsSet        = xkms.DICEClaimsSet{}
 )
+
+// Every DICEVerifyOptions field is one an SDK consumer can set: a field whose
+// type is a pkg/attestation/dice type the SDK has no alias for could be filled
+// only by importing pkg/, which a consumer's layer guard refuses.
+func TestDICEVerifyOptionsFieldsAreSettableFromTheSDK(t *testing.T) {
+	aliased := map[reflect.Type]bool{}
+	for _, v := range []any{
+		xkms.DICEEvidence{}, xkms.DICEVerifyOptions{}, xkms.DICETcbInfo{}, xkms.DICEFWID{},
+		xkms.DICEOperationalFlags{}, xkms.DICEUeid{}, xkms.DICEClaimsSet{}, xkms.DICEClaimsSetV2{},
+		xkms.DICERootType(0),
+	} {
+		aliased[reflect.TypeOf(v)] = true
+	}
+	dicePath := reflect.TypeOf(dice.VerifyOptions{}).PkgPath()
+	options := reflect.TypeOf(xkms.DICEVerifyOptions{})
+	for i := range options.NumField() {
+		field := options.Field(i)
+		if !field.IsExported() {
+			continue
+		}
+		typ := field.Type
+		for typ.Kind() == reflect.Pointer || typ.Kind() == reflect.Slice || typ.Kind() == reflect.Array {
+			typ = typ.Elem()
+		}
+		if typ.PkgPath() == dicePath && !aliased[typ] {
+			t.Errorf("DICEVerifyOptions.%s has type %s, which the SDK does not alias", field.Name, field.Type)
+		}
+	}
+}
 
 // The SDK surface must reach the real implementation, not a copy of its shape.
 // This builds an extension through the SDK alias and reads it back through the
