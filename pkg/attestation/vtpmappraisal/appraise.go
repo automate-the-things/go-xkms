@@ -228,10 +228,8 @@ func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error)
 
 	// 5. The VM quote against the named reference values, then the
 	// generation: it is read only once the quote and its reference values
-	// pass, so an unknown generation never masks their refusal.
-	if a.Generations == nil {
-		return nil, ErrGenerationSourceMissing
-	}
+	// pass, so an unknown generation, or no source of generations, never
+	// masks their refusal.
 
 	// 6. The result, never above the host's: the issuer gives the
 	// vector's hardware claim the host's tier and the status the worst
@@ -256,6 +254,9 @@ func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error)
 	var signed *results.Result
 	var token string
 	err = a.appraiseVMQuote(ctx, ev, func(appraisalID string) (string, error) {
+		if a.Generations == nil {
+			return "", ErrGenerationSourceMissing
+		}
 		generation, found, err := a.Generations.Generation(ctx, vmID)
 		if err != nil {
 			return "", fmt.Errorf("%w: %v", ErrGenerationUnknown, err)
