@@ -14,12 +14,16 @@ package backendkms
 
 import (
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rsa"
 	"crypto/x509"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -29,6 +33,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/acme/kms"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -137,4 +142,63 @@ func TestCreateSigningKey_HonoursOrRefusesTheRequestedAlgorithm(t *testing.T) {
 	keys, err := svc.ListSigningKeys(ctx, "weak")
 	require.NoError(t, err)
 	assert.Empty(t, keys, "a refused algorithm must make no key")
+}
+
+
+// gatedBackend makes concurrent CreateCAKey calls meet inside the existing-key
+// lookup: each ListKeys waits a moment for a second caller before it lists.
+type gatedBackend struct {
+	xkms.Backend
+	callers   atomic.Int32
+	met       chan struct{}
+	generated atomic.Int32
+}
+
+// GenerateECDSA counts the generates that reach the backend: a backend may
+// replace a key of the same name rather than refuse it.
+func (g *gatedBackend) GenerateECDSA(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+	g.generated.Add(1)
+	return g.Backend.GenerateECDSA(ctx, attrs)
+}
+
+func newGatedBackend(b xkms.Backend) *gatedBackend {
+	return &gatedBackend{Backend: b, met: make(chan struct{})}
+}
+
+func (g *gatedBackend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) {
+	if g.callers.Add(1) == 2 {
+		close(g.met)
+	}
+	select {
+	case <-g.met:
+	case <-time.After(200 * time.Millisecond):
+	}
+	return g.Backend.ListKeys(ctx)
+}
+
+// Concurrent creations of one tenant CA key make one key: the second is
+// refused, never generated beside the first.
+func TestCreateCAKey_ConcurrentCreationsMakeOneKey(t *testing.T) {
+	ctx := context.Background()
+	provider, err := software.NewBackend(&software.Config{KeyStorage: storage.New()})
+	require.NoError(t, err)
+	base, err := xkms.New(&xkms.BackendConfig{Backend: provider, CertStorage: storage.New()})
+	require.NoError(t, err)
+	gated := newGatedBackend(base)
+	svc := NewForBackend(gated)
+
+	var wg sync.WaitGroup
+	var ok atomic.Int32
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := svc.CreateCAKey(ctx, "acme", kms.TenantRootCAID, x509.ECDSA); err == nil {
+				ok.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	assert.Equal(t, int32(1), ok.Load(), "exactly one concurrent creation must succeed")
+	assert.Equal(t, int32(1), gated.generated.Load(), "the backend must receive one generate for one CA key")
 }
