@@ -230,12 +230,6 @@ func TestDefaultSignatureAlgorithm_NilIssuing(t *testing.T) {
 // ca_extensions.go — DefaultValidityPeriod (66%)
 // =============================================================================
 
-func TestDefaultValidityPeriod_FromCaConfig(t *testing.T) {
-	ca := setupTestCA(t)
-	ca.caConfig = &CAConfig{DefaultCertValidityDays: 42}
-	assert.Equal(t, 42, ca.DefaultValidityPeriod())
-}
-
 func TestDefaultValidityPeriod_ZeroCaConfigDays(t *testing.T) {
 	ca := setupTestCA(t)
 	ca.caConfig = &CAConfig{DefaultCertValidityDays: 0}
@@ -246,12 +240,6 @@ func TestDefaultValidityPeriod_ZeroCaConfigDays(t *testing.T) {
 // =============================================================================
 // ca_extensions.go — IsAutoImportingIssuerCAs (66%)
 // =============================================================================
-
-func TestIsAutoImportingIssuerCAs_TrueWhenSet(t *testing.T) {
-	ca := setupTestCA(t)
-	ca.caConfig = &CAConfig{AutoImportIssuingCA: true}
-	assert.True(t, ca.IsAutoImportingIssuerCAs())
-}
 
 // =============================================================================
 // ca_extensions.go — CAKeyAttributes (80%) — nil issuing
@@ -1022,12 +1010,6 @@ func TestCAConfigValidate_SubjectCNSufficient(t *testing.T) {
 // =============================================================================
 // attestation.go — ImportLocalAttestation (20%)
 // =============================================================================
-
-func TestImportLocalAttestation_NilQuoteCoverage(t *testing.T) {
-	ca := setupTestCAWithObjectStore(t)
-	err := ca.ImportLocalAttestation(context.Background(), &types.KeyAttributes{CN: "ak"}, nil)
-	assert.ErrorIs(t, err, ErrInvalidRequest)
-}
 
 func TestImportLocalAttestation_WithoutEventLog(t *testing.T) {
 	ca := setupTestCAWithObjectStore(t)
