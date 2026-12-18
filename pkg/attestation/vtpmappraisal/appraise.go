@@ -236,7 +236,14 @@ func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error)
 	if err != nil {
 		return nil, err
 	}
-	if err := checkHostEK(ev, ekRoots, withdrawn, now); err != nil {
+	// The tenant's current revocation decision, read afresh as the root
+	// class reads it: a host EK a revoked tenant endorsement intermediate
+	// issued is refused, whatever root the tenant endorses above it.
+	revoked, err := withdrawals.RevokedTenantEndorsementIntermediates(ctx, a.Quotes, ev.Tenant)
+	if err != nil {
+		return nil, fmt.Errorf("%w: read the tenant's revoked endorsement intermediates: %v", ErrAppraiserConfig, err)
+	}
+	if err := checkHostEK(ev, ekRoots, revoked, withdrawn, now); err != nil {
 		return nil, err
 	}
 	// The host AK path, verified again now rather than taken from the
@@ -537,12 +544,22 @@ func checkHostAK(ev *Evidence, akRoots *x509.CertPool, withdrawn map[string]stru
 }
 
 // checkHostEK is the host EK part of step 1.
-func checkHostEK(ev *Evidence, roots *x509.CertPool, withdrawn map[string]struct{}, now time.Time) error {
+func checkHostEK(ev *Evidence, roots *x509.CertPool, revoked []*x509.Certificate, withdrawn map[string]struct{}, now time.Time) error {
 	if ev.HostEKCertificate == nil {
 		return ErrHostEKMissing
 	}
-	if err := evidence.VerifyEKCertificate(ev.HostEKCertificate, withoutWithdrawn(ev.HostEKChain, withdrawn), evidence.EKCertificateOptions{Roots: roots, Now: now}); err != nil {
+	chain := withoutWithdrawn(ev.HostEKChain, withdrawn)
+	if err := evidence.VerifyEKCertificate(ev.HostEKCertificate, chain, evidence.EKCertificateOptions{Roots: roots, Now: now}); err != nil {
 		return fmt.Errorf("%w: %v", ErrHostEKRefused, err)
+	}
+	if len(revoked) > 0 {
+		pool := x509.NewCertPool()
+		for _, issuer := range revoked {
+			pool.AddCert(issuer)
+		}
+		if evidence.VerifyEKCertificate(ev.HostEKCertificate, chain, evidence.EKCertificateOptions{Roots: pool, Now: now}) == nil {
+			return ErrHostEKRevokedIntermediate
+		}
 	}
 	if evidence.HasVirtualTPMPolicy(ev.HostEKCertificate) || evidence.HasVirtualTPMPolicy(ev.HostAKCertificate) {
 		return ErrHostIsVirtual

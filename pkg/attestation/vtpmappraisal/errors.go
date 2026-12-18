@@ -55,6 +55,9 @@ var (
 	// ErrHostEKRefused: the host EK certificate does not chain to the
 	// tenant's EK anchors.
 	ErrHostEKRefused = errors.New("vtpm appraisal: host EK certificate refused")
+	// ErrHostEKRevokedIntermediate: the host EK certificate was issued by a
+	// TPM endorsement intermediate the tenant's records now revoke.
+	ErrHostEKRevokedIntermediate = errors.New("vtpm appraisal: host EK certificate is of a revoked tenant endorsement intermediate")
 	// ErrHostIsVirtual: the host EK or AK certificate carries the virtual
 	// TPM policy, or the stored host result has root class virtual: the
 	// host is itself a virtual TPM.
