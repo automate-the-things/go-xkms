@@ -1942,6 +1942,56 @@ func TestTrustedCA_Serve_AdminWithAuditQuerierRegistersOption(t *testing.T) {
 	}
 }
 
+
+// TestTrustedCA_Serve_LeavesSharedAuditConfigUnwritten proves each Serve run
+// builds its audit trail from its own copy of config.Audit (#3118): audit
+// validation fills in Format and the size defaults, and the logger rewrites
+// LogPath, on the config it is handed. Were Serve to hand over the shared
+// &tca.config.Audit, a replacement Serve starting while an earlier one was
+// still in setup would write the same struct concurrently. Here the shared
+// config is left with the fields validation would fill unset, and must still
+// be unset after a full Serve/Shutdown cycle that enabled the trail.
+func TestTrustedCA_Serve_LeavesSharedAuditConfigUnwritten(t *testing.T) {
+	acmePort := getAvailablePort(t)
+
+	cfg := validConfig()
+	cfg.ACME.HTTPSAddr = fmt.Sprintf("127.0.0.1:%d", acmePort)
+	cfg.Audit.Enabled = true
+	cfg.Audit.LogPath = filepath.Join(t.TempDir(), "audit.log")
+
+	tca, err := New(
+		WithCA(newMockCA()),
+		WithStorageFactory(newMockStorageFactory()),
+		WithConfig(cfg),
+	)
+	require.NoError(t, err)
+
+	// Clear what audit validation would default, before Serve reads it.
+	tca.config.Audit.Format = ""
+	tca.config.Audit.MaxSizeMB = 0
+	tca.config.Audit.BufferSize = 0
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- tca.Serve(ctx)
+	}()
+	waitForListener(t, cfg.ACME.HTTPSAddr)
+
+	require.NoError(t, tca.Shutdown(context.Background()))
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("Serve did not return after Shutdown")
+	}
+
+	assert.Empty(t, tca.config.Audit.Format, "Serve wrote Format into the shared audit config")
+	assert.Zero(t, tca.config.Audit.MaxSizeMB, "Serve wrote MaxSizeMB into the shared audit config")
+	assert.Zero(t, tca.config.Audit.BufferSize, "Serve wrote BufferSize into the shared audit config")
+}
+
 // TestTrustedCA_Serve_MultiTenantRateLimiterMiddlewareInvoked proves that a
 // positive WithTenantRateLimit quota in multi-tenant mode actually mounts
 // server.NewTenantRateLimiter's middleware on the ACME router -- not merely

@@ -347,7 +347,14 @@ func (tca *TrustedCA) Serve(ctx context.Context) error {
 	// Open the audit trail before the CA can sign anything. A disabled trail
 	// yields the no-op logger; an enabled trail whose file cannot be created
 	// fails the start-up rather than running a CA that records nothing.
-	auditLog, err := audit.NewFileAuditLogger(&tca.config.Audit)
+	//
+	// Each run builds from its own copy of config.Audit: Validate writes
+	// defaults (Format, sizes) and NewFileAuditLogger writes LogPath into the
+	// config it is given, and a replacement Serve that starts while this one
+	// is still in setup (after a Shutdown) must not write the same struct.
+	// The logger keeps the pointer, so the copy lives as long as the run.
+	auditCfg := tca.config.Audit
+	auditLog, err := audit.NewFileAuditLogger(&auditCfg)
 	if err != nil {
 		return caerrors.InternalServerError("failed to open audit trail: %v", err)
 	}
@@ -356,7 +363,7 @@ func (tca *TrustedCA) Serve(ctx context.Context) error {
 	// so GET /admin/audit reports that none is configured.
 	var querier audit.Querier
 	if auditLog.Enabled() {
-		fileQuerier, err := audit.NewFileQuerier(&tca.config.Audit)
+		fileQuerier, err := audit.NewFileQuerier(&auditCfg)
 		if err != nil {
 			// Nothing has published auditLog yet, so Shutdown cannot close
 			// it: close it here rather than leak the open trail.
@@ -378,7 +385,7 @@ func (tca *TrustedCA) Serve(ctx context.Context) error {
 		return nil
 	}
 	if querier != nil {
-		tca.logger.Info("audit trail enabled", slog.String("log_path", tca.config.Audit.LogPath))
+		tca.logger.Info("audit trail enabled", slog.String("log_path", auditCfg.LogPath))
 	} else {
 		tca.logger.Warn("audit trail disabled: certificate issuance and revocation will not be recorded")
 	}
