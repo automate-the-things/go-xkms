@@ -119,11 +119,18 @@ func ekCert(t *testing.T, parent *appraisaltest.Authority, pub crypto.PublicKey,
 // is that of ek.
 func akCert(t *testing.T, parent *appraisaltest.Authority, pub crypto.PublicKey, ek *x509.Certificate, virtual bool) *x509.Certificate {
 	t.Helper()
+	return akCertAssignedBy(t, parent, pub, ek, virtual, ca.OIDTCGOnEKPermIdSha256)
+}
+
+// akCertAssignedBy issues an AK certificate under parent whose permanent
+// identifier carries ek's value under the given assigner.
+func akCertAssignedBy(t *testing.T, parent *appraisaltest.Authority, pub crypto.PublicKey, ek *x509.Certificate, virtual bool, assigner asn1.ObjectIdentifier) *x509.Certificate {
+	t.Helper()
 	id, err := ca.EKCertificatePermanentIdentifier(ek)
 	if err != nil {
 		t.Fatalf("permanent identifier: %v", err)
 	}
-	value, err := ca.MarshalPermanentIdentifier(id, ca.OIDTCGOnEKPermIdSha256)
+	value, err := ca.MarshalPermanentIdentifier(id, assigner)
 	if err != nil {
 		t.Fatalf("marshal permanent identifier: %v", err)
 	}
@@ -662,6 +669,28 @@ func TestAppraise_HostEKNotOfHostAKRefused(t *testing.T) {
 	w := newWorld(t)
 	w.ev.HostEKCertificate = ekCert(t, w.manufacturer, &w.hostEKKey.PublicKey, "host endorsement key", false)
 	w.refused(ErrHostEKNotOfHostAK)
+}
+
+// The EK digest names an EK only under the tcg-on-ekPermIdSha256 assigner;
+// the same value under another assigner, or none, binds no AK to the EK.
+func TestAppraise_PermanentIdentifierOtherAssignerRefused(t *testing.T) {
+	for name, assigner := range map[string]asn1.ObjectIdentifier{
+		"other": {1, 2, 3, 4},
+		"none":  nil,
+	} {
+		t.Run("vtpm "+name, func(t *testing.T) {
+			w := newWorld(t)
+			w.vtpmAK.Certificate = akCertAssignedBy(t, w.akCA, &w.vtpmAK.Key.PublicKey, w.ev.VTPMEKCertificate, true, assigner)
+			w.ev.VTPMAKCertificate = w.vtpmAK.Certificate
+			w.refused(ErrVTPMAKNotOfEK)
+		})
+		t.Run("host "+name, func(t *testing.T) {
+			w := newWorld(t)
+			w.hostAK.Certificate = akCertAssignedBy(t, w.akCA, &w.hostAK.Key.PublicKey, w.ev.HostEKCertificate, false, assigner)
+			w.ev.HostAKCertificate = w.hostAK.Certificate
+			w.refused(ErrHostEKNotOfHostAK)
+		})
+	}
 }
 
 func TestAppraise_BindingHashSHA1Refused(t *testing.T) {
