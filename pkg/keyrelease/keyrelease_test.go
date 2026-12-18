@@ -342,9 +342,11 @@ func TestReleaseKey_OmittedMaxAgeUsesConfiguredMaximum(t *testing.T) {
 	}{
 		{"at configured maximum", []Option{WithMaxEvidenceAge(2 * time.Minute)}, 2 * time.Minute, ""},
 		{"beyond configured maximum", []Option{WithMaxEvidenceAge(2 * time.Minute)}, 2*time.Minute + time.Second, ReasonEvidenceStale},
-		{"at default maximum", nil, DefaultMaxEvidenceAge, ""},
-		{"beyond default maximum", nil, DefaultMaxEvidenceAge + time.Second, ReasonEvidenceStale},
-		{"non-positive keeps default", []Option{WithMaxEvidenceAge(0)}, DefaultMaxEvidenceAge, ""},
+		// With no configured maximum an omitted age releases nothing, however
+		// fresh the evidence (contract §5 names the configured maximum only).
+		{"no configured maximum", nil, 0, ReasonInvalidCondition},
+		{"non-positive configures none", []Option{WithMaxEvidenceAge(0)}, 0, ReasonInvalidCondition},
+		{"negative configures none", []Option{WithMaxEvidenceAge(-time.Minute)}, 0, ReasonInvalidCondition},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
