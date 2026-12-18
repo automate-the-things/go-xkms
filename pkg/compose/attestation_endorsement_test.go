@@ -33,6 +33,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/hostdeps"
 	"github.com/stretchr/testify/require"
@@ -149,7 +150,7 @@ func TestBuildAttestationAppraiser_EndorsementIntermediate(t *testing.T) {
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			deps := fullDeps(t, hostdeps.NewService(t))
-			app, err := BuildAttestationAppraiser(deps.DAOs, nil, nil, row.ca)
+			app, err := BuildAttestationAppraiser(deps.DAOs, nil, nil, row.ca, nil)
 			require.NoError(t, err)
 			req := platformRootedQuote(t, app, "tenant-a", inter)
 			ar, err := app.AppraiseQuote(context.Background(), "tenant-a", req)
@@ -165,6 +166,50 @@ func TestBuildAttestationAppraiser_EndorsementIntermediate(t *testing.T) {
 func TestBuildAttestationAppraiser_EndorsementIntermediateError(t *testing.T) {
 	deps := fullDeps(t, hostdeps.NewService(t))
 	broken := errors.New("endorsement intermediate unreadable")
-	_, err := BuildAttestationAppraiser(deps.DAOs, nil, nil, endorsingCA{err: broken})
+	_, err := BuildAttestationAppraiser(deps.DAOs, nil, nil, endorsingCA{err: broken}, nil)
 	require.ErrorIs(t, err, broken)
+}
+
+
+// The composed service gives the appraiser its live platform trust-root
+// store: an EK under a tenant's ek-root is hardware-rooted while the
+// platform store keeps that root, and has no class once the platform store
+// holds it in quarantine or has removed it (docs/SPEC.md, platform
+// trust-root withdrawal).
+func TestBuild_AttestationAppraiserHonoursPlatformRootWithdrawal(t *testing.T) {
+	rows := []struct {
+		name     string
+		withdraw func(t *testing.T, store *truststore.DAOStore, root *x509.Certificate)
+		want     claims.RootClass
+	}{
+		{"kept", func(*testing.T, *truststore.DAOStore, *x509.Certificate) {}, claims.RootHardwareRooted},
+		{"quarantined", func(t *testing.T, store *truststore.DAOStore, root *x509.Certificate) {
+			_, err := store.SetPurpose(context.Background(), truststore.Fingerprint(root), truststore.PurposeSynced)
+			require.NoError(t, err)
+		}, ""},
+		{"removed", func(t *testing.T, store *truststore.DAOStore, root *x509.Certificate) {
+			require.NoError(t, store.Delete(context.Background(), truststore.Fingerprint(root)))
+		}, ""},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			ctx := context.Background()
+			st, err := Build(ctx, fullDeps(t, hostdeps.NewService(t)))
+			require.NoError(t, err)
+			require.NotNil(t, st.AttestationAppraiser)
+			require.NotNil(t, st.TrustRoots)
+			manufacturer, err := appraisaltest.NewAuthority("TPM Manufacturer Root")
+			require.NoError(t, err)
+			require.NoError(t, st.TrustRoots.Add(ctx, manufacturer.Certificate, &truststore.AddCertificateOptions{Purpose: truststore.PurposeTPMManufacturer}))
+			app := st.AttestationAppraiser
+			_, err = app.PutEndorsement(ctx, "tenant-a", &appraisal.PutEndorsementRequest{Name: "tpm-manufacturer", Kind: appraisal.EndorsementEKRoot, CertificatePEM: manufacturer.CertificatePEM()})
+			require.NoError(t, err)
+			req := platformRootedQuote(t, app, "tenant-a", manufacturer)
+			row.withdraw(t, st.TrustRoots, manufacturer.Certificate)
+			ar, err := app.AppraiseQuote(ctx, "tenant-a", req)
+			require.NoError(t, err)
+			require.True(t, ar.Verified, "%+v", ar.Checks)
+			require.Equal(t, row.want, ar.RootClass)
+		})
+	}
 }

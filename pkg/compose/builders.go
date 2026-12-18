@@ -158,8 +158,12 @@ func BuildDeviceRegistry(daos *qrdbsdk.DAOFactory) (*devicereg.Registry, error) 
 // when it has a TPM endorsement intermediate, gives it to the appraiser
 // (appraisal.WithEndorsementIntermediate): an EK certificate it issued
 // makes an appraisal platform-rooted. A CA without one, or nil, leaves
-// only the tenants' ek-root endorsements to classify an EK.
-func BuildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, issuer appraisal.ResultIssuer, trustedCA ca.TrustedCA) (*appraisal.Appraiser, error) {
+// only the tenants' ek-root endorsements to classify an EK. platformRoots,
+// the live platform trust-root store, is read on every appraisal
+// (appraisal.WithPlatformRoots): a root it holds in quarantine or has
+// removed anchors no ak-root and classifies no EK as hardware-rooted. Nil
+// withdraws nothing, for a host with no platform trust-root store.
+func BuildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, issuer appraisal.ResultIssuer, trustedCA ca.TrustedCA, platformRoots truststore.PlatformRootLister) (*appraisal.Appraiser, error) {
 	if daos == nil {
 		return nil, &NilDependencyError{Feature: FeatureAttestationAppraisal, Dependency: "DAO factory"}
 	}
@@ -188,6 +192,9 @@ func BuildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, 
 	}
 	if intermediate != nil {
 		opts = append(opts, appraisal.WithEndorsementIntermediate(intermediate))
+	}
+	if platformRoots != nil {
+		opts = append(opts, appraisal.WithPlatformRoots(platformRoots))
 	}
 	appraiser, err := appraisal.NewAppraiser(store, opts...)
 	if err != nil {

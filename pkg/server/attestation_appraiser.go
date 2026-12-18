@@ -20,6 +20,7 @@ import (
 	"fmt"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/compose"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -78,7 +79,14 @@ func (s *Server) buildAttestationAppraiser(svc *xkms.XKMSService) (*appraisal.Ap
 	if resultIssuer != nil {
 		issuer = resultIssuer
 	}
-	appraiser, err := compose.BuildAttestationAppraiser(daos, svc, issuer, s.ca)
+	// The persisted trust-root store, built before this call, is the live
+	// platform store: a manufacturer or AK root it quarantines or removes
+	// stops anchoring on the next appraisal.
+	var platformRoots truststore.PlatformRootLister
+	if s.trustRoots != nil {
+		platformRoots = s.trustRoots
+	}
+	appraiser, err := compose.BuildAttestationAppraiser(daos, svc, issuer, s.ca, platformRoots)
 	if err != nil {
 		return nil, &ErrStorageCreate{Resource: "attestation appraisal storage", Err: err}
 	}
