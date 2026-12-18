@@ -175,6 +175,15 @@ func TestCA_PartialStore_LoadAndInit_3225(t *testing.T) {
 			},
 			keyMissing: true,
 		},
+		{
+			name: "the TPM endorsement intermediate key missing",
+			damage: func(t *testing.T, c *CA, backend xkms.Backend, cs certstore.CertStore) {
+				endorsement := c.config.EndorsementIdentity()
+				require.NotNil(t, endorsement, "the fixture must configure a TPM endorsement intermediate")
+				deleteCAKey(t, c, backend, endorsement.Subject.CommonName)
+			},
+			keyMissing: true,
+		},
 	}
 
 	for _, tc := range tests {
@@ -308,19 +317,32 @@ func (u *unreadableCertStore) GetCertificate(string) (*x509.Certificate, error) 
 	return nil, u.err
 }
 
-// unreadableKeyBackend fails every key lookup with err: the backend cannot
-// tell whether a key exists.
+// unreadableKeyBackend fails key lookups with err: the backend cannot tell
+// whether a key exists. With cn empty every lookup fails; with cn set only
+// the lookup of the key whose attributes name cn fails, and every other
+// lookup reaches the wrapped backend.
 type unreadableKeyBackend struct {
 	xkms.Backend
 	err error
+	cn  string
 }
 
-func (u *unreadableKeyBackend) GetKey(context.Context, *types.KeyAttributes) (crypto.PrivateKey, error) {
-	return nil, u.err
+func (u *unreadableKeyBackend) fails(attrs *types.KeyAttributes) bool {
+	return u.cn == "" || (attrs != nil && attrs.CN == u.cn)
 }
 
-func (u *unreadableKeyBackend) Signer(context.Context, *types.KeyAttributes) (crypto.Signer, error) {
-	return nil, u.err
+func (u *unreadableKeyBackend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+	if u.fails(attrs) {
+		return nil, u.err
+	}
+	return u.Backend.GetKey(ctx, attrs)
+}
+
+func (u *unreadableKeyBackend) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypto.Signer, error) {
+	if u.fails(attrs) {
+		return nil, u.err
+	}
+	return u.Backend.Signer(ctx, attrs)
 }
 
 // TestCA_PartialStore_UnreadableStoreFailsClosed_3225 proves Init and Load
@@ -396,6 +418,44 @@ func TestCA_PartialStore_UnreadableStoreFailsClosed_3225(t *testing.T) {
 
 		after := snapshotStore(t, c, backend, cs)
 		assert.Equal(t, before, after, "Load must write nothing when the key backend cannot be read")
+	})
+
+	// Only the key of one intermediate is unreadable: Load passes the root
+	// key and every other intermediate, and reports the unreadable one as a
+	// retrieval failure, never as a missing key or a partly stored CA.
+	t.Run("one intermediate key unreadable under a stored CA", func(t *testing.T) {
+		endorsement := clusterTestConfig().EndorsementIdentity()
+		require.NotNil(t, endorsement, "the fixture must configure a TPM endorsement intermediate")
+		for _, cn := range []string{storeIssuingCN, storeClusterCN, endorsement.Subject.CommonName} {
+			t.Run(cn, func(t *testing.T) {
+				ctx := context.Background()
+				backend, cs := newB9Backend(t)
+				require.NoError(t, newPartialStoreCA(t, backend, cs).Init(ctx))
+				broken := &unreadableKeyBackend{Backend: backend, err: injected, cn: cn}
+
+				c := newPartialStoreCA(t, broken, cs)
+				attrs := caKeyAttrs(t, c, cn)
+				require.Equal(t, cn, attrs.CN, "the injected failure must select the %q key", cn)
+				require.NotEqual(t, cn, caKeyAttrs(t, c, storeRootCN).CN)
+
+				before := snapshotStore(t, c, backend, cs)
+				err := c.Load(ctx)
+				require.Error(t, err)
+				assert.ErrorIs(t, err, ErrKeyRetrievalFailed, "an unreadable %q key must not read as a missing key", cn)
+				assert.Contains(t, err.Error(), injected.Error())
+				assert.Contains(t, err.Error(), cn, "the failure must name the unreadable intermediate")
+				assert.NotErrorIs(t, err, ErrCAIncomplete, "an unreadable key must not read as a partly stored CA")
+				assert.NotErrorIs(t, err, ErrKeyStoreRequired)
+				assert.NotErrorIs(t, err, ErrCertificateNotFound)
+				assert.False(t, c.IsInitialized())
+
+				after := snapshotStore(t, c, backend, cs)
+				assert.Equal(t, before, after, "Load must write nothing when the %q key cannot be read", cn)
+
+				// The same stores read back whole once the key is readable.
+				require.NoError(t, newPartialStoreCA(t, backend, cs).Load(ctx))
+			})
+		}
 	})
 }
 

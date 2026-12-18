@@ -1189,7 +1189,7 @@ func (ca *CA) Load(ctx context.Context) error {
 		}
 		if _, err := intermediateBackend.Signer(ctx, intermediateAttrs); err != nil {
 			return loadCAKeyError(fmt.Sprintf("intermediate %q key is missing while the root certificate is stored", issuingIdentity.Subject.CommonName),
-				"intermediate key", err)
+				fmt.Sprintf("intermediate %q key", issuingIdentity.Subject.CommonName), err)
 		}
 
 		// Verify EVERY other configured intermediate (certificate present and
