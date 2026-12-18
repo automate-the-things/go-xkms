@@ -20,6 +20,8 @@ import (
 	"testing"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/jeremyhahn/go-xkms/internal/acmecredfiles"
 )
 
 // storageCredentialFilesMalformed lists credential blocks every decoding path
@@ -32,25 +34,31 @@ var storageCredentialFilesMalformed = []struct {
 		"misspelled secret_file",
 		"credential_files:\n  key_file: /run/secrets/k\n  secretfile: /run/secrets/s\n",
 		`{"credential_files":{"key_file":"/run/secrets/k","secretfile":"/run/secrets/s"}}`,
-		"storage.credential_files.secretfile", ErrStorageCredentialFilesUnknownKey,
+		"storage.credential_files.secretfile", acmecredfiles.ErrUnknownKey,
 	},
 	{
 		"null key_file",
 		"credential_files:\n  key_file: null\n",
 		`{"credential_files":{"key_file":null}}`,
-		"storage.credential_files.key_file", ErrStorageCredentialFilesType,
+		"storage.credential_files.key_file", acmecredfiles.ErrType,
 	},
 	{
 		"number secret_file",
 		"credential_files:\n  secret_file: 42\n",
 		`{"credential_files":{"secret_file":42}}`,
-		"storage.credential_files.secret_file", ErrStorageCredentialFilesType,
+		"storage.credential_files.secret_file", acmecredfiles.ErrType,
+	},
+	{
+		"conflicting key_file and KEY_FILE",
+		"credential_files:\n  key_file: /run/secrets/k\n  KEY_FILE: /run/secrets/other\n",
+		`{"credential_files":{"key_file":"/run/secrets/k","KEY_FILE":"/run/secrets/other"}}`,
+		"storage.credential_files.KEY_FILE", acmecredfiles.ErrUnknownKey,
 	},
 	{
 		"scalar block",
 		"credential_files: /run/secrets/k\n",
 		`{"credential_files":"/run/secrets/k"}`,
-		"storage.credential_files", ErrStorageCredentialFilesType,
+		"storage.credential_files", acmecredfiles.ErrType,
 	},
 }
 
@@ -91,8 +99,8 @@ func TestStorageConfig_JSONRefusesMalformedCredentialFiles(t *testing.T) {
 	}
 }
 
-// TestDecodeStorageCredentialFiles_RefusesMalformed verifies the generic
-// decoder the CLI uses refuses the same blocks.
+// TestDecodeStorageCredentialFiles_RefusesMalformed verifies the shared
+// decoder the CLI also uses refuses the same blocks.
 func TestDecodeStorageCredentialFiles_RefusesMalformed(t *testing.T) {
 	for _, tc := range storageCredentialFilesMalformed {
 		t.Run(tc.name, func(t *testing.T) {
@@ -100,7 +108,7 @@ func TestDecodeStorageCredentialFiles_RefusesMalformed(t *testing.T) {
 			if err := json.Unmarshal([]byte(tc.jsonBody), &doc); err != nil {
 				t.Fatal(err)
 			}
-			_, err := DecodeStorageCredentialFiles(doc["credential_files"])
+			_, err := decodeStorageCredentialFiles(doc["credential_files"])
 			checkStorageCredentialFilesErr(t, err, tc.wantErr, tc.want)
 		})
 	}

@@ -877,8 +877,7 @@ func TestBuildServiceConfig_NilAccountsAndCertificates(t *testing.T) {
 	if err := os.WriteFile(cfgPath, []byte("accounts: ~\ncertificates: ~\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	viper.SetConfigFile(cfgPath)
-	if err := viper.ReadInConfig(); err != nil {
+	if err := loadConfigFile(cfgPath); err != nil {
 		t.Fatalf("failed to read config: %v", err)
 	}
 
