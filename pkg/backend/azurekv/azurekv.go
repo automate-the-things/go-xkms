@@ -489,7 +489,6 @@ func (b *Backend) checkSave(ctx context.Context, attrs *types.KeyAttributes, dat
 	return nil
 }
 
-
 // checkSaveOwner returns nil when the caller owns a key or a secret of the
 // name in the vault, the owner's typed error when the object of the name
 // is not the caller's, and ErrKeyNotFound when there is none.
@@ -1219,7 +1218,6 @@ func recordTenant(cn string, metadata map[string]interface{}) (string, error) {
 	}
 	return owner, nil
 }
-
 
 // listedName returns the CN a metadata record stored under name lists as,
 // and false for a record ListKeys skips. A record's fields are trusted for
