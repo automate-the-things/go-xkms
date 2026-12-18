@@ -209,6 +209,39 @@ func TestVerifier_ListsChangingEveryReadFailAppraisal(t *testing.T) {
 	}
 }
 
+
+// unrelatedChurningRoots holds one tpm-manufacturer list and an
+// image-signer list that changes on every position read.
+type unrelatedChurningRoots struct {
+	platformRoots
+	sequence uint64
+}
+
+func (u *unrelatedChurningRoots) RootListPositions() ([]truststore.RootListPosition, error) {
+	u.sequence++
+	return []truststore.RootListPosition{
+		{Purpose: truststore.PurposeImageSigner, Sequence: u.sequence},
+		{Purpose: truststore.PurposeTPMManufacturer, Sequence: 1},
+	}, nil
+}
+
+// The compatibility reader judges by the quarantine and tpm-manufacturer
+// lists only, as the snapshot does: a list of another purpose changing
+// during every read neither fails the appraisal nor appears in its basis.
+func TestVerifier_UnrelatedListPositionsNeitherFailNorReport(t *testing.T) {
+	w := newVerifierWorld(t)
+	w.endorse(t)
+	w.withPlatformRoots(t, &unrelatedChurningRoots{})
+	result, err := w.app.AppraiseQuote(w.ctx, w.tenant, w.quoteRequest(t))
+	if err != nil {
+		t.Fatalf("an image-signer list failed the appraisal: %v", err)
+	}
+	want := []truststore.RootListPosition{{Purpose: truststore.PurposeTPMManufacturer, Sequence: 1}}
+	if len(result.TrustRootLists) != 1 || result.TrustRootLists[0] != want[0] {
+		t.Fatalf("appraisal reported list positions %+v, want %+v", result.TrustRootLists, want)
+	}
+}
+
 // Appraisals over the trust-root store while lists are applied: every
 // result reports the list it judged by. Even lists carry the ak-root and
 // odd lists withdraw it, so a verdict and the reported sequence agree.
