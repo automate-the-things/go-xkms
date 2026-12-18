@@ -16,11 +16,13 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"sort"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/correlation"
 	"github.com/jeremyhahn/go-xkms/pkg/mcptool"
 )
@@ -115,7 +117,19 @@ func (s *Server) invokeMethod(ctx context.Context, method string, params json.Ra
 	if !ok {
 		return nil, &KeyOpError{Code: ErrCodeMethodNotFound, Err: &UnknownMethodError{Method: method}}
 	}
-	return entry.handler(s, ctx, req)
+	result, err := entry.handler(s, ctx, req)
+	return result, unauthenticatedError(err)
+}
+
+// unauthenticatedError is the transport's one mapper for a refusal for no
+// caller identity: an error that carries auth.ErrUnauthenticated, however a
+// handler classified or wrapped it, answers ErrCodeUnauthorized. Any other
+// error is returned unchanged.
+func unauthenticatedError(err error) error {
+	if err == nil || !errors.Is(err, auth.ErrUnauthenticated) {
+		return err
+	}
+	return &KeyOpError{Code: ErrCodeUnauthorized, Err: auth.ErrUnauthenticated}
 }
 
 // withheldErrorLogMessage is the log message recorded for an internal error
