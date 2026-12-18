@@ -130,6 +130,9 @@ func addFileEntries(c *comid.Comid, files []FileDigest, folders []string, index 
 		}
 		m := &comid.Measurement{}
 		m.AddDigest(alg, f.Value)
+		if f.MinSVN != nil {
+			m.SetMinSVN(*f.MinSVN)
+		}
 		measurements.AddMeasurement(m)
 		paths = append(paths, f.Path)
 	}

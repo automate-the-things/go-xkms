@@ -514,6 +514,45 @@ func TestPutReferenceValues_UnusableFileEntriesKeepTheRecord(t *testing.T) {
 	}
 }
 
+// TestFileConditions_RefusedAtUploadAndAppraisal: a file entry that states a
+// condition besides its digest (here a minimum security version) is
+// refused at upload, keeping the previous record, and a record stored
+// before the refusal existed never judges a list (#3471).
+func TestFileConditions_RefusedAtUploadAndAppraisal(t *testing.T) {
+	nonce := []byte("ima-nonce")
+	ref := imaBoot()
+	w := newIMAWorld(t, ref)
+	var files []appraisaltest.FileDigest
+	for _, path := range slices.Sorted(maps.Keys(imaTestFiles)) {
+		files = append(files, appraisaltest.FileFor(path, imaTestFiles[path]))
+	}
+	minSVN := uint64(2)
+	files[0].MinSVN = &minSVN
+	conditional, err := appraisaltest.SignCoRIMFiles(appraisaltest.SHA256Digests(ref), files, nil,
+		w.signerKey, []*x509.Certificate{w.signerCert})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.app.PutReferenceValues(w.ctx, w.tenant, &PutReferenceValuesRequest{Name: "golden", SignedCoRIM: conditional}); !errors.Is(err, refvalue.ErrFileEntry) {
+		t.Fatalf("PutReferenceValues err = %v, want ErrFileEntry", err)
+	}
+	record, err := w.app.GetReferenceValues(w.ctx, w.tenant, &GetReferenceValuesRequest{Name: "golden"})
+	if err != nil || !bytes.Equal(record.SignedCoRIM, w.corim) {
+		t.Fatalf("record after a refused replacement = %v, %v; want the previous one", record, err)
+	}
+
+	// A record stored before upload refused such an entry.
+	record.SignedCoRIM = conditional
+	if err := w.app.store.PutReferenceValues(w.ctx, w.tenant, record); err != nil {
+		t.Fatal(err)
+	}
+	list, pcr10 := genuineIMAList()
+	result := w.appraiseIMA(t, withPCR(10, pcr10), list, nonce, nonce)
+	if check := checkOf(result, AppraisalCheckIMALog); check.Outcome == AppraisalPass || result.Verified {
+		t.Fatalf("ima-log = %+v verified=%t, want a conditional file policy never to pass", check, result.Verified)
+	}
+}
+
 // TestPutReferenceValues_IndexedOSFilePolicy stores and applies a file
 // policy whose os environment carries an index: its measurements are path
 // keys, not component measurements, so it is not refused as one (#3376).
