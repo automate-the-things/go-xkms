@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -336,9 +337,18 @@ func TestVerifyWithKeys_KeyIDDerivationErrorReported(t *testing.T) {
 	token := signResultWithKID(t, signing, &kid)
 	at := fixedAt.Add(time.Minute)
 
+	// The error KeyID gives for the key: the verifier must report it,
+	// its cause included, not a bare sentinel or the unknown-key error.
+	_, wantErr := KeyID(unmarshalableKey{})
+	if wantErr == nil {
+		t.Fatal("KeyID(unmarshalableKey) = nil error, want an encoding error")
+	}
 	_, err := VerifyWithKeys(token, []crypto.PublicKey{unmarshalableKey{}, other.Public()}, es256, at)
 	if err == nil || errors.Is(err, ErrUnknownKey) || !errors.Is(err, ErrInvalidIssuer) {
 		t.Fatalf("VerifyWithKeys(underivable key, no match) = %v, want the KeyID error, not ErrUnknownKey", err)
+	}
+	if !strings.Contains(err.Error(), wantErr.Error()) {
+		t.Fatalf("VerifyWithKeys(underivable key, no match) = %v, want it to carry the KeyID error %q", err, wantErr)
 	}
 	// A matching key still verifies beside one whose id cannot be derived.
 	if _, err := VerifyWithKeys(token, []crypto.PublicKey{unmarshalableKey{}, signing.Public()}, es256, at); err != nil {
