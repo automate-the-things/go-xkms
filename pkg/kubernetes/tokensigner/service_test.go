@@ -439,6 +439,39 @@ func TestFetchKeys_DisabledVersionGone(t *testing.T) {
 	}
 }
 
+// A disabled key is paused, not revoked: FetchKeys keeps publishing its
+// enabled versions, so tokens already issued still verify, while Sign
+// refuses to sign with it.
+func TestFetchKeys_DisabledKeyKeepsEnabledVersions(t *testing.T) {
+	ctx := context.Background()
+	inner := newKeyService(t)
+	generateECDSA(t, inner, "sa-signer", "P-256")
+	rotateKey(t, inner, "sa-signer")
+	status := string(transport.KeyStatusEnabled)
+	client := &editLister{Client: inner, edit: func(resp *transport.ListKeyVersionsResponse) {
+		resp.KeyStatus = status
+	}}
+	svc := newSigner(t, client, "sa-signer")
+	payload := claims(t)
+	token := signToken(t, svc, payload)
+
+	status = string(transport.KeyStatusDisabled)
+	if got := fetchedKeyIDs(t, svc); strings.Join(got, ",") != "sa-signer/1,sa-signer/2" {
+		t.Fatalf("with the key disabled FetchKeys %v, want both enabled versions", got)
+	}
+	verifyWithFetchedKeys(t, svc, token, payload)
+	if _, err := svc.Sign(ctx, &externaljwtv1.SignJWTRequest{Claims: payload}); err == nil {
+		t.Fatal("Sign with the key disabled succeeded, want a refusal")
+	}
+
+	for _, revoked := range []transport.KeyStatus{transport.KeyStatusCompromised, transport.KeyStatusPendingDeletion, transport.KeyStatusDeleted} {
+		status = string(revoked)
+		if got := fetchedKeyIDs(t, svc); len(got) != 0 {
+			t.Fatalf("with the key %s FetchKeys %v, want none", revoked, got)
+		}
+	}
+}
+
 func TestMetadata_LifetimeBounds(t *testing.T) {
 	client := newKeyService(t)
 	generateECDSA(t, client, "sa-signer", "P-256")
