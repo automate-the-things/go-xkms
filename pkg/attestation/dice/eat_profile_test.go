@@ -590,6 +590,27 @@ func TestEATProfile_DeviceDoesNotSelectItsModel(t *testing.T) {
 		require.NoError(t, err)
 		assert.ErrorIs(t, AppraiseModelLayers(got.ClaimsTrustedFirmware, []LayerReference{own, other}), ErrMalformedLayerReference)
 		assert.ErrorIs(t, AppraiseModelLayers(got.ClaimsTrustedFirmware, []LayerReference{own}), ErrLayerReferenceNotFound)
+
+		// Verify itself refuses the device's own model choice: the
+		// measurements match the bound model's reference digest for digest,
+		// so only the model check stands between them and acceptance.
+		opts := v2Options(chain)
+		opts.LayerReferences = []LayerReference{own}
+		refused, err := Verify(chain.certs(), opts)
+		assert.ErrorIs(t, err, ErrLayerReferenceNotFound)
+		assert.Nil(t, refused)
+
+		opts = v2Options(chain)
+		opts.LayerReferences = []LayerReference{own, other}
+		refused, err = Verify(chain.certs(), opts)
+		assert.ErrorIs(t, err, ErrMalformedLayerReference)
+		assert.Nil(t, refused)
+
+		opts = v2Options(chain)
+		opts.LayerReferences = []LayerReference{other}
+		accepted, err := Verify(chain.certs(), opts)
+		require.NoError(t, err)
+		require.NotNil(t, accepted.ClaimsTrustedFirmware)
 	})
 }
 
