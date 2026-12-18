@@ -120,7 +120,6 @@ func (ca *CA) resumeAwaitingFor(ctx context.Context, provision bool, issuerCN st
 	return nil
 }
 
-
 // offlineNotAfter is the earliest expiry, in Unix seconds, of the offline
 // chain of the issuer named issuerCN ("" for the selected issuer), 0 when
 // none is tracked.
@@ -422,7 +421,6 @@ func (ca *CA) renewIssuedCA(ctx context.Context, cert *x509.Certificate) (string
 	}
 	return cn, nil
 }
-
 
 // checkRenewalDescendants refuses a renewal of the root's child cn that a
 // stored descendant would no longer chain to (#3339): its name, its CA
