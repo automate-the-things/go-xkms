@@ -1198,8 +1198,20 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) erro
 	if cryptoKey == nil {
 		return &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("GetCryptoKey returned no key for %s", keyName)}
 	}
+	// A key the caller's labels already name as owner, with no record, is an
+	// adoption interrupted between the label write and the record write: it
+	// is finished, for that owner only (go-xkms#3292). Any other labelled
+	// key is already owned.
+	relabel := true
 	if hasOurLabel(cryptoKey.Labels) {
-		return &errs.Detail{Err: ErrKeyTenantMismatch, Detail: fmt.Sprintf("key %q is already owned", attrs.CN)}
+		finish, err := b.adoptionInterrupted(ctx, cryptoKey.Labels, attrs)
+		if err != nil {
+			return err
+		}
+		if !finish {
+			return &errs.Detail{Err: ErrKeyTenantMismatch, Detail: fmt.Sprintf("key %q is already owned", attrs.CN)}
+		}
+		relabel = false
 	}
 	// An RSA key is adopted with the purpose it actually has: an existing
 	// ASYMMETRIC_DECRYPT key is adopted as a decryption key of the requested
@@ -1247,11 +1259,13 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) erro
 
 	// The owner is written on the CryptoKey itself: every use reads it from
 	// there (go-xkms#3292).
-	if _, err := updater.UpdateCryptoKey(ctx, &kmspb.UpdateCryptoKeyRequest{
-		CryptoKey:  &kmspb.CryptoKey{Name: keyName, Labels: ownerLabels(cryptoKey.Labels, attrs.TenantID)},
-		UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"labels"}},
-	}); err != nil {
-		return &errs.Wrapped{Msg: "failed to label the adopted key", Err: err}
+	if relabel {
+		if _, err := updater.UpdateCryptoKey(ctx, &kmspb.UpdateCryptoKeyRequest{
+			CryptoKey:  &kmspb.CryptoKey{Name: keyName, Labels: ownerLabels(cryptoKey.Labels, attrs.TenantID)},
+			UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"labels"}},
+		}); err != nil {
+			return &errs.Wrapped{Msg: "failed to label the adopted key", Err: err}
+		}
 	}
 
 	metadata := map[string]interface{}{
@@ -1497,6 +1511,21 @@ func bindTenant(metadata map[string]interface{}, tenant string) {
 	if tenant != "" {
 		metadata[tenantIDField] = tenant
 	}
+}
+
+// adoptionInterrupted reports whether a labelled CryptoKey is an adoption by
+// the caller that stopped before its record was written: the labels name the
+// caller as owner and no record of the key exists. Without a key store there
+// is no record to finish.
+func (b *Backend) adoptionInterrupted(ctx context.Context, labels map[string]string, attrs *types.KeyAttributes) (bool, error) {
+	if b.config.KeyStorage == nil || checkOwnerLabels(attrs.CN, labels, attrs.TenantID) != nil {
+		return false, nil
+	}
+	_, found, err := b.readKeyRecord(ctx, attrs.CN)
+	if err != nil {
+		return false, err
+	}
+	return !found, nil
 }
 
 // readKeyRecord reads and decodes the metadata record of the key named cn;
