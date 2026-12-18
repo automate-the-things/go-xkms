@@ -62,6 +62,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/results"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/keyrelease"
 	"github.com/jeremyhahn/go-xkms/pkg/scope"
@@ -403,6 +404,22 @@ func (a *Appraiser) hostTier(tenant string, host *appraisal.AttestationResult) (
 	return tier, nil
 }
 
+// withoutWithdrawn returns the certificates of chain whose fingerprints
+// withdrawn (Appraiser.WithdrawnPlatformRoots) does not hold. A nil entry is
+// no certificate and is dropped.
+func withoutWithdrawn(chain []*x509.Certificate, withdrawn map[string]struct{}) []*x509.Certificate {
+	kept := make([]*x509.Certificate, 0, len(chain))
+	for _, cert := range chain {
+		if cert == nil {
+			continue
+		}
+		if _, isWithdrawn := withdrawn[truststore.Fingerprint(cert)]; !isWithdrawn {
+			kept = append(kept, cert)
+		}
+	}
+	return kept
+}
+
 // storedStatus is the status claim of a signed layer result (a compact
 // JWS) kept on a stored host result, read without verifying the signature:
 // it only lowers the host's tier, never raises it. A token that does not
@@ -495,7 +512,7 @@ func (a *Appraiser) anchors(ctx context.Context, tenant string, kind appraisal.E
 		if err != nil {
 			return nil, fmt.Errorf("%w: parse a %s endorsement: %v", ErrAppraiserConfig, kind, err)
 		}
-		for _, c := range appraisal.WithoutWithdrawn(append([]*x509.Certificate{leaf}, rest...), withdrawn) {
+		for _, c := range withoutWithdrawn(append([]*x509.Certificate{leaf}, rest...), withdrawn) {
 			pool.AddCert(c)
 		}
 	}
@@ -506,7 +523,7 @@ func (a *Appraiser) anchors(ctx context.Context, tenant string, kind appraisal.E
 // chains, through the delivered intermediates the platform trust-root store
 // has not withdrawn, to the tenant's AK anchors it has not withdrawn.
 func checkHostAK(ev *Evidence, akRoots *x509.CertPool, withdrawn map[string]struct{}, now time.Time) error {
-	if _, err := evidence.VerifyAKCertificate(ev.HostAKCertificate, appraisal.WithoutWithdrawn(ev.HostAKChain, withdrawn), evidence.AKCertificateOptions{Roots: akRoots, Now: now}); err != nil {
+	if _, err := evidence.VerifyAKCertificate(ev.HostAKCertificate, withoutWithdrawn(ev.HostAKChain, withdrawn), evidence.AKCertificateOptions{Roots: akRoots, Now: now}); err != nil {
 		return fmt.Errorf("%w: %v", ErrHostAKRefused, err)
 	}
 	return nil
@@ -517,7 +534,7 @@ func checkHostEK(ev *Evidence, roots *x509.CertPool, withdrawn map[string]struct
 	if ev.HostEKCertificate == nil {
 		return ErrHostEKMissing
 	}
-	if err := evidence.VerifyEKCertificate(ev.HostEKCertificate, appraisal.WithoutWithdrawn(ev.HostEKChain, withdrawn), evidence.EKCertificateOptions{Roots: roots, Now: now}); err != nil {
+	if err := evidence.VerifyEKCertificate(ev.HostEKCertificate, withoutWithdrawn(ev.HostEKChain, withdrawn), evidence.EKCertificateOptions{Roots: roots, Now: now}); err != nil {
 		return fmt.Errorf("%w: %v", ErrHostEKRefused, err)
 	}
 	if evidence.HasVirtualTPMPolicy(ev.HostEKCertificate) || evidence.HasVirtualTPMPolicy(ev.HostAKCertificate) {
@@ -550,10 +567,10 @@ func (a *Appraiser) checkVTPMEK(ev *Evidence, ekRoots *x509.CertPool, withdrawn 
 	if ek == nil {
 		return "", [sha256.Size]byte{}, ErrVTPMEKMissing
 	}
-	if len(appraisal.WithoutWithdrawn([]*x509.Certificate{a.EndorsementIntermediate}, withdrawn)) == 0 {
+	if len(withoutWithdrawn([]*x509.Certificate{a.EndorsementIntermediate}, withdrawn)) == 0 {
 		return "", [sha256.Size]byte{}, fmt.Errorf("%w: the endorsement intermediate is withdrawn from the platform trust roots", ErrVTPMEKIssuer)
 	}
-	chain := appraisal.WithoutWithdrawn(ev.VTPMEKChain, withdrawn)
+	chain := withoutWithdrawn(ev.VTPMEKChain, withdrawn)
 	intermediate := x509.NewCertPool()
 	intermediate.AddCert(a.EndorsementIntermediate)
 	if err := evidence.VerifyEKCertificate(ek, chain, evidence.EKCertificateOptions{Roots: intermediate, Now: now}); err != nil {
@@ -584,7 +601,7 @@ func checkVTPMAK(ev *Evidence, akRoots *x509.CertPool, withdrawn map[string]stru
 	if ev.VTPMAKCertificate == nil {
 		return nil, ErrVTPMAKMissing
 	}
-	key, err := evidence.VerifyAKCertificate(ev.VTPMAKCertificate, appraisal.WithoutWithdrawn(ev.VTPMAKChain, withdrawn), evidence.AKCertificateOptions{Roots: akRoots, Now: now})
+	key, err := evidence.VerifyAKCertificate(ev.VTPMAKCertificate, withoutWithdrawn(ev.VTPMAKChain, withdrawn), evidence.AKCertificateOptions{Roots: akRoots, Now: now})
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrVTPMAKRefused, err)
 	}

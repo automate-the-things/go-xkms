@@ -1442,12 +1442,6 @@ func (a *Appraiser) WithdrawnPlatformRoots() (map[string]struct{}, error) {
 	return withdrawn, err
 }
 
-// WithoutWithdrawn returns the certificates of chain whose fingerprints
-// withdrawn does not hold.
-func WithoutWithdrawn(chain []*x509.Certificate, withdrawn map[string]struct{}) []*x509.Certificate {
-	return withoutWithdrawn(chain, withdrawn)
-}
-
 // withdrawnPlatformRoots returns the fingerprints the platform trust-root
 // store holds in quarantine or has removed, read afresh on each appraisal
 // so a withdrawal takes effect at once. With no store configured it
