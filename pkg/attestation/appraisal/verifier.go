@@ -1200,7 +1200,7 @@ func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, ch
 // judged by. A store that reads both together (platformRootSnapshotter)
 // is read once; any other store has its positions read before and after
 // the withdrawals, and the read is repeated until no list was applied in
-// between.
+// between and a read of the withdrawals repeats the one before it.
 func (a *Appraiser) withdrawnPlatformRoots() (map[string]struct{}, []truststore.RootListPosition, error) {
 	if a.platformRoots == nil {
 		return nil, nil, nil
@@ -1228,6 +1228,12 @@ func (a *Appraiser) withdrawnPlatformRoots() (map[string]struct{}, []truststore.
 	if err != nil {
 		return nil, nil, err
 	}
+	// The quarantine and the removals are two reads: a root that moves
+	// from one to the other between them is missed by both. The pair is
+	// read again until a read repeats the one before it, and every root
+	// either read withdrew is withdrawn.
+	withdrawn := make(map[string]struct{})
+	var previous map[string]struct{}
 	for attempt := 0; ; attempt++ {
 		certs, err := a.platformRoots.CertificatesByPurpose(truststore.PurposeSynced)
 		if err != nil {
@@ -1241,18 +1247,44 @@ func (a *Appraiser) withdrawnPlatformRoots() (map[string]struct{}, []truststore.
 		if err != nil {
 			return nil, nil, err
 		}
+		quarantined := make([]string, 0, len(certs))
+		for _, cert := range certs {
+			quarantined = append(quarantined, truststore.Fingerprint(cert))
+		}
+		read := withdrawnSet(quarantined, removed)
 		if sameRootListPositions(positions, after) {
-			quarantined := make([]string, 0, len(certs))
-			for _, cert := range certs {
-				quarantined = append(quarantined, truststore.Fingerprint(cert))
+			for fingerprint := range read {
+				withdrawn[fingerprint] = struct{}{}
 			}
-			return withdrawnSet(quarantined, removed), positions, nil
+			if previous != nil && sameFingerprints(previous, read) {
+				return withdrawn, positions, nil
+			}
+			previous = read
+		} else {
+			// A list was applied during the read: the reads before it
+			// were judged by other lists and are dropped.
+			withdrawn = make(map[string]struct{})
+			previous = nil
+			positions = after
 		}
 		if attempt+1 >= maxPlatformRootReads {
 			return nil, nil, &StoreError{Op: "list", Key: "platform trust roots", Err: errPlatformRootsChanging}
 		}
-		positions = after
 	}
+}
+
+// sameFingerprints reports whether two withdrawal reads hold the same
+// fingerprints.
+func sameFingerprints(a, b map[string]struct{}) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for fingerprint := range a {
+		if _, ok := b[fingerprint]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // platformRootSnapshotter is a platform trust-root store that reads its
