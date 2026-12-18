@@ -162,8 +162,9 @@ func BuildDeviceRegistry(daos *qrdbsdk.DAOFactory) (*devicereg.Registry, error) 
 // it quarantines, removes or a signed list withdraws chains no attestation
 // key, a store wired in place of another is the one read, and each
 // appraisal reports the list positions it judged by (docs/SPEC.md
-// trust-root-list-sync). While svc serves no trust-root store an appraisal
-// that reads the platform roots fails with appraisal.ErrStoreUnavailable.
+// trust-root-list-sync). While svc serves no trust-root store, or svc is
+// nil, an appraisal that reads the platform roots fails with
+// appraisal.ErrStoreUnavailable.
 func BuildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, issuer appraisal.ResultIssuer) (*appraisal.Appraiser, error) {
 	return buildAttestationAppraiser(daos, svc, issuer, nil, nil)
 }
@@ -195,9 +196,7 @@ func buildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, 
 	if issuer != nil {
 		opts = append(opts, appraisal.WithResultIssuer(issuer))
 	}
-	if roots := appraiserPlatformRoots(svc, composed, served); roots != nil {
-		opts = append(opts, appraisal.WithPlatformRoots(roots))
-	}
+	opts = append(opts, appraisal.WithPlatformRoots(appraiserPlatformRoots(svc, composed, served)))
 	appraiser, err := appraisal.NewAppraiser(store, opts...)
 	if err != nil {
 		return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
@@ -206,11 +205,11 @@ func buildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, 
 }
 
 // appraiserPlatformRoots returns the platform trust-root store an appraiser
-// built over svc, composed and served reads.
+// built over svc, composed and served reads. It is never nil: with neither
+// a service nor a composed store every read fails with
+// appraisal.ErrStoreUnavailable, so the appraiser never judges as though no
+// root were withdrawn.
 func appraiserPlatformRoots(svc *xkms.XKMSService, composed *truststore.DAOStore, served *atomic.Pointer[xkms.XKMSService]) truststore.PlatformRootLister {
-	if svc == nil && composed == nil {
-		return nil
-	}
 	return activeTrustRoots{svc: svc, composed: composed, served: served}
 }
 
