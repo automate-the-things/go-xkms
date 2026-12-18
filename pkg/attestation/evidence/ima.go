@@ -66,9 +66,13 @@ const (
 )
 
 var (
-	// ErrIMAMalformed reports a measurement list that cannot be parsed, or
-	// that is over MaxIMASize or MaxIMAEntries.
+	// ErrIMAMalformed reports a measurement list that cannot be parsed.
 	ErrIMAMalformed = errors.New("evidence: malformed IMA measurement list")
+
+	// ErrIMALimit reports a measurement list over MaxIMASize or
+	// MaxIMAEntries: a bound of this package, which says nothing about
+	// whether the list is genuine.
+	ErrIMALimit = errors.New("evidence: IMA measurement list is over the parser's limits")
 
 	// ErrIMATemplate reports an entry whose template is not ima-ng or
 	// ima-sig; the error names the template.
@@ -165,7 +169,7 @@ type IMAReplay struct {
 }
 
 // ParseIMA parses the kernel's binary measurement list. It refuses a list
-// over MaxIMASize bytes or MaxIMAEntries entries, an empty list, and any
+// over MaxIMASize bytes or MaxIMAEntries entries (ErrIMALimit), an empty list, and any
 // template but ima-ng and ima-sig. On an entry of another template the
 // error is an *IMATemplateError and, when entries precede it, the log of
 // those entries is returned with it; on any other error the log is nil.
@@ -175,7 +179,7 @@ func ParseIMA(data []byte) (*IMALog, error) {
 
 func parseIMA(data []byte, maxSize, maxEntries int) (*IMALog, error) {
 	if len(data) > maxSize {
-		return nil, imaFail(0, 0, "list is larger than "+strconv.Itoa(maxSize)+" bytes")
+		return nil, &errs.Detail{Err: ErrIMALimit, Detail: "list is larger than " + strconv.Itoa(maxSize) + " bytes"}
 	}
 	if len(data) == 0 {
 		return nil, imaFail(0, 0, "list is empty")
@@ -184,7 +188,7 @@ func parseIMA(data []byte, maxSize, maxEntries int) (*IMALog, error) {
 	log := &IMALog{}
 	for r.off < len(r.data) {
 		if len(log.Entries) >= maxEntries {
-			return nil, imaFail(r.off, len(log.Entries), "list holds more than "+strconv.Itoa(maxEntries)+" entries")
+			return nil, &errs.Detail{Err: ErrIMALimit, Detail: "list holds more than " + strconv.Itoa(maxEntries) + " entries"}
 		}
 		e, err := r.entry(len(log.Entries))
 		if err != nil {

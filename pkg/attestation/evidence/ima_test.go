@@ -347,11 +347,12 @@ func TestIMA_PathLengthIsBounded(t *testing.T) {
 
 func TestIMA_Limits(t *testing.T) {
 	data := encodeIMA(imaTestList()...)
-	if _, err := parseIMA(data, len(data)-1, MaxIMAEntries); !errors.Is(err, ErrIMAMalformed) {
-		t.Fatalf("over the size limit: err = %v", err)
+	// A limit is the Verifier's own bound, not a fault of the list.
+	if _, err := parseIMA(data, len(data)-1, MaxIMAEntries); !errors.Is(err, ErrIMALimit) || errors.Is(err, ErrIMAMalformed) {
+		t.Fatalf("over the size limit: err = %v, want ErrIMALimit", err)
 	}
-	if _, err := parseIMA(data, MaxIMASize, 3); !errors.Is(err, ErrIMAMalformed) {
-		t.Fatalf("over the entry limit: err = %v", err)
+	if _, err := parseIMA(data, MaxIMASize, 3); !errors.Is(err, ErrIMALimit) || errors.Is(err, ErrIMAMalformed) {
+		t.Fatalf("over the entry limit: err = %v, want ErrIMALimit", err)
 	}
 	if _, err := parseIMA(data, len(data), 4); err != nil {
 		t.Fatalf("at the limits: %v", err)
