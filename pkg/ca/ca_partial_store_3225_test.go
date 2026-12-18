@@ -212,11 +212,6 @@ func TestCA_PartialStore_LoadAndInit_3225(t *testing.T) {
 	}
 }
 
-// TestCA_PartialStore_IntermediateKeysOnly_3225 covers a store holding only
-// intermediate keys: no certificate and no root key. Load reads it as an
-// empty store (no configured certificate is stored), and Init then builds
-// the CA: it reuses each stored intermediate key, never replacing it, and a
-// later Load reads the CA back whole.
 // TestCA_PartialStore_RootKeyWithoutCertificates_3225 covers a store holding
 // every CA key and no certificate of any configured identity. Load finds no
 // configured certificate and reports ErrCertificateNotFound, so start-up
@@ -256,6 +251,12 @@ func TestCA_PartialStore_RootKeyWithoutCertificates_3225(t *testing.T) {
 	assert.Equal(t, before.keys, after.keys, "Init must create or replace no key over a stored root key")
 }
 
+// TestCA_PartialStore_IntermediateKeysOnly_3225 covers a store holding only
+// intermediate keys: no certificate and no root key. Load reads it as an
+// empty store (no configured certificate is stored), and Init then builds
+// the CA: it reuses each stored intermediate key (the issuing, cluster and
+// TPM endorsement intermediates alike), never replacing it, and a later
+// Load reads the CA back whole.
 func TestCA_PartialStore_IntermediateKeysOnly_3225(t *testing.T) {
 	ctx := context.Background()
 	backend, cs := newB9Backend(t)
@@ -270,8 +271,12 @@ func TestCA_PartialStore_IntermediateKeysOnly_3225(t *testing.T) {
 	restarted := newPartialStoreCA(t, backend, cs)
 	before := snapshotStore(t, restarted, backend, cs)
 	require.Nil(t, before.keys[storeRootCN])
-	require.NotNil(t, before.keys[storeIssuingCN])
-	require.NotNil(t, before.keys[storeClusterCN])
+	intermediates := restarted.config.IntermediateIdentities()
+	require.NotNil(t, restarted.config.EndorsementIdentity(), "the fixture must configure a TPM endorsement intermediate")
+	require.Len(t, intermediates, len(restarted.config.Identity)-1)
+	for _, identity := range intermediates {
+		require.NotNil(t, before.keys[identity.Subject.CommonName], "intermediate key %q must remain stored", identity.Subject.CommonName)
+	}
 
 	err := restarted.Load(ctx)
 	require.Error(t, err)
@@ -279,9 +284,9 @@ func TestCA_PartialStore_IntermediateKeysOnly_3225(t *testing.T) {
 
 	require.NoError(t, restarted.Init(ctx))
 	after := snapshotStore(t, restarted, backend, cs)
-	assert.Equal(t, before.keys[storeIssuingCN], after.keys[storeIssuingCN], "Init must not replace a stored intermediate key")
-	assert.Equal(t, before.keys[storeClusterCN], after.keys[storeClusterCN], "Init must not replace a stored intermediate key")
-	for _, cn := range []string{storeIssuingCN, storeClusterCN} {
+	for _, identity := range intermediates {
+		cn := identity.Subject.CommonName
+		assert.Equal(t, before.keys[cn], after.keys[cn], "Init must not replace the stored intermediate key %q", cn)
 		cert, err := cs.GetCertificate(cn)
 		require.NoError(t, err)
 		pub, err := x509.MarshalPKIXPublicKey(cert.PublicKey)
@@ -311,6 +316,10 @@ type unreadableKeyBackend struct {
 }
 
 func (u *unreadableKeyBackend) GetKey(context.Context, *types.KeyAttributes) (crypto.PrivateKey, error) {
+	return nil, u.err
+}
+
+func (u *unreadableKeyBackend) Signer(context.Context, *types.KeyAttributes) (crypto.Signer, error) {
 	return nil, u.err
 }
 
@@ -366,6 +375,27 @@ func TestCA_PartialStore_UnreadableStoreFailsClosed_3225(t *testing.T) {
 		for cn, key := range after.keys {
 			assert.Nil(t, key, "Init must create no key %q when the key backend cannot be read", cn)
 		}
+	})
+
+	t.Run("key backend under a stored CA", func(t *testing.T) {
+		ctx := context.Background()
+		backend, cs := newB9Backend(t)
+		require.NoError(t, newPartialStoreCA(t, backend, cs).Init(ctx))
+		broken := &unreadableKeyBackend{Backend: backend, err: injected}
+
+		c := newPartialStoreCA(t, broken, cs)
+		before := snapshotStore(t, c, backend, cs)
+		err := c.Load(ctx)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, ErrKeyRetrievalFailed, "an unreadable key backend must not read as a missing key")
+		assert.Contains(t, err.Error(), injected.Error())
+		assert.NotErrorIs(t, err, ErrCAIncomplete, "an unreadable key backend must not read as a partly stored CA")
+		assert.NotErrorIs(t, err, ErrKeyStoreRequired)
+		assert.NotErrorIs(t, err, ErrCertificateNotFound)
+		assert.False(t, c.IsInitialized())
+
+		after := snapshotStore(t, c, backend, cs)
+		assert.Equal(t, before, after, "Load must write nothing when the key backend cannot be read")
 	})
 }
 
