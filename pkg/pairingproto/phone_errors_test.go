@@ -156,6 +156,36 @@ func TestErrorCodeScan_SeesEveryBuild(t *testing.T) {
 	}, errorCodeConstantsByBuild(t))
 }
 
+
+// TestErrorCodeScan_SeesFileNameConstraints proves the duplicate scan
+// reads a file whose build constraint is its name (_linux.go, _darwin.go,
+// _windows_amd64.go) only in the builds that name enables: a code such
+// files give different numbers is reported, not hidden behind one of them.
+func TestErrorCodeScan_SeesFileNameConstraints(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{
+		"codes_darwin.go":        "package fixture\n\nconst ErrorCodeFixtureA = -32901\n",
+		"codes_linux.go":         "package fixture\n\nconst ErrorCodeFixtureA = -32900\n",
+		"codes_windows_amd64.go": "package fixture\n\nconst ErrorCodeFixtureB = -32900\n",
+		"linux.go":               "package fixture\n\nconst ErrorCodeFixtureC = -32902\n",
+	}
+	for name, src := range files {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(src), 0o600))
+	}
+	t.Chdir(dir)
+
+	builds := errorCodeConstantsByBuild(t)
+	assert.Equal(t, map[string]int64{"ErrorCodeFixtureC": -32902}, builds[""])
+	assert.Equal(t, map[string]int64{"ErrorCodeFixtureA": -32900, "ErrorCodeFixtureC": -32902}, builds["linux"])
+	assert.Equal(t, map[string]int64{"ErrorCodeFixtureA": -32901, "ErrorCodeFixtureC": -32902}, builds["darwin"])
+	assert.Equal(t, map[string]int64{"ErrorCodeFixtureB": -32900, "ErrorCodeFixtureC": -32902}, builds["amd64,windows"])
+	assert.Equal(t, map[string]int64{"ErrorCodeFixtureC": -32902}, builds["windows"])
+
+	conflicts := errorCodeConflicts(builds)
+	assert.Contains(t, conflicts, "ErrorCodeFixtureA has numbers [-32901 -32900] across builds")
+	assert.Contains(t, conflicts, "error code -32900 means [ErrorCodeFixtureA ErrorCodeFixtureB] across builds")
+}
+
 // TestErrorCodeScan_RefusesBuildDependentMeaning proves the duplicate scan
 // holds the wire meaning of a code fixed across builds that never compile
 // together: a name with another number under a build tag, or a number with
