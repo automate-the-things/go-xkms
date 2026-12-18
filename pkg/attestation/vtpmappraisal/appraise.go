@@ -59,6 +59,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/results"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/keyrelease"
+	"github.com/jeremyhahn/go-xkms/pkg/scope"
 )
 
 // DefaultMaxHostResultAge is the oldest stored host result an Appraiser
@@ -173,6 +174,12 @@ func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error)
 	if ev == nil || ev.HostAKCertificate == nil {
 		return nil, ErrHostResultMissing
 	}
+	// The empty tenant is the system tenant, as the appraiser of the
+	// sibling hardware result names it: every lookup, the signed vm result
+	// and the returned result use the one name.
+	scoped := *ev
+	scoped.Tenant = scope.TenantName(ev.Tenant)
+	ev = &scoped
 	// A host AK certificate under the virtual TPM policy is a vTPM AK and
 	// never vouches as the host.
 	if evidence.HasVirtualTPMPolicy(ev.HostAKCertificate) {
