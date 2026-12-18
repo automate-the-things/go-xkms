@@ -173,6 +173,11 @@ func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error)
 	if ev == nil || ev.HostAKCertificate == nil {
 		return nil, ErrHostResultMissing
 	}
+	// A host AK certificate under the virtual TPM policy is a vTPM AK and
+	// never vouches as the host.
+	if evidence.HasVirtualTPMPolicy(ev.HostAKCertificate) {
+		return nil, ErrHostIsVirtual
+	}
 	now := a.now()
 
 	// 1. The stored result of exactly the host AK certificate, and the
@@ -180,6 +185,9 @@ func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error)
 	record, err := a.hostResult(ctx, ev, now)
 	if err != nil {
 		return nil, err
+	}
+	if record.Result.RootClass == claims.RootVirtual {
+		return nil, ErrHostIsVirtual
 	}
 	ekRoots, err := a.anchors(ctx, ev.Tenant, appraisal.EndorsementEKRoot)
 	if err != nil {
