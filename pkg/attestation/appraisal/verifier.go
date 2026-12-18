@@ -1146,7 +1146,7 @@ func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, ch
 	if len(roots) == 0 {
 		return nil, nil, absentCheck(AppraisalCheckAKCertificate, "no ak-root endorsement is stored; the attestation key certificate cannot be chained"), "", nil
 	}
-	withdrawn, positions, err := a.withdrawnPlatformRoots()
+	withdrawn, positions, err := a.withdrawnPlatformRoots(ctx)
 	if err != nil {
 		return nil, nil, AppraisalCheck{}, "", err
 	}
@@ -1201,12 +1201,12 @@ func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, ch
 // is read once; any other store has its positions read before and after
 // the withdrawals, and the read is repeated until no list was applied in
 // between and a read of the withdrawals repeats the one before it.
-func (a *Appraiser) withdrawnPlatformRoots() (map[string]struct{}, []truststore.RootListPosition, error) {
+func (a *Appraiser) withdrawnPlatformRoots(ctx context.Context) (map[string]struct{}, []truststore.RootListPosition, error) {
 	if a.platformRoots == nil {
 		return nil, nil, nil
 	}
 	if snapshotter, ok := a.platformRoots.(platformRootSnapshotter); ok {
-		snap, err := snapshotter.PlatformRootSnapshot()
+		snap, err := snapshotter.PlatformRootSnapshot(ctx)
 		if err != nil {
 			return nil, nil, &StoreError{Op: "list", Key: "platform trust roots", Err: err}
 		}
@@ -1291,7 +1291,7 @@ func sameFingerprints(a, b map[string]struct{}) bool {
 // quarantined roots, withdrawals and list positions together
 // (truststore.DAOStore.PlatformRootSnapshot).
 type platformRootSnapshotter interface {
-	PlatformRootSnapshot() (truststore.PlatformRootSnapshot, error)
+	PlatformRootSnapshot(ctx context.Context) (truststore.PlatformRootSnapshot, error)
 }
 
 // maxPlatformRootReads bounds the reads withdrawnPlatformRoots makes of a

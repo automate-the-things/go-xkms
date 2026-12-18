@@ -553,6 +553,9 @@ func (s *DAOStore) Get(ctx context.Context, fingerprint string) (*x509.Certifica
 	if err != nil {
 		return nil, nil, err
 	}
+	if s.snapshotRead != nil {
+		s.snapshotRead()
+	}
 
 	entityID := s.computeID(fingerprint)
 
@@ -688,11 +691,11 @@ func (s *DAOStore) RemovedFingerprints() ([]string, error) {
 // come from that read: a list applied during the call is either wholly in
 // the snapshot or wholly absent, never reported by one part and judged by
 // the other (docs/SPEC.md trust-root-list-sync, #3105).
-func (s *DAOStore) PlatformRootSnapshot() (PlatformRootSnapshot, error) {
+func (s *DAOStore) PlatformRootSnapshot(ctx context.Context) (PlatformRootSnapshot, error) {
 	if s.closed.Load() {
 		return PlatformRootSnapshot{}, ErrStoreClosed
 	}
-	lists, quarantined, removed, err := s.platformWithdrawals(context.Background())
+	lists, quarantined, removed, err := s.platformWithdrawals(ctx)
 	if err != nil {
 		return PlatformRootSnapshot{}, err
 	}
