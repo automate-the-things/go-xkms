@@ -425,10 +425,10 @@ func TestNew_FailedRestartDetachesTheNonceStore(t *testing.T) {
 		[]byte("failed-restart-nonce-key"), []byte("failed-restart-nonce")))
 }
 
-// TestServer_ResultKeyProbeLeavesABorrowedServiceAlone pins that the results
-// key probe never wires this server's key-version and key-policy stores into
-// a service the server did not build, and that the probe still reads this
-// server's persisted key state.
+// TestServer_ResultKeyProbeLeavesABorrowedServiceAlone pins that a build
+// with no results key leaves a service the server did not build unchanged,
+// that the results key probe reads this server's persisted key state, and
+// that a probe that fails puts back the stores that service held.
 func TestServer_ResultKeyProbeLeavesABorrowedServiceAlone(t *testing.T) {
 	cfg := createMinimalConfig(t)
 	cfg.CA = testFirstBootCAConfig()

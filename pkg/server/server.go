@@ -398,6 +398,13 @@ type Server struct {
 	// server may have already closed.
 	aeadNonceStoreAttached bool
 
+	// restoreResultKeyStores, when set, puts back the key-version and
+	// key-policy stores a process-wide service this server did not build
+	// held before buildAttestationAppraiser wired this server's into it.
+	// closeBackends runs it, so a construction that fails leaves that
+	// service as it found it; New clears it once it wires the service.
+	restoreResultKeyStores func()
+
 	// Platform store
 	platformStore seal.PlatformStore
 
@@ -1144,6 +1151,8 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		// form qrdb's certificate-to-tenant rule reads (go-xkms#1240).
 		svc.SetSPIFFETrustDomain(s.TrustDomain())
 		stores.Wire(svc)
+		// The service now carries this server's stores for good.
+		s.restoreResultKeyStores = nil
 		if s.tokenIssuer != nil {
 			// So DisableUser/DeleteUser can revoke every refresh-token
 			// session an affected account holds the moment the lifecycle
@@ -4232,6 +4241,10 @@ func (s *Server) shutdown() error {
 // Both are idempotent, so callers may invoke closeBackends on any error path
 // without double-close concerns.
 func (s *Server) closeBackends() {
+	if restore := s.restoreResultKeyStores; restore != nil {
+		s.restoreResultKeyStores = nil
+		restore()
+	}
 	s.closeOIDCCredentials()
 	s.closeTPMPolicies()
 	// Zeroize the held backend PIN first (#2262). Under manual this also
