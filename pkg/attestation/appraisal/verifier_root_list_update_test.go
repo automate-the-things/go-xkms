@@ -209,7 +209,6 @@ func TestVerifier_ListsChangingEveryReadFailAppraisal(t *testing.T) {
 	}
 }
 
-
 // unrelatedChurningRoots holds one tpm-manufacturer list and an
 // image-signer list that changes on every position read.
 type unrelatedChurningRoots struct {
@@ -365,7 +364,7 @@ func (s *shufflingRoots) RootListPositions() ([]truststore.RootListPosition, err
 	s.reads++
 	positions := []truststore.RootListPosition{
 		{Purpose: truststore.PurposeTPMManufacturer, Sequence: 3},
-		{Purpose: truststore.PurposeVMVendor, Sequence: 7},
+		{Purpose: truststore.PurposeSynced, Sequence: 7},
 	}
 	if s.reads%2 == 0 {
 		positions[0], positions[1] = positions[1], positions[0]

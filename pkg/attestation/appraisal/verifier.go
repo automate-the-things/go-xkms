@@ -1221,8 +1221,17 @@ func (a *Appraiser) withdrawnPlatformRoots(ctx context.Context) (map[string]stru
 		if err != nil {
 			return nil, &StoreError{Op: "list", Key: "platform trust-root list positions", Err: err}
 		}
-		// The store may reuse its result: keep a copy of this read.
-		return append([]truststore.RootListPosition(nil), held...), nil
+		// The store may reuse its result: keep a copy of this read. Only
+		// the lists the judgement reads are kept, as the snapshot keeps
+		// them: a list of another purpose neither withdraws nor restores a
+		// root for it, so its changes are neither reported nor re-read.
+		judged := make([]truststore.RootListPosition, 0, len(held))
+		for _, position := range held {
+			if position.Purpose == truststore.PurposeSynced || position.Purpose == truststore.PurposeTPMManufacturer {
+				judged = append(judged, position)
+			}
+		}
+		return judged, nil
 	}
 	positions, err := readPositions()
 	if err != nil {
