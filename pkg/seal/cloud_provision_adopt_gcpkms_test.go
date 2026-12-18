@@ -75,11 +75,13 @@ func keyBoundKMS(creates *int) *gcpkms.MockKMSClient {
 	return m
 }
 
-// TestEnsureSealKey_GCPKMS_UnownedSealKeyNeedsAdopt (go-xkms#3292): a seal
-// key made before owner labels has none. The next start fails with
-// ErrKeyNotAdopted naming AdoptKey and creates no key; after AdoptKey the
-// root key sealed under the old key opens.
-func TestEnsureSealKey_GCPKMS_UnownedSealKeyNeedsAdopt(t *testing.T) {
+// TestBuildCloudKMSStrategy_GCPKMS_PreUpgradeSealKeyAdopted (go-xkms#3292):
+// a seal key made before owner labels has none, and the root key was sealed
+// under it. EnsureSealKey alone provisions nothing over it
+// (ErrSealKeyNotAdopted naming AdoptKey); the start-up path,
+// BuildCloudKMSStrategy, adopts the node's own seal key and the root key
+// sealed under the old key opens. No key is created.
+func TestBuildCloudKMSStrategy_GCPKMS_PreUpgradeSealKeyAdopted(t *testing.T) {
 	ctx := context.Background()
 	creates := 0
 	client := keyBoundKMS(&creates)
@@ -109,18 +111,19 @@ func TestEnsureSealKey_GCPKMS_UnownedSealKeyNeedsAdopt(t *testing.T) {
 	key.Labels = nil
 
 	upgraded := newBackend()
-	_, err = BuildCloudKMSStrategy(ctx, StrategyGCPKMS, types.StoreGCPKMS, upgraded)
+	err = EnsureSealKey(ctx, StrategyGCPKMS, upgraded, SealKeyAttributes(types.StoreGCPKMS))
 	require.ErrorIs(t, err, backend.ErrKeyNotAdopted)
 	var notAdopted *ErrSealKeyNotAdopted
 	require.ErrorAs(t, err, &notAdopted)
 	require.Contains(t, err.Error(), "AdoptKey")
 	require.Equal(t, 1, creates, "no new seal key")
 
-	require.NoError(t, upgraded.AdoptKey(ctx, SealKeyAttributes(types.StoreGCPKMS)))
 	strategy, err := BuildCloudKMSStrategy(ctx, StrategyGCPKMS, types.StoreGCPKMS, upgraded)
-	require.NoError(t, err)
+	require.NoError(t, err, "start-up adopts the node's own seal key")
 	require.Equal(t, 1, creates, "adoption creates no key")
 	unsealed, err := strategy.UnsealRootKey(ctx, sealed, Credentials{})
 	require.NoError(t, err)
 	require.Equal(t, rootKey, unsealed)
+
+	require.NoError(t, EnsureSealKey(ctx, StrategyGCPKMS, upgraded, SealKeyAttributes(types.StoreGCPKMS)), "the adopted key is ours")
 }
