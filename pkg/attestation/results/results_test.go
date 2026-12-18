@@ -20,6 +20,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
@@ -222,8 +223,9 @@ func TestIssuer_JudgedIMAListInBootLayer(t *testing.T) {
 	}
 }
 
-// TestIssuer_ResultsNameTheirAppraisal: every signed result, the os
-// result included, names the appraisal it was issued for, so a relying
+// TestIssuer_ResultsNameTheirAppraisal: every signed result of an
+// appraisal that issues an os result, that result included, names the
+// appraisal it was issued for, so a relying
 // party ties the os result to the quote and boot results of the same
 // appraisal and an audit finds the stored result.
 func TestIssuer_ResultsNameTheirAppraisal(t *testing.T) {
@@ -242,6 +244,27 @@ func TestIssuer_ResultsNameTheirAppraisal(t *testing.T) {
 	for _, r := range rs {
 		if r.Appraisal != "appraisal-1" {
 			t.Fatalf("%s result names appraisal %q, want %q", r.Layer, r.Appraisal, "appraisal-1")
+		}
+	}
+
+	// An appraisal without an IMA list issues no os result: its results
+	// carry no shared identifier, so their payload is as before (#3471).
+	ar = tpmAppraisal()
+	ar.ID = "appraisal-2"
+	rs, err = iss.Results("acme", ar)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rs {
+		if r.Layer == LayerOS || r.Appraisal != "" {
+			t.Fatalf("%s result names appraisal %q, want no os result and no appraisal", r.Layer, r.Appraisal)
+		}
+		payload, err := json.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(payload), `"appraisal"`) {
+			t.Fatalf("%s payload = %s, want no appraisal member", r.Layer, payload)
 		}
 	}
 }

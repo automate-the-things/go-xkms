@@ -69,9 +69,12 @@ type Result struct {
 	ExpiresAt   int64     `json:"exp"`
 	AppraisedAt time.Time `json:"appraised-at"`
 	// Appraisal is the ID of the appraisal the result was issued for
-	// (AttestationResult.ID): the results of one appraisal, its os result
-	// among them, share it, so a relying party ties them together and an
-	// audit finds the stored result. Empty when the appraisal has none.
+	// (AttestationResult.ID), set only when the appraisal issues an os
+	// result (an IMA list was supplied): its results share it, so a relying
+	// party ties the os result to the quote and boot results and an audit
+	// finds the stored result. Empty for any other appraisal, whose
+	// layer tokens carry no shared identifier, and when the appraisal has
+	// no ID.
 	Appraisal   string      `json:"appraisal,omitempty"`
 	Layer       Layer       `json:"layer"`
 	Class       string      `json:"class"`
