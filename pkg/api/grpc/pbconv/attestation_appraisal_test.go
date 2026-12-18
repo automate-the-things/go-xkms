@@ -77,7 +77,9 @@ func TestAttestationAppraisalConversions_RoundTrip(t *testing.T) {
 		AKCertificatePEM: []byte("ak"), Quote: []byte("q"), Signature: []byte("s"), Nonce: []byte("n"),
 		PCRs: map[uint32][]byte{0: {1}, 7: {2}}, EventLog: []byte("log"), ReferenceValues: "golden",
 	}
-	assert.Equal(t, appraise, AppraiseAttestationQuoteRequestFromProto(AppraiseAttestationQuoteRequestToProto(appraise)))
+	appraiseProto, err := AppraiseAttestationQuoteRequestToProto(appraise)
+	require.NoError(t, err)
+	assert.Equal(t, appraise, AppraiseAttestationQuoteRequestFromProto(appraiseProto))
 
 	result := &transport.AttestationResult{
 		Verified: false, CryptographicFailure: true,
@@ -167,7 +169,9 @@ func TestAttestationAppraisalConversions_NilMessages(t *testing.T) {
 	assert.Nil(t, PutAttestationReferenceValuesRequestFromProto(nil))
 	assert.Nil(t, GetAttestationReferenceValuesRequestFromProto(nil))
 	assert.Nil(t, DeleteAttestationReferenceValuesRequestFromProto(nil))
-	assert.Nil(t, AppraiseAttestationQuoteRequestToProto(nil))
+	nilAppraise, err := AppraiseAttestationQuoteRequestToProto(nil)
+	assert.Nil(t, nilAppraise)
+	assert.NoError(t, err)
 	assert.Nil(t, AppraiseAttestationQuoteRequestFromProto(nil))
 	assert.Nil(t, AttestationResultToProto(nil))
 	assert.Nil(t, AttestationResultFromProto(nil))
