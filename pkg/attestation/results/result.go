@@ -53,9 +53,10 @@ type Basis struct {
 	TrustAnchor     string                     `json:"trust-anchor,omitempty"`
 	BootState       string                     `json:"boot-state,omitempty"`
 	// IMAMeasurements and IMAPolicyExceptions are the os layer's claims,
-	// ima_measurements and ima_policy_exceptions: set on its result only.
-	IMAMeasurements     *appraisal.IMAMeasurements `json:"ima-measurements,omitempty"`
-	IMAPolicyExceptions []string                   `json:"ima-policy-exceptions,omitempty"`
+	// ima_measurements and ima_policy_exceptions: set on its result only,
+	// and serialized under those registered names.
+	IMAMeasurements     *appraisal.IMAMeasurements `json:"ima_measurements,omitempty"`
+	IMAPolicyExceptions []string                   `json:"ima_policy_exceptions,omitempty"`
 }
 
 // Result is one layer's attestation result, the JWS payload the Issuer
