@@ -454,7 +454,7 @@ func (ca *CA) resumeOfflineHierarchy(ctx context.Context, provision bool) ([]str
 					blocked[cn] = true
 					break
 				}
-				if cert, err = ca.provisionOfflineDescendant(ctx, identity, p.cert, p.signer); err != nil {
+				if cert, err = ca.provisionOfflineDescendant(ctx, identity, depths[cn], p.cert, p.signer); err != nil {
 					return nil, err
 				}
 			}
@@ -462,7 +462,7 @@ func (ca *CA) resumeOfflineHierarchy(ctx context.Context, provision bool) ([]str
 				return nil, incompleteCAError(fmt.Sprintf("intermediate %q key is missing while its certificate is stored", cn),
 					&errs.Detail{Err: ErrKeyStoreRequired, Detail: fmt.Sprintf("intermediate %q key not found: %v", cn, err)})
 			}
-			if err := checkOfflineDescendant(cn, p.cert, cert, signer.Public()); err != nil {
+			if err := checkOfflineDescendant(identity, depths[cn], p.cert, cert, signer.Public()); err != nil {
 				return nil, err
 			}
 		}
@@ -512,11 +512,16 @@ func (ca *CA) resumeOfflineHierarchy(ctx context.Context, provision bool) ([]str
 // an imported child and stores it through a guarded write (#3400): of two
 // replicas issuing it at once, the first claim wins and both store and use
 // the winning certificate, so no replica keeps a certificate storage lost.
-func (ca *CA) provisionOfflineDescendant(ctx context.Context, identity *Identity, parent *x509.Certificate, parentSigner crypto.Signer) (*x509.Certificate, error) {
+func (ca *CA) provisionOfflineDescendant(ctx context.Context, identity *Identity, depth int, parent *x509.Certificate, parentSigner crypto.Signer) (*x509.Certificate, error) {
 	cn := identity.Subject.CommonName
 	cert, err := ca.createSingleIntermediateCertificate(ctx, identity, parent, parentSigner)
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: fmt.Sprintf("failed to create intermediate CA %q", cn), Err: err}
+	}
+	// A certificate that breaks the configured hierarchy's CA constraints
+	// is never claimed or stored (#3405).
+	if detail := checkIssuerConstraints(identity, depth, cert); detail != "" {
+		return nil, incompleteCAError(fmt.Sprintf("intermediate %q: %s", cn, detail), ErrIssuedCARefused)
 	}
 	key := offlineImportKey(cn)
 	won, err := ca.revocationStore.PutIfAbsent(ctx, key, cert.Raw)
@@ -547,9 +552,16 @@ func (ca *CA) provisionOfflineDescendant(ctx context.Context, identity *Identity
 // checkOfflineDescendant refuses a stored CA certificate below an imported
 // child that does not certify the identity's key or is not issued and
 // signed by its configured parent (#3400).
-func checkOfflineDescendant(cn string, parent, cert *x509.Certificate, pub crypto.PublicKey) error {
+func checkOfflineDescendant(identity *Identity, depth int, parent, cert *x509.Certificate, pub crypto.PublicKey) error {
+	cn := identity.Subject.CommonName
 	fail := func(detail string, cause error) error {
 		return incompleteCAError(fmt.Sprintf("intermediate %q: %s", cn, detail), cause)
+	}
+	// The CA constraints are checked at every depth, not only for the
+	// children of the root (#3405): a descendant whose path length does not
+	// fit the CAs configured below it would make every chain under it fail.
+	if detail := checkIssuerConstraints(identity, depth, cert); detail != "" {
+		return fail(detail, ErrIssuedCARefused)
 	}
 	if !publicKeyEqual(pub, cert.PublicKey) {
 		return fail("the stored certificate certifies another key than the identity's key", ErrIssuedCARefused)
@@ -725,18 +737,14 @@ func checkIssuedCA(identity *Identity, depth int, root, cert *x509.Certificate, 
 			return refuse(fmt.Sprintf("critical extension %s is not handled", ext.Id))
 		}
 	}
-	if !cert.BasicConstraintsValid || !cert.IsCA || cert.KeyUsage&x509.KeyUsageCertSign == 0 {
-		return refuse("not a CA certificate with certificate signing")
+	if detail := checkIssuerConstraints(identity, depth, cert); detail != "" {
+		return refuse(detail)
 	}
 	if cert.KeyUsage&x509.KeyUsageCRLSign == 0 {
 		return refuse("key usage lacks CRL signing")
 	}
 	if len(cert.SubjectKeyId) == 0 {
 		return refuse("no subject key identifier")
-	}
-	limit, bounded := configuredPathLength(identity)
-	if detail := checkPathLength(cert, depth, limit, bounded); detail != "" {
-		return refuse(detail)
 	}
 	if identity.IsEndorsementIssuer() {
 		if err := verifyEndorsementIssuer(root, cert, pub); err != nil {
@@ -746,16 +754,45 @@ func checkIssuedCA(identity *Identity, depth int, root, cert *x509.Certificate, 
 			return &errs.Joined{Lead: ErrIssuedCARefused, Detail: fmt.Sprintf("%q", cn), Cause: &errs.Detail{
 				Err: ErrEndorsementIssuerInvalid, Detail: "extended key usage is not exactly tcg-kp-EKCertificate"}}
 		}
-	} else {
-		// A general issuer carrying the endorsement usage would be refused
-		// every ordinary issuance once ready (#3400).
-		for _, usage := range cert.UnknownExtKeyUsage {
-			if usage.Equal(OIDTCGKpEKCertificate) {
-				return refuse("a general issuer's certificate carries tcg-kp-EKCertificate")
-			}
-		}
 	}
 	return nil
+}
+
+// checkIssuerConstraints checks the constraints every CA certificate of
+// the offline hierarchy carries, a child of the root or a CA provisioned
+// below one (#3405): a CA certificate with certificate signing whose path
+// length fits the depth configured below it and the identity's limit,
+// and for a general issuer an extended key usage that lets the server and
+// client certificates it signs verify (none, any, or both TLS usages) and
+// no tcg-kp-EKCertificate. It returns "" when they hold.
+func checkIssuerConstraints(identity *Identity, depth int, cert *x509.Certificate) string {
+	if !cert.BasicConstraintsValid || !cert.IsCA || cert.KeyUsage&x509.KeyUsageCertSign == 0 {
+		return "not a CA certificate with certificate signing"
+	}
+	limit, bounded := configuredPathLength(identity)
+	if detail := checkPathLength(cert, depth, limit, bounded); detail != "" {
+		return detail
+	}
+	if identity.IsEndorsementIssuer() {
+		return ""
+	}
+	// A general issuer carrying the endorsement usage would be refused
+	// every ordinary issuance once ready (#3400).
+	for _, usage := range cert.UnknownExtKeyUsage {
+		if usage.Equal(OIDTCGKpEKCertificate) {
+			return "a general issuer's certificate carries tcg-kp-EKCertificate"
+		}
+	}
+	if len(cert.ExtKeyUsage) == 0 && len(cert.UnknownExtKeyUsage) == 0 {
+		return ""
+	}
+	if slices.Contains(cert.ExtKeyUsage, x509.ExtKeyUsageAny) {
+		return ""
+	}
+	if !slices.Contains(cert.ExtKeyUsage, x509.ExtKeyUsageServerAuth) || !slices.Contains(cert.ExtKeyUsage, x509.ExtKeyUsageClientAuth) {
+		return "a general issuer's extended key usage excludes TLS server or client authentication, so the certificates it signs would not verify"
+	}
+	return ""
 }
 
 // requestedCAExtensions are the extensions a child of the offline root asks
