@@ -199,7 +199,7 @@ func TestPlatformRootSnapshot_PositionsMatchWithdrawals(t *testing.T) {
 	require.NoError(t, err)
 	pos, err := store.ApplyRootList(ctx, a, auth.signedList(t, PurposeTPMManufacturer, 2))
 	require.NoError(t, err)
-	snap, err := store.PlatformRootSnapshot(context.Background())
+	snap, err := store.platformRootSnapshot(context.Background())
 	require.NoError(t, err)
 	assert.Equal(t, []RootListPosition{pos}, snap.Positions)
 	assert.ElementsMatch(t, []string{Fingerprint(root), Fingerprint(removed)}, snap.Removed)
@@ -209,13 +209,13 @@ func TestPlatformRootSnapshot_PositionsMatchWithdrawals(t *testing.T) {
 	// no longer withdraws it.
 	pos, err = store.ApplyRootList(ctx, a, auth.signedList(t, PurposeTPMManufacturer, 3, root))
 	require.NoError(t, err)
-	snap, err = store.PlatformRootSnapshot(context.Background())
+	snap, err = store.platformRootSnapshot(context.Background())
 	require.NoError(t, err)
 	assert.Equal(t, []RootListPosition{pos}, snap.Positions)
 	assert.Equal(t, []string{Fingerprint(removed)}, snap.Removed)
 
 	require.NoError(t, store.Close())
-	_, err = store.PlatformRootSnapshot(context.Background())
+	_, err = store.platformRootSnapshot(context.Background())
 	require.ErrorIs(t, err, ErrStoreClosed)
 }
 

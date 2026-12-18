@@ -266,7 +266,7 @@ func (r activeTrustRoots) PlatformRootSnapshot(ctx context.Context) (truststore.
 	if store == nil {
 		return truststore.PlatformRootSnapshot{}, errTrustRootsUnwired
 	}
-	return store.PlatformRootSnapshot(ctx)
+	return truststore.ReadPlatformRootSnapshot(ctx, store)
 }
 
 // errTrustRootsUnwired is the error of a read of activeTrustRoots while no

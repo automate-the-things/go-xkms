@@ -40,7 +40,7 @@ func TestPlatformRootSnapshot_StoredQuarantineListKeepsRecordQuarantines(t *test
 	require.NoError(t, err)
 	require.True(t, saved)
 
-	snap, err := store.PlatformRootSnapshot(ctx)
+	snap, err := store.platformRootSnapshot(ctx)
 	require.NoError(t, err)
 	assert.Contains(t, snap.Quarantined, Fingerprint(held), "the stored list lifted a record's quarantine")
 	certs, err := store.CertificatesByPurpose(PurposeSynced)
@@ -65,7 +65,7 @@ func TestPlatformRootSnapshot_UnrelatedListsNeitherFailNorReport(t *testing.T) {
 		_, applyErr := other.ApplyRootList(ctx, signer, auth.signedList(t, PurposeImageSigner, sequence, generateTestCert(t, "Image Signer")))
 		require.NoError(t, applyErr)
 	}
-	snap, err := store.PlatformRootSnapshot(ctx)
+	snap, err := store.platformRootSnapshot(ctx)
 	store.snapshotRead = nil
 	require.NoError(t, err, "an image-signer list failed the attestation-key read")
 	assert.Equal(t, []RootListPosition{tpm}, snap.Positions)
@@ -79,7 +79,7 @@ func TestPlatformRootSnapshot_HonoursTheCallersContext(t *testing.T) {
 	store, _ := newSharedTrustStores(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err := store.PlatformRootSnapshot(ctx)
+	_, err := store.platformRootSnapshot(ctx)
 	require.ErrorIs(t, err, context.Canceled)
 }
 
@@ -153,7 +153,7 @@ func TestApplyRootList_LostCompareAndSwapIsJudgedAgainstTheWinner(t *testing.T) 
 	anchors, err := store.Anchors(ctx, PurposeTPMManufacturer)
 	require.NoError(t, err)
 	assert.Equal(t, []string{Fingerprint(theirs)}, fingerprints(anchors))
-	snap, err := store.PlatformRootSnapshot(ctx)
+	snap, err := store.platformRootSnapshot(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, []string{Fingerprint(first)}, snap.Removed)
 }

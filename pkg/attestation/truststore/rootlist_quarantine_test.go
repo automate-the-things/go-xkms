@@ -40,7 +40,7 @@ func TestPlatformRootSnapshot_TPMListNeverLiftsAQuarantine(t *testing.T) {
 	_, err = store.ApplyRootList(ctx, auth.authority(PurposeTPMManufacturer), auth.signedList(t, PurposeTPMManufacturer, 1, held, listed))
 	require.NoError(t, err)
 
-	snap, err := store.PlatformRootSnapshot(ctx)
+	snap, err := store.platformRootSnapshot(ctx)
 	require.NoError(t, err)
 	assert.Contains(t, snap.Quarantined, Fingerprint(held), "a tpm-manufacturer list lifted a record's quarantine")
 	assert.Contains(t, snap.Quarantined, Fingerprint(listed), "a tpm-manufacturer list lifted the quarantine list's root")
@@ -49,7 +49,6 @@ func TestPlatformRootSnapshot_TPMListNeverLiftsAQuarantine(t *testing.T) {
 	assert.Contains(t, fingerprints(certs), Fingerprint(held))
 	assert.Contains(t, fingerprints(certs), Fingerprint(listed))
 }
-
 
 // Removing a quarantined root that a tpm-manufacturer list carries would
 // leave a tombstone the list's grant outweighs, lifting the quarantine: the
@@ -63,14 +62,14 @@ func TestDelete_QuarantinedRootTheTPMListCarriesIsRefused(t *testing.T) {
 	_, err := store.ApplyRootList(ctx, auth.authority(PurposeTPMManufacturer), auth.signedList(t, PurposeTPMManufacturer, 1, held))
 	require.NoError(t, err)
 
-	snap, err := store.PlatformRootSnapshot(ctx)
+	snap, err := store.platformRootSnapshot(ctx)
 	require.NoError(t, err)
 	require.Contains(t, snap.Quarantined, Fingerprint(held))
 
 	err = store.Delete(ctx, Fingerprint(held))
 	require.ErrorIs(t, err, ErrRootListManaged)
 
-	snap, err = store.PlatformRootSnapshot(ctx)
+	snap, err = store.platformRootSnapshot(ctx)
 	require.NoError(t, err)
 	assert.Contains(t, snap.Quarantined, Fingerprint(held), "the refused removal lifted the quarantine")
 	certs, err := store.CertificatesByPurpose(PurposeSynced)
@@ -91,7 +90,7 @@ func TestDelete_QuarantinedRootNoTPMListCarriesIsRemoved(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NoError(t, store.Delete(ctx, Fingerprint(held)))
-	snap, err := store.PlatformRootSnapshot(ctx)
+	snap, err := store.platformRootSnapshot(ctx)
 	require.NoError(t, err)
 	assert.Contains(t, snap.Removed, Fingerprint(held))
 }
