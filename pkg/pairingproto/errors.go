@@ -20,6 +20,8 @@ package pairingproto
 import (
 	"errors"
 	"strconv"
+
+	"github.com/jeremyhahn/go-xkms/pkg/staticpw"
 )
 
 // Pairing protocol errors.
@@ -395,33 +397,37 @@ var (
 )
 
 // vaultErrorCodes lists the vault error codes with their sentinels, the
-// inverse of their rpcErrorMap entries.
+// inverse of their rpcErrorMap entries, and with the typed error the vault
+// itself refuses with (staticpw), so the phone side encodes the refusal of
+// the vault it embeds.
 var vaultErrorCodes = []struct {
-	code int
-	err  error
+	code  int
+	err   error
+	vault error
 }{
-	{ErrorCodeVaultNotInitialized, ErrVaultNotInitialized},
-	{ErrorCodeVaultCredentialRejected, ErrVaultCredentialRejected},
-	{ErrorCodeVaultInvalidCredential, ErrVaultInvalidCredential},
-	{ErrorCodeVaultFactorNotFound, ErrVaultFactorNotFound},
-	{ErrorCodeVaultLastFactor, ErrVaultLastFactor},
-	{ErrorCodeVaultRecoveryFactor, ErrVaultRecoveryFactor},
-	{ErrorCodeVaultPasskeyExists, ErrVaultPasskeyExists},
-	{ErrorCodeVaultKeyExists, ErrVaultKeyExists},
-	{ErrorCodeVaultRelyingPartyMismatch, ErrVaultRelyingPartyMismatch},
-	{ErrorCodeVaultPasskeyUnavailable, ErrVaultPasskeyUnavailable},
-	{ErrorCodeVaultLocked, ErrVaultLocked},
+	{ErrorCodeVaultNotInitialized, ErrVaultNotInitialized, staticpw.ErrVaultNotInitialized},
+	{ErrorCodeVaultCredentialRejected, ErrVaultCredentialRejected, staticpw.ErrVaultCredentialRejected},
+	{ErrorCodeVaultInvalidCredential, ErrVaultInvalidCredential, staticpw.ErrVaultInvalidCredential},
+	{ErrorCodeVaultFactorNotFound, ErrVaultFactorNotFound, staticpw.ErrVaultFactorNotFound},
+	{ErrorCodeVaultLastFactor, ErrVaultLastFactor, staticpw.ErrVaultLastFactor},
+	{ErrorCodeVaultRecoveryFactor, ErrVaultRecoveryFactor, staticpw.ErrVaultRecoveryFactor},
+	{ErrorCodeVaultPasskeyExists, ErrVaultPasskeyExists, staticpw.ErrVaultPasskeyExists},
+	{ErrorCodeVaultKeyExists, ErrVaultKeyExists, staticpw.ErrVaultKeyExists},
+	{ErrorCodeVaultRelyingPartyMismatch, ErrVaultRelyingPartyMismatch, staticpw.ErrVaultRelyingPartyMismatch},
+	{ErrorCodeVaultPasskeyUnavailable, ErrVaultPasskeyUnavailable, staticpw.ErrVaultPasskeyUnavailable},
+	{ErrorCodeVaultLocked, ErrVaultLocked, staticpw.ErrStoreLocked},
 }
 
 // VaultErrorCode returns the vault error code of err: the code whose
-// sentinel err matches with errors.Is. ok is false for any other error,
-// which a phone answers with its generic code.
+// sentinel, or whose vault (staticpw) typed error, err matches with
+// errors.Is. ok is false for any other error, which a phone answers with
+// its generic code.
 func VaultErrorCode(err error) (code int, ok bool) {
 	if err == nil {
 		return 0, false
 	}
 	for _, v := range vaultErrorCodes {
-		if errors.Is(err, v.err) {
+		if errors.Is(err, v.err) || errors.Is(err, v.vault) {
 			return v.code, true
 		}
 	}
