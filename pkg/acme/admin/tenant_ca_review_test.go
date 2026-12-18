@@ -68,7 +68,6 @@ func TestTenantCA_RecordReadFailureNeverSelectsGlobalCA(t *testing.T) {
 	require.Equal(t, "Read Fail Root", cert.Subject.CommonName)
 }
 
-
 // TestTenantCA_StaleMissingRootKeepsNewRoot: a service that saw the root
 // missing, while another service has since created it again, refuses to
 // create a root instead of removing the new one.
