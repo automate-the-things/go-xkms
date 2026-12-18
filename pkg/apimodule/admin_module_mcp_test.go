@@ -29,13 +29,10 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbv1 "github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1"
-	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
 	adminv1 "github.com/jeremyhahn/go-xkms/api/proto/admin/v1"
 	"github.com/jeremyhahn/go-xkms/pkg/mcptool"
 )
-
-var _ qrdbserver.ModuleMCPToolPermissioner = (*AdminModule)(nil)
 
 // adminMCPToolName is the MCP tool name of the AdminService RPC method.
 func adminMCPToolName(method string) string {

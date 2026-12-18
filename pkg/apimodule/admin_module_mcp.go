@@ -22,7 +22,6 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbv1 "github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1"
-	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 	"google.golang.org/grpc"
@@ -36,10 +35,6 @@ import (
 	adminv1 "github.com/jeremyhahn/go-xkms/api/proto/admin/v1"
 	"github.com/jeremyhahn/go-xkms/pkg/mcptool"
 )
-
-// Compile-time check: the admin module declares its MCP tool permissions
-// into the unified server's single MCP authorization path.
-var _ qrdbserver.ModuleMCPToolPermissioner = (*AdminModule)(nil)
 
 // adminMCPInternalError is the only text a caller sees for an admin RPC
 // that failed with codes.Internal or codes.Unknown; the detail is logged.
