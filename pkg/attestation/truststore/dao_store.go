@@ -830,10 +830,12 @@ func judgedLists(lists []*TrustRootListEntity) []*TrustRootListEntity {
 //   - a root the attestationKeyRootPurpose list withdrew is removed; only a
 //     newer list of that purpose restores it. A list of any other purpose
 //     neither withdraws nor restores a root for this judgement;
-//   - a removed record's tombstone, a root the quarantine list dropped, and
-//     a quarantined root (the quarantine list's roots and the PurposeSynced
-//     records) are withdrawn unless the
-//     current attestationKeyRootPurpose list carries the root (listCarried).
+//   - a removed record's tombstone and a root the quarantine list dropped
+//     are withdrawn unless the current attestationKeyRootPurpose list
+//     carries the root (listCarried);
+//   - a quarantined root (the quarantine list's roots and the PurposeSynced
+//     records) is withdrawn whatever list carries it: only the operator
+//     lifts a quarantine.
 func (s *DAOStore) platformWithdrawalsOnce(ctx context.Context) ([]*TrustRootListEntity, []string, []string, error) {
 	lists, err := s.allRootLists(ctx)
 	if err != nil {
@@ -883,7 +885,9 @@ func (s *DAOStore) platformWithdrawalsOnce(ctx context.Context) ([]*TrustRootLis
 			if parseErr != nil {
 				return nil, nil, nil, &SentinelCauseError{Sentinel: ErrStorageRead, Cause: fmt.Errorf("%s list %d root %d: %w", syncedList.Purpose, syncedList.Sequence, i, parseErr)}
 			}
-			unlessCarried(&quarantined, seenQuarantined, Fingerprint(cert))
+			// A quarantine holds against every list: a
+			// tpm-manufacturer list carrying the root never lifts it.
+			add(&quarantined, seenQuarantined, Fingerprint(cert))
 		}
 	}
 	err = s.dao.ForEachPage(ctx, qrdbsdk.PageQuery{Page: 1, PageSize: 1000}, func(result qrdbsdk.PageResult[*TrustCertEntity]) error {
@@ -896,9 +900,10 @@ func (s *DAOStore) platformWithdrawalsOnce(ctx context.Context) ([]*TrustRootLis
 			// a record whose certificate no longer parses stays
 			// quarantined. A held quarantine list never lifts it: a list
 			// that did not account for it (a record of an older build)
-			// would otherwise put the root back in use.
+			// would otherwise put the root back in use, and neither does
+			// a tpm-manufacturer list that carries it.
 			if entity.Purpose == string(PurposeSynced) {
-				unlessCarried(&quarantined, seenQuarantined, entity.Fingerprint)
+				add(&quarantined, seenQuarantined, entity.Fingerprint)
 			}
 		}
 		return nil

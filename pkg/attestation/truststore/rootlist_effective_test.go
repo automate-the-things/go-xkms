@@ -212,8 +212,8 @@ func TestPlatformRootSnapshot_ListsChangingEveryRead(t *testing.T) {
 
 // The compatibility readers (CertificatesByPurpose(PurposeSynced) and
 // RemovedFingerprints) judge the stored state by the snapshot's rules: a
-// quarantined individual grant beside a current TPM list grant is withdrawn
-// by neither, and a quarantine no list grant offsets is withdrawn by both.
+// quarantined root is withdrawn by both, whether or not a current TPM list
+// grants it.
 func TestPlatformRootSnapshot_CompatibilityReadersAgree(t *testing.T) {
 	store := newTestDAOTrustStore(t)
 	ctx := context.Background()
@@ -236,7 +236,8 @@ func TestPlatformRootSnapshot_CompatibilityReadersAgree(t *testing.T) {
 	require.NoError(t, err)
 	assert.ElementsMatch(t, snap.Quarantined, fingerprints(synced))
 	assert.ElementsMatch(t, snap.Removed, removed)
-	assert.Equal(t, []string{Fingerprint(alone)}, snap.Quarantined)
+	// A list grant never lifts a quarantine the operator holds.
+	assert.ElementsMatch(t, []string{Fingerprint(both), Fingerprint(alone)}, snap.Quarantined)
 	assert.Equal(t, []string{Fingerprint(removedRoot)}, snap.Removed)
 }
 
