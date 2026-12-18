@@ -485,23 +485,65 @@ var pinnedECDSACurves = map[string]string{
 	signatureSchemeName(x509.ECDSAWithSHA512): elliptic.P521().Params().Name,
 }
 
-// checkPinnedCurve refuses req, with keyversion.ErrVersionConflict, when it
-// pins an ECDSA scheme and the signer that would sign holds a key on another
-// curve: a key recreated on another curve under the same name and version
-// signs nothing for a caller that checked the old one.
-func checkPinnedCurve(req *transport.SignRequest, signer crypto.Signer) error {
-	want, ok := pinnedECDSACurves[req.SignatureAlgorithm]
-	if !ok {
-		return nil
+// pinnedKeyFamilies is the public-key family each scheme a caller may pin
+// signs with: an RSA scheme with an RSA key, pure Ed25519 with an Ed25519
+// key, and an ECDSA scheme with an ECDSA key on the curve pinnedECDSACurves
+// names.
+var pinnedKeyFamilies = func() map[string]x509.PublicKeyAlgorithm {
+	families := map[string]x509.PublicKeyAlgorithm{signatureSchemeName(x509.PureEd25519): x509.Ed25519}
+	for _, alg := range []x509.SignatureAlgorithm{
+		x509.SHA256WithRSA, x509.SHA384WithRSA, x509.SHA512WithRSA,
+		x509.SHA256WithRSAPSS, x509.SHA384WithRSAPSS, x509.SHA512WithRSAPSS,
+	} {
+		families[signatureSchemeName(alg)] = x509.RSA
 	}
-	got := "a non-ECDSA key"
-	if pub, isECDSA := signer.Public().(*ecdsa.PublicKey); isECDSA && pub != nil && pub.Curve != nil {
-		got = pub.Curve.Params().Name
-		if got == want {
-			return nil
+	for _, alg := range []x509.SignatureAlgorithm{x509.ECDSAWithSHA256, x509.ECDSAWithSHA384, x509.ECDSAWithSHA512} {
+		families[signatureSchemeName(alg)] = x509.ECDSA
+	}
+	return families
+}()
+
+// signerKeyName names the key signer holds, by family and, for ECDSA, curve.
+func signerKeyName(signer crypto.Signer) (x509.PublicKeyAlgorithm, string) {
+	switch pub := signer.Public().(type) {
+	case *rsa.PublicKey:
+		if pub != nil {
+			return x509.RSA, "an RSA key"
+		}
+	case *ecdsa.PublicKey:
+		if pub != nil && pub.Curve != nil {
+			return x509.ECDSA, pub.Curve.Params().Name
+		}
+	case ed25519.PublicKey:
+		if len(pub) == ed25519.PublicKeySize {
+			return x509.Ed25519, "an Ed25519 key"
 		}
 	}
-	return &ErrOperationWrap{Sentinel: keyversion.ErrVersionConflict, Detail: fmt.Sprintf("the caller checked scheme %q on %s, the signer holds %s", req.SignatureAlgorithm, want, got)}
+	return x509.UnknownPublicKeyAlgorithm, fmt.Sprintf("a %T key", signer.Public())
+}
+
+// checkPinnedKey refuses req, with keyversion.ErrVersionConflict, when it
+// pins a scheme and the signer that would sign holds a key of another
+// family, or for an ECDSA scheme on another curve: the attributes a backend
+// lists are read apart from the key its signer resolves, and a key
+// recreated under the same name and version signs nothing for a caller
+// that checked the old one.
+func checkPinnedKey(req *transport.SignRequest, signer crypto.Signer) error {
+	if req.SignatureAlgorithm == "" {
+		return nil
+	}
+	pinned := validation.SanitizeForLog(req.SignatureAlgorithm)
+	family, got := signerKeyName(signer)
+	want, known := pinnedKeyFamilies[req.SignatureAlgorithm]
+	switch {
+	case !known:
+		return &ErrOperationWrap{Sentinel: keyversion.ErrVersionConflict, Detail: fmt.Sprintf("the caller checked scheme %q, which names no key family", pinned)}
+	case family != want:
+		return &ErrOperationWrap{Sentinel: keyversion.ErrVersionConflict, Detail: fmt.Sprintf("the caller checked scheme %q, the signer holds %s", pinned, got)}
+	case want == x509.ECDSA && got != pinnedECDSACurves[req.SignatureAlgorithm]:
+		return &ErrOperationWrap{Sentinel: keyversion.ErrVersionConflict, Detail: fmt.Sprintf("the caller checked scheme %q on %s, the signer holds %s", pinned, pinnedECDSACurves[req.SignatureAlgorithm], got)}
+	}
+	return nil
 }
 
 func signWith(ctx context.Context, b Backend, attrs *types.KeyAttributes, req *transport.SignRequest) (*transport.SignResponse, error) {
@@ -509,7 +551,7 @@ func signWith(ctx context.Context, b Backend, attrs *types.KeyAttributes, req *t
 	if err != nil {
 		return nil, wrapOperationError(ErrSigningFailed, "failed to get signer", err)
 	}
-	if err := checkPinnedCurve(req, signer); err != nil {
+	if err := checkPinnedKey(req, signer); err != nil {
 		return nil, err
 	}
 

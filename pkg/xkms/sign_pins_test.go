@@ -106,11 +106,11 @@ func TestSign_PureEd25519PinRefusesTheVariants(t *testing.T) {
 
 // recreatedCurveBackend wraps a real backend and, once swapped is set, signs
 // every key with key instead, as a backend whose key was recreated on
-// another curve under the same name and version does. Every signature it
+// another curve, or in another family, under the same name and version does. Every signature it
 // makes is counted.
 type recreatedCurveBackend struct {
 	Backend
-	key     *ecdsa.PrivateKey
+	key     crypto.Signer
 	swapped bool
 	signs   atomic.Int32
 }
@@ -164,4 +164,36 @@ func TestSign_ECDSAPinRefusesAnotherCurve(t *testing.T) {
 	require.NoError(t, err, "a request that pins no scheme is not checked")
 	assert.NotEmpty(t, resp.Signature)
 	assert.Equal(t, int32(1), wrapped.signs.Load())
+}
+
+
+// A request pinned to an RSA scheme signs only with an RSA key: a key
+// recreated as P-256 under the same name and version, whose signer the
+// backend resolves apart from the attributes it listed, signs nothing for
+// it.
+func TestSign_RSAPinRefusesAnotherFamily(t *testing.T) {
+	svc := setupDeriveService(t)
+	p256, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	wrapped := &recreatedCurveBackend{Backend: svc.backends["software"], key: p256}
+	svc.backends["software"] = wrapped
+	genKey(t, svc, "", "signer", "rsa", 2048)
+
+	digest := sha256.Sum256([]byte("payload"))
+	rs256 := signatureSchemeName(x509.SHA256WithRSA)
+	sign := func(scheme string) (*transport.SignResponse, error) {
+		return svc.Sign(ctxFor(""), &transport.SignRequest{
+			Backend: "software", KeyID: "signer", Data: digest[:], Hash: "SHA-256", DataIsDigest: true,
+			KeyVersion: 1, SignatureAlgorithm: scheme,
+		})
+	}
+	resp, err := sign(rs256)
+	require.NoError(t, err, "the RSA key the caller checked signs")
+	assert.NotEmpty(t, resp.Signature)
+
+	wrapped.swapped = true
+	resp, err = sign(rs256)
+	require.ErrorIs(t, err, keyversion.ErrVersionConflict)
+	assert.Nil(t, resp)
+	assert.Zero(t, wrapped.signs.Load(), "the P-256 key signed for an RSA pin")
 }
