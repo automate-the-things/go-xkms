@@ -15,7 +15,9 @@ package truststore
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/pem"
+	"sort"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -154,4 +156,92 @@ func TestApplyRootList_LostCompareAndSwapIsJudgedAgainstTheWinner(t *testing.T) 
 	snap, err := store.PlatformRootSnapshot(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, []string{Fingerprint(first)}, snap.Removed)
+}
+
+
+// damageListRoot overwrites the held list of purpose so its only entry is
+// root's certificate cut short: an entry that no longer parses.
+func damageListRoot(t *testing.T, store *DAOStore, purpose CertPurpose, root *x509.Certificate) {
+	t.Helper()
+	ctx := context.Background()
+	current, err := store.rootList(ctx, purpose)
+	require.NoError(t, err)
+	require.NotNil(t, current)
+	next := *current
+	next.Roots = []string{string(pem.EncodeToMemory(&pem.Block{Type: pemBlockType, Bytes: root.Raw[:len(root.Raw)/2]}))}
+	swapped, err := store.lists.CompareAndSwap(ctx, current, &next)
+	require.NoError(t, err)
+	require.True(t, swapped)
+}
+
+// A write is judged by every root a held list carries: while an entry of a
+// held list no longer parses, the root it named cannot be told apart from
+// the one written, so an import, a seed, a quarantine and a removal of a
+// root only a list held are refused with a storage-read error and write
+// nothing, rather than treating the entry as absent.
+func TestWrites_DamagedListEntryIsNeverAbsent(t *testing.T) {
+	for name, write := range map[string]func(*DAOStore, *x509.Certificate) error{
+		"add": func(s *DAOStore, root *x509.Certificate) error {
+			return s.Add(context.Background(), root, purposeOpts(PurposeUserCA))
+		},
+		"seed": func(s *DAOStore, root *x509.Certificate) error {
+			return s.SeedConfig(context.Background(), []ConfigRoot{{Cert: root, Purpose: PurposeUserCA}})
+		},
+		"remove": func(s *DAOStore, root *x509.Certificate) error {
+			return s.Delete(context.Background(), Fingerprint(root))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := newTestDAOTrustStore(t)
+			ctx := context.Background()
+			auth := newTestListAuthority(t, "authority")
+			root := generateTestCert(t, "Listed Root")
+			_, err := store.ApplyRootList(ctx, auth.authority(PurposeTPMManufacturer), auth.signedList(t, PurposeTPMManufacturer, 1, root))
+			require.NoError(t, err)
+			damageListRoot(t, store, PurposeTPMManufacturer, root)
+
+			err = write(store, root)
+			require.ErrorIs(t, err, ErrStorageRead, "a damaged list entry was judged absent")
+			record, getErr := store.dao.Get(ctx, store.computeID(Fingerprint(root)))
+			if getErr == nil {
+				assert.True(t, isTombstone(record) || record.Purpose != string(PurposeUserCA), "the refused write was stored")
+			}
+		})
+	}
+}
+
+// A purpose read that starts before a first list of the purpose and
+// finishes after it, while a root of the replaced set moves to another
+// purpose, returns the old set or the list's, never the old set less the
+// moved root.
+func TestGetByPurpose_ReadAcrossAFirstListIsOldOrNew(t *testing.T) {
+	store, other := newSharedTrustStores(t)
+	ctx := context.Background()
+	auth := newTestListAuthority(t, "authority")
+	a := generateTestCert(t, "Old A")
+	b := generateTestCert(t, "Old B")
+	c := generateTestCert(t, "Listed C")
+	require.NoError(t, store.Add(ctx, a, purposeOpts(PurposeTPMManufacturer)))
+	require.NoError(t, store.Add(ctx, b, purposeOpts(PurposeTPMManufacturer)))
+
+	store.snapshotRead = func() {
+		store.snapshotRead = nil
+		_, err := other.ApplyRootList(ctx, auth.authority(PurposeTPMManufacturer), auth.signedList(t, PurposeTPMManufacturer, 1, c))
+		require.NoError(t, err)
+		require.NoError(t, other.Add(ctx, a, purposeOpts(PurposeUserCA)))
+	}
+	got, err := store.GetByPurpose(ctx, PurposeTPMManufacturer)
+	store.snapshotRead = nil
+	require.NoError(t, err)
+	old := sorted([]string{Fingerprint(a), Fingerprint(b)})
+	replacement := []string{Fingerprint(c)}
+	read := fingerprints(got)
+	assert.True(t, assert.ObjectsAreEqual(old, sorted(read)) || assert.ObjectsAreEqual(replacement, read),
+		"read %v is neither the old set %v nor the list's %v", read, old, replacement)
+}
+
+func sorted(in []string) []string {
+	out := append([]string(nil), in...)
+	sort.Strings(out)
+	return out
 }
