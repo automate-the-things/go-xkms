@@ -626,12 +626,22 @@ intermediate reaches the Appraiser through
 `appraisal.WithEndorsementIntermediate` (sdk/go
 `WithAttestationEndorsementIntermediate`). The virtual policy OID is
 `evidence.OIDVirtualTPMPolicy` (1.3.6.1.4.1.29377.101.30,
-`pkg/attestation/evidence/virtual.go`). gRPC and the proto do not carry
-`EKCertificatePEM` or `root_class` yet.
+`pkg/attestation/evidence/virtual.go`). gRPC carries both: the request's
+`ek_certificate_pem` and the result's `root_class` (`pbconv` maps them).
 
 The `hardware` and `boot` layer results carry the appraisal's class as
 `root.class`. A `virtual` appraisal yields no `hardware` layer result.
 Tokens signed before `root.class` existed still verify.
+
+**Upgrade note: `hardware` is `warning` without an EK.** The `hardware`
+layer affirms its `hardware` claim only when the appraisal set a root
+class, which needs an EK certificate the AK names. A TPM quote appraised
+without one, as every caller that sends no `EKCertificatePEM` does
+(`xkmsctl attestation appraise` among them), now signs `hardware:
+warning`, and the layer's status is `warning`. A relying party or release
+condition that requires an affirming `hardware` layer refuses such a
+result after the upgrade: send the EK certificate with the quote to keep
+it affirming.
 
 ### What the appraisal takes
 
@@ -697,7 +707,9 @@ inputs of `Evidence`; the appraisal sets them.
 
 **Never above the host.** `IssueVM` sets the trust vector's `hardware`
 claim to the host's tier and the status to the worst claim, so a `vm`
-result cannot be better than the host result it rests on. Steps 2 to 4
+result cannot be better than the host result it rests on. A result that
+names no host result (an in-guest boundary) signs no `hardware` claim;
+the caller's own is never taken. Steps 2 to 4
 affirm `instance-identity`; step 5 affirms `executables` and
 `configuration`.
 
@@ -708,6 +720,13 @@ the identifier of the VM quote's appraisal of step 5, so its `jti` is
 `<identifier>.vm`. `vtpmappraisal.Result` returns the signed fields, the
 host's subject and appraisal time, the VM ID, the `jti` and the compact JWS
 (`Token`).
+
+`jti` names the appraisal layer, not the token: it is not unique per
+token. Signing the results of one stored appraisal again gives new tokens
+with the same `jti`. A consumer that keeps a replay or one-time-use cache
+keys it on the compact JWS or its signature, not on `jti`. go-xkms reads
+an attestation result's `jti` only to find the stored appraisal it names
+(`appraisal` result lookup by layer), never as a replay key.
 
 A key release refuses a result below its `min_root_class` (default
 `platform-rooted`, never `virtual`) or a `virtual` result whose boundary
