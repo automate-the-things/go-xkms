@@ -580,6 +580,11 @@ type Server struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
+
+	// caAwaitRetryInterval is how often a CA waiting for its offline-signed
+	// certificates retries the TLS server certificate (#3405); zero is
+	// defaultCAAwaitRetryInterval.
+	caAwaitRetryInterval time.Duration
 	// keyRotationEvery, when a test sets it, replaces keyRotationInterval.
 	keyRotationEvery time.Duration
 	shutdownCh       chan struct{}
@@ -2661,9 +2666,21 @@ func (s *Server) initializeCA() error {
 		// Boot-time issuance writes the key + certificate into the
 		// replicated store; on a cluster this races the initial leader
 		// election, so not-leader failures are retried (leader_retry.go).
-		if err := retryNotLeader(s.ctx, s.logger, "tls server certificate", func() error {
+		err := retryNotLeader(s.ctx, s.logger, "tls server certificate", func() error {
 			return s.ensureTLSServerCert(trustedCA, keystoreType)
-		}); err != nil {
+		})
+		if errors.Is(err, ca.ErrAwaitingIssuedCA) {
+			// An offline root's hierarchy waits for its signed certificates
+			// (#3405): the daemon keeps running on the unified listener's
+			// bootstrap certificate so the operator can reach `ca requests`
+			// and `ca import`, and the CA-issued server certificate is
+			// issued and swapped in once the import completes.
+			s.logger.Warn("CA awaits its offline-signed certificates; serving the bootstrap TLS certificate until they are imported",
+				slog.String("server_cn", s.config.TLS.ServerCN))
+			s.awaitIssuedTLSServerCert(trustedCA, keystoreType)
+			return nil
+		}
+		if err != nil {
 			return &ErrTLSCertOp{Operation: "ensure TLS server certificate", Err: err}
 		}
 		// Swap the CA-issued certificate into the unified API server's
@@ -2675,6 +2692,51 @@ func (s *Server) initializeCA() error {
 	}
 
 	return nil
+}
+
+
+// defaultCAAwaitRetryInterval is the retry interval of awaitIssuedTLSServerCert.
+const defaultCAAwaitRetryInterval = 5 * time.Second
+
+// awaitIssuedTLSServerCert issues the CA-backed TLS server certificate once an
+// offline root's hierarchy is imported (#3405), then swaps it into the unified
+// listener, which serves its bootstrap certificate until then. It retries on
+// an interval until the issuance succeeds or the server shuts down; the
+// import itself, on this node or another, is what makes it succeed.
+func (s *Server) awaitIssuedTLSServerCert(trustedCA ca.TrustedCA, keystoreType types.StoreType) {
+	interval := s.caAwaitRetryInterval
+	if interval <= 0 {
+		interval = defaultCAAwaitRetryInterval
+	}
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-s.ctx.Done():
+				return
+			case <-ticker.C:
+			}
+			err := s.ensureTLSServerCert(trustedCA, keystoreType)
+			if errors.Is(err, ca.ErrAwaitingIssuedCA) {
+				continue
+			}
+			if err != nil {
+				s.logger.Warn("TLS server certificate not issued after the CA import; retrying",
+					slog.Any("error", err))
+				continue
+			}
+			if err := s.upgradeUnifiedTLSCert(trustedCA); err != nil {
+				s.logger.Warn("unified API server keeps serving the bootstrap TLS certificate",
+					slog.Any("error", err))
+			}
+			s.logger.Info("CA import complete: TLS server certificate issued",
+				slog.String("server_cn", s.config.TLS.ServerCN))
+			return
+		}
+	}()
 }
 
 // caStorage opens the CA's named store (serials, revocations) for
