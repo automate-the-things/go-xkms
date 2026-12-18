@@ -328,6 +328,33 @@ func (b *PKCS8Backend) holdsKeyBlob(ctx context.Context, keyID string, data []by
 	return bytes.Equal(stored, data)
 }
 
+// removeKeyBlob removes keyID's key blob, which held data when DeleteKey read
+// it (nil when there was none).
+//
+// The removal is guarded on the bytes read, the same way the record's is. A
+// blob that no longer holds them was removed by a concurrent delete of the
+// same key, and any blob there now belongs to a key created since, which is
+// left whole; the delete counts as done either way. A blob that was absent
+// when read is left alone for the same reason.
+//
+// A store without the guarded removal gets a plain one, whatever was read:
+// on such a store removeRecord may have removed the record of a key created
+// meanwhile, and that key is then removed whole rather than left without its
+// record. A missing blob is then reported as storage.ErrNotFound.
+func (b *PKCS8Backend) removeKeyBlob(ctx context.Context, keyID string, data []byte) error {
+	_, guarded, err := b.compareAndDelete(ctx, storage.KeyPath(keyID), data)
+	if !guarded {
+		err = storage.DeleteKey(ctx, b.storage, keyID)
+		if errors.Is(err, storage.ErrNotFound) {
+			return err
+		}
+	}
+	if err != nil {
+		return &errs.Wrapped{Msg: "failed to delete key", Err: err}
+	}
+	return nil
+}
+
 // GenerateKey generates a new private key with the given attributes.
 // The key is encoded in PKCS#8 format and stored using the KeyStorage.
 //
@@ -518,21 +545,41 @@ func (b *PKCS8Backend) DeleteKey(ctx context.Context, attrs *types.KeyAttributes
 	keyID := attrs.ID()
 
 	// The store offers no atomic batch, so the delete goes in an order that
-	// leaves the key blob listed under its tenant -- a tenant purge
-	// enumerates the listing -- wherever it stops:
+	// leaves the key listed under its tenant -- a tenant purge enumerates the
+	// listing -- wherever it stops:
 	//  1. a delete-intent marker holding a copy of the record is written;
-	//     the listing reads it in place of a missing record.
+	//     the listing reads it in place of a missing record, and lists a
+	//     marker whose key blob is gone as well.
 	//  2. the record is removed (see removeRecord).
-	//  3. the key blob is removed.
+	//  3. the key blob is removed (see removeKeyBlob).
 	//  4. the marker is removed (see removeIntent).
 	// A delete that stops after step 1 leaves the marker, and the next
 	// DeleteKey of the key -- a retry, or a purge -- finds it in place of the
 	// record and finishes from step 3. Nothing is put back after a failure.
+	//
+	// The record is read before the key blob: a key created after the record
+	// read carries a record of its own, which step 2 then leaves in place,
+	// and steps 2 and 3 are both guarded on the bytes read here, so a key
+	// created under the identifier after either read is left whole.
 	record, err := b.readOptional(ctx, metadataPath(keyID))
 	if err != nil {
 		return &errs.Wrapped{Msg: "failed to read key metadata", Err: err}
 	}
 	intent := record
+	if record == nil {
+		intent, err = b.readOptional(ctx, deleteIntentPath(keyID))
+		if err != nil {
+			return &errs.Wrapped{Msg: "failed to read the key deletion marker", Err: err}
+		}
+	}
+	blob, err := b.readOptional(ctx, storage.KeyPath(keyID))
+	if err != nil {
+		return &errs.Wrapped{Msg: "failed to read key", Err: err}
+	}
+	if record == nil && intent == nil && blob == nil {
+		return &errs.Detail{Err: backend.ErrKeyNotFound, Detail: keyID}
+	}
+
 	if record != nil {
 		if err := b.storage.Put(ctx, deleteIntentPath(keyID), record); err != nil {
 			return &errs.Wrapped{Msg: "failed to record the key deletion", Err: err}
@@ -541,23 +588,17 @@ func (b *PKCS8Backend) DeleteKey(ctx context.Context, attrs *types.KeyAttributes
 		if err != nil || !proceed {
 			return err
 		}
-	} else {
-		intent, err = b.readOptional(ctx, deleteIntentPath(keyID))
-		if err != nil {
-			return &errs.Wrapped{Msg: "failed to read the key deletion marker", Err: err}
-		}
 	}
 
-	blobErr := storage.DeleteKey(ctx, b.storage, keyID)
-	switch {
-	case blobErr == nil:
-	case errors.Is(blobErr, storage.ErrNotFound):
+	switch err := b.removeKeyBlob(ctx, keyID, blob); {
+	case err == nil:
+	case errors.Is(err, storage.ErrNotFound):
 		if intent == nil {
 			return &errs.Detail{Err: backend.ErrKeyNotFound, Detail: keyID}
 		}
 	default:
 		// The marker stays, so the key stays listed under its tenant.
-		return &errs.Wrapped{Msg: "failed to delete key", Err: blobErr}
+		return err
 	}
 	if intent == nil {
 		return nil
@@ -662,6 +703,28 @@ func (b *PKCS8Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, er
 		return nil, &errs.Wrapped{Msg: "failed to list keys", Err: err}
 	}
 
+	// A delete that removed the key blob and stopped before it removed its
+	// marker left the marker alone. It is listed like a key, under the tenant
+	// its copy of the record names, so the next DeleteKey of the key -- a
+	// retry through the service, or a purge of the tenant -- reaches it and
+	// removes the marker. Without this, nothing would ever list it again.
+	markerPrefix := deleteIntentPath("")
+	markers, err := b.storage.List(ctx, markerPrefix)
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "failed to list key deletion markers", Err: err}
+	}
+	seen := make(map[string]bool, len(keyIDs))
+	for _, id := range keyIDs {
+		seen[id] = true
+	}
+	for _, marker := range markers {
+		id := strings.TrimPrefix(marker, markerPrefix)
+		if id != "" && !seen[id] {
+			seen[id] = true
+			keyIDs = append(keyIDs, id)
+		}
+	}
+
 	attrs := make([]*types.KeyAttributes, 0, len(keyIDs))
 	for _, id := range keyIDs {
 		parsed := parseStorageKeyID(id)
@@ -730,9 +793,9 @@ func (b *PKCS8Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, er
 		// identifier parse produced.
 		metadata := b.loadKeyMetadata(ctx, id, metadataPath(id))
 		if metadata == nil {
-			// A delete that removed the record and stopped before the key
-			// blob left its marker: the key stays under its tenant until the
-			// next DeleteKey finishes it.
+			// A delete that removed the record and stopped before it finished
+			// left its marker: the key stays under its tenant until the next
+			// DeleteKey finishes it.
 			metadata = b.loadKeyMetadata(ctx, id, deleteIntentPath(id))
 		}
 		if metadata != nil {
