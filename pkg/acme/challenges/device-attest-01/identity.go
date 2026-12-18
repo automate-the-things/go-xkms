@@ -81,7 +81,13 @@ var (
 // It does not compare the identity against anything: the order it must
 // authorize is an ACME concept this package does not know about, so that
 // comparison is the caller's (pkg/acme/server/handlers).
+//
+// The identity is the one the format's registry entry named (Device) when
+// there is one; otherwise it is read from the leaf by DeviceIdentityFromCertificate.
 func (v *VerifiedAttestation) DeviceIdentity() (string, error) {
+	if v != nil && v.Device != "" {
+		return v.Device, nil
+	}
 	leaf, err := v.verifiedLeaf()
 	if err != nil {
 		return "", err

@@ -15,6 +15,7 @@ package deviceattest01
 
 import (
 	"context"
+	"crypto/x509"
 	"fmt"
 
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
@@ -51,12 +52,12 @@ func Formats() []format.Entry {
 			Name:         format.Name(FormatTPM),
 			Class:        classTPM,
 			RootPurposes: []string{rootPurposeAKRoot, rootPurposeEKRoot},
-			Verifier:     entryVerifier(FormatTPM, verifyTPMAttestation),
+			Verifier:     entryVerifier(FormatTPM, verifyTPMAttestation, tpmCSREvidence),
 		},
 		{
 			Name:     format.Name(FormatDICE),
 			Class:    classDICE,
-			Verifier: entryVerifier(FormatDICE, verifyDICEAttestation),
+			Verifier: entryVerifier(FormatDICE, verifyDICEAttestation, diceCSREvidence),
 		},
 	}
 }
@@ -68,8 +69,10 @@ func verifiesFormat(formats *format.Registry, name AttestationFormat) bool {
 	return err == nil && entry.Verifier != nil
 }
 
-// formatsOf returns the verifier's registry, or one holding Formats.
-func formatsOf(verifier AttestationVerifier) *format.Registry {
+// FormatsOf returns the verifier's registry (FormatSource), or one holding
+// Formats: the registry a challenge verifies under, and so the one its
+// record binds under at finalization (BindCSRKeyIn).
+func FormatsOf(verifier AttestationVerifier) *format.Registry {
 	if src, ok := verifier.(FormatSource); ok {
 		if reg := src.Formats(); reg != nil {
 			return reg
@@ -105,34 +108,56 @@ func verifyRegistered(ctx context.Context, formats *format.Registry, obj *Attest
 	if !ok || verified == nil {
 		return nil, &errs.Detail{Err: ErrInvalidAttestationFormat, Detail: fmt.Sprintf("format %q gives no device-attest-01 result", obj.Format)}
 	}
+	// The entry names the device; a result that names none is no
+	// authorization of any order's identifier (#3425).
+	if result.Device == "" {
+		return nil, &errs.Detail{Err: ErrDeviceIdentityUnavailable, Detail: fmt.Sprintf("format %q names no device", obj.Format)}
+	}
+	verified.Device = result.Device
 	return verified, nil
 }
 
-// entryVerifier adapts one of this package's evidence checks to a registry
-// verifier.
-func entryVerifier(name AttestationFormat, check evidenceVerifier) format.Verifier {
-	return format.VerifierFunc(func(ctx context.Context, ev format.Evidence) (*format.Result, error) {
-		verifier, ok := ev.Anchors.(AttestationVerifier)
-		if !ok || verifier == nil {
-			return nil, ErrNoAttestationVerifier
-		}
-		obj, err := ParseAttestationRequest(ev.Payload)
-		if err != nil {
-			return nil, caerrors.MalformedError("device-attest-01: %v", err)
-		}
-		if AttestationFormat(obj.Format) != name {
-			return nil, &errs.Detail{Err: ErrInvalidAttestationFormat, Detail: fmt.Sprintf("format %q evidence given to the %q verifier", obj.Format, name)}
-		}
-		verified, err := check(ctx, obj, verifier, string(ev.Nonce))
-		if err != nil {
-			return nil, err
-		}
-		device, err := deviceIdentity(name, verified)
-		if err != nil {
-			return nil, err
-		}
-		return &format.Result{Format: format.Name(name), Device: device, Detail: verified}, nil
-	})
+// entryVerifier adapts one of this package's evidence checks, and the CSR
+// binding of its format, to a registry verifier.
+func entryVerifier(name AttestationFormat, check evidenceVerifier, binding csrEvidence) format.Verifier {
+	return &packageVerifier{name: name, check: check, bind: bindThroughGate(binding)}
+}
+
+// packageVerifier is the registry verifier of one of this package's formats:
+// it verifies the challenge's evidence and binds the CSR at finalization.
+type packageVerifier struct {
+	name  AttestationFormat
+	check evidenceVerifier
+	bind  func(*VerifiedAttestation, *x509.CertificateRequest) error
+}
+
+// BindCSR implements CSRBinder.
+func (p *packageVerifier) BindCSR(v *VerifiedAttestation, csr *x509.CertificateRequest) error {
+	return p.bind(v, csr)
+}
+
+// Verify implements format.Verifier.
+func (p *packageVerifier) Verify(ctx context.Context, ev format.Evidence) (*format.Result, error) {
+	verifier, ok := ev.Anchors.(AttestationVerifier)
+	if !ok || verifier == nil {
+		return nil, ErrNoAttestationVerifier
+	}
+	obj, err := ParseAttestationRequest(ev.Payload)
+	if err != nil {
+		return nil, caerrors.MalformedError("device-attest-01: %v", err)
+	}
+	if AttestationFormat(obj.Format) != p.name {
+		return nil, &errs.Detail{Err: ErrInvalidAttestationFormat, Detail: fmt.Sprintf("format %q evidence given to the %q verifier", obj.Format, p.name)}
+	}
+	verified, err := p.check(ctx, obj, verifier, string(ev.Nonce))
+	if err != nil {
+		return nil, err
+	}
+	device, err := deviceIdentity(p.name, verified)
+	if err != nil {
+		return nil, err
+	}
+	return &format.Result{Format: format.Name(p.name), Device: device, Detail: verified}, nil
 }
 
 // deviceIdentity names the hardware identity of verified evidence the way

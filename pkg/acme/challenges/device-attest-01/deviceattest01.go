@@ -236,7 +236,7 @@ func Verify(ctx context.Context, verifier AttestationVerifier, payload []byte, e
 	if err != nil {
 		return err
 	}
-	if verified.bindsThroughTheCSR() {
+	if verified.bindsThroughTheCSRIn(FormatsOf(verifier)) {
 		return &errs.Detail{Err: ErrKeyBindingRequired, Detail: string(verified.Format)}
 	}
 	// A format with no CSR binding attests nothing this verifier can tie to
@@ -275,7 +275,7 @@ func VerifyAttestation(ctx context.Context, verifier AttestationVerifier, payloa
 	// The formats are entries of the attestation format registry: the
 	// verifier's own when it carries one (the server's), else this package's.
 	format := AttestationFormat(attestObj.Format)
-	verified, err := verifyRegistered(ctx, formatsOf(verifier), attestObj, payload, verifier, expectedKeyAuth)
+	verified, err := verifyRegistered(ctx, FormatsOf(verifier), attestObj, payload, verifier, expectedKeyAuth)
 	if err != nil {
 		return nil, err
 	}
@@ -454,7 +454,7 @@ func ParseAttestationObject(data []byte) (*AttestationObject, error) {
 // Returns:
 //   - true if format is supported, false otherwise
 func ValidateAttestationFormat(name AttestationFormat, verifier AttestationVerifier) bool {
-	return verifiesFormat(formatsOf(verifier), name)
+	return verifiesFormat(FormatsOf(verifier), name)
 }
 
 // EncodeAttestationForSubmission encodes an attestation object for ACME submission
