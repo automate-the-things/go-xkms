@@ -1338,13 +1338,13 @@ func (a *Appraiser) rootClass(ctx context.Context, tenant string, ak *x509.Certi
 }
 
 // withoutWithdrawn returns the certificates of chain whose fingerprints
-// withdrawn does not hold.
+// withdrawn does not hold. A nil entry is no certificate and is dropped.
 func withoutWithdrawn(chain []*x509.Certificate, withdrawn map[string]struct{}) []*x509.Certificate {
-	if len(withdrawn) == 0 {
-		return chain
-	}
 	kept := make([]*x509.Certificate, 0, len(chain))
 	for _, cert := range chain {
+		if cert == nil {
+			continue
+		}
 		if _, isWithdrawn := withdrawn[truststore.Fingerprint(cert)]; !isWithdrawn {
 			kept = append(kept, cert)
 		}
