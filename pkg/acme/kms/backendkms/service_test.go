@@ -109,7 +109,6 @@ func TestCreateCAKey_RefusesFixedSlotBackend(t *testing.T) {
 	assert.Empty(t, keys, "a fixed-slot backend must receive no tenant CA key")
 }
 
-
 // A signing key request names its size or curve: the key made has that size
 // or curve, and a request the service cannot honour is refused, never served
 // with a weaker key.
@@ -145,7 +144,6 @@ func TestCreateSigningKey_HonoursOrRefusesTheRequestedAlgorithm(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, keys, "a refused algorithm must make no key")
 }
-
 
 // gatedBackend makes concurrent CreateCAKey calls meet inside the existing-key
 // lookup: each ListKeys waits a moment for a second caller before it lists.
@@ -204,7 +202,6 @@ func TestCreateCAKey_ConcurrentCreationsMakeOneKey(t *testing.T) {
 	assert.Equal(t, int32(1), ok.Load(), "exactly one concurrent creation must succeed")
 	assert.Equal(t, int32(1), gated.generated.Load(), "the backend must receive one generate for one CA key")
 }
-
 
 // newSoftwareBase is an xkms backend over the in-memory software provider.
 func newSoftwareBase(t *testing.T) xkms.Backend {
