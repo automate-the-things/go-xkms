@@ -328,6 +328,10 @@ func (s SignatureAlgorithmName) ToX509() x509.SignatureAlgorithm {
 		return x509.ECDSAWithSHA512
 	case SigEd25519:
 		return x509.PureEd25519
+	case SigUnsupported:
+		// The scheme is fixed and unusable: never the per-operation
+		// x509.UnknownSignatureAlgorithm.
+		return UnsupportedSignatureAlgorithm
 	default:
 		return x509.UnknownSignatureAlgorithm
 	}
