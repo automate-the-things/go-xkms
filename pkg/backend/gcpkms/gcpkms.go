@@ -875,6 +875,9 @@ func (b *Backend) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypt
 		}
 		return nil, &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("%s: %v", attrs.CN, err)}
 	}
+	if pubKey == nil {
+		return nil, &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: attrs.CN + ": no public key"}
+	}
 
 	// Parse the PEM-encoded public key
 	publicKey, err := parsePublicKey(pubKey.Pem)
@@ -1319,12 +1322,16 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 		// enabled), or whose scheme x509 has no name for, is listed as
 		// types.UnsupportedSignatureAlgorithm: callers refuse that key, and
 		// the rest of the ring stays usable. A read of the version or its
-		// public key that fails fails the listing: an unread scheme is never
-		// listed as one.
+		// public key that fails (a permission this caller lacks on one key,
+		// throttling) is confined to that key the same way: the key is
+		// listed as types.UnsupportedSignatureAlgorithm, never with an
+		// unread scheme, and its siblings stay usable. The read error is not
+		// lost: Signer reads the key's version itself, so a use of the key
+		// returns it (#3468).
 		if key.Purpose == kmspb.CryptoKey_ASYMMETRIC_SIGN {
 			alg, err := b.pinnedSignatureAlgorithm(ctx, keyID)
 			if err != nil {
-				return nil, err
+				alg = types.UnsupportedSignatureAlgorithm
 			}
 			attrs.SignatureAlgorithm = alg
 		} else if key.Primary != nil {

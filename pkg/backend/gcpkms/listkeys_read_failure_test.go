@@ -17,6 +17,7 @@ package gcpkms
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"testing"
 
@@ -25,12 +26,15 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // A signing key whose version or public key cannot be read is not listed
-// with a signature algorithm: the read failure fails ListKeys with
-// ErrKeyRetrievalFailed, so no caller takes an algorithm for a key whose
-// scheme was never read.
+// with a signature algorithm: it is listed as
+// types.UnsupportedSignatureAlgorithm, so no caller takes an algorithm for a
+// key whose scheme was never read, and the read failure is returned, as
+// ErrKeyRetrievalFailed, when the key is used. The listing itself does not
+// fail (#3468): one unreadable key never hides its siblings.
 func TestListKeys_SigningKeyReadFailureRefused(t *testing.T) {
 	config := &Config{
 		ProjectID:   "test-project",
@@ -78,11 +82,17 @@ func TestListKeys_SigningKeyReadFailureRefused(t *testing.T) {
 				t.Fatalf("NewBackendWithClient() error = %v", err)
 			}
 			listed, err := b.ListKeys(context.Background())
-			if !errors.Is(err, ErrKeyRetrievalFailed) {
+			if err != nil {
+				t.Fatalf("ListKeys() error = %v, want the key listed unsupported", err)
+			}
+			if len(listed) != 1 || listed[0].SignatureAlgorithm != types.UnsupportedSignatureAlgorithm {
 				for _, attrs := range listed {
 					t.Logf("listed %s with %v", attrs.CN, attrs.SignatureAlgorithm)
 				}
-				t.Fatalf("ListKeys() error = %v, want ErrKeyRetrievalFailed", err)
+				t.Fatalf("ListKeys() listed %d keys, want signer listed as unsupported", len(listed))
+			}
+			if _, err := b.Signer(context.Background(), &types.KeyAttributes{CN: "signer", KeyAlgorithm: x509.RSA}); !errors.Is(err, ErrKeyRetrievalFailed) {
+				t.Fatalf("Signer() error = %v, want the read failure as ErrKeyRetrievalFailed", err)
 			}
 		})
 	}
