@@ -997,7 +997,6 @@ func TestRevokeCertificate_Connected(t *testing.T) {
 	assert.True(t, resp.Success)
 }
 
-
 // TestRevokeCertificate_RefusesReasonOutsideInt32 pins that a reason the
 // wire's int32 cannot hold is refused on the client, never narrowed: 1<<32+1
 // would otherwise reach the server as 1 (keyCompromise).
