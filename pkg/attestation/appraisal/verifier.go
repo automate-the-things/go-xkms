@@ -1292,7 +1292,6 @@ func (a *Appraiser) rootClass(ctx context.Context, tenant string, ak *x509.Certi
 	return "", nil
 }
 
-
 // withoutWithdrawn returns the certificates of chain whose fingerprints
 // withdrawn does not hold.
 func withoutWithdrawn(chain []*x509.Certificate, withdrawn map[string]struct{}) []*x509.Certificate {
