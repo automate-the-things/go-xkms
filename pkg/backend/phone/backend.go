@@ -497,6 +497,20 @@ func (b *Backend) Close() error {
 // the Sender interface. It applies the configured request timeout and maps
 // any RPC errors to typed backend errors.
 func (b *Backend) sendLocalRequest(ctx context.Context, method string, params interface{}) (*pairingproto.Response, error) {
+	resp, err := b.exchangeLocalRequest(ctx, method, params)
+	if err != nil {
+		return nil, err
+	}
+	if resp.Error != nil {
+		return nil, mapRPCError(resp.Error)
+	}
+	return resp, nil
+}
+
+// exchangeLocalRequest sends a JSON-RPC request to the phone and returns its
+// reply as received, a JSON-RPC error included. err is set only when no
+// reply came: the backend is closed or the send failed.
+func (b *Backend) exchangeLocalRequest(ctx context.Context, method string, params interface{}) (*pairingproto.Response, error) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 
@@ -526,7 +540,6 @@ func (b *Backend) sendLocalRequest(ctx context.Context, method string, params in
 			"error_code", resp.Error.Code,
 			"error_message", resp.Error.Message,
 		)
-		return nil, mapRPCError(resp.Error)
 	}
 
 	return resp, nil
