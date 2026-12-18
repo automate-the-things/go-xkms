@@ -265,7 +265,6 @@ func TestVerifyRefusesAnUnanchoredTrustedFirmwareSetWithoutReferences(t *testing
 	assert.False(t, result.Valid)
 }
 
-
 // A claims set that does not read could name the trusted-firmware profile, so
 // an unanchored chain carrying one is refused, not passed.
 func TestVerifyRefusesAnUnanchoredUnreadableClaimsSet(t *testing.T) {

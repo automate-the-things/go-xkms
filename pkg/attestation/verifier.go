@@ -137,7 +137,15 @@ func (v *Verifier) Verify(stmt *AttestationStatement, opts *VerifyOptions) (*Res
 		// Layer references are a policy the caller set, and a
 		// trusted-firmware set is always appraised: a chain that verified to
 		// no trust anchor cannot be appraised, so it is refused.
-		if paths == nil && (len(opts.DICELayerReferences) > 0 || leafNamesTrustedFirmware(stmt)) {
+		namesTFW := false
+		if paths == nil {
+			namesTFW, err = leafNamesTrustedFirmware(stmt)
+			if err != nil {
+				result.Error = err
+				return result, &errs.Wrapped{Msg: "attestation: dice claims set", Err: err}
+			}
+		}
+		if paths == nil && (len(opts.DICELayerReferences) > 0 || namesTFW) {
 			err := &errs.Detail{Err: dice.ErrClaimsSetV2Unanchored, Detail: "a trusted-firmware set or layer references, and the chain verified to no trust anchor"}
 			result.Error = err
 			return result, &errs.Wrapped{Msg: "attestation: dice claims set", Err: err}
@@ -693,16 +701,30 @@ func verifyDICELeafKey(statementKey crypto.PublicKey, leaf *x509.Certificate, de
 // leafNamesTrustedFirmware reports whether the statement's leaf carries a
 // claims set naming the trusted-firmware profile. A leaf with no claims set,
 // or one that does not parse, names nothing.
-func leafNamesTrustedFirmware(stmt *AttestationStatement) bool {
+// leafNamesTrustedFirmware reports whether the statement's leaf carries a
+// claims set naming the trusted-firmware profile. A leaf with no claims set
+// names nothing. A claims set that does not parse, or whose profile does not
+// read, is returned as its error: what it names is unknown, so it is never
+// passed as naming nothing.
+func leafNamesTrustedFirmware(stmt *AttestationStatement) (bool, error) {
 	if len(stmt.CertificateChain) == 0 || stmt.CertificateChain[0] == nil {
-		return false
+		return false, nil
 	}
 	claims, err := dice.UccsFromCertificate(stmt.CertificateChain[0])
-	if err != nil || !dice.IsClaimsSetV2(claims) {
-		return false
+	if errors.Is(err, dice.ErrUccsEvidenceNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !dice.IsClaimsSetV2(claims) {
+		return false, nil
 	}
 	profile, err := dice.ClaimsSetProfile(claims)
-	return err == nil && profile == dice.ProfileTrustedFirmware
+	if err != nil {
+		return false, err
+	}
+	return profile == dice.ProfileTrustedFirmware, nil
 }
 
 // Hash returns a SHA-256 hash of the attested public key.
