@@ -817,12 +817,25 @@ func TestJudge_HostResultJudged(t *testing.T) {
 			if tc.want == "" {
 				return
 			}
-			rel, err := r.ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: rec, Material: keyMaterial(t), Appraisal: a})
+			// Each case audits to its own sink: the one refusal names the
+			// guest's appraisal result, never the host's (SPEC: every refusal
+			// names the attestation result) (#3434).
+			sink := &recordingSink{}
+			rel, err := newTestReleaser(t, sink).ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: rec, Material: keyMaterial(t), Appraisal: a})
 			assert.Nil(t, rel)
 			var refusal *RefusalError
 			require.True(t, errors.As(err, &refusal))
 			assert.Equal(t, tc.want, refusal.Reason)
+			assert.Equal(t, resultName, refusal.ResultID)
 			assert.Equal(t, tc.class, errors.Is(err, ErrReleaseClassRefused))
+
+			require.Len(t, sink.events, 1)
+			ev := sink.events[0]
+			assert.False(t, ev.Released)
+			assert.Equal(t, resultName, ev.ResultID)
+			assert.NotEqual(t, a.hostResult.ResultID, ev.ResultID)
+			assert.Equal(t, "payments-dek", ev.KeyID)
+			assert.Equal(t, tc.want, ev.Reason)
 		})
 	}
 }
