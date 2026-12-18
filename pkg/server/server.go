@@ -52,6 +52,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/mcp"
 	"github.com/jeremyhahn/go-xkms/pkg/api/rest"
 	"github.com/jeremyhahn/go-xkms/pkg/apimodule"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/peergate"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
@@ -1146,8 +1147,11 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		// The hardware-attestation trust anchors. Without them,
 		// attestation-gated CSR signing fails closed, so a broken anchor
 		// configuration is fatal at startup rather than silently permissive.
-		// SetAttestationVerifiers validates the whole set before it changes
-		// svc, so a refusal leaves svc as it was.
+		// The set is validated here, on a scratch service, and set on svc
+		// only once this server's CA is in it: svc may serve another
+		// server's CA, which must never check attestations against this
+		// server's anchors.
+		var attestationVerifiers map[string]*attestation.Verifier
 		if s.config.Attestation != nil {
 			var roots truststore.PurposeLister
 			if s.trustRoots != nil {
@@ -1167,11 +1171,12 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 					}
 				}
 			}
-			if attErr := svc.SetAttestationVerifiers(verifiers); attErr != nil {
+			if attErr := new(xkms.XKMSService).SetAttestationVerifiers(verifiers); attErr != nil {
 				cancel()
 				s.closeBackends()
 				return nil, attErr
 			}
+			attestationVerifiers = verifiers
 		}
 
 		// Published under the lock: with the unified API server enabled the
@@ -1188,6 +1193,18 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		// tenant as a SPIFFE SAN in the deployment's trust domain, the
 		// form qrdb's certificate-to-tenant rule reads (go-xkms#1240).
 		svc.SetSPIFFETrustDomain(s.TrustDomain())
+		if svc != s.initializedService {
+			// A service another server built keeps the key-version and
+			// key-policy stores it carries: they hold the admission
+			// records of its key material, the ones the results-key probe
+			// resolved under (pairResultKeyStores).
+			if svc.KeyVersionStore() != nil {
+				stores.KeyVersions = nil
+			}
+			if svc.KeyPolicyStore() != nil {
+				stores.KeyPolicies = nil
+			}
+		}
 		wireComposedStores(stores, svc)
 		if s.tokenIssuer != nil {
 			// So DisableUser/DeleteUser can revoke every refresh-token
@@ -1242,9 +1259,13 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		// appraise), built with the other record stores above, so a
 		// normally started xkmsd serves it.
 		svc.SetAttestationAppraiser(attestationAppraiser)
-		// The hardware-attestation trust anchors were validated and set on
-		// svc before it was published to.
+		// The hardware-attestation trust anchors, validated before svc was
+		// published to, go in with this server's CA (wired above). The
+		// set already passed SetAttestationVerifiers on a scratch service.
 		if s.config.Attestation != nil {
+			if attErr := svc.SetAttestationVerifiers(attestationVerifiers); attErr != nil {
+				s.logger.Error("Hardware attestation trust anchors not wired", "error", attErr)
+			}
 			s.logger.Info("Hardware attestation trust anchors wired",
 				"formats", svc.AttestationFormats())
 		}
