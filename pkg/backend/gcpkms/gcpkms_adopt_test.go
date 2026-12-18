@@ -24,6 +24,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"strings"
 	"testing"
 
 	"cloud.google.com/go/kms/apiv1/kmspb"
@@ -260,4 +261,49 @@ func TestAdoptKey_RSADecryptKey(t *testing.T) {
 	got, err := dec.Decrypt(rand.Reader, ciphertext, &rsa.OAEPOptions{Hash: crypto.SHA256})
 	require.NoError(t, err)
 	require.Equal(t, plaintext, got)
+}
+
+// mainKMSClient carries only the exported KMSClient method set, as a
+// caller's own client written against it does.
+type mainKMSClient struct{ KMSClient }
+
+// TestClientWithExportedMethodSetOnly proves a client with only the exported
+// method set still builds a backend that creates and signs, and that
+// AdoptKey on it fails with backend.ErrNotSupported and labels nothing.
+func TestClientWithExportedMethodSetOnly(t *testing.T) {
+	ctx := context.Background()
+	client := newAdoptKMS()
+	b, err := NewBackendWithClient(&Config{
+		ProjectID:   "test-project",
+		LocationID:  "us-central1",
+		KeyRingID:   "test-keyring",
+		KeyStorage:  storage.New(),
+		CertStorage: storage.New(),
+	}, mainKMSClient{client})
+	require.NoError(t, err)
+
+	own := adoptRSAAttrs("main-set-key")
+	_, err = b.GenerateRSA(ctx, own)
+	require.NoError(t, err)
+	signer, err := b.Signer(ctx, own)
+	require.NoError(t, err)
+	digest := sha256.Sum256([]byte("payload"))
+	_, err = signer.Sign(rand.Reader, digest[:], crypto.SHA256)
+	require.NoError(t, err)
+
+	plantExternalKey(client, "main-set-external")
+	before := map[string]string{}
+	for name, key := range client.keys {
+		if strings.HasSuffix(name, "/main-set-external") {
+			for k, v := range key.Labels {
+				before[k] = v
+			}
+		}
+	}
+	require.ErrorIs(t, b.AdoptKey(ctx, adoptRSAAttrs("main-set-external")), backend.ErrNotSupported)
+	for name, key := range client.keys {
+		if strings.HasSuffix(name, "/main-set-external") {
+			require.Equal(t, before, key.Labels, "a refused adoption leaves the labels as they were")
+		}
+	}
 }
