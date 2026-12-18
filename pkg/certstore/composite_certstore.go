@@ -14,10 +14,8 @@
 package certstore
 
 import (
-	"bytes"
 	"context"
 	"crypto/x509"
-	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -212,49 +210,6 @@ func (cs *compositeCertStore) DeleteCertificate(cn string) error {
 		return &StoreError{Op: "delete", Key: cn, Err: err}
 	}
 	return nil
-}
-
-// DeleteCertificateIfMatch removes the certificate stored under cert's
-// CertificateKey only while it is still cert, byte for byte, and reports
-// whether it did. The comparison and the delete are one guarded store
-// operation (GenericDAO.DeleteIfMatch), so a replacement another process
-// stores under the same key between a caller's read and this delete
-// survives it: the per-process locks a caller holds do not reach another
-// node sharing the store. A store without atomic writes cannot guard the
-// delete: its qrdbsdk.ErrKVAtomicWriteUnsupported is returned, wrapped, and
-// nothing is deleted, since another instance on the same backing store
-// holds its own cs.mu and can store a replacement in between.
-func (cs *compositeCertStore) DeleteCertificateIfMatch(cert *x509.Certificate) (bool, error) {
-	cs.mu.Lock()
-	defer cs.mu.Unlock()
-
-	if cs.closed {
-		return false, ErrStorageClosed
-	}
-	if cert == nil || len(cert.Raw) == 0 {
-		return false, ErrCertInvalid
-	}
-	key := CertificateKey(cert)
-	if key == "" {
-		return false, ErrInvalidCN
-	}
-
-	ctx := context.Background()
-	entity, err := load(ctx, cs.certs, key, ErrCertNotFound)
-	if errors.Is(err, ErrCertNotFound) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if !bytes.Equal(entity.DER, cert.Raw) {
-		return false, nil
-	}
-	deleted, err := cs.certs.DeleteIfMatch(ctx, entity)
-	if err != nil {
-		return false, &StoreError{Op: "delete", Key: key, Err: err}
-	}
-	return deleted, nil
 }
 
 // ListCertificates returns all certificates currently stored, in storage

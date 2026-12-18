@@ -119,17 +119,6 @@ var (
 	// on it: a record that cannot be read is never treated as "not
 	// revoked", because that would silently un-revoke the certificate.
 	ErrRevocationRecordCorrupt = errors.New("ca: corrupt revocation record")
-
-	// ErrKeyCleanupPending refuses an issuance that would reuse a key a
-	// revocation cleanup is deleting, or whose publication a cleanup has
-	// declared abandoned. Nothing is published; a retry issues afresh.
-	ErrKeyCleanupPending = errors.New("ca: a revocation cleanup holds the key")
-
-	// ErrKeyCleanupInconclusive reports a RevokeCert(DeleteKeys) whose
-	// revocation is recorded but whose cleanup kept the key, because it could
-	// not establish that deleting it is safe. Retrying the same revocation
-	// resumes the cleanup.
-	ErrKeyCleanupInconclusive = errors.New("ca: revoked certificate's key kept: its cleanup was inconclusive")
 )
 
 // Chain errors indicate issues with certificate chain validation.

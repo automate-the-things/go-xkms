@@ -365,7 +365,7 @@ func (v *VTPMEKIssuer) sign(ctx context.Context, spec *CertificateSpec) (*x509.C
 	if !evidence.HasVirtualTPMPolicy(cert) {
 		return nil, &errs.Detail{Err: ErrVTPMEKVirtualPolicyMissing, Detail: "certificate " + cert.Subject.CommonName}
 	}
-	if err := v.ca.storeIssuedCertificate(cert); err != nil {
+	if err := v.ca.certStore.StoreCertificate(cert); err != nil {
 		return nil, &errs.Detail{Err: ErrStorageError, Detail: fmt.Sprintf("store vTPM EK certificate %s: %v", cert.Subject.CommonName, err)}
 	}
 	return cert, nil
