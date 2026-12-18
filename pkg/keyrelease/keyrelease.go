@@ -78,6 +78,10 @@ type Appraisal interface {
 	// KeyBinding is the value the evidence carries for BoundKey: its
 	// SHA-512 digest.
 	KeyBinding() []byte
+	// Nonce is the release nonce the appraisal found the evidence binds
+	// (contract §3). A release is refused unless it is the nonce the
+	// request presents, so the nonce's issue time is this evidence's.
+	Nonce() []byte
 	// RootClass is the root class the appraisal established for the
 	// attesting TPM (a claims.RootClass name), or "" when it cannot tell;
 	// a result without a root class releases nothing.
@@ -129,7 +133,13 @@ type Request struct {
 	Record    *keypolicy.Record
 	Material  []byte
 	Appraisal Appraisal
-	// NonceIssuedAt is when the release nonce the evidence binds was
+	// Nonce is the release nonce the caller presented, as
+	// ChallengeStore.Consume took it (contract §6). The evidence must bind
+	// it (Appraisal.Nonce): a request whose nonce is not the appraisal's
+	// releases nothing, so NonceIssuedAt always times the appraised
+	// evidence's own nonce.
+	Nonce []byte
+	// NonceIssuedAt is when Nonce was
 	// issued: the server's timestamp ChallengeStore.Consume returns, never
 	// a time the caller or the evidence reports. Evidence age is measured
 	// from it (contract §3), so a release is refused once the nonce is older
