@@ -23,6 +23,7 @@ import (
 	"encoding/asn1"
 	"encoding/pem"
 	"math/big"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -100,6 +101,48 @@ func (r *clusterOfflineRoot) sign(t *testing.T, csrPEM []byte, endorsementCN str
 // string ("... Platform CA" and "... Platform_CA") each keep their own
 // signing request, so the number of request files equals the number of
 // children waiting.
+// TestVerifyLeafAgainstAnchor_IntermediateIsNeverAnAnchor (#3426): a bundle
+// that carries an intermediate whose root is absent does not make the
+// intermediate a trust anchor; a leaf under it fails verification.
+func TestVerifyLeafAgainstAnchor_IntermediateIsNeverAnAnchor(t *testing.T) {
+	trusted := newClusterOfflineRoot(t, "Trusted Root")
+	foreign := newClusterOfflineRoot(t, "Foreign Root")
+
+	intKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	intCSR, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: "Foreign Issuer"}}, intKey)
+	require.NoError(t, err)
+	intPEM := foreign.sign(t, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: intCSR}), "")
+	intBlock, _ := pem.Decode(intPEM)
+	intCert, err := x509.ParseCertificate(intBlock.Bytes)
+	require.NoError(t, err)
+
+	p := &Provisioner{opts: &Options{TrustDomain: "test.cluster", NodeID: 1}}
+	uri, err := url.Parse(p.expectedNodeURI())
+	require.NoError(t, err)
+	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	leafDER, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
+		SerialNumber: big.NewInt(7),
+		Subject:      pkix.Name{CommonName: "raft-node-1"},
+		NotBefore:    time.Now().Add(-time.Minute),
+		NotAfter:     time.Now().Add(time.Hour),
+		URIs:         []*url.URL{uri},
+	}, intCert, leafKey.Public(), intKey)
+	require.NoError(t, err)
+	leaf, err := x509.ParseCertificate(leafDER)
+	require.NoError(t, err)
+
+	bundle := append(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: trusted.cert.Raw}), intPEM...)
+	err = p.verifyLeafAgainstAnchor(leaf, anchorIntermediates(bundle), bundle)
+	var mismatch *ErrAnchorMismatch
+	require.ErrorAs(t, err, &mismatch, "an intermediate of the bundle is not a trust anchor")
+
+	// The same leaf verifies once its real root is the anchor.
+	foreignBundle := append(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: foreign.cert.Raw}), intPEM...)
+	require.NoError(t, p.verifyLeafAgainstAnchor(leaf, anchorIntermediates(foreignBundle), foreignBundle))
+}
+
 func TestProvisionACME_OfflineRequestFilesDistinctPerIdentity(t *testing.T) {
 	dataDir := t.TempDir()
 	backends := softwareBackends(t)
@@ -204,6 +247,15 @@ func TestProvisionACME_FirstNode_OfflineRootWaitsThenResumes(t *testing.T) {
 		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
 	})
 	require.NoError(t, err, "the node certificate chains to the offline root")
+
+	// Raft trusts only the offline root (#3426): no intermediate of the
+	// bundle is an anchor.
+	anchors := anchorRootsPEM(res.MTLS.CACert)
+	assert.Equal(t, string(res.MTLS.CACert), string(anchors))
+	block, rest := pem.Decode(res.MTLS.CACert)
+	require.NotNil(t, block)
+	assert.Equal(t, root.cert.Raw, block.Bytes)
+	assert.Empty(t, rest)
 
 	_, err = os.Stat(StagedCACertsPath(dataDir))
 	require.NoError(t, err, "the CA certificates are staged for the runtime CA")
