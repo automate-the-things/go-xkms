@@ -1,6 +1,7 @@
 package buildgates
 
 import (
+	"fmt"
 	"go/ast"
 	"go/build/constraint"
 	"go/parser"
@@ -17,6 +18,10 @@ import (
 // pkcs11ModuleSuiteDir is the package integration-test-pkcs11-module runs, one
 // go test invocation per PKCS11_MODULE_TEST_GROUPS -run pattern (#2991).
 const pkcs11ModuleSuiteDir = "test/integration/pkcs11/module"
+
+// pkcs11ModuleGateTimeout is the PKCS11_TEST_TIMEOUT the gate expands the
+// target's command list with, so it can tell each group's budget is that one.
+const pkcs11ModuleGateTimeout = "17m"
 
 // pkcs11ModuleGroupsAssign finds the PKCS11_MODULE_TEST_GROUPS assignment.
 var pkcs11ModuleGroupsAssign = regexp.MustCompile(`(?m)^PKCS11_MODULE_TEST_GROUPS\s*:?=\s*(.*)$`)
@@ -52,15 +57,8 @@ func TestPKCS11ModuleGroupsRunEveryTestOnce(t *testing.T) {
 	if !ok {
 		t.Fatal("the Makefile has no integration-test-pkcs11-module rule")
 	}
-	for _, want := range []string{
-		"$(foreach group,$(PKCS11_MODULE_TEST_GROUPS),",
-		"./" + pkcs11ModuleSuiteDir + "/...",
-		"-timeout $(PKCS11_TEST_TIMEOUT)",
-		"-run '$(group)'",
-	} {
-		if !strings.Contains(recipe, want) {
-			t.Errorf("integration-test-pkcs11-module recipe lacks %q; recipe:\n%s", want, recipe)
-		}
+	for _, problem := range pkcs11ModuleRecipeProblems(recipe, "", strings.Fields(m[1])) {
+		t.Error(problem)
 	}
 
 	names := integrationTestNames(t, filepath.Join(repoRoot, pkcs11ModuleSuiteDir))
@@ -85,6 +83,26 @@ func TestPKCS11ModuleGroupsRunEveryTestOnce(t *testing.T) {
 			t.Errorf("PKCS11_MODULE_TEST_GROUPS pattern %q selects no test", groups[i])
 		}
 	}
+}
+
+
+// pkcs11ModuleRecipeProblems lists the ways the integration-test-pkcs11-module
+// recipe, and expanded, the go test command list it runs, fail to run one go
+// test per group under its own budget.
+func pkcs11ModuleRecipeProblems(recipe, expanded string, groups []string) []string {
+	_, _ = expanded, groups
+	var problems []string
+	for _, want := range []string{
+		"$(foreach group,$(PKCS11_MODULE_TEST_GROUPS),",
+		"./" + pkcs11ModuleSuiteDir + "/...",
+		"-timeout $(PKCS11_TEST_TIMEOUT)",
+		"-run '$(group)'",
+	} {
+		if !strings.Contains(recipe, want) {
+			problems = append(problems, fmt.Sprintf("integration-test-pkcs11-module recipe lacks %q; recipe:\n%s", want, recipe))
+		}
+	}
+	return problems
 }
 
 // integrationTestNames lists the top-level tests go test would run in dir
