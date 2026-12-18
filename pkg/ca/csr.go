@@ -117,6 +117,10 @@ func (ca *CA) CreateCSR(ctx context.Context, request *CertificateRequest) ([]byt
 		return nil, err
 	}
 
+	// A key acquired here waits for a revocation cleanup of the same key.
+	ctx, unlock := ca.issueLocks.lock(ctx, keyLockKey(issuanceKeyCN(request)))
+	defer unlock()
+
 	// Get or create the signer
 	var signer crypto.Signer
 	var err error
