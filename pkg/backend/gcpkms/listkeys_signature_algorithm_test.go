@@ -23,11 +23,12 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/pem"
-	"errors"
 	"fmt"
 	"testing"
 
 	"cloud.google.com/go/kms/apiv1/kmspb"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -177,7 +178,8 @@ func TestListKeys_SignatureAlgorithmFollowsThePinnedVersion(t *testing.T) {
 }
 
 // One signing key that cannot be used does not fail the listing of the ring:
-// a destroyed key, a key whose pinned public key cannot be read and a key
+// a destroyed key, a key whose pinned version Cloud KMS reports is no longer
+// enabled and a key
 // whose fixed scheme x509 has no name for (raw PKCS#1) are each listed with
 // types.UnsupportedSignatureAlgorithm, never with an empty scheme, and a
 // healthy sibling is listed with its own scheme and still signs.
@@ -223,7 +225,9 @@ func TestListKeys_BrokenKeyLeavesSiblingsUsable(t *testing.T) {
 		GetPublicKeyFunc: func(ctx context.Context, req *kmspb.GetPublicKeyRequest, opts ...interface{}) (*kmspb.PublicKey, error) {
 			switch req.Name {
 			case versions["unreadable"].Name:
-				return nil, errors.New("permission denied")
+				// Cloud KMS's answer for a version that is no longer
+				// enabled: a fact about the version, not a failed read.
+				return nil, status.Error(codes.FailedPrecondition, "version is not enabled")
 			case versions["raw"].Name:
 				return &kmspb.PublicKey{Name: req.Name, Pem: pubPEM, Algorithm: kmspb.CryptoKeyVersion_RSA_SIGN_RAW_PKCS1_2048}, nil
 			case versions["healthy"].Name:
