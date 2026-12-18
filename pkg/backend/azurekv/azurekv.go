@@ -453,6 +453,13 @@ func (b *Backend) Save(attrs *types.KeyAttributes, data []byte, extension types.
 // ListKeys, but only key creation writes its tenant_id and tenant_bound.
 // From a tenant, data that is not a JSON object is refused as well.
 func (b *Backend) checkSave(ctx context.Context, attrs *types.KeyAttributes, data []byte) error {
+	// A tenant writes a record only for a key or secret it owns in the
+	// vault: the owner is read from the object, never from the record.
+	if attrs.TenantID != "" {
+		if err := b.checkSaveOwner(ctx, attrs); err != nil {
+			return err
+		}
+	}
 	previous := map[string]interface{}{}
 	stored, err := storage.GetKey(ctx, b.config.KeyStorage, vaultName(attrs))
 	switch {
@@ -478,6 +485,25 @@ func (b *Backend) checkSave(ctx context.Context, attrs *types.KeyAttributes, dat
 		if hadField != hasField || !reflect.DeepEqual(was, is) {
 			return &errs.Detail{Err: ErrKeyTenantMismatch, Detail: fmt.Sprintf("Save may not set or change the %s of key %q", field, attrs.CN)}
 		}
+	}
+	return nil
+}
+
+
+// checkSaveOwner returns nil when the caller owns a key or a secret of the
+// name in the vault, the owner's typed error when the object of the name
+// is not the caller's, and ErrKeyNotFound when there is none.
+func (b *Backend) checkSaveOwner(ctx context.Context, attrs *types.KeyAttributes) error {
+	_, found, err := b.ownedKey(ctx, attrs)
+	if err != nil || found {
+		return err
+	}
+	_, _, found, err = b.ownedSecret(ctx, attrs)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return &errs.Detail{Err: backend.ErrKeyNotFound, Detail: fmt.Sprintf("Save: no key or secret %q of the caller's", attrs.CN)}
 	}
 	return nil
 }
@@ -1114,9 +1140,9 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 		if err != nil {
 			continue
 		}
-		name, ok := metadata["cn"].(string)
+		name, ok := listedName(cn, tenant, metadata)
 		if !ok {
-			name = strings.TrimSuffix(cn, "-"+ownerHash(tenant))
+			continue
 		}
 
 		attrs := &types.KeyAttributes{
@@ -1192,6 +1218,29 @@ func recordTenant(cn string, metadata map[string]interface{}) (string, error) {
 		return "", &errs.Detail{Err: ErrMetadataStorage, Detail: fmt.Sprintf("metadata record for %q has a non-string tenant_id", cn)}
 	}
 	return owner, nil
+}
+
+
+// listedName returns the CN a metadata record stored under name lists as,
+// and false for a record ListKeys skips. A record's fields are trusted for
+// listing only when its storage name follows from them: a bound record
+// lives under vaultName of its CN and tenant, a record written before
+// tenant binding under its bare CN with no tenant, and a name reservation
+// is no key yet. So no record a caller wrote under its own name lists as
+// another tenant's, or the system's, key (go-xkms#3292).
+func listedName(name, tenant string, metadata map[string]interface{}) (string, bool) {
+	if reserved, _ := metadata["reserved"].(bool); reserved {
+		return "", false
+	}
+	cn, ok := metadata["cn"].(string)
+	if !ok {
+		cn = strings.TrimSuffix(name, "-"+ownerHash(tenant))
+	}
+	if _, bound := metadata[tenantBoundField]; bound {
+		return cn, name == vaultName(&types.KeyAttributes{CN: cn, TenantID: tenant})
+	}
+	_, hasTenant := metadata[tenantIDField]
+	return cn, !hasTenant && name == cn
 }
 
 // maxVaultObjectName is the longest key or secret name Key Vault accepts.
