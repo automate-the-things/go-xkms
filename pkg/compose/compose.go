@@ -306,13 +306,7 @@ func Build(ctx context.Context, d Deps) (*Stores, error) {
 	}
 	if b.need(FeatureAttestationAppraisal, d.DAOs != nil, "DAO factory") {
 		st.AttestationAppraiser = built(b, FeatureAttestationAppraisal, func() (*appraisal.Appraiser, error) {
-			// The trust-root store built above is the live platform store:
-			// a root it withdraws stops anchoring at once.
-			var platformRoots truststore.PlatformRootLister
-			if st.TrustRoots != nil {
-				platformRoots = st.TrustRoots
-			}
-			return BuildAttestationAppraiser(d.DAOs, d.Service, d.ResultIssuer, st.CA, platformRoots)
+			return BuildAttestationAppraiser(d.DAOs, d.Service, d.ResultIssuer)
 		})
 	}
 

@@ -19,7 +19,7 @@ import "errors"
 // Each is returned wrapped with its cause.
 var (
 	// ErrAppraiserConfig: the Appraiser has no results store, no quote
-	// appraiser, no endorsement intermediate or no result issuer.
+	// appraiser or no endorsement intermediate.
 	ErrAppraiserConfig = errors.New("vtpm appraisal: appraiser is not configured")
 
 	// ErrHostResultMissing: no result is stored for the caller's tenant
@@ -36,9 +36,6 @@ var (
 	// ErrHostBootCheckMissing: the stored host result has no passing
 	// baseline (boot) check.
 	ErrHostBootCheckMissing = errors.New("vtpm appraisal: stored host result has no passing boot check")
-	// ErrHostEventLogCheckMissing: the stored host result has no passing
-	// event-log check; a skipped host event log never vouches for a VM.
-	ErrHostEventLogCheckMissing = errors.New("vtpm appraisal: stored host result has no passing event-log check")
 	// ErrHostNotAffirming: a check of the stored host result is absent or
 	// forged, so the result warns or contraindicates.
 	ErrHostNotAffirming = errors.New("vtpm appraisal: stored host result does not affirm")

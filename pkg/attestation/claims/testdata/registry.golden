@@ -1,7 +1,6 @@
 version 1
 layer hardware
   ek_certificate type=bytes classes=[endorsed verified] default=customer floor=member mandatory=false
-  ek_certificate_pem type=bytes classes=[endorsed verified] default=customer floor=member mandatory=false
   ak_certificate_pem type=bytes classes=[endorsed verified] default=customer floor=member mandatory=true
   key_origin type=string classes=[verified] default=member floor=public mandatory=false
 layer firmware
@@ -26,12 +25,6 @@ layer node
   not_after type=time classes=[endorsed] default=member floor=public mandatory=false
   baseline_source type=string classes=[verified] default=member floor=public mandatory=false
 layer vm
-  root_class type=string classes=[verified] default=member floor=public mandatory=false
-  root.class type=string classes=[verified] default=member floor=public mandatory=false
-  vtpm.boundary type=string classes=[verified] default=member floor=public mandatory=false
-  vtpm.generation type=int classes=[verified] default=member floor=public mandatory=false
-  host.class type=string classes=[verified] default=member floor=public mandatory=false
-  host.result type=string classes=[verified] default=member floor=public mandatory=false
 layer unit
 layer application
 layer properties

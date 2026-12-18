@@ -15,16 +15,11 @@ package compose
 
 import (
 	"context"
-	"crypto/x509"
-	"encoding/pem"
 	"errors"
-	"fmt"
 	"log/slog"
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-	acmeentities "github.com/jeremyhahn/go-xkms/pkg/acme/entities"
-	acmeobjstore "github.com/jeremyhahn/go-xkms/pkg/acme/storage/objstore"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
@@ -158,16 +153,8 @@ func BuildDeviceRegistry(daos *qrdbsdk.DAOFactory) (*devicereg.Registry, error) 
 // issuer, when non-nil, signs the per-layer attestation results each
 // appraisal issues; nil issues none. Every result is kept in the same
 // database under its own identifier, and the latest result of each
-// attestation key is recorded beside it (appraisal.Results). trustedCA,
-// when it has a TPM endorsement intermediate, gives it to the appraiser
-// (appraisal.WithEndorsementIntermediate): an EK certificate it issued
-// makes an appraisal platform-rooted. A CA without one, or nil, leaves
-// only the tenants' ek-root endorsements to classify an EK. platformRoots,
-// the live platform trust-root store, is read on every appraisal
-// (appraisal.WithPlatformRoots): a root it holds in quarantine or has
-// removed anchors no ak-root and classifies no EK as hardware-rooted. Nil
-// withdraws nothing, for a host with no platform trust-root store.
-func BuildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, issuer appraisal.ResultIssuer, trustedCA ca.TrustedCA, platformRoots truststore.PlatformRootLister) (*appraisal.Appraiser, error) {
+// attestation key is recorded beside it (appraisal.Results).
+func BuildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, issuer appraisal.ResultIssuer) (*appraisal.Appraiser, error) {
 	if daos == nil {
 		return nil, &NilDependencyError{Feature: FeatureAttestationAppraisal, Dependency: "DAO factory"}
 	}
@@ -190,88 +177,11 @@ func BuildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, 
 	if issuer != nil {
 		opts = append(opts, appraisal.WithResultIssuer(issuer))
 	}
-	intermediate, err := endorsementIntermediate(trustedCA)
-	if err != nil {
-		return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
-	}
-	if intermediate != nil {
-		opts = append(opts, appraisal.WithEndorsementIntermediate(intermediate))
-	}
-	if platformRoots != nil {
-		opts = append(opts, appraisal.WithPlatformRoots(platformRoots))
-	}
-	tenants, err := acmeobjstore.NewTenantAwareFactory(daos)
-	if err != nil {
-		return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
-	}
-	tenantDAO, err := tenants.TenantDAO()
-	if err != nil {
-		return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
-	}
-	opts = append(opts, appraisal.WithTenantEndorsementIntermediates(tenantEndorsement{tenants: tenantDAO}))
 	appraiser, err := appraisal.NewAppraiser(store, opts...)
 	if err != nil {
 		return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
 	}
 	return appraiser, nil
-}
-
-// tenantEndorsement resolves a tenant's tpm-endorsement intermediates (the
-// CAs its ACME endorse-01 orders issue EK certificates from) from the
-// tenant's ACME record, so the appraiser never classes an EK the tenant
-// issued itself as hardware-rooted.
-type tenantEndorsement struct {
-	tenants qrdbsdk.GenericDAO[*acmeentities.Tenant]
-}
-
-// EndorsementIntermediates returns every tpm-endorsement intermediate of
-// tenant, active or not. A tenant without an ACME record has none.
-func (r tenantEndorsement) EndorsementIntermediates(ctx context.Context, tenant string) ([]appraisal.TenantEndorsementIntermediate, error) {
-	record, err := r.tenants.Get(ctx, acmeentities.StringToEntityID(tenant))
-	if qrdbsdk.IsDAONotFound(err) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var out []appraisal.TenantEndorsementIntermediate
-	for _, intermediate := range record.IntermediateCAs {
-		if intermediate == nil || intermediate.Purpose != acmeentities.CAPurposeTPMEndorsement {
-			continue
-		}
-		block, _ := pem.Decode([]byte(intermediate.CertificatePEM))
-		if block == nil {
-			return nil, fmt.Errorf("tenant %q tpm-endorsement intermediate %q: no certificate PEM", tenant, intermediate.ID)
-		}
-		cert, err := x509.ParseCertificate(block.Bytes)
-		if err != nil {
-			return nil, fmt.Errorf("tenant %q tpm-endorsement intermediate %q: %w", tenant, intermediate.ID, err)
-		}
-		out = append(out, appraisal.TenantEndorsementIntermediate{
-			Certificate: cert,
-			Active:      intermediate.Status == acmeentities.CAStatusActive,
-		})
-	}
-	return out, nil
-}
-
-// endorsementIntermediate returns the TPM endorsement intermediate of
-// trustedCA, the issuer of its EK certificates
-// (ca.CA.EndorsementIssuerCertificate). A nil CA, one that issues no EK
-// certificates, one whose hierarchy has no endorsement intermediate and
-// one not yet initialized have none: nil without an error.
-func endorsementIntermediate(trustedCA ca.TrustedCA) (*x509.Certificate, error) {
-	issuer, ok := trustedCA.(interface {
-		EndorsementIssuerCertificate() (*x509.Certificate, error)
-	})
-	if !ok {
-		return nil, nil
-	}
-	cert, err := issuer.EndorsementIssuerCertificate()
-	if errors.Is(err, ca.ErrEndorsementIssuerNotConfigured) || errors.Is(err, ca.ErrNotInitialized) {
-		return nil, nil
-	}
-	return cert, err
 }
 
 // BuildTenantPasswordManager builds the per-tenant Password Manager routing:

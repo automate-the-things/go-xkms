@@ -348,13 +348,13 @@ v0.49.0-alpha, which predates the move).
   must chain to) or a `reference-signer` (a CA or pinned key a signed CoRIM
   must verify under). They are managed with `PutEndorsement`,
   `ListEndorsements` and `DeleteEndorsement`
-  (`pkg/attestation/appraisal/verifier.go:615`, `:710`, `:789`).
-- **Reference values.** `PutReferenceValues` (`verifier.go:800`) stores a
+  (`pkg/attestation/appraisal/verifier.go:552`, `:647`, `:726`).
+- **Reference values.** `PutReferenceValues` (`verifier.go:737`) stores a
   signed CoRIM only if a stored reference-signer verifies it; otherwise it
   returns `ErrReferenceValuesRejected`. `GetReferenceValues`,
-  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:944`,
-  `:953`, `:966`) read and remove them.
-- **Quote appraisal.** `AppraiseQuote` (`verifier.go:978`) runs four checks:
+  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:881`,
+  `:890`, `:903`) read and remove them.
+- **Quote appraisal.** `AppraiseQuote` (`verifier.go:915`) runs four checks:
   the AK certificate, the quote, the event log and the baseline. Each check
   reports `pass`, `forged`, `absent` or `skipped`. The result is verified only
   if every check that ran passed and none was absent. Every result has its own
@@ -380,7 +380,7 @@ v0.49.0-alpha, which predates the move).
   `attestation_reference_values` and `attestation_verifier`
   (`pkg/auth/permissions.go:137`, `:142`, `:147`). The SDK re-exports the
   package in `sdk/go/attestation_appraisal.go` (`NewAttestationAppraiser`,
-  `NewAttestationAppraisalStore`, `:48`, `:94`).
+  `NewAttestationAppraisalStore`, `:48`, `:85`).
 - **Transports.** The eight endorsement, reference-value and quote verbs are
   `transport.AttestationAppraisalService`
   (`pkg/api/transport/types_attestation_appraisal.go:27`), part of the
@@ -620,9 +620,7 @@ disclosure levels and whether it is mandatory.
   refuse a signed per-layer result for lacking them.
 - **Names follow the producers.** A claim is registered under the name its
   producer serializes: the AK chain is `ak_certificate_pem`, as the
-  appraisal request and the peer evidence transport carry it; the EK chain
-  the appraisal request carries is `ek_certificate_pem` (`ek_certificate`
-  stays registered for its existing uses); the nonce is
+  appraisal request and the peer evidence transport carry it; the nonce is
   `verified`, since the appraiser checks its binding to the signed quote;
   the signed manifest's `manifest_id`, `profile`, `signer`, `not_before` and
   `not_after` are `endorsed`; the HSM's security-event record is a

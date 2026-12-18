@@ -27,7 +27,6 @@ import (
 	"errors"
 	"math/big"
 	"sort"
-	"strings"
 	"testing"
 	"time"
 
@@ -39,21 +38,15 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/results"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
-	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/keyrelease"
-	"github.com/jeremyhahn/go-xkms/pkg/scope"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
-	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 const (
+	testTenant = "acme"
 	testVMID   = "vm-1"
 	testRVName = "vm-golden"
 )
-
-// testTenant is the tenant newWorld stores under; a test may set it before
-// newWorld and restore it on cleanup.
-var testTenant = "acme"
 
 func newKey(t *testing.T) *ecdsa.PrivateKey {
 	t.Helper()
@@ -122,18 +115,11 @@ func ekCert(t *testing.T, parent *appraisaltest.Authority, pub crypto.PublicKey,
 // is that of ek.
 func akCert(t *testing.T, parent *appraisaltest.Authority, pub crypto.PublicKey, ek *x509.Certificate, virtual bool) *x509.Certificate {
 	t.Helper()
-	return akCertAssigned(t, parent, pub, ek, virtual, ca.OIDTCGOnEKPermIdSha256)
-}
-
-// akCertAssigned is akCert with the EK digest's permanentIdentifier under
-// assigner; a nil assigner leaves it out.
-func akCertAssigned(t *testing.T, parent *appraisaltest.Authority, pub crypto.PublicKey, ek *x509.Certificate, virtual bool, assigner asn1.ObjectIdentifier) *x509.Certificate {
-	t.Helper()
 	id, err := ca.EKCertificatePermanentIdentifier(ek)
 	if err != nil {
 		t.Fatalf("permanent identifier: %v", err)
 	}
-	value, err := ca.MarshalPermanentIdentifier(id, assigner)
+	value, err := ca.MarshalPermanentIdentifier(id, ca.OIDTCGOnEKPermIdSha256)
 	if err != nil {
 		t.Fatalf("marshal permanent identifier: %v", err)
 	}
@@ -234,17 +220,11 @@ type world struct {
 	record       appraisal.AttestationResult
 	recordClock  appraisal.QuoteClock
 	recordTenant string
-	// quoteResults is the store the vTPM quote appraiser keeps its
-	// results in.
-	quoteResults *appraisal.Results
 	noRecord     bool
 
 	vmPCRs map[uint32][]byte
 	ev     *Evidence
 	app    *Appraiser
-
-	// resultKey signs the vm layer result.
-	resultKey *ecdsa.PrivateKey
 }
 
 func passing(names ...string) []appraisal.AppraisalCheck {
@@ -269,10 +249,7 @@ func newWorld(t *testing.T) *world {
 	if err != nil {
 		t.Fatalf("store: %v", err)
 	}
-	if w.quoteResults, err = appraisal.NewResults(appraisaltest.NewMemoryStore()); err != nil {
-		t.Fatalf("quote results: %v", err)
-	}
-	if w.quotes, err = appraisal.NewAppraiser(store, appraisal.WithResults(w.quoteResults)); err != nil {
+	if w.quotes, err = appraisal.NewAppraiser(store); err != nil {
 		t.Fatalf("appraiser: %v", err)
 	}
 	for _, e := range []appraisal.PutEndorsementRequest{
@@ -313,10 +290,10 @@ func newWorld(t *testing.T) *world {
 	w.vtpmAK = &appraisaltest.AttestationKey{Key: vtpmAKKey, Certificate: akCert(t, w.akCA, &vtpmAKKey.PublicKey, vtpmEK, true)}
 
 	w.record = appraisal.AttestationResult{
-		ID:       "host-appraisal-1",
 		Verified: true,
-		Checks: passing(appraisal.AppraisalCheckAKCertificate, appraisal.AppraisalCheckQuote,
-			appraisal.AppraisalCheckEventLog, appraisal.AppraisalCheckBaseline),
+		Checks: append(passing(appraisal.AppraisalCheckAKCertificate, appraisal.AppraisalCheckQuote),
+			appraisal.AppraisalCheck{Name: appraisal.AppraisalCheckEventLog, Outcome: appraisal.AppraisalSkipped},
+			appraisal.AppraisalCheck{Name: appraisal.AppraisalCheckBaseline, Outcome: appraisal.AppraisalPass}),
 		ReferenceValues: "host-golden",
 		AppraisedAt:     w.now.Add(-time.Minute),
 	}
@@ -338,14 +315,7 @@ func newWorld(t *testing.T) *world {
 		ReferenceValues:   testRVName,
 	}
 	w.ev.Binding = w.bindingBy(w.hostAK)
-	w.resultKey = newKey(t)
-	issuer, err := results.NewIssuer("xkms-verifier", w.resultKey, cryptoagility.Name(types.SigECDSAWithSHA256),
-		results.WithIssuerClock(func() time.Time { return w.now }))
-	if err != nil {
-		t.Fatalf("result issuer: %v", err)
-	}
 	w.app = &Appraiser{
-		Issuer:                  issuer,
 		Quotes:                  w.quotes,
 		EndorsementIntermediate: w.intermediate.Certificate,
 		Generations:             generations{testVMID: 3},
@@ -443,69 +413,6 @@ func TestAppraise_AffirmsInApprovedNames(t *testing.T) {
 	if r.HostSubject != appraisal.AttestationSubject(w.hostAK.Certificate.Raw) || !r.HostAppraisedAt.Equal(w.record.AppraisedAt) {
 		t.Fatalf("result is not linked to the host result: %+v", r)
 	}
-	signed, err := results.Verify(r.Token, &w.resultKey.PublicKey, cryptoagility.Name(types.SigECDSAWithSHA256), w.now)
-	if err != nil {
-		t.Fatalf("vm result token: %v", err)
-	}
-	if signed.Layer != results.LayerVM || signed.ID != r.ID || !strings.HasSuffix(r.ID, ".vm") {
-		t.Fatalf("vm result layer %q jti %q (result %q), want vm layer under the appraisal identifier", signed.Layer, signed.ID, r.ID)
-	}
-	if signed.Basis.HostAppraisal != w.record.ID || signed.HostResult != results.TierAffirming || signed.RootClass != claims.RootVirtual {
-		t.Fatalf("vm result basis %+v host.result %q root.class %q", signed.Basis, signed.HostResult, signed.RootClass)
-	}
-	if signed.TrustVector.Hardware != results.ValueAffirming {
-		t.Fatalf("vm hardware claim %d, want the host's tier", signed.TrustVector.Hardware)
-	}
-}
-
-// The empty tenant is the system tenant: the vm result is signed and
-// returned under the same tenant name as its sibling hardware result.
-func TestAppraise_EmptyTenantSignedAsSystemTenant(t *testing.T) {
-	old := testTenant
-	testTenant = scope.SystemTenant
-	t.Cleanup(func() { testTenant = old })
-	w := newWorld(t)
-	w.ev.Tenant = ""
-	r, err := w.appraise()
-	if err != nil {
-		t.Fatalf("Appraise: %v", err)
-	}
-	if r.Tenant != scope.SystemTenant {
-		t.Fatalf("result tenant %q, want %q", r.Tenant, scope.SystemTenant)
-	}
-	signed, err := results.Verify(r.Token, &w.resultKey.PublicKey, cryptoagility.Name(types.SigECDSAWithSHA256), w.now)
-	if err != nil {
-		t.Fatalf("vm result token: %v", err)
-	}
-	if signed.Tenant != scope.SystemTenant {
-		t.Fatalf("vm result tenant %q, want %q", signed.Tenant, scope.SystemTenant)
-	}
-}
-
-// The stored appraisal of the vTPM quote carries the signed vm result, so
-// Get under the appraisal identifier returns it beside the hardware layer.
-func TestAppraise_StoredAppraisalCarriesVMResult(t *testing.T) {
-	w := newWorld(t)
-	r, err := w.appraise()
-	if err != nil {
-		t.Fatalf("Appraise: %v", err)
-	}
-	stored, found, err := w.quoteResults.Get(w.ctx, testTenant, strings.TrimSuffix(r.ID, ".vm"))
-	if err != nil || !found {
-		t.Fatalf("stored appraisal: found %v err %v", found, err)
-	}
-	for _, token := range stored.Results {
-		if token == r.Token {
-			return
-		}
-	}
-	t.Fatalf("stored appraisal %q has %d results, none the signed vm result", stored.ID, len(stored.Results))
-}
-
-func TestAppraise_NoIssuerRefused(t *testing.T) {
-	w := newWorld(t)
-	w.app.Issuer = nil
-	w.refused(ErrAppraiserConfig)
 }
 
 func TestAppraise_NoVTPMEKRefused(t *testing.T) {
@@ -575,45 +482,6 @@ func TestAppraise_GenerationUnknownForVMRefused(t *testing.T) {
 	w.refused(ErrGenerationUnknown)
 }
 
-// An unknown generation never masks the VM quote's or the reference
-// values' refusal: the generation is read only once both pass.
-func TestAppraise_QuoteRefusalBeforeGenerationUnknown(t *testing.T) {
-	for _, source := range []struct {
-		name        string
-		generations GenerationSource
-	}{
-		{"generation unknown", generations{"vm-2": 3}},
-		{"no generation source", nil},
-	} {
-		t.Run(source.name+"/vm quote", func(t *testing.T) {
-			w := newWorld(t)
-			w.app.Generations = source.generations
-			values := appraisaltest.PCRValues(0, 4, 7)
-			values[4] = make([]byte, sha256.Size)
-			w.ev.Quote = pcrMap(t, w.vtpmAK, w.ev.Nonce, values)
-			w.refused(ErrVMRegisterNotInReferenceValues)
-		})
-		t.Run(source.name+"/reference values", func(t *testing.T) {
-			w := newWorld(t)
-			w.app.Generations = source.generations
-			w.ev.ReferenceValues = "not-stored"
-			w.refused(ErrReferenceValuesMissing)
-		})
-		t.Run(source.name+"/no reference values", func(t *testing.T) {
-			w := newWorld(t)
-			w.app.Generations = source.generations
-			w.ev.ReferenceValues = ""
-			w.refused(ErrReferenceValuesMissing)
-		})
-		t.Run(source.name+"/no quote", func(t *testing.T) {
-			w := newWorld(t)
-			w.app.Generations = source.generations
-			w.ev.Quote = nil
-			w.refused(ErrVMQuoteRefused)
-		})
-	}
-}
-
 func TestAppraise_VMRegisterNotInReferenceValuesRefused(t *testing.T) {
 	w := newWorld(t)
 	values := appraisaltest.PCRValues(0, 4, 7)
@@ -652,24 +520,8 @@ func TestAppraise_HostResultOfAnotherTenantRefused(t *testing.T) {
 
 func TestAppraise_HostResultWithoutBootChecksRefused(t *testing.T) {
 	w := newWorld(t)
-	w.record.Checks = passing(appraisal.AppraisalCheckAKCertificate, appraisal.AppraisalCheckQuote, appraisal.AppraisalCheckEventLog)
+	w.record.Checks = passing(appraisal.AppraisalCheckAKCertificate, appraisal.AppraisalCheckQuote)
 	w.refused(ErrHostBootCheckMissing)
-}
-
-// A skipped, absent or missing host event-log check never yields a signed vm
-// result: the host's step 1 includes its event log.
-func TestAppraise_HostEventLogNotPassedRefused(t *testing.T) {
-	for _, outcome := range []appraisal.AppraisalOutcome{appraisal.AppraisalSkipped, appraisal.AppraisalAbsent, ""} {
-		t.Run("event log "+string(outcome), func(t *testing.T) {
-			w := newWorld(t)
-			checks := passing(appraisal.AppraisalCheckAKCertificate, appraisal.AppraisalCheckQuote, appraisal.AppraisalCheckBaseline)
-			if outcome != "" {
-				checks = append(checks, appraisal.AppraisalCheck{Name: appraisal.AppraisalCheckEventLog, Outcome: outcome})
-			}
-			w.record.Checks = checks
-			w.refused(ErrHostEventLogCheckMissing)
-		})
-	}
 }
 
 func TestAppraise_HostResultWithoutAKCheckRefused(t *testing.T) {
@@ -711,22 +563,6 @@ func TestAppraise_HostIsItselfVirtualRefused(t *testing.T) {
 	w.refused(ErrHostIsVirtual)
 }
 
-// A host AK certificate carrying the virtual TPM policy is a vTPM AK,
-// whatever EK it names, and never vouches as the host.
-func TestAppraise_HostAKIsVirtualRefused(t *testing.T) {
-	w := newWorld(t)
-	w.ev.HostAKCertificate = akCert(t, w.akCA, &w.hostAK.Key.PublicKey, w.ev.HostEKCertificate, true)
-	w.refused(ErrHostIsVirtual)
-}
-
-// A host appraisal classed virtual is the appraisal of a vTPM and
-// never vouches as the host.
-func TestAppraise_HostResultClassedVirtualRefused(t *testing.T) {
-	w := newWorld(t)
-	w.record.RootClass = claims.RootVirtual
-	w.refused(ErrHostIsVirtual)
-}
-
 func TestAppraise_HostEKNotOfHostAKRefused(t *testing.T) {
 	w := newWorld(t)
 	w.ev.HostEKCertificate = ekCert(t, w.manufacturer, &w.hostEKKey.PublicKey, "host endorsement key", false)
@@ -741,41 +577,18 @@ func TestAppraise_BindingHashSHA1Refused(t *testing.T) {
 
 // The permanent identifier the appraisal compares is the one pkg/ca
 // derives for the AK certificate's issuer.
-func TestOfEKNeedsTheTCGAssigner(t *testing.T) {
+func TestPermanentIdentifierIsTheEKCertificates(t *testing.T) {
 	w := newWorld(t)
-	if err := ofEK(w.ev.VTPMAKCertificate, w.ev.VTPMEKCertificate, ErrVTPMAKNotOfEK); err != nil {
-		t.Fatalf("ofEK of the vTPM AK: %v", err)
+	want, err := ca.EKCertificatePermanentIdentifier(w.ev.VTPMEKCertificate)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := ofEK(w.manufacturer.Certificate, w.ev.VTPMEKCertificate, ErrVTPMAKNotOfEK); !errors.Is(err, ErrVTPMAKNotOfEK) {
-		t.Fatalf("a certificate without a permanent identifier: err = %v, want %v", err, ErrVTPMAKNotOfEK)
+	got, err := permanentIdentifier(w.ev.VTPMAKCertificate)
+	if err != nil || got != want {
+		t.Fatalf("permanentIdentifier = %q, %v; want %q", got, err, want)
 	}
-}
-
-// otherAssigner is an assigner that is not tcg-on-ekPermIdSha256.
-var otherAssigner = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 99999, 1}
-
-// The vTPM AK names the vTPM EK only under the TCG assigner: the EK
-// digest under another assigner, or under none, is refused as the quote
-// classifier refuses it.
-func TestAppraise_VTPMAKAssignerRefused(t *testing.T) {
-	for name, assigner := range map[string]asn1.ObjectIdentifier{"other assigner": otherAssigner, "no assigner": nil} {
-		t.Run(name, func(t *testing.T) {
-			w := newWorld(t)
-			w.ev.VTPMAKCertificate = akCertAssigned(t, w.akCA, &w.vtpmAK.Key.PublicKey, w.ev.VTPMEKCertificate, true, assigner)
-			w.refused(ErrVTPMAKNotOfEK)
-		})
-	}
-}
-
-// The host AK names the host EK only under the TCG assigner.
-func TestAppraise_HostAKAssignerRefused(t *testing.T) {
-	for name, assigner := range map[string]asn1.ObjectIdentifier{"other assigner": otherAssigner, "no assigner": nil} {
-		t.Run(name, func(t *testing.T) {
-			w := newWorld(t)
-			w.hostAK.Certificate = akCertAssigned(t, w.akCA, &w.hostAK.Key.PublicKey, w.ev.HostEKCertificate, false, assigner)
-			w.ev.HostAKCertificate = w.hostAK.Certificate
-			w.refused(ErrHostEKNotOfHostAK)
-		})
+	if _, err := permanentIdentifier(w.manufacturer.Certificate); err == nil {
+		t.Fatal("a certificate without a permanent identifier was read as one")
 	}
 }
 
@@ -788,21 +601,6 @@ func TestAppraise_NilEvidenceRefused(t *testing.T) {
 func TestAppraise_UnconfiguredRefused(t *testing.T) {
 	w := newWorld(t)
 	w.app.EndorsementIntermediate = nil
-	w.refused(ErrAppraiserConfig)
-}
-
-// A quote appraiser that keeps no results is refused before any step: a
-// signed vm result is never returned under an identifier with no stored
-// appraisal behind it.
-func TestAppraise_QuotesWithoutResultStoreRefused(t *testing.T) {
-	w := newWorld(t)
-	store, err := appraisal.NewStore(appraisal.StoreConfig{DAOs: testutil.NewMemoryDAOFactory()})
-	if err != nil {
-		t.Fatalf("store: %v", err)
-	}
-	if w.app.Quotes, err = appraisal.NewAppraiser(store); err != nil {
-		t.Fatalf("appraiser: %v", err)
-	}
 	w.refused(ErrAppraiserConfig)
 }
 

@@ -83,9 +83,8 @@ func goldenResultKey() ed25519.PrivateKey {
 	return ed25519.NewKeyFromSeed(seed)
 }
 
-// goldenIDStream is the fixed stream the fixture's issuer draws appraisal
-// identifiers from: byte n is n+1, so appraisal k's identifier is bytes
-// 16k+1 .. 16k+16.
+// goldenIDStream is the fixed stream the fixture's issuer draws result IDs
+// from: byte n is n+1, so result k's ID is bytes 16k+1 .. 16k+16.
 func goldenIDStream() []byte {
 	b := make([]byte, 16*8)
 	for n := range b {
@@ -94,11 +93,10 @@ func goldenIDStream() []byte {
 	return b
 }
 
-// goldenResultID is the ID the production encoding gives the layer result
-// of appraisal k of the fixture: the appraisal identifier, a dot and the
-// layer.
-func goldenResultID(k int, layer Layer) string {
-	return hex.EncodeToString(goldenIDStream()[16*k:16*(k+1)]) + "." + string(layer)
+// goldenResultID is the ID the production encoding gives result k of the
+// fixture.
+func goldenResultID(k int) string {
+	return hex.EncodeToString(goldenIDStream()[16*k : 16*(k+1)])
 }
 
 // androidReason is the failed check's reason the Android fixture carries.
@@ -227,8 +225,8 @@ func TestResultGolden_IDsComeFromTheIssuersSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	for n, r := range rs {
-		if want := goldenResultID(0, r.Layer); r.ID != want {
-			t.Errorf("result %d ID = %q, want %q", n, r.ID, want)
+		if r.ID != goldenResultID(n) {
+			t.Errorf("result %d ID = %q, want %q", n, r.ID, goldenResultID(n))
 		}
 	}
 }
@@ -243,8 +241,6 @@ func TestResultGolden_VerifiesTheGoldenTokens(t *testing.T) {
 	pub := goldenResultKey().Public()
 	wantLayers := []Layer{LayerHardware, LayerBoot, LayerHardware}
 	wantClasses := []string{ClassTPM2, ClassTPM2, ClassAndroidKeyAttestation}
-	// The TPM appraisal issues tokens 0 and 1, the Android appraisal token 2.
-	wantAppraisal := []int{0, 0, 1}
 	wantStatus := []Tier{TierAffirming, TierAffirming, TierContraindicated}
 	wantVectors := []TrustVector{
 		{Hardware: ValueAffirming, InstanceIdentity: ValueAffirming},
@@ -258,7 +254,7 @@ func TestResultGolden_VerifiesTheGoldenTokens(t *testing.T) {
 			t.Fatalf("verify golden token %d: %v", n, err)
 		}
 		rs[n] = r
-		if r.ID != goldenResultID(wantAppraisal[n], wantLayers[n]) || r.Issuer != "xkms-verifier" || r.Tenant != "acme" ||
+		if r.ID != goldenResultID(n) || r.Issuer != "xkms-verifier" || r.Tenant != "acme" ||
 			r.IssuedAt != fixedAt.Unix() || r.ExpiresAt != fixedAt.Add(DefaultLifetime).Unix() ||
 			!r.AppraisedAt.Equal(fixedAt) {
 			t.Errorf("token %d envelope = %+v", n, r)

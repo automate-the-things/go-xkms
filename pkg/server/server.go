@@ -1055,6 +1055,16 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		return nil, &ErrServiceInit{Service: "key policy store", Err: err}
 	}
 
+	// Build the attestation Verifier's tenant-scoped store and Appraiser;
+	// the XKMSService composition below wires it.
+	appraiserService, _ := xkms.Get()
+	attestationAppraiser, err := s.buildAttestationAppraiser(appraiserService)
+	if err != nil {
+		cancel()
+		s.closeBackends()
+		return nil, &ErrServiceInit{Service: "attestation appraiser", Err: err}
+	}
+
 	// Initialize the TPM policy service
 	if err := s.initTPMPolicyService(); err != nil {
 		cancel()
@@ -1081,17 +1091,6 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		cancel()
 		s.closeBackends()
 		return nil, &ErrServiceInit{Service: "CA", Err: err}
-	}
-
-	// Build the attestation Verifier's tenant-scoped store and Appraiser;
-	// the XKMSService composition below wires it. It is built after the CA,
-	// whose TPM endorsement intermediate it classifies EK certificates by.
-	appraiserService, _ := xkms.Get()
-	attestationAppraiser, err := s.buildAttestationAppraiser(appraiserService)
-	if err != nil {
-		cancel()
-		s.closeBackends()
-		return nil, &ErrServiceInit{Service: "attestation appraiser", Err: err}
 	}
 
 	// Initialize hardware auth-factor registry (PIV, PKCS#11, FIDO2, mTLS)

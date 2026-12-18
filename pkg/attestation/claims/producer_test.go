@@ -1,4 +1,4 @@
-package claims_test
+package claims
 
 import (
 	"bytes"
@@ -6,33 +6,30 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
-	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
-	"github.com/jeremyhahn/go-xkms/pkg/attestation/results"
 )
 
 // decodeAs decodes a producer's JSON value into the Go shape a consumer
 // following the registered type would use, so a registered type that cannot
 // hold what a producer emits fails to decode or loses data.
-func decodeAs(typ claims.Type, raw json.RawMessage) (any, error) {
+func decodeAs(typ Type, raw json.RawMessage) (any, error) {
 	var v any
 	switch typ {
-	case claims.TypeString:
+	case TypeString:
 		v = new(string)
-	case claims.TypeInt:
+	case TypeInt:
 		v = new(int64)
-	case claims.TypeBool:
+	case TypeBool:
 		v = new(bool)
-	case claims.TypeDigest, claims.TypeBytes:
+	case TypeDigest, TypeBytes:
 		v = new([]byte)
-	case claims.TypeTime:
+	case TypeTime:
 		v = new(time.Time)
-	case claims.TypeIndexedDigest:
+	case TypeIndexedDigest:
 		v = new(map[uint32][]byte)
 	default:
 		return nil, fmt.Errorf("no consumer shape for type %q", typ)
@@ -66,7 +63,7 @@ func TestPCRsTypeHoldsMultiRegisterQuote(t *testing.T) {
 		7:  bytes.Repeat([]byte{0xa7}, 32),
 		14: bytes.Repeat([]byte{0xae}, 32),
 	}}
-	c, ok := claims.Lookup("pcrs")
+	c, ok := Lookup("pcrs")
 	if !ok {
 		t.Fatal("pcrs is not registered")
 	}
@@ -99,7 +96,7 @@ func TestAKCertificateUnderProducerName(t *testing.T) {
 		if !ok {
 			t.Fatalf("%s carries no ak_certificate_pem", producer)
 		}
-		c, ok := claims.Lookup("ak_certificate_pem")
+		c, ok := Lookup("ak_certificate_pem")
 		if !ok {
 			t.Fatal("ak_certificate_pem is not registered")
 		}
@@ -111,45 +108,13 @@ func TestAKCertificateUnderProducerName(t *testing.T) {
 			t.Fatalf("%s ak_certificate_pem = %v, want the chain", producer, got)
 		}
 	}
-	for _, class := range []claims.Class{claims.ClassEndorsed, claims.ClassVerified} {
-		if err := claims.Check("ak_certificate_pem", class); err != nil {
+	for _, class := range []Class{ClassEndorsed, ClassVerified} {
+		if err := Check("ak_certificate_pem", class); err != nil {
 			t.Fatalf("Check(ak_certificate_pem, %s) = %v, want nil", class, err)
 		}
 	}
-	if _, ok := claims.Lookup("ak_certificate"); ok {
+	if _, ok := Lookup("ak_certificate"); ok {
 		t.Fatal("ak_certificate is registered under a name no producer carries")
-	}
-}
-
-// TestEKCertificateUnderProducerName: the appraisal request carries the EK
-// certificate chain as ek_certificate_pem. The registry knows the claim
-// under that name, with a type that holds the marshaled chain, so a
-// consumer following the producer's JSON name can check its endorsed or
-// verified provenance; ek_certificate stays registered for its existing
-// uses.
-func TestEKCertificateUnderProducerName(t *testing.T) {
-	chain := []byte("-----BEGIN CERTIFICATE-----\nEK\n-----END CERTIFICATE-----\n")
-	raw, ok := producerFields(t, appraisal.AppraiseQuoteRequest{EKCertificatePEM: chain})["ek_certificate_pem"]
-	if !ok {
-		t.Fatal("the appraisal request carries no ek_certificate_pem")
-	}
-	c, ok := claims.Lookup("ek_certificate_pem")
-	if !ok {
-		t.Fatal("ek_certificate_pem is not registered")
-	}
-	got, err := decodeAs(c.Type, raw)
-	if err != nil {
-		t.Fatalf("ek_certificate_pem as registered type %q: %v", c.Type, err)
-	}
-	if b, ok := got.(*[]byte); !ok || !bytes.Equal(*b, chain) {
-		t.Fatalf("ek_certificate_pem = %v, want the chain", got)
-	}
-	for _, name := range []string{"ek_certificate_pem", "ek_certificate"} {
-		for _, class := range []claims.Class{claims.ClassEndorsed, claims.ClassVerified} {
-			if err := claims.Check(name, class); err != nil {
-				t.Fatalf("Check(%s, %s) = %v, want nil", name, class, err)
-			}
-		}
 	}
 }
 
@@ -176,7 +141,7 @@ func TestAttestationResultClaimsRegistered(t *testing.T) {
 		if name == "checks" {
 			continue
 		}
-		c, ok := claims.Lookup(name)
+		c, ok := Lookup(name)
 		if !ok {
 			t.Errorf("result claim %s is not registered", name)
 			continue
@@ -186,46 +151,15 @@ func TestAttestationResultClaimsRegistered(t *testing.T) {
 		}
 	}
 	for _, name := range []string{"verified", "cryptographic_failure"} {
-		if err := claims.Check(name, claims.ClassVerified); err != nil {
+		if err := Check(name, ClassVerified); err != nil {
 			t.Errorf("Check(%s, verified) = %v, want nil", name, err)
 		}
 	}
-	if c, ok := claims.Lookup("cryptographic_failure"); ok {
+	if c, ok := Lookup("cryptographic_failure"); ok {
 		v, err := decodeAs(c.Type, fields["cryptographic_failure"])
 		if err != nil || !*v.(*bool) {
 			t.Errorf("cryptographic_failure = %v, %v; want true", v, err)
 		}
-	}
-}
-
-// Every claim a signed vm layer result carries under a dotted name
-// (root.class, vtpm.boundary, vtpm.generation, host.class, host.result) is
-// registered under that name with a type that holds the produced value.
-func TestVMResultClaimsRegistered(t *testing.T) {
-	vm := results.Result{
-		RootClass:      claims.RootVirtual,
-		VTPMBoundary:   claims.BoundaryHypervisor,
-		VTPMGeneration: 3,
-		HostClass:      claims.HostClassNone,
-		HostResult:     results.TierAffirming,
-	}
-	seen := 0
-	for name, raw := range producerFields(t, vm) {
-		if !strings.Contains(name, ".") {
-			continue
-		}
-		seen++
-		c, ok := claims.Lookup(name)
-		if !ok {
-			t.Errorf("vm result claim %s is not registered", name)
-			continue
-		}
-		if _, err := decodeAs(c.Type, raw); err != nil {
-			t.Errorf("vm result claim %s as registered type %q: %v", name, c.Type, err)
-		}
-	}
-	if seen != 5 {
-		t.Errorf("vm result carries %d dotted claims, want 5", seen)
 	}
 }
 
@@ -251,7 +185,7 @@ func TestSignedManifestClaimsEndorsed(t *testing.T) {
 		if !ok {
 			t.Fatalf("the signed manifest record carries no %s", name)
 		}
-		c, ok := claims.Lookup(name)
+		c, ok := Lookup(name)
 		if !ok {
 			t.Fatalf("signed manifest claim %s is not registered", name)
 		}
@@ -259,11 +193,11 @@ func TestSignedManifestClaimsEndorsed(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s as registered type %q: %v", name, c.Type, err)
 		}
-		if err := claims.Check(name, claims.ClassEndorsed); err != nil {
+		if err := Check(name, ClassEndorsed); err != nil {
 			t.Fatalf("Check(%s, endorsed) = %v, want nil", name, err)
 		}
-		if err := claims.Check(name, claims.ClassDeclared); !errors.Is(err, claims.ErrClassNotAllowed) {
-			t.Fatalf("Check(%s, declared) = %v, want claims.ErrClassNotAllowed", name, err)
+		if err := Check(name, ClassDeclared); !errors.Is(err, ErrClassNotAllowed) {
+			t.Fatalf("Check(%s, declared) = %v, want ErrClassNotAllowed", name, err)
 		}
 		if name == "not_after" {
 			if got, ok := v.(*time.Time); !ok || !got.Equal(notAfter) {

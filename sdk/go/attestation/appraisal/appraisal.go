@@ -31,16 +31,13 @@ type (
 )
 
 var (
-	NewAppraiser                       = xkmsappraisal.NewAppraiser
-	WithClock                          = xkmsappraisal.WithClock
-	WithEndorsementIntermediate        = xkmsappraisal.WithEndorsementIntermediate
-	WithLaunchRegisters                = xkmsappraisal.WithLaunchRegisters
-	WithPlatformRoots                  = xkmsappraisal.WithPlatformRoots
-	WithResultIssuer                   = xkmsappraisal.WithResultIssuer
-	WithTenantEndorsementIntermediates = xkmsappraisal.WithTenantEndorsementIntermediates
-	AKNamesEK                          = xkmsappraisal.AKNamesEK
-	WithResults                        = xkmsappraisal.WithResults
-	WithSigningKeySource               = xkmsappraisal.WithSigningKeySource
+	NewAppraiser         = xkmsappraisal.NewAppraiser
+	WithClock            = xkmsappraisal.WithClock
+	WithLaunchRegisters  = xkmsappraisal.WithLaunchRegisters
+	WithPlatformRoots    = xkmsappraisal.WithPlatformRoots
+	WithResultIssuer     = xkmsappraisal.WithResultIssuer
+	WithResults          = xkmsappraisal.WithResults
+	WithSigningKeySource = xkmsappraisal.WithSigningKeySource
 )
 
 // The appraisal store: endorsements, reference values and signing-key
@@ -66,8 +63,6 @@ type (
 	DeleteSigningKeyBindingRequest = xkmsappraisal.DeleteSigningKeyBindingRequest
 	ResolveSigningKeyRequest       = xkmsappraisal.ResolveSigningKeyRequest
 	ResultIssuer                   = xkmsappraisal.ResultIssuer
-	TenantEndorsementIntermediate  = xkmsappraisal.TenantEndorsementIntermediate
-	TenantEndorsementIntermediates = xkmsappraisal.TenantEndorsementIntermediates
 	SignReleaseCoRIMRequest        = xkmsappraisal.SignReleaseCoRIMRequest
 	SignReleaseCoRIMResponse       = xkmsappraisal.SignReleaseCoRIMResponse
 	SigningKeyResolution           = xkmsappraisal.SigningKeyResolution

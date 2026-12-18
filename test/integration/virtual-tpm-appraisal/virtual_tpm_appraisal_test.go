@@ -37,8 +37,6 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
-	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -49,10 +47,8 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/results"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/vtpmappraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
-	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/keyrelease"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
-	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 const recordedPath = "testdata/recorded.json"
@@ -131,13 +127,7 @@ func load(t *testing.T) (*recorded, *vtpmappraisal.Evidence, *vtpmappraisal.Appr
 	if err != nil {
 		t.Fatalf("store: %v", err)
 	}
-	// The quote appraiser keeps its results: the completed VM appraisal is
-	// stored under the identifier the signed vm result names.
-	quoteResults, err := appraisal.NewResults(appraisaltest.NewMemoryStore())
-	if err != nil {
-		t.Fatalf("quote results: %v", err)
-	}
-	quotes, err := appraisal.NewAppraiser(store, appraisal.WithClock(now), appraisal.WithResults(quoteResults))
+	quotes, err := appraisal.NewAppraiser(store, appraisal.WithClock(now))
 	if err != nil {
 		t.Fatalf("appraiser: %v", err)
 	}
@@ -175,17 +165,7 @@ func load(t *testing.T) (*recorded, *vtpmappraisal.Evidence, *vtpmappraisal.Appr
 		Params:            rec.Params,
 		ReferenceValues:   rec.ReferenceValuesName,
 	}
-	// local-keygen-ok: the verifier's result signing key, made per run.
-	resultKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatalf("result key: %v", err)
-	}
-	issuer, err := results.NewIssuer("xkms-verifier", resultKey, cryptoagility.Name(types.SigECDSAWithSHA256), results.WithIssuerClock(now))
-	if err != nil {
-		t.Fatalf("result issuer: %v", err)
-	}
 	app := &vtpmappraisal.Appraiser{
-		Issuer:                  issuer,
 		Results:                 stored,
 		Quotes:                  quotes,
 		EndorsementIntermediate: intermediate,
@@ -207,13 +187,6 @@ func TestVirtualTPMAppraisal_RecordedEvidenceAffirms(t *testing.T) {
 	if r.RootClass != claims.RootVirtual || r.Boundary != claims.BoundaryHypervisor ||
 		r.HostClass != claims.HostClassNone || r.VMID != rec.VMID || r.Generation != rec.Generation {
 		t.Fatalf("result fields = %+v", r)
-	}
-	stored, found, err := app.Quotes.Results().Get(context.Background(), rec.Tenant, strings.TrimSuffix(r.ID, ".vm"))
-	if err != nil || !found {
-		t.Fatalf("stored appraisal of result %q: found %v err %v", r.ID, found, err)
-	}
-	if !slices.Contains(stored.Results, r.Token) {
-		t.Fatalf("stored appraisal %q does not carry the signed vm result", stored.ID)
 	}
 	raw, err := json.Marshal(r)
 	if err != nil {
@@ -416,12 +389,11 @@ func TestVirtualTPMAppraisal_Record(t *testing.T) {
 		HostEK:                  hostEK.Raw,
 		HostAK:                  hostAK.Certificate.Raw,
 		HostResult: appraisal.AttestationResult{
-			ID:       "host-appraisal-1",
 			Verified: true,
 			Checks: []appraisal.AppraisalCheck{
 				{Name: appraisal.AppraisalCheckAKCertificate, Outcome: appraisal.AppraisalPass},
 				{Name: appraisal.AppraisalCheckQuote, Outcome: appraisal.AppraisalPass},
-				{Name: appraisal.AppraisalCheckEventLog, Outcome: appraisal.AppraisalPass},
+				{Name: appraisal.AppraisalCheckEventLog, Outcome: appraisal.AppraisalSkipped},
 				{Name: appraisal.AppraisalCheckBaseline, Outcome: appraisal.AppraisalPass},
 			},
 			ReferenceValues: "host-golden",

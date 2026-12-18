@@ -5007,10 +5007,6 @@ message AppraiseAttestationQuoteRequest {
   // the measured tier; a set log with no entries is an empty log, which is
   // judged, never taken as absent.
   AttestationLaunchLog launch_log = 9;
-  // ek_certificate_pem is the endorsement-key certificate of the TPM the
-  // attestation key names. Optional; with it the result carries the
-  // root class the EK's issuer gives.
-  bytes ek_certificate_pem = 10;
 }
 
 // AttestationLaunchLog wraps a node measurement log so that an absent log
@@ -5086,10 +5082,6 @@ message AttestationResult {
   // policy_exceptions are the proven launches that ran under a policy
   // exception.
   repeated AttestationPolicyException policy_exceptions = 18;
-  // root_class is what the attestation key is rooted in
-  // ("hardware-rooted", "platform-rooted", ...), read from the AK and EK
-  // certificates. Empty when they establish none.
-  string root_class = 19;
 }
 
 // AttestationLaunchEntry is one launch a replayed event log proves. It

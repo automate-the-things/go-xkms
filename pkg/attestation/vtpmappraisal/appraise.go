@@ -35,9 +35,7 @@
 //     and restart of the stored result and not before it;
 //  5. the VM quote, appraised against the VM's signed reference values, and
 //     the vTPM state generation of the VM;
-//  6. the result: root class virtual, boundary hypervisor, host class none,
-//     signed by the Issuer as the vm layer of the VM quote's appraisal,
-//     its basis naming the host's appraisal, never above the host's result.
+//  6. the result: root class virtual, boundary hypervisor, host class none.
 //
 // The first step that fails refuses the appraisal with its typed error.
 package vtpmappraisal
@@ -56,10 +54,9 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
-	"github.com/jeremyhahn/go-xkms/pkg/attestation/internal/vmlayer"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/results"
+	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/keyrelease"
-	"github.com/jeremyhahn/go-xkms/pkg/scope"
 )
 
 // DefaultMaxHostResultAge is the oldest stored host result an Appraiser
@@ -128,11 +125,6 @@ type Result struct {
 	HostSubject     string       `json:"host.subject"`
 	HostAppraisedAt time.Time    `json:"host.appraised-at"`
 	Generation      uint64       `json:"vtpm.generation"`
-	// ID is the signed vm layer result's jti, <appraisal identifier>.vm,
-	// the appraisal identifier being the VM quote's; Token is that result
-	// as a compact JWS.
-	ID    string `json:"jti"`
-	Token string `json:"token"`
 }
 
 // Appraiser appraises vTPM evidence.
@@ -141,15 +133,10 @@ type Appraiser struct {
 	// from.
 	Results *appraisal.Results
 	// Quotes appraises the VM quote; the tenant's ek-root and ak-root
-	// endorsements it keeps are the EK and AK anchors. It must keep its
-	// results (appraisal.WithResults): the completed appraisal, with the
-	// signed vm result, is stored under the identifier the result names,
-	// so an audit lookup of a returned result always finds it.
+	// endorsements it keeps are the EK and AK anchors.
 	Quotes *appraisal.Appraiser
 	// EndorsementIntermediate is the only issuer of a vTPM EK certificate.
 	EndorsementIntermediate *x509.Certificate
-	// Issuer signs the vm layer result.
-	Issuer *results.Issuer
 	// Generations gives the vTPM state generation of a VM.
 	Generations GenerationSource
 	// MaxHostResultAge is the oldest stored host result accepted;
@@ -171,22 +158,11 @@ func (a *Appraiser) now() time.Time {
 // Appraise runs the appraisal order on ev and returns the vTPM result, or
 // the typed error of the first step that fails.
 func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error) {
-	if a == nil || a.Results == nil || a.Quotes == nil || a.Quotes.Results() == nil || a.EndorsementIntermediate == nil || a.Issuer == nil {
+	if a == nil || a.Results == nil || a.Quotes == nil || a.EndorsementIntermediate == nil {
 		return nil, ErrAppraiserConfig
 	}
 	if ev == nil || ev.HostAKCertificate == nil {
 		return nil, ErrHostResultMissing
-	}
-	// The empty tenant is the system tenant, as the appraiser of the
-	// sibling hardware result names it: every lookup, the signed vm result
-	// and the returned result use the one name.
-	scoped := *ev
-	scoped.Tenant = scope.TenantName(ev.Tenant)
-	ev = &scoped
-	// A host AK certificate under the virtual TPM policy is a vTPM AK and
-	// never vouches as the host.
-	if evidence.HasVirtualTPMPolicy(ev.HostAKCertificate) {
-		return nil, ErrHostIsVirtual
 	}
 	now := a.now()
 
@@ -195,9 +171,6 @@ func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error)
 	record, err := a.hostResult(ctx, ev, now)
 	if err != nil {
 		return nil, err
-	}
-	if record.Result.RootClass == claims.RootVirtual {
-		return nil, ErrHostIsVirtual
 	}
 	ekRoots, err := a.anchors(ctx, ev.Tenant, appraisal.EndorsementEKRoot)
 	if err != nil {
@@ -229,72 +202,76 @@ func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error)
 	}
 
 	// 5. The VM quote against the named reference values, then the
-	// generation: it is read only once the quote and its reference values
-	// pass, so an unknown generation, or no source of generations, never
-	// masks their refusal.
-
-	// 6. The result, never above the host's: the issuer gives the
-	// vector's hardware claim the host's tier and the status the worst
-	// claim. Steps 2 to 4 affirm the instance identity, step 5 the
-	// executables and configuration. The quote appraisal signs it under
-	// its own identifier before it keeps its result, so the stored
-	// appraisal carries the vm result.
-	hostTier := results.TierAffirming
-	vm := results.Result{
-		AppraisedAt: now,
-		TrustVector: results.TrustVector{
-			InstanceIdentity: results.ValueAffirming,
-			Executables:      results.ValueAffirming,
-			Configuration:    results.ValueAffirming,
-		},
-		Basis:        results.Basis{ReferenceValues: ev.ReferenceValues, HostAppraisal: record.Result.ID},
-		RootClass:    claims.RootVirtual,
-		VTPMBoundary: claims.BoundaryHypervisor,
-		HostClass:    claims.HostClassNone,
-		HostResult:   hostTier,
-	}
-	var signed *results.Result
-	var token string
-	err = a.appraiseVMQuote(ctx, ev, func(appraisalID string) (string, error) {
-		if a.Generations == nil {
-			return "", ErrGenerationSourceMissing
-		}
-		generation, found, err := a.Generations.Generation(ctx, vmID)
-		if err != nil {
-			return "", fmt.Errorf("%w: %v", ErrGenerationUnknown, err)
-		}
-		if !found || generation == 0 {
-			return "", ErrGenerationUnknown
-		}
-		vm.VTPMGeneration = generation
-		s, t, err := a.Issuer.IssueVM(ev.Tenant, appraisalID, vm)
-		if err != nil {
-			return "", fmt.Errorf("vtpm appraisal: sign the vm result: %w", err)
-		}
-		signed, token = s, t
-		return t, nil
-	})
-	if err != nil {
+	// generation.
+	if err := a.appraiseVMQuote(ctx, ev); err != nil {
 		return nil, err
 	}
+	if a.Generations == nil {
+		return nil, ErrGenerationSourceMissing
+	}
+	generation, found, err := a.Generations.Generation(ctx, vmID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrGenerationUnknown, err)
+	}
+	if !found || generation == 0 {
+		return nil, ErrGenerationUnknown
+	}
+
+	// 6. The result, never above the host's.
+	vector := results.TrustVector{
+		InstanceIdentity: results.ValueAffirming,
+		Configuration:    results.ValueAffirming,
+	}
+	hostTier := results.TierAffirming
 	return &Result{
 		Tenant:          ev.Tenant,
 		AppraisedAt:     now,
 		VMID:            vmID,
-		Status:          worse(signed.Status, hostTier),
-		TrustVector:     signed.TrustVector,
-		RootClass:       signed.RootClass,
-		Boundary:        signed.VTPMBoundary,
-		HostClass:       signed.HostClass,
-		HostResult:      signed.HostResult,
+		Status:          worse(vector.Status(), hostTier),
+		TrustVector:     vector,
+		RootClass:       claims.RootVirtual,
+		Boundary:        claims.BoundaryHypervisor,
+		HostClass:       claims.HostClassNone,
+		HostResult:      hostTier,
 		HostSubject:     record.Subject,
 		HostAppraisedAt: record.Result.AppraisedAt,
-		Generation:      signed.VTPMGeneration,
-		ID:              signed.ID,
-		Token:           token,
+		Generation:      generation,
 	}, nil
 }
 
+// permanentIdentifier reads the permanent identifier an AK certificate
+// carries in its subjectAltName.
+// permanentIdentifier reads the permanent identifier an AK certificate
+// carries in its subjectAltName: exactly one, with a value.
+func permanentIdentifier(cert *x509.Certificate) (string, error) {
+	others, err := ca.ParseOtherNames(cert.Extensions)
+	if err != nil {
+		return "", fmt.Errorf("decode the subjectAltName: %w", err)
+	}
+	id := ""
+	for _, other := range others {
+		if !other.TypeID.Equal(ca.OIDPermanentIdentifier) {
+			continue
+		}
+		if id != "" {
+			return "", errors.New("more than one permanentIdentifier")
+		}
+		parsed, err := ca.ParsePermanentIdentifierExtension(other.Value)
+		if err != nil {
+			return "", fmt.Errorf("decode the permanentIdentifier: %w", err)
+		}
+		if parsed.IdentifierValue == "" {
+			return "", errors.New("permanentIdentifier without a value")
+		}
+		id = parsed.IdentifierValue
+	}
+	if id == "" {
+		return "", errors.New("no permanentIdentifier")
+	}
+	return id, nil
+}
+
+// pemChain encodes leaf and then chain as PEM.
 // pemChain encodes leaf and then chain as PEM.
 func pemChain(leaf *x509.Certificate, chain []*x509.Certificate) []byte {
 	out := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf.Raw})
@@ -323,7 +300,6 @@ func (a *Appraiser) hostResult(ctx context.Context, ev *Evidence, now time.Time)
 	}{
 		{appraisal.AppraisalCheckAKCertificate, ErrHostAKCheckMissing},
 		{appraisal.AppraisalCheckQuote, ErrHostQuoteCheckMissing},
-		{appraisal.AppraisalCheckEventLog, ErrHostEventLogCheckMissing},
 		{appraisal.AppraisalCheckBaseline, ErrHostBootCheckMissing},
 	} {
 		if !passed(result.Checks, step.name) {
@@ -392,13 +368,18 @@ func checkHostEK(ev *Evidence, roots *x509.CertPool, now time.Time) error {
 	return ofEK(ev.HostAKCertificate, ev.HostEKCertificate, ErrHostEKNotOfHostAK)
 }
 
-// ofEK refuses with mismatch unless the AK certificate names the EK
-// certificate: its one permanentIdentifier, assigned by
-// tcg-on-ekPermIdSha256, is the EK certificate's digest. It is the quote
-// classifier's own check (appraisal.AKNamesEK), so the same text under
-// another assigner, or under none, names nothing on the VM path either.
+// ofEK refuses with mismatch unless the AK certificate's permanent
+// identifier is the EK certificate's.
 func ofEK(ak, ek *x509.Certificate, mismatch error) error {
-	if !appraisal.AKNamesEK(ak, ek) {
+	want, err := ca.EKCertificatePermanentIdentifier(ek)
+	if err != nil {
+		return fmt.Errorf("%w: %v", mismatch, err)
+	}
+	got, err := permanentIdentifier(ak)
+	if err != nil {
+		return fmt.Errorf("%w: %v", mismatch, err)
+	}
+	if got != want {
 		return mismatch
 	}
 	return nil
@@ -510,11 +491,8 @@ func checkBinding(ev *Evidence, vtpmAK crypto.PublicKey, stored appraisal.QuoteC
 	return nil
 }
 
-// appraiseVMQuote is the VM quote part of step 5. When the VM quote
-// appraisal passes, sign signs the vm result under that appraisal's
-// identifier before the appraisal is kept, and the kept appraisal carries
-// the token sign returns.
-func (a *Appraiser) appraiseVMQuote(ctx context.Context, ev *Evidence, sign func(appraisalID string) (string, error)) error {
+// appraiseVMQuote is the VM quote part of step 5.
+func (a *Appraiser) appraiseVMQuote(ctx context.Context, ev *Evidence) error {
 	if ev.ReferenceValues == "" {
 		return ErrReferenceValuesMissing
 	}
@@ -535,22 +513,7 @@ func (a *Appraiser) appraiseVMQuote(ctx context.Context, ev *Evidence, sign func
 		}
 		pcrs[uint32(i)] = v
 	}
-	var signErr error
-	signed := false
-	hook := func(r any) (string, error) {
-		result, ok := r.(*appraisal.AttestationResult)
-		if !ok || vmQuoteRefusal(result) != nil {
-			return "", nil
-		}
-		token, err := sign(result.ID)
-		if err != nil {
-			signErr = err
-			return "", err
-		}
-		signed = true
-		return token, nil
-	}
-	result, err := a.Quotes.AppraiseQuote(vmlayer.With(ctx, hook), ev.Tenant, &appraisal.AppraiseQuoteRequest{
+	result, err := a.Quotes.AppraiseQuote(ctx, ev.Tenant, &appraisal.AppraiseQuoteRequest{
 		AKCertificatePEM: pemChain(ev.VTPMAKCertificate, ev.VTPMAKChain),
 		Quote:            ev.Quote.Attest,
 		Signature:        ev.Quote.Signature,
@@ -558,25 +521,9 @@ func (a *Appraiser) appraiseVMQuote(ctx context.Context, ev *Evidence, sign func
 		PCRs:             pcrs,
 		ReferenceValues:  ev.ReferenceValues,
 	})
-	if signErr != nil {
-		return signErr
-	}
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrVMQuoteRefused, err)
 	}
-	if err := vmQuoteRefusal(result); err != nil {
-		return err
-	}
-	if !signed {
-		return fmt.Errorf("%w: the vm result was not signed", ErrVMQuoteRefused)
-	}
-	return nil
-}
-
-// vmQuoteRefusal is the typed refusal of a VM quote appraisal result, or
-// nil when it passes: AK certificate, quote and baseline passed, verified
-// without a cryptographic failure, under an identifier.
-func vmQuoteRefusal(result *appraisal.AttestationResult) error {
 	if !passed(result.Checks, appraisal.AppraisalCheckAKCertificate) || !passed(result.Checks, appraisal.AppraisalCheckQuote) {
 		return ErrVMQuoteRefused
 	}
@@ -585,9 +532,6 @@ func vmQuoteRefusal(result *appraisal.AttestationResult) error {
 	}
 	if !result.Verified || result.CryptographicFailure {
 		return ErrVMQuoteRefused
-	}
-	if result.ID == "" {
-		return fmt.Errorf("%w: the appraisal has no identifier", ErrVMQuoteRefused)
 	}
 	return nil
 }

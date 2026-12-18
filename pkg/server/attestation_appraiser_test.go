@@ -7,11 +7,8 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/pem"
-	"errors"
 	"io"
-	"math/big"
 	"testing"
 	"time"
 
@@ -22,10 +19,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
-	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
-	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/results"
-	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
@@ -334,124 +328,3 @@ func TestServer_ResultKeyDisabledBeforeStartupFailsClosed(t *testing.T) {
 // TestServer_AppraisesAnAndroidKeyAttestation drives server.New's composed
 // Appraiser: a locked device's key attestation naming an application is
 // verified under the tenant's android-root endorsement.
-
-// failingEndorsementCA is a TrustedCA whose endorsement intermediate cannot
-// be read.
-type failingEndorsementCA struct {
-	ca.TrustedCA
-	err error
-}
-
-func (f failingEndorsementCA) EndorsementIssuerCertificate() (*x509.Certificate, error) {
-	return nil, f.err
-}
-
-// The server hands its CA to the appraiser composition, which reads the
-// CA's TPM endorsement intermediate from it: a CA that cannot give it stops
-// the build rather than leaving platform-rooted EKs unclassified.
-func TestServer_AppraiserReadsTheCAEndorsementIntermediate(t *testing.T) {
-	srv, err := New(createMinimalConfig(t))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, srv.Shutdown()) })
-	broken := errors.New("endorsement intermediate unreadable")
-	srv.ca = failingEndorsementCA{err: broken}
-	appraiser, err := srv.buildAttestationAppraiser(srv.XKMSService())
-	require.Nil(t, appraiser)
-	require.ErrorIs(t, err, broken)
-}
-
-// server.New builds the attestation appraiser after the CA: an EK the
-// server's own CA issues under its TPM endorsement intermediate makes a
-// quote platform-rooted. An appraiser built before the CA would leave the
-// quote without a root class.
-func TestNew_AppraiserClassifiesTheCAsEndorsementKeys(t *testing.T) {
-	cfg := createMinimalConfig(t)
-	cfg.CA = testFirstBootCAConfig()
-	root := cfg.CA.Identity[0]
-	cfg.CA.Identity = append(cfg.CA.Identity, ca.Identity{
-		Valid:             1,
-		Subject:           ca.Subject{CommonName: "pkg/server test TPM endorsement CA", Organization: "go-xkms", Country: "US"},
-		Keys:              []*types.KeyConfig{{KeyAlgorithm: types.AlgorithmECDSA, ECCConfig: &types.ECCConfig{Curve: types.CurveP256}}},
-		ParentCA:          root.Subject.CommonName,
-		Purpose:           ca.IdentityPurposeTPMEndorsement,
-		MaxPathLengthZero: true,
-	})
-	srv, err := New(cfg)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, srv.Shutdown()) })
-	ctx := context.Background()
-
-	issuer, ok := srv.ca.(*ca.CA)
-	require.True(t, ok, "server CA is %T", srv.ca)
-	// local-keygen-ok: stands in for a TPM endorsement key.
-	ekKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
-	ek, err := issuer.IssueEKCertificate(ctx, &ca.CertificateRequest{
-		TenantID:           "acme",
-		Subject:            ca.Subject{CommonName: "ek"},
-		TPMManufacturer:    "id:49424D00",
-		TPMModel:           "SW   TPM",
-		TPMFirmwareVersion: "8217.4131",
-		TPMSpecification:   &ca.TCGTPMSpecification{Family: "2.0", Revision: 138},
-	}, &ekKey.PublicKey)
-	require.NoError(t, err)
-
-	app := srv.XKMSService().AttestationAppraiser()
-	require.NotNil(t, app)
-	akCA, err := appraisaltest.NewAuthority("AK CA")
-	require.NoError(t, err)
-	rvCA, err := appraisaltest.NewAuthority("Reference Value CA")
-	require.NoError(t, err)
-	signerCert, signerKey, err := appraisaltest.SignerUnder(rvCA)
-	require.NoError(t, err)
-	pcrs := appraisaltest.PCRValues(0, 4, 7)
-	corim, err := appraisaltest.SignCoRIM(pcrs, signerKey, []*x509.Certificate{signerCert})
-	require.NoError(t, err)
-	_, err = app.PutEndorsement(ctx, "acme", &appraisal.PutEndorsementRequest{Name: "ak-ca", Kind: appraisal.EndorsementAKRoot, CertificatePEM: akCA.CertificatePEM()})
-	require.NoError(t, err)
-	_, err = app.PutEndorsement(ctx, "acme", &appraisal.PutEndorsementRequest{Name: "rv-ca", Kind: appraisal.EndorsementReferenceSigner, CertificatePEM: rvCA.CertificatePEM()})
-	require.NoError(t, err)
-	_, err = app.PutReferenceValues(ctx, "acme", &appraisal.PutReferenceValuesRequest{Name: "golden", SignedCoRIM: corim})
-	require.NoError(t, err)
-
-	id, err := ca.EKCertificatePermanentIdentifier(ek)
-	require.NoError(t, err)
-	value, err := ca.MarshalPermanentIdentifier(id, ca.OIDTCGOnEKPermIdSha256)
-	require.NoError(t, err)
-	subject := pkix.Name{CommonName: "attestation key naming its EK"}
-	san, err := ca.BuildSubjectAltName(subject, nil, nil, nil, nil,
-		[]ca.OtherName{{TypeID: ca.OIDPermanentIdentifier, Value: value}}, nil)
-	require.NoError(t, err)
-	// local-keygen-ok: stands in for a TPM-resident attestation key.
-	akKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
-	akDER, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
-		SerialNumber:    big.NewInt(time.Now().UnixNano()),
-		Subject:         subject,
-		NotBefore:       time.Now().Add(-time.Hour),
-		NotAfter:        time.Now().Add(time.Hour),
-		KeyUsage:        x509.KeyUsageDigitalSignature,
-		Policies:        []x509.OID{evidence.OIDTCGVerifiedTPMRestrictedPolicy},
-		ExtraExtensions: []pkix.Extension{san},
-	}, akCA.Certificate, &akKey.PublicKey, akCA.Key)
-	require.NoError(t, err)
-	akCert, err := x509.ParseCertificate(akDER)
-	require.NoError(t, err)
-	ak := &appraisaltest.AttestationKey{Certificate: akCert, Key: akKey}
-
-	nonce := []byte("new-builds-the-appraiser-after-the-ca")
-	quote, err := appraisaltest.SignQuote(ak, pcrs, nonce)
-	require.NoError(t, err)
-	result, err := app.AppraiseQuote(ctx, "acme", &appraisal.AppraiseQuoteRequest{
-		AKCertificatePEM: ak.CertificatePEM(),
-		EKCertificatePEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ek.Raw}),
-		Quote:            quote.Attest,
-		Signature:        quote.Signature,
-		Nonce:            nonce,
-		PCRs:             pcrs,
-		ReferenceValues:  "golden",
-	})
-	require.NoError(t, err)
-	require.True(t, result.Verified, "%+v", result.Checks)
-	assert.Equal(t, claims.RootPlatformRooted, result.RootClass)
-}
