@@ -103,7 +103,6 @@ func TestOfflineRoot3405_DescendantPathLengthChecked(t *testing.T) {
 	require.Error(t, err, "a descendant breaking its path length is never stored")
 }
 
-
 // claimSwappingCertStore runs swap once, just before its first store: the
 // claim is replaced by another node while this one is between claiming and
 // storing.
