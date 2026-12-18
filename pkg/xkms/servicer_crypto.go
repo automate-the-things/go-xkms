@@ -339,13 +339,36 @@ func (s *XKMSService) Sign(ctx context.Context, req *transport.SignRequest) (res
 	if err := checkSignPins(req, k); err != nil {
 		return nil, err
 	}
+	// A pinned scheme is checked on the signer that will sign, before the
+	// use is counted: a backend that resolves its key again for the signer
+	// can hold a key of another family or curve than the attributes it
+	// listed, and a refusal after the charge would spend a use (a
+	// MaxUsageCount's last) on a request that signs nothing.
+	var signer crypto.Signer
+	var signerVersion uint32
+	if req.SignatureAlgorithm != "" {
+		cur, err := k.current()
+		if err != nil {
+			return nil, err
+		}
+		if signer, err = pinnedSigner(ctx, k.backend, cur.attrs, req); err != nil {
+			return nil, err
+		}
+		signerVersion = cur.number
+	}
 	if testHookSignBeforeAdmit != nil {
 		testHookSignBeforeAdmit()
 	}
-	if err := s.admitKeyChecked(ctx, k, keypolicy.OpSign, func(k *versionedKey) error { return checkSignPins(req, k) }); err != nil {
+	check := func(k *versionedKey) error {
+		if err := checkSignPins(req, k); err != nil {
+			return err
+		}
+		return checkSignerVersion(k, signer, signerVersion)
+	}
+	if err := s.admitKeyChecked(ctx, k, keypolicy.OpSign, check); err != nil {
 		return nil, err
 	}
-	if err := checkSignPins(req, k); err != nil {
+	if err := check(k); err != nil {
 		return nil, err
 	}
 	cur, err := k.current()
@@ -353,7 +376,11 @@ func (s *XKMSService) Sign(ctx context.Context, req *transport.SignRequest) (res
 		return nil, err
 	}
 
-	resp, err = signWith(ctx, k.backend, cur.attrs, req)
+	if signer != nil {
+		resp, err = signWithSigner(signer, cur.attrs, req)
+	} else {
+		resp, err = signWith(ctx, k.backend, cur.attrs, req)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -365,6 +392,25 @@ func (s *XKMSService) Sign(ctx context.Context, req *transport.SignRequest) (res
 // first check of the caller's pins and the use's admission.
 var testHookSignBeforeAdmit func()
 
+
+// checkSignerVersion refuses, with keyversion.ErrVersionConflict, a signer
+// checked before admission (pinnedSigner) for another version than the one
+// k now uses: a rotation in between moved the request to a key nobody
+// checked. A nil signer, resolved after admission, is not checked.
+func checkSignerVersion(k *versionedKey, signer crypto.Signer, version uint32) error {
+	if signer == nil {
+		return nil
+	}
+	cur, err := k.current()
+	if err != nil {
+		return err
+	}
+	if cur.number != version {
+		return &ErrOperationWrap{Sentinel: keyversion.ErrVersionConflict, Detail: fmt.Sprintf("the signer was checked on version %d, version %d is current", version, cur.number)}
+	}
+	return nil
+}
+
 // ecdsaDigestHashes maps the length of a caller-supplied ECDSA digest to the
 // SHA-2 function that produced it. SHA-1 is deliberately absent.
 var ecdsaDigestHashes = map[int]crypto.Hash{
@@ -374,7 +420,6 @@ var ecdsaDigestHashes = map[int]crypto.Hash{
 	64: crypto.SHA512,
 }
 
-// signWith signs req's data with the key attrs describes in b. See Sign.
 // reportedStoreType is the store type GetBackend reports for b (its key
 // provider's type), the value a caller checks and binds to a sign request
 // as SignRequest.KeyStore. A backend without a key provider reports its own
@@ -546,7 +591,18 @@ func checkPinnedKey(req *transport.SignRequest, signer crypto.Signer) error {
 	return nil
 }
 
+// signWith signs req's data with the key attrs describes in b. See Sign.
 func signWith(ctx context.Context, b Backend, attrs *types.KeyAttributes, req *transport.SignRequest) (*transport.SignResponse, error) {
+	signer, err := pinnedSigner(ctx, b, attrs, req)
+	if err != nil {
+		return nil, err
+	}
+	return signWithSigner(signer, attrs, req)
+}
+
+// pinnedSigner resolves the signer of the key attrs describes in b and
+// checks it against the scheme req pins (checkPinnedKey).
+func pinnedSigner(ctx context.Context, b Backend, attrs *types.KeyAttributes, req *transport.SignRequest) (crypto.Signer, error) {
 	signer, err := b.Signer(ctx, attrs)
 	if err != nil {
 		return nil, wrapOperationError(ErrSigningFailed, "failed to get signer", err)
@@ -554,7 +610,12 @@ func signWith(ctx context.Context, b Backend, attrs *types.KeyAttributes, req *t
 	if err := checkPinnedKey(req, signer); err != nil {
 		return nil, err
 	}
+	return signer, nil
+}
 
+// signWithSigner signs req's data with signer, which holds the key attrs
+// describes. See Sign.
+func signWithSigner(signer crypto.Signer, attrs *types.KeyAttributes, req *transport.SignRequest) (*transport.SignResponse, error) {
 	isPSS, err := parseSignaturePadding(req.Padding, attrs.KeyAlgorithm)
 	if err != nil {
 		return nil, err

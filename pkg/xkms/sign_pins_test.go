@@ -19,6 +19,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/sha512"
 	"crypto/x509"
 	"io"
 	"sync/atomic"
@@ -65,6 +66,40 @@ func TestSign_RotationBeforeAdmissionSpendsNoUse(t *testing.T) {
 	require.NoError(t, err, "the refused request spent none of version 2's one use")
 	assert.Equal(t, uint32(2), resp.KeyVersion)
 	_, err = signAt(2)
+	require.Error(t, err, "the one use is spent")
+}
+
+
+// A request whose ECDSA pin names another curve than the key's is refused
+// before its use is counted: a P-256 key records no scheme, so a SHA-384
+// digest pinned to ECDSA-SHA384 passes every metadata check, and only the
+// signer shows the curve. A key allowed one use still has it.
+func TestSign_RefusedCurvePinSpendsNoUse(t *testing.T) {
+	svc, _ := policyKVService(t)
+	ctx := ctxFor("")
+	genKey(t, svc, "", "signer", "ecdsa", 0)
+	_, err := svc.SetKeyPolicy(ctx, &transport.SetKeyPolicyRequest{Backend: "software", KeyID: "signer", Policy: &transport.KeyPolicy{MaxUsageCount: 1}})
+	require.NoError(t, err)
+
+	d384 := sha512.Sum384([]byte("payload"))
+	resp, err := svc.Sign(ctx, &transport.SignRequest{
+		Backend: "software", KeyID: "signer", Data: d384[:], Hash: "SHA-384", DataIsDigest: true,
+		SignatureAlgorithm: "ECDSA-SHA384",
+	})
+	require.ErrorIs(t, err, keyversion.ErrVersionConflict, "a P-256 key signs nothing for an ECDSA-SHA384 pin")
+	assert.Nil(t, resp)
+
+	d256 := sha256.Sum256([]byte("payload"))
+	sign256 := func() (*transport.SignResponse, error) {
+		return svc.Sign(ctx, &transport.SignRequest{
+			Backend: "software", KeyID: "signer", Data: d256[:], Hash: "SHA-256", DataIsDigest: true,
+			SignatureAlgorithm: "ECDSA-SHA256",
+		})
+	}
+	resp, err = sign256()
+	require.NoError(t, err, "the refused request spent none of the key's one use")
+	assert.NotEmpty(t, resp.Signature)
+	_, err = sign256()
 	require.Error(t, err, "the one use is spent")
 }
 
@@ -165,7 +200,6 @@ func TestSign_ECDSAPinRefusesAnotherCurve(t *testing.T) {
 	assert.NotEmpty(t, resp.Signature)
 	assert.Equal(t, int32(1), wrapped.signs.Load())
 }
-
 
 // A request pinned to an RSA scheme signs only with an RSA key: a key
 // recreated as P-256 under the same name and version, whose signer the
