@@ -516,7 +516,6 @@ func TestDeleteKey_BlobDeleteFailureKeepsTenant(t *testing.T) {
 	}
 }
 
-
 // TestDeleteKey_RetryClearsRecordOnlyState: a key whose blob is gone but whose
 // metadata record remains -- what a delete interrupted between the two
 // removals leaves -- is finished by the next DeleteKey, which removes the
