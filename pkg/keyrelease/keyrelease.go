@@ -184,13 +184,11 @@ func WithClock(now func() time.Time) Option {
 
 // WithMaxEvidenceAge sets the server's configured maximum evidence age: the
 // age a release condition that omits its own is judged against. A
-// non-positive value configures none: a condition that omits its age then
-// releases nothing.
+// non-positive value configures none, clearing a maximum an earlier option
+// set: a condition that omits its age then releases nothing.
 func WithMaxEvidenceAge(d time.Duration) Option {
 	return func(r *Releaser) {
-		if d > 0 {
-			r.maxEvidenceAge = d
-		}
+		r.maxEvidenceAge = max(d, 0)
 	}
 }
 
