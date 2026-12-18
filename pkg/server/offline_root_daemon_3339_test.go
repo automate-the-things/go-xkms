@@ -206,3 +206,50 @@ func TestDaemon_OfflineRootEmptyStoreServesImportThenTLS(t *testing.T) {
 	})
 	require.NoError(t, err)
 }
+
+
+// TestDaemon_OfflineRootLocalImportWithoutAdministrator (#3426): a fresh
+// deployment has no administrator until first-boot runs after the import, so
+// no caller can use the protected import API. The daemon writes the signing
+// requests under the data directory and imports the certificates the
+// operator places there; first-boot then creates the administrator, whose
+// credential chains to the offline root. No identity is supplied.
+func TestDaemon_OfflineRootLocalImportWithoutAdministrator(t *testing.T) {
+	xkms.Reset()
+	defer xkms.Reset()
+
+	const rootCN = "Daemon Local Offline Root"
+	root := newDaemonOfflineRoot(t, rootCN)
+	cfg := reproCA793Config(t, t.TempDir())
+	caCfg := ca.DefaultMultiIdentityCAConfigWithIntermediate()
+	caCfg.Identity[0].Subject = ca.Subject{CommonName: rootCN}
+	caCfg.Identity[0].Keys = nil
+	caCfg.Identity[0].CertificateFile = root.file
+	cfg.CA = caCfg
+	endorsementCN := caCfg.Identity[2].Subject.CommonName
+
+	s, err := newServerWithCleanup(t, cfg)
+	require.NoError(t, err)
+	defer func() { _ = s.Shutdown() }()
+	require.False(t, s.ca.IsInitialized())
+	adminCert := filepath.Join(cfg.Datastore.Path, adminCertFilename)
+	require.NoFileExists(t, adminCert)
+
+	requests, err := filepath.Glob(filepath.Join(cfg.Datastore.Path, offlineCARequestsDir, "*.csr.pem"))
+	require.NoError(t, err)
+	require.NotEmpty(t, requests, "the waiting children's requests are written under the data directory")
+
+	issuedDir := filepath.Join(cfg.Datastore.Path, offlineCAIssuedDir)
+	require.NoError(t, os.MkdirAll(issuedDir, 0o700))
+	for _, path := range requests {
+		csrPEM, err := os.ReadFile(path)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(issuedDir, filepath.Base(path)+".crt"), root.sign(t, csrPEM, endorsementCN), 0o600))
+	}
+
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(adminCert)
+		return err == nil
+	}, 20*time.Second, 20*time.Millisecond, "the staged certificates are imported and first-boot creates the administrator")
+	require.True(t, s.ca.IsInitialized())
+}

@@ -100,8 +100,16 @@ func (s *Server) runFirstBoot(ctx context.Context) error {
 	if s.caAwaitsOfflineImport(ctx) {
 		// The administrator's certificate is issued by the CA, which waits
 		// for the certificates its offline root signs: first-boot runs once
-		// the import completes, so it never stops half done (#3061).
-		s.logger.Warn("first-boot waits for the CA's offline-signed certificates to be imported")
+		// the import completes, so it never stops half done (#3061). With no
+		// administrator yet, the protected import API has no caller: the
+		// local path under the data directory carries the exchange (#3426).
+		s.syncOfflineCAFiles(ctx)
+		if !s.caAwaitsOfflineImport(ctx) {
+			return s.runFirstBoot(ctx)
+		}
+		s.logger.Warn("first-boot waits for the CA's offline-signed certificates to be imported: sign the requests and place the certificates in the issued directory, or import them through the API",
+			slog.String("requests", filepath.Join(s.config.Datastore.Path, offlineCARequestsDir)),
+			slog.String("issued", filepath.Join(s.config.Datastore.Path, offlineCAIssuedDir)))
 		s.runFirstBootAfterOfflineImport()
 		return nil
 	}
@@ -181,7 +189,10 @@ func (s *Server) runFirstBootAfterOfflineImport() {
 			case <-ticker.C:
 			}
 			if s.caAwaitsOfflineImport(s.ctx) {
-				continue
+				s.syncOfflineCAFiles(s.ctx)
+				if s.caAwaitsOfflineImport(s.ctx) {
+					continue
+				}
 			}
 			if err := s.runFirstBoot(s.ctx); err != nil {
 				s.logger.Warn("first-boot after the CA import failed; retrying", slog.Any("error", err))
