@@ -196,7 +196,6 @@ func (b *Backend) ownedSecret(ctx context.Context, attrs *types.KeyAttributes) (
 	return name, resp, true, checkOwnerTags("secret", name, resp.Tags, attrs)
 }
 
-
 // rotateSecret rotates the symmetric key attrs names by writing a new
 // version of the secret that holds it: a new random value of the same size,
 // with the owner tags, set in the one call that writes it. The old version
