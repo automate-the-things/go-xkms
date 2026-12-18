@@ -464,11 +464,11 @@ func TestVirtualTPMAppraisal_Record(t *testing.T) {
 		HostReferenceValuesName: "host-golden",
 		HostReferenceValues:     hostCoRIM,
 		VTPMEK:                  vtpmEK.Raw,
-		VTPMAK:     vtpmAK.Certificate.Raw,
-		Binding:    r.quote(hostAK, qualifying, appraisaltest.PCRValues(0, 7)),
-		Other:      r.quote(otherAK, qualifying, appraisaltest.PCRValues(0, 7)),
-		Quote:      r.quote(vtpmAK, nonce, vmPCRs),
-		Generation: 1,
+		VTPMAK:                  vtpmAK.Certificate.Raw,
+		Binding:                 r.quote(hostAK, qualifying, appraisaltest.PCRValues(0, 7)),
+		Other:                   r.quote(otherAK, qualifying, appraisaltest.PCRValues(0, 7)),
+		Quote:                   r.quote(vtpmAK, nonce, vmPCRs),
+		Generation:              1,
 	}
 	raw, err := json.MarshalIndent(rec, "", "  ")
 	if err != nil {
