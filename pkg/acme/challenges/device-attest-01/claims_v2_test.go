@@ -239,14 +239,14 @@ func trustedFirmwareProfileClaims(t *testing.T) func(other map[int64][]byte) {
 		0:  make([]byte, 16),
 		1:  "tfw",
 		2:  map[int64]any{31: "tfw", 33: 1},
-		3:  map[int64]any{17: map[int64]any{7: []any{1, digest}, 24: "fw"}},
+		3:  map[int64]any{17: []any{map[int64]any{7: []any{1, digest}, 24: "fw"}}},
 		12: 0,
 	})
 	return func(other map[int64][]byte) {
 		other[dice.ClaimOemid] = v2CBOR(t, 29377)
 		other[dice.ClaimHwmodel] = v2CBOR(t, []byte{0x00, 0x0C, 0x04})
-		// 1.3.6.1.4.1.29377.102.2, its DER content bytes (eat-profile.md §1).
-		other[dice.ClaimEatProfile] = v2CBOR(t, []byte{0x2B, 0x06, 0x01, 0x04, 0x01, 0x81, 0xE5, 0x41, 0x66, 0x02})
+		// 1.3.6.1.4.1.29377.102.1, its DER content bytes (eat-profile.md §1).
+		other[dice.ClaimEatProfile] = v2CBOR(t, []byte{0x2B, 0x06, 0x01, 0x04, 0x01, 0x81, 0xE5, 0x41, 0x66, 0x01})
 		other[dice.ClaimMeasurements] = v2CBOR(t, []any{[]any{258, coswid}})
 	}
 }
