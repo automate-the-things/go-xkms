@@ -145,7 +145,6 @@ func (s *Server) runFirstBoot(ctx context.Context) error {
 	return nil
 }
 
-
 // caAwaitsOfflineImport reports whether the server's CA is an offline root's
 // hierarchy that still waits for certificates the offline root signs. An
 // error reading the stored hierarchy reads as not waiting, so the caller's

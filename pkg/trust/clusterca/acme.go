@@ -418,7 +418,6 @@ func (p *Provisioner) stageBootstrapCA(ctx context.Context) (CAIssuer, error) {
 	return bootstrapCA, nil
 }
 
-
 // resumeOfflineImport completes a pre-staged CA under an offline root from
 // the waiting state the data directory keeps: it imports every certificate
 // in offlineIssuedDir, then writes the signing request of each child still
@@ -517,7 +516,6 @@ func (p *Provisioner) persistStagedCACerts(ctx context.Context, issuer CAIssuer)
 	// CA certificates are public — the private keys stay in the keystore.
 	return os.WriteFile(StagedCACertsPath(p.opts.DataDir), certsToPEM(certs...), 0o644) // #nosec G306 - CA certificates are public
 }
-
 
 // bundleRoot returns the self-signed certificate named cn from the issuer's
 // CA bundle: the certificate of an offline root, whose identity has no
