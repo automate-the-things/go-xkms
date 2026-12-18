@@ -6,12 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/results"
 )
 
 // decodeAs decodes a producer's JSON value into the Go shape a consumer
@@ -161,6 +163,37 @@ func TestAttestationResultClaimsRegistered(t *testing.T) {
 		if err != nil || !*v.(*bool) {
 			t.Errorf("cryptographic_failure = %v, %v; want true", v, err)
 		}
+	}
+}
+
+// Every claim a signed vm layer result carries under a dotted name
+// (root.class, vtpm.boundary, vtpm.generation, host.class, host.result) is
+// registered under that name with a type that holds the produced value.
+func TestVMResultClaimsRegistered(t *testing.T) {
+	vm := results.Result{
+		RootClass:      claims.RootVirtual,
+		VTPMBoundary:   claims.BoundaryHypervisor,
+		VTPMGeneration: 3,
+		HostClass:      claims.HostClassNone,
+		HostResult:     results.TierAffirming,
+	}
+	seen := 0
+	for name, raw := range producerFields(t, vm) {
+		if !strings.Contains(name, ".") {
+			continue
+		}
+		seen++
+		c, ok := claims.Lookup(name)
+		if !ok {
+			t.Errorf("vm result claim %s is not registered", name)
+			continue
+		}
+		if _, err := decodeAs(c.Type, raw); err != nil {
+			t.Errorf("vm result claim %s as registered type %q: %v", name, c.Type, err)
+		}
+	}
+	if seen != 5 {
+		t.Errorf("vm result carries %d dotted claims, want 5", seen)
 	}
 }
 
