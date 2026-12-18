@@ -158,7 +158,8 @@ type VerifyOptions struct {
 	CheckFreshness bool
 
 	// ExpectedNonce is the nonce value expected in the attestation
-	// Only checked if CheckFreshness is enabled
+	// Only checked if CheckFreshness is enabled, except that a DICE
+	// trusted-firmware claims set's signed nonce is always held to it
 	ExpectedNonce []byte
 
 	// FreshnessWindow is the maximum age of an attestation (seconds)
@@ -190,7 +191,10 @@ type VerifyOptions struct {
 	// dice.OIDEATProfileTrustedFirmware) is appraised against with
 	// dice.AppraiseLayers. A trusted-firmware set is always appraised: with
 	// no reference for its image, Verify fails with
-	// dice.ErrLayerReferenceNotFound.
+	// dice.ErrLayerReferenceNotFound. It is read by dice.Verify, so it also
+	// requires ExpectedNonce, whatever CheckFreshness says, and refuses a
+	// software root of trust. References set for a chain that verifies to
+	// no trust anchor are refused with dice.ErrClaimsSetV2Unanchored.
 	DICELayerReferences []refvalue.SoftwareTag
 }
 
