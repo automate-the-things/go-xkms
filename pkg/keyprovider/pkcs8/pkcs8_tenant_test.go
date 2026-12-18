@@ -470,11 +470,10 @@ func TestDeleteKey_RetryAfterMetadataDeleteFailureLeavesNoRecord(t *testing.T) {
 	}
 }
 
-// TestDeleteKey_BlobDeleteFailureFailsClosed: when the key blob cannot be
-// removed after its record was, the key is listed without the record's
-// attributes (not exportable, origin unknown) and a retry completes the
-// delete.
-func TestDeleteKey_BlobDeleteFailureFailsClosed(t *testing.T) {
+// TestDeleteKey_BlobDeleteFailureKeepsTenant: when the key blob cannot be
+// removed, the key keeps its metadata record, so it is still listed under its
+// tenant, and a retry removes both.
+func TestDeleteKey_BlobDeleteFailureKeepsTenant(t *testing.T) {
 	keyStorage := storage.New()
 	real, err := NewBackend(&Config{KeyStorage: keyStorage, AllowPlaintextKeys: true})
 	if err != nil {
@@ -485,7 +484,6 @@ func TestDeleteKey_BlobDeleteFailureFailsClosed(t *testing.T) {
 
 	ctx := context.Background()
 	attrs := tenantRSAAttrs("tenant-a", "blob-delete-fails.com")
-	attrs.Exportable = true
 	if _, err := be.GenerateKey(ctx, attrs); err != nil {
 		t.Fatalf("GenerateKey failed: %v", err)
 	}
@@ -495,16 +493,15 @@ func TestDeleteKey_BlobDeleteFailureFailsClosed(t *testing.T) {
 		t.Fatal("DeleteKey must report a failure to remove the key blob")
 	}
 
+	// The key is still there, so it must still be found under its tenant: a
+	// tenant purge enumerates the listing, and a key listed without its
+	// tenant is one the next purge passes over and reports as gone.
 	listed, err := be.ListKeys(ctx)
 	if err != nil {
 		t.Fatalf("ListKeys failed: %v", err)
 	}
-	left := findByCN(t, listed, "blob-delete-fails.com")
-	if left.Exportable {
-		t.Error("a key whose delete was interrupted is still listed as exportable")
-	}
-	if left.KeyOrigin != types.KeyOriginUnknown {
-		t.Errorf("KeyOrigin = %q, want %q", left.KeyOrigin, types.KeyOriginUnknown)
+	if got := findByCN(t, listed, "blob-delete-fails.com").TenantID; got != "tenant-a" {
+		t.Fatalf("after a failed delete the key is listed under tenant %q, want %q", got, "tenant-a")
 	}
 
 	be.storage = keyStorage
@@ -514,6 +511,132 @@ func TestDeleteKey_BlobDeleteFailureFailsClosed(t *testing.T) {
 	if _, err := be.GetKey(ctx, attrs); !errors.Is(err, backend.ErrKeyNotFound) {
 		t.Fatalf("GetKey after the retried delete: err = %v, want ErrKeyNotFound", err)
 	}
+	if _, err := keyStorage.Get(ctx, metadataPath(attrs.ID())); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("metadata record after the retried delete: err = %v, want ErrNotFound", err)
+	}
+}
+
+
+// TestDeleteKey_RetryClearsRecordOnlyState: a key whose blob is gone but whose
+// metadata record remains -- what a delete interrupted between the two
+// removals leaves -- is finished by the next DeleteKey, which removes the
+// record and reports success.
+func TestDeleteKey_RetryClearsRecordOnlyState(t *testing.T) {
+	keyStorage := storage.New()
+	real, err := NewBackend(&Config{KeyStorage: keyStorage, AllowPlaintextKeys: true})
+	if err != nil {
+		t.Fatalf("NewBackend failed: %v", err)
+	}
+	be := real.(*PKCS8Backend)
+	defer func() { _ = be.Close() }()
+
+	ctx := context.Background()
+	attrs := tenantRSAAttrs("tenant-a", "record-only.com")
+	attrs.Exportable = true
+	if _, err := be.GenerateKey(ctx, attrs); err != nil {
+		t.Fatalf("GenerateKey failed: %v", err)
+	}
+	if err := storage.DeleteKey(ctx, keyStorage, attrs.ID()); err != nil {
+		t.Fatalf("removing the key blob: %v", err)
+	}
+
+	if err := be.DeleteKey(ctx, attrs); err != nil {
+		t.Fatalf("DeleteKey of a record-only key: err = %v, want nil", err)
+	}
+	if _, err := keyStorage.Get(ctx, metadataPath(attrs.ID())); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("metadata record after DeleteKey: err = %v, want ErrNotFound", err)
+	}
+	if err := be.DeleteKey(ctx, attrs); !errors.Is(err, backend.ErrKeyNotFound) {
+		t.Fatalf("DeleteKey with nothing left: err = %v, want ErrKeyNotFound", err)
+	}
+}
+
+// TestDeleteKey_ConcurrentCreateKeepsItsRecord: a DeleteKey on one backend
+// instance that overlaps a GenerateKey of the same identifier on another
+// instance sharing the store must not leave a metadata record without its key
+// blob, nor a key blob stripped of its record.
+func TestDeleteKey_ConcurrentCreateKeepsItsRecord(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		present bool
+	}{
+		{name: "missing key", present: false},
+		{name: "existing key", present: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			keyStorage := storage.New()
+			newBE := func() *PKCS8Backend {
+				real, err := NewBackend(&Config{KeyStorage: keyStorage, AllowPlaintextKeys: true})
+				if err != nil {
+					t.Fatalf("NewBackend failed: %v", err)
+				}
+				return real.(*PKCS8Backend)
+			}
+			deleter, creator := newBE(), newBE()
+			defer func() { _ = deleter.Close() }()
+			defer func() { _ = creator.Close() }()
+
+			ctx := context.Background()
+			attrs := tenantRSAAttrs("tenant-a", "raced.com")
+			if tc.present {
+				if _, err := deleter.GenerateKey(ctx, attrs); err != nil {
+					t.Fatalf("GenerateKey failed: %v", err)
+				}
+			}
+
+			// The other instance creates the key right after the deleter's
+			// first removal, whichever path that is.
+			created := false
+			deleter.storage = &afterFirstDeleteStorage{Backend: keyStorage, hook: func() {
+				_, err := creator.GenerateKey(ctx, attrs)
+				created = err == nil
+			}}
+			_ = deleter.DeleteKey(ctx, attrs)
+
+			_, blobErr := storage.GetKey(ctx, keyStorage, attrs.ID())
+			_, recErr := keyStorage.Get(ctx, metadataPath(attrs.ID()))
+			blob, rec := blobErr == nil, recErr == nil
+			if blob != rec {
+				t.Fatalf("key blob present = %v but metadata record present = %v (created by the other instance: %v)", blob, rec, created)
+			}
+			if blob {
+				listed, err := creator.ListKeys(ctx)
+				if err != nil {
+					t.Fatalf("ListKeys failed: %v", err)
+				}
+				if got := findByCN(t, listed, "raced.com").TenantID; got != "tenant-a" {
+					t.Fatalf("the surviving key is listed under tenant %q, want %q", got, "tenant-a")
+				}
+			}
+		})
+	}
+}
+
+// afterFirstDeleteStorage runs hook once, right after its first Delete, and
+// forwards guarded deletes to the store it wraps.
+type afterFirstDeleteStorage struct {
+	storage.Backend
+	hook func()
+	done bool
+}
+
+// Delete delegates, then runs the hook the first time.
+func (s *afterFirstDeleteStorage) Delete(ctx context.Context, key string) error {
+	err := s.Backend.Delete(ctx, key)
+	if !s.done {
+		s.done = true
+		s.hook()
+	}
+	return err
+}
+
+// CompareAndDelete forwards to the wrapped store's guarded delete.
+func (s *afterFirstDeleteStorage) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	cad, ok := s.Backend.(storage.CompareAndDeleter)
+	if !ok {
+		return false, storage.ErrCompareAndDeleteUnsupported
+	}
+	return cad.CompareAndDelete(ctx, key, expected)
 }
 
 // blobDeleteFailStorage fails every delete except of a metadata record.
