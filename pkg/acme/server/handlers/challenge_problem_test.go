@@ -133,7 +133,6 @@ func TestChallengeHandler_VerifierErrorIsNotShownToClient(t *testing.T) {
 	assert.Equal(t, "Challenge validation failed: connection failed", challengeResp.Error.Detail)
 }
 
-
 // TestChallengeProblem_NamesTheUnsupportedFormat: a device-attest-01
 // response for a format no registered verifier takes names that format.
 func TestChallengeProblem_NamesTheUnsupportedFormat(t *testing.T) {
@@ -147,7 +146,6 @@ func TestChallengeProblem_NamesTheUnsupportedFormat(t *testing.T) {
 	assert.Less(t, len(challengeProblem(long).Detail), 256, "the named format is bounded in the response")
 }
 
-
 // startupFormatsVerifier is an attestation verifier carrying the registry
 // the server builds at start-up.
 type startupFormatsVerifier struct{ formats *format.Registry }
@@ -156,7 +154,7 @@ func (startupFormatsVerifier) VerifyAttestationObject(*deviceattest01.Attestatio
 	return nil
 }
 func (startupFormatsVerifier) VerifyAKCertificateChain([][]byte) error { return nil }
-func (v startupFormatsVerifier) Formats() *format.Registry              { return v.formats }
+func (v startupFormatsVerifier) Formats() *format.Registry             { return v.formats }
 
 // TestChallengeProblem_NamesAStartupFormatWithoutAVerifier: the start-up
 // registry carries android-key-attestation without a verifier; a

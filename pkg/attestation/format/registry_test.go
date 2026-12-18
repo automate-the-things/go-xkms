@@ -54,7 +54,6 @@ func TestRegistry_UnknownFormatIsNamed(t *testing.T) {
 	assert.Equal(t, "tpm", got.Class)
 }
 
-
 // A client-sent format name is bounded in the error itself, so the log line
 // and the audit record that repeat err.Error() are bounded as the problem
 // document is (#3425).

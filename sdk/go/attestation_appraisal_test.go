@@ -59,7 +59,6 @@ func TestAttestationAppraiser_BuiltFromTheSDK(t *testing.T) {
 	}
 }
 
-
 // The SDK constructor takes its endorsement kinds from the start-up format
 // registry, as xkmsd does: a root purpose registered there is a kind the
 // in-process appraiser accepts, and an explicit registry still replaces it
