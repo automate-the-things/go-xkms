@@ -358,7 +358,9 @@ func TestWriteHTTP01TokenFile_PendingRetryScopedToPair(t *testing.T) {
 
 	require.NoError(t, WriteHTTP01TokenFile(other, "unrelated", "ka", testLogger()))
 	assert.Equal(t, 1, calls, "a setup of another pair must not retry this pending removal")
+	http01RenameAside = real
 	CleanupHTTP01TokenFile(other, "unrelated", testLogger())
+	require.False(t, http01Registered(other, "unrelated"))
 
 	entered, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
