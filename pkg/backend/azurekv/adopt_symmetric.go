@@ -65,8 +65,16 @@ func (b *Backend) adoptSymmetric(ctx context.Context, attrs *types.KeyAttributes
 		}
 		return b.adoptOctKey(ctx, attrs)
 	}
+	finish := false
 	if resp.Tags[managedTag] != nil || resp.Tags[ownerTag] != nil {
-		return &errs.Detail{Err: ErrKeyTenantMismatch, Detail: fmt.Sprintf("secret %q is already owned", attrs.CN)}
+		unfinished, err := b.adoptionUnfinished(ctx, attrs, "secret", resp.Tags)
+		if err != nil {
+			return err
+		}
+		if !unfinished {
+			return &errs.Detail{Err: ErrKeyTenantMismatch, Detail: fmt.Sprintf("secret %q is already owned", attrs.CN)}
+		}
+		finish = true
 	}
 	if resp.Attributes != nil && resp.Attributes.Enabled != nil && !*resp.Attributes.Enabled {
 		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("secret %s is disabled", attrs.CN)}
@@ -85,16 +93,18 @@ func (b *Backend) adoptSymmetric(ctx context.Context, attrs *types.KeyAttributes
 		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("secret %s holds a %d-bit key, want %d", attrs.CN, size, want)}
 	}
 
-	tagger, ok := b.secretsClient.(secretTagUpdater)
-	if !ok {
-		return &errs.Detail{Err: backend.ErrNotSupported, Detail: "adopt: the Key Vault secrets client cannot update secret tags"}
-	}
-	version := ""
-	if resp.ID != nil {
-		version = resp.ID.Version()
-	}
-	if _, err := tagger.UpdateSecretProperties(ctx, attrs.CN, version, azsecrets.UpdateSecretPropertiesParameters{Tags: withOwnerTags(resp.Tags, attrs.TenantID)}, nil); err != nil {
-		return &errs.Wrapped{Msg: "failed to tag the adopted secret", Err: err}
+	if !finish {
+		tagger, ok := b.secretsClient.(secretTagUpdater)
+		if !ok {
+			return &errs.Detail{Err: backend.ErrNotSupported, Detail: "adopt: the Key Vault secrets client cannot update secret tags"}
+		}
+		version := ""
+		if resp.ID != nil {
+			version = resp.ID.Version()
+		}
+		if _, err := tagger.UpdateSecretProperties(ctx, attrs.CN, version, azsecrets.UpdateSecretPropertiesParameters{Tags: withOwnerTags(resp.Tags, attrs.TenantID)}, nil); err != nil {
+			return &errs.Wrapped{Msg: "failed to tag the adopted secret", Err: err}
+		}
 	}
 	metadata := map[string]interface{}{
 		"cn":           attrs.CN,
@@ -117,8 +127,16 @@ func (b *Backend) adoptOctKey(ctx context.Context, attrs *types.KeyAttributes) e
 	if !found {
 		return &errs.Detail{Err: backend.ErrKeyNotFound, Detail: attrs.CN}
 	}
+	finish := false
 	if resp.Tags[managedTag] != nil || resp.Tags[ownerTag] != nil {
-		return &errs.Detail{Err: ErrKeyTenantMismatch, Detail: fmt.Sprintf("key %q is already owned", attrs.CN)}
+		unfinished, err := b.adoptionUnfinished(ctx, attrs, "key", resp.Tags)
+		if err != nil {
+			return err
+		}
+		if !unfinished {
+			return &errs.Detail{Err: ErrKeyTenantMismatch, Detail: fmt.Sprintf("key %q is already owned", attrs.CN)}
+		}
+		finish = true
 	}
 	if resp.Attributes != nil && resp.Attributes.Enabled != nil && !*resp.Attributes.Enabled {
 		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("key %s is disabled", attrs.CN)}
@@ -126,16 +144,18 @@ func (b *Backend) adoptOctKey(ctx context.Context, attrs *types.KeyAttributes) e
 	if resp.Key.Kty == nil || (*resp.Key.Kty != azkeys.KeyTypeOct && *resp.Key.Kty != azkeys.KeyTypeOctHSM) {
 		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("key %s is not a symmetric key", attrs.CN)}
 	}
-	updater, err := b.keyTagUpdater("adopt")
-	if err != nil {
-		return err
-	}
-	version, err := parseKeyVersion(*resp.Key.KID)
-	if err != nil {
-		return err
-	}
-	if _, err := updater.UpdateKey(ctx, attrs.CN, version, azkeys.UpdateKeyParameters{Tags: withOwnerTags(resp.Tags, attrs.TenantID)}, nil); err != nil {
-		return &errs.Wrapped{Msg: "failed to tag the adopted key", Err: err}
+	if !finish {
+		updater, err := b.keyTagUpdater("adopt")
+		if err != nil {
+			return err
+		}
+		version, err := parseKeyVersion(*resp.Key.KID)
+		if err != nil {
+			return err
+		}
+		if _, err := updater.UpdateKey(ctx, attrs.CN, version, azkeys.UpdateKeyParameters{Tags: withOwnerTags(resp.Tags, attrs.TenantID)}, nil); err != nil {
+			return &errs.Wrapped{Msg: "failed to tag the adopted key", Err: err}
+		}
 	}
 	metadata := map[string]interface{}{
 		"key_id":       string(*resp.Key.KID),
@@ -150,6 +170,45 @@ func (b *Backend) adoptOctKey(ctx context.Context, attrs *types.KeyAttributes) e
 // saveAdoptedRecord binds metadata to attrs.TenantID and writes it as the
 // record of attrs, at vaultName(attrs), where every record of the tenant's
 // name lives.
+// adoptionUnfinished reports whether an object that already carries owner
+// tags is this tenant's adoption stopped after its tags were written: the
+// tags name the requesting tenant, and the adopted record is missing or the
+// bare pre-upgrade record is still beside it. The retry then finishes it
+// (writes the record, drops the bare record). Any other owner, or a
+// finished adoption, is not unfinished (go-xkms#3292).
+func (b *Backend) adoptionUnfinished(ctx context.Context, attrs *types.KeyAttributes, kind string, tags map[string]*string) (bool, error) {
+	if checkOwnerTags(kind, attrs.CN, tags, attrs) != nil {
+		return false, nil
+	}
+	data, err := storage.GetKey(ctx, b.config.KeyStorage, vaultName(attrs))
+	switch {
+	case errors.Is(err, storage.ErrNotFound):
+		return true, nil
+	case err != nil:
+		return false, &errs.Joined{Lead: ErrMetadataStorage, Detail: fmt.Sprintf("failed to read the record of %q", attrs.CN), Cause: err}
+	}
+	var record map[string]interface{}
+	if json.Unmarshal(data, &record) != nil || record[cloudNameField] != attrs.CN {
+		return false, nil
+	}
+	bare, err := storage.GetKey(ctx, b.config.KeyStorage, attrs.CN)
+	switch {
+	case errors.Is(err, storage.ErrNotFound):
+		return false, nil
+	case err != nil:
+		return false, &errs.Joined{Lead: ErrMetadataStorage, Detail: fmt.Sprintf("failed to read the pre-upgrade record of %q", attrs.CN), Cause: err}
+	}
+	var old map[string]interface{}
+	if json.Unmarshal(bare, &old) == nil {
+		_, bound := old[tenantBoundField]
+		_, owned := old[tenantIDField]
+		if bound || owned {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 func (b *Backend) saveAdoptedRecord(ctx context.Context, attrs *types.KeyAttributes, metadata map[string]interface{}) error {
 	bindTenant(metadata, attrs.TenantID)
 	data, err := json.Marshal(metadata)

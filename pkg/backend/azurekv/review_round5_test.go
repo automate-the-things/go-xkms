@@ -17,10 +17,14 @@ package azurekv
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"testing"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azkeys"
+
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // TestGenerateSymmetricKey_KeysOnlyRefusesTheSecretWrite: a backend over an
@@ -73,5 +77,112 @@ func TestRotateKey_OctKeyRotatesThroughTheKeysAPI(t *testing.T) {
 	}
 	if err := b.RotateKey(ctx, symmetricTenantAttrs("oct-rotate", "tenant-b")); err == nil {
 		t.Fatal("RotateKey() of the oct key by another tenant succeeded")
+	}
+}
+
+// failingAdoptionBackend is a backend whose metadata store can fail its
+// writes or deletes, for an adoption stopped after its tag write.
+func failingAdoptionBackend(t *testing.T) (*Backend, *MockKeyVaultClient, *MockSecretsClient, *failingStorage) {
+	t.Helper()
+	store := &failingStorage{Backend: storage.New()}
+	mock, secrets := NewMockKeyVaultClient(), NewMockSecretsClient()
+	b, err := NewBackendWithClients(&Config{
+		VaultURL:    "https://test-vault.vault.azure.net/",
+		KeyStorage:  store,
+		CertStorage: storage.New(),
+	}, mock, secrets)
+	if err != nil {
+		t.Fatalf("NewBackendWithClients() error = %v", err)
+	}
+	return b, mock, secrets, store
+}
+
+// TestAdopt_RetryFinishesAfterTheRecordWriteFailed: an adoption whose tag
+// write landed but whose record write failed is finished by the same
+// tenant's retry, on every adoption path; another tenant is still refused
+// (go-xkms#3292).
+func TestAdopt_RetryFinishesAfterTheRecordWriteFailed(t *testing.T) {
+	ctx := context.Background()
+	cases := map[string]struct {
+		plant func(*MockKeyVaultClient, *MockSecretsClient)
+		attrs func(tenant string) *types.KeyAttributes
+	}{
+		"secret": {
+			plant: func(_ *MockKeyVaultClient, secrets *MockSecretsClient) {
+				value := base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef"))
+				secrets.SetSecretValue("legacy", &value)
+			},
+			attrs: func(tenant string) *types.KeyAttributes { return symmetricTenantAttrs("legacy", tenant) },
+		},
+		"oct key": {
+			plant: func(mock *MockKeyVaultClient, _ *MockSecretsClient) {
+				kty, size := azkeys.KeyTypeOct, int32(256)
+				if _, err := mock.CreateKey(ctx, "legacy", azkeys.CreateKeyParameters{Kty: &kty, KeySize: &size}, nil); err != nil {
+					t.Fatalf("CreateKey(oct) error = %v", err)
+				}
+			},
+			attrs: func(tenant string) *types.KeyAttributes { return symmetricTenantAttrs("legacy", tenant) },
+		},
+		"asymmetric key": {
+			plant: func(mock *MockKeyVaultClient, _ *MockSecretsClient) { plantKey(t, mock, "legacy", nil) },
+			attrs: func(tenant string) *types.KeyAttributes { return tenantAttrs("legacy", tenant) },
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			b, mock, secrets, store := failingAdoptionBackend(t)
+			tc.plant(mock, secrets)
+			attrs := tc.attrs("tenant-a")
+
+			store.putErr = errors.New("metadata store unavailable")
+			if err := b.AdoptKey(ctx, attrs); err == nil {
+				t.Fatal("AdoptKey() succeeded while the record could not be written")
+			}
+			store.putErr = nil
+
+			if err := b.AdoptKey(ctx, tc.attrs("tenant-b")); !errors.Is(err, ErrKeyTenantMismatch) {
+				t.Fatalf("AdoptKey() by another tenant error = %v, want ErrKeyTenantMismatch", err)
+			}
+			if err := b.AdoptKey(ctx, attrs); err != nil {
+				t.Fatalf("AdoptKey() retry error = %v", err)
+			}
+			if _, err := storage.GetKey(ctx, b.config.KeyStorage, vaultName(attrs)); err != nil {
+				t.Fatalf("the retry wrote no record: %v", err)
+			}
+			if err := b.AdoptKey(ctx, attrs); !errors.Is(err, ErrKeyTenantMismatch) {
+				t.Fatalf("AdoptKey() of a finished adoption error = %v, want ErrKeyTenantMismatch", err)
+			}
+		})
+	}
+}
+
+// TestAdopt_RetryDropsTheBareRecordAfterTheDeleteFailed: an adoption whose
+// record was written but whose pre-upgrade record could not be dropped is
+// finished by the same tenant's retry (go-xkms#3292).
+func TestAdopt_RetryDropsTheBareRecordAfterTheDeleteFailed(t *testing.T) {
+	ctx := context.Background()
+	b, _, secrets, store := failingAdoptionBackend(t)
+	attrs := symmetricTenantAttrs("legacy", "tenant-a")
+	value := base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef"))
+	secrets.SetSecretValue(attrs.CN, &value)
+	bare := []byte(`{"cn":"legacy","algorithm":"aes256-gcm","key_size":256,"symmetric":true}`)
+	if err := storage.SaveKey(ctx, b.config.KeyStorage, attrs.CN, bare); err != nil {
+		t.Fatalf("SaveKey(bare) error = %v", err)
+	}
+
+	store.deleteErr = errors.New("metadata store unavailable")
+	if err := b.AdoptKey(ctx, attrs); err == nil {
+		t.Fatal("AdoptKey() succeeded while the bare record could not be dropped")
+	}
+	store.deleteErr = nil
+
+	if err := b.AdoptKey(ctx, symmetricTenantAttrs("legacy", "tenant-b")); !errors.Is(err, ErrKeyTenantMismatch) {
+		t.Fatalf("AdoptKey() by another tenant error = %v, want ErrKeyTenantMismatch", err)
+	}
+	if err := b.AdoptKey(ctx, attrs); err != nil {
+		t.Fatalf("AdoptKey() retry error = %v", err)
+	}
+	if _, err := storage.GetKey(ctx, b.config.KeyStorage, attrs.CN); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("the bare record is still there after the retry: %v", err)
 	}
 }
