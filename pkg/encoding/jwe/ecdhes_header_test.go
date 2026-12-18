@@ -400,29 +400,54 @@ func TestECDHESRegisteredHeaderRefusedFIPS140Only(t *testing.T) {
 	runFIPS140Only(t, registeredHeaderRefusal)
 }
 
-// TestEncryptWithHeaderRefusesZip: on the ECDH-ES AES-GCM path
-// EncryptWithHeader does not compress, so it issues no token whose header
-// advertises a "zip" algorithm.
-func TestEncryptWithHeaderRefusesZip(t *testing.T) {
+// precompressedTokens: on the ECDH-ES AES-GCM path EncryptWithHeader seals a
+// caller-compressed payload as given and keeps the caller's "zip" member,
+// as the go-jose path did before; the token decrypts to the inflated
+// payload, through go-jose too where go-jose may run.
+func precompressedTokens(t *testing.T) {
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
+	plaintext := bytes.Repeat([]byte("precompressed key material "), 64)
 	for _, alg := range ecdhesAlgs {
 		for _, enc := range gcmEncs {
+			name := alg + "/" + enc
 			e, err := NewEncrypter(alg, enc, &priv.PublicKey)
-			require.NoError(t, err)
-			for _, zip := range []interface{}{"DEF", "XYZ", 1} {
-				compact, err := e.EncryptWithHeader([]byte("not compressed"),
-					map[string]interface{}{"zip": zip, "kid": "k-1"})
-				require.Error(t, err, "%s/%s zip=%v", alg, enc, zip)
-				require.Empty(t, compact, "%s/%s zip=%v", alg, enc, zip)
+			require.NoError(t, err, name)
+			compact, err := e.EncryptWithHeader(deflate(t, plaintext),
+				map[string]interface{}{"zip": "DEF", "kid": "k-1"})
+			require.NoError(t, err, name)
+			_, members, ok := protectedMembers(compact)
+			require.True(t, ok, name)
+			zip, ok := stringMember(members, "zip")
+			require.True(t, ok, name)
+			require.Equal(t, "DEF", zip, name)
+			got, err := NewDecrypter().Decrypt(compact, priv)
+			require.NoError(t, err, name)
+			require.Equal(t, plaintext, got, name)
+			if fips140.Enforced() {
+				continue
 			}
+			obj, err := jose.ParseEncryptedCompact(compact,
+				[]jose.KeyAlgorithm{jose.KeyAlgorithm(alg)}, []jose.ContentEncryption{jose.ContentEncryption(enc)})
+			require.NoError(t, err, name)
+			got, err = obj.Decrypt(priv)
+			require.NoError(t, err, name)
+			require.Equal(t, plaintext, got, name)
 		}
 	}
 }
 
-// TestEncryptWithHeaderZipOutsideECDHESGCM: the zip refusal is limited to
-// the ECDH-ES AES-GCM path; every other combination passes a zip member
-// to go-jose as before.
+func TestEncryptWithHeaderPrecompressed(t *testing.T) {
+	precompressedTokens(t)
+}
+
+func TestEncryptWithHeaderPrecompressedFIPS140Only(t *testing.T) {
+	runFIPS140Only(t, precompressedTokens)
+}
+
+// TestEncryptWithHeaderZipOutsideECDHESGCM: outside ECDH-ES AES-GCM every
+// combination passes a zip member to
+// go-jose as before.
 func TestEncryptWithHeaderZipOutsideECDHESGCM(t *testing.T) {
 	if fips140.Enforced() {
 		t.Skip("go-jose key management is refused under GODEBUG=fips140=only for some of these combinations")
