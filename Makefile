@@ -484,6 +484,17 @@ TEST_TAGS_NOFROST := $(filter-out frost,$(TEST_TAGS))
 TEST_FLAGS_NOFROST := -v -race -timeout $(UNIT_TEST_TIMEOUT) -tags="$(call go_tags,$(TEST_TAGS_NOFROST))"
 # Headless variant: TEST_TAGS plus noui, so the noui-tagged tests (no console at /ui/) build and run.
 TEST_FLAGS_NOUI := -v -race -timeout $(UNIT_TEST_TIMEOUT) -tags="$(call go_tags,$(TEST_TAGS) noui)"
+# The race detector runs once (#3475). CI's coverage unit shards carry the
+# backend tags the retired Race Detector job tested with, on top of
+# TEST_TAGS, so the backend implementations (pkg/backend/awskms, azurekv,
+# gcpkms, pkcs11 and vault, and the pkcs11-tagged paths of the other
+# packages) run under -race with coverage. The pkcs11 tag needs a SoftHSM2
+# token at slot 0 named by SOFTHSM2_CONF; CI's coverage step creates it.
+# Files built only without a backend tag (`//go:build !pkcs11` and the like)
+# run in test-backend-stubs.
+BACKEND_TAGS := pkcs8 awskms gcpkms azurekv pkcs11 vault
+COVERAGE_UNIT_TAGS := $(TEST_TAGS) $(BACKEND_TAGS)
+TEST_FLAGS_BACKENDS := -v -race -timeout $(UNIT_TEST_TIMEOUT) -tags="$(call go_tags,$(COVERAGE_UNIT_TAGS))"
 COVERAGE_FILE := $(COVERAGE_DIR)/coverage.out
 COVERAGE_HTML := $(COVERAGE_DIR)/coverage.html
 COVERAGE_THRESHOLD := 80
@@ -965,6 +976,26 @@ unit_test_list = go list -e $(1) 2>/dev/null | grep -v -E "$(UNIT_TEST_EXCLUDE)"
 # unit_test_full_pkg_list prints the full list the coverage gates measure.
 unit_test_pkg_list = $(call unit_test_list,$(if $(strip $(GO_TEST_PKGS)),$(GO_TEST_PKGS),$(UNIT_TEST_SCOPE)))
 unit_test_full_pkg_list = $(call unit_test_list,$(UNIT_TEST_SCOPE))
+# coverage_unit_pkg_list prints the coverage shards' package list (#3475):
+# UNIT_TEST_SCOPE listed under COVERAGE_UNIT_TAGS, less UNIT_TEST_EXCLUDE, so
+# the packages that exist only with a backend tag (pkg/backend/awskms, azurekv,
+# gcpkms, pkcs11, vault) are in it. GO_TEST_PKGS never narrows it.
+coverage_unit_pkg_list = go list -e -tags="$(call go_tags,$(COVERAGE_UNIT_TAGS))" $(UNIT_TEST_SCOPE) 2>/dev/null | grep -v -E "$(UNIT_TEST_EXCLUDE)"
+# race_rest_pkg_list prints every package of the module under
+# COVERAGE_UNIT_TAGS that coverage_unit_pkg_list leaves out (internal/...,
+# test/..., scripts/..., examples/..., web, the generated proto packages, the
+# mocks and test helpers, pkg/tpm2): coverage-race-rest runs them under -race
+# without a coverprofile, so the shards and it reach every package the
+# retired Race Detector job ran, each once. $(1) is a directory for the two
+# sorted lists it compares (module.pkgs, shards.pkgs).
+race_rest_pkg_list = go list -e -tags="$(call go_tags,$(COVERAGE_UNIT_TAGS))" ./... 2>/dev/null | LC_ALL=C sort -u > $(1)/module.pkgs && \
+	$(coverage_unit_pkg_list) | LC_ALL=C sort -u > $(1)/shards.pkgs && \
+	LC_ALL=C comm -23 $(1)/module.pkgs $(1)/shards.pkgs
+# backend_stub_pkg_list prints the packages holding a file built only without
+# a backend tag (a //go:build line that negates one of BACKEND_TAGS), read
+# from the tree so a new stub file joins test-backend-stubs by itself. test/
+# is left out: its stub files are integration-tagged.
+backend_stub_pkg_list = grep -rlE --include='*.go' '^//go:build .*!($(subst $(space),|,$(strip $(BACKEND_TAGS))))\b' pkg cmd sdk internal scripts web 2>/dev/null | xargs -r -n1 dirname | LC_ALL=C sort -u | xargs -r -I{} echo ./{}
 
 ## unit-test-pkgs: Print test-go's package list (batch.yml's race scope; GO_TEST_PKGS narrows it)
 unit-test-pkgs:
@@ -1081,25 +1112,29 @@ coverage:
 # CI runs make coverage as COVERAGE_SHARDS package shards of test-go, a
 # coverage-extras job and a coverage-total job (go-xkms coverage split,
 # Tenant Agent order 2026-12-03): the single job took 52.6 min, 34.4 of
-# them in test-go. The suite, its flags, the tags and the threshold are
-# make coverage's; only the package list is split. Locally, make coverage is
-# unchanged.
+# them in test-go. The suite, its flags and the threshold are make
+# coverage's; only the package list is split. Since #3475 the shards also
+# carry BACKEND_TAGS (COVERAGE_UNIT_TAGS), and coverage-race-rest and
+# test-backend-stubs run the rest of the module under -race, in place of the
+# Race Detector job. Locally, make coverage is unchanged.
 COVERAGE_SHARDS ?= 4
 COVERAGE_SHARD ?= 1
 COVERAGE_SHARD_DIR := $(COVERAGE_DIR)/shards
 
-coverage-unit-shard coverage-extras: export XKMS_DENY_HARDWARE_TPM := 1
-coverage-unit-shard coverage-extras coverage-total coverage-lanes: export GOMEMLIMIT := 10GiB
-coverage-unit-shard coverage-extras coverage-total coverage-lanes: export GOFLAGS := $(strip $(GOFLAGS) -p=2)
+coverage-unit-shard coverage-extras coverage-race-rest test-backend-stubs: export XKMS_DENY_HARDWARE_TPM := 1
+coverage-unit-shard coverage-extras coverage-total coverage-lanes coverage-race-rest test-backend-stubs: export GOMEMLIMIT := 10GiB
+coverage-unit-shard coverage-extras coverage-total coverage-lanes coverage-race-rest test-backend-stubs: export GOFLAGS := $(strip $(GOFLAGS) -p=2)
 
 .PHONY: coverage-unit-shard
 ## coverage-unit-shard: Run shard COVERAGE_SHARD of COVERAGE_SHARDS of test-go's
-## full package list (GO_TEST_PKGS never narrows it) with test-go's flags and
-## write its coverprofile and package list to $(COVERAGE_SHARD_DIR)
-## (scripts/coverage-shard-pkgs.sh picks the packages)
+## full package scope listed under COVERAGE_UNIT_TAGS (GO_TEST_PKGS never
+## narrows it) with test-go's flags plus BACKEND_TAGS, and write its
+## coverprofile and package list to $(COVERAGE_SHARD_DIR)
+## (scripts/coverage-shard-pkgs.sh picks the packages). The pkcs11 tag needs a
+## SoftHSM2 token at slot 0 (SOFTHSM2_CONF).
 coverage-unit-shard: check-insecure-tls
 	@mkdir -p $(COVERAGE_SHARD_DIR)
-	@$(unit_test_full_pkg_list) \
+	@$(coverage_unit_pkg_list) \
 		> $(COVERAGE_SHARD_DIR)/all-$(COVERAGE_SHARD).pkgs
 	@bash scripts/coverage-shard-pkgs.sh $(COVERAGE_SHARD) $(COVERAGE_SHARDS) \
 		< $(COVERAGE_SHARD_DIR)/all-$(COVERAGE_SHARD).pkgs > $(COVERAGE_SHARD_DIR)/shard-$(COVERAGE_SHARD).pkgs
@@ -1108,7 +1143,7 @@ coverage-unit-shard: check-insecure-tls
 	fi
 	@echo "$(CYAN)$(BOLD)→ Unit tests, coverage shard $(COVERAGE_SHARD)/$(COVERAGE_SHARDS): $$(wc -l < $(COVERAGE_SHARD_DIR)/shard-$(COVERAGE_SHARD).pkgs) packages$(RESET)"
 	@bash -c 'set -o pipefail; \
-	$(GO) test $(TEST_FLAGS) -coverprofile=$(COVERAGE_SHARD_DIR)/shard-$(COVERAGE_SHARD).out -covermode=atomic \
+	$(GO) test $(TEST_FLAGS_BACKENDS) -coverprofile=$(COVERAGE_SHARD_DIR)/shard-$(COVERAGE_SHARD).out -covermode=atomic \
 		$$(cat $(COVERAGE_SHARD_DIR)/shard-$(COVERAGE_SHARD).pkgs) \
 		2>&1 | tee $(COVERAGE_SHARD_DIR)/shard-$(COVERAGE_SHARD).log; \
 	EXIT_CODE=$${PIPESTATUS[0]}; \
@@ -1124,6 +1159,62 @@ coverage-unit-shard: check-insecure-tls
 		git status --porcelain; echo "make coverage-unit-shard left the tree dirty (#454)"; exit 1; \
 	fi
 	@echo "$(GREEN)$(BOLD)✓ Coverage shard $(COVERAGE_SHARD)/$(COVERAGE_SHARDS) passed$(RESET)"
+
+.PHONY: race-rest-pkgs coverage-race-rest backend-stub-pkgs test-backend-stubs
+## race-rest-pkgs: Print the packages coverage-race-rest runs (the module's
+## packages under COVERAGE_UNIT_TAGS that no coverage shard runs)
+race-rest-pkgs:
+	@mkdir -p $(COVERAGE_SHARD_DIR)
+	@$(call race_rest_pkg_list,$(COVERAGE_SHARD_DIR))
+
+## coverage-race-rest: Run every package of the module no coverage shard runs
+## (race-rest-pkgs) under -race with the shards' tags, without a coverprofile
+## (#3475: the retired Race Detector job's packages outside the unit scope).
+## The pkcs11 tag needs a SoftHSM2 token at slot 0 (SOFTHSM2_CONF).
+coverage-race-rest: check-insecure-tls
+	@mkdir -p $(COVERAGE_SHARD_DIR)
+	@$(call race_rest_pkg_list,$(COVERAGE_SHARD_DIR)) > $(COVERAGE_SHARD_DIR)/race-rest.pkgs
+	@if [ ! -s $(COVERAGE_SHARD_DIR)/race-rest.pkgs ]; then \
+		echo "$(RED)✗ coverage-race-rest lists no packages$(RESET)"; exit 1; \
+	fi
+	@echo "$(CYAN)$(BOLD)→ Race detector, packages outside the coverage shards: $$(wc -l < $(COVERAGE_SHARD_DIR)/race-rest.pkgs) packages$(RESET)"
+	@bash -c 'set -o pipefail; \
+	$(GO) test $(TEST_FLAGS_BACKENDS) $$(cat $(COVERAGE_SHARD_DIR)/race-rest.pkgs) \
+		2>&1 | tee $(COVERAGE_SHARD_DIR)/race-rest.log; \
+	EXIT_CODE=$${PIPESTATUS[0]}; \
+	if [ $$EXIT_CODE -ne 0 ]; then \
+		echo "$(RED)$(BOLD)✗ Race detector tests failed with exit code $$EXIT_CODE$(RESET)"; \
+		grep -E "FAIL|panic" $(COVERAGE_SHARD_DIR)/race-rest.log | head -20; \
+		exit $$EXIT_CODE; \
+	fi'
+	@if [ -n "$$CI" ] && [ -n "$$(git status --porcelain)" ]; then \
+		git status --porcelain; echo "make coverage-race-rest left the tree dirty (#454)"; exit 1; \
+	fi
+	@echo "$(GREEN)$(BOLD)✓ Race detector, packages outside the coverage shards, passed$(RESET)"
+
+## backend-stub-pkgs: Print the packages test-backend-stubs runs (each holds a
+## file built only without one of BACKEND_TAGS)
+backend-stub-pkgs:
+	@$(backend_stub_pkg_list)
+
+## test-backend-stubs: Run the packages holding a `!<backend tag>` stub file
+## (backend-stub-pkgs) under -race with TEST_TAGS alone, no backend tag: the
+## coverage shards carry BACKEND_TAGS, so without this lane those files never
+## build in CI (#3475).
+test-backend-stubs: check-insecure-tls
+	@mkdir -p $(COVERAGE_DIR)
+	@pkgs=$$($(backend_stub_pkg_list)); \
+	if [ -z "$$pkgs" ]; then \
+		echo "$(RED)✗ no package holds a file built without one of $(BACKEND_TAGS)$(RESET)"; exit 1; \
+	fi; \
+	echo "$(CYAN)$(BOLD)→ Backend stub builds under -race, no backend tag: $$(echo $$pkgs)$(RESET)"; \
+	$(GO) test $(TEST_FLAGS) $$pkgs > $(COVERAGE_DIR)/backend-stubs.log 2>&1; rc=$$?; \
+	grep -E '^(--- FAIL|FAIL|ok|panic)' $(COVERAGE_DIR)/backend-stubs.log; \
+	if [ $$rc -ne 0 ]; then echo "$(RED)$(BOLD)✗ Backend stub tests failed with exit code $$rc$(RESET)"; exit $$rc; fi
+	@if [ -n "$$CI" ] && [ -n "$$(git status --porcelain)" ]; then \
+		git status --porcelain; echo "make test-backend-stubs left the tree dirty (#454)"; exit 1; \
+	fi
+	@echo "$(GREEN)$(BOLD)✓ Backend stub tests passed$(RESET)"
 
 .PHONY: coverage-extras
 ## coverage-extras: Run make test's lanes other than test-go (shell, !frost,
