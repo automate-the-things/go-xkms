@@ -467,6 +467,77 @@ func TestServer_ResultKeyProbeLeavesABorrowedServiceAlone(t *testing.T) {
 	assert.Nil(t, borrowed.KeyPolicyStore())
 }
 
+// TestNew_ResultKeySignsInThePublishedService (#3233): a server that finds
+// the process-wide service already built publishes its keys through that
+// service, so its result issuer resolves and signs the results key there.
+func TestNew_ResultKeySignsInThePublishedService(t *testing.T) {
+	first := createMinimalConfig(t)
+	first.CA = testFirstBootCAConfig()
+	srv1, err := New(first)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, srv1.Shutdown()) })
+	published := srv1.XKMSService()
+	require.NotNil(t, published)
+	ctx := context.Background()
+	resp, err := published.GenerateKey(ctx, &transport.GenerateKeyRequest{
+		KeyID: "verifier-results", Backend: "software", KeyType: "signing", Algorithm: "ecdsa", Curve: "P-256",
+	})
+	require.NoError(t, err)
+	block, _ := pem.Decode([]byte(resp.PublicKeyPEM))
+	require.NotNil(t, block)
+	pub, err := x509.ParsePKIXPublicKey(block.Bytes)
+	require.NoError(t, err)
+
+	second := createMinimalConfig(t)
+	second.CA = testFirstBootCAConfig()
+	second.Attestation = &config.AttestationConfig{Results: &config.AttestationResultsConfig{
+		Issuer: "xkms-verifier", Backend: "software", KeyID: "verifier-results",
+		SignatureAlgorithm: string(types.SigECDSAWithSHA256),
+	}}
+	srv2, err := New(second)
+	require.NoError(t, err, "the results key resolves in the service the server publishes")
+	t.Cleanup(func() { require.NoError(t, srv2.Shutdown()) })
+	require.Same(t, published, srv2.XKMSService())
+
+	appraiser := srv2.XKMSService().AttestationAppraiser()
+	require.NotNil(t, appraiser)
+	result, err := appraiser.AppraiseQuote(ctx, "", &appraisal.AppraiseQuoteRequest{})
+	require.NoError(t, err)
+	require.NotEmpty(t, result.Results)
+	for _, token := range result.Results {
+		_, err = results.Verify(token, pub, cryptoagility.Name(types.SigECDSAWithSHA256), time.Now())
+		require.NoError(t, err, "the result verifies under the published key")
+	}
+}
+
+// TestNew_FailedResultKeyProbeRestoresThePublishedServiceStores (#3233): a
+// server whose results key does not resolve in the service it found already
+// built leaves that service on the key-version and key-policy stores it had.
+func TestNew_FailedResultKeyProbeRestoresThePublishedServiceStores(t *testing.T) {
+	first := createMinimalConfig(t)
+	first.CA = testFirstBootCAConfig()
+	srv1, err := New(first)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, srv1.Shutdown()) })
+	published := srv1.XKMSService()
+	require.NotNil(t, published)
+	versions, policies := published.KeyVersionStore(), published.KeyPolicyStore()
+	require.NotNil(t, versions)
+	require.NotNil(t, policies)
+
+	second := createMinimalConfig(t)
+	second.CA = testFirstBootCAConfig()
+	second.Attestation = &config.AttestationConfig{Results: &config.AttestationResultsConfig{
+		Issuer: "xkms-verifier", Backend: "software", KeyID: "no-such-results-key",
+		SignatureAlgorithm: string(types.SigECDSAWithSHA256),
+	}}
+	srv2, err := New(second)
+	require.Nil(t, srv2)
+	require.ErrorIs(t, err, config.ErrAttestationResults)
+	assert.Same(t, versions, published.KeyVersionStore())
+	assert.Same(t, policies, published.KeyPolicyStore())
+}
+
 // TestServer_RepositoryCoRIMWithoutReleaseKey proves a repository-signed
 // CoRIM for a tenant without its release key is a stable failed-precondition
 // answer, not an internal error.
