@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/go-viper/mapstructure/v2"
 	"github.com/spf13/viper"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/client/service"
@@ -65,6 +66,10 @@ func setDefaults() {
 
 	viper.SetDefault("storage.backend", defaults.Storage.Backend)
 	viper.SetDefault("storage.options.path", defaults.Storage.Options["path"])
+	// Registered so AutomaticEnv supplies them from
+	// ACME_CLIENT_STORAGE_CREDENTIAL_FILES_KEY_FILE and _SECRET_FILE.
+	viper.SetDefault("storage.credential_files.key_file", defaults.Storage.CredentialFiles.KeyFile)
+	viper.SetDefault("storage.credential_files.secret_file", defaults.Storage.CredentialFiles.SecretFile)
 
 	viper.SetDefault("xkms.backend", defaults.XKMS.Backend)
 	viper.SetDefault("xkms.options.path", defaults.XKMS.Options["path"])
@@ -166,13 +171,18 @@ func initConfig() error {
 }
 
 // buildServiceConfig constructs a service.Config from the current viper state.
-// A setting that cannot be decoded is an error: a partially decoded
-// configuration could open storage without the credentials it names.
+// A storage.credential_files setting that cannot be decoded is an error: the
+// storage engine would otherwise open without the credentials it names.
 func buildServiceConfig() (*service.Config, error) {
-	cfg := service.DefaultConfig()
-	if err := viper.Unmarshal(cfg); err != nil {
-		return nil, fmt.Errorf("decode configuration: %w", err)
+	files, err := storageCredentialFiles()
+	if err != nil {
+		return nil, err
 	}
+	cfg := service.DefaultConfig()
+	// Other settings that cannot be decoded keep their defaults, as before
+	// storage credential files existed.
+	_ = viper.Unmarshal(cfg)
+	cfg.Storage.CredentialFiles = files
 	if cfg.Accounts == nil {
 		cfg.Accounts = make(map[string]*service.AccountConfig)
 	}
@@ -183,6 +193,35 @@ func buildServiceConfig() (*service.Config, error) {
 		cfg.Devices = make(map[string]*service.DeviceSpec)
 	}
 	return cfg, nil
+}
+
+// storageCredentialFiles decodes storage.credential_files strictly, from the
+// configuration file and the environment together. A value that is not a
+// mapping, or a key that names no credential file, is an error: the storage
+// engine would otherwise open under the provider's default credential chain
+// in place of the files the operator meant to name.
+func storageCredentialFiles() (service.StorageCredentialFiles, error) {
+	var files service.StorageCredentialFiles
+	var raw interface{}
+	if storage, ok := viper.AllSettings()["storage"].(map[string]interface{}); ok {
+		raw = storage["credential_files"]
+	}
+	if raw == nil {
+		return files, nil
+	}
+	dec, err := mapstructure.NewDecoder(&mapstructure.DecoderConfig{
+		Result:           &files,
+		TagName:          "mapstructure",
+		WeaklyTypedInput: true,
+		ErrorUnused:      true,
+	})
+	if err != nil {
+		return files, fmt.Errorf("decode storage.credential_files: %w", err)
+	}
+	if err := dec.Decode(raw); err != nil {
+		return files, fmt.Errorf("decode storage.credential_files: %w", err)
+	}
+	return files, nil
 }
 
 // createService constructs a new Service from the current configuration.
