@@ -312,6 +312,44 @@ func requireJudged(t *testing.T, r *Releaser, rec *keypolicy.Record, a *fakeAppr
 	} else {
 		assert.Nil(t, pub)
 	}
+	requireReleaseDecision(t, rec, a, want)
+}
+
+// requireReleaseDecision sends the case through the public ReleaseKey and
+// checks what it returns and what it audits (SPEC key release): a release
+// when want is empty, otherwise a typed refusal with reason want and no key
+// material; either way one audit event with the verdict, the reason and the
+// attestation result's ID.
+func requireReleaseDecision(t *testing.T, rec *keypolicy.Record, a *fakeAppraisal, want Reason) {
+	t.Helper()
+	sink := &recordingSink{}
+	r := newTestReleaser(t, sink)
+
+	rel, err := r.ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: a})
+	if want == "" {
+		require.NoError(t, err)
+		require.NotNil(t, rel)
+		assert.Equal(t, rec.KeyID, rel.KeyID)
+		assert.Equal(t, a.resultID, rel.ResultID)
+		assert.Equal(t, SuiteDHKEMP256HKDFSHA256AES256GCM, rel.Suite)
+		assert.NotEmpty(t, rel.Ciphertext)
+	} else {
+		assert.Nil(t, rel, "a refusal returns no key material")
+		var refusal *RefusalError
+		require.True(t, errors.As(err, &refusal), "got %v", err)
+		assert.Equal(t, want, refusal.Reason)
+		assert.Equal(t, rec.KeyID, refusal.KeyID)
+		assert.Equal(t, a.resultID, refusal.ResultID)
+	}
+
+	require.Len(t, sink.events, 1, "every release decision is audited once")
+	ev := sink.events[0]
+	assert.Equal(t, want == "", ev.Released, "audit verdict")
+	assert.Equal(t, want, ev.Reason, "audit reason")
+	assert.Equal(t, a.resultID, ev.ResultID, "audit result ID")
+	assert.Equal(t, rec.KeyID, ev.KeyID)
+	assert.Equal(t, a.format, ev.Format)
+	assert.Equal(t, testNow, ev.At)
 }
 
 // A condition written before root classes existed, for TPM evidence, does
