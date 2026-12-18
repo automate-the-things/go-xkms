@@ -138,3 +138,10 @@ func TestSealedRootKeyGolden_AWSKMSRenamedCiphertextRefuses(t *testing.T) {
 		t.Fatalf("UnsealRootKey with ciphertext renamed: err = %v, want a sealed-data authentication error", err)
 	}
 }
+
+// TestSealedRootKeyGolden_AWSKMSSealerWritesTheGoldenFields holds the AWS
+// KMS sealer's fresh output to the golden's payload fields and metadata keys.
+func TestSealedRootKeyGolden_AWSKMSSealerWritesTheGoldenFields(t *testing.T) {
+	requireSealerWritesFields(t, goldenAWSKMSStrategy(t), StrategyAWSKMS,
+		sealedRootKeyAWSKMSFields, sealedRootKeyAWSKMSMetadata)
+}

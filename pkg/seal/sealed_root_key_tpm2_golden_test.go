@@ -95,3 +95,11 @@ func TestSealedRootKeyGolden_TPM2RenamedAreaRefuses(t *testing.T) {
 		}
 	})
 }
+
+// TestSealedRootKeyGolden_TPM2SealerWritesTheGoldenFields holds the TPM2
+// sealer's fresh output to the golden's payload fields and metadata keys.
+func TestSealedRootKeyGolden_TPM2SealerWritesTheGoldenFields(t *testing.T) {
+	withGoldenTPM2Strategy(t, func(s rootKeyStrategy) {
+		requireSealerWritesFields(t, s, StrategyTPM2, sealedRootKeyTPM2Fields, sealedRootKeyTPM2Metadata)
+	})
+}

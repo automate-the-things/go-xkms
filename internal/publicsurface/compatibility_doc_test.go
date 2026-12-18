@@ -81,29 +81,87 @@ func TestCompatibilityDoc_RESTRoutePrefixes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prefixes := map[string]bool{}
+	paths := map[string]bool{}
 	sc := bufio.NewScanner(bytes.NewReader(golden))
 	for sc.Scan() {
 		fields := strings.Fields(sc.Text())
 		if len(fields) < 2 || strings.HasPrefix(fields[0], "#") || !strings.HasPrefix(fields[1], "/") {
 			continue
 		}
-		prefix, _ := restRoutePrefix(fields[1])
-		prefixes[prefix] = true
+		paths[fields[1]] = true
 	}
-	if len(prefixes) == 0 {
+	if len(paths) == 0 {
 		t.Fatal("the route golden holds no routes")
 	}
 	spans := restRowCodeSpans(t, doc)
-	names := make([]string, 0, len(prefixes))
-	for p := range prefixes {
+	names := make([]string, 0, len(paths))
+	for p := range paths {
 		names = append(names, p)
 	}
 	sort.Strings(names)
 	for _, p := range names {
-		if !spanNamesPrefix(spans, p) {
-			t.Errorf("the REST routes row of %s names no code span %q or %q", compatibilityDoc, p, p+"/...")
+		if !restRouteListed(spans, p) {
+			prefix, _ := restRoutePrefix(p)
+			t.Errorf("the REST routes row of %s does not list %s (code span %q)", compatibilityDoc, p, prefix)
 		}
+	}
+}
+
+// restRouteListed reports whether the REST row's code spans list the route
+// at path: a versioned route by its version prefix or a path under it, an
+// unversioned route by its own path.
+func restRouteListed(spans []string, path string) bool {
+	prefix, _ := restRoutePrefix(path)
+	return spanNamesPrefix(spans, prefix)
+}
+
+// TestCompatibilityDoc_UnversionedRouteNeedsItsOwnSpan holds the REST check
+// to naming each unversioned route itself: a child path such as
+// "/health/live" does not list "/health".
+func TestCompatibilityDoc_UnversionedRouteNeedsItsOwnSpan(t *testing.T) {
+	cases := []struct {
+		spans []string
+		path  string
+		want  bool
+	}{
+		{[]string{"/api/v1/..."}, "/api/v1/keys/{id}", true},
+		{[]string{"/v1/ca/bootstrap"}, "/v1/ca/bootstrap", true},
+		{[]string{"/health"}, "/health", true},
+		{[]string{"/health/live"}, "/health", false},
+		{[]string{"/health/live/x"}, "/health/live", false},
+		{[]string{"/api/v10/..."}, "/api/v1/keys", false},
+	}
+	for _, c := range cases {
+		if got := restRouteListed(c.spans, c.path); got != c.want {
+			t.Errorf("restRouteListed(%q, %q) = %v, want %v", c.spans, c.path, got, c.want)
+		}
+	}
+}
+
+// TestCompatibilityDoc_RESTRoutesOutsideTheGolden holds the REST entry to the
+// unversioned routes the server mounts outside Routes(), which the route
+// golden does not hold: the embedded web UI under its path prefix and the
+// optional GET / redirect to it.
+func TestCompatibilityDoc_RESTRoutesOutsideTheGolden(t *testing.T) {
+	doc := readCompatibilityDoc(t)
+	server, err := os.ReadFile("../../pkg/api/rest/server.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"webui.MountChi(", `r.Get("/", `, "RedirectRoot"} {
+		if !strings.Contains(string(server), want) {
+			t.Errorf("server.go no longer has %q: update the REST routes row of %s and this test", want, compatibilityDoc)
+		}
+	}
+	ui := constInSource(t, "../../pkg/webui/spa.go", "DefaultPathPrefix")
+	row := strings.Join(restRowCodeSpans(t, doc), "\n")
+	for _, span := range []string{ui, "GET /", "UIOptions.PathPrefix", "UIOptions.RedirectRoot"} {
+		if !strings.Contains("\n"+row+"\n", "\n"+span+"\n") {
+			t.Errorf("the REST routes row of %s has no code span %q", compatibilityDoc, span)
+		}
+	}
+	if strings.Contains(doc, "unversioned only the health probes") {
+		t.Errorf("%s calls the health probes the only unversioned routes", compatibilityDoc)
 	}
 }
 
@@ -304,6 +362,8 @@ func TestCompatibilityDoc_CommittedEvidence(t *testing.T) {
 		"pkg/attestation/gpu/testdata/nvidia-h100-report.hex",
 		"test/integration/tpm2/testdata/real_eventlog.bin",
 		"test/integration/virtual-tpm-appraisal/testdata/recorded.json",
+		"pkg/attestation/android/testdata/android_emulator_chain.txt",
+		"pkg/attestation/android/testdata/android_sm_s918u_chain.txt",
 	} {
 		if _, err := os.Stat("../../" + f); err != nil {
 			t.Fatalf("committed evidence is missing: %v", err)
@@ -406,4 +466,48 @@ func TestCompatibilityDoc_ACMEAdminAPIVersion(t *testing.T) {
 	requireDocSays(t, doc,
 		"API version `"+spec.Info.Version+"` (`info.version` of `admin-api.yaml`)",
 		"OpenAPI "+spec.OpenAPI)
+}
+
+// TestCompatibilityDoc_AttestationResultVersion holds the attestation-result
+// entry to the format version the appraisal writes into every result, so
+// the platform version is not claimed for a result versioned on its own.
+func TestCompatibilityDoc_AttestationResultVersion(t *testing.T) {
+	doc := readCompatibilityDoc(t)
+	v := constInSource(t, "../../pkg/attestation/appraisal/verifier.go", "ResultFormatVersion")
+	media := constInSource(t, "../../pkg/attestation/results/issuer.go", "MediaType")
+	requireDocSays(t, doc,
+		"| Attestation result | result format version `"+v+"` (`ResultFormatVersion`",
+		"`format_version`",
+		"`"+media+"`")
+	if strings.Contains(doc, "| Attestation result | platform version") {
+		t.Errorf("%s gives the attestation result the platform version, though it carries format_version", compatibilityDoc)
+	}
+}
+
+// TestCompatibilityDoc_AndroidKeyAttestation holds the evidence entries to
+// the Android key attestation reader and its captured certificate chains.
+func TestCompatibilityDoc_AndroidKeyAttestation(t *testing.T) {
+	doc := readCompatibilityDoc(t)
+	requireDocSays(t, doc,
+		"| Android key attestation (certificate chain with the KeyDescription extension) |",
+		"`AttestationVersion`",
+		"`pkg/attestation/android/extension.go` (`ParseKeyAttestation`, `VerifyKeyAttestation`)",
+		"`TestParseKeyAttestation_RealEmulatorChain`",
+		"`TestVerifyAndroidDeviceKey_RealHandsetSatisfiesTheHardwarePolicy`")
+}
+
+// TestCompatibilityDoc_EnclaveKeyBlobs holds the stored-format inventory to
+// the versioned key blobs the enclave providers write: the TPM provider's
+// blob and the confidential-VM provider's blob.
+func TestCompatibilityDoc_EnclaveKeyBlobs(t *testing.T) {
+	doc := readCompatibilityDoc(t)
+	tpm := constInSource(t, "../../pkg/enclaveprovider/tpm/blob.go", "tpmBlobVersion")
+	cvm := constInSource(t, "../../pkg/enclaveprovider/confidentialvm/keyprotector.go", "blobVersion")
+	requireDocSays(t, doc,
+		"| TPM enclave key blob:",
+		"| version `"+tpm+"` (`tpmBlobVersion`) |",
+		"`pkg/enclaveprovider/tpm/blob.go` (`encodeBlob`, reader `parseBlob`)",
+		"| Confidential-VM enclave key blob:",
+		"| version `"+cvm+"` (`blobVersion`) |",
+		"`pkg/enclaveprovider/confidentialvm/keyprotector.go` (`sealBlob`, reader `blobRequest`)")
 }
