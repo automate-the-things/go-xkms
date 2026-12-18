@@ -628,7 +628,22 @@ func (s *DAOStore) GetByPurpose(ctx context.Context, purpose CertPurpose) ([]*x5
 	if s.snapshotRead != nil {
 		s.snapshotRead()
 	}
-	return s.storedByPurpose(ctx, purpose)
+	stored, err := s.storedByPurpose(ctx, purpose)
+	if err != nil {
+		return nil, err
+	}
+	// A first list applied during the record read may have let a record of
+	// the purpose move elsewhere: the list's roots are read instead, so the
+	// result is the old roots or the new, never a mix. A list record is
+	// never removed, so a list absent after the read was absent throughout.
+	list, err = s.rootList(ctx, purpose)
+	if err != nil {
+		return nil, err
+	}
+	if list != nil {
+		return parseRootPEMs(list.Roots), nil
+	}
+	return stored, nil
 }
 
 // storedByPurpose returns the certificates of purpose stored one by one.
