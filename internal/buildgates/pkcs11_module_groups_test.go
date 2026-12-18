@@ -6,9 +6,12 @@ import (
 	"go/build/constraint"
 	"go/parser"
 	"go/token"
+	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"unicode"
@@ -30,7 +33,8 @@ var pkcs11ModuleGroupsAssign = regexp.MustCompile(`(?m)^PKCS11_MODULE_TEST_GROUP
 // suite to its promise: the target runs one go test per pattern, and every
 // top-level test the integration tag builds is selected by exactly one
 // pattern. A test no pattern selects would silently stop running in CI; one two
-// patterns select would run twice.
+// patterns select would run twice. The recipe is held to running the expanded
+// PKCS11_MODULE_TEST_CMDS, which is held to one go test per pattern.
 func TestPKCS11ModuleGroupsRunEveryTestOnce(t *testing.T) {
 	mk := readMakefile(t)
 
@@ -57,7 +61,7 @@ func TestPKCS11ModuleGroupsRunEveryTestOnce(t *testing.T) {
 	if !ok {
 		t.Fatal("the Makefile has no integration-test-pkcs11-module rule")
 	}
-	for _, problem := range pkcs11ModuleRecipeProblems(recipe, "", strings.Fields(m[1])) {
+	for _, problem := range pkcs11ModuleRecipeProblems(recipe, pkcs11ModuleTestCmds(t), strings.Fields(m[1])) {
 		t.Error(problem)
 	}
 
@@ -85,48 +89,163 @@ func TestPKCS11ModuleGroupsRunEveryTestOnce(t *testing.T) {
 	}
 }
 
-
 // pkcs11ModuleRecipeProblems lists the ways the integration-test-pkcs11-module
 // recipe, and expanded, the go test command list it runs, fail to run one go
 // test per group under its own budget.
 func pkcs11ModuleRecipeProblems(recipe, expanded string, groups []string) []string {
-	_, _ = expanded, groups
 	var problems []string
-	for _, want := range []string{
-		"$(foreach group,$(PKCS11_MODULE_TEST_GROUPS),",
-		"./" + pkcs11ModuleSuiteDir + "/...",
-		"-timeout $(PKCS11_TEST_TIMEOUT)",
-		"-run '$(group)'",
-	} {
-		if !strings.Contains(recipe, want) {
-			problems = append(problems, fmt.Sprintf("integration-test-pkcs11-module recipe lacks %q; recipe:\n%s", want, recipe))
+	const wantRecipe = "$(call run_with_server,$(PKCS11_MODULE_TEST_CMDS),integration-test-pkcs11-module)"
+	if got := strings.TrimSpace(recipe); got != wantRecipe {
+		problems = append(problems, fmt.Sprintf("integration-test-pkcs11-module recipe is %q, want exactly %q: the gate checks the command list PKCS11_MODULE_TEST_CMDS, so the recipe runs that and nothing else", got, wantRecipe))
+	}
+	cmds := strings.Split(expanded, "&&")
+	for i := range cmds {
+		cmds[i] = strings.TrimSpace(cmds[i])
+	}
+	if cmds[len(cmds)-1] != "true" {
+		return append(problems, fmt.Sprintf("PKCS11_MODULE_TEST_CMDS expands to %q: want one go test per group joined by && and ending in true", expanded))
+	}
+	cmds = cmds[:len(cmds)-1]
+	if len(cmds) != len(groups) {
+		return append(problems, fmt.Sprintf("PKCS11_MODULE_TEST_CMDS runs %d commands for %d PKCS11_MODULE_TEST_GROUPS patterns, want one go test per group: %q", len(cmds), len(groups), expanded))
+	}
+	for i, cmd := range cmds {
+		for _, p := range pkcs11ModuleInvocationProblems(cmd, groups[i]) {
+			problems = append(problems, fmt.Sprintf("PKCS11_MODULE_TEST_CMDS command %d (group %q): %s; command: %q", i+1, groups[i], p, cmd))
 		}
 	}
 	return problems
 }
 
-// integrationTestNames lists the top-level tests go test would run in dir
-// (that package only, not its subpackages) when built with the integration
-// tag alone, as the target's go_tags builds it.
+// pkcs11ModuleInvocationProblems lists the ways cmd is not one go test of the
+// module suite, built with the integration tag, under the gate's
+// PKCS11_TEST_TIMEOUT, selecting exactly group.
+func pkcs11ModuleInvocationProblems(cmd, group string) []string {
+	if strings.ContainsAny(unquoted(cmd), ";|&`<>") {
+		return []string{"holds a shell operator: want a single go test"}
+	}
+	fields := strings.Fields(cmd)
+	at := slices.Index(fields, "test")
+	if at < 1 || (fields[at-1] != "go" && !strings.HasSuffix(fields[at-1], "/go")) {
+		return []string{"is not a go test command"}
+	}
+	var problems []string
+	for _, env := range fields[:at-1] {
+		if strings.HasPrefix(env, "-") || !strings.Contains(env, "=") {
+			problems = append(problems, fmt.Sprintf("%q before go test is not an environment assignment", env))
+		}
+	}
+	var tags, timeouts, runs, pkgs []string
+	args := fields[at+1:]
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "-v" || strings.HasPrefix(a, "-count="):
+		case strings.HasPrefix(a, "-tags="):
+			tags = append(tags, strings.Trim(strings.TrimPrefix(a, "-tags="), "'\""))
+		case a == "-timeout" || a == "-run":
+			if i+1 == len(args) {
+				problems = append(problems, a+" has no value")
+				break
+			}
+			i++
+			if a == "-timeout" {
+				timeouts = append(timeouts, args[i])
+			} else {
+				runs = append(runs, args[i])
+			}
+		case strings.HasPrefix(a, "-"):
+			problems = append(problems, fmt.Sprintf("flag %q: want only -v, -count, -tags, -timeout and -run", a))
+		default:
+			pkgs = append(pkgs, a)
+		}
+	}
+	if len(tags) != 1 || !slices.Contains(strings.Split(tags[0], ","), "integration") {
+		problems = append(problems, fmt.Sprintf("-tags %q: want one -tags holding integration", tags))
+	}
+	if len(timeouts) != 1 || timeouts[0] != pkcs11ModuleGateTimeout {
+		problems = append(problems, fmt.Sprintf("-timeout %q: want one -timeout $(PKCS11_TEST_TIMEOUT)", timeouts))
+	}
+	if want := "'" + group + "'"; len(runs) != 1 || runs[0] != want {
+		problems = append(problems, fmt.Sprintf("-run %q: want one -run %s", runs, want))
+	}
+	if want := "./" + pkcs11ModuleSuiteDir + "/..."; len(pkgs) != 1 || pkgs[0] != want {
+		problems = append(problems, fmt.Sprintf("packages %q: want %s", pkgs, want))
+	}
+	return problems
+}
+
+// unquoted is cmd without its single-quoted words, which the shell passes on
+// as they are, so a | in a -run pattern is no pipe.
+func unquoted(cmd string) string {
+	var b strings.Builder
+	quoted := false
+	for _, r := range cmd {
+		if r == '\'' {
+			quoted = !quoted
+			continue
+		}
+		if !quoted {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// pkcs11ModuleTestCmds expands PKCS11_MODULE_TEST_CMDS through make, with no
+// GO_BUILD_TAGS and the gate's PKCS11_TEST_TIMEOUT.
+func pkcs11ModuleTestCmds(t *testing.T) string {
+	t.Helper()
+	const marker = "PKCS11_MODULE_TEST_CMDS="
+	cmd := exec.Command("make", "-s", "--no-print-directory", "-C", repoRoot,
+		"GO_BUILD_TAGS=", "PKCS11_TEST_TIMEOUT="+pkcs11ModuleGateTimeout,
+		"--eval", "pkcs11-module-gate-print: ; $(info "+marker+"$(PKCS11_MODULE_TEST_CMDS))@:",
+		"pkcs11-module-gate-print")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("make could not expand PKCS11_MODULE_TEST_CMDS: %v\n%s", err, out)
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		if v, ok := strings.CutPrefix(line, marker); ok {
+			return v
+		}
+	}
+	t.Fatalf("make printed no %s line:\n%s", marker, out)
+	return ""
+}
+
+// integrationTestNames lists the top-level tests go test ./... could run in dir
+// and its subpackages with the integration tag and any other tags: the target
+// builds with go_tags, to which GO_BUILD_TAGS adds tags, so a test in a file
+// that needs more than integration still runs in some build of it.
 func integrationTestNames(t *testing.T, dir string) []string {
 	t.Helper()
-	paths, err := filepath.Glob(filepath.Join(dir, "*_test.go"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	fset := token.NewFileSet()
 	var names []string
-	for _, p := range paths {
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			// go test's ./... skips testdata and _ or . prefixed directories.
+			if n := d.Name(); p != dir && (n == "testdata" || strings.HasPrefix(n, "_") || strings.HasPrefix(n, ".")) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(p, "_test.go") {
+			return nil
+		}
 		src, err := os.ReadFile(p)
 		if err != nil {
-			t.Fatal(err)
+			return err
 		}
 		f, err := parser.ParseFile(fset, p, src, parser.ParseComments)
 		if err != nil {
-			t.Fatalf("parse %s: %v", p, err)
+			return err
 		}
-		if !builtWithIntegrationTag(t, p, f) {
-			continue
+		if !buildableWithIntegrationTag(t, p, f) {
+			return nil
 		}
 		for _, decl := range f.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
@@ -134,13 +253,17 @@ func integrationTestNames(t *testing.T, dir string) []string {
 				names = append(names, fn.Name.Name)
 			}
 		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 	return names
 }
 
-// builtWithIntegrationTag reports whether the file's //go:build line, if any,
-// holds when only the integration tag is set.
-func builtWithIntegrationTag(t *testing.T, path string, f *ast.File) bool {
+// buildableWithIntegrationTag reports whether the file's //go:build line, if
+// any, holds for some set of tags that includes integration.
+func buildableWithIntegrationTag(t *testing.T, path string, f *ast.File) bool {
 	t.Helper()
 	for _, group := range f.Comments {
 		if group.Pos() >= f.Package {
@@ -154,7 +277,25 @@ func builtWithIntegrationTag(t *testing.T, path string, f *ast.File) bool {
 			if err != nil {
 				t.Fatalf("%s: build constraint %q: %v", path, c.Text, err)
 			}
-			return expr.Eval(func(tag string) bool { return tag == "integration" })
+			var tags []string
+			expr.Eval(func(tag string) bool {
+				if tag != "integration" && !slices.Contains(tags, tag) {
+					tags = append(tags, tag)
+				}
+				return false
+			})
+			if len(tags) > 16 {
+				t.Fatalf("%s: build constraint %q names %d tags, too many to try every set", path, c.Text, len(tags))
+			}
+			for set := 0; set < 1<<len(tags); set++ {
+				if expr.Eval(func(tag string) bool {
+					i := slices.Index(tags, tag)
+					return i < 0 || set&(1<<i) != 0
+				}) {
+					return true
+				}
+			}
+			return false
 		}
 	}
 	return true

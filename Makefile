@@ -2228,13 +2228,18 @@ integration-test-pkcs11-barrier: integration-gocache
 # under a single 10-minute budget that a green run used about half of, so a
 # slow runner overran it part way through whichever test was then running
 # (TestLoginLogout, TestRSA*, TestV30_*), and the eviction cancelled the
-# merge groups behind it. The patterns cover every top-level test exactly once;
-# internal/buildgates/pkcs11_module_groups_test.go fails a test name that no
-# pattern, or more than one, selects.
+# merge groups behind it. The patterns cover every top-level test exactly once,
+# in the package and the subpackages ./... reaches, under any tags GO_BUILD_TAGS
+# adds; internal/buildgates/pkcs11_module_groups_test.go fails a test name that
+# no pattern, or more than one, selects.
 PKCS11_MODULE_TEST_GROUPS := ^Test[^M-Z] ^Test([M-UW-Z]|V[^3]|V3[^0]|V30[^_]) ^TestV30_[A-G] ^TestV30_[^A-G]
 PKCS11_MODULE_TEST_ENV = PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=$(PKCS11_STORAGE_PATH) XKMS_PKCS11_ALLOW_WEAK_HASH_SIGNING=true XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER)
+# PKCS11_MODULE_TEST_CMDS is the command list the target runs, one go test per
+# group joined by && so the first failing group fails the target;
+# internal/buildgates expands it through make to check it.
+PKCS11_MODULE_TEST_CMDS = $(foreach group,$(PKCS11_MODULE_TEST_GROUPS),$(PKCS11_MODULE_TEST_ENV) $(GO) test -v -tags='$(call go_tags,integration)' ./test/integration/pkcs11/module/... -timeout $(PKCS11_TEST_TIMEOUT) -run '$(group)' &&) true
 integration-test-pkcs11-module:
-	$(call run_with_server,$(foreach group,$(PKCS11_MODULE_TEST_GROUPS),$(PKCS11_MODULE_TEST_ENV) $(GO) test -v -tags='$(call go_tags,integration)' ./test/integration/pkcs11/module/... -timeout $(PKCS11_TEST_TIMEOUT) -run '$(group)' &&) true,integration-test-pkcs11-module)
+	$(call run_with_server,$(PKCS11_MODULE_TEST_CMDS),integration-test-pkcs11-module)
 
 .PHONY: integration-test-logins
 ## integration-test-logins: Run the login-plane verification matrix (mTLS, PIV, FIDO2) against a real xkmsd (runs in devcontainer with xkms-server)
