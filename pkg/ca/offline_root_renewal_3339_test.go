@@ -2,6 +2,10 @@ package ca
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"encoding/pem"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"testing"
@@ -134,4 +138,49 @@ func TestOfflineRoot3339_ReplicaAdoptsARenewal(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, pemDER(t, renewed), active.Raw)
 	assert.Equal(t, later.Unix(), nodeB.offlineChainNotAfter.Load())
+}
+
+
+// A CSR signed by a named issuer is held to that issuer's own chain, never
+// to the selected issuer's.
+func TestOfflineRoot3339_NamedIssuerSigningChecksItsOwnChain(t *testing.T) {
+	ctx := context.Background()
+	f := newPolicyFixture(t)
+	ca := completePolicyHierarchy(t, f, false)
+	signer, issuer, err := ca.IssuerForIdentity(ctx, offlinePolicyCN)
+	require.NoError(t, err)
+
+	chains := *ca.offlineIssuerNotAfter.Load()
+	expired := map[string]int64{}
+	for cn, notAfter := range chains {
+		expired[cn] = notAfter
+	}
+	expired[offlinePolicyCN] = time.Now().Add(-time.Second).Unix()
+	ca.offlineIssuerNotAfter.Store(&expired)
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
+		Subject:  pkix.Name{CommonName: "named.example.com"},
+		DNSNames: []string{"named.example.com"},
+	}, key)
+	require.NoError(t, err)
+	csr := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der})
+	_, err = ca.SignCSR(ctx, csr, &SignOptions{Signer: signer, IssuerCert: issuer, TenantID: testTenant})
+	require.ErrorIs(t, err, ErrCertificateExpired)
+}
+
+// TPM credentials are refused once the issuer's offline chain expires.
+func TestOfflineRoot3339_TPMIssuanceChecksTheChainExpiry(t *testing.T) {
+	ctx := context.Background()
+	_, ca, _, _ := renewalFixture(t)
+	ca.offlineChainNotAfter.Store(time.Now().Add(-time.Second).Unix())
+
+	akKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	_, err = ca.issueAKCertificate(ctx, &CertificateRequest{
+		TenantID: testTenant,
+		Subject:  Subject{CommonName: "tpm-ak", Organization: "Test Organization"},
+	}, &akKey.PublicKey)
+	require.ErrorIs(t, err, ErrCertificateExpired)
 }
