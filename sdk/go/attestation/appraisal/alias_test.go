@@ -88,6 +88,8 @@ var aliasTypes = []struct {
 	{"RepositoryError", typeOf[RepositoryError](), typeOf[xkmsappraisal.RepositoryError]()},
 	{"ResolveSigningKeyRequest", typeOf[ResolveSigningKeyRequest](), typeOf[xkmsappraisal.ResolveSigningKeyRequest]()},
 	{"ResultIssuer", typeOf[ResultIssuer](), typeOf[xkmsappraisal.ResultIssuer]()},
+	{"TenantEndorsementIntermediate", typeOf[TenantEndorsementIntermediate](), typeOf[xkmsappraisal.TenantEndorsementIntermediate]()},
+	{"TenantEndorsementIntermediates", typeOf[TenantEndorsementIntermediates](), typeOf[xkmsappraisal.TenantEndorsementIntermediates]()},
 	{"SignReleaseCoRIMRequest", typeOf[SignReleaseCoRIMRequest](), typeOf[xkmsappraisal.SignReleaseCoRIMRequest]()},
 	{"SignReleaseCoRIMResponse", typeOf[SignReleaseCoRIMResponse](), typeOf[xkmsappraisal.SignReleaseCoRIMResponse]()},
 	{"QuoteClock", typeOf[QuoteClock](), typeOf[xkmsappraisal.QuoteClock]()},
@@ -131,6 +133,8 @@ var aliasFuncs = []struct {
 	{"WithLaunchRegisters", WithLaunchRegisters, xkmsappraisal.WithLaunchRegisters},
 	{"WithPlatformRoots", WithPlatformRoots, xkmsappraisal.WithPlatformRoots},
 	{"WithResultIssuer", WithResultIssuer, xkmsappraisal.WithResultIssuer},
+	{"WithTenantEndorsementIntermediates", WithTenantEndorsementIntermediates, xkmsappraisal.WithTenantEndorsementIntermediates},
+	{"AKNamesEK", AKNamesEK, xkmsappraisal.AKNamesEK},
 	{"WithResults", WithResults, xkmsappraisal.WithResults},
 	{"WithSigningKeySource", WithSigningKeySource, xkmsappraisal.WithSigningKeySource},
 }

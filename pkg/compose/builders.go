@@ -16,11 +16,15 @@ package compose
 import (
 	"context"
 	"crypto/x509"
+	"encoding/pem"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	acmeentities "github.com/jeremyhahn/go-xkms/pkg/acme/entities"
+	acmeobjstore "github.com/jeremyhahn/go-xkms/pkg/acme/storage/objstore"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
@@ -196,11 +200,59 @@ func BuildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, 
 	if platformRoots != nil {
 		opts = append(opts, appraisal.WithPlatformRoots(platformRoots))
 	}
+	tenants, err := acmeobjstore.NewTenantAwareFactory(daos)
+	if err != nil {
+		return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
+	}
+	tenantDAO, err := tenants.TenantDAO()
+	if err != nil {
+		return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
+	}
+	opts = append(opts, appraisal.WithTenantEndorsementIntermediates(tenantEndorsement{tenants: tenantDAO}))
 	appraiser, err := appraisal.NewAppraiser(store, opts...)
 	if err != nil {
 		return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
 	}
 	return appraiser, nil
+}
+
+// tenantEndorsement resolves a tenant's tpm-endorsement intermediates (the
+// CAs its ACME endorse-01 orders issue EK certificates from) from the
+// tenant's ACME record, so the appraiser never classes an EK the tenant
+// issued itself as hardware-rooted.
+type tenantEndorsement struct {
+	tenants qrdbsdk.GenericDAO[*acmeentities.Tenant]
+}
+
+// EndorsementIntermediates returns every tpm-endorsement intermediate of
+// tenant, active or not. A tenant without an ACME record has none.
+func (r tenantEndorsement) EndorsementIntermediates(ctx context.Context, tenant string) ([]appraisal.TenantEndorsementIntermediate, error) {
+	record, err := r.tenants.Get(ctx, acmeentities.StringToEntityID(tenant))
+	if qrdbsdk.IsDAONotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []appraisal.TenantEndorsementIntermediate
+	for _, intermediate := range record.IntermediateCAs {
+		if intermediate == nil || intermediate.Purpose != acmeentities.CAPurposeTPMEndorsement {
+			continue
+		}
+		block, _ := pem.Decode([]byte(intermediate.CertificatePEM))
+		if block == nil {
+			return nil, fmt.Errorf("tenant %q tpm-endorsement intermediate %q: no certificate PEM", tenant, intermediate.ID)
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			return nil, fmt.Errorf("tenant %q tpm-endorsement intermediate %q: %w", tenant, intermediate.ID, err)
+		}
+		out = append(out, appraisal.TenantEndorsementIntermediate{
+			Certificate: cert,
+			Active:      intermediate.Status == acmeentities.CAStatusActive,
+		})
+	}
+	return out, nil
 }
 
 // endorsementIntermediate returns the TPM endorsement intermediate of

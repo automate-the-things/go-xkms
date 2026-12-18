@@ -1067,6 +1067,76 @@ func TestRootClass_FromCertificatesOnly(t *testing.T) {
 	}
 }
 
+// fakeTenantEndorsement resolves each tenant's tpm-endorsement intermediates
+// from a map.
+type fakeTenantEndorsement map[string][]TenantEndorsementIntermediate
+
+func (f fakeTenantEndorsement) EndorsementIntermediates(_ context.Context, tenant string) ([]TenantEndorsementIntermediate, error) {
+	return f[tenant], nil
+}
+
+// An EK the tenant's own tpm-endorsement intermediate issued (ACME
+// endorse-01) is the platform's endorsement, never a manufacturer's: it is
+// not hardware-rooted even when the tenant registers the root above that
+// intermediate as an ek-root endorsement, so a min_root_class of
+// hardware-rooted never releases to it.
+func TestRootClass_TenantIssuedEKIsNeverHardwareRooted(t *testing.T) {
+	w := newRootClassWorld(t)
+	tenantRoot, err := appraisaltest.NewAuthority("Tenant Root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tenantIntermediate, err := appraisaltest.NewIntermediateAuthority(tenantRoot, "Tenant TPM Endorsement")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.app.PutEndorsement(w.ctx, w.tenant, &PutEndorsementRequest{Name: "tenant-root", Kind: EndorsementEKRoot, CertificatePEM: tenantRoot.CertificatePEM()}); err != nil {
+		t.Fatalf("PutEndorsement ek-root: %v", err)
+	}
+	classOf := func(ek *x509.Certificate) claims.RootClass {
+		w.akNamingEK(t, ek, false)
+		chain := pemOf(ek)
+		if ek.CheckSignatureFrom(tenantIntermediate.Certificate) == nil {
+			chain = append(chain, pemOf(tenantIntermediate.Certificate)...)
+		}
+		return w.rootClassOf(t, w.quoteRequest(t, chain))
+	}
+
+	// Without the tenant's intermediates the ek-root makes it hardware-rooted.
+	if got := classOf(issueEK(t, tenantIntermediate, false)); got != claims.RootHardwareRooted {
+		t.Fatalf("without the resolver: root class = %q, want %q", got, claims.RootHardwareRooted)
+	}
+
+	rows := []struct {
+		name   string
+		active bool
+		want   claims.RootClass
+	}{
+		{"active tenant intermediate", true, claims.RootPlatformRooted},
+		{"inactive tenant intermediate", false, ""},
+	}
+	for _, row := range rows {
+		WithTenantEndorsementIntermediates(fakeTenantEndorsement{
+			w.tenant: {{Certificate: tenantIntermediate.Certificate, Active: row.active}},
+		})(w.app)
+		if got := classOf(issueEK(t, tenantIntermediate, false)); got != row.want {
+			t.Errorf("%s: root class = %q, want %q", row.name, got, row.want)
+		}
+		// A manufacturer's EK keeps its class.
+		if got := classOf(issueEK(t, w.manufacturer, false)); got != claims.RootHardwareRooted {
+			t.Errorf("%s: manufacturer EK root class = %q, want %q", row.name, got, claims.RootHardwareRooted)
+		}
+	}
+
+	// Another tenant's intermediate does not touch this tenant's EKs.
+	WithTenantEndorsementIntermediates(fakeTenantEndorsement{
+		"other-tenant": {{Certificate: tenantIntermediate.Certificate, Active: true}},
+	})(w.app)
+	if got := classOf(issueEK(t, tenantIntermediate, false)); got != claims.RootHardwareRooted {
+		t.Errorf("another tenant's intermediate: root class = %q, want %q", got, claims.RootHardwareRooted)
+	}
+}
+
 // A manufacturer ek-root carrying the critical directoryName-only
 // subjectAltName TPM makers use is normalised before it anchors: the EK it
 // issued is hardware-rooted, as it is at enrollment.

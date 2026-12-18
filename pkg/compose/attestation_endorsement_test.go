@@ -29,6 +29,8 @@ import (
 	"testing"
 	"time"
 
+	acmeentities "github.com/jeremyhahn/go-xkms/pkg/acme/entities"
+	acmeobjstore "github.com/jeremyhahn/go-xkms/pkg/acme/storage/objstore"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
@@ -170,7 +172,6 @@ func TestBuildAttestationAppraiser_EndorsementIntermediateError(t *testing.T) {
 	require.ErrorIs(t, err, broken)
 }
 
-
 // The composed service gives the appraiser its live platform trust-root
 // store: an EK under a tenant's ek-root is hardware-rooted while the
 // platform store keeps that root, and has no class once the platform store
@@ -207,6 +208,56 @@ func TestBuild_AttestationAppraiserHonoursPlatformRootWithdrawal(t *testing.T) {
 			req := platformRootedQuote(t, app, "tenant-a", manufacturer)
 			row.withdraw(t, st.TrustRoots, manufacturer.Certificate)
 			ar, err := app.AppraiseQuote(ctx, "tenant-a", req)
+			require.NoError(t, err)
+			require.True(t, ar.Verified, "%+v", ar.Checks)
+			require.Equal(t, row.want, ar.RootClass)
+		})
+	}
+}
+
+// An EK certificate the tenant's own tpm-endorsement intermediate issued
+// (ACME endorse-01) is never hardware-rooted through the composed service,
+// even when the tenant registers that intermediate as an ek-root
+// endorsement: it is platform-rooted while the intermediate is active and
+// gets no class once it is revoked.
+func TestBuild_AttestationAppraiserClassesTenantIssuedEKs(t *testing.T) {
+	rows := []struct {
+		name   string
+		status string
+		want   claims.RootClass
+	}{
+		{"active", acmeentities.CAStatusActive, claims.RootPlatformRooted},
+		{"revoked", acmeentities.CAStatusRevoked, ""},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			ctx := context.Background()
+			deps := fullDeps(t, hostdeps.NewService(t))
+			st, err := Build(ctx, deps)
+			require.NoError(t, err)
+			require.NotNil(t, st.AttestationAppraiser)
+			tenantCA, err := appraisaltest.NewAuthority("Tenant TPM Endorsement")
+			require.NoError(t, err)
+
+			tenants, err := acmeobjstore.NewTenantAwareFactory(deps.DAOs)
+			require.NoError(t, err)
+			tenantDAO, err := tenants.TenantDAO()
+			require.NoError(t, err)
+			require.NoError(t, tenantDAO.Save(ctx, &acmeentities.Tenant{
+				ID:     "tenant-a",
+				Status: acmeentities.TenantStatusActive,
+				IntermediateCAs: []*acmeentities.TenantIntermediateCA{{
+					ID:             "ca-tpm",
+					Purpose:        acmeentities.CAPurposeTPMEndorsement,
+					Status:         row.status,
+					CertificatePEM: string(tenantCA.CertificatePEM()),
+				}},
+			}))
+
+			app := st.AttestationAppraiser
+			_, err = app.PutEndorsement(ctx, "tenant-a", &appraisal.PutEndorsementRequest{Name: "tenant-ek-ca", Kind: appraisal.EndorsementEKRoot, CertificatePEM: tenantCA.CertificatePEM()})
+			require.NoError(t, err)
+			ar, err := app.AppraiseQuote(ctx, "tenant-a", platformRootedQuote(t, app, "tenant-a", tenantCA))
 			require.NoError(t, err)
 			require.True(t, ar.Verified, "%+v", ar.Checks)
 			require.Equal(t, row.want, ar.RootClass)

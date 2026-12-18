@@ -501,6 +501,11 @@ type Appraiser struct {
 	// endorsementIntermediate is the issuer of platform and virtual TPM EK
 	// certificates; nil classes no EK as platform-rooted.
 	endorsementIntermediate *x509.Certificate
+
+	// tenantEndorsement resolves the tpm-endorsement intermediates a tenant
+	// issues EK certificates from (ACME endorse-01). An EK under one is the
+	// platform's own endorsement, never a manufacturer's.
+	tenantEndorsement TenantEndorsementIntermediates
 }
 
 // WithLaunchRegisters names the registers a container runtime extends at
@@ -546,6 +551,32 @@ func WithPlatformRoots(roots truststore.PlatformRootLister) Option {
 func WithEndorsementIntermediate(cert *x509.Certificate) Option {
 	return func(a *Appraiser) {
 		a.endorsementIntermediate = cert
+	}
+}
+
+// TenantEndorsementIntermediate is one tpm-endorsement intermediate a tenant
+// issues EK certificates from. Active is false once the intermediate is
+// revoked or rotated out.
+type TenantEndorsementIntermediate struct {
+	Certificate *x509.Certificate
+	Active      bool
+}
+
+// TenantEndorsementIntermediates resolves a tenant's tpm-endorsement
+// intermediates. A tenant without any returns none and no error; an error
+// refuses the root class.
+type TenantEndorsementIntermediates interface {
+	EndorsementIntermediates(ctx context.Context, tenant string) ([]TenantEndorsementIntermediate, error)
+}
+
+// WithTenantEndorsementIntermediates sets the resolver of each tenant's
+// tpm-endorsement intermediates. An EK certificate one of them issued is
+// classed platform-rooted while it is active and gets no class once it is
+// not; it is never hardware-rooted, even when the tenant registers a root
+// above it as an ek-root endorsement.
+func WithTenantEndorsementIntermediates(r TenantEndorsementIntermediates) Option {
+	return func(a *Appraiser) {
+		a.tenantEndorsement = r
 	}
 }
 
@@ -1266,6 +1297,32 @@ func (a *Appraiser) rootClass(ctx context.Context, tenant string, ak *x509.Certi
 			return claims.RootPlatformRooted, nil
 		}
 	}
+	if a.tenantEndorsement != nil {
+		intermediates, err := a.tenantEndorsement.EndorsementIntermediates(ctx, tenant)
+		if err != nil {
+			return "", err
+		}
+		for _, intermediate := range intermediates {
+			if intermediate.Certificate == nil {
+				continue
+			}
+			if !issuedUnder(ek, chain, intermediate.Certificate) {
+				continue
+			}
+			// Issued by the tenant: platform-rooted while the intermediate
+			// is active and the chain verifies, otherwise no class. It never
+			// falls through to the manufacturer roots below.
+			if !intermediate.Active {
+				return "", nil
+			}
+			pool := x509.NewCertPool()
+			pool.AddCert(intermediate.Certificate)
+			if evidence.VerifyEKCertificate(ek, chain, evidence.EKCertificateOptions{Roots: pool, Now: now}) != nil {
+				return "", nil
+			}
+			return claims.RootPlatformRooted, nil
+		}
+	}
 	roots, err := a.loadEndorsements(ctx, tenant, EndorsementEKRoot)
 	if err != nil {
 		return "", err
@@ -1296,6 +1353,21 @@ func (a *Appraiser) rootClass(ctx context.Context, tenant string, ak *x509.Certi
 		return claims.RootHardwareRooted, nil
 	}
 	return "", nil
+}
+
+// issuedUnder reports whether intermediate signed the EK certificate or a
+// certificate of its chain. It checks signatures
+// only, so an expired or revoked intermediate is still recognised.
+func issuedUnder(ek *x509.Certificate, chain []*x509.Certificate, intermediate *x509.Certificate) bool {
+	for _, cert := range append([]*x509.Certificate{ek}, chain...) {
+		if cert == nil {
+			continue
+		}
+		if cert.CheckSignatureFrom(intermediate) == nil {
+			return true
+		}
+	}
+	return false
 }
 
 var (
