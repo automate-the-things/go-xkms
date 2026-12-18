@@ -620,7 +620,9 @@ disclosure levels and whether it is mandatory.
   refuse a signed per-layer result for lacking them.
 - **Names follow the producers.** A claim is registered under the name its
   producer serializes: the AK chain is `ak_certificate_pem`, as the
-  appraisal request and the peer evidence transport carry it; the nonce is
+  appraisal request and the peer evidence transport carry it; the EK chain
+  the appraisal request carries is `ek_certificate_pem` (`ek_certificate`
+  stays registered for its existing uses); the nonce is
   `verified`, since the appraiser checks its binding to the signed quote;
   the signed manifest's `manifest_id`, `profile`, `signer`, `not_before` and
   `not_after` are `endorsed`; the HSM's security-event record is a
