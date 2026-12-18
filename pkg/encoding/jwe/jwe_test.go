@@ -40,7 +40,7 @@ func TestRSAOAEP_Encryption(t *testing.T) {
 			t.Fatalf("Failed to create encrypter: %v", err)
 		}
 
-		jweString, ok := requireJWE(t, func() (string, error) { return encrypter.Encrypt(plaintext) })
+		jweString, ok := requireJWE(t, "RSA-OAEP", "A256GCM", func() (string, error) { return encrypter.Encrypt(plaintext) })
 		if !ok {
 			return
 		}
@@ -68,7 +68,7 @@ func TestRSAOAEP_Encryption(t *testing.T) {
 			t.Fatalf("Failed to create encrypter: %v", err)
 		}
 
-		jweString, ok := requireJWE(t, func() (string, error) { return encrypter.Encrypt(plaintext) })
+		jweString, ok := requireJWE(t, "RSA-OAEP-256", "A192GCM", func() (string, error) { return encrypter.Encrypt(plaintext) })
 		if !ok {
 			return
 		}
@@ -91,7 +91,7 @@ func TestRSAOAEP_Encryption(t *testing.T) {
 			t.Fatalf("Failed to create encrypter: %v", err)
 		}
 
-		jweString, ok := requireJWE(t, func() (string, error) { return encrypter.Encrypt(plaintext) })
+		jweString, ok := requireJWE(t, "RSA-OAEP-256", "A128GCM", func() (string, error) { return encrypter.Encrypt(plaintext) })
 		if !ok {
 			return
 		}
@@ -124,7 +124,7 @@ func TestECDHES_Encryption(t *testing.T) {
 			t.Fatalf("Failed to create encrypter: %v", err)
 		}
 
-		jweString, ok := requireJWE(t, func() (string, error) { return encrypter.Encrypt(plaintext) })
+		jweString, ok := requireJWE(t, "ECDH-ES+A256KW", "A256GCM", func() (string, error) { return encrypter.Encrypt(plaintext) })
 		if !ok {
 			return
 		}
@@ -146,7 +146,7 @@ func TestECDHES_Encryption(t *testing.T) {
 			t.Fatalf("Failed to create encrypter: %v", err)
 		}
 
-		jweString, ok := requireJWE(t, func() (string, error) { return encrypter.Encrypt(plaintext) })
+		jweString, ok := requireJWE(t, "ECDH-ES+A192KW", "A192GCM", func() (string, error) { return encrypter.Encrypt(plaintext) })
 		if !ok {
 			return
 		}
@@ -168,7 +168,7 @@ func TestECDHES_Encryption(t *testing.T) {
 			t.Fatalf("Failed to create encrypter: %v", err)
 		}
 
-		jweString, ok := requireJWE(t, func() (string, error) { return encrypter.Encrypt(plaintext) })
+		jweString, ok := requireJWE(t, "ECDH-ES+A128KW", "A128GCM", func() (string, error) { return encrypter.Encrypt(plaintext) })
 		if !ok {
 			return
 		}
@@ -205,7 +205,7 @@ func TestEncryptWithHeader(t *testing.T) {
 		"typ": "JWT",
 	}
 
-	jweString, ok := requireJWE(t, func() (string, error) { return encrypter.EncryptWithHeader(plaintext, header) })
+	jweString, ok := requireJWE(t, "RSA-OAEP-256", "A256GCM", func() (string, error) { return encrypter.EncryptWithHeader(plaintext, header) })
 	if !ok {
 		return
 	}
@@ -249,7 +249,7 @@ func TestExtractKID(t *testing.T) {
 	// Test with kid
 	t.Run("WithKID", func(t *testing.T) {
 		header := map[string]interface{}{"kid": "my-key-id"}
-		jweString, ok := requireJWE(t, func() (string, error) { return encrypter.EncryptWithHeader(plaintext, header) })
+		jweString, ok := requireJWE(t, "RSA-OAEP", "A256GCM", func() (string, error) { return encrypter.EncryptWithHeader(plaintext, header) })
 		if !ok {
 			return
 		}
@@ -266,7 +266,7 @@ func TestExtractKID(t *testing.T) {
 
 	// Test without kid
 	t.Run("WithoutKID", func(t *testing.T) {
-		jweString, ok := requireJWE(t, func() (string, error) { return encrypter.Encrypt(plaintext) })
+		jweString, ok := requireJWE(t, "RSA-OAEP", "A256GCM", func() (string, error) { return encrypter.Encrypt(plaintext) })
 		if !ok {
 			return
 		}
@@ -430,7 +430,7 @@ func TestDirectKeyAgreement(t *testing.T) {
 		t.Fatalf("Failed to create encrypter: %v", err)
 	}
 
-	jweString, ok := requireJWE(t, func() (string, error) { return encrypter.Encrypt(plaintext) })
+	jweString, ok := requireJWE(t, "dir", "A256GCM", func() (string, error) { return encrypter.Encrypt(plaintext) })
 	if !ok {
 		return
 	}
@@ -463,7 +463,7 @@ func TestAESKeyWrap(t *testing.T) {
 			t.Fatalf("Failed to create encrypter: %v", err)
 		}
 
-		jweString, ok := requireJWE(t, func() (string, error) { return encrypter.Encrypt(plaintext) })
+		jweString, ok := requireJWE(t, "A256KW", "A256GCM", func() (string, error) { return encrypter.Encrypt(plaintext) })
 		if !ok {
 			return
 		}
@@ -488,7 +488,7 @@ func TestAESKeyWrap(t *testing.T) {
 			t.Fatalf("Failed to create encrypter: %v", err)
 		}
 
-		jweString, ok := requireJWE(t, func() (string, error) { return encrypter.Encrypt(plaintext) })
+		jweString, ok := requireJWE(t, "A128KW", "A128GCM", func() (string, error) { return encrypter.Encrypt(plaintext) })
 		if !ok {
 			return
 		}
@@ -523,7 +523,7 @@ func TestAESCBCHMAC(t *testing.T) {
 				t.Fatalf("Failed to create encrypter: %v", err)
 			}
 
-			jweString, ok := requireJWE(t, func() (string, error) { return encrypter.Encrypt(plaintext) })
+			jweString, ok := requireJWE(t, "RSA-OAEP", encAlg, func() (string, error) { return encrypter.Encrypt(plaintext) })
 			if !ok {
 				return
 			}
@@ -627,7 +627,7 @@ func TestAllAlgorithms(t *testing.T) {
 				t.Fatalf("Failed to create encrypter: %v", err)
 			}
 
-			jweString, ok := requireJWE(t, func() (string, error) { return encrypter.Encrypt(plaintext) })
+			jweString, ok := requireJWE(t, tc.keyAlg, tc.encAlg, func() (string, error) { return encrypter.Encrypt(plaintext) })
 			if !ok {
 				return
 			}
@@ -695,7 +695,7 @@ func TestEncryptWithHeader_AllOptions(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			encrypter, _ := NewEncrypter("RSA-OAEP", "A256GCM", &privateKey.PublicKey)
 
-			jweString, ok := requireJWE(t, func() (string, error) { return encrypter.EncryptWithHeader(plaintext, tt.header) })
+			jweString, ok := requireJWE(t, "RSA-OAEP", "A256GCM", func() (string, error) { return encrypter.EncryptWithHeader(plaintext, tt.header) })
 			if !ok {
 				return
 			}
@@ -735,7 +735,7 @@ func TestAutoDetection_AEADAlgorithm(t *testing.T) {
 			t.Fatalf("Failed to create encrypter with auto-detection: %v", err)
 		}
 
-		jweString, ok := requireJWE(t, func() (string, error) { return encrypter.Encrypt(plaintext) })
+		jweString, ok := requireJWE(t, "RSA-OAEP-256", string(encrypter.contentAlg), func() (string, error) { return encrypter.Encrypt(plaintext) })
 		if !ok {
 			return
 		}
@@ -761,7 +761,7 @@ func TestAutoDetection_AEADAlgorithm(t *testing.T) {
 			t.Fatalf("Failed to create ECDH-ES encrypter with auto-detection: %v", err)
 		}
 
-		jweString, ok := requireJWE(t, func() (string, error) { return encrypter.Encrypt(plaintext) })
+		jweString, ok := requireJWE(t, "ECDH-ES+A256KW", string(encrypter.contentAlg), func() (string, error) { return encrypter.Encrypt(plaintext) })
 		if !ok {
 			return
 		}
@@ -787,7 +787,7 @@ func TestAutoDetection_AEADAlgorithm(t *testing.T) {
 			t.Fatalf("Failed to create direct encrypter with auto-detection: %v", err)
 		}
 
-		jweString, ok := requireJWE(t, func() (string, error) { return encrypter.Encrypt(plaintext) })
+		jweString, ok := requireJWE(t, "dir", string(encrypter.contentAlg), func() (string, error) { return encrypter.Encrypt(plaintext) })
 		if !ok {
 			return
 		}

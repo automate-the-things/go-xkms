@@ -15,6 +15,8 @@ package jwe
 
 import (
 	"crypto/fips140"
+	"encoding/base64"
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -38,11 +40,14 @@ import (
 // instead of an error" -- so this asserts the refusal instead of skipping
 // the test. A token issued under GODEBUG=fips140=only for one of those
 // combinations (fipsRefused) fails the test: the refusal is enforced, not
-// assumed.
-func requireJWE(t *testing.T, encrypt func() (string, error)) (string, bool) {
+// assumed. An encrypt error fails the test unless GODEBUG=fips140=only
+// refuses the declared alg/enc combination, so a combination FIPS 140-only
+// allows (ECDH-ES with A*GCM) never passes by failing; an issued token must
+// carry the declared combination.
+func requireJWE(t *testing.T, alg, enc string, encrypt func() (string, error)) (string, bool) {
 	t.Helper()
 	jweString, err := encrypt()
-	return checkJWE(t, fips140.Enforced(), "", "", jweString, err)
+	return checkJWE(t, fips140.Enforced(), alg, enc, jweString, err)
 }
 
 // jweTB is the part of *testing.T that checkJWE uses, so its decisions can
@@ -58,20 +63,62 @@ type jweTB interface {
 func checkJWE(t jweTB, enforced bool, alg, enc, jweString string, err error) (string, bool) {
 	t.Helper()
 	if err != nil {
-		if enforced {
-			require.Error(t, err, "JWE encryption must be refused under GODEBUG=fips140=only")
+		if enforced && fipsRefused(alg, enc) {
 			return "", false
 		}
-		require.NoError(t, err)
+		require.NoError(t, err, "%s/%s JWE encryption (GODEBUG=fips140=only: %v)", alg, enc, enforced)
 		return "", false
 	}
+	gotAlg, gotEnc, ok := issuedCombination(jweString)
+	require.True(t, ok, "issued JWE has no readable header")
+	require.Equal(t, alg+"/"+enc, gotAlg+"/"+gotEnc, "issued JWE is not for the declared combination")
 	if enforced {
-		_, members, ok := protectedMembers(jweString)
-		require.True(t, ok, "issued JWE has no readable protected header")
-		alg, _ := stringMember(members, "alg")
-		enc, _ := stringMember(members, "enc")
 		require.False(t, fipsRefused(alg, enc),
 			"%s/%s JWE encryption must be refused under GODEBUG=fips140=only", alg, enc)
 	}
 	return jweString, true
+}
+
+// issuedCombination returns the alg and enc of an issued JWE in the compact
+// or the JSON serialization (RFC 7516 §7.1, §7.2). In the JSON
+// serialization alg may sit in the shared or the per-recipient unprotected
+// header instead of the protected one.
+func issuedCombination(jweString string) (alg, enc string, ok bool) {
+	if _, members, ok := protectedMembers(jweString); ok {
+		alg, _ = stringMember(members, "alg")
+		enc, _ = stringMember(members, "enc")
+		return alg, enc, true
+	}
+	var obj struct {
+		Protected   string                     `json:"protected"`
+		Unprotected map[string]json.RawMessage `json:"unprotected"`
+		Header      map[string]json.RawMessage `json:"header"`
+		Recipients  []struct {
+			Header map[string]json.RawMessage `json:"header"`
+		} `json:"recipients"`
+	}
+	if err := json.Unmarshal([]byte(jweString), &obj); err != nil {
+		return "", "", false
+	}
+	headerJSON, err := base64.RawURLEncoding.DecodeString(obj.Protected)
+	if err != nil {
+		return "", "", false
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(headerJSON, &members); err != nil || members == nil {
+		return "", "", false
+	}
+	headers := []map[string]json.RawMessage{members, obj.Unprotected, obj.Header}
+	for _, r := range obj.Recipients {
+		headers = append(headers, r.Header)
+	}
+	for _, h := range headers {
+		if alg == "" {
+			alg, _ = stringMember(h, "alg")
+		}
+		if enc == "" {
+			enc, _ = stringMember(h, "enc")
+		}
+	}
+	return alg, enc, true
 }
