@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -79,7 +80,10 @@ func unitTestExclude(t *testing.T) *regexp.Regexp {
 // goListPkgs runs go list -e on the patterns in the repository root.
 func goListPkgs(t *testing.T, patterns ...string) []string {
 	t.Helper()
-	cmd := exec.Command("go", append([]string{"list", "-e"}, patterns...)...)
+	// The Makefile lists the unit packages with TEST_TAGS (unit_test_list),
+	// so a package only those tags build is in scope; list with them too.
+	args := append([]string{"list", "-e", "-tags=" + strings.Join(strings.Fields(makefileAssignment(t, "TEST_TAGS")), ",")}, patterns...)
+	cmd := exec.Command("go", args...)
 	cmd.Dir = repoRoot
 	cmd.Env = envWithoutGoTestPkgs()
 	out, err := cmd.Output()
@@ -103,6 +107,25 @@ func TestGoTestPkgsUnsetListsEveryUnitPackage(t *testing.T) {
 	got := nonEmptyLines(runGoTestPkgsMake(t, "unit-test-pkgs"))
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("make unit-test-pkgs (GO_TEST_PKGS unset) listed %d packages, want the %d of go list filtered by UNIT_TEST_EXCLUDE", len(got), len(want))
+	}
+}
+
+
+// TestGoTestPkgsKubernetesUnitTestsRun asserts the Kubernetes KMS v2 plugin's
+// unit tests, whose files all carry the kubernetes build tag, are in the unit
+// package list and built with that tag, so the race lanes run them (#3452).
+func TestGoTestPkgsKubernetesUnitTestsRun(t *testing.T) {
+	if !containsField(strings.Fields(makefileAssignment(t, "TEST_TAGS")), "kubernetes") {
+		t.Fatal("Makefile TEST_TAGS has no kubernetes tag: the race lanes skip the KMS v2 plugin's unit tests")
+	}
+	got := nonEmptyLines(runGoTestPkgsMake(t, "unit-test-pkgs"))
+	for _, want := range []string{
+		"github.com/jeremyhahn/go-xkms/pkg/kubernetes/kmsplugin",
+		"github.com/jeremyhahn/go-xkms/cmd/xkms-kubernetes-kms",
+	} {
+		if !slices.Contains(got, want) {
+			t.Errorf("make unit-test-pkgs does not list %s", want)
+		}
 	}
 }
 
