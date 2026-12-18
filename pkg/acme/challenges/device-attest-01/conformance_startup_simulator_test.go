@@ -27,13 +27,36 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// appraisedElsewhere names, for each start-up format without a verifier,
+// the test that checks its evidence where it is appraised. A format without a
+// verifier that is not listed here fails the conformance test by name.
+var appraisedElsewhere = map[format.Name]string{
+	format.Name(attestation.FormatAndroidKey): "pkg/xkms/servicer_ca_androidkey_test.go",
+}
+
+// unconformed returns the formats in reg that have no verifier for the
+// conformance test to run and are not listed in appraisedElsewhere.
+func unconformed(reg *format.Registry) []format.Name {
+	var names []format.Name
+	for _, entry := range reg.Entries() {
+		if entry.Verifier == nil && appraisedElsewhere[entry.Name] == "" {
+			names = append(names, entry.Name)
+		}
+	}
+	return names
+}
+
 // Every format the server registers at start-up with a verifier runs the
 // conformance test, over the registry the server builds (compose), not a
 // list of this package's own: a format added there without a fixture here
-// fails.
+// fails, and a format without a verifier fails unless appraisedElsewhere
+// names the test that appraises it.
 func TestStartupFormats_RunConformance(t *testing.T) {
 	reg, err := compose.BuildAttestationFormats()
 	require.NoError(t, err)
+	for _, name := range unconformed(reg) {
+		t.Errorf("format %q has no verifier and no test named in appraisedElsewhere", name)
+	}
 	for _, entry := range reg.Entries() {
 		if entry.Verifier == nil {
 			continue
