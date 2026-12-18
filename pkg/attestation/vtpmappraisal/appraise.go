@@ -234,7 +234,10 @@ func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error)
 	// vector's hardware claim the host's tier and the status the worst
 	// claim. Steps 2 to 4 affirm the instance identity, step 5 the
 	// executables and configuration.
-	hostTier := results.TierAffirming
+	hostTier, err := a.hostTier(tenant, &record.Result)
+	if err != nil {
+		return nil, err
+	}
 	signed, token, err := a.Issuer.IssueVM(tenant, appraisalID, results.Result{
 		AppraisedAt: now,
 		TrustVector: results.TrustVector{
@@ -329,6 +332,20 @@ func pemChain(leaf *x509.Certificate, chain []*x509.Certificate) []byte {
 		out = append(out, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})...)
 	}
 	return out
+}
+
+// hostTier is the stored host result's own tier: the worst status of the
+// layers the issuer gives it.
+func (a *Appraiser) hostTier(tenant string, host *appraisal.AttestationResult) (results.Tier, error) {
+	layers, err := a.Issuer.Results(tenant, host)
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", ErrHostNotAffirming, err)
+	}
+	tier := results.TierAffirming
+	for _, l := range layers {
+		tier = worse(tier, l.Status)
+	}
+	return tier, nil
 }
 
 // hostResult is step 1's stored host result.
