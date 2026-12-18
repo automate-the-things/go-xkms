@@ -26838,9 +26838,13 @@ type AppraiseAttestationQuoteRequest struct {
 	// launch_log is the node measurement log of a measured launch. Unset below
 	// the measured tier; a set log with no entries is an empty log, which is
 	// judged, never taken as absent.
-	LaunchLog     *AttestationLaunchLog `protobuf:"bytes,9,opt,name=launch_log,json=launchLog,proto3" json:"launch_log,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	LaunchLog *AttestationLaunchLog `protobuf:"bytes,9,opt,name=launch_log,json=launchLog,proto3" json:"launch_log,omitempty"`
+	// ek_certificate_pem is the endorsement-key certificate of the TPM the
+	// attestation key names. Optional; with it the result carries the
+	// root class the EK's issuer gives.
+	EkCertificatePem []byte `protobuf:"bytes,10,opt,name=ek_certificate_pem,json=ekCertificatePem,proto3" json:"ek_certificate_pem,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *AppraiseAttestationQuoteRequest) Reset() {
@@ -26932,6 +26936,13 @@ func (x *AppraiseAttestationQuoteRequest) GetPcrBank() string {
 func (x *AppraiseAttestationQuoteRequest) GetLaunchLog() *AttestationLaunchLog {
 	if x != nil {
 		return x.LaunchLog
+	}
+	return nil
+}
+
+func (x *AppraiseAttestationQuoteRequest) GetEkCertificatePem() []byte {
+	if x != nil {
+		return x.EkCertificatePem
 	}
 	return nil
 }
@@ -27235,8 +27246,12 @@ type AttestationResult struct {
 	// policy_exceptions are the proven launches that ran under a policy
 	// exception.
 	PolicyExceptions []*AttestationPolicyException `protobuf:"bytes,18,rep,name=policy_exceptions,json=policyExceptions,proto3" json:"policy_exceptions,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// root_class is what the attestation key is rooted in
+	// ("hardware-rooted", "platform-rooted", ...), read from the AK and EK
+	// certificates. Empty when they establish none.
+	RootClass     string `protobuf:"bytes,19,opt,name=root_class,json=rootClass,proto3" json:"root_class,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *AttestationResult) Reset() {
@@ -27393,6 +27408,13 @@ func (x *AttestationResult) GetPolicyExceptions() []*AttestationPolicyException 
 		return x.PolicyExceptions
 	}
 	return nil
+}
+
+func (x *AttestationResult) GetRootClass() string {
+	if x != nil {
+		return x.RootClass
+	}
+	return ""
 }
 
 // AttestationLaunchEntry is one launch a replayed event log proves. It
@@ -32069,7 +32091,7 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\x10reference_values\x18\x01 \x03(\v2#.xkms.v1.AttestationReferenceValuesR\x0freferenceValues\"=\n" +
 	"'DeleteAttestationReferenceValuesRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\"*\n" +
-	"(DeleteAttestationReferenceValuesResponse\"\xbb\x03\n" +
+	"(DeleteAttestationReferenceValuesResponse\"\xe9\x03\n" +
 	"\x1fAppraiseAttestationQuoteRequest\x12,\n" +
 	"\x12ak_certificate_pem\x18\x01 \x01(\fR\x10akCertificatePem\x12\x14\n" +
 	"\x05quote\x18\x02 \x01(\fR\x05quote\x12\x1c\n" +
@@ -32080,7 +32102,9 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\x10reference_values\x18\a \x01(\tR\x0freferenceValues\x12\x19\n" +
 	"\bpcr_bank\x18\b \x01(\tR\apcrBank\x12<\n" +
 	"\n" +
-	"launch_log\x18\t \x01(\v2\x1d.xkms.v1.AttestationLaunchLogR\tlaunchLog\x1a7\n" +
+	"launch_log\x18\t \x01(\v2\x1d.xkms.v1.AttestationLaunchLogR\tlaunchLog\x12,\n" +
+	"\x12ek_certificate_pem\x18\n" +
+	" \x01(\fR\x10ekCertificatePem\x1a7\n" +
 	"\tPcrsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\rR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\fR\x05value:\x028\x01\"Y\n" +
@@ -32107,7 +32131,7 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\x19AttestationAppraisalCheck\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
 	"\aoutcome\x18\x02 \x01(\tR\aoutcome\x12\x16\n" +
-	"\x06reason\x18\x03 \x01(\tR\x06reason\"\xa9\x06\n" +
+	"\x06reason\x18\x03 \x01(\tR\x06reason\"\xc8\x06\n" +
 	"\x11AttestationResult\x12\x1a\n" +
 	"\bverified\x18\x01 \x01(\bR\bverified\x123\n" +
 	"\x15cryptographic_failure\x18\x02 \x01(\bR\x14cryptographicFailure\x12:\n" +
@@ -32130,7 +32154,9 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\x0eformat_version\x18\x0f \x01(\x05R\rformatVersion\x12%\n" +
 	"\x0eplatform_class\x18\x10 \x01(\tR\rplatformClass\x12F\n" +
 	"\x0elaunch_entries\x18\x11 \x03(\v2\x1f.xkms.v1.AttestationLaunchEntryR\rlaunchEntries\x12P\n" +
-	"\x11policy_exceptions\x18\x12 \x03(\v2#.xkms.v1.AttestationPolicyExceptionR\x10policyExceptions\"\x90\x02\n" +
+	"\x11policy_exceptions\x18\x12 \x03(\v2#.xkms.v1.AttestationPolicyExceptionR\x10policyExceptions\x12\x1d\n" +
+	"\n" +
+	"root_class\x18\x13 \x01(\tR\trootClass\"\x90\x02\n" +
 	"\x16AttestationLaunchEntry\x12!\n" +
 	"\fimage_digest\x18\x03 \x01(\tR\vimageDigest\x12#\n" +
 	"\rconfig_digest\x18\x04 \x01(\tR\fconfigDigest\x12#\n" +

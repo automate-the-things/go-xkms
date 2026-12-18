@@ -144,7 +144,6 @@ func TestAttestationAppraisalClient_CarriesLaunchLog(t *testing.T) {
 	assert.Equal(t, int32(len(logs)), server.calls.Load())
 }
 
-
 // rootClassServer answers every appraisal with the root class an EK
 // certificate gives it, as the Verifier does, and keeps the requests it
 // received, converted back as the server reads them.
