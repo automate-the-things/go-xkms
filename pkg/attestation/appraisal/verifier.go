@@ -1108,7 +1108,7 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 		ima = replayIMA(req.IMALog, quote, proven)
 	}
 	judged := judgedRegisters{launch: launchPCRsFromReset(host), ima: ima != nil && ima.judged, imaList: ima != nil, imaAtReset: atResetValue(proven[evidence.IMAPCR])}
-	result.Checks = append(result.Checks, appraiseEventLog(req.EventLog, quote, proven, judged.eventLogExcluded(launchPCRs)))
+	result.Checks = append(result.Checks, appraiseEventLog(req.EventLog, quote, proven, judged.eventLogExcluded(launchPCRs), judged.ima))
 	baseline, divergences, manifest, err := a.appraiseBaseline(ctx, tenant, req.ReferenceValues, quote, proven, host, judged, result)
 	if err != nil {
 		return nil, nil, nil, nil, err
@@ -1338,7 +1338,7 @@ func (a *Appraiser) withdrawnPlatformRoots() (map[string]struct{}, []truststore.
 
 // appraiseEventLog replays the optional event log against the quoted boot
 // PCRs: every quoted register except launchPCRs.
-func appraiseEventLog(eventLog []byte, quote *evidence.Quote, proven map[int][]byte, launchPCRs []uint32) AppraisalCheck {
+func appraiseEventLog(eventLog []byte, quote *evidence.Quote, proven map[int][]byte, launchPCRs []uint32, imaJudged bool) AppraisalCheck {
 	if len(eventLog) == 0 {
 		return AppraisalCheck{Name: AppraisalCheckEventLog, Outcome: AppraisalSkipped, Reason: "no event log in evidence"}
 	}
@@ -1349,11 +1349,30 @@ func appraiseEventLog(eventLog []byte, quote *evidence.Quote, proven map[int][]b
 	if err != nil {
 		return AppraisalCheck{Name: AppraisalCheckEventLog, Outcome: AppraisalForged, Reason: err.Error()}
 	}
+	if imaJudged && extendsRegister(log, evidence.IMAPCR) {
+		// A judged IMA list replays register 10 from its reset value to
+		// the quoted value: a firmware log that records an extension of
+		// the register states another history of it, and the two never
+		// both pass (#3395).
+		return AppraisalCheck{Name: AppraisalCheckEventLog, Outcome: AppraisalForged, Reason: "the event log records an extension of register 10, whose quoted value the IMA measurement list replays from its reset value"}
+	}
 	boot := bootPCRs(proven, launchPCRs)
 	if len(boot) == 0 {
 		return AppraisalCheck{Name: AppraisalCheckEventLog, Outcome: AppraisalSkipped, Reason: "no quoted register is one the boot event log records"}
 	}
 	return evidenceCheck(AppraisalCheckEventLog, evidence.VerifyEventLog(log, quote.Bank, boot))
+}
+
+
+// extendsRegister reports whether log records an event that extends
+// register idx (any event but EV_NO_ACTION).
+func extendsRegister(log *evidence.EventLog, idx int) bool {
+	for _, ev := range log.Events {
+		if ev.PCR == idx && ev.Type != evidence.EventNoAction {
+			return true
+		}
+	}
+	return false
 }
 
 // bootPCRs is proven without the launch registers: the registers the boot
