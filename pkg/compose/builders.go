@@ -176,7 +176,12 @@ func BuildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, 
 	}
 	opts := []appraisal.Option{appraisal.WithResults(results)}
 	if svc != nil {
-		opts = append(opts, appraisal.WithSigningKeySource(svc))
+		// The tenant records' TPM endorsement intermediates, read at each
+		// appraisal: xkmsd and Build both compose through here, so an EK
+		// under a tenant intermediate classes by that record's current
+		// status, and one under a revoked intermediate gets no root class.
+		opts = append(opts, appraisal.WithSigningKeySource(svc),
+			appraisal.WithTenantEndorsementIntermediates(svc.TenantEndorsementIntermediates))
 	}
 	if issuer != nil {
 		opts = append(opts, appraisal.WithResultIssuer(issuer))
