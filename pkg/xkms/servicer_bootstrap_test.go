@@ -14,7 +14,6 @@
 package xkms
 
 import (
-	"context"
 	"errors"
 	"testing"
 
@@ -30,7 +29,7 @@ func TestBootstrapListenerKeys_NotEnabled(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	resp, err := svc.BootstrapListenerKeys(context.Background())
+	resp, err := svc.BootstrapListenerKeys(systemCtx())
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrBootstrapListenerNotEnabled))
 	assert.Nil(t, resp)
@@ -50,14 +49,14 @@ func TestBootstrapListenerKeys_PublishedRoundTrips(t *testing.T) {
 	}
 	svc.SetBootstrapListenerKeys(published)
 
-	resp, err := svc.BootstrapListenerKeys(context.Background())
+	resp, err := svc.BootstrapListenerKeys(systemCtx())
 	require.NoError(t, err)
 	assert.Equal(t, *published, *resp)
 
 	// Mutating the caller's copy after publication must not reach the
 	// servicer's state.
 	resp.NoisePublicKey = "mutated"
-	resp2, err := svc.BootstrapListenerKeys(context.Background())
+	resp2, err := svc.BootstrapListenerKeys(systemCtx())
 	require.NoError(t, err)
 	assert.Equal(t, "aa", resp2.NoisePublicKey)
 }
@@ -71,12 +70,12 @@ func TestBootstrapListenerKeys_ClearReturnsToNotEnabled(t *testing.T) {
 	require.NoError(t, err)
 
 	svc.SetBootstrapListenerKeys(&transport.BootstrapListenerKeysResponse{NoisePublicKey: "aa"})
-	_, err = svc.BootstrapListenerKeys(context.Background())
+	_, err = svc.BootstrapListenerKeys(systemCtx())
 	require.NoError(t, err)
 
 	svc.ClearBootstrapListenerKeys()
 
-	_, err = svc.BootstrapListenerKeys(context.Background())
+	_, err = svc.BootstrapListenerKeys(systemCtx())
 	assert.True(t, errors.Is(err, ErrBootstrapListenerNotEnabled))
 }
 
@@ -89,6 +88,6 @@ func TestSetBootstrapListenerKeys_NilIsNoOp(t *testing.T) {
 
 	svc.SetBootstrapListenerKeys(nil)
 
-	_, err = svc.BootstrapListenerKeys(context.Background())
+	_, err = svc.BootstrapListenerKeys(systemCtx())
 	assert.True(t, errors.Is(err, ErrBootstrapListenerNotEnabled))
 }

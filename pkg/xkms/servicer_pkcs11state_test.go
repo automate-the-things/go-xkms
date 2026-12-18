@@ -14,7 +14,6 @@
 package xkms
 
 import (
-	"context"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
@@ -76,7 +75,7 @@ func TestServicer_PKCS11State_PutIfAbsentAndList(t *testing.T) {
 
 func TestServicer_PKCS11State_Validation(t *testing.T) {
 	svc := newPKCS11StateService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	_, err := svc.PKCS11StateGet(ctx, nil)
 	assert.ErrorIs(t, err, ErrNilRequest)
@@ -88,7 +87,7 @@ func TestServicer_PKCS11State_Validation(t *testing.T) {
 func TestServicer_PKCS11State_StoreUnavailable(t *testing.T) {
 	// A service without the store wired must refuse the RPC rather than panic.
 	svc := &XKMSService{}
-	_, err := svc.PKCS11StateGet(context.Background(), &transport.PKCS11StateGetRequest{Token: "tok0", Key: "k"})
+	_, err := svc.PKCS11StateGet(systemCtx(), &transport.PKCS11StateGetRequest{Token: "tok0", Key: "k"})
 	assert.ErrorIs(t, err, ErrPKCS11StateStoreUnavailable)
 }
 
@@ -120,7 +119,7 @@ func TestServicer_PKCS11State_CAD_ReleasesOnlyTheObservedValue(t *testing.T) {
 
 func TestServicer_PKCS11State_CAD_Validation(t *testing.T) {
 	svc := newPKCS11StateService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	_, err := svc.PKCS11StateCAD(ctx, nil)
 	require.ErrorIs(t, err, ErrNilRequest)
