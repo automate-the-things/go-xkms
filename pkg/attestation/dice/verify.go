@@ -138,6 +138,14 @@ type VerifyOptions struct {
 	// and returned decoded in Evidence.ClaimsV2. When it is nil, only the
 	// digest's shape is checked.
 	SecurityEventRecord []byte
+
+	// LayerReferences, when set, are the references of the model the
+	// caller registered the device as. Verify then requires a
+	// trusted-firmware claims set and appraises its layers against them
+	// with AppraiseModelLayers, refusing any other set with
+	// ErrLayerReferenceNotFound. Nil leaves the appraisal to the caller,
+	// which reads the layers from Evidence.ClaimsTrustedFirmware.
+	LayerReferences []LayerReference
 }
 
 // Evidence is what a verified DICE chain established.
@@ -309,6 +317,14 @@ func Verify(chain []*x509.Certificate, opts *VerifyOptions) (*Evidence, error) {
 		// ParseClaimsSet, which every reader of the set goes through.
 		claimsV2, claimsTFW, err = verifyProfileClaims(claims, opts)
 		if err != nil {
+			return nil, err
+		}
+	}
+	if opts.LayerReferences != nil {
+		if claimsTFW == nil {
+			return nil, &errs.Detail{Err: ErrLayerReferenceNotFound, Detail: "layer references are given and the claims set carries no trusted-firmware layers"}
+		}
+		if err := AppraiseModelLayers(claimsTFW, opts.LayerReferences); err != nil {
 			return nil, err
 		}
 	}

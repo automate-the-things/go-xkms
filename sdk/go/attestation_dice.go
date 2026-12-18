@@ -110,6 +110,13 @@ type DICEClaimsSet = dice.ClaimsSet
 // DICEEvidence.ClaimsV2.
 type DICEClaimsSetV2 = dice.ClaimsSetV2
 
+// DICELayerReference is one reference of the model a device is registered
+// as, the element of DICEVerifyOptions.LayerReferences.
+type DICELayerReference = dice.LayerReference
+
+// DICEOEMID is the oemid a DICELayerReference is authorized for.
+type DICEOEMID = dice.OEMID
+
 // DICEVerify verifies a DICE certificate chain and returns its evidence.
 //
 // Freshness is the nonce and nothing else: a DICE device has no clock, so
