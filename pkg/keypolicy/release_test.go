@@ -17,6 +17,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"math"
 	"testing"
 	"time"
 
@@ -416,4 +418,69 @@ func TestReleaseCondition_MaxAgePresenceKept(t *testing.T) {
 	out, err = json.Marshal(z.Policy.Release)
 	require.NoError(t, err)
 	assert.Contains(t, string(out), `"max_evidence_age_seconds":0`)
+}
+
+
+// An explicit null maximum evidence age is given and empty: it is refused
+// by Validate and at write, never read as an omitted age that the server's
+// configured maximum would then judge.
+func TestReleaseCondition_NullMaxAgeRefused(t *testing.T) {
+	stored := []byte(`{"platform_classes":["tpm"],"reference_values":["golden"],"max_evidence_age_seconds":null}`)
+	var c ReleaseCondition
+	require.NoError(t, json.Unmarshal(stored, &c))
+	requireInvalidCondition(t, &c)
+
+	s, _ := newTestStore(t)
+	rec := Implicit("k", "software")
+	rec.Policy = &Policy{Version: 1, Release: &c}
+	requireInvalidWrite(t, s.Put(context.Background(), "acme", rec))
+
+	out, err := json.Marshal(&c)
+	require.NoError(t, err)
+	assert.Contains(t, string(out), `"max_evidence_age_seconds":0`, "a given empty age stays given when written back")
+}
+
+// A maximum evidence age too large to be a time.Duration is refused by
+// Validate and at write with an *InvalidReleaseConditionError; the largest
+// age that fits is accepted.
+func TestReleaseCondition_OverflowingMaxAgeRefused(t *testing.T) {
+	largest := int64(math.MaxInt64 / int64(time.Second))
+	for name, tc := range map[string]struct {
+		seconds int64
+		valid   bool
+	}{
+		"largest that fits": {seconds: largest, valid: true},
+		"one beyond":        {seconds: largest + 1},
+		"int64 maximum":     {seconds: math.MaxInt64},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var c ReleaseCondition
+			stored := fmt.Sprintf(`{"platform_classes":["tpm"],"reference_values":["golden"],"max_evidence_age_seconds":%d}`, tc.seconds)
+			require.NoError(t, json.Unmarshal([]byte(stored), &c))
+			s, _ := newTestStore(t)
+			rec := Implicit("k", "software")
+			rec.Policy = &Policy{Version: 1, Release: &c}
+			err := s.Put(context.Background(), "acme", rec)
+			if tc.valid {
+				require.NoError(t, c.Validate())
+				require.NoError(t, err)
+				return
+			}
+			requireInvalidCondition(t, &c)
+			requireInvalidWrite(t, err)
+		})
+	}
+}
+
+
+// The maximum evidence age keeps the Go types existing callers compile
+// against: an int64 field of seconds and a method returning the duration,
+// zero when the condition omits the age.
+func TestReleaseCondition_MaxAgeGoTypesKept(t *testing.T) {
+	c := ReleaseCondition{MaxEvidenceAgeSeconds: 300}
+	var seconds int64 = c.MaxEvidenceAgeSeconds
+	var age time.Duration = c.MaxEvidenceAge()
+	assert.Equal(t, int64(300), seconds)
+	assert.Equal(t, 5*time.Minute, age)
+	assert.Zero(t, (&ReleaseCondition{}).MaxEvidenceAge())
 }
