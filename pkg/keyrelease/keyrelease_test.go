@@ -303,6 +303,50 @@ func virtualRecord(boundaries ...string) *keypolicy.Record {
 	return rec
 }
 
+// TestReleaseKey_ClassRefusalIsErrReleaseClassRefused checks that a release
+// refused for the result's root class below the condition's minimum,
+// including the empty minimum that means platform-rooted, or for its
+// platform class, unwraps to ErrReleaseClassRefused, and that a refusal for
+// any other reason does not.
+func TestReleaseKey_ClassRefusalIsErrReleaseClassRefused(t *testing.T) {
+	cases := []struct {
+		name    string
+		reason  Reason
+		minimum claims.RootClass
+		apprl   func(*fakeAppraisal)
+	}{
+		{name: "virtual below the empty minimum", reason: ReasonRootClassBelowMinimum, apprl: func(a *fakeAppraisal) { a.rootClass = string(claims.RootVirtual) }},
+		{name: "virtual below platform-rooted", reason: ReasonRootClassBelowMinimum, minimum: claims.RootPlatformRooted, apprl: func(a *fakeAppraisal) { a.rootClass = string(claims.RootVirtual) }},
+		{name: "platform-rooted below hardware-rooted", reason: ReasonRootClassBelowMinimum, minimum: claims.RootHardwareRooted, apprl: func(a *fakeAppraisal) { a.rootClass = string(claims.RootPlatformRooted) }},
+		{name: "platform class not allowed", reason: ReasonPlatformClass, apprl: func(a *fakeAppraisal) { a.format = formatTPM }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newTestReleaser(t, &recordingSink{})
+			rec := testRecord()
+			rec.Policy.Release.MinRootClass = tc.minimum
+			a := boundAppraisal(t, workloadKey(t).PublicKey())
+			tc.apprl(a)
+
+			rel, err := r.ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: a})
+			assert.Nil(t, rel)
+			require.ErrorIs(t, err, ErrReleaseClassRefused)
+			var refusal *RefusalError
+			require.True(t, errors.As(err, &refusal), "got %v", err)
+			assert.Equal(t, tc.reason, refusal.Reason)
+		})
+	}
+
+	t.Run("other refusals are not class refusals", func(t *testing.T) {
+		r := newTestReleaser(t, &recordingSink{})
+		a := boundAppraisal(t, workloadKey(t).PublicKey())
+		a.verified = false
+		_, err := r.ReleaseKey(context.Background(), Request{Record: testRecord(), Material: keyMaterial(t), Appraisal: a})
+		require.Error(t, err)
+		assert.NotErrorIs(t, err, ErrReleaseClassRefused)
+	})
+}
+
 func requireJudged(t *testing.T, r *Releaser, rec *keypolicy.Record, a *fakeAppraisal, want Reason) {
 	t.Helper()
 	pub, reason, detail := r.judge(rec, a, testNow)
