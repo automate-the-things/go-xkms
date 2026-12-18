@@ -182,14 +182,10 @@ func WithClock(now func() time.Time) Option {
 	}
 }
 
-// DefaultMaxEvidenceAge is the server's maximum evidence age when none is
-// configured with WithMaxEvidenceAge. A release condition stored without a
-// maximum age (attested-key-release contract §5) is judged against it.
-const DefaultMaxEvidenceAge = 5 * time.Minute
-
 // WithMaxEvidenceAge sets the server's configured maximum evidence age: the
 // age a release condition that omits its own is judged against. A
-// non-positive value keeps DefaultMaxEvidenceAge.
+// non-positive value configures none: a condition that omits its age then
+// releases nothing.
 func WithMaxEvidenceAge(d time.Duration) Option {
 	return func(r *Releaser) {
 		if d > 0 {
@@ -207,7 +203,7 @@ func NewReleaser(registry *Registry, audit AuditSink, opts ...Option) (*Releaser
 	if audit == nil {
 		return nil, ErrNilAuditSink
 	}
-	r := &Releaser{registry: registry, audit: audit, now: time.Now, maxEvidenceAge: DefaultMaxEvidenceAge}
+	r := &Releaser{registry: registry, audit: audit, now: time.Now}
 	for _, opt := range opts {
 		opt(r)
 	}
@@ -273,6 +269,11 @@ func (r *Releaser) judge(rec *keypolicy.Record, a Appraisal, nonce []byte, issue
 	cond := rec.Policy.Release
 	if err := cond.Validate(); err != nil {
 		return nil, ReasonInvalidCondition, err.Error()
+	}
+	if r.maxAge(cond) <= 0 {
+		// The condition omits its age and the server configures no maximum:
+		// no age is allowed, so nothing is released.
+		return nil, ReasonInvalidCondition, "no maximum evidence age: the condition gives none and the server configures none"
 	}
 	if !a.Verified() {
 		return nil, ReasonNotVerified, ""
