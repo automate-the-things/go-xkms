@@ -18,7 +18,11 @@ package gcpkms
 import (
 	"context"
 	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"testing"
 
@@ -29,6 +33,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
 // Row ca-continuity (#3061), slice 2, and go-xkms#3292: a Cloud KMS key
@@ -207,4 +212,52 @@ func TestAdoptKey_NoRemoteKey(t *testing.T) {
 	b := newAdoptBackend(t, newAdoptKMS())
 	err := b.AdoptKey(context.Background(), adoptRSAAttrs("never-created"))
 	require.True(t, errors.Is(err, backend.ErrKeyNotFound), "AdoptKey error = %v, want ErrKeyNotFound", err)
+}
+
+// TestAdoptKey_RSADecryptKey proves an existing RSA ASYMMETRIC_DECRYPT key
+// is adopted as the decryption key it is, and Decrypter then opens data
+// encrypted to it before adoption; a request for a signing key refuses it.
+func TestAdoptKey_RSADecryptKey(t *testing.T) {
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	der, err := x509.MarshalPKIXPublicKey(&priv.PublicKey)
+	require.NoError(t, err)
+	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
+
+	client := newAdoptKMS()
+	keyName := "projects/test-project/locations/us-central1/keyRings/test-keyring/cryptoKeys/wrap-key"
+	client.PutCryptoKey(&kmspb.CryptoKey{
+		Name:            keyName,
+		Purpose:         kmspb.CryptoKey_ASYMMETRIC_DECRYPT,
+		VersionTemplate: &kmspb.CryptoKeyVersionTemplate{Algorithm: kmspb.CryptoKeyVersion_RSA_DECRYPT_OAEP_2048_SHA256},
+	})
+	client.GetPublicKeyFunc = func(ctx context.Context, req *kmspb.GetPublicKeyRequest, opts ...interface{}) (*kmspb.PublicKey, error) {
+		return &kmspb.PublicKey{Pem: pemText, Algorithm: kmspb.CryptoKeyVersion_RSA_DECRYPT_OAEP_2048_SHA256}, nil
+	}
+	client.AsymmetricDecryptFunc = func(ctx context.Context, req *kmspb.AsymmetricDecryptRequest, opts ...interface{}) (*kmspb.AsymmetricDecryptResponse, error) {
+		pt, err := rsa.DecryptOAEP(sha256.New(), nil, priv, req.Ciphertext, nil)
+		if err != nil {
+			return nil, err
+		}
+		return &kmspb.AsymmetricDecryptResponse{Plaintext: pt, PlaintextCrc32C: wrapperspb.Int64(int64(crc32c(pt)))}, nil
+	}
+	b := newAdoptBackend(t, client)
+	ctx := context.Background()
+
+	plaintext := []byte("sealed before adoption")
+	ciphertext, err := rsa.EncryptOAEP(sha256.New(), rand.Reader, &priv.PublicKey, plaintext, nil)
+	require.NoError(t, err)
+
+	signing := adoptRSAAttrs("wrap-key")
+	require.ErrorIs(t, b.AdoptKey(ctx, signing), ErrAdoptedKeyMismatch,
+		"a request for a signing key must not adopt a decryption key")
+
+	attrs := &types.KeyAttributes{CN: "wrap-key", KeyType: types.KeyTypeEncryption, StoreType: backend.STORE_GCPKMS, KeyAlgorithm: x509.RSA}
+	require.NoError(t, b.AdoptKey(ctx, attrs))
+
+	dec, err := b.Decrypter(ctx, attrs)
+	require.NoError(t, err)
+	got, err := dec.Decrypt(rand.Reader, ciphertext, &rsa.OAEPOptions{Hash: crypto.SHA256})
+	require.NoError(t, err)
+	require.Equal(t, plaintext, got)
 }
