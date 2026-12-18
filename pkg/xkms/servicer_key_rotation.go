@@ -37,6 +37,9 @@ const maxRotationsPerTick = 100
 // cancellation and none of its values, so no caller identity reaches the
 // versions it records.
 func (s *XKMSService) RotateDueKeys(ctx context.Context, tenant string, now time.Time) ([]string, error) {
+	if err := requireIdentity(ctx, "rotate due keys"); err != nil {
+		return nil, err
+	}
 	store, err := s.requirePolicyStore()
 	if err != nil {
 		return nil, err

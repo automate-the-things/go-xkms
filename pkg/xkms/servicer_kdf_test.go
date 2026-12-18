@@ -14,7 +14,6 @@
 package xkms
 
 import (
-	"context"
 	"crypto"
 	"io"
 	"testing"
@@ -69,7 +68,7 @@ func storeSymmetricKey(t *testing.T, svc *XKMSService, cn string) string {
 	provider, ok := b.KeyProvider().(types.SymmetricKeyProvider)
 	require.True(t, ok)
 
-	_, err = provider.GenerateSymmetricKey(context.Background(), &types.KeyAttributes{
+	_, err = provider.GenerateSymmetricKey(systemCtx(), &types.KeyAttributes{
 		CN:                 cn,
 		KeyType:            backend.KEY_TYPE_SECRET,
 		StoreType:          backend.STORE_SW,
@@ -247,7 +246,7 @@ func TestDeriveKeyRejectsAnAmbiguousBaseKey(t *testing.T) {
 	svc := setupDeriveService(t)
 	keyID := storeSymmetricKey(t, svc, "ambiguous-key")
 
-	_, err := svc.DeriveKey(context.Background(), &transport.DeriveKeyRequest{
+	_, err := svc.DeriveKey(systemCtx(), &transport.DeriveKeyRequest{
 		Backend:          "software",
 		KeyID:            keyID,
 		InputKeyMaterial: []byte("a-completely-different-base-key!"),
@@ -264,7 +263,7 @@ func TestDeriveKeyRejectsAnAmbiguousBaseKey(t *testing.T) {
 func TestDeriveKeyFromAKeyThatDoesNotExist(t *testing.T) {
 	svc := setupDeriveService(t)
 
-	_, err := svc.DeriveKey(context.Background(), &transport.DeriveKeyRequest{
+	_, err := svc.DeriveKey(systemCtx(), &transport.DeriveKeyRequest{
 		Backend:   "software",
 		KeyID:     "no-such-key",
 		Algorithm: "HKDF",

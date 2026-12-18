@@ -70,7 +70,7 @@ func versionsOf(t *testing.T, svc *XKMSService, keyID string) []uint32 {
 	t.Helper()
 	store, err := svc.requireVersionStore()
 	require.NoError(t, err)
-	rec, found, err := store.Load(context.Background(), "", "software", keyID)
+	rec, found, err := store.Load(systemCtx(), "", "software", keyID)
 	require.NoError(t, err)
 	if !found {
 		return []uint32{1}
@@ -87,7 +87,7 @@ func rotationOf(t *testing.T, svc *XKMSService, keyID string) *keypolicy.Rotatio
 	t.Helper()
 	store, err := svc.requirePolicyStore()
 	require.NoError(t, err)
-	rec, found, err := store.Load(context.Background(), "", "software", keyID)
+	rec, found, err := store.Load(systemCtx(), "", "software", keyID)
 	require.NoError(t, err)
 	require.True(t, found)
 	require.NotNil(t, rec.Rotation)
@@ -156,7 +156,7 @@ func TestRotateDueKeys_TwoNodesMakeOneVersion(t *testing.T) {
 	var other []string
 	var otherErr error
 	hooked.afterGenerate = func(ctx context.Context) {
-		other, otherErr = elsewhere.RotateDueKeys(ctx, "", now)
+		other, otherErr = elsewhere.RotateDueKeys(systemCtx(), "", now)
 	}
 	mine, err := here.RotateDueKeys(systemCtx(), "", now)
 	hooked.afterGenerate = nil
@@ -276,7 +276,7 @@ func TestRunKeyRotation_RotatesOnEachTickUntilCancelled(t *testing.T) {
 func TestRunKeyRotation_NoPolicyStoreIsQuiet(t *testing.T) {
 	svc := setupDeriveService(t)
 	svc.SetKeyPolicyStore(nil)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(systemCtx())
 	ticks := make(chan time.Time)
 	done := make(chan struct{})
 	go func() {
@@ -287,7 +287,7 @@ func TestRunKeyRotation_NoPolicyStoreIsQuiet(t *testing.T) {
 	ticks <- time.Now()
 	cancel()
 	<-done
-	_, err := svc.RotateAllDueKeys(context.Background(), time.Now())
+	_, err := svc.RotateAllDueKeys(systemCtx(), time.Now())
 	require.ErrorIs(t, err, ErrKeyPoliciesNotConfigured)
 }
 

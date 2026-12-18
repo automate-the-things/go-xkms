@@ -30,7 +30,7 @@ func keyQuotaService(t *testing.T, extra int64) (*XKMSService, *qrdbsdk.Quotas) 
 // keyUsage returns the keys the tenant holds in the service's backends.
 func keyUsage(t *testing.T, svc *XKMSService, tenant string) int64 {
 	t.Helper()
-	n, err := svc.tenantKeyCount(context.Background(), recordTenant(tenant))
+	n, err := svc.tenantKeyCount(systemCtx(), recordTenant(tenant))
 	require.NoError(t, err)
 	return n
 }
@@ -118,7 +118,7 @@ func TestKeyQuota_DeleteKeyFreesSlot(t *testing.T) {
 func purgeAllDue(t *testing.T, svc *XKMSService) {
 	t.Helper()
 	due := time.Now().Add(keypolicy.DefaultDeletionWindow + time.Hour)
-	purged, err := svc.PurgeAllDueKeys(context.Background(), due)
+	purged, err := svc.PurgeAllDueKeys(systemCtx(), due)
 	require.NoError(t, err)
 	require.Positive(t, purged)
 }

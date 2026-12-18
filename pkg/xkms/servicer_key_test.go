@@ -1,7 +1,6 @@
 package xkms
 
 import (
-	"context"
 	"crypto/elliptic"
 	"crypto/fips140"
 	"crypto/rand"
@@ -126,7 +125,7 @@ func TestGenerateKey_MissingAlgorithm(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	_, err = svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		KeyID:   "default-key",
 		Backend: "software",
 	})
@@ -139,7 +138,7 @@ func TestGenerateKey_NilRequest(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.GenerateKey(context.Background(), nil)
+	_, err = svc.GenerateKey(systemCtx(), nil)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNilConfig))
 }
@@ -149,7 +148,7 @@ func TestGenerateKey_EmptyKeyID(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	_, err = svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		Algorithm: "ecdsa",
 	})
 	require.Error(t, err)
@@ -161,7 +160,7 @@ func TestGenerateKey_NonExistentBackend(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	_, err = svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		KeyID:     "test",
 		Algorithm: "ecdsa",
 		Backend:   "nonexistent",
@@ -280,7 +279,7 @@ func TestGetKey_EmptyKeyID(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.GetKey(context.Background(), "software", "")
+	_, err = svc.GetKey(systemCtx(), "software", "")
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrInvalidKeyID))
 }
@@ -290,7 +289,7 @@ func TestGetKey_KeyNotFound(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.GetKey(context.Background(), "software", "does-not-exist")
+	_, err = svc.GetKey(systemCtx(), "software", "does-not-exist")
 	require.Error(t, err)
 }
 
@@ -319,7 +318,7 @@ func TestDeleteKey_EmptyKeyID(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	err = svc.DeleteKey(context.Background(), "software", "")
+	err = svc.DeleteKey(systemCtx(), "software", "")
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrInvalidKeyID))
 }
@@ -329,7 +328,7 @@ func TestDeleteKey_KeyNotFound(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	err = svc.DeleteKey(context.Background(), "software", "ghost-key")
+	err = svc.DeleteKey(systemCtx(), "software", "ghost-key")
 	require.Error(t, err)
 }
 
@@ -340,7 +339,7 @@ func TestRotateKey_NilRequest(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.RotateKey(context.Background(), nil)
+	_, err = svc.RotateKey(systemCtx(), nil)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNilConfig))
 }
@@ -350,7 +349,7 @@ func TestRotateKey_EmptyKeyID(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.RotateKey(context.Background(), &transport.RotateKeyRequest{})
+	_, err = svc.RotateKey(systemCtx(), &transport.RotateKeyRequest{})
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrInvalidKeyID))
 }
@@ -439,7 +438,7 @@ func TestImportKey_NilRequest(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.ImportKey(context.Background(), nil)
+	_, err = svc.ImportKey(systemCtx(), nil)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNilConfig))
 }
@@ -449,7 +448,7 @@ func TestImportKey_EmptyKeyID(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.ImportKey(context.Background(), &transport.ImportKeyRequest{})
+	_, err = svc.ImportKey(systemCtx(), &transport.ImportKeyRequest{})
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrInvalidKeyID))
 }
@@ -459,7 +458,7 @@ func TestExportKey_NilRequest(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.ExportKey(context.Background(), nil)
+	_, err = svc.ExportKey(systemCtx(), nil)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNilConfig))
 }
@@ -469,7 +468,7 @@ func TestExportKey_EmptyKeyID(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.ExportKey(context.Background(), &transport.ExportKeyRequest{})
+	_, err = svc.ExportKey(systemCtx(), &transport.ExportKeyRequest{})
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrInvalidKeyID))
 }
@@ -479,7 +478,7 @@ func TestCopyKey_NilRequest(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.CopyKey(context.Background(), nil)
+	_, err = svc.CopyKey(systemCtx(), nil)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNilConfig))
 }
@@ -489,7 +488,7 @@ func TestCopyKey_EmptySourceKeyID(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.CopyKey(context.Background(), &transport.CopyKeyRequest{
+	_, err = svc.CopyKey(systemCtx(), &transport.CopyKeyRequest{
 		DestKeyID: "dest",
 	})
 	require.Error(t, err)
@@ -501,7 +500,7 @@ func TestGetImportParameters_NilRequest(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.GetImportParameters(context.Background(), nil)
+	_, err = svc.GetImportParameters(systemCtx(), nil)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNilConfig))
 }
@@ -511,7 +510,7 @@ func TestWrapKey_NilRequest(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.WrapKey(context.Background(), nil)
+	_, err = svc.WrapKey(systemCtx(), nil)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNilConfig))
 }
@@ -521,7 +520,7 @@ func TestUnwrapKey_NilRequest(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.UnwrapKey(context.Background(), nil)
+	_, err = svc.UnwrapKey(systemCtx(), nil)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNilConfig))
 }
@@ -583,7 +582,7 @@ func TestExportKey_NonExistentBackend(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.ExportKey(context.Background(), &transport.ExportKeyRequest{
+	_, err = svc.ExportKey(systemCtx(), &transport.ExportKeyRequest{
 		KeyID:   "key",
 		Backend: "nonexistent",
 	})
@@ -619,7 +618,7 @@ func TestRotateKey_NonExistentBackend(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.RotateKey(context.Background(), &transport.RotateKeyRequest{
+	_, err = svc.RotateKey(systemCtx(), &transport.RotateKeyRequest{
 		KeyID:   "key",
 		Backend: "nonexistent",
 	})
@@ -631,7 +630,7 @@ func TestServicerRotateKey_KeyNotFound(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.RotateKey(context.Background(), &transport.RotateKeyRequest{
+	_, err = svc.RotateKey(systemCtx(), &transport.RotateKeyRequest{
 		KeyID:   "ghost-key",
 		Backend: "software",
 	})
@@ -643,7 +642,7 @@ func TestRotateKey_DefaultBackend(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.RotateKey(context.Background(), &transport.RotateKeyRequest{
+	_, err = svc.RotateKey(systemCtx(), &transport.RotateKeyRequest{
 		KeyID: "ghost-key",
 	})
 	require.Error(t, err) // key not found
@@ -700,7 +699,7 @@ func TestCopyKey_EmptyDestKeyID(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.CopyKey(context.Background(), &transport.CopyKeyRequest{
+	_, err = svc.CopyKey(systemCtx(), &transport.CopyKeyRequest{
 		SourceKeyID: "src",
 	})
 	require.Error(t, err)
@@ -727,7 +726,7 @@ func TestCopyKey_NonExistentSourceBackend(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.CopyKey(context.Background(), &transport.CopyKeyRequest{
+	_, err = svc.CopyKey(systemCtx(), &transport.CopyKeyRequest{
 		SourceKeyID:   "src",
 		DestKeyID:     "dst",
 		SourceBackend: "nonexistent",
@@ -740,7 +739,7 @@ func TestCopyKey_NonExistentDestBackend(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.CopyKey(context.Background(), &transport.CopyKeyRequest{
+	_, err = svc.CopyKey(systemCtx(), &transport.CopyKeyRequest{
 		SourceKeyID: "src",
 		DestKeyID:   "dst",
 		DestBackend: "nonexistent",

@@ -419,7 +419,7 @@ func TestSign_NilRequest(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.Sign(context.Background(), nil)
+	_, err = svc.Sign(systemCtx(), nil)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrInvalidKeyAttributes))
 }
@@ -429,7 +429,7 @@ func TestServicerSign_KeyNotFound(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.Sign(context.Background(), &transport.SignRequest{
+	_, err = svc.Sign(systemCtx(), &transport.SignRequest{
 		Backend: "software",
 		KeyID:   "nonexistent",
 		Data:    []byte("data"),
@@ -442,7 +442,7 @@ func TestSign_NonExistentBackend(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.Sign(context.Background(), &transport.SignRequest{
+	_, err = svc.Sign(systemCtx(), &transport.SignRequest{
 		Backend: "nonexistent",
 		KeyID:   "key",
 		Data:    []byte("data"),
@@ -548,7 +548,7 @@ func TestVerify_NilRequest(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.Verify(context.Background(), nil)
+	_, err = svc.Verify(systemCtx(), nil)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrInvalidKeyAttributes))
 }
@@ -560,7 +560,7 @@ func TestEncrypt_NilRequest(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.Encrypt(context.Background(), nil)
+	_, err = svc.Encrypt(systemCtx(), nil)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrInvalidKeyAttributes))
 }
@@ -570,7 +570,7 @@ func TestDecrypt_NilRequest(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.Decrypt(context.Background(), nil)
+	_, err = svc.Decrypt(systemCtx(), nil)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrInvalidKeyAttributes))
 }
@@ -582,7 +582,7 @@ func TestEncryptAsym_NilRequest(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.EncryptAsym(context.Background(), nil)
+	_, err = svc.EncryptAsym(systemCtx(), nil)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrInvalidKeyAttributes))
 }
@@ -592,7 +592,7 @@ func TestEncryptAsym_NonExistentBackend(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.EncryptAsym(context.Background(), &transport.EncryptAsymRequest{
+	_, err = svc.EncryptAsym(systemCtx(), &transport.EncryptAsymRequest{
 		Backend:   "nonexistent",
 		KeyID:     "key",
 		Plaintext: []byte("data"),
@@ -650,7 +650,7 @@ func TestEncryptAsym_NonRSAKey(t *testing.T) {
 func newOAEPTestKey(t *testing.T, software *mockKeyStore, cn string) *rsa.PublicKey {
 	t.Helper()
 
-	key, err := software.GenerateRSA(context.Background(), &types.KeyAttributes{
+	key, err := software.GenerateRSA(systemCtx(), &types.KeyAttributes{
 		CN:            cn,
 		KeyAlgorithm:  x509.RSA,
 		RSAAttributes: &types.RSAAttributes{KeySize: 2048},
@@ -1068,7 +1068,7 @@ func TestDeriveKeyECDH_KeyLengthExceedsMaximum(t *testing.T) {
 	require.NoError(t, err)
 
 	t.Run("one byte over the maximum", func(t *testing.T) {
-		_, err := svc.DeriveKeyECDH(context.Background(), &transport.DeriveKeyECDHRequest{
+		_, err := svc.DeriveKeyECDH(systemCtx(), &transport.DeriveKeyECDHRequest{
 			Backend:       "software",
 			KeyID:         "nonexistent-key",
 			PeerPublicKey: []byte("not-a-real-point"),
@@ -1081,7 +1081,7 @@ func TestDeriveKeyECDH_KeyLengthExceedsMaximum(t *testing.T) {
 	})
 
 	t.Run("the go-xkms#1259 report's own value", func(t *testing.T) {
-		_, err := svc.DeriveKeyECDH(context.Background(), &transport.DeriveKeyECDHRequest{
+		_, err := svc.DeriveKeyECDH(systemCtx(), &transport.DeriveKeyECDHRequest{
 			Backend:       "software",
 			KeyID:         "nonexistent-key",
 			PeerPublicKey: []byte("not-a-real-point"),
@@ -1099,7 +1099,7 @@ func TestDeriveKey_HKDF_Success(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	resp, err := svc.DeriveKey(context.Background(), &transport.DeriveKeyRequest{
+	resp, err := svc.DeriveKey(systemCtx(), &transport.DeriveKeyRequest{
 		Algorithm:        "hkdf",
 		InputKeyMaterial: []byte("secret-input-key-material-32byte"),
 		Salt:             []byte("salt-value"),
@@ -1117,7 +1117,7 @@ func TestDeriveKey_DefaultAlgorithm(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	resp, err := svc.DeriveKey(context.Background(), &transport.DeriveKeyRequest{
+	resp, err := svc.DeriveKey(systemCtx(), &transport.DeriveKeyRequest{
 		InputKeyMaterial: []byte("key-material-for-derivation"),
 		KeyLength:        16,
 	})
@@ -1130,7 +1130,7 @@ func TestDeriveKey_NilRequest(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.DeriveKey(context.Background(), nil)
+	_, err = svc.DeriveKey(systemCtx(), nil)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrInvalidKeyAttributes))
 }
@@ -1140,7 +1140,7 @@ func TestDeriveKey_UnsupportedAlgorithm(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.DeriveKey(context.Background(), &transport.DeriveKeyRequest{
+	_, err = svc.DeriveKey(systemCtx(), &transport.DeriveKeyRequest{
 		Algorithm:        "unsupported-kdf",
 		InputKeyMaterial: []byte("ikm"),
 	})
@@ -1153,7 +1153,7 @@ func TestDeriveKey_NoInputKeyMaterial(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.DeriveKey(context.Background(), &transport.DeriveKeyRequest{
+	_, err = svc.DeriveKey(systemCtx(), &transport.DeriveKeyRequest{
 		Algorithm: "hkdf",
 	})
 	require.Error(t, err)
@@ -1166,7 +1166,7 @@ func TestDeriveKey_DefaultKeyLength(t *testing.T) {
 	require.NoError(t, err)
 
 	// KeyLength <= 0 defaults to 32
-	resp, err := svc.DeriveKey(context.Background(), &transport.DeriveKeyRequest{
+	resp, err := svc.DeriveKey(systemCtx(), &transport.DeriveKeyRequest{
 		Algorithm:        "hkdf",
 		InputKeyMaterial: []byte("key-material-for-derivation-test"),
 	})
@@ -1179,7 +1179,7 @@ func TestDeriveKey_SP800108Counter(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	resp, err := svc.DeriveKey(context.Background(), &transport.DeriveKeyRequest{
+	resp, err := svc.DeriveKey(systemCtx(), &transport.DeriveKeyRequest{
 		Algorithm:        "sp800-108-counter",
 		InputKeyMaterial: []byte("secret-input-key-material-32byte"),
 		Label:            []byte("test-label"),
@@ -1201,7 +1201,7 @@ func TestDeriveKey_KeyLengthExceedsMaximum(t *testing.T) {
 	require.NoError(t, err)
 
 	t.Run("one byte over the maximum", func(t *testing.T) {
-		_, err := svc.DeriveKey(context.Background(), &transport.DeriveKeyRequest{
+		_, err := svc.DeriveKey(systemCtx(), &transport.DeriveKeyRequest{
 			Algorithm:        "hkdf",
 			InputKeyMaterial: []byte("secret-input-key-material-32byte"),
 			KeyLength:        types.MaxDerivedKeyLength + 1,
@@ -1213,7 +1213,7 @@ func TestDeriveKey_KeyLengthExceedsMaximum(t *testing.T) {
 	})
 
 	t.Run("the go-xkms#1259 report's own value", func(t *testing.T) {
-		_, err := svc.DeriveKey(context.Background(), &transport.DeriveKeyRequest{
+		_, err := svc.DeriveKey(systemCtx(), &transport.DeriveKeyRequest{
 			Algorithm:        "sp800-108-counter",
 			InputKeyMaterial: []byte("secret-input-key-material-32byte"),
 			Label:            []byte("test-label"),
@@ -1261,7 +1261,7 @@ func TestEncrypt_NonExistentBackend(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.Encrypt(context.Background(), &transport.EncryptRequest{
+	_, err = svc.Encrypt(systemCtx(), &transport.EncryptRequest{
 		Backend:   "nonexistent",
 		KeyID:     "key",
 		Plaintext: []byte("data"),
@@ -1274,7 +1274,7 @@ func TestServicerEncrypt_KeyNotFound(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.Encrypt(context.Background(), &transport.EncryptRequest{
+	_, err = svc.Encrypt(systemCtx(), &transport.EncryptRequest{
 		Backend:   "software",
 		KeyID:     "ghost-key",
 		Plaintext: []byte("data"),
@@ -1323,10 +1323,10 @@ func newCBCTestBackend(t *testing.T) (*mockKeyStore, *types.KeyAttributes, []byt
 		StoreType:          types.ParseStoreType("software"),
 		SymmetricAlgorithm: types.SymmetricAES256GCM,
 	}
-	_, err = symBackend.GenerateSymmetricKey(context.Background(), attrs)
+	_, err = symBackend.GenerateSymmetricKey(systemCtx(), attrs)
 	require.NoError(t, err)
 
-	rawKey, err := symBackend.GetSymmetricKey(context.Background(), attrs)
+	rawKey, err := symBackend.GetSymmetricKey(systemCtx(), attrs)
 	require.NoError(t, err)
 	keyBytes, err := rawKey.Raw()
 	require.NoError(t, err)
@@ -1663,7 +1663,7 @@ func TestDecrypt_NonExistentBackend(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.Decrypt(context.Background(), &transport.DecryptRequest{
+	_, err = svc.Decrypt(systemCtx(), &transport.DecryptRequest{
 		Backend:    "nonexistent",
 		KeyID:      "key",
 		Ciphertext: []byte("data"),
@@ -1676,7 +1676,7 @@ func TestServicerDecrypt_KeyNotFound(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.Decrypt(context.Background(), &transport.DecryptRequest{
+	_, err = svc.Decrypt(systemCtx(), &transport.DecryptRequest{
 		Backend:    "software",
 		KeyID:      "ghost-key",
 		Ciphertext: []byte("data"),
@@ -1689,7 +1689,7 @@ func TestVerify_NonExistentBackend(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.Verify(context.Background(), &transport.VerifyRequest{
+	_, err = svc.Verify(systemCtx(), &transport.VerifyRequest{
 		Backend:   "nonexistent",
 		KeyID:     "key",
 		Data:      []byte("data"),
@@ -1703,7 +1703,7 @@ func TestServicerVerify_KeyNotFound(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.Verify(context.Background(), &transport.VerifyRequest{
+	_, err = svc.Verify(systemCtx(), &transport.VerifyRequest{
 		Backend:   "software",
 		KeyID:     "ghost-key",
 		Data:      []byte("data"),
@@ -1717,7 +1717,7 @@ func TestEncryptAsym_KeyNotFound(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.EncryptAsym(context.Background(), &transport.EncryptAsymRequest{
+	_, err = svc.EncryptAsym(systemCtx(), &transport.EncryptAsymRequest{
 		Backend:   "software",
 		KeyID:     "ghost-key",
 		Plaintext: []byte("data"),
@@ -2327,7 +2327,7 @@ func TestDeriveKey_UnrelatedDerivationFailureIsNotClassifiedAsNotSupported(t *te
 	require.True(t, ok)
 	store.backend = &derivationRefusalProvider{SymmetricKeyDeriver: realDeriver, err: errors.New("hsm session lost")}
 
-	_, err = svc.DeriveKey(context.Background(), &transport.DeriveKeyRequest{
+	_, err = svc.DeriveKey(systemCtx(), &transport.DeriveKeyRequest{
 		Backend: "software",
 		KeyID:   attrs.CN,
 		Hash:    "SHA-256",
