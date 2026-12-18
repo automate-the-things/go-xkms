@@ -401,8 +401,11 @@ func TestVirtualTPMAppraisal_Record(t *testing.T) {
 		HostEK:                  hostEK.Raw,
 		HostAK:                  hostAK.Certificate.Raw,
 		HostResult: appraisal.AttestationResult{
-			ID:       "host-appraisal-1",
-			Verified: true,
+			ID: "host-appraisal-1",
+			// The host EK chains to the tenant's ek-root, the manufacturer:
+			// the host appraisal stored a hardware-rooted, affirming result.
+			RootClass: claims.RootHardwareRooted,
+			Verified:  true,
 			Checks: []appraisal.AppraisalCheck{
 				{Name: appraisal.AppraisalCheckAKCertificate, Outcome: appraisal.AppraisalPass},
 				{Name: appraisal.AppraisalCheckQuote, Outcome: appraisal.AppraisalPass},
