@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/staticpw"
 )
 
@@ -146,9 +147,9 @@ func TestPasswordVault_Refusals(t *testing.T) {
 	noIdentity := context.Background()
 
 	_, err := svc.PasswordVaultStatus(noIdentity)
-	assert.ErrorIs(t, err, ErrOperationNotSupported, "the unscoped store has no vault")
+	assert.ErrorIs(t, err, auth.ErrUnauthenticated, "no identity is refused, never the unscoped store")
 	_, err = svc.PasswordVaultEnroll(noIdentity, &transport.PasswordVaultEnrollRequest{PasswordVaultCredential: testVaultPassphrase})
-	assert.ErrorIs(t, err, ErrOperationNotSupported)
+	assert.ErrorIs(t, err, auth.ErrUnauthenticated)
 
 	_, err = svc.PasswordVaultEnroll(ctx, nil)
 	assert.ErrorIs(t, err, ErrNilRequest)

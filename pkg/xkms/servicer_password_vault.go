@@ -131,6 +131,9 @@ func enrollResponse(res *staticpw.EnrollResult) *transport.PasswordVaultEnrollRe
 // passkey's credential ID and PRF salt are what a client needs to evaluate
 // hmac-secret before unlocking.
 func (s *XKMSService) PasswordVaultStatus(ctx context.Context) (*transport.PasswordVaultStatusResponse, error) {
+	if err := requireIdentity(ctx, "password vault status"); err != nil {
+		return nil, err
+	}
 	manager, tenantID, subject, err := s.vaultCaller(ctx)
 	if err != nil {
 		return nil, err
@@ -155,6 +158,9 @@ func (s *XKMSService) PasswordVaultStatus(ctx context.Context) (*transport.Passw
 // initializes the caller's vault and returns the one-time recovery code;
 // later enrollments need the caller's session open.
 func (s *XKMSService) PasswordVaultEnroll(ctx context.Context, req *transport.PasswordVaultEnrollRequest) (*transport.PasswordVaultEnrollResponse, error) {
+	if err := requireIdentity(ctx, "password vault enroll"); err != nil {
+		return nil, err
+	}
 	manager, tenantID, subject, err := s.vaultCaller(ctx)
 	if err != nil {
 		return nil, err
@@ -178,6 +184,9 @@ func (s *XKMSService) PasswordVaultEnroll(ctx context.Context, req *transport.Pa
 // factor req.FactorID, of the same type; the old secret stops working. The
 // DEK itself never changes. The caller's session must be open.
 func (s *XKMSService) PasswordVaultRotate(ctx context.Context, req *transport.PasswordVaultRotateRequest) (*transport.PasswordVaultEnrollResponse, error) {
+	if err := requireIdentity(ctx, "password vault rotate"); err != nil {
+		return nil, err
+	}
 	manager, tenantID, subject, err := s.vaultCaller(ctx)
 	if err != nil {
 		return nil, err
@@ -201,6 +210,9 @@ func (s *XKMSService) PasswordVaultRotate(ctx context.Context, req *transport.Pa
 // must be open; the recovery code and the last passphrase or passkey cannot
 // be removed.
 func (s *XKMSService) PasswordVaultRemoveFactor(ctx context.Context, req *transport.PasswordVaultRemoveFactorRequest) error {
+	if err := requireIdentity(ctx, "password vault remove factor"); err != nil {
+		return err
+	}
 	manager, tenantID, subject, err := s.vaultCaller(ctx)
 	if err != nil {
 		return err
@@ -215,6 +227,9 @@ func (s *XKMSService) PasswordVaultRemoveFactor(ctx context.Context, req *transp
 // new passphrase or passkey, replaces the code with a new one (returned,
 // shown once) and opens the session.
 func (s *XKMSService) PasswordVaultRecover(ctx context.Context, req *transport.PasswordVaultRecoverRequest) (*transport.PasswordVaultEnrollResponse, error) {
+	if err := requireIdentity(ctx, "password vault recover"); err != nil {
+		return nil, err
+	}
 	manager, tenantID, subject, err := s.vaultCaller(ctx)
 	if err != nil {
 		return nil, err
