@@ -156,16 +156,18 @@ func (startupFormatsVerifier) VerifyAttestationObject(*deviceattest01.Attestatio
 func (startupFormatsVerifier) VerifyAKCertificateChain([][]byte) error { return nil }
 func (v startupFormatsVerifier) Formats() *format.Registry             { return v.formats }
 
-// TestChallengeProblem_NamesAStartupFormatWithoutAVerifier: the start-up
-// registry carries android-key-attestation without a verifier; a
-// device-attest-01 response in that format is refused naming it, not with a
-// generic incorrectResponse (#3425).
-func TestChallengeProblem_NamesAStartupFormatWithoutAVerifier(t *testing.T) {
+// TestChallengeProblem_NamesAStartupFormatWithoutADeviceAttest01Verifier: the
+// start-up registry's android-key-attestation verifier checks SignCSR
+// evidence, not device-attest-01 evidence; a device-attest-01 response in that
+// format is refused naming it, not with a generic incorrectResponse (#3425).
+func TestChallengeProblem_NamesAStartupFormatWithoutADeviceAttest01Verifier(t *testing.T) {
 	formats, err := compose.BuildAttestationFormats()
 	require.NoError(t, err)
 	entry, err := formats.Lookup(format.Name(attestation.FormatAndroidKey))
 	require.NoError(t, err)
-	require.Nil(t, entry.Verifier, "the start-up android entry has no device-attest-01 verifier")
+	require.NotNil(t, entry.Verifier, "the start-up android entry has a verifier")
+	_, verifiesDeviceAttest01 := entry.Verifier.(deviceattest01.CSRBinder)
+	require.False(t, verifiesDeviceAttest01, "the start-up android entry has no device-attest-01 verifier")
 
 	payload, err := deviceattest01.EncodeAttestationRequest(&deviceattest01.AttestationObject{Format: string(attestation.FormatAndroidKey)})
 	require.NoError(t, err)
