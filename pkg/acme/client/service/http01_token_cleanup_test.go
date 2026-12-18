@@ -266,6 +266,38 @@ func TestCleanupHTTP01TokenFile_TransientRestoreFailureRetried(t *testing.T) {
 	assert.False(t, http01Registered(webroot, token))
 }
 
+
+// A restore that failed transiently is retried by the next setup in the
+// same webroot, whatever its token: ACME tokens are not reused, so waiting
+// for a setup of the same pair would leave the replacement out of service.
+func TestWriteHTTP01TokenFile_RetriesPendingRestoreInSameWebroot(t *testing.T) {
+	restoreHTTP01Seams(t)
+	webroot := t.TempDir()
+	const token = "restore-pending"
+	tokenPath := http01ChallengePath(webroot, token)
+	require.NoError(t, WriteHTTP01TokenFile(webroot, token, "ka", testLogger()))
+
+	swapDuringMove(t, tokenPath, "replacement")
+	real := http01RestoreAside
+	failed := false
+	http01RestoreAside = func(stagingfd int, aside string, dirfd int, tok string) error {
+		if !failed {
+			failed = true
+			return fmt.Errorf("injected: %w", os.ErrPermission)
+		}
+		return real(stagingfd, aside, dirfd, tok)
+	}
+	CleanupHTTP01TokenFile(webroot, token, testLogger())
+	require.True(t, failed)
+	require.True(t, http01Registered(webroot, token))
+
+	require.NoError(t, WriteHTTP01TokenFile(webroot, "next-token", "ka", testLogger()))
+	assert.Equal(t, "replacement", readString(t, tokenPath), "the next setup in the webroot puts the replacement back")
+	assert.False(t, http01Registered(webroot, token))
+	CleanupHTTP01TokenFile(webroot, "next-token", testLogger())
+	assertNoAsideEntries(t, filepath.Dir(tokenPath))
+}
+
 // TestCleanupHTTP01TokenFile_BoundToOwnRegistration: a public cleanup fails
 // transiently, a managed request then sets up the same pair (finishing the
 // pending removal first), and the public cleanup is retried: it leaves the
