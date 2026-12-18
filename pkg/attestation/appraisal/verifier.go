@@ -1219,6 +1219,10 @@ func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, ch
 	if err != nil {
 		return nil, nil, AppraisalCheck{Name: AppraisalCheckAKCertificate, Outcome: AppraisalForged, Reason: "attestation key certificate does not parse: " + err.Error()}, "", nil
 	}
+	// A withdrawn certificate establishes nothing as a supplied
+	// intermediate either: a path through it is no path, whichever
+	// still-endorsed root it ends at.
+	extra = withoutWithdrawn(extra, withdrawn)
 	key, root, err := akchain.Verify(leaf, extra, akchain.Options{Roots: pool, Now: now})
 	if err != nil {
 		return nil, nil, evidenceCheck(AppraisalCheckAKCertificate, err), "", nil
