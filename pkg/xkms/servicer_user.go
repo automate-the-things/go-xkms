@@ -100,6 +100,9 @@ func (s *XKMSService) roleNameToID(ctx context.Context, tenantID, name string) (
 // identity has no email an invitation could be sent to, so it is created
 // ACTIVE with no invitation, exactly as before this change.
 func (s *XKMSService) CreateUser(ctx context.Context, req *transport.CreateUserRequest) (*transport.GetUserResponse, error) {
+	if err := requireIdentity(ctx, "create user"); err != nil {
+		return nil, err
+	}
 	if s.users == nil {
 		return nil, ErrNotConfigured
 	}
@@ -246,6 +249,9 @@ func (s *XKMSService) rollbackCreatedUser(ctx context.Context, id uint64) {
 
 // ListUsers returns all xkms users.
 func (s *XKMSService) ListUsers(ctx context.Context, opts ...transport.ListOption) (*transport.ListUsersResponse, error) {
+	if err := requireIdentity(ctx, "list users"); err != nil {
+		return nil, err
+	}
 	if s.users == nil {
 		return nil, ErrNotConfigured
 	}
@@ -264,6 +270,9 @@ func (s *XKMSService) ListUsers(ctx context.Context, opts ...transport.ListOptio
 
 // GetUser returns information about a specific xkms user.
 func (s *XKMSService) GetUser(ctx context.Context, username string) (*transport.GetUserResponse, error) {
+	if err := requireIdentity(ctx, "get user"); err != nil {
+		return nil, err
+	}
 	if s.users == nil {
 		return nil, ErrNotConfigured
 	}
@@ -280,6 +289,9 @@ func (s *XKMSService) GetUser(ctx context.Context, username string) (*transport.
 
 // DeleteUser removes an xkms user.
 func (s *XKMSService) DeleteUser(ctx context.Context, username string) error {
+	if err := requireIdentity(ctx, "delete user"); err != nil {
+		return err
+	}
 	if s.users == nil {
 		return ErrNotConfigured
 	}
@@ -296,6 +308,9 @@ func (s *XKMSService) DeleteUser(ctx context.Context, username string) error {
 
 // EnableUser enables a previously disabled xkms user account.
 func (s *XKMSService) EnableUser(ctx context.Context, username string) error {
+	if err := requireIdentity(ctx, "enable user"); err != nil {
+		return err
+	}
 	if s.users == nil {
 		return ErrNotConfigured
 	}
@@ -311,6 +326,9 @@ func (s *XKMSService) EnableUser(ctx context.Context, username string) error {
 
 // DisableUser disables an xkms user account, preventing authentication.
 func (s *XKMSService) DisableUser(ctx context.Context, username string) error {
+	if err := requireIdentity(ctx, "disable user"); err != nil {
+		return err
+	}
 	if s.users == nil {
 		return ErrNotConfigured
 	}
@@ -354,6 +372,9 @@ func (s *XKMSService) revokeUserSessions(ctx context.Context, u *qrdbtransport.U
 // added through the qrdb user client. notAfterUnix is the certificate's
 // expiry as a Unix timestamp (zero if unknown).
 func (s *XKMSService) BindUserCert(ctx context.Context, username, thumbprint string, notAfterUnix int64) error {
+	if err := requireIdentity(ctx, "bind user cert"); err != nil {
+		return err
+	}
 	if s.users == nil {
 		return ErrNotConfigured
 	}
@@ -371,6 +392,9 @@ func (s *XKMSService) BindUserCert(ctx context.Context, username, thumbprint str
 // user. Credential records live in the WebAuthn relying-party store; this
 // surface reports the user's enrolled credentials.
 func (s *XKMSService) ListUserCredentials(ctx context.Context, username string) (*transport.ListUserCredentialsResponse, error) {
+	if err := requireIdentity(ctx, "list user credentials"); err != nil {
+		return nil, err
+	}
 	if s.users == nil {
 		return nil, ErrNotConfigured
 	}

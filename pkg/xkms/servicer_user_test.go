@@ -251,7 +251,7 @@ func TestUserToTransport_ResolvesEveryRoleName(t *testing.T) {
 		return &qrdbtransport.Role{ID: id, Name: names[id]}, nil
 	}
 
-	info, err := svc.userToTransport(context.Background(), &qrdbtransport.User{
+	info, err := svc.userToTransport(systemCtx(), &qrdbtransport.User{
 		Username:  "alice",
 		Lifecycle: string(qrdbsdk.LifecycleActive),
 		RoleIDs:   []string{"role-1", "role-2"},
@@ -266,7 +266,7 @@ func TestUserToTransport_ResolvesEveryRoleName(t *testing.T) {
 func TestUserToTransport_NoRoles(t *testing.T) {
 	svc, _, _ := setupServiceWithUserClients(t)
 
-	info, err := svc.userToTransport(context.Background(), &qrdbtransport.User{
+	info, err := svc.userToTransport(systemCtx(), &qrdbtransport.User{
 		Username:  "bob",
 		Lifecycle: string(qrdbsdk.LifecycleDisabled),
 	})
@@ -285,7 +285,7 @@ func TestUserToTransport_RoleLookupErrorFails(t *testing.T) {
 		return nil, storeErr
 	}
 
-	_, err := svc.userToTransport(context.Background(), &qrdbtransport.User{
+	_, err := svc.userToTransport(systemCtx(), &qrdbtransport.User{
 		Username: "carol",
 		RoleIDs:  []string{"missing"},
 	})
@@ -305,7 +305,7 @@ func TestUserToTransport_RoleLookupErrorFails(t *testing.T) {
 func TestRoleNameToID_EmptyNameResolvesEmptyID(t *testing.T) {
 	svc, _, _ := setupServiceWithUserClients(t)
 
-	id, err := svc.roleNameToID(context.Background(), "", "")
+	id, err := svc.roleNameToID(systemCtx(), "", "")
 	require.NoError(t, err)
 	assert.Empty(t, id)
 }
@@ -318,7 +318,7 @@ func TestRoleNameToID_BuiltInRoleIsSystemRoleID(t *testing.T) {
 		return nil, nil
 	}
 
-	id, err := svc.roleNameToID(context.Background(), "acme", qrdbsdk.RoleNameAdmin)
+	id, err := svc.roleNameToID(systemCtx(), "acme", qrdbsdk.RoleNameAdmin)
 	require.NoError(t, err)
 	assert.Equal(t, qrdbsdk.SystemRoleID("acme", qrdbsdk.RoleNameAdmin), id)
 }
@@ -326,7 +326,7 @@ func TestRoleNameToID_BuiltInRoleIsSystemRoleID(t *testing.T) {
 func TestRoleNameToID_BuiltInRoleUsesContextTenant(t *testing.T) {
 	svc, _, _ := setupServiceWithUserClients(t)
 
-	ctx := qrdbsdk.ContextWithTenant(context.Background(), "acme")
+	ctx := qrdbsdk.ContextWithTenant(systemCtx(), "acme")
 	id, err := svc.roleNameToID(ctx, "", qrdbsdk.RoleNameOperator)
 	require.NoError(t, err)
 	assert.Equal(t, qrdbsdk.SystemRoleID("acme", qrdbsdk.RoleNameOperator), id)
@@ -341,7 +341,7 @@ func TestRoleNameToID_CustomRoleByName(t *testing.T) {
 		return &qrdbtransport.Role{ID: "id-custom", Name: req.Name}, nil
 	}
 
-	id, err := svc.roleNameToID(context.Background(), "acme", "custom-ops")
+	id, err := svc.roleNameToID(systemCtx(), "acme", "custom-ops")
 	require.NoError(t, err)
 	assert.Equal(t, "id-custom", id)
 }
@@ -353,7 +353,7 @@ func TestRoleNameToID_UnknownRole(t *testing.T) {
 		return nil, &qrdbsdk.RoleNotFoundError{}
 	}
 
-	id, err := svc.roleNameToID(context.Background(), "", "ghost")
+	id, err := svc.roleNameToID(systemCtx(), "", "ghost")
 	require.Error(t, err)
 	assert.Empty(t, id)
 
@@ -371,7 +371,7 @@ func TestRoleNameToID_LookupError(t *testing.T) {
 		return nil, errors.New("role backend down")
 	}
 
-	_, err := svc.roleNameToID(context.Background(), "", "custom-ops")
+	_, err := svc.roleNameToID(systemCtx(), "", "custom-ops")
 	var opErr *ErrUserOperation
 	require.ErrorAs(t, err, &opErr)
 	assert.Equal(t, "resolve role", opErr.Operation)
@@ -401,7 +401,7 @@ func TestCreateUser_Success(t *testing.T) {
 		}, nil
 	}
 
-	resp, err := svc.CreateUser(context.Background(), &transport.CreateUserRequest{
+	resp, err := svc.CreateUser(systemCtx(), &transport.CreateUserRequest{
 		Username:    "dave",
 		Email:       "dave@example.com",
 		DisplayName: "Dave Doe",
@@ -428,7 +428,7 @@ func TestCreateUser_ProjectionErrorRollsBack(t *testing.T) {
 		return nil
 	}
 
-	_, err := svc.CreateUser(context.Background(), &transport.CreateUserRequest{
+	_, err := svc.CreateUser(systemCtx(), &transport.CreateUserRequest{
 		Username: "erin",
 		Email:    "erin@example.com",
 		Role:     qrdbsdk.RoleNameOperator,
@@ -448,7 +448,7 @@ func TestCreateUser_NoRoleAssigned(t *testing.T) {
 		return &qrdbtransport.User{Username: "noroles"}, nil
 	}
 
-	resp, err := svc.CreateUser(context.Background(), &transport.CreateUserRequest{Username: "noroles", Email: "noroles@example.com"})
+	resp, err := svc.CreateUser(systemCtx(), &transport.CreateUserRequest{Username: "noroles", Email: "noroles@example.com"})
 	require.NoError(t, err)
 	assert.Equal(t, "noroles", resp.User.Username)
 	assert.Empty(t, resp.User.Roles)
@@ -461,7 +461,7 @@ func TestCreateUser_RoleResolutionError(t *testing.T) {
 		return nil, &qrdbsdk.RoleNotFoundError{}
 	}
 
-	_, err := svc.CreateUser(context.Background(), &transport.CreateUserRequest{Username: "x", Email: "x@example.com", Role: "nope"})
+	_, err := svc.CreateUser(systemCtx(), &transport.CreateUserRequest{Username: "x", Email: "x@example.com", Role: "nope"})
 	var unknown *ErrUnknownRole
 	require.ErrorAs(t, err, &unknown)
 }
@@ -473,7 +473,7 @@ func TestCreateUser_CreateError(t *testing.T) {
 		return nil, errors.New("duplicate username")
 	}
 
-	_, err := svc.CreateUser(context.Background(), &transport.CreateUserRequest{Username: "dupe", Email: "dupe@example.com"})
+	_, err := svc.CreateUser(systemCtx(), &transport.CreateUserRequest{Username: "dupe", Email: "dupe@example.com"})
 	var opErr *ErrUserOperation
 	require.ErrorAs(t, err, &opErr)
 	assert.Equal(t, "create user", opErr.Operation)
@@ -484,7 +484,7 @@ func TestCreateUser_NotConfigured(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.CreateUser(context.Background(), &transport.CreateUserRequest{Username: "x"})
+	_, err = svc.CreateUser(systemCtx(), &transport.CreateUserRequest{Username: "x"})
 	assert.ErrorIs(t, err, ErrNotConfigured)
 }
 
@@ -502,7 +502,7 @@ func TestCreateUser_MintsInviteForEmailAccount(t *testing.T) {
 		}, nil
 	}
 
-	resp, err := svc.CreateUser(context.Background(), &transport.CreateUserRequest{
+	resp, err := svc.CreateUser(systemCtx(), &transport.CreateUserRequest{
 		Username: "erin", Email: "erin@example.com",
 	})
 	require.NoError(t, err)
@@ -524,7 +524,7 @@ func TestCreateUser_WithoutEmailLoginKeyMintsNoInvite(t *testing.T) {
 		return &qrdbtransport.User{ID: 8, Username: "bootstrap", Lifecycle: string(qrdbsdk.LifecycleActive)}, nil
 	}
 
-	resp, err := svc.CreateUser(context.Background(), &transport.CreateUserRequest{
+	resp, err := svc.CreateUser(systemCtx(), &transport.CreateUserRequest{
 		Username: "bootstrap", WithoutEmailLoginKey: true,
 	})
 	require.NoError(t, err)
@@ -547,7 +547,7 @@ func TestCreateUser_InviteStoreNotConfigured(t *testing.T) {
 	}
 	svc.SetUserClients(users, &mockRoleClient{})
 
-	_, err = svc.CreateUser(context.Background(), &transport.CreateUserRequest{
+	_, err = svc.CreateUser(systemCtx(), &transport.CreateUserRequest{
 		Username: "x", Email: "x@example.com",
 	})
 	require.ErrorIs(t, err, ErrNotConfigured)
@@ -576,7 +576,7 @@ func TestCreateUser_RollsBackOnInviteMintFailure(t *testing.T) {
 		return nil
 	}
 
-	_, err = svc.CreateUser(context.Background(), &transport.CreateUserRequest{
+	_, err = svc.CreateUser(systemCtx(), &transport.CreateUserRequest{
 		Username: "frank", Email: "frank@example.com",
 	})
 	require.Error(t, err)
@@ -600,7 +600,7 @@ func TestListUsers_Success(t *testing.T) {
 		}}, nil
 	}
 
-	resp, err := svc.ListUsers(context.Background())
+	resp, err := svc.ListUsers(systemCtx())
 	require.NoError(t, err)
 	require.Len(t, resp.Users, 2)
 	assert.Equal(t, "u1", resp.Users[0].Username)
@@ -616,7 +616,7 @@ func TestListUsers_Error(t *testing.T) {
 		return nil, errors.New("list failed")
 	}
 
-	_, err := svc.ListUsers(context.Background())
+	_, err := svc.ListUsers(systemCtx())
 	var opErr *ErrUserOperation
 	require.ErrorAs(t, err, &opErr)
 	assert.Equal(t, "list users", opErr.Operation)
@@ -627,7 +627,7 @@ func TestListUsers_NotConfigured(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.ListUsers(context.Background())
+	_, err = svc.ListUsers(systemCtx())
 	assert.ErrorIs(t, err, ErrNotConfigured)
 }
 
@@ -643,7 +643,7 @@ func TestGetUser_Success(t *testing.T) {
 		return &qrdbtransport.User{Username: "alice", Lifecycle: string(qrdbsdk.LifecycleActive)}, nil
 	}
 
-	resp, err := svc.GetUser(context.Background(), "alice")
+	resp, err := svc.GetUser(systemCtx(), "alice")
 	require.NoError(t, err)
 	assert.Equal(t, "alice", resp.User.Username)
 	assert.True(t, resp.User.Enabled)
@@ -656,7 +656,7 @@ func TestGetUser_Error(t *testing.T) {
 		return nil, errors.New("not found")
 	}
 
-	_, err := svc.GetUser(context.Background(), "ghost")
+	_, err := svc.GetUser(systemCtx(), "ghost")
 	var opErr *ErrUserOperation
 	require.ErrorAs(t, err, &opErr)
 	assert.Equal(t, "get user", opErr.Operation)
@@ -667,7 +667,7 @@ func TestGetUser_NotConfigured(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.GetUser(context.Background(), "alice")
+	_, err = svc.GetUser(systemCtx(), "alice")
 	assert.ErrorIs(t, err, ErrNotConfigured)
 }
 
@@ -687,7 +687,7 @@ func TestDeleteUser_Success(t *testing.T) {
 		return nil
 	}
 
-	require.NoError(t, svc.DeleteUser(context.Background(), "alice"))
+	require.NoError(t, svc.DeleteUser(systemCtx(), "alice"))
 	assert.Equal(t, uint64(1), deleted)
 }
 
@@ -698,7 +698,7 @@ func TestDeleteUser_LookupError(t *testing.T) {
 		return nil, errors.New("missing")
 	}
 
-	err := svc.DeleteUser(context.Background(), "ghost")
+	err := svc.DeleteUser(systemCtx(), "ghost")
 	var opErr *ErrUserOperation
 	require.ErrorAs(t, err, &opErr)
 	assert.Equal(t, "get user for deletion", opErr.Operation)
@@ -714,7 +714,7 @@ func TestDeleteUser_DeleteError(t *testing.T) {
 		return errors.New("delete blocked")
 	}
 
-	err := svc.DeleteUser(context.Background(), "alice")
+	err := svc.DeleteUser(systemCtx(), "alice")
 	var opErr *ErrUserOperation
 	require.ErrorAs(t, err, &opErr)
 	assert.Equal(t, "delete user", opErr.Operation)
@@ -725,7 +725,7 @@ func TestDeleteUser_NotConfigured(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	assert.ErrorIs(t, svc.DeleteUser(context.Background(), "alice"), ErrNotConfigured)
+	assert.ErrorIs(t, svc.DeleteUser(systemCtx(), "alice"), ErrNotConfigured)
 }
 
 // ============================================================================
@@ -744,7 +744,7 @@ func TestEnableUser_Success(t *testing.T) {
 		return nil
 	}
 
-	require.NoError(t, svc.EnableUser(context.Background(), "alice"))
+	require.NoError(t, svc.EnableUser(systemCtx(), "alice"))
 	assert.Equal(t, uint64(9), enabled)
 }
 
@@ -755,7 +755,7 @@ func TestEnableUser_LookupError(t *testing.T) {
 		return nil, errors.New("missing")
 	}
 
-	err := svc.EnableUser(context.Background(), "x")
+	err := svc.EnableUser(systemCtx(), "x")
 	var opErr *ErrUserOperation
 	require.ErrorAs(t, err, &opErr)
 	assert.Equal(t, "get user", opErr.Operation)
@@ -771,7 +771,7 @@ func TestEnableUser_EnableError(t *testing.T) {
 		return errors.New("enable failed")
 	}
 
-	err := svc.EnableUser(context.Background(), "x")
+	err := svc.EnableUser(systemCtx(), "x")
 	var opErr *ErrUserOperation
 	require.ErrorAs(t, err, &opErr)
 	assert.Equal(t, "enable user", opErr.Operation)
@@ -781,7 +781,7 @@ func TestEnableUser_NotConfigured(t *testing.T) {
 	setupService(t)
 	svc, err := Get()
 	require.NoError(t, err)
-	assert.ErrorIs(t, svc.EnableUser(context.Background(), "x"), ErrNotConfigured)
+	assert.ErrorIs(t, svc.EnableUser(systemCtx(), "x"), ErrNotConfigured)
 }
 
 func TestDisableUser_Success(t *testing.T) {
@@ -796,7 +796,7 @@ func TestDisableUser_Success(t *testing.T) {
 		return nil
 	}
 
-	require.NoError(t, svc.DisableUser(context.Background(), "alice"))
+	require.NoError(t, svc.DisableUser(systemCtx(), "alice"))
 	assert.Equal(t, uint64(7), disabled)
 }
 
@@ -807,7 +807,7 @@ func TestDisableUser_LookupError(t *testing.T) {
 		return nil, errors.New("missing")
 	}
 
-	err := svc.DisableUser(context.Background(), "x")
+	err := svc.DisableUser(systemCtx(), "x")
 	var opErr *ErrUserOperation
 	require.ErrorAs(t, err, &opErr)
 	assert.Equal(t, "get user", opErr.Operation)
@@ -823,7 +823,7 @@ func TestDisableUser_DisableError(t *testing.T) {
 		return errors.New("disable failed")
 	}
 
-	err := svc.DisableUser(context.Background(), "x")
+	err := svc.DisableUser(systemCtx(), "x")
 	var opErr *ErrUserOperation
 	require.ErrorAs(t, err, &opErr)
 	assert.Equal(t, "disable user", opErr.Operation)
@@ -833,7 +833,7 @@ func TestDisableUser_NotConfigured(t *testing.T) {
 	setupService(t)
 	svc, err := Get()
 	require.NoError(t, err)
-	assert.ErrorIs(t, svc.DisableUser(context.Background(), "x"), ErrNotConfigured)
+	assert.ErrorIs(t, svc.DisableUser(systemCtx(), "x"), ErrNotConfigured)
 }
 
 // ============================================================================
@@ -854,7 +854,7 @@ func TestBindUserCert_Success(t *testing.T) {
 		return &qrdbtransport.User{ID: userID}, nil
 	}
 
-	require.NoError(t, svc.BindUserCert(context.Background(), "alice", "thumb-abc", 1234))
+	require.NoError(t, svc.BindUserCert(systemCtx(), "alice", "thumb-abc", 1234))
 	assert.Equal(t, uint64(5), gotUserID)
 	assert.Equal(t, "thumb-abc", gotThumb)
 	assert.Equal(t, int64(1234), gotExpiry)
@@ -867,7 +867,7 @@ func TestBindUserCert_LookupError(t *testing.T) {
 		return nil, errors.New("missing")
 	}
 
-	err := svc.BindUserCert(context.Background(), "x", "t", 0)
+	err := svc.BindUserCert(systemCtx(), "x", "t", 0)
 	var opErr *ErrUserOperation
 	require.ErrorAs(t, err, &opErr)
 	assert.Equal(t, "get user", opErr.Operation)
@@ -883,7 +883,7 @@ func TestBindUserCert_BindError(t *testing.T) {
 		return nil, errors.New("bind failed")
 	}
 
-	err := svc.BindUserCert(context.Background(), "x", "t", 0)
+	err := svc.BindUserCert(systemCtx(), "x", "t", 0)
 	var opErr *ErrUserOperation
 	require.ErrorAs(t, err, &opErr)
 	assert.Equal(t, "bind cert", opErr.Operation)
@@ -893,7 +893,7 @@ func TestBindUserCert_NotConfigured(t *testing.T) {
 	setupService(t)
 	svc, err := Get()
 	require.NoError(t, err)
-	assert.ErrorIs(t, svc.BindUserCert(context.Background(), "x", "t", 0), ErrNotConfigured)
+	assert.ErrorIs(t, svc.BindUserCert(systemCtx(), "x", "t", 0), ErrNotConfigured)
 }
 
 // ============================================================================
@@ -907,7 +907,7 @@ func TestListUserCredentials_Success(t *testing.T) {
 		return &qrdbtransport.User{ID: 3}, nil
 	}
 
-	resp, err := svc.ListUserCredentials(context.Background(), "alice")
+	resp, err := svc.ListUserCredentials(systemCtx(), "alice")
 	require.NoError(t, err)
 	assert.Empty(t, resp.Credentials)
 }
@@ -919,7 +919,7 @@ func TestListUserCredentials_LookupError(t *testing.T) {
 		return nil, errors.New("missing")
 	}
 
-	_, err := svc.ListUserCredentials(context.Background(), "x")
+	_, err := svc.ListUserCredentials(systemCtx(), "x")
 	var opErr *ErrUserOperation
 	require.ErrorAs(t, err, &opErr)
 	assert.Equal(t, "get user", opErr.Operation)
@@ -929,7 +929,7 @@ func TestListUserCredentials_NotConfigured(t *testing.T) {
 	setupService(t)
 	svc, err := Get()
 	require.NoError(t, err)
-	_, err = svc.ListUserCredentials(context.Background(), "x")
+	_, err = svc.ListUserCredentials(systemCtx(), "x")
 	assert.ErrorIs(t, err, ErrNotConfigured)
 }
 
@@ -950,7 +950,7 @@ func TestCreateUser_EmailIsRequired(t *testing.T) {
 		return &qrdbtransport.User{Username: "nokey"}, nil
 	}
 
-	_, err := svc.CreateUser(context.Background(), &transport.CreateUserRequest{Username: "nokey"})
+	_, err := svc.CreateUser(systemCtx(), &transport.CreateUserRequest{Username: "nokey"})
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrEmailRequired)
 	assert.False(t, called, "the store must not be reached; the request is refused before any write")
@@ -973,7 +973,7 @@ func TestCreateUser_EmailAndNameReachTheStore(t *testing.T) {
 		}, nil
 	}
 
-	_, err := svc.CreateUser(context.Background(), &transport.CreateUserRequest{
+	_, err := svc.CreateUser(systemCtx(), &transport.CreateUserRequest{
 		Username:    "erin",
 		Email:       "Erin@Example.com",
 		DisplayName: "Erin Example",
@@ -1005,7 +1005,7 @@ func TestUserReads_ProjectEmailAndDisplayName(t *testing.T) {
 		users.getUserByUsername = func(_ context.Context, _, _ string) (*qrdbtransport.User, error) {
 			return stored, nil
 		}
-		resp, err := svc.GetUser(context.Background(), "frank")
+		resp, err := svc.GetUser(systemCtx(), "frank")
 		require.NoError(t, err)
 		assert.Equal(t, "frank@example.com", resp.User.Email, "the canonical login key must be readable")
 		assert.Equal(t, "Frank Example", resp.User.DisplayName, "the persisted display name must be readable")
@@ -1016,7 +1016,7 @@ func TestUserReads_ProjectEmailAndDisplayName(t *testing.T) {
 		users.listUsers = func(_ context.Context, _ *qrdbtransport.ListUsersRequest) (*qrdbtransport.ListUsersResponse, error) {
 			return &qrdbtransport.ListUsersResponse{Users: []*qrdbtransport.User{stored}}, nil
 		}
-		resp, err := svc.ListUsers(context.Background())
+		resp, err := svc.ListUsers(systemCtx())
 		require.NoError(t, err)
 		require.Len(t, resp.Users, 1)
 		assert.Equal(t, "frank@example.com", resp.Users[0].Email)
@@ -1041,7 +1041,7 @@ func TestCreateUser_WhitespaceOnlyEmailIsClientInput(t *testing.T) {
 				return &qrdbtransport.User{Username: "x"}, nil
 			}
 
-			_, err := svc.CreateUser(context.Background(), &transport.CreateUserRequest{
+			_, err := svc.CreateUser(systemCtx(), &transport.CreateUserRequest{
 				Username: "x", Email: blank,
 			})
 			require.Error(t, err)
@@ -1063,7 +1063,7 @@ func TestCreateUser_SendsTheNormalizedEmail(t *testing.T) {
 		return &qrdbtransport.User{Username: req.Username, Email: req.Email}, nil
 	}
 
-	_, err := svc.CreateUser(context.Background(), &transport.CreateUserRequest{
+	_, err := svc.CreateUser(systemCtx(), &transport.CreateUserRequest{
 		Username: "grace", Email: "  Grace@Example.COM  ",
 	})
 	require.NoError(t, err)
@@ -1140,7 +1140,7 @@ func TestDisableUser_RevokesSessionsForUsernameAndWebAuthnHandle(t *testing.T) {
 	store := &spyRefreshStore{}
 	svc.SetTokenIssuer(newTestTokenIssuerWithStore(t, store))
 
-	require.NoError(t, svc.DisableUser(context.Background(), "alice"))
+	require.NoError(t, svc.DisableUser(systemCtx(), "alice"))
 
 	wantHandle := base64.RawURLEncoding.EncodeToString(webauthn.HandleFromUserID(42))
 	assert.ElementsMatch(t, []string{"alice", wantHandle}, store.revoked,
@@ -1157,7 +1157,7 @@ func TestDeleteUser_RevokesSessionsForUsernameAndWebAuthnHandle(t *testing.T) {
 	store := &spyRefreshStore{}
 	svc.SetTokenIssuer(newTestTokenIssuerWithStore(t, store))
 
-	require.NoError(t, svc.DeleteUser(context.Background(), "bob"))
+	require.NoError(t, svc.DeleteUser(systemCtx(), "bob"))
 
 	wantHandle := base64.RawURLEncoding.EncodeToString(webauthn.HandleFromUserID(7))
 	assert.ElementsMatch(t, []string{"bob", wantHandle}, store.revoked)
@@ -1174,7 +1174,7 @@ func TestDisableUser_NoTokenIssuerConfiguredStillSucceeds(t *testing.T) {
 	}
 	users.disableUser = func(_ context.Context, _ uint64) error { return nil }
 
-	require.NoError(t, svc.DisableUser(context.Background(), "alice"))
+	require.NoError(t, svc.DisableUser(systemCtx(), "alice"))
 }
 
 // TestDisableUser_RevokeFailureDoesNotFailTheOperation proves a
@@ -1191,6 +1191,6 @@ func TestDisableUser_RevokeFailureDoesNotFailTheOperation(t *testing.T) {
 	store := &spyRefreshStore{failOn: "mallory"}
 	svc.SetTokenIssuer(newTestTokenIssuerWithStore(t, store))
 
-	require.NoError(t, svc.DisableUser(context.Background(), "mallory"))
+	require.NoError(t, svc.DisableUser(systemCtx(), "mallory"))
 	assert.Contains(t, store.revoked, "mallory")
 }
