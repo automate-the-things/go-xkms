@@ -74,6 +74,7 @@ Example:
 		paths := appraisePaths{
 			referenceValues: fr.String("reference-values"),
 			akCert:          fr.String("ak-cert"),
+			ekCert:          fr.String("ek-cert"),
 			quote:           fr.String("quote"),
 			signature:       fr.String("signature"),
 			nonce:           fr.String("nonce"),
@@ -103,7 +104,7 @@ Example:
 
 // appraisePaths are the appraise verb's string flags.
 type appraisePaths struct {
-	referenceValues, akCert, quote, signature, nonce, eventLog string
+	referenceValues, akCert, ekCert, quote, signature, nonce, eventLog string
 }
 
 // appraiseRequest checks every input and builds the request; nothing is sent
@@ -116,6 +117,11 @@ func appraiseRequest(in appraisePaths, pcrs []string) (*client.AppraiseAttestati
 	var err error
 	if req.AKCertificatePEM, err = readAppraiseFile("ak-cert", in.akCert); err != nil {
 		return nil, err
+	}
+	if in.ekCert != "" {
+		if req.EKCertificatePEM, err = readAppraiseFile("ek-cert", in.ekCert); err != nil {
+			return nil, err
+		}
 	}
 	if req.Quote, err = readAppraiseFile("quote", in.quote); err != nil {
 		return nil, err
@@ -228,6 +234,7 @@ func init() {
 	flags := attestationAppraiseCmd.Flags()
 	flags.String("reference-values", "", "Name of the stored reference values to appraise against (required)")
 	flags.String("ak-cert", "", "Attestation-key certificate PEM file, leaf first (required)")
+	flags.String("ek-cert", "", "Endorsement-key certificate PEM file of the TPM the attestation key is in, leaf first (optional)")
 	flags.String("quote", "", "Marshaled TPMS_ATTEST file (required)")
 	flags.String("signature", "", "Quote signature file (required)")
 	flags.String("nonce", "", "Qualifying data the quote carries, hex (required)")
