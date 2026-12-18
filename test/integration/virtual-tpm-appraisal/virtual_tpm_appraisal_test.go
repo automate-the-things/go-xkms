@@ -86,6 +86,10 @@ type recorded struct {
 	HostAK                  []byte               `json:"host-ak"`
 	HostNonce               []byte               `json:"host-nonce"`
 	HostQuote               *vtpmappraisal.Quote `json:"host-quote"`
+	// HostEventLog is the host's boot event log: replaying it gives the
+	// registers HostQuote quotes, so the host appraisal's event-log check
+	// passes, as the vm layer requires.
+	HostEventLog []byte `json:"host-event-log"`
 	HostReferenceValuesName string               `json:"host-reference-values-name"`
 	HostReferenceValues     []byte               `json:"host-reference-values"`
 	VTPMEK                  []byte               `json:"vtpm-ek"`
@@ -179,6 +183,7 @@ func load(t *testing.T) (*recorded, *vtpmappraisal.Evidence, *vtpmappraisal.Appr
 		Quoted:          rec.HostQuote.Attest,
 		Signature:       rec.HostQuote.Signature,
 		PCRs:            pcrsOf(rec.HostQuote),
+		EventLog:        rec.HostEventLog,
 	})
 	if err != nil {
 		t.Fatalf("AppraiseHost recorded host evidence: %v", err)
@@ -399,7 +404,11 @@ func TestVirtualTPMAppraisal_Record(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sign CoRIM: %v", err)
 	}
-	hostPCRs := appraisaltest.PCRValues(0, 7)
+	// The host's boot event log, and the registers replaying it gives.
+	hostEventLog, hostPCRs := appraisaltest.BootEventLog([]appraisaltest.LogEvent{
+		{PCR: 0, Digest: appraisaltest.PCRValues(0)[0]},
+		{PCR: 7, Digest: appraisaltest.PCRValues(7)[7]},
+	})
 	hostCoRIM, err := appraisaltest.SignCoRIM(hostPCRs, signerKey, []*x509.Certificate{signer})
 	if err != nil {
 		t.Fatalf("sign host CoRIM: %v", err)
@@ -461,6 +470,7 @@ func TestVirtualTPMAppraisal_Record(t *testing.T) {
 		// verdict is derived, not recorded.
 		HostNonce:               hostNonce,
 		HostQuote:               r.quote(hostAK, hostNonce, hostPCRs),
+		HostEventLog:            hostEventLog,
 		HostReferenceValuesName: "host-golden",
 		HostReferenceValues:     hostCoRIM,
 		VTPMEK:                  vtpmEK.Raw,

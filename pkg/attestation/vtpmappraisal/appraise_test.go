@@ -328,9 +328,8 @@ func newWorldIn(t *testing.T, tenant string) *world {
 	w.record = appraisal.AttestationResult{
 		ID:       "host-appraisal-1",
 		Verified: true,
-		Checks: append(passing(appraisal.AppraisalCheckAKCertificate, appraisal.AppraisalCheckQuote),
-			appraisal.AppraisalCheck{Name: appraisal.AppraisalCheckEventLog, Outcome: appraisal.AppraisalSkipped},
-			appraisal.AppraisalCheck{Name: appraisal.AppraisalCheckBaseline, Outcome: appraisal.AppraisalPass}),
+		Checks: passing(appraisal.AppraisalCheckAKCertificate, appraisal.AppraisalCheckQuote,
+			appraisal.AppraisalCheckEventLog, appraisal.AppraisalCheckBaseline),
 		ReferenceValues: "host-golden",
 		RootClass:       claims.RootHardwareRooted,
 		AppraisedAt:     w.now.Add(-time.Minute),
@@ -638,8 +637,27 @@ func TestAppraise_HostResultOfAnotherTenantRefused(t *testing.T) {
 
 func TestAppraise_HostResultWithoutBootChecksRefused(t *testing.T) {
 	w := newWorld(t)
-	w.record.Checks = passing(appraisal.AppraisalCheckAKCertificate, appraisal.AppraisalCheckQuote)
+	w.record.Checks = passing(appraisal.AppraisalCheckAKCertificate, appraisal.AppraisalCheckQuote, appraisal.AppraisalCheckEventLog)
 	w.refused(ErrHostBootCheckMissing)
+}
+
+// A host appraisal that skipped or failed the boot event log, or carries
+// no event-log check, signs no vm result (#3481).
+func TestAppraise_HostResultWithoutPassingEventLogRefused(t *testing.T) {
+	for name, outcome := range map[string]appraisal.AppraisalOutcome{
+		"skipped": appraisal.AppraisalSkipped,
+		"forged":  appraisal.AppraisalForged,
+		"none":    "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			w.record.Checks = passing(appraisal.AppraisalCheckAKCertificate, appraisal.AppraisalCheckQuote, appraisal.AppraisalCheckBaseline)
+			if outcome != "" {
+				w.record.Checks = append(w.record.Checks, appraisal.AppraisalCheck{Name: appraisal.AppraisalCheckEventLog, Outcome: outcome})
+			}
+			w.refused(ErrHostEventLogCheckMissing)
+		})
+	}
 }
 
 func TestAppraise_HostResultWithoutAKCheckRefused(t *testing.T) {
