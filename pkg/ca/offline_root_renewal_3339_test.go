@@ -6,9 +6,9 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/tls"
-	"encoding/pem"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/pem"
 	"testing"
 	"time"
 
@@ -141,7 +141,6 @@ func TestOfflineRoot3339_ReplicaAdoptsARenewal(t *testing.T) {
 	assert.Equal(t, later.Unix(), nodeB.offlineChainNotAfter.Load())
 }
 
-
 // A CSR signed by a named issuer is held to that issuer's own chain, never
 // to the selected issuer's.
 func TestOfflineRoot3339_NamedIssuerSigningChecksItsOwnChain(t *testing.T) {
@@ -185,7 +184,6 @@ func TestOfflineRoot3339_TPMIssuanceChecksTheChainExpiry(t *testing.T) {
 	}, &akKey.PublicKey)
 	require.ErrorIs(t, err, ErrCertificateExpired)
 }
-
 
 // A TLS certificate stored with the intermediate a same-key renewal
 // replaced is served with the renewal.
