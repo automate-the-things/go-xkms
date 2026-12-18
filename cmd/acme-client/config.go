@@ -292,13 +292,15 @@ func decodeCredentialFiles(raw interface{}) (service.StorageCredentialFiles, err
 // storage.credential_files prefix that names no credential file. Viper reads
 // only the key_file and secret_file names, so any other one would be ignored.
 func checkCredentialFilesEnvironment() error {
-	prefix := envPrefix + "_STORAGE_CREDENTIAL_FILES"
+	parent := envPrefix + "_STORAGE_CREDENTIAL_FILES"
 	for _, kv := range os.Environ() {
 		name, _, _ := strings.Cut(kv, "=")
-		if !strings.HasPrefix(name, prefix) {
+		// Only the parent name itself or its "_"-delimited children are
+		// credential settings; a sibling such as ..._FILESET is not.
+		if name != parent && !strings.HasPrefix(name, parent+"_") {
 			continue
 		}
-		switch strings.TrimPrefix(name, prefix) {
+		switch strings.TrimPrefix(name, parent) {
 		case "_KEY_FILE", "_SECRET_FILE":
 		default:
 			return fmt.Errorf("%w: environment variable %s", errCredentialFilesUnknownKey, name)

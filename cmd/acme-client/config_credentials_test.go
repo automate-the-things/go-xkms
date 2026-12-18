@@ -285,7 +285,6 @@ func TestBuildServiceConfig_UnknownCredentialFilesEnvironmentRefused(t *testing.
 	}
 }
 
-
 // TestBuildServiceConfig_SiblingEnvironmentNameIgnored verifies an
 // environment variable that only shares the ACME_CLIENT_STORAGE_CREDENTIAL_FILES
 // text, without a "_" boundary, is not a credential setting and does not stop
