@@ -541,7 +541,9 @@ func WithPlatformRoots(roots truststore.PlatformRootLister) Option {
 // WithEndorsementIntermediate sets the endorsement intermediate, the CA
 // that issues the EK certificates of platform (firmware) and virtual TPMs.
 // A quote whose tied EK certificate chains to it, without the virtual TPM
-// policy, is platform-rooted. Without it no EK is platform-rooted.
+// policy, is platform-rooted. Without it, or while the platform trust-root
+// store (WithPlatformRoots) holds it in quarantine or has removed it, no EK
+// is platform-rooted.
 func WithEndorsementIntermediate(cert *x509.Certificate) Option {
 	return func(a *Appraiser) {
 		a.endorsementIntermediate = cert
@@ -1247,11 +1249,20 @@ func (a *Appraiser) rootClass(ctx context.Context, tenant string, ak *x509.Certi
 	if evidence.HasVirtualTPMPolicy(ek) {
 		return claims.RootVirtual, nil
 	}
+	// The platform trust-root store is authoritative over the endorsement
+	// intermediate as over the ek-roots: one it holds in quarantine or has
+	// removed establishes nothing.
+	withdrawn, _, err := a.withdrawnPlatformRoots()
+	if err != nil {
+		return "", err
+	}
 	if a.endorsementIntermediate != nil {
-		pool := x509.NewCertPool()
-		pool.AddCert(a.endorsementIntermediate)
-		if evidence.VerifyEKCertificate(ek, chain, evidence.EKCertificateOptions{Roots: pool, Now: now}) == nil {
-			return claims.RootPlatformRooted, nil
+		if _, isWithdrawn := withdrawn[truststore.Fingerprint(a.endorsementIntermediate)]; !isWithdrawn {
+			pool := x509.NewCertPool()
+			pool.AddCert(a.endorsementIntermediate)
+			if evidence.VerifyEKCertificate(ek, chain, evidence.EKCertificateOptions{Roots: pool, Now: now}) == nil {
+				return claims.RootPlatformRooted, nil
+			}
 		}
 	}
 	roots, err := a.loadEndorsements(ctx, tenant, EndorsementEKRoot)
@@ -1260,10 +1271,6 @@ func (a *Appraiser) rootClass(ctx context.Context, tenant string, ak *x509.Certi
 	}
 	if len(roots) == 0 {
 		return "", nil
-	}
-	withdrawn, _, err := a.withdrawnPlatformRoots()
-	if err != nil {
-		return "", err
 	}
 	pool := x509.NewCertPool()
 	for _, root := range roots {
