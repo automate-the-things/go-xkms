@@ -78,6 +78,12 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 	if err := b.initClient(ctx); err != nil {
 		return nil, err
 	}
+	// The secret is written through the client that checked the name.
+	// A backend over an injected keys client alone has no secrets client
+	// to check with, so it never writes one.
+	if err := b.secretsCheckable(); err != nil {
+		return nil, err
+	}
 	release, err := b.reserveName(ctx, attrs)
 	if err != nil {
 		return nil, err
@@ -141,6 +147,19 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 // one it holds without any go-xkms tag.
 // Only an HTTP 404 means it holds neither: any other failed lookup is
 // ErrKeyRetrievalFailed (go-xkms#3292).
+// secretsCheckable refuses a secret write on a backend built over an
+// injected keys client alone: nameInVault has no secrets client to check the
+// name with there, and a secrets client built later to write would append a
+// version to a secret nobody checked (go-xkms#3292).
+func (b *Backend) secretsCheckable() error {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	if b.keysOnly && b.secretsClient == nil {
+		return &errs.Detail{Err: ErrUnsupportedOperation, Detail: "no secrets client checks the name before a secret is written"}
+	}
+	return nil
+}
+
 func (b *Backend) nameInVault(ctx context.Context, attrs *types.KeyAttributes) error {
 	if err := b.initClient(ctx); err != nil {
 		return err
@@ -386,6 +405,9 @@ func (b *Backend) initSecretsClient(ctx context.Context) error {
 
 // storeSymmetricKeySecret stores a symmetric key as an Azure Key Vault secret
 func (b *Backend) storeSymmetricKeySecret(ctx context.Context, name string, keyData []byte, attrs *types.KeyAttributes) error {
+	if err := b.secretsCheckable(); err != nil {
+		return err
+	}
 	if err := b.initSecretsClient(ctx); err != nil {
 		return err
 	}
