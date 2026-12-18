@@ -14,11 +14,16 @@
 package deviceattest01
 
 import (
+	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/x509"
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-xkms/pkg/attestation"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -129,6 +134,86 @@ func TestVerify_FormatWithoutBindingIsRefused(t *testing.T) {
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrKeyBindingUnavailable)
 	assert.Contains(t, err.Error(), name)
+}
+
+// keyedFormat is a registered format beside tpm and dice whose evidence
+// names its device and its key, and which binds the key through the CSR by
+// its own rule: the request's key must be the key the evidence named.
+type keyedFormat struct{ spki []byte }
+
+func (k keyedFormat) Verify(context.Context, format.Evidence) (*format.Result, error) {
+	return &format.Result{Device: "keyed-device-1", Detail: &VerifiedAttestation{AttestedSPKI: k.spki}}, nil
+}
+
+func (keyedFormat) BindCSR(v *VerifiedAttestation, csr *x509.CertificateRequest) error {
+	if !bytes.Equal(csr.RawSubjectPublicKeyInfo, v.AttestedSPKI) {
+		return attestation.ErrKeyNotBound
+	}
+	return nil
+}
+
+// A format the server registers beside tpm and dice is verified at the
+// challenge, names its device by its own rule, and binds at finalization by
+// its own CSR binding, not refused for lack of a tpm or dice rule (#3425).
+// A record restored after the registry dropped the format, or kept it with
+// no verifier, is refused by its name.
+func TestBindCSRKeyIn_ARegisteredFormatBindsByItsOwnRule(t *testing.T) {
+	const name = "keyed"
+	ecKey := func() *ecdsa.PrivateKey {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		require.NoError(t, err)
+		return key
+	}
+	device, software := ecKey(), ecKey()
+	attested := csrFor(t, device)
+	reg, err := format.NewRegistry(append(Formats(), format.Entry{Name: name, Class: "test", Verifier: keyedFormat{spki: attested.RawSubjectPublicKeyInfo}})...)
+	require.NoError(t, err)
+	verifier := &formatsVerifier{formats: reg}
+	obj := &AttestationObject{Format: name, AttStatement: AttestationStatement{X5c: []interface{}{[]byte("leaf")}}}
+
+	err = Verify(context.Background(), verifier, attestationPayload(t, obj), "keyauth")
+	assert.ErrorIs(t, err, ErrKeyBindingRequired, "the format binds through the CSR")
+
+	verified, err := VerifyAttestation(context.Background(), verifier, attestationPayload(t, obj), "keyauth")
+	require.NoError(t, err)
+	identity, err := verified.DeviceIdentity()
+	require.NoError(t, err)
+	assert.Equal(t, "keyed-device-1", identity, "the device is the one the format's entry named")
+
+	restored, err := FromRecord(verified.Record("permanent-identifier", identity))
+	require.NoError(t, err)
+	require.NoError(t, restored.BindCSRKeyIn(FormatsOf(verifier), attested))
+	assert.ErrorIs(t, restored.BindCSRKeyIn(FormatsOf(verifier), csrFor(t, software)), attestation.ErrKeyNotBound)
+	assert.ErrorIs(t, restored.BindCSRKey(attested), ErrKeyBindingUnavailable, "the built-in formats hold no rule for it")
+
+	// The registry changed between the challenge and finalization.
+	dropped, err := format.NewRegistry(Formats()...)
+	require.NoError(t, err)
+	err = restored.BindCSRKeyIn(dropped, attested)
+	require.ErrorIs(t, err, ErrKeyBindingUnavailable)
+	unsupported, ok := format.UnsupportedName(err)
+	require.True(t, ok)
+	assert.Equal(t, format.Name(name), unsupported)
+
+	unverified, err := format.NewRegistry(append(Formats(), format.Entry{Name: name, Class: "test"})...)
+	require.NoError(t, err)
+	err = restored.BindCSRKeyIn(unverified, attested)
+	require.ErrorIs(t, err, format.ErrNoVerifier)
+	unsupported, ok = format.UnsupportedName(err)
+	require.True(t, ok)
+	assert.Equal(t, format.Name(name), unsupported)
+}
+
+// A format whose result names no device is refused at the challenge: there
+// is no identity to authorize an order's identifier with (#3425).
+func TestVerifyAttestation_AResultNamingNoDeviceIsRefused(t *testing.T) {
+	reg, err := format.NewRegistry(format.Entry{Name: "nameless", Class: "test", Verifier: format.VerifierFunc(func(context.Context, format.Evidence) (*format.Result, error) {
+		return &format.Result{Detail: &VerifiedAttestation{}}, nil
+	})})
+	require.NoError(t, err)
+	obj := &AttestationObject{Format: "nameless", AttStatement: AttestationStatement{X5c: []interface{}{[]byte("leaf")}}}
+	_, err = VerifyAttestation(context.Background(), &formatsVerifier{formats: reg}, attestationPayload(t, obj), "keyauth")
+	assert.ErrorIs(t, err, ErrDeviceIdentityUnavailable)
 }
 
 // A format verifier that returns neither a result nor an error is refused by

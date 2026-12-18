@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"net"
 	"strconv"
 	"strings"
@@ -25,6 +26,7 @@ import (
 	deviceattest01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/device-attest-01"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 )
 
 // device-attest-01: identity at the challenge, key at finalization
@@ -226,7 +228,14 @@ func (s *RestService) bindDeviceAttestationKey(ctx context.Context, rec *entitie
 	// The CSR's key is checked before the registry is read, so a request for
 	// any key but the attested one is a bad request whatever the registry's
 	// state.
-	if err := verified.BindCSRKey(csr); err != nil {
+	// The record binds under the registry the challenge verified it with: a
+	// format the server no longer registers, or registers with no verifier,
+	// is refused by its name rather than bound by a rule it does not hold
+	// (#3425).
+	if err := verified.BindCSRKeyIn(deviceattest01.FormatsOf(s.deviceAttestationVerifier()), csr); err != nil {
+		if name, unsupported := format.UnsupportedName(err); unsupported {
+			return common.BadAttestationStatement(fmt.Sprintf("Attestation format %q is not supported", name.Bounded()))
+		}
 		return common.BadCSR("device-attest-01: certificate request key does not match the attested key: " + err.Error())
 	}
 	// A DICE device mints its request from the possession template, so the
