@@ -7,6 +7,7 @@ package usb
 
 import (
 	"context"
+	"errors"
 	"go/token"
 	"reflect"
 	"testing"
@@ -73,6 +74,36 @@ func TestRequestMapsVaultErrorCodes(t *testing.T) {
 			assert.Equal(t, tc.code, code)
 		})
 	}
+}
+
+// TestRequestVaultRefusalIsVaultError proves a phone's vault refusal reaches
+// the caller as a *VaultError, which errors.As reads the phone's code and
+// message from, and that a refusal outside the vault block is not one.
+func TestRequestVaultRefusalIsVaultError(t *testing.T) {
+	for _, code := range []int{pairingproto.ErrorCodeVaultNotInitialized, pairingproto.ErrorCodeVaultCredentialRejected, pairingproto.ErrorCodeVaultLocked} {
+		err := rpcError(&pairingproto.RPCError{Code: code, Message: "refused by the phone"})
+		var vaultErr *VaultError
+		require.ErrorAs(t, err, &vaultErr)
+		assert.Equal(t, code, vaultErr.Code)
+		assert.Equal(t, "refused by the phone", vaultErr.Message)
+		assert.ErrorIs(t, err, ErrRequestFailed)
+		assert.ErrorIs(t, err, vaultErrors[code])
+		assert.ErrorIs(t, err, pairingproto.MapRPCError(&pairingproto.RPCError{Code: code}))
+	}
+
+	for _, code := range []int{pairingproto.ErrorCodePINLocked, pairingproto.ErrorCodeNotPaired, pairingproto.ErrorCodeKeyNotFound} {
+		var vaultErr *VaultError
+		assert.False(t, errors.As(rpcError(&pairingproto.RPCError{Code: code}), &vaultErr), "code %d", code)
+	}
+
+	tr, ok := newPairedTransport(t, phoneAnswering(pairingproto.ErrorCodeVaultLocked))
+	if !ok {
+		return
+	}
+	err := tr.Request(context.Background(), "PasswordStoreUnlock", nil, nil)
+	var vaultErr *VaultError
+	require.ErrorAs(t, err, &vaultErr)
+	assert.Equal(t, pairingproto.ErrorCodeVaultLocked, vaultErr.Code)
 }
 
 // TestRequestUnknownCodeStaysGeneric proves a code that is not a vault code
