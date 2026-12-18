@@ -125,8 +125,14 @@ func (s *phoneSigner) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) (
 			return nil, &errs.Joined{Lead: refusal, Cause: backend.ErrInvalidAlgorithm}
 		}
 		// Keep the phone's refusal (a PIN, session or rate-limit answer)
-		// beside ErrSigningFailed, so the caller can act on it.
-		return nil, &errs.Joined{Lead: ErrSigningFailed, Cause: refusal}
+		// beside ErrSigningFailed, so the caller can act on it. Only the
+		// verify-user, vault and phone-only codes (ErrorCodeVerifyUserNotEnrolled
+		// down to ErrorCodePINLocked) carry it: a refusal with any other code
+		// stays ErrSigningFailed alone, as it always was.
+		if keepsSigningCause(resp.Error.Code) {
+			return nil, &errs.Joined{Lead: ErrSigningFailed, Cause: refusal}
+		}
+		return nil, ErrSigningFailed
 	}
 
 	result, err := pairingproto.DecodeResult[pairingproto.LocalSignResult](resp)
@@ -142,4 +148,12 @@ func (s *phoneSigner) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) (
 	}
 
 	return result.Signature, nil
+}
+
+// keepsSigningCause reports whether a signing refusal with code keeps the
+// phone's cause beside ErrSigningFailed: the codes of the verify-user, vault
+// and phone-only blocks, ErrorCodeVerifyUserNotEnrolled down to
+// ErrorCodePINLocked.
+func keepsSigningCause(code int) bool {
+	return code <= pairingproto.ErrorCodeVerifyUserNotEnrolled && code >= pairingproto.ErrorCodePINLocked
 }
