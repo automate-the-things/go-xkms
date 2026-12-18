@@ -427,10 +427,15 @@ func checkSignPins(req *transport.SignRequest, k *versionedKey) error {
 // selectedSignScheme is the cryptographic agility name of the scheme req
 // selects on the key version attrs describes: its padding and hash, as
 // signWith applies them. It is "" when the request selects no named scheme
-// (raw PKCS #1 v1.5 under hash "NONE", a hash no scheme pairs with the key).
+// (raw PKCS #1 v1.5 under hash "NONE", a hash no scheme pairs with the key,
+// the Ed25519ph or Ed25519ctx variant of an Ed25519 key, which pure Ed25519
+// does not name).
 func selectedSignScheme(req *transport.SignRequest, attrs *types.KeyAttributes) (string, error) {
 	switch attrs.KeyAlgorithm {
 	case x509.Ed25519:
+		if req.PreHash || len(req.Context) > 0 {
+			return "", nil
+		}
 		return signatureSchemeName(x509.PureEd25519), nil
 	case x509.RSA, x509.ECDSA:
 	default:

@@ -14,6 +14,7 @@ package xkms
 
 import (
 	"crypto/sha256"
+	"crypto/x509"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -57,4 +58,40 @@ func TestSign_RotationBeforeAdmissionSpendsNoUse(t *testing.T) {
 	assert.Equal(t, uint32(2), resp.KeyVersion)
 	_, err = signAt(2)
 	require.Error(t, err, "the one use is spent")
+}
+
+// A request pinned to pure Ed25519 signs only as pure Ed25519: the Ed25519ph
+// (PreHash) and Ed25519ctx (Context) variants are other schemes, refused
+// before anything signs.
+func TestSign_PureEd25519PinRefusesTheVariants(t *testing.T) {
+	svc := setupDeriveService(t)
+	genKey(t, svc, "", "ed", "ed25519", 0)
+	pure := signatureSchemeName(x509.PureEd25519)
+	sign := func(scheme string, preHash bool, context []byte) (*transport.SignResponse, error) {
+		return svc.Sign(ctxFor(""), &transport.SignRequest{
+			Backend: "software", KeyID: "ed", Data: []byte("payload"),
+			PreHash: preHash, Context: context, SignatureAlgorithm: scheme,
+		})
+	}
+
+	resp, err := sign(pure, false, nil)
+	require.NoError(t, err, "pure Ed25519 signs under its pin")
+	assert.NotEmpty(t, resp.Signature)
+
+	for name, tc := range map[string]struct {
+		preHash bool
+		context []byte
+	}{
+		"Ed25519ph":  {preHash: true},
+		"Ed25519ctx": {context: []byte("ctx")},
+		"both":       {preHash: true, context: []byte("ctx")},
+	} {
+		resp, err := sign(pure, tc.preHash, tc.context)
+		require.ErrorIs(t, err, keyversion.ErrVersionConflict, name)
+		assert.Nil(t, resp, name)
+
+		resp, err = sign("", tc.preHash, tc.context)
+		require.NoError(t, err, "%s signs when the caller pinned no scheme", name)
+		assert.NotEmpty(t, resp.Signature, name)
+	}
 }
