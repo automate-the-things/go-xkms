@@ -666,14 +666,15 @@ func (s *TenantAwareAdminService) ListTenants(ctx context.Context, req ListTenan
 // qrdb has no soft-delete concept and its presence there means the tenant is
 // live.
 func (s *TenantAwareAdminService) listTenantsQRDB(ctx context.Context, req ListTenantsRequest) ([]*TenantInfo, *Pagination, error) {
-	all, err := s.tenantSvc.ListTenants(ctx)
-	if err != nil {
-		return nil, nil, caerrors.StorageFailureError("admin: failed to list tenants: %s", err)
-	}
-
+	// The caller is resolved before the tenant registry is read: an
+	// identity-free request is refused and reaches no dependency.
 	caller, confined, err := callerTenant(ctx)
 	if err != nil {
 		return nil, nil, err
+	}
+	all, err := s.tenantSvc.ListTenants(ctx)
+	if err != nil {
+		return nil, nil, caerrors.StorageFailureError("admin: failed to list tenants: %s", err)
 	}
 	infos := make([]*TenantInfo, 0, len(all))
 	for i := range all {
