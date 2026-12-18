@@ -15,7 +15,7 @@ import (
 
 // CompleteAdminCredentialFrom completes admin-cert.pem in dataDir with the
 // intermediate certificates of the CA's bundle (see
-// CompleteAdminCredentialChain). A CA that exposes no bundle, or whose bundle
+// completeAdminCredentialChain). A CA that exposes no bundle, or whose bundle
 // cannot be read yet (an offline hierarchy still awaiting its import),
 // leaves the credential as it is.
 func CompleteAdminCredentialFrom(dataDir string, caInstance any, logger *slog.Logger) error {
@@ -28,10 +28,10 @@ func CompleteAdminCredentialFrom(dataDir string, caInstance any, logger *slog.Lo
 		logger.Debug("admin credential: CA bundle unavailable; chain not completed", slog.Any("error", err))
 		return nil
 	}
-	return CompleteAdminCredentialChain(dataDir, bundle, logger)
+	return completeAdminCredentialChain(dataDir, bundle, logger)
 }
 
-// CompleteAdminCredentialChain rewrites admin-cert.pem so it holds the
+// completeAdminCredentialChain rewrites admin-cert.pem so it holds the
 // administrator's leaf followed by every intermediate up to (not including)
 // the CA bundle's root (#3405).
 //
@@ -43,7 +43,7 @@ func CompleteAdminCredentialFrom(dataDir string, caInstance any, logger *slog.Lo
 // on every start: a credential written by an earlier version is migrated in
 // place. A credential that does not verify against the bundle is left
 // unchanged and reported, never removed.
-func CompleteAdminCredentialChain(dataDir string, caBundlePEM []byte, logger *slog.Logger) error {
+func completeAdminCredentialChain(dataDir string, caBundlePEM []byte, logger *slog.Logger) error {
 	if dataDir == "" || len(bytes.TrimSpace(caBundlePEM)) == 0 {
 		return nil
 	}

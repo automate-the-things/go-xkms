@@ -90,7 +90,7 @@ func TestCompleteAdminCredentialChain_LeafOnlyVerifiesAgainstRootOnlyPool(t *tes
 	require.Error(t, verify(), "a leaf-only credential fails a root-only pool")
 
 	bundle := append(append(append([]byte{}, issuingPEM...), policyPEM...), rootPEM...)
-	require.NoError(t, CompleteAdminCredentialChain(dir, bundle, embeddedNodeTestLogger()))
+	require.NoError(t, completeAdminCredentialChain(dir, bundle, embeddedNodeTestLogger()))
 	require.NoError(t, verify(), "the completed credential verifies against the root alone")
 
 	held := pemCertificates(mustRead(t, certPath))
@@ -100,7 +100,7 @@ func TestCompleteAdminCredentialChain_LeafOnlyVerifiesAgainstRootOnlyPool(t *tes
 	require.True(t, held[2].Equal(policy.cert))
 
 	before := mustRead(t, certPath)
-	require.NoError(t, CompleteAdminCredentialChain(dir, bundle, embeddedNodeTestLogger()))
+	require.NoError(t, completeAdminCredentialChain(dir, bundle, embeddedNodeTestLogger()))
 	require.Equal(t, before, mustRead(t, certPath), "a complete credential is left as it is")
 }
 
@@ -114,11 +114,11 @@ func TestCompleteAdminCredentialChain_ForeignCredentialUnchanged(t *testing.T) {
 	_, leafPEM := newChainCert(t, "admin", other, false, 3)
 
 	dir := t.TempDir()
-	require.NoError(t, CompleteAdminCredentialChain(dir, rootPEM, embeddedNodeTestLogger()))
+	require.NoError(t, completeAdminCredentialChain(dir, rootPEM, embeddedNodeTestLogger()))
 
 	certPath := filepath.Join(dir, adminCertFilename)
 	require.NoError(t, os.WriteFile(certPath, leafPEM, 0o644))
-	require.NoError(t, CompleteAdminCredentialChain(dir, rootPEM, embeddedNodeTestLogger()))
+	require.NoError(t, completeAdminCredentialChain(dir, rootPEM, embeddedNodeTestLogger()))
 	require.Equal(t, leafPEM, mustRead(t, certPath))
 }
 
