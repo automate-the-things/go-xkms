@@ -362,7 +362,6 @@ func TestECDHESTamperedProtectedHeaderFIPS140Only(t *testing.T) {
 	runFIPS140Only(t, tamperedProtectedHeader)
 }
 
-
 // registeredHeaderRefusal checks that an ECDH-ES AES-GCM token whose
 // protected header carries a malformed registered member (kid, nonce,
 // jwk, x5c) is refused as go-jose refuses it on every other path, even
