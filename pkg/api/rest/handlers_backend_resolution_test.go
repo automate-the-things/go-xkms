@@ -32,19 +32,19 @@ import (
 // resolution logic directly.
 func TestBackendFromRequest(t *testing.T) {
 	t.Run("query wins over body", func(t *testing.T) {
-		r := httptest.NewRequest(http.MethodPost, "/x?backend=from-query", nil)
+		r := systemCallerRequest(http.MethodPost, "/x?backend=from-query", nil)
 		assert.Equal(t, "from-query", backendFromRequest(r, "from-body"))
 	})
 	t.Run("body used when query absent", func(t *testing.T) {
-		r := httptest.NewRequest(http.MethodPost, "/x", nil)
+		r := systemCallerRequest(http.MethodPost, "/x", nil)
 		assert.Equal(t, "from-body", backendFromRequest(r, "from-body"))
 	})
 	t.Run("empty when neither present", func(t *testing.T) {
-		r := httptest.NewRequest(http.MethodPost, "/x", nil)
+		r := systemCallerRequest(http.MethodPost, "/x", nil)
 		assert.Equal(t, "", backendFromRequest(r, ""))
 	})
 	t.Run("empty query falls back to body", func(t *testing.T) {
-		r := httptest.NewRequest(http.MethodPost, "/x?backend=", nil)
+		r := systemCallerRequest(http.MethodPost, "/x?backend=", nil)
 		assert.Equal(t, "from-body", backendFromRequest(r, "from-body"))
 	})
 }
@@ -66,7 +66,7 @@ func TestSignHandler_BackendFromBody(t *testing.T) {
 	data := base64.StdEncoding.EncodeToString([]byte("data to sign"))
 	// Backend in the BODY only — NO ?backend= query parameter.
 	body := `{"backend":"test-backend","data":"` + data + `"}`
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/body-backend-sign-key/sign",
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/body-backend-sign-key/sign",
 		strings.NewReader(body))
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
@@ -90,7 +90,7 @@ func TestSignHandler_MissingBackendBothEmpty(t *testing.T) {
 
 	data := base64.StdEncoding.EncodeToString([]byte("data"))
 	body := `{"data":"` + data + `"}` // no backend anywhere
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/no-backend-key/sign",
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/no-backend-key/sign",
 		strings.NewReader(body))
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
@@ -115,7 +115,7 @@ func TestVerifyHandler_BackendFromBody(t *testing.T) {
 	data := base64.StdEncoding.EncodeToString(rawData)
 
 	// Sign via the query parameter.
-	signReq := httptest.NewRequest(http.MethodPost,
+	signReq := systemCallerRequest(http.MethodPost,
 		"/api/v1/keys/body-backend-verify-key/sign?backend=test-backend",
 		strings.NewReader(`{"data":"`+data+`"}`))
 	signW := httptest.NewRecorder()
@@ -127,7 +127,7 @@ func TestVerifyHandler_BackendFromBody(t *testing.T) {
 	// Verify with the backend supplied ONLY in the body.
 	sigB64 := base64.StdEncoding.EncodeToString(signResp.Signature)
 	verifyBody := `{"backend":"test-backend","data":"` + data + `","signature":"` + sigB64 + `"}`
-	verifyReq := httptest.NewRequest(http.MethodPost,
+	verifyReq := systemCallerRequest(http.MethodPost,
 		"/api/v1/keys/body-backend-verify-key/verify",
 		strings.NewReader(verifyBody))
 	verifyW := httptest.NewRecorder()

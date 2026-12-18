@@ -14,7 +14,6 @@
 package grpc
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -32,11 +31,11 @@ import (
 
 func TestServicePKCS11StatePut_Success(t *testing.T) {
 	svc, _ := newPKCS11StateGRPCService(t)
-	resp, err := svc.PKCS11StatePut(context.Background(), &pb.PKCS11StatePutRequest{Token: "tok0", Key: "k", Value: []byte("v")})
+	resp, err := svc.PKCS11StatePut(systemCallerCtx(), &pb.PKCS11StatePutRequest{Token: "tok0", Key: "k", Value: []byte("v")})
 	require.NoError(t, err)
 	assert.NotNil(t, resp)
 
-	got, err := svc.PKCS11StateGet(context.Background(), &pb.PKCS11StateGetRequest{Token: "tok0", Key: "k"})
+	got, err := svc.PKCS11StateGet(systemCallerCtx(), &pb.PKCS11StateGetRequest{Token: "tok0", Key: "k"})
 	require.NoError(t, err)
 	assert.True(t, got.Found)
 	assert.Equal(t, []byte("v"), got.Value)
@@ -44,19 +43,19 @@ func TestServicePKCS11StatePut_Success(t *testing.T) {
 
 func TestServicePKCS11StatePut_MissingToken(t *testing.T) {
 	svc, _ := newPKCS11StateGRPCService(t)
-	_, err := svc.PKCS11StatePut(context.Background(), &pb.PKCS11StatePutRequest{Key: "k", Value: []byte("v")})
+	_, err := svc.PKCS11StatePut(systemCallerCtx(), &pb.PKCS11StatePutRequest{Key: "k", Value: []byte("v")})
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))
 }
 
 func TestServicePKCS11StatePut_Unavailable(t *testing.T) {
 	svc := NewService(nil, nil, nil)
-	_, err := svc.PKCS11StatePut(context.Background(), &pb.PKCS11StatePutRequest{Token: "tok0", Key: "k"})
+	_, err := svc.PKCS11StatePut(systemCallerCtx(), &pb.PKCS11StatePutRequest{Token: "tok0", Key: "k"})
 	assert.Equal(t, codes.Unavailable, status.Code(err))
 }
 
 func TestServicePKCS11StatePutIfAbsent_StoresOnlyOnce(t *testing.T) {
 	svc, _ := newPKCS11StateGRPCService(t)
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	resp, err := svc.PKCS11StatePutIfAbsent(ctx, &pb.PKCS11StatePutIfAbsentRequest{Token: "tok0", Key: "k", Value: []byte("first")})
 	require.NoError(t, err)
@@ -73,19 +72,19 @@ func TestServicePKCS11StatePutIfAbsent_StoresOnlyOnce(t *testing.T) {
 
 func TestServicePKCS11StatePutIfAbsent_MissingToken(t *testing.T) {
 	svc, _ := newPKCS11StateGRPCService(t)
-	_, err := svc.PKCS11StatePutIfAbsent(context.Background(), &pb.PKCS11StatePutIfAbsentRequest{Key: "k"})
+	_, err := svc.PKCS11StatePutIfAbsent(systemCallerCtx(), &pb.PKCS11StatePutIfAbsentRequest{Key: "k"})
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))
 }
 
 func TestServicePKCS11StatePutIfAbsent_Unavailable(t *testing.T) {
 	svc := NewService(nil, nil, nil)
-	_, err := svc.PKCS11StatePutIfAbsent(context.Background(), &pb.PKCS11StatePutIfAbsentRequest{Token: "tok0", Key: "k"})
+	_, err := svc.PKCS11StatePutIfAbsent(systemCallerCtx(), &pb.PKCS11StatePutIfAbsentRequest{Token: "tok0", Key: "k"})
 	assert.Equal(t, codes.Unavailable, status.Code(err))
 }
 
 func TestServicePKCS11StateCAS_SwapsOnlyOnMatch(t *testing.T) {
 	svc, _ := newPKCS11StateGRPCService(t)
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	_, err := svc.PKCS11StatePut(ctx, &pb.PKCS11StatePutRequest{Token: "tok0", Key: "k", Value: []byte("old")})
 	require.NoError(t, err)
 
@@ -105,38 +104,38 @@ func TestServicePKCS11StateCAS_SwapsOnlyOnMatch(t *testing.T) {
 
 func TestServicePKCS11StateCAS_MissingToken(t *testing.T) {
 	svc, _ := newPKCS11StateGRPCService(t)
-	_, err := svc.PKCS11StateCAS(context.Background(), &pb.PKCS11StateCASRequest{Key: "k"})
+	_, err := svc.PKCS11StateCAS(systemCallerCtx(), &pb.PKCS11StateCASRequest{Key: "k"})
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))
 }
 
 func TestServicePKCS11StateCAS_Unavailable(t *testing.T) {
 	svc := NewService(nil, nil, nil)
-	_, err := svc.PKCS11StateCAS(context.Background(), &pb.PKCS11StateCASRequest{Token: "tok0", Key: "k"})
+	_, err := svc.PKCS11StateCAS(systemCallerCtx(), &pb.PKCS11StateCASRequest{Token: "tok0", Key: "k"})
 	assert.Equal(t, codes.Unavailable, status.Code(err))
 }
 
 func TestServicePKCS11StateGet_NotFound(t *testing.T) {
 	svc, _ := newPKCS11StateGRPCService(t)
-	resp, err := svc.PKCS11StateGet(context.Background(), &pb.PKCS11StateGetRequest{Token: "tok0", Key: "missing"})
+	resp, err := svc.PKCS11StateGet(systemCallerCtx(), &pb.PKCS11StateGetRequest{Token: "tok0", Key: "missing"})
 	require.NoError(t, err, "a missing key is a not-found result, not an RPC error")
 	assert.False(t, resp.Found)
 }
 
 func TestServicePKCS11StateGet_MissingToken(t *testing.T) {
 	svc, _ := newPKCS11StateGRPCService(t)
-	_, err := svc.PKCS11StateGet(context.Background(), &pb.PKCS11StateGetRequest{Key: "k"})
+	_, err := svc.PKCS11StateGet(systemCallerCtx(), &pb.PKCS11StateGetRequest{Key: "k"})
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))
 }
 
 func TestServicePKCS11StateGet_Unavailable(t *testing.T) {
 	svc := NewService(nil, nil, nil)
-	_, err := svc.PKCS11StateGet(context.Background(), &pb.PKCS11StateGetRequest{Token: "tok0", Key: "k"})
+	_, err := svc.PKCS11StateGet(systemCallerCtx(), &pb.PKCS11StateGetRequest{Token: "tok0", Key: "k"})
 	assert.Equal(t, codes.Unavailable, status.Code(err))
 }
 
 func TestServicePKCS11StateDelete_Success(t *testing.T) {
 	svc, _ := newPKCS11StateGRPCService(t)
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	_, err := svc.PKCS11StatePut(ctx, &pb.PKCS11StatePutRequest{Token: "tok0", Key: "k", Value: []byte("v")})
 	require.NoError(t, err)
 
@@ -150,19 +149,19 @@ func TestServicePKCS11StateDelete_Success(t *testing.T) {
 
 func TestServicePKCS11StateDelete_MissingToken(t *testing.T) {
 	svc, _ := newPKCS11StateGRPCService(t)
-	_, err := svc.PKCS11StateDelete(context.Background(), &pb.PKCS11StateDeleteRequest{Key: "k"})
+	_, err := svc.PKCS11StateDelete(systemCallerCtx(), &pb.PKCS11StateDeleteRequest{Key: "k"})
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))
 }
 
 func TestServicePKCS11StateDelete_Unavailable(t *testing.T) {
 	svc := NewService(nil, nil, nil)
-	_, err := svc.PKCS11StateDelete(context.Background(), &pb.PKCS11StateDeleteRequest{Token: "tok0", Key: "k"})
+	_, err := svc.PKCS11StateDelete(systemCallerCtx(), &pb.PKCS11StateDeleteRequest{Token: "tok0", Key: "k"})
 	assert.Equal(t, codes.Unavailable, status.Code(err))
 }
 
 func TestServicePKCS11StateList_FiltersByPrefix(t *testing.T) {
 	svc, _ := newPKCS11StateGRPCService(t)
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	for _, key := range []string{"ns/a", "ns/b", "other/c"} {
 		_, err := svc.PKCS11StatePut(ctx, &pb.PKCS11StatePutRequest{Token: "tok0", Key: key, Value: []byte("v")})
 		require.NoError(t, err)
@@ -175,12 +174,12 @@ func TestServicePKCS11StateList_FiltersByPrefix(t *testing.T) {
 
 func TestServicePKCS11StateList_MissingToken(t *testing.T) {
 	svc, _ := newPKCS11StateGRPCService(t)
-	_, err := svc.PKCS11StateList(context.Background(), &pb.PKCS11StateListRequest{Prefix: "ns/"})
+	_, err := svc.PKCS11StateList(systemCallerCtx(), &pb.PKCS11StateListRequest{Prefix: "ns/"})
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))
 }
 
 func TestServicePKCS11StateList_Unavailable(t *testing.T) {
 	svc := NewService(nil, nil, nil)
-	_, err := svc.PKCS11StateList(context.Background(), &pb.PKCS11StateListRequest{Token: "tok0"})
+	_, err := svc.PKCS11StateList(systemCallerCtx(), &pb.PKCS11StateListRequest{Token: "tok0"})
 	assert.Equal(t, codes.Unavailable, status.Code(err))
 }

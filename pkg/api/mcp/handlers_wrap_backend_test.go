@@ -15,7 +15,6 @@ package mcp
 
 import (
 	"bytes"
-	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -71,7 +70,7 @@ func TestHandler_WrapKey_HonoursTheNamedBackend(t *testing.T) {
 		Backend:              "ie-be",
 	})
 
-	result, err := server.handleWrapKey(context.Background(), req)
+	result, err := server.handleWrapKey(systemCallerCtx(), req)
 	require.NoError(t, err)
 
 	wrapped, ok := result.(WrapKeyResult)
@@ -93,7 +92,7 @@ func TestHandler_WrapKey_UnnamedBackendStillUsesTheDefault(t *testing.T) {
 		Algorithm:            "RSAES_OAEP_SHA_256",
 	})
 
-	result, err := server.handleWrapKey(context.Background(), req)
+	result, err := server.handleWrapKey(systemCallerCtx(), req)
 	require.NoError(t, err)
 
 	wrapped, ok := result.(WrapKeyResult)
@@ -117,7 +116,7 @@ func TestHandler_WrapKey_RefusesAnUnknownBackend(t *testing.T) {
 		Backend:              "no-such-backend",
 	})
 
-	_, err := server.handleWrapKey(context.Background(), req)
+	_, err := server.handleWrapKey(systemCallerCtx(), req)
 	require.Error(t, err, "a backend that does not exist must be refused, not ignored")
 }
 
@@ -137,7 +136,7 @@ func TestHandler_UnwrapKey_HonoursTheNamedBackend(t *testing.T) {
 	require.NoError(t, err)
 
 	req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.unwrapKey", Params: paramsJSON, ID: 1}
-	result, err := server.handleUnwrapKey(context.Background(), req)
+	result, err := server.handleUnwrapKey(systemCallerCtx(), req)
 	require.NoError(t, err)
 
 	unwrapped, ok := result.(UnwrapKeyResult)

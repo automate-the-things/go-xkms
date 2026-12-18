@@ -66,7 +66,7 @@ func TestHandler_Health(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleHealth(context.Background(), req)
+		result, err := server.handleHealth(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		healthResult, ok := result.(HealthResult)
@@ -84,7 +84,7 @@ func TestHandler_ContextPropagation(t *testing.T) {
 	server := createTestServer(t)
 	defer cleanupXKMS()
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(systemCallerCtx())
 	cancel() // cancel immediately
 
 	req := &JSONRPCRequest{
@@ -120,7 +120,7 @@ func TestHandler_ListBackends(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleListBackends(context.Background(), req)
+		result, err := server.handleListBackends(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		backendResult, ok := result.(ListBackendsResult)
@@ -146,7 +146,7 @@ func TestHandler_GetBackend(t *testing.T) {
 	server := createTestServer(t)
 	defer cleanupXKMS()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	t.Run("returns the named backend", func(t *testing.T) {
 		params := GetBackendParams{Backend: "software"}
@@ -1306,7 +1306,7 @@ func TestHandler_CertificateChain(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleSaveCertChain(context.Background(), req)
+		result, err := server.handleSaveCertChain(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		saveResult, ok := result.(map[string]interface{})
@@ -1325,7 +1325,7 @@ func TestHandler_CertificateChain(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleSaveCertChain(context.Background(), req)
+		_, err := server.handleSaveCertChain(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "key_id is required")
 	})
@@ -1344,7 +1344,7 @@ func TestHandler_CertificateChain(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleSaveCertChain(context.Background(), req)
+		_, err := server.handleSaveCertChain(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "chain_pems is required")
 	})
@@ -1363,7 +1363,7 @@ func TestHandler_CertificateChain(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleSaveCertChain(context.Background(), req)
+		_, err := server.handleSaveCertChain(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.ErrorIs(t, err, xkms.ErrInvalidEncodingPEM)
 	})
@@ -1376,7 +1376,7 @@ func TestHandler_CertificateChain(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleSaveCertChain(context.Background(), req)
+		_, err := server.handleSaveCertChain(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid params")
 	})
@@ -1392,7 +1392,7 @@ func TestHandler_CertificateChain(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleGetCertChain(context.Background(), req)
+		result, err := server.handleGetCertChain(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		getResult, ok := result.(GetCertChainResult)
@@ -1412,7 +1412,7 @@ func TestHandler_CertificateChain(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleGetCertChain(context.Background(), req)
+		_, err := server.handleGetCertChain(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "key_id is required")
 	})
@@ -1425,7 +1425,7 @@ func TestHandler_CertificateChain(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleGetCertChain(context.Background(), req)
+		_, err := server.handleGetCertChain(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid params")
 	})
@@ -1447,7 +1447,7 @@ func TestHandler_GetTLSCertificate(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleGetTLSCertificate(context.Background(), req)
+		_, err := server.handleGetTLSCertificate(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "key_id is required")
 	})
@@ -1460,7 +1460,7 @@ func TestHandler_GetTLSCertificate(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleGetTLSCertificate(context.Background(), req)
+		_, err := server.handleGetTLSCertificate(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid params")
 	})
@@ -1479,7 +1479,7 @@ func TestHandler_GetTLSCertificate(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleGetTLSCertificate(context.Background(), req)
+		_, err := server.handleGetTLSCertificate(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid backend")
 	})
@@ -1498,7 +1498,7 @@ func TestHandler_GetTLSCertificate(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleGetTLSCertificate(context.Background(), req)
+		_, err := server.handleGetTLSCertificate(systemCallerCtx(), req)
 		require.Error(t, err)
 		var keyErr *KeyOpError
 		require.ErrorAs(t, err, &keyErr)
@@ -1765,7 +1765,7 @@ func TestHandler_CopyKey(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleCopyKey(context.Background(), req)
+		_, err := server.handleCopyKey(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "source_backend is required")
 	})
@@ -1786,7 +1786,7 @@ func TestHandler_CopyKey(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleCopyKey(context.Background(), req)
+		_, err := server.handleCopyKey(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "source_key_id is required")
 	})
@@ -1807,7 +1807,7 @@ func TestHandler_CopyKey(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleCopyKey(context.Background(), req)
+		_, err := server.handleCopyKey(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "dest_backend is required")
 	})
@@ -1828,7 +1828,7 @@ func TestHandler_CopyKey(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleCopyKey(context.Background(), req)
+		_, err := server.handleCopyKey(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "dest_key_id is required")
 	})
@@ -1849,7 +1849,7 @@ func TestHandler_CopyKey(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleCopyKey(context.Background(), req)
+		_, err := server.handleCopyKey(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "algorithm is required")
 	})
@@ -1862,7 +1862,7 @@ func TestHandler_CopyKey(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleCopyKey(context.Background(), req)
+		_, err := server.handleCopyKey(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid params")
 	})
@@ -1887,7 +1887,7 @@ func TestHandler_GetImportParameters(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleGetImportParameters(context.Background(), req)
+		_, err := server.handleGetImportParameters(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "key_id is required")
 	})
@@ -1900,7 +1900,7 @@ func TestHandler_GetImportParameters(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleGetImportParameters(context.Background(), req)
+		_, err := server.handleGetImportParameters(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid params")
 	})
@@ -1920,7 +1920,7 @@ func TestHandler_GetImportParameters(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleGetImportParameters(context.Background(), req)
+		_, err := server.handleGetImportParameters(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid backend")
 	})
@@ -1939,7 +1939,7 @@ func TestHandler_WrapKey(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleWrapKey(context.Background(), req)
+		_, err := server.handleWrapKey(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid params")
 	})
@@ -1959,7 +1959,7 @@ func TestHandler_WrapKey(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleWrapKey(context.Background(), req)
+		_, err := server.handleWrapKey(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid wrapping public key PEM")
 	})
@@ -1982,7 +1982,7 @@ func TestHandler_WrapKey(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleWrapKey(context.Background(), req)
+		_, err := server.handleWrapKey(systemCallerCtx(), req)
 		require.Error(t, err)
 		// WrapKey now routes through the service layer, which parses the DER
 		// itself and reports "...wrapping public key", not the MCP-local
@@ -2011,7 +2011,7 @@ func TestHandler_ImportKeyMaterial(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleImportKeyMaterial(context.Background(), req)
+		_, err := server.handleImportKeyMaterial(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "key_id is required")
 	})
@@ -2024,7 +2024,7 @@ func TestHandler_ImportKeyMaterial(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleImportKeyMaterial(context.Background(), req)
+		_, err := server.handleImportKeyMaterial(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid params")
 	})
@@ -2045,7 +2045,7 @@ func TestHandler_ImportKeyMaterial(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleImportKeyMaterial(context.Background(), req)
+		_, err := server.handleImportKeyMaterial(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid backend")
 	})
@@ -2070,7 +2070,7 @@ func TestHandler_ExportKeyMaterial(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleExportKey(context.Background(), req)
+		_, err := server.handleExportKey(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "key_id is required")
 	})
@@ -2083,7 +2083,7 @@ func TestHandler_ExportKeyMaterial(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleExportKey(context.Background(), req)
+		_, err := server.handleExportKey(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid params")
 	})
@@ -2103,7 +2103,7 @@ func TestHandler_ExportKeyMaterial(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleExportKey(context.Background(), req)
+		_, err := server.handleExportKey(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "key not found")
 	})
@@ -2466,7 +2466,7 @@ func TestHandler_DeleteKey_NonExistent(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleDeleteKey(context.Background(), req)
+		_, err := server.handleDeleteKey(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "key not found")
 	})
@@ -2488,7 +2488,7 @@ func TestHandler_ListKeys_WithParams(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleListKeys(context.Background(), req)
+		result, err := server.handleListKeys(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		listResult, ok := result.(ListKeysResult)
@@ -2509,7 +2509,7 @@ func TestHandler_ListCerts_Empty(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleListCerts(context.Background(), req)
+		result, err := server.handleListCerts(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		listResult, ok := result.(ListCertsResult)
@@ -2534,7 +2534,7 @@ func TestHandler_CertExists_NotFound(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleCertExists(context.Background(), req)
+		result, err := server.handleCertExists(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		existsResult, ok := result.(CertExistsResult)
@@ -2559,7 +2559,7 @@ func TestHandler_GetCert_NotFound(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleGetCert(context.Background(), req)
+		_, err := server.handleGetCert(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "failed to get certificate")
 	})
@@ -2581,7 +2581,7 @@ func TestHandler_GetCertChain_NotFound(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleGetCertChain(context.Background(), req)
+		_, err := server.handleGetCertChain(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "failed to get certificate chain")
 	})
@@ -2603,7 +2603,7 @@ func TestHandler_DeleteCert_NotFound(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleDeleteCert(context.Background(), req)
+		_, err := server.handleDeleteCert(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "failed to delete certificate")
 	})
@@ -2630,7 +2630,7 @@ func TestHandler_Sign_NonExistentKey(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleSign(context.Background(), req)
+		_, err := server.handleSign(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "key not found")
 	})
@@ -2658,7 +2658,7 @@ func TestHandler_Verify_NonExistentKey(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleVerify(context.Background(), req)
+		_, err := server.handleVerify(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "key not found")
 	})
@@ -2683,7 +2683,7 @@ func TestHandler_RotateKey_NonExistent(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleRotateKey(context.Background(), req)
+		_, err := server.handleRotateKey(systemCallerCtx(), req)
 		require.Error(t, err)
 		// Rotation now reports a missing key in the service layer's vocabulary,
 		// the same one sign and verify use in this package. The condition under
@@ -2712,7 +2712,7 @@ func TestHandler_Encrypt_NonExistentKey(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleEncrypt(context.Background(), req)
+		_, err := server.handleEncrypt(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "key not found")
 	})
@@ -2738,7 +2738,7 @@ func TestHandler_Decrypt_NonExistentKey(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleDecrypt(context.Background(), req)
+		_, err := server.handleDecrypt(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "key not found")
 	})
@@ -2764,7 +2764,7 @@ func TestHandler_AsymmetricEncrypt_NonExistentKey(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleAsymmetricEncrypt(context.Background(), req)
+		_, err := server.handleAsymmetricEncrypt(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "key not found")
 	})
@@ -2790,7 +2790,7 @@ func TestHandler_AsymmetricDecrypt_NonExistentKey(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleAsymmetricDecrypt(context.Background(), req)
+		_, err := server.handleAsymmetricDecrypt(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "key not found")
 	})
@@ -2815,7 +2815,7 @@ func TestHandler_GetKey_NonExistentBackend(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleGetKey(context.Background(), req)
+		_, err := server.handleGetKey(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "backend not found")
 	})
@@ -3445,7 +3445,7 @@ func TestHandler_CopyKey_InvalidSourceBackend(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleCopyKey(context.Background(), req)
+		_, err := server.handleCopyKey(systemCallerCtx(), req)
 		require.Error(t, err)
 	})
 
@@ -3466,7 +3466,7 @@ func TestHandler_CopyKey_InvalidSourceBackend(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleCopyKey(context.Background(), req)
+		_, err := server.handleCopyKey(systemCallerCtx(), req)
 		require.Error(t, err)
 	})
 }
@@ -3516,7 +3516,7 @@ func TestHandler_SaveCertChain_InvalidCertInMiddle(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleSaveCertChain(context.Background(), req)
+		_, err := server.handleSaveCertChain(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "failed to parse certificate")
 	})
@@ -3547,7 +3547,7 @@ func TestHandler_SaveCert_CorruptCertificate(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleSaveCert(context.Background(), req)
+		_, err := server.handleSaveCert(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.ErrorIs(t, err, xkms.ErrInvalidCertificate)
 	})
@@ -3572,7 +3572,7 @@ func TestHandler_SaveCert_CorruptCertificate(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleSaveCert(context.Background(), req)
+		_, err := server.handleSaveCert(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.ErrorIs(t, err, xkms.ErrInvalidEncodingPEM)
 	})
@@ -3694,7 +3694,7 @@ func TestHandler_Decrypt_InvalidBackend(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleDecrypt(context.Background(), req)
+		_, err := server.handleDecrypt(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "backend not found")
 	})
@@ -3762,7 +3762,7 @@ func TestHandler_GenerateKey_SymmetricBadBackend(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleGenerateKey(context.Background(), req)
+		_, err := server.handleGenerateKey(systemCallerCtx(), req)
 		require.Error(t, err)
 	})
 }
@@ -4149,7 +4149,7 @@ func TestHandler_GetImportParameters_Success(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleGetImportParameters(context.Background(), req)
+		result, err := server.handleGetImportParameters(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		importResult, ok := result.(GetImportParametersResult)
@@ -4172,7 +4172,7 @@ func TestHandler_WrapKey_Success(t *testing.T) {
 	}
 	importParamsJSON, _ := json.Marshal(importParamsReq)
 	importReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.getImportParameters", Params: importParamsJSON, ID: 1}
-	importResult, err := server.handleGetImportParameters(context.Background(), importReq)
+	importResult, err := server.handleGetImportParameters(systemCallerCtx(), importReq)
 	require.NoError(t, err)
 
 	importParams := importResult.(GetImportParametersResult)
@@ -4198,7 +4198,7 @@ func TestHandler_WrapKey_Success(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleWrapKey(context.Background(), req)
+		result, err := server.handleWrapKey(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		wrapResult, ok := result.(WrapKeyResult)
@@ -4260,7 +4260,7 @@ func TestHandler_ImportKey_ErrorPath(t *testing.T) {
 	}
 	importParamsJSON, _ := json.Marshal(importParamsReq)
 	importReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.getImportParameters", Params: importParamsJSON, ID: 1}
-	importResult, err := server.handleGetImportParameters(context.Background(), importReq)
+	importResult, err := server.handleGetImportParameters(systemCallerCtx(), importReq)
 	require.NoError(t, err)
 
 	importParams := importResult.(GetImportParametersResult)
@@ -4278,7 +4278,7 @@ func TestHandler_ImportKey_ErrorPath(t *testing.T) {
 	}
 	wrapParamsJSON, _ := json.Marshal(wrapParamsReq)
 	wrapReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.wrapKey", Params: wrapParamsJSON, ID: 1}
-	wrapResult, err := server.handleWrapKey(context.Background(), wrapReq)
+	wrapResult, err := server.handleWrapKey(systemCallerCtx(), wrapReq)
 	require.NoError(t, err)
 
 	wrapped := wrapResult.(WrapKeyResult)
@@ -4302,7 +4302,7 @@ func TestHandler_ImportKey_ErrorPath(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleImportKeyMaterial(context.Background(), req)
+		_, err := server.handleImportKeyMaterial(systemCallerCtx(), req)
 		require.Error(t, err)
 	})
 }
@@ -4319,7 +4319,7 @@ func TestHandler_ListKeys_Empty(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleListKeys(context.Background(), req)
+		result, err := server.handleListKeys(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		listResult, ok := result.(ListKeysResult)
@@ -4524,7 +4524,7 @@ func TestHandler_ListCerts_WithCerts(t *testing.T) {
 	}
 	saveCertParamsJSON, _ := json.Marshal(saveCertParams)
 	saveCertReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.saveCert", Params: saveCertParamsJSON, ID: 1}
-	_, err = server.handleSaveCert(context.Background(), saveCertReq)
+	_, err = server.handleSaveCert(systemCallerCtx(), saveCertReq)
 	require.NoError(t, err)
 
 	t.Run("lists certs with existing certs", func(t *testing.T) {
@@ -4534,7 +4534,7 @@ func TestHandler_ListCerts_WithCerts(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleListCerts(context.Background(), req)
+		result, err := server.handleListCerts(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		listResult, ok := result.(ListCertsResult)
@@ -4800,7 +4800,7 @@ func TestHandler_Decrypt_WithEmptyCiphertext(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleDecrypt(context.Background(), req)
+		_, err := server.handleDecrypt(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "key not found")
 	})
@@ -4826,7 +4826,7 @@ func TestHandler_Encrypt_InvalidBackend(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleEncrypt(context.Background(), req)
+		_, err := server.handleEncrypt(systemCallerCtx(), req)
 		require.Error(t, err)
 	})
 }
@@ -5059,7 +5059,7 @@ func TestHandler_ListKeys_InvalidParams(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleListKeys(context.Background(), req)
+		_, err := server.handleListKeys(systemCallerCtx(), req)
 		require.Error(t, err)
 		var keyOp *KeyOpError
 		require.True(t, errors.As(err, &keyOp))
@@ -5073,7 +5073,7 @@ func TestHandler_ListKeys_InvalidParams(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleListKeys(context.Background(), req)
+		result, err := server.handleListKeys(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		listResult, ok := result.(ListKeysResult)
@@ -5339,7 +5339,7 @@ func TestHandler_DeleteKey_ErrorPaths(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleDeleteKey(context.Background(), req)
+		_, err := server.handleDeleteKey(systemCallerCtx(), req)
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid params")
 	})
@@ -5357,7 +5357,7 @@ func TestHandler_DeleteKey_ErrorPaths(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleDeleteKey(context.Background(), req)
+		_, err := server.handleDeleteKey(systemCallerCtx(), req)
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "key_id is required")
 	})
@@ -5376,7 +5376,7 @@ func TestHandler_DeleteKey_ErrorPaths(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleDeleteKey(context.Background(), req)
+		_, err := server.handleDeleteKey(systemCallerCtx(), req)
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "key not found")
 	})
@@ -5395,7 +5395,7 @@ func TestHandler_Verify_ErrorPaths(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleVerify(context.Background(), req)
+		_, err := server.handleVerify(systemCallerCtx(), req)
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid params")
 	})
@@ -5414,7 +5414,7 @@ func TestHandler_Verify_ErrorPaths(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleVerify(context.Background(), req)
+		_, err := server.handleVerify(systemCallerCtx(), req)
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "key_id is required")
 	})
@@ -5434,7 +5434,7 @@ func TestHandler_Verify_ErrorPaths(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleVerify(context.Background(), req)
+		_, err := server.handleVerify(systemCallerCtx(), req)
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "key not found")
 	})
@@ -5453,7 +5453,7 @@ func TestHandler_Sign_ErrorPaths(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleSign(context.Background(), req)
+		_, err := server.handleSign(systemCallerCtx(), req)
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid params")
 	})
@@ -5471,7 +5471,7 @@ func TestHandler_Sign_ErrorPaths(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleSign(context.Background(), req)
+		_, err := server.handleSign(systemCallerCtx(), req)
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "key_id is required")
 	})
@@ -5497,7 +5497,7 @@ func TestHandler_HandleGenerateKey_MoreErrorPaths(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleGenerateKey(context.Background(), req)
+		_, err := server.handleGenerateKey(systemCallerCtx(), req)
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "unsupported key algorithm")
 	})
@@ -5524,7 +5524,7 @@ func TestHandler_CopyKey_ErrorPaths(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleCopyKey(context.Background(), req)
+		_, err := server.handleCopyKey(systemCallerCtx(), req)
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "dest_backend is required")
 	})
@@ -5545,7 +5545,7 @@ func TestHandler_CopyKey_ErrorPaths(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleCopyKey(context.Background(), req)
+		_, err := server.handleCopyKey(systemCallerCtx(), req)
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "dest_key_id is required")
 	})
@@ -5566,7 +5566,7 @@ func TestHandler_CopyKey_ErrorPaths(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleCopyKey(context.Background(), req)
+		_, err := server.handleCopyKey(systemCallerCtx(), req)
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "algorithm is required")
 	})
@@ -5588,7 +5588,7 @@ func TestHandler_CopyKey_ErrorPaths(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleCopyKey(context.Background(), req)
+		_, err := server.handleCopyKey(systemCallerCtx(), req)
 		assert.Error(t, err)
 		assertCopyKeyBackendError(t, err, "source")
 	})
@@ -5610,7 +5610,7 @@ func TestHandler_CopyKey_ErrorPaths(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleCopyKey(context.Background(), req)
+		_, err := server.handleCopyKey(systemCallerCtx(), req)
 		assert.Error(t, err)
 		assertCopyKeyBackendError(t, err, "destination")
 	})
@@ -5763,7 +5763,7 @@ func TestHandler_Decrypt_KeyNotFoundAnywhere(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleDecrypt(context.Background(), req)
+		_, err := server.handleDecrypt(systemCallerCtx(), req)
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "key not found")
 	})
@@ -5931,7 +5931,7 @@ func TestHandler_ListCerts_Success(t *testing.T) {
 	}
 	saveCertParamsJSON, _ := json.Marshal(saveCertParams)
 	saveCertReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.saveCert", Params: saveCertParamsJSON, ID: 1}
-	_, err = server.handleSaveCert(context.Background(), saveCertReq)
+	_, err = server.handleSaveCert(systemCallerCtx(), saveCertReq)
 	require.NoError(t, err)
 
 	t.Run("lists certificates with at least one cert", func(t *testing.T) {
@@ -5941,7 +5941,7 @@ func TestHandler_ListCerts_Success(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleListCerts(context.Background(), req)
+		result, err := server.handleListCerts(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		listResult, ok := result.(ListCertsResult)

@@ -14,7 +14,6 @@
 package grpc
 
 import (
-	"context"
 	"testing"
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
@@ -63,7 +62,7 @@ func TestDeriveKeyECDH_KeyNotFoundInBackend(t *testing.T) {
 	defer xkms.Reset()
 
 	// Try to derive key with a nonexistent key ID
-	_, err := svc.DeriveKeyECDH(context.Background(), &pb.DeriveKeyECDHRequest{
+	_, err := svc.DeriveKeyECDH(systemCallerCtx(), &pb.DeriveKeyECDHRequest{
 		KeyId:         "nonexistent-key",
 		Backend:       "software",
 		PeerPublicKey: []byte("fake-key"),
@@ -85,7 +84,7 @@ func TestDeriveKeyECDH_KeyLengthExceedsMaximum(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.DeriveKeyECDH(context.Background(), &pb.DeriveKeyECDHRequest{
+	_, err := svc.DeriveKeyECDH(systemCallerCtx(), &pb.DeriveKeyECDHRequest{
 		KeyId:         "nonexistent-key",
 		Backend:       "nonexistent-backend",
 		PeerPublicKey: []byte("fake-key"),
@@ -125,7 +124,7 @@ func TestListCerts_WithDefaultBackend(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	resp, err := svc.ListCerts(context.Background(), &pb.ListCertsRequest{})
+	resp, err := svc.ListCerts(systemCallerCtx(), &pb.ListCertsRequest{})
 	require.NoError(t, err)
 	assert.NotNil(t, resp)
 	// Initially no certs
@@ -142,7 +141,7 @@ func TestGetImportParameters_BackendDoesNotSupportImportExport(t *testing.T) {
 	}
 	svc := NewService(nil, nil, xkmsSvc)
 
-	_, err = svc.GetImportParameters(context.Background(), &pb.GetImportParametersRequest{
+	_, err = svc.GetImportParameters(systemCallerCtx(), &pb.GetImportParametersRequest{
 		KeyId:             "k",
 		Backend:           "test",
 		WrappingAlgorithm: "RSA_AES_KEY_WRAP_SHA_256",
@@ -164,7 +163,7 @@ func TestExportKeyMaterial_BackendDoesNotSupportImportExport(t *testing.T) {
 	}
 	svc := NewService(nil, nil, xkmsSvc)
 
-	_, err = svc.ExportKeyMaterial(context.Background(), &pb.ExportKeyMaterialRequest{
+	_, err = svc.ExportKeyMaterial(systemCallerCtx(), &pb.ExportKeyMaterialRequest{
 		KeyId:   "k",
 		Backend: "test",
 	})
@@ -184,7 +183,7 @@ func TestWrapKeyByID_BackendDoesNotSupportImportExport(t *testing.T) {
 	}
 	svc := NewService(nil, nil, xkmsSvc)
 
-	_, err = svc.WrapKeyByID(context.Background(), &pb.WrapKeyByIDRequest{
+	_, err = svc.WrapKeyByID(systemCallerCtx(), &pb.WrapKeyByIDRequest{
 		WrappingKeyId:      "k",
 		WrappingKeyBackend: "test",
 		TargetKeyId:        "k2",
@@ -207,7 +206,7 @@ func TestUnwrapKeyByID_BackendDoesNotSupportImportExport(t *testing.T) {
 	}
 	svc := NewService(nil, nil, xkmsSvc)
 
-	_, err = svc.UnwrapKeyByID(context.Background(), &pb.UnwrapKeyByIDRequest{
+	_, err = svc.UnwrapKeyByID(systemCallerCtx(), &pb.UnwrapKeyByIDRequest{
 		WrappedKey:           []byte("wrapped"),
 		UnwrappingKeyId:      "k",
 		UnwrappingKeyBackend: "test",
@@ -225,7 +224,7 @@ func TestCopyKey_DestBackendNotFound(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.CopyKey(context.Background(), &pb.CopyKeyRequest{
+	_, err := svc.CopyKey(systemCallerCtx(), &pb.CopyKeyRequest{
 		SourceBackend:     "software",
 		SourceKeyId:       "k",
 		DestBackend:       "nonexistent",
@@ -249,7 +248,7 @@ func TestImportKey_BackendDoesNotSupportImportExport(t *testing.T) {
 	}
 	svc := NewService(nil, nil, xkmsSvc)
 
-	_, err = svc.ImportKey(context.Background(), &pb.ImportKeyRequest{
+	_, err = svc.ImportKey(systemCallerCtx(), &pb.ImportKeyRequest{
 		KeyId:      "k",
 		Backend:    "test",
 		WrappedKey: []byte("key-data"),
@@ -266,7 +265,7 @@ func TestEncryptAsym_KeyNotFound(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.EncryptAsym(context.Background(), &pb.EncryptAsymRequest{
+	_, err := svc.EncryptAsym(systemCallerCtx(), &pb.EncryptAsymRequest{
 		KeyId:     "nonexistent",
 		Backend:   "software",
 		Plaintext: []byte("data"),
@@ -281,7 +280,7 @@ func TestGetTLSCertificate_KeyNotFound(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GetTLSCertificate(context.Background(), &pb.GetTLSCertificateRequest{
+	_, err := svc.GetTLSCertificate(systemCallerCtx(), &pb.GetTLSCertificateRequest{
 		KeyId:   "nonexistent",
 		Backend: "software",
 	})

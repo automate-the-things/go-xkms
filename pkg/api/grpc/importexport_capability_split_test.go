@@ -339,7 +339,7 @@ func TestGRPC_ImportOnlyBackend_ImportsThroughEveryRPC(t *testing.T) {
 func TestGRPC_ExportOnlyBackend_ExportsThroughTheRPC(t *testing.T) {
 	ks := newGRPCProviderBackedKeyStore(newGRPCExportOnlyProvider(), types.StoreSoftware)
 	service := setupCapabilitySplitService(t, "export-only", ks)
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	resp, err := service.ExportKey(ctx, &pb.ExportKeyRequest{
 		KeyId: "export-me", Backend: "export-only", WrappingAlgorithm: "RSAES_OAEP_SHA_256",
