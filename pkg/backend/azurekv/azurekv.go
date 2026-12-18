@@ -202,6 +202,9 @@ type Backend struct {
 	// keysOnly marks a backend built over an injected keys client alone
 	// (NewBackendWithClient): it has no secrets namespace to consult.
 	keysOnly bool
+	// untagged holds, per tenant and CN, the vault name and version of a
+	// rotation whose owner tags failed to be written (pendingRotation).
+	untagged sync.Map
 	mu       sync.RWMutex // guards client/secretsClient initialization
 }
 
@@ -1614,7 +1617,12 @@ func (b *Backend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) err
 		return err
 	}
 
-	// Only the owner's tenant rotates a key (go-xkms#3322).
+	// Only the owner's tenant rotates a key (go-xkms#3322). A rotation of
+	// this caller's whose tags were not written is finished first: its new
+	// version carries no owner, so the check would refuse it.
+	if done, err := b.finishRotation(ctx, attrs); done || err != nil {
+		return err
+	}
 	name, err := b.checkTenant(ctx, attrs)
 	if err != nil {
 		return err
@@ -1648,10 +1656,55 @@ func (b *Backend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) err
 		return err
 	}
 	if _, err := updater.UpdateKey(ctx, name, version, azkeys.UpdateKeyParameters{Tags: withOwnerTags(resp.Tags, attrs.TenantID)}, nil); err != nil {
+		// The new version is the owner's, made by this call after the
+		// owner check: a retry by the owner tags this exact version.
+		b.untagged.Store(rotationKey(attrs), pendingRotation{name: name, version: version})
 		return &errs.Wrapped{Msg: "failed to tag the rotated key", Err: err}
 	}
 
 	return nil
+}
+
+// pendingRotation is a key version this process made by RotateKey, for an
+// owner it had checked, whose owner tags it failed to write.
+type pendingRotation struct {
+	name, version string
+}
+
+// rotationKey identifies a caller's key across tenants.
+func rotationKey(attrs *types.KeyAttributes) string {
+	return attrs.TenantID + "\x00" + attrs.CN
+}
+
+// finishRotation writes the owner tags on a version an earlier RotateKey by
+// the same tenant made and failed to tag, when that version is still the
+// latest and still carries no tag of ours. done is true when it did, which
+// completes the rotation. Any other state leaves the pending entry for the
+// owner check to decide.
+func (b *Backend) finishRotation(ctx context.Context, attrs *types.KeyAttributes) (done bool, err error) {
+	v, ok := b.untagged.Load(rotationKey(attrs))
+	if !ok {
+		return false, nil
+	}
+	pending := v.(pendingRotation)
+	resp, err := b.client.GetKey(ctx, pending.name, "", nil)
+	if found, err := vaultKeyFound(pending.name, resp, err); err != nil || !found {
+		return false, err
+	}
+	latest, err := parseKeyVersion(*resp.Key.KID)
+	if err != nil || latest != pending.version || resp.Tags[managedTag] != nil || resp.Tags[ownerTag] != nil {
+		b.untagged.Delete(rotationKey(attrs))
+		return false, nil
+	}
+	updater, err := b.keyTagUpdater("rotate")
+	if err != nil {
+		return false, err
+	}
+	if _, err := updater.UpdateKey(ctx, pending.name, pending.version, azkeys.UpdateKeyParameters{Tags: withOwnerTags(resp.Tags, attrs.TenantID)}, nil); err != nil {
+		return false, &errs.Wrapped{Msg: "failed to tag the rotated key", Err: err}
+	}
+	b.untagged.Delete(rotationKey(attrs))
+	return true, nil
 }
 
 // Public returns the public key corresponding to the Azure Key Vault signing key.

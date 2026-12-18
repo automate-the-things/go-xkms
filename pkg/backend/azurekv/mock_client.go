@@ -47,6 +47,8 @@ type MockKeyVaultClient struct {
 	signErr    error
 	decryptErr error
 	rotateErr  error
+	// updateErr, when set, fails every UpdateKey.
+	updateErr error
 
 	// createCalls counts CreateKey invocations per key name, so tests can
 	// assert a KEK is created exactly once and reused on later calls
@@ -161,6 +163,13 @@ func (m *MockKeyVaultClient) SetDecryptError(err error) {
 // SetRotateError sets an error to be returned by RotateKey operations.
 func (m *MockKeyVaultClient) SetRotateError(err error) {
 	m.rotateErr = err
+}
+
+// SetUpdateError makes every UpdateKey fail with err (nil clears it).
+func (m *MockKeyVaultClient) SetUpdateError(err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.updateErr = err
 }
 
 // CreateKey creates a new key in the mock vault.
@@ -828,9 +837,11 @@ func (m *MockKeyVaultClient) RotateKey(ctx context.Context, name string, options
 		privateKey: newPrivateKey,
 	}
 
-	// Update current keys to the new version
+	// Update current keys to the new version. Key Vault tags belong to a
+	// version: the new one carries none until they are written on it.
 	mock.privateKey = newPrivateKey
 	mock.publicKey = newPublicKey
+	mock.tags = nil
 
 	// Build response
 	keyID := azkeys.ID(fmt.Sprintf("https://mock-vault.vault.azure.net/keys/%s/%s", name, mock.version))
@@ -856,6 +867,9 @@ func (m *MockKeyVaultClient) RotateKey(ctx context.Context, name string, options
 func (m *MockKeyVaultClient) UpdateKey(ctx context.Context, name string, version string, parameters azkeys.UpdateKeyParameters, options *azkeys.UpdateKeyOptions) (azkeys.UpdateKeyResponse, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.updateErr != nil {
+		return azkeys.UpdateKeyResponse{}, m.updateErr
+	}
 	mock, exists := m.keys[name]
 	if !exists {
 		return azkeys.UpdateKeyResponse{}, &azcore.ResponseError{StatusCode: http.StatusNotFound, ErrorCode: "KeyNotFound"}
