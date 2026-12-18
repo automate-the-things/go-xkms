@@ -247,11 +247,11 @@ func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error)
 			Executables:      results.ValueAffirming,
 			Configuration:    results.ValueAffirming,
 		},
-		Basis:          results.Basis{ReferenceValues: ev.ReferenceValues, HostAppraisal: record.Result.ID},
-		RootClass:      claims.RootVirtual,
-		VTPMBoundary:   claims.BoundaryHypervisor,
-		HostClass:      claims.HostClassNone,
-		HostResult:     hostTier,
+		Basis:        results.Basis{ReferenceValues: ev.ReferenceValues, HostAppraisal: record.Result.ID},
+		RootClass:    claims.RootVirtual,
+		VTPMBoundary: claims.BoundaryHypervisor,
+		HostClass:    claims.HostClassNone,
+		HostResult:   hostTier,
 	}
 	var signed *results.Result
 	var token string
