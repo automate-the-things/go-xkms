@@ -195,13 +195,14 @@ func TestRequestMapsPhoneErrorCodes(t *testing.T) {
 	}
 }
 
-// TestRequestRefusalTypeIsNotAPI proves a phone's refusal reaches the caller
-// as a value of no exported type of this package: callers match it with
-// errors.Is on the sentinels, the only API the SPEC row lists.
+// TestRequestRefusalTypeIsNotAPI proves a phone's refusal outside the vault
+// block reaches the caller as a value of no exported type of this package:
+// callers match it with errors.Is on the sentinels. A vault refusal is the
+// one exported type, VaultError (TestRequestVaultRefusalIsVaultError).
 func TestRequestRefusalTypeIsNotAPI(t *testing.T) {
 	for _, code := range []int{
-		pairingproto.ErrorCodeVaultLocked,
 		pairingproto.ErrorCodePINRequired,
+		pairingproto.ErrorCodeNotPaired,
 		-32999,
 	} {
 		tr, ok := newPairedTransport(t, phoneAnswering(code))
