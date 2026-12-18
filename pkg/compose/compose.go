@@ -309,10 +309,11 @@ func Build(ctx context.Context, d Deps) (*Stores, error) {
 		})
 	}
 	// An appraiser that cannot read the platform trust-root store could not
-	// tell a withdrawn root from a current one: it is composed only over
-	// the store composed above (docs/SPEC.md trust-root-list-sync).
-	if b.need(FeatureAttestationAppraisal, d.DAOs != nil, "DAO factory") &&
-		b.need(FeatureAttestationAppraisal, st.TrustRoots != nil, "trust-root store") {
+	// tell a withdrawn root from a current one: without the store composed
+	// above (and none the service serves) every appraisal fails with
+	// appraisal.ErrStoreUnavailable, while endorsement and reference-value
+	// administration is still served (docs/SPEC.md trust-root-list-sync).
+	if b.need(FeatureAttestationAppraisal, d.DAOs != nil, "DAO factory") {
 		st.AttestationAppraiser = built(b, FeatureAttestationAppraisal, func() (*appraisal.Appraiser, error) {
 			st.appraiserServed = new(atomic.Pointer[xkms.XKMSService])
 			return buildAttestationAppraiser(d.DAOs, d.Service, d.ResultIssuer, st.TrustRoots, st.appraiserServed)
