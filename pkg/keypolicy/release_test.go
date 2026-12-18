@@ -644,6 +644,61 @@ func TestReleaseCondition_RefusedUpdateKeepsLaunchDigest(t *testing.T) {
 	assert.Equal(t, want, stored.LaunchMeasurements[0].Digest, "the refused update changed the stored digest")
 }
 
+// A partial update that gives a list decodes it into fresh storage: [null]
+// never keeps the stored entry it would overwrite, and is refused as it is
+// on a fresh condition. An omitted list keeps the stored one (#3434).
+func TestReleaseCondition_PartialUpdateNullListEntryRefused(t *testing.T) {
+	stored := validCondition()
+	stored.MinRootClass = claims.RootVirtual
+	stored.VTPMBoundaries = []string{claims.BoundaryInGuestSVSM}
+	require.NoError(t, stored.Validate())
+
+	for field, body := range map[string]string{
+		"vtpm_boundaries":     `{"vtpm_boundaries":[null]}`,
+		"platform_classes":    `{"platform_classes":[null]}`,
+		"reference_values":    `{"reference_values":[null]}`,
+		"launch_measurements": `{"launch_measurements":[{"name":null,"digest":null}]}`,
+	} {
+		t.Run(field, func(t *testing.T) {
+			fresh := &ReleaseCondition{}
+			require.NoError(t, json.Unmarshal([]byte(body), fresh))
+			requireInvalidCondition(t, fresh)
+			update := cloneCondition(stored)
+			require.NoError(t, json.Unmarshal([]byte(body), update))
+			switch field {
+			case "vtpm_boundaries":
+				assert.Equal(t, []string{""}, update.VTPMBoundaries)
+			case "platform_classes":
+				assert.Equal(t, []string{""}, update.PlatformClasses)
+			case "reference_values":
+				assert.Equal(t, []string{""}, update.ReferenceValues)
+			case "launch_measurements":
+				assert.Equal(t, []LaunchMeasurement{{}}, update.LaunchMeasurements)
+			}
+			requireInvalidCondition(t, update)
+			assert.Equal(t, []string{claims.BoundaryInGuestSVSM}, stored.VTPMBoundaries, "the update changed the stored condition")
+		})
+	}
+
+	t.Run("omitted list kept", func(t *testing.T) {
+		update := cloneCondition(stored)
+		require.NoError(t, json.Unmarshal([]byte(`{"max_evidence_age_seconds":60}`), update))
+		assert.Equal(t, []string{claims.BoundaryInGuestSVSM}, update.VTPMBoundaries)
+		require.NoError(t, update.Validate())
+	})
+}
+
+// cloneCondition copies c with its lists, as a stored condition is copied
+// before an update is decoded onto it.
+func cloneCondition(c *ReleaseCondition) *ReleaseCondition {
+	out := *c
+	out.PlatformClasses = slices.Clone(c.PlatformClasses)
+	out.ReferenceValues = slices.Clone(c.ReferenceValues)
+	out.LaunchMeasurements = cloneLaunchMeasurements(c.LaunchMeasurements)
+	out.VTPMBoundaries = slices.Clone(c.VTPMBoundaries)
+	return &out
+}
+
 // Release restrictions decode strictly: a field the condition or a launch
 // measurement does not define is refused, whether or not the caller's
 // decoder refuses unknown fields, so no restriction is silently dropped.
