@@ -2893,12 +2893,29 @@ func (ca *CA) issueSignedSpec(
 	// it (opts.issuedKey), for a key the CA itself generated or resolved:
 	// direct CSR signing and IssueCertificateForKey sign a key the caller
 	// holds.
-	recordKey := opts != nil && opts.issuedKey != nil
+	//
+	// A certificate signed from a CSR bound to a CA-held key (BoundKey)
+	// records its use of that key as well, marked bound: the record keeps
+	// the key from a cleanup while the certificate is live, but its own
+	// revocation never deletes a key the caller manages.
+	//
+	// The record is written pending and committed after publication; a
+	// cleanup of the key running on any node refuses the issuance (see
+	// issued_key_refs.go).
+	var refKey *types.KeyAttributes
+	bound := false
+	if opts != nil && opts.issuedKey != nil {
+		refKey = opts.issuedKey
+	} else if opts != nil && opts.BoundKey != nil {
+		refKey, bound = opts.BoundKey, true
+	}
+	recordKey := refKey != nil
 	if recordKey {
-		if err := ca.recordIssuedKey(ctx, cert.SerialNumber, opts.issuedKey); err != nil {
+		if err := ca.reserveIssuedKey(ctx, cert.SerialNumber, refKey, bound); err != nil {
 			return nil, err
 		}
 	}
+	published := false
 
 	// Store the certificate. The store is keyed by Common Name, so a
 	// certificate with none cannot be stored there. Only a caller-named
@@ -2912,6 +2929,12 @@ func (ca *CA) issueSignedSpec(
 				return nil, errors.Join(storeErr, ca.deleteIssuedKeyRecord(ctx, cert.SerialNumber))
 			}
 			return nil, storeErr
+		}
+		published = true
+	}
+	if recordKey {
+		if err := ca.commitIssuedKey(ctx, cert.SerialNumber); err != nil {
+			return nil, ca.withdrawIssuance(ctx, cert, published, err)
 		}
 	}
 
