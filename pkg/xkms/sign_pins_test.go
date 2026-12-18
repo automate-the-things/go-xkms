@@ -69,7 +69,6 @@ func TestSign_RotationBeforeAdmissionSpendsNoUse(t *testing.T) {
 	require.Error(t, err, "the one use is spent")
 }
 
-
 // A request whose ECDSA pin names another curve than the key's is refused
 // before its use is counted: a P-256 key records no scheme, so a SHA-384
 // digest pinned to ECDSA-SHA384 passes every metadata check, and only the

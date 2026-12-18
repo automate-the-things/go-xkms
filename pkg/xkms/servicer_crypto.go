@@ -392,7 +392,6 @@ func (s *XKMSService) Sign(ctx context.Context, req *transport.SignRequest) (res
 // first check of the caller's pins and the use's admission.
 var testHookSignBeforeAdmit func()
 
-
 // checkSignerVersion refuses, with keyversion.ErrVersionConflict, a signer
 // checked before admission (pinnedSigner) for another version than the one
 // k now uses: a rotation in between moved the request to a key nobody
