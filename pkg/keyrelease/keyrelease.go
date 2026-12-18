@@ -250,7 +250,7 @@ func (r *Releaser) judge(rec *keypolicy.Record, a Appraisal, now time.Time) (*ec
 	if rec.Policy == nil || rec.Policy.Release == nil {
 		return nil, ReasonNoCondition, ""
 	}
-	cond := r.resolveMaxAge(rec.Policy.Release)
+	cond := rec.Policy.Release
 	if err := cond.Validate(); err != nil {
 		return nil, ReasonInvalidCondition, err.Error()
 	}
@@ -290,29 +290,27 @@ func (r *Releaser) judge(rec *keypolicy.Record, a Appraisal, now time.Time) (*ec
 	if at.After(now) {
 		return nil, ReasonEvidenceFuture, ""
 	}
-	if at.IsZero() || now.Sub(at) > cond.MaxEvidenceAge() {
+	if at.IsZero() || now.Sub(at) > r.maxAge(cond) {
 		return nil, ReasonEvidenceStale, ""
 	}
 	return pub, "", ""
+}
+
+// maxAge returns the oldest evidence cond admits: its own maximum when it
+// gives one, else the server's configured maximum, as the contract (§5)
+// defines an omitted age. The configured maximum is compared as the duration
+// it was configured with, never rounded to whole seconds.
+func (r *Releaser) maxAge(cond *keypolicy.ReleaseCondition) time.Duration {
+	if d, given := cond.MaxEvidenceAge(); given {
+		return d
+	}
+	return r.maxEvidenceAge
 }
 
 // judgeRootClass checks the result's root class against the condition's
 // minimum and, for a virtual TPM, its boundary against the accepted ones. A
 // virtual TPM behind the hypervisor is only as good as its host, so it needs
 // a host result.
-// resolveMaxAge returns cond with an omitted (zero) maximum evidence age
-// replaced by the server's configured maximum, as the contract (§5) defines
-// it. The stored condition is not modified; any other age is kept as is, so
-// a negative one is still refused by Validate.
-func (r *Releaser) resolveMaxAge(cond *keypolicy.ReleaseCondition) *keypolicy.ReleaseCondition {
-	if cond.MaxEvidenceAgeSeconds != 0 {
-		return cond
-	}
-	resolved := *cond
-	resolved.MaxEvidenceAgeSeconds = int64((r.maxEvidenceAge + time.Second - 1) / time.Second)
-	return &resolved
-}
-
 func judgeRootClass(cond *keypolicy.ReleaseCondition, a Appraisal) (Reason, string) {
 	root := claims.RootClass(a.RootClass())
 	if root == "" {
