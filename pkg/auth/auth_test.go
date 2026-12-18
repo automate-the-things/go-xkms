@@ -111,8 +111,8 @@ func TestNoOpAuthenticator_Name(t *testing.T) {
 }
 
 func TestIsCrossTenant_NilIdentity(t *testing.T) {
-	assert.True(t, IsCrossTenant(nil),
-		"a nil identity is platform-internal: no auth context implies system scope")
+	assert.False(t, IsCrossTenant(nil),
+		"a nil identity has no scope: it is never read as the system tenant (#2664)")
 }
 
 func TestIsCrossTenant_SystemTenant(t *testing.T) {
@@ -146,7 +146,7 @@ func TestIsPlatformScoped_NilIdentityIsNot(t *testing.T) {
 
 // TestOwnTenant_ResolvesTheIdentityTenant proves an empty or matching request
 // resolves to the identity's tenant, and that a context without an identity is
-// the system tenant.
+// refused with ErrUnauthenticated, never read as the system tenant.
 func TestOwnTenant_ResolvesTheIdentityTenant(t *testing.T) {
 	ctx := WithIdentity(context.Background(), &Identity{Subject: "u", TenantID: "tenant-a"})
 	for _, requested := range []string{"", "tenant-a"} {
@@ -156,8 +156,8 @@ func TestOwnTenant_ResolvesTheIdentityTenant(t *testing.T) {
 	}
 
 	got, err := OwnTenant(context.Background(), "op", "")
-	require.NoError(t, err)
-	assert.Equal(t, qrdbsdk.SystemTenantID, got)
+	require.ErrorIs(t, err, ErrUnauthenticated)
+	assert.Empty(t, got)
 
 	got, err = OwnTenant(WithIdentity(context.Background(), &Identity{Subject: "so"}), "op", qrdbsdk.SystemTenantID)
 	require.NoError(t, err)
@@ -173,7 +173,6 @@ func TestOwnTenant_RefusesAnotherTenant(t *testing.T) {
 	for name, ctx := range map[string]context.Context{
 		"tenant":           tenantCtx,
 		"system":           systemCtx,
-		"no identity":      context.Background(),
 		"foreign ctx bind": qrdbsdk.ContextWithTenant(tenantCtx, "tenant-b"),
 	} {
 		_, err := OwnTenant(ctx, "op", "tenant-b")
@@ -182,6 +181,8 @@ func TestOwnTenant_RefusesAnotherTenant(t *testing.T) {
 		assert.Equal(t, "op", denied.Op, name)
 		assert.Equal(t, "tenant-b", denied.RequestedTenantID, name)
 	}
+	_, err := OwnTenant(context.Background(), "op", "tenant-b")
+	require.ErrorIs(t, err, ErrUnauthenticated, "no identity")
 }
 
 // TestAdmitTenant_SystemReachesEveryTenant proves a cross-tenant caller may
@@ -190,7 +191,8 @@ func TestOwnTenant_RefusesAnotherTenant(t *testing.T) {
 func TestAdmitTenant_SystemReachesEveryTenant(t *testing.T) {
 	systemCtx := WithIdentity(context.Background(), &Identity{Subject: "so", TenantID: qrdbsdk.SystemTenantID})
 	assert.NoError(t, AdmitTenant(systemCtx, "op", "tenant-b"))
-	assert.NoError(t, AdmitTenant(context.Background(), "op", "tenant-b"))
+	require.ErrorIs(t, AdmitTenant(context.Background(), "op", "tenant-b"), ErrUnauthenticated,
+		"no identity is refused, never read as the system tenant")
 
 	tenantCtx := WithIdentity(context.Background(), &Identity{Subject: "u", TenantID: "tenant-a"})
 	assert.NoError(t, AdmitTenant(tenantCtx, "op", "tenant-a"))
