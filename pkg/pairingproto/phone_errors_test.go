@@ -15,6 +15,7 @@ package pairingproto
 
 import (
 	"go/ast"
+	"go/build/constraint"
 	"go/constant"
 	"go/parser"
 	"go/token"
@@ -194,37 +195,87 @@ const (
 	}, codes)
 }
 
-// errorCodeConstants returns every ErrorCode* constant declared in the
-// package's non-test Go files, by name, with its value.
-// errorCodeConstantsByBuild returns the ErrorCode constants of each build
-// configuration, keyed by its enabled tags joined with commas.
+// errorCodeConstantsByBuild returns the ErrorCode constants declared in the
+// package's non-test Go files for each build configuration (every
+// combination of the tags their build constraints name), keyed by the
+// enabled tags joined with commas.
 func errorCodeConstantsByBuild(t *testing.T) map[string]map[string]int64 {
 	t.Helper()
-	return map[string]map[string]int64{"": errorCodeConstants(t)}
-}
-
-func errorCodeConstants(t *testing.T) map[string]int64 {
-	t.Helper()
-	files, err := filepath.Glob("*.go")
+	paths, err := filepath.Glob("*.go")
 	require.NoError(t, err)
 
+	// Each non-test file with its build constraint (nil when it has none),
+	// and every tag any constraint names.
+	type source struct {
+		file       *ast.File
+		constraint constraint.Expr
+	}
 	fset := token.NewFileSet()
-	var consts []*ast.File
-	for _, path := range files {
+	var sources []source
+	tagSet := make(map[string]bool)
+	for _, path := range paths {
 		if strings.HasSuffix(path, "_test.go") {
 			continue
 		}
-		file, err := parser.ParseFile(fset, path, nil, 0)
+		file, err := parser.ParseFile(fset, path, nil, parser.ParseComments)
 		require.NoError(t, err)
-		consts = append(consts, constDeclsOnly(file))
+		src := source{file: constDeclsOnly(file)}
+		for _, group := range file.Comments {
+			if group.Pos() > file.Package {
+				break
+			}
+			for _, c := range group.List {
+				if !constraint.IsGoBuild(c.Text) {
+					continue
+				}
+				expr, err := constraint.Parse(c.Text)
+				require.NoError(t, err, "%s: build constraint", path)
+				src.constraint = expr
+				// Eval visits every tag of the expression.
+				expr.Eval(func(tag string) bool { tagSet[tag] = true; return false })
+			}
+		}
+		sources = append(sources, src)
 	}
+	tags := make([]string, 0, len(tagSet))
+	for tag := range tagSet {
+		tags = append(tags, tag)
+	}
+	sort.Strings(tags)
+	require.LessOrEqual(t, len(tags), 10, "too many build tags to check every combination: %v", tags)
 
+	builds := make(map[string]map[string]int64)
+	for mask := 0; mask < 1<<len(tags); mask++ {
+		enabled := make(map[string]bool)
+		var names []string
+		for i, tag := range tags {
+			if mask&(1<<i) != 0 {
+				enabled[tag] = true
+				names = append(names, tag)
+			}
+		}
+		var files []*ast.File
+		for _, src := range sources {
+			if src.constraint == nil || src.constraint.Eval(func(tag string) bool { return enabled[tag] }) {
+				files = append(files, src.file)
+			}
+		}
+		builds[strings.Join(names, ",")] = errorCodeConstants(t, fset, files)
+	}
+	return builds
+}
+
+// errorCodeConstants type-checks the constant declarations of one build
+// configuration and returns its ErrorCode constants, by name, with their
+// values.
+func errorCodeConstants(t *testing.T, fset *token.FileSet, files []*ast.File) map[string]int64 {
+	t.Helper()
 	// The type checker evaluates every constant as the compiler does: an
 	// inherited value, iota, or another constant's name. Only the constant
 	// declarations are checked, without imports, so a constant that needs
 	// an import has no value; an ErrorCode constant without one fails below.
 	conf := types.Config{Error: func(error) {}}
-	pkg, _ := conf.Check("errorcodes", fset, consts, nil)
+	pkg, _ := conf.Check("errorcodes", fset, files, nil)
 
 	codes := make(map[string]int64)
 	for _, name := range pkg.Scope().Names() {
