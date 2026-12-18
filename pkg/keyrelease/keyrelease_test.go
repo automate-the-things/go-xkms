@@ -240,6 +240,52 @@ func TestReleaseKeyAtMaximumAge(t *testing.T) {
 	assert.NotNil(t, rel)
 }
 
+
+// An update decoded onto a stored condition that names only the platform
+// classes and reference values keeps the condition's launch measurements
+// and its short age: evidence missing the measurement, or older than the
+// short age though within the server's maximum, still releases nothing.
+func TestReleaseKey_PartialUpdateKeepsMeasurementsAndAge(t *testing.T) {
+	updated := func(t *testing.T) *keypolicy.Record {
+		t.Helper()
+		rec := testRecord()
+		rec.Policy.Release.MaxEvidenceAgeSeconds = 30
+		update := fmt.Sprintf(`{"platform_classes":[%q],"reference_values":[%q]}`, classCVM, refValues)
+		require.NoError(t, json.Unmarshal([]byte(update), rec.Policy.Release))
+		require.Len(t, rec.Policy.Release.LaunchMeasurements, 1)
+		require.Equal(t, int64(30), rec.Policy.Release.MaxEvidenceAgeSeconds)
+		return rec
+	}
+	priv := workloadKey(t)
+	issued := testNow.Add(-10 * time.Second)
+
+	a := boundAppraisal(t, priv.PublicKey())
+	a.evidenceTime = testNow.Add(-5 * time.Second)
+	rel, err := newTestReleaser(t, &recordingSink{}).ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: issued, Record: updated(t), Material: keyMaterial(t), Appraisal: a})
+	require.NoError(t, err)
+	require.NotNil(t, rel)
+
+	for name, tc := range map[string]struct {
+		reason Reason
+		apprl  func(a *fakeAppraisal)
+		issued time.Time
+	}{
+		"measurement missing": {reason: ReasonMeasurement, issued: issued, apprl: func(a *fakeAppraisal) { delete(a.measurements, "launch") }},
+		"older than the kept age": {reason: ReasonEvidenceStale, issued: testNow.Add(-time.Minute), apprl: func(a *fakeAppraisal) { a.evidenceTime = testNow.Add(-time.Minute) }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := boundAppraisal(t, priv.PublicKey())
+			a.evidenceTime = testNow.Add(-5 * time.Second)
+			tc.apprl(a)
+			rel, err := newTestReleaser(t, &recordingSink{}).ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: tc.issued, Record: updated(t), Material: keyMaterial(t), Appraisal: a})
+			require.Nil(t, rel)
+			var refusal *RefusalError
+			require.ErrorAs(t, err, &refusal)
+			assert.Equal(t, tc.reason, refusal.Reason)
+		})
+	}
+}
+
 // A policy stored without a maximum evidence age is judged against the
 // server's configured maximum (contract §5): evidence at that age releases,
 // evidence a second beyond it is refused as stale, and with no configured

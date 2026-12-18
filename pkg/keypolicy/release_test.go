@@ -528,6 +528,72 @@ func TestReleaseCondition_NullMaxAgeRefused(t *testing.T) {
 	assert.Contains(t, string(out), `"max_evidence_age_seconds":0`, "a given empty age stays given when written back")
 }
 
+
+// The decoder matches the age's name case-insensitively, as it matches
+// every field's: a zero or null age under any capitalisation is given and
+// empty, refused by Validate and at write, never read as an omitted age.
+func TestReleaseCondition_MixedCaseEmptyAgeRefused(t *testing.T) {
+	for _, name := range []string{"Max_Evidence_Age_Seconds", "MAX_EVIDENCE_AGE_SECONDS", "max_Evidence_age_seconds"} {
+		for _, value := range []string{"0", "null"} {
+			t.Run(name+"="+value, func(t *testing.T) {
+				stored := fmt.Sprintf(`{"platform_classes":["tpm"],"reference_values":["golden"],%q:%s}`, name, value)
+				var c ReleaseCondition
+				require.NoError(t, json.Unmarshal([]byte(stored), &c))
+				assert.Zero(t, c.MaxEvidenceAgeSeconds)
+				requireInvalidCondition(t, &c)
+
+				s, _ := newTestStore(t)
+				rec := Implicit("k", "software")
+				rec.Policy = &Policy{Version: 1, Release: &c}
+				requireInvalidWrite(t, s.Put(context.Background(), "acme", rec))
+			})
+		}
+	}
+
+	// A mixed-case positive age is read as given.
+	var c ReleaseCondition
+	require.NoError(t, json.Unmarshal([]byte(`{"platform_classes":["tpm"],"reference_values":["golden"],"Max_Evidence_Age_Seconds":60}`), &c))
+	assert.Equal(t, int64(60), c.MaxEvidenceAgeSeconds)
+	require.NoError(t, c.Validate())
+}
+
+// Decoding onto a populated condition keeps every field the input omits, as
+// the decoder does for any struct: an update naming only the platform
+// classes and reference values keeps the launch measurements and the short
+// age, and decoding never writes into the slices of the condition it read.
+func TestReleaseCondition_PartialDecodeKeepsOmittedFields(t *testing.T) {
+	c := validCondition()
+	c.MaxEvidenceAgeSeconds = 30
+	original := validCondition()
+	original.MaxEvidenceAgeSeconds = 30
+	before := *c
+
+	require.NoError(t, json.Unmarshal([]byte(`{"platform_classes":["tpm"],"reference_values":["golden-2027"]}`), c))
+	assert.Equal(t, []string{"tpm"}, c.PlatformClasses)
+	assert.Equal(t, []string{"golden-2027"}, c.ReferenceValues)
+	assert.Equal(t, original.LaunchMeasurements, c.LaunchMeasurements)
+	assert.Equal(t, int64(30), c.MaxEvidenceAgeSeconds)
+	assert.Equal(t, 30*time.Second, c.MaxEvidenceAge())
+	require.NoError(t, c.Validate())
+	assert.Equal(t, original.PlatformClasses, before.PlatformClasses, "the decode wrote into a shared slice")
+	assert.Equal(t, original.ReferenceValues, before.ReferenceValues, "the decode wrote into a shared slice")
+
+	// The same update through a stored record's policy.
+	rec := Implicit("k", "software")
+	rec.Policy = &Policy{Version: 1, Release: original}
+	require.NoError(t, json.Unmarshal([]byte(`{"policy":{"release":{"platform_classes":["tpm"]}}}`), rec))
+	assert.Equal(t, []string{"tpm"}, rec.Policy.Release.PlatformClasses)
+	assert.Equal(t, validCondition().LaunchMeasurements, rec.Policy.Release.LaunchMeasurements)
+	assert.Equal(t, int64(30), rec.Policy.Release.MaxEvidenceAgeSeconds)
+
+	// A given age replaces the kept one; a given empty age is refused.
+	require.NoError(t, json.Unmarshal([]byte(`{"max_evidence_age_seconds":90}`), c))
+	assert.Equal(t, int64(90), c.MaxEvidenceAgeSeconds)
+	require.NoError(t, c.Validate())
+	require.NoError(t, json.Unmarshal([]byte(`{"max_evidence_age_seconds":null}`), c))
+	requireInvalidCondition(t, c)
+}
+
 // A maximum evidence age too large to be a time.Duration is refused by
 // Validate and at write with an *InvalidReleaseConditionError; the largest
 // age that fits is accepted.

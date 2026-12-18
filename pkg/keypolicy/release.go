@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -90,6 +91,15 @@ type releaseConditionJSON struct {
 	MaxEvidenceAgeSeconds *int64 `json:"max_evidence_age_seconds,omitempty"`
 }
 
+// releaseConditionDecode is the decoded form of a ReleaseCondition: its
+// fields, with the age kept raw. The decoder matches the age's name as it
+// matches every field's, case-insensitively, so the age is present exactly
+// when the decoder read it, null included.
+type releaseConditionDecode struct {
+	*releaseConditionFields
+	MaxEvidenceAgeSeconds json.RawMessage `json:"max_evidence_age_seconds"`
+}
+
 type releaseConditionFields ReleaseCondition
 
 // MarshalJSON writes the age when it is given, a given empty age as zero.
@@ -101,25 +111,36 @@ func (c ReleaseCondition) MarshalJSON() ([]byte, error) {
 	return json.Marshal(w)
 }
 
-// UnmarshalJSON reads a condition and records whether an empty age (zero or
-// null) was given rather than omitted.
+// UnmarshalJSON reads a condition onto the receiver, keeping every field
+// the input omits, and records whether an empty age (zero or null) was given
+// rather than omitted.
 func (c *ReleaseCondition) UnmarshalJSON(data []byte) error {
-	var fields releaseConditionFields
-	w := releaseConditionJSON{releaseConditionFields: &fields}
+	// Decode onto a copy of the receiver, as the decoder does for a struct
+	// without this method, so a field the input omits keeps its value. The
+	// slices are copied first, so decoding never writes into an array the
+	// receiver shares with another condition.
+	fields := releaseConditionFields(*c)
+	fields.PlatformClasses = slices.Clone(c.PlatformClasses)
+	fields.ReferenceValues = slices.Clone(c.ReferenceValues)
+	fields.LaunchMeasurements = slices.Clone(c.LaunchMeasurements)
+	fields.VTPMBoundaries = slices.Clone(c.VTPMBoundaries)
+	w := releaseConditionDecode{releaseConditionFields: &fields}
 	if err := json.Unmarshal(data, &w); err != nil {
 		return err
 	}
-	var keys map[string]json.RawMessage
-	if err := json.Unmarshal(data, &keys); err != nil {
-		return err
-	}
-	_, given := keys["max_evidence_age_seconds"]
-	*c = ReleaseCondition(fields)
-	c.MaxEvidenceAgeSeconds = 0
 	if w.MaxEvidenceAgeSeconds != nil {
-		c.MaxEvidenceAgeSeconds = *w.MaxEvidenceAgeSeconds
+		// The age is given: null and zero are given and empty.
+		var age *int64
+		if err := json.Unmarshal(w.MaxEvidenceAgeSeconds, &age); err != nil {
+			return err
+		}
+		fields.MaxEvidenceAgeSeconds = 0
+		if age != nil {
+			fields.MaxEvidenceAgeSeconds = *age
+		}
+		fields.emptyAgeGiven = fields.MaxEvidenceAgeSeconds == 0
 	}
-	c.emptyAgeGiven = given && c.MaxEvidenceAgeSeconds == 0
+	*c = ReleaseCondition(fields)
 	return nil
 }
 
