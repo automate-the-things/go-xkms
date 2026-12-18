@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -37,6 +38,52 @@ var (
 	http01BeforeRestore      func()
 )
 
+// http01StagingLockWait bounds the wait for the staging directory's lock;
+// a removal that cannot take it in time stays pending for a retry, so a
+// stalled writer delays only this registration. Tests shorten it.
+var http01StagingLockWait = 5 * time.Second
+
+// lockStaging takes the exclusive flock(2) lock of the held staging
+// directory, polling without blocking until http01StagingLockWait. Every
+// writer that changes entries of the staging directory takes this lock
+// first: the solver holds it from the move of an entry into the directory
+// until that entry is removed or restored, so no cooperating writer of the
+// same user can replace the entry between its identity check and its
+// removal. The lock stays held until unlockStaging.
+func (tf *http01TokenFile) lockStaging() error {
+	if tf.stagingLocked {
+		return nil
+	}
+	fd := int(tf.staging.Fd())
+	deadline := time.Now().Add(http01StagingLockWait)
+	for {
+		err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB)
+		if err == nil {
+			tf.stagingLocked = true
+			return nil
+		}
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+		if !errors.Is(err, unix.EWOULDBLOCK) {
+			return fmt.Errorf("lock staging directory %s: %w", tf.staging.Name(), err)
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("lock staging directory %s: held by another writer for %s: %w", tf.staging.Name(), http01StagingLockWait, err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// unlockStaging releases the lock lockStaging took, if any.
+func (tf *http01TokenFile) unlockStaging() {
+	if !tf.stagingLocked {
+		return
+	}
+	_ = unix.Flock(int(tf.staging.Fd()), unix.LOCK_UN)
+	tf.stagingLocked = false
+}
+
 // renameNoReplace renames from (relative to fromfd) to to (relative to
 // tofd), failing with EEXIST rather than replacing an entry at to.
 func renameNoReplace(fromfd int, from string, tofd int, to string) error {
@@ -62,7 +109,9 @@ func sameHTTP01File(info os.FileInfo, st *unix.Stat_t) bool {
 //   - the file created is moved by one atomic rename, which never replaces
 //     an entry, from the held challenge directory into the held private
 //     staging directory (owned by this user, mode 0700), and its identity
-//     is checked and its name removed there;
+//     is checked and its name removed there, all under the staging
+//     directory's exclusive lock (see lockStaging), so a writer of the same
+//     user that takes the lock cannot change the entry in between;
 //   - an entry swapped in at the token's name during the move is renamed
 //     back the same way, which never replaces an entry that took the name
 //     meanwhile; if the name was taken it stays in the staging directory.
@@ -74,6 +123,7 @@ func (tf *http01TokenFile) removeOwned(logger *slog.Logger) error {
 	if tf.file == nil || tf.stage == http01Settled {
 		return nil
 	}
+	defer tf.unlockStaging()
 	if tf.info == nil {
 		info, err := http01StatTokenFile(tf.file)
 		if err != nil {
@@ -113,6 +163,9 @@ func (tf *http01TokenFile) moveAside(logger *slog.Logger) (bool, error) {
 		return false, nil
 	}
 	if err := tf.openStaging(); err != nil {
+		return false, err
+	}
+	if err := tf.lockStaging(); err != nil {
 		return false, err
 	}
 	tf.aside = tf.token + "." + rand.Text()
@@ -166,6 +219,9 @@ func (tf *http01TokenFile) openStaging() error {
 // during the move is renamed back to the token's name unless that name was
 // taken again.
 func (tf *http01TokenFile) settleMoved(logger *slog.Logger) error {
+	if err := tf.lockStaging(); err != nil {
+		return err
+	}
 	stagingfd := int(tf.staging.Fd())
 	asidePath := filepath.Join(tf.staging.Name(), tf.aside)
 	var st unix.Stat_t

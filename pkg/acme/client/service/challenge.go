@@ -311,8 +311,11 @@ type http01TokenFile struct {
 	// staging is the held handle of the private staging directory the
 	// entry is moved into for its removal, aside its name there.
 	staging *os.File
-	aside   string
-	stage   http01RemovalStage
+	// stagingLocked is set while this removal holds the staging
+	// directory's exclusive lock (Linux).
+	stagingLocked bool
+	aside         string
+	stage         http01RemovalStage
 	// kept is set when a replacement could not be put back without
 	// replacing a newer entry: it stays in the staging directory.
 	kept bool
@@ -375,7 +378,9 @@ var (
 // directory, a token file is moved into for its removal. '.' is outside
 // the token alphabet, so it never names a token. It is created with mode
 // 0700 and never removed: removing a directory by name could remove another
-// writer's directory put at that name.
+// writer's directory put at that name. A writer that changes its entries
+// takes its exclusive flock(2) lock first, as the solver does from the move
+// of an entry into it until that entry is settled.
 const http01StagingDir = ".acme-cleanup"
 
 // create writes keyAuth to <webroot>/.well-known/acme-challenge/<token>.
