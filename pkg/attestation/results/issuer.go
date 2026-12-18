@@ -209,6 +209,7 @@ func (i *Issuer) Results(tenant string, ar *appraisal.AttestationResult) ([]Resu
 		out[n].IssuedAt = now.Unix()
 		out[n].ExpiresAt = now.Add(i.lifetime).Unix()
 		out[n].AppraisedAt = ar.AppraisedAt
+		out[n].Appraisal = ar.ID
 	}
 	return out, nil
 }
