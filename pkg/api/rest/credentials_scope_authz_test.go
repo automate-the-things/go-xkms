@@ -68,8 +68,9 @@ func TestCredentialPermissions_DeclaredSelfScoped(t *testing.T) {
 // -- the production decision point, not a recording client -- for a tenant
 // Admin, a tenant User and a system-tenant Admin, and pins the wire answers
 // docs/backend-credentials/api.md and docs/rbac/api.md state (#3387, #3438):
-// the tenant Admin holds both pairs and passes the gate; Submit and List then
-// refuse it as not found, while Strategy answers it; a role without the pair
+// the tenant Admin holds both pairs and passes the gate; Submit, List and
+// Strategy then refuse it as not found, the strategy being platform-global
+// state; a role without the pair
 // is refused at the gate; the system-tenant Admin is served by all three.
 func TestCredentialRoutes_WireAnswersWithPinnedAuthorizer(t *testing.T) {
 	const tenantID = "tenant-a"
@@ -100,7 +101,7 @@ func TestCredentialRoutes_WireAnswersWithPinnedAuthorizer(t *testing.T) {
 		{"tenant admin", tenantAdmin, []call{
 			{http.MethodPost, "/api/v1/credentials/submit", submitBody, http.StatusNotFound, ""},
 			{http.MethodGet, "/api/v1/credentials", "", http.StatusNotFound, ""},
-			{http.MethodGet, "/api/v1/credentials/strategy", "", http.StatusOK, `"strategy":"manual"`},
+			{http.MethodGet, "/api/v1/credentials/strategy", "", http.StatusNotFound, ""},
 		}},
 		{"tenant user", tenantUser, []call{
 			{http.MethodPost, "/api/v1/credentials/submit", submitBody, http.StatusForbidden, ""},

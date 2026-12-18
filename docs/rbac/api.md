@@ -191,9 +191,9 @@ keeps its tenant binding: a tenant may still migrate its own barrier.
 `credentials:strategy` (`GET /api/v1/credentials/strategy` and
 `GET /api/v1/credentials`, #2451) and `credentials:submit` are self-scoped in
 go-qrdb, not cross: a tenant's Admin holds them and passes the gate. Past it,
-List (like Submit) answers a tenant-scoped caller `404`, and only a platform
-caller gets the names; Strategy has no platform check and answers any caller
-that holds the pair, a tenant's included, with `200` (see
+Strategy and List (like Submit) answer a tenant-scoped caller `404`: the
+strategy and the stored credential names are platform-global state, and only
+a platform caller gets them (see
 [`../backend-credentials/api.md`](../backend-credentials/api.md#authorization)).
 
 ## Internal error responses
