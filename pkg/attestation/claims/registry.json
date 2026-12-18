@@ -23,9 +23,10 @@
     {"name": "not_after", "type": "time", "layer": "node", "classes": ["endorsed"], "default": "member", "floor": "public", "mandatory": false},
     {"name": "baseline_source", "type": "string", "layer": "node", "classes": ["verified"], "default": "member", "floor": "public", "mandatory": false},
     {"name": "root_class", "type": "string", "layer": "vm", "classes": ["verified"], "default": "member", "floor": "public", "mandatory": false},
-    {"name": "vtpm_boundary", "type": "string", "layer": "vm", "classes": ["verified"], "default": "member", "floor": "public", "mandatory": false},
-    {"name": "vtpm_generation", "type": "int", "layer": "vm", "classes": ["verified"], "default": "member", "floor": "public", "mandatory": false},
-    {"name": "host_class", "type": "string", "layer": "vm", "classes": ["verified"], "default": "member", "floor": "public", "mandatory": false},
-    {"name": "host_result", "type": "string", "layer": "vm", "classes": ["verified"], "default": "member", "floor": "public", "mandatory": false}
+    {"name": "root.class", "type": "string", "layer": "vm", "classes": ["verified"], "default": "member", "floor": "public", "mandatory": false},
+    {"name": "vtpm.boundary", "type": "string", "layer": "vm", "classes": ["verified"], "default": "member", "floor": "public", "mandatory": false},
+    {"name": "vtpm.generation", "type": "int", "layer": "vm", "classes": ["verified"], "default": "member", "floor": "public", "mandatory": false},
+    {"name": "host.class", "type": "string", "layer": "vm", "classes": ["verified"], "default": "member", "floor": "public", "mandatory": false},
+    {"name": "host.result", "type": "string", "layer": "vm", "classes": ["verified"], "default": "member", "floor": "public", "mandatory": false}
   ]
 }
