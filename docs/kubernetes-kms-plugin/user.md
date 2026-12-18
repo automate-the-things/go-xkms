@@ -114,7 +114,7 @@ An API server reads a stored Secret only through a provider in its list, and it 
    kubectl get secrets --all-namespaces -o json | kubectl replace -f -
    ```
 
-4. Verify the records in etcd: the Secrets stored in etcd must be exactly the Secrets the API serves, and every record must start with `k8s:enc:kms:v2:xkms:`. A record with that prefix was sealed by the plugin, and it reads as long as the plugin keeps every key it sealed under (see [Retire an old version or key](#retire-an-old-version-or-key)). Matching counts prove nothing: a listing of another etcd, or of another prefix, can hold as many records. The scan compares the names, stops on any command that fails, and names each record that is not sealed by the plugin. Save it as `check-sealed.sh` and run it as `sh check-sealed.sh`, with `etcdctl` set up with the API server's etcd client certificate against the etcd the API servers' `--etcd-servers` name, and `kubectl` as a cluster administrator of the same API servers. It assumes the API servers' default `--etcd-prefix` of `/registry`:
+4. Verify the records in etcd: the Secrets stored in etcd must be exactly the Secrets the API serves, and every record must start with `k8s:enc:kms:v2:xkms:`. A record with that prefix was sealed by the plugin, and it reads as long as the plugin keeps every key it sealed under (see [Retire an old version or key](#retire-an-old-version-or-key)). Matching counts prove nothing: a listing of another etcd, or of another prefix, can hold as many records. The scan compares the names, stops on any command that fails (a listing it cannot write or read back included), checks that it read every record, and names each record that is not sealed by the plugin. Save it as `check-sealed.sh` and run it as `sh check-sealed.sh`, with `etcdctl` set up with the API server's etcd client certificate against the etcd the API servers' `--etcd-servers` name, and `kubectl` as a cluster administrator of the same API servers. It assumes the API servers' default `--etcd-prefix` of `/registry`:
 
    ```sh
    #!/bin/sh
@@ -125,18 +125,28 @@ An API server reads a stored Secret only through a provider in its list, and it 
    prefix='k8s:enc:kms:v2:xkms:'
    kubectl get secrets --all-namespaces --no-headers \
      -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name > "$scan/api" || fail "cannot list Secrets"
-   while read -r ns name; do echo "/registry/secrets/$ns/$name"; done < "$scan/api" | sort > "$scan/want"
+   while read -r ns name; do
+     echo "/registry/secrets/$ns/$name" || exit 1
+   done < "$scan/api" > "$scan/names" || fail "cannot read the Secret list"
+   sort "$scan/names" > "$scan/want" || fail "cannot sort the Secret list"
    etcdctl get /registry/secrets/ --prefix --keys-only > "$scan/keys" || fail "cannot list etcd"
-   grep -v '^$' "$scan/keys" | sort > "$scan/have"
+   grep -v '^$' "$scan/keys" > "$scan/listed"; [ $? -le 1 ] || fail "cannot read the etcd list"
+   sort "$scan/listed" > "$scan/have" || fail "cannot sort the etcd list"
    [ -s "$scan/have" ] || fail "no Secrets in etcd"
    diff "$scan/want" "$scan/have" || fail "etcd and the API hold different Secrets"
+   lines=$(wc -l < "$scan/have") || fail "cannot count the etcd list"
+   total=$((lines))
    bad=0
+   seen=0
    while read -r key; do
+     seen=$((seen + 1))
      etcdctl get "$key" --print-value-only > "$scan/value" || fail "cannot read $key"
-     [ "$(head -c ${#prefix} "$scan/value")" = "$prefix" ] || { echo "not sealed by the plugin: $key"; bad=1; }
-   done < "$scan/have"
+     start=$(head -c ${#prefix} "$scan/value") || fail "cannot read the value of $key"
+     [ "$start" = "$prefix" ] || { echo "not sealed by the plugin: $key"; bad=1; }
+   done < "$scan/have" || fail "cannot read the etcd list"
+   [ "$seen" -eq "$total" ] || fail "checked $seen of $total records"
    [ "$bad" -eq 0 ] || fail "records not sealed by the plugin"
-   echo "scan complete: all $(wc -l < "$scan/have") records sealed by the plugin"
+   echo "scan complete: all $total records sealed by the plugin"
    ```
 
    Rewrite any Secret it names, and run it again. A difference in the names can be a Secret created or deleted during the scan: run it again; a difference that stays means `etcdctl` or `kubectl` does not reach this cluster.
