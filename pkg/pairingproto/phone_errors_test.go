@@ -108,7 +108,7 @@ func TestMapRPCError_ReusedCodes(t *testing.T) {
 // asserts that no two ErrorCode constants share a number, so a constant added
 // anywhere in the package is checked without editing a list.
 func TestErrorCodes_NoDuplicateNumbers(t *testing.T) {
-	builds := errorCodeConstantsByBuild(t)
+	builds := errorCodeConstantsByBuild(t, ".")
 	require.NotEmpty(t, builds)
 
 	// Every build configuration (every combination of the package's build
@@ -116,7 +116,7 @@ func TestErrorCodes_NoDuplicateNumbers(t *testing.T) {
 	// compiled beside it, and across builds a code keeps one meaning, so a
 	// name never takes another number, nor a number another name, under a
 	// build tag.
-	assert.Empty(t, errorCodeConflicts(builds))
+	assert.Empty(t, errorCodeConflictsIn(t, "."))
 	for build, codes := range builds {
 		// The scan must see the codes of every family, or it proves nothing.
 		for _, name := range []string{
@@ -153,7 +153,7 @@ func TestErrorCodeScan_SeesEveryBuild(t *testing.T) {
 			"ErrorCodeFixtureA": -32900,
 			"ErrorCodeFixtureB": -32901,
 		},
-	}, errorCodeConstantsByBuild(t))
+	}, errorCodeConstantsByBuild(t, "."))
 }
 
 // TestErrorCodeScan_SeesFileNameConstraints proves the duplicate scan
@@ -173,7 +173,7 @@ func TestErrorCodeScan_SeesFileNameConstraints(t *testing.T) {
 	}
 	t.Chdir(dir)
 
-	builds := errorCodeConstantsByBuild(t)
+	builds := errorCodeConstantsByBuild(t, ".")
 	assert.Equal(t, map[string]int64{"ErrorCodeFixtureC": -32902}, builds[""])
 	assert.Equal(t, map[string]int64{"ErrorCodeFixtureA": -32900, "ErrorCodeFixtureC": -32902}, builds["linux"])
 	assert.Equal(t, map[string]int64{"ErrorCodeFixtureA": -32901, "ErrorCodeFixtureC": -32902}, builds["darwin"])
@@ -183,6 +183,70 @@ func TestErrorCodeScan_SeesFileNameConstraints(t *testing.T) {
 	conflicts := errorCodeConflicts(builds)
 	assert.Contains(t, conflicts, "ErrorCodeFixtureA has numbers [-32901 -32900] across builds")
 	assert.Contains(t, conflicts, "error code -32900 means [ErrorCodeFixtureA ErrorCodeFixtureB] across builds")
+}
+
+
+func TestErrorCodeScan_SeesPlusBuildConstraints(t *testing.T) {
+	fixture := func(t *testing.T, files map[string]string) string {
+		t.Helper()
+		dir := t.TempDir()
+		for name, src := range files {
+			require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(src), 0o600))
+		}
+		return dir
+	}
+
+	t.Run("a pair that never builds together", func(t *testing.T) {
+		dir := fixture(t, map[string]string{
+			"codes_a.go": "// +build linux\n\npackage fixture\n\nconst ErrorCodeFixtureA = -32900\n",
+			"codes_b.go": "// +build !linux\n\npackage fixture\n\nconst ErrorCodeFixtureA = -32900\n",
+		})
+		builds := errorCodeConstantsByBuild(t, dir)
+		assert.Equal(t, map[string]int64{"ErrorCodeFixtureA": -32900}, builds[""])
+		assert.Equal(t, map[string]int64{"ErrorCodeFixtureA": -32900}, builds["linux"])
+		assert.Empty(t, errorCodeConflictsIn(t, dir))
+	})
+
+	t.Run("a pair that builds together", func(t *testing.T) {
+		dir := fixture(t, map[string]string{
+			"codes_a.go": "// +build linux\n\npackage fixture\n\nconst ErrorCodeFixtureA = -32900\n",
+			"codes_b.go": "package fixture\n\nconst ErrorCodeFixtureA = -32900\n",
+		})
+		assert.Equal(t, []string{
+			"build \"linux\": ErrorCodeFixtureA is declared 2 times",
+		}, errorCodeConflictsIn(t, dir))
+	})
+
+	t.Run("a pair that never builds together with two numbers", func(t *testing.T) {
+		dir := fixture(t, map[string]string{
+			"codes_a.go": "// +build linux\n\npackage fixture\n\nconst ErrorCodeFixtureA = -32900\n",
+			"codes_b.go": "// +build !linux\n\npackage fixture\n\nconst ErrorCodeFixtureA = -32901\n",
+		})
+		assert.Equal(t, []string{
+			"ErrorCodeFixtureA has numbers [-32901 -32900] across builds",
+		}, errorCodeConflictsIn(t, dir))
+	})
+
+	t.Run("+build lines are ANDed", func(t *testing.T) {
+		dir := fixture(t, map[string]string{
+			"codes_a.go": "// +build linux\n// +build amd64\n\npackage fixture\n\nconst ErrorCodeFixtureA = -32900\n",
+			"codes_b.go": "// +build !linux !amd64\n\npackage fixture\n\nconst ErrorCodeFixtureA = -32900\n",
+		})
+		builds := errorCodeConstantsByBuild(t, dir)
+		assert.Equal(t, map[string]int64{"ErrorCodeFixtureA": -32900}, builds["linux"])
+		assert.Equal(t, map[string]int64{"ErrorCodeFixtureA": -32900}, builds["amd64,linux"])
+		assert.Empty(t, errorCodeConflictsIn(t, dir))
+	})
+
+	t.Run("a //go:build line wins over +build lines", func(t *testing.T) {
+		dir := fixture(t, map[string]string{
+			"codes_a.go": "//go:build linux\n// +build windows\n\npackage fixture\n\nconst ErrorCodeFixtureA = -32900\n",
+		})
+		builds := errorCodeConstantsByBuild(t, dir)
+		assert.Empty(t, builds[""])
+		assert.Equal(t, map[string]int64{"ErrorCodeFixtureA": -32900}, builds["linux"])
+		assert.NotContains(t, builds, "windows")
+	})
 }
 
 // TestErrorCodeScan_RefusesBuildDependentMeaning proves the duplicate scan
@@ -264,7 +328,7 @@ const (
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "fixture.go"), []byte(src), 0o600))
 	t.Chdir(dir)
 
-	codes := errorCodeConstantsByBuild(t)[""]
+	codes := errorCodeConstantsByBuild(t, ".")[""]
 	assert.Equal(t, map[string]int64{
 		"ErrorCodeFixtureA": -32900,
 		"ErrorCodeFixtureB": -32900,
@@ -278,9 +342,12 @@ const (
 // package's non-test Go files for each build configuration (every
 // combination of the tags their build constraints and their file names
 // name), keyed by the enabled tags joined with commas.
-func errorCodeConstantsByBuild(t *testing.T) map[string]map[string]int64 {
+// errorCodeConstantsByBuild returns, for every combination of the build tags
+// the non-test Go files of dir name, the ErrorCode constants that build
+// compiles, keyed by the comma-joined enabled tags.
+func errorCodeConstantsByBuild(t *testing.T, dir string) map[string]map[string]int64 {
 	t.Helper()
-	paths, err := filepath.Glob("*.go")
+	paths, err := filepath.Glob(filepath.Join(dir, "*.go"))
 	require.NoError(t, err)
 
 	// Each non-test file with its build constraint (nil when it has none),
@@ -436,6 +503,14 @@ func errorCodeConflicts(builds map[string]map[string]int64) []string {
 	}
 	sort.Strings(conflicts)
 	return conflicts
+}
+
+
+// errorCodeConflictsIn returns every error code conflict among the non-test
+// Go files of dir, across all of their build configurations.
+func errorCodeConflictsIn(t *testing.T, dir string) []string {
+	t.Helper()
+	return errorCodeConflicts(errorCodeConstantsByBuild(t, dir))
 }
 
 // errorCodeConstants type-checks the constant declarations of one build
