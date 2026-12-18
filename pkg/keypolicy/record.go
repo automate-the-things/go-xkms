@@ -351,12 +351,7 @@ func cloneRelease(rc *ReleaseCondition) *ReleaseCondition {
 	c.PlatformClasses = slices.Clone(rc.PlatformClasses)
 	c.ReferenceValues = slices.Clone(rc.ReferenceValues)
 	c.VTPMBoundaries = slices.Clone(rc.VTPMBoundaries)
-	if rc.LaunchMeasurements != nil {
-		c.LaunchMeasurements = make([]LaunchMeasurement, len(rc.LaunchMeasurements))
-		for i, m := range rc.LaunchMeasurements {
-			c.LaunchMeasurements[i] = LaunchMeasurement{Name: m.Name, Digest: slices.Clone(m.Digest)}
-		}
-	}
+	c.LaunchMeasurements = cloneLaunchMeasurements(rc.LaunchMeasurements)
 	return &c
 }
 
