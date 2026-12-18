@@ -24,21 +24,11 @@ import (
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 )
 
-// phoneAndVaultNames lists, code by code, the wire code and the sentinel of
-// every refusal a phone can answer with from the vault block (-32044 down)
-// and the phone-only block (#2406, -32055 down).
-var phoneAndVaultNames = [][2]string{
-	{"ErrorCodeVaultNotInitialized", "ErrVaultNotInitialized"},
-	{"ErrorCodeVaultCredentialRejected", "ErrVaultCredentialRejected"},
-	{"ErrorCodeVaultInvalidCredential", "ErrVaultInvalidCredential"},
-	{"ErrorCodeVaultFactorNotFound", "ErrVaultFactorNotFound"},
-	{"ErrorCodeVaultLastFactor", "ErrVaultLastFactor"},
-	{"ErrorCodeVaultRecoveryFactor", "ErrVaultRecoveryFactor"},
-	{"ErrorCodeVaultPasskeyExists", "ErrVaultPasskeyExists"},
-	{"ErrorCodeVaultKeyExists", "ErrVaultKeyExists"},
-	{"ErrorCodeVaultRelyingPartyMismatch", "ErrVaultRelyingPartyMismatch"},
-	{"ErrorCodeVaultPasskeyUnavailable", "ErrVaultPasskeyUnavailable"},
-	{"ErrorCodeVaultLocked", "ErrVaultLocked"},
+// phoneNames lists, code by code, the wire code and the sentinel of every
+// refusal a phone can answer with from the phone-only block (#2406, -32055
+// down). The vault block's names live in sdk/go/transport/usb
+// (TestVaultNames_InSDK there).
+var phoneNames = [][2]string{
 	{"ErrorCodeKeyGenerationFailed", "ErrKeyGenerationFailed"},
 	{"ErrorCodeSigningFailed", "ErrSigningFailed"},
 	{"ErrorCodeEncryptionFailed", "ErrEncryptionFailed"},
@@ -53,11 +43,11 @@ var phoneAndVaultNames = [][2]string{
 }
 
 // TestPhoneErrorCodes_InSDK proves the SDK re-exports the wire code and the
-// sentinel of every vault and phone-only refusal, so an SDK caller can tell
+// sentinel of every phone-only refusal, so an SDK caller can tell
 // them apart with errors.Is.
 func TestPhoneErrorCodes_InSDK(t *testing.T) {
 	declared := sdkDeclaredNames(t)
-	for _, pair := range phoneAndVaultNames {
+	for _, pair := range phoneNames {
 		for _, name := range pair {
 			if !declared[name] {
 				t.Errorf("sdk/go/pairingproto does not declare %s", name)
@@ -71,17 +61,6 @@ func TestPhoneErrorCodes_InSDK(t *testing.T) {
 // transports return.
 func TestPhoneErrorCodes_AreIdenticalToPkg(t *testing.T) {
 	codes := map[string][2]int{
-		"ErrorCodeVaultNotInitialized":       {pairingproto.ErrorCodeVaultNotInitialized, pkg.ErrorCodeVaultNotInitialized},
-		"ErrorCodeVaultCredentialRejected":   {pairingproto.ErrorCodeVaultCredentialRejected, pkg.ErrorCodeVaultCredentialRejected},
-		"ErrorCodeVaultInvalidCredential":    {pairingproto.ErrorCodeVaultInvalidCredential, pkg.ErrorCodeVaultInvalidCredential},
-		"ErrorCodeVaultFactorNotFound":       {pairingproto.ErrorCodeVaultFactorNotFound, pkg.ErrorCodeVaultFactorNotFound},
-		"ErrorCodeVaultLastFactor":           {pairingproto.ErrorCodeVaultLastFactor, pkg.ErrorCodeVaultLastFactor},
-		"ErrorCodeVaultRecoveryFactor":       {pairingproto.ErrorCodeVaultRecoveryFactor, pkg.ErrorCodeVaultRecoveryFactor},
-		"ErrorCodeVaultPasskeyExists":        {pairingproto.ErrorCodeVaultPasskeyExists, pkg.ErrorCodeVaultPasskeyExists},
-		"ErrorCodeVaultKeyExists":            {pairingproto.ErrorCodeVaultKeyExists, pkg.ErrorCodeVaultKeyExists},
-		"ErrorCodeVaultRelyingPartyMismatch": {pairingproto.ErrorCodeVaultRelyingPartyMismatch, pkg.ErrorCodeVaultRelyingPartyMismatch},
-		"ErrorCodeVaultPasskeyUnavailable":   {pairingproto.ErrorCodeVaultPasskeyUnavailable, pkg.ErrorCodeVaultPasskeyUnavailable},
-		"ErrorCodeVaultLocked":               {pairingproto.ErrorCodeVaultLocked, pkg.ErrorCodeVaultLocked},
 		"ErrorCodeKeyGenerationFailed":       {pairingproto.ErrorCodeKeyGenerationFailed, pkg.ErrorCodeKeyGenerationFailed},
 		"ErrorCodeSigningFailed":             {pairingproto.ErrorCodeSigningFailed, pkg.ErrorCodeSigningFailed},
 		"ErrorCodeEncryptionFailed":          {pairingproto.ErrorCodeEncryptionFailed, pkg.ErrorCodeEncryptionFailed},
@@ -101,17 +80,6 @@ func TestPhoneErrorCodes_AreIdenticalToPkg(t *testing.T) {
 	}
 
 	sentinels := map[string][2]error{
-		"ErrVaultNotInitialized":       {pairingproto.ErrVaultNotInitialized, pkg.ErrVaultNotInitialized},
-		"ErrVaultCredentialRejected":   {pairingproto.ErrVaultCredentialRejected, pkg.ErrVaultCredentialRejected},
-		"ErrVaultInvalidCredential":    {pairingproto.ErrVaultInvalidCredential, pkg.ErrVaultInvalidCredential},
-		"ErrVaultFactorNotFound":       {pairingproto.ErrVaultFactorNotFound, pkg.ErrVaultFactorNotFound},
-		"ErrVaultLastFactor":           {pairingproto.ErrVaultLastFactor, pkg.ErrVaultLastFactor},
-		"ErrVaultRecoveryFactor":       {pairingproto.ErrVaultRecoveryFactor, pkg.ErrVaultRecoveryFactor},
-		"ErrVaultPasskeyExists":        {pairingproto.ErrVaultPasskeyExists, pkg.ErrVaultPasskeyExists},
-		"ErrVaultKeyExists":            {pairingproto.ErrVaultKeyExists, pkg.ErrVaultKeyExists},
-		"ErrVaultRelyingPartyMismatch": {pairingproto.ErrVaultRelyingPartyMismatch, pkg.ErrVaultRelyingPartyMismatch},
-		"ErrVaultPasskeyUnavailable":   {pairingproto.ErrVaultPasskeyUnavailable, pkg.ErrVaultPasskeyUnavailable},
-		"ErrVaultLocked":               {pairingproto.ErrVaultLocked, pkg.ErrVaultLocked},
 		"ErrKeyGenerationFailed":       {pairingproto.ErrKeyGenerationFailed, pkg.ErrKeyGenerationFailed},
 		"ErrSigningFailed":             {pairingproto.ErrSigningFailed, pkg.ErrSigningFailed},
 		"ErrEncryptionFailed":          {pairingproto.ErrEncryptionFailed, pkg.ErrEncryptionFailed},
