@@ -486,6 +486,31 @@ func TestVM_HostResultRequired(t *testing.T) {
 	}
 }
 
+// A vm result that names no host result signs no hardware claim: the
+// caller's own claim does not stand for a host verdict the issuer never saw.
+func TestVM_NoHostResultMakesNoHardwareClaim(t *testing.T) {
+	iss, key := newIssuer(t)
+	for _, boundary := range []string{claims.BoundaryInGuestSVSM, claims.BoundaryInGuestSoftware} {
+		in := vmResult()
+		in.VTPMBoundary, in.HostResult, in.Basis.HostAppraisal = boundary, "", ""
+		in.TrustVector.Hardware = ValueAffirming
+		r, token, err := iss.IssueVM("acme", "appraisal-1", in)
+		if err != nil {
+			t.Fatalf("%s: %v", boundary, err)
+		}
+		if r.TrustVector.Hardware != ValueNoClaim {
+			t.Fatalf("%s: hardware claim %d, want no claim", boundary, r.TrustVector.Hardware)
+		}
+		got, err := Verify(token, &key.PublicKey, es256, fixedAt.Add(time.Minute))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.TrustVector.Hardware != ValueNoClaim {
+			t.Fatalf("%s: signed hardware claim %d, want no claim", boundary, got.TrustVector.Hardware)
+		}
+	}
+}
+
 func TestResults_LayersShareTheAppraisalID(t *testing.T) {
 	iss, _ := newIssuer(t)
 	ar := tpmAppraisal()

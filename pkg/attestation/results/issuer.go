@@ -250,8 +250,8 @@ func hostValue(t Tier) (Value, bool) {
 // host class, a state generation; a hypervisor vTPM also names the tier of
 // its host's result and, in its basis, the host appraisal's identifier.
 // The result is never above its host: the vector's hardware claim is the
-// host's tier, and the status is the vector's worst claim, whatever r
-// carried. A result that breaks these rules is ErrInvalidResult.
+// host's tier, or no claim when r names no host result, and the status is
+// the vector's worst claim, whatever r carried. A result that breaks these rules is ErrInvalidResult.
 func (i *Issuer) IssueVM(tenant, appraisalID string, r Result) (*Result, string, error) {
 	if appraisalID == "" {
 		return nil, "", fmt.Errorf("%w: no appraisal identifier", ErrInvalidResult)
@@ -280,6 +280,10 @@ func (i *Issuer) IssueVM(tenant, appraisalID string, r Result) (*Result, string,
 			return nil, "", fmt.Errorf("%w: no host appraisal identifier", ErrInvalidResult)
 		}
 		r.TrustVector.Hardware = hardware
+	} else {
+		// No host result: the issuer has no host verdict to give, and
+		// takes none from the caller.
+		r.TrustVector.Hardware = ValueNoClaim
 	}
 	r.Layer = LayerVM
 	r.Status = r.TrustVector.Status()
