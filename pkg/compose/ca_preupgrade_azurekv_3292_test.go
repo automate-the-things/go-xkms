@@ -195,8 +195,8 @@ func TestBuildCA_PreUpgradeAzureRoot_LoadAdoptsStoredKey(t *testing.T) {
 
 // TestBuildCA_PreUpgradeAzureRoot_LoadMismatchRefused (go-xkms#3292): a
 // stored root certificate whose configured key name holds another key stops
-// BuildCA with ErrKeyCertMismatch; the stored root is kept and no key is
-// created.
+// BuildCA with ErrKeyCertMismatch, on the first start-up and every one after
+// it; the stored root is kept and no key is created.
 func TestBuildCA_PreUpgradeAzureRoot_LoadMismatchRefused(t *testing.T) {
 	vault, pub := preUpgradeVault(t, preUpgradeRootCN)
 	state := newPreUpgradeState(t)
@@ -204,11 +204,21 @@ func TestBuildCA_PreUpgradeAzureRoot_LoadMismatchRefused(t *testing.T) {
 
 	// Another vault holds another pre-upgrade key under the root's name.
 	other, _ := preUpgradeVault(t, preUpgradeRootCN)
-	params, _ := preUpgradeCAParams(t, other, state, storage.New())
+	keyStorage := storage.New()
+	params, _ := preUpgradeCAParams(t, other, state, keyStorage)
 
 	built, err := BuildCA(context.Background(), params)
 	require.ErrorIs(t, err, ca.ErrKeyCertMismatch)
 	assert.NotErrorIs(t, err, ca.ErrCertificateNotFound)
+	assert.Nil(t, built)
+
+	// The first start-up wrote our owner on the key before it compared it:
+	// the second start-up finds an owned key and still refuses it.
+	params, cloud := preUpgradeCAParams(t, other, state, keyStorage)
+	_, err = cloud.GetKey(context.Background(), rootKeyAttrs())
+	require.NoError(t, err, "the key carries our owner after the first start-up")
+	built, err = BuildCA(context.Background(), params)
+	require.ErrorIs(t, err, ca.ErrKeyCertMismatch, "every start-up compares the key with the stored root")
 	assert.Nil(t, built)
 
 	certs, err := certstore.New(&certstore.Config{DAOs: state.DAOs})

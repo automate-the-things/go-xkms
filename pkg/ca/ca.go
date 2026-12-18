@@ -1096,9 +1096,10 @@ func (ca *CA) refuseStoredState(ctx context.Context) error {
 //     the root certificate is missing while an intermediate certificate is
 //     stored. A missing key also satisfies errors.Is(_, ErrKeyStoreRequired).
 //     Callers must not answer it with Init (go-xkms#3225).
-//   - ErrKeyCertMismatch if a configured cloud key made before keys carried
-//     their owner (ErrKeyNotAdopted) is adopted for the system tenant but
-//     does not hold its stored certificate's public key; a key the
+//   - ErrKeyCertMismatch if the root or an intermediate key does not hold
+//     its stored certificate's public key, checked on every Load. A
+//     configured cloud key made before keys carried their owner
+//     (ErrKeyNotAdopted) is adopted for the system tenant first; a key the
 //     configuration does not name keeps ErrKeyNotAdopted (go-xkms#3292)
 //   - A distinct, non-ErrCertificateNotFound error if a certificate record
 //     exists but is corrupt or unreadable, or the store failed for any other
@@ -1163,13 +1164,16 @@ func (ca *CA) Load(ctx context.Context) error {
 	}
 	rootSigner, err := rootBackend.Signer(ctx, rootAttrs)
 	if errors.Is(err, backendpkg.ErrKeyNotAdopted) {
-		if rootSigner, err = ca.adoptStoredCAKey(ctx, rootBackend, rootAttrs, err, rootCert); err != nil {
+		if rootSigner, err = ca.adoptStoredCAKey(ctx, rootBackend, rootAttrs, err); err != nil {
 			return err
 		}
 	}
 	if err != nil {
 		return incompleteCAError(fmt.Sprintf("root key %q is missing while the root certificate is stored", rootCN),
 			&errs.Detail{Err: ErrKeyStoreRequired, Detail: fmt.Sprintf("root key not found: %v", err)})
+	}
+	if err := checkCAKeyCert(rootAttrs, rootSigner, rootCert); err != nil {
+		return err
 	}
 	if err := ca.checkRootPin(rootIdentity.Subject.CommonName, rootSigner.Public()); err != nil {
 		return err
@@ -1198,15 +1202,18 @@ func (ca *CA) Load(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		_, err = intermediateBackend.Signer(ctx, intermediateAttrs)
+		intermediateSigner, err := intermediateBackend.Signer(ctx, intermediateAttrs)
 		if errors.Is(err, backendpkg.ErrKeyNotAdopted) {
-			if _, err = ca.adoptStoredCAKey(ctx, intermediateBackend, intermediateAttrs, err, intermediateCert); err != nil {
+			if intermediateSigner, err = ca.adoptStoredCAKey(ctx, intermediateBackend, intermediateAttrs, err); err != nil {
 				return err
 			}
 		}
 		if err != nil {
 			return incompleteCAError(fmt.Sprintf("intermediate %q key is missing while the root certificate is stored", issuingIdentity.Subject.CommonName),
 				&errs.Detail{Err: ErrKeyStoreRequired, Detail: fmt.Sprintf("intermediate key not found: %v", err)})
+		}
+		if err := checkCAKeyCert(intermediateAttrs, intermediateSigner, intermediateCert); err != nil {
+			return err
 		}
 
 		// Verify EVERY other configured intermediate (certificate present and
@@ -1233,15 +1240,18 @@ func (ca *CA) Load(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			_, err = backend.Signer(ctx, attrs)
+			signer, err := backend.Signer(ctx, attrs)
 			if errors.Is(err, backendpkg.ErrKeyNotAdopted) {
-				if _, err = ca.adoptStoredCAKey(ctx, backend, attrs, err, cert); err != nil {
+				if signer, err = ca.adoptStoredCAKey(ctx, backend, attrs, err); err != nil {
 					return err
 				}
 			}
 			if err != nil {
 				return incompleteCAError(fmt.Sprintf("intermediate %q key is missing while the root certificate is stored", cn),
 					&errs.Detail{Err: ErrKeyStoreRequired, Detail: fmt.Sprintf("intermediate %q key not found: %v", cn, err)})
+			}
+			if err := checkCAKeyCert(attrs, signer, cert); err != nil {
+				return err
 			}
 		}
 	}
@@ -1746,21 +1756,25 @@ func (ca *CA) adoptConfiguredCASigner(ctx context.Context, backend xkms.Backend,
 }
 
 // adoptStoredCAKey answers ErrKeyNotAdopted (notAdopted) from the key of a CA
-// certificate Load found stored (cert). A node upgraded from a release whose
-// cloud keys carried no owner holds its CA keys that way: the key this CA's
-// configuration names is adopted for the system tenant and must hold the
-// public key of cert, else Load fails with ErrKeyCertMismatch. Any other key
-// keeps notAdopted, and nothing is generated.
-func (ca *CA) adoptStoredCAKey(ctx context.Context, backend xkms.Backend, attrs *types.KeyAttributes, notAdopted error, cert *x509.Certificate) (crypto.Signer, error) {
-	signer, err := ca.adoptConfiguredCASigner(ctx, backend, attrs, notAdopted)
-	if err != nil {
-		return nil, err
-	}
+// certificate Load found stored. A node upgraded from a release whose cloud
+// keys carried no owner holds its CA keys that way: the key this CA's
+// configuration names is adopted for the system tenant. Any other key keeps
+// notAdopted, and nothing is generated. Load then checks the key against
+// the stored certificate (checkCAKeyCert), as it does on every start-up.
+func (ca *CA) adoptStoredCAKey(ctx context.Context, backend xkms.Backend, attrs *types.KeyAttributes, notAdopted error) (crypto.Signer, error) {
+	return ca.adoptConfiguredCASigner(ctx, backend, attrs, notAdopted)
+}
+
+// checkCAKeyCert fails with ErrKeyCertMismatch unless signer holds the public
+// key of the CA certificate Load found stored. Load checks it on every
+// start-up, not only after an adoption: a key adopted once is owned from then
+// on, and a mismatch must still refuse the next start-up (go-xkms#3292).
+func checkCAKeyCert(attrs *types.KeyAttributes, signer crypto.Signer, cert *x509.Certificate) error {
 	pub, ok := signer.Public().(interface{ Equal(crypto.PublicKey) bool })
 	if !ok || !pub.Equal(cert.PublicKey) {
-		return nil, &errs.Detail{Err: ErrKeyCertMismatch, Detail: fmt.Sprintf("CA identity %q: the key does not hold the public key of certificate %q", attrs.CN, cert.Subject.CommonName)}
+		return &errs.Detail{Err: ErrKeyCertMismatch, Detail: fmt.Sprintf("CA identity %q: the key does not hold the public key of certificate %q", attrs.CN, cert.Subject.CommonName)}
 	}
-	return signer, nil
+	return nil
 }
 
 // configuresKey reports whether cn is the common name of an identity in
