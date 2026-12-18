@@ -41,4 +41,7 @@ func TestPlatformTables_ClassifyUnauthenticated(t *testing.T) {
 	got, ok := KeyVersionClassOf(err)
 	assert.True(t, ok, "key version")
 	assert.Equal(t, ClassUnauthenticated, got, "key version")
+	got, ok = TPMPolicyClassOf(err)
+	assert.True(t, ok, "TPM policy")
+	assert.Equal(t, ClassUnauthenticated, got, "TPM policy")
 }
