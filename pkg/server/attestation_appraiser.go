@@ -30,6 +30,10 @@ import (
 // xkmsd has no key store to find it in.
 var errNoResultKeyStore = errors.New("no xkms key store")
 
+// errNoTrustRootStore is returned when the attestation appraiser would be
+// built without the platform trust-root store, whose withdrawals it applies.
+var errNoTrustRootStore = errors.New("no platform trust-root store")
+
 // errResultKeyNotFound is returned when the configured backend holds no
 // system key of the configured key id.
 var errResultKeyNotFound = errors.New("no system key of that id in the backend")
@@ -104,12 +108,13 @@ func (s *Server) buildAttestationAppraiser(svc *xkms.XKMSService) (*appraisal.Ap
 	}
 	// The platform trust-root store, opened before this call, is
 	// authoritative over the tenant's ak-root and ek-root endorsements: a
-	// root it has withdrawn anchors nothing.
-	var extra []appraisal.Option
-	if s.trustRoots != nil {
-		extra = append(extra, appraisal.WithPlatformRoots(s.trustRoots))
+	// root it has withdrawn anchors nothing. Without it the appraiser would
+	// trust a withdrawn root, so the build stops, as compose.Build's does.
+	if s.trustRoots == nil {
+		return nil, errNoTrustRootStore
 	}
-	appraiser, err := compose.BuildAttestationAppraiser(daos, svc, issuer, extra...)
+	appraiser, err := compose.BuildAttestationAppraiser(daos, svc, issuer,
+		appraisal.WithPlatformRoots(s.trustRoots))
 	if err != nil {
 		return nil, &ErrStorageCreate{Resource: "attestation appraisal storage", Err: err}
 	}

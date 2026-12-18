@@ -456,6 +456,30 @@ func TestServer_ResultKeyDisabledBeforeStartupFailsClosed(t *testing.T) {
 	assert.Equal(t, keypolicy.StatusDisabled, unavailable.Status)
 }
 
+
+// TestServer_AppraiserWithoutTrustRootStoreFailsClosed: xkmsd builds no
+// attestation appraiser without the platform trust-root store, whose
+// withdrawals it applies, as compose.Build refuses to; a withdrawn root is
+// never taken as trusted for want of the store.
+func TestServer_AppraiserWithoutTrustRootStoreFailsClosed(t *testing.T) {
+	cfg := createMinimalConfig(t)
+	srv, err := New(cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, srv.Shutdown()) })
+	svc := srv.XKMSService()
+
+	appraiser, err := srv.buildAttestationAppraiser(svc)
+	require.NoError(t, err)
+	require.NotNil(t, appraiser, "with the store the appraiser builds")
+
+	stored := srv.trustRoots
+	srv.trustRoots = nil
+	t.Cleanup(func() { srv.trustRoots = stored })
+	appraiser, err = srv.buildAttestationAppraiser(svc)
+	require.ErrorIs(t, err, errNoTrustRootStore)
+	assert.Nil(t, appraiser)
+}
+
 // TestServer_RepositoryCoRIMWithoutReleaseKey proves a repository-signed
 // CoRIM for a tenant without its release key is a stable failed-precondition
 // answer, not an internal error.
