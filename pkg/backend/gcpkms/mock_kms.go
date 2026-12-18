@@ -180,6 +180,13 @@ func (m *MockKMSClient) GetCryptoKeyVersion(ctx context.Context, req *kmspb.GetC
 	if m.GetCryptoKeyVersionFunc != nil {
 		return m.GetCryptoKeyVersionFunc(ctx, req, opts...)
 	}
+	for _, versions := range m.versions {
+		for _, version := range versions {
+			if version.Name == req.Name {
+				return version, nil
+			}
+		}
+	}
 	return &kmspb.CryptoKeyVersion{
 		Name:      req.Name,
 		State:     kmspb.CryptoKeyVersion_ENABLED,

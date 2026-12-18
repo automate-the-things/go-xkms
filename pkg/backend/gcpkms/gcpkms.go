@@ -1206,27 +1206,43 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) erro
 	// size, unless the request names a signing key; a request for an
 	// encryption key accepts only a decryption key.
 	got := cryptoKey.GetVersionTemplate().GetAlgorithm()
+	decrypt := false
 	if attrs.KeyAlgorithm == x509.RSA && !attrs.IsSymmetric() {
 		wantPurpose, err = rsaAdoptPurpose(attrs, cryptoKey.Purpose)
 		if err != nil {
 			return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("%s: %v", keyName, err)}
 		}
-		if wantPurpose == kmspb.CryptoKey_ASYMMETRIC_DECRYPT {
-			if !rsaDecryptAlgorithms[rsaKeySize(attrs)][got] {
-				return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("%s has algorithm %s, want an RSA-OAEP decryption algorithm of %d bits", keyName, got, rsaKeySize(attrs))}
-			}
-			want = got
-		}
+		// A decryption key's algorithm is checked on the version it
+		// decrypts with, below: the template describes only future versions.
+		decrypt = wantPurpose == kmspb.CryptoKey_ASYMMETRIC_DECRYPT
 	}
 	if cryptoKey.Purpose != wantPurpose {
 		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("%s has purpose %s, want %s", keyName, cryptoKey.Purpose, wantPurpose)}
 	}
-	if got != want {
+	if !decrypt && got != want {
 		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("%s has algorithm %s, want %s", keyName, got, want)}
 	}
 	versionName, err := b.versionNameFor(ctx, cryptoKey, signingVersionStates)
 	if err != nil {
 		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("%s has no enabled version: %v", keyName, err)}
+	}
+	// The version every use selects is the one adopted: it must be enabled
+	// and of the requested algorithm, whatever the template says of future
+	// versions (go-xkms#3292).
+	version, err := b.client.GetCryptoKeyVersion(ctx, &kmspb.GetCryptoKeyVersionRequest{Name: versionName})
+	if err != nil {
+		return &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("failed to get version %s: %v", versionName, err)}
+	}
+	if version == nil || version.State != kmspb.CryptoKeyVersion_ENABLED {
+		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("version %s is not enabled", versionName)}
+	}
+	switch {
+	case decrypt && !rsaDecryptAlgorithms[rsaKeySize(attrs)][version.Algorithm]:
+		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("version %s has algorithm %s, want an RSA-OAEP decryption algorithm of %d bits", versionName, version.Algorithm, rsaKeySize(attrs))}
+	case decrypt:
+		want = version.Algorithm
+	case version.Algorithm != want:
+		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("version %s has algorithm %s, want %s", versionName, version.Algorithm, want)}
 	}
 
 	// The owner is written on the CryptoKey itself: every use reads it from
