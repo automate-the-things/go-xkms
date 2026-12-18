@@ -124,7 +124,7 @@ func (ca *CA) BeginAKActivation(ctx context.Context, request *CertificateRequest
 		akPublicKey:  akPub,
 		// The verified EK the challenge is sealed to: the AK certificate
 		// names its digest, so an appraiser ties the AK to this EK.
-		akEKCertificate: ekCert,
+		akEK: newVerifiedEK(ekCert),
 	}, now)
 	if err != nil {
 		return nil, err
@@ -175,7 +175,7 @@ func (ca *CA) CompleteAKActivation(ctx context.Context, activationID string, act
 		return nil, ErrTCGActivationSecretMismatch
 	}
 
-	return ca.issueAKCertificateNamingEK(ctx, pending.request, pending.akPublicKey, pending.akEKCertificate)
+	return ca.issueAKCertificateNamingEK(ctx, pending.request, pending.akPublicKey, pending.akEK)
 }
 
 // restrictedSigningAKPublicKey parses a marshaled TPMT_PUBLIC and returns its

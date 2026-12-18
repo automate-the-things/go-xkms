@@ -100,6 +100,33 @@ func TestCompleteAKActivation_AKNamesTheVerifiedEK(t *testing.T) {
 	assert.Equal(t, claims.RootHardwareRooted, result.RootClass, "checks: %+v", result.Checks)
 }
 
+
+// A caller that reuses its EK certificate buffer after BeginAKActivation
+// returns cannot change the EK the issued AK certificate names: the
+// permanent identifier is that of the EK Begin verified (#3523).
+func TestCompleteAKActivation_AKNamesTheEKBeginVerified(t *testing.T) {
+	f := newAKActivationFixture(t)
+	ekRoot, ekDER := issueSoftwareEKUnderRoot(t, "SN-AK-REUSE")
+	device := buildSoftwareTCGCSRWithEKCert(t, softwareCSRModel, "SN-AK-REUSE", ekDER)
+	trustEKRoot(t, f.ca, ekRoot)
+	f.akPub = device.iakKey.Public()
+	f.akArea = device.csr.CsrContents.AttestPub
+	f.ekCertDER = device.csr.CsrContents.EkCert
+	f.request.Subject.CommonName = "ak-SN-AK-REUSE"
+	verified := sha256.Sum256(f.ekCertDER)
+
+	challenge := f.begin(t)
+	// The caller reuses the buffer it passed to Begin.
+	for i := range f.ekCertDER {
+		f.ekCertDER[i] ^= 0xff
+	}
+	akCert, err := f.ca.CompleteAKActivation(context.Background(), challenge.ActivationID, f.lastSecret, f.request.TenantID)
+	require.NoError(t, err)
+
+	id, _ := akPermanentIdentifier(t, akCert)
+	assert.Equal(t, hex.EncodeToString(verified[:]), id)
+}
+
 // issueSoftwareEKUnderRoot returns a test TPM manufacturer root and the DER
 // of an EK certificate for serial it issues, so the root, not the EK, is
 // the endorsed ek-root.

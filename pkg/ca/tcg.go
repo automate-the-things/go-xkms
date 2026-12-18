@@ -310,15 +310,34 @@ func (ca *CA) issueAKCertificate(ctx context.Context, request *CertificateReques
 	return ca.issueAKCertificateNamingEK(ctx, request, pubKey, nil)
 }
 
+// verifiedEK is what an AK certificate records of the EK certificate the CA
+// verified for it: the TCG permanent identifier of that certificate. It is
+// computed when the EK is verified and owns its value, so nothing the
+// caller does with its input afterwards changes it.
+type verifiedEK struct {
+	// permanentID is the hex SHA-256 of the EK certificate's DER.
+	permanentID string
+}
+
+// newVerifiedEK records the EK certificate the CA has just verified; nil
+// records none.
+func newVerifiedEK(ekCert *x509.Certificate) *verifiedEK {
+	if ekCert == nil {
+		return nil
+	}
+	digest := sha256.Sum256(ekCert.Raw)
+	return &verifiedEK{permanentID: hex.EncodeToString(digest[:])}
+}
+
 // issueAKCertificateNamingEK issues the AK certificate as
-// issueAKCertificate does and, when ekCert is the EK certificate the CA
+// issueAKCertificate does and, when ek records the EK certificate the CA
 // verified for this AK, names it: an RFC 4043 permanentIdentifier otherName
 // whose value is the hex SHA-256 of the EK certificate under the
 // tcg-on-ekPermIdSha256 assigner. That assigner asserts the value is an EK
 // certificate digest, so it is written only for an EK the CA itself
 // verified, never from a caller-supplied identifier. An appraiser ties the
 // AK to that EK, and so reads the EK's root class, through it.
-func (ca *CA) issueAKCertificateNamingEK(ctx context.Context, request *CertificateRequest, pubKey crypto.PublicKey, ekCert *x509.Certificate) (*x509.Certificate, error) {
+func (ca *CA) issueAKCertificateNamingEK(ctx context.Context, request *CertificateRequest, pubKey crypto.PublicKey, ek *verifiedEK) (*x509.Certificate, error) {
 	if !ca.initialized.Load() {
 		return nil, ErrNotInitialized
 	}
@@ -367,9 +386,8 @@ func (ca *CA) issueAKCertificateNamingEK(ctx context.Context, request *Certifica
 	}
 
 	var otherNames []OtherName
-	if ekCert != nil {
-		digest := sha256.Sum256(ekCert.Raw)
-		permID, err := MarshalPermanentIdentifier(hex.EncodeToString(digest[:]), OIDTCGOnEKPermIdSha256)
+	if ek != nil {
+		permID, err := MarshalPermanentIdentifier(ek.permanentID, OIDTCGOnEKPermIdSha256)
 		if err != nil {
 			return nil, &errs.Joined{Lead: ErrTCGMandatoryExtension, Detail: "EK permanent identifier", Cause: err}
 		}
