@@ -1462,6 +1462,12 @@ func (b *Backend) readKeyRecord(ctx context.Context, cn string) (metadata map[st
 		}
 		return nil, false, &errs.Joined{Lead: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("failed to read key metadata for %q", cn), Cause: err}
 	}
+	// The file and Pebble stores answer an absent key with no data and no
+	// error (pkg/storage/constructors.go): that is an absent record, as
+	// ErrNotFound is, not a malformed one.
+	if data == nil {
+		return nil, false, nil
+	}
 	if err := json.Unmarshal(data, &metadata); err != nil {
 		return nil, true, &errs.Joined{Lead: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("corrupt metadata record for %q", cn), Cause: err}
 	}
