@@ -36,7 +36,9 @@ import (
 // does not own and cannot patch without an approved architecture change --
 // see docs/fips/README.md "AEAD construction" and "Panics the stdlib raises
 // instead of an error" -- so this asserts the refusal instead of skipping
-// the test.
+// the test. A token issued under GODEBUG=fips140=only for one of those
+// combinations (fipsRefused) fails the test: the refusal is enforced, not
+// assumed.
 func requireJWE(t *testing.T, encrypt func() (string, error)) (string, bool) {
 	t.Helper()
 	jweString, err := encrypt()
@@ -47,6 +49,14 @@ func requireJWE(t *testing.T, encrypt func() (string, error)) (string, bool) {
 		}
 		require.NoError(t, err)
 		return "", false
+	}
+	if fips140.Enforced() {
+		_, members, ok := protectedMembers(jweString)
+		require.True(t, ok, "issued JWE has no readable protected header")
+		alg, _ := stringMember(members, "alg")
+		enc, _ := stringMember(members, "enc")
+		require.False(t, fipsRefused(alg, enc),
+			"%s/%s JWE encryption must be refused under GODEBUG=fips140=only", alg, enc)
 	}
 	return jweString, true
 }
