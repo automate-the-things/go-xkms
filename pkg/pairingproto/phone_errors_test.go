@@ -110,19 +110,13 @@ func TestErrorCodes_NoDuplicateNumbers(t *testing.T) {
 	builds := errorCodeConstantsByBuild(t)
 	require.NotEmpty(t, builds)
 
-	// Each build configuration (every combination of the package's build
-	// tags) is checked on its own: a constant under a tag collides with the
-	// constants compiled beside it.
+	// Every build configuration (every combination of the package's build
+	// tags) is checked: a constant under a tag collides with the constants
+	// compiled beside it, and across builds a code keeps one meaning, so a
+	// name never takes another number, nor a number another name, under a
+	// build tag.
+	assert.Empty(t, errorCodeConflicts(builds))
 	for build, codes := range builds {
-		byNumber := make(map[int64][]string, len(codes))
-		for name, number := range codes {
-			byNumber[number] = append(byNumber[number], name)
-		}
-		for number, names := range byNumber {
-			sort.Strings(names)
-			assert.Len(t, names, 1, "build %q: error code %d is claimed by %v", build, number, names)
-		}
-
 		// The scan must see the codes of every family, or it proves nothing.
 		for _, name := range []string{
 			"ErrorCodeParseError", "ErrorCodeKeyNotFound", "ErrorCodeVerifyUserNotEnrolled",
@@ -159,6 +153,61 @@ func TestErrorCodeScan_SeesEveryBuild(t *testing.T) {
 			"ErrorCodeFixtureB": -32901,
 		},
 	}, errorCodeConstantsByBuild(t))
+}
+
+// TestErrorCodeScan_RefusesBuildDependentMeaning proves the duplicate scan
+// holds the wire meaning of a code fixed across builds that never compile
+// together: a name with another number under a build tag, or a number with
+// another name under it, is a conflict, as a duplicate within one build is.
+func TestErrorCodeScan_RefusesBuildDependentMeaning(t *testing.T) {
+	cases := []struct {
+		name   string
+		builds map[string]map[string]int64
+		want   []string
+	}{
+		{
+			name: "same codes in every build",
+			builds: map[string]map[string]int64{
+				"":    {"ErrorCodeFixtureA": -32900},
+				"usb": {"ErrorCodeFixtureA": -32900, "ErrorCodeFixtureB": -32901},
+			},
+		},
+		{
+			name: "a name with another number under a tag",
+			builds: map[string]map[string]int64{
+				"":    {"ErrorCodeFixtureA": -32901},
+				"usb": {"ErrorCodeFixtureA": -32900},
+			},
+			want: []string{
+				"ErrorCodeFixtureA has numbers [-32901 -32900] across builds",
+			},
+		},
+		{
+			name: "a number with another name under a tag",
+			builds: map[string]map[string]int64{
+				"":    {"ErrorCodeFixtureA": -32900},
+				"usb": {"ErrorCodeFixtureB": -32900},
+			},
+			want: []string{
+				"error code -32900 means [ErrorCodeFixtureA ErrorCodeFixtureB] across builds",
+			},
+		},
+		{
+			name: "a duplicate within one build",
+			builds: map[string]map[string]int64{
+				"": {"ErrorCodeFixtureA": -32900, "ErrorCodeFixtureB": -32900},
+			},
+			want: []string{
+				"build \"\": error code -32900 is claimed by [ErrorCodeFixtureA ErrorCodeFixtureB]",
+				"error code -32900 means [ErrorCodeFixtureA ErrorCodeFixtureB] across builds",
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.ElementsMatch(t, tc.want, errorCodeConflicts(tc.builds))
+		})
+	}
 }
 
 // TestErrorCodeScan_SeesEveryConstant proves the duplicate scan reads every
