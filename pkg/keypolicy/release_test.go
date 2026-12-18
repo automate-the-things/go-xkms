@@ -58,6 +58,51 @@ func TestReleaseConditionRoundTripsThroughStore(t *testing.T) {
 	assert.Equal(t, 1, count, "the condition adds no second record")
 }
 
+// An invalid release condition is refused when written, by Put and by
+// CompareAndPut alike, and the working policy it would replace stays.
+func TestStoreRefusesInvalidReleaseCondition(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newTestStore(t)
+
+	rec := Implicit("k", "software")
+	rec.Policy = &Policy{Version: 1, Release: validCondition()}
+	require.NoError(t, s.Put(ctx, "acme", rec))
+
+	invalid := Implicit("k", "software")
+	bad := validCondition()
+	bad.MinRootClass = claims.RootVirtual // a virtual minimum with no boundary
+	invalid.Policy = &Policy{Version: 2, Release: bad}
+
+	var refused *InvalidReleaseConditionError
+	require.True(t, errors.As(s.Put(ctx, "acme", invalid), &refused), "Put must refuse the condition")
+
+	stored, found, err := s.Load(ctx, "acme", "software", "k")
+	require.NoError(t, err)
+	require.True(t, found)
+	swapped, err := s.CompareAndPut(ctx, "acme", stored, invalid)
+	require.True(t, errors.As(err, &refused), "CompareAndPut must refuse the condition: %v", err)
+	assert.False(t, swapped)
+
+	_, err = s.CompareAndPut(ctx, "acme", nil, func() *Record { r := *invalid; r.KeyID = "fresh"; return &r }())
+	require.True(t, errors.As(err, &refused), "CompareAndPut of a new record must refuse the condition: %v", err)
+
+	got, found, err := s.Load(ctx, "acme", "software", "k")
+	require.NoError(t, err)
+	require.True(t, found)
+	require.NotNil(t, got.Policy)
+	assert.Equal(t, uint64(1), got.Policy.Version)
+	assert.Equal(t, validCondition(), got.Policy.Release, "the working policy stays")
+	_, found, err = s.Load(ctx, "acme", "software", "fresh")
+	require.NoError(t, err)
+	assert.False(t, found)
+
+	// A write that leaves the stored condition as it was (a usage count)
+	// is not judged on it.
+	swapped, err = s.CompareAndPut(ctx, "acme", got, func() *Record { r := *got; r.Usage.Uses++; return &r }())
+	require.NoError(t, err)
+	assert.True(t, swapped)
+}
+
 func TestReleaseConditionMaxEvidenceAge(t *testing.T) {
 	assert.Equal(t, 5*time.Minute, validCondition().MaxEvidenceAge())
 }
