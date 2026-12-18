@@ -78,7 +78,7 @@ func (s *Server) buildAttestationAppraiser(svc *xkms.XKMSService) (*appraisal.Ap
 	if resultIssuer != nil {
 		issuer = resultIssuer
 	}
-	appraiser, err := compose.BuildAttestationAppraiser(daos, svc, issuer)
+	appraiser, err := compose.BuildAttestationAppraiser(daos, svc, issuer, s.ca)
 	if err != nil {
 		return nil, &ErrStorageCreate{Resource: "attestation appraisal storage", Err: err}
 	}

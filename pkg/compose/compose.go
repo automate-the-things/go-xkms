@@ -306,7 +306,7 @@ func Build(ctx context.Context, d Deps) (*Stores, error) {
 	}
 	if b.need(FeatureAttestationAppraisal, d.DAOs != nil, "DAO factory") {
 		st.AttestationAppraiser = built(b, FeatureAttestationAppraisal, func() (*appraisal.Appraiser, error) {
-			return BuildAttestationAppraiser(d.DAOs, d.Service, d.ResultIssuer)
+			return BuildAttestationAppraiser(d.DAOs, d.Service, d.ResultIssuer, st.CA)
 		})
 	}
 

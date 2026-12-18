@@ -15,6 +15,7 @@ package compose
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"log/slog"
 	"time"
@@ -153,8 +154,12 @@ func BuildDeviceRegistry(daos *qrdbsdk.DAOFactory) (*devicereg.Registry, error) 
 // issuer, when non-nil, signs the per-layer attestation results each
 // appraisal issues; nil issues none. Every result is kept in the same
 // database under its own identifier, and the latest result of each
-// attestation key is recorded beside it (appraisal.Results).
-func BuildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, issuer appraisal.ResultIssuer) (*appraisal.Appraiser, error) {
+// attestation key is recorded beside it (appraisal.Results). trustedCA,
+// when it has a TPM endorsement intermediate, gives it to the appraiser
+// (appraisal.WithEndorsementIntermediate): an EK certificate it issued
+// makes an appraisal platform-rooted. A CA without one, or nil, leaves
+// only the tenants' ek-root endorsements to classify an EK.
+func BuildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, issuer appraisal.ResultIssuer, trustedCA ca.TrustedCA) (*appraisal.Appraiser, error) {
 	if daos == nil {
 		return nil, &NilDependencyError{Feature: FeatureAttestationAppraisal, Dependency: "DAO factory"}
 	}
@@ -177,11 +182,37 @@ func BuildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, 
 	if issuer != nil {
 		opts = append(opts, appraisal.WithResultIssuer(issuer))
 	}
+	intermediate, err := endorsementIntermediate(trustedCA)
+	if err != nil {
+		return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
+	}
+	if intermediate != nil {
+		opts = append(opts, appraisal.WithEndorsementIntermediate(intermediate))
+	}
 	appraiser, err := appraisal.NewAppraiser(store, opts...)
 	if err != nil {
 		return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
 	}
 	return appraiser, nil
+}
+
+// endorsementIntermediate returns the TPM endorsement intermediate of
+// trustedCA, the issuer of its EK certificates
+// (ca.CA.EndorsementIssuerCertificate). A nil CA, one that issues no EK
+// certificates, one whose hierarchy has no endorsement intermediate and
+// one not yet initialized have none: nil without an error.
+func endorsementIntermediate(trustedCA ca.TrustedCA) (*x509.Certificate, error) {
+	issuer, ok := trustedCA.(interface {
+		EndorsementIssuerCertificate() (*x509.Certificate, error)
+	})
+	if !ok {
+		return nil, nil
+	}
+	cert, err := issuer.EndorsementIssuerCertificate()
+	if errors.Is(err, ca.ErrEndorsementIssuerNotConfigured) || errors.Is(err, ca.ErrNotInitialized) {
+		return nil, nil
+	}
+	return cert, err
 }
 
 // BuildTenantPasswordManager builds the per-tenant Password Manager routing:

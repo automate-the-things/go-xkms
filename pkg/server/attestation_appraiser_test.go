@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"io"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/results"
+	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
@@ -328,3 +330,28 @@ func TestServer_ResultKeyDisabledBeforeStartupFailsClosed(t *testing.T) {
 // TestServer_AppraisesAnAndroidKeyAttestation drives server.New's composed
 // Appraiser: a locked device's key attestation naming an application is
 // verified under the tenant's android-root endorsement.
+
+// failingEndorsementCA is a TrustedCA whose endorsement intermediate cannot
+// be read.
+type failingEndorsementCA struct {
+	ca.TrustedCA
+	err error
+}
+
+func (f failingEndorsementCA) EndorsementIssuerCertificate() (*x509.Certificate, error) {
+	return nil, f.err
+}
+
+// The server hands its CA to the appraiser composition, which reads the
+// CA's TPM endorsement intermediate from it: a CA that cannot give it stops
+// the build rather than leaving platform-rooted EKs unclassified.
+func TestServer_AppraiserReadsTheCAEndorsementIntermediate(t *testing.T) {
+	srv, err := New(createMinimalConfig(t))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, srv.Shutdown()) })
+	broken := errors.New("endorsement intermediate unreadable")
+	srv.ca = failingEndorsementCA{err: broken}
+	appraiser, err := srv.buildAttestationAppraiser(srv.XKMSService())
+	require.Nil(t, appraiser)
+	require.ErrorIs(t, err, broken)
+}
