@@ -190,3 +190,20 @@ func TestPurgeDueKeys_BlobRemovalFailureIsFinishedNextTick(t *testing.T) {
 		requirePurgeFinished(t, svc, inner, "blob-fails")
 	})
 }
+
+// TestPurgeDueKeys_RecordRemovalFailureIsFinishedNextTick (#3417): a purge
+// whose metadata record removal fails -- on a store with or without the
+// guarded removal -- leaves the key blob and the delete-intent marker, keeps
+// the policy record, and the next tick removes the key blob, the record and
+// the marker before it drops the policy record. The cleanup is reached
+// through the purge's own listing, not through a DeleteKey call that carries
+// the original attributes.
+func TestPurgeDueKeys_RecordRemovalFailureIsFinishedNextTick(t *testing.T) {
+	guardModes(t, func(t *testing.T, guarded bool) {
+		svc, faults, inner := purgeFaultService(t, "meta/", guarded)
+		left := interruptedPurge(t, svc, faults, inner, "record-fails")
+		require.True(t, hasPathUnder(left, "keys/"), "the key blob is left: %v", left)
+		require.True(t, hasPathUnder(left, "deleting/"), "the delete-intent marker is left: %v", left)
+		requirePurgeFinished(t, svc, inner, "record-fails")
+	})
+}
