@@ -1245,8 +1245,27 @@ func (s *TenantAwareAdminService) CreateTenantIntermediateCA(ctx context.Context
 			CertificatePEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})),
 			CreatedAt:      now,
 		}
+		// A CA of the same purpose whose key is missing is replaced by
+		// this one: it is revoked so that no selection picks it, and if it
+		// was the default the new CA takes its place.
+		defaultMissing := false
+		s.mu.RLock()
+		if entry := s.tenantCAs[tenantID]; entry != nil {
+			for _, ica := range tenant.IntermediateCAs {
+				if ica == nil || !entry.isMissing(ica.ID) {
+					continue
+				}
+				if ica.ID == tenant.DefaultIntermediateCAID {
+					defaultMissing = true
+				}
+				if ica.Purpose == req.Purpose && ica.Status == entities.CAStatusActive {
+					ica.Status = entities.CAStatusRevoked
+				}
+			}
+		}
+		s.mu.RUnlock()
 		tenant.IntermediateCAs = append(tenant.IntermediateCAs, intCA)
-		if req.SetAsDefault || tenant.DefaultIntermediateCAID == "" {
+		if req.SetAsDefault || tenant.DefaultIntermediateCAID == "" || defaultMissing {
 			tenant.DefaultIntermediateCAID = caID
 		}
 		tenant.UpdatedAt = now

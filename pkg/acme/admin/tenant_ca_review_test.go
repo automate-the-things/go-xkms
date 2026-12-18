@@ -108,7 +108,6 @@ func TestTenantCA_StaleMissingRootKeepsNewRoot(t *testing.T) {
 	require.Equal(t, "Replica Root", cert.Subject.CommonName)
 }
 
-
 // TestTenantCA_GlobalParentIntermediateKeepsTenantCAs: after a restart, an
 // intermediate under the global CA is added to the tenant's CAs loaded from
 // the record, and does not hide them.
@@ -143,7 +142,6 @@ func TestTenantCA_GlobalParentIntermediateKeepsTenantCAs(t *testing.T) {
 	require.ErrorIs(t, err, ErrTenantRootCAExists)
 }
 
-
 // TestTenantCA_CreationNeedsTheTenantRecord: a CA whose tenant record
 // cannot be read to link it is not reported as created, and does not sign.
 func TestTenantCA_CreationNeedsTheTenantRecord(t *testing.T) {
@@ -174,7 +172,6 @@ func TestTenantCA_CreationNeedsTheTenantRecord(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "Linked Root", cert.Subject.CommonName)
 }
-
 
 // TestTenantCA_ReplacedPurposeIntermediateIsSelected: once a purpose
 // intermediate whose key is missing is created again, the tenant record
