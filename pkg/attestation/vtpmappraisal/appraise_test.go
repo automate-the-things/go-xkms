@@ -720,6 +720,29 @@ func TestAppraise_VMLayerKept(t *testing.T) {
 	}
 }
 
+// The appraisal identifier, the one a key release and its audit record name,
+// reads back the signed vm layer.
+func TestAppraise_AppraisalIDRetrievesVMLayer(t *testing.T) {
+	w := newWorld(t)
+	r, err := w.appraise()
+	if err != nil {
+		t.Fatalf("Appraise: %v", err)
+	}
+	if r.AppraisalID == "" || r.ID != appraisal.LayerResultID(r.AppraisalID, string(results.LayerVM)) {
+		t.Fatalf("appraisal identifier %q, vm layer jti %q: want the jti under the identifier", r.AppraisalID, r.ID)
+	}
+	kept, found, err := w.results.GetLayer(w.ctx, testTenant, r.AppraisalID, string(results.LayerVM))
+	if err != nil || !found {
+		t.Fatalf("vm layer of appraisal %q: found %v, %v", r.AppraisalID, found, err)
+	}
+	if kept.ID != r.ID || len(kept.Results) != 1 || kept.Results[0] != r.Token {
+		t.Fatalf("vm layer of appraisal %q = %+v, want the signed vm result", r.AppraisalID, kept)
+	}
+	if _, found, err := w.results.GetLayer(w.ctx, testTenant, r.AppraisalID, string(results.LayerHardware)); err != nil || found {
+		t.Fatalf("hardware layer of a vm appraisal: found %v, %v; want none", found, err)
+	}
+}
+
 func TestAppraise_HostEKNotOfHostAKRefused(t *testing.T) {
 	w := newWorld(t)
 	w.ev.HostEKCertificate = ekCert(t, w.manufacturer, &w.hostEKKey.PublicKey, "host endorsement key", false)
