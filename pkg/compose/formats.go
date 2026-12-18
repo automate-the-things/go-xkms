@@ -20,6 +20,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 // AttestationFormats is the list of evidence formats the server registers
@@ -32,15 +33,16 @@ func AttestationFormats() []format.Entry {
 	return entries
 }
 
-// androidKeyAttestation is Android key attestation, which the appraiser
-// checks itself against android-root endorsements. Its entry carries no
-// verifier: it contributes its class and the root purpose that makes
-// android-root an endorsement kind.
+// androidKeyAttestation is Android key attestation. Its verifier is the
+// SignCSR gate's (xkms.AndroidKeyFormatVerifier); the appraiser checks the
+// same evidence itself against android-root endorsements, and the entry's
+// root purpose makes android-root an endorsement kind.
 func androidKeyAttestation() format.Entry {
 	return format.Entry{
 		Name:         format.Name(attestation.FormatAndroidKey),
 		Class:        "trustzone",
 		RootPurposes: []string{string(appraisal.EndorsementAndroidRoot)},
+		Verifier:     xkms.AndroidKeyFormatVerifier(),
 	}
 }
 
