@@ -13,11 +13,14 @@
 package main
 
 import (
+	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 )
 
@@ -182,5 +185,28 @@ func TestBuildServiceConfig_UnrelatedDecodeErrorKeepsStartup(t *testing.T) {
 	}
 	if got := cfg.Storage.CredentialFiles.KeyFile; got != "/run/secrets/access-key" {
 		t.Errorf("KeyFile = %q", got)
+	}
+}
+
+// TestRunRoot_GUIStartFailureIsAnError verifies the bare command returns the
+// error when the desktop GUI cannot start, so the process exits non-zero.
+func TestRunRoot_GUIStartFailureIsAnError(t *testing.T) {
+	want := errors.New("decode storage.credential_files: unknown key")
+	cmd := &cobra.Command{Use: "trusted-acme-client"}
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetErr(&bytes.Buffer{})
+
+	err := runRoot(cmd, true, func() error { return want })
+	if !errors.Is(err, want) {
+		t.Fatalf("expected the GUI start error, got: %v", err)
+	}
+}
+
+// TestRunRoot_GUIStartsCleanly verifies a GUI that starts and exits cleanly
+// returns no error.
+func TestRunRoot_GUIStartsCleanly(t *testing.T) {
+	cmd := &cobra.Command{Use: "trusted-acme-client"}
+	if err := runRoot(cmd, true, func() error { return nil }); err != nil {
+		t.Fatalf("runRoot: %v", err)
 	}
 }
