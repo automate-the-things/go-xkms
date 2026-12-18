@@ -653,10 +653,12 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 
 	// The certificate currently stored under the revoked certificate's
 	// common name decides what the cleanup may touch: it may be a
-	// replacement issued under the same name after the revoked one.
+	// replacement issued under the same name after the revoked one. When the
+	// store cannot be read, nothing tells the cleanup whether a replacement
+	// uses the key, so it deletes neither key nor certificate.
 	stored, err := ca.storedCertificate(cert.Subject.CommonName)
 	if err != nil {
-		cleanupErrs = append(cleanupErrs, err)
+		return err
 	}
 
 	// Resolve the exact KeyAttributes the CA generated or resolved for this
