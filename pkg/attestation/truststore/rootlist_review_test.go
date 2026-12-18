@@ -104,7 +104,7 @@ func TestGet_RootHeldThroughAListTakeoverIsFound(t *testing.T) {
 	}
 	_, meta, err := store.Get(ctx, fingerprint)
 	require.NoError(t, err, "a root held throughout was reported missing")
-	assert.Equal(t, SourceRootList, meta.Source)
+	assert.Equal(t, sourceRootList, meta.Source)
 }
 
 // A replacement whose compare-and-swap loses to a list written after its

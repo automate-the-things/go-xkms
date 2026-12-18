@@ -538,7 +538,7 @@ func (s *DAOStore) Anchors(ctx context.Context, purpose CertPurpose) ([]*x509.Ce
 // Get retrieves a trusted certificate by its SHA-256 fingerprint (hex-encoded).
 // Returns the parsed x509.Certificate and its metadata. Like List it reads
 // the effective root set: a root a held signed list carries is found with
-// the list's purpose (Source SourceRootList), and a root added one by one
+// the list's purpose (Source "root-list"), and a root added one by one
 // to a purpose a list replaced is not found.
 func (s *DAOStore) Get(ctx context.Context, fingerprint string) (*x509.Certificate, *CertMetadata, error) {
 	if s.closed.Load() {
@@ -916,7 +916,7 @@ func (s *DAOStore) platformWithdrawalsOnce(ctx context.Context) ([]*TrustRootLis
 
 // List returns all trusted certificates sorted by subject name: the
 // effective root set verification uses. The roots of a purpose a signed
-// list replaced are the list's (Source SourceRootList, AddedAt when the
+// list replaced are the list's (Source "root-list", AddedAt when the
 // list was applied); roots added one by one to that purpose are left out.
 func (s *DAOStore) List(ctx context.Context) ([]*x509.Certificate, []*CertMetadata, error) {
 	if s.closed.Load() {
