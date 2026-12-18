@@ -362,8 +362,10 @@ func TestReleaseKeyRefusesTrustZoneEvidence(t *testing.T) {
 	assert.Nil(t, rel)
 	var refusal *RefusalError
 	require.True(t, errors.As(err, &refusal), "got %v", err)
-	assert.Equal(t, ReasonPlatformClass, refusal.Reason)
+	assert.Equal(t, ReasonClassUnsupported, refusal.Reason)
+	assert.ErrorIs(t, err, ErrReleaseClassUnsupported, "an unsupported class is told apart from a policy mismatch")
 	assert.Contains(t, refusal.Error(), "not a release target")
 	require.Len(t, sink.events, 1)
 	assert.False(t, sink.events[0].Released)
+	assert.Equal(t, string(ReasonClassUnsupported), string(sink.events[0].Reason), "the audit records the unsupported-class refusal")
 }

@@ -230,7 +230,7 @@ func (r *Releaser) judge(rec *keypolicy.Record, a Appraisal, now time.Time) (*ec
 		return nil, ReasonUnknownFormat, string(a.Format())
 	}
 	if notReleaseTargets[class] {
-		return nil, ReasonPlatformClass, class + " is not a release target"
+		return nil, ReasonClassUnsupported, class + " is not a release target"
 	}
 	if !slices.Contains(cond.PlatformClasses, class) {
 		return nil, ReasonPlatformClass, class
