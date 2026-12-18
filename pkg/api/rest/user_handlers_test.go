@@ -267,7 +267,7 @@ func TestHandleListUsers_Success(t *testing.T) {
 	r := setupUserHandlerTest(t, users, &restMockRoleClient{})
 
 	rr := httptest.NewRecorder()
-	r.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/users/", nil))
+	r.ServeHTTP(rr, systemCallerRequest(http.MethodGet, "/users/", nil))
 
 	require.Equal(t, http.StatusOK, rr.Code)
 	var resp struct {
@@ -287,7 +287,7 @@ func TestHandleListUsers_ServiceError(t *testing.T) {
 	r := setupUserHandlerTest(t, users, &restMockRoleClient{})
 
 	rr := httptest.NewRecorder()
-	r.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/users/", nil))
+	r.ServeHTTP(rr, systemCallerRequest(http.MethodGet, "/users/", nil))
 
 	assert.Equal(t, http.StatusInternalServerError, rr.Code)
 }
@@ -297,7 +297,7 @@ func TestHandleListUsers_NotConfigured(t *testing.T) {
 	r := setupUserHandlerTest(t, nil, nil)
 
 	rr := httptest.NewRecorder()
-	r.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/users/", nil))
+	r.ServeHTTP(rr, systemCallerRequest(http.MethodGet, "/users/", nil))
 
 	assert.Equal(t, http.StatusInternalServerError, rr.Code)
 }
@@ -309,7 +309,7 @@ func TestHandleListUsers_ServiceNotInitialized(t *testing.T) {
 
 	s := &Server{}
 	rr := httptest.NewRecorder()
-	s.handleListUsers(rr, httptest.NewRequest(http.MethodGet, "/users/", nil))
+	s.handleListUsers(rr, systemCallerRequest(http.MethodGet, "/users/", nil))
 
 	assert.Equal(t, http.StatusServiceUnavailable, rr.Code)
 }
@@ -327,7 +327,7 @@ func TestHandleListUserCredentials_Success(t *testing.T) {
 	r := setupUserHandlerTest(t, users, &restMockRoleClient{})
 
 	rr := httptest.NewRecorder()
-	r.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/users/alice/credentials", nil))
+	r.ServeHTTP(rr, systemCallerRequest(http.MethodGet, "/users/alice/credentials", nil))
 
 	require.Equal(t, http.StatusOK, rr.Code)
 	var resp struct {
@@ -346,7 +346,7 @@ func TestHandleListUserCredentials_UserNotFound(t *testing.T) {
 	r := setupUserHandlerTest(t, users, &restMockRoleClient{})
 
 	rr := httptest.NewRecorder()
-	r.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/users/ghost/credentials", nil))
+	r.ServeHTTP(rr, systemCallerRequest(http.MethodGet, "/users/ghost/credentials", nil))
 
 	assert.Equal(t, http.StatusNotFound, rr.Code)
 }
@@ -357,7 +357,7 @@ func TestHandleListUserCredentials_ServiceNotInitialized(t *testing.T) {
 
 	s := &Server{}
 	rr := httptest.NewRecorder()
-	s.handleListUserCredentials(rr, httptest.NewRequest(http.MethodGet, "/users/x/credentials", nil))
+	s.handleListUserCredentials(rr, systemCallerRequest(http.MethodGet, "/users/x/credentials", nil))
 
 	assert.Equal(t, http.StatusServiceUnavailable, rr.Code)
 }
@@ -380,7 +380,7 @@ func TestHandleEnableUser_Success(t *testing.T) {
 	r := setupUserHandlerTest(t, users, &restMockRoleClient{})
 
 	rr := httptest.NewRecorder()
-	r.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/users/alice/enable", nil))
+	r.ServeHTTP(rr, systemCallerRequest(http.MethodPost, "/users/alice/enable", nil))
 
 	require.Equal(t, http.StatusOK, rr.Code)
 	assert.True(t, enabled)
@@ -399,7 +399,7 @@ func TestHandleDisableUser_Success(t *testing.T) {
 	r := setupUserHandlerTest(t, users, &restMockRoleClient{})
 
 	rr := httptest.NewRecorder()
-	r.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/users/bob/disable", nil))
+	r.ServeHTTP(rr, systemCallerRequest(http.MethodPost, "/users/bob/disable", nil))
 
 	assert.Equal(t, http.StatusOK, rr.Code)
 }
@@ -414,7 +414,7 @@ func TestHandleEnableUser_EnableError(t *testing.T) {
 	r := setupUserHandlerTest(t, users, &restMockRoleClient{})
 
 	rr := httptest.NewRecorder()
-	r.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/users/alice/enable", nil))
+	r.ServeHTTP(rr, systemCallerRequest(http.MethodPost, "/users/alice/enable", nil))
 
 	assert.Equal(t, http.StatusInternalServerError, rr.Code)
 }
@@ -435,7 +435,7 @@ func TestHandleEnableUser_GetAfterUpdateError(t *testing.T) {
 	r := setupUserHandlerTest(t, users, &restMockRoleClient{})
 
 	rr := httptest.NewRecorder()
-	r.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/users/alice/enable", nil))
+	r.ServeHTTP(rr, systemCallerRequest(http.MethodPost, "/users/alice/enable", nil))
 
 	assert.Equal(t, http.StatusInternalServerError, rr.Code)
 }
@@ -446,7 +446,7 @@ func TestHandleEnableUser_ServiceNotInitialized(t *testing.T) {
 
 	s := &Server{}
 	rr := httptest.NewRecorder()
-	s.handleEnableUser(rr, httptest.NewRequest(http.MethodPost, "/users/x/enable", nil))
+	s.handleEnableUser(rr, systemCallerRequest(http.MethodPost, "/users/x/enable", nil))
 
 	assert.Equal(t, http.StatusServiceUnavailable, rr.Code)
 }
@@ -457,7 +457,7 @@ func TestHandleDisableUser_ServiceNotInitialized(t *testing.T) {
 
 	s := &Server{}
 	rr := httptest.NewRecorder()
-	s.handleDisableUser(rr, httptest.NewRequest(http.MethodPost, "/users/x/disable", nil))
+	s.handleDisableUser(rr, systemCallerRequest(http.MethodPost, "/users/x/disable", nil))
 
 	assert.Equal(t, http.StatusServiceUnavailable, rr.Code)
 }
@@ -481,7 +481,7 @@ func TestHandleCreateUser_Success(t *testing.T) {
 
 	body, _ := json.Marshal(createUserBody{Username: "carol", Email: "carol@example.com", DisplayName: "Carol"})
 	rr := httptest.NewRecorder()
-	r.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/users/", bytes.NewReader(body)))
+	r.ServeHTTP(rr, systemCallerRequest(http.MethodPost, "/users/", bytes.NewReader(body)))
 
 	require.Equal(t, http.StatusCreated, rr.Code)
 	var resp map[string]any
@@ -502,7 +502,7 @@ func TestHandleCreateUser_BadJSON(t *testing.T) {
 	r := setupUserHandlerTest(t, &restMockUserClient{}, &restMockRoleClient{})
 
 	rr := httptest.NewRecorder()
-	r.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/users/", bytes.NewBufferString("nope")))
+	r.ServeHTTP(rr, systemCallerRequest(http.MethodPost, "/users/", bytes.NewBufferString("nope")))
 
 	assert.Equal(t, http.StatusBadRequest, rr.Code)
 }
@@ -520,7 +520,7 @@ func TestHandleCreateUser_ServiceError(t *testing.T) {
 	// reach the 500 path it exists to cover.
 	body, _ := json.Marshal(createUserBody{Username: "carol", Email: "carol@example.com"})
 	rr := httptest.NewRecorder()
-	r.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/users/", bytes.NewReader(body)))
+	r.ServeHTTP(rr, systemCallerRequest(http.MethodPost, "/users/", bytes.NewReader(body)))
 
 	assert.Equal(t, http.StatusInternalServerError, rr.Code)
 }
@@ -534,7 +534,7 @@ func TestHandleGetUser_Success(t *testing.T) {
 	r := setupUserHandlerTest(t, users, &restMockRoleClient{})
 
 	rr := httptest.NewRecorder()
-	r.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/users/dave", nil))
+	r.ServeHTTP(rr, systemCallerRequest(http.MethodGet, "/users/dave", nil))
 
 	require.Equal(t, http.StatusOK, rr.Code)
 	var info map[string]any
@@ -551,7 +551,7 @@ func TestHandleGetUser_NotFound(t *testing.T) {
 	r := setupUserHandlerTest(t, users, &restMockRoleClient{})
 
 	rr := httptest.NewRecorder()
-	r.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/users/ghost", nil))
+	r.ServeHTTP(rr, systemCallerRequest(http.MethodGet, "/users/ghost", nil))
 
 	assert.Equal(t, http.StatusNotFound, rr.Code)
 }
@@ -566,7 +566,7 @@ func TestHandleDeleteUser_Success(t *testing.T) {
 	r := setupUserHandlerTest(t, users, &restMockRoleClient{})
 
 	rr := httptest.NewRecorder()
-	r.ServeHTTP(rr, httptest.NewRequest(http.MethodDelete, "/users/dave", nil))
+	r.ServeHTTP(rr, systemCallerRequest(http.MethodDelete, "/users/dave", nil))
 
 	require.Equal(t, http.StatusOK, rr.Code)
 	var resp map[string]string
@@ -583,7 +583,7 @@ func TestHandleDeleteUser_Error(t *testing.T) {
 	r := setupUserHandlerTest(t, users, &restMockRoleClient{})
 
 	rr := httptest.NewRecorder()
-	r.ServeHTTP(rr, httptest.NewRequest(http.MethodDelete, "/users/ghost", nil))
+	r.ServeHTTP(rr, systemCallerRequest(http.MethodDelete, "/users/ghost", nil))
 
 	assert.Equal(t, http.StatusInternalServerError, rr.Code)
 }
@@ -601,7 +601,7 @@ func TestHandleBindUserCert_Success(t *testing.T) {
 
 	body, _ := json.Marshal(bindUserCertBody{Thumbprint: "abc123", NotAfterUnix: 9999999999})
 	rr := httptest.NewRecorder()
-	r.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/users/dave/cert-bindings", bytes.NewReader(body)))
+	r.ServeHTTP(rr, systemCallerRequest(http.MethodPost, "/users/dave/cert-bindings", bytes.NewReader(body)))
 
 	require.Equal(t, http.StatusOK, rr.Code)
 	var resp map[string]string
@@ -613,7 +613,7 @@ func TestHandleBindUserCert_BadJSON(t *testing.T) {
 	r := setupUserHandlerTest(t, &restMockUserClient{}, &restMockRoleClient{})
 
 	rr := httptest.NewRecorder()
-	r.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/users/dave/cert-bindings", bytes.NewBufferString("x")))
+	r.ServeHTTP(rr, systemCallerRequest(http.MethodPost, "/users/dave/cert-bindings", bytes.NewBufferString("x")))
 
 	assert.Equal(t, http.StatusBadRequest, rr.Code)
 }
@@ -628,7 +628,7 @@ func TestHandleBindUserCert_Error(t *testing.T) {
 
 	body, _ := json.Marshal(bindUserCertBody{Thumbprint: "abc"})
 	rr := httptest.NewRecorder()
-	r.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/users/ghost/cert-bindings", bytes.NewReader(body)))
+	r.ServeHTTP(rr, systemCallerRequest(http.MethodPost, "/users/ghost/cert-bindings", bytes.NewReader(body)))
 
 	assert.Equal(t, http.StatusInternalServerError, rr.Code)
 }
@@ -651,7 +651,7 @@ func TestHandleCreateUser_EmailRequired(t *testing.T) {
 
 	body, _ := json.Marshal(createUserBody{Username: "carol", DisplayName: "Carol"})
 	rr := httptest.NewRecorder()
-	r.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/users/", bytes.NewReader(body)))
+	r.ServeHTTP(rr, systemCallerRequest(http.MethodPost, "/users/", bytes.NewReader(body)))
 
 	// Assert the EXACT status, not merely "not created". The first version of
 	// this test checked only != 201 while its comment claimed a client error —
@@ -676,7 +676,7 @@ func TestHandleCreateUser_EmailReachesTheStore(t *testing.T) {
 
 	body, _ := json.Marshal(createUserBody{Username: "dan", Email: "dan@example.com", DisplayName: "Dan"})
 	rr := httptest.NewRecorder()
-	r.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/users/", bytes.NewReader(body)))
+	r.ServeHTTP(rr, systemCallerRequest(http.MethodPost, "/users/", bytes.NewReader(body)))
 
 	require.Equal(t, http.StatusCreated, rr.Code)
 	require.NotNil(t, got)
