@@ -207,13 +207,13 @@ export interface AppraisalCheck {
   reason?: string;
 }
 
-/** Mirrors transport.AttestationResult: the outcome of an appraisal. */
 /**
  * The root class of an attestation key: a virtual TPM, a TPM whose EK the
  * platform issued, or one whose EK a TPM manufacturer issued.
  */
 export type AttestationRootClass = 'virtual' | 'platform-rooted' | 'hardware-rooted';
 
+/** Mirrors transport.AttestationResult: the outcome of an appraisal. */
 export interface AttestationResult {
   /** True only when every check that ran passed and none was absent. */
   verified: boolean;
