@@ -237,7 +237,7 @@ func (r *Releaser) ReleaseKey(ctx context.Context, req Request) (*Release, error
 	a := req.Appraisal
 	ev := AuditEvent{KeyID: req.Record.KeyID, ResultID: a.ResultID(), Format: a.Format(), At: now}
 
-	pub, reason, detail := r.judge(req.Record, a, req.NonceIssuedAt, now)
+	pub, reason, detail := r.judge(req.Record, a, req.Nonce, req.NonceIssuedAt, now)
 	if reason != "" {
 		refusal := &RefusalError{KeyID: ev.KeyID, ResultID: ev.ResultID, Reason: reason, Detail: detail}
 		ev.Reason = reason
@@ -260,7 +260,7 @@ func (r *Releaser) ReleaseKey(ctx context.Context, req Request) (*Release, error
 
 // judge returns the bound public key when a meets rec's release
 // condition at now, or the refusal reason and detail.
-func (r *Releaser) judge(rec *keypolicy.Record, a Appraisal, issued, now time.Time) (*ecdh.PublicKey, Reason, string) {
+func (r *Releaser) judge(rec *keypolicy.Record, a Appraisal, nonce []byte, issued, now time.Time) (*ecdh.PublicKey, Reason, string) {
 	if status := rec.EffectiveStatus(); status != keypolicy.StatusEnabled {
 		return nil, ReasonKeyUnavailable, fmt.Sprintf("key status %s", status)
 	}
@@ -284,6 +284,11 @@ func (r *Releaser) judge(rec *keypolicy.Record, a Appraisal, issued, now time.Ti
 	pub, err := boundKey(a)
 	if err != nil {
 		return nil, ReasonKeyBinding, err.Error()
+	}
+	// The issue time judged below is the presented nonce's, so it times
+	// this evidence only when the evidence binds that same nonce.
+	if len(nonce) != NonceSize || subtle.ConstantTimeCompare(a.Nonce(), nonce) != 1 {
+		return nil, ReasonKeyBinding, "evidence does not bind the presented nonce"
 	}
 	if !slices.Contains(cond.PlatformClasses, class) {
 		return nil, ReasonPlatformClass, class
