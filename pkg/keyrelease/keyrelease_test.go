@@ -117,7 +117,7 @@ func testRecord() *keypolicy.Record {
 			LaunchMeasurements: []keypolicy.LaunchMeasurement{
 				{Name: "launch", Digest: launchDigest()},
 			},
-			MaxEvidenceAgeSeconds: keypolicy.EvidenceAgeSeconds(300),
+			MaxEvidenceAgeSeconds: 300,
 		},
 	}
 	return rec
@@ -249,12 +249,12 @@ func TestReleaseKey_OmittedMaxAgeUsesConfiguredMaximum(t *testing.T) {
 	store, err := keypolicy.NewStore(testutil.NewMemoryDAOFactory())
 	require.NoError(t, err)
 	put := testRecord()
-	put.Policy.Release.MaxEvidenceAgeSeconds = nil
+	put.Policy.Release.MaxEvidenceAgeSeconds = 0
 	require.NoError(t, store.Put(ctx, "acme", put))
 	stored, found, err := store.Load(ctx, "acme", "software", "payments-dek")
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Nil(t, stored.Policy.Release.MaxEvidenceAgeSeconds)
+	require.Zero(t, stored.Policy.Release.MaxEvidenceAgeSeconds)
 
 	cases := []struct {
 		name   string
@@ -289,7 +289,7 @@ func TestReleaseKey_OmittedMaxAgeUsesConfiguredMaximum(t *testing.T) {
 			assert.Equal(t, tc.reason, refusal.Reason)
 		})
 	}
-	assert.Nil(t, stored.Policy.Release.MaxEvidenceAgeSeconds, "judging does not write the configured age back")
+	assert.Zero(t, stored.Policy.Release.MaxEvidenceAgeSeconds, "judging does not write the configured age back")
 }
 
 // A condition stored with an explicit zero maximum evidence age, which an
@@ -300,7 +300,6 @@ func TestReleaseKey_StoredExplicitZeroMaxAgeRefused(t *testing.T) {
 		`"launch_measurements":[{"name":"launch","digest":"qrvM"}],"max_evidence_age_seconds":0}`)
 	var cond keypolicy.ReleaseCondition
 	require.NoError(t, json.Unmarshal(stored, &cond))
-	require.NotNil(t, cond.MaxEvidenceAgeSeconds)
 	rec := testRecord()
 	rec.Policy.Release = &cond
 
@@ -326,7 +325,7 @@ func TestReleaseKey_StoredExplicitZeroMaxAgeRefused(t *testing.T) {
 func TestReleaseKey_OmittedMaxAgeComparedExactly(t *testing.T) {
 	const limit = 500 * time.Millisecond
 	rec := testRecord()
-	rec.Policy.Release.MaxEvidenceAgeSeconds = nil
+	rec.Policy.Release.MaxEvidenceAgeSeconds = 0
 	cases := []struct {
 		name   string
 		age    time.Duration
@@ -367,9 +366,9 @@ func TestReleaseKey_OmittedMaxAgeComparedExactly(t *testing.T) {
 // omitted age (the configured maximum) and a stored one are judged so.
 func TestReleaseKey_AgeMeasuredFromNonceIssue(t *testing.T) {
 	omitted := testRecord()
-	omitted.Policy.Release.MaxEvidenceAgeSeconds = nil
+	omitted.Policy.Release.MaxEvidenceAgeSeconds = 0
 	given := testRecord()
-	given.Policy.Release.MaxEvidenceAgeSeconds = keypolicy.EvidenceAgeSeconds(120)
+	given.Policy.Release.MaxEvidenceAgeSeconds = 120
 	records := map[string]*keypolicy.Record{"omitted age": omitted, "stored age": given}
 
 	cases := []struct {
@@ -485,7 +484,7 @@ func TestReleaseKeyRefusals(t *testing.T) {
 		{name: "key disabled", reason: ReasonKeyUnavailable, record: func(r *keypolicy.Record) { r.Status = keypolicy.StatusDisabled }},
 		{name: "no policy", reason: ReasonNoCondition, record: func(r *keypolicy.Record) { r.Policy = nil }},
 		{name: "no condition", reason: ReasonNoCondition, record: func(r *keypolicy.Record) { r.Policy.Release = nil }},
-		{name: "invalid condition", reason: ReasonInvalidCondition, record: func(r *keypolicy.Record) { r.Policy.Release.MaxEvidenceAgeSeconds = keypolicy.EvidenceAgeSeconds(-1) }},
+		{name: "invalid condition", reason: ReasonInvalidCondition, record: func(r *keypolicy.Record) { r.Policy.Release.MaxEvidenceAgeSeconds = -1 }},
 		{name: "not verified", reason: ReasonNotVerified, apprl: func(a *fakeAppraisal) { a.verified = false }},
 		{name: "unregistered format", reason: ReasonUnknownFormat, apprl: func(a *fakeAppraisal) { a.format = "test/unknown" }},
 		{name: "class not allowed", reason: ReasonPlatformClass, apprl: func(a *fakeAppraisal) { a.format = formatTPM }},

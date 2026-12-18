@@ -14,7 +14,9 @@
 package keypolicy
 
 import (
+	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -41,11 +43,17 @@ type ReleaseCondition struct {
 	LaunchMeasurements []LaunchMeasurement `json:"launch_measurements,omitempty"`
 
 	// MaxEvidenceAgeSeconds is the oldest evidence, in seconds, that may
-	// release the key. Nil means the field was omitted, and a release is
+	// release the key. Zero means the age was not given, and a release is
 	// judged against the server's configured maximum (attested-key-release
-	// contract §5). A value that is present must be positive: a stored
-	// explicit zero is invalid and releases nothing.
-	MaxEvidenceAgeSeconds *int64 `json:"max_evidence_age_seconds,omitempty"`
+	// contract §5). A given age must be positive and fit a time.Duration: a
+	// stored record that gives zero or null (as every record written before
+	// the age could be omitted does when it set none) is invalid and
+	// releases nothing.
+	MaxEvidenceAgeSeconds int64 `json:"max_evidence_age_seconds,omitempty"`
+
+	// emptyAgeGiven records that a decoded record gave the age as zero or
+	// null, so Validate refuses it and encoding writes it back as given.
+	emptyAgeGiven bool
 
 	// MinRootClass is the lowest root class whose result may release the
 	// key. Empty means platform-rooted, never virtual, so a record stored
@@ -64,19 +72,55 @@ type LaunchMeasurement struct {
 	Digest []byte `json:"digest"`
 }
 
-// EvidenceAgeSeconds returns a pointer to seconds, for
-// ReleaseCondition.MaxEvidenceAgeSeconds.
-func EvidenceAgeSeconds(seconds int64) *int64 {
-	return &seconds
+// MaxEvidenceAge returns MaxEvidenceAgeSeconds as a duration: zero when
+// the condition does not give the age, and then a release is judged against
+// the server's configured maximum.
+func (c *ReleaseCondition) MaxEvidenceAge() time.Duration {
+	return time.Duration(c.MaxEvidenceAgeSeconds) * time.Second
 }
 
-// MaxEvidenceAge returns MaxEvidenceAgeSeconds as a duration, and false
-// when the condition omits it.
-func (c *ReleaseCondition) MaxEvidenceAge() (time.Duration, bool) {
-	if c.MaxEvidenceAgeSeconds == nil {
-		return 0, false
+// maxEvidenceAgeSecondsLimit is the largest age in seconds a time.Duration
+// holds.
+const maxEvidenceAgeSecondsLimit = int64(math.MaxInt64 / int64(time.Second))
+
+// releaseConditionJSON is the encoded form of a ReleaseCondition: its
+// fields, with the age as a pointer so a given zero is written as given.
+type releaseConditionJSON struct {
+	*releaseConditionFields
+	MaxEvidenceAgeSeconds *int64 `json:"max_evidence_age_seconds,omitempty"`
+}
+
+type releaseConditionFields ReleaseCondition
+
+// MarshalJSON writes the age when it is given, a given empty age as zero.
+func (c ReleaseCondition) MarshalJSON() ([]byte, error) {
+	w := releaseConditionJSON{releaseConditionFields: (*releaseConditionFields)(&c)}
+	if c.MaxEvidenceAgeSeconds != 0 || c.emptyAgeGiven {
+		w.MaxEvidenceAgeSeconds = &c.MaxEvidenceAgeSeconds
 	}
-	return time.Duration(*c.MaxEvidenceAgeSeconds) * time.Second, true
+	return json.Marshal(w)
+}
+
+// UnmarshalJSON reads a condition and records whether an empty age (zero or
+// null) was given rather than omitted.
+func (c *ReleaseCondition) UnmarshalJSON(data []byte) error {
+	var fields releaseConditionFields
+	w := releaseConditionJSON{releaseConditionFields: &fields}
+	if err := json.Unmarshal(data, &w); err != nil {
+		return err
+	}
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(data, &keys); err != nil {
+		return err
+	}
+	_, given := keys["max_evidence_age_seconds"]
+	*c = ReleaseCondition(fields)
+	c.MaxEvidenceAgeSeconds = 0
+	if w.MaxEvidenceAgeSeconds != nil {
+		c.MaxEvidenceAgeSeconds = *w.MaxEvidenceAgeSeconds
+	}
+	c.emptyAgeGiven = given && c.MaxEvidenceAgeSeconds == 0
+	return nil
 }
 
 // EffectiveMinRootClass returns MinRootClass, or platform-rooted when it is
@@ -90,13 +134,14 @@ func (c *ReleaseCondition) EffectiveMinRootClass() claims.RootClass {
 
 // Validate reports an *InvalidReleaseConditionError when the condition
 // could not admit any evidence safely: it is nil, names no platform class or
-// reference values, carries a maximum age that is not positive, or carries
+// reference values, gives a maximum age that is not positive or does not fit
+// a time.Duration, or carries
 // an unnamed, empty or repeated launch measurement, names an unknown root
 // class or vTPM boundary or repeats one, accepts a virtual result without a
 // boundary, or names a boundary without accepting a virtual result. An
 // omitted maximum age is valid: the attested-key-release contract (§5)
 // defines it as the server's configured maximum, which the release path
-// applies. An explicit zero is not an omission and is refused.
+// applies. A given zero or null is not an omission and is refused.
 func (c *ReleaseCondition) Validate() error {
 	if c == nil {
 		return &InvalidReleaseConditionError{Reason: "no release condition"}
@@ -107,8 +152,11 @@ func (c *ReleaseCondition) Validate() error {
 	if reason := validNames("reference values", c.ReferenceValues); reason != "" {
 		return &InvalidReleaseConditionError{Reason: reason}
 	}
-	if c.MaxEvidenceAgeSeconds != nil && *c.MaxEvidenceAgeSeconds <= 0 {
+	if c.MaxEvidenceAgeSeconds < 0 || c.emptyAgeGiven {
 		return &InvalidReleaseConditionError{Reason: "maximum evidence age must be positive"}
+	}
+	if c.MaxEvidenceAgeSeconds > maxEvidenceAgeSecondsLimit {
+		return &InvalidReleaseConditionError{Reason: fmt.Sprintf("maximum evidence age exceeds %d seconds", maxEvidenceAgeSecondsLimit)}
 	}
 	if reason := c.validRootClass(); reason != "" {
 		return &InvalidReleaseConditionError{Reason: reason}
