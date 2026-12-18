@@ -56,6 +56,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/internal/vmlayer"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/results"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/keyrelease"
@@ -227,10 +228,6 @@ func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error)
 
 	// 5. The VM quote against the named reference values, then the
 	// generation.
-	appraisalID, err := a.appraiseVMQuote(ctx, ev)
-	if err != nil {
-		return nil, err
-	}
 	if a.Generations == nil {
 		return nil, ErrGenerationSourceMissing
 	}
@@ -245,9 +242,11 @@ func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error)
 	// 6. The result, never above the host's: the issuer gives the
 	// vector's hardware claim the host's tier and the status the worst
 	// claim. Steps 2 to 4 affirm the instance identity, step 5 the
-	// executables and configuration.
+	// executables and configuration. The quote appraisal signs it under
+	// its own identifier before it keeps its result, so the stored
+	// appraisal carries the vm result.
 	hostTier := results.TierAffirming
-	signed, token, err := a.Issuer.IssueVM(ev.Tenant, appraisalID, results.Result{
+	vm := results.Result{
 		AppraisedAt: now,
 		TrustVector: results.TrustVector{
 			InstanceIdentity: results.ValueAffirming,
@@ -260,9 +259,19 @@ func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error)
 		VTPMGeneration: generation,
 		HostClass:      claims.HostClassNone,
 		HostResult:     hostTier,
+	}
+	var signed *results.Result
+	var token string
+	err = a.appraiseVMQuote(ctx, ev, func(appraisalID string) (string, error) {
+		s, t, err := a.Issuer.IssueVM(ev.Tenant, appraisalID, vm)
+		if err != nil {
+			return "", fmt.Errorf("vtpm appraisal: sign the vm result: %w", err)
+		}
+		signed, token = s, t
+		return t, nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("vtpm appraisal: sign the vm result: %w", err)
+		return nil, err
 	}
 	return &Result{
 		Tenant:          ev.Tenant,
@@ -534,30 +543,47 @@ func checkBinding(ev *Evidence, vtpmAK crypto.PublicKey, stored appraisal.QuoteC
 	return nil
 }
 
-// appraiseVMQuote is the VM quote part of step 5. It returns the VM
-// quote appraisal's identifier, the appraisal identifier of the vm result.
-func (a *Appraiser) appraiseVMQuote(ctx context.Context, ev *Evidence) (string, error) {
+// appraiseVMQuote is the VM quote part of step 5. When the VM quote
+// appraisal passes, sign signs the vm result under that appraisal's
+// identifier before the appraisal is kept, and the kept appraisal carries
+// the token sign returns.
+func (a *Appraiser) appraiseVMQuote(ctx context.Context, ev *Evidence, sign func(appraisalID string) (string, error)) error {
 	if ev.ReferenceValues == "" {
-		return "", ErrReferenceValuesMissing
+		return ErrReferenceValuesMissing
 	}
 	if _, err := a.Quotes.GetReferenceValues(ctx, ev.Tenant, &appraisal.GetReferenceValuesRequest{Name: ev.ReferenceValues}); err != nil {
 		var missing *appraisal.RecordNotFoundError
 		if errors.As(err, &missing) {
-			return "", ErrReferenceValuesMissing
+			return ErrReferenceValuesMissing
 		}
-		return "", fmt.Errorf("%w: %v", ErrReferenceValuesMissing, err)
+		return fmt.Errorf("%w: %v", ErrReferenceValuesMissing, err)
 	}
 	if ev.Quote == nil {
-		return "", ErrVMQuoteRefused
+		return ErrVMQuoteRefused
 	}
 	pcrs := make(map[uint32][]byte, len(ev.Quote.PCRs))
 	for i, v := range ev.Quote.PCRs {
 		if i < 0 {
-			return "", fmt.Errorf("%w: register %d", ErrVMQuoteRefused, i)
+			return fmt.Errorf("%w: register %d", ErrVMQuoteRefused, i)
 		}
 		pcrs[uint32(i)] = v
 	}
-	result, err := a.Quotes.AppraiseQuote(ctx, ev.Tenant, &appraisal.AppraiseQuoteRequest{
+	var signErr error
+	signed := false
+	hook := func(r any) (string, error) {
+		result, ok := r.(*appraisal.AttestationResult)
+		if !ok || vmQuoteRefusal(result) != nil {
+			return "", nil
+		}
+		token, err := sign(result.ID)
+		if err != nil {
+			signErr = err
+			return "", err
+		}
+		signed = true
+		return token, nil
+	}
+	result, err := a.Quotes.AppraiseQuote(vmlayer.With(ctx, hook), ev.Tenant, &appraisal.AppraiseQuoteRequest{
 		AKCertificatePEM: pemChain(ev.VTPMAKCertificate, ev.VTPMAKChain),
 		Quote:            ev.Quote.Attest,
 		Signature:        ev.Quote.Signature,
@@ -565,22 +591,38 @@ func (a *Appraiser) appraiseVMQuote(ctx context.Context, ev *Evidence) (string, 
 		PCRs:             pcrs,
 		ReferenceValues:  ev.ReferenceValues,
 	})
-	if err != nil {
-		return "", fmt.Errorf("%w: %v", ErrVMQuoteRefused, err)
+	if signErr != nil {
+		return signErr
 	}
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrVMQuoteRefused, err)
+	}
+	if err := vmQuoteRefusal(result); err != nil {
+		return err
+	}
+	if !signed {
+		return fmt.Errorf("%w: the vm result was not signed", ErrVMQuoteRefused)
+	}
+	return nil
+}
+
+// vmQuoteRefusal is the typed refusal of a VM quote appraisal result, or
+// nil when it passes: AK certificate, quote and baseline passed, verified
+// without a cryptographic failure, under an identifier.
+func vmQuoteRefusal(result *appraisal.AttestationResult) error {
 	if !passed(result.Checks, appraisal.AppraisalCheckAKCertificate) || !passed(result.Checks, appraisal.AppraisalCheckQuote) {
-		return "", ErrVMQuoteRefused
+		return ErrVMQuoteRefused
 	}
 	if !passed(result.Checks, appraisal.AppraisalCheckBaseline) {
-		return "", ErrVMRegisterNotInReferenceValues
+		return ErrVMRegisterNotInReferenceValues
 	}
 	if !result.Verified || result.CryptographicFailure {
-		return "", ErrVMQuoteRefused
+		return ErrVMQuoteRefused
 	}
 	if result.ID == "" {
-		return "", fmt.Errorf("%w: the appraisal has no identifier", ErrVMQuoteRefused)
+		return fmt.Errorf("%w: the appraisal has no identifier", ErrVMQuoteRefused)
 	}
-	return result.ID, nil
+	return nil
 }
 
 // tierRank orders tiers from best to worst.

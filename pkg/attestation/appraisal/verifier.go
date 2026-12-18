@@ -38,6 +38,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/internal/akchain"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/internal/vmlayer"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/scope"
@@ -967,6 +968,17 @@ func (a *Appraiser) finish(ctx context.Context, tenant string, result *Attestati
 		var err error
 		if result.Results, err = a.issuer.IssueResults(tenant, result); err != nil {
 			return fmt.Errorf("attestation result: %w", err)
+		}
+	}
+	// A virtual TPM appraisal signs its vm layer result here, so the kept
+	// result carries it beside the hardware layer.
+	if sign := vmlayer.From(ctx); sign != nil {
+		token, err := sign(result)
+		if err != nil {
+			return fmt.Errorf("attestation result: vm layer: %w", err)
+		}
+		if token != "" {
+			result.Results = append(result.Results, token)
 		}
 	}
 	if err := a.keep(ctx, tenant, result); err != nil {
