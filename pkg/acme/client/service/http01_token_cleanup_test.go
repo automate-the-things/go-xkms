@@ -266,7 +266,6 @@ func TestCleanupHTTP01TokenFile_TransientRestoreFailureRetried(t *testing.T) {
 	assert.False(t, http01Registered(webroot, token))
 }
 
-
 // A restore that failed transiently is retried by the next setup in the
 // same webroot, whatever its token: ACME tokens are not reused, so waiting
 // for a setup of the same pair would leave the replacement out of service.
