@@ -97,7 +97,7 @@ func TestReleaseCondition_InvalidConditionRefusedAtWrite(t *testing.T) {
 			c.MinRootClass = claims.RootVirtual
 			c.VTPMBoundaries = []string{claims.BoundaryHypervisor, claims.BoundaryHypervisor}
 		},
-		"negative max age": func(c *ReleaseCondition) { c.MaxEvidenceAgeSeconds = EvidenceAgeSeconds(-1) },
+		"negative max age":      func(c *ReleaseCondition) { c.MaxEvidenceAgeSeconds = EvidenceAgeSeconds(-1) },
 		"explicit zero max age": func(c *ReleaseCondition) { c.MaxEvidenceAgeSeconds = EvidenceAgeSeconds(0) },
 	}
 	for name, mutate := range invalid {
@@ -388,7 +388,6 @@ func TestReleaseCondition_OldRecordReads(t *testing.T) {
 	assert.Equal(t, claims.RootVirtual, v.MinRootClass)
 	assert.Equal(t, []string{claims.BoundaryInGuestSVSM}, v.VTPMBoundaries)
 }
-
 
 // A stored record keeps whether its maximum evidence age was given: an
 // omitted age reads back as omitted and is written back without the field,
