@@ -522,7 +522,6 @@ func excused(folders map[string]bool, path string) bool {
 	return false
 }
 
-
 // hasParentComponent reports whether path has a ".." component.
 func hasParentComponent(path string) bool {
 	for component := range strings.SplitSeq(path, "/") {
