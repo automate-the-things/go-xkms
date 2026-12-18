@@ -81,6 +81,8 @@ func signatureSchemeName(alg x509.SignatureAlgorithm) string {
 	switch alg {
 	case x509.UnknownSignatureAlgorithm:
 		return ""
+	case types.UnsupportedSignatureAlgorithm:
+		return string(types.SigUnsupported)
 	case x509.SHA256WithRSAPSS:
 		return string(types.SigSHA256WithRSAPSS)
 	case x509.SHA384WithRSAPSS:
