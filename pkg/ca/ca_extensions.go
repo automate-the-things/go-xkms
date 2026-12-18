@@ -766,10 +766,60 @@ func (ca *CA) deleteRevokedKey(ctx context.Context, cert *x509.Certificate, attr
 			"serial", cert.SerialNumber.Text(10), "cn", cert.Subject.CommonName)
 		return nil
 	}
+	used, err := ca.keyUsedByLiveCertificate(ctx, attrs, cert.SerialNumber)
+	if err != nil {
+		return err
+	}
+	if used {
+		slog.Info("ca: revoke delete-keys: another unrevoked certificate uses the key; keeping it",
+			"serial", cert.SerialNumber.Text(10), "cn", cert.Subject.CommonName)
+		return nil
+	}
 	if err := ca.keyStore.DeleteKey(ctx, attrs); err != nil {
 		return &errs.Wrapped{Msg: "ca: keystore delete key failed", Err: err}
 	}
 	return nil
+}
+
+// keyUsedByLiveCertificate reports whether a certificate other than the one
+// with serial is recorded as issued with the key attrs names and is not
+// revoked. Certificates of different subjects share a key when issued with
+// the same explicit KeyAttributes, so the certificate stored under one name
+// does not show every user of a key; the issued-key records, written for
+// every certificate whose key the CA holds, do. Keys are matched by their
+// common name (keyLockKey), which never misses a user of the key.
+func (ca *CA) keyUsedByLiveCertificate(ctx context.Context, attrs *types.KeyAttributes, serial *big.Int) (bool, error) {
+	var users []*big.Int
+	err := ca.revocationStore.Scan(ctx, issuedKeyPrefix, func(_ string, value []byte) error {
+		var rec persistedIssuedKey
+		if err := json.Unmarshal(value, &rec); err != nil {
+			return &errs.Wrapped{Msg: "ca: unmarshal issued key", Err: err}
+		}
+		if rec.CN != attrs.CN {
+			return nil
+		}
+		other, ok := new(big.Int).SetString(rec.Serial, 10)
+		if !ok {
+			return &errs.Message{Msg: "ca: issued key record has an invalid serial"}
+		}
+		if other.Cmp(serial) != 0 {
+			users = append(users, other)
+		}
+		return nil
+	})
+	if err != nil {
+		return false, &errs.Wrapped{Msg: "ca: list issued keys failed", Err: err}
+	}
+	for _, other := range users {
+		revoked, err := ca.lookupRevocation(ctx, other)
+		if err != nil {
+			return false, &errs.Wrapped{Msg: "ca: read revocation failed", Err: err}
+		}
+		if revoked == nil {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // samePublicKey reports whether a and b are the same public key.
