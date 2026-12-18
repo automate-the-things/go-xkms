@@ -623,3 +623,34 @@ func TestEATProfile_SingleLayerEncodingHasItsOwnOID(t *testing.T) {
 		assert.Equal(t, listedOID, got.Profile)
 	})
 }
+
+// A trusted-firmware claims set is appraised against the layer references
+// of the model the device is registered as (AppraiseModelLayers), never
+// against a bare application reference: a .102.2 set with one bare app
+// layer has the application evidence's shape, and matching it to a
+// reference that names no model would accept the device's own model and
+// layers unappraised.
+func TestEATProfile_ApplicationReferenceRefusesTrustedFirmware(t *testing.T) {
+	digest := tfwLayerDigest(0x33)
+	other := tfwProfileOther(t)
+	other[ClaimMeasurements] = measurementsClaim(t, tfwProfileCoswid(tfwLayer("app", 1, digest)))
+
+	t.Run("VerifyApplicationReference", func(t *testing.T) {
+		err := VerifyApplicationReference(&ClaimsSet{Nonce: v2Nonce(), Other: other}, digest)
+		assert.ErrorIs(t, err, ErrApplicationEvidenceMismatch)
+	})
+	t.Run("Verify, without layer references", func(t *testing.T) {
+		chain := v2Chain(t, other)
+		options := v2Options(chain)
+		options.ApplicationReference = digest
+		evidence, err := Verify(chain.certs(), options)
+		assert.ErrorIs(t, err, ErrApplicationEvidenceMismatch)
+		assert.Nil(t, evidence)
+	})
+	t.Run("no reference leaves the set to its model's appraisal", func(t *testing.T) {
+		chain := v2Chain(t, other)
+		evidence, err := Verify(chain.certs(), v2Options(chain))
+		require.NoError(t, err)
+		require.NotNil(t, evidence.ClaimsTrustedFirmware)
+	})
+}
