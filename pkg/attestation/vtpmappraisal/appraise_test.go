@@ -320,6 +320,7 @@ func newWorldIn(t *testing.T, tenant string) *world {
 			appraisal.AppraisalCheck{Name: appraisal.AppraisalCheckEventLog, Outcome: appraisal.AppraisalSkipped},
 			appraisal.AppraisalCheck{Name: appraisal.AppraisalCheckBaseline, Outcome: appraisal.AppraisalPass}),
 		ReferenceValues: "host-golden",
+		RootClass:       claims.RootHardwareRooted,
 		AppraisedAt:     w.now.Add(-time.Minute),
 	}
 	// appraisaltest.SignQuote stamps TPM clock 1, reset 0, restart 0.
@@ -458,6 +459,27 @@ func TestAppraise_AffirmsInApprovedNames(t *testing.T) {
 	}
 	if signed.TrustVector.Hardware != results.ValueAffirming {
 		t.Fatalf("vm hardware claim %d, want the host's tier", signed.TrustVector.Hardware)
+	}
+}
+
+// A stored host result whose own tier is warning, here one with no
+// established root class, gives the vm layer a warning host tier.
+func TestAppraise_HostTierFromStoredResult(t *testing.T) {
+	w := newWorld(t)
+	w.record.RootClass = ""
+	r, err := w.appraise()
+	if err != nil {
+		t.Fatalf("Appraise: %v", err)
+	}
+	if r.HostResult != results.TierWarning || r.Status == results.TierAffirming {
+		t.Fatalf("status %q host.result %q, want host.result warning and status not affirming", r.Status, r.HostResult)
+	}
+	signed, err := results.Verify(r.Token, &w.resultKey.PublicKey, cryptoagility.Name(types.SigECDSAWithSHA256), w.now)
+	if err != nil {
+		t.Fatalf("vm result token: %v", err)
+	}
+	if signed.HostResult != results.TierWarning || signed.TrustVector.Hardware == results.ValueAffirming {
+		t.Fatalf("signed host.result %q hardware %d, want warning", signed.HostResult, signed.TrustVector.Hardware)
 	}
 }
 
