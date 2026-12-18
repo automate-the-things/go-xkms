@@ -128,7 +128,8 @@ func TestPhoneSigner_Sign_KeepsPhoneRefusal(t *testing.T) {
 		{"session expired", pairingproto.ErrorCodeSessionExpired, pairingproto.ErrSessionExpired},
 		{"rate limited", pairingproto.ErrorCodeRateLimited, pairingproto.ErrRateLimited},
 		{"signing failed", pairingproto.ErrorCodeSigningFailed, pairingproto.ErrSigningFailed},
-		{"biometric failed", pairingproto.ErrorCodeBiometricFailed, ErrBiometricFailed},
+		{"vault locked", pairingproto.ErrorCodeVaultLocked, pairingproto.ErrVaultLocked},
+		{"not paired", pairingproto.ErrorCodeNotPaired, pairingproto.ErrNotPaired},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -146,6 +147,51 @@ func TestPhoneSigner_Sign_KeepsPhoneRefusal(t *testing.T) {
 			}
 			if !errors.Is(err, tc.want) {
 				t.Errorf("expected %v, got %v", tc.want, err)
+			}
+		})
+	}
+}
+
+// TestPhoneSigner_Sign_ExistingCodesStaySigningFailed pins the error contract
+// the codes known before the phone-only block had: a signing refusal with one
+// of them is ErrSigningFailed alone, as it always was, and does not also
+// match the code's own backend error.
+func TestPhoneSigner_Sign_ExistingCodesStaySigningFailed(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("failed to generate key: %v", err)
+	}
+
+	cases := []struct {
+		name  string
+		code  int
+		other error
+	}{
+		{"key not found", pairingproto.ErrorCodeKeyNotFound, ErrKeyNotFound},
+		{"user cancelled", pairingproto.ErrorCodeUserCancelled, ErrUserCancelled},
+		{"biometric failed", pairingproto.ErrorCodeBiometricFailed, ErrBiometricFailed},
+		{"operation timeout", pairingproto.ErrorCodeOperationTimeout, ErrOperationTimeout},
+		{"attestation failed", pairingproto.ErrorCodeAttestFailed, ErrAttestationFailed},
+		{"internal error", pairingproto.ErrorCodeInternalError, ErrInvalidResponse},
+		{"invalid params", pairingproto.ErrorCodeInvalidParams, ErrProtocolError},
+		{"unknown code", -31999, ErrProtocolError},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sender := &mockSender{
+				sendFunc: func(ctx context.Context, req *pairingproto.Request) (*pairingproto.Response, error) {
+					return mockErrorResponse(tc.code, tc.name), nil
+				},
+			}
+			b := newTestBackend(t, sender)
+			signer := newPhoneSigner(b, "test-key", "ES256", &key.PublicKey)
+
+			_, err := signer.Sign(rand.Reader, []byte("digest"), crypto.SHA256)
+			if err != ErrSigningFailed {
+				t.Errorf("expected ErrSigningFailed alone, got %v", err)
+			}
+			if errors.Is(err, tc.other) {
+				t.Errorf("did not expect %v to match %v", err, tc.other)
 			}
 		})
 	}
