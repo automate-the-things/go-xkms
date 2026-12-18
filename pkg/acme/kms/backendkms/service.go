@@ -113,28 +113,50 @@ func (s *Service) tenant(tenantID, caID string) (*xkms.TenantScopedBackend, erro
 	return xkms.NewTenantScopedBackend(base, tenantID), nil
 }
 
-func genAttrs(b *xkms.TenantScopedBackend, name string, algorithm x509.PublicKeyAlgorithm) (*types.KeyAttributes, error) {
+func genAttrs(b *xkms.TenantScopedBackend, name string, spec keySpec) (*types.KeyAttributes, error) {
 	attrs := &types.KeyAttributes{
 		CN:           name,
 		KeyType:      types.KeyTypeSigning,
 		StoreType:    b.Type(),
-		KeyAlgorithm: algorithm,
+		KeyAlgorithm: spec.alg,
 	}
-	switch algorithm {
+	switch spec.alg {
 	case x509.ECDSA:
-		attrs.ECCAttributes = &types.ECCAttributes{Curve: elliptic.P256()}
+		curve := spec.curve
+		if curve == nil {
+			curve = elliptic.P256()
+		}
+		attrs.ECCAttributes = &types.ECCAttributes{Curve: curve}
 	case x509.RSA:
-		attrs.RSAAttributes = &types.RSAAttributes{KeySize: 2048}
+		bits := spec.rsaBits
+		if bits == 0 {
+			bits = 2048
+		}
+		attrs.RSAAttributes = &types.RSAAttributes{KeySize: bits}
 	case x509.Ed25519:
 	default:
-		return nil, fmt.Errorf("%w: unsupported tenant CA key algorithm %s", kms.ErrInvalidInput, algorithm)
+		return nil, fmt.Errorf("%w: unsupported tenant CA key algorithm %s", kms.ErrInvalidInput, spec.alg)
 	}
 	return attrs, nil
+}
+
+// keySpec is a tenant CA key's algorithm with its size or curve. A zero
+// size or nil curve means the default: RSA-2048, P-256.
+type keySpec struct {
+	alg     x509.PublicKeyAlgorithm
+	rsaBits int
+	curve   elliptic.Curve
 }
 
 // CreateCAKey generates a tenant CA's signing key in the backend. A key that
 // already exists under the name is refused, never replaced.
 func (s *Service) CreateCAKey(ctx context.Context, tenantID, caID string, algorithm x509.PublicKeyAlgorithm) (crypto.Signer, error) {
+	return s.createKey(ctx, tenantID, caID, keySpec{alg: algorithm})
+}
+
+// createKey generates a tenant CA's signing key of the given algorithm, size
+// and curve.
+func (s *Service) createKey(ctx context.Context, tenantID, caID string, spec keySpec) (crypto.Signer, error) {
 	b, err := s.tenant(tenantID, caID)
 	if err != nil {
 		return nil, err
@@ -145,11 +167,11 @@ func (s *Service) CreateCAKey(ctx context.Context, tenantID, caID string, algori
 	} else if existing != nil {
 		return nil, fmt.Errorf("backendkms: tenant %s CA %s already has a key", tenantID, caID)
 	}
-	attrs, err := genAttrs(b, name, algorithm)
+	attrs, err := genAttrs(b, name, spec)
 	if err != nil {
 		return nil, err
 	}
-	switch algorithm {
+	switch spec.alg {
 	case x509.ECDSA:
 		_, err = b.GenerateECDSA(ctx, attrs)
 	case x509.RSA:
@@ -275,30 +297,39 @@ func purposeCAID(purpose kms.KeyPurpose) string {
 	}
 }
 
-func parseAlgorithm(algorithm string) (x509.PublicKeyAlgorithm, error) {
-	a := strings.ToUpper(algorithm)
-	switch {
-	case a == "" || strings.HasPrefix(a, "ECDSA") || strings.HasPrefix(a, "EC"):
-		return x509.ECDSA, nil
-	case strings.HasPrefix(a, "RSA"):
-		return x509.RSA, nil
-	case strings.HasPrefix(a, "ED25519"):
-		return x509.Ed25519, nil
+func parseAlgorithm(algorithm string) (keySpec, error) {
+	a := strings.NewReplacer("-", "", "_", "").Replace(strings.ToUpper(algorithm))
+	switch a {
+	case "", "EC", "ECDSA", "P256", "ECDSAP256", "ES256":
+		return keySpec{alg: x509.ECDSA, curve: elliptic.P256()}, nil
+	case "P384", "ECDSAP384", "ES384":
+		return keySpec{alg: x509.ECDSA, curve: elliptic.P384()}, nil
+	case "P521", "ECDSAP521", "ES512":
+		return keySpec{alg: x509.ECDSA, curve: elliptic.P521()}, nil
+	case "RSA", "RSA2048":
+		return keySpec{alg: x509.RSA, rsaBits: 2048}, nil
+	case "RSA3072":
+		return keySpec{alg: x509.RSA, rsaBits: 3072}, nil
+	case "RSA4096":
+		return keySpec{alg: x509.RSA, rsaBits: 4096}, nil
+	case "ED25519", "EDDSA":
+		return keySpec{alg: x509.Ed25519}, nil
 	}
-	return x509.UnknownPublicKeyAlgorithm, fmt.Errorf("%w: unsupported key algorithm %q", kms.ErrInvalidInput, algorithm)
+	// A size or curve not listed is refused, never served with another key.
+	return keySpec{}, fmt.Errorf("%w: unsupported key algorithm %q", kms.ErrInvalidInput, algorithm)
 }
 
 // CreateSigningKey creates the key of the tenant CA the purpose names.
 func (s *Service) CreateSigningKey(ctx context.Context, tenantID string, purpose kms.KeyPurpose, algorithm string) (*kms.KeyMetadata, error) {
-	algo, err := parseAlgorithm(algorithm)
+	spec, err := parseAlgorithm(algorithm)
 	if err != nil {
 		return nil, err
 	}
 	caID := purposeCAID(purpose)
-	if _, err := s.CreateCAKey(ctx, tenantID, caID, algo); err != nil {
+	if _, err := s.createKey(ctx, tenantID, caID, spec); err != nil {
 		return nil, err
 	}
-	return &kms.KeyMetadata{KeyID: caID, TenantID: tenantID, Purpose: purpose, Algorithm: algo.String(), Enabled: true}, nil
+	return &kms.KeyMetadata{KeyID: caID, TenantID: tenantID, Purpose: purpose, Algorithm: spec.alg.String(), Enabled: true}, nil
 }
 
 // GetSigningKey returns the signer of the tenant CA the purpose names.
