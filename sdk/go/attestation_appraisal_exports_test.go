@@ -58,9 +58,7 @@ func parseNonTestGoFiles(t *testing.T, fset *token.FileSet, dir string) []*ast.F
 // top-level symbol of the appraisal package has an SDK alias, or a listed
 // reason why it has none; a listed symbol has no alias.
 func TestAttestationAppraisalExportsAreReexported(t *testing.T) {
-	notReexported := map[string]string{
-		"WithoutWithdrawn": "server-only: the appraisers of pkg/attestation share it, a host never calls it",
-	}
+	notReexported := map[string]string{}
 
 	fset := token.NewFileSet()
 	exported := map[string]bool{}

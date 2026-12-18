@@ -203,9 +203,7 @@ var aliasValues = []struct {
 // serverOnly names the exports of pkg/attestation/appraisal that stay
 // inside the server: helpers its own appraisers (vtpmappraisal) share, not
 // part of the surface a host builds on.
-var serverOnly = map[string]bool{
-	"WithoutWithdrawn": true,
-}
+var serverOnly = map[string]bool{}
 
 // sdkDeclared returns the top-level names declared in the non-test files of
 // the given directory.
