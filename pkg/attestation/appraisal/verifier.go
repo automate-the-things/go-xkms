@@ -1253,7 +1253,7 @@ func (a *Appraiser) rootClass(ctx context.Context, tenant string, ak *x509.Certi
 		return "", nil
 	}
 	ek, chain, err := evidence.ParseEKCertificateChain(ekPEM)
-	if err != nil || !akNamesEK(ak, ek) {
+	if err != nil || !AKNamesEK(ak, ek) {
 		return "", nil
 	}
 	if evidence.HasVirtualTPMPolicy(ek) {
@@ -1308,11 +1308,11 @@ var (
 	oidTCGOnEKPermIdSha256 = asn1.ObjectIdentifier{2, 23, 133, 12, 1}
 )
 
-// akNamesEK reports whether the AK certificate ak names the EK certificate
+// AKNamesEK reports whether the AK certificate ak names the EK certificate
 // ek: its one permanentIdentifier, assigned by tcg-on-ekPermIdSha256, is
 // the hex SHA-256 of ek's DER (TCG permanent identifier of the EK
 // certificate). The same text under any other assigner names nothing.
-func akNamesEK(ak, ek *x509.Certificate) bool {
+func AKNamesEK(ak, ek *x509.Certificate) bool {
 	id, assigner, ok := permanentIdentifier(ak)
 	if !ok || !assigner.Equal(oidTCGOnEKPermIdSha256) {
 		return false

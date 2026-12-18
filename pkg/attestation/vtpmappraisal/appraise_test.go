@@ -122,11 +122,18 @@ func ekCert(t *testing.T, parent *appraisaltest.Authority, pub crypto.PublicKey,
 // is that of ek.
 func akCert(t *testing.T, parent *appraisaltest.Authority, pub crypto.PublicKey, ek *x509.Certificate, virtual bool) *x509.Certificate {
 	t.Helper()
+	return akCertAssigned(t, parent, pub, ek, virtual, ca.OIDTCGOnEKPermIdSha256)
+}
+
+// akCertAssigned is akCert with the EK digest's permanentIdentifier under
+// assigner; a nil assigner leaves it out.
+func akCertAssigned(t *testing.T, parent *appraisaltest.Authority, pub crypto.PublicKey, ek *x509.Certificate, virtual bool, assigner asn1.ObjectIdentifier) *x509.Certificate {
+	t.Helper()
 	id, err := ca.EKCertificatePermanentIdentifier(ek)
 	if err != nil {
 		t.Fatalf("permanent identifier: %v", err)
 	}
-	value, err := ca.MarshalPermanentIdentifier(id, ca.OIDTCGOnEKPermIdSha256)
+	value, err := ca.MarshalPermanentIdentifier(id, assigner)
 	if err != nil {
 		t.Fatalf("marshal permanent identifier: %v", err)
 	}
@@ -734,18 +741,41 @@ func TestAppraise_BindingHashSHA1Refused(t *testing.T) {
 
 // The permanent identifier the appraisal compares is the one pkg/ca
 // derives for the AK certificate's issuer.
-func TestPermanentIdentifierIsTheEKCertificates(t *testing.T) {
+func TestOfEKNeedsTheTCGAssigner(t *testing.T) {
 	w := newWorld(t)
-	want, err := ca.EKCertificatePermanentIdentifier(w.ev.VTPMEKCertificate)
-	if err != nil {
-		t.Fatal(err)
+	if err := ofEK(w.ev.VTPMAKCertificate, w.ev.VTPMEKCertificate, ErrVTPMAKNotOfEK); err != nil {
+		t.Fatalf("ofEK of the vTPM AK: %v", err)
 	}
-	got, err := permanentIdentifier(w.ev.VTPMAKCertificate)
-	if err != nil || got != want {
-		t.Fatalf("permanentIdentifier = %q, %v; want %q", got, err, want)
+	if err := ofEK(w.manufacturer.Certificate, w.ev.VTPMEKCertificate, ErrVTPMAKNotOfEK); !errors.Is(err, ErrVTPMAKNotOfEK) {
+		t.Fatalf("a certificate without a permanent identifier: err = %v, want %v", err, ErrVTPMAKNotOfEK)
 	}
-	if _, err := permanentIdentifier(w.manufacturer.Certificate); err == nil {
-		t.Fatal("a certificate without a permanent identifier was read as one")
+}
+
+// otherAssigner is an assigner that is not tcg-on-ekPermIdSha256.
+var otherAssigner = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 99999, 1}
+
+// The vTPM AK names the vTPM EK only under the TCG assigner: the EK
+// digest under another assigner, or under none, is refused as the quote
+// classifier refuses it.
+func TestAppraise_VTPMAKAssignerRefused(t *testing.T) {
+	for name, assigner := range map[string]asn1.ObjectIdentifier{"other assigner": otherAssigner, "no assigner": nil} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			w.ev.VTPMAKCertificate = akCertAssigned(t, w.akCA, &w.vtpmAK.Key.PublicKey, w.ev.VTPMEKCertificate, true, assigner)
+			w.refused(ErrVTPMAKNotOfEK)
+		})
+	}
+}
+
+// The host AK names the host EK only under the TCG assigner.
+func TestAppraise_HostAKAssignerRefused(t *testing.T) {
+	for name, assigner := range map[string]asn1.ObjectIdentifier{"other assigner": otherAssigner, "no assigner": nil} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			w.hostAK.Certificate = akCertAssigned(t, w.akCA, &w.hostAK.Key.PublicKey, w.ev.HostEKCertificate, false, assigner)
+			w.ev.HostAKCertificate = w.hostAK.Certificate
+			w.refused(ErrHostEKNotOfHostAK)
+		})
 	}
 }
 

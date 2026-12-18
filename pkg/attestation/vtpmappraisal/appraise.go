@@ -58,7 +58,6 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/internal/vmlayer"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/results"
-	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/keyrelease"
 	"github.com/jeremyhahn/go-xkms/pkg/scope"
 )
@@ -293,39 +292,6 @@ func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error)
 	}, nil
 }
 
-// permanentIdentifier reads the permanent identifier an AK certificate
-// carries in its subjectAltName.
-// permanentIdentifier reads the permanent identifier an AK certificate
-// carries in its subjectAltName: exactly one, with a value.
-func permanentIdentifier(cert *x509.Certificate) (string, error) {
-	others, err := ca.ParseOtherNames(cert.Extensions)
-	if err != nil {
-		return "", fmt.Errorf("decode the subjectAltName: %w", err)
-	}
-	id := ""
-	for _, other := range others {
-		if !other.TypeID.Equal(ca.OIDPermanentIdentifier) {
-			continue
-		}
-		if id != "" {
-			return "", errors.New("more than one permanentIdentifier")
-		}
-		parsed, err := ca.ParsePermanentIdentifierExtension(other.Value)
-		if err != nil {
-			return "", fmt.Errorf("decode the permanentIdentifier: %w", err)
-		}
-		if parsed.IdentifierValue == "" {
-			return "", errors.New("permanentIdentifier without a value")
-		}
-		id = parsed.IdentifierValue
-	}
-	if id == "" {
-		return "", errors.New("no permanentIdentifier")
-	}
-	return id, nil
-}
-
-// pemChain encodes leaf and then chain as PEM.
 // pemChain encodes leaf and then chain as PEM.
 func pemChain(leaf *x509.Certificate, chain []*x509.Certificate) []byte {
 	out := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf.Raw})
@@ -423,18 +389,13 @@ func checkHostEK(ev *Evidence, roots *x509.CertPool, now time.Time) error {
 	return ofEK(ev.HostAKCertificate, ev.HostEKCertificate, ErrHostEKNotOfHostAK)
 }
 
-// ofEK refuses with mismatch unless the AK certificate's permanent
-// identifier is the EK certificate's.
+// ofEK refuses with mismatch unless the AK certificate names the EK
+// certificate: its one permanentIdentifier, assigned by
+// tcg-on-ekPermIdSha256, is the EK certificate's digest. It is the quote
+// classifier's own check (appraisal.AKNamesEK), so the same text under
+// another assigner, or under none, names nothing on the VM path either.
 func ofEK(ak, ek *x509.Certificate, mismatch error) error {
-	want, err := ca.EKCertificatePermanentIdentifier(ek)
-	if err != nil {
-		return fmt.Errorf("%w: %v", mismatch, err)
-	}
-	got, err := permanentIdentifier(ak)
-	if err != nil {
-		return fmt.Errorf("%w: %v", mismatch, err)
-	}
-	if got != want {
+	if !appraisal.AKNamesEK(ak, ek) {
 		return mismatch
 	}
 	return nil
