@@ -124,8 +124,10 @@ type RootListPositioner interface {
 // PurposeTPMManufacturer: a list of another purpose neither adds nor
 // cancels one.
 type PlatformRootSnapshot struct {
-	// Quarantined are the fingerprints of the roots held as PurposeSynced
-	// that the current PurposeTPMManufacturer list does not grant.
+	// Quarantined are the fingerprints of the roots held as PurposeSynced,
+	// a record's or the quarantine list's, whether or not the current
+	// PurposeTPMManufacturer list carries them: a list grant never lifts
+	// a quarantine.
 	Quarantined []string
 	// Removed are the fingerprints of the roots the PurposeTPMManufacturer
 	// list withdrew, and of the roots removed one by one or dropped by the

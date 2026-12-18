@@ -474,6 +474,8 @@ func TestRootListOwnership_ChangeRacingAnApply(t *testing.T) {
 				select {
 				case err := <-applied:
 					t.Errorf("a list was applied inside a judged change: %v", err)
+					// Hand the result back: the test reads it once more below.
+					applied <- err
 				case <-time.After(50 * time.Millisecond):
 				}
 			}
@@ -519,6 +521,8 @@ func TestRootListOwnership_RemovalRacingAFirstList(t *testing.T) {
 		select {
 		case err := <-removed:
 			t.Errorf("a removal committed inside a list apply: %v", err)
+			// Hand the result back: the test reads it once more below.
+			removed <- err
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
@@ -553,6 +557,8 @@ func TestRootListImport_RacingAFirstList(t *testing.T) {
 		select {
 		case err := <-applied:
 			t.Errorf("a list was applied inside a judged import: %v", err)
+			// Hand the result back: the test reads it once more below.
+			applied <- err
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
